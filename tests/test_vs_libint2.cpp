@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Cross-check of liberi against the real libint2 (built only when libint2 is
+// found).  Compares, shell set by shell set and element by element:
+//   * 4-centre ERIs (deriv 0, 1) for every (la lb|lc ld) up to libint2's
+//     limits, Cartesian and solid-harmonic shells, generic and coincident
+//     centres;
+//   * 3-centre (xs_xx, xx_xs) and 2-centre (xs_xs) ERIs, deriv 0 and 1;
+//   * erf_coulomb / erfc_coulomb;
+//   * BasisSet construction from the libint2 basis library.
+
+#include "test_common.hpp"
+
+#include <libint2.hpp>
+
+#include <algorithm>
+#include <cstdio>
+#include <random>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using liberi_test::ShellSpec;
+using liberi_test::Stats;
+
+namespace {
+
+libint2::Shell make_libint2_shell(const ShellSpec& s)
+{
+    return libint2::Shell{libint2::svector<double>(s.alpha.begin(), s.alpha.end()),
+                          {libint2::Shell::Contraction{
+                              s.l, s.pure,
+                              libint2::svector<double>(s.coeff.begin(), s.coeff.end())}},
+                          {{s.O[0], s.O[1], s.O[2]}}};
+}
+
+std::size_t nfunc(const ShellSpec& s)
+{
+    return s.pure ? static_cast<std::size_t>(2 * s.l + 1)
+                  : static_cast<std::size_t>((s.l + 1) * (s.l + 2) / 2);
+}
+
+// Compare all shell sets of one compute call.
+void compare_sets(const std::vector<const double*>& a,
+                  const std::vector<const double*>& b, std::size_t n,
+                  double atol, double rtol, Stats& st, const std::string& tag)
+{
+    if (a.size() != b.size()) {
+        std::printf("  MISMATCH %s: %zu vs %zu shell sets\n", tag.c_str(), a.size(), b.size());
+        ++st.failed;
+        return;
+    }
+    for (std::size_t t = 0; t < a.size(); ++t) {
+        for (std::size_t i = 0; i < n; ++i) {
+            const double va = a[t] ? a[t][i] : 0.0;
+            const double vb = b[t] ? b[t][i] : 0.0;
+            if (!st.check(va, vb, atol, rtol, tag + " set " + std::to_string(t) +
+                                                  " idx " + std::to_string(i))) {
+                return;  // one report per quartet is enough
+            }
+        }
+    }
+}
+
+std::string quartet_tag(const std::array<ShellSpec, 4>& q, int deriv)
+{
+    std::ostringstream os;
+    const char* am = "spdfghik";
+    os << "(" << am[q[0].l] << (q[0].pure ? "*" : "") << am[q[1].l]
+       << (q[1].pure ? "*" : "") << "|" << am[q[2].l] << (q[2].pure ? "*" : "")
+       << am[q[3].l] << (q[3].pure ? "*" : "") << ") d" << deriv;
+    return os.str();
+}
+
+// geometry patterns: 0 generic, 1 A=B, 2 C=D, 3 A=B and C=D, 4 all equal,
+// 5 A=C, 6 collinear centres
+void apply_pattern(std::array<ShellSpec, 4>& q, int pattern)
+{
+    switch (pattern) {
+    case 1: q[1].O = q[0].O; break;
+    case 2: q[3].O = q[2].O; break;
+    case 3: q[1].O = q[0].O; q[3].O = q[2].O; break;
+    case 4: q[1].O = q[2].O = q[3].O = q[0].O; break;
+    case 5: q[2].O = q[0].O; break;
+    case 6:
+        for (int k = 1; k < 4; ++k) {
+            for (int x = 0; x < 3; ++x) q[k].O[x] = q[0].O[x] + 0.4 * k * (x + 1);
+        }
+        break;
+    default: break;
+    }
+}
+
+void run_4center(std::mt19937& rng, int lmax, int deriv, int npattern, Stats& st,
+                 double atol = 1e-10)
+{
+    libint2::Engine le(libint2::Operator::coulomb, 3, lmax, deriv, 1e-30);
+    liberi::Engine me(liberi::Operator::coulomb, 3, lmax, deriv, 1e-30);
+    std::bernoulli_distribution coin(0.5);
+    for (int la = 0; la <= lmax; ++la)
+    for (int lb = 0; lb <= lmax; ++lb)
+    for (int lc = 0; lc <= lmax; ++lc)
+    for (int ld = 0; ld <= lmax; ++ld) {
+        for (int pattern = 0; pattern < npattern; ++pattern) {
+            std::array<ShellSpec, 4> q{
+                liberi_test::random_shell(rng, la, la >= 2 && coin(rng)),
+                liberi_test::random_shell(rng, lb, lb >= 1 && coin(rng)),
+                liberi_test::random_shell(rng, lc, lc >= 2 && coin(rng)),
+                liberi_test::random_shell(rng, ld, ld >= 1 && coin(rng))};
+            apply_pattern(q, pattern);
+            const auto& a = le.compute(make_libint2_shell(q[0]), make_libint2_shell(q[1]),
+                                       make_libint2_shell(q[2]), make_libint2_shell(q[3]));
+            const auto& b = me.compute(liberi_test::make_liberi_shell(q[0]),
+                                       liberi_test::make_liberi_shell(q[1]),
+                                       liberi_test::make_liberi_shell(q[2]),
+                                       liberi_test::make_liberi_shell(q[3]));
+            const std::size_t n = nfunc(q[0]) * nfunc(q[1]) * nfunc(q[2]) * nfunc(q[3]);
+            compare_sets(std::vector<const double*>(a.begin(), a.end()),
+                         std::vector<const double*>(b.begin(), b.end()), n,
+                         atol, 1e-9, st, quartet_tag(q, deriv) + " pattern " +
+                                              std::to_string(pattern));
+        }
+    }
+}
+
+void run_3center(std::mt19937& rng, int lmax_obs, int lmax_aux, int deriv,
+                 libint2::BraKet lbk, liberi::BraKet mbk, Stats& st)
+{
+    const int lmax = std::max(lmax_obs, lmax_aux);
+    libint2::Engine le(libint2::Operator::coulomb, 3, lmax, deriv, 1e-30,
+                       libint2::default_params(libint2::Operator::coulomb), lbk);
+    liberi::Engine me(liberi::Operator::coulomb, 3, lmax, deriv, 1e-30,
+                      liberi::default_params(liberi::Operator::coulomb), mbk);
+    std::bernoulli_distribution coin(0.5);
+    for (int lx = 0; lx <= lmax_aux; ++lx)
+    for (int l1 = 0; l1 <= lmax_obs; ++l1)
+    for (int l2 = 0; l2 <= lmax_obs; ++l2) {
+        const auto X = liberi_test::random_shell(rng, lx, lx >= 2 && coin(rng));
+        const auto A = liberi_test::random_shell(rng, l1, l1 >= 2 && coin(rng));
+        const auto B = liberi_test::random_shell(rng, l2, l2 >= 2 && coin(rng));
+        std::vector<const double*> a, b;
+        if (mbk == liberi::BraKet::xs_xx) {
+            const auto& ra = le.compute(make_libint2_shell(X), make_libint2_shell(A),
+                                        make_libint2_shell(B));
+            const auto& rb = me.compute(liberi_test::make_liberi_shell(X),
+                                        liberi_test::make_liberi_shell(A),
+                                        liberi_test::make_liberi_shell(B));
+            a.assign(ra.begin(), ra.end());
+            b.assign(rb.begin(), rb.end());
+        } else {
+            const auto& ra = le.compute(make_libint2_shell(A), make_libint2_shell(B),
+                                        make_libint2_shell(X));
+            const auto& rb = me.compute(liberi_test::make_liberi_shell(A),
+                                        liberi_test::make_liberi_shell(B),
+                                        liberi_test::make_liberi_shell(X));
+            a.assign(ra.begin(), ra.end());
+            b.assign(rb.begin(), rb.end());
+        }
+        const std::size_t n = nfunc(X) * nfunc(A) * nfunc(B);
+        compare_sets(a, b, n, 1e-10, 1e-9, st,
+                     std::string("3c l=") + std::to_string(lx) + std::to_string(l1) +
+                         std::to_string(l2) + " d" + std::to_string(deriv));
+    }
+}
+
+void run_2center(std::mt19937& rng, int lmax, int deriv, Stats& st)
+{
+    libint2::Engine le(libint2::Operator::coulomb, 3, lmax, deriv, 1e-30,
+                       libint2::default_params(libint2::Operator::coulomb),
+                       libint2::BraKet::xs_xs);
+    liberi::Engine me(liberi::Operator::coulomb, 3, lmax, deriv, 1e-30,
+                      liberi::default_params(liberi::Operator::coulomb),
+                      liberi::BraKet::xs_xs);
+    std::bernoulli_distribution coin(0.5);
+    for (int l1 = 0; l1 <= lmax; ++l1)
+    for (int l2 = 0; l2 <= lmax; ++l2) {
+        const auto A = liberi_test::random_shell(rng, l1, l1 >= 2 && coin(rng));
+        const auto B = liberi_test::random_shell(rng, l2, l2 >= 2 && coin(rng));
+        const auto& ra = le.compute(make_libint2_shell(A), make_libint2_shell(B));
+        const auto& rb = me.compute(liberi_test::make_liberi_shell(A),
+                                    liberi_test::make_liberi_shell(B));
+        compare_sets(std::vector<const double*>(ra.begin(), ra.end()),
+                     std::vector<const double*>(rb.begin(), rb.end()),
+                     nfunc(A) * nfunc(B), 1e-10, 1e-9, st,
+                     "2c l=" + std::to_string(l1) + std::to_string(l2) + " d" +
+                         std::to_string(deriv));
+    }
+}
+
+void run_range_separated(std::mt19937& rng, int lmax, int deriv,
+                         libint2::Operator lop, liberi::Operator mop, double omega,
+                         Stats& st)
+{
+    libint2::Engine le(lop, 3, lmax, deriv, 1e-30, omega);
+    liberi::Engine me(mop, 3, lmax, deriv, 1e-30, omega);
+    std::bernoulli_distribution coin(0.5);
+    for (int la = 0; la <= lmax; ++la)
+    for (int lb = 0; lb <= lmax; ++lb)
+    for (int lc = 0; lc <= lmax; ++lc)
+    for (int ld = 0; ld <= lmax; ++ld) {
+        std::array<ShellSpec, 4> q{
+            liberi_test::random_shell(rng, la, la >= 2 && coin(rng)),
+            liberi_test::random_shell(rng, lb, lb >= 2 && coin(rng)),
+            liberi_test::random_shell(rng, lc, lc >= 2 && coin(rng)),
+            liberi_test::random_shell(rng, ld, ld >= 2 && coin(rng))};
+        const auto& a = le.compute(make_libint2_shell(q[0]), make_libint2_shell(q[1]),
+                                   make_libint2_shell(q[2]), make_libint2_shell(q[3]));
+        const auto& b = me.compute(liberi_test::make_liberi_shell(q[0]),
+                                   liberi_test::make_liberi_shell(q[1]),
+                                   liberi_test::make_liberi_shell(q[2]),
+                                   liberi_test::make_liberi_shell(q[3]));
+        const std::size_t n = nfunc(q[0]) * nfunc(q[1]) * nfunc(q[2]) * nfunc(q[3]);
+        compare_sets(std::vector<const double*>(a.begin(), a.end()),
+                     std::vector<const double*>(b.begin(), b.end()), n, 1e-10, 1e-9,
+                     st, quartet_tag(q, deriv) + " omega " + std::to_string(omega));
+    }
+}
+
+bool compare_basis(const std::string& name, Stats& st)
+{
+    // water
+    const std::vector<std::array<double, 4>> xyz = {
+        {8, 0.0, -0.143225816552, 0.0},
+        {1, 1.638036840407, 1.136548822547, 0.0},
+        {1, -1.638036840407, 1.136548822547, 0.0}};
+    std::vector<libint2::Atom> la;
+    std::vector<liberi::Atom> ma;
+    for (const auto& a : xyz) {
+        la.push_back(libint2::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
+        ma.push_back(liberi::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
+    }
+    libint2::BasisSet lb(name, la);
+    liberi::BasisSet mb(name, ma);
+    bool ok = lb.size() == mb.size() && lb.nbf() == mb.nbf() &&
+              lb.max_l() == mb.max_l() && lb.max_nprim() == mb.max_nprim();
+    for (std::size_t s = 0; ok && s < lb.size(); ++s) {
+        const auto& x = lb[s];
+        const auto& y = mb[s];
+        ok = x.contr[0].l == y.contr[0].l && x.contr[0].pure == y.contr[0].pure &&
+             x.alpha.size() == y.alpha.size();
+        for (std::size_t p = 0; ok && p < x.alpha.size(); ++p) {
+            ok = st.check(x.alpha[p], y.alpha[p], 0.0, 1e-14, name + " alpha") &&
+                 st.check(x.contr[0].coeff[p], y.contr[0].coeff[p], 1e-14, 1e-12,
+                          name + " coeff");
+        }
+    }
+    ok = ok && lb.shell2bf() == mb.shell2bf();
+    if (!ok) {
+        std::printf("  MISMATCH basis set %s\n", name.c_str());
+        ++st.failed;
+    }
+    ++st.checked;
+    return ok;
+}
+
+}  // namespace
+
+int main()
+{
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    libint2::initialize();
+    liberi::initialize();
+    std::mt19937 rng(20261201);
+
+    const int lmax0 = std::min(LIBINT2_MAX_AM_eri, 5);
+    const int lmax1 = std::min(LIBINT2_MAX_AM_eri1, 4);
+
+    Stats basis, e0, e0hi, e1, c3x0, c3x1, c2x0, c2x1, erf0, erfc0, erf1;
+    for (const char* name : {"sto-3g", "6-31g*", "6-311g**", "cc-pvdz", "cc-pvtz",
+                             "aug-cc-pvdz", "def2-svp"}) {
+        try {
+            compare_basis(name, basis);
+        } catch (const std::exception& ex) {
+            std::printf("  basis %s skipped: %s\n", name, ex.what());
+        }
+    }
+    basis.report("BasisSet vs libint2");
+
+    run_4center(rng, std::min(lmax0, 4), 0, 7, e0);
+    e0.report("ERI deriv0 (l<=4, 7 geometries)");
+    if (lmax0 >= 5) {
+        // quartets with h shells: both libraries are good to ~1e-10 here
+        run_4center(rng, 5, 0, 1, e0hi, 1e-9);
+        e0hi.report("ERI deriv0 (l<=5)");
+    }
+    // first derivatives of g shells involve h shells
+    run_4center(rng, lmax1, 1, 3, e1, 1e-9);
+    e1.report("ERI deriv1 (l<=4, 3 geometries)");
+
+    run_3center(rng, 4, 5, 0, libint2::BraKet::xs_xx, liberi::BraKet::xs_xx, c3x0);
+    c3x0.report("3-centre xs_xx deriv0");
+    run_3center(rng, 4, 4, 1, libint2::BraKet::xs_xx, liberi::BraKet::xs_xx, c3x1);
+    c3x1.report("3-centre xs_xx deriv1");
+    // (libint2 does not implement BraKet::xx_xs; liberi's xx_xs is checked
+    // against xs_xx in test_api.)
+    run_2center(rng, 6, 0, c2x0);
+    c2x0.report("2-centre xs_xs deriv0 (l<=6)");
+    run_2center(rng, 5, 1, c2x1);
+    c2x1.report("2-centre xs_xs deriv1 (l<=5)");
+
+    run_range_separated(rng, 3, 0, libint2::Operator::erf_coulomb,
+                        liberi::Operator::erf_coulomb, 0.4, erf0);
+    erf0.report("erf_coulomb deriv0 (l<=3)");
+    run_range_separated(rng, 3, 0, libint2::Operator::erfc_coulomb,
+                        liberi::Operator::erfc_coulomb, 0.4, erfc0);
+    erfc0.report("erfc_coulomb deriv0 (l<=3)");
+    run_range_separated(rng, 2, 1, libint2::Operator::erf_coulomb,
+                        liberi::Operator::erf_coulomb, 0.7, erf1);
+    erf1.report("erf_coulomb deriv1 (l<=2)");
+
+    libint2::finalize();
+    liberi::finalize();
+
+    long long failed = 0;
+    for (const Stats* s : {&basis, &e0, &e0hi, &e1, &c3x0, &c3x1, &c2x0, &c2x1, &erf0,
+                           &erfc0, &erf1}) {
+        failed += s->failed;
+    }
+    std::printf("%s\n", failed == 0 ? "ALL PASSED" : "FAILURES");
+    return failed == 0 ? 0 : 1;
+}

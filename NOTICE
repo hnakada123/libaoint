@@ -1,0 +1,41 @@
+liberi
+Copyright 2026 Hiroshi Nakada
+
+This product is licensed under the Apache License, Version 2.0 (see the
+LICENSE file).
+
+============================================================================
+Code taken from KAGAMI
+============================================================================
+
+The integral engine under src/kagami/ is extracted from KAGAMI
+(https://github.com/hnakada123/KAGAMI), Copyright 2026 Hiroshi Nakada,
+licensed under the Apache License, Version 2.0.  See src/kagami/README.md
+for the list of source files and the modifications made for liberi.
+
+KAGAMI's Pople-Hehre + McMurchie-Davidson (PH+MD) engine is a clean-room
+implementation of the published algorithm:
+
+  K. Ishimura and S. Nagase, "A new algorithm of two-electron repulsion
+  integral calculations: a combination of Pople-Hehre and McMurchie-Davidson
+  methods", Theor. Chem. Acc. 120:185-189 (2008),
+  DOI: 10.1007/s00214-007-0295-5.
+
+============================================================================
+libint2 interface
+============================================================================
+
+liberi reproduces the public C++ interface and the result conventions of
+libint2 (https://github.com/evaleev/libint, LGPL-3.0) so that code written
+for libint2 can use liberi.  No libint2 source code is included: the
+interface was re-implemented from its documented behaviour, and libint2 is
+used only (optionally) by the test test_vs_libint2 to compare results.
+
+============================================================================
+Basis set data
+============================================================================
+
+examples/two_electron_derivatives.cpp embeds the 6-31G* basis for H and O
+from the Basis Set Exchange (https://www.basissetexchange.org, MolSSI),
+licensed CC-BY-4.0.  Citation: B. P. Pritchard, D. Altarawy, B. Didier,
+T. D. Gibson, T. L. Windus, J. Chem. Inf. Model. 59, 4814 (2019).
