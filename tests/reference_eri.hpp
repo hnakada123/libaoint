@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Independent quadruple-precision (__float128) reference for two-electron
-// integrals and their geometrical derivatives, used to validate liberi.
+// integrals and their geometrical derivatives, used to validate gtoint.
 //
 // Method: McMurchie-Davidson (Hermite E coefficients + R_tuv integrals) for
 // each primitive quartet, Boys function from its power series (small T) or
@@ -10,12 +10,12 @@
 //   d/dA_i g_a = 2 alpha g_{a+e_i} - a_i g_{a-e_i},
 // applied once or twice.  Shells follow libint2's convention (every
 // Cartesian component uses the coefficients of the x^l component); solid
-// harmonics are formed with liberi's cart2pure-equivalent coefficients
+// harmonics are formed with gtoint's cart2pure-equivalent coefficients
 // passed in by the caller.
 
 #pragma once
 
-#include <liberi.hpp>
+#include <gtoint.hpp>
 
 #include <quadmath.h>
 
@@ -38,7 +38,7 @@ struct Shell {
     std::vector<real> coeff;  // coefficients of unnormalized primitives
 };
 
-inline Shell from_liberi(const liberi::Shell& s)
+inline Shell from_gtoint(const gtoint::Shell& s)
 {
     Shell r;
     r.l = s.contr[0].l;

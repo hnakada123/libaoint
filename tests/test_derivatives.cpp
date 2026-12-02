@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Self-consistency checks of liberi that need no other library:
+// Self-consistency checks of gtoint that need no other library:
 //   * first derivatives vs central finite differences of the integrals,
 //   * second derivatives vs central finite differences of first derivatives,
-//   * translational invariance of first and second derivatives (liberi
+//   * translational invariance of first and second derivatives (gtoint
 //     itself obtains one centre's derivatives from invariance, so this
 //     mainly checks the assembly of the shell sets; the values of every
 //     centre are checked independently against finite differences here and
@@ -11,7 +11,7 @@
 //   * permutational symmetry (ab|cd) = (ba|cd) = (cd|ab), including the
 //     relabelling of derivative shell sets,
 //   * 3-centre xs_xx vs xx_xs.
-// Tolerances follow liberi's measured accuracy (~1e-12 up to g shells,
+// Tolerances follow gtoint's measured accuracy (~1e-12 up to g shells,
 // ~1e-10 when h/i shells are involved) and the O(h^2) finite-difference
 // truncation error.
 
@@ -23,19 +23,19 @@
 #include <string>
 #include <vector>
 
-using liberi_test::Stats;
+using gtoint_test::Stats;
 
 namespace {
 
-std::size_t nfunc(const liberi::Shell& s) { return s.size(); }
+std::size_t nfunc(const gtoint::Shell& s) { return s.size(); }
 
-std::size_t set_size(const std::array<liberi::Shell, 4>& q)
+std::size_t set_size(const std::array<gtoint::Shell, 4>& q)
 {
     return nfunc(q[0]) * nfunc(q[1]) * nfunc(q[2]) * nfunc(q[3]);
 }
 
 // copy of all shell sets of one compute call
-std::vector<std::vector<double>> run(liberi::Engine& e, const std::array<liberi::Shell, 4>& q)
+std::vector<std::vector<double>> run(gtoint::Engine& e, const std::array<gtoint::Shell, 4>& q)
 {
     const auto& r = e.compute(q[0], q[1], q[2], q[3]);
     const std::size_t n = set_size(q);
@@ -58,13 +58,13 @@ double block_max(const std::vector<double>& v)
     return m;
 }
 
-std::array<liberi::Shell, 4> random_quartet(std::mt19937& rng, std::array<int, 4> l)
+std::array<gtoint::Shell, 4> random_quartet(std::mt19937& rng, std::array<int, 4> l)
 {
     std::bernoulli_distribution coin(0.5);
-    std::array<liberi::Shell, 4> q;
+    std::array<gtoint::Shell, 4> q;
     for (std::size_t p = 0; p < 4; ++p) {
-        q[p] = liberi_test::make_liberi_shell(
-            liberi_test::random_shell(rng, l[p], l[p] >= 2 && coin(rng), 2));
+        q[p] = gtoint_test::make_gtoint_shell(
+            gtoint_test::random_shell(rng, l[p], l[p] >= 2 && coin(rng), 2));
     }
     return q;
 }
@@ -72,9 +72,9 @@ std::array<liberi::Shell, 4> random_quartet(std::mt19937& rng, std::array<int, 4
 void finite_difference_tests(std::mt19937& rng, int lmax1, int lmax2, Stats& fd1, Stats& fd2)
 {
     const double h = 1e-4;
-    liberi::Engine e0(liberi::Operator::coulomb, 3, lmax1, 0);
-    liberi::Engine e1(liberi::Operator::coulomb, 3, lmax1, 1);
-    liberi::Engine e2(liberi::Operator::coulomb, 3, lmax2, 2);
+    gtoint::Engine e0(gtoint::Operator::coulomb, 3, lmax1, 0);
+    gtoint::Engine e1(gtoint::Operator::coulomb, 3, lmax1, 1);
+    gtoint::Engine e2(gtoint::Operator::coulomb, 3, lmax2, 2);
     std::uniform_int_distribution<int> ul1(0, lmax1), ul2(0, lmax2);
     for (int trial = 0; trial < 40; ++trial) {
         // first derivatives
@@ -102,7 +102,7 @@ void finite_difference_tests(std::mt19937& rng, int lmax1, int lmax2, Stats& fd1
         {
             auto q = random_quartet(rng, {ul2(rng), ul2(rng), ul2(rng), ul2(rng)});
             const auto d2 = run(e2, q);
-            liberi::Engine e1b(liberi::Operator::coulomb, 3, lmax2, 1);
+            gtoint::Engine e1b(gtoint::Operator::coulomb, 3, lmax2, 1);
             for (int P = 0; P < 12; ++P) {
                 auto qp = q, qm = q;
                 qp[static_cast<std::size_t>(P / 3)].O[static_cast<std::size_t>(P % 3)] += h;
@@ -127,8 +127,8 @@ void finite_difference_tests(std::mt19937& rng, int lmax1, int lmax2, Stats& fd1
 
 void invariance_tests(std::mt19937& rng, Stats& t1, Stats& t2)
 {
-    liberi::Engine e1(liberi::Operator::coulomb, 3, 5, 1);
-    liberi::Engine e2(liberi::Operator::coulomb, 3, 4, 2);
+    gtoint::Engine e1(gtoint::Operator::coulomb, 3, 5, 1);
+    gtoint::Engine e2(gtoint::Operator::coulomb, 3, 4, 2);
     std::uniform_int_distribution<int> ul1(0, 5), ul2(0, 4);
     for (int trial = 0; trial < 60; ++trial) {
         auto q = random_quartet(rng, {ul1(rng), ul1(rng), ul1(rng), ul1(rng)});
@@ -161,7 +161,7 @@ void invariance_tests(std::mt19937& rng, Stats& t1, Stats& t2)
 // (ab|cd) -> permuted quartet; perm[k] = original position now at position k
 void permutation_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
 {
-    liberi::Engine e(liberi::Operator::coulomb, 3, lmax, deriv);
+    gtoint::Engine e(gtoint::Operator::coulomb, 3, lmax, deriv);
     std::uniform_int_distribution<int> ul(0, lmax);
     const std::array<std::array<int, 4>, 3> perms{{{1, 0, 2, 3}, {0, 1, 3, 2}, {2, 3, 0, 1}}};
     for (int trial = 0; trial < 30; ++trial) {
@@ -169,7 +169,7 @@ void permutation_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
         const auto ref = run(e, q);
         std::array<std::size_t, 4> n{nfunc(q[0]), nfunc(q[1]), nfunc(q[2]), nfunc(q[3])};
         for (const auto& perm : perms) {
-            std::array<liberi::Shell, 4> qp;
+            std::array<gtoint::Shell, 4> qp;
             for (std::size_t k = 0; k < 4; ++k) qp[k] = q[static_cast<std::size_t>(perm[k])];
             const auto got = run(e, qp);
             std::array<std::size_t, 4> np{};
@@ -215,12 +215,12 @@ void permutation_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
 void three_centre_tests(std::mt19937& rng, Stats& st)
 {
     for (int deriv = 0; deriv <= 2; ++deriv) {
-        liberi::Engine ex(liberi::Operator::coulomb, 3, 4, deriv, 1e-30,
-                          liberi::default_params(liberi::Operator::coulomb),
-                          liberi::BraKet::xs_xx);
-        liberi::Engine ey(liberi::Operator::coulomb, 3, 4, deriv, 1e-30,
-                          liberi::default_params(liberi::Operator::coulomb),
-                          liberi::BraKet::xx_xs);
+        gtoint::Engine ex(gtoint::Operator::coulomb, 3, 4, deriv, 1e-30,
+                          gtoint::default_params(gtoint::Operator::coulomb),
+                          gtoint::BraKet::xs_xx);
+        gtoint::Engine ey(gtoint::Operator::coulomb, 3, 4, deriv, 1e-30,
+                          gtoint::default_params(gtoint::Operator::coulomb),
+                          gtoint::BraKet::xx_xs);
         std::uniform_int_distribution<int> ul(0, 4);
         for (int trial = 0; trial < 20; ++trial) {
             auto q = random_quartet(rng, {ul(rng), ul(rng), ul(rng), 0});
@@ -268,7 +268,7 @@ void three_centre_tests(std::mt19937& rng, Stats& st)
 int main()
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    liberi::initialize();
+    gtoint::initialize();
     std::mt19937 rng(31337);
     Stats fd1, fd2, ti1, ti2, perm0, perm1, perm2, c3;
 
@@ -287,7 +287,7 @@ int main()
     three_centre_tests(rng, c3);
     c3.report("3-centre xs_xx vs xx_xs (deriv 0-2)");
 
-    liberi::finalize();
+    gtoint::finalize();
     long long failed = 0;
     for (const Stats* s : {&fd1, &fd2, &ti1, &ti2, &perm0, &perm1, &perm2, &c3}) failed += s->failed;
     std::printf("%s\n", failed == 0 ? "ALL PASSED" : "FAILURES");

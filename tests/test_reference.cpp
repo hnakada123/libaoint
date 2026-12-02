@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// liberi vs an independent __float128 McMurchie-Davidson reference
-// (tests/reference_eri.hpp).  Covers everything liberi supports, including
+// gtoint vs an independent __float128 McMurchie-Davidson reference
+// (tests/reference_eri.hpp).  Covers everything gtoint supports, including
 // what the installed libint2 may not: i shells, first derivatives up to h,
 // second derivatives up to g, 3- and 2-centre second derivatives.
 //
@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-using liberi_test::ShellSpec;
+using gtoint_test::ShellSpec;
 
 namespace {
 
@@ -88,7 +88,7 @@ double ref_element(ref::Engine& re, const std::array<ShellSpec, 4>& q,
         }
         const int l = q[p].l;
         const int nc = (l + 1) * (l + 2) / 2;
-        const auto& C = liberi::detail::cart2pure(l);
+        const auto& C = gtoint::detail::cart2pure(l);
         for (int c = 0; c < nc; ++c) {
             const double w = C[static_cast<std::size_t>(f[p] * nc + c)];
             if (w != 0.0) terms[p].push_back({c, w});
@@ -105,19 +105,19 @@ double ref_element(ref::Engine& re, const std::array<ShellSpec, 4>& q,
     return static_cast<double>(sum);
 }
 
-void run(std::mt19937& rng, liberi::BraKet bk, int deriv, int lmax, int nsample,
-         int nprim_max, liberi::RysMode mode, Tol tol, Result& res,
+void run(std::mt19937& rng, gtoint::BraKet bk, int deriv, int lmax, int nsample,
+         int nprim_max, gtoint::RysMode mode, Tol tol, Result& res,
          bool only_top_l = false)
 {
     std::array<bool, 4> unit{false, false, false, false};
-    if (bk == liberi::BraKet::xs_xx) unit = {false, true, false, false};
-    if (bk == liberi::BraKet::xs_xs) unit = {false, true, false, true};
+    if (bk == gtoint::BraKet::xs_xx) unit = {false, true, false, false};
+    if (bk == gtoint::BraKet::xs_xs) unit = {false, true, false, true};
     std::vector<int> centre_pos;
     for (int p = 0; p < 4; ++p) {
         if (!unit[static_cast<std::size_t>(p)]) centre_pos.push_back(p);
     }
-    liberi::Engine eng(liberi::Operator::coulomb, 3, lmax, deriv, 1e-30,
-                       liberi::default_params(liberi::Operator::coulomb), bk);
+    gtoint::Engine eng(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
+                       gtoint::default_params(gtoint::Operator::coulomb), bk);
     eng.set_rys_mode(mode);
     std::bernoulli_distribution coin(0.5);
     std::array<int, 4> l{};
@@ -128,14 +128,14 @@ void run(std::mt19937& rng, liberi::BraKet bk, int deriv, int lmax, int nsample,
     for (l[3] = 0; l[3] <= lim[3]; ++l[3]) {
         if (only_top_l && std::max({l[0], l[1], l[2], l[3]}) < lmax) continue;
         std::array<ShellSpec, 4> q;
-        std::array<liberi::Shell, 4> ms;
+        std::array<gtoint::Shell, 4> ms;
         std::array<ref::Shell, 4> rs;
         for (std::size_t p = 0; p < 4; ++p) {
-            q[p] = liberi_test::random_shell(rng, l[p], l[p] >= 1 && coin(rng), nprim_max);
-            ms[p] = unit[p] ? liberi::Shell::unit() : liberi_test::make_liberi_shell(q[p]);
-            rs[p] = ref::from_liberi(ms[p]);
+            q[p] = gtoint_test::random_shell(rng, l[p], l[p] >= 1 && coin(rng), nprim_max);
+            ms[p] = unit[p] ? gtoint::Shell::unit() : gtoint_test::make_gtoint_shell(q[p]);
+            rs[p] = ref::from_gtoint(ms[p]);
         }
-        // liberi accepts four shells (unit shells in the unit positions) for
+        // gtoint accepts four shells (unit shells in the unit positions) for
         // every braket
         const auto& out = eng.compute(ms[0], ms[1], ms[2], ms[3]);
         ref::Engine re(rs, unit, deriv);
@@ -182,11 +182,11 @@ int main(int argc, char** argv)
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const bool quick = argc > 1 && std::string(argv[1]) == "--quick";
     std::mt19937 rng(424242);
-    using liberi::BraKet;
-    using liberi::RysMode;
+    using gtoint::BraKet;
+    using gtoint::RysMode;
     const int ns = quick ? 2 : 4;
 
-    // The limits reflect the accuracy measured for liberi (comparable to
+    // The limits reflect the accuracy measured for gtoint (comparable to
     // libint2's): quartets whose (derivative-shifted) shells stay at l <= 4
     // are good to ~1e-12, quartets involving h/i shells to ~1e-10..1e-9
     // (double-precision Rys recursion at very high total angular momentum).

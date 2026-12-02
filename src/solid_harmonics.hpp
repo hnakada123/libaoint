@@ -6,7 +6,7 @@
 
 #include <vector>
 
-namespace liberi::detail {
+namespace gtoint::detail {
 
 /// Row-major (2l+1) x ncart(l) matrix C with
 ///     pure_m = sum_c C[m][c] * cart_c,
@@ -19,4 +19,4 @@ namespace liberi::detail {
 /// (no Condon-Shortley phase; Pi_l^m from the associated Legendre function).
 const std::vector<double>& cart2pure(int l);
 
-}  // namespace liberi::detail
+}  // namespace gtoint::detail

@@ -3,7 +3,7 @@
 // End-to-end example: the two-electron energy of a fixed AO density,
 //     E2 = 1/2 sum D_mn D_ls (mn|ls) - 1/4 sum D_ml D_ns (mn|ls),
 // its nuclear gradient and Hessian (the two-electron parts of an SCF
-// gradient / Hessian with the density held fixed), computed with liberi's
+// gradient / Hessian with the density held fixed), computed with gtoint's
 // libint2-style Engine over symmetry-unique shell quartets, and checked
 // against central finite differences.
 //
@@ -12,7 +12,7 @@
 // Without arguments: water / 6-31G* (read from the basis library if
 // available, otherwise from the copy embedded below).
 
-#include <liberi.hpp>
+#include <gtoint.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -60,27 +60,27 @@ D   1   1.00
 const char* kWaterXyz = "3\nwater\nO 0.000 0.000 0.117\nH 0.000 0.757 -0.469\nH 0.000 -0.757 -0.469\n";
 
 struct System {
-    std::vector<liberi::Atom> atoms;
-    liberi::BasisSet basis;
+    std::vector<gtoint::Atom> atoms;
+    gtoint::BasisSet basis;
 };
 
-liberi::BasisSet make_basis(const std::string& name, const std::vector<liberi::Atom>& atoms)
+gtoint::BasisSet make_basis(const std::string& name, const std::vector<gtoint::Atom>& atoms)
 {
     try {
-        return liberi::BasisSet(name, atoms, true);
+        return gtoint::BasisSet(name, atoms, true);
     } catch (const std::exception&) {
         if (name != "6-31g*") throw;
     }
     // fall back to the embedded copy
-    const auto file = std::filesystem::temp_directory_path() / "liberi_example_6-31gs.g94";
+    const auto file = std::filesystem::temp_directory_path() / "gtoint_example_6-31gs.g94";
     {
         std::ofstream os(file);
         os << kEmbedded631gs;
     }
     // Pople basis: Cartesian d, as libint2 / Gaussian
-    auto lib = liberi::BasisSet::read_g94_basis_library(file.string(), true);
+    auto lib = gtoint::BasisSet::read_g94_basis_library(file.string(), true);
     std::filesystem::remove(file);
-    return liberi::BasisSet(atoms, lib, name);
+    return gtoint::BasisSet(atoms, lib, name);
 }
 
 // unique quartets s1 >= s2, s3 >= s4, (s1 s2) >= (s3 s4) and their degeneracy
@@ -106,9 +106,9 @@ double weight(const std::vector<double>& D, long nbf, long m, long n, long l, lo
     return 4 * d(m, n) * d(l, s) - d(m, l) * d(n, s) - d(m, s) * d(n, l);
 }
 
-double energy(const liberi::BasisSet& bs, const std::vector<double>& D)
+double energy(const gtoint::BasisSet& bs, const std::vector<double>& D)
 {
-    liberi::Engine eng(liberi::Operator::coulomb, bs.max_nprim(), static_cast<int>(bs.max_l()), 0);
+    gtoint::Engine eng(gtoint::Operator::coulomb, bs.max_nprim(), static_cast<int>(bs.max_l()), 0);
     const auto& s2bf = bs.shell2bf();
     const long nbf = bs.nbf();
     double e = 0;
@@ -130,13 +130,13 @@ double energy(const liberi::BasisSet& bs, const std::vector<double>& D)
 }
 
 // gradient (3*natom) and Hessian (3natom x 3natom) of E2 at fixed D
-void derivatives(const liberi::BasisSet& bs, std::size_t natom, const std::vector<double>& D,
+void derivatives(const gtoint::BasisSet& bs, std::size_t natom, const std::vector<double>& D,
                  int order, std::vector<double>& grad, std::vector<double>& hess)
 {
     const std::size_t ncoord = 3 * natom;
     grad.assign(ncoord, 0.0);
     hess.assign(ncoord * ncoord, 0.0);
-    liberi::Engine eng(liberi::Operator::coulomb, bs.max_nprim(), static_cast<int>(bs.max_l()), order);
+    gtoint::Engine eng(gtoint::Operator::coulomb, bs.max_nprim(), static_cast<int>(bs.max_l()), order);
     const auto& s2bf = bs.shell2bf();
     const auto& s2a = bs.shell2atom();
     const long nbf = bs.nbf();
@@ -189,21 +189,21 @@ void displace(System& sys, const std::string& name, std::size_t coord, double h)
 
 int main(int argc, char** argv)
 {
-    liberi::initialize();
+    gtoint::initialize();
     const std::string name = argc > 1 ? argv[1] : "6-31g*";
     System sys;
     if (argc > 2) {
         std::ifstream is(argv[2]);
-        sys.atoms = liberi::read_dotxyz(is);
+        sys.atoms = gtoint::read_dotxyz(is);
     } else {
         std::istringstream is(kWaterXyz);
-        sys.atoms = liberi::read_dotxyz(is);
+        sys.atoms = gtoint::read_dotxyz(is);
     }
     sys.basis = make_basis(name, sys.atoms);
     const auto& bs = sys.basis;
     const long nbf = bs.nbf();
-    std::printf("liberi %s: %zu atoms, basis %s: %zu shells, %ld functions, max l %zu\n",
-                LIBERI_VERSION, sys.atoms.size(), name.c_str(), bs.size(), nbf, bs.max_l());
+    std::printf("gtoint %s: %zu atoms, basis %s: %zu shells, %ld functions, max l %zu\n",
+                GTOINT_VERSION, sys.atoms.size(), name.c_str(), bs.size(), nbf, bs.max_l());
 
     // a fixed, symmetric "density" D = C C^T (random C, 5 columns)
     std::mt19937 rng(7);
@@ -253,7 +253,7 @@ int main(int argc, char** argv)
     for (double v : hess) hmax = std::max(hmax, std::abs(v));
     std::printf("\nmax |gradient - FD| = %.2e\nmax |Hessian - FD(gradient)| = %.2e (max |H| = %.2e)\n",
                 gerr, herr, hmax);
-    liberi::finalize();
+    gtoint::finalize();
     const bool ok = gerr < 1e-6 && herr < 1e-5 * std::max(1.0, hmax);
     std::printf("%s\n", ok ? "OK" : "FAILED");
     return ok ? 0 : 1;

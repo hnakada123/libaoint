@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Timing of liberi vs libint2: all symmetry-unique shell quartets of a
+// Timing of gtoint vs libint2: all symmetry-unique shell quartets of a
 // molecule, plain integrals and first derivatives (single thread).
 //
 //   bench_vs_libint2 [basis] [xyz-file] [deriv_order_max]
 //
 // Default: benzene / cc-pVDZ.
 
-#include <liberi.hpp>
+#include <gtoint.hpp>
 #include <libint2.hpp>
 
 #include <chrono>
@@ -56,12 +56,12 @@ int main(int argc, char** argv)
     }
     const int dmax = argc > 3 ? std::atoi(argv[3]) : 1;
     libint2::initialize();
-    liberi::initialize();
+    gtoint::initialize();
     std::istringstream is1(xyz), is2(xyz);
     const auto la = libint2::read_dotxyz(is1);
-    const auto ma = liberi::read_dotxyz(is2);
+    const auto ma = gtoint::read_dotxyz(is2);
     libint2::BasisSet lb(name, la);
-    liberi::BasisSet mb(name, ma);
+    gtoint::BasisSet mb(name, ma);
     std::printf("%s: %zu shells, %ld functions, max l %zu\n", name.c_str(), mb.size(), mb.nbf(),
                 mb.max_l());
     const double prec = 1e-15;  // practically no screening in either library
@@ -71,14 +71,14 @@ int main(int argc, char** argv)
             continue;
         }
         libint2::Engine le(libint2::Operator::coulomb, lb.max_nprim(), static_cast<int>(lb.max_l()), d, prec);
-        liberi::Engine me(liberi::Operator::coulomb, mb.max_nprim(), static_cast<int>(mb.max_l()), d, prec);
+        gtoint::Engine me(gtoint::Operator::coulomb, mb.max_nprim(), static_cast<int>(mb.max_l()), d, prec);
         double cl = 0, cm = 0;
         const double tl = run(le, lb, cl);
         const double tm = run(me, mb, cm);
-        std::printf("deriv %d: libint2 %.3f s   liberi %.3f s   (liberi/libint2 = %.2f)  checksums %.10e / %.10e\n",
+        std::printf("deriv %d: libint2 %.3f s   gtoint %.3f s   (gtoint/libint2 = %.2f)  checksums %.10e / %.10e\n",
                     d, tl, tm, tm / tl, cl, cm);
     }
     libint2::finalize();
-    liberi::finalize();
+    gtoint::finalize();
     return 0;
 }

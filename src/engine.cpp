@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// liberi::Engine: libint2-style front end over the KAGAMI ERI engine.
+// gtoint::Engine: libint2-style front end over the KAGAMI ERI engine.
 //
 // Pipeline of one compute call:
 //   1. libint2 shells -> KAGAMI md_eri::Shell (coefficients divided by the
@@ -13,10 +13,10 @@
 //      harmonics formed for pure shells;
 //   4. shell sets are ordered as libint2 orders geometrical derivatives.
 
-#include "liberi/engine.h"
+#include "gtoint/engine.h"
 
-#include "kagami/eri_quartet.hpp"
-#include "kagami/md_eri.hpp"
+#include "engine/eri_quartet.hpp"
+#include "engine/md_eri.hpp"
 #include "solid_harmonics.hpp"
 
 #include <algorithm>
@@ -24,9 +24,9 @@
 #include <mutex>
 #include <utility>
 
-namespace liberi {
+namespace gtoint {
 
-namespace km = kagami::md_eri;
+namespace km = engine::md_eri;
 
 namespace {
 
@@ -55,11 +55,11 @@ std::array<bool, 4> unit_positions(BraKet b)
     }
 }
 
-void to_kagami_shell(const Shell& s, km::Shell& out)
+void to_engine_shell(const Shell& s, km::Shell& out)
 {
     if (s.contr.size() != 1) {
         throw std::invalid_argument(
-            "liberi::Engine: generally contracted shells are not supported "
+            "gtoint::Engine: generally contracted shells are not supported "
             "(split them into one contraction per shell)");
     }
     const auto& c = s.contr[0];
@@ -113,13 +113,13 @@ struct AxisTables {
 
 const AxisTables& axis_tables(int l)
 {
-    constexpr int kMaxTableL = kagami::kEngineMaxL;
+    constexpr int kMaxTableL = engine::kEngineMaxL;
     static std::array<AxisTables, kMaxTableL + 1> tables;
     static std::array<std::once_flag, kMaxTableL + 1> once;
     std::call_once(once[static_cast<std::size_t>(l)], [l] {
         auto& t = tables[static_cast<std::size_t>(l)];
         const int nc = static_cast<int>(ncart(l));
-        const double* corr = kagami::cartesian_component_corrections(l);
+        const double* corr = engine::cartesian_component_corrections(l);
         for (int c = 0; c < nc; ++c) t.cart.push_back({c, c, 1.0 / corr[c]});
         const auto& C = detail::cart2pure(l);
         const int np = 2 * l + 1;
@@ -230,7 +230,7 @@ ThreadScratch& thread_scratch()
 // Evaluate the KAGAMI Cartesian shell sets.  Layout of `cart`:
 //   deriv 0: one set; deriv 1: 12 sets indexed 3*pos+axis; deriv 2: one set
 //   per (p <= q) slot, slot index from `slot_of`.
-void compute_kagami_sets(int deriv_order, const kagami::QuartetConfig& config,
+void compute_engine_sets(int deriv_order, const engine::QuartetConfig& config,
                          const std::array<const km::Shell*, 4>& shells,
                          unsigned center_mask, std::size_t set_size,
                          const std::array<int, 144>& slot_of, int nslots,
@@ -238,7 +238,7 @@ void compute_kagami_sets(int deriv_order, const kagami::QuartetConfig& config,
 {
     if (deriv_order == 0) {
         cart.resize(set_size);
-        kagami::compute_cartesian_quartet(config, *shells[0], *shells[1], *shells[2],
+        engine::compute_cartesian_quartet(config, *shells[0], *shells[1], *shells[2],
                                           *shells[3], cart.data());
     } else if (deriv_order == 1) {
         cart.resize(12 * set_size);
@@ -246,7 +246,7 @@ void compute_kagami_sets(int deriv_order, const kagami::QuartetConfig& config,
         for (int k = 0; k < 12; ++k) {
             out[static_cast<std::size_t>(k)] = cart.data() + static_cast<std::size_t>(k) * set_size;
         }
-        kagami::compute_cartesian_quartet_deriv1(config, shells, center_mask, out);
+        engine::compute_cartesian_quartet_deriv1(config, shells, center_mask, out);
     } else {
         cart.resize(static_cast<std::size_t>(nslots) * set_size);
         std::array<double*, 144> out{};
@@ -255,12 +255,12 @@ void compute_kagami_sets(int deriv_order, const kagami::QuartetConfig& config,
             out[static_cast<std::size_t>(k)] =
                 slot >= 0 ? cart.data() + static_cast<std::size_t>(slot) * set_size : nullptr;
         }
-        kagami::compute_cartesian_quartet_deriv2(config, shells, center_mask, out);
+        engine::compute_cartesian_quartet_deriv2(config, shells, center_mask, out);
     }
 }
 
 // Fill the shell sets of centre `dropped` from those of the centres in
-// `eval_mask` (KAGAMI Cartesian layout of compute_kagami_sets).
+// `eval_mask` (KAGAMI Cartesian layout of compute_engine_sets).
 void fill_by_translational_invariance(int deriv_order, unsigned eval_mask, int dropped,
                                       std::size_t set_size, const std::array<int, 144>& slot_of,
                                       std::vector<double>& cart)
@@ -360,18 +360,18 @@ void Engine::validate_configuration() const
 {
     if (!is_supported_operator(oper_)) {
         throw std::invalid_argument(
-            "liberi::Engine: only Operator::coulomb, erf_coulomb and erfc_coulomb "
+            "gtoint::Engine: only Operator::coulomb, erf_coulomb and erfc_coulomb "
             "are implemented");
     }
     if (!is_2body_braket(braket_)) {
-        throw std::invalid_argument("liberi::Engine: invalid braket for a two-body operator");
+        throw std::invalid_argument("gtoint::Engine: invalid braket for a two-body operator");
     }
-    if (deriv_order_ < 0 || deriv_order_ > LIBERI_MAX_DERIV_ORDER) {
+    if (deriv_order_ < 0 || deriv_order_ > GTOINT_MAX_DERIV_ORDER) {
         throw std::invalid_argument(
-            "liberi::Engine: deriv_order must be 0, 1 or 2");
+            "gtoint::Engine: deriv_order must be 0, 1 or 2");
     }
     if (max_l_ < 0) {
-        throw std::invalid_argument("liberi::Engine: max_l must be non-negative");
+        throw std::invalid_argument("gtoint::Engine: max_l must be non-negative");
     }
     if (max_l_ > max_am(deriv_order_)) {
         throw lmax_exceeded("ERI", static_cast<std::size_t>(max_am(deriv_order_)),
@@ -423,7 +423,7 @@ Engine& Engine::set_max_nprim(std::size_t n)
 
 const Engine::target_ptr_vec& Engine::compute1(const Shell&, const Shell&)
 {
-    throw std::logic_error("liberi::Engine: one-body integrals are not provided by liberi");
+    throw std::logic_error("gtoint::Engine: one-body integrals are not provided by gtoint");
 }
 
 const Engine::target_ptr_vec& Engine::compute_n(std::size_t nargs, const Shell* const* shells)
@@ -441,17 +441,17 @@ const Engine::target_ptr_vec& Engine::compute_n(std::size_t nargs, const Shell* 
             return compute2_impl(*shells[0], *shells[1], *shells[2], unit, nullptr, nullptr);
         }
         throw std::invalid_argument(
-            "liberi::Engine::compute: 3 shells require BraKet::xs_xx or BraKet::xx_xs");
+            "gtoint::Engine::compute: 3 shells require BraKet::xs_xx or BraKet::xx_xs");
     }
     if (nargs == 2) {
         if (braket_ == BraKet::xs_xs) {
             return compute2_impl(*shells[0], unit, *shells[1], unit, nullptr, nullptr);
         }
         throw std::invalid_argument(
-            "liberi::Engine::compute: 2 shells require BraKet::xs_xs "
+            "gtoint::Engine::compute: 2 shells require BraKet::xs_xs "
             "(one-body integrals are not provided)");
     }
-    throw std::invalid_argument("liberi::Engine::compute: wrong number of shells");
+    throw std::invalid_argument("gtoint::Engine::compute: wrong number of shells");
 }
 
 const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const Shell& bra2,
@@ -486,14 +486,14 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         const Shell& s = *in[p];
         if (s.contr.size() != 1) {
             throw std::invalid_argument(
-                "liberi::Engine: generally contracted shells are not supported");
+                "gtoint::Engine: generally contracted shells are not supported");
         }
         const int l = s.contr[0].l;
         if (l > max_l_) {
             throw lmax_exceeded("ERI", static_cast<std::size_t>(max_l_),
                                 static_cast<std::size_t>(l));
         }
-        to_kagami_shell(s, scr.shells[p]);
+        to_engine_shell(s, scr.shells[p]);
         kshells[p] = &scr.shells[p];
         ops[p] = make_axis_op(l, s.contr[0].pure);
         center_of_pos[p] = ncenter++;
@@ -526,8 +526,8 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     }
 
     // integrals in KAGAMI's Cartesian convention
-    kagami::QuartetConfig config;
-    config.basis_lmax = std::min(max_l_, kagami::kEngineMaxL);
+    engine::QuartetConfig config;
+    config.basis_lmax = std::min(max_l_, engine::kEngineMaxL);
     config.rys_hrr_only = (rys_mode_ == RysMode::hrr);
     config.precision = precision_;
     const bool zero_operator = (oper_ == Operator::erf_coulomb && omega_ == 0.0);
@@ -548,12 +548,12 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     }
     const unsigned eval_mask = dropped >= 0 ? (center_mask & ~(1u << dropped)) : center_mask;
     if (!zero_operator) {
-        compute_kagami_sets(deriv_order_, config, kshells, eval_mask, cart_size,
+        compute_engine_sets(deriv_order_, config, kshells, eval_mask, cart_size,
                             slot_of, nslots, scr.cart);
         if (oper_ == Operator::erfc_coulomb && omega_ != 0.0) {
-            kagami::QuartetConfig lr = config;
+            engine::QuartetConfig lr = config;
             lr.omega = omega_;
-            compute_kagami_sets(deriv_order_, lr, kshells, eval_mask, cart_size,
+            compute_engine_sets(deriv_order_, lr, kshells, eval_mask, cart_size,
                                 slot_of, nslots, scr.cart_erf);
             for (std::size_t i = 0; i < scr.cart.size(); ++i) scr.cart[i] -= scr.cart_erf[i];
         }
@@ -604,4 +604,4 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     return targets_;
 }
 
-}  // namespace liberi
+}  // namespace gtoint

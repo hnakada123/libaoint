@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "liberi/shell.h"
+#include "gtoint/shell.h"
 
 #include <algorithm>
 #include <atomic>
@@ -11,7 +11,7 @@
 #include <string>
 #include <utility>
 
-namespace liberi {
+namespace gtoint {
 
 namespace {
 
@@ -50,10 +50,10 @@ Shell::Shell(svector<real_t> _alpha,
     for (const auto& c : contr) {
         if (c.coeff.size() != alpha.size()) {
             throw std::invalid_argument(
-                "liberi::Shell: number of coefficients != number of exponents");
+                "gtoint::Shell: number of coefficients != number of exponents");
         }
         if (c.l < 0) {
-            throw std::invalid_argument("liberi::Shell: negative angular momentum");
+            throw std::invalid_argument("gtoint::Shell: negative angular momentum");
         }
     }
     if (embed_normalization_into_coefficients) {
@@ -147,7 +147,7 @@ char Shell::am_symbol(std::size_t l)
 {
     static const char lsymb[] = "spdfghikmnoqrtuvwxyz";
     if (l >= sizeof(lsymb) - 1) {
-        throw std::out_of_range("liberi::Shell::am_symbol: l too large");
+        throw std::out_of_range("gtoint::Shell::am_symbol: l too large");
     }
     return lsymb[l];
 }
@@ -179,7 +179,7 @@ unsigned short Shell::am_symbol_to_l(char am_symbol)
     case 'z': return 19;
     default:
         throw std::invalid_argument(
-            std::string("liberi::Shell::am_symbol_to_l: invalid symbol ") + am_symbol);
+            std::string("gtoint::Shell::am_symbol_to_l: invalid symbol ") + am_symbol);
     }
 }
 
@@ -201,4 +201,4 @@ std::ostream& operator<<(std::ostream& os, const Shell& sh)
     return os;
 }
 
-}  // namespace liberi
+}  // namespace gtoint

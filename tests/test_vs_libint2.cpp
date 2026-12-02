@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Cross-check of liberi against the real libint2 (built only when libint2 is
+// Cross-check of gtoint against the real libint2 (built only when libint2 is
 // found).  Compares, shell set by shell set and element by element:
 //   * 4-centre ERIs (deriv 0, 1) for every (la lb|lc ld) up to libint2's
 //     limits, Cartesian and solid-harmonic shells, generic and coincident
@@ -20,8 +20,8 @@
 #include <string>
 #include <vector>
 
-using liberi_test::ShellSpec;
-using liberi_test::Stats;
+using gtoint_test::ShellSpec;
+using gtoint_test::Stats;
 
 namespace {
 
@@ -95,7 +95,7 @@ void run_4center(std::mt19937& rng, int lmax, int deriv, int npattern, Stats& st
                  double atol = 1e-10)
 {
     libint2::Engine le(libint2::Operator::coulomb, 3, lmax, deriv, 1e-30);
-    liberi::Engine me(liberi::Operator::coulomb, 3, lmax, deriv, 1e-30);
+    gtoint::Engine me(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30);
     std::bernoulli_distribution coin(0.5);
     for (int la = 0; la <= lmax; ++la)
     for (int lb = 0; lb <= lmax; ++lb)
@@ -103,17 +103,17 @@ void run_4center(std::mt19937& rng, int lmax, int deriv, int npattern, Stats& st
     for (int ld = 0; ld <= lmax; ++ld) {
         for (int pattern = 0; pattern < npattern; ++pattern) {
             std::array<ShellSpec, 4> q{
-                liberi_test::random_shell(rng, la, la >= 2 && coin(rng)),
-                liberi_test::random_shell(rng, lb, lb >= 1 && coin(rng)),
-                liberi_test::random_shell(rng, lc, lc >= 2 && coin(rng)),
-                liberi_test::random_shell(rng, ld, ld >= 1 && coin(rng))};
+                gtoint_test::random_shell(rng, la, la >= 2 && coin(rng)),
+                gtoint_test::random_shell(rng, lb, lb >= 1 && coin(rng)),
+                gtoint_test::random_shell(rng, lc, lc >= 2 && coin(rng)),
+                gtoint_test::random_shell(rng, ld, ld >= 1 && coin(rng))};
             apply_pattern(q, pattern);
             const auto& a = le.compute(make_libint2_shell(q[0]), make_libint2_shell(q[1]),
                                        make_libint2_shell(q[2]), make_libint2_shell(q[3]));
-            const auto& b = me.compute(liberi_test::make_liberi_shell(q[0]),
-                                       liberi_test::make_liberi_shell(q[1]),
-                                       liberi_test::make_liberi_shell(q[2]),
-                                       liberi_test::make_liberi_shell(q[3]));
+            const auto& b = me.compute(gtoint_test::make_gtoint_shell(q[0]),
+                                       gtoint_test::make_gtoint_shell(q[1]),
+                                       gtoint_test::make_gtoint_shell(q[2]),
+                                       gtoint_test::make_gtoint_shell(q[3]));
             const std::size_t n = nfunc(q[0]) * nfunc(q[1]) * nfunc(q[2]) * nfunc(q[3]);
             compare_sets(std::vector<const double*>(a.begin(), a.end()),
                          std::vector<const double*>(b.begin(), b.end()), n,
@@ -124,35 +124,35 @@ void run_4center(std::mt19937& rng, int lmax, int deriv, int npattern, Stats& st
 }
 
 void run_3center(std::mt19937& rng, int lmax_obs, int lmax_aux, int deriv,
-                 libint2::BraKet lbk, liberi::BraKet mbk, Stats& st)
+                 libint2::BraKet lbk, gtoint::BraKet mbk, Stats& st)
 {
     const int lmax = std::max(lmax_obs, lmax_aux);
     libint2::Engine le(libint2::Operator::coulomb, 3, lmax, deriv, 1e-30,
                        libint2::default_params(libint2::Operator::coulomb), lbk);
-    liberi::Engine me(liberi::Operator::coulomb, 3, lmax, deriv, 1e-30,
-                      liberi::default_params(liberi::Operator::coulomb), mbk);
+    gtoint::Engine me(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
+                      gtoint::default_params(gtoint::Operator::coulomb), mbk);
     std::bernoulli_distribution coin(0.5);
     for (int lx = 0; lx <= lmax_aux; ++lx)
     for (int l1 = 0; l1 <= lmax_obs; ++l1)
     for (int l2 = 0; l2 <= lmax_obs; ++l2) {
-        const auto X = liberi_test::random_shell(rng, lx, lx >= 2 && coin(rng));
-        const auto A = liberi_test::random_shell(rng, l1, l1 >= 2 && coin(rng));
-        const auto B = liberi_test::random_shell(rng, l2, l2 >= 2 && coin(rng));
+        const auto X = gtoint_test::random_shell(rng, lx, lx >= 2 && coin(rng));
+        const auto A = gtoint_test::random_shell(rng, l1, l1 >= 2 && coin(rng));
+        const auto B = gtoint_test::random_shell(rng, l2, l2 >= 2 && coin(rng));
         std::vector<const double*> a, b;
-        if (mbk == liberi::BraKet::xs_xx) {
+        if (mbk == gtoint::BraKet::xs_xx) {
             const auto& ra = le.compute(make_libint2_shell(X), make_libint2_shell(A),
                                         make_libint2_shell(B));
-            const auto& rb = me.compute(liberi_test::make_liberi_shell(X),
-                                        liberi_test::make_liberi_shell(A),
-                                        liberi_test::make_liberi_shell(B));
+            const auto& rb = me.compute(gtoint_test::make_gtoint_shell(X),
+                                        gtoint_test::make_gtoint_shell(A),
+                                        gtoint_test::make_gtoint_shell(B));
             a.assign(ra.begin(), ra.end());
             b.assign(rb.begin(), rb.end());
         } else {
             const auto& ra = le.compute(make_libint2_shell(A), make_libint2_shell(B),
                                         make_libint2_shell(X));
-            const auto& rb = me.compute(liberi_test::make_liberi_shell(A),
-                                        liberi_test::make_liberi_shell(B),
-                                        liberi_test::make_liberi_shell(X));
+            const auto& rb = me.compute(gtoint_test::make_gtoint_shell(A),
+                                        gtoint_test::make_gtoint_shell(B),
+                                        gtoint_test::make_gtoint_shell(X));
             a.assign(ra.begin(), ra.end());
             b.assign(rb.begin(), rb.end());
         }
@@ -168,17 +168,17 @@ void run_2center(std::mt19937& rng, int lmax, int deriv, Stats& st)
     libint2::Engine le(libint2::Operator::coulomb, 3, lmax, deriv, 1e-30,
                        libint2::default_params(libint2::Operator::coulomb),
                        libint2::BraKet::xs_xs);
-    liberi::Engine me(liberi::Operator::coulomb, 3, lmax, deriv, 1e-30,
-                      liberi::default_params(liberi::Operator::coulomb),
-                      liberi::BraKet::xs_xs);
+    gtoint::Engine me(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
+                      gtoint::default_params(gtoint::Operator::coulomb),
+                      gtoint::BraKet::xs_xs);
     std::bernoulli_distribution coin(0.5);
     for (int l1 = 0; l1 <= lmax; ++l1)
     for (int l2 = 0; l2 <= lmax; ++l2) {
-        const auto A = liberi_test::random_shell(rng, l1, l1 >= 2 && coin(rng));
-        const auto B = liberi_test::random_shell(rng, l2, l2 >= 2 && coin(rng));
+        const auto A = gtoint_test::random_shell(rng, l1, l1 >= 2 && coin(rng));
+        const auto B = gtoint_test::random_shell(rng, l2, l2 >= 2 && coin(rng));
         const auto& ra = le.compute(make_libint2_shell(A), make_libint2_shell(B));
-        const auto& rb = me.compute(liberi_test::make_liberi_shell(A),
-                                    liberi_test::make_liberi_shell(B));
+        const auto& rb = me.compute(gtoint_test::make_gtoint_shell(A),
+                                    gtoint_test::make_gtoint_shell(B));
         compare_sets(std::vector<const double*>(ra.begin(), ra.end()),
                      std::vector<const double*>(rb.begin(), rb.end()),
                      nfunc(A) * nfunc(B), 1e-10, 1e-9, st,
@@ -188,27 +188,27 @@ void run_2center(std::mt19937& rng, int lmax, int deriv, Stats& st)
 }
 
 void run_range_separated(std::mt19937& rng, int lmax, int deriv,
-                         libint2::Operator lop, liberi::Operator mop, double omega,
+                         libint2::Operator lop, gtoint::Operator mop, double omega,
                          Stats& st)
 {
     libint2::Engine le(lop, 3, lmax, deriv, 1e-30, omega);
-    liberi::Engine me(mop, 3, lmax, deriv, 1e-30, omega);
+    gtoint::Engine me(mop, 3, lmax, deriv, 1e-30, omega);
     std::bernoulli_distribution coin(0.5);
     for (int la = 0; la <= lmax; ++la)
     for (int lb = 0; lb <= lmax; ++lb)
     for (int lc = 0; lc <= lmax; ++lc)
     for (int ld = 0; ld <= lmax; ++ld) {
         std::array<ShellSpec, 4> q{
-            liberi_test::random_shell(rng, la, la >= 2 && coin(rng)),
-            liberi_test::random_shell(rng, lb, lb >= 2 && coin(rng)),
-            liberi_test::random_shell(rng, lc, lc >= 2 && coin(rng)),
-            liberi_test::random_shell(rng, ld, ld >= 2 && coin(rng))};
+            gtoint_test::random_shell(rng, la, la >= 2 && coin(rng)),
+            gtoint_test::random_shell(rng, lb, lb >= 2 && coin(rng)),
+            gtoint_test::random_shell(rng, lc, lc >= 2 && coin(rng)),
+            gtoint_test::random_shell(rng, ld, ld >= 2 && coin(rng))};
         const auto& a = le.compute(make_libint2_shell(q[0]), make_libint2_shell(q[1]),
                                    make_libint2_shell(q[2]), make_libint2_shell(q[3]));
-        const auto& b = me.compute(liberi_test::make_liberi_shell(q[0]),
-                                   liberi_test::make_liberi_shell(q[1]),
-                                   liberi_test::make_liberi_shell(q[2]),
-                                   liberi_test::make_liberi_shell(q[3]));
+        const auto& b = me.compute(gtoint_test::make_gtoint_shell(q[0]),
+                                   gtoint_test::make_gtoint_shell(q[1]),
+                                   gtoint_test::make_gtoint_shell(q[2]),
+                                   gtoint_test::make_gtoint_shell(q[3]));
         const std::size_t n = nfunc(q[0]) * nfunc(q[1]) * nfunc(q[2]) * nfunc(q[3]);
         compare_sets(std::vector<const double*>(a.begin(), a.end()),
                      std::vector<const double*>(b.begin(), b.end()), n, 1e-10, 1e-9,
@@ -224,13 +224,13 @@ bool compare_basis(const std::string& name, Stats& st)
         {1, 1.638036840407, 1.136548822547, 0.0},
         {1, -1.638036840407, 1.136548822547, 0.0}};
     std::vector<libint2::Atom> la;
-    std::vector<liberi::Atom> ma;
+    std::vector<gtoint::Atom> ma;
     for (const auto& a : xyz) {
         la.push_back(libint2::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
-        ma.push_back(liberi::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
+        ma.push_back(gtoint::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
     }
     libint2::BasisSet lb(name, la);
-    liberi::BasisSet mb(name, ma);
+    gtoint::BasisSet mb(name, ma);
     bool ok = lb.size() == mb.size() && lb.nbf() == mb.nbf() &&
               lb.max_l() == mb.max_l() && lb.max_nprim() == mb.max_nprim();
     for (std::size_t s = 0; ok && s < lb.size(); ++s) {
@@ -259,7 +259,7 @@ int main()
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     libint2::initialize();
-    liberi::initialize();
+    gtoint::initialize();
     std::mt19937 rng(20261201);
 
     const int lmax0 = std::min(LIBINT2_MAX_AM_eri, 5);
@@ -287,11 +287,11 @@ int main()
     run_4center(rng, lmax1, 1, 3, e1, 1e-9);
     e1.report("ERI deriv1 (l<=4, 3 geometries)");
 
-    run_3center(rng, 4, 5, 0, libint2::BraKet::xs_xx, liberi::BraKet::xs_xx, c3x0);
+    run_3center(rng, 4, 5, 0, libint2::BraKet::xs_xx, gtoint::BraKet::xs_xx, c3x0);
     c3x0.report("3-centre xs_xx deriv0");
-    run_3center(rng, 4, 4, 1, libint2::BraKet::xs_xx, liberi::BraKet::xs_xx, c3x1);
+    run_3center(rng, 4, 4, 1, libint2::BraKet::xs_xx, gtoint::BraKet::xs_xx, c3x1);
     c3x1.report("3-centre xs_xx deriv1");
-    // (libint2 does not implement BraKet::xx_xs; liberi's xx_xs is checked
+    // (libint2 does not implement BraKet::xx_xs; gtoint's xx_xs is checked
     // against xs_xx in test_api.)
     run_2center(rng, 6, 0, c2x0);
     c2x0.report("2-centre xs_xs deriv0 (l<=6)");
@@ -299,17 +299,17 @@ int main()
     c2x1.report("2-centre xs_xs deriv1 (l<=5)");
 
     run_range_separated(rng, 3, 0, libint2::Operator::erf_coulomb,
-                        liberi::Operator::erf_coulomb, 0.4, erf0);
+                        gtoint::Operator::erf_coulomb, 0.4, erf0);
     erf0.report("erf_coulomb deriv0 (l<=3)");
     run_range_separated(rng, 3, 0, libint2::Operator::erfc_coulomb,
-                        liberi::Operator::erfc_coulomb, 0.4, erfc0);
+                        gtoint::Operator::erfc_coulomb, 0.4, erfc0);
     erfc0.report("erfc_coulomb deriv0 (l<=3)");
     run_range_separated(rng, 2, 1, libint2::Operator::erf_coulomb,
-                        liberi::Operator::erf_coulomb, 0.7, erf1);
+                        gtoint::Operator::erf_coulomb, 0.7, erf1);
     erf1.report("erf_coulomb deriv1 (l<=2)");
 
     libint2::finalize();
-    liberi::finalize();
+    gtoint::finalize();
 
     long long failed = 0;
     for (const Stats* s : {&basis, &e0, &e0hi, &e1, &c3x0, &c3x1, &c2x0, &c2x1, &erf0,

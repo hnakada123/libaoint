@@ -1,4 +1,4 @@
-liberi
+gtoint
 Copyright 2026 Hiroshi Nakada
 
 This product is licensed under the Apache License, Version 2.0 (see the
@@ -8,10 +8,11 @@ LICENSE file).
 Code taken from KAGAMI
 ============================================================================
 
-The integral engine under src/kagami/ is extracted from KAGAMI
-(https://github.com/hnakada123/KAGAMI), Copyright 2026 Hiroshi Nakada,
-licensed under the Apache License, Version 2.0.  See src/kagami/README.md
-for the list of source files and the modifications made for liberi.
+The integral engine under src/engine/ is extracted from KAGAMI, a quantum
+chemistry program whose development has been discontinued, Copyright 2026
+Hiroshi Nakada, licensed under the Apache License, Version 2.0.  See
+src/engine/README.md for the list of source files and the modifications made
+for gtoint.
 
 KAGAMI's Pople-Hehre + McMurchie-Davidson (PH+MD) engine is a clean-room
 implementation of the published algorithm:
@@ -25,9 +26,9 @@ implementation of the published algorithm:
 libint2 interface
 ============================================================================
 
-liberi reproduces the public C++ interface and the result conventions of
+gtoint reproduces the public C++ interface and the result conventions of
 libint2 (https://github.com/evaleev/libint, LGPL-3.0) so that code written
-for libint2 can use liberi.  No libint2 source code is included: the
+for libint2 can use gtoint.  No libint2 source code is included: the
 interface was re-implemented from its documented behaviour, and libint2 is
 used only (optionally) by the test test_vs_libint2 to compare results.
 

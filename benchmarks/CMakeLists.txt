@@ -1,5 +1,5 @@
 find_package(Libint2 CONFIG QUIET)
 if(Libint2_FOUND)
   add_executable(bench_vs_libint2 bench_vs_libint2.cpp)
-  target_link_libraries(bench_vs_libint2 PRIVATE liberi::liberi Libint2::cxx)
+  target_link_libraries(bench_vs_libint2 PRIVATE gtoint::gtoint Libint2::cxx)
 endif()

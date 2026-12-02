@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "liberi/atom.h"
+#include "gtoint/atom.h"
 
 #include <array>
 #include <cctype>
@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace liberi {
+namespace gtoint {
 
 namespace {
 
@@ -54,13 +54,13 @@ std::vector<Atom> read_dotxyz(std::istream& is, double bohr_to_angstrom)
 {
     std::string line;
     if (!std::getline(is, line)) {
-        throw std::runtime_error("liberi::read_dotxyz: empty input");
+        throw std::runtime_error("gtoint::read_dotxyz: empty input");
     }
     std::size_t natom = 0;
     {
         std::istringstream iss(line);
         if (!(iss >> natom)) {
-            throw std::runtime_error("liberi::read_dotxyz: first line must hold the atom count");
+            throw std::runtime_error("gtoint::read_dotxyz: first line must hold the atom count");
         }
     }
     std::getline(is, line);  // comment line
@@ -69,18 +69,18 @@ std::vector<Atom> read_dotxyz(std::istream& is, double bohr_to_angstrom)
     atoms.reserve(natom);
     for (std::size_t i = 0; i < natom; ++i) {
         if (!std::getline(is, line)) {
-            throw std::runtime_error("liberi::read_dotxyz: fewer atoms than declared");
+            throw std::runtime_error("gtoint::read_dotxyz: fewer atoms than declared");
         }
         std::istringstream iss(line);
         std::string symbol;
         double x = 0, y = 0, z = 0;
         if (!(iss >> symbol >> x >> y >> z)) {
-            throw std::runtime_error("liberi::read_dotxyz: malformed atom line: " + line);
+            throw std::runtime_error("gtoint::read_dotxyz: malformed atom line: " + line);
         }
         Atom a;
         a.atomic_number = element_to_atomic_number(symbol);
         if (a.atomic_number == 0) {
-            throw std::runtime_error("liberi::read_dotxyz: unknown element " + symbol);
+            throw std::runtime_error("gtoint::read_dotxyz: unknown element " + symbol);
         }
         a.x = x * to_bohr;
         a.y = y * to_bohr;
@@ -90,4 +90,4 @@ std::vector<Atom> read_dotxyz(std::istream& is, double bohr_to_angstrom)
     return atoms;
 }
 
-}  // namespace liberi
+}  // namespace gtoint

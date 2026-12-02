@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Shared helpers for the liberi tests.
+// Shared helpers for the gtoint tests.
 
 #pragma once
 
-#include <liberi.hpp>
+#include <gtoint.hpp>
 
 #include <array>
 #include <cmath>
@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace liberi_test {
+namespace gtoint_test {
 
 struct ShellSpec {
     int l = 0;
@@ -47,12 +47,12 @@ inline ShellSpec random_shell(std::mt19937& rng, int l, bool pure, int nprim_max
     return s;
 }
 
-inline liberi::Shell make_liberi_shell(const ShellSpec& s)
+inline gtoint::Shell make_gtoint_shell(const ShellSpec& s)
 {
-    return liberi::Shell{liberi::svector<double>(s.alpha.begin(), s.alpha.end()),
-                         {liberi::Shell::Contraction{
+    return gtoint::Shell{gtoint::svector<double>(s.alpha.begin(), s.alpha.end()),
+                         {gtoint::Shell::Contraction{
                              s.l, s.pure,
-                             liberi::svector<double>(s.coeff.begin(), s.coeff.end())}},
+                             gtoint::svector<double>(s.coeff.begin(), s.coeff.end())}},
                          s.O};
 }
 
@@ -88,4 +88,4 @@ struct Stats {
     }
 };
 
-}  // namespace liberi_test
+}  // namespace gtoint_test

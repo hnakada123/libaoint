@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "liberi/basis.h"
+#include "gtoint/basis.h"
 
 #include <algorithm>
 #include <cctype>
@@ -11,11 +11,11 @@
 #include <stdexcept>
 #include <utility>
 
-#ifndef LIBERI_DATADIR
-#define LIBERI_DATADIR ""
+#ifndef GTOINT_DATADIR
+#define GTOINT_DATADIR ""
 #endif
 
-namespace liberi {
+namespace gtoint {
 
 namespace {
 
@@ -41,7 +41,7 @@ double parse_fortran_double(std::string token)
     std::size_t pos = 0;
     const double v = std::stod(token, &pos);
     if (pos != token.size()) {
-        throw std::runtime_error("liberi: cannot parse number '" + token + "'");
+        throw std::runtime_error("gtoint: cannot parse number '" + token + "'");
     }
     return v;
 }
@@ -86,9 +86,9 @@ std::string find_basis_file(const std::string& component)
             if (fs::is_regular_file(p, ec)) return p.string();
         }
     }
-    throw std::runtime_error("liberi::BasisSet: basis set file " + component +
+    throw std::runtime_error("gtoint::BasisSet: basis set file " + component +
                              ".g94 not found under " + root.string() +
-                             " (set LIBERI_DATA_PATH or LIBINT_DATA_PATH)");
+                             " (set GTOINT_DATA_PATH or LIBINT_DATA_PATH)");
 }
 
 }  // namespace
@@ -100,11 +100,11 @@ std::string BasisSet::canonicalize_name(const std::string& name)
 
 std::string BasisSet::data_path()
 {
-    for (const char* var : {"LIBERI_DATA_PATH", "LIBINT_DATA_PATH"}) {
+    for (const char* var : {"GTOINT_DATA_PATH", "LIBINT_DATA_PATH"}) {
         const char* v = std::getenv(var);
         if (v != nullptr && v[0] != '\0') return v;
     }
-    return LIBERI_DATADIR;
+    return GTOINT_DATADIR;
 }
 
 std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
@@ -115,7 +115,7 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
     std::ifstream is(file_dot_g94);
     if (!is) {
         if (throw_if_missing) {
-            throw std::runtime_error("liberi::BasisSet: cannot open " + file_dot_g94);
+            throw std::runtime_error("gtoint::BasisSet: cannot open " + file_dot_g94);
         }
         return {};
     }
@@ -143,7 +143,7 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
             iss >> symbol;
             Z = element_to_atomic_number(symbol);
             if (Z == 0) {
-                throw std::runtime_error("liberi::BasisSet: unknown element '" + symbol +
+                throw std::runtime_error("gtoint::BasisSet: unknown element '" + symbol +
                                          "' in " + file_dot_g94);
             }
             continue;
@@ -157,14 +157,14 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
         const double exp_scale = scale * scale;
         label = lower(label);
         if (nprim == 0) {
-            throw std::runtime_error("liberi::BasisSet: malformed shell line '" + line +
+            throw std::runtime_error("gtoint::BasisSet: malformed shell line '" + line +
                                      "' in " + file_dot_g94);
         }
         const bool sp = (label == "sp" || label == "l");
         std::vector<double> exps(nprim), c1(nprim), c2(nprim);
         for (std::size_t p = 0; p < nprim; ++p) {
             if (!next_line(line)) {
-                throw std::runtime_error("liberi::BasisSet: unexpected end of " + file_dot_g94);
+                throw std::runtime_error("gtoint::BasisSet: unexpected end of " + file_dot_g94);
             }
             std::istringstream ps(line);
             std::string te, tc1, tc2;
@@ -189,7 +189,7 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
             add_shell(1, c2);
         } else {
             if (label.size() != 1) {
-                throw std::runtime_error("liberi::BasisSet: unsupported shell label '" +
+                throw std::runtime_error("gtoint::BasisSet: unsupported shell label '" +
                                          label + "' in " + file_dot_g94);
             }
             add_shell(Shell::am_symbol_to_l(label[0]), c1);
@@ -221,7 +221,7 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
             }
         }
         if (!found && throw_if_no_match) {
-            throw std::runtime_error("liberi::BasisSet: basis " + name_ +
+            throw std::runtime_error("gtoint::BasisSet: basis " + name_ +
                                      " has no functions for element " +
                                      atomic_number_to_element(atom.atomic_number));
         }
@@ -240,7 +240,7 @@ BasisSet::BasisSet(const std::vector<Atom>& atoms,
         const auto Z = static_cast<std::size_t>(atom.atomic_number);
         if (Z >= element_bases.size() || element_bases[Z].empty()) {
             if (throw_if_no_match) {
-                throw std::runtime_error("liberi::BasisSet: no shells for element " +
+                throw std::runtime_error("gtoint::BasisSet: no shells for element " +
                                          atomic_number_to_element(atom.atomic_number));
             }
             continue;
@@ -348,4 +348,4 @@ std::vector<std::size_t> BasisSet::compute_shell2bf(const std::vector<Shell>& sh
     return result;
 }
 
-}  // namespace liberi
+}  // namespace gtoint

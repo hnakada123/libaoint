@@ -19,7 +19,7 @@
 #include <mutex>
 #include <stdexcept>
 
-namespace liberi::detail {
+namespace gtoint::detail {
 
 namespace {
 
@@ -147,7 +147,7 @@ std::vector<double> build(int l)
 const std::vector<double>& cart2pure(int l)
 {
     if (l < 0 || l > kMaxL) {
-        throw std::out_of_range("liberi: solid harmonics requested for unsupported l");
+        throw std::out_of_range("gtoint: solid harmonics requested for unsupported l");
     }
     static std::array<std::vector<double>, kMaxL + 1> table;
     static std::array<std::once_flag, kMaxL + 1> once;
@@ -156,4 +156,4 @@ const std::vector<double>& cart2pure(int l)
     return table[static_cast<std::size_t>(l)];
 }
 
-}  // namespace liberi::detail
+}  // namespace gtoint::detail
