@@ -31,7 +31,6 @@
 
 namespace gtoint::engine {
 
-
 // Split driver for (32|22) PH+MD kernel:
 //   2160 integrals, L_total=9, 592 shared accumulators, 1499 ket monomials,
 //   Stage-2 assembly split into 17 blocks of up to 128 components.
@@ -1651,8 +1650,9 @@ void compute_eri_3222_ph(
         const double PAz      = bp.exj_over_zeta * rij;
         const double PBz      = PAz - rij;
         const double ze       = zeta + eta;
-        const double rho      = zeta * eta / ze;
-        const double inv_sqrtze = 1.0 / std::sqrt(ze);
+        const double inv_ze   = 1.0 / ze;
+        const double rho      = zeta * eta * inv_ze;
+        const double inv_sqrtze = std::sqrt(inv_ze);
         const double PQz      = PAz - Qz;
 
         const double T = rho * (PQxy2 + PQz*PQz);

@@ -31,7 +31,6 @@
 
 namespace gtoint::engine {
 
-
 // Batched (20|00) + (00|00) PH+MD kernel.
 //   6 + 1 integrals; shared Boys depth L_total=2.
 //   8 + 1 accumulators.

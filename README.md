@@ -73,14 +73,42 @@ libint2 用に書かれたコードは、`include/gtoint/compat` をインクル
   lowered→raised は同じシェルになるので共有する。
 * 一次・二次微分とも、libint2 と同様に並進不変性（∂/∂D = −∂/∂A − ∂/∂B − ∂/∂C）を使い、
   最も l の大きい中心（l+1, l+2 の四重項が最も高価な中心）の分は計算せずに他の中心から求める。
+* 原始関数対のスクリーニングは libint2 と同じく `precision` 基準（係数を見ない固定閾値
+  μ|AB|² > 30 では、高角運動量の締まった原始関数で最大 ~1e-10 の誤差が出るため）。
 
 ### 由来
 
-積分エンジン（`src/engine/`）は、開発を終了した量子化学プログラム KAGAMI（Apache-2.0）から
-抜き出したものです。抜き出したファイルと変更点は [`src/engine/README.md`](src/engine/README.md) を参照。
-主な変更は、環境変数による調整つまみの固定、SCF 専用のキャッシュ・SP 専用経路・デバッグ計測の削除、
-そして **原始関数対スクリーニングの変更**（元の固定閾値 μ|AB|² > 30 は高角運動量の締まった原始関数で
-最大 ~1e-10 の誤差を生むため、libint2 と同じく `precision` 基準にした）です。
+PH+MD カーネルは、論文だけを入力とする clean-room 手順で書かれています。各部分の由来と参考文献は
+[`docs/PROVENANCE.md`](docs/PROVENANCE.md) にまとめています。
+
+## 解説ドキュメント
+
+[`docs/`](docs/README.md) に計算方法の解説があります（日本語）。
+
+* [PH 回転 + McMurchie–Davidson（PH+MD）](docs/html/phmd_method.html)、
+  [(dp|ps) の計算例](docs/html/dpps_example.html)、[生成器の項の並べ替え](docs/html/generator_reorder_example.html)
+* [Rys 求積法](docs/html/rys_method.html)、Rys 多項式の根と重み（[入門](docs/html/rys_polynomials_beginner.html)・
+  [実装](docs/html/rys_polynomials_implementation.html)）
+* [四重項の型ごとの計算経路（ディスパッチ表）](docs/html/eri_dispatch_matrix.html)
+* [一次・二次微分（shift-and-fold）](docs/html/eri_first_derivative.html)
+* [円筒対称性による独立成分の削減](docs/theory/cylindrical_symmetry_reduction.md)、
+  [PH+MD の clean-room 論文ノート](docs/clean_room/phmd_paper_notes.md)、
+  [微分 ERI で効果がなかった方式](docs/dev/derivative_eri_deadends.md)
+
+HTML のページはブラウザで開いて読む形式です（`docs/html/index.html` から辿れます）。
+
+## 生成コードの再生成
+
+`src/engine/generated/` のカーネル、Boys 関数表、Rys 係数表は [`tools/`](tools/README.md) の
+生成器で作られています。
+
+```bash
+python3 tools/regenerate.py --check   # 同梱のファイルが生成器の出力と一致するか確認
+python3 tools/regenerate.py           # PH+MD カーネル・回転戻し・Boys 表を再生成
+python3 tools/regenerate.py --rys     # Rys 係数表も再生成（4 倍精度、約 10 分）
+```
+
+Python 3（sympy・mpmath）と、Rys 係数表には libquadmath を使える C++ コンパイラが必要です。
 
 ## ビルド
 
@@ -120,6 +148,7 @@ target_link_libraries(myapp PRIVATE gtoint::gtoint)
 | テスト | 内容 |
 |---|---|
 | `test_api` | API の振る舞い（シェルセット数、例外、prescale、erf/erfc、単位シェル、g94 読み込み、マルチスレッド、対データキャッシュの安全性等） |
+| `test_rys_quadrature` | Rys 多項式の根・重みが、独立に計算した Boys 関数のモーメントを再現すること（全 N・全区間境界）。ctest 名は `rys_quadrature_moments` |
 | `test_derivatives` | 一次・二次微分と有限差分の一致、並進不変性、置換対称性、`xs_xx`↔`xx_xs` |
 | `test_reference` | 独立に実装した 4 倍精度（`__float128`）McMurchie–Davidson 参照値との比較（i 殻、h の一次微分、g の二次微分を含む） |
 | `test_vs_libint2` | 実物の libint2 と全要素比較（libint2 が見つかったときのみ） |
@@ -210,7 +239,10 @@ include/gtoint.hpp            公開ヘッダ（libint2.hpp 相当）
 include/gtoint/*.h            Shell, BasisSet, Atom, Engine, ShellPair, config
 include/gtoint/compat/        libint2.hpp 互換シム（namespace libint2 = gtoint）
 src/*.cpp                     libint2 互換 API 層（規格化・並び・球面変換・微分の並べ替え）
-src/engine/                   積分エンジン（PH+MD, Rys, shift-and-fold。KAGAMI 由来）
+src/engine/                   積分エンジン（PH+MD, Rys, shift-and-fold）
+src/engine/generated/         生成カーネル・Rys 係数表（tools/ で再生成）
+tools/                        生成器（PH+MD カーネル、回転戻し、Boys 表、Rys 係数表）と解説用スクリプト
+docs/                         解説（html/）、理論メモ、clean-room ノート、由来（PROVENANCE.md）
 tests/                        テスト（4 倍精度参照実装 reference_eri.hpp を含む）
 examples/                     使用例
 benchmarks/                   libint2 との速度比較
@@ -219,5 +251,5 @@ benchmarks/                   libint2 との速度比較
 ## ライセンス
 
 Apache License 2.0（[LICENSE](LICENSE)、[NOTICE](NOTICE)）。
-`src/engine/` は KAGAMI（開発終了、Apache-2.0）由来です。libint2（LGPL-3.0）のソースコードは含まず、
-公開インターフェースと出力規約を独自に再実装しています（libint2 はテストでの比較にのみ任意で使用）。
+libint2（LGPL-3.0）のソースコードは含まず、公開インターフェースと出力規約を独自に再実装しています
+（libint2 はテストでの比較にのみ任意で使用）。

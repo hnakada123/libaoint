@@ -1,0 +1,25 @@
+CXX      ?= g++
+CXXFLAGS ?= -O2 -std=c++17 -Wall -Wextra -fext-numeric-literals
+LDLIBS   ?= -lquadmath
+
+all: rys_tmax rys_chebyshev
+
+rys_tmax: rys_tmax.cpp rys_quad.hpp
+	$(CXX) $(CXXFLAGS) -o $@ $< $(LDLIBS)
+
+rys_chebyshev: rys_chebyshev.cpp rys_quad.hpp
+	$(CXX) $(CXXFLAGS) -o $@ $< $(LDLIBS)
+
+run: rys_tmax
+	./rys_tmax
+
+verify: rys_tmax
+	./rys_tmax --verbose
+
+cheb: rys_chebyshev
+	./rys_chebyshev
+
+clean:
+	rm -f rys_tmax rys_chebyshev
+
+.PHONY: all run verify cheb clean

@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gtoint — (d_xx p_x|p_x s) をジェネレータの形へ：省略なしの組み替え</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper:#f4f6f8; --card:#ffffff; --ink:#16202b; --ink-soft:#48566880;
+    --mute:#566372; --hair:#d9dee4; --hair-soft:#e7ebef;
+    --accent:#0c7a82; --accent-2:#a8560c; --accent-dim:#0c7a821a; --glow:#0c7a8210;
+    --shadow:0 1px 2px #16202b0d, 0 8px 24px -12px #16202b1f;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Times New Roman",Georgia,serif;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono","Menlo","Cascadia Code",monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper:#0e141b; --card:#151d26; --ink:#e6ecf2; --ink-soft:#93a4b530;
+      --mute:#90a1b3; --hair:#263340; --hair-soft:#1d2833; --accent:#43d3da;
+      --accent-2:#e3a656; --accent-dim:#43d3da1f; --glow:#43d3da0d;
+      --shadow:0 1px 2px #0006, 0 12px 30px -14px #000a;
+    }
+  }
+  :root[data-theme="light"]{color-scheme:light;--paper:#f4f6f8;--card:#ffffff;--ink:#16202b;--mute:#566372;--hair:#d9dee4;--hair-soft:#e7ebef;--accent:#0c7a82;--accent-2:#a8560c;--accent-dim:#0c7a821a;--glow:#0c7a8210;--shadow:0 1px 2px #16202b0d,0 8px 24px -12px #16202b1f;}
+  :root[data-theme="dark"]{color-scheme:dark;--paper:#0e141b;--card:#151d26;--ink:#e6ecf2;--mute:#90a1b3;--hair:#263340;--hair-soft:#1d2833;--accent:#43d3da;--accent-2:#e3a656;--accent-dim:#43d3da1f;--glow:#43d3da0d;--shadow:0 1px 2px #0006,0 12px 30px -14px #000a;}
+
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font-family:var(--sans); line-height:1.68; -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility; }
+  .wrap { max-width:1000px; margin:0 auto; padding:0 24px; }
+  sub,sup { font-size:.64em; font-style:normal; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  code { font-family:var(--mono); font-size:.86em; color:var(--accent-2); background:color-mix(in srgb,var(--accent-2) 9%,transparent); padding:1px 6px; border-radius:5px; }
+
+  .topnav { border-bottom:1px solid var(--hair); background:var(--card); }
+  .topnav .wrap { display:flex; align-items:center; gap:10px; padding:14px 24px; font-size:.84rem; flex-wrap:wrap; }
+  .topnav .back { font-family:var(--mono); font-size:.78rem; color:var(--accent); }
+  .topnav .sep { color:var(--ink-soft); }
+  .topnav .here { color:var(--mute); font-family:var(--mono); font-size:.76rem; letter-spacing:.04em; }
+
+  header.hero { border-bottom:1px solid var(--hair); background:radial-gradient(120% 140% at 88% -10%,var(--glow),transparent 60%),radial-gradient(90% 120% at 0% 0%,var(--accent-dim),transparent 55%); }
+  .hero-inner { padding:60px 0 48px; }
+  .eyebrow { font-family:var(--mono); font-size:.74rem; letter-spacing:.22em; text-transform:uppercase; color:var(--accent); margin:0 0 20px; display:flex; align-items:center; gap:12px; }
+  .eyebrow::after { content:""; height:1px; flex:1; background:var(--hair); }
+  h1 { font-family:var(--serif); font-weight:600; font-size:clamp(1.9rem,4.4vw,2.95rem); line-height:1.08; letter-spacing:-.01em; margin:0 0 18px; text-wrap:balance; }
+  h1 em { color:var(--accent); font-style:italic; }
+  .lede { font-size:1.08rem; color:var(--mute); max-width:66ch; margin:0 0 28px; }
+  .eri-hero { display:inline-block; font-family:var(--serif); font-size:1.2rem; padding:16px 24px; background:var(--card); border:1px solid var(--hair); border-radius:12px; box-shadow:var(--shadow); }
+  .eri-hero .cap { display:block; font-family:var(--sans); font-size:.78rem; color:var(--mute); margin-top:8px; }
+
+  main { padding:34px 0 40px; }
+  .section-label { font-family:var(--mono); font-size:.7rem; letter-spacing:.18em; text-transform:uppercase; color:var(--accent); margin:44px 0 6px; display:flex; align-items:center; gap:12px; }
+  .section-label::before { content:""; width:26px; height:2px; background:var(--accent); }
+  h2.big { font-family:var(--serif); font-weight:600; font-size:1.7rem; margin:0 0 8px; letter-spacing:-.01em; }
+  .intro { color:var(--mute); font-size:.98rem; margin:0 0 18px; max-width:70ch; }
+
+  .calc { margin-top:18px; background:var(--card); border:1px solid var(--hair); border-radius:16px; box-shadow:var(--shadow); overflow:hidden; }
+  .calc-head { display:flex; gap:14px; align-items:center; padding:20px 26px 14px; border-bottom:1px solid var(--hair-soft); }
+  .calc-num { font-family:var(--mono); font-weight:600; font-size:.92rem; color:var(--accent); min-width:36px; height:36px; padding:0 9px; border-radius:10px; display:grid; place-items:center; background:var(--accent-dim); border:1px solid var(--hair-soft); flex:none; }
+  .calc-head h3 { font-family:var(--serif); font-size:1.24rem; margin:0; font-weight:600; letter-spacing:-.01em; }
+  .calc-body { padding:18px 26px 24px; }
+  .calc-body p { font-size:.95rem; margin:0 0 12px; }
+  .calc-body p:last-child { margin-bottom:0; }
+  .calc-body ul { margin:6px 0 12px; padding-left:18px; font-size:.93rem; line-height:1.65; }
+
+  .eqbox { font-family:var(--serif); font-size:1.08rem; padding:14px 18px; margin:2px 0 12px; background:var(--paper); border:1px solid var(--hair-soft); border-left:3px solid var(--accent); border-radius:8px; overflow-x:auto; }
+  .eqbox .cap { display:block; font-family:var(--sans); font-size:.78rem; font-style:normal; color:var(--mute); margin-top:6px; }
+  .eqbox.amber { border-left-color:var(--accent-2); }
+
+  .chip-row { display:flex; flex-wrap:wrap; gap:10px 12px; margin:2px 0 10px; }
+  .chip { font-size:.82rem; padding:6px 12px; border:1px solid var(--hair); border-radius:999px; background:var(--card); color:var(--mute); }
+  .chip b { color:var(--ink); font-weight:600; }
+
+  .callout { margin-top:16px; padding:15px 18px; border:1px solid var(--hair); border-left:3px solid var(--accent-2); border-radius:10px; background:color-mix(in srgb,var(--accent-2) 5%,transparent); font-size:.92rem; }
+  .callout.teal { border-left-color:var(--accent); background:color-mix(in srgb,var(--accent) 5%,transparent); }
+  .callout .t { font-family:var(--mono); font-size:.7rem; letter-spacing:.1em; text-transform:uppercase; color:var(--accent-2); margin:0 0 8px; }
+  .kx { text-transform:none; }
+  .callout.teal .t { color:var(--accent); }
+
+  .tbl-scroll { overflow-x:auto; border:1px solid var(--hair-soft); border-radius:10px; margin:8px 0 12px; }
+  table { border-collapse:collapse; width:100%; font-size:.86rem; min-width:520px; }
+  thead th { text-align:left; font-family:var(--mono); font-weight:600; font-size:.66rem; letter-spacing:.08em; text-transform:uppercase; color:var(--mute); padding:10px 14px; background:var(--paper); border-bottom:1px solid var(--hair); white-space:nowrap; }
+  tbody td { padding:9px 14px; border-bottom:1px solid var(--hair-soft); vertical-align:top; }
+  tbody tr:last-child td { border-bottom:none; }
+  tbody tr.dead td { color:var(--ink-soft); background:color-mix(in srgb,var(--mute) 6%,transparent); }
+  .zero { font-family:var(--mono); color:var(--accent); font-weight:600; }
+  .num { font-family:var(--mono); font-size:.8rem; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  td.role { color:var(--ink); }
+
+  .vec { font-family:var(--mono); font-size:.84rem; font-variant-numeric:tabular-nums; padding:9px 14px; background:var(--paper); border:1px solid var(--hair-soft); border-radius:8px; margin:0 0 8px; overflow-x:auto; white-space:nowrap; }
+  .vec b { color:var(--accent-2); font-weight:600; }
+  .vec .z { color:var(--accent); font-weight:700; }
+
+  .codebox { font-family:var(--mono); font-size:.8rem; line-height:1.7; padding:14px 18px; margin:2px 0 12px; background:var(--paper); border:1px solid var(--hair-soft); border-radius:8px; overflow-x:auto; white-space:pre; }
+  .codebox .c { color:var(--mute); }
+  .codebox b { color:var(--accent); font-weight:600; }
+
+  .m1 { color:var(--accent); font-weight:600; }
+  .m2 { color:var(--accent-2); font-weight:600; }
+
+  footer { border-top:1px solid var(--hair); padding:30px 0 58px; margin-top:52px; color:var(--mute); font-size:.84rem; }
+  .ref { font-size:.86rem; color:var(--mute); }
+  .reference-list { padding-left:1.5em; }
+  .reference-list li { margin-bottom:18px; padding-left:4px; }
+  .reference-list .doi { display:block; margin-top:4px; }
+  .reference-list a { overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="wrap">
+    <a class="back" href="index.html">gtoint ドキュメント</a>
+    <span class="sep">/</span>
+    <a class="back" href="phmd_method.html">二電子積分（ERI）：PH+MD</a>
+    <span class="sep">/</span>
+    <a class="back" href="dpps_example.html">(dp|ps) 計算例</a>
+    <span class="sep">/</span>
+    <span class="here">generator reorder</span>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap hero-inner">
+    <p class="eyebrow">恒等変形で機械の形へ &nbsp;·&nbsp; 省略なし</p>
+    <h1>同じ 8 項を、<em>ジェネレータの形</em>に組み替える</h1>
+    <p class="lede">
+      <a href="dpps_example.html">(dp|ps) 計算例</a>の B-5 で計算した成分 (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) を出発点に、
+      <strong>値を 1 ビットも変えない式変形だけ</strong>で、gtoint の生成カーネルが実行している
+      「h × ket 多項式」の形まで持っていきます。途中の式・数値を一切省略しません。
+    </p>
+    <div class="eri-hero">梯子の形（人間が理解する形）&nbsp; ⟶ 展開 ⟶ 仕分け ⟶ &nbsp;h の形（機械が実行する形）
+      <span class="cap">やることは「掛け算を全部開いて、bra だけに依存する因子でグループ分けし直す」—— それだけです。</span></div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- INTRODUCTION -->
+  <p class="section-label">はじめに</p>
+  <h2 class="big">このページは何をするのか — 目的と利点を先に</h2>
+  <p class="intro">本文は式変形が延々と続くので、<strong>何をやっているのか・何のためか・何が嬉しいのか</strong>を最初にまとめておきます。ここだけ読めば、各 STEP が「どこへ向かう作業なのか」が分かるはずです。</p>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">何を</span><h3>1 本の積分を「2 つの書き方」で計算し、間を全部見せる</h3></div>
+    <div class="calc-body">
+      <p>題材は二電子積分の 1 成分 (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)。これには 2 つの計算の仕方があります：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th></th><th>書き方 1：梯子の形</th><th class="kx">書き方 2：<span class="kx">h</span> の形</th></tr></thead>
+        <tbody>
+          <tr><td class="role"><b>誰の形か</b></td><td class="role">教科書・論文の形。<a href="dpps_example.html">(dp|ps) 計算例</a>の B-5 でやった方法</td><td class="role">gtoint の<strong>生成カーネル</strong>（<code>src/engine/generated/md_d_kern_ph_L4.cpp</code> など）が実際に実行している形</td></tr>
+          <tr><td class="role"><b>手順</b></td><td class="role">E 係数と R 積分を<strong>漸化式で数値として</strong>作り、8 項を掛けて足す</td><td class="role">あらかじめ用意された「h × ket 多項式」という<strong>5 本の積</strong>を足すだけ（その 5 本の正体は <a href="#five-pairs">STEP 5b</a> で導出。「あらかじめ用意」の意味は <a href="#baked-in">STEP 7c</a>：式の形が生成時に C++ へ焼き込み済み、ということ）</td></tr>
+          <tr><td class="role"><b>見た目</b></td><td class="role">E<sup>21</sup><sub>1</sub> = 0.0309…、R<sub>200</sub> = −0.1688… のような表</td><td class="role"><code>h3 += s10*b0;</code> のような謎めいたコード</td></tr>
+        </tbody>
+      </table></div>
+      <p style="margin:0">このページがやるのは、<strong>書き方 1 から書き方 2 までを、途中の式変形を 1 段も省略せずにつなぐこと</strong>です。使うのは「展開（分配法則で開く）」と「括り出し（共通因子でまとめる）」だけ —— つまり中学数学の恒等変形だけで、書き方 2 に到達できることを示します。値が変わっていないことは全ステップで数値照合します（最後は B-5 と全桁一致）。</p>
+    </div>
+  </div>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">なぜ</span><h3>教科書とコードの間の「失われた環」を埋めるため</h3></div>
+    <div class="calc-body">
+      <p>二電子積分は分子軌道計算で最も回数の多い計算なので、gtoint の PH+MD カーネルは<strong>実行時に漸化式を一切回さない</strong>設計を採っています。漸化式はコード生成の段階（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a>）で展開し尽くし、結果だけを C++ に焼き込む —— これが速さの土台です。</p>
+      <p>ところが、その生成されたソースを開くと：</p>
+      <div class="codebox">double h3 = 0.0;  <span class="c">// (m=1, j=0, sigma_b*sigma_b)</span>
+...
+h3 += s10 * b0;
+...
+result_rotated[0] += -3.0 * h17 * k8 - h46 * k31 + (-3.0 * h3 - 3.0 * h18) * (sigma_k - k5) - h34 * (6.0 * k8 - k26);</div>
+      <p class="ref" style="margin:-4px 0 12px">（<code>src/engine/generated/md_d_kern_ph_L4.cpp</code> の <code>compute_eri_2110_ph</code> から抜粋。最後の行の <code>result_rotated[0]</code> は、まさにこのページで扱う成分 (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) です。）</p>
+      <p><code>h3</code> とは何なのか、なぜこれで積分が出るのか、論文の E・R の漸化式とどう対応するのか —— <strong>コードを眺めても全く読み取れません</strong>。逆に教科書を読んでも、この形には辿り着けません。</p>
+      <p style="margin:0">このページの目的は、その<strong>教科書とコードの間の失われた環を、実際の数値で 1 成分ぶん完全に埋める</strong>ことです。読み終わると、生成カーネルの <code>h3</code> が「ρF₁σ<sub>b</sub>² のような <strong>bra 側だけの共有部品</strong>」であり、その定義がどの式変形から必然的に出てくるかが分かります。</p>
+    </div>
+  </div>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">利点</span><h3>この形にすると何が速くなるのか（結論の先出し）</h3></div>
+    <div class="calc-body">
+      <p>「同じ値になる並べ替え」にわざわざ変形する理由は 3 つあります。詳細は STEP 7 で示しますが、結論だけ先に：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>利点</th><th>内容</th><th>効き方</th></tr></thead>
+        <tbody>
+          <tr><td class="role"><b>① ket の仕事が bra ループから消える</b></td><td class="role">h は bra にしか依存しない部品なので、縮約基底の bra プリミティブループでは「h に足し込む」だけ。ket 側の多項式は<strong>ループの外で 1 回</strong></td><td class="role">縮約次数（プリミティブ本数）ぶんの掛け算が消える</td></tr>
+          <tr><td class="role"><b>② h が 54 成分で共有される</b></td><td class="role">54 個ある Cartesian 成分は、それぞれ数本の h を参照するが、その定義は成分間で重複だらけ。のべ 444 回の参照が<strong>51 個の h</strong> で足りる</td><td class="role">bra 側の仕事が 8.7 分の 1</td></tr>
+          <tr><td class="role"><b>③ 実行時の漸化式が消える</b></td><td class="role">E 表も R 表も実行時には作らない。残るのは Boys 関数 F<sub>m</sub> の計算と、分岐のない直線コードだけ</td><td class="role">表の構築コストがゼロに。コンパイラ最適化も効きやすい</td></tr>
+        </tbody>
+      </table></div>
+      <p style="margin:0">そして最重要の保証：<strong>これは近似ではありません</strong>。恒等変形なので値は 1 ビットも変わらず、実際に全ステップで数値一致を確認しながら進みます。</p>
+    </div>
+  </div>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">準備</span><h3>前提と、記号の早見表</h3></div>
+    <div class="calc-body">
+      <p><b>前提</b>：<a href="dpps_example.html">(dp|ps) 計算例</a>を先に読んでいることを想定しています。特に B-3（E の梯子）・B-4（R の梯子）・B-5（8 項の縮約）を頻繁に参照します。分子・基底・PH 回転後の幾何量もそのページと同一です。</p>
+      <p><b>記号の早見表</b>（すべて PH 回転後の座標系での量）：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>記号</th><th>定義</th><th>この例での値</th><th>誰に依存するか</th></tr></thead>
+        <tbody>
+          <tr><td class="num">σ<sub>b</sub></td><td class="role">1/(2p)、p = α<sub>A</sub>+α<sub>B</sub>（bra の指数和）</td><td class="num">0.17241379</td><td class="role">bra</td></tr>
+          <tr><td class="num">σ<sub>k</sub></td><td class="role">1/(2q)、q = α<sub>C</sub>+α<sub>D</sub>（ket の指数和）</td><td class="num">0.26315789</td><td class="role">ket</td></tr>
+          <tr><td class="num">QC<sub>x</sub></td><td class="role">ket 中心 Q から原子 C への x 成分</td><td class="num">0.42703224</td><td class="role">ket</td></tr>
+          <tr><td class="num">PQ<sub>x</sub></td><td class="role">bra 中心 P → ket 中心 Q の x 成分</td><td class="num">+0.260605</td><td class="role">ket（P<sub>x</sub>=0 のため）</td></tr>
+          <tr><td class="num">ρ, F<sub>m</sub></td><td class="role">ρ = pq/(p+q)、F<sub>m</sub> = Boys 関数（R の種）</td><td class="num">ρ = 1.147917</td><td class="role">bra と ket の両方</td></tr>
+          <tr><td class="num">E, R</td><td class="role">Hermite 展開係数／Hermite Coulomb 積分（漸化式で作る中間量）</td><td class="num">—</td><td class="role">STEP 4 で消滅する</td></tr>
+          <tr><td class="num"><b>h</b></td><td class="role"><strong>このページで導く主役</strong>：ρ<sup>m</sup>F<sub>m</sub> × σ<sub>b</sub> のべき（× PQ<sub>z</sub> のべき）という bra 側だけの共有部品</td><td class="num">—</td><td class="role">bra（だから共有できる）</td></tr>
+        </tbody>
+      </table></div>
+      <p style="margin:0"><b>道順</b>：STEP 0（出発点の式を B-5 と対応付ける）→ STEP 1（定数の棚上げ）→ STEP 2–3（E と R を式のまま求める）→ STEP 4（代入して全部開く）→ <strong>STEP 5（bra 側因子で仕分ける — 核心）</strong>→ STEP 6（数値で閉じる）→ STEP 7（なぜ速いか）。</p>
+    </div>
+  </div>
+
+  <!-- STEP 0 -->
+  <p class="section-label">STEP 0</p>
+  <h2 class="big">出発点：B-5 の式を、数値ではなく記号のまま書く</h2>
+  <p class="intro">B-5 では E と R に数値を入れてから足しました。今回は<strong>数値を入れるのを我慢して</strong>、式のまま進めます。これがジェネレータの発想の転換のすべてです。</p>
+
+  <div class="calc">
+    <div class="calc-body">
+      <p>まず B-5 の表を思い出します。あの表の各行は次の掛け算でした（u = v = μ = ν = 0 に固定済みなので、動く添字は t = 0…3 と τ = 0…1 だけ）：</p>
+      <div class="eqbox">B-5 の 1 行 = E<sup>bra</sup><sub>t00</sub> × E<sup>ket</sup><sub>τ00</sub> × (−1)<sup>τ</sup> × R<sub>t+τ,0,0</sub></div>
+      <p>8 行のうち t = 0, 2 の 4 行は E<sup>bra</sup> = 0 で消滅し、<strong>生き残ったのは t = 1, 3 の 4 行</strong>でした。この 4 行を、(t, τ) の値を入れて 1 行ずつ記号で書き下ろします：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th class="kx">B-5 の行 (t, τ)</th><th>記号で書くと</th><th class="kx">(−1)<sup>τ</sup></th><th>B-5 での掛け算（数値）</th><th>B-5 の寄与</th></tr></thead>
+        <tbody>
+          <tr><td class="num">(1, 0)</td><td class="num">E<sup>bra</sup><sub>100</sub> · E<sup>ket</sup><sub>000</sub> · R<sub>100</sub></td><td class="num">＋</td><td class="num">(+3.0950e−02)(+7.4481e−02)(−4.6895e−02)</td><td class="num">−1.081012e−04</td></tr>
+          <tr><td class="num">(1, 1)</td><td class="num">E<sup>bra</sup><sub>100</sub> · E<sup>ket</sup><sub>100</sub> · R<sub>200</sub></td><td class="num">−</td><td class="num">−(+3.0950e−02)(+4.5899e−02)(−1.6883e−01)</td><td class="num">+2.398417e−04</td></tr>
+          <tr><td class="num">(3, 0)</td><td class="num">E<sup>bra</sup><sub>300</sub> · E<sup>ket</sup><sub>000</sub> · R<sub>300</sub></td><td class="num">＋</td><td class="num">(+1.7787e−03)(+7.4481e−02)(+1.2419e−01)</td><td class="num">+1.645280e−05</td></tr>
+          <tr><td class="num">(3, 1)</td><td class="num">E<sup>bra</sup><sub>300</sub> · E<sup>ket</sup><sub>100</sub> · R<sub>400</sub></td><td class="num">−</td><td class="num">−(+1.7787e−03)(+4.5899e−02)(+4.0686e−01)</td><td class="num">−3.321658e−05</td></tr>
+        </tbody>
+      </table></div>
+      <p>次に、3 次元の E を x 方向の成分で書き換えます。B-5 の E<sup>bra</sup><sub>t00</sub> は「x 方向の E<sup>21</sup><sub>t</sub> × y・z 方向の種」、E<sup>ket</sup><sub>τ00</sub> は「x 方向の E<sup>10</sup><sub>τ</sub> × y・z 方向の種」でした（この成分は x にしかべきが無いため）。y・z の種は定数なので、いったん脇に置くと：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>B-5 の記法</th><th class="kx">＝ x 方向 × 定数（種）</th><th>数値で確認</th></tr></thead>
+        <tbody>
+          <tr><td class="num">E<sup>bra</sup><sub>100</sub></td><td class="num">E<sup>21</sup><sub>1</sub> × K<sub>AB</sub></td><td class="num">0.08917955 × 0.347054 = 3.0950e−02 ✓</td></tr>
+          <tr><td class="num">E<sup>bra</sup><sub>300</sub></td><td class="num">E<sup>21</sup><sub>3</sub> × K<sub>AB</sub></td><td class="num">0.00512526 × 0.347054 = 1.7787e−03 ✓</td></tr>
+          <tr><td class="num">E<sup>ket</sup><sub>000</sub></td><td class="num">E<sup>10</sup><sub>0</sub> × K<sub>CD</sub> = QC<sub>x</sub> × K<sub>CD</sub></td><td class="num">0.42703224 × 0.17441534 = 7.4481e−02 ✓</td></tr>
+          <tr><td class="num">E<sup>ket</sup><sub>100</sub></td><td class="num">E<sup>10</sup><sub>1</sub> × K<sub>CD</sub> = σ<sub>k</sub> × K<sub>CD</sub></td><td class="num">0.26315789 × 0.17441534 = 4.5899e−02 ✓</td></tr>
+        </tbody>
+      </table></div>
+      <p>ここから 1 本の式にまとめます。省略せずに 4 段階で：</p>
+
+      <p><b>① 4 行を、符号（(−1)<sup>τ</sup>）付きでそのまま足す</b>（B-5 の Σ はこの和のことでした）：</p>
+      <div class="eqbox">B-5 の Σ = E<sup>bra</sup><sub>100</sub>·E<sup>ket</sup><sub>000</sub>·R<sub>100</sub> − E<sup>bra</sup><sub>100</sub>·E<sup>ket</sup><sub>100</sub>·R<sub>200</sub> + E<sup>bra</sup><sub>300</sub>·E<sup>ket</sup><sub>000</sub>·R<sub>300</sub> − E<sup>bra</sup><sub>300</sub>·E<sup>ket</sup><sub>100</sub>·R<sub>400</sub>
+        <span class="cap">第 1 項 =（1,0）行、第 2 項 =（1,1）行、第 3 項 =（3,0）行、第 4 項 =（3,1）行。マイナスは τ = 1 の行の (−1)<sup>τ</sup>。</span></div>
+
+      <p><b>② 変換表を代入する</b>（E<sup>bra</sup><sub>100</sub> = E<sup>21</sup><sub>1</sub>·K<sub>AB</sub> など、4 個の因子を全部置き換える）：</p>
+      <div class="eqbox">B-5 の Σ = (E<sup>21</sup><sub>1</sub>·K<sub>AB</sub>)(E<sup>10</sup><sub>0</sub>·K<sub>CD</sub>)·R<sub>100</sub> − (E<sup>21</sup><sub>1</sub>·K<sub>AB</sub>)(E<sup>10</sup><sub>1</sub>·K<sub>CD</sub>)·R<sub>200</sub><br>
+        　　　　 + (E<sup>21</sup><sub>3</sub>·K<sub>AB</sub>)(E<sup>10</sup><sub>0</sub>·K<sub>CD</sub>)·R<sub>300</sub> − (E<sup>21</sup><sub>3</sub>·K<sub>AB</sub>)(E<sup>10</sup><sub>1</sub>·K<sub>CD</sub>)·R<sub>400</sub></div>
+
+      <p><b>③ 4 項すべてに K<sub>AB</sub>·K<sub>CD</sub> が 1 回ずつ掛かっている</b>ので、分配法則の逆で前へ括り出す：</p>
+      <div class="eqbox">B-5 の Σ = K<sub>AB</sub>·K<sub>CD</sub> × [ E<sup>21</sup><sub>1</sub>·E<sup>10</sup><sub>0</sub>·R<sub>100</sub> − E<sup>21</sup><sub>1</sub>·E<sup>10</sup><sub>1</sub>·R<sub>200</sub> + E<sup>21</sup><sub>3</sub>·E<sup>10</sup><sub>0</sub>·R<sub>300</sub> − E<sup>21</sup><sub>3</sub>·E<sup>10</sup><sub>1</sub>·R<sub>400</sub> ]</div>
+
+      <p><b>④ 角括弧の中を、E<sup>21</sup><sub>1</sub>（第 1・2 項）と E<sup>21</sup><sub>3</sub>（第 3・4 項）でそれぞれ括る</b>。この角括弧の中身を、このページでは「和」と呼びます：</p>
+      <div class="eqbox">和 = <span style="color:var(--accent)">E<sup>21</sup><sub>1</sub></span> · [ <span style="color:var(--accent)">E<sup>10</sup><sub>0</sub>·R<sub>100</sub></span><sub>（1,0 行）</sub> <span style="color:var(--accent)">− E<sup>10</sup><sub>1</sub>·R<sub>200</sub></span><sub>（1,1 行）</sub> ] + <span style="color:var(--accent-2)">E<sup>21</sup><sub>3</sub></span> · [ <span style="color:var(--accent-2)">E<sup>10</sup><sub>0</sub>·R<sub>300</sub></span><sub>（3,0 行）</sub> <span style="color:var(--accent-2)">− E<sup>10</sup><sub>1</sub>·R<sub>400</sub></span><sub>（3,1 行）</sub> ]
+        <span class="cap">つまり <b>B-5 の Σ = K<sub>AB</sub>·K<sub>CD</sub> × 和</b>。括り出した K<sub>AB</sub>·K<sub>CD</sub> は STEP 1 の scale に合流します（scale = 前因子 × K<sub>AB</sub> × K<sub>CD</sub> だったのはこのため）。</span></div>
+      <div class="callout teal">
+        <p class="t">数値のつながりも 1 行ずつ確認</p>
+        <p style="margin:0">この式の各項に STEP 2〜3 の値を入れると、<strong>× K<sub>AB</sub>·K<sub>CD</sub>（= 0.34705366 × 0.17441534 = 0.060531484）で B-5 の各行の寄与にぴったり戻ります</strong>：</p>
+        <div class="tbl-scroll" style="margin-top:8px"><table>
+          <thead><tr><th>項</th><th>このページでの値</th><th>× K<sub>AB</sub>K<sub>CD</sub></th><th>B-5 の寄与</th></tr></thead>
+          <tbody>
+            <tr><td class="num">E<sup>21</sup><sub>1</sub>·E<sup>10</sup><sub>0</sub>·R<sub>100</sub></td><td class="num">−1.7858669186e−03</td><td class="num">−1.0810117e−04</td><td class="num">−1.081012e−04 ✓</td></tr>
+            <tr><td class="num">−E<sup>21</sup><sub>1</sub>·E<sup>10</sup><sub>1</sub>·R<sub>200</sub></td><td class="num">+3.9622640716e−03</td><td class="num">+2.3984172e−04</td><td class="num">+2.398417e−04 ✓</td></tr>
+            <tr><td class="num">E<sup>21</sup><sub>3</sub>·E<sup>10</sup><sub>0</sub>·R<sub>300</sub></td><td class="num">+2.7180567030e−04</td><td class="num">+1.6452801e−05</td><td class="num">+1.645280e−05 ✓</td></tr>
+            <tr><td class="num">−E<sup>21</sup><sub>3</sub>·E<sup>10</sup><sub>1</sub>·R<sub>400</sub></td><td class="num">−5.4874880996e−04</td><td class="num">−3.3216580e−05</td><td class="num">−3.321658e−05 ✓</td></tr>
+          </tbody>
+        </table></div>
+        <p style="margin:8px 0 0">和のレベルでも閉じます：「和」= +1.8994540134e−03（STEP 4 で計算する値）に K<sub>AB</sub>·K<sub>CD</sub> = 0.060531484 を掛けると <b class="num">+1.1497677e−04</b> —— B-5 の Σ（+1.14976770e−04）と一致します。</p>
+      </div>
+      <p style="margin:12px 0 0">これで出発点の式と B-5 の対応が 1 行ずつ取れました。ここから <strong>E と R を「値」ではなく「式」として求め</strong>、この 4 項に代入して全部展開します。</p>
+    </div>
+  </div>
+
+  <!-- STEP 1 -->
+  <p class="section-label">STEP 1</p>
+  <h2 class="big">規約をひとつだけ変える：種 = 1、定数は最後にまとめて</h2>
+  <p class="intro">ジェネレータは E の種を K<sub>AB</sub> ではなく 1 とし、K<sub>AB</sub>・K<sub>CD</sub>・前因子をまとめて最後に掛けます（実カーネルでは <code>pf</code> がこの役）。値は変わりません — 定数を掛けるタイミングの違いだけです。</p>
+
+  <div class="calc">
+    <div class="calc-body">
+      <div class="chip-row">
+        <span class="chip">scale = 前因子 × K<sub>AB</sub> × K<sub>CD</sub> = 2.89822741 × 0.34705366 × 0.17441534 = <b>0.17543401</b></span>
+      </div>
+      <p style="margin:0">以降の E は種 1 で計算するので、B-3 の数値（K 込み）とは K の分だけずれます。最後に scale を掛けた瞬間に B-5 の値へ戻ることを STEP 6 で確認します。</p>
+    </div>
+  </div>
+
+  <!-- STEP 2 -->
+  <p class="section-label">STEP 2</p>
+  <h2 class="big">E の梯子を「式のまま」登る — σ<sub>b</sub> だけの式になる</h2>
+  <p class="intro">PH フレームでは PA<sub>x</sub> = PB<sub>x</sub> = 0。種を 1 にすると、bra x 方向の梯子は数値ではなく<strong>σ<sub>b</sub> = 1/(2p) のべきだけの式</strong>として登れます。</p>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">2a</span><h3>bra x 方向：E<sup>21</sup><sub>1</sub> = 3σ<sub>b</sub>²、E<sup>21</sup><sub>3</sub> = σ<sub>b</sub>³</h3></div>
+    <div class="calc-body">
+      <p>B-3 と同じ梯子を、数値の代わりに記号で。真ん中の項（PA<sub>x</sub>・PB<sub>x</sub> の項）はゼロなので書きません：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>段</th><th>漸化式に記号を代入</th><th>結果（式）</th></tr></thead>
+        <tbody>
+          <tr><td class="num">E<sup>00</sup><sub>0</sub></td><td class="num" style="color:var(--mute)">種（規約により 1）</td><td class="num">1</td></tr>
+          <tr class="dead"><td class="num">E<sup>10</sup><sub>0</sub></td><td class="num">σ<sub>b</sub>·E<sup>00</sup><sub>−1</sub> + 1·E<sup>00</sup><sub>1</sub> = 0 + 0</td><td class="num zero">0</td></tr>
+          <tr><td class="num">E<sup>10</sup><sub>1</sub></td><td class="num">σ<sub>b</sub>·E<sup>00</sup><sub>0</sub> = σ<sub>b</sub>·1</td><td class="num">σ<sub>b</sub></td></tr>
+          <tr><td class="num">E<sup>20</sup><sub>0</sub></td><td class="num">1·E<sup>10</sup><sub>1</sub></td><td class="num">σ<sub>b</sub></td></tr>
+          <tr class="dead"><td class="num">E<sup>20</sup><sub>1</sub></td><td class="num">σ<sub>b</sub>·E<sup>10</sup><sub>0</sub>(=0) + 2·E<sup>10</sup><sub>2</sub>(=0)</td><td class="num zero">0</td></tr>
+          <tr><td class="num">E<sup>20</sup><sub>2</sub></td><td class="num">σ<sub>b</sub>·E<sup>10</sup><sub>1</sub> = σ<sub>b</sub>·σ<sub>b</sub></td><td class="num">σ<sub>b</sub>²</td></tr>
+          <tr class="dead"><td class="num">E<sup>21</sup><sub>0</sub></td><td class="num">1·E<sup>20</sup><sub>1</sub>(=0)</td><td class="num zero">0</td></tr>
+          <tr><td class="num"><b>E<sup>21</sup><sub>1</sub></b></td><td class="num">σ<sub>b</sub>·E<sup>20</sup><sub>0</sub> + 2·E<sup>20</sup><sub>2</sub> = σ<sub>b</sub>² + 2σ<sub>b</sub>²</td><td class="num"><b>3σ<sub>b</sub>²</b></td></tr>
+          <tr class="dead"><td class="num">E<sup>21</sup><sub>2</sub></td><td class="num">σ<sub>b</sub>·E<sup>20</sup><sub>1</sub>(=0) + 3·E<sup>20</sup><sub>3</sub>(=0)</td><td class="num zero">0</td></tr>
+          <tr><td class="num"><b>E<sup>21</sup><sub>3</sub></b></td><td class="num">σ<sub>b</sub>·E<sup>20</sup><sub>2</sub> = σ<sub>b</sub>·σ<sub>b</sub>²</td><td class="num"><b>σ<sub>b</sub>³</b></td></tr>
+        </tbody>
+      </table></div>
+      <p>数値照合（σ<sub>b</sub> = 0.17241379）：</p>
+      <p class="vec">3σ<sub>b</sub>² = 3 × 0.02972652 = <b>0.08917955</b>　← B-3 の E<sup>21</sup><sub>1</sub> と完全一致（PH フレームは K<sup>x</sup><sub>AB</sub>=1 なので規約差も出ない）</p>
+      <p class="vec">σ<sub>b</sub>³ = <b>0.00512526</b>　← B-3 の E<sup>21</sup><sub>3</sub> と完全一致</p>
+      <p style="margin:0">B-3 で数値の列に見えていたものの正体は、<strong>こんなに単純な式</strong>だったわけです。数値で登ると毎回計算し直しですが、式で登れば「3σ<sub>b</sub>² と σ<sub>b</sub>³」という結果を<strong>コードに焼き込んで再利用</strong>できます。</p>
+    </div>
+  </div>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">2b</span><h3>ket x 方向：E<sup>10</sup><sub>0</sub> = QC<sub>x</sub>、E<sup>10</sup><sub>1</sub> = σ<sub>k</sub></h3></div>
+    <div class="calc-body">
+      <p>ket は QC<sub>x</sub> ≠ 0 なので真ん中の項が生きますが、1 段だけなのでやはり単純です：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>段</th><th>漸化式に記号を代入</th><th>結果（式）</th><th>数値</th></tr></thead>
+        <tbody>
+          <tr><td class="num">E<sup>00</sup><sub>0</sub></td><td class="num" style="color:var(--mute)">種（規約により 1）</td><td class="num">1</td><td class="num">1</td></tr>
+          <tr><td class="num">E<sup>10</sup><sub>0</sub></td><td class="num">QC<sub>x</sub>·E<sup>00</sup><sub>0</sub></td><td class="num"><b>QC<sub>x</sub></b></td><td class="num">0.42703224</td></tr>
+          <tr><td class="num">E<sup>10</sup><sub>1</sub></td><td class="num">σ<sub>k</sub>·E<sup>00</sup><sub>0</sub></td><td class="num"><b>σ<sub>k</sub></b></td><td class="num">0.26315789</td></tr>
+        </tbody>
+      </table></div>
+      <p style="margin:0"><span class="ref">B-3 の数値（0.23577978, 0.14529889）と違って見えるのは、B-3 が種に K<sup>x</sup><sub>CD</sub> = 0.552136 を含めていたためです。確認：QC<sub>x</sub> × K<sup>x</sup><sub>CD</sub> = 0.42703224 × 0.552136 = 0.23577978 ✓。この K は STEP 1 の scale に回してあります。</span></p>
+    </div>
+  </div>
+
+  <!-- STEP 3 -->
+  <p class="section-label">STEP 3</p>
+  <h2 class="big">R も「式のまま」展開する — ρ<sup>m</sup>F<sub>m</sub> と PQ<sub>x</sub> の式になる</h2>
+  <p class="intro">B-4 で数値で登った R の梯子を、種 R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup>F<sub>m</sub> から記号で登り直します。</p>
+
+  <div class="calc">
+    <div class="calc-body">
+      <p>漸化式 R<sup>(m)</sup><sub>t+1,0,0</sub> = PQ<sub>x</sub>·R<sup>(m+1)</sup><sub>t,0,0</sub> + t·R<sup>(m+1)</sup><sub>t−1,0,0</sub> に種を代入していくと：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>段</th><th>展開（途中式）</th><th>結果（式）</th><th>数値照合（B-4 の値）</th></tr></thead>
+        <tbody>
+          <tr><td class="num">R<sub>100</sub></td><td class="num">PQ<sub>x</sub>·R<sup>(1)</sup><sub>000</sub> = PQ<sub>x</sub>·(−2ρ)F₁</td><td class="num"><b>−2ρ·PQ<sub>x</sub>·F₁</b></td><td class="num">−0.04689463 ✓</td></tr>
+          <tr><td class="num">R<sub>200</sub></td><td class="num">PQ<sub>x</sub>·R<sup>(1)</sup><sub>100</sub> + 1·R<sup>(1)</sup><sub>000</sub> = PQ<sub>x</sub>·[PQ<sub>x</sub>(−2ρ)²F₂] + (−2ρ)F₁</td><td class="num"><b>4ρ²PQ<sub>x</sub>²F₂ − 2ρF₁</b></td><td class="num">−0.16883471 ✓</td></tr>
+          <tr><td class="num">R<sub>300</sub></td><td class="num">PQ<sub>x</sub>·R<sup>(1)</sup><sub>200</sub> + 2·R<sup>(1)</sup><sub>100</sub> = PQ<sub>x</sub>[PQ<sub>x</sub>²(−2ρ)³F₃ + (−2ρ)²F₂] + 2PQ<sub>x</sub>(−2ρ)²F₂</td><td class="num"><b>−8ρ³PQ<sub>x</sub>³F₃ + 12ρ²PQ<sub>x</sub>F₂</b></td><td class="num">+0.12418863 ✓</td></tr>
+          <tr><td class="num">R<sub>400</sub></td><td class="num">PQ<sub>x</sub>·R<sup>(1)</sup><sub>300</sub> + 3·R<sup>(1)</sup><sub>200</sub>（同様に開く）</td><td class="num"><b>16ρ⁴PQ<sub>x</sub>⁴F₄ − 48ρ³PQ<sub>x</sub>²F₃ + 12ρ²F₂</b></td><td class="num">+0.40685642 ✓</td></tr>
+        </tbody>
+      </table></div>
+      <p>数値照合に使った値：ρ = 1.147917、PQ<sub>x</sub> = +0.260605、F₁ = 0.07837893、F₂ = 0.03103672、F₃ = 0.01731582、F₄ = 0.01148567（T = 2.913554）。</p>
+      <p style="margin:0">大事な観察：<strong>どの R も「（整数係数）× PQ<sub>x</sub> のべき × ρ<sup>m</sup>F<sub>m</sub>」の和</strong>という形をしています。ρ のべきが必ず F の次数 m と一致するのは、種 (−2ρ)<sup>m</sup>F<sub>m</sub> で ρ と F が対で生まれ、漸化式が両者を切り離さないから。ジェネレータはこの不変量を検査しており、破れていれば生成を中断します（<code>tools/phmd_cse_prototype.py</code> の <code>decompose_monomial</code>）。</p>
+    </div>
+  </div>
+
+  <!-- STEP 4 -->
+  <p class="section-label">STEP 4</p>
+  <h2 class="big">代入して、分配法則で全部開く — 8 個の単項式</h2>
+  <p class="intro">STEP 0 の 4 項に、STEP 2〜3 の式を代入して掛け算をすべて開きます。ここが「展開」の本体です。</p>
+
+  <div class="calc">
+    <div class="calc-body">
+      <p>4 項それぞれがどう開けるか、1 項ずつ：</p>
+      <div class="eqbox">(t=1, τ=0)：3σ<sub>b</sub>²·QC<sub>x</sub>·R<sub>100</sub> = 3σ<sub>b</sub>²·QC<sub>x</sub>·(−2ρPQ<sub>x</sub>F₁) = <span class="m1">−6σ<sub>b</sub>²·QC<sub>x</sub>·PQ<sub>x</sub>·ρF₁</span></div>
+      <div class="eqbox">(t=1, τ=1)：−3σ<sub>b</sub>²·σ<sub>k</sub>·R<sub>200</sub> = −3σ<sub>b</sub>²σ<sub>k</sub>·(4ρ²PQ<sub>x</sub>²F₂ − 2ρF₁) = <span class="m1">−12σ<sub>b</sub>²·σ<sub>k</sub>·PQ<sub>x</sub>²·ρ²F₂</span> <span class="m1">+ 6σ<sub>b</sub>²·σ<sub>k</sub>·ρF₁</span></div>
+      <div class="eqbox">(t=3, τ=0)：σ<sub>b</sub>³·QC<sub>x</sub>·R<sub>300</sub> = σ<sub>b</sub>³QC<sub>x</sub>·(−8ρ³PQ<sub>x</sub>³F₃ + 12ρ²PQ<sub>x</sub>F₂) = <span class="m2">−8σ<sub>b</sub>³·QC<sub>x</sub>·PQ<sub>x</sub>³·ρ³F₃</span> <span class="m2">+ 12σ<sub>b</sub>³·QC<sub>x</sub>·PQ<sub>x</sub>·ρ²F₂</span></div>
+      <div class="eqbox">(t=3, τ=1)：−σ<sub>b</sub>³·σ<sub>k</sub>·R<sub>400</sub> = −σ<sub>b</sub>³σ<sub>k</sub>·(16ρ⁴PQ<sub>x</sub>⁴F₄ − 48ρ³PQ<sub>x</sub>²F₃ + 12ρ²F₂)<br>
+      　　　　　 = <span class="m2">−16σ<sub>b</sub>³·σ<sub>k</sub>·PQ<sub>x</sub>⁴·ρ⁴F₄</span> <span class="m2">+ 48σ<sub>b</sub>³·σ<sub>k</sub>·PQ<sub>x</sub>²·ρ³F₃</span> <span class="m2">− 12σ<sub>b</sub>³·σ<sub>k</sub>·ρ²F₂</span></div>
+      <p>合計 <strong>8 個の単項式</strong>が出ました。全部並べて数値も付けます：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>#</th><th>単項式</th><th>出どころ</th><th>数値</th></tr></thead>
+        <tbody>
+          <tr><td class="num">1</td><td class="num">−6 σ<sub>b</sub>²·QC<sub>x</sub>·PQ<sub>x</sub> · ρF₁</td><td class="num">(1,0)</td><td class="num">−1.7858669186e−03</td></tr>
+          <tr><td class="num">2</td><td class="num">+6 σ<sub>b</sub>²·σ<sub>k</sub> · ρF₁</td><td class="num">(1,1)</td><td class="num">+4.2230025687e−03</td></tr>
+          <tr><td class="num">3</td><td class="num">−12 σ<sub>b</sub>²·σ<sub>k</sub>·PQ<sub>x</sub>² · ρ²F₂</td><td class="num">(1,1)</td><td class="num">−2.6073849715e−04</td></tr>
+          <tr><td class="num">4</td><td class="num">+12 σ<sub>b</sub>³·QC<sub>x</sub>·PQ<sub>x</sub> · ρ²F₂</td><td class="num">(3,0)</td><td class="num">+2.7992258873e−04</td></tr>
+          <tr><td class="num">5</td><td class="num">−12 σ<sub>b</sub>³·σ<sub>k</sub> · ρ²F₂</td><td class="num">(3,1)</td><td class="num">−6.6192715647e−04</td></tr>
+          <tr><td class="num">6</td><td class="num">−8 σ<sub>b</sub>³·QC<sub>x</sub>·PQ<sub>x</sub>³ · ρ³F₃</td><td class="num">(3,0)</td><td class="num">−8.1169184284e−06</td></tr>
+          <tr><td class="num">7</td><td class="num">+48 σ<sub>b</sub>³·σ<sub>k</sub>·PQ<sub>x</sub>² · ρ³F₃</td><td class="num">(3,1)</td><td class="num">+1.1516345485e−04</td></tr>
+          <tr><td class="num">8</td><td class="num">−16 σ<sub>b</sub>³·σ<sub>k</sub>·PQ<sub>x</sub>⁴ · ρ⁴F₄</td><td class="num">(3,1)</td><td class="num">−1.9851083376e−06</td></tr>
+          <tr><td colspan="3" style="text-align:right"><b>8 個の和</b></td><td class="num"><b>+1.8994540134e−03</b></td></tr>
+        </tbody>
+      </table></div>
+      <div class="callout teal">
+        <p class="t">検算</p>
+        <p style="margin:0">梯子順（B-5 と同じ計算を種=1 規約で）の和も <b class="num">+1.8994540134e−03</b>。差は <b class="num">4.3e−19</b> —— 展開は<strong>純粋な恒等変形</strong>で、値は変わっていません。</p>
+      </div>
+      <p style="margin:8px 0 0">この 8 個には、もう E も R も出てきません。<strong>梯子の中間値（E<sup>21</sup><sub>1</sub> や R<sub>200</sub>）は展開の過程で消滅しました</strong>。残ったのは幾何量（σ<sub>b</sub>, σ<sub>k</sub>, QC<sub>x</sub>, PQ<sub>x</sub>）と Boys 関数（ρ<sup>m</sup>F<sub>m</sub>）だけです。</p>
+    </div>
+  </div>
+
+  <!-- STEP 5 -->
+  <p class="section-label">STEP 5</p>
+  <h2 class="big">仕分けする — ここがジェネレータの核心</h2>
+  <p class="intro">8 個の単項式を、そのまま足しても同じ値です。でもジェネレータは足す前に<strong>「bra 側の因子」で仕分け</strong>します。この一手にすべての意味が詰まっています。</p>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">5a</span><h3>仕分けの基準：どの変数が「誰の担当」か</h3></div>
+    <div class="calc-body">
+      <p>8 個の単項式に登場する変数を、何に依存するかで色分けします：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>変数</th><th>依存先</th><th>理由</th></tr></thead>
+        <tbody>
+          <tr><td class="num">σ<sub>b</sub> = 1/(2p)</td><td class="role"><b>bra</b> のプリミティブ（指数 α<sub>A</sub>, α<sub>B</sub>）</td><td class="role">p = α<sub>A</sub>+α<sub>B</sub></td></tr>
+          <tr><td class="num">ρ<sup>m</sup>F<sub>m</sub>(T)</td><td class="role"><b>bra と ket の両方</b></td><td class="role">ρ = pq/(p+q)、T = ρ|PQ|²</td></tr>
+          <tr><td class="num">σ<sub>k</sub>, QC<sub>x</sub>, QD<sub>x</sub>, QC<sub>z</sub>, QD<sub>z</sub></td><td class="role"><b>ket</b> のプリミティブだけ</td><td class="role">q, Q は ket 側で閉じる</td></tr>
+          <tr><td class="num"><b>PQ<sub>x</sub></b>, <b>PQ<sub>y</sub></b></td><td class="role"><b>ket</b> のプリミティブだけ！</td><td class="role">PH フレームでは P<sub>x</sub> = P<sub>y</sub> = 0 なので PQ<sub>x</sub> = −Q<sub>x</sub>、PQ<sub>y</sub> = −Q<sub>y</sub>。<strong>bra が消えている</strong></td></tr>
+          <tr><td class="num">PQ<sub>z</sub></td><td class="role">bra と ket の両方</td><td class="role">P<sub>z</sub> ≠ 0 なので混ざる（今回の成分には現れない）</td></tr>
+        </tbody>
+      </table></div>
+      <div class="callout">
+        <p class="t">PH 回転の隠れた貢献</p>
+        <p style="margin:0">PQ<sub>x</sub>・PQ<sub>y</sub> が <strong>ket 専用の変数になる</strong>のは PH 回転のおかげです（P が z 軸上に固定され P<sub>x</sub> = P<sub>y</sub> = 0）。回転しない座標系では PQ の 3 成分すべてが bra と ket の両方に依存し、この後の仕分けが効かなくなります。「ゼロを作る」だけでなく<strong>「変数の担当を分離する」</strong>のが PH 回転のもう一つの仕事です。</p>
+      </div>
+      <p style="margin:0">仕分けのルール：各単項式を <strong>h 部分（σ<sub>b</sub> のべき × ρ<sup>m</sup>F<sub>m</sub> × PQ<sub>z</sub><sup>j</sup>）</strong> と <strong>ket 部分（残り全部）</strong>に切ります。h 部分が同じ単項式は同じグループへ。</p>
+    </div>
+  </div>
+
+  <div class="calc" id="five-pairs">
+    <div class="calc-head"><span class="calc-num">5b</span><h3>実際に仕分ける：8 個 → 5 グループ</h3></div>
+    <div class="calc-body">
+      <p>8 個の単項式の h 部分を見ると、異なるのは <strong>(ρF₁, σ<sub>b</sub>²)、(ρ²F₂, σ<sub>b</sub>²)、(ρ²F₂, σ<sub>b</sub>³)、(ρ³F₃, σ<sub>b</sub>³)、(ρ⁴F₄, σ<sub>b</sub>³) の 5 種類</strong>だけです。仕分けて、各グループの ket 部分を括り出します：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th class="kx">グループ（<span class="kx">h</span> の定義）</th><th>入る単項式</th><th>括り出した ket 多項式</th></tr></thead>
+        <tbody>
+          <tr><td class="num"><b>h₁</b> = ρF₁·σ<sub>b</sub>²</td><td class="num">#1, #2</td><td class="num">6σ<sub>k</sub> − 6·QC<sub>x</sub>·PQ<sub>x</sub></td></tr>
+          <tr><td class="num"><b>h₂</b> = ρ²F₂·σ<sub>b</sub>²</td><td class="num">#3</td><td class="num">−12σ<sub>k</sub>·PQ<sub>x</sub>²</td></tr>
+          <tr><td class="num"><b>h₃</b> = ρ²F₂·σ<sub>b</sub>³</td><td class="num">#4, #5</td><td class="num">12·QC<sub>x</sub>·PQ<sub>x</sub> − 12σ<sub>k</sub></td></tr>
+          <tr><td class="num"><b>h₄</b> = ρ³F₃·σ<sub>b</sub>³</td><td class="num">#6, #7</td><td class="num">48σ<sub>k</sub>·PQ<sub>x</sub>² − 8·QC<sub>x</sub>·PQ<sub>x</sub>³</td></tr>
+          <tr><td class="num"><b>h₅</b> = ρ⁴F₄·σ<sub>b</sub>³</td><td class="num">#8</td><td class="num">−16σ<sub>k</sub>·PQ<sub>x</sub>⁴</td></tr>
+        </tbody>
+      </table></div>
+      <div class="eqbox amber">和 = h₁·(6σ<sub>k</sub> − 6QC<sub>x</sub>PQ<sub>x</sub>) + h₂·(−12σ<sub>k</sub>PQ<sub>x</sub>²) + h₃·(12QC<sub>x</sub>PQ<sub>x</sub> − 12σ<sub>k</sub>) + h₄·(48σ<sub>k</sub>PQ<sub>x</sub>² − 8QC<sub>x</sub>PQ<sub>x</sub>³) + h₅·(−16σ<sub>k</sub>PQ<sub>x</sub>⁴)
+        <span class="cap">これが <a href="dpps_example.html">(dp|ps) 計算例</a> D-1 の表に出ていた「5 本の h × ket 多項式」の正体です。単なる分配法則の逆（因数の括り出し）でここまで来ました。</span></div>
+      <p>数値でも確認します：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th class="kx"><span class="kx">h</span> の値</th><th>ket 多項式の値</th><th>積</th></tr></thead>
+        <tbody>
+          <tr><td class="num">h₁ = +2.67456829e−03</td><td class="num">+9.11225806e−01</td><td class="num">+2.4371356502e−03</td></tr>
+          <tr><td class="num">h₂ = +1.21573954e−03</td><td class="num">−2.14469043e−01</td><td class="num">−2.6073849715e−04</td></tr>
+          <tr><td class="num">h₃ = +2.09610266e−04</td><td class="num">−1.82245161e+00</td><td class="num">−3.8200456775e−04</td></tr>
+          <tr><td class="num">h₄ = +1.34242515e−04</td><td class="num">+7.97411585e−01</td><td class="num">+1.0704653642e−04</td></tr>
+          <tr><td class="num">h₅ = +1.02214827e−04</td><td class="num">−1.94209431e−02</td><td class="num">−1.9851083376e−06</td></tr>
+          <tr><td colspan="2" style="text-align:right"><b>5 本の和</b></td><td class="num"><b>+1.8994540134e−03</b></td></tr>
+        </tbody>
+      </table></div>
+      <p style="margin:0">STEP 4 の 8 個の和と<strong>完全に同じ値</strong>（差 4.3e−19）。まだ何の得もしていないように見えますが —— 得は次のステップで生まれます。</p>
+    </div>
+  </div>
+
+  <!-- STEP 6 -->
+  <p class="section-label">STEP 6</p>
+  <h2 class="big">スケールを掛けて閉じる</h2>
+  <div class="calc">
+    <div class="calc-body">
+      <p>STEP 1 で棚上げした定数を掛けます：</p>
+      <div class="eqbox">(d<sub>xx</sub> p<sub>x</sub>|p<sub>x</sub> s)<sup>回転系</sup> = scale × 和 = 0.17543401 × 1.8994540134e−03 = <b>3.332288276130e−04</b></div>
+      <p style="margin:0"><a href="dpps_example.html">(dp|ps) 計算例</a> B-5 の値 <b class="num">3.332288276130e−04</b> と<strong>全桁一致</strong>。梯子の形から h の形まで、やったことは「展開」と「括り出し」という恒等変形だけ —— 値は 1 ビットも変わっていません。</p>
+    </div>
+  </div>
+
+  <!-- STEP 7 -->
+  <p class="section-label">STEP 7</p>
+  <h2 class="big">なぜこの形だと速いのか — 3 つの得</h2>
+  <p class="intro">ここまでは 1 成分・プリミティブ 1 本の話。速さの理由は、<strong>縮約基底（プリミティブが複数）と 54 成分全体</strong>で見たときに現れます。</p>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">7a</span><h3>得 その1：bra ループから ket の仕事が消える</h3></div>
+    <div class="calc-body">
+      <p>実際の基底関数は縮約されています —— bra 側に K<sub>bra</sub> 本、ket 側に K<sub>ket</sub> 本のプリミティブがあり、ERI は全組み合わせの和です。ここで STEP 5 の形が効きます：</p>
+      <div class="codebox"><span class="c">for ket プリミティブ (K_ket 回) {</span>
+<span class="c">    ket 多項式（σk, QCx, PQx, … だけの式）を計算   ← ket ごとに 1 回</span>
+<span class="c">    for bra プリミティブ (K_bra 回) {</span>
+        <b>h₁ += ρF₁·σb²;  h₂ += ρ²F₂·σb²;  …</b>       <span class="c">← bra 依存分は h に足すだけ</span>
+<span class="c">    }</span>
+<span class="c">    成分 = Σ h × ket多項式                          ← bra ループの外で 1 回</span>
+<span class="c">}</span></div>
+      <p style="margin:0">h の定義に ket 専用変数が入っていないので、<strong>h は bra ループで「足し込む」だけで縮約が終わります</strong>。ket 多項式（QC<sub>x</sub>·PQ<sub>x</sub> の積など）は bra ループの<strong>外</strong>で 1 回 —— 梯子順のように bra × ket の組ごとに E 表・R 表を作り直す必要がありません。これが論文 Fig. 2 の「c, d を外・a, b を内」というループ設計の意味です。</p>
+    </div>
+  </div>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">7b</span><h3>得 その2：h は 54 成分をまたいで共有される</h3></div>
+    <div class="calc-body">
+      <p>ここまで 1 成分だけ見てきましたが、(dp|ps) には 54 成分あります。それぞれを同じ手順で展開・仕分けすると、<strong>h の定義（ρ<sup>m</sup>F<sub>m</sub> × bra 単項式 × PQ<sub>z</sub><sup>j</sup>）が成分間でかぶりまくる</strong>ことが分かります：</p>
+      <div class="chip-row">
+        <span class="chip">54 成分が必要とする h への参照：のべ <b>444 回</b></span>
+        <span class="chip">異なる h の種類：<b>51 個</b>だけ</span>
+        <span class="chip">→ bra ループの仕事が <b>8.7 分の 1</b></span>
+      </div>
+      <p>たとえば今回使った h₃ = ρ²F₂·σ<sub>b</sub>³ を数えてみると、54 成分のうち<strong>30 成分</strong>が参照します（(d<sub>xx</sub>p<sub>x</sub>|p<sub>z</sub>s)、(d<sub>yy</sub>p<sub>y</sub>|p<sub>x</sub>s)、(d<sub>zz</sub>p<sub>z</sub>|p<sub>z</sub>s)、…）。<strong>1 回足し込めば 30 成分全員が使える</strong> —— これが cross-component CSE（成分横断の共通部分式除去）です。梯子順で各成分を独立に計算していた B-5 には、この共有がありませんでした。</p>
+      <p style="margin:0"><span class="ref">なお、この「同じ h を共有する」構造を極限まで推し進めると、<a href="dpps_example.html">(dp|ps) 計算例</a> C 節の軸対称性（ket 多項式まで含めて<strong>丸ごと</strong>一致する成分はコピーで済む）に到達します。</span></p>
+    </div>
+  </div>
+
+  <div class="calc" id="baked-in">
+    <div class="calc-head"><span class="calc-num">7c</span><h3>得 その3：これがそのまま生成コードになっている</h3></div>
+    <div class="calc-body">
+      <p>gtoint の実カーネル <code>compute_eri_2110_ph</code>（<a href="../../src/engine/generated/md_d_kern_ph_L4.cpp"><code>src/engine/generated/md_d_kern_ph_L4.cpp</code></a>）は、このページの手順の<strong>最終結果だけ</strong>を C++ に焼き込んだものです。冒頭にはこう書かれています：</p>
+      <div class="codebox">double h0 = 0.0;  <span class="c">// (m=0, j=0, PBz*sigma_b)</span>
+double h1 = 0.0;  <span class="c">// (m=0, j=0, PAz*sigma_b)</span>
+double h3 = 0.0;  <span class="c">// (m=1, j=0, sigma_b*sigma_b)   ← このページの h₁ に当たる</span>
+double h11 = 0.0; <span class="c">// (m=1, j=1, sigma_b*sigma_b)   ← PQz が付く成分用</span>
+<span class="c">…（全 51 個。コメントの (m, j, bra) がこのページの仕分けキーそのもの）</span></div>
+      <p>検証：カーネルに宣言された h のキー 51 個と、ジェネレータの導出コード <code>phmd_cse_prototype.build_accumulator_table(2,1,1,0)</code> が返すキー 51 個は<strong>集合として完全一致</strong>します。</p>
+      <p>成分 (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) を組む行（冒頭の「なぜ」で見せた <code>result_rotated[0] += …</code>）も、STEP 5 の 5 本とそのまま対応します。カーネルの h は ρ<sup>m</sup>F<sub>m</sub> の代わりに R の種 (−2ρ)<sup>m</sup>F<sub>m</sub> と前因子 <code>pf</code>（STEP 1 の scale に縮約係数・規格化定数を含めたもの）を取り込んでいるので、ket 多項式はこのページのものを (−2)<sup>m</sup> で割った形になります：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>このページ</th><th>実カーネルの h</th><th class="kx">ket 多項式（このページ）</th><th class="kx">÷ (−2)<sup>m</sup></th><th>実カーネルでの形</th></tr></thead>
+        <tbody>
+          <tr><td class="num">h₁ = ρF₁·σ<sub>b</sub>²</td><td class="num">h3 (m=1, j=0, σ<sub>b</sub>²)</td><td class="num">6σ<sub>k</sub> − 6QC<sub>x</sub>PQ<sub>x</sub></td><td class="num">÷ (−2)</td><td class="num">−3·(sigma_k − k5)</td></tr>
+          <tr><td class="num">h₂ = ρ²F₂·σ<sub>b</sub>²</td><td class="num">h17 (m=2, j=0, σ<sub>b</sub>²)</td><td class="num">−12σ<sub>k</sub>PQ<sub>x</sub>²</td><td class="num">÷ 4</td><td class="num">−3·k8</td></tr>
+          <tr><td class="num">h₃ = ρ²F₂·σ<sub>b</sub>³</td><td class="num">h18 (m=2, j=0, σ<sub>b</sub>³)</td><td class="num">12QC<sub>x</sub>PQ<sub>x</sub> − 12σ<sub>k</sub></td><td class="num">÷ 4</td><td class="num">−3·(sigma_k − k5)</td></tr>
+          <tr><td class="num">h₄ = ρ³F₃·σ<sub>b</sub>³</td><td class="num">h34 (m=3, j=0, σ<sub>b</sub>³)</td><td class="num">48σ<sub>k</sub>PQ<sub>x</sub>² − 8QC<sub>x</sub>PQ<sub>x</sub>³</td><td class="num">÷ (−8)</td><td class="num">−(6·k8 − k26)</td></tr>
+          <tr><td class="num">h₅ = ρ⁴F₄·σ<sub>b</sub>³</td><td class="num">h46 (m=4, j=0, σ<sub>b</sub>³)</td><td class="num">−16σ<sub>k</sub>PQ<sub>x</sub>⁴</td><td class="num">÷ 16</td><td class="num">−k31</td></tr>
+        </tbody>
+      </table></div>
+      <p>ここで k5 = QC<sub>x</sub>·PQ<sub>x</sub>、k8 = σ<sub>k</sub>·PQ<sub>x</sub>²、k26 = QC<sub>x</sub>·PQ<sub>x</sub>³、k31 = σ<sub>k</sub>·PQ<sub>x</sub>⁴ は ket ループの先頭で一度だけ作る ket 単項式です。h₁ と h₃ は ket 多項式が同じ (sigma_k − k5) なので、カーネルでは <code>(-3.0 * h3 - 3.0 * h18) * (sigma_k - k5)</code> と 1 つにまとめてあります —— 5 本の積が、そのまま 1 行の C++ になっているわけです。</p>
+      <p style="margin:0">つまり流れの全体は —— <strong>①このページの展開・仕分けを、ジェネレータが記号のまま一度だけ実行</strong>（分子に依らない）→ <strong>②結果の h 定義と ket 多項式を C++ として出力</strong> → <strong>③実行時は Boys 関数 F<sub>m</sub> を計算して、焼き込まれた式に数値を流すだけ</strong>。実行時に漸化式は登場しません。</p>
+    </div>
+  </div>
+
+  <!-- SUMMARY -->
+  <p class="section-label">まとめ</p>
+  <h2 class="big">全体の見取り図</h2>
+  <div class="calc">
+    <div class="calc-body">
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>ステップ</th><th>やったこと</th><th>形の変化</th></tr></thead>
+        <tbody>
+          <tr><td class="num">STEP 0–1</td><td class="role">式のまま進める決断・定数の棚上げ</td><td class="num">4 項（E, R の記号入り）</td></tr>
+          <tr><td class="num">STEP 2–3</td><td class="role">E と R の梯子を記号で登る</td><td class="num">E<sup>21</sup><sub>1</sub>=3σ<sub>b</sub>² など、短い式に確定</td></tr>
+          <tr><td class="num">STEP 4</td><td class="role">代入して分配法則で全部開く</td><td class="num">8 個の単項式（E も R も消滅）</td></tr>
+          <tr><td class="num">STEP 5</td><td class="role"><strong>bra 側因子で仕分け・ket を括り出す</strong></td><td class="num"><strong>5 本の h × ket 多項式</strong></td></tr>
+          <tr><td class="num">STEP 6</td><td class="role">スケールを掛ける</td><td class="num">3.332288276130e−04（B-5 と全桁一致）</td></tr>
+          <tr><td class="num">STEP 7</td><td class="role">縮約基底・54 成分で見る</td><td class="num">bra 仕事の分離＋h 共有（444→51）で速くなる</td></tr>
+        </tbody>
+      </table></div>
+      <div class="callout teal">
+        <p class="t">ひとことで</p>
+        <p style="margin:0">ジェネレータがやっているのは、<strong>「掛け算を全部開いてから、bra の担当分で括り直す」という恒等変形</strong>です。値は変わらない（このページの全ステップで数値一致を確認）。変わるのは<strong>計算の並び</strong>で、その並びが (a) 縮約ループと相性がよく、(b) 成分間で仕事を共有できる形になっている —— これが「同じ計算の並べ替え」の中身のすべてです。</p>
+      </div>
+    </div>
+  </div>
+
+  <p class="section-label">出典・再現</p>
+  <div class="calc">
+    <div class="calc-body">
+      <p style="margin:0 0 8px">本ページの数値はすべて実際に計算・照合したものです。STEP 0〜6 の数値（E/R の式展開、8 単項式・5 グループ、scale）は <a href="../../tools/doc_examples/dpps_reorder_check.py"><code>tools/doc_examples/dpps_reorder_check.py</code></a> が、ジェネレータの表（<code>build_accumulator_table</code>）で 54 成分すべてを組んで梯子順と照合し、h の個数 51・のべ参照 444 を数えるのは <a href="../../tools/doc_examples/dpps_generator_order.py"><code>tools/doc_examples/dpps_generator_order.py</code></a> が出力します（どちらも同じディレクトリの <a href="../../tools/doc_examples/dpps.py"><code>dpps.py</code></a>、つまり (dp|ps) 計算例の計算本体を読み込みます）。h キーの一致検証は、ジェネレータの導出コード <a href="../../tools/phmd_cse_prototype.py"><code>tools/phmd_cse_prototype.py</code></a> の <code>build_accumulator_table</code> と、実カーネル <a href="../../src/engine/generated/md_d_kern_ph_L4.cpp"><code>src/engine/generated/md_d_kern_ph_L4.cpp</code></a> の宣言コメントの突き合わせによります。</p>
+      <p style="margin:0" class="ref">アルゴリズムの出典は <a href="#ref-phmd">Ishimura–Nagase（2008）[1]</a>、ループ構造は同論文の Fig. 2 を参照。cross-component CSE は論文にはない、gtoint のカーネルジェネレータ（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a>）独自の構造です。論文の内容だけをまとめたノートは <a href="../clean_room/phmd_paper_notes.md">phmd_paper_notes.md</a> にあります。</p>
+    </div>
+  </div>
+
+  <h2 class="big" id="references" style="margin-top:32px">参考文献</h2>
+  <ol class="ref reference-list">
+    <li id="ref-phmd">
+      <strong>PH+MD法と縮約ループの構成：</strong>K. Ishimura, S. Nagase,
+      <em>"A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods"</em>,
+      Theor. Chem. Account <b>120</b>, 185–189 (2008).
+      <span class="doi">DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</span>
+    </li>
+  </ol>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    gtoint — (d<sub>xx</sub> p<sub>x</sub>|p<sub>x</sub> s) をジェネレータの形へ：省略なしの組み替え ·
+    <a href="dpps_example.html">(dp|ps) 計算例</a> ·
+    <a href="phmd_method.html">二電子積分（ERI）：PH+MD</a> ·
+    <a href="index.html">gtoint ドキュメント</a>
+  </div>
+</footer>
+
+</body>
+</html>

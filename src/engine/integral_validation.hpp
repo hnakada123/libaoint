@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Argument checks used by the shift-and-fold derivative code.
-// Extracted from KAGAMI src/integrals/integral_validation.cpp (only the
-// InputData-independent helpers are kept).
 
 #pragma once
 

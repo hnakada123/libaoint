@@ -1,0 +1,1280 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gtoint — 二電子積分：シェルカルテット別ディスパッチ表</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper:#f4f6f8; --card:#ffffff; --ink:#16202b; --ink-soft:#48566880;
+    --mute:#566372; --hair:#d9dee4; --hair-soft:#e7ebef;
+    --accent:#0c7a82; --accent-2:#a8560c; --accent-dim:#0c7a821a; --glow:#0c7a8210;
+    --shadow:0 1px 2px #16202b0d, 0 8px 24px -12px #16202b1f;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Times New Roman",Georgia,serif;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono","Menlo","Cascadia Code",monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper:#0e141b; --card:#151d26; --ink:#e6ecf2; --ink-soft:#93a4b530;
+      --mute:#90a1b3; --hair:#263340; --hair-soft:#1d2833; --accent:#43d3da;
+      --accent-2:#e3a656; --accent-dim:#43d3da1f; --glow:#43d3da0d;
+      --shadow:0 1px 2px #0006, 0 12px 30px -14px #000a;
+    }
+  }
+  :root[data-theme="light"]{color-scheme:light;--paper:#f4f6f8;--card:#ffffff;--ink:#16202b;--mute:#566372;--hair:#d9dee4;--hair-soft:#e7ebef;--accent:#0c7a82;--accent-2:#a8560c;--accent-dim:#0c7a821a;--glow:#0c7a8210;--shadow:0 1px 2px #16202b0d,0 8px 24px -12px #16202b1f;}
+  :root[data-theme="dark"]{color-scheme:dark;--paper:#0e141b;--card:#151d26;--ink:#e6ecf2;--mute:#90a1b3;--hair:#263340;--hair-soft:#1d2833;--accent:#43d3da;--accent-2:#e3a656;--accent-dim:#43d3da1f;--glow:#43d3da0d;--shadow:0 1px 2px #0006,0 12px 30px -14px #000a;}
+
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font-family:var(--sans); line-height:1.68; -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility; }
+  .wrap { max-width:1000px; margin:0 auto; padding:0 24px; }
+  .m { font-family:var(--serif); font-style:italic; }
+  sub,sup { font-size:.64em; font-style:normal; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  code { font-family:var(--mono); font-size:.86em; color:var(--accent-2); background:color-mix(in srgb,var(--accent-2) 9%,transparent); padding:1px 6px; border-radius:5px; }
+
+  .topnav { border-bottom:1px solid var(--hair); background:var(--card); }
+  .topnav .wrap { display:flex; align-items:center; gap:10px; padding:14px 24px; font-size:.84rem; }
+  .topnav .back { font-family:var(--mono); font-size:.78rem; color:var(--accent); }
+  .topnav .sep { color:var(--ink-soft); }
+  .topnav .here { color:var(--mute); font-family:var(--mono); font-size:.76rem; letter-spacing:.04em; }
+
+  header.hero { border-bottom:1px solid var(--hair); background:radial-gradient(120% 140% at 88% -10%,var(--glow),transparent 60%),radial-gradient(90% 120% at 0% 0%,var(--accent-dim),transparent 55%); }
+  .hero-inner { padding:60px 0 48px; }
+  .eyebrow { font-family:var(--mono); font-size:.74rem; letter-spacing:.22em; text-transform:uppercase; color:var(--accent); margin:0 0 20px; display:flex; align-items:center; gap:12px; }
+  .eyebrow::after { content:""; height:1px; flex:1; background:var(--hair); }
+  h1 { font-family:var(--serif); font-weight:600; font-size:clamp(1.9rem,4.4vw,2.95rem); line-height:1.08; letter-spacing:-.01em; margin:0 0 18px; text-wrap:balance; }
+  h1 em { color:var(--accent); font-style:italic; }
+  .lede { font-size:1.08rem; color:var(--mute); max-width:66ch; margin:0 0 28px; }
+  .eri-hero { display:inline-block; font-family:var(--serif); font-size:1.35rem; padding:16px 24px; background:var(--card); border:1px solid var(--hair); border-radius:12px; box-shadow:var(--shadow); }
+  .eri-hero .cap { display:block; font-family:var(--sans); font-size:.78rem; color:var(--mute); margin-top:8px; }
+
+  main { padding:34px 0 40px; }
+  .section-label { font-family:var(--mono); font-size:.7rem; letter-spacing:.18em; text-transform:uppercase; color:var(--accent); margin:44px 0 6px; display:flex; align-items:center; gap:12px; }
+  .section-label::before { content:""; width:26px; height:2px; background:var(--accent); }
+  h2.big { font-family:var(--serif); font-weight:600; font-size:1.7rem; margin:0 0 8px; letter-spacing:-.01em; }
+  .intro { color:var(--mute); font-size:.98rem; margin:0 0 18px; max-width:70ch; }
+  .note { color:var(--mute); font-size:.86rem; line-height:1.75; margin:2px 0 14px; padding:10px 14px; border-left:3px solid var(--accent); background:var(--accent-dim); border-radius:0 8px 8px 0; max-width:74ch; }
+  .note code { font-family:var(--mono); font-size:.82em; }
+  .codebox { font-family:var(--mono); font-size:.8rem; line-height:1.7; padding:14px 18px; margin:2px 0 12px; background:var(--paper); border:1px solid var(--hair-soft); border-radius:8px; overflow-x:auto; white-space:pre; }
+  .codebox .c { color:var(--mute); }
+  .codebox b { color:var(--accent); font-weight:600; }
+
+  .calc { margin-top:18px; background:var(--card); border:1px solid var(--hair); border-radius:16px; box-shadow:var(--shadow); overflow:hidden; }
+  .calc-head { display:flex; gap:14px; align-items:center; padding:20px 26px 14px; border-bottom:1px solid var(--hair-soft); }
+  .calc-num { font-family:var(--mono); font-weight:600; font-size:.92rem; color:var(--accent); min-width:36px; height:36px; padding:0 9px; border-radius:10px; display:grid; place-items:center; background:var(--accent-dim); border:1px solid var(--hair-soft); flex:none; }
+  .calc-head h3 { font-family:var(--serif); font-size:1.24rem; margin:0; font-weight:600; letter-spacing:-.01em; }
+  .calc-body { padding:18px 26px 24px; }
+  .calc-body p { font-size:.95rem; margin:0 0 12px; }
+  .calc-body p:last-child { margin-bottom:0; }
+  .calc-body strong { font-weight:600; }
+  .calc-body ul { margin:6px 0 12px; padding-left:18px; font-size:.93rem; line-height:1.65; }
+
+  .eqbox { font-family:var(--serif); font-size:1.12rem; padding:14px 18px; margin:2px 0 12px; background:var(--paper); border:1px solid var(--hair-soft); border-left:3px solid var(--accent); border-radius:8px; overflow-x:auto; }
+  .eqbox .cap { display:block; font-family:var(--sans); font-size:.78rem; font-style:normal; color:var(--mute); margin-top:6px; }
+  .eqbox.amber { border-left-color:var(--accent-2); }
+
+  .chip-row { display:flex; flex-wrap:wrap; gap:10px 12px; margin:2px 0 10px; }
+  .chip { font-size:.82rem; padding:6px 12px; border:1px solid var(--hair); border-radius:999px; background:var(--card); color:var(--mute); }
+  .chip b { color:var(--ink); font-weight:600; }
+
+  .callout { margin-top:16px; padding:15px 18px; border:1px solid var(--hair); border-left:3px solid var(--accent-2); border-radius:10px; background:color-mix(in srgb,var(--accent-2) 5%,transparent); font-size:.92rem; }
+  .callout.teal { border-left-color:var(--accent); background:color-mix(in srgb,var(--accent) 5%,transparent); }
+  .callout .t { font-family:var(--mono); font-size:.7rem; letter-spacing:.1em; text-transform:uppercase; color:var(--accent-2); margin:0 0 8px; }
+  .kx { text-transform:none; }
+  .callout.teal .t { color:var(--accent); }
+
+  .tbl-scroll { overflow-x:auto; border:1px solid var(--hair-soft); border-radius:10px; margin:8px 0 4px; }
+  table { border-collapse:collapse; width:100%; font-size:.86rem; min-width:520px; }
+  thead th { text-align:left; font-family:var(--mono); font-weight:600; font-size:.66rem; letter-spacing:.08em; text-transform:uppercase; color:var(--mute); padding:10px 14px; background:var(--paper); border-bottom:1px solid var(--hair); white-space:nowrap; }
+  tbody td { padding:10px 14px; border-bottom:1px solid var(--hair-soft); vertical-align:top; }
+  tbody tr:last-child td { border-bottom:none; }
+  .zero { font-family:var(--mono); color:var(--accent); font-weight:600; }
+  .num { font-family:var(--mono); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .id { font-family:var(--mono); font-size:.82rem; color:var(--accent-2); background:color-mix(in srgb,var(--accent-2) 9%,transparent); padding:1px 6px; border-radius:5px; white-space:nowrap; }
+  .loc { font-family:var(--mono); font-size:.78rem; color:var(--mute); white-space:nowrap; }
+  .loc b { color:var(--ink); font-weight:600; }
+  td.role { color:var(--ink); }
+
+  .stage2 { display:grid; gap:14px; }
+  @media (min-width:720px){ .stage2 { grid-template-columns:1fr 1fr; } }
+  .stagebox { padding:16px 18px; background:var(--paper); border:1px solid var(--hair-soft); border-radius:12px; }
+  .stagebox h4 { font-family:var(--serif); font-size:1.08rem; margin:0 0 6px; }
+  .stagebox .n { font-family:var(--mono); font-size:.66rem; letter-spacing:.1em; text-transform:uppercase; color:var(--accent); }
+  .stagebox p { font-size:.88rem; margin:6px 0 0; color:var(--mute); }
+
+  .flow { display:flex; flex-direction:column; gap:0; }
+  .flow-node { display:grid; grid-template-columns:auto 1fr; gap:14px; align-items:center; padding:12px 16px; background:var(--paper); border:1px solid var(--hair); border-radius:12px; }
+  .flow-node .lv { font-family:var(--mono); font-size:.7rem; color:var(--accent); background:var(--accent-dim); border:1px solid var(--hair-soft); border-radius:7px; padding:3px 8px; flex:none; }
+  .flow-node .lbl b { display:block; font-size:.9rem; }
+  .flow-node .lbl span { font-size:.8rem; color:var(--mute); }
+  .flow-arrow { padding:6px 0 6px 26px; color:var(--accent); font-size:1rem; }
+
+  footer { border-top:1px solid var(--hair); padding:30px 0 58px; margin-top:52px; color:var(--mute); font-size:.84rem; }
+  footer .wrap { display:flex; flex-wrap:wrap; gap:8px 20px; justify-content:space-between; align-items:center; }
+  footer .back { font-family:var(--mono); font-size:.8rem; color:var(--accent); }
+  .ref { font-size:.86rem; color:var(--mute); }
+
+  /* matrix-specific */
+  .mtx-scroll { overflow-x:auto; border:1px solid var(--hair-soft); border-radius:12px; margin:10px 0 6px; }
+  table.mtx { border-collapse:separate; border-spacing:0; min-width:max-content; font-size:.7rem; }
+  table.mtx th, table.mtx td { padding:0; text-align:center; }
+  table.mtx thead th.ch { font-family:var(--mono); font-weight:600; font-size:.62rem; color:var(--mute); width:22px; min-width:22px; height:26px; background:var(--paper); border-bottom:1px solid var(--hair); position:sticky; top:0; z-index:2; }
+  table.mtx th.corner { position:sticky; left:0; top:0; z-index:4; background:var(--card); border-right:1px solid var(--hair); border-bottom:1px solid var(--hair); min-width:60px; }
+  table.mtx th.corner span { font-family:var(--mono); font-size:.56rem; color:var(--mute); letter-spacing:.02em; }
+  table.mtx tbody th.rh { position:sticky; left:0; z-index:1; font-family:var(--mono); font-weight:600; font-size:.62rem; color:var(--mute); width:60px; min-width:60px; text-align:right; padding-right:8px; background:var(--card); border-right:1px solid var(--hair); }
+  table.mtx td.c { width:22px; min-width:22px; height:22px; font-family:var(--mono); font-weight:600; font-size:.6rem; border-right:1px solid var(--hair-soft); border-bottom:1px solid var(--hair-soft); cursor:default; }
+  table.mtx th.ch.g3, table.mtx tbody th.rh.g3 { border-left:2px solid var(--accent-2); }
+  table.mtx th.ch.g4, table.mtx tbody th.rh.g4 { border-left:2px solid var(--mute); }
+  td.c.phmd { background:color-mix(in srgb,var(--accent) 22%,transparent); color:var(--ink); }
+  td.c.phdir { background:color-mix(in srgb,var(--accent-2) 34%,transparent); color:var(--ink); }
+  td.c.fulld { background:color-mix(in srgb,#5b8dd9 30%,transparent); color:var(--ink); }
+  td.c.hrr { background:color-mix(in srgb,var(--mute) 26%,transparent); color:var(--ink); }
+  td.c.mir { background:repeating-linear-gradient(135deg,transparent,transparent 3px,color-mix(in srgb,var(--mute) 12%,transparent) 3px,color-mix(in srgb,var(--mute) 12%,transparent) 4px); color:var(--ink-soft); }
+  .legend { display:grid; gap:10px; grid-template-columns:1fr; margin:14px 0 6px; }
+  @media(min-width:680px){ .legend { grid-template-columns:1fr 1fr; } }
+  .lg { display:grid; grid-template-columns:auto 1fr; gap:12px; align-items:start; padding:12px 14px; border:1px solid var(--hair); border-radius:12px; background:var(--card); }
+  .lg .sw { width:30px; height:30px; border-radius:8px; display:grid; place-items:center; font-family:var(--mono); font-weight:700; font-size:.8rem; color:var(--ink); }
+  .lg .sw.phmd { background:color-mix(in srgb,var(--accent) 22%,transparent); }
+  .lg .sw.phdir { background:color-mix(in srgb,var(--accent-2) 34%,transparent); }
+  .lg .sw.fulld { background:color-mix(in srgb,#5b8dd9 30%,transparent); }
+  .lg .sw.hrr { background:color-mix(in srgb,var(--mute) 26%,transparent); }
+  .lg h4 { font-family:var(--serif); font-size:1.02rem; margin:0 0 3px; }
+  .lg .a { font-family:var(--mono); font-size:.72rem; color:var(--accent); margin:0 0 4px; }
+  .lg p { font-size:.84rem; color:var(--mute); margin:0; line-height:1.55; }
+  .attmini { font-family:var(--mono); font-size:.72rem; }
+  .yes { color:var(--accent); font-weight:600; } .no { color:var(--mute); }
+</style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="wrap">
+    <a class="back" href="index.html">gtoint ドキュメント</a>
+    <span class="sep">/</span>
+    <a class="back" href="phmd_method.html">PH 回転 + MD</a>
+    <span class="sep">/</span>
+    <a class="back" href="rys_method.html">Rys 求積法</a>
+    <span class="sep">/</span>
+    <span class="here">two-electron integrals · dispatch matrix</span>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap hero-inner">
+    <p class="eyebrow">gtoint の二電子積分 &nbsp;·&nbsp; 型別ディスパッチの全体像</p>
+    <h1>二電子積分 — <em>シェルカルテット別ディスパッチ表</em></h1>
+    <p class="lede">
+      gtoint が <strong>(ss|ss) から (ii|ii) までの各シェルカルテット型</strong>をどう計算するか——
+      <strong>PH 回転の有無</strong>・<strong>MD 法か Rys 法か</strong>・<strong>HRR の有無</strong>を、
+      bra 対（行）× ket 対（列）のマトリックスにまとめたものです。既定（<code>RysMode::automatic</code>）・ω=0・f 基底（Engine の <code>max_l</code> = 3）での分岐を、
+      gtoint の判定関数（<code>use_phmd_quartet</code> / <code>use_f_phmd_kernels_for_quartet</code> / <code>phmd_has_kernel</code> /
+      <code>select_ph_direct_rys_backend</code> / <code>use_full_direct_rys</code> / <code>contract_rys_cart_from_quartet</code>）を
+      そのまま写したスクリプトで全 406 型について導出し、表と照合してあります。
+    </p>
+    <div class="chip-row">
+      <span class="chip"><b>PH+MD</b> 45 型</span>
+      <span class="chip"><b>Rys · PH-direct</b> 10 型</span>
+      <span class="chip"><b>Rys · full-direct</b> 351 型</span>
+      <span class="chip"><b>Rys · HRR</b> 0 型（既定の振り分けでは 0）</span>
+    </div>
+    <p class="lede" style="margin:14px 0 0;font-size:.92rem">
+      gtoint は呼び出し側が求めた四重項をそのまま計算します（どの四重項を求めるか、置換対称性 <span class="attmini">(ab|cd) = (ba|cd) = (cd|ab) = …</span> をどう使うかは呼び出し側の仕事です）。経路の判定は bra↔ket と a↔b・c↔d の入れ替えで変わらないので、表は<strong>下三角（対角含む・bra 対 ≥ ket 対）の 406 型だけを色分け</strong>し、上三角 378 型は入れ替えで下三角と同じ経路になるため斜線で省略しています。型数は下三角の内訳です。
+    </p>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <p class="section-label">凡例</p>
+  <h2 class="big">4 つの経路と 3 つの属性</h2>
+  <p class="intro">各セルの記号（M / P / F / H）は下の 4 経路のいずれか。<strong>PH 回転</strong>・<strong>方法（MD / Rys）</strong>・<strong>HRR</strong> の 3 属性がそれぞれ決まります。セルにマウスを載せると型名と L・属性が出ます。</p>
+  <div class="legend">
+    <div class="lg"><span class="sw phmd">M</span><div><div class="a">PH 回転 ✓ · MD · HRR ✗</div><h4>PH+MD 生成カーネル</h4><p>PH 回転フレームで MD（McMurchie–Davidson）の E 係数を使い、角運動量分配を含めて (ab|cd) を直接生成。HRR は不要。s/p/d 全型と選抜 f 型（<code>phmd_has_kernel</code>、f は総角運動量の上限つき）。<a href="phmd_method.html">PH+MD ページ</a>参照。</p></div></div>
+    <div class="lg"><span class="sw phdir">P</span><div><div class="a">PH 回転 ✓ · Rys · HRR ✗</div><h4>Rys · PH-direct</h4><p>PH 回転 + 軸対称（CYL）削減を Rys に適用し、回転フレームで代表成分だけを直接組み立ててから展開・回転戻し。Engine の <code>max_l</code> ≤ 3 のとき、PH+MD に載らない f 四重項（L ≥ 8・CYL で項数が 80% 以下に減る型）の既定経路。<a href="rys_method.html">Rys ページ</a>参照。</p></div></div>
+    <div class="lg"><span class="sw fulld">F</span><div><div class="a">PH 回転 ✗ · Rys · HRR ✗</div><h4>Rys · full-direct</h4><p>グローバル座標系のまま Rys の 2D 積分から直接 (ab|cd) を組む direct 経路（HRR を通さない）。全 g/h/i 四重項と、PH-direct に載らない f 四重項。</p></div></div>
+    <div class="lg"><span class="sw hrr">H</span><div><div class="a">PH 回転 ✗ · Rys · HRR ✓</div><h4>Rys · 汎用 HRR</h4><p>[a0|c0] ラダー → HRR で殻を移す古典的 Rys+HRR（<code>contracted_eri_pair_hrr</code>）。<strong>既定の振り分け（ω=0・<code>RysMode::automatic</code>）では使われません</strong> —— ω≠0 では全四重項、<code>RysMode::hrr</code> では Rys に回る全四重項がここを通ります（s/p だけの四重項は内部で low-L テンプレート高速路）。</p></div></div>
+  </div>
+
+  <p class="section-label">ディスパッチ表</p>
+  <h2 class="big">bra 対 × ket 対（28 × 28、色分けは下三角の 406 型）</h2>
+  <p class="intro">行 = bra 対 (l<sub>a</sub>, l<sub>b</sub>)、列 = ket 対 (l<sub>c</sub>, l<sub>d</sub>)。各対は l<sub>a</sub> ≥ l<sub>b</sub> の形で示します。<strong>色付きの下三角＋対角（406 型）</strong>が分類、<strong>斜線の上三角（378 型）</strong>は bra↔ket を入れ替えた下三角のセルと同じ経路です。PH+MD は四重項を正準化（l<sub>a</sub> ≥ l<sub>b</sub>、l<sub>c</sub> ≥ l<sub>d</sub>、bra の L 和 ≥ ket の L 和、同点なら l<sub>a</sub> ≥ l<sub>c</sub>：<code>canonicalize_phmd</code>）してからカーネルの有無を引き、Rys 側の判定関数は入れ替えに対して対称なので、<strong>呼び出し時のシェルの並びに依らず同じ経路</strong>になります（全 406 型について 8 通りの並べ替えで確認）。<span class="attmini" style="border-left:2px solid var(--accent-2);padding-left:5px">縦の橙線</span>から右／下が f を含む領域、<span class="attmini" style="border-left:2px solid var(--mute);padding-left:5px">灰線</span>から右／下が g 以上。</p>
+  <div class="mtx-scroll"><table class="mtx">
+<thead><tr><th class="corner"><span>bra ＼ ket</span></th>
+<th class="ch kx">ss</th>
+<th class="ch kx">ps</th>
+<th class="ch kx">pp</th>
+<th class="ch kx">ds</th>
+<th class="ch kx">dp</th>
+<th class="ch kx">dd</th>
+<th class="ch g3 kx">fs</th>
+<th class="ch g3 kx">fp</th>
+<th class="ch g3 kx">fd</th>
+<th class="ch g3 kx">ff</th>
+<th class="ch g4 kx">gs</th>
+<th class="ch g4 kx">gp</th>
+<th class="ch g4 kx">gd</th>
+<th class="ch g4 kx">gf</th>
+<th class="ch g4 kx">gg</th>
+<th class="ch g4 kx">hs</th>
+<th class="ch g4 kx">hp</th>
+<th class="ch g4 kx">hd</th>
+<th class="ch g4 kx">hf</th>
+<th class="ch g4 kx">hg</th>
+<th class="ch g4 kx">hh</th>
+<th class="ch g4 kx">is</th>
+<th class="ch g4 kx">ip</th>
+<th class="ch g4 kx">id</th>
+<th class="ch g4 kx">if</th>
+<th class="ch g4 kx">ig</th>
+<th class="ch g4 kx">ih</th>
+<th class="ch g4 kx">ii</th>
+</tr></thead><tbody>
+<tr><th class="rh">ss</th>
+<td class="c phmd" title="(ss|ss) L=0 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c mir" title="(ss|ps) は (ps|ss) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ss|pp) は (pp|ss) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ss|ds) は (ds|ss) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ss|dp) は (dp|ss) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ss|dd) は (dd|ss) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ss|fs) は (fs|ss) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ss|fp) は (fp|ss) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ss|fd) は (fd|ss) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ss|ff) は (ff|ss) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ss|gs) は (gs|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|gp) は (gp|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|gd) は (gd|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|gf) は (gf|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|gg) は (gg|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|hs) は (hs|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|hp) は (hp|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|hd) は (hd|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|hf) は (hf|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|hg) は (hg|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|hh) は (hh|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|is) は (is|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|ip) は (ip|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|id) は (id|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|if) は (if|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|ig) は (ig|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|ih) は (ih|ss) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ss|ii) は (ii|ss) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh">ps</th>
+<td class="c phmd" title="(ps|ss) L=1 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(ps|ps) L=2 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c mir" title="(ps|pp) は (pp|ps) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ps|ds) は (ds|ps) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ps|dp) は (dp|ps) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ps|dd) は (dd|ps) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ps|fs) は (fs|ps) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ps|fp) は (fp|ps) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ps|fd) は (fd|ps) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ps|ff) は (ff|ps) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ps|gs) は (gs|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|gp) は (gp|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|gd) は (gd|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|gf) は (gf|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|gg) は (gg|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|hs) は (hs|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|hp) は (hp|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|hd) は (hd|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|hf) は (hf|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|hg) は (hg|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|hh) は (hh|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|is) は (is|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|ip) は (ip|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|id) は (id|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|if) は (if|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|ig) は (ig|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|ih) は (ih|ps) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ps|ii) は (ii|ps) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh">pp</th>
+<td class="c phmd" title="(pp|ss) L=2 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(pp|ps) L=3 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(pp|pp) L=4 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c mir" title="(pp|ds) は (ds|pp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(pp|dp) は (dp|pp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(pp|dd) は (dd|pp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(pp|fs) は (fs|pp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(pp|fp) は (fp|pp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(pp|fd) は (fd|pp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(pp|ff) は (ff|pp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(pp|gs) は (gs|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|gp) は (gp|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|gd) は (gd|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|gf) は (gf|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|gg) は (gg|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|hs) は (hs|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|hp) は (hp|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|hd) は (hd|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|hf) は (hf|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|hg) は (hg|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|hh) は (hh|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|is) は (is|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|ip) は (ip|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|id) は (id|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|if) は (if|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|ig) は (ig|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|ih) は (ih|pp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(pp|ii) は (ii|pp) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh">ds</th>
+<td class="c phmd" title="(ds|ss) L=2 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(ds|ps) L=3 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(ds|pp) L=4 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(ds|ds) L=4 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c mir" title="(ds|dp) は (dp|ds) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ds|dd) は (dd|ds) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ds|fs) は (fs|ds) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ds|fp) は (fp|ds) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ds|fd) は (fd|ds) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ds|ff) は (ff|ds) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(ds|gs) は (gs|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|gp) は (gp|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|gd) は (gd|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|gf) は (gf|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|gg) は (gg|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|hs) は (hs|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|hp) は (hp|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|hd) は (hd|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|hf) は (hf|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|hg) は (hg|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|hh) は (hh|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|is) は (is|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|ip) は (ip|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|id) は (id|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|if) は (if|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|ig) は (ig|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|ih) は (ih|ds) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ds|ii) は (ii|ds) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh">dp</th>
+<td class="c phmd" title="(dp|ss) L=3 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(dp|ps) L=4 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(dp|pp) L=5 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(dp|ds) L=5 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(dp|dp) L=6 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c mir" title="(dp|dd) は (dd|dp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(dp|fs) は (fs|dp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(dp|fp) は (fp|dp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(dp|fd) は (fd|dp) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(dp|ff) は (ff|dp) と同じ経路 — Rys · PH-direct">·</td>
+<td class="c mir" title="(dp|gs) は (gs|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|gp) は (gp|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|gd) は (gd|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|gf) は (gf|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|gg) は (gg|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|hs) は (hs|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|hp) は (hp|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|hd) は (hd|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|hf) は (hf|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|hg) は (hg|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|hh) は (hh|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|is) は (is|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|ip) は (ip|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|id) は (id|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|if) は (if|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|ig) は (ig|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|ih) は (ih|dp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dp|ii) は (ii|dp) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh">dd</th>
+<td class="c phmd" title="(dd|ss) L=4 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(dd|ps) L=5 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(dd|pp) L=6 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(dd|ds) L=6 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(dd|dp) L=7 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(dd|dd) L=8 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c mir" title="(dd|fs) は (fs|dd) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(dd|fp) は (fp|dd) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(dd|fd) は (fd|dd) と同じ経路 — Rys · PH-direct">·</td>
+<td class="c mir" title="(dd|ff) は (ff|dd) と同じ経路 — Rys · PH-direct">·</td>
+<td class="c mir" title="(dd|gs) は (gs|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|gp) は (gp|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|gd) は (gd|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|gf) は (gf|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|gg) は (gg|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|hs) は (hs|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|hp) は (hp|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|hd) は (hd|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|hf) は (hf|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|hg) は (hg|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|hh) は (hh|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|is) は (is|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|ip) は (ip|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|id) は (id|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|if) は (if|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|ig) は (ig|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|ih) は (ih|dd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(dd|ii) は (ii|dd) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g3">fs</th>
+<td class="c phmd" title="(fs|ss) L=3 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fs|ps) L=4 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fs|pp) L=5 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fs|ds) L=5 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fs|dp) L=6 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fs|dd) L=7 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fs|fs) L=6 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c mir" title="(fs|fp) は (fp|fs) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(fs|fd) は (fd|fs) と同じ経路 — PH+MD">·</td>
+<td class="c mir" title="(fs|ff) は (ff|fs) と同じ経路 — Rys · PH-direct">·</td>
+<td class="c mir" title="(fs|gs) は (gs|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|gp) は (gp|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|gd) は (gd|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|gf) は (gf|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|gg) は (gg|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|hs) は (hs|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|hp) は (hp|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|hd) は (hd|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|hf) は (hf|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|hg) は (hg|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|hh) は (hh|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|is) は (is|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|ip) は (ip|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|id) は (id|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|if) は (if|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|ig) は (ig|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|ih) は (ih|fs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fs|ii) は (ii|fs) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g3">fp</th>
+<td class="c phmd" title="(fp|ss) L=4 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fp|ps) L=5 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fp|pp) L=6 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fp|ds) L=6 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fp|dp) L=7 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fp|dd) L=8 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fp|fs) L=7 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phdir" title="(fp|fp) L=8 — Rys · PH-direct: PH 回転 ✓ / Rys / HRR ✗">P</td>
+<td class="c mir" title="(fp|fd) は (fd|fp) と同じ経路 — Rys · PH-direct">·</td>
+<td class="c mir" title="(fp|ff) は (ff|fp) と同じ経路 — Rys · PH-direct">·</td>
+<td class="c mir" title="(fp|gs) は (gs|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|gp) は (gp|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|gd) は (gd|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|gf) は (gf|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|gg) は (gg|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|hs) は (hs|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|hp) は (hp|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|hd) は (hd|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|hf) は (hf|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|hg) は (hg|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|hh) は (hh|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|is) は (is|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|ip) は (ip|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|id) は (id|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|if) は (if|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|ig) は (ig|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|ih) は (ih|fp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fp|ii) は (ii|fp) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g3">fd</th>
+<td class="c phmd" title="(fd|ss) L=5 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fd|ps) L=6 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fd|pp) L=7 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fd|ds) L=7 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(fd|dp) L=8 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phdir" title="(fd|dd) L=9 — Rys · PH-direct: PH 回転 ✓ / Rys / HRR ✗">P</td>
+<td class="c phmd" title="(fd|fs) L=8 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phdir" title="(fd|fp) L=9 — Rys · PH-direct: PH 回転 ✓ / Rys / HRR ✗">P</td>
+<td class="c phdir" title="(fd|fd) L=10 — Rys · PH-direct: PH 回転 ✓ / Rys / HRR ✗">P</td>
+<td class="c mir" title="(fd|ff) は (ff|fd) と同じ経路 — Rys · PH-direct">·</td>
+<td class="c mir" title="(fd|gs) は (gs|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|gp) は (gp|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|gd) は (gd|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|gf) は (gf|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|gg) は (gg|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|hs) は (hs|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|hp) は (hp|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|hd) は (hd|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|hf) は (hf|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|hg) は (hg|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|hh) は (hh|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|is) は (is|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|ip) は (ip|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|id) は (id|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|if) は (if|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|ig) は (ig|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|ih) は (ih|fd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(fd|ii) は (ii|fd) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g3">ff</th>
+<td class="c phmd" title="(ff|ss) L=6 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(ff|ps) L=7 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(ff|pp) L=8 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phmd" title="(ff|ds) L=8 — PH+MD: PH 回転 ✓ / MD / HRR ✗">M</td>
+<td class="c phdir" title="(ff|dp) L=9 — Rys · PH-direct: PH 回転 ✓ / Rys / HRR ✗">P</td>
+<td class="c phdir" title="(ff|dd) L=10 — Rys · PH-direct: PH 回転 ✓ / Rys / HRR ✗">P</td>
+<td class="c phdir" title="(ff|fs) L=9 — Rys · PH-direct: PH 回転 ✓ / Rys / HRR ✗">P</td>
+<td class="c phdir" title="(ff|fp) L=10 — Rys · PH-direct: PH 回転 ✓ / Rys / HRR ✗">P</td>
+<td class="c phdir" title="(ff|fd) L=11 — Rys · PH-direct: PH 回転 ✓ / Rys / HRR ✗">P</td>
+<td class="c phdir" title="(ff|ff) L=12 — Rys · PH-direct: PH 回転 ✓ / Rys / HRR ✗">P</td>
+<td class="c mir" title="(ff|gs) は (gs|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|gp) は (gp|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|gd) は (gd|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|gf) は (gf|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|gg) は (gg|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|hs) は (hs|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|hp) は (hp|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|hd) は (hd|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|hf) は (hf|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|hg) は (hg|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|hh) は (hh|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|is) は (is|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|ip) は (ip|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|id) は (id|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|if) は (if|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|ig) は (ig|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|ih) は (ih|ff) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ff|ii) は (ii|ff) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">gs</th>
+<td class="c fulld" title="(gs|ss) L=4 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gs|ps) L=5 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gs|pp) L=6 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gs|ds) L=6 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gs|dp) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gs|dd) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gs|fs) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gs|fp) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gs|fd) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gs|ff) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gs|gs) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(gs|gp) は (gp|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|gd) は (gd|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|gf) は (gf|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|gg) は (gg|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|hs) は (hs|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|hp) は (hp|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|hd) は (hd|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|hf) は (hf|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|hg) は (hg|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|hh) は (hh|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|is) は (is|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|ip) は (ip|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|id) は (id|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|if) は (if|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|ig) は (ig|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|ih) は (ih|gs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gs|ii) は (ii|gs) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">gp</th>
+<td class="c fulld" title="(gp|ss) L=5 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|ps) L=6 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|pp) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|ds) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|dp) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|dd) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|fs) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|fp) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|fd) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|ff) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|gs) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gp|gp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(gp|gd) は (gd|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|gf) は (gf|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|gg) は (gg|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|hs) は (hs|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|hp) は (hp|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|hd) は (hd|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|hf) は (hf|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|hg) は (hg|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|hh) は (hh|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|is) は (is|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|ip) は (ip|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|id) は (id|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|if) は (if|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|ig) は (ig|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|ih) は (ih|gp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gp|ii) は (ii|gp) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">gd</th>
+<td class="c fulld" title="(gd|ss) L=6 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|ps) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|pp) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|ds) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|dp) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|dd) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|fs) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|fp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|fd) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|ff) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|gs) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|gp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gd|gd) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(gd|gf) は (gf|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|gg) は (gg|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|hs) は (hs|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|hp) は (hp|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|hd) は (hd|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|hf) は (hf|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|hg) は (hg|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|hh) は (hh|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|is) は (is|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|ip) は (ip|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|id) は (id|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|if) は (if|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|ig) は (ig|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|ih) は (ih|gd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gd|ii) は (ii|gd) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">gf</th>
+<td class="c fulld" title="(gf|ss) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|ps) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|pp) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|ds) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|dp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|dd) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|fs) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|fp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|fd) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|ff) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|gs) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|gp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|gd) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gf|gf) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(gf|gg) は (gg|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|hs) は (hs|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|hp) は (hp|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|hd) は (hd|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|hf) は (hf|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|hg) は (hg|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|hh) は (hh|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|is) は (is|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|ip) は (ip|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|id) は (id|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|if) は (if|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|ig) は (ig|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|ih) は (ih|gf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gf|ii) は (ii|gf) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">gg</th>
+<td class="c fulld" title="(gg|ss) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|ps) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|pp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|ds) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|dp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|dd) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|fs) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|fp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|fd) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|ff) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|gs) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|gp) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|gd) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|gf) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(gg|gg) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(gg|hs) は (hs|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|hp) は (hp|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|hd) は (hd|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|hf) は (hf|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|hg) は (hg|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|hh) は (hh|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|is) は (is|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|ip) は (ip|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|id) は (id|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|if) は (if|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|ig) は (ig|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|ih) は (ih|gg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(gg|ii) は (ii|gg) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">hs</th>
+<td class="c fulld" title="(hs|ss) L=5 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|ps) L=6 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|pp) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|ds) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|dp) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|dd) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|fs) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|fp) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|fd) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|ff) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|gs) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|gp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|gd) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|gf) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|gg) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hs|hs) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(hs|hp) は (hp|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|hd) は (hd|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|hf) は (hf|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|hg) は (hg|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|hh) は (hh|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|is) は (is|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|ip) は (ip|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|id) は (id|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|if) は (if|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|ig) は (ig|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|ih) は (ih|hs) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hs|ii) は (ii|hs) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">hp</th>
+<td class="c fulld" title="(hp|ss) L=6 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|ps) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|pp) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|ds) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|dp) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|dd) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|fs) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|fp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|fd) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|ff) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|gs) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|gp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|gd) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|gf) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|gg) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|hs) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hp|hp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(hp|hd) は (hd|hp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hp|hf) は (hf|hp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hp|hg) は (hg|hp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hp|hh) は (hh|hp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hp|is) は (is|hp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hp|ip) は (ip|hp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hp|id) は (id|hp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hp|if) は (if|hp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hp|ig) は (ig|hp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hp|ih) は (ih|hp) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hp|ii) は (ii|hp) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">hd</th>
+<td class="c fulld" title="(hd|ss) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|ps) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|pp) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|ds) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|dp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|dd) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|fs) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|fp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|fd) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|ff) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|gs) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|gp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|gd) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|gf) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|gg) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|hs) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|hp) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hd|hd) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(hd|hf) は (hf|hd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hd|hg) は (hg|hd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hd|hh) は (hh|hd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hd|is) は (is|hd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hd|ip) は (ip|hd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hd|id) は (id|hd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hd|if) は (if|hd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hd|ig) は (ig|hd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hd|ih) は (ih|hd) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hd|ii) は (ii|hd) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">hf</th>
+<td class="c fulld" title="(hf|ss) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|ps) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|pp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|ds) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|dp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|dd) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|fs) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|fp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|fd) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|ff) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|gs) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|gp) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|gd) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|gf) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|gg) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|hs) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|hp) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|hd) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hf|hf) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(hf|hg) は (hg|hf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hf|hh) は (hh|hf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hf|is) は (is|hf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hf|ip) は (ip|hf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hf|id) は (id|hf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hf|if) は (if|hf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hf|ig) は (ig|hf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hf|ih) は (ih|hf) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hf|ii) は (ii|hf) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">hg</th>
+<td class="c fulld" title="(hg|ss) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|ps) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|pp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|ds) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|dp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|dd) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|fs) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|fp) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|fd) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|ff) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|gs) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|gp) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|gd) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|gf) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|gg) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|hs) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|hp) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|hd) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|hf) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hg|hg) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(hg|hh) は (hh|hg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hg|is) は (is|hg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hg|ip) は (ip|hg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hg|id) は (id|hg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hg|if) は (if|hg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hg|ig) は (ig|hg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hg|ih) は (ih|hg) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hg|ii) は (ii|hg) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">hh</th>
+<td class="c fulld" title="(hh|ss) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|ps) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|pp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|ds) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|dp) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|dd) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|fs) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|fp) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|fd) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|ff) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|gs) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|gp) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|gd) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|gf) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|gg) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|hs) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|hp) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|hd) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|hf) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|hg) L=19 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(hh|hh) L=20 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(hh|is) は (is|hh) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hh|ip) は (ip|hh) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hh|id) は (id|hh) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hh|if) は (if|hh) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hh|ig) は (ig|hh) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hh|ih) は (ih|hh) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(hh|ii) は (ii|hh) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">is</th>
+<td class="c fulld" title="(is|ss) L=6 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|ps) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|pp) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|ds) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|dp) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|dd) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|fs) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|fp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|fd) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|ff) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|gs) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|gp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|gd) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|gf) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|gg) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|hs) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|hp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|hd) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|hf) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|hg) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|hh) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(is|is) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(is|ip) は (ip|is) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(is|id) は (id|is) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(is|if) は (if|is) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(is|ig) は (ig|is) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(is|ih) は (ih|is) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(is|ii) は (ii|is) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">ip</th>
+<td class="c fulld" title="(ip|ss) L=7 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|ps) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|pp) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|ds) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|dp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|dd) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|fs) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|fp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|fd) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|ff) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|gs) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|gp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|gd) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|gf) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|gg) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|hs) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|hp) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|hd) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|hf) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|hg) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|hh) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|is) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ip|ip) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(ip|id) は (id|ip) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ip|if) は (if|ip) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ip|ig) は (ig|ip) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ip|ih) は (ih|ip) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ip|ii) は (ii|ip) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">id</th>
+<td class="c fulld" title="(id|ss) L=8 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|ps) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|pp) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|ds) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|dp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|dd) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|fs) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|fp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|fd) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|ff) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|gs) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|gp) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|gd) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|gf) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|gg) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|hs) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|hp) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|hd) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|hf) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|hg) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|hh) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|is) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|ip) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(id|id) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(id|if) は (if|id) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(id|ig) は (ig|id) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(id|ih) は (ih|id) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(id|ii) は (ii|id) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">if</th>
+<td class="c fulld" title="(if|ss) L=9 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|ps) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|pp) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|ds) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|dp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|dd) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|fs) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|fp) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|fd) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|ff) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|gs) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|gp) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|gd) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|gf) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|gg) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|hs) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|hp) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|hd) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|hf) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|hg) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|hh) L=19 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|is) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|ip) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|id) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(if|if) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(if|ig) は (ig|if) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(if|ih) は (ih|if) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(if|ii) は (ii|if) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">ig</th>
+<td class="c fulld" title="(ig|ss) L=10 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|ps) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|pp) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|ds) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|dp) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|dd) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|fs) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|fp) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|fd) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|ff) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|gs) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|gp) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|gd) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|gf) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|gg) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|hs) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|hp) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|hd) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|hf) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|hg) L=19 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|hh) L=20 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|is) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|ip) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|id) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|if) L=19 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ig|ig) L=20 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(ig|ih) は (ih|ig) と同じ経路 — Rys · full-direct">·</td>
+<td class="c mir" title="(ig|ii) は (ii|ig) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">ih</th>
+<td class="c fulld" title="(ih|ss) L=11 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|ps) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|pp) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|ds) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|dp) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|dd) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|fs) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|fp) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|fd) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|ff) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|gs) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|gp) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|gd) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|gf) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|gg) L=19 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|hs) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|hp) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|hd) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|hf) L=19 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|hg) L=20 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|hh) L=21 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|is) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|ip) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|id) L=19 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|if) L=20 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|ig) L=21 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ih|ih) L=22 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c mir" title="(ih|ii) は (ii|ih) と同じ経路 — Rys · full-direct">·</td>
+</tr>
+<tr><th class="rh g4">ii</th>
+<td class="c fulld" title="(ii|ss) L=12 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|ps) L=13 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|pp) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|ds) L=14 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|dp) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|dd) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|fs) L=15 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|fp) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|fd) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|ff) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|gs) L=16 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|gp) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|gd) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|gf) L=19 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|gg) L=20 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|hs) L=17 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|hp) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|hd) L=19 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|hf) L=20 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|hg) L=21 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|hh) L=22 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|is) L=18 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|ip) L=19 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|id) L=20 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|if) L=21 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|ig) L=22 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|ih) L=23 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+<td class="c fulld" title="(ii|ii) L=24 — Rys · full-direct: PH 回転 ✗ / Rys / HRR ✗">F</td>
+</tr>
+</tbody>
+</table></div>
+  <p class="note" style="margin-top:10px">読み方：左上の <strong>M ブロック</strong>（s/p/d のみ）は全て PH+MD。f を含む帯で <strong>M → P</strong>（L ≥ 8 で PH-direct）へ移り、g 以上の帯は全て <strong>F</strong>（full-direct）。<strong>H は表に現れません</strong>（ω=0・<code>RysMode::automatic</code> では汎用 HRR を通る型が無い）。判定は<strong>四重項ごと</strong>なので、微分積分で shift-and-fold がずらした (l+1, l+2) の四重項も、通常の ERI として<strong>それ自身の型</strong>でこの表のどこかに分類されます（例：f 基底の一次微分で f を g に上げた四重項は F、d に下げた四重項はその型のセル）。ただし判定に使う <code>max_l</code> は Engine に渡した値のままで、ずらした分は足しません。</p>
+
+  <p class="section-label">境界の詳細</p>
+  <h2 class="big">f 帯：PH+MD と PH-direct の切れ目</h2>
+  <p class="intro">f を含み全殻が l ≤ 3 の正準四重項 34 型の分類（Engine の <code>max_l</code> = 3、ω=0）。<code>phmd_has_kernel</code> にあって L ≤ 8 の型が PH+MD、それ以外はすべて L ≥ 8 で、CYL 削減後の項数が全項数の 80% 以下に収まるので Rys · PH-direct です。最終列は <code>select_ph_direct_rys_backend</code> が見る「CYL 代表で残る項数 / 全項数」（bra と ket のうち削減の大きい側を代表化：代表数は <code>cyl_class_count</code>(l<sub>a</sub>, l<sub>b</sub>) = (l<sub>a</sub>+1)(l<sub>b</sub>+1)(l<sub>a</sub>+l<sub>b</sub>+2)/2）。PH+MD の型にも参考に示しています（Engine の <code>max_l</code> ≥ 4 ではこれらが PH+MD から外れるが、そのときは PH-direct 自体が無効なので F になる）。</p>
+  <div class="tbl-scroll"><table>
+    <thead><tr><th>四重項</th><th class="kx">L</th><th>経路</th><th>PH 回転</th><th>方法</th><th>HRR</th><th class="kx">CYL 項数比（≤ 80% で PH-direct）</th></tr></thead>
+    <tbody>
+      <tr><td class="role">(fs|ss)</td><td class="num">3</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fp|ss)</td><td class="num">4</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fs|ps)</td><td class="num">4</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fd|ss)</td><td class="num">5</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fp|ps)</td><td class="num">5</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fs|ds)</td><td class="num">5</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fs|pp)</td><td class="num">5</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(ff|ss)</td><td class="num">6</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fd|ps)</td><td class="num">6</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fp|ds)</td><td class="num">6</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fp|pp)</td><td class="num">6</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fs|fs)</td><td class="num">6</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fs|dp)</td><td class="num">6</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(ff|ps)</td><td class="num">7</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fd|ds)</td><td class="num">7</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fd|pp)</td><td class="num">7</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fp|fs)</td><td class="num">7</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(fp|dp)</td><td class="num">7</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(dd|fs)</td><td class="num">7</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">—</td></tr>
+      <tr><td class="role">(ff|ds)</td><td class="num">8</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">384/600 = 64%</td></tr>
+      <tr><td class="role">(ff|pp)</td><td class="num">8</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">576/900 = 64%</td></tr>
+      <tr><td class="role">(fd|fs)</td><td class="num">8</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">420/600 = 70%</td></tr>
+      <tr><td class="role">(fd|dp)</td><td class="num">8</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">756/1080 = 70%</td></tr>
+      <tr><td class="role">(fp|fp)</td><td class="num">8</td><td>Rys · PH-direct</td><td><span class="yes">✓</span></td><td class="num">Rys</td><td><span class="no">✗</span></td><td class="num">720/900 = 80%</td></tr>
+      <tr><td class="role">(fp|dd)</td><td class="num">8</td><td>PH+MD</td><td><span class="yes">✓</span></td><td class="num">MD</td><td><span class="no">✗</span></td><td class="num">810/1080 = 75%</td></tr>
+      <tr><td class="role">(ff|fs)</td><td class="num">9</td><td>Rys · PH-direct</td><td><span class="yes">✓</span></td><td class="num">Rys</td><td><span class="no">✗</span></td><td class="num">640/1000 = 64%</td></tr>
+      <tr><td class="role">(ff|dp)</td><td class="num">9</td><td>Rys · PH-direct</td><td><span class="yes">✓</span></td><td class="num">Rys</td><td><span class="no">✗</span></td><td class="num">1152/1800 = 64%</td></tr>
+      <tr><td class="role">(fd|fp)</td><td class="num">9</td><td>Rys · PH-direct</td><td><span class="yes">✓</span></td><td class="num">Rys</td><td><span class="no">✗</span></td><td class="num">1260/1800 = 70%</td></tr>
+      <tr><td class="role">(fd|dd)</td><td class="num">9</td><td>Rys · PH-direct</td><td><span class="yes">✓</span></td><td class="num">Rys</td><td><span class="no">✗</span></td><td class="num">1512/2160 = 70%</td></tr>
+      <tr><td class="role">(ff|fp)</td><td class="num">10</td><td>Rys · PH-direct</td><td><span class="yes">✓</span></td><td class="num">Rys</td><td><span class="no">✗</span></td><td class="num">1920/3000 = 64%</td></tr>
+      <tr><td class="role">(ff|dd)</td><td class="num">10</td><td>Rys · PH-direct</td><td><span class="yes">✓</span></td><td class="num">Rys</td><td><span class="no">✗</span></td><td class="num">2304/3600 = 64%</td></tr>
+      <tr><td class="role">(fd|fd)</td><td class="num">10</td><td>Rys · PH-direct</td><td><span class="yes">✓</span></td><td class="num">Rys</td><td><span class="no">✗</span></td><td class="num">2520/3600 = 70%</td></tr>
+      <tr><td class="role">(ff|fd)</td><td class="num">11</td><td>Rys · PH-direct</td><td><span class="yes">✓</span></td><td class="num">Rys</td><td><span class="no">✗</span></td><td class="num">3840/6000 = 64%</td></tr>
+      <tr><td class="role">(ff|ff)</td><td class="num">12</td><td>Rys · PH-direct</td><td><span class="yes">✓</span></td><td class="num">Rys</td><td><span class="no">✗</span></td><td class="num">6400/10000 = 64%</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note" style="margin-top:10px">80% という閾値（<code>ph_direct_rys_term_pct_max</code>）は「全殻 l ≤ 3 かつ bra・ket のプリミティブ対数の積 ≥ 1」のときの値で、それ以外では 60% です。PH-direct が対象にするのは全殻 l ≤ 3 の四重項だけで、スクリーニングでプリミティブ対が 1 つも残らない四重項は判定の前に 0 を返すので（<code>compute_quartet_rys</code>）、<strong>判定に届く四重項では常に 80%</strong> です。この表は縮約の深さに依りません（プリミティブ対数の積を 1・4・100 として導出しても同じ）。(fp|fp) はちょうど 80% で、境界上（「80% を超えたら不採用」なので採用）です。</p>
+
+  <p class="section-label">前提と変わり方</p>
+  <h2 class="big">この表の適用条件</h2>
+  <div class="calc"><div class="calc-body">
+    <p>上表は<strong>既定（<code>RysMode::automatic</code>）・ω=0・Engine の <code>max_l</code> = 3（f 基底、例：cc-pVTZ）</strong>での分岐です。gtoint の Engine は <code>QuartetConfig::basis_lmax</code> = min(<code>max_l</code>, 6)、<code>omega</code>、<code>rys_hrr_only</code> を設定して判定に渡します（<code>src/engine.cpp</code>）。次の条件で一部のセルが変わります（いずれも同じスクリプトで導出）。</p>
+    <ul>
+      <li><strong>Engine の <code>max_l</code> ≥ 4（g 以上を含む基底、例：cc-pVQZ）</strong> —— PH-direct は無効（<code>compute_quartet_rys</code> は <code>basis_lmax</code> ≤ 3 のときだけ PH-direct を試す）。f 帯の <strong>P → F</strong>（10 型）。さらに f 型 PH+MD の総角運動量の上限が 8 → 7 に締まるので、L = 8 の PH+MD f 型 5 型（(ff|pp)・(ff|ds)・(fd|dp)・(fd|fs)・(fp|dd)）も <strong>M → F</strong>。g/h/i セルは元から F なので不変。</li>
+      <li><strong>Engine の <code>max_l</code> ≤ 2（s/p/d 基底）</strong> —— f が現れるのは微分でずらした四重項だけです。f 型 PH+MD の上限が L ≤ 9 に広がり、(fd|dd)（L = 9、17 ブロックに分割した生成カーネル）が <strong>P → M</strong>。PH-direct は有効のままなので、二次微分で現れる (ff|dd)・(fd|fd) などは P、l を 2 回上げて g になった四重項は F。</li>
+      <li><strong>ω ≠ 0（<code>Operator::erf_coulomb</code>、および <code>erfc_coulomb</code> = coulomb − erf_coulomb の erf 部分）</strong> —— PH+MD 生成カーネルも direct 系 Rys も減衰に対応していないので、<code>compute_cartesian_quartet</code> は全四重項を <code>compute_quartet_rys</code> へ送り、<code>contract_rys_cart_from_quartet</code> は ω≠0 では汎用 HRR だけを使います。<strong>406 型すべてが H</strong>（s/p だけの四重項は θ² 対応の low-L テンプレート高速路）。</li>
+      <li><strong><code>Engine::set_rys_mode(gtoint::RysMode::hrr)</code>（照合用）</strong> —— Rys に回る四重項をすべて汎用 HRR で計算します。M のセルは不変で、<strong>P と F のセルがすべて H</strong> に（上表なら 361 型）。PH+MD で計算できる型を Rys に回すスイッチはありません。</li>
+      <li><strong>基底の大きさ・縮約の深さ</strong> —— 基底関数の数やシェル数は判定に入りません（f 型 PH+MD にも基底サイズによる制限は無い）。プリミティブ数も、上の注のとおり表を変えません。</li>
+    </ul>
+    <div class="tbl-scroll"><table>
+      <thead><tr><th>条件</th><th class="kx">M（PH+MD）</th><th class="kx">P（PH-direct）</th><th class="kx">F（full-direct）</th><th class="kx">H（HRR）</th></tr></thead>
+      <tbody>
+        <tr><td class="role"><strong>max_l = 3・ω=0・automatic（上表）</strong></td><td class="num">45</td><td class="num">10</td><td class="num">351</td><td class="num">0</td></tr>
+        <tr><td class="role">max_l ≤ 2・ω=0・automatic</td><td class="num">46</td><td class="num">9</td><td class="num">351</td><td class="num">0</td></tr>
+        <tr><td class="role">max_l ≥ 4・ω=0・automatic</td><td class="num">40</td><td class="num">0</td><td class="num">366</td><td class="num">0</td></tr>
+        <tr><td class="role">ω ≠ 0（max_l・RysMode によらず）</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">406</td></tr>
+        <tr><td class="role">max_l ≤ 2・ω=0・<code>RysMode::hrr</code></td><td class="num">46</td><td class="num">0</td><td class="num">0</td><td class="num">360</td></tr>
+        <tr><td class="role">max_l = 3・ω=0・<code>RysMode::hrr</code></td><td class="num">45</td><td class="num">0</td><td class="num">0</td><td class="num">361</td></tr>
+        <tr><td class="role">max_l ≥ 4・ω=0・<code>RysMode::hrr</code></td><td class="num">40</td><td class="num">0</td><td class="num">0</td><td class="num">366</td></tr>
+      </tbody>
+    </table></div>
+    <p class="ref" style="margin:8px 0 0">いずれも下三角 406 型の内訳。max_l ≤ 2 の行の P・F や g 以上の型は、微分でずらした四重項として現れる場合の経路です。</p>
+  </div></div>
+
+  <p class="section-label">Q &amp; A</p>
+  <h2 class="big">高 L がすべて full-direct なのはなぜか — PH 回転は遅いのか</h2>
+  <p class="intro">以下の速度比は、表に出てくるバックエンド（<code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code>、<code>contract_rys_cart_from_pairs_full_direct</code>、<code>contracted_eri_pair_hrr</code>、<code>compute_quartet_phmd_d</code>）を、同じ幾何・同じ縮約の四重項で関数ごとに比べた値です。</p>
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">Q</span><h3>g/h/i で PH 回転を使わないのは、高 L だと PH 回転が遅いから？</h3></div>
+    <div class="calc-body">
+      <p><strong>半分 Yes、しかし理由は「高 L」そのものではなく「高 L 関数はほぼ非縮約（1 プリミティブ）」だから</strong>です。PH-direct のバックエンド（<code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code>）は g/h でも<strong>正しく動きます</strong>（素の HRR と最大相対差 ≤ 4e−10 で一致。既定の振り分けでは g/h に使わないだけ）。速いか遅いかは<strong>縮約度</strong>で逆転します。同一幾何で <code>ph_cyl</code> ÷ <code>full-direct</code> の速度比（&gt;1 = PH-direct が速い）：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>四重項</th><th class="kx">nAB → CYL</th><th class="kx">1 プリミティブ</th><th class="kx">3 プリミティブ</th></tr></thead>
+        <tbody>
+          <tr><td class="role">(ff|ff)</td><td class="num">100 → 64</td><td class="num">1.02</td><td class="num" style="color:var(--accent)">1.44</td></tr>
+          <tr><td class="role">(gf|gf)</td><td class="num">150 → 90</td><td class="num" style="color:var(--accent-2)"><strong>0.49</strong></td><td class="num" style="color:var(--accent)">1.65</td></tr>
+          <tr><td class="role">(gg|gg)</td><td class="num">225 → 125</td><td class="num" style="color:var(--accent-2)"><strong>0.49</strong></td><td class="num" style="color:var(--accent)">1.66</td></tr>
+          <tr><td class="role">(hg|hg)</td><td class="num">315 → 165</td><td class="num" style="color:var(--accent-2)"><strong>0.44</strong></td><td class="num" style="color:var(--accent)">1.76</td></tr>
+        </tbody>
+      </table></div>
+      <p><strong>1 プリミティブ（＝実基底の g/h/i 分極関数）では PH-direct は約 2× 遅く</strong>、3 プリミティブまで縮約すると g/h でも <strong>1.6〜1.76× 速く</strong>なります。PH-direct には利得と負債があり、<strong>どちらも L とともに増大</strong>します：</p>
+      <ul>
+        <li><strong>利得（CYL 軸対称削減）は高 L ほど大きい</strong> —— 成分数は (gg) が 225 → 125（0.56×）、(ff) が 100 → 64（0.64×）。削減率はむしろ g のほうが良く、<strong>FLOP 的には高 L でも不利ではない</strong>。</li>
+        <li><strong>負債（回転戻し <code>apply_ph_rotation_back</code>）が急増</strong> —— PH フレームの結果をグローバル Cartesian に戻す密な殻内回転で、コストは成分数（ncart: f=10, g=15, h=21）とともに急増。しかも<strong>縮約四重項あたり 1 回の固定コスト</strong>。</li>
+      </ul>
+      <p style="margin:0">決め手は<strong>償却</strong>です。回転戻しは四重項あたり 1 回、CYL の利得はプリミティブ対ごと。深く縮約していれば回転戻しが薄まって利得が勝つが、<strong>1 プリミティブだと償却相手がなく、急増した回転戻しが支配</strong>して全損します。cc-pVQZ 以上の g/h/i 分極関数は単一プリミティブなので、<strong>full-direct（PH 回転なし）に回すのが最適</strong> —— これが PH-direct を全殻 l ≤ 3 の四重項（<code>select_ph_direct_rys_backend</code> の前提）と Engine の <code>max_l</code> ≤ 3 に限っている理由で、閾値関数 <code>ph_direct_rys_term_pct_max</code> に残る測定コメント「g+ PH3/cc-pVQZ loses to rotate/expand overhead」そのものです。</p>
+    </div>
+  </div>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">Q</span><h3>汎用 HRR は演算数が少ないのに、なぜ表に 1 個も無い（照合用の扱い）？</h3></div>
+    <div class="calc-body">
+      <p><strong>演算数が少ないという見立ては正しく、縮約していれば HRR は実際に速い</strong>です。古典的 Rys+HRR（<code>contracted_eri_pair_hrr</code>）は、プリミティブ対ループで<strong>集約形 [a0|c0] ラダーだけ</strong>を組み（full-direct が組む全テンソルより成分が少ない）、角運動量を配る HRR を<strong>縮約後に 1 回</strong>だけ適用します（LRL/HGP の「transfer を K⁰ レベルで」）。<code>full-direct</code> ÷ <code>HRR</code> の実測（&gt;1 = HRR が速い、最大相対差 ≤ 1e−8 で一致）：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>四重項</th><th class="kx">1 prim</th><th class="kx">2 prim</th><th class="kx">3 prim</th><th class="kx">4 prim</th></tr></thead>
+        <tbody>
+          <tr><td class="role">(ff|ff)</td><td class="num" style="color:var(--accent-2)">0.96</td><td class="num">1.04</td><td class="num" style="color:var(--accent)"><strong>1.78</strong></td><td class="num" style="color:var(--accent)">1.43</td></tr>
+          <tr><td class="role">(gf|gf)</td><td class="num" style="color:var(--accent-2)"><strong>0.74</strong></td><td class="num" style="color:var(--accent)">1.68</td><td class="num" style="color:var(--accent)"><strong>3.00</strong></td><td class="num" style="color:var(--accent)">2.16</td></tr>
+          <tr><td class="role">(gg|gg)</td><td class="num" style="color:var(--accent-2)"><strong>0.50</strong></td><td class="num" style="color:var(--accent)">1.46</td><td class="num" style="color:var(--accent)"><strong>2.93</strong></td><td class="num" style="color:var(--accent)">2.50</td></tr>
+        </tbody>
+      </table></div>
+      <p><strong>クロスオーバーは約 2 プリミティブ</strong>。縮約していれば HRR が最大 3× 速い —— ここまでは LRL の主張どおり。しかし <strong>1 プリミティブ（＝実基底の高 L 関数）では HRR は逆に遅く</strong>（0.50〜0.96×）、しかも <strong>L が上がるほど悪化</strong>します（gg で 0.50 = 2× 遅い）。理由：</p>
+      <ul>
+        <li>HRR は <strong>[a0|c0] ラダー（中間形）を組んでから HRR で展開する二段構え</strong>。K = 1 では展開の 1 回コストを償却する相手（K² 個のプリミティブ）が無く、ラダー構築＋展開が丸ごと余分。高 L ほど中間ラダーが肥大（(gg) は 165 × 165 ≈ 27000 成分）し、1 prim の相対損が拡大。</li>
+        <li>full-direct は 2D 積分から<strong>融合 1 パスで全テンソルを直接組む</strong>（root-major SIMD・中間バッファ無し）ので、低縮約ではメモリ・ベクトル化で勝つ。</li>
+      </ul>
+      <p><strong>実基底の高 L は低縮約</strong>（cc-pVQZ 以上の g/h/i 分極 = 1 プリミティブ、cc-pVTZ の f も 1 プリミティブ）。この実態では full-direct（f では PH-direct）が最速なので、<strong>型ベースのディスパッチがそちらを選び、汎用 HRR は既定の振り分けに現れません</strong>。</p>
+      <div class="callout teal">
+        <p class="t">HRR は「遅い」のではなく「汎用リファレンス」</p>
+        <p style="margin:0"><code>contracted_eri_pair_hrr</code> は<strong>最も単純・汎用</strong>な実装（任意 L・任意縮約・ω≠0 対応）です。<code>RysMode::hrr</code> で Rys に回る四重項をこの経路だけで計算すれば、direct 系バックエンドと独立な照合になります（<code>tests/</code> では <code>RysMode::hrr</code> でも 4 倍精度の McMurchie–Davidson 参照値と比較している）。full-direct / PH-direct はその上に載せた<strong>特化バックエンド</strong>で、実基底の低縮約に合わせて選ばれます。<strong>設計上の割り切り</strong>：ディスパッチは<strong>型ベースで縮約度を見ていない</strong>ので、深く縮約した高 L 基底（ANO 型など稀）では HRR が速いのに full-direct を選び、性能を取りこぼします（そういう基底では <code>RysMode::hrr</code> の方が速いことがある）。標準基底（cc-pVnZ・def2）は高 L を非縮約にするため、低縮約の前提が成り立ちます。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">Q</span><h3>M（PH+MD）の低 L は深く縮約している。[a0|c0] を PH+MD で作って HRR で殻を移せば速くならない？</h3></div>
+    <div class="calc-body">
+      <p>直観は鋭い（それは<strong>まさに HGP スキーム</strong>で、gtoint は Rys 側の <code>contracted_eri_pair_hrr</code> で採用済み）——が、<strong>PH+MD が担う低 L 域では効きません。むしろ大きく遅くなります</strong>。理由は 2 つ。</p>
+
+      <div class="callout teal">
+        <p class="t">用語：テンソル と ラダー</p>
+        <p>記号 <span class="attmini">(ab|cd)</span> の 4 つの殻は角運動量 l に応じて複数の <strong>Cartesian 成分</strong>を持ちます（<span class="attmini">ncart(l) = (l+1)(l+2)/2</span>）：</p>
+        <div class="tbl-scroll"><table>
+          <thead><tr><th class="kx">殻</th><th class="kx">s</th><th class="kx">p</th><th class="kx">d</th><th class="kx">f</th><th class="kx">g</th></tr></thead>
+          <tbody><tr><td class="role">ncart</td><td class="num">1</td><td class="num">3</td><td class="num">6</td><td class="num">10</td><td class="num">15</td></tr></tbody>
+        </table></div>
+        <p style="margin:8px 0"><strong>テンソル（全テンソル）= 最終的に欲しい全積分の並び</strong>。サイズは<strong>各殻の成分数の掛け算</strong> <span class="attmini">ncart(l<sub>a</sub>)·ncart(l<sub>b</sub>)·ncart(l<sub>c</sub>)·ncart(l<sub>d</sub>)</span>。例：(dd|dd) は 6×6×6×6 = 1296 個。</p>
+        <p style="margin:8px 0"><strong>ラダー（[a0|c0]）= HRR が使う中間の踏み台</strong>。「0」は<em>その中心の角運動量が 0（=s、何も載っていない）</em>の意味で、bra 側を全部 a に・ket 側を全部 c に<strong>積み上げた</strong>形。HRR は「a に載った角運動量を b へ 1 個ずつ移す」式 <span class="attmini">(a, b+1) = (a+1, 0) + (A−B)·(a, 0)</span> を使うので、一番上の段だけでなく <strong>s, p, d, … と下の段を全部</strong>必要とします（だから「梯子」）。サイズは<strong>下の段まで全部の和</strong> <span class="attmini">[ncart(0)+…+ncart(L<sub>p</sub>)] × [ncart(0)+…+ncart(L<sub>q</sub>)]</span>（L<sub>p</sub>=l<sub>a</sub>+l<sub>b</sub>、L<sub>q</sub>=l<sub>c</sub>+l<sub>d</sub>）。例：(pp|pp) は L<sub>p</sub>=L<sub>q</sub>=2 で (1+3+6)×(1+3+6) = 100 個。</p>
+        <p style="margin:0"><strong>要点：テンソルは「掛け算」、ラダーは「下の段まで全部の和」。</strong> HRR はプリミティブ対ごとに作る量を<strong>テンソルからラダーへ小さく</strong>し、重い展開を縮約後 1 回で済ませる狙い。だから<strong>ラダー &lt; テンソルのときだけ得</strong>をします。低 L では各成分数が小さく（p=3）テンソル（積）がまだ小さい一方、ラダー（和）は s・p・d の段を必ず積むので追いつき／追い越す——高 L で ncart が二乗で伸びて初めて積が爆発し、ラダー &lt; テンソルになります。</p>
+      </div>
+
+      <p><strong>理由① 低 L では [a0|c0] ラダーが全テンソルより「小さくない」。</strong> HRR の利得は「ラダー &lt; 全テンソル」から来ますが、これは高 L だけの現象です。プリミティブ対あたりの成分数比（ラダー ÷ 全テンソル、ラダー = <span class="attmini">Σ<sub>s=0..L<sub>p</sub></sub> ncart(s) × Σ<sub>s=0..L<sub>q</sub></sub> ncart(s)</span>）：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th class="kx">(pp|pp)</th><th class="kx">(dp|dp)</th><th class="kx">(dd|dd)</th><th class="kx">(ff|pp)</th><th class="kx">(ff|ff)</th></tr></thead>
+        <tbody><tr>
+          <td class="num" style="color:var(--accent-2)"><strong>1.23</strong></td>
+          <td class="num" style="color:var(--accent-2)"><strong>1.23</strong></td>
+          <td class="num">0.95</td>
+          <td class="num">0.93</td>
+          <td class="num" style="color:var(--accent)">0.71</td>
+        </tr></tbody>
+      </table></div>
+      <p>低 L（pp/dp）ではラダーが <strong>23% 多い</strong>。HRR の [a0|c0] は中間の全角運動量段（s, p, …, e）を含むので、ncart が小さい低 L では最終テンソルと同等以上になります。<strong>構造を HRR 化しても per-primitive の仕事は減らない</strong>（むしろ増える）。ラダーが小さくなるのは高 L（(ff|ff) で 0.71）から。PH+MD が受け持つのは正にこの低 L 域です。</p>
+      <p><strong>理由② 実測でも PH+MD が全域で速く、縮約が深いほど差が開く。</strong> <code>compute_quartet_phmd_d</code>（M 経路）÷ <code>contract_rys_cart_from_pairs_hrr</code>（[a0|c0]+HRR）の時間比（&lt;1 = PH+MD が速い、最大相対差 ≤ 1e−9 で一致）：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>四重項</th><th class="kx">3 prim</th><th class="kx">6 prim</th></tr></thead>
+        <tbody>
+          <tr><td class="role">(pp|pp)</td><td class="num" style="color:var(--accent)">0.12（PH+MD 8×速）</td><td class="num" style="color:var(--accent)">0.07（14×速）</td></tr>
+          <tr><td class="role">(dp|dp)</td><td class="num" style="color:var(--accent)">0.18</td><td class="num" style="color:var(--accent)">0.08</td></tr>
+          <tr><td class="role">(dd|dd)</td><td class="num" style="color:var(--accent)">0.47</td><td class="num" style="color:var(--accent)">0.17</td></tr>
+          <tr><td class="role">(ff|pp)</td><td class="num" style="color:var(--accent)">0.37</td><td class="num" style="color:var(--accent)">0.18</td></tr>
+          <tr><td class="role">(fd|dd)</td><td class="num" style="color:var(--accent)">0.85</td><td class="num" style="color:var(--accent)">0.31</td></tr>
+        </tbody>
+      </table></div>
+      <p>深い縮約ほど HRR が効くはず、というのと<strong>逆</strong>です。PH+MD は <strong>Boys 関数 + PH 回転 + 生成コードの CSE</strong> で per-primitive が非常に軽い一方、HRR 経路は Rys エンジンで<strong>根・重み（<code>roots_weights</code>）を対ごとに払い</strong>、その固定コストが縮約で K² 回累積するため、深い縮約ほど不利になります。<strong>HRR の構造利得ではエンジン差を覆せません</strong>。</p>
+      <div class="callout">
+        <p class="t">測定の限界と結論</p>
+        <p style="margin:0">厳密には「PH+MD エンジンのまま [e0|f0] を作り HRR」の実装は存在せず直接は測れません（上の比較はエンジンと構造の両方が違う）。ただし<strong>構造だけの効果</strong>は理由①で否定でき（低 L で per-primitive が減らない）、(fd|dd) 6 prim ですら PH+MD が 3.2× 速いので、仮に PH+MD-HRR があっても ~9% の成分削減でこの差は覆せません。<strong>transfer を K⁰ に移す HRR は高 L 向けの技法</strong>で、低 L の生成カーネルには合わない —— <a href="rys_method.html">Rys ページ</a>の LRL コラム「低 L では因子化・transfer が資産でなく負債」そのものです。</p>
+      </div>
+    </div>
+  </div>
+
+  <p class="section-label">実装対応</p>
+  <h2 class="big">判定関数の所在</h2>
+  <div class="tbl-scroll"><table>
+    <thead><tr><th>役割</th><th>識別子</th><th>場所</th></tr></thead>
+    <tbody>
+      <tr><td class="role">PH+MD カーネルの有無</td><td><span class="id">phmd_has_kernel</span></td><td class="loc"><a href="../../src/engine/md_eri_simd.hpp"><b>src/engine/md_eri_simd.hpp</b></a></td></tr>
+      <tr><td class="role">四重項の正準化（PH+MD）</td><td><span class="id">canonicalize_phmd</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+      <tr><td class="role">f 型 PH+MD の L ゲート（9 / 8 / 7）</td><td><span class="id">use_f_phmd_kernels_for_quartet</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+      <tr><td class="role">PH+MD ⇄ Rys 分岐</td><td><span class="id">use_phmd_quartet</span> / <span class="id">compute_cartesian_quartet</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+      <tr><td class="role">PH-direct の有効化（max_l ≤ 3）・<code>RysMode::hrr</code></td><td><span class="id">compute_quartet_rys</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+      <tr><td class="role">PH-direct 選別（L ≥ 8・項数比 ≤ 80%）</td><td><span class="id">select_ph_direct_rys_backend</span> / <span class="id">ph_direct_rys_term_pct_max</span> / <span class="id">cyl_class_count</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+      <tr><td class="role">full-direct 判定</td><td><span class="id">use_full_direct_rys</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+      <tr><td class="role">Rys サブ経路のディスパッチ（ω≠0 は HRR）</td><td><span class="id">contract_rys_cart_from_quartet</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+      <tr><td class="role">Engine 設定の受け渡し（basis_lmax・omega・rys_hrr_only）</td><td><span class="id">Engine::compute2_impl</span></td><td class="loc"><a href="../../src/engine.cpp"><b>src/engine.cpp</b></a></td></tr>
+      <tr><td class="role">この表の導出・照合</td><td><span class="id">上記の判定関数を写したスクリプト</span></td><td class="loc">406 型・8 通りの並べ替え</td></tr>
+    </tbody>
+  </table></div>
+
+  <p class="intro" style="margin-top:22px"><span class="ref">
+    関連ページ：<a href="phmd_method.html">PH 回転 + MD</a>（PH+MD の仕組み）、<a href="rys_method.html">Rys 求積法</a>（Rys の経路と性能）、<a href="dpps_example.html">(dp|ps) 計算例</a>、<a href="eri_first_derivative.html">ERI の一次微分</a>（shift-and-fold）、軸対称削減の数理は<a href="../theory/cylindrical_symmetry_reduction.md">理論ノート</a>。
+    分類は gtoint の <code>use_phmd_quartet</code> / <code>select_ph_direct_rys_backend</code> / <code>use_full_direct_rys</code> / <code>contract_rys_cart_from_quartet</code> を写したスクリプトで導出・照合済み（全 406 型）。
+  </span></p>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="back" href="rys_method.html">← 二電子積分（ERI）：Rys 求積法へ戻る</a>
+    <span>gtoint — 二電子積分：シェルカルテット別ディスパッチ表</span>
+  </div>
+</footer>
+
+</body>
+</html>

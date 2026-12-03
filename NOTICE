@@ -5,17 +5,12 @@ This product is licensed under the Apache License, Version 2.0 (see the
 LICENSE file).
 
 ============================================================================
-Code taken from KAGAMI
+PH+MD integral kernels
 ============================================================================
 
-The integral engine under src/engine/ is extracted from KAGAMI, a quantum
-chemistry program whose development has been discontinued, Copyright 2026
-Hiroshi Nakada, licensed under the Apache License, Version 2.0.  See
-src/engine/README.md for the list of source files and the modifications made
-for gtoint.
-
-KAGAMI's Pople-Hehre + McMurchie-Davidson (PH+MD) engine is a clean-room
-implementation of the published algorithm:
+The Pople-Hehre + McMurchie-Davidson (PH+MD) kernels and their generator
+are a clean-room implementation of the published algorithm (see
+docs/PROVENANCE.md):
 
   K. Ishimura and S. Nagase, "A new algorithm of two-electron repulsion
   integral calculations: a combination of Pople-Hehre and McMurchie-Davidson

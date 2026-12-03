@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Small md_eri helper functions (num_cartesian, cartesian_components,
-// build_cart2sph_matrix, primitive_cartesian_normalization, etc.).
-//
-// Extracted from the MD repo backup (external/md/src/md_eri.cpp of the
-// earlier tree). The heavy compute_shell_quartet template code is NOT
-// provided — only the small helpers used by the RHF 1e / PH+MD paths.
+// build_cart2sph_matrix, primitive_cartesian_normalization, etc.) used by
+// the PH+MD path.
 
 #include "md_eri.hpp"
 
@@ -140,14 +137,6 @@ double cartesian_component_norm_shape(const AngularIndex& component)
 // component, normalized so every spherical function has unit norm. Rows are
 // exactly orthonormal, and each row is a pure-l (harmonic) combination: the
 // resulting spherical functions carry no lower-l contaminants.
-// The l >= 3 tables were regenerated on 2026-07-20. The previous entries
-// used per-component weights sqrt(2*max(lx,ly,lz)-1) instead of the correct
-// sqrt of the double-factorial product; the two agree for every component
-// that can appear at l <= 2 (and for x^2y-type components), but differ for
-// y^3-type (sqrt5 vs sqrt15) and x^2y^2-type (sqrt3 vs 3) components, so
-// every l >= 3 row mixing such components produced impure "spherical"
-// functions with lower-l contamination (e.g. cc-pVTZ spherical f:
-// <p|f> overlap 1.38, water RHF energy 1.5e-5 Eh below the true value).
 struct C2SEntry {
     int sph;
     int cart;

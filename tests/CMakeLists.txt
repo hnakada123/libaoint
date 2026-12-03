@@ -1,6 +1,8 @@
 # gtoint tests (run with `ctest --test-dir build`)
 #
 #   test_api          libint2-style API behaviour
+#   test_rys_quadrature  Rys roots/weights: moments vs an independent
+#                     Boys function (ctest name rys_quadrature_moments)
 #   test_derivatives  finite differences of the analytic derivatives,
 #                     translational invariance, permutational symmetry
 #   test_reference    comparison with an independent __float128
@@ -12,6 +14,13 @@ find_package(Threads REQUIRED)
 add_executable(test_api test_api.cpp)
 target_link_libraries(test_api PRIVATE gtoint::gtoint Threads::Threads)
 add_test(NAME api COMMAND test_api)
+
+# Rys roots/weights against an independent Boys function (run it after
+# regenerating the Chebyshev table: python3 tools/regenerate.py --rys).
+add_executable(test_rys_quadrature test_rys_quadrature.cpp)
+target_include_directories(test_rys_quadrature PRIVATE ${PROJECT_SOURCE_DIR}/src/engine)
+target_link_libraries(test_rys_quadrature PRIVATE gtoint::gtoint)
+add_test(NAME rys_quadrature_moments COMMAND test_rys_quadrature)
 
 add_executable(test_derivatives test_derivatives.cpp)
 target_link_libraries(test_derivatives PRIVATE gtoint::gtoint)

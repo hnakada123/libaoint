@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// gtoint::Engine: libint2-style front end over the KAGAMI ERI engine.
+// gtoint::Engine: libint2-style front end over the internal ERI engine
+// (src/engine/).
 //
 // Pipeline of one compute call:
-//   1. libint2 shells -> KAGAMI md_eri::Shell (coefficients divided by the
-//      x^l primitive normalization, which the KAGAMI engine re-applies);
-//   2. KAGAMI evaluates Cartesian integrals (PH+MD or Rys dispatch) or their
+//   1. libint2 shells -> engine md_eri::Shell (coefficients divided by the
+//      x^l primitive normalization, which the engine re-applies);
+//   2. the engine evaluates Cartesian integrals (PH+MD or Rys dispatch) or their
 //      first / second derivatives (shift-and-fold) in its per-component
 //      normalized Cartesian convention;
 //   3. every shell axis is converted to libint2's convention: Cartesian
@@ -70,7 +71,7 @@ void to_engine_shell(const Shell& s, km::Shell& out)
     for (std::size_t p = 0; p < s.alpha.size(); ++p) {
         const double a = s.alpha[p];
         out.primitives[p].exponent = a;
-        // divide by the x^l primitive norm that the KAGAMI engine applies
+        // divide by the x^l primitive norm that the engine applies
         out.primitives[p].coefficient =
             (a == 0.0) ? c.coeff[p]
                        : c.coeff[p] / km::primitive_cartesian_normalization(a, {c.l, 0, 0});
@@ -87,7 +88,7 @@ void make_unit_shell(const std::array<double, 3>& center, km::Shell& out)
     out.primitives[0].coefficient = 1.0;
 }
 
-// Conversion of one shell axis from KAGAMI's Cartesian convention to the
+// Conversion of one shell axis from the engine's Cartesian convention to the
 // libint2 output convention, as a sparse operator out[j] += coef * in[k]:
 //   Cartesian l >= 2 : out[k] = in[k] / corr[k]   (common x^l normalization)
 //   solid harmonics  : out[m] = sum_k C[m][k] / corr[k] * in[k]
@@ -173,7 +174,7 @@ void apply_axis(const double* __restrict__ src, double* __restrict__ dst, int ou
     }
 }
 
-// Convert one KAGAMI Cartesian shell set into the output convention.
+// Convert one engine Cartesian shell set into the output convention.
 void convert_shellset(const std::array<AxisOp, 4>& ops, const double* src,
                       double* dst, double prescale, std::vector<double>& tmp_a,
                       std::vector<double>& tmp_b)
@@ -227,7 +228,7 @@ ThreadScratch& thread_scratch()
     return scratch;
 }
 
-// Evaluate the KAGAMI Cartesian shell sets.  Layout of `cart`:
+// Evaluate the engine's Cartesian shell sets.  Layout of `cart`:
 //   deriv 0: one set; deriv 1: 12 sets indexed 3*pos+axis; deriv 2: one set
 //   per (p <= q) slot, slot index from `slot_of`.
 void compute_engine_sets(int deriv_order, const engine::QuartetConfig& config,
@@ -260,7 +261,7 @@ void compute_engine_sets(int deriv_order, const engine::QuartetConfig& config,
 }
 
 // Fill the shell sets of centre `dropped` from those of the centres in
-// `eval_mask` (KAGAMI Cartesian layout of compute_engine_sets).
+// `eval_mask` (engine Cartesian layout of compute_engine_sets).
 void fill_by_translational_invariance(int deriv_order, unsigned eval_mask, int dropped,
                                       std::size_t set_size, const std::array<int, 144>& slot_of,
                                       std::vector<double>& cart)
@@ -525,7 +526,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         }
     }
 
-    // integrals in KAGAMI's Cartesian convention
+    // integrals in the engine's Cartesian convention
     engine::QuartetConfig config;
     config.basis_lmax = std::min(max_l_, engine::kEngineMaxL);
     config.rys_hrr_only = (rys_mode_ == RysMode::hrr);

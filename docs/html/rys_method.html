@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gtoint — 二電子積分（ERI）：Rys 求積法</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper:#f4f6f8; --card:#ffffff; --ink:#16202b; --ink-soft:#48566880;
+    --mute:#566372; --hair:#d9dee4; --hair-soft:#e7ebef;
+    --accent:#0c7a82; --accent-2:#a8560c; --accent-dim:#0c7a821a; --glow:#0c7a8210;
+    --shadow:0 1px 2px #16202b0d, 0 8px 24px -12px #16202b1f;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Times New Roman",Georgia,serif;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono","Menlo","Cascadia Code",monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper:#0e141b; --card:#151d26; --ink:#e6ecf2; --ink-soft:#93a4b530;
+      --mute:#90a1b3; --hair:#263340; --hair-soft:#1d2833; --accent:#43d3da;
+      --accent-2:#e3a656; --accent-dim:#43d3da1f; --glow:#43d3da0d;
+      --shadow:0 1px 2px #0006, 0 12px 30px -14px #000a;
+    }
+  }
+  :root[data-theme="light"]{color-scheme:light;--paper:#f4f6f8;--card:#ffffff;--ink:#16202b;--mute:#566372;--hair:#d9dee4;--hair-soft:#e7ebef;--accent:#0c7a82;--accent-2:#a8560c;--accent-dim:#0c7a821a;--glow:#0c7a8210;--shadow:0 1px 2px #16202b0d,0 8px 24px -12px #16202b1f;}
+  :root[data-theme="dark"]{color-scheme:dark;--paper:#0e141b;--card:#151d26;--ink:#e6ecf2;--mute:#90a1b3;--hair:#263340;--hair-soft:#1d2833;--accent:#43d3da;--accent-2:#e3a656;--accent-dim:#43d3da1f;--glow:#43d3da0d;--shadow:0 1px 2px #0006,0 12px 30px -14px #000a;}
+
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font-family:var(--sans); line-height:1.68; -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility; }
+  .wrap { max-width:1000px; margin:0 auto; padding:0 24px; }
+  .m { font-family:var(--serif); font-style:italic; }
+  sub,sup { font-size:.64em; font-style:normal; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  code { font-family:var(--mono); font-size:.86em; color:var(--accent-2); background:color-mix(in srgb,var(--accent-2) 9%,transparent); padding:1px 6px; border-radius:5px; }
+
+  .topnav { border-bottom:1px solid var(--hair); background:var(--card); }
+  .topnav .wrap { display:flex; align-items:center; gap:10px; padding:14px 24px; font-size:.84rem; }
+  .topnav .back { font-family:var(--mono); font-size:.78rem; color:var(--accent); }
+  .topnav .sep { color:var(--ink-soft); }
+  .topnav .here { color:var(--mute); font-family:var(--mono); font-size:.76rem; letter-spacing:.04em; }
+
+  header.hero { border-bottom:1px solid var(--hair); background:radial-gradient(120% 140% at 88% -10%,var(--glow),transparent 60%),radial-gradient(90% 120% at 0% 0%,var(--accent-dim),transparent 55%); }
+  .hero-inner { padding:60px 0 48px; }
+  .eyebrow { font-family:var(--mono); font-size:.74rem; letter-spacing:.22em; text-transform:uppercase; color:var(--accent); margin:0 0 20px; display:flex; align-items:center; gap:12px; }
+  .eyebrow::after { content:""; height:1px; flex:1; background:var(--hair); }
+  h1 { font-family:var(--serif); font-weight:600; font-size:clamp(1.9rem,4.4vw,2.95rem); line-height:1.08; letter-spacing:-.01em; margin:0 0 18px; text-wrap:balance; }
+  h1 em { color:var(--accent); font-style:italic; }
+  .lede { font-size:1.08rem; color:var(--mute); max-width:66ch; margin:0 0 28px; }
+  .eri-hero { display:inline-block; font-family:var(--serif); font-size:1.35rem; padding:16px 24px; background:var(--card); border:1px solid var(--hair); border-radius:12px; box-shadow:var(--shadow); }
+  .eri-hero .cap { display:block; font-family:var(--sans); font-size:.78rem; color:var(--mute); margin-top:8px; }
+
+  main { padding:34px 0 40px; }
+  .section-label { font-family:var(--mono); font-size:.7rem; letter-spacing:.18em; text-transform:uppercase; color:var(--accent); margin:44px 0 6px; display:flex; align-items:center; gap:12px; }
+  .section-label::before { content:""; width:26px; height:2px; background:var(--accent); }
+  h2.big { font-family:var(--serif); font-weight:600; font-size:1.7rem; margin:0 0 8px; letter-spacing:-.01em; }
+  .intro { color:var(--mute); font-size:.98rem; margin:0 0 18px; max-width:70ch; }
+  .note { color:var(--mute); font-size:.86rem; line-height:1.75; margin:2px 0 14px; padding:10px 14px; border-left:3px solid var(--accent); background:var(--accent-dim); border-radius:0 8px 8px 0; max-width:74ch; }
+  .note code { font-family:var(--mono); font-size:.82em; }
+  .codebox { font-family:var(--mono); font-size:.8rem; line-height:1.7; padding:14px 18px; margin:2px 0 12px; background:var(--paper); border:1px solid var(--hair-soft); border-radius:8px; overflow-x:auto; white-space:pre; }
+  .codebox .c { color:var(--mute); }
+  .codebox b { color:var(--accent); font-weight:600; }
+
+  .calc { margin-top:18px; background:var(--card); border:1px solid var(--hair); border-radius:16px; box-shadow:var(--shadow); overflow:hidden; }
+  .calc-head { display:flex; gap:14px; align-items:center; padding:20px 26px 14px; border-bottom:1px solid var(--hair-soft); }
+  .calc-num { font-family:var(--mono); font-weight:600; font-size:.92rem; color:var(--accent); min-width:36px; height:36px; padding:0 9px; border-radius:10px; display:grid; place-items:center; background:var(--accent-dim); border:1px solid var(--hair-soft); flex:none; }
+  .calc-head h3 { font-family:var(--serif); font-size:1.24rem; margin:0; font-weight:600; letter-spacing:-.01em; }
+  .calc-body { padding:18px 26px 24px; }
+  .calc-body p { font-size:.95rem; margin:0 0 12px; }
+  .calc-body p:last-child { margin-bottom:0; }
+  .calc-body strong { font-weight:600; }
+  .calc-body ul { margin:6px 0 12px; padding-left:18px; font-size:.93rem; line-height:1.65; }
+
+  .eqbox { font-family:var(--serif); font-size:1.12rem; padding:14px 18px; margin:2px 0 12px; background:var(--paper); border:1px solid var(--hair-soft); border-left:3px solid var(--accent); border-radius:8px; overflow-x:auto; }
+  .eqbox .cap { display:block; font-family:var(--sans); font-size:.78rem; font-style:normal; color:var(--mute); margin-top:6px; }
+  .eqbox.amber { border-left-color:var(--accent-2); }
+
+  .chip-row { display:flex; flex-wrap:wrap; gap:10px 12px; margin:2px 0 10px; }
+  .chip { font-size:.82rem; padding:6px 12px; border:1px solid var(--hair); border-radius:999px; background:var(--card); color:var(--mute); }
+  .chip b { color:var(--ink); font-weight:600; }
+
+  .callout { margin-top:16px; padding:15px 18px; border:1px solid var(--hair); border-left:3px solid var(--accent-2); border-radius:10px; background:color-mix(in srgb,var(--accent-2) 5%,transparent); font-size:.92rem; }
+  .callout.teal { border-left-color:var(--accent); background:color-mix(in srgb,var(--accent) 5%,transparent); }
+  .callout .t { font-family:var(--mono); font-size:.7rem; letter-spacing:.1em; text-transform:uppercase; color:var(--accent-2); margin:0 0 8px; }
+  .kx { text-transform:none; }
+  .callout.teal .t { color:var(--accent); }
+
+  .tbl-scroll { overflow-x:auto; border:1px solid var(--hair-soft); border-radius:10px; margin:8px 0 4px; }
+  table { border-collapse:collapse; width:100%; font-size:.86rem; min-width:520px; }
+  thead th { text-align:left; font-family:var(--mono); font-weight:600; font-size:.66rem; letter-spacing:.08em; text-transform:uppercase; color:var(--mute); padding:10px 14px; background:var(--paper); border-bottom:1px solid var(--hair); white-space:nowrap; }
+  tbody td { padding:10px 14px; border-bottom:1px solid var(--hair-soft); vertical-align:top; }
+  tbody tr:last-child td { border-bottom:none; }
+  .zero { font-family:var(--mono); color:var(--accent); font-weight:600; }
+  .num { font-family:var(--mono); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .id { font-family:var(--mono); font-size:.82rem; color:var(--accent-2); background:color-mix(in srgb,var(--accent-2) 9%,transparent); padding:1px 6px; border-radius:5px; white-space:nowrap; }
+  .loc { font-family:var(--mono); font-size:.78rem; color:var(--mute); white-space:nowrap; }
+  .loc b { color:var(--ink); font-weight:600; }
+  td.role { color:var(--ink); }
+
+  .stage2 { display:grid; gap:14px; }
+  @media (min-width:720px){ .stage2 { grid-template-columns:1fr 1fr; } }
+  .stagebox { padding:16px 18px; background:var(--paper); border:1px solid var(--hair-soft); border-radius:12px; }
+  .stagebox h4 { font-family:var(--serif); font-size:1.08rem; margin:0 0 6px; }
+  .stagebox .n { font-family:var(--mono); font-size:.66rem; letter-spacing:.1em; text-transform:uppercase; color:var(--accent); }
+  .stagebox p { font-size:.88rem; margin:6px 0 0; color:var(--mute); }
+
+  .flow { display:flex; flex-direction:column; gap:0; }
+  .flow-node { display:grid; grid-template-columns:auto 1fr; gap:14px; align-items:center; padding:12px 16px; background:var(--paper); border:1px solid var(--hair); border-radius:12px; }
+  .flow-node .lv { font-family:var(--mono); font-size:.7rem; color:var(--accent); background:var(--accent-dim); border:1px solid var(--hair-soft); border-radius:7px; padding:3px 8px; flex:none; }
+  .flow-node .lbl b { display:block; font-size:.9rem; }
+  .flow-node .lbl span { font-size:.8rem; color:var(--mute); }
+  .flow-arrow { padding:6px 0 6px 26px; color:var(--accent); font-size:1rem; }
+
+  footer { border-top:1px solid var(--hair); padding:30px 0 58px; margin-top:52px; color:var(--mute); font-size:.84rem; }
+  footer .wrap { display:flex; flex-wrap:wrap; gap:8px 20px; justify-content:space-between; align-items:center; }
+  footer .back { font-family:var(--mono); font-size:.8rem; color:var(--accent); }
+  .ref { font-size:.86rem; color:var(--mute); }
+  .reference-list { padding-left:1.5em; }
+  .reference-list li { margin-bottom:18px; padding-left:4px; }
+  .reference-list .doi { display:block; margin-top:4px; }
+  .reference-list a { overflow-wrap:anywhere; }
+  .attmini { font-family:var(--mono); font-size:.72rem; }
+</style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="wrap">
+    <a class="back" href="index.html">gtoint ドキュメント</a>
+    <span class="sep">/</span>
+    <a class="back" href="phmd_method.html">PH 回転 + MD</a>
+    <span class="sep">/</span>
+    <a class="back" href="eri_dispatch_matrix.html">ディスパッチ表</a>
+    <span class="sep">/</span>
+    <span class="here">two-electron integrals · Rys</span>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap hero-inner">
+    <p class="eyebrow">gtoint の二電子積分 &nbsp;·&nbsp; 高角運動量・長距離演算子</p>
+    <h1>二電子積分 — <em>Rys 求積法</em></h1>
+    <p class="lede">
+      <a href="phmd_method.html">PH+MD 生成カーネル</a>の守備範囲（s/p/d の全型と選抜した f 型）の外にある四重項を、
+      gtoint は <strong>Rys 求積法</strong>で評価します（考案者 Dupuis–Rys–King の頭文字から <strong>DRK 法</strong>とも呼ばれます）。
+      数値求積の形をしていますが<strong>丸め誤差を除いて厳密</strong>で、
+      任意の L を<strong>一定のコード量</strong>で扱える汎用エンジンです。
+    </p>
+    <div class="eri-hero">(ab|cd) = pref · Σ<sub>α=1</sub><sup class="m">N</sup> W<sub>α</sub> · I<sub>x</sub><sup>(α)</sup> I<sub>y</sub><sup>(α)</sup> I<sub>z</sub><sup>(α)</sup>
+      <span class="cap">6 次元積分が、N = ⌊L/2⌋+1 個の求積点それぞれで x・y・z の 1 次元量 3 つの積に割れる。</span></div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- WHERE USED -->
+  <p class="section-label">概要</p>
+  <h2 class="big">どこで Rys が使われるか</h2>
+  <p class="intro">gtoint は四重項ごとに計算経路を選びます（<code>compute_cartesian_quartet</code>）。既定は PH+MD ですが、次の 3 つの場合に Rys が動きます。役割は「頻出域最速の直線コード（PH+MD）」に対する「行数一定の汎用機」です。</p>
+  <div class="calc">
+    <div class="calc-body">
+      <ul>
+        <li><strong>高角運動量フォールバック</strong> —— 生成カーネルの集合（<code>phmd_has_kernel</code>、s〜d の全型＋選抜 f 型）に無い四重項は Rys へ落ちます。f を含む型はさらに総角運動量の上限（Engine の <code>max_l</code> が 2 以下／3／4 以上でそれぞれ L ≤ 9／8／7、<code>use_f_phmd_kernels_for_quartet</code>）を満たすときだけ PH+MD です（両方の判定をまとめたのが <code>use_phmd_quartet</code>）。g 以上を含む四重項はすべて Rys です。<a href="phmd_method.html">PH+MD ページ</a>で見たとおり、L の大きい型を全展開するとコンパイラが扱えない規模になるためです。型ごとの経路は<a href="eri_dispatch_matrix.html">ディスパッチ表</a>にまとめてあります。</li>
+        <li><strong>長距離 erf 演算子（ω≠0）</strong> —— <code>Operator::erf_coulomb</code>（erf(ωr<sub>12</sub>)/r<sub>12</sub>）は、PH+MD 生成カーネルも後述の direct 系 Rys も使わず、<strong>全四重項を汎用 Rys+HRR</strong>（<code>contracted_eri_pair_hrr</code>）で計算します（<code>compute_cartesian_quartet</code> → <code>compute_quartet_rys</code> → <code>contract_rys_cart_from_quartet</code>）。<code>erfc_coulomb</code> は coulomb − erf_coulomb として求めるので、その erf 部分も同じ経路です。減衰が後述の θ² スケーリング 1 行で入るのが Rys の強みです。</li>
+        <li><strong>照合モード <code>RysMode::hrr</code></strong> —— <code>Engine::set_rys_mode(gtoint::RysMode::hrr)</code> を指定すると、Rys に回る四重項（PH+MD で計算しないもの）を<strong>すべて汎用 Rys+HRR</strong> で計算します。direct 系バックエンドとは別の代数を通る経路なので、照合や切り分けに使えます。PH+MD で計算できる四重項を Rys に回すスイッチはありません。ライブラリ全体の検証は、libint2 2.13.1 との全要素比較と、独立に実装した 4 倍精度（<code>__float128</code>）McMurchie–Davidson 参照値との比較（<code>tests/</code>）で行っています。</li>
+      </ul>
+      <div class="chip-row">
+        <span class="chip">各殻の上限 <b>l ≤ 6（i 殻）</b></span>
+        <span class="chip">総角運動量 <b>L ≤ 24（= (ii|ii)）</b></span>
+        <span class="chip">求積点数 <b>N ≤ 13</b></span>
+        <span class="chip">定数は <b>rys_eri.hpp</b>（<code>L_MAX</code> / <code>N_RYS_MAX</code>）</span>
+      </div>
+      <p class="ref" style="margin:0">微分積分は l を 1 つずつ上げたシェルの通常 ERI から組み立てる（shift-and-fold）ので、ずらした後のシェルもこの上限に収まる必要があります。そのため Engine が受け付ける上限は、通常の ERI で l ≤ 6、一次微分で l ≤ 5、二次微分で l ≤ 4 です。</p>
+    </div>
+  </div>
+
+  <!-- CORE IDEA -->
+  <p class="section-label">基本アイデア</p>
+  <h2 class="big">数値求積なのに厳密 — 被積分関数が多項式だから</h2>
+  <p class="intro">「求積法」と聞くと近似のようですが、Rys 求積は<strong>近似ではありません</strong>。ERI の被積分関数がある変数変換の後に<strong>厳密に多項式</strong>になり、Gauss 求積は多項式を<strong>厳密に</strong>積分するからです。</p>
+  <div class="calc">
+    <div class="calc-body">
+      <p>出発点は Coulomb 演算子の積分表示です：</p>
+      <div class="eqbox">1/r<sub>12</sub> = (2/√π) ∫<sub>0</sub><sup>∞</sup> exp(−u²r<sub>12</sub>²) du
+        <span class="cap">1/r₁₂ をガウス関数の重ね合わせに開く。これで 6 次元の ERI が「ガウス関数だけの積分 × u 積分」になる。</span></div>
+      <p>ガウス積の定理で空間積分を実行し、変数変換 <strong>t² = u²/(ρ+u²)</strong> で u ∈ [0,∞) を <strong>t ∈ [0,1]</strong> に写すと、ERI の各 Cartesian 成分は次の形に落ちます：</p>
+      <div class="eqbox amber">(ab|cd) 成分 = pref · ∫<sub>0</sub><sup>1</sup> P<sub>L</sub>(t²) exp(−T t²) dt
+        <span class="cap">P<sub>L</sub> は <strong>t² の多項式で次数 ≤ L = l<sub>a</sub>+l<sub>b</sub>+l<sub>c</sub>+l<sub>d</sub></strong>。T = ρ|P−Q|²、ρ = ζη/(ζ+η) は <a href="phmd_method.html">PH+MD ページ</a>と同じ量。</span></div>
+      <p>重み exp(−Tt²) に関する区間 [0,1] の<strong>直交多項式が Rys 多項式</strong>です。その根 t<sub>α</sub>²（求積点）と重み W<sub>α</sub> による N 点 Gauss 求積は、<strong>t² の次数 2N−1 以下の多項式を厳密に積分</strong>します。被積分多項式の次数は L 以下なので：</p>
+      <div class="eqbox">N = ⌊L/2⌋ + 1 &nbsp;⟹&nbsp; 2N−1 ≥ L &nbsp;⟹&nbsp; 求積は厳密
+        <span class="cap">(dd|dd) は L=8 → 5 点、(ff|ff) は L=12 → 7 点、最大の (ii|ii) は L=24 → 13 点。</span></div>
+      <p style="margin:0">Boys 関数との関係も 1 本の式で書けます —— F<sub>m</sub>(T) = ∫₀¹ t<sup>2m</sup> exp(−Tt²) dt なので、<strong>F<sub>m</sub>(T) = Σ<sub>α</sub> W<sub>α</sub> t<sub>α</sub><sup>2m</sup></strong>（m ≤ 2N−1 で厳密）。特に <strong>Σ W<sub>α</sub> = F₀(T)</strong>。つまり Rys の根と重みは「Boys 関数 F₀…F<sub>L</sub> の情報を N 点に圧縮したもの」です。</p>
+      <div class="callout">
+        <p class="t">通常の Gauss–Legendre と違う点</p>
+        <p style="margin:0">重み関数 exp(−Tt²) が <strong>T に依存する</strong>ので、Rys 多項式・根・重みも<strong>四重項ごと（T ごと）に異なります</strong>。「表を 1 回引いて終わり」にできない代わりに、根と重みを T の関数として速く返す仕組みが必要です（後述。本ページでは<strong>根と重みは所与</strong>として扱い、その求め方は<a href="rys_polynomials_beginner.html">入門「Rys 多項式の根と重み — 手計算と図」</a>と<a href="rys_polynomials_implementation.html">技術資料「Rys 多項式の根と重みの算出」</a>で解説しています）。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">例</span><h3>厳密性を数値で見る — N=3 は m=5 まで完璧、m=6 で破綻</h3></div>
+    <div class="calc-body">
+      <p>後で全成分を計算する (dp|ps) 四重項（L=4 → N=3、T = 2.913554…）の根と重みで、モーメント Σ W<sub>α</sub> (t<sub>α</sub>²)<sup>m</sup> を Boys 関数 F<sub>m</sub>(T) と比べます：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th class="kx">m</th><th class="kx">Σ W<sub>α</sub> (t<sub>α</sub>²)<sup>m</sup></th><th class="kx">F<sub>m</sub>(T)</th><th>相対差</th></tr></thead>
+        <tbody>
+          <tr><td class="num">0</td><td class="num">5.110049618773e−01</td><td class="num">5.110049618773e−01</td><td class="zero">0</td></tr>
+          <tr><td class="num">1</td><td class="num">7.837892767580e−02</td><td class="num">7.837892767580e−02</td><td class="zero">5.3e−16</td></tr>
+          <tr><td class="num">2</td><td class="num">3.103671921884e−02</td><td class="num">3.103671921884e−02</td><td class="zero">4.5e−16</td></tr>
+          <tr><td class="num">3</td><td class="num">1.731581650955e−02</td><td class="num">1.731581650955e−02</td><td class="zero">2.0e−16</td></tr>
+          <tr><td class="num">4</td><td class="num">1.148567256720e−02</td><td class="num">1.148567256720e−02</td><td class="zero">1.5e−16</td></tr>
+          <tr><td class="num">5</td><td class="num">8.424177680037e−03</td><td class="num">8.424177680037e−03</td><td class="zero">6.2e−16</td></tr>
+          <tr><td class="num"><strong>6</strong></td><td class="num">6.502088908730e−03</td><td class="num">6.587057455656e−03</td><td class="num" style="color:var(--accent-2)"><strong>1.3e−02</strong></td></tr>
+        </tbody>
+      </table></div>
+      <p style="margin:0">m ≤ 2N−1 = 5 は機械精度で一致し、<strong>m = 6 で突然 1% 級の誤差</strong>になります。「N 点で次数 2N−1 まで厳密」という Gauss 求積の性質そのものです。L=4 の被積分多項式は次数 4 以下なので、N=3 で全成分が厳密に出ます。</p>
+    </div>
+  </div>
+
+  <!-- SSSS -->
+  <p class="section-label">最も単純な ERI</p>
+  <h2 class="big">(ss|ss) は 1 点で厳密</h2>
+  <p class="intro">s 型 4 つなら被積分多項式は定数（次数 0）。N=1 の 1 点求積で足ります。骨格（ρ・T・前因子）は PH+MD と完全に共通です。</p>
+  <div class="calc">
+    <div class="calc-body">
+      <div class="eqbox">(ss|ss) = pref · W<sub>1</sub>,&nbsp;&nbsp; pref = <span style="white-space:nowrap">(2π<sup>5/2</sup>) / (ζη√(ζ+η))</span> · K<sub>AB</sub> · K<sub>CD</sub>
+        <span class="cap">Σ W<sub>α</sub> = F₀(T) なので、これは閉じた式 (ss|ss) = pref·F₀(T)（<a href="phmd_method.html">PH+MD ページ</a>の式）とまったく同じ。</span></div>
+      <p>数値例（4 中心を (0,0,0)・(0.5,0,0)・(0,0.5,0)・(0,0,0.5) に置き、指数は全て 1.0、非正規化）：</p>
+      <div class="chip-row">
+        <span class="chip">ζ = η = <b>2.0</b>、ρ = <b>1.0</b></span>
+        <span class="chip">K<sub>AB</sub> = K<sub>CD</sub> = <b>0.882496902584595</b></span>
+        <span class="chip">T = <b>0.1875</b></span>
+      </div>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>量</th><th>値</th></tr></thead>
+        <tbody>
+          <tr><td class="role">根 t₁²</td><td class="num">0.316971303361617</td></tr>
+          <tr><td class="role">重み W₁</td><td class="num">0.940864228475189</td></tr>
+          <tr><td class="role">F₀(T)（閉じた式）</td><td class="num">0.940864228475189 —— W₁ と厳密に一致</td></tr>
+          <tr><td class="role"><strong>(ss|ss) = pref·W₁</strong></td><td class="num"><strong>2.828011796642357</strong>（閉じた式 pref·F₀ と相対差 0）</td></tr>
+        </tbody>
+      </table></div>
+      <p style="margin:0" class="ref">N=1 では「W₁ = F₀(T) そのもの」。角運動量が上がると、この重み付き和に各軸の多項式（次節の 2 次元積分）が挟まるだけで、構造は変わりません。</p>
+    </div>
+  </div>
+
+  <!-- 2D INTEGRALS -->
+  <p class="section-label">第 1 段：根ごとの因子化</p>
+  <h2 class="big">2 次元積分 I(n, m) — 6 次元が x·y·z にほどける</h2>
+  <p class="intro">求積点 t<sub>α</sub>² を 1 つ固定すると、被積分関数は各軸独立なガウス積分の積になります。軸 λ ∈ {x, y, z} ごとの「2 次元積分」I<sub>λ</sub>(n, m) —— n は bra 側・m は ket 側の λ 方向べき合計 —— を漸化式で立ち上げるのが Rys の実働部分です。</p>
+  <div class="calc">
+    <div class="calc-body">
+      <p>種は I(0,0) = 1（規格化は前因子 pref が持つ）。bra 側 n を上げる式と ket 側 m を上げる式の 2 本です（<code>rys_eri.cpp</code> の <code>build_I_axis</code>）：</p>
+      <div class="eqbox">I(n+1, 0) = c<sub>00</sub> · I(n, 0) + n·b<sub>10</sub> · I(n−1, 0)</div>
+      <div class="eqbox">I(n, m+1) = c′<sub>00</sub> · I(n, m) + m·b<sub>01</sub> · I(n, m−1) + n·b<sub>00</sub> · I(n−1, m)
+        <span class="cap">第 3 項が bra と ket を結ぶ「橋」。b₀₀ ∝ ρt² は根に依存し、電子 1–2 の相関を運ぶ。</span></div>
+      <p>係数はすべて根 x = t<sub>α</sub>² の 1 次式です：</p>
+      <div class="chip-row">
+        <span class="chip">c<sub>00</sub> = PA<sub>λ</sub> − (ρx/ζ)·PQ<sub>λ</sub></span>
+        <span class="chip">c′<sub>00</sub> = QC<sub>λ</sub> + (ρx/η)·PQ<sub>λ</sub></span>
+        <span class="chip">b<sub>10</sub> = (1 − ρx/ζ)/(2ζ)</span>
+        <span class="chip">b<sub>01</sub> = (1 − ρx/η)/(2η)</span>
+        <span class="chip">b<sub>00</sub> = ρx/(2ζη)</span>
+      </div>
+      <p style="margin:0">PA = P−A、QC = Q−C、PQ = P−Q。x → 0 の極限では c₀₀ → PA<sub>λ</sub>・b₀₀ → 0 となり、bra と ket が切り離された単純な重なり積分の漸化式に退化します。根が大きいほど PQ 方向の「引き寄せ」と bra–ket の橋が強く効きます。</p>
+      <div class="callout teal">
+        <p class="t">MD との対比</p>
+        <p style="margin:0">McMurchie–Davidson は「E 係数 × Hermite Coulomb 積分 R」の縮約で、R の中に Boys 関数 F<sub>0</sub>…F<sub>L</sub> が全部入っていました。Rys では Boys 関数の情報が<strong>根と重みに前もって圧縮</strong>されているので、実行時は<strong>根ごとに 3 本の短い漸化式を回して積を取るだけ</strong>。3 次元の R 表（~L³/6 個）を組む代わりに、(L<sub>p</sub>+1)(L<sub>q</sub>+1) 要素の 2 次元表を軸ごとに N 枚 —— メモリも漸化式もコンパクトです。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">例</span><h3>(dp|ps) の I 表を実際に組む</h3></div>
+    <div class="calc-body">
+      <p><a href="dpps_example.html">PH+MD の計算例ページ</a>と<strong>同じ四重項</strong>を使います —— A=(0,0,0) に d（α=1.8）、B=(0.5,−0.3,1.1) に p（α=1.1）、C=(1.4,0.9,−0.4) に p（α=1.2）、D=(2.1,−0.6,0.7) に s（α=0.7）、単一プリミティブ・非正規化：</p>
+      <div class="chip-row">
+        <span class="chip">ζ = <b>2.9</b>、η = <b>1.9</b>、ρ = <b>1.147917</b></span>
+        <span class="chip">T = <b>2.913554</b></span>
+        <span class="chip">pref = <b>0.175434006438916</b></span>
+        <span class="chip">L = 4 → <b>N = 3</b></span>
+      </div>
+      <p>根と重み（所与とする入力）：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th class="kx">α</th><th class="kx">根 x<sub>α</sub> = t<sub>α</sub>²</th><th class="kx">重み W<sub>α</sub></th></tr></thead>
+        <tbody>
+          <tr><td class="num">1</td><td class="num">0.038591705048651</td><td class="num">0.349788325669706</td></tr>
+          <tr><td class="num">2</td><td class="num">0.334382765408720</td><td class="num">0.137851175136982</td></tr>
+          <tr><td class="num">3</td><td class="num">0.803961991939158</td><td class="num">0.023365461070662</td></tr>
+        </tbody>
+      </table></div>
+      <p>根 α=1（x = 0.0385917）の <strong>z 軸</strong>の係数と I 表（bra 側 n ≤ L<sub>p</sub>=3、ket 側 m ≤ L<sub>q</sub>=1）：</p>
+      <div class="codebox">c00 = 0.410948048099106   cp0 = 0.414868768690838
+b10 = 0.169780020129582   b01 = 0.257022152157835   b00 = 0.00401996927590120
+
+<b>I~_z(n, m)</b>          m=0                    m=1
+  n=0        1.000000000000e+00     4.148687686908e−01
+  n=1        4.109480480991e−01     1.745094799867e−01
+  n=2        3.386583183660e−01     1.438027566021e−01
+  n=3        2.787125106620e−01     1.197133042217e−01</div>
+      <p style="margin:0">同じ表を x・y 軸にも、そして根 α=2, 3 にも作ります（計 9 枚）。<strong>I(n, m; x) は x の多項式で次数がちょうど n+m</strong> —— 実際、I<sub>z</sub>(3, 1; x) を x の 3 次式でフィットすると残差 1.0e−5 が残りますが、<strong>4 次式なら残差 2.1e−16</strong>（機械精度）で乗ります。3 軸の積の次数は最大 L<sub>p</sub>+L<sub>q</sub> = L = 4 ≤ 2N−1 = 5 —— これが前節の「厳密」の実体です。</p>
+    </div>
+  </div>
+
+  <!-- HGP + HRR -->
+  <p class="section-label">第 2 段：組み立て</p>
+  <h2 class="big">HGP ラダーと HRR — 縮約してから殻を移す</h2>
+  <p class="intro">I 表から直接作れるのは「べきが片側（A と C）に寄った」積分 [a,0|c,0] だけです。B・D へのべきの配分は、縮約後に HRR（horizontal recurrence relation、Head-Gordon–Pople）で行います。これが汎用 Rys+HRR 経路（<code>contracted_eri_pair_hrr</code>）の組み立て方です。</p>
+  <div class="calc">
+    <div class="calc-body">
+      <p><strong>ステップ 1（根の重み付き和 → ラダー）</strong>：Cartesian 成分 a = (a<sub>x</sub>,a<sub>y</sub>,a<sub>z</sub>)、c = (c<sub>x</sub>,c<sub>y</sub>,c<sub>z</sub>) に対して</p>
+      <div class="eqbox">[a,0|c,0] = pref · Σ<sub>α</sub> W<sub>α</sub> · I<sub>x</sub>(a<sub>x</sub>, c<sub>x</sub>) I<sub>y</sub>(a<sub>y</sub>, c<sub>y</sub>) I<sub>z</sub>(a<sub>z</sub>, c<sub>z</sub>)
+        <span class="cap">これを Σa ∈ [0, l<sub>a</sub>+l<sub>b</sub>]・Σc ∈ [0, l<sub>c</sub>+l<sub>d</sub>] の<strong>全段</strong>について作る（HRR が下の段を消費するため）。プリミティブ縮約はこの段階で足し込む。</span></div>
+      <p><strong>ステップ 2（HRR）</strong>：べきを 1 個ずつ B（と D）へ移します。係数は<strong>幾何だけ</strong>（AB = A−B、CD = C−D）：</p>
+      <div class="eqbox amber">(a, b+1<sub>i</sub>| = ((a+1<sub>i</sub>), b| + AB<sub>i</sub> · (a, b|
+        <span class="cap">ket 側も同型（CD<sub>i</sub>）。指数に依らないので、<strong>プリミティブ縮約の後に 1 回だけ</strong>適用できる —— これが HGP 流の肝。</span></div>
+      <div class="stage2">
+        <div class="stagebox">
+          <span class="n">縮約ループ内（プリミティブ対ごと）</span>
+          <h4>根・I 表・重み付き和</h4>
+          <p>T が変わるので根と重みもプリミティブ対ごとに取り直し。I 表を組み、[a,0|c,0] ラダーへ<strong>係数付きで累積</strong>する。</p>
+        </div>
+        <div class="stagebox">
+          <span class="n">縮約ループ後（1 回だけ）</span>
+          <h4>HRR で (ab|cd) へ</h4>
+          <p>累積済みラダーに bra → ket の順で HRR を適用。係数 AB・CD は殻対の定数なので、縮約度 K が大きいほど<strong>HRR の相対コストが消える</strong>。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">例</span><h3>(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) を最後まで組む</h3></div>
+    <div class="calc-body">
+      <p>ステップ 1 のラダーから 2 本取り出します（上の I 表を 3 根で重み付き和したもの）：</p>
+      <div class="codebox">[d_xx, 0 | p_x, 0] = [(2,0,0)|(1,0,0)] = 2.847288164181859e−03
+[f_xxx, 0 | p_x, 0] = [(3,0,0)|(1,0,0)] = 1.912868970723679e−03</div>
+      <p>HRR 1 段（i = x、AB<sub>x</sub> = A<sub>x</sub>−B<sub>x</sub> = −0.5）で B に p<sub>x</sub> を渡します：</p>
+      <div class="eqbox">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) = [f<sub>xxx</sub>,0|p<sub>x</sub>,0] + AB<sub>x</sub>·[d<sub>xx</sub>,0|p<sub>x</sub>,0]
+        <span class="cap">= 1.912868970724e−03 + (−0.5)·(2.847288164182e−03) = <strong>4.892248886327e−04</strong></span></div>
+      <p>MD（<a href="dpps_example.html">計算例ページ</a>の経路）で同じ成分を計算すると 4.892248886327506e−04 —— 相対差 1.6e−15 で一致します。ket 側は d が s なので HRR 不要、これで完成です。</p>
+      <div class="callout teal">
+        <p class="t">全成分の照合</p>
+        <p style="margin:0">54 成分すべてを Rys（根 3 点 + I 表 + ラダー + HRR）と MD（E×R 縮約）の両方で計算すると、<strong>最大絶対差 1.7e−18・最大相対差 1.8e−15</strong> で一致します。まったく別の代数を通った 2 つの経路が機械精度で重なる —— 本ページの全数値は <a href="../../tools/doc_examples/rys_walkthrough.py"><code>tools/doc_examples/rys_walkthrough.py</code></a> がこの照合込みで出力したものです。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- DRK vs LRL COLUMN -->
+  <div class="calc">
+    <div class="calc-head"><span class="calc-num">系譜</span><h3>コラム：DRK と LRL — gtoint の Rys はどちらの流儀か</h3></div>
+    <div class="calc-body">
+      <p>Rys 求積の実装には歴史的に 2 つの流儀があります。<strong>DRK 法</strong>（Dupuis–Rys–King 1976/1983）が原型で、角運動量を A↔B・C↔D 間に配り直す transfer 方程式を<strong>プリミティブレベルの 2D 積分に</strong>適用します。これに対し <strong>LRL</strong>（Lindh–Ryu–Liu 1991）は「DRK の transfer 方程式と HGP の HRR は数学的に同一の操作」であることを見抜き、編成を作り替えました：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>項目</th><th class="kx">DRK（原型）</th><th class="kx">LRL（reduced multiplication）</th></tr></thead>
+        <tbody>
+          <tr><td class="role">transfer（HRR）の適用先</td><td>2D 積分（プリミティブループ内 = 縮約度 K の <strong>K⁴ レベル</strong>）</td><td class="role"><strong>縮約済み積分（K⁰ レベル）</strong> —— HGP と同じ位置</td></tr>
+          <tr><td class="role">プリミティブ段の生成物</td><td>目標 (ab|cd) 用の 2D 積分</td><td class="role"><strong>[e0|f0] バッチのみ</strong>（e = a+b…、f = c+d… の合計側）</td></tr>
+          <tr><td class="role">2D 積分と前因子</td><td>重み・前因子込みで組み立て</td><td class="role">I′(0,0) = 1 に<strong>規格化</strong>、前因子は<strong>根の和の外で 1 回</strong>（丸めも 1 回で精度上も有利）</td></tr>
+          <tr><td class="role">乗算の削減</td><td>—</td><td class="role">角運動量ゼロの 2D 積分 ≡ 1 の乗算を静的に削除、中間積 I<sub>x</sub>·I<sub>y</sub> を成分間で使い回し（このためバッチ全体で単一の求積次数を使う）</td></tr>
+        </tbody>
+      </table></div>
+      <p>この再編成の動機は 2 つ —— ①縮約があると K⁴ 回まわる最内ループから transfer の演算が丸ごと外に出る、②伝統的 Rys は (ss|ss) ですら「根を評価して 1×1×W を掛ける」冗長をやってしまい低角運動量で auxiliary function 法に大差で負ける（<strong>因子化が低 L では資産でなく負債になる</strong>）—— この弱点を消すと単一アルゴリズムが全 L 域で通用します。理論 FLOP（K⁴ 係数）は (dd|dd) で 14,660 → 10,255、(ff|ff) で 113,140 → 76,901（LRL 論文 Table III）。根と重み・2D 積分の 3 項漸化式そのものは両者共通です。</p>
+      <p style="margin:0">では <strong>gtoint はどちらの流儀か</strong> —— 汎用 HRR 経路（<code>contracted_eri_pair_hrr</code>）は上表の <strong>LRL（reduced multiplication）そのもの</strong>ですが、既定の振り分けで高 L 四重項が実際に通る<strong>direct 系経路はむしろ DRK 寄り</strong>で、さらに PH 回転など LRL に無い要素も持ちます。忠実な部分と離れる部分は<strong>次節で整理</strong>します。</p>
+    </div>
+  </div>
+
+  <!-- gtoint vs LRL -->
+  <p class="section-label">原著との異同</p>
+  <h2 class="big">gtoint の Rys は LRL とどこが同じ・どこが違うか</h2>
+  <p class="intro">前コラムの 2 系譜のうち、gtoint は <strong>LRL1（reduced multiplication）を土台</strong>にしつつ、<strong>既定の高 L 経路・PH 回転・球面変換・長距離 erf</strong>で原著から離れています。実装（<a href="../../src/engine/rys_eri.cpp"><code>rys_eri.cpp</code></a> / <a href="../../src/engine/eri_quartet.cpp"><code>eri_quartet.cpp</code></a>）と LRL 論文（Lindh–Ryu–Liu, JCP 95, 5889 (1991)、<a href="#ref-lrl">文献</a>）の突き合わせです。</p>
+  <div class="calc">
+    <div class="calc-body">
+      <p><strong>✅ LRL に忠実な部分</strong>（主に汎用 HRR 経路 <code>contracted_eri_pair_hrr</code> = LRL1 そのもの）：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th class="kx">LRL の要素</th><th>gtoint</th></tr></thead>
+        <tbody>
+          <tr><td class="role">transfer（HRR）を<strong>縮約レベルで 1 回</strong>（K⁰）</td><td>ラダー累積 → HRR 1 回（<code>contracted_eri_pair_hrr</code>）</td></tr>
+          <tr><td class="role">2D 積分の<strong>正規化</strong> I(0,0)=1・前因子を根和の外へ</td><td>同じ</td></tr>
+          <tr><td class="role"><strong>中間積 I<sub>x</sub>·I<sub>y</sub> の使い回し</strong>（バッチ単一求積次数）</td><td>Z=W·I<sub>z</sub> 折込＋distinct (i<sub>x</sub>, i<sub>y</sub>) の pair 表で dot(P,Z)（<code>contracted_eri_pair_hrr</code>、N ≥ 4 かつラダーが大きいとき）</td></tr>
+          <tr><td class="role">ゼロ角運動量 2D 積分の<strong>単位乗算スキップ</strong></td><td>s/p だけの四重項は <code>primitive_eri_low_l_dispatch</code> の <code>out_combo</code> で静的除去</td></tr>
+          <tr><td class="role">2D 積分の<strong>3 項漸化式</strong></td><td><code>build_I_axis</code>（HRR 経路）、direct 系も同じ漸化式を SIMD で展開</td></tr>
+        </tbody>
+      </table></div>
+
+      <p style="margin-top:16px"><strong>❗ LRL と異なる部分</strong>：</p>
+      <div class="tbl-scroll"><table>
+        <thead><tr><th class="kx">相違点</th><th>内容</th></tr></thead>
+        <tbody>
+          <tr><td class="role"><strong>① 既定の高 L 経路が LRL でない</strong>（最大の相違）</td><td>既定（ω=0・<code>RysMode::automatic</code>）で高 L 四重項が通るのは <strong>full-direct</strong>（g/h/i と、Engine の <code>max_l</code> ≥ 4 のときの f）と <strong>PH-direct</strong>（<code>max_l</code> ≤ 3 のときの f）。どちらも<strong>縮約レベル HRR を使わず、プリミティブ対ごとに全角運動量を解決してフルテンソルを直接組む</strong>（<code>direct_rys_axis_index</code> が a,b,c,d を別々にインデックスし、HRR（<code>hrr_one_side_ws</code>）を通らない ＝ DRK 原型寄り）。LRL の reduced multiplication（<code>contracted_eri_pair_hrr</code>）は ω≠0 と <code>RysMode::hrr</code> でだけ使われる。<span class="attmini">裏付け：full-direct は深い縮約で HRR に負ける（3 プリミティブで HRR が最大 3×速い、<a href="eri_dispatch_matrix.html">ディスパッチ表</a>の Q&amp;A）＝ transfer をプリミティブごとに払っている証拠。</span></td></tr>
+          <tr><td class="role"><strong>② PH 回転を Rys に適用</strong></td><td>LRL はグローバル座標系で transfer を使うのみ。gtoint は Pople–Hehre 軸回転＋軸対称（CYL）削減を Rys の 2D 積分に被せて回転戻しする独自ハイブリッド（<code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code>、Engine の <code>max_l</code> ≤ 3 のときの f 四重項の既定）。LRL に<strong>無い</strong>要素。</td></tr>
+          <tr><td class="role"><strong>③ LRL2 は未実装</strong></td><td>論文は LRL1 と並び <strong>LRL2</strong>（HGP の 5 項 VRR を 2 つの 4 項漸化式に置換する補助関数スキーム）を提示するが、gtoint は <strong>LRL1 型のみ</strong>。</td></tr>
+          <tr><td class="role"><strong>④ 球面調和の「早期変換」をしない</strong></td><td>LRL は<strong>最後の transfer の前に</strong>球面調和へ変換して FLOP/メモリを削る（(ff|ff) 10000→7400 要素等）。gtoint の積分エンジンはフル Cartesian を計算し、<strong>API 層で末尾に</strong> cart→sph（<a href="../../src/engine.cpp"><code>src/engine.cpp</code></a> の <code>convert_shellset</code>、変換係数は <a href="../../src/solid_harmonics.cpp"><code>src/solid_harmonics.cpp</code></a> の <code>cart2pure</code>）。</td></tr>
+          <tr><td class="role"><strong>⑤ 根・重みの評価法が違う</strong></td><td>LRL/King–Dupuis の根探索に対し、gtoint は <strong>Chebyshev 補間 + Hermite 漸近</strong>（<a href="../../src/engine/rys_quad.cpp"><code>rys_quad.cpp</code></a>、N ≤ 3 はループ全展開）。scheme と直交する実装差。</td></tr>
+          <tr><td class="role"><strong>⑥ θ²（erf）長距離減衰</strong></td><td>King–Dupuis スケーリング θ²=ω²/(ω²+ρ) で erf(ωr<sub>12</sub>)/r<sub>12</sub> に対応。LRL は full Coulomb のみで、これは後年の拡張。</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="callout teal">
+        <p class="t">一言でいうと</p>
+        <p style="margin:0">gtoint は「<strong>LRL の骨格を借りつつ、低 L は PH+MD 生成カーネル、高 L は PH 回転付き／フルテンソル直接 Rys に置き換えたハイブリッド</strong>」です。LRL1 を素直に辿るのは ω≠0 と照合モード <code>RysMode::hrr</code> で使う <code>contracted_eri_pair_hrr</code> 経路。<strong>LRL2・早期球面変換は非採用</strong>、<strong>根重み法は独自</strong>、<strong>erf 減衰は後年拡張</strong>。</p>
+      </div>
+
+      <div class="callout">
+        <p class="t">④ 早期球面変換は入れるべきか —— 現状維持で妥当</p>
+        <p style="margin:0 0 8px"><strong>早期球面変換は本質的に「HRR（transfer）段の成分数を減らす」最適化</strong>で、gtoint が高 L で採る<strong>直接組み立てアーキテクチャには構造的に噛み合いません</strong>。だから既定経路に足す実利は小さい、が結論です。四重項の型で分けると：</p>
+        <ul>
+          <li><strong>f 四重項（<code>PH-direct</code>）</strong> —— <strong>PH 回転＋CYL 削減で既に成分減</strong>（(ff) の bra 対で 100→64）。早期球面は<strong>重複</strong>。</li>
+          <li><strong>g/h/i 四重項（<code>full-direct</code>）</strong> —— PH 回転は<strong>使わない</strong>（成分削減なし）。それでも早期球面は載らない：<strong>(i)</strong> full-direct は HRR を持たず、成分を減らして得する <strong>transfer 段そのものが無い</strong>。<strong>(ii)</strong> 球面調和は軸をまたいで混ざる（d<sub>z²</sub>=2z²−x²−y² 等）が Rys の 2D 積分 I<sub>x</sub>·I<sub>y</sub>·I<sub>z</sub> は<strong>軸ごと</strong>なので、cart→sph は積の後＝本質的に末尾操作にしかできない。各球面成分は Cartesian 成分の密な線形結合ゆえ<strong>root-sum の本数は減らない</strong>（飛ばせる Cartesian 成分が無い）。</li>
+          <li><strong>汎用 HRR（ω≠0・<code>RysMode::hrr</code>）</strong> —— ここは transfer 段があるので早期球面が<strong>効く</strong>。ただし非縮約の高 L（実基底の g/h/i はほぼ 1 プリミティブ）では <code>full-direct</code> が HRR に勝つので、既定をそちらへ戻す意味も薄い。</li>
+        </ul>
+        <p style="margin:0">補強：高 L 四重項は ERI 中で少数、<strong>Cartesian シェル（<code>pure=false</code>）では利得ゼロ</strong>（cart→sph 自体が無い）。要するに早期球面変換は<strong>HRR 時代の最適化</strong>で、「軸ごと 2D 積分からの直接組み立て」という gtoint の高 L 設計とは（PH 回転の有無に関わらず）構造的に別物。現状維持が妥当。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ROOTS COUNT -->
+  <p class="section-label">求積点数</p>
+  <h2 class="big">L と N の対応 — 演算量は増えるが行数は増えない</h2>
+  <div class="calc">
+    <div class="calc-body">
+      <div class="tbl-scroll"><table>
+        <thead><tr><th>四重項の例</th><th class="kx">L</th><th class="kx">N = ⌊L/2⌋+1</th><th>備考</th></tr></thead>
+        <tbody>
+          <tr><td>(ss|ss)</td><td class="num">0</td><td class="num">1</td><td class="role">1 点で厳密（前節）</td></tr>
+          <tr><td>(pp|pp)</td><td class="num">4</td><td class="num">3</td><td class="role">low-L 高速路（後述）の範囲</td></tr>
+          <tr><td>(dd|dd)</td><td class="num">8</td><td class="num">5</td><td class="role">s/p/d の PH+MD 生成カーネルの上限</td></tr>
+          <tr><td>(fd|dd)</td><td class="num">9</td><td class="num">5</td><td class="role">PH+MD は 17 ブロックに分割した生成カーネル（Engine の <code>max_l</code> ≤ 2、つまり微分でずらした四重項のときだけ使う）。それ以外は Rys の PH-direct で通常ループ</td></tr>
+          <tr><td>(ff|ff)</td><td class="num">12</td><td class="num">7</td><td class="role">PH+MD の全展開では生成できない規模</td></tr>
+          <tr><td>(gg|gg)</td><td class="num">16</td><td class="num">9</td><td class="role">生成コード方式なら数十万行相当</td></tr>
+          <tr><td>(ii|ii)</td><td class="num">24</td><td class="num">13</td><td class="role">エンジン上限（<code>L_MAX</code>=6、<code>N_RYS_MAX</code>=13）</td></tr>
+        </tbody>
+      </table></div>
+      <p style="margin:0">L が上がると、根の数 N・I 表のサイズ (L<sub>p</sub>+1)(L<sub>q</sub>+1)・成分数が多項式的に増えますが、<strong>コードは同じループが回るだけ</strong>です。「速さの代わりに行数を燃やす」PH+MD と正反対の設計で、この 2 つを <code>use_phmd_quartet</code>（<code>phmd_has_kernel</code> と f の L ゲート）の 1 判定で使い分けるのが gtoint の全体構成です。</p>
+    </div>
+  </div>
+
+  <!-- ROOTS/WEIGHTS -->
+  <p class="section-label">前提部品</p>
+  <h2 class="big">根と重みはどう手に入るか（概要）</h2>
+  <p class="intro">本ページでは根 t<sub>α</sub>² と重み W<sub>α</sub> を所与としてきました。実装のインターフェースと戦略だけ示します —— 数表の作り方・多項式の理論は<a href="rys_polynomials_implementation.html"><strong>技術資料「Rys 多項式の根と重みの算出」</strong></a>で解説しています。</p>
+  <div class="calc">
+    <div class="calc-body">
+      <div class="codebox"><span class="c">// src/engine/rys_quad.hpp — これだけが 2 つの世界の境界</span>
+void <b>roots_weights</b>(int N, double T, double* t2_out, double* W_out);</div>
+      <p>実装（<a href="../../src/engine/rys_quad.cpp"><code>rys_quad.cpp</code></a>）は根ごとに T の大きさで 2 分岐します：</p>
+      <ul>
+        <li><strong>T &lt; T<sub>max</sub>(N, α)</strong> —— <strong>Chebyshev 補間</strong>。根・重みを T の滑らかな関数と見て、区間を 154 分割した Chebyshev 係数表（生成コード <a href="../../src/engine/generated/rys_cheb_coeffs.cpp"><code>src/engine/generated/rys_cheb_coeffs.cpp</code></a>、ジェネレータ <a href="../../tools/rys/rys_chebyshev.cpp"><code>tools/rys/rys_chebyshev.cpp</code></a>）を Clenshaw 法で評価します。頻出する低次（N ≤ 3）はループを全展開した専用版（<code>roots_weights_1</code>〜<code>_3</code>）があります。</li>
+        <li><strong>T ≥ T<sub>max</sub></strong> —— <strong>Hermite 漸近</strong>。T が大きいと重み exp(−Tt²) が原点に集中し、区間 [0,1] が実質 [0,∞) になって Gauss–Hermite 求積に漸近します：t<sub>α</sub>² → r<sub>α</sub>²/T、W<sub>α</sub> → w<sub>α</sub>/√T（r, w は Hermite 定数の表引き）。</li>
+      </ul>
+      <p style="margin:0" class="ref">本ページの検証スクリプトは、根と重みを「モーメント F<sub>m</sub>(T) から Golub–Welsch 法で直接構成」して得ています（低 N なら倍精度で十分）。どの方法で作っても、前掲のモーメント一致チェック Σ W t<sup>2m</sup> = F<sub>m</sub> が合否の判定器になります。</p>
+    </div>
+  </div>
+
+  <!-- PERF NOTES -->
+  <p class="section-label">性能の作り込み</p>
+  <h2 class="big">汎用機を汎用のまま速くする</h2>
+  <div class="calc">
+    <div class="calc-body">
+      <ul>
+        <li><strong>low-L 高速路</strong> —— 4 殻すべて s/p の四重項は、(L<sub>p</sub>, L<sub>q</sub>) をテンプレート引数にしたコンパイル時特殊化（<code>primitive_eri_low_l_dispatch</code>）へ。根の数も 1〜3 で固定され、分岐とループが消えます。<strong>縮約ドライバ <code>contracted_eri_pair_hrr</code> も s/p だけの四重項をこの高速路へ委譲</strong>します。gtoint で s/p の四重項が Rys に来るのは ω≠0 のときだけなので、長距離 erf の (ss|ss)〜(pp|pp) が汎用 HRR を回避します（汎用 HRR の組み立てと比べて 1.4〜2.2×）。</li>
+        <li><strong>SIMD 根和＋reduced multiplication</strong> —— N ≥ 4 かつラダーが大きいとき、I 表を root-major に転置し、Z = W·I<sub>z</sub> の折り込みと distinct (i<sub>x</sub>, i<sub>y</sub>) 組の P = I<sub>x</sub>·I<sub>y</sub> 前計算で、各成分を AVX2 の 1 内積 dot(P, Z) に削減（LRL 流。ラダー段で (dd|dd) 1.35〜1.39×、(ff|ff) 1.57〜1.61×。直接の W·x·y·z 和との差は 1〜2 ulp）。</li>
+        <li><strong>スクラッチ再利用</strong> —— I 表・ラダー・HRR 作業域はすべて thread-local の <code>Workspace</code> に保持。最初の数呼び出し以降はヒープ確保ゼロ。</li>
+        <li><strong>プラン前計算</strong> —— ラダーの添字展開（<code>HgpPairPlan</code>）と HRR の手順（<code>HrrPlan</code>）は (L<sub>p</sub>, L<sub>q</sub>) ごとにキャッシュ。実行時は表引きだけ。</li>
+        <li><strong>プリミティブ対のキャッシュ</strong> —— Rys 用のプリミティブ対データ（<code>append_rys_primitive_pair_pool</code>）は、スレッドごとのキャッシュ（<code>PrimitivePairCache</code>）に 2 つのシェルの<strong>内容</strong>（l・中心・指数・係数）と precision をキーにして保持し、ヒット時は全フィールドを照合します。対は |c<sub>a</sub>N<sub>a</sub> c<sub>b</sub>N<sub>b</sub>| exp(−μ|AB|²) &lt; precision なら捨てます（libint2 と同じ基準）。</li>
+        <li><strong>PH 回転の応用（f 四重項の既定）</strong> —— <a href="phmd_method.html">PH 回転と軸対称削減</a>は Rys にも適用できます。回転フレームで代表成分だけを直接組み立て、同じ署名の成分へコピーで展開し（<code>expand_cyl_representatives</code>）、最後にグローバル座標系へ回転戻しする PH-direct バックエンド（<code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code>）が、<strong>Engine の <code>max_l</code> ≤ 3</strong> のときの f 四重項の<strong>既定経路</strong>です。四重項単位のゲート（<code>select_ph_direct_rys_backend</code>：f を含み全殻 l ≤ 3、L ≥ 8、CYL で残る項数が全項数の 80% 以下）が「勝てる四重項」だけを選びます。g 以上（PH-direct の対象外）と ω≠0 は回転しない full-direct／HRR 経路のまま。四重項単位の速度比と、g 以上で使わない理由は<a href="eri_dispatch_matrix.html">ディスパッチ表</a>の Q&amp;A を参照。軸対称削減の数理は<a href="../theory/cylindrical_symmetry_reduction.md">理論ノート</a>にまとめてあります。</li>
+        <li><strong>長距離 erf 演算子</strong> —— erf(ωr<sub>12</sub>)/r<sub>12</sub> は King–Dupuis のスケーリング <strong>θ² = ω²/(ω²+ρ)</strong> で対応：ρ → ρθ²・T → θ²ρ|PQ|²・全体を θ 倍。ω=0 で θ²=1 となり通常経路とビット一致。θ² は縮約ドライバ（<code>contracted_eri_pair_hrr</code>）と上記 low-L テンプレートの<strong>両方</strong>に通してあり、s/p の長距離四重項も高速路で処理されます（θ² はプリミティブ対の ρ に依るので、対ごとに適用する low-L 路が正しい適用箇所）。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- IMPLEMENTATION -->
+  <p class="section-label">実装対応</p>
+  <h2 class="big">呼び出しの流れ</h2>
+  <div class="calc">
+    <div class="calc-body">
+      <div class="flow">
+        <div class="flow-node"><span class="lv">ディスパッチ</span><span class="lbl"><b>compute_cartesian_quartet → use_phmd_quartet</b><span>ω≠0、または PH+MD カーネルの無い型（f の L ゲート外を含む）なら Rys へ — eri_quartet.cpp / md_eri_simd.hpp（phmd_has_kernel）</span></span></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node"><span class="lv">入口</span><span class="lbl"><b>compute_quartet_rys</b><span>プリミティブ対プール（内容キーのキャッシュ）を取得。RysMode::hrr ならここで直接 Rys+HRR — eri_quartet.cpp</span></span></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node"><span class="lv">サブ経路</span><span class="lbl"><b>contract_rys_cart_from_quartet</b><span>ω≠0 → HRR、PH-direct（select_ph_direct_rys_backend）→ full-direct（use_full_direct_rys）→ HRR の順に判定 — eri_quartet.cpp</span></span></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node"><span class="lv">縮約+HRR</span><span class="lbl"><b>contracted_eri_pair_hrr</b><span>プリミティブ対ループ→ラダー累積→HRR 1 回（s/p は low-L テンプレート） — rys_eri.cpp</span></span></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node"><span class="lv">根と重み</span><span class="lbl"><b>roots_weights</b><span>Chebyshev 補間 ⇄ Hermite 漸近の 2 分岐 — rys_quad.cpp</span></span></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node"><span class="lv">2 次元積分</span><span class="lbl"><b>build_I_axis</b><span>根ごと・軸ごとの 1 次元漸化式 — rys_eri.cpp</span></span></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node"><span class="lv">出力規約</span><span class="lbl"><b>convert_shellset</b><span>成分ごとの規格化を libint2 の規約へ直し、pure シェルは実球面調和関数へ変換 — src/engine.cpp / src/solid_harmonics.cpp</span></span></div>
+      </div>
+
+      <div class="tbl-scroll" style="margin-top:18px"><table>
+        <thead><tr><th>役割</th><th>識別子</th><th>場所</th></tr></thead>
+        <tbody>
+          <tr><td class="role">PH+MD ⇄ Rys 分岐</td><td><span class="id">compute_cartesian_quartet</span> / <span class="id">use_phmd_quartet</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+          <tr><td class="role">Rys 四重項入口</td><td><span class="id">compute_quartet_rys</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+          <tr><td class="role">Rys サブ経路の選択</td><td><span class="id">contract_rys_cart_from_quartet</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+          <tr><td class="role">PH-direct 選別（f 既定）</td><td><span class="id">select_ph_direct_rys_backend</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+          <tr><td class="role">PH-direct 縮約カーネル</td><td><span class="id">contract_rys_cart_from_pairs_full_direct_ph_cyl</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+          <tr><td class="role">full-direct（g 以上）</td><td><span class="id">contract_rys_cart_from_pairs_full_direct</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+          <tr><td class="role">縮約 + HRR ドライバ</td><td><span class="id">contracted_eri_pair_hrr</span></td><td class="loc"><a href="../../src/engine/rys_eri.cpp"><b>src/engine/rys_eri.cpp</b></a></td></tr>
+          <tr><td class="role">プリミティブ 1 本（参照実装）</td><td><span class="id">primitive_eri_impl</span></td><td class="loc"><a href="../../src/engine/rys_eri.cpp"><b>src/engine/rys_eri.cpp</b></a></td></tr>
+          <tr><td class="role">1 次元漸化式（I 表）</td><td><span class="id">build_I_axis</span></td><td class="loc"><a href="../../src/engine/rys_eri.cpp"><b>src/engine/rys_eri.cpp</b></a></td></tr>
+          <tr><td class="role">low-L 高速路（s/p 専用）</td><td><span class="id">primitive_eri_low_l_dispatch</span></td><td class="loc"><a href="../../src/engine/rys_eri.cpp"><b>src/engine/rys_eri.cpp</b></a></td></tr>
+          <tr><td class="role">根と重み（T の関数）</td><td><span class="id">roots_weights</span></td><td class="loc"><a href="../../src/engine/rys_quad.cpp"><b>src/engine/rys_quad.cpp</b></a></td></tr>
+          <tr><td class="role">Chebyshev 係数表（生成物）</td><td><span class="id">rys_cheb_coeffs</span></td><td class="loc"><a href="../../src/engine/generated/rys_cheb_coeffs.cpp"><b>src/engine/generated/rys_cheb_coeffs.cpp</b></a></td></tr>
+          <tr><td class="role">係数表ジェネレータ</td><td><span class="id">rys_chebyshev</span></td><td class="loc"><a href="../../tools/rys/rys_chebyshev.cpp"><b>tools/rys/rys_chebyshev.cpp</b></a></td></tr>
+          <tr><td class="role">上限定数（L_MAX / N_RYS_MAX）</td><td><span class="id">rys_eri.hpp</span></td><td class="loc"><a href="../../src/engine/rys_eri.hpp"><b>src/engine/rys_eri.hpp</b></a></td></tr>
+          <tr><td class="role">照合モードの指定</td><td><span class="id">Engine::set_rys_mode</span>（<span class="id">RysMode::hrr</span>）</td><td class="loc"><a href="../../include/gtoint/engine.h"><b>include/gtoint/engine.h</b></a></td></tr>
+          <tr><td class="role">本ページの数値検証</td><td><span class="id">rys_walkthrough.py</span></td><td class="loc"><a href="../../tools/doc_examples/rys_walkthrough.py"><b>tools/doc_examples/</b></a></td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+
+  <h2 class="big" id="references" style="margin-top:32px">参考文献</h2>
+  <ol class="ref reference-list">
+    <li id="ref-drk">
+      <strong>Rys 求積による ERI 評価：</strong>M. Dupuis, J. Rys, H. F. King,
+      <em>"Evaluation of molecular integrals over Gaussian basis functions"</em>,
+      J. Chem. Phys. <b>65</b>, 111–116 (1976).
+      <span class="doi">DOI: <a href="https://doi.org/10.1063/1.432807">10.1063/1.432807</a>.</span>
+    </li>
+    <li id="ref-rys-quadrature">
+      <strong>Rys 求積法による二電子反発積分：</strong>J. Rys, M. Dupuis, H. F. King,
+      <em>"Computation of electron repulsion integrals using the Rys quadrature method"</em>,
+      J. Comput. Chem. <b>4</b>, 154–157 (1983).
+      <span class="doi">DOI: <a href="https://doi.org/10.1002/jcc.540040206">10.1002/jcc.540040206</a>.</span>
+    </li>
+    <li id="ref-rys-roots">
+      <strong>Rys 多項式の根と重みの数値評価：</strong>H. F. King, M. Dupuis,
+      <em>"Numerical integration using Rys polynomials"</em>,
+      J. Comput. Phys. <b>21</b>, 144–165 (1976).
+      <span class="doi">DOI: <a href="https://doi.org/10.1016/0021-9991(76)90008-5">10.1016/0021-9991(76)90008-5</a>.</span>
+    </li>
+    <li id="ref-hrr">
+      <strong>水平漸化式（HRR）：</strong>M. Head-Gordon, J. A. Pople,
+      <em>"A method for two-electron Gaussian integral and integral derivative evaluation using recurrence relations"</em>,
+      J. Chem. Phys. <b>89</b>, 5777–5786 (1988).
+      <span class="doi">DOI: <a href="https://doi.org/10.1063/1.455553">10.1063/1.455553</a>.</span>
+    </li>
+    <li id="ref-lrl">
+      <strong>LRL の乗算回数削減と漸化式：</strong>R. Lindh, U. Ryu, B. Liu,
+      <em>"The reduced multiplication scheme of the Rys quadrature and new recurrence relations for auxiliary function based two-electron integral evaluation"</em>,
+      J. Chem. Phys. <b>95</b>, 5889–5897 (1991).
+      <span class="doi">DOI: <a href="https://doi.org/10.1063/1.461610">10.1063/1.461610</a>.</span>
+      reduced multiplication scheme と transfer 方程式の縮約後適用については、本文コラム「DRK と LRL」を参照。
+    </li>
+  </ol>
+  <p class="ref">
+    PH+MD エンジンは<a href="phmd_method.html">別ページ</a>、同一四重項の MD 側の計算例は <a href="dpps_example.html">(dp|ps) 計算例</a>、型ごとの経路は<a href="eri_dispatch_matrix.html">ディスパッチ表</a>を参照。
+  </p>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="back" href="phmd_method.html">← 二電子積分（ERI）：PH 回転 + MD へ戻る</a>
+    <span>gtoint — 二電子積分（ERI）：Rys 求積法</span>
+  </div>
+</footer>
+
+</body>
+</html>

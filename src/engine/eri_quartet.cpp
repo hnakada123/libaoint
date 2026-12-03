@@ -1,30 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Shell-quartet ERI engine extracted from KAGAMI.
+// Shell-quartet ERI engine.
 //
-// Provenance (KAGAMI, Apache-2.0, Copyright 2026 Hiroshi Nakada):
-//   * src/scf/scf_fock_build.cpp
-//       - Cartesian helper tables (cart_comps, quartet_l_index, ...)
-//       - Pople-Hehre frame (compute_ph_rotation), shell rotation matrices
-//         and the rotated->global back-transform (apply_ph_rotation_back)
-//       - compute_quartet_phmd_d (PH+MD quartet driver; adapted, see below)
-//       - Rys backend selection (use_full_direct_rys,
-//         select_ph_direct_rys_backend, ...) and the "direct" Rys backends
-//         (contract_rys_cart_from_pairs_full_direct / _ph_full / _ph_cyl /
-//         _hrr) with their plans and SIMD accumulation kernels
-//   * src/scf/scf_shell_pair_cache.cpp   append_rys_primitive_pair_pool
-//   * src/scf/scf_eri_compute.cpp        compute_quartet / compute_quartet_rys
-//                                        / contract_rys_cart_from_quartet
-//   * src/scf/scf_phmd_dispatch.cpp      f-shell PH+MD gate
-//   * src/scf/scf_eri_derivative_context.cpp,
-//     src/integrals/eri/eri_second_derivatives.cpp
-//                                        shift-and-fold derivative assembly
+// Contents:
+//   - Cartesian helper tables (cart_comps, quartet_l_index, ...)
+//   - Pople-Hehre frame (compute_ph_rotation), shell rotation matrices
+//     and the rotated->global back-transform (apply_ph_rotation_back)
+//   - compute_quartet_phmd_d: PH+MD quartet driver over the generated kernels
+//   - Rys backend selection (use_full_direct_rys,
+//     select_ph_direct_rys_backend, ...) and the "direct" Rys backends
+//     (contract_rys_cart_from_pairs_full_direct / _ph_full / _ph_cyl /
+//     _hrr) with their plans and SIMD accumulation kernels
+//   - append_rys_primitive_pair_pool, compute_quartet_rys,
+//     contract_rys_cart_from_quartet: Rys quartet evaluation
+//   - use_f_phmd_kernels_for_quartet / use_phmd_quartet: PH+MD vs Rys
+//   - shift-and-fold assembly of first and second derivatives
 //
-// gtoint changes: KAGAMI's debug timers, self-checks and RHF_* environment
-// knobs were removed (every heuristic is pinned to KAGAMI's default), the
-// SCF caches and SP-shell paths were dropped, results are written into
-// caller-owned buffers, and the derivative drivers evaluate all centres and
-// axes of a quartet in one call.
+// Every heuristic is fixed at compile time (no environment variables), and
+// results are written into caller-owned buffers.  The derivative drivers
+// evaluate all centres and axes of a quartet in one call.
 
 #include "eri_quartet.hpp"
 
@@ -48,23 +42,9 @@
 #include <utility>
 #include <vector>
 
-// Disabled experimental term-block path of the direct Rys accumulation
-// (KAGAMI builds it with RHF_ENABLE_DIRECT_RYS_TERM_BLOCKS=0 as well).
-#ifndef RHF_ENABLE_DIRECT_RYS_TERM_BLOCKS
-#define RHF_ENABLE_DIRECT_RYS_TERM_BLOCKS 0
-#endif
-
 namespace gtoint::engine {
 
 namespace {
-
-// KAGAMI reads RHF_* environment variables to tune a few heuristics; gtoint
-// pins all of them to KAGAMI's defaults.
-inline bool env_flag_enabled(const char*) { return false; }
-inline bool env_flag_enabled_default(const char*, bool default_value)
-{
-    return default_value;
-}
 
 using Lxyz = md_eri::AngularIndex;
 constexpr Lxyz cart_comps[20] = {
@@ -117,22 +97,20 @@ inline double cart_norm_base(double alpha, int l) {
     return md_eri::primitive_cartesian_normalization(alpha, {l, 0, 0});
 }
 
-// gtoint: primitive-pair screening.  KAGAMI drops a pair when
-// mu*|AB|^2 > 30 regardless of its coefficients, which costs up to ~1e-10
-// (absolute) for tight high-l primitives.  gtoint follows libint2 instead:
-// a pair is dropped when its estimated magnitude
+// Primitive-pair screening.  A fixed cutoff such as mu*|AB|^2 > 30 that
+// ignores the coefficients costs up to ~1e-10 (absolute) for tight high-l
+// primitives, so gtoint follows libint2 instead: a pair is dropped when its
+// estimated magnitude
 //     |c_a N_a| |c_b N_b| exp(-mu |AB|^2)
 // (coefficients of the x^l-normalized primitives) is below the engine
 // precision.  The builders below apply this test.
 
 // ---------------------------------------------------------------------------
-// gtoint: primitive-pair data cache.
+// Primitive-pair data cache.
 //
-// KAGAMI's SCF keeps the PH+MD primitive-pair pools of every shell pair in
-// a PhmdPrimPoolCache indexed by shell number (and the derivative code in a
-// DerivativePhmdPairCache indexed by shell / shift variant).  A libint2-style
-// Engine only sees shells, not shell numbers, so gtoint keys a per-thread
-// cache on the *content* of the two shells (l, centre, exponents,
+// A libint2-style Engine only sees shells, not shell numbers, so the
+// primitive-pair pools cannot be indexed by shell number.  Instead a
+// per-thread cache is keyed on the *content* of the two shells (l, centre, exponents,
 // coefficients), the screening threshold and, for the raised/lowered pair
 // kernels, the angular momenta used for the joint screening.  A hit is
 // verified field by field, so a changed shell (e.g. a moved centre) can
@@ -260,7 +238,7 @@ private:
     std::size_t next_scratch_ = 0;
 };
 
-// PH+MD primitive-pair pool (KAGAMI compute_quartet_phmd_d build_pool).
+// PH+MD primitive-pair pool of compute_quartet_phmd_d.
 // alt_l1 / alt_l2 >= 0 request joint screening with a second angular-momentum
 // assignment (the other member of a raised/lowered pair), so that both
 // members keep exactly the same primitive pairs, as the batched pair kernels
@@ -346,9 +324,8 @@ inline double cart_comp_corr(int lx, int ly, int lz) {
 // align the bra pair axis IJ with the new z axis and place the ket pair
 // vector KL in the +xz half-plane, so that KL has no y component in the
 // rotated frame.  This is a clean-room implementation from that definition
-// (see the clean-room PH+MD notes in docs/PHMD_PAPER_NOTES_CLEANROOM.md;
-// Ishimura & Nagase, Theor Chem Acc 120:185, 2008), consistent with this
-// repository's clean-room PH+MD policy.
+// (see the clean-room PH+MD notes in docs/clean_room/phmd_paper_notes.md
+// and docs/PROVENANCE.md; Ishimura & Nagase, Theor Chem Acc 120:185, 2008).
 //
 // out.rot is stored as the global->rotated matrix (its rows are the new x,
 // y, z axes), so v_rotated[a] = sum_b out.rot[a][b] * v_global[b].
@@ -953,7 +930,7 @@ inline void apply_ph_rotation_back(
 
 inline bool use_generated_phmd_rotate_back()
 {
-    return true;  // KAGAMI default (RHF_USE_GENERATED_PHMD_ROTATE_BACK)
+    return true;  // generated s/p/d/f rotate-back (phmd_rotate_back_spd.cpp)
 }
 
 inline void apply_phmd_rotation_back(
@@ -991,7 +968,7 @@ const std::vector<PrimPairD>& phmd_pool(const md_eri::Shell& s1, const md_eri::S
                                  });
 }
 
-// Canonical PH+MD ordering of KAGAMI compute_quartet_phmd_d:
+// Canonical PH+MD ordering used by compute_quartet_phmd_d:
 // la >= lb, lc >= ld, (la+lb) >= (lc+ld), ties broken by la >= lc.
 struct PhmdCanon {
     bool swap_ab = false;
@@ -1018,7 +995,7 @@ PhmdCanon canonicalize_phmd(const std::array<int, 4>& l)
 }
 
 // Reorder a canonical (A,B,C,D) Cartesian block back to input (a,b,c,d)
-// order (the final loop of KAGAMI compute_quartet_phmd_d).
+// order (the last step of compute_quartet_phmd_d).
 void reorder_from_canonical(bool swap_ab, bool swap_cd, bool swap_bk,
                             const std::array<int, 4>& l_in,
                             const std::array<int, 4>& l_can,
@@ -1042,11 +1019,9 @@ void reorder_from_canonical(bool swap_ab, bool swap_cd, bool swap_bk,
 
 // PH+MD path for generated quartet kernels.
 //
-// Extracted from KAGAMI compute_quartet_phmd_d (src/scf/scf_fock_build.cpp).
-// gtoint changes: writes the Cartesian result into a caller buffer, drops
-// the spherical branch (the public layer does the solid-harmonic
-// transform), and takes the primitive-pair pools from the content-keyed
-// cache above instead of KAGAMI's shell-index keyed PhmdPrimPoolCache.
+// Writes the Cartesian result into a caller buffer (the public layer does
+// the solid-harmonic transform) and takes the primitive-pair pools from the
+// content-keyed cache above.
 void compute_quartet_phmd_d(
     const md_eri::Shell& a, const md_eri::Shell& b,
     const md_eri::Shell& c, const md_eri::Shell& d,
@@ -1154,7 +1129,7 @@ inline bool use_ph_direct_rys(int la, int lb, int lc, int ld)
 
 inline int full_direct_rys_lsum_min()
 {
-    return 3;  // KAGAMI default (RHF_DIRECT_RYS_LSUM_MIN)
+    return 3;
 }
 
 inline bool use_full_direct_rys(int la, int lb, int lc, int ld)
@@ -1168,18 +1143,16 @@ inline bool use_full_direct_rys(int la, int lb, int lc, int ld)
 
 inline int ph_direct_rys_lsum_min()
 {
-    return 8;  // KAGAMI default (RHF_PH_DIRECT_RYS_LSUM_MIN)
+    return 8;
 }
 
 inline int ph_direct_rys_prim_product_min()
 {
-    return 1;  // KAGAMI default (RHF_PH_DIRECT_RYS_PRIM_PRODUCT_MIN)
+    return 1;
 }
 
 inline int ph_direct_rys_term_pct_max(int lmax, long long primitive_product)
 {
-    // KAGAMI default: RHF_PH_DIRECT_RYS_TERM_PCT_MAX unset.
-
     // Measured default: f-only P4/cc-pVTZ benefits from a wider CYL
     // gate, while g+ PH3/cc-pVQZ loses to rotate/expand overhead.
     if (lmax <= 3 &&
@@ -1256,13 +1229,6 @@ inline int direct_rys_axis_index(int lc, int mmax, int la,
     return (((l * (lc + 1) + k) * (mmax + 1) + j) * (la + 1) + i);
 }
 
-struct DirectRysTermBlock {
-    unsigned short y_index = 0;
-    unsigned short z_index = 0;
-    int begin = 0;
-    int end = 0;
-};
-
 struct DirectRysPlan {
     int la = 0, lb = 0, lc = 0, ld = 0;
     int na = 0, nb = 0, nc = 0, nd = 0;
@@ -1283,9 +1249,6 @@ struct DirectRysPlan {
     std::vector<unsigned short> y_index;
     std::vector<unsigned short> z_index;
     std::vector<unsigned short> ph_y_index;
-    std::vector<int> block_dst_index;
-    std::vector<unsigned short> block_x_index;
-    std::vector<DirectRysTermBlock> term_blocks;
 };
 
 struct FullDirectRysPlan {
@@ -1298,69 +1261,8 @@ struct FullDirectRysPlan {
     std::vector<unsigned short> y_index;
     std::vector<unsigned short> z_index;
     std::vector<unsigned short> ph_y_index;
-    std::vector<int> block_dst_index;
-    std::vector<unsigned short> block_x_index;
-    std::vector<DirectRysTermBlock> term_blocks;
 };
 
-template <class Plan>
-inline void build_direct_rys_term_blocks(Plan& plan)
-{
-#if RHF_ENABLE_DIRECT_RYS_TERM_BLOCKS
-    const int n = plan.nTerms;
-    plan.block_dst_index.clear();
-    plan.block_x_index.clear();
-    plan.term_blocks.clear();
-    if (n <= 0) return;
-
-    std::vector<int> order(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i) order[static_cast<std::size_t>(i)] = i;
-    std::sort(order.begin(), order.end(), [&](int a, int b) {
-        if (plan.y_index[static_cast<std::size_t>(a)] !=
-            plan.y_index[static_cast<std::size_t>(b)]) {
-            return plan.y_index[static_cast<std::size_t>(a)] <
-                   plan.y_index[static_cast<std::size_t>(b)];
-        }
-        if (plan.z_index[static_cast<std::size_t>(a)] !=
-            plan.z_index[static_cast<std::size_t>(b)]) {
-            return plan.z_index[static_cast<std::size_t>(a)] <
-                   plan.z_index[static_cast<std::size_t>(b)];
-        }
-        if (plan.x_index[static_cast<std::size_t>(a)] !=
-            plan.x_index[static_cast<std::size_t>(b)]) {
-            return plan.x_index[static_cast<std::size_t>(a)] <
-                   plan.x_index[static_cast<std::size_t>(b)];
-        }
-        return plan.dst_index[static_cast<std::size_t>(a)] <
-               plan.dst_index[static_cast<std::size_t>(b)];
-    });
-
-    plan.block_dst_index.reserve(static_cast<std::size_t>(n));
-    plan.block_x_index.reserve(static_cast<std::size_t>(n));
-    plan.term_blocks.reserve(static_cast<std::size_t>(n));
-
-    int pos = 0;
-    while (pos < n) {
-        const int first = order[static_cast<std::size_t>(pos)];
-        DirectRysTermBlock block;
-        block.y_index = plan.y_index[static_cast<std::size_t>(first)];
-        block.z_index = plan.z_index[static_cast<std::size_t>(first)];
-        block.begin = static_cast<int>(plan.block_dst_index.size());
-        do {
-            const int term = order[static_cast<std::size_t>(pos)];
-            plan.block_dst_index.push_back(plan.dst_index[static_cast<std::size_t>(term)]);
-            plan.block_x_index.push_back(plan.x_index[static_cast<std::size_t>(term)]);
-            ++pos;
-        } while (pos < n &&
-                 plan.y_index[static_cast<std::size_t>(order[static_cast<std::size_t>(pos)])] == block.y_index &&
-                 plan.z_index[static_cast<std::size_t>(order[static_cast<std::size_t>(pos)])] == block.z_index);
-        block.end = static_cast<int>(plan.block_dst_index.size());
-        plan.term_blocks.push_back(block);
-    }
-#else
-    (void)plan;
-#endif
-}
 
 inline DirectRysPlan build_direct_rys_plan(
     int la, int lb, int lc, int ld,
@@ -1508,8 +1410,6 @@ inline DirectRysPlan build_direct_rys_plan(
             ++plan.nTerms;
         }
     }
-
-    build_direct_rys_term_blocks(plan);
     return plan;
 }
 
@@ -1589,8 +1489,6 @@ inline FullDirectRysPlan build_full_direct_rys_plan(int la, int lb, int lc, int 
             }
         }
     }
-
-    build_direct_rys_term_blocks(plan);
     return plan;
 }
 
@@ -2240,9 +2138,6 @@ inline void accumulate_direct_tensor_simd(
     const Plan& plan,
     double* __restrict__ acc)
 {
-#if RHF_ENABLE_DIRECT_RYS_TERM_BLOCKS
-    static const bool use_term_blocks = env_flag_enabled("RHF_DIRECT_RYS_TERM_BLOCKS");
-#endif
     alignas(64) double t2_lane[kSimdW][rys::N_RYS_MAX];
     alignas(64) double W_lane[kSimdW][rys::N_RYS_MAX];
     const int nroots = (la + lb + lc + ld) / 2 + 1;
@@ -2259,10 +2154,6 @@ inline void accumulate_direct_tensor_simd(
     const auto* __restrict__ y_index =
         PhFrame ? plan.ph_y_index.data() : plan.y_index.data();
     const auto* __restrict__ z_index = plan.z_index.data();
-#if RHF_ENABLE_DIRECT_RYS_TERM_BLOCKS
-    const auto* __restrict__ block_dst_index = plan.block_dst_index.data();
-    const auto* __restrict__ block_x_index = plan.block_x_index.data();
-#endif
 
     for (int ibp = 0; ibp < n_bra_pairs; ++ibp) {
         const auto& bp = bra_pairs[ibp];
@@ -2395,20 +2286,6 @@ inline void accumulate_direct_tensor_simd(
                         v_b10, v_b00, v_bp01, CD[2], AB[2], axis_z.data());
                 }
 
-#if RHF_ENABLE_DIRECT_RYS_TERM_BLOCKS
-                if (!PhFrame && use_term_blocks && !plan.term_blocks.empty()) {
-                    for (const auto& block : plan.term_blocks) {
-                        const Simd v_yz_pref =
-                            v_root_pref *
-                            axis_y[block.y_index] *
-                            axis_z[block.z_index];
-                        for (int term = block.begin; term < block.end; ++term) {
-                            const Simd v = v_yz_pref * axis_x[block_x_index[term]];
-                            acc[block_dst_index[term]] += hsum(v);
-                        }
-                    }
-                } else {
-#endif
                     for (int term = 0; term < plan.nTerms; ++term) {
                         const Simd v =
                             v_root_pref *
@@ -2417,9 +2294,6 @@ inline void accumulate_direct_tensor_simd(
                             axis_z[z_index[term]];
                         acc[dst_index[term]] += hsum(v);
                     }
-#if RHF_ENABLE_DIRECT_RYS_TERM_BLOCKS
-                }
-#endif
             }
         }
     }
@@ -2658,9 +2532,7 @@ inline void accumulate_direct_tensor_simd_common_global_type(
 
 inline bool use_direct_rys_common_specialization()
 {
-    static const bool enabled =
-        env_flag_enabled_default("RHF_DIRECT_RYS_COMMON_SPECIALIZATION", true);
-    return enabled;
+    return true;
 }
 
 inline bool accumulate_direct_tensor_simd_common_global(
@@ -2920,9 +2792,7 @@ inline void accumulate_direct_tensor_simd_ph_cyl_type(
 
 inline bool use_ph_direct_rys_hot_specialization()
 {
-    static const bool enabled =
-        env_flag_enabled_default("RHF_PH_DIRECT_RYS_HOT_SPECIALIZATION", true);
-    return enabled;
+    return true;
 }
 
 inline bool accumulate_direct_tensor_simd_ph_cyl_hot(
@@ -3049,8 +2919,7 @@ void contract_rys_cart_from_pairs_full_direct(
     const FullDirectRysPlan& plan = get_full_direct_rys_plan(la, lb, lc, ld);
     auto& bra_direct = direct_rys_bra_buffer();
     auto& ket_direct = direct_rys_ket_buffer();
-    static const bool scalar_small =
-        env_flag_enabled_default("RHF_DIRECT_RYS_SCALAR_SMALL", true);
+    constexpr bool scalar_small = true;
     const bool use_scalar =
         scalar_small &&
         std::max(std::max(la, lb), std::max(lc, ld)) >= 4 &&
@@ -3099,8 +2968,7 @@ void contract_rys_cart_from_pairs_full_direct_ph_full(
     const FullDirectRysPlan& plan = get_full_direct_rys_plan(la, lb, lc, ld);
     auto& bra_direct = direct_rys_bra_buffer();
     auto& ket_direct = direct_rys_ket_buffer();
-    static const bool scalar_small =
-        env_flag_enabled_default("RHF_DIRECT_RYS_SCALAR_SMALL", true);
+    constexpr bool scalar_small = true;
     const bool use_scalar =
         scalar_small &&
         std::max(std::max(la, lb), std::max(lc, ld)) >= 4 &&
@@ -3148,8 +3016,7 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
         std::abs(frame.CD[1]) <= 1.0e-12;
     const bool reduce_cd_x =
         std::abs(frame.CD[0]) <= 1.0e-12 * std::max(1.0, std::abs(frame.CD[2]));
-    static const bool axis_z_reduce =
-        env_flag_enabled_default("RHF_PH_DIRECT_RYS_AXIS_Z_REDUCE", true);
+    constexpr bool axis_z_reduce = true;
     const bool reduce_ab_z =
         axis_z_reduce && std::abs(frame.AB[2]) <= 1.0e-12;
     const bool reduce_cd_z =
@@ -3160,8 +3027,7 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
         la, lb, lc, ld, cd_reduce_mode, reduce_ab_z, reduce_cd_z);
     auto& bra_direct = direct_rys_bra_buffer();
     auto& ket_direct = direct_rys_ket_buffer();
-    static const bool scalar_small =
-        env_flag_enabled_default("RHF_DIRECT_RYS_SCALAR_SMALL", true);
+    constexpr bool scalar_small = true;
     const bool use_scalar =
         scalar_small &&
         std::max(std::max(la, lb), std::max(lc, ld)) >= 4 &&
@@ -3216,7 +3082,7 @@ void contract_rys_cart_from_pairs_hrr(
 }
 
 // ---------------------------------------------------------------------------
-// Rys primitive-pair pool (KAGAMI src/scf/scf_shell_pair_cache.cpp).
+// Rys primitive-pair pool.
 // ---------------------------------------------------------------------------
 void append_rys_primitive_pair_pool(
     const md_eri::Shell& s1,
@@ -3253,8 +3119,7 @@ void append_rys_primitive_pair_pool(
 }
 
 // ---------------------------------------------------------------------------
-// Rys sub-path dispatch (KAGAMI contract_rys_cart_from_quartet,
-// src/scf/scf_eri_compute.cpp).  Returns true when the result was written in
+// Rys sub-path dispatch.  Returns true when the result was written in
 // (cd|ab) order.
 // ---------------------------------------------------------------------------
 bool contract_rys_cart_from_quartet(
@@ -3281,7 +3146,7 @@ bool contract_rys_cart_from_quartet(
     }
 
     // PH-direct (Pople-Hehre frame + cylindrical reduction) for the
-    // profitable f quartets, as in KAGAMI's SCF default.
+    // profitable f quartets.
     if (default_ph_direct_rys) {
         const auto ph_sel = select_ph_direct_rys_backend(
             la, lb, lc, ld, n_bra_pairs, n_ket_pairs, false);
@@ -3348,8 +3213,8 @@ const std::vector<RysPairWork>& rys_pool(const md_eri::Shell& s1, const md_eri::
                                 });
 }
 
-// KAGAMI compute_quartet_rys (src/scf/scf_eri_compute.cpp), Cartesian only,
-// writing into `out`; primitive pairs from the content-keyed cache.
+// Rys evaluation of one quartet, Cartesian only, writing into `out`;
+// primitive pairs from the content-keyed cache.
 void compute_quartet_rys(
     const QuartetConfig& config,
     const md_eri::Shell& a,
@@ -3375,8 +3240,8 @@ void compute_quartet_rys(
         return;
     }
 
-    // PH-direct only implements f (lmax == 3) bases; KAGAMI enables it for
-    // such bases by default (use_ph_direct_rys_for_basis_auto).
+    // PH-direct only implements f (lmax == 3) bases and is enabled for such
+    // bases by default.
     const bool default_ph_direct_rys = config.basis_lmax <= 3;
     if (config.rys_hrr_only) {
         double AB[3], CD[3];
@@ -3419,10 +3284,8 @@ void compute_quartet_rys(
     }
 }
 
-// f-shell PH+MD gate (KAGAMI use_f_phmd_kernels_for_quartet, auto mode,
-// src/scf/scf_phmd_dispatch.cpp).  The basis-size part of KAGAMI's gate
-// (nbf <= 1024, nshell <= 256) tunes Fock-build cache behaviour and is not
-// applied to single-quartet evaluation.
+// f-shell PH+MD gate: which f-containing quartets use the generated PH+MD
+// kernels, depending on the largest angular momentum of the basis.
 bool use_f_phmd_kernels_for_quartet(
     int basis_lmax, int la, int lb, int lc, int ld)
 {
@@ -3430,13 +3293,11 @@ bool use_f_phmd_kernels_for_quartet(
     const int ltotal_max =
         (basis_lmax <= 2) ? 9 : (basis_lmax == 3 ? 8 : 7);
     return ltotal <= ltotal_max;
-    // (The auto-mode minimum-work threshold is 0 for basis_lmax <= 3 and 256
-    // otherwise; every quartet that passes the L gate for basis_lmax >= 4 has
-    // L_total <= 7 and is not affected in practice by the work threshold in
-    // KAGAMI's tests, so the threshold is omitted.)
+    // (No minimum-work threshold is applied: every quartet that passes the
+    // L gate for basis_lmax >= 4 has L_total <= 7, where PH+MD wins.)
 }
 
-// KAGAMI compute_quartet's choice between the PH+MD kernels and Rys.
+// Choice between the PH+MD kernels and Rys.
 // Dispatch policy: PH+MD handles ssss..dddd, selected f-containing
 // L_total<=7 quartets, and hot L8 f quartets; the PH+MD value kernels are
 // not range-separation aware, so erf-attenuated integrals go through Rys.
@@ -3451,9 +3312,7 @@ bool use_phmd_quartet(const QuartetConfig& config, const std::array<int, 4>& l)
     return enable_f_phmd_kernels && phmd_has_kernel(cn.l[0], cn.l[1], cn.l[2], cn.l[3]);
 }
 
-// Batched raised/lowered PH+MD evaluation, ported from KAGAMI
-// try_accumulate_shifted_derivative_results_all_axes_pair
-// (src/scf/scf_eri_derivative_quartets.cpp): when the quartets
+// Batched raised/lowered PH+MD evaluation: when the quartets
 // base[pos -> raised] and base[pos -> lowered] share their canonical
 // ordering and PH frame and a generated pair kernel exists
 // (md_d_kern_ph_pairs: (ps|ss), (ds|ss), (dp|ss), (dp|ps), (dp|pp) shifted
@@ -3522,7 +3381,7 @@ bool compute_phmd_raised_lowered(
                                    config.precision);
     if (pool_r.empty() || pool_o.empty() || pool_r.size() != pool_l.size()) return false;
     // compute_quartet_phmd_d's bra/ket swap by primitive count must not
-    // apply to either member (KAGAMI requires equal swapped_braket)
+    // apply to either member (both must use the same bra/ket order)
     const auto count_swap = [&](const PhmdCanon& c, std::size_t n_shifted) {
         const std::size_t nbra = on_bra ? n_shifted : pool_o.size();
         const std::size_t nket = on_bra ? pool_o.size() : n_shifted;
@@ -3578,8 +3437,7 @@ void compute_cartesian_quartet(
             "gtoint: shell angular momentum exceeds the engine limit " +
             std::to_string(kEngineMaxL));
     }
-    // KAGAMI compute_quartet (src/scf/scf_eri_compute.cpp): the PH+MD value
-    // kernels are not range-separation aware, so erf-attenuated integrals go
+    // The PH+MD value kernels are not range-separation aware, so erf-attenuated integrals go
     // through Rys.
     if (config.omega != 0.0) {
         compute_quartet_rys(config, a, b, c, d, out);
@@ -3657,7 +3515,7 @@ void compute_shifted_quartet(
         config, *shells[0], *shells[1], *shells[2], *shells[3], out.data());
 }
 
-// KAGAMI accumulate_folded_shifted_components: add
+// accumulate_folded_shifted_components: add
 //   scale(src) * shifted[..., shifted_component(src), ...]
 // to every element of `derivative` whose component at `center` is src.
 void accumulate_folded_shifted_components(
@@ -3703,11 +3561,9 @@ void accumulate_folded_shifted_components(
     }
 }
 
-// KAGAMI accumulate_second_derivative_term
-// (src/integrals/eri/eri_second_derivatives.cpp): fold a doubly shifted
-// quartet into d^2/(dX_i dY_j).  Same arithmetic as KAGAMI's element loop,
-// reorganized so that the component maps of X and Y are resolved once and
-// the remaining positions are traversed with fixed strides.
+// accumulate_second_derivative_term: fold a doubly shifted quartet into
+// d^2/(dX_i dY_j).  The component maps of X and Y are resolved once and the
+// remaining positions are traversed with fixed strides.
 void accumulate_second_derivative_term(
     double* __restrict__ derivative,
     const std::array<int, 4>& derivative_dims,
@@ -3792,10 +3648,10 @@ const DerivativeFoldedShiftTerm* shift_term(
     return term.present ? &term : nullptr;
 }
 
-// KAGAMI's folded shift source holds two kinds of data: the shifted shell
+// A folded shift source holds two kinds of data: the shifted shell
 // (depends on the shell: same exponents, coefficients * sqrt(alpha),
 // l +/- 1) and the component maps / scales (depend only on l and the axis).
-// gtoint caches the latter per (l, axis) and builds each shifted shell once
+// The latter are cached per (l, axis) and each shifted shell is built once
 // per quartet instead of rebuilding both for every centre and axis.
 const DerivativeFoldedShiftSource& fold_tables(int l, int axis)
 {
@@ -3813,7 +3669,7 @@ const DerivativeFoldedShiftSource& fold_tables(int l, int axis)
     return cache[ls][as];
 }
 
-// KAGAMI make_common_derivative_shift_shell (src/integrals/derivative_shift.cpp)
+// Raised (variant 0, l+1) or lowered (variant 1, l-1) copy of `src`.
 void make_shifted_shell(const md_eri::Shell& src, int variant, md_eri::Shell& out)
 {
     out.l = src.l + (variant == 0 ? 1 : -1);
@@ -3840,8 +3696,7 @@ void compute_cartesian_quartet_deriv1(
     static thread_local std::array<std::vector<double>, 2> shifted;
     static thread_local std::array<md_eri::Shell, 2> shifted_shell;
 
-    // KAGAMI compute_cartesian_eri_quartet_derivatives_all_axes_into: the
-    // raised / lowered shells are axis independent, so each of them is
+    // The raised / lowered shells are axis independent, so each of them is
     // evaluated once and folded into x, y and z.
     for (int center = 0; center < 4; ++center) {
         if ((center_mask & (1u << center)) == 0) continue;
@@ -3921,13 +3776,11 @@ void compute_cartesian_quartet_deriv2(
         }
     }
 
-    // KAGAMI compute_eri_quartet_center_second_derivative_cartesian_cached:
-    // first shift at X (axis i), then shift the resulting quartet at Y
+    // First shift at X (axis i), then shift the resulting quartet at Y
     // (axis j).  The shifted shells do not depend on the axes, so each
     // (X variant, Y variant) quartet is evaluated once and folded into every
     // (i, j).  For X == Y the raised-lowered and lowered-raised quartets
-    // coincide (same l, coefficients c*alpha) and are evaluated once
-    // (KAGAMI's shifted-ERI cache key).
+    // coincide (same l, coefficients c*alpha) and are evaluated once.
     for (int X = 0; X < 4; ++X) {
         if ((center_mask & (1u << X)) == 0) continue;
         const int lX = shells[static_cast<std::size_t>(X)]->l;

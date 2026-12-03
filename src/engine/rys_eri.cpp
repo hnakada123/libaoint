@@ -2289,22 +2289,12 @@ void contracted_eri_pair_hrr(int la, int lb,
     // factorization overhead dominates. Route these quartets to the specialized
     // per-pair template kernel instead, which folds the s/p HRR into a compact
     // contracted scatter and skips the redundant unit 2D-integral products.
-    // This is the path taken by the omega != 0 range-separated-hybrid gradient/
-    // Hessian and MO-transform jobs (compute_quartet with erf-attenuation) as
-    // well as the --engine rys full switch; theta2 attenuation is threaded
-    // through so RSH low-L quartets are handled here too.
-    // RHF_RYS_LOW_L_TEMPLATE=0 restores the generic HGP+HRR assembly below for
-    // low-L quartets (A/B reference and diagnostics).
-    static const bool low_l_template_enabled = [] {
-        const char* e = std::getenv("RHF_RYS_LOW_L_TEMPLATE");
-        if (e == nullptr || e[0] == '\0') return true;
-        switch (e[0]) {
-        case '0': case 'f': case 'F': case 'n': case 'N':
-            return false;
-        default:
-            return true;
-        }
-    }();
+    // In gtoint this path is taken by erf_coulomb / erfc_coulomb (omega != 0,
+    // every quartet goes through Rys+HRR); theta2 attenuation is threaded
+    // through so attenuated low-L quartets are handled here too.
+    // Setting this to false falls back to the generic HGP+HRR assembly below
+    // (useful only for A/B diagnostics).
+    constexpr bool low_l_template_enabled = true;
     if (low_l_template_enabled &&
         la <= 1 && lb <= 1 && lc <= 1 && ld <= 1) {
         static thread_local LowLQuartetData low_l_prep;
@@ -2363,17 +2353,8 @@ void contracted_eri_pair_hrr(int la, int lb,
     // Same gating as the SIMD root sum (that is where it was benchmarked:
     // ladder stage 1.35-1.39x on (dd|dd), 1.57-1.61x on (ff|ff)); the
     // reassociation changes results by <= 1-2 ulp relative to the direct
-    // W*x*y*z sum. RHF_RYS_XY_REUSE=0 restores the previous assembly.
-    static const bool xy_reuse_enabled = [] {
-        const char* e = std::getenv("RHF_RYS_XY_REUSE");
-        if (e == nullptr || e[0] == '\0') return true;
-        switch (e[0]) {
-        case '0': case 'f': case 'F': case 'n': case 'N':
-            return false;
-        default:
-            return true;
-        }
-    }();
+    // W*x*y*z sum. Setting this to false restores the direct assembly.
+    constexpr bool xy_reuse_enabled = true;
     const bool use_reuse_assembly = use_simd_root_sum && xy_reuse_enabled;
     if (use_simd_root_sum) {
         if (ws.Ix_rt.size() < I_size) ws.Ix_rt.resize(I_size);

@@ -31,7 +31,6 @@
 
 namespace gtoint::engine {
 
-
 // (10|00) PH+MD kernel (cross-component CSE):
 //   3 integrals, L_total=1, 3 shared accumulators.
 void compute_eri_1000_ph(

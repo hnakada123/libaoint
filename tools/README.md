@@ -1,0 +1,51 @@
+# tools — 生成器と補助スクリプト
+
+`src/engine/generated/` のカーネルと、`src/engine/` の Boys 関数表・Rys 係数表は、
+ここにある生成器で作られたものです（手で編集しないでください）。
+
+## 再生成
+
+```bash
+python3 tools/regenerate.py            # PH+MD カーネル・回転戻し・Boys 表（約 3 分）
+python3 tools/regenerate.py --rys      # Rys 係数表も（4 倍精度、さらに約 10 分）
+python3 tools/regenerate.py --check    # 一時ディレクトリに生成し、同梱のファイルと比較
+python3 tools/regenerate.py --only kernels|boys|rys
+```
+
+必要なもの：Python 3 と sympy・mpmath（カーネル・Boys 表）、libquadmath を使える C++
+コンパイラ（Rys 係数表。`CXX` 環境変数で選択）。
+
+再生成したら、ビルドしてテストを通してください。Rys 係数表を作り直した場合は特に
+`ctest -R rys_quadrature_moments` で根・重みのモーメントを確認します。
+
+| 生成されるファイル | 生成器とオプション |
+|---|---|
+| `src/engine/generated/md_d_kern_ph_L0..L8.cpp` | `gen_eri_kernels.py d_kern_ph_L<N>` |
+| `src/engine/generated/md_f_kern_ph_L3..L7.cpp` | `gen_eri_kernels.py f_kern_ph_L<N>` |
+| `src/engine/generated/md_f_kern_ph_L8_hot.cpp` | `gen_eri_kernels.py f_kern_ph_L8_hot` |
+| `src/engine/generated/md_f_kern_ph_3122.cpp` | `gen_eri_kernels.py quartet_3122` |
+| `src/engine/generated/md_f_kern_ph_3222_split_*.cpp` | `gen_eri_kernels.py quartet_3222_split DIR 128` |
+| `src/engine/generated/md_d_kern_ph_pairs.cpp` | `gen_eri_kernels.py d_kern_ph_pairs` |
+| `src/engine/generated/phmd_rotate_back_spd.cpp` | `gen_phmd_rotate_back_spd.py` |
+| `src/engine/boys_grid_cheb_data.inc` | `gen_chebyshev_boys_grid.py --economize --order 6 --grid-step 0.25` |
+| `src/engine/generated/rys_cheb_coeffs.cpp` | `rys/rys_chebyshev --codegen=cpp --Nmax=13 --Msub=154 --K=200` |
+
+生成器はどれも、そのままビルドできる gtoint の翻訳単位（SPDX 行、`#include`、
+`namespace gtoint::engine`）を出力します。共通の体裁は `codegen_common.py` にあります。
+
+## 各ファイル
+
+| ファイル | 内容 |
+|---|---|
+| `gen_eri_kernels.py` | PH+MD 生成カーネル（通常 ERI、raised/lowered 同時計算、分割カーネル）。論文 Ishimura & Nagase (2008) の式から項を展開し、共通部分式を括り出して C++ を出力する |
+| `phmd_cse_prototype.py` | 上の生成器が使う、成分ごとの多項式展開と共通部分式（アキュムレータ）表の構成。SymPy による検算付き |
+| `gen_phmd_rotate_back_spd.py` | PH 座標系の積分を元の座標系へ戻す回転（s/p/d/f）の段階的コード。`--verify` で SymPy 検算 |
+| `gen_chebyshev_boys_grid.py` | Boys 関数 F_m(T) の区間ごとの補間多項式表（mpmath による多倍長計算） |
+| `rys/rys_chebyshev.cpp`, `rys/rys_quad.hpp` | Rys 多項式の根・重みの Chebyshev 補間表（4 倍精度で計算） |
+| `rys/rys_tmax.cpp` | Hermite 漸近式に切り替える T_MAX の表（`TMAX_TABLE.md`） |
+| `rys/Makefile`, `rys/format_chebyshev.py`, `rys/chebyshev_table.txt` | 上 2 つのビルドと、次数表（`CHEBYSHEV_TABLE.md`）の整形 |
+| `rys/M154_REGENERATION.md` | 現行の 154 区間の係数表を選んだ理由と検証の記録 |
+| `regenerate.py` | 上の生成器をまとめて実行する入口 |
+| `doc_examples/` | 解説ページ（`docs/html/`）の数値例を再現するスクリプト：`dpps.py`（(dp\|ps) を通常の MD と PH 回転 MD で計算）、`dpps_reorder_check.py`、`dpps_generator_order.py`、`rys_walkthrough.py`。numpy・scipy が必要 |
+
+PH+MD 生成器の由来（clean-room 手順）は [`../docs/PROVENANCE.md`](../docs/PROVENANCE.md) を参照してください。

@@ -2,3 +2,7 @@ build/
 build-*/
 /compile_commands.json
 .cache/
+__pycache__/
+# binaries built by tools/rys/Makefile
+/tools/rys/rys_chebyshev
+/tools/rys/rys_tmax

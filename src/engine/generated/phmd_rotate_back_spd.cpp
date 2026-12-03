@@ -10,7 +10,6 @@
 
 namespace gtoint::engine {
 
-
 // MSVC misoptimizes the restricted pointers across the staged rotations.
 // Keep the alias hints on compilers where this path is validated.
 #if defined(_MSC_VER) && !defined(__clang__)
