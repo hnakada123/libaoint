@@ -10,7 +10,8 @@
 //   * the one-body operators overlap, kinetic and nuclear (and their
 //     derivatives where the installed libint2 has them), shell pairs and the
 //     matrices of a molecule;
-//   * BasisSet construction from the libint2 basis library.
+//   * BasisSet construction from the libint2 basis library: every basis set
+//     file of the library, for all elements.
 
 #include "test_common.hpp"
 
@@ -18,6 +19,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <random>
 #include <sstream>
 #include <string>
@@ -318,19 +320,17 @@ bool compare_one_body_matrices(const std::string& name, Stats& st)
     return true;
 }
 
-bool compare_basis(const std::string& name, Stats& st)
+// Same shells in the same order from both libraries.  Returns false, without
+// counting a failure, if libint2 has no such basis set.
+bool compare_basis(const std::string& name, const std::vector<libint2::Atom>& la,
+                   const std::vector<gtoint::Atom>& ma, Stats& st)
 {
-    const auto& xyz = kWater;
-    std::vector<libint2::Atom> la;
-    std::vector<gtoint::Atom> ma;
-    for (const auto& a : xyz) {
-        la.push_back(libint2::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
-        ma.push_back(gtoint::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
-    }
     libint2::BasisSet lb(name, la);
+    if (lb.empty()) return false;
     gtoint::BasisSet mb(name, ma);
     bool ok = lb.size() == mb.size() && lb.nbf() == mb.nbf() &&
-              lb.max_l() == mb.max_l() && lb.max_nprim() == mb.max_nprim();
+              lb.max_l() == mb.max_l() && lb.max_nprim() == mb.max_nprim() &&
+              lb.shell2atom(la) == mb.shell2atom(ma);
     for (std::size_t s = 0; ok && s < lb.size(); ++s) {
         const auto& x = lb[s];
         const auto& y = mb[s];
@@ -348,7 +348,42 @@ bool compare_basis(const std::string& name, Stats& st)
         ++st.failed;
     }
     ++st.checked;
-    return ok;
+    return true;
+}
+
+// Every basis set file of the library gtoint reads (by default libint2's
+// own), and the aug-cc-pVXZ sets libint2 assembles from two files, for one
+// atom of every element.  Returns the number of basis sets compared.
+int compare_basis_library(Stats& st)
+{
+    namespace fs = std::filesystem;
+    std::vector<libint2::Atom> la;
+    std::vector<gtoint::Atom> ma;
+    for (int Z = 1; Z <= 118; ++Z) {
+        la.push_back(libint2::Atom{Z, 1.5 * Z, 0.0, 0.0});
+        ma.push_back(gtoint::Atom{Z, 1.5 * Z, 0.0, 0.0});
+    }
+    std::vector<std::string> names;
+    for (const auto& entry : fs::directory_iterator(gtoint::BasisSet::data_path())) {
+        if (entry.path().extension() != ".g94") continue;
+        const std::string stem = entry.path().stem().string();
+        names.push_back(stem);
+        const std::string augmentation = "augmentation-";
+        if (stem.rfind(augmentation, 0) == 0) {
+            names.push_back("aug-" + stem.substr(augmentation.size()));
+        }
+    }
+    std::sort(names.begin(), names.end());
+    int compared = 0;
+    for (const auto& name : names) {
+        try {
+            if (compare_basis(name, la, ma, st)) ++compared;
+        } catch (const std::exception& ex) {
+            std::printf("  MISMATCH basis set %s: %s\n", name.c_str(), ex.what());
+            ++st.failed;
+        }
+    }
+    return compared;
 }
 
 }  // namespace
@@ -364,15 +399,36 @@ int main()
     const int lmax1 = std::min(LIBINT2_MAX_AM_eri1, 4);
 
     Stats basis, e0, e0hi, e1, c3x0, c3x1, c2x0, c2x1, erf0, erfc0, erf1;
-    for (const char* name : {"sto-3g", "6-31g*", "6-311g**", "cc-pvdz", "cc-pvtz",
-                             "aug-cc-pvdz", "def2-svp"}) {
-        try {
-            compare_basis(name, basis);
-        } catch (const std::exception& ex) {
-            std::printf("  basis %s skipped: %s\n", name, ex.what());
+    {
+        std::vector<libint2::Atom> la;
+        std::vector<gtoint::Atom> ma;
+        for (const auto& a : kWater) {
+            la.push_back(libint2::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
+            ma.push_back(gtoint::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
         }
+        for (const char* name : {"sto-3g", "6-31g*", "6-311g**", "cc-pvdz", "cc-pvtz",
+                                 "aug-cc-pvdz", "def2-svp", "CC-pVDZ", "6-31G**"}) {
+            try {
+                if (!compare_basis(name, la, ma, basis)) {
+                    std::printf("  basis %s skipped: not in libint2's library\n", name);
+                }
+            } catch (const std::exception& ex) {
+                std::printf("  basis %s skipped: %s\n", name, ex.what());
+            }
+        }
+        basis.report("BasisSet vs libint2 (water)");
+        Stats library;
+        int compared = 0;
+        try {
+            compared = compare_basis_library(library);
+        } catch (const std::exception& ex) {
+            std::printf("  basis set library skipped: %s\n", ex.what());
+        }
+        const std::string title =
+            "BasisSet vs libint2 (" + std::to_string(compared) + " sets, Z = 1..118)";
+        library.report(title.c_str());
+        basis.failed += library.failed;
     }
-    basis.report("BasisSet vs libint2");
 
     run_4center(rng, std::min(lmax0, 4), 0, 7, e0);
     e0.report("ERI deriv0 (l<=4, 7 geometries)");

@@ -7,20 +7,55 @@
 #include "gtoint/atom.h"
 #include "gtoint/shell.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <vector>
 
 namespace gtoint {
 
+/// Number of basis functions in a range of shells.
+template <typename ShellRange>
+std::size_t nbf(ShellRange&& shells)
+{
+    std::size_t n = 0;
+    for (const auto& shell : shells) n += shell.size();
+    return n;
+}
+
+/// Largest number of primitives of the shells in a range (0 if empty).
+template <typename ShellRange>
+std::size_t max_nprim(ShellRange&& shells)
+{
+    std::size_t n = 0;
+    for (const auto& shell : shells) n = std::max(n, shell.nprim());
+    return n;
+}
+
+/// Largest angular momentum of the shells in a range (0 if empty).
+template <typename ShellRange>
+int max_l(ShellRange&& shells)
+{
+    int l = 0;
+    for (const auto& shell : shells) {
+        for (const auto& c : shell.contr) l = std::max(l, c.l);
+    }
+    return l;
+}
+
 /// A basis set: a std::vector<Shell> plus shell -> function / atom maps.
 ///
 /// Named basis sets are read from Gaussian94-format files <name>.g94 in
-/// data_path() (the same files libint2 ships).  As in libint2, generally
-/// contracted / "SP" shells are split into one shell per contraction,
-/// "aug-cc-pVXZ" is assembled from cc-pVXZ + augmentation-cc-pVXZ, and d
-/// shells of Pople-style basis sets (3-21G, 4-31G, 6-31G*, ...) are
-/// Cartesian while all other shells with l >= 2 are solid harmonics.
+/// data_path().  As in libint2, generally contracted / "SP" shells are split
+/// into one shell per contraction, and d shells of Pople-style basis sets
+/// (3-21G, 4-31G, 6-31G*, ...) are Cartesian while all other shells with
+/// l >= 2 are solid harmonics.  "aug-cc-pVXZ" is read from aug-cc-pvxz.g94
+/// if that file exists and otherwise assembled, as libint2 does, from
+/// cc-pvxz.g94 and augmentation-cc-pvxz.g94.
+///
+/// The maps (nbf(), shell2bf(), shell2atom(), atom2shell()) are computed by
+/// the constructors and set_pure(); they do not follow later changes made
+/// through the std::vector interface.
 class BasisSet : public std::vector<Shell> {
 public:
     using base_type = std::vector<Shell>;
@@ -32,42 +67,65 @@ public:
     BasisSet& operator=(BasisSet&&) = default;
     ~BasisSet() = default;
 
-    /// Builds the basis for `atoms` from the library file of `name`.
-    /// Throws if an element is missing and `throw_if_no_match` is true,
-    /// otherwise silently skips that atom.
+    /// Builds the basis for `atoms` from the library file(s) of `name`
+    /// (case-insensitive).
+    ///
+    /// If the file does not exist the basis is empty; an atom whose element
+    /// the file does not cover gets no shells.  With `throw_if_no_match`
+    /// these are errors instead.
+    /// @throw std::system_error if data_path() is not a directory
+    /// @throw std::ios_base::failure if throw_if_no_match and the file does
+    ///        not exist
+    /// @throw std::logic_error if throw_if_no_match and an element is not
+    ///        covered, or if the file cannot be parsed
     BasisSet(std::string name, const std::vector<Atom>& atoms,
              bool throw_if_no_match = false);
 
     /// Builds the basis from per-element shell lists
     /// (element_bases[Z] = shells of element Z, centred at the origin).
+    /// @throw std::logic_error if throw_if_no_match and an element of
+    ///        `atoms` has no shells
     BasisSet(const std::vector<Atom>& atoms,
              const std::vector<std::vector<Shell>>& element_bases,
              std::string name = "",
              bool throw_if_no_match = false);
 
     /// Makes a basis from an explicit list of shells.
-    explicit BasisSet(std::vector<Shell> shells);
+    BasisSet(const base_type& shells);
+    BasisSet(base_type&& shells);
+
+    /// The shells.
+    const base_type& shells() const { return *this; }
 
     /// Sets the solid-harmonic flag of every shell.
     void set_pure(bool solid);
 
+    /// Number of basis functions; -1 for a default-constructed BasisSet.
     long nbf() const { return nbf_; }
+    /// Largest number of primitives of a shell.
     std::size_t max_nprim() const { return max_nprim(*this); }
-    std::size_t max_l() const { return static_cast<std::size_t>(max_l(*this)); }
+    /// Largest angular momentum; -1 for a default-constructed BasisSet.
+    long max_l() const { return nbf_ < 0 ? -1 : static_cast<long>(max_l(*this)); }
     const std::string& name() const { return name_; }
 
     /// Index of the first basis function of each shell.
     const std::vector<std::size_t>& shell2bf() const { return shell2bf_; }
-    /// Index of the atom each shell is centred on (-1 if built without atoms).
+    /// gtoint extensions: the maps for the atoms the basis was built with
+    /// (empty if it was built from shells).
     const std::vector<long>& shell2atom() const { return shell2atom_; }
-    /// Shells centred on each atom.
     const std::vector<std::vector<long>>& atom2shell() const { return atom2shell_; }
 
-    /// Atom index of each shell for an arbitrary atom list (matching by
-    /// position); -1 for shells not on any atom.
+    /// Index of the atom each shell is centred on, for an arbitrary atom
+    /// list (matching by position); -1 for shells not on any atom.
     std::vector<long> shell2atom(const std::vector<Atom>& atoms) const;
+    /// Indices of the shells centred on each atom.
+    std::vector<std::vector<long>> atom2shell(const std::vector<Atom>& atoms) const;
+
+    /// @throw std::logic_error if throw_if_no_match and a shell is not on
+    ///        any atom
     static std::vector<long> shell2atom(const std::vector<Shell>& shells,
-                                        const std::vector<Atom>& atoms);
+                                        const std::vector<Atom>& atoms,
+                                        bool throw_if_no_match = false);
     static std::vector<std::vector<long>> atom2shell(const std::vector<Atom>& atoms,
                                                      const std::vector<Shell>& shells);
 
@@ -76,20 +134,37 @@ public:
     static int max_l(const std::vector<Shell>& shells);
     static std::vector<std::size_t> compute_shell2bf(const std::vector<Shell>& shells);
 
-    /// Directory holding the *.g94 files: $GTOINT_DATA_PATH, else
-    /// $LIBINT_DATA_PATH, else the directory configured at build time.
-    /// The "basis" sub-directory is used when it exists.
+    /// The directory the *.g94 files are read from: the "basis"
+    /// sub-directory of the data directory if there is one, else the data
+    /// directory itself.  The data directory is $GTOINT_DATA_PATH, else
+    /// $LIBINT_DATA_PATH, else the one configured at build time.
+    /// @throw std::system_error if there is no such directory
     static std::string data_path();
 
-    /// Lower-cases a basis set name (libint2's canonical form).
+    /// File-name form of a basis set name: lower case, '/' replaced by 'I'.
     static std::string canonicalize_name(const std::string& name);
 
     /// Reads a Gaussian94 basis set library file; result[Z] holds the
-    /// shells of element Z.
+    /// shells of element Z (0 <= Z <= 118), centred at the origin.
+    ///
+    /// Shell labels follow Gaussian's convention, which has a J:
+    /// S, P, D, F, G, H, I, J (l = 7), K (l = 8), L (l = 9), ...; SP shells
+    /// are split into an s and a p shell.  gtoint extension: a shell
+    /// labelled L whose primitives have two coefficient columns is an SP
+    /// shell, as in older files.
+    ///
+    /// @param force_cartesian_d  d shells are Cartesian
+    /// @param throw_if_missing   if the file cannot be opened: throw
+    ///                           std::ios_base::failure rather than return
+    ///                           empty lists
+    /// @param locale_name        accepted for compatibility with libint2;
+    ///                           numbers are always read in the "C" format
+    /// @throw std::logic_error if the file cannot be parsed
     static std::vector<std::vector<Shell>> read_g94_basis_library(
-        const std::string& file_dot_g94,
+        std::string file_dot_g94,
         bool force_cartesian_d = false,
-        bool throw_if_missing = true);
+        bool throw_if_missing = true,
+        std::string locale_name = "POSIX");
 
 private:
     void init();

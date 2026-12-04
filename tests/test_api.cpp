@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Behaviour of the libint2-style API surface.
+// Behaviour of the libint2-style API surface, through gtoint's own headers.
+// What libint2 itself does is pinned down by test_libint2_api.cpp, which is
+// also built against the real libint2; this file adds gtoint's extensions and
+// the places where gtoint is deliberately more lenient.
 
 #include <gtoint.hpp>
 
+#include <any>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <ios>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -41,6 +48,19 @@ bool throws(const std::function<void()>& f)
 gtoint::Shell shell(int l, bool pure, std::array<double, 3> O)
 {
     return gtoint::Shell{{3.0, 0.6}, {{l, pure, {0.4, 0.7}}}, O};
+}
+
+void set_env(const char* name, const std::string& value)
+{
+#if defined(_WIN32)
+    _putenv_s(name, value.c_str());
+#else
+    if (value.empty()) {
+        unsetenv(name);
+    } else {
+        setenv(name, value.c_str(), 1);
+    }
+#endif
 }
 
 }  // namespace
@@ -422,14 +442,172 @@ int main()
         expect(bs.shell2bf()[3] == 9, "shell2bf");
         bs.set_pure(false);
         expect(bs.nbf() == 1 + 3 + 6 + 2 * (1 + 3), "set_pure(false)");
-#if defined(_WIN32)
-        _putenv_s("GTOINT_DATA_PATH", dir.string().c_str());
-#else
-        setenv("GTOINT_DATA_PATH", dir.string().c_str(), 1);
-#endif
+        set_env("GTOINT_DATA_PATH", dir.string());
         gtoint::BasisSet named("MINI-BASIS", atoms);
         expect(named.size() == 7, "BasisSet(name, atoms) via GTOINT_DATA_PATH");
         std::filesystem::remove_all(dir);
+    }
+
+    // --- operator parameters: where gtoint is more lenient than libint2 ---------------
+    {
+        using gtoint::Engine;
+        using gtoint::Operator;
+        const gtoint::Shell s{{1.3}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}};
+        const Engine::point_charges_type q{{8.0, {{0.0, 0.0, 0.0}}}};
+        const double pi = std::acos(-1.0);
+        const double v_ref = -16.0 * std::sqrt(2.6 / pi);
+
+        // caught as code written for libint2 catches it
+        bool is_bad_params = false, has_hint = false;
+        try {
+            Engine e(Operator::nuclear, 1, 0, 0, 1e-15, 0.5);
+        } catch (const std::bad_any_cast& e) {
+            is_bad_params = dynamic_cast<const Engine::bad_params*>(&e) != nullptr;
+            has_hint = std::string(e.what()).find("set_params") != std::string::npos;
+        }
+        expect(is_bad_params && has_hint,
+               "wrong parameters: a std::bad_any_cast that is an Engine::bad_params naming set_params");
+
+        Engine v(Operator::nuclear, 1, 0, 0, 1e-15, q);
+        v.set(Operator::overlap);
+        const bool overlap = std::abs(v.compute(s, s)[0][0] - 1.0) < 1e-14;
+        v.set(Operator::nuclear);
+        expect(overlap && v.point_charges().size() == 1 &&
+                   std::abs(v.compute(s, s)[0][0] - v_ref) < 1e-12,
+               "set(Operator) keeps the point charges");
+
+        // a number of any arithmetic type is omega
+        Engine e(Operator::erf_coulomb, 1, 0, 0, 1e-15, 1);
+        const bool from_int = e.omega() == 1.0;
+        e.set_params(0.25f);
+        const bool from_float = e.omega() == 0.25;
+        e.set_params(std::any(0.5));
+        expect(from_int && from_float && e.omega() == 0.5 && e.point_charges().empty(),
+               "omega from int, float and any(double)");
+        e.set_params(q);  // replaces the number: one parameter slot
+        expect(e.omega() == 0.0 && e.point_charges().size() == 1 &&
+                   throws<Engine::bad_params>([&] { (void)e.compute(s, s, s, s); }),
+               "set_params replaces what the slot held");
+
+        // a refused set() leaves the engine as it was
+        Engine c(Operator::coulomb, 1, 0, 0, 1e-15, gtoint::default_params(Operator::coulomb),
+                 gtoint::BraKet::xs_xs);
+        const bool refused = throws<std::invalid_argument>([&] { c.set(Operator::emultipole1); }) &&
+                             throws<std::invalid_argument>([&] { c.set(gtoint::BraKet::x_x); });
+        expect(refused && c.oper() == Operator::coulomb && c.braket() == gtoint::BraKet::xs_xs &&
+                   c.compute(s, s)[0] != nullptr,
+               "a refused set(Operator) / set(BraKet) changes nothing");
+    }
+
+    // --- basis set files: gtoint's rules ----------------------------------------------
+    {
+        namespace fs = std::filesystem;
+        const auto root = fs::temp_directory_path() / "gtoint_test_api_data";
+        fs::remove_all(root);
+        fs::create_directories(root / "one" / "basis");
+        fs::create_directories(root / "two");
+        auto write = [](const fs::path& file, const std::string& text) {
+            std::ofstream os(file);
+            os << text;
+        };
+        const std::string one_shell = "****\nH 0\nS 1 1.00\n 1.0 1.0\n****\n";
+        const std::string two_shells = "****\nH 0\nS 1 1.00\n 1.0 1.0\nS 1 1.00\n 0.3 1.0\n****\n";
+        write(root / "one" / "basis" / "probe.g94", one_shell);
+        write(root / "one" / "probe.g94", two_shells);  // shadowed by basis/
+        write(root / "two" / "probe.g94", two_shells);
+        write(root / "two" / "probe-s.g94", one_shell);
+        // "L": SP shell if the primitives have two coefficients (old files),
+        // l = 9 otherwise; exponents with D, a leading +, a scale factor
+        write(root / "two" / "labels.g94",
+              "! comment\n****\nC 0\nL 2 1.00\n 5.0 0.3 0.2\n 1.0 0.8 0.9\n"
+              "L 1 1.00\n +0.5D+00 1.0d0\nS 1 2.00\n 1.0 1.0\n****\n");
+        write(root / "two" / "broken.g94", "****\nH 0\nS 2 1.00\n 1.0 1.0\n****\n");
+        write(root / "two" / "unknown.g94", "****\nQq 0\nS 1 1.00\n 1.0 1.0\n****\n");
+        const std::vector<gtoint::Atom> h{{1, 0.0, 0.0, 0.0}};
+
+        set_env("GTOINT_DATA_PATH", (root / "one").string());
+        set_env("LIBINT_DATA_PATH", (root / "two").string());
+        const bool gtoint_first = gtoint::BasisSet("probe", h).size() == 1 &&
+                                  gtoint::BasisSet::data_path() == (root / "one" / "basis").string();
+        set_env("GTOINT_DATA_PATH", "");
+        expect(gtoint_first && gtoint::BasisSet("probe", h).size() == 2 &&
+                   gtoint::BasisSet::data_path() == (root / "two").string(),
+               "data_path(): GTOINT_DATA_PATH before LIBINT_DATA_PATH, basis/ sub-directory");
+        expect(gtoint::BasisSet("PROBE-*", h).size() == 1,
+               "'*' in a basis set name may be spelled 's' in the file name");
+
+        const auto lib = gtoint::BasisSet::read_g94_basis_library((root / "two" / "labels.g94").string());
+        const auto& c = lib[6];
+        expect(c.size() == 4 && c[0].contr[0].l == 0 && c[1].contr[0].l == 1 && c[0].nprim() == 2 &&
+                   c[2].contr[0].l == 9 && c[2].contr[0].pure && c[2].alpha[0] == 0.5 &&
+                   c[3].alpha[0] == 4.0,
+               "g94: L with two coefficient columns is SP, else l = 9; D exponents; scale factor");
+        expect(throws<std::logic_error>([&] {
+                   (void)gtoint::BasisSet::read_g94_basis_library((root / "two" / "broken.g94").string());
+               }) &&
+                   throws<std::logic_error>([&] {
+                       (void)gtoint::BasisSet::read_g94_basis_library(
+                           (root / "two" / "unknown.g94").string());
+                   }),
+               "g94: a truncated shell or an unknown element throws std::logic_error");
+
+        set_env("LIBINT_DATA_PATH", (root / "nowhere").string());
+        expect(throws<std::system_error>([&] { (void)gtoint::BasisSet("probe", h); }) &&
+                   throws<std::system_error>([] { (void)gtoint::BasisSet::data_path(); }),
+               "a data path that is not a directory throws std::system_error");
+        set_env("LIBINT_DATA_PATH", "");
+        fs::remove_all(root);
+    }
+
+    // --- public utilities: beyond what libint2 offers or guarantees ---------------------
+    {
+        const double pi = std::acos(-1.0);
+        // large T: F_m(T) = (2m-1)!! / 2^(m+1) sqrt(pi / T^(2m+1)); no overflow anywhere
+        bool ok = true;
+        for (const double T : {800.0, 1.0e4, 1.0e8}) {
+            double ref = 0.5 * std::sqrt(pi / T);
+            for (std::size_t m = 0; m <= 6; ++m) {
+                const double f = gtoint::FmEval_Reference<double>::eval(T, m);
+                ok = ok && std::abs(f - ref) <= 4e-16 * ref;
+                ref *= (2.0 * static_cast<double>(m) + 1.0) / (2.0 * T);
+            }
+        }
+        expect(ok, "FmEval_Reference: asymptotic values for T up to 1e8");
+        double F[129];
+        gtoint::FmEval_Chebyshev7<double> boys(128);
+        boys.eval(F, 0.0, 128);
+        bool zero_T = boys.max_m() == 128;
+        for (int m = 0; m <= 128; ++m) zero_T = zero_T && F[m] == 1.0 / (2 * m + 1);
+        // downward recursion F_(m-1) = (2T F_m + exp(-T)) / (2m - 1) as a consistency check
+        boys.eval(F, 37.5, 128);
+        double dev = 0;
+        for (int m = 128; m > 0; --m) {
+            const double lower = (2 * 37.5 * F[m] + std::exp(-37.5)) / (2 * m - 1);
+            dev = std::max(dev, std::abs(lower - F[m - 1]) / F[m - 1]);
+        }
+        expect(zero_T && dev < 1e-14, "Boys function for m up to 128");
+        expect(throws<std::invalid_argument>([] { gtoint::FmEval_Chebyshev7<double> b(129); }) &&
+                   throws<std::invalid_argument>([] { gtoint::FmEval_Taylor<double> b(129); }) &&
+                   throws<std::invalid_argument>(
+                       [] { (void)gtoint::FmEval_Reference<double>::eval(-1.0, 0); }),
+               "Boys function: m > 128 or T < 0 throws std::invalid_argument");
+
+        using Coefs = gtoint::solidharmonics::SolidHarmonicsCoefficients<double>;
+        // d0 = zz - (xx + yy) / 2, with every Cartesian function normalized like x^l
+        expect(Coefs::coeff(2, 0, 0, 0, 2) == 1.0 && Coefs::coeff(2, 0, 2, 0, 0) == -0.5 &&
+                   Coefs::coeff(2, 0, 1, 1, 0) == 0.0 && Coefs::coeff(2, 0, 1, 1, 1) == 0.0 &&
+                   Coefs::instance(8).nnz(8) > 0,
+               "SolidHarmonicsCoefficients::coeff");
+        expect(throws<std::out_of_range>([] { (void)Coefs::instance(9); }) &&
+                   throws<std::out_of_range>([] { Coefs c(static_cast<unsigned char>(9)); }),
+               "solid harmonics beyond l = 8 throw std::out_of_range");
+
+        expect(gtoint::supports("eri_iiii_d0") && gtoint::supports("eri_hhhh_d1") &&
+                   gtoint::supports("eri_gggg_d2") && gtoint::supports("onebody_ii_d0") &&
+                   gtoint::supports("eri_iiI_d0") && gtoint::supports("eri_II_d0") &&
+                   !gtoint::supports("eri_iiii_d1") && !gtoint::supports("eri_kkkk_d0") &&
+                   !gtoint::supports("eri_gggg_d3") && !gtoint::supports("eri"),
+               "supports(): gtoint's limits (i, h, g for derivative orders 0, 1, 2)");
     }
 
     gtoint::finalize();

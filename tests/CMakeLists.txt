@@ -12,6 +12,13 @@
 #                     (reference_1e.hpp)
 #   test_vs_libint2   element-by-element comparison with the real libint2
 #                     (only when libint2 is found)
+#   test_libint2_api  libint2 API conformance: one source, written against
+#                     <libint2.hpp> / namespace libint2 only, built against
+#                     gtoint's shim (ctest name libint2_api) and, when
+#                     libint2 is found, against the real libint2 as well
+#                     (test_libint2_api_reference, ctest name
+#                     libint2_api_reference), which is what shows that the
+#                     expected values are libint2's behaviour
 
 find_package(Threads REQUIRED)
 add_executable(test_api test_api.cpp)
@@ -48,13 +55,32 @@ else()
   message(STATUS "gtoint: __float128/libquadmath not available, test_reference disabled")
 endif()
 
+# libint2 API conformance test, against the shim: gtoint::libint2_compat puts
+# the shim's directory on the include path, where it is found before the
+# system directories, so <libint2.hpp> is gtoint's even where the real
+# libint2 is installed.  The second run checks, in a process of its own, what
+# has to happen before the first Engine is made.
+add_executable(test_libint2_api test_libint2_api.cpp)
+target_link_libraries(test_libint2_api PRIVATE gtoint::libint2_compat)
+add_test(NAME libint2_api COMMAND test_libint2_api)
+add_test(NAME libint2_api_gaussian_ordering COMMAND test_libint2_api gaussian-ordering)
+
 find_package(Libint2 CONFIG QUIET)
 if(Libint2_FOUND)
-  message(STATUS "gtoint: libint2 ${Libint2_VERSION} found, building test_vs_libint2")
+  message(STATUS "gtoint: libint2 ${Libint2_VERSION} found, building test_vs_libint2 "
+                 "and test_libint2_api_reference")
   add_executable(test_vs_libint2 test_vs_libint2.cpp)
   target_link_libraries(test_vs_libint2 PRIVATE gtoint::gtoint Libint2::cxx)
   add_test(NAME vs_libint2 COMMAND test_vs_libint2)
   set_tests_properties(vs_libint2 PROPERTIES TIMEOUT 3600)
+
+  # The same source against the real libint2: nothing of gtoint is used.
+  add_executable(test_libint2_api_reference test_libint2_api.cpp)
+  target_link_libraries(test_libint2_api_reference PRIVATE Libint2::cxx)
+  add_test(NAME libint2_api_reference COMMAND test_libint2_api_reference)
+  add_test(NAME libint2_api_reference_gaussian_ordering
+           COMMAND test_libint2_api_reference gaussian-ordering)
 else()
-  message(STATUS "gtoint: libint2 not found, test_vs_libint2 disabled")
+  message(STATUS "gtoint: libint2 not found, test_vs_libint2 and "
+                 "test_libint2_api_reference disabled")
 endif()

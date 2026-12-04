@@ -23,8 +23,10 @@
 #include "solid_harmonics.hpp"
 
 #include <algorithm>
-#include <atomic>
+#include <any>
 #include <mutex>
+#include <string>
+#include <typeinfo>
 #include <utility>
 
 namespace gtoint {
@@ -32,8 +34,6 @@ namespace gtoint {
 namespace km = engine::md_eri;
 
 namespace {
-
-std::atomic<bool> g_initialized{false};
 
 bool is_supported_operator(Operator oper)
 {
@@ -56,19 +56,37 @@ engine::OneBodyOperator to_engine_operator(Operator oper)
     }
 }
 
-const char* one_body_task_name(Operator oper)
-{
-    switch (oper) {
-    case Operator::overlap: return "overlap";
-    case Operator::kinetic: return "kinetic";
-    default: return "nuclear";
-    }
-}
-
 bool is_2body_braket(BraKet b)
 {
     return b == BraKet::xx_xx || b == BraKet::xs_xx || b == BraKet::xx_xs ||
            b == BraKet::xs_xs;
+}
+
+// libint2's name of the class of integrals ("task"): what client code
+// reads from Engine::lmax_exceeded::task_name()
+std::string task_name(Operator oper, BraKet braket, int deriv_order)
+{
+    std::string name;
+    switch (oper) {
+    case Operator::overlap: name = "overlap"; break;
+    case Operator::kinetic: name = "kinetic"; break;
+    case Operator::nuclear: name = "elecpot"; break;
+    default:
+        name = braket == BraKet::xs_xs ? "2eri"
+             : (braket == BraKet::xs_xx || braket == BraKet::xx_xs) ? "3eri"
+                                                                    : "eri";
+        break;
+    }
+    if (deriv_order > 0) name += std::to_string(deriv_order);
+    return name;
+}
+
+[[noreturn]] void throw_lmax_exceeded(Operator oper, BraKet braket, int deriv_order,
+                                      std::size_t largest_supported, std::size_t requested)
+{
+    // libint2 reports the first unsupported angular momentum as the limit
+    throw Engine::lmax_exceeded(task_name(oper, braket, deriv_order).c_str(),
+                                largest_supported + 1, requested);
 }
 
 // which of the four positions hold the unit shell
@@ -342,10 +360,6 @@ void fill_by_translational_invariance(int deriv_order, unsigned eval_mask, int d
 
 }  // namespace
 
-void initialize(bool) { g_initialized = true; }
-void finalize() { g_initialized = false; }
-bool initialized() { return g_initialized; }
-
 Engine::Engine() = default;
 Engine::~Engine() = default;
 
@@ -356,10 +370,13 @@ Engine::Engine(const Engine& other)
       max_nprim_(other.max_nprim_),
       max_l_(other.max_l_),
       precision_(other.precision_),
-      omega_(other.omega_),
       prescale_(other.prescale_),
+      screening_method_(other.screening_method_),
       rys_mode_(other.rys_mode_),
-      charges_(other.charges_)
+      params_kind_(other.params_kind_),
+      omega_(other.omega_),
+      charges_(other.charges_),
+      targets_(other.targets_.size(), nullptr)
 {
 }
 
@@ -374,51 +391,140 @@ Engine& Engine::operator=(const Engine& other)
         max_nprim_ = other.max_nprim_;
         max_l_ = other.max_l_;
         precision_ = other.precision_;
-        omega_ = other.omega_;
         prescale_ = other.prescale_;
+        screening_method_ = other.screening_method_;
         rys_mode_ = other.rys_mode_;
+        params_kind_ = other.params_kind_;
+        omega_ = other.omega_;
         charges_ = other.charges_;
         storage_.clear();
-        targets_.clear();
+        targets_.assign(other.targets_.size(), nullptr);
     }
     return *this;
 }
 
 Engine& Engine::operator=(Engine&& other) noexcept = default;
 
-void Engine::validate_configuration() const
+void Engine::validate(Operator oper, BraKet braket, int deriv_order, int max_l)
 {
-    const bool one_body = is_supported_1body_operator(oper_);
-    if (!one_body && !is_supported_operator(oper_)) {
+    const bool one_body = is_supported_1body_operator(oper);
+    if (!one_body && !is_supported_operator(oper)) {
         throw std::invalid_argument(
             "gtoint::Engine: only Operator::overlap, kinetic, nuclear, coulomb, "
             "erf_coulomb and erfc_coulomb are implemented");
     }
     if (one_body) {
-        if (braket_ != BraKet::x_x) {
+        if (braket != BraKet::x_x) {
             throw std::invalid_argument(
                 "gtoint::Engine: invalid braket for a one-body operator");
         }
-    } else if (!is_2body_braket(braket_)) {
+    } else if (!is_2body_braket(braket)) {
         throw std::invalid_argument("gtoint::Engine: invalid braket for a two-body operator");
     }
-    if (deriv_order_ < 0 || deriv_order_ > GTOINT_MAX_DERIV_ORDER) {
+    if (deriv_order < 0 || deriv_order > GTOINT_MAX_DERIV_ORDER) {
         throw std::invalid_argument(
             "gtoint::Engine: deriv_order must be 0, 1 or 2");
     }
-    if (max_l_ < 0) {
+    if (max_l < 0) {
         throw std::invalid_argument("gtoint::Engine: max_l must be non-negative");
     }
-    if (max_l_ > max_am(deriv_order_)) {
-        throw lmax_exceeded(one_body ? one_body_task_name(oper_) : "ERI",
-                            static_cast<std::size_t>(max_am(deriv_order_)),
-                            static_cast<std::size_t>(max_l_));
+    if (max_l > max_am(deriv_order)) {
+        throw_lmax_exceeded(oper, braket, deriv_order,
+                            static_cast<std::size_t>(max_am(deriv_order)),
+                            static_cast<std::size_t>(max_l));
+    }
+}
+
+void Engine::finish_construction(bool default_params)
+{
+    const BraKet braket =
+        braket_ != BraKet::invalid ? braket_
+        : is_supported_1body_operator(oper_) ? BraKet::x_x
+                                             : BraKet::xx_xx;
+    validate(oper_, braket, deriv_order_, max_l_);
+    braket_ = braket;
+    // no parameters given: those of the operator's operator_traits
+    if (default_params && params_kind_ == ParamsKind::none &&
+        (oper_ == Operator::erf_coulomb || oper_ == Operator::erfc_coulomb)) {
+        store_number(operator_traits<Operator::erf_coulomb>::default_params());
+    }
+    check_params(false);
+    targets_.assign(nshellsets(), nullptr);
+}
+
+void Engine::store_any(const any& params)
+{
+    if (const auto* number = any_cast<scalar_type>(&params)) {
+        store_number(*number);
+    } else if (const auto* charges = any_cast<point_charges_type>(&params)) {
+        store_charges(*charges);
+    } else if (params.has_value() &&
+               (params.type() == typeid(detail::default_operator_traits::oper_params_type) ||
+                params.type() == typeid(empty_pod))) {
+        store_kind(ParamsKind::none);
+    } else {
+        store_kind(ParamsKind::other);  // an empty `any` included
+    }
+}
+
+void Engine::store_number(scalar_type omega)
+{
+    params_kind_ = ParamsKind::number;
+    omega_ = omega;
+    charges_.clear();
+}
+
+void Engine::store_charges(point_charges_type charges)
+{
+    params_kind_ = ParamsKind::charges;
+    omega_ = 0;
+    charges_ = std::move(charges);
+}
+
+void Engine::store_kind(ParamsKind kind)
+{
+    params_kind_ = kind;
+    omega_ = 0;
+    charges_.clear();
+}
+
+void Engine::params_changed()
+{
+    // the number of shell sets of the nuclear operator depends on the charges
+    targets_.assign(nshellsets(), nullptr);
+}
+
+void Engine::check_params(bool for_compute) const
+{
+    const char* held = params_kind_ == ParamsKind::none ? "no parameters"
+                     : params_kind_ == ParamsKind::number ? "a number"
+                     : params_kind_ == ParamsKind::charges ? "point charges"
+                                                           : "a value of another type";
+    if (oper_ == Operator::erf_coulomb || oper_ == Operator::erfc_coulomb) {
+        if (params_kind_ != ParamsKind::number) {
+            throw bad_params(
+                std::string("gtoint::Engine: Operator::erf_coulomb / erfc_coulomb take a "
+                            "number, the range-separation parameter omega, but were given ") +
+                held + "; call set_params(omega)");
+        }
+    } else if (oper_ == Operator::nuclear) {
+        if (params_kind_ == ParamsKind::number || params_kind_ == ParamsKind::other) {
+            throw bad_params(
+                std::string("gtoint::Engine: Operator::nuclear takes point charges "
+                            "(Engine::point_charges_type), but was given ") +
+                held + "; call set_params(make_point_charges(atoms))");
+        }
+        if (for_compute && charges_.empty()) {
+            throw std::logic_error(
+                "gtoint::Engine: Operator::nuclear requires point charges, but none "
+                "were given; forgot to call set_params()?");
+        }
     }
 }
 
 unsigned int Engine::nshellsets() const
 {
-    if (oper_ == Operator::invalid) return 0;
+    if (oper_ == Operator::invalid || braket_ == BraKet::invalid) return 0;
     // for two-body brakets rank() counts the real (non-unit) shells
     auto ncenter = static_cast<std::size_t>(rank(braket_));
     // the positions of the point charges are differentiated as well
@@ -427,45 +533,79 @@ unsigned int Engine::nshellsets() const
         num_geometrical_derivatives(ncenter, static_cast<std::size_t>(deriv_order_)));
 }
 
-Engine& Engine::set(Operator oper)
+Engine& Engine::set(Operator new_oper)
 {
-    oper_ = oper;
-    // keep the braket where it fits the new operator, else take its default
-    const bool keep = is_supported_1body_operator(oper) ? braket_ == BraKet::x_x
-                                                        : is_2body_braket(braket_);
-    if (!keep) braket_ = default_braket(oper);
-    validate_configuration();
+    if (new_oper == oper_) return *this;
+    const BraKet braket = is_supported_1body_operator(new_oper) ? BraKet::x_x : BraKet::xx_xx;
+    validate(new_oper, braket, deriv_order_, max_l_);
+    oper_ = new_oper;
+    braket_ = braket;
+    targets_.assign(nshellsets(), nullptr);
     return *this;
 }
 
-Engine& Engine::set(BraKet braket)
+Engine& Engine::set(BraKet new_braket)
 {
-    braket_ = braket;
-    validate_configuration();
+    if (new_braket == braket_) return *this;
+    validate(oper_, new_braket, deriv_order_, max_l_);
+    braket_ = new_braket;
+    targets_.assign(nshellsets(), nullptr);
+    return *this;
+}
+
+Engine& Engine::set(CartesianShellNormalization norm)
+{
+    if (norm != CartesianShellNormalization::standard) {
+        throw std::invalid_argument(
+            "gtoint::Engine: CartesianShellNormalization::uniform is not implemented");
+    }
     return *this;
 }
 
 Engine& Engine::set_precision(scalar_type prec)
 {
-    precision_ = prec;
+    precision_ = prec > 0 ? prec : 0;
     return *this;
 }
 
-Engine& Engine::prescale_by(scalar_type factor)
+Engine& Engine::prescale_by(scalar_type sc)
 {
-    prescale_ = factor;
+    prescale_ = sc;
     return *this;
 }
 
 Engine& Engine::set_max_nprim(std::size_t n)
 {
-    max_nprim_ = n;
+    if (n > max_nprim_) max_nprim_ = n;
     return *this;
 }
 
-void Engine::set_point_charges(point_charges_type charges)
+Engine& Engine::set_max_l(std::size_t L)
 {
-    charges_ = std::move(charges);
+    if (L > static_cast<std::size_t>(max_l_)) {
+        const auto limit = static_cast<std::size_t>(max_am(deriv_order_));
+        if (L > limit) throw_lmax_exceeded(oper_, braket_, deriv_order_, limit, L);
+        max_l_ = static_cast<int>(L);
+    }
+    return *this;
+}
+
+const std::vector<Engine::compute2_ptr_type>& Engine::compute2_ptrs() const
+{
+    static const std::vector<compute2_ptr_type> table = [] {
+        std::vector<compute2_ptr_type> t(nopers_2body * nbrakets_2body * nderivorders_2body,
+                                         nullptr);
+        for (std::size_t o = 0; o < nopers_2body; ++o) {
+            const auto oper = static_cast<Operator>(
+                static_cast<int>(Operator::first_2body_oper) + static_cast<int>(o));
+            if (!is_supported_operator(oper)) continue;
+            for (std::size_t k = 0; k < nbrakets_2body * nderivorders_2body; ++k) {
+                t[o * nbrakets_2body * nderivorders_2body + k] = &Engine::compute2_impl;
+            }
+        }
+        return t;
+    }();
+    return table;
 }
 
 const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
@@ -476,11 +616,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
             "gtoint::Engine::compute1: the engine holds a two-body operator");
     }
     const bool nuclear = oper_ == Operator::nuclear;
-    if (nuclear && charges_.empty()) {
-        throw std::logic_error(
-            "gtoint::Engine: Operator::nuclear requires point charges, but none "
-            "were given; forgot to call set_params()?");
-    }
+    check_params(true);
 
     ThreadScratch& scr = thread_scratch();
     const std::array<const Shell*, 2> in{&s1, &s2};
@@ -492,7 +628,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         to_engine_shell(s, scr.shells[p]);  // rejects general contractions
         const int l = s.contr[0].l;
         if (l > max_l_) {
-            throw lmax_exceeded(one_body_task_name(oper_), static_cast<std::size_t>(max_l_),
+            throw_lmax_exceeded(oper_, braket_, deriv_order_, static_cast<std::size_t>(max_l_),
                                 static_cast<std::size_t>(l));
         }
         for (const double exponent : s.alpha) {
@@ -622,6 +758,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         throw std::logic_error(
             "gtoint::Engine::compute2: the engine holds a one-body operator");
     }
+    check_params(true);
 
     const std::array<const Shell*, 4> in{&bra1, &bra2, &ket1, &ket2};
     const auto unit = unit_positions(braket_);
@@ -652,7 +789,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         }
         const int l = s.contr[0].l;
         if (l > max_l_) {
-            throw lmax_exceeded("ERI", static_cast<std::size_t>(max_l_),
+            throw_lmax_exceeded(oper_, braket_, deriv_order_, static_cast<std::size_t>(max_l_),
                                 static_cast<std::size_t>(l));
         }
         to_engine_shell(s, scr.shells[p]);

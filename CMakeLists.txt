@@ -85,7 +85,10 @@ set(GTOINT_ENGINE_GENERATED
 add_library(gtoint
   src/atom.cpp
   src/basis.cpp
+  src/boys.cpp
+  src/configuration.cpp
   src/engine.cpp
+  src/initialize.cpp
   src/shell.cpp
   src/solid_harmonics.cpp
   src/engine/derivative_shift.cpp
@@ -130,10 +133,21 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     PROPERTIES COMPILE_OPTIONS "-fno-lto")
 endif()
 
+# libint2 compatibility shim: code written for libint2 links
+# gtoint::libint2_compat instead of gtoint::gtoint and finds <libint2.hpp>
+# and the <libint2/...> headers of include/gtoint/compat.
+add_library(gtoint_libint2_compat INTERFACE)
+add_library(gtoint::libint2_compat ALIAS gtoint_libint2_compat)
+set_target_properties(gtoint_libint2_compat PROPERTIES EXPORT_NAME libint2_compat)
+target_include_directories(gtoint_libint2_compat INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/gtoint/compat>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/gtoint/compat>)
+target_link_libraries(gtoint_libint2_compat INTERFACE gtoint)
+
 # --------------------------------------------------------------------------
 # Install / export
 # --------------------------------------------------------------------------
-install(TARGETS gtoint EXPORT gtointTargets
+install(TARGETS gtoint gtoint_libint2_compat EXPORT gtointTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

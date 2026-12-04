@@ -2,13 +2,19 @@
 
 #include "gtoint/basis.h"
 
+#include "gtoint/initialize.h"
+
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <ios>
+#include <ostream>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 #ifndef GTOINT_DATADIR
@@ -33,15 +39,20 @@ std::string lower(std::string s)
     return s;
 }
 
-double parse_fortran_double(std::string token)
+// Reads a number written with a Fortran (D) or C (E) exponent.  The format
+// never depends on the locale of the program.
+double parse_fortran_double(std::string token, const std::string& file)
 {
     for (auto& c : token) {
         if (c == 'D' || c == 'd') c = 'E';
     }
-    std::size_t pos = 0;
-    const double v = std::stod(token, &pos);
-    if (pos != token.size()) {
-        throw std::runtime_error("gtoint: cannot parse number '" + token + "'");
+    const char* first = token.data();
+    const char* last = token.data() + token.size();
+    if (first != last && *first == '+') ++first;
+    double v = 0;
+    const auto result = std::from_chars(first, last, v);
+    if (first == last || result.ec != std::errc() || result.ptr != last) {
+        throw std::logic_error("gtoint::BasisSet: cannot parse number '" + token + "' in " + file);
     }
     return v;
 }
@@ -61,6 +72,8 @@ bool gaussian_cartesian_d_convention(const std::string& name)
     return false;
 }
 
+// libint2 keeps the diffuse functions of the correlation-consistent sets in
+// separate files
 std::vector<std::string> name_components(const std::string& canonical)
 {
     if (canonical.rfind("aug-cc-pv", 0) == 0 &&
@@ -71,55 +84,81 @@ std::vector<std::string> name_components(const std::string& canonical)
     return {canonical};
 }
 
-std::string find_basis_file(const std::string& component)
+// Path of the file of one name component: the existing one of <name>.g94
+// and its spelling with 's' for '*', else <name>.g94.
+std::string basis_file(const std::filesystem::path& dir, const std::string& component)
 {
     namespace fs = std::filesystem;
-    const fs::path root(BasisSet::data_path());
-    std::vector<std::string> names{component};
     std::string alt = component;
     std::replace(alt.begin(), alt.end(), '*', 's');
-    if (alt != component) names.push_back(alt);
-    for (const auto& n : names) {
-        for (const auto& dir : {root / "basis", root}) {
-            const fs::path p = dir / (n + ".g94");
-            std::error_code ec;
-            if (fs::is_regular_file(p, ec)) return p.string();
-        }
+    std::error_code ec;
+    if (alt != component && !fs::is_regular_file(dir / (component + ".g94"), ec) &&
+        fs::is_regular_file(dir / (alt + ".g94"), ec)) {
+        return (dir / (alt + ".g94")).string();
     }
-    throw std::runtime_error("gtoint::BasisSet: basis set file " + component +
-                             ".g94 not found under " + root.string() +
-                             " (set GTOINT_DATA_PATH or LIBINT_DATA_PATH)");
+    return (dir / (component + ".g94")).string();
+}
+
+// Angular momentum of a one-letter shell label in Gaussian's convention:
+// s p d f g h i j k l m n o q r t ... (with j, unlike Shell::am_symbol)
+int gaussian_label_to_l(char label)
+{
+    if (label == 'j') return 7;
+    const int l = Shell::am_symbol_to_l(label);
+    return l >= 7 ? l + 1 : l;
 }
 
 }  // namespace
 
 std::string BasisSet::canonicalize_name(const std::string& name)
 {
-    return lower(name);
+    std::string result = lower(name);
+    std::replace(result.begin(), result.end(), '/', 'I');
+    return result;
 }
 
 std::string BasisSet::data_path()
 {
+    namespace fs = std::filesystem;
+    std::string root = GTOINT_DATADIR;
     for (const char* var : {"GTOINT_DATA_PATH", "LIBINT_DATA_PATH"}) {
         const char* v = std::getenv(var);
-        if (v != nullptr && v[0] != '\0') return v;
+        if (v != nullptr && v[0] != '\0') {
+            root = v;
+            break;
+        }
     }
-    return GTOINT_DATADIR;
+    std::error_code ec;
+    if (!root.empty()) {
+        if (fs::is_directory(fs::path(root) / "basis", ec)) {
+            return (fs::path(root) / "basis").string();
+        }
+        if (fs::is_directory(fs::path(root), ec)) return root;
+    }
+    throw std::system_error(
+        std::make_error_code(std::errc::no_such_file_or_directory),
+        "gtoint::BasisSet::data_path(): \"" + root +
+            "\" is not a directory (set GTOINT_DATA_PATH or LIBINT_DATA_PATH to the "
+            "directory that holds the .g94 files)");
 }
 
 std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
-    const std::string& file_dot_g94,
+    std::string file_dot_g94,
     bool force_cartesian_d,
-    bool throw_if_missing)
+    bool throw_if_missing,
+    std::string /* locale_name */)
 {
+    std::vector<std::vector<Shell>> by_element(119);
     std::ifstream is(file_dot_g94);
     if (!is) {
         if (throw_if_missing) {
-            throw std::runtime_error("gtoint::BasisSet: cannot open " + file_dot_g94);
+            throw std::ios_base::failure("gtoint::BasisSet: cannot open " + file_dot_g94);
         }
-        return {};
+        return by_element;
     }
-    std::vector<std::vector<Shell>> by_element(119);
+    if (verbose()) {
+        verbose_stream() << "gtoint: reading basis set from " << file_dot_g94 << std::endl;
+    }
 
     auto next_line = [&is](std::string& line) -> bool {
         while (std::getline(is, line)) {
@@ -128,6 +167,9 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
             return true;
         }
         return false;
+    };
+    auto malformed = [&](const std::string& what) {
+        return std::logic_error("gtoint::BasisSet: " + what + " in " + file_dot_g94);
     };
 
     std::string line;
@@ -142,10 +184,7 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
             std::string symbol;
             iss >> symbol;
             Z = element_to_atomic_number(symbol);
-            if (Z == 0) {
-                throw std::runtime_error("gtoint::BasisSet: unknown element '" + symbol +
-                                         "' in " + file_dot_g94);
-            }
+            if (Z == 0) throw malformed("unknown element '" + symbol + "'");
             continue;
         }
         std::string label;
@@ -153,29 +192,31 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
         std::string scale_token = "1.0";
         iss >> label >> nprim;
         iss >> scale_token;
-        const double scale = parse_fortran_double(scale_token);
+        if (label.empty() || nprim == 0) throw malformed("malformed shell line '" + line + "'");
+        const double scale = parse_fortran_double(scale_token, file_dot_g94);
         const double exp_scale = scale * scale;
         label = lower(label);
-        if (nprim == 0) {
-            throw std::runtime_error("gtoint::BasisSet: malformed shell line '" + line +
-                                     "' in " + file_dot_g94);
-        }
-        const bool sp = (label == "sp" || label == "l");
+
+        // primitives: exponent and one coefficient, or two for an SP shell
         std::vector<double> exps(nprim), c1(nprim), c2(nprim);
+        std::size_t ncolumns = 0;
         for (std::size_t p = 0; p < nprim; ++p) {
-            if (!next_line(line)) {
-                throw std::runtime_error("gtoint::BasisSet: unexpected end of " + file_dot_g94);
-            }
+            if (!next_line(line)) throw malformed("unexpected end of file");
             std::istringstream ps(line);
-            std::string te, tc1, tc2;
-            ps >> te >> tc1;
-            exps[p] = parse_fortran_double(te) * exp_scale;
-            c1[p] = parse_fortran_double(tc1);
-            if (sp) {
-                ps >> tc2;
-                c2[p] = parse_fortran_double(tc2);
-            }
+            std::vector<std::string> tokens;
+            for (std::string t; ps >> t;) tokens.push_back(t);
+            if (tokens.size() < 2) throw malformed("malformed primitive line '" + line + "'");
+            if (p == 0) ncolumns = tokens.size();
+            exps[p] = parse_fortran_double(tokens[0], file_dot_g94) * exp_scale;
+            c1[p] = parse_fortran_double(tokens[1], file_dot_g94);
+            if (tokens.size() >= 3) c2[p] = parse_fortran_double(tokens[2], file_dot_g94);
+            ncolumns = std::min(ncolumns, tokens.size());
         }
+        // "L" is l = 9 in a Gaussian94 file; older files use it for SP
+        // shells, which shows in the number of columns
+        const bool sp = label == "sp" || (label == "l" && ncolumns >= 3);
+        if (sp && ncolumns < 3) throw malformed("SP shell without p coefficients");
+
         auto& shells = by_element[static_cast<std::size_t>(Z)];
         auto add_shell = [&](int l, const std::vector<double>& coeff) {
             const bool pure = force_cartesian_d ? (l > 2) : (l > 1);
@@ -188,11 +229,14 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
             add_shell(0, c1);
             add_shell(1, c2);
         } else {
-            if (label.size() != 1) {
-                throw std::runtime_error("gtoint::BasisSet: unsupported shell label '" +
-                                         label + "' in " + file_dot_g94);
+            if (label.size() != 1) throw malformed("unsupported shell label '" + label + "'");
+            int l = 0;
+            try {
+                l = gaussian_label_to_l(label[0]);
+            } catch (const std::invalid_argument&) {
+                throw malformed("unsupported shell label '" + label + "'");
             }
-            add_shell(Shell::am_symbol_to_l(label[0]), c1);
+            add_shell(l, c1);
         }
     }
     return by_element;
@@ -204,10 +248,21 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
 {
     const std::string canonical = canonicalize_name(name_);
     const bool force_cartesian_d = gaussian_cartesian_d_convention(canonical);
+    const std::filesystem::path dir = data_path();
+
+    // a file of the full name takes precedence over libint2's split into
+    // components
+    std::vector<std::string> names{canonical};
+    {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(basis_file(dir, canonical), ec)) {
+            names = name_components(canonical);
+        }
+    }
     std::vector<std::vector<std::vector<Shell>>> components;
-    for (const auto& comp : name_components(canonical)) {
-        components.push_back(
-            read_g94_basis_library(find_basis_file(comp), force_cartesian_d, true));
+    for (const auto& component : names) {
+        components.push_back(read_g94_basis_library(basis_file(dir, component),
+                                                    force_cartesian_d, throw_if_no_match));
     }
     for (const auto& atom : atoms) {
         const auto Z = static_cast<std::size_t>(atom.atomic_number);
@@ -221,9 +276,10 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
             }
         }
         if (!found && throw_if_no_match) {
-            throw std::runtime_error("gtoint::BasisSet: basis " + name_ +
-                                     " has no functions for element " +
-                                     atomic_number_to_element(atom.atomic_number));
+            throw std::logic_error("gtoint::BasisSet: basis " + name_ +
+                                   " has no functions for element " +
+                                   atomic_number_to_element(atom.atomic_number) + " (Z=" +
+                                   std::to_string(atom.atomic_number) + ")");
         }
     }
     init();
@@ -240,8 +296,9 @@ BasisSet::BasisSet(const std::vector<Atom>& atoms,
         const auto Z = static_cast<std::size_t>(atom.atomic_number);
         if (Z >= element_bases.size() || element_bases[Z].empty()) {
             if (throw_if_no_match) {
-                throw std::runtime_error("gtoint::BasisSet: no shells for element " +
-                                         atomic_number_to_element(atom.atomic_number));
+                throw std::logic_error("gtoint::BasisSet: no shells for element " +
+                                       atomic_number_to_element(atom.atomic_number) + " (Z=" +
+                                       std::to_string(atom.atomic_number) + ")");
             }
             continue;
         }
@@ -254,7 +311,12 @@ BasisSet::BasisSet(const std::vector<Atom>& atoms,
     init_atoms(atoms);
 }
 
-BasisSet::BasisSet(std::vector<Shell> shells) : base_type(std::move(shells))
+BasisSet::BasisSet(const base_type& shells) : base_type(shells)
+{
+    init();
+}
+
+BasisSet::BasisSet(base_type&& shells) : base_type(std::move(shells))
 {
     init();
 }
@@ -284,8 +346,14 @@ std::vector<long> BasisSet::shell2atom(const std::vector<Atom>& atoms) const
     return shell2atom(*this, atoms);
 }
 
+std::vector<std::vector<long>> BasisSet::atom2shell(const std::vector<Atom>& atoms) const
+{
+    return atom2shell(atoms, *this);
+}
+
 std::vector<long> BasisSet::shell2atom(const std::vector<Shell>& shells,
-                                       const std::vector<Atom>& atoms)
+                                       const std::vector<Atom>& atoms,
+                                       bool throw_if_no_match)
 {
     std::vector<long> result;
     result.reserve(shells.size());
@@ -296,6 +364,10 @@ std::vector<long> BasisSet::shell2atom(const std::vector<Shell>& shells,
                 idx = static_cast<long>(a);
                 break;
             }
+        }
+        if (idx < 0 && throw_if_no_match) {
+            throw std::logic_error("gtoint::BasisSet::shell2atom: shell " +
+                                   std::to_string(result.size()) + " is not centred on an atom");
         }
         result.push_back(idx);
     }
@@ -313,28 +385,14 @@ std::vector<std::vector<long>> BasisSet::atom2shell(const std::vector<Atom>& ato
     return result;
 }
 
-std::size_t BasisSet::nbf(const std::vector<Shell>& shells)
-{
-    std::size_t n = 0;
-    for (const auto& s : shells) n += s.size();
-    return n;
-}
+std::size_t BasisSet::nbf(const std::vector<Shell>& shells) { return gtoint::nbf(shells); }
 
 std::size_t BasisSet::max_nprim(const std::vector<Shell>& shells)
 {
-    std::size_t n = 0;
-    for (const auto& s : shells) n = std::max(n, s.nprim());
-    return n;
+    return gtoint::max_nprim(shells);
 }
 
-int BasisSet::max_l(const std::vector<Shell>& shells)
-{
-    int l = 0;
-    for (const auto& s : shells) {
-        for (const auto& c : s.contr) l = std::max(l, c.l);
-    }
-    return l;
-}
+int BasisSet::max_l(const std::vector<Shell>& shells) { return gtoint::max_l(shells); }
 
 std::vector<std::size_t> BasisSet::compute_shell2bf(const std::vector<Shell>& shells)
 {

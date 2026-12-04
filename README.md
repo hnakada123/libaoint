@@ -24,6 +24,7 @@ gtoint::finalize();
 
 libint2 用に書かれたコードは、`include/gtoint/compat` をインクルードパスに加えるだけで
 `#include <libint2.hpp>` / `libint2::...` のまま gtoint で動きます（`examples/libint2_dropin.cpp`）。
+対応している範囲と対応していない範囲は「[libint2 互換シム](#libint2-互換シム)」にまとめています。
 
 ## できること
 
@@ -52,24 +53,84 @@ libint2 用に書かれたコードは、`include/gtoint/compat` をインクル
   （`examples/one_electron_derivatives.cpp`）。
 * `Shell` のコンストラクタは libint2 と同様に原始関数の規格化を係数に取り込み、縮約を単位規格化する。
 * `BasisSet(name, atoms)` は libint2 と同じ Gaussian94 形式の基底ライブラリ（`<name>.g94`）を読み、
-  SP シェルの分割、`aug-cc-pVXZ` の合成、Pople 系基底の Cartesian d の規約も libint2 と同じ。
+  SP シェルの分割、`aug-cc-pVXZ` の合成、Pople 系基底の Cartesian d の規約、殻のラベル
+  （J を含む Gaussian の並び：I = 6, J = 7, K = 8, …）も libint2 と同じ。ファイルが無ければ空の基底、
+  ファイルに無い元素の原子は殻なしになる（`throw_if_no_match = true` ならそれぞれ
+  `std::ios_base::failure`、`std::logic_error`）。
 
 ### libint2 との違い
 
 * 上の表以外の演算子（多極子 `emultipole*`、`erf_nuclear`、`delta`、`cgtg` など）は未実装
-  （名前は宣言してあり、`Engine` の構築時に `std::invalid_argument`）。
+  （名前・整数値・`operator_traits` は libint2 2.13.1 と同じに宣言してあり、`Engine` の構築時に
+  `std::invalid_argument`）。
+* 演算子のパラメータは libint2 と同じく 1 つの枠に入り、`set_params` のたびに入れ替わる。
+  `erf_coulomb`・`erfc_coulomb` に数値以外、`nuclear` に点電荷以外が入っていると `std::bad_any_cast`
+  から派生した `Engine::bad_params` を投げる（コンストラクタではその場で、`set_params` の後では次の
+  `compute` で）。libint2 より緩い点が 3 つある：数値はどの算術型でも ω として受け付ける、
+  `set(Operator)` は枠の中身（点電荷を含む）を消さない、パラメータを取らない演算子のコンストラクタに
+  渡したパラメータは無視する。
 * `nuclear` の二次微分のうち、異なる 2 つの点電荷の座標についてのシェルセットは恒等的に 0 で、
   そのポインタはすべて共通の 1 つのゼロ配列を指す。
 * 一般縮約シェル（`contr.size() > 1`）は不可（`BasisSet` は libint2 と同じく 1 縮約ずつに分割する）。
-* Cartesian / 球面の並び順は "standard" のみ。
+* Cartesian / 球面の並び順は "standard" のみ。`set_solid_harmonics_ordering(SHGShellOrdering_Gaussian)` と
+  `Engine::set(CartesianShellNormalization::uniform)` は `std::invalid_argument`。
+* 角運動量の上限は 3 中心・2 中心でも全中心共通（libint2 はフィッティング側だけ l = 7 まで対応する）。
+  `Engine` の `max_l` を超える殻を `compute` に渡すと `Engine::lmax_exceeded`。
 * `max_nprim` による上限はなく、値は互換性のためだけに保持する。
 * `precision` は二電子積分の原始関数対のスクリーニング（|c_a c_b| e^{−μ|AB|²} < precision の対を省く）に使う
   （一電子積分はスクリーニングしない）。
-  `compute2` に渡した `ShellPair` は、原始関数対が全部スクリーニングされた場合に
-  `results()[0] == nullptr` を返すためだけに使う。それ以外で `nullptr` は返さない。
+  `ShellPair` は libint2 と同じデータ（`P`、`K`、`ln_scr` など）を同じ式で持ち、`ScreeningMethod` の
+  4 種類で作れるが、`compute2` に渡した `ShellPair` は、原始関数対が全部スクリーニングされた場合に
+  `results()[0] == nullptr` を返すためだけに使う。それ以外で `nullptr` は返さない
+  （bra 対と ket 対の積による原始関数四重項のスクリーニングは無い）。`Engine` に渡した
+  `ScreeningMethod` は記録するだけで、計算には使わない。
 * 独自拡張：`Engine::set_rys_mode(gtoint::RysMode::hrr)` — Rys で計算する四重項
   （g 以上と、PH+MD カーネルのない f）をすべて汎用 Rys+HRR で計算する（照合・切り分け用）。
   既定（`RysMode::automatic`）は型ごとに経路を選ぶ振り分けで、高角運動量ではこちらの方が精度が良い。
+* そのほかの独自拡張：`Engine::omega()`・`point_charges()`、`BasisSet::name()`・引数なしの
+  `shell2atom()`・`atom2shell()`・`data_path()`、環境変数 `GTOINT_DATA_PATH`、g94 で係数が 2 列ある
+  `L` 殻を SP 殻として読むこと（1 列なら Gaussian の規約どおり l = 9）、基底名の `*` をファイル名では
+  `s` と書けること。
+
+## libint2 互換シム
+
+`include/gtoint/compat` をインクルードパスの先頭に加えると、libint2 2.13.1 の C++ インターフェース向けの
+コードをそのままコンパイルできます。`namespace libint2` は `gtoint` の別名です。CMake では
+`gtoint::gtoint` の代わりに `gtoint::libint2_compat` をリンクすれば、このインクルードパスが付きます。
+
+* **ヘッダ** — `<libint2.hpp>` のほか、個別の `<libint2/engine.h>`、`shell.h`、`basis.h`、`atom.h`、
+  `braket.h`、`boys.h`、`solidharmonics.h`、`initialize.h`、`cxxapi.h`、`config.h`、`cgshell_ordering.h`、
+  `shgshell_ordering.h`、`chemistry/elements.h`、`util/any.h`、`util/timer.h`、`util/configuration.h` など。
+* **マクロ** — `LIBINT_VERSION`（"2.13.1"：シムが従うインターフェースの版）、`LIBINT_MAX_AM`、
+  `LIBINT2_MAX_AM_eri`・`_eri1`・`_eri2`（`_3eri`、`_2eri`、`_overlap` なども同様）、
+  `LIBINT2_MAX_DERIV_ORDER`、`LIBINT2_DERIV_ERI_ORDER` などは gtoint の対応範囲（l ≤ 6 / 5 / 4、
+  微分は二次まで）を表す。`FOR_CART`、`INT_CARTINDEX`、`FOR_SOLIDHARM` なども使える。
+  シムでコンパイルされていることは `GTOINT_LIBINT2_COMPAT` で判別できる。
+* **実行時の問い合わせ** — `libint2::supports("eri_hhhh_d1")`、`configuration_accessor()`、
+  `libint_version()`。
+* **周辺ユーティリティ** — Boys 関数（`FmEval_Chebyshev7`、`FmEval_Taylor`、`FmEval_Reference`、
+  `FmEval_Reference2`）、球面調和変換（`solidharmonics::`、l ≤ 8）、`Timers`、`math::fac` などの表、
+  `chemistry::get_element_info()`、`constants::codata_2022` など。Boys 関数は m ≤ 128 の全域で倍精度の
+  丸め誤差程度の値を返すが、呼び出しごとに級数と漸化式を評価するので libint2 の補間より遅い
+  （`Engine` 自身は別の表を使う）。libint2 の `FmEval_Reference` と違い、T が大きくても例外を投げない。
+
+対応していないもの：
+
+* 上の表以外の演算子、球面調和関数の Gaussian 順、Cartesian の uniform 規格化と standard 以外の並び順
+  （`FOR_CART_MOLDEN` など）、周期系の `read_dotxyz_pbc`、原始関数四重項のスクリーニング、
+  フィッティング中心の l = 7。未対応のクラスのマクロ（`LIBINT_INCLUDE_G12`、`LIBINT2_MAX_AM_opVop` など）は、
+  libint2 が未対応のビルドでそうするのと同じく未定義にしてある。
+* `<libint2/diis.h>`、`soad_fock.h`、`dfbs_generator.h`、`lcao/molden.h`、`lcao/1body.h`、`deriv_map.h`、
+  `pivoted_cholesky.h`、`chemistry/sto3g_atomic_density.h`。インクルードすると `#error` で止まる。
+* `<libint2.h>` の C API（シムの `libint2.h` はマクロだけを定義する）、Fortran・Python インターフェース、
+  `TennoGmEval` などの F12 用の評価器。
+* `libint2` が別名なので、利用側での `namespace libint2 { class Engine; }` のような前方宣言は
+  コンパイルできない（ヘッダをインクルードする）。
+
+この範囲は `tests/test_libint2_api.cpp` で固定しています。libint2 の API だけで書いた 1 つのソースを、
+シムと（インストールされていれば）実物の libint2 の両方に対してビルドして実行するので、期待値はすべて
+libint2 の実際の振る舞いです。シムが対応していない項目は実物側でだけコンパイルされ、シム側の実行結果の
+末尾に一覧で出力されます。
 
 ## 計算方法
 
@@ -156,24 +217,28 @@ cmake --install build --prefix /path/to/prefix
 | `BUILD_SHARED_LIBS` | OFF | 共有ライブラリとしてビルド |
 
 基底ライブラリの場所は実行時に `GTOINT_DATA_PATH`、次に `LIBINT_DATA_PATH` 環境変数で上書きできます
-（`<dir>/basis/<name>.g94` または `<dir>/<name>.g94` を探す）。
+（libint2 と同じく、`<dir>/basis` があればその中の、無ければ `<dir>` 直下の `<name>.g94` を読む。
+どちらのディレクトリも無ければ `std::system_error`）。
 
 他の CMake プロジェクトからは：
 
 ```cmake
 find_package(gtoint REQUIRED)
 target_link_libraries(myapp PRIVATE gtoint::gtoint)
+# libint2 向けに書かれたコード（#include <libint2.hpp>）をそのままビルドする場合
+target_link_libraries(legacy PRIVATE gtoint::libint2_compat)
 ```
 
 ## テストと精度
 
 | テスト | 内容 |
 |---|---|
-| `test_api` | API の振る舞い（シェルセット数、例外、prescale、erf/erfc、単位シェル、一電子演算子と点電荷、g94 読み込み、マルチスレッド、対データキャッシュの安全性等） |
+| `test_api` | API の振る舞い（シェルセット数、例外、prescale、erf/erfc、単位シェル、一電子演算子と点電荷、g94 読み込み、マルチスレッド、対データキャッシュの安全性、独自拡張と libint2 より緩い点等） |
+| `test_libint2_api` | libint2 API の適合テスト。libint2 の API だけで書いた 1 つのソースを互換シムに対してビルドする（ctest 名 `libint2_api`）。libint2 が見つかれば同じソースを実物に対してもビルドし（`test_libint2_api_reference`）、期待値が libint2 の振る舞いであることを確かめる。マクロ、`Operator`・`BraKet` の値、`Shell`・`ShellPair`・`BasisSet`・`Atom`、`Engine` の設定・パラメータ・例外、s 関数の閉じた式による積分値と微分の並び、Boys 関数、球面調和変換など約 170 項目 |
 | `test_rys_quadrature` | Rys 多項式の根・重みが、独立に計算した Boys 関数のモーメントを再現すること（全 N・全区間境界）。ctest 名は `rys_quadrature_moments` |
 | `test_derivatives` | 一次・二次微分と有限差分の一致、並進不変性、置換対称性、`xs_xx`↔`xx_xs`。一電子積分は点電荷の位置での微分も含めた有限差分、並進不変性、bra/ket の対称性、電荷についての加法性 |
 | `test_reference` | 独立に実装した 4 倍精度（`__float128`）McMurchie–Davidson 参照値との比較（i 殻、h の一次微分、g の二次微分を含む。一電子積分も同じ範囲） |
-| `test_vs_libint2` | 実物の libint2 と全要素比較（libint2 が見つかったときのみ） |
+| `test_vs_libint2` | 実物の libint2 と全要素比較（libint2 が見つかったときのみ）。基底ライブラリの全ファイルの読み込み結果の比較を含む |
 
 ### libint2 2.13.1 との比較（`test_vs_libint2`）
 
@@ -190,7 +255,8 @@ target_link_libraries(myapp PRIVATE gtoint::gtoint)
 | erf_coulomb / erfc_coulomb（ω = 0.4）、erf 一次微分 | 1.1×10⁵ / 9.9×10⁴ / 9.7×10⁴ | 1.7×10⁻¹³ / 8.5×10⁻¹³ / 2.8×10⁻¹³ |
 | 重なり / 運動エネルギー / 核引力（l ≤ 5。核引力は点電荷 1〜6 個） | 9.0×10³ / 8.3×10³ / 8.1×10³ | 2.0×10⁻¹⁵ / 2.2×10⁻¹⁴ / 9.6×10⁻¹² |
 | 水分子の S・T・V 行列（sto-3g, 6-31g*, cc-pvdz, cc-pvtz, aug-cc-pvdz） | 1.8×10⁴ | 3.1×10⁻¹³ |
-| `BasisSet`（sto-3g, 6-31g*, 6-311g**, cc-pvdz, cc-pvtz, aug-cc-pvdz, def2-svp） | 殻・係数 411 項目 | 2.7×10⁻¹⁵ |
+| `BasisSet`（水分子。sto-3g, 6-31g*, 6-311g**, cc-pvdz, cc-pvtz, aug-cc-pvdz, def2-svp と大文字の表記 2 種） | 殻・係数 527 項目 | 2.7×10⁻¹⁵ |
+| `BasisSet`（基底ライブラリの全 90 ファイルと、2 ファイルから合成される aug-cc-pV*Z 15 種。Z = 1〜118 の全元素） | 約 10 万殻、4.7×10⁵ 項目 | 殻の構成と指数は一致、係数の相対差 1.7×10⁻¹³ 以下 |
 
 h 殻が関わる比較で差が 10⁻¹⁰ 程度になるのは、下の 4 倍精度参照値で調べると
 **両ライブラリとも**倍精度での誤差がこの程度あるため（libint2 側にも最大 1.6×10⁻⁹ の誤差を観測）。
@@ -297,8 +363,9 @@ AMD Ryzen 7 2700X・GCC 16.2・`-O3 -march=native`。libint2 はシステムの 
 
 ```
 include/gtoint.hpp            公開ヘッダ（libint2.hpp 相当）
-include/gtoint/*.h            Shell, BasisSet, Atom, Engine, ShellPair, config
-include/gtoint/compat/        libint2.hpp 互換シム（namespace libint2 = gtoint）
+include/gtoint/*.h            Shell, BasisSet, Atom, Engine, ShellPair, Operator・BraKet（braket.h）,
+                              initialize, config・configuration, Boys 関数, 球面調和変換, Timers
+include/gtoint/compat/        libint2 互換シム（libint2.hpp・libint2/*.h、namespace libint2 = gtoint）
 src/*.cpp                     libint2 互換 API 層（規格化・並び・球面変換・微分の並べ替え）
 src/engine/                   積分エンジン（PH+MD, Rys, 一電子積分, shift-and-fold）
 src/engine/generated/         生成カーネル・Rys 係数表（tools/ で再生成）

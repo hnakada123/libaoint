@@ -135,7 +135,8 @@ Shell::real_t Shell::coeff_normalized(std::size_t c, std::size_t p) const
 
 bool Shell::do_enforce_unit_normalization(bool flag)
 {
-    return enforce_unit_normalization_flag().exchange(flag);
+    enforce_unit_normalization_flag().store(flag);
+    return flag;
 }
 
 bool Shell::do_enforce_unit_normalization()
@@ -143,44 +144,40 @@ bool Shell::do_enforce_unit_normalization()
     return enforce_unit_normalization_flag().load();
 }
 
+Shell Shell::extract_primitive(std::size_t p, bool unit_normalized) const
+{
+    if (p >= nprim()) {
+        throw std::out_of_range("gtoint::Shell::extract_primitive: no such primitive");
+    }
+    svector<Contraction> prim_contr;
+    prim_contr.reserve(contr.size());
+    for (const auto& c : contr) prim_contr.push_back(Contraction{c.l, c.pure, svector<real_t>{1.0}});
+    return Shell(svector<real_t>{alpha[p]}, std::move(prim_contr), O, unit_normalized);
+}
+
+namespace {
+// no 'j': the letters follow the spectroscopic convention
+constexpr char kAmSymbols[] = "spdfghiklmnoqrtuvwxyz";
+constexpr std::size_t kNumAmSymbols = sizeof(kAmSymbols) - 1;
+}  // namespace
+
 char Shell::am_symbol(std::size_t l)
 {
-    static const char lsymb[] = "spdfghikmnoqrtuvwxyz";
-    if (l >= sizeof(lsymb) - 1) {
+    if (l >= kNumAmSymbols) {
         throw std::out_of_range("gtoint::Shell::am_symbol: l too large");
     }
-    return lsymb[l];
+    return kAmSymbols[l];
 }
 
 unsigned short Shell::am_symbol_to_l(char am_symbol)
 {
     const char c = static_cast<char>(
         (am_symbol >= 'A' && am_symbol <= 'Z') ? am_symbol - 'A' + 'a' : am_symbol);
-    switch (c) {
-    case 's': return 0;
-    case 'p': return 1;
-    case 'd': return 2;
-    case 'f': return 3;
-    case 'g': return 4;
-    case 'h': return 5;
-    case 'i': return 6;
-    case 'k': return 7;
-    case 'm': return 8;
-    case 'n': return 9;
-    case 'o': return 10;
-    case 'q': return 11;
-    case 'r': return 12;
-    case 't': return 13;
-    case 'u': return 14;
-    case 'v': return 15;
-    case 'w': return 16;
-    case 'x': return 17;
-    case 'y': return 18;
-    case 'z': return 19;
-    default:
-        throw std::invalid_argument(
-            std::string("gtoint::Shell::am_symbol_to_l: invalid symbol ") + am_symbol);
+    for (std::size_t l = 0; l < kNumAmSymbols; ++l) {
+        if (kAmSymbols[l] == c) return static_cast<unsigned short>(l);
     }
+    throw std::invalid_argument(
+        std::string("gtoint::Shell::am_symbol_to_l: invalid symbol ") + am_symbol);
 }
 
 std::ostream& operator<<(std::ostream& os, const Shell& sh)
