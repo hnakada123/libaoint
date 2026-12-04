@@ -31,7 +31,7 @@ used only (optionally) by the test test_vs_libint2 to compare results.
 Basis set data
 ============================================================================
 
-examples/two_electron_derivatives.cpp embeds the 6-31G* basis for H and O
+examples/example_common.hpp embeds the 6-31G* basis for H and O
 from the Basis Set Exchange (https://www.basissetexchange.org, MolSSI),
 licensed CC-BY-4.0.  Citation: B. P. Pritchard, D. Altarawy, B. Didier,
 T. D. Gibson, T. L. Windus, J. Chem. Inf. Model. 59, 4814 (2019).

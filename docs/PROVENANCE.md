@@ -44,15 +44,34 @@ Rys 求積による ERI と、Rys 多項式の根・重みは次の文献の方�
 - M. Head-Gordon, J. A. Pople, *J. Chem. Phys.* **89**, 5777–5786 (1988). DOI: 10.1063/1.455553（水平漸化式）
 - R. Lindh, U. Ryu, B. Liu, *J. Chem. Phys.* **95**, 5889–5897 (1991). DOI: 10.1063/1.461610
 
+## 一電子積分（McMurchie–Davidson）
+
+重なり・運動エネルギー・点電荷による引力（核引力）の積分（`src/engine/md_1e.cpp`）は、
+McMurchie–Davidson 法の標準的な式による実装です。Gaussian の積を Hermite Gaussian で展開する
+係数 E^{ij}_t の漸化式、Hermite Coulomb 積分 R_tuv の漸化式、運動エネルギー演算子を右側の関数の
+二階微分として表す式は、次の文献にあるとおりです。重なりと運動エネルギーで使う一次元の
+重なり積分の 2 添字漸化式は、E^{ij}_t の漸化式から t ≥ 1 の係数を消去して得られます
+（Obara–Saika の漸化式と同じ形）。
+
+- L. E. McMurchie, E. R. Davidson, *J. Comput. Phys.* **26**, 218–231 (1978). DOI: 10.1016/0021-9991(78)90092-X
+- S. Obara, A. Saika, *J. Chem. Phys.* **84**, 3963–3974 (1986). DOI: 10.1063/1.450106
+- T. Helgaker, P. Jørgensen, J. Olsen, *Molecular Electronic-Structure Theory*, Wiley (2000), 第 9 章
+
+微分は二電子積分と同じ shift-and-fold（下記）で、点電荷の位置での微分は並進不変性から求めます。
+正しさは、独立に実装した 4 倍精度の参照値（`tests/reference_1e.hpp`：運動エネルギーは
+対称形 ½⟨∇a|∇b⟩、電荷位置での微分は並進不変性を使わず R_tuv の添字を上げる式）、
+有限差分、および libint2 との比較で確かめています。
+
 ## Boys 関数
 
-PH+MD カーネルが使う Boys 関数の補間表は、同梱の生成器
+PH+MD カーネルと一電子積分が使う Boys 関数の補間表は、同梱の生成器
 （[`tools/gen_chebyshev_boys_grid.py`](../tools/gen_chebyshev_boys_grid.py)、mpmath による多倍長計算）で作成しています。
 
 ## 微分（shift-and-fold）
 
 Gaussian の中心微分が角運動量を一つ上げた関数と下げた関数の組み合わせになる
-（∂g/∂A = 2α g(l+1) − l g(l−1)）という標準的な関係に基づきます。
+（∂g/∂A = 2α g(l+1) − l g(l−1)）という標準的な関係に基づきます。二電子積分・一電子積分の
+どちらの微分もこの関係で求めています。
 
 ## libint2 互換インターフェース
 

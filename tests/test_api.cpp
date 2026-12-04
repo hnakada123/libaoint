@@ -88,9 +88,9 @@ int main()
                }),
                "max_l above the deriv-2 limit throws lmax_exceeded");
         expect(throws<std::invalid_argument>([] {
-                   gtoint::Engine x(gtoint::Operator::overlap, 2, 2, 0);
+                   gtoint::Engine x(gtoint::Operator::emultipole1, 2, 2, 0);
                }),
-               "one-body operator rejected");
+               "unimplemented operator (emultipole1) rejected");
         expect(throws<gtoint::Engine::using_default_initialized>([] {
                    gtoint::Engine x;
                    const auto s = shell(0, false, {0, 0, 0});
@@ -190,6 +190,133 @@ int main()
                    (void)e.compute(x, a, b);
                }),
                "3 shells rejected for xx_xx");
+    }
+
+    // --- one-body operators ---------------------------------------------------------
+    {
+        using gtoint::Operator;
+        const double pi = std::acos(-1.0);
+        gtoint::Engine s0(Operator::overlap, 2, 2, 0);
+        expect(s0.braket() == gtoint::BraKet::x_x && s0.nshellsets() == 1 && s0.nparams() == 1,
+               "overlap: braket x_x, 1 shell set");
+        expect(gtoint::Engine(Operator::kinetic, 2, 2, 1).nshellsets() == 6 &&
+                   gtoint::Engine(Operator::kinetic, 2, 2, 2).nshellsets() == 21,
+               "kinetic deriv1 / deriv2 -> 6 / 21 shell sets");
+        expect(throws<std::invalid_argument>([] {
+                   gtoint::Engine x(Operator::overlap, 2, 2, 0, 1e-12, 0.0, gtoint::BraKet::xx_xx);
+               }),
+               "two-body braket rejected for a one-body operator");
+        expect(throws<gtoint::Engine::lmax_exceeded>([] {
+                   gtoint::Engine x(Operator::overlap, 2, 6, 1);
+               }),
+               "one-body max_l above the deriv-1 limit throws lmax_exceeded");
+
+        // one normalized primitive s function with exponent a, charge Z on it:
+        // S = 1, T = 3a/2, V = -2 Z sqrt(2a/pi)
+        const double a = 0.9;
+        const gtoint::Shell s{{a}, {{0, false, {1.0}}}, {{0.3, -0.1, 0.2}}};
+        const std::vector<gtoint::Atom> atoms{{8, 0.3, -0.1, 0.2}, {1, 1.0, 2.0, -0.5}};
+        const auto charges = gtoint::make_point_charges(atoms);
+        expect(charges.size() == 2 && charges[0].first == 8.0 &&
+                   charges[0].second == std::array<double, 3>{0.3, -0.1, 0.2} &&
+                   charges[1].first == 1.0 &&
+                   charges[1].second == std::array<double, 3>{1.0, 2.0, -0.5},
+               "make_point_charges");
+        gtoint::Engine t0(Operator::kinetic, 1, 0, 0);
+        gtoint::Engine v0(Operator::nuclear, 1, 0, 0);
+        expect(throws<std::logic_error>([&] { (void)v0.compute(s, s); }),
+               "nuclear without point charges throws on compute");
+        v0.set_params(gtoint::Engine::point_charges_type{charges[0]});
+        expect(v0.nparams() == 1 && v0.point_charges().size() == 1, "set_params(point charges)");
+        expect(std::abs(s0.compute(s, s)[0][0] - 1.0) < 1e-14 &&
+                   std::abs(t0.compute(s, s)[0][0] - 1.5 * a) < 1e-14 &&
+                   std::abs(v0.compute(s, s)[0][0] + 16.0 * std::sqrt(2 * a / pi)) < 1e-12,
+               "S, T, V of a normalized s function");
+
+        // contracted shells: unit normalization, bra/ket symmetry
+        const auto d = shell(2, true, {0.1, 0.2, 0.3});
+        const auto f = shell(3, false, {0.5, -0.3, 0.8});
+        {
+            const auto& r = s0.compute(d, d);
+            double dev = 0;
+            for (std::size_t i = 0; i < 5; ++i)
+                for (std::size_t j = 0; j < 5; ++j)
+                    dev = std::max(dev, std::abs(r[0][i * 5 + j] - (i == j ? 1.0 : 0.0)));
+            expect(dev < 1e-14, "overlap of a pure d shell with itself is the unit matrix");
+        }
+        {
+            gtoint::Engine e(Operator::kinetic, 2, 3, 0);
+            const std::size_t nd = d.size(), nf = f.size();
+            std::vector<double> df(e.compute(d, f)[0], e.compute(d, f)[0] + nd * nf);
+            const auto& fd = e.compute1(f, d);
+            double dev = 0;
+            for (std::size_t i = 0; i < nd; ++i)
+                for (std::size_t j = 0; j < nf; ++j)
+                    dev = std::max(dev, std::abs(df[i * nf + j] - fd[0][j * nd + i]));
+            expect(dev < 1e-13, "kinetic (a|T|b) = (b|T|a); compute1 = compute");
+            expect(throws<std::invalid_argument>([&] { (void)e.compute(d, f, d); }) &&
+                       throws<std::invalid_argument>([&] { (void)e.compute(d, f, d, f); }),
+                   "3 or 4 shells rejected for a one-body operator");
+            expect(throws<std::logic_error>([&] {
+                       (void)e.compute2<Operator::kinetic, gtoint::BraKet::x_x, 0>(d, f, d, f);
+                   }),
+                   "compute2 rejected for a one-body operator");
+            expect(throws<std::invalid_argument>([&] { (void)e.compute(d, gtoint::Shell::unit()); }),
+                   "unit shell rejected for a one-body operator");
+            expect(throws<gtoint::Engine::lmax_exceeded>(
+                       [&] { (void)e.compute(d, shell(4, true, {0, 0, 0})); }),
+                   "one-body shell above the engine's max_l throws lmax_exceeded");
+        }
+
+        // nuclear: shell sets, parameters in the constructor, copies, prescale
+        {
+            gtoint::Engine v1(Operator::nuclear, 2, 3, 1, 1e-15, charges);
+            gtoint::Engine v2(Operator::nuclear, 2, 3, 2, 1e-15, charges);
+            expect(v1.nparams() == 2 && v1.nshellsets() == 12 && v2.nshellsets() == 78,
+                   "nuclear with 2 charges: deriv1 / deriv2 -> 12 / 78 shell sets");
+            const std::size_t n = d.size() * f.size();
+            const auto& r1 = v1.compute(d, f);
+            double sum_max = 0;
+            for (std::size_t x = 0; x < 3; ++x)
+                for (std::size_t i = 0; i < n; ++i)
+                    sum_max = std::max(sum_max, std::abs(r1[x][i] + r1[3 + x][i] + r1[6 + x][i] +
+                                                         r1[9 + x][i]));
+            expect(r1.size() == 12 && sum_max < 1e-12,
+                   "nuclear deriv1: shell and charge derivatives sum to zero");
+            const auto& r2 = v2.compute(d, f);
+            // coordinates 6..8 belong to charge 0 and 9..11 to charge 1; the
+            // upper triangle over 12 coordinates stores (P, Q) at
+            // P (25 - P) / 2 + Q - P
+            bool cross_zero = r2.size() == 78;
+            for (std::size_t P = 6; P < 9 && cross_zero; ++P)
+                for (std::size_t Q = 9; Q < 12 && cross_zero; ++Q)
+                    for (std::size_t i = 0; i < n && cross_zero; ++i)
+                        cross_zero = r2[P * (25 - P) / 2 + Q - P][i] == 0.0;
+            expect(cross_zero, "nuclear deriv2: sets of two different charges are zero");
+
+            gtoint::Engine v(Operator::nuclear, 2, 3, 0, 1e-15, charges);
+            std::vector<double> ref(v.compute(d, f)[0], v.compute(d, f)[0] + n);
+            gtoint::Engine copy = v;
+            const auto& rc = copy.compute(d, f);
+            bool same = copy.nparams() == 2;
+            for (std::size_t i = 0; i < n; ++i) same = same && rc[0][i] == ref[i];
+            expect(same, "copied nuclear Engine keeps its charges");
+            v.prescale_by(-2.0);
+            const auto& rs = v.compute(d, f);
+            bool scaled = true;
+            for (std::size_t i = 0; i < n; ++i)
+                scaled = scaled && std::abs(rs[0][i] + 2.0 * ref[i]) < 1e-14;
+            expect(scaled, "prescale_by scales one-body results");
+
+            // set(Operator) switches between one- and two-body operators
+            gtoint::Engine sw(Operator::overlap, 2, 3, 1);
+            sw.set(Operator::coulomb);
+            const bool two_body = sw.braket() == gtoint::BraKet::xx_xx && sw.nshellsets() == 12;
+            sw.set_params(charges).set(Operator::nuclear);
+            expect(two_body && sw.braket() == gtoint::BraKet::x_x && sw.nshellsets() == 12 &&
+                       sw.compute(d, f).size() == 12,
+                   "set(Operator) switches between one- and two-body operators");
+        }
     }
 
     // --- thread safety: one Engine copy per thread --------------------------------

@@ -7,6 +7,9 @@
 //     centres;
 //   * 3-centre (xs_xx, xx_xs) and 2-centre (xs_xs) ERIs, deriv 0 and 1;
 //   * erf_coulomb / erfc_coulomb;
+//   * the one-body operators overlap, kinetic and nuclear (and their
+//     derivatives where the installed libint2 has them), shell pairs and the
+//     matrices of a molecule;
 //   * BasisSet construction from the libint2 basis library.
 
 #include "test_common.hpp"
@@ -216,13 +219,108 @@ void run_range_separated(std::mt19937& rng, int lmax, int deriv,
     }
 }
 
+// One-body operators: every (la|lb) up to lmax in four geometries -- generic,
+// both shells on one centre (and a charge on it), nearly coincident centres,
+// and (nuclear) one distant charge.
+void run_one_body(std::mt19937& rng, libint2::Operator lop, gtoint::Operator mop, int lmax,
+                  int deriv, Stats& st)
+{
+    libint2::Engine le(lop, 3, lmax, deriv);
+    gtoint::Engine me(mop, 3, lmax, deriv);
+    const bool nuclear = mop == gtoint::Operator::nuclear;
+    std::bernoulli_distribution coin(0.5);
+    std::uniform_real_distribution<double> upos(-3.0, 3.0), ucharge(-2.0, 9.0);
+    const char* am = "spdfghik";
+    for (int la = 0; la <= lmax; ++la)
+    for (int lb = 0; lb <= lmax; ++lb) {
+        for (int pattern = 0; pattern < 4; ++pattern) {
+            const auto A = gtoint_test::random_shell(rng, la, la >= 1 && coin(rng));
+            auto B = gtoint_test::random_shell(rng, lb, lb >= 1 && coin(rng));
+            if (pattern == 1) B.O = A.O;
+            if (pattern == 2) B.O = {A.O[0] + 0.01, A.O[1], A.O[2] - 0.02};
+            if (nuclear) {
+                std::vector<std::pair<double, std::array<double, 3>>> q;
+                const int nq = 1 + (la + lb + pattern) % 6;
+                for (int c = 0; c < nq; ++c) {
+                    q.push_back({ucharge(rng), {upos(rng), upos(rng), upos(rng)}});
+                }
+                if (pattern == 1) q[0].second = A.O;
+                if (pattern == 3) q.back().second = {20.0, -15.0, 12.0};
+                le.set_params(q);
+                me.set_params(q);
+            }
+            const auto& a = le.compute(make_libint2_shell(A), make_libint2_shell(B));
+            const auto& b = me.compute(gtoint_test::make_gtoint_shell(A),
+                                       gtoint_test::make_gtoint_shell(B));
+            std::ostringstream tag;
+            tag << "1e op " << static_cast<int>(mop) << " (" << am[la] << (A.pure ? "*" : "")
+                << "|" << am[lb] << (B.pure ? "*" : "") << ") d" << deriv << " pattern "
+                << pattern;
+            compare_sets(std::vector<const double*>(a.begin(), a.end()),
+                         std::vector<const double*>(b.begin(), b.end()), nfunc(A) * nfunc(B),
+                         1e-10, 1e-9, st, tag.str());
+        }
+    }
+}
+
+// water
+const std::vector<std::array<double, 4>> kWater = {
+    {8, 0.0, -0.143225816552, 0.0},
+    {1, 1.638036840407, 1.136548822547, 0.0},
+    {1, -1.638036840407, 1.136548822547, 0.0}};
+
+// S, T and V of water in a basis set of the library, shell pair by shell
+// pair, with the nuclei as point charges (make_point_charges).
+bool compare_one_body_matrices(const std::string& name, Stats& st)
+{
+    std::vector<libint2::Atom> la;
+    std::vector<gtoint::Atom> ma;
+    for (const auto& a : kWater) {
+        la.push_back(libint2::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
+        ma.push_back(gtoint::Atom{static_cast<int>(a[0]), a[1], a[2], a[3]});
+    }
+    const auto lq = libint2::make_point_charges(la);
+    const auto mq = gtoint::make_point_charges(ma);
+    bool ok = lq.size() == mq.size();
+    for (std::size_t c = 0; ok && c < lq.size(); ++c) {
+        ok = lq[c].first == mq[c].first && lq[c].second == mq[c].second;
+    }
+    if (!ok) {
+        std::printf("  MISMATCH make_point_charges\n");
+        ++st.failed;
+        return false;
+    }
+    libint2::BasisSet lb(name, la);
+    gtoint::BasisSet mb(name, ma);
+    const libint2::Operator lops[3] = {libint2::Operator::overlap, libint2::Operator::kinetic,
+                                       libint2::Operator::nuclear};
+    const gtoint::Operator mops[3] = {gtoint::Operator::overlap, gtoint::Operator::kinetic,
+                                      gtoint::Operator::nuclear};
+    for (int o = 0; o < 3; ++o) {
+        libint2::Engine le(lops[o], lb.max_nprim(), static_cast<int>(lb.max_l()), 0);
+        gtoint::Engine me(mops[o], mb.max_nprim(), static_cast<int>(mb.max_l()), 0);
+        if (o == 2) {
+            le.set_params(lq);
+            me.set_params(mq);
+        }
+        for (std::size_t s1 = 0; s1 < lb.size(); ++s1) {
+            for (std::size_t s2 = 0; s2 < lb.size(); ++s2) {
+                const auto& a = le.compute(lb[s1], lb[s2]);
+                const auto& b = me.compute(mb[s1], mb[s2]);
+                compare_sets(std::vector<const double*>(a.begin(), a.end()),
+                             std::vector<const double*>(b.begin(), b.end()),
+                             mb[s1].size() * mb[s2].size(), 1e-10, 1e-9, st,
+                             name + " 1e op " + std::to_string(static_cast<int>(mops[o])) +
+                                 " shells " + std::to_string(s1) + "," + std::to_string(s2));
+            }
+        }
+    }
+    return true;
+}
+
 bool compare_basis(const std::string& name, Stats& st)
 {
-    // water
-    const std::vector<std::array<double, 4>> xyz = {
-        {8, 0.0, -0.143225816552, 0.0},
-        {1, 1.638036840407, 1.136548822547, 0.0},
-        {1, -1.638036840407, 1.136548822547, 0.0}};
+    const auto& xyz = kWater;
     std::vector<libint2::Atom> la;
     std::vector<gtoint::Atom> ma;
     for (const auto& a : xyz) {
@@ -308,12 +406,49 @@ int main()
                         gtoint::Operator::erf_coulomb, 0.7, erf1);
     erf1.report("erf_coulomb deriv1 (l<=2)");
 
+    // one-body operators
+    Stats s1e, t1e, v1e, d1e, m1e;
+    run_one_body(rng, libint2::Operator::overlap, gtoint::Operator::overlap,
+                 std::min(LIBINT2_MAX_AM_overlap, gtoint::max_am(0)), 0, s1e);
+    s1e.report("overlap deriv0");
+    run_one_body(rng, libint2::Operator::kinetic, gtoint::Operator::kinetic,
+                 std::min(LIBINT2_MAX_AM_kinetic, gtoint::max_am(0)), 0, t1e);
+    t1e.report("kinetic deriv0");
+    run_one_body(rng, libint2::Operator::nuclear, gtoint::Operator::nuclear,
+                 std::min(LIBINT2_MAX_AM_elecpot, gtoint::max_am(0)), 0, v1e);
+    v1e.report("nuclear deriv0");
+    // derivatives, if this libint2 was generated with them (the layout of the
+    // shell sets, point charges included, is libint2's)
+    const int one_body_deriv_max = std::min(LIBINT2_DERIV_ONEBODY_ORDER, 2);
+    for (int deriv = 1; deriv <= one_body_deriv_max; ++deriv) {
+        try {
+            run_one_body(rng, libint2::Operator::overlap, gtoint::Operator::overlap, 3, deriv, d1e);
+            run_one_body(rng, libint2::Operator::kinetic, gtoint::Operator::kinetic, 3, deriv, d1e);
+            run_one_body(rng, libint2::Operator::nuclear, gtoint::Operator::nuclear, 3, deriv, d1e);
+        } catch (const std::exception& ex) {
+            std::printf("  one-body deriv%d skipped: %s\n", deriv, ex.what());
+        }
+    }
+    if (one_body_deriv_max >= 1) {
+        d1e.report("one-body derivatives (l<=3)");
+    } else {
+        std::printf("one-body derivatives: not in this libint2 build, not compared\n");
+    }
+    for (const char* name : {"sto-3g", "6-31g*", "cc-pvdz", "cc-pvtz", "aug-cc-pvdz"}) {
+        try {
+            compare_one_body_matrices(name, m1e);
+        } catch (const std::exception& ex) {
+            std::printf("  one-body matrices in %s skipped: %s\n", name, ex.what());
+        }
+    }
+    m1e.report("S, T, V of water (5 basis sets)");
+
     libint2::finalize();
     gtoint::finalize();
 
     long long failed = 0;
     for (const Stats* s : {&basis, &e0, &e0hi, &e1, &c3x0, &c3x1, &c2x0, &c2x1, &erf0,
-                           &erfc0, &erf1}) {
+                           &erfc0, &erf1, &s1e, &t1e, &v1e, &d1e, &m1e}) {
         failed += s->failed;
     }
     std::printf("%s\n", failed == 0 ? "ALL PASSED" : "FAILURES");

@@ -210,7 +210,7 @@
 
       <div class="callout teal">
         <p class="t">このページが扱う範囲</p>
-        <p>gtoint が行うのは、こうして得た<strong>二電子積分の微分を shell 四重項ごとに計算し、libint2 と同じ並びのシェルセットとして返すところ</strong>までです。密度行列を重みとした足し合わせ、同じ原子に載った中心の合計、一電子積分・重なり・核間反発の微分を含む勾配全体の組み立ては、呼び出し側のプログラムが行います（gtoint は一電子積分を提供しません）。呼び出し側での縮約の例は<a href="#usage">第8節</a>、微分前の通常ERIの計算法は<a href="phmd_method.html">PH+MD のページ</a>で解説しています。</p>
+        <p>gtoint が行うのは、こうして得た<strong>二電子積分の微分を shell 四重項ごとに計算し、libint2 と同じ並びのシェルセットとして返すところ</strong>までです。密度行列を重みとした足し合わせ、同じ原子に載った中心の合計、一電子積分・重なり・核間反発の微分を含む勾配全体の組み立ては、呼び出し側のプログラムが行います（重なり・運動エネルギー・核引力の積分とその微分は、同じ shift-and-fold を使う gtoint の一電子積分エンジンで計算できます）。呼び出し側での縮約の例は<a href="#usage">第8節</a>、微分前の通常ERIの計算法は<a href="phmd_method.html">PH+MD のページ</a>で解説しています。</p>
       </div>
     </div>
   </div>
@@ -607,7 +607,7 @@
 
   <p class="section-label" id="usage">8 · usage</p>
   <h2 class="big">呼び出し側で、シェルセットを勾配へ縮約する</h2>
-  <p class="intro">解析勾配で最終的に欲しいのは、各原子についての x・y・z の値です。gtoint は微分シェルセットを返すだけなので、密度から決まる重みを掛けて原子ごとに足し合わせるのは呼び出し側です。付属の <code>examples/two_electron_derivatives.cpp</code> は、固定した密度行列 D の二電子エネルギーについて、この縮約を行う例です。</p>
+  <p class="intro">解析勾配で最終的に欲しいのは、各原子についての x・y・z の値です。gtoint は微分シェルセットを返すだけなので、密度から決まる重みを掛けて原子ごとに足し合わせるのは呼び出し側です。付属の <code>examples/two_electron_derivatives.cpp</code> は、固定した密度行列 D の二電子エネルギーについて、この縮約を行う例です（一電子積分については <code>examples/one_electron_derivatives.cpp</code>）。</p>
   <div class="calc">
     <div class="calc-head"><span class="calc-num">Σ</span><h3>例：固定密度の二電子エネルギーの勾配</h3></div>
     <div class="calc-body">

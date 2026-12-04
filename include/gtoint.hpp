@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// gtoint: integrals over Gaussian-type orbitals -- two-electron repulsion
-// integrals and their first and second derivatives with respect to nuclear
-// coordinates, computed with Pople-Hehre + McMurchie-Davidson (PH+MD)
-// kernels and Rys quadrature, behind a libint2-compatible interface.
+// gtoint: integrals over Gaussian-type orbitals behind a libint2-compatible
+// interface --
+//   * two-electron repulsion integrals, computed with Pople-Hehre +
+//     McMurchie-Davidson (PH+MD) kernels and Rys quadrature,
+//   * one-electron integrals (overlap, kinetic energy, attraction by point
+//     charges), computed with the McMurchie-Davidson scheme,
+// and their first and second derivatives with respect to nuclear coordinates.
 //
 //   #include <gtoint.hpp>
 //   gtoint::initialize();
@@ -11,6 +14,10 @@
 //   gtoint::Engine eng(gtoint::Operator::coulomb, obs.max_nprim(), obs.max_l(), 1);
 //   const auto& buf = eng.compute(obs[s1], obs[s2], obs[s3], obs[s4]);
 //   // buf[0..11]: d/dA_x .. d/dD_z shell sets
+//
+//   gtoint::Engine v(gtoint::Operator::nuclear, obs.max_nprim(), obs.max_l());
+//   v.set_params(gtoint::make_point_charges(atoms));
+//   const auto& vbuf = v.compute(obs[s1], obs[s2]);
 //   gtoint::finalize();
 
 #pragma once

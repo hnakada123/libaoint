@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Timing of gtoint vs libint2: all symmetry-unique shell quartets of a
-// molecule, plain integrals and first derivatives (single thread).
+// Timing of gtoint vs libint2 (single thread): the one-body operators
+// overlap, kinetic and nuclear over all shell pairs s1 >= s2, then the
+// two-electron integrals over all symmetry-unique shell quartets, plain
+// integrals and first derivatives.
 //
 //   bench_vs_libint2 [basis] [xyz-file] [deriv_order_max]
 //
@@ -10,6 +12,7 @@
 #include <gtoint.hpp>
 #include <libint2.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -42,6 +45,59 @@ double run(Engine& eng, const Basis& bs, double& checksum)
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// All shell pairs s1 >= s2, repeated until the measurement takes ~0.2 s;
+// returns the seconds of one pass.
+template <class Engine, class Basis>
+double run_pairs(Engine& eng, const Basis& bs, double& checksum)
+{
+    using clock = std::chrono::steady_clock;
+    const std::size_t n = bs.size();
+    double seconds = 0;
+    for (int reps = 1;; reps *= 4) {
+        checksum = 0;
+        const auto t0 = clock::now();
+        for (int r = 0; r < reps; ++r)
+            for (std::size_t s1 = 0; s1 < n; ++s1)
+                for (std::size_t s2 = 0; s2 <= s1; ++s2) {
+                    const auto& buf = eng.compute(bs[s1], bs[s2]);
+                    if (r == 0) checksum += buf[0][0] + buf.back()[0];
+                }
+        seconds = std::chrono::duration<double>(clock::now() - t0).count();
+        if (seconds > 0.2) return seconds / reps;
+    }
+}
+
+template <class LAtoms, class MAtoms, class LBasis, class MBasis>
+void one_body(const LAtoms& la, const MAtoms& ma, const LBasis& lb, const MBasis& mb)
+{
+    const char* names[3] = {"overlap", "kinetic", "nuclear"};
+    const libint2::Operator lops[3] = {libint2::Operator::overlap, libint2::Operator::kinetic,
+                                       libint2::Operator::nuclear};
+    const gtoint::Operator mops[3] = {gtoint::Operator::overlap, gtoint::Operator::kinetic,
+                                      gtoint::Operator::nuclear};
+    const int lmax = static_cast<int>(mb.max_l());
+    for (int o = 0; o < 3; ++o) {
+        for (int d = 0; d <= 2 && lmax <= gtoint::max_am(d); ++d) {
+            gtoint::Engine me(mops[o], mb.max_nprim(), lmax, d);
+            if (o == 2) me.set_params(gtoint::make_point_charges(ma));
+            double cl = 0, cm = 0;
+            const double tm = run_pairs(me, mb, cm);
+            // libint2 for comparison where this build has the integrals
+            if (d <= LIBINT2_DERIV_ONEBODY_ORDER && lmax <= LIBINT2_MAX_AM_default) {
+                libint2::Engine le(lops[o], lb.max_nprim(), lmax, d);
+                if (o == 2) le.set_params(libint2::make_point_charges(la));
+                const double tl = run_pairs(le, lb, cl);
+                std::printf("%s deriv %d: libint2 %.3f ms   gtoint %.3f ms   (gtoint/libint2 = %.2f)"
+                            "  checksums %.10e / %.10e\n",
+                            names[o], d, tl * 1e3, tm * 1e3, tm / tl, cl, cm);
+            } else {
+                std::printf("%s deriv %d: gtoint %.3f ms   (%u shell sets per pair)\n", names[o],
+                            d, tm * 1e3, me.nshellsets());
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -64,6 +120,7 @@ int main(int argc, char** argv)
     gtoint::BasisSet mb(name, ma);
     std::printf("%s: %zu shells, %ld functions, max l %zu\n", name.c_str(), mb.size(), mb.nbf(),
                 mb.max_l());
+    one_body(la, ma, lb, mb);
     const double prec = 1e-15;  // practically no screening in either library
     for (int d = 0; d <= dmax; ++d) {
         if (static_cast<int>(lb.max_l()) > (d == 0 ? LIBINT2_MAX_AM_eri : LIBINT2_MAX_AM_eri1)) {

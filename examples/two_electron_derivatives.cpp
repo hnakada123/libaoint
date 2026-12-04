@@ -10,14 +10,15 @@
 //   two_electron_derivatives [basis-name] [file.xyz]
 //
 // Without arguments: water / 6-31G* (read from the basis library if
-// available, otherwise from the copy embedded below).
+// available, otherwise from the copy embedded in example_common.hpp).
+
+#include "example_common.hpp"
 
 #include <gtoint.hpp>
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
 #include <fstream>
 #include <random>
 #include <sstream>
@@ -26,62 +27,13 @@
 
 namespace {
 
-// 6-31G* for H and O (Basis Set Exchange, CC-BY-4.0; Hehre, Ditchfield,
-// Pople, J. Chem. Phys. 56, 2257 (1972); Hariharan, Pople, Theor. Chim.
-// Acta 28, 213 (1973)).
-const char* kEmbedded631gs = R"(****
-H     0
-S   3   1.00
-     18.7311370              0.03349460
-      2.8253937              0.23472695
-      0.6401217              0.81375733
-S   1   1.00
-      0.1612778              1.0000000
-****
-O     0
-S   6   1.00
-   5484.6717000              0.0018311
-    825.2349500              0.0139501
-    188.0469600              0.0684451
-     52.9645000              0.2327143
-     16.8975700              0.4701930
-      5.7996353              0.3585209
-SP   3   1.00
-     15.5396160             -0.1107775              0.0708743
-      3.5999336             -0.1480263              0.3397528
-      1.0137618              1.1307670              0.7271586
-SP   1   1.00
-      0.2700058              1.0000000              1.0000000
-D   1   1.00
-      0.8000000              1.0000000
-****
-)";
-
-const char* kWaterXyz = "3\nwater\nO 0.000 0.000 0.117\nH 0.000 0.757 -0.469\nH 0.000 -0.757 -0.469\n";
+using example::kWaterXyz;
+using example::make_basis;
 
 struct System {
     std::vector<gtoint::Atom> atoms;
     gtoint::BasisSet basis;
 };
-
-gtoint::BasisSet make_basis(const std::string& name, const std::vector<gtoint::Atom>& atoms)
-{
-    try {
-        return gtoint::BasisSet(name, atoms, true);
-    } catch (const std::exception&) {
-        if (name != "6-31g*") throw;
-    }
-    // fall back to the embedded copy
-    const auto file = std::filesystem::temp_directory_path() / "gtoint_example_6-31gs.g94";
-    {
-        std::ofstream os(file);
-        os << kEmbedded631gs;
-    }
-    // Pople basis: Cartesian d, as libint2 / Gaussian
-    auto lib = gtoint::BasisSet::read_g94_basis_library(file.string(), true);
-    std::filesystem::remove(file);
-    return gtoint::BasisSet(atoms, lib, name);
-}
 
 // unique quartets s1 >= s2, s3 >= s4, (s1 s2) >= (s3 s4) and their degeneracy
 template <class F>

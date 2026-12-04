@@ -27,3 +27,5 @@
 
 数値例を再現するスクリプトは [`../tools/doc_examples/`](../tools/doc_examples/)、
 生成器と再生成の手順は [`../tools/README.md`](../tools/README.md) にあります。
+上の解説は二電子積分（ERI）のものです。一電子積分（重なり・運動エネルギー・核引力）の計算方法は
+[`../src/engine/README.md`](../src/engine/README.md) の「一電子積分」の節にまとめています。

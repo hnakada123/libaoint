@@ -1,9 +1,11 @@
 # gtoint
 
-**gtoint** は、ガウス型軌道（GTO）の積分ライブラリです。二電子反発積分（ERI）と、その
-原子核座標での一次・二次微分を、PH+MD（Pople–Hehre 回転 + McMurchie–Davidson）生成カーネルと
-Rys 求積法で計算し、[libint2](https://github.com/evaleev/libint) と同じ C++ インターフェース
+**gtoint** は、ガウス型軌道（GTO）の積分ライブラリです。二電子反発積分（ERI）と一電子積分
+（重なり・運動エネルギー・核引力）、およびそれらの原子核座標での一次・二次微分を計算し、
+[libint2](https://github.com/evaleev/libint) と同じ C++ インターフェース
 （`Shell` / `BasisSet` / `Engine` / `Operator` / `BraKet`）で提供します。
+ERI は PH+MD（Pople–Hehre 回転 + McMurchie–Davidson）生成カーネルと Rys 求積法、
+一電子積分は McMurchie–Davidson 法で計算します。
 
 ```cpp
 #include <gtoint.hpp>
@@ -13,6 +15,10 @@ gtoint::BasisSet obs("cc-pvdz", atoms);                     // libint2 と同じ
 gtoint::Engine eri(gtoint::Operator::coulomb, obs.max_nprim(), obs.max_l(), /*deriv_order=*/1);
 const auto& buf = eri.compute(obs[s1], obs[s2], obs[s3], obs[s4]);
 // buf[0..11] : d/dA_x, d/dA_y, ..., d/dD_z の (s1 s2|s3 s4) シェルセット
+
+gtoint::Engine nuc(gtoint::Operator::nuclear, obs.max_nprim(), obs.max_l());
+nuc.set_params(gtoint::make_point_charges(atoms));          // 核引力には点電荷（原子核）を渡す
+const auto& vbuf = nuc.compute(obs[s1], obs[s2]);           // vbuf[0] : (s1|V|s2)
 gtoint::finalize();
 ```
 
@@ -23,32 +29,42 @@ libint2 用に書かれたコードは、`include/gtoint/compat` をインクル
 
 | 項目 | 対応 |
 |---|---|
-| 演算子 | `Operator::coulomb`（1/r₁₂）、`erf_coulomb`、`erfc_coulomb`（ω はパラメータで指定） |
-| ブラケット | `xx_xx`（4 中心）、`xs_xx`・`xx_xs`（3 中心）、`xs_xs`（2 中心） |
-| 微分次数 | 0、1、2（原子核座標＝シェル中心での幾何微分） |
+| 二電子演算子 | `Operator::coulomb`（1/r₁₂）、`erf_coulomb`、`erfc_coulomb`（ω はパラメータで指定） |
+| 一電子演算子 | `Operator::overlap`、`kinetic`（−½∇²）、`nuclear`（点電荷のポテンシャル −Σ_c q_c/\|r − C_c\|。電荷は `set_params(make_point_charges(atoms))` などで指定） |
+| ブラケット | 二電子：`xx_xx`（4 中心）、`xs_xx`・`xx_xs`（3 中心）、`xs_xs`（2 中心）。一電子：`x_x` |
+| 微分次数 | 0、1、2（原子核座標＝シェル中心での幾何微分。`nuclear` では点電荷の位置での微分も返す） |
 | 最大角運動量 | 微分 0: l ≤ 6（i）、微分 1: l ≤ 5（h）、微分 2: l ≤ 4（g） |
 | 基底関数 | Cartesian / 実球面調和関数（シェルごとに `pure` を指定） |
 
 出力の規約はすべて libint2（既定ビルド）と同じです。
 
-* シェルセットは (bra1, bra2, ket1, ket2) の関数添字についての行優先配列。単位シェルの次元は 1。
+* シェルセットは (bra1, bra2, ket1, ket2)（一電子積分では (bra, ket)）の関数添字についての
+  行優先配列。単位シェルの次元は 1。
 * Cartesian 成分は CCA 順（xx, xy, xz, yy, yz, zz, …）で、全成分が xˡ 成分の規格化を共有。
   球面調和関数は m = −l, …, +l 順（p も `pure=true` なら y, z, x）。
 * `deriv_order=1` は 3N 個（N = 単位シェル以外の中心数: 4, 3, 2）のシェルセットを
   (中心, 軸) 順に、`deriv_order=2` は 3N(3N+1)/2 個を同じ 3N 座標についての
   ヘッセ行列の上三角（対角含む、行優先）の順に返す（4 中心で 12 / 78 個）。
+* 一電子積分の微分も同じ並びで、`overlap`・`kinetic` は N = 2（6 / 21 個）。`nuclear` は点電荷の位置も
+  微分の対象なので、中心は (bra, ket, 電荷 0, 電荷 1, …) の N = 2 + 電荷数になる。bra・ket のシェルセットは
+  電荷を固定したシェル中心での微分、電荷のシェルセットはその電荷の位置での微分。原子核座標での微分は、
+  その原子に載っているシェルの分と、その原子核の電荷の分を呼び出し側で足す
+  （`examples/one_electron_derivatives.cpp`）。
 * `Shell` のコンストラクタは libint2 と同様に原始関数の規格化を係数に取り込み、縮約を単位規格化する。
 * `BasisSet(name, atoms)` は libint2 と同じ Gaussian94 形式の基底ライブラリ（`<name>.g94`）を読み、
   SP シェルの分割、`aug-cc-pVXZ` の合成、Pople 系基底の Cartesian d の規約も libint2 と同じ。
 
 ### libint2 との違い
 
-* 一電子演算子と、coulomb / erf_coulomb / erfc_coulomb 以外の二電子演算子は未実装
+* 上の表以外の演算子（多極子 `emultipole*`、`erf_nuclear`、`delta`、`cgtg` など）は未実装
   （名前は宣言してあり、`Engine` の構築時に `std::invalid_argument`）。
+* `nuclear` の二次微分のうち、異なる 2 つの点電荷の座標についてのシェルセットは恒等的に 0 で、
+  そのポインタはすべて共通の 1 つのゼロ配列を指す。
 * 一般縮約シェル（`contr.size() > 1`）は不可（`BasisSet` は libint2 と同じく 1 縮約ずつに分割する）。
 * Cartesian / 球面の並び順は "standard" のみ。
 * `max_nprim` による上限はなく、値は互換性のためだけに保持する。
-* `precision` は原始関数対のスクリーニング（|c_a c_b| e^{−μ|AB|²} < precision の対を省く）に使う。
+* `precision` は二電子積分の原始関数対のスクリーニング（|c_a c_b| e^{−μ|AB|²} < precision の対を省く）に使う
+  （一電子積分はスクリーニングしない）。
   `compute2` に渡した `ShellPair` は、原始関数対が全部スクリーニングされた場合に
   `results()[0] == nullptr` を返すためだけに使う。それ以外で `nullptr` は返さない。
 * 独自拡張：`Engine::set_rys_mode(gtoint::RysMode::hrr)` — Rys で計算する四重項
@@ -75,6 +91,12 @@ libint2 用に書かれたコードは、`include/gtoint/compat` をインクル
   最も l の大きい中心（l+1, l+2 の四重項が最も高価な中心）の分は計算せずに他の中心から求める。
 * 原始関数対のスクリーニングは libint2 と同じく `precision` 基準（係数を見ない固定閾値
   μ|AB|² > 30 では、高角運動量の締まった原始関数で最大 ~1e-10 の誤差が出るため）。
+* **一電子積分** — McMurchie–Davidson 法。重なりと運動エネルギーは一次元の重なり積分の漸化式から、
+  核引力は Hermite 展開係数と Hermite Coulomb 積分 R_tuv（Boys 関数）から計算する。点電荷は SIMD の
+  レーンに 1 個ずつ載せて 4 個ずつ処理し、積分そのものでは R_tuv を全電荷について足してから縮約する。
+  微分は ERI と同じ shift-and-fold。重なりと運動エネルギーは並進不変性（∂/∂B = −∂/∂A）により
+  l の小さい方の中心だけを微分する。核引力は 2 つのシェル中心を両方微分し、点電荷の位置での微分は
+  その電荷の寄与 V_c についての並進不変性（∂V_c/∂C = −(∂/∂A + ∂/∂B)V_c）から求める。
 
 ### 由来
 
@@ -147,10 +169,10 @@ target_link_libraries(myapp PRIVATE gtoint::gtoint)
 
 | テスト | 内容 |
 |---|---|
-| `test_api` | API の振る舞い（シェルセット数、例外、prescale、erf/erfc、単位シェル、g94 読み込み、マルチスレッド、対データキャッシュの安全性等） |
+| `test_api` | API の振る舞い（シェルセット数、例外、prescale、erf/erfc、単位シェル、一電子演算子と点電荷、g94 読み込み、マルチスレッド、対データキャッシュの安全性等） |
 | `test_rys_quadrature` | Rys 多項式の根・重みが、独立に計算した Boys 関数のモーメントを再現すること（全 N・全区間境界）。ctest 名は `rys_quadrature_moments` |
-| `test_derivatives` | 一次・二次微分と有限差分の一致、並進不変性、置換対称性、`xs_xx`↔`xx_xs` |
-| `test_reference` | 独立に実装した 4 倍精度（`__float128`）McMurchie–Davidson 参照値との比較（i 殻、h の一次微分、g の二次微分を含む） |
+| `test_derivatives` | 一次・二次微分と有限差分の一致、並進不変性、置換対称性、`xs_xx`↔`xx_xs`。一電子積分は点電荷の位置での微分も含めた有限差分、並進不変性、bra/ket の対称性、電荷についての加法性 |
+| `test_reference` | 独立に実装した 4 倍精度（`__float128`）McMurchie–Davidson 参照値との比較（i 殻、h の一次微分、g の二次微分を含む。一電子積分も同じ範囲） |
 | `test_vs_libint2` | 実物の libint2 と全要素比較（libint2 が見つかったときのみ） |
 
 ### libint2 2.13.1 との比較（`test_vs_libint2`）
@@ -166,16 +188,21 @@ target_link_libraries(myapp PRIVATE gtoint::gtoint)
 | 3 中心 ERI / 一次微分 | 3.9×10⁴ / 2.4×10⁵ | 1.5×10⁻¹³ / 3.2×10⁻¹² |
 | 2 中心 ERI（l ≤ 6）/ 一次微分（l ≤ 5） | 4.7×10³ / 1.4×10⁴ | 1.2×10⁻¹² / 9.4×10⁻¹³ |
 | erf_coulomb / erfc_coulomb（ω = 0.4）、erf 一次微分 | 1.1×10⁵ / 9.9×10⁴ / 9.7×10⁴ | 1.7×10⁻¹³ / 8.5×10⁻¹³ / 2.8×10⁻¹³ |
+| 重なり / 運動エネルギー / 核引力（l ≤ 5。核引力は点電荷 1〜6 個） | 9.0×10³ / 8.3×10³ / 8.1×10³ | 2.0×10⁻¹⁵ / 2.2×10⁻¹⁴ / 9.6×10⁻¹² |
+| 水分子の S・T・V 行列（sto-3g, 6-31g*, cc-pvdz, cc-pvtz, aug-cc-pvdz） | 1.8×10⁴ | 3.1×10⁻¹³ |
 | `BasisSet`（sto-3g, 6-31g*, 6-311g**, cc-pvdz, cc-pvtz, aug-cc-pvdz, def2-svp） | 殻・係数 411 項目 | 2.7×10⁻¹⁵ |
 
 h 殻が関わる比較で差が 10⁻¹⁰ 程度になるのは、下の 4 倍精度参照値で調べると
 **両ライブラリとも**倍精度での誤差がこの程度あるため（libint2 側にも最大 1.6×10⁻⁹ の誤差を観測）。
+核引力の差 9.6×10⁻¹² も h 殻を含む要素で、参照値に対する誤差は gtoint 9×10⁻¹⁵、libint2 9.6×10⁻¹² だった。
+一電子積分の微分は、このビルドの libint2 が持っていない（`LIBINT2_DERIV_ONEBODY_ORDER` = 0）ので
+比較していない（下の参照値と有限差分で確認している）。
 
 ### 4 倍精度参照値との比較（`test_reference`）
 
 gtoint・libint2 とは独立に、`__float128` で McMurchie–Davidson 法と Gaussian の中心微分公式を
-実装した参照値（`tests/reference_eri.hpp`）と比べた最大絶対誤差。libint2 では確認できない
-i 殻の ERI、h 殻の一次微分、二次微分もここで確認している。
+実装した参照値（`tests/reference_eri.hpp`、一電子積分は `tests/reference_1e.hpp`）と比べた最大絶対誤差。
+libint2 では確認できない i 殻の ERI、h 殻の一次微分、二次微分、一電子積分の微分もここで確認している。
 
 | 範囲 | 最大絶対誤差 |
 |---|---:|
@@ -185,14 +212,27 @@ i 殻の ERI、h 殻の一次微分、二次微分もここで確認している
 | 二次微分（l ≤ 2 / f 殻を含む / g 殻を含む） | 1.8×10⁻¹² / 6.8×10⁻¹² / 6.5×10⁻¹² |
 | 3 中心の一次・二次微分（l ≤ 4 / l ≤ 3） | 2.7×10⁻¹³ / 3.9×10⁻¹² |
 | 2 中心の ERI（l ≤ 6）・二次微分（l ≤ 4） | 3.0×10⁻¹² / 3.2×10⁻¹² |
+| 重なり：積分（l ≤ 6）/ 一次微分（l ≤ 5）/ 二次微分（l ≤ 4） | 3.3×10⁻¹⁶ / 3.6×10⁻¹⁵ / 5.3×10⁻¹⁵ |
+| 運動エネルギー：同上 | 3.2×10⁻¹⁴ / 4.3×10⁻¹⁴ / 1.2×10⁻¹³ |
+| 核引力：同上（点電荷の位置での微分を含む） | 1.3×10⁻¹³ / 1.5×10⁻¹³ / 5.1×10⁻¹³ |
+
+一電子積分の参照値は、運動エネルギーを対称形 ½⟨∇a|∇b⟩ で、点電荷の位置での微分を R_tuv の添字を上げる式で
+計算しており、ライブラリ側（右側の関数の二階微分、並進不変性）とは別の式になっている。
+並進不変性の和で打ち消し合って小さくなるシェルセット（遠方の点電荷についての二次微分など）は、
+絶対誤差は上の表のままなので、そのシェルセット自身の大きさに対する相対誤差は 10⁻¹²〜10⁻¹¹ 程度になる。
 
 そのほか `test_derivatives` で、一次・二次微分が中心差分（h = 10⁻⁴）と一致すること、置換対称性
 （(ab|cd) = (ba|cd) = (cd|ab)、微分シェルセットの並べ替えを含む）、`xs_xx` と `xx_xs` の一致を、
 `examples/two_electron_derivatives` で固定密度の二電子エネルギーの解析的勾配・ヘッセ行列が
-有限差分と 10⁻⁹ 程度で一致することを確認している。`test_api` には 4 スレッドで `Engine` の
-コピーを並列に使い、逐次計算とビット単位で一致することの確認も含む。
-また、API 層・抜き出した振り分け・Rys・微分ドライバを AddressSanitizer / UndefinedBehaviorSanitizer
-付きでビルドし、`test_api`・`test_derivatives`・`test_reference --quick`・`test_vs_libint2` が通ることを確認している
+有限差分と 10⁻⁹ 程度で一致することを確認している。一電子積分についても、`test_derivatives` で
+一次・二次微分（点電荷の位置での微分を含む）と中心差分の一致、全中心についての和が 0 になること、
+bra と ket の入れ替え、電荷ごとの結果の和との一致を、`examples/one_electron_derivatives` で
+固定密度の一電子エネルギー Σ D(T + V) − Σ W S の勾配・ヘッセ行列が有限差分と 10⁻⁹ 程度で一致することを
+確認している。`test_api` には 4 スレッドで `Engine` のコピーを並列に使い、逐次計算とビット単位で
+一致することの確認も含む。
+また、API 層・抜き出した振り分け・Rys・微分ドライバ・一電子積分のカーネルとドライバを
+AddressSanitizer / UndefinedBehaviorSanitizer 付きでビルドし、`test_api`・`test_derivatives`・
+`test_reference --quick`・`test_vs_libint2` が通ることを確認している
 （生成カーネルは非計装）。動作確認は GCC 16.2 と Clang 23.1（x86-64, AVX2）。
 
 
@@ -232,6 +272,27 @@ AMD Ryzen 7 2700X・GCC 16.2・`-O3 -march=native`。libint2 はシステムの 
   raised/lowered の組の約 5%（ベンゼン cc-pVDZ）。対象の中心をあえて残す選び方も試したが、
   最も高価な中心を省く方が速かった（一次微分 1.44 → 1.49 と悪化）ので採用していない。
 
+### 一電子積分
+
+同じベンチマークで、ベンゼンの全シェル対（s1 ≥ s2）の一電子積分を 1 スレッドで計算した時間
+（核引力の点電荷は原子核 12 個。libint2 のこのビルドには一電子積分の微分がないので、微分は gtoint のみ）：
+
+| 基底 | 演算子 | libint2 | gtoint | 比 (gtoint / libint2) | gtoint 一次微分 | gtoint 二次微分 |
+|---|---|---:|---:|---:|---:|---:|
+| cc-pVDZ | 重なり | 0.46 ms | 0.79 ms | 1.7 | 1.3 ms | 2.8 ms |
+| cc-pVDZ | 運動エネルギー | 0.56 ms | 1.13 ms | 2.0 | 1.7 ms | 3.8 ms |
+| cc-pVDZ | 核引力 | 7.4 ms | 3.6 ms | 0.48 | 20 ms | 81 ms |
+| cc-pVTZ | 重なり | 0.93 ms | 1.80 ms | 1.9 | 3.7 ms | 8.9 ms |
+| cc-pVTZ | 運動エネルギー | 1.17 ms | 2.43 ms | 2.1 | 4.6 ms | 11 ms |
+| cc-pVTZ | 核引力 | 13.7 ms | 8.0 ms | 0.58 | 63 ms | 300 ms |
+
+* 重なりと運動エネルギーは libint2 の約 2 倍の時間がかかる。原始関数対ごとの固定費（指数関数、規格化）と
+  API 層での規格化の変換が大半で、絶対時間は ERI に比べて無視できる大きさなので、これ以上は詰めていない。
+* 核引力は、点電荷を SIMD のレーンに載せて 4 個ずつ処理するので libint2 の約半分の時間で済む。
+* 核引力の微分は点電荷ごとのシェルセットを返すので（電荷 12 個で 1 シェル対あたり一次 42 個、
+  二次 903 個。二次のうち実際に計算するのは 21 + 24 × 12 = 309 個で、残りは共通のゼロ配列）、
+  時間は電荷の数にほぼ比例する。
+
 ## ディレクトリ構成
 
 ```
@@ -239,11 +300,11 @@ include/gtoint.hpp            公開ヘッダ（libint2.hpp 相当）
 include/gtoint/*.h            Shell, BasisSet, Atom, Engine, ShellPair, config
 include/gtoint/compat/        libint2.hpp 互換シム（namespace libint2 = gtoint）
 src/*.cpp                     libint2 互換 API 層（規格化・並び・球面変換・微分の並べ替え）
-src/engine/                   積分エンジン（PH+MD, Rys, shift-and-fold）
+src/engine/                   積分エンジン（PH+MD, Rys, 一電子積分, shift-and-fold）
 src/engine/generated/         生成カーネル・Rys 係数表（tools/ で再生成）
 tools/                        生成器（PH+MD カーネル、回転戻し、Boys 表、Rys 係数表）と解説用スクリプト
 docs/                         解説（html/）、理論メモ、clean-room ノート、由来（PROVENANCE.md）
-tests/                        テスト（4 倍精度参照実装 reference_eri.hpp を含む）
+tests/                        テスト（4 倍精度参照実装 reference_eri.hpp・reference_1e.hpp を含む）
 examples/                     使用例
 benchmarks/                   libint2 との速度比較
 ```

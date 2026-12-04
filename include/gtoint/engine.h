@@ -2,21 +2,31 @@
 //
 // Integral engine with the libint2::Engine interface.
 //
-// Supported: the two-body operators coulomb (1/r12), erf_coulomb
-// (erf(omega r12)/r12) and erfc_coulomb (erfc(omega r12)/r12) for the
-// brakets xx_xx (4-centre), xs_xx / xx_xs (3-centre) and xs_xs (2-centre),
-// with geometrical derivatives of order 0, 1 and 2.  Every other operator
-// is declared for source compatibility with libint2 but rejected at
-// construction with std::invalid_argument.
+// Supported, each with geometrical derivatives of order 0, 1 and 2:
+//   * the two-body operators coulomb (1/r12), erf_coulomb
+//     (erf(omega r12)/r12) and erfc_coulomb (erfc(omega r12)/r12) for the
+//     brakets xx_xx (4-centre), xs_xx / xx_xs (3-centre) and xs_xs
+//     (2-centre);
+//   * the one-body operators overlap, kinetic (-1/2 nabla^2) and nuclear
+//     (the potential -sum_c q_c / |r - C_c| of point charges, set with
+//     set_params(make_point_charges(atoms))) for the braket x_x.
+// Every other operator is declared for source compatibility with libint2 but
+// rejected at construction with std::invalid_argument.
 //
 // Result layout follows libint2:
 //   * each shell set is a row-major array over the functions of
-//     (bra1, bra2, ket1, ket2); a unit shell contributes a dimension of 1;
+//     (bra1, bra2, ket1, ket2) or, for one-body operators, (bra, ket); a
+//     unit shell contributes a dimension of 1;
 //   * deriv_order = 1 yields 3*N shell sets (N = number of non-unit centres:
 //     4, 3 or 2), ordered (centre, axis) with centres in argument order;
 //   * deriv_order = 2 yields 3N(3N+1)/2 shell sets: the upper triangle
 //     (row-major, including the diagonal) of the Hessian with respect to the
-//     same 3N coordinates.
+//     same 3N coordinates;
+//   * for the nuclear operator the positions of the point charges are
+//     differentiated too: the centres are (bra, ket, charge 0, charge 1,
+//     ...), i.e. N = 2 + number of charges.  The shell sets of the bra and
+//     ket centres hold the derivatives at fixed charges; those of a charge
+//     hold the derivatives with respect to its position.
 
 #pragma once
 
@@ -30,6 +40,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace gtoint {
@@ -40,8 +51,8 @@ void initialize(bool verbose = false);
 void finalize();
 bool initialized();
 
-/// Operators of libint2.  Only coulomb, erf_coulomb and erfc_coulomb are
-/// implemented by gtoint.
+/// Operators of libint2.  gtoint implements overlap, kinetic, nuclear,
+/// coulomb, erf_coulomb and erfc_coulomb.
 enum class Operator {
     overlap = 0,
     kinetic,
@@ -146,6 +157,10 @@ public:
     using scalar_type = double;
     using real_t = double;
     using target_ptr_vec = std::vector<const value_type*>;
+    /// Parameters of Operator::nuclear: (charge, position) of every point
+    /// charge, as returned by make_point_charges().
+    using point_charges_type =
+        std::vector<std::pair<scalar_type, std::array<scalar_type, 3>>>;
 
     /// Thrown when a shell's angular momentum exceeds what the engine was
     /// constructed for (max_l) or what gtoint supports.
@@ -176,14 +191,19 @@ public:
     /// Creates an invalid engine; assign a properly constructed one before use.
     Engine();
 
-    /// @param oper        operator (coulomb, erf_coulomb or erfc_coulomb)
+    /// @param oper        operator (overlap, kinetic, nuclear, coulomb,
+    ///                    erf_coulomb or erfc_coulomb)
     /// @param max_nprim   largest number of primitives per shell (accepted
     ///                    for compatibility; gtoint has no such limit)
     /// @param max_l       largest shell angular momentum to be used
     /// @param deriv_order geometrical derivative order (0, 1 or 2)
-    /// @param precision   target precision (used for primitive screening)
-    /// @param params      omega for erf_coulomb / erfc_coulomb
-    /// @param braket      braket layout (default: xx_xx for 2-body operators)
+    /// @param precision   target precision (used for the primitive screening
+    ///                    of two-body integrals; one-body integrals are not
+    ///                    screened)
+    /// @param params      omega for erf_coulomb / erfc_coulomb; the point
+    ///                    charges (point_charges_type) for nuclear
+    /// @param braket      braket layout (default: xx_xx for 2-body
+    ///                    operators, x_x for 1-body operators)
     template <typename Params = double>
     Engine(Operator oper, std::size_t max_nprim, int max_l, int deriv_order = 0,
            scalar_type precision = std::numeric_limits<scalar_type>::epsilon(),
@@ -206,9 +226,10 @@ public:
     ~Engine();
 
     /// Computes the shell sets for 2, 3 or 4 shells, as appropriate for the
-    /// braket: xs_xs takes (bra, ket), xs_xx (bra, ket1, ket2), xx_xs
+    /// braket: x_x and xs_xs take (bra, ket), xs_xx (bra, ket1, ket2), xx_xs
     /// (bra1, bra2, ket), xx_xx (bra1, bra2, ket1, ket2).  Four shells (with
-    /// Shell::unit() in the unit positions) are accepted for every braket.
+    /// Shell::unit() in the unit positions) are accepted for every two-body
+    /// braket.
     template <typename... ShellPack>
     const target_ptr_vec& compute(const Shell& first_shell,
                                   const ShellPack&... rest_of_shells)
@@ -220,7 +241,10 @@ public:
         return compute_n(nargs, shells);
     }
 
-    /// One-body integrals are not provided by gtoint; always throws.
+    /// One-body integrals (overlap, kinetic, nuclear) of the shell pair.
+    /// With deriv_order = 2 and Operator::nuclear the shell sets that mix
+    /// the positions of two different charges vanish identically; their
+    /// pointers all refer to one shared block of zeros.
     const target_ptr_vec& compute1(const Shell& s1, const Shell& s2);
 
     /// Two-body integrals of the 4 shells (unit shells in unit positions).
@@ -250,13 +274,17 @@ public:
     Engine& set(Operator oper);
     Engine& set(BraKet braket);
 
-    /// Sets the operator parameters: the range-separation parameter omega
-    /// for erf_coulomb / erfc_coulomb; ignored for other operators.
+    /// Sets the operator parameters: a number is the range-separation
+    /// parameter omega of erf_coulomb / erfc_coulomb, a point_charges_type
+    /// the point charges of nuclear.  Each kind is kept until it is set
+    /// again; parameters of any other type are ignored.
     template <typename Params>
     Engine& set_params(const Params& params)
     {
         if constexpr (std::is_arithmetic_v<Params>) {
             omega_ = static_cast<scalar_type>(params);
+        } else if constexpr (std::is_convertible_v<const Params&, point_charges_type>) {
+            set_point_charges(params);
         }
         return *this;
     }
@@ -283,15 +311,25 @@ public:
     int max_l() const { return max_l_; }
     std::size_t max_nprim() const { return max_nprim_; }
     scalar_type omega() const { return omega_; }
+    /// The point charges used by Operator::nuclear.
+    const point_charges_type& point_charges() const { return charges_; }
 
     /// Number of 1-body/2-body operator components (always 1 here).
     unsigned int nopers() const { return 1; }
+
+    /// Number of operator parameter sets, as in libint2: the number of
+    /// point charges for nuclear, 1 otherwise.
+    unsigned int nparams() const
+    {
+        return oper_ == Operator::nuclear ? static_cast<unsigned int>(charges_.size()) : 1;
+    }
 
     /// libint2 prints profiling data here; gtoint has none.
     void print_timers() const {}
 
 private:
     void validate_configuration() const;
+    void set_point_charges(point_charges_type charges);
     const target_ptr_vec& compute_n(std::size_t nargs, const Shell* const* shells);
     const target_ptr_vec& compute2_impl(const Shell& bra1, const Shell& bra2,
                                         const Shell& ket1, const Shell& ket2,
@@ -307,6 +345,7 @@ private:
     scalar_type omega_ = 0;
     scalar_type prescale_ = 1;
     RysMode rys_mode_ = RysMode::automatic;
+    point_charges_type charges_;
 
     std::vector<value_type> storage_;
     target_ptr_vec targets_;

@@ -4,8 +4,10 @@
 
 #pragma once
 
+#include <array>
 #include <iosfwd>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gtoint {
@@ -37,5 +39,19 @@ std::string atomic_number_to_element(int Z);
 /// with coordinates converted to Bohr.
 std::vector<Atom> read_dotxyz(std::istream& is,
                               double bohr_to_angstrom = 1.0 / angstrom_to_bohr);
+
+/// Converts atoms to point charges (atomic number, position): the parameters
+/// of Operator::nuclear, see Engine::set_params.
+inline std::vector<std::pair<double, std::array<double, 3>>> make_point_charges(
+    const std::vector<Atom>& atoms)
+{
+    std::vector<std::pair<double, std::array<double, 3>>> charges;
+    charges.reserve(atoms.size());
+    for (const auto& atom : atoms) {
+        charges.emplace_back(static_cast<double>(atom.atomic_number),
+                             std::array<double, 3>{{atom.x, atom.y, atom.z}});
+    }
+    return charges;
+}
 
 }  // namespace gtoint

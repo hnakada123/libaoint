@@ -90,7 +90,9 @@ add_library(gtoint
   src/solid_harmonics.cpp
   src/engine/derivative_shift.cpp
   src/engine/eri_quartet.cpp
+  src/engine/md_1e.cpp
   src/engine/md_eri_helpers.cpp
+  src/engine/one_electron.cpp
   src/engine/rys_eri.cpp
   src/engine/rys_quad.cpp
   ${GTOINT_ENGINE_GENERATED}

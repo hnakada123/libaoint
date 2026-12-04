@@ -43,9 +43,11 @@
 <div class="wrap">
 <header>
   <h1>gtoint ドキュメント</h1>
-  <p class="lede">gtoint は、ガウス型軌道（GTO）の二電子反発積分（ERI）と、その原子核座標での一次・二次微分を
-  PH+MD 生成カーネルと Rys 求積法で計算し、libint2 と同じ C++ インターフェースで提供するライブラリです。
-  ここでは、その計算方法を順に解説します。使い方は <a href="../../README.md">README</a> を参照してください。</p>
+  <p class="lede">gtoint は、ガウス型軌道（GTO）の二電子反発積分（ERI）と一電子積分（重なり・運動エネルギー・核引力）、
+  およびそれらの原子核座標での一次・二次微分を計算し、libint2 と同じ C++ インターフェースで提供するライブラリです。
+  ここでは、ERI の計算方法（PH+MD 生成カーネルと Rys 求積法）と微分の求め方を順に解説します。
+  一電子積分の計算方法は <a href="../../src/engine/README.md">src/engine/README.md</a> に、
+  使い方は <a href="../../README.md">README</a> にあります。</p>
 </header>
 
 <h2>二電子積分の計算経路</h2>

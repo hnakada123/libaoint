@@ -5,8 +5,11 @@
 #                     Boys function (ctest name rys_quadrature_moments)
 #   test_derivatives  finite differences of the analytic derivatives,
 #                     translational invariance, permutational symmetry
+#                     (two-electron and one-electron integrals)
 #   test_reference    comparison with an independent __float128
-#                     McMurchie-Davidson reference (GCC/Clang + libquadmath)
+#                     McMurchie-Davidson reference (GCC/Clang + libquadmath),
+#                     two-electron (reference_eri.hpp) and one-electron
+#                     (reference_1e.hpp)
 #   test_vs_libint2   element-by-element comparison with the real libint2
 #                     (only when libint2 is found)
 
