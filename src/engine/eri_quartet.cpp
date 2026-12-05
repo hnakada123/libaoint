@@ -3303,7 +3303,8 @@ bool use_f_phmd_kernels_for_quartet(
 // not range-separation aware, so erf-attenuated integrals go through Rys.
 bool use_phmd_quartet(const QuartetConfig& config, const std::array<int, 4>& l)
 {
-    if (config.omega != 0.0) return false;
+    if (config.omega != 0.0 || config.kernel != nullptr) return false;
+    if (std::max(std::max(l[0], l[1]), std::max(l[2], l[3])) > kEngineMaxL) return false;
     const PhmdCanon cn = canonicalize_phmd(l);
     const bool quartet_has_f_sh = std::max(std::max(l[0], l[1]), std::max(l[2], l[3])) >= 3;
     const bool enable_f_phmd_kernels =
@@ -3432,10 +3433,18 @@ void compute_cartesian_quartet(
     const md_eri::Shell& d,
     double* out)
 {
+    if (config.kernel != nullptr) {
+        compute_quartet_general(*config.kernel, config.precision, a, b, c, d, out);
+        return;
+    }
     if (std::max(std::max(a.l, b.l), std::max(c.l, d.l)) > kEngineMaxL) {
-        throw std::length_error(
-            "gtoint: shell angular momentum exceeds the engine limit " +
-            std::to_string(kEngineMaxL));
+        // beyond the optimized kernels: the same operator on the general path
+        static thread_local TwoBodyKernel coulomb_kernel;
+        coulomb_kernel.terms.assign(
+            1, config.omega != 0.0 ? KernelTerm{KernelKind::erf_coulomb, 1.0, config.omega}
+                                   : KernelTerm{KernelKind::coulomb, 1.0, 0.0});
+        compute_quartet_general(coulomb_kernel, config.precision, a, b, c, d, out);
+        return;
     }
     // The PH+MD value kernels are not range-separation aware, so erf-attenuated integrals go
     // through Rys.
@@ -3453,25 +3462,34 @@ void compute_cartesian_quartet(
 const double* cartesian_component_corrections(int l)
 {
     static const auto table = [] {
-        // cart_comp_corr's factorial table covers l <= kMaxAngularMomentum
-        std::array<std::array<double, md_eri::kMaxCartesian>,
-                   md_eri::kMaxAngularMomentum + 1> t{};
+        std::array<std::array<double, md_eri::kMaxShellCartesian>, kGeneralMaxL + 1> t{};
+        // (2n - 1)!!
+        const auto odd_factorial = [](int n) {
+            double f = 1.0;
+            for (int k = 2 * n - 1; k > 1; k -= 2) f *= k;
+            return f;
+        };
         for (int ll = 0; ll < static_cast<int>(t.size()); ++ll) {
-            int idx = 0;
+            std::size_t idx = 0;
             for (int lx = ll; lx >= 0; --lx) {
                 for (int ly = ll - lx; ly >= 0; --ly) {
                     const int lz = ll - lx - ly;
-                    if (idx < md_eri::kMaxCartesian) {
-                        t[static_cast<std::size_t>(ll)][static_cast<std::size_t>(idx)] =
-                            (ll >= 2) ? cart_comp_corr(lx, ly, lz) : 1.0;
+                    double corr = 1.0;
+                    if (ll > md_eri::kMaxAngularMomentum) {
+                        // beyond cart_comp_corr's factorial table: the same
+                        // ratio from double factorials
+                        corr = std::sqrt(odd_factorial(ll) / (odd_factorial(lx) * odd_factorial(ly) *
+                                                              odd_factorial(lz)));
+                    } else if (ll >= 2) {
+                        corr = cart_comp_corr(lx, ly, lz);
                     }
-                    ++idx;
+                    t[static_cast<std::size_t>(ll)][idx++] = corr;
                 }
             }
         }
         return t;
     }();
-    if (l < 0 || l > md_eri::kMaxAngularMomentum) {
+    if (l < 0 || l > kGeneralMaxL) {
         throw std::out_of_range("gtoint: Cartesian corrections requested for unsupported l");
     }
     return table[static_cast<std::size_t>(l)].data();
@@ -3655,7 +3673,7 @@ const DerivativeFoldedShiftTerm* shift_term(
 // per quartet instead of rebuilding both for every centre and axis.
 const DerivativeFoldedShiftSource& fold_tables(int l, int axis)
 {
-    constexpr int kL = kEngineMaxL;
+    constexpr int kL = kGeneralMaxL;
     static std::array<std::array<DerivativeFoldedShiftSource, 3>, kL> cache;
     static std::array<std::array<std::once_flag, 3>, kL> once;
     const auto ls = static_cast<std::size_t>(l);
@@ -3705,11 +3723,11 @@ void compute_cartesian_quartet_deriv1(
                       out[static_cast<std::size_t>(3 * center + axis)] + size, 0.0);
         }
         const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
-        if (shell.l + 1 > kEngineMaxL) {
+        if (shell.l + 1 > kGeneralMaxL) {
             throw std::length_error(
                 "gtoint: ERI derivative of angular momentum " + std::to_string(shell.l) +
                 " requires l+1 support beyond the engine limit " +
-                std::to_string(kEngineMaxL));
+                std::to_string(kGeneralMaxL));
         }
         const int nvariant = (shell.l == 0) ? 1 : 2;  // no lowered s shell
         for (int variant = 0; variant < nvariant; ++variant) {
@@ -3756,11 +3774,11 @@ void compute_cartesian_quartet_deriv2(
     for (int center = 0; center < 4; ++center) {
         if ((center_mask & (1u << center)) == 0) continue;
         const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
-        if (shell.l + 2 > kEngineMaxL) {
+        if (shell.l + 2 > kGeneralMaxL) {
             throw std::length_error(
                 "gtoint: ERI second derivative of angular momentum " +
                 std::to_string(shell.l) + " requires l+2 support beyond the engine limit " +
-                std::to_string(kEngineMaxL));
+                std::to_string(kGeneralMaxL));
         }
         for (int v = 0; v < 2; ++v) {
             if (v == 1 && shell.l == 0) continue;

@@ -12,6 +12,10 @@
 #                     (reference_1e.hpp)
 #   test_vs_libint2   element-by-element comparison with the real libint2
 #                     (only when libint2 is found)
+#   test_utilities_vs_libint2  the utility headers (DIIS, SOAD, density-
+#                     fitting basis generator, Molden export, core-integral
+#                     evaluators, ...) against libint2's (only when libint2
+#                     is found; libint2 brings Eigen)
 #   test_libint2_api  libint2 API conformance: one source, written against
 #                     <libint2.hpp> / namespace libint2 only, built against
 #                     gtoint's shim (ctest name libint2_api) and, when
@@ -21,8 +25,19 @@
 #                     expected values are libint2's behaviour
 
 find_package(Threads REQUIRED)
+# The headers that work with matrices (diis.h, soad_fock.h, dfbs_generator.h,
+# lcao/molden.h, pivoted_cholesky.h) need Eigen, as libint2's do; without
+# Eigen their checks in test_api and test_libint2_api are left out.
+find_package(Eigen3 CONFIG QUIET)
+if(NOT TARGET Eigen3::Eigen)
+  message(STATUS "gtoint: Eigen not found, the checks of the Eigen-based headers are left out")
+endif()
+
 add_executable(test_api test_api.cpp)
 target_link_libraries(test_api PRIVATE gtoint::gtoint Threads::Threads)
+if(TARGET Eigen3::Eigen)
+  target_link_libraries(test_api PRIVATE Eigen3::Eigen)
+endif()
 add_test(NAME api COMMAND test_api)
 
 # Rys roots/weights against an independent Boys function (run it after
@@ -62,6 +77,9 @@ endif()
 # has to happen before the first Engine is made.
 add_executable(test_libint2_api test_libint2_api.cpp)
 target_link_libraries(test_libint2_api PRIVATE gtoint::libint2_compat)
+if(TARGET Eigen3::Eigen)
+  target_link_libraries(test_libint2_api PRIVATE Eigen3::Eigen)
+endif()
 add_test(NAME libint2_api COMMAND test_libint2_api)
 add_test(NAME libint2_api_gaussian_ordering COMMAND test_libint2_api gaussian-ordering)
 
@@ -73,6 +91,10 @@ if(Libint2_FOUND)
   target_link_libraries(test_vs_libint2 PRIVATE gtoint::gtoint Libint2::cxx)
   add_test(NAME vs_libint2 COMMAND test_vs_libint2)
   set_tests_properties(vs_libint2 PROPERTIES TIMEOUT 3600)
+
+  add_executable(test_utilities_vs_libint2 test_utilities_vs_libint2.cpp)
+  target_link_libraries(test_utilities_vs_libint2 PRIVATE gtoint::gtoint Libint2::cxx)
+  add_test(NAME utilities_vs_libint2 COMMAND test_utilities_vs_libint2)
 
   # The same source against the real libint2: nothing of gtoint is used.
   add_executable(test_libint2_api_reference test_libint2_api.cpp)

@@ -101,11 +101,19 @@ std::string atomic_number_to_element(int Z)
     return kElementSymbols[static_cast<std::size_t>(Z)];
 }
 
-std::vector<Atom> read_dotxyz(std::istream& is, double bohr_to_angstrom)
+namespace {
+
+using UnitCell = std::array<std::array<double, 3>, 3>;
+
+// The .xyz reader.  With `cell`, the lines after the comment hold, besides
+// the atoms, the three unit cell vectors: lines with the labels AA, BB and
+// CC (in any case) in place of an element symbol.
+std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCell* cell)
 {
+    const std::string who = cell != nullptr ? "gtoint::read_dotxyz_pbc" : "gtoint::read_dotxyz";
     std::string line;
     if (!std::getline(is, line)) {
-        throw std::logic_error("gtoint::read_dotxyz: empty input");
+        throw std::logic_error(who + ": empty input");
     }
     // numbers are read in the "C" format whatever the locale of the program
     std::size_t natom = 0;
@@ -113,35 +121,80 @@ std::vector<Atom> read_dotxyz(std::istream& is, double bohr_to_angstrom)
         std::istringstream iss(line);
         iss.imbue(std::locale::classic());
         if (!(iss >> natom)) {
-            throw std::logic_error("gtoint::read_dotxyz: first line must hold the atom count");
+            throw std::logic_error(who + ": first line must hold the atom count");
         }
     }
     std::getline(is, line);  // comment line
     const double to_bohr = 1.0 / bohr_to_angstrom;
     std::vector<Atom> atoms;
     atoms.reserve(natom);
-    for (std::size_t i = 0; i < natom; ++i) {
+    std::array<bool, 3> have_vector{{false, false, false}};
+    if (cell != nullptr) *cell = UnitCell{};
+    const std::size_t nlines = natom + (cell != nullptr ? 3 : 0);
+    for (std::size_t i = 0; i < nlines; ++i) {
         if (!std::getline(is, line)) {
-            throw std::logic_error("gtoint::read_dotxyz: fewer atoms than declared");
+            throw std::logic_error(who + ": " + std::to_string(nlines) +
+                                   " lines of coordinates expected, " + std::to_string(i) +
+                                   " found");
         }
         std::istringstream iss(line);
         iss.imbue(std::locale::classic());
         std::string symbol;
         double x = 0, y = 0, z = 0;
         if (!(iss >> symbol >> x >> y >> z)) {
-            throw std::logic_error("gtoint::read_dotxyz: malformed atom line: " + line);
+            throw std::logic_error(who + ": malformed line: " + line);
+        }
+        if (cell != nullptr) {
+            const std::string label = lower(symbol);
+            const int axis = label == "aa" ? 0 : label == "bb" ? 1 : label == "cc" ? 2 : -1;
+            if (axis >= 0) {
+                const auto k = static_cast<std::size_t>(axis);
+                if (have_vector[k]) {
+                    throw std::logic_error(who + ": unit cell vector " + symbol +
+                                           " is given more than once");
+                }
+                have_vector[k] = true;
+                (*cell)[k] = {x * to_bohr, y * to_bohr, z * to_bohr};
+                continue;
+            }
         }
         Atom a;
         a.atomic_number = element_to_atomic_number(symbol);
         if (a.atomic_number == 0) {
-            throw std::logic_error("gtoint::read_dotxyz: unknown element " + symbol);
+            throw std::logic_error(who + ": unknown element " + symbol);
+        }
+        if (atoms.size() == natom) {
+            throw std::logic_error(who + ": more atoms than declared");
         }
         a.x = x * to_bohr;
         a.y = y * to_bohr;
         a.z = z * to_bohr;
         atoms.push_back(a);
     }
+    if (cell != nullptr) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            if (!have_vector[k]) {
+                throw std::logic_error(who + ": unit cell vector " + std::string(2, "ABC"[k]) +
+                                       " is missing");
+            }
+        }
+    }
     return atoms;
+}
+
+}  // namespace
+
+std::vector<Atom> read_dotxyz(std::istream& is, double bohr_to_angstrom)
+{
+    return parse_dotxyz(is, bohr_to_angstrom, nullptr);
+}
+
+std::tuple<std::vector<Atom>, std::array<std::array<double, 3>, 3>> read_dotxyz_pbc(
+    std::istream& is, double bohr_to_angstrom)
+{
+    UnitCell cell{};
+    auto atoms = parse_dotxyz(is, bohr_to_angstrom, &cell);
+    return std::make_tuple(std::move(atoms), cell);
 }
 
 }  // namespace gtoint

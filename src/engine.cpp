@@ -24,8 +24,10 @@
 
 #include <algorithm>
 #include <any>
+#include <cmath>
 #include <mutex>
 #include <string>
+#include <tuple>
 #include <typeinfo>
 #include <utility>
 
@@ -35,24 +37,53 @@ namespace km = engine::md_eri;
 
 namespace {
 
-bool is_supported_operator(Operator oper)
+// the two-body operators that are 1/r12 with an error-function attenuation:
+// evaluated by the optimized kernels, as full / r12 + erf * erf(omega r12) / r12
+bool is_coulomb_family(Operator oper)
 {
     return oper == Operator::coulomb || oper == Operator::erf_coulomb ||
-           oper == Operator::erfc_coulomb;
+           oper == Operator::erfc_coulomb || oper == Operator::erfx_coulomb;
 }
 
-bool is_supported_1body_operator(Operator oper)
+bool is_1body_operator(Operator oper)
 {
-    return oper == Operator::overlap || oper == Operator::kinetic ||
-           oper == Operator::nuclear;
+    return oper >= Operator::first_1body_oper && oper <= Operator::last_1body_oper;
 }
 
-engine::OneBodyOperator to_engine_operator(Operator oper)
+// the operators whose parameters include point charges that are
+// differentiated along with the shell centres
+bool is_nuclear_family(Operator oper)
+{
+    return oper == Operator::nuclear || oper == Operator::erf_nuclear ||
+           oper == Operator::erfc_nuclear || oper == Operator::erfx_nuclear;
+}
+
+bool is_multipole(Operator oper)
+{
+    return oper == Operator::emultipole1 || oper == Operator::emultipole2 ||
+           oper == Operator::emultipole3 || oper == Operator::sphemultipole;
+}
+
+// largest order of the Cartesian moments the multipole operator is made of
+int multipole_order(Operator oper)
 {
     switch (oper) {
-    case Operator::overlap: return engine::OneBodyOperator::overlap;
-    case Operator::kinetic: return engine::OneBodyOperator::kinetic;
-    default: return engine::OneBodyOperator::nuclear;
+    case Operator::emultipole1: return 1;
+    case Operator::emultipole2: return 2;
+    case Operator::emultipole3: return 3;
+    default: return 4;  // sphemultipole
+    }
+}
+
+unsigned int operator_components(Operator oper)
+{
+    switch (oper) {
+    case Operator::emultipole1: return operator_traits<Operator::emultipole1>::nopers;
+    case Operator::emultipole2: return operator_traits<Operator::emultipole2>::nopers;
+    case Operator::emultipole3: return operator_traits<Operator::emultipole3>::nopers;
+    case Operator::sphemultipole: return operator_traits<Operator::sphemultipole>::nopers;
+    case Operator::opVop: return operator_traits<Operator::opVop>::nopers;
+    default: return 1;
     }
 }
 
@@ -60,6 +91,32 @@ bool is_2body_braket(BraKet b)
 {
     return b == BraKet::xx_xx || b == BraKet::xs_xx || b == BraKet::xx_xs ||
            b == BraKet::xs_xs;
+}
+
+// Whether the shell at position pos (0, 1 | 2, 3) of a braket stands alone
+// on its side, next to a unit shell: the fitting shells of the 3- and
+// 2-centre integrals.
+bool is_fitting_position(BraKet braket, int pos)
+{
+    switch (braket) {
+    case BraKet::xs_xx: return pos == 0;
+    case BraKet::xx_xs: return pos == 2;
+    case BraKet::xs_xs: return pos == 0 || pos == 2;
+    default: return false;
+    }
+}
+
+// Largest shell angular momentum for which gtoint computes the integrals:
+//   * opVop is built from the integrals of shells raised by one;
+//   * a fitting shell of a 3- or 2-centre integral follows max_am_fitting(),
+//     one unit above the common limit;
+//   * everything else follows the common limits of max_am().
+int largest_l(Operator oper, BraKet braket, int deriv_order)
+{
+    if (oper == Operator::opVop) return GTOINT_MAX_AM - 1;
+    const bool fitting = braket == BraKet::xs_xx || braket == BraKet::xx_xs ||
+                         braket == BraKet::xs_xs;
+    return fitting ? max_am_fitting(deriv_order) : max_am(deriv_order);
 }
 
 // libint2's name of the class of integrals ("task"): what client code
@@ -70,7 +127,15 @@ std::string task_name(Operator oper, BraKet braket, int deriv_order)
     switch (oper) {
     case Operator::overlap: name = "overlap"; break;
     case Operator::kinetic: name = "kinetic"; break;
-    case Operator::nuclear: name = "elecpot"; break;
+    case Operator::nuclear:
+    case Operator::erf_nuclear:
+    case Operator::erfc_nuclear:
+    case Operator::erfx_nuclear: name = "elecpot"; break;
+    case Operator::emultipole1: name = "1emultipole"; break;
+    case Operator::emultipole2: name = "2emultipole"; break;
+    case Operator::emultipole3: name = "3emultipole"; break;
+    case Operator::sphemultipole: name = "sphemultipole"; break;
+    case Operator::opVop: name = "opVop"; break;
     default:
         name = braket == BraKet::xs_xs ? "2eri"
              : (braket == BraKet::xs_xx || braket == BraKet::xx_xs) ? "3eri"
@@ -87,6 +152,53 @@ std::string task_name(Operator oper, BraKet braket, int deriv_order)
     // libint2 reports the first unsupported angular momentum as the limit
     throw Engine::lmax_exceeded(task_name(oper, braket, deriv_order).c_str(),
                                 largest_supported + 1, requested);
+}
+
+// The spherical multipole moments of libint2, N^{+/-}_{l,|m|} of
+// J. M. Perez-Jorda and W. Yang, J. Chem. Phys. 104, 8003 (1996), as
+// combinations of the Cartesian moments: operator k (orders l = 0..4, and
+// m = -l..l within an order) = sum of coef * moment m.
+//
+// With C_l^m (m >= 0, ~ cos m phi) and S_l^m (m > 0, ~ sin m phi) the real
+// regular solid harmonics in Racah's normalization (C_l^0 = z^l on the z
+// axis),
+//     N^+_{l,m} = (-1)^m C_l^m / sqrt((2 - delta_m0) (l + m)! (l - m)!),
+//     N^-_{l,m} = (-1)^m S_l^m / sqrt(2 (l + m)! (l - m)!).
+// The rows of cart2pure(l) are these harmonics up to one factor per l, which
+// the coefficient of z^l in the m = 0 row fixes.
+struct MultipoleTerm {
+    int oper;
+    int moment;
+    double coef;
+};
+
+const std::vector<MultipoleTerm>& spherical_multipole_terms()
+{
+    static const std::vector<MultipoleTerm> terms = [] {
+        std::vector<MultipoleTerm> t;
+        double factorial[9] = {1, 1, 2, 6, 24, 120, 720, 5040, 40320};
+        int oper = 0;
+        int first_moment = 0;  // index of the first Cartesian moment of order l
+        for (int l = 0; l <= 4; ++l) {
+            const int nc = static_cast<int>(ncart(l));
+            const auto& C = detail::cart2pure(l);
+            // z^l is the last Cartesian function; row l is m = 0
+            const double racah = 1.0 / C[static_cast<std::size_t>(l * nc + nc - 1)];
+            for (int m = -l; m <= l; ++m, ++oper) {
+                const int am = m < 0 ? -m : m;
+                const double norm = std::sqrt((m == 0 ? 1.0 : 2.0) * factorial[l + am] *
+                                              factorial[l - am]);
+                const double scale = (am % 2 == 0 ? 1.0 : -1.0) * racah / norm;
+                for (int c = 0; c < nc; ++c) {
+                    const double v = C[static_cast<std::size_t>((m + l) * nc + c)];
+                    if (v != 0.0) t.push_back({oper, first_moment + c, scale * v});
+                }
+            }
+            first_moment += nc;
+        }
+        return t;
+    }();
+    return terms;
 }
 
 // which of the four positions hold the unit shell
@@ -135,7 +247,10 @@ void make_unit_shell(const std::array<double, 3>& center, km::Shell& out)
 // Conversion of one shell axis from the engine's Cartesian convention to the
 // libint2 output convention, as a sparse operator out[j] += coef * in[k]:
 //   Cartesian l >= 2 : out[k] = in[k] / corr[k]   (common x^l normalization)
-//   solid harmonics  : out[m] = sum_k C[m][k] / corr[k] * in[k]
+//                      or the identity for CartesianShellNormalization::uniform,
+//                      which is the engine's own convention
+//   solid harmonics  : out[m] = sum_k C[m][k] / corr[k] * in[k], the rows in
+//                      the order m = -l, ..., l or (Gaussian) 0, 1, -1, ...
 //   s, p Cartesian   : identity
 struct SparseEntry {
     int out;
@@ -153,12 +268,13 @@ struct AxisOp {
 
 struct AxisTables {
     std::vector<SparseEntry> cart;
-    std::vector<SparseEntry> pure;
+    std::vector<SparseEntry> pure;           // m = -l, ..., l
+    std::vector<SparseEntry> pure_gaussian;  // m = 0, 1, -1, ..., l, -l
 };
 
 const AxisTables& axis_tables(int l)
 {
-    constexpr int kMaxTableL = engine::kEngineMaxL;
+    constexpr int kMaxTableL = engine::kGeneralMaxL;
     static std::array<AxisTables, kMaxTableL + 1> tables;
     static std::array<std::once_flag, kMaxTableL + 1> once;
     std::call_once(once[static_cast<std::size_t>(l)], [l] {
@@ -168,28 +284,39 @@ const AxisTables& axis_tables(int l)
         for (int c = 0; c < nc; ++c) t.cart.push_back({c, c, 1.0 / corr[c]});
         const auto& C = detail::cart2pure(l);
         const int np = 2 * l + 1;
-        for (int m = 0; m < np; ++m) {
+        for (int row = 0; row < np; ++row) {
+            const int m = row - l;
+            const int gaussian_row = m == 0 ? 0 : (m > 0 ? 2 * m - 1 : -2 * m);
             for (int c = 0; c < nc; ++c) {
-                const double v = C[static_cast<std::size_t>(m * nc + c)];
-                if (v != 0.0) t.pure.push_back({m, c, v / corr[c]});
+                const double v = C[static_cast<std::size_t>(row * nc + c)];
+                if (v == 0.0) continue;
+                t.pure.push_back({row, c, v / corr[c]});
+                t.pure_gaussian.push_back({gaussian_row, c, v / corr[c]});
             }
         }
     });
     return tables[static_cast<std::size_t>(l)];
 }
 
-AxisOp make_axis_op(int l, bool pure)
+// How Engine presents the functions of a shell.
+struct ShellConvention {
+    bool uniform_cartesian = false;  // CartesianShellNormalization::uniform
+    bool gaussian_order = false;     // SHGShellOrdering_Gaussian
+};
+
+AxisOp make_axis_op(int l, bool pure, const ShellConvention& convention)
 {
     AxisOp op;
     op.n_in = static_cast<int>(ncart(l));
     op.n_out = op.n_in;
     if (pure && l >= 1) {
-        const auto& e = axis_tables(l).pure;
+        const auto& tables = axis_tables(l);
+        const auto& e = convention.gaussian_order ? tables.pure_gaussian : tables.pure;
         op.identity = false;
         op.entries = e.data();
         op.nentries = e.size();
         op.n_out = 2 * l + 1;
-    } else if (l >= 2) {
+    } else if (l >= 2 && !convention.uniform_cartesian) {
         const auto& e = axis_tables(l).cart;
         op.identity = false;
         op.entries = e.data();
@@ -258,6 +385,38 @@ void convert_shellset(const std::array<AxisOp, 4>& ops, const double* src,
     }
 }
 
+// The largest screening estimate (ShellPair's ln_scr) among the primitive
+// pairs of two shells.  The Schwarz methods need integrals that an Engine
+// does not have at this point: the Conservative bound stands in for them.
+double largest_pair_estimate(const Shell& s1, const Shell& s2, ScreeningMethod method)
+{
+    double best = std::numeric_limits<double>::lowest();
+    if (method != ScreeningMethod::Original) {
+        static thread_local ShellPair pair;
+        pair.init(s1, s2, std::numeric_limits<double>::lowest(), ScreeningMethod::Conservative);
+        for (const auto& prim : pair.primpairs) best = std::max(best, prim.ln_scr);
+        return best;
+    }
+    double AB2 = 0.0;
+    for (std::size_t k = 0; k < 3; ++k) AB2 += (s1.O[k] - s2.O[k]) * (s1.O[k] - s2.O[k]);
+    for (std::size_t p1 = 0; p1 < s1.alpha.size(); ++p1) {
+        const double c1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[p1];
+        for (std::size_t p2 = 0; p2 < s2.alpha.size(); ++p2) {
+            const double c2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[p2];
+            const double a1 = s1.alpha[p1], a2 = s2.alpha[p2];
+            best = std::max(best, -a1 * a2 / (a1 + a2) * AB2 + c1 + c2);
+        }
+    }
+    return best;
+}
+
+double largest_pair_estimate(const ShellPair& pair)
+{
+    double best = std::numeric_limits<double>::lowest();
+    for (const auto& prim : pair.primpairs) best = std::max(best, prim.ln_scr);
+    return best;
+}
+
 struct ThreadScratch {
     std::array<km::Shell, 4> shells;
     std::vector<engine::PointCharge> charges;
@@ -265,6 +424,7 @@ struct ThreadScratch {
     std::vector<double> cart_erf;
     std::vector<double> tmp_a;
     std::vector<double> tmp_b;
+    engine::TwoBodyKernel kernel;
 };
 
 ThreadScratch& thread_scratch()
@@ -372,10 +532,14 @@ Engine::Engine(const Engine& other)
       precision_(other.precision_),
       prescale_(other.prescale_),
       screening_method_(other.screening_method_),
+      cartesian_normalization_(other.cartesian_normalization_),
+      solid_harmonics_ordering_(other.solid_harmonics_ordering_),
       rys_mode_(other.rys_mode_),
       params_kind_(other.params_kind_),
       omega_(other.omega_),
+      triple_(other.triple_),
       charges_(other.charges_),
+      geminal_(other.geminal_),
       targets_(other.targets_.size(), nullptr)
 {
 }
@@ -393,10 +557,14 @@ Engine& Engine::operator=(const Engine& other)
         precision_ = other.precision_;
         prescale_ = other.prescale_;
         screening_method_ = other.screening_method_;
+        cartesian_normalization_ = other.cartesian_normalization_;
+        solid_harmonics_ordering_ = other.solid_harmonics_ordering_;
         rys_mode_ = other.rys_mode_;
         params_kind_ = other.params_kind_;
         omega_ = other.omega_;
+        triple_ = other.triple_;
         charges_ = other.charges_;
+        geminal_ = other.geminal_;
         storage_.clear();
         targets_.assign(other.targets_.size(), nullptr);
     }
@@ -407,12 +575,10 @@ Engine& Engine::operator=(Engine&& other) noexcept = default;
 
 void Engine::validate(Operator oper, BraKet braket, int deriv_order, int max_l)
 {
-    const bool one_body = is_supported_1body_operator(oper);
-    if (!one_body && !is_supported_operator(oper)) {
-        throw std::invalid_argument(
-            "gtoint::Engine: only Operator::overlap, kinetic, nuclear, coulomb, "
-            "erf_coulomb and erfc_coulomb are implemented");
+    if (oper < Operator::first_oper || oper > Operator::last_oper) {
+        throw std::invalid_argument("gtoint::Engine: invalid operator");
     }
+    const bool one_body = is_1body_operator(oper);
     if (one_body) {
         if (braket != BraKet::x_x) {
             throw std::invalid_argument(
@@ -425,101 +591,224 @@ void Engine::validate(Operator oper, BraKet braket, int deriv_order, int max_l)
         throw std::invalid_argument(
             "gtoint::Engine: deriv_order must be 0, 1 or 2");
     }
+    if (oper == Operator::opVop && deriv_order != 0) {
+        throw std::invalid_argument(
+            "gtoint::Engine: geometrical derivatives of Operator::opVop are not implemented");
+    }
     if (max_l < 0) {
         throw std::invalid_argument("gtoint::Engine: max_l must be non-negative");
     }
-    if (max_l > max_am(deriv_order)) {
-        throw_lmax_exceeded(oper, braket, deriv_order,
-                            static_cast<std::size_t>(max_am(deriv_order)),
+    const int limit = largest_l(oper, braket, deriv_order);
+    if (max_l > limit) {
+        throw_lmax_exceeded(oper, braket, deriv_order, static_cast<std::size_t>(limit),
                             static_cast<std::size_t>(max_l));
     }
 }
 
 void Engine::finish_construction(bool default_params)
 {
+    if (oper_ < Operator::first_oper || oper_ > Operator::last_oper) {
+        throw std::invalid_argument("gtoint::Engine: invalid operator");
+    }
     const BraKet braket =
         braket_ != BraKet::invalid ? braket_
-        : is_supported_1body_operator(oper_) ? BraKet::x_x
-                                             : BraKet::xx_xx;
+        : is_1body_operator(oper_) ? BraKet::x_x
+                                   : BraKet::xx_xx;
     validate(oper_, braket, deriv_order_, max_l_);
     braket_ = braket;
+    solid_harmonics_ordering_ = ::gtoint::solid_harmonics_ordering();  // the global setting
     // no parameters given: those of the operator's operator_traits
-    if (default_params && params_kind_ == ParamsKind::none &&
-        (oper_ == Operator::erf_coulomb || oper_ == Operator::erfc_coulomb)) {
-        store_number(operator_traits<Operator::erf_coulomb>::default_params());
-    }
+    if (default_params && params_kind_ == ParamsKind::none) store_default_params();
     check_params(false);
     targets_.assign(nshellsets(), nullptr);
 }
 
 void Engine::store_any(const any& params)
 {
+    using number_charges = std::tuple<scalar_type, point_charges_type>;
+    using triple_charges = std::tuple<triple_type, point_charges_type>;
     if (const auto* number = any_cast<scalar_type>(&params)) {
-        store_number(*number);
+        store(ParamsKind::number, {{*number, 0, 0}}, {}, {});
     } else if (const auto* charges = any_cast<point_charges_type>(&params)) {
-        store_charges(*charges);
+        store(ParamsKind::charges, {{0, 0, 0}}, *charges, {});
+    } else if (const auto* nc = any_cast<number_charges>(&params)) {
+        store(ParamsKind::number_charges, {{std::get<0>(*nc), 0, 0}}, std::get<1>(*nc), {});
+    } else if (const auto* tc = any_cast<triple_charges>(&params)) {
+        store(ParamsKind::triple_charges, std::get<0>(*tc), std::get<1>(*tc), {});
+    } else if (const auto* triple = any_cast<triple_type>(&params)) {
+        store(ParamsKind::triple, *triple, {}, {});
+    } else if (const auto* geminal = any_cast<ContractedGaussianGeminal>(&params)) {
+        store(ParamsKind::geminal, {{0, 0, 0}}, {}, *geminal);
     } else if (params.has_value() &&
                (params.type() == typeid(detail::default_operator_traits::oper_params_type) ||
                 params.type() == typeid(empty_pod))) {
-        store_kind(ParamsKind::none);
+        store(ParamsKind::none, {{0, 0, 0}}, {}, {});
     } else {
-        store_kind(ParamsKind::other);  // an empty `any` included
+        store(ParamsKind::other, {{0, 0, 0}}, {}, {});  // an empty `any` included
     }
 }
 
-void Engine::store_number(scalar_type omega)
-{
-    params_kind_ = ParamsKind::number;
-    omega_ = omega;
-    charges_.clear();
-}
-
-void Engine::store_charges(point_charges_type charges)
-{
-    params_kind_ = ParamsKind::charges;
-    omega_ = 0;
-    charges_ = std::move(charges);
-}
-
-void Engine::store_kind(ParamsKind kind)
+void Engine::store(ParamsKind kind, const triple_type& numbers, point_charges_type charges,
+                   ContractedGaussianGeminal geminal)
 {
     params_kind_ = kind;
-    omega_ = 0;
-    charges_.clear();
+    omega_ = numbers[0];
+    triple_ = numbers;
+    charges_ = std::move(charges);
+    geminal_ = std::move(geminal);
+}
+
+// operator_traits<oper_>::default_params()
+void Engine::store_default_params()
+{
+    switch (oper_) {
+    case Operator::nuclear:
+    case Operator::opVop:
+        store(ParamsKind::charges, {{0, 0, 0}}, {}, {});
+        break;
+    case Operator::erf_nuclear:
+    case Operator::erfc_nuclear:
+        store(ParamsKind::number_charges, {{0, 0, 0}}, {}, {});
+        break;
+    case Operator::erfx_nuclear:
+        store(ParamsKind::triple_charges, {{0, 0, 0}}, {}, {});
+        break;
+    case Operator::emultipole1:
+    case Operator::emultipole2:
+    case Operator::emultipole3:
+    case Operator::sphemultipole:
+    case Operator::erfx_coulomb:
+        store(ParamsKind::triple, {{0, 0, 0}}, {}, {});
+        break;
+    case Operator::erf_coulomb:
+    case Operator::erfc_coulomb:
+    case Operator::stg:
+    case Operator::stg_x_coulomb:
+        store(ParamsKind::number, {{0, 0, 0}}, {}, {});
+        break;
+    case Operator::cgtg:
+    case Operator::cgtg_x_coulomb:
+    case Operator::delcgtg2:
+        store(ParamsKind::geminal, {{0, 0, 0}}, {}, {});
+        break;
+    default:
+        break;
+    }
 }
 
 void Engine::params_changed()
 {
-    // the number of shell sets of the nuclear operator depends on the charges
+    // the number of shell sets of the point-charge operators depends on the
+    // charges
     targets_.assign(nshellsets(), nullptr);
 }
 
 void Engine::check_params(bool for_compute) const
 {
-    const char* held = params_kind_ == ParamsKind::none ? "no parameters"
-                     : params_kind_ == ParamsKind::number ? "a number"
-                     : params_kind_ == ParamsKind::charges ? "point charges"
-                                                           : "a value of another type";
-    if (oper_ == Operator::erf_coulomb || oper_ == Operator::erfc_coulomb) {
-        if (params_kind_ != ParamsKind::number) {
-            throw bad_params(
-                std::string("gtoint::Engine: Operator::erf_coulomb / erfc_coulomb take a "
-                            "number, the range-separation parameter omega, but were given ") +
-                held + "; call set_params(omega)");
-        }
-    } else if (oper_ == Operator::nuclear) {
-        if (params_kind_ == ParamsKind::number || params_kind_ == ParamsKind::other) {
-            throw bad_params(
-                std::string("gtoint::Engine: Operator::nuclear takes point charges "
-                            "(Engine::point_charges_type), but was given ") +
-                held + "; call set_params(make_point_charges(atoms))");
-        }
-        if (for_compute && charges_.empty()) {
-            throw std::logic_error(
-                "gtoint::Engine: Operator::nuclear requires point charges, but none "
-                "were given; forgot to call set_params()?");
-        }
+    const char* held = "a value of another type";
+    switch (params_kind_) {
+    case ParamsKind::none: held = "no parameters"; break;
+    case ParamsKind::number: held = "a number"; break;
+    case ParamsKind::charges: held = "point charges"; break;
+    case ParamsKind::number_charges: held = "a number and point charges"; break;
+    case ParamsKind::triple_charges: held = "three numbers and point charges"; break;
+    case ParamsKind::triple: held = "three numbers"; break;
+    case ParamsKind::geminal: held = "a contracted Gaussian geminal"; break;
+    default: break;
     }
+    // what the operator takes, and the kind of the slot that provides it
+    ParamsKind wanted = ParamsKind::none;
+    const char* what = nullptr;
+    const char* how = nullptr;
+    switch (oper_) {
+    case Operator::nuclear:
+    case Operator::opVop:
+        wanted = ParamsKind::charges;
+        what = "point charges (Engine::point_charges_type)";
+        how = "set_params(make_point_charges(atoms))";
+        break;
+    case Operator::erf_nuclear:
+    case Operator::erfc_nuclear:
+        wanted = ParamsKind::number_charges;
+        what = "the attenuation parameter omega and point charges "
+               "(std::tuple<double, Engine::point_charges_type>)";
+        how = "set_params(std::make_tuple(omega, make_point_charges(atoms)))";
+        break;
+    case Operator::erfx_nuclear:
+        wanted = ParamsKind::triple_charges;
+        what = "(omega, lambda, sigma) and point charges "
+               "(std::tuple<std::array<double, 3>, Engine::point_charges_type>)";
+        how = "set_params(std::make_tuple(std::array<double, 3>{omega, lambda, sigma}, "
+              "make_point_charges(atoms)))";
+        break;
+    case Operator::emultipole1:
+    case Operator::emultipole2:
+    case Operator::emultipole3:
+    case Operator::sphemultipole:
+        wanted = ParamsKind::triple;
+        what = "the origin of the multipole expansion (std::array<double, 3>)";
+        how = "set_params(std::array<double, 3>{Ox, Oy, Oz})";
+        break;
+    case Operator::erf_coulomb:
+    case Operator::erfc_coulomb:
+        wanted = ParamsKind::number;
+        what = "a number, the range-separation parameter omega,";
+        how = "set_params(omega)";
+        break;
+    case Operator::stg:
+    case Operator::stg_x_coulomb:
+        wanted = ParamsKind::number;
+        what = "a number, the exponent zeta of the Slater-type geminal,";
+        how = "set_params(zeta)";
+        break;
+    case Operator::erfx_coulomb:
+        wanted = ParamsKind::triple;
+        what = "(omega, lambda, sigma) (std::array<double, 3>)";
+        how = "set_params(std::array<double, 3>{omega, lambda, sigma})";
+        break;
+    case Operator::cgtg:
+    case Operator::cgtg_x_coulomb:
+    case Operator::delcgtg2:
+        wanted = ParamsKind::geminal;
+        what = "a contracted Gaussian geminal (ContractedGaussianGeminal: exponents and "
+               "coefficients)";
+        how = "set_params(geminal)";
+        break;
+    default:
+        return;  // no parameters: whatever the slot holds is ignored
+    }
+    // An empty slot is the default of the operators whose default is usable
+    // as it is: the origin (0, 0, 0), or no point charges at all (an error
+    // only once integrals are asked for).
+    const bool empty_is_default =
+        is_multipole(oper_) || oper_ == Operator::nuclear || oper_ == Operator::opVop;
+    if (params_kind_ != wanted && !(empty_is_default && params_kind_ == ParamsKind::none)) {
+        throw bad_params(std::string("gtoint::Engine: this operator takes ") + what +
+                         " but was given " + held + "; call " + how);
+    }
+    if (for_compute && (is_nuclear_family(oper_) || oper_ == Operator::opVop) &&
+        charges_.empty()) {
+        throw std::logic_error(
+            "gtoint::Engine: this operator requires point charges, but none were given; "
+            "forgot to call set_params()?");
+    }
+}
+
+std::array<scalar_type, 3> Engine::origin() const
+{
+    return params_kind_ == ParamsKind::triple ? triple_ : triple_type{{0, 0, 0}};
+}
+
+unsigned int Engine::nopers() const
+{
+    return operator_components(oper_);
+}
+
+unsigned int Engine::nparams() const
+{
+    return (is_nuclear_family(oper_) || oper_ == Operator::opVop)
+               ? static_cast<unsigned int>(charges_.size())
+               : 1;
 }
 
 unsigned int Engine::nshellsets() const
@@ -528,15 +817,19 @@ unsigned int Engine::nshellsets() const
     // for two-body brakets rank() counts the real (non-unit) shells
     auto ncenter = static_cast<std::size_t>(rank(braket_));
     // the positions of the point charges are differentiated as well
-    if (oper_ == Operator::nuclear) ncenter += charges_.size();
+    if (is_nuclear_family(oper_)) ncenter += charges_.size();
     return static_cast<unsigned int>(
+        operator_components(oper_) *
         num_geometrical_derivatives(ncenter, static_cast<std::size_t>(deriv_order_)));
 }
 
 Engine& Engine::set(Operator new_oper)
 {
     if (new_oper == oper_) return *this;
-    const BraKet braket = is_supported_1body_operator(new_oper) ? BraKet::x_x : BraKet::xx_xx;
+    if (new_oper < Operator::first_oper || new_oper > Operator::last_oper) {
+        throw std::invalid_argument("gtoint::Engine: invalid operator");
+    }
+    const BraKet braket = is_1body_operator(new_oper) ? BraKet::x_x : BraKet::xx_xx;
     validate(new_oper, braket, deriv_order_, max_l_);
     oper_ = new_oper;
     braket_ = braket;
@@ -555,10 +848,7 @@ Engine& Engine::set(BraKet new_braket)
 
 Engine& Engine::set(CartesianShellNormalization norm)
 {
-    if (norm != CartesianShellNormalization::standard) {
-        throw std::invalid_argument(
-            "gtoint::Engine: CartesianShellNormalization::uniform is not implemented");
-    }
+    cartesian_normalization_ = norm;
     return *this;
 }
 
@@ -583,7 +873,7 @@ Engine& Engine::set_max_nprim(std::size_t n)
 Engine& Engine::set_max_l(std::size_t L)
 {
     if (L > static_cast<std::size_t>(max_l_)) {
-        const auto limit = static_cast<std::size_t>(max_am(deriv_order_));
+        const auto limit = static_cast<std::size_t>(largest_l(oper_, braket_, deriv_order_));
         if (L > limit) throw_lmax_exceeded(oper_, braket_, deriv_order_, limit, L);
         max_l_ = static_cast<int>(L);
     }
@@ -598,7 +888,7 @@ const std::vector<Engine::compute2_ptr_type>& Engine::compute2_ptrs() const
         for (std::size_t o = 0; o < nopers_2body; ++o) {
             const auto oper = static_cast<Operator>(
                 static_cast<int>(Operator::first_2body_oper) + static_cast<int>(o));
-            if (!is_supported_operator(oper)) continue;
+            (void)oper;  // every two-body operator is implemented
             for (std::size_t k = 0; k < nbrakets_2body * nderivorders_2body; ++k) {
                 t[o * nbrakets_2body * nderivorders_2body + k] = &Engine::compute2_impl;
             }
@@ -611,14 +901,17 @@ const std::vector<Engine::compute2_ptr_type>& Engine::compute2_ptrs() const
 const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
 {
     if (oper_ == Operator::invalid) throw using_default_initialized();
-    if (!is_supported_1body_operator(oper_)) {
+    if (!is_1body_operator(oper_)) {
         throw std::logic_error(
             "gtoint::Engine::compute1: the engine holds a two-body operator");
     }
-    const bool nuclear = oper_ == Operator::nuclear;
+    const bool nuclear = is_nuclear_family(oper_);
     check_params(true);
 
     ThreadScratch& scr = thread_scratch();
+    const ShellConvention convention{
+        cartesian_normalization_ == CartesianShellNormalization::uniform,
+        solid_harmonics_ordering_ != SHGShellOrdering_Standard};
     const std::array<const Shell*, 2> in{&s1, &s2};
     std::array<AxisOp, 4> ops{};
     std::size_t out_size = 1;
@@ -638,31 +931,71 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
                     "exponents (the unit shell is not one)");
             }
         }
-        ops[p] = make_axis_op(l, s.contr[0].pure);
+        ops[p] = make_axis_op(l, s.contr[0].pure, convention);
         out_size *= static_cast<std::size_t>(ops[p].n_out);
         cart_size *= static_cast<std::size_t>(ops[p].n_in);
     }
 
+    // the engine's operator and its parameters
+    engine::OneBodyOperator oper = engine::OneBodyOperator::overlap;
+    engine::OneBodyParams params;
     std::size_t ncharges = 0;
-    if (nuclear) {
+    if (nuclear || oper_ == Operator::opVop) {
+        oper = nuclear ? engine::OneBodyOperator::nuclear : engine::OneBodyOperator::opVop;
         ncharges = charges_.size();
         scr.charges.resize(ncharges);
         for (std::size_t c = 0; c < ncharges; ++c) {
             scr.charges[c].charge = charges_[c].first;
             scr.charges[c].center = charges_[c].second;
         }
+        params.charges = scr.charges.data();
+        params.ncharges = ncharges;
+        // v(r) = full / r + erf * erf(omega r) / r
+        if (oper_ == Operator::erf_nuclear) {
+            params.potential = {0.0, 1.0, omega_};
+        } else if (oper_ == Operator::erfc_nuclear) {
+            params.potential = {1.0, -1.0, omega_};
+        } else if (oper_ == Operator::erfx_nuclear) {
+            // (omega, lambda, sigma): lambda erf + sigma erfc
+            params.potential = {triple_[2], triple_[1] - triple_[2], triple_[0]};
+        }
+    } else if (is_multipole(oper_)) {
+        oper = engine::OneBodyOperator::multipole;
+        params.origin = origin();
+        params.multipole_order = multipole_order(oper_);
+    } else if (oper_ == Operator::kinetic) {
+        oper = engine::OneBodyOperator::kinetic;
     }
 
-    // integrals in the engine's Cartesian convention
-    const engine::OneBodyOperator oper = to_engine_operator(oper_);
-    const std::size_t ncart_sets =
-        engine::cartesian_pair_set_count(oper, deriv_order_, ncharges);
+    // integrals in the engine's Cartesian convention: for an operator with
+    // several components, set d * ncomp + m is component m of derivative d
+    const std::size_t ncomp = engine::cartesian_pair_component_count(oper, params);
+    const std::size_t ncart_sets = engine::cartesian_pair_set_count(oper, deriv_order_, params);
     scr.cart.resize(ncart_sets * cart_size);
-    engine::compute_cartesian_pair(oper, deriv_order_, scr.shells[0], scr.shells[1],
-                                   scr.charges.data(), ncharges, scr.cart.data());
+    engine::compute_cartesian_pair(oper, deriv_order_, scr.shells[0], scr.shells[1], params,
+                                   scr.cart.data());
 
     const unsigned nsets = nshellsets();
     targets_.resize(nsets);
+
+    if (oper_ == Operator::sphemultipole) {
+        // spherical moments = combinations of the Cartesian ones, derivative
+        // by derivative
+        const std::size_t nopers = operator_components(oper_);
+        const std::size_t nderiv = ncart_sets / ncomp;
+        scr.cart_erf.assign(nderiv * nopers * cart_size, 0.0);
+        for (std::size_t d = 0; d < nderiv; ++d) {
+            const double* src = scr.cart.data() + d * ncomp * cart_size;
+            double* dst = scr.cart_erf.data() + d * nopers * cart_size;
+            for (const MultipoleTerm& term : spherical_multipole_terms()) {
+                const double* s = src + static_cast<std::size_t>(term.moment) * cart_size;
+                double* t = dst + static_cast<std::size_t>(term.oper) * cart_size;
+                for (std::size_t i = 0; i < cart_size; ++i) t[i] += term.coef * s[i];
+            }
+        }
+        scr.cart.swap(scr.cart_erf);
+    }
+
     if (!(nuclear && deriv_order_ == 2)) {
         // the engine's shell sets are already in libint2's order
         storage_.resize(static_cast<std::size_t>(nsets) * out_size);
@@ -675,7 +1008,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         return targets_;
     }
 
-    // Second derivatives of the nuclear operator: the engine stores the
+    // Second derivatives of the point-charge operators: the engine stores the
     // shell block (21 sets) and 24 sets per charge; libint2's layout is the
     // upper triangle over the coordinates of (bra, ket, charge 0, ...), in
     // which the sets of two different charges are zero.  Block 0 of the
@@ -718,7 +1051,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
 const Engine::target_ptr_vec& Engine::compute_n(std::size_t nargs, const Shell* const* shells)
 {
     if (oper_ == Operator::invalid) throw using_default_initialized();
-    if (is_supported_1body_operator(oper_)) {
+    if (is_1body_operator(oper_)) {
         if (nargs == 2) return compute1(*shells[0], *shells[1]);
         throw std::invalid_argument(
             "gtoint::Engine::compute: one-body operators take 2 shells");
@@ -754,7 +1087,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
                                                     const ShellPair* spket)
 {
     if (oper_ == Operator::invalid) throw using_default_initialized();
-    if (!is_supported_operator(oper_)) {
+    if (is_1body_operator(oper_)) {
         throw std::logic_error(
             "gtoint::Engine::compute2: the engine holds a one-body operator");
     }
@@ -772,6 +1105,9 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     }
 
     ThreadScratch& scr = thread_scratch();
+    const ShellConvention convention{
+        cartesian_normalization_ == CartesianShellNormalization::uniform,
+        solid_harmonics_ordering_ != SHGShellOrdering_Standard};
     std::array<const km::Shell*, 4> kshells{};
     std::array<AxisOp, 4> ops{};
     std::array<int, 4> center_of_pos{-1, -1, -1, -1};
@@ -788,17 +1124,38 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
                 "gtoint::Engine: generally contracted shells are not supported");
         }
         const int l = s.contr[0].l;
-        if (l > max_l_) {
-            throw_lmax_exceeded(oper_, braket_, deriv_order_, static_cast<std::size_t>(max_l_),
+        // only a fitting shell may use the extra unit of a 3- / 2-centre engine
+        const int limit = is_fitting_position(braket_, pos)
+                              ? max_l_
+                              : std::min(max_l_, max_am(deriv_order_));
+        if (l > limit) {
+            throw_lmax_exceeded(oper_, braket_, deriv_order_, static_cast<std::size_t>(limit),
                                 static_cast<std::size_t>(l));
         }
         to_engine_shell(s, scr.shells[p]);
         kshells[p] = &scr.shells[p];
-        ops[p] = make_axis_op(l, s.contr[0].pure);
+        ops[p] = make_axis_op(l, s.contr[0].pure, convention);
         center_of_pos[p] = ncenter++;
         center_mask |= 1u << pos;
         out_size *= static_cast<std::size_t>(ops[p].n_out);
         cart_size *= static_cast<std::size_t>(ops[p].n_in);
+    }
+    // Screening, as libint2 defines it: a primitive pair counts when its
+    // estimate reaches the precision, a primitive quartet when the estimates
+    // of its two pairs together exceed it.  With no primitive quartet left
+    // there are no integrals: every target is null.
+    if (precision_ > 0) {
+        const double ln_precision = std::log(precision_);
+        const double bra = spbra != nullptr
+                               ? largest_pair_estimate(*spbra)
+                               : largest_pair_estimate(*in[0], *in[1], screening_method_);
+        const double ket = spket != nullptr
+                               ? largest_pair_estimate(*spket)
+                               : largest_pair_estimate(*in[2], *in[3], screening_method_);
+        if (bra < ln_precision || ket < ln_precision || !(bra + ket > ln_precision)) {
+            targets_.assign(nsets, nullptr);
+            return targets_;
+        }
     }
     for (int pos = 0; pos < 4; ++pos) {
         const auto p = static_cast<std::size_t>(pos);
@@ -829,8 +1186,60 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     config.basis_lmax = std::min(max_l_, engine::kEngineMaxL);
     config.rys_hrr_only = (rys_mode_ == RysMode::hrr);
     config.precision = precision_;
-    const bool zero_operator = (oper_ == Operator::erf_coulomb && omega_ == 0.0);
-    if (oper_ == Operator::erf_coulomb) config.omega = omega_;
+    // the operator as full / r12 + erf * erf(omega r12) / r12
+    double full = 1.0;
+    double erf = 0.0;
+    double omega = 0.0;
+    if (oper_ == Operator::erf_coulomb) {
+        full = 0.0, erf = 1.0, omega = omega_;
+    } else if (oper_ == Operator::erfc_coulomb) {
+        full = 1.0, erf = -1.0, omega = omega_;
+    } else if (oper_ == Operator::erfx_coulomb) {
+        // (omega, lambda, sigma): lambda erf + sigma erfc
+        full = triple_[2], erf = triple_[1] - triple_[2], omega = triple_[0];
+    }
+    if (omega == 0.0) erf = 0.0;  // erf(0) = 0
+    if (std::isinf(omega)) full += erf, erf = 0.0;  // erf(inf) = 1
+    // any other operator: its kernel, for the general path
+    engine::TwoBodyKernel& kernel = scr.kernel;
+    kernel.terms.clear();
+    using engine::KernelKind;
+    switch (oper_) {
+    case Operator::cgtg:
+        for (const auto& g : geminal_) {
+            kernel.terms.push_back({KernelKind::gaussian, g.second, g.first});
+        }
+        break;
+    case Operator::cgtg_x_coulomb:
+        for (const auto& g : geminal_) {
+            kernel.terms.push_back({KernelKind::gaussian_coulomb, g.second, g.first});
+        }
+        break;
+    case Operator::delcgtg2:
+        // |grad sum_i c_i exp(-g_i r^2)|^2 = sum_ij 4 g_i g_j c_i c_j r^2 exp(-(g_i + g_j) r^2)
+        for (std::size_t i = 0; i < geminal_.size(); ++i) {
+            for (std::size_t j = i; j < geminal_.size(); ++j) {
+                const double c = (i == j ? 4.0 : 8.0) * geminal_[i].first * geminal_[j].first *
+                                 geminal_[i].second * geminal_[j].second;
+                kernel.terms.push_back(
+                    {KernelKind::r2_gaussian, c, geminal_[i].first + geminal_[j].first});
+            }
+        }
+        break;
+    case Operator::delta: kernel.terms.push_back({KernelKind::delta, 1.0, 0.0}); break;
+    case Operator::r12: kernel.terms.push_back({KernelKind::r12, 1.0, 0.0}); break;
+    case Operator::stg: kernel.terms.push_back({KernelKind::slater, 1.0, omega_}); break;
+    case Operator::stg_x_coulomb:
+        kernel.terms.push_back({KernelKind::yukawa, 1.0, omega_});
+        break;
+    default: break;
+    }
+    const bool general = !is_coulomb_family(oper_);
+    if (general) {
+        config.kernel = &kernel;
+        full = 1.0, erf = 0.0;
+    }
+    const bool zero_operator = general ? kernel.terms.empty() : (full == 0.0 && erf == 0.0);
     // Translational invariance (as in libint2): the derivatives with respect
     // to one centre follow from the others, d/dD = -(d/dA + d/dB + d/dC).
     // The centre with the highest l is the one not evaluated, since its
@@ -847,14 +1256,26 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     }
     const unsigned eval_mask = dropped >= 0 ? (center_mask & ~(1u << dropped)) : center_mask;
     if (!zero_operator) {
-        compute_engine_sets(deriv_order_, config, kshells, eval_mask, cart_size,
-                            slot_of, nslots, scr.cart);
-        if (oper_ == Operator::erfc_coulomb && omega_ != 0.0) {
+        if (full != 0.0) {
+            compute_engine_sets(deriv_order_, config, kshells, eval_mask, cart_size,
+                                slot_of, nslots, scr.cart);
+            if (full != 1.0) {
+                for (double& v : scr.cart) v *= full;
+            }
+        }
+        if (erf != 0.0) {
             engine::QuartetConfig lr = config;
-            lr.omega = omega_;
+            lr.omega = omega;
+            std::vector<double>& target = full != 0.0 ? scr.cart_erf : scr.cart;
             compute_engine_sets(deriv_order_, lr, kshells, eval_mask, cart_size,
-                                slot_of, nslots, scr.cart_erf);
-            for (std::size_t i = 0; i < scr.cart.size(); ++i) scr.cart[i] -= scr.cart_erf[i];
+                                slot_of, nslots, target);
+            if (full != 0.0) {
+                for (std::size_t i = 0; i < scr.cart.size(); ++i) {
+                    scr.cart[i] += erf * scr.cart_erf[i];
+                }
+            } else if (erf != 1.0) {
+                for (double& v : scr.cart) v *= erf;
+            }
         }
         if (dropped >= 0) {
             fill_by_translational_invariance(deriv_order_, eval_mask, dropped, cart_size,

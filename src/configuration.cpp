@@ -23,19 +23,20 @@ std::string build_configuration()
     for (int deriv = 0; deriv <= GTOINT_MAX_DERIV_ORDER; ++deriv) {
         const std::string suffix = "_d" + std::to_string(deriv);
         const int lmax = max_am(deriv);
+        const int fitmax = max_am_fitting(deriv);
         for (int l = lmax; l >= 0; --l) add("onebody_" + std::string(2, lower(l)) + suffix);
         for (int l = lmax; l >= 0; --l) add("eri_" + std::string(4, lower(l)) + suffix);
-        // 3-centre: every orbital / fitting combination within the limit
+        // 3-centre: every orbital / fitting combination within the limits
         for (const bool general : {true, false}) {
-            for (int fit = lmax; fit >= 0; --fit) {
+            for (int fit = fitmax; fit >= 0; --fit) {
                 for (int l = lmax; l >= 0; --l) {
                     add("eri_" + std::string(2, lower(l)) +
                         std::string(1, general ? upper(fit) : lower(fit)) + suffix);
                 }
             }
         }
-        for (int fit = lmax; fit >= 0; --fit) add("eri_" + std::string(2, upper(fit)) + suffix);
-        for (int fit = lmax; fit >= 0; --fit) add("eri_" + std::string(2, lower(fit)) + suffix);
+        for (int fit = fitmax; fit >= 0; --fit) add("eri_" + std::string(2, upper(fit)) + suffix);
+        for (int fit = fitmax; fit >= 0; --fit) add("eri_" + std::string(2, lower(fit)) + suffix);
     }
     return list;
 }

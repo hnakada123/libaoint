@@ -4,9 +4,9 @@
 // the real solid harmonics in a shell.
 //
 // Standard order: m = -l, ..., +l.  Gaussian (= Molden) order:
-// m = 0, +1, -1, ..., +l, -l.  gtoint computes in the standard order only;
-// the index functions and loops of the other order are provided for client
-// code that reorders by itself.
+// m = 0, +1, -1, ..., +l, -l.  Which one Engine uses is selected at run time
+// with set_solid_harmonics_ordering() (initialize.h); the index functions and
+// loops of both orders are always available.
 
 #pragma once
 

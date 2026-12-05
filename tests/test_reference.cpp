@@ -149,12 +149,12 @@ void run(std::mt19937& rng, gtoint::BraKet bk, int deriv, int lmax, int nsample,
         }
         // gtoint accepts four shells (unit shells in the unit positions) for
         // every braket
-        const auto& out = eng.compute(ms[0], ms[1], ms[2], ms[3]);
-        ref::Engine re(rs, unit, deriv);
         std::size_t n = 1;
         for (std::size_t p = 0; p < 4; ++p) {
             if (!unit[p]) n *= nfunc(q[p]);
         }
+        const auto out = gtoint_test::copy_sets(eng.compute(ms[0], ms[1], ms[2], ms[3]), n);
+        ref::Engine re(rs, unit, deriv);
         std::uniform_int_distribution<std::size_t> ui(0, n - 1);
         for (unsigned t = 0; t < out.size(); ++t) {
             double block_max = 0;

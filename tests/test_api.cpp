@@ -5,7 +5,19 @@
 // also built against the real libint2; this file adds gtoint's extensions and
 // the places where gtoint is deliberately more lenient.
 
+#include "test_common.hpp"
+
 #include <gtoint.hpp>
+#include <gtoint/boys.h>
+#include <gtoint/tensor.h>
+#if __has_include(<Eigen/Dense>)
+#define GTOINT_TEST_HAVE_EIGEN 1
+#include <Eigen/Dense>
+#include <gtoint/diis.h>
+#include <gtoint/lcao/molden.h>
+#else
+#define GTOINT_TEST_HAVE_EIGEN 0
+#endif
 
 #include <any>
 #include <cmath>
@@ -108,9 +120,12 @@ int main()
                }),
                "max_l above the deriv-2 limit throws lmax_exceeded");
         expect(throws<std::invalid_argument>([] {
-                   gtoint::Engine x(gtoint::Operator::emultipole1, 2, 2, 0);
-               }),
-               "unimplemented operator (emultipole1) rejected");
+                   gtoint::Engine x(static_cast<gtoint::Operator>(1000), 2, 2, 0);
+               }) &&
+                   throws<std::invalid_argument>([] {
+                       gtoint::Engine x(gtoint::Operator::opVop, 2, 2, 1);
+                   }),
+               "a value that is not an operator, and derivatives of opVop, are rejected");
         expect(throws<gtoint::Engine::using_default_initialized>([] {
                    gtoint::Engine x;
                    const auto s = shell(0, false, {0, 0, 0});
@@ -489,11 +504,22 @@ int main()
                    throws<Engine::bad_params>([&] { (void)e.compute(s, s, s, s); }),
                "set_params replaces what the slot held");
 
+        // delcgtg2 without parameters: the default, a geminal without terms
+        // (libint2 2.13.1 throws std::bad_any_cast from the constructor)
+        Engine g(Operator::delcgtg2, 1, 0, 0, 1e-15);
+        const double* g0 = g.compute(s, s, s, s)[0];
+        const bool empty_is_zero = g0 == nullptr || g0[0] == 0.0;
+        g.set_params(gtoint::ContractedGaussianGeminal{{0.6, 1.0}});
+        const double* g1 = g.compute(s, s, s, s)[0];
+        expect(empty_is_zero && g1 != nullptr && g1[0] > 0.0,
+               "delcgtg2 constructed without parameters: no geminal, integrals 0");
+
         // a refused set() leaves the engine as it was
         Engine c(Operator::coulomb, 1, 0, 0, 1e-15, gtoint::default_params(Operator::coulomb),
                  gtoint::BraKet::xs_xs);
-        const bool refused = throws<std::invalid_argument>([&] { c.set(Operator::emultipole1); }) &&
-                             throws<std::invalid_argument>([&] { c.set(gtoint::BraKet::x_x); });
+        const bool refused =
+            throws<std::invalid_argument>([&] { c.set(static_cast<Operator>(1000)); }) &&
+            throws<std::invalid_argument>([&] { c.set(gtoint::BraKet::x_x); });
         expect(refused && c.oper() == Operator::coulomb && c.braket() == gtoint::BraKet::xs_xs &&
                    c.compute(s, s)[0] != nullptr,
                "a refused set(Operator) / set(BraKet) changes nothing");
@@ -609,6 +635,307 @@ int main()
                    !gtoint::supports("eri_gggg_d3") && !gtoint::supports("eri"),
                "supports(): gtoint's limits (i, h, g for derivative orders 0, 1, 2)");
     }
+
+    // --- the two-body operators of the general path ------------------------------------
+    {
+        using gtoint::BraKet;
+        using gtoint::Engine;
+        using gtoint::Operator;
+        using Geminal = gtoint::ContractedGaussianGeminal;
+        const auto a = shell(2, true, {0.0, 0.1, -0.2});
+        const auto b = shell(1, false, {0.7, -0.3, 0.4});
+        const auto c = shell(3, true, {-0.5, 0.6, 0.2});
+        const auto d = shell(0, false, {0.3, 0.9, -0.8});
+        const std::size_t n = a.size() * b.size() * c.size() * d.size();
+        // largest difference of the shell sets of two engines, relative to the largest value
+        const auto difference = [&](Engine& x, Engine& y) {
+            const auto vx = gtoint_test::copy_sets(x.compute(a, b, c, d), n);
+            const auto vy = gtoint_test::copy_sets(y.compute(a, b, c, d), n);
+            if (vx.size() != vy.size()) return 1.0;
+            double diff = 0.0, scale = 1e-300;
+            for (std::size_t t = 0; t < vx.size(); ++t) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    diff = std::max(diff, std::abs(vx[t][i] - vy[t][i]));
+                    scale = std::max(scale, std::abs(vx[t][i]));
+                }
+            }
+            return diff / scale;
+        };
+        // limits in which a kernel of the general path is 1/r12: the general
+        // path against the optimized kernels, for every derivative order
+        bool coulomb_limits = true;
+        for (int deriv = 0; deriv <= 2; ++deriv) {
+            Engine coulomb(Operator::coulomb, 2, 3, deriv, 1e-30);
+            Engine geminal(Operator::cgtg_x_coulomb, 2, 3, deriv, 1e-30, Geminal{{0.0, 1.0}});
+            Engine yukawa(Operator::yukawa, 2, 3, deriv, 1e-30, 0.0);
+            coulomb_limits = coulomb_limits && difference(coulomb, geminal) < 1e-11 &&
+                             difference(coulomb, yukawa) < 1e-11;
+        }
+        expect(coulomb_limits,
+               "cgtg_x_coulomb with exponent 0 and yukawa with zeta = 0 are coulomb (deriv 0-2)");
+        {
+            // kernel 1: the product of two overlap integrals
+            Engine one(Operator::cgtg, 2, 3, 0, 1e-30, Geminal{{0.0, 1.0}});
+            Engine stg(Operator::stg, 2, 3, 0, 1e-30, 0.0);
+            Engine overlap(Operator::overlap, 2, 3);
+            const auto v = gtoint_test::copy_sets(one.compute(a, b, c, d), n);
+            const auto sab = gtoint_test::copy_sets(overlap.compute(a, b), a.size() * b.size());
+            const auto scd = gtoint_test::copy_sets(overlap.compute(c, d), c.size() * d.size());
+            double diff = 0.0;
+            for (std::size_t i = 0; i < a.size() * b.size(); ++i) {
+                for (std::size_t j = 0; j < c.size() * d.size(); ++j) {
+                    diff = std::max(diff,
+                                    std::abs(v[0][i * c.size() * d.size() + j] - sab[0][i] * scd[0][j]));
+                }
+            }
+            expect(diff < 1e-13 && difference(one, stg) < 1e-12,
+                   "cgtg with exponent 0 and stg with zeta = 0: (ab|cd) = S_ab S_cd");
+        }
+        {
+            // a geminal is linear in its coefficients, and a short-range one
+            // tends to (pi / g)^(3/2) delta(r12)
+            const Geminal two{{0.4, 1.5}, {2.0, -0.5}};
+            Engine sum(Operator::cgtg, 2, 3, 0, 1e-30, two);
+            Engine first(Operator::cgtg, 2, 3, 0, 1e-30, Geminal{{0.4, 1.0}});
+            Engine second(Operator::cgtg, 2, 3, 0, 1e-30, Geminal{{2.0, 1.0}});
+            const auto vs = gtoint_test::copy_sets(sum.compute(a, b, c, d), n);
+            const auto v1 = gtoint_test::copy_sets(first.compute(a, b, c, d), n);
+            const auto v2 = gtoint_test::copy_sets(second.compute(a, b, c, d), n);
+            double diff = 0.0;
+            for (std::size_t i = 0; i < n; ++i) {
+                diff = std::max(diff, std::abs(vs[0][i] - 1.5 * v1[0][i] + 0.5 * v2[0][i]));
+            }
+            const double g = 1e9;
+            Engine narrow(Operator::cgtg, 2, 3, 0, 1e-30,
+                          Geminal{{g, std::pow(g / std::acos(-1.0), 1.5)}});
+            Engine delta(Operator::delta, 2, 3, 0, 1e-30);
+            expect(diff < 1e-14 && difference(delta, narrow) < 1e-6,
+                   "cgtg is linear in the coefficients; a narrow geminal tends to delta");
+        }
+        {
+            // permutational symmetry of a kernel of the general path
+            Engine stg(Operator::stg, 2, 3, 1, 1e-30, 1.1);
+            const auto v = gtoint_test::copy_sets(stg.compute(a, b, c, d), n);
+            const auto u = gtoint_test::copy_sets(stg.compute(c, d, a, b), n);
+            double diff = 0.0;
+            const std::size_t nab = a.size() * b.size(), ncd = c.size() * d.size();
+            for (int t = 0; t < 12; ++t) {
+                const int swapped = (t + 6) % 12;  // centres (a, b, c, d) <-> (c, d, a, b)
+                for (std::size_t i = 0; i < nab; ++i) {
+                    for (std::size_t j = 0; j < ncd; ++j) {
+                        diff = std::max(diff, std::abs(v[static_cast<std::size_t>(t)][i * ncd + j] -
+                                                       u[static_cast<std::size_t>(swapped)][j * nab + i]));
+                    }
+                }
+            }
+            expect(diff < 1e-12, "stg first derivatives: (ab|cd) = (cd|ab)");
+        }
+        expect(throws<Engine::bad_params>([&] {
+                   Engine e(Operator::cgtg, 2, 3);
+                   e.set_params(1.0);
+                   e.compute(a, b, c, d);
+               }),
+               "cgtg with a number instead of a geminal: Engine::bad_params");
+    }
+
+    // --- fitting shells, screening ---------------------------------------------------------
+    {
+        using gtoint::BraKet;
+        using gtoint::Engine;
+        using gtoint::Operator;
+        const auto params = gtoint::default_params(Operator::coulomb);
+        expect(gtoint::max_am_fitting(0) == 7 && gtoint::max_am_fitting(1) == 6 &&
+                   gtoint::max_am_fitting(2) == 5 && gtoint::supports("eri_KK_d0") &&
+                   gtoint::supports("eri_iiK_d0") && gtoint::supports("eri_II_d1") &&
+                   !gtoint::supports("eri_KK_d1") && !gtoint::supports("eri_LL_d0"),
+               "max_am_fitting(), supports(): fitting shells up to k, i, h");
+        bool accepted = true;
+        for (const auto braket : {BraKet::xs_xx, BraKet::xx_xs, BraKet::xs_xs}) {
+            for (int deriv = 0; deriv <= 2; ++deriv) {
+                const int lmax = gtoint::max_am_fitting(deriv);
+                try {
+                    Engine e(Operator::coulomb, 1, lmax, deriv, 1e-12, params, braket);
+                    accepted = accepted && static_cast<int>(e.max_l()) == lmax;
+                } catch (...) {
+                    accepted = false;
+                }
+                accepted = accepted && throws<Engine::lmax_exceeded>([&] {
+                    Engine e(Operator::coulomb, 1, lmax + 1, deriv, 1e-12, params, braket);
+                });
+            }
+        }
+        expect(accepted && throws<Engine::lmax_exceeded>(
+                               [&] { Engine e(Operator::coulomb, 1, 7, 0, 1e-12, params, BraKet::xx_xx); }),
+               "3- and 2-centre engines accept max_l up to max_am_fitting(), 4-centre ones do not");
+        const gtoint::Shell k{{1.1}, {{7, true, {1.0}}}, {{0.0, 0.0, 0.0}}};
+        const gtoint::Shell s0{{0.8}, {{0, false, {1.0}}}, {{0.3, -0.5, 0.7}}};
+        Engine e3(Operator::coulomb, 1, 7, 0, 1e-12, params, BraKet::xs_xx);
+        expect(e3.compute(k, s0, s0)[0] != nullptr &&
+                   throws<Engine::lmax_exceeded>([&] { e3.compute(s0, k, s0); }) &&
+                   throws<Engine::lmax_exceeded>([&] { e3.set(BraKet::xx_xx); }),
+               "only the fitting shell may exceed max_am(); set(BraKet) rechecks max_l");
+        Engine erf3(Operator::erf_coulomb, 1, 7, 0, 1e-12, 0.5, BraKet::xs_xs);
+        Engine yuk3(Operator::yukawa, 1, 7, 0, 1e-12, 0.5, BraKet::xs_xs);
+        expect(erf3.compute(k, k)[0][0] > 0.0 && yuk3.compute(k, k)[0][0] > 0.0,
+               "k fitting shells with erf_coulomb and yukawa");
+
+        // screening: no primitive quartet above the precision -> null targets
+        const gtoint::Shell t{{50.0}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}};
+        const auto at = [](double z) {
+            return gtoint::Shell{{50.0}, {{0, false, {1.0}}}, {{0.0, 0.0, z}}};
+        };
+        Engine e(Operator::coulomb, 1, 0, 1);
+        const auto& far = e.compute(t, at(3.0), t, at(3.0));
+        bool all_null = far.size() == 12;
+        for (const double* p : far) all_null = all_null && p == nullptr;
+        expect(all_null && e.compute(t, at(1.0), t, at(1.0))[0] == nullptr &&
+                   e.compute(t, at(0.8), t, at(0.8))[0] != nullptr,
+               "screened-out quartets: every target is null");
+        e.set_precision(0.0);
+        expect(e.compute(t, at(3.0), t, at(3.0))[0] != nullptr,
+               "precision 0 switches the screening off");
+        // ScreeningMethod::Original (the default, as in libint2) estimates a
+        // primitive pair by exp(-mu |AB|^2) and its coefficients alone;
+        // Conservative bounds the integrals.  Diffuse pairs far apart tell
+        // them apart: two s functions of exponent 0.02 at 36.7 bohr.
+        const gtoint::Shell diffuse{{0.02}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}};
+        const gtoint::Shell diffuse_far{{0.02}, {{0, false, {1.0}}}, {{0.0, 0.0, 36.7}}};
+        Engine original(Operator::coulomb, 1, 0);
+        Engine conservative(Operator::coulomb, 1, 0);
+        conservative.set(gtoint::ScreeningMethod::Conservative);
+        const double* kept =
+            conservative.compute(diffuse, diffuse_far, diffuse, diffuse_far)[0];
+        expect(original.compute(diffuse, diffuse_far, diffuse, diffuse_far)[0] == nullptr &&
+                   kept != nullptr && kept[0] > 1e-13 && kept[0] < 1e-12,
+               "ScreeningMethod::Original drops, Conservative keeps a diffuse quartet of 3e-13");
+        // precomputed shell pairs decide in the same way
+        const gtoint::ShellPair far_pair(t, at(3.0), std::log(2.2e-16));
+        Engine ep(Operator::coulomb, 1, 0);
+        expect(far_pair.primpairs.empty() &&
+                   ep.compute2<Operator::coulomb, BraKet::xx_xx, 0>(t, at(3.0), t, at(3.0),
+                                                                     &far_pair, &far_pair)[0] ==
+                       nullptr,
+               "an empty ShellPair gives null targets");
+    }
+
+    // --- utility headers: what libint2 does differently or cannot show ------------------
+    {
+        // Tensor: const access (libint2's operator() is non-const and its
+        // const data(index...) ignores the index)
+        gtoint::Tensor<double> t(3, 2, 2);
+        *t.data(2, 1, 0) = 4.5;
+        const gtoint::Tensor<double>& ct = t;
+        expect(ct(2, 1, 0) == 4.5 && ct.data(2, 1, 0) == ct.data() + 10 && ct(0, 0, 0) == 0.0,
+               "Tensor: const operator() and data(index...)");
+
+        // Yukawa core integrals beyond libint2's m <= 36: the recurrence
+        //   2T G_(m+1) = (2m + 1) G_m + 2U G_(m-1) - exp(-T)
+        const int mmax = 80;
+        const double rho = 1.3, T = 30.0, zeta = 3.1, U = zeta * zeta / (4.0 * rho);
+        const auto tenno = gtoint::TennoGmEval<double>::instance(mmax);
+        std::vector<double> G(mmax + 1);
+        tenno->eval_yukawa(G.data(), 1.0 / rho, T, mmax, zeta);
+        double worst = 0.0;
+        for (int m = 1; m < mmax; ++m) {
+            const double rhs = (2 * m + 1) * G[m] + 2.0 * U * G[m - 1] - std::exp(-T);
+            const double scale = std::max({2.0 * T * G[m + 1], (2 * m + 1) * G[m], 2.0 * U * G[m - 1]});
+            worst = std::max(worst, std::abs(2.0 * T * G[m + 1] - rhs) / scale);
+        }
+        expect(tenno->max_m() >= 80u && worst < 1e-11 && G[mmax] > 0.0,
+               "TennoGmEval: G_m(T, U) for m up to 80");
+    }
+#if GTOINT_TEST_HAVE_EIGEN
+    {
+        // DIIS with two retained pairs of scalars is the secant step:
+        //   c_1 = e_2 / (e_2 - e_1), c_2 = -e_1 / (e_2 - e_1).
+        // Mixing (documented by libint2 as sum_k c_k ((1 - f) x_k + f x'_k),
+        // x'_k the result of call k) cannot be compared with libint2 2.13.1,
+        // whose implementation reads past the end of a container then.
+        using M1 = Eigen::MatrixXd;
+        const double xs[3] = {0.3, 0.9, 1.4}, es[3] = {0.8, -0.5, 0.2};
+        const double f = 0.35;
+        gtoint::DIIS<M1> plain(1, 2), mixed(1, 2, 0.0, 1, 1, f), errors(1, 2);
+        double out_plain[3], out_mixed[3], out_error[3];
+        for (int k = 0; k < 3; ++k) {
+            M1 x(1, 1), e(1, 1);
+            x(0, 0) = xs[k];
+            e(0, 0) = es[k];
+            M1 y = x, g = e, z = x, h = e;
+            plain.extrapolate(x, e);
+            mixed.extrapolate(y, g);
+            errors.extrapolate(z, h, true);
+            out_plain[k] = x(0, 0);
+            out_mixed[k] = y(0, 0);
+            out_error[k] = h(0, 0);
+        }
+        const auto secant = [](double x1, double e1, double x2, double e2) {
+            return (e2 * x1 - e1 * x2) / (e2 - e1);
+        };
+        const auto near = [](double a, double b) { return std::abs(a - b) <= 1e-13; };
+        const double s12 = secant(xs[0], es[0], xs[1], es[1]);
+        const double s23 = secant(xs[1], es[1], xs[2], es[2]);
+        const double c2 = es[2] / (es[2] - es[1]), c3 = -es[1] / (es[2] - es[1]);
+        const double m23 = c2 * ((1.0 - f) * xs[1] + f * s12) + c3 * xs[2];
+        expect(out_plain[0] == xs[0] && near(out_plain[1], s12) && near(out_plain[2], s23),
+               "DIIS: the secant step for two scalar pairs");
+        expect(out_mixed[0] == xs[0] && near(out_mixed[1], s12) && near(out_mixed[2], m23) &&
+                   std::abs(m23 - s23) > 0.01,
+               "DIIS: mixing replaces the older guesses by (1 - f) x_k + f x'_k");
+        // the extrapolated error sum_k c_k e_k vanishes for the secant step
+        // (libint2 2.13.1 returns the latest error plus this sum)
+        expect(out_error[0] == es[0] && std::abs(out_error[1]) < 1e-15 &&
+                   std::abs(out_error[2]) < 1e-15,
+               "DIIS: extrapolate_error returns sum_k c_k e_k");
+    }
+    {
+        // Molden: the rows of the coefficients are read in the solid-harmonic
+        // ordering in force (libint2 2.13.1 assumes the standard one), and a
+        // shell on none of the atoms is an error (libint2 drops it silently)
+        const std::vector<gtoint::Atom> atoms{{8, 0.0, 0.0, 0.0}};
+        const std::vector<gtoint::Shell> shells{
+            gtoint::Shell{{1.1}, {{1, true, {1.0}}}, {{0.0, 0.0, 0.0}}},
+            gtoint::Shell{{0.9}, {{2, true, {1.0}}}, {{0.0, 0.0, 0.0}}}};
+        Eigen::MatrixXd C(8, 1);
+        for (int i = 0; i < 8; ++i) C(i, 0) = i + 1;
+        Eigen::VectorXd occupancies(1);
+        occupancies << 2.0;
+        const auto written_order = [&]() {
+            const gtoint::molden::Export xport(atoms, shells, C, occupancies);
+            std::ostringstream os;
+            xport.write_lcao(os);
+            std::istringstream is(os.str());
+            std::string line;
+            std::vector<int> order;
+            while (std::getline(is, line)) {
+                int index = 0;
+                double value = 0.0;
+                if (std::sscanf(line.c_str(), "%d %lf", &index, &value) == 2) {
+                    order.push_back(static_cast<int>(value));
+                }
+            }
+            return order;
+        };
+        // p: x, y, z; d: m = 0, +1, -1, +2, -2.  Standard rows m = -l..l
+        const std::vector<int> standard = written_order();
+        gtoint::set_solid_harmonics_ordering(gtoint::SHGShellOrdering_Gaussian);
+        // Gaussian rows m = 0, +1, -1, ...
+        const std::vector<int> gaussian = written_order();
+        gtoint::set_solid_harmonics_ordering(gtoint::SHGShellOrdering_Standard);
+        expect(standard == std::vector<int>({3, 1, 2, 6, 7, 5, 8, 4}) &&
+                   gaussian == std::vector<int>({2, 3, 1, 4, 5, 6, 7, 8}),
+               "molden::Export: solid harmonics read in the ordering in force");
+        std::vector<gtoint::Shell> stray = shells;
+        stray.push_back(gtoint::Shell{{0.5}, {{0, false, {1.0}}}, {{0.0, 3.0, 0.0}}});
+        Eigen::MatrixXd C9 = Eigen::MatrixXd::Zero(9, 1);
+        expect(throws<std::logic_error>([&] {
+                   const gtoint::molden::Export xport(atoms, stray, C9, occupancies);
+               }) &&
+                   throws<std::logic_error>([&] {
+                       const gtoint::molden::Export xport(atoms, shells, C9, occupancies);
+                   }),
+               "molden::Export: std::logic_error for a shell off the atoms or a wrong row count");
+    }
+#endif
 
     gtoint::finalize();
     std::printf("%s\n", g_failed == 0 ? "ALL PASSED" : "FAILURES");

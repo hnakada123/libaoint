@@ -375,17 +375,32 @@ inline void boys_values(double T, int L, double* F)
 // Hermite Coulomb integrals R^0_tuv (t + u + v <= L) of one primitive pair
 // for kSimdW point charges at once, one charge per SIMD lane, each scaled by
 // minus its charge:
-//   R^m_000 = -q (-2 zeta)^m F_m(zeta |P - C|^2),
-// followed by the recursion of HermiteTables, level by level from m = L - 1
-// down to m = 0.  Lanes beyond `nvalid` are evaluated with zero charge.
+//   R^m_000 = -q (-2 zeta)^m F_m(zeta |P - C|^2)
+// for the Coulomb potential, followed by the recursion of HermiteTables,
+// level by level from m = L - 1 down to m = 0.  Lanes beyond `nvalid` are
+// evaluated with zero charge.
+//
+// The long-range potential erf(omega r)/r is the Coulomb potential of a
+// Gaussian charge distribution of exponent omega^2; folding it into the
+// Gaussian product gives the same integrals with zeta replaced by
+// theta^2 zeta in the Boys function and its derivatives,
+//   R^m_000 = -q theta (-2 theta^2 zeta)^m F_m(theta^2 zeta |P - C|^2),
+//   theta^2 = omega^2 / (omega^2 + zeta).
 const Simd* compute_r_integrals(
     int L, double zeta,
     const std::array<double, 3>& P,
     const PointCharge* charges,
     int nvalid,
+    const Attenuation& v,
     Scratch& scr)
 {
     const HermiteTables& H = hermite_tables();
+
+    // theta^2 = 1 / (1 + zeta / omega^2): 0 for omega = 0, 1 for omega = inf
+    const double theta2 =
+        v.erf != 0.0 && v.omega != 0.0 ? 1.0 / (1.0 + zeta / (v.omega * v.omega)) : 0.0;
+    const bool with_erf = theta2 > 0.0;
+    const bool with_full = v.full != 0.0;
 
     double pc[3][kSimdW];
     double r000[kMaxLTotal + 1][kSimdW];
@@ -397,15 +412,28 @@ const Simd* compute_r_integrals(
         pc[0][lane] = x;
         pc[1][lane] = y;
         pc[2][lane] = z;
+        const double T = zeta * (x * x + y * y + z * z);
+        const double minus_q = lane < nvalid ? -c.charge : 0.0;
 
+        for (int m = 0; m <= L; ++m) r000[m][lane] = 0.0;
         double boys[kMaxLTotal + 1];
-        boys_values(zeta * (x * x + y * y + z * z), L, boys);
-
-        double factor = lane < nvalid ? -c.charge : 0.0;
-        const double neg2z = -2.0 * zeta;
-        for (int m = 0; m <= L; ++m) {
-            r000[m][lane] = factor * boys[m];
-            factor *= neg2z;
+        if (with_full) {
+            boys_values(T, L, boys);
+            double factor = minus_q * v.full;
+            const double neg2z = -2.0 * zeta;
+            for (int m = 0; m <= L; ++m) {
+                r000[m][lane] += factor * boys[m];
+                factor *= neg2z;
+            }
+        }
+        if (with_erf) {
+            boys_values(theta2 * T, L, boys);
+            double factor = minus_q * v.erf * std::sqrt(theta2);
+            const double neg2z = -2.0 * zeta * theta2;
+            for (int m = 0; m <= L; ++m) {
+                r000[m][lane] += factor * boys[m];
+                factor *= neg2z;
+            }
         }
     }
     const Simd pcv[3] = {load_simd(pc[0]), load_simd(pc[1]), load_simd(pc[2])};
@@ -562,6 +590,107 @@ void compute_kinetic(const Shell& a, const Shell& b, double* out)
     apply_component_normalization(a.l, b.l, out);
 }
 
+// M_ab = sum_pairs (pi/zeta)^{3/2} * scale * N_a * N_b * mx^i * my^j * mz^k,
+// where m^n[ia][ib] = <ia| x_O^n |ib> are the one-dimensional moment
+// integrals in units of the s-type overlap.  With x_O = x_B + (B - O)_x,
+//   m^n[i][j] = m^{n-1}[i][j+1] + (B - O)_x m^{n-1}[i][j],   m^0 = s,
+// so the moments of order n need the 1D overlaps up to j = lb + n.
+void compute_multipoles(
+    const Shell& a,
+    const Shell& b,
+    const std::array<double, 3>& origin,
+    int order,
+    double* out,
+    std::size_t stride)
+{
+    validate_shell(a);
+    validate_shell(b);
+    if (order < 0 || order > kMaxMultipoleOrder) {
+        throw std::invalid_argument("md_1e: multipole order out of range (max 4)");
+    }
+
+    const int na = num_cart(a.l);
+    const int nb = num_cart(b.l);
+    const std::size_t block = static_cast<std::size_t>(na) * nb;
+    const int nmom = num_multipoles(order);
+    const auto& comps_a = md_eri::cartesian_components(a.l);
+    const auto& comps_b = md_eri::cartesian_components(b.l);
+
+    for (int m = 0; m < nmom; ++m) {
+        double* dst = out + static_cast<std::size_t>(m) * stride;
+        std::fill(dst, dst + block, 0.0);
+    }
+
+    constexpr int kMaxJm = kMaxAngularMomentum + kMaxMultipoleOrder;  // 10
+    using Table = double[kMaxAngularMomentum + 1][kMaxJm + 1];
+
+    for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
+        const double x = kPi / pair.zeta;
+        const double prefactor = x * std::sqrt(x) * pair.scale;
+
+        // mom[axis][n][i][j], j <= lb + order - n
+        Table mom[3][kMaxMultipoleOrder + 1];
+        for (int axis = 0; axis < 3; ++axis) {
+            const auto xs = static_cast<std::size_t>(axis);
+            Table& s = mom[axis][0];
+            const int jmax = b.l + order;
+            const double XPA = pair.pa[xs];
+            const double XPB = pair.pb[xs];
+            s[0][0] = 1.0;
+            for (int i = 0; i < a.l; ++i) {
+                double value = XPA * s[i][0];
+                if (i > 0) value += pair.sigma * i * s[i - 1][0];
+                s[i + 1][0] = value;
+            }
+            for (int i = 0; i <= a.l; ++i) {
+                for (int j = 0; j < jmax; ++j) {
+                    double value = XPB * s[i][j];
+                    if (i > 0) value += pair.sigma * i * s[i - 1][j];
+                    if (j > 0) value += pair.sigma * j * s[i][j - 1];
+                    s[i][j + 1] = value;
+                }
+            }
+            const double bo = b.center[xs] - origin[xs];
+            for (int n = 1; n <= order; ++n) {
+                for (int i = 0; i <= a.l; ++i) {
+                    for (int j = 0; j <= jmax - n; ++j) {
+                        mom[axis][n][i][j] =
+                            mom[axis][n - 1][i][j + 1] + bo * mom[axis][n - 1][i][j];
+                    }
+                }
+            }
+        }
+
+        int m = 0;
+        for (int n = 0; n <= order; ++n) {
+            for (int kx = n; kx >= 0; --kx) {
+                for (int ky = n - kx; ky >= 0; --ky, ++m) {
+                    const int kz = n - kx - ky;
+                    const Table& mx = mom[0][kx];
+                    const Table& my = mom[1][ky];
+                    const Table& mz = mom[2][kz];
+                    double* dst = out + static_cast<std::size_t>(m) * stride;
+                    for (int ia = 0; ia < na; ++ia) {
+                        const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+                        const double* mxa = mx[ca.lx];
+                        const double* mya = my[ca.ly];
+                        const double* mza = mz[ca.lz];
+                        double* row = dst + static_cast<std::size_t>(ia) * nb;
+                        for (int ib = 0; ib < nb; ++ib) {
+                            const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+                            row[ib] += prefactor * mxa[cb.lx] * mya[cb.ly] * mza[cb.lz];
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    for (int m = 0; m < nmom; ++m) {
+        apply_component_normalization(a.l, b.l, out + static_cast<std::size_t>(m) * stride);
+    }
+}
+
 // V_ab = sum_pairs (2*pi/zeta) * scale * N_a * N_b *
 //   sum_{tuv} E^{ax,bx}_t * E^{ay,by}_u * E^{az,bz}_v *
 //   sum_c -q_c R^0_{tuv}(zeta, P - C_c)
@@ -570,6 +699,7 @@ void compute_nuclear_attraction_sum(
     const Shell& b,
     const PointCharge* charges,
     std::size_t ncharges,
+    const Attenuation& v,
     double* out)
 {
     validate_shell(a);
@@ -602,7 +732,7 @@ void compute_nuclear_attraction_sum(
             const int nvalid =
                 static_cast<int>(std::min<std::size_t>(kSimdW, ncharges - c0));
             const Simd* R = compute_r_integrals(
-                L_tot, pair.zeta, pair.center, charges + c0, nvalid, scr);
+                L_tot, pair.zeta, pair.center, charges + c0, nvalid, v, scr);
             for (int h = 0; h < nherm; ++h) r_sum[h] += R[h];
         }
         double R_buf[kMaxHermite];
@@ -634,6 +764,7 @@ void compute_nuclear_attraction_many(
     const Shell& b,
     const PointCharge* charges,
     std::size_t ncharges,
+    const Attenuation& v,
     double* out,
     std::size_t stride)
 {
@@ -667,7 +798,7 @@ void compute_nuclear_attraction_many(
             const int nvalid =
                 static_cast<int>(std::min<std::size_t>(kSimdW, ncharges - c0));
             const Simd* R = compute_r_integrals(
-                L_tot, pair.zeta, pair.center, charges + c0, nvalid, scr);
+                L_tot, pair.zeta, pair.center, charges + c0, nvalid, v, scr);
             double* const base = out + c0 * stride;
 
             for (int ia = 0; ia < na; ++ia) {

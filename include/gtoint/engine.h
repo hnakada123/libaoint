@@ -2,16 +2,27 @@
 //
 // Integral engine with the libint2::Engine interface.
 //
-// Supported, each with geometrical derivatives of order 0, 1 and 2:
-//   * the two-body operators coulomb (1/r12), erf_coulomb
-//     (erf(omega r12)/r12) and erfc_coulomb (erfc(omega r12)/r12) for the
-//     brakets xx_xx (4-centre), xs_xx / xx_xs (3-centre) and xs_xs
-//     (2-centre);
-//   * the one-body operators overlap, kinetic (-1/2 nabla^2) and nuclear
-//     (the potential -sum_c q_c / |r - C_c| of point charges, set with
-//     set_params(make_point_charges(atoms))) for the braket x_x.
-// Every other operator is declared for source compatibility with libint2 but
-// rejected at construction with std::invalid_argument.
+// Every operator of libint2 is implemented, with geometrical derivatives of
+// order 0, 1 and 2 (opVop: order 0 only):
+//   * two-body operators, for the brakets xx_xx (4-centre), xs_xx / xx_xs
+//     (3-centre) and xs_xs (2-centre): coulomb (1/r12), erf_coulomb,
+//     erfc_coulomb, erfx_coulomb, the Gaussian geminal operators cgtg,
+//     cgtg_x_coulomb and delcgtg2, stg (exp(-zeta r12)), stg_x_coulomb
+//     (Yukawa), delta (delta(r12)) and r12;
+//   * one-body operators, for the braket x_x: overlap, kinetic
+//     (-1/2 nabla^2), nuclear (the potential -sum_c q_c / |r - C_c| of point
+//     charges, set with set_params(make_point_charges(atoms))), erf_nuclear,
+//     erfc_nuclear, erfx_nuclear, the multipole moments emultipole1..3 and
+//     sphemultipole, and opVop.
+// coulomb, erf_coulomb and erfc_coulomb are evaluated by optimized kernels
+// (PH+MD, Rys); the other two-body operators, and Coulomb-type integrals
+// with a fitting shell beyond max_am(), by a general McMurchie-Davidson
+// path written for generality, not speed (src/engine/md_general.hpp).
+//
+// Largest angular momentum: max_am(deriv_order) (6, 5, 4 for derivative
+// orders 0, 1, 2; opVop one less); the fitting shell of a 3- or 2-centre
+// integral (the shell alone in its bra or ket) may go up to
+// max_am_fitting(deriv_order) (7, 6, 5).
 //
 // Result layout follows libint2:
 //   * each shell set is a row-major array over the functions of
@@ -22,25 +33,56 @@
 //   * deriv_order = 2 yields 3N(3N+1)/2 shell sets: the upper triangle
 //     (row-major, including the diagonal) of the Hessian with respect to the
 //     same 3N coordinates;
-//   * for the nuclear operator the positions of the point charges are
-//     differentiated too: the centres are (bra, ket, charge 0, charge 1,
-//     ...), i.e. N = 2 + number of charges.  The shell sets of the bra and
-//     ket centres hold the derivatives at fixed charges; those of a charge
-//     hold the derivatives with respect to its position.
+//   * for the operators with point charges (nuclear, erf/erfc/erfx_nuclear,
+//     opVop) the positions of the charges are differentiated too: the
+//     centres are (bra, ket, charge 0, charge 1, ...), i.e. N = 2 + number
+//     of charges.  The shell sets of the bra and ket centres hold the
+//     derivatives at fixed charges; those of a charge hold the derivatives
+//     with respect to its position;
+//   * operators with several components (operator_traits<>::nopers: the
+//     multipoles, opVop) give nopers shell sets per derivative; with
+//     derivatives, set d * nopers + m is component m of derivative d.  (The
+//     installed libint2 2.13.1 has no derivatives of these operators, so
+//     this layout could not be compared with libint2's.)
 //
 // Operator parameters follow libint2 as well: the engine has one parameter
-// slot, filled by the constructor or set_params() and read by compute().
-//   * erf_coulomb / erfc_coulomb need a number (omega); constructed without
-//     parameters they use omega = 0;
-//   * nuclear needs point charges;
-//   * the other implemented operators take no parameters and ignore the slot.
+// slot, filled by the constructor or set_params() and read by compute(); its
+// type is operator_traits<oper>::oper_params_type (braket.h): omega for
+// erf_coulomb / erfc_coulomb, (omega, lambda, sigma) for erfx_coulomb, zeta
+// for stg / stg_x_coulomb, the (exponent, coefficient) pairs of the
+// geminal for cgtg, cgtg_x_coulomb and delcgtg2, point charges for nuclear
+// and opVop, (omega, charges) or ((omega, lambda, sigma), charges) for the
+// attenuated potentials, the origin for the multipoles.  Constructed
+// without parameters, an engine uses operator_traits<oper>::default_params().
 // A slot that holds something else is an error, reported with an exception
 // derived from std::bad_any_cast (and so from std::bad_cast): by the
 // constructor at once, after set_params() by the next compute().
 // Differences from libint2, all on the lenient side: a number of any
 // arithmetic type is accepted as omega; set(Operator) never clears the slot
 // (libint2 forgets the point charges); the constructor accepts and ignores
-// parameters given to an operator that takes none.
+// parameters given to an operator that takes none; a delcgtg2 engine
+// constructed without parameters has the default, a geminal without terms
+// (libint2 2.13.1 throws std::bad_any_cast from its constructor).
+//
+// Screening of two-body integrals, as libint2 defines it, with
+// ln_precision = ln(precision()): a primitive pair is estimated by
+// ln_scr = ln(max|c1| max|c2|) - mu |AB|^2 (ScreeningMethod::Original, the
+// default) or, for the other methods, as ShellPair computes it for
+// ScreeningMethod::Conservative (the integrals a Schwarz estimate needs are
+// not available at that point); a shell
+// quartet whose two best pair estimates do not together exceed ln_precision
+// (or one of which is below it) has no integrals: compute() returns null
+// targets (results()[0] == nullptr) and the caller treats the shell set as
+// zero.  Like libint2's default, Original can drop integrals of diffuse
+// functions that are not negligible (an (ab|ab) of 3e-13 at the default
+// precision has been seen); ScreeningMethod::Conservative, or a precision
+// of 0, avoids that.  Inside a quartet the kernels skip primitive pairs with
+// |c_a N_a c_b N_b| exp(-mu |AB|^2) < precision.
+//
+// One deliberate difference in values: Operator::r12 gives the integrals of
+// r12.  libint2 2.13.1 returns rho = p q / (p + q) times that for every
+// primitive quartet (p, q the exponents of the bra and ket pairs), which is
+// the integral itself only where rho = 1.
 
 #pragma once
 
@@ -57,6 +99,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -176,24 +219,24 @@ public:
     /// Creates an invalid engine; assign a properly constructed one before use.
     Engine();
 
-    /// @param oper        operator (overlap, kinetic, nuclear, coulomb,
-    ///                    erf_coulomb or erfc_coulomb)
+    /// @param oper        operator (any of libint2's; see the top of this file)
     /// @param max_nprim   largest number of primitives per shell (accepted
     ///                    for compatibility; gtoint has no such limit)
     /// @param max_l       largest shell angular momentum to be used
     /// @param deriv_order geometrical derivative order (0, 1 or 2)
-    /// @param precision   target precision (used for the primitive screening
-    ///                    of two-body integrals; one-body integrals are not
-    ///                    screened); values <= 0 mean 0
-    /// @param params      omega for erf_coulomb / erfc_coulomb; the point
-    ///                    charges (point_charges_type) for nuclear; either
-    ///                    may be wrapped in an `any`
+    /// @param precision   target precision of two-body integrals (the
+    ///                    screening described at the top of this file;
+    ///                    one-body integrals are not screened); values <= 0
+    ///                    mean 0, no screening
+    /// @param params      the operator's parameters,
+    ///                    operator_traits<oper>::oper_params_type, possibly
+    ///                    wrapped in an `any`
     /// @param braket      braket layout (default: xx_xx for 2-body
     ///                    operators, x_x for 1-body operators)
-    /// @param screening_method  recorded and reported by screening_method();
-    ///                    gtoint's own screening does not depend on it
-    /// @throw std::invalid_argument  operator not implemented, braket not
-    ///                    valid for the operator, deriv_order not 0, 1 or 2
+    /// @param screening_method  how primitive pairs are estimated for the
+    ///                    screening of shell quartets (top of this file)
+    /// @throw std::invalid_argument  braket not valid for the operator,
+    ///                    deriv_order not 0, 1 or 2 (opVop: not 0)
     /// @throw lmax_exceeded  max_l beyond gtoint's limit for this integral
     ///                    class and derivative order
     /// @throw bad_params  `params` of a type the operator cannot use
@@ -236,16 +279,17 @@ public:
         return compute_n(nargs, shells);
     }
 
-    /// One-body integrals (overlap, kinetic, nuclear) of the shell pair.
-    /// With deriv_order = 2 and Operator::nuclear the shell sets that mix
-    /// the positions of two different charges vanish identically; their
-    /// pointers all refer to one shared block of zeros.
+    /// One-body integrals of the shell pair.  With deriv_order = 2 and an
+    /// operator with point charges the shell sets that mix the positions of
+    /// two different charges vanish identically; their pointers all refer
+    /// to one shared block of zeros.
     const target_ptr_vec& compute1(const Shell& s1, const Shell& s2);
 
     /// Two-body integrals of the 4 shells (unit shells in unit positions).
     /// The template arguments must agree with the engine's state.  The
-    /// optional shell pairs, if given, are used only to skip quartets whose
-    /// pairs are entirely screened (results()[0] == nullptr then).
+    /// optional shell pairs, if given, supply the pair estimates of the
+    /// screening (top of this file) in place of the engine's own; a
+    /// screened quartet gives results()[0] == nullptr.
     template <Operator oper, BraKet braket, std::size_t deriv_order>
     const target_ptr_vec& compute2(const Shell& bra1, const Shell& bra2,
                                    const Shell& ket1, const Shell& ket2,
@@ -273,10 +317,9 @@ public:
     ///   ((oper - Operator::first_2body_oper) * nbrakets_2body
     ///    + (braket - BraKet::first_2body_braket)) * nderivorders_2body
     ///   + deriv_order.
-    /// The entries of operators gtoint does not implement are null.  A
-    /// non-null entry computes for the operator, braket and derivative
-    /// order of the engine it is called on, which must be those of its
-    /// index.
+    /// Every entry is set.  An entry computes for the operator, braket and
+    /// derivative order of the engine it is called on, which must be those
+    /// of its index.
     const std::vector<compute2_ptr_type>& compute2_ptrs() const;
 
     /// Results of the most recent compute call: nshellsets() pointers
@@ -291,8 +334,8 @@ public:
     Engine& set(Operator new_oper);
     Engine& set(BraKet new_braket);
 
-    /// Recorded and reported by screening_method(); gtoint's own screening
-    /// does not depend on it.
+    /// How primitive pairs are estimated for the screening of shell
+    /// quartets (top of this file).
     Engine& set(ScreeningMethod screening_method)
     {
         screening_method_ = screening_method;
@@ -300,17 +343,22 @@ public:
     }
     ScreeningMethod screening_method() const { return screening_method_; }
 
-    /// Only CartesianShellNormalization::standard is implemented.
-    /// @throw std::invalid_argument for CartesianShellNormalization::uniform
+    /// Normalization of the functions of Cartesian shells in the results:
+    /// `standard` (the default) gives every function the factor that
+    /// normalizes x^l, with `uniform` every function has unit norm.  Solid
+    /// harmonic shells are not affected.
     Engine& set(CartesianShellNormalization norm);
     CartesianShellNormalization cartesian_shell_normalization() const
     {
-        return CartesianShellNormalization::standard;
+        return cartesian_normalization_;
     }
 
-    /// Fills the parameter slot (see the top of this file): a number is the
-    /// range-separation parameter omega of erf_coulomb / erfc_coulomb, a
-    /// point_charges_type the point charges of nuclear; either may be
+    /// The order of the solid harmonics in the results: the value of
+    /// gtoint::solid_harmonics_ordering() when the engine was constructed.
+    SHGShellOrdering solid_harmonics_ordering() const { return solid_harmonics_ordering_; }
+
+    /// Fills the parameter slot (see the top of this file) with a value of
+    /// the operator's operator_traits<>::oper_params_type, which may be
     /// wrapped in an `any`.  Whatever was there before is replaced.  A value
     /// the current operator cannot use makes the next compute() throw
     /// bad_params.
@@ -354,27 +402,42 @@ public:
     std::size_t max_l() const { return static_cast<std::size_t>(max_l_); }
     std::size_t max_nprim() const { return max_nprim_; }
 
-    /// gtoint extensions: the parameters in the slot.  omega() is 0 and
-    /// point_charges() empty when the slot holds something else.
+    /// gtoint extensions: the parameters in the slot.  omega() is the number
+    /// (omega or zeta) or the first of three numbers, 0 if the slot holds
+    /// neither; point_charges() and geminal() are empty and origin() is the
+    /// zero vector when the slot holds something else.
     scalar_type omega() const { return omega_; }
     const point_charges_type& point_charges() const { return charges_; }
+    const ContractedGaussianGeminal& geminal() const { return geminal_; }
+    std::array<scalar_type, 3> origin() const;
 
-    /// Number of 1-body/2-body operator components (always 1 here).
-    unsigned int nopers() const { return 1; }
+    /// Number of components of the operator (operator_traits<>::nopers):
+    /// the shell sets of every geometrical derivative.
+    unsigned int nopers() const;
 
     /// Number of operator parameter sets, as in libint2: the number of
-    /// point charges for nuclear, 1 otherwise.
-    unsigned int nparams() const
-    {
-        return oper_ == Operator::nuclear ? static_cast<unsigned int>(charges_.size()) : 1;
-    }
+    /// point charges for the operators that have them, 1 otherwise.
+    unsigned int nparams() const;
 
     /// libint2 prints profiling data here; gtoint has none.
     void print_timers() const {}
     void print_timers(std::ostream&) const {}
 
 private:
-    enum class ParamsKind { none, number, charges, other };
+    // What the parameter slot holds: nothing, one number, point charges, a
+    // number and point charges, three numbers and point charges, three
+    // numbers, a contracted Gaussian geminal, or a value no operator takes.
+    enum class ParamsKind {
+        none,
+        number,
+        charges,
+        number_charges,
+        triple_charges,
+        triple,
+        geminal,
+        other,
+    };
+    using triple_type = std::array<scalar_type, 3>;
 
     template <typename Params>
     void store_params(const Params& params)
@@ -383,19 +446,32 @@ private:
         if constexpr (std::is_same_v<P, any>) {
             store_any(params);
         } else if constexpr (std::is_arithmetic_v<P>) {
-            store_number(static_cast<scalar_type>(params));
+            store(ParamsKind::number, {{static_cast<scalar_type>(params), 0, 0}}, {}, {});
         } else if constexpr (std::is_convertible_v<const P&, point_charges_type>) {
-            store_charges(params);
+            store(ParamsKind::charges, {{0, 0, 0}}, params, {});
+        } else if constexpr (std::is_convertible_v<const P&, ContractedGaussianGeminal>) {
+            store(ParamsKind::geminal, {{0, 0, 0}}, {}, params);
+        } else if constexpr (std::is_convertible_v<const P&, triple_type>) {
+            store(ParamsKind::triple, params, {}, {});
+        } else if constexpr (std::is_convertible_v<
+                                 const P&, std::tuple<scalar_type, point_charges_type>>) {
+            const std::tuple<scalar_type, point_charges_type> t = params;
+            store(ParamsKind::number_charges, {{std::get<0>(t), 0, 0}}, std::get<1>(t), {});
+        } else if constexpr (std::is_convertible_v<
+                                 const P&, std::tuple<triple_type, point_charges_type>>) {
+            const std::tuple<triple_type, point_charges_type> t = params;
+            store(ParamsKind::triple_charges, std::get<0>(t), std::get<1>(t), {});
         } else {
             // an empty type means "no parameters"; anything else is kept
             // only as "something this engine cannot use"
-            store_kind(std::is_empty_v<P> ? ParamsKind::none : ParamsKind::other);
+            store(std::is_empty_v<P> ? ParamsKind::none : ParamsKind::other, {{0, 0, 0}}, {},
+                  {});
         }
     }
     void store_any(const any& params);
-    void store_number(scalar_type omega);
-    void store_charges(point_charges_type charges);
-    void store_kind(ParamsKind kind);
+    void store(ParamsKind kind, const triple_type& numbers, point_charges_type charges,
+               ContractedGaussianGeminal geminal);
+    void store_default_params();
     void finish_construction(bool default_params);
     void params_changed();
     void check_params(bool for_compute) const;
@@ -415,10 +491,14 @@ private:
     scalar_type precision_ = std::numeric_limits<scalar_type>::epsilon();
     scalar_type prescale_ = 1;
     ScreeningMethod screening_method_ = ScreeningMethod::Original;
+    CartesianShellNormalization cartesian_normalization_ = CartesianShellNormalization::standard;
+    SHGShellOrdering solid_harmonics_ordering_ = SHGShellOrdering_Standard;
     RysMode rys_mode_ = RysMode::automatic;
     ParamsKind params_kind_ = ParamsKind::none;
-    scalar_type omega_ = 0;
+    scalar_type omega_ = 0;              // the number, or the first of three
+    triple_type triple_{{0, 0, 0}};      // the three numbers
     point_charges_type charges_;
+    ContractedGaussianGeminal geminal_;
 
     std::vector<value_type> storage_;
     target_ptr_vec targets_;

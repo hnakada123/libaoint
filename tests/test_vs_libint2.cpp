@@ -5,8 +5,14 @@
 //   * 4-centre ERIs (deriv 0, 1) for every (la lb|lc ld) up to libint2's
 //     limits, Cartesian and solid-harmonic shells, generic and coincident
 //     centres;
-//   * 3-centre (xs_xx, xx_xs) and 2-centre (xs_xs) ERIs, deriv 0 and 1;
+//   * 3-centre (xs_xx, xx_xs) and 2-centre (xs_xs) ERIs, deriv 0 and 1,
+//     including fitting shells up to libint2's limit for them (l = 7);
 //   * erf_coulomb / erfc_coulomb;
+//   * the other two-body operators: cgtg, cgtg_x_coulomb, delcgtg2, stg,
+//     stg_x_coulomb, delta and r12 (deriv 0 and 1; r12 only for shell sets
+//     whose primitives share one exponent per side, see run_r12());
+//   * shell sets that libint2 screens out (results()[0] == nullptr) are
+//     compared as zeros;
 //   * the one-body operators overlap, kinetic and nuclear (and their
 //     derivatives where the installed libint2 has them), shell pairs and the
 //     matrices of a molecule;
@@ -55,10 +61,14 @@ void compare_sets(const std::vector<const double*>& a,
         ++st.failed;
         return;
     }
+    // A null first target says that the whole shell set was screened out; the
+    // other targets are then not meaningful (libint2 leaves stale pointers).
+    const bool a_zero = !a.empty() && a[0] == nullptr;
+    const bool b_zero = !b.empty() && b[0] == nullptr;
     for (std::size_t t = 0; t < a.size(); ++t) {
         for (std::size_t i = 0; i < n; ++i) {
-            const double va = a[t] ? a[t][i] : 0.0;
-            const double vb = b[t] ? b[t][i] : 0.0;
+            const double va = (a[t] && !a_zero) ? a[t][i] : 0.0;
+            const double vb = (b[t] && !b_zero) ? b[t][i] : 0.0;
             if (!st.check(va, vb, atol, rtol, tag + " set " + std::to_string(t) +
                                                   " idx " + std::to_string(i))) {
                 return;  // one report per quartet is enough
@@ -221,6 +231,179 @@ void run_range_separated(std::mt19937& rng, int lmax, int deriv,
     }
 }
 
+// The two-body operators other than 1/r12: every (la lb|lc ld) up to lmax in
+// two geometries, then the 3-centre (xs_xx) and 2-centre (xs_xs) shell sets of
+// the same engines.
+void compare_two_body_engines(std::mt19937& rng, libint2::Engine& le, gtoint::Engine& me,
+                              const std::string& name, int lmax, int deriv, Stats& st,
+                              double atol = 1e-10, double rtol = 1e-9)
+{
+    std::bernoulli_distribution coin(0.5);
+    int count = 0;
+    for (int la = 0; la <= lmax; ++la)
+    for (int lb = 0; lb <= lmax; ++lb)
+    for (int lc = 0; lc <= lmax; ++lc)
+    for (int ld = 0; ld <= lmax; ++ld) {
+        for (int rep = 0; rep < 2; ++rep) {
+            std::array<ShellSpec, 4> q{
+                gtoint_test::random_shell(rng, la, la >= 2 && coin(rng)),
+                gtoint_test::random_shell(rng, lb, lb >= 1 && coin(rng)),
+                gtoint_test::random_shell(rng, lc, lc >= 2 && coin(rng)),
+                gtoint_test::random_shell(rng, ld, ld >= 1 && coin(rng))};
+            const int pattern = rep == 0 ? 0 : 1 + (count++ % 6);
+            apply_pattern(q, pattern);
+            const auto& a = le.compute(make_libint2_shell(q[0]), make_libint2_shell(q[1]),
+                                       make_libint2_shell(q[2]), make_libint2_shell(q[3]));
+            const auto& b = me.compute(gtoint_test::make_gtoint_shell(q[0]),
+                                       gtoint_test::make_gtoint_shell(q[1]),
+                                       gtoint_test::make_gtoint_shell(q[2]),
+                                       gtoint_test::make_gtoint_shell(q[3]));
+            const std::size_t n = nfunc(q[0]) * nfunc(q[1]) * nfunc(q[2]) * nfunc(q[3]);
+            compare_sets(std::vector<const double*>(a.begin(), a.end()),
+                         std::vector<const double*>(b.begin(), b.end()), n, atol, rtol, st,
+                         name + " " + quartet_tag(q, deriv) + " pattern " +
+                             std::to_string(pattern));
+        }
+    }
+    le.set(libint2::BraKet::xs_xx);
+    me.set(gtoint::BraKet::xs_xx);
+    for (int lx = 0; lx <= lmax; ++lx)
+    for (int l1 = 0; l1 <= lmax; ++l1)
+    for (int l2 = 0; l2 <= lmax; ++l2) {
+        const auto X = gtoint_test::random_shell(rng, lx, lx >= 2 && coin(rng));
+        const auto A = gtoint_test::random_shell(rng, l1, l1 >= 2 && coin(rng));
+        const auto B = gtoint_test::random_shell(rng, l2, l2 >= 2 && coin(rng));
+        const auto& a = le.compute(make_libint2_shell(X), make_libint2_shell(A),
+                                   make_libint2_shell(B));
+        const auto& b = me.compute(gtoint_test::make_gtoint_shell(X),
+                                   gtoint_test::make_gtoint_shell(A),
+                                   gtoint_test::make_gtoint_shell(B));
+        compare_sets(std::vector<const double*>(a.begin(), a.end()),
+                     std::vector<const double*>(b.begin(), b.end()),
+                     nfunc(X) * nfunc(A) * nfunc(B), atol, rtol, st,
+                     name + " 3c l=" + std::to_string(lx) + std::to_string(l1) +
+                         std::to_string(l2) + " d" + std::to_string(deriv));
+    }
+    le.set(libint2::BraKet::xs_xs);
+    me.set(gtoint::BraKet::xs_xs);
+    for (int l1 = 0; l1 <= lmax; ++l1)
+    for (int l2 = 0; l2 <= lmax; ++l2) {
+        const auto A = gtoint_test::random_shell(rng, l1, l1 >= 2 && coin(rng));
+        const auto B = gtoint_test::random_shell(rng, l2, l2 >= 2 && coin(rng));
+        const auto& a = le.compute(make_libint2_shell(A), make_libint2_shell(B));
+        const auto& b = me.compute(gtoint_test::make_gtoint_shell(A),
+                                   gtoint_test::make_gtoint_shell(B));
+        compare_sets(std::vector<const double*>(a.begin(), a.end()),
+                     std::vector<const double*>(b.begin(), b.end()), nfunc(A) * nfunc(B),
+                     atol, rtol, st,
+                     name + " 2c l=" + std::to_string(l1) + std::to_string(l2) + " d" +
+                         std::to_string(deriv));
+    }
+}
+
+// Operator::r12.  libint2 2.13.1 evaluates it without the factor 1 / rho of
+// each primitive quartet (rho = p q / (p + q) for exponent sums p, q): what
+// it returns is rho times the integral, as (ss|r12|ss) shows against its
+// closed form, and for contracted shells not the integral of any operator.
+// gtoint returns the integral, so the two are compared on shells that share
+// one exponent, where rho is one number: alpha for 4, 2 alpha / 3 for 3 and
+// alpha / 2 for 2 centres.  (The integrals of contracted shells are checked
+// in test_derivatives, against a quadrature over Gaussian geminals.)
+void run_r12(std::mt19937& rng, int lmax, int deriv, Stats& st)
+{
+    libint2::Engine le(libint2::Operator::r12, 1, lmax, deriv, 1e-30);
+    gtoint::Engine me(gtoint::Operator::r12, 1, lmax, deriv, 1e-30);
+    std::bernoulli_distribution coin(0.5);
+    std::uniform_real_distribution<double> uexp(-0.7, 0.7);
+    std::vector<std::vector<double>> scaled;
+    const auto scaled_sets = [&scaled](const auto& sets, std::size_t n, double factor) {
+        scaled.assign(sets.size(), std::vector<double>(n, 0.0));
+        std::vector<const double*> out;
+        for (std::size_t t = 0; t < sets.size(); ++t) {
+            if (sets[t] != nullptr) {
+                for (std::size_t i = 0; i < n; ++i) scaled[t][i] = factor * sets[t][i];
+            }
+            out.push_back(scaled[t].data());
+        }
+        return out;
+    };
+    const auto shell = [&rng, &coin](int l, double alpha) {
+        auto s = gtoint_test::random_shell(rng, l, l >= 2 && coin(rng), 1);
+        s.alpha[0] = alpha;
+        return s;
+    };
+    for (int la = 0; la <= lmax; ++la)
+    for (int lb = 0; lb <= lmax; ++lb)
+    for (int lc = 0; lc <= lmax; ++lc)
+    for (int ld = 0; ld <= lmax; ++ld) {
+        const double alpha = std::pow(10.0, uexp(rng));
+        std::array<ShellSpec, 4> q{shell(la, alpha), shell(lb, alpha), shell(lc, alpha),
+                                   shell(ld, alpha)};
+        apply_pattern(q, (la + lb + lc + ld) % 7);
+        const auto& a = le.compute(make_libint2_shell(q[0]), make_libint2_shell(q[1]),
+                                   make_libint2_shell(q[2]), make_libint2_shell(q[3]));
+        const auto& b = me.compute(gtoint_test::make_gtoint_shell(q[0]),
+                                   gtoint_test::make_gtoint_shell(q[1]),
+                                   gtoint_test::make_gtoint_shell(q[2]),
+                                   gtoint_test::make_gtoint_shell(q[3]));
+        const std::size_t n = nfunc(q[0]) * nfunc(q[1]) * nfunc(q[2]) * nfunc(q[3]);
+        compare_sets(scaled_sets(a, n, 1.0 / alpha),
+                     std::vector<const double*>(b.begin(), b.end()), n, 1e-10, 1e-9, st,
+                     "r12 " + quartet_tag(q, deriv));
+    }
+    le.set(libint2::BraKet::xs_xx);
+    me.set(gtoint::BraKet::xs_xx);
+    for (int lx = 0; lx <= lmax; ++lx)
+    for (int l1 = 0; l1 <= lmax; ++l1)
+    for (int l2 = 0; l2 <= lmax; ++l2) {
+        const double alpha = std::pow(10.0, uexp(rng));
+        const auto X = shell(lx, alpha), A = shell(l1, alpha), B = shell(l2, alpha);
+        const auto& a = le.compute(make_libint2_shell(X), make_libint2_shell(A),
+                                   make_libint2_shell(B));
+        const auto& b = me.compute(gtoint_test::make_gtoint_shell(X),
+                                   gtoint_test::make_gtoint_shell(A),
+                                   gtoint_test::make_gtoint_shell(B));
+        const std::size_t n = nfunc(X) * nfunc(A) * nfunc(B);
+        compare_sets(scaled_sets(a, n, 1.5 / alpha),
+                     std::vector<const double*>(b.begin(), b.end()), n, 1e-10, 1e-9, st,
+                     "r12 3c l=" + std::to_string(lx) + std::to_string(l1) +
+                         std::to_string(l2) + " d" + std::to_string(deriv));
+    }
+    le.set(libint2::BraKet::xs_xs);
+    me.set(gtoint::BraKet::xs_xs);
+    for (int l1 = 0; l1 <= lmax; ++l1)
+    for (int l2 = 0; l2 <= lmax; ++l2) {
+        const double alpha = std::pow(10.0, uexp(rng));
+        const auto A = shell(l1, alpha), B = shell(l2, alpha);
+        const auto& a = le.compute(make_libint2_shell(A), make_libint2_shell(B));
+        const auto& b = me.compute(gtoint_test::make_gtoint_shell(A),
+                                   gtoint_test::make_gtoint_shell(B));
+        const std::size_t n = nfunc(A) * nfunc(B);
+        compare_sets(scaled_sets(a, n, 2.0 / alpha),
+                     std::vector<const double*>(b.begin(), b.end()), n, 1e-10, 1e-9, st,
+                     "r12 2c l=" + std::to_string(l1) + std::to_string(l2) + " d" +
+                         std::to_string(deriv));
+    }
+}
+
+template <typename Params>
+void run_two_body_operator(std::mt19937& rng, const std::string& name, int oper, int lmax,
+                           int deriv, const Params& params, Stats& st, double atol = 1e-10,
+                           double rtol = 1e-9)
+{
+    libint2::Engine le(static_cast<libint2::Operator>(oper), 3, lmax, deriv, 1e-30, params);
+    gtoint::Engine me(static_cast<gtoint::Operator>(oper), 3, lmax, deriv, 1e-30, params);
+    compare_two_body_engines(rng, le, me, name, lmax, deriv, st, atol, rtol);
+}
+
+void run_two_body_operator(std::mt19937& rng, const std::string& name, int oper, int lmax,
+                           int deriv, Stats& st, double atol = 1e-10, double rtol = 1e-9)
+{
+    libint2::Engine le(static_cast<libint2::Operator>(oper), 3, lmax, deriv, 1e-30);
+    gtoint::Engine me(static_cast<gtoint::Operator>(oper), 3, lmax, deriv, 1e-30);
+    compare_two_body_engines(rng, le, me, name, lmax, deriv, st, atol, rtol);
+}
+
 // One-body operators: every (la|lb) up to lmax in four geometries -- generic,
 // both shells on one centre (and a charge on it), nearly coincident centres,
 // and (nuclear) one distant charge.
@@ -258,6 +441,63 @@ void run_one_body(std::mt19937& rng, libint2::Operator lop, gtoint::Operator mop
             tag << "1e op " << static_cast<int>(mop) << " (" << am[la] << (A.pure ? "*" : "")
                 << "|" << am[lb] << (B.pure ? "*" : "") << ") d" << deriv << " pattern "
                 << pattern;
+            compare_sets(std::vector<const double*>(a.begin(), a.end()),
+                         std::vector<const double*>(b.begin(), b.end()), nfunc(A) * nfunc(B),
+                         1e-10, 1e-9, st, tag.str());
+        }
+    }
+}
+
+// The one-body operators with parameters of their own: the attenuated
+// point-charge potentials, the Cartesian and spherical multipole moments and
+// p.Vp / p x Vp.  Every (la|lb) up to lmax in the geometries of run_one_body;
+// the parameters go through the constructor or through set_params.
+template <typename MakeParams>
+void run_one_body_with_params(std::mt19937& rng, int oper, int lmax, MakeParams make_params,
+                              Stats& st)
+{
+    const auto lop = static_cast<libint2::Operator>(oper);
+    const auto mop = static_cast<gtoint::Operator>(oper);
+    std::bernoulli_distribution coin(0.5);
+    std::uniform_real_distribution<double> upos(-3.0, 3.0), ucharge(-2.0, 9.0);
+    const char* am = "spdfghik";
+    for (int la = 0; la <= lmax; ++la)
+    for (int lb = 0; lb <= lmax; ++lb) {
+        for (int pattern = 0; pattern < 4; ++pattern) {
+            const auto A = gtoint_test::random_shell(rng, la, la >= 1 && coin(rng));
+            auto B = gtoint_test::random_shell(rng, lb, lb >= 1 && coin(rng));
+            if (pattern == 1) B.O = A.O;
+            if (pattern == 2) B.O = {A.O[0] + 0.01, A.O[1], A.O[2] - 0.02};
+            std::vector<std::pair<double, std::array<double, 3>>> q;
+            const int nq = 1 + (la + lb + pattern) % 6;
+            for (int c = 0; c < nq; ++c) {
+                q.push_back({ucharge(rng), {upos(rng), upos(rng), upos(rng)}});
+            }
+            if (pattern == 1) q[0].second = A.O;
+            if (pattern == 3) q.back().second = {20.0, -15.0, 12.0};
+            const std::array<double, 3> origin{upos(rng), upos(rng), upos(rng)};
+            const auto params = make_params(q, origin, pattern);
+
+            libint2::Engine le(lop, 3, lmax, 0);
+            gtoint::Engine me(mop, 3, lmax, 0);
+            if (pattern % 2 == 0) {
+                le = libint2::Engine(lop, 3, lmax, 0, 1e-15, params);
+                me = gtoint::Engine(mop, 3, lmax, 0, 1e-15, params);
+            } else {
+                le.set_params(params);
+                me.set_params(params);
+            }
+            const auto& a = le.compute(make_libint2_shell(A), make_libint2_shell(B));
+            const auto& b = me.compute(gtoint_test::make_gtoint_shell(A),
+                                       gtoint_test::make_gtoint_shell(B));
+            std::ostringstream tag;
+            tag << "1e op " << oper << " (" << am[la] << (A.pure ? "*" : "") << "|" << am[lb]
+                << (B.pure ? "*" : "") << ") pattern " << pattern;
+            if (le.nshellsets() != me.nshellsets()) {
+                std::printf("  MISMATCH %s: nshellsets\n", tag.str().c_str());
+                ++st.failed;
+                continue;
+            }
             compare_sets(std::vector<const double*>(a.begin(), a.end()),
                          std::vector<const double*>(b.begin(), b.end()), nfunc(A) * nfunc(B),
                          1e-10, 1e-9, st, tag.str());
@@ -398,7 +638,7 @@ int main()
     const int lmax0 = std::min(LIBINT2_MAX_AM_eri, 5);
     const int lmax1 = std::min(LIBINT2_MAX_AM_eri1, 4);
 
-    Stats basis, e0, e0hi, e1, c3x0, c3x1, c2x0, c2x1, erf0, erfc0, erf1;
+    Stats basis, e0, e0hi, e1, c3x0, c3x1, c2x0, c2x1, erf0, erfc0, erf1, khi;
     {
         std::vector<libint2::Atom> la;
         std::vector<gtoint::Atom> ma;
@@ -452,6 +692,15 @@ int main()
     run_2center(rng, 5, 1, c2x1);
     c2x1.report("2-centre xs_xs deriv1 (l<=5)");
 
+    // fitting shells one unit beyond the limit of the other shells
+    run_3center(rng, 3, std::min(LIBINT2_MAX_AM_3eri, 7), 0, libint2::BraKet::xs_xx,
+                gtoint::BraKet::xs_xx, khi);
+    run_3center(rng, 2, std::min(LIBINT2_MAX_AM_3eri1, 6), 1, libint2::BraKet::xs_xx,
+                gtoint::BraKet::xs_xx, khi);
+    run_2center(rng, std::min(LIBINT2_MAX_AM_2eri, 7), 0, khi);
+    run_2center(rng, std::min(LIBINT2_MAX_AM_2eri1, 6), 1, khi);
+    khi.report("3- and 2-centre, fitting l<=7 (deriv1: 6)");
+
     run_range_separated(rng, 3, 0, libint2::Operator::erf_coulomb,
                         gtoint::Operator::erf_coulomb, 0.4, erf0);
     erf0.report("erf_coulomb deriv0 (l<=3)");
@@ -462,8 +711,41 @@ int main()
                         gtoint::Operator::erf_coulomb, 0.7, erf1);
     erf1.report("erf_coulomb deriv1 (l<=2)");
 
+    // the other two-body operators
+    Stats gem, slat, misc, r12s;
+    {
+        using Geminal = std::vector<std::pair<double, double>>;
+        const Geminal one{{0.6, 1.0}};
+        const Geminal three{{0.25, -0.31}, {1.1, 0.54}, {7.5, -0.12}};
+        for (const auto oper : {gtoint::Operator::cgtg, gtoint::Operator::cgtg_x_coulomb,
+                                gtoint::Operator::delcgtg2}) {
+            const std::string name = "oper " + std::to_string(static_cast<int>(oper));
+            run_two_body_operator(rng, name, static_cast<int>(oper), 3, 0, three, gem);
+            run_two_body_operator(rng, name, static_cast<int>(oper), 2, 0, one, gem);
+            run_two_body_operator(rng, name, static_cast<int>(oper), 2, 1, three, gem);
+        }
+        gem.report("cgtg, cgtg_x_coulomb, delcgtg2 deriv0/1");
+        for (const auto oper : {gtoint::Operator::stg, gtoint::Operator::stg_x_coulomb}) {
+            const std::string name = "oper " + std::to_string(static_cast<int>(oper));
+            for (const double zeta : {1.0, 0.3, 2.4}) {
+                run_two_body_operator(rng, name, static_cast<int>(oper), zeta == 1.0 ? 3 : 2, 0,
+                                      zeta, slat);
+            }
+            run_two_body_operator(rng, name, static_cast<int>(oper), 2, 1, 1.2, slat);
+        }
+        slat.report("stg, stg_x_coulomb (yukawa) deriv0/1");
+        run_two_body_operator(rng, "delta", static_cast<int>(gtoint::Operator::delta), 3, 0,
+                              misc);
+        run_two_body_operator(rng, "delta", static_cast<int>(gtoint::Operator::delta), 2, 1,
+                              misc);
+        misc.report("delta deriv0/1");
+        run_r12(rng, 3, 0, r12s);
+        run_r12(rng, 2, 1, r12s);
+        r12s.report("r12 deriv0/1 (one exponent per shell set)");
+    }
+
     // one-body operators
-    Stats s1e, t1e, v1e, d1e, m1e;
+    Stats s1e, t1e, v1e, d1e, m1e, erfn, mult, pvp;
     run_one_body(rng, libint2::Operator::overlap, gtoint::Operator::overlap,
                  std::min(LIBINT2_MAX_AM_overlap, gtoint::max_am(0)), 0, s1e);
     s1e.report("overlap deriv0");
@@ -473,6 +755,41 @@ int main()
     run_one_body(rng, libint2::Operator::nuclear, gtoint::Operator::nuclear,
                  std::min(LIBINT2_MAX_AM_elecpot, gtoint::max_am(0)), 0, v1e);
     v1e.report("nuclear deriv0");
+    {
+        using Charges = std::vector<std::pair<double, std::array<double, 3>>>;
+        using Origin = std::array<double, 3>;
+        const double omegas[4] = {0.35, 1.7, 12.0, 0.0};
+        const int lmax_v = std::min(5, LIBINT2_MAX_AM_elecpot);
+        for (const auto oper : {gtoint::Operator::erf_nuclear, gtoint::Operator::erfc_nuclear}) {
+            run_one_body_with_params(
+                rng, static_cast<int>(oper), lmax_v,
+                [&](const Charges& q, const Origin&, int p) {
+                    return std::make_tuple(omegas[p], q);
+                },
+                erfn);
+        }
+        run_one_body_with_params(
+            rng, static_cast<int>(gtoint::Operator::erfx_nuclear), lmax_v,
+            [&](const Charges& q, const Origin&, int p) {
+                return std::make_tuple(std::array<double, 3>{{omegas[p], 0.3 + p, 1.1 - p}}, q);
+            },
+            erfn);
+        erfn.report("erf / erfc / erfx_nuclear");
+
+        const int lmax_m = std::min(5, LIBINT2_MAX_AM_sphemultipole);
+        for (const auto oper : {gtoint::Operator::emultipole1, gtoint::Operator::emultipole2,
+                                gtoint::Operator::emultipole3, gtoint::Operator::sphemultipole}) {
+            run_one_body_with_params(rng, static_cast<int>(oper), lmax_m,
+                                     [](const Charges&, const Origin& o, int) { return o; },
+                                     mult);
+        }
+        mult.report("emultipole1-3, sphemultipole");
+
+        run_one_body_with_params(rng, static_cast<int>(gtoint::Operator::opVop),
+                                 std::min(5, LIBINT2_MAX_AM_opVop),
+                                 [](const Charges& q, const Origin&, int) { return q; }, pvp);
+        pvp.report("opVop");
+    }
     // derivatives, if this libint2 was generated with them (the layout of the
     // shell sets, point charges included, is libint2's)
     const int one_body_deriv_max = std::min(LIBINT2_DERIV_ONEBODY_ORDER, 2);
@@ -504,7 +821,8 @@ int main()
 
     long long failed = 0;
     for (const Stats* s : {&basis, &e0, &e0hi, &e1, &c3x0, &c3x1, &c2x0, &c2x1, &erf0,
-                           &erfc0, &erf1, &s1e, &t1e, &v1e, &d1e, &m1e}) {
+                           &erfc0, &erf1, &s1e, &t1e, &v1e, &d1e, &m1e, &erfn, &mult, &pvp,
+                           &gem, &slat, &misc, &r12s, &khi}) {
         failed += s->failed;
     }
     std::printf("%s\n", failed == 0 ? "ALL PASSED" : "FAILURES");

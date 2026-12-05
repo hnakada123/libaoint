@@ -52,9 +52,12 @@ void initialize(std::ostream& os);
 /// solid_harmonics_ordering() return to their defaults.
 void finalize();
 
-/// Selects the ordering of solid harmonics.  Only
-/// SHGShellOrdering_Standard is implemented.
-/// @throw std::invalid_argument for any other ordering
+/// Selects the order in which Engine and SolidHarmonicsCoefficients present
+/// the solid harmonics of a shell.  An Engine uses the ordering that was
+/// selected when it was constructed; as in libint2, select it before
+/// creating engines (or shared SolidHarmonicsCoefficients) and before any
+/// other thread uses the library.
+/// @throw std::invalid_argument for a value that is not an ordering
 void set_solid_harmonics_ordering(SHGShellOrdering sho);
 SHGShellOrdering solid_harmonics_ordering();
 

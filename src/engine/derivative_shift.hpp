@@ -15,11 +15,11 @@ struct DerivativeFoldedShiftTerm {
     std::vector<int> source_component_indices;
     std::vector<int> shifted_component_indices;
     std::vector<double> component_scales;
-    // Precomputed lookups indexed by source_component_index in [0, kMaxCartesian).
+    // Precomputed lookups indexed by source_component_index in [0, kMaxShellCartesian).
     // shifted_by_source_table[idx] = shifted_component_index, or -1 if not present.
     // scale_by_source_table[idx]   = corresponding scale (0 if not present).
-    std::array<int, md_eri::kMaxCartesian> shifted_by_source_table{};
-    std::array<double, md_eri::kMaxCartesian> scale_by_source_table{};
+    std::array<int, md_eri::kMaxShellCartesian> shifted_by_source_table{};
+    std::array<double, md_eri::kMaxShellCartesian> scale_by_source_table{};
     bool present = false;
 };
 

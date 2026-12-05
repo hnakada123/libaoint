@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The Boys function
-//     F_m(T) = int_0^1 t^(2m) exp(-T t^2) dt,
-// for client code, with the evaluator classes of libint2/boys.h.
+//     F_m(T) = int_0^1 t^(2m) exp(-T t^2) dt
+// and the core integrals of the other two-body kernels, for client code,
+// with the evaluator classes of libint2/boys.h.
 //
-// All four evaluators return the same values, computed to the accuracy of
-// double (a few units in the last place, relative to F_m(T), for every
+// The four Boys evaluators return the same values, computed to the accuracy
+// of double (a few units in the last place, relative to F_m(T), for every
 // T >= 0 and m <= 128).  They are meant for correctness, not speed:
 // libint2's FmEval_Chebyshev7 and FmEval_Taylor interpolate in tables,
 // these evaluate a series or a recursion on every call.  Engine does not
 // use them.
+//
+// Core integrals.  For two spherical Gaussian charge distributions with
+// exponents p and q at distance R, rho = p q / (p + q) and T = rho R^2,
+//     int int exp(-p r1P^2) exp(-q r2Q^2) g(r12) = 2 pi^(5/2) / (p q sqrt(p + q)) G_0(rho, T)
+// and G_m = (-d/dT)^m G_0; for g = 1/r, G_m = F_m.  TennoGmEval (Yukawa and
+// Slater kernels), GaussianGmEval (Gaussian geminals) and GenericGmEval with
+// the evaluators of os_core_ints (delta function, r12, attenuated Coulomb)
+// return G_m, m <= 128, from the formulas of the integral engine's general
+// path, to a relative accuracy of about 1e-13 (Slater: 1e-11).
+//
+// One difference from libint2 2.13.1: os_core_ints::r12_xx_K_gm_eval returns
+// the core integrals of r12 as defined above; libint2's are larger by the
+// factor rho (and so are its Operator::r12 integrals).
 
 #pragma once
 
@@ -19,6 +33,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace gtoint {
@@ -31,6 +46,36 @@ inline constexpr int boys_max_m = 128;
 /// F[m] = F_m(T) for m = 0..mmax.
 /// @throw std::invalid_argument unless T >= 0 and 0 <= mmax <= boys_max_m
 void boys_function(long double T, int mmax, long double* F);
+
+// Core integrals G[m] = G_m(rho, T), m = 0..mmax, of the kernels
+//   exp(-zeta r) / r                              (yukawa)
+//   exp(-zeta r)                                  (slater)
+//   r^k sum_i coefficients[i] exp(-exponents[i] r^2), k = -1, 0, 2  (geminal)
+//   delta(r), r, (lambda erf(omega r) + sigma erfc(omega r)) / r.
+// @throw std::invalid_argument unless rho > 0, T >= 0, 0 <= mmax <=
+//        boys_max_m and the parameters of the kernel are not negative
+void yukawa_core_integrals(double zeta, double rho, double T, int mmax, double* G);
+void slater_core_integrals(double zeta, double rho, double T, int mmax, double* G);
+void geminal_core_integrals(int k, std::size_t n, const double* exponents,
+                            const double* coefficients, double rho, double T, int mmax,
+                            double* G);
+void delta_core_integrals(double rho, double T, int mmax, double* G);
+void r12_core_integrals(double rho, double T, int mmax, double* G);
+void erfx_coulomb_core_integrals(double omega, double lambda, double sigma, double rho, double T,
+                                 int mmax, double* G);
+
+// exp(-zeta r) as a sum of Gaussians (exponent, coefficient), in error by
+// less than about eps for every r >= lo: a quadrature of its integral
+// representation.
+std::vector<std::pair<double, double>> slater_as_gaussians(double zeta, double lo, double hi,
+                                                           double eps);
+
+// The n Gaussians (exponent, coefficient), by increasing exponent, that
+// minimize sum_k w(x_k) [sum_i c_i exp(-a_i x_k^2) + exp(-zeta x_k) / zeta]^2,
+// w(x) = exp(-0.005 x^6), over npts equidistant points x_k of [xmin, xmax].
+// @throw std::runtime_error if the minimization does not converge
+void fit_slater_least_squares(unsigned int n, double zeta, double xmin, double xmax,
+                              unsigned int npts, std::pair<double, double>* geminal);
 
 template <typename Real>
 void boys_function_as(Real* Fm, Real T, int mmax)
@@ -168,5 +213,275 @@ private:
     int mmax_;
     Real precision_;
 };
+
+// ---------------------------------------------------------------------------
+// Core integrals of other kernels
+// ---------------------------------------------------------------------------
+
+/// Core integrals of the Yukawa kernel exp(-zeta r)/r and of the Slater
+/// kernel exp(-zeta r).  With U = zeta^2 / (4 rho) and
+///     G_m(T, U) = int_0^1 t^(2m) exp(-T t^2 + U (1 - 1/t^2)) dt,
+/// the Yukawa core integrals are G_m(T, U) and those of the Slater kernel
+/// (zeta / (2 rho)) (G_(m-1)(T, U) - G_m(T, U)).
+/// Only Real = double (as in libint2).
+template <typename Real = double>
+struct TennoGmEval {
+    static_assert(std::is_same<Real, double>::value,
+                  "TennoGmEval only supports double as the real type");
+
+    /// @param mmax      largest m that will be asked for
+    /// @param precision reported by precision(); the values always have the
+    ///                  accuracy described at the top of this file
+    /// @throw std::invalid_argument if mmax > 128 (libint2: 36), or if
+    ///        precision is below 1.4e-14
+    TennoGmEval(unsigned int mmax, Real precision = Real(1.4e-14))
+        : mmax_(mmax), precision_(precision)
+    {
+        if (mmax > static_cast<unsigned int>(detail::boys_max_m)) {
+            throw std::invalid_argument("gtoint::TennoGmEval: need mmax <= 128");
+        }
+        if (precision < Real(1.4e-14)) {
+            throw std::invalid_argument(
+                "gtoint::TennoGmEval does not support precision smaller than 1.4e-14");
+        }
+    }
+
+    /// A shared evaluator good for m <= m_max.
+    static std::shared_ptr<const TennoGmEval> instance(int m_max, double = 0)
+    {
+        static std::mutex mutex;
+        static std::shared_ptr<const TennoGmEval> evaluator;
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (!evaluator || evaluator->max_m() < static_cast<unsigned int>(m_max)) {
+            evaluator = std::make_shared<const TennoGmEval>(static_cast<unsigned int>(m_max));
+        }
+        return evaluator;
+    }
+
+    unsigned int max_m() const { return mmax_; }
+    Real precision() const { return precision_; }
+
+    /// Gm[m] = G_m(T, U), m = 0..mmax, U = zeta^2 one_over_rho / 4: the core
+    /// integrals of exp(-zeta r)/r.  zeta = 0 gives the Boys function.
+    void eval_yukawa(Real* Gm, Real one_over_rho, Real T, std::size_t mmax, Real zeta) const
+    {
+        detail::yukawa_core_integrals(zeta, 1.0 / one_over_rho, T, static_cast<int>(mmax), Gm);
+    }
+
+    /// Gm[m] = (zeta one_over_rho / 2) (G_(m-1)(T, U) - G_m(T, U)), m =
+    /// 0..mmax: the core integrals of exp(-zeta r).
+    void eval_slater(Real* Gm, Real one_over_rho, Real T, std::size_t mmax, Real zeta) const
+    {
+        detail::slater_core_integrals(zeta, 1.0 / one_over_rho, T, static_cast<int>(mmax), Gm);
+    }
+
+    /// exp(-zeta r) as a sum of Gaussians, coefficient * exp(-exponent r^2),
+    /// returned as pairs (exponent, coefficient) by increasing exponent.
+    /// @param lo   the smallest r to be represented
+    /// @param hi   the largest r to be represented
+    /// @param eps  the absolute error allowed for lo <= r <= hi
+    /// The number of Gaussians follows from the arguments (about 100 for the
+    /// defaults); they are not the ones libint2 returns, which come from a
+    /// different quadrature of the same accuracy.
+    static std::vector<std::pair<double, double>> fit_slater(double zeta, double lo = 1e-5,
+                                                             double hi = 5, double eps = 1e-12)
+    {
+        return detail::slater_as_gaussians(zeta, lo, hi, eps);
+    }
+
+private:
+    unsigned int mmax_;
+    Real precision_;
+};
+
+namespace detail {
+
+/// Per-thread scratch of a core-integral evaluator.  The evaluators here
+/// need none; the class exists so that code written for libint2, which
+/// passes such an object to GaussianGmEval<Real, -1>::eval(), compiles.
+template <typename CoreEval>
+struct CoreEvalScratch {
+    CoreEvalScratch(const CoreEvalScratch&) = default;
+    CoreEvalScratch(CoreEvalScratch&&) = default;
+    explicit CoreEvalScratch(int) {}
+};
+
+}  // namespace detail
+
+/// Core integrals of a contracted Gaussian geminal times a power of r12,
+///     g(r12) = r12^k sum_i c_i exp(-a_i r12^2),   k = -1, 0 or 2.
+template <typename Real, int k>
+struct GaussianGmEval {
+    static_assert(k == -1 || k == 0 || k == 2, "GaussianGmEval: k must be -1, 0 or 2");
+
+    /// @param mmax      largest m that will be asked for
+    /// @param precision reported by precision()
+    /// @throw std::invalid_argument unless 0 <= mmax <= 128
+    GaussianGmEval(int mmax, Real precision) : mmax_(mmax), precision_(precision)
+    {
+        if (mmax < 0 || mmax > detail::boys_max_m) {
+            throw std::invalid_argument("gtoint::GaussianGmEval: need 0 <= mmax <= 128");
+        }
+    }
+
+    /// A shared evaluator good for m <= mmax and the given precision.
+    static std::shared_ptr<GaussianGmEval> instance(
+        unsigned int mmax, Real precision = std::numeric_limits<Real>::epsilon())
+    {
+        static std::mutex mutex;
+        static std::shared_ptr<GaussianGmEval> evaluator;
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (!evaluator || evaluator->max_m() < static_cast<int>(mmax) ||
+            evaluator->precision() > precision) {
+            evaluator = std::make_shared<GaussianGmEval>(static_cast<int>(mmax), precision);
+        }
+        return evaluator;
+    }
+
+    int max_m() const { return mmax_; }
+    Real precision() const { return precision_; }
+
+    /// Gm[m] = G_m(rho, T), m = 0..mmax.
+    /// @param geminal  pairs (exponent a_i, coefficient c_i)
+    /// @param scr      accepted for compatibility, not used
+    template <typename AnyReal>
+    void eval(Real* Gm, Real rho, Real T, std::size_t mmax,
+              const std::vector<std::pair<AnyReal, AnyReal>>& geminal, void* /* scr */ = 0) const
+    {
+        const std::size_t n = geminal.size();
+        std::vector<double> parameters(2 * n);
+        for (std::size_t i = 0; i < n; ++i) {
+            parameters[i] = static_cast<double>(geminal[i].first);
+            parameters[n + i] = static_cast<double>(geminal[i].second);
+        }
+        std::vector<double> G(mmax + 1);
+        detail::geminal_core_integrals(k, n, parameters.data(), parameters.data() + n,
+                                       static_cast<double>(rho), static_cast<double>(T),
+                                       static_cast<int>(mmax), G.data());
+        for (std::size_t m = 0; m <= mmax; ++m) Gm[m] = static_cast<Real>(G[m]);
+    }
+
+private:
+    int mmax_;
+    Real precision_;
+};
+
+/// Core integrals from a function object GmEvalFunction: a class with the
+/// member type value_type, a constructor (mmax, precision) and
+/// operator()(Gm, rho, T, mmax, extra arguments...), like the evaluators of
+/// os_core_ints.
+template <typename GmEvalFunction>
+struct GenericGmEval {
+    typedef typename GmEvalFunction::value_type Real;
+
+    GenericGmEval(int mmax, Real precision)
+        : function_(static_cast<unsigned int>(mmax), precision), mmax_(mmax), precision_(precision)
+    {
+    }
+
+    static std::shared_ptr<const GenericGmEval> instance(
+        int mmax, Real precision = std::numeric_limits<Real>::epsilon())
+    {
+        return std::make_shared<const GenericGmEval>(mmax, precision);
+    }
+
+    /// Gm[m] = G_m(rho, T), m = 0..mmax; `args` are the parameters of the
+    /// kernel.  The function object is copied for the call, so concurrent
+    /// calls do not share its state.
+    template <typename AnyReal, typename... ExtraArgs>
+    void eval(AnyReal* Gm, AnyReal rho, AnyReal T, int mmax, ExtraArgs... args) const
+    {
+        GmEvalFunction function(function_);
+        function(Gm, rho, T, mmax, args...);
+    }
+
+    int max_m() const { return mmax_; }
+    Real precision() const { return precision_; }
+
+private:
+    GmEvalFunction function_;
+    int mmax_;
+    Real precision_;
+};
+
+/// Function objects for GenericGmEval.
+namespace os_core_ints {
+
+/// The delta function delta(r12): G_m = rho / (2 pi) exp(-T).
+template <typename Real>
+struct delta_gm_eval {
+    typedef Real value_type;
+
+    delta_gm_eval(unsigned int, Real) {}
+    void operator()(Real* Gm, Real rho, Real T, int mmax) const
+    {
+        detail::delta_core_integrals(rho, T, mmax, Gm);
+    }
+};
+
+/// r12^K; only K = 1.  (K = -1 is the Boys function.)
+template <typename Real, int K>
+struct r12_xx_K_gm_eval;
+
+template <typename Real>
+struct r12_xx_K_gm_eval<Real, 1> {
+    typedef Real value_type;
+
+    r12_xx_K_gm_eval(unsigned int, Real) {}
+    /// See the top of this file for the factor rho between these values and
+    /// libint2's.
+    void operator()(Real* Gm, Real rho, Real T, int mmax)
+    {
+        detail::r12_core_integrals(rho, T, mmax, Gm);
+    }
+};
+
+/// erf(omega r12) / r12; omega = 0 gives zeros.
+template <typename Real>
+struct erf_coulomb_gm_eval {
+    typedef Real value_type;
+
+    erf_coulomb_gm_eval(unsigned int, Real) {}
+    void operator()(Real* Gm, Real rho, Real T, int mmax, Real omega) const
+    {
+        detail::erfx_coulomb_core_integrals(omega, 1.0, 0.0, rho, T, mmax, Gm);
+    }
+};
+
+/// (lambda erf(omega r12) + sigma erfc(omega r12)) / r12.
+template <typename Real>
+struct erfx_coulomb_gm_eval {
+    typedef Real value_type;
+
+    erfx_coulomb_gm_eval(unsigned int, Real) {}
+    void operator()(Real* Gm, Real rho, Real T, int mmax, Real omega, Real lambda, Real sigma)
+    {
+        detail::erfx_coulomb_core_integrals(omega, lambda, sigma, rho, T, mmax, Gm);
+    }
+};
+
+}  // namespace os_core_ints
+
+/// Least-squares fit of the Slater geminal by n Gaussians:
+///     -exp(-zeta r) / zeta ~ sum_i c_i exp(-a_i r^2),
+/// minimizing the squared error weighted by exp(-0.005 r^6) on `npts`
+/// equidistant points of [xmin, xmax].
+/// @param[out] geminal  the n pairs (a_i, c_i), by increasing exponent
+/// libint2 provides this function only when HAVE_LAPACK is set, and needs
+/// `geminal` to have n elements on entry; here neither matters.
+/// @throw std::runtime_error if the minimization does not converge
+template <typename Real>
+void stg_ng_fit(unsigned int n, Real zeta, std::vector<std::pair<Real, Real>>& geminal,
+                Real xmin = 0.0, Real xmax = 10.0, unsigned int npts = 1001)
+{
+    std::vector<std::pair<double, double>> fit(n);
+    detail::fit_slater_least_squares(n, static_cast<double>(zeta), static_cast<double>(xmin),
+                                     static_cast<double>(xmax), npts, fit.data());
+    geminal.resize(n);
+    for (unsigned int i = 0; i < n; ++i) {
+        geminal[i] = std::make_pair(static_cast<Real>(fit[i].first),
+                                    static_cast<Real>(fit[i].second));
+    }
+}
 
 }  // namespace gtoint

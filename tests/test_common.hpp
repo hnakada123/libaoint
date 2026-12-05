@@ -56,6 +56,24 @@ inline gtoint::Shell make_gtoint_shell(const ShellSpec& s)
                          s.O};
 }
 
+// Copy of the shell sets of one compute call, n values each.  A null first
+// target says that the whole shell set was screened out (no primitive quartet
+// reaches the precision of the engine): it reads as zeros.
+template <typename Targets>
+std::vector<std::vector<double>> copy_sets(const Targets& targets, std::size_t n)
+{
+    std::vector<std::vector<double>> out;
+    const bool screened = !targets.empty() && targets[0] == nullptr;
+    for (const double* p : targets) {
+        if (screened || p == nullptr) {
+            out.emplace_back(n, 0.0);
+        } else {
+            out.emplace_back(p, p + n);
+        }
+    }
+    return out;
+}
+
 struct Stats {
     long long checked = 0;
     long long failed = 0;

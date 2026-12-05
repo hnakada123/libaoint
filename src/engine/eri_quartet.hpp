@@ -20,6 +20,7 @@
 #pragma once
 
 #include "md_eri.hpp"
+#include "md_general.hpp"
 
 #include <array>
 #include <cstddef>
@@ -46,10 +47,15 @@ struct QuartetConfig {
     // Primitive pairs with |c_a N_a c_b N_b| exp(-mu |AB|^2) < precision
     // are skipped (libint2-style screening; default: double epsilon).
     double precision = 2.220446049250313e-16;
+    // A kernel other than 1/r12 and erf(omega r12)/r12: when set, `omega` is
+    // ignored and every quartet is evaluated by the general path
+    // (md_general.hpp).  The object must outlive the call.
+    const TwoBodyKernel* kernel = nullptr;
 };
 
 // Largest angular momentum of any shell (after derivative shifts) that the
-// extracted engine can evaluate.
+// optimized kernels (PH+MD, Rys) evaluate.  Quartets with a shell beyond it,
+// up to kGeneralMaxL, go through the general path.
 inline constexpr int kEngineMaxL = md_eri::kMaxAngularMomentum;
 
 inline constexpr int ncart(int l) { return (l + 1) * (l + 2) / 2; }

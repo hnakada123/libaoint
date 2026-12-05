@@ -7,6 +7,7 @@
 #include <array>
 #include <iosfwd>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -61,6 +62,17 @@ std::string atomic_number_to_element(int Z);
 /// case-insensitive.
 /// @throw std::logic_error if the stream cannot be parsed
 std::vector<Atom> read_dotxyz(
+    std::istream& is,
+    double bohr_to_angstrom = constants::codata_2018::bohr_to_angstrom);
+
+/// Reads an .xyz stream of a periodic system: after the comment line come
+/// the declared number of atoms and three more lines with the labels AA, BB
+/// and CC (in any case, anywhere among the atoms) that hold the unit cell
+/// vectors A, B and C in Angstrom.
+/// @return the atoms and the three unit cell vectors, all in Bohr
+/// @throw std::logic_error if the stream cannot be parsed, or if a unit cell
+///        vector is missing or given twice
+std::tuple<std::vector<Atom>, std::array<std::array<double, 3>, 3>> read_dotxyz_pbc(
     std::istream& is,
     double bohr_to_angstrom = constants::codata_2018::bohr_to_angstrom);
 

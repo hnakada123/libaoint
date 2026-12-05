@@ -5,12 +5,14 @@
 //
 // gtoint computes in the standard (CCA) order: the exponent of x decreases
 // from l to 0 and, for each, the exponent of y decreases:
-// xx, xy, xz, yy, yz, zz for l = 2.
+// xx, xy, xz, yy, yz, zz for l = 2.  The order of the Molden format (shells
+// up to g) is available besides, for code that writes such files.
 
 #pragma once
 
 #include "config.h"
 #include "../../initialize.h"
+#include "cgshellinfo.h"
 
 namespace gtoint {
 
@@ -29,9 +31,21 @@ inline int INT_CARTINDEX(unsigned int am, int i, int j)
     return rest * (rest + 1) / 2 + rest - j;
 }
 
+/// Position of x^i y^j z^(am-i-j) in a shell of angular momentum am <= 4 in
+/// the order of the Molden format.
+inline int INT_CARTINDEX_MOLDEN(unsigned int am, int i, int j)
+{
+    return CGShellInfo<CGShellOrderingData<CGShellOrdering_MOLDEN, 4u>>::cartindex(am, i, j);
+}
+
 }  // namespace gtoint
 
 // libint2 still has these at global scope, deprecated, for old code.
+[[deprecated("use libint2::INT_CARTINDEX_MOLDEN")]] inline int INT_CARTINDEX_MOLDEN(
+    unsigned int am, int i, int j)
+{
+    return gtoint::INT_CARTINDEX_MOLDEN(am, i, j);
+}
 [[deprecated("use libint2::INT_NCART")]] inline int INT_NCART(int am)
 {
     return gtoint::INT_NCART(am);
@@ -61,3 +75,15 @@ inline int INT_CARTINDEX(unsigned int am, int i, int j)
 #define END_FOR_CART \
     }                \
     }
+
+/// The same loop in the order of the Molden format (am <= 4):
+///   FOR_CART_MOLDEN(i, j, k, am)
+///     ...
+///   END_FOR_CART_MOLDEN
+#define FOR_CART_MOLDEN(i, j, k, am)                                                  \
+    for (int gtoint_molden_position_ = 0;                                             \
+         gtoint_molden_position_ < ::gtoint::INT_NCART(am); ++gtoint_molden_position_) { \
+        ::gtoint::CGShellInfo<::gtoint::CGShellOrderingData<                           \
+            ::gtoint::CGShellOrdering_MOLDEN, 4u>>::cartindex_to_ijk(                  \
+            am, gtoint_molden_position_, i, j, k);
+#define END_FOR_CART_MOLDEN }

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // McMurchie-Davidson one-electron integrals over a pair of contracted
-// Cartesian shells: overlap, kinetic energy and the Coulomb potential of
-// point charges ("nuclear attraction").
+// Cartesian shells: overlap, kinetic energy, Cartesian multipole moments and
+// the (optionally erf-attenuated) Coulomb potential of point charges
+// ("nuclear attraction").
 //
 // The conventions are those of the ERI engine (eri_quartet.hpp):
 //   * md_eri::Shell coefficients are contraction coefficients WITHOUT the
@@ -30,14 +31,48 @@ struct PointCharge {
     std::array<double, 3> center{0.0, 0.0, 0.0};
 };
 
+// The radial form of the potential of a unit point charge,
+//     v(r) = full / r + erf * erf(omega r) / r:
+// {1, 0} is the Coulomb potential, {0, 1, omega} its long-range part
+// erf(omega r)/r, {1, -1, omega} the short-range part erfc(omega r)/r.
+// omega may be 0 (erf(0) = 0) or infinite (erf = 1).
+struct Attenuation {
+    double full = 1.0;
+    double erf = 0.0;
+    double omega = 0.0;
+};
+
+// Largest order of the Cartesian multipole moments (hexadecapole).
+inline constexpr int kMaxMultipoleOrder = 4;
+
+// Number of Cartesian moments x^i y^j z^k with i + j + k <= order.
+inline constexpr int num_multipoles(int order)
+{
+    return (order + 1) * (order + 2) * (order + 3) / 6;
+}
+
 // Overlap integrals S_ab = <a|b>.
 void compute_overlap(const Shell& a, const Shell& b, double* out);
 
 // Kinetic-energy integrals T_ab = <a| -1/2 nabla^2 |b>.
 void compute_kinetic(const Shell& a, const Shell& b, double* out);
 
+// Cartesian multipole moments about `origin`,
+//   M_ab = <a| (x - O_x)^i (y - O_y)^j (z - O_z)^k |b>,   i + j + k <= order,
+// for order <= kMaxMultipoleOrder.  Block m, ncart(la)*ncart(lb) values at
+// out + m * stride, holds the m-th moment in the order of increasing
+// i + j + k and, within one order, the CCA order of Cartesian functions:
+//   1;  x, y, z;  xx, xy, xz, yy, yz, zz;  xxx, xxy, ...
+void compute_multipoles(
+    const Shell& a,
+    const Shell& b,
+    const std::array<double, 3>& origin,
+    int order,
+    double* out,
+    std::size_t stride);
+
 // Potential energy of an electron in the field of the point charges,
-//   V_ab = sum_c -q_c <a| 1/|r - C_c| |b>,
+//   V_ab = sum_c -q_c <a| v(|r - C_c|) |b>,
 // summed over the charges (the Hermite Coulomb integrals of all charges are
 // accumulated before the contraction with the basis functions).
 void compute_nuclear_attraction_sum(
@@ -45,15 +80,17 @@ void compute_nuclear_attraction_sum(
     const Shell& b,
     const PointCharge* charges,
     std::size_t ncharges,
+    const Attenuation& v,
     double* out);
 
 // The same operator charge by charge: block c, ncart(la)*ncart(lb) values at
-// out + c * stride, holds -q_c <a| 1/|r - C_c| |b>.
+// out + c * stride, holds -q_c <a| v(|r - C_c|) |b>.
 void compute_nuclear_attraction_many(
     const Shell& a,
     const Shell& b,
     const PointCharge* charges,
     std::size_t ncharges,
+    const Attenuation& v,
     double* out,
     std::size_t stride);
 

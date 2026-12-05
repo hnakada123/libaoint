@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// gtoint -- integrals over Gaussian-type orbitals: two-electron integrals
-// and their first / second nuclear derivatives (PH+MD and Rys quadrature),
-// behind a libint2-style interface.
+// gtoint -- integrals over Gaussian-type orbitals and their first / second
+// nuclear derivatives, behind a libint2-style interface: limits and version.
 
 #pragma once
 
@@ -19,6 +18,12 @@
 #define GTOINT_MAX_AM_DERIV1 5
 #define GTOINT_MAX_AM_DERIV2 4
 #define GTOINT_MAX_DERIV_ORDER 2
+// A fitting shell of a 3- or 2-centre integral (the shell that stands alone
+// on its side of BraKet::xs_xx, xx_xs or xs_xs) may be one unit higher: up to
+// k shells.
+#define GTOINT_MAX_AM_FITTING 7
+#define GTOINT_MAX_AM_FITTING_DERIV1 6
+#define GTOINT_MAX_AM_FITTING_DERIV2 5
 
 // Ordering conventions (same meaning as libint2's LIBINT_CGSHELL_ORDERING /
 // LIBINT_SHGSHELL_ORDERING "standard"): Cartesian components in CCA order
@@ -37,6 +42,15 @@ constexpr int max_am(int deriv_order = 0)
     return deriv_order <= 0 ? GTOINT_MAX_AM
          : deriv_order == 1 ? GTOINT_MAX_AM_DERIV1
          : deriv_order == 2 ? GTOINT_MAX_AM_DERIV2
+                            : -1;
+}
+
+/// The same for a fitting shell of a 3- or 2-centre integral.
+constexpr int max_am_fitting(int deriv_order = 0)
+{
+    return deriv_order <= 0 ? GTOINT_MAX_AM_FITTING
+         : deriv_order == 1 ? GTOINT_MAX_AM_FITTING_DERIV1
+         : deriv_order == 2 ? GTOINT_MAX_AM_FITTING_DERIV2
                             : -1;
 }
 

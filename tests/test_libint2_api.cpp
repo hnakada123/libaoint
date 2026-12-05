@@ -28,6 +28,7 @@
 #include <libint2/boys.h>
 #include <libint2/braket.h>
 #include <libint2/cgshell_ordering.h>
+#include <libint2/cgshellinfo.h>
 #include <libint2/chemistry/elements.h>
 #include <libint2/config.h>
 #include <libint2/cxxapi.h>
@@ -39,6 +40,24 @@
 #include <libint2/util/any.h>
 #include <libint2/util/timer.h>
 
+// Utility headers.  Those that work with matrices need Eigen (libint2 itself
+// cannot be used without it); a build of the shim without Eigen leaves their
+// checks out.
+#include <libint2/chemistry/sto3g_atomic_density.h>
+#include <libint2/deriv_map.h>
+#include <libint2/tensor.h>
+#if __has_include(<Eigen/Dense>)
+#define HAVE_EIGEN 1
+#include <Eigen/Dense>
+#include <libint2/dfbs_generator.h>
+#include <libint2/diis.h>
+#include <libint2/lcao/molden.h>
+#include <libint2/pivoted_cholesky.h>
+#include <libint2/soad_fock.h>
+#else
+#define HAVE_EIGEN 0
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -46,6 +65,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <random>
@@ -65,14 +85,23 @@
 #endif
 
 // The macros of a class of integrals that is not available are undefined
-// (client code tests them with #ifdef); the shim has no Gaussian geminals,
-// no one-body operators beyond overlap / kinetic / nuclear, and the same
-// limits for all centres of a 3-centre integral.
-#if SHIM && (defined(LIBINT_INCLUDE_G12) || defined(LIBINT_INCLUDE_G12DKH) ||      \
-             defined(LIBINT2_SUPPORT_G12) || defined(LIBINT2_SUPPORT_G12DKH) ||    \
-             defined(LIBINT_SUPPORT_T1G12) || defined(LIBINT2_MAX_AM_1emultipole) || \
-             defined(LIBINT2_MAX_AM_opVop) || defined(LIBINT2_CENTER_DEPENDENT_MAX_AM_3eri))
+// (client code tests them with #ifdef); the shim has no G12 class (libint2's
+// low-level class of Gaussian geminal integrals with their commutators; the
+// geminal operators of Engine do not depend on it).
+#if SHIM && (defined(LIBINT_INCLUDE_G12) || defined(LIBINT_INCLUDE_G12DKH) ||   \
+             defined(LIBINT2_SUPPORT_G12) || defined(LIBINT2_SUPPORT_G12DKH) || \
+             defined(LIBINT_SUPPORT_T1G12))
 #error "the shim announces a class of integrals that gtoint does not have"
+#endif
+// Fitting shells beyond the limit of the other shells are announced by
+// LIBINT2_CENTER_DEPENDENT_MAX_AM_3eri.
+#if LIBINT2_MAX_AM_3eri > LIBINT2_MAX_AM_eri && !defined(LIBINT2_CENTER_DEPENDENT_MAX_AM_3eri)
+#error "LIBINT2_MAX_AM_3eri exceeds LIBINT2_MAX_AM_eri without LIBINT2_CENTER_DEPENDENT_MAX_AM_3eri"
+#endif
+#if !defined(LIBINT2_MAX_AM_1emultipole) || !defined(LIBINT2_MAX_AM_2emultipole) ||   \
+    !defined(LIBINT2_MAX_AM_3emultipole) || !defined(LIBINT2_MAX_AM_sphemultipole) || \
+    !defined(LIBINT2_MAX_AM_opVop) || !defined(LIBINT2_CARTGAUSS_MAX_AM)
+#error "LIBINT2_MAX_AM_{1,2,3}emultipole / _sphemultipole / _opVop / LIBINT2_CARTGAUSS_MAX_AM missing"
 #endif
 
 // Configuration macros that client code tests with #if: a macro the shim
@@ -731,15 +760,30 @@ void check_atoms()
                    info[15].name == "sulfur" && info[117].name == "oganesson",
                "chemistry::get_element_info(): names (aluminum, cesium, sulfur)");
     }
-#if !SHIM
     {
-        std::istringstream xyz("1\n\nHe 0 0 0\nAA 2 0 0\nBB 0 2 0\nCC 0 0 2\n");
-        const auto cell = libint2::read_dotxyz_pbc(xyz);
-        expect(std::get<0>(cell).size() == 1 && std::get<1>(cell)[0][0] > 0.0, "read_dotxyz_pbc");
+        // the unit cell vectors are lines labelled AA, BB, CC among the atoms
+        std::istringstream xyz("2\n\nHe 0 0 0\naa 2 0 0\nBB 0 3 0\nNe 1 1 1\nCc 0.5 0 4\n");
+        const std::tuple<std::vector<Atom>, std::array<std::array<double, 3>, 3>> cell =
+            libint2::read_dotxyz_pbc(xyz);
+        const double b = libint2::constants::codata_2018::angstrom_to_bohr;
+        const auto& atoms = std::get<0>(cell);
+        const auto& abc = std::get<1>(cell);
+        expect(atoms.size() == 2 && atoms[0].atomic_number == 2 && atoms[1].atomic_number == 10 &&
+                   close(atoms[1].z, b) && close(abc[0][0], 2 * b) && abc[0][1] == 0.0 &&
+                   close(abc[1][1], 3 * b) && close(abc[2][0], 0.5 * b) && close(abc[2][2], 4 * b),
+               "read_dotxyz_pbc: atoms and unit cell vectors AA, BB, CC in Bohr");
+        std::istringstream xyz2("1\n\nHe 0 0 0\nAA 1 0 0\nBB 0 1 0\nCC 0 0 1\n");
+        expect(close(std::get<1>(libint2::read_dotxyz_pbc(xyz2, 0.5))[2][2], 2.0),
+               "read_dotxyz_pbc with an explicit conversion factor");
+        std::istringstream missing("1\n\nHe 0 0 0\nAA 1 0 0\nBB 0 1 0\n");
+        std::istringstream twice("1\n\nHe 0 0 0\nAA 1 0 0\nAA 0 1 0\nCC 0 0 1\n");
+        std::istringstream many("1\n\nHe 0 0 0\nAA 1 0 0\nBB 0 1 0\nNe 0 0 1\n");
+        expect(throws<std::logic_error>([&] { (void)libint2::read_dotxyz_pbc(missing); }) &&
+                   throws<std::logic_error>([&] { (void)libint2::read_dotxyz_pbc(twice); }) &&
+                   throws<std::logic_error>([&] { (void)libint2::read_dotxyz_pbc(many); }),
+               "read_dotxyz_pbc: a missing or repeated cell vector, or too many atoms, "
+               "throws std::logic_error");
     }
-#else
-    gap("read_dotxyz_pbc (periodic .xyz reader)");
-#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -1722,148 +1766,998 @@ void check_timers()
 }
 
 // ---------------------------------------------------------------------------
-// What libint2 2.13.1 offers and the shim does not (yet).  Every block is
-// compiled and run with the real libint2, so the snippets stay valid.
-void check_known_gaps()
+// One-body operators with parameters of their own, and erfx_coulomb.  The
+// expected values are moments of the normalized s Gaussian exp(-a r^2) at
+// the origin: <x^2> = 1/(4a); potentials of a charge at its centre.
+void check_more_operators()
 {
-    section("not provided by the shim");
+    section("Engine: multipoles, opVop, attenuated potentials, erfx_coulomb");
+    using libint2::Engine;
+    using libint2::Operator;
+    const double a = 1.3;
+    const auto s = s_shell(a, {{0, 0, 0}});
+    const std::array<double, 3> o{{0.1, -0.2, 0.3}};  // origin of the multipoles
+    const double x2 = 1.0 / (4.0 * a);
+    {
+        Engine e1(Operator::emultipole1, 1, 0);
+        e1.set_params(o);
+        const auto& b1 = e1.compute(s, s);
+        expect(e1.nshellsets() == 4 && b1.size() == 4 && close(b1[0][0], 1.0) &&
+                   close(b1[1][0], -o[0]) && close(b1[2][0], -o[1]) && close(b1[3][0], -o[2]),
+               "emultipole1: overlap and <r - origin>");
+        Engine e2(Operator::emultipole2, 1, 0, 0, kEps, o);
+        const auto& b2 = e2.compute(s, s);
+        expect(e2.nshellsets() == 10 && close(b2[0][0], 1.0) && close(b2[3][0], -o[2]) &&
+                   close(b2[4][0], x2 + o[0] * o[0]) && close(b2[5][0], o[0] * o[1]) &&
+                   close(b2[6][0], o[0] * o[2]) && close(b2[7][0], x2 + o[1] * o[1]) &&
+                   close(b2[8][0], o[1] * o[2]) && close(b2[9][0], x2 + o[2] * o[2]),
+               "emultipole2: second moments in the order xx, xy, xz, yy, yz, zz");
+        Engine e3(Operator::emultipole3, 1, 0, 0, kEps, o);
+        const auto& b3 = e3.compute(s, s);
+        expect(e3.nshellsets() == 20 && close(b3[9][0], x2 + o[2] * o[2]) &&
+                   close(b3[10][0], -o[0] * (3 * x2 + o[0] * o[0])) &&
+                   close(b3[11][0], -o[1] * (x2 + o[0] * o[0])) &&
+                   close(b3[14][0], -o[0] * o[1] * o[2]) &&
+                   close(b3[19][0], -o[2] * (3 * x2 + o[2] * o[2])),
+               "emultipole3: third moments xxx, xxy, ..., xyz, ..., zzz");
+        // without parameters the origin is (0, 0, 0)
+        Engine e0(Operator::emultipole1, 1, 0);
+        const auto& b0 = e0.compute(s_shell(a, {{0.5, 0, 0}}), s_shell(a, {{0.5, 0, 0}}));
+        expect(close(b0[1][0], 0.5) && close(b0[2][0], 0.0), "emultipole1: default origin (0, 0, 0)");
+    }
+    {
+        // regular solid harmonics N_lm of r - origin; l = 0..4, m = -l..l
+        Engine e(Operator::sphemultipole, 1, 0);
+        e.set_params(o);
+        const auto& b = e.compute(s, s);
+        expect(e.nshellsets() == 25 && b.size() == 25 && close(b[0][0], 1.0) &&
+                   close(b[1][0], 0.5 * o[1]) && close(b[2][0], -o[2]) && close(b[3][0], 0.5 * o[0]) &&
+                   close(b[6][0], 0.25 * (2 * o[2] * o[2] - o[0] * o[0] - o[1] * o[1])),
+               "sphemultipole: N_00 = 1, N_1-1 = -y/2, N_10 = z, N_11 = -x/2, N_20 = (3z^2 - r^2)/4");
+    }
+    const std::vector<std::pair<double, std::array<double, 3>>> q{{8.0, {{0.0, 0.0, 0.0}}}};
+    const std::vector<std::pair<double, std::array<double, 3>>> q2{{8.0, {{0.0, 0.0, 0.0}}},
+                                                                   {-1.5, {{0.3, 0.1, -0.7}}}};
+    const double v = -8.0 * 2.0 * std::sqrt(2.0 * a / kPi);  // (s| -Z/r |s)
+    {
+        // p.Vp of the s function: -Z int |grad s|^2 / r = -Z 2 pi (2a/pi)^(3/2)
+        Engine e(Operator::opVop, 1, 1, 0, kEps, q);
+        const auto& b = e.compute(s, s);
+        expect(e.nshellsets() == 4 && b.size() == 4 &&
+                   close(b[0][0], -8.0 * 2.0 * kPi * std::pow(2.0 * a / kPi, 1.5)) &&
+                   close(b[1][0], 0.0) && close(b[2][0], 0.0) && close(b[3][0], 0.0),
+               "opVop: p.Vp and the three components of p x Vp");
+        // p x Vp is antisymmetric
+        const libint2::Shell p1{{0.8}, {{1, false, {1.0}}}, {{0.2, 0.0, -0.3}}};
+        const libint2::Shell p2{{1.7}, {{1, false, {1.0}}}, {{-0.4, 0.5, 0.1}}};
+        e.set_params(q2);
+        const auto& c = e.compute(p1, p2);
+        const std::vector<double> scalar(c[0], c[0] + 9), lx(c[1], c[1] + 9);
+        const auto& d = e.compute(p2, p1);
+        bool ok = true;
+        double largest = 0.0;
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                ok = ok && close(d[0][j * 3 + i], scalar[i * 3 + j]) &&
+                     close(d[1][j * 3 + i], -lx[i * 3 + j]);
+                largest = std::max(largest, std::abs(lx[i * 3 + j]));
+            }
+        }
+        expect(ok && largest > 1e-3,
+               "opVop: (a|p.Vp|b) = (b|p.Vp|a), (a|(p x Vp)_x|b) = -(b|(p x Vp)_x|a)");
+        Engine none(Operator::opVop, 1, 0);
+        expect(throws<std::logic_error>([&] { (void)none.compute(s, s); }),
+               "opVop without charges: compute() throws std::logic_error");
+    }
+    {
+        const double w = 0.5;
+        const double theta = std::sqrt(w * w / (w * w + 2.0 * a));
+        Engine erf(Operator::erf_nuclear, 1, 0, 0, kEps, std::make_tuple(w, q));
+        Engine erfc(Operator::erfc_nuclear, 1, 0);
+        erfc.set_params(std::make_tuple(w, q));
+        Engine erfx(Operator::erfx_nuclear, 1, 0, 0, kEps,
+                    std::make_tuple(std::array<double, 3>{{w, 0.7, 0.2}}, q));
+        expect(erf.nshellsets() == 1 && close(erf.compute(s, s)[0][0], theta * v) &&
+                   close(erfc.compute(s, s)[0][0], (1.0 - theta) * v) &&
+                   close(erfx.compute(s, s)[0][0], (0.7 * theta + 0.2 * (1.0 - theta)) * v),
+               "erf_nuclear, erfc_nuclear, erfx_nuclear: (omega, charges), ((omega, lambda, sigma), charges)");
+    }
+    {
+        // (ss|ss) of (lambda erf(w r) + sigma erfc(w r)) / r
+        const double w = 0.5;
+        const double full = 2.0 * std::sqrt(a / kPi);
+        const double theta = std::sqrt(w * w / (w * w + a));
+        Engine erfx(Operator::erfx_coulomb, 1, 0, 0, kEps, std::array<double, 3>{{w, 0.7, 0.2}});
+        const bool first = close(erfx.compute(s, s, s, s)[0][0],
+                                 (0.7 * theta + 0.2 * (1.0 - theta)) * full);
+        erfx.set_params(std::array<double, 3>{{w, 1.0, 1.0}});
+        expect(first && close(erfx.compute(s, s, s, s)[0][0], full),
+               "erfx_coulomb: (omega, lambda, sigma)");
+    }
+#if LIBINT2_DERIV_ONEBODY_ORDER >= 1
+    {
+        // every component of the operator has its own derivatives
+        Engine e(Operator::emultipole1, 1, 0, 1);
+        Engine n(Operator::erf_nuclear, 1, 0, 1, kEps, std::make_tuple(0.5, q2));
+        expect(e.nshellsets() == 4 * 6 && e.compute(s, s).size() == 24 &&
+                   n.nshellsets() == 3 * (2 + 2) && n.compute(s, s).size() == 12,
+               "nshellsets() of derivatives: components x coordinates of the shells and charges");
+    }
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// The functions of a shell: normalization of Cartesian functions and the
+// orders other programs use.
+std::string shell_string(int l, const std::function<void(int, int&, int&, int&)>& at)
+{
+    std::string out;
+    for (int c = 0; c < (l + 1) * (l + 2) / 2; ++c) {
+        int i = -1, j = -1, k = -1;
+        at(c, i, j, k);
+        if (c != 0) out += ' ';
+        out += std::string(static_cast<std::size_t>(i), 'x') +
+               std::string(static_cast<std::size_t>(j), 'y') +
+               std::string(static_cast<std::size_t>(k), 'z');
+    }
+    return out;
+}
+
+template <libint2::CGShellOrdering Ord, unsigned int lmax>
+std::string shell_order(int l)
+{
+    using Info = libint2::CGShellInfo<libint2::CGShellOrderingData<Ord, lmax>>;
+    bool consistent = true;
+    const std::string out = shell_string(l, [&](int c, int& i, int& j, int& k) {
+        Info::cartindex_to_ijk(l, c, i, j, k);
+        consistent = consistent && i + j + k == l &&
+                     Info::cartindex(static_cast<unsigned int>(l), i, j) == c;
+    });
+    return consistent ? out : "cartindex and cartindex_to_ijk disagree";
+}
+
+void check_shell_conventions()
+{
+    section("Cartesian shells: normalization and orderings");
+    using libint2::Engine;
+    using libint2::Operator;
+    {
+        // uniform: every Cartesian function has unit norm; standard: the
+        // factor of x^l for all, so that <xy|xy> = 1/3
+        const libint2::Shell dc{{0.9}, {{2, false, {1.0}}}, {{0, 0, 0}}};
+        const libint2::Shell dp{{0.9}, {{2, true, {1.0}}}, {{0, 0, 0}}};
+        const auto s = s_shell(0.7, {{0.1, 0.2, 0.3}});
+        Engine S(Operator::overlap, 1, 2);
+        const double standard = S.compute(dc, dc)[0][7];
+        const double pure_standard = S.compute(dc, dp)[0][1 * 5 + 0];
+        S.set(libint2::CartesianShellNormalization::uniform);
+        const auto& u = S.compute(dc, dc);
+        const bool cart = close(standard, 1.0 / 3.0) && close(u[0][7], 1.0) && close(u[0][0], 1.0) &&
+                          close(u[0][3], 1.0 / 3.0);
+        // <xy|m=-2>: only the Cartesian shell is rescaled
+        const bool mixed = close(S.compute(dc, dp)[0][1 * 5 + 0], std::sqrt(3.0) * pure_standard) &&
+                           close(S.compute(dp, dp)[0][0], 1.0);
+        expect(cart && mixed &&
+                   S.cartesian_shell_normalization() == libint2::CartesianShellNormalization::uniform,
+               "CartesianShellNormalization::uniform: <xy|xy> = 1, <xx|yy> = 1/3; pure shells unchanged");
+        Engine J(Operator::coulomb, 1, 2);
+        const double j_xy = J.compute(dc, dc, s, s)[0][7];
+        const double j_xx = J.compute(dc, dc, s, s)[0][0];
+        J.set(libint2::CartesianShellNormalization::uniform);
+        const auto& ju = J.compute(dc, dc, s, s);
+        const bool two_body = close(ju[0][7], 3.0 * j_xy) && close(ju[0][0], j_xx);
+        J.set(libint2::CartesianShellNormalization::standard);
+        expect(two_body && close(J.compute(dc, dc, s, s)[0][7], j_xy),
+               "CartesianShellNormalization: two-body integrals, and back to standard");
+    }
+    {
+        using libint2::CGShellOrdering_GAMESS;
+        using libint2::CGShellOrdering_MOLDEN;
+        using libint2::CGShellOrdering_ORCA;
+        using libint2::CGShellOrdering_Standard;
+        expect(shell_order<CGShellOrdering_Standard, 5u>(2) == "xx xy xz yy yz zz" &&
+                   shell_order<CGShellOrdering_Standard, 5u>(3) ==
+                       "xxx xxy xxz xyy xyz xzz yyy yyz yzz zzz",
+               "CGShellInfo: standard order");
+        const std::string g = "xxxx yyyy zzzz xxxy xxxz xyyy yyyz xzzz yzzz xxyy xxzz yyzz xxyz xyyz xyzz";
+        expect(shell_order<CGShellOrdering_MOLDEN, 4u>(0) == "" &&
+                   shell_order<CGShellOrdering_MOLDEN, 4u>(1) == "x y z" &&
+                   shell_order<CGShellOrdering_MOLDEN, 4u>(2) == "xx yy zz xy xz yz" &&
+                   shell_order<CGShellOrdering_MOLDEN, 4u>(3) ==
+                       "xxx yyy zzz xyy xxy xxz xzz yzz yyz xyz" &&
+                   shell_order<CGShellOrdering_MOLDEN, 4u>(4) == g,
+               "CGShellInfo: Molden order of p, d, f, g shells");
+        expect(shell_order<CGShellOrdering_GAMESS, 5u>(1) == "x y z" &&
+                   shell_order<CGShellOrdering_GAMESS, 5u>(2) == "xx yy zz xy xz yz" &&
+                   shell_order<CGShellOrdering_GAMESS, 5u>(3) ==
+                       "xxx yyy zzz xxy xxz xyy yyz xzz yzz xyz" &&
+                   shell_order<CGShellOrdering_GAMESS, 5u>(4) == g &&
+                   shell_order<CGShellOrdering_GAMESS, 5u>(5) ==
+                       "xxxxx yyyyy zzzzz xxxxy xxxxz xyyyy yyyyz xzzzz yzzzz xxxyy xxxzz xxxyz "
+                       "xxyyy yyyzz xyyyz xxzzz yyzzz xyzzz xxyyz xxyzz xyyzz",
+               "CGShellInfo: GAMESS order");
+        expect(shell_order<CGShellOrdering_ORCA, 5u>(1) == "z x y" &&
+                   shell_order<CGShellOrdering_ORCA, 5u>(2) == "xx yy zz xy xz yz" &&
+                   shell_order<CGShellOrdering_ORCA, 5u>(3) ==
+                       shell_order<CGShellOrdering_GAMESS, 5u>(3) &&
+                   shell_order<CGShellOrdering_ORCA, 5u>(4) == g &&
+                   shell_order<CGShellOrdering_ORCA, 5u>(5) ==
+                       shell_order<CGShellOrdering_Standard, 5u>(5),
+               "CGShellInfo: ORCA order (p: z, x, y; standard from h on)");
+        // the Molden helpers of cgshell_ordering.h; libint2's FOR_CART_MOLDEN
+        // names CGShellInfo and the (deprecated, global) INT_NCART unqualified
+        using libint2::CGShellInfo;
+        using libint2::CGShellOrderingData;
+        std::string f;
+        int i, j, k;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+        FOR_CART_MOLDEN(i, j, k, 3)
+            f += std::string(static_cast<std::size_t>(i), 'x') +
+                 std::string(static_cast<std::size_t>(j), 'y') +
+                 std::string(static_cast<std::size_t>(k), 'z') + " ";
+        END_FOR_CART_MOLDEN
+#pragma GCC diagnostic pop
+        expect(f == "xxx yyy zzz xyy xxy xxz xzz yzz yyz xyz " &&
+                   libint2::INT_CARTINDEX_MOLDEN(3, 1, 2) == 3 &&
+                   libint2::INT_CARTINDEX_MOLDEN(2, 1, 1) == 3 &&
+                   libint2::INT_CARTINDEX_MOLDEN(4, 0, 0) == 2 &&
+                   libint2::INT_CARTINDEX_MOLDEN(1, 0, 0) == 2,
+               "FOR_CART_MOLDEN, INT_CARTINDEX_MOLDEN");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The two-body operators other than 1/r12 and its attenuated forms, screening
+// and the fitting shells beyond the common limit.
+//
+// Four s functions of exponent a on one centre make two unit charges whose
+// relative coordinate is distributed as (a/pi)^(3/2) exp(-a r^2): their
+// integral over a kernel g(r12) is the mean of g over that distribution.
+void check_two_body_kernels()
+{
+    section("two-body kernels, screening, fitting shells");
     using libint2::BraKet;
     using libint2::Engine;
     using libint2::Operator;
-    const auto s = s_shell(1.3, {{0, 0, 0}});
-    const std::array<double, 3> origin{{0.0, 0.0, 0.0}};
-    const std::vector<std::pair<double, std::array<double, 3>>> q{{8.0, {{0.0, 0.0, 0.5}}}};
-    (void)origin;
-    (void)q;
-
-#if !SHIM
+    const double a = 1.3;
+    const auto s = s_shell(a, {{0, 0, 0}});
+    const auto value = [&s](Engine& e) { return e.compute(s, s, s, s)[0][0]; };
     {
-        Engine e(Operator::emultipole1, 1, 0);
-        e.set_params(origin);
-        Engine e3(Operator::emultipole3, 1, 0, 0, kEps, origin);
-        expect(e.nshellsets() == 4 && close(e.compute(s, s)[0][0], 1.0) && e3.nshellsets() == 20,
-               "emultipole1, emultipole2, emultipole3");
-    }
-#else
-    gap("Operator::emultipole1, emultipole2, emultipole3 (Cartesian multipole moments)");
-#endif
-#if !SHIM
-    {
-        Engine e(Operator::sphemultipole, 1, 0);
-        expect(e.nshellsets() == 25 && close(e.compute(s, s)[0][0], 1.0), "sphemultipole");
-    }
-#else
-    gap("Operator::sphemultipole (spherical multipole moments)");
-#endif
-#if !SHIM
-    {
-        Engine e(Operator::opVop, 1, 0, 0, kEps, q);
-        expect(e.nshellsets() == 4 && e.compute(s, s)[0] != nullptr, "opVop");
-    }
-#else
-    gap("Operator::opVop (sigma.p V sigma.p)");
-#endif
-#if !SHIM
-    {
-        Engine erf(Operator::erf_nuclear, 1, 0, 0, kEps, std::make_tuple(0.5, q));
-        Engine erfc(Operator::erfc_nuclear, 1, 0, 0, kEps, std::make_tuple(0.5, q));
-        Engine erfx(Operator::erfx_nuclear, 1, 0, 0, kEps,
-                    std::make_tuple(std::array<double, 3>{{0.5, 1.0, 1.0}}, q));
-        Engine full(Operator::nuclear, 1, 0, 0, kEps, q);
-        const double v = full.compute(s, s)[0][0];
-        expect(close(erf.compute(s, s)[0][0] + erfc.compute(s, s)[0][0], v) &&
-                   close(erfx.compute(s, s)[0][0], v),
-               "erf_nuclear, erfc_nuclear, erfx_nuclear");
-    }
-#else
-    gap("Operator::erf_nuclear, erfc_nuclear, erfx_nuclear (attenuated point-charge potential)");
-#endif
-#if !SHIM
-    {
-        Engine erfx(Operator::erfx_coulomb, 1, 0, 0, kEps, std::array<double, 3>{{0.5, 1.0, 1.0}});
-        expect(close(erfx.compute(s, s, s, s)[0][0], 2.0 * std::sqrt(1.3 / kPi)), "erfx_coulomb");
-    }
-#else
-    gap("Operator::erfx_coulomb (lambda erf + sigma erfc mixture)");
-#endif
-#if !SHIM
-    {
-        const libint2::ContractedGaussianGeminal g{{1.0, 0.5}, {0.3, 0.5}};
+        // sum_i c_i exp(-g_i r^2), the same times 1/r, and the square of its gradient
+        const libint2::ContractedGaussianGeminal g{{1.0, 0.5}, {0.3, 0.25}};
         Engine cgtg(Operator::cgtg, 1, 0, 0, kEps, g);
         Engine cgtg_x(Operator::cgtg_x_coulomb, 1, 0, 0, kEps, g);
         Engine del(Operator::delcgtg2, 1, 0, 0, kEps, g);
-        expect(cgtg.compute(s, s, s, s)[0][0] > 0.0 && cgtg_x.compute(s, s, s, s)[0][0] > 0.0 &&
-                   del.compute(s, s, s, s)[0][0] > 0.0,
-               "cgtg, cgtg_x_coulomb, delcgtg2");
+        double ref = 0.0, ref_x = 0.0, ref_del = 0.0;
+        for (const auto& gi : g) {
+            ref += gi.second * std::pow(a / (a + gi.first), 1.5);
+            ref_x += gi.second * 2.0 * std::pow(a, 1.5) / (std::sqrt(kPi) * (a + gi.first));
+            for (const auto& gj : g) {
+                ref_del += gi.second * gj.second * 4.0 * gi.first * gj.first * 1.5 *
+                           std::pow(a, 1.5) / std::pow(a + gi.first + gj.first, 2.5);
+            }
+        }
+        expect(close(value(cgtg), ref, 1e-11), "cgtg: (ss|sum c exp(-g r12^2)|ss)");
+        expect(close(value(cgtg_x), ref_x, 1e-11), "cgtg_x_coulomb: (ss|sum c exp(-g r12^2) / r12|ss)");
+        expect(close(value(del), ref_del, 1e-11),
+               "delcgtg2: (ss||grad sum c exp(-g r12^2)|^2|ss)");
+        // the parameters can be replaced
+        const libint2::ContractedGaussianGeminal one{{0.0, 2.0}};
+        cgtg.set_params(one);
+        expect(close(value(cgtg), 2.0, 1e-11), "cgtg with exponent 0: twice the product of overlaps");
     }
-#else
-    gap("Operator::cgtg, cgtg_x_coulomb, delcgtg2 (Gaussian geminals)");
-#endif
-#if !SHIM
     {
         Engine delta(Operator::delta, 1, 0);
+        expect(close(value(delta), std::pow(a / kPi, 1.5), 1e-11), "delta: (ss|delta(r12)|ss)");
+        // exp(-z r12) and exp(-z r12) / r12
+        const double z = 1.2;
+        const double u = z / (2.0 * std::sqrt(a));
+        const double erfcx = std::exp(u * u) * std::erfc(u);
+        const double weight = 4.0 * kPi * std::pow(a / kPi, 1.5);
+        const double ref_stg = weight * (std::sqrt(kPi) * (2.0 * a + z * z) * erfcx /
+                                             (8.0 * std::pow(a, 2.5)) -
+                                         z / (4.0 * a * a));
+        const double ref_yukawa =
+            weight * (1.0 / (2.0 * a) - std::sqrt(kPi) * z * erfcx / (4.0 * std::pow(a, 1.5)));
+        Engine stg(Operator::stg, 1, 0, 0, kEps, z);
+        Engine yukawa(Operator::yukawa, 1, 0, 0, kEps, z);
+        expect(close(value(stg), ref_stg, 1e-10), "stg: (ss|exp(-z r12)|ss)");
+        expect(close(value(yukawa), ref_yukawa, 1e-10), "yukawa: (ss|exp(-z r12) / r12|ss)");
+        expect(Operator::yukawa == Operator::stg_x_coulomb, "yukawa is stg_x_coulomb");
+        // Operator::r12: with exponent 1 for all four functions, where
+        // rho = p q / (p + q) = 1.  (libint2 2.13.1 returns rho times the
+        // integral; gtoint returns the integral, 2 / sqrt(pi rho).)
+        const auto s1 = s_shell(1.0, {{0, 0, 0}});
         Engine r12(Operator::r12, 1, 0);
-        Engine stg(Operator::stg, 1, 0, 0, kEps, 1.2);
-        Engine yukawa(Operator::yukawa, 1, 0, 0, kEps, 1.2);
-        expect(delta.compute(s, s, s, s)[0][0] > 0.0 && r12.compute(s, s, s, s)[0][0] > 0.0 &&
-                   stg.compute(s, s, s, s)[0][0] > 0.0 && yukawa.compute(s, s, s, s)[0][0] > 0.0,
-               "delta, r12, stg, stg_x_coulomb");
-    }
-#else
-    gap("Operator::delta, r12, stg, stg_x_coulomb / yukawa");
-#endif
+        expect(close(r12.compute(s1, s1, s1, s1)[0][0], 2.0 / std::sqrt(kPi), 1e-11),
+               "r12: (ss|r12|ss) for rho = 1");
 #if SHIM
-    // checked in a process of its own, see run_gaussian_ordering()
-    gap("set_solid_harmonics_ordering(SHGShellOrdering_Gaussian): throws std::invalid_argument");
+        expect(close(value(r12), 2.0 / std::sqrt(kPi * a), 1e-11),
+               "r12: (ss|r12|ss) = 2 / sqrt(pi rho) for any rho (libint2 2.13.1: rho times it)");
 #endif
-#if !SHIM
-    {
-        const libint2::Shell dc{{0.9}, {{2, false, {1.0}}}, {{0, 0, 0}}};
-        Engine S(Operator::overlap, 1, 2);
-        S.set(libint2::CartesianShellNormalization::uniform);
-        expect(close(S.compute(dc, dc)[0][7], 1.0), "CartesianShellNormalization::uniform: <xy|xy> = 1");
+        // derivatives and the 3- and 2-centre forms exist for all of them
+        Engine d1(Operator::stg, 1, 1, 1, kEps, z);
+        const auto p = libint2::Shell{{0.9}, {{1, false, {1.0}}}, {{0.2, 0.0, -0.1}}};
+        expect(d1.compute(p, s, s, p).size() == 12 && d1.results()[0] != nullptr,
+               "stg: 12 first-derivative shell sets");
+        Engine c3(Operator::cgtg, 1, 1, 0, kEps, libint2::ContractedGaussianGeminal{{0.5, 1.0}},
+                  BraKet::xs_xx);
+        expect(c3.compute(p, s, s)[0] != nullptr, "cgtg: 3-centre shell set");
     }
-#else
-    expect(throws<std::invalid_argument>([] {
-               Engine S(Operator::overlap, 1, 2);
-               S.set(libint2::CartesianShellNormalization::uniform);
-           }),
-           "set(CartesianShellNormalization::uniform) is refused, not ignored");
-    gap("Engine::set(CartesianShellNormalization::uniform): throws std::invalid_argument");
-#endif
-#if !SHIM
     {
-        // primitive quartets below the precision are skipped: no integrals at all
+        // Screening.  The estimate of a primitive pair is
+        //   ln_scr = -a b / (a + b) |AB|^2 + ln|c_a| + ln|c_b|;
+        // a pair counts when exp(ln_scr) reaches the precision, a primitive
+        // quartet when the two estimates together exceed it.  With no
+        // primitive quartet left, results()[0] is null.
         const libint2::Shell t = s_shell(50.0, {{0, 0, 0}});
-        const libint2::Shell u = s_shell(50.0, {{0, 0, 3.0}});
         Engine e(Operator::coulomb, 1, 0);
-        expect(e.compute(t, u, t, u)[0] == nullptr, "screened-out quartet: results()[0] == nullptr");
+        const auto at = [](double z) { return s_shell(50.0, {{0, 0, z}}); };
+        expect(e.compute(t, at(3.0), t, at(3.0))[0] == nullptr,
+               "screened-out pair: results()[0] == nullptr");
+        // -25 + 2 ln c = -19.8 for each pair: above ln(eps) = -36.0, twice it is below
+        expect(e.compute(t, at(1.0), t, at(1.0))[0] == nullptr,
+               "screened-out quartet (each pair above, their product below the precision)");
+        expect(e.compute(t, t, t, at(1.0))[0] != nullptr && e.compute(t, at(0.8), t, at(0.8))[0] != nullptr,
+               "quartets above the precision are computed");
+        e.set_precision(1e-40);
+        expect(e.compute(t, at(1.0), t, at(1.0))[0] != nullptr,
+               "set_precision() moves the screening threshold");
+        Engine e1(Operator::coulomb, 1, 0, 1);
+        expect(e1.compute(t, at(3.0), t, at(3.0))[0] == nullptr,
+               "screened-out quartet of a derivative engine");
     }
-#else
-    gap("primitive-quartet screening (negligible quartets are computed, never reported as nullptr)");
-#endif
-#if !SHIM && LIBINT2_MAX_AM_3eri >= 7 && LIBINT2_MAX_AM_2eri >= 7
+#if LIBINT2_MAX_AM_3eri >= 7 && LIBINT2_MAX_AM_2eri >= 7
     {
+        // k shells on the fitting centre.  The Coulomb metric of the solid
+        // harmonics of one shell is a multiple of the unit matrix.
         const libint2::Shell k{{1.1}, {{7, true, {1.0}}}, {{0, 0, 0}}};
         Engine e2(Operator::coulomb, 1, 7, 0, kEps, libint2::default_params(Operator::coulomb),
                   BraKet::xs_xs);
         Engine e3(Operator::coulomb, 1, 7, 0, kEps, libint2::default_params(Operator::coulomb),
                   BraKet::xs_xx);
-        expect(e2.compute(k, k)[0][0] > 0.0 && e3.compute(k, s, s)[0] != nullptr,
-               "l = 7 on the fitting centre of xs_xx / xs_xs");
+        const double* m = e2.compute(k, k)[0];
+        bool diagonal = m != nullptr && m[0] > 0.0;
+        for (int i = 0; diagonal && i < 15; ++i) {
+            for (int j = 0; j < 15; ++j) {
+                const double expected = i == j ? m[0] : 0.0;
+                if (std::abs(m[i * 15 + j] - expected) > 1e-11 * m[0]) diagonal = false;
+            }
+        }
+        expect(diagonal, "l = 7 on both centres of xs_xs: (k|k) is a multiple of the unit matrix");
+        // (k s|s s) with all centres equal vanishes by symmetry; off centre it does not
+        const auto off = s_shell(0.8, {{0.3, -0.5, 0.7}});
+        const double* v = e3.compute(k, off, off)[0];
+        double largest = 0.0;
+        for (int i = 0; v != nullptr && i < 15; ++i) largest = std::max(largest, std::abs(v[i]));
+        expect(v != nullptr && largest > 1e-8, "l = 7 on the fitting centre of xs_xx");
     }
-#elif SHIM
-    gap("l = 7 (k shells) on the fitting centre of xs_xx / xs_xs; l = 6 with first derivatives");
+#if LIBINT2_MAX_AM_2eri1 >= 6
+    {
+        const libint2::Shell i6{{0.9}, {{6, true, {1.0}}}, {{0, 0, 0}}};
+        const libint2::Shell j6{{0.7}, {{6, true, {1.0}}}, {{0.4, 0.1, -0.3}}};
+        Engine e2(Operator::coulomb, 1, 6, 1, kEps, libint2::default_params(Operator::coulomb),
+                  BraKet::xs_xs);
+        const auto& r = e2.compute(i6, j6);
+        // translational invariance: d/dA + d/dB = 0
+        bool ok = r.size() == 6 && r[0] != nullptr;
+        for (int x = 0; ok && x < 3; ++x) {
+            for (int i = 0; i < 13 * 13; ++i) {
+                if (std::abs(r[x][i] + r[3 + x][i]) > 1e-12) ok = false;
+            }
+        }
+        expect(ok, "l = 6 on both centres of xs_xs with first derivatives");
+    }
 #endif
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// The core-integral evaluators of <libint2/boys.h>.  For two spherical
+// Gaussian charge distributions (exponents p, q, rho = p q / (p + q),
+// T = rho |PQ|^2) the integral over the kernel is
+// 2 pi^(5/2) / (p q sqrt(p + q)) G_0(rho, T), and G_m = (-d/dT)^m G_0.
+void check_core_integral_evaluators()
+{
+    section("core-integral evaluators");
+    const int mmax = 6;
+    const double rho = 0.9, T = 1.7;
+    double F[16];
+    libint2::FmEval_Chebyshev7<double>::instance(mmax + 2)->eval(F, T, mmax + 1);
+
+    {
+        // Yukawa exp(-zeta r)/r and Slater exp(-zeta r): G_m(T, U),
+        // U = zeta^2 / (4 rho), obeys
+        //   2T G_(m+1) = (2m + 1) G_m + 2U G_(m-1) - exp(-T),
+        // and d/dzeta of the Yukawa integral is minus the Slater integral
+        const double zeta = 1.3, U = zeta * zeta / (4.0 * rho);
+        const libint2::TennoGmEval<double> tenno(mmax);
+        double Y[16], S[16];
+        tenno.eval_yukawa(Y, 1.0 / rho, T, mmax, zeta);
+        tenno.eval_slater(S, 1.0 / rho, T, mmax, zeta);
+        bool recurrence = true, slater = true;
+        for (int m = 1; m < mmax; ++m) {
+            recurrence = recurrence && close(2.0 * T * Y[m + 1],
+                                             (2 * m + 1) * Y[m] + 2.0 * U * Y[m - 1] - std::exp(-T),
+                                             1e-11);
+        }
+        for (int m = 1; m <= mmax; ++m) {
+            slater = slater && close(S[m], zeta / (2.0 * rho) * (Y[m - 1] - Y[m]), 1e-11);
+        }
+        expect(recurrence, "TennoGmEval::eval_yukawa: the recurrence of G_m(T, U)");
+        expect(slater, "TennoGmEval::eval_slater: (zeta / 2 rho) (G_(m-1) - G_m)");
+        // against central differences in zeta of the Yukawa core integral
+        const double h = 1e-4;
+        double Yp[16], Ym[16];
+        tenno.eval_yukawa(Yp, 1.0 / rho, T, mmax, zeta + h);
+        tenno.eval_yukawa(Ym, 1.0 / rho, T, mmax, zeta - h);
+        expect(close(S[0], -(Yp[0] - Ym[0]) / (2.0 * h), 1e-7) &&
+                   close(S[2], -(Yp[2] - Ym[2]) / (2.0 * h), 1e-7),
+               "Slater core integral = -d/dzeta of the Yukawa core integral");
+        // a small zeta (U = 1.1e-8): close to the Boys function
+        double Y0[16];
+        tenno.eval_yukawa(Y0, 1.0 / rho, T, mmax, 2e-4);
+        expect(close(Y0[0], F[0], 1e-3) && close(Y0[3], F[3], 1e-3) && Y0[0] < F[0],
+               "Yukawa core integrals tend to the Boys function for zeta -> 0");
+        expect(tenno.max_m() == static_cast<unsigned int>(mmax) && tenno.precision() == 1.4e-14 &&
+                   libint2::TennoGmEval<double>::instance(4)->max_m() >= 4u,
+               "TennoGmEval: max_m(), precision(), instance()");
+        expect(throws<std::invalid_argument>([] { libint2::TennoGmEval<double> t(4, 1e-20); }) &&
+                   throws<std::invalid_argument>([] { libint2::TennoGmEval<double> t(200); }),
+               "TennoGmEval: std::invalid_argument for a precision or an m out of reach");
+
+        // exp(-zeta r) as a sum of Gaussians (exponent, coefficient)
+        const auto fit = libint2::TennoGmEval<double>::fit_slater(zeta, 1e-3, 5.0, 1e-9);
+        double worst = 0.0;
+        for (double r = 1e-3; r <= 5.0; r *= 1.07) {
+            double value = 0.0;
+            for (const auto& g : fit) value += g.second * std::exp(-g.first * r * r);
+            worst = std::max(worst, std::abs(value - std::exp(-zeta * r)));
+        }
+        expect(!fit.empty() && worst < 1e-9, "TennoGmEval::fit_slater: accurate to eps on [lo, hi]");
+    }
+    {
+        // Gaussian geminals r^k exp(-gamma r^2), with x = gamma / (rho + gamma):
+        //   k =  0: sqrt(pi)/2 rho / (rho + gamma)^(3/2) x^m exp(-T x)
+        //   k = -1 and gamma = 0: the Boys function
+        //   k =  2: m = 0: sqrt(pi)/2 rho / (rho + gamma)^(5/2) (3/2 + T rho / (rho + gamma)) exp(-T x)
+        const double gamma = 0.6, c = 0.8;
+        const std::vector<std::pair<double, double>> geminal{{gamma, c}};
+        const double sum = rho + gamma, x = gamma / sum;
+        double G[16];
+        libint2::GaussianGmEval<double, 0> g0(mmax, 1e-14);
+        g0.eval(G, rho, T, mmax, geminal);
+        const double base = c * 0.5 * std::sqrt(kPi) * rho / (sum * std::sqrt(sum)) * std::exp(-T * x);
+        expect(close(G[0], base) && close(G[1], base * x) && close(G[5], base * std::pow(x, 5)),
+               "GaussianGmEval<Real, 0>: closed form");
+        libint2::GaussianGmEval<double, -1> gm1(mmax, 1e-14);
+        const std::vector<std::pair<double, double>> coulomb{{0.0, 1.0}};
+        gm1.eval(G, rho, T, mmax, coulomb);
+        expect(close(G[0], F[0], 1e-11) && close(G[4], F[4], 1e-11),
+               "GaussianGmEval<Real, -1>: the Boys function for a zero exponent");
+        libint2::detail::CoreEvalScratch<libint2::GaussianGmEval<double, -1>> scratch(mmax);
+        double G2[16];
+        gm1.eval(G, rho, T, mmax, geminal);
+        gm1.eval(G2, rho, T, mmax, geminal, &scratch);
+        expect(G[0] == G2[0] && G[3] == G2[3] && G[0] < c * F[0] && G[0] > 0.0,
+               "GaussianGmEval<Real, -1>: with a caller's scratch object");
+        libint2::GaussianGmEval<double, 2> g2(mmax, 1e-14);
+        g2.eval(G, rho, T, mmax, geminal);
+        expect(close(G[0], c * 0.5 * std::sqrt(kPi) * rho / (sum * sum * std::sqrt(sum)) *
+                               (1.5 + T * rho / sum) * std::exp(-T * x)),
+               "GaussianGmEval<Real, 2>: closed form");
+        // two geminals: the sum
+        const std::vector<std::pair<double, double>> two{{gamma, c}, {2.2, -0.3}};
+        const std::vector<std::pair<double, double>> second{{2.2, -0.3}};
+        double Ga[16], Gb[16];
+        g0.eval(G, rho, T, mmax, two);
+        g0.eval(Ga, rho, T, mmax, geminal);
+        g0.eval(Gb, rho, T, mmax, second);
+        expect(close(G[0], Ga[0] + Gb[0]) && close(G[3], Ga[3] + Gb[3]),
+               "GaussianGmEval: a contracted geminal");
+        const auto shared = libint2::GaussianGmEval<double, 0>::instance(5, 1e-10);
+        expect(shared->max_m() >= 5 && shared->precision() <= 1e-10 && g0.max_m() == mmax,
+               "GaussianGmEval: instance(), max_m(), precision()");
+    }
+    {
+        using namespace libint2::os_core_ints;
+        double G[16];
+        const auto delta = libint2::GenericGmEval<delta_gm_eval<double>>::instance(mmax, 1e-14);
+        delta->eval(G, rho, T, mmax);
+        expect(close(G[0], rho / (2.0 * kPi) * std::exp(-T)) && close(G[4], G[0]) &&
+                   delta->max_m() == mmax && delta->precision() == 1e-14,
+               "GenericGmEval<delta_gm_eval>: rho / (2 pi) exp(-T)");
+        // erf(omega r)/r: theta^(2m+1) F_m(theta^2 T), theta^2 = omega^2 / (omega^2 + rho)
+        const double omega = 0.7, theta2 = omega * omega / (omega * omega + rho);
+        double Ft[16];
+        libint2::FmEval_Chebyshev7<double>::instance(mmax + 2)->eval(Ft, theta2 * T, mmax);
+        const auto erf = libint2::GenericGmEval<erf_coulomb_gm_eval<double>>::instance(mmax, 1e-14);
+        erf->eval(G, rho, T, mmax, omega);
+        expect(close(G[0], std::sqrt(theta2) * Ft[0], 1e-11) &&
+                   close(G[3], std::pow(theta2, 3.5) * Ft[3], 1e-11),
+               "GenericGmEval<erf_coulomb_gm_eval>: theta^(2m+1) F_m(theta^2 T)");
+        double Gx[16];
+        const auto erfx = libint2::GenericGmEval<erfx_coulomb_gm_eval<double>>::instance(mmax, 1e-14);
+        const double lambda = 0.4, sigma = -1.1;
+        erfx->eval(Gx, rho, T, mmax, omega, lambda, sigma);
+        expect(close(Gx[0], lambda * G[0] + sigma * (F[0] - G[0]), 1e-11) &&
+                   close(Gx[3], lambda * G[3] + sigma * (F[3] - G[3]), 1e-11),
+               "GenericGmEval<erfx_coulomb_gm_eval>: lambda erf + sigma erfc");
+        // r12: G_0 = [exp(-T) + (2T + 1) F_0] / (2 rho), G_m = (F_m - F_(m-1)) / (2 rho).
+        // libint2 2.13.1 returns rho times these (as its Operator::r12
+        // integrals are rho times the integrals of r12).
+        const auto r12 = libint2::GenericGmEval<r12_xx_K_gm_eval<double, 1>>::instance(mmax, 1e-14);
+        r12->eval(G, rho, T, mmax);
+        const double scale = SHIM ? 1.0 : rho;
+        expect(close(G[0], scale * (std::exp(-T) + (2.0 * T + 1.0) * F[0]) / (2.0 * rho), 1e-11) &&
+                   close(G[2], scale * (F[2] - F[1]) / (2.0 * rho), 1e-11),
+               "GenericGmEval<r12_xx_K_gm_eval<Real, 1>>");
+    }
 #if SHIM
-    // Headers that are not provided: including them stops with #error.
-    gap("<libint2/diis.h>, <libint2/soad_fock.h>, <libint2/dfbs_generator.h>, <libint2/lcao/molden.h>, "
-        "<libint2/lcao/1body.h>, <libint2/deriv_map.h>, <libint2/pivoted_cholesky.h>, "
-        "<libint2/chemistry/sto3g_atomic_density.h>");
-    gap("Cartesian orderings other than the standard one: FOR_CART_MOLDEN, INT_CARTINDEX_MOLDEN, "
-        "CGShellInfo");
+    {
+        // libint2 declares stg_ng_fit only if HAVE_LAPACK is set (and that
+        // declaration is not accepted by GCC); the numbers are those of
+        // libint2 2.13.1 built with -fpermissive and LAPACK.
+        std::vector<std::pair<double, double>> fit;
+        libint2::stg_ng_fit(3u, 1.0, fit);
+        expect(fit.size() == 3 && close(fit[0].first, 0.270026299747, 2e-6) &&
+                   close(fit[0].second, -0.405020376045, 2e-6) &&
+                   close(fit[1].first, 1.94219649779, 2e-6) &&
+                   close(fit[1].second, -0.377605574037, 2e-6) &&
+                   close(fit[2].first, 24.9382321394, 2e-6) &&
+                   close(fit[2].second, -0.184905274609, 2e-6),
+               "stg_ng_fit(3, 1.0): the fit of libint2");
+        std::vector<std::pair<double, double>> scaled(2);
+        libint2::stg_ng_fit(2u, 0.5, scaled, 0.0, 10.0, 1001u);
+        expect(scaled.size() == 2 && scaled[0].first < scaled[1].first && scaled[0].second < 0.0,
+               "stg_ng_fit with all arguments");
+    }
+#endif
+}
+
+// ---------------------------------------------------------------------------
+void check_utilities()
+{
+    section("utility headers");
+    {
+        // occupations of the STO-3G functions in the spherically averaged
+        // atoms: 1s, 2s 2p, 3s 3p, 4s 4p, 5s 5p, 3d, 4d
+        expect(libint2::sto3g_num_ao(1) == 1 && libint2::sto3g_num_ao(8) == 5 &&
+                   libint2::sto3g_num_ao(17) == 9 && libint2::sto3g_num_ao(20) == 13 &&
+                   libint2::sto3g_num_ao(26) == 18 && libint2::sto3g_num_ao(38) == 22 &&
+                   libint2::sto3g_num_ao(53) == 27,
+               "sto3g_num_ao");
+        const std::vector<double> oxygen = libint2::sto3g_ao_occupation_vector<double>(8);
+        expect(oxygen.size() == 5 && oxygen[0] == 2.0 && oxygen[1] == 2.0 &&
+                   close(oxygen[2], 4.0 / 3.0) && close(oxygen[4], 4.0 / 3.0),
+               "sto3g_ao_occupation_vector: O is 1s2 2s2 2p4");
+        const std::vector<double> chromium = libint2::sto3g_ao_occupation_vector<double>(24);
+        expect(chromium.size() == 18 && chromium[9] == 1.0 && chromium[10] == 0.0 &&
+                   close(chromium[13], 1.0) && close(chromium[17], 1.0),
+               "sto3g_ao_occupation_vector: Cr is 4s1 3d5");
+        bool sums = true;
+        for (std::size_t Z = 1; Z <= 53; ++Z) {
+            const auto& occ = libint2::sto3g_ao_occupation_vector<double>(Z);
+            double sum = 0.0;
+            for (const double o : occ) sum += o;
+            sums = sums && occ.size() == libint2::sto3g_num_ao(Z) && close(sum, static_cast<double>(Z));
+        }
+        expect(sums, "sto3g_ao_occupation_vector: Z electrons for Z = 1..53");
+        expect(throws<std::logic_error>([] { libint2::sto3g_ao_occupation_vector<double>(54); }),
+               "sto3g_ao_occupation_vector: std::logic_error beyond Z = 53");
+        const auto& first = libint2::sto3g_ao_occupation_vector<double>(1);
+        const auto& second = libint2::sto3g_ao_occupation_vector<double>(2);
+        expect(&first == &second && second.size() == 1 && second[0] == 2.0,
+               "sto3g_ao_occupation_vector returns a reference to one vector, overwritten by the next call");
+        std::vector<double> shell(3, -1.0);
+        double* position = shell.data();
+        std::size_t electrons = 4;
+        libint2::detail::subshell_occvec(position, 3, electrons);
+        expect(position == shell.data() + 3 && electrons == 0 && close(shell[0], 4.0 / 3.0) &&
+                   close(shell[2], 4.0 / 3.0),
+               "detail::subshell_occvec");
+    }
+    {
+        // Tensor: row-major storage
+        libint2::Tensor<int> t(2, 3, 4);
+        expect(t.data(0, 0, 1) - t.data() == 1 && t.data(0, 1, 0) - t.data() == 4 &&
+                   t.data(1, 0, 0) - t.data() == 12 && t.data(1, 2, 3) - t.data() == 23,
+               "Tensor: the last index runs fastest");
+        *t.data(1, 2, 3) = 7;
+        // (libint2's operator() is a non-const member)
+        expect(t(1, 2, 3) == 7 && t(0, 0, 0) == 0, "Tensor: operator(), zero-initialized");
+
+        // Derivative maps: map(swap_braket, swap_bra, swap_ket, i) is the
+        // number, among the derivatives of the permuted integral, of
+        // derivative i of the original one
+        auto& map = libint2::DerivMapGenerator::instance(1, libint2::BraKet::xx_xx);
+        bool identity = true, braket = true, bra = true, ket = true, both = true;
+        for (int i = 0; i < 12; ++i) {
+            const int centre = i / 3, xyz = i % 3;
+            identity = identity && map(0, 0, 0, i) == static_cast<std::size_t>(i);
+            braket = braket && map(1, 0, 0, i) == static_cast<std::size_t>(((centre + 2) % 4) * 3 + xyz);
+            const int in_bra[4] = {1, 0, 2, 3}, in_ket[4] = {0, 1, 3, 2};
+            bra = bra && map(0, 1, 0, i) == static_cast<std::size_t>(in_bra[centre] * 3 + xyz);
+            ket = ket && map(0, 0, 1, i) == static_cast<std::size_t>(in_ket[centre] * 3 + xyz);
+            both = both &&
+                   map(0, 1, 1, i) == static_cast<std::size_t>(in_ket[in_bra[centre]] * 3 + xyz);
+        }
+        expect(identity && braket && bra && ket && both,
+               "DerivMapGenerator, xx_xx, first derivatives");
+        auto& map3 = libint2::DerivMapGenerator::instance(1, libint2::BraKet::xs_xx);
+        bool three = true;
+        for (int i = 0; i < 9; ++i) {
+            const int centre = i / 3, xyz = i % 3;
+            const int in_ket[3] = {0, 2, 1};
+            three = three && map3(0, 0, 0, i) == static_cast<std::size_t>(i) &&
+                    map3(0, 0, 1, i) == static_cast<std::size_t>(in_ket[centre] * 3 + xyz);
+        }
+        expect(three, "DerivMapGenerator, xs_xx, first derivatives");
+        expect(!libint2::DerivMapGenerator::braket_xx_xx().empty() &&
+                   !libint2::DerivMapGenerator::braket_xs_xx().empty(),
+               "DerivMapGenerator::braket_xx_xx(), braket_xs_xx()");
+
+        // ... applied: d(ab|cd)/dR_i = d(cd|ab)/dR_map(i), with the pairs of
+        // function indices exchanged
+        const libint2::Shell a{{1.1}, {{1, false, {1.0}}}, {{0.1, -0.3, 0.2}}};
+        const libint2::Shell b{{0.7}, {{0, false, {1.0}}}, {{0.5, 0.4, -0.6}}};
+        const libint2::Shell c{{0.9}, {{1, false, {1.0}}}, {{-0.4, 0.2, 0.7}}};
+        const libint2::Shell d{{1.4}, {{0, false, {1.0}}}, {{0.3, -0.5, -0.2}}};
+        libint2::Engine engine(libint2::Operator::coulomb, 1, 1, 1);
+        const auto& results = engine.results();
+        engine.compute(a, b, c, d);
+        std::vector<std::vector<double>> abcd;
+        for (int i = 0; i < 12; ++i) abcd.emplace_back(results[i], results[i] + 9);
+        engine.compute(c, d, a, b);
+        bool applied = true;
+        for (int i = 0; i < 12; ++i) {
+            const double* cdab = results[map(1, 0, 0, i)];
+            for (int fa = 0; fa < 3; ++fa) {
+                for (int fc = 0; fc < 3; ++fc) {
+                    applied = applied &&
+                              close(abcd[static_cast<std::size_t>(i)][static_cast<std::size_t>(fa * 3 + fc)],
+                                    cdab[fc * 3 + fa], 1e-11);
+                }
+            }
+        }
+        expect(applied, "DerivMapGenerator: maps the derivatives of (ab|cd) to those of (cd|ab)");
+    }
+#if HAVE_EIGEN
+    {
+        // pivoted Cholesky: the pivots in the order of selection, until the
+        // largest remaining diagonal element is not above the tolerance;
+        // among equal ones the order of `pivot` decides
+        Eigen::MatrixXd D = Eigen::MatrixXd::Zero(4, 4);
+        D.diagonal() << 4.0, 1.0, 9.0, 0.01;
+        using Pivots = std::vector<size_t>;
+        expect(libint2::pivoted_cholesky(D, 0.1, Pivots{0, 1, 2, 3}) == Pivots({2, 0, 1}) &&
+                   libint2::pivoted_cholesky(D, 1e-6, Pivots{0, 1, 2, 3}) == Pivots({2, 0, 1, 3}) &&
+                   libint2::pivoted_cholesky(D, 100.0, Pivots{0, 1, 2, 3}).empty(),
+               "pivoted_cholesky: by decreasing diagonal, down to the tolerance");
+        Eigen::MatrixXd E = Eigen::MatrixXd::Identity(3, 3) * 2.0;
+        expect(libint2::pivoted_cholesky(E, 0.1, Pivots{2, 0, 1}) == Pivots({2, 0, 1}) &&
+                   libint2::pivoted_cholesky(E, 0.1, Pivots{1, 2, 0}) == Pivots({1, 2, 0}),
+               "pivoted_cholesky: ties follow the order of the pivot argument");
+        // v2 = v0 + 2 v1: the Gram matrix has rank 2
+        Eigen::MatrixXd V(3, 3);
+        V << 1.0, 0.0, 1.0,
+             0.0, 1.0, 2.0,
+             0.5, 0.0, 0.5;
+        const Eigen::MatrixXd G = V.transpose() * V;
+        const auto selected = libint2::pivoted_cholesky(G, 1e-9, Pivots{0, 1, 2});
+        expect(selected.size() == 2 && selected[0] == 2, "pivoted_cholesky: a rank-deficient matrix");
+    }
+    {
+        // DIIS on x = M x + v: after as many extrapolations as there are
+        // unknowns the solution of the linear problem is reproduced
+        using Matrix = Eigen::MatrixXd;
+        Matrix M(3, 3), v(3, 1);
+        M << 0.2, -0.1, 0.05,
+             0.1, 0.3, -0.2,
+             -0.15, 0.1, 0.25;
+        v << 1.0, -0.5, 0.3;
+        const Matrix exact = (Matrix::Identity(3, 3) - M).fullPivLu().solve(v);
+        libint2::DIIS<Matrix> diis;  // start 1, 5 vectors, no damping, no mixing
+        Matrix x = Matrix::Zero(3, 1), plain = x;
+        bool first_unchanged = false;
+        for (int call = 0; call < 6; ++call) {
+            Matrix next = M * x + v;
+            Matrix error = next - x;
+            const Matrix before = next;
+            diis.extrapolate(next, error);
+            if (call == 0) {
+                first_unchanged = (next - before).norm() == 0.0 && (error - (before - x)).norm() == 0.0;
+            }
+            x = next;
+            plain = M * plain + v;
+        }
+        expect(first_unchanged, "DIIS: the first call does not extrapolate (start = 1)");
+        expect((x - exact).norm() < 1e-9 && (plain - exact).norm() > 1e-4,
+               "DIIS: converges where the plain iteration has not");
+        // the other parameters, reinitialize()
+        libint2::DIIS<Matrix> late(4, 3, 0.05, 2, 1);
+        Matrix y = Matrix::Zero(3, 1);
+        int changed = 0;
+        for (int call = 0; call < 12; ++call) {
+            if (call == 6) late.reinitialize();
+            Matrix next = M * y + v;
+            Matrix error = next - y;
+            const Matrix before = next;
+            late.extrapolate(next, error);
+            if ((call < 4 || (call >= 6 && call < 10)) && (next - before).norm() != 0.0) ++changed;
+            y = next;
+        }
+        expect(changed == 0 && (y - exact).norm() < 1e-3,
+               "DIIS(start, ndiis, damping, ngroup, ngroupdiis), reinitialize(): "
+               "no extrapolation in the first `start` calls");
+        libint2::DIIS<Matrix> started(10);
+        started.start_extrapolation();
+        Matrix z = Matrix::Zero(3, 1);
+        for (int call = 0; call < 6; ++call) {
+            Matrix next = M * z + v;
+            Matrix error = next - z;
+            started.extrapolate(next, error);
+            z = next;
+        }
+        expect((z - exact).norm() < 1e-7, "DIIS::start_extrapolation()");
+    }
+    {
+        // SOAD: the density matrix of the neutral atoms in a minimal basis
+        // (one function per STO-3G function), and its Fock matrix
+        //   F_ab = sum_c D_cc [2 (ab|cc) - (ac|bc)]
+        const std::vector<libint2::Atom> atoms{{8, 0.0, 0.0, 0.2}, {1, 0.0, 1.4, -0.9}};
+        const Eigen::MatrixXd D = libint2::compute_soad(atoms);
+        bool density = D.rows() == 6 && D.cols() == 6 && close(D.trace(), 4.5);
+        for (int i = 0; density && i < 6; ++i) {
+            for (int j = 0; j < 6; ++j) {
+                const double expected = i != j ? 0.0 : (i < 2 ? 1.0 : (i < 5 ? 2.0 / 3.0 : 0.5));
+                density = density && close(D(i, j), expected);
+            }
+        }
+        expect(density, "compute_soad: diagonal, half the occupations, trace N/2");
+
+        const std::array<double, 3> O{{0.0, 0.0, 0.2}}, H{{0.0, 1.4, -0.9}};
+        const std::vector<libint2::Shell> minimal{
+            libint2::Shell{{7.6}, {{0, false, {1.0}}}, O}, libint2::Shell{{0.4}, {{0, false, {1.0}}}, O},
+            libint2::Shell{{0.6}, {{1, false, {1.0}}}, O}, libint2::Shell{{0.5}, {{0, false, {1.0}}}, H}};
+        const std::vector<libint2::Shell> orbital{
+            libint2::Shell{{1.2, 0.3}, {{0, false, {0.6, 0.5}}}, O},
+            libint2::Shell{{0.9}, {{1, false, {1.0}}}, O},
+            libint2::Shell{{1.1}, {{2, true, {1.0}}}, O},
+            libint2::Shell{{0.8, 0.2}, {{0, false, {0.4, 0.7}}}, H}};
+        const libint2::BasisSet minbs(minimal), obs(orbital);
+        const Eigen::MatrixXd Fock = libint2::compute_soad_fock(obs, minbs, atoms);
+        libint2::Engine engine(libint2::Operator::coulomb, 2, 2);
+        const auto& results = engine.results();
+        const auto obs_first = obs.shell2bf();
+        const auto min_first = minbs.shell2bf();
+        Eigen::MatrixXd expected = Eigen::MatrixXd::Zero(obs.nbf(), obs.nbf());
+        const auto Dcc = [&](size_t s3, size_t f3) {
+            const auto i = static_cast<Eigen::Index>(min_first[s3] + f3);
+            return D(i, i);
+        };
+        for (size_t s1 = 0; s1 < obs.size(); ++s1) {
+            for (size_t s2 = 0; s2 < obs.size(); ++s2) {
+                for (size_t s3 = 0; s3 < minbs.size(); ++s3) {
+                    const size_t n1 = obs[s1].size(), n2 = obs[s2].size(), n3 = minbs[s3].size();
+                    engine.compute(obs[s1], obs[s2], minbs[s3], minbs[s3]);
+                    for (size_t f1 = 0; f1 < n1; ++f1) {
+                        for (size_t f2 = 0; f2 < n2; ++f2) {
+                            for (size_t f3 = 0; f3 < n3; ++f3) {
+                                expected(static_cast<Eigen::Index>(obs_first[s1] + f1),
+                                         static_cast<Eigen::Index>(obs_first[s2] + f2)) +=
+                                    2.0 * Dcc(s3, f3) * results[0][((f1 * n2 + f2) * n3 + f3) * n3 + f3];
+                            }
+                        }
+                    }
+                    engine.compute(obs[s1], minbs[s3], obs[s2], minbs[s3]);
+                    for (size_t f1 = 0; f1 < n1; ++f1) {
+                        for (size_t f2 = 0; f2 < n2; ++f2) {
+                            for (size_t f3 = 0; f3 < n3; ++f3) {
+                                expected(static_cast<Eigen::Index>(obs_first[s1] + f1),
+                                         static_cast<Eigen::Index>(obs_first[s2] + f2)) -=
+                                    Dcc(s3, f3) * results[0][((f1 * n3 + f3) * n2 + f2) * n3 + f3];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        expect(Fock.rows() == obs.nbf() && Fock.cols() == obs.nbf() &&
+                   (Fock - expected).cwiseAbs().maxCoeff() < 1e-10 && Fock.norm() > 1.0 &&
+                   (Fock - Fock.transpose()).cwiseAbs().maxCoeff() < 1e-10,
+               "compute_soad_fock: 2J - K of the SOAD density");
+    }
+    {
+        // Density-fitting basis from the products of the primitives of an
+        // orbital basis.  Candidates: for each pair and each L it couples
+        // to, one solid-harmonic primitive with the exponent
+        //   [G(L+2) G(l1+l2+3/2) / (G(L+3/2) G(l1+l2+2))]^2 (a1 + a2)
+        const std::array<double, 3> O{{0.3, -0.1, 0.2}};
+        const std::vector<libint2::Shell> shells{
+            libint2::Shell{{1.0, 0.3}, {{0, false, {0.6, 0.5}}}, O},
+            libint2::Shell{{0.8}, {{1, false, {1.0}}}, O}};
+        const auto primitives = libint2::detail::uncontract(shells);
+        expect(primitives.size() == 3 && primitives[0].nprim() == 1 && primitives[0].alpha[0] == 1.0 &&
+                   primitives[1].alpha[0] == 0.3 && primitives[2].contr[0].l == 1,
+               "detail::uncontract");
+        expect(close(libint2::detail::alpha_eff(primitives[2], primitives[2], 0), 0.625) &&
+                   close(libint2::detail::alpha_eff(primitives[2], primitives[2], 1), 1.6 * 25.0 / 36.0) &&
+                   close(libint2::detail::alpha_eff(primitives[2], primitives[2], 2), 1.6) &&
+                   close(libint2::detail::alpha_eff(primitives[2], primitives[0], 1), 1.8) &&
+                   close(libint2::detail::gamma_function(3.5), 15.0 / 8.0 * std::sqrt(kPi)),
+               "detail::alpha_eff, detail::gamma_function");
+        libint2::DFBasisSetGenerator generator(shells);
+        const auto candidates = generator.candidate_shells();
+        const double exponents[8] = {2.0, 1.3, 0.6, 1.8, 1.1, 0.625, 1.6 * 25.0 / 36.0, 1.6};
+        const int momenta[8] = {0, 0, 0, 1, 1, 0, 1, 2};
+        bool as_expected = candidates.size() == 8;
+        for (size_t i = 0; as_expected && i < 8; ++i) {
+            as_expected = candidates[i].nprim() == 1 && candidates[i].contr[0].pure &&
+                          candidates[i].contr[0].l == momenta[i] &&
+                          close(candidates[i].alpha[0], exponents[i]) && candidates[i].O == O;
+        }
+        expect(as_expected, "DFBasisSetGenerator::candidate_shells");
+        const auto by_L = libint2::detail::split_by_L(candidates);
+        expect(by_L.size() == 3 && by_L[0].size() == 4 && by_L[1].size() == 3 && by_L[2].size() == 1,
+               "detail::split_by_L");
+        expect(libint2::detail::map_shell_to_basis_function(candidates) ==
+                   std::vector<size_t>({0, 1, 2, 3, 6, 9, 10, 13}),
+               "detail::map_shell_to_basis_function");
+        const Eigen::MatrixXd metric = libint2::detail::compute_coulomb_matrix(by_L[0]);
+        // (a|b) of normalized s Gaussians: 2 pi^(5/2) / (a b sqrt(a + b)) N_a N_b
+        const double ab = 2.0 * std::pow(kPi, 2.5) / (2.0 * 1.3 * std::sqrt(3.3)) *
+                          std::pow(4.0 / kPi, 0.75) * std::pow(2.6 / kPi, 0.75);
+        expect(metric.rows() == 4 && close(metric(0, 1), ab, 1e-11) && close(metric(1, 0), ab, 1e-11),
+               "detail::compute_coulomb_matrix");
+        // the reduced set: by L, within one L in the order of selection
+        const auto reduced = generator.reduced_shells();
+        bool sorted = !reduced.empty() && reduced.size() <= candidates.size();
+        for (size_t i = 1; sorted && i < reduced.size(); ++i) {
+            sorted = reduced[i - 1].contr[0].l <= reduced[i].contr[0].l;
+        }
+        expect(sorted && generator.reduced_basis().size() == reduced.size(),
+               "DFBasisSetGenerator::reduced_shells, reduced_basis");
+        libint2::DFBasisSetGenerator coarse(shells, 0.2);
+        expect(coarse.reduced_shells().size() < reduced.size(),
+               "DFBasisSetGenerator: a larger threshold keeps fewer shells");
+        const auto in_L = libint2::detail::pivoted_cholesky_in_L(by_L[1], 1e-7);
+        expect(!in_L.empty() && in_L.size() <= 3 && in_L[0].contr[0].l == 1,
+               "detail::pivoted_cholesky_in_L");
+    }
+    {
+        // Molden export
+        const std::vector<libint2::Atom> atoms{{1, 0.0, 0.0, 0.0}, {8, 0.0, 0.0, 1.8}};
+        const std::array<double, 3> H{{0.0, 0.0, 0.0}}, O{{0.0, 0.0, 1.8}};
+        const std::vector<libint2::Shell> shells{
+            libint2::Shell{{1.5, 0.4}, {{0, false, {0.6, 0.5}}}, H},
+            libint2::Shell{{0.9}, {{1, false, {1.0}}}, O},
+            libint2::Shell{{1.1}, {{2, true, {1.0}}}, O}};
+        Eigen::MatrixXd C(9, 2);
+        for (int i = 0; i < 9; ++i) {
+            C(i, 0) = 0.1 * (i + 1);
+            C(i, 1) = -0.01 * (i + 1) * (i + 1);
+        }
+        C(3, 1) = 1e-12;  // below the default threshold of 5e-11: not written
+        Eigen::VectorXd occupancies(2), energies(2);
+        occupancies << 2.0, 0.0;
+        energies << -0.5, 0.25;
+        const std::vector<std::string> labels{"A1", "B2"};
+        const std::vector<bool> spins{true, false};
+        const libint2::molden::Export xport(atoms, shells, C, occupancies, energies, labels, spins);
+        std::ostringstream os;
+        xport.write(os);
+        // the contraction coefficients refer to normalized primitives, the
+        // contraction normalized: 0.6 / sqrt(S), 0.5 / sqrt(S), S = 1.051762...
+        // the pure d functions in Molden's order m = 0, +1, -1, +2, -2
+        const std::string expected =
+            "[Molden Format]\n"
+            "[Atoms] AU\n"
+            "   H     1     1    0.00000000    0.00000000    0.00000000\n"
+            "   O     2     8    0.00000000    0.00000000    1.80000000\n"
+            "[GTO]\n"
+            "   1   0\n"
+            "   s     2  1.00\n"
+            "    1.5000000000E+00    5.8505193273E-01\n"
+            "    4.0000000000E-01    4.8754327728E-01\n"
+            "\n"
+            "   2   0\n"
+            "   p     1  1.00\n"
+            "    9.0000000000E-01    1.0000000000E+00\n"
+            "   d     1  1.00\n"
+            "    1.1000000000E+00    1.0000000000E+00\n"
+            "\n"
+            "[5D]\n"
+            "[MO]\n"
+            "   Sym= A1\n"
+            "   Ene=    -0.5000000000\n"
+            "  Spin= Alpha\n"
+            " Occup= 2.0000000000\n"
+            "     1 1.0000000000E-01\n"
+            "     2 2.0000000000E-01\n"
+            "     3 3.0000000000E-01\n"
+            "     4 4.0000000000E-01\n"
+            "     5 7.0000000000E-01\n"
+            "     6 8.0000000000E-01\n"
+            "     7 6.0000000000E-01\n"
+            "     8 9.0000000000E-01\n"
+            "     9 5.0000000000E-01\n"
+            "   Sym= B2\n"
+            "   Ene=     0.2500000000\n"
+            "  Spin= Beta\n"
+            " Occup= 0.0000000000\n"
+            "     1 -1.0000000000E-02\n"
+            "     2 -4.0000000000E-02\n"
+            "     3 -9.0000000000E-02\n"
+            "     5 -4.9000000000E-01\n"
+            "     6 -6.4000000000E-01\n"
+            "     7 -3.6000000000E-01\n"
+            "     8 -8.1000000000E-01\n"
+            "     9 -2.5000000000E-01\n";
+        if (os.str() != expected) std::printf("%s", os.str().c_str());
+        expect(os.str() == expected, "molden::Export: the file of a small case");
+        std::ostringstream parts;
+        xport.write_prologue(parts);
+        xport.write_atoms(parts);
+        xport.write_basis(parts);
+        xport.write_lcao(parts);
+        expect(parts.str() == expected && close(xport.bohr_to_angstrom(), 0.529177210903),
+               "molden::Export: write_prologue/atoms/basis/lcao, bohr_to_angstrom()");
+        // defaults: energies 0, symmetry "A", spin Alpha
+        const libint2::molden::Export plain(atoms, shells, C, occupancies);
+        std::ostringstream os2;
+        plain.write_lcao(os2);
+        expect(os2.str().rfind("[MO]\n   Sym= A\n   Ene=     0.0000000000\n  Spin= Alpha\n", 0) == 0,
+               "molden::Export: default energies, labels and spins");
+        // Molden's conventions: d (and f, g) shells all Cartesian or all
+        // solid harmonics, nothing beyond g
+        std::vector<libint2::Shell> mixed = shells;
+        mixed.push_back(libint2::Shell{{0.7}, {{2, false, {1.0}}}, O});
+        const Eigen::MatrixXd C15 = Eigen::MatrixXd::Zero(15, 2);
+        expect(throws<std::logic_error>([&] {
+                   const libint2::molden::Export bad(atoms, mixed, C15, occupancies);
+               }),
+               "molden::Export: std::logic_error for d shells of both kinds");
+        const std::vector<libint2::Shell> high{libint2::Shell{{0.7}, {{5, true, {1.0}}}, O}};
+        const Eigen::MatrixXd C11 = Eigen::MatrixXd::Zero(11, 2);
+        expect(throws<std::logic_error>([&] {
+                   const libint2::molden::Export bad(atoms, high, C11, occupancies);
+               }),
+               "molden::Export: std::logic_error for h shells");
+
+        // crystal orbitals: space group, operators, cell (lengths in
+        // angstrom with the conversion factor given, angles in degrees)
+        const std::array<Eigen::Vector3d, 3> cell{Eigen::Vector3d{10.0, 0.0, 0.0},
+                                                  Eigen::Vector3d{0.0, 8.0, 0.0},
+                                                  Eigen::Vector3d{0.0, 6.0, 6.0}};
+        const libint2::molden::PBCExport crystal(atoms, cell, shells, C, occupancies, 3, energies,
+                                                 labels, spins, 0.5);
+        std::ostringstream cs;
+        crystal.write_space_group(cs);
+        crystal.write_operators(cs);
+        crystal.write_cell_axes(cs);
+        const std::string cell_text =
+            "[SpaceGroup] (Number)\n3\n[Operators]\nx, y, z\n[Cell]\n"
+            "           5           4     4.24264          45          90          90\n";
+        if (cs.str() != cell_text) std::printf("%s", cs.str().c_str());
+        expect(cs.str() == cell_text, "molden::PBCExport: [SpaceGroup], [Operators], [Cell]");
+    }
+#else
+    std::printf("  (Eigen not found: pivoted_cholesky.h, diis.h, soad_fock.h, dfbs_generator.h and "
+                "lcao/molden.h are not checked)\n");
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// What libint2 2.13.1 offers and the shim does not.
+void check_known_gaps()
+{
+    section("not provided by the shim");
+#if SHIM
+    gap("<libint2/lcao/1body.h>: in libint2 this header is its Hartree-Fock example program "
+        "(it defines main()), not an interface; including the shim's stops with #error");
     gap("the C API of <libint2.h> (Libint_t, libint2_build_*) and the Fortran / Python interfaces");
-    gap("core-integral evaluators TennoGmEval, GaussianGmEval, GenericGmEval and stg_ng_fit of <libint2/boys.h>");
 #endif
 }
 
@@ -1874,7 +2768,6 @@ void check_known_gaps()
 void run_gaussian_ordering()
 {
     section("set_solid_harmonics_ordering(SHGShellOrdering_Gaussian)");
-#if !SHIM
     libint2::set_solid_harmonics_ordering(libint2::SHGShellOrdering_Gaussian);
     libint2::initialize();
     {
@@ -1889,18 +2782,24 @@ void run_gaussian_ordering()
                    close(buf[0][4 * 5 + 2], 1.0 / std::sqrt(3.0)) &&
                    close(buf[0][1 * 5 + 4], 1.0 / std::sqrt(3.0)),
                "pure d functions ordered m = 0, +1, -1, +2, -2");
+        // ... in two-body integrals too: pure p functions are (z, x, y), and
+        // a charge distribution on the z axis singles out p_z = function 0
+        const libint2::Shell pp{{1.1}, {{1, true, {1.0}}}, {{0, 0, 0}}};
+        const libint2::Shell sz = s_shell(0.8, {{0.0, 0.0, 1.5}});
+        libint2::Engine J(libint2::Operator::coulomb, 1, 2);
+        const auto& j = J.compute(pp, pp, sz, sz);
+        expect(j[0][0] > j[0][4] && close(j[0][4], j[0][8]) && close(j[0][1], 0.0) &&
+                   close(j[0][5], 0.0),
+               "pure p functions ordered z, x, y in two-body integrals");
+        // the coefficient tables follow: row 0 is m = 0
+        const auto c2 = libint2::solidharmonics::SolidHarmonicsCoefficients<double>::make_instance(2);
+        expect(c2.nnz(0) == 3 && c2.nnz(1) == 1 && c2.row_idx(1)[0] == 2 && c2.nnz(2) == 1 &&
+                   c2.row_idx(2)[0] == 4 && c2.nnz(3) == 2 && c2.nnz(4) == 1 && c2.row_idx(4)[0] == 1,
+               "SolidHarmonicsCoefficients rows ordered m = 0, +1, -1, +2, -2");
     }
     libint2::finalize();
     expect(libint2::solid_harmonics_ordering() == libint2::SHGShellOrdering_Standard,
            "finalize() restores the standard ordering");
-#else
-    expect(throws<std::invalid_argument>([] {
-               libint2::set_solid_harmonics_ordering(libint2::SHGShellOrdering_Gaussian);
-           }) &&
-               libint2::solid_harmonics_ordering() == libint2::SHGShellOrdering_Standard,
-           "set_solid_harmonics_ordering(Gaussian) is refused, not ignored");
-    gap("set_solid_harmonics_ordering(SHGShellOrdering_Gaussian): throws std::invalid_argument");
-#endif
 }
 
 int report()
@@ -1950,10 +2849,15 @@ int main(int argc, char** argv)
     check_engine_interface();
     check_engine_values();
     check_engine_params();
+    check_more_operators();
+    check_shell_conventions();
     check_boys();
     check_solidharmonics();
     check_library();
     check_timers();
+    check_two_body_kernels();
+    check_core_integral_evaluators();
+    check_utilities();
     check_known_gaps();
     check_verbose(dir);
     libint2::finalize();

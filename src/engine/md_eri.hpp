@@ -10,6 +10,10 @@ namespace gtoint::engine::md_eri {
 
 constexpr int kMaxAngularMomentum = 6;          // up to i
 constexpr int kMaxCartesian = 28;               // i shell size
+// Shells the general path (md_general) and the derivative shifts accept:
+// the optimized kernels and their tables stop at kMaxAngularMomentum.
+constexpr int kMaxShellL = 8;
+constexpr int kMaxShellCartesian = 45;
 constexpr int kMaxPairT = 2 * kMaxAngularMomentum;
 constexpr int kMaxESize =
     (kMaxAngularMomentum + 1) * (kMaxAngularMomentum + 1) * (kMaxPairT + 1);

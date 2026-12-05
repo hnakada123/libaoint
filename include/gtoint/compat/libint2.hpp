@@ -18,16 +18,22 @@
 // built against the real libint2 as well when one is installed.
 //
 // What the shim does not cover:
-//   * operators other than overlap, kinetic, nuclear, coulomb, erf_coulomb
-//     and erfc_coulomb (an Engine for them cannot be constructed), the
-//     Gaussian ordering of solid harmonics, the uniform normalization and
-//     the non-standard orderings of Cartesian shells, read_dotxyz_pbc;
-//   * the headers diis.h, soad_fock.h, dfbs_generator.h, lcao/*.h, ...:
-//     including them stops the compilation with a message;
-//   * the C interface of <libint2.h>;
+//   * <libint2/lcao/1body.h>, which in libint2 is the source of its
+//     Hartree-Fock example program (it defines main()), not an interface;
+//   * the C interface of <libint2.h> (Libint_t, libint2_build_*), and the
+//     Fortran and Python interfaces built on it;
+//   * libint2's low-level G12 class (geminal integrals with their
+//     commutators): its macros (LIBINT_INCLUDE_G12, ...) are left undefined,
+//     as a libint2 build without it leaves them.  The geminal operators of
+//     Engine (cgtg, ...) do not depend on it;
 //   * because `libint2` is an alias, client code cannot declare things
 //     inside it: `namespace libint2 { class Engine; }` does not compile.
 //     Include <libint2/engine.h> (etc.) instead of forward-declaring.
+// The headers that work with matrices (diis.h, soad_fock.h,
+// dfbs_generator.h, lcao/molden.h, pivoted_cholesky.h) need Eigen, as
+// libint2's do.  Where gtoint's behaviour differs from libint2 2.13.1 on
+// purpose (r12 integrals, the error DIIS returns when asked to extrapolate
+// it, Molden export of shells off the atoms) the header concerned says so.
 // GTOINT_LIBINT2_COMPAT is defined for code that has to tell the shim from
 // the real library.
 

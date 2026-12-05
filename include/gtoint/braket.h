@@ -22,9 +22,8 @@ using any = std::any;
 using std::any_cast;
 using std::bad_any_cast;
 
-/// Operators of libint2, with libint2's integer values.  gtoint implements
-/// overlap, kinetic, nuclear, coulomb, erf_coulomb and erfc_coulomb; an
-/// Engine for any other operator cannot be constructed.
+/// Operators of libint2, with libint2's integer values; Engine implements
+/// all of them (engine.h).
 enum class Operator {
     overlap = 0,     ///< overlap
     kinetic,         ///< -1/2 nabla^2

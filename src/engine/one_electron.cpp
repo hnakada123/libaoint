@@ -351,7 +351,7 @@ void compute_pair_deriv2(
 
 void compute_nuclear_deriv1(
     const md_eri::Shell& a, const md_eri::Shell& b,
-    const PointCharge* charges, std::size_t ncharges, double* out)
+    const PointCharge* charges, std::size_t ncharges, const Attenuation& pot, double* out)
 {
     const int na = num_cart(a.l);
     const int nb = num_cart(b.l);
@@ -379,7 +379,7 @@ void compute_nuclear_deriv1(
             const std::size_t block = static_cast<std::size_t>(X == 0 ? nw : na) * nb_src;
             scr.shifted.resize(ncharges * block);
             md_1e::compute_nuclear_attraction_many(
-                X == 0 ? w : a, X == 0 ? b : w, charges, ncharges,
+                X == 0 ? w : a, X == 0 ? b : w, charges, ncharges, pot,
                 scr.shifted.data(), block);
 
             for (std::size_t c = 0; c < ncharges; ++c) {
@@ -403,7 +403,7 @@ void compute_nuclear_deriv1(
 
 void compute_nuclear_deriv2(
     const md_eri::Shell& a, const md_eri::Shell& b,
-    const PointCharge* charges, std::size_t ncharges, double* out)
+    const PointCharge* charges, std::size_t ncharges, const Attenuation& pot, double* out)
 {
     const int na = num_cart(a.l);
     const int nb = num_cart(b.l);
@@ -445,7 +445,7 @@ void compute_nuclear_deriv2(
             const std::size_t block = static_cast<std::size_t>(X == 0 ? nw : na) * nb_src;
             scr.shifted.resize(ncharges * block);
             md_1e::compute_nuclear_attraction_many(
-                X == 0 ? w : a, X == 0 ? b : w, charges, ncharges,
+                X == 0 ? w : a, X == 0 ? b : w, charges, ncharges, pot,
                 scr.shifted.data(), block);
 
             for (std::size_t c = 0; c < ncharges; ++c) {
@@ -483,7 +483,7 @@ void compute_nuclear_deriv2(
             const std::size_t block = static_cast<std::size_t>(num_cart(wa.l)) * nwb;
             scr.shifted.resize(ncharges * block);
             md_1e::compute_nuclear_attraction_many(
-                wa, wb, charges, ncharges, scr.shifted.data(), block);
+                wa, wb, charges, ncharges, pot, scr.shifted.data(), block);
 
             for (std::size_t c = 0; c < ncharges; ++c) {
                 const double* src = scr.shifted.data() + c * block;
@@ -507,18 +507,218 @@ void compute_nuclear_deriv2(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Multipole moments
+// ---------------------------------------------------------------------------
+
+// The moments are fixed in space, so both centres are differentiated.  Output
+// set d * nmom + m: moment m of derivative d.
+
+void compute_multipole_deriv1(
+    const md_eri::Shell& a, const md_eri::Shell& b,
+    const std::array<double, 3>& origin, int order, double* out)
+{
+    const int na = num_cart(a.l);
+    const int nb = num_cart(b.l);
+    const std::size_t set = static_cast<std::size_t>(na) * nb;
+    const auto nmom = static_cast<std::size_t>(md_1e::num_multipoles(order));
+    require_shiftable(std::max(a.l, b.l), 1);
+
+    const ShiftTables& T = shift_tables();
+    PairScratch& scr = pair_scratch();
+    std::fill(out, out + 6 * nmom * set, 0.0);
+
+    for (int X = 0; X < 2; ++X) {
+        const md_eri::Shell& sx = X == 0 ? a : b;
+        md_eri::Shell& w = scr.wa;
+        make_weighted_shell(sx, 1, w);
+
+        for (int v = 0; v < 2; ++v) {
+            if (v == kLowered && sx.l == 0) continue;
+            w.l = shifted_l(sx.l, v);
+            const int nw = num_cart(w.l);
+            const int nb_src = X == 0 ? nb : nw;
+            const std::size_t block = static_cast<std::size_t>(X == 0 ? nw : na) * nb_src;
+            scr.shifted.resize(nmom * block);
+            md_1e::compute_multipoles(X == 0 ? w : a, X == 0 ? b : w, origin, order,
+                                      scr.shifted.data(), block);
+            for (int axis = 0; axis < 3; ++axis) {
+                const ShiftMap& map = T.first[sx.l][axis][v];
+                if (!map.present) continue;
+                double* dst = out + static_cast<std::size_t>(3 * X + axis) * nmom * set;
+                for (std::size_t m = 0; m < nmom; ++m) {
+                    fold(scr.shifted.data() + m * block, nb_src,
+                         X == 0 ? &map : nullptr, X == 0 ? nullptr : &map,
+                         na, nb, dst + m * set);
+                }
+            }
+        }
+    }
+}
+
+void compute_multipole_deriv2(
+    const md_eri::Shell& a, const md_eri::Shell& b,
+    const std::array<double, 3>& origin, int order, double* out)
+{
+    const int na = num_cart(a.l);
+    const int nb = num_cart(b.l);
+    const std::size_t set = static_cast<std::size_t>(na) * nb;
+    const auto nmom = static_cast<std::size_t>(md_1e::num_multipoles(order));
+    require_shiftable(std::max(a.l, b.l), 2);
+
+    const ShiftTables& T = shift_tables();
+    PairScratch& scr = pair_scratch();
+    std::fill(out, out + 21 * nmom * set, 0.0);
+
+    auto shell_set = [&](int p, int q) {
+        return out + static_cast<std::size_t>(tri(6, p, q)) * nmom * set;
+    };
+
+    // both shifts on the same centre
+    for (int X = 0; X < 2; ++X) {
+        const md_eri::Shell& sx = X == 0 ? a : b;
+        const int l = sx.l;
+        md_eri::Shell& w = scr.wa;
+        make_weighted_shell(sx, 2, w);
+
+        for (int delta = 2; delta >= -2; delta -= 2) {
+            if (l + delta < 0) continue;
+            w.l = l + delta;
+            const int nw = num_cart(w.l);
+            const int nb_src = X == 0 ? nb : nw;
+            const std::size_t block = static_cast<std::size_t>(X == 0 ? nw : na) * nb_src;
+            scr.shifted.resize(nmom * block);
+            md_1e::compute_multipoles(X == 0 ? w : a, X == 0 ? b : w, origin, order,
+                                      scr.shifted.data(), block);
+            for (int i = 0; i < 3; ++i) {
+                for (int j = i; j < 3; ++j) {
+                    double* dst = shell_set(3 * X + i, 3 * X + j);
+                    for (std::size_t m = 0; m < nmom; ++m) {
+                        fold_second(T, X, l, delta, i, j, scr.shifted.data() + m * block,
+                                    nb_src, na, nb, dst + m * set);
+                    }
+                }
+            }
+        }
+    }
+
+    // one shift on each centre
+    md_eri::Shell& wa = scr.wa;
+    md_eri::Shell& wb = scr.wb;
+    make_weighted_shell(a, 1, wa);
+    make_weighted_shell(b, 1, wb);
+    for (int va = 0; va < 2; ++va) {
+        if (va == kLowered && a.l == 0) continue;
+        wa.l = shifted_l(a.l, va);
+        for (int vb = 0; vb < 2; ++vb) {
+            if (vb == kLowered && b.l == 0) continue;
+            wb.l = shifted_l(b.l, vb);
+            const int nwb = num_cart(wb.l);
+            const std::size_t block = static_cast<std::size_t>(num_cart(wa.l)) * nwb;
+            scr.shifted.resize(nmom * block);
+            md_1e::compute_multipoles(wa, wb, origin, order, scr.shifted.data(), block);
+            for (int i = 0; i < 3; ++i) {
+                const ShiftMap& map_a = T.first[a.l][i][va];
+                if (!map_a.present) continue;
+                for (int j = 0; j < 3; ++j) {
+                    const ShiftMap& map_b = T.first[b.l][j][vb];
+                    if (!map_b.present) continue;
+                    double* dst = shell_set(i, 3 + j);
+                    for (std::size_t m = 0; m < nmom; ++m) {
+                        fold(scr.shifted.data() + m * block, nwb, &map_a, &map_b,
+                             na, nb, dst + m * set);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// p.Vp and p x Vp
+// ---------------------------------------------------------------------------
+
+// With p = -i nabla and after one integration by parts,
+//     <a| p_i V p_j |b> = <d a / d r_i | V | d b / d r_j> = t_ij,
+// and since a Gaussian depends on r - A only, t_ij = d2 <a|V|b> / dA_i dB_j at
+// fixed charges: one shift on each shell.  The four components are
+//     p.Vp = t_xx + t_yy + t_zz,   (p x Vp)_k = eps_kij t_ij.
+void compute_opvop(
+    const md_eri::Shell& a, const md_eri::Shell& b,
+    const PointCharge* charges, std::size_t ncharges, const Attenuation& pot, double* out)
+{
+    const int na = num_cart(a.l);
+    const int nb = num_cart(b.l);
+    const std::size_t set = static_cast<std::size_t>(na) * nb;
+    require_shiftable(std::max(a.l, b.l), 1);
+
+    const ShiftTables& T = shift_tables();
+    PairScratch& scr = pair_scratch();
+    scr.tmp.resize(set);
+    double* tmp = scr.tmp.data();
+    std::fill(out, out + 4 * set, 0.0);
+
+    md_eri::Shell& wa = scr.wa;
+    md_eri::Shell& wb = scr.wb;
+    make_weighted_shell(a, 1, wa);
+    make_weighted_shell(b, 1, wb);
+    for (int va = 0; va < 2; ++va) {
+        if (va == kLowered && a.l == 0) continue;
+        wa.l = shifted_l(a.l, va);
+        for (int vb = 0; vb < 2; ++vb) {
+            if (vb == kLowered && b.l == 0) continue;
+            wb.l = shifted_l(b.l, vb);
+            const int nwb = num_cart(wb.l);
+            scr.shifted.resize(static_cast<std::size_t>(num_cart(wa.l)) * nwb);
+            md_1e::compute_nuclear_attraction_sum(wa, wb, charges, ncharges, pot,
+                                                  scr.shifted.data());
+            for (int i = 0; i < 3; ++i) {
+                const ShiftMap& map_a = T.first[a.l][i][va];
+                if (!map_a.present) continue;
+                for (int j = 0; j < 3; ++j) {
+                    const ShiftMap& map_b = T.first[b.l][j][vb];
+                    if (!map_b.present) continue;
+                    if (i == j) {
+                        fold(scr.shifted.data(), nwb, &map_a, &map_b, na, nb, out);
+                        continue;
+                    }
+                    // (i, j, k) cyclic: + t_ij in component k; anticyclic: -
+                    const int k = 3 - i - j;
+                    const double sign = (j - i + 3) % 3 == 1 ? 1.0 : -1.0;
+                    std::fill(tmp, tmp + set, 0.0);
+                    fold(scr.shifted.data(), nwb, &map_a, &map_b, na, nb, tmp);
+                    add_scaled(out + static_cast<std::size_t>(1 + k) * set, tmp, set, sign);
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
+
+std::size_t cartesian_pair_component_count(OneBodyOperator oper, const OneBodyParams& params)
+{
+    switch (oper) {
+    case OneBodyOperator::multipole:
+        return static_cast<std::size_t>(md_1e::num_multipoles(params.multipole_order));
+    case OneBodyOperator::opVop:
+        return 4;
+    default:
+        return 1;
+    }
+}
 
 std::size_t cartesian_pair_set_count(
     OneBodyOperator oper,
     int deriv_order,
-    std::size_t ncharges)
+    const OneBodyParams& params)
 {
-    const std::size_t nc = oper == OneBodyOperator::nuclear ? ncharges : 0;
+    const std::size_t nc = oper == OneBodyOperator::nuclear ? params.ncharges : 0;
+    const std::size_t n = cartesian_pair_component_count(oper, params);
     switch (deriv_order) {
-    case 0: return 1;
-    case 1: return 6 + 3 * nc;
-    case 2: return 21 + 24 * nc;
+    case 0: return n;
+    case 1: return n * (6 + 3 * nc);
+    case 2: return n * (21 + 24 * nc);
     default: break;
     }
     throw std::invalid_argument("one-electron derivative order must be 0, 1 or 2");
@@ -529,25 +729,50 @@ void compute_cartesian_pair(
     int deriv_order,
     const md_eri::Shell& a,
     const md_eri::Shell& b,
-    const PointCharge* charges,
-    std::size_t ncharges,
+    const OneBodyParams& params,
     double* out)
 {
     if (deriv_order < 0 || deriv_order > 2) {
         throw std::invalid_argument("one-electron derivative order must be 0, 1 or 2");
     }
     if (oper == OneBodyOperator::nuclear) {
+        const PointCharge* charges = params.charges;
+        const std::size_t ncharges = params.ncharges;
         switch (deriv_order) {
         case 0:
-            md_1e::compute_nuclear_attraction_sum(a, b, charges, ncharges, out);
+            md_1e::compute_nuclear_attraction_sum(a, b, charges, ncharges, params.potential,
+                                                  out);
             break;
         case 1:
-            compute_nuclear_deriv1(a, b, charges, ncharges, out);
+            compute_nuclear_deriv1(a, b, charges, ncharges, params.potential, out);
             break;
         default:
-            compute_nuclear_deriv2(a, b, charges, ncharges, out);
+            compute_nuclear_deriv2(a, b, charges, ncharges, params.potential, out);
             break;
         }
+        return;
+    }
+    if (oper == OneBodyOperator::multipole) {
+        const std::size_t set =
+            static_cast<std::size_t>(num_cart(a.l)) * static_cast<std::size_t>(num_cart(b.l));
+        switch (deriv_order) {
+        case 0:
+            md_1e::compute_multipoles(a, b, params.origin, params.multipole_order, out, set);
+            break;
+        case 1:
+            compute_multipole_deriv1(a, b, params.origin, params.multipole_order, out);
+            break;
+        default:
+            compute_multipole_deriv2(a, b, params.origin, params.multipole_order, out);
+            break;
+        }
+        return;
+    }
+    if (oper == OneBodyOperator::opVop) {
+        if (deriv_order != 0) {
+            throw std::invalid_argument("derivatives of the opVop integrals are not available");
+        }
+        compute_opvop(a, b, params.charges, params.ncharges, params.potential, out);
         return;
     }
     switch (deriv_order) {

@@ -5,10 +5,13 @@
 //
 // Conventions (those of Engine): Cartesian functions in CCA order (xx, xy,
 // xz, yy, yz, zz, ...), all carrying the normalization factor of x^l; real
-// solid harmonics with unit norm, ordered m = -l, ..., +l.  Shells with
-// l <= 8 are supported.
+// solid harmonics with unit norm, ordered m = -l, ..., +l or, after
+// set_solid_harmonics_ordering(SHGShellOrdering_Gaussian), m = 0, +1, -1,
+// ..., +l, -l.  Shells with l <= 8 are supported.
 
 #pragma once
+
+#include "initialize.h"
 
 #include <cstddef>
 #include <stdexcept>
@@ -32,8 +35,9 @@ namespace solidharmonics {
 
 /// The coefficients of the Cartesian Gaussians in the real solid harmonic
 /// Gaussians of one angular momentum: a (2l+1) x ncart(l) sparse matrix in
-/// compressed-row form.  Row r belongs to m = r - l; the column indices of
-/// a row increase.
+/// compressed-row form.  The rows follow solid_harmonics_ordering() as it
+/// was when the object was initialized (row r belongs to m = r - l in the
+/// standard ordering); the column indices of a row increase.
 template <typename Real>
 class SolidHarmonicsCoefficients {
 public:
@@ -110,10 +114,17 @@ private:
         values_.clear();
         colidx_.clear();
         row_offset_.assign(np + 1, 0);
+        const bool standard = ::gtoint::solid_harmonics_ordering() == SHGShellOrdering_Standard;
         for (unsigned int r = 0; r < np; ++r) {
             row_offset_[r] = static_cast<unsigned int>(values_.size());
+            // the row of C that belongs to row r: m = 0, +1, -1, +2, -2, ...
+            // in the Gaussian ordering
+            const int m = standard ? static_cast<int>(r) - l
+                                   : (r % 2 == 1 ? static_cast<int>(r + 1) / 2
+                                                 : -static_cast<int>(r / 2));
+            const unsigned int source = static_cast<unsigned int>(m + l);
             for (unsigned int c = 0; c < nc; ++c) {
-                const double v = C[r * nc + c];
+                const double v = C[source * nc + c];
                 if (v != 0.0) {
                     values_.push_back(static_cast<Real>(v));
                     colidx_.push_back(c);

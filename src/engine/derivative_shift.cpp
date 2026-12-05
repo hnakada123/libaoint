@@ -102,11 +102,11 @@ md_eri::Shell make_derivative_shift_shell(
     int angular_delta)
 {
     const int shifted_l = shell.l + angular_delta;
-    if (shifted_l < 0 || shifted_l > md_eri::kMaxAngularMomentum) {
+    if (shifted_l < 0 || shifted_l > md_eri::kMaxShellL) {
         throw std::length_error(
             "ERI derivative requires angular momentum " + std::to_string(shifted_l) +
             ", but the ERI engine supports up to " +
-            std::to_string(md_eri::kMaxAngularMomentum));
+            std::to_string(md_eri::kMaxShellL));
     }
 
     const auto target_component =
@@ -141,11 +141,11 @@ md_eri::Shell make_common_derivative_shift_shell(
     int angular_delta)
 {
     const int shifted_l = shell.l + angular_delta;
-    if (shifted_l < 0 || shifted_l > md_eri::kMaxAngularMomentum) {
+    if (shifted_l < 0 || shifted_l > md_eri::kMaxShellL) {
         throw std::length_error(
             "ERI derivative requires angular momentum " + std::to_string(shifted_l) +
             ", but the ERI engine supports up to " +
-            std::to_string(md_eri::kMaxAngularMomentum));
+            std::to_string(md_eri::kMaxShellL));
     }
 
     md_eri::Shell shifted;
@@ -168,11 +168,11 @@ DerivativeFoldedShiftSource make_folded_derivative_shift_source(
     int derivative_axis)
 {
     validate_derivative_axis(derivative_axis);
-    if (shell.l >= md_eri::kMaxAngularMomentum) {
+    if (shell.l >= md_eri::kMaxShellL) {
         throw std::length_error(
             "ERI derivative of angular momentum " + std::to_string(shell.l) +
             " requires l+1 support beyond the integral engine limit " +
-            std::to_string(md_eri::kMaxAngularMomentum));
+            std::to_string(md_eri::kMaxShellL));
     }
 
     DerivativeFoldedShiftSource folded_terms;
@@ -219,7 +219,7 @@ DerivativeFoldedShiftSource make_folded_derivative_shift_source(
         for (std::size_t idx = 0; idx < nterms; ++idx) {
             const int source = term.source_component_indices[idx];
             if (source < 0 ||
-                source >= static_cast<int>(md_eri::kMaxCartesian)) {
+                source >= static_cast<int>(md_eri::kMaxShellCartesian)) {
                 continue;
             }
             term.shifted_by_source_table[static_cast<std::size_t>(source)] =
@@ -298,12 +298,12 @@ std::vector<DerivativeShiftGroup> make_derivative_shift_groups(
     int derivative_axis)
 {
     validate_derivative_axis(derivative_axis);
-    if (shell.l >= md_eri::kMaxAngularMomentum) {
+    if (shell.l >= md_eri::kMaxShellL) {
         throw std::length_error(
             "derivative Schwarz bound requires angular momentum " +
             std::to_string(shell.l + 1) +
             ", but the ERI engine supports up to " +
-            std::to_string(md_eri::kMaxAngularMomentum));
+            std::to_string(md_eri::kMaxShellL));
     }
 
     const int nsource = md_eri::num_cartesian(shell.l);

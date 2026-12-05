@@ -1,11 +1,13 @@
 # gtoint
 
-**gtoint** は、ガウス型軌道（GTO）の積分ライブラリです。二電子反発積分（ERI）と一電子積分
-（重なり・運動エネルギー・核引力）、およびそれらの原子核座標での一次・二次微分を計算し、
-[libint2](https://github.com/evaleev/libint) と同じ C++ インターフェース
-（`Shell` / `BasisSet` / `Engine` / `Operator` / `BraKet`）で提供します。
-ERI は PH+MD（Pople–Hehre 回転 + McMurchie–Davidson）生成カーネルと Rys 求積法、
-一電子積分は McMurchie–Davidson 法で計算します。
+**gtoint** は、ガウス型軌道（GTO）の積分ライブラリです。二電子積分（Coulomb 反発のほか、erf/erfc 減衰
+Coulomb、Gaussian ジェミナル、Slater・湯川、δ、r₁₂ という libint2 のすべての二体演算子）と一電子積分
+（重なり・運動エネルギー・点電荷のポテンシャル・多極子・opVop）、およびそれらの原子核座標での一次・二次微分を
+計算し、[libint2](https://github.com/evaleev/libint) と同じ C++ インターフェース
+（`Shell` / `BasisSet` / `Engine` / `Operator` / `BraKet`）で提供します。DIIS、SOAD 初期推定、
+密度フィッティング基底の生成、Molden 出力などの libint2 の周辺ユーティリティも同じ形で備えています。
+Coulomb 型の ERI は PH+MD（Pople–Hehre 回転 + McMurchie–Davidson）生成カーネルと Rys 求積法、
+それ以外の二体演算子は一般の McMurchie–Davidson 経路、一電子積分は McMurchie–Davidson 法で計算します。
 
 ```cpp
 #include <gtoint.hpp>
@@ -30,27 +32,32 @@ libint2 用に書かれたコードは、`include/gtoint/compat` をインクル
 
 | 項目 | 対応 |
 |---|---|
-| 二電子演算子 | `Operator::coulomb`（1/r₁₂）、`erf_coulomb`、`erfc_coulomb`（ω はパラメータで指定） |
-| 一電子演算子 | `Operator::overlap`、`kinetic`（−½∇²）、`nuclear`（点電荷のポテンシャル −Σ_c q_c/\|r − C_c\|。電荷は `set_params(make_point_charges(atoms))` などで指定） |
+| 二電子演算子 | `Operator::coulomb`（1/r₁₂）、`erf_coulomb`・`erfc_coulomb`・`erfx_coulomb`（ω などはパラメータで指定）、Gaussian ジェミナル `cgtg`・`cgtg_x_coulomb`・`delcgtg2`、`stg`（e^{−ζr₁₂}）・`stg_x_coulomb`（湯川 e^{−ζr₁₂}/r₁₂）、`delta`（δ(r₁₂)）、`r12` |
+| 一電子演算子 | `Operator::overlap`、`kinetic`（−½∇²）、`nuclear`（点電荷のポテンシャル −Σ_c q_c/\|r − C_c\|。電荷は `set_params(make_point_charges(atoms))` などで指定）、`erf_nuclear`・`erfc_nuclear`・`erfx_nuclear`、多極子 `emultipole1`〜`emultipole3`・`sphemultipole`（原点をパラメータで指定）、`opVop` |
 | ブラケット | 二電子：`xx_xx`（4 中心）、`xs_xx`・`xx_xs`（3 中心）、`xs_xs`（2 中心）。一電子：`x_x` |
-| 微分次数 | 0、1、2（原子核座標＝シェル中心での幾何微分。`nuclear` では点電荷の位置での微分も返す） |
-| 最大角運動量 | 微分 0: l ≤ 6（i）、微分 1: l ≤ 5（h）、微分 2: l ≤ 4（g） |
-| 基底関数 | Cartesian / 実球面調和関数（シェルごとに `pure` を指定） |
+| 微分次数 | 0、1、2（原子核座標＝シェル中心での幾何微分。点電荷を持つ演算子では点電荷の位置での微分も返す）。`opVop` は 0 のみ |
+| 最大角運動量 | 微分 0: l ≤ 6（i）、微分 1: l ≤ 5（h）、微分 2: l ≤ 4（g）。3 中心・2 中心積分のフィッティング側の殻はそれぞれ 1 つ上（l ≤ 7 / 6 / 5）。`opVop` は l ≤ 5 |
+| 基底関数 | Cartesian / 実球面調和関数（シェルごとに `pure` を指定）。球面調和関数の並びは standard と Gaussian、Cartesian の規格化は standard と uniform |
+| 周辺ユーティリティ | libint2 と同じヘッダ・同じインターフェースで：DIIS（`diis.h`）、SOAD 初期推定と Fock 行列（`soad_fock.h`）、密度フィッティング基底の自動生成（`dfbs_generator.h`）、Molden 出力（`lcao/molden.h`）、ピボット付き Cholesky、微分添字の対応表（`deriv_map.h`、`tensor.h`）、STO-3G の占有数、二体核のコア積分評価器（`TennoGmEval`、`GaussianGmEval`、`GenericGmEval`、`stg_ng_fit`）。行列を扱うものは Eigen が必要（libint2 と同じ） |
 
 出力の規約はすべて libint2（既定ビルド）と同じです。
 
 * シェルセットは (bra1, bra2, ket1, ket2)（一電子積分では (bra, ket)）の関数添字についての
   行優先配列。単位シェルの次元は 1。
-* Cartesian 成分は CCA 順（xx, xy, xz, yy, yz, zz, …）で、全成分が xˡ 成分の規格化を共有。
-  球面調和関数は m = −l, …, +l 順（p も `pure=true` なら y, z, x）。
+* Cartesian 成分は CCA 順（xx, xy, xz, yy, yz, zz, …）で、全成分が xˡ 成分の規格化を共有
+  （`Engine::set(CartesianShellNormalization::uniform)` なら各成分が単位規格化）。
+  球面調和関数は m = −l, …, +l 順（p も `pure=true` なら y, z, x）。最初の `Engine` を作る前に
+  `set_solid_harmonics_ordering(SHGShellOrdering_Gaussian)` とすれば m = 0, +1, −1, … 順。
 * `deriv_order=1` は 3N 個（N = 単位シェル以外の中心数: 4, 3, 2）のシェルセットを
   (中心, 軸) 順に、`deriv_order=2` は 3N(3N+1)/2 個を同じ 3N 座標についての
   ヘッセ行列の上三角（対角含む、行優先）の順に返す（4 中心で 12 / 78 個）。
-* 一電子積分の微分も同じ並びで、`overlap`・`kinetic` は N = 2（6 / 21 個）。`nuclear` は点電荷の位置も
-  微分の対象なので、中心は (bra, ket, 電荷 0, 電荷 1, …) の N = 2 + 電荷数になる。bra・ket のシェルセットは
-  電荷を固定したシェル中心での微分、電荷のシェルセットはその電荷の位置での微分。原子核座標での微分は、
-  その原子に載っているシェルの分と、その原子核の電荷の分を呼び出し側で足す
-  （`examples/one_electron_derivatives.cpp`）。
+* 一電子積分の微分も同じ並びで、`overlap`・`kinetic`・多極子は N = 2（6 / 21 個）。点電荷を持つ演算子
+  （`nuclear`、`erf/erfc/erfx_nuclear`）は点電荷の位置も微分の対象なので、中心は (bra, ket, 電荷 0, 電荷 1, …) の
+  N = 2 + 電荷数になる。bra・ket のシェルセットは電荷を固定したシェル中心での微分、電荷のシェルセットは
+  その電荷の位置での微分。原子核座標での微分は、その原子に載っているシェルの分と、その原子核の電荷の分を
+  呼び出し側で足す（`examples/one_electron_derivatives.cpp`）。
+* 成分が複数ある演算子（多極子、`opVop`：`operator_traits<>::nopers`）は微分 1 つにつき nopers 個の
+  シェルセットを返し、微分ありでは d·nopers + m 番目が微分 d の成分 m。
 * `Shell` のコンストラクタは libint2 と同様に原始関数の規格化を係数に取り込み、縮約を単位規格化する。
 * `BasisSet(name, atoms)` は libint2 と同じ Gaussian94 形式の基底ライブラリ（`<name>.g94`）を読み、
   SP シェルの分割、`aug-cc-pVXZ` の合成、Pople 系基底の Cartesian d の規約、殻のラベル
@@ -60,30 +67,38 @@ libint2 用に書かれたコードは、`include/gtoint/compat` をインクル
 
 ### libint2 との違い
 
-* 上の表以外の演算子（多極子 `emultipole*`、`erf_nuclear`、`delta`、`cgtg` など）は未実装
-  （名前・整数値・`operator_traits` は libint2 2.13.1 と同じに宣言してあり、`Engine` の構築時に
-  `std::invalid_argument`）。
-* 演算子のパラメータは libint2 と同じく 1 つの枠に入り、`set_params` のたびに入れ替わる。
-  `erf_coulomb`・`erfc_coulomb` に数値以外、`nuclear` に点電荷以外が入っていると `std::bad_any_cast`
-  から派生した `Engine::bad_params` を投げる（コンストラクタではその場で、`set_params` の後では次の
-  `compute` で）。libint2 より緩い点が 3 つある：数値はどの算術型でも ω として受け付ける、
-  `set(Operator)` は枠の中身（点電荷を含む）を消さない、パラメータを取らない演算子のコンストラクタに
-  渡したパラメータは無視する。
-* `nuclear` の二次微分のうち、異なる 2 つの点電荷の座標についてのシェルセットは恒等的に 0 で、
+* **`Operator::r12` の値**：gtoint は r₁₂ の積分そのものを返す。libint2 2.13.1 は原始関数の四重項ごとに
+  ρ = pq/(p+q)（p, q は bra 対・ket 対の指数の和）倍した値を返し、ρ = 1 のときだけ両者が一致する
+  （(ss|r₁₂|ss) の閉じた式と、ジェミナル積分の求積による独立な計算で確認）。コア積分評価器
+  `os_core_ints::r12_xx_K_gm_eval` も同じく ρ 倍の違いがある。
+* **スクリーニング**：`precision` > 0 のとき、libint2 と同じ定義で殻四重項を丸ごと捨てる。原始関数対の推定値
+  ln_scr（既定の `ScreeningMethod::Original` では ln(max|c₁|·max|c₂|) − μ|AB|²、ほかの方式では `ShellPair` の
+  Conservative の式。Schwarz 系の推定に要る積分はこの時点で無いので Conservative で代える）の bra 側・ket 側の
+  最大値のどちらかが ln precision 未満か、両者の和が ln precision を超えなければ、
+  `compute` はすべて null のポインタを返す（`results()[0] == nullptr`。呼び出し側は 0 として扱う）。
+  `compute2` に `ShellPair` を渡せば、その推定値を使う。libint2 の既定と同じく、`Original` は広がった
+  関数どうしの無視できない積分を落とすことがある（既定の precision で 3×10⁻¹³ の (ab|ab) が落ちる例を確認）。
+  `ScreeningMethod::Conservative` か `set_precision(0)` で避けられる。四重項の中では
+  |c_a c_b| e^{−μ|AB|²} < precision の原始関数対を省く。一電子積分はスクリーニングしない。
+* **一般経路の速度**：`coulomb`・`erf_coulomb`・`erfc_coulomb`・`erfx_coulomb` 以外の二体演算子と、
+  `max_am()` を超えるフィッティング殻を含む積分は、一般性を優先した McMurchie–Davidson 経路
+  （`src/engine/md_general.cpp`）で計算する。最適化していないので、libint2 の 2〜3 倍（一次微分では 3〜4.5 倍）の
+  時間がかかる（「[性能](#性能)」）。
+* libint2 2.13.1 は `delcgtg2` の `Engine` をパラメータなしで作るとコンストラクタで `std::bad_any_cast` を
+  投げる。gtoint は既定値（項のないジェミナル、積分はすべて 0）で作る。
+* 演算子のパラメータは libint2 と同じく 1 つの枠に入り、`set_params` のたびに入れ替わる。演算子が使えない型の
+  値が入っていると `std::bad_any_cast` から派生した `Engine::bad_params` を投げる（コンストラクタでは
+  その場で、`set_params` の後では次の `compute` で）。libint2 より緩い点が 3 つある：数値はどの算術型でも
+  ω として受け付ける、`set(Operator)` は枠の中身（点電荷を含む）を消さない、パラメータを取らない演算子の
+  コンストラクタに渡したパラメータは無視する。
+* 点電荷を持つ演算子の二次微分のうち、異なる 2 つの点電荷の座標についてのシェルセットは恒等的に 0 で、
   そのポインタはすべて共通の 1 つのゼロ配列を指す。
+* `opVop` の幾何微分は未実装（`deriv_order > 0` は `std::invalid_argument`）。
+* 一電子積分の微分と、成分が複数ある演算子の微分の並びは、手元の libint2 2.13.1 が一電子積分の微分を
+  持たない（`LIBINT2_DERIV_ONEBODY_ORDER 0`）ため libint2 とは照合していない（有限差分と 4 倍精度の
+  参照実装で検証）。
 * 一般縮約シェル（`contr.size() > 1`）は不可（`BasisSet` は libint2 と同じく 1 縮約ずつに分割する）。
-* Cartesian / 球面の並び順は "standard" のみ。`set_solid_harmonics_ordering(SHGShellOrdering_Gaussian)` と
-  `Engine::set(CartesianShellNormalization::uniform)` は `std::invalid_argument`。
-* 角運動量の上限は 3 中心・2 中心でも全中心共通（libint2 はフィッティング側だけ l = 7 まで対応する）。
-  `Engine` の `max_l` を超える殻を `compute` に渡すと `Engine::lmax_exceeded`。
 * `max_nprim` による上限はなく、値は互換性のためだけに保持する。
-* `precision` は二電子積分の原始関数対のスクリーニング（|c_a c_b| e^{−μ|AB|²} < precision の対を省く）に使う
-  （一電子積分はスクリーニングしない）。
-  `ShellPair` は libint2 と同じデータ（`P`、`K`、`ln_scr` など）を同じ式で持ち、`ScreeningMethod` の
-  4 種類で作れるが、`compute2` に渡した `ShellPair` は、原始関数対が全部スクリーニングされた場合に
-  `results()[0] == nullptr` を返すためだけに使う。それ以外で `nullptr` は返さない
-  （bra 対と ket 対の積による原始関数四重項のスクリーニングは無い）。`Engine` に渡した
-  `ScreeningMethod` は記録するだけで、計算には使わない。
 * 独自拡張：`Engine::set_rys_mode(gtoint::RysMode::hrr)` — Rys で計算する四重項
   （g 以上と、PH+MD カーネルのない f）をすべて汎用 Rys+HRR で計算する（照合・切り分け用）。
   既定（`RysMode::automatic`）は型ごとに経路を選ぶ振り分けで、高角運動量ではこちらの方が精度が良い。
@@ -100,30 +115,48 @@ libint2 用に書かれたコードは、`include/gtoint/compat` をインクル
 
 * **ヘッダ** — `<libint2.hpp>` のほか、個別の `<libint2/engine.h>`、`shell.h`、`basis.h`、`atom.h`、
   `braket.h`、`boys.h`、`solidharmonics.h`、`initialize.h`、`cxxapi.h`、`config.h`、`cgshell_ordering.h`、
-  `shgshell_ordering.h`、`chemistry/elements.h`、`util/any.h`、`util/timer.h`、`util/configuration.h` など。
+  `shgshell_ordering.h`、`chemistry/elements.h`、`util/any.h`、`util/timer.h`、`util/configuration.h`、
+  周辺ユーティリティの `diis.h`、`soad_fock.h`、`dfbs_generator.h`、`lcao/molden.h`、`pivoted_cholesky.h`、
+  `deriv_map.h`、`tensor.h`、`chemistry/sto3g_atomic_density.h` など。
 * **マクロ** — `LIBINT_VERSION`（"2.13.1"：シムが従うインターフェースの版）、`LIBINT_MAX_AM`、
-  `LIBINT2_MAX_AM_eri`・`_eri1`・`_eri2`（`_3eri`、`_2eri`、`_overlap` なども同様）、
+  `LIBINT2_MAX_AM_eri`・`_eri1`・`_eri2`（`_3eri`、`_2eri`、`_overlap`、`_opVop` なども同様）、
   `LIBINT2_MAX_DERIV_ORDER`、`LIBINT2_DERIV_ERI_ORDER` などは gtoint の対応範囲（l ≤ 6 / 5 / 4、
-  微分は二次まで）を表す。`FOR_CART`、`INT_CARTINDEX`、`FOR_SOLIDHARM` なども使える。
+  フィッティング側 l ≤ 7 / 6 / 5（`LIBINT2_CENTER_DEPENDENT_MAX_AM_3eri`）、微分は二次まで）を表す。
+  `FOR_CART`、`INT_CARTINDEX`、`FOR_SOLIDHARM` なども使える。
   シムでコンパイルされていることは `GTOINT_LIBINT2_COMPAT` で判別できる。
 * **実行時の問い合わせ** — `libint2::supports("eri_hhhh_d1")`、`configuration_accessor()`、
   `libint_version()`。
-* **周辺ユーティリティ** — Boys 関数（`FmEval_Chebyshev7`、`FmEval_Taylor`、`FmEval_Reference`、
-  `FmEval_Reference2`）、球面調和変換（`solidharmonics::`、l ≤ 8）、`Timers`、`math::fac` などの表、
-  `chemistry::get_element_info()`、`constants::codata_2022` など。Boys 関数は m ≤ 128 の全域で倍精度の
-  丸め誤差程度の値を返すが、呼び出しごとに級数と漸化式を評価するので libint2 の補間より遅い
-  （`Engine` 自身は別の表を使う）。libint2 の `FmEval_Reference` と違い、T が大きくても例外を投げない。
+* **Boys 関数とコア積分** — `FmEval_Chebyshev7`、`FmEval_Taylor`、`FmEval_Reference`、`FmEval_Reference2` は
+  m ≤ 128 の全域で倍精度の丸め誤差程度の値を返すが、呼び出しごとに級数と漸化式を評価するので libint2 の補間より
+  遅い（`Engine` 自身は別の表を使う）。libint2 の `FmEval_Reference` と違い、T が大きくても例外を投げない。
+  `TennoGmEval`（湯川・Slater）、`GaussianGmEval`、`GenericGmEval` は m ≤ 128 まで（libint2 の `TennoGmEval` は
+  m ≤ 36）。`TennoGmEval::fit_slater` は要求精度を満たす別の Gaussian の組を返す（項数は libint2 とほぼ同じ）。
+  `stg_ng_fit` は LAPACK なしで使える（libint2 では `HAVE_LAPACK` のときだけ宣言される）。
+* **そのほか** — 球面調和変換（`solidharmonics::`、l ≤ 8）、`Timers`、`math::fac` などの表、
+  `chemistry::get_element_info()`、`constants::codata_2022`、周期系の `read_dotxyz_pbc` など。
+
+周辺ユーティリティで libint2 2.13.1 と意図的に違う点：
+
+* `DIIS::extrapolate(x, error, true)` が返す誤差は外挿した誤差 Σ c_k e_k（libint2 はこれに最新の誤差を足した
+  値を返す）。混合（mixing fraction ≠ 0）は libint2 が文書に書いている式 Σ c_k((1−f)x_k + f x′_k) で
+  実装した。libint2 自身の実装はこのとき配列の範囲外を読むため、比較できていない。
+* `molden::Export` は、どの原子にも載っていない殻があると `std::logic_error`（libint2 はその殻を黙って落とし、
+  係数がずれたファイルを書く）。係数行列の行は、エクスポータを作った時点の球面調和関数の並びで読む
+  （libint2 は常に standard とみなす）。
+* `Tensor` の `operator()` と添字つきの `data()` は const でも使える（libint2 の `operator()` は非 const、
+  const の `data(index...)` は添字を無視する）。
 
 対応していないもの：
 
-* 上の表以外の演算子、球面調和関数の Gaussian 順、Cartesian の uniform 規格化と standard 以外の並び順
-  （`FOR_CART_MOLDEN` など）、周期系の `read_dotxyz_pbc`、原始関数四重項のスクリーニング、
-  フィッティング中心の l = 7。未対応のクラスのマクロ（`LIBINT_INCLUDE_G12`、`LIBINT2_MAX_AM_opVop` など）は、
-  libint2 が未対応のビルドでそうするのと同じく未定義にしてある。
-* `<libint2/diis.h>`、`soad_fock.h`、`dfbs_generator.h`、`lcao/molden.h`、`lcao/1body.h`、`deriv_map.h`、
-  `pivoted_cholesky.h`、`chemistry/sto3g_atomic_density.h`。インクルードすると `#error` で止まる。
-* `<libint2.h>` の C API（シムの `libint2.h` はマクロだけを定義する）、Fortran・Python インターフェース、
-  `TennoGmEval` などの F12 用の評価器。
+* `<libint2/lcao/1body.h>`。libint2 ではこれはライブラリのヘッダではなく Hartree–Fock の例題プログラムの
+  ソース（`main()` を定義し、BTAS が無いと `#error` で止まる）なので、互換の対象になるインターフェースがない。
+  シムのものはインクルードすると `#error` で止まる。
+* `<libint2.h>` の C API（`Libint_t`、`libint2_build_*`。シムの `libint2.h` はマクロだけを定義する）と、
+  それに基づく Fortran・Python インターフェース。生成コードの中間量（`PA_x`、`oo2z` など）を利用側が
+  原始関数ごとに詰める低水準の層で、gtoint の計算方式とは別物になる。
+* libint2 の低水準の G12 クラス（ジェミナル積分とその交換子）。そのマクロ（`LIBINT_INCLUDE_G12`、
+  `LIBINT2_SUPPORT_G12` など）は、libint2 が未対応のビルドでそうするのと同じく未定義にしてある。
+  `Engine` のジェミナル演算子（`cgtg` など）はこれに依存しない。
 * `libint2` が別名なので、利用側での `namespace libint2 { class Engine; }` のような前方宣言は
   コンパイルできない（ヘッダをインクルードする）。
 
@@ -152,8 +185,14 @@ libint2 の実際の振る舞いです。シムが対応していない項目は
   最も l の大きい中心（l+1, l+2 の四重項が最も高価な中心）の分は計算せずに他の中心から求める。
 * 原始関数対のスクリーニングは libint2 と同じく `precision` 基準（係数を見ない固定閾値
   μ|AB|² > 30 では、高角運動量の締まった原始関数で最大 ~1e-10 の誤差が出るため）。
+* **そのほかの二体演算子** — 一般の McMurchie–Davidson 経路：核 g(r₁₂) ごとのコア積分 G_n(ρ, T)
+  （Boys 関数の代わり。ジェミナルは閉じた式、湯川・Slater は G_m(T, U) を上向き漸化式・三重対角の
+  境界値問題・Gauss–Legendre 求積で、r₁₂ は Boys 関数の差で）から Hermite 積分を作り、E 係数で縮約する。
+  l ≤ 8 の殻に使え、max_am() を超えるフィッティング殻を含む Coulomb 型の積分もこの経路で計算する。
+  微分は Coulomb と同じ shift-and-fold。
 * **一電子積分** — McMurchie–Davidson 法。重なりと運動エネルギーは一次元の重なり積分の漸化式から、
-  核引力は Hermite 展開係数と Hermite Coulomb 積分 R_tuv（Boys 関数）から計算する。点電荷は SIMD の
+  多極子は同じ一次元積分の原点まわりのモーメントから、点電荷のポテンシャル（erf 減衰を含む）は
+  Hermite 展開係数と Hermite Coulomb 積分 R_tuv（Boys 関数）から計算する。点電荷は SIMD の
   レーンに 1 個ずつ載せて 4 個ずつ処理し、積分そのものでは R_tuv を全電荷について足してから縮約する。
   微分は ERI と同じ shift-and-fold。重なりと運動エネルギーは並進不変性（∂/∂B = −∂/∂A）により
   l の小さい方の中心だけを微分する。核引力は 2 つのシェル中心を両方微分し、点電荷の位置での微分は
@@ -195,7 +234,9 @@ Python 3（sympy・mpmath）と、Rys 係数表には libquadmath を使える C
 
 ## ビルド
 
-必要なもの：C++20 コンパイラ（GCC 16.2 と Clang 23.1 で確認）、CMake 3.20 以降。外部ライブラリは不要です。
+必要なもの：C++20 コンパイラ（GCC 16.2 と Clang 23.1 で確認）、CMake 3.20 以降。ライブラリ本体に外部ライブラリは
+不要です。行列を扱う周辺ユーティリティのヘッダ（`diis.h`、`soad_fock.h`、`dfbs_generator.h`、`lcao/molden.h`、
+`pivoted_cholesky.h`）を使うときだけ Eigen 3 が必要です（ヘッダのみ。テストは見つかれば使う）。
 x86-64（AVX2）で検証しています。`GTOINT_NATIVE=OFF`（AVX を使わない経路）はコンパイルのみ確認しています。
 
 ```bash
@@ -233,12 +274,13 @@ target_link_libraries(legacy PRIVATE gtoint::libint2_compat)
 
 | テスト | 内容 |
 |---|---|
-| `test_api` | API の振る舞い（シェルセット数、例外、prescale、erf/erfc、単位シェル、一電子演算子と点電荷、g94 読み込み、マルチスレッド、対データキャッシュの安全性、独自拡張と libint2 より緩い点等） |
-| `test_libint2_api` | libint2 API の適合テスト。libint2 の API だけで書いた 1 つのソースを互換シムに対してビルドする（ctest 名 `libint2_api`）。libint2 が見つかれば同じソースを実物に対してもビルドし（`test_libint2_api_reference`）、期待値が libint2 の振る舞いであることを確かめる。マクロ、`Operator`・`BraKet` の値、`Shell`・`ShellPair`・`BasisSet`・`Atom`、`Engine` の設定・パラメータ・例外、s 関数の閉じた式による積分値と微分の並び、Boys 関数、球面調和変換など約 170 項目 |
+| `test_api` | API の振る舞い（シェルセット数、例外、prescale、erf/erfc、単位シェル、一電子演算子と点電荷、g94 読み込み、マルチスレッド、対データキャッシュの安全性、独自拡張と libint2 より緩い点、スクリーニング、一般経路の核が 1/r₁₂ や δ(r₁₂) になる極限での最適化カーネルとの一致、周辺ユーティリティで libint2 と意図的に違う点等） |
+| `test_libint2_api` | libint2 API の適合テスト。libint2 の API だけで書いた 1 つのソースを互換シムに対してビルドする（ctest 名 `libint2_api`）。libint2 が見つかれば同じソースを実物に対してもビルドし（`test_libint2_api_reference`）、期待値が libint2 の振る舞いであることを確かめる。マクロ、`Operator`・`BraKet` の値、`Shell`・`ShellPair`・`BasisSet`・`Atom`、`Engine` の設定・パラメータ・例外、s 関数の閉じた式による積分値と微分の並び、Boys 関数とコア積分評価器、球面調和変換、周辺ユーティリティ（DIIS、SOAD、DF 基底生成、Molden 出力など）。実行される項目はシムで 279、実物で 254（片方でだけ実行される項目がある）。シムが対応していない項目はシム側の出力の末尾に一覧 |
 | `test_rys_quadrature` | Rys 多項式の根・重みが、独立に計算した Boys 関数のモーメントを再現すること（全 N・全区間境界）。ctest 名は `rys_quadrature_moments` |
-| `test_derivatives` | 一次・二次微分と有限差分の一致、並進不変性、置換対称性、`xs_xx`↔`xx_xs`。一電子積分は点電荷の位置での微分も含めた有限差分、並進不変性、bra/ket の対称性、電荷についての加法性 |
+| `test_derivatives` | 一次・二次微分と有限差分の一致、並進不変性、置換対称性、`xs_xx`↔`xx_xs`。一般経路の演算子（ジェミナル、Slater・湯川、δ、r₁₂）とフィッティング殻 l = 7 の微分、r₁₂ の積分と微分をジェミナル積分の求積と比較。一電子積分は微分のある全演算子について点電荷の位置での微分も含めた有限差分、並進不変性、bra/ket の対称性、電荷についての加法性 |
 | `test_reference` | 独立に実装した 4 倍精度（`__float128`）McMurchie–Davidson 参照値との比較（i 殻、h の一次微分、g の二次微分を含む。一電子積分も同じ範囲） |
-| `test_vs_libint2` | 実物の libint2 と全要素比較（libint2 が見つかったときのみ）。基底ライブラリの全ファイルの読み込み結果の比較を含む |
+| `test_vs_libint2` | 実物の libint2 と全要素比較（libint2 が見つかったときのみ）。全演算子、基底ライブラリの全ファイルの読み込み結果の比較を含む |
+| `test_utilities_vs_libint2` | 周辺ユーティリティとコア積分評価器を実物の libint2 と比較（libint2 と Eigen が見つかったときのみ。ctest 名 `utilities_vs_libint2`）：STO-3G 占有数、ピボット付き Cholesky、微分添字の対応表、DIIS の 12 通りの設定での反復、SOAD の Fock 行列、DF 基底生成、Molden 出力（ファイル全体を文字単位で）、`TennoGmEval`・`GaussianGmEval`・`GenericGmEval` の各 20 万点前後、`fit_slater`・`stg_ng_fit` の精度。82 項目 |
 
 ### libint2 2.13.1 との比較（`test_vs_libint2`）
 
@@ -252,15 +294,25 @@ target_link_libraries(legacy PRIVATE gtoint::libint2_compat)
 | ERI 一次微分（l ≤ 4、3 種の配置） | 2.9×10⁷ | 2.4×10⁻¹⁰ |
 | 3 中心 ERI / 一次微分 | 3.9×10⁴ / 2.4×10⁵ | 1.5×10⁻¹³ / 3.2×10⁻¹² |
 | 2 中心 ERI（l ≤ 6）/ 一次微分（l ≤ 5） | 4.7×10³ / 1.4×10⁴ | 1.2×10⁻¹² / 9.4×10⁻¹³ |
-| erf_coulomb / erfc_coulomb（ω = 0.4）、erf 一次微分 | 1.1×10⁵ / 9.9×10⁴ / 9.7×10⁴ | 1.7×10⁻¹³ / 8.5×10⁻¹³ / 2.8×10⁻¹³ |
-| 重なり / 運動エネルギー / 核引力（l ≤ 5。核引力は点電荷 1〜6 個） | 9.0×10³ / 8.3×10³ / 8.1×10³ | 2.0×10⁻¹⁵ / 2.2×10⁻¹⁴ / 9.6×10⁻¹² |
+| 3・2 中心のフィッティング殻 l ≤ 7（一次微分は l ≤ 6） | 1.2×10⁵ | 1.4×10⁻¹² |
+| erf_coulomb / erfc_coulomb（ω = 0.4）、erf 一次微分 | 1.1×10⁵ / 9.9×10⁴ / 9.6×10⁴ | 3.4×10⁻¹³ / 5.9×10⁻¹⁴ / 4.3×10⁻¹⁴ |
+| cgtg・cgtg_x_coulomb・delcgtg2（積分 l ≤ 3、一次微分 l ≤ 2） | 1.3×10⁶ | 1.5×10⁻¹⁴ |
+| stg・stg_x_coulomb（ζ = 0.3〜2.4。同上） | 9.1×10⁵ | 1.6×10⁻¹² |
+| delta（同上） | 4.2×10⁵ | 2.2×10⁻¹⁵ |
+| r12（同上。各四重項の原始関数が指数を 1 つだけ持ち、libint2 の値を ρ で割れる場合） | 2.2×10⁵ | 2.8×10⁻¹³ |
+| 重なり / 運動エネルギー / 核引力（l ≤ 5。核引力は点電荷 1〜6 個） | 8.6×10³ / 8.2×10³ / 8.9×10³ | 1.2×10⁻¹⁵ / 1.8×10⁻¹⁴ / 7.3×10⁻¹³ |
+| erf_nuclear・erfc_nuclear・erfx_nuclear（l ≤ 5、ω = 0〜12） | 2.5×10⁴ | 7.2×10⁻¹³ |
+| emultipole1〜3・sphemultipole（l ≤ 5、原点は任意） | 5.0×10⁵ | 1.8×10⁻¹² |
+| opVop（l ≤ 5） | 3.7×10⁴ | 2.5×10⁻¹¹（相対 1.5×10⁻⁷） |
 | 水分子の S・T・V 行列（sto-3g, 6-31g*, cc-pvdz, cc-pvtz, aug-cc-pvdz） | 1.8×10⁴ | 3.1×10⁻¹³ |
 | `BasisSet`（水分子。sto-3g, 6-31g*, 6-311g**, cc-pvdz, cc-pvtz, aug-cc-pvdz, def2-svp と大文字の表記 2 種） | 殻・係数 527 項目 | 2.7×10⁻¹⁵ |
 | `BasisSet`（基底ライブラリの全 90 ファイルと、2 ファイルから合成される aug-cc-pV*Z 15 種。Z = 1〜118 の全元素） | 約 10 万殻、4.7×10⁵ 項目 | 殻の構成と指数は一致、係数の相対差 1.7×10⁻¹³ 以下 |
 
 h 殻が関わる比較で差が 10⁻¹⁰ 程度になるのは、下の 4 倍精度参照値で調べると
 **両ライブラリとも**倍精度での誤差がこの程度あるため（libint2 側にも最大 1.6×10⁻⁹ の誤差を観測）。
-核引力の差 9.6×10⁻¹² も h 殻を含む要素で、参照値に対する誤差は gtoint 9×10⁻¹⁵、libint2 9.6×10⁻¹² だった。
+核引力でも、別の乱数サンプルで h 殻を含む要素に差 9.6×10⁻¹² が出たことがあり、参照値に対する誤差は
+gtoint 9×10⁻¹⁵、libint2 9.6×10⁻¹² だった。opVop の差は値の大きい（10⁴ 程度の）要素でのもの。
+上の要素数と差は、すべての比較が 1 つの乱数列を順に使うため、比較を追加すると後ろの行のサンプルが変わる。
 一電子積分の微分は、このビルドの libint2 が持っていない（`LIBINT2_DERIV_ONEBODY_ORDER` = 0）ので
 比較していない（下の参照値と有限差分で確認している）。
 
@@ -337,6 +389,30 @@ AMD Ryzen 7 2700X・GCC 16.2・`-O3 -march=native`。libint2 はシステムの 
   最も l の大きい中心（＝このカーネルの対象になりやすい p/d 中心）を計算しないため、一次微分で使われるのは
   raised/lowered の組の約 5%（ベンゼン cc-pVDZ）。対象の中心をあえて残す選び方も試したが、
   最も高価な中心を省く方が速かった（一次微分 1.44 → 1.49 と悪化）ので採用していない。
+
+### そのほかの二体演算子
+
+水分子の対称性ユニークな全シェル四重項を 1 スレッドで計算した時間の比（gtoint / libint2 2.13.1。
+precision = 10⁻¹²、球面調和関数基底、ジェミナルは 3 項、ζ = 1.2、erfx_coulomb は (ω, λ, σ) = (0.4, 0.3, 0.8)。
+AMD Ryzen 7 2700X・GCC 16.2・`-O3 -march=native`。1 回の時間は数十 ms〜1.4 s と短いので揺らぎは大きい）：
+
+| 演算子 | cc-pVDZ 積分 | cc-pVDZ 一次微分 | cc-pVTZ 積分 | cc-pVTZ 一次微分 |
+|---|---:|---:|---:|---:|
+| coulomb（参考：生成カーネル） | 0.59 | 1.23 | 1.45 | 1.68 |
+| erfx_coulomb | 1.56 | 4.52 | 3.22 | 4.34 |
+| cgtg | 1.89 | 4.35 | 2.52 | 2.98 |
+| cgtg_x_coulomb | 1.82 | 4.40 | 2.25 | 3.18 |
+| delcgtg2 | 1.63 | 4.19 | 2.17 | 3.08 |
+| stg | 1.74 | 4.33 | 1.97 | 3.39 |
+| stg_x_coulomb | 1.86 | 4.55 | 2.08 | 3.36 |
+| delta | 2.37 | 4.51 | 2.94 | 2.79 |
+| r12 | 2.17 | 4.39 | 2.77 | 2.98 |
+
+* erfx_coulomb の行以外は一般 McMurchie–Davidson 経路。四重項ごとに全 Hermite 積分を作ってから縮約する
+  素直な実装で、PH 回転や生成カーネルのような最適化をしていない。微分も shift-and-fold で l を上げた
+  四重項を計算するので、libint2 の微分専用の漸化式との差が開く。
+* erfc_coulomb と erfx_coulomb は 1/r₁₂ と erf(ωr₁₂)/r₁₂ の 2 回の計算の和で求め、erf の側は
+  Rys 求積で計算するので、Coulomb の生成カーネルの速さは出ない。
 
 ### 一電子積分
 

@@ -19,8 +19,9 @@ namespace gtoint {
 ///                       fitting shell up to F (upper case: Cartesian or
 ///                       solid harmonic; lower case: solid harmonic)
 ///   eri_FF_dN, eri_ff_dN   2-centre integrals
-/// with l, F one of s, p, d, f, g, h, i and N one of 0, 1, 2.  Every class
-/// is listed for each angular momentum up to its limit.
+/// with l one of s, p, d, f, g, h, i, F also k, and N one of 0, 1, 2.  Every
+/// class is listed for each angular momentum up to its limit (max_am() for
+/// l, max_am_fitting() for F).
 std::string configuration_accessor();
 
 /// Whether `component` is in configuration_accessor().

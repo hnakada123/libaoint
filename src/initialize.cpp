@@ -46,10 +46,10 @@ void finalize()
 
 void set_solid_harmonics_ordering(SHGShellOrdering sho)
 {
-    if (sho != SHGShellOrdering_Standard) {
+    if (sho != SHGShellOrdering_Standard && sho != SHGShellOrdering_Gaussian &&
+        sho != SHGShellOrdering_MOLDEN) {
         throw std::invalid_argument(
-            "gtoint::set_solid_harmonics_ordering: only SHGShellOrdering_Standard "
-            "(m = -l, ..., +l) is implemented");
+            "gtoint::set_solid_harmonics_ordering: not a solid harmonics ordering");
     }
     g_solid_harmonics_ordering.store(sho);
 }

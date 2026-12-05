@@ -86,6 +86,7 @@ add_library(gtoint
   src/atom.cpp
   src/basis.cpp
   src/boys.cpp
+  src/core_integrals.cpp
   src/configuration.cpp
   src/engine.cpp
   src/initialize.cpp
@@ -94,6 +95,7 @@ add_library(gtoint
   src/engine/derivative_shift.cpp
   src/engine/eri_quartet.cpp
   src/engine/md_1e.cpp
+  src/engine/md_general.cpp
   src/engine/md_eri_helpers.cpp
   src/engine/one_electron.cpp
   src/engine/rys_eri.cpp

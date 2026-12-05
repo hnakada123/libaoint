@@ -419,7 +419,7 @@ struct Cart2SphTable<6> {
 
 int num_cartesian(int l)
 {
-    if (l < 0 || l > kMaxAngularMomentum) {
+    if (l < 0 || l > kMaxShellL) {
         throw std::out_of_range("angular momentum out of range");
     }
     return (l + 1) * (l + 2) / 2;
@@ -459,8 +459,8 @@ void build_cart2sph_matrix(int l, double* T)
 const std::vector<AngularIndex>& cartesian_components(int l)
 {
     static const auto table = [] {
-        std::vector<std::vector<AngularIndex>> result(kMaxAngularMomentum + 1);
-        for (int am = 0; am <= kMaxAngularMomentum; ++am) {
+        std::vector<std::vector<AngularIndex>> result(kMaxShellL + 1);
+        for (int am = 0; am <= kMaxShellL; ++am) {
             for (int lx = am; lx >= 0; --lx) {
                 for (int ly = am - lx; ly >= 0; --ly) {
                     result[am].push_back({lx, ly, am - lx - ly});
@@ -470,7 +470,7 @@ const std::vector<AngularIndex>& cartesian_components(int l)
         return result;
     }();
 
-    if (l < 0 || l > kMaxAngularMomentum) {
+    if (l < 0 || l > kMaxShellL) {
         throw std::out_of_range("angular momentum out of range");
     }
     return table[l];

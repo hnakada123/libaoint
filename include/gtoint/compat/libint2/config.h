@@ -40,23 +40,47 @@
 #define LIBINT2_MAX_AM_eri GTOINT_MAX_AM
 #define LIBINT2_MAX_AM_eri1 GTOINT_MAX_AM_DERIV1
 #define LIBINT2_MAX_AM_eri2 GTOINT_MAX_AM_DERIV2
-#define LIBINT2_MAX_AM_3eri GTOINT_MAX_AM
-#define LIBINT2_MAX_AM_3eri1 GTOINT_MAX_AM_DERIV1
-#define LIBINT2_MAX_AM_3eri2 GTOINT_MAX_AM_DERIV2
-#define LIBINT2_MAX_AM_2eri GTOINT_MAX_AM
-#define LIBINT2_MAX_AM_2eri1 GTOINT_MAX_AM_DERIV1
-#define LIBINT2_MAX_AM_2eri2 GTOINT_MAX_AM_DERIV2
+// the fitting shells of 3- and 2-centre integrals go one unit higher; the
+// other two shells of a 3-centre integral follow LIBINT2_MAX_AM_default*
+#define LIBINT2_MAX_AM_3eri GTOINT_MAX_AM_FITTING
+#define LIBINT2_MAX_AM_3eri1 GTOINT_MAX_AM_FITTING_DERIV1
+#define LIBINT2_MAX_AM_3eri2 GTOINT_MAX_AM_FITTING_DERIV2
+#define LIBINT2_MAX_AM_2eri GTOINT_MAX_AM_FITTING
+#define LIBINT2_MAX_AM_2eri1 GTOINT_MAX_AM_FITTING_DERIV1
+#define LIBINT2_MAX_AM_2eri2 GTOINT_MAX_AM_FITTING_DERIV2
+#define LIBINT2_CENTER_DEPENDENT_MAX_AM_3eri 1
+#define LIBINT2_CENTER_DEPENDENT_MAX_AM_3eri1 1
+#define LIBINT2_CENTER_DEPENDENT_MAX_AM_3eri2 1
+#define LIBINT2_MAX_AM_1emultipole GTOINT_MAX_AM
+#define LIBINT2_MAX_AM_1emultipole1 GTOINT_MAX_AM_DERIV1
+#define LIBINT2_MAX_AM_1emultipole2 GTOINT_MAX_AM_DERIV2
+#define LIBINT2_MAX_AM_2emultipole GTOINT_MAX_AM
+#define LIBINT2_MAX_AM_2emultipole1 GTOINT_MAX_AM_DERIV1
+#define LIBINT2_MAX_AM_2emultipole2 GTOINT_MAX_AM_DERIV2
+#define LIBINT2_MAX_AM_3emultipole GTOINT_MAX_AM
+#define LIBINT2_MAX_AM_3emultipole1 GTOINT_MAX_AM_DERIV1
+#define LIBINT2_MAX_AM_3emultipole2 GTOINT_MAX_AM_DERIV2
+#define LIBINT2_MAX_AM_sphemultipole GTOINT_MAX_AM
+#define LIBINT2_MAX_AM_sphemultipole1 GTOINT_MAX_AM_DERIV1
+#define LIBINT2_MAX_AM_sphemultipole2 GTOINT_MAX_AM_DERIV2
+// p.Vp / p x Vp: one unit less (the functions are differentiated once), and
+// no geometrical derivatives
+#define LIBINT2_MAX_AM_opVop (GTOINT_MAX_AM - 1)
+/// Largest angular momentum of the Cartesian shell orderings (cgshellinfo.h).
+#define LIBINT_CARTGAUSS_MAX_AM 32
+#define LIBINT2_CARTGAUSS_MAX_AM 32
 
 // Classes of integrals and the highest order of their geometrical
 // derivatives.  As in libint2's own config.h, the macros of a class that is
 // not available are left undefined, because client code tests them with
-// #ifdef: there is no LIBINT_INCLUDE_G12 / LIBINT2_SUPPORT_G12 (Gaussian
-// geminals), no LIBINT2_MAX_AM_1emultipole, _opVop, ... (one-body operators
-// other than overlap, kinetic and nuclear), and no
-// LIBINT2_CENTER_DEPENDENT_MAX_AM_3eri (the limits of 3-centre integrals are
-// the same for all centres).
+// #ifdef: there is no LIBINT_INCLUDE_G12 / LIBINT2_SUPPORT_G12.  Those name
+// libint2's separate G12 class of integrals (the geminal integrals together
+// with their commutators), which the Engine does not use: the operators
+// cgtg, cgtg_x_coulomb, delcgtg2, stg, stg_x_coulomb, r12 and delta are
+// available without it, here as in a libint2 built without that class.
 #define LIBINT2_SUPPORT_ONEBODY 1
 #define LIBINT2_DERIV_ONEBODY_ORDER GTOINT_MAX_DERIV_ORDER
+#define LIBINT2_DERIV_ONEBODY_PROPERTY_ORDER GTOINT_MAX_DERIV_ORDER
 #define LIBINT2_SUPPORT_ERI 1
 #define LIBINT2_DERIV_ERI_ORDER GTOINT_MAX_DERIV_ORDER
 #define LIBINT2_SUPPORT_ERI3 1
@@ -68,8 +92,8 @@
 #define LIBINT_INCLUDE_ERI GTOINT_MAX_DERIV_ORDER
 #define LIBINT_INCLUDE_ERI3 GTOINT_MAX_DERIV_ORDER
 #define LIBINT_INCLUDE_ERI2 GTOINT_MAX_DERIV_ORDER
-// Order of Operator::sphemultipole, which fixes the size of its operator
-// set (the operator itself is not implemented).
+// Order of Operator::sphemultipole: the operator set holds the moments of
+// orders 0 to 4.
 #define LIBINT_MULTIPOLE_MAX_ORDER 4
 #define LIBINT_CONTRACTED_INTS 1
 #define LIBINT2_CONTRACTED_INTS 1

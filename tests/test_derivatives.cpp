@@ -11,6 +11,13 @@
 //   * permutational symmetry (ab|cd) = (ba|cd) = (cd|ab), including the
 //     relabelling of derivative shell sets,
 //   * 3-centre xs_xx vs xx_xs,
+//   * the two-body operators other than 1/r12 (Gaussian geminals, Slater,
+//     Yukawa, delta, r12): derivatives vs finite differences, and the
+//     integrals of r12 and their derivatives against a quadrature over
+//     Gaussian geminals,
+//   * fitting shells beyond the common limit (up to k shells) in 3- and
+//     2-centre integrals: derivatives vs finite differences of integrals
+//     that the optimized kernels evaluate, and xs_xx vs xx_xs,
 //   * the same for the one-body operators (overlap, kinetic, nuclear):
 //     finite differences with respect to the shell centres and the positions
 //     of the point charges, translational invariance, the symmetry
@@ -23,6 +30,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -41,11 +49,7 @@ std::size_t set_size(const std::array<gtoint::Shell, 4>& q)
 // copy of all shell sets of one compute call
 std::vector<std::vector<double>> run(gtoint::Engine& e, const std::array<gtoint::Shell, 4>& q)
 {
-    const auto& r = e.compute(q[0], q[1], q[2], q[3]);
-    const std::size_t n = set_size(q);
-    std::vector<std::vector<double>> out;
-    for (const double* p : r) out.emplace_back(p, p + n);
-    return out;
+    return gtoint_test::copy_sets(e.compute(q[0], q[1], q[2], q[3]), set_size(q));
 }
 
 // upper-triangle index of (P, Q), P <= Q, over n coordinates
@@ -216,26 +220,28 @@ void permutation_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
     }
 }
 
-void three_centre_tests(std::mt19937& rng, Stats& st)
+// With `fitting_limit` the fitting shell has the largest angular momentum a
+// fitting shell may have (max_am_fitting), beyond that of the other shells.
+void three_centre_tests(std::mt19937& rng, Stats& st, bool fitting_limit = false)
 {
     for (int deriv = 0; deriv <= 2; ++deriv) {
-        gtoint::Engine ex(gtoint::Operator::coulomb, 3, 4, deriv, 1e-30,
+        const int lmax = fitting_limit ? gtoint::max_am_fitting(deriv) : 4;
+        gtoint::Engine ex(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
                           gtoint::default_params(gtoint::Operator::coulomb),
                           gtoint::BraKet::xs_xx);
-        gtoint::Engine ey(gtoint::Operator::coulomb, 3, 4, deriv, 1e-30,
+        gtoint::Engine ey(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
                           gtoint::default_params(gtoint::Operator::coulomb),
                           gtoint::BraKet::xx_xs);
-        std::uniform_int_distribution<int> ul(0, 4);
-        for (int trial = 0; trial < 20; ++trial) {
-            auto q = random_quartet(rng, {ul(rng), ul(rng), ul(rng), 0});
+        std::uniform_int_distribution<int> ul(0, fitting_limit ? 2 : 4);
+        for (int trial = 0; trial < (fitting_limit ? 4 : 20); ++trial) {
+            auto q = random_quartet(rng, {fitting_limit ? lmax : ul(rng), ul(rng), ul(rng), 0});
             const auto& X = q[0];
             const auto& A = q[1];
             const auto& B = q[2];
-            const auto& rx = ex.compute(X, A, B);   // (X|AB): centres X, A, B
-            std::vector<std::vector<double>> vx;
             const std::size_t n = X.size() * A.size() * B.size();
-            for (const double* p : rx) vx.emplace_back(p, p + n);
-            const auto& ry = ey.compute(A, B, X);   // (AB|X): centres A, B, X
+            // (X|AB): centres X, A, B;  (AB|X): centres A, B, X
+            const auto vx = gtoint_test::copy_sets(ex.compute(X, A, B), n);
+            const auto ry = gtoint_test::copy_sets(ey.compute(A, B, X), n);
             // coordinate maps: xs_xx centre order (X, A, B); xx_xs (A, B, X)
             const std::array<int, 3> pos_in_y{2, 0, 1};
             for (std::size_t t = 0; t < vx.size(); ++t) {
@@ -268,21 +274,241 @@ void three_centre_tests(std::mt19937& rng, Stats& st)
 }
 
 // ---------------------------------------------------------------------------
+// Derivatives of any two-body engine against five-point central differences:
+// the first derivatives against differences of the integrals, the second
+// against differences of the first.  `centres` are the positions (0..3) of
+// the shells that are not unit shells, in the order of the derivative sets.
+// ---------------------------------------------------------------------------
+
+using EngineFactory = std::function<gtoint::Engine(int deriv)>;
+
+std::vector<std::vector<double>> central_difference(gtoint::Engine& e,
+                                                    const std::array<gtoint::Shell, 4>& q,
+                                                    int position, int axis, double h)
+{
+    std::vector<std::vector<double>> sum;
+    const double weight[4] = {1.0, -8.0, 8.0, -1.0};
+    const int step[4] = {-2, -1, 1, 2};
+    for (int k = 0; k < 4; ++k) {
+        auto displaced = q;
+        displaced[static_cast<std::size_t>(position)].O[static_cast<std::size_t>(axis)] +=
+            step[k] * h;
+        const auto v = run(e, displaced);
+        if (sum.empty()) sum.assign(v.size(), std::vector<double>(v[0].size(), 0.0));
+        for (std::size_t t = 0; t < v.size(); ++t) {
+            for (std::size_t i = 0; i < v[t].size(); ++i) sum[t][i] += weight[k] * v[t][i];
+        }
+    }
+    for (auto& set : sum) {
+        for (double& x : set) x /= 12.0 * h;
+    }
+    return sum;
+}
+
+void check_against_differences(const EngineFactory& make, const std::array<gtoint::Shell, 4>& q,
+                               const std::vector<int>& centres, int deriv, double tol,
+                               Stats& st, const std::string& what)
+{
+    const double h = 2e-3;
+    const int ncoord = 3 * static_cast<int>(centres.size());
+    gtoint::Engine lower = make(deriv - 1);
+    gtoint::Engine upper = make(deriv);
+    const auto analytic = run(upper, q);
+    for (int P = 0; P < ncoord; ++P) {
+        const auto fd = central_difference(lower, q, centres[static_cast<std::size_t>(P / 3)],
+                                           P % 3, h);
+        // deriv 1: set P against the one set of integrals; deriv 2: set (P, Q)
+        // against set Q of the first derivatives
+        for (int Q = 0; Q < (deriv == 1 ? 1 : ncoord); ++Q) {
+            const auto& an = deriv == 1 ? analytic[static_cast<std::size_t>(P)]
+                                        : analytic[tri(P, Q, ncoord)];
+            const auto& num = fd[static_cast<std::size_t>(Q)];
+            const double scale = std::max(block_max(an), 1e-3);
+            for (std::size_t i = 0; i < an.size(); ++i) {
+                if (!st.check(an[i], num[i], tol * scale, 0.0,
+                              what + " deriv" + std::to_string(deriv) + " vs FD (" +
+                                  std::to_string(P) + "," + std::to_string(Q) + ")")) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+// The operators of the general path: first (l <= 2) and second (l <= 1)
+// derivatives of 4-centre integrals, and one 3- and one 2-centre case each.
+void general_operator_tests(std::mt19937& rng, Stats& fd1, Stats& fd2)
+{
+    using Geminal = gtoint::ContractedGaussianGeminal;
+    struct Case {
+        const char* name;
+        gtoint::Operator oper;
+        gtoint::any params;
+    };
+    const Geminal geminal{{0.3, 0.7}, {1.4, -0.2}};
+    const std::vector<Case> cases{
+        {"cgtg", gtoint::Operator::cgtg, geminal},
+        {"cgtg_x_coulomb", gtoint::Operator::cgtg_x_coulomb, geminal},
+        {"delcgtg2", gtoint::Operator::delcgtg2, geminal},
+        {"delta", gtoint::Operator::delta, gtoint::default_params(gtoint::Operator::delta)},
+        {"r12", gtoint::Operator::r12, gtoint::default_params(gtoint::Operator::r12)},
+        {"stg", gtoint::Operator::stg, 0.9},
+        {"stg_x_coulomb", gtoint::Operator::stg_x_coulomb, 0.9},
+    };
+    std::uniform_int_distribution<int> ul1(0, 2), ul2(0, 1);
+    for (const Case& c : cases) {
+        const auto factory = [&c](gtoint::BraKet braket) {
+            return [&c, braket](int deriv) {
+                return gtoint::Engine(c.oper, 2, 3, deriv, 1e-30, c.params, braket);
+            };
+        };
+        for (int trial = 0; trial < 3; ++trial) {
+            auto q1 = random_quartet(rng, {ul1(rng), ul1(rng), ul1(rng), ul1(rng)});
+            check_against_differences(factory(gtoint::BraKet::xx_xx), q1, {0, 1, 2, 3}, 1, 1e-8,
+                                      fd1, c.name);
+            auto q2 = random_quartet(rng, {ul2(rng), ul2(rng), ul2(rng), ul2(rng)});
+            check_against_differences(factory(gtoint::BraKet::xx_xx), q2, {0, 1, 2, 3}, 2, 1e-8,
+                                      fd2, c.name);
+        }
+        auto q3 = random_quartet(rng, {3, 0, ul1(rng), ul1(rng)});
+        q3[1] = gtoint::Shell::unit();
+        check_against_differences(factory(gtoint::BraKet::xs_xx), q3, {0, 2, 3}, 1, 1e-8, fd1,
+                                  std::string(c.name) + " xs_xx");
+        check_against_differences(factory(gtoint::BraKet::xs_xx), q3, {0, 2, 3}, 2, 1e-8, fd2,
+                                  std::string(c.name) + " xs_xx");
+        auto q4 = random_quartet(rng, {2, 0, 3, 0});
+        q4[1] = q4[3] = gtoint::Shell::unit();
+        check_against_differences(factory(gtoint::BraKet::xs_xs), q4, {0, 2}, 2, 1e-8, fd2,
+                                  std::string(c.name) + " xs_xs");
+    }
+}
+
+// r12 = (1 / sqrt(pi)) int_0^inf (1 - exp(-x^2 r12^2)) / x^2 dx: the integrals
+// of r12 over contracted shells, and their derivatives, as a quadrature over
+// the integrals of the Gaussian geminals exp(-x^2 r12^2).  With x = y / (1 - y)
+// the integrand is (1 - exp(-x^2 r12^2)) / y^2 on (0, 1), smooth at both ends.
+void r12_quadrature_tests(std::mt19937& rng, Stats& st)
+{
+    using Geminal = gtoint::ContractedGaussianGeminal;
+    // Gauss-Legendre rule on (0, 1)
+    const int n = 64;
+    std::vector<double> y(n), w(n);
+    const double pi = std::acos(-1.0);
+    for (int i = 0; i < n; ++i) {
+        double z = std::cos(pi * (i + 0.75) / (n + 0.5));
+        double dp = 0.0;
+        for (int it = 0; it < 50; ++it) {
+            double p0 = 1.0, p1 = z;
+            for (int k = 2; k <= n; ++k) {
+                const double p2 = ((2 * k - 1) * z * p1 - (k - 1) * p0) / k;
+                p0 = p1;
+                p1 = p2;
+            }
+            dp = n * (z * p1 - p0) / (z * z - 1.0);
+            z -= p1 / dp;
+        }
+        y[static_cast<std::size_t>(i)] = 0.5 * (1.0 + z);
+        w[static_cast<std::size_t>(i)] = 1.0 / ((1.0 - z * z) * dp * dp);
+    }
+    for (int deriv = 0; deriv <= 2; ++deriv) {
+        const int lmax = deriv == 2 ? 1 : 2;
+        gtoint::Engine r12(gtoint::Operator::r12, 2, lmax, deriv, 1e-30);
+        gtoint::Engine geminal(gtoint::Operator::cgtg, 2, lmax, deriv, 1e-30, Geminal{{0.0, 1.0}});
+        std::uniform_int_distribution<int> ul(0, lmax);
+        for (int trial = 0; trial < (deriv == 2 ? 3 : 8); ++trial) {
+            const auto q = random_quartet(rng, {ul(rng), ul(rng), ul(rng), ul(rng)});
+            const auto exact = run(r12, q);
+            geminal.set_params(Geminal{{0.0, 1.0}});
+            const auto one = run(geminal, q);  // the integrals of the kernel 1
+            auto sum = one;
+            for (auto& set : sum) std::fill(set.begin(), set.end(), 0.0);
+            for (int i = 0; i < n; ++i) {
+                const double yi = y[static_cast<std::size_t>(i)];
+                const double x = yi / (1.0 - yi);
+                geminal.set_params(Geminal{{x * x, 1.0}});
+                const auto g = run(geminal, q);
+                const double weight = w[static_cast<std::size_t>(i)] / (yi * yi * std::sqrt(pi));
+                for (std::size_t t = 0; t < g.size(); ++t) {
+                    for (std::size_t k = 0; k < g[t].size(); ++k) {
+                        sum[t][k] += weight * (one[t][k] - g[t][k]);
+                    }
+                }
+            }
+            for (std::size_t t = 0; t < exact.size(); ++t) {
+                const double scale = std::max(block_max(exact[t]), 1e-3);
+                for (std::size_t k = 0; k < exact[t].size(); ++k) {
+                    if (!st.check(exact[t][k], sum[t][k], 1e-9 * scale, 0.0,
+                                  "r12 vs geminal quadrature d" + std::to_string(deriv))) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Fitting shells at their limit.  The derivative integrals need the shell
+// raised by one or two, here to l = 7, which only the general path
+// evaluates; the integrals they are differenced from (l = 6 and 5) come from
+// the optimized kernels.
+void fitting_shell_tests(std::mt19937& rng, Stats& st)
+{
+    for (int deriv = 1; deriv <= 2; ++deriv) {
+        const int lfit = gtoint::max_am_fitting(deriv);
+        const auto factory = [lfit](gtoint::BraKet braket) {
+            return [lfit, braket](int d) {
+                return gtoint::Engine(gtoint::Operator::coulomb, 2, lfit, d, 1e-30,
+                                      gtoint::default_params(gtoint::Operator::coulomb), braket);
+            };
+        };
+        auto q2 = random_quartet(rng, {lfit, 0, lfit, 0});
+        q2[1] = q2[3] = gtoint::Shell::unit();
+        check_against_differences(factory(gtoint::BraKet::xs_xs), q2, {0, 2}, deriv, 1e-7, st,
+                                  "xs_xs fitting l=" + std::to_string(lfit));
+        auto q3 = random_quartet(rng, {lfit, 0, 1, 2});
+        q3[1] = gtoint::Shell::unit();
+        check_against_differences(factory(gtoint::BraKet::xs_xx), q3, {0, 2, 3}, deriv, 1e-7, st,
+                                  "xs_xx fitting l=" + std::to_string(lfit));
+    }
+}
+
+// ---------------------------------------------------------------------------
 // One-body operators
 // ---------------------------------------------------------------------------
 
-// A shell pair and the point charges of Operator::nuclear.  The derivative
-// centres are (bra, ket, charge 0, charge 1, ...).
+// A shell pair with the point charges of the point-charge operators and the
+// origin of the multipole operators.  The derivative centres are (bra, ket,
+// charge 0, charge 1, ...).
 struct Pair {
     std::array<gtoint::Shell, 2> shells;
     gtoint::Engine::point_charges_type charges;
+    std::array<double, 3> origin{{0.3, -0.4, 0.5}};
 };
+
+bool has_charges(gtoint::Operator op)
+{
+    return op == gtoint::Operator::nuclear || op == gtoint::Operator::erf_nuclear ||
+           op == gtoint::Operator::erfc_nuclear || op == gtoint::Operator::erfx_nuclear;
+}
+
+bool is_multipole(gtoint::Operator op)
+{
+    return op == gtoint::Operator::emultipole1 || op == gtoint::Operator::emultipole2 ||
+           op == gtoint::Operator::emultipole3 || op == gtoint::Operator::sphemultipole;
+}
 
 const char* operator_name(gtoint::Operator op)
 {
     switch (op) {
     case gtoint::Operator::overlap: return "overlap";
     case gtoint::Operator::kinetic: return "kinetic";
+    case gtoint::Operator::erf_nuclear: return "erf_nuclear";
+    case gtoint::Operator::erfc_nuclear: return "erfc_nuclear";
+    case gtoint::Operator::erfx_nuclear: return "erfx_nuclear";
+    case gtoint::Operator::emultipole1: return "emultipole1";
+    case gtoint::Operator::emultipole2: return "emultipole2";
+    case gtoint::Operator::emultipole3: return "emultipole3";
+    case gtoint::Operator::sphemultipole: return "sphemultipole";
     default: return "nuclear";
     }
 }
@@ -312,10 +538,25 @@ double& coordinate(Pair& p, int P)
     return c < 2 ? p.shells[c].O[x] : p.charges[c - 2].second[x];
 }
 
-// copy of all shell sets of one compute call
+// copy of all shell sets of one compute call: set d * nopers + k is component
+// k of the operator, derivative d
 std::vector<std::vector<double>> run(gtoint::Engine& e, const Pair& p)
 {
-    if (e.oper() == gtoint::Operator::nuclear) e.set_params(p.charges);
+    switch (e.oper()) {
+    case gtoint::Operator::nuclear:
+        e.set_params(p.charges);
+        break;
+    case gtoint::Operator::erf_nuclear:
+    case gtoint::Operator::erfc_nuclear:
+        e.set_params(std::make_tuple(0.8, p.charges));
+        break;
+    case gtoint::Operator::erfx_nuclear:
+        e.set_params(std::make_tuple(std::array<double, 3>{{0.8, 0.25, 1.5}}, p.charges));
+        break;
+    default:
+        if (is_multipole(e.oper())) e.set_params(p.origin);
+        break;
+    }
     const auto& r = e.compute(p.shells[0], p.shells[1]);
     const std::size_t n = nfunc(p.shells[0]) * nfunc(p.shells[1]);
     std::vector<std::vector<double>> out;
@@ -326,13 +567,21 @@ std::vector<std::vector<double>> run(gtoint::Engine& e, const Pair& p)
 void one_body_finite_difference_tests(std::mt19937& rng, gtoint::Operator op, int lmax1,
                                       int lmax2, Stats& fd1, Stats& fd2)
 {
-    const double h = 1e-4;
-    const bool nuclear = op == gtoint::Operator::nuclear;
+    // Five-point central differences: the error is O(h^4), so that sets which
+    // are small by cancellation (high multipole moments) are still resolved.
+    const double h = 2e-3;
+    auto displaced = [h](const Pair& p, int P, int steps) {
+        Pair moved = p;
+        coordinate(moved, P) += steps * h;
+        return moved;
+    };
+    const bool nuclear = has_charges(op);
     const std::string name = operator_name(op);
     gtoint::Engine e0(op, 3, lmax1, 0);
     gtoint::Engine e1(op, 3, lmax1, 1);
     gtoint::Engine e1b(op, 3, lmax2, 1);
     gtoint::Engine e2(op, 3, lmax2, 2);
+    const std::size_t nopers = e0.nopers();
     std::uniform_int_distribution<int> ul1(0, lmax1), ul2(0, lmax2);
     for (int trial = 0; trial < 40; ++trial) {
         const int ncharges = nuclear ? 1 + trial % 3 : 0;
@@ -341,17 +590,20 @@ void one_body_finite_difference_tests(std::mt19937& rng, gtoint::Operator op, in
             const Pair p = random_pair(rng, ul1(rng), ul1(rng), ncharges);
             const auto d1 = run(e1, p);
             for (int P = 0; P < ncoord(p); ++P) {
-                Pair pp = p, pm = p;
-                coordinate(pp, P) += h;
-                coordinate(pm, P) -= h;
-                const auto vp = run(e0, pp)[0];
-                const auto vm = run(e0, pm)[0];
-                const auto& an = d1[static_cast<std::size_t>(P)];
-                const double scale = std::max(block_max(an), 1e-3);
-                for (std::size_t i = 0; i < an.size(); ++i) {
-                    const double fd = (vp[i] - vm[i]) / (2 * h);
-                    if (!fd1.check(an[i], fd, 1e-6 * scale, 0.0,
-                                   name + " deriv1 vs FD coordinate " + std::to_string(P))) break;
+                const auto vp = run(e0, displaced(p, P, 1));
+                const auto vm = run(e0, displaced(p, P, -1));
+                const auto vpp = run(e0, displaced(p, P, 2));
+                const auto vmm = run(e0, displaced(p, P, -2));
+                for (std::size_t k = 0; k < nopers; ++k) {
+                    const auto& an = d1[static_cast<std::size_t>(P) * nopers + k];
+                    const double scale = std::max(block_max(an), 1e-3);
+                    for (std::size_t i = 0; i < an.size(); ++i) {
+                        const double fd = (8 * (vp[k][i] - vm[k][i]) - (vpp[k][i] - vmm[k][i])) /
+                                          (12 * h);
+                        if (!fd1.check(an[i], fd, 1e-6 * scale, 0.0,
+                                       name + " deriv1 vs FD coordinate " + std::to_string(P) +
+                                           " component " + std::to_string(k))) break;
+                    }
                 }
             }
         }
@@ -361,20 +613,23 @@ void one_body_finite_difference_tests(std::mt19937& rng, gtoint::Operator op, in
             const auto d2 = run(e2, p);
             const int n = ncoord(p);
             for (int P = 0; P < n; ++P) {
-                Pair pp = p, pm = p;
-                coordinate(pp, P) += h;
-                coordinate(pm, P) -= h;
-                const auto gp = run(e1b, pp);
-                const auto gm = run(e1b, pm);
+                const auto gp = run(e1b, displaced(p, P, 1));
+                const auto gm = run(e1b, displaced(p, P, -1));
+                const auto gpp = run(e1b, displaced(p, P, 2));
+                const auto gmm = run(e1b, displaced(p, P, -2));
                 for (int Q = 0; Q < n; ++Q) {
-                    const auto& an = d2[tri(P, Q, n)];
-                    const double scale = std::max(block_max(an), 1e-3);
-                    for (std::size_t i = 0; i < an.size(); ++i) {
-                        const double fd = (gp[static_cast<std::size_t>(Q)][i] -
-                                           gm[static_cast<std::size_t>(Q)][i]) / (2 * h);
-                        if (!fd2.check(an[i], fd, 1e-6 * scale, 0.0,
-                                       name + " deriv2 vs FD (" + std::to_string(P) + "," +
-                                           std::to_string(Q) + ")")) break;
+                    for (std::size_t k = 0; k < nopers; ++k) {
+                        const std::size_t set = static_cast<std::size_t>(Q) * nopers + k;
+                        const auto& an = d2[tri(P, Q, n) * nopers + k];
+                        const double scale = std::max(block_max(an), 1e-3);
+                        for (std::size_t i = 0; i < an.size(); ++i) {
+                            const double fd = (8 * (gp[set][i] - gm[set][i]) -
+                                               (gpp[set][i] - gmm[set][i])) / (12 * h);
+                            if (!fd2.check(an[i], fd, 1e-6 * scale, 0.0,
+                                           name + " deriv2 vs FD (" + std::to_string(P) + "," +
+                                               std::to_string(Q) + ") component " +
+                                               std::to_string(k))) break;
+                        }
                     }
                 }
             }
@@ -387,9 +642,10 @@ void one_body_finite_difference_tests(std::mt19937& rng, gtoint::Operator op, in
 void one_body_symmetry_tests(std::mt19937& rng, gtoint::Operator op, int deriv, int lmax,
                              Stats& invariance, Stats& symmetry)
 {
-    const bool nuclear = op == gtoint::Operator::nuclear;
+    const bool nuclear = has_charges(op);
     const std::string name = operator_name(op);
     gtoint::Engine e(op, 3, lmax, deriv);
+    const std::size_t nopers = e.nopers();
     std::uniform_int_distribution<int> ul(0, lmax);
     for (int trial = 0; trial < 60; ++trial) {
         const Pair p = random_pair(rng, ul(rng), ul(rng), nuclear ? 1 + trial % 6 : 0);
@@ -399,7 +655,9 @@ void one_body_symmetry_tests(std::mt19937& rng, gtoint::Operator op, int deriv, 
         const std::size_t na = nfunc(p.shells[0]);
         const std::size_t nb = nfunc(p.shells[1]);
 
-        if (deriv >= 1) {
+        // (the multipole moments refer to an origin fixed in space: their
+        // derivatives do not sum to zero)
+        if (deriv >= 1 && !is_multipole(op)) {
             // deriv 1: sum_c d/dc_x; deriv 2: sum_c d2/dc_x dQ for every Q
             const int nother = deriv == 1 ? 1 : n;
             for (int Q = 0; Q < nother; ++Q) {
@@ -434,12 +692,17 @@ void one_body_symmetry_tests(std::mt19937& rng, gtoint::Operator op, int deriv, 
                 std::size_t tp = 0;
                 if (deriv == 1) tp = static_cast<std::size_t>(swap_coord(Q));
                 if (deriv == 2) tp = tri(swap_coord(P), swap_coord(Q), n);
-                const double scale = std::max(block_max(d[t]), 1.0);
-                bool ok = true;
-                for (std::size_t a = 0; a < na && ok; ++a) {
-                    for (std::size_t b = 0; b < nb && ok; ++b) {
-                        ok = symmetry.check(d[t][a * nb + b], got[tp][b * na + a], 1e-11 * scale,
-                                            0.0, name + " bra/ket swap d" + std::to_string(deriv));
+                for (std::size_t k = 0; k < nopers; ++k) {
+                    const auto& mine = d[t * nopers + k];
+                    const auto& theirs = got[tp * nopers + k];
+                    const double scale = std::max(block_max(mine), 1.0);
+                    bool ok = true;
+                    for (std::size_t a = 0; a < na && ok; ++a) {
+                        for (std::size_t b = 0; b < nb && ok; ++b) {
+                            ok = symmetry.check(mine[a * nb + b], theirs[b * na + a],
+                                                1e-11 * scale, 0.0,
+                                                name + " bra/ket swap d" + std::to_string(deriv));
+                        }
                     }
                 }
             }
@@ -544,11 +807,32 @@ int main()
     three_centre_tests(rng, c3);
     c3.report("3-centre xs_xx vs xx_xs (deriv 0-2)");
 
+    // the general path: other operators, fitting shells up to l = 7
+    Stats gfd1, gfd2, r12q, fit, fitsym;
+    general_operator_tests(rng, gfd1, gfd2);
+    gfd1.report("geminal/stg/yukawa/delta/r12 deriv1 vs FD");
+    gfd2.report("geminal/stg/yukawa/delta/r12 deriv2 vs FD");
+    r12_quadrature_tests(rng, r12q);
+    r12q.report("r12 vs geminal quadrature (deriv 0-2)");
+    fitting_shell_tests(rng, fit);
+    fit.report("fitting l=6 deriv1, l=5 deriv2 vs FD");
+    three_centre_tests(rng, fitsym, true);
+    fitsym.report("xs_xx vs xx_xs, fitting l=7/6/5 (deriv 0-2)");
+
     // one-body operators
     Stats ofd1, ofd2, oti, osym, oadd;
     for (const auto op : {gtoint::Operator::overlap, gtoint::Operator::kinetic,
                           gtoint::Operator::nuclear}) {
         one_body_finite_difference_tests(rng, op, 5, 4, ofd1, ofd2);
+        one_body_symmetry_tests(rng, op, 0, 6, oti, osym);
+        one_body_symmetry_tests(rng, op, 1, 5, oti, osym);
+        one_body_symmetry_tests(rng, op, 2, 4, oti, osym);
+    }
+    // the attenuated point-charge potentials and the multipole moments
+    for (const auto op : {gtoint::Operator::erf_nuclear, gtoint::Operator::erfc_nuclear,
+                          gtoint::Operator::erfx_nuclear, gtoint::Operator::emultipole1,
+                          gtoint::Operator::emultipole3, gtoint::Operator::sphemultipole}) {
+        one_body_finite_difference_tests(rng, op, 4, 3, ofd1, ofd2);
         one_body_symmetry_tests(rng, op, 0, 6, oti, osym);
         one_body_symmetry_tests(rng, op, 1, 5, oti, osym);
         one_body_symmetry_tests(rng, op, 2, 4, oti, osym);
@@ -565,7 +849,7 @@ int main()
     gtoint::finalize();
     long long failed = 0;
     for (const Stats* s : {&fd1, &fd2, &ti1, &ti2, &perm0, &perm1, &perm2, &c3, &ofd1, &ofd2,
-                           &oti, &osym, &oadd}) {
+                           &oti, &osym, &oadd, &gfd1, &gfd2, &r12q, &fit, &fitsym}) {
         failed += s->failed;
     }
     std::printf("%s\n", failed == 0 ? "ALL PASSED" : "FAILURES");

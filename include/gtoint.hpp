@@ -3,10 +3,19 @@
 // gtoint: integrals over Gaussian-type orbitals behind a libint2-compatible
 // interface --
 //   * two-electron repulsion integrals, computed with Pople-Hehre +
-//     McMurchie-Davidson (PH+MD) kernels and Rys quadrature,
-//   * one-electron integrals (overlap, kinetic energy, attraction by point
-//     charges), computed with the McMurchie-Davidson scheme,
+//     McMurchie-Davidson (PH+MD) kernels and Rys quadrature, and the other
+//     two-body operators of libint2 (attenuated Coulomb, Gaussian geminals,
+//     Slater / Yukawa, delta, r12) with a general McMurchie-Davidson path,
+//   * one-electron integrals (overlap, kinetic energy, potentials of point
+//     charges, multipole moments, opVop), computed with the
+//     McMurchie-Davidson scheme,
 // and their first and second derivatives with respect to nuclear coordinates.
+//
+// This header includes the integral interface.  The utilities of libint2
+// that are headers of their own there are so here too: <gtoint/diis.h>,
+// <gtoint/soad_fock.h>, <gtoint/dfbs_generator.h>, <gtoint/lcao/molden.h>,
+// <gtoint/pivoted_cholesky.h> (these need Eigen), <gtoint/deriv_map.h>,
+// <gtoint/tensor.h>, <gtoint/chemistry/sto3g_atomic_density.h>.
 //
 //   #include <gtoint.hpp>
 //   gtoint::initialize();

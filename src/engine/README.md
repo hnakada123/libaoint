@@ -1,7 +1,8 @@
 # src/engine — 積分エンジン
 
-gtoint の内部エンジンです。4 つのシェルの Cartesian 二電子積分と、2 つのシェルの一電子積分
-（重なり・運動エネルギー・点電荷による引力）、およびそれらの原子核座標での一次・二次微分を
+gtoint の内部エンジンです。4 つのシェルの Cartesian 二電子積分（Coulomb 型と、ジェミナル・
+Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェルの一電子積分（重なり・運動エネルギー・
+多極子・点電荷のポテンシャル・opVop）、およびそれらの原子核座標での一次・二次微分を
 計算します。libint2 の規約への変換（規格化・成分順・球面調和関数・シェルセットの並び、
 二電子積分での並進不変性による 1 中心分の省略）は API 層（`src/engine.cpp`）が行い、ここのコードは
 エンジン内部の規約（成分ごとに規格化した Cartesian）だけを扱います。
@@ -12,6 +13,7 @@ gtoint の内部エンジンです。4 つのシェルの Cartesian 二電子積
 | ファイル | 内容 |
 |---|---|
 | `eri_quartet.{hpp,cpp}` | 四重項ドライバ。PH+MD と Rys の振り分け、PH 座標系と回転戻し、PH+MD 四重項ドライバ `compute_quartet_phmd_d`、Rys のバックエンド選択と direct 系バックエンド（full-direct / PH-direct CYL）、原始関数対キャッシュ、shift-and-fold による一次・二次微分 |
+| `md_general.{hpp,cpp}` | 一般経路：任意の二体核 g(r₁₂)（Gaussian ジェミナルとその 1/r₁₂ 倍・∇²、Slater、湯川、δ、r₁₂、erf 減衰 Coulomb）の McMurchie–Davidson 四重項（l ≤ 8）と、核ごとのコア積分 G_n(ρ, T)（湯川は境界値問題と Gauss–Legendre 求積）。最適化カーネルのない演算子と、max_am() を超えるフィッティング殻（3・2 中心）で使う。速度より一般性を優先 |
 | `md_eri.hpp`, `md_eri_helpers.cpp` | シェルの型、Cartesian 成分の表、規格化定数などの補助関数 |
 | `md_eri_simd.hpp`, `portable_simd.hpp` | 生成カーネルの宣言と型ごとの dispatcher、Boys 関数、SIMD 抽象化 |
 | `boys_grid_cheb_data.inc` | Boys 関数の補間表（`tools/gen_chebyshev_boys_grid.py` で生成） |
@@ -21,8 +23,8 @@ gtoint の内部エンジンです。4 つのシェルの Cartesian 二電子積
 | `rys_eri.{hpp,cpp}` | Rys 求積による ERI（Rys+HRR、低 l 用テンプレート） |
 | `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 の Chebyshev 補間表と Hermite 漸近式） |
 | `derivative_shift.{hpp,cpp}` | 微分用にずらしたシェル（l ± 1）の成分対応表と係数 |
-| `md_1e.{hpp,cpp}` | 一電子積分のカーネル（McMurchie–Davidson）：重なり、運動エネルギー、点電荷の引力（全電荷の和／電荷ごと） |
-| `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ：積分と、shift-and-fold による一次・二次微分（点電荷の位置での微分を含む） |
+| `md_1e.{hpp,cpp}` | 一電子積分のカーネル（McMurchie–Davidson）：重なり、運動エネルギー、Cartesian 多極子、点電荷の（erf 減衰つきの）ポテンシャル（全電荷の和／電荷ごと） |
+| `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ：積分と、shift-and-fold による一次・二次微分（点電荷の位置での微分を含む）、opVop |
 | `integral_validation.hpp` | 引数の検査 |
 
 `generated/` のファイルと `boys_grid_cheb_data.inc` は `tools/` の生成器で作ったもので、
@@ -34,6 +36,8 @@ gtoint の内部エンジンです。4 つのシェルの Cartesian 二電子積
 * **原始関数対のスクリーニング**：係数を見ない固定閾値（μ|AB|² > 30 など）は、高角運動量の
   締まった原始関数で最大 1e-10 程度の絶対誤差を生む。そこで libint2 と同じく、Engine の
   `precision` に基づく判定 |c_a c_b| exp(−μ|AB|²) < precision で対を捨てる。
+  四重項全体を捨てる判定（bra 対と ket 対の推定値の和が ln precision に届かなければ結果は null）は
+  API 層（`src/engine.cpp`）で libint2 の定義どおりに行う。
 * **単位殻**（3・2 中心積分用の指数 0 の s 関数）を扱えるよう、指数 0 の原始関数の規格化定数を 1 とする。
 * **PH+MD と Rys の振り分け**：f を含む型に PH+MD カーネルを使う L ゲートは、Engine の `max_l`
   （基底の最大 l）が 2 以下 / 3 / 4 以上でそれぞれ L ≤ 9 / 8 / 7。PH-direct Rys は `max_l` ≤ 3 のとき有効。
@@ -83,4 +87,5 @@ gtoint の内部エンジンです。4 つのシェルの Cartesian 二電子積
   （A, B, 電荷 0, 電荷 1, … の順に各 3 成分）。二次微分は (A, B) の 21 個に電荷ごとの 24 個が続く形で、
   libint2 の上三角の並びへの対応付けは API 層が行う。
 
-対象外：多極子などその他の一電子演算子、RI／DF、SP まとめ殻、Fock／密度行列との縮約。
+対象外：opVop の微分、RI／DF の行列演算、SP まとめ殻、Fock／密度行列との縮約（SOAD の Fock 行列は
+`include/gtoint/soad_fock.h` が Engine を使って組む）。
