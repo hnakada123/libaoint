@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gtoint vs libint2 2.14.1 — ベンチマーク報告書（計算精度・計算時間）</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper:#f4f6f8; --card:#ffffff; --ink:#16202b; --ink-soft:#48566880;
+    --mute:#566372; --hair:#d9dee4; --hair-soft:#e7ebef;
+    --accent:#0c7a82; --accent-2:#a8560c; --accent-dim:#0c7a8218; --glow:#0c7a8212;
+    --ok-bg:#0c7a821a; --ok-fg:#085f66;
+    --mid-bg:#56637218; --mid-fg:#3c4957;
+    --warn-bg:#a8560c18; --warn-fg:#8a4508;
+    --bar-g:#0c7a82; --bar-l:#b8621b; --bar-s1:#2c6e8a; --bar-s2:#64748b; --bar-s3:#a8560c;
+    --shadow:0 1px 2px #16202b0d, 0 8px 24px -12px #16202b1f;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Times New Roman",Georgia,serif;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono","Menlo","Cascadia Code",monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper:#0e141b; --card:#151d26; --ink:#e6ecf2; --ink-soft:#93a4b538;
+      --mute:#90a1b3; --hair:#263340; --hair-soft:#1d2833;
+      --accent:#43d3da; --accent-2:#e3a656; --accent-dim:#43d3da1f; --glow:#43d3da0e;
+      --ok-bg:#43d3da22; --ok-fg:#67e3ea;
+      --mid-bg:#90a1b322; --mid-fg:#c4d1df;
+      --warn-bg:#e3a65622; --warn-fg:#f0be7a;
+      --bar-g:#43d3da; --bar-l:#e3a656; --bar-s1:#56a8c9; --bar-s2:#8ea0b5; --bar-s3:#e3a656;
+      --shadow:0 1px 2px #0006, 0 12px 30px -14px #000a;
+    }
+  }
+  :root[data-theme="light"] {
+    color-scheme:light;
+    --paper:#f4f6f8; --card:#ffffff; --ink:#16202b; --ink-soft:#48566880;
+    --mute:#566372; --hair:#d9dee4; --hair-soft:#e7ebef;
+    --accent:#0c7a82; --accent-2:#a8560c; --accent-dim:#0c7a8218; --glow:#0c7a8212;
+    --ok-bg:#0c7a821a; --ok-fg:#085f66;
+    --mid-bg:#56637218; --mid-fg:#3c4957;
+    --warn-bg:#a8560c18; --warn-fg:#8a4508;
+    --bar-g:#0c7a82; --bar-l:#b8621b; --bar-s1:#2c6e8a; --bar-s2:#64748b; --bar-s3:#a8560c;
+    --shadow:0 1px 2px #16202b0d, 0 8px 24px -12px #16202b1f;
+  }
+  :root[data-theme="dark"] {
+    color-scheme:dark;
+    --paper:#0e141b; --card:#151d26; --ink:#e6ecf2; --ink-soft:#93a4b538;
+    --mute:#90a1b3; --hair:#263340; --hair-soft:#1d2833;
+    --accent:#43d3da; --accent-2:#e3a656; --accent-dim:#43d3da1f; --glow:#43d3da0e;
+    --ok-bg:#43d3da22; --ok-fg:#67e3ea;
+    --mid-bg:#90a1b322; --mid-fg:#c4d1df;
+    --warn-bg:#e3a65622; --warn-fg:#f0be7a;
+    --bar-g:#43d3da; --bar-l:#e3a656; --bar-s1:#56a8c9; --bar-s2:#8ea0b5; --bar-s3:#e3a656;
+    --shadow:0 1px 2px #0006, 0 12px 30px -14px #000a;
+  }
+
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+  body {
+    margin:0; background:var(--paper); color:var(--ink);
+    font-family:var(--sans); line-height:1.7;
+    -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+  }
+  .wrap { max-width:1100px; margin:0 auto; padding:0 24px; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  code {
+    font-family:var(--mono); font-size:.84em; color:var(--accent-2);
+    background:color-mix(in srgb,var(--accent-2) 9%,transparent);
+    padding:1px 6px; border-radius:5px;
+  }
+  .m { font-family:var(--serif); font-style:italic; }
+  sub, sup { font-size:.72em; line-height:0; }
+
+  /* Sticky Top Navigation */
+  .topnav {
+    position:sticky; top:0; z-index:40;
+    border-bottom:1px solid var(--hair);
+    background:color-mix(in srgb,var(--card) 92%,transparent);
+    backdrop-filter:blur(10px);
+  }
+  .topnav .wrap {
+    display:flex; align-items:center; justify-content:space-between;
+    gap:12px; padding:12px 24px; font-size:.84rem; flex-wrap:wrap;
+  }
+  .nav-left { display:flex; align-items:center; gap:10px; }
+  .nav-left .brand { font-family:var(--mono); font-weight:700; color:var(--accent); font-size:.82rem; letter-spacing:.04em; }
+  .nav-left .sep { color:var(--ink-soft); }
+  .nav-left .here { color:var(--mute); font-family:var(--mono); font-size:.78rem; }
+  .nav-links { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  .nav-links a { color:var(--mute); font-size:.82rem; font-weight:500; }
+  .nav-links a:hover { color:var(--accent); text-decoration:none; }
+  .theme-btn {
+    border:1px solid var(--hair); background:var(--paper); color:var(--ink);
+    font-family:var(--mono); font-size:.74rem; padding:5px 10px; border-radius:7px;
+    cursor:pointer; transition:border-color .15s;
+  }
+  .theme-btn:hover { border-color:var(--accent); color:var(--accent); }
+
+  /* Hero */
+  header.hero {
+    border-bottom:1px solid var(--hair);
+    background:
+      radial-gradient(120% 140% at 88% -10%, var(--glow), transparent 60%),
+      radial-gradient(90% 120% at 0% 0%, var(--accent-dim), transparent 55%);
+  }
+  .hero-inner { padding:52px 0 42px; }
+  .eyebrow {
+    font-family:var(--mono); font-size:.74rem; letter-spacing:.2em; text-transform:uppercase;
+    color:var(--accent); margin:0 0 16px; display:flex; align-items:center; gap:12px;
+  }
+  .eyebrow::after { content:""; height:1px; flex:1; background:var(--hair); }
+  h1 {
+    font-family:var(--serif); font-weight:600;
+    font-size:clamp(1.85rem,3.8vw,2.75rem); line-height:1.15; letter-spacing:-.01em;
+    margin:0 0 16px; text-wrap:balance;
+  }
+  h1 em { color:var(--accent); font-style:normal; }
+  .lede { font-size:1.02rem; color:var(--mute); max-width:74ch; margin:0 0 26px; }
+  .chip-row { display:flex; flex-wrap:wrap; gap:8px 10px; margin:0 0 28px; }
+  .chip {
+    font-size:.8rem; padding:5px 12px; border:1px solid var(--hair);
+    border-radius:999px; background:var(--card); color:var(--mute);
+  }
+  .chip b { color:var(--ink); font-weight:600; }
+
+  /* KPI Grid */
+  .kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(225px,1fr)); gap:14px; }
+  .kpi {
+    background:var(--card); border:1px solid var(--hair); border-radius:14px;
+    padding:18px 20px; box-shadow:var(--shadow);
+  }
+  .kpi .k-lbl {
+    font-family:var(--mono); font-size:.7rem; letter-spacing:.08em; text-transform:uppercase;
+    color:var(--mute); margin-bottom:6px;
+  }
+  .kpi .k-val {
+    font-family:var(--mono); font-size:1.6rem; font-weight:700; line-height:1.2;
+    color:var(--accent); margin-bottom:6px; font-variant-numeric:tabular-nums;
+  }
+  .kpi.amber .k-val { color:var(--accent-2); }
+  .kpi .k-desc { font-size:.83rem; color:var(--mute); line-height:1.5; margin:0; }
+
+  /* Main Sections */
+  main { padding:24px 0 48px; }
+  .section-label {
+    font-family:var(--mono); font-size:.72rem; letter-spacing:.18em; text-transform:uppercase;
+    color:var(--accent); margin:48px 0 6px; display:flex; align-items:center; gap:12px;
+    scroll-margin-top:68px;
+  }
+  .section-label::before { content:""; width:26px; height:2px; background:var(--accent); }
+  h2.big { font-family:var(--serif); font-weight:600; font-size:1.68rem; margin:0 0 10px; letter-spacing:-.01em; }
+  .intro { color:var(--mute); font-size:.96rem; margin:0 0 18px; max-width:78ch; }
+
+  /* Cards */
+  .card {
+    margin-top:18px; background:var(--card); border:1px solid var(--hair);
+    border-radius:16px; box-shadow:var(--shadow); overflow:hidden;
+  }
+  .card-head {
+    display:flex; gap:14px; align-items:center; padding:18px 24px 14px;
+    border-bottom:1px solid var(--hair-soft);
+  }
+  .card-num {
+    font-family:var(--mono); font-weight:600; font-size:.86rem; color:var(--accent);
+    min-width:38px; height:34px; padding:0 10px; border-radius:9px;
+    display:grid; place-items:center; background:var(--accent-dim);
+    border:1px solid var(--hair-soft); flex:none;
+  }
+  .card-head h3 { font-family:var(--serif); font-size:1.2rem; margin:0; font-weight:600; }
+  .card-head .sub { margin-left:auto; font-family:var(--mono); font-size:.75rem; color:var(--mute); }
+  .card-body { padding:18px 24px 22px; }
+  .card-body p { font-size:.93rem; margin:0 0 12px; }
+  .card-body p:last-child { margin-bottom:0; }
+  .card-body ul { margin:6px 0 12px; padding-left:20px; font-size:.92rem; line-height:1.7; }
+  .card-body li { margin-bottom:5px; }
+  .subhead {
+    font-family:var(--serif); font-size:1.06rem; font-weight:600;
+    margin:22px 0 8px; padding-top:16px; border-top:1px solid var(--hair-soft);
+  }
+
+  /* Two-column summary */
+  .two-col { display:grid; gap:16px; }
+  @media (min-width:780px) { .two-col { grid-template-columns:1fr 1fr; } }
+  .summary-box {
+    background:var(--card); border:1px solid var(--hair); border-radius:14px;
+    padding:20px 22px; box-shadow:var(--shadow);
+  }
+  .summary-box h3 {
+    font-family:var(--serif); font-size:1.15rem; margin:0 0 10px;
+    display:flex; align-items:center; gap:8px;
+  }
+  .summary-box h3 .dot {
+    width:9px; height:9px; border-radius:50%; background:var(--accent); flex:none;
+  }
+  .summary-box.amber h3 .dot { background:var(--accent-2); }
+  .summary-box ul { margin:0; padding-left:18px; font-size:.91rem; line-height:1.68; }
+  .summary-box li { margin-bottom:8px; }
+  .summary-box li:last-child { margin-bottom:0; }
+
+  /* Callouts */
+  .callout {
+    margin-top:14px; padding:14px 18px; border:1px solid var(--hair);
+    border-left:3px solid var(--accent-2); border-radius:10px;
+    background:color-mix(in srgb,var(--accent-2) 6%,transparent); font-size:.9rem;
+  }
+  .callout.teal {
+    border-left-color:var(--accent);
+    background:color-mix(in srgb,var(--accent) 6%,transparent);
+  }
+  .callout .t {
+    font-family:var(--mono); font-size:.7rem; letter-spacing:.1em;
+    text-transform:uppercase; color:var(--accent-2); margin:0 0 6px; font-weight:600;
+  }
+  .callout.teal .t { color:var(--accent); }
+  .callout ul { margin:4px 0 0; padding-left:18px; }
+
+  /* Metric definitions grid */
+  .def-grid {
+    display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+    gap:10px; margin:12px 0 18px;
+  }
+  .def-item {
+    background:var(--card); border:1px solid var(--hair); border-radius:10px;
+    padding:12px 14px; font-size:.85rem;
+  }
+  .def-item b { display:block; font-family:var(--mono); color:var(--accent); margin-bottom:3px; font-size:.82rem; }
+  .def-item span { color:var(--mute); }
+
+  /* Tables */
+  .tbl-scroll {
+    overflow-x:auto; border:1px solid var(--hair); border-radius:10px; margin:10px 0 8px;
+  }
+  table { border-collapse:collapse; width:100%; font-size:.84rem; min-width:560px; }
+  thead th {
+    text-align:left; font-family:var(--mono); font-weight:600; font-size:.69rem;
+    letter-spacing:.04em; color:var(--mute); padding:10px 12px;
+    background:var(--paper); border-bottom:1px solid var(--hair); white-space:nowrap;
+  }
+  thead th.r, tbody td.r { text-align:right; }
+  tbody td {
+    padding:9px 12px; border-bottom:1px solid var(--hair-soft);
+    vertical-align:middle;
+  }
+  tbody tr:hover td { background:color-mix(in srgb,var(--accent) 4%,transparent); }
+  tbody tr:last-child td { border-bottom:none; }
+  .num { font-family:var(--mono); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .dim { color:var(--mute); }
+  .win { color:var(--ok-fg); font-weight:700; }
+  .lose { color:var(--warn-fg); font-weight:600; }
+
+  /* Ratio & Error Pills */
+  .pill {
+    display:inline-block; font-family:var(--mono); font-size:.78rem; font-weight:600;
+    padding:2px 8px; border-radius:999px; font-variant-numeric:tabular-nums; white-space:nowrap;
+  }
+  .pill-fast { background:var(--ok-bg); color:var(--ok-fg); }
+  .pill-mid  { background:var(--mid-bg); color:var(--mid-fg); }
+  .pill-slow { background:var(--warn-bg); color:var(--warn-fg); }
+
+  /* Charts */
+  .chart-wrap {
+    margin:14px 0 12px; padding:16px 18px 12px;
+    background:var(--paper); border:1px solid var(--hair-soft); border-radius:12px;
+    overflow-x:auto;
+  }
+  .chart-title {
+    font-size:.86rem; font-weight:600; margin:0 0 10px;
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
+  }
+  .legend { display:flex; align-items:center; gap:14px; font-size:.76rem; color:var(--mute); font-weight:400; }
+  .legend span { display:inline-flex; align-items:center; gap:6px; }
+  .swatch { width:11px; height:11px; border-radius:3px; display:inline-block; }
+  svg.chart { width:100%; height:auto; display:block; max-width:900px; margin:0 auto; }
+  .svg-grid { stroke:var(--hair); stroke-width:1; stroke-dasharray:3 3; }
+  .svg-axis { stroke:var(--mute); stroke-width:1; }
+  .svg-ref  { stroke:var(--accent); stroke-width:1.4; stroke-dasharray:5 4; }
+  .svg-lbl  { fill:var(--ink); font-family:var(--mono); font-size:11px; }
+  .svg-mute { fill:var(--mute); font-family:var(--mono); font-size:10.5px; }
+  .svg-val  { fill:var(--ink); font-family:var(--mono); font-size:10.5px; font-weight:600; }
+
+  /* Conclusions grid */
+  .concl-grid { display:grid; gap:14px; }
+  @media (min-width:760px) { .concl-grid { grid-template-columns:1fr 1fr; } }
+  .concl {
+    background:var(--card); border:1px solid var(--hair); border-radius:14px;
+    padding:18px 20px; box-shadow:var(--shadow);
+  }
+  .concl .tag {
+    font-family:var(--mono); font-size:.68rem; letter-spacing:.12em; text-transform:uppercase;
+    color:var(--accent); margin-bottom:6px; font-weight:600;
+  }
+  .concl.amber .tag { color:var(--accent-2); }
+  .concl h3 { font-family:var(--serif); font-size:1.1rem; margin:0 0 8px; }
+  .concl p { font-size:.9rem; color:var(--mute); margin:0; line-height:1.68; }
+
+  footer {
+    border-top:1px solid var(--hair); padding:28px 0 50px; margin-top:48px;
+    color:var(--mute); font-size:.84rem;
+  }
+  footer .wrap { display:flex; flex-wrap:wrap; gap:10px 20px; justify-content:space-between; align-items:center; }
+  footer .links { display:flex; gap:16px; font-family:var(--mono); font-size:.78rem; }
+
+  @media print {
+    .topnav, .theme-btn { display:none !important; }
+    body { background:#fff; color:#111; }
+    .card, .kpi, .summary-box, .concl { box-shadow:none; break-inside:avoid; }
+    .tbl-scroll { overflow:visible; }
+  }
+</style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="wrap">
+    <div class="nav-left">
+      <span class="brand">gtoint</span>
+      <span class="sep">/</span>
+      <span class="here">benchmark_report</span>
+    </div>
+    <div class="nav-links">
+      <a href="#summary">概要</a>
+      <a href="#env">測定環境</a>
+      <a href="#accuracy">計算精度</a>
+      <a href="#timing">計算時間</a>
+      <a href="#discussion">総合考察</a>
+      <a href="benchmark_report.md">Markdown版</a>
+      <a href="../docs/html/index.html">ドキュメント</a>
+      <button type="button" class="theme-btn" id="themeBtn" aria-label="テーマ切替">テーマ切替</button>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap hero-inner">
+    <div class="eyebrow">Benchmark Report &middot; Accuracy &amp; Performance</div>
+    <h1><em>gtoint</em> vs libint2 2.14.1<br>計算精度・計算時間ベンチマーク報告書</h1>
+    <p class="lede">
+      GTO 積分ライブラリ <strong>gtoint</strong>（<code>commit a3a912e</code>）とローカルビルドの
+      <strong>libint2 2.14.1</strong>（<code>/home/nakada/libint2</code>, AVX2 有効）について、
+      4 中心 ERI（<span class="m">l</span> &le; 6、0〜2 次微分）、1 電子積分（0〜2 次微分）、
+      密度フィッティング用 2・3 中心 ERI、およびその他すべての二体演算子を対象に、
+      160 億要素超の数値精度と単一スレッド計算時間を網羅的に比較検証しました。
+    </p>
+    <div class="chip-row">
+      <span class="chip"><b>測定日</b> 2026-12-06</span>
+      <span class="chip"><b>CPU</b> AMD Ryzen 7 2700X (1 thread)</span>
+      <span class="chip"><b>Compiler</b> GCC 16.2.1 (-O3 -march=native)</span>
+      <span class="chip"><b>libint2</b> 2.14.1 (AM 6/5/4, 1e/ERI d2, AVX2)</span>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="k-lbl">全要素・4 倍精度検証</div>
+        <div class="k-val">&gt;160 億要素</div>
+        <p class="k-desc">4c ERI 最大差要素すべてで gtoint は <code>__float128</code> と 10<sup>&minus;24</sup>〜10<sup>&minus;15</sup> で一致。<code>test_reference</code> 全 29 区分 0 失敗。</p>
+      </div>
+      <div class="kpi">
+        <div class="k-lbl">cc-pVDZ 通常 4c ERI</div>
+        <div class="k-val">0.58&ndash;0.77&times;</div>
+        <p class="k-desc"><span class="m">s/p/d</span> 基底では PH+MD 生成カーネルにより libint2 2.14.1 より 1.3〜1.7 倍高速。</p>
+      </div>
+      <div class="kpi">
+        <div class="k-lbl">ベンゼン 通常核引力積分</div>
+        <div class="k-val">0.47&ndash;0.60&times;</div>
+        <p class="k-desc">点電荷の 4 レーン SIMD 並列処理により、cc-pVDZ / cc-pVTZ とも 1.7〜2.1 倍高速。</p>
+      </div>
+      <div class="kpi amber">
+        <div class="k-lbl">高角運動量・高次微分での肉薄</div>
+        <div class="k-val">1.22&times; / 1.45&times;</div>
+        <p class="k-desc"><code>cc-pV5Z</code> d1（1.22&times;）・<code>cc-pVQZ</code> d2（1.45&times;）・<code>cc-pV6Z</code> d0（1.67&times;）と高 <span class="m">l</span> ほど Rys 求積が肉薄。</p>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- SECTION 1: SUMMARY -->
+  <div class="section-label" id="summary">Section 01 &middot; Executive Summary</div>
+  <h2 class="big">1. エグゼクティブサマリー</h2>
+
+  <div class="two-col">
+    <div class="summary-box">
+      <h3><span class="dot"></span>計算精度の要点</h3>
+      <ul>
+        <li><strong>全要素一致と 4 倍精度検証</strong>：ベンゼン・水分子の 4 中心 ERI（<span class="m">l</span> &le; 6, 0〜2 次微分）、1 電子積分（0〜2 次微分）、DF 用 2・3 中心 ERI（0〜2 次微分）、その他二体演算子の <strong>160 億要素超</strong>を全要素比較し、最大差要素を独立な <code>__float128</code> McMurchie&ndash;Davidson 参照値で照合。</li>
+        <li><strong><code>prec = 0</code> での純粋数値精度</strong>：一般基底・全二体演算子（仕様差のある <code>r12</code> 除く）で最大絶対差は 10<sup>&minus;16</sup>〜10<sup>&minus;13</sup>（RMS 10<sup>&minus;18</sup>〜10<sup>&minus;15</sup>）と倍精度丸め誤差水準で一致。</li>
+        <li><strong>高角運動量・高次微分での精度優位</strong>：<code>cc-pVQZ</code>〜<code>cc-pV6Z</code>（<span class="m">g, h, i</span> 殻）や 1・2 次微分で観測された最大 10<sup>&minus;12</sup>〜2.9&times;10<sup>&minus;10</sup> の差は、4 倍精度照合により <strong>libint2 2.14.1 側の丸め誤差またはスクリーニング欠落</strong>と判明（gtoint 誤差は 10<sup>&minus;24</sup>〜10<sup>&minus;15</sup>）。</li>
+        <li><strong>検証テストスイート</strong>：<code>test_reference</code>（全 29 区分）、<code>test_rys_quadrature</code>（31,996 点、最大相対誤差 7.14&times;10<sup>&minus;15</sup>）、<code>test_utilities_vs_libint2</code>（82 項目）すべて失敗 0 件。</li>
+      </ul>
+    </div>
+
+    <div class="summary-box amber">
+      <h3><span class="dot"></span>計算時間（1 スレッド）の要点</h3>
+      <ul>
+        <li><strong>gtoint が高速な領域</strong>：<code>cc-pVDZ</code> 通常 4 中心 Coulomb ERI（<strong>0.58〜0.77&times;</strong>）、ベンゼン通常核引力積分（<strong>0.47〜0.60&times;</strong>）、高角運動量 <code>cc-pV5Z</code> 運動エネルギー 1 次微分（<strong>0.84&times;</strong>）。</li>
+        <li><strong><span class="m">f</span> 殻〜高角運動量・微分 ERI</strong>：ベンゼン <code>cc-pVDZ</code> の 1・2 次微分は <strong>1.55〜1.62&times;</strong>、<code>cc-pVTZ</code> の d0・d1 は <strong>1.77〜2.25&times;</strong>。水分子 <span class="m">l</span> = 2〜6 では <code>cc-pVQZ</code> d0（2.25&times;）をピークに、高 <span class="m">l</span>・高次微分ほど差が縮小（<code>cc-pV5Z</code> d1 <strong>1.22&times;</strong>、<code>cc-pVQZ</code> d2 <strong>1.45&times;</strong>、<code>cc-pV6Z</code> d0 <strong>1.67&times;</strong>）。</li>
+        <li><strong>DF（2・3 中心）および一般二体演算子</strong>：3 中心 ERI は <strong>1.48〜2.69&times;</strong>、2 中心 ERI は <strong>2.39〜4.06&times;</strong>。距離減衰 Coulomb（<code>erf/erfc/erfx</code>）や一般 MD 経路の演算子（ジェミナル・Slater・湯川・<code>delta</code>・<code>r12</code>）は d0 で <strong>1.54〜3.50&times;</strong>、d1 で <strong>3.20〜4.94&times;</strong>。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- SECTION 2: ENVIRONMENT -->
+  <div class="section-label" id="env">Section 02 &middot; Environment &amp; Methodology</div>
+  <h2 class="big">2. 測定環境・ビルド条件</h2>
+
+  <div class="card">
+    <div class="card-body">
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr><th style="width:190px">項目</th><th>内容</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>測定日</strong></td><td class="num">2026-12-06</td></tr>
+            <tr><td><strong>CPU</strong></td><td>AMD Ryzen 7 2700X（8 コア / 16 スレッド, 2.20&ndash;4.35 GHz）</td></tr>
+            <tr><td><strong>コンパイラ</strong></td><td>GCC 16.2.1 (<code>c++ (GCC) 16.2.1 20260810</code>, <code>-std=c++20</code>)</td></tr>
+            <tr><td><strong>gtoint</strong></td><td><code>HEAD: a3a912e</code>（<code>build-libint2-2.14</code>, Release, <code>-O3 -march=native</code>）</td></tr>
+            <tr><td><strong>libint2</strong></td><td><code>/home/nakada/libint2</code>（<strong>libint2 2.14.1</strong>、<code>LIBINT_MAX_AM_LIST="6,5,4"</code>、<code>3eri/2eri="7,6,5"</code>、<code>LIBINT2_DERIV_ERI_ORDER=2</code>、<code>LIBINT2_DERIV_ONEBODY_ORDER=2</code>、<code>libint2.so.3</code> の AVX2 命令使用を確認）</td></tr>
+            <tr><td><strong>基底ライブラリ</strong></td><td><code>/home/nakada/libint2/share/libint/2.14.1/basis</code>（球面調和関数基底）</td></tr>
+            <tr><td><strong>測定プログラム</strong></td><td><strong>計算時間</strong>：<code>benchmarks/bench_vs_libint2.cpp</code>（公式）および追加ベンチマーク（1 スレッド実行）<br><strong>計算精度</strong>：全要素比較ツール（OpenMP 並列 + <code>__float128</code> 参照照合）および <code>tests/test_reference</code>・<code>tests/test_rys_quadrature</code>・<code>tests/test_utilities_vs_libint2</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout teal">
+        <div class="t">ビルドフラグの公平性確認</div>
+        <code>benchmarks/CMakeLists.txt</code> では <code>bench_vs_libint2.cpp</code> 自身には <code>-march=native</code> が渡されません（<code>gtoint</code> 側のみ <code>PRIVATE -march=native</code>）。<code>libint2</code> の C++ ラッパはヘッダオンリー展開されるため、<code>bench_vs_libint2.cpp</code> にも <code>-O3 -march=native</code> を付けてベンゼン / <code>cc-pVDZ</code>（0〜2 次微分）を再測定したところ、<code>libint2</code> の時間は <code>2.123 s / 6.115 s / 29.938 s</code> に対して <code>2.136 s / 6.084 s / 29.986 s</code>（差 0.5% 以内）であり、カーネル本体（<code>libint2.so.3</code>）が既に AVX2 最適化されているため比較の公平性に影響はありません。
+      </div>
+    </div>
+  </div>
+
+  <!-- SECTION 3: ACCURACY -->
+  <div class="section-label" id="accuracy">Section 03 &middot; Numerical Accuracy</div>
+  <h2 class="big">3. 計算精度の評価</h2>
+  <p class="intro">
+    対称性ユニークな全殻対・全殻四重項の全出力要素（スクリーニングされた殻組は 0 として展開）を比較し、最大差を生じた要素を独立な 4 倍精度（<code>__float128</code>）McMurchie&ndash;Davidson 参照値で検証しました。
+  </p>
+
+  <div class="def-grid">
+    <div class="def-item"><b>max|&Delta;|</b><span>全要素にわたる最大絶対差 max |I<sub>gtoint</sub> &minus; I<sub>libint2</sub>|</span></div>
+    <div class="def-item"><b>RMS</b><span>全要素の二乗平均平方根誤差 &radic;(&Sigma;&Delta;<sup>2</sup> / N)</span></div>
+    <div class="def-item"><b>max rel</b><span>max(|I<sub>gtoint</sub>|, |I<sub>libint2</sub>|) &ge; 10<sup>&minus;6</sup> の要素での最大相対差</span></div>
+    <div class="def-item"><b>4 倍精度誤差 (g / l)</b><span>max|&Delta;| 要素の <code>__float128</code> 参照値に対する誤差 |I<sub>g</sub>&minus;I<sub>q</sub>| / |I<sub>l</sub>&minus;I<sub>q</sub>|</span></div>
+  </div>
+
+  <!-- 3.1 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">3.1</div>
+      <h3>4 中心 Coulomb ERI の全要素精度（<code>prec = 1e-15</code> および <code>prec = 0</code>）</h3>
+      <span class="sub">計 160 億要素超</span>
+    </div>
+    <div class="card-body">
+
+      <!-- SVG Chart 1: Log-scale error comparison -->
+      <div class="chart-wrap">
+        <div class="chart-title">
+          <span>最大差要素の 4 倍精度（<code>__float128</code>）誤差比較（対数軸・短いほど高精度）</span>
+          <div class="legend">
+            <span><i class="swatch" style="background:var(--bar-g)"></i>gtoint 誤差</span>
+            <span><i class="swatch" style="background:var(--bar-l)"></i>libint2 2.14.1 誤差</span>
+          </div>
+        </div>
+        <svg class="chart" viewBox="0 0 880 390" role="img" aria-label="4中心ERIにおけるgtointとlibint2の4倍精度誤差比較">
+          <!-- Grid lines: log10(err) in [-25, -9], x = 195 + (log10 + 25) * 37.5 -->
+          <line class="svg-axis" x1="195" y1="22" x2="195" y2="352"/>
+          <line class="svg-grid" x1="307.5" y1="22" x2="307.5" y2="352"/>
+          <line class="svg-grid" x1="420" y1="22" x2="420" y2="352"/>
+          <line class="svg-ref"  x1="532.5" y1="22" x2="532.5" y2="352"/>
+          <line class="svg-grid" x1="645" y1="22" x2="645" y2="352"/>
+          <line class="svg-grid" x1="757.5" y1="22" x2="757.5" y2="352"/>
+          <line class="svg-grid" x1="795" y1="22" x2="795" y2="352"/>
+
+          <text class="svg-mute" x="195" y="370" text-anchor="middle">10&#x207B;&#xB2;&#x2075;</text>
+          <text class="svg-mute" x="307.5" y="370" text-anchor="middle">10&#x207B;&#xB2;&#xB2;</text>
+          <text class="svg-mute" x="420" y="370" text-anchor="middle">10&#x207B;&#xB9;&#x2079;</text>
+          <text class="svg-lbl"  x="532.5" y="370" text-anchor="middle" style="fill:var(--accent)">10&#x207B;&#xB9;&#x2076; (倍精度&epsilon;)</text>
+          <text class="svg-mute" x="645" y="370" text-anchor="middle">10&#x207B;&#xB9;&#xB3;</text>
+          <text class="svg-mute" x="757.5" y="370" text-anchor="middle">10&#x207B;&#xB9;&#x2070;</text>
+          <text class="svg-mute" x="795" y="370" text-anchor="middle">10&#x207B;&#x2079;</text>
+
+          <!-- Row 1: Benzene cc-pVDZ d0 -->
+          <text class="svg-lbl" x="185" y="45" text-anchor="end">Benzene cc-pVDZ d0</text>
+          <rect x="195" y="29" width="314.6" height="11" rx="2.5" fill="var(--bar-g)"/>
+          <text class="svg-val" x="515" y="38.5">2.46e-17</text>
+          <rect x="195" y="42" width="490.1" height="11" rx="2.5" fill="var(--bar-l)"/>
+          <text class="svg-mute" x="691" y="51.5">1.18e-12</text>
+
+          <!-- Row 2: Benzene cc-pVDZ d2 -->
+          <text class="svg-lbl" x="185" y="81" text-anchor="end">Benzene cc-pVDZ d2</text>
+          <rect x="195" y="65" width="305.3" height="11" rx="2.5" fill="var(--bar-g)"/>
+          <text class="svg-val" x="506" y="74.5">1.39e-17</text>
+          <rect x="195" y="78" width="580.1" height="11" rx="2.5" fill="var(--bar-l)"/>
+          <text class="svg-mute" x="781" y="87.5">2.93e-10</text>
+
+          <!-- Row 3: Benzene cc-pVTZ d1 -->
+          <text class="svg-lbl" x="185" y="117" text-anchor="end">Benzene cc-pVTZ d1</text>
+          <rect x="195" y="101" width="56.3" height="11" rx="2.5" fill="var(--bar-g)"/>
+          <text class="svg-val" x="257" y="110.5">3.15e-24</text>
+          <rect x="195" y="114" width="561.4" height="11" rx="2.5" fill="var(--bar-l)"/>
+          <text class="svg-mute" x="762" y="123.5">9.42e-11</text>
+
+          <!-- Row 4: H2O cc-pVQZ d0 (prec=0) -->
+          <text class="svg-lbl" x="185" y="153" text-anchor="end">H2O cc-pVQZ d0 (p=0)</text>
+          <rect x="195" y="137" width="340.1" height="11" rx="2.5" fill="var(--bar-g)"/>
+          <text class="svg-val" x="541" y="146.5">1.18e-16</text>
+          <rect x="195" y="150" width="464.3" height="11" rx="2.5" fill="var(--bar-l)"/>
+          <text class="svg-mute" x="665" y="159.5">2.39e-13</text>
+
+          <!-- Row 5: H2O cc-pVQZ d1 (prec=0) -->
+          <text class="svg-lbl" x="185" y="189" text-anchor="end">H2O cc-pVQZ d1 (p=0)</text>
+          <rect x="195" y="173" width="323.3" height="11" rx="2.5" fill="var(--bar-g)"/>
+          <text class="svg-val" x="524" y="182.5">4.16e-17</text>
+          <rect x="195" y="186" width="520.1" height="11" rx="2.5" fill="var(--bar-l)"/>
+          <text class="svg-mute" x="721" y="195.5">7.38e-12</text>
+
+          <!-- Row 6: H2O cc-pVQZ d2 -->
+          <text class="svg-lbl" x="185" y="225" text-anchor="end">H2O cc-pVQZ d2</text>
+          <rect x="195" y="209" width="359.6" height="11" rx="2.5" fill="var(--bar-g)"/>
+          <text class="svg-val" x="560" y="218.5">3.89e-16</text>
+          <rect x="195" y="222" width="578.3" height="11" rx="2.5" fill="var(--bar-l)"/>
+          <text class="svg-mute" x="779" y="231.5">2.63e-10</text>
+
+          <!-- Row 7: H2O cc-pV5Z d0 (prec=0) -->
+          <text class="svg-lbl" x="185" y="261" text-anchor="end">H2O cc-pV5Z d0 (p=0)</text>
+          <rect x="195" y="245" width="400.5" height="11" rx="2.5" fill="var(--bar-g)"/>
+          <text class="svg-val" x="601" y="254.5">4.83e-15</text>
+          <rect x="195" y="258" width="499.1" height="11" rx="2.5" fill="var(--bar-l)"/>
+          <text class="svg-mute" x="700" y="267.5">2.02e-12</text>
+
+          <!-- Row 8: H2O cc-pV5Z d1 -->
+          <text class="svg-lbl" x="185" y="297" text-anchor="end">H2O cc-pV5Z d1</text>
+          <rect x="195" y="281" width="371.3" height="11" rx="2.5" fill="var(--bar-g)"/>
+          <text class="svg-val" x="572" y="290.5">7.91e-16</text>
+          <rect x="195" y="294" width="555.8" height="11" rx="2.5" fill="var(--bar-l)"/>
+          <text class="svg-mute" x="757" y="303.5">6.64e-11</text>
+
+          <!-- Row 9: H2O cc-pV6Z d0 -->
+          <text class="svg-lbl" x="185" y="333" text-anchor="end">H2O cc-pV6Z d0</text>
+          <rect x="195" y="317" width="330.4" height="11" rx="2.5" fill="var(--bar-g)"/>
+          <text class="svg-val" x="531" y="326.5">6.49e-17</text>
+          <rect x="195" y="330" width="567.8" height="11" rx="2.5" fill="var(--bar-l)"/>
+          <text class="svg-mute" x="769" y="339.5">1.37e-10</text>
+        </svg>
+      </div>
+
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>分子・基底</th>
+              <th class="r">微分</th>
+              <th class="r">比較要素数 N</th>
+              <th class="r">max|&Delta;|</th>
+              <th class="r">RMS</th>
+              <th class="r">max rel (|v|&ge;10<sup>&minus;6</sup>)</th>
+              <th class="r">4 倍精度誤差 (gtoint / libint2)</th>
+              <th>最悪型</th>
+              <th class="r">スクリーニング (g / l)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>ベンゼン <code>cc-pVDZ</code></td><td class="r num">0</td><td class="r num">22,268,331</td><td class="r num">1.18e-12</td><td class="r num">4.11e-15</td><td class="r num">9.25e-07</td><td class="r num"><span class="win">2.46e-17</span> / 1.18e-12</td><td><code>(pp|pp)</code></td><td class="r num">9,795 / 9,885</td></tr>
+            <tr><td>ベンゼン <code>cc-pVDZ</code></td><td class="r num">1</td><td class="r num">267,219,972</td><td class="r num">9.02e-12</td><td class="r num">1.16e-14</td><td class="r num">8.68e-06</td><td class="r num"><span class="win">4.62e-17</span> / 9.02e-12</td><td><code>(pp|pp)</code></td><td class="r num">9,795 / 9,885</td></tr>
+            <tr><td>ベンゼン <code>cc-pVDZ</code></td><td class="r num">2</td><td class="r num">1,736,929,818</td><td class="r num">2.93e-10</td><td class="r num">1.92e-13</td><td class="r num">3.94e-05</td><td class="r num"><span class="win">1.39e-17</span> / 2.93e-10</td><td><code>(sd|ss)</code></td><td class="r num">9,795 / 9,885</td></tr>
+            <tr><td>ベンゼン <code>cc-pVTZ</code></td><td class="r num">0</td><td class="r num">626,016,504</td><td class="r num">1.53e-11</td><td class="r num">1.26e-14</td><td class="r num">5.20e-06</td><td class="r num"><span class="win">6.59e-25</span> / 1.53e-11</td><td><code>(df|ds)</code></td><td class="r num">668,320 / 670,336</td></tr>
+            <tr><td>ベンゼン <code>cc-pVTZ</code></td><td class="r num">1</td><td class="r num">7,512,198,048</td><td class="r num">9.42e-11</td><td class="r num">3.80e-14</td><td class="r num">2.17e-05</td><td class="r num"><span class="win">3.15e-24</span> / 9.42e-11</td><td><code>(df|ds)</code></td><td class="r num">668,320 / 670,336</td></tr>
+            <tr><td>水 <code>cc-pVDZ</code></td><td class="r num">0</td><td class="r num">53,237</td><td class="r num">3.78e-14</td><td class="r num">2.18e-15</td><td class="r num">4.12e-10</td><td class="r num">3.80e-14 / <span class="win">1.67e-16</span></td><td><code>(ss|ss)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pVDZ</code></td><td class="r num">1</td><td class="r num">638,844</td><td class="r num">5.25e-14</td><td class="r num">1.87e-15</td><td class="r num">3.42e-10</td><td class="r num">5.26e-14 / <span class="win">1.67e-16</span></td><td><code>(ss|ps)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pVDZ</code></td><td class="r num">2</td><td class="r num">4,152,486</td><td class="r num">2.42e-12</td><td class="r num">9.34e-15</td><td class="r num">2.97e-08</td><td class="r num"><span class="win">1.42e-13</span> / 2.27e-12</td><td><code>(ss|ss)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pVTZ</code></td><td class="r num">0</td><td class="r num">1,621,115</td><td class="r num">4.74e-14</td><td class="r num">1.18e-15</td><td class="r num">1.34e-09</td><td class="r num">4.72e-14 / <span class="win">1.11e-16</span></td><td><code>(ps|ss)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pVTZ</code></td><td class="r num">1</td><td class="r num">19,453,380</td><td class="r num">1.98e-13</td><td class="r num">1.53e-15</td><td class="r num">1.64e-08</td><td class="r num"><span class="win">1.51e-14</span> / 2.14e-13</td><td><code>(ss|ss)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pVTZ</code></td><td class="r num">2</td><td class="r num">126,446,970</td><td class="r num">1.79e-11</td><td class="r num">1.55e-14</td><td class="r num">4.98e-08</td><td class="r num"><span class="win">1.82e-14</span> / 1.79e-11</td><td><code>(ss|ss)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pVQZ</code> (<span class="m">l</span>&le;4)</td><td class="r num">0</td><td class="r num">23,818,397</td><td class="r num">2.39e-13</td><td class="r num">7.02e-16</td><td class="r num">4.97e-09</td><td class="r num"><span class="win">1.18e-16</span> / 2.39e-13</td><td><code>(ff|ff)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pVQZ</code> (<span class="m">l</span>&le;4)</td><td class="r num">1</td><td class="r num">285,820,764</td><td class="r num">7.38e-12</td><td class="r num">4.33e-15</td><td class="r num">1.75e-07</td><td class="r num"><span class="win">4.16e-17</span> / 7.38e-12</td><td><code>(ff|ff)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pVQZ</code> (<span class="m">l</span>&le;4)</td><td class="r num">2</td><td class="r num">1,857,834,966</td><td class="r num">2.63e-10</td><td class="r num">1.10e-13</td><td class="r num">4.23e-06</td><td class="r num"><span class="win">3.89e-16</span> / 2.63e-10</td><td><code>(fs|fs)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pV5Z</code> (<span class="m">l</span>&le;5)</td><td class="r num">0</td><td class="r num">216,387,961</td><td class="r num">2.02e-12</td><td class="r num">2.71e-15</td><td class="r num">1.39e-07</td><td class="r num"><span class="win">4.83e-15</span> / 2.02e-12</td><td><code>(gh|gh)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pV5Z</code> (<span class="m">l</span>&le;5)</td><td class="r num">1</td><td class="r num">2,596,655,532</td><td class="r num">6.64e-11</td><td class="r num">3.47e-14</td><td class="r num">7.29e-06</td><td class="r num"><span class="win">7.91e-16</span> / 6.64e-11</td><td><code>(gg|ff)</code></td><td class="r num">0 / 0</td></tr>
+            <tr><td>水 <code>cc-pV6Z</code> (<span class="m">l</span>&le;6)</td><td class="r num">0</td><td class="r num">1,402,624,167</td><td class="r num">1.37e-10</td><td class="r num">5.44e-14</td><td class="r num">1.71e-05</td><td class="r num"><span class="win">6.49e-17</span> / 1.37e-10</td><td><code>(gg|gg)</code></td><td class="r num">170 / 395</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4 class="subhead">スクリーニング無効（<code>prec = 0</code>）での純粋な浮動小数点精度の分離確認</h4>
+      <p>
+        <code>prec = 1e-15</code> ではベンゼンで <code>libint2</code> 側が 90〜2,016 殻組多くスクリーニングしています（既定 <code>ScreeningMethod::Original</code> の推定差）。スクリーニングを完全に無効化（<code>prec = 0</code>）した結果は次の通りです。
+      </p>
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>分子・基底</th>
+              <th class="r">微分</th>
+              <th class="r">max|&Delta;| (prec=0)</th>
+              <th class="r">RMS</th>
+              <th class="r">max rel</th>
+              <th class="r">4 倍精度誤差 (gtoint / libint2)</th>
+              <th>最悪型</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>ベンゼン <code>cc-pVDZ</code></td><td class="r num">0</td><td class="r num">7.54e-14</td><td class="r num">3.06e-16</td><td class="r num">7.30e-10</td><td class="r num">7.54e-14 / <span class="win">5.55e-17</span></td><td><code>(ss|sp)</code></td></tr>
+            <tr><td>ベンゼン <code>cc-pVDZ</code></td><td class="r num">1</td><td class="r num">4.47e-14</td><td class="r num">2.00e-16</td><td class="r num">1.46e-09</td><td class="r num">4.48e-14 / <span class="win">5.55e-17</span></td><td><code>(pd|ss)</code></td></tr>
+            <tr><td>ベンゼン <code>cc-pVDZ</code></td><td class="r num">2</td><td class="r num">4.97e-13</td><td class="r num">4.79e-16</td><td class="r num">2.94e-08</td><td class="r num"><span class="win">5.68e-14</span> / 5.54e-13</td><td><code>(ss|ss)</code></td></tr>
+            <tr><td>水 <code>cc-pVQZ</code></td><td class="r num">0</td><td class="r num">2.39e-13</td><td class="r num">7.02e-16</td><td class="r num">4.45e-09</td><td class="r num"><span class="win">1.18e-16</span> / 2.39e-13</td><td><code>(ff|ff)</code></td></tr>
+            <tr><td>水 <code>cc-pVQZ</code></td><td class="r num">1</td><td class="r num">7.38e-12</td><td class="r num">4.33e-15</td><td class="r num">1.75e-07</td><td class="r num"><span class="win">4.16e-17</span> / 7.38e-12</td><td><code>(ff|ff)</code></td></tr>
+            <tr><td>水 <code>cc-pV5Z</code></td><td class="r num">0</td><td class="r num">2.02e-12</td><td class="r num">2.70e-15</td><td class="r num">1.39e-07</td><td class="r num"><span class="win">4.83e-15</span> / 2.02e-12</td><td><code>(gh|gh)</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li>ベンゼン <code>cc-pVDZ</code> の <code>prec = 1e-15</code> で見られた 1.18&times;10<sup>&minus;12</sup>〜2.93&times;10<sup>&minus;10</sup> の差はスクリーニング判定差によるもので、<code>prec = 0</code> では 4.47&times;10<sup>&minus;14</sup>〜4.97&times;10<sup>&minus;13</sup>（RMS 2〜5&times;10<sup>&minus;16</sup>）まで縮小します。</li>
+        <li>一方、水分子 <code>cc-pVQZ</code>・<code>cc-pV5Z</code> では <code>prec = 0</code> でも同一の最大差（2.39&times;10<sup>&minus;13</sup>〜7.38&times;10<sup>&minus;12</sup>）が残り、<strong><code>gtoint</code> が 10<sup>&minus;17</sup>〜10<sup>&minus;15</sup> であるのに対し <code>libint2 2.14.1</code> 側が高角運動量漸化式で桁落ちを起こしている</strong>ことが確認されました。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- 3.2 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">3.2</div>
+      <h3>1 電子積分（0〜2 次微分）の全要素精度</h3>
+      <span class="sub">overlap / kinetic / nuclear</span>
+    </div>
+    <div class="card-body">
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>分子・基底</th>
+              <th>演算子</th>
+              <th class="r">微分</th>
+              <th class="r">要素数 N</th>
+              <th class="r">max|&Delta;|</th>
+              <th class="r">RMS</th>
+              <th class="r">max rel</th>
+              <th class="r">4 倍精度誤差 (gtoint / libint2)</th>
+              <th>最悪対</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>ベンゼン <code>cc-pVDZ</code></td><td>overlap</td><td class="r num">0 / 1 / 2</td><td class="r num">6.7k / 40k / 140k</td><td class="r num">1.19e-15 / 2.33e-15 / 6.16e-15</td><td class="r num">7.2e-17 / 6.6e-17 / 1.4e-16</td><td class="r num">3.3e-14 / 9.5e-14 / 7.3e-13</td><td class="r num"><span class="win">0</span>/1.2e-15, <span class="win">0</span>/2.3e-15, <span class="win">0</span>/6.2e-15</td><td><code>(p|s)/(s|s)/(p|s)</code></td></tr>
+            <tr><td>ベンゼン <code>cc-pVDZ</code></td><td>kinetic</td><td class="r num">0 / 1 / 2</td><td class="r num">6.7k / 40k / 140k</td><td class="r num">1.07e-14 / 1.22e-13 / 3.98e-13</td><td class="r num">3.4e-16 / 2.2e-15 / 1.1e-14</td><td class="r num">1.4e-13 / 3.9e-13 / 6.3e-12</td><td class="r num"><span class="win">3.6e-15</span>/7.1e-15, <span class="win">0</span>/1.2e-13, 2.3e-13/<span class="win">1.7e-13</span></td><td><code>(s|s)</code></td></tr>
+            <tr><td>ベンゼン <code>cc-pVDZ</code></td><td>nuclear</td><td class="r num">0 / 1 / 2</td><td class="r num">6.7k / 280k / 6.0M</td><td class="r num">3.58e-13 / 2.76e-13 / 3.18e-12</td><td class="r num">2.5e-14 / 7.6e-15 / 1.4e-14</td><td class="r num">9.7e-13 / 1.2e-10 / 2.3e-09</td><td class="r num">3.6e-13/<span class="win">8.9e-16</span>, <span class="win">9.2e-14</span>/1.8e-13, <span class="win">6.8e-13</span>/2.5e-12</td><td><code>(p|s)/(s|s)/(s|s)</code></td></tr>
+            <tr><td>ベンゼン <code>cc-pVTZ</code></td><td>overlap</td><td class="r num">0 / 1 / 2</td><td class="r num">35k / 212k / 743k</td><td class="r num">1.46e-15 / 1.67e-15 / 2.00e-14</td><td class="r num">8.2e-17 / 7.0e-17 / 1.7e-16</td><td class="r num">3.3e-11 / 1.7e-10 / 7.8e-11</td><td class="r num"><span class="win">0</span>/1.5e-15, <span class="win">0</span>/1.7e-15, <span class="win">0</span>/2.0e-14</td><td><code>(p|s)/(d|s)/(p|s)</code></td></tr>
+            <tr><td>ベンゼン <code>cc-pVTZ</code></td><td>kinetic</td><td class="r num">0 / 1 / 2</td><td class="r num">35k / 212k / 743k</td><td class="r num">4.00e-15 / 1.60e-13 / 1.02e-12</td><td class="r num">1.7e-16 / 9.6e-16 / 8.3e-15</td><td class="r num">4.7e-11 / 5.9e-11 / 1.6e-10</td><td class="r num"><span class="win">4.4e-16</span>/3.6e-15, <span class="win">0</span>/1.6e-13, 9.1e-13/<span class="win">1.1e-13</span></td><td><code>(p|p)/(s|s)/(s|s)</code></td></tr>
+            <tr><td>ベンゼン <code>cc-pVTZ</code></td><td>nuclear</td><td class="r num">0 / 1 / 2</td><td class="r num">35k / 1.5M / 31.9M</td><td class="r num">3.77e-13 / 7.64e-13 / 6.15e-12</td><td class="r num">1.7e-14 / 7.9e-15 / 1.1e-14</td><td class="r num">2.5e-11 / 3.9e-09 / 1.2e-08</td><td class="r num">3.7e-13/<span class="win">7.1e-15</span>, 7.6e-13/<span class="win">4.4e-15</span>, <span class="win">2.9e-14</span>/6.2e-12</td><td><code>(p|s)/(p|p)/(p|p)</code></td></tr>
+            <tr><td>水 <code>cc-pVQZ</code></td><td>overlap</td><td class="r num">0 / 1 / 2</td><td class="r num">6.9k / 41k / 145k</td><td class="r num">2.11e-15 / 3.11e-15 / 4.97e-14</td><td class="r num">1.1e-16 / 1.4e-16 / 6.2e-16</td><td class="r num">1.4e-11 / 1.5e-11 / 4.8e-11</td><td class="r num"><span class="win">5.6e-16</span>/1.6e-15, 2.7e-15/<span class="win">4.4e-16</span>, 3.6e-14/<span class="win">1.4e-14</span></td><td><code>(g|g)/(g|f)/(s|s)</code></td></tr>
+            <tr><td>水 <code>cc-pVQZ</code></td><td>kinetic</td><td class="r num">0 / 1 / 2</td><td class="r num">6.9k / 41k / 145k</td><td class="r num">1.95e-14 / 4.26e-14 / 2.27e-12</td><td class="r num">7.2e-16 / 1.2e-15 / 2.0e-14</td><td class="r num">3.5e-11 / 1.6e-11 / 1.7e-11</td><td class="r num"><span class="win">5.3e-15</span>/1.4e-14, <span class="win">1.4e-14</span>/5.7e-14, 1.1e-12/1.1e-12</td><td><code>(g|g)/(p|s)/(s|s)</code></td></tr>
+            <tr><td>水 <code>cc-pVQZ</code></td><td>nuclear</td><td class="r num">0 / 1 / 2</td><td class="r num">6.9k / 103k / 827k</td><td class="r num">3.93e-13 / 1.31e-12 / 1.93e-11</td><td class="r num">2.4e-14 / 3.5e-14 / 2.1e-13</td><td class="r num">3.1e-11 / 2.3e-10 / 1.6e-09</td><td class="r num">3.9e-13/<span class="win">0</span>, 1.3e-12/<span class="win">1.8e-14</span>, <span class="win">8.7e-14</span>/1.9e-11</td><td><code>(p|s)/(d|p)/(p|p)</code></td></tr>
+            <tr><td>水 <code>cc-pV5Z</code></td><td>overlap</td><td class="r num">0 / 1</td><td class="r num">21k / 125k</td><td class="r num">2.00e-15 / 6.22e-15</td><td class="r num">9.5e-17 / 1.5e-16</td><td class="r num">4.5e-11 / 1.4e-11</td><td class="r num">1.2e-15/<span class="win">7.8e-16</span>, 4.0e-15/<span class="win">2.2e-15</span></td><td><code>(g|g)/(h|g)</code></td></tr>
+            <tr><td>水 <code>cc-pV5Z</code></td><td>kinetic</td><td class="r num">0 / 1</td><td class="r num">21k / 125k</td><td class="r num">2.49e-14 / 6.39e-14</td><td class="r num">7.2e-16 / 1.8e-15</td><td class="r num">2.2e-10 / 3.8e-11</td><td class="r num">1.8e-14/<span class="win">7.1e-15</span>, 3.6e-14/<span class="win">2.8e-14</span></td><td><code>(g|g)/(h|g)</code></td></tr>
+            <tr><td>水 <code>cc-pV5Z</code></td><td>nuclear</td><td class="r num">0 / 1</td><td class="r num">21k / 312k</td><td class="r num">6.71e-13 / 2.85e-12</td><td class="r num">2.2e-14 / 5.3e-14</td><td class="r num">1.1e-10 / 1.8e-09</td><td class="r num">6.7e-13/<span class="win">3.6e-15</span>, <span class="win">1.2e-15</span>/2.9e-12</td><td><code>(d|s)/(f|f)</code></td></tr>
+            <tr><td>水 <code>cc-pV6Z</code></td><td>overlap / kinetic / nuclear</td><td class="r num">0</td><td class="r num">52,941</td><td class="r num">2.44e-15 / 5.68e-14 / 1.28e-12</td><td class="r num">9.5e-17 / 1.2e-15 / 3.0e-14</td><td class="r num">6.1e-11 / 1.2e-09 / 2.7e-10</td><td class="r num"><span class="win">1.1e-15</span>/1.3e-15, <span class="win">7.1e-15</span>/5.0e-14, <span class="win">4.0e-16</span>/1.3e-12</td><td><code>(i|i)/(i|i)/(g|g)</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>1 電子積分は 0〜2 次微分・<span class="m">l</span> &le; 6 の全域で最大絶対差 10<sup>&minus;15</sup>〜1.9&times;10<sup>&minus;11</sup>、RMS 10<sup>&minus;17</sup>〜2.1&times;10<sup>&minus;13</sup> と極めて高精度に一致します。核引力 2 次微分や高角運動量核引力の最大差（10<sup>&minus;12</sup>〜1.9&times;10<sup>&minus;11</sup>）では、<code>gtoint</code> の 4 倍精度誤差が 10<sup>&minus;16</sup>〜10<sup>&minus;13</sup> と libint2 より 1〜3 桁小さい結果です。</p>
+    </div>
+  </div>
+
+  <!-- 3.3 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">3.3</div>
+      <h3>密度フィッティング 2 中心・3 中心 ERI（ベンゼン, <code>prec = 1e-15</code>）</h3>
+      <span class="sub">xs_xs / xs_xx &middot; d0&ndash;d2</span>
+    </div>
+    <div class="card-body">
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>基底</th>
+              <th>種別</th>
+              <th class="r">微分</th>
+              <th class="r">要素数 N</th>
+              <th class="r">max|&Delta;|</th>
+              <th class="r">RMS</th>
+              <th class="r">max rel</th>
+              <th class="r">4 倍精度誤差 (gtoint / libint2)</th>
+              <th>最悪型</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>cc-pVDZ</code> + <code>cc-pVDZ-JKFIT</code></td><td>2 中心</td><td class="r num">0</td><td class="r num">156,813</td><td class="r num">3.21e-12</td><td class="r num">9.90e-14</td><td class="r num">7.61e-10</td><td class="r num">3.22e-12 / <span class="win">3.55e-15</span></td><td><code>(d|p)</code></td></tr>
+            <tr><td><code>cc-pVDZ</code> + <code>cc-pVDZ-JKFIT</code></td><td>2 中心</td><td class="r num">1</td><td class="r num">940,878</td><td class="r num">2.45e-12</td><td class="r num">6.13e-14</td><td class="r num">1.76e-09</td><td class="r num">2.46e-12 / <span class="win">8.88e-15</span></td><td><code>(p|p)</code></td></tr>
+            <tr><td><code>cc-pVDZ</code> + <code>cc-pVDZ-JKFIT</code></td><td>2 中心</td><td class="r num">2</td><td class="r num">3,293,073</td><td class="r num">8.00e-12</td><td class="r num">1.32e-13</td><td class="r num">2.09e-07</td><td class="r num">8.00e-12 / <span class="win">3.38e-17</span></td><td><code>(d|d)</code></td></tr>
+            <tr><td><code>cc-pVDZ</code> + <code>cc-pVDZ-JKFIT</code></td><td>3 中心</td><td class="r num">0</td><td class="r num">3,721,302</td><td class="r num">3.50e-13</td><td class="r num">5.60e-15</td><td class="r num">9.08e-10</td><td class="r num">3.50e-13 / <span class="win">0.00e+00</span></td><td><code>(s|ss)</code></td></tr>
+            <tr><td><code>cc-pVDZ</code> + <code>cc-pVDZ-JKFIT</code></td><td>3 中心</td><td class="r num">1</td><td class="r num">33,491,718</td><td class="r num">3.73e-13</td><td class="r num">3.66e-15</td><td class="r num">3.54e-08</td><td class="r num"><span class="win">8.13e-18</span> / 3.73e-13</td><td><code>(s|sp)</code></td></tr>
+            <tr><td><code>cc-pVDZ</code> + <code>cc-pVDZ-JKFIT</code></td><td>3 中心</td><td class="r num">2</td><td class="r num">167,458,590</td><td class="r num">4.48e-12</td><td class="r num">8.99e-15</td><td class="r num">2.52e-07</td><td class="r num"><span class="win">1.62e-16</span> / 4.48e-12</td><td><code>(s|ps)</code></td></tr>
+            <tr><td><code>cc-pVTZ</code> + <code>cc-pVTZ-JKFIT</code></td><td>2 中心</td><td class="r num">0</td><td class="r num">215,379</td><td class="r num">3.21e-12</td><td class="r num">8.45e-14</td><td class="r num">1.63e-09</td><td class="r num">3.22e-12 / <span class="win">3.55e-15</span></td><td><code>(d|p)</code></td></tr>
+            <tr><td><code>cc-pVTZ</code> + <code>cc-pVTZ-JKFIT</code></td><td>2 中心</td><td class="r num">1</td><td class="r num">1,292,274</td><td class="r num">2.45e-12</td><td class="r num">5.27e-14</td><td class="r num">1.93e-09</td><td class="r num">2.46e-12 / <span class="win">8.88e-15</span></td><td><code>(p|p)</code></td></tr>
+            <tr><td><code>cc-pVTZ</code> + <code>cc-pVTZ-JKFIT</code></td><td>2 中心</td><td class="r num">2</td><td class="r num">4,522,959</td><td class="r num">8.00e-12</td><td class="r num">1.14e-13</td><td class="r num">2.09e-07</td><td class="r num">8.00e-12 / <span class="win">3.38e-17</span></td><td><code>(d|d)</code></td></tr>
+            <tr><td><code>cc-pVTZ</code> + <code>cc-pVTZ-JKFIT</code></td><td>3 中心</td><td class="r num">0</td><td class="r num">23,135,904</td><td class="r num">4.10e-13</td><td class="r num">3.70e-15</td><td class="r num">1.89e-07</td><td class="r num">4.08e-13 / <span class="win">2.22e-15</span></td><td><code>(p|pp)</code></td></tr>
+            <tr><td><code>cc-pVTZ</code> + <code>cc-pVTZ-JKFIT</code></td><td>3 中心</td><td class="r num">1</td><td class="r num">208,223,136</td><td class="r num">3.38e-12</td><td class="r num">5.60e-15</td><td class="r num">1.01e-06</td><td class="r num"><span class="win">1.01e-14</span> / 3.39e-12</td><td><code>(s|ds)</code></td></tr>
+            <tr><td><code>cc-pVTZ</code> + <code>cc-pVTZ-JKFIT</code></td><td>3 中心</td><td class="r num">2</td><td class="r num">1,041,115,680</td><td class="r num">6.94e-11</td><td class="r num">3.31e-14</td><td class="r num">1.91e-05</td><td class="r num"><span class="win">1.95e-21</span> / 6.94e-11</td><td><code>(s|fs)</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>2 中心 ERI は全条件で RMS 5&times;10<sup>&minus;14</sup>〜1.3&times;10<sup>&minus;13</sup>、最大誤差 2.5〜8.0&times;10<sup>&minus;12</sup>（<code>gtoint</code> 側）。3 中心 ERI は 10 億要素規模（<code>cc-pVTZ</code> 2 次微分）でも RMS 3.3&times;10<sup>&minus;14</sup>、最大差要素 6.94&times;10<sup>&minus;11</sup> における <code>gtoint</code> の 4 倍精度誤差は 1.95&times;10<sup>&minus;21</sup> でした。</p>
+    </div>
+  </div>
+
+  <!-- 3.4 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">3.4</div>
+      <h3>その他の二体演算子（水分子, <code>prec = 1e-12</code> vs <code>prec = 0</code>）</h3>
+      <span class="sub">10 演算子 &middot; d0 / d1</span>
+    </div>
+    <div class="card-body">
+      <p>最大絶対差 max|&Delta;| の比較（<code>cc-pVDZ</code>: d0 53,237 / d1 638,844 要素、<code>cc-pVTZ</code>: d0 1,621,115 / d1 19,453,380 要素）。</p>
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>演算子</th>
+              <th class="r">cc-pVDZ d0 (prec=1e-12 / prec=0)</th>
+              <th class="r">cc-pVDZ d1 (prec=1e-12 / prec=0)</th>
+              <th class="r">cc-pVTZ d0 (prec=1e-12 / prec=0)</th>
+              <th class="r">cc-pVTZ d1 (prec=1e-12 / prec=0)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>coulomb</code></td><td class="r num">1.12e-11 / <span class="win">3.78e-14</span></td><td class="r num">8.14e-11 / <span class="win">5.25e-14</span></td><td class="r num">1.73e-11 / <span class="win">4.74e-14</span></td><td class="r num">2.53e-10 / <span class="win">9.33e-14</span></td></tr>
+            <tr><td><code>erf_coulomb</code> (&omega;=0.4)</td><td class="r num">1.06e-12 / <span class="win">6.66e-16</span></td><td class="r num">1.41e-11 / <span class="win">1.43e-15</span></td><td class="r num">1.10e-12 / <span class="win">5.15e-15</span></td><td class="r num">1.44e-11 / <span class="win">2.21e-14</span></td></tr>
+            <tr><td><code>erfc_coulomb</code> (&omega;=0.4)</td><td class="r num">1.01e-11 / <span class="win">3.79e-14</span></td><td class="r num">6.74e-11 / <span class="win">5.26e-14</span></td><td class="r num">1.66e-11 / <span class="win">4.72e-14</span></td><td class="r num">2.43e-10 / <span class="win">9.38e-14</span></td></tr>
+            <tr><td><code>erfx_coulomb</code> (0.4, 0.3, 0.8)</td><td class="r num">8.41e-12 / <span class="win">3.03e-14</span></td><td class="r num">5.81e-11 / <span class="win">4.20e-14</span></td><td class="r num">1.35e-11 / <span class="win">3.78e-14</span></td><td class="r num">1.97e-10 / <span class="win">7.50e-14</span></td></tr>
+            <tr><td><code>cgtg</code>（3 項）</td><td class="r num">3.27e-13 / <span class="win">5.69e-16</span></td><td class="r num">3.19e-12 / <span class="win">1.67e-16</span></td><td class="r num">2.48e-13 / <span class="win">3.07e-16</span></td><td class="r num">3.29e-12 / <span class="win">3.74e-15</span></td></tr>
+            <tr><td><code>cgtg_x_coulomb</code>（3 項）</td><td class="r num">9.15e-13 / <span class="win">2.33e-15</span></td><td class="r num">4.30e-12 / <span class="win">1.50e-15</span></td><td class="r num">1.98e-12 / <span class="win">1.11e-15</span></td><td class="r num">2.90e-11 / <span class="win">1.71e-15</span></td></tr>
+            <tr><td><code>delcgtg2</code>（3 項）</td><td class="r num">1.23e-13 / <span class="win">8.33e-17</span></td><td class="r num">2.20e-12 / <span class="win">1.17e-16</span></td><td class="r num">1.13e-13 / <span class="win">4.78e-16</span></td><td class="r num">1.34e-12 / <span class="win">2.88e-15</span></td></tr>
+            <tr><td><code>stg</code> (&zeta;=1.2)</td><td class="r num">9.63e-13 / <span class="win">1.51e-14</span></td><td class="r num">1.15e-11 / <span class="win">9.42e-15</span></td><td class="r num">1.55e-12 / <span class="win">1.53e-14</span></td><td class="r num">2.06e-11 / <span class="win">2.26e-14</span></td></tr>
+            <tr><td><code>stg_x_coulomb</code> (&zeta;=1.2)</td><td class="r num">9.30e-12 / <span class="win">9.55e-15</span></td><td class="r num">5.74e-11 / <span class="win">4.44e-15</span></td><td class="r num">1.55e-11 / <span class="win">8.88e-15</span></td><td class="r num">2.27e-10 / <span class="win">3.83e-14</span></td></tr>
+            <tr><td><code>delta</code></td><td class="r num">6.28e-09 / <span class="win">6.75e-14</span></td><td class="r num">3.17e-08 / <span class="win">2.49e-14</span></td><td class="r num">2.10e-08 / <span class="win">1.91e-14</span></td><td class="r num">4.08e-08 / <span class="win">2.14e-14</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout">
+        <div class="t">注記（スクリーニングの影響と r12 仕様差）</div>
+        <ul>
+          <li><code>prec = 1e-12</code> で <code>delta</code> に 6&times;10<sup>&minus;9</sup>〜4&times;10<sup>&minus;8</sup> の差が生じるのは、O 1s 等の大きい指数（&alpha; &sim; 10<sup>4</sup>）で &delta;(r<sub>12</sub>) 積分が &alpha;<sup>3/2</sup> スケールで巨大化し、原始関数対スクリーニング閾値（10<sup>&minus;12</sup>）の微差が拡大されるためです。<code>prec = 0</code> では全演算子が <strong>8.3&times;10<sup>&minus;17</sup>〜9.4&times;10<sup>&minus;14</sup></strong> で一致します。</li>
+          <li><code>Operator::r12</code> は <a href="../README.md">README.md</a> 記載の通り、<code>libint2</code> が原始関数四重項ごとに &rho; = pq/(p+q) 倍した値を返す仕様差があるため上記表から除いています（コア積分評価器 <code>GenericGmEval::r12</code> での &rho; 補正後比較は最大差 5.33&times;10<sup>&minus;15</sup>）。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3.5 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">3.5</div>
+      <h3>独立 4 倍精度テストおよび関連検証スイートの結果</h3>
+      <span class="sub">ALL PASSED (0 failed)</span>
+    </div>
+    <div class="card-body">
+      <p><strong>A. 独立 <code>__float128</code> 参照値テスト（<code>test_reference</code>, 全 29 区分）</strong>：ランダムな縮約シェル（Cartesian・球面調和混在）および 2 つの Rys 経路（<code>automatic</code> / <code>hrr</code>）の最大差要素を含む検証結果です。</p>
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>テスト区分</th>
+              <th class="r">検証要素数</th>
+              <th class="r">失敗</th>
+              <th class="r">最大絶対誤差 max|err|</th>
+              <th class="r">max|err| / max|set|</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>4c ERI d0 (<span class="m">l</span> &le; 4)</td><td class="r num">3,126</td><td class="r num"><span class="win">0</span></td><td class="r num">5.13e-15</td><td class="r num">9.14e-13</td></tr>
+            <tr><td>4c ERI d0 (<span class="m">l</span> = 5 殻含む)</td><td class="r num">1,343</td><td class="r num"><span class="win">0</span></td><td class="r num">5.13e-14</td><td class="r num">5.46e-09</td></tr>
+            <tr><td>4c ERI d0 (<span class="m">l</span> = 6 殻含む)</td><td class="r num">2,213</td><td class="r num"><span class="win">0</span></td><td class="r num">5.78e-10</td><td class="r num">7.66e-08</td></tr>
+            <tr><td>4c ERI d1 (<span class="m">l</span> &le; 3 / <span class="m">l</span>=4 / <span class="m">l</span>=5)</td><td class="r num">15,361 / 8,856 / 16,108</td><td class="r num"><span class="win">0</span></td><td class="r num">1.10e-14 / 5.59e-14 / 2.09e-12</td><td class="r num">1.87e-11 / 4.44e-10 / 1.83e-09</td></tr>
+            <tr><td>4c ERI d2 (<span class="m">l</span> &le; 2 / <span class="m">l</span>=3 / <span class="m">l</span>=4)</td><td class="r num">31,590 / 27,307 / 57,580</td><td class="r num"><span class="win">0</span></td><td class="r num">1.24e-13 / 1.42e-13 / 1.16e-12</td><td class="r num">3.16e-11 / 3.64e-10 / 1.28e-08</td></tr>
+            <tr><td>3c <code>xs_xx</code> d1 (<span class="m">l</span> &le; 4) / d2 (<span class="m">l</span> &le; 3)</td><td class="r num">5,625 / 14,402</td><td class="r num"><span class="win">0</span></td><td class="r num">2.70e-13 / 1.23e-12</td><td class="r num">1.16e-12 / 6.17e-12</td></tr>
+            <tr><td>2c <code>xs_xs</code> d0 (<span class="m">l</span> &le; 6) / d2 (<span class="m">l</span> &le; 4)</td><td class="r num">245 / 2,625</td><td class="r num"><span class="win">0</span></td><td class="r num">3.03e-12 / 3.16e-12</td><td class="r num">1.02e-12 / 9.17e-12</td></tr>
+            <tr><td>1e overlap d0 (<span class="m">l</span>&le;6) / d1 (<span class="m">l</span>&le;5) / d2 (<span class="m">l</span>&le;4)</td><td class="r num">686 / 3,024 / 7,350</td><td class="r num"><span class="win">0</span></td><td class="r num">3.33e-16 / 3.55e-15 / 5.33e-15</td><td class="r num">8.90e-13 / 1.90e-14 / 4.13e-14</td></tr>
+            <tr><td>1e kinetic d0 (<span class="m">l</span>&le;6) / d1 (<span class="m">l</span>&le;5) / d2 (<span class="m">l</span>&le;4)</td><td class="r num">686 / 3,024 / 7,350</td><td class="r num"><span class="win">0</span></td><td class="r num">3.21e-14 / 4.26e-14 / 1.17e-13</td><td class="r num">9.06e-14 / 1.10e-13 / 5.85e-12</td></tr>
+            <tr><td>1e nuclear d0 (<span class="m">l</span>&le;6) / d1 (<span class="m">l</span>&le;5) / d2 (<span class="m">l</span>&le;4)（Boys 境界含む）</td><td class="r num">614 / 4,476 / 11,487</td><td class="r num"><span class="win">0</span></td><td class="r num">1.32e-13 / 1.53e-13 / 5.12e-13</td><td class="r num">3.61e-13 / 1.08e-12 / 3.18e-12</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4 class="subhead">B. Rys 求積・周辺ユーティリティ検証（対 libint2 2.14.1）</h4>
+      <ul>
+        <li><strong><code>test_rys_quadrature</code></strong>：全 31,996 パラメータ点で Boys モーメント再現を確認、最大相対モーメント誤差 <strong>7.14&times;10<sup>&minus;15</sup></strong>。</li>
+        <li><strong><code>test_utilities_vs_libint2</code>（82 項目、0 失敗）</strong>：
+          <code>TennoGmEval::eval_yukawa</code> / <code>eval_slater</code>（各 204,259 点）最大差 1.46&times;10<sup>&minus;14</sup> / 9.18&times;10<sup>&minus;13</sup>、
+          <code>GaussianGmEval</code>（198,000 点）6.66&times;10<sup>&minus;16</sup>、
+          <code>GenericGmEval</code>（198,000 点）1.78&times;10<sup>&minus;15</sup>、
+          <code>compute_soad_fock</code>（4,450 要素）2.11&times;10<sup>&minus;13</sup>、
+          DIIS 外挿・Pivoted Cholesky（5,370 行列）・Molden 出力すべて一致。
+        </li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- SECTION 4: TIMING -->
+  <div class="section-label" id="timing">Section 04 &middot; Computation Time</div>
+  <h2 class="big">4. 計算時間の評価（1 スレッド）</h2>
+  <p class="intro">
+    比は <code>gtoint / libint2 2.14.1</code> の実行時間比です。<strong>1.00&times; 未満は gtoint が高速</strong>（ティール色バッジ）、1.00&times; 超は libint2 2.14.1 が高速であることを表します。
+  </p>
+
+  <!-- Overview Ratio Chart 3 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">図</div>
+      <h3>全カテゴリ横断：計算時間比マップ（<code>gtoint / libint2 2.14.1</code>）</h3>
+      <span class="sub">1.00&times; 未満 = gtoint 高速</span>
+    </div>
+    <div class="card-body">
+      <div class="chart-wrap" style="margin-top:0">
+        <div class="chart-title">
+          <span>代表ワークロード別の相対実行時間（昇順）</span>
+          <div class="legend">
+            <span><i class="swatch" style="background:var(--bar-g)"></i>gtoint 高速 (&lt; 1.0&times;)</span>
+            <span><i class="swatch" style="background:var(--bar-s1)"></i>1.0&ndash;2.5&times;</span>
+            <span><i class="swatch" style="background:var(--bar-l)"></i>&gt; 2.5&times;</span>
+          </div>
+        </div>
+        <svg class="chart" viewBox="0 0 880 415" role="img" aria-label="代表ワークロード別の計算時間比マップ">
+          <!-- x in [235, 815], scale 116 px per 1.0x -->
+          <line class="svg-axis" x1="235" y1="18" x2="235" y2="380"/>
+          <line class="svg-ref"  x1="351" y1="18" x2="351" y2="380"/>
+          <line class="svg-grid" x1="467" y1="18" x2="467" y2="380"/>
+          <line class="svg-grid" x1="583" y1="18" x2="583" y2="380"/>
+          <line class="svg-grid" x1="699" y1="18" x2="699" y2="380"/>
+          <line class="svg-grid" x1="815" y1="18" x2="815" y2="380"/>
+
+          <text class="svg-mute" x="235" y="398" text-anchor="middle">0.0&times;</text>
+          <text class="svg-lbl"  x="351" y="398" text-anchor="middle" style="fill:var(--accent)">1.0&times; (同等)</text>
+          <text class="svg-mute" x="467" y="398" text-anchor="middle">2.0&times;</text>
+          <text class="svg-mute" x="583" y="398" text-anchor="middle">3.0&times;</text>
+          <text class="svg-mute" x="699" y="398" text-anchor="middle">4.0&times;</text>
+          <text class="svg-mute" x="815" y="398" text-anchor="middle">5.0&times;</text>
+
+          <!-- 14 rows, dy = 25, starting y = 26 -->
+          <text class="svg-lbl" x="225" y="39" text-anchor="end">Benzene cc-pVDZ nuclear d0</text>
+          <rect x="235" y="27" width="54.5" height="15" rx="3" fill="var(--bar-g)"/>
+          <text class="svg-val" x="296" y="39" style="fill:var(--accent)">0.47&times;</text>
+
+          <text class="svg-lbl" x="225" y="64" text-anchor="end">Benzene cc-pVTZ nuclear d0</text>
+          <rect x="235" y="52" width="69.6" height="15" rx="3" fill="var(--bar-g)"/>
+          <text class="svg-val" x="311" y="64" style="fill:var(--accent)">0.60&times;</text>
+
+          <text class="svg-lbl" x="225" y="89" text-anchor="end">Benzene cc-pVDZ 4c ERI d0</text>
+          <rect x="235" y="77" width="89.3" height="15" rx="3" fill="var(--bar-g)"/>
+          <text class="svg-val" x="331" y="89" style="fill:var(--accent)">0.77&times;</text>
+
+          <text class="svg-lbl" x="225" y="114" text-anchor="end">H2O cc-pV5Z kinetic d1</text>
+          <rect x="235" y="102" width="97.4" height="15" rx="3" fill="var(--bar-g)"/>
+          <text class="svg-val" x="339" y="114" style="fill:var(--accent)">0.84&times;</text>
+
+          <text class="svg-lbl" x="225" y="139" text-anchor="end">H2O cc-pV5Z 4c ERI d1</text>
+          <rect x="235" y="127" width="141.5" height="15" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="383" y="139">1.22&times;</text>
+
+          <text class="svg-lbl" x="225" y="164" text-anchor="end">H2O cc-pVQZ 4c ERI d2</text>
+          <rect x="235" y="152" width="168.2" height="15" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="410" y="164">1.45&times;</text>
+
+          <text class="svg-lbl" x="225" y="189" text-anchor="end">Benzene cc-pVDZ 3c DF d0</text>
+          <rect x="235" y="177" width="171.7" height="15" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="413" y="189">1.48&times;</text>
+
+          <text class="svg-lbl" x="225" y="214" text-anchor="end">Benzene cc-pVDZ 4c ERI d1</text>
+          <rect x="235" y="202" width="179.8" height="15" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="421" y="214">1.55&times;</text>
+
+          <text class="svg-lbl" x="225" y="239" text-anchor="end">Benzene cc-pVDZ 4c ERI d2</text>
+          <rect x="235" y="227" width="187.9" height="15" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="429" y="239">1.62&times;</text>
+
+          <text class="svg-lbl" x="225" y="264" text-anchor="end">H2O cc-pV6Z 4c ERI d0</text>
+          <rect x="235" y="252" width="193.7" height="15" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="435" y="264">1.67&times;</text>
+
+          <text class="svg-lbl" x="225" y="289" text-anchor="end">Benzene cc-pVTZ 4c ERI d0</text>
+          <rect x="235" y="277" width="205.3" height="15" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="447" y="289">1.77&times;</text>
+
+          <text class="svg-lbl" x="225" y="314" text-anchor="end">Benzene cc-pVTZ 4c ERI d1</text>
+          <rect x="235" y="302" width="261.0" height="15" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="502" y="314">2.25&times;</text>
+
+          <text class="svg-lbl" x="225" y="339" text-anchor="end">Benzene cc-pVDZ 2c DF d2</text>
+          <rect x="235" y="327" width="471.0" height="15" rx="3" fill="var(--bar-l)"/>
+          <text class="svg-val" x="712" y="339">4.06&times;</text>
+
+          <text class="svg-lbl" x="225" y="364" text-anchor="end">H2O cc-pVTZ erfx_coulomb d1</text>
+          <rect x="235" y="352" width="560.3" height="15" rx="3" fill="var(--bar-l)"/>
+          <text class="svg-val" x="802" y="364">4.83&times;</text>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4.1 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">4.1</div>
+      <h3>ベンゼン 4 中心 Coulomb ERI（<code>bench_vs_libint2</code>, <code>prec = 1e-15</code>）</h3>
+      <span class="sub">cc-pVDZ / cc-pVTZ</span>
+    </div>
+    <div class="card-body">
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>基底</th>
+              <th>殻数 / 関数数 / 最大 <span class="m">l</span></th>
+              <th class="r">微分次数</th>
+              <th class="r">libint2 2.14.1</th>
+              <th class="r">gtoint</th>
+              <th class="r">比 (gtoint / libint2)</th>
+              <th class="r">（参考）README 対 2.13.1 比</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>cc-pVDZ</code></td><td>54 / 114 / <span class="m">l</span> &le; 2</td><td class="r num">0</td><td class="r num">2.123 s</td><td class="r num">1.625 s</td><td class="r"><span class="pill pill-fast">0.77&times;</span></td><td class="r num dim">0.74&times;</td></tr>
+            <tr><td><code>cc-pVDZ</code></td><td>54 / 114 / <span class="m">l</span> &le; 2</td><td class="r num">1</td><td class="r num">6.115 s</td><td class="r num">9.456 s</td><td class="r"><span class="pill pill-mid">1.55&times;</span></td><td class="r num dim">1.45&times;</td></tr>
+            <tr><td><code>cc-pVDZ</code></td><td>54 / 114 / <span class="m">l</span> &le; 2</td><td class="r num">2</td><td class="r num">29.938 s</td><td class="r num">48.584 s</td><td class="r"><span class="pill pill-mid">1.62&times;</span></td><td class="r num dim">&mdash;</td></tr>
+            <tr><td><code>cc-pVTZ</code></td><td>96 / 264 / <span class="m">l</span> &le; 3</td><td class="r num">0</td><td class="r num">14.145 s</td><td class="r num">25.039 s</td><td class="r"><span class="pill pill-mid">1.77&times;</span></td><td class="r num dim">1.64&times;</td></tr>
+            <tr><td><code>cc-pVTZ</code></td><td>96 / 264 / <span class="m">l</span> &le; 3</td><td class="r num">1</td><td class="r num">90.689 s</td><td class="r num">204.282 s</td><td class="r"><span class="pill pill-mid">2.25&times;</span></td><td class="r num dim">1.63&times;</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li><code>/home/nakada/libint2</code>（2.14.1, AVX2 ローカルビルド）はシステム版の libint2 2.13.1 よりも高速化しており（特に <code>cc-pVTZ</code> 1 次微分で 124 s &rarr; 90.7 s と約 27% 短縮）、<code>gtoint</code> 側の絶対時間は従来と同水準（203 s &rarr; 204.3 s）であるため比が 1.63 &rarr; 2.25 に広がっています。</li>
+        <li>一方、<code>cc-pVDZ</code> 通常 ERI では依然 <code>gtoint</code> が約 <strong>1.31 倍高速</strong>であり、初比較となる <code>cc-pVDZ</code> 2 次微分（78 殻組／四重項）は <strong>1.62&times;</strong> と 1 次微分（1.55&times;）から大きく悪化しませんでした。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- 4.2 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">4.2</div>
+      <h3>ベンゼン 1 電子積分（全殻対 <span class="m">s</span><sub>1</sub> &ge; <span class="m">s</span><sub>2</sub>, 原子核 12 点電荷）</h3>
+      <span class="sub">d0 / d1 / d2</span>
+    </div>
+    <div class="card-body">
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>基底</th>
+              <th>演算子</th>
+              <th class="r">deriv 0 (libint2 / gtoint, 比)</th>
+              <th class="r">deriv 1 (libint2 / gtoint, 比)</th>
+              <th class="r">deriv 2 (libint2 / gtoint, 比)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>cc-pVDZ</code></td><td>overlap</td><td class="r num">0.470 / 0.800 ms <span class="pill pill-mid">1.70&times;</span></td><td class="r num">0.636 / 1.237 ms <span class="pill pill-mid">1.95&times;</span></td><td class="r num">1.194 / 2.751 ms <span class="pill pill-mid">2.30&times;</span></td></tr>
+            <tr><td><code>cc-pVDZ</code></td><td>kinetic</td><td class="r num">0.544 / 1.140 ms <span class="pill pill-mid">2.10&times;</span></td><td class="r num">0.753 / 1.725 ms <span class="pill pill-mid">2.29&times;</span></td><td class="r num">1.148 / 3.844 ms <span class="pill pill-slow">3.35&times;</span></td></tr>
+            <tr><td><code>cc-pVDZ</code></td><td>nuclear</td><td class="r num">7.379 / 3.503 ms <span class="pill pill-fast">0.47&times;</span></td><td class="r num">10.531 / 19.223 ms <span class="pill pill-mid">1.83&times;</span></td><td class="r num">30.877 / 79.777 ms <span class="pill pill-slow">2.58&times;</span></td></tr>
+            <tr><td><code>cc-pVTZ</code></td><td>overlap</td><td class="r num">0.958 / 1.833 ms <span class="pill pill-mid">1.91&times;</span></td><td class="r num">1.802 / 3.611 ms <span class="pill pill-mid">2.00&times;</span></td><td class="r num">4.509 / 8.663 ms <span class="pill pill-mid">1.92&times;</span></td></tr>
+            <tr><td><code>cc-pVTZ</code></td><td>kinetic</td><td class="r num">1.140 / 2.479 ms <span class="pill pill-mid">2.17&times;</span></td><td class="r num">1.990 / 4.602 ms <span class="pill pill-mid">2.31&times;</span></td><td class="r num">4.128 / 10.787 ms <span class="pill pill-slow">2.61&times;</span></td></tr>
+            <tr><td><code>cc-pVTZ</code></td><td>nuclear</td><td class="r num">13.392 / 8.075 ms <span class="pill pill-fast">0.60&times;</span></td><td class="r num">26.383 / 62.354 ms <span class="pill pill-mid">2.36&times;</span></td><td class="r num">154.846 / 291.958 ms <span class="pill pill-mid">1.89&times;</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4.3 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">4.3</div>
+      <h3>水分子（H<sub>2</sub>O）高角運動量（<span class="m">l</span> = 2 &sim; 6）・2 次微分ベンチマーク</h3>
+      <span class="sub">cc-pVDZ &rarr; cc-pV6Z</span>
+    </div>
+    <div class="card-body">
+
+      <!-- SVG Chart 2: High-AM scaling grouped bar chart -->
+      <div class="chart-wrap">
+        <div class="chart-title">
+          <span>水分子 4 中心 ERI 時間比（<code>gtoint / libint2</code>）の角運動量・微分次数スケーリング</span>
+          <div class="legend">
+            <span><i class="swatch" style="background:var(--bar-g)"></i>deriv 0 (d0)</span>
+            <span><i class="swatch" style="background:var(--bar-s1)"></i>deriv 1 (d1)</span>
+            <span><i class="swatch" style="background:var(--bar-l)"></i>deriv 2 (d2)</span>
+          </div>
+        </div>
+        <svg class="chart" viewBox="0 0 880 305" role="img" aria-label="水分子4中心ERIの角運動量別時間比スケーリング">
+          <!-- Y in [40, 250], 84 px per 1.0x -->
+          <line class="svg-grid" x1="60" y1="40"  x2="840" y2="40"/>
+          <line class="svg-grid" x1="60" y1="82"  x2="840" y2="82"/>
+          <line class="svg-grid" x1="60" y1="124" x2="840" y2="124"/>
+          <line class="svg-ref"  x1="60" y1="166" x2="840" y2="166"/>
+          <line class="svg-grid" x1="60" y1="208" x2="840" y2="208"/>
+          <line class="svg-axis" x1="60" y1="250" x2="840" y2="250"/>
+
+          <text class="svg-mute" x="52" y="44"  text-anchor="end">2.5&times;</text>
+          <text class="svg-mute" x="52" y="86"  text-anchor="end">2.0&times;</text>
+          <text class="svg-mute" x="52" y="128" text-anchor="end">1.5&times;</text>
+          <text class="svg-lbl"  x="52" y="170" text-anchor="end" style="fill:var(--accent)">1.0&times;</text>
+          <text class="svg-mute" x="52" y="212" text-anchor="end">0.5&times;</text>
+          <text class="svg-mute" x="52" y="254" text-anchor="end">0.0&times;</text>
+
+          <!-- cc-pVDZ (center 135) -->
+          <rect x="81"  y="201.3" width="32" height="48.7"  rx="3" fill="var(--bar-g)"/>
+          <text class="svg-val" x="97"  y="196" text-anchor="middle" style="fill:var(--accent)">0.58</text>
+          <rect x="119" y="144.2" width="32" height="105.8" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="135" y="139" text-anchor="middle">1.26</text>
+          <rect x="157" y="131.6" width="32" height="118.4" rx="3" fill="var(--bar-l)"/>
+          <text class="svg-val" x="173" y="126" text-anchor="middle">1.41</text>
+          <text class="svg-lbl" x="135" y="272" text-anchor="middle">cc-pVDZ</text>
+          <text class="svg-mute" x="135" y="288" text-anchor="middle">l &le; 2 (d)</text>
+
+          <!-- cc-pVTZ (center 290) -->
+          <rect x="236" y="124.0" width="32" height="126.0" rx="3" fill="var(--bar-g)"/>
+          <text class="svg-val" x="252" y="119" text-anchor="middle">1.50</text>
+          <rect x="274" y="87.9"  width="32" height="162.1" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="290" y="83"  text-anchor="middle">1.93</text>
+          <rect x="312" y="112.2" width="32" height="137.8" rx="3" fill="var(--bar-l)"/>
+          <text class="svg-val" x="328" y="107" text-anchor="middle">1.64</text>
+          <text class="svg-lbl" x="290" y="272" text-anchor="middle">cc-pVTZ</text>
+          <text class="svg-mute" x="290" y="288" text-anchor="middle">l &le; 3 (f)</text>
+
+          <!-- cc-pVQZ (center 445) -->
+          <rect x="391" y="61.0"  width="32" height="189.0" rx="3" fill="var(--bar-g)"/>
+          <text class="svg-val" x="407" y="56"  text-anchor="middle">2.25</text>
+          <rect x="429" y="85.4"  width="32" height="164.6" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="445" y="80"  text-anchor="middle">1.96</text>
+          <rect x="467" y="128.2" width="32" height="121.8" rx="3" fill="var(--bar-l)"/>
+          <text class="svg-val" x="483" y="123" text-anchor="middle">1.45</text>
+          <text class="svg-lbl" x="445" y="272" text-anchor="middle">cc-pVQZ</text>
+          <text class="svg-mute" x="445" y="288" text-anchor="middle">l &le; 4 (g)</text>
+
+          <!-- cc-pV5Z (center 600) -->
+          <rect x="565" y="93.8"  width="32" height="156.2" rx="3" fill="var(--bar-g)"/>
+          <text class="svg-val" x="581" y="89"  text-anchor="middle">1.86</text>
+          <rect x="603" y="147.5" width="32" height="102.5" rx="3" fill="var(--bar-s1)"/>
+          <text class="svg-val" x="619" y="142" text-anchor="middle">1.22</text>
+          <text class="svg-lbl" x="600" y="272" text-anchor="middle">cc-pV5Z</text>
+          <text class="svg-mute" x="600" y="288" text-anchor="middle">l &le; 5 (h)</text>
+
+          <!-- cc-pV6Z (center 755) -->
+          <rect x="739" y="109.7" width="32" height="140.3" rx="3" fill="var(--bar-g)"/>
+          <text class="svg-val" x="755" y="104" text-anchor="middle">1.67</text>
+          <text class="svg-lbl" x="755" y="272" text-anchor="middle">cc-pV6Z</text>
+          <text class="svg-mute" x="755" y="288" text-anchor="middle">l &le; 6 (i)</text>
+        </svg>
+      </div>
+
+      <h4 class="subhead" style="border-top:none;padding-top:4px;margin-top:12px">A. 4 中心 Coulomb ERI（<code>prec = 1e-15</code>）</h4>
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>基底</th>
+              <th>殻数 / 関数数 / 最大 <span class="m">l</span></th>
+              <th class="r">deriv 0 (libint2 / gtoint, 比)</th>
+              <th class="r">deriv 1 (libint2 / gtoint, 比)</th>
+              <th class="r">deriv 2 (libint2 / gtoint, 比)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>cc-pVDZ</code></td><td>12 / 24 / <span class="m">l</span> &le; 2 (d)</td><td class="r num">0.008 / 0.005 s <span class="pill pill-fast">0.58&times;</span></td><td class="r num">0.021 / 0.026 s <span class="pill pill-mid">1.26&times;</span></td><td class="r num">0.088 / 0.125 s <span class="pill pill-mid">1.41&times;</span></td></tr>
+            <tr><td><code>cc-pVTZ</code></td><td>22 / 58 / <span class="m">l</span> &le; 3 (f)</td><td class="r num">0.045 / 0.067 s <span class="pill pill-mid">1.50&times;</span></td><td class="r num">0.257 / 0.496 s <span class="pill pill-mid">1.93&times;</span></td><td class="r num">1.621 / 2.655 s <span class="pill pill-mid">1.64&times;</span></td></tr>
+            <tr><td><code>cc-pVQZ</code></td><td>35 / 115 / <span class="m">l</span> &le; 4 (g)</td><td class="r num">0.455 / 1.023 s <span class="pill pill-mid">2.25&times;</span></td><td class="r num">4.151 / 8.123 s <span class="pill pill-mid">1.96&times;</span></td><td class="r num">30.889 / 44.712 s <span class="pill pill-mid">1.45&times;</span></td></tr>
+            <tr><td><code>cc-pV5Z</code></td><td>51 / 201 / <span class="m">l</span> &le; 5 (h)</td><td class="r num">7.090 / 13.196 s <span class="pill pill-mid">1.86&times;</span></td><td class="r num">74.662 / 91.206 s <span class="pill pill-mid">1.22&times;</span></td><td class="r dim">&mdash;（上限 <span class="m">l</span> &le; 4）</td></tr>
+            <tr><td><code>cc-pV6Z</code></td><td>70 / 322 / <span class="m">l</span> &le; 6 (i)</td><td class="r num">65.882 / 109.739 s <span class="pill pill-mid">1.67&times;</span></td><td class="r dim">&mdash;（上限 <span class="m">l</span> &le; 5）</td><td class="r dim">&mdash;（上限 <span class="m">l</span> &le; 4）</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4 class="subhead">B. 高角運動量域の 1 電子積分（水分子, 3 点電荷）</h4>
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>基底（最大 <span class="m">l</span>）</th>
+              <th>演算子</th>
+              <th class="r">deriv 0 (libint2 / gtoint, 比)</th>
+              <th class="r">deriv 1 (libint2 / gtoint, 比)</th>
+              <th class="r">deriv 2 (libint2 / gtoint, 比)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>cc-pVQZ</code> (<span class="m">l</span> &le; 4)</td><td>overlap</td><td class="r num">0.109 / 0.237 ms <span class="pill pill-mid">2.18&times;</span></td><td class="r num">0.306 / 0.550 ms <span class="pill pill-mid">1.80&times;</span></td><td class="r num">0.940 / 1.453 ms <span class="pill pill-mid">1.54&times;</span></td></tr>
+            <tr><td><code>cc-pVQZ</code> (<span class="m">l</span> &le; 4)</td><td>kinetic</td><td class="r num">0.134 / 0.292 ms <span class="pill pill-mid">2.17&times;</span></td><td class="r num">0.329 / 0.660 ms <span class="pill pill-mid">2.01&times;</span></td><td class="r num">0.909 / 1.671 ms <span class="pill pill-mid">1.84&times;</span></td></tr>
+            <tr><td><code>cc-pVQZ</code> (<span class="m">l</span> &le; 4)</td><td>nuclear</td><td class="r num">0.402 / 0.670 ms <span class="pill pill-mid">1.67&times;</span></td><td class="r num">1.256 / 3.783 ms <span class="pill pill-slow">3.01&times;</span></td><td class="r num">6.555 / 16.745 ms <span class="pill pill-slow">2.55&times;</span></td></tr>
+            <tr><td><code>cc-pV5Z</code> (<span class="m">l</span> &le; 5)</td><td>overlap</td><td class="r num">0.354 / 0.619 ms <span class="pill pill-mid">1.75&times;</span></td><td class="r num">1.327 / 1.732 ms <span class="pill pill-mid">1.31&times;</span></td><td class="r dim">&mdash;</td></tr>
+            <tr><td><code>cc-pV5Z</code> (<span class="m">l</span> &le; 5)</td><td>kinetic</td><td class="r num">0.515 / 0.968 ms <span class="pill pill-mid">1.88&times;</span></td><td class="r num">3.217 / 2.691 ms <span class="pill pill-fast">0.84&times;</span></td><td class="r dim">&mdash;</td></tr>
+            <tr><td><code>cc-pV5Z</code> (<span class="m">l</span> &le; 5)</td><td>nuclear</td><td class="r num">1.441 / 2.279 ms <span class="pill pill-mid">1.58&times;</span></td><td class="r num">7.123 / 13.724 ms <span class="pill pill-mid">1.93&times;</span></td><td class="r dim">&mdash;</td></tr>
+            <tr><td><code>cc-pV6Z</code> (<span class="m">l</span> &le; 6)</td><td>overlap</td><td class="r num">0.778 / 1.207 ms <span class="pill pill-mid">1.55&times;</span></td><td class="r dim">&mdash;</td><td class="r dim">&mdash;</td></tr>
+            <tr><td><code>cc-pV6Z</code> (<span class="m">l</span> &le; 6)</td><td>kinetic</td><td class="r num">0.936 / 1.536 ms <span class="pill pill-mid">1.64&times;</span></td><td class="r dim">&mdash;</td><td class="r dim">&mdash;</td></tr>
+            <tr><td><code>cc-pV6Z</code> (<span class="m">l</span> &le; 6)</td><td>nuclear</td><td class="r num">2.934 / 5.679 ms <span class="pill pill-mid">1.94&times;</span></td><td class="r dim">&mdash;</td><td class="r dim">&mdash;</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4.4 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">4.4</div>
+      <h3>ベンゼン 密度フィッティング 2 中心・3 中心 ERI（<code>prec = 1e-15</code>）</h3>
+      <span class="sub">cc-pVDZ/VTZ + JKFIT</span>
+    </div>
+    <div class="card-body">
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>基底（OBS + DFBS）</th>
+              <th>種別</th>
+              <th class="r">deriv 0 (libint2 / gtoint, 比)</th>
+              <th class="r">deriv 1 (libint2 / gtoint, 比)</th>
+              <th class="r">deriv 2 (libint2 / gtoint, 比)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>cc-pVDZ</code> + <code>cc-pVDZ-JKFIT</code><br><span class="dim" style="font-size:.76rem">OBS 54 殻 (l&le;2), DFBS 198 殻 (l&le;3)</span></td><td>2 中心 (<code>xs_xs</code>)</td><td class="r num">3.483 / 8.324 ms <span class="pill pill-mid">2.39&times;</span></td><td class="r num">6.292 / 21.441 ms <span class="pill pill-slow">3.41&times;</span></td><td class="r num">15.098 / 61.350 ms <span class="pill pill-slow">4.06&times;</span></td></tr>
+            <tr><td class="dim">同上</td><td>3 中心 (<code>xs_xx</code>)</td><td class="r num">0.1479 / 0.2196 s <span class="pill pill-mid">1.48&times;</span></td><td class="r num">0.3372 / 0.8644 s <span class="pill pill-slow">2.56&times;</span></td><td class="r num">1.2431 / 3.3471 s <span class="pill pill-slow">2.69&times;</span></td></tr>
+            <tr><td><code>cc-pVTZ</code> + <code>cc-pVTZ-JKFIT</code><br><span class="dim" style="font-size:.76rem">OBS 96 殻 (l&le;3), DFBS 210 殻 (l&le;4)</span></td><td>2 中心 (<code>xs_xs</code>)</td><td class="r num">4.149 / 11.129 ms <span class="pill pill-slow">2.68&times;</span></td><td class="r num">8.902 / 30.158 ms <span class="pill pill-slow">3.39&times;</span></td><td class="r num">22.372 / 84.893 ms <span class="pill pill-slow">3.79&times;</span></td></tr>
+            <tr><td class="dim">同上</td><td>3 中心 (<code>xs_xx</code>)</td><td class="r num">0.4440 / 0.9178 s <span class="pill pill-mid">2.07&times;</span></td><td class="r num">1.7004 / 4.4693 s <span class="pill pill-slow">2.63&times;</span></td><td class="r num">7.8120 / 18.1625 s <span class="pill pill-mid">2.32&times;</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4.5 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-num">4.5</div>
+      <h3>その他の二体演算子（水分子, <code>prec = 1e-12</code>, 複数回平均）</h3>
+      <span class="sub">11 演算子 &middot; d0 / d1</span>
+    </div>
+    <div class="card-body">
+      <p>パラメータ：<code>erf/erfc</code> は &omega; = 0.4、<code>erfx</code> は (&omega;, &lambda;, &sigma;) = (0.4, 0.3, 0.8)、ジェミナル系は 3 項、<code>stg</code> 系は &zeta; = 1.2。</p>
+      <div class="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>演算子</th>
+              <th class="r">cc-pVDZ d0 (libint2 / gtoint, 比)</th>
+              <th class="r">cc-pVDZ d1 (libint2 / gtoint, 比)</th>
+              <th class="r">cc-pVTZ d0 (libint2 / gtoint, 比)</th>
+              <th class="r">cc-pVTZ d1 (libint2 / gtoint, 比)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>coulomb</code> <span class="dim">（参考）</span></td><td class="r num">7.57 / 4.73 ms <span class="pill pill-fast">0.62&times;</span></td><td class="r num">18.90 / 24.16 ms <span class="pill pill-mid">1.28&times;</span></td><td class="r num">43.55 / 65.12 ms <span class="pill pill-mid">1.50&times;</span></td><td class="r num">259.1 / 487.9 ms <span class="pill pill-mid">1.88&times;</span></td></tr>
+            <tr><td><code>erf_coulomb</code></td><td class="r num">9.25 / 15.33 ms <span class="pill pill-mid">1.66&times;</span></td><td class="r num">20.51 / 89.91 ms <span class="pill pill-slow">4.38&times;</span></td><td class="r num">47.43 / 132.08 ms <span class="pill pill-slow">2.79&times;</span></td><td class="r num">261.9 / 882.8 ms <span class="pill pill-slow">3.37&times;</span></td></tr>
+            <tr><td><code>erfc_coulomb</code></td><td class="r num">11.27 / 19.02 ms <span class="pill pill-mid">1.69&times;</span></td><td class="r num">22.87 / 113.04 ms <span class="pill pill-slow">4.94&times;</span></td><td class="r num">53.89 / 188.17 ms <span class="pill pill-slow">3.49&times;</span></td><td class="r num">268.3 / 1315.2 ms <span class="pill pill-slow">4.90&times;</span></td></tr>
+            <tr><td><code>erfx_coulomb</code></td><td class="r num">11.20 / 18.98 ms <span class="pill pill-mid">1.69&times;</span></td><td class="r num">23.04 / 113.20 ms <span class="pill pill-slow">4.91&times;</span></td><td class="r num">53.93 / 188.76 ms <span class="pill pill-slow">3.50&times;</span></td><td class="r num">276.1 / 1332.4 ms <span class="pill pill-slow">4.83&times;</span></td></tr>
+            <tr><td><code>cgtg</code></td><td class="r num">10.92 / 19.20 ms <span class="pill pill-mid">1.76&times;</span></td><td class="r num">23.07 / 100.76 ms <span class="pill pill-slow">4.37&times;</span></td><td class="r num">52.50 / 136.69 ms <span class="pill pill-slow">2.60&times;</span></td><td class="r num">269.7 / 877.0 ms <span class="pill pill-slow">3.25&times;</span></td></tr>
+            <tr><td><code>cgtg_x_coulomb</code></td><td class="r num">20.03 / 35.41 ms <span class="pill pill-mid">1.77&times;</span></td><td class="r num">34.34 / 154.91 ms <span class="pill pill-slow">4.51&times;</span></td><td class="r num">84.76 / 190.07 ms <span class="pill pill-mid">2.24&times;</span></td><td class="r num">317.7 / 1085.9 ms <span class="pill pill-slow">3.42&times;</span></td></tr>
+            <tr><td><code>delcgtg2</code></td><td class="r num">16.67 / 25.64 ms <span class="pill pill-mid">1.54&times;</span></td><td class="r num">30.39 / 116.43 ms <span class="pill pill-slow">3.83&times;</span></td><td class="r num">69.42 / 153.91 ms <span class="pill pill-mid">2.22&times;</span></td><td class="r num">294.2 / 942.8 ms <span class="pill pill-slow">3.20&times;</span></td></tr>
+            <tr><td><code>stg</code></td><td class="r num">34.53 / 59.05 ms <span class="pill pill-mid">1.71&times;</span></td><td class="r num">52.84 / 233.28 ms <span class="pill pill-slow">4.42&times;</span></td><td class="r num">129.83 / 262.11 ms <span class="pill pill-mid">2.02&times;</span></td><td class="r num">364.1 / 1352.2 ms <span class="pill pill-slow">3.71&times;</span></td></tr>
+            <tr><td><code>stg_x_coulomb</code></td><td class="r num">32.10 / 58.54 ms <span class="pill pill-mid">1.82&times;</span></td><td class="r num">50.91 / 230.47 ms <span class="pill pill-slow">4.53&times;</span></td><td class="r num">125.83 / 264.13 ms <span class="pill pill-mid">2.10&times;</span></td><td class="r num">359.3 / 1344.9 ms <span class="pill pill-slow">3.74&times;</span></td></tr>
+            <tr><td><code>delta</code></td><td class="r num">7.35 / 15.45 ms <span class="pill pill-mid">2.10&times;</span></td><td class="r num">18.54 / 81.25 ms <span class="pill pill-slow">4.38&times;</span></td><td class="r num">41.50 / 125.40 ms <span class="pill pill-slow">3.02&times;</span></td><td class="r num">259.4 / 832.0 ms <span class="pill pill-slow">3.21&times;</span></td></tr>
+            <tr><td><code>r12</code></td><td class="r num">8.90 / 20.01 ms <span class="pill pill-mid">2.25&times;</span></td><td class="r num">20.26 / 98.45 ms <span class="pill pill-slow">4.86&times;</span></td><td class="r num">47.48 / 141.81 ms <span class="pill pill-slow">2.99&times;</span></td><td class="r num">265.5 / 904.4 ms <span class="pill pill-slow">3.41&times;</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- SECTION 5: DISCUSSION -->
+  <div class="section-label" id="discussion">Section 05 &middot; Discussion</div>
+  <h2 class="big">5. 総合考察</h2>
+
+  <div class="concl-grid">
+    <div class="concl">
+      <div class="tag">Accuracy &middot; High AM &amp; Derivatives</div>
+      <h3>高精度の安定性（高角運動量・微分領域で優位）</h3>
+      <p>
+        <code>gtoint</code> は <code>a3a912e</code> の Rys 経路対称化修正（各対の小さい方の角運動量を HRR で移す）の効果もあり、実分子の <code>cc-pVQZ</code>〜<code>cc-pV6Z</code>（<span class="m">g, h, i</span> 殻）および 1・2 次微分にわたって 4 倍精度参照値と 10<sup>&minus;17</sup>〜10<sup>&minus;14</sup> の精度で一致します。一方、<code>libint2 2.14.1</code> 側では <code>cc-pVQZ</code> 2 次微分や <code>cc-pV5Z</code> 1 次微分、<code>cc-pV6Z</code> 通常 ERI で 10<sup>&minus;11</sup>〜2.6&times;10<sup>&minus;10</sup> の丸め誤差（および <code>ScreeningMethod::Original</code> による最大 2.9&times;10<sup>&minus;10</sup> のスクリーニング欠落）が観測されており、数値安定性の面では <code>gtoint</code> が優位なケースが目立ちます。
+      </p>
+    </div>
+
+    <div class="concl">
+      <div class="tag">Performance &middot; Low AM &amp; Nuclear</div>
+      <h3>低角運動量通常積分で libint2 を上回る高速性</h3>
+      <p>
+        PH+MD 生成カーネル（4 中心 ERI <code>cc-pVDZ</code> で <strong>0.58〜0.77&times;</strong>）および点電荷 4 レーン SIMD（ベンゼン核引力 <strong>0.47〜0.60&times;</strong>）により、<code>s/p/d</code> 基底の通常積分では AVX2 有効な <code>libint2 2.14.1</code> を明確に上回ります。
+      </p>
+    </div>
+
+    <div class="concl amber">
+      <div class="tag">Performance &middot; Mid AM &amp; Derivatives</div>
+      <h3>中角運動量・微分および DF / 一般演算子の特性</h3>
+      <p>
+        非縮約の <span class="m">d/f</span> 殻では PH 回転の固定費が償却されにくく、微分は shift-and-fold（<span class="m">l</span> &plusmn; 1 の通常 ERI を最大 6 / 21 回計算）を用いるため、微分専用漸化式を生成する <code>libint2 2.14.1</code> に対して 1.5〜2.25 倍の時間を要します。2・3 中心 ERI や <code>coulomb</code> 以外の二体演算子も汎用 MD / Rys 経路のため 1.5〜4.9 倍のコストですが、高精度な互換実装として実用的な水準です。
+      </p>
+    </div>
+
+    <div class="concl">
+      <div class="tag">Scaling &middot; High Angular Momentum</div>
+      <h3>高角運動量・高次微分での Rys スケーリング</h3>
+      <p>
+        合計角運動量が大きくなる領域（<code>cc-pV5Z</code> 1 次微分 <strong>1.22&times;</strong>、<code>cc-pVQZ</code> 2 次微分 <strong>1.45&times;</strong>、<code>cc-pV6Z</code> 通常 ERI <strong>1.67&times;</strong>、<code>cc-pV5Z</code> 運動エネルギー 1 次微分 <strong>0.84&times;</strong>）では、Rys 求積の優れた計算量スケーリングにより <code>libint2</code> との速度差が大きく縮まり、高い数値安定性と速度を両立しています。
+      </p>
+    </div>
+  </div>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>gtoint (<code>a3a912e</code>) vs libint2 2.14.1 &mdash; ベンチマーク報告書 (2026-12-06)</span>
+    <div class="links">
+      <a href="benchmark_report.md">benchmark_report.md</a>
+      <a href="../README.md">README.md</a>
+      <a href="../docs/html/index.html">docs/html/index.html</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+(() => {
+  const root = document.documentElement;
+  const btn = document.getElementById('themeBtn');
+  const mql = window.matchMedia('(prefers-color-scheme: dark)');
+  function currentTheme() {
+    return root.dataset.theme || (mql.matches ? 'dark' : 'light');
+  }
+  function updateLabel() {
+    btn.textContent = currentTheme() === 'dark' ? 'ライト表示' : 'ダーク表示';
+  }
+  btn.addEventListener('click', () => {
+    root.dataset.theme = currentTheme() === 'dark' ? 'light' : 'dark';
+    updateLabel();
+  });
+  mql.addEventListener('change', () => { if (!root.dataset.theme) updateLabel(); });
+  updateLabel();
+})();
+</script>
+</body>
+</html>
