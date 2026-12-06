@@ -478,7 +478,7 @@ void <b>roots_weights</b>(int N, double T, double* t2_out, double* W_out);</div>
       <div class="flow">
         <div class="flow-node"><span class="lv">ディスパッチ</span><span class="lbl"><b>compute_cartesian_quartet → use_phmd_quartet</b><span>ω≠0、または PH+MD カーネルの無い型（f の L ゲート外を含む）なら Rys へ — eri_quartet.cpp / md_eri_simd.hpp（phmd_has_kernel）</span></span></div>
         <div class="flow-arrow">↓</div>
-        <div class="flow-node"><span class="lv">入口</span><span class="lbl"><b>compute_quartet_rys</b><span>プリミティブ対プール（内容キーのキャッシュ）を取得。RysMode::hrr ならここで直接 Rys+HRR — eri_quartet.cpp</span></span></div>
+        <div class="flow-node"><span class="lv">入口</span><span class="lbl"><b>compute_quartet_rys</b><span>bra・ket の各対を、transfer（HRR）で<strong>小さい方の角運動量を移す</strong>向きに並べ替える（direct 系は第 2 中心で、Rys+HRR は第 1 中心で漸化式を組むので向きが逆。大きい方を移すと |AB|<sup>l</sup> の打ち消しで (ip|hi) で 10⁻⁸、(hp|hf) の一次微分で 10⁻⁶ の誤差が出た）。プリミティブ対プール（内容キーのキャッシュ）を取得。RysMode::hrr ならここで直接 Rys+HRR — eri_quartet.cpp</span></span></div>
         <div class="flow-arrow">↓</div>
         <div class="flow-node"><span class="lv">サブ経路</span><span class="lbl"><b>contract_rys_cart_from_quartet</b><span>ω≠0 → HRR、PH-direct（select_ph_direct_rys_backend）→ full-direct（use_full_direct_rys）→ HRR の順に判定 — eri_quartet.cpp</span></span></div>
         <div class="flow-arrow">↓</div>

@@ -2,9 +2,13 @@
 //
 // Cross-check of gtoint against the real libint2 (built only when libint2 is
 // found).  Compares, shell set by shell set and element by element:
-//   * 4-centre ERIs (deriv 0, 1) for every (la lb|lc ld) up to libint2's
-//     limits, Cartesian and solid-harmonic shells, generic and coincident
-//     centres;
+//   * 4-centre ERIs (deriv 0, 1, 2) for every (la lb|lc ld) up to libint2's
+//     limits (i, h, g shells when libint2 has them), Cartesian and
+//     solid-harmonic shells, generic and coincident centres; where the two
+//     differ beyond the tolerance, the __float128 reference of
+//     test_reference (if built with libquadmath) settles which one is off,
+//     and only gtoint's errors fail (libint2 2.14 loses up to ~1e-8 in a
+//     few quartets with h and i shells and in a few second derivatives);
 //   * 3-centre (xs_xx, xx_xs) and 2-centre (xs_xs) ERIs, deriv 0 and 1,
 //     including fitting shells up to libint2's limit for them (l = 7);
 //   * erf_coulomb / erfc_coulomb;
@@ -20,6 +24,9 @@
 //     file of the library, for all elements.
 
 #include "test_common.hpp"
+#ifdef GTOINT_TEST_HAVE_QUADMATH
+#include "reference_eri_elements.hpp"
+#endif
 
 #include <libint2.hpp>
 
@@ -115,6 +122,82 @@ void compare_sets(const std::vector<const double*>& a,
     }
 }
 
+#ifdef GTOINT_TEST_HAVE_QUADMATH
+// compare_sets() for 4-centre ERIs, with the elements beyond the tolerance
+// settled by the __float128 reference: of these, the 4 with the largest
+// differences and 4 spread over the rest are evaluated (the reference is
+// slow for h and i shells).  A deviation of gtoint from the reference fails;
+// one of libint2 is reported and counted in `lib`.  `gtoint_max`: largest
+// |gtoint - reference| of the elements evaluated.
+void compare_4center_sets(const std::array<ShellSpec, 4>& q, int deriv,
+                          const std::vector<const double*>& a,
+                          const std::vector<const double*>& b, std::size_t n, double atol,
+                          double rtol, Stats& st, Stats& lib, double& gtoint_max,
+                          const std::string& tag)
+{
+    if (a.size() != b.size()) {
+        std::printf("  MISMATCH %s: %zu vs %zu shell sets\n", tag.c_str(), a.size(), b.size());
+        ++st.failed;
+        return;
+    }
+    const bool a_zero = !a.empty() && a[0] == nullptr;
+    const bool b_zero = !b.empty() && b[0] == nullptr;
+    auto value = [&](const std::vector<const double*>& v, bool zero, std::size_t t,
+                     std::size_t i) { return (v[t] && !zero) ? v[t][i] : 0.0; };
+    struct Off {
+        double diff;
+        std::size_t t, i;
+    };
+    std::vector<Off> off;
+    for (std::size_t t = 0; t < a.size(); ++t) {
+        for (std::size_t i = 0; i < n; ++i) {
+            const double va = value(a, a_zero, t, i);
+            const double vb = value(b, b_zero, t, i);
+            const double diff = std::abs(va - vb);
+            if (diff > atol + rtol * std::max(std::abs(va), std::abs(vb))) {
+                off.push_back({diff, t, i});
+            } else {
+                st.check(va, vb, atol, rtol, tag);
+            }
+        }
+    }
+    if (off.empty()) return;
+    std::sort(off.begin(), off.end(), [](const Off& x, const Off& y) { return x.diff > y.diff; });
+    std::vector<Off> pick;
+    const std::size_t m = off.size();
+    if (m <= 8) {
+        pick = off;
+    } else {
+        for (std::size_t k = 0; k < 4; ++k) pick.push_back(off[k]);
+        for (std::size_t k = 0; k < 4; ++k) pick.push_back(off[4 + (m - 5) * k / 3]);
+    }
+    std::array<ref::Shell, 4> rs;
+    for (std::size_t p = 0; p < 4; ++p) rs[p] = ref::from_gtoint(gtoint_test::make_gtoint_shell(q[p]));
+    const std::array<bool, 4> unit{false, false, false, false};
+    ref::Engine re(rs, unit, deriv);
+    for (const Off& o : pick) {
+        const double va = value(a, a_zero, o.t, o.i);
+        const double vb = value(b, b_zero, o.t, o.i);
+        const unsigned t = static_cast<unsigned>(o.t);
+        const double r = ref::element(re, q, unit, o.i, ref::deriv_coords(deriv, t, {0, 1, 2, 3}));
+        const std::string where = tag + " set " + std::to_string(o.t) + " idx " + std::to_string(o.i);
+        st.check(vb, r, atol, rtol, where + " gtoint vs reference");
+        gtoint_max = std::max(gtoint_max, std::abs(vb - r));
+        const double err = std::abs(va - r);
+        ++lib.checked;
+        lib.max_abs = std::max(lib.max_abs, err);
+        if (std::abs(r) > 1e-6) lib.max_rel = std::max(lib.max_rel, err / std::abs(r));
+        if (err > atol + rtol * std::max(std::abs(va), std::abs(r))) {
+            if (lib.failed < 20) {
+                std::printf("  libint2 off %s: libint2 %.15e gtoint %.15e reference %.15e\n",
+                            where.c_str(), va, vb, r);
+            }
+            ++lib.failed;
+        }
+    }
+}
+#endif
+
 std::string quartet_tag(const std::array<ShellSpec, 4>& q, int deriv)
 {
     std::ostringstream os;
@@ -144,9 +227,15 @@ void apply_pattern(std::array<ShellSpec, 4>& q, int pattern)
     }
 }
 
+// Every (la lb|lc ld) up to lmax whose largest angular momentum is at least
+// lfloor, in the first npattern geometries of apply_pattern().
 void run_4center(std::mt19937& rng, int lmax, int deriv, int npattern, Stats& st,
-                 double atol = 1e-10)
+                 double atol = 1e-10, int lfloor = 0)
 {
+#ifdef GTOINT_TEST_HAVE_QUADMATH
+    Stats lib;  // libint2 vs the reference, where libint2 and gtoint differ
+    double gtoint_max = 0;
+#endif
     libint2::Engine le(libint2::Operator::coulomb, 3, lmax, deriv, 1e-30);
     gtoint::Engine me(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30);
     std::bernoulli_distribution coin(0.5);
@@ -154,6 +243,7 @@ void run_4center(std::mt19937& rng, int lmax, int deriv, int npattern, Stats& st
     for (int lb = 0; lb <= lmax; ++lb)
     for (int lc = 0; lc <= lmax; ++lc)
     for (int ld = 0; ld <= lmax; ++ld) {
+        if (std::max({la, lb, lc, ld}) < lfloor) continue;
         for (int pattern = 0; pattern < npattern; ++pattern) {
             std::array<ShellSpec, 4> q{
                 gtoint_test::random_shell(rng, la, la >= 2 && coin(rng)),
@@ -168,12 +258,25 @@ void run_4center(std::mt19937& rng, int lmax, int deriv, int npattern, Stats& st
                                        gtoint_test::make_gtoint_shell(q[2]),
                                        gtoint_test::make_gtoint_shell(q[3]));
             const std::size_t n = nfunc(q[0]) * nfunc(q[1]) * nfunc(q[2]) * nfunc(q[3]);
+            const std::string tag = quartet_tag(q, deriv) + " pattern " + std::to_string(pattern);
+#ifdef GTOINT_TEST_HAVE_QUADMATH
+            compare_4center_sets(q, deriv, std::vector<const double*>(a.begin(), a.end()),
+                                 std::vector<const double*>(b.begin(), b.end()), n, atol, 1e-9,
+                                 st, lib, gtoint_max, tag);
+#else
             compare_sets(std::vector<const double*>(a.begin(), a.end()),
-                         std::vector<const double*>(b.begin(), b.end()), n,
-                         atol, 1e-9, st, quartet_tag(q, deriv) + " pattern " +
-                                              std::to_string(pattern));
+                         std::vector<const double*>(b.begin(), b.end()), n, atol, 1e-9, st, tag);
+#endif
         }
     }
+#ifdef GTOINT_TEST_HAVE_QUADMATH
+    if (lib.checked > 0) {
+        std::printf("  %lld elements where libint2 and gtoint differ checked against the "
+                    "__float128 reference:\n  gtoint off by up to %.2e; libint2 off in %lld, "
+                    "by up to %.2e (not a failure)\n",
+                    lib.checked, gtoint_max, lib.failed, lib.max_abs);
+    }
+#endif
 }
 
 void run_3center(std::mt19937& rng, int lmax_obs, int lmax_aux, int deriv,
@@ -677,7 +780,8 @@ int main()
     const int lmax0 = std::min(LIBINT2_MAX_AM_eri, 5);
     const int lmax1 = std::min(LIBINT2_MAX_AM_eri1, 4);
 
-    Stats basis, e0, e0hi, e1, c3x0, c3x1, c2x0, c2x1, erf0, erfc0, erf1, khi;
+    Stats basis, e0, e0hi, e1, e0i, e1h, e2, e2g, c3x0, c3x1, c2x0, c2x1, erf0, erfc0, erf1,
+        khi;
     {
         std::vector<libint2::Atom> la;
         std::vector<gtoint::Atom> ma;
@@ -719,6 +823,40 @@ int main()
     // first derivatives of g shells involve h shells
     run_4center(rng, lmax1, 1, 3, e1, 1e-9);
     e1.report("ERI deriv1 (l<=4, 3 geometries)");
+
+    // The rest of gtoint's range, where this libint2 build has it: i shells,
+    // first derivatives of h shells, second derivatives (libint2's default
+    // configuration stops at 5, 4 and no second derivatives).  These draw
+    // from a random sequence of their own, so that the samples of the other
+    // comparisons do not depend on the libint2 build.
+    {
+        std::mt19937 rng_hi(20261206);
+        const int lmax0_hi = std::min(LIBINT2_MAX_AM_eri, gtoint::max_am(0));
+        if (lmax0_hi >= 6) {
+            run_4center(rng_hi, 6, 0, 1, e0i, 1e-9, 6);
+            e0i.report("ERI deriv0, quartets with i shells");
+        } else {
+            std::printf("ERI deriv0 with i shells: not in this libint2 build, not compared\n");
+        }
+        const int lmax1_hi = std::min(LIBINT2_MAX_AM_eri1, gtoint::max_am(1));
+        if (lmax1_hi >= 5) {
+            run_4center(rng_hi, 5, 1, 1, e1h, 1e-9, 5);
+            e1h.report("ERI deriv1, quartets with h shells");
+        } else {
+            std::printf("ERI deriv1 with h shells: not in this libint2 build, not compared\n");
+        }
+#if LIBINT2_DERIV_ERI_ORDER >= 2
+        const int lmax2 = std::min(LIBINT2_MAX_AM_eri2, gtoint::max_am(2));
+        run_4center(rng_hi, std::min(lmax2, 3), 2, 7, e2, 1e-9);
+        e2.report("ERI deriv2 (l<=3, 7 geometries)");
+        if (lmax2 >= 4) {
+            run_4center(rng_hi, 4, 2, 3, e2g, 1e-9, 4);
+            e2g.report("ERI deriv2, quartets with g shells (3 geometries)");
+        }
+#else
+        std::printf("ERI deriv2: not in this libint2 build, not compared\n");
+#endif
+    }
 
     run_3center(rng, 4, 5, 0, libint2::BraKet::xs_xx, gtoint::BraKet::xs_xx, c3x0);
     c3x0.report("3-centre xs_xx deriv0");
@@ -855,9 +993,9 @@ int main()
     gtoint::finalize();
 
     long long failed = 0;
-    for (const Stats* s : {&basis, &e0, &e0hi, &e1, &c3x0, &c3x1, &c2x0, &c2x1, &erf0,
-                           &erfc0, &erf1, &s1e, &t1e, &v1e, &d1e, &m1e, &erfn, &mult, &pvp,
-                           &gem, &slat, &misc, &r12s, &khi}) {
+    for (const Stats* s : {&basis, &e0, &e0hi, &e1, &e0i, &e1h, &e2, &e2g, &c3x0, &c3x1,
+                           &c2x0, &c2x1, &erf0, &erfc0, &erf1, &s1e, &t1e, &v1e, &d1e, &m1e,
+                           &erfn, &mult, &pvp, &gem, &slat, &misc, &r12s, &khi}) {
         failed += s->failed;
     }
     std::printf("%s\n", failed == 0 ? "ALL PASSED" : "FAILURES");

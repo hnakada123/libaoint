@@ -3213,6 +3213,18 @@ const std::vector<RysPairWork>& rys_pool(const md_eri::Shell& s1, const md_eri::
                                 });
 }
 
+// Whether a quartet goes to one of the "direct" Rys backends (PH-direct or
+// global-frame full-direct) rather than to Rys+HRR.  PH-direct is only
+// selected for quartets that full-direct takes too (use_ph_direct_rys
+// implies use_full_direct_rys), so neither the basis nor the primitive counts
+// enter; the answer does not depend on the order of the shells within the
+// bra or the ket.
+inline bool rys_uses_direct_backend(int la, int lb, int lc, int ld, bool rys_hrr_only,
+                                    double omega)
+{
+    return !rys_hrr_only && omega == 0.0 && use_full_direct_rys(la, lb, lc, ld);
+}
+
 // Rys evaluation of one quartet, Cartesian only, writing into `out`;
 // primitive pairs from the content-keyed cache.
 void compute_quartet_rys(
@@ -3223,60 +3235,87 @@ void compute_quartet_rys(
     const md_eri::Shell& d,
     double* out)
 {
-    const int la = a.l, lb = b.l, lc = c.l, ld = d.l;
-    const int na = ncart(la);
-    const int nb = ncart(lb);
-    const int nc = ncart(lc);
-    const int nd = ncart(ld);
-    const std::size_t n = static_cast<std::size_t>(na) * nb * nc * nd;
+    // Order within the bra and the ket.  Every backend builds the vertical
+    // recurrence on one centre of a pair and moves the angular momentum of
+    // the other centre with a horizontal recurrence, whose terms grow like
+    // |AB|^l and cancel: moving the larger angular momentum of a pair loses
+    // digits (against a __float128 reference, 1e-8 absolute for (ip|hi) and
+    // 1e-6 for first derivatives of (hp|hf) with |AB|, |CD| of 2-3 bohr).
+    // The direct backends build on the second centre (P - B) and move the
+    // first; Rys+HRR builds on the first (P - A) and moves the second.  Each
+    // pair is taken in the order that moves its smaller angular momentum,
+    // and the result is reordered to (ab|cd).
+    const bool direct =
+        rys_uses_direct_backend(a.l, b.l, c.l, d.l, config.rys_hrr_only, config.omega);
+    const bool swap_ab = direct ? a.l > b.l : a.l < b.l;
+    const bool swap_cd = direct ? c.l > d.l : c.l < d.l;
+    const md_eri::Shell& s1 = swap_ab ? b : a;
+    const md_eri::Shell& s2 = swap_ab ? a : b;
+    const md_eri::Shell& s3 = swap_cd ? d : c;
+    const md_eri::Shell& s4 = swap_cd ? c : d;
+
+    const int l1 = s1.l, l2 = s2.l, l3 = s3.l, l4 = s4.l;
+    const int n1 = ncart(l1);
+    const int n2 = ncart(l2);
+    const int n3 = ncart(l3);
+    const int n4 = ncart(l4);
+    const std::size_t n = static_cast<std::size_t>(n1) * n2 * n3 * n4;
 
     static thread_local std::vector<double> acc;
     acc.assign(n, 0.0);
     rys_pool_cache().begin();
-    const std::vector<RysPairWork>& bra_pairs = rys_pool(a, b, config.precision);
-    const std::vector<RysPairWork>& ket_pairs = rys_pool(c, d, config.precision);
+    const std::vector<RysPairWork>& bra_pairs = rys_pool(s1, s2, config.precision);
+    const std::vector<RysPairWork>& ket_pairs = rys_pool(s3, s4, config.precision);
     if (bra_pairs.empty() || ket_pairs.empty()) {
         std::fill(out, out + n, 0.0);
         return;
     }
 
-    // PH-direct only implements f (lmax == 3) bases and is enabled for such
-    // bases by default.
-    const bool default_ph_direct_rys = config.basis_lmax <= 3;
+    bool swap_braket = false;
     if (config.rys_hrr_only) {
         double AB[3], CD[3];
         for (int k = 0; k < 3; ++k) {
-            AB[k] = a.center[k] - b.center[k];
-            CD[k] = c.center[k] - d.center[k];
+            AB[k] = s1.center[k] - s2.center[k];
+            CD[k] = s3.center[k] - s4.center[k];
         }
         contract_rys_cart_from_pairs_hrr(
-            la, lb, lc, ld,
+            l1, l2, l3, l4,
             bra_pairs.data(), static_cast<int>(bra_pairs.size()), AB,
             ket_pairs.data(), static_cast<int>(ket_pairs.size()), CD,
-            out, config.omega);
-        return;
+            acc.data(), config.omega);
+    } else {
+        // PH-direct only implements f (lmax == 3) bases and is enabled for
+        // such bases by default.
+        const bool default_ph_direct_rys = config.basis_lmax <= 3;
+        swap_braket = contract_rys_cart_from_quartet(
+            l1, l2, l3, l4,
+            s1.center.data(), s2.center.data(), s3.center.data(), s4.center.data(),
+            bra_pairs.data(), static_cast<int>(bra_pairs.size()),
+            ket_pairs.data(), static_cast<int>(ket_pairs.size()),
+            acc.data(),
+            default_ph_direct_rys,
+            config.omega);
     }
-    const bool swap_braket = contract_rys_cart_from_quartet(
-        la, lb, lc, ld,
-        a.center.data(), b.center.data(), c.center.data(), d.center.data(),
-        bra_pairs.data(), static_cast<int>(bra_pairs.size()),
-        ket_pairs.data(), static_cast<int>(ket_pairs.size()),
-        acc.data(),
-        default_ph_direct_rys,
-        config.omega);
 
-    if (!swap_braket) {
+    if (!swap_ab && !swap_cd && !swap_braket) {
         std::copy(acc.begin(), acc.begin() + static_cast<std::ptrdiff_t>(n), out);
         return;
     }
+    // acc holds (s1 s2|s3 s4), or (s3 s4|s1 s2) when swap_braket
+    const int na = ncart(a.l), nb = ncart(b.l), nc = ncart(c.l), nd = ncart(d.l);
     for (int ia = 0; ia < na; ++ia) {
         for (int ib = 0; ib < nb; ++ib) {
+            const std::size_t i1 = static_cast<std::size_t>(swap_ab ? ib : ia);
+            const std::size_t i2 = static_cast<std::size_t>(swap_ab ? ia : ib);
             for (int ic = 0; ic < nc; ++ic) {
                 for (int id = 0; id < nd; ++id) {
+                    const std::size_t i3 = static_cast<std::size_t>(swap_cd ? id : ic);
+                    const std::size_t i4 = static_cast<std::size_t>(swap_cd ? ic : id);
                     const std::size_t dst =
                         ((static_cast<std::size_t>(ia) * nb + ib) * nc + ic) * nd + id;
                     const std::size_t src =
-                        ((static_cast<std::size_t>(ic) * nd + id) * na + ia) * nb + ib;
+                        swap_braket ? ((i3 * n4 + i4) * n1 + i1) * n2 + i2
+                                    : ((i1 * n2 + i2) * n3 + i3) * n4 + i4;
                     out[dst] = acc[src];
                 }
             }

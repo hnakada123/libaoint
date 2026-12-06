@@ -8,13 +8,16 @@
 // (overlap, kinetic, nuclear; also with respect to the point charges).
 //
 // For every shell set, the largest element and a few random elements are
-// compared.  Pass criterion: |err| <= atol + rtol * max|shell set|.
+// compared, and for two-electron shell sets also the element where gtoint's
+// two Rys dispatches disagree most (see run()).  Pass criterion:
+// |err| <= atol + rtol * max|shell set|.
 //
 //   test_reference           full run
 //   test_reference --quick   low/medium angular momentum only
 
 #include "reference_1e.hpp"
 #include "reference_eri.hpp"
+#include "reference_eri_elements.hpp"
 #include "solid_harmonics.hpp"
 #include "test_common.hpp"
 
@@ -46,77 +49,19 @@ struct Tol {
     double rtol;
 };
 
-std::size_t nfunc(const ShellSpec& s)
-{
-    return s.pure ? static_cast<std::size_t>(2 * s.l + 1)
-                  : static_cast<std::size_t>((s.l + 1) * (s.l + 2) / 2);
-}
+using ref::cartesian_terms;
+using ref::deriv_coords;
+using ref::nfunc;
 
-// derivative coordinates (position, axis) of libint2 shell set t
-std::vector<std::pair<int, int>> deriv_coords(int deriv, unsigned t,
-                                              const std::vector<int>& centre_pos)
-{
-    const int ncoord = 3 * static_cast<int>(centre_pos.size());
-    auto coord = [&](int P) {
-        return std::make_pair(centre_pos[static_cast<std::size_t>(P / 3)], P % 3);
-    };
-    if (deriv == 0) return {};
-    if (deriv == 1) return {coord(static_cast<int>(t))};
-    int P = 0;
-    unsigned rem = t;
-    while (rem >= static_cast<unsigned>(ncoord - P)) {
-        rem -= static_cast<unsigned>(ncoord - P);
-        ++P;
-    }
-    return {coord(P), coord(P + static_cast<int>(rem))};
-}
-
-// function `f` of a shell as a combination of its Cartesian components
-// (solid harmonics expanded)
-std::vector<std::pair<int, double>> cartesian_terms(const ShellSpec& s, int f)
-{
-    if (!s.pure) return {{f, 1.0}};
-    std::vector<std::pair<int, double>> terms;
-    const int nc = (s.l + 1) * (s.l + 2) / 2;
-    const auto& C = gtoint::detail::cart2pure(s.l);
-    for (int c = 0; c < nc; ++c) {
-        const double w = C[static_cast<std::size_t>(f * nc + c)];
-        if (w != 0.0) terms.push_back({c, w});
-    }
-    return terms;
-}
-
-// reference value of output element `idx` (solid harmonics expanded)
-double ref_element(ref::Engine& re, const std::array<ShellSpec, 4>& q,
-                   const std::array<bool, 4>& unit, std::size_t idx,
-                   const std::vector<std::pair<int, int>>& derivs)
-{
-    std::array<std::size_t, 4> n{};
-    for (std::size_t p = 0; p < 4; ++p) n[p] = unit[p] ? 1 : nfunc(q[p]);
-    std::array<int, 4> f{};
-    f[3] = static_cast<int>(idx % n[3]);
-    f[2] = static_cast<int>(idx / n[3] % n[2]);
-    f[1] = static_cast<int>(idx / (n[3] * n[2]) % n[1]);
-    f[0] = static_cast<int>(idx / (n[3] * n[2] * n[1]));
-    std::array<std::vector<std::pair<int, double>>, 4> terms;
-    for (std::size_t p = 0; p < 4; ++p) {
-        if (unit[p]) {
-            terms[p] = {{f[p], 1.0}};
-        } else {
-            terms[p] = cartesian_terms(q[p], f[p]);
-        }
-    }
-    ref::real sum = 0;
-    for (const auto& a : terms[0])
-        for (const auto& b : terms[1])
-            for (const auto& c : terms[2])
-                for (const auto& d : terms[3]) {
-                    sum += ref::real(a.second * b.second * c.second * d.second) *
-                           re.cart({a.first, b.first, c.first, d.first}, derivs);
-                }
-    return static_cast<double>(sum);
-}
-
+// Two-electron shell sets.  Besides the largest element and nsample random
+// elements of every shell set, the element where `mode` disagrees most with
+// gtoint's other Rys dispatch (RysMode::automatic <-> RysMode::hrr) is
+// checked: an error of one dispatch confined to a few percent of the
+// elements of a shell set (as when the Rys path moved the larger angular
+// momentum of a pair with the horizontal recurrence) is easily missed by
+// random samples.  Only `mode` is checked there; the other dispatch merely
+// points at the element.  Quartets that go to the PH+MD kernels give the
+// same values in both modes.
 void run(std::mt19937& rng, gtoint::BraKet bk, int deriv, int lmax, int nsample,
          int nprim_max, gtoint::RysMode mode, Tol tol, Result& res,
          bool only_top_l = false)
@@ -131,6 +76,9 @@ void run(std::mt19937& rng, gtoint::BraKet bk, int deriv, int lmax, int nsample,
     gtoint::Engine eng(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
                        gtoint::default_params(gtoint::Operator::coulomb), bk);
     eng.set_rys_mode(mode);
+    gtoint::Engine other = eng;
+    other.set_rys_mode(mode == gtoint::RysMode::automatic ? gtoint::RysMode::hrr
+                                                          : gtoint::RysMode::automatic);
     std::bernoulli_distribution coin(0.5);
     std::array<int, 4> l{};
     const std::array<int, 4> lim{lmax, unit[1] ? 0 : lmax, lmax, unit[3] ? 0 : lmax};
@@ -154,27 +102,41 @@ void run(std::mt19937& rng, gtoint::BraKet bk, int deriv, int lmax, int nsample,
             if (!unit[p]) n *= nfunc(q[p]);
         }
         const auto out = gtoint_test::copy_sets(eng.compute(ms[0], ms[1], ms[2], ms[3]), n);
+        const auto out2 = gtoint_test::copy_sets(other.compute(ms[0], ms[1], ms[2], ms[3]), n);
         ref::Engine re(rs, unit, deriv);
         std::uniform_int_distribution<std::size_t> ui(0, n - 1);
         for (unsigned t = 0; t < out.size(); ++t) {
             double block_max = 0;
             std::size_t imax = 0;
+            double dis_max = 0;
+            std::size_t idis = 0;
             for (std::size_t i = 0; i < n; ++i) {
                 if (std::abs(out[t][i]) > block_max) {
                     block_max = std::abs(out[t][i]);
                     imax = i;
                 }
+                if (std::abs(out[t][i] - out2[t][i]) > dis_max) {
+                    dis_max = std::abs(out[t][i] - out2[t][i]);
+                    idis = i;
+                }
             }
+            const double limit = tol.atol + tol.rtol * block_max;
             const auto derivs = deriv_coords(deriv, t, centre_pos);
             std::vector<std::size_t> idx{imax};
             for (int s = 0; s < nsample; ++s) idx.push_back(ui(rng));
+            // a disagreement below 1% of the tolerance cannot hide an error
+            // of `mode` beyond it that the other dispatch does not share
+            // (shared errors are what the samples look for)
+            if (dis_max > 0.01 * limit && std::find(idx.begin(), idx.end(), idis) == idx.end()) {
+                idx.push_back(idis);
+            }
             for (std::size_t i : idx) {
-                const double r = ref_element(re, q, unit, i, derivs);
+                const double r = ref::element(re, q, unit, i, derivs);
                 const double err = std::abs(out[t][i] - r);
                 ++res.checked;
                 res.max_abs = std::max(res.max_abs, err);
                 if (block_max > 1e-6) res.max_blockrel = std::max(res.max_blockrel, err / block_max);
-                if (err > tol.atol + tol.rtol * block_max) {
+                if (err > limit) {
                     if (res.failed < 10) {
                         std::printf("  MISMATCH l=(%d%d|%d%d) deriv %d set %u idx %zu: %.15e"
                                     " ref %.15e (max|set| %.2e)\n",

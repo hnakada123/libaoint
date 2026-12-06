@@ -89,6 +89,13 @@ if(Libint2_FOUND)
                  "and test_libint2_api_reference")
   add_executable(test_vs_libint2 test_vs_libint2.cpp)
   target_link_libraries(test_vs_libint2 PRIVATE gtoint::gtoint Libint2::cxx)
+  if(GTOINT_HAVE_QUADMATH)
+    # disagreements with libint2 are settled with test_reference's reference
+    target_compile_definitions(test_vs_libint2 PRIVATE GTOINT_TEST_HAVE_QUADMATH)
+    target_include_directories(test_vs_libint2 PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(test_vs_libint2 PRIVATE quadmath)
+    set_target_properties(test_vs_libint2 PROPERTIES CXX_EXTENSIONS ON)
+  endif()
   add_test(NAME vs_libint2 COMMAND test_vs_libint2)
   set_tests_properties(vs_libint2 PROPERTIES TIMEOUT 3600)
 

@@ -9,7 +9,8 @@
 //     centre are checked independently against finite differences here and
 //     against the quad-precision reference / libint2 in the other tests),
 //   * permutational symmetry (ab|cd) = (ba|cd) = (cd|ab), including the
-//     relabelling of derivative shell sets,
+//     relabelling of derivative shell sets, up to gtoint's limits, and
+//     (ab|cd) = (ba|dc) for quartets where the Rys path once lost digits,
 //   * 3-centre xs_xx vs xx_xs,
 //   * the two-body operators other than 1/r12 (Gaussian geminals, Slater,
 //     Yukawa, delta, r12): derivatives vs finite differences, and the
@@ -166,7 +167,55 @@ void invariance_tests(std::mt19937& rng, Stats& t1, Stats& t2)
     }
 }
 
-// (ab|cd) -> permuted quartet; perm[k] = original position now at position k
+// Compares the shell sets of quartet q with those of the permuted quartet;
+// perm[k] = original position now at position k.  Tolerance: tol * max(1,
+// max|shell set|).
+void check_permutation(gtoint::Engine& e, const std::array<gtoint::Shell, 4>& q,
+                       const std::array<int, 4>& perm, int deriv, double tol, Stats& st)
+{
+    const auto ref = run(e, q);
+    std::array<std::size_t, 4> n{nfunc(q[0]), nfunc(q[1]), nfunc(q[2]), nfunc(q[3])};
+    std::array<gtoint::Shell, 4> qp;
+    for (std::size_t k = 0; k < 4; ++k) qp[k] = q[static_cast<std::size_t>(perm[k])];
+    const auto got = run(e, qp);
+    std::array<std::size_t, 4> np{};
+    for (std::size_t k = 0; k < 4; ++k) np[k] = n[static_cast<std::size_t>(perm[k])];
+    // position of original centre c in the permuted quartet
+    std::array<int, 4> where{};
+    for (int k = 0; k < 4; ++k) where[static_cast<std::size_t>(perm[static_cast<std::size_t>(k)])] = k;
+    const std::size_t nsets = ref.size();
+    for (std::size_t t = 0; t < nsets; ++t) {
+        // map original shell set t to the permuted one
+        std::size_t tp = 0;
+        if (deriv == 1) {
+            tp = static_cast<std::size_t>(3 * where[t / 3] + static_cast<int>(t % 3));
+        } else if (deriv == 2) {
+            int P = 0;
+            std::size_t rem = t;
+            while (rem >= static_cast<std::size_t>(12 - P)) {
+                rem -= static_cast<std::size_t>(12 - P);
+                ++P;
+            }
+            const int Q = P + static_cast<int>(rem);
+            tp = tri(3 * where[static_cast<std::size_t>(P / 3)] + P % 3,
+                     3 * where[static_cast<std::size_t>(Q / 3)] + Q % 3, 12);
+        }
+        const double scale = std::max(block_max(ref[t]), 1.0);
+        bool ok = true;
+        for (std::size_t a = 0; a < n[0] && ok; ++a)
+        for (std::size_t b = 0; b < n[1] && ok; ++b)
+        for (std::size_t c = 0; c < n[2] && ok; ++c)
+        for (std::size_t d = 0; d < n[3] && ok; ++d) {
+            const std::array<std::size_t, 4> idx{a, b, c, d};
+            std::array<std::size_t, 4> ip{};
+            for (std::size_t k = 0; k < 4; ++k) ip[k] = idx[static_cast<std::size_t>(perm[k])];
+            const double v = ref[t][((a * n[1] + b) * n[2] + c) * n[3] + d];
+            const double w = got[tp][((ip[0] * np[1] + ip[1]) * np[2] + ip[2]) * np[3] + ip[3]];
+            ok = st.check(v, w, tol * scale, 0.0, "permutation d" + std::to_string(deriv));
+        }
+    }
+}
+
 void permutation_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
 {
     gtoint::Engine e(gtoint::Operator::coulomb, 3, lmax, deriv);
@@ -174,49 +223,74 @@ void permutation_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
     const std::array<std::array<int, 4>, 3> perms{{{1, 0, 2, 3}, {0, 1, 3, 2}, {2, 3, 0, 1}}};
     for (int trial = 0; trial < 30; ++trial) {
         auto q = random_quartet(rng, {ul(rng), ul(rng), ul(rng), ul(rng)});
-        const auto ref = run(e, q);
-        std::array<std::size_t, 4> n{nfunc(q[0]), nfunc(q[1]), nfunc(q[2]), nfunc(q[3])};
-        for (const auto& perm : perms) {
-            std::array<gtoint::Shell, 4> qp;
-            for (std::size_t k = 0; k < 4; ++k) qp[k] = q[static_cast<std::size_t>(perm[k])];
-            const auto got = run(e, qp);
-            std::array<std::size_t, 4> np{};
-            for (std::size_t k = 0; k < 4; ++k) np[k] = n[static_cast<std::size_t>(perm[k])];
-            // position of original centre c in the permuted quartet
-            std::array<int, 4> where{};
-            for (int k = 0; k < 4; ++k) where[static_cast<std::size_t>(perm[static_cast<std::size_t>(k)])] = k;
-            const std::size_t nsets = ref.size();
-            for (std::size_t t = 0; t < nsets; ++t) {
-                // map original shell set t to the permuted one
-                std::size_t tp = 0;
-                if (deriv == 1) {
-                    tp = static_cast<std::size_t>(3 * where[t / 3] + static_cast<int>(t % 3));
-                } else if (deriv == 2) {
-                    int P = 0;
-                    std::size_t rem = t;
-                    while (rem >= static_cast<std::size_t>(12 - P)) {
-                        rem -= static_cast<std::size_t>(12 - P);
-                        ++P;
-                    }
-                    const int Q = P + static_cast<int>(rem);
-                    tp = tri(3 * where[static_cast<std::size_t>(P / 3)] + P % 3,
-                             3 * where[static_cast<std::size_t>(Q / 3)] + Q % 3, 12);
-                }
-                const double scale = std::max(block_max(ref[t]), 1.0);
-                bool ok = true;
-                for (std::size_t a = 0; a < n[0] && ok; ++a)
-                for (std::size_t b = 0; b < n[1] && ok; ++b)
-                for (std::size_t c = 0; c < n[2] && ok; ++c)
-                for (std::size_t d = 0; d < n[3] && ok; ++d) {
-                    const std::array<std::size_t, 4> idx{a, b, c, d};
-                    std::array<std::size_t, 4> ip{};
-                    for (std::size_t k = 0; k < 4; ++k) ip[k] = idx[static_cast<std::size_t>(perm[k])];
-                    const double v = ref[t][((a * n[1] + b) * n[2] + c) * n[3] + d];
-                    const double w = got[tp][((ip[0] * np[1] + ip[1]) * np[2] + ip[2]) * np[3] + ip[3]];
-                    ok = st.check(v, w, 1e-10 * scale, 0.0, "permutation d" + std::to_string(deriv));
-                }
-            }
+        for (const auto& perm : perms) check_permutation(e, q, perm, deriv, 1e-10, st);
+    }
+}
+
+// Regression: quartets (from the comparison with libint2) where the Rys path
+// moved the larger angular momentum of a pair with the horizontal recurrence
+// and lost up to six digits.  (ab|cd) and (ba|dc) went in the two
+// directions, so they differed by 1e-8..1e-6 (1.1e-8, 1.2e-6 and 1.2e-8 for
+// the three quartets); both now take the same direction and agree to
+// ~6e-12 (pairs of equal angular momentum after the derivative shifts can
+// still go either way).
+void rys_pair_order_tests(Stats& st)
+{
+    using gtoint_test::ShellSpec;
+    struct Case {
+        int deriv;
+        std::array<ShellSpec, 4> q;
+    };
+    const std::vector<Case> cases{
+        // (ip|hi), deriv 0: 1.1e-8
+        {0,
+         {{{6, false, {6.9048869419073649, 0.099225315042787268},
+            {0.34154767845670891, 0.83167597349577127},
+            {1.1472597355672896, -1.4714218712549232, -1.2301849947489316}},
+           {1, true, {0.17792537596945002, 1.5280787787813053},
+            {0.3301630116869253, 0.53951880263748475},
+            {1.1580390297421941, -0.47336551614335914, 1.3826194934755494}},
+           {5, true, {0.1579482912461799, 17.069125866018659},
+            {0.60486745668464836, 0.80203456000237727},
+            {0.64594393664133365, 0.85395859436268307, -1.0606743961841005}},
+           {6, true, {0.33324902477772705, 0.23629362327397374, 0.29699028144761641},
+            {0.24293063146397623, 0.93733091825017911, 0.96181737714782067},
+            {-0.18746934567943124, 1.2559213557515436, 1.2412567937031618}}}}},
+        // (hp|hf), deriv 1: 1.2e-6
+        {1,
+         {{{5, false, {16.178625129677663}, {0.3624334534637349},
+            {0.4855770054724714, 1.3394367789218418, -0.40009727594786404}},
+           {1, true, {0.13456135330501909, 4.0003711687297496, 0.54377250561362112},
+            {0.64260302871756747, 0.68206671695181198, 0.70242299361472937},
+            {-1.2711912454326755, 0.72742212034799414, -1.4562975471862802}},
+           {5, false, {0.070394009035478031, 16.162569677791375},
+            {0.55071184808672635, 0.78414885622302144},
+            {1.4462407717165391, -0.4320194229044525, 1.0262096261283462}},
+           {3, true, {0.13703625731239616, 0.58377322656572217, 1.0903700865430492},
+            {0.42997086993098477, 0.45281235306097045, 0.52734217655064564},
+            {-1.4934059649714992, -0.52892703012916908, 0.20022227282607508}}}}},
+        // (fg|gd), deriv 2: 1.2e-8
+        {2,
+         {{{3, false, {13.930376817894521}, {0.36128562210781101},
+            {1.1033905236532475, -0.86531051885804011, -0.45408472085927415}},
+           {4, true, {2.2726298000704266, 0.16854015530843219},
+            {0.68380532431427588, 0.67875248942311128},
+            {0.81031611170327889, 0.28921617244431519, -0.48745448614900522}},
+           {4, false, {14.667619389975192}, {0.42369404865507498},
+            {1.0264534604963094, -0.41312460994898997, 1.3604359299665774}},
+           {2, false, {19.252621593093806, 8.6998492266018577, 0.87573491705487261},
+            {0.99846694738181951, 0.7947724199716576, 0.49907501063978249},
+            {1.434983168802094, 0.96508115942789285, 1.3917565388228401}}}}},
+    };
+    for (const auto& c : cases) {
+        int lmax = 0;
+        std::array<gtoint::Shell, 4> q;
+        for (std::size_t p = 0; p < 4; ++p) {
+            q[p] = gtoint_test::make_gtoint_shell(c.q[p]);
+            lmax = std::max(lmax, c.q[p].l);
         }
+        gtoint::Engine e(gtoint::Operator::coulomb, 3, lmax, c.deriv);
+        check_permutation(e, q, {1, 0, 3, 2}, c.deriv, 1e-10, st);
     }
 }
 
@@ -790,7 +864,7 @@ int main()
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     gtoint::initialize();
     std::mt19937 rng(31337);
-    Stats fd1, fd2, ti1, ti2, perm0, perm1, perm2, c3;
+    Stats fd1, fd2, ti1, ti2, perm0, perm1, perm2, porder, c3;
 
     finite_difference_tests(rng, 4, 3, fd1, fd2);
     fd1.report("deriv1 vs finite differences (l<=4)");
@@ -798,12 +872,17 @@ int main()
     invariance_tests(rng, ti1, ti2);
     ti1.report("translational invariance deriv1 (l<=5)");
     ti2.report("translational invariance deriv2 (l<=4)");
-    permutation_tests(rng, 0, 6, perm0);
+    // up to gtoint's limits: (ab|cd) and (ba|cd) took different recurrences
+    // for the Rys quartets, and moving the larger angular momentum of a pair
+    // broke the symmetry by up to 1e-6 with h shells (fixed)
+    permutation_tests(rng, 0, gtoint::max_am(0), perm0);
     perm0.report("permutational symmetry deriv0 (l<=6)");
-    permutation_tests(rng, 1, 4, perm1);
-    perm1.report("permutational symmetry deriv1 (l<=4)");
-    permutation_tests(rng, 2, 3, perm2);
-    perm2.report("permutational symmetry deriv2 (l<=3)");
+    permutation_tests(rng, 1, gtoint::max_am(1), perm1);
+    perm1.report("permutational symmetry deriv1 (l<=5)");
+    permutation_tests(rng, 2, gtoint::max_am(2), perm2);
+    perm2.report("permutational symmetry deriv2 (l<=4)");
+    rys_pair_order_tests(porder);
+    porder.report("(ab|cd) = (ba|dc), Rys regression quartets");
     three_centre_tests(rng, c3);
     c3.report("3-centre xs_xx vs xx_xs (deriv 0-2)");
 
@@ -848,7 +927,7 @@ int main()
 
     gtoint::finalize();
     long long failed = 0;
-    for (const Stats* s : {&fd1, &fd2, &ti1, &ti2, &perm0, &perm1, &perm2, &c3, &ofd1, &ofd2,
+    for (const Stats* s : {&fd1, &fd2, &ti1, &ti2, &perm0, &perm1, &perm2, &porder, &c3, &ofd1, &ofd2,
                            &oti, &osym, &oadd, &gfd1, &gfd2, &r12q, &fit, &fitsym}) {
         failed += s->failed;
     }
