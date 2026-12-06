@@ -58,8 +58,6 @@ void compute_eri_1010_ph(
       const double w        = kp.exj_over_zeta;  // exl / eta
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;  // P_x = 0 in rotated frame
@@ -95,7 +93,6 @@ void compute_eri_1010_ph(
         const double inv_zeta = bp.inv_zeta;
         const double sigma_b  = 0.5 * inv_zeta;
         const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
         const double ze       = zeta + eta;
         const double inv_ze   = 1.0 / ze;
         const double rho      = zeta * eta * inv_ze;
@@ -181,13 +178,9 @@ void compute_eri_1100_ph(
     for (int iket = 0; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
-      const double inv_eta  = kp.inv_zeta;
-      const double sigma_k  = 0.5 * inv_eta;
       const double w        = kp.exj_over_zeta;  // exl / eta
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;  // P_x = 0 in rotated frame
@@ -316,13 +309,9 @@ void compute_eri_2000_ph(
     for (int iket = 0; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
-      const double inv_eta  = kp.inv_zeta;
-      const double sigma_k  = 0.5 * inv_eta;
       const double w        = kp.exj_over_zeta;  // exl / eta
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;  // P_x = 0 in rotated frame
@@ -352,7 +341,6 @@ void compute_eri_2000_ph(
         const double inv_zeta = bp.inv_zeta;
         const double sigma_b  = 0.5 * inv_zeta;
         const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
         const double ze       = zeta + eta;
         const double inv_ze   = 1.0 / ze;
         const double rho      = zeta * eta * inv_ze;

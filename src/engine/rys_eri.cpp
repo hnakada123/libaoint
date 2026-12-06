@@ -674,12 +674,12 @@ const HrrLb3Plan& get_hrr_lb3_plan(int la)
         for (int bi = 0; bi < 10; ++bi) {
         int bx = tB[bi].lx;
         int by = tB[bi].ly;
-        int bz = tB[bi].lz;
+        // lx + ly + lz = 3: the steps left after x and y are along z
         int axis_seq[3];
         for (int t = 0; t < 3; ++t) {
             if      (bx > 0) { axis_seq[t] = 0; --bx; }
             else if (by > 0) { axis_seq[t] = 1; --by; }
-            else             { axis_seq[t] = 2; --bz; }
+            else             { axis_seq[t] = 2; }
         }
 
         auto& row = plan.row[bi];

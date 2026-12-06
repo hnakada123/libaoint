@@ -156,7 +156,8 @@ void expect(bool cond, const std::string& what)
     }
 }
 
-void gap(const std::string& what) { g_gaps.push_back(what); }
+// used by the shim build only
+[[maybe_unused]] void gap(const std::string& what) { g_gaps.push_back(what); }
 
 void section(const char* name) { std::printf("%s\n", name); }
 

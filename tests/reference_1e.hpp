@@ -127,7 +127,7 @@ private:
         const real alpha = a_.alpha[pa];
         const real beta = b_.alpha[pb];
         const real p = alpha + beta;
-        const real pi = M_PIq;
+        const real pi = acosq(real(-1));
         // 1D overlap (without sqrt(pi/p)); zero for negative powers
         auto s = [&](int x, int m, int n) -> real {
             if (m < 0 || n < 0) return 0;

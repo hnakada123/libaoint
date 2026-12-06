@@ -76,7 +76,7 @@ inline void boys(int nmax, real T, std::vector<real>& F)
             F[static_cast<std::size_t>(n)] = eT * sum;
         }
     } else {
-        const real pi = M_PIq;
+        const real pi = acosq(real(-1));
         const real eT = expq(-T);
         F[0] = real(0.5) * sqrtq(pi / T) * erfq(sqrtq(T));
         for (int n = 0; n < nmax; ++n) {
@@ -340,7 +340,7 @@ private:
                 sum += eab * sign * ecd * R.get(t + t2, u + u2, v + v2);
             }
         }
-        const real pi = M_PIq;
+        const real pi = acosq(real(-1));
         return 2 * powq(pi, real(2.5)) / (p * q * sqrtq(p + q)) * sum;
     }
 

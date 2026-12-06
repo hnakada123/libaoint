@@ -58,8 +58,6 @@ void compute_eri_2230_ph(
       const double w        = kp.exj_over_zeta;  // exl / eta
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;  // P_x = 0 in rotated frame
@@ -2991,8 +2989,6 @@ void compute_eri_3130_ph(
       const double w        = kp.exj_over_zeta;  // exl / eta
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;  // P_x = 0 in rotated frame
@@ -5723,8 +5719,6 @@ void compute_eri_3220_ph(
       const double w        = kp.exj_over_zeta;  // exl / eta
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;  // P_x = 0 in rotated frame
@@ -7014,8 +7008,6 @@ void compute_eri_3310_ph(
       const double w        = kp.exj_over_zeta;  // exl / eta
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;  // P_x = 0 in rotated frame

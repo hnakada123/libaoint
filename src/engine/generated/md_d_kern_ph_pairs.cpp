@@ -56,13 +56,9 @@ void compute_eri_pair_2000_0000_ph(
     for (int iket = 0; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
-      const double inv_eta  = kp.inv_zeta;
-      const double sigma_k  = 0.5 * inv_eta;
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
@@ -94,7 +90,6 @@ void compute_eri_pair_2000_0000_ph(
         const double inv_zeta = bp.inv_zeta;
         const double sigma_b  = 0.5 * inv_zeta;
         const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
         const double ze       = zeta + eta;
         const double inv_ze   = 1.0 / ze;
         const double rho      = zeta * eta * inv_ze;
@@ -183,13 +178,9 @@ void compute_eri_pair_3000_1000_ph(
     for (int iket = 0; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
-      const double inv_eta  = kp.inv_zeta;
-      const double sigma_k  = 0.5 * inv_eta;
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
@@ -235,7 +226,6 @@ void compute_eri_pair_3000_1000_ph(
         const double inv_zeta = bp.inv_zeta;
         const double sigma_b  = 0.5 * inv_zeta;
         const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
         const double ze       = zeta + eta;
         const double inv_ze   = 1.0 / ze;
         const double rho      = zeta * eta * inv_ze;
@@ -352,13 +342,9 @@ void compute_eri_pair_3100_1100_ph(
     for (int iket = 0; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
-      const double inv_eta  = kp.inv_zeta;
-      const double sigma_k  = 0.5 * inv_eta;
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
@@ -651,8 +637,6 @@ void compute_eri_pair_3110_1110_ph(
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
@@ -2287,8 +2271,6 @@ void compute_eri_pair_2020_2000_ph_ket(
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
@@ -2413,7 +2395,6 @@ void compute_eri_pair_2020_2000_ph_ket(
         const double inv_zeta = bp.inv_zeta;
         const double sigma_b  = 0.5 * inv_zeta;
         const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
         const double ze       = zeta + eta;
         const double inv_ze   = 1.0 / ze;
         const double rho      = zeta * eta * inv_ze;
@@ -2593,8 +2574,6 @@ void compute_eri_pair_2120_2100_ph_ket(
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
@@ -3176,8 +3155,6 @@ void compute_eri_pair_2220_2200_ph_ket(
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
@@ -4176,8 +4153,6 @@ void compute_eri_pair_2230_2210_ph_ket(
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
-      const double QDx      = QCx - klx;
-      const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;

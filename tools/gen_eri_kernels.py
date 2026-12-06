@@ -60,6 +60,44 @@ BRA_ATOM_NAMES = ('PAz', 'PBz', 'sigma_b')
 KET_ATOM_NAMES = ('QCx', 'QDx', 'QCz', 'QDz', 'sigma_k', 'PQx', 'PQy')
 
 
+# The per-primitive scalars every kernel declares before it knows which atoms
+# its polynomials use (and the reciprocals they are derived from).  A kernel
+# whose body never reads one would draw -Wunused-variable, so its declaration
+# is dropped from the finished function.
+PRUNABLE_LOCALS = ('sigma_k', 'QDx', 'QDz', 'sigma_b', 'PBz', 'inv_eta', 'inv_zeta')
+_DECL_RE = re.compile(r"\s*const double (\w+)\s*=")
+
+
+def _drop_unused_locals(text):
+    """Remove the declarations of PRUNABLE_LOCALS that nothing in their
+    scope reads, repeating until none is left (dropping one declaration can
+    leave the variable it was computed from unread)."""
+    lines = text.split("\n")
+    while True:
+        code = [ln.split("//", 1)[0] for ln in lines]
+        drop = None
+        for i, ln in enumerate(code):
+            m = _DECL_RE.match(ln)
+            if not m or m.group(1) not in PRUNABLE_LOCALS:
+                continue
+            name = re.compile(r"\b%s\b" % m.group(1))
+            depth = 0
+            used = False
+            for later in code[i + 1:]:
+                if name.search(later):
+                    used = True
+                    break
+                depth += later.count("{") - later.count("}")
+                if depth < 0:  # end of the declaring block
+                    break
+            if not used:
+                drop = i
+                break
+        if drop is None:
+            return "\n".join(lines)
+        del lines[drop]
+
+
 def _bra_tag(bra_tuple):
     return f"{bra_tuple[0]}{bra_tuple[1]}{bra_tuple[2]}"
 
@@ -705,7 +743,7 @@ def gen_kernel_ph(la, lb, lc, ld):
         for idx, rep in copy_pairs:
             W(f"    result_rotated[{idx}] = result_rotated[{rep}];")
     W("}")
-    return "\n".join(lines)
+    return _drop_unused_locals("\n".join(lines))
 
 
 # ---- Batched (raised+lowered) kernel generator ---------------------------
@@ -985,7 +1023,7 @@ def gen_kernel_ph_pair_batched(la1, lb1, lc1, ld1, la2, lb2, lc2, ld2,
         for idx, rep in copy2:
             W(f"    result_rotated_2[{idx}] = result_rotated_2[{rep}];")
     W("}")
-    return "\n".join(lines)
+    return _drop_unused_locals("\n".join(lines))
 
 
 def _render_pair_stage2(W, plan, result_name, h_prefix, union_ket_index,
@@ -1357,7 +1395,7 @@ def gen_kernel_ph_split_driver(plan, block_size):
             W(f"    result_rotated[{idx}] = result_rotated[{rep}];")
     W("}")
     W("")
-    return "\n".join(lines)
+    return _drop_unused_locals("\n".join(lines))
 
 
 def gen_kernel_ph_split_files(la, lb, lc, ld, out_dir, block_size=128):
