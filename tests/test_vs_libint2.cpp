@@ -28,6 +28,7 @@
 #include <filesystem>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,43 @@ using gtoint_test::ShellSpec;
 using gtoint_test::Stats;
 
 namespace {
+
+// gtoint's Operator enumerators have the integer values of libint2 2.13;
+// libint2 2.14 inserted operators and renumbered the others, so the two
+// enumerations are matched by name, never by value.
+libint2::Operator to_libint2(gtoint::Operator op)
+{
+    switch (op) {
+#define GTOINT_TEST_SAME_OPERATOR(name) \
+    case gtoint::Operator::name: return libint2::Operator::name;
+        GTOINT_TEST_SAME_OPERATOR(overlap)
+        GTOINT_TEST_SAME_OPERATOR(kinetic)
+        GTOINT_TEST_SAME_OPERATOR(nuclear)
+        GTOINT_TEST_SAME_OPERATOR(erf_nuclear)
+        GTOINT_TEST_SAME_OPERATOR(erfc_nuclear)
+        GTOINT_TEST_SAME_OPERATOR(erfx_nuclear)
+        GTOINT_TEST_SAME_OPERATOR(emultipole1)
+        GTOINT_TEST_SAME_OPERATOR(emultipole2)
+        GTOINT_TEST_SAME_OPERATOR(emultipole3)
+        GTOINT_TEST_SAME_OPERATOR(sphemultipole)
+        GTOINT_TEST_SAME_OPERATOR(opVop)
+        GTOINT_TEST_SAME_OPERATOR(delta)
+        GTOINT_TEST_SAME_OPERATOR(coulomb)
+        GTOINT_TEST_SAME_OPERATOR(cgtg)
+        GTOINT_TEST_SAME_OPERATOR(cgtg_x_coulomb)
+        GTOINT_TEST_SAME_OPERATOR(delcgtg2)
+        GTOINT_TEST_SAME_OPERATOR(r12)
+        GTOINT_TEST_SAME_OPERATOR(erf_coulomb)
+        GTOINT_TEST_SAME_OPERATOR(erfc_coulomb)
+        GTOINT_TEST_SAME_OPERATOR(erfx_coulomb)
+        GTOINT_TEST_SAME_OPERATOR(stg)
+        GTOINT_TEST_SAME_OPERATOR(stg_x_coulomb)
+#undef GTOINT_TEST_SAME_OPERATOR
+    case gtoint::Operator::invalid: break;
+    }
+    throw std::invalid_argument("to_libint2: no libint2 operator for gtoint operator " +
+                                std::to_string(static_cast<int>(op)));
+}
 
 libint2::Shell make_libint2_shell(const ShellSpec& s)
 {
@@ -387,20 +425,21 @@ void run_r12(std::mt19937& rng, int lmax, int deriv, Stats& st)
 }
 
 template <typename Params>
-void run_two_body_operator(std::mt19937& rng, const std::string& name, int oper, int lmax,
-                           int deriv, const Params& params, Stats& st, double atol = 1e-10,
-                           double rtol = 1e-9)
+void run_two_body_operator(std::mt19937& rng, const std::string& name, gtoint::Operator oper,
+                           int lmax, int deriv, const Params& params, Stats& st,
+                           double atol = 1e-10, double rtol = 1e-9)
 {
-    libint2::Engine le(static_cast<libint2::Operator>(oper), 3, lmax, deriv, 1e-30, params);
-    gtoint::Engine me(static_cast<gtoint::Operator>(oper), 3, lmax, deriv, 1e-30, params);
+    libint2::Engine le(to_libint2(oper), 3, lmax, deriv, 1e-30, params);
+    gtoint::Engine me(oper, 3, lmax, deriv, 1e-30, params);
     compare_two_body_engines(rng, le, me, name, lmax, deriv, st, atol, rtol);
 }
 
-void run_two_body_operator(std::mt19937& rng, const std::string& name, int oper, int lmax,
-                           int deriv, Stats& st, double atol = 1e-10, double rtol = 1e-9)
+void run_two_body_operator(std::mt19937& rng, const std::string& name, gtoint::Operator oper,
+                           int lmax, int deriv, Stats& st, double atol = 1e-10,
+                           double rtol = 1e-9)
 {
-    libint2::Engine le(static_cast<libint2::Operator>(oper), 3, lmax, deriv, 1e-30);
-    gtoint::Engine me(static_cast<gtoint::Operator>(oper), 3, lmax, deriv, 1e-30);
+    libint2::Engine le(to_libint2(oper), 3, lmax, deriv, 1e-30);
+    gtoint::Engine me(oper, 3, lmax, deriv, 1e-30);
     compare_two_body_engines(rng, le, me, name, lmax, deriv, st, atol, rtol);
 }
 
@@ -453,11 +492,11 @@ void run_one_body(std::mt19937& rng, libint2::Operator lop, gtoint::Operator mop
 // p.Vp / p x Vp.  Every (la|lb) up to lmax in the geometries of run_one_body;
 // the parameters go through the constructor or through set_params.
 template <typename MakeParams>
-void run_one_body_with_params(std::mt19937& rng, int oper, int lmax, MakeParams make_params,
-                              Stats& st)
+void run_one_body_with_params(std::mt19937& rng, gtoint::Operator oper, int lmax,
+                              MakeParams make_params, Stats& st)
 {
-    const auto lop = static_cast<libint2::Operator>(oper);
-    const auto mop = static_cast<gtoint::Operator>(oper);
+    const auto lop = to_libint2(oper);
+    const auto mop = oper;
     std::bernoulli_distribution coin(0.5);
     std::uniform_real_distribution<double> upos(-3.0, 3.0), ucharge(-2.0, 9.0);
     const char* am = "spdfghik";
@@ -491,8 +530,8 @@ void run_one_body_with_params(std::mt19937& rng, int oper, int lmax, MakeParams 
             const auto& b = me.compute(gtoint_test::make_gtoint_shell(A),
                                        gtoint_test::make_gtoint_shell(B));
             std::ostringstream tag;
-            tag << "1e op " << oper << " (" << am[la] << (A.pure ? "*" : "") << "|" << am[lb]
-                << (B.pure ? "*" : "") << ") pattern " << pattern;
+            tag << "1e op " << static_cast<int>(oper) << " (" << am[la] << (A.pure ? "*" : "")
+                << "|" << am[lb] << (B.pure ? "*" : "") << ") pattern " << pattern;
             if (le.nshellsets() != me.nshellsets()) {
                 std::printf("  MISMATCH %s: nshellsets\n", tag.str().c_str());
                 ++st.failed;
@@ -720,24 +759,21 @@ int main()
         for (const auto oper : {gtoint::Operator::cgtg, gtoint::Operator::cgtg_x_coulomb,
                                 gtoint::Operator::delcgtg2}) {
             const std::string name = "oper " + std::to_string(static_cast<int>(oper));
-            run_two_body_operator(rng, name, static_cast<int>(oper), 3, 0, three, gem);
-            run_two_body_operator(rng, name, static_cast<int>(oper), 2, 0, one, gem);
-            run_two_body_operator(rng, name, static_cast<int>(oper), 2, 1, three, gem);
+            run_two_body_operator(rng, name, oper, 3, 0, three, gem);
+            run_two_body_operator(rng, name, oper, 2, 0, one, gem);
+            run_two_body_operator(rng, name, oper, 2, 1, three, gem);
         }
         gem.report("cgtg, cgtg_x_coulomb, delcgtg2 deriv0/1");
         for (const auto oper : {gtoint::Operator::stg, gtoint::Operator::stg_x_coulomb}) {
             const std::string name = "oper " + std::to_string(static_cast<int>(oper));
             for (const double zeta : {1.0, 0.3, 2.4}) {
-                run_two_body_operator(rng, name, static_cast<int>(oper), zeta == 1.0 ? 3 : 2, 0,
-                                      zeta, slat);
+                run_two_body_operator(rng, name, oper, zeta == 1.0 ? 3 : 2, 0, zeta, slat);
             }
-            run_two_body_operator(rng, name, static_cast<int>(oper), 2, 1, 1.2, slat);
+            run_two_body_operator(rng, name, oper, 2, 1, 1.2, slat);
         }
         slat.report("stg, stg_x_coulomb (yukawa) deriv0/1");
-        run_two_body_operator(rng, "delta", static_cast<int>(gtoint::Operator::delta), 3, 0,
-                              misc);
-        run_two_body_operator(rng, "delta", static_cast<int>(gtoint::Operator::delta), 2, 1,
-                              misc);
+        run_two_body_operator(rng, "delta", gtoint::Operator::delta, 3, 0, misc);
+        run_two_body_operator(rng, "delta", gtoint::Operator::delta, 2, 1, misc);
         misc.report("delta deriv0/1");
         run_r12(rng, 3, 0, r12s);
         run_r12(rng, 2, 1, r12s);
@@ -762,14 +798,14 @@ int main()
         const int lmax_v = std::min(5, LIBINT2_MAX_AM_elecpot);
         for (const auto oper : {gtoint::Operator::erf_nuclear, gtoint::Operator::erfc_nuclear}) {
             run_one_body_with_params(
-                rng, static_cast<int>(oper), lmax_v,
+                rng, oper, lmax_v,
                 [&](const Charges& q, const Origin&, int p) {
                     return std::make_tuple(omegas[p], q);
                 },
                 erfn);
         }
         run_one_body_with_params(
-            rng, static_cast<int>(gtoint::Operator::erfx_nuclear), lmax_v,
+            rng, gtoint::Operator::erfx_nuclear, lmax_v,
             [&](const Charges& q, const Origin&, int p) {
                 return std::make_tuple(std::array<double, 3>{{omegas[p], 0.3 + p, 1.1 - p}}, q);
             },
@@ -779,14 +815,13 @@ int main()
         const int lmax_m = std::min(5, LIBINT2_MAX_AM_sphemultipole);
         for (const auto oper : {gtoint::Operator::emultipole1, gtoint::Operator::emultipole2,
                                 gtoint::Operator::emultipole3, gtoint::Operator::sphemultipole}) {
-            run_one_body_with_params(rng, static_cast<int>(oper), lmax_m,
+            run_one_body_with_params(rng, oper, lmax_m,
                                      [](const Charges&, const Origin& o, int) { return o; },
                                      mult);
         }
         mult.report("emultipole1-3, sphemultipole");
 
-        run_one_body_with_params(rng, static_cast<int>(gtoint::Operator::opVop),
-                                 std::min(5, LIBINT2_MAX_AM_opVop),
+        run_one_body_with_params(rng, gtoint::Operator::opVop, std::min(5, LIBINT2_MAX_AM_opVop),
                                  [](const Charges& q, const Origin&, int) { return q; }, pvp);
         pvp.report("opVop");
     }

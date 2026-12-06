@@ -84,6 +84,20 @@
 #define SHIM 0
 #endif
 
+// libint2 2.14.0 changed behaviour that this test pins down (see its CHANGES):
+// the Operator enumerators were renumbered (operators were inserted),
+// lmax_exceeded reports the largest supported angular momentum rather than
+// the first unsupported one, Engine rejects geometric derivatives with
+// BraKet::xx_xs, and set(Operator) resets the operator parameters to their
+// defaults (2.13.1 kept those of the previous operator).  The expected values
+// are those of 2.13.1, which the shim follows, unless this is built against
+// libint2 2.14 or newer.
+#if !SHIM && (LIBINT_MAJOR_VERSION > 2 || (LIBINT_MAJOR_VERSION == 2 && LIBINT_MINOR_VERSION >= 14))
+#define API_2_14 1
+#else
+#define API_2_14 0
+#endif
+
 // The macros of a class of integrals that is not available are undefined
 // (client code tests them with #ifdef); the shim has no G12 class (libint2's
 // low-level class of Gaussian geminal integrals with their commutators; the
@@ -234,7 +248,8 @@ void check_macros()
     expect(LIBINT_MULTIPOLE_MAX_ORDER >= 0, "LIBINT_MULTIPOLE_MAX_ORDER");
 
     // The angular-momentum macros are the engine's actual limits.  libint2
-    // reports the first unsupported value as lmax_limit().
+    // 2.13 reports the first unsupported value as lmax_limit(), 2.14 the
+    // largest supported one.
     using libint2::BraKet;
     using libint2::Engine;
     using libint2::Operator;
@@ -298,7 +313,7 @@ void check_macros()
         } catch (const Engine::lmax_exceeded& ex) {
             thrown = std::string(ex.task_name()) == task &&
                      ex.lmax_requested() == static_cast<std::size_t>(c.lmax + 1) &&
-                     ex.lmax_limit() == static_cast<std::size_t>(c.lmax + 1);
+                     ex.lmax_limit() == static_cast<std::size_t>(API_2_14 ? c.lmax : c.lmax + 1);
         } catch (...) {
         }
         expect(thrown, "max_l = LIBINT2_MAX_AM_" + task +
@@ -377,12 +392,30 @@ void check_enums_and_traits()
         {Operator::delcgtg2, 15},     {Operator::r12, 16},            {Operator::erf_coulomb, 17},
         {Operator::erfc_coulomb, 18}, {Operator::erfx_coulomb, 19},   {Operator::stg, 20},
         {Operator::stg_x_coulomb, 21}, {Operator::invalid, -1}};
+#if API_2_14
+    // renumbered in 2.14 (operators were inserted); not part of its API
+    std::printf("  [skip] Operator integer values (libint2 2.13)\n");
+    (void)values;
+#else
     bool ok = true;
     for (const auto& v : values) ok = ok && static_cast<int>(v.first) == v.second;
     expect(ok, "Operator integer values (libint2 2.13)");
+#endif
     expect(Operator::r12_m1 == Operator::coulomb && Operator::r12_1 == Operator::r12 &&
                Operator::yukawa == Operator::stg_x_coulomb,
            "Operator aliases r12_m1, r12_1, yukawa");
+#if API_2_14
+    // 2.14 has more 1- and 2-body operators; the ranges stay adjacent
+    expect(Operator::first_1body_oper == Operator::overlap &&
+               Operator::last_1body_oper >= Operator::opVop &&
+               static_cast<int>(Operator::last_1body_oper) + 1 ==
+                   static_cast<int>(Operator::first_2body_oper) &&
+               Operator::first_2body_oper == Operator::delta &&
+               Operator::last_2body_oper >= Operator::stg_x_coulomb &&
+               Operator::first_oper == Operator::overlap &&
+               Operator::last_oper == Operator::last_2body_oper,
+           "Operator range markers");
+#else
     expect(Operator::first_1body_oper == Operator::overlap &&
                Operator::last_1body_oper == Operator::opVop &&
                Operator::first_2body_oper == Operator::delta &&
@@ -390,6 +423,7 @@ void check_enums_and_traits()
                Operator::first_oper == Operator::overlap &&
                Operator::last_oper == Operator::stg_x_coulomb,
            "Operator range markers");
+#endif
     expect(static_cast<int>(BraKet::x_x) == 0 && static_cast<int>(BraKet::xx_xx) == 1 &&
                static_cast<int>(BraKet::xs_xx) == 2 && static_cast<int>(BraKet::xx_xs) == 3 &&
                static_cast<int>(BraKet::xs_xs) == 4 && static_cast<int>(BraKet::invalid) == -1 &&
@@ -421,7 +455,11 @@ void check_enums_and_traits()
                    (void)libint2::rank(b);
                }),
            "rank() of an invalid operator / braket throws std::logic_error");
-    expect(libint2::nopers_2body == 11 && libint2::nbrakets_2body == 4 &&
+    constexpr std::size_t nopers_2body_expected =
+        API_2_14 ? static_cast<std::size_t>(static_cast<int>(Operator::last_2body_oper) -
+                                            static_cast<int>(Operator::first_2body_oper) + 1)
+                 : 11;
+    expect(libint2::nopers_2body == nopers_2body_expected && libint2::nbrakets_2body == 4 &&
                libint2::nderivorders_2body == LIBINT2_MAX_DERIV_ORDER + 1,
            "nopers_2body, nbrakets_2body, nderivorders_2body");
 
@@ -1030,6 +1068,16 @@ void check_engine_interface()
             {BraKet::xx_xx, 4}, {BraKet::xs_xx, 3}, {BraKet::xx_xs, 3}, {BraKet::xs_xs, 2}};
         for (const auto& bk : brakets) {
             for (int deriv = 0; deriv <= LIBINT2_MAX_DERIV_ORDER; ++deriv) {
+#if API_2_14
+                // 2.14 refuses geometric derivatives with xx_xs (use xs_xx)
+                if (bk.first == BraKet::xx_xs && deriv > 0) {
+                    ok = ok && throws<std::invalid_argument>([&] {
+                             Engine e(Operator::coulomb, 1, 1, deriv, kEps,
+                                      libint2::default_params(Operator::coulomb), bk.first);
+                         });
+                    continue;
+                }
+#endif
                 const Engine e(Operator::coulomb, 1, 1, deriv, kEps,
                                libint2::default_params(Operator::coulomb), bk.first);
                 ok = ok && e.nshellsets() ==
@@ -1388,6 +1436,26 @@ void check_engine_params()
         expect(ignored && close(S.compute(s, s)[0][0], 1.0),
                "operators without parameters ignore set_params()");
     }
+#if API_2_14
+    {
+        // set(Operator) resets the parameters to the new operator's defaults
+        // (omega = 0: erf(0 r)/r = 0, erfc(0 r)/r = 1/r); set_params() follows
+        Engine e(Operator::erf_coulomb, 1, 0, 0, kEps, 0.5);
+        e.set(Operator::coulomb);
+        const bool coulomb = close(e.compute(s, s, s, s)[0][0], full);
+        e.set(Operator::erf_coulomb);
+        const bool reset = std::abs(e.compute(s, s, s, s)[0][0]) <= 1e-14;
+        e.set_params(0.5);
+        const bool erf = close(e.compute(s, s, s, s)[0][0], theta * full);
+        e.set(Operator::erfc_coulomb);
+        expect(coulomb && reset && erf && close(e.compute(s, s, s, s)[0][0], full),
+               "set(Operator) resets the range-separation parameter (omega = 0)");
+        Engine c(Operator::coulomb, 1, 0);
+        c.set(Operator::erf_coulomb).set_params(0.5);
+        expect(close(c.compute(s, s, s, s)[0][0], theta * full),
+               "coulomb -> set(erf_coulomb).set_params(omega)");
+    }
+#else
     {
         // set(Operator) does not forget the range-separation parameter ...
         Engine e(Operator::erf_coulomb, 1, 0, 0, kEps, 0.5);
@@ -1408,6 +1476,7 @@ void check_engine_params()
         expect(unset && close(c.compute(s, s, s, s)[0][0], theta * full),
                "coulomb -> set(erf_coulomb) needs set_params(omega) before compute()");
     }
+#endif
     {
         // the usual sequence for the potential of point charges
         Engine e(Operator::overlap, 1, 0);
@@ -1878,11 +1947,17 @@ void check_more_operators()
 #if LIBINT2_DERIV_ONEBODY_ORDER >= 1
     {
         // every component of the operator has its own derivatives
-        Engine e(Operator::emultipole1, 1, 0, 1);
         Engine n(Operator::erf_nuclear, 1, 0, 1, kEps, std::make_tuple(0.5, q2));
-        expect(e.nshellsets() == 4 * 6 && e.compute(s, s).size() == 24 &&
-                   n.nshellsets() == 3 * (2 + 2) && n.compute(s, s).size() == 12,
-               "nshellsets() of derivatives: components x coordinates of the shells and charges");
+        expect(n.nshellsets() == 3 * (2 + 2) && n.compute(s, s).size() == 12,
+               "nshellsets() of derivatives: coordinates of the shells and charges");
+        // derivatives of the property integrals (multipoles) are generated
+        // only when libint2 is configured with
+        // LIBINT2_DISABLE_ONEBODY_PROPERTY_DERIVS=OFF (the default is ON)
+#if defined(LIBINT2_MAX_AM_1emultipole1)
+        Engine e(Operator::emultipole1, 1, 0, 1);
+        expect(e.nshellsets() == 4 * 6 && e.compute(s, s).size() == 24,
+               "nshellsets() of derivatives: components x coordinates of the shells");
+#endif
     }
 #endif
 }
