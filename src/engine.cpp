@@ -4,8 +4,8 @@
 // engine (src/engine/).
 //
 // Pipeline of one compute call:
-//   1. libint2 shells -> engine md_eri::Shell (coefficients divided by the
-//      x^l primitive normalization, which the engine re-applies);
+//   1. libint2 shells -> engine md_eri::Shell (x^l-normalized coefficients
+//      passed directly without round-trip renormalization);
 //   2. the engine evaluates Cartesian integrals -- two-electron (PH+MD or
 //      Rys dispatch, eri_quartet.hpp) or one-electron (McMurchie-Davidson,
 //      one_electron.hpp) -- or their first / second derivatives
@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <any>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <tuple>
@@ -225,12 +227,8 @@ void to_engine_shell(const Shell& s, km::Shell& out)
     out.is_sp = false;
     out.primitives.resize(s.alpha.size());
     for (std::size_t p = 0; p < s.alpha.size(); ++p) {
-        const double a = s.alpha[p];
-        out.primitives[p].exponent = a;
-        // divide by the x^l primitive norm that the engine applies
-        out.primitives[p].coefficient =
-            (a == 0.0) ? c.coeff[p]
-                       : c.coeff[p] / km::primitive_cartesian_normalization(a, {c.l, 0, 0});
+        out.primitives[p].exponent = s.alpha[p];
+        out.primitives[p].coefficient = c.coeff[p];
     }
 }
 
@@ -303,6 +301,18 @@ struct ShellConvention {
     bool uniform_cartesian = false;  // CartesianShellNormalization::uniform
     bool gaussian_order = false;     // SHGShellOrdering_Gaussian
 };
+
+engine::ShellAxisMode to_shell_axis_mode(int l, bool pure, const ShellConvention& convention)
+{
+    if (l <= 0) return engine::ShellAxisMode::uniform_cartesian;
+    if (pure) {
+        return convention.gaussian_order ? engine::ShellAxisMode::pure_gaussian
+                                         : engine::ShellAxisMode::pure_standard;
+    }
+    return (l >= 2 && !convention.uniform_cartesian)
+               ? engine::ShellAxisMode::xl_cartesian
+               : engine::ShellAxisMode::uniform_cartesian;
+}
 
 AxisOp make_axis_op(int l, bool pure, const ShellConvention& convention)
 {
@@ -385,10 +395,124 @@ void convert_shellset(const std::array<AxisOp, 4>& ops, const double* src,
     }
 }
 
+// Fast arena-backed per-thread cache for ScreeningMethod::Original shell-pair
+// estimates when K1 * K2 >= 4 and AB2 > 0.
+class OriginalPairScrCache {
+public:
+    bool lookup(const Shell& s1, const Shell& s2, std::uint64_t key, double& out) const noexcept
+    {
+        const Slot& sl = slots_[key & (kNumSlots - 1)];
+        if (sl.hash != key || sl.idx == kEmpty) return false;
+        const Entry& e = entries_[sl.idx];
+        if (!same_shell(e.s1, s1) || !same_shell(e.s2, s2)) return false;
+        out = e.best;
+        return true;
+    }
+
+    void insert(const Shell& s1, const Shell& s2, std::uint64_t key, double best)
+    {
+        if (entries_.size() >= kMaxEntries ||
+            prim_arena_.size() + s1.alpha.size() + s2.alpha.size() > kMaxArenaPrims) {
+            return;
+        }
+        if (prim_arena_.empty()) prim_arena_.reserve(kMaxArenaPrims);
+        Entry e{};
+        e.s1 = store_shell(s1);
+        e.s2 = store_shell(s2);
+        e.best = best;
+        const auto idx = static_cast<std::uint32_t>(entries_.size());
+        entries_.push_back(e);
+        slots_[key & (kNumSlots - 1)] = {key, idx};
+    }
+
+    static std::uint64_t hash_pair(const Shell& s1, const Shell& s2) noexcept
+    {
+        return hash_one(hash_one(0x9e3779b97f4a7c15ULL, s1), s2) | 1ULL;
+    }
+
+private:
+    static constexpr std::size_t kNumSlots = 8192;  // direct-mapped 128 KB in L2
+    static constexpr std::size_t kMaxEntries = 8192;
+    static constexpr std::size_t kMaxArenaPrims = 65536;
+    static constexpr std::uint32_t kEmpty = 0xFFFFFFFFu;
+
+    struct Prim {
+        double alpha;
+        double max_ln_c;
+    };
+    struct ShellRef {
+        std::uint32_t off;
+        std::uint32_t n;
+        std::array<double, 3> O;
+    };
+    struct Entry {
+        ShellRef s1;
+        ShellRef s2;
+        double best;
+    };
+    struct Slot {
+        std::uint64_t hash = 0;
+        std::uint32_t idx = kEmpty;
+    };
+
+    static std::uint64_t double_bits(double x) noexcept
+    {
+        std::uint64_t b = 0;
+        std::memcpy(&b, &x, sizeof(b));
+        return b;
+    }
+    static std::uint64_t mix(std::uint64_t h, std::uint64_t v) noexcept
+    {
+        h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        h *= 0xff51afd7ed558ccdULL;
+        return h ^ (h >> 33);
+    }
+    static std::uint64_t hash_one(std::uint64_t h, const Shell& s) noexcept
+    {
+        for (int k = 0; k < 3; ++k) h = mix(h, double_bits(s.O[static_cast<std::size_t>(k)]));
+        const std::size_t n = s.alpha.size();
+        h = mix(h, n);
+        const bool has_ln = !s.max_ln_coeff.empty();
+        for (std::size_t p = 0; p < n; ++p) {
+            h = mix(h, double_bits(s.alpha[p]));
+            h = mix(h, double_bits(has_ln ? s.max_ln_coeff[p] : 0.0));
+        }
+        return h;
+    }
+
+    ShellRef store_shell(const Shell& s)
+    {
+        const auto off = static_cast<std::uint32_t>(prim_arena_.size());
+        const std::size_t n = s.alpha.size();
+        const bool has_ln = !s.max_ln_coeff.empty();
+        for (std::size_t p = 0; p < n; ++p) {
+            prim_arena_.push_back({s.alpha[p], has_ln ? s.max_ln_coeff[p] : 0.0});
+        }
+        return {off, static_cast<std::uint32_t>(n), s.O};
+    }
+
+    bool same_shell(const ShellRef& r, const Shell& s) const noexcept
+    {
+        if (r.n != s.alpha.size() || r.O != s.O) return false;
+        const Prim* pa = prim_arena_.data() + r.off;
+        const bool has_ln = !s.max_ln_coeff.empty();
+        for (std::size_t p = 0; p < r.n; ++p) {
+            const double c = has_ln ? s.max_ln_coeff[p] : 0.0;
+            if (pa[p].alpha != s.alpha[p] || pa[p].max_ln_c != c) return false;
+        }
+        return true;
+    }
+
+    std::array<Slot, kNumSlots> slots_{};
+    std::vector<Entry> entries_;
+    std::vector<Prim> prim_arena_;
+};
+
 // The largest screening estimate (ShellPair's ln_scr) among the primitive
 // pairs of two shells.  The Schwarz methods need integrals that an Engine
 // does not have at this point: the Conservative bound stands in for them.
-double largest_pair_estimate(const Shell& s1, const Shell& s2, ScreeningMethod method)
+double largest_pair_estimate(const Shell& s1, const Shell& s2, ScreeningMethod method,
+                             OriginalPairScrCache& scr_cache)
 {
     double best = std::numeric_limits<double>::lowest();
     if (method != ScreeningMethod::Original) {
@@ -397,16 +521,51 @@ double largest_pair_estimate(const Shell& s1, const Shell& s2, ScreeningMethod m
         for (const auto& prim : pair.primpairs) best = std::max(best, prim.ln_scr);
         return best;
     }
-    double AB2 = 0.0;
-    for (std::size_t k = 0; k < 3; ++k) AB2 += (s1.O[k] - s2.O[k]) * (s1.O[k] - s2.O[k]);
-    for (std::size_t p1 = 0; p1 < s1.alpha.size(); ++p1) {
+    const std::size_t n1 = s1.alpha.size();
+    const std::size_t n2 = s2.alpha.size();
+    if (n1 == 0 || n2 == 0) return best;
+
+    const double dx = s1.O[0] - s2.O[0];
+    const double dy = s1.O[1] - s2.O[1];
+    const double dz = s1.O[2] - s2.O[2];
+    const double AB2 = dx * dx + dy * dy + dz * dz;
+
+    if (n1 == 1 && n2 == 1) {
+        const double c1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[0];
+        const double c2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[0];
+        if (AB2 == 0.0) return c1 + c2;
+        const double a1 = s1.alpha[0], a2 = s2.alpha[0];
+        return -a1 * a2 / (a1 + a2) * AB2 + c1 + c2;
+    }
+
+    if (AB2 == 0.0) {
+        double max1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[0];
+        for (std::size_t p1 = 1; p1 < s1.max_ln_coeff.size(); ++p1) {
+            max1 = std::max(max1, s1.max_ln_coeff[p1]);
+        }
+        double max2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[0];
+        for (std::size_t p2 = 1; p2 < s2.max_ln_coeff.size(); ++p2) {
+            max2 = std::max(max2, s2.max_ln_coeff[p2]);
+        }
+        return max1 + max2;
+    }
+
+    std::uint64_t hkey = 0;
+    if (n1 * n2 >= 4) {
+        hkey = OriginalPairScrCache::hash_pair(s1, s2);
+        if (scr_cache.lookup(s1, s2, hkey, best)) return best;
+    }
+
+    for (std::size_t p1 = 0; p1 < n1; ++p1) {
         const double c1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[p1];
-        for (std::size_t p2 = 0; p2 < s2.alpha.size(); ++p2) {
+        const double a1 = s1.alpha[p1];
+        for (std::size_t p2 = 0; p2 < n2; ++p2) {
             const double c2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[p2];
-            const double a1 = s1.alpha[p1], a2 = s2.alpha[p2];
+            const double a2 = s2.alpha[p2];
             best = std::max(best, -a1 * a2 / (a1 + a2) * AB2 + c1 + c2);
         }
     }
+    if (hkey != 0) scr_cache.insert(s1, s2, hkey, best);
     return best;
 }
 
@@ -425,6 +584,7 @@ struct ThreadScratch {
     std::vector<double> tmp_a;
     std::vector<double> tmp_b;
     engine::TwoBodyKernel kernel;
+    OriginalPairScrCache scr_cache;
 };
 
 ThreadScratch& thread_scratch()
@@ -433,86 +593,57 @@ ThreadScratch& thread_scratch()
     return scratch;
 }
 
-// Evaluate the engine's Cartesian shell sets.  Layout of `cart`:
-//   deriv 0: one set; deriv 1: 12 sets indexed 3*pos+axis; deriv 2: one set
-//   per (p <= q) slot, slot index from `slot_of`.
-void compute_engine_sets(int deriv_order, const engine::QuartetConfig& config,
-                         const std::array<const km::Shell*, 4>& shells,
-                         unsigned center_mask, std::size_t set_size,
-                         const std::array<int, 144>& slot_of, int nslots,
-                         std::vector<double>& cart)
+// Fill the output shell sets of real-centre index `dropped_center` (0..ncenter-1)
+// from those of the evaluated centres directly in libint2 output layout (`out_size`).
+void fill_output_by_translational_invariance(int deriv_order, int ncenter, int dropped_center,
+                                             std::size_t out_size, std::vector<double>& storage)
 {
-    if (deriv_order == 0) {
-        cart.resize(set_size);
-        engine::compute_cartesian_quartet(config, *shells[0], *shells[1], *shells[2],
-                                          *shells[3], cart.data());
-    } else if (deriv_order == 1) {
-        cart.resize(12 * set_size);
-        std::array<double*, 12> out{};
-        for (int k = 0; k < 12; ++k) {
-            out[static_cast<std::size_t>(k)] = cart.data() + static_cast<std::size_t>(k) * set_size;
-        }
-        engine::compute_cartesian_quartet_deriv1(config, shells, center_mask, out);
-    } else {
-        cart.resize(static_cast<std::size_t>(nslots) * set_size);
-        std::array<double*, 144> out{};
-        for (int k = 0; k < 144; ++k) {
-            const int slot = slot_of[static_cast<std::size_t>(k)];
-            out[static_cast<std::size_t>(k)] =
-                slot >= 0 ? cart.data() + static_cast<std::size_t>(slot) * set_size : nullptr;
-        }
-        engine::compute_cartesian_quartet_deriv2(config, shells, center_mask, out);
-    }
-}
-
-// Fill the shell sets of centre `dropped` from those of the centres in
-// `eval_mask` (engine Cartesian layout of compute_engine_sets).
-void fill_by_translational_invariance(int deriv_order, unsigned eval_mask, int dropped,
-                                      std::size_t set_size, const std::array<int, 144>& slot_of,
-                                      std::vector<double>& cart)
-{
-    auto set = [&](std::size_t index) { return cart.data() + index * set_size; };
+    const int ncoord = 3 * ncenter;
     if (deriv_order == 1) {
         for (int axis = 0; axis < 3; ++axis) {
-            double* dst = set(static_cast<std::size_t>(3 * dropped + axis));
-            std::fill(dst, dst + set_size, 0.0);
-            for (int c = 0; c < 4; ++c) {
-                if ((eval_mask & (1u << c)) == 0) continue;
-                const double* src = set(static_cast<std::size_t>(3 * c + axis));
-                for (std::size_t i = 0; i < set_size; ++i) dst[i] -= src[i];
+            double* dst =
+                storage.data() + static_cast<std::size_t>(3 * dropped_center + axis) * out_size;
+            std::fill(dst, dst + out_size, 0.0);
+            for (int c = 0; c < ncenter; ++c) {
+                if (c == dropped_center) continue;
+                const double* src =
+                    storage.data() + static_cast<std::size_t>(3 * c + axis) * out_size;
+                for (std::size_t i = 0; i < out_size; ++i) dst[i] -= src[i];
             }
         }
         return;
     }
-    // second derivatives: H is symmetric, slots hold p <= q
-    auto slot = [&](int p, int q) {
-        if (p > q) std::swap(p, q);
-        return set(static_cast<std::size_t>(slot_of[static_cast<std::size_t>(p * 12 + q)]));
+    // second derivatives: H is symmetric, upper triangle over ncoord = 3 * ncenter
+    auto sym_set = [&](int P, int Q) -> double* {
+        if (P > Q) std::swap(P, Q);
+        const std::size_t idx =
+            static_cast<std::size_t>(P * (2 * ncoord - P + 1) / 2 + (Q - P));
+        return storage.data() + idx * out_size;
     };
-    // H(Xi, Dj) = -sum_{Y evaluated} H(Xi, Yj)
-    for (int X = 0; X < 4; ++X) {
-        if ((eval_mask & (1u << X)) == 0) continue;
+    // H(Xi, Dj) = -sum_{Y != D} H(Xi, Yj)
+    for (int cX = 0; cX < ncenter; ++cX) {
+        if (cX == dropped_center) continue;
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j) {
-                double* dst = slot(3 * X + i, 3 * dropped + j);
-                std::fill(dst, dst + set_size, 0.0);
-                for (int Y = 0; Y < 4; ++Y) {
-                    if ((eval_mask & (1u << Y)) == 0) continue;
-                    const double* src = slot(3 * X + i, 3 * Y + j);
-                    for (std::size_t k = 0; k < set_size; ++k) dst[k] -= src[k];
+                double* dst = sym_set(3 * cX + i, 3 * dropped_center + j);
+                std::fill(dst, dst + out_size, 0.0);
+                for (int cY = 0; cY < ncenter; ++cY) {
+                    if (cY == dropped_center) continue;
+                    const double* src = sym_set(3 * cX + i, 3 * cY + j);
+                    for (std::size_t k = 0; k < out_size; ++k) dst[k] -= src[k];
                 }
             }
         }
     }
-    // H(Di, Dj) = -sum_{X evaluated} H(Xi, Dj)
+    // H(Di, Dj) = -sum_{X != D} H(Xi, Dj)
     for (int i = 0; i < 3; ++i) {
         for (int j = i; j < 3; ++j) {
-            double* dst = slot(3 * dropped + i, 3 * dropped + j);
-            std::fill(dst, dst + set_size, 0.0);
-            for (int X = 0; X < 4; ++X) {
-                if ((eval_mask & (1u << X)) == 0) continue;
-                const double* src = slot(3 * X + i, 3 * dropped + j);
-                for (std::size_t k = 0; k < set_size; ++k) dst[k] -= src[k];
+            double* dst = sym_set(3 * dropped_center + i, 3 * dropped_center + j);
+            std::fill(dst, dst + out_size, 0.0);
+            for (int cX = 0; cX < ncenter; ++cX) {
+                if (cX == dropped_center) continue;
+                const double* src = sym_set(3 * cX + i, 3 * dropped_center + j);
+                for (std::size_t k = 0; k < out_size; ++k) dst[k] -= src[k];
             }
         }
     }
@@ -530,6 +661,7 @@ Engine::Engine(const Engine& other)
       max_nprim_(other.max_nprim_),
       max_l_(other.max_l_),
       precision_(other.precision_),
+      ln_precision_(other.ln_precision_),
       prescale_(other.prescale_),
       screening_method_(other.screening_method_),
       cartesian_normalization_(other.cartesian_normalization_),
@@ -555,6 +687,7 @@ Engine& Engine::operator=(const Engine& other)
         max_nprim_ = other.max_nprim_;
         max_l_ = other.max_l_;
         precision_ = other.precision_;
+        ln_precision_ = other.ln_precision_;
         prescale_ = other.prescale_;
         screening_method_ = other.screening_method_;
         cartesian_normalization_ = other.cartesian_normalization_;
@@ -855,6 +988,7 @@ Engine& Engine::set(CartesianShellNormalization norm)
 Engine& Engine::set_precision(scalar_type prec)
 {
     precision_ = prec > 0 ? prec : 0;
+    ln_precision_ = precision_ > 0 ? std::log(precision_) : std::numeric_limits<scalar_type>::lowest();
     return *this;
 }
 
@@ -998,7 +1132,8 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
 
     if (!(nuclear && deriv_order_ == 2)) {
         // the engine's shell sets are already in libint2's order
-        storage_.resize(static_cast<std::size_t>(nsets) * out_size);
+        const std::size_t needed = static_cast<std::size_t>(nsets) * out_size;
+        if (storage_.size() < needed) storage_.resize(needed);
         for (unsigned t = 0; t < nsets; ++t) {
             double* dst = storage_.data() + static_cast<std::size_t>(t) * out_size;
             targets_[t] = dst;
@@ -1109,12 +1244,16 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         cartesian_normalization_ == CartesianShellNormalization::uniform,
         solid_harmonics_ordering_ != SHGShellOrdering_Standard};
     std::array<const km::Shell*, 4> kshells{};
-    std::array<AxisOp, 4> ops{};
+    std::array<engine::ShellAxisMode, 4> axis_modes{
+        engine::ShellAxisMode::uniform_cartesian,
+        engine::ShellAxisMode::uniform_cartesian,
+        engine::ShellAxisMode::uniform_cartesian,
+        engine::ShellAxisMode::uniform_cartesian,
+    };
     std::array<int, 4> center_of_pos{-1, -1, -1, -1};
     unsigned center_mask = 0;
     int ncenter = 0;
     std::size_t out_size = 1;
-    std::size_t cart_size = 1;
     for (int pos = 0; pos < 4; ++pos) {
         const auto p = static_cast<std::size_t>(pos);
         if (unit[p]) continue;
@@ -1132,60 +1271,67 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
             throw_lmax_exceeded(oper_, braket_, deriv_order_, static_cast<std::size_t>(limit),
                                 static_cast<std::size_t>(l));
         }
-        to_engine_shell(s, scr.shells[p]);
-        kshells[p] = &scr.shells[p];
-        ops[p] = make_axis_op(l, s.contr[0].pure, convention);
-        center_of_pos[p] = ncenter++;
-        center_mask |= 1u << pos;
-        out_size *= static_cast<std::size_t>(ops[p].n_out);
-        cart_size *= static_cast<std::size_t>(ops[p].n_in);
     }
-    // Screening, as libint2 defines it: a primitive pair counts when its
-    // estimate reaches the precision, a primitive quartet when the estimates
-    // of its two pairs together exceed it.  With no primitive quartet left
-    // there are no integrals: every target is null.
+    // Screening, as libint2 defines it: checked BEFORE copying shells.
     if (precision_ > 0) {
-        const double ln_precision = std::log(precision_);
+        const double ln_precision = ln_precision_;
         const double bra = spbra != nullptr
                                ? largest_pair_estimate(*spbra)
-                               : largest_pair_estimate(*in[0], *in[1], screening_method_);
+                               : largest_pair_estimate(*in[0], *in[1], screening_method_,
+                                                       scr.scr_cache);
+        if (bra < ln_precision) {
+            targets_.assign(nsets, nullptr);
+            return targets_;
+        }
         const double ket = spket != nullptr
                                ? largest_pair_estimate(*spket)
-                               : largest_pair_estimate(*in[2], *in[3], screening_method_);
-        if (bra < ln_precision || ket < ln_precision || !(bra + ket > ln_precision)) {
+                               : largest_pair_estimate(*in[2], *in[3], screening_method_,
+                                                       scr.scr_cache);
+        if (ket < ln_precision || !(bra + ket > ln_precision)) {
             targets_.assign(nsets, nullptr);
             return targets_;
         }
     }
     for (int pos = 0; pos < 4; ++pos) {
         const auto p = static_cast<std::size_t>(pos);
-        if (!unit[p]) continue;
-        // the unit shell is the constant 1; put it on its partner's centre
-        const std::size_t partner = (pos == 1) ? 0 : 2;
-        make_unit_shell(in[partner]->O, scr.shells[p]);
+        if (unit[p]) {
+            const std::size_t partner = (pos == 1) ? 0 : 2;
+            make_unit_shell(in[partner]->O, scr.shells[p]);
+            kshells[p] = &scr.shells[p];
+            continue;
+        }
+        const Shell& s = *in[p];
+        const int l = s.contr[0].l;
+        to_engine_shell(s, scr.shells[p]);
         kshells[p] = &scr.shells[p];
-        ops[p] = AxisOp{};
+        axis_modes[p] = to_shell_axis_mode(l, s.contr[0].pure, convention);
+        center_of_pos[p] = ncenter++;
+        center_mask |= 1u << pos;
+        out_size *= static_cast<std::size_t>(engine::axis_output_dim(l, axis_modes[p]));
     }
 
-    // deriv-2 slots: (p, q), p <= q, both on real centres
-    std::array<int, 144> slot_of{};
-    slot_of.fill(-1);
-    int nslots = 0;
-    if (deriv_order_ == 2) {
-        for (int p = 0; p < 12; ++p) {
-            if ((center_mask & (1u << (p / 3))) == 0) continue;
-            for (int q = p; q < 12; ++q) {
-                if ((center_mask & (1u << (q / 3))) == 0) continue;
-                slot_of[static_cast<std::size_t>(p * 12 + q)] = nslots++;
+    // Translational invariance (as in libint2): the derivatives with respect
+    // to one centre follow from the others, d/dD = -(d/dA + d/dB + d/dC).
+    // The centre with the highest l is the one not evaluated, since its
+    // raised (l+1, l+2) quartets are the most expensive.
+    int dropped = -1;
+    if (deriv_order_ >= 1 && ncenter >= 2) {
+        for (int pos = 0; pos < 4; ++pos) {
+            if ((center_mask & (1u << pos)) == 0) continue;
+            if (dropped < 0 || scr.shells[static_cast<std::size_t>(pos)].l >
+                                   scr.shells[static_cast<std::size_t>(dropped)].l) {
+                dropped = pos;
             }
         }
     }
+    const unsigned eval_mask = dropped >= 0 ? (center_mask & ~(1u << dropped)) : center_mask;
 
-    // integrals in the engine's Cartesian convention
     engine::QuartetConfig config;
     config.basis_lmax = std::min(max_l_, engine::kEngineMaxL);
     config.rys_hrr_only = (rys_mode_ == RysMode::hrr);
     config.precision = precision_;
+    config.prescale = prescale_;
+    config.axis_modes = axis_modes;
     // the operator as full / r12 + erf * erf(omega r12) / r12
     double full = 1.0;
     double erf = 0.0;
@@ -1198,9 +1344,11 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         // (omega, lambda, sigma): lambda erf + sigma erfc
         full = triple_[2], erf = triple_[1] - triple_[2], omega = triple_[0];
     }
+    if (omega < 0.0) { omega = -omega; erf = -erf; }
     if (omega == 0.0) erf = 0.0;  // erf(0) = 0
-    if (std::isinf(omega)) full += erf, erf = 0.0;  // erf(inf) = 1
-    // any other operator: its kernel, for the general path
+    if (std::isinf(omega)) { full += erf; erf = 0.0; omega = 0.0; }  // erf(inf) = 1
+    if (erf == 0.0) omega = 0.0;
+    // any other operator: its kernel, for the general / PH+MD path
     engine::TwoBodyKernel& kernel = scr.kernel;
     kernel.terms.clear();
     using engine::KernelKind;
@@ -1237,89 +1385,61 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     const bool general = !is_coulomb_family(oper_);
     if (general) {
         config.kernel = &kernel;
-        full = 1.0, erf = 0.0;
+        full = 1.0, erf = 0.0, omega = 0.0;
     }
+    config.full_scale = full;
+    config.erf_scale = erf;
+    config.omega = omega;
     const bool zero_operator = general ? kernel.terms.empty() : (full == 0.0 && erf == 0.0);
-    // Translational invariance (as in libint2): the derivatives with respect
-    // to one centre follow from the others, d/dD = -(d/dA + d/dB + d/dC).
-    // The centre with the highest l is the one not evaluated, since its
-    // raised (l+1, l+2) quartets are the most expensive.
-    int dropped = -1;
-    if (deriv_order_ >= 1 && ncenter >= 2) {
-        for (int pos = 0; pos < 4; ++pos) {
-            if ((center_mask & (1u << pos)) == 0) continue;
-            if (dropped < 0 || scr.shells[static_cast<std::size_t>(pos)].l >
-                                   scr.shells[static_cast<std::size_t>(dropped)].l) {
-                dropped = pos;
-            }
-        }
+
+    const std::size_t needed = static_cast<std::size_t>(nsets) * out_size;
+    if (storage_.size() < needed) storage_.resize(needed);
+    if (targets_.size() != nsets) targets_.resize(nsets);
+    for (unsigned t = 0; t < nsets; ++t) {
+        targets_[t] = storage_.data() + static_cast<std::size_t>(t) * out_size;
     }
-    const unsigned eval_mask = dropped >= 0 ? (center_mask & ~(1u << dropped)) : center_mask;
-    if (!zero_operator) {
-        if (full != 0.0) {
-            compute_engine_sets(deriv_order_, config, kshells, eval_mask, cart_size,
-                                slot_of, nslots, scr.cart);
-            if (full != 1.0) {
-                for (double& v : scr.cart) v *= full;
-            }
-        }
-        if (erf != 0.0) {
-            engine::QuartetConfig lr = config;
-            lr.omega = omega;
-            std::vector<double>& target = full != 0.0 ? scr.cart_erf : scr.cart;
-            compute_engine_sets(deriv_order_, lr, kshells, eval_mask, cart_size,
-                                slot_of, nslots, target);
-            if (full != 0.0) {
-                for (std::size_t i = 0; i < scr.cart.size(); ++i) {
-                    scr.cart[i] += erf * scr.cart_erf[i];
-                }
-            } else if (erf != 1.0) {
-                for (double& v : scr.cart) v *= erf;
-            }
-        }
-        if (dropped >= 0) {
-            fill_by_translational_invariance(deriv_order_, eval_mask, dropped, cart_size,
-                                             slot_of, scr.cart);
-        }
+    if (zero_operator) {
+        std::fill_n(storage_.data(), needed, 0.0);
+        return targets_;
     }
 
-    // assemble the libint2-ordered output
-    storage_.resize(static_cast<std::size_t>(nsets) * out_size);
-    targets_.resize(nsets);
-    std::array<int, 12> pos_of_coord{};  // libint2 coordinate index -> 3*pos+axis
-    for (int pos = 0; pos < 4; ++pos) {
-        const int c = center_of_pos[static_cast<std::size_t>(pos)];
-        if (c < 0) continue;
-        for (int axis = 0; axis < 3; ++axis) {
-            pos_of_coord[static_cast<std::size_t>(3 * c + axis)] = 3 * pos + axis;
-        }
-    }
-    const int ncoord = 3 * ncenter;
-    for (unsigned t = 0; t < nsets; ++t) {
-        double* dst = storage_.data() + static_cast<std::size_t>(t) * out_size;
-        targets_[t] = dst;
-        if (zero_operator) {
-            std::fill(dst, dst + out_size, 0.0);
-            continue;
-        }
-        std::size_t src_set = 0;
-        if (deriv_order_ == 1) {
-            src_set = static_cast<std::size_t>(pos_of_coord[t]);
-        } else if (deriv_order_ == 2) {
-            // t -> (P, Q), P <= Q, row-major upper triangle over ncoord
-            int P = 0;
-            unsigned rem = t;
-            while (rem >= static_cast<unsigned>(ncoord - P)) {
-                rem -= static_cast<unsigned>(ncoord - P);
-                ++P;
+    if (deriv_order_ == 0) {
+        engine::compute_cartesian_quartet(
+            config, *kshells[0], *kshells[1], *kshells[2], *kshells[3], storage_.data());
+    } else if (deriv_order_ == 1) {
+        std::array<double*, 12> out_ptrs{};
+        for (int pos = 0; pos < 4; ++pos) {
+            if ((eval_mask & (1u << pos)) == 0) continue;
+            const int c = center_of_pos[static_cast<std::size_t>(pos)];
+            for (int axis = 0; axis < 3; ++axis) {
+                out_ptrs[static_cast<std::size_t>(3 * pos + axis)] =
+                    storage_.data() + static_cast<std::size_t>(3 * c + axis) * out_size;
             }
-            const int Q = P + static_cast<int>(rem);
-            const int p = pos_of_coord[static_cast<std::size_t>(P)];
-            const int q = pos_of_coord[static_cast<std::size_t>(Q)];
-            src_set = static_cast<std::size_t>(slot_of[static_cast<std::size_t>(p * 12 + q)]);
         }
-        convert_shellset(ops, scr.cart.data() + src_set * cart_size, dst, prescale_,
-                         scr.tmp_a, scr.tmp_b);
+        engine::compute_cartesian_quartet_deriv1(config, kshells, eval_mask, out_ptrs);
+    } else {
+        const int ncoord = 3 * ncenter;
+        std::array<double*, 144> out_ptrs{};
+        for (int p = 0; p < 12; ++p) {
+            const int pos_p = p / 3;
+            if ((eval_mask & (1u << pos_p)) == 0) continue;
+            const int P = 3 * center_of_pos[static_cast<std::size_t>(pos_p)] + (p % 3);
+            for (int q = p; q < 12; ++q) {
+                const int pos_q = q / 3;
+                if ((eval_mask & (1u << pos_q)) == 0) continue;
+                const int Q = 3 * center_of_pos[static_cast<std::size_t>(pos_q)] + (q % 3);
+                const std::size_t idx =
+                    static_cast<std::size_t>(P * (2 * ncoord - P + 1) / 2 + (Q - P));
+                out_ptrs[static_cast<std::size_t>(p * 12 + q)] = storage_.data() + idx * out_size;
+            }
+        }
+        engine::compute_cartesian_quartet_deriv2(config, kshells, eval_mask, out_ptrs);
+    }
+
+    if (dropped >= 0) {
+        const int dropped_center = center_of_pos[static_cast<std::size_t>(dropped)];
+        fill_output_by_translational_invariance(deriv_order_, ncenter, dropped_center,
+                                                out_size, storage_);
     }
     return targets_;
 }

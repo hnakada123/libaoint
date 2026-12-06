@@ -3,9 +3,8 @@
 // Internal shell-quartet ERI engine.
 //
 // All routines here work in the engine's internal conventions:
-//   * md_eri::Shell coefficients are contraction coefficients WITHOUT the
-//     primitive normalization; the engine multiplies each primitive by
-//     N(alpha, l, 0, 0) (see cart_norm_base).
+//   * md_eri::Shell coefficients already include the primitive x^l
+//     normalization N(alpha, l, 0, 0) (matching gtoint::Shell's storage).
 //   * Output is Cartesian, row-major (a, b, c, d), Cartesian components in
 //     the standard (CCA) order, each component individually normalized
 //     (the engine's "Cartesian" normalization convention).  gtoint's public layer
@@ -24,19 +23,51 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace gtoint::engine {
 
+// Per-shell output basis convention applied directly during rotate-back /
+// contraction, avoiding a separate post-contraction `convert_shellset` pass.
+enum class ShellAxisMode : std::uint8_t {
+    uniform_cartesian = 0,  // internal per-component normalized Cartesian: ncart(l)
+    xl_cartesian = 1,       // libint2 x^l-normalized Cartesian: ncart(l)
+    pure_standard = 2,      // solid harmonics, m = -l .. +l: 2*l + 1
+    pure_gaussian = 3,      // solid harmonics, m = 0, +1, -1, ...: 2*l + 1
+};
+
+inline constexpr int ncart(int l) { return (l + 1) * (l + 2) / 2; }
+
+inline constexpr int axis_output_dim(int l, ShellAxisMode mode) noexcept
+{
+    if (l <= 0) return 1;
+    if (mode == ShellAxisMode::pure_standard || mode == ShellAxisMode::pure_gaussian) {
+        return 2 * l + 1;
+    }
+    return ncart(l);
+}
+
 // Engine-level settings that drive the (performance-only) dispatch
-// heuristics, plus the operator.
+// heuristics, plus the operator and output representation.
 struct QuartetConfig {
     // Largest angular momentum of the basis.  The dispatch uses it to decide
     // whether generated f-shell PH+MD kernels and the Pople-Hehre "direct"
     // Rys backend are profitable.  It never changes the integral values.
     int basis_lmax = md_eri::kMaxAngularMomentum;
-    // erf(omega r12)/r12 when omega > 0, plain 1/r12 when omega == 0.
+    // Operator combination: full_scale / r12 + erf_scale * erf(omega r12) / r12.
+    double full_scale = 1.0;
+    double erf_scale = 0.0;
     double omega = 0.0;
+    // Overall multiplicative prescale applied to every output shell set.
+    double prescale = 1.0;
+    // Per-shell-position output representation (default: internal Cartesian).
+    std::array<ShellAxisMode, 4> axis_modes{
+        ShellAxisMode::uniform_cartesian,
+        ShellAxisMode::uniform_cartesian,
+        ShellAxisMode::uniform_cartesian,
+        ShellAxisMode::uniform_cartesian,
+    };
     // gtoint extension (RysMode::hrr): evaluate every Rys-routed quartet with
     // the general Rys+HRR backend instead of the "direct" (full-direct /
     // PH-direct) backends.  An independent cross-check of the default
@@ -47,9 +78,8 @@ struct QuartetConfig {
     // Primitive pairs with |c_a N_a c_b N_b| exp(-mu |AB|^2) < precision
     // are skipped (libint2-style screening; default: double epsilon).
     double precision = 2.220446049250313e-16;
-    // A kernel other than 1/r12 and erf(omega r12)/r12: when set, `omega` is
-    // ignored and every quartet is evaluated by the general path
-    // (md_general.hpp).  The object must outlive the call.
+    // A kernel other than 1/r12 and erf(omega r12)/r12.  The object must
+    // outlive the call.
     const TwoBodyKernel* kernel = nullptr;
 };
 
@@ -57,8 +87,6 @@ struct QuartetConfig {
 // optimized kernels (PH+MD, Rys) evaluate.  Quartets with a shell beyond it,
 // up to kGeneralMaxL, go through the general path.
 inline constexpr int kEngineMaxL = md_eri::kMaxAngularMomentum;
-
-inline constexpr int ncart(int l) { return (l + 1) * (l + 2) / 2; }
 
 // (ab|cd) for contracted Cartesian shells.  `out` receives
 // ncart(la)*ncart(lb)*ncart(lc)*ncart(ld) values.

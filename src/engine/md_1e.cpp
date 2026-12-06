@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "md_1e.hpp"
+#include "eri_quartet.hpp"
 
 // Simd / load_simd / hsum and boys_func_scalar.  The Boys function is read
 // from the same compile-time Chebyshev grid as in the two-electron PH+MD
@@ -53,48 +54,26 @@ inline int double_factorial_minus_one_int(int n)
     return result;
 }
 
-// 1 / sqrt((2lx-1)!! (2ly-1)!! (2lz-1)!!): the component-dependent part of
-// the normalization of a Cartesian Gaussian.  The exponent-dependent part,
-// md_eri::shell_common_normalization, is common to the shell.
-double component_norm_shape(const md_eri::AngularIndex& c)
+const double* component_norm_corr(int l)
 {
-    const double df =
-        static_cast<double>(double_factorial_minus_one_int(c.lx)) *
-        static_cast<double>(double_factorial_minus_one_int(c.ly)) *
-        static_cast<double>(double_factorial_minus_one_int(c.lz));
-    return 1.0 / std::sqrt(df);
+    return cartesian_component_corrections(l);
 }
 
-const std::array<double, kMaxCartesian>& component_norm_shapes(int l)
-{
-    static const auto table = [] {
-        std::array<std::array<double, kMaxCartesian>, kMaxAngularMomentum + 1> t{};
-        for (int am = 0; am <= kMaxAngularMomentum; ++am) {
-            const auto& comps = md_eri::cartesian_components(am);
-            for (std::size_t i = 0; i < comps.size(); ++i) {
-                t[static_cast<std::size_t>(am)][i] = component_norm_shape(comps[i]);
-            }
-        }
-        return t;
-    }();
-    return table[static_cast<std::size_t>(l)];
-}
-
-// The primitive loops accumulate integrals that carry only the shell-common
-// normalization; the component-dependent factors do not depend on the
-// primitives and are applied to the contracted result.
+// The primitive loops accumulate integrals carrying the x^l primitive
+// normalization; the per-component ratios N(lx,ly,lz)/N(l,0,0) do not depend
+// on the primitives and are applied to the contracted result.
 void apply_component_normalization(int la, int lb, double* values)
 {
     if (la < 2 && lb < 2) return;  // all factors are 1 for s and p shells
-    const auto& shape_a = component_norm_shapes(la);
-    const auto& shape_b = component_norm_shapes(lb);
+    const double* shape_a = component_norm_corr(la);
+    const double* shape_b = component_norm_corr(lb);
     const int na = num_cart(la);
     const int nb = num_cart(lb);
     for (int ia = 0; ia < na; ++ia) {
-        const double fa = shape_a[static_cast<std::size_t>(ia)];
+        const double fa = shape_a[ia];
         double* row = values + static_cast<std::size_t>(ia) * nb;
         for (int ib = 0; ib < nb; ++ib) {
-            row[ib] *= fa * shape_b[static_cast<std::size_t>(ib)];
+            row[ib] *= fa * shape_b[ib];
         }
     }
 }
@@ -204,6 +183,8 @@ struct Scratch {
     std::vector<double> coef_a;
     std::vector<double> coef_b;
     std::array<std::array<double, kMaxESize>, 3> e;
+    std::array<std::array<double, kMaxESize>, 3> de1;
+    std::array<std::array<double, kMaxESize>, 3> de2;
     std::array<Simd, kMaxHermite> r_a;
     std::array<Simd, kMaxHermite> r_b;
     std::array<Simd, kMaxHermite> r_sum;
@@ -217,6 +198,7 @@ Scratch& scratch()
 
 struct PrimitivePair {
     double zeta = 0.0;   // alpha + beta
+    double alpha = 0.0;  // exponent of the left primitive
     double beta = 0.0;   // exponent of the right primitive (kinetic energy)
     double sigma = 0.0;  // 1 / (2 zeta)
     double scale = 0.0;  // exp(-mu |AB|^2) c_a N_a c_b N_b (shell-common N)
@@ -229,19 +211,8 @@ struct PrimitivePair {
 template <class Body>
 void for_each_primitive_pair(const Shell& a, const Shell& b, Body&& body)
 {
-    Scratch& scr = scratch();
     const std::size_t nprim_a = a.primitives.size();
     const std::size_t nprim_b = b.primitives.size();
-    scr.coef_a.resize(nprim_a);
-    scr.coef_b.resize(nprim_b);
-    for (std::size_t ipa = 0; ipa < nprim_a; ++ipa) {
-        scr.coef_a[ipa] = a.primitives[ipa].coefficient *
-            md_eri::shell_common_normalization(a.primitives[ipa].exponent, a.l);
-    }
-    for (std::size_t ipb = 0; ipb < nprim_b; ++ipb) {
-        scr.coef_b[ipb] = b.primitives[ipb].coefficient *
-            md_eri::shell_common_normalization(b.primitives[ipb].exponent, b.l);
-    }
 
     const std::array<double, 3> ab{
         a.center[0] - b.center[0],
@@ -251,16 +222,17 @@ void for_each_primitive_pair(const Shell& a, const Shell& b, Body&& body)
 
     for (std::size_t ipa = 0; ipa < nprim_a; ++ipa) {
         const double alpha = a.primitives[ipa].exponent;
+        const double ca = a.primitives[ipa].coefficient;
         for (std::size_t ipb = 0; ipb < nprim_b; ++ipb) {
             const double beta = b.primitives[ipb].exponent;
             PrimitivePair pair;
             pair.zeta = alpha + beta;
+            pair.alpha = alpha;
             pair.beta = beta;
             const double inv_zeta = 1.0 / pair.zeta;
             pair.sigma = 0.5 * inv_zeta;
-            pair.scale =
-                std::exp(-alpha * beta * inv_zeta * ab2) *
-                scr.coef_a[ipa] * scr.coef_b[ipb];
+            const double exp_ab = (ab2 == 0.0) ? 1.0 : std::exp(-alpha * beta * inv_zeta * ab2);
+            pair.scale = exp_ab * ca * b.primitives[ipb].coefficient;
             // P - A = -(beta / zeta) (A - B),  P - B = (alpha / zeta) (A - B)
             const double wa = -beta * inv_zeta;
             const double wb = alpha * inv_zeta;
@@ -299,6 +271,8 @@ struct HermiteTables {
     std::array<unsigned char, kMaxHermite> axis{};
     std::array<double, kMaxHermite> coef{};         // factor of the lower2 term
     short index[kMaxLTotal + 1][kMaxLTotal + 1][kMaxLTotal + 1] = {};
+    short shift1[3][kMaxHermite] = {};              // (t,u,v) + e_i
+    short shift2[6][kMaxHermite] = {};              // (t,u,v) + e_i + e_j (i <= j)
 };
 
 const HermiteTables& hermite_tables()
@@ -310,6 +284,25 @@ const HermiteTables& hermite_tables()
             for (int t = order; t >= 0; --t) {
                 for (int u = order - t; u >= 0; --u) {
                     h.index[t][u][order - t - u] = static_cast<short>(pos++);
+                }
+            }
+        }
+        for (int order = 0; order < kMaxLTotal; ++order) {
+            for (int t = order; t >= 0; --t) {
+                for (int u = order - t; u >= 0; --u) {
+                    const int v = order - t - u;
+                    const auto p = static_cast<std::size_t>(h.index[t][u][v]);
+                    h.shift1[0][p] = h.index[t + 1][u][v];
+                    h.shift1[1][p] = h.index[t][u + 1][v];
+                    h.shift1[2][p] = h.index[t][u][v + 1];
+                    if (order + 2 <= kMaxLTotal) {
+                        h.shift2[0][p] = h.index[t + 2][u][v];
+                        h.shift2[1][p] = h.index[t + 1][u + 1][v];
+                        h.shift2[2][p] = h.index[t + 1][u][v + 1];
+                        h.shift2[3][p] = h.index[t][u + 2][v];
+                        h.shift2[4][p] = h.index[t][u + 1][v + 1];
+                        h.shift2[5][p] = h.index[t][u][v + 2];
+                    }
                 }
             }
         }
@@ -402,8 +395,10 @@ const Simd* compute_r_integrals(
     const bool with_erf = theta2 > 0.0;
     const bool with_full = v.full != 0.0;
 
-    double pc[3][kSimdW];
-    double r000[kMaxLTotal + 1][kSimdW];
+    alignas(32) double pc[3][kSimdW];
+    alignas(32) double T_arr[kSimdW];
+    alignas(32) double mq_arr[kSimdW];
+    bool simd_boys_ok = (nvalid == kSimdW);
     for (int lane = 0; lane < kSimdW; ++lane) {
         const PointCharge& c = charges[lane < nvalid ? lane : 0];
         const double x = P[0] - c.center[0];
@@ -413,36 +408,75 @@ const Simd* compute_r_integrals(
         pc[1][lane] = y;
         pc[2][lane] = z;
         const double T = zeta * (x * x + y * y + z * z);
-        const double minus_q = lane < nvalid ? -c.charge : 0.0;
+        T_arr[lane] = T;
+        mq_arr[lane] = lane < nvalid ? -c.charge : 0.0;
+        if (with_full && T >= kBoysTMax && T < kBoysExactTMax) simd_boys_ok = false;
+        if (with_erf) {
+            const double Te = theta2 * T;
+            if (Te >= kBoysTMax && Te < kBoysExactTMax) simd_boys_ok = false;
+        }
+    }
 
-        for (int m = 0; m <= L; ++m) r000[m][lane] = 0.0;
-        double boys[kMaxLTotal + 1];
+    const Simd pcv[3] = {load_simd(pc[0]), load_simd(pc[1]), load_simd(pc[2])};
+    Simd r000_v[kMaxLTotal + 1];
+
+    if (simd_boys_ok) {
+        const Simd Tv = load_simd(T_arr);
+        const Simd mqv = load_simd(mq_arr);
+        for (int m = 0; m <= L; ++m) r000_v[m] = Simd(0.0);
+        Simd Fv[kBoysMaxM + 1];
         if (with_full) {
-            boys_values(T, L, boys);
-            double factor = minus_q * v.full;
+            boys_func_simd_vec(Tv, L, Fv);
+            Simd factor = mqv * v.full;
             const double neg2z = -2.0 * zeta;
             for (int m = 0; m <= L; ++m) {
-                r000[m][lane] += factor * boys[m];
+                r000_v[m] += factor * Fv[m];
                 factor *= neg2z;
             }
         }
         if (with_erf) {
-            boys_values(theta2 * T, L, boys);
-            double factor = minus_q * v.erf * std::sqrt(theta2);
+            boys_func_simd_vec(theta2 * Tv, L, Fv);
+            Simd factor = mqv * (v.erf * std::sqrt(theta2));
             const double neg2z = -2.0 * zeta * theta2;
             for (int m = 0; m <= L; ++m) {
-                r000[m][lane] += factor * boys[m];
+                r000_v[m] += factor * Fv[m];
                 factor *= neg2z;
             }
         }
+    } else {
+        alignas(32) double r000[kMaxLTotal + 1][kSimdW];
+        for (int lane = 0; lane < kSimdW; ++lane) {
+            const double T = T_arr[lane];
+            const double minus_q = mq_arr[lane];
+            for (int m = 0; m <= L; ++m) r000[m][lane] = 0.0;
+            double boys[kMaxLTotal + 1];
+            if (with_full) {
+                boys_values(T, L, boys);
+                double factor = minus_q * v.full;
+                const double neg2z = -2.0 * zeta;
+                for (int m = 0; m <= L; ++m) {
+                    r000[m][lane] += factor * boys[m];
+                    factor *= neg2z;
+                }
+            }
+            if (with_erf) {
+                boys_values(theta2 * T, L, boys);
+                double factor = minus_q * v.erf * std::sqrt(theta2);
+                const double neg2z = -2.0 * zeta * theta2;
+                for (int m = 0; m <= L; ++m) {
+                    r000[m][lane] += factor * boys[m];
+                    factor *= neg2z;
+                }
+            }
+        }
+        for (int m = 0; m <= L; ++m) r000_v[m] = load_simd(r000[m]);
     }
-    const Simd pcv[3] = {load_simd(pc[0]), load_simd(pc[1]), load_simd(pc[2])};
 
     Simd* cur = scr.r_a.data();
     Simd* nxt = scr.r_b.data();
-    cur[0] = load_simd(r000[L]);
+    cur[0] = r000_v[L];
     for (int m = L - 1; m >= 0; --m) {
-        nxt[0] = load_simd(r000[m]);
+        nxt[0] = r000_v[m];
         const int n = num_hermite(L - m);
         for (int h = 1; h < n; ++h) {
             const auto p = static_cast<std::size_t>(h);
@@ -825,6 +859,478 @@ void compute_nuclear_attraction_many(
 
     for (std::size_t c = 0; c < ncharges; ++c) {
         apply_component_normalization(a.l, b.l, out + c * stride);
+    }
+}
+
+namespace {
+
+inline void contract_hermite_3shift(
+    const double* ex, int tmax,
+    const double* ey, int umax,
+    const double* ez, int vmax,
+    const Simd* R,
+    const HermiteTables& H,
+    Simd out3[3])
+{
+    Simd s0(0.0), s1(0.0), s2(0.0);
+    for (int t = 0; t <= tmax; ++t) {
+        const double et = ex[t];
+        if (et == 0.0) continue;
+        for (int u = 0; u <= umax; ++u) {
+            const double etu = et * ey[u];
+            if (etu == 0.0) continue;
+            const short* base_idx = H.index[t][u];
+            Simd in0(0.0), in1(0.0), in2(0.0);
+            for (int v = 0; v <= vmax; ++v) {
+                const Simd ezv(ez[v]);
+                const auto h = static_cast<std::size_t>(base_idx[v]);
+                in0 += ezv * R[H.shift1[0][h]];
+                in1 += ezv * R[H.shift1[1][h]];
+                in2 += ezv * R[H.shift1[2][h]];
+            }
+            const Simd vetu(etu);
+            s0 += vetu * in0;
+            s1 += vetu * in1;
+            s2 += vetu * in2;
+        }
+    }
+    out3[0] = s0;
+    out3[1] = s1;
+    out3[2] = s2;
+}
+
+inline void contract_hermite_6shift(
+    const double* ex, int tmax,
+    const double* ey, int umax,
+    const double* ez, int vmax,
+    const Simd* R,
+    const HermiteTables& H,
+    Simd out6[6])
+{
+    Simd s0(0.0), s1(0.0), s2(0.0), s3(0.0), s4(0.0), s5(0.0);
+    for (int t = 0; t <= tmax; ++t) {
+        const double et = ex[t];
+        if (et == 0.0) continue;
+        for (int u = 0; u <= umax; ++u) {
+            const double etu = et * ey[u];
+            if (etu == 0.0) continue;
+            const short* base_idx = H.index[t][u];
+            Simd in0(0.0), in1(0.0), in2(0.0), in3(0.0), in4(0.0), in5(0.0);
+            for (int v = 0; v <= vmax; ++v) {
+                const Simd ezv(ez[v]);
+                const auto h = static_cast<std::size_t>(base_idx[v]);
+                in0 += ezv * R[H.shift2[0][h]];
+                in1 += ezv * R[H.shift2[1][h]];
+                in2 += ezv * R[H.shift2[2][h]];
+                in3 += ezv * R[H.shift2[3][h]];
+                in4 += ezv * R[H.shift2[4][h]];
+                in5 += ezv * R[H.shift2[5][h]];
+            }
+            const Simd vetu(etu);
+            s0 += vetu * in0; s1 += vetu * in1; s2 += vetu * in2;
+            s3 += vetu * in3; s4 += vetu * in4; s5 += vetu * in5;
+        }
+    }
+    out6[0] = s0; out6[1] = s1; out6[2] = s2;
+    out6[3] = s3; out6[4] = s4; out6[5] = s5;
+}
+
+inline void build_1d_shell_deriv_e(
+    int la, int lb, int X, int max_order, double alpha_X,
+    int stride_i, int stride_j,
+    const double* E, double* dE1, double* dE2)
+{
+    const double two_a = 2.0 * alpha_X;
+    const double four_a2 = 4.0 * alpha_X * alpha_X;
+    for (int ia = 0; ia <= la; ++ia) {
+        for (int ib = 0; ib <= lb; ++ib) {
+            const int base = ia * stride_i + ib * stride_j;
+            const int lsum = ia + ib;
+            if (X == 0) {
+                const double* ep1 = E + (ia + 1) * stride_i + ib * stride_j;
+                const double* em1 = (ia > 0) ? (E + (ia - 1) * stride_i + ib * stride_j) : nullptr;
+                for (int t = 0; t <= lsum + 1; ++t) {
+                    double v1 = two_a * ep1[t];
+                    if (ia > 0 && t <= lsum - 1) v1 -= static_cast<double>(ia) * em1[t];
+                    dE1[base + t] = v1;
+                }
+                if (max_order >= 2 && dE2 != nullptr) {
+                    const double* ep2 = E + (ia + 2) * stride_i + ib * stride_j;
+                    const double* e0 = E + base;
+                    const double* em2 = (ia >= 2) ? (E + (ia - 2) * stride_i + ib * stride_j) : nullptr;
+                    const double mid_c = two_a * static_cast<double>(2 * ia + 1);
+                    const double low_c = static_cast<double>(ia * (ia - 1));
+                    for (int t = 0; t <= lsum + 2; ++t) {
+                        double v2 = four_a2 * ep2[t];
+                        if (t <= lsum) v2 -= mid_c * e0[t];
+                        if (ia >= 2 && t <= lsum - 2) v2 += low_c * em2[t];
+                        dE2[base + t] = v2;
+                    }
+                }
+            } else {
+                const double* ep1 = E + ia * stride_i + (ib + 1) * stride_j;
+                const double* em1 = (ib > 0) ? (E + ia * stride_i + (ib - 1) * stride_j) : nullptr;
+                for (int t = 0; t <= lsum + 1; ++t) {
+                    double v1 = two_a * ep1[t];
+                    if (ib > 0 && t <= lsum - 1) v1 -= static_cast<double>(ib) * em1[t];
+                    dE1[base + t] = v1;
+                }
+                if (max_order >= 2 && dE2 != nullptr) {
+                    const double* ep2 = E + ia * stride_i + (ib + 2) * stride_j;
+                    const double* e0 = E + base;
+                    const double* em2 = (ib >= 2) ? (E + ia * stride_i + (ib - 2) * stride_j) : nullptr;
+                    const double mid_c = two_a * static_cast<double>(2 * ib + 1);
+                    const double low_c = static_cast<double>(ib * (ib - 1));
+                    for (int t = 0; t <= lsum + 2; ++t) {
+                        double v2 = four_a2 * ep2[t];
+                        if (t <= lsum) v2 -= mid_c * e0[t];
+                        if (ib >= 2 && t <= lsum - 2) v2 += low_c * em2[t];
+                        dE2[base + t] = v2;
+                    }
+                }
+            }
+        }
+    }
+}
+
+constexpr int tri_idx(int n, int p, int q)
+{
+    return p * n - p * (p - 1) / 2 + (q - p);
+}
+
+}  // namespace
+
+void compute_nuclear_deriv1_1pass(
+    const Shell& a,
+    const Shell& b,
+    const PointCharge* charges,
+    std::size_t ncharges,
+    const Attenuation& v,
+    double* out)
+{
+    validate_shell(a);
+    validate_shell(b);
+
+    const int na = num_cart(a.l);
+    const int nb = num_cart(b.l);
+    const std::size_t set = static_cast<std::size_t>(na) * nb;
+    std::fill(out, out + (6 + 3 * ncharges) * set, 0.0);
+    if (ncharges == 0) return;
+
+    const int X = (a.l <= b.l) ? 0 : 1;
+    const int Y = 1 - X;
+    const int imax = a.l + (X == 0 ? 1 : 0);
+    const int jmax = b.l + (X == 1 ? 1 : 0);
+    const int L_ext = a.l + b.l + 1;
+    const int stride_j = L_ext + 1;
+    const int stride_i = (jmax + 1) * stride_j;
+    const int nherm_ext = num_hermite(L_ext);
+
+    const auto& comps_a = md_eri::cartesian_components(a.l);
+    const auto& comps_b = md_eri::cartesian_components(b.l);
+    const HermiteTables& H = hermite_tables();
+    Scratch& scr = scratch();
+    const double* const ex = scr.e[0].data();
+    const double* const ey = scr.e[1].data();
+    const double* const ez = scr.e[2].data();
+    const double* const dex = scr.de1[0].data();
+    const double* const dey = scr.de1[1].data();
+    const double* const dez = scr.de1[2].data();
+
+    double* const dX = out + static_cast<std::size_t>(3 * X) * set;
+    double* const dY = out + static_cast<std::size_t>(3 * Y) * set;
+
+    for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
+        const double alpha_X = (X == 0) ? pair.alpha : pair.beta;
+        for (int ax = 0; ax < 3; ++ax) {
+            const auto axs = static_cast<std::size_t>(ax);
+            compute_e_coefficients(imax, jmax, pair.sigma, pair.pa[axs], pair.pb[axs],
+                                   scr.e[axs].data());
+            build_1d_shell_deriv_e(a.l, b.l, X, 1, alpha_X, stride_i, stride_j,
+                                   scr.e[axs].data(), scr.de1[axs].data(), nullptr);
+        }
+
+        const double prefactor = (2.0 * kPi / pair.zeta) * pair.scale;
+        const double neg_pref = -prefactor;
+        Simd* r_sum = scr.r_sum.data();
+        for (int h = 0; h < nherm_ext; ++h) r_sum[h] = Simd(0.0);
+
+        for (std::size_t c0 = 0; c0 < ncharges; c0 += kSimdW) {
+            const int nvalid =
+                static_cast<int>(std::min<std::size_t>(kSimdW, ncharges - c0));
+            const Simd* R = compute_r_integrals(
+                L_ext, pair.zeta, pair.center, charges + c0, nvalid, v, scr);
+            for (int h = 0; h < nherm_ext; ++h) r_sum[h] += R[h];
+
+            double* const c_base = out + (6 + 3 * c0) * set;
+            for (int ia = 0; ia < na; ++ia) {
+                const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+                for (int ib = 0; ib < nb; ++ib) {
+                    const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+                    Simd s3[3];
+                    contract_hermite_3shift(
+                        ex + ca.lx * stride_i + cb.lx * stride_j, ca.lx + cb.lx,
+                        ey + ca.ly * stride_i + cb.ly * stride_j, ca.ly + cb.ly,
+                        ez + ca.lz * stride_i + cb.lz * stride_j, ca.lz + cb.lz,
+                        R, H, s3);
+                    const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+                    for (int ax = 0; ax < 3; ++ax) {
+                        alignas(32) double lanes[kSimdW];
+                        s3[ax].copy_to(lanes, sx::element_aligned);
+                        for (int lane = 0; lane < nvalid; ++lane) {
+                            c_base[static_cast<std::size_t>(3 * lane + ax) * set + elem] +=
+                                neg_pref * lanes[lane];
+                        }
+                    }
+                }
+            }
+        }
+
+        double R_buf[kMaxHermite];
+        for (int h = 0; h < nherm_ext; ++h) R_buf[h] = hsum(r_sum[h]);
+
+        for (int ia = 0; ia < na; ++ia) {
+            const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+            for (int ib = 0; ib < nb; ++ib) {
+                const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+                const int ox = ca.lx * stride_i + cb.lx * stride_j;
+                const int oy = ca.ly * stride_i + cb.ly * stride_j;
+                const int oz = ca.lz * stride_i + cb.lz * stride_j;
+                const int tx = ca.lx + cb.lx, ty = ca.ly + cb.ly, tz = ca.lz + cb.lz;
+                const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+                dX[0 * set + elem] += prefactor * contract_hermite<double>(
+                    dex + ox, tx + 1, ey + oy, ty, ez + oz, tz, R_buf, H);
+                dX[1 * set + elem] += prefactor * contract_hermite<double>(
+                    ex + ox, tx, dey + oy, ty + 1, ez + oz, tz, R_buf, H);
+                dX[2 * set + elem] += prefactor * contract_hermite<double>(
+                    ex + ox, tx, ey + oy, ty, dez + oz, tz + 1, R_buf, H);
+            }
+        }
+    });
+
+    for (int ax = 0; ax < 3; ++ax) {
+        apply_component_normalization(a.l, b.l, dX + static_cast<std::size_t>(ax) * set);
+    }
+    for (std::size_t c = 0; c < ncharges; ++c) {
+        for (int ax = 0; ax < 3; ++ax) {
+            apply_component_normalization(
+                a.l, b.l, out + (6 + 3 * c + static_cast<std::size_t>(ax)) * set);
+        }
+    }
+    for (int ax = 0; ax < 3; ++ax) {
+        const double* sx_ptr = dX + static_cast<std::size_t>(ax) * set;
+        double* dy_ptr = dY + static_cast<std::size_t>(ax) * set;
+        for (std::size_t k = 0; k < set; ++k) dy_ptr[k] = -sx_ptr[k];
+        for (std::size_t c = 0; c < ncharges; ++c) {
+            const double* sc_ptr = out + (6 + 3 * c + static_cast<std::size_t>(ax)) * set;
+            for (std::size_t k = 0; k < set; ++k) dy_ptr[k] -= sc_ptr[k];
+        }
+    }
+}
+
+void compute_nuclear_deriv2_1pass(
+    const Shell& a,
+    const Shell& b,
+    const PointCharge* charges,
+    std::size_t ncharges,
+    const Attenuation& v,
+    double* out)
+{
+    validate_shell(a);
+    validate_shell(b);
+
+    const int na = num_cart(a.l);
+    const int nb = num_cart(b.l);
+    const std::size_t set = static_cast<std::size_t>(na) * nb;
+    std::fill(out, out + (21 + 24 * ncharges) * set, 0.0);
+    if (ncharges == 0) return;
+
+    const int X = (a.l <= b.l) ? 0 : 1;
+    const int Y = 1 - X;
+    const int imax = a.l + (X == 0 ? 2 : 0);
+    const int jmax = b.l + (X == 1 ? 2 : 0);
+    const int L_ext = a.l + b.l + 2;
+    const int stride_j = L_ext + 1;
+    const int stride_i = (jmax + 1) * stride_j;
+    const int nherm_ext = num_hermite(L_ext);
+
+    const auto& comps_a = md_eri::cartesian_components(a.l);
+    const auto& comps_b = md_eri::cartesian_components(b.l);
+    const HermiteTables& H = hermite_tables();
+    Scratch& scr = scratch();
+    const double* const e_ax[3] = {scr.e[0].data(), scr.e[1].data(), scr.e[2].data()};
+    const double* const de1_ax[3] = {scr.de1[0].data(), scr.de1[1].data(), scr.de1[2].data()};
+    const double* const de2_ax[3] = {scr.de2[0].data(), scr.de2[1].data(), scr.de2[2].data()};
+
+    auto shell_set = [&](int p, int q) {
+        return out + static_cast<std::size_t>(tri_idx(6, p, q)) * set;
+    };
+    auto charge_set = [&](std::size_t c, int k) {
+        return out + (21 + 24 * c + static_cast<std::size_t>(k)) * set;
+    };
+
+    for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
+        const double alpha_X = (X == 0) ? pair.alpha : pair.beta;
+        for (int ax = 0; ax < 3; ++ax) {
+            const auto axs = static_cast<std::size_t>(ax);
+            compute_e_coefficients(imax, jmax, pair.sigma, pair.pa[axs], pair.pb[axs],
+                                   scr.e[axs].data());
+            build_1d_shell_deriv_e(a.l, b.l, X, 2, alpha_X, stride_i, stride_j,
+                                   scr.e[axs].data(), scr.de1[axs].data(), scr.de2[axs].data());
+        }
+
+        const double prefactor = (2.0 * kPi / pair.zeta) * pair.scale;
+        const double neg_pref = -prefactor;
+        Simd* r_sum = scr.r_sum.data();
+        for (int h = 0; h < nherm_ext; ++h) r_sum[h] = Simd(0.0);
+
+        for (std::size_t c0 = 0; c0 < ncharges; c0 += kSimdW) {
+            const int nvalid =
+                static_cast<int>(std::min<std::size_t>(kSimdW, ncharges - c0));
+            const Simd* R = compute_r_integrals(
+                L_ext, pair.zeta, pair.center, charges + c0, nvalid, v, scr);
+            for (int h = 0; h < nherm_ext; ++h) r_sum[h] += R[h];
+
+            for (int ia = 0; ia < na; ++ia) {
+                const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+                for (int ib = 0; ib < nb; ++ib) {
+                    const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+                    const int off[3] = {
+                        ca.lx * stride_i + cb.lx * stride_j,
+                        ca.ly * stride_i + cb.ly * stride_j,
+                        ca.lz * stride_i + cb.lz * stride_j,
+                    };
+                    const int tmax[3] = {ca.lx + cb.lx, ca.ly + cb.ly, ca.lz + cb.lz};
+                    const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+
+                    // CC_c(i, j), i <= j (6 blocks): +R_{(t,u,v)+e_i+e_j}
+                    Simd cc6[6];
+                    contract_hermite_6shift(
+                        e_ax[0] + off[0], tmax[0],
+                        e_ax[1] + off[1], tmax[1],
+                        e_ax[2] + off[2], tmax[2],
+                        R, H, cc6);
+                    for (int uv = 0; uv < 6; ++uv) {
+                        alignas(32) double lanes[kSimdW];
+                        cc6[uv].copy_to(lanes, sx::element_aligned);
+                        for (int lane = 0; lane < nvalid; ++lane) {
+                            charge_set(c0 + static_cast<std::size_t>(lane), 18 + uv)[elem] +=
+                                prefactor * lanes[lane];
+                        }
+                    }
+
+                    // XC_c(i, j), i, j in 0..2 (9 blocks): dE1_X[i] with -R_{(t,u,v)+e_j}
+                    for (int i = 0; i < 3; ++i) {
+                        Simd xc3[3];
+                        contract_hermite_3shift(
+                            (i == 0 ? de1_ax[0] : e_ax[0]) + off[0], tmax[0] + (i == 0 ? 1 : 0),
+                            (i == 1 ? de1_ax[1] : e_ax[1]) + off[1], tmax[1] + (i == 1 ? 1 : 0),
+                            (i == 2 ? de1_ax[2] : e_ax[2]) + off[2], tmax[2] + (i == 2 ? 1 : 0),
+                            R, H, xc3);
+                        for (int j = 0; j < 3; ++j) {
+                            alignas(32) double lanes[kSimdW];
+                            xc3[j].copy_to(lanes, sx::element_aligned);
+                            for (int lane = 0; lane < nvalid; ++lane) {
+                                charge_set(c0 + static_cast<std::size_t>(lane),
+                                           9 * X + 3 * i + j)[elem] += neg_pref * lanes[lane];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        double R_buf[kMaxHermite];
+        for (int h = 0; h < nherm_ext; ++h) R_buf[h] = hsum(r_sum[h]);
+
+        // H_XX(i, j), i <= j (6 scalar contractions against R_sum)
+        for (int ia = 0; ia < na; ++ia) {
+            const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+            for (int ib = 0; ib < nb; ++ib) {
+                const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+                const int off[3] = {
+                    ca.lx * stride_i + cb.lx * stride_j,
+                    ca.ly * stride_i + cb.ly * stride_j,
+                    ca.lz * stride_i + cb.lz * stride_j,
+                };
+                const int tmax[3] = {ca.lx + cb.lx, ca.ly + cb.ly, ca.lz + cb.lz};
+                const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = i; j < 3; ++j) {
+                        const double* ex_use = e_ax[0] + off[0];
+                        const double* ey_use = e_ax[1] + off[1];
+                        const double* ez_use = e_ax[2] + off[2];
+                        int tx = tmax[0], ty = tmax[1], tz = tmax[2];
+                        if (i == j) {
+                            if (i == 0) { ex_use = de2_ax[0] + off[0]; tx += 2; }
+                            if (i == 1) { ey_use = de2_ax[1] + off[1]; ty += 2; }
+                            if (i == 2) { ez_use = de2_ax[2] + off[2]; tz += 2; }
+                        } else {
+                            if (i == 0 || j == 0) { ex_use = de1_ax[0] + off[0]; tx += 1; }
+                            if (i == 1 || j == 1) { ey_use = de1_ax[1] + off[1]; ty += 1; }
+                            if (i == 2 || j == 2) { ez_use = de1_ax[2] + off[2]; tz += 1; }
+                        }
+                        shell_set(3 * X + i, 3 * X + j)[elem] +=
+                            prefactor * contract_hermite<double>(
+                                ex_use, tx, ey_use, ty, ez_use, tz, R_buf, H);
+                    }
+                }
+            }
+        }
+    });
+
+    // Apply Cartesian component normalizations to computed blocks.
+    for (int i = 0; i < 3; ++i) {
+        for (int j = i; j < 3; ++j) {
+            apply_component_normalization(a.l, b.l, shell_set(3 * X + i, 3 * X + j));
+        }
+    }
+    for (std::size_t c = 0; c < ncharges; ++c) {
+        for (int uv = 0; uv < 6; ++uv) {
+            apply_component_normalization(a.l, b.l, charge_set(c, 18 + uv));
+        }
+        for (int ij = 0; ij < 9; ++ij) {
+            apply_component_normalization(a.l, b.l, charge_set(c, 9 * X + ij));
+        }
+        // Per-charge translational invariance: YC_c(i, j) = -XC_c(i, j) - CC_c(min, max)
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                const double* xc = charge_set(c, 9 * X + 3 * i + j);
+                const double* cc = charge_set(c, 18 + tri_idx(3, std::min(i, j), std::max(i, j)));
+                double* yc = charge_set(c, 9 * Y + 3 * i + j);
+                for (std::size_t k = 0; k < set; ++k) yc[k] = -xc[k] - cc[k];
+            }
+        }
+    }
+
+    // Total translational invariance for H_AB and H_YY:
+    //   H_XY(i, j) = -H_XX(min(i,j), max(i,j)) - sum_c XC_c(i, j)
+    //   H_YY(i, j) = -H_XY(j, i) - sum_c YC_c(i, j)
+    auto h_ab_slot = [&](int ix, int jy) -> double* {
+        return (X == 0) ? shell_set(ix, 3 + jy) : shell_set(jy, 3 + ix);
+    };
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            double* h_xy = h_ab_slot(i, j);
+            const double* h_xx = shell_set(3 * X + std::min(i, j), 3 * X + std::max(i, j));
+            for (std::size_t k = 0; k < set; ++k) h_xy[k] = -h_xx[k];
+            for (std::size_t c = 0; c < ncharges; ++c) {
+                const double* xc = charge_set(c, 9 * X + 3 * i + j);
+                for (std::size_t k = 0; k < set; ++k) h_xy[k] -= xc[k];
+            }
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        for (int j = i; j < 3; ++j) {
+            double* h_yy = shell_set(3 * Y + i, 3 * Y + j);
+            const double* h_xy_ji = h_ab_slot(j, i);
+            for (std::size_t k = 0; k < set; ++k) h_yy[k] = -h_xy_ji[k];
+            for (std::size_t c = 0; c < ncharges; ++c) {
+                const double* yc = charge_set(c, 9 * Y + 3 * i + j);
+                for (std::size_t k = 0; k < set; ++k) h_yy[k] -= yc[k];
+            }
+        }
     }
 }
 

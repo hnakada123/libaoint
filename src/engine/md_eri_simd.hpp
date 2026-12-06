@@ -78,6 +78,99 @@ inline Simd simd_sqrt(Simd v) {
 #endif
 }
 
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__AVX__)
+#define GTOINT_HAVE_NATIVE_PHMD_SIMD 1
+using PhmdSimd = __m256d;
+inline PhmdSimd phmd_broadcast(double x) noexcept { return _mm256_set1_pd(x); }
+inline PhmdSimd phmd_make4(double a, double b, double c, double d) noexcept
+{
+    return _mm256_set_pd(d, c, b, a);
+}
+inline PhmdSimd phmd_sqrt(PhmdSimd v) noexcept { return _mm256_sqrt_pd(v); }
+#else
+using PhmdSimd = Simd;
+inline PhmdSimd phmd_broadcast(double x) noexcept { return Simd(x); }
+inline PhmdSimd phmd_make4(double a, double b, double c, double d) noexcept
+{
+    return make_simd4(a, b, c, d);
+}
+inline PhmdSimd phmd_sqrt(PhmdSimd v) noexcept { return simd_sqrt(v); }
+#endif
+
+// Add horizontal sums of `n` Simd accumulators into `dst[idx_map[i]]` (or `dst[i]`
+// when `idx_map == nullptr`), reducing 4 vectors at a time on AVX.
+inline void hsum_simd_to_scalar_add(
+    const Simd* __restrict__ src,
+    int n,
+    const int* __restrict__ idx_map,
+    double* __restrict__ dst)
+{
+    int i = 0;
+#if defined(GTOINT_HAVE_AVX)
+    for (; i + 4 <= n; i += 4) {
+        const __m256d v0 = m256d_from_simd(src[i + 0]);
+        const __m256d v1 = m256d_from_simd(src[i + 1]);
+        const __m256d v2 = m256d_from_simd(src[i + 2]);
+        const __m256d v3 = m256d_from_simd(src[i + 3]);
+        const __m256d s01 = _mm256_hadd_pd(v0, v1);
+        const __m256d s23 = _mm256_hadd_pd(v2, v3);
+        const __m256d lo = _mm256_permute2f128_pd(s01, s23, 0x20);
+        const __m256d hi = _mm256_permute2f128_pd(s01, s23, 0x31);
+        const __m256d sum = _mm256_add_pd(lo, hi);
+        if (idx_map == nullptr) {
+            _mm256_storeu_pd(dst + i, _mm256_add_pd(_mm256_loadu_pd(dst + i), sum));
+        } else {
+            alignas(32) double tmp[4];
+            _mm256_store_pd(tmp, sum);
+            dst[idx_map[i + 0]] += tmp[0];
+            dst[idx_map[i + 1]] += tmp[1];
+            dst[idx_map[i + 2]] += tmp[2];
+            dst[idx_map[i + 3]] += tmp[3];
+        }
+    }
+#endif
+    for (; i < n; ++i) {
+        const int idx = (idx_map == nullptr) ? i : idx_map[i];
+        dst[idx] += hsum(src[i]);
+    }
+}
+
+inline void hsum_phmd_to_scalar_add(
+    const PhmdSimd* __restrict__ src,
+    int n,
+    const int* __restrict__ idx_map,
+    double* __restrict__ dst)
+{
+#if defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const __m256d s01 = _mm256_hadd_pd(src[i + 0], src[i + 1]);
+        const __m256d s23 = _mm256_hadd_pd(src[i + 2], src[i + 3]);
+        const __m256d lo = _mm256_permute2f128_pd(s01, s23, 0x20);
+        const __m256d hi = _mm256_permute2f128_pd(s01, s23, 0x31);
+        const __m256d sum = _mm256_add_pd(lo, hi);
+        if (idx_map == nullptr) {
+            _mm256_storeu_pd(dst + i, _mm256_add_pd(_mm256_loadu_pd(dst + i), sum));
+        } else {
+            alignas(32) double tmp[4];
+            _mm256_store_pd(tmp, sum);
+            dst[idx_map[i + 0]] += tmp[0];
+            dst[idx_map[i + 1]] += tmp[1];
+            dst[idx_map[i + 2]] += tmp[2];
+            dst[idx_map[i + 3]] += tmp[3];
+        }
+    }
+    for (; i < n; ++i) {
+        const int idx = (idx_map == nullptr) ? i : idx_map[i];
+        const __m256d s = _mm256_hadd_pd(src[i], src[i]);
+        const __m128d sum = _mm_add_sd(_mm256_castpd256_pd128(s), _mm256_extractf128_pd(s, 1));
+        dst[idx] += _mm_cvtsd_f64(sum);
+    }
+#else
+    hsum_simd_to_scalar_add(src, n, idx_map, dst);
+#endif
+}
+
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi52 = 34.98683665524973;  // 2 * pi^2.5
 
@@ -138,52 +231,310 @@ inline void boys_func_scalar(double T, int max_m, double* F)
     }
 }
 
-// Long-range (erf-attenuated) hook of the PH+MD value kernels.  When this global
-// is non-zero, the kernels build erf(omega*r12)/r12 integrals instead of the full
-// 1/r12 Coulomb operator.  gtoint never sets it: erf-attenuated integrals go
-// through Rys, so it stays 0.0 (a perfectly predicted branch, no attenuation).
-// It is kept because the generated kernels call boys_func_maybe_lr.
-inline double g_md_rsh_omega2 = 0.0;
+struct TwoBodyKernel;
+void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, int nmax,
+                           double* G);
 
-// Boys variant used by the PH+MD value kernels.  With g_md_rsh_omega2 == 0 it is
-// exactly boys_func_scalar (full Coulomb, bit-for-bit).  Otherwise it returns the
-// long-range attenuated Boys F'_m = theta^(2m+1) * F_m(theta^2 * T), with
-// theta^2 = omega^2/(omega^2 + rho).  Combined with the kernel's existing
-// (-2*rho)^m Hermite recursion factor this yields the exact erf(omega*r12)/r12
-// integral (King-Dupuis), so no other change to the kernel body is needed.
+// Core-integral parameters for the PH+MD generated kernels.  In the default
+// state (has_custom == false) boys_func_maybe_lr reduces to boys_func_scalar
+// (plain 1/r12 Coulomb, bit-for-bit).  When has_custom == true, a single pass
+// through any PH+MD kernel evaluates either:
+//   * a general isotropic two-body kernel (`kernel != nullptr`), or
+//   * a range-separated Coulomb combination
+//       full_scale / r12 + erf_scale * erf(omega * r12) / r12.
+struct PhmdCoreParams {
+    bool has_custom = false;
+    double full_scale = 1.0;
+    double erf_scale = 0.0;
+    double omega2 = 0.0;
+    const TwoBodyKernel* kernel = nullptr;
+};
+
+inline thread_local PhmdCoreParams g_phmd_core_params{};
+
 inline void boys_func_maybe_lr(double T, double rho, int max_m, double* F)
 {
-    const double omega2 = g_md_rsh_omega2;
-    if (omega2 == 0.0) {            // full Coulomb: the universal hot path
+    const PhmdCoreParams& p = g_phmd_core_params;
+    if (!p.has_custom) [[likely]] {
         boys_func_scalar(T, max_m, F);
         return;
     }
-    const double theta2 = omega2 / (omega2 + rho);
-    boys_func_scalar(theta2 * T, max_m, F);
-    double s = std::sqrt(theta2);  // theta^(2m+1): m=0 -> theta, then *theta^2
-    for (int m = 0; m <= max_m; ++m) { F[m] *= s; s *= theta2; }
+    if (p.kernel != nullptr) {
+        kernel_core_integrals(*p.kernel, rho, T, max_m, F);
+        return;
+    }
+    if (p.full_scale != 0.0) {
+        boys_func_scalar(T, max_m, F);
+        if (p.full_scale != 1.0) {
+            for (int m = 0; m <= max_m; ++m) F[m] *= p.full_scale;
+        }
+    } else {
+        for (int m = 0; m <= max_m; ++m) F[m] = 0.0;
+    }
+    if (p.erf_scale != 0.0 && p.omega2 > 0.0) {
+        const double theta2 = p.omega2 / (p.omega2 + rho);
+        double F_lr[kBoysMaxM + 1];
+        boys_func_scalar(theta2 * T, max_m, F_lr);
+        double s = p.erf_scale * std::sqrt(theta2);
+        for (int m = 0; m <= max_m; ++m) {
+            F[m] += s * F_lr[m];
+            s *= theta2;
+        }
+    }
 }
 
-// Upfront large-T branch:
-//   * Case A (all 4 lanes >= kBoysTMax): skip grid load/Horner entirely,
-//     compute F_m via 1 sqrt + chain multiply per lane.
-//   * Case B (all 4 lanes <  kBoysTMax, most common): existing SIMD Horner.
-//   * Case C (mixed): Horner for all 4 lanes, then overwrite the large-T
-//     lanes with the asymptotic formula (same as the pre-refactor fix-up).
-// The lane comparison is done once via _mm256_movemask_pd, so Case B pays
-// no per-lane branch cost.
-inline void boys_func_simd(const double* __restrict__ T_lanes, int max_m,
-                           Simd* __restrict__ F_simd)
+// 4-lane SIMD Boys F_m(T):
+//   * Fast path 1 (all 4 lanes in [1e-15, kBoysTMax)): 2x2 SSE/AVX row loads +
+//     unpacks (avoiding slow microcoded vgatherdpd on Zen/Zen+) + 6th-order
+//     FMA Horner per m.
+//   * Fast path 2 (all 4 lanes >= kBoysTMax): 1 SIMD div + 1 SIMD sqrt +
+//     upward recurrence.
+//   * Mixed / tiny-T fallback: exact per-lane boys_func_scalar.
+inline void boys_func_simd_vec(Simd T_v, int max_m, Simd* __restrict__ F_simd)
 {
-    // NOTE: dead code (no callers). The PH+MD kernels use boys_func_scalar on
-    // per-primitive-pair rotated-frame variables and do not batch across ket
-    // lanes. Implemented as a scalar fallback so it stays correct and
-    // independent of the boys_grid_cheb polynomial degree / grid step.
-    for (int lane = 0; lane < kSimdW; ++lane) {
-        double F[kBoysMaxM + 1];
-        boys_func_scalar(T_lanes[lane], max_m, F);
-        for (int m = 0; m <= max_m; ++m) F_simd[m][lane] = F[m];
+#if defined(__AVX2__)
+    const __m256d Tv = m256d_from_simd(T_v);
+    const __m256d v_tmax = _mm256_set1_pd(kBoysTMax);
+    const int ge_tmax_mask = _mm256_movemask_pd(_mm256_cmp_pd(Tv, v_tmax, _CMP_GE_OQ));
+    if (ge_tmax_mask == 0) [[likely]] {
+        const int lt_tiny_mask =
+            _mm256_movemask_pd(_mm256_cmp_pd(Tv, _mm256_set1_pd(1.0e-15), _CMP_LT_OQ));
+        if (lt_tiny_mask == 0) [[likely]] {
+            const __m256d scaled = _mm256_mul_pd(Tv, _mm256_set1_pd(kBoysInvDelta));
+            const __m128i ig_i32 = _mm256_cvttpd_epi32(scaled);
+            const __m256d tv = _mm256_sub_pd(scaled, _mm256_cvtepi32_pd(ig_i32));
+            alignas(16) int ig[4];
+            _mm_store_si128(reinterpret_cast<__m128i*>(ig), ig_i32);
+            const auto& row0 = boys_grid_cheb[ig[0]];
+            const auto& row1 = boys_grid_cheb[ig[1]];
+            const auto& row2 = boys_grid_cheb[ig[2]];
+            const auto& row3 = boys_grid_cheb[ig[3]];
+            for (int m = 0; m <= max_m; ++m) {
+                const double* p0 = row0[m];
+                const double* p1 = row1[m];
+                const double* p2 = row2[m];
+                const double* p3 = row3[m];
+
+                const __m256d a45_02 = _mm256_insertf128_pd(
+                    _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 4)), _mm_loadu_pd(p2 + 4), 1);
+                const __m256d a45_13 = _mm256_insertf128_pd(
+                    _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 4)), _mm_loadu_pd(p3 + 4), 1);
+                const __m256d c4 = _mm256_unpacklo_pd(a45_02, a45_13);
+                const __m256d c5 = _mm256_unpackhi_pd(a45_02, a45_13);
+
+                const __m256d a23_02 = _mm256_insertf128_pd(
+                    _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 2)), _mm_loadu_pd(p2 + 2), 1);
+                const __m256d a23_13 = _mm256_insertf128_pd(
+                    _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 2)), _mm_loadu_pd(p3 + 2), 1);
+                const __m256d c2 = _mm256_unpacklo_pd(a23_02, a23_13);
+                const __m256d c3 = _mm256_unpackhi_pd(a23_02, a23_13);
+
+                const __m256d a01_02 = _mm256_insertf128_pd(
+                    _mm256_castpd128_pd256(_mm_loadu_pd(p0)), _mm_loadu_pd(p2), 1);
+                const __m256d a01_13 = _mm256_insertf128_pd(
+                    _mm256_castpd128_pd256(_mm_loadu_pd(p1)), _mm_loadu_pd(p3), 1);
+                const __m256d c0 = _mm256_unpacklo_pd(a01_02, a01_13);
+                const __m256d c1 = _mm256_unpackhi_pd(a01_02, a01_13);
+
+                __m256d s = _mm256_set_pd(p3[6], p2[6], p1[6], p0[6]);
+                s = _mm256_fmadd_pd(tv, s, c5);
+                s = _mm256_fmadd_pd(tv, s, c4);
+                s = _mm256_fmadd_pd(tv, s, c3);
+                s = _mm256_fmadd_pd(tv, s, c2);
+                s = _mm256_fmadd_pd(tv, s, c1);
+                s = _mm256_fmadd_pd(tv, s, c0);
+                F_simd[m] = simd_from_m256d(s);
+            }
+            return;
+        }
+    } else if (ge_tmax_mask == 0xF) {
+        const __m256d invT = _mm256_div_pd(_mm256_set1_pd(1.0), Tv);
+        const __m256d inv2T = _mm256_mul_pd(_mm256_set1_pd(0.5), invT);
+        __m256d fm = _mm256_mul_pd(
+            _mm256_set1_pd(0.5), _mm256_sqrt_pd(_mm256_mul_pd(_mm256_set1_pd(kPi), invT)));
+        F_simd[0] = simd_from_m256d(fm);
+        for (int m = 0; m < max_m; ++m) {
+            fm = _mm256_mul_pd(fm, _mm256_mul_pd(_mm256_set1_pd(static_cast<double>(2 * m + 1)), inv2T));
+            F_simd[m + 1] = simd_from_m256d(fm);
+        }
+        return;
     }
+#endif
+    alignas(32) double T_lanes[kSimdW];
+    T_v.copy_to(T_lanes, sx::element_aligned);
+    alignas(32) double F_lanes[kSimdW][kBoysMaxM + 1];
+    for (int lane = 0; lane < kSimdW; ++lane) {
+        boys_func_scalar(T_lanes[lane], max_m, F_lanes[lane]);
+    }
+    for (int m = 0; m <= max_m; ++m) {
+        F_simd[m] = make_simd4(F_lanes[0][m], F_lanes[1][m], F_lanes[2][m], F_lanes[3][m]);
+    }
+}
+
+inline void boys_func_maybe_lr_simd(Simd T_v, Simd rho_v, int max_m,
+                                    Simd* __restrict__ F_out)
+{
+    const PhmdCoreParams& p = g_phmd_core_params;
+    if (!p.has_custom) [[likely]] {
+        boys_func_simd_vec(T_v, max_m, F_out);
+        return;
+    }
+    if (p.kernel != nullptr) {
+        alignas(32) double T_lanes[kSimdW], rho_lanes[kSimdW];
+        T_v.copy_to(T_lanes, sx::element_aligned);
+        rho_v.copy_to(rho_lanes, sx::element_aligned);
+        alignas(32) double F_lanes[kSimdW][kBoysMaxM + 1];
+        for (int lane = 0; lane < kSimdW; ++lane) {
+            kernel_core_integrals(*p.kernel, rho_lanes[lane], T_lanes[lane], max_m, F_lanes[lane]);
+        }
+        for (int m = 0; m <= max_m; ++m) {
+            F_out[m] = make_simd4(F_lanes[0][m], F_lanes[1][m], F_lanes[2][m], F_lanes[3][m]);
+        }
+        return;
+    }
+    if (p.full_scale != 0.0) {
+        boys_func_simd_vec(T_v, max_m, F_out);
+        if (p.full_scale != 1.0) {
+            const Simd fs(p.full_scale);
+            for (int m = 0; m <= max_m; ++m) F_out[m] *= fs;
+        }
+    } else {
+        for (int m = 0; m <= max_m; ++m) F_out[m] = Simd(0.0);
+    }
+    if (p.erf_scale != 0.0 && p.omega2 > 0.0) {
+        const Simd w2(p.omega2);
+        const Simd theta2 = w2 / (w2 + rho_v);
+        Simd F_lr[kBoysMaxM + 1];
+        boys_func_simd_vec(theta2 * T_v, max_m, F_lr);
+        Simd s = p.erf_scale * simd_sqrt(theta2);
+        for (int m = 0; m <= max_m; ++m) {
+            F_out[m] += s * F_lr[m];
+            s *= theta2;
+        }
+    }
+}
+
+inline void boys_func_maybe_lr_phmd(PhmdSimd T_v, PhmdSimd rho_v, int max_m,
+                                    PhmdSimd* __restrict__ F_out)
+{
+#if defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
+    auto eval_pure_coulomb = [](PhmdSimd Tv, int mm, PhmdSimd* __restrict__ F) {
+#if defined(__AVX2__)
+        const __m256d v_tmax = _mm256_set1_pd(kBoysTMax);
+        const int ge_tmax_mask = _mm256_movemask_pd(_mm256_cmp_pd(Tv, v_tmax, _CMP_GE_OQ));
+        if (ge_tmax_mask == 0) [[likely]] {
+            const int lt_tiny_mask =
+                _mm256_movemask_pd(_mm256_cmp_pd(Tv, _mm256_set1_pd(1.0e-15), _CMP_LT_OQ));
+            if (lt_tiny_mask == 0) [[likely]] {
+                const __m256d scaled = _mm256_mul_pd(Tv, _mm256_set1_pd(kBoysInvDelta));
+                const __m128i ig_i32 = _mm256_cvttpd_epi32(scaled);
+                const __m256d tv = _mm256_sub_pd(scaled, _mm256_cvtepi32_pd(ig_i32));
+                alignas(16) int ig[4];
+                _mm_store_si128(reinterpret_cast<__m128i*>(ig), ig_i32);
+                const auto& row0 = boys_grid_cheb[ig[0]];
+                const auto& row1 = boys_grid_cheb[ig[1]];
+                const auto& row2 = boys_grid_cheb[ig[2]];
+                const auto& row3 = boys_grid_cheb[ig[3]];
+                for (int m = 0; m <= mm; ++m) {
+                    const double* p0 = row0[m];
+                    const double* p1 = row1[m];
+                    const double* p2 = row2[m];
+                    const double* p3 = row3[m];
+
+                    const __m256d a45_02 = _mm256_insertf128_pd(
+                        _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 4)), _mm_loadu_pd(p2 + 4), 1);
+                    const __m256d a45_13 = _mm256_insertf128_pd(
+                        _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 4)), _mm_loadu_pd(p3 + 4), 1);
+                    const __m256d c4 = _mm256_unpacklo_pd(a45_02, a45_13);
+                    const __m256d c5 = _mm256_unpackhi_pd(a45_02, a45_13);
+
+                    const __m256d a23_02 = _mm256_insertf128_pd(
+                        _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 2)), _mm_loadu_pd(p2 + 2), 1);
+                    const __m256d a23_13 = _mm256_insertf128_pd(
+                        _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 2)), _mm_loadu_pd(p3 + 2), 1);
+                    const __m256d c2 = _mm256_unpacklo_pd(a23_02, a23_13);
+                    const __m256d c3 = _mm256_unpackhi_pd(a23_02, a23_13);
+
+                    const __m256d a01_02 = _mm256_insertf128_pd(
+                        _mm256_castpd128_pd256(_mm_loadu_pd(p0)), _mm_loadu_pd(p2), 1);
+                    const __m256d a01_13 = _mm256_insertf128_pd(
+                        _mm256_castpd128_pd256(_mm_loadu_pd(p1)), _mm_loadu_pd(p3), 1);
+                    const __m256d c0 = _mm256_unpacklo_pd(a01_02, a01_13);
+                    const __m256d c1 = _mm256_unpackhi_pd(a01_02, a01_13);
+
+                    __m256d s = _mm256_set_pd(p3[6], p2[6], p1[6], p0[6]);
+                    s = _mm256_fmadd_pd(tv, s, c5);
+                    s = _mm256_fmadd_pd(tv, s, c4);
+                    s = _mm256_fmadd_pd(tv, s, c3);
+                    s = _mm256_fmadd_pd(tv, s, c2);
+                    s = _mm256_fmadd_pd(tv, s, c1);
+                    F[m] = _mm256_fmadd_pd(tv, s, c0);
+                }
+                return;
+            }
+        } else if (ge_tmax_mask == 0xF) {
+            const __m256d invT = _mm256_div_pd(_mm256_set1_pd(1.0), Tv);
+            const __m256d inv2T = _mm256_mul_pd(_mm256_set1_pd(0.5), invT);
+            __m256d fm = _mm256_mul_pd(
+                _mm256_set1_pd(0.5), _mm256_sqrt_pd(_mm256_mul_pd(_mm256_set1_pd(kPi), invT)));
+            F[0] = fm;
+            for (int m = 0; m < mm; ++m) {
+                fm = _mm256_mul_pd(fm, _mm256_mul_pd(_mm256_set1_pd(static_cast<double>(2 * m + 1)), inv2T));
+                F[m + 1] = fm;
+            }
+            return;
+        }
+#endif
+        alignas(32) double T_lanes[4];
+        _mm256_store_pd(T_lanes, Tv);
+        alignas(32) double F_lanes[4][kBoysMaxM + 1];
+        for (int lane = 0; lane < 4; ++lane) boys_func_scalar(T_lanes[lane], mm, F_lanes[lane]);
+        for (int m = 0; m <= mm; ++m) {
+            F[m] = _mm256_set_pd(F_lanes[3][m], F_lanes[2][m], F_lanes[1][m], F_lanes[0][m]);
+        }
+    };
+
+    const PhmdCoreParams& p = g_phmd_core_params;
+    if (!p.has_custom) [[likely]] {
+        eval_pure_coulomb(T_v, max_m, F_out);
+        return;
+    }
+    if (p.kernel != nullptr) {
+        alignas(32) double T_lanes[4], rho_lanes[4];
+        _mm256_store_pd(T_lanes, T_v);
+        _mm256_store_pd(rho_lanes, rho_v);
+        alignas(32) double F_lanes[4][kBoysMaxM + 1];
+        for (int lane = 0; lane < 4; ++lane) {
+            kernel_core_integrals(*p.kernel, rho_lanes[lane], T_lanes[lane], max_m, F_lanes[lane]);
+        }
+        for (int m = 0; m <= max_m; ++m) {
+            F_out[m] = _mm256_set_pd(F_lanes[3][m], F_lanes[2][m], F_lanes[1][m], F_lanes[0][m]);
+        }
+        return;
+    }
+    if (p.full_scale != 0.0) {
+        eval_pure_coulomb(T_v, max_m, F_out);
+        if (p.full_scale != 1.0) {
+            const PhmdSimd fs = phmd_broadcast(p.full_scale);
+            for (int m = 0; m <= max_m; ++m) F_out[m] *= fs;
+        }
+    } else {
+        for (int m = 0; m <= max_m; ++m) F_out[m] = phmd_broadcast(0.0);
+    }
+    if (p.erf_scale != 0.0 && p.omega2 > 0.0) {
+        const PhmdSimd w2 = phmd_broadcast(p.omega2);
+        const PhmdSimd theta2 = w2 / (w2 + rho_v);
+        PhmdSimd F_lr[kBoysMaxM + 1];
+        eval_pure_coulomb(theta2 * T_v, max_m, F_lr);
+        PhmdSimd s = p.erf_scale * phmd_sqrt(theta2);
+        for (int m = 0; m <= max_m; ++m) {
+            F_out[m] += s * F_lr[m];
+            s *= theta2;
+        }
+    }
+#else
+    boys_func_maybe_lr_simd(T_v, rho_v, max_m, F_out);
+#endif
 }
 
 // Pople-Hehre (PH) primitive-pair struct. Holds only exponent/coefficient
@@ -213,6 +564,60 @@ inline void finalize_prim_pair_d(PrimPairD& pp)
     pp.inv_zeta = 1.0 / pp.zeta;
     pp.exj_over_zeta = pp.exj * pp.inv_zeta;
     pp.scale_norm_over_zeta = pp.scale * pp.norm_ab_base * pp.inv_zeta;
+}
+
+struct PhmdSimdPairD {
+    PhmdSimd zeta;
+    PhmdSimd inv_zeta;
+    PhmdSimd exj_over_zeta;
+    PhmdSimd scale_norm_over_zeta;
+};
+
+inline PhmdSimdPairD load_prim_pair_d_phmd4(const PrimPairD* p) noexcept
+{
+    return {
+        phmd_make4(p[0].zeta, p[1].zeta, p[2].zeta, p[3].zeta),
+        phmd_make4(p[0].inv_zeta, p[1].inv_zeta, p[2].inv_zeta, p[3].inv_zeta),
+        phmd_make4(p[0].exj_over_zeta, p[1].exj_over_zeta, p[2].exj_over_zeta, p[3].exj_over_zeta),
+        phmd_make4(p[0].scale_norm_over_zeta, p[1].scale_norm_over_zeta,
+                   p[2].scale_norm_over_zeta, p[3].scale_norm_over_zeta),
+    };
+}
+
+inline PhmdSimdPairD load_prim_pair_d_phmd_tail(const PrimPairD* p, int rem) noexcept
+{
+    const PrimPairD& p0 = p[0];
+    const PrimPairD& p1 = p[1];
+    if (rem == 2) {
+        return {
+            phmd_make4(p0.zeta, p1.zeta, p1.zeta, p1.zeta),
+            phmd_make4(p0.inv_zeta, p1.inv_zeta, p1.inv_zeta, p1.inv_zeta),
+            phmd_make4(p0.exj_over_zeta, p1.exj_over_zeta, p1.exj_over_zeta, p1.exj_over_zeta),
+            phmd_make4(p0.scale_norm_over_zeta, p1.scale_norm_over_zeta, 0.0, 0.0),
+        };
+    }
+    const PrimPairD& p2 = p[2];
+    return {
+        phmd_make4(p0.zeta, p1.zeta, p2.zeta, p2.zeta),
+        phmd_make4(p0.inv_zeta, p1.inv_zeta, p2.inv_zeta, p2.inv_zeta),
+        phmd_make4(p0.exj_over_zeta, p1.exj_over_zeta, p2.exj_over_zeta, p2.exj_over_zeta),
+        phmd_make4(p0.scale_norm_over_zeta, p1.scale_norm_over_zeta, p2.scale_norm_over_zeta, 0.0),
+    };
+}
+
+inline PhmdSimd load_scale_norm_phmd4(const PrimPairD* p) noexcept
+{
+    return phmd_make4(p[0].scale_norm_over_zeta, p[1].scale_norm_over_zeta,
+                      p[2].scale_norm_over_zeta, p[3].scale_norm_over_zeta);
+}
+
+inline PhmdSimd load_scale_norm_phmd_tail(const PrimPairD* p, int rem) noexcept
+{
+    if (rem == 2) {
+        return phmd_make4(p[0].scale_norm_over_zeta, p[1].scale_norm_over_zeta, 0.0, 0.0);
+    }
+    return phmd_make4(p[0].scale_norm_over_zeta, p[1].scale_norm_over_zeta,
+                      p[2].scale_norm_over_zeta, 0.0);
 }
 
 // Fixed-order SP shell-pair primitive data for the full (SP|SP|SP|SP)
@@ -319,227 +724,12 @@ void compute_eri_3230_ph(const PrimPairD*, int, const PrimPairD*, int, const PhR
 void compute_eri_3311_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_3320_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_3122_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
+void compute_eri_3131_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_3222_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 
-// Batched (raised+lowered) PH+MD pair kernels (generated/md_d_kern_ph_pairs.cpp).
-// Batched (raised+lowered) PH+MD kernels. Each computes two canonical
-// quartets in one pass, sharing Boys evaluation, ket-side state, and
-// rho/F[m]. The two bra prim arrays must contain the same exponents in
-// the same order (only the angular-momentum-dependent normalisation
-// differs); generated by tools/gen_eri_kernels.py d_kern_ph_pairs.
-void compute_eri_pair_2000_0000_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2);
-void compute_eri_pair_3000_1000_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2);
-void compute_eri_pair_3100_1100_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2);
-void compute_eri_pair_3110_1110_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2);
-void compute_eri_pair_3111_1111_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2);
-
-// Ket-side batched kernels. Each takes ONE bra prim array and TWO ket
-// prim arrays (raised + lowered ket variants), generated by
-// tools/gen_eri_kernels.py d_kern_ph_pairs (the entries listed in
-// PAIR_BATCH_TYPES_KET).
-void compute_eri_pair_2020_2000_ph_ket(
-    const PrimPairD* bra_prims, int n_bra_prim,
-    const PrimPairD* ket_prims_1, const PrimPairD* ket_prims_2, int n_ket_prim,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2);
-void compute_eri_pair_2120_2100_ph_ket(
-    const PrimPairD* bra_prims, int n_bra_prim,
-    const PrimPairD* ket_prims_1, const PrimPairD* ket_prims_2, int n_ket_prim,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2);
-void compute_eri_pair_2220_2200_ph_ket(
-    const PrimPairD* bra_prims, int n_bra_prim,
-    const PrimPairD* ket_prims_1, const PrimPairD* ket_prims_2, int n_ket_prim,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2);
-void compute_eri_pair_2230_2210_ph_ket(
-    const PrimPairD* bra_prims, int n_bra_prim,
-    const PrimPairD* ket_prims_1, const PrimPairD* ket_prims_2, int n_ket_prim,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2);
-void compute_eri_pair_2222_2220_ph_ket(
-    const PrimPairD* bra_prims, int n_bra_prim,
-    const PrimPairD* ket_prims_1, const PrimPairD* ket_prims_2, int n_ket_prim,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2);
-
-
-// Returns true iff a batched kernel exists for (la1,lb1,lc1,ld1) +
-// (la2,lb2,lc2,ld2) with the bra side carrying the shifted shells.
-inline bool phmd_has_pair_kernel_bra(
-    int la1, int lb1, int lc1, int ld1,
-    int la2, int lb2, int lc2, int ld2)
-{
-    const int t1 = ((la1*4+lb1)*4+lc1)*4+ld1;
-    const int t2 = ((la2*4+lb2)*4+lc2)*4+ld2;
-    // Pairs we have: (la2 = la1 - 2, lb same, lc same, ld same) and the
-    // larger one is canonical (this is enforced in the dispatcher).
-    if (la1 != la2 + 2 || lb1 != lb2 || lc1 != lc2 || ld1 != ld2) {
-        return false;
-    }
-    // Type-1 must equal one of: 128 (2000), 192 (3000), 208 (3100),
-    // 212 (3110), 213 (3111). Type-2 follows from the la1-2 relation.
-    switch (t1) {
-        case 128:  // (2000) + (0000)
-        case 192:  // (3000) + (1000)
-        case 208:  // (3100) + (1100)
-        case 212:  // (3110) + (1110)
-        case 213:  // (3111) + (1111)
-            return t2 == ((la2*4+lb2)*4+lc2)*4+ld2;
-        default:
-            return false;
-    }
-}
-
-// Returns true iff a batched kernel exists for (la1,lb1,lc1,ld1) +
-// (la2,lb2,lc2,ld2) with the ket side carrying the shifted shells.
-// Two patterns are supported:
-//   - shift center 2: lc1 = lc2 + 2 (other indices equal)
-//   - shift center 3: ld1 = ld2 + 2 (other indices equal)
-inline bool phmd_has_pair_kernel_ket(
-    int la1, int lb1, int lc1, int ld1,
-    int la2, int lb2, int lc2, int ld2)
-{
-    if (la1 != la2 || lb1 != lb2) {
-        return false;
-    }
-    const int t1 = ((la1*4+lb1)*4+lc1)*4+ld1;
-    const int t2 = ((la2*4+lb2)*4+lc2)*4+ld2;
-    // Center-2 batched pairs (lc1 = lc2 + 2, ld equal):
-    if (lc1 == lc2 + 2 && ld1 == ld2) {
-        switch (t1) {
-            case 136:  // (2,0,2,0) + (2,0,0,0)=128
-            case 152:  // (2,1,2,0) + (2,1,0,0)=144
-            case 168:  // (2,2,2,0) + (2,2,0,0)=160
-            case 172:  // (2,2,3,0) + (2,2,1,0)=164
-                return t2 == ((la2*4+lb2)*4+lc2)*4+ld2;
-            default:
-                return false;
-        }
-    }
-    // Center-3 batched pairs (ld1 = ld2 + 2, lc equal):
-    if (lc1 == lc2 && ld1 == ld2 + 2) {
-        switch (t1) {
-            case 170:  // (2,2,2,2) + (2,2,2,0)=168
-                return t2 == ((la2*4+lb2)*4+lc2)*4+ld2;
-            default:
-                return false;
-        }
-    }
-    return false;
-}
-
-// Dispatch entry for the batched (raised+lowered) ket-shifted kernels.
-// The caller must have verified phmd_has_pair_kernel_ket returns true.
-inline void dispatch_kernel_d_ph_pair_ket(
-    const PrimPairD* bra_prims, int n_bra_prim,
-    const PrimPairD* ket_prims_1, const PrimPairD* ket_prims_2, int n_ket_prim,
-    int la1, int lb1, int lc1, int ld1,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2)
-{
-    const int t = ((la1*4+lb1)*4+lc1)*4+ld1;
-    switch (t) {
-        case 136:
-            compute_eri_pair_2020_2000_ph_ket(
-                bra_prims, n_bra_prim,
-                ket_prims_1, ket_prims_2, n_ket_prim, ph,
-                result_rotated_1, result_rotated_2);
-            break;
-        case 152:
-            compute_eri_pair_2120_2100_ph_ket(
-                bra_prims, n_bra_prim,
-                ket_prims_1, ket_prims_2, n_ket_prim, ph,
-                result_rotated_1, result_rotated_2);
-            break;
-        case 168:
-            compute_eri_pair_2220_2200_ph_ket(
-                bra_prims, n_bra_prim,
-                ket_prims_1, ket_prims_2, n_ket_prim, ph,
-                result_rotated_1, result_rotated_2);
-            break;
-        case 172:
-            compute_eri_pair_2230_2210_ph_ket(
-                bra_prims, n_bra_prim,
-                ket_prims_1, ket_prims_2, n_ket_prim, ph,
-                result_rotated_1, result_rotated_2);
-            break;
-        case 170:
-            compute_eri_pair_2222_2220_ph_ket(
-                bra_prims, n_bra_prim,
-                ket_prims_1, ket_prims_2, n_ket_prim, ph,
-                result_rotated_1, result_rotated_2);
-            break;
-        default:
-            break;
-    }
-}
-
-// Dispatch entry for the batched (raised+lowered) bra-shifted kernels.
-// The caller must have verified phmd_has_pair_kernel_bra returns true.
-inline void dispatch_kernel_d_ph_pair_bra(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
-    int la1, int lb1, int lc1, int ld1,
-    const PhRotation& ph,
-    double* result_rotated_1, double* result_rotated_2)
-{
-    const int t = ((la1*4+lb1)*4+lc1)*4+ld1;
-    switch (t) {
-        case 128:
-            compute_eri_pair_2000_0000_ph(
-                bra_prims_1, bra_prims_2, n_bra_prim,
-                ket_prims, n_ket_prim, ph,
-                result_rotated_1, result_rotated_2);
-            break;
-        case 192:
-            compute_eri_pair_3000_1000_ph(
-                bra_prims_1, bra_prims_2, n_bra_prim,
-                ket_prims, n_ket_prim, ph,
-                result_rotated_1, result_rotated_2);
-            break;
-        case 208:
-            compute_eri_pair_3100_1100_ph(
-                bra_prims_1, bra_prims_2, n_bra_prim,
-                ket_prims, n_ket_prim, ph,
-                result_rotated_1, result_rotated_2);
-            break;
-        case 212:
-            compute_eri_pair_3110_1110_ph(
-                bra_prims_1, bra_prims_2, n_bra_prim,
-                ket_prims, n_ket_prim, ph,
-                result_rotated_1, result_rotated_2);
-            break;
-        case 213:
-            compute_eri_pair_3111_1111_ph(
-                bra_prims_1, bra_prims_2, n_bra_prim,
-                ket_prims, n_ket_prim, ph,
-                result_rotated_1, result_rotated_2);
-            break;
-        default:
-            break;
-    }
-}
+// Batched (raised+lowered) PH+MD pair declarations and unified dispatcher
+// (auto-generated by tools/gen_eri_kernels.py pair_dispatch_header).
+#include "generated/phmd_pair_dispatch.inc"
 
 // True iff the canonical (la, lb, lc, ld) quartet has a fully-unrolled
 // PH+MD kernel available. This includes all canonical ssss..dddd quartets
@@ -569,7 +759,7 @@ inline bool phmd_has_kernel(int la, int lb, int lc, int ld)
         case 172: case 217: case 220: case 229: case 232: case 244:
         // Hot derivative f-containing types.
         case 233: case 236: case 245: case 248:
-        case 218: case 234:
+        case 218: case 221: case 234:
             return true;
         default:
             return false;
@@ -642,6 +832,7 @@ inline void dispatch_kernel_d_ph(
       case 245: compute_eri_3311_ph(bra,n_bra,ket,n_ket,ph,result_rotated); break;
       case 248: compute_eri_3320_ph(bra,n_bra,ket,n_ket,ph,result_rotated); break;
       case 218: compute_eri_3122_ph(bra,n_bra,ket,n_ket,ph,result_rotated); break;
+      case 221: compute_eri_3131_ph(bra,n_bra,ket,n_ket,ph,result_rotated); break;
       case 234: compute_eri_3222_ph(bra,n_bra,ket,n_ket,ph,result_rotated); break;
       default: break;
     }

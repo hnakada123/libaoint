@@ -31,8 +31,107 @@
 
 namespace gtoint::engine {
 
-// (10|00) PH+MD kernel (cross-component CSE):
-//   3 integrals, L_total=1, 3 shared accumulators.
+// (10|00) PH+MD kernel (AVX2 SIMD + cross-component CSE):
+//   3 integrals (3 cyl-sym reps), L_total=1, 3 shared accumulators.
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_1000(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out)
+{
+    (void)h; (void)k; (void)out;
+    out[CompactOut ? 0 : 0] += h[1] * k[1];
+    out[CompactOut ? 1 : 1] += h[1] * k[0];
+    out[CompactOut ? 2 : 2] += h[0] + h[2];
+}
+
+static inline void eval_ket_simd_1000(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    PhmdSimd* __restrict__ out_rep)
+{
+    (void)PQy_s;
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k[2];
+    k[0] = PQy;
+    k[1] = PQx;
+    PhmdSimd h[3] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      const auto& bp        = bra_prims[ibra];
+      const double zeta     = bp.zeta;
+      const double inv_zeta = bp.inv_zeta;
+      const double sigma_b  = 0.5 * inv_zeta;
+      const double PAz      = bp.exj_over_zeta * rij;
+      const PhmdSimd ze         = zeta + eta;
+      const PhmdSimd inv_ze     = 1.0 / ze;
+      const PhmdSimd rho        = (zeta * eta) * inv_ze;
+      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+      const PhmdSimd PQz        = PAz - Qz;
+      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+      PhmdSimd F[2];
+      boys_func_maybe_lr_phmd(T, rho, 1, F);
+      const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+      PhmdSimd rF[2];
+      rF[0] = F[0];
+      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+        rF[1] = fac * F[1];
+      }
+      const double b0 = sigma_b;
+      const double b1 = PAz;
+      const PhmdSimd s00 = pf * F[0];
+      const PhmdSimd s10 = pf * rF[1];
+      const PhmdSimd s11 = pf * rF[1] * PQz;
+      h[0] += s00 * b1;
+      h[1] += s10 * b0;
+      h[2] += s11 * b0;
+    }
+    stage2_eri_1000<PhmdSimd, true>(h, k, out_rep);
+}
+
+static inline void eval_bra_simd_step_1000(
+    const PhmdSimdPairD& bp,
+    double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    PhmdSimd* __restrict__ vh)
+{
+    const PhmdSimd zeta       = bp.zeta;
+    const PhmdSimd inv_zeta   = bp.inv_zeta;
+    const PhmdSimd sigma_b    = 0.5 * inv_zeta;
+    const PhmdSimd PAz        = bp.exj_over_zeta * rij;
+    const PhmdSimd ze         = zeta + eta;
+    const PhmdSimd inv_ze     = 1.0 / ze;
+    const PhmdSimd rho        = (zeta * eta) * inv_ze;
+    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+    const PhmdSimd PQz        = PAz - Qz;
+    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+    PhmdSimd F[2];
+    boys_func_maybe_lr_phmd(T, rho, 1, F);
+    const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+    PhmdSimd rF[2];
+    rF[0] = F[0];
+    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+      rF[1] = fac * F[1];
+    }
+    const PhmdSimd b0 = sigma_b;
+    const PhmdSimd b1 = PAz;
+    const PhmdSimd s00 = pf * F[0];
+    const PhmdSimd s10 = pf * rF[1];
+    const PhmdSimd s11 = pf * rF[1] * PQz;
+    vh[0] += s00 * b1;
+    vh[1] += s10 * b0;
+    vh[2] += s11 * b0;
+}
+
 void compute_eri_1000_ph(
     const PrimPairD* bra_prims, int n_bra_prim,
     const PrimPairD* ket_prims, int n_ket_prim,
@@ -41,35 +140,55 @@ void compute_eri_1000_ph(
 {
     for (int i = 0; i < 3; ++i) result_rotated[i] = 0.0;
 
-    const double rij = ph.rij;
-    const double ikx = ph.xyzik[0];
-    const double iky = ph.xyzik[1];
-    const double ikz = ph.xyzik[2];
-    const double klx = ph.xzkl[0];
-    const double klz = ph.xzkl[1];
-    const double PQy  = -iky;  // constant per quartet (QC_y = QD_y = 0)
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
     const double PQy2 = PQy * PQy;
 
-    for (int iket = 0; iket < n_ket_prim; ++iket) {
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out[3] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_1000(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out);
+      }
+      hsum_phmd_to_scalar_add(v_out, 3, nullptr, result_rotated);
+    }
+    for (; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
-      const double w        = kp.exj_over_zeta;  // exl / eta
+      const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
-      const double PQx      = -Qx;  // P_x = 0 in rotated frame
-      const double PQxy2    = PQx * PQx + PQy2;  // ket-invariant
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
       const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
-
-      // Bra accumulators h{0..2}: one per unique
-      // (Boys order m, PQz^j, bra_monomial) triple. The comment on
-      // each line records the triple in (m, j, PAz^a*PBz^b*sigma_b^c) form.
-      double h0 = 0.0;  // (m=0, j=0, PAz)
-      double h1 = 0.0;  // (m=1, j=0, sigma_b)
-      double h2 = 0.0;  // (m=1, j=1, sigma_b)
-
-      for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      double k[2];
+      k[0] = PQy;
+      k[1] = PQx;
+      double h[3] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[3] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          eval_bra_simd_step_1000(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
+              eta, Qz, PQxy2, ket_pf, rij, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 3, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
         const auto& bp        = bra_prims[ibra];
         const double zeta     = bp.zeta;
         const double inv_zeta = bp.inv_zeta;
@@ -80,43 +199,25 @@ void compute_eri_1000_ph(
         const double rho      = zeta * eta * inv_ze;
         const double inv_sqrtze = std::sqrt(inv_ze);
         const double PQz      = PAz - Qz;
-
-        const double T = rho * (PQxy2 + PQz*PQz);
+        const double T        = rho * (PQxy2 + PQz*PQz);
         double F[2];
         boys_func_maybe_lr(T, rho, 1, F);
-
         const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-
-        // rF[m] = F[m] * (-2*rho)^m (paper Eq. 17 seed).
         double rF[2];
         rF[0] = F[0];
         { const double n2r = -2.0 * rho; double fac = n2r;
           rF[1] = fac * F[1];
         }
-
-
-        // Bra monomials b{i} = PAz^a * PBz^b * sigma_b^c.
         const double b0 = sigma_b;
         const double b1 = PAz;
-
-        // Per-(m, j) scale s{m}{j} = pf * rF[m] * PQz^j.
         const double s00 = pf * F[0];
         const double s10 = pf * rF[1];
         const double s11 = pf * rF[1] * PQz;
-
-        h0 += s00 * b1;
-        h1 += s10 * b0;
-        h2 += s11 * b0;
+        h[0] += s00 * b1;
+        h[1] += s10 * b0;
+        h[2] += s11 * b0;
       }  // bra
-
-      // Assemble each Cartesian component as a linear combination of
-      // shared accumulators times ket-only polynomials. Accumulators
-      // whose ket factors are scalar multiples of a common polynomial
-      // are grouped so each distinct polynomial is emitted once per
-      // component. (-2)^m has already been absorbed into rF[m].
-      result_rotated[0] += h1 * PQx;
-      result_rotated[1] += h1 * PQy;
-      result_rotated[2] += h0 + h2;
+      stage2_eri_1000<double, false>(h, k, result_rotated);
     }  // ket
 }
 

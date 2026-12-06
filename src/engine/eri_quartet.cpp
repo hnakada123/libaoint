@@ -23,10 +23,15 @@
 #include "eri_quartet.hpp"
 
 #include "derivative_shift.hpp"
+#include "gtoint/solidharmonics.h"
 #include "md_eri.hpp"
 #include "md_eri_simd.hpp"
 #include "rys_eri.hpp"
 #include "rys_quad.hpp"
+
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -35,8 +40,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
-#include <unordered_map>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -84,42 +90,6 @@ inline int poly_index(int lx, int ly, int lz)
     return (lx * kPolyStride + ly) * kPolyStride + lz;
 }
 
-// Normalization for a Cartesian Gaussian primitive with angular exponents
-// (L, 0, 0). Higher-symmetry components on the same shell are related by
-// cart_comp_corr() below. The base form (L,0,0) is what the PH+MD
-// generator emits per-component; apply_ph_rotation_back applies the
-// corr() factor so the output matches the canonical CGTO convention.
-inline double cart_norm_base(double alpha, int l) {
-    // gtoint: a zero exponent only occurs for the "unit" shell of 3- and
-    // 2-centre integrals (the constant function 1); it carries no
-    // normalization.
-    if (alpha == 0.0) return 1.0;
-    return md_eri::primitive_cartesian_normalization(alpha, {l, 0, 0});
-}
-
-// Primitive-pair screening.  A fixed cutoff such as mu*|AB|^2 > 30 that
-// ignores the coefficients costs up to ~1e-10 (absolute) for tight high-l
-// primitives, so gtoint follows libint2 instead: a pair is dropped when its
-// estimated magnitude
-//     |c_a N_a| |c_b N_b| exp(-mu |AB|^2)
-// (coefficients of the x^l-normalized primitives) is below the engine
-// precision.  The builders below apply this test.
-
-// ---------------------------------------------------------------------------
-// Primitive-pair data cache.
-//
-// A libint2-style Engine only sees shells, not shell numbers, so the
-// primitive-pair pools cannot be indexed by shell number.  Instead a
-// per-thread cache is keyed on the *content* of the two shells (l, centre, exponents,
-// coefficients), the screening threshold and, for the raised/lowered pair
-// kernels, the angular momenta used for the joint screening.  A hit is
-// verified field by field, so a changed shell (e.g. a moved centre) can
-// never reuse stale data.  Pairs with fewer than kMinCachedPairs primitive
-// pairs are rebuilt every time (cheaper than the lookup).  Once a cache
-// holds kMaxBytes it stops inserting (further pairs are built on the fly):
-// clearing it instead would make large basis sets churn.
-// ---------------------------------------------------------------------------
-
 inline std::uint64_t double_bits(double x)
 {
     std::uint64_t b = 0;
@@ -146,83 +116,155 @@ inline std::uint64_t hash_shell(std::uint64_t h, const md_eri::Shell& s)
     return h;
 }
 
-inline bool same_shell(const md_eri::Shell& a, const md_eri::Shell& b)
-{
-    if (a.l != b.l || a.center != b.center || a.primitives.size() != b.primitives.size()) {
-        return false;
-    }
-    for (std::size_t p = 0; p < a.primitives.size(); ++p) {
-        if (a.primitives[p].exponent != b.primitives[p].exponent ||
-            a.primitives[p].coefficient != b.primitives[p].coefficient) {
-            return false;
-        }
-    }
-    return true;
-}
-
 template <class PairT>
 class PrimitivePairCache {
 public:
-    // Returns the pool of the ordered shell pair (s1, s2).  `build(pool)`
-    // fills an empty vector.  The reference stays valid until the next
-    // begin() call.
-    template <class Build>
-    const std::vector<PairT>& get(const md_eri::Shell& s1, const md_eri::Shell& s2,
-                                  int alt_l1, int alt_l2, double precision, Build&& build)
+    PrimitivePairCache()
     {
-        if (s1.primitives.size() * s2.primitives.size() < kMinCachedPairs) {
+        slots_.assign(kNumSlots, Slot{});
+        entries_.reserve(kMaxEntries);
+        prim_arena_.reserve(kMaxArenaPrims);
+        pair_arena_.reserve(kMaxArenaPairs);
+    }
+
+    // Returns the pool of the ordered shell pair (s1, s2).  The span stays
+    // valid until the next begin() call (arena spans stay valid forever).
+    template <class Build>
+    std::span<const PairT> get(const md_eri::Shell& s1, const md_eri::Shell& s2,
+                               const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
+                               double precision, Build&& build)
+    {
+        const bool has_alt = (alt_s1 != nullptr && alt_s2 != nullptr);
+        const std::size_t n1 = s1.primitives.size();
+        const std::size_t n2 = s2.primitives.size();
+        const bool has_unit =
+            (n1 == 1 && s1.primitives[0].exponent == 0.0) ||
+            (n2 == 1 && s2.primitives[0].exponent == 0.0);
+        // Unit-shell pairs (DF 2c/3c), uncontracted 1x1 pairs, and tiny 1x2
+        // pairs cost <= 2 exp() calls -- faster than hashing/probing a cache
+        // table, and keeping them out lets contracted pairs fit in L2 cache.
+        if (has_unit || (n1 == 1 && n2 == 1) || (!has_alt && n1 * n2 <= 2)) {
             auto& buf = scratch();
             build(buf);
-            return buf;
+            return {buf.data(), buf.size()};
         }
+
         std::uint64_t key = hash_shell(hash_shell(0x51ed270b2f3c4a1dULL, s1), s2);
-        key = hash_mix(key, static_cast<std::uint64_t>(alt_l1 + 1));
-        key = hash_mix(key, static_cast<std::uint64_t>(alt_l2 + 1));
+        key = hash_mix(key, static_cast<std::uint64_t>(has_alt ? 1u : 0u));
+        if (has_alt) {
+            key = hash_shell(hash_shell(key, *alt_s1), *alt_s2);
+        }
         key = hash_mix(key, double_bits(precision));
-        auto it = map_.find(key);
-        if (it != map_.end()) {
-            const Entry& e = it->second;
-            if (e.alt_l1 == alt_l1 && e.alt_l2 == alt_l2 && e.precision == precision &&
-                same_shell(e.s1, s1) && same_shell(e.s2, s2)) {
-                return e.pool;
+        const std::uint32_t tag = static_cast<std::uint32_t>(key >> 32) | 1u;
+
+        const std::size_t mask = kNumSlots - 1;
+        std::size_t pos = static_cast<std::size_t>(key) & mask;
+        for (std::size_t probe = 0; probe < 8; ++probe) {
+            const std::size_t slot_pos = (pos + probe) & mask;
+            const Slot& sl = slots_[slot_pos];
+            if (sl.idx == kEmpty) {
+                pos = slot_pos;
+                break;
             }
-            // hash collision: compute without caching
-            auto& buf = scratch();
-            build(buf);
-            return buf;
+            if (sl.tag == tag) {
+                const Entry& e = entries_[sl.idx];
+                const bool alt_ok =
+                    !has_alt
+                        ? (e.alt_idx == kEmpty)
+                        : (e.alt_idx != kEmpty &&
+                           same_shell(alt_entries_[e.alt_idx].first, *alt_s1) &&
+                           same_shell(alt_entries_[e.alt_idx].second, *alt_s2));
+                if (alt_ok && e.precision == precision &&
+                    same_shell(e.s1, s1) && same_shell(e.s2, s2)) {
+                    return {pair_arena_.data() + e.pool_off, e.pool_len};
+                }
+            }
+            if (probe == 7) pos = slot_pos;
         }
-        if (bytes_ >= kMaxBytes) {
-            auto& buf = scratch();
-            build(buf);
-            return buf;
+
+        auto& buf = scratch();
+        build(buf);
+
+        const std::size_t needed_prims =
+            n1 + n2 + (has_alt ? (alt_s1->primitives.size() + alt_s2->primitives.size()) : 0);
+        if (entries_.size() >= kMaxEntries ||
+            prim_arena_.size() + needed_prims > kMaxArenaPrims ||
+            pair_arena_.size() + buf.size() > kMaxArenaPairs) {
+            return {buf.data(), buf.size()};
         }
-        Entry e;
-        e.s1 = s1;
-        e.s2 = s2;
-        e.alt_l1 = alt_l1;
-        e.alt_l2 = alt_l2;
+
+        Entry e{};
+        e.s1 = store_shell(s1);
+        e.s2 = store_shell(s2);
+        if (has_alt) {
+            e.alt_idx = static_cast<std::uint32_t>(alt_entries_.size());
+            alt_entries_.push_back({store_shell(*alt_s1), store_shell(*alt_s2)});
+        } else {
+            e.alt_idx = kEmpty;
+        }
         e.precision = precision;
-        build(e.pool);
-        bytes_ += sizeof(Entry) + e.pool.size() * sizeof(PairT) +
-                  (s1.primitives.size() + s2.primitives.size()) * sizeof(md_eri::Primitive);
-        return map_.emplace(key, std::move(e)).first->second.pool;
+        e.pool_off = static_cast<std::uint32_t>(pair_arena_.size());
+        e.pool_len = static_cast<std::uint32_t>(buf.size());
+        pair_arena_.insert(pair_arena_.end(), buf.begin(), buf.end());
+
+        const auto idx = static_cast<std::uint32_t>(entries_.size());
+        entries_.push_back(e);
+        slots_[pos] = {tag, idx};
+        return {pair_arena_.data() + e.pool_off, e.pool_len};
     }
 
     // Call once per quartet before the lookups (recycles the scratch pools).
-    void begin() { next_scratch_ = 0; }
+    void begin() noexcept { next_scratch_ = 0; }
 
 private:
-    static constexpr std::size_t kMinCachedPairs = 4;
-    static constexpr std::size_t kMaxBytes = std::size_t{32} << 20;  // per cache and thread
+    static constexpr std::size_t kNumSlots = 16384;  // 128 KB compact L2 table
+    static constexpr std::size_t kMaxEntries = 12288;
+    static constexpr std::size_t kMaxArenaPrims = 131072;
+    static constexpr std::size_t kMaxArenaPairs = 262144;
+    static constexpr std::uint32_t kEmpty = 0xFFFFFFFFu;
+
+    struct ShellRef {
+        int l = 0;
+        std::uint32_t off = 0;
+        std::uint32_t nprim = 0;
+        std::array<double, 3> center{};
+    };
 
     struct Entry {
-        md_eri::Shell s1;
-        md_eri::Shell s2;
-        int alt_l1 = -1;
-        int alt_l2 = -1;
+        ShellRef s1;
+        ShellRef s2;
         double precision = 0.0;
-        std::vector<PairT> pool;
+        std::uint32_t pool_off = 0;
+        std::uint32_t pool_len = 0;
+        std::uint32_t alt_idx = kEmpty;
     };
+
+    struct Slot {
+        std::uint32_t tag = 0;
+        std::uint32_t idx = kEmpty;
+    };
+
+    ShellRef store_shell(const md_eri::Shell& s)
+    {
+        const auto off = static_cast<std::uint32_t>(prim_arena_.size());
+        prim_arena_.insert(prim_arena_.end(), s.primitives.begin(), s.primitives.end());
+        return {s.l, off, static_cast<std::uint32_t>(s.primitives.size()), s.center};
+    }
+
+    bool same_shell(const ShellRef& a, const md_eri::Shell& b) const noexcept
+    {
+        if (a.l != b.l || a.nprim != b.primitives.size() || a.center != b.center) {
+            return false;
+        }
+        const md_eri::Primitive* ap = prim_arena_.data() + a.off;
+        for (std::size_t p = 0; p < a.nprim; ++p) {
+            if (ap[p].exponent != b.primitives[p].exponent ||
+                ap[p].coefficient != b.primitives[p].coefficient) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     std::vector<PairT>& scratch()
     {
@@ -232,55 +274,83 @@ private:
         return buf;
     }
 
-    std::unordered_map<std::uint64_t, Entry> map_;
-    std::size_t bytes_ = 0;
+    std::vector<Slot> slots_;
+    std::vector<Entry> entries_;
+    std::vector<std::pair<ShellRef, ShellRef>> alt_entries_;
+    std::vector<md_eri::Primitive> prim_arena_;
+    std::vector<PairT> pair_arena_;
     std::array<std::vector<PairT>, 4> scratch_;
     std::size_t next_scratch_ = 0;
 };
 
 // PH+MD primitive-pair pool of compute_quartet_phmd_d.
-// alt_l1 / alt_l2 >= 0 request joint screening with a second angular-momentum
-// assignment (the other member of a raised/lowered pair), so that both
-// members keep exactly the same primitive pairs, as the batched pair kernels
-// require.
+// Non-null alt_s1 / alt_s2 request joint screening with the companion shells
+// of a raised/lowered pair so that both members keep identical primitive pairs.
+// Shell primitive coefficients already include the base x^l normalization
+// N(alpha; l, 0, 0), so norm_ab_base is 1.0.
 void build_phmd_pool(const md_eri::Shell& s1, const md_eri::Shell& s2,
-                     int alt_l1, int alt_l2, double precision,
+                     const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
+                     double precision,
                      std::vector<PrimPairD>& pool)
 {
-    const int la = s1.l;
-    const int lb = s2.l;
-    const bool joint = alt_l1 >= 0;
+    const bool joint = (alt_s1 != nullptr && alt_s2 != nullptr);
     const double ab2 = (s1.center[0]-s2.center[0])*(s1.center[0]-s2.center[0])
                      + (s1.center[1]-s2.center[1])*(s1.center[1]-s2.center[1])
                      + (s1.center[2]-s2.center[2])*(s1.center[2]-s2.center[2]);
     pool.reserve(s1.primitives.size() * s2.primitives.size());
-    static thread_local std::vector<double> norm_b, norm_b_alt;
-    norm_b.resize(s2.primitives.size());
-    norm_b_alt.resize(s2.primitives.size());
-    for (std::size_t q = 0; q < s2.primitives.size(); ++q) {
-        norm_b[q] = cart_norm_base(s2.primitives[q].exponent, lb);
-        norm_b_alt[q] = joint ? cart_norm_base(s2.primitives[q].exponent, alt_l2) : 0.0;
+    if (ab2 == 0.0) {
+        for (std::size_t p = 0; p < s1.primitives.size(); ++p) {
+            const auto& pa = s1.primitives[p];
+            const double ca = std::abs(pa.coefficient);
+            const double ca_alt = joint ? std::abs(alt_s1->primitives[p].coefficient) : 0.0;
+            for (std::size_t q = 0; q < s2.primitives.size(); ++q) {
+                const auto& pb = s2.primitives[q];
+                const double cb = std::abs(pb.coefficient);
+                const double size =
+                    joint ? std::max(ca * cb, ca_alt * std::abs(alt_s2->primitives[q].coefficient))
+                          : (ca * cb);
+                if (size < precision) continue;
+                const double zeta = pa.exponent + pb.exponent;
+                const double inv_zeta = 1.0 / zeta;
+                const double scale = pa.coefficient * pb.coefficient;
+                PrimPairD pp{};
+                pp.zeta = zeta;
+                pp.exi = pa.exponent;
+                pp.exj = pb.exponent;
+                pp.scale = scale;
+                pp.norm_ab_base = 1.0;
+                pp.inv_zeta = inv_zeta;
+                pp.exj_over_zeta = pp.exj * inv_zeta;
+                pp.scale_norm_over_zeta = scale * inv_zeta;
+                pool.push_back(pp);
+            }
+        }
+        return;
     }
-    for (const auto& pa : s1.primitives) {
-        const double norm_a = cart_norm_base(pa.exponent, la);
-        const double ca = std::abs(pa.coefficient * norm_a);
-        const double ca_alt =
-            joint ? std::abs(pa.coefficient * cart_norm_base(pa.exponent, alt_l1)) : 0.0;
+    for (std::size_t p = 0; p < s1.primitives.size(); ++p) {
+        const auto& pa = s1.primitives[p];
+        const double ca = std::abs(pa.coefficient);
+        const double ca_alt = joint ? std::abs(alt_s1->primitives[p].coefficient) : 0.0;
         for (std::size_t q = 0; q < s2.primitives.size(); ++q) {
             const auto& pb = s2.primitives[q];
             const double zeta = pa.exponent + pb.exponent;
-            const double ea = pa.exponent * pb.exponent / zeta * ab2;
-            const double exp_ab = std::exp(-ea);
+            const double inv_zeta = 1.0 / zeta;
+            const double ea = pa.exponent * pb.exponent * inv_zeta * ab2;
+            const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
             const double cb = std::abs(pb.coefficient);
-            const double size = std::max(ca * norm_b[q], ca_alt * norm_b_alt[q]) * cb * exp_ab;
+            const double size =
+                (joint ? std::max(ca * cb, ca_alt * std::abs(alt_s2->primitives[q].coefficient))
+                       : (ca * cb)) * exp_ab;
             if (size < precision) continue;
             PrimPairD pp{};
             pp.zeta = zeta;
             pp.exi = pa.exponent;
             pp.exj = pb.exponent;
             pp.scale = pa.coefficient * pb.coefficient * exp_ab;
-            pp.norm_ab_base = norm_a * norm_b[q];
-            finalize_prim_pair_d(pp);
+            pp.norm_ab_base = 1.0;
+            pp.inv_zeta = inv_zeta;
+            pp.exj_over_zeta = pp.exj * inv_zeta;
+            pp.scale_norm_over_zeta = pp.scale * inv_zeta;
             pool.push_back(pp);
         }
     }
@@ -344,8 +414,52 @@ inline void compute_ph_rotation(
         ik[a] = xyz_k[a] - xyz_i[a];
     }
 
-    // New z axis = unit IJ; a zero-length bra pair falls back to global z.
+    // New z axis = unit IJ; when IJ == 0 and KL != 0 (e.g. concentric bra or
+    // 3-centre DF), align z with unit KL and place IK in the xz plane so both
+    // IJ and KL lie on z (CD_x = CD_y = 0) and PQ_y = 0.
     const double len_ij2 = ij[0]*ij[0] + ij[1]*ij[1] + ij[2]*ij[2];
+    const double len_kl2 = kl[0]*kl[0] + kl[1]*kl[1] + kl[2]*kl[2];
+    if (len_ij2 == 0.0 && len_kl2 > 0.0) {
+        const double rkl = std::sqrt(len_kl2);
+        const double inv_kl = 1.0 / rkl;
+        const double zx = kl[0] * inv_kl;
+        const double zy = kl[1] * inv_kl;
+        const double zz = kl[2] * inv_kl;
+
+        double yx = zy * ik[2] - zz * ik[1];
+        double yy = zz * ik[0] - zx * ik[2];
+        double yz = zx * ik[1] - zy * ik[0];
+        const double len_ik2 = ik[0]*ik[0] + ik[1]*ik[1] + ik[2]*ik[2];
+        const double cross_len2 = yx*yx + yy*yy + yz*yz;
+        if (cross_len2 > 1.0e-28 * len_ik2) {
+            const double inv_y = 1.0 / std::sqrt(cross_len2);
+            yx *= inv_y;
+            yy *= inv_y;
+            yz *= inv_y;
+        } else if (std::fabs(zx) <= 0.7) {
+            const double inv = 1.0 / std::sqrt(1.0 - zx * zx);
+            yx = 0.0;      yy = zz * inv;   yz = -zy * inv;
+        } else {
+            const double inv = 1.0 / std::sqrt(1.0 - zz * zz);
+            yx = zy * inv; yy = -zx * inv;  yz = 0.0;
+        }
+        const double xx  = yy * zz - yz * zy;
+        const double xhy = yz * zx - yx * zz;
+        const double xhz = yx * zy - yy * zx;
+
+        out.xyzik[0] = ik[0] * xx  + ik[1] * xhy + ik[2] * xhz;
+        out.xyzik[1] = ik[0] * yx  + ik[1] * yy  + ik[2] * yz;
+        out.xyzik[2] = ik[0] * zx  + ik[1] * zy  + ik[2] * zz;
+        out.xzkl[0] = 0.0;
+        out.xzkl[1] = rkl;
+        out.rot[0][0] = xx;  out.rot[0][1] = xhy; out.rot[0][2] = xhz;
+        out.rot[1][0] = yx;  out.rot[1][1] = yy;  out.rot[1][2] = yz;
+        out.rot[2][0] = zx;  out.rot[2][1] = zy;  out.rot[2][2] = zz;
+        out.rij = 0.0;
+        out.rkl = rkl;
+        return;
+    }
+
     double zx, zy, zz, rij;
     if (len_ij2 > 0.0) {
         rij = std::sqrt(len_ij2);
@@ -357,7 +471,6 @@ inline void compute_ph_rotation(
     }
 
     // Unit KL direction; a zero-length ket pair falls back to global z.
-    const double len_kl2 = kl[0]*kl[0] + kl[1]*kl[1] + kl[2]*kl[2];
     double kx, ky, kz, rkl;
     if (len_kl2 > 0.0) {
         rkl = std::sqrt(len_kl2);
@@ -928,24 +1041,1055 @@ inline void apply_ph_rotation_back(
     apply_axis(axis_mat[3], na * nb * nc, nd, 1);
 }
 
-inline bool use_generated_phmd_rotate_back()
+// ===========================================================================
+// Fused PH rotate-back + solid-harmonic / x^l-Cartesian transformation.
+// ===========================================================================
+
+struct PureSparseEntry {
+    int row;
+    int col;
+    double coef;
+};
+
+struct FusedTransformTables {
+    static constexpr int kMaxL = kGeneralMaxL;
+    static constexpr int kMaxCart = (kMaxL + 1) * (kMaxL + 2) / 2;  // 36 for l=7
+
+    // Stepwise recurrence D_raw(l) from D_raw(l-1) for l = 2..kMaxL.
+    std::array<std::array<int, kMaxCart>, kMaxL + 1> parent_idx{};
+    std::array<std::array<int, kMaxCart>, kMaxL + 1> parent_axis{};
+    std::array<std::array<std::array<int, 3>, kMaxCart>, kMaxL + 1> shift_col{};
+
+    // Solid harmonic matrices (row-major (2l+1) x ncart(l)) and sparse nonzeros.
+    std::array<std::vector<PureSparseEntry>, kMaxL + 1> sparse_std;
+    std::array<std::vector<PureSparseEntry>, kMaxL + 1> sparse_gauss;
+    std::array<std::vector<double>, kMaxL + 1> dense_std;
+    std::array<std::vector<double>, kMaxL + 1> dense_gauss;
+    std::array<std::vector<double>, kMaxL + 1> dense_std_over_corr;
+    std::array<std::vector<double>, kMaxL + 1> dense_gauss_over_corr;
+    std::array<std::vector<double>, kMaxL + 1> corr;
+    std::array<std::vector<double>, kMaxL + 1> inv_corr;
+};
+
+const FusedTransformTables& fused_transform_tables()
 {
-    return true;  // generated s/p/d/f rotate-back (phmd_rotate_back_spd.cpp)
+    static const FusedTransformTables tables = [] {
+        FusedTransformTables t;
+        auto cca_index = [](int l, int lx, int ly) {
+            const int rem = l - lx;
+            return rem * (rem + 1) / 2 + (rem - ly);
+        };
+        for (int l = 0; l <= FusedTransformTables::kMaxL; ++l) {
+            const int nc = ncart(l);
+            const double* c_ptr = cartesian_component_corrections(l);
+            t.corr[static_cast<std::size_t>(l)].assign(c_ptr, c_ptr + nc);
+            t.inv_corr[static_cast<std::size_t>(l)].resize(static_cast<std::size_t>(nc));
+            for (int c = 0; c < nc; ++c) {
+                t.inv_corr[static_cast<std::size_t>(l)][static_cast<std::size_t>(c)] =
+                    1.0 / c_ptr[c];
+            }
+            if (l < FusedTransformTables::kMaxL) {
+                int j = 0;
+                for (int lx = l; lx >= 0; --lx) {
+                    for (int ly = l - lx; ly >= 0; --ly, ++j) {
+                        t.shift_col[static_cast<std::size_t>(l)][static_cast<std::size_t>(j)] = {
+                            cca_index(l + 1, lx + 1, ly),
+                            cca_index(l + 1, lx, ly + 1),
+                            cca_index(l + 1, lx, ly),
+                        };
+                    }
+                }
+            }
+            if (l >= 2) {
+                int i = 0;
+                for (int lx = l; lx >= 0; --lx) {
+                    for (int ly = l - lx; ly >= 0; --ly, ++i) {
+                        const int lz = l - lx - ly;
+                        if (lx > 0) {
+                            t.parent_axis[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] = 0;
+                            t.parent_idx[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] =
+                                cca_index(l - 1, lx - 1, ly);
+                        } else if (ly > 0) {
+                            t.parent_axis[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] = 1;
+                            t.parent_idx[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] =
+                                cca_index(l - 1, 0, ly - 1);
+                        } else {
+                            (void)lz;
+                            t.parent_axis[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] = 2;
+                            t.parent_idx[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] =
+                                cca_index(l - 1, 0, 0);
+                        }
+                    }
+                }
+            }
+            if (l >= 1) {
+                const int np = 2 * l + 1;
+                const auto& C = ::gtoint::detail::cart2pure(l);
+                auto& d_std = t.dense_std[static_cast<std::size_t>(l)];
+                auto& d_gau = t.dense_gauss[static_cast<std::size_t>(l)];
+                auto& d_std_c = t.dense_std_over_corr[static_cast<std::size_t>(l)];
+                auto& d_gau_c = t.dense_gauss_over_corr[static_cast<std::size_t>(l)];
+                d_std.assign(static_cast<std::size_t>(np * nc), 0.0);
+                d_gau.assign(static_cast<std::size_t>(np * nc), 0.0);
+                d_std_c.assign(static_cast<std::size_t>(np * nc), 0.0);
+                d_gau_c.assign(static_cast<std::size_t>(np * nc), 0.0);
+                for (int row = 0; row < np; ++row) {
+                    const int m = row - l;
+                    const int grow = (m == 0) ? 0 : (m > 0 ? 2 * m - 1 : -2 * m);
+                    for (int c = 0; c < nc; ++c) {
+                        const double v = C[static_cast<std::size_t>(row * nc + c)];
+                        if (v == 0.0) continue;
+                        const double vc = v / c_ptr[c];
+                        d_std[static_cast<std::size_t>(row * nc + c)] = v;
+                        d_gau[static_cast<std::size_t>(grow * nc + c)] = v;
+                        d_std_c[static_cast<std::size_t>(row * nc + c)] = vc;
+                        d_gau_c[static_cast<std::size_t>(grow * nc + c)] = vc;
+                        t.sparse_std[static_cast<std::size_t>(l)].push_back({row, c, v});
+                        t.sparse_gauss[static_cast<std::size_t>(l)].push_back({grow, c, v});
+                    }
+                }
+            }
+        }
+        return t;
+    }();
+    return tables;
 }
 
-inline void apply_phmd_rotation_back(
-    const PhRotation& ph, int la, int lb, int lc, int ld,
-    const double* rotated, double* global)
+// Warm thread-local L1D work buffers for PH+MD and 4-axis transformations
+// (eliminates 216 KB per-call stack frames and stack-clash page probing).
+struct PhmdHotWork {
+    alignas(64) double rotated[kPhmdMaxGeneratedQuartetSize];
+    alignas(64) double rotated2[kPhmdMaxGeneratedQuartetSize];
+    alignas(64) double unrot[kPhmdMaxGeneratedQuartetSize];
+    alignas(64) double step_a[kPhmdMaxGeneratedQuartetSize];
+    alignas(64) double step_b[kPhmdMaxGeneratedQuartetSize];
+    alignas(32) double mat_T_hi[40 * 40];
+    double d_raw_hi[FusedTransformTables::kMaxL + 1]
+                   [FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
+    double mat_buf_hi[4][FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
+    double scaled_op_hi[FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
+};
+
+inline PhmdHotWork& phmd_hot_work() noexcept
 {
-    if (use_generated_phmd_rotate_back() &&
-        apply_phmd_spdf_rotation_back_generated(ph, la, lb, lc, ld, rotated, global)) {
+    static thread_local PhmdHotWork w;
+    return w;
+}
+
+// Fast D_raw builder for l <= 3 (max ncart = 10 -> 100 doubles per l, < 2.4 KB on stack).
+inline void build_d_raw_matrices_le3(
+    const double rot[3][3],
+    int max_l,
+    bool need_1,
+    bool need_2,
+    double d_raw[4][100])
+{
+    if (need_1) {
+        for (int g = 0; g < 3; ++g) {
+            for (int r = 0; r < 3; ++r) {
+                d_raw[1][g * 3 + r] = rot[r][g];
+            }
+        }
+    }
+    if (need_2 || max_l >= 3) {
+        static constexpr int axis1[6] = {0, 0, 0, 1, 1, 2};
+        static constexpr int axis2[6] = {0, 1, 2, 1, 2, 2};
+        for (int i = 0; i < 6; ++i) {
+            const int a = axis1[i];
+            const int b = axis2[i];
+            double* row = d_raw[2] + i * 6;
+            row[0] = rot[0][a] * rot[0][b];
+            row[1] = rot[0][a] * rot[1][b] + rot[1][a] * rot[0][b];
+            row[2] = rot[0][a] * rot[2][b] + rot[2][a] * rot[0][b];
+            row[3] = rot[1][a] * rot[1][b];
+            row[4] = rot[1][a] * rot[2][b] + rot[2][a] * rot[1][b];
+            row[5] = rot[2][a] * rot[2][b];
+        }
+    }
+    if (max_l >= 3) {
+        const auto& tab = fused_transform_tables();
+        const double* prev = d_raw[2];
+        double* cur = d_raw[3];
+        std::memset(cur, 0, 100 * sizeof(double));
+        const auto& p_idx = tab.parent_idx[3];
+        const auto& p_ax = tab.parent_axis[3];
+        const auto& scol = tab.shift_col[2];
+        for (int i = 0; i < 10; ++i) {
+            const int ax = p_ax[static_cast<std::size_t>(i)];
+            const double rx = rot[0][ax], ry = rot[1][ax], rz = rot[2][ax];
+            const double* srow = prev + p_idx[static_cast<std::size_t>(i)] * 6;
+            double* drow = cur + i * 10;
+            for (int j = 0; j < 6; ++j) {
+                const double v = srow[j];
+                const auto& sc = scol[static_cast<std::size_t>(j)];
+                drow[sc[0]] += v * rx;
+                drow[sc[1]] += v * ry;
+                drow[sc[2]] += v * rz;
+            }
+        }
+    }
+}
+
+// Build raw geometric Cartesian rotation matrices D_raw[l] (ncart(l) x ncart(l),
+// WITHOUT per-component `corr` factors) for 1 <= l <= max_l.
+inline void build_d_raw_matrices(
+    const double rot[3][3],
+    int max_l,
+    double d_raw[FusedTransformTables::kMaxL + 1]
+                [FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart])
+{
+    if (max_l < 1) return;
+    for (int g = 0; g < 3; ++g) {
+        for (int r = 0; r < 3; ++r) {
+            d_raw[1][g * 3 + r] = rot[r][g];
+        }
+    }
+    if (max_l < 2) return;
+    static constexpr int axis1[6] = {0, 0, 0, 1, 1, 2};
+    static constexpr int axis2[6] = {0, 1, 2, 1, 2, 2};
+    for (int i = 0; i < 6; ++i) {
+        const int a = axis1[i];
+        const int b = axis2[i];
+        double* row = d_raw[2] + i * 6;
+        row[0] = rot[0][a] * rot[0][b];
+        row[1] = rot[0][a] * rot[1][b] + rot[1][a] * rot[0][b];
+        row[2] = rot[0][a] * rot[2][b] + rot[2][a] * rot[0][b];
+        row[3] = rot[1][a] * rot[1][b];
+        row[4] = rot[1][a] * rot[2][b] + rot[2][a] * rot[1][b];
+        row[5] = rot[2][a] * rot[2][b];
+    }
+    if (max_l < 3) return;
+    const auto& tab = fused_transform_tables();
+    for (int l = 3; l <= max_l; ++l) {
+        const int n_prev = ncart(l - 1);
+        const int n_cur = ncart(l);
+        const double* prev = d_raw[l - 1];
+        double* cur = d_raw[l];
+        std::memset(cur, 0, static_cast<std::size_t>(n_cur * n_cur) * sizeof(double));
+        const auto& p_idx = tab.parent_idx[static_cast<std::size_t>(l)];
+        const auto& p_ax = tab.parent_axis[static_cast<std::size_t>(l)];
+        const auto& scol = tab.shift_col[static_cast<std::size_t>(l - 1)];
+        for (int i = 0; i < n_cur; ++i) {
+            const int ax = p_ax[static_cast<std::size_t>(i)];
+            const double rx = rot[0][ax], ry = rot[1][ax], rz = rot[2][ax];
+            const double* srow = prev + p_idx[static_cast<std::size_t>(i)] * n_prev;
+            double* drow = cur + i * n_cur;
+            for (int j = 0; j < n_prev; ++j) {
+                const double v = srow[j];
+                const auto& sc = scol[static_cast<std::size_t>(j)];
+                drow[sc[0]] += v * rx;
+                drow[sc[1]] += v * ry;
+                drow[sc[2]] += v * rz;
+            }
+        }
+    }
+}
+
+// Fast register-resident 3x3 axis contraction (p shells, spherical & Cartesian).
+inline void contract_axis_3x3(
+    const double* __restrict__ src,
+    double* __restrict__ dst,
+    int outer,
+    int inner,
+    const double* __restrict__ mat)
+{
+    const double m00 = mat[0], m01 = mat[1], m02 = mat[2];
+    const double m10 = mat[3], m11 = mat[4], m12 = mat[5];
+    const double m20 = mat[6], m21 = mat[7], m22 = mat[8];
+    if (inner == 1) {
+        for (int o = 0; o < outer; ++o) {
+            const double s0 = src[0], s1 = src[1], s2 = src[2];
+            dst[0] = m00 * s0 + m01 * s1 + m02 * s2;
+            dst[1] = m10 * s0 + m11 * s1 + m12 * s2;
+            dst[2] = m20 * s0 + m21 * s1 + m22 * s2;
+            src += 3;
+            dst += 3;
+        }
         return;
     }
-    if (use_generated_phmd_rotate_back() &&
-        apply_phmd_spd_rotation_back_generated(ph, la, lb, lc, ld, rotated, global)) {
+    const std::size_t block = static_cast<std::size_t>(3) * inner;
+#if defined(__AVX2__)
+    const __m256d v00 = _mm256_set1_pd(m00), v01 = _mm256_set1_pd(m01), v02 = _mm256_set1_pd(m02);
+    const __m256d v10 = _mm256_set1_pd(m10), v11 = _mm256_set1_pd(m11), v12 = _mm256_set1_pd(m12);
+    const __m256d v20 = _mm256_set1_pd(m20), v21 = _mm256_set1_pd(m21), v22 = _mm256_set1_pd(m22);
+#endif
+    for (int o = 0; o < outer; ++o) {
+        const double* __restrict__ s0 = src + static_cast<std::size_t>(o) * block;
+        const double* __restrict__ s1 = s0 + inner;
+        const double* __restrict__ s2 = s1 + inner;
+        double* __restrict__ d0 = dst + static_cast<std::size_t>(o) * block;
+        double* __restrict__ d1 = d0 + inner;
+        double* __restrict__ d2 = d1 + inner;
+        int idx = 0;
+#if defined(__AVX2__)
+        for (; idx + 4 <= inner; idx += 4) {
+            const __m256d x0 = _mm256_loadu_pd(s0 + idx);
+            const __m256d x1 = _mm256_loadu_pd(s1 + idx);
+            const __m256d x2 = _mm256_loadu_pd(s2 + idx);
+            _mm256_storeu_pd(d0 + idx, _mm256_fmadd_pd(v02, x2, _mm256_fmadd_pd(v01, x1, _mm256_mul_pd(v00, x0))));
+            _mm256_storeu_pd(d1 + idx, _mm256_fmadd_pd(v12, x2, _mm256_fmadd_pd(v11, x1, _mm256_mul_pd(v10, x0))));
+            _mm256_storeu_pd(d2 + idx, _mm256_fmadd_pd(v22, x2, _mm256_fmadd_pd(v21, x1, _mm256_mul_pd(v20, x0))));
+        }
+#endif
+        for (; idx < inner; ++idx) {
+            const double x0 = s0[idx], x1 = s1[idx], x2 = s2[idx];
+            d0[idx] = m00 * x0 + m01 * x1 + m02 * x2;
+            d1[idx] = m10 * x0 + m11 * x1 + m12 * x2;
+            d2[idx] = m20 * x0 + m21 * x1 + m22 * x2;
+        }
+    }
+}
+
+// Compile-time unrolled axis contraction for d/f shells (<6,5>, <6,6>, <10,7>, <10,10>).
+template <int DimIn, int DimOut>
+inline void contract_axis_fixed(
+    const double* __restrict__ src,
+    double* __restrict__ dst,
+    int outer,
+    int inner,
+    const double* __restrict__ mat)
+{
+#if defined(__AVX2__)
+    constexpr int GStride = (DimOut + 3) & ~3;
+    static_assert(GStride == 8 || GStride == 12);
+    if (inner == 1) {
+        alignas(32) double mat_T[DimIn * GStride];
+        for (int r = 0; r < DimIn; ++r) {
+            for (int g = 0; g < DimOut; ++g) mat_T[r * GStride + g] = mat[g * DimIn + r];
+            for (int g = DimOut; g < GStride; ++g) mat_T[r * GStride + g] = 0.0;
+        }
+        const int safe_outer = outer - 1;
+        if constexpr (GStride == 8) {
+            for (int o = 0; o < safe_outer; ++o) {
+                const double* s = src + static_cast<std::size_t>(o) * DimIn;
+                __m256d acc0 = _mm256_mul_pd(_mm256_set1_pd(s[0]), _mm256_load_pd(mat_T));
+                __m256d acc1 = _mm256_mul_pd(_mm256_set1_pd(s[0]), _mm256_load_pd(mat_T + 4));
+                for (int r = 1; r < DimIn; ++r) {
+                    const __m256d sv = _mm256_set1_pd(s[r]);
+                    acc0 = _mm256_fmadd_pd(sv, _mm256_load_pd(mat_T + r * 8), acc0);
+                    acc1 = _mm256_fmadd_pd(sv, _mm256_load_pd(mat_T + r * 8 + 4), acc1);
+                }
+                double* d = dst + static_cast<std::size_t>(o) * DimOut;
+                _mm256_storeu_pd(d, acc0);
+                _mm256_storeu_pd(d + 4, acc1);
+            }
+            if (outer > 0) {
+                const double* s = src + static_cast<std::size_t>(outer - 1) * DimIn;
+                __m256d acc0 = _mm256_mul_pd(_mm256_set1_pd(s[0]), _mm256_load_pd(mat_T));
+                __m256d acc1 = _mm256_mul_pd(_mm256_set1_pd(s[0]), _mm256_load_pd(mat_T + 4));
+                for (int r = 1; r < DimIn; ++r) {
+                    const __m256d sv = _mm256_set1_pd(s[r]);
+                    acc0 = _mm256_fmadd_pd(sv, _mm256_load_pd(mat_T + r * 8), acc0);
+                    acc1 = _mm256_fmadd_pd(sv, _mm256_load_pd(mat_T + r * 8 + 4), acc1);
+                }
+                alignas(32) double tail[8];
+                _mm256_store_pd(tail, acc0);
+                _mm256_store_pd(tail + 4, acc1);
+                double* d = dst + static_cast<std::size_t>(outer - 1) * DimOut;
+                for (int g = 0; g < DimOut; ++g) d[g] = tail[g];
+            }
+        } else {
+            for (int o = 0; o < safe_outer; ++o) {
+                const double* s = src + static_cast<std::size_t>(o) * DimIn;
+                __m256d acc0 = _mm256_mul_pd(_mm256_set1_pd(s[0]), _mm256_load_pd(mat_T));
+                __m256d acc1 = _mm256_mul_pd(_mm256_set1_pd(s[0]), _mm256_load_pd(mat_T + 4));
+                __m256d acc2 = _mm256_mul_pd(_mm256_set1_pd(s[0]), _mm256_load_pd(mat_T + 8));
+                for (int r = 1; r < DimIn; ++r) {
+                    const __m256d sv = _mm256_set1_pd(s[r]);
+                    acc0 = _mm256_fmadd_pd(sv, _mm256_load_pd(mat_T + r * 12), acc0);
+                    acc1 = _mm256_fmadd_pd(sv, _mm256_load_pd(mat_T + r * 12 + 4), acc1);
+                    acc2 = _mm256_fmadd_pd(sv, _mm256_load_pd(mat_T + r * 12 + 8), acc2);
+                }
+                double* d = dst + static_cast<std::size_t>(o) * DimOut;
+                _mm256_storeu_pd(d, acc0);
+                _mm256_storeu_pd(d + 4, acc1);
+                _mm256_storeu_pd(d + 8, acc2);
+            }
+            if (outer > 0) {
+                const double* s = src + static_cast<std::size_t>(outer - 1) * DimIn;
+                __m256d acc0 = _mm256_mul_pd(_mm256_set1_pd(s[0]), _mm256_load_pd(mat_T));
+                __m256d acc1 = _mm256_mul_pd(_mm256_set1_pd(s[0]), _mm256_load_pd(mat_T + 4));
+                __m256d acc2 = _mm256_mul_pd(_mm256_set1_pd(s[0]), _mm256_load_pd(mat_T + 8));
+                for (int r = 1; r < DimIn; ++r) {
+                    const __m256d sv = _mm256_set1_pd(s[r]);
+                    acc0 = _mm256_fmadd_pd(sv, _mm256_load_pd(mat_T + r * 12), acc0);
+                    acc1 = _mm256_fmadd_pd(sv, _mm256_load_pd(mat_T + r * 12 + 4), acc1);
+                    acc2 = _mm256_fmadd_pd(sv, _mm256_load_pd(mat_T + r * 12 + 8), acc2);
+                }
+                alignas(32) double tail[12];
+                _mm256_store_pd(tail, acc0);
+                _mm256_store_pd(tail + 4, acc1);
+                _mm256_store_pd(tail + 8, acc2);
+                double* d = dst + static_cast<std::size_t>(outer - 1) * DimOut;
+                for (int g = 0; g < DimOut; ++g) d[g] = tail[g];
+            }
+        }
         return;
     }
-    apply_ph_rotation_back(ph, la, lb, lc, ld, rotated, global);
+
+    const std::size_t in_block = static_cast<std::size_t>(DimIn) * inner;
+    const std::size_t out_block = static_cast<std::size_t>(DimOut) * inner;
+    for (int o = 0; o < outer; ++o) {
+        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
+        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
+        int g = 0;
+        for (; g + 4 <= DimOut; g += 4) {
+            const double* r0 = mat + (g + 0) * DimIn;
+            const double* r1 = mat + (g + 1) * DimIn;
+            const double* r2 = mat + (g + 2) * DimIn;
+            const double* r3 = mat + (g + 3) * DimIn;
+            double* d0 = db + static_cast<std::size_t>(g + 0) * inner;
+            double* d1 = db + static_cast<std::size_t>(g + 1) * inner;
+            double* d2 = db + static_cast<std::size_t>(g + 2) * inner;
+            double* d3 = db + static_cast<std::size_t>(g + 3) * inner;
+            int idx = 0;
+            for (; idx + 4 <= inner; idx += 4) {
+                const __m256d sv0 = _mm256_loadu_pd(sb + idx);
+                __m256d a0 = _mm256_mul_pd(_mm256_set1_pd(r0[0]), sv0);
+                __m256d a1 = _mm256_mul_pd(_mm256_set1_pd(r1[0]), sv0);
+                __m256d a2 = _mm256_mul_pd(_mm256_set1_pd(r2[0]), sv0);
+                __m256d a3 = _mm256_mul_pd(_mm256_set1_pd(r3[0]), sv0);
+                for (int r = 1; r < DimIn; ++r) {
+                    const __m256d sv = _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx);
+                    a0 = _mm256_fmadd_pd(_mm256_set1_pd(r0[r]), sv, a0);
+                    a1 = _mm256_fmadd_pd(_mm256_set1_pd(r1[r]), sv, a1);
+                    a2 = _mm256_fmadd_pd(_mm256_set1_pd(r2[r]), sv, a2);
+                    a3 = _mm256_fmadd_pd(_mm256_set1_pd(r3[r]), sv, a3);
+                }
+                _mm256_storeu_pd(d0 + idx, a0);
+                _mm256_storeu_pd(d1 + idx, a1);
+                _mm256_storeu_pd(d2 + idx, a2);
+                _mm256_storeu_pd(d3 + idx, a3);
+            }
+            for (; idx < inner; ++idx) {
+                double s0 = r0[0] * sb[idx], s1 = r1[0] * sb[idx];
+                double s2 = r2[0] * sb[idx], s3 = r3[0] * sb[idx];
+                for (int r = 1; r < DimIn; ++r) {
+                    const double sv = sb[static_cast<std::size_t>(r) * inner + idx];
+                    s0 += r0[r] * sv; s1 += r1[r] * sv;
+                    s2 += r2[r] * sv; s3 += r3[r] * sv;
+                }
+                d0[idx] = s0; d1[idx] = s1; d2[idx] = s2; d3[idx] = s3;
+            }
+        }
+        for (; g < DimOut; ++g) {
+            const double* rg = mat + g * DimIn;
+            double* dg = db + static_cast<std::size_t>(g) * inner;
+            int idx = 0;
+            for (; idx + 4 <= inner; idx += 4) {
+                __m256d a0 = _mm256_mul_pd(_mm256_set1_pd(rg[0]), _mm256_loadu_pd(sb + idx));
+                for (int r = 1; r < DimIn; ++r) {
+                    a0 = _mm256_fmadd_pd(
+                        _mm256_set1_pd(rg[r]),
+                        _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx), a0);
+                }
+                _mm256_storeu_pd(dg + idx, a0);
+            }
+            for (; idx < inner; ++idx) {
+                double s0 = rg[0] * sb[idx];
+                for (int r = 1; r < DimIn; ++r) {
+                    s0 += rg[r] * sb[static_cast<std::size_t>(r) * inner + idx];
+                }
+                dg[idx] = s0;
+            }
+        }
+    }
+#else
+    const std::size_t in_block = static_cast<std::size_t>(DimIn) * inner;
+    const std::size_t out_block = static_cast<std::size_t>(DimOut) * inner;
+    for (int o = 0; o < outer; ++o) {
+        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
+        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
+        for (int g = 0; g < DimOut; ++g) {
+            const double* rg = mat + g * DimIn;
+            double* dg = db + static_cast<std::size_t>(g) * inner;
+            for (int idx = 0; idx < inner; ++idx) {
+                double sum = 0.0;
+                for (int r = 0; r < DimIn; ++r) {
+                    sum += rg[r] * sb[static_cast<std::size_t>(r) * inner + idx];
+                }
+                dg[idx] = sum;
+            }
+        }
+    }
+#endif
+}
+
+// Rectangular 1-axis contraction:
+//   dst[o, g, idx] = sum_{r=0}^{dim_in-1} mat[g * dim_in + r] * src[o, r, idx]
+// `src` and `dst` must not alias.
+inline void contract_axis_rect(
+    const double* __restrict__ src,
+    double* __restrict__ dst,
+    int outer,
+    int dim_in,
+    int dim_out,
+    int inner,
+    const double* __restrict__ mat)
+{
+    if (dim_in == 3 && dim_out == 3) {
+        contract_axis_3x3(src, dst, outer, inner, mat);
+        return;
+    }
+    if (dim_in == 6) {
+        if (dim_out == 5) { contract_axis_fixed<6, 5>(src, dst, outer, inner, mat); return; }
+        if (dim_out == 6) { contract_axis_fixed<6, 6>(src, dst, outer, inner, mat); return; }
+    } else if (dim_in == 10) {
+        if (dim_out == 7)  { contract_axis_fixed<10, 7>(src, dst, outer, inner, mat); return; }
+        if (dim_out == 10) { contract_axis_fixed<10, 10>(src, dst, outer, inner, mat); return; }
+    }
+#if defined(__AVX2__)
+    if (inner == 1 && dim_out >= 3) {
+        const int g_stride = (dim_out + 3) & ~3;
+        alignas(32) double mat_T_small[12 * 12];
+        double* const mat_T =
+            (dim_in <= 12 && g_stride <= 12) ? mat_T_small : phmd_hot_work().mat_T_hi;
+        for (int r = 0; r < dim_in; ++r) {
+            double* trow = mat_T + r * g_stride;
+            for (int g = 0; g < dim_out; ++g) trow[g] = mat[g * dim_in + r];
+            for (int g = dim_out; g < g_stride; ++g) trow[g] = 0.0;
+        }
+        const int safe_outer = outer - 1;
+        if (g_stride == 4) {
+            for (int o = 0; o < safe_outer; ++o) {
+                const double* s = src + static_cast<std::size_t>(o) * dim_in;
+                __m256d acc0 = _mm256_setzero_pd();
+                for (int r = 0; r < dim_in; ++r) {
+                    acc0 = _mm256_fmadd_pd(_mm256_set1_pd(s[r]),
+                                           _mm256_load_pd(mat_T + r * 4), acc0);
+                }
+                _mm256_storeu_pd(dst + static_cast<std::size_t>(o) * dim_out, acc0);
+            }
+        } else if (g_stride == 8) {
+            for (int o = 0; o < safe_outer; ++o) {
+                const double* s = src + static_cast<std::size_t>(o) * dim_in;
+                __m256d acc0 = _mm256_setzero_pd();
+                __m256d acc1 = _mm256_setzero_pd();
+                for (int r = 0; r < dim_in; ++r) {
+                    const __m256d sv = _mm256_set1_pd(s[r]);
+                    const double* tr = mat_T + r * 8;
+                    acc0 = _mm256_fmadd_pd(sv, _mm256_load_pd(tr), acc0);
+                    acc1 = _mm256_fmadd_pd(sv, _mm256_load_pd(tr + 4), acc1);
+                }
+                double* d = dst + static_cast<std::size_t>(o) * dim_out;
+                _mm256_storeu_pd(d, acc0);
+                _mm256_storeu_pd(d + 4, acc1);
+            }
+        } else if (g_stride == 12) {
+            for (int o = 0; o < safe_outer; ++o) {
+                const double* s = src + static_cast<std::size_t>(o) * dim_in;
+                __m256d acc0 = _mm256_setzero_pd();
+                __m256d acc1 = _mm256_setzero_pd();
+                __m256d acc2 = _mm256_setzero_pd();
+                for (int r = 0; r < dim_in; ++r) {
+                    const __m256d sv = _mm256_set1_pd(s[r]);
+                    const double* tr = mat_T + r * 12;
+                    acc0 = _mm256_fmadd_pd(sv, _mm256_load_pd(tr), acc0);
+                    acc1 = _mm256_fmadd_pd(sv, _mm256_load_pd(tr + 4), acc1);
+                    acc2 = _mm256_fmadd_pd(sv, _mm256_load_pd(tr + 8), acc2);
+                }
+                double* d = dst + static_cast<std::size_t>(o) * dim_out;
+                _mm256_storeu_pd(d, acc0);
+                _mm256_storeu_pd(d + 4, acc1);
+                _mm256_storeu_pd(d + 8, acc2);
+            }
+        } else {
+            for (int o = 0; o < safe_outer; ++o) {
+                const double* s = src + static_cast<std::size_t>(o) * dim_in;
+                double* d = dst + static_cast<std::size_t>(o) * dim_out;
+                for (int gb = 0; gb < g_stride; gb += 4) {
+                    __m256d acc = _mm256_setzero_pd();
+                    for (int r = 0; r < dim_in; ++r) {
+                        acc = _mm256_fmadd_pd(_mm256_set1_pd(s[r]),
+                                              _mm256_load_pd(mat_T + r * g_stride + gb), acc);
+                    }
+                    _mm256_storeu_pd(d + gb, acc);
+                }
+            }
+        }
+        if (outer > 0) {
+            const int o = outer - 1;
+            const double* s = src + static_cast<std::size_t>(o) * dim_in;
+            alignas(32) double tail[40];
+            for (int gb = 0; gb < g_stride; gb += 4) {
+                __m256d acc = _mm256_setzero_pd();
+                for (int r = 0; r < dim_in; ++r) {
+                    acc = _mm256_fmadd_pd(_mm256_set1_pd(s[r]),
+                                          _mm256_load_pd(mat_T + r * g_stride + gb), acc);
+                }
+                _mm256_store_pd(tail + gb, acc);
+            }
+            double* d = dst + static_cast<std::size_t>(o) * dim_out;
+            for (int g = 0; g < dim_out; ++g) d[g] = tail[g];
+        }
+        return;
+    }
+
+    const std::size_t in_block = static_cast<std::size_t>(dim_in) * inner;
+    const std::size_t out_block = static_cast<std::size_t>(dim_out) * inner;
+    for (int o = 0; o < outer; ++o) {
+        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
+        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
+        int g = 0;
+        for (; g + 4 <= dim_out; g += 4) {
+            const double* r0 = mat + (g + 0) * dim_in;
+            const double* r1 = mat + (g + 1) * dim_in;
+            const double* r2 = mat + (g + 2) * dim_in;
+            const double* r3 = mat + (g + 3) * dim_in;
+            double* d0 = db + static_cast<std::size_t>(g + 0) * inner;
+            double* d1 = db + static_cast<std::size_t>(g + 1) * inner;
+            double* d2 = db + static_cast<std::size_t>(g + 2) * inner;
+            double* d3 = db + static_cast<std::size_t>(g + 3) * inner;
+            int idx = 0;
+            for (; idx + 4 <= inner; idx += 4) {
+                __m256d a0 = _mm256_setzero_pd();
+                __m256d a1 = _mm256_setzero_pd();
+                __m256d a2 = _mm256_setzero_pd();
+                __m256d a3 = _mm256_setzero_pd();
+                for (int r = 0; r < dim_in; ++r) {
+                    const __m256d sv = _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx);
+                    a0 = _mm256_fmadd_pd(_mm256_set1_pd(r0[r]), sv, a0);
+                    a1 = _mm256_fmadd_pd(_mm256_set1_pd(r1[r]), sv, a1);
+                    a2 = _mm256_fmadd_pd(_mm256_set1_pd(r2[r]), sv, a2);
+                    a3 = _mm256_fmadd_pd(_mm256_set1_pd(r3[r]), sv, a3);
+                }
+                _mm256_storeu_pd(d0 + idx, a0);
+                _mm256_storeu_pd(d1 + idx, a1);
+                _mm256_storeu_pd(d2 + idx, a2);
+                _mm256_storeu_pd(d3 + idx, a3);
+            }
+            for (; idx < inner; ++idx) {
+                double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+                for (int r = 0; r < dim_in; ++r) {
+                    const double sv = sb[static_cast<std::size_t>(r) * inner + idx];
+                    s0 += r0[r] * sv;
+                    s1 += r1[r] * sv;
+                    s2 += r2[r] * sv;
+                    s3 += r3[r] * sv;
+                }
+                d0[idx] = s0;
+                d1[idx] = s1;
+                d2[idx] = s2;
+                d3[idx] = s3;
+            }
+        }
+        for (; g < dim_out; ++g) {
+            const double* rg = mat + g * dim_in;
+            double* dg = db + static_cast<std::size_t>(g) * inner;
+            int idx = 0;
+            for (; idx + 4 <= inner; idx += 4) {
+                __m256d a0 = _mm256_setzero_pd();
+                for (int r = 0; r < dim_in; ++r) {
+                    const __m256d sv = _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx);
+                    a0 = _mm256_fmadd_pd(_mm256_set1_pd(rg[r]), sv, a0);
+                }
+                _mm256_storeu_pd(dg + idx, a0);
+            }
+            for (; idx < inner; ++idx) {
+                double s0 = 0.0;
+                for (int r = 0; r < dim_in; ++r) {
+                    s0 += rg[r] * sb[static_cast<std::size_t>(r) * inner + idx];
+                }
+                dg[idx] = s0;
+            }
+        }
+    }
+#else
+    const std::size_t in_block = static_cast<std::size_t>(dim_in) * inner;
+    const std::size_t out_block = static_cast<std::size_t>(dim_out) * inner;
+    for (int o = 0; o < outer; ++o) {
+        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
+        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
+        for (int g = 0; g < dim_out; ++g) {
+            const double* rg = mat + g * dim_in;
+            double* dg = db + static_cast<std::size_t>(g) * inner;
+            for (int idx = 0; idx < inner; ++idx) {
+                double sum = 0.0;
+                for (int r = 0; r < dim_in; ++r) {
+                    sum += rg[r] * sb[static_cast<std::size_t>(r) * inner + idx];
+                }
+                dg[idx] = sum;
+            }
+        }
+    }
+#endif
+}
+
+inline void scale_axis_diag(
+    const double* src,
+    double* dst,
+    int outer,
+    int dim,
+    int inner,
+    const double* __restrict__ diag)
+{
+    const std::size_t block = static_cast<std::size_t>(dim) * inner;
+    if (src == dst) {
+        for (int o = 0; o < outer; ++o) {
+            double* b = dst + static_cast<std::size_t>(o) * block;
+            for (int g = 0; g < dim; ++g) {
+                const double c = diag[g];
+                double* row = b + static_cast<std::size_t>(g) * inner;
+                for (int idx = 0; idx < inner; ++idx) row[idx] *= c;
+            }
+        }
+        return;
+    }
+    for (int o = 0; o < outer; ++o) {
+        const double* sb = src + static_cast<std::size_t>(o) * block;
+        double* db = dst + static_cast<std::size_t>(o) * block;
+        for (int g = 0; g < dim; ++g) {
+            const double c = diag[g];
+            const double* srow = sb + static_cast<std::size_t>(g) * inner;
+            double* drow = db + static_cast<std::size_t>(g) * inner;
+            for (int idx = 0; idx < inner; ++idx) drow[idx] = c * srow[idx];
+        }
+    }
+}
+
+struct FusedAxisStep {
+    enum class Kind : std::uint8_t { identity, diag, matrix };
+    Kind kind = Kind::identity;
+    int dim_in = 1;
+    int dim_out = 1;
+    const double* ptr = nullptr;
+};
+
+inline void execute_4axis_steps(
+    const std::array<FusedAxisStep, 4>& steps_in,
+    double prescale,
+    const double* src,
+    double* dst)
+{
+    std::array<FusedAxisStep, 4> steps = steps_in;
+    int remaining = 0;
+    int first_active = -1;
+    for (int k = 0; k < 4; ++k) {
+        if (steps[static_cast<std::size_t>(k)].kind != FusedAxisStep::Kind::identity) {
+            if (first_active < 0) first_active = k;
+            ++remaining;
+        }
+    }
+
+    const std::size_t total_in =
+        static_cast<std::size_t>(steps[0].dim_in) * steps[1].dim_in *
+        steps[2].dim_in * steps[3].dim_in;
+    if (remaining == 0) {
+        if (src != dst) {
+            if (prescale == 1.0) {
+                std::memcpy(dst, src, total_in * sizeof(double));
+            } else {
+                for (std::size_t i = 0; i < total_in; ++i) dst[i] = prescale * src[i];
+            }
+        } else if (prescale != 1.0) {
+            for (std::size_t i = 0; i < total_in; ++i) dst[i] *= prescale;
+        }
+        return;
+    }
+
+    PhmdHotWork& hw = phmd_hot_work();
+    double scaled_op_small[100];
+    if (prescale != 1.0) {
+        auto& st = steps[static_cast<std::size_t>(first_active)];
+        const int count = (st.kind == FusedAxisStep::Kind::diag)
+                              ? st.dim_in
+                              : (st.dim_out * st.dim_in);
+        double* const sop = (count <= 100) ? scaled_op_small : hw.scaled_op_hi;
+        for (int i = 0; i < count; ++i) sop[i] = prescale * st.ptr[i];
+        st.ptr = sop;
+    }
+
+    std::array<int, 4> dims{steps[0].dim_in, steps[1].dim_in, steps[2].dim_in, steps[3].dim_in};
+    const bool use_hot = total_in <= static_cast<std::size_t>(kPhmdMaxGeneratedQuartetSize);
+    double* buf_a = hw.step_a;
+    double* buf_b = hw.step_b;
+    if (!use_hot) {
+        auto& va = rotation_scratch_a();
+        auto& vb = rotation_scratch_b();
+        va.resize(total_in);
+        vb.resize(total_in);
+        buf_a = va.data();
+        buf_b = vb.data();
+    }
+
+    const double* cur = src;
+    for (int axis = 0; axis < 4; ++axis) {
+        const auto& st = steps[static_cast<std::size_t>(axis)];
+        if (st.kind == FusedAxisStep::Kind::identity) continue;
+        --remaining;
+        int outer = 1, inner = 1;
+        for (int a = 0; a < axis; ++a) outer *= dims[static_cast<std::size_t>(a)];
+        for (int a = axis + 1; a < 4; ++a) inner *= dims[static_cast<std::size_t>(a)];
+
+        if (remaining == 0 && st.kind == FusedAxisStep::Kind::diag && cur == dst) {
+            scale_axis_diag(dst, dst, outer, st.dim_in, inner, st.ptr);
+            return;
+        }
+        double* target = (remaining == 0) ? dst : ((cur == buf_a) ? buf_b : buf_a);
+        bool copy_back = false;
+        if (target == cur) {
+            target = buf_a;
+            copy_back = true;
+        }
+        if (st.kind == FusedAxisStep::Kind::diag) {
+            scale_axis_diag(cur, target, outer, st.dim_in, inner, st.ptr);
+        } else {
+            contract_axis_rect(cur, target, outer, st.dim_in, st.dim_out, inner, st.ptr);
+        }
+        dims[static_cast<std::size_t>(axis)] = st.dim_out;
+        cur = target;
+        if (copy_back) {
+            const std::size_t total_out =
+                static_cast<std::size_t>(dims[0]) * dims[1] * dims[2] * dims[3];
+            std::memcpy(dst, target, total_out * sizeof(double));
+            return;
+        }
+    }
+}
+
+inline void apply_global_xl_transform_to_modes(
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
+    const double* src,
+    double* dst)
+{
+    const auto& tab = fused_transform_tables();
+    std::array<FusedAxisStep, 4> steps{};
+    for (int k = 0; k < 4; ++k) {
+        const int l = l_arr[static_cast<std::size_t>(k)];
+        const ShellAxisMode m = modes[static_cast<std::size_t>(k)];
+        auto& st = steps[static_cast<std::size_t>(k)];
+        st.dim_in = ncart(l);
+        st.dim_out = axis_output_dim(l, m);
+        if (l <= 0 || m == ShellAxisMode::xl_cartesian ||
+            (l == 1 && m == ShellAxisMode::uniform_cartesian)) {
+            st.kind = FusedAxisStep::Kind::identity;
+        } else if (m == ShellAxisMode::uniform_cartesian) {
+            st.kind = FusedAxisStep::Kind::diag;
+            st.ptr = tab.corr[static_cast<std::size_t>(l)].data();
+        } else if (m == ShellAxisMode::pure_standard) {
+            st.kind = FusedAxisStep::Kind::matrix;
+            st.ptr = tab.dense_std[static_cast<std::size_t>(l)].data();
+        } else {
+            st.kind = FusedAxisStep::Kind::matrix;
+            st.ptr = tab.dense_gauss[static_cast<std::size_t>(l)].data();
+        }
+    }
+    execute_4axis_steps(steps, prescale, src, dst);
+}
+
+inline void apply_ph_transform_to_modes(
+    const PhRotation& ph,
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
+    const double* rotated,
+    double* dst)
+{
+    if (ph_rotation_is_identity(ph.rot)) {
+        apply_global_xl_transform_to_modes(l_arr, modes, prescale, rotated, dst);
+        return;
+    }
+
+    const int max_l = std::max(std::max(l_arr[0], l_arr[1]), std::max(l_arr[2], l_arr[3]));
+    if (max_l <= 0) {
+        dst[0] = prescale * rotated[0];
+        return;
+    }
+
+    const auto& tab = fused_transform_tables();
+    std::array<FusedAxisStep, 4> steps{};
+
+    if (max_l <= 3) {
+        const bool need_1 = (l_arr[0] == 1 || l_arr[1] == 1 || l_arr[2] == 1 || l_arr[3] == 1);
+        const bool need_2 = (l_arr[0] == 2 || l_arr[1] == 2 || l_arr[2] == 2 || l_arr[3] == 2);
+        double d_raw3[4][100];
+        double mat_buf3[4][100];
+        build_d_raw_matrices_le3(ph.rot, max_l, need_1, need_2, d_raw3);
+
+        for (int k = 0; k < 4; ++k) {
+            const int l = l_arr[static_cast<std::size_t>(k)];
+            const ShellAxisMode m = modes[static_cast<std::size_t>(k)];
+            auto& st = steps[static_cast<std::size_t>(k)];
+            st.dim_in = ncart(l);
+            st.dim_out = axis_output_dim(l, m);
+            if (l <= 0) {
+                st.kind = FusedAxisStep::Kind::identity;
+                continue;
+            }
+            st.kind = FusedAxisStep::Kind::matrix;
+            bool reused = false;
+            for (int prev = 0; prev < k; ++prev) {
+                if (l_arr[static_cast<std::size_t>(prev)] == l &&
+                    modes[static_cast<std::size_t>(prev)] == m) {
+                    st.ptr = steps[static_cast<std::size_t>(prev)].ptr;
+                    reused = true;
+                    break;
+                }
+            }
+            if (reused) continue;
+
+            if (m == ShellAxisMode::xl_cartesian ||
+                (l == 1 && m == ShellAxisMode::uniform_cartesian)) {
+                st.ptr = d_raw3[l];
+                continue;
+            }
+            double* out_m = mat_buf3[k];
+            const double* dr = d_raw3[l];
+            if (m == ShellAxisMode::uniform_cartesian) {
+                const double* c = tab.corr[static_cast<std::size_t>(l)].data();
+                for (int i = 0; i < st.dim_out; ++i) {
+                    const double ci = c[i];
+                    for (int r = 0; r < st.dim_in; ++r) {
+                        out_m[i * st.dim_in + r] = ci * dr[i * st.dim_in + r];
+                    }
+                }
+            } else {
+                std::memset(out_m, 0,
+                            static_cast<std::size_t>(st.dim_out * st.dim_in) * sizeof(double));
+                const auto& sp = (m == ShellAxisMode::pure_standard)
+                                     ? tab.sparse_std[static_cast<std::size_t>(l)]
+                                     : tab.sparse_gauss[static_cast<std::size_t>(l)];
+                for (const auto& e : sp) {
+                    double* drow = out_m + e.row * st.dim_in;
+                    const double* srow = dr + e.col * st.dim_in;
+                    const double v = e.coef;
+                    for (int r = 0; r < st.dim_in; ++r) drow[r] += v * srow[r];
+                }
+            }
+            st.ptr = out_m;
+        }
+        execute_4axis_steps(steps, prescale, rotated, dst);
+        return;
+    }
+
+    PhmdHotWork& hw = phmd_hot_work();
+    auto& d_raw = hw.d_raw_hi;
+    auto& mat_buf = hw.mat_buf_hi;
+    build_d_raw_matrices(ph.rot, max_l, d_raw);
+
+    for (int k = 0; k < 4; ++k) {
+        const int l = l_arr[static_cast<std::size_t>(k)];
+        const ShellAxisMode m = modes[static_cast<std::size_t>(k)];
+        auto& st = steps[static_cast<std::size_t>(k)];
+        st.dim_in = ncart(l);
+        st.dim_out = axis_output_dim(l, m);
+        if (l <= 0) {
+            st.kind = FusedAxisStep::Kind::identity;
+            continue;
+        }
+        st.kind = FusedAxisStep::Kind::matrix;
+        bool reused = false;
+        for (int prev = 0; prev < k; ++prev) {
+            if (l_arr[static_cast<std::size_t>(prev)] == l &&
+                modes[static_cast<std::size_t>(prev)] == m) {
+                st.ptr = steps[static_cast<std::size_t>(prev)].ptr;
+                reused = true;
+                break;
+            }
+        }
+        if (reused) continue;
+
+        if (m == ShellAxisMode::xl_cartesian ||
+            (l == 1 && m == ShellAxisMode::uniform_cartesian)) {
+            st.ptr = d_raw[l];
+            continue;
+        }
+        double* out_m = mat_buf[k];
+        if (m == ShellAxisMode::uniform_cartesian) {
+            const double* c = tab.corr[static_cast<std::size_t>(l)].data();
+            const double* dr = d_raw[l];
+            for (int i = 0; i < st.dim_out; ++i) {
+                const double ci = c[i];
+                for (int r = 0; r < st.dim_in; ++r) {
+                    out_m[i * st.dim_in + r] = ci * dr[i * st.dim_in + r];
+                }
+            }
+        } else {
+            std::memset(out_m, 0,
+                        static_cast<std::size_t>(st.dim_out * st.dim_in) * sizeof(double));
+            const auto& sp = (m == ShellAxisMode::pure_standard)
+                                 ? tab.sparse_std[static_cast<std::size_t>(l)]
+                                 : tab.sparse_gauss[static_cast<std::size_t>(l)];
+            const double* dr = d_raw[l];
+            for (const auto& e : sp) {
+                double* drow = out_m + e.row * st.dim_in;
+                const double* srow = dr + e.col * st.dim_in;
+                const double v = e.coef;
+                for (int r = 0; r < st.dim_in; ++r) drow[r] += v * srow[r];
+            }
+        }
+        st.ptr = out_m;
+    }
+
+    execute_4axis_steps(steps, prescale, rotated, dst);
+}
+
+inline void convert_uniform_cart_quartet_to_modes(
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
+    const double* src,
+    double* dst)
+{
+    const auto& tab = fused_transform_tables();
+    std::array<FusedAxisStep, 4> steps{};
+    for (int k = 0; k < 4; ++k) {
+        const int l = l_arr[static_cast<std::size_t>(k)];
+        const ShellAxisMode m = modes[static_cast<std::size_t>(k)];
+        auto& st = steps[static_cast<std::size_t>(k)];
+        st.dim_in = ncart(l);
+        st.dim_out = axis_output_dim(l, m);
+        if (l <= 0 || m == ShellAxisMode::uniform_cartesian ||
+            (l == 1 && m == ShellAxisMode::xl_cartesian)) {
+            st.kind = FusedAxisStep::Kind::identity;
+        } else if (m == ShellAxisMode::xl_cartesian) {
+            st.kind = FusedAxisStep::Kind::diag;
+            st.ptr = tab.inv_corr[static_cast<std::size_t>(l)].data();
+        } else if (m == ShellAxisMode::pure_standard) {
+            st.kind = FusedAxisStep::Kind::matrix;
+            st.ptr = tab.dense_std_over_corr[static_cast<std::size_t>(l)].data();
+        } else {
+            st.kind = FusedAxisStep::Kind::matrix;
+            st.ptr = tab.dense_gauss_over_corr[static_cast<std::size_t>(l)].data();
+        }
+    }
+    execute_4axis_steps(steps, prescale, src, dst);
+}
+
+inline void transform_uniform_cart_single_axis(
+    const double* src,
+    double* dst,
+    int outer,
+    int l,
+    int inner,
+    ShellAxisMode mode,
+    double prescale)
+{
+    std::array<FusedAxisStep, 4> steps{};
+    steps[0] = {FusedAxisStep::Kind::identity, outer, outer, nullptr};
+    steps[2] = {FusedAxisStep::Kind::identity, inner, inner, nullptr};
+    steps[3] = {FusedAxisStep::Kind::identity, 1, 1, nullptr};
+
+    const auto& tab = fused_transform_tables();
+    auto& st = steps[1];
+    st.dim_in = ncart(l);
+    st.dim_out = axis_output_dim(l, mode);
+    if (l <= 0 || mode == ShellAxisMode::uniform_cartesian ||
+        (l == 1 && mode == ShellAxisMode::xl_cartesian)) {
+        st.kind = FusedAxisStep::Kind::identity;
+    } else if (mode == ShellAxisMode::xl_cartesian) {
+        st.kind = FusedAxisStep::Kind::diag;
+        st.ptr = tab.inv_corr[static_cast<std::size_t>(l)].data();
+    } else if (mode == ShellAxisMode::pure_standard) {
+        st.kind = FusedAxisStep::Kind::matrix;
+        st.ptr = tab.dense_std_over_corr[static_cast<std::size_t>(l)].data();
+    } else {
+        st.kind = FusedAxisStep::Kind::matrix;
+        st.ptr = tab.dense_gauss_over_corr[static_cast<std::size_t>(l)].data();
+    }
+    execute_4axis_steps(steps, prescale, src, dst);
 }
 
 // PH+MD structs (PrimPairD, PhRotation), dispatch_kernel_d_ph(), and
@@ -959,14 +2103,34 @@ PrimitivePairCache<PrimPairD>& phmd_pool_cache()
     return cache;
 }
 
-const std::vector<PrimPairD>& phmd_pool(const md_eri::Shell& s1, const md_eri::Shell& s2,
-                                        int alt_l1, int alt_l2, double precision)
+std::span<const PrimPairD> phmd_pool(const md_eri::Shell& s1, const md_eri::Shell& s2,
+                                     const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
+                                     double precision)
 {
-    return phmd_pool_cache().get(s1, s2, alt_l1, alt_l2, precision,
+    return phmd_pool_cache().get(s1, s2, alt_s1, alt_s2, precision,
                                  [&](std::vector<PrimPairD>& pool) {
-                                     build_phmd_pool(s1, s2, alt_l1, alt_l2, precision, pool);
+                                     build_phmd_pool(s1, s2, alt_s1, alt_s2, precision, pool);
                                  });
 }
+
+struct PhmdCoreScope {
+    PhmdCoreParams prev;
+    explicit PhmdCoreScope(const QuartetConfig& config) noexcept : prev(g_phmd_core_params)
+    {
+        PhmdCoreParams next{};
+        if (config.kernel != nullptr) {
+            next.has_custom = true;
+            next.kernel = config.kernel;
+        } else if (config.erf_scale != 0.0 || config.full_scale != 1.0) {
+            next.has_custom = true;
+            next.full_scale = config.full_scale;
+            next.erf_scale = config.erf_scale;
+            next.omega2 = config.omega * config.omega;
+        }
+        g_phmd_core_params = next;
+    }
+    ~PhmdCoreScope() { g_phmd_core_params = prev; }
+};
 
 // Canonical PH+MD ordering used by compute_quartet_phmd_d:
 // la >= lb, lc >= ld, (la+lb) >= (lc+ld), ties broken by la >= lc.
@@ -994,82 +2158,211 @@ PhmdCanon canonicalize_phmd(const std::array<int, 4>& l)
     return c;
 }
 
-// Reorder a canonical (A,B,C,D) Cartesian block back to input (a,b,c,d)
-// order (the last step of compute_quartet_phmd_d).
-void reorder_from_canonical(bool swap_ab, bool swap_cd, bool swap_bk,
-                            const std::array<int, 4>& l_in,
-                            const std::array<int, 4>& l_can,
-                            const double* __restrict__ can, double* __restrict__ out)
+void reorder_from_canonical_dims(bool swap_ab, bool swap_cd, bool swap_bk,
+                                 const std::array<int, 4>& dims_in,
+                                 const std::array<int, 4>& dims_can,
+                                 const double* __restrict__ can, double* __restrict__ out)
 {
-    const int na = ncart(l_in[0]), nb = ncart(l_in[1]), nc = ncart(l_in[2]), nd = ncart(l_in[3]);
-    const int nb_c = ncart(l_can[1]), nc_c = ncart(l_can[2]), nd_c = ncart(l_can[3]);
-    for (int ia = 0; ia < na; ++ia)
-      for (int ib = 0; ib < nb; ++ib)
-        for (int ic = 0; ic < nc; ++ic)
-          for (int id = 0; id < nd; ++id) {
-              int cia = ia, cib = ib, cic = ic, cid = id;
-              if (swap_ab) std::swap(cia, cib);
-              if (swap_cd) std::swap(cic, cid);
-              if (swap_bk) { std::swap(cia, cic); std::swap(cib, cid); }
-              const int can_idx = ((cia * nb_c + cib) * nc_c + cic) * nd_c + cid;
-              const int orig_idx = ((ia * nb + ib) * nc + ic) * nd + id;
-              out[orig_idx] = can[can_idx];
-          }
+    const int na = dims_in[0], nb = dims_in[1], nc = dims_in[2], nd = dims_in[3];
+    const std::size_t c_strides[4] = {
+        static_cast<std::size_t>(dims_can[1]) * dims_can[2] * dims_can[3],
+        static_cast<std::size_t>(dims_can[2]) * dims_can[3],
+        static_cast<std::size_t>(dims_can[3]),
+        1u,
+    };
+    int slot_of_in[4] = {
+        swap_ab ? 1 : 0,
+        swap_ab ? 0 : 1,
+        swap_cd ? 3 : 2,
+        swap_cd ? 2 : 3,
+    };
+    if (swap_bk) {
+        for (int k = 0; k < 4; ++k) slot_of_in[k] ^= 2;
+    }
+    const std::size_t sa = c_strides[slot_of_in[0]];
+    const std::size_t sb = c_strides[slot_of_in[1]];
+    const std::size_t sc = c_strides[slot_of_in[2]];
+    const std::size_t sd = c_strides[slot_of_in[3]];
+
+    const std::size_t ncd = static_cast<std::size_t>(nc) * nd;
+    const std::size_t nbcd = static_cast<std::size_t>(nb) * ncd;
+    if ((na <= 1 || sa == nbcd) && (nb <= 1 || sb == ncd) &&
+        (nc <= 1 || sc == static_cast<std::size_t>(nd)) && (nd <= 1 || sd == 1u)) {
+        std::memcpy(out, can, static_cast<std::size_t>(na) * nbcd * sizeof(double));
+        return;
+    }
+    if ((nc <= 1 || sc == static_cast<std::size_t>(nd)) && (nd <= 1 || sd == 1u)) {
+        double* __restrict__ dst = out;
+        for (int ia = 0; ia < na; ++ia) {
+            const std::size_t oa = static_cast<std::size_t>(ia) * sa;
+            for (int ib = 0; ib < nb; ++ib) {
+                std::memcpy(dst, can + oa + static_cast<std::size_t>(ib) * sb, ncd * sizeof(double));
+                dst += ncd;
+            }
+        }
+        return;
+    }
+
+    double* __restrict__ dst = out;
+    for (int ia = 0; ia < na; ++ia) {
+        const std::size_t oa = static_cast<std::size_t>(ia) * sa;
+        for (int ib = 0; ib < nb; ++ib) {
+            const std::size_t oab = oa + static_cast<std::size_t>(ib) * sb;
+            for (int ic = 0; ic < nc; ++ic) {
+                const double* __restrict__ src = can + oab + static_cast<std::size_t>(ic) * sc;
+                if (sd == 1u) {
+                    std::memcpy(dst, src, static_cast<std::size_t>(nd) * sizeof(double));
+                } else {
+                    for (int id = 0; id < nd; ++id) {
+                        dst[id] = src[static_cast<std::size_t>(id) * sd];
+                    }
+                }
+                dst += nd;
+            }
+        }
+    }
 }
 
-// PH+MD path for generated quartet kernels.
-//
-// Writes the Cartesian result into a caller buffer (the public layer does
-// the solid-harmonic transform) and takes the primitive-pair pools from the
-// content-keyed cache above.
+void reorder_from_pos_dims(const std::array<int, 4>& pos,
+                           const std::array<int, 4>& dims_in,
+                           const std::array<int, 4>& dims_can,
+                           const double* __restrict__ can, double* __restrict__ out)
+{
+    const int na = dims_in[0], nb = dims_in[1], nc = dims_in[2], nd = dims_in[3];
+    const std::size_t c_strides[4] = {
+        static_cast<std::size_t>(dims_can[1]) * dims_can[2] * dims_can[3],
+        static_cast<std::size_t>(dims_can[2]) * dims_can[3],
+        static_cast<std::size_t>(dims_can[3]),
+        1u,
+    };
+    std::size_t in_stride[4]{};
+    for (int k = 0; k < 4; ++k) {
+        in_stride[static_cast<std::size_t>(pos[static_cast<std::size_t>(k)])] = c_strides[k];
+    }
+    const std::size_t sa = in_stride[0], sb = in_stride[1], sc = in_stride[2], sd = in_stride[3];
+
+    const std::size_t ncd = static_cast<std::size_t>(nc) * nd;
+    const std::size_t nbcd = static_cast<std::size_t>(nb) * ncd;
+    if ((na <= 1 || sa == nbcd) && (nb <= 1 || sb == ncd) &&
+        (nc <= 1 || sc == static_cast<std::size_t>(nd)) && (nd <= 1 || sd == 1u)) {
+        std::memcpy(out, can, static_cast<std::size_t>(na) * nbcd * sizeof(double));
+        return;
+    }
+    if ((nc <= 1 || sc == static_cast<std::size_t>(nd)) && (nd <= 1 || sd == 1u)) {
+        double* __restrict__ dst = out;
+        for (int ia = 0; ia < na; ++ia) {
+            const std::size_t oa = static_cast<std::size_t>(ia) * sa;
+            for (int ib = 0; ib < nb; ++ib) {
+                std::memcpy(dst, can + oa + static_cast<std::size_t>(ib) * sb, ncd * sizeof(double));
+                dst += ncd;
+            }
+        }
+        return;
+    }
+
+    double* __restrict__ dst = out;
+    for (int ia = 0; ia < na; ++ia) {
+        const std::size_t oa = static_cast<std::size_t>(ia) * sa;
+        for (int ib = 0; ib < nb; ++ib) {
+            const std::size_t oab = oa + static_cast<std::size_t>(ib) * sb;
+            for (int ic = 0; ic < nc; ++ic) {
+                const double* __restrict__ src = can + oab + static_cast<std::size_t>(ic) * sc;
+                if (sd == 1u) {
+                    std::memcpy(dst, src, static_cast<std::size_t>(nd) * sizeof(double));
+                } else {
+                    for (int id = 0; id < nd; ++id) {
+                        dst[id] = src[static_cast<std::size_t>(id) * sd];
+                    }
+                }
+                dst += nd;
+            }
+        }
+    }
+}
+
 void compute_quartet_phmd_d(
+    const QuartetConfig& config,
     const md_eri::Shell& a, const md_eri::Shell& b,
     const md_eri::Shell& c, const md_eri::Shell& d,
-    double precision,
     double* __restrict__ out)
 {
     phmd_pool_cache().begin();
     const std::array<const md_eri::Shell*, 4> in{&a, &b, &c, &d};
     const std::array<int, 4> l_in{a.l, b.l, c.l, d.l};
+    const std::array<int, 4> out_dims_in{
+        axis_output_dim(a.l, config.axis_modes[0]),
+        axis_output_dim(b.l, config.axis_modes[1]),
+        axis_output_dim(c.l, config.axis_modes[2]),
+        axis_output_dim(d.l, config.axis_modes[3]),
+    };
+    const std::size_t n_out = static_cast<std::size_t>(out_dims_in[0]) * out_dims_in[1] *
+                              out_dims_in[2] * out_dims_in[3];
+
     const PhmdCanon cn = canonicalize_phmd(l_in);
     const md_eri::Shell* A = in[static_cast<std::size_t>(cn.pos[0])];
     const md_eri::Shell* B = in[static_cast<std::size_t>(cn.pos[1])];
     const md_eri::Shell* C = in[static_cast<std::size_t>(cn.pos[2])];
     const md_eri::Shell* D = in[static_cast<std::size_t>(cn.pos[3])];
+    std::array<ShellAxisMode, 4> m_can{
+        config.axis_modes[static_cast<std::size_t>(cn.pos[0])],
+        config.axis_modes[static_cast<std::size_t>(cn.pos[1])],
+        config.axis_modes[static_cast<std::size_t>(cn.pos[2])],
+        config.axis_modes[static_cast<std::size_t>(cn.pos[3])],
+    };
     bool swap_bk = cn.swap_bk;
     std::array<int, 4> l_can = cn.l;
 
-    // Primitive pair pools.
-    const std::vector<PrimPairD>* bra_prims = &phmd_pool(*A, *B, -1, -1, precision);
-    const std::vector<PrimPairD>* ket_prims = &phmd_pool(*C, *D, -1, -1, precision);
-    if (l_can[0] == l_can[2] && l_can[1] == l_can[3] &&
-        bra_prims->size() < ket_prims->size()) {
-        std::swap(A, C);
-        std::swap(B, D);
-        std::swap(bra_prims, ket_prims);
-        swap_bk = !swap_bk;
+    // Primitive pair pools: compact symmetric types (ket-SIMD active) put the
+    // larger pool on ket; larger symmetric types (bra-SIMD active) put it on bra.
+    std::span<const PrimPairD> bra_prims = phmd_pool(*A, *B, nullptr, nullptr, config.precision);
+    std::span<const PrimPairD> ket_prims = phmd_pool(*C, *D, nullptr, nullptr, config.precision);
+    if (l_can[0] == l_can[2] && l_can[1] == l_can[3]) {
+        const bool ket_simd_sym = (l_can[1] == 0) || (l_can[0] <= 1);
+        const bool do_swap = ket_simd_sym ? (bra_prims.size() > ket_prims.size())
+                                          : (bra_prims.size() < ket_prims.size());
+        if (do_swap) {
+            std::swap(A, C);
+            std::swap(B, D);
+            std::swap(m_can[0], m_can[2]);
+            std::swap(m_can[1], m_can[3]);
+            std::swap(bra_prims, ket_prims);
+            swap_bk = !swap_bk;
+        }
     }
 
-    if (bra_prims->empty() || ket_prims->empty()) {
-        std::fill(out, out + static_cast<std::size_t>(ncart(a.l)) * ncart(b.l) *
-                                 ncart(c.l) * ncart(d.l), 0.0);
+    if (bra_prims.empty() || ket_prims.empty()) {
+        std::fill(out, out + n_out, 0.0);
         return;
     }
 
     PhRotation ph;
     compute_ph_rotation(A->center, B->center, C->center, D->center, ph);
 
-    // Buffer capacity covers the generated d and selected f derivative-hot kernels.
-    alignas(64) double rotated[kPhmdMaxGeneratedQuartetSize];
-    alignas(64) double unrot[kPhmdMaxGeneratedQuartetSize];
-    dispatch_kernel_d_ph(
-        bra_prims->data(), static_cast<int>(bra_prims->size()),
-        ket_prims->data(), static_cast<int>(ket_prims->size()),
-        l_can[0], l_can[1], l_can[2], l_can[3], ph, rotated);
-    apply_phmd_rotation_back(ph, l_can[0], l_can[1], l_can[2], l_can[3], rotated, unrot);
+    PhmdHotWork& hw = phmd_hot_work();
+    double* const rotated = hw.rotated;
+    {
+        PhmdCoreScope core_scope(config);
+        dispatch_kernel_d_ph(
+            bra_prims.data(), static_cast<int>(bra_prims.size()),
+            ket_prims.data(), static_cast<int>(ket_prims.size()),
+            l_can[0], l_can[1], l_can[2], l_can[3], ph, rotated);
+    }
 
-    // Reorder canonical (A,B,C,D) back to input (a,b,c,d).
-    reorder_from_canonical(cn.swap_ab, cn.swap_cd, swap_bk, l_in, l_can, unrot, out);
+    if (!cn.swap_ab && !cn.swap_cd && !swap_bk) {
+        apply_ph_transform_to_modes(ph, l_can, m_can, config.prescale, rotated, out);
+        return;
+    }
+
+    double* const unrot = hw.unrot;
+    apply_ph_transform_to_modes(ph, l_can, m_can, config.prescale, rotated, unrot);
+    const std::array<int, 4> out_dims_can{
+        axis_output_dim(l_can[0], m_can[0]),
+        axis_output_dim(l_can[1], m_can[1]),
+        axis_output_dim(l_can[2], m_can[2]),
+        axis_output_dim(l_can[3], m_can[3]),
+    };
+    reorder_from_canonical_dims(cn.swap_ab, cn.swap_cd, swap_bk, out_dims_in, out_dims_can,
+                                unrot, out);
 }
 
 // Per-axis Cartesian-component normalization correction. The PH+MD and Rys
@@ -1123,8 +2416,7 @@ inline void apply_cart_comp_corr_4axis(
 inline bool use_ph_direct_rys(int la, int lb, int lc, int ld)
 {
     const int lmax = std::max(std::max(la, lb), std::max(lc, ld));
-    return lmax <= 3 &&
-           (la >= 3 || lb >= 3 || lc >= 3 || ld >= 3);
+    return lmax <= md_eri::kMaxAngularMomentum && lmax >= 3;
 }
 
 inline int full_direct_rys_lsum_min()
@@ -1137,29 +2429,8 @@ inline bool use_full_direct_rys(int la, int lb, int lc, int ld)
     const int lmax = std::max(std::max(la, lb), std::max(lc, ld));
     const int lsum = la + lb + lc + ld;
     return lmax <= md_eri::kMaxAngularMomentum &&
-           (la >= 3 || lb >= 3 || lc >= 3 || ld >= 3) &&
+           lmax >= 3 &&
            lsum >= full_direct_rys_lsum_min();
-}
-
-inline int ph_direct_rys_lsum_min()
-{
-    return 8;
-}
-
-inline int ph_direct_rys_prim_product_min()
-{
-    return 1;
-}
-
-inline int ph_direct_rys_term_pct_max(int lmax, long long primitive_product)
-{
-    // Measured default: f-only P4/cc-pVTZ benefits from a wider CYL
-    // gate, while g+ PH3/cc-pVQZ loses to rotate/expand overhead.
-    if (lmax <= 3 &&
-        primitive_product >= static_cast<long long>(ph_direct_rys_prim_product_min())) {
-        return 80;
-    }
-    return 60;
 }
 
 inline int cyl_class_count(int la, int lb)
@@ -1170,56 +2441,57 @@ inline int cyl_class_count(int la, int lb)
 struct PhDirectRysSelection {
     bool use = false;
     bool swap = false;
-    bool use_cyl = false;
-    int full_terms = 0;
-    int projected_terms = 0;
 };
 
+inline bool same_center3(const double P[3], const double Q[3]) noexcept
+{
+    return P[0] == Q[0] && P[1] == Q[1] && P[2] == Q[2];
+}
+
+// Per-quartet PH-direct cylindrical selection using actual shell centres
+// (concentric pairs collapse from ncart(l1)*ncart(l2) to ncart(l1+l2)) and
+// quartet angular momentum `lmax` (never disabled by higher-l shells elsewhere
+// in the basis set).
 inline PhDirectRysSelection select_ph_direct_rys_backend(
     int la, int lb, int lc, int ld,
-    int n_bra_pairs, int n_ket_pairs,
-    bool force_enable)
+    const double A[3], const double B[3],
+    const double C[3], const double D[3])
 {
     PhDirectRysSelection sel;
-    const int lmax = std::max(std::max(la, lb), std::max(lc, ld));
-    const long long primitive_product =
-        static_cast<long long>(n_bra_pairs) * static_cast<long long>(n_ket_pairs);
-    const int nAB = ncart(la) * ncart(lb);
-    const int nCD = ncart(lc) * ncart(ld);
-    sel.full_terms = nAB * nCD;
-    sel.projected_terms = sel.full_terms;
     if (!use_ph_direct_rys(la, lb, lc, ld)) return sel;
 
-    if (!force_enable && (la + lb + lc + ld) < ph_direct_rys_lsum_min()) {
-        return sel;
-    }
+    const int lmax = std::max(std::max(la, lb), std::max(lc, ld));
+    const int lsum = la + lb + lc + ld;
+    const bool same_ab = same_center3(A, B);
+    const bool same_cd = same_center3(C, D);
 
-    const int class_ab = cyl_class_count(la, lb);
-    const int class_cd = cyl_class_count(lc, ld);
-    if (class_ab < nAB) {
-        sel.use_cyl = true;
-        sel.swap = false;
-        sel.projected_terms = class_ab * nCD;
-    }
-    if (class_cd < nCD) {
-        const int swap_terms = class_cd * nAB;
-        if (!sel.use_cyl || swap_terms < sel.projected_terms) {
-            sel.use_cyl = true;
-            sel.swap = true;
-            sel.projected_terms = swap_terms;
-        }
-    }
+    // Concentric pair(s) give 3x-25x term reductions; general 4-centre pairs
+    // benefit once lsum >= 7 (f..i shells).
+    if (!same_ab && !same_cd && lsum < 7) return sel;
 
-    if (!force_enable) {
-        if (!sel.use_cyl) return PhDirectRysSelection{};
-        const int term_pct_max =
-            ph_direct_rys_term_pct_max(lmax, primitive_product);
-        if (sel.projected_terms * 100 > sel.full_terms * term_pct_max) {
-            return PhDirectRysSelection{};
-        }
-    }
+    const int nAB = ncart(la) * ncart(lb);
+    const int nCD = ncart(lc) * ncart(ld);
+    const int full_terms = nAB * nCD;
+
+    const int rep_ab_noswap = same_ab ? ncart(la + lb) : cyl_class_count(la, lb);
+    const int rep_cd_noswap = same_cd ? ncart(lc + ld)
+                                      : (same_ab ? cyl_class_count(lc, ld) : nCD);
+    const int terms_noswap = rep_ab_noswap * rep_cd_noswap;
+
+    const int rep_ab_swap = same_cd ? ncart(lc + ld) : cyl_class_count(lc, ld);
+    const int rep_cd_swap = same_ab ? ncart(la + lb)
+                                    : (same_cd ? cyl_class_count(la, lb) : nAB);
+    const int terms_swap = rep_ab_swap * rep_cd_swap;
+
+    const bool prefer_swap = terms_swap < terms_noswap;
+    const int best_terms = prefer_swap ? terms_swap : terms_noswap;
+    if (best_terms >= full_terms) return sel;
+
+    const int term_pct_max = (lmax <= 3) ? 85 : 68;
+    if (best_terms * 100 > full_terms * term_pct_max) return sel;
 
     sel.use = true;
+    sel.swap = prefer_swap;
     return sel;
 }
 
@@ -1229,48 +2501,37 @@ inline int direct_rys_axis_index(int lc, int mmax, int la,
     return (((l * (lc + 1) + k) * (mmax + 1) + j) * (la + 1) + i);
 }
 
-struct DirectRysPlan {
+// Compact 2D (r_ab, r_cd) plan (~2-4 KB total, 100% L1D-cache resident),
+// replacing the legacy 500-700 KB flat `nTerms` indirect index tables.
+struct CompactDirectRysPlan {
     int la = 0, lb = 0, lc = 0, ld = 0;
     int na = 0, nb = 0, nc = 0, nd = 0;
     int nAB = 0, nCD = 0;
     int mmax = 0, nmax = 0;
-    int nRep = 0;
+    int nRepAB = 0;
     int nRepCD = 0;
-    int nTerms = 0;
-    int cd_reduce_mode = 0;  // 0: none, 1: CD_y only, 2: CD_x and CD_y
-    bool ab_reduce_z = false;
-    bool cd_reduce_z = false;
-    std::vector<int> rep_of_ab;
-    std::vector<int> rep_of_cd;
-    std::vector<int> rep_list;
-    std::vector<int> rep_cd_list;
-    std::vector<int> dst_index;
-    std::vector<unsigned short> x_index;
-    std::vector<unsigned short> y_index;
-    std::vector<unsigned short> z_index;
-    std::vector<unsigned short> ph_y_index;
+    std::vector<int> rep_of_ab;            // size nAB -> r_ab in [0, nRepAB)
+    std::vector<int> rep_of_cd;            // size nCD -> r_cd in [0, nRepCD)
+    std::vector<unsigned short> bra_x;     // global X: cb.lx * (la + 1) + ca.lx
+    std::vector<unsigned short> bra_xsum;  // PH X:     ca.lx + cb.lx
+    std::vector<unsigned short> bra_y;     // global Y: cb.ly * (la + 1) + ca.ly
+    std::vector<unsigned short> bra_ysum;  // PH Y:     ca.ly + cb.ly
+    std::vector<unsigned short> bra_z;     // Z:        cb.lz * (la + 1) + ca.lz
+    std::vector<unsigned short> ket_x;     // global X: (cd.lx * (lc + 1) + cc.lx) * ab_stride
+    std::vector<unsigned short> ket_ph_x;  // PH X:     (cd.lx * (lc + 1) + cc.lx) * (mmax + 1)
+    std::vector<unsigned short> ket_y;     // global Y: (cd.ly * (lc + 1) + cc.ly) * ab_stride
+    std::vector<unsigned short> ket_ph_y;  // PH Y:     (cc.ly + cd.ly) * (mmax + 1)
+    std::vector<unsigned short> ket_z;     // Z:        (cd.lz * (lc + 1) + cc.lz) * ab_stride
 };
 
-struct FullDirectRysPlan {
-    int la = 0, lb = 0, lc = 0, ld = 0;
-    int na = 0, nb = 0, nc = 0, nd = 0;
-    int mmax = 0, nmax = 0;
-    int nTerms = 0;
-    std::vector<int> dst_index;
-    std::vector<unsigned short> x_index;
-    std::vector<unsigned short> y_index;
-    std::vector<unsigned short> z_index;
-    std::vector<unsigned short> ph_y_index;
-};
-
-
-inline DirectRysPlan build_direct_rys_plan(
+inline CompactDirectRysPlan build_compact_direct_rys_plan(
     int la, int lb, int lc, int ld,
+    bool ab_reduce_xy,
     int cd_reduce_mode,
     bool ab_reduce_z,
     bool cd_reduce_z)
 {
-    DirectRysPlan plan;
+    CompactDirectRysPlan plan;
     plan.la = la;
     plan.lb = lb;
     plan.lc = lc;
@@ -1283,226 +2544,151 @@ inline DirectRysPlan build_direct_rys_plan(
     plan.nCD = plan.nc * plan.nd;
     plan.mmax = la + lb;
     plan.nmax = lc + ld;
-    plan.cd_reduce_mode = cd_reduce_mode;
-    plan.ab_reduce_z = ab_reduce_z;
-    plan.cd_reduce_z = cd_reduce_z;
-    plan.rep_of_ab.resize(plan.nAB);
-    plan.rep_of_cd.resize(plan.nCD);
-    plan.rep_list.reserve(cyl_class_count(la, lb));
-    plan.rep_cd_list.reserve(cd_reduce_mode == 2 ? cyl_class_count(lc, ld) : plan.nCD);
+    plan.rep_of_ab.resize(static_cast<std::size_t>(plan.nAB));
+    plan.rep_of_cd.resize(static_cast<std::size_t>(plan.nCD));
 
     auto pack_key = [](std::initializer_list<int> vals) {
         unsigned long long key = 0;
-        for (int v : vals) {
-            key = key * 16ull + static_cast<unsigned long long>(v);
-        }
+        for (int v : vals) key = key * 16ull + static_cast<unsigned long long>(v);
         return key;
     };
-    auto find_or_add_rep = [](
-        std::vector<unsigned long long>& keys,
-        std::vector<int>& reps,
-        unsigned long long key,
-        int item) {
+    auto find_or_add_rep_idx = [](std::vector<unsigned long long>& keys, unsigned long long key) {
         for (std::size_t i = 0; i < keys.size(); ++i) {
-            if (keys[i] == key) return reps[i];
+            if (keys[i] == key) return static_cast<int>(i);
         }
+        const int idx = static_cast<int>(keys.size());
         keys.push_back(key);
-        reps.push_back(item);
-        return item;
+        return idx;
     };
 
-    std::vector<unsigned long long> ab_keys;
-    std::vector<int> ab_reps;
-    ab_keys.reserve(static_cast<std::size_t>(plan.nAB));
-    ab_reps.reserve(static_cast<std::size_t>(plan.nAB));
-
-    for (int ia = 0; ia < plan.na; ++ia) {
-        for (int ib = 0; ib < plan.nb; ++ib) {
-            const int ab = ia * plan.nb + ib;
-            const auto& ca = cart_component(la, ia);
-            const auto& cb = cart_component(lb, ib);
-            const int ab_z0 = ab_reduce_z ? (ca.lz + cb.lz) : ca.lz;
-            const int ab_z1 = ab_reduce_z ? 0 : cb.lz;
-            const unsigned long long key =
-                pack_key({ca.lx + cb.lx, ca.ly + cb.ly, ab_z0, ab_z1});
-            const int rep = find_or_add_rep(ab_keys, ab_reps, key, ab);
-            if (rep == ab) {
-                plan.rep_list.push_back(ab);
-                ++plan.nRep;
+    std::vector<int> rep_ab_list;
+    if (ab_reduce_xy || ab_reduce_z) {
+        std::vector<unsigned long long> ab_keys;
+        ab_keys.reserve(static_cast<std::size_t>(plan.nAB));
+        for (int ia = 0; ia < plan.na; ++ia) {
+            for (int ib = 0; ib < plan.nb; ++ib) {
+                const int ab = ia * plan.nb + ib;
+                const auto& ca = cart_component(la, ia);
+                const auto& cb = cart_component(lb, ib);
+                const int x0 = ab_reduce_xy ? (ca.lx + cb.lx) : ca.lx;
+                const int x1 = ab_reduce_xy ? 0 : cb.lx;
+                const int y0 = ab_reduce_xy ? (ca.ly + cb.ly) : ca.ly;
+                const int y1 = ab_reduce_xy ? 0 : cb.ly;
+                const int z0 = ab_reduce_z ? (ca.lz + cb.lz) : ca.lz;
+                const int z1 = ab_reduce_z ? 0 : cb.lz;
+                const int r_idx = find_or_add_rep_idx(ab_keys, pack_key({x0, x1, y0, y1, z0, z1}));
+                if (r_idx == plan.nRepAB) {
+                    rep_ab_list.push_back(ab);
+                    ++plan.nRepAB;
+                }
+                plan.rep_of_ab[static_cast<std::size_t>(ab)] = r_idx;
             }
-            plan.rep_of_ab[ab] = rep;
+        }
+    } else {
+        plan.nRepAB = plan.nAB;
+        rep_ab_list.resize(static_cast<std::size_t>(plan.nAB));
+        for (int ab = 0; ab < plan.nAB; ++ab) {
+            plan.rep_of_ab[static_cast<std::size_t>(ab)] = ab;
+            rep_ab_list[static_cast<std::size_t>(ab)] = ab;
         }
     }
 
+    std::vector<int> rep_cd_list;
     if (cd_reduce_mode != 0 || cd_reduce_z) {
         std::vector<unsigned long long> cd_keys;
-        std::vector<int> cd_reps;
         cd_keys.reserve(static_cast<std::size_t>(plan.nCD));
-        cd_reps.reserve(static_cast<std::size_t>(plan.nCD));
         for (int ic = 0; ic < plan.nc; ++ic) {
             for (int id = 0; id < plan.nd; ++id) {
                 const int cd = ic * plan.nd + id;
                 const auto& cc = cart_component(lc, ic);
                 const auto& cdv = cart_component(ld, id);
-                const int cd_x0 = (cd_reduce_mode == 2)
-                    ? (cc.lx + cdv.lx)
-                    : cc.lx;
-                const int cd_x1 = (cd_reduce_mode == 2) ? 0 : cdv.lx;
-                const int cd_y0 = (cd_reduce_mode != 0)
-                    ? (cc.ly + cdv.ly)
-                    : cc.ly;
-                const int cd_y1 = (cd_reduce_mode != 0) ? 0 : cdv.ly;
-                const int cd_z0 = cd_reduce_z ? (cc.lz + cdv.lz) : cc.lz;
-                const int cd_z1 = cd_reduce_z ? 0 : cdv.lz;
-                const unsigned long long key =
-                    pack_key({cd_x0, cd_x1, cd_y0, cd_y1, cd_z0, cd_z1});
-                const int rep = find_or_add_rep(cd_keys, cd_reps, key, cd);
-                if (rep == cd) {
-                    plan.rep_cd_list.push_back(cd);
+                const int x0 = (cd_reduce_mode == 2) ? (cc.lx + cdv.lx) : cc.lx;
+                const int x1 = (cd_reduce_mode == 2) ? 0 : cdv.lx;
+                const int y0 = (cd_reduce_mode != 0) ? (cc.ly + cdv.ly) : cc.ly;
+                const int y1 = (cd_reduce_mode != 0) ? 0 : cdv.ly;
+                const int z0 = cd_reduce_z ? (cc.lz + cdv.lz) : cc.lz;
+                const int z1 = cd_reduce_z ? 0 : cdv.lz;
+                const int r_idx = find_or_add_rep_idx(cd_keys, pack_key({x0, x1, y0, y1, z0, z1}));
+                if (r_idx == plan.nRepCD) {
+                    rep_cd_list.push_back(cd);
                     ++plan.nRepCD;
                 }
-                plan.rep_of_cd[cd] = rep;
+                plan.rep_of_cd[static_cast<std::size_t>(cd)] = r_idx;
             }
         }
     } else {
         plan.nRepCD = plan.nCD;
+        rep_cd_list.resize(static_cast<std::size_t>(plan.nCD));
         for (int cd = 0; cd < plan.nCD; ++cd) {
-            plan.rep_of_cd[cd] = cd;
-            plan.rep_cd_list.push_back(cd);
+            plan.rep_of_cd[static_cast<std::size_t>(cd)] = cd;
+            rep_cd_list[static_cast<std::size_t>(cd)] = cd;
         }
     }
 
-    plan.dst_index.reserve(static_cast<std::size_t>(plan.nRep) * plan.nRepCD);
-    plan.x_index.reserve(static_cast<std::size_t>(plan.nRep) * plan.nRepCD);
-    plan.y_index.reserve(static_cast<std::size_t>(plan.nRep) * plan.nRepCD);
-    plan.z_index.reserve(static_cast<std::size_t>(plan.nRep) * plan.nRepCD);
-    plan.ph_y_index.reserve(static_cast<std::size_t>(plan.nRep) * plan.nRepCD);
+    const int ab_stride = (plan.mmax + 1) * (la + 1);
+    const int ph_stride = (plan.mmax + 1);
 
-    for (int r = 0; r < plan.nRep; ++r) {
-        const int ab = plan.rep_list[static_cast<std::size_t>(r)];
-        const int ia = ab / plan.nb;
-        const int ib = ab % plan.nb;
-        const auto& ca = cart_component(la, ia);
-        const auto& cb = cart_component(lb, ib);
-        for (int rcd = 0; rcd < plan.nRepCD; ++rcd) {
-            const int cd = plan.rep_cd_list[static_cast<std::size_t>(rcd)];
-            const int ic = cd / plan.nd;
-            const int id = cd % plan.nd;
-            const auto& cc = cart_component(lc, ic);
-            const auto& cdv = cart_component(ld, id);
-            const int dst = ab * plan.nCD + cd;
-            const auto ix = static_cast<unsigned short>(
-                direct_rys_axis_index(lc, plan.mmax, la,
-                                      cdv.lx, cc.lx, cb.lx, ca.lx));
-            const auto iy = static_cast<unsigned short>(
-                direct_rys_axis_index(lc, plan.mmax, la,
-                                      cdv.ly, cc.ly, cb.ly, ca.ly));
-            const auto iz = static_cast<unsigned short>(
-                direct_rys_axis_index(lc, plan.mmax, la,
-                                      cdv.lz, cc.lz, cb.lz, ca.lz));
-            const auto iy_ph = static_cast<unsigned short>(
-                (cc.ly + cdv.ly) * (plan.mmax + 1) + (ca.ly + cb.ly));
-            plan.dst_index.push_back(dst);
-            plan.x_index.push_back(ix);
-            plan.y_index.push_back(iy);
-            plan.z_index.push_back(iz);
-            plan.ph_y_index.push_back(iy_ph);
-            ++plan.nTerms;
-        }
+    plan.bra_x.resize(static_cast<std::size_t>(plan.nRepAB));
+    plan.bra_xsum.resize(static_cast<std::size_t>(plan.nRepAB));
+    plan.bra_y.resize(static_cast<std::size_t>(plan.nRepAB));
+    plan.bra_ysum.resize(static_cast<std::size_t>(plan.nRepAB));
+    plan.bra_z.resize(static_cast<std::size_t>(plan.nRepAB));
+    for (int r = 0; r < plan.nRepAB; ++r) {
+        const int ab = rep_ab_list[static_cast<std::size_t>(r)];
+        const auto& ca = cart_component(la, ab / plan.nb);
+        const auto& cb = cart_component(lb, ab % plan.nb);
+        const auto rs = static_cast<std::size_t>(r);
+        plan.bra_x[rs] = static_cast<unsigned short>(cb.lx * (la + 1) + ca.lx);
+        plan.bra_xsum[rs] = static_cast<unsigned short>(ca.lx + cb.lx);
+        plan.bra_y[rs] = static_cast<unsigned short>(cb.ly * (la + 1) + ca.ly);
+        plan.bra_ysum[rs] = static_cast<unsigned short>(ca.ly + cb.ly);
+        plan.bra_z[rs] = static_cast<unsigned short>(cb.lz * (la + 1) + ca.lz);
+    }
+
+    plan.ket_x.resize(static_cast<std::size_t>(plan.nRepCD));
+    plan.ket_ph_x.resize(static_cast<std::size_t>(plan.nRepCD));
+    plan.ket_y.resize(static_cast<std::size_t>(plan.nRepCD));
+    plan.ket_ph_y.resize(static_cast<std::size_t>(plan.nRepCD));
+    plan.ket_z.resize(static_cast<std::size_t>(plan.nRepCD));
+    for (int rcd = 0; rcd < plan.nRepCD; ++rcd) {
+        const int cd = rep_cd_list[static_cast<std::size_t>(rcd)];
+        const auto& cc = cart_component(lc, cd / plan.nd);
+        const auto& cdv = cart_component(ld, cd % plan.nd);
+        const auto rcds = static_cast<std::size_t>(rcd);
+        const int kx = cdv.lx * (lc + 1) + cc.lx;
+        const int ky = cdv.ly * (lc + 1) + cc.ly;
+        const int kz = cdv.lz * (lc + 1) + cc.lz;
+        plan.ket_x[rcds] = static_cast<unsigned short>(kx * ab_stride);
+        plan.ket_ph_x[rcds] = static_cast<unsigned short>(kx * ph_stride);
+        plan.ket_y[rcds] = static_cast<unsigned short>(ky * ab_stride);
+        plan.ket_ph_y[rcds] = static_cast<unsigned short>((cc.ly + cdv.ly) * ph_stride);
+        plan.ket_z[rcds] = static_cast<unsigned short>(kz * ab_stride);
     }
     return plan;
 }
 
-inline const DirectRysPlan& get_direct_rys_plan(
+inline const CompactDirectRysPlan& get_compact_direct_rys_plan(
     int la, int lb, int lc, int ld,
-    int cd_reduce_mode = 0,
-    bool ab_reduce_z = false,
-    bool cd_reduce_z = false)
+    bool ab_reduce_xy,
+    int cd_reduce_mode,
+    bool ab_reduce_z,
+    bool cd_reduce_z)
 {
-    constexpr int kDirectRysPlanVariants = 3 * 2 * 2;
-    static std::array<DirectRysPlan, kDirectRysPlanVariants * kQuartetTypeCount> cache{};
-    static std::array<std::once_flag, kDirectRysPlanVariants * kQuartetTypeCount> once{};
-    const int idx = quartet_l_index(la, lb, lc, ld);
+    constexpr int kVariants = 2 * 3 * 2 * 2;
+    static std::array<CompactDirectRysPlan, kVariants * kQuartetTypeCount> cache{};
+    static std::array<std::once_flag, kVariants * kQuartetTypeCount> once{};
     if (cd_reduce_mode < 0) cd_reduce_mode = 0;
     if (cd_reduce_mode > 2) cd_reduce_mode = 2;
     const int variant =
-        cd_reduce_mode + 3 * ((ab_reduce_z ? 1 : 0) + 2 * (cd_reduce_z ? 1 : 0));
-    const int cache_idx =
-        variant * kQuartetTypeCount + idx;
-    const auto cache_pos = static_cast<std::size_t>(cache_idx);
+        (ab_reduce_xy ? 1 : 0) +
+        2 * (cd_reduce_mode + 3 * ((ab_reduce_z ? 1 : 0) + 2 * (cd_reduce_z ? 1 : 0)));
+    const std::size_t cache_pos =
+        static_cast<std::size_t>(variant * kQuartetTypeCount + quartet_l_index(la, lb, lc, ld));
     std::call_once(once[cache_pos], [&] {
-        cache[cache_idx] = build_direct_rys_plan(
-            la, lb, lc, ld, cd_reduce_mode, ab_reduce_z, cd_reduce_z);
+        cache[cache_pos] = build_compact_direct_rys_plan(
+            la, lb, lc, ld, ab_reduce_xy, cd_reduce_mode, ab_reduce_z, cd_reduce_z);
     });
-    return cache[cache_idx];
-}
-
-inline FullDirectRysPlan build_full_direct_rys_plan(int la, int lb, int lc, int ld)
-{
-    FullDirectRysPlan plan;
-    plan.la = la;
-    plan.lb = lb;
-    plan.lc = lc;
-    plan.ld = ld;
-    plan.na = ncart(la);
-    plan.nb = ncart(lb);
-    plan.nc = ncart(lc);
-    plan.nd = ncart(ld);
-    plan.mmax = la + lb;
-    plan.nmax = lc + ld;
-    const std::size_t n_terms =
-        static_cast<std::size_t>(plan.na) * plan.nb * plan.nc * plan.nd;
-    plan.dst_index.reserve(n_terms);
-    plan.x_index.reserve(n_terms);
-    plan.y_index.reserve(n_terms);
-    plan.z_index.reserve(n_terms);
-    plan.ph_y_index.reserve(n_terms);
-
-    for (int ia = 0; ia < plan.na; ++ia) {
-        const auto& ca = cart_component(la, ia);
-        for (int ib = 0; ib < plan.nb; ++ib) {
-            const auto& cb = cart_component(lb, ib);
-            for (int ic = 0; ic < plan.nc; ++ic) {
-                const auto& cc = cart_component(lc, ic);
-                for (int id = 0; id < plan.nd; ++id) {
-                    const auto& cdv = cart_component(ld, id);
-                    const int dst =
-                        ((ia * plan.nb + ib) * plan.nc + ic) * plan.nd + id;
-                    const auto ix = static_cast<unsigned short>(
-                        direct_rys_axis_index(lc, plan.mmax, la,
-                                              cdv.lx, cc.lx, cb.lx, ca.lx));
-                    const auto iy = static_cast<unsigned short>(
-                        direct_rys_axis_index(lc, plan.mmax, la,
-                                              cdv.ly, cc.ly, cb.ly, ca.ly));
-                    const auto iz = static_cast<unsigned short>(
-                        direct_rys_axis_index(lc, plan.mmax, la,
-                                              cdv.lz, cc.lz, cb.lz, ca.lz));
-                    const auto iy_ph = static_cast<unsigned short>(
-                        (cc.ly + cdv.ly) * (plan.mmax + 1) + (ca.ly + cb.ly));
-                    plan.dst_index.push_back(dst);
-                    plan.x_index.push_back(ix);
-                    plan.y_index.push_back(iy);
-                    plan.z_index.push_back(iz);
-                    plan.ph_y_index.push_back(iy_ph);
-                    ++plan.nTerms;
-                }
-            }
-        }
-    }
-    return plan;
-}
-
-inline const FullDirectRysPlan& get_full_direct_rys_plan(
-    int la, int lb, int lc, int ld)
-{
-    static std::array<FullDirectRysPlan, kQuartetLBase * kQuartetLBase * kQuartetLBase * kQuartetLBase> cache{};
-    static std::array<std::once_flag, kQuartetLBase * kQuartetLBase * kQuartetLBase * kQuartetLBase> once{};
-    const int idx = quartet_l_index(la, lb, lc, ld);
-    const auto cache_pos = static_cast<std::size_t>(idx);
-    std::call_once(once[cache_pos], [&] {
-        cache[idx] = build_full_direct_rys_plan(la, lb, lc, ld);
-    });
-    return cache[idx];
+    return cache[cache_pos];
 }
 
 inline void rotate_point_to_ph(
@@ -1520,8 +2706,9 @@ inline void rotate_point_to_ph(
 }
 
 template <bool ZeroXYZKL, bool ZeroXYZIJ>
-inline void build_direct_rys_axis_simd_impl(
+inline void build_direct_rys_axis_simd_seeded_impl(
     int la, int lb, int lc, int ld,
+    const Simd& seed,
     const Simd& c00, const Simd& cp00,
     const Simd& b10, const Simd& b00, const Simd& bp01,
     double xyzkl, double xyzij,
@@ -1529,18 +2716,16 @@ inline void build_direct_rys_axis_simd_impl(
 {
     const int mmax = la + lb;
     const int nmax = lc + ld;
-
     auto IDX = [&](int l, int k, int j, int i) {
         return direct_rys_axis_index(lc, mmax, la, l, k, j, i);
     };
 
-    const Simd one(1.0);
     const Simd v_xyzkl(ZeroXYZKL ? 0.0 : xyzkl);
     const Simd v_xyzij(ZeroXYZIJ ? 0.0 : xyzij);
 
-    buf[IDX(0, 0, 0, 0)] = one;
+    buf[IDX(0, 0, 0, 0)] = seed;
     if (nmax >= 1) {
-        buf[IDX(1, 0, 0, 0)] = c00;
+        buf[IDX(1, 0, 0, 0)] = c00 * seed;
         for (int l = 2; l <= nmax; ++l) {
             buf[IDX(l, 0, 0, 0)] =
                 Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, 0, 0)] +
@@ -1549,14 +2734,14 @@ inline void build_direct_rys_axis_simd_impl(
     }
 
     if (mmax >= 1) {
-        buf[IDX(0, 0, 1, 0)] = cp00;
+        buf[IDX(0, 0, 1, 0)] = cp00 * seed;
         for (int j = 2; j <= mmax; ++j) {
             buf[IDX(0, 0, j, 0)] =
                 Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(0, 0, j - 2, 0)] +
                 cp00 * buf[IDX(0, 0, j - 1, 0)];
         }
         if (nmax >= 1) {
-            buf[IDX(1, 0, 1, 0)] = b00 + c00 * cp00;
+            buf[IDX(1, 0, 1, 0)] = b00 * seed + c00 * buf[IDX(0, 0, 1, 0)];
             for (int j = 2; j <= mmax; ++j) {
                 buf[IDX(1, 0, j, 0)] =
                     Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(1, 0, j - 2, 0)] +
@@ -1612,24 +2797,128 @@ inline void build_direct_rys_axis_simd_impl(
     }
 }
 
-inline void build_direct_rys_axis_simd_ph_y(
+inline void build_direct_rys_axis_simd_seeded(
     int la, int lb, int lc, int ld,
+    const Simd& seed,
+    const Simd& c00, const Simd& cp00,
+    const Simd& b10, const Simd& b00, const Simd& bp01,
+    double xyzkl, double xyzij,
+    Simd* __restrict__ buf)
+{
+    const bool zero_xyzkl = (xyzkl == 0.0);
+    const bool zero_xyzij = (xyzij == 0.0);
+    if (zero_xyzkl) {
+        if (zero_xyzij) {
+            build_direct_rys_axis_simd_seeded_impl<true, true>(
+                la, lb, lc, ld, seed, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
+        } else {
+            build_direct_rys_axis_simd_seeded_impl<true, false>(
+                la, lb, lc, ld, seed, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
+        }
+    } else {
+        if (zero_xyzij) {
+            build_direct_rys_axis_simd_seeded_impl<false, true>(
+                la, lb, lc, ld, seed, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
+        } else {
+            build_direct_rys_axis_simd_seeded_impl<false, false>(
+                la, lb, lc, ld, seed, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
+        }
+    }
+}
+
+// PH-frame X axis builder: AB_x == 0 always, so I(l,k,j,i) = I(l,k,j+i,0),
+// shrinking the table (la + 1)x and skipping the `i = 1..la` transfer loop.
+inline void build_direct_rys_axis_simd_ph_x(
+    int la, int lb, int lc, int ld,
+    const Simd& c00, const Simd& cp00,
+    const Simd& b10, const Simd& b00, const Simd& bp01,
+    double cd_x,
+    Simd* __restrict__ buf)
+{
+    const int mmax = la + lb;
+    const int nmax = lc + ld;
+    const int stride = mmax + 1;
+    auto IDX = [&](int l, int k, int j) {
+        return (l * (lc + 1) + k) * stride + j;
+    };
+
+    buf[IDX(0, 0, 0)] = Simd(1.0);
+    if (nmax >= 1) {
+        buf[IDX(1, 0, 0)] = c00;
+        for (int l = 2; l <= nmax; ++l) {
+            buf[IDX(l, 0, 0)] =
+                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, 0)] +
+                c00 * buf[IDX(l - 1, 0, 0)];
+        }
+    }
+
+    if (mmax >= 1) {
+        buf[IDX(0, 0, 1)] = cp00;
+        for (int j = 2; j <= mmax; ++j) {
+            buf[IDX(0, 0, j)] =
+                Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(0, 0, j - 2)] +
+                cp00 * buf[IDX(0, 0, j - 1)];
+        }
+        if (nmax >= 1) {
+            buf[IDX(1, 0, 1)] = b00 + c00 * cp00;
+            for (int j = 2; j <= mmax; ++j) {
+                buf[IDX(1, 0, j)] =
+                    Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(1, 0, j - 2)] +
+                    b00 * buf[IDX(0, 0, j - 1)] +
+                    cp00 * buf[IDX(1, 0, j - 1)];
+            }
+        }
+    }
+
+    for (int j = 1; j <= mmax; ++j) {
+        for (int l = 2; l <= nmax; ++l) {
+            buf[IDX(l, 0, j)] =
+                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, j)] +
+                Simd(static_cast<double>(j)) * b00 * buf[IDX(l - 1, 0, j - 1)] +
+                c00 * buf[IDX(l - 1, 0, j)];
+        }
+    }
+
+    if (cd_x == 0.0) {
+        for (int k = 1; k <= lc; ++k) {
+            const int lmax = nmax - k;
+            for (int l = 0; l <= lmax; ++l) {
+                for (int j = 0; j <= mmax; ++j) {
+                    buf[IDX(l, k, j)] = buf[IDX(l + 1, k - 1, j)];
+                }
+            }
+        }
+    } else {
+        const Simd v_cdx(cd_x);
+        for (int k = 1; k <= lc; ++k) {
+            const int lmax = nmax - k;
+            for (int l = 0; l <= lmax; ++l) {
+                for (int j = 0; j <= mmax; ++j) {
+                    buf[IDX(l, k, j)] =
+                        buf[IDX(l + 1, k - 1, j)] - v_cdx * buf[IDX(l, k - 1, j)];
+                }
+            }
+        }
+    }
+}
+
+// PH-frame Y axis builder: AB_y == CD_y == 0, absorbing `seed` = v_root_pref.
+inline void build_direct_rys_axis_simd_ph_y_seeded(
+    int la, int lb, int lc, int ld,
+    const Simd& seed,
     const Simd& c00, const Simd& cp00,
     const Simd& b10, const Simd& b00, const Simd& bp01,
     Simd* __restrict__ buf)
 {
-    // PH rotation makes AB_y = CD_y = 0. The transfer recurrences then reduce
-    // to I(l,k,j,i) = I(l+k,0,j+i,0), so the y axis only needs this 2D table.
     const int mmax = la + lb;
     const int nmax = lc + ld;
     auto IDX = [&](int lsum, int jsum) {
         return lsum * (mmax + 1) + jsum;
     };
 
-    const Simd one(1.0);
-    buf[IDX(0, 0)] = one;
+    buf[IDX(0, 0)] = seed;
     if (nmax >= 1) {
-        buf[IDX(1, 0)] = c00;
+        buf[IDX(1, 0)] = c00 * seed;
         for (int l = 2; l <= nmax; ++l) {
             buf[IDX(l, 0)] =
                 Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0)] +
@@ -1638,14 +2927,14 @@ inline void build_direct_rys_axis_simd_ph_y(
     }
 
     if (mmax >= 1) {
-        buf[IDX(0, 1)] = cp00;
+        buf[IDX(0, 1)] = cp00 * seed;
         for (int j = 2; j <= mmax; ++j) {
             buf[IDX(0, j)] =
                 Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(0, j - 2)] +
                 cp00 * buf[IDX(0, j - 1)];
         }
         if (nmax >= 1) {
-            buf[IDX(1, 1)] = b00 + c00 * cp00;
+            buf[IDX(1, 1)] = b00 * seed + c00 * buf[IDX(0, 1)];
             for (int j = 2; j <= mmax; ++j) {
                 buf[IDX(1, j)] =
                     Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(1, j - 2)] +
@@ -1665,40 +2954,14 @@ inline void build_direct_rys_axis_simd_ph_y(
     }
 }
 
-inline void build_direct_rys_axis_simd(
-    int la, int lb, int lc, int ld,
-    const Simd& c00, const Simd& cp00,
-    const Simd& b10, const Simd& b00, const Simd& bp01,
-    double xyzkl, double xyzij,
-    Simd* __restrict__ buf)
-{
-    const bool zero_xyzkl = (xyzkl == 0.0);
-    const bool zero_xyzij = (xyzij == 0.0);
-    if (zero_xyzkl) {
-        if (zero_xyzij) {
-            build_direct_rys_axis_simd_impl<true, true>(
-                la, lb, lc, ld, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        } else {
-            build_direct_rys_axis_simd_impl<true, false>(
-                la, lb, lc, ld, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        }
-    } else {
-        if (zero_xyzij) {
-            build_direct_rys_axis_simd_impl<false, true>(
-                la, lb, lc, ld, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        } else {
-            build_direct_rys_axis_simd_impl<false, false>(
-                la, lb, lc, ld, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        }
-    }
-}
-
 struct DirectRysPreparedPair {
     double center[3]{};
     double minus_second[3]{};
     double zeta = 0.0;
     double half_inv = 0.0;
     double pref = 0.0;
+    double ex1 = 0.0;
+    double ex2 = 0.0;
 };
 
 struct DirectRysFrame {
@@ -1711,11 +2974,6 @@ struct DirectRysFrame {
     bool needs_rotate_back = false;
     PhRotation ph{};
 };
-
-inline int pad_direct_rys_pairs_to_simd(int n_pairs)
-{
-    return ((n_pairs + kSimdW - 1) / kSimdW) * kSimdW;
-}
 
 inline DirectRysFrame prepare_direct_frame_global(
     const double A[3], const double B[3],
@@ -1788,19 +3046,7 @@ inline std::vector<Simd>& direct_rys_axis_z_buffer()
     return buf;
 }
 
-inline std::vector<double>& direct_rys_axis_x_scalar_buffer()
-{
-    static thread_local std::vector<double> buf;
-    return buf;
-}
-
-inline std::vector<double>& direct_rys_axis_y_scalar_buffer()
-{
-    static thread_local std::vector<double> buf;
-    return buf;
-}
-
-inline std::vector<double>& direct_rys_axis_z_scalar_buffer()
+inline std::vector<double>& direct_rys_rep_buffer()
 {
     static thread_local std::vector<double> buf;
     return buf;
@@ -1817,1089 +3063,495 @@ inline void prepare_direct_pairs_in_frame(
     const RysPairWork* src_pairs,
     int n_src_pairs,
     const double second[3],
-    bool pad_to_simd,
     std::vector<DirectRysPreparedPair>& dst_pairs)
 {
-    const int n_dst_pairs =
-        pad_to_simd ? pad_direct_rys_pairs_to_simd(n_src_pairs) : n_src_pairs;
-    dst_pairs.resize(static_cast<std::size_t>(n_dst_pairs));
-
+    dst_pairs.resize(static_cast<std::size_t>(n_src_pairs));
     for (int ip = 0; ip < n_src_pairs; ++ip) {
         const auto& src = src_pairs[ip];
         auto& dst = dst_pairs[static_cast<std::size_t>(ip)];
         dst.zeta = src.pair.zeta;
         dst.half_inv = 0.5 / src.pair.zeta;
         dst.pref = src.coef * src.pair.exp_scale / src.pair.zeta;
+        dst.ex1 = src.ex1;
+        dst.ex2 = src.ex2;
         if (frame.rotate_points) {
             rotate_point_to_ph(frame.ph, frame.rotate_origin, src.pair.center, dst.center);
         } else {
-            for (int k = 0; k < 3; ++k) {
-                dst.center[k] = src.pair.center[k];
-            }
+            for (int k = 0; k < 3; ++k) dst.center[k] = src.pair.center[k];
         }
-        for (int k = 0; k < 3; ++k) {
-            dst.minus_second[k] = dst.center[k] - second[k];
-        }
-    }
-
-    for (int ip = n_src_pairs; ip < n_dst_pairs; ++ip) {
-        auto& dst = dst_pairs[static_cast<std::size_t>(ip)];
-        dst.zeta = 1.0;
-        dst.half_inv = 0.5;
-        dst.pref = 0.0;
-        for (int k = 0; k < 3; ++k) {
-            dst.center[k] = 0.0;
-            dst.minus_second[k] = 0.0;
-        }
+        for (int k = 0; k < 3; ++k) dst.minus_second[k] = dst.center[k] - second[k];
     }
 }
 
-template <bool ZeroXYZKL, bool ZeroXYZIJ>
-inline void build_direct_rys_axis_scalar_impl(
-    int la, int lb, int lc, int ld,
-    double c00, double cp00,
-    double b10, double b00, double bp01,
-    double xyzkl, double xyzij,
-    double* __restrict__ buf)
+template <bool PhFrame>
+inline void accumulate_2d_rys_batches(
+    const CompactDirectRysPlan& plan,
+    int nbatches,
+    const Simd* __restrict__ ax_base, std::size_t ax_stride,
+    const Simd* __restrict__ ay_base, std::size_t ay_stride,
+    const Simd* __restrict__ az_base, std::size_t az_stride,
+    double* __restrict__ rep_acc)
 {
-    const int mmax = la + lb;
-    const int nmax = lc + ld;
+    if (nbatches <= 0) return;
 
-    auto IDX = [&](int l, int k, int j, int i) {
-        return direct_rys_axis_index(lc, mmax, la, l, k, j, i);
-    };
+    const int nRepAB = plan.nRepAB;
+    const int nRepCD = plan.nRepCD;
+    const unsigned short* __restrict__ bx_arr =
+        PhFrame ? plan.bra_xsum.data() : plan.bra_x.data();
+    const unsigned short* __restrict__ by_arr =
+        PhFrame ? plan.bra_ysum.data() : plan.bra_y.data();
+    const unsigned short* __restrict__ bz_arr = plan.bra_z.data();
+    const unsigned short* __restrict__ kx_arr =
+        PhFrame ? plan.ket_ph_x.data() : plan.ket_x.data();
+    const unsigned short* __restrict__ ky_arr =
+        PhFrame ? plan.ket_ph_y.data() : plan.ket_y.data();
+    const unsigned short* __restrict__ kz_arr = plan.ket_z.data();
 
-    const double v_xyzkl = ZeroXYZKL ? 0.0 : xyzkl;
-    const double v_xyzij = ZeroXYZIJ ? 0.0 : xyzij;
+    constexpr int kMaxBatches = 2 * rys::N_RYS_MAX + 2;
+    const Simd* ax_b[kMaxBatches];
+    const Simd* ay_b[kMaxBatches];
+    const Simd* az_b[kMaxBatches];
 
-    buf[IDX(0, 0, 0, 0)] = 1.0;
-    if (nmax >= 1) {
-        buf[IDX(1, 0, 0, 0)] = c00;
-        for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, 0, 0, 0)] =
-                static_cast<double>(l - 1) * b10 * buf[IDX(l - 2, 0, 0, 0)] +
-                c00 * buf[IDX(l - 1, 0, 0, 0)];
+    for (int rab = 0; rab < nRepAB; ++rab) {
+        const std::size_t bx = bx_arr[rab];
+        const std::size_t by = by_arr[rab];
+        const std::size_t bz = bz_arr[rab];
+        for (int b = 0; b < nbatches; ++b) {
+            ax_b[b] = ax_base + static_cast<std::size_t>(b) * ax_stride + bx;
+            ay_b[b] = ay_base + static_cast<std::size_t>(b) * ay_stride + by;
+            az_b[b] = az_base + static_cast<std::size_t>(b) * az_stride + bz;
         }
-    }
+        double* __restrict__ dst_row =
+            rep_acc + static_cast<std::size_t>(rab) * nRepCD;
 
-    if (mmax >= 1) {
-        buf[IDX(0, 0, 1, 0)] = cp00;
-        for (int j = 2; j <= mmax; ++j) {
-            buf[IDX(0, 0, j, 0)] =
-                static_cast<double>(j - 1) * bp01 * buf[IDX(0, 0, j - 2, 0)] +
-                cp00 * buf[IDX(0, 0, j - 1, 0)];
-        }
-        if (nmax >= 1) {
-            buf[IDX(1, 0, 1, 0)] = b00 + c00 * cp00;
-            for (int j = 2; j <= mmax; ++j) {
-                buf[IDX(1, 0, j, 0)] =
-                    static_cast<double>(j - 1) * bp01 * buf[IDX(1, 0, j - 2, 0)] +
-                    b00 * buf[IDX(0, 0, j - 1, 0)] +
-                    cp00 * buf[IDX(1, 0, j - 1, 0)];
+        int rcd = 0;
+#if defined(GTOINT_HAVE_AVX)
+        const Simd* ax0 = ax_b[0];
+        const Simd* ay0 = ay_b[0];
+        const Simd* az0 = az_b[0];
+        if (nbatches == 1) {
+            for (; rcd + 4 <= nRepCD; rcd += 4) {
+                const Simd s0 = ax0[kx_arr[rcd + 0]] * ay0[ky_arr[rcd + 0]] * az0[kz_arr[rcd + 0]];
+                const Simd s1 = ax0[kx_arr[rcd + 1]] * ay0[ky_arr[rcd + 1]] * az0[kz_arr[rcd + 1]];
+                const Simd s2 = ax0[kx_arr[rcd + 2]] * ay0[ky_arr[rcd + 2]] * az0[kz_arr[rcd + 2]];
+                const Simd s3 = ax0[kx_arr[rcd + 3]] * ay0[ky_arr[rcd + 3]] * az0[kz_arr[rcd + 3]];
+                const __m256d ab01 = _mm256_hadd_pd(m256d_from_simd(s0), m256d_from_simd(s1));
+                const __m256d cd23 = _mm256_hadd_pd(m256d_from_simd(s2), m256d_from_simd(s3));
+                const __m256d sums = _mm256_add_pd(
+                    _mm256_permute2f128_pd(ab01, cd23, 0x20),
+                    _mm256_permute2f128_pd(ab01, cd23, 0x31));
+                _mm256_storeu_pd(dst_row + rcd,
+                                 _mm256_add_pd(_mm256_loadu_pd(dst_row + rcd), sums));
             }
-        }
-    }
-
-    for (int j = 1; j <= mmax; ++j) {
-        for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, 0, j, 0)] =
-                static_cast<double>(l - 1) * b10 * buf[IDX(l - 2, 0, j, 0)] +
-                static_cast<double>(j) * b00 * buf[IDX(l - 1, 0, j - 1, 0)] +
-                c00 * buf[IDX(l - 1, 0, j, 0)];
-        }
-    }
-
-    for (int j = 0; j <= mmax; ++j) {
-        for (int k = 1; k <= lc; ++k) {
-            const int lmax = nmax - k;
-            if constexpr (ZeroXYZKL) {
-                for (int l = 0; l <= lmax; ++l) {
-                    buf[IDX(l, k, j, 0)] = buf[IDX(l + 1, k - 1, j, 0)];
-                }
-            } else {
-                for (int l = 0; l <= lmax; ++l) {
-                    buf[IDX(l, k, j, 0)] =
-                        buf[IDX(l + 1, k - 1, j, 0)] -
-                        v_xyzkl * buf[IDX(l, k - 1, j, 0)];
-                }
+        } else if (nbatches == 2) {
+            const Simd* ax1 = ax_b[1];
+            const Simd* ay1 = ay_b[1];
+            const Simd* az1 = az_b[1];
+            for (; rcd + 4 <= nRepCD; rcd += 4) {
+                const auto k0x = kx_arr[rcd + 0], k0y = ky_arr[rcd + 0], k0z = kz_arr[rcd + 0];
+                const auto k1x = kx_arr[rcd + 1], k1y = ky_arr[rcd + 1], k1z = kz_arr[rcd + 1];
+                const auto k2x = kx_arr[rcd + 2], k2y = ky_arr[rcd + 2], k2z = kz_arr[rcd + 2];
+                const auto k3x = kx_arr[rcd + 3], k3y = ky_arr[rcd + 3], k3z = kz_arr[rcd + 3];
+                const Simd s0 = ax0[k0x] * ay0[k0y] * az0[k0z] + ax1[k0x] * ay1[k0y] * az1[k0z];
+                const Simd s1 = ax0[k1x] * ay0[k1y] * az0[k1z] + ax1[k1x] * ay1[k1y] * az1[k1z];
+                const Simd s2 = ax0[k2x] * ay0[k2y] * az0[k2z] + ax1[k2x] * ay1[k2y] * az1[k2z];
+                const Simd s3 = ax0[k3x] * ay0[k3y] * az0[k3z] + ax1[k3x] * ay1[k3y] * az1[k3z];
+                const __m256d ab01 = _mm256_hadd_pd(m256d_from_simd(s0), m256d_from_simd(s1));
+                const __m256d cd23 = _mm256_hadd_pd(m256d_from_simd(s2), m256d_from_simd(s3));
+                const __m256d sums = _mm256_add_pd(
+                    _mm256_permute2f128_pd(ab01, cd23, 0x20),
+                    _mm256_permute2f128_pd(ab01, cd23, 0x31));
+                _mm256_storeu_pd(dst_row + rcd,
+                                 _mm256_add_pd(_mm256_loadu_pd(dst_row + rcd), sums));
             }
-        }
-    }
-
-    for (int i = 1; i <= la; ++i) {
-        for (int j = 0; j <= mmax - i; ++j) {
-            for (int k = 0; k <= lc; ++k) {
-                const int lmax = nmax - k;
-                if constexpr (ZeroXYZIJ) {
-                    for (int l = 0; l <= lmax; ++l) {
-                        buf[IDX(l, k, j, i)] = buf[IDX(l, k, j + 1, i - 1)];
-                    }
-                } else {
-                    for (int l = 0; l <= lmax; ++l) {
-                        buf[IDX(l, k, j, i)] =
-                            buf[IDX(l, k, j + 1, i - 1)] -
-                            v_xyzij * buf[IDX(l, k, j, i - 1)];
-                    }
-                }
+        } else if (nbatches == 3) {
+            const Simd* ax1 = ax_b[1]; const Simd* ay1 = ay_b[1]; const Simd* az1 = az_b[1];
+            const Simd* ax2 = ax_b[2]; const Simd* ay2 = ay_b[2]; const Simd* az2 = az_b[2];
+            for (; rcd + 4 <= nRepCD; rcd += 4) {
+                const auto k0x = kx_arr[rcd + 0], k0y = ky_arr[rcd + 0], k0z = kz_arr[rcd + 0];
+                const auto k1x = kx_arr[rcd + 1], k1y = ky_arr[rcd + 1], k1z = kz_arr[rcd + 1];
+                const auto k2x = kx_arr[rcd + 2], k2y = ky_arr[rcd + 2], k2z = kz_arr[rcd + 2];
+                const auto k3x = kx_arr[rcd + 3], k3y = ky_arr[rcd + 3], k3z = kz_arr[rcd + 3];
+                const Simd s0 = ax0[k0x] * ay0[k0y] * az0[k0z] +
+                                ax1[k0x] * ay1[k0y] * az1[k0z] +
+                                ax2[k0x] * ay2[k0y] * az2[k0z];
+                const Simd s1 = ax0[k1x] * ay0[k1y] * az0[k1z] +
+                                ax1[k1x] * ay1[k1y] * az1[k1z] +
+                                ax2[k1x] * ay2[k1y] * az2[k1z];
+                const Simd s2 = ax0[k2x] * ay0[k2y] * az0[k2z] +
+                                ax1[k2x] * ay1[k2y] * az1[k2z] +
+                                ax2[k2x] * ay2[k2y] * az2[k2z];
+                const Simd s3 = ax0[k3x] * ay0[k3y] * az0[k3z] +
+                                ax1[k3x] * ay1[k3y] * az1[k3z] +
+                                ax2[k3x] * ay2[k3y] * az2[k3z];
+                const __m256d ab01 = _mm256_hadd_pd(m256d_from_simd(s0), m256d_from_simd(s1));
+                const __m256d cd23 = _mm256_hadd_pd(m256d_from_simd(s2), m256d_from_simd(s3));
+                const __m256d sums = _mm256_add_pd(
+                    _mm256_permute2f128_pd(ab01, cd23, 0x20),
+                    _mm256_permute2f128_pd(ab01, cd23, 0x31));
+                _mm256_storeu_pd(dst_row + rcd,
+                                 _mm256_add_pd(_mm256_loadu_pd(dst_row + rcd), sums));
             }
-        }
-    }
-}
-
-inline void build_direct_rys_axis_scalar_ph_y(
-    int la, int lb, int lc, int ld,
-    double c00, double cp00,
-    double b10, double b00, double bp01,
-    double* __restrict__ buf)
-{
-    const int mmax = la + lb;
-    const int nmax = lc + ld;
-    auto IDX = [&](int lsum, int jsum) {
-        return lsum * (mmax + 1) + jsum;
-    };
-
-    (void)lb;
-    (void)ld;
-
-    buf[IDX(0, 0)] = 1.0;
-    if (nmax >= 1) {
-        buf[IDX(1, 0)] = c00;
-        for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, 0)] =
-                static_cast<double>(l - 1) * b10 * buf[IDX(l - 2, 0)] +
-                c00 * buf[IDX(l - 1, 0)];
-        }
-    }
-
-    if (mmax >= 1) {
-        buf[IDX(0, 1)] = cp00;
-        for (int j = 2; j <= mmax; ++j) {
-            buf[IDX(0, j)] =
-                static_cast<double>(j - 1) * bp01 * buf[IDX(0, j - 2)] +
-                cp00 * buf[IDX(0, j - 1)];
-        }
-        if (nmax >= 1) {
-            buf[IDX(1, 1)] = b00 + c00 * cp00;
-            for (int j = 2; j <= mmax; ++j) {
-                buf[IDX(1, j)] =
-                    static_cast<double>(j - 1) * bp01 * buf[IDX(1, j - 2)] +
-                    b00 * buf[IDX(0, j - 1)] +
-                    cp00 * buf[IDX(1, j - 1)];
-            }
-        }
-    }
-
-    for (int j = 1; j <= mmax; ++j) {
-        for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, j)] =
-                static_cast<double>(l - 1) * b10 * buf[IDX(l - 2, j)] +
-                static_cast<double>(j) * b00 * buf[IDX(l - 1, j - 1)] +
-                c00 * buf[IDX(l - 1, j)];
-        }
-    }
-}
-
-inline void build_direct_rys_axis_scalar(
-    int la, int lb, int lc, int ld,
-    double c00, double cp00,
-    double b10, double b00, double bp01,
-    double xyzkl, double xyzij,
-    double* __restrict__ buf)
-{
-    const bool zero_xyzkl = (xyzkl == 0.0);
-    const bool zero_xyzij = (xyzij == 0.0);
-    if (zero_xyzkl) {
-        if (zero_xyzij) {
-            build_direct_rys_axis_scalar_impl<true, true>(
-                la, lb, lc, ld, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
         } else {
-            build_direct_rys_axis_scalar_impl<true, false>(
-                la, lb, lc, ld, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
+            for (; rcd + 4 <= nRepCD; rcd += 4) {
+                const auto k0x = kx_arr[rcd + 0], k0y = ky_arr[rcd + 0], k0z = kz_arr[rcd + 0];
+                const auto k1x = kx_arr[rcd + 1], k1y = ky_arr[rcd + 1], k1z = kz_arr[rcd + 1];
+                const auto k2x = kx_arr[rcd + 2], k2y = ky_arr[rcd + 2], k2z = kz_arr[rcd + 2];
+                const auto k3x = kx_arr[rcd + 3], k3y = ky_arr[rcd + 3], k3z = kz_arr[rcd + 3];
+                Simd s0 = ax0[k0x] * ay0[k0y] * az0[k0z];
+                Simd s1 = ax0[k1x] * ay0[k1y] * az0[k1z];
+                Simd s2 = ax0[k2x] * ay0[k2y] * az0[k2z];
+                Simd s3 = ax0[k3x] * ay0[k3y] * az0[k3z];
+                for (int b = 1; b < nbatches; ++b) {
+                    const Simd* axb = ax_b[b];
+                    const Simd* ayb = ay_b[b];
+                    const Simd* azb = az_b[b];
+                    s0 += axb[k0x] * ayb[k0y] * azb[k0z];
+                    s1 += axb[k1x] * ayb[k1y] * azb[k1z];
+                    s2 += axb[k2x] * ayb[k2y] * azb[k2z];
+                    s3 += axb[k3x] * ayb[k3y] * azb[k3z];
+                }
+                const __m256d ab01 = _mm256_hadd_pd(m256d_from_simd(s0), m256d_from_simd(s1));
+                const __m256d cd23 = _mm256_hadd_pd(m256d_from_simd(s2), m256d_from_simd(s3));
+                const __m256d sums = _mm256_add_pd(
+                    _mm256_permute2f128_pd(ab01, cd23, 0x20),
+                    _mm256_permute2f128_pd(ab01, cd23, 0x31));
+                _mm256_storeu_pd(dst_row + rcd,
+                                 _mm256_add_pd(_mm256_loadu_pd(dst_row + rcd), sums));
+            }
         }
-    } else {
-        if (zero_xyzij) {
-            build_direct_rys_axis_scalar_impl<false, true>(
-                la, lb, lc, ld, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        } else {
-            build_direct_rys_axis_scalar_impl<false, false>(
-                la, lb, lc, ld, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
+#endif
+        for (; rcd < nRepCD; ++rcd) {
+            const auto kx = kx_arr[rcd], ky = ky_arr[rcd], kz = kz_arr[rcd];
+            Simd s = ax_b[0][kx] * ay_b[0][ky] * az_b[0][kz];
+            for (int b = 1; b < nbatches; ++b) {
+                s += ax_b[b][kx] * ay_b[b][ky] * az_b[b][kz];
+            }
+            dst_row[rcd] += hsum(s);
         }
     }
 }
 
-template <bool PhFrame, class Plan>
-inline void accumulate_direct_tensor_scalar(
+template <bool PhFrame>
+inline void accumulate_direct_compact_hybrid(
     int la, int lb, int lc, int ld,
     const double AB[3], const double CD[3],
     const DirectRysPreparedPair* bra_pairs, int n_bra_pairs,
     const DirectRysPreparedPair* ket_pairs, int n_ket_pairs,
-    const Plan& plan,
-    double* __restrict__ acc)
+    const CompactDirectRysPlan& plan,
+    double full_scale, double erf_scale, double omega,
+    double* __restrict__ rep_acc)
 {
-    alignas(64) double t2[rys::N_RYS_MAX];
-    alignas(64) double W[rys::N_RYS_MAX];
+    const bool has_full = (full_scale != 0.0);
+    const bool has_lr = (erf_scale != 0.0 && omega > 0.0);
+    if (!has_full && !has_lr) return;
+
+    const double omega2 = omega * omega;
     const int nroots = (la + lb + lc + ld) / 2 + 1;
-    const int axis_size = (plan.nmax + 1) * (lc + 1) * (plan.mmax + 1) * (la + 1);
-    const int axis_y_size = PhFrame ? (plan.nmax + 1) * (plan.mmax + 1) : axis_size;
-    auto& axis_x = direct_rys_axis_x_scalar_buffer();
-    auto& axis_y = direct_rys_axis_y_scalar_buffer();
-    auto& axis_z = direct_rys_axis_z_scalar_buffer();
-    axis_x.resize(static_cast<std::size_t>(axis_size));
-    axis_y.resize(static_cast<std::size_t>(axis_y_size));
-    axis_z.resize(static_cast<std::size_t>(axis_size));
-    const auto* __restrict__ dst_index = plan.dst_index.data();
-    const auto* __restrict__ x_index = plan.x_index.data();
-    const auto* __restrict__ y_index =
-        PhFrame ? plan.ph_y_index.data() : plan.y_index.data();
-    const auto* __restrict__ z_index = plan.z_index.data();
+    const std::size_t full_axis_size =
+        static_cast<std::size_t>(plan.nmax + 1) * (lc + 1) * (plan.mmax + 1) * (la + 1);
+    const std::size_t ax_stride =
+        PhFrame ? static_cast<std::size_t>(plan.nmax + 1) * (lc + 1) * (plan.mmax + 1)
+                : full_axis_size;
+    const std::size_t ay_stride =
+        PhFrame ? static_cast<std::size_t>(plan.nmax + 1) * (plan.mmax + 1)
+                : full_axis_size;
+    const std::size_t az_stride = full_axis_size;
+
+    const int max_ket_batches = (has_full ? nroots : 0) + (has_lr ? nroots : 0);
+    const int max_root_batches = (max_ket_batches + 3) / 4;
+    const int max_batches = (n_ket_pairs >= kSimdW)
+                                ? std::max(max_ket_batches, max_root_batches)
+                                : max_root_batches;
+
+    auto& axis_x = direct_rys_axis_x_buffer();
+    auto& axis_y = direct_rys_axis_y_buffer();
+    auto& axis_z = direct_rys_axis_z_buffer();
+    axis_x.resize(static_cast<std::size_t>(max_batches) * ax_stride);
+    axis_y.resize(static_cast<std::size_t>(max_batches) * ay_stride);
+    axis_z.resize(static_cast<std::size_t>(max_batches) * az_stride);
+
+    const Simd one(1.0);
+    const int n_ket_vec = (n_ket_pairs / kSimdW) * kSimdW;
 
     for (int ibp = 0; ibp < n_bra_pairs; ++ibp) {
         const auto& bp = bra_pairs[ibp];
-        for (int ikp = 0; ikp < n_ket_pairs; ++ikp) {
+        const Simd v_bp_half_inv(bp.half_inv);
+        const Simd v_bp_m2x(bp.minus_second[0]);
+        const Simd v_bp_m2y(bp.minus_second[1]);
+        const Simd v_bp_m2z(bp.minus_second[2]);
+
+        for (int ikp0 = 0; ikp0 < n_ket_vec; ikp0 += kSimdW) {
+            const auto& k0 = ket_pairs[ikp0 + 0];
+            const auto& k1 = ket_pairs[ikp0 + 1];
+            const auto& k2 = ket_pairs[ikp0 + 2];
+            const auto& k3 = ket_pairs[ikp0 + 3];
+
+            const Simd v_k_half_inv =
+                make_simd4(k0.half_inv, k1.half_inv, k2.half_inv, k3.half_inv);
+            const Simd v_k_m2x =
+                make_simd4(k0.minus_second[0], k1.minus_second[0], k2.minus_second[0], k3.minus_second[0]);
+            const Simd v_k_m2y =
+                make_simd4(k0.minus_second[1], k1.minus_second[1], k2.minus_second[1], k3.minus_second[1]);
+            const Simd v_k_m2z =
+                make_simd4(k0.minus_second[2], k1.minus_second[2], k2.minus_second[2], k3.minus_second[2]);
+
+            alignas(64) double t2_lane[kSimdW][2 * rys::N_RYS_MAX];
+            alignas(64) double prefW_lane[kSimdW][2 * rys::N_RYS_MAX];
+            alignas(64) double ex41_lane[kSimdW];
+            alignas(64) double b10t_lane[kSimdW];
+            alignas(64) double bp01t_lane[kSimdW];
+            alignas(64) double cx_lane[kSimdW], cy_lane[kSimdW], cz_lane[kSimdW];
+            alignas(64) double cpx_lane[kSimdW], cpy_lane[kSimdW], cpz_lane[kSimdW];
+
+            const DirectRysPreparedPair* kblock[kSimdW] = {&k0, &k1, &k2, &k3};
+            for (int lane = 0; lane < kSimdW; ++lane) {
+                const auto& kp = *kblock[lane];
+                const double pqx = bp.center[0] - kp.center[0];
+                const double pqy = bp.center[1] - kp.center[1];
+                const double pqz = bp.center[2] - kp.center[2];
+                const double ex41 = 1.0 / (bp.zeta + kp.zeta);
+                const double rho = bp.zeta * kp.zeta * ex41;
+                const double base_pref = kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
+                const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
+
+                int off = 0;
+                if (has_full) {
+                    rys::roots_weights(nroots, T, t2_lane[lane] + off, prefW_lane[lane] + off);
+                    const double fp = full_scale * base_pref;
+                    for (int r = 0; r < nroots; ++r) prefW_lane[lane][off + r] *= fp;
+                    off += nroots;
+                }
+                if (has_lr) {
+                    const double theta2 = omega2 / (omega2 + rho);
+                    rys::roots_weights(nroots, theta2 * T, t2_lane[lane] + off, prefW_lane[lane] + off);
+                    const double lp = erf_scale * std::sqrt(theta2) * base_pref;
+                    for (int r = 0; r < nroots; ++r) {
+                        t2_lane[lane][off + r] *= theta2;
+                        prefW_lane[lane][off + r] *= lp;
+                    }
+                }
+
+                ex41_lane[lane] = ex41;
+                b10t_lane[lane] = bp.zeta * kp.half_inv * ex41;
+                bp01t_lane[lane] = kp.zeta * bp.half_inv * ex41;
+                cx_lane[lane] = bp.zeta * pqx * ex41;
+                cy_lane[lane] = bp.zeta * pqy * ex41;
+                cz_lane[lane] = bp.zeta * pqz * ex41;
+                cpx_lane[lane] = kp.zeta * pqx * ex41;
+                cpy_lane[lane] = kp.zeta * pqy * ex41;
+                cpz_lane[lane] = kp.zeta * pqz * ex41;
+            }
+
+            const Simd v_ex41h = make_simd4(
+                0.5 * ex41_lane[0], 0.5 * ex41_lane[1],
+                0.5 * ex41_lane[2], 0.5 * ex41_lane[3]);
+            const Simd v_b10t = load_simd(b10t_lane);
+            const Simd v_bp01t = load_simd(bp01t_lane);
+            const Simd v_cx = load_simd(cx_lane);
+            const Simd v_cy = load_simd(cy_lane);
+            const Simd v_cz = load_simd(cz_lane);
+            const Simd v_cpx = load_simd(cpx_lane);
+            const Simd v_cpy = load_simd(cpy_lane);
+            const Simd v_cpz = load_simd(cpz_lane);
+
+            for (int b = 0; b < max_ket_batches; ++b) {
+                const Simd v_tr = make_simd4(
+                    t2_lane[0][b], t2_lane[1][b], t2_lane[2][b], t2_lane[3][b]);
+                const Simd v_seed = make_simd4(
+                    prefW_lane[0][b], prefW_lane[1][b], prefW_lane[2][b], prefW_lane[3][b]);
+                const Simd v_b00 = v_ex41h * v_tr;
+                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
+                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
+
+                Simd* ax_dst = axis_x.data() + static_cast<std::size_t>(b) * ax_stride;
+                Simd* ay_dst = axis_y.data() + static_cast<std::size_t>(b) * ay_stride;
+                Simd* az_dst = axis_z.data() + static_cast<std::size_t>(b) * az_stride;
+                if constexpr (PhFrame) {
+                    build_direct_rys_axis_simd_ph_x(
+                        la, lb, lc, ld,
+                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                        v_b10, v_b00, v_bp01, CD[0], ax_dst);
+                    build_direct_rys_axis_simd_ph_y_seeded(
+                        la, lb, lc, ld, v_seed,
+                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                        v_b10, v_b00, v_bp01, ay_dst);
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, one,
+                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                        v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
+                } else {
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, one,
+                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                        v_b10, v_b00, v_bp01, CD[0], AB[0], ax_dst);
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, v_seed,
+                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                        v_b10, v_b00, v_bp01, CD[1], AB[1], ay_dst);
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, one,
+                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                        v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
+                }
+            }
+
+            accumulate_2d_rys_batches<PhFrame>(
+                plan, max_ket_batches,
+                axis_x.data(), ax_stride,
+                axis_y.data(), ay_stride,
+                axis_z.data(), az_stride,
+                rep_acc);
+        }
+
+        for (int ikp = n_ket_vec; ikp < n_ket_pairs; ++ikp) {
             const auto& kp = ket_pairs[ikp];
             const double pqx = bp.center[0] - kp.center[0];
             const double pqy = bp.center[1] - kp.center[1];
             const double pqz = bp.center[2] - kp.center[2];
             const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double ex41h = 0.5 * ex41;
-            const double pair_pref =
-                kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-            const double T = bp.zeta * kp.zeta * ex41 *
-                             (pqx * pqx + pqy * pqy + pqz * pqz);
-            rys::roots_weights(nroots, T, t2, W);
-            const double b10t = bp.zeta * kp.half_inv * ex41;
-            const double bp01t = kp.zeta * bp.half_inv * ex41;
-            const double cx = bp.zeta * pqx * ex41;
-            const double cy = bp.zeta * pqy * ex41;
-            const double cz = bp.zeta * pqz * ex41;
-            const double cpx = kp.zeta * pqx * ex41;
-            const double cpy = kp.zeta * pqy * ex41;
-            const double cpz = kp.zeta * pqz * ex41;
+            const double rho = bp.zeta * kp.zeta * ex41;
+            const double base_pref = kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
+            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
 
-            for (int iroot = 0; iroot < nroots; ++iroot) {
-                const double tr = t2[iroot];
-                const double root_pref = pair_pref * W[iroot];
-                const double b00 = ex41h * tr;
-                const double b10 = kp.half_inv - b10t * tr;
-                const double bp01 = bp.half_inv - bp01t * tr;
+            alignas(64) double all_t2[2 * rys::N_RYS_MAX + 4];
+            alignas(64) double all_prefW[2 * rys::N_RYS_MAX + 4];
+            int total_roots = 0;
+            if (has_full) {
+                rys::roots_weights(nroots, T, all_t2 + total_roots, all_prefW + total_roots);
+                const double fp = full_scale * base_pref;
+                for (int r = 0; r < nroots; ++r) all_prefW[total_roots + r] *= fp;
+                total_roots += nroots;
+            }
+            if (has_lr) {
+                const double theta2 = omega2 / (omega2 + rho);
+                rys::roots_weights(nroots, theta2 * T, all_t2 + total_roots, all_prefW + total_roots);
+                const double lp = erf_scale * std::sqrt(theta2) * base_pref;
+                for (int r = 0; r < nroots; ++r) {
+                    all_t2[total_roots + r] *= theta2;
+                    all_prefW[total_roots + r] *= lp;
+                }
+                total_roots += nroots;
+            }
+            const int nbatches = (total_roots + 3) / 4;
+            for (int r = total_roots; r < nbatches * 4; ++r) {
+                all_t2[r] = 0.0;
+                all_prefW[r] = 0.0;
+            }
 
+            const Simd v_ex41h(0.5 * ex41);
+            const Simd v_k_half_inv(kp.half_inv);
+            const Simd v_b10t(bp.zeta * kp.half_inv * ex41);
+            const Simd v_bp01t(kp.zeta * bp.half_inv * ex41);
+            const Simd v_k_m2x(kp.minus_second[0]);
+            const Simd v_k_m2y(kp.minus_second[1]);
+            const Simd v_k_m2z(kp.minus_second[2]);
+            const Simd v_cx(bp.zeta * pqx * ex41);
+            const Simd v_cy(bp.zeta * pqy * ex41);
+            const Simd v_cz(bp.zeta * pqz * ex41);
+            const Simd v_cpx(kp.zeta * pqx * ex41);
+            const Simd v_cpy(kp.zeta * pqy * ex41);
+            const Simd v_cpz(kp.zeta * pqz * ex41);
+
+            for (int b = 0; b < nbatches; ++b) {
+                const Simd v_tr = load_simd(all_t2 + 4 * b);
+                const Simd v_seed = load_simd(all_prefW + 4 * b);
+                const Simd v_b00 = v_ex41h * v_tr;
+                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
+                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
+
+                Simd* ax_dst = axis_x.data() + static_cast<std::size_t>(b) * ax_stride;
+                Simd* ay_dst = axis_y.data() + static_cast<std::size_t>(b) * ay_stride;
+                Simd* az_dst = axis_z.data() + static_cast<std::size_t>(b) * az_stride;
                 if constexpr (PhFrame) {
-                    build_direct_rys_axis_scalar(
+                    build_direct_rys_axis_simd_ph_x(
                         la, lb, lc, ld,
-                        kp.minus_second[0] + cx * tr,
-                        bp.minus_second[0] - cpx * tr,
-                        b10, b00, bp01, CD[0], AB[0], axis_x.data());
-                    build_direct_rys_axis_scalar_ph_y(
-                        la, lb, lc, ld,
-                        kp.minus_second[1] + cy * tr,
-                        bp.minus_second[1] - cpy * tr,
-                        b10, b00, bp01, axis_y.data());
-                    build_direct_rys_axis_scalar(
-                        la, lb, lc, ld,
-                        kp.minus_second[2] + cz * tr,
-                        bp.minus_second[2] - cpz * tr,
-                        b10, b00, bp01, CD[2], AB[2], axis_z.data());
+                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                        v_b10, v_b00, v_bp01, CD[0], ax_dst);
+                    build_direct_rys_axis_simd_ph_y_seeded(
+                        la, lb, lc, ld, v_seed,
+                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                        v_b10, v_b00, v_bp01, ay_dst);
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, one,
+                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                        v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
                 } else {
-                    build_direct_rys_axis_scalar(
-                        la, lb, lc, ld,
-                        kp.minus_second[0] + cx * tr,
-                        bp.minus_second[0] - cpx * tr,
-                        b10, b00, bp01, CD[0], AB[0], axis_x.data());
-                    build_direct_rys_axis_scalar(
-                        la, lb, lc, ld,
-                        kp.minus_second[1] + cy * tr,
-                        bp.minus_second[1] - cpy * tr,
-                        b10, b00, bp01, CD[1], AB[1], axis_y.data());
-                    build_direct_rys_axis_scalar(
-                        la, lb, lc, ld,
-                        kp.minus_second[2] + cz * tr,
-                        bp.minus_second[2] - cpz * tr,
-                        b10, b00, bp01, CD[2], AB[2], axis_z.data());
-                }
-
-                for (int term = 0; term < plan.nTerms; ++term) {
-                    acc[dst_index[term]] +=
-                        root_pref *
-                        axis_x[x_index[term]] *
-                        axis_y[y_index[term]] *
-                        axis_z[z_index[term]];
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, one,
+                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                        v_b10, v_b00, v_bp01, CD[0], AB[0], ax_dst);
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, v_seed,
+                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                        v_b10, v_b00, v_bp01, CD[1], AB[1], ay_dst);
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, one,
+                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                        v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
                 }
             }
+
+            accumulate_2d_rys_batches<PhFrame>(
+                plan, nbatches,
+                axis_x.data(), ax_stride,
+                axis_y.data(), ay_stride,
+                axis_z.data(), az_stride,
+                rep_acc);
         }
     }
 }
 
-template <bool PhFrame, class Plan>
-inline void accumulate_direct_tensor_simd(
-    int la, int lb, int lc, int ld,
-    const double AB[3], const double CD[3],
-    const DirectRysPreparedPair* bra_pairs, int n_bra_pairs,
-    const DirectRysPreparedPair* ket_pairs, int n_ket_pairs,
-    const Plan& plan,
-    double* __restrict__ acc)
+inline void expand_compact_rys_representatives(
+    const CompactDirectRysPlan& plan,
+    const double* __restrict__ rep_buf,
+    double* __restrict__ full_buf)
 {
-    alignas(64) double t2_lane[kSimdW][rys::N_RYS_MAX];
-    alignas(64) double W_lane[kSimdW][rys::N_RYS_MAX];
-    const int nroots = (la + lb + lc + ld) / 2 + 1;
-    const int axis_size = (plan.nmax + 1) * (lc + 1) * (plan.mmax + 1) * (la + 1);
-    const int axis_y_size = PhFrame ? (plan.nmax + 1) * (plan.mmax + 1) : axis_size;
-    auto& axis_x = direct_rys_axis_x_buffer();
-    auto& axis_y = direct_rys_axis_y_buffer();
-    auto& axis_z = direct_rys_axis_z_buffer();
-    axis_x.resize(static_cast<std::size_t>(axis_size));
-    axis_y.resize(static_cast<std::size_t>(axis_y_size));
-    axis_z.resize(static_cast<std::size_t>(axis_size));
-    const auto* __restrict__ dst_index = plan.dst_index.data();
-    const auto* __restrict__ x_index = plan.x_index.data();
-    const auto* __restrict__ y_index =
-        PhFrame ? plan.ph_y_index.data() : plan.y_index.data();
-    const auto* __restrict__ z_index = plan.z_index.data();
-
-    for (int ibp = 0; ibp < n_bra_pairs; ++ibp) {
-        const auto& bp = bra_pairs[ibp];
-        const Simd v_bp_half_inv(bp.half_inv);
-        const Simd v_bp_m2x(bp.minus_second[0]);
-        const Simd v_bp_m2y(bp.minus_second[1]);
-        const Simd v_bp_m2z(bp.minus_second[2]);
-
-        for (int ikp0 = 0; ikp0 < n_ket_pairs; ikp0 += kSimdW) {
-            const auto& k0 = ket_pairs[ikp0 + 0];
-            const auto& k1 = ket_pairs[ikp0 + 1];
-            const auto& k2 = ket_pairs[ikp0 + 2];
-            const auto& k3 = ket_pairs[ikp0 + 3];
-
-            const Simd v_k_half_inv =
-                make_simd4(k0.half_inv, k1.half_inv, k2.half_inv, k3.half_inv);
-            const Simd v_k_m2x =
-                make_simd4(k0.minus_second[0], k1.minus_second[0], k2.minus_second[0], k3.minus_second[0]);
-            const Simd v_k_m2y =
-                make_simd4(k0.minus_second[1], k1.minus_second[1], k2.minus_second[1], k3.minus_second[1]);
-            const Simd v_k_m2z =
-                make_simd4(k0.minus_second[2], k1.minus_second[2], k2.minus_second[2], k3.minus_second[2]);
-
-            alignas(64) double ex41_lane[kSimdW];
-            alignas(64) double pair_pref_lane[kSimdW];
-            alignas(64) double b10t_lane[kSimdW];
-            alignas(64) double bp01t_lane[kSimdW];
-            alignas(64) double cx_lane[kSimdW];
-            alignas(64) double cy_lane[kSimdW];
-            alignas(64) double cz_lane[kSimdW];
-            alignas(64) double cpx_lane[kSimdW];
-            alignas(64) double cpy_lane[kSimdW];
-            alignas(64) double cpz_lane[kSimdW];
-
-            const DirectRysPreparedPair* kblock[kSimdW] = {&k0, &k1, &k2, &k3};
-            for (int lane = 0; lane < kSimdW; ++lane) {
-                const auto& kp = *kblock[lane];
-                const double pqx = bp.center[0] - kp.center[0];
-                const double pqy = bp.center[1] - kp.center[1];
-                const double pqz = bp.center[2] - kp.center[2];
-                const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-                ex41_lane[lane] = ex41;
-                pair_pref_lane[lane] =
-                    kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-                const double T = bp.zeta * kp.zeta * ex41 *
-                                 (pqx * pqx + pqy * pqy + pqz * pqz);
-                rys::roots_weights(nroots, T, t2_lane[lane], W_lane[lane]);
-                b10t_lane[lane] = bp.zeta * kp.half_inv * ex41;
-                bp01t_lane[lane] = kp.zeta * bp.half_inv * ex41;
-                cx_lane[lane] = bp.zeta * pqx * ex41;
-                cy_lane[lane] = bp.zeta * pqy * ex41;
-                cz_lane[lane] = bp.zeta * pqz * ex41;
-                cpx_lane[lane] = kp.zeta * pqx * ex41;
-                cpy_lane[lane] = kp.zeta * pqy * ex41;
-                cpz_lane[lane] = kp.zeta * pqz * ex41;
-            }
-
-            const Simd v_ex41h = make_simd4(
-                0.5 * ex41_lane[0], 0.5 * ex41_lane[1],
-                0.5 * ex41_lane[2], 0.5 * ex41_lane[3]);
-            const Simd v_b10t = make_simd4(
-                b10t_lane[0], b10t_lane[1], b10t_lane[2], b10t_lane[3]);
-            const Simd v_bp01t = make_simd4(
-                bp01t_lane[0], bp01t_lane[1], bp01t_lane[2], bp01t_lane[3]);
-            const Simd v_cx = make_simd4(
-                cx_lane[0], cx_lane[1], cx_lane[2], cx_lane[3]);
-            const Simd v_cy = make_simd4(
-                cy_lane[0], cy_lane[1], cy_lane[2], cy_lane[3]);
-            const Simd v_cz = make_simd4(
-                cz_lane[0], cz_lane[1], cz_lane[2], cz_lane[3]);
-            const Simd v_cpx = make_simd4(
-                cpx_lane[0], cpx_lane[1], cpx_lane[2], cpx_lane[3]);
-            const Simd v_cpy = make_simd4(
-                cpy_lane[0], cpy_lane[1], cpy_lane[2], cpy_lane[3]);
-            const Simd v_cpz = make_simd4(
-                cpz_lane[0], cpz_lane[1], cpz_lane[2], cpz_lane[3]);
-
-            for (int iroot = 0; iroot < nroots; ++iroot) {
-                const Simd v_tr = make_simd4(
-                    t2_lane[0][iroot], t2_lane[1][iroot],
-                    t2_lane[2][iroot], t2_lane[3][iroot]);
-                const Simd v_root_pref = make_simd4(
-                    pair_pref_lane[0] * W_lane[0][iroot],
-                    pair_pref_lane[1] * W_lane[1][iroot],
-                    pair_pref_lane[2] * W_lane[2][iroot],
-                    pair_pref_lane[3] * W_lane[3][iroot]);
-                const Simd v_b00 = v_ex41h * v_tr;
-                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
-                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
-
-                if constexpr (PhFrame) {
-                    if (CD[0] == 0.0) {
-                        build_direct_rys_axis_simd_impl<true, true>(
-                            la, lb, lc, ld,
-                            v_k_m2x + v_cx * v_tr,
-                            v_bp_m2x - v_cpx * v_tr,
-                            v_b10, v_b00, v_bp01, CD[0], AB[0], axis_x.data());
-                    } else {
-                        build_direct_rys_axis_simd_impl<false, true>(
-                            la, lb, lc, ld,
-                            v_k_m2x + v_cx * v_tr,
-                            v_bp_m2x - v_cpx * v_tr,
-                            v_b10, v_b00, v_bp01, CD[0], AB[0], axis_x.data());
-                    }
-                    build_direct_rys_axis_simd_ph_y(
-                        la, lb, lc, ld,
-                        v_k_m2y + v_cy * v_tr,
-                        v_bp_m2y - v_cpy * v_tr,
-                        v_b10, v_b00, v_bp01, axis_y.data());
-                    build_direct_rys_axis_simd(
-                        la, lb, lc, ld,
-                        v_k_m2z + v_cz * v_tr,
-                        v_bp_m2z - v_cpz * v_tr,
-                        v_b10, v_b00, v_bp01, CD[2], AB[2], axis_z.data());
-                } else {
-                    build_direct_rys_axis_simd(
-                        la, lb, lc, ld,
-                        v_k_m2x + v_cx * v_tr,
-                        v_bp_m2x - v_cpx * v_tr,
-                        v_b10, v_b00, v_bp01, CD[0], AB[0], axis_x.data());
-                    build_direct_rys_axis_simd(
-                        la, lb, lc, ld,
-                        v_k_m2y + v_cy * v_tr,
-                        v_bp_m2y - v_cpy * v_tr,
-                        v_b10, v_b00, v_bp01, CD[1], AB[1], axis_y.data());
-                    build_direct_rys_axis_simd(
-                        la, lb, lc, ld,
-                        v_k_m2z + v_cz * v_tr,
-                        v_bp_m2z - v_cpz * v_tr,
-                        v_b10, v_b00, v_bp01, CD[2], AB[2], axis_z.data());
-                }
-
-                    for (int term = 0; term < plan.nTerms; ++term) {
-                        const Simd v =
-                            v_root_pref *
-                            axis_x[x_index[term]] *
-                            axis_y[y_index[term]] *
-                            axis_z[z_index[term]];
-                        acc[dst_index[term]] += hsum(v);
-                    }
-            }
-        }
-    }
-}
-
-template <int LA, int LB, int LC, int LD>
-struct DirectRysCommonTermTable {
-    static constexpr int NA = (LA + 1) * (LA + 2) / 2;
-    static constexpr int NB = (LB + 1) * (LB + 2) / 2;
-    static constexpr int NC = (LC + 1) * (LC + 2) / 2;
-    static constexpr int ND = (LD + 1) * (LD + 2) / 2;
-    static constexpr int NT = NA * NB * NC * ND;
-    std::array<unsigned short, NT> x_index{};
-    std::array<unsigned short, NT> y_index{};
-    std::array<unsigned short, NT> z_index{};
-
-    DirectRysCommonTermTable()
-    {
-        constexpr int mmax = LA + LB;
-        int term = 0;
-        for (int ia = 0; ia < NA; ++ia) {
-            const auto& ca = cart_component(LA, ia);
-            for (int ib = 0; ib < NB; ++ib) {
-                const auto& cb = cart_component(LB, ib);
-                for (int ic = 0; ic < NC; ++ic) {
-                    const auto& cc = cart_component(LC, ic);
-                    for (int id = 0; id < ND; ++id) {
-                        const auto& cd = cart_component(LD, id);
-                        x_index[static_cast<std::size_t>(term)] =
-                            static_cast<unsigned short>(
-                                direct_rys_axis_index(
-                                    LC, mmax, LA, cd.lx, cc.lx, cb.lx, ca.lx));
-                        y_index[static_cast<std::size_t>(term)] =
-                            static_cast<unsigned short>(
-                                direct_rys_axis_index(
-                                    LC, mmax, LA, cd.ly, cc.ly, cb.ly, ca.ly));
-                        z_index[static_cast<std::size_t>(term)] =
-                            static_cast<unsigned short>(
-                                direct_rys_axis_index(
-                                    LC, mmax, LA, cd.lz, cc.lz, cb.lz, ca.lz));
-                        ++term;
-                    }
-                }
-            }
-        }
-    }
-};
-
-template <int LA, int LB, int LC, int LD>
-inline const DirectRysCommonTermTable<LA, LB, LC, LD>&
-direct_rys_common_term_table()
-{
-    static const DirectRysCommonTermTable<LA, LB, LC, LD> table;
-    return table;
-}
-
-template <bool ZeroXYZKL, bool ZeroXYZIJ,
-          int LA, int LB, int LC, int LD>
-inline void build_direct_rys_axis_simd_fixed_impl(
-    const Simd& c00, const Simd& cp00,
-    const Simd& b10, const Simd& b00, const Simd& bp01,
-    double xyzkl, double xyzij,
-    Simd* __restrict__ buf)
-{
-    build_direct_rys_axis_simd_impl<ZeroXYZKL, ZeroXYZIJ>(
-        LA, LB, LC, LD, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-}
-
-template <int LA, int LB, int LC, int LD>
-inline void build_direct_rys_axis_simd_fixed(
-    const Simd& c00, const Simd& cp00,
-    const Simd& b10, const Simd& b00, const Simd& bp01,
-    double xyzkl, double xyzij,
-    Simd* __restrict__ buf)
-{
-    const bool zero_xyzkl = (xyzkl == 0.0);
-    const bool zero_xyzij = (xyzij == 0.0);
-    if (zero_xyzkl) {
-        if (zero_xyzij) {
-            build_direct_rys_axis_simd_fixed_impl<true, true, LA, LB, LC, LD>(
-                c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        } else {
-            build_direct_rys_axis_simd_fixed_impl<true, false, LA, LB, LC, LD>(
-                c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        }
-    } else {
-        if (zero_xyzij) {
-            build_direct_rys_axis_simd_fixed_impl<false, true, LA, LB, LC, LD>(
-                c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        } else {
-            build_direct_rys_axis_simd_fixed_impl<false, false, LA, LB, LC, LD>(
-                c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        }
-    }
-}
-
-template <int LA, int LB, int LC, int LD>
-inline void accumulate_direct_tensor_simd_common_global_type(
-    const double AB[3], const double CD[3],
-    const DirectRysPreparedPair* bra_pairs, int n_bra_pairs,
-    const DirectRysPreparedPair* ket_pairs, int n_ket_pairs,
-    double* __restrict__ acc)
-{
-    alignas(64) double t2_lane[kSimdW][rys::N_RYS_MAX];
-    alignas(64) double W_lane[kSimdW][rys::N_RYS_MAX];
-    constexpr int nroots = (LA + LB + LC + LD) / 2 + 1;
-    constexpr int axis_size =
-        (LC + LD + 1) * (LC + 1) * (LA + LB + 1) * (LA + 1);
-    auto& axis_x = direct_rys_axis_x_buffer();
-    auto& axis_y = direct_rys_axis_y_buffer();
-    auto& axis_z = direct_rys_axis_z_buffer();
-    axis_x.resize(static_cast<std::size_t>(axis_size));
-    axis_y.resize(static_cast<std::size_t>(axis_size));
-    axis_z.resize(static_cast<std::size_t>(axis_size));
-
-    const auto& table = direct_rys_common_term_table<LA, LB, LC, LD>();
-    const auto* __restrict__ x_index = table.x_index.data();
-    const auto* __restrict__ y_index = table.y_index.data();
-    const auto* __restrict__ z_index = table.z_index.data();
-    constexpr int nterms = DirectRysCommonTermTable<LA, LB, LC, LD>::NT;
-
-    for (int ibp = 0; ibp < n_bra_pairs; ++ibp) {
-        const auto& bp = bra_pairs[ibp];
-        const Simd v_bp_half_inv(bp.half_inv);
-        const Simd v_bp_m2x(bp.minus_second[0]);
-        const Simd v_bp_m2y(bp.minus_second[1]);
-        const Simd v_bp_m2z(bp.minus_second[2]);
-
-        for (int ikp0 = 0; ikp0 < n_ket_pairs; ikp0 += kSimdW) {
-            const auto& k0 = ket_pairs[ikp0 + 0];
-            const auto& k1 = ket_pairs[ikp0 + 1];
-            const auto& k2 = ket_pairs[ikp0 + 2];
-            const auto& k3 = ket_pairs[ikp0 + 3];
-
-            const Simd v_k_half_inv =
-                make_simd4(k0.half_inv, k1.half_inv, k2.half_inv, k3.half_inv);
-            const Simd v_k_m2x =
-                make_simd4(k0.minus_second[0], k1.minus_second[0], k2.minus_second[0], k3.minus_second[0]);
-            const Simd v_k_m2y =
-                make_simd4(k0.minus_second[1], k1.minus_second[1], k2.minus_second[1], k3.minus_second[1]);
-            const Simd v_k_m2z =
-                make_simd4(k0.minus_second[2], k1.minus_second[2], k2.minus_second[2], k3.minus_second[2]);
-
-            alignas(64) double ex41_lane[kSimdW];
-            alignas(64) double pair_pref_lane[kSimdW];
-            alignas(64) double b10t_lane[kSimdW];
-            alignas(64) double bp01t_lane[kSimdW];
-            alignas(64) double cx_lane[kSimdW];
-            alignas(64) double cy_lane[kSimdW];
-            alignas(64) double cz_lane[kSimdW];
-            alignas(64) double cpx_lane[kSimdW];
-            alignas(64) double cpy_lane[kSimdW];
-            alignas(64) double cpz_lane[kSimdW];
-
-            const DirectRysPreparedPair* kblock[kSimdW] = {&k0, &k1, &k2, &k3};
-            for (int lane = 0; lane < kSimdW; ++lane) {
-                const auto& kp = *kblock[lane];
-                const double pqx = bp.center[0] - kp.center[0];
-                const double pqy = bp.center[1] - kp.center[1];
-                const double pqz = bp.center[2] - kp.center[2];
-                const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-                ex41_lane[lane] = ex41;
-                pair_pref_lane[lane] =
-                    kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-                const double T = bp.zeta * kp.zeta * ex41 *
-                                 (pqx * pqx + pqy * pqy + pqz * pqz);
-                rys::roots_weights(nroots, T, t2_lane[lane], W_lane[lane]);
-                b10t_lane[lane] = bp.zeta * kp.half_inv * ex41;
-                bp01t_lane[lane] = kp.zeta * bp.half_inv * ex41;
-                cx_lane[lane] = bp.zeta * pqx * ex41;
-                cy_lane[lane] = bp.zeta * pqy * ex41;
-                cz_lane[lane] = bp.zeta * pqz * ex41;
-                cpx_lane[lane] = kp.zeta * pqx * ex41;
-                cpy_lane[lane] = kp.zeta * pqy * ex41;
-                cpz_lane[lane] = kp.zeta * pqz * ex41;
-            }
-
-            const Simd v_ex41h = make_simd4(
-                0.5 * ex41_lane[0], 0.5 * ex41_lane[1],
-                0.5 * ex41_lane[2], 0.5 * ex41_lane[3]);
-            const Simd v_b10t = make_simd4(
-                b10t_lane[0], b10t_lane[1], b10t_lane[2], b10t_lane[3]);
-            const Simd v_bp01t = make_simd4(
-                bp01t_lane[0], bp01t_lane[1], bp01t_lane[2], bp01t_lane[3]);
-            const Simd v_cx = make_simd4(
-                cx_lane[0], cx_lane[1], cx_lane[2], cx_lane[3]);
-            const Simd v_cy = make_simd4(
-                cy_lane[0], cy_lane[1], cy_lane[2], cy_lane[3]);
-            const Simd v_cz = make_simd4(
-                cz_lane[0], cz_lane[1], cz_lane[2], cz_lane[3]);
-            const Simd v_cpx = make_simd4(
-                cpx_lane[0], cpx_lane[1], cpx_lane[2], cpx_lane[3]);
-            const Simd v_cpy = make_simd4(
-                cpy_lane[0], cpy_lane[1], cpy_lane[2], cpy_lane[3]);
-            const Simd v_cpz = make_simd4(
-                cpz_lane[0], cpz_lane[1], cpz_lane[2], cpz_lane[3]);
-
-            for (int iroot = 0; iroot < nroots; ++iroot) {
-                const Simd v_tr = make_simd4(
-                    t2_lane[0][iroot], t2_lane[1][iroot],
-                    t2_lane[2][iroot], t2_lane[3][iroot]);
-                const Simd v_root_pref = make_simd4(
-                    pair_pref_lane[0] * W_lane[0][iroot],
-                    pair_pref_lane[1] * W_lane[1][iroot],
-                    pair_pref_lane[2] * W_lane[2][iroot],
-                    pair_pref_lane[3] * W_lane[3][iroot]);
-                const Simd v_b00 = v_ex41h * v_tr;
-                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
-                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
-
-                build_direct_rys_axis_simd_fixed<LA, LB, LC, LD>(
-                    v_k_m2x + v_cx * v_tr,
-                    v_bp_m2x - v_cpx * v_tr,
-                    v_b10, v_b00, v_bp01, CD[0], AB[0], axis_x.data());
-                build_direct_rys_axis_simd_fixed<LA, LB, LC, LD>(
-                    v_k_m2y + v_cy * v_tr,
-                    v_bp_m2y - v_cpy * v_tr,
-                    v_b10, v_b00, v_bp01, CD[1], AB[1], axis_y.data());
-                build_direct_rys_axis_simd_fixed<LA, LB, LC, LD>(
-                    v_k_m2z + v_cz * v_tr,
-                    v_bp_m2z - v_cpz * v_tr,
-                    v_b10, v_b00, v_bp01, CD[2], AB[2], axis_z.data());
-
-                for (int term = 0; term < nterms; ++term) {
-                    const Simd v =
-                        v_root_pref *
-                        axis_x[x_index[term]] *
-                        axis_y[y_index[term]] *
-                        axis_z[z_index[term]];
-                    acc[term] += hsum(v);
-                }
-            }
-        }
-    }
-}
-
-inline bool use_direct_rys_common_specialization()
-{
-    return true;
-}
-
-inline bool accumulate_direct_tensor_simd_common_global(
-    int la, int lb, int lc, int ld,
-    const double AB[3], const double CD[3],
-    const DirectRysPreparedPair* bra_pairs, int n_bra_pairs,
-    const DirectRysPreparedPair* ket_pairs, int n_ket_pairs,
-    double* __restrict__ acc)
-{
-    if (!use_direct_rys_common_specialization()) {
-        return false;
-    }
-    // The base-4 class code below is unique only for l <= 3: (32|24) would
-    // otherwise read as (32|30) and run that kernel.  The specializations are
-    // all within s..f.
-    if (std::max(std::max(la, lb), std::max(lc, ld)) > 3) {
-        return false;
-    }
-    const int type = ((la * 4 + lb) * 4 + lc) * 4 + ld;
-    switch (type) {
-    case 233: // (32|21)
-        accumulate_direct_tensor_simd_common_global_type<3, 2, 2, 1>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
-        return true;
-    case 237: // (32|31)
-        accumulate_direct_tensor_simd_common_global_type<3, 2, 3, 1>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
-        return true;
-    case 218: // (31|22)
-        accumulate_direct_tensor_simd_common_global_type<3, 1, 2, 2>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
-        return true;
-    case 234: // (32|22)
-        accumulate_direct_tensor_simd_common_global_type<3, 2, 2, 2>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
-        return true;
-    case 249: // (33|21)
-        accumulate_direct_tensor_simd_common_global_type<3, 3, 2, 1>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
-        return true;
-    case 245: // (33|11)
-        accumulate_direct_tensor_simd_common_global_type<3, 3, 1, 1>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
-        return true;
-    case 236: // (32|30)
-        accumulate_direct_tensor_simd_common_global_type<3, 2, 3, 0>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
-        return true;
-    case 248: // (33|20)
-        accumulate_direct_tensor_simd_common_global_type<3, 3, 2, 0>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
-        return true;
-    default:
-        return false;
-    }
-}
-
-template <int LA, int LB, int LC, int LD>
-inline void build_direct_rys_axis_simd_ph_y_fixed(
-    const Simd& c00, const Simd& cp00,
-    const Simd& b10, const Simd& b00, const Simd& bp01,
-    Simd* __restrict__ buf)
-{
-    constexpr int mmax = LA + LB;
-    constexpr int nmax = LC + LD;
-    auto IDX = [&](int lsum, int jsum) {
-        return lsum * (mmax + 1) + jsum;
-    };
-
-    const Simd one(1.0);
-    buf[IDX(0, 0)] = one;
-    if constexpr (nmax >= 1) {
-        buf[IDX(1, 0)] = c00;
-        for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, 0)] =
-                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0)] +
-                c00 * buf[IDX(l - 1, 0)];
-        }
-    }
-
-    if constexpr (mmax >= 1) {
-        buf[IDX(0, 1)] = cp00;
-        for (int j = 2; j <= mmax; ++j) {
-            buf[IDX(0, j)] =
-                Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(0, j - 2)] +
-                cp00 * buf[IDX(0, j - 1)];
-        }
-        if constexpr (nmax >= 1) {
-            buf[IDX(1, 1)] = b00 + c00 * cp00;
-            for (int j = 2; j <= mmax; ++j) {
-                buf[IDX(1, j)] =
-                    Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(1, j - 2)] +
-                    b00 * buf[IDX(0, j - 1)] +
-                    cp00 * buf[IDX(1, j - 1)];
-            }
-        }
-    }
-
-    for (int j = 1; j <= mmax; ++j) {
-        for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, j)] =
-                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, j)] +
-                Simd(static_cast<double>(j)) * b00 * buf[IDX(l - 1, j - 1)] +
-                c00 * buf[IDX(l - 1, j)];
-        }
-    }
-}
-
-template <int LA, int LB, int LC, int LD>
-inline void accumulate_direct_tensor_simd_ph_cyl_type(
-    const double AB[3], const double CD[3],
-    const DirectRysPreparedPair* bra_pairs, int n_bra_pairs,
-    const DirectRysPreparedPair* ket_pairs, int n_ket_pairs,
-    const DirectRysPlan& plan,
-    double* __restrict__ acc)
-{
-    alignas(64) double t2_lane[kSimdW][rys::N_RYS_MAX];
-    alignas(64) double W_lane[kSimdW][rys::N_RYS_MAX];
-    constexpr int nroots = (LA + LB + LC + LD) / 2 + 1;
-    constexpr int axis_size =
-        (LC + LD + 1) * (LC + 1) * (LA + LB + 1) * (LA + 1);
-    constexpr int axis_y_size = (LC + LD + 1) * (LA + LB + 1);
-    auto& axis_x = direct_rys_axis_x_buffer();
-    auto& axis_y = direct_rys_axis_y_buffer();
-    auto& axis_z = direct_rys_axis_z_buffer();
-    axis_x.resize(static_cast<std::size_t>(axis_size));
-    axis_y.resize(static_cast<std::size_t>(axis_y_size));
-    axis_z.resize(static_cast<std::size_t>(axis_size));
-
-    const auto* __restrict__ dst_index = plan.dst_index.data();
-    const auto* __restrict__ x_index = plan.x_index.data();
-    const auto* __restrict__ y_index = plan.ph_y_index.data();
-    const auto* __restrict__ z_index = plan.z_index.data();
-    const int nterms = plan.nTerms;
-
-    for (int ibp = 0; ibp < n_bra_pairs; ++ibp) {
-        const auto& bp = bra_pairs[ibp];
-        const Simd v_bp_half_inv(bp.half_inv);
-        const Simd v_bp_m2x(bp.minus_second[0]);
-        const Simd v_bp_m2y(bp.minus_second[1]);
-        const Simd v_bp_m2z(bp.minus_second[2]);
-
-        for (int ikp0 = 0; ikp0 < n_ket_pairs; ikp0 += kSimdW) {
-            const auto& k0 = ket_pairs[ikp0 + 0];
-            const auto& k1 = ket_pairs[ikp0 + 1];
-            const auto& k2 = ket_pairs[ikp0 + 2];
-            const auto& k3 = ket_pairs[ikp0 + 3];
-
-            const Simd v_k_half_inv =
-                make_simd4(k0.half_inv, k1.half_inv, k2.half_inv, k3.half_inv);
-            const Simd v_k_m2x =
-                make_simd4(k0.minus_second[0], k1.minus_second[0], k2.minus_second[0], k3.minus_second[0]);
-            const Simd v_k_m2y =
-                make_simd4(k0.minus_second[1], k1.minus_second[1], k2.minus_second[1], k3.minus_second[1]);
-            const Simd v_k_m2z =
-                make_simd4(k0.minus_second[2], k1.minus_second[2], k2.minus_second[2], k3.minus_second[2]);
-
-            alignas(64) double ex41_lane[kSimdW];
-            alignas(64) double pair_pref_lane[kSimdW];
-            alignas(64) double b10t_lane[kSimdW];
-            alignas(64) double bp01t_lane[kSimdW];
-            alignas(64) double cx_lane[kSimdW];
-            alignas(64) double cy_lane[kSimdW];
-            alignas(64) double cz_lane[kSimdW];
-            alignas(64) double cpx_lane[kSimdW];
-            alignas(64) double cpy_lane[kSimdW];
-            alignas(64) double cpz_lane[kSimdW];
-
-            const DirectRysPreparedPair* kblock[kSimdW] = {&k0, &k1, &k2, &k3};
-            for (int lane = 0; lane < kSimdW; ++lane) {
-                const auto& kp = *kblock[lane];
-                const double pqx = bp.center[0] - kp.center[0];
-                const double pqy = bp.center[1] - kp.center[1];
-                const double pqz = bp.center[2] - kp.center[2];
-                const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-                ex41_lane[lane] = ex41;
-                pair_pref_lane[lane] =
-                    kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-                const double T = bp.zeta * kp.zeta * ex41 *
-                                 (pqx * pqx + pqy * pqy + pqz * pqz);
-                rys::roots_weights(nroots, T, t2_lane[lane], W_lane[lane]);
-                b10t_lane[lane] = bp.zeta * kp.half_inv * ex41;
-                bp01t_lane[lane] = kp.zeta * bp.half_inv * ex41;
-                cx_lane[lane] = bp.zeta * pqx * ex41;
-                cy_lane[lane] = bp.zeta * pqy * ex41;
-                cz_lane[lane] = bp.zeta * pqz * ex41;
-                cpx_lane[lane] = kp.zeta * pqx * ex41;
-                cpy_lane[lane] = kp.zeta * pqy * ex41;
-                cpz_lane[lane] = kp.zeta * pqz * ex41;
-            }
-
-            const Simd v_ex41h = make_simd4(
-                0.5 * ex41_lane[0], 0.5 * ex41_lane[1],
-                0.5 * ex41_lane[2], 0.5 * ex41_lane[3]);
-            const Simd v_b10t = make_simd4(
-                b10t_lane[0], b10t_lane[1], b10t_lane[2], b10t_lane[3]);
-            const Simd v_bp01t = make_simd4(
-                bp01t_lane[0], bp01t_lane[1], bp01t_lane[2], bp01t_lane[3]);
-            const Simd v_cx = make_simd4(
-                cx_lane[0], cx_lane[1], cx_lane[2], cx_lane[3]);
-            const Simd v_cy = make_simd4(
-                cy_lane[0], cy_lane[1], cy_lane[2], cy_lane[3]);
-            const Simd v_cz = make_simd4(
-                cz_lane[0], cz_lane[1], cz_lane[2], cz_lane[3]);
-            const Simd v_cpx = make_simd4(
-                cpx_lane[0], cpx_lane[1], cpx_lane[2], cpx_lane[3]);
-            const Simd v_cpy = make_simd4(
-                cpy_lane[0], cpy_lane[1], cpy_lane[2], cpy_lane[3]);
-            const Simd v_cpz = make_simd4(
-                cpz_lane[0], cpz_lane[1], cpz_lane[2], cpz_lane[3]);
-
-            for (int iroot = 0; iroot < nroots; ++iroot) {
-                const Simd v_tr = make_simd4(
-                    t2_lane[0][iroot], t2_lane[1][iroot],
-                    t2_lane[2][iroot], t2_lane[3][iroot]);
-                const Simd v_root_pref = make_simd4(
-                    pair_pref_lane[0] * W_lane[0][iroot],
-                    pair_pref_lane[1] * W_lane[1][iroot],
-                    pair_pref_lane[2] * W_lane[2][iroot],
-                    pair_pref_lane[3] * W_lane[3][iroot]);
-                const Simd v_b00 = v_ex41h * v_tr;
-                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
-                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
-
-                if (CD[0] == 0.0) {
-                    build_direct_rys_axis_simd_fixed_impl<true, true, LA, LB, LC, LD>(
-                        v_k_m2x + v_cx * v_tr,
-                        v_bp_m2x - v_cpx * v_tr,
-                        v_b10, v_b00, v_bp01, CD[0], AB[0], axis_x.data());
-                } else {
-                    build_direct_rys_axis_simd_fixed_impl<false, true, LA, LB, LC, LD>(
-                        v_k_m2x + v_cx * v_tr,
-                        v_bp_m2x - v_cpx * v_tr,
-                        v_b10, v_b00, v_bp01, CD[0], AB[0], axis_x.data());
-                }
-                build_direct_rys_axis_simd_ph_y_fixed<LA, LB, LC, LD>(
-                    v_k_m2y + v_cy * v_tr,
-                    v_bp_m2y - v_cpy * v_tr,
-                    v_b10, v_b00, v_bp01, axis_y.data());
-                build_direct_rys_axis_simd_fixed<LA, LB, LC, LD>(
-                    v_k_m2z + v_cz * v_tr,
-                    v_bp_m2z - v_cpz * v_tr,
-                    v_b10, v_b00, v_bp01, CD[2], AB[2], axis_z.data());
-
-                for (int term = 0; term < nterms; ++term) {
-                    const Simd v =
-                        v_root_pref *
-                        axis_x[x_index[term]] *
-                        axis_y[y_index[term]] *
-                        axis_z[z_index[term]];
-                    acc[dst_index[term]] += hsum(v);
-                }
-            }
-        }
-    }
-}
-
-inline bool use_ph_direct_rys_hot_specialization()
-{
-    return true;
-}
-
-inline bool accumulate_direct_tensor_simd_ph_cyl_hot(
-    int la, int lb, int lc, int ld,
-    const double AB[3], const double CD[3],
-    const DirectRysPreparedPair* bra_pairs, int n_bra_pairs,
-    const DirectRysPreparedPair* ket_pairs, int n_ket_pairs,
-    const DirectRysPlan& plan,
-    double* __restrict__ acc)
-{
-    if (!use_ph_direct_rys_hot_specialization()) {
-        return false;
-    }
-    if (la == 3 && lb == 3 && lc == 3 && ld == 2) {
-        accumulate_direct_tensor_simd_ph_cyl_type<3, 3, 3, 2>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, plan, acc);
-        return true;
-    }
-    if (la == 3 && lb == 3 && lc == 3 && ld == 3) {
-        accumulate_direct_tensor_simd_ph_cyl_type<3, 3, 3, 3>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, plan, acc);
-        return true;
-    }
-    if (la == 3 && lb == 3 && lc == 3 && ld == 1) {
-        accumulate_direct_tensor_simd_ph_cyl_type<3, 3, 3, 1>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, plan, acc);
-        return true;
-    }
-    if (la == 3 && lb == 3 && lc == 2 && ld == 1) {
-        accumulate_direct_tensor_simd_ph_cyl_type<3, 3, 2, 1>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, plan, acc);
-        return true;
-    }
-    if (la == 3 && lb == 2 && lc == 3 && ld == 1) {
-        accumulate_direct_tensor_simd_ph_cyl_type<3, 2, 3, 1>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, plan, acc);
-        return true;
-    }
-    if (la == 3 && lb == 3 && lc == 3 && ld == 0) {
-        accumulate_direct_tensor_simd_ph_cyl_type<3, 3, 3, 0>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, plan, acc);
-        return true;
-    }
-    if (la == 3 && lb == 3 && lc == 2 && ld == 2) {
-        accumulate_direct_tensor_simd_ph_cyl_type<3, 3, 2, 2>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, plan, acc);
-        return true;
-    }
-    if (la == 3 && lb == 2 && lc == 3 && ld == 2) {
-        accumulate_direct_tensor_simd_ph_cyl_type<3, 2, 3, 2>(
-            AB, CD, bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, plan, acc);
-        return true;
-    }
-    return false;
-}
-
-inline void expand_cyl_representatives(
-    const DirectRysPlan& plan,
-    double* __restrict__ rotated)
-{
-    if (plan.nRep >= plan.nAB && plan.nRepCD >= plan.nCD) return;
-    if (plan.nRepCD >= plan.nCD) {
-        for (int ab = 0; ab < plan.nAB; ++ab) {
-            const int rep = plan.rep_of_ab[ab];
-            if (rep == ab) continue;
-            std::memcpy(
-                rotated + static_cast<std::size_t>(ab) * plan.nCD,
-                rotated + static_cast<std::size_t>(rep) * plan.nCD,
-                sizeof(double) * static_cast<std::size_t>(plan.nCD));
+    if (plan.nRepAB >= plan.nAB && plan.nRepCD >= plan.nCD) {
+        if (rep_buf != full_buf) {
+            std::memcpy(full_buf, rep_buf,
+                        static_cast<std::size_t>(plan.nAB) * plan.nCD * sizeof(double));
         }
         return;
     }
-
+    if (plan.nRepCD >= plan.nCD) {
+        for (int ab = 0; ab < plan.nAB; ++ab) {
+            const int rab = plan.rep_of_ab[static_cast<std::size_t>(ab)];
+            std::memcpy(
+                full_buf + static_cast<std::size_t>(ab) * plan.nCD,
+                rep_buf + static_cast<std::size_t>(rab) * plan.nCD,
+                static_cast<std::size_t>(plan.nCD) * sizeof(double));
+        }
+        return;
+    }
     for (int ab = 0; ab < plan.nAB; ++ab) {
-        const int rep_ab = plan.rep_of_ab[ab];
+        const double* __restrict__ srow =
+            rep_buf + static_cast<std::size_t>(plan.rep_of_ab[static_cast<std::size_t>(ab)]) * plan.nRepCD;
+        double* __restrict__ drow = full_buf + static_cast<std::size_t>(ab) * plan.nCD;
         for (int cd = 0; cd < plan.nCD; ++cd) {
-            const int rep_cd = plan.rep_of_cd[cd];
-            if (rep_ab == ab && rep_cd == cd) continue;
-            rotated[static_cast<std::size_t>(ab) * plan.nCD + cd] =
-                rotated[static_cast<std::size_t>(rep_ab) * plan.nCD + rep_cd];
+            drow[cd] = srow[plan.rep_of_cd[static_cast<std::size_t>(cd)]];
         }
     }
 }
 
 inline void finalize_direct_tensor_global(
     int la, int lb, int lc, int ld,
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
     double* __restrict__ acc)
 {
-    const int na = ncart(la);
-    const int nb = ncart(lb);
-    const int nc = ncart(lc);
-    const int nd = ncart(ld);
-    apply_cart_comp_corr_4axis(la, lb, lc, ld, na, nb, nc, nd, acc);
+    apply_global_xl_transform_to_modes({la, lb, lc, ld}, modes, prescale, acc, acc);
 }
 
 inline void finalize_direct_tensor_ph(
     const DirectRysFrame& frame,
     int la, int lb, int lc, int ld,
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
     const double* __restrict__ rotated,
     double* __restrict__ global_acc)
 {
-    if (use_generated_phmd_rotate_back() &&
-        apply_phmd_spdf_rotation_back_generated(
-            frame.ph, la, lb, lc, ld, rotated, global_acc)) {
-        return;
-    }
-    apply_ph_rotation_back(frame.ph, la, lb, lc, ld, rotated, global_acc);
+    apply_ph_transform_to_modes(frame.ph, {la, lb, lc, ld}, modes, prescale, rotated, global_acc);
 }
 
 void contract_rys_cart_from_pairs_full_direct(
@@ -2908,94 +3560,53 @@ void contract_rys_cart_from_pairs_full_direct(
     const double C[3], const double D[3],
     const RysPairWork* bra_pairs, int n_bra_pairs,
     const RysPairWork* ket_pairs, int n_ket_pairs,
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
+    double full_scale, double erf_scale, double omega,
     double* __restrict__ acc)
 {
     const int na = ncart(la), nb = ncart(lb), nc = ncart(lc), nd = ncart(ld);
-    const std::size_t n = (std::size_t)na * nb * nc * nd;
-    std::fill(acc, acc + n, 0.0);
-    if (n_bra_pairs == 0 || n_ket_pairs == 0) return;
+    const std::size_t n = static_cast<std::size_t>(na) * nb * nc * nd;
+    const std::size_t n_out =
+        static_cast<std::size_t>(axis_output_dim(la, modes[0])) *
+        axis_output_dim(lb, modes[1]) * axis_output_dim(lc, modes[2]) *
+        axis_output_dim(ld, modes[3]);
+    if (n_bra_pairs == 0 || n_ket_pairs == 0) {
+        std::fill(acc, acc + n_out, 0.0);
+        return;
+    }
 
     const DirectRysFrame frame = prepare_direct_frame_global(A, B, C, D);
-    const FullDirectRysPlan& plan = get_full_direct_rys_plan(la, lb, lc, ld);
+    const bool ab_zero = (frame.AB[0] == 0.0 && frame.AB[1] == 0.0 && frame.AB[2] == 0.0);
+    const bool cd_zero = (frame.CD[0] == 0.0 && frame.CD[1] == 0.0 && frame.CD[2] == 0.0);
+    const CompactDirectRysPlan& plan = get_compact_direct_rys_plan(
+        la, lb, lc, ld, ab_zero, cd_zero ? 2 : 0, ab_zero, cd_zero);
+
     auto& bra_direct = direct_rys_bra_buffer();
     auto& ket_direct = direct_rys_ket_buffer();
-    constexpr bool scalar_small = true;
-    const bool use_scalar =
-        scalar_small &&
-        std::max(std::max(la, lb), std::max(lc, ld)) >= 4 &&
-        n_ket_pairs < kSimdW;
-    prepare_direct_pairs_in_frame(
-        frame, bra_pairs, n_bra_pairs, frame.bra_second, false, bra_direct);
-    prepare_direct_pairs_in_frame(
-        frame, ket_pairs, n_ket_pairs, frame.ket_second, !use_scalar, ket_direct);
-    if (use_scalar) {
-        accumulate_direct_tensor_scalar<false>(
-            la, lb, lc, ld,
-            frame.AB, frame.CD,
-            bra_direct.data(), n_bra_pairs,
-            ket_direct.data(), n_ket_pairs,
-            plan, acc);
-    } else if (!accumulate_direct_tensor_simd_common_global(
-                   la, lb, lc, ld,
-                   frame.AB, frame.CD,
-                   bra_direct.data(), n_bra_pairs,
-                   ket_direct.data(), static_cast<int>(ket_direct.size()),
-                   acc)) {
-        accumulate_direct_tensor_simd<false>(
-            la, lb, lc, ld,
-            frame.AB, frame.CD,
-            bra_direct.data(), n_bra_pairs,
-            ket_direct.data(), static_cast<int>(ket_direct.size()),
-            plan, acc);
-    }
-    finalize_direct_tensor_global(la, lb, lc, ld, acc);
-}
+    prepare_direct_pairs_in_frame(frame, bra_pairs, n_bra_pairs, frame.bra_second, bra_direct);
+    prepare_direct_pairs_in_frame(frame, ket_pairs, n_ket_pairs, frame.ket_second, ket_direct);
 
-void contract_rys_cart_from_pairs_full_direct_ph_full(
-    int la, int lb, int lc, int ld,
-    const double A[3], const double B[3],
-    const double C[3], const double D[3],
-    const RysPairWork* bra_pairs, int n_bra_pairs,
-    const RysPairWork* ket_pairs, int n_ket_pairs,
-    double* __restrict__ global_acc)
-{
-    const int na = ncart(la), nb = ncart(lb), nc = ncart(lc), nd = ncart(ld);
-    const std::size_t n = (std::size_t)na * nb * nc * nd;
-    std::fill(global_acc, global_acc + n, 0.0);
-    if (n_bra_pairs == 0 || n_ket_pairs == 0) return;
-
-    const DirectRysFrame frame = prepare_direct_frame_ph(A, B, C, D);
-    const FullDirectRysPlan& plan = get_full_direct_rys_plan(la, lb, lc, ld);
-    auto& bra_direct = direct_rys_bra_buffer();
-    auto& ket_direct = direct_rys_ket_buffer();
-    constexpr bool scalar_small = true;
-    const bool use_scalar =
-        scalar_small &&
-        std::max(std::max(la, lb), std::max(lc, ld)) >= 4 &&
-        n_ket_pairs < kSimdW;
-    prepare_direct_pairs_in_frame(
-        frame, bra_pairs, n_bra_pairs, frame.bra_second, false, bra_direct);
-    prepare_direct_pairs_in_frame(
-        frame, ket_pairs, n_ket_pairs, frame.ket_second, !use_scalar, ket_direct);
-
-    auto& rotated = direct_rys_rotated_buffer();
-    rotated.assign(n, 0.0);
-    if (use_scalar) {
-        accumulate_direct_tensor_scalar<true>(
-            la, lb, lc, ld,
-            frame.AB, frame.CD,
-            bra_direct.data(), n_bra_pairs,
-            ket_direct.data(), n_ket_pairs,
-            plan, rotated.data());
+    const bool reduced = (plan.nRepAB < plan.nAB || plan.nRepCD < plan.nCD);
+    double* rep_target = acc;
+    if (reduced) {
+        auto& rep_buf = direct_rys_rep_buffer();
+        rep_buf.assign(static_cast<std::size_t>(plan.nRepAB) * plan.nRepCD, 0.0);
+        rep_target = rep_buf.data();
     } else {
-        accumulate_direct_tensor_simd<true>(
-            la, lb, lc, ld,
-            frame.AB, frame.CD,
-            bra_direct.data(), n_bra_pairs,
-            ket_direct.data(), static_cast<int>(ket_direct.size()),
-            plan, rotated.data());
+        std::fill(acc, acc + n, 0.0);
     }
-    finalize_direct_tensor_ph(frame, la, lb, lc, ld, rotated.data(), global_acc);
+
+    accumulate_direct_compact_hybrid<false>(
+        la, lb, lc, ld, frame.AB, frame.CD,
+        bra_direct.data(), n_bra_pairs,
+        ket_direct.data(), n_ket_pairs,
+        plan, full_scale, erf_scale, omega, rep_target);
+
+    if (reduced) {
+        expand_compact_rys_representatives(plan, rep_target, acc);
+    }
+    finalize_direct_tensor_global(la, lb, lc, ld, modes, prescale, acc);
 }
 
 void contract_rys_cart_from_pairs_full_direct_ph_cyl(
@@ -3004,81 +3615,67 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
     const double C[3], const double D[3],
     const RysPairWork* bra_pairs, int n_bra_pairs,
     const RysPairWork* ket_pairs, int n_ket_pairs,
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
+    double full_scale, double erf_scale, double omega,
     double* __restrict__ global_acc)
 {
     const int na = ncart(la), nb = ncart(lb), nc = ncart(lc), nd = ncart(ld);
-    const std::size_t n = (std::size_t)na * nb * nc * nd;
-    std::fill(global_acc, global_acc + n, 0.0);
-    if (n_bra_pairs == 0 || n_ket_pairs == 0) return;
+    const std::size_t n = static_cast<std::size_t>(na) * nb * nc * nd;
+    const std::size_t n_out =
+        static_cast<std::size_t>(axis_output_dim(la, modes[0])) *
+        axis_output_dim(lb, modes[1]) * axis_output_dim(lc, modes[2]) *
+        axis_output_dim(ld, modes[3]);
+    if (n_bra_pairs == 0 || n_ket_pairs == 0) {
+        std::fill(global_acc, global_acc + n_out, 0.0);
+        return;
+    }
 
     const DirectRysFrame frame = prepare_direct_frame_ph(A, B, C, D);
-    const bool reduce_cd_y =
-        std::abs(frame.CD[1]) <= 1.0e-12;
+    const bool reduce_cd_y = std::abs(frame.CD[1]) <= 1.0e-12;
     const bool reduce_cd_x =
         std::abs(frame.CD[0]) <= 1.0e-12 * std::max(1.0, std::abs(frame.CD[2]));
-    constexpr bool axis_z_reduce = true;
-    const bool reduce_ab_z =
-        axis_z_reduce && std::abs(frame.AB[2]) <= 1.0e-12;
+    const bool reduce_ab_z = std::abs(frame.AB[2]) <= 1.0e-12;
     const bool reduce_cd_z =
-        axis_z_reduce &&
         std::abs(frame.CD[2]) <= 1.0e-12 * std::max(1.0, std::abs(frame.CD[0]));
     const int cd_reduce_mode = reduce_cd_y ? (reduce_cd_x ? 2 : 1) : 0;
-    const DirectRysPlan& plan = get_direct_rys_plan(
-        la, lb, lc, ld, cd_reduce_mode, reduce_ab_z, reduce_cd_z);
+    const CompactDirectRysPlan& plan = get_compact_direct_rys_plan(
+        la, lb, lc, ld, /*ab_reduce_xy=*/true, cd_reduce_mode, reduce_ab_z, reduce_cd_z);
+
     auto& bra_direct = direct_rys_bra_buffer();
     auto& ket_direct = direct_rys_ket_buffer();
-    constexpr bool scalar_small = true;
-    const bool use_scalar =
-        scalar_small &&
-        std::max(std::max(la, lb), std::max(lc, ld)) >= 4 &&
-        n_ket_pairs < kSimdW;
-    prepare_direct_pairs_in_frame(
-        frame, bra_pairs, n_bra_pairs, frame.bra_second, false, bra_direct);
-    prepare_direct_pairs_in_frame(
-        frame, ket_pairs, n_ket_pairs, frame.ket_second, !use_scalar, ket_direct);
+    prepare_direct_pairs_in_frame(frame, bra_pairs, n_bra_pairs, frame.bra_second, bra_direct);
+    prepare_direct_pairs_in_frame(frame, ket_pairs, n_ket_pairs, frame.ket_second, ket_direct);
+
+    auto& rep_buf = direct_rys_rep_buffer();
+    rep_buf.assign(static_cast<std::size_t>(plan.nRepAB) * plan.nRepCD, 0.0);
+    accumulate_direct_compact_hybrid<true>(
+        la, lb, lc, ld, frame.AB, frame.CD,
+        bra_direct.data(), n_bra_pairs,
+        ket_direct.data(), n_ket_pairs,
+        plan, full_scale, erf_scale, omega, rep_buf.data());
 
     auto& rotated = direct_rys_rotated_buffer();
-    rotated.assign(n, 0.0);
-    if (use_scalar) {
-        accumulate_direct_tensor_scalar<true>(
-            la, lb, lc, ld,
-            frame.AB, frame.CD,
-            bra_direct.data(), n_bra_pairs,
-            ket_direct.data(), n_ket_pairs,
-            plan, rotated.data());
-    } else {
-        if (!accumulate_direct_tensor_simd_ph_cyl_hot(
-                la, lb, lc, ld,
-                frame.AB, frame.CD,
-                bra_direct.data(), n_bra_pairs,
-                ket_direct.data(), static_cast<int>(ket_direct.size()),
-                plan, rotated.data())) {
-            accumulate_direct_tensor_simd<true>(
-                la, lb, lc, ld,
-                frame.AB, frame.CD,
-                bra_direct.data(), n_bra_pairs,
-                ket_direct.data(), static_cast<int>(ket_direct.size()),
-                plan, rotated.data());
-        }
-    }
-    expand_cyl_representatives(plan, rotated.data());
-    finalize_direct_tensor_ph(frame, la, lb, lc, ld, rotated.data(), global_acc);
+    rotated.resize(n);
+    expand_compact_rys_representatives(plan, rep_buf.data(), rotated.data());
+    finalize_direct_tensor_ph(frame, la, lb, lc, ld, modes, prescale, rotated.data(), global_acc);
 }
 
 void contract_rys_cart_from_pairs_hrr(
     int la, int lb, int lc, int ld,
     const RysPairWork* bra_pairs, int n_bra_pairs, const double bra_AB[3],
     const RysPairWork* ket_pairs, int n_ket_pairs, const double ket_AB[3],
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
     double* __restrict__ acc,
     double omega = 0.0)
 {
-    const int na = ncart(la), nb = ncart(lb), nc = ncart(lc), nd = ncart(ld);
     rys::contracted_eri_pair_hrr(
         la, lb, bra_pairs, n_bra_pairs,
         lc, ld, ket_pairs, n_ket_pairs,
         bra_AB, ket_AB, acc, omega);
 
-    apply_cart_comp_corr_4axis(la, lb, lc, ld, na, nb, nc, nd, acc);
+    apply_global_xl_transform_to_modes({la, lb, lc, ld}, modes, prescale, acc, acc);
 }
 
 // ---------------------------------------------------------------------------
@@ -3094,18 +3691,41 @@ void append_rys_primitive_pair_pool(
                      + (s1.center[1] - s2.center[1]) * (s1.center[1] - s2.center[1])
                      + (s1.center[2] - s2.center[2]) * (s1.center[2] - s2.center[2]);
     pool.reserve(pool.size() + s1.primitives.size() * s2.primitives.size());
+    if (ab2 == 0.0) {
+        for (const auto& pa : s1.primitives) {
+            const double ca = pa.coefficient;
+            for (const auto& pb : s2.primitives) {
+                const double cb = pb.coefficient;
+                if (std::abs(ca * cb) < precision) continue;
+                rys::PrimitivePairContraction work{};
+                work.coef = ca * cb;
+                work.ex1 = pa.exponent;
+                work.ex2 = pb.exponent;
+                work.pair.zeta = pa.exponent + pb.exponent;
+                work.pair.exp_scale = 1.0;
+                for (int k = 0; k < 3; ++k) {
+                    work.pair.center[k] = s1.center[k];
+                    work.pair.shift[k] = 0.0;
+                }
+                pool.push_back(work);
+            }
+        }
+        return;
+    }
     for (const auto& pa : s1.primitives) {
-        const double ca = pa.coefficient * cart_norm_base(pa.exponent, s1.l);
+        const double ca = pa.coefficient;
         for (const auto& pb : s2.primitives) {
             const double zeta = pa.exponent + pb.exponent;
             const double inv_zeta = 1.0 / zeta;
             const double ea = pa.exponent * pb.exponent * ab2 * inv_zeta;
-            const double cb = pb.coefficient * cart_norm_base(pb.exponent, s2.l);
-            const double exp_ab = std::exp(-ea);
+            const double cb = pb.coefficient;
+            const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
             if (std::abs(ca * cb) * exp_ab < precision) continue;
 
             rys::PrimitivePairContraction work{};
             work.coef = ca * cb;
+            work.ex1 = pa.exponent;
+            work.ex2 = pb.exponent;
             work.pair.zeta = zeta;
             work.pair.exp_scale = exp_ab;
             for (int k = 0; k < 3; ++k) {
@@ -3128,73 +3748,68 @@ bool contract_rys_cart_from_quartet(
     const double C[3], const double D[3],
     const RysPairWork* bra_pairs, int n_bra_pairs,
     const RysPairWork* ket_pairs, int n_ket_pairs,
-    double* acc,
-    bool default_ph_direct_rys,
-    double omega)
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
+    double full_scale, double erf_scale, double omega,
+    double* acc)
 {
-    if (omega != 0.0) {
-        // Long-range erf(omega r12)/r12: only the general HRR backend is
-        // attenuation-aware (the PH-direct backends assume plain 1/r12).
-        double AB[3], CD[3];
-        for (int k = 0; k < 3; ++k) { AB[k] = A[k] - B[k]; CD[k] = C[k] - D[k]; }
-        contract_rys_cart_from_pairs_hrr(
-            la, lb, lc, ld,
-            bra_pairs, n_bra_pairs, AB,
-            ket_pairs, n_ket_pairs, CD,
-            acc, omega);
+    const auto ph_sel = select_ph_direct_rys_backend(la, lb, lc, ld, A, B, C, D);
+    if (ph_sel.use) {
+        if (ph_sel.swap) {
+            const std::array<ShellAxisMode, 4> swapped_modes{
+                modes[2], modes[3], modes[0], modes[1]};
+            contract_rys_cart_from_pairs_full_direct_ph_cyl(
+                lc, ld, la, lb, C, D, A, B,
+                ket_pairs, n_ket_pairs, bra_pairs, n_bra_pairs,
+                swapped_modes, prescale, full_scale, erf_scale, omega, acc);
+            return true;
+        }
+        contract_rys_cart_from_pairs_full_direct_ph_cyl(
+            la, lb, lc, ld, A, B, C, D,
+            bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs,
+            modes, prescale, full_scale, erf_scale, omega, acc);
         return false;
     }
 
-    // PH-direct (Pople-Hehre frame + cylindrical reduction) for the
-    // profitable f quartets.
-    if (default_ph_direct_rys) {
-        const auto ph_sel = select_ph_direct_rys_backend(
-            la, lb, lc, ld, n_bra_pairs, n_ket_pairs, false);
-        if (ph_sel.use) {
-            if (ph_sel.swap) {
-                if (ph_sel.use_cyl) {
-                    contract_rys_cart_from_pairs_full_direct_ph_cyl(
-                        lc, ld, la, lb, C, D, A, B,
-                        ket_pairs, n_ket_pairs, bra_pairs, n_bra_pairs, acc);
-                } else {
-                    contract_rys_cart_from_pairs_full_direct_ph_full(
-                        lc, ld, la, lb, C, D, A, B,
-                        ket_pairs, n_ket_pairs, bra_pairs, n_bra_pairs, acc);
-                }
-                return true;
-            }
-            if (ph_sel.use_cyl) {
-                contract_rys_cart_from_pairs_full_direct_ph_cyl(
-                    la, lb, lc, ld, A, B, C, D,
-                    bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
-            } else {
-                contract_rys_cart_from_pairs_full_direct_ph_full(
-                    la, lb, lc, ld, A, B, C, D,
-                    bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
-            }
-            return false;
-        }
-    }
-
-    // Global-frame full-direct for f-and-higher quartets.
     if (use_full_direct_rys(la, lb, lc, ld)) {
         contract_rys_cart_from_pairs_full_direct(
             la, lb, lc, ld, A, B, C, D,
-            bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs, acc);
+            bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs,
+            modes, prescale, full_scale, erf_scale, omega, acc);
         return false;
     }
 
-    // General Rys + HRR.
+    // General Rys + HRR fallback.
     double AB[3], CD[3];
     for (int k = 0; k < 3; ++k) {
         AB[k] = A[k] - B[k];
         CD[k] = C[k] - D[k];
     }
-    contract_rys_cart_from_pairs_hrr(
-        la, lb, lc, ld,
-        bra_pairs, n_bra_pairs, AB,
-        ket_pairs, n_ket_pairs, CD,
-        acc);
+    const std::size_t n_out =
+        static_cast<std::size_t>(axis_output_dim(la, modes[0])) *
+        axis_output_dim(lb, modes[1]) * axis_output_dim(lc, modes[2]) *
+        axis_output_dim(ld, modes[3]);
+    if (erf_scale == 0.0 || omega == 0.0) {
+        contract_rys_cart_from_pairs_hrr(
+            la, lb, lc, ld, bra_pairs, n_bra_pairs, AB, ket_pairs, n_ket_pairs, CD,
+            modes, full_scale * prescale, acc, 0.0);
+    } else if (full_scale == 0.0) {
+        contract_rys_cart_from_pairs_hrr(
+            la, lb, lc, ld, bra_pairs, n_bra_pairs, AB, ket_pairs, n_ket_pairs, CD,
+            modes, erf_scale * prescale, acc, omega);
+    } else {
+        contract_rys_cart_from_pairs_hrr(
+            la, lb, lc, ld, bra_pairs, n_bra_pairs, AB, ket_pairs, n_ket_pairs, CD,
+            modes, full_scale * prescale, acc, 0.0);
+        static thread_local std::vector<double> lr_buf;
+        const std::size_t n_cart =
+            static_cast<std::size_t>(ncart(la)) * ncart(lb) * ncart(lc) * ncart(ld);
+        lr_buf.assign(n_cart, 0.0);
+        contract_rys_cart_from_pairs_hrr(
+            la, lb, lc, ld, bra_pairs, n_bra_pairs, AB, ket_pairs, n_ket_pairs, CD,
+            modes, erf_scale * prescale, lr_buf.data(), omega);
+        for (std::size_t i = 0; i < n_out; ++i) acc[i] += lr_buf[i];
+    }
     return false;
 }
 
@@ -3204,29 +3819,20 @@ PrimitivePairCache<RysPairWork>& rys_pool_cache()
     return cache;
 }
 
-const std::vector<RysPairWork>& rys_pool(const md_eri::Shell& s1, const md_eri::Shell& s2,
-                                         double precision)
+std::span<const RysPairWork> rys_pool(const md_eri::Shell& s1, const md_eri::Shell& s2,
+                                      double precision)
 {
-    return rys_pool_cache().get(s1, s2, -1, -1, precision,
+    return rys_pool_cache().get(s1, s2, nullptr, nullptr, precision,
                                 [&](std::vector<RysPairWork>& pool) {
                                     append_rys_primitive_pair_pool(s1, s2, precision, pool);
                                 });
 }
 
-// Whether a quartet goes to one of the "direct" Rys backends (PH-direct or
-// global-frame full-direct) rather than to Rys+HRR.  PH-direct is only
-// selected for quartets that full-direct takes too (use_ph_direct_rys
-// implies use_full_direct_rys), so neither the basis nor the primitive counts
-// enter; the answer does not depend on the order of the shells within the
-// bra or the ket.
-inline bool rys_uses_direct_backend(int la, int lb, int lc, int ld, bool rys_hrr_only,
-                                    double omega)
+inline bool rys_uses_direct_backend(int la, int lb, int lc, int ld, bool rys_hrr_only)
 {
-    return !rys_hrr_only && omega == 0.0 && use_full_direct_rys(la, lb, lc, ld);
+    return !rys_hrr_only && use_full_direct_rys(la, lb, lc, ld);
 }
 
-// Rys evaluation of one quartet, Cartesian only, writing into `out`;
-// primitive pairs from the content-keyed cache.
 void compute_quartet_rys(
     const QuartetConfig& config,
     const md_eri::Shell& a,
@@ -3235,18 +3841,8 @@ void compute_quartet_rys(
     const md_eri::Shell& d,
     double* out)
 {
-    // Order within the bra and the ket.  Every backend builds the vertical
-    // recurrence on one centre of a pair and moves the angular momentum of
-    // the other centre with a horizontal recurrence, whose terms grow like
-    // |AB|^l and cancel: moving the larger angular momentum of a pair loses
-    // digits (against a __float128 reference, 1e-8 absolute for (ip|hi) and
-    // 1e-6 for first derivatives of (hp|hf) with |AB|, |CD| of 2-3 bohr).
-    // The direct backends build on the second centre (P - B) and move the
-    // first; Rys+HRR builds on the first (P - A) and moves the second.  Each
-    // pair is taken in the order that moves its smaller angular momentum,
-    // and the result is reordered to (ab|cd).
     const bool direct =
-        rys_uses_direct_backend(a.l, b.l, c.l, d.l, config.rys_hrr_only, config.omega);
+        rys_uses_direct_backend(a.l, b.l, c.l, d.l, config.rys_hrr_only);
     const bool swap_ab = direct ? a.l > b.l : a.l < b.l;
     const bool swap_cd = direct ? c.l > d.l : c.l < d.l;
     const md_eri::Shell& s1 = swap_ab ? b : a;
@@ -3255,21 +3851,30 @@ void compute_quartet_rys(
     const md_eri::Shell& s4 = swap_cd ? c : d;
 
     const int l1 = s1.l, l2 = s2.l, l3 = s3.l, l4 = s4.l;
-    const int n1 = ncart(l1);
-    const int n2 = ncart(l2);
-    const int n3 = ncart(l3);
-    const int n4 = ncart(l4);
-    const std::size_t n = static_cast<std::size_t>(n1) * n2 * n3 * n4;
+    const std::array<ShellAxisMode, 4> m_ord{
+        swap_ab ? config.axis_modes[1] : config.axis_modes[0],
+        swap_ab ? config.axis_modes[0] : config.axis_modes[1],
+        swap_cd ? config.axis_modes[3] : config.axis_modes[2],
+        swap_cd ? config.axis_modes[2] : config.axis_modes[3],
+    };
+    const int n1_cart = ncart(l1), n2_cart = ncart(l2), n3_cart = ncart(l3), n4_cart = ncart(l4);
+    const std::size_t n_cart = static_cast<std::size_t>(n1_cart) * n2_cart * n3_cart * n4_cart;
+    const int na_out = axis_output_dim(a.l, config.axis_modes[0]);
+    const int nb_out = axis_output_dim(b.l, config.axis_modes[1]);
+    const int nc_out = axis_output_dim(c.l, config.axis_modes[2]);
+    const int nd_out = axis_output_dim(d.l, config.axis_modes[3]);
+    const std::size_t n_out = static_cast<std::size_t>(na_out) * nb_out * nc_out * nd_out;
 
-    static thread_local std::vector<double> acc;
-    acc.assign(n, 0.0);
     rys_pool_cache().begin();
-    const std::vector<RysPairWork>& bra_pairs = rys_pool(s1, s2, config.precision);
-    const std::vector<RysPairWork>& ket_pairs = rys_pool(s3, s4, config.precision);
+    const std::span<const RysPairWork> bra_pairs = rys_pool(s1, s2, config.precision);
+    const std::span<const RysPairWork> ket_pairs = rys_pool(s3, s4, config.precision);
     if (bra_pairs.empty() || ket_pairs.empty()) {
-        std::fill(out, out + n, 0.0);
+        std::fill(out, out + n_out, 0.0);
         return;
     }
+
+    static thread_local std::vector<double> acc;
+    acc.resize(n_cart);
 
     bool swap_braket = false;
     if (config.rys_hrr_only) {
@@ -3278,71 +3883,77 @@ void compute_quartet_rys(
             AB[k] = s1.center[k] - s2.center[k];
             CD[k] = s3.center[k] - s4.center[k];
         }
-        contract_rys_cart_from_pairs_hrr(
-            l1, l2, l3, l4,
-            bra_pairs.data(), static_cast<int>(bra_pairs.size()), AB,
-            ket_pairs.data(), static_cast<int>(ket_pairs.size()), CD,
-            acc.data(), config.omega);
+        if (config.erf_scale == 0.0 || config.omega == 0.0) {
+            acc.assign(n_cart, 0.0);
+            contract_rys_cart_from_pairs_hrr(
+                l1, l2, l3, l4,
+                bra_pairs.data(), static_cast<int>(bra_pairs.size()), AB,
+                ket_pairs.data(), static_cast<int>(ket_pairs.size()), CD,
+                m_ord, config.full_scale * config.prescale, acc.data(), 0.0);
+        } else if (config.full_scale == 0.0) {
+            acc.assign(n_cart, 0.0);
+            contract_rys_cart_from_pairs_hrr(
+                l1, l2, l3, l4,
+                bra_pairs.data(), static_cast<int>(bra_pairs.size()), AB,
+                ket_pairs.data(), static_cast<int>(ket_pairs.size()), CD,
+                m_ord, config.erf_scale * config.prescale, acc.data(), config.omega);
+        } else {
+            acc.assign(n_cart, 0.0);
+            contract_rys_cart_from_pairs_hrr(
+                l1, l2, l3, l4,
+                bra_pairs.data(), static_cast<int>(bra_pairs.size()), AB,
+                ket_pairs.data(), static_cast<int>(ket_pairs.size()), CD,
+                m_ord, config.full_scale * config.prescale, acc.data(), 0.0);
+            static thread_local std::vector<double> lr_acc;
+            lr_acc.assign(n_cart, 0.0);
+            contract_rys_cart_from_pairs_hrr(
+                l1, l2, l3, l4,
+                bra_pairs.data(), static_cast<int>(bra_pairs.size()), AB,
+                ket_pairs.data(), static_cast<int>(ket_pairs.size()), CD,
+                m_ord, config.erf_scale * config.prescale, lr_acc.data(), config.omega);
+            for (std::size_t i = 0; i < n_out; ++i) acc[i] += lr_acc[i];
+        }
     } else {
-        // PH-direct only implements f (lmax == 3) bases and is enabled for
-        // such bases by default.
-        const bool default_ph_direct_rys = config.basis_lmax <= 3;
         swap_braket = contract_rys_cart_from_quartet(
             l1, l2, l3, l4,
             s1.center.data(), s2.center.data(), s3.center.data(), s4.center.data(),
             bra_pairs.data(), static_cast<int>(bra_pairs.size()),
             ket_pairs.data(), static_cast<int>(ket_pairs.size()),
-            acc.data(),
-            default_ph_direct_rys,
-            config.omega);
+            m_ord, config.prescale,
+            config.full_scale, config.erf_scale, config.omega,
+            acc.data());
     }
 
-    if (!swap_ab && !swap_cd && !swap_braket) {
-        std::copy(acc.begin(), acc.begin() + static_cast<std::ptrdiff_t>(n), out);
-        return;
-    }
-    // acc holds (s1 s2|s3 s4), or (s3 s4|s1 s2) when swap_braket
-    const int na = ncart(a.l), nb = ncart(b.l), nc = ncart(c.l), nd = ncart(d.l);
-    for (int ia = 0; ia < na; ++ia) {
-        for (int ib = 0; ib < nb; ++ib) {
-            const std::size_t i1 = static_cast<std::size_t>(swap_ab ? ib : ia);
-            const std::size_t i2 = static_cast<std::size_t>(swap_ab ? ia : ib);
-            for (int ic = 0; ic < nc; ++ic) {
-                for (int id = 0; id < nd; ++id) {
-                    const std::size_t i3 = static_cast<std::size_t>(swap_cd ? id : ic);
-                    const std::size_t i4 = static_cast<std::size_t>(swap_cd ? ic : id);
-                    const std::size_t dst =
-                        ((static_cast<std::size_t>(ia) * nb + ib) * nc + ic) * nd + id;
-                    const std::size_t src =
-                        swap_braket ? ((i3 * n4 + i4) * n1 + i1) * n2 + i2
-                                    : ((i1 * n2 + i2) * n3 + i3) * n4 + i4;
-                    out[dst] = acc[src];
-                }
-            }
-        }
-    }
+    const int n1_out = axis_output_dim(l1, m_ord[0]);
+    const int n2_out = axis_output_dim(l2, m_ord[1]);
+    const int n3_out = axis_output_dim(l3, m_ord[2]);
+    const int n4_out = axis_output_dim(l4, m_ord[3]);
+    const std::array<int, 4> dims_in{na_out, nb_out, nc_out, nd_out};
+    const std::array<int, 4> dims_can =
+        swap_braket ? std::array<int, 4>{n3_out, n4_out, n1_out, n2_out}
+                    : std::array<int, 4>{n1_out, n2_out, n3_out, n4_out};
+    reorder_from_canonical_dims(swap_ab, swap_cd, swap_braket, dims_in, dims_can, acc.data(), out);
 }
 
-// f-shell PH+MD gate: which f-containing quartets use the generated PH+MD
-// kernels, depending on the largest angular momentum of the basis.
+// Per-quartet f-shell PH+MD gate: depends on the quartet's own angular
+// momentum rather than basis_lmax, so pure-f L=8 quartets in cc-pVQZ/5Z still
+// get their generated PH+MD kernels.
 bool use_f_phmd_kernels_for_quartet(
     int basis_lmax, int la, int lb, int lc, int ld)
 {
     const int ltotal = la + lb + lc + ld;
-    const int ltotal_max =
-        (basis_lmax <= 2) ? 9 : (basis_lmax == 3 ? 8 : 7);
+    const int q_lmax = std::max(std::max(la, lb), std::max(lc, ld));
+    if (q_lmax > 3) return false;
+    const int ltotal_max = (basis_lmax <= 2) ? 9 : 8;
     return ltotal <= ltotal_max;
-    // (No minimum-work threshold is applied: every quartet that passes the
-    // L gate for basis_lmax >= 4 has L_total <= 7, where PH+MD wins.)
 }
 
-// Choice between the PH+MD kernels and Rys.
-// Dispatch policy: PH+MD handles ssss..dddd, selected f-containing
-// L_total<=7 quartets, and hot L8 f quartets; the PH+MD value kernels are
-// not range-separation aware, so erf-attenuated integrals go through Rys.
+// Choice between the PH+MD kernels and Rys/general.
+// PH+MD handles ssss..dddd, selected f-containing quartets, and supports
+// plain Coulomb, 1-pass range-separated Coulomb (erf/erfc/erfx), and general
+// isotropic two-body kernels via boys_func_maybe_lr.
 bool use_phmd_quartet(const QuartetConfig& config, const std::array<int, 4>& l)
 {
-    if (config.omega != 0.0 || config.kernel != nullptr) return false;
     if (std::max(std::max(l[0], l[1]), std::max(l[2], l[3])) > kEngineMaxL) return false;
     const PhmdCanon cn = canonicalize_phmd(l);
     const bool quartet_has_f_sh = std::max(std::max(l[0], l[1]), std::max(l[2], l[3])) >= 3;
@@ -3352,13 +3963,12 @@ bool use_phmd_quartet(const QuartetConfig& config, const std::array<int, 4>& l)
     return enable_f_phmd_kernels && phmd_has_kernel(cn.l[0], cn.l[1], cn.l[2], cn.l[3]);
 }
 
-// Batched raised/lowered PH+MD evaluation: when the quartets
-// base[pos -> raised] and base[pos -> lowered] share their canonical
-// ordering and PH frame and a generated pair kernel exists
-// (md_d_kern_ph_pairs: (ps|ss), (ds|ss), (dp|ss), (dp|ps), (dp|pp) shifted
-// on the bra; (ds|ps), (dp|ps), (dd|ps), (dd|ds), (dd|dp) shifted on the
-// ket), both are computed in one pass that shares the Boys function and
-// the ket-side work.  Returns false (nothing written) when not applicable.
+// Batched raised/lowered PH+MD evaluation using symmetry-deduplicated pair
+// kernels (all 60 deduplicated canonical pairs with L_raised <= 8).
+// Canonicalizes ONLY `raised` (`c = canonicalize_phmd(lr)`), maps equal-l
+// symmetry slots onto the unique deduplicated slot, and evaluates `lowered`
+// in `c.pos`'s exact frame so every (pp|*), (dd|*), (*|pp), (*|dd), etc.
+// derivative shares one Boys + PH pass.
 bool compute_phmd_raised_lowered(
     const QuartetConfig& config,
     const std::array<const md_eri::Shell*, 4>& base,
@@ -3368,15 +3978,12 @@ bool compute_phmd_raised_lowered(
     std::vector<double>& out_raised,
     std::vector<double>& out_lowered)
 {
-    // the pair kernels need identical exponents / coefficients on both
-    // members (true for gtoint's shifted shells; checked for safety)
     if (raised.center != lowered.center ||
         raised.primitives.size() != lowered.primitives.size()) {
         return false;
     }
     for (std::size_t p = 0; p < raised.primitives.size(); ++p) {
-        if (raised.primitives[p].exponent != lowered.primitives[p].exponent ||
-            raised.primitives[p].coefficient != lowered.primitives[p].coefficient) {
+        if (raised.primitives[p].exponent != lowered.primitives[p].exponent) {
             return false;
         }
     }
@@ -3386,76 +3993,442 @@ bool compute_phmd_raised_lowered(
     sl[static_cast<std::size_t>(pos)] = &lowered;
     const std::array<int, 4> lr{sr[0]->l, sr[1]->l, sr[2]->l, sr[3]->l};
     const std::array<int, 4> ll{sl[0]->l, sl[1]->l, sl[2]->l, sl[3]->l};
-    if (!use_phmd_quartet(config, lr) || !use_phmd_quartet(config, ll)) return false;
-    const PhmdCanon cr = canonicalize_phmd(lr);
-    const PhmdCanon cl = canonicalize_phmd(ll);
-    if (cr.swap_ab != cl.swap_ab || cr.swap_cd != cl.swap_cd || cr.swap_bk != cl.swap_bk) {
+    if (!use_phmd_quartet(config, lr)) return false;
+
+    PhmdCanon c = canonicalize_phmd(lr);
+    int slot = 0;
+    while (c.pos[static_cast<std::size_t>(slot)] != pos) ++slot;
+
+    if (slot >= 2 && c.l[0] == c.l[2] && c.l[1] == c.l[3]) {
+        std::swap(c.pos[0], c.pos[2]);
+        std::swap(c.pos[1], c.pos[3]);
+        slot -= 2;
+    }
+    if (slot == 1 && c.l[0] == c.l[1]) {
+        std::swap(c.pos[0], c.pos[1]);
+        slot = 0;
+    } else if (slot == 3 && c.l[2] == c.l[3]) {
+        std::swap(c.pos[2], c.pos[3]);
+        slot = 2;
+    }
+    if (!phmd_has_pair_kernel(c.l[0], c.l[1], c.l[2], c.l[3], slot)) {
         return false;
     }
-    int slot = 0;
-    while (cr.pos[static_cast<std::size_t>(slot)] != pos) ++slot;
-    const bool on_bra = slot < 2;
-    const bool have_kernel =
-        on_bra ? phmd_has_pair_kernel_bra(cr.l[0], cr.l[1], cr.l[2], cr.l[3],
-                                          cl.l[0], cl.l[1], cl.l[2], cl.l[3])
-               : phmd_has_pair_kernel_ket(cr.l[0], cr.l[1], cr.l[2], cr.l[3],
-                                          cl.l[0], cl.l[1], cl.l[2], cl.l[3]);
-    if (!have_kernel) return false;
+    std::array<int, 4> l_low_can = c.l;
+    l_low_can[static_cast<std::size_t>(slot)] -= 2;
 
-    // primitive pairs: the shifted canonical pair of each member with joint
-    // screening (identical pair lists), and the shared unshifted pair
     phmd_pool_cache().begin();
+    const bool on_bra = (slot < 2);
     const int s0 = on_bra ? 0 : 2;
     const int o0 = on_bra ? 2 : 0;
-    const auto at = [](const PhmdCanon& c, int k) { return static_cast<std::size_t>(c.pos[static_cast<std::size_t>(k)]); };
-    const auto alt_l = [&](const std::array<const md_eri::Shell*, 4>& s, int k, int other_l) {
-        return static_cast<int>(at(cr, k)) == pos ? other_l : s[at(cr, k)]->l;
-    };
-    const auto& pool_r = phmd_pool(*sr[at(cr, s0)], *sr[at(cr, s0 + 1)],
-                                   alt_l(sr, s0, lowered.l), alt_l(sr, s0 + 1, lowered.l),
-                                   config.precision);
-    const auto& pool_l = phmd_pool(*sl[at(cr, s0)], *sl[at(cr, s0 + 1)],
-                                   alt_l(sl, s0, raised.l), alt_l(sl, s0 + 1, raised.l),
-                                   config.precision);
-    const auto& pool_o = phmd_pool(*base[at(cr, o0)], *base[at(cr, o0 + 1)], -1, -1,
-                                   config.precision);
-    if (pool_r.empty() || pool_o.empty() || pool_r.size() != pool_l.size()) return false;
-    // compute_quartet_phmd_d's bra/ket swap by primitive count must not
-    // apply to either member (both must use the same bra/ket order)
-    const auto count_swap = [&](const PhmdCanon& c, std::size_t n_shifted) {
-        const std::size_t nbra = on_bra ? n_shifted : pool_o.size();
-        const std::size_t nket = on_bra ? pool_o.size() : n_shifted;
-        return c.l[0] == c.l[2] && c.l[1] == c.l[3] && nbra < nket;
-    };
-    if (count_swap(cr, pool_r.size()) || count_swap(cl, pool_l.size())) return false;
+    const auto at = [&](int k) { return static_cast<std::size_t>(c.pos[static_cast<std::size_t>(k)]); };
+    const auto pool_r = phmd_pool(*sr[at(s0)], *sr[at(s0 + 1)],
+                                  sl[at(s0)], sl[at(s0 + 1)],
+                                  config.precision);
+    const auto pool_l = phmd_pool(*sl[at(s0)], *sl[at(s0 + 1)],
+                                  sr[at(s0)], sr[at(s0 + 1)],
+                                  config.precision);
+    const auto pool_o = phmd_pool(*base[at(o0)], *base[at(o0 + 1)], nullptr, nullptr,
+                                  config.precision);
+    if (pool_r.size() != pool_l.size()) return false;
+    if (pool_r.empty() || pool_o.empty()) {
+        std::size_t sz_r = 1, sz_l = 1;
+        for (std::size_t k = 0; k < 4; ++k) {
+            sz_r *= static_cast<std::size_t>(axis_output_dim(lr[k], config.axis_modes[k]));
+            sz_l *= static_cast<std::size_t>(axis_output_dim(ll[k], config.axis_modes[k]));
+        }
+        out_raised.assign(sz_r, 0.0);
+        out_lowered.assign(sz_l, 0.0);
+        return true;
+    }
 
     PhRotation ph;
-    compute_ph_rotation(sr[at(cr, 0)]->center, sr[at(cr, 1)]->center,
-                        sr[at(cr, 2)]->center, sr[at(cr, 3)]->center, ph);
-    alignas(64) double rotated_r[kPhmdMaxGeneratedQuartetSize];
-    alignas(64) double rotated_l[kPhmdMaxGeneratedQuartetSize];
-    alignas(64) double unrot[kPhmdMaxGeneratedQuartetSize];
-    if (on_bra) {
-        dispatch_kernel_d_ph_pair_bra(
+    compute_ph_rotation(sr[at(0)]->center, sr[at(1)]->center,
+                        sr[at(2)]->center, sr[at(3)]->center, ph);
+    PhmdHotWork& hw = phmd_hot_work();
+    double* const rotated_r = hw.rotated;
+    double* const rotated_l = hw.rotated2;
+    double* const unrot = hw.unrot;
+    {
+        PhmdCoreScope core_scope(config);
+        dispatch_kernel_d_ph_pair(
             pool_r.data(), pool_l.data(), static_cast<int>(pool_r.size()),
             pool_o.data(), static_cast<int>(pool_o.size()),
-            cr.l[0], cr.l[1], cr.l[2], cr.l[3], ph, rotated_r, rotated_l);
-    } else {
-        dispatch_kernel_d_ph_pair_ket(
-            pool_o.data(), static_cast<int>(pool_o.size()),
-            pool_r.data(), pool_l.data(), static_cast<int>(pool_r.size()),
-            cr.l[0], cr.l[1], cr.l[2], cr.l[3], ph, rotated_r, rotated_l);
+            c.l[0], c.l[1], c.l[2], c.l[3], slot, ph, rotated_r, rotated_l);
     }
-    const auto finish = [&](const PhmdCanon& c, const std::array<int, 4>& l_in,
-                            const double* rotated, std::vector<double>& out) {
-        apply_phmd_rotation_back(ph, c.l[0], c.l[1], c.l[2], c.l[3], rotated, unrot);
-        out.resize(static_cast<std::size_t>(ncart(l_in[0])) * ncart(l_in[1]) *
-                   ncart(l_in[2]) * ncart(l_in[3]));
-        reorder_from_canonical(c.swap_ab, c.swap_cd, c.swap_bk, l_in, c.l, unrot, out.data());
+    const std::array<ShellAxisMode, 4> m_can{
+        config.axis_modes[at(0)],
+        config.axis_modes[at(1)],
+        config.axis_modes[at(2)],
+        config.axis_modes[at(3)],
     };
-    finish(cr, lr, rotated_r, out_raised);
-    finish(cl, ll, rotated_l, out_lowered);
+    const bool id_order =
+        (c.pos[0] == 0 && c.pos[1] == 1 && c.pos[2] == 2 && c.pos[3] == 3);
+    const auto finish = [&](const std::array<int, 4>& l_can_cur,
+                            const std::array<int, 4>& l_in_cur,
+                            const double* rotated, std::vector<double>& out) {
+        const std::array<int, 4> dims_in{
+            axis_output_dim(l_in_cur[0], config.axis_modes[0]),
+            axis_output_dim(l_in_cur[1], config.axis_modes[1]),
+            axis_output_dim(l_in_cur[2], config.axis_modes[2]),
+            axis_output_dim(l_in_cur[3], config.axis_modes[3]),
+        };
+        out.resize(static_cast<std::size_t>(dims_in[0]) * dims_in[1] * dims_in[2] * dims_in[3]);
+        if (id_order) {
+            apply_ph_transform_to_modes(ph, l_can_cur, m_can, config.prescale, rotated, out.data());
+            return;
+        }
+        apply_ph_transform_to_modes(ph, l_can_cur, m_can, config.prescale, rotated, unrot);
+        const std::array<int, 4> dims_can{
+            axis_output_dim(l_can_cur[0], m_can[0]),
+            axis_output_dim(l_can_cur[1], m_can[1]),
+            axis_output_dim(l_can_cur[2], m_can[2]),
+            axis_output_dim(l_can_cur[3], m_can[3]),
+        };
+        reorder_from_pos_dims(c.pos, dims_in, dims_can, unrot, out.data());
+    };
+    finish(c.l, lr, rotated_r, out_raised);
+    finish(l_low_can, ll, rotated_l, out_lowered);
     return true;
+}
+
+// ===========================================================================
+// Dedicated 1-pass McMurchie-Davidson Hermite evaluator for 2-centre DF
+// integrals (P, unit | Q, unit) (BraKet::xs_xs) at deriv_order = 0, 1, 2.
+//
+// Because each side is a single Gaussian shell (`PA == 0`, `QC == 0`),
+// solid-harmonic functions S_lm have pure degree-l Hermite expansions
+// (all t+u+v < l terms cancel identically by harmonicity nabla^2 S_lm = 0),
+// and nuclear derivatives wrt P or Q act ONLY on R_{t,u,v}(rho, P - Q) as
+// +R_{(t,u,v)+delta} (no l+-1 or l+-2 shell shifting!).
+// ===========================================================================
+
+inline bool is_unit_shell(const md_eri::Shell& s) noexcept
+{
+    return s.l == 0 && s.primitives.size() == 1 &&
+           s.primitives[0].exponent == 0.0 && s.primitives[0].coefficient == 1.0;
+}
+
+struct SingleCenterHermiteEntry {
+    unsigned char row;
+    unsigned char t, u, v;
+    unsigned char sigma_pow;
+    double coef;
+};
+
+struct SingleCenterHermiteShell {
+    int dim_out = 1;
+    std::vector<SingleCenterHermiteEntry> entries;  // bra sign (+1)
+    std::vector<SingleCenterHermiteEntry> ket_entries;  // includes (-1)^(t+u+v)
+    // Unique (t, u, v) slots for two-stage contraction
+    struct TuvSlot {
+        unsigned char t, u, v;
+        unsigned char sigma_pow;
+    };
+    std::vector<TuvSlot> tuv_slots;
+    // Per-(slot, row) sparse list
+    struct RowWeight {
+        unsigned short slot;
+        unsigned char row;
+        double coef;
+    };
+    std::vector<RowWeight> bra_weights;
+    std::vector<RowWeight> ket_weights;
+};
+
+const SingleCenterHermiteShell& single_center_hermite_shell(int l, ShellAxisMode mode)
+{
+    static const auto all_tables = [] {
+        std::array<std::array<SingleCenterHermiteShell, 4>, kGeneralMaxL + 1> tbl{};
+        double e1d[kGeneralMaxL + 1][kGeneralMaxL + 1]{};
+        e1d[0][0] = 1.0;
+        for (int i = 0; i < kGeneralMaxL; ++i) {
+            for (int t = 0; t <= i + 1; ++t) {
+                double val = 0.0;
+                if (t > 0) val += e1d[i][t - 1];
+                if (t + 1 <= i) val += static_cast<double>(t + 1) * e1d[i][t + 1];
+                e1d[i + 1][t] = val;
+            }
+        }
+
+        const auto& ftab = fused_transform_tables();
+        const ShellAxisMode modes[4] = {
+            ShellAxisMode::uniform_cartesian,
+            ShellAxisMode::xl_cartesian,
+            ShellAxisMode::pure_standard,
+            ShellAxisMode::pure_gaussian,
+        };
+        for (int am = 0; am <= kGeneralMaxL; ++am) {
+            const int nc = ncart(am);
+            std::vector<std::array<int, 3>> comps;
+            for (int lx = am; lx >= 0; --lx) {
+                for (int ly = am - lx; ly >= 0; --ly) {
+                    comps.push_back({lx, ly, am - lx - ly});
+                }
+            }
+            for (int mi = 0; mi < 4; ++mi) {
+                const ShellAxisMode m = modes[mi];
+                auto& sh = tbl[static_cast<std::size_t>(am)][static_cast<std::size_t>(mi)];
+                sh.dim_out = axis_output_dim(am, m);
+
+                int slot_of_tuv[kGeneralMaxL + 1][kGeneralMaxL + 1][kGeneralMaxL + 1];
+                for (int a = 0; a <= am; ++a)
+                    for (int b = 0; b <= am; ++b)
+                        for (int c = 0; c <= am; ++c) slot_of_tuv[a][b][c] = -1;
+
+                for (int row = 0; row < sh.dim_out; ++row) {
+                    double acc[kGeneralMaxL + 1][kGeneralMaxL + 1][kGeneralMaxL + 1]{};
+                    for (int c = 0; c < nc; ++c) {
+                        double w = 0.0;
+                        if (m == ShellAxisMode::xl_cartesian) {
+                            w = (row == c) ? 1.0 : 0.0;
+                        } else if (m == ShellAxisMode::uniform_cartesian) {
+                            w = (row == c) ? ftab.corr[static_cast<std::size_t>(am)][static_cast<std::size_t>(c)] : 0.0;
+                        } else if (m == ShellAxisMode::pure_standard) {
+                            w = (am == 0) ? 1.0 : ftab.dense_std[static_cast<std::size_t>(am)][static_cast<std::size_t>(row * nc + c)];
+                        } else {
+                            w = (am == 0) ? 1.0 : ftab.dense_gauss[static_cast<std::size_t>(am)][static_cast<std::size_t>(row * nc + c)];
+                        }
+                        if (w == 0.0) continue;
+                        const int lx = comps[static_cast<std::size_t>(c)][0];
+                        const int ly = comps[static_cast<std::size_t>(c)][1];
+                        const int lz = comps[static_cast<std::size_t>(c)][2];
+                        for (int t = lx & 1; t <= lx; t += 2) {
+                            const double wt = w * e1d[lx][t];
+                            for (int u = ly & 1; u <= ly; u += 2) {
+                                const double wtu = wt * e1d[ly][u];
+                                for (int v = lz & 1; v <= lz; v += 2) {
+                                    acc[t][u][v] += wtu * e1d[lz][v];
+                                }
+                            }
+                        }
+                    }
+                    for (int t = 0; t <= am; ++t) {
+                        for (int u = 0; t + u <= am; ++u) {
+                            for (int v = 0; t + u + v <= am; ++v) {
+                                const double val = acc[t][u][v];
+                                if (std::abs(val) < 1.0e-15) continue;
+                                const auto sp = static_cast<unsigned char>((am + t + u + v) / 2);
+                                int sl = slot_of_tuv[t][u][v];
+                                if (sl < 0) {
+                                    sl = static_cast<int>(sh.tuv_slots.size());
+                                    slot_of_tuv[t][u][v] = sl;
+                                    sh.tuv_slots.push_back({
+                                        static_cast<unsigned char>(t),
+                                        static_cast<unsigned char>(u),
+                                        static_cast<unsigned char>(v),
+                                        sp});
+                                }
+                                const double ksign = (((t + u + v) & 1) != 0) ? -1.0 : 1.0;
+                                sh.bra_weights.push_back({
+                                    static_cast<unsigned short>(sl),
+                                    static_cast<unsigned char>(row),
+                                    val});
+                                sh.ket_weights.push_back({
+                                    static_cast<unsigned short>(sl),
+                                    static_cast<unsigned char>(row),
+                                    ksign * val});
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return tbl;
+    }();
+    return all_tables[static_cast<std::size_t>(l)][static_cast<std::size_t>(mode)];
+}
+
+struct Df2cShiftBlock {
+    int dt, du, dv;
+    double scale;
+    double* dst;
+};
+
+void compute_df_2center_blocks(
+    const QuartetConfig& config,
+    const md_eri::Shell& P,
+    const md_eri::Shell& Q,
+    int deriv_order,
+    const Df2cShiftBlock* blocks,
+    int nblocks)
+{
+    if (nblocks <= 0) return;
+    const auto& shP = single_center_hermite_shell(P.l, config.axis_modes[0]);
+    const auto& shQ = single_center_hermite_shell(Q.l, config.axis_modes[2]);
+    const int dimP = shP.dim_out;
+    const int dimQ = shQ.dim_out;
+    const std::size_t out_size = static_cast<std::size_t>(dimP) * dimQ;
+
+    for (int b = 0; b < nblocks; ++b) {
+        std::fill(blocks[b].dst, blocks[b].dst + out_size, 0.0);
+    }
+
+    // Screen primitives individually (matching build_phmd_pool(P, unit)).
+    struct Prim1c {
+        double exp;
+        double inv_exp;
+        double half_inv;
+        double coef_over_exp;
+    };
+    Prim1c primP[64], primQ[64];
+    std::vector<Prim1c> primP_vec, primQ_vec;
+    Prim1c* p_list = primP;
+    Prim1c* q_list = primQ;
+    int nP = 0, nQ = 0;
+    if (P.primitives.size() > 64) { primP_vec.resize(P.primitives.size()); p_list = primP_vec.data(); }
+    if (Q.primitives.size() > 64) { primQ_vec.resize(Q.primitives.size()); q_list = primQ_vec.data(); }
+    for (const auto& pr : P.primitives) {
+        if (std::abs(pr.coefficient) < config.precision) continue;
+        const double inv = 1.0 / pr.exponent;
+        p_list[nP++] = {pr.exponent, inv, 0.5 * inv, pr.coefficient * inv};
+    }
+    for (const auto& pr : Q.primitives) {
+        if (std::abs(pr.coefficient) < config.precision) continue;
+        const double inv = 1.0 / pr.exponent;
+        q_list[nQ++] = {pr.exponent, inv, 0.5 * inv, pr.coefficient * inv};
+    }
+    if (nP == 0 || nQ == 0) return;
+
+    const bool has_kernel = (config.kernel != nullptr);
+    const bool has_full = (!has_kernel && config.full_scale != 0.0);
+    const bool has_lr = (!has_kernel && config.erf_scale != 0.0 && config.omega > 0.0);
+    if (!has_kernel && !has_full && !has_lr) return;
+
+    const double PQ[3] = {
+        P.center[0] - Q.center[0],
+        P.center[1] - Q.center[1],
+        P.center[2] - Q.center[2],
+    };
+    const double PQ2 = PQ[0] * PQ[0] + PQ[1] * PQ[1] + PQ[2] * PQ[2];
+    const double omega2 = config.omega * config.omega;
+
+    const int L = P.l + Q.l + deriv_order;
+    const int S = L + 1;
+    // Max L for 2c fitting is 7 + 7 = 14 -> S <= 15 -> S^3 <= 3375 doubles (27 KB on stack)
+    double R_buf[18 * 18 * 18];
+    double R_nxt[18 * 18 * 18];
+    auto r_at = [S](int t, int u, int v) {
+        return (t * S + u) * S + v;
+    };
+
+    const int nSlotP = static_cast<int>(shP.tuv_slots.size());
+    const int nSlotQ = static_cast<int>(shQ.tuv_slots.size());
+    double ket_slot_val[128];  // nSlotQ <= (7+1)(7+2)(7+3)/6 = 120
+    double mid_q[128 * 16];    // nSlotP <= 120, dimQ <= 15 (or 36 Cartesian)
+    std::vector<double> mid_q_vec;
+    double* mid_ptr = mid_q;
+    if (static_cast<std::size_t>(nSlotP * dimQ) > 128 * 16) {
+        mid_q_vec.resize(static_cast<std::size_t>(nSlotP * dimQ));
+        mid_ptr = mid_q_vec.data();
+    }
+
+    for (int ip = 0; ip < nP; ++ip) {
+        const auto& pp = p_list[ip];
+        double sigP_pow[kGeneralMaxL + 1];
+        sigP_pow[0] = 1.0;
+        for (int k = 1; k <= P.l; ++k) sigP_pow[k] = sigP_pow[k - 1] * pp.half_inv;
+
+        for (int iq = 0; iq < nQ; ++iq) {
+            const auto& pq = q_list[iq];
+            double sigQ_pow[kGeneralMaxL + 1];
+            sigQ_pow[0] = 1.0;
+            for (int k = 1; k <= Q.l; ++k) sigQ_pow[k] = sigQ_pow[k - 1] * pq.half_inv;
+
+            const double inv_ze = 1.0 / (pp.exp + pq.exp);
+            const double rho = pp.exp * pq.exp * inv_ze;
+            const double T = rho * PQ2;
+            const double base_pref =
+                kTwoPi52 * pp.coef_over_exp * pq.coef_over_exp * std::sqrt(inv_ze);
+
+            double G[20]{};
+            if (has_kernel) {
+                kernel_core_integrals(*config.kernel, rho, T, L, G);
+            } else {
+                double F_tmp[20];
+                if (has_full) {
+                    boys_core_integrals(T, L, F_tmp);
+                    for (int m = 0; m <= L; ++m) G[m] += config.full_scale * F_tmp[m];
+                }
+                if (has_lr) {
+                    const double theta2 = omega2 / (omega2 + rho);
+                    boys_core_integrals(theta2 * T, L, F_tmp);
+                    double s = config.erf_scale * std::sqrt(theta2);
+                    for (int m = 0; m <= L; ++m) {
+                        G[m] += s * F_tmp[m];
+                        s *= theta2;
+                    }
+                }
+            }
+            double fac = base_pref;
+            const double neg2r = -2.0 * rho;
+            for (int m = 0; m <= L; ++m) {
+                G[m] *= fac;
+                fac *= neg2r;
+            }
+
+            // Build 3D Hermite R(t, u, v) for t + u + v <= L.
+            double* cur = R_buf;
+            double* nxt = R_nxt;
+            cur[0] = G[L];
+            for (int n = L - 1; n >= 0; --n) {
+                const int ord = L - n;
+                nxt[0] = G[n];
+                for (int v = 0; v < ord; ++v) {
+                    nxt[r_at(0, 0, v + 1)] =
+                        PQ[2] * cur[r_at(0, 0, v)] + (v > 0 ? v * cur[r_at(0, 0, v - 1)] : 0.0);
+                }
+                for (int u = 0; u < ord; ++u) {
+                    for (int v = 0; u + v < ord; ++v) {
+                        nxt[r_at(0, u + 1, v)] =
+                            PQ[1] * cur[r_at(0, u, v)] + (u > 0 ? u * cur[r_at(0, u - 1, v)] : 0.0);
+                    }
+                }
+                for (int t = 0; t < ord; ++t) {
+                    for (int u = 0; t + u < ord; ++u) {
+                        for (int v = 0; t + u + v < ord; ++v) {
+                            nxt[r_at(t + 1, u, v)] =
+                                PQ[0] * cur[r_at(t, u, v)] + (t > 0 ? t * cur[r_at(t - 1, u, v)] : 0.0);
+                        }
+                    }
+                }
+                std::swap(cur, nxt);
+            }
+
+            // Two-stage contraction per shift block:
+            //   1) ket_slot -> row_Q for each bra slot sp
+            //   2) bra_slot -> (row_P, row_Q)
+            for (int b = 0; b < nblocks; ++b) {
+                const auto& blk = blocks[b];
+                std::memset(mid_ptr, 0, static_cast<std::size_t>(nSlotP * dimQ) * sizeof(double));
+                for (int sp = 0; sp < nSlotP; ++sp) {
+                    const auto& tp = shP.tuv_slots[static_cast<std::size_t>(sp)];
+                    const double wp = sigP_pow[tp.sigma_pow] * blk.scale;
+                    const int bt = tp.t + blk.dt;
+                    const int bu = tp.u + blk.du;
+                    const int bv = tp.v + blk.dv;
+                    for (int sq = 0; sq < nSlotQ; ++sq) {
+                        const auto& tq = shQ.tuv_slots[static_cast<std::size_t>(sq)];
+                        ket_slot_val[sq] =
+                            wp * sigQ_pow[tq.sigma_pow] * cur[r_at(bt + tq.t, bu + tq.u, bv + tq.v)];
+                    }
+                    double* mrow = mid_ptr + sp * dimQ;
+                    for (const auto& kw : shQ.ket_weights) {
+                        mrow[kw.row] += kw.coef * ket_slot_val[kw.slot];
+                    }
+                }
+                double* dst = blk.dst;
+                for (const auto& bw : shP.bra_weights) {
+                    const double c = bw.coef;
+                    const double* mrow = mid_ptr + bw.slot * dimQ;
+                    double* drow = dst + static_cast<std::size_t>(bw.row) * dimQ;
+                    for (int rq = 0; rq < dimQ; ++rq) {
+                        drow[rq] += c * mrow[rq];
+                    }
+                }
+            }
+        }
+    }
 }
 
 }  // namespace
@@ -3472,29 +4445,63 @@ void compute_cartesian_quartet(
     const md_eri::Shell& d,
     double* out)
 {
+    if (is_unit_shell(b) && is_unit_shell(d) && !is_unit_shell(a) && !is_unit_shell(c)) {
+        const Df2cShiftBlock blk{0, 0, 0, config.prescale, out};
+        compute_df_2center_blocks(config, a, c, 0, &blk, 1);
+        return;
+    }
+    const std::array<int, 4> l_arr{a.l, b.l, c.l, d.l};
+    if (use_phmd_quartet(config, l_arr)) {
+        compute_quartet_phmd_d(config, a, b, c, d, out);
+        return;
+    }
+    const std::size_t n_cart =
+        static_cast<std::size_t>(ncart(a.l)) * ncart(b.l) * ncart(c.l) * ncart(d.l);
+    const std::size_t n_out =
+        static_cast<std::size_t>(axis_output_dim(a.l, config.axis_modes[0])) *
+        axis_output_dim(b.l, config.axis_modes[1]) *
+        axis_output_dim(c.l, config.axis_modes[2]) *
+        axis_output_dim(d.l, config.axis_modes[3]);
+    const bool all_uniform =
+        config.axis_modes[0] == ShellAxisMode::uniform_cartesian &&
+        config.axis_modes[1] == ShellAxisMode::uniform_cartesian &&
+        config.axis_modes[2] == ShellAxisMode::uniform_cartesian &&
+        config.axis_modes[3] == ShellAxisMode::uniform_cartesian;
+
     if (config.kernel != nullptr) {
-        compute_quartet_general(*config.kernel, config.precision, a, b, c, d, out);
+        if (all_uniform && config.prescale == 1.0) {
+            compute_quartet_general(*config.kernel, config.precision, a, b, c, d, out);
+            return;
+        }
+        static thread_local std::vector<double> gen_buf;
+        gen_buf.resize(n_cart);
+        compute_quartet_general(*config.kernel, config.precision, a, b, c, d, gen_buf.data());
+        convert_uniform_cart_quartet_to_modes(
+            l_arr, config.axis_modes, config.prescale, gen_buf.data(), out);
         return;
     }
     if (std::max(std::max(a.l, b.l), std::max(c.l, d.l)) > kEngineMaxL) {
         // beyond the optimized kernels: the same operator on the general path
         static thread_local TwoBodyKernel coulomb_kernel;
-        coulomb_kernel.terms.assign(
-            1, config.omega != 0.0 ? KernelTerm{KernelKind::erf_coulomb, 1.0, config.omega}
-                                   : KernelTerm{KernelKind::coulomb, 1.0, 0.0});
-        compute_quartet_general(coulomb_kernel, config.precision, a, b, c, d, out);
+        coulomb_kernel.terms.clear();
+        if (config.full_scale != 0.0) {
+            coulomb_kernel.terms.push_back({KernelKind::coulomb, config.full_scale, 0.0});
+        }
+        if (config.erf_scale != 0.0 && config.omega != 0.0) {
+            coulomb_kernel.terms.push_back({KernelKind::erf_coulomb, config.erf_scale, config.omega});
+        }
+        if (all_uniform && config.prescale == 1.0) {
+            compute_quartet_general(coulomb_kernel, config.precision, a, b, c, d, out);
+            return;
+        }
+        static thread_local std::vector<double> gen_buf;
+        gen_buf.resize(n_cart);
+        compute_quartet_general(coulomb_kernel, config.precision, a, b, c, d, gen_buf.data());
+        convert_uniform_cart_quartet_to_modes(
+            l_arr, config.axis_modes, config.prescale, gen_buf.data(), out);
         return;
     }
-    // The PH+MD value kernels are not range-separation aware, so erf-attenuated integrals go
-    // through Rys.
-    if (config.omega != 0.0) {
-        compute_quartet_rys(config, a, b, c, d, out);
-        return;
-    }
-    if (use_phmd_quartet(config, {a.l, b.l, c.l, d.l})) {
-        compute_quartet_phmd_d(a, b, c, d, config.precision, out);
-        return;
-    }
+    (void)n_out;
     compute_quartet_rys(config, a, b, c, d, out);
 }
 
@@ -3540,10 +4547,16 @@ const double* cartesian_component_corrections(int l)
 
 namespace {
 
-std::array<int, 4> quartet_dims(const std::array<const md_eri::Shell*, 4>& shells)
+std::array<int, 4> quartet_output_dims(
+    const std::array<const md_eri::Shell*, 4>& shells,
+    const std::array<ShellAxisMode, 4>& modes)
 {
-    return {ncart(shells[0]->l), ncart(shells[1]->l),
-            ncart(shells[2]->l), ncart(shells[3]->l)};
+    return {
+        axis_output_dim(shells[0]->l, modes[0]),
+        axis_output_dim(shells[1]->l, modes[1]),
+        axis_output_dim(shells[2]->l, modes[2]),
+        axis_output_dim(shells[3]->l, modes[3]),
+    };
 }
 
 std::size_t dims_size(const std::array<int, 4>& dims)
@@ -3566,7 +4579,7 @@ void compute_shifted_quartet(
     std::array<const md_eri::Shell*, 4> shells,
     std::vector<double>& out)
 {
-    const auto dims = quartet_dims(shells);
+    const auto dims = quartet_output_dims(shells, config.axis_modes);
     out.resize(dims_size(dims));
     compute_cartesian_quartet(
         config, *shells[0], *shells[1], *shells[2], *shells[3], out.data());
@@ -3609,9 +4622,15 @@ void accumulate_folded_shifted_components(
                 const double* s1 = s0 + static_cast<std::size_t>(i1) * src_stride[static_cast<std::size_t>(other[1])];
                 const std::size_t ds2 = dst_stride[static_cast<std::size_t>(other[2])];
                 const std::size_t ss2 = src_stride[static_cast<std::size_t>(other[2])];
-                for (int i2 = 0; i2 < n2; ++i2) {
-                    d1[static_cast<std::size_t>(i2) * ds2] +=
-                        scale * s1[static_cast<std::size_t>(i2) * ss2];
+                if (ds2 == 1u && ss2 == 1u) {
+                    for (int i2 = 0; i2 < n2; ++i2) {
+                        d1[i2] += scale * s1[i2];
+                    }
+                } else {
+                    for (int i2 = 0; i2 < n2; ++i2) {
+                        d1[static_cast<std::size_t>(i2) * ds2] +=
+                            scale * s1[static_cast<std::size_t>(i2) * ss2];
+                    }
                 }
             }
         }
@@ -3652,6 +4671,22 @@ void accumulate_second_derivative_term(
         ss[static_cast<std::size_t>(k)] = src_stride[pos];
     }
     auto inner = [&](std::size_t dbase, std::size_t sbase, double scale) {
+        if (ds[2] == 1u && ss[2] == 1u) {
+            for (int i0 = 0; i0 < n[0]; ++i0) {
+                for (int i1 = 0; i1 < n[1]; ++i1) {
+                    double* __restrict__ d =
+                        derivative + dbase + static_cast<std::size_t>(i0) * ds[0] +
+                        static_cast<std::size_t>(i1) * ds[1];
+                    const double* __restrict__ sp =
+                        shifted + sbase + static_cast<std::size_t>(i0) * ss[0] +
+                        static_cast<std::size_t>(i1) * ss[1];
+                    for (int i2 = 0; i2 < n[2]; ++i2) {
+                        d[i2] += scale * sp[i2];
+                    }
+                }
+            }
+            return;
+        }
         for (int i0 = 0; i0 < n[0]; ++i0) {
             for (int i1 = 0; i1 < n[1]; ++i1) {
                 double* d = derivative + dbase + static_cast<std::size_t>(i0) * ds[0] +
@@ -3726,18 +4761,946 @@ const DerivativeFoldedShiftSource& fold_tables(int l, int axis)
     return cache[ls][as];
 }
 
-// Raised (variant 0, l+1) or lowered (variant 1, l-1) copy of `src`.
+// Raised (variant 0, l+1) or lowered (variant 1, l-1) copy of `src` in the
+// x^l-normalized coefficient convention (N(alpha; l, 0, 0) included).
 void make_shifted_shell(const md_eri::Shell& src, int variant, md_eri::Shell& out)
 {
     out.l = src.l + (variant == 0 ? 1 : -1);
     out.center = src.center;
     out.is_sp = false;
     out.primitives.resize(src.primitives.size());
-    for (std::size_t p = 0; p < src.primitives.size(); ++p) {
-        out.primitives[p].exponent = src.primitives[p].exponent;
-        out.primitives[p].coefficient =
-            src.primitives[p].coefficient * std::sqrt(src.primitives[p].exponent);
+    if (variant == 0) {
+        const double inv_sqrt = 2.0 / std::sqrt(static_cast<double>(2 * src.l + 1));
+        for (std::size_t p = 0; p < src.primitives.size(); ++p) {
+            const double a = src.primitives[p].exponent;
+            out.primitives[p].exponent = a;
+            out.primitives[p].coefficient = src.primitives[p].coefficient * (inv_sqrt * a);
+        }
+    } else {
+        const double half_sqrt = 0.5 * std::sqrt(static_cast<double>(2 * src.l - 1));
+        for (std::size_t p = 0; p < src.primitives.size(); ++p) {
+            out.primitives[p].exponent = src.primitives[p].exponent;
+            out.primitives[p].coefficient = src.primitives[p].coefficient * half_sqrt;
+        }
     }
+}
+
+inline void hadd4_simd_add_to_dst(
+    const Simd& s0, const Simd& s1, const Simd& s2, const Simd& s3,
+    double* __restrict__ dst) noexcept
+{
+#if defined(GTOINT_HAVE_AVX)
+    const __m256d ab01 = _mm256_hadd_pd(m256d_from_simd(s0), m256d_from_simd(s1));
+    const __m256d cd23 = _mm256_hadd_pd(m256d_from_simd(s2), m256d_from_simd(s3));
+    const __m256d sums = _mm256_add_pd(
+        _mm256_permute2f128_pd(ab01, cd23, 0x20),
+        _mm256_permute2f128_pd(ab01, cd23, 0x31));
+    _mm256_storeu_pd(dst, _mm256_add_pd(_mm256_loadu_pd(dst), sums));
+#else
+    dst[0] += hsum(s0);
+    dst[1] += hsum(s1);
+    dst[2] += hsum(s2);
+    dst[3] += hsum(s3);
+#endif
+}
+
+// 1-pass 4-root SIMD Direct Rys first-derivative evaluator: shares Rys
+// roots/weights and 1D recurrences across all active centres and (x, y, z)
+// axes, directly contracting at the unshifted (la, lb, lc, ld) xl_cartesian
+// dimension before fused spherical/Cartesian transformation.
+bool compute_rys_quartet_deriv1_direct_ordered(
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    unsigned eval_mask,
+    std::span<const RysPairWork> bra_pairs,
+    std::span<const RysPairWork> ket_pairs,
+    const std::array<double*, 12>& out)
+{
+    if (eval_mask == 0) return true;
+    const int la = shells[0]->l, lb = shells[1]->l, lc = shells[2]->l, ld = shells[3]->l;
+    const std::array<int, 4> l_arr{la, lb, lc, ld};
+    std::array<int, 4> l_ext = l_arr;
+    int act_centers[4]{};
+    int nact = 0;
+    for (int c = 0; c < 4; ++c) {
+        if ((eval_mask & (1u << c)) != 0) {
+            act_centers[nact++] = c;
+            l_ext[static_cast<std::size_t>(c)] += 1;
+        }
+    }
+    const int max_ext = std::max(std::max(l_ext[0], l_ext[1]), std::max(l_ext[2], l_ext[3]));
+    const int lsum = la + lb + lc + ld;
+    if (max_ext > rys::L_MAX || lsum + 1 > rys::LSUM_MAX) return false;
+
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+    const std::size_t out_size = dims_size(out_dims);
+    const bool has_full = (config.full_scale != 0.0);
+    const bool has_lr = (config.erf_scale != 0.0 && config.omega > 0.0);
+    if (bra_pairs.empty() || ket_pairs.empty() || (!has_full && !has_lr)) {
+        for (int ai = 0; ai < nact; ++ai) {
+            const int c = act_centers[ai];
+            for (int ax = 0; ax < 3; ++ax) {
+                double* p = out[static_cast<std::size_t>(3 * c + ax)];
+                if (p != nullptr) std::fill(p, p + out_size, 0.0);
+            }
+        }
+        return true;
+    }
+
+    const int na = ncart(la), nb = ncart(lb), nc = ncart(lc), nd = ncart(ld);
+    const int nAB = na * nb, nCD = nc * nd;
+    const std::size_t n_cart = static_cast<std::size_t>(nAB) * nCD;
+
+    const int la_e = l_ext[0], lb_e = l_ext[1], lc_e = l_ext[2], ld_e = l_ext[3];
+    const int mmax_e = la_e + lb_e, nmax_e = lc_e + ld_e;
+    const std::size_t ext_axis_size =
+        static_cast<std::size_t>(nmax_e + 1) * (lc_e + 1) * (mmax_e + 1) * (la_e + 1);
+    const int ext_step[4] = {
+        1,
+        la_e + 1,
+        (mmax_e + 1) * (la_e + 1),
+        (lc_e + 1) * (mmax_e + 1) * (la_e + 1),
+    };
+
+    const int ab_stride = (lb + 1) * (la + 1);
+    const int n1d = (ld + 1) * (lc + 1) * ab_stride;
+    constexpr int kMax1D = 7 * 7 * 7 * 7;  // 2401 for l <= 6
+    int ext_of_base[kMax1D];
+    unsigned char pow_of_base[4][kMax1D];
+    for (int p3 = 0; p3 <= ld; ++p3) {
+        for (int p2 = 0; p2 <= lc; ++p2) {
+            for (int p1 = 0; p1 <= lb; ++p1) {
+                for (int p0 = 0; p0 <= la; ++p0) {
+                    const int idx = ((p3 * (lc + 1) + p2) * (lb + 1) + p1) * (la + 1) + p0;
+                    ext_of_base[idx] =
+                        p3 * ext_step[3] + p2 * ext_step[2] + p1 * ext_step[1] + p0;
+                    pow_of_base[0][idx] = static_cast<unsigned char>(p0);
+                    pow_of_base[1][idx] = static_cast<unsigned char>(p1);
+                    pow_of_base[2][idx] = static_cast<unsigned char>(p2);
+                    pow_of_base[3][idx] = static_cast<unsigned char>(p3);
+                }
+            }
+        }
+    }
+
+    constexpr int kMaxPairCart = 28 * 28;  // 784 for l <= 6
+    unsigned short ab_x[kMaxPairCart], ab_y[kMaxPairCart], ab_z[kMaxPairCart];
+    for (int ia = 0; ia < na; ++ia) {
+        const auto& ca = cart_component(la, ia);
+        for (int ib = 0; ib < nb; ++ib) {
+            const auto& cb = cart_component(lb, ib);
+            const int ab = ia * nb + ib;
+            ab_x[ab] = static_cast<unsigned short>(cb.lx * (la + 1) + ca.lx);
+            ab_y[ab] = static_cast<unsigned short>(cb.ly * (la + 1) + ca.ly);
+            ab_z[ab] = static_cast<unsigned short>(cb.lz * (la + 1) + ca.lz);
+        }
+    }
+    unsigned short cd_x[kMaxPairCart], cd_y[kMaxPairCart], cd_z[kMaxPairCart];
+    for (int ic = 0; ic < nc; ++ic) {
+        const auto& cc = cart_component(lc, ic);
+        for (int id = 0; id < nd; ++id) {
+            const auto& cdv = cart_component(ld, id);
+            const int cd = ic * nd + id;
+            cd_x[cd] = static_cast<unsigned short>((cdv.lx * (lc + 1) + cc.lx) * ab_stride);
+            cd_y[cd] = static_cast<unsigned short>((cdv.ly * (lc + 1) + cc.ly) * ab_stride);
+            cd_z[cd] = static_cast<unsigned short>((cdv.lz * (lc + 1) + cc.lz) * ab_stride);
+        }
+    }
+
+    const DirectRysFrame frame = prepare_direct_frame_global(
+        shells[0]->center.data(), shells[1]->center.data(),
+        shells[2]->center.data(), shells[3]->center.data());
+    auto& bra_prep = direct_rys_bra_buffer();
+    auto& ket_prep = direct_rys_ket_buffer();
+    prepare_direct_pairs_in_frame(
+        frame, bra_pairs.data(), static_cast<int>(bra_pairs.size()), frame.bra_second, bra_prep);
+    prepare_direct_pairs_in_frame(
+        frame, ket_pairs.data(), static_cast<int>(ket_pairs.size()), frame.ket_second, ket_prep);
+
+    auto& ext_x = direct_rys_axis_x_buffer();
+    auto& ext_y = direct_rys_axis_y_buffer();
+    auto& ext_z = direct_rys_axis_z_buffer();
+    ext_x.resize(ext_axis_size);
+    ext_y.resize(ext_axis_size);
+    ext_z.resize(ext_axis_size);
+
+    static thread_local std::vector<Simd> slice_buf;
+    slice_buf.resize(static_cast<std::size_t>(3 + 3 * nact) * n1d);
+    Simd* B_slice[3] = {
+        slice_buf.data() + 0 * n1d,
+        slice_buf.data() + 1 * n1d,
+        slice_buf.data() + 2 * n1d,
+    };
+    Simd* D1_slice[4][3]{};
+    for (int ai = 0; ai < nact; ++ai) {
+        for (int ax = 0; ax < 3; ++ax) {
+            D1_slice[ai][ax] =
+                slice_buf.data() + static_cast<std::size_t>(3 + 3 * ai + ax) * n1d;
+        }
+    }
+
+    static thread_local std::vector<double> cart_acc;
+    cart_acc.assign(static_cast<std::size_t>(3 * nact) * n_cart, 0.0);
+
+    const int nroots = (lsum + 1) / 2 + 1;
+    const double omega2 = config.omega * config.omega;
+    const Simd one(1.0);
+    const Simd zero(0.0);
+    const int n_bra = static_cast<int>(bra_prep.size());
+    const int n_ket = static_cast<int>(ket_prep.size());
+
+    for (int ibp = 0; ibp < n_bra; ++ibp) {
+        const auto& bp = bra_prep[static_cast<std::size_t>(ibp)];
+        const Simd v_bp_half_inv(bp.half_inv);
+        const Simd v_bp_m2x(bp.minus_second[0]);
+        const Simd v_bp_m2y(bp.minus_second[1]);
+        const Simd v_bp_m2z(bp.minus_second[2]);
+
+        for (int ikp = 0; ikp < n_ket; ++ikp) {
+            const auto& kp = ket_prep[static_cast<std::size_t>(ikp)];
+            const double alpha[4] = {bp.ex1, bp.ex2, kp.ex1, kp.ex2};
+            const double pqx = bp.center[0] - kp.center[0];
+            const double pqy = bp.center[1] - kp.center[1];
+            const double pqz = bp.center[2] - kp.center[2];
+            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
+            const double rho = bp.zeta * kp.zeta * ex41;
+            const double base_pref = kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
+            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
+
+            alignas(64) double all_t2[2 * rys::N_RYS_MAX + 4];
+            alignas(64) double all_prefW[2 * rys::N_RYS_MAX + 4];
+            int total_roots = 0;
+            if (has_full) {
+                rys::roots_weights(nroots, T, all_t2 + total_roots, all_prefW + total_roots);
+                const double fp = config.full_scale * base_pref;
+                for (int r = 0; r < nroots; ++r) all_prefW[total_roots + r] *= fp;
+                total_roots += nroots;
+            }
+            if (has_lr) {
+                const double theta2 = omega2 / (omega2 + rho);
+                rys::roots_weights(nroots, theta2 * T, all_t2 + total_roots, all_prefW + total_roots);
+                const double lp = config.erf_scale * std::sqrt(theta2) * base_pref;
+                for (int r = 0; r < nroots; ++r) {
+                    all_t2[total_roots + r] *= theta2;
+                    all_prefW[total_roots + r] *= lp;
+                }
+                total_roots += nroots;
+            }
+            const int nbatches = (total_roots + 3) / 4;
+            for (int r = total_roots; r < nbatches * 4; ++r) {
+                all_t2[r] = 0.0;
+                all_prefW[r] = 0.0;
+            }
+
+            const Simd v_ex41h(0.5 * ex41);
+            const Simd v_k_half_inv(kp.half_inv);
+            const Simd v_b10t(bp.zeta * kp.half_inv * ex41);
+            const Simd v_bp01t(kp.zeta * bp.half_inv * ex41);
+            const Simd v_k_m2x(kp.minus_second[0]);
+            const Simd v_k_m2y(kp.minus_second[1]);
+            const Simd v_k_m2z(kp.minus_second[2]);
+            const Simd v_cx(bp.zeta * pqx * ex41);
+            const Simd v_cy(bp.zeta * pqy * ex41);
+            const Simd v_cz(bp.zeta * pqz * ex41);
+            const Simd v_cpx(kp.zeta * pqx * ex41);
+            const Simd v_cpy(kp.zeta * pqy * ex41);
+            const Simd v_cpz(kp.zeta * pqz * ex41);
+
+            for (int b = 0; b < nbatches; ++b) {
+                const Simd v_tr = load_simd(all_t2 + 4 * b);
+                const Simd v_seed = load_simd(all_prefW + 4 * b);
+                const Simd v_b00 = v_ex41h * v_tr;
+                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
+                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
+
+                build_direct_rys_axis_simd_seeded(
+                    la_e, lb_e, lc_e, ld_e, one,
+                    v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                    v_b10, v_b00, v_bp01, frame.CD[0], frame.AB[0], ext_x.data());
+                build_direct_rys_axis_simd_seeded(
+                    la_e, lb_e, lc_e, ld_e, one,
+                    v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                    v_b10, v_b00, v_bp01, frame.CD[1], frame.AB[1], ext_y.data());
+                build_direct_rys_axis_simd_seeded(
+                    la_e, lb_e, lc_e, ld_e, v_seed,
+                    v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                    v_b10, v_b00, v_bp01, frame.CD[2], frame.AB[2], ext_z.data());
+
+                const Simd* ext_ptrs[3] = {ext_x.data(), ext_y.data(), ext_z.data()};
+                for (int ax = 0; ax < 3; ++ax) {
+                    const Simd* __restrict__ ie = ext_ptrs[ax];
+                    Simd* __restrict__ bs = B_slice[ax];
+                    for (int idx = 0; idx < n1d; ++idx) {
+                        bs[idx] = ie[ext_of_base[idx]];
+                    }
+                    for (int ai = 0; ai < nact; ++ai) {
+                        const int c = act_centers[ai];
+                        const int step = ext_step[c];
+                        const double two_a = 2.0 * alpha[c];
+                        const unsigned char* __restrict__ pw = pow_of_base[c];
+                        Simd* __restrict__ d1 = D1_slice[ai][ax];
+                        for (int idx = 0; idx < n1d; ++idx) {
+                            const int e = ext_of_base[idx];
+                            const int p = pw[idx];
+                            const Simd up = two_a * ie[e + step];
+                            d1[idx] = (p > 0) ? (up - static_cast<double>(p) * ie[e - step]) : up;
+                        }
+                    }
+                    (void)zero;
+                }
+
+                for (int ab = 0; ab < nAB; ++ab) {
+                    const int bx_off = ab_x[ab];
+                    const int by_off = ab_y[ab];
+                    const int bz_off = ab_z[ab];
+                    const Simd* __restrict__ bx_p = B_slice[0] + bx_off;
+                    const Simd* __restrict__ by_p = B_slice[1] + by_off;
+                    const Simd* __restrict__ bz_p = B_slice[2] + bz_off;
+                    const std::size_t row_off = static_cast<std::size_t>(ab) * nCD;
+
+                    int cd = 0;
+                    for (; cd + 4 <= nCD; cd += 4) {
+                        const auto kx0 = cd_x[cd + 0], ky0 = cd_y[cd + 0], kz0 = cd_z[cd + 0];
+                        const auto kx1 = cd_x[cd + 1], ky1 = cd_y[cd + 1], kz1 = cd_z[cd + 1];
+                        const auto kx2 = cd_x[cd + 2], ky2 = cd_y[cd + 2], kz2 = cd_z[cd + 2];
+                        const auto kx3 = cd_x[cd + 3], ky3 = cd_y[cd + 3], kz3 = cd_z[cd + 3];
+
+                        const Simd yz0 = by_p[ky0] * bz_p[kz0];
+                        const Simd yz1 = by_p[ky1] * bz_p[kz1];
+                        const Simd yz2 = by_p[ky2] * bz_p[kz2];
+                        const Simd yz3 = by_p[ky3] * bz_p[kz3];
+
+                        const Simd xz0 = bx_p[kx0] * bz_p[kz0];
+                        const Simd xz1 = bx_p[kx1] * bz_p[kz1];
+                        const Simd xz2 = bx_p[kx2] * bz_p[kz2];
+                        const Simd xz3 = bx_p[kx3] * bz_p[kz3];
+
+                        const Simd xy0 = bx_p[kx0] * by_p[ky0];
+                        const Simd xy1 = bx_p[kx1] * by_p[ky1];
+                        const Simd xy2 = bx_p[kx2] * by_p[ky2];
+                        const Simd xy3 = bx_p[kx3] * by_p[ky3];
+
+                        for (int ai = 0; ai < nact; ++ai) {
+                            const Simd* __restrict__ d1x = D1_slice[ai][0] + bx_off;
+                            const Simd* __restrict__ d1y = D1_slice[ai][1] + by_off;
+                            const Simd* __restrict__ d1z = D1_slice[ai][2] + bz_off;
+                            double* __restrict__ dst_base =
+                                cart_acc.data() + static_cast<std::size_t>(3 * ai) * n_cart + row_off + cd;
+                            hadd4_simd_add_to_dst(
+                                d1x[kx0] * yz0, d1x[kx1] * yz1, d1x[kx2] * yz2, d1x[kx3] * yz3,
+                                dst_base);
+                            hadd4_simd_add_to_dst(
+                                d1y[ky0] * xz0, d1y[ky1] * xz1, d1y[ky2] * xz2, d1y[ky3] * xz3,
+                                dst_base + n_cart);
+                            hadd4_simd_add_to_dst(
+                                d1z[kz0] * xy0, d1z[kz1] * xy1, d1z[kz2] * xy2, d1z[kz3] * xy3,
+                                dst_base + 2 * n_cart);
+                        }
+                    }
+                    for (; cd < nCD; ++cd) {
+                        const auto kx = cd_x[cd], ky = cd_y[cd], kz = cd_z[cd];
+                        const Simd yz = by_p[ky] * bz_p[kz];
+                        const Simd xz = bx_p[kx] * bz_p[kz];
+                        const Simd xy = bx_p[kx] * by_p[ky];
+                        for (int ai = 0; ai < nact; ++ai) {
+                            double* __restrict__ dst_base =
+                                cart_acc.data() + static_cast<std::size_t>(3 * ai) * n_cart + row_off + cd;
+                            dst_base[0] += hsum(D1_slice[ai][0][bx_off + kx] * yz);
+                            dst_base[n_cart] += hsum(D1_slice[ai][1][by_off + ky] * xz);
+                            dst_base[2 * n_cart] += hsum(D1_slice[ai][2][bz_off + kz] * xy);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (int ai = 0; ai < nact; ++ai) {
+        const int c = act_centers[ai];
+        for (int ax = 0; ax < 3; ++ax) {
+            double* dst = out[static_cast<std::size_t>(3 * c + ax)];
+            if (dst == nullptr) continue;
+            apply_global_xl_transform_to_modes(
+                l_arr, config.axis_modes, config.prescale,
+                cart_acc.data() + static_cast<std::size_t>(3 * ai + ax) * n_cart, dst);
+        }
+    }
+    return true;
+}
+
+// 1-pass 4-root SIMD Direct Rys second-derivative (Hessian) evaluator.
+bool compute_rys_quartet_deriv2_direct_ordered(
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    unsigned eval_mask,
+    std::span<const RysPairWork> bra_pairs,
+    std::span<const RysPairWork> ket_pairs,
+    const std::array<double*, 144>& out)
+{
+    if (eval_mask == 0) return true;
+    const int la = shells[0]->l, lb = shells[1]->l, lc = shells[2]->l, ld = shells[3]->l;
+    const std::array<int, 4> l_arr{la, lb, lc, ld};
+    std::array<int, 4> l_ext = l_arr;
+    int act_centers[4]{};
+    int ai_of_center[4] = {-1, -1, -1, -1};
+    int nact = 0;
+    for (int c = 0; c < 4; ++c) {
+        if ((eval_mask & (1u << c)) != 0) {
+            ai_of_center[c] = nact;
+            act_centers[nact++] = c;
+            l_ext[static_cast<std::size_t>(c)] += 2;
+        }
+    }
+    const int max_ext = std::max(std::max(l_ext[0], l_ext[1]), std::max(l_ext[2], l_ext[3]));
+    const int lsum = la + lb + lc + ld;
+    if (max_ext > rys::L_MAX || lsum + 2 > rys::LSUM_MAX) return false;
+
+    struct BlockSpec {
+        int ai;
+        int ax_i;
+        int aj;
+        int ax_j;
+        int pair_slot;
+        double* out_ptr;
+    };
+    int pair_slot_table[4][4]{};
+    int npair = 0;
+    for (int a = 0; a < nact; ++a) {
+        for (int b = a + 1; b < nact; ++b) {
+            pair_slot_table[a][b] = npair++;
+        }
+    }
+    BlockSpec blocks[78]{};
+    int nblocks = 0;
+    for (int X = 0; X < 4; ++X) {
+        if ((eval_mask & (1u << X)) == 0) continue;
+        for (int Y = X; Y < 4; ++Y) {
+            if ((eval_mask & (1u << Y)) == 0) continue;
+            const bool same = (X == Y);
+            const int ai = ai_of_center[X];
+            const int aj = ai_of_center[Y];
+            const int ps = same ? -1 : pair_slot_table[ai][aj];
+            for (int i = 0; i < 3; ++i) {
+                for (int j = same ? i : 0; j < 3; ++j) {
+                    double* p = out[static_cast<std::size_t>((3 * X + i) * 12 + (3 * Y + j))];
+                    if (p == nullptr) continue;
+                    blocks[nblocks++] = {ai, i, aj, j, ps, p};
+                }
+            }
+        }
+    }
+
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+    const std::size_t out_size = dims_size(out_dims);
+    const bool has_full = (config.full_scale != 0.0);
+    const bool has_lr = (config.erf_scale != 0.0 && config.omega > 0.0);
+    if (bra_pairs.empty() || ket_pairs.empty() || (!has_full && !has_lr)) {
+        for (int b = 0; b < nblocks; ++b) {
+            std::fill(blocks[b].out_ptr, blocks[b].out_ptr + out_size, 0.0);
+        }
+        return true;
+    }
+
+    const int na = ncart(la), nb = ncart(lb), nc = ncart(lc), nd = ncart(ld);
+    const int nAB = na * nb, nCD = nc * nd;
+    const std::size_t n_cart = static_cast<std::size_t>(nAB) * nCD;
+
+    const int la_e = l_ext[0], lb_e = l_ext[1], lc_e = l_ext[2], ld_e = l_ext[3];
+    const int mmax_e = la_e + lb_e, nmax_e = lc_e + ld_e;
+    const std::size_t ext_axis_size =
+        static_cast<std::size_t>(nmax_e + 1) * (lc_e + 1) * (mmax_e + 1) * (la_e + 1);
+    const int ext_step[4] = {
+        1,
+        la_e + 1,
+        (mmax_e + 1) * (la_e + 1),
+        (lc_e + 1) * (mmax_e + 1) * (la_e + 1),
+    };
+
+    const int ab_stride = (lb + 1) * (la + 1);
+    const int n1d = (ld + 1) * (lc + 1) * ab_stride;
+    constexpr int kMax1D = 7 * 7 * 7 * 7;
+    int ext_of_base[kMax1D];
+    unsigned char pow_of_base[4][kMax1D];
+    for (int p3 = 0; p3 <= ld; ++p3) {
+        for (int p2 = 0; p2 <= lc; ++p2) {
+            for (int p1 = 0; p1 <= lb; ++p1) {
+                for (int p0 = 0; p0 <= la; ++p0) {
+                    const int idx = ((p3 * (lc + 1) + p2) * (lb + 1) + p1) * (la + 1) + p0;
+                    ext_of_base[idx] =
+                        p3 * ext_step[3] + p2 * ext_step[2] + p1 * ext_step[1] + p0;
+                    pow_of_base[0][idx] = static_cast<unsigned char>(p0);
+                    pow_of_base[1][idx] = static_cast<unsigned char>(p1);
+                    pow_of_base[2][idx] = static_cast<unsigned char>(p2);
+                    pow_of_base[3][idx] = static_cast<unsigned char>(p3);
+                }
+            }
+        }
+    }
+
+    constexpr int kMaxPairCart = 28 * 28;
+    unsigned short ab_ax[3][kMaxPairCart];
+    for (int ia = 0; ia < na; ++ia) {
+        const auto& ca = cart_component(la, ia);
+        for (int ib = 0; ib < nb; ++ib) {
+            const auto& cb = cart_component(lb, ib);
+            const int ab = ia * nb + ib;
+            ab_ax[0][ab] = static_cast<unsigned short>(cb.lx * (la + 1) + ca.lx);
+            ab_ax[1][ab] = static_cast<unsigned short>(cb.ly * (la + 1) + ca.ly);
+            ab_ax[2][ab] = static_cast<unsigned short>(cb.lz * (la + 1) + ca.lz);
+        }
+    }
+    unsigned short cd_ax[3][kMaxPairCart];
+    for (int ic = 0; ic < nc; ++ic) {
+        const auto& cc = cart_component(lc, ic);
+        for (int id = 0; id < nd; ++id) {
+            const auto& cdv = cart_component(ld, id);
+            const int cd = ic * nd + id;
+            cd_ax[0][cd] = static_cast<unsigned short>((cdv.lx * (lc + 1) + cc.lx) * ab_stride);
+            cd_ax[1][cd] = static_cast<unsigned short>((cdv.ly * (lc + 1) + cc.ly) * ab_stride);
+            cd_ax[2][cd] = static_cast<unsigned short>((cdv.lz * (lc + 1) + cc.lz) * ab_stride);
+        }
+    }
+
+    const DirectRysFrame frame = prepare_direct_frame_global(
+        shells[0]->center.data(), shells[1]->center.data(),
+        shells[2]->center.data(), shells[3]->center.data());
+    auto& bra_prep = direct_rys_bra_buffer();
+    auto& ket_prep = direct_rys_ket_buffer();
+    prepare_direct_pairs_in_frame(
+        frame, bra_pairs.data(), static_cast<int>(bra_pairs.size()), frame.bra_second, bra_prep);
+    prepare_direct_pairs_in_frame(
+        frame, ket_pairs.data(), static_cast<int>(ket_pairs.size()), frame.ket_second, ket_prep);
+
+    auto& ext_x = direct_rys_axis_x_buffer();
+    auto& ext_y = direct_rys_axis_y_buffer();
+    auto& ext_z = direct_rys_axis_z_buffer();
+    ext_x.resize(ext_axis_size);
+    ext_y.resize(ext_axis_size);
+    ext_z.resize(ext_axis_size);
+
+    const int n_slices = 3 + 3 * nact + 3 * nact + 3 * npair;
+    static thread_local std::vector<Simd> slice_buf;
+    slice_buf.resize(static_cast<std::size_t>(n_slices) * n1d);
+    int sl_cur = 0;
+    Simd* B_slice[3]{};
+    for (int ax = 0; ax < 3; ++ax) B_slice[ax] = slice_buf.data() + static_cast<std::size_t>(sl_cur++) * n1d;
+    Simd* D1_slice[4][3]{};
+    for (int ai = 0; ai < nact; ++ai) {
+        for (int ax = 0; ax < 3; ++ax) {
+            D1_slice[ai][ax] = slice_buf.data() + static_cast<std::size_t>(sl_cur++) * n1d;
+        }
+    }
+    Simd* D2_same_slice[4][3]{};
+    for (int ai = 0; ai < nact; ++ai) {
+        for (int ax = 0; ax < 3; ++ax) {
+            D2_same_slice[ai][ax] = slice_buf.data() + static_cast<std::size_t>(sl_cur++) * n1d;
+        }
+    }
+    Simd* D2_pair_slice[6][3]{};
+    for (int ps = 0; ps < npair; ++ps) {
+        for (int ax = 0; ax < 3; ++ax) {
+            D2_pair_slice[ps][ax] = slice_buf.data() + static_cast<std::size_t>(sl_cur++) * n1d;
+        }
+    }
+
+    static thread_local std::vector<double> cart_acc;
+    cart_acc.assign(static_cast<std::size_t>(nblocks) * n_cart, 0.0);
+
+    const int nroots = (lsum + 2) / 2 + 1;
+    const double omega2 = config.omega * config.omega;
+    const Simd one(1.0);
+    const int n_bra = static_cast<int>(bra_prep.size());
+    const int n_ket = static_cast<int>(ket_prep.size());
+
+    for (int ibp = 0; ibp < n_bra; ++ibp) {
+        const auto& bp = bra_prep[static_cast<std::size_t>(ibp)];
+        const Simd v_bp_half_inv(bp.half_inv);
+        const Simd v_bp_m2x(bp.minus_second[0]);
+        const Simd v_bp_m2y(bp.minus_second[1]);
+        const Simd v_bp_m2z(bp.minus_second[2]);
+
+        for (int ikp = 0; ikp < n_ket; ++ikp) {
+            const auto& kp = ket_prep[static_cast<std::size_t>(ikp)];
+            const double alpha[4] = {bp.ex1, bp.ex2, kp.ex1, kp.ex2};
+            const double pqx = bp.center[0] - kp.center[0];
+            const double pqy = bp.center[1] - kp.center[1];
+            const double pqz = bp.center[2] - kp.center[2];
+            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
+            const double rho = bp.zeta * kp.zeta * ex41;
+            const double base_pref = kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
+            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
+
+            alignas(64) double all_t2[2 * rys::N_RYS_MAX + 4];
+            alignas(64) double all_prefW[2 * rys::N_RYS_MAX + 4];
+            int total_roots = 0;
+            if (has_full) {
+                rys::roots_weights(nroots, T, all_t2 + total_roots, all_prefW + total_roots);
+                const double fp = config.full_scale * base_pref;
+                for (int r = 0; r < nroots; ++r) all_prefW[total_roots + r] *= fp;
+                total_roots += nroots;
+            }
+            if (has_lr) {
+                const double theta2 = omega2 / (omega2 + rho);
+                rys::roots_weights(nroots, theta2 * T, all_t2 + total_roots, all_prefW + total_roots);
+                const double lp = config.erf_scale * std::sqrt(theta2) * base_pref;
+                for (int r = 0; r < nroots; ++r) {
+                    all_t2[total_roots + r] *= theta2;
+                    all_prefW[total_roots + r] *= lp;
+                }
+                total_roots += nroots;
+            }
+            const int nbatches = (total_roots + 3) / 4;
+            for (int r = total_roots; r < nbatches * 4; ++r) {
+                all_t2[r] = 0.0;
+                all_prefW[r] = 0.0;
+            }
+
+            const Simd v_ex41h(0.5 * ex41);
+            const Simd v_k_half_inv(kp.half_inv);
+            const Simd v_b10t(bp.zeta * kp.half_inv * ex41);
+            const Simd v_bp01t(kp.zeta * bp.half_inv * ex41);
+            const Simd v_k_m2x(kp.minus_second[0]);
+            const Simd v_k_m2y(kp.minus_second[1]);
+            const Simd v_k_m2z(kp.minus_second[2]);
+            const Simd v_cx(bp.zeta * pqx * ex41);
+            const Simd v_cy(bp.zeta * pqy * ex41);
+            const Simd v_cz(bp.zeta * pqz * ex41);
+            const Simd v_cpx(kp.zeta * pqx * ex41);
+            const Simd v_cpy(kp.zeta * pqy * ex41);
+            const Simd v_cpz(kp.zeta * pqz * ex41);
+
+            for (int b = 0; b < nbatches; ++b) {
+                const Simd v_tr = load_simd(all_t2 + 4 * b);
+                const Simd v_seed = load_simd(all_prefW + 4 * b);
+                const Simd v_b00 = v_ex41h * v_tr;
+                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
+                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
+
+                build_direct_rys_axis_simd_seeded(
+                    la_e, lb_e, lc_e, ld_e, one,
+                    v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                    v_b10, v_b00, v_bp01, frame.CD[0], frame.AB[0], ext_x.data());
+                build_direct_rys_axis_simd_seeded(
+                    la_e, lb_e, lc_e, ld_e, one,
+                    v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                    v_b10, v_b00, v_bp01, frame.CD[1], frame.AB[1], ext_y.data());
+                build_direct_rys_axis_simd_seeded(
+                    la_e, lb_e, lc_e, ld_e, v_seed,
+                    v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                    v_b10, v_b00, v_bp01, frame.CD[2], frame.AB[2], ext_z.data());
+
+                const Simd* ext_ptrs[3] = {ext_x.data(), ext_y.data(), ext_z.data()};
+                for (int ax = 0; ax < 3; ++ax) {
+                    const Simd* __restrict__ ie = ext_ptrs[ax];
+                    Simd* __restrict__ bs = B_slice[ax];
+                    for (int idx = 0; idx < n1d; ++idx) {
+                        bs[idx] = ie[ext_of_base[idx]];
+                    }
+                    for (int ai = 0; ai < nact; ++ai) {
+                        const int c = act_centers[ai];
+                        const int step = ext_step[c];
+                        const double a_c = alpha[c];
+                        const double two_a = 2.0 * a_c;
+                        const double four_a2 = 4.0 * a_c * a_c;
+                        const unsigned char* __restrict__ pw = pow_of_base[c];
+                        Simd* __restrict__ d1 = D1_slice[ai][ax];
+                        Simd* __restrict__ d2 = D2_same_slice[ai][ax];
+                        for (int idx = 0; idx < n1d; ++idx) {
+                            const int e = ext_of_base[idx];
+                            const int p = pw[idx];
+                            const Simd up1 = two_a * ie[e + step];
+                            d1[idx] = (p > 0) ? (up1 - static_cast<double>(p) * ie[e - step]) : up1;
+                            Simd v2 = four_a2 * ie[e + 2 * step] -
+                                      (two_a * static_cast<double>(2 * p + 1)) * ie[e];
+                            if (p >= 2) {
+                                v2 += static_cast<double>(p * (p - 1)) * ie[e - 2 * step];
+                            }
+                            d2[idx] = v2;
+                        }
+                    }
+                    int ps = 0;
+                    for (int ai = 0; ai < nact; ++ai) {
+                        for (int aj = ai + 1; aj < nact; ++aj, ++ps) {
+                            const int cX = act_centers[ai];
+                            const int cY = act_centers[aj];
+                            const int sX = ext_step[cX];
+                            const int sY = ext_step[cY];
+                            const double two_aX = 2.0 * alpha[cX];
+                            const double two_aY = 2.0 * alpha[cY];
+                            const double four_aXY = two_aX * two_aY;
+                            const unsigned char* __restrict__ pwX = pow_of_base[cX];
+                            const unsigned char* __restrict__ pwY = pow_of_base[cY];
+                            Simd* __restrict__ d2p = D2_pair_slice[ps][ax];
+                            for (int idx = 0; idx < n1d; ++idx) {
+                                const int e = ext_of_base[idx];
+                                const int pX = pwX[idx];
+                                const int pY = pwY[idx];
+                                Simd v = four_aXY * ie[e + sX + sY];
+                                if (pY > 0) v -= (two_aX * static_cast<double>(pY)) * ie[e + sX - sY];
+                                if (pX > 0) v -= (two_aY * static_cast<double>(pX)) * ie[e - sX + sY];
+                                if (pX > 0 && pY > 0) {
+                                    v += static_cast<double>(pX * pY) * ie[e - sX - sY];
+                                }
+                                d2p[idx] = v;
+                            }
+                        }
+                    }
+                }
+
+                for (int ab = 0; ab < nAB; ++ab) {
+                    const int b_off[3] = {ab_ax[0][ab], ab_ax[1][ab], ab_ax[2][ab]};
+                    const Simd* __restrict__ bx_p = B_slice[0] + b_off[0];
+                    const Simd* __restrict__ by_p = B_slice[1] + b_off[1];
+                    const Simd* __restrict__ bz_p = B_slice[2] + b_off[2];
+                    const std::size_t row_off = static_cast<std::size_t>(ab) * nCD;
+
+                    int cd = 0;
+                    for (; cd + 4 <= nCD; cd += 4) {
+                        unsigned short k_off[3][4];
+                        for (int ax = 0; ax < 3; ++ax) {
+                            for (int u = 0; u < 4; ++u) k_off[ax][u] = cd_ax[ax][cd + u];
+                        }
+                        const Simd bv[3][4] = {
+                            {bx_p[k_off[0][0]], bx_p[k_off[0][1]], bx_p[k_off[0][2]], bx_p[k_off[0][3]]},
+                            {by_p[k_off[1][0]], by_p[k_off[1][1]], by_p[k_off[1][2]], by_p[k_off[1][3]]},
+                            {bz_p[k_off[2][0]], bz_p[k_off[2][1]], bz_p[k_off[2][2]], bz_p[k_off[2][3]]},
+                        };
+                        const Simd pair_b[3][4] = {
+                            {bv[1][0] * bv[2][0], bv[1][1] * bv[2][1], bv[1][2] * bv[2][2], bv[1][3] * bv[2][3]},
+                            {bv[0][0] * bv[2][0], bv[0][1] * bv[2][1], bv[0][2] * bv[2][2], bv[0][3] * bv[2][3]},
+                            {bv[0][0] * bv[1][0], bv[0][1] * bv[1][1], bv[0][2] * bv[1][2], bv[0][3] * bv[1][3]},
+                        };
+
+                        for (int blk = 0; blk < nblocks; ++blk) {
+                            const auto& sp = blocks[blk];
+                            double* __restrict__ dst =
+                                cart_acc.data() + static_cast<std::size_t>(blk) * n_cart + row_off + cd;
+                            if (sp.ax_i == sp.ax_j) {
+                                const int mu = sp.ax_i;
+                                const Simd* __restrict__ d2 =
+                                    ((sp.ai == sp.aj) ? D2_same_slice[sp.ai][mu]
+                                                      : D2_pair_slice[sp.pair_slot][mu]) + b_off[mu];
+                                hadd4_simd_add_to_dst(
+                                    d2[k_off[mu][0]] * pair_b[mu][0],
+                                    d2[k_off[mu][1]] * pair_b[mu][1],
+                                    d2[k_off[mu][2]] * pair_b[mu][2],
+                                    d2[k_off[mu][3]] * pair_b[mu][3], dst);
+                            } else {
+                                const int ax_i = sp.ax_i, ax_j = sp.ax_j;
+                                const int ax_o = 3 - ax_i - ax_j;
+                                const Simd* __restrict__ d1i = D1_slice[sp.ai][ax_i] + b_off[ax_i];
+                                const Simd* __restrict__ d1j = D1_slice[sp.aj][ax_j] + b_off[ax_j];
+                                hadd4_simd_add_to_dst(
+                                    (d1i[k_off[ax_i][0]] * d1j[k_off[ax_j][0]]) * bv[ax_o][0],
+                                    (d1i[k_off[ax_i][1]] * d1j[k_off[ax_j][1]]) * bv[ax_o][1],
+                                    (d1i[k_off[ax_i][2]] * d1j[k_off[ax_j][2]]) * bv[ax_o][2],
+                                    (d1i[k_off[ax_i][3]] * d1j[k_off[ax_j][3]]) * bv[ax_o][3], dst);
+                            }
+                        }
+                    }
+                    for (; cd < nCD; ++cd) {
+                        const unsigned short k_off[3] = {cd_ax[0][cd], cd_ax[1][cd], cd_ax[2][cd]};
+                        const Simd bv[3] = {bx_p[k_off[0]], by_p[k_off[1]], bz_p[k_off[2]]};
+                        const Simd pair_b[3] = {bv[1] * bv[2], bv[0] * bv[2], bv[0] * bv[1]};
+                        for (int blk = 0; blk < nblocks; ++blk) {
+                            const auto& sp = blocks[blk];
+                            double* __restrict__ dst =
+                                cart_acc.data() + static_cast<std::size_t>(blk) * n_cart + row_off + cd;
+                            if (sp.ax_i == sp.ax_j) {
+                                const int mu = sp.ax_i;
+                                const Simd* __restrict__ d2 =
+                                    ((sp.ai == sp.aj) ? D2_same_slice[sp.ai][mu]
+                                                      : D2_pair_slice[sp.pair_slot][mu]) + b_off[mu];
+                                *dst += hsum(d2[k_off[mu]] * pair_b[mu]);
+                            } else {
+                                const int ax_i = sp.ax_i, ax_j = sp.ax_j;
+                                const int ax_o = 3 - ax_i - ax_j;
+                                *dst += hsum(
+                                    (D1_slice[sp.ai][ax_i][b_off[ax_i] + k_off[ax_i]] *
+                                     D1_slice[sp.aj][ax_j][b_off[ax_j] + k_off[ax_j]]) * bv[ax_o]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (int blk = 0; blk < nblocks; ++blk) {
+        apply_global_xl_transform_to_modes(
+            l_arr, config.axis_modes, config.prescale,
+            cart_acc.data() + static_cast<std::size_t>(blk) * n_cart,
+            blocks[blk].out_ptr);
+    }
+    return true;
+}
+
+bool compute_rys_quartet_deriv1_direct(
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    unsigned eval_mask,
+    std::size_t k4_limit,
+    const std::array<double*, 12>& out)
+{
+    if (eval_mask == 0) return true;
+    int l_ext[4];
+    for (int c = 0; c < 4; ++c) {
+        l_ext[c] = shells[static_cast<std::size_t>(c)]->l +
+                   (((eval_mask & (1u << c)) != 0) ? 1 : 0);
+    }
+    const bool swap_ab =
+        (l_ext[0] > l_ext[1]) || (l_ext[0] == l_ext[1] && shells[0]->l > shells[1]->l);
+    const bool swap_cd =
+        (l_ext[2] > l_ext[3]) || (l_ext[2] == l_ext[3] && shells[2]->l > shells[3]->l);
+    const std::array<int, 4> pos{
+        swap_ab ? 1 : 0, swap_ab ? 0 : 1, swap_cd ? 3 : 2, swap_cd ? 2 : 3};
+
+    const std::array<const md_eri::Shell*, 4> ord_shells{
+        shells[static_cast<std::size_t>(pos[0])],
+        shells[static_cast<std::size_t>(pos[1])],
+        shells[static_cast<std::size_t>(pos[2])],
+        shells[static_cast<std::size_t>(pos[3])],
+    };
+    rys_pool_cache().begin();
+    const auto bra_pairs = rys_pool(*ord_shells[0], *ord_shells[1], config.precision);
+    const auto ket_pairs = rys_pool(*ord_shells[2], *ord_shells[3], config.precision);
+    if (bra_pairs.size() * ket_pairs.size() > k4_limit) return false;
+
+    if (!swap_ab && !swap_cd) {
+        return compute_rys_quartet_deriv1_direct_ordered(
+            config, shells, eval_mask, bra_pairs, ket_pairs, out);
+    }
+
+    QuartetConfig ord_cfg = config;
+    unsigned ord_mask = 0;
+    for (int k = 0; k < 4; ++k) {
+        const int p = pos[static_cast<std::size_t>(k)];
+        ord_cfg.axis_modes[static_cast<std::size_t>(k)] =
+            config.axis_modes[static_cast<std::size_t>(p)];
+        if ((eval_mask & (1u << p)) != 0) ord_mask |= (1u << k);
+    }
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+    const auto ord_dims = quartet_output_dims(ord_shells, ord_cfg.axis_modes);
+    const std::size_t out_size = dims_size(out_dims);
+
+    static thread_local std::vector<double> ord_buf;
+    ord_buf.resize(12 * out_size);
+    std::array<double*, 12> ord_out{};
+    for (int k = 0; k < 4; ++k) {
+        if ((ord_mask & (1u << k)) == 0) continue;
+        const int p = pos[static_cast<std::size_t>(k)];
+        for (int ax = 0; ax < 3; ++ax) {
+            if (out[static_cast<std::size_t>(3 * p + ax)] != nullptr) {
+                ord_out[static_cast<std::size_t>(3 * k + ax)] =
+                    ord_buf.data() + static_cast<std::size_t>(3 * k + ax) * out_size;
+            }
+        }
+    }
+    if (!compute_rys_quartet_deriv1_direct_ordered(
+            ord_cfg, ord_shells, ord_mask, bra_pairs, ket_pairs, ord_out)) {
+        return false;
+    }
+    for (int k = 0; k < 4; ++k) {
+        if ((ord_mask & (1u << k)) == 0) continue;
+        const int p = pos[static_cast<std::size_t>(k)];
+        for (int ax = 0; ax < 3; ++ax) {
+            double* dst = out[static_cast<std::size_t>(3 * p + ax)];
+            const double* src = ord_out[static_cast<std::size_t>(3 * k + ax)];
+            if (dst != nullptr && src != nullptr) {
+                reorder_from_pos_dims(pos, out_dims, ord_dims, src, dst);
+            }
+        }
+    }
+    return true;
+}
+
+bool compute_rys_quartet_deriv2_direct(
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    unsigned eval_mask,
+    std::size_t k4_limit,
+    const std::array<double*, 144>& out)
+{
+    if (eval_mask == 0) return true;
+    int l_ext[4];
+    for (int c = 0; c < 4; ++c) {
+        l_ext[c] = shells[static_cast<std::size_t>(c)]->l +
+                   (((eval_mask & (1u << c)) != 0) ? 2 : 0);
+    }
+    const bool swap_ab =
+        (l_ext[0] > l_ext[1]) || (l_ext[0] == l_ext[1] && shells[0]->l > shells[1]->l);
+    const bool swap_cd =
+        (l_ext[2] > l_ext[3]) || (l_ext[2] == l_ext[3] && shells[2]->l > shells[3]->l);
+    const std::array<int, 4> pos{
+        swap_ab ? 1 : 0, swap_ab ? 0 : 1, swap_cd ? 3 : 2, swap_cd ? 2 : 3};
+
+    const std::array<const md_eri::Shell*, 4> ord_shells{
+        shells[static_cast<std::size_t>(pos[0])],
+        shells[static_cast<std::size_t>(pos[1])],
+        shells[static_cast<std::size_t>(pos[2])],
+        shells[static_cast<std::size_t>(pos[3])],
+    };
+    rys_pool_cache().begin();
+    const auto bra_pairs = rys_pool(*ord_shells[0], *ord_shells[1], config.precision);
+    const auto ket_pairs = rys_pool(*ord_shells[2], *ord_shells[3], config.precision);
+    if (bra_pairs.size() * ket_pairs.size() > k4_limit) return false;
+
+    if (!swap_ab && !swap_cd) {
+        return compute_rys_quartet_deriv2_direct_ordered(
+            config, shells, eval_mask, bra_pairs, ket_pairs, out);
+    }
+
+    int slot_of_in[4]{};
+    QuartetConfig ord_cfg = config;
+    unsigned ord_mask = 0;
+    for (int k = 0; k < 4; ++k) {
+        const int p = pos[static_cast<std::size_t>(k)];
+        slot_of_in[p] = k;
+        ord_cfg.axis_modes[static_cast<std::size_t>(k)] =
+            config.axis_modes[static_cast<std::size_t>(p)];
+        if ((eval_mask & (1u << p)) != 0) ord_mask |= (1u << k);
+    }
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+    const auto ord_dims = quartet_output_dims(ord_shells, ord_cfg.axis_modes);
+    const std::size_t out_size = dims_size(out_dims);
+
+    struct MapPair {
+        const double* src;
+        double* dst;
+    };
+    MapPair maps[78]{};
+    int nmaps = 0;
+    static thread_local std::vector<double> ord_buf;
+    ord_buf.resize(78 * out_size);
+    std::array<double*, 144> ord_out{};
+
+    for (int X = 0; X < 4; ++X) {
+        if ((eval_mask & (1u << X)) == 0) continue;
+        for (int Y = X; Y < 4; ++Y) {
+            if ((eval_mask & (1u << Y)) == 0) continue;
+            const bool same = (X == Y);
+            for (int i = 0; i < 3; ++i) {
+                for (int j = same ? i : 0; j < 3; ++j) {
+                    double* dst = out[static_cast<std::size_t>((3 * X + i) * 12 + (3 * Y + j))];
+                    if (dst == nullptr) continue;
+                    int po = 3 * slot_of_in[X] + i;
+                    int qo = 3 * slot_of_in[Y] + j;
+                    if (po > qo) std::swap(po, qo);
+                    double* buf = ord_buf.data() + static_cast<std::size_t>(nmaps) * out_size;
+                    ord_out[static_cast<std::size_t>(po * 12 + qo)] = buf;
+                    maps[nmaps++] = {buf, dst};
+                }
+            }
+        }
+    }
+    if (!compute_rys_quartet_deriv2_direct_ordered(
+            ord_cfg, ord_shells, ord_mask, bra_pairs, ket_pairs, ord_out)) {
+        return false;
+    }
+    for (int m = 0; m < nmaps; ++m) {
+        reorder_from_pos_dims(pos, out_dims, ord_dims, maps[m].src, maps[m].dst);
+    }
+    return true;
 }
 
 }  // namespace
@@ -3748,19 +5711,8 @@ void compute_cartesian_quartet_deriv1(
     unsigned center_mask,
     const std::array<double*, 12>& out)
 {
-    const auto dims = quartet_dims(shells);
-    const std::size_t size = dims_size(dims);
-    static thread_local std::array<std::vector<double>, 2> shifted;
-    static thread_local std::array<md_eri::Shell, 2> shifted_shell;
-
-    // The raised / lowered shells are axis independent, so each of them is
-    // evaluated once and folded into x, y and z.
     for (int center = 0; center < 4; ++center) {
         if ((center_mask & (1u << center)) == 0) continue;
-        for (int axis = 0; axis < 3; ++axis) {
-            std::fill(out[static_cast<std::size_t>(3 * center + axis)],
-                      out[static_cast<std::size_t>(3 * center + axis)] + size, 0.0);
-        }
         const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
         if (shell.l + 1 > kGeneralMaxL) {
             throw std::length_error(
@@ -3768,28 +5720,126 @@ void compute_cartesian_quartet_deriv1(
                 " requires l+1 support beyond the engine limit " +
                 std::to_string(kGeneralMaxL));
         }
+    }
+
+    if (is_unit_shell(*shells[1]) && is_unit_shell(*shells[3]) &&
+        !is_unit_shell(*shells[0]) && !is_unit_shell(*shells[2]) &&
+        (center_mask & 0b1010u) == 0u) {
+        Df2cShiftBlock blocks[6]{};
+        int nb = 0;
+        for (int c : {0, 2}) {
+            if ((center_mask & (1u << c)) == 0) continue;
+            const double sgn = (c == 0 ? 1.0 : -1.0) * config.prescale;
+            for (int ax = 0; ax < 3; ++ax) {
+                double* dst = out[static_cast<std::size_t>(3 * c + ax)];
+                if (dst == nullptr) continue;
+                blocks[nb++] = {ax == 0 ? 1 : 0, ax == 1 ? 1 : 0, ax == 2 ? 1 : 0, sgn, dst};
+            }
+        }
+        compute_df_2center_blocks(config, *shells[0], *shells[2], 1, blocks, nb);
+        return;
+    }
+
+    unsigned remaining_mask = center_mask;
+    if (!config.rys_hrr_only && config.kernel == nullptr && remaining_mask != 0) {
+        const std::array<int, 4> base_l{
+            shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
+        unsigned non_phmd_mask = 0;
+        for (int c = 0; c < 4; ++c) {
+            if ((remaining_mask & (1u << c)) == 0) continue;
+            auto lr = base_l;
+            lr[static_cast<std::size_t>(c)] += 1;
+            bool ok = use_phmd_quartet(config, lr);
+            if (ok && base_l[static_cast<std::size_t>(c)] > 0) {
+                auto ll = base_l;
+                ll[static_cast<std::size_t>(c)] -= 1;
+                ok = use_phmd_quartet(config, ll);
+            }
+            if (!ok) non_phmd_mask |= (1u << c);
+        }
+        if (non_phmd_mask != 0) {
+            if (compute_rys_quartet_deriv1_direct(
+                    config, shells, remaining_mask, 16u, out)) {
+                return;
+            }
+            if (compute_rys_quartet_deriv1_direct(
+                    config, shells, non_phmd_mask, 1024u, out)) {
+                remaining_mask &= ~non_phmd_mask;
+                if (remaining_mask == 0) return;
+            }
+        }
+    }
+
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+    static thread_local std::array<std::vector<double>, 2> shifted;
+    static thread_local std::array<md_eri::Shell, 2> shifted_shell;
+    static thread_local std::array<std::vector<double>, 3> work_deriv;
+
+    // The raised / lowered shells are axis independent, so each of them is
+    // evaluated once (with the 3 undifferentiated axes already transformed to
+    // their final `axis_modes`) and folded into x, y and z.
+    for (int center = 0; center < 4; ++center) {
+        if ((remaining_mask & (1u << center)) == 0) continue;
+        const auto c_idx = static_cast<std::size_t>(center);
+        const md_eri::Shell& shell = *shells[c_idx];
+
+        QuartetConfig sub_cfg = config;
+        sub_cfg.prescale = 1.0;
+        sub_cfg.axis_modes[c_idx] = ShellAxisMode::uniform_cartesian;
+
+        auto work_dims = out_dims;
+        work_dims[c_idx] = ncart(shell.l);
+        const std::size_t work_size = dims_size(work_dims);
+        const ShellAxisMode center_mode = config.axis_modes[c_idx];
+        const bool direct_out =
+            (center_mode == ShellAxisMode::uniform_cartesian && config.prescale == 1.0);
+
+        std::array<double*, 3> dst_axes{};
+        for (int axis = 0; axis < 3; ++axis) {
+            if (direct_out) {
+                dst_axes[static_cast<std::size_t>(axis)] =
+                    out[static_cast<std::size_t>(3 * center + axis)];
+                std::fill(dst_axes[static_cast<std::size_t>(axis)],
+                          dst_axes[static_cast<std::size_t>(axis)] + work_size, 0.0);
+            } else {
+                work_deriv[static_cast<std::size_t>(axis)].assign(work_size, 0.0);
+                dst_axes[static_cast<std::size_t>(axis)] =
+                    work_deriv[static_cast<std::size_t>(axis)].data();
+            }
+        }
+
         const int nvariant = (shell.l == 0) ? 1 : 2;  // no lowered s shell
         for (int variant = 0; variant < nvariant; ++variant) {
             make_shifted_shell(shell, variant, shifted_shell[static_cast<std::size_t>(variant)]);
         }
-        // raised and lowered quartets in one PH+MD pass when a generated
-        // pair kernel covers them, otherwise one by one
         const bool batched =
             nvariant == 2 &&
-            compute_phmd_raised_lowered(config, shells, center, shifted_shell[0],
+            compute_phmd_raised_lowered(sub_cfg, shells, center, shifted_shell[0],
                                         shifted_shell[1], shifted[0], shifted[1]);
         for (int variant = 0; variant < nvariant; ++variant) {
             const auto v = static_cast<std::size_t>(variant);
             auto shifted_shells = shells;
-            shifted_shells[static_cast<std::size_t>(center)] = &shifted_shell[v];
-            if (!batched) compute_shifted_quartet(config, shifted_shells, shifted[v]);
-            const auto shifted_dims = quartet_dims(shifted_shells);
+            shifted_shells[c_idx] = &shifted_shell[v];
+            if (!batched) compute_shifted_quartet(sub_cfg, shifted_shells, shifted[v]);
+            const auto shifted_dims = quartet_output_dims(shifted_shells, sub_cfg.axis_modes);
             for (int axis = 0; axis < 3; ++axis) {
                 const auto* term = shift_term(fold_tables(shell.l, axis), variant);
                 if (term == nullptr) continue;
                 accumulate_folded_shifted_components(
-                    out[static_cast<std::size_t>(3 * center + axis)], dims,
+                    dst_axes[static_cast<std::size_t>(axis)], work_dims,
                     shifted[v].data(), shifted_dims, center, *term);
+            }
+        }
+
+        if (!direct_out) {
+            int outer = 1, inner = 1;
+            for (int a = 0; a < center; ++a) outer *= out_dims[static_cast<std::size_t>(a)];
+            for (int a = center + 1; a < 4; ++a) inner *= out_dims[static_cast<std::size_t>(a)];
+            for (int axis = 0; axis < 3; ++axis) {
+                transform_uniform_cart_single_axis(
+                    dst_axes[static_cast<std::size_t>(axis)],
+                    out[static_cast<std::size_t>(3 * center + axis)],
+                    outer, shell.l, inner, center_mode, config.prescale);
             }
         }
     }
@@ -3801,10 +5851,11 @@ void compute_cartesian_quartet_deriv2(
     unsigned center_mask,
     const std::array<double*, 144>& out)
 {
-    const auto dims = quartet_dims(shells);
-    const std::size_t size = dims_size(dims);
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
     static thread_local std::array<std::vector<double>, 2> shifted;
     static thread_local std::vector<double> mixed;
+    static thread_local std::array<std::vector<double>, 9> work_blocks;
+    static thread_local std::vector<double> mid_block;
     // first_shell[c][v]: shell c raised (v = 0) / lowered (v = 1)
     static thread_local std::array<std::array<md_eri::Shell, 2>, 4> first_shell;
     // second shift (raised / lowered) of a first-shifted shell, same centre
@@ -3819,42 +5870,127 @@ void compute_cartesian_quartet_deriv2(
                 std::to_string(shell.l) + " requires l+2 support beyond the engine limit " +
                 std::to_string(kGeneralMaxL));
         }
+    }
+
+    if (is_unit_shell(*shells[1]) && is_unit_shell(*shells[3]) &&
+        !is_unit_shell(*shells[0]) && !is_unit_shell(*shells[2]) &&
+        (center_mask & 0b1010u) == 0u) {
+        Df2cShiftBlock blocks[21]{};
+        int nb = 0;
+        for (int X : {0, 2}) {
+            if ((center_mask & (1u << X)) == 0) continue;
+            for (int Y : {0, 2}) {
+                if (Y < X || (center_mask & (1u << Y)) == 0) continue;
+                const bool same = (X == Y);
+                const double sgn = (same ? 1.0 : -1.0) * config.prescale;
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = same ? i : 0; j < 3; ++j) {
+                        double* dst = out[static_cast<std::size_t>((3 * X + i) * 12 + (3 * Y + j))];
+                        if (dst == nullptr) continue;
+                        blocks[nb++] = {
+                            (i == 0 ? 1 : 0) + (j == 0 ? 1 : 0),
+                            (i == 1 ? 1 : 0) + (j == 1 ? 1 : 0),
+                            (i == 2 ? 1 : 0) + (j == 2 ? 1 : 0),
+                            sgn, dst};
+                    }
+                }
+            }
+        }
+        compute_df_2center_blocks(config, *shells[0], *shells[2], 2, blocks, nb);
+        return;
+    }
+
+    if (!config.rys_hrr_only && config.kernel == nullptr && center_mask != 0) {
+        const std::array<int, 4> base_l{
+            shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
+        bool any_non_phmd = false;
+        bool all_non_phmd = true;
+        for (int X = 0; X < 4; ++X) {
+            if ((center_mask & (1u << X)) == 0) continue;
+            for (int Y = X; Y < 4; ++Y) {
+                if ((center_mask & (1u << Y)) == 0) continue;
+                auto lrr = base_l;
+                lrr[static_cast<std::size_t>(X)] += 1;
+                lrr[static_cast<std::size_t>(Y)] += 1;
+                if (!use_phmd_quartet(config, lrr)) {
+                    any_non_phmd = true;
+                } else {
+                    all_non_phmd = false;
+                }
+            }
+        }
+        if (any_non_phmd) {
+            const std::size_t k4_limit = all_non_phmd ? 64u : 16u;
+            if (compute_rys_quartet_deriv2_direct(
+                    config, shells, center_mask, k4_limit, out)) {
+                return;
+            }
+        }
+    }
+
+    for (int center = 0; center < 4; ++center) {
+        if ((center_mask & (1u << center)) == 0) continue;
+        const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
         for (int v = 0; v < 2; ++v) {
             if (v == 1 && shell.l == 0) continue;
             make_shifted_shell(shell, v, first_shell[static_cast<std::size_t>(center)][static_cast<std::size_t>(v)]);
         }
     }
-    for (int p = 0; p < 12; ++p) {
-        if ((center_mask & (1u << (p / 3))) == 0) continue;
-        for (int q = p; q < 12; ++q) {
-            if ((center_mask & (1u << (q / 3))) == 0) continue;
-            double* buf = out[static_cast<std::size_t>(p * 12 + q)];
-            std::fill(buf, buf + size, 0.0);
-        }
-    }
 
     // First shift at X (axis i), then shift the resulting quartet at Y
-    // (axis j).  The shifted shells do not depend on the axes, so each
-    // (X variant, Y variant) quartet is evaluated once and folded into every
-    // (i, j).  For X == Y the raised-lowered and lowered-raised quartets
-    // coincide (same l, coefficients c*alpha) and are evaluated once.
+    // (axis j).  Undifferentiated axes are transformed directly to `axis_modes`
+    // inside the shifted quartet evaluations, and only X (and Y when Y != X)
+    // are converted after folding.
     for (int X = 0; X < 4; ++X) {
         if ((center_mask & (1u << X)) == 0) continue;
-        const int lX = shells[static_cast<std::size_t>(X)]->l;
+        const auto Xs = static_cast<std::size_t>(X);
+        const int lX = shells[Xs]->l;
+        const ShellAxisMode modeX = config.axis_modes[Xs];
         for (int Y = X; Y < 4; ++Y) {
             if ((center_mask & (1u << Y)) == 0) continue;
+            const auto Ys = static_cast<std::size_t>(Y);
             const bool same = (X == Y);
+            const int lY_orig = shells[Ys]->l;
+            const ShellAxisMode modeY = config.axis_modes[Ys];
+
+            QuartetConfig sub_cfg = config;
+            sub_cfg.prescale = 1.0;
+            sub_cfg.axis_modes[Xs] = ShellAxisMode::uniform_cartesian;
+            sub_cfg.axis_modes[Ys] = ShellAxisMode::uniform_cartesian;
+
+            auto work_dims = out_dims;
+            work_dims[Xs] = ncart(lX);
+            work_dims[Ys] = ncart(lY_orig);
+            const std::size_t work_size = dims_size(work_dims);
+
+            const bool need_X = (modeX != ShellAxisMode::uniform_cartesian);
+            const bool need_Y = (!same && modeY != ShellAxisMode::uniform_cartesian);
+            const bool direct_out = (!need_X && !need_Y && config.prescale == 1.0);
+
+            std::array<double*, 9> block_dst{};
+            for (int i = 0; i < 3; ++i) {
+                for (int j = same ? i : 0; j < 3; ++j) {
+                    const auto b = static_cast<std::size_t>(i * 3 + j);
+                    if (direct_out) {
+                        double* d = out[static_cast<std::size_t>((3 * X + i) * 12 + (3 * Y + j))];
+                        std::fill(d, d + work_size, 0.0);
+                        block_dst[b] = d;
+                    } else {
+                        work_blocks[b].assign(work_size, 0.0);
+                        block_dst[b] = work_blocks[b].data();
+                    }
+                }
+            }
+
             bool mixed_ready = false;
             for (int v1 = 0; v1 < 2; ++v1) {
                 if (v1 == 1 && lX == 0) continue;
                 const md_eri::Shell& xsh =
-                    first_shell[static_cast<std::size_t>(X)][static_cast<std::size_t>(v1)];
+                    first_shell[Xs][static_cast<std::size_t>(v1)];
                 auto first_shells = shells;
-                first_shells[static_cast<std::size_t>(X)] = &xsh;
-                // angular momentum of the shell at Y that the second shift acts on
-                const int lY = same ? xsh.l : shells[static_cast<std::size_t>(Y)]->l;
+                first_shells[Xs] = &xsh;
+                const int lY = same ? xsh.l : lY_orig;
 
-                // second-shifted shells at Y (raised / lowered)
                 std::array<const md_eri::Shell*, 2> ysh{nullptr, nullptr};
                 for (int v2 = 0; v2 < 2; ++v2) {
                     if (v2 == 1 && lY == 0) continue;
@@ -3863,27 +5999,25 @@ void compute_cartesian_quartet_deriv2(
                         make_shifted_shell(xsh, v2, second_shell[v]);
                         ysh[v] = &second_shell[v];
                     } else {
-                        ysh[v] = &first_shell[static_cast<std::size_t>(Y)][v];
+                        ysh[v] = &first_shell[Ys][v];
                     }
                 }
-                // values of the two second-shifted quartets
                 std::array<const std::vector<double>*, 2> values{nullptr, nullptr};
                 std::array<bool, 2> need{ysh[0] != nullptr, ysh[1] != nullptr};
                 if (same && v1 == 1 && mixed_ready && need[0]) {
-                    // lowered-then-raised = raised-then-lowered (same shell)
                     values[0] = &mixed;
                     need[0] = false;
                 }
                 if (need[0] && need[1] &&
-                    compute_phmd_raised_lowered(config, first_shells, Y, *ysh[0], *ysh[1],
+                    compute_phmd_raised_lowered(sub_cfg, first_shells, Y, *ysh[0], *ysh[1],
                                                 shifted[0], shifted[1])) {
                     values = {&shifted[0], &shifted[1]};
                 } else {
                     for (std::size_t v = 0; v < 2; ++v) {
                         if (!need[v]) continue;
                         auto final_shells = first_shells;
-                        final_shells[static_cast<std::size_t>(Y)] = ysh[v];
-                        compute_shifted_quartet(config, final_shells, shifted[v]);
+                        final_shells[Ys] = ysh[v];
+                        compute_shifted_quartet(sub_cfg, final_shells, shifted[v]);
                         values[v] = &shifted[v];
                     }
                 }
@@ -3895,8 +6029,8 @@ void compute_cartesian_quartet_deriv2(
                 for (int v2 = 0; v2 < 2; ++v2) {
                     if (values[static_cast<std::size_t>(v2)] == nullptr) continue;
                     auto final_shells = first_shells;
-                    final_shells[static_cast<std::size_t>(Y)] = ysh[static_cast<std::size_t>(v2)];
-                    const auto shifted_dims = quartet_dims(final_shells);
+                    final_shells[Ys] = ysh[static_cast<std::size_t>(v2)];
+                    const auto shifted_dims = quartet_output_dims(final_shells, sub_cfg.axis_modes);
                     const std::vector<double>* const vals = values[static_cast<std::size_t>(v2)];
 
                     for (int i = 0; i < 3; ++i) {
@@ -3905,12 +6039,51 @@ void compute_cartesian_quartet_deriv2(
                         for (int j = same ? i : 0; j < 3; ++j) {
                             const auto* t2 = shift_term(fold_tables(lY, j), v2);
                             if (t2 == nullptr) continue;
-                            const int p = 3 * X + i;
-                            const int q = 3 * Y + j;
                             accumulate_second_derivative_term(
-                                out[static_cast<std::size_t>(p * 12 + q)], dims,
+                                block_dst[static_cast<std::size_t>(i * 3 + j)], work_dims,
                                 vals->data(), shifted_dims,
                                 X, *t1, Y, *t2);
+                        }
+                    }
+                }
+            }
+
+            if (!direct_out) {
+                int outer_X = 1, inner_X = 1;
+                for (int a = 0; a < X; ++a) outer_X *= work_dims[static_cast<std::size_t>(a)];
+                for (int a = X + 1; a < 4; ++a) inner_X *= work_dims[static_cast<std::size_t>(a)];
+
+                auto mid_dims = work_dims;
+                mid_dims[Xs] = out_dims[Xs];
+                int outer_Y = 1, inner_Y = 1;
+                for (int a = 0; a < Y; ++a) outer_Y *= mid_dims[static_cast<std::size_t>(a)];
+                for (int a = Y + 1; a < 4; ++a) inner_Y *= mid_dims[static_cast<std::size_t>(a)];
+
+                if (need_X && need_Y) mid_block.resize(dims_size(mid_dims));
+
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = same ? i : 0; j < 3; ++j) {
+                        const double* src_b = block_dst[static_cast<std::size_t>(i * 3 + j)];
+                        double* final_dst =
+                            out[static_cast<std::size_t>((3 * X + i) * 12 + (3 * Y + j))];
+                        if (need_X && need_Y) {
+                            transform_uniform_cart_single_axis(
+                                src_b, mid_block.data(), outer_X, lX, inner_X, modeX, 1.0);
+                            transform_uniform_cart_single_axis(
+                                mid_block.data(), final_dst, outer_Y, lY_orig, inner_Y, modeY,
+                                config.prescale);
+                        } else if (need_X) {
+                            transform_uniform_cart_single_axis(
+                                src_b, final_dst, outer_X, lX, inner_X, modeX, config.prescale);
+                        } else if (need_Y) {
+                            transform_uniform_cart_single_axis(
+                                src_b, final_dst, outer_Y, lY_orig, inner_Y, modeY,
+                                config.prescale);
+                        } else {
+                            // Only prescale != 1.0
+                            for (std::size_t k = 0; k < work_size; ++k) {
+                                final_dst[k] = config.prescale * src_b[k];
+                            }
                         }
                     }
                 }

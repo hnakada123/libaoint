@@ -34,6 +34,7 @@
 //     exp(-z r)/r = (2 / sqrt(pi)) int_0^inf exp(-u^2 r^2 - z^2 / (4 u^2)) du.
 
 #include "md_general.hpp"
+#include "md_eri_simd.hpp"
 
 #include <algorithm>
 #include <array>
@@ -48,7 +49,6 @@ namespace gtoint::engine {
 
 namespace {
 
-constexpr double kPi = std::numbers::pi;
 constexpr double kSqrtPi = 1.772453850905516027298167483341145182798;
 
 // ===========================================================================
@@ -73,7 +73,7 @@ double erfcx_nonneg(double x)
 
 // Gauss-Legendre rule on [0, 1].
 struct GaussLegendre {
-    static constexpr int n = 40;
+    static constexpr int n = 24;
     std::array<double, n> x{};
     std::array<double, n> w{};
 };
@@ -166,48 +166,69 @@ void solve_boundary_value(double T, double U, double expT, double ratio, int k0,
             if (r > 1.0) damping *= r;
         }
     }
-    YukawaScratch& s = yukawa_scratch();
     const std::size_t n = static_cast<std::size_t>(N - k0 + 1);
-    if (s.d.size() < n) {
-        s.d.resize(n);
-        s.y.resize(n);
-        s.g.resize(n);
+    double d_stk[128];
+    double y_stk[128];
+    double* d_ptr = d_stk;
+    double* y_ptr = y_stk;
+    if (n > 128) {
+        YukawaScratch& s = yukawa_scratch();
+        if (s.d.size() < n) {
+            s.d.resize(n);
+            s.y.resize(n);
+        }
+        d_ptr = s.d.data();
+        y_ptr = s.y.data();
     }
     // elimination: d_k G_k - 2T G_(k+1) = y_k
-    s.d[0] = 2 * k0 + 1;
-    s.y[0] = expT - lower;
+    const double twoU = 2.0 * U;
+    const double twoT = 2.0 * T;
+    d_ptr[0] = 2 * k0 + 1;
+    y_ptr[0] = expT - lower;
     for (std::size_t i = 1; i < n; ++i) {
-        const double l = 2.0 * U / s.d[i - 1];
-        s.d[i] = (2 * (k0 + static_cast<int>(i)) + 1) + l * 2.0 * T;
-        s.y[i] = expT - l * s.y[i - 1];
+        const double l = twoU / d_ptr[i - 1];
+        d_ptr[i] = (2 * (k0 + static_cast<int>(i)) + 1) + l * twoT;
+        y_ptr[i] = expT - l * y_ptr[i - 1];
     }
     double next = 0.0;
+    const std::size_t keep = static_cast<std::size_t>(kmax - k0 + 1);
     for (std::size_t i = n; i-- > 0;) {
-        next = (s.y[i] + 2.0 * T * next) / s.d[i];
-        s.g[i] = next;
+        next = (y_ptr[i] + twoT * next) / d_ptr[i];
+        if (i < keep) G[k0 + static_cast<int>(i) + 1] = next;
     }
-    for (int k = k0; k <= kmax; ++k) G[k + 1] = s.g[static_cast<std::size_t>(k - k0)];
+}
+
+inline double pow_uint(double base, int exp) noexcept
+{
+    double res = 1.0;
+    int e = exp;
+    double b = base;
+    while (e > 0) {
+        if ((e & 1) != 0) res *= b;
+        b *= b;
+        e >>= 1;
+    }
+    return res;
 }
 
 // G_K and G_(K+1) by quadrature, for U - T >= K + 1/2 and K >= 0.  With
-// s = 1 - t the integrand is exp(-T) exp(-E(s)),
-//     E(s) = s (2 - s) (U / (1 - s)^2 - T) - 2K log(1 - s),
-// convex and increasing from E(0) = 0.
+// s = 1 - t the integrand is exp(-T) t^(2K) exp(-s (2 - s) (U / t^2 - T)).
 void yukawa_quadrature(double T, double U, double expT, int K, double& GK, double& GK1)
 {
     const double cutoff = 46.0;  // exp(-46) = 1e-20
-    auto exponent = [T, U, K](double s, double& derivative) {
+    auto exponent_with_deriv = [T, U, K](double s, double& derivative) {
         const double t = 1.0 - s;
-        const double inv2 = 1.0 / (t * t);
+        const double inv_t = 1.0 / t;
+        const double inv2 = inv_t * inv_t;
         const double q = U * inv2 - T;
-        derivative = 2.0 * t * q + s * (2.0 - s) * 2.0 * U * inv2 / t + 2.0 * K / t;
+        derivative = 2.0 * t * q + s * (2.0 - s) * 2.0 * U * inv2 * inv_t + 2.0 * K * inv_t;
         return s * (2.0 - s) * q - 2.0 * K * std::log1p(-s);
     };
     // upper limit: E(s) = cutoff by Newton's method from above
     double smax = std::min(0.999, cutoff / (2.0 * (U - T + K)));
     for (int it = 0; it < 60; ++it) {
         double dE = 0.0;
-        const double E = exponent(smax, dE);
+        const double E = exponent_with_deriv(smax, dE);
         if (E <= 1.05 * cutoff) break;
         smax -= (E - cutoff) / dE;
     }
@@ -215,10 +236,12 @@ void yukawa_quadrature(double T, double U, double expT, int K, double& GK, doubl
     double sum0 = 0.0, sum1 = 0.0;
     for (std::size_t i = 0; i < rule.x.size(); ++i) {
         const double s = smax * rule.x[i];
-        double dE = 0.0;
-        const double f = rule.w[i] * std::exp(-exponent(s, dE));
+        const double t = 1.0 - s;
+        const double t2 = t * t;
+        const double q = U / t2 - T;
+        const double f = rule.w[i] * pow_uint(t2, K) * std::exp(-s * (2.0 - s) * q);
         sum0 += f;
-        sum1 += f * (1.0 - s) * (1.0 - s);
+        sum1 += f * t2;
     }
     GK = expT * smax * sum0;
     GK1 = expT * smax * sum1;
@@ -230,6 +253,17 @@ void boys_core_integrals(double T, int mmax, double* F)
 {
     if (!(T >= 0.0) || mmax < 0) {
         throw std::invalid_argument("gtoint: the Boys function needs T >= 0 and m >= 0");
+    }
+    if (mmax <= kBoysMaxM) {
+        if (T < kBoysTMax || T >= 72.0) {
+            boys_func_scalar(T, mmax, F);
+            return;
+        }
+        const double inv2T = 0.5 / T;
+        const double expT = std::exp(-T);
+        F[0] = 0.5 * std::sqrt(kPi / T);
+        for (int m = 0; m < mmax; ++m) F[m + 1] = ((2 * m + 1) * F[m] - expT) * inv2T;
+        return;
     }
     if (T == 0.0) {
         for (int m = 0; m <= mmax; ++m) F[m] = 1.0 / (2 * m + 1);
@@ -327,14 +361,20 @@ CoreScratch& core_scratch()
 void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, int nmax,
                            double* G)
 {
-    CoreScratch& scr = core_scratch();
+    double F_stk[40];
+    double Y_stk[40];
+    double* F = F_stk;
+    double* Y = Y_stk;
     const std::size_t need = static_cast<std::size_t>(nmax) + 3;
-    if (scr.f.size() < need) {
-        scr.f.resize(need);
-        scr.y.resize(need);
+    if (need > 40) {
+        CoreScratch& scr = core_scratch();
+        if (scr.f.size() < need) {
+            scr.f.resize(need);
+            scr.y.resize(need);
+        }
+        F = scr.f.data();
+        Y = scr.y.data();
     }
-    double* F = scr.f.data();
-    double* Y = scr.y.data();
     for (int n = 0; n <= nmax; ++n) G[n] = 0.0;
 
     for (const KernelTerm& term : kernel.terms) {
@@ -477,15 +517,6 @@ const std::vector<Component>& shell_components(int l)
     return table[static_cast<std::size_t>(l)];
 }
 
-// Normalization of the primitive x^l exp(-alpha r^2); 1 for the constant
-// function (alpha = 0).
-double primitive_norm(double alpha, int l)
-{
-    if (alpha == 0.0) return 1.0;
-    return std::pow(2.0 * alpha / kPi, 0.75) * std::pow(4.0 * alpha, 0.5 * l) /
-           std::sqrt(odd_factorial(l));
-}
-
 // One term of the Hermite expansion of a product of two Cartesian
 // functions: Hermite indices (t, u, v) and where its coefficient
 // E_x E_y E_z is found in the tables of a primitive pair.
@@ -569,9 +600,9 @@ void build_pair_expansion(const md_eri::Shell& s1, const md_eri::Shell& s2, doub
         return static_cast<std::size_t>((i * (l2 + 1) + j) * nt + t);
     };
     for (const auto& pa : s1.primitives) {
-        const double ca = pa.coefficient * primitive_norm(pa.exponent, l1);
+        const double ca = pa.coefficient;
         for (const auto& pb : s2.primitives) {
-            const double cb = pb.coefficient * primitive_norm(pb.exponent, l2);
+            const double cb = pb.coefficient;
             const double p = pa.exponent + pb.exponent;
             if (!(p > 0.0)) {
                 throw std::invalid_argument(
@@ -782,6 +813,174 @@ void accumulate_quartet(const TwoBodyKernel& kernel, const PairExpansion& bra,
     }
 }
 
+// Exact 1D-factorized 4-centre Gaussian overlap for KernelKind::delta:
+//   (ab|delta(r12)|cd) = int phi_a(r) phi_b(r) phi_c(r) phi_d(r) d^3r.
+void compute_quartet_delta_1d(double delta_coef, double precision,
+                              const md_eri::Shell& a, const md_eri::Shell& b,
+                              const md_eri::Shell& c, const md_eri::Shell& d,
+                              double* __restrict__ out)
+{
+    const auto& ca = shell_components(a.l);
+    const auto& cb = shell_components(b.l);
+    const auto& cc = shell_components(c.l);
+    const auto& cd = shell_components(d.l);
+    const std::size_t na = ca.size(), nb = cb.size(), nc = cc.size(), nd = cd.size();
+    const std::size_t n_total = na * nb * nc * nd;
+    std::fill(out, out + n_total, 0.0);
+    if (delta_coef == 0.0) return;
+
+    struct PrimPair4c {
+        double zeta;
+        double scale;
+        double P[3];
+    };
+    static thread_local std::vector<PrimPair4c> bra_list, ket_list;
+    auto build_pairs = [precision](const md_eri::Shell& s1, const md_eri::Shell& s2,
+                                   std::vector<PrimPair4c>& dst) {
+        dst.clear();
+        const double dx = s1.center[0] - s2.center[0];
+        const double dy = s1.center[1] - s2.center[1];
+        const double dz = s1.center[2] - s2.center[2];
+        const double ab2 = dx * dx + dy * dy + dz * dz;
+        for (const auto& p1 : s1.primitives) {
+            for (const auto& p2 : s2.primitives) {
+                const double p = p1.exponent + p2.exponent;
+                if (!(p > 0.0)) {
+                    throw std::invalid_argument(
+                        "gtoint: two unit shells cannot form a charge distribution");
+                }
+                const double inv_p = 1.0 / p;
+                const double mu = p1.exponent * p2.exponent * inv_p;
+                const double exp_ab = (ab2 == 0.0) ? 1.0 : std::exp(-mu * ab2);
+                const double c12 = p1.coefficient * p2.coefficient;
+                if (std::abs(c12) * exp_ab < precision) continue;
+                PrimPair4c pp{};
+                pp.zeta = p;
+                pp.scale = c12 * exp_ab;
+                for (int k = 0; k < 3; ++k) {
+                    const auto ks = static_cast<std::size_t>(k);
+                    pp.P[k] = (p1.exponent * s1.center[ks] + p2.exponent * s2.center[ks]) * inv_p;
+                }
+                dst.push_back(pp);
+            }
+        }
+    };
+    build_pairs(a, b, bra_list);
+    build_pairs(c, d, ket_list);
+    if (bra_list.empty() || ket_list.empty()) return;
+
+    const int la = a.l, lb = b.l, lc = c.l, ld = d.l;
+    const int L = la + lb + lc + ld;
+    constexpr int kD = kGeneralMaxL + 1;  // 8
+    constexpr int kMaxM = 4 * kGeneralMaxL + 1;  // 29
+    double I_ax[3][kD][kD][kD][kD];
+
+    auto build_axis_1d = [&](int ax, double seed, double half_inv_g, double W) {
+        double M[kMaxM]{};
+        M[0] = seed;
+        for (int m = 2; m <= L; m += 2) {
+            M[m] = static_cast<double>(m - 1) * half_inv_g * M[m - 2];
+        }
+        const auto axs = static_cast<std::size_t>(ax);
+        const double d0 = W - a.center[axs];
+        const double d1 = W - b.center[axs];
+        const double d2 = W - c.center[axs];
+        const double d3 = W - d.center[axs];
+
+        // T1[i0][m], m <= L - i0
+        double T1[kD][kMaxM];
+        for (int m = 0; m <= L; ++m) T1[0][m] = M[m];
+        for (int i0 = 1; i0 <= la; ++i0) {
+            for (int m = 0; m <= L - i0; ++m) {
+                T1[i0][m] = T1[i0 - 1][m + 1] + d0 * T1[i0 - 1][m];
+            }
+        }
+        const int l_bcd = lb + lc + ld;
+        double T2[kD][kMaxM];
+        double T3[kD][kMaxM];
+        double T4[kMaxM];
+        for (int i0 = 0; i0 <= la; ++i0) {
+            for (int m = 0; m <= l_bcd; ++m) T2[0][m] = T1[i0][m];
+            for (int i1 = 1; i1 <= lb; ++i1) {
+                for (int m = 0; m <= l_bcd - i1; ++m) {
+                    T2[i1][m] = T2[i1 - 1][m + 1] + d1 * T2[i1 - 1][m];
+                }
+            }
+            const int l_cd = lc + ld;
+            for (int i1 = 0; i1 <= lb; ++i1) {
+                for (int m = 0; m <= l_cd; ++m) T3[0][m] = T2[i1][m];
+                for (int i2 = 1; i2 <= lc; ++i2) {
+                    for (int m = 0; m <= l_cd - i2; ++m) {
+                        T3[i2][m] = T3[i2 - 1][m + 1] + d2 * T3[i2 - 1][m];
+                    }
+                }
+                for (int i2 = 0; i2 <= lc; ++i2) {
+                    for (int m = 0; m <= ld; ++m) T4[m] = T3[i2][m];
+                    I_ax[ax][i0][i1][i2][0] = T4[0];
+                    for (int i3 = 1; i3 <= ld; ++i3) {
+                        for (int m = 0; m <= ld - i3; ++m) {
+                            T4[m] = T4[m + 1] + d3 * T4[m];
+                        }
+                        I_ax[ax][i0][i1][i2][i3] = T4[0];
+                    }
+                }
+            }
+        }
+    };
+
+    for (const auto& bp : bra_list) {
+        for (const auto& kp : ket_list) {
+            const double gamma = bp.zeta + kp.zeta;
+            const double inv_g = 1.0 / gamma;
+            const double rho = bp.zeta * kp.zeta * inv_g;
+            const double pq0 = bp.P[0] - kp.P[0];
+            const double pq1 = bp.P[1] - kp.P[1];
+            const double pq2 = bp.P[2] - kp.P[2];
+            const double T = rho * (pq0 * pq0 + pq1 * pq1 + pq2 * pq2);
+            if (T > 90.0) continue;  // exp(-90) < 1e-39
+            const double ratio = kPi * inv_g;
+            const double pref =
+                delta_coef * bp.scale * kp.scale * std::exp(-T) * ratio * std::sqrt(ratio);
+            const double half_inv_g = 0.5 * inv_g;
+            build_axis_1d(0, 1.0, half_inv_g, (bp.zeta * bp.P[0] + kp.zeta * kp.P[0]) * inv_g);
+            build_axis_1d(1, 1.0, half_inv_g, (bp.zeta * bp.P[1] + kp.zeta * kp.P[1]) * inv_g);
+            build_axis_1d(2, pref, half_inv_g, (bp.zeta * bp.P[2] + kp.zeta * kp.P[2]) * inv_g);
+
+            std::size_t dst_idx = 0;
+            for (std::size_t i = 0; i < na; ++i) {
+                const auto& fai = ca[i];
+                for (std::size_t j = 0; j < nb; ++j) {
+                    const auto& fbj = cb[j];
+                    const auto& ix_ab = I_ax[0][fai.x][fbj.x];
+                    const auto& iy_ab = I_ax[1][fai.y][fbj.y];
+                    const auto& iz_ab = I_ax[2][fai.z][fbj.z];
+                    for (std::size_t k = 0; k < nc; ++k) {
+                        const auto& fck = cc[k];
+                        const double* ix_abc = ix_ab[fck.x];
+                        const double* iy_abc = iy_ab[fck.y];
+                        const double* iz_abc = iz_ab[fck.z];
+                        for (std::size_t l = 0; l < nd; ++l) {
+                            const auto& fdl = cd[l];
+                            out[dst_idx++] += ix_abc[fdl.x] * iy_abc[fdl.y] * iz_abc[fdl.z];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::size_t idx = 0;
+    for (std::size_t i = 0; i < na; ++i) {
+        for (std::size_t j = 0; j < nb; ++j) {
+            const double nij = ca[i].correction * cb[j].correction;
+            for (std::size_t k = 0; k < nc; ++k) {
+                const double nijk = nij * cc[k].correction;
+                for (std::size_t l = 0; l < nd; ++l) out[idx++] *= nijk * cd[l].correction;
+            }
+        }
+    }
+}
+
 }  // namespace
 
 void compute_quartet_general(const TwoBodyKernel& kernel, double precision,
@@ -792,6 +991,10 @@ void compute_quartet_general(const TwoBodyKernel& kernel, double precision,
     if (lmax > kGeneralMaxL || std::min(std::min(a.l, b.l), std::min(c.l, d.l)) < 0) {
         throw std::length_error("gtoint: shell angular momentum exceeds the engine limit " +
                                 std::to_string(kGeneralMaxL));
+    }
+    if (kernel.terms.size() == 1 && kernel.terms[0].kind == KernelKind::delta) {
+        compute_quartet_delta_1d(kernel.terms[0].coef, precision, a, b, c, d, out);
+        return;
     }
     const auto& ca = shell_components(a.l);
     const auto& cb = shell_components(b.l);

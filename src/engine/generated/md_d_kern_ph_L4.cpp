@@ -31,8 +31,391 @@
 
 namespace gtoint::engine {
 
-// (11|11) PH+MD kernel (cross-component CSE):
-//   81 integrals, L_total=4, 43 shared accumulators.
+// (11|11) PH+MD kernel (AVX2 SIMD + cross-component CSE):
+//   81 integrals (72 cyl-sym reps), L_total=4, 43 shared accumulators.
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_1111(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out)
+{
+    (void)h; (void)k; (void)out;
+    out[CompactOut ? 0 : 0] += h[11] * k[35] + h[38] * k[84] + (h[0] + h[3]) * (k[0] + k[11]) + h[2] * (k[3] - k[24] - k[28]) + h[26] * (6.0 * k[35] - k[75] - k[79]) + h[12] * (3.0 * k[3] + k[14] - 3.0 * k[24] - 3.0 * k[28] + k[59]);
+    out[CompactOut ? 1 : 1] += (-h[2] - h[12]) * k[27] + h[11] * k[34] + h[38] * k[83] + h[26] * (3.0 * k[34] - k[78]);
+    out[CompactOut ? 2 : 2] += (h[0] + h[3]) * k[10] - h[2] * k[18] + (-h[7] - h[17]) * k[9] + h[16] * k[16] - h[26] * k[67] + h[39] * k[63] - h[12] * (3.0 * k[18] - k[56]) + h[29] * (3.0 * k[16] - k[53]);
+    out[CompactOut ? 3 : 3] += (-h[2] - h[12]) * k[23] + h[11] * k[34] + h[38] * k[83] + h[26] * (3.0 * k[34] - k[74]);
+    out[CompactOut ? 4 : 4] += (h[0] + h[3]) * k[0] + h[2] * k[3] + h[11] * k[33] + h[38] * k[82] + h[12] * (k[3] + k[14]) + h[26] * (k[33] + k[35]);
+    out[CompactOut ? 5 : 5] += (-h[2] - h[12]) * k[17] + (h[16] + h[29]) * k[15] - h[26] * k[66] + h[39] * k[62];
+    out[CompactOut ? 6 : 6] += (h[0] + h[3]) * k[8] - h[2] * k[20] + (-h[7] - h[17]) * k[7] + h[16] * k[16] - h[26] * k[71] + h[39] * k[63] - h[12] * (3.0 * k[20] - k[50]) + h[29] * (3.0 * k[16] - k[47]);
+    out[CompactOut ? 7 : 7] += (-h[2] - h[12]) * k[19] + (h[16] + h[29]) * k[15] - h[26] * k[70] + h[39] * k[62];
+    out[CompactOut ? 8 : 8] += (h[2] + h[21] + h[32]) * k[3] + (h[26] + h[40]) * k[35] + (h[0] + h[3]) * (k[0] + k[6]) + (-h[7] - h[17]) * (k[4] + k[5]) - h[29] * (k[38] + k[41]) + h[12] * (k[3] + k[14] + k[44]);
+    out[CompactOut ? 9 : 9] += h[38] * k[83] + h[26] * (3.0 * k[34] - k[74] - k[78]) + h[12] * (k[13] - k[23] - k[27] + k[58]);
+    out[CompactOut ? 10 : 10] += h[38] * k[82] + h[12] * (k[3] - k[28]) + h[26] * (k[33] + k[35] - k[77]);
+    out[CompactOut ? 11 : 11] += -h[26] * k[66] + h[39] * k[62] - h[12] * (k[17] - k[55]) + h[29] * (k[15] - k[52]);
+    out[CompactOut ? 12 : 12] += h[38] * k[82] + h[12] * (k[3] - k[24]) + h[26] * (k[33] + k[35] - k[73]);
+    out[CompactOut ? 13 : 13] += h[12] * k[13] + 3.0 * h[26] * k[34] + h[38] * k[81];
+    out[CompactOut ? 14 : 14] += -h[12] * k[18] - h[26] * k[65] + h[29] * k[16] + h[39] * k[61];
+    out[CompactOut ? 15 : 15] += -h[26] * k[70] + h[39] * k[62] - h[12] * (k[19] - k[49]) + h[29] * (k[15] - k[46]);
+    out[CompactOut ? 16 : 16] += -h[12] * k[20] - h[26] * k[69] + h[29] * k[16] + h[39] * k[61];
+    out[CompactOut ? 17 : 17] += (h[26] + h[40]) * k[34] + h[12] * (k[13] + k[43]) - h[29] * (k[37] + k[40]);
+    out[CompactOut ? 18 : 18] += (h[27] + h[39]) * k[63] + (h[13] + h[29]) * (3.0 * k[16] - k[47] - k[53]) + (h[4] + h[17]) * (k[2] - k[7] - k[9] + k[32]);
+    out[CompactOut ? 19 : 19] += (h[27] + h[39]) * k[62] + (h[13] + h[29]) * (k[15] - k[52]);
+    out[CompactOut ? 20 : 20] += (-h[13] - h[29]) * k[38] + (h[26] + h[30] + h[40]) * k[35] + (-h[4] - h[17]) * (k[4] - k[30]) + (h[12] + h[18] + h[32]) * (k[3] - k[28]);
+    out[CompactOut ? 21 : 21] += (h[27] + h[39]) * k[62] + (h[13] + h[29]) * (k[15] - k[46]);
+    out[CompactOut ? 22 : 22] += (h[4] + h[17]) * k[2] + (h[13] + h[29]) * k[16] + (h[27] + h[39]) * k[61];
+    out[CompactOut ? 23 : 23] += (-h[13] - h[29]) * k[37] + (h[26] + h[30] + h[40]) * k[34];
+    out[CompactOut ? 24 : 24] += (-h[13] - h[29]) * k[41] + (h[26] + h[30] + h[40]) * k[35] + (-h[4] - h[17]) * (k[5] - k[26]) + (h[12] + h[18] + h[32]) * (k[3] - k[24]);
+    out[CompactOut ? 25 : 25] += (-h[13] - h[29]) * k[40] + (h[26] + h[30] + h[40]) * k[34];
+    out[CompactOut ? 26 : 26] += (h[13] + 3.0 * h[29] + h[33] + h[41]) * k[16] + (h[4] + h[17]) * (k[2] + k[22]) + (-h[12] - h[18] - h[32]) * (k[18] + k[20]);
+    out[CompactOut ? 27 : 36] += h[11] * k[35] + h[38] * k[82] + (h[0] + h[3]) * (k[0] + k[11]) + h[2] * (k[3] - k[24] - k[28]) + h[26] * (k[33] + k[35] - k[73] - k[77]) + h[12] * (k[3] + k[12] - k[24] - k[28] + k[57]);
+    out[CompactOut ? 28 : 37] += (-h[2] - 3.0 * h[12]) * k[27] + h[11] * k[34] + h[38] * k[81] + h[26] * (3.0 * k[34] - k[76]);
+    out[CompactOut ? 29 : 38] += (h[0] + h[3]) * k[10] - h[2] * k[18] + (-h[7] - h[17]) * k[9] + h[16] * k[16] - h[26] * k[65] + h[39] * k[61] - h[12] * (k[18] - k[54]) + h[29] * (k[16] - k[51]);
+    out[CompactOut ? 30 : 39] += (-h[2] - 3.0 * h[12]) * k[23] + h[11] * k[34] + h[38] * k[81] + h[26] * (3.0 * k[34] - k[72]);
+    out[CompactOut ? 31 : 40] += (h[0] + h[3]) * k[0] + h[2] * k[3] + (h[11] + 6.0 * h[26]) * k[33] + h[38] * k[80] + h[12] * (3.0 * k[3] + k[12]);
+    out[CompactOut ? 32 : 41] += (-h[2] - 3.0 * h[12]) * k[17] + (h[16] + 3.0 * h[29]) * k[15] - h[26] * k[64] + h[39] * k[60];
+    out[CompactOut ? 33 : 42] += (h[0] + h[3]) * k[8] - h[2] * k[20] + (-h[7] - h[17]) * k[7] + h[16] * k[16] - h[26] * k[69] + h[39] * k[61] - h[12] * (k[20] - k[48]) + h[29] * (k[16] - k[45]);
+    out[CompactOut ? 34 : 43] += (-h[2] - 3.0 * h[12]) * k[19] + (h[16] + 3.0 * h[29]) * k[15] - h[26] * k[68] + h[39] * k[60];
+    out[CompactOut ? 35 : 44] += (h[2] + h[21] + h[32]) * k[3] + (h[26] + h[40]) * k[33] + (h[0] + h[3]) * (k[0] + k[6]) + (-h[7] - h[17]) * (k[4] + k[5]) - h[29] * (k[36] + k[39]) + h[12] * (k[3] + k[12] + k[42]);
+    out[CompactOut ? 36 : 45] += (h[27] + h[39]) * k[62] + (h[4] + h[17]) * (k[1] + k[31]) + (h[13] + h[29]) * (k[15] - k[46] - k[52]);
+    out[CompactOut ? 37 : 46] += (-h[4] - h[17]) * k[9] + (h[27] + h[39]) * k[61] + (h[13] + h[29]) * (k[16] - k[51]);
+    out[CompactOut ? 38 : 47] += (h[4] + h[17]) * k[29] + (-h[12] - h[18] - h[32]) * k[27] + (-h[13] - h[29]) * k[37] + (h[26] + h[30] + h[40]) * k[34];
+    out[CompactOut ? 39 : 48] += (-h[4] - h[17]) * k[7] + (h[27] + h[39]) * k[61] + (h[13] + h[29]) * (k[16] - k[45]);
+    out[CompactOut ? 40 : 49] += (h[4] + h[17]) * k[1] + (3.0 * h[13] + 3.0 * h[29]) * k[15] + (h[27] + h[39]) * k[60];
+    out[CompactOut ? 41 : 50] += (-h[4] - h[17]) * k[4] + (h[12] + h[18] + h[32]) * k[3] + (-h[13] - h[29]) * k[36] + (h[26] + h[30] + h[40]) * k[33];
+    out[CompactOut ? 42 : 51] += (h[4] + h[17]) * k[25] + (-h[12] - h[18] - h[32]) * k[23] + (-h[13] - h[29]) * k[40] + (h[26] + h[30] + h[40]) * k[34];
+    out[CompactOut ? 43 : 52] += (-h[4] - h[17]) * k[5] + (h[12] + h[18] + h[32]) * k[3] + (-h[13] - h[29]) * k[39] + (h[26] + h[30] + h[40]) * k[33];
+    out[CompactOut ? 44 : 53] += (h[13] + 3.0 * h[29] + h[33] + h[41]) * k[15] + (h[4] + h[17]) * (k[1] + k[21]) + (-h[12] - h[18] - h[32]) * (k[17] + k[19]);
+    out[CompactOut ? 45 : 54] += (h[28] + h[39]) * k[63] + (h[14] + h[29]) * (3.0 * k[16] - k[47] - k[53]) + (h[5] + h[17]) * (k[2] - k[7] - k[9] + k[32]);
+    out[CompactOut ? 46 : 55] += (h[28] + h[39]) * k[62] + (h[14] + h[29]) * (k[15] - k[52]);
+    out[CompactOut ? 47 : 56] += (-h[14] - h[29]) * k[38] + (h[26] + h[31] + h[40]) * k[35] + (-h[5] - h[17]) * (k[4] - k[30]) + (h[12] + h[19] + h[32]) * (k[3] - k[28]);
+    out[CompactOut ? 48 : 57] += (h[28] + h[39]) * k[62] + (h[14] + h[29]) * (k[15] - k[46]);
+    out[CompactOut ? 49 : 58] += (h[5] + h[17]) * k[2] + (h[14] + h[29]) * k[16] + (h[28] + h[39]) * k[61];
+    out[CompactOut ? 50 : 59] += (-h[14] - h[29]) * k[37] + (h[26] + h[31] + h[40]) * k[34];
+    out[CompactOut ? 51 : 60] += (-h[14] - h[29]) * k[41] + (h[26] + h[31] + h[40]) * k[35] + (-h[5] - h[17]) * (k[5] - k[26]) + (h[12] + h[19] + h[32]) * (k[3] - k[24]);
+    out[CompactOut ? 52 : 61] += (-h[14] - h[29]) * k[40] + (h[26] + h[31] + h[40]) * k[34];
+    out[CompactOut ? 53 : 62] += (h[14] + 3.0 * h[29] + h[34] + h[41]) * k[16] + (h[5] + h[17]) * (k[2] + k[22]) + (-h[12] - h[19] - h[32]) * (k[18] + k[20]);
+    out[CompactOut ? 54 : 63] += (h[28] + h[39]) * k[62] + (h[5] + h[17]) * (k[1] + k[31]) + (h[14] + h[29]) * (k[15] - k[46] - k[52]);
+    out[CompactOut ? 55 : 64] += (-h[5] - h[17]) * k[9] + (h[28] + h[39]) * k[61] + (h[14] + h[29]) * (k[16] - k[51]);
+    out[CompactOut ? 56 : 65] += (h[5] + h[17]) * k[29] + (-h[12] - h[19] - h[32]) * k[27] + (-h[14] - h[29]) * k[37] + (h[26] + h[31] + h[40]) * k[34];
+    out[CompactOut ? 57 : 66] += (-h[5] - h[17]) * k[7] + (h[28] + h[39]) * k[61] + (h[14] + h[29]) * (k[16] - k[45]);
+    out[CompactOut ? 58 : 67] += (h[5] + h[17]) * k[1] + (3.0 * h[14] + 3.0 * h[29]) * k[15] + (h[28] + h[39]) * k[60];
+    out[CompactOut ? 59 : 68] += (-h[5] - h[17]) * k[4] + (h[12] + h[19] + h[32]) * k[3] + (-h[14] - h[29]) * k[36] + (h[26] + h[31] + h[40]) * k[33];
+    out[CompactOut ? 60 : 69] += (h[5] + h[17]) * k[25] + (-h[12] - h[19] - h[32]) * k[23] + (-h[14] - h[29]) * k[40] + (h[26] + h[31] + h[40]) * k[34];
+    out[CompactOut ? 61 : 70] += (-h[5] - h[17]) * k[5] + (h[12] + h[19] + h[32]) * k[3] + (-h[14] - h[29]) * k[39] + (h[26] + h[31] + h[40]) * k[33];
+    out[CompactOut ? 62 : 71] += (h[14] + 3.0 * h[29] + h[34] + h[41]) * k[15] + (h[5] + h[17]) * (k[1] + k[21]) + (-h[12] - h[19] - h[32]) * (k[17] + k[19]);
+    out[CompactOut ? 63 : 72] += (h[11] + h[15] + h[26] + h[30] + h[31] + h[40]) * k[35] + (h[0] + h[1] + h[3] + h[8] + h[9] + h[22]) * (k[0] + k[11]) + (h[2] + h[6] + h[12] + h[18] + h[19] + h[32]) * (k[3] - k[24] - k[28]);
+    out[CompactOut ? 64 : 73] += (-h[2] - h[6] - h[12] - h[18] - h[19] - h[32]) * k[27] + (h[11] + h[15] + h[26] + h[30] + h[31] + h[40]) * k[34];
+    out[CompactOut ? 65 : 74] += (h[0] + h[1] + h[3] + h[8] + h[9] + h[22]) * k[10] + (-h[2] - h[6] - h[12] - h[18] - h[19] - h[32]) * k[18] + (-h[4] - h[5] - h[7] - h[10] - 3.0 * h[17] - h[23] - h[24] - h[35]) * k[9] + (h[13] + h[14] + h[16] + h[20] + 3.0 * h[29] + h[33] + h[34] + h[41]) * k[16];
+    out[CompactOut ? 66 : 75] += (-h[2] - h[6] - h[12] - h[18] - h[19] - h[32]) * k[23] + (h[11] + h[15] + h[26] + h[30] + h[31] + h[40]) * k[34];
+    out[CompactOut ? 67 : 76] += (h[0] + h[1] + h[3] + h[8] + h[9] + h[22]) * k[0] + (h[2] + h[6] + h[12] + h[18] + h[19] + h[32]) * k[3] + (h[11] + h[15] + h[26] + h[30] + h[31] + h[40]) * k[33];
+    out[CompactOut ? 68 : 77] += (-h[2] - h[6] - h[12] - h[18] - h[19] - h[32]) * k[17] + (h[13] + h[14] + h[16] + h[20] + 3.0 * h[29] + h[33] + h[34] + h[41]) * k[15];
+    out[CompactOut ? 69 : 78] += (h[0] + h[1] + h[3] + h[8] + h[9] + h[22]) * k[8] + (-h[2] - h[6] - h[12] - h[18] - h[19] - h[32]) * k[20] + (-h[4] - h[5] - h[7] - h[10] - 3.0 * h[17] - h[23] - h[24] - h[35]) * k[7] + (h[13] + h[14] + h[16] + h[20] + 3.0 * h[29] + h[33] + h[34] + h[41]) * k[16];
+    out[CompactOut ? 70 : 79] += (-h[2] - h[6] - h[12] - h[18] - h[19] - h[32]) * k[19] + (h[13] + h[14] + h[16] + h[20] + 3.0 * h[29] + h[33] + h[34] + h[41]) * k[15];
+    out[CompactOut ? 71 : 80] += (h[2] + h[6] + 3.0 * h[12] + 3.0 * h[18] + 3.0 * h[19] + h[21] + h[25] + 6.0 * h[32] + h[36] + h[37] + h[42]) * k[3] + (h[0] + h[1] + h[3] + h[8] + h[9] + h[22]) * (k[0] + k[6]) + (-h[4] - h[5] - h[7] - h[10] - 3.0 * h[17] - h[23] - h[24] - h[35]) * (k[4] + k[5]);
+}
+
+static inline void eval_ket_simd_1111(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    PhmdSimd* __restrict__ out_rep)
+{
+    (void)PQy_s;
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd inv_eta  = kp.inv_zeta;
+    const PhmdSimd sigma_k  = 0.5 * inv_eta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd QDx      = QCx - klx;
+    const PhmdSimd QDz      = QCz - klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k[85];
+    k[0] = sigma_k;
+    k[1] = k[0] * PQy;
+    k[2] = k[0] * PQx;
+    k[3] = k[0] * sigma_k;
+    k[4] = k[0] * QDz;
+    k[5] = k[0] * QCz;
+    k[6] = QCz*QDz;
+    k[7] = k[0] * QDx;
+    k[8] = QDx*QCz;
+    k[9] = k[0] * QCx;
+    k[10] = QCx*QDz;
+    k[11] = QCx*QDx;
+    k[12] = k[1] * PQy;
+    k[13] = k[1] * PQx;
+    k[14] = k[2] * PQx;
+    k[15] = k[1] * sigma_k;
+    k[16] = k[2] * sigma_k;
+    k[17] = k[1] * QDz;
+    k[18] = k[2] * QDz;
+    k[19] = k[1] * QCz;
+    k[20] = k[2] * QCz;
+    k[21] = k[6] * PQy;
+    k[22] = k[6] * PQx;
+    k[23] = k[1] * QDx;
+    k[24] = k[2] * QDx;
+    k[25] = k[8] * PQy;
+    k[26] = k[8] * PQx;
+    k[27] = k[1] * QCx;
+    k[28] = k[2] * QCx;
+    k[29] = k[10] * PQy;
+    k[30] = k[10] * PQx;
+    k[31] = k[11] * PQy;
+    k[32] = k[11] * PQx;
+    k[33] = k[12] * sigma_k;
+    k[34] = k[13] * sigma_k;
+    k[35] = k[14] * sigma_k;
+    k[36] = k[12] * QDz;
+    k[37] = k[13] * QDz;
+    k[38] = k[14] * QDz;
+    k[39] = k[12] * QCz;
+    k[40] = k[13] * QCz;
+    k[41] = k[14] * QCz;
+    k[42] = k[21] * PQy;
+    k[43] = k[21] * PQx;
+    k[44] = k[22] * PQx;
+    k[45] = k[12] * QDx;
+    k[46] = k[13] * QDx;
+    k[47] = k[14] * QDx;
+    k[48] = k[25] * PQy;
+    k[49] = k[25] * PQx;
+    k[50] = k[26] * PQx;
+    k[51] = k[12] * QCx;
+    k[52] = k[13] * QCx;
+    k[53] = k[14] * QCx;
+    k[54] = k[29] * PQy;
+    k[55] = k[29] * PQx;
+    k[56] = k[30] * PQx;
+    k[57] = k[31] * PQy;
+    k[58] = k[31] * PQx;
+    k[59] = k[32] * PQx;
+    k[60] = k[33] * PQy;
+    k[61] = k[33] * PQx;
+    k[62] = k[34] * PQx;
+    k[63] = k[35] * PQx;
+    k[64] = k[36] * PQy;
+    k[65] = k[36] * PQx;
+    k[66] = k[37] * PQx;
+    k[67] = k[38] * PQx;
+    k[68] = k[39] * PQy;
+    k[69] = k[39] * PQx;
+    k[70] = k[40] * PQx;
+    k[71] = k[41] * PQx;
+    k[72] = k[45] * PQy;
+    k[73] = k[45] * PQx;
+    k[74] = k[46] * PQx;
+    k[75] = k[47] * PQx;
+    k[76] = k[51] * PQy;
+    k[77] = k[51] * PQx;
+    k[78] = k[52] * PQx;
+    k[79] = k[53] * PQx;
+    k[80] = k[60] * PQy;
+    k[81] = k[60] * PQx;
+    k[82] = k[61] * PQx;
+    k[83] = k[62] * PQx;
+    k[84] = k[63] * PQx;
+    PhmdSimd h[43] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      const auto& bp        = bra_prims[ibra];
+      const double zeta     = bp.zeta;
+      const double inv_zeta = bp.inv_zeta;
+      const double sigma_b  = 0.5 * inv_zeta;
+      const double PAz      = bp.exj_over_zeta * rij;
+      const double PBz      = PAz - rij;
+      const PhmdSimd ze         = zeta + eta;
+      const PhmdSimd inv_ze     = 1.0 / ze;
+      const PhmdSimd rho        = (zeta * eta) * inv_ze;
+      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+      const PhmdSimd PQz        = PAz - Qz;
+      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+      PhmdSimd F[5];
+      boys_func_maybe_lr_phmd(T, rho, 4, F);
+      const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+      PhmdSimd rF[5];
+      rF[0] = F[0];
+      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+        rF[1] = fac * F[1];
+        fac *= n2r; rF[2] = fac * F[2];
+        fac *= n2r; rF[3] = fac * F[3];
+        fac *= n2r; rF[4] = fac * F[4];
+      }
+      PhmdSimd pqzp[5];
+      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
+      pqzp[2] = pqzp[1] * PQz;
+      pqzp[3] = pqzp[2] * PQz;
+      pqzp[4] = pqzp[3] * PQz;
+      const double b0 = sigma_b;
+      const double b1 = sigma_b*sigma_b;
+      const double b2 = PBz*sigma_b;
+      const double b3 = PAz*sigma_b;
+      const double b4 = PAz*PBz;
+      const PhmdSimd s00 = pf * F[0];
+      const PhmdSimd s10 = pf * rF[1];
+      const PhmdSimd s11 = pf * rF[1] * PQz;
+      const PhmdSimd s20 = pf * rF[2];
+      const PhmdSimd s21 = pf * rF[2] * PQz;
+      const PhmdSimd s22 = pf * rF[2] * pqzp[2];
+      const PhmdSimd s30 = pf * rF[3];
+      const PhmdSimd s31 = pf * rF[3] * PQz;
+      const PhmdSimd s32 = pf * rF[3] * pqzp[2];
+      const PhmdSimd s33 = pf * rF[3] * pqzp[3];
+      const PhmdSimd s40 = pf * rF[4];
+      const PhmdSimd s41 = pf * rF[4] * PQz;
+      const PhmdSimd s42 = pf * rF[4] * pqzp[2];
+      const PhmdSimd s43 = pf * rF[4] * pqzp[3];
+      const PhmdSimd s44 = pf * rF[4] * pqzp[4];
+      h[0] += s00 * b0;
+      h[1] += s00 * b4;
+      h[2] += s10 * b0;
+      h[3] += s10 * b1;
+      h[4] += s10 * b2;
+      h[5] += s10 * b3;
+      h[6] += s10 * b4;
+      h[7] += s11 * b0;
+      h[8] += s11 * b2;
+      h[9] += s11 * b3;
+      h[10] += s11 * b4;
+      h[11] += s20 * b0;
+      h[12] += s20 * b1;
+      h[13] += s20 * b2;
+      h[14] += s20 * b3;
+      h[15] += s20 * b4;
+      h[16] += s21 * b0;
+      h[17] += s21 * b1;
+      h[18] += s21 * b2;
+      h[19] += s21 * b3;
+      h[20] += s21 * b4;
+      h[21] += s22 * b0;
+      h[22] += s22 * b1;
+      h[23] += s22 * b2;
+      h[24] += s22 * b3;
+      h[25] += s22 * b4;
+      h[26] += s30 * b1;
+      h[27] += s30 * b2;
+      h[28] += s30 * b3;
+      h[29] += s31 * b1;
+      h[30] += s31 * b2;
+      h[31] += s31 * b3;
+      h[32] += s32 * b1;
+      h[33] += s32 * b2;
+      h[34] += s32 * b3;
+      h[35] += s33 * b1;
+      h[36] += s33 * b2;
+      h[37] += s33 * b3;
+      h[38] += s40 * b1;
+      h[39] += s41 * b1;
+      h[40] += s42 * b1;
+      h[41] += s43 * b1;
+      h[42] += s44 * b1;
+    }
+    stage2_eri_1111<PhmdSimd, true>(h, k, out_rep);
+}
+
+static inline void eval_bra_simd_step_1111(
+    const PhmdSimdPairD& bp,
+    double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    PhmdSimd* __restrict__ vh)
+{
+    const PhmdSimd zeta       = bp.zeta;
+    const PhmdSimd inv_zeta   = bp.inv_zeta;
+    const PhmdSimd sigma_b    = 0.5 * inv_zeta;
+    const PhmdSimd PAz        = bp.exj_over_zeta * rij;
+    const PhmdSimd PBz        = PAz - rij;
+    const PhmdSimd ze         = zeta + eta;
+    const PhmdSimd inv_ze     = 1.0 / ze;
+    const PhmdSimd rho        = (zeta * eta) * inv_ze;
+    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+    const PhmdSimd PQz        = PAz - Qz;
+    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+    PhmdSimd F[5];
+    boys_func_maybe_lr_phmd(T, rho, 4, F);
+    const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+    PhmdSimd rF[5];
+    rF[0] = F[0];
+    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    PhmdSimd pqzp[5];
+    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const PhmdSimd b0 = sigma_b;
+    const PhmdSimd b1 = sigma_b*sigma_b;
+    const PhmdSimd b2 = PBz*sigma_b;
+    const PhmdSimd b3 = PAz*sigma_b;
+    const PhmdSimd b4 = PAz*PBz;
+    const PhmdSimd s00 = pf * F[0];
+    const PhmdSimd s10 = pf * rF[1];
+    const PhmdSimd s11 = pf * rF[1] * PQz;
+    const PhmdSimd s20 = pf * rF[2];
+    const PhmdSimd s21 = pf * rF[2] * PQz;
+    const PhmdSimd s22 = pf * rF[2] * pqzp[2];
+    const PhmdSimd s30 = pf * rF[3];
+    const PhmdSimd s31 = pf * rF[3] * PQz;
+    const PhmdSimd s32 = pf * rF[3] * pqzp[2];
+    const PhmdSimd s33 = pf * rF[3] * pqzp[3];
+    const PhmdSimd s40 = pf * rF[4];
+    const PhmdSimd s41 = pf * rF[4] * PQz;
+    const PhmdSimd s42 = pf * rF[4] * pqzp[2];
+    const PhmdSimd s43 = pf * rF[4] * pqzp[3];
+    const PhmdSimd s44 = pf * rF[4] * pqzp[4];
+    vh[0] += s00 * b0;
+    vh[1] += s00 * b4;
+    vh[2] += s10 * b0;
+    vh[3] += s10 * b1;
+    vh[4] += s10 * b2;
+    vh[5] += s10 * b3;
+    vh[6] += s10 * b4;
+    vh[7] += s11 * b0;
+    vh[8] += s11 * b2;
+    vh[9] += s11 * b3;
+    vh[10] += s11 * b4;
+    vh[11] += s20 * b0;
+    vh[12] += s20 * b1;
+    vh[13] += s20 * b2;
+    vh[14] += s20 * b3;
+    vh[15] += s20 * b4;
+    vh[16] += s21 * b0;
+    vh[17] += s21 * b1;
+    vh[18] += s21 * b2;
+    vh[19] += s21 * b3;
+    vh[20] += s21 * b4;
+    vh[21] += s22 * b0;
+    vh[22] += s22 * b1;
+    vh[23] += s22 * b2;
+    vh[24] += s22 * b3;
+    vh[25] += s22 * b4;
+    vh[26] += s30 * b1;
+    vh[27] += s30 * b2;
+    vh[28] += s30 * b3;
+    vh[29] += s31 * b1;
+    vh[30] += s31 * b2;
+    vh[31] += s31 * b3;
+    vh[32] += s32 * b1;
+    vh[33] += s32 * b2;
+    vh[34] += s32 * b3;
+    vh[35] += s33 * b1;
+    vh[36] += s33 * b2;
+    vh[37] += s33 * b3;
+    vh[38] += s40 * b1;
+    vh[39] += s41 * b1;
+    vh[40] += s42 * b1;
+    vh[41] += s43 * b1;
+    vh[42] += s44 * b1;
+}
+
 void compute_eri_1111_ph(
     const PrimPairD* bra_prims, int n_bra_prim,
     const PrimPairD* ket_prims, int n_ket_prim,
@@ -41,165 +424,143 @@ void compute_eri_1111_ph(
 {
     for (int i = 0; i < 81; ++i) result_rotated[i] = 0.0;
 
-    const double rij = ph.rij;
-    const double ikx = ph.xyzik[0];
-    const double iky = ph.xyzik[1];
-    const double ikz = ph.xyzik[2];
-    const double klx = ph.xzkl[0];
-    const double klz = ph.xzkl[1];
-    const double PQy  = -iky;  // constant per quartet (QC_y = QD_y = 0)
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
     const double PQy2 = PQy * PQy;
 
-    for (int iket = 0; iket < n_ket_prim; ++iket) {
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out[72] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_1111(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out);
+      }
+      static constexpr int kRepMap[72] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80};
+      hsum_phmd_to_scalar_add(v_out, 72, kRepMap, result_rotated);
+    }
+    for (; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
-      const double w        = kp.exj_over_zeta;  // exl / eta
+      const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
       const double QDx      = QCx - klx;
       const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
-      const double PQx      = -Qx;  // P_x = 0 in rotated frame
-      const double PQxy2    = PQx * PQx + PQy2;  // ket-invariant
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
       const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
-
-      // Ket monomials k{0..83} (shared by all 81 components).
-      const double k0 = sigma_k*PQy;  // sigma_k*PQy
-      const double k1 = sigma_k*PQx;  // sigma_k*PQx
-      const double k2 = sigma_k*sigma_k;  // sigma_k*sigma_k
-      const double k3 = QDz*sigma_k;  // QDz*sigma_k
-      const double k4 = QCz*sigma_k;  // QCz*sigma_k
-      const double k5 = QCz*QDz;  // QCz*QDz
-      const double k6 = QDx*sigma_k;  // QDx*sigma_k
-      const double k7 = QDx*QCz;  // QDx*QCz
-      const double k8 = QCx*sigma_k;  // QCx*sigma_k
-      const double k9 = QCx*QDz;  // QCx*QDz
-      const double k10 = QCx*QDx;  // QCx*QDx
-      const double k11 = k0 * PQy;  // sigma_k*PQy*PQy
-      const double k12 = k0 * PQx;  // sigma_k*PQx*PQy
-      const double k13 = k1 * PQx;  // sigma_k*PQx*PQx
-      const double k14 = k0 * sigma_k;  // sigma_k*sigma_k*PQy
-      const double k15 = k1 * sigma_k;  // sigma_k*sigma_k*PQx
-      const double k16 = k0 * QDz;  // QDz*sigma_k*PQy
-      const double k17 = k1 * QDz;  // QDz*sigma_k*PQx
-      const double k18 = k0 * QCz;  // QCz*sigma_k*PQy
-      const double k19 = k1 * QCz;  // QCz*sigma_k*PQx
-      const double k20 = k5 * PQy;  // QCz*QDz*PQy
-      const double k21 = k5 * PQx;  // QCz*QDz*PQx
-      const double k22 = k0 * QDx;  // QDx*sigma_k*PQy
-      const double k23 = k1 * QDx;  // QDx*sigma_k*PQx
-      const double k24 = k7 * PQy;  // QDx*QCz*PQy
-      const double k25 = k7 * PQx;  // QDx*QCz*PQx
-      const double k26 = k0 * QCx;  // QCx*sigma_k*PQy
-      const double k27 = k1 * QCx;  // QCx*sigma_k*PQx
-      const double k28 = k9 * PQy;  // QCx*QDz*PQy
-      const double k29 = k9 * PQx;  // QCx*QDz*PQx
-      const double k30 = k10 * PQy;  // QCx*QDx*PQy
-      const double k31 = k10 * PQx;  // QCx*QDx*PQx
-      const double k32 = k11 * sigma_k;  // sigma_k*sigma_k*PQy*PQy
-      const double k33 = k12 * sigma_k;  // sigma_k*sigma_k*PQx*PQy
-      const double k34 = k13 * sigma_k;  // sigma_k*sigma_k*PQx*PQx
-      const double k35 = k11 * QDz;  // QDz*sigma_k*PQy*PQy
-      const double k36 = k12 * QDz;  // QDz*sigma_k*PQx*PQy
-      const double k37 = k13 * QDz;  // QDz*sigma_k*PQx*PQx
-      const double k38 = k11 * QCz;  // QCz*sigma_k*PQy*PQy
-      const double k39 = k12 * QCz;  // QCz*sigma_k*PQx*PQy
-      const double k40 = k13 * QCz;  // QCz*sigma_k*PQx*PQx
-      const double k41 = k20 * PQy;  // QCz*QDz*PQy*PQy
-      const double k42 = k20 * PQx;  // QCz*QDz*PQx*PQy
-      const double k43 = k21 * PQx;  // QCz*QDz*PQx*PQx
-      const double k44 = k11 * QDx;  // QDx*sigma_k*PQy*PQy
-      const double k45 = k12 * QDx;  // QDx*sigma_k*PQx*PQy
-      const double k46 = k13 * QDx;  // QDx*sigma_k*PQx*PQx
-      const double k47 = k24 * PQy;  // QDx*QCz*PQy*PQy
-      const double k48 = k24 * PQx;  // QDx*QCz*PQx*PQy
-      const double k49 = k25 * PQx;  // QDx*QCz*PQx*PQx
-      const double k50 = k11 * QCx;  // QCx*sigma_k*PQy*PQy
-      const double k51 = k12 * QCx;  // QCx*sigma_k*PQx*PQy
-      const double k52 = k13 * QCx;  // QCx*sigma_k*PQx*PQx
-      const double k53 = k28 * PQy;  // QCx*QDz*PQy*PQy
-      const double k54 = k28 * PQx;  // QCx*QDz*PQx*PQy
-      const double k55 = k29 * PQx;  // QCx*QDz*PQx*PQx
-      const double k56 = k30 * PQy;  // QCx*QDx*PQy*PQy
-      const double k57 = k30 * PQx;  // QCx*QDx*PQx*PQy
-      const double k58 = k31 * PQx;  // QCx*QDx*PQx*PQx
-      const double k59 = k32 * PQy;  // sigma_k*sigma_k*PQy*PQy*PQy
-      const double k60 = k32 * PQx;  // sigma_k*sigma_k*PQx*PQy*PQy
-      const double k61 = k33 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQy
-      const double k62 = k34 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQx
-      const double k63 = k35 * PQy;  // QDz*sigma_k*PQy*PQy*PQy
-      const double k64 = k35 * PQx;  // QDz*sigma_k*PQx*PQy*PQy
-      const double k65 = k36 * PQx;  // QDz*sigma_k*PQx*PQx*PQy
-      const double k66 = k37 * PQx;  // QDz*sigma_k*PQx*PQx*PQx
-      const double k67 = k38 * PQy;  // QCz*sigma_k*PQy*PQy*PQy
-      const double k68 = k38 * PQx;  // QCz*sigma_k*PQx*PQy*PQy
-      const double k69 = k39 * PQx;  // QCz*sigma_k*PQx*PQx*PQy
-      const double k70 = k40 * PQx;  // QCz*sigma_k*PQx*PQx*PQx
-      const double k71 = k44 * PQy;  // QDx*sigma_k*PQy*PQy*PQy
-      const double k72 = k44 * PQx;  // QDx*sigma_k*PQx*PQy*PQy
-      const double k73 = k45 * PQx;  // QDx*sigma_k*PQx*PQx*PQy
-      const double k74 = k46 * PQx;  // QDx*sigma_k*PQx*PQx*PQx
-      const double k75 = k50 * PQy;  // QCx*sigma_k*PQy*PQy*PQy
-      const double k76 = k50 * PQx;  // QCx*sigma_k*PQx*PQy*PQy
-      const double k77 = k51 * PQx;  // QCx*sigma_k*PQx*PQx*PQy
-      const double k78 = k52 * PQx;  // QCx*sigma_k*PQx*PQx*PQx
-      const double k79 = k59 * PQy;  // sigma_k*sigma_k*PQy*PQy*PQy*PQy
-      const double k80 = k59 * PQx;  // sigma_k*sigma_k*PQx*PQy*PQy*PQy
-      const double k81 = k60 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQy*PQy
-      const double k82 = k61 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQx*PQy
-      const double k83 = k62 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQx*PQx
-
-      // Bra accumulators h{0..42}: one per unique
-      // (Boys order m, PQz^j, bra_monomial) triple. The comment on
-      // each line records the triple in (m, j, PAz^a*PBz^b*sigma_b^c) form.
-      double h0 = 0.0;  // (m=0, j=0, sigma_b)
-      double h1 = 0.0;  // (m=0, j=0, PAz*PBz)
-      double h2 = 0.0;  // (m=1, j=0, sigma_b)
-      double h3 = 0.0;  // (m=1, j=0, sigma_b*sigma_b)
-      double h4 = 0.0;  // (m=1, j=0, PBz*sigma_b)
-      double h5 = 0.0;  // (m=1, j=0, PAz*sigma_b)
-      double h6 = 0.0;  // (m=1, j=0, PAz*PBz)
-      double h7 = 0.0;  // (m=1, j=1, sigma_b)
-      double h8 = 0.0;  // (m=1, j=1, PBz*sigma_b)
-      double h9 = 0.0;  // (m=1, j=1, PAz*sigma_b)
-      double h10 = 0.0;  // (m=1, j=1, PAz*PBz)
-      double h11 = 0.0;  // (m=2, j=0, sigma_b)
-      double h12 = 0.0;  // (m=2, j=0, sigma_b*sigma_b)
-      double h13 = 0.0;  // (m=2, j=0, PBz*sigma_b)
-      double h14 = 0.0;  // (m=2, j=0, PAz*sigma_b)
-      double h15 = 0.0;  // (m=2, j=0, PAz*PBz)
-      double h16 = 0.0;  // (m=2, j=1, sigma_b)
-      double h17 = 0.0;  // (m=2, j=1, sigma_b*sigma_b)
-      double h18 = 0.0;  // (m=2, j=1, PBz*sigma_b)
-      double h19 = 0.0;  // (m=2, j=1, PAz*sigma_b)
-      double h20 = 0.0;  // (m=2, j=1, PAz*PBz)
-      double h21 = 0.0;  // (m=2, j=2, sigma_b)
-      double h22 = 0.0;  // (m=2, j=2, sigma_b*sigma_b)
-      double h23 = 0.0;  // (m=2, j=2, PBz*sigma_b)
-      double h24 = 0.0;  // (m=2, j=2, PAz*sigma_b)
-      double h25 = 0.0;  // (m=2, j=2, PAz*PBz)
-      double h26 = 0.0;  // (m=3, j=0, sigma_b*sigma_b)
-      double h27 = 0.0;  // (m=3, j=0, PBz*sigma_b)
-      double h28 = 0.0;  // (m=3, j=0, PAz*sigma_b)
-      double h29 = 0.0;  // (m=3, j=1, sigma_b*sigma_b)
-      double h30 = 0.0;  // (m=3, j=1, PBz*sigma_b)
-      double h31 = 0.0;  // (m=3, j=1, PAz*sigma_b)
-      double h32 = 0.0;  // (m=3, j=2, sigma_b*sigma_b)
-      double h33 = 0.0;  // (m=3, j=2, PBz*sigma_b)
-      double h34 = 0.0;  // (m=3, j=2, PAz*sigma_b)
-      double h35 = 0.0;  // (m=3, j=3, sigma_b*sigma_b)
-      double h36 = 0.0;  // (m=3, j=3, PBz*sigma_b)
-      double h37 = 0.0;  // (m=3, j=3, PAz*sigma_b)
-      double h38 = 0.0;  // (m=4, j=0, sigma_b*sigma_b)
-      double h39 = 0.0;  // (m=4, j=1, sigma_b*sigma_b)
-      double h40 = 0.0;  // (m=4, j=2, sigma_b*sigma_b)
-      double h41 = 0.0;  // (m=4, j=3, sigma_b*sigma_b)
-      double h42 = 0.0;  // (m=4, j=4, sigma_b*sigma_b)
-
-      for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      double k[85];
+      k[0] = sigma_k;
+      k[1] = k[0] * PQy;
+      k[2] = k[0] * PQx;
+      k[3] = k[0] * sigma_k;
+      k[4] = k[0] * QDz;
+      k[5] = k[0] * QCz;
+      k[6] = QCz*QDz;
+      k[7] = k[0] * QDx;
+      k[8] = QDx*QCz;
+      k[9] = k[0] * QCx;
+      k[10] = QCx*QDz;
+      k[11] = QCx*QDx;
+      k[12] = k[1] * PQy;
+      k[13] = k[1] * PQx;
+      k[14] = k[2] * PQx;
+      k[15] = k[1] * sigma_k;
+      k[16] = k[2] * sigma_k;
+      k[17] = k[1] * QDz;
+      k[18] = k[2] * QDz;
+      k[19] = k[1] * QCz;
+      k[20] = k[2] * QCz;
+      k[21] = k[6] * PQy;
+      k[22] = k[6] * PQx;
+      k[23] = k[1] * QDx;
+      k[24] = k[2] * QDx;
+      k[25] = k[8] * PQy;
+      k[26] = k[8] * PQx;
+      k[27] = k[1] * QCx;
+      k[28] = k[2] * QCx;
+      k[29] = k[10] * PQy;
+      k[30] = k[10] * PQx;
+      k[31] = k[11] * PQy;
+      k[32] = k[11] * PQx;
+      k[33] = k[12] * sigma_k;
+      k[34] = k[13] * sigma_k;
+      k[35] = k[14] * sigma_k;
+      k[36] = k[12] * QDz;
+      k[37] = k[13] * QDz;
+      k[38] = k[14] * QDz;
+      k[39] = k[12] * QCz;
+      k[40] = k[13] * QCz;
+      k[41] = k[14] * QCz;
+      k[42] = k[21] * PQy;
+      k[43] = k[21] * PQx;
+      k[44] = k[22] * PQx;
+      k[45] = k[12] * QDx;
+      k[46] = k[13] * QDx;
+      k[47] = k[14] * QDx;
+      k[48] = k[25] * PQy;
+      k[49] = k[25] * PQx;
+      k[50] = k[26] * PQx;
+      k[51] = k[12] * QCx;
+      k[52] = k[13] * QCx;
+      k[53] = k[14] * QCx;
+      k[54] = k[29] * PQy;
+      k[55] = k[29] * PQx;
+      k[56] = k[30] * PQx;
+      k[57] = k[31] * PQy;
+      k[58] = k[31] * PQx;
+      k[59] = k[32] * PQx;
+      k[60] = k[33] * PQy;
+      k[61] = k[33] * PQx;
+      k[62] = k[34] * PQx;
+      k[63] = k[35] * PQx;
+      k[64] = k[36] * PQy;
+      k[65] = k[36] * PQx;
+      k[66] = k[37] * PQx;
+      k[67] = k[38] * PQx;
+      k[68] = k[39] * PQy;
+      k[69] = k[39] * PQx;
+      k[70] = k[40] * PQx;
+      k[71] = k[41] * PQx;
+      k[72] = k[45] * PQy;
+      k[73] = k[45] * PQx;
+      k[74] = k[46] * PQx;
+      k[75] = k[47] * PQx;
+      k[76] = k[51] * PQy;
+      k[77] = k[51] * PQx;
+      k[78] = k[52] * PQx;
+      k[79] = k[53] * PQx;
+      k[80] = k[60] * PQy;
+      k[81] = k[60] * PQx;
+      k[82] = k[61] * PQx;
+      k[83] = k[62] * PQx;
+      k[84] = k[63] * PQx;
+      double h[43] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[43] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          eval_bra_simd_step_1111(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
+              eta, Qz, PQxy2, ket_pf, rij, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 43, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
         const auto& bp        = bra_prims[ibra];
         const double zeta     = bp.zeta;
         const double inv_zeta = bp.inv_zeta;
@@ -211,14 +572,10 @@ void compute_eri_1111_ph(
         const double rho      = zeta * eta * inv_ze;
         const double inv_sqrtze = std::sqrt(inv_ze);
         const double PQz      = PAz - Qz;
-
-        const double T = rho * (PQxy2 + PQz*PQz);
+        const double T        = rho * (PQxy2 + PQz*PQz);
         double F[5];
         boys_func_maybe_lr(T, rho, 4, F);
-
         const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-
-        // rF[m] = F[m] * (-2*rho)^m (paper Eq. 17 seed).
         double rF[5];
         rF[0] = F[0];
         { const double n2r = -2.0 * rho; double fac = n2r;
@@ -227,21 +584,16 @@ void compute_eri_1111_ph(
           fac *= n2r; rF[3] = fac * F[3];
           fac *= n2r; rF[4] = fac * F[4];
         }
-
         double pqzp[5];
         pqzp[0] = 1.0; pqzp[1] = PQz;
         pqzp[2] = pqzp[1] * PQz;
         pqzp[3] = pqzp[2] * PQz;
         pqzp[4] = pqzp[3] * PQz;
-
-        // Bra monomials b{i} = PAz^a * PBz^b * sigma_b^c.
         const double b0 = sigma_b;
         const double b1 = sigma_b*sigma_b;
         const double b2 = PBz*sigma_b;
         const double b3 = PAz*sigma_b;
         const double b4 = PAz*PBz;
-
-        // Per-(m, j) scale s{m}{j} = pf * rF[m] * PQz^j.
         const double s00 = pf * F[0];
         const double s10 = pf * rF[1];
         const double s11 = pf * rF[1] * PQz;
@@ -257,136 +609,53 @@ void compute_eri_1111_ph(
         const double s42 = pf * rF[4] * pqzp[2];
         const double s43 = pf * rF[4] * pqzp[3];
         const double s44 = pf * rF[4] * pqzp[4];
-
-        h0 += s00 * b0;
-        h1 += s00 * b4;
-        h2 += s10 * b0;
-        h3 += s10 * b1;
-        h4 += s10 * b2;
-        h5 += s10 * b3;
-        h6 += s10 * b4;
-        h7 += s11 * b0;
-        h8 += s11 * b2;
-        h9 += s11 * b3;
-        h10 += s11 * b4;
-        h11 += s20 * b0;
-        h12 += s20 * b1;
-        h13 += s20 * b2;
-        h14 += s20 * b3;
-        h15 += s20 * b4;
-        h16 += s21 * b0;
-        h17 += s21 * b1;
-        h18 += s21 * b2;
-        h19 += s21 * b3;
-        h20 += s21 * b4;
-        h21 += s22 * b0;
-        h22 += s22 * b1;
-        h23 += s22 * b2;
-        h24 += s22 * b3;
-        h25 += s22 * b4;
-        h26 += s30 * b1;
-        h27 += s30 * b2;
-        h28 += s30 * b3;
-        h29 += s31 * b1;
-        h30 += s31 * b2;
-        h31 += s31 * b3;
-        h32 += s32 * b1;
-        h33 += s32 * b2;
-        h34 += s32 * b3;
-        h35 += s33 * b1;
-        h36 += s33 * b2;
-        h37 += s33 * b3;
-        h38 += s40 * b1;
-        h39 += s41 * b1;
-        h40 += s42 * b1;
-        h41 += s43 * b1;
-        h42 += s44 * b1;
+        h[0] += s00 * b0;
+        h[1] += s00 * b4;
+        h[2] += s10 * b0;
+        h[3] += s10 * b1;
+        h[4] += s10 * b2;
+        h[5] += s10 * b3;
+        h[6] += s10 * b4;
+        h[7] += s11 * b0;
+        h[8] += s11 * b2;
+        h[9] += s11 * b3;
+        h[10] += s11 * b4;
+        h[11] += s20 * b0;
+        h[12] += s20 * b1;
+        h[13] += s20 * b2;
+        h[14] += s20 * b3;
+        h[15] += s20 * b4;
+        h[16] += s21 * b0;
+        h[17] += s21 * b1;
+        h[18] += s21 * b2;
+        h[19] += s21 * b3;
+        h[20] += s21 * b4;
+        h[21] += s22 * b0;
+        h[22] += s22 * b1;
+        h[23] += s22 * b2;
+        h[24] += s22 * b3;
+        h[25] += s22 * b4;
+        h[26] += s30 * b1;
+        h[27] += s30 * b2;
+        h[28] += s30 * b3;
+        h[29] += s31 * b1;
+        h[30] += s31 * b2;
+        h[31] += s31 * b3;
+        h[32] += s32 * b1;
+        h[33] += s32 * b2;
+        h[34] += s32 * b3;
+        h[35] += s33 * b1;
+        h[36] += s33 * b2;
+        h[37] += s33 * b3;
+        h[38] += s40 * b1;
+        h[39] += s41 * b1;
+        h[40] += s42 * b1;
+        h[41] += s43 * b1;
+        h[42] += s44 * b1;
       }  // bra
-
-      // Assemble each Cartesian component as a linear combination of
-      // shared accumulators times ket-only polynomials. Accumulators
-      // whose ket factors are scalar multiples of a common polynomial
-      // are grouped so each distinct polynomial is emitted once per
-      // component. (-2)^m has already been absorbed into rF[m].
-      result_rotated[0] += h11 * k34 + h38 * k83 + (h0 + h3) * (sigma_k + k10) + h2 * (k2 - k23 - k27) + h26 * (6.0 * k34 - k74 - k78) + h12 * (3.0 * k2 + k13 - 3.0 * k23 - 3.0 * k27 + k58);
-      result_rotated[1] += (-h2 - h12) * k26 + h11 * k33 + h38 * k82 + h26 * (3.0 * k33 - k77);
-      result_rotated[2] += (h0 + h3) * k9 - h2 * k17 + (-h7 - h17) * k8 + h16 * k15 - h26 * k66 + h39 * k62 - h12 * (3.0 * k17 - k55) + h29 * (3.0 * k15 - k52);
-      result_rotated[3] += (-h2 - h12) * k22 + h11 * k33 + h38 * k82 + h26 * (3.0 * k33 - k73);
-      result_rotated[4] += (h0 + h3) * sigma_k + h2 * k2 + h11 * k32 + h38 * k81 + h12 * (k2 + k13) + h26 * (k32 + k34);
-      result_rotated[5] += (-h2 - h12) * k16 + (h16 + h29) * k14 - h26 * k65 + h39 * k61;
-      result_rotated[6] += (h0 + h3) * k7 - h2 * k19 + (-h7 - h17) * k6 + h16 * k15 - h26 * k70 + h39 * k62 - h12 * (3.0 * k19 - k49) + h29 * (3.0 * k15 - k46);
-      result_rotated[7] += (-h2 - h12) * k18 + (h16 + h29) * k14 - h26 * k69 + h39 * k61;
-      result_rotated[8] += (h2 + h21 + h32) * k2 + (h26 + h40) * k34 + (h0 + h3) * (sigma_k + k5) + (-h7 - h17) * (k3 + k4) - h29 * (k37 + k40) + h12 * (k2 + k13 + k43);
-      result_rotated[9] += h38 * k82 + h26 * (3.0 * k33 - k73 - k77) + h12 * (k12 - k22 - k26 + k57);
-      result_rotated[10] += h38 * k81 + h12 * (k2 - k27) + h26 * (k32 + k34 - k76);
-      result_rotated[11] += -h26 * k65 + h39 * k61 - h12 * (k16 - k54) + h29 * (k14 - k51);
-      result_rotated[12] += h38 * k81 + h12 * (k2 - k23) + h26 * (k32 + k34 - k72);
-      result_rotated[13] += h12 * k12 + 3.0 * h26 * k33 + h38 * k80;
-      result_rotated[14] += -h12 * k17 - h26 * k64 + h29 * k15 + h39 * k60;
-      result_rotated[15] += -h26 * k69 + h39 * k61 - h12 * (k18 - k48) + h29 * (k14 - k45);
-      result_rotated[16] += -h12 * k19 - h26 * k68 + h29 * k15 + h39 * k60;
-      result_rotated[17] += (h26 + h40) * k33 + h12 * (k12 + k42) - h29 * (k36 + k39);
-      result_rotated[18] += (h27 + h39) * k62 + (h13 + h29) * (3.0 * k15 - k46 - k52) + (h4 + h17) * (k1 - k6 - k8 + k31);
-      result_rotated[19] += (h27 + h39) * k61 + (h13 + h29) * (k14 - k51);
-      result_rotated[20] += (-h13 - h29) * k37 + (h26 + h30 + h40) * k34 + (-h4 - h17) * (k3 - k29) + (h12 + h18 + h32) * (k2 - k27);
-      result_rotated[21] += (h27 + h39) * k61 + (h13 + h29) * (k14 - k45);
-      result_rotated[22] += (h4 + h17) * k1 + (h13 + h29) * k15 + (h27 + h39) * k60;
-      result_rotated[23] += (-h13 - h29) * k36 + (h26 + h30 + h40) * k33;
-      result_rotated[24] += (-h13 - h29) * k40 + (h26 + h30 + h40) * k34 + (-h4 - h17) * (k4 - k25) + (h12 + h18 + h32) * (k2 - k23);
-      result_rotated[25] += (-h13 - h29) * k39 + (h26 + h30 + h40) * k33;
-      result_rotated[26] += (h13 + 3.0 * h29 + h33 + h41) * k15 + (h4 + h17) * (k1 + k21) + (-h12 - h18 - h32) * (k17 + k19);
-      result_rotated[36] += h11 * k34 + h38 * k81 + (h0 + h3) * (sigma_k + k10) + h2 * (k2 - k23 - k27) + h26 * (k32 + k34 - k72 - k76) + h12 * (k2 + k11 - k23 - k27 + k56);
-      result_rotated[37] += (-h2 - 3.0 * h12) * k26 + h11 * k33 + h38 * k80 + h26 * (3.0 * k33 - k75);
-      result_rotated[38] += (h0 + h3) * k9 - h2 * k17 + (-h7 - h17) * k8 + h16 * k15 - h26 * k64 + h39 * k60 - h12 * (k17 - k53) + h29 * (k15 - k50);
-      result_rotated[39] += (-h2 - 3.0 * h12) * k22 + h11 * k33 + h38 * k80 + h26 * (3.0 * k33 - k71);
-      result_rotated[40] += (h0 + h3) * sigma_k + h2 * k2 + (h11 + 6.0 * h26) * k32 + h38 * k79 + h12 * (3.0 * k2 + k11);
-      result_rotated[41] += (-h2 - 3.0 * h12) * k16 + (h16 + 3.0 * h29) * k14 - h26 * k63 + h39 * k59;
-      result_rotated[42] += (h0 + h3) * k7 - h2 * k19 + (-h7 - h17) * k6 + h16 * k15 - h26 * k68 + h39 * k60 - h12 * (k19 - k47) + h29 * (k15 - k44);
-      result_rotated[43] += (-h2 - 3.0 * h12) * k18 + (h16 + 3.0 * h29) * k14 - h26 * k67 + h39 * k59;
-      result_rotated[44] += (h2 + h21 + h32) * k2 + (h26 + h40) * k32 + (h0 + h3) * (sigma_k + k5) + (-h7 - h17) * (k3 + k4) - h29 * (k35 + k38) + h12 * (k2 + k11 + k41);
-      result_rotated[45] += (h27 + h39) * k61 + (h4 + h17) * (k0 + k30) + (h13 + h29) * (k14 - k45 - k51);
-      result_rotated[46] += (-h4 - h17) * k8 + (h27 + h39) * k60 + (h13 + h29) * (k15 - k50);
-      result_rotated[47] += (h4 + h17) * k28 + (-h12 - h18 - h32) * k26 + (-h13 - h29) * k36 + (h26 + h30 + h40) * k33;
-      result_rotated[48] += (-h4 - h17) * k6 + (h27 + h39) * k60 + (h13 + h29) * (k15 - k44);
-      result_rotated[49] += (h4 + h17) * k0 + (3.0 * h13 + 3.0 * h29) * k14 + (h27 + h39) * k59;
-      result_rotated[50] += (-h4 - h17) * k3 + (h12 + h18 + h32) * k2 + (-h13 - h29) * k35 + (h26 + h30 + h40) * k32;
-      result_rotated[51] += (h4 + h17) * k24 + (-h12 - h18 - h32) * k22 + (-h13 - h29) * k39 + (h26 + h30 + h40) * k33;
-      result_rotated[52] += (-h4 - h17) * k4 + (h12 + h18 + h32) * k2 + (-h13 - h29) * k38 + (h26 + h30 + h40) * k32;
-      result_rotated[53] += (h13 + 3.0 * h29 + h33 + h41) * k14 + (h4 + h17) * (k0 + k20) + (-h12 - h18 - h32) * (k16 + k18);
-      result_rotated[54] += (h28 + h39) * k62 + (h14 + h29) * (3.0 * k15 - k46 - k52) + (h5 + h17) * (k1 - k6 - k8 + k31);
-      result_rotated[55] += (h28 + h39) * k61 + (h14 + h29) * (k14 - k51);
-      result_rotated[56] += (-h14 - h29) * k37 + (h26 + h31 + h40) * k34 + (-h5 - h17) * (k3 - k29) + (h12 + h19 + h32) * (k2 - k27);
-      result_rotated[57] += (h28 + h39) * k61 + (h14 + h29) * (k14 - k45);
-      result_rotated[58] += (h5 + h17) * k1 + (h14 + h29) * k15 + (h28 + h39) * k60;
-      result_rotated[59] += (-h14 - h29) * k36 + (h26 + h31 + h40) * k33;
-      result_rotated[60] += (-h14 - h29) * k40 + (h26 + h31 + h40) * k34 + (-h5 - h17) * (k4 - k25) + (h12 + h19 + h32) * (k2 - k23);
-      result_rotated[61] += (-h14 - h29) * k39 + (h26 + h31 + h40) * k33;
-      result_rotated[62] += (h14 + 3.0 * h29 + h34 + h41) * k15 + (h5 + h17) * (k1 + k21) + (-h12 - h19 - h32) * (k17 + k19);
-      result_rotated[63] += (h28 + h39) * k61 + (h5 + h17) * (k0 + k30) + (h14 + h29) * (k14 - k45 - k51);
-      result_rotated[64] += (-h5 - h17) * k8 + (h28 + h39) * k60 + (h14 + h29) * (k15 - k50);
-      result_rotated[65] += (h5 + h17) * k28 + (-h12 - h19 - h32) * k26 + (-h14 - h29) * k36 + (h26 + h31 + h40) * k33;
-      result_rotated[66] += (-h5 - h17) * k6 + (h28 + h39) * k60 + (h14 + h29) * (k15 - k44);
-      result_rotated[67] += (h5 + h17) * k0 + (3.0 * h14 + 3.0 * h29) * k14 + (h28 + h39) * k59;
-      result_rotated[68] += (-h5 - h17) * k3 + (h12 + h19 + h32) * k2 + (-h14 - h29) * k35 + (h26 + h31 + h40) * k32;
-      result_rotated[69] += (h5 + h17) * k24 + (-h12 - h19 - h32) * k22 + (-h14 - h29) * k39 + (h26 + h31 + h40) * k33;
-      result_rotated[70] += (-h5 - h17) * k4 + (h12 + h19 + h32) * k2 + (-h14 - h29) * k38 + (h26 + h31 + h40) * k32;
-      result_rotated[71] += (h14 + 3.0 * h29 + h34 + h41) * k14 + (h5 + h17) * (k0 + k20) + (-h12 - h19 - h32) * (k16 + k18);
-      result_rotated[72] += (h11 + h15 + h26 + h30 + h31 + h40) * k34 + (h0 + h1 + h3 + h8 + h9 + h22) * (sigma_k + k10) + (h2 + h6 + h12 + h18 + h19 + h32) * (k2 - k23 - k27);
-      result_rotated[73] += (-h2 - h6 - h12 - h18 - h19 - h32) * k26 + (h11 + h15 + h26 + h30 + h31 + h40) * k33;
-      result_rotated[74] += (h0 + h1 + h3 + h8 + h9 + h22) * k9 + (-h2 - h6 - h12 - h18 - h19 - h32) * k17 + (-h4 - h5 - h7 - h10 - 3.0 * h17 - h23 - h24 - h35) * k8 + (h13 + h14 + h16 + h20 + 3.0 * h29 + h33 + h34 + h41) * k15;
-      result_rotated[75] += (-h2 - h6 - h12 - h18 - h19 - h32) * k22 + (h11 + h15 + h26 + h30 + h31 + h40) * k33;
-      result_rotated[76] += (h0 + h1 + h3 + h8 + h9 + h22) * sigma_k + (h2 + h6 + h12 + h18 + h19 + h32) * k2 + (h11 + h15 + h26 + h30 + h31 + h40) * k32;
-      result_rotated[77] += (-h2 - h6 - h12 - h18 - h19 - h32) * k16 + (h13 + h14 + h16 + h20 + 3.0 * h29 + h33 + h34 + h41) * k14;
-      result_rotated[78] += (h0 + h1 + h3 + h8 + h9 + h22) * k7 + (-h2 - h6 - h12 - h18 - h19 - h32) * k19 + (-h4 - h5 - h7 - h10 - 3.0 * h17 - h23 - h24 - h35) * k6 + (h13 + h14 + h16 + h20 + 3.0 * h29 + h33 + h34 + h41) * k15;
-      result_rotated[79] += (-h2 - h6 - h12 - h18 - h19 - h32) * k18 + (h13 + h14 + h16 + h20 + 3.0 * h29 + h33 + h34 + h41) * k14;
-      result_rotated[80] += (h2 + h6 + 3.0 * h12 + 3.0 * h18 + 3.0 * h19 + h21 + h25 + 6.0 * h32 + h36 + h37 + h42) * k2 + (h0 + h1 + h3 + h8 + h9 + h22) * (sigma_k + k5) + (-h4 - h5 - h7 - h10 - 3.0 * h17 - h23 - h24 - h35) * (k3 + k4);
+      stage2_eri_1111<double, false>(h, k, result_rotated);
     }  // ket
 
-    // Cylindrical symmetry: components equivalent to a
-    // representative under the PH-rotated-frame x<->y bra swap
-    // (e.g. (p_x^A p_y^B|ss) = (p_y^A p_x^B|ss)) share the same
-    // expanded polynomial, so they pick up the representative's
-    // final value directly.
     result_rotated[27] = result_rotated[9];
     result_rotated[28] = result_rotated[10];
     result_rotated[29] = result_rotated[11];
@@ -398,8 +667,351 @@ void compute_eri_1111_ph(
     result_rotated[35] = result_rotated[17];
 }
 
-// (20|11) PH+MD kernel (cross-component CSE):
-//   54 integrals, L_total=4, 34 shared accumulators.
+// (20|11) PH+MD kernel (AVX2 SIMD + cross-component CSE):
+//   54 integrals (54 cyl-sym reps), L_total=4, 34 shared accumulators.
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_2011(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out)
+{
+    (void)h; (void)k; (void)out;
+    out[CompactOut ? 0 : 0] += h[9] * k[35] + h[29] * k[84] + (h[0] + h[3]) * (k[0] + k[11]) + h[2] * (k[3] - k[24] - k[28]) + h[21] * (6.0 * k[35] - k[75] - k[79]) + h[10] * (3.0 * k[3] + k[14] - 3.0 * k[24] - 3.0 * k[28] + k[59]);
+    out[CompactOut ? 1 : 1] += (-h[2] - h[10]) * k[27] + h[9] * k[34] + h[29] * k[83] + h[21] * (3.0 * k[34] - k[78]);
+    out[CompactOut ? 2 : 2] += (h[0] + h[3]) * k[10] - h[2] * k[18] + (-h[6] - h[14]) * k[9] + h[13] * k[16] - h[21] * k[67] + h[30] * k[63] - h[10] * (3.0 * k[18] - k[56]) + h[23] * (3.0 * k[16] - k[53]);
+    out[CompactOut ? 3 : 3] += (-h[2] - h[10]) * k[23] + h[9] * k[34] + h[29] * k[83] + h[21] * (3.0 * k[34] - k[74]);
+    out[CompactOut ? 4 : 4] += (h[0] + h[3]) * k[0] + h[2] * k[3] + h[9] * k[33] + h[29] * k[82] + h[10] * (k[3] + k[14]) + h[21] * (k[33] + k[35]);
+    out[CompactOut ? 5 : 5] += (-h[2] - h[10]) * k[17] + (h[13] + h[23]) * k[15] - h[21] * k[66] + h[30] * k[62];
+    out[CompactOut ? 6 : 6] += (h[0] + h[3]) * k[8] - h[2] * k[20] + (-h[6] - h[14]) * k[7] + h[13] * k[16] - h[21] * k[71] + h[30] * k[63] - h[10] * (3.0 * k[20] - k[50]) + h[23] * (3.0 * k[16] - k[47]);
+    out[CompactOut ? 7 : 7] += (-h[2] - h[10]) * k[19] + (h[13] + h[23]) * k[15] - h[21] * k[70] + h[30] * k[62];
+    out[CompactOut ? 8 : 8] += (h[2] + h[17] + h[25]) * k[3] + (h[21] + h[31]) * k[35] + (h[0] + h[3]) * (k[0] + k[6]) + (-h[6] - h[14]) * (k[4] + k[5]) - h[23] * (k[38] + k[41]) + h[10] * (k[3] + k[14] + k[44]);
+    out[CompactOut ? 9 : 9] += h[29] * k[83] + h[21] * (3.0 * k[34] - k[74] - k[78]) + h[10] * (k[13] - k[23] - k[27] + k[58]);
+    out[CompactOut ? 10 : 10] += h[29] * k[82] + h[10] * (k[3] - k[28]) + h[21] * (k[33] + k[35] - k[77]);
+    out[CompactOut ? 11 : 11] += -h[21] * k[66] + h[30] * k[62] - h[10] * (k[17] - k[55]) + h[23] * (k[15] - k[52]);
+    out[CompactOut ? 12 : 12] += h[29] * k[82] + h[10] * (k[3] - k[24]) + h[21] * (k[33] + k[35] - k[73]);
+    out[CompactOut ? 13 : 13] += h[10] * k[13] + 3.0 * h[21] * k[34] + h[29] * k[81];
+    out[CompactOut ? 14 : 14] += -h[10] * k[18] - h[21] * k[65] + h[23] * k[16] + h[30] * k[61];
+    out[CompactOut ? 15 : 15] += -h[21] * k[70] + h[30] * k[62] - h[10] * (k[19] - k[49]) + h[23] * (k[15] - k[46]);
+    out[CompactOut ? 16 : 16] += -h[10] * k[20] - h[21] * k[69] + h[23] * k[16] + h[30] * k[61];
+    out[CompactOut ? 17 : 17] += (h[21] + h[31]) * k[34] + h[10] * (k[13] + k[43]) - h[23] * (k[37] + k[40]);
+    out[CompactOut ? 18 : 18] += (h[22] + h[30]) * k[63] + (h[11] + h[23]) * (3.0 * k[16] - k[47] - k[53]) + (h[4] + h[14]) * (k[2] - k[7] - k[9] + k[32]);
+    out[CompactOut ? 19 : 19] += (h[22] + h[30]) * k[62] + (h[11] + h[23]) * (k[15] - k[52]);
+    out[CompactOut ? 20 : 20] += (-h[11] - h[23]) * k[38] + (h[21] + h[24] + h[31]) * k[35] + (-h[4] - h[14]) * (k[4] - k[30]) + (h[10] + h[15] + h[25]) * (k[3] - k[28]);
+    out[CompactOut ? 21 : 21] += (h[22] + h[30]) * k[62] + (h[11] + h[23]) * (k[15] - k[46]);
+    out[CompactOut ? 22 : 22] += (h[4] + h[14]) * k[2] + (h[11] + h[23]) * k[16] + (h[22] + h[30]) * k[61];
+    out[CompactOut ? 23 : 23] += (-h[11] - h[23]) * k[37] + (h[21] + h[24] + h[31]) * k[34];
+    out[CompactOut ? 24 : 24] += (-h[11] - h[23]) * k[41] + (h[21] + h[24] + h[31]) * k[35] + (-h[4] - h[14]) * (k[5] - k[26]) + (h[10] + h[15] + h[25]) * (k[3] - k[24]);
+    out[CompactOut ? 25 : 25] += (-h[11] - h[23]) * k[40] + (h[21] + h[24] + h[31]) * k[34];
+    out[CompactOut ? 26 : 26] += (h[11] + 3.0 * h[23] + h[26] + h[32]) * k[16] + (h[4] + h[14]) * (k[2] + k[22]) + (-h[10] - h[15] - h[25]) * (k[18] + k[20]);
+    out[CompactOut ? 27 : 27] += h[9] * k[35] + h[29] * k[82] + (h[0] + h[3]) * (k[0] + k[11]) + h[2] * (k[3] - k[24] - k[28]) + h[21] * (k[33] + k[35] - k[73] - k[77]) + h[10] * (k[3] + k[12] - k[24] - k[28] + k[57]);
+    out[CompactOut ? 28 : 28] += (-h[2] - 3.0 * h[10]) * k[27] + h[9] * k[34] + h[29] * k[81] + h[21] * (3.0 * k[34] - k[76]);
+    out[CompactOut ? 29 : 29] += (h[0] + h[3]) * k[10] - h[2] * k[18] + (-h[6] - h[14]) * k[9] + h[13] * k[16] - h[21] * k[65] + h[30] * k[61] - h[10] * (k[18] - k[54]) + h[23] * (k[16] - k[51]);
+    out[CompactOut ? 30 : 30] += (-h[2] - 3.0 * h[10]) * k[23] + h[9] * k[34] + h[29] * k[81] + h[21] * (3.0 * k[34] - k[72]);
+    out[CompactOut ? 31 : 31] += (h[0] + h[3]) * k[0] + h[2] * k[3] + (h[9] + 6.0 * h[21]) * k[33] + h[29] * k[80] + h[10] * (3.0 * k[3] + k[12]);
+    out[CompactOut ? 32 : 32] += (-h[2] - 3.0 * h[10]) * k[17] + (h[13] + 3.0 * h[23]) * k[15] - h[21] * k[64] + h[30] * k[60];
+    out[CompactOut ? 33 : 33] += (h[0] + h[3]) * k[8] - h[2] * k[20] + (-h[6] - h[14]) * k[7] + h[13] * k[16] - h[21] * k[69] + h[30] * k[61] - h[10] * (k[20] - k[48]) + h[23] * (k[16] - k[45]);
+    out[CompactOut ? 34 : 34] += (-h[2] - 3.0 * h[10]) * k[19] + (h[13] + 3.0 * h[23]) * k[15] - h[21] * k[68] + h[30] * k[60];
+    out[CompactOut ? 35 : 35] += (h[2] + h[17] + h[25]) * k[3] + (h[21] + h[31]) * k[33] + (h[0] + h[3]) * (k[0] + k[6]) + (-h[6] - h[14]) * (k[4] + k[5]) - h[23] * (k[36] + k[39]) + h[10] * (k[3] + k[12] + k[42]);
+    out[CompactOut ? 36 : 36] += (h[22] + h[30]) * k[62] + (h[4] + h[14]) * (k[1] + k[31]) + (h[11] + h[23]) * (k[15] - k[46] - k[52]);
+    out[CompactOut ? 37 : 37] += (-h[4] - h[14]) * k[9] + (h[22] + h[30]) * k[61] + (h[11] + h[23]) * (k[16] - k[51]);
+    out[CompactOut ? 38 : 38] += (h[4] + h[14]) * k[29] + (-h[10] - h[15] - h[25]) * k[27] + (-h[11] - h[23]) * k[37] + (h[21] + h[24] + h[31]) * k[34];
+    out[CompactOut ? 39 : 39] += (-h[4] - h[14]) * k[7] + (h[22] + h[30]) * k[61] + (h[11] + h[23]) * (k[16] - k[45]);
+    out[CompactOut ? 40 : 40] += (h[4] + h[14]) * k[1] + (3.0 * h[11] + 3.0 * h[23]) * k[15] + (h[22] + h[30]) * k[60];
+    out[CompactOut ? 41 : 41] += (-h[4] - h[14]) * k[4] + (h[10] + h[15] + h[25]) * k[3] + (-h[11] - h[23]) * k[36] + (h[21] + h[24] + h[31]) * k[33];
+    out[CompactOut ? 42 : 42] += (h[4] + h[14]) * k[25] + (-h[10] - h[15] - h[25]) * k[23] + (-h[11] - h[23]) * k[40] + (h[21] + h[24] + h[31]) * k[34];
+    out[CompactOut ? 43 : 43] += (-h[4] - h[14]) * k[5] + (h[10] + h[15] + h[25]) * k[3] + (-h[11] - h[23]) * k[39] + (h[21] + h[24] + h[31]) * k[33];
+    out[CompactOut ? 44 : 44] += (h[11] + 3.0 * h[23] + h[26] + h[32]) * k[15] + (h[4] + h[14]) * (k[1] + k[21]) + (-h[10] - h[15] - h[25]) * (k[17] + k[19]);
+    out[CompactOut ? 45 : 45] += (h[9] + h[12] + h[21] + 2.0 * h[24] + h[31]) * k[35] + (h[0] + h[1] + h[3] + 2.0 * h[7] + h[18]) * (k[0] + k[11]) + (h[2] + h[5] + h[10] + 2.0 * h[15] + h[25]) * (k[3] - k[24] - k[28]);
+    out[CompactOut ? 46 : 46] += (-h[2] - h[5] - h[10] - 2.0 * h[15] - h[25]) * k[27] + (h[9] + h[12] + h[21] + 2.0 * h[24] + h[31]) * k[34];
+    out[CompactOut ? 47 : 47] += (h[0] + h[1] + h[3] + 2.0 * h[7] + h[18]) * k[10] + (-h[2] - h[5] - h[10] - 2.0 * h[15] - h[25]) * k[18] + (-2.0 * h[4] - h[6] - h[8] - 3.0 * h[14] - 2.0 * h[19] - h[27]) * k[9] + (2.0 * h[11] + h[13] + h[16] + 3.0 * h[23] + 2.0 * h[26] + h[32]) * k[16];
+    out[CompactOut ? 48 : 48] += (-h[2] - h[5] - h[10] - 2.0 * h[15] - h[25]) * k[23] + (h[9] + h[12] + h[21] + 2.0 * h[24] + h[31]) * k[34];
+    out[CompactOut ? 49 : 49] += (h[0] + h[1] + h[3] + 2.0 * h[7] + h[18]) * k[0] + (h[2] + h[5] + h[10] + 2.0 * h[15] + h[25]) * k[3] + (h[9] + h[12] + h[21] + 2.0 * h[24] + h[31]) * k[33];
+    out[CompactOut ? 50 : 50] += (-h[2] - h[5] - h[10] - 2.0 * h[15] - h[25]) * k[17] + (2.0 * h[11] + h[13] + h[16] + 3.0 * h[23] + 2.0 * h[26] + h[32]) * k[15];
+    out[CompactOut ? 51 : 51] += (h[0] + h[1] + h[3] + 2.0 * h[7] + h[18]) * k[8] + (-h[2] - h[5] - h[10] - 2.0 * h[15] - h[25]) * k[20] + (-2.0 * h[4] - h[6] - h[8] - 3.0 * h[14] - 2.0 * h[19] - h[27]) * k[7] + (2.0 * h[11] + h[13] + h[16] + 3.0 * h[23] + 2.0 * h[26] + h[32]) * k[16];
+    out[CompactOut ? 52 : 52] += (-h[2] - h[5] - h[10] - 2.0 * h[15] - h[25]) * k[19] + (2.0 * h[11] + h[13] + h[16] + 3.0 * h[23] + 2.0 * h[26] + h[32]) * k[15];
+    out[CompactOut ? 53 : 53] += (h[2] + h[5] + 3.0 * h[10] + 6.0 * h[15] + h[17] + h[20] + 6.0 * h[25] + 2.0 * h[28] + h[33]) * k[3] + (h[0] + h[1] + h[3] + 2.0 * h[7] + h[18]) * (k[0] + k[6]) + (-2.0 * h[4] - h[6] - h[8] - 3.0 * h[14] - 2.0 * h[19] - h[27]) * (k[4] + k[5]);
+}
+
+static inline void eval_ket_simd_2011(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    PhmdSimd* __restrict__ out_rep)
+{
+    (void)PQy_s;
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd inv_eta  = kp.inv_zeta;
+    const PhmdSimd sigma_k  = 0.5 * inv_eta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd QDx      = QCx - klx;
+    const PhmdSimd QDz      = QCz - klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k[85];
+    k[0] = sigma_k;
+    k[1] = k[0] * PQy;
+    k[2] = k[0] * PQx;
+    k[3] = k[0] * sigma_k;
+    k[4] = k[0] * QDz;
+    k[5] = k[0] * QCz;
+    k[6] = QCz*QDz;
+    k[7] = k[0] * QDx;
+    k[8] = QDx*QCz;
+    k[9] = k[0] * QCx;
+    k[10] = QCx*QDz;
+    k[11] = QCx*QDx;
+    k[12] = k[1] * PQy;
+    k[13] = k[1] * PQx;
+    k[14] = k[2] * PQx;
+    k[15] = k[1] * sigma_k;
+    k[16] = k[2] * sigma_k;
+    k[17] = k[1] * QDz;
+    k[18] = k[2] * QDz;
+    k[19] = k[1] * QCz;
+    k[20] = k[2] * QCz;
+    k[21] = k[6] * PQy;
+    k[22] = k[6] * PQx;
+    k[23] = k[1] * QDx;
+    k[24] = k[2] * QDx;
+    k[25] = k[8] * PQy;
+    k[26] = k[8] * PQx;
+    k[27] = k[1] * QCx;
+    k[28] = k[2] * QCx;
+    k[29] = k[10] * PQy;
+    k[30] = k[10] * PQx;
+    k[31] = k[11] * PQy;
+    k[32] = k[11] * PQx;
+    k[33] = k[12] * sigma_k;
+    k[34] = k[13] * sigma_k;
+    k[35] = k[14] * sigma_k;
+    k[36] = k[12] * QDz;
+    k[37] = k[13] * QDz;
+    k[38] = k[14] * QDz;
+    k[39] = k[12] * QCz;
+    k[40] = k[13] * QCz;
+    k[41] = k[14] * QCz;
+    k[42] = k[21] * PQy;
+    k[43] = k[21] * PQx;
+    k[44] = k[22] * PQx;
+    k[45] = k[12] * QDx;
+    k[46] = k[13] * QDx;
+    k[47] = k[14] * QDx;
+    k[48] = k[25] * PQy;
+    k[49] = k[25] * PQx;
+    k[50] = k[26] * PQx;
+    k[51] = k[12] * QCx;
+    k[52] = k[13] * QCx;
+    k[53] = k[14] * QCx;
+    k[54] = k[29] * PQy;
+    k[55] = k[29] * PQx;
+    k[56] = k[30] * PQx;
+    k[57] = k[31] * PQy;
+    k[58] = k[31] * PQx;
+    k[59] = k[32] * PQx;
+    k[60] = k[33] * PQy;
+    k[61] = k[33] * PQx;
+    k[62] = k[34] * PQx;
+    k[63] = k[35] * PQx;
+    k[64] = k[36] * PQy;
+    k[65] = k[36] * PQx;
+    k[66] = k[37] * PQx;
+    k[67] = k[38] * PQx;
+    k[68] = k[39] * PQy;
+    k[69] = k[39] * PQx;
+    k[70] = k[40] * PQx;
+    k[71] = k[41] * PQx;
+    k[72] = k[45] * PQy;
+    k[73] = k[45] * PQx;
+    k[74] = k[46] * PQx;
+    k[75] = k[47] * PQx;
+    k[76] = k[51] * PQy;
+    k[77] = k[51] * PQx;
+    k[78] = k[52] * PQx;
+    k[79] = k[53] * PQx;
+    k[80] = k[60] * PQy;
+    k[81] = k[60] * PQx;
+    k[82] = k[61] * PQx;
+    k[83] = k[62] * PQx;
+    k[84] = k[63] * PQx;
+    PhmdSimd h[34] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      const auto& bp        = bra_prims[ibra];
+      const double zeta     = bp.zeta;
+      const double inv_zeta = bp.inv_zeta;
+      const double sigma_b  = 0.5 * inv_zeta;
+      const double PAz      = bp.exj_over_zeta * rij;
+      const PhmdSimd ze         = zeta + eta;
+      const PhmdSimd inv_ze     = 1.0 / ze;
+      const PhmdSimd rho        = (zeta * eta) * inv_ze;
+      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+      const PhmdSimd PQz        = PAz - Qz;
+      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+      PhmdSimd F[5];
+      boys_func_maybe_lr_phmd(T, rho, 4, F);
+      const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+      PhmdSimd rF[5];
+      rF[0] = F[0];
+      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+        rF[1] = fac * F[1];
+        fac *= n2r; rF[2] = fac * F[2];
+        fac *= n2r; rF[3] = fac * F[3];
+        fac *= n2r; rF[4] = fac * F[4];
+      }
+      PhmdSimd pqzp[5];
+      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
+      pqzp[2] = pqzp[1] * PQz;
+      pqzp[3] = pqzp[2] * PQz;
+      pqzp[4] = pqzp[3] * PQz;
+      const double b0 = sigma_b;
+      const double b1 = sigma_b*sigma_b;
+      const double b2 = PAz*sigma_b;
+      const double b3 = PAz*PAz;
+      const PhmdSimd s00 = pf * F[0];
+      const PhmdSimd s10 = pf * rF[1];
+      const PhmdSimd s11 = pf * rF[1] * PQz;
+      const PhmdSimd s20 = pf * rF[2];
+      const PhmdSimd s21 = pf * rF[2] * PQz;
+      const PhmdSimd s22 = pf * rF[2] * pqzp[2];
+      const PhmdSimd s30 = pf * rF[3];
+      const PhmdSimd s31 = pf * rF[3] * PQz;
+      const PhmdSimd s32 = pf * rF[3] * pqzp[2];
+      const PhmdSimd s33 = pf * rF[3] * pqzp[3];
+      const PhmdSimd s40 = pf * rF[4];
+      const PhmdSimd s41 = pf * rF[4] * PQz;
+      const PhmdSimd s42 = pf * rF[4] * pqzp[2];
+      const PhmdSimd s43 = pf * rF[4] * pqzp[3];
+      const PhmdSimd s44 = pf * rF[4] * pqzp[4];
+      h[0] += s00 * b0;
+      h[1] += s00 * b3;
+      h[2] += s10 * b0;
+      h[3] += s10 * b1;
+      h[4] += s10 * b2;
+      h[5] += s10 * b3;
+      h[6] += s11 * b0;
+      h[7] += s11 * b2;
+      h[8] += s11 * b3;
+      h[9] += s20 * b0;
+      h[10] += s20 * b1;
+      h[11] += s20 * b2;
+      h[12] += s20 * b3;
+      h[13] += s21 * b0;
+      h[14] += s21 * b1;
+      h[15] += s21 * b2;
+      h[16] += s21 * b3;
+      h[17] += s22 * b0;
+      h[18] += s22 * b1;
+      h[19] += s22 * b2;
+      h[20] += s22 * b3;
+      h[21] += s30 * b1;
+      h[22] += s30 * b2;
+      h[23] += s31 * b1;
+      h[24] += s31 * b2;
+      h[25] += s32 * b1;
+      h[26] += s32 * b2;
+      h[27] += s33 * b1;
+      h[28] += s33 * b2;
+      h[29] += s40 * b1;
+      h[30] += s41 * b1;
+      h[31] += s42 * b1;
+      h[32] += s43 * b1;
+      h[33] += s44 * b1;
+    }
+    stage2_eri_2011<PhmdSimd, true>(h, k, out_rep);
+}
+
+static inline void eval_bra_simd_step_2011(
+    const PhmdSimdPairD& bp,
+    double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    PhmdSimd* __restrict__ vh)
+{
+    const PhmdSimd zeta       = bp.zeta;
+    const PhmdSimd inv_zeta   = bp.inv_zeta;
+    const PhmdSimd sigma_b    = 0.5 * inv_zeta;
+    const PhmdSimd PAz        = bp.exj_over_zeta * rij;
+    const PhmdSimd ze         = zeta + eta;
+    const PhmdSimd inv_ze     = 1.0 / ze;
+    const PhmdSimd rho        = (zeta * eta) * inv_ze;
+    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+    const PhmdSimd PQz        = PAz - Qz;
+    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+    PhmdSimd F[5];
+    boys_func_maybe_lr_phmd(T, rho, 4, F);
+    const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+    PhmdSimd rF[5];
+    rF[0] = F[0];
+    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    PhmdSimd pqzp[5];
+    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const PhmdSimd b0 = sigma_b;
+    const PhmdSimd b1 = sigma_b*sigma_b;
+    const PhmdSimd b2 = PAz*sigma_b;
+    const PhmdSimd b3 = PAz*PAz;
+    const PhmdSimd s00 = pf * F[0];
+    const PhmdSimd s10 = pf * rF[1];
+    const PhmdSimd s11 = pf * rF[1] * PQz;
+    const PhmdSimd s20 = pf * rF[2];
+    const PhmdSimd s21 = pf * rF[2] * PQz;
+    const PhmdSimd s22 = pf * rF[2] * pqzp[2];
+    const PhmdSimd s30 = pf * rF[3];
+    const PhmdSimd s31 = pf * rF[3] * PQz;
+    const PhmdSimd s32 = pf * rF[3] * pqzp[2];
+    const PhmdSimd s33 = pf * rF[3] * pqzp[3];
+    const PhmdSimd s40 = pf * rF[4];
+    const PhmdSimd s41 = pf * rF[4] * PQz;
+    const PhmdSimd s42 = pf * rF[4] * pqzp[2];
+    const PhmdSimd s43 = pf * rF[4] * pqzp[3];
+    const PhmdSimd s44 = pf * rF[4] * pqzp[4];
+    vh[0] += s00 * b0;
+    vh[1] += s00 * b3;
+    vh[2] += s10 * b0;
+    vh[3] += s10 * b1;
+    vh[4] += s10 * b2;
+    vh[5] += s10 * b3;
+    vh[6] += s11 * b0;
+    vh[7] += s11 * b2;
+    vh[8] += s11 * b3;
+    vh[9] += s20 * b0;
+    vh[10] += s20 * b1;
+    vh[11] += s20 * b2;
+    vh[12] += s20 * b3;
+    vh[13] += s21 * b0;
+    vh[14] += s21 * b1;
+    vh[15] += s21 * b2;
+    vh[16] += s21 * b3;
+    vh[17] += s22 * b0;
+    vh[18] += s22 * b1;
+    vh[19] += s22 * b2;
+    vh[20] += s22 * b3;
+    vh[21] += s30 * b1;
+    vh[22] += s30 * b2;
+    vh[23] += s31 * b1;
+    vh[24] += s31 * b2;
+    vh[25] += s32 * b1;
+    vh[26] += s32 * b2;
+    vh[27] += s33 * b1;
+    vh[28] += s33 * b2;
+    vh[29] += s40 * b1;
+    vh[30] += s41 * b1;
+    vh[31] += s42 * b1;
+    vh[32] += s43 * b1;
+    vh[33] += s44 * b1;
+}
+
 void compute_eri_2011_ph(
     const PrimPairD* bra_prims, int n_bra_prim,
     const PrimPairD* ket_prims, int n_ket_prim,
@@ -408,156 +1020,142 @@ void compute_eri_2011_ph(
 {
     for (int i = 0; i < 54; ++i) result_rotated[i] = 0.0;
 
-    const double rij = ph.rij;
-    const double ikx = ph.xyzik[0];
-    const double iky = ph.xyzik[1];
-    const double ikz = ph.xyzik[2];
-    const double klx = ph.xzkl[0];
-    const double klz = ph.xzkl[1];
-    const double PQy  = -iky;  // constant per quartet (QC_y = QD_y = 0)
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
     const double PQy2 = PQy * PQy;
 
-    for (int iket = 0; iket < n_ket_prim; ++iket) {
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out[54] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_2011(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out);
+      }
+      hsum_phmd_to_scalar_add(v_out, 54, nullptr, result_rotated);
+    }
+    for (; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
-      const double w        = kp.exj_over_zeta;  // exl / eta
+      const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
       const double QDx      = QCx - klx;
       const double QDz      = QCz - klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
-      const double PQx      = -Qx;  // P_x = 0 in rotated frame
-      const double PQxy2    = PQx * PQx + PQy2;  // ket-invariant
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
       const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
-
-      // Ket monomials k{0..83} (shared by all 54 components).
-      const double k0 = sigma_k*PQy;  // sigma_k*PQy
-      const double k1 = sigma_k*PQx;  // sigma_k*PQx
-      const double k2 = sigma_k*sigma_k;  // sigma_k*sigma_k
-      const double k3 = QDz*sigma_k;  // QDz*sigma_k
-      const double k4 = QCz*sigma_k;  // QCz*sigma_k
-      const double k5 = QCz*QDz;  // QCz*QDz
-      const double k6 = QDx*sigma_k;  // QDx*sigma_k
-      const double k7 = QDx*QCz;  // QDx*QCz
-      const double k8 = QCx*sigma_k;  // QCx*sigma_k
-      const double k9 = QCx*QDz;  // QCx*QDz
-      const double k10 = QCx*QDx;  // QCx*QDx
-      const double k11 = k0 * PQy;  // sigma_k*PQy*PQy
-      const double k12 = k0 * PQx;  // sigma_k*PQx*PQy
-      const double k13 = k1 * PQx;  // sigma_k*PQx*PQx
-      const double k14 = k0 * sigma_k;  // sigma_k*sigma_k*PQy
-      const double k15 = k1 * sigma_k;  // sigma_k*sigma_k*PQx
-      const double k16 = k0 * QDz;  // QDz*sigma_k*PQy
-      const double k17 = k1 * QDz;  // QDz*sigma_k*PQx
-      const double k18 = k0 * QCz;  // QCz*sigma_k*PQy
-      const double k19 = k1 * QCz;  // QCz*sigma_k*PQx
-      const double k20 = k5 * PQy;  // QCz*QDz*PQy
-      const double k21 = k5 * PQx;  // QCz*QDz*PQx
-      const double k22 = k0 * QDx;  // QDx*sigma_k*PQy
-      const double k23 = k1 * QDx;  // QDx*sigma_k*PQx
-      const double k24 = k7 * PQy;  // QDx*QCz*PQy
-      const double k25 = k7 * PQx;  // QDx*QCz*PQx
-      const double k26 = k0 * QCx;  // QCx*sigma_k*PQy
-      const double k27 = k1 * QCx;  // QCx*sigma_k*PQx
-      const double k28 = k9 * PQy;  // QCx*QDz*PQy
-      const double k29 = k9 * PQx;  // QCx*QDz*PQx
-      const double k30 = k10 * PQy;  // QCx*QDx*PQy
-      const double k31 = k10 * PQx;  // QCx*QDx*PQx
-      const double k32 = k11 * sigma_k;  // sigma_k*sigma_k*PQy*PQy
-      const double k33 = k12 * sigma_k;  // sigma_k*sigma_k*PQx*PQy
-      const double k34 = k13 * sigma_k;  // sigma_k*sigma_k*PQx*PQx
-      const double k35 = k11 * QDz;  // QDz*sigma_k*PQy*PQy
-      const double k36 = k12 * QDz;  // QDz*sigma_k*PQx*PQy
-      const double k37 = k13 * QDz;  // QDz*sigma_k*PQx*PQx
-      const double k38 = k11 * QCz;  // QCz*sigma_k*PQy*PQy
-      const double k39 = k12 * QCz;  // QCz*sigma_k*PQx*PQy
-      const double k40 = k13 * QCz;  // QCz*sigma_k*PQx*PQx
-      const double k41 = k20 * PQy;  // QCz*QDz*PQy*PQy
-      const double k42 = k20 * PQx;  // QCz*QDz*PQx*PQy
-      const double k43 = k21 * PQx;  // QCz*QDz*PQx*PQx
-      const double k44 = k11 * QDx;  // QDx*sigma_k*PQy*PQy
-      const double k45 = k12 * QDx;  // QDx*sigma_k*PQx*PQy
-      const double k46 = k13 * QDx;  // QDx*sigma_k*PQx*PQx
-      const double k47 = k24 * PQy;  // QDx*QCz*PQy*PQy
-      const double k48 = k24 * PQx;  // QDx*QCz*PQx*PQy
-      const double k49 = k25 * PQx;  // QDx*QCz*PQx*PQx
-      const double k50 = k11 * QCx;  // QCx*sigma_k*PQy*PQy
-      const double k51 = k12 * QCx;  // QCx*sigma_k*PQx*PQy
-      const double k52 = k13 * QCx;  // QCx*sigma_k*PQx*PQx
-      const double k53 = k28 * PQy;  // QCx*QDz*PQy*PQy
-      const double k54 = k28 * PQx;  // QCx*QDz*PQx*PQy
-      const double k55 = k29 * PQx;  // QCx*QDz*PQx*PQx
-      const double k56 = k30 * PQy;  // QCx*QDx*PQy*PQy
-      const double k57 = k30 * PQx;  // QCx*QDx*PQx*PQy
-      const double k58 = k31 * PQx;  // QCx*QDx*PQx*PQx
-      const double k59 = k32 * PQy;  // sigma_k*sigma_k*PQy*PQy*PQy
-      const double k60 = k32 * PQx;  // sigma_k*sigma_k*PQx*PQy*PQy
-      const double k61 = k33 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQy
-      const double k62 = k34 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQx
-      const double k63 = k35 * PQy;  // QDz*sigma_k*PQy*PQy*PQy
-      const double k64 = k35 * PQx;  // QDz*sigma_k*PQx*PQy*PQy
-      const double k65 = k36 * PQx;  // QDz*sigma_k*PQx*PQx*PQy
-      const double k66 = k37 * PQx;  // QDz*sigma_k*PQx*PQx*PQx
-      const double k67 = k38 * PQy;  // QCz*sigma_k*PQy*PQy*PQy
-      const double k68 = k38 * PQx;  // QCz*sigma_k*PQx*PQy*PQy
-      const double k69 = k39 * PQx;  // QCz*sigma_k*PQx*PQx*PQy
-      const double k70 = k40 * PQx;  // QCz*sigma_k*PQx*PQx*PQx
-      const double k71 = k44 * PQy;  // QDx*sigma_k*PQy*PQy*PQy
-      const double k72 = k44 * PQx;  // QDx*sigma_k*PQx*PQy*PQy
-      const double k73 = k45 * PQx;  // QDx*sigma_k*PQx*PQx*PQy
-      const double k74 = k46 * PQx;  // QDx*sigma_k*PQx*PQx*PQx
-      const double k75 = k50 * PQy;  // QCx*sigma_k*PQy*PQy*PQy
-      const double k76 = k50 * PQx;  // QCx*sigma_k*PQx*PQy*PQy
-      const double k77 = k51 * PQx;  // QCx*sigma_k*PQx*PQx*PQy
-      const double k78 = k52 * PQx;  // QCx*sigma_k*PQx*PQx*PQx
-      const double k79 = k59 * PQy;  // sigma_k*sigma_k*PQy*PQy*PQy*PQy
-      const double k80 = k59 * PQx;  // sigma_k*sigma_k*PQx*PQy*PQy*PQy
-      const double k81 = k60 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQy*PQy
-      const double k82 = k61 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQx*PQy
-      const double k83 = k62 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQx*PQx
-
-      // Bra accumulators h{0..33}: one per unique
-      // (Boys order m, PQz^j, bra_monomial) triple. The comment on
-      // each line records the triple in (m, j, PAz^a*PBz^b*sigma_b^c) form.
-      double h0 = 0.0;  // (m=0, j=0, sigma_b)
-      double h1 = 0.0;  // (m=0, j=0, PAz*PAz)
-      double h2 = 0.0;  // (m=1, j=0, sigma_b)
-      double h3 = 0.0;  // (m=1, j=0, sigma_b*sigma_b)
-      double h4 = 0.0;  // (m=1, j=0, PAz*sigma_b)
-      double h5 = 0.0;  // (m=1, j=0, PAz*PAz)
-      double h6 = 0.0;  // (m=1, j=1, sigma_b)
-      double h7 = 0.0;  // (m=1, j=1, PAz*sigma_b)
-      double h8 = 0.0;  // (m=1, j=1, PAz*PAz)
-      double h9 = 0.0;  // (m=2, j=0, sigma_b)
-      double h10 = 0.0;  // (m=2, j=0, sigma_b*sigma_b)
-      double h11 = 0.0;  // (m=2, j=0, PAz*sigma_b)
-      double h12 = 0.0;  // (m=2, j=0, PAz*PAz)
-      double h13 = 0.0;  // (m=2, j=1, sigma_b)
-      double h14 = 0.0;  // (m=2, j=1, sigma_b*sigma_b)
-      double h15 = 0.0;  // (m=2, j=1, PAz*sigma_b)
-      double h16 = 0.0;  // (m=2, j=1, PAz*PAz)
-      double h17 = 0.0;  // (m=2, j=2, sigma_b)
-      double h18 = 0.0;  // (m=2, j=2, sigma_b*sigma_b)
-      double h19 = 0.0;  // (m=2, j=2, PAz*sigma_b)
-      double h20 = 0.0;  // (m=2, j=2, PAz*PAz)
-      double h21 = 0.0;  // (m=3, j=0, sigma_b*sigma_b)
-      double h22 = 0.0;  // (m=3, j=0, PAz*sigma_b)
-      double h23 = 0.0;  // (m=3, j=1, sigma_b*sigma_b)
-      double h24 = 0.0;  // (m=3, j=1, PAz*sigma_b)
-      double h25 = 0.0;  // (m=3, j=2, sigma_b*sigma_b)
-      double h26 = 0.0;  // (m=3, j=2, PAz*sigma_b)
-      double h27 = 0.0;  // (m=3, j=3, sigma_b*sigma_b)
-      double h28 = 0.0;  // (m=3, j=3, PAz*sigma_b)
-      double h29 = 0.0;  // (m=4, j=0, sigma_b*sigma_b)
-      double h30 = 0.0;  // (m=4, j=1, sigma_b*sigma_b)
-      double h31 = 0.0;  // (m=4, j=2, sigma_b*sigma_b)
-      double h32 = 0.0;  // (m=4, j=3, sigma_b*sigma_b)
-      double h33 = 0.0;  // (m=4, j=4, sigma_b*sigma_b)
-
-      for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      double k[85];
+      k[0] = sigma_k;
+      k[1] = k[0] * PQy;
+      k[2] = k[0] * PQx;
+      k[3] = k[0] * sigma_k;
+      k[4] = k[0] * QDz;
+      k[5] = k[0] * QCz;
+      k[6] = QCz*QDz;
+      k[7] = k[0] * QDx;
+      k[8] = QDx*QCz;
+      k[9] = k[0] * QCx;
+      k[10] = QCx*QDz;
+      k[11] = QCx*QDx;
+      k[12] = k[1] * PQy;
+      k[13] = k[1] * PQx;
+      k[14] = k[2] * PQx;
+      k[15] = k[1] * sigma_k;
+      k[16] = k[2] * sigma_k;
+      k[17] = k[1] * QDz;
+      k[18] = k[2] * QDz;
+      k[19] = k[1] * QCz;
+      k[20] = k[2] * QCz;
+      k[21] = k[6] * PQy;
+      k[22] = k[6] * PQx;
+      k[23] = k[1] * QDx;
+      k[24] = k[2] * QDx;
+      k[25] = k[8] * PQy;
+      k[26] = k[8] * PQx;
+      k[27] = k[1] * QCx;
+      k[28] = k[2] * QCx;
+      k[29] = k[10] * PQy;
+      k[30] = k[10] * PQx;
+      k[31] = k[11] * PQy;
+      k[32] = k[11] * PQx;
+      k[33] = k[12] * sigma_k;
+      k[34] = k[13] * sigma_k;
+      k[35] = k[14] * sigma_k;
+      k[36] = k[12] * QDz;
+      k[37] = k[13] * QDz;
+      k[38] = k[14] * QDz;
+      k[39] = k[12] * QCz;
+      k[40] = k[13] * QCz;
+      k[41] = k[14] * QCz;
+      k[42] = k[21] * PQy;
+      k[43] = k[21] * PQx;
+      k[44] = k[22] * PQx;
+      k[45] = k[12] * QDx;
+      k[46] = k[13] * QDx;
+      k[47] = k[14] * QDx;
+      k[48] = k[25] * PQy;
+      k[49] = k[25] * PQx;
+      k[50] = k[26] * PQx;
+      k[51] = k[12] * QCx;
+      k[52] = k[13] * QCx;
+      k[53] = k[14] * QCx;
+      k[54] = k[29] * PQy;
+      k[55] = k[29] * PQx;
+      k[56] = k[30] * PQx;
+      k[57] = k[31] * PQy;
+      k[58] = k[31] * PQx;
+      k[59] = k[32] * PQx;
+      k[60] = k[33] * PQy;
+      k[61] = k[33] * PQx;
+      k[62] = k[34] * PQx;
+      k[63] = k[35] * PQx;
+      k[64] = k[36] * PQy;
+      k[65] = k[36] * PQx;
+      k[66] = k[37] * PQx;
+      k[67] = k[38] * PQx;
+      k[68] = k[39] * PQy;
+      k[69] = k[39] * PQx;
+      k[70] = k[40] * PQx;
+      k[71] = k[41] * PQx;
+      k[72] = k[45] * PQy;
+      k[73] = k[45] * PQx;
+      k[74] = k[46] * PQx;
+      k[75] = k[47] * PQx;
+      k[76] = k[51] * PQy;
+      k[77] = k[51] * PQx;
+      k[78] = k[52] * PQx;
+      k[79] = k[53] * PQx;
+      k[80] = k[60] * PQy;
+      k[81] = k[60] * PQx;
+      k[82] = k[61] * PQx;
+      k[83] = k[62] * PQx;
+      k[84] = k[63] * PQx;
+      double h[34] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[34] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          eval_bra_simd_step_2011(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
+              eta, Qz, PQxy2, ket_pf, rij, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 34, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
         const auto& bp        = bra_prims[ibra];
         const double zeta     = bp.zeta;
         const double inv_zeta = bp.inv_zeta;
@@ -568,14 +1166,10 @@ void compute_eri_2011_ph(
         const double rho      = zeta * eta * inv_ze;
         const double inv_sqrtze = std::sqrt(inv_ze);
         const double PQz      = PAz - Qz;
-
-        const double T = rho * (PQxy2 + PQz*PQz);
+        const double T        = rho * (PQxy2 + PQz*PQz);
         double F[5];
         boys_func_maybe_lr(T, rho, 4, F);
-
         const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-
-        // rF[m] = F[m] * (-2*rho)^m (paper Eq. 17 seed).
         double rF[5];
         rF[0] = F[0];
         { const double n2r = -2.0 * rho; double fac = n2r;
@@ -584,20 +1178,15 @@ void compute_eri_2011_ph(
           fac *= n2r; rF[3] = fac * F[3];
           fac *= n2r; rF[4] = fac * F[4];
         }
-
         double pqzp[5];
         pqzp[0] = 1.0; pqzp[1] = PQz;
         pqzp[2] = pqzp[1] * PQz;
         pqzp[3] = pqzp[2] * PQz;
         pqzp[4] = pqzp[3] * PQz;
-
-        // Bra monomials b{i} = PAz^a * PBz^b * sigma_b^c.
         const double b0 = sigma_b;
         const double b1 = sigma_b*sigma_b;
         const double b2 = PAz*sigma_b;
         const double b3 = PAz*PAz;
-
-        // Per-(m, j) scale s{m}{j} = pf * rF[m] * PQz^j.
         const double s00 = pf * F[0];
         const double s10 = pf * rF[1];
         const double s11 = pf * rF[1] * PQz;
@@ -613,107 +1202,344 @@ void compute_eri_2011_ph(
         const double s42 = pf * rF[4] * pqzp[2];
         const double s43 = pf * rF[4] * pqzp[3];
         const double s44 = pf * rF[4] * pqzp[4];
-
-        h0 += s00 * b0;
-        h1 += s00 * b3;
-        h2 += s10 * b0;
-        h3 += s10 * b1;
-        h4 += s10 * b2;
-        h5 += s10 * b3;
-        h6 += s11 * b0;
-        h7 += s11 * b2;
-        h8 += s11 * b3;
-        h9 += s20 * b0;
-        h10 += s20 * b1;
-        h11 += s20 * b2;
-        h12 += s20 * b3;
-        h13 += s21 * b0;
-        h14 += s21 * b1;
-        h15 += s21 * b2;
-        h16 += s21 * b3;
-        h17 += s22 * b0;
-        h18 += s22 * b1;
-        h19 += s22 * b2;
-        h20 += s22 * b3;
-        h21 += s30 * b1;
-        h22 += s30 * b2;
-        h23 += s31 * b1;
-        h24 += s31 * b2;
-        h25 += s32 * b1;
-        h26 += s32 * b2;
-        h27 += s33 * b1;
-        h28 += s33 * b2;
-        h29 += s40 * b1;
-        h30 += s41 * b1;
-        h31 += s42 * b1;
-        h32 += s43 * b1;
-        h33 += s44 * b1;
+        h[0] += s00 * b0;
+        h[1] += s00 * b3;
+        h[2] += s10 * b0;
+        h[3] += s10 * b1;
+        h[4] += s10 * b2;
+        h[5] += s10 * b3;
+        h[6] += s11 * b0;
+        h[7] += s11 * b2;
+        h[8] += s11 * b3;
+        h[9] += s20 * b0;
+        h[10] += s20 * b1;
+        h[11] += s20 * b2;
+        h[12] += s20 * b3;
+        h[13] += s21 * b0;
+        h[14] += s21 * b1;
+        h[15] += s21 * b2;
+        h[16] += s21 * b3;
+        h[17] += s22 * b0;
+        h[18] += s22 * b1;
+        h[19] += s22 * b2;
+        h[20] += s22 * b3;
+        h[21] += s30 * b1;
+        h[22] += s30 * b2;
+        h[23] += s31 * b1;
+        h[24] += s31 * b2;
+        h[25] += s32 * b1;
+        h[26] += s32 * b2;
+        h[27] += s33 * b1;
+        h[28] += s33 * b2;
+        h[29] += s40 * b1;
+        h[30] += s41 * b1;
+        h[31] += s42 * b1;
+        h[32] += s43 * b1;
+        h[33] += s44 * b1;
       }  // bra
-
-      // Assemble each Cartesian component as a linear combination of
-      // shared accumulators times ket-only polynomials. Accumulators
-      // whose ket factors are scalar multiples of a common polynomial
-      // are grouped so each distinct polynomial is emitted once per
-      // component. (-2)^m has already been absorbed into rF[m].
-      result_rotated[0] += h9 * k34 + h29 * k83 + (h0 + h3) * (sigma_k + k10) + h2 * (k2 - k23 - k27) + h21 * (6.0 * k34 - k74 - k78) + h10 * (3.0 * k2 + k13 - 3.0 * k23 - 3.0 * k27 + k58);
-      result_rotated[1] += (-h2 - h10) * k26 + h9 * k33 + h29 * k82 + h21 * (3.0 * k33 - k77);
-      result_rotated[2] += (h0 + h3) * k9 - h2 * k17 + (-h6 - h14) * k8 + h13 * k15 - h21 * k66 + h30 * k62 - h10 * (3.0 * k17 - k55) + h23 * (3.0 * k15 - k52);
-      result_rotated[3] += (-h2 - h10) * k22 + h9 * k33 + h29 * k82 + h21 * (3.0 * k33 - k73);
-      result_rotated[4] += (h0 + h3) * sigma_k + h2 * k2 + h9 * k32 + h29 * k81 + h10 * (k2 + k13) + h21 * (k32 + k34);
-      result_rotated[5] += (-h2 - h10) * k16 + (h13 + h23) * k14 - h21 * k65 + h30 * k61;
-      result_rotated[6] += (h0 + h3) * k7 - h2 * k19 + (-h6 - h14) * k6 + h13 * k15 - h21 * k70 + h30 * k62 - h10 * (3.0 * k19 - k49) + h23 * (3.0 * k15 - k46);
-      result_rotated[7] += (-h2 - h10) * k18 + (h13 + h23) * k14 - h21 * k69 + h30 * k61;
-      result_rotated[8] += (h2 + h17 + h25) * k2 + (h21 + h31) * k34 + (h0 + h3) * (sigma_k + k5) + (-h6 - h14) * (k3 + k4) - h23 * (k37 + k40) + h10 * (k2 + k13 + k43);
-      result_rotated[9] += h29 * k82 + h21 * (3.0 * k33 - k73 - k77) + h10 * (k12 - k22 - k26 + k57);
-      result_rotated[10] += h29 * k81 + h10 * (k2 - k27) + h21 * (k32 + k34 - k76);
-      result_rotated[11] += -h21 * k65 + h30 * k61 - h10 * (k16 - k54) + h23 * (k14 - k51);
-      result_rotated[12] += h29 * k81 + h10 * (k2 - k23) + h21 * (k32 + k34 - k72);
-      result_rotated[13] += h10 * k12 + 3.0 * h21 * k33 + h29 * k80;
-      result_rotated[14] += -h10 * k17 - h21 * k64 + h23 * k15 + h30 * k60;
-      result_rotated[15] += -h21 * k69 + h30 * k61 - h10 * (k18 - k48) + h23 * (k14 - k45);
-      result_rotated[16] += -h10 * k19 - h21 * k68 + h23 * k15 + h30 * k60;
-      result_rotated[17] += (h21 + h31) * k33 + h10 * (k12 + k42) - h23 * (k36 + k39);
-      result_rotated[18] += (h22 + h30) * k62 + (h11 + h23) * (3.0 * k15 - k46 - k52) + (h4 + h14) * (k1 - k6 - k8 + k31);
-      result_rotated[19] += (h22 + h30) * k61 + (h11 + h23) * (k14 - k51);
-      result_rotated[20] += (-h11 - h23) * k37 + (h21 + h24 + h31) * k34 + (-h4 - h14) * (k3 - k29) + (h10 + h15 + h25) * (k2 - k27);
-      result_rotated[21] += (h22 + h30) * k61 + (h11 + h23) * (k14 - k45);
-      result_rotated[22] += (h4 + h14) * k1 + (h11 + h23) * k15 + (h22 + h30) * k60;
-      result_rotated[23] += (-h11 - h23) * k36 + (h21 + h24 + h31) * k33;
-      result_rotated[24] += (-h11 - h23) * k40 + (h21 + h24 + h31) * k34 + (-h4 - h14) * (k4 - k25) + (h10 + h15 + h25) * (k2 - k23);
-      result_rotated[25] += (-h11 - h23) * k39 + (h21 + h24 + h31) * k33;
-      result_rotated[26] += (h11 + 3.0 * h23 + h26 + h32) * k15 + (h4 + h14) * (k1 + k21) + (-h10 - h15 - h25) * (k17 + k19);
-      result_rotated[27] += h9 * k34 + h29 * k81 + (h0 + h3) * (sigma_k + k10) + h2 * (k2 - k23 - k27) + h21 * (k32 + k34 - k72 - k76) + h10 * (k2 + k11 - k23 - k27 + k56);
-      result_rotated[28] += (-h2 - 3.0 * h10) * k26 + h9 * k33 + h29 * k80 + h21 * (3.0 * k33 - k75);
-      result_rotated[29] += (h0 + h3) * k9 - h2 * k17 + (-h6 - h14) * k8 + h13 * k15 - h21 * k64 + h30 * k60 - h10 * (k17 - k53) + h23 * (k15 - k50);
-      result_rotated[30] += (-h2 - 3.0 * h10) * k22 + h9 * k33 + h29 * k80 + h21 * (3.0 * k33 - k71);
-      result_rotated[31] += (h0 + h3) * sigma_k + h2 * k2 + (h9 + 6.0 * h21) * k32 + h29 * k79 + h10 * (3.0 * k2 + k11);
-      result_rotated[32] += (-h2 - 3.0 * h10) * k16 + (h13 + 3.0 * h23) * k14 - h21 * k63 + h30 * k59;
-      result_rotated[33] += (h0 + h3) * k7 - h2 * k19 + (-h6 - h14) * k6 + h13 * k15 - h21 * k68 + h30 * k60 - h10 * (k19 - k47) + h23 * (k15 - k44);
-      result_rotated[34] += (-h2 - 3.0 * h10) * k18 + (h13 + 3.0 * h23) * k14 - h21 * k67 + h30 * k59;
-      result_rotated[35] += (h2 + h17 + h25) * k2 + (h21 + h31) * k32 + (h0 + h3) * (sigma_k + k5) + (-h6 - h14) * (k3 + k4) - h23 * (k35 + k38) + h10 * (k2 + k11 + k41);
-      result_rotated[36] += (h22 + h30) * k61 + (h4 + h14) * (k0 + k30) + (h11 + h23) * (k14 - k45 - k51);
-      result_rotated[37] += (-h4 - h14) * k8 + (h22 + h30) * k60 + (h11 + h23) * (k15 - k50);
-      result_rotated[38] += (h4 + h14) * k28 + (-h10 - h15 - h25) * k26 + (-h11 - h23) * k36 + (h21 + h24 + h31) * k33;
-      result_rotated[39] += (-h4 - h14) * k6 + (h22 + h30) * k60 + (h11 + h23) * (k15 - k44);
-      result_rotated[40] += (h4 + h14) * k0 + (3.0 * h11 + 3.0 * h23) * k14 + (h22 + h30) * k59;
-      result_rotated[41] += (-h4 - h14) * k3 + (h10 + h15 + h25) * k2 + (-h11 - h23) * k35 + (h21 + h24 + h31) * k32;
-      result_rotated[42] += (h4 + h14) * k24 + (-h10 - h15 - h25) * k22 + (-h11 - h23) * k39 + (h21 + h24 + h31) * k33;
-      result_rotated[43] += (-h4 - h14) * k4 + (h10 + h15 + h25) * k2 + (-h11 - h23) * k38 + (h21 + h24 + h31) * k32;
-      result_rotated[44] += (h11 + 3.0 * h23 + h26 + h32) * k14 + (h4 + h14) * (k0 + k20) + (-h10 - h15 - h25) * (k16 + k18);
-      result_rotated[45] += (h9 + h12 + h21 + 2.0 * h24 + h31) * k34 + (h0 + h1 + h3 + 2.0 * h7 + h18) * (sigma_k + k10) + (h2 + h5 + h10 + 2.0 * h15 + h25) * (k2 - k23 - k27);
-      result_rotated[46] += (-h2 - h5 - h10 - 2.0 * h15 - h25) * k26 + (h9 + h12 + h21 + 2.0 * h24 + h31) * k33;
-      result_rotated[47] += (h0 + h1 + h3 + 2.0 * h7 + h18) * k9 + (-h2 - h5 - h10 - 2.0 * h15 - h25) * k17 + (-2.0 * h4 - h6 - h8 - 3.0 * h14 - 2.0 * h19 - h27) * k8 + (2.0 * h11 + h13 + h16 + 3.0 * h23 + 2.0 * h26 + h32) * k15;
-      result_rotated[48] += (-h2 - h5 - h10 - 2.0 * h15 - h25) * k22 + (h9 + h12 + h21 + 2.0 * h24 + h31) * k33;
-      result_rotated[49] += (h0 + h1 + h3 + 2.0 * h7 + h18) * sigma_k + (h2 + h5 + h10 + 2.0 * h15 + h25) * k2 + (h9 + h12 + h21 + 2.0 * h24 + h31) * k32;
-      result_rotated[50] += (-h2 - h5 - h10 - 2.0 * h15 - h25) * k16 + (2.0 * h11 + h13 + h16 + 3.0 * h23 + 2.0 * h26 + h32) * k14;
-      result_rotated[51] += (h0 + h1 + h3 + 2.0 * h7 + h18) * k7 + (-h2 - h5 - h10 - 2.0 * h15 - h25) * k19 + (-2.0 * h4 - h6 - h8 - 3.0 * h14 - 2.0 * h19 - h27) * k6 + (2.0 * h11 + h13 + h16 + 3.0 * h23 + 2.0 * h26 + h32) * k15;
-      result_rotated[52] += (-h2 - h5 - h10 - 2.0 * h15 - h25) * k18 + (2.0 * h11 + h13 + h16 + 3.0 * h23 + 2.0 * h26 + h32) * k14;
-      result_rotated[53] += (h2 + h5 + 3.0 * h10 + 6.0 * h15 + h17 + h20 + 6.0 * h25 + 2.0 * h28 + h33) * k2 + (h0 + h1 + h3 + 2.0 * h7 + h18) * (sigma_k + k5) + (-2.0 * h4 - h6 - h8 - 3.0 * h14 - 2.0 * h19 - h27) * (k3 + k4);
+      stage2_eri_2011<double, false>(h, k, result_rotated);
     }  // ket
 }
 
-// (20|20) PH+MD kernel (cross-component CSE):
-//   36 integrals, L_total=4, 34 shared accumulators.
+// (20|20) PH+MD kernel (AVX2 SIMD + cross-component CSE):
+//   36 integrals (36 cyl-sym reps), L_total=4, 34 shared accumulators.
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_2020(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out)
+{
+    (void)h; (void)k; (void)out;
+    out[CompactOut ? 0 : 0] += h[9] * k[26] + h[29] * k[58] + (h[0] + h[3]) * (k[0] + k[8]) + h[2] * (k[3] - 2.0 * k[19]) + 2.0 * h[21] * (3.0 * k[26] - k[53]) + h[10] * (3.0 * k[3] + k[11] - 6.0 * k[19] + k[41]);
+    out[CompactOut ? 1 : 1] += (-h[2] - h[10]) * k[18] + h[9] * k[25] + h[29] * k[57] + h[21] * (3.0 * k[25] - k[52]);
+    out[CompactOut ? 2 : 2] += (h[0] + h[3]) * k[7] - h[2] * k[15] + (-h[6] - h[14]) * k[6] + h[13] * k[13] - h[21] * k[49] + h[30] * k[45] - h[10] * (3.0 * k[15] - k[38]) + h[23] * (3.0 * k[13] - k[35]);
+    out[CompactOut ? 3 : 3] += (h[0] + h[3]) * k[0] + h[2] * k[3] + h[9] * k[24] + h[29] * k[56] + h[10] * (k[3] + k[11]) + h[21] * (k[24] + k[26]);
+    out[CompactOut ? 4 : 4] += (-h[2] - h[10]) * k[14] + (h[13] + h[23]) * k[12] - h[21] * k[48] + h[30] * k[44];
+    out[CompactOut ? 5 : 5] += (h[2] + h[17] + h[25]) * k[3] + (-2.0 * h[6] - 2.0 * h[14]) * k[4] + (h[21] + h[31]) * k[26] - 2.0 * h[23] * k[29] + (h[0] + h[3]) * (k[0] + k[5]) + h[10] * (k[3] + k[11] + k[32]);
+    out[CompactOut ? 6 : 6] += h[29] * k[57] + h[21] * (3.0 * k[25] - 2.0 * k[52]) + h[10] * (k[10] - 2.0 * k[18] + k[40]);
+    out[CompactOut ? 7 : 7] += h[29] * k[56] + h[10] * (k[3] - k[19]) + h[21] * (k[24] + k[26] - k[51]);
+    out[CompactOut ? 8 : 8] += -h[21] * k[48] + h[30] * k[44] - h[10] * (k[14] - k[37]) + h[23] * (k[12] - k[34]);
+    out[CompactOut ? 9 : 9] += h[10] * k[10] + 3.0 * h[21] * k[25] + h[29] * k[55];
+    out[CompactOut ? 10 : 10] += -h[10] * k[15] - h[21] * k[47] + h[23] * k[13] + h[30] * k[43];
+    out[CompactOut ? 11 : 11] += (h[21] + h[31]) * k[25] - 2.0 * h[23] * k[28] + h[10] * (k[10] + k[31]);
+    out[CompactOut ? 12 : 12] += (h[22] + h[30]) * k[45] + (h[11] + h[23]) * (3.0 * k[13] - 2.0 * k[35]) + (h[4] + h[14]) * (k[2] - 2.0 * k[6] + k[23]);
+    out[CompactOut ? 13 : 13] += (h[22] + h[30]) * k[44] + (h[11] + h[23]) * (k[12] - k[34]);
+    out[CompactOut ? 14 : 14] += (-h[11] - h[23]) * k[29] + (h[21] + h[24] + h[31]) * k[26] + (-h[4] - h[14]) * (k[4] - k[21]) + (h[10] + h[15] + h[25]) * (k[3] - k[19]);
+    out[CompactOut ? 15 : 15] += (h[4] + h[14]) * k[2] + (h[11] + h[23]) * k[13] + (h[22] + h[30]) * k[43];
+    out[CompactOut ? 16 : 16] += (-h[11] - h[23]) * k[28] + (h[21] + h[24] + h[31]) * k[25];
+    out[CompactOut ? 17 : 17] += (-2.0 * h[10] - 2.0 * h[15] - 2.0 * h[25]) * k[15] + (h[11] + 3.0 * h[23] + h[26] + h[32]) * k[13] + (h[4] + h[14]) * (k[2] + k[17]);
+    out[CompactOut ? 18 : 18] += h[9] * k[26] + h[29] * k[56] + (h[0] + h[3]) * (k[0] + k[8]) + h[2] * (k[3] - 2.0 * k[19]) + h[21] * (k[24] + k[26] - 2.0 * k[51]) + h[10] * (k[3] + k[9] - 2.0 * k[19] + k[39]);
+    out[CompactOut ? 19 : 19] += (-h[2] - 3.0 * h[10]) * k[18] + h[9] * k[25] + h[29] * k[55] + h[21] * (3.0 * k[25] - k[50]);
+    out[CompactOut ? 20 : 20] += (h[0] + h[3]) * k[7] - h[2] * k[15] + (-h[6] - h[14]) * k[6] + h[13] * k[13] - h[21] * k[47] + h[30] * k[43] - h[10] * (k[15] - k[36]) + h[23] * (k[13] - k[33]);
+    out[CompactOut ? 21 : 21] += (h[0] + h[3]) * k[0] + h[2] * k[3] + (h[9] + 6.0 * h[21]) * k[24] + h[29] * k[54] + h[10] * (3.0 * k[3] + k[9]);
+    out[CompactOut ? 22 : 22] += (-h[2] - 3.0 * h[10]) * k[14] + (h[13] + 3.0 * h[23]) * k[12] - h[21] * k[46] + h[30] * k[42];
+    out[CompactOut ? 23 : 23] += (h[2] + h[17] + h[25]) * k[3] + (-2.0 * h[6] - 2.0 * h[14]) * k[4] + (h[21] + h[31]) * k[24] - 2.0 * h[23] * k[27] + (h[0] + h[3]) * (k[0] + k[5]) + h[10] * (k[3] + k[9] + k[30]);
+    out[CompactOut ? 24 : 24] += (h[22] + h[30]) * k[44] + (h[4] + h[14]) * (k[1] + k[22]) + (h[11] + h[23]) * (k[12] - 2.0 * k[34]);
+    out[CompactOut ? 25 : 25] += (-h[4] - h[14]) * k[6] + (h[22] + h[30]) * k[43] + (h[11] + h[23]) * (k[13] - k[33]);
+    out[CompactOut ? 26 : 26] += (h[4] + h[14]) * k[20] + (-h[10] - h[15] - h[25]) * k[18] + (-h[11] - h[23]) * k[28] + (h[21] + h[24] + h[31]) * k[25];
+    out[CompactOut ? 27 : 27] += (h[4] + h[14]) * k[1] + (3.0 * h[11] + 3.0 * h[23]) * k[12] + (h[22] + h[30]) * k[42];
+    out[CompactOut ? 28 : 28] += (-h[4] - h[14]) * k[4] + (h[10] + h[15] + h[25]) * k[3] + (-h[11] - h[23]) * k[27] + (h[21] + h[24] + h[31]) * k[24];
+    out[CompactOut ? 29 : 29] += (-2.0 * h[10] - 2.0 * h[15] - 2.0 * h[25]) * k[14] + (h[11] + 3.0 * h[23] + h[26] + h[32]) * k[12] + (h[4] + h[14]) * (k[1] + k[16]);
+    out[CompactOut ? 30 : 30] += (h[9] + h[12] + h[21] + 2.0 * h[24] + h[31]) * k[26] + (h[0] + h[1] + h[3] + 2.0 * h[7] + h[18]) * (k[0] + k[8]) + (h[2] + h[5] + h[10] + 2.0 * h[15] + h[25]) * (k[3] - 2.0 * k[19]);
+    out[CompactOut ? 31 : 31] += (-h[2] - h[5] - h[10] - 2.0 * h[15] - h[25]) * k[18] + (h[9] + h[12] + h[21] + 2.0 * h[24] + h[31]) * k[25];
+    out[CompactOut ? 32 : 32] += (h[0] + h[1] + h[3] + 2.0 * h[7] + h[18]) * k[7] + (-h[2] - h[5] - h[10] - 2.0 * h[15] - h[25]) * k[15] + (-2.0 * h[4] - h[6] - h[8] - 3.0 * h[14] - 2.0 * h[19] - h[27]) * k[6] + (2.0 * h[11] + h[13] + h[16] + 3.0 * h[23] + 2.0 * h[26] + h[32]) * k[13];
+    out[CompactOut ? 33 : 33] += (h[0] + h[1] + h[3] + 2.0 * h[7] + h[18]) * k[0] + (h[2] + h[5] + h[10] + 2.0 * h[15] + h[25]) * k[3] + (h[9] + h[12] + h[21] + 2.0 * h[24] + h[31]) * k[24];
+    out[CompactOut ? 34 : 34] += (-h[2] - h[5] - h[10] - 2.0 * h[15] - h[25]) * k[14] + (2.0 * h[11] + h[13] + h[16] + 3.0 * h[23] + 2.0 * h[26] + h[32]) * k[12];
+    out[CompactOut ? 35 : 35] += (h[2] + h[5] + 3.0 * h[10] + 6.0 * h[15] + h[17] + h[20] + 6.0 * h[25] + 2.0 * h[28] + h[33]) * k[3] + (-4.0 * h[4] - 2.0 * h[6] - 2.0 * h[8] - 6.0 * h[14] - 4.0 * h[19] - 2.0 * h[27]) * k[4] + (h[0] + h[1] + h[3] + 2.0 * h[7] + h[18]) * (k[0] + k[5]);
+}
+
+static inline void eval_ket_simd_2020(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    PhmdSimd* __restrict__ out_rep)
+{
+    (void)PQy_s;
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd inv_eta  = kp.inv_zeta;
+    const PhmdSimd sigma_k  = 0.5 * inv_eta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k[59];
+    k[0] = sigma_k;
+    k[1] = k[0] * PQy;
+    k[2] = k[0] * PQx;
+    k[3] = k[0] * sigma_k;
+    k[4] = k[0] * QCz;
+    k[5] = QCz*QCz;
+    k[6] = k[0] * QCx;
+    k[7] = QCx*QCz;
+    k[8] = QCx*QCx;
+    k[9] = k[1] * PQy;
+    k[10] = k[1] * PQx;
+    k[11] = k[2] * PQx;
+    k[12] = k[1] * sigma_k;
+    k[13] = k[2] * sigma_k;
+    k[14] = k[1] * QCz;
+    k[15] = k[2] * QCz;
+    k[16] = k[5] * PQy;
+    k[17] = k[5] * PQx;
+    k[18] = k[1] * QCx;
+    k[19] = k[2] * QCx;
+    k[20] = k[7] * PQy;
+    k[21] = k[7] * PQx;
+    k[22] = k[8] * PQy;
+    k[23] = k[8] * PQx;
+    k[24] = k[9] * sigma_k;
+    k[25] = k[10] * sigma_k;
+    k[26] = k[11] * sigma_k;
+    k[27] = k[9] * QCz;
+    k[28] = k[10] * QCz;
+    k[29] = k[11] * QCz;
+    k[30] = k[16] * PQy;
+    k[31] = k[16] * PQx;
+    k[32] = k[17] * PQx;
+    k[33] = k[9] * QCx;
+    k[34] = k[10] * QCx;
+    k[35] = k[11] * QCx;
+    k[36] = k[20] * PQy;
+    k[37] = k[20] * PQx;
+    k[38] = k[21] * PQx;
+    k[39] = k[22] * PQy;
+    k[40] = k[22] * PQx;
+    k[41] = k[23] * PQx;
+    k[42] = k[24] * PQy;
+    k[43] = k[24] * PQx;
+    k[44] = k[25] * PQx;
+    k[45] = k[26] * PQx;
+    k[46] = k[27] * PQy;
+    k[47] = k[27] * PQx;
+    k[48] = k[28] * PQx;
+    k[49] = k[29] * PQx;
+    k[50] = k[33] * PQy;
+    k[51] = k[33] * PQx;
+    k[52] = k[34] * PQx;
+    k[53] = k[35] * PQx;
+    k[54] = k[42] * PQy;
+    k[55] = k[42] * PQx;
+    k[56] = k[43] * PQx;
+    k[57] = k[44] * PQx;
+    k[58] = k[45] * PQx;
+    PhmdSimd h[34] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      const auto& bp        = bra_prims[ibra];
+      const double zeta     = bp.zeta;
+      const double inv_zeta = bp.inv_zeta;
+      const double sigma_b  = 0.5 * inv_zeta;
+      const double PAz      = bp.exj_over_zeta * rij;
+      const PhmdSimd ze         = zeta + eta;
+      const PhmdSimd inv_ze     = 1.0 / ze;
+      const PhmdSimd rho        = (zeta * eta) * inv_ze;
+      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+      const PhmdSimd PQz        = PAz - Qz;
+      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+      PhmdSimd F[5];
+      boys_func_maybe_lr_phmd(T, rho, 4, F);
+      const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+      PhmdSimd rF[5];
+      rF[0] = F[0];
+      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+        rF[1] = fac * F[1];
+        fac *= n2r; rF[2] = fac * F[2];
+        fac *= n2r; rF[3] = fac * F[3];
+        fac *= n2r; rF[4] = fac * F[4];
+      }
+      PhmdSimd pqzp[5];
+      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
+      pqzp[2] = pqzp[1] * PQz;
+      pqzp[3] = pqzp[2] * PQz;
+      pqzp[4] = pqzp[3] * PQz;
+      const double b0 = sigma_b;
+      const double b1 = sigma_b*sigma_b;
+      const double b2 = PAz*sigma_b;
+      const double b3 = PAz*PAz;
+      const PhmdSimd s00 = pf * F[0];
+      const PhmdSimd s10 = pf * rF[1];
+      const PhmdSimd s11 = pf * rF[1] * PQz;
+      const PhmdSimd s20 = pf * rF[2];
+      const PhmdSimd s21 = pf * rF[2] * PQz;
+      const PhmdSimd s22 = pf * rF[2] * pqzp[2];
+      const PhmdSimd s30 = pf * rF[3];
+      const PhmdSimd s31 = pf * rF[3] * PQz;
+      const PhmdSimd s32 = pf * rF[3] * pqzp[2];
+      const PhmdSimd s33 = pf * rF[3] * pqzp[3];
+      const PhmdSimd s40 = pf * rF[4];
+      const PhmdSimd s41 = pf * rF[4] * PQz;
+      const PhmdSimd s42 = pf * rF[4] * pqzp[2];
+      const PhmdSimd s43 = pf * rF[4] * pqzp[3];
+      const PhmdSimd s44 = pf * rF[4] * pqzp[4];
+      h[0] += s00 * b0;
+      h[1] += s00 * b3;
+      h[2] += s10 * b0;
+      h[3] += s10 * b1;
+      h[4] += s10 * b2;
+      h[5] += s10 * b3;
+      h[6] += s11 * b0;
+      h[7] += s11 * b2;
+      h[8] += s11 * b3;
+      h[9] += s20 * b0;
+      h[10] += s20 * b1;
+      h[11] += s20 * b2;
+      h[12] += s20 * b3;
+      h[13] += s21 * b0;
+      h[14] += s21 * b1;
+      h[15] += s21 * b2;
+      h[16] += s21 * b3;
+      h[17] += s22 * b0;
+      h[18] += s22 * b1;
+      h[19] += s22 * b2;
+      h[20] += s22 * b3;
+      h[21] += s30 * b1;
+      h[22] += s30 * b2;
+      h[23] += s31 * b1;
+      h[24] += s31 * b2;
+      h[25] += s32 * b1;
+      h[26] += s32 * b2;
+      h[27] += s33 * b1;
+      h[28] += s33 * b2;
+      h[29] += s40 * b1;
+      h[30] += s41 * b1;
+      h[31] += s42 * b1;
+      h[32] += s43 * b1;
+      h[33] += s44 * b1;
+    }
+    stage2_eri_2020<PhmdSimd, true>(h, k, out_rep);
+}
+
+static inline void eval_bra_simd_step_2020(
+    const PhmdSimdPairD& bp,
+    double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    PhmdSimd* __restrict__ vh)
+{
+    const PhmdSimd zeta       = bp.zeta;
+    const PhmdSimd inv_zeta   = bp.inv_zeta;
+    const PhmdSimd sigma_b    = 0.5 * inv_zeta;
+    const PhmdSimd PAz        = bp.exj_over_zeta * rij;
+    const PhmdSimd ze         = zeta + eta;
+    const PhmdSimd inv_ze     = 1.0 / ze;
+    const PhmdSimd rho        = (zeta * eta) * inv_ze;
+    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+    const PhmdSimd PQz        = PAz - Qz;
+    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+    PhmdSimd F[5];
+    boys_func_maybe_lr_phmd(T, rho, 4, F);
+    const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+    PhmdSimd rF[5];
+    rF[0] = F[0];
+    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    PhmdSimd pqzp[5];
+    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const PhmdSimd b0 = sigma_b;
+    const PhmdSimd b1 = sigma_b*sigma_b;
+    const PhmdSimd b2 = PAz*sigma_b;
+    const PhmdSimd b3 = PAz*PAz;
+    const PhmdSimd s00 = pf * F[0];
+    const PhmdSimd s10 = pf * rF[1];
+    const PhmdSimd s11 = pf * rF[1] * PQz;
+    const PhmdSimd s20 = pf * rF[2];
+    const PhmdSimd s21 = pf * rF[2] * PQz;
+    const PhmdSimd s22 = pf * rF[2] * pqzp[2];
+    const PhmdSimd s30 = pf * rF[3];
+    const PhmdSimd s31 = pf * rF[3] * PQz;
+    const PhmdSimd s32 = pf * rF[3] * pqzp[2];
+    const PhmdSimd s33 = pf * rF[3] * pqzp[3];
+    const PhmdSimd s40 = pf * rF[4];
+    const PhmdSimd s41 = pf * rF[4] * PQz;
+    const PhmdSimd s42 = pf * rF[4] * pqzp[2];
+    const PhmdSimd s43 = pf * rF[4] * pqzp[3];
+    const PhmdSimd s44 = pf * rF[4] * pqzp[4];
+    vh[0] += s00 * b0;
+    vh[1] += s00 * b3;
+    vh[2] += s10 * b0;
+    vh[3] += s10 * b1;
+    vh[4] += s10 * b2;
+    vh[5] += s10 * b3;
+    vh[6] += s11 * b0;
+    vh[7] += s11 * b2;
+    vh[8] += s11 * b3;
+    vh[9] += s20 * b0;
+    vh[10] += s20 * b1;
+    vh[11] += s20 * b2;
+    vh[12] += s20 * b3;
+    vh[13] += s21 * b0;
+    vh[14] += s21 * b1;
+    vh[15] += s21 * b2;
+    vh[16] += s21 * b3;
+    vh[17] += s22 * b0;
+    vh[18] += s22 * b1;
+    vh[19] += s22 * b2;
+    vh[20] += s22 * b3;
+    vh[21] += s30 * b1;
+    vh[22] += s30 * b2;
+    vh[23] += s31 * b1;
+    vh[24] += s31 * b2;
+    vh[25] += s32 * b1;
+    vh[26] += s32 * b2;
+    vh[27] += s33 * b1;
+    vh[28] += s33 * b2;
+    vh[29] += s40 * b1;
+    vh[30] += s41 * b1;
+    vh[31] += s42 * b1;
+    vh[32] += s43 * b1;
+    vh[33] += s44 * b1;
+}
+
 void compute_eri_2020_ph(
     const PrimPairD* bra_prims, int n_bra_prim,
     const PrimPairD* ket_prims, int n_ket_prim,
@@ -722,128 +1548,114 @@ void compute_eri_2020_ph(
 {
     for (int i = 0; i < 36; ++i) result_rotated[i] = 0.0;
 
-    const double rij = ph.rij;
-    const double ikx = ph.xyzik[0];
-    const double iky = ph.xyzik[1];
-    const double ikz = ph.xyzik[2];
-    const double klx = ph.xzkl[0];
-    const double klz = ph.xzkl[1];
-    const double PQy  = -iky;  // constant per quartet (QC_y = QD_y = 0)
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
     const double PQy2 = PQy * PQy;
 
-    for (int iket = 0; iket < n_ket_prim; ++iket) {
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out[36] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_2020(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out);
+      }
+      hsum_phmd_to_scalar_add(v_out, 36, nullptr, result_rotated);
+    }
+    for (; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
-      const double w        = kp.exj_over_zeta;  // exl / eta
+      const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
-      const double PQx      = -Qx;  // P_x = 0 in rotated frame
-      const double PQxy2    = PQx * PQx + PQy2;  // ket-invariant
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
       const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
-
-      // Ket monomials k{0..57} (shared by all 36 components).
-      const double k0 = sigma_k*PQy;  // sigma_k*PQy
-      const double k1 = sigma_k*PQx;  // sigma_k*PQx
-      const double k2 = sigma_k*sigma_k;  // sigma_k*sigma_k
-      const double k3 = QCz*sigma_k;  // QCz*sigma_k
-      const double k4 = QCz*QCz;  // QCz*QCz
-      const double k5 = QCx*sigma_k;  // QCx*sigma_k
-      const double k6 = QCx*QCz;  // QCx*QCz
-      const double k7 = QCx*QCx;  // QCx*QCx
-      const double k8 = k0 * PQy;  // sigma_k*PQy*PQy
-      const double k9 = k0 * PQx;  // sigma_k*PQx*PQy
-      const double k10 = k1 * PQx;  // sigma_k*PQx*PQx
-      const double k11 = k0 * sigma_k;  // sigma_k*sigma_k*PQy
-      const double k12 = k1 * sigma_k;  // sigma_k*sigma_k*PQx
-      const double k13 = k0 * QCz;  // QCz*sigma_k*PQy
-      const double k14 = k1 * QCz;  // QCz*sigma_k*PQx
-      const double k15 = k4 * PQy;  // QCz*QCz*PQy
-      const double k16 = k4 * PQx;  // QCz*QCz*PQx
-      const double k17 = k0 * QCx;  // QCx*sigma_k*PQy
-      const double k18 = k1 * QCx;  // QCx*sigma_k*PQx
-      const double k19 = k6 * PQy;  // QCx*QCz*PQy
-      const double k20 = k6 * PQx;  // QCx*QCz*PQx
-      const double k21 = k7 * PQy;  // QCx*QCx*PQy
-      const double k22 = k7 * PQx;  // QCx*QCx*PQx
-      const double k23 = k8 * sigma_k;  // sigma_k*sigma_k*PQy*PQy
-      const double k24 = k9 * sigma_k;  // sigma_k*sigma_k*PQx*PQy
-      const double k25 = k10 * sigma_k;  // sigma_k*sigma_k*PQx*PQx
-      const double k26 = k8 * QCz;  // QCz*sigma_k*PQy*PQy
-      const double k27 = k9 * QCz;  // QCz*sigma_k*PQx*PQy
-      const double k28 = k10 * QCz;  // QCz*sigma_k*PQx*PQx
-      const double k29 = k15 * PQy;  // QCz*QCz*PQy*PQy
-      const double k30 = k15 * PQx;  // QCz*QCz*PQx*PQy
-      const double k31 = k16 * PQx;  // QCz*QCz*PQx*PQx
-      const double k32 = k8 * QCx;  // QCx*sigma_k*PQy*PQy
-      const double k33 = k9 * QCx;  // QCx*sigma_k*PQx*PQy
-      const double k34 = k10 * QCx;  // QCx*sigma_k*PQx*PQx
-      const double k35 = k19 * PQy;  // QCx*QCz*PQy*PQy
-      const double k36 = k19 * PQx;  // QCx*QCz*PQx*PQy
-      const double k37 = k20 * PQx;  // QCx*QCz*PQx*PQx
-      const double k38 = k21 * PQy;  // QCx*QCx*PQy*PQy
-      const double k39 = k21 * PQx;  // QCx*QCx*PQx*PQy
-      const double k40 = k22 * PQx;  // QCx*QCx*PQx*PQx
-      const double k41 = k23 * PQy;  // sigma_k*sigma_k*PQy*PQy*PQy
-      const double k42 = k23 * PQx;  // sigma_k*sigma_k*PQx*PQy*PQy
-      const double k43 = k24 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQy
-      const double k44 = k25 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQx
-      const double k45 = k26 * PQy;  // QCz*sigma_k*PQy*PQy*PQy
-      const double k46 = k26 * PQx;  // QCz*sigma_k*PQx*PQy*PQy
-      const double k47 = k27 * PQx;  // QCz*sigma_k*PQx*PQx*PQy
-      const double k48 = k28 * PQx;  // QCz*sigma_k*PQx*PQx*PQx
-      const double k49 = k32 * PQy;  // QCx*sigma_k*PQy*PQy*PQy
-      const double k50 = k32 * PQx;  // QCx*sigma_k*PQx*PQy*PQy
-      const double k51 = k33 * PQx;  // QCx*sigma_k*PQx*PQx*PQy
-      const double k52 = k34 * PQx;  // QCx*sigma_k*PQx*PQx*PQx
-      const double k53 = k41 * PQy;  // sigma_k*sigma_k*PQy*PQy*PQy*PQy
-      const double k54 = k41 * PQx;  // sigma_k*sigma_k*PQx*PQy*PQy*PQy
-      const double k55 = k42 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQy*PQy
-      const double k56 = k43 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQx*PQy
-      const double k57 = k44 * PQx;  // sigma_k*sigma_k*PQx*PQx*PQx*PQx
-
-      // Bra accumulators h{0..33}: one per unique
-      // (Boys order m, PQz^j, bra_monomial) triple. The comment on
-      // each line records the triple in (m, j, PAz^a*PBz^b*sigma_b^c) form.
-      double h0 = 0.0;  // (m=0, j=0, sigma_b)
-      double h1 = 0.0;  // (m=0, j=0, PAz*PAz)
-      double h2 = 0.0;  // (m=1, j=0, sigma_b)
-      double h3 = 0.0;  // (m=1, j=0, sigma_b*sigma_b)
-      double h4 = 0.0;  // (m=1, j=0, PAz*sigma_b)
-      double h5 = 0.0;  // (m=1, j=0, PAz*PAz)
-      double h6 = 0.0;  // (m=1, j=1, sigma_b)
-      double h7 = 0.0;  // (m=1, j=1, PAz*sigma_b)
-      double h8 = 0.0;  // (m=1, j=1, PAz*PAz)
-      double h9 = 0.0;  // (m=2, j=0, sigma_b)
-      double h10 = 0.0;  // (m=2, j=0, sigma_b*sigma_b)
-      double h11 = 0.0;  // (m=2, j=0, PAz*sigma_b)
-      double h12 = 0.0;  // (m=2, j=0, PAz*PAz)
-      double h13 = 0.0;  // (m=2, j=1, sigma_b)
-      double h14 = 0.0;  // (m=2, j=1, sigma_b*sigma_b)
-      double h15 = 0.0;  // (m=2, j=1, PAz*sigma_b)
-      double h16 = 0.0;  // (m=2, j=1, PAz*PAz)
-      double h17 = 0.0;  // (m=2, j=2, sigma_b)
-      double h18 = 0.0;  // (m=2, j=2, sigma_b*sigma_b)
-      double h19 = 0.0;  // (m=2, j=2, PAz*sigma_b)
-      double h20 = 0.0;  // (m=2, j=2, PAz*PAz)
-      double h21 = 0.0;  // (m=3, j=0, sigma_b*sigma_b)
-      double h22 = 0.0;  // (m=3, j=0, PAz*sigma_b)
-      double h23 = 0.0;  // (m=3, j=1, sigma_b*sigma_b)
-      double h24 = 0.0;  // (m=3, j=1, PAz*sigma_b)
-      double h25 = 0.0;  // (m=3, j=2, sigma_b*sigma_b)
-      double h26 = 0.0;  // (m=3, j=2, PAz*sigma_b)
-      double h27 = 0.0;  // (m=3, j=3, sigma_b*sigma_b)
-      double h28 = 0.0;  // (m=3, j=3, PAz*sigma_b)
-      double h29 = 0.0;  // (m=4, j=0, sigma_b*sigma_b)
-      double h30 = 0.0;  // (m=4, j=1, sigma_b*sigma_b)
-      double h31 = 0.0;  // (m=4, j=2, sigma_b*sigma_b)
-      double h32 = 0.0;  // (m=4, j=3, sigma_b*sigma_b)
-      double h33 = 0.0;  // (m=4, j=4, sigma_b*sigma_b)
-
-      for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      double k[59];
+      k[0] = sigma_k;
+      k[1] = k[0] * PQy;
+      k[2] = k[0] * PQx;
+      k[3] = k[0] * sigma_k;
+      k[4] = k[0] * QCz;
+      k[5] = QCz*QCz;
+      k[6] = k[0] * QCx;
+      k[7] = QCx*QCz;
+      k[8] = QCx*QCx;
+      k[9] = k[1] * PQy;
+      k[10] = k[1] * PQx;
+      k[11] = k[2] * PQx;
+      k[12] = k[1] * sigma_k;
+      k[13] = k[2] * sigma_k;
+      k[14] = k[1] * QCz;
+      k[15] = k[2] * QCz;
+      k[16] = k[5] * PQy;
+      k[17] = k[5] * PQx;
+      k[18] = k[1] * QCx;
+      k[19] = k[2] * QCx;
+      k[20] = k[7] * PQy;
+      k[21] = k[7] * PQx;
+      k[22] = k[8] * PQy;
+      k[23] = k[8] * PQx;
+      k[24] = k[9] * sigma_k;
+      k[25] = k[10] * sigma_k;
+      k[26] = k[11] * sigma_k;
+      k[27] = k[9] * QCz;
+      k[28] = k[10] * QCz;
+      k[29] = k[11] * QCz;
+      k[30] = k[16] * PQy;
+      k[31] = k[16] * PQx;
+      k[32] = k[17] * PQx;
+      k[33] = k[9] * QCx;
+      k[34] = k[10] * QCx;
+      k[35] = k[11] * QCx;
+      k[36] = k[20] * PQy;
+      k[37] = k[20] * PQx;
+      k[38] = k[21] * PQx;
+      k[39] = k[22] * PQy;
+      k[40] = k[22] * PQx;
+      k[41] = k[23] * PQx;
+      k[42] = k[24] * PQy;
+      k[43] = k[24] * PQx;
+      k[44] = k[25] * PQx;
+      k[45] = k[26] * PQx;
+      k[46] = k[27] * PQy;
+      k[47] = k[27] * PQx;
+      k[48] = k[28] * PQx;
+      k[49] = k[29] * PQx;
+      k[50] = k[33] * PQy;
+      k[51] = k[33] * PQx;
+      k[52] = k[34] * PQx;
+      k[53] = k[35] * PQx;
+      k[54] = k[42] * PQy;
+      k[55] = k[42] * PQx;
+      k[56] = k[43] * PQx;
+      k[57] = k[44] * PQx;
+      k[58] = k[45] * PQx;
+      double h[34] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[34] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          eval_bra_simd_step_2020(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
+              eta, Qz, PQxy2, ket_pf, rij, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 34, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
         const auto& bp        = bra_prims[ibra];
         const double zeta     = bp.zeta;
         const double inv_zeta = bp.inv_zeta;
@@ -854,14 +1666,10 @@ void compute_eri_2020_ph(
         const double rho      = zeta * eta * inv_ze;
         const double inv_sqrtze = std::sqrt(inv_ze);
         const double PQz      = PAz - Qz;
-
-        const double T = rho * (PQxy2 + PQz*PQz);
+        const double T        = rho * (PQxy2 + PQz*PQz);
         double F[5];
         boys_func_maybe_lr(T, rho, 4, F);
-
         const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-
-        // rF[m] = F[m] * (-2*rho)^m (paper Eq. 17 seed).
         double rF[5];
         rF[0] = F[0];
         { const double n2r = -2.0 * rho; double fac = n2r;
@@ -870,20 +1678,15 @@ void compute_eri_2020_ph(
           fac *= n2r; rF[3] = fac * F[3];
           fac *= n2r; rF[4] = fac * F[4];
         }
-
         double pqzp[5];
         pqzp[0] = 1.0; pqzp[1] = PQz;
         pqzp[2] = pqzp[1] * PQz;
         pqzp[3] = pqzp[2] * PQz;
         pqzp[4] = pqzp[3] * PQz;
-
-        // Bra monomials b{i} = PAz^a * PBz^b * sigma_b^c.
         const double b0 = sigma_b;
         const double b1 = sigma_b*sigma_b;
         const double b2 = PAz*sigma_b;
         const double b3 = PAz*PAz;
-
-        // Per-(m, j) scale s{m}{j} = pf * rF[m] * PQz^j.
         const double s00 = pf * F[0];
         const double s10 = pf * rF[1];
         const double s11 = pf * rF[1] * PQz;
@@ -899,89 +1702,375 @@ void compute_eri_2020_ph(
         const double s42 = pf * rF[4] * pqzp[2];
         const double s43 = pf * rF[4] * pqzp[3];
         const double s44 = pf * rF[4] * pqzp[4];
-
-        h0 += s00 * b0;
-        h1 += s00 * b3;
-        h2 += s10 * b0;
-        h3 += s10 * b1;
-        h4 += s10 * b2;
-        h5 += s10 * b3;
-        h6 += s11 * b0;
-        h7 += s11 * b2;
-        h8 += s11 * b3;
-        h9 += s20 * b0;
-        h10 += s20 * b1;
-        h11 += s20 * b2;
-        h12 += s20 * b3;
-        h13 += s21 * b0;
-        h14 += s21 * b1;
-        h15 += s21 * b2;
-        h16 += s21 * b3;
-        h17 += s22 * b0;
-        h18 += s22 * b1;
-        h19 += s22 * b2;
-        h20 += s22 * b3;
-        h21 += s30 * b1;
-        h22 += s30 * b2;
-        h23 += s31 * b1;
-        h24 += s31 * b2;
-        h25 += s32 * b1;
-        h26 += s32 * b2;
-        h27 += s33 * b1;
-        h28 += s33 * b2;
-        h29 += s40 * b1;
-        h30 += s41 * b1;
-        h31 += s42 * b1;
-        h32 += s43 * b1;
-        h33 += s44 * b1;
+        h[0] += s00 * b0;
+        h[1] += s00 * b3;
+        h[2] += s10 * b0;
+        h[3] += s10 * b1;
+        h[4] += s10 * b2;
+        h[5] += s10 * b3;
+        h[6] += s11 * b0;
+        h[7] += s11 * b2;
+        h[8] += s11 * b3;
+        h[9] += s20 * b0;
+        h[10] += s20 * b1;
+        h[11] += s20 * b2;
+        h[12] += s20 * b3;
+        h[13] += s21 * b0;
+        h[14] += s21 * b1;
+        h[15] += s21 * b2;
+        h[16] += s21 * b3;
+        h[17] += s22 * b0;
+        h[18] += s22 * b1;
+        h[19] += s22 * b2;
+        h[20] += s22 * b3;
+        h[21] += s30 * b1;
+        h[22] += s30 * b2;
+        h[23] += s31 * b1;
+        h[24] += s31 * b2;
+        h[25] += s32 * b1;
+        h[26] += s32 * b2;
+        h[27] += s33 * b1;
+        h[28] += s33 * b2;
+        h[29] += s40 * b1;
+        h[30] += s41 * b1;
+        h[31] += s42 * b1;
+        h[32] += s43 * b1;
+        h[33] += s44 * b1;
       }  // bra
-
-      // Assemble each Cartesian component as a linear combination of
-      // shared accumulators times ket-only polynomials. Accumulators
-      // whose ket factors are scalar multiples of a common polynomial
-      // are grouped so each distinct polynomial is emitted once per
-      // component. (-2)^m has already been absorbed into rF[m].
-      result_rotated[0] += h9 * k25 + h29 * k57 + (h0 + h3) * (sigma_k + k7) + h2 * (k2 - 2.0 * k18) + 2.0 * h21 * (3.0 * k25 - k52) + h10 * (3.0 * k2 + k10 - 6.0 * k18 + k40);
-      result_rotated[1] += (-h2 - h10) * k17 + h9 * k24 + h29 * k56 + h21 * (3.0 * k24 - k51);
-      result_rotated[2] += (h0 + h3) * k6 - h2 * k14 + (-h6 - h14) * k5 + h13 * k12 - h21 * k48 + h30 * k44 - h10 * (3.0 * k14 - k37) + h23 * (3.0 * k12 - k34);
-      result_rotated[3] += (h0 + h3) * sigma_k + h2 * k2 + h9 * k23 + h29 * k55 + h10 * (k2 + k10) + h21 * (k23 + k25);
-      result_rotated[4] += (-h2 - h10) * k13 + (h13 + h23) * k11 - h21 * k47 + h30 * k43;
-      result_rotated[5] += (h2 + h17 + h25) * k2 + (-2.0 * h6 - 2.0 * h14) * k3 + (h21 + h31) * k25 - 2.0 * h23 * k28 + (h0 + h3) * (sigma_k + k4) + h10 * (k2 + k10 + k31);
-      result_rotated[6] += h29 * k56 + h21 * (3.0 * k24 - 2.0 * k51) + h10 * (k9 - 2.0 * k17 + k39);
-      result_rotated[7] += h29 * k55 + h10 * (k2 - k18) + h21 * (k23 + k25 - k50);
-      result_rotated[8] += -h21 * k47 + h30 * k43 - h10 * (k13 - k36) + h23 * (k11 - k33);
-      result_rotated[9] += h10 * k9 + 3.0 * h21 * k24 + h29 * k54;
-      result_rotated[10] += -h10 * k14 - h21 * k46 + h23 * k12 + h30 * k42;
-      result_rotated[11] += (h21 + h31) * k24 - 2.0 * h23 * k27 + h10 * (k9 + k30);
-      result_rotated[12] += (h22 + h30) * k44 + (h11 + h23) * (3.0 * k12 - 2.0 * k34) + (h4 + h14) * (k1 - 2.0 * k5 + k22);
-      result_rotated[13] += (h22 + h30) * k43 + (h11 + h23) * (k11 - k33);
-      result_rotated[14] += (-h11 - h23) * k28 + (h21 + h24 + h31) * k25 + (-h4 - h14) * (k3 - k20) + (h10 + h15 + h25) * (k2 - k18);
-      result_rotated[15] += (h4 + h14) * k1 + (h11 + h23) * k12 + (h22 + h30) * k42;
-      result_rotated[16] += (-h11 - h23) * k27 + (h21 + h24 + h31) * k24;
-      result_rotated[17] += (-2.0 * h10 - 2.0 * h15 - 2.0 * h25) * k14 + (h11 + 3.0 * h23 + h26 + h32) * k12 + (h4 + h14) * (k1 + k16);
-      result_rotated[18] += h9 * k25 + h29 * k55 + (h0 + h3) * (sigma_k + k7) + h2 * (k2 - 2.0 * k18) + h21 * (k23 + k25 - 2.0 * k50) + h10 * (k2 + k8 - 2.0 * k18 + k38);
-      result_rotated[19] += (-h2 - 3.0 * h10) * k17 + h9 * k24 + h29 * k54 + h21 * (3.0 * k24 - k49);
-      result_rotated[20] += (h0 + h3) * k6 - h2 * k14 + (-h6 - h14) * k5 + h13 * k12 - h21 * k46 + h30 * k42 - h10 * (k14 - k35) + h23 * (k12 - k32);
-      result_rotated[21] += (h0 + h3) * sigma_k + h2 * k2 + (h9 + 6.0 * h21) * k23 + h29 * k53 + h10 * (3.0 * k2 + k8);
-      result_rotated[22] += (-h2 - 3.0 * h10) * k13 + (h13 + 3.0 * h23) * k11 - h21 * k45 + h30 * k41;
-      result_rotated[23] += (h2 + h17 + h25) * k2 + (-2.0 * h6 - 2.0 * h14) * k3 + (h21 + h31) * k23 - 2.0 * h23 * k26 + (h0 + h3) * (sigma_k + k4) + h10 * (k2 + k8 + k29);
-      result_rotated[24] += (h22 + h30) * k43 + (h4 + h14) * (k0 + k21) + (h11 + h23) * (k11 - 2.0 * k33);
-      result_rotated[25] += (-h4 - h14) * k5 + (h22 + h30) * k42 + (h11 + h23) * (k12 - k32);
-      result_rotated[26] += (h4 + h14) * k19 + (-h10 - h15 - h25) * k17 + (-h11 - h23) * k27 + (h21 + h24 + h31) * k24;
-      result_rotated[27] += (h4 + h14) * k0 + (3.0 * h11 + 3.0 * h23) * k11 + (h22 + h30) * k41;
-      result_rotated[28] += (-h4 - h14) * k3 + (h10 + h15 + h25) * k2 + (-h11 - h23) * k26 + (h21 + h24 + h31) * k23;
-      result_rotated[29] += (-2.0 * h10 - 2.0 * h15 - 2.0 * h25) * k13 + (h11 + 3.0 * h23 + h26 + h32) * k11 + (h4 + h14) * (k0 + k15);
-      result_rotated[30] += (h9 + h12 + h21 + 2.0 * h24 + h31) * k25 + (h0 + h1 + h3 + 2.0 * h7 + h18) * (sigma_k + k7) + (h2 + h5 + h10 + 2.0 * h15 + h25) * (k2 - 2.0 * k18);
-      result_rotated[31] += (-h2 - h5 - h10 - 2.0 * h15 - h25) * k17 + (h9 + h12 + h21 + 2.0 * h24 + h31) * k24;
-      result_rotated[32] += (h0 + h1 + h3 + 2.0 * h7 + h18) * k6 + (-h2 - h5 - h10 - 2.0 * h15 - h25) * k14 + (-2.0 * h4 - h6 - h8 - 3.0 * h14 - 2.0 * h19 - h27) * k5 + (2.0 * h11 + h13 + h16 + 3.0 * h23 + 2.0 * h26 + h32) * k12;
-      result_rotated[33] += (h0 + h1 + h3 + 2.0 * h7 + h18) * sigma_k + (h2 + h5 + h10 + 2.0 * h15 + h25) * k2 + (h9 + h12 + h21 + 2.0 * h24 + h31) * k23;
-      result_rotated[34] += (-h2 - h5 - h10 - 2.0 * h15 - h25) * k13 + (2.0 * h11 + h13 + h16 + 3.0 * h23 + 2.0 * h26 + h32) * k11;
-      result_rotated[35] += (h2 + h5 + 3.0 * h10 + 6.0 * h15 + h17 + h20 + 6.0 * h25 + 2.0 * h28 + h33) * k2 + (-4.0 * h4 - 2.0 * h6 - 2.0 * h8 - 6.0 * h14 - 4.0 * h19 - 2.0 * h27) * k3 + (h0 + h1 + h3 + 2.0 * h7 + h18) * (sigma_k + k4);
+      stage2_eri_2020<double, false>(h, k, result_rotated);
     }  // ket
 }
 
-// (21|10) PH+MD kernel (cross-component CSE):
-//   54 integrals, L_total=4, 51 shared accumulators.
+// (21|10) PH+MD kernel (AVX2 SIMD + cross-component CSE):
+//   54 integrals (45 cyl-sym reps), L_total=4, 51 shared accumulators.
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_2110(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out)
+{
+    (void)h; (void)k; (void)out;
+    out[CompactOut ? 0 : 0] += -3.0 * h[17] * k[11] - h[46] * k[34] + (-3.0 * h[3] - 3.0 * h[18]) * (k[0] - k[8]) - h[34] * (6.0 * k[11] - k[29]);
+    out[CompactOut ? 1 : 1] += (-3.0 * h[17] - 3.0 * h[34]) * k[10] - h[46] * k[33];
+    out[CompactOut ? 2 : 2] += (3.0 * h[3] + 3.0 * h[18]) * k[6] + (-3.0 * h[23] - 3.0 * h[37]) * k[4] + h[34] * k[25] - h[47] * k[21];
+    out[CompactOut ? 3 : 3] += (h[3] + h[18]) * k[7] - h[17] * k[10] - h[46] * k[33] - h[34] * (3.0 * k[10] - k[28]);
+    out[CompactOut ? 4 : 4] += (-h[3] - h[18]) * k[0] - h[17] * k[9] - h[46] * k[32] - h[34] * (k[9] + k[11]);
+    out[CompactOut ? 5 : 5] += (h[3] + h[18]) * k[5] + (-h[23] - h[37]) * k[3] + h[34] * k[24] - h[47] * k[20];
+    out[CompactOut ? 6 : 6] += (h[0] + h[5] + h[11] + h[24]) * k[2] + (-h[4] - h[23]) * k[4] + (-h[35] - h[47]) * k[21] + (-h[19] - h[37]) * (3.0 * k[4] - k[17]);
+    out[CompactOut ? 7 : 7] += (-h[4] - h[19] - h[23] - h[37]) * k[3] + (-h[35] - h[47]) * k[20];
+    out[CompactOut ? 8 : 8] += (h[0] + h[5] + h[11] + h[24]) * k[1] + (-h[3] - h[12] - h[18] - h[25] - h[29] - h[40]) * k[0] + (h[19] + h[37]) * k[14] + (-h[34] - h[38] - h[48]) * k[11];
+    out[CompactOut ? 9 : 12] += -h[17] * k[11] - h[46] * k[32] + (-h[3] - h[18]) * (k[0] - k[8]) - h[34] * (k[9] + k[11] - k[27]);
+    out[CompactOut ? 10 : 13] += (-h[17] - 3.0 * h[34]) * k[10] - h[46] * k[31];
+    out[CompactOut ? 11 : 14] += (h[3] + h[18]) * k[6] + (-h[23] - h[37]) * k[4] + h[34] * k[23] - h[47] * k[19];
+    out[CompactOut ? 12 : 15] += (-h[35] - h[47]) * k[20] + (-h[19] - h[37]) * (k[3] - k[16]);
+    out[CompactOut ? 13 : 16] += (-h[19] - h[37]) * k[4] + (-h[35] - h[47]) * k[19];
+    out[CompactOut ? 14 : 17] += (h[19] + h[37]) * k[13] + (-h[34] - h[38] - h[48]) * k[10];
+    out[CompactOut ? 15 : 18] += (h[1] + h[7] + h[11] + h[24]) * k[2] + (-h[6] - h[23]) * k[4] + (-h[36] - h[47]) * k[21] + (-h[20] - h[37]) * (3.0 * k[4] - k[17]);
+    out[CompactOut ? 16 : 19] += (-h[6] - h[20] - h[23] - h[37]) * k[3] + (-h[36] - h[47]) * k[20];
+    out[CompactOut ? 17 : 20] += (h[1] + h[7] + h[11] + h[24]) * k[1] + (-h[3] - h[13] - h[18] - h[26] - h[29] - h[40]) * k[0] + (h[20] + h[37]) * k[14] + (-h[34] - h[39] - h[48]) * k[11];
+    out[CompactOut ? 18 : 21] += (-h[36] - h[47]) * k[20] + (-h[20] - h[37]) * (k[3] - k[16]);
+    out[CompactOut ? 19 : 22] += (-h[20] - h[37]) * k[4] + (-h[36] - h[47]) * k[19];
+    out[CompactOut ? 20 : 23] += (h[20] + h[37]) * k[13] + (-h[34] - h[39] - h[48]) * k[10];
+    out[CompactOut ? 21 : 24] += (-h[17] - h[21] - h[34] - h[38] - h[39] - h[48]) * k[11] + (-h[3] - h[8] - h[18] - h[25] - h[26] - h[40]) * (k[0] - k[8]);
+    out[CompactOut ? 22 : 25] += (-h[17] - h[21] - h[34] - h[38] - h[39] - h[48]) * k[10];
+    out[CompactOut ? 23 : 26] += (h[3] + h[8] + h[18] + h[25] + h[26] + h[40]) * k[6] + (-h[19] - h[20] - h[23] - h[27] - 3.0 * h[37] - h[41] - h[42] - h[49]) * k[4];
+    out[CompactOut ? 24 : 30] += (3.0 * h[3] + 3.0 * h[18]) * k[7] - 3.0 * h[17] * k[10] - h[46] * k[31] - h[34] * (3.0 * k[10] - k[26]);
+    out[CompactOut ? 25 : 31] += (-3.0 * h[3] - 3.0 * h[18]) * k[0] + (-3.0 * h[17] - 6.0 * h[34]) * k[9] - h[46] * k[30];
+    out[CompactOut ? 26 : 32] += (3.0 * h[3] + 3.0 * h[18]) * k[5] + (-3.0 * h[23] - 3.0 * h[37]) * k[3] + h[34] * k[22] - h[47] * k[18];
+    out[CompactOut ? 27 : 33] += (h[0] + h[5] + h[11] + h[24]) * k[2] + (-h[4] - h[23]) * k[4] + (-h[35] - h[47]) * k[19] + (-h[19] - h[37]) * (k[4] - k[15]);
+    out[CompactOut ? 28 : 34] += (-h[4] - 3.0 * h[19] - h[23] - 3.0 * h[37]) * k[3] + (-h[35] - h[47]) * k[18];
+    out[CompactOut ? 29 : 35] += (h[0] + h[5] + h[11] + h[24]) * k[1] + (-h[3] - h[12] - h[18] - h[25] - h[29] - h[40]) * k[0] + (h[19] + h[37]) * k[12] + (-h[34] - h[38] - h[48]) * k[9];
+    out[CompactOut ? 30 : 39] += (h[1] + h[7] + h[11] + h[24]) * k[2] + (-h[6] - h[23]) * k[4] + (-h[36] - h[47]) * k[19] + (-h[20] - h[37]) * (k[4] - k[15]);
+    out[CompactOut ? 31 : 40] += (-h[6] - 3.0 * h[20] - h[23] - 3.0 * h[37]) * k[3] + (-h[36] - h[47]) * k[18];
+    out[CompactOut ? 32 : 41] += (h[1] + h[7] + h[11] + h[24]) * k[1] + (-h[3] - h[13] - h[18] - h[26] - h[29] - h[40]) * k[0] + (h[20] + h[37]) * k[12] + (-h[34] - h[39] - h[48]) * k[9];
+    out[CompactOut ? 33 : 42] += (h[3] + h[8] + h[18] + h[25] + h[26] + h[40]) * k[7] + (-h[17] - h[21] - h[34] - h[38] - h[39] - h[48]) * k[10];
+    out[CompactOut ? 34 : 43] += (-h[3] - h[8] - h[18] - h[25] - h[26] - h[40]) * k[0] + (-h[17] - h[21] - h[34] - h[38] - h[39] - h[48]) * k[9];
+    out[CompactOut ? 35 : 44] += (h[3] + h[8] + h[18] + h[25] + h[26] + h[40]) * k[5] + (-h[19] - h[20] - h[23] - h[27] - 3.0 * h[37] - h[41] - h[42] - h[49]) * k[3];
+    out[CompactOut ? 36 : 45] += (-h[17] - h[22] - h[34] - 2.0 * h[39] - h[48]) * k[11] + (-h[3] - h[9] - h[18] - 2.0 * h[26] - h[40]) * (k[0] - k[8]);
+    out[CompactOut ? 37 : 46] += (-h[17] - h[22] - h[34] - 2.0 * h[39] - h[48]) * k[10];
+    out[CompactOut ? 38 : 47] += (h[3] + h[9] + h[18] + 2.0 * h[26] + h[40]) * k[6] + (-2.0 * h[20] - h[23] - h[28] - 3.0 * h[37] - 2.0 * h[42] - h[49]) * k[4];
+    out[CompactOut ? 39 : 48] += (h[3] + h[9] + h[18] + 2.0 * h[26] + h[40]) * k[7] + (-h[17] - h[22] - h[34] - 2.0 * h[39] - h[48]) * k[10];
+    out[CompactOut ? 40 : 49] += (-h[3] - h[9] - h[18] - 2.0 * h[26] - h[40]) * k[0] + (-h[17] - h[22] - h[34] - 2.0 * h[39] - h[48]) * k[9];
+    out[CompactOut ? 41 : 50] += (h[3] + h[9] + h[18] + 2.0 * h[26] + h[40]) * k[5] + (-2.0 * h[20] - h[23] - h[28] - 3.0 * h[37] - 2.0 * h[42] - h[49]) * k[3];
+    out[CompactOut ? 42 : 51] += (h[0] + 2.0 * h[1] + h[2] + h[5] + 2.0 * h[7] + 3.0 * h[11] + 2.0 * h[14] + h[15] + 3.0 * h[24] + h[30] + 2.0 * h[31] + h[43]) * k[2] + (-h[4] - 2.0 * h[6] - h[10] - h[19] - 2.0 * h[20] - 3.0 * h[23] - 2.0 * h[27] - h[28] - 3.0 * h[37] - h[41] - 2.0 * h[42] - h[49]) * k[4];
+    out[CompactOut ? 43 : 52] += (-h[4] - 2.0 * h[6] - h[10] - h[19] - 2.0 * h[20] - 3.0 * h[23] - 2.0 * h[27] - h[28] - 3.0 * h[37] - h[41] - 2.0 * h[42] - h[49]) * k[3];
+    out[CompactOut ? 44 : 53] += (h[0] + 2.0 * h[1] + h[2] + h[5] + 2.0 * h[7] + 3.0 * h[11] + 2.0 * h[14] + h[15] + 3.0 * h[24] + h[30] + 2.0 * h[31] + h[43]) * k[1] + (-3.0 * h[3] - 2.0 * h[8] - h[9] - h[12] - 2.0 * h[13] - h[16] - 3.0 * h[18] - 3.0 * h[25] - 6.0 * h[26] - 3.0 * h[29] - 2.0 * h[32] - h[33] - 6.0 * h[40] - h[44] - 2.0 * h[45] - h[50]) * k[0];
+}
+
+static inline void eval_ket_simd_2110(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    PhmdSimd* __restrict__ out_rep)
+{
+    (void)PQy_s;
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd inv_eta  = kp.inv_zeta;
+    const PhmdSimd sigma_k  = 0.5 * inv_eta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k[35];
+    k[0] = sigma_k;
+    k[1] = QCz;
+    k[2] = QCx;
+    k[3] = k[0] * PQy;
+    k[4] = k[0] * PQx;
+    k[5] = k[1] * PQy;
+    k[6] = k[1] * PQx;
+    k[7] = k[2] * PQy;
+    k[8] = k[2] * PQx;
+    k[9] = k[3] * PQy;
+    k[10] = k[3] * PQx;
+    k[11] = k[4] * PQx;
+    k[12] = k[5] * PQy;
+    k[13] = k[5] * PQx;
+    k[14] = k[6] * PQx;
+    k[15] = k[7] * PQy;
+    k[16] = k[7] * PQx;
+    k[17] = k[8] * PQx;
+    k[18] = k[9] * PQy;
+    k[19] = k[9] * PQx;
+    k[20] = k[10] * PQx;
+    k[21] = k[11] * PQx;
+    k[22] = k[12] * PQy;
+    k[23] = k[12] * PQx;
+    k[24] = k[13] * PQx;
+    k[25] = k[14] * PQx;
+    k[26] = k[15] * PQy;
+    k[27] = k[15] * PQx;
+    k[28] = k[16] * PQx;
+    k[29] = k[17] * PQx;
+    k[30] = k[18] * PQy;
+    k[31] = k[18] * PQx;
+    k[32] = k[19] * PQx;
+    k[33] = k[20] * PQx;
+    k[34] = k[21] * PQx;
+    PhmdSimd h[51] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      const auto& bp        = bra_prims[ibra];
+      const double zeta     = bp.zeta;
+      const double inv_zeta = bp.inv_zeta;
+      const double sigma_b  = 0.5 * inv_zeta;
+      const double PAz      = bp.exj_over_zeta * rij;
+      const double PBz      = PAz - rij;
+      const PhmdSimd ze         = zeta + eta;
+      const PhmdSimd inv_ze     = 1.0 / ze;
+      const PhmdSimd rho        = (zeta * eta) * inv_ze;
+      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+      const PhmdSimd PQz        = PAz - Qz;
+      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+      PhmdSimd F[5];
+      boys_func_maybe_lr_phmd(T, rho, 4, F);
+      const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+      PhmdSimd rF[5];
+      rF[0] = F[0];
+      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+        rF[1] = fac * F[1];
+        fac *= n2r; rF[2] = fac * F[2];
+        fac *= n2r; rF[3] = fac * F[3];
+        fac *= n2r; rF[4] = fac * F[4];
+      }
+      PhmdSimd pqzp[5];
+      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
+      pqzp[2] = pqzp[1] * PQz;
+      pqzp[3] = pqzp[2] * PQz;
+      pqzp[4] = pqzp[3] * PQz;
+      const double b0 = sigma_b*sigma_b;
+      const double b1 = sigma_b*sigma_b*sigma_b;
+      const double b2 = PBz*sigma_b;
+      const double b3 = PBz*sigma_b*sigma_b;
+      const double b4 = PAz*sigma_b;
+      const double b5 = PAz*sigma_b*sigma_b;
+      const double b6 = PAz*PBz*sigma_b;
+      const double b7 = PAz*PAz*sigma_b;
+      const double b8 = PAz*PAz*PBz;
+      const PhmdSimd s00 = pf * F[0];
+      const PhmdSimd s10 = pf * rF[1];
+      const PhmdSimd s11 = pf * rF[1] * PQz;
+      const PhmdSimd s20 = pf * rF[2];
+      const PhmdSimd s21 = pf * rF[2] * PQz;
+      const PhmdSimd s22 = pf * rF[2] * pqzp[2];
+      const PhmdSimd s30 = pf * rF[3];
+      const PhmdSimd s31 = pf * rF[3] * PQz;
+      const PhmdSimd s32 = pf * rF[3] * pqzp[2];
+      const PhmdSimd s33 = pf * rF[3] * pqzp[3];
+      const PhmdSimd s40 = pf * rF[4];
+      const PhmdSimd s41 = pf * rF[4] * PQz;
+      const PhmdSimd s42 = pf * rF[4] * pqzp[2];
+      const PhmdSimd s43 = pf * rF[4] * pqzp[3];
+      const PhmdSimd s44 = pf * rF[4] * pqzp[4];
+      h[0] += s00 * b2;
+      h[1] += s00 * b4;
+      h[2] += s00 * b8;
+      h[3] += s10 * b0;
+      h[4] += s10 * b2;
+      h[5] += s10 * b3;
+      h[6] += s10 * b4;
+      h[7] += s10 * b5;
+      h[8] += s10 * b6;
+      h[9] += s10 * b7;
+      h[10] += s10 * b8;
+      h[11] += s11 * b0;
+      h[12] += s11 * b2;
+      h[13] += s11 * b4;
+      h[14] += s11 * b6;
+      h[15] += s11 * b7;
+      h[16] += s11 * b8;
+      h[17] += s20 * b0;
+      h[18] += s20 * b1;
+      h[19] += s20 * b3;
+      h[20] += s20 * b5;
+      h[21] += s20 * b6;
+      h[22] += s20 * b7;
+      h[23] += s21 * b0;
+      h[24] += s21 * b1;
+      h[25] += s21 * b3;
+      h[26] += s21 * b5;
+      h[27] += s21 * b6;
+      h[28] += s21 * b7;
+      h[29] += s22 * b0;
+      h[30] += s22 * b3;
+      h[31] += s22 * b5;
+      h[32] += s22 * b6;
+      h[33] += s22 * b7;
+      h[34] += s30 * b1;
+      h[35] += s30 * b3;
+      h[36] += s30 * b5;
+      h[37] += s31 * b1;
+      h[38] += s31 * b3;
+      h[39] += s31 * b5;
+      h[40] += s32 * b1;
+      h[41] += s32 * b3;
+      h[42] += s32 * b5;
+      h[43] += s33 * b1;
+      h[44] += s33 * b3;
+      h[45] += s33 * b5;
+      h[46] += s40 * b1;
+      h[47] += s41 * b1;
+      h[48] += s42 * b1;
+      h[49] += s43 * b1;
+      h[50] += s44 * b1;
+    }
+    stage2_eri_2110<PhmdSimd, true>(h, k, out_rep);
+}
+
+static inline void eval_bra_simd_step_2110(
+    const PhmdSimdPairD& bp,
+    double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    PhmdSimd* __restrict__ vh)
+{
+    const PhmdSimd zeta       = bp.zeta;
+    const PhmdSimd inv_zeta   = bp.inv_zeta;
+    const PhmdSimd sigma_b    = 0.5 * inv_zeta;
+    const PhmdSimd PAz        = bp.exj_over_zeta * rij;
+    const PhmdSimd PBz        = PAz - rij;
+    const PhmdSimd ze         = zeta + eta;
+    const PhmdSimd inv_ze     = 1.0 / ze;
+    const PhmdSimd rho        = (zeta * eta) * inv_ze;
+    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+    const PhmdSimd PQz        = PAz - Qz;
+    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+    PhmdSimd F[5];
+    boys_func_maybe_lr_phmd(T, rho, 4, F);
+    const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+    PhmdSimd rF[5];
+    rF[0] = F[0];
+    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    PhmdSimd pqzp[5];
+    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const PhmdSimd b0 = sigma_b*sigma_b;
+    const PhmdSimd b1 = sigma_b*sigma_b*sigma_b;
+    const PhmdSimd b2 = PBz*sigma_b;
+    const PhmdSimd b3 = PBz*sigma_b*sigma_b;
+    const PhmdSimd b4 = PAz*sigma_b;
+    const PhmdSimd b5 = PAz*sigma_b*sigma_b;
+    const PhmdSimd b6 = PAz*PBz*sigma_b;
+    const PhmdSimd b7 = PAz*PAz*sigma_b;
+    const PhmdSimd b8 = PAz*PAz*PBz;
+    const PhmdSimd s00 = pf * F[0];
+    const PhmdSimd s10 = pf * rF[1];
+    const PhmdSimd s11 = pf * rF[1] * PQz;
+    const PhmdSimd s20 = pf * rF[2];
+    const PhmdSimd s21 = pf * rF[2] * PQz;
+    const PhmdSimd s22 = pf * rF[2] * pqzp[2];
+    const PhmdSimd s30 = pf * rF[3];
+    const PhmdSimd s31 = pf * rF[3] * PQz;
+    const PhmdSimd s32 = pf * rF[3] * pqzp[2];
+    const PhmdSimd s33 = pf * rF[3] * pqzp[3];
+    const PhmdSimd s40 = pf * rF[4];
+    const PhmdSimd s41 = pf * rF[4] * PQz;
+    const PhmdSimd s42 = pf * rF[4] * pqzp[2];
+    const PhmdSimd s43 = pf * rF[4] * pqzp[3];
+    const PhmdSimd s44 = pf * rF[4] * pqzp[4];
+    vh[0] += s00 * b2;
+    vh[1] += s00 * b4;
+    vh[2] += s00 * b8;
+    vh[3] += s10 * b0;
+    vh[4] += s10 * b2;
+    vh[5] += s10 * b3;
+    vh[6] += s10 * b4;
+    vh[7] += s10 * b5;
+    vh[8] += s10 * b6;
+    vh[9] += s10 * b7;
+    vh[10] += s10 * b8;
+    vh[11] += s11 * b0;
+    vh[12] += s11 * b2;
+    vh[13] += s11 * b4;
+    vh[14] += s11 * b6;
+    vh[15] += s11 * b7;
+    vh[16] += s11 * b8;
+    vh[17] += s20 * b0;
+    vh[18] += s20 * b1;
+    vh[19] += s20 * b3;
+    vh[20] += s20 * b5;
+    vh[21] += s20 * b6;
+    vh[22] += s20 * b7;
+    vh[23] += s21 * b0;
+    vh[24] += s21 * b1;
+    vh[25] += s21 * b3;
+    vh[26] += s21 * b5;
+    vh[27] += s21 * b6;
+    vh[28] += s21 * b7;
+    vh[29] += s22 * b0;
+    vh[30] += s22 * b3;
+    vh[31] += s22 * b5;
+    vh[32] += s22 * b6;
+    vh[33] += s22 * b7;
+    vh[34] += s30 * b1;
+    vh[35] += s30 * b3;
+    vh[36] += s30 * b5;
+    vh[37] += s31 * b1;
+    vh[38] += s31 * b3;
+    vh[39] += s31 * b5;
+    vh[40] += s32 * b1;
+    vh[41] += s32 * b3;
+    vh[42] += s32 * b5;
+    vh[43] += s33 * b1;
+    vh[44] += s33 * b3;
+    vh[45] += s33 * b5;
+    vh[46] += s40 * b1;
+    vh[47] += s41 * b1;
+    vh[48] += s42 * b1;
+    vh[49] += s43 * b1;
+    vh[50] += s44 * b1;
+}
+
 void compute_eri_2110_ph(
     const PrimPairD* bra_prims, int n_bra_prim,
     const PrimPairD* ket_prims, int n_ket_prim,
@@ -990,119 +2079,91 @@ void compute_eri_2110_ph(
 {
     for (int i = 0; i < 54; ++i) result_rotated[i] = 0.0;
 
-    const double rij = ph.rij;
-    const double ikx = ph.xyzik[0];
-    const double iky = ph.xyzik[1];
-    const double ikz = ph.xyzik[2];
-    const double klx = ph.xzkl[0];
-    const double klz = ph.xzkl[1];
-    const double PQy  = -iky;  // constant per quartet (QC_y = QD_y = 0)
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
     const double PQy2 = PQy * PQy;
 
-    for (int iket = 0; iket < n_ket_prim; ++iket) {
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out[45] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_2110(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out);
+      }
+      static constexpr int kRepMap[45] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34, 35, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53};
+      hsum_phmd_to_scalar_add(v_out, 45, kRepMap, result_rotated);
+    }
+    for (; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
-      const double w        = kp.exj_over_zeta;  // exl / eta
+      const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
-      const double PQx      = -Qx;  // P_x = 0 in rotated frame
-      const double PQxy2    = PQx * PQx + PQy2;  // ket-invariant
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
       const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
-
-      // Ket monomials k{0..31} (shared by all 54 components).
-      const double k0 = sigma_k*PQy;  // sigma_k*PQy
-      const double k1 = sigma_k*PQx;  // sigma_k*PQx
-      const double k2 = QCz*PQy;  // QCz*PQy
-      const double k3 = QCz*PQx;  // QCz*PQx
-      const double k4 = QCx*PQy;  // QCx*PQy
-      const double k5 = QCx*PQx;  // QCx*PQx
-      const double k6 = k0 * PQy;  // sigma_k*PQy*PQy
-      const double k7 = k0 * PQx;  // sigma_k*PQx*PQy
-      const double k8 = k1 * PQx;  // sigma_k*PQx*PQx
-      const double k9 = k2 * PQy;  // QCz*PQy*PQy
-      const double k10 = k2 * PQx;  // QCz*PQx*PQy
-      const double k11 = k3 * PQx;  // QCz*PQx*PQx
-      const double k12 = k4 * PQy;  // QCx*PQy*PQy
-      const double k13 = k4 * PQx;  // QCx*PQx*PQy
-      const double k14 = k5 * PQx;  // QCx*PQx*PQx
-      const double k15 = k6 * PQy;  // sigma_k*PQy*PQy*PQy
-      const double k16 = k6 * PQx;  // sigma_k*PQx*PQy*PQy
-      const double k17 = k7 * PQx;  // sigma_k*PQx*PQx*PQy
-      const double k18 = k8 * PQx;  // sigma_k*PQx*PQx*PQx
-      const double k19 = k9 * PQy;  // QCz*PQy*PQy*PQy
-      const double k20 = k9 * PQx;  // QCz*PQx*PQy*PQy
-      const double k21 = k10 * PQx;  // QCz*PQx*PQx*PQy
-      const double k22 = k11 * PQx;  // QCz*PQx*PQx*PQx
-      const double k23 = k12 * PQy;  // QCx*PQy*PQy*PQy
-      const double k24 = k12 * PQx;  // QCx*PQx*PQy*PQy
-      const double k25 = k13 * PQx;  // QCx*PQx*PQx*PQy
-      const double k26 = k14 * PQx;  // QCx*PQx*PQx*PQx
-      const double k27 = k15 * PQy;  // sigma_k*PQy*PQy*PQy*PQy
-      const double k28 = k15 * PQx;  // sigma_k*PQx*PQy*PQy*PQy
-      const double k29 = k16 * PQx;  // sigma_k*PQx*PQx*PQy*PQy
-      const double k30 = k17 * PQx;  // sigma_k*PQx*PQx*PQx*PQy
-      const double k31 = k18 * PQx;  // sigma_k*PQx*PQx*PQx*PQx
-
-      // Bra accumulators h{0..50}: one per unique
-      // (Boys order m, PQz^j, bra_monomial) triple. The comment on
-      // each line records the triple in (m, j, PAz^a*PBz^b*sigma_b^c) form.
-      double h0 = 0.0;  // (m=0, j=0, PBz*sigma_b)
-      double h1 = 0.0;  // (m=0, j=0, PAz*sigma_b)
-      double h2 = 0.0;  // (m=0, j=0, PAz*PAz*PBz)
-      double h3 = 0.0;  // (m=1, j=0, sigma_b*sigma_b)
-      double h4 = 0.0;  // (m=1, j=0, PBz*sigma_b)
-      double h5 = 0.0;  // (m=1, j=0, PBz*sigma_b*sigma_b)
-      double h6 = 0.0;  // (m=1, j=0, PAz*sigma_b)
-      double h7 = 0.0;  // (m=1, j=0, PAz*sigma_b*sigma_b)
-      double h8 = 0.0;  // (m=1, j=0, PAz*PBz*sigma_b)
-      double h9 = 0.0;  // (m=1, j=0, PAz*PAz*sigma_b)
-      double h10 = 0.0;  // (m=1, j=0, PAz*PAz*PBz)
-      double h11 = 0.0;  // (m=1, j=1, sigma_b*sigma_b)
-      double h12 = 0.0;  // (m=1, j=1, PBz*sigma_b)
-      double h13 = 0.0;  // (m=1, j=1, PAz*sigma_b)
-      double h14 = 0.0;  // (m=1, j=1, PAz*PBz*sigma_b)
-      double h15 = 0.0;  // (m=1, j=1, PAz*PAz*sigma_b)
-      double h16 = 0.0;  // (m=1, j=1, PAz*PAz*PBz)
-      double h17 = 0.0;  // (m=2, j=0, sigma_b*sigma_b)
-      double h18 = 0.0;  // (m=2, j=0, sigma_b*sigma_b*sigma_b)
-      double h19 = 0.0;  // (m=2, j=0, PBz*sigma_b*sigma_b)
-      double h20 = 0.0;  // (m=2, j=0, PAz*sigma_b*sigma_b)
-      double h21 = 0.0;  // (m=2, j=0, PAz*PBz*sigma_b)
-      double h22 = 0.0;  // (m=2, j=0, PAz*PAz*sigma_b)
-      double h23 = 0.0;  // (m=2, j=1, sigma_b*sigma_b)
-      double h24 = 0.0;  // (m=2, j=1, sigma_b*sigma_b*sigma_b)
-      double h25 = 0.0;  // (m=2, j=1, PBz*sigma_b*sigma_b)
-      double h26 = 0.0;  // (m=2, j=1, PAz*sigma_b*sigma_b)
-      double h27 = 0.0;  // (m=2, j=1, PAz*PBz*sigma_b)
-      double h28 = 0.0;  // (m=2, j=1, PAz*PAz*sigma_b)
-      double h29 = 0.0;  // (m=2, j=2, sigma_b*sigma_b)
-      double h30 = 0.0;  // (m=2, j=2, PBz*sigma_b*sigma_b)
-      double h31 = 0.0;  // (m=2, j=2, PAz*sigma_b*sigma_b)
-      double h32 = 0.0;  // (m=2, j=2, PAz*PBz*sigma_b)
-      double h33 = 0.0;  // (m=2, j=2, PAz*PAz*sigma_b)
-      double h34 = 0.0;  // (m=3, j=0, sigma_b*sigma_b*sigma_b)
-      double h35 = 0.0;  // (m=3, j=0, PBz*sigma_b*sigma_b)
-      double h36 = 0.0;  // (m=3, j=0, PAz*sigma_b*sigma_b)
-      double h37 = 0.0;  // (m=3, j=1, sigma_b*sigma_b*sigma_b)
-      double h38 = 0.0;  // (m=3, j=1, PBz*sigma_b*sigma_b)
-      double h39 = 0.0;  // (m=3, j=1, PAz*sigma_b*sigma_b)
-      double h40 = 0.0;  // (m=3, j=2, sigma_b*sigma_b*sigma_b)
-      double h41 = 0.0;  // (m=3, j=2, PBz*sigma_b*sigma_b)
-      double h42 = 0.0;  // (m=3, j=2, PAz*sigma_b*sigma_b)
-      double h43 = 0.0;  // (m=3, j=3, sigma_b*sigma_b*sigma_b)
-      double h44 = 0.0;  // (m=3, j=3, PBz*sigma_b*sigma_b)
-      double h45 = 0.0;  // (m=3, j=3, PAz*sigma_b*sigma_b)
-      double h46 = 0.0;  // (m=4, j=0, sigma_b*sigma_b*sigma_b)
-      double h47 = 0.0;  // (m=4, j=1, sigma_b*sigma_b*sigma_b)
-      double h48 = 0.0;  // (m=4, j=2, sigma_b*sigma_b*sigma_b)
-      double h49 = 0.0;  // (m=4, j=3, sigma_b*sigma_b*sigma_b)
-      double h50 = 0.0;  // (m=4, j=4, sigma_b*sigma_b*sigma_b)
-
-      for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      double k[35];
+      k[0] = sigma_k;
+      k[1] = QCz;
+      k[2] = QCx;
+      k[3] = k[0] * PQy;
+      k[4] = k[0] * PQx;
+      k[5] = k[1] * PQy;
+      k[6] = k[1] * PQx;
+      k[7] = k[2] * PQy;
+      k[8] = k[2] * PQx;
+      k[9] = k[3] * PQy;
+      k[10] = k[3] * PQx;
+      k[11] = k[4] * PQx;
+      k[12] = k[5] * PQy;
+      k[13] = k[5] * PQx;
+      k[14] = k[6] * PQx;
+      k[15] = k[7] * PQy;
+      k[16] = k[7] * PQx;
+      k[17] = k[8] * PQx;
+      k[18] = k[9] * PQy;
+      k[19] = k[9] * PQx;
+      k[20] = k[10] * PQx;
+      k[21] = k[11] * PQx;
+      k[22] = k[12] * PQy;
+      k[23] = k[12] * PQx;
+      k[24] = k[13] * PQx;
+      k[25] = k[14] * PQx;
+      k[26] = k[15] * PQy;
+      k[27] = k[15] * PQx;
+      k[28] = k[16] * PQx;
+      k[29] = k[17] * PQx;
+      k[30] = k[18] * PQy;
+      k[31] = k[18] * PQx;
+      k[32] = k[19] * PQx;
+      k[33] = k[20] * PQx;
+      k[34] = k[21] * PQx;
+      double h[51] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[51] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          eval_bra_simd_step_2110(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
+              eta, Qz, PQxy2, ket_pf, rij, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 51, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
         const auto& bp        = bra_prims[ibra];
         const double zeta     = bp.zeta;
         const double inv_zeta = bp.inv_zeta;
@@ -1114,14 +2175,10 @@ void compute_eri_2110_ph(
         const double rho      = zeta * eta * inv_ze;
         const double inv_sqrtze = std::sqrt(inv_ze);
         const double PQz      = PAz - Qz;
-
-        const double T = rho * (PQxy2 + PQz*PQz);
+        const double T        = rho * (PQxy2 + PQz*PQz);
         double F[5];
         boys_func_maybe_lr(T, rho, 4, F);
-
         const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-
-        // rF[m] = F[m] * (-2*rho)^m (paper Eq. 17 seed).
         double rF[5];
         rF[0] = F[0];
         { const double n2r = -2.0 * rho; double fac = n2r;
@@ -1130,14 +2187,11 @@ void compute_eri_2110_ph(
           fac *= n2r; rF[3] = fac * F[3];
           fac *= n2r; rF[4] = fac * F[4];
         }
-
         double pqzp[5];
         pqzp[0] = 1.0; pqzp[1] = PQz;
         pqzp[2] = pqzp[1] * PQz;
         pqzp[3] = pqzp[2] * PQz;
         pqzp[4] = pqzp[3] * PQz;
-
-        // Bra monomials b{i} = PAz^a * PBz^b * sigma_b^c.
         const double b0 = sigma_b*sigma_b;
         const double b1 = sigma_b*sigma_b*sigma_b;
         const double b2 = PBz*sigma_b;
@@ -1147,8 +2201,6 @@ void compute_eri_2110_ph(
         const double b6 = PAz*PBz*sigma_b;
         const double b7 = PAz*PAz*sigma_b;
         const double b8 = PAz*PAz*PBz;
-
-        // Per-(m, j) scale s{m}{j} = pf * rF[m] * PQz^j.
         const double s00 = pf * F[0];
         const double s10 = pf * rF[1];
         const double s11 = pf * rF[1] * PQz;
@@ -1164,117 +2216,61 @@ void compute_eri_2110_ph(
         const double s42 = pf * rF[4] * pqzp[2];
         const double s43 = pf * rF[4] * pqzp[3];
         const double s44 = pf * rF[4] * pqzp[4];
-
-        h0 += s00 * b2;
-        h1 += s00 * b4;
-        h2 += s00 * b8;
-        h3 += s10 * b0;
-        h4 += s10 * b2;
-        h5 += s10 * b3;
-        h6 += s10 * b4;
-        h7 += s10 * b5;
-        h8 += s10 * b6;
-        h9 += s10 * b7;
-        h10 += s10 * b8;
-        h11 += s11 * b0;
-        h12 += s11 * b2;
-        h13 += s11 * b4;
-        h14 += s11 * b6;
-        h15 += s11 * b7;
-        h16 += s11 * b8;
-        h17 += s20 * b0;
-        h18 += s20 * b1;
-        h19 += s20 * b3;
-        h20 += s20 * b5;
-        h21 += s20 * b6;
-        h22 += s20 * b7;
-        h23 += s21 * b0;
-        h24 += s21 * b1;
-        h25 += s21 * b3;
-        h26 += s21 * b5;
-        h27 += s21 * b6;
-        h28 += s21 * b7;
-        h29 += s22 * b0;
-        h30 += s22 * b3;
-        h31 += s22 * b5;
-        h32 += s22 * b6;
-        h33 += s22 * b7;
-        h34 += s30 * b1;
-        h35 += s30 * b3;
-        h36 += s30 * b5;
-        h37 += s31 * b1;
-        h38 += s31 * b3;
-        h39 += s31 * b5;
-        h40 += s32 * b1;
-        h41 += s32 * b3;
-        h42 += s32 * b5;
-        h43 += s33 * b1;
-        h44 += s33 * b3;
-        h45 += s33 * b5;
-        h46 += s40 * b1;
-        h47 += s41 * b1;
-        h48 += s42 * b1;
-        h49 += s43 * b1;
-        h50 += s44 * b1;
+        h[0] += s00 * b2;
+        h[1] += s00 * b4;
+        h[2] += s00 * b8;
+        h[3] += s10 * b0;
+        h[4] += s10 * b2;
+        h[5] += s10 * b3;
+        h[6] += s10 * b4;
+        h[7] += s10 * b5;
+        h[8] += s10 * b6;
+        h[9] += s10 * b7;
+        h[10] += s10 * b8;
+        h[11] += s11 * b0;
+        h[12] += s11 * b2;
+        h[13] += s11 * b4;
+        h[14] += s11 * b6;
+        h[15] += s11 * b7;
+        h[16] += s11 * b8;
+        h[17] += s20 * b0;
+        h[18] += s20 * b1;
+        h[19] += s20 * b3;
+        h[20] += s20 * b5;
+        h[21] += s20 * b6;
+        h[22] += s20 * b7;
+        h[23] += s21 * b0;
+        h[24] += s21 * b1;
+        h[25] += s21 * b3;
+        h[26] += s21 * b5;
+        h[27] += s21 * b6;
+        h[28] += s21 * b7;
+        h[29] += s22 * b0;
+        h[30] += s22 * b3;
+        h[31] += s22 * b5;
+        h[32] += s22 * b6;
+        h[33] += s22 * b7;
+        h[34] += s30 * b1;
+        h[35] += s30 * b3;
+        h[36] += s30 * b5;
+        h[37] += s31 * b1;
+        h[38] += s31 * b3;
+        h[39] += s31 * b5;
+        h[40] += s32 * b1;
+        h[41] += s32 * b3;
+        h[42] += s32 * b5;
+        h[43] += s33 * b1;
+        h[44] += s33 * b3;
+        h[45] += s33 * b5;
+        h[46] += s40 * b1;
+        h[47] += s41 * b1;
+        h[48] += s42 * b1;
+        h[49] += s43 * b1;
+        h[50] += s44 * b1;
       }  // bra
-
-      // Assemble each Cartesian component as a linear combination of
-      // shared accumulators times ket-only polynomials. Accumulators
-      // whose ket factors are scalar multiples of a common polynomial
-      // are grouped so each distinct polynomial is emitted once per
-      // component. (-2)^m has already been absorbed into rF[m].
-      result_rotated[0] += -3.0 * h17 * k8 - h46 * k31 + (-3.0 * h3 - 3.0 * h18) * (sigma_k - k5) - h34 * (6.0 * k8 - k26);
-      result_rotated[1] += (-3.0 * h17 - 3.0 * h34) * k7 - h46 * k30;
-      result_rotated[2] += (3.0 * h3 + 3.0 * h18) * k3 + (-3.0 * h23 - 3.0 * h37) * k1 + h34 * k22 - h47 * k18;
-      result_rotated[3] += (h3 + h18) * k4 - h17 * k7 - h46 * k30 - h34 * (3.0 * k7 - k25);
-      result_rotated[4] += (-h3 - h18) * sigma_k - h17 * k6 - h46 * k29 - h34 * (k6 + k8);
-      result_rotated[5] += (h3 + h18) * k2 + (-h23 - h37) * k0 + h34 * k21 - h47 * k17;
-      result_rotated[6] += (h0 + h5 + h11 + h24) * QCx + (-h4 - h23) * k1 + (-h35 - h47) * k18 + (-h19 - h37) * (3.0 * k1 - k14);
-      result_rotated[7] += (-h4 - h19 - h23 - h37) * k0 + (-h35 - h47) * k17;
-      result_rotated[8] += (h0 + h5 + h11 + h24) * QCz + (-h3 - h12 - h18 - h25 - h29 - h40) * sigma_k + (h19 + h37) * k11 + (-h34 - h38 - h48) * k8;
-      result_rotated[12] += -h17 * k8 - h46 * k29 + (-h3 - h18) * (sigma_k - k5) - h34 * (k6 + k8 - k24);
-      result_rotated[13] += (-h17 - 3.0 * h34) * k7 - h46 * k28;
-      result_rotated[14] += (h3 + h18) * k3 + (-h23 - h37) * k1 + h34 * k20 - h47 * k16;
-      result_rotated[15] += (-h35 - h47) * k17 + (-h19 - h37) * (k0 - k13);
-      result_rotated[16] += (-h19 - h37) * k1 + (-h35 - h47) * k16;
-      result_rotated[17] += (h19 + h37) * k10 + (-h34 - h38 - h48) * k7;
-      result_rotated[18] += (h1 + h7 + h11 + h24) * QCx + (-h6 - h23) * k1 + (-h36 - h47) * k18 + (-h20 - h37) * (3.0 * k1 - k14);
-      result_rotated[19] += (-h6 - h20 - h23 - h37) * k0 + (-h36 - h47) * k17;
-      result_rotated[20] += (h1 + h7 + h11 + h24) * QCz + (-h3 - h13 - h18 - h26 - h29 - h40) * sigma_k + (h20 + h37) * k11 + (-h34 - h39 - h48) * k8;
-      result_rotated[21] += (-h36 - h47) * k17 + (-h20 - h37) * (k0 - k13);
-      result_rotated[22] += (-h20 - h37) * k1 + (-h36 - h47) * k16;
-      result_rotated[23] += (h20 + h37) * k10 + (-h34 - h39 - h48) * k7;
-      result_rotated[24] += (-h17 - h21 - h34 - h38 - h39 - h48) * k8 + (-h3 - h8 - h18 - h25 - h26 - h40) * (sigma_k - k5);
-      result_rotated[25] += (-h17 - h21 - h34 - h38 - h39 - h48) * k7;
-      result_rotated[26] += (h3 + h8 + h18 + h25 + h26 + h40) * k3 + (-h19 - h20 - h23 - h27 - 3.0 * h37 - h41 - h42 - h49) * k1;
-      result_rotated[30] += (3.0 * h3 + 3.0 * h18) * k4 - 3.0 * h17 * k7 - h46 * k28 - h34 * (3.0 * k7 - k23);
-      result_rotated[31] += (-3.0 * h3 - 3.0 * h18) * sigma_k + (-3.0 * h17 - 6.0 * h34) * k6 - h46 * k27;
-      result_rotated[32] += (3.0 * h3 + 3.0 * h18) * k2 + (-3.0 * h23 - 3.0 * h37) * k0 + h34 * k19 - h47 * k15;
-      result_rotated[33] += (h0 + h5 + h11 + h24) * QCx + (-h4 - h23) * k1 + (-h35 - h47) * k16 + (-h19 - h37) * (k1 - k12);
-      result_rotated[34] += (-h4 - 3.0 * h19 - h23 - 3.0 * h37) * k0 + (-h35 - h47) * k15;
-      result_rotated[35] += (h0 + h5 + h11 + h24) * QCz + (-h3 - h12 - h18 - h25 - h29 - h40) * sigma_k + (h19 + h37) * k9 + (-h34 - h38 - h48) * k6;
-      result_rotated[39] += (h1 + h7 + h11 + h24) * QCx + (-h6 - h23) * k1 + (-h36 - h47) * k16 + (-h20 - h37) * (k1 - k12);
-      result_rotated[40] += (-h6 - 3.0 * h20 - h23 - 3.0 * h37) * k0 + (-h36 - h47) * k15;
-      result_rotated[41] += (h1 + h7 + h11 + h24) * QCz + (-h3 - h13 - h18 - h26 - h29 - h40) * sigma_k + (h20 + h37) * k9 + (-h34 - h39 - h48) * k6;
-      result_rotated[42] += (h3 + h8 + h18 + h25 + h26 + h40) * k4 + (-h17 - h21 - h34 - h38 - h39 - h48) * k7;
-      result_rotated[43] += (-h3 - h8 - h18 - h25 - h26 - h40) * sigma_k + (-h17 - h21 - h34 - h38 - h39 - h48) * k6;
-      result_rotated[44] += (h3 + h8 + h18 + h25 + h26 + h40) * k2 + (-h19 - h20 - h23 - h27 - 3.0 * h37 - h41 - h42 - h49) * k0;
-      result_rotated[45] += (-h17 - h22 - h34 - 2.0 * h39 - h48) * k8 + (-h3 - h9 - h18 - 2.0 * h26 - h40) * (sigma_k - k5);
-      result_rotated[46] += (-h17 - h22 - h34 - 2.0 * h39 - h48) * k7;
-      result_rotated[47] += (h3 + h9 + h18 + 2.0 * h26 + h40) * k3 + (-2.0 * h20 - h23 - h28 - 3.0 * h37 - 2.0 * h42 - h49) * k1;
-      result_rotated[48] += (h3 + h9 + h18 + 2.0 * h26 + h40) * k4 + (-h17 - h22 - h34 - 2.0 * h39 - h48) * k7;
-      result_rotated[49] += (-h3 - h9 - h18 - 2.0 * h26 - h40) * sigma_k + (-h17 - h22 - h34 - 2.0 * h39 - h48) * k6;
-      result_rotated[50] += (h3 + h9 + h18 + 2.0 * h26 + h40) * k2 + (-2.0 * h20 - h23 - h28 - 3.0 * h37 - 2.0 * h42 - h49) * k0;
-      result_rotated[51] += (h0 + 2.0 * h1 + h2 + h5 + 2.0 * h7 + 3.0 * h11 + 2.0 * h14 + h15 + 3.0 * h24 + h30 + 2.0 * h31 + h43) * QCx + (-h4 - 2.0 * h6 - h10 - h19 - 2.0 * h20 - 3.0 * h23 - 2.0 * h27 - h28 - 3.0 * h37 - h41 - 2.0 * h42 - h49) * k1;
-      result_rotated[52] += (-h4 - 2.0 * h6 - h10 - h19 - 2.0 * h20 - 3.0 * h23 - 2.0 * h27 - h28 - 3.0 * h37 - h41 - 2.0 * h42 - h49) * k0;
-      result_rotated[53] += (h0 + 2.0 * h1 + h2 + h5 + 2.0 * h7 + 3.0 * h11 + 2.0 * h14 + h15 + 3.0 * h24 + h30 + 2.0 * h31 + h43) * QCz + (-3.0 * h3 - 2.0 * h8 - h9 - h12 - 2.0 * h13 - h16 - 3.0 * h18 - 3.0 * h25 - 6.0 * h26 - 3.0 * h29 - 2.0 * h32 - h33 - 6.0 * h40 - h44 - 2.0 * h45 - h50) * sigma_k;
+      stage2_eri_2110<double, false>(h, k, result_rotated);
     }  // ket
 
-    // Cylindrical symmetry: components equivalent to a
-    // representative under the PH-rotated-frame x<->y bra swap
-    // (e.g. (p_x^A p_y^B|ss) = (p_y^A p_x^B|ss)) share the same
-    // expanded polynomial, so they pick up the representative's
-    // final value directly.
     result_rotated[9] = result_rotated[3];
     result_rotated[10] = result_rotated[4];
     result_rotated[11] = result_rotated[5];
@@ -1286,8 +2282,307 @@ void compute_eri_2110_ph(
     result_rotated[38] = result_rotated[23];
 }
 
-// (22|00) PH+MD kernel (cross-component CSE):
-//   36 integrals, L_total=4, 50 shared accumulators.
+// (22|00) PH+MD kernel (AVX2 SIMD + cross-component CSE):
+//   36 integrals (27 cyl-sym reps), L_total=4, 50 shared accumulators.
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_2200(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out)
+{
+    (void)h; (void)k; (void)out;
+    out[CompactOut ? 0 : 0] += 3.0 * h[0] + 6.0 * h[5] + 3.0 * h[18] + (6.0 * h[17] + 6.0 * h[34]) * k[4] + h[45] * k[13];
+    out[CompactOut ? 1 : 1] += (3.0 * h[17] + 3.0 * h[34]) * k[3] + h[45] * k[12];
+    out[CompactOut ? 2 : 2] += (3.0 * h[6] + 3.0 * h[19] + 3.0 * h[24] + 3.0 * h[37]) * k[1] + (h[35] + h[46]) * k[8];
+    out[CompactOut ? 3 : 3] += h[0] + 2.0 * h[5] + h[18] + h[45] * k[11] + (h[17] + h[34]) * (k[2] + k[4]);
+    out[CompactOut ? 4 : 4] += (h[6] + h[19] + h[24] + h[37]) * k[0] + (h[35] + h[46]) * k[7];
+    out[CompactOut ? 5 : 5] += h[0] + h[1] + 2.0 * h[5] + h[7] + 2.0 * h[13] + h[18] + 2.0 * h[25] + h[30] + h[40] + (h[17] + h[20] + h[34] + 2.0 * h[38] + h[47]) * k[4];
+    out[CompactOut ? 6 : 9] += (3.0 * h[17] + 3.0 * h[34]) * k[3] + h[45] * k[10];
+    out[CompactOut ? 7 : 10] += (h[6] + h[19] + h[24] + h[37]) * k[1] + (h[35] + h[46]) * k[6];
+    out[CompactOut ? 8 : 11] += (h[17] + h[20] + h[34] + 2.0 * h[38] + h[47]) * k[3];
+    out[CompactOut ? 9 : 12] += (3.0 * h[8] + 3.0 * h[21] + 3.0 * h[24] + 3.0 * h[37]) * k[1] + (h[36] + h[46]) * k[8];
+    out[CompactOut ? 10 : 13] += (h[8] + h[21] + h[24] + h[37]) * k[0] + (h[36] + h[46]) * k[7];
+    out[CompactOut ? 11 : 14] += h[0] + h[2] + 2.0 * h[5] + h[9] + h[13] + h[14] + h[18] + h[25] + h[27] + h[30] + h[40] + (h[17] + h[22] + h[34] + h[38] + h[39] + h[47]) * k[4];
+    out[CompactOut ? 12 : 15] += (h[8] + h[21] + h[24] + h[37]) * k[1] + (h[36] + h[46]) * k[6];
+    out[CompactOut ? 13 : 16] += (h[17] + h[22] + h[34] + h[38] + h[39] + h[47]) * k[3];
+    out[CompactOut ? 14 : 17] += (2.0 * h[6] + h[8] + h[10] + 2.0 * h[19] + h[21] + 3.0 * h[24] + h[26] + 2.0 * h[28] + 3.0 * h[37] + 2.0 * h[41] + h[42] + h[48]) * k[1];
+    out[CompactOut ? 15 : 21] += 3.0 * h[0] + 6.0 * h[5] + 3.0 * h[18] + (6.0 * h[17] + 6.0 * h[34]) * k[2] + h[45] * k[9];
+    out[CompactOut ? 16 : 22] += (3.0 * h[6] + 3.0 * h[19] + 3.0 * h[24] + 3.0 * h[37]) * k[0] + (h[35] + h[46]) * k[5];
+    out[CompactOut ? 17 : 23] += h[0] + h[1] + 2.0 * h[5] + h[7] + 2.0 * h[13] + h[18] + 2.0 * h[25] + h[30] + h[40] + (h[17] + h[20] + h[34] + 2.0 * h[38] + h[47]) * k[2];
+    out[CompactOut ? 18 : 27] += (3.0 * h[8] + 3.0 * h[21] + 3.0 * h[24] + 3.0 * h[37]) * k[0] + (h[36] + h[46]) * k[5];
+    out[CompactOut ? 19 : 28] += h[0] + h[2] + 2.0 * h[5] + h[9] + h[13] + h[14] + h[18] + h[25] + h[27] + h[30] + h[40] + (h[17] + h[22] + h[34] + h[38] + h[39] + h[47]) * k[2];
+    out[CompactOut ? 20 : 29] += (2.0 * h[6] + h[8] + h[10] + 2.0 * h[19] + h[21] + 3.0 * h[24] + h[26] + 2.0 * h[28] + 3.0 * h[37] + 2.0 * h[41] + h[42] + h[48]) * k[0];
+    out[CompactOut ? 21 : 30] += h[0] + h[3] + 2.0 * h[5] + h[11] + 2.0 * h[14] + h[18] + 2.0 * h[27] + h[30] + h[40] + (h[17] + h[23] + h[34] + 2.0 * h[39] + h[47]) * k[4];
+    out[CompactOut ? 22 : 31] += (h[17] + h[23] + h[34] + 2.0 * h[39] + h[47]) * k[3];
+    out[CompactOut ? 23 : 32] += (h[6] + 2.0 * h[8] + h[12] + h[19] + 2.0 * h[21] + 3.0 * h[24] + 2.0 * h[28] + h[29] + 3.0 * h[37] + h[41] + 2.0 * h[42] + h[48]) * k[1];
+    out[CompactOut ? 24 : 33] += h[0] + h[3] + 2.0 * h[5] + h[11] + 2.0 * h[14] + h[18] + 2.0 * h[27] + h[30] + h[40] + (h[17] + h[23] + h[34] + 2.0 * h[39] + h[47]) * k[2];
+    out[CompactOut ? 25 : 34] += (h[6] + 2.0 * h[8] + h[12] + h[19] + 2.0 * h[21] + 3.0 * h[24] + 2.0 * h[28] + h[29] + 3.0 * h[37] + h[41] + 2.0 * h[42] + h[48]) * k[0];
+    out[CompactOut ? 26 : 35] += 3.0 * h[0] + h[1] + 4.0 * h[2] + h[3] + h[4] + 6.0 * h[5] + h[7] + 4.0 * h[9] + h[11] + 6.0 * h[13] + 6.0 * h[14] + 2.0 * h[15] + 2.0 * h[16] + 3.0 * h[18] + 6.0 * h[25] + 6.0 * h[27] + 6.0 * h[30] + h[31] + 4.0 * h[32] + h[33] + 6.0 * h[40] + 2.0 * h[43] + 2.0 * h[44] + h[49];
+}
+
+static inline void eval_ket_simd_2200(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    PhmdSimd* __restrict__ out_rep)
+{
+    (void)PQy_s;
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k[14];
+    k[0] = PQy;
+    k[1] = PQx;
+    k[2] = k[0] * PQy;
+    k[3] = k[0] * PQx;
+    k[4] = k[1] * PQx;
+    k[5] = k[2] * PQy;
+    k[6] = k[2] * PQx;
+    k[7] = k[3] * PQx;
+    k[8] = k[4] * PQx;
+    k[9] = k[5] * PQy;
+    k[10] = k[5] * PQx;
+    k[11] = k[6] * PQx;
+    k[12] = k[7] * PQx;
+    k[13] = k[8] * PQx;
+    PhmdSimd h[50] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      const auto& bp        = bra_prims[ibra];
+      const double zeta     = bp.zeta;
+      const double inv_zeta = bp.inv_zeta;
+      const double sigma_b  = 0.5 * inv_zeta;
+      const double PAz      = bp.exj_over_zeta * rij;
+      const double PBz      = PAz - rij;
+      const PhmdSimd ze         = zeta + eta;
+      const PhmdSimd inv_ze     = 1.0 / ze;
+      const PhmdSimd rho        = (zeta * eta) * inv_ze;
+      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+      const PhmdSimd PQz        = PAz - Qz;
+      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+      PhmdSimd F[5];
+      boys_func_maybe_lr_phmd(T, rho, 4, F);
+      const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+      PhmdSimd rF[5];
+      rF[0] = F[0];
+      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+        rF[1] = fac * F[1];
+        fac *= n2r; rF[2] = fac * F[2];
+        fac *= n2r; rF[3] = fac * F[3];
+        fac *= n2r; rF[4] = fac * F[4];
+      }
+      PhmdSimd pqzp[5];
+      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
+      pqzp[2] = pqzp[1] * PQz;
+      pqzp[3] = pqzp[2] * PQz;
+      pqzp[4] = pqzp[3] * PQz;
+      const double b0 = sigma_b*sigma_b;
+      const double b1 = sigma_b*sigma_b*sigma_b;
+      const double b2 = sigma_b*sigma_b*sigma_b*sigma_b;
+      const double b3 = PBz*sigma_b*sigma_b;
+      const double b4 = PBz*sigma_b*sigma_b*sigma_b;
+      const double b5 = PBz*PBz*sigma_b;
+      const double b6 = PBz*PBz*sigma_b*sigma_b;
+      const double b7 = PAz*sigma_b*sigma_b;
+      const double b8 = PAz*sigma_b*sigma_b*sigma_b;
+      const double b9 = PAz*PBz*sigma_b;
+      const double b10 = PAz*PBz*sigma_b*sigma_b;
+      const double b11 = PAz*PBz*PBz*sigma_b;
+      const double b12 = PAz*PAz*sigma_b;
+      const double b13 = PAz*PAz*sigma_b*sigma_b;
+      const double b14 = PAz*PAz*PBz*sigma_b;
+      const double b15 = PAz*PAz*PBz*PBz;
+      const PhmdSimd s00 = pf * F[0];
+      const PhmdSimd s10 = pf * rF[1];
+      const PhmdSimd s11 = pf * rF[1] * PQz;
+      const PhmdSimd s20 = pf * rF[2];
+      const PhmdSimd s21 = pf * rF[2] * PQz;
+      const PhmdSimd s22 = pf * rF[2] * pqzp[2];
+      const PhmdSimd s30 = pf * rF[3];
+      const PhmdSimd s31 = pf * rF[3] * PQz;
+      const PhmdSimd s32 = pf * rF[3] * pqzp[2];
+      const PhmdSimd s33 = pf * rF[3] * pqzp[3];
+      const PhmdSimd s40 = pf * rF[4];
+      const PhmdSimd s41 = pf * rF[4] * PQz;
+      const PhmdSimd s42 = pf * rF[4] * pqzp[2];
+      const PhmdSimd s43 = pf * rF[4] * pqzp[3];
+      const PhmdSimd s44 = pf * rF[4] * pqzp[4];
+      h[0] += s00 * b0;
+      h[1] += s00 * b5;
+      h[2] += s00 * b9;
+      h[3] += s00 * b12;
+      h[4] += s00 * b15;
+      h[5] += s10 * b1;
+      h[6] += s10 * b3;
+      h[7] += s10 * b6;
+      h[8] += s10 * b7;
+      h[9] += s10 * b10;
+      h[10] += s10 * b11;
+      h[11] += s10 * b13;
+      h[12] += s10 * b14;
+      h[13] += s11 * b3;
+      h[14] += s11 * b7;
+      h[15] += s11 * b11;
+      h[16] += s11 * b14;
+      h[17] += s20 * b1;
+      h[18] += s20 * b2;
+      h[19] += s20 * b4;
+      h[20] += s20 * b6;
+      h[21] += s20 * b8;
+      h[22] += s20 * b10;
+      h[23] += s20 * b13;
+      h[24] += s21 * b1;
+      h[25] += s21 * b4;
+      h[26] += s21 * b6;
+      h[27] += s21 * b8;
+      h[28] += s21 * b10;
+      h[29] += s21 * b13;
+      h[30] += s22 * b1;
+      h[31] += s22 * b6;
+      h[32] += s22 * b10;
+      h[33] += s22 * b13;
+      h[34] += s30 * b2;
+      h[35] += s30 * b4;
+      h[36] += s30 * b8;
+      h[37] += s31 * b2;
+      h[38] += s31 * b4;
+      h[39] += s31 * b8;
+      h[40] += s32 * b2;
+      h[41] += s32 * b4;
+      h[42] += s32 * b8;
+      h[43] += s33 * b4;
+      h[44] += s33 * b8;
+      h[45] += s40 * b2;
+      h[46] += s41 * b2;
+      h[47] += s42 * b2;
+      h[48] += s43 * b2;
+      h[49] += s44 * b2;
+    }
+    stage2_eri_2200<PhmdSimd, true>(h, k, out_rep);
+}
+
+static inline void eval_bra_simd_step_2200(
+    const PhmdSimdPairD& bp,
+    double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    PhmdSimd* __restrict__ vh)
+{
+    const PhmdSimd zeta       = bp.zeta;
+    const PhmdSimd inv_zeta   = bp.inv_zeta;
+    const PhmdSimd sigma_b    = 0.5 * inv_zeta;
+    const PhmdSimd PAz        = bp.exj_over_zeta * rij;
+    const PhmdSimd PBz        = PAz - rij;
+    const PhmdSimd ze         = zeta + eta;
+    const PhmdSimd inv_ze     = 1.0 / ze;
+    const PhmdSimd rho        = (zeta * eta) * inv_ze;
+    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
+    const PhmdSimd PQz        = PAz - Qz;
+    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
+    PhmdSimd F[5];
+    boys_func_maybe_lr_phmd(T, rho, 4, F);
+    const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
+    PhmdSimd rF[5];
+    rF[0] = F[0];
+    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    PhmdSimd pqzp[5];
+    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const PhmdSimd b0 = sigma_b*sigma_b;
+    const PhmdSimd b1 = sigma_b*sigma_b*sigma_b;
+    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b*sigma_b;
+    const PhmdSimd b3 = PBz*sigma_b*sigma_b;
+    const PhmdSimd b4 = PBz*sigma_b*sigma_b*sigma_b;
+    const PhmdSimd b5 = PBz*PBz*sigma_b;
+    const PhmdSimd b6 = PBz*PBz*sigma_b*sigma_b;
+    const PhmdSimd b7 = PAz*sigma_b*sigma_b;
+    const PhmdSimd b8 = PAz*sigma_b*sigma_b*sigma_b;
+    const PhmdSimd b9 = PAz*PBz*sigma_b;
+    const PhmdSimd b10 = PAz*PBz*sigma_b*sigma_b;
+    const PhmdSimd b11 = PAz*PBz*PBz*sigma_b;
+    const PhmdSimd b12 = PAz*PAz*sigma_b;
+    const PhmdSimd b13 = PAz*PAz*sigma_b*sigma_b;
+    const PhmdSimd b14 = PAz*PAz*PBz*sigma_b;
+    const PhmdSimd b15 = PAz*PAz*PBz*PBz;
+    const PhmdSimd s00 = pf * F[0];
+    const PhmdSimd s10 = pf * rF[1];
+    const PhmdSimd s11 = pf * rF[1] * PQz;
+    const PhmdSimd s20 = pf * rF[2];
+    const PhmdSimd s21 = pf * rF[2] * PQz;
+    const PhmdSimd s22 = pf * rF[2] * pqzp[2];
+    const PhmdSimd s30 = pf * rF[3];
+    const PhmdSimd s31 = pf * rF[3] * PQz;
+    const PhmdSimd s32 = pf * rF[3] * pqzp[2];
+    const PhmdSimd s33 = pf * rF[3] * pqzp[3];
+    const PhmdSimd s40 = pf * rF[4];
+    const PhmdSimd s41 = pf * rF[4] * PQz;
+    const PhmdSimd s42 = pf * rF[4] * pqzp[2];
+    const PhmdSimd s43 = pf * rF[4] * pqzp[3];
+    const PhmdSimd s44 = pf * rF[4] * pqzp[4];
+    vh[0] += s00 * b0;
+    vh[1] += s00 * b5;
+    vh[2] += s00 * b9;
+    vh[3] += s00 * b12;
+    vh[4] += s00 * b15;
+    vh[5] += s10 * b1;
+    vh[6] += s10 * b3;
+    vh[7] += s10 * b6;
+    vh[8] += s10 * b7;
+    vh[9] += s10 * b10;
+    vh[10] += s10 * b11;
+    vh[11] += s10 * b13;
+    vh[12] += s10 * b14;
+    vh[13] += s11 * b3;
+    vh[14] += s11 * b7;
+    vh[15] += s11 * b11;
+    vh[16] += s11 * b14;
+    vh[17] += s20 * b1;
+    vh[18] += s20 * b2;
+    vh[19] += s20 * b4;
+    vh[20] += s20 * b6;
+    vh[21] += s20 * b8;
+    vh[22] += s20 * b10;
+    vh[23] += s20 * b13;
+    vh[24] += s21 * b1;
+    vh[25] += s21 * b4;
+    vh[26] += s21 * b6;
+    vh[27] += s21 * b8;
+    vh[28] += s21 * b10;
+    vh[29] += s21 * b13;
+    vh[30] += s22 * b1;
+    vh[31] += s22 * b6;
+    vh[32] += s22 * b10;
+    vh[33] += s22 * b13;
+    vh[34] += s30 * b2;
+    vh[35] += s30 * b4;
+    vh[36] += s30 * b8;
+    vh[37] += s31 * b2;
+    vh[38] += s31 * b4;
+    vh[39] += s31 * b8;
+    vh[40] += s32 * b2;
+    vh[41] += s32 * b4;
+    vh[42] += s32 * b8;
+    vh[43] += s33 * b4;
+    vh[44] += s33 * b8;
+    vh[45] += s40 * b2;
+    vh[46] += s41 * b2;
+    vh[47] += s42 * b2;
+    vh[48] += s43 * b2;
+    vh[49] += s44 * b2;
+}
+
 void compute_eri_2200_ph(
     const PrimPairD* bra_prims, int n_bra_prim,
     const PrimPairD* ket_prims, int n_ket_prim,
@@ -1296,96 +2591,68 @@ void compute_eri_2200_ph(
 {
     for (int i = 0; i < 36; ++i) result_rotated[i] = 0.0;
 
-    const double rij = ph.rij;
-    const double ikx = ph.xyzik[0];
-    const double iky = ph.xyzik[1];
-    const double ikz = ph.xyzik[2];
-    const double klx = ph.xzkl[0];
-    const double klz = ph.xzkl[1];
-    const double PQy  = -iky;  // constant per quartet (QC_y = QD_y = 0)
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
     const double PQy2 = PQy * PQy;
 
-    for (int iket = 0; iket < n_ket_prim; ++iket) {
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out[27] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_2200(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out);
+      }
+      static constexpr int kRepMap[27] = {0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 22, 23, 27, 28, 29, 30, 31, 32, 33, 34, 35};
+      hsum_phmd_to_scalar_add(v_out, 27, kRepMap, result_rotated);
+    }
+    for (; iket < n_ket_prim; ++iket) {
       const auto& kp        = ket_prims[iket];
       const double eta      = kp.zeta;
-      const double w        = kp.exj_over_zeta;  // exl / eta
+      const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
       const double QCz      = w * klz;
       const double Qx       = ikx + QCx;
       const double Qz       = ikz + QCz;
-      const double PQx      = -Qx;  // P_x = 0 in rotated frame
-      const double PQxy2    = PQx * PQx + PQy2;  // ket-invariant
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
       const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
-
-      // Ket monomials k{0..11} (shared by all 36 components).
-      const double k0 = PQy*PQy;  // PQy*PQy
-      const double k1 = PQx*PQy;  // PQx*PQy
-      const double k2 = PQx*PQx;  // PQx*PQx
-      const double k3 = k0 * PQy;  // PQy*PQy*PQy
-      const double k4 = k0 * PQx;  // PQx*PQy*PQy
-      const double k5 = k1 * PQx;  // PQx*PQx*PQy
-      const double k6 = k2 * PQx;  // PQx*PQx*PQx
-      const double k7 = k3 * PQy;  // PQy*PQy*PQy*PQy
-      const double k8 = k3 * PQx;  // PQx*PQy*PQy*PQy
-      const double k9 = k4 * PQx;  // PQx*PQx*PQy*PQy
-      const double k10 = k5 * PQx;  // PQx*PQx*PQx*PQy
-      const double k11 = k6 * PQx;  // PQx*PQx*PQx*PQx
-
-      // Bra accumulators h{0..49}: one per unique
-      // (Boys order m, PQz^j, bra_monomial) triple. The comment on
-      // each line records the triple in (m, j, PAz^a*PBz^b*sigma_b^c) form.
-      double h0 = 0.0;  // (m=0, j=0, sigma_b*sigma_b)
-      double h1 = 0.0;  // (m=0, j=0, PBz*PBz*sigma_b)
-      double h2 = 0.0;  // (m=0, j=0, PAz*PBz*sigma_b)
-      double h3 = 0.0;  // (m=0, j=0, PAz*PAz*sigma_b)
-      double h4 = 0.0;  // (m=0, j=0, PAz*PAz*PBz*PBz)
-      double h5 = 0.0;  // (m=1, j=0, sigma_b*sigma_b*sigma_b)
-      double h6 = 0.0;  // (m=1, j=0, PBz*sigma_b*sigma_b)
-      double h7 = 0.0;  // (m=1, j=0, PBz*PBz*sigma_b*sigma_b)
-      double h8 = 0.0;  // (m=1, j=0, PAz*sigma_b*sigma_b)
-      double h9 = 0.0;  // (m=1, j=0, PAz*PBz*sigma_b*sigma_b)
-      double h10 = 0.0;  // (m=1, j=0, PAz*PBz*PBz*sigma_b)
-      double h11 = 0.0;  // (m=1, j=0, PAz*PAz*sigma_b*sigma_b)
-      double h12 = 0.0;  // (m=1, j=0, PAz*PAz*PBz*sigma_b)
-      double h13 = 0.0;  // (m=1, j=1, PBz*sigma_b*sigma_b)
-      double h14 = 0.0;  // (m=1, j=1, PAz*sigma_b*sigma_b)
-      double h15 = 0.0;  // (m=1, j=1, PAz*PBz*PBz*sigma_b)
-      double h16 = 0.0;  // (m=1, j=1, PAz*PAz*PBz*sigma_b)
-      double h17 = 0.0;  // (m=2, j=0, sigma_b*sigma_b*sigma_b)
-      double h18 = 0.0;  // (m=2, j=0, sigma_b*sigma_b*sigma_b*sigma_b)
-      double h19 = 0.0;  // (m=2, j=0, PBz*sigma_b*sigma_b*sigma_b)
-      double h20 = 0.0;  // (m=2, j=0, PBz*PBz*sigma_b*sigma_b)
-      double h21 = 0.0;  // (m=2, j=0, PAz*sigma_b*sigma_b*sigma_b)
-      double h22 = 0.0;  // (m=2, j=0, PAz*PBz*sigma_b*sigma_b)
-      double h23 = 0.0;  // (m=2, j=0, PAz*PAz*sigma_b*sigma_b)
-      double h24 = 0.0;  // (m=2, j=1, sigma_b*sigma_b*sigma_b)
-      double h25 = 0.0;  // (m=2, j=1, PBz*sigma_b*sigma_b*sigma_b)
-      double h26 = 0.0;  // (m=2, j=1, PBz*PBz*sigma_b*sigma_b)
-      double h27 = 0.0;  // (m=2, j=1, PAz*sigma_b*sigma_b*sigma_b)
-      double h28 = 0.0;  // (m=2, j=1, PAz*PBz*sigma_b*sigma_b)
-      double h29 = 0.0;  // (m=2, j=1, PAz*PAz*sigma_b*sigma_b)
-      double h30 = 0.0;  // (m=2, j=2, sigma_b*sigma_b*sigma_b)
-      double h31 = 0.0;  // (m=2, j=2, PBz*PBz*sigma_b*sigma_b)
-      double h32 = 0.0;  // (m=2, j=2, PAz*PBz*sigma_b*sigma_b)
-      double h33 = 0.0;  // (m=2, j=2, PAz*PAz*sigma_b*sigma_b)
-      double h34 = 0.0;  // (m=3, j=0, sigma_b*sigma_b*sigma_b*sigma_b)
-      double h35 = 0.0;  // (m=3, j=0, PBz*sigma_b*sigma_b*sigma_b)
-      double h36 = 0.0;  // (m=3, j=0, PAz*sigma_b*sigma_b*sigma_b)
-      double h37 = 0.0;  // (m=3, j=1, sigma_b*sigma_b*sigma_b*sigma_b)
-      double h38 = 0.0;  // (m=3, j=1, PBz*sigma_b*sigma_b*sigma_b)
-      double h39 = 0.0;  // (m=3, j=1, PAz*sigma_b*sigma_b*sigma_b)
-      double h40 = 0.0;  // (m=3, j=2, sigma_b*sigma_b*sigma_b*sigma_b)
-      double h41 = 0.0;  // (m=3, j=2, PBz*sigma_b*sigma_b*sigma_b)
-      double h42 = 0.0;  // (m=3, j=2, PAz*sigma_b*sigma_b*sigma_b)
-      double h43 = 0.0;  // (m=3, j=3, PBz*sigma_b*sigma_b*sigma_b)
-      double h44 = 0.0;  // (m=3, j=3, PAz*sigma_b*sigma_b*sigma_b)
-      double h45 = 0.0;  // (m=4, j=0, sigma_b*sigma_b*sigma_b*sigma_b)
-      double h46 = 0.0;  // (m=4, j=1, sigma_b*sigma_b*sigma_b*sigma_b)
-      double h47 = 0.0;  // (m=4, j=2, sigma_b*sigma_b*sigma_b*sigma_b)
-      double h48 = 0.0;  // (m=4, j=3, sigma_b*sigma_b*sigma_b*sigma_b)
-      double h49 = 0.0;  // (m=4, j=4, sigma_b*sigma_b*sigma_b*sigma_b)
-
-      for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      double k[14];
+      k[0] = PQy;
+      k[1] = PQx;
+      k[2] = k[0] * PQy;
+      k[3] = k[0] * PQx;
+      k[4] = k[1] * PQx;
+      k[5] = k[2] * PQy;
+      k[6] = k[2] * PQx;
+      k[7] = k[3] * PQx;
+      k[8] = k[4] * PQx;
+      k[9] = k[5] * PQy;
+      k[10] = k[5] * PQx;
+      k[11] = k[6] * PQx;
+      k[12] = k[7] * PQx;
+      k[13] = k[8] * PQx;
+      double h[50] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[50] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          eval_bra_simd_step_2200(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
+              eta, Qz, PQxy2, ket_pf, rij, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 50, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
         const auto& bp        = bra_prims[ibra];
         const double zeta     = bp.zeta;
         const double inv_zeta = bp.inv_zeta;
@@ -1397,14 +2664,10 @@ void compute_eri_2200_ph(
         const double rho      = zeta * eta * inv_ze;
         const double inv_sqrtze = std::sqrt(inv_ze);
         const double PQz      = PAz - Qz;
-
-        const double T = rho * (PQxy2 + PQz*PQz);
+        const double T        = rho * (PQxy2 + PQz*PQz);
         double F[5];
         boys_func_maybe_lr(T, rho, 4, F);
-
         const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-
-        // rF[m] = F[m] * (-2*rho)^m (paper Eq. 17 seed).
         double rF[5];
         rF[0] = F[0];
         { const double n2r = -2.0 * rho; double fac = n2r;
@@ -1413,14 +2676,11 @@ void compute_eri_2200_ph(
           fac *= n2r; rF[3] = fac * F[3];
           fac *= n2r; rF[4] = fac * F[4];
         }
-
         double pqzp[5];
         pqzp[0] = 1.0; pqzp[1] = PQz;
         pqzp[2] = pqzp[1] * PQz;
         pqzp[3] = pqzp[2] * PQz;
         pqzp[4] = pqzp[3] * PQz;
-
-        // Bra monomials b{i} = PAz^a * PBz^b * sigma_b^c.
         const double b0 = sigma_b*sigma_b;
         const double b1 = sigma_b*sigma_b*sigma_b;
         const double b2 = sigma_b*sigma_b*sigma_b*sigma_b;
@@ -1437,8 +2697,6 @@ void compute_eri_2200_ph(
         const double b13 = PAz*PAz*sigma_b*sigma_b;
         const double b14 = PAz*PAz*PBz*sigma_b;
         const double b15 = PAz*PAz*PBz*PBz;
-
-        // Per-(m, j) scale s{m}{j} = pf * rF[m] * PQz^j.
         const double s00 = pf * F[0];
         const double s10 = pf * rF[1];
         const double s11 = pf * rF[1] * PQz;
@@ -1454,98 +2712,60 @@ void compute_eri_2200_ph(
         const double s42 = pf * rF[4] * pqzp[2];
         const double s43 = pf * rF[4] * pqzp[3];
         const double s44 = pf * rF[4] * pqzp[4];
-
-        h0 += s00 * b0;
-        h1 += s00 * b5;
-        h2 += s00 * b9;
-        h3 += s00 * b12;
-        h4 += s00 * b15;
-        h5 += s10 * b1;
-        h6 += s10 * b3;
-        h7 += s10 * b6;
-        h8 += s10 * b7;
-        h9 += s10 * b10;
-        h10 += s10 * b11;
-        h11 += s10 * b13;
-        h12 += s10 * b14;
-        h13 += s11 * b3;
-        h14 += s11 * b7;
-        h15 += s11 * b11;
-        h16 += s11 * b14;
-        h17 += s20 * b1;
-        h18 += s20 * b2;
-        h19 += s20 * b4;
-        h20 += s20 * b6;
-        h21 += s20 * b8;
-        h22 += s20 * b10;
-        h23 += s20 * b13;
-        h24 += s21 * b1;
-        h25 += s21 * b4;
-        h26 += s21 * b6;
-        h27 += s21 * b8;
-        h28 += s21 * b10;
-        h29 += s21 * b13;
-        h30 += s22 * b1;
-        h31 += s22 * b6;
-        h32 += s22 * b10;
-        h33 += s22 * b13;
-        h34 += s30 * b2;
-        h35 += s30 * b4;
-        h36 += s30 * b8;
-        h37 += s31 * b2;
-        h38 += s31 * b4;
-        h39 += s31 * b8;
-        h40 += s32 * b2;
-        h41 += s32 * b4;
-        h42 += s32 * b8;
-        h43 += s33 * b4;
-        h44 += s33 * b8;
-        h45 += s40 * b2;
-        h46 += s41 * b2;
-        h47 += s42 * b2;
-        h48 += s43 * b2;
-        h49 += s44 * b2;
+        h[0] += s00 * b0;
+        h[1] += s00 * b5;
+        h[2] += s00 * b9;
+        h[3] += s00 * b12;
+        h[4] += s00 * b15;
+        h[5] += s10 * b1;
+        h[6] += s10 * b3;
+        h[7] += s10 * b6;
+        h[8] += s10 * b7;
+        h[9] += s10 * b10;
+        h[10] += s10 * b11;
+        h[11] += s10 * b13;
+        h[12] += s10 * b14;
+        h[13] += s11 * b3;
+        h[14] += s11 * b7;
+        h[15] += s11 * b11;
+        h[16] += s11 * b14;
+        h[17] += s20 * b1;
+        h[18] += s20 * b2;
+        h[19] += s20 * b4;
+        h[20] += s20 * b6;
+        h[21] += s20 * b8;
+        h[22] += s20 * b10;
+        h[23] += s20 * b13;
+        h[24] += s21 * b1;
+        h[25] += s21 * b4;
+        h[26] += s21 * b6;
+        h[27] += s21 * b8;
+        h[28] += s21 * b10;
+        h[29] += s21 * b13;
+        h[30] += s22 * b1;
+        h[31] += s22 * b6;
+        h[32] += s22 * b10;
+        h[33] += s22 * b13;
+        h[34] += s30 * b2;
+        h[35] += s30 * b4;
+        h[36] += s30 * b8;
+        h[37] += s31 * b2;
+        h[38] += s31 * b4;
+        h[39] += s31 * b8;
+        h[40] += s32 * b2;
+        h[41] += s32 * b4;
+        h[42] += s32 * b8;
+        h[43] += s33 * b4;
+        h[44] += s33 * b8;
+        h[45] += s40 * b2;
+        h[46] += s41 * b2;
+        h[47] += s42 * b2;
+        h[48] += s43 * b2;
+        h[49] += s44 * b2;
       }  // bra
-
-      // Assemble each Cartesian component as a linear combination of
-      // shared accumulators times ket-only polynomials. Accumulators
-      // whose ket factors are scalar multiples of a common polynomial
-      // are grouped so each distinct polynomial is emitted once per
-      // component. (-2)^m has already been absorbed into rF[m].
-      result_rotated[0] += 3.0 * h0 + 6.0 * h5 + 3.0 * h18 + (6.0 * h17 + 6.0 * h34) * k2 + h45 * k11;
-      result_rotated[1] += (3.0 * h17 + 3.0 * h34) * k1 + h45 * k10;
-      result_rotated[2] += (3.0 * h6 + 3.0 * h19 + 3.0 * h24 + 3.0 * h37) * PQx + (h35 + h46) * k6;
-      result_rotated[3] += h0 + 2.0 * h5 + h18 + h45 * k9 + (h17 + h34) * (k0 + k2);
-      result_rotated[4] += (h6 + h19 + h24 + h37) * PQy + (h35 + h46) * k5;
-      result_rotated[5] += h0 + h1 + 2.0 * h5 + h7 + 2.0 * h13 + h18 + 2.0 * h25 + h30 + h40 + (h17 + h20 + h34 + 2.0 * h38 + h47) * k2;
-      result_rotated[9] += (3.0 * h17 + 3.0 * h34) * k1 + h45 * k8;
-      result_rotated[10] += (h6 + h19 + h24 + h37) * PQx + (h35 + h46) * k4;
-      result_rotated[11] += (h17 + h20 + h34 + 2.0 * h38 + h47) * k1;
-      result_rotated[12] += (3.0 * h8 + 3.0 * h21 + 3.0 * h24 + 3.0 * h37) * PQx + (h36 + h46) * k6;
-      result_rotated[13] += (h8 + h21 + h24 + h37) * PQy + (h36 + h46) * k5;
-      result_rotated[14] += h0 + h2 + 2.0 * h5 + h9 + h13 + h14 + h18 + h25 + h27 + h30 + h40 + (h17 + h22 + h34 + h38 + h39 + h47) * k2;
-      result_rotated[15] += (h8 + h21 + h24 + h37) * PQx + (h36 + h46) * k4;
-      result_rotated[16] += (h17 + h22 + h34 + h38 + h39 + h47) * k1;
-      result_rotated[17] += (2.0 * h6 + h8 + h10 + 2.0 * h19 + h21 + 3.0 * h24 + h26 + 2.0 * h28 + 3.0 * h37 + 2.0 * h41 + h42 + h48) * PQx;
-      result_rotated[21] += 3.0 * h0 + 6.0 * h5 + 3.0 * h18 + (6.0 * h17 + 6.0 * h34) * k0 + h45 * k7;
-      result_rotated[22] += (3.0 * h6 + 3.0 * h19 + 3.0 * h24 + 3.0 * h37) * PQy + (h35 + h46) * k3;
-      result_rotated[23] += h0 + h1 + 2.0 * h5 + h7 + 2.0 * h13 + h18 + 2.0 * h25 + h30 + h40 + (h17 + h20 + h34 + 2.0 * h38 + h47) * k0;
-      result_rotated[27] += (3.0 * h8 + 3.0 * h21 + 3.0 * h24 + 3.0 * h37) * PQy + (h36 + h46) * k3;
-      result_rotated[28] += h0 + h2 + 2.0 * h5 + h9 + h13 + h14 + h18 + h25 + h27 + h30 + h40 + (h17 + h22 + h34 + h38 + h39 + h47) * k0;
-      result_rotated[29] += (2.0 * h6 + h8 + h10 + 2.0 * h19 + h21 + 3.0 * h24 + h26 + 2.0 * h28 + 3.0 * h37 + 2.0 * h41 + h42 + h48) * PQy;
-      result_rotated[30] += h0 + h3 + 2.0 * h5 + h11 + 2.0 * h14 + h18 + 2.0 * h27 + h30 + h40 + (h17 + h23 + h34 + 2.0 * h39 + h47) * k2;
-      result_rotated[31] += (h17 + h23 + h34 + 2.0 * h39 + h47) * k1;
-      result_rotated[32] += (h6 + 2.0 * h8 + h12 + h19 + 2.0 * h21 + 3.0 * h24 + 2.0 * h28 + h29 + 3.0 * h37 + h41 + 2.0 * h42 + h48) * PQx;
-      result_rotated[33] += h0 + h3 + 2.0 * h5 + h11 + 2.0 * h14 + h18 + 2.0 * h27 + h30 + h40 + (h17 + h23 + h34 + 2.0 * h39 + h47) * k0;
-      result_rotated[34] += (h6 + 2.0 * h8 + h12 + h19 + 2.0 * h21 + 3.0 * h24 + 2.0 * h28 + h29 + 3.0 * h37 + h41 + 2.0 * h42 + h48) * PQy;
-      result_rotated[35] += 3.0 * h0 + h1 + 4.0 * h2 + h3 + h4 + 6.0 * h5 + h7 + 4.0 * h9 + h11 + 6.0 * h13 + 6.0 * h14 + 2.0 * h15 + 2.0 * h16 + 3.0 * h18 + 6.0 * h25 + 6.0 * h27 + 6.0 * h30 + h31 + 4.0 * h32 + h33 + 6.0 * h40 + 2.0 * h43 + 2.0 * h44 + h49;
+      stage2_eri_2200<double, false>(h, k, result_rotated);
     }  // ket
 
-    // Cylindrical symmetry: components equivalent to a
-    // representative under the PH-rotated-frame x<->y bra swap
-    // (e.g. (p_x^A p_y^B|ss) = (p_y^A p_x^B|ss)) share the same
-    // expanded polynomial, so they pick up the representative's
-    // final value directly.
     result_rotated[6] = result_rotated[1];
     result_rotated[7] = result_rotated[3];
     result_rotated[8] = result_rotated[4];

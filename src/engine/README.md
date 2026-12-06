@@ -18,7 +18,7 @@ Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェル�
 | `md_eri_simd.hpp`, `portable_simd.hpp` | 生成カーネルの宣言と型ごとの dispatcher、Boys 関数、SIMD 抽象化 |
 | `boys_grid_cheb_data.inc` | Boys 関数の補間表（`tools/gen_chebyshev_boys_grid.py` で生成） |
 | `generated/md_d_kern_ph_L0..L8.cpp`, `md_f_kern_ph_*.cpp` | PH+MD 生成カーネル（s・p・d の全型と選抜した f の型） |
-| `generated/md_d_kern_ph_pairs.cpp` | raised/lowered 同時計算カーネル 10 種 |
+| `generated/md_d_kern_ph_pairs_00..15.cpp`, `generated/phmd_pair_dispatch.inc` | raised/lowered 同時計算カーネル 60 種（対称性重複排除・16 分割） |
 | `generated/phmd_rotate_back_spd.cpp` | s・p・d・f の回転戻しの生成コード |
 | `rys_eri.{hpp,cpp}` | Rys 求積による ERI（Rys+HRR、低 l 用テンプレート） |
 | `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 の Chebyshev 補間表と Hermite 漸近式） |

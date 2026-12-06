@@ -5,8 +5,8 @@
 // erf-attenuated) integrals with their first and second geometrical
 // derivatives, and the integrals of p.Vp and p x Vp.
 //
-// Conventions as in eri_quartet.hpp: md_eri::Shell coefficients without the
-// primitive normalization; output Cartesian, row-major (a, b), components in
+// Conventions as in eri_quartet.hpp: md_eri::Shell coefficients include the
+// primitive x^l normalization N(alpha, l, 0, 0); output Cartesian, row-major (a, b), components in
 // the standard (CCA) order, each component individually normalized.
 //
 // Derivatives are built by the same shift-and-fold scheme as the ERI

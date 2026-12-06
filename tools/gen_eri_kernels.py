@@ -64,8 +64,8 @@ KET_ATOM_NAMES = ('QCx', 'QDx', 'QCz', 'QDz', 'sigma_k', 'PQx', 'PQy')
 # its polynomials use (and the reciprocals they are derived from).  A kernel
 # whose body never reads one would draw -Wunused-variable, so its declaration
 # is dropped from the finished function.
-PRUNABLE_LOCALS = ('sigma_k', 'QDx', 'QDz', 'sigma_b', 'PBz', 'inv_eta', 'inv_zeta')
-_DECL_RE = re.compile(r"\s*const double (\w+)\s*=")
+PRUNABLE_LOCALS = ('sigma_k', 'QDx', 'QDz', 'sigma_b', 'PBz', 'inv_eta', 'inv_zeta', 'PQy')
+_DECL_RE = re.compile(r"\s*const (?:double|PhmdSimd) (\w+)\s*=")
 
 
 def _drop_unused_locals(text):
@@ -373,312 +373,37 @@ def gen_ph_header():
     return "\n".join(lines)
 
 
-def gen_kernel_ph(la, lb, lc, ld):
-    """Generate one scalar PH+MD kernel with cross-component CSE."""
-    name = f"compute_eri_{la}{lb}{lc}{ld}_ph"
-    na = len(CART[la])
-    nb = len(CART[lb])
-    nc = len(CART[lc])
-    nd = len(CART[ld])
-    neri = na * nb * nc * nd
-    L_total = la + lb + lc + ld
+def _collect_stage2_rep_terms(plan, ket_mono_indices, h_name, k_name):
+    """Collect [(rep_idx, [term_expr, ...]), ...] for non-empty Stage-2 representatives."""
+    from collections import defaultdict as _dd
 
-    tbl = build_accumulator_table(la, lb, lc, ld)
-    acc_keys = tbl['acc_keys']
-    groups = tbl['groups']
-
-    # Distinct (m, j) pairs that appear -- used for `scale_m{m}_j{j}`.
-    mj_pairs = sorted({(m, j) for (m, j, _) in acc_keys})
-    max_m = max((m for (m, _, _) in acc_keys), default=0)
-    max_j = max((j for (_, j, _) in acc_keys), default=0)
-
-    # Distinct bra monomials (excluding trivial (0,0,0) -> "1").
-    bra_tuples = sorted({bt for (_, _, bt) in acc_keys})
-    nontriv_bra = [bt for bt in bra_tuples if any(bt)]
-    bra_mono_index = {bt: i for i, bt in enumerate(nontriv_bra)}
-
-    # Flat index for accumulators: `acc_keys[i]` is emitted as `h{i}`.
-    acc_index = {key: i for i, key in enumerate(acc_keys)}
-
-    # Absorb (-2)^m into the accumulator: the raw decomposition has a
-    # factor of (-2)^m in every ket coef (the Eq. 17 seed is (-2 rho)^m).
-    # Dividing that out here keeps Stage-2 integer coefs compact.
-    reduced_groups = {}
-    for idx, g in groups.items():
-        rg = {}
-        for acc_key, ket_factors in g.items():
-            m = acc_key[0]
-            div = (-2) ** m
-            rf = {}
-            for kt, c in ket_factors.items():
-                if c == 0:
-                    continue
-                if c % div != 0:
-                    raise RuntimeError(
-                        f"Ket coef {c} not divisible by (-2)^{m} in "
-                        f"{acc_key} / idx={idx}")
-                rf[kt] = c // div
-            if rf:
-                rg[acc_key] = rf
-        reduced_groups[idx] = rg
-
-    # Cylindrical-symmetry equivalence classes (Phase 5). Two components
-    # whose reduced_groups dicts match term-for-term produce identical
-    # polynomial expansions — the canonical example is
-    # (p_x^A p_y^B | s s) = (p_y^A p_x^B | s s), which holds because the
-    # PH-zero E coefficients on the x and y bra axes are structurally
-    # identical (bEx^{1,0}[1] = bEy^{0,1}[1] = sigma_b). Only the
-    # lowest-index representative of each class is assembled inside the
-    # ket loop; equivalent components are filled by a copy after the ket
-    # loop, cutting Stage-2 line count by ~17-25% for (dp|*)/(dd|*) kernels.
-    def _canonical_signature(g):
-        if not g:
-            return None
-        return tuple(
-            (acc_key, tuple(sorted(ket_factors.items())))
-            for acc_key, ket_factors in sorted(g.items())
-        )
-
-    from collections import defaultdict as _dd_sig
-    sig_to_idxs = _dd_sig(list)
-    for idx in sorted(reduced_groups):
-        sig_to_idxs[_canonical_signature(reduced_groups[idx])].append(idx)
-    representative_of = {}
-    for sig, idxs in sig_to_idxs.items():
-        rep = min(idxs)
-        for idx in idxs:
-            representative_of[idx] = rep
-
-    # Unique ket monomials across all component assemblies. Hoisting these
-    # into named `k{idx}` variables once per ket-loop iteration dramatically
-    # shrinks Stage 2 source size (each occurrence becomes one identifier
-    # instead of a 2-6-factor product) and gives the compiler an easier
-    # time applying common-subexpression elimination.
-    ket_tuple_counts = {}
-    for g in reduced_groups.values():
-        for ket_factors in g.values():
-            for kt, coef in ket_factors.items():
-                if coef == 0 or not any(kt):
-                    continue
-                ket_tuple_counts[kt] = ket_tuple_counts.get(kt, 0) + 1
-    # Hoist every ket tuple of total degree >= 2. Degree-1 tuples just
-    # copy a single atom, so leaving them inline saves a variable without
-    # costing CSE (the compiler inlines a single identifier trivially).
-    hoisted = sorted((kt for kt in ket_tuple_counts if sum(kt) >= 2),
-                     key=lambda t: (sum(t), t))
-    ket_mono_indices = {kt: i for i, kt in enumerate(hoisted)}
-
-    lines = []
-    W = lines.append
-
-    W(f"// ({la}{lb}|{lc}{ld}) PH+MD kernel (cross-component CSE):")
-    W(f"//   {neri} integrals, L_total={L_total}, "
-      f"{len(acc_keys)} shared accumulators.")
-    W(f"void {name}(")
-    W(f"    const PrimPairD* bra_prims, int n_bra_prim,")
-    W(f"    const PrimPairD* ket_prims, int n_ket_prim,")
-    W(f"    const PhRotation& ph,")
-    W(f"    double* __restrict__ result_rotated)")
-    W("{")
-    W(f"    for (int i = 0; i < {neri}; ++i) result_rotated[i] = 0.0;")
-    W("")
-    W("    const double rij = ph.rij;")
-    W("    const double ikx = ph.xyzik[0];")
-    W("    const double iky = ph.xyzik[1];")
-    W("    const double ikz = ph.xyzik[2];")
-    W("    const double klx = ph.xzkl[0];")
-    W("    const double klz = ph.xzkl[1];")
-    W("    const double PQy  = -iky;  // constant per quartet (QC_y = QD_y = 0)")
-    W("    const double PQy2 = PQy * PQy;")
-    W("")
-
-    # ---- Outer loop: ket primitive pair (paper Fig. 2) -------------------
-    W("    for (int iket = 0; iket < n_ket_prim; ++iket) {")
-    W("      const auto& kp        = ket_prims[iket];")
-    W("      const double eta      = kp.zeta;")
-    W("      const double inv_eta  = kp.inv_zeta;")
-    W("      const double sigma_k  = 0.5 * inv_eta;")
-    W("      const double w        = kp.exj_over_zeta;  // exl / eta")
-    W("      const double QCx      = w * klx;")
-    W("      const double QCz      = w * klz;")
-    W("      const double QDx      = QCx - klx;")
-    W("      const double QDz      = QCz - klz;")
-    W("      const double Qx       = ikx + QCx;")
-    W("      const double Qz       = ikz + QCz;")
-    W("      const double PQx      = -Qx;  // P_x = 0 in rotated frame")
-    W("      const double PQxy2    = PQx * PQx + PQy2;  // ket-invariant")
-    W("      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;")
-    W("")
-
-    # Hoist every ket-only monomial that appears in Stage 2 into a named
-    # variable. This turns a 2..6-factor inline product into one identifier.
-    if hoisted:
-        W(f"      // Ket monomials k{{0..{len(hoisted)-1}}} "
-          f"(shared by all {neri} components).")
-        for kt in hoisted:
-            idx = ket_mono_indices[kt]
-            expr = _ket_mono_build_expr(kt, ket_mono_indices)
-            W(f"      const double k{idx} = {expr};  // {_ket_mono_cxx(kt)}")
-        W("")
-
-    # Zero-init all shared accumulators for this ket primitive.
-    W(f"      // Bra accumulators h{{0..{len(acc_keys)-1}}}: one per unique")
-    W(f"      // (Boys order m, PQz^j, bra_monomial) triple. The comment on")
-    W(f"      // each line records the triple in (m, j, PAz^a*PBz^b*sigma_b^c) form.")
-    for key in acc_keys:
-        i = acc_index[key]
-        m, j, bt = key
-        if any(bt):
-            mono = _bra_mono_cxx(bt)
-        else:
-            mono = "1"
-        W(f"      double h{i} = 0.0;  // (m={m}, j={j}, {mono})")
-    W("")
-
-    # ---- Inner loop: bra primitive pair ----------------------------------
-    W("      for (int ibra = 0; ibra < n_bra_prim; ++ibra) {")
-    W("        const auto& bp        = bra_prims[ibra];")
-    W("        const double zeta     = bp.zeta;")
-    W("        const double inv_zeta = bp.inv_zeta;")
-    W("        const double sigma_b  = 0.5 * inv_zeta;")
-    W("        const double PAz      = bp.exj_over_zeta * rij;")
-    W("        const double PBz      = PAz - rij;")
-    W("        const double ze       = zeta + eta;")
-    W("        const double inv_ze   = 1.0 / ze;")
-    W("        const double rho      = zeta * eta * inv_ze;")
-    W("        const double inv_sqrtze = std::sqrt(inv_ze);")
-    W("        const double PQz      = PAz - Qz;")
-    W("")
-    W("        const double T = rho * (PQxy2 + PQz*PQz);")
-    W(f"        double F[{L_total + 1}];")
-    W(f"        boys_func_maybe_lr(T, rho, {L_total}, F);")
-    W("")
-    W("        const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;")
-    W("")
-
-    # rF[m] = F[m] * (-2*rho)^m (paper Eq. 17 seed verbatim). Absorbing
-    # the full (-2 rho)^m into the accumulator keeps the Stage-2 ket
-    # coefficients as small integers: without this the coefs carry an
-    # extra factor of 2^m (for the m=6..8 accumulators of (dd|dd) this
-    # would inflate every ket coefficient by 64..256).
-    if max_m >= 1:
-        W("        // rF[m] = F[m] * (-2*rho)^m (paper Eq. 17 seed).")
-        W(f"        double rF[{max_m + 1}];")
-        W("        rF[0] = F[0];")
-        W("        { const double n2r = -2.0 * rho; double fac = n2r;")
-        W("          rF[1] = fac * F[1];")
-        for m in range(2, max_m + 1):
-            W(f"          fac *= n2r; rF[{m}] = fac * F[{m}];")
-        W("        }")
-    W("")
-
-    # PQz^j for j >= 2 (j=0 is 1.0, j=1 is PQz).
-    if max_j >= 2:
-        W(f"        double pqzp[{max_j + 1}];")
-        W("        pqzp[0] = 1.0; pqzp[1] = PQz;")
-        for j in range(2, max_j + 1):
-            W(f"        pqzp[{j}] = pqzp[{j-1}] * PQz;")
-    W("")
-
-    # Bra monomials b{i} = PAz^a * PBz^b * sigma_b^c (cross-component shared).
-    if nontriv_bra:
-        W("        // Bra monomials b{i} = PAz^a * PBz^b * sigma_b^c.")
-        for bt in nontriv_bra:
-            i = bra_mono_index[bt]
-            W(f"        const double b{i} = {_bra_mono_cxx(bt)};")
-    W("")
-
-    # Per-(m, j) scale s{m}{j} = pf * rF[m] * pqz^j; dropped factors are 1.
-    mj_scale_name = {(m, j): f"s{m}{j}" for (m, j) in mj_pairs}
-    W("        // Per-(m, j) scale s{m}{j} = pf * rF[m] * PQz^j.")
-    for (m, j) in mj_pairs:
-        parts = ["pf"]
-        if m == 0:
-            parts.append("F[0]")
-        else:
-            parts.append(f"rF[{m}]")
-        if j == 1:
-            parts.append("PQz")
-        elif j >= 2:
-            parts.append(f"pqzp[{j}]")
-        W(f"        const double {mj_scale_name[(m, j)]} = {' * '.join(parts)};")
-    W("")
-
-    # Accumulator updates.
-    for key in acc_keys:
-        m, j, bt = key
-        scale = mj_scale_name[(m, j)]
-        h = f"h{acc_index[key]}"
-        if not any(bt):
-            W(f"        {h} += {scale};")
-        else:
-            W(f"        {h} += {scale} * b{bra_mono_index[bt]};")
-
-    W("      }  // bra")
-    W("")
-
-    # ---- Stage 2: assemble each Cartesian component (ket loop tail) -------
-    #
-    # For every ERI component we build a single expression
-    #     result[idx] += Σ hacc[key] * ket_factor(key, idx)
-    # on one line where possible, falling back to multiple `+=` lines only
-    # when the expression would otherwise exceed `MAX_LINE`. Each term's
-    # ket_factor references the hoisted `km_*` variables, so a typical
-    # term reads `hacc_XXX * km_YYY` or `hacc_XXX * (2.0*km_A - km_B)`.
-    MAX_LINE = 1500  # keep source lines bounded (compilers cope fine < 4KB)
-    W("      // Assemble each Cartesian component as a linear combination of")
-    W("      // shared accumulators times ket-only polynomials. Accumulators")
-    W("      // whose ket factors are scalar multiples of a common polynomial")
-    W("      // are grouped so each distinct polynomial is emitted once per")
-    W("      // component. (-2)^m has already been absorbed into rF[m].")
-
-    from math import gcd as _gcd
-
-    def _normalize(ket_factors):
-        """Extract (scale, normalized_dict) with a canonical sign
-        (leading monomial coef > 0) and unit-GCD coefs."""
-        if not ket_factors:
-            return 0, {}
-        g = 0
-        for c in ket_factors.values():
-            g = _gcd(g, abs(c))
-        if g == 0:
-            return 0, {}
-        normed = {k: c // g for k, c in ket_factors.items()}
-        lead_key = min(normed.keys(), key=lambda t: (sum(t), t))
-        if normed[lead_key] < 0:
-            g = -g
-            normed = {k: -c for k, c in normed.items()}
-        return g, normed
+    reduced_groups = plan['reduced_groups']
+    representative_of = plan['representative_of']
+    acc_index = plan['acc_index']
+    rep_terms = []
 
     for idx in sorted(reduced_groups.keys()):
         if representative_of.get(idx) != idx:
-            continue  # non-representative; filled after the ket loop
+            continue
         g = reduced_groups[idx]
         if not g:
             continue
 
-        # Bucket each (acc_key, ket_factors) by the normalized polynomial.
-        # Buckets get a (scale, acc_key) list that becomes the h-coefficient
-        # linear combination multiplying the shared polynomial.
-        from collections import defaultdict as _dd
         buckets = _dd(list)
         for acc_key in sorted(g.keys()):
-            scale, normed = _normalize(g[acc_key])
+            scale, normed = _normalize_ket_factors(g[acc_key])
             if scale == 0:
                 continue
             sig = tuple(sorted(normed.items()))
             buckets[sig].append((scale, acc_key))
-
         if not buckets:
             continue
 
-        # Render each bucket as "(scale1*h_a + scale2*h_b - ...) * poly".
         terms = []
         for sig, items in sorted(buckets.items(), key=lambda kv: len(kv[0])):
             sum_parts = []
             for scale, acc_key in items:
-                h = f"h{acc_index[acc_key]}"
+                h = h_name(acc_index[acc_key])
                 if scale == 1:
                     sum_parts.append(h)
                 elif scale == -1:
@@ -688,7 +413,7 @@ def gen_kernel_ph(la, lb, lc, ld):
             h_expr = " + ".join(sum_parts).replace("+ -", "- ")
             multi = (len(sum_parts) > 1)
             poly_dict = dict(sig)
-            poly_expr = _ket_factor_expr(poly_dict, ket_mono_indices)
+            poly_expr = _ket_factor_expr_with(poly_dict, ket_mono_indices, k_name)
             if poly_expr == "0.0":
                 continue
             if poly_expr == "1.0":
@@ -705,41 +430,386 @@ def gen_kernel_ph(la, lb, lc, ld):
             p_side = f"({poly_expr})" if poly_multi else poly_expr
             terms.append(f"{h_side} * {p_side}")
 
-        if not terms:
-            continue
+        if terms:
+            rep_terms.append((idx, terms))
 
-        # Pack terms into one `+=` line until we hit MAX_LINE.
-        prefix = f"      result_rotated[{idx}] += "
-        current = []
-        current_len = len(prefix)
-        for t in terms:
-            add_len = len(t) + (3 if current else 0)
-            if current and current_len + add_len > MAX_LINE:
-                W((prefix + " + ".join(current) + ";").replace("+ -", "- "))
-                current = [t]
-                current_len = len(prefix) + len(t)
-            else:
-                current.append(t)
-                current_len += add_len
-        if current:
+    return rep_terms
+
+
+def _emit_packed_accum_lines(W, prefix, terms, max_line=1500):
+    current = []
+    current_len = len(prefix)
+    for t in terms:
+        add_len = len(t) + (3 if current else 0)
+        if current and current_len + add_len > max_line:
             W((prefix + " + ".join(current) + ";").replace("+ -", "- "))
+            current = [t]
+            current_len = len(prefix) + len(t)
+        else:
+            current.append(t)
+            current_len += add_len
+    if current:
+        W((prefix + " + ".join(current) + ";").replace("+ -", "- "))
 
+
+def _emit_bra_simd_body_single(W, plan, indent="    "):
+    """Emit the 4-lane PhmdSimd Stage-1 accumulator update body for `bp`."""
+    L_total = plan['L_total']
+    max_m = plan['max_m']
+    max_j = plan['max_j']
+    nontriv_bra = plan['nontriv_bra']
+    bra_mono_index = plan['bra_mono_index']
+    mj_pairs = plan['mj_pairs']
+    acc_keys = plan['acc_keys']
+    acc_index = plan['acc_index']
+
+    W(f"{indent}const PhmdSimd zeta       = bp.zeta;")
+    W(f"{indent}const PhmdSimd inv_zeta   = bp.inv_zeta;")
+    W(f"{indent}const PhmdSimd sigma_b    = 0.5 * inv_zeta;")
+    W(f"{indent}const PhmdSimd PAz        = bp.exj_over_zeta * rij;")
+    W(f"{indent}const PhmdSimd PBz        = PAz - rij;")
+    W(f"{indent}const PhmdSimd ze         = zeta + eta;")
+    W(f"{indent}const PhmdSimd inv_ze     = 1.0 / ze;")
+    W(f"{indent}const PhmdSimd rho        = (zeta * eta) * inv_ze;")
+    W(f"{indent}const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);")
+    W(f"{indent}const PhmdSimd PQz        = PAz - Qz;")
+    W(f"{indent}const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);")
+    W(f"{indent}PhmdSimd F[{L_total + 1}];")
+    W(f"{indent}boys_func_maybe_lr_phmd(T, rho, {L_total}, F);")
+    W(f"{indent}const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;")
+    if max_m >= 1:
+        W(f"{indent}PhmdSimd rF[{max_m + 1}];")
+        W(f"{indent}rF[0] = F[0];")
+        W(f"{indent}{{ const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;")
+        W(f"{indent}  rF[1] = fac * F[1];")
+        for m in range(2, max_m + 1):
+            W(f"{indent}  fac *= n2r; rF[{m}] = fac * F[{m}];")
+        W(f"{indent}}}")
+    if max_j >= 2:
+        W(f"{indent}PhmdSimd pqzp[{max_j + 1}];")
+        W(f"{indent}pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;")
+        for j in range(2, max_j + 1):
+            W(f"{indent}pqzp[{j}] = pqzp[{j-1}] * PQz;")
+    if nontriv_bra:
+        for bt in nontriv_bra:
+            i = bra_mono_index[bt]
+            W(f"{indent}const PhmdSimd b{i} = {_bra_mono_cxx(bt)};")
+    mj_scale_name = {(m, j): f"s{m}{j}" for (m, j) in mj_pairs}
+    for (m, j) in mj_pairs:
+        parts = ["pf"]
+        parts.append("F[0]" if m == 0 else f"rF[{m}]")
+        if j == 1:
+            parts.append("PQz")
+        elif j >= 2:
+            parts.append(f"pqzp[{j}]")
+        W(f"{indent}const PhmdSimd {mj_scale_name[(m, j)]} = {' * '.join(parts)};")
+    for key in acc_keys:
+        m, j, bt = key
+        scale = mj_scale_name[(m, j)]
+        hi = acc_index[key]
+        if not any(bt):
+            W(f"{indent}vh[{hi}] += {scale};")
+        else:
+            W(f"{indent}vh[{hi}] += {scale} * b{bra_mono_index[bt]};")
+
+
+def gen_kernel_ph(la, lb, lc, ld):
+    """Generate one AVX2-vectorized PH+MD kernel with cross-component CSE."""
+    tag = f"{la}{lb}{lc}{ld}"
+    name = f"compute_eri_{tag}_ph"
+    plan = _build_ph_cse_plan(la, lb, lc, ld)
+    neri = plan['neri']
+    L_total = plan['L_total']
+    acc_keys = plan['acc_keys']
+    mj_pairs = plan['mj_pairs']
+    max_m = plan['max_m']
+    max_j = plan['max_j']
+    nontriv_bra = plan['nontriv_bra']
+    bra_mono_index = plan['bra_mono_index']
+    acc_index = plan['acc_index']
+    representative_of = plan['representative_of']
+    hoisted = plan['hoisted']
+    ket_mono_indices = plan['ket_mono_indices']
+    n_acc = len(acc_keys)
+
+    rep_terms = _collect_stage2_rep_terms(
+        plan, ket_mono_indices, lambda i: f"h[{i}]", lambda i: f"k[{i}]")
+    active_reps = [idx for idx, _ in rep_terms]
+    n_reps = len(active_reps)
+    # Use 4-lane outer iket-SIMD (Stage 1 + Stage 2) on compact kernels (<= 200
+    # cyl-sym reps) to keep compiler SSA/register-allocation memory tiny (<300 MB).
+    # Larger kernels vectorize Stage 1 across bra lanes (eval_bra_simd_step).
+    use_ket_simd = (n_reps > 0 and n_reps <= 200)
+    s2_qual = "static inline" if n_reps <= 128 else "static"
+    bra_qual = "static inline" if n_acc <= 64 else "static"
+
+    lines = []
+    W = lines.append
+
+    W(f"// ({la}{lb}|{lc}{ld}) PH+MD kernel (AVX2 SIMD + cross-component CSE):")
+    W(f"//   {neri} integrals ({n_reps} cyl-sym reps), L_total={L_total}, "
+      f"{n_acc} shared accumulators.")
+
+    # Stage-2 helper (templated on <Real, CompactOut> when use_ket_simd is active).
+    if use_ket_simd:
+        W("template <typename Real, bool CompactOut>")
+        W(f"{s2_qual} void stage2_eri_{tag}(")
+        W("    const Real* __restrict__ h,")
+        W("    const Real* __restrict__ k,")
+        W("    Real* __restrict__ out)")
+    else:
+        W(f"{s2_qual} void stage2_eri_{tag}(")
+        W("    const double* __restrict__ h,")
+        W("    const double* __restrict__ k,")
+        W("    double* __restrict__ out)")
+    W("{")
+    W("    (void)h; (void)k; (void)out;")
+    for r_slot, (idx, terms) in enumerate(rep_terms):
+        if use_ket_simd:
+            prefix = f"    out[CompactOut ? {r_slot} : {idx}] += "
+        else:
+            prefix = f"    out[{idx}] += "
+        _emit_packed_accum_lines(W, prefix, terms)
+    W("}")
+    W("")
+
+    # 4-lane outer iket-SIMD chunk helper.
+    if use_ket_simd:
+        W(f"static inline void eval_ket_simd_{tag}(")
+        W("    const PhmdSimdPairD& kp,")
+        W("    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,")
+        W("    double rij, double ikx, double ikz, double klx, double klz,")
+        W("    double PQy_s, double PQy2_s,")
+        W("    PhmdSimd* __restrict__ out_rep)")
+        W("{")
+        W("    (void)PQy_s;")
+        W("    const PhmdSimd eta      = kp.zeta;")
+        W("    const PhmdSimd inv_eta  = kp.inv_zeta;")
+        W("    const PhmdSimd sigma_k  = 0.5 * inv_eta;")
+        W("    const PhmdSimd w        = kp.exj_over_zeta;")
+        W("    const PhmdSimd QCx      = w * klx;")
+        W("    const PhmdSimd QCz      = w * klz;")
+        W("    const PhmdSimd QDx      = QCx - klx;")
+        W("    const PhmdSimd QDz      = QCz - klz;")
+        W("    const PhmdSimd Qx       = ikx + QCx;")
+        W("    const PhmdSimd Qz       = ikz + QCz;")
+        W("    const PhmdSimd PQx      = -Qx;")
+        W("    const PhmdSimd PQy      = phmd_broadcast(PQy_s);")
+        W("    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;")
+        W("    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;")
+        if hoisted:
+            W(f"    PhmdSimd k[{len(hoisted)}];")
+            for kt in hoisted:
+                idx = ket_mono_indices[kt]
+                expr = _ket_mono_build_expr_with(
+                    kt, ket_mono_indices, lambda i: f"k[{i}]")
+                W(f"    k[{idx}] = {expr};")
+            k_arg = "k"
+        else:
+            k_arg = "nullptr"
+        W(f"    PhmdSimd h[{n_acc}] = {{}};")
+        W("    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {")
+        W("      const auto& bp        = bra_prims[ibra];")
+        W("      const double zeta     = bp.zeta;")
+        W("      const double inv_zeta = bp.inv_zeta;")
+        W("      const double sigma_b  = 0.5 * inv_zeta;")
+        W("      const double PAz      = bp.exj_over_zeta * rij;")
+        W("      const double PBz      = PAz - rij;")
+        W("      const PhmdSimd ze         = zeta + eta;")
+        W("      const PhmdSimd inv_ze     = 1.0 / ze;")
+        W("      const PhmdSimd rho        = (zeta * eta) * inv_ze;")
+        W("      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);")
+        W("      const PhmdSimd PQz        = PAz - Qz;")
+        W("      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);")
+        W(f"      PhmdSimd F[{L_total + 1}];")
+        W(f"      boys_func_maybe_lr_phmd(T, rho, {L_total}, F);")
+        W("      const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;")
+        if max_m >= 1:
+            W(f"      PhmdSimd rF[{max_m + 1}];")
+            W("      rF[0] = F[0];")
+            W("      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;")
+            W("        rF[1] = fac * F[1];")
+            for m in range(2, max_m + 1):
+                W(f"        fac *= n2r; rF[{m}] = fac * F[{m}];")
+            W("      }")
+        if max_j >= 2:
+            W(f"      PhmdSimd pqzp[{max_j + 1}];")
+            W("      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;")
+            for j in range(2, max_j + 1):
+                W(f"      pqzp[{j}] = pqzp[{j-1}] * PQz;")
+        if nontriv_bra:
+            for bt in nontriv_bra:
+                i = bra_mono_index[bt]
+                W(f"      const double b{i} = {_bra_mono_cxx(bt)};")
+        mj_scale_name = {(m, j): f"s{m}{j}" for (m, j) in mj_pairs}
+        for (m, j) in mj_pairs:
+            parts = ["pf"]
+            parts.append("F[0]" if m == 0 else f"rF[{m}]")
+            if j == 1:
+                parts.append("PQz")
+            elif j >= 2:
+                parts.append(f"pqzp[{j}]")
+            W(f"      const PhmdSimd {mj_scale_name[(m, j)]} = {' * '.join(parts)};")
+        for key in acc_keys:
+            m, j, bt = key
+            scale = mj_scale_name[(m, j)]
+            hi = acc_index[key]
+            if not any(bt):
+                W(f"      h[{hi}] += {scale};")
+            else:
+                W(f"      h[{hi}] += {scale} * b{bra_mono_index[bt]};")
+        W("    }")
+        W(f"    stage2_eri_{tag}<PhmdSimd, true>(h, {k_arg}, out_rep);")
+        W("}")
+        W("")
+
+    # 4-lane inner ibra-SIMD step helper (for n_ket_prim == 1 / scalar ket tail).
+    W(f"{bra_qual} void eval_bra_simd_step_{tag}(")
+    W("    const PhmdSimdPairD& bp,")
+    W("    double eta, double Qz, double PQxy2, double ket_pf, double rij,")
+    W("    PhmdSimd* __restrict__ vh)")
+    W("{")
+    _emit_bra_simd_body_single(W, plan, indent="    ")
+    W("}")
+    W("")
+
+    W(f"void {name}(")
+    W("    const PrimPairD* bra_prims, int n_bra_prim,")
+    W("    const PrimPairD* ket_prims, int n_ket_prim,")
+    W("    const PhRotation& ph,")
+    W("    double* __restrict__ result_rotated)")
+    W("{")
+    W(f"    for (int i = 0; i < {neri}; ++i) result_rotated[i] = 0.0;")
+    W("")
+    W("    const double rij  = ph.rij;")
+    W("    const double ikx  = ph.xyzik[0];")
+    W("    const double iky  = ph.xyzik[1];")
+    W("    const double ikz  = ph.xyzik[2];")
+    W("    const double klx  = ph.xzkl[0];")
+    W("    const double klz  = ph.xzkl[1];")
+    W("    const double PQy  = -iky;")
+    W("    const double PQy2 = PQy * PQy;")
+    W("")
+    W("    int iket = 0;")
+    if use_ket_simd:
+        W("    if (n_ket_prim >= 2) {")
+        W(f"      PhmdSimd v_out[{n_reps}] = {{}};")
+        W("      for (; iket + 2 <= n_ket_prim; iket += 4) {")
+        W("        const int rem = n_ket_prim - iket;")
+        W(f"        eval_ket_simd_{tag}(")
+        W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)")
+        W("                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),")
+        W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out);")
+        W("      }")
+        if active_reps == list(range(n_reps)):
+            W(f"      hsum_phmd_to_scalar_add(v_out, {n_reps}, nullptr, result_rotated);")
+        else:
+            rep_csv = ", ".join(str(r) for r in active_reps)
+            W(f"      static constexpr int kRepMap[{n_reps}] = {{{rep_csv}}};")
+            W(f"      hsum_phmd_to_scalar_add(v_out, {n_reps}, kRepMap, result_rotated);")
+        W("    }")
+
+    W("    for (; iket < n_ket_prim; ++iket) {")
+    W("      const auto& kp        = ket_prims[iket];")
+    W("      const double eta      = kp.zeta;")
+    W("      const double inv_eta  = kp.inv_zeta;")
+    W("      const double sigma_k  = 0.5 * inv_eta;")
+    W("      const double w        = kp.exj_over_zeta;")
+    W("      const double QCx      = w * klx;")
+    W("      const double QCz      = w * klz;")
+    W("      const double QDx      = QCx - klx;")
+    W("      const double QDz      = QCz - klz;")
+    W("      const double Qx       = ikx + QCx;")
+    W("      const double Qz       = ikz + QCz;")
+    W("      const double PQx      = -Qx;")
+    W("      const double PQxy2    = PQx * PQx + PQy2;")
+    W("      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;")
+    if hoisted:
+        W(f"      double k[{len(hoisted)}];")
+        for kt in hoisted:
+            idx = ket_mono_indices[kt]
+            expr = _ket_mono_build_expr_with(
+                kt, ket_mono_indices, lambda i: f"k[{i}]")
+            W(f"      k[{idx}] = {expr};")
+        k_arg = "k"
+    else:
+        k_arg = "nullptr"
+
+    W(f"      double h[{n_acc}] = {{}};")
+    W("      int ibra = 0;")
+    W("      if (n_bra_prim >= 2) {")
+    W(f"        PhmdSimd vh[{n_acc}] = {{}};")
+    W("        for (; ibra + 2 <= n_bra_prim; ibra += 4) {")
+    W("          const int rem = n_bra_prim - ibra;")
+    W(f"          eval_bra_simd_step_{tag}(")
+    W("              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)")
+    W("                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),")
+    W("              eta, Qz, PQxy2, ket_pf, rij, vh);")
+    W("        }")
+    W(f"        hsum_phmd_to_scalar_add(vh, {n_acc}, nullptr, h);")
+    W("      }")
+
+    W("      for (; ibra < n_bra_prim; ++ibra) {")
+    W("        const auto& bp        = bra_prims[ibra];")
+    W("        const double zeta     = bp.zeta;")
+    W("        const double inv_zeta = bp.inv_zeta;")
+    W("        const double sigma_b  = 0.5 * inv_zeta;")
+    W("        const double PAz      = bp.exj_over_zeta * rij;")
+    W("        const double PBz      = PAz - rij;")
+    W("        const double ze       = zeta + eta;")
+    W("        const double inv_ze   = 1.0 / ze;")
+    W("        const double rho      = zeta * eta * inv_ze;")
+    W("        const double inv_sqrtze = std::sqrt(inv_ze);")
+    W("        const double PQz      = PAz - Qz;")
+    W("        const double T        = rho * (PQxy2 + PQz*PQz);")
+    W(f"        double F[{L_total + 1}];")
+    W(f"        boys_func_maybe_lr(T, rho, {L_total}, F);")
+    W("        const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;")
+    if max_m >= 1:
+        W(f"        double rF[{max_m + 1}];")
+        W("        rF[0] = F[0];")
+        W("        { const double n2r = -2.0 * rho; double fac = n2r;")
+        W("          rF[1] = fac * F[1];")
+        for m in range(2, max_m + 1):
+            W(f"          fac *= n2r; rF[{m}] = fac * F[{m}];")
+        W("        }")
+    if max_j >= 2:
+        W(f"        double pqzp[{max_j + 1}];")
+        W("        pqzp[0] = 1.0; pqzp[1] = PQz;")
+        for j in range(2, max_j + 1):
+            W(f"        pqzp[{j}] = pqzp[{j-1}] * PQz;")
+    if nontriv_bra:
+        for bt in nontriv_bra:
+            i = bra_mono_index[bt]
+            W(f"        const double b{i} = {_bra_mono_cxx(bt)};")
+    mj_scale_name = {(m, j): f"s{m}{j}" for (m, j) in mj_pairs}
+    for (m, j) in mj_pairs:
+        parts = ["pf"]
+        parts.append("F[0]" if m == 0 else f"rF[{m}]")
+        if j == 1:
+            parts.append("PQz")
+        elif j >= 2:
+            parts.append(f"pqzp[{j}]")
+        W(f"        const double {mj_scale_name[(m, j)]} = {' * '.join(parts)};")
+    for key in acc_keys:
+        m, j, bt = key
+        scale = mj_scale_name[(m, j)]
+        hi = acc_index[key]
+        if not any(bt):
+            W(f"        h[{hi}] += {scale};")
+        else:
+            W(f"        h[{hi}] += {scale} * b{bra_mono_index[bt]};")
+    W("      }  // bra")
+    if use_ket_simd:
+        W(f"      stage2_eri_{tag}<double, false>(h, {k_arg}, result_rotated);")
+    else:
+        W(f"      stage2_eri_{tag}(h, {k_arg}, result_rotated);")
     W("    }  // ket")
 
-    # Cylindrical-symmetry copies: after the ket loop finishes, every
-    # non-representative component receives the same accumulated value as
-    # its representative. Doing the copy here (rather than inside the ket
-    # loop) avoids redundant writes and lets the compiler keep the
-    # representative in a register through the whole accumulation.
     copy_pairs = [(idx, rep) for idx, rep in sorted(representative_of.items())
                   if idx != rep]
     if copy_pairs:
         W("")
-        W("    // Cylindrical symmetry: components equivalent to a")
-        W("    // representative under the PH-rotated-frame x<->y bra swap")
-        W("    // (e.g. (p_x^A p_y^B|ss) = (p_y^A p_x^B|ss)) share the same")
-        W("    // expanded polynomial, so they pick up the representative's")
-        W("    // final value directly.")
         for idx, rep in copy_pairs:
             W(f"    result_rotated[{idx}] = result_rotated[{rep}];")
     W("}")
@@ -769,75 +839,308 @@ def gen_kernel_ph(la, lb, lc, ld):
 #       scale_norm_over_zeta.
 
 def gen_kernel_ph_pair_batched(la1, lb1, lc1, ld1, la2, lb2, lc2, ld2,
-                               shift_on_bra=True):
-    """Emit a single C++ kernel computing both canonical quartets."""
-    name = (f"compute_eri_pair_{la1}{lb1}{lc1}{ld1}_"
-            f"{la2}{lb2}{lc2}{ld2}_ph")
-    if not shift_on_bra:
-        name += "_ket"
+                               shift_on_bra=True, slot=None):
+    """Emit a single AVX2-vectorized C++ kernel computing both quartets."""
+    if slot is not None:
+        ptag = f"{la1}{lb1}{lc1}{ld1}_s{slot}"
+        name = f"compute_eri_pair_{ptag}_ph"
+    else:
+        ptag = f"{la1}{lb1}{lc1}{ld1}_{la2}{lb2}{lc2}{ld2}" + ("" if shift_on_bra else "_ket")
+        name = f"compute_eri_pair_{ptag[:9]}_ph" + ("" if shift_on_bra else "_ket")
 
     plan1 = _build_ph_cse_plan(la1, lb1, lc1, ld1)
     plan2 = _build_ph_cse_plan(la2, lb2, lc2, ld2)
     L_total_max = max(plan1['L_total'], plan2['L_total'])
     max_m = max(plan1['max_m'], plan2['max_m'])
     max_j = max(plan1['max_j'], plan2['max_j'])
+    n_acc1 = len(plan1['acc_keys'])
+    n_acc2 = len(plan2['acc_keys'])
 
-    # Union the bra monomials across both plans so we emit each one
-    # exactly once. Each plan has its own (m,j) scale set; we emit the
-    # union so each scale is computed once and reused.
     union_bra_tuples = sorted(set(plan1['nontriv_bra']) | set(plan2['nontriv_bra']))
     union_bra_index = {bt: i for i, bt in enumerate(union_bra_tuples)}
-    union_mj = sorted(set(plan1['mj_pairs']) | set(plan2['mj_pairs']))
 
-    # Union of ket monomials: every plan can pick its own from the same
-    # pool. Hoisted variables k0..kK-1.
     union_ket_tuples = sorted(set(plan1['hoisted']) | set(plan2['hoisted']),
                               key=lambda t: (sum(t), t))
     union_ket_index = {kt: i for i, kt in enumerate(union_ket_tuples)}
 
+    rep_terms_1 = _collect_stage2_rep_terms(
+        plan1, union_ket_index, lambda i: f"h1[{i}]", lambda i: f"k[{i}]")
+    rep_terms_2 = _collect_stage2_rep_terms(
+        plan2, union_ket_index, lambda i: f"h2[{i}]", lambda i: f"k[{i}]")
+    active_reps_1 = [idx for idx, _ in rep_terms_1]
+    active_reps_2 = [idx for idx, _ in rep_terms_2]
+    n_reps_1 = len(active_reps_1)
+    n_reps_2 = len(active_reps_2)
+    use_ket_simd = (n_reps_1 > 0 and n_reps_2 > 0 and (n_reps_1 + n_reps_2) <= 220)
+    pair_s2_qual = "static inline" if (n_reps_1 + n_reps_2) <= 128 else "static"
+    pair_bra_qual = "static inline" if (n_acc1 + n_acc2) <= 64 else "static"
+
     lines = []
     W = lines.append
 
-    W(f"// Batched ({la1}{lb1}|{lc1}{ld1}) + ({la2}{lb2}|{lc2}{ld2}) PH+MD kernel.")
+    W(f"// Batched ({la1}{lb1}|{lc1}{ld1}) + ({la2}{lb2}|{lc2}{ld2}) PH+MD kernel (AVX2 SIMD).")
     W(f"//   {plan1['neri']} + {plan2['neri']} integrals; shared Boys depth "
       f"L_total={L_total_max}.")
-    W(f"//   {len(plan1['acc_keys'])} + {len(plan2['acc_keys'])} accumulators.")
+    W(f"//   {n_acc1} + {n_acc2} accumulators.")
+
+    if use_ket_simd:
+        W("template <typename Real, bool CompactOut>")
+        W(f"{pair_s2_qual} void stage2_pair_{ptag}(")
+        W("    const Real* __restrict__ h1, const Real* __restrict__ h2,")
+        W("    const Real* __restrict__ k,")
+        W("    Real* __restrict__ out1, Real* __restrict__ out2)")
+    else:
+        W(f"{pair_s2_qual} void stage2_pair_{ptag}(")
+        W("    const double* __restrict__ h1, const double* __restrict__ h2,")
+        W("    const double* __restrict__ k,")
+        W("    double* __restrict__ out1, double* __restrict__ out2)")
+    W("{")
+    W("    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;")
+    for r_slot, (idx, terms) in enumerate(rep_terms_1):
+        prefix = f"    out1[CompactOut ? {r_slot} : {idx}] += " if use_ket_simd else f"    out1[{idx}] += "
+        _emit_packed_accum_lines(W, prefix, terms)
+    for r_slot, (idx, terms) in enumerate(rep_terms_2):
+        prefix = f"    out2[CompactOut ? {r_slot} : {idx}] += " if use_ket_simd else f"    out2[{idx}] += "
+        _emit_packed_accum_lines(W, prefix, terms)
+    W("}")
+    W("")
+
+    mj_scale_name_1 = {(m, j): f"s1_{m}{j}" for (m, j) in plan1['mj_pairs']}
+    mj_scale_name_2 = {(m, j): f"s2_{m}{j}" for (m, j) in plan2['mj_pairs']}
+
+    if use_ket_simd:
+        W(f"static inline void eval_ket_simd_pair_{ptag}(")
+        if shift_on_bra:
+            W("    const PhmdSimdPairD& kp,")
+            W("    const PrimPairD* __restrict__ bra_prims_1,")
+            W("    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,")
+        else:
+            W("    const PhmdSimdPairD& kp, PhmdSimd ket_sn2,")
+            W("    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,")
+        W("    double rij, double ikx, double ikz, double klx, double klz,")
+        W("    double PQy_s, double PQy2_s,")
+        W("    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)")
+        W("{")
+        W("    (void)PQy_s;")
+        W("    const PhmdSimd eta     = kp.zeta;")
+        W("    const PhmdSimd inv_eta = kp.inv_zeta;")
+        W("    const PhmdSimd sigma_k = 0.5 * inv_eta;")
+        W("    const PhmdSimd w       = kp.exj_over_zeta;")
+        W("    const PhmdSimd QCx     = w * klx;")
+        W("    const PhmdSimd QCz     = w * klz;")
+        W("    const PhmdSimd QDx     = QCx - klx;")
+        W("    const PhmdSimd QDz     = QCz - klz;")
+        W("    const PhmdSimd Qx      = ikx + QCx;")
+        W("    const PhmdSimd Qz      = ikz + QCz;")
+        W("    const PhmdSimd PQx     = -Qx;")
+        W("    const PhmdSimd PQy     = phmd_broadcast(PQy_s);")
+        W("    const PhmdSimd PQxy2   = PQx * PQx + PQy2_s;")
+        if shift_on_bra:
+            W("    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;")
+        else:
+            W("    const PhmdSimd ket_pf_1 = kTwoPi52 * kp.scale_norm_over_zeta;")
+            W("    const PhmdSimd ket_pf_2 = kTwoPi52 * ket_sn2;")
+        if union_ket_tuples:
+            W(f"    PhmdSimd k[{len(union_ket_tuples)}];")
+            for kt in union_ket_tuples:
+                idx = union_ket_index[kt]
+                expr = _ket_mono_build_expr_with(kt, union_ket_index, lambda i: f"k[{i}]")
+                W(f"    k[{idx}] = {expr};")
+            k_arg = "k"
+        else:
+            k_arg = "nullptr"
+        W(f"    PhmdSimd h1[{n_acc1}] = {{}};")
+        W(f"    PhmdSimd h2[{n_acc2}] = {{}};")
+        W("    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {")
+        W("      const auto& bp        = " + ("bra_prims_1[ibra];" if shift_on_bra else "bra_prims[ibra];"))
+        W("      const double zeta     = bp.zeta;")
+        W("      const double inv_zeta = bp.inv_zeta;")
+        W("      const double sigma_b  = 0.5 * inv_zeta;")
+        W("      const double PAz      = bp.exj_over_zeta * rij;")
+        W("      const double PBz      = PAz - rij;")
+        W("      const PhmdSimd ze         = zeta + eta;")
+        W("      const PhmdSimd inv_ze     = 1.0 / ze;")
+        W("      const PhmdSimd rho        = (zeta * eta) * inv_ze;")
+        W("      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);")
+        W("      const PhmdSimd PQz        = PAz - Qz;")
+        W("      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);")
+        W(f"      PhmdSimd F[{L_total_max + 1}];")
+        W(f"      boys_func_maybe_lr_phmd(T, rho, {L_total_max}, F);")
+        if shift_on_bra:
+            W("      const PhmdSimd pf_1 = (ket_pf * bra_prims_1[ibra].scale_norm_over_zeta) * inv_sqrtze;")
+            W("      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;")
+        else:
+            W("      const PhmdSimd pf_1 = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;")
+            W("      const PhmdSimd pf_2 = (ket_pf_2 * bp.scale_norm_over_zeta) * inv_sqrtze;")
+        if max_m >= 1:
+            W(f"      PhmdSimd rF[{max_m + 1}];")
+            W("      rF[0] = F[0];")
+            W("      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;")
+            W("        rF[1] = fac * F[1];")
+            for m in range(2, max_m + 1):
+                W(f"        fac *= n2r; rF[{m}] = fac * F[{m}];")
+            W("      }")
+        if max_j >= 2:
+            W(f"      PhmdSimd pqzp[{max_j + 1}];")
+            W("      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;")
+            for j in range(2, max_j + 1):
+                W(f"      pqzp[{j}] = pqzp[{j-1}] * PQz;")
+        for bt in union_bra_tuples:
+            i = union_bra_index[bt]
+            W(f"      const double b{i} = {_bra_mono_cxx(bt)};")
+        for (m, j) in plan1['mj_pairs']:
+            parts = ["pf_1", "F[0]" if m == 0 else f"rF[{m}]"]
+            if j == 1: parts.append("PQz")
+            elif j >= 2: parts.append(f"pqzp[{j}]")
+            W(f"      const PhmdSimd {mj_scale_name_1[(m, j)]} = {' * '.join(parts)};")
+        for (m, j) in plan2['mj_pairs']:
+            parts = ["pf_2", "F[0]" if m == 0 else f"rF[{m}]"]
+            if j == 1: parts.append("PQz")
+            elif j >= 2: parts.append(f"pqzp[{j}]")
+            W(f"      const PhmdSimd {mj_scale_name_2[(m, j)]} = {' * '.join(parts)};")
+        for key in plan1['acc_keys']:
+            m, j, bt = key
+            sc = mj_scale_name_1[(m, j)]
+            hi = plan1['acc_index'][key]
+            W(f"      h1[{hi}] += {sc};" if not any(bt) else f"      h1[{hi}] += {sc} * b{union_bra_index[bt]};")
+        for key in plan2['acc_keys']:
+            m, j, bt = key
+            sc = mj_scale_name_2[(m, j)]
+            hi = plan2['acc_index'][key]
+            W(f"      h2[{hi}] += {sc};" if not any(bt) else f"      h2[{hi}] += {sc} * b{union_bra_index[bt]};")
+        W("    }")
+        W(f"    stage2_pair_{ptag}<PhmdSimd, true>(h1, h2, {k_arg}, out1, out2);")
+        W("}")
+        W("")
+
+    # 4-lane inner ibra-SIMD step helper for pair kernels.
+    W(f"{pair_bra_qual} void eval_bra_simd_pair_{ptag}(")
+    if shift_on_bra:
+        W("    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,")
+        W("    double eta, double Qz, double PQxy2, double ket_pf, double rij,")
+    else:
+        W("    const PhmdSimdPairD& bp,")
+        W("    double eta, double Qz, double PQxy2, double ket_pf_1, double ket_pf_2, double rij,")
+    W("    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)")
+    W("{")
+    W("    const PhmdSimd zeta       = bp.zeta;")
+    W("    const PhmdSimd inv_zeta   = bp.inv_zeta;")
+    W("    const PhmdSimd sigma_b    = 0.5 * inv_zeta;")
+    W("    const PhmdSimd PAz        = bp.exj_over_zeta * rij;")
+    W("    const PhmdSimd PBz        = PAz - rij;")
+    W("    const PhmdSimd ze         = zeta + eta;")
+    W("    const PhmdSimd inv_ze     = 1.0 / ze;")
+    W("    const PhmdSimd rho        = (zeta * eta) * inv_ze;")
+    W("    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);")
+    W("    const PhmdSimd PQz        = PAz - Qz;")
+    W("    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);")
+    W(f"    PhmdSimd F[{L_total_max + 1}];")
+    W(f"    boys_func_maybe_lr_phmd(T, rho, {L_total_max}, F);")
+    if shift_on_bra:
+        W("    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;")
+        W("    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;")
+    else:
+        W("    const PhmdSimd pf_1 = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;")
+        W("    const PhmdSimd pf_2 = (ket_pf_2 * bp.scale_norm_over_zeta) * inv_sqrtze;")
+    if max_m >= 1:
+        W(f"    PhmdSimd rF[{max_m + 1}];")
+        W("    rF[0] = F[0];")
+        W("    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;")
+        W("      rF[1] = fac * F[1];")
+        for m in range(2, max_m + 1):
+            W(f"      fac *= n2r; rF[{m}] = fac * F[{m}];")
+        W("    }")
+    if max_j >= 2:
+        W(f"    PhmdSimd pqzp[{max_j + 1}];")
+        W("    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;")
+        for j in range(2, max_j + 1):
+            W(f"    pqzp[{j}] = pqzp[{j-1}] * PQz;")
+    for bt in union_bra_tuples:
+        i = union_bra_index[bt]
+        W(f"    const PhmdSimd b{i} = {_bra_mono_cxx(bt)};")
+    for (m, j) in plan1['mj_pairs']:
+        parts = ["pf_1", "F[0]" if m == 0 else f"rF[{m}]"]
+        if j == 1: parts.append("PQz")
+        elif j >= 2: parts.append(f"pqzp[{j}]")
+        W(f"    const PhmdSimd {mj_scale_name_1[(m, j)]} = {' * '.join(parts)};")
+    for (m, j) in plan2['mj_pairs']:
+        parts = ["pf_2", "F[0]" if m == 0 else f"rF[{m}]"]
+        if j == 1: parts.append("PQz")
+        elif j >= 2: parts.append(f"pqzp[{j}]")
+        W(f"    const PhmdSimd {mj_scale_name_2[(m, j)]} = {' * '.join(parts)};")
+    for key in plan1['acc_keys']:
+        m, j, bt = key
+        sc = mj_scale_name_1[(m, j)]
+        hi = plan1['acc_index'][key]
+        W(f"    vh1[{hi}] += {sc};" if not any(bt) else f"    vh1[{hi}] += {sc} * b{union_bra_index[bt]};")
+    for key in plan2['acc_keys']:
+        m, j, bt = key
+        sc = mj_scale_name_2[(m, j)]
+        hi = plan2['acc_index'][key]
+        W(f"    vh2[{hi}] += {sc};" if not any(bt) else f"    vh2[{hi}] += {sc} * b{union_bra_index[bt]};")
+    W("}")
+    W("")
+
     W(f"void {name}(")
     if shift_on_bra:
-        W(f"    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, "
-          f"int n_bra_prim,")
-        W(f"    const PrimPairD* ket_prims, int n_ket_prim,")
+        W("    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,")
+        W("    const PrimPairD* ket_prims, int n_ket_prim,")
     else:
-        W(f"    const PrimPairD* bra_prims, int n_bra_prim,")
-        W(f"    const PrimPairD* ket_prims_1, const PrimPairD* ket_prims_2, "
-          f"int n_ket_prim,")
-    W(f"    const PhRotation& ph,")
-    W(f"    double* __restrict__ result_rotated_1,")
-    W(f"    double* __restrict__ result_rotated_2)")
+        W("    const PrimPairD* bra_prims, int n_bra_prim,")
+        W("    const PrimPairD* ket_prims_1, const PrimPairD* ket_prims_2, int n_ket_prim,")
+    W("    const PhRotation& ph,")
+    W("    double* __restrict__ result_rotated_1,")
+    W("    double* __restrict__ result_rotated_2)")
     W("{")
     W(f"    for (int i = 0; i < {plan1['neri']}; ++i) result_rotated_1[i] = 0.0;")
     W(f"    for (int i = 0; i < {plan2['neri']}; ++i) result_rotated_2[i] = 0.0;")
     W("")
-    W("    const double rij = ph.rij;")
-    W("    const double ikx = ph.xyzik[0];")
-    W("    const double iky = ph.xyzik[1];")
-    W("    const double ikz = ph.xyzik[2];")
-    W("    const double klx = ph.xzkl[0];")
-    W("    const double klz = ph.xzkl[1];")
+    W("    const double rij  = ph.rij;")
+    W("    const double ikx  = ph.xyzik[0];")
+    W("    const double iky  = ph.xyzik[1];")
+    W("    const double ikz  = ph.xyzik[2];")
+    W("    const double klx  = ph.xzkl[0];")
+    W("    const double klz  = ph.xzkl[1];")
     W("    const double PQy  = -iky;")
     W("    const double PQy2 = PQy * PQy;")
     W("")
 
-    # Outer ket loop. When shifting on the ket side, each plan picks its
-    # own ket primitive (different scale_norm_over_zeta), but exponent-
-    # derived scalars (eta, sigma_k, QCx, QCz, ...) are identical between
-    # the two plans because the exponents are the same.
-    W("    for (int iket = 0; iket < n_ket_prim; ++iket) {")
-    if shift_on_bra:
-        W("      const auto& kp        = ket_prims[iket];")
-    else:
-        W("      const auto& kp        = ket_prims_1[iket];  "
-          "// exponent-derived scalars are identical to ket_prims_2")
+    W("    int iket = 0;")
+    if use_ket_simd:
+        W("    if (n_ket_prim >= 2) {")
+        W(f"      PhmdSimd v_out1[{n_reps_1}] = {{}};")
+        W(f"      PhmdSimd v_out2[{n_reps_2}] = {{}};")
+        W("      for (; iket + 2 <= n_ket_prim; iket += 4) {")
+        W("        const int rem = n_ket_prim - iket;")
+        if shift_on_bra:
+            W(f"        eval_ket_simd_pair_{ptag}(")
+            W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)")
+            W("                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),")
+            W("            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out1, v_out2);")
+        else:
+            W(f"        eval_ket_simd_pair_{ptag}(")
+            W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_1 + iket)")
+            W("                     : load_prim_pair_d_phmd_tail(ket_prims_1 + iket, rem),")
+            W("            rem >= 4 ? load_scale_norm_phmd4(ket_prims_2 + iket)")
+            W("                     : load_scale_norm_phmd_tail(ket_prims_2 + iket, rem),")
+            W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out1, v_out2);")
+        W("      }")
+        if active_reps_1 == list(range(n_reps_1)):
+            W(f"      hsum_phmd_to_scalar_add(v_out1, {n_reps_1}, nullptr, result_rotated_1);")
+        else:
+            csv1 = ", ".join(str(r) for r in active_reps_1)
+            W(f"      static constexpr int kRepMap1[{n_reps_1}] = {{{csv1}}};")
+            W(f"      hsum_phmd_to_scalar_add(v_out1, {n_reps_1}, kRepMap1, result_rotated_1);")
+        if active_reps_2 == list(range(n_reps_2)):
+            W(f"      hsum_phmd_to_scalar_add(v_out2, {n_reps_2}, nullptr, result_rotated_2);")
+        else:
+            csv2 = ", ".join(str(r) for r in active_reps_2)
+            W(f"      static constexpr int kRepMap2[{n_reps_2}] = {{{csv2}}};")
+            W(f"      hsum_phmd_to_scalar_add(v_out2, {n_reps_2}, kRepMap2, result_rotated_2);")
+        W("    }")
+
+    W("    for (; iket < n_ket_prim; ++iket) {")
+    W("      const auto& kp        = " + ("ket_prims[iket];" if shift_on_bra else "ket_prims_1[iket];"))
     W("      const double eta      = kp.zeta;")
     W("      const double inv_eta  = kp.inv_zeta;")
     W("      const double sigma_k  = 0.5 * inv_eta;")
@@ -853,46 +1156,46 @@ def gen_kernel_ph_pair_batched(la1, lb1, lc1, ld1, la2, lb2, lc2, ld2,
     if shift_on_bra:
         W("      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;")
     else:
-        W("      const double ket_pf_1 = kTwoPi52 * "
-          "ket_prims_1[iket].scale_norm_over_zeta;")
-        W("      const double ket_pf_2 = kTwoPi52 * "
-          "ket_prims_2[iket].scale_norm_over_zeta;")
-    W("")
+        W("      const double ket_pf_1 = kTwoPi52 * ket_prims_1[iket].scale_norm_over_zeta;")
+        W("      const double ket_pf_2 = kTwoPi52 * ket_prims_2[iket].scale_norm_over_zeta;")
 
     if union_ket_tuples:
-        W(f"      // Shared ket monomials k{{0..{len(union_ket_tuples)-1}}}.")
+        W(f"      double k[{len(union_ket_tuples)}];")
         for kt in union_ket_tuples:
             idx = union_ket_index[kt]
-            expr = _ket_mono_build_expr(kt, union_ket_index)
-            W(f"      const double k{idx} = {expr};  // {_ket_mono_cxx(kt)}")
-        W("")
-
-    # Two sets of accumulators: h1_* for plan1, h2_* for plan2.
-    W(f"      // Quartet-1 accumulators h1{{0..{len(plan1['acc_keys'])-1}}}.")
-    for key in plan1['acc_keys']:
-        i = plan1['acc_index'][key]
-        m, j, bt = key
-        mono = _bra_mono_cxx(bt) if any(bt) else "1"
-        W(f"      double h1_{i} = 0.0;  // (m={m}, j={j}, {mono})")
-    W(f"      // Quartet-2 accumulators h2{{0..{len(plan2['acc_keys'])-1}}}.")
-    for key in plan2['acc_keys']:
-        i = plan2['acc_index'][key]
-        m, j, bt = key
-        mono = _bra_mono_cxx(bt) if any(bt) else "1"
-        W(f"      double h2_{i} = 0.0;  // (m={m}, j={j}, {mono})")
-    W("")
-
-    # Inner bra loop (shared scalars + Boys; per-plan pf and accumulator
-    # updates). Exponent-derived scalars (zeta, inv_zeta, sigma_b, PAz,
-    # PBz, ze, rho, T, F[m]) are identical between bra_prims_1 and
-    # bra_prims_2 because the exponents are the same; only
-    # scale_norm_over_zeta differs.
-    W("      for (int ibra = 0; ibra < n_bra_prim; ++ibra) {")
-    if shift_on_bra:
-        W("        const auto& bp        = bra_prims_1[ibra];  "
-          "// exponent-derived scalars are identical to bra_prims_2")
+            expr = _ket_mono_build_expr_with(kt, union_ket_index, lambda i: f"k[{i}]")
+            W(f"      k[{idx}] = {expr};")
+        k_arg = "k"
     else:
-        W("        const auto& bp        = bra_prims[ibra];")
+        k_arg = "nullptr"
+
+    W(f"      double h1[{n_acc1}] = {{}};")
+    W(f"      double h2[{n_acc2}] = {{}};")
+    W("      int ibra = 0;")
+    W("      if (n_bra_prim >= 2) {")
+    W(f"        PhmdSimd vh1[{n_acc1}] = {{}};")
+    W(f"        PhmdSimd vh2[{n_acc2}] = {{}};")
+    W("        for (; ibra + 2 <= n_bra_prim; ibra += 4) {")
+    W("          const int rem = n_bra_prim - ibra;")
+    if shift_on_bra:
+        W(f"          eval_bra_simd_pair_{ptag}(")
+        W("              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)")
+        W("                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),")
+        W("              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)")
+        W("                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),")
+        W("              eta, Qz, PQxy2, ket_pf, rij, vh1, vh2);")
+    else:
+        W(f"          eval_bra_simd_pair_{ptag}(")
+        W("              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)")
+        W("                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),")
+        W("              eta, Qz, PQxy2, ket_pf_1, ket_pf_2, rij, vh1, vh2);")
+    W("        }")
+    W(f"        hsum_phmd_to_scalar_add(vh1, {n_acc1}, nullptr, h1);")
+    W(f"        hsum_phmd_to_scalar_add(vh2, {n_acc2}, nullptr, h2);")
+    W("      }")
+
+    W("      for (; ibra < n_bra_prim; ++ibra) {")
+    W("        const auto& bp        = " + ("bra_prims_1[ibra];" if shift_on_bra else "bra_prims[ibra];"))
     W("        const double zeta     = bp.zeta;")
     W("        const double inv_zeta = bp.inv_zeta;")
     W("        const double sigma_b  = 0.5 * inv_zeta;")
@@ -903,25 +1206,16 @@ def gen_kernel_ph_pair_batched(la1, lb1, lc1, ld1, la2, lb2, lc2, ld2,
     W("        const double rho      = zeta * eta * inv_ze;")
     W("        const double inv_sqrtze = std::sqrt(inv_ze);")
     W("        const double PQz      = PAz - Qz;")
-    W("")
-    W("        const double T = rho * (PQxy2 + PQz*PQz);")
+    W("        const double T        = rho * (PQxy2 + PQz*PQz);")
     W(f"        double F[{L_total_max + 1}];")
     W(f"        boys_func_maybe_lr(T, rho, {L_total_max}, F);")
-    W("")
     if shift_on_bra:
-        W("        const double pf_1 = ket_pf * "
-          "bra_prims_1[ibra].scale_norm_over_zeta * inv_sqrtze;")
-        W("        const double pf_2 = ket_pf * "
-          "bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;")
+        W("        const double pf_1 = ket_pf * bra_prims_1[ibra].scale_norm_over_zeta * inv_sqrtze;")
+        W("        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;")
     else:
-        W("        const double pf_1 = ket_pf_1 * "
-          "bp.scale_norm_over_zeta * inv_sqrtze;")
-        W("        const double pf_2 = ket_pf_2 * "
-          "bp.scale_norm_over_zeta * inv_sqrtze;")
-    W("")
-
+        W("        const double pf_1 = ket_pf_1 * bp.scale_norm_over_zeta * inv_sqrtze;")
+        W("        const double pf_2 = ket_pf_2 * bp.scale_norm_over_zeta * inv_sqrtze;")
     if max_m >= 1:
-        W("        // Shared rF[m] = F[m] * (-2*rho)^m.")
         W(f"        double rF[{max_m + 1}];")
         W("        rF[0] = F[0];")
         W("        { const double n2r = -2.0 * rho; double fac = n2r;")
@@ -929,97 +1223,50 @@ def gen_kernel_ph_pair_batched(la1, lb1, lc1, ld1, la2, lb2, lc2, ld2,
         for m in range(2, max_m + 1):
             W(f"          fac *= n2r; rF[{m}] = fac * F[{m}];")
         W("        }")
-        W("")
-
     if max_j >= 2:
         W(f"        double pqzp[{max_j + 1}];")
         W("        pqzp[0] = 1.0; pqzp[1] = PQz;")
         for j in range(2, max_j + 1):
             W(f"        pqzp[{j}] = pqzp[{j-1}] * PQz;")
-        W("")
-
-    if union_bra_tuples:
-        W("        // Shared bra monomials.")
-        for bt in union_bra_tuples:
-            i = union_bra_index[bt]
-            W(f"        const double b{i} = {_bra_mono_cxx(bt)};")
-        W("")
-
-    # Per-plan (m, j) scales. The two plans have different pf so we keep
-    # them separate; rF[m] / PQz^j are shared.
-    mj_scale_name_1 = {(m, j): f"s1_{m}{j}" for (m, j) in plan1['mj_pairs']}
-    mj_scale_name_2 = {(m, j): f"s2_{m}{j}" for (m, j) in plan2['mj_pairs']}
-
-    W("        // Quartet-1 per-(m, j) scale = pf_1 * rF[m] * PQz^j.")
+    for bt in union_bra_tuples:
+        i = union_bra_index[bt]
+        W(f"        const double b{i} = {_bra_mono_cxx(bt)};")
     for (m, j) in plan1['mj_pairs']:
-        parts = ["pf_1"]
-        if m == 0:
-            parts.append("F[0]")
-        else:
-            parts.append(f"rF[{m}]")
-        if j == 1:
-            parts.append("PQz")
-        elif j >= 2:
-            parts.append(f"pqzp[{j}]")
+        parts = ["pf_1", "F[0]" if m == 0 else f"rF[{m}]"]
+        if j == 1: parts.append("PQz")
+        elif j >= 2: parts.append(f"pqzp[{j}]")
         W(f"        const double {mj_scale_name_1[(m, j)]} = {' * '.join(parts)};")
-    W("        // Quartet-2 per-(m, j) scale = pf_2 * rF[m] * PQz^j.")
     for (m, j) in plan2['mj_pairs']:
-        parts = ["pf_2"]
-        if m == 0:
-            parts.append("F[0]")
-        else:
-            parts.append(f"rF[{m}]")
-        if j == 1:
-            parts.append("PQz")
-        elif j >= 2:
-            parts.append(f"pqzp[{j}]")
+        parts = ["pf_2", "F[0]" if m == 0 else f"rF[{m}]"]
+        if j == 1: parts.append("PQz")
+        elif j >= 2: parts.append(f"pqzp[{j}]")
         W(f"        const double {mj_scale_name_2[(m, j)]} = {' * '.join(parts)};")
-    W("")
-
-    # Accumulator updates for plan1
     for key in plan1['acc_keys']:
         m, j, bt = key
-        scale = mj_scale_name_1[(m, j)]
-        h = f"h1_{plan1['acc_index'][key]}"
-        if not any(bt):
-            W(f"        {h} += {scale};")
-        else:
-            W(f"        {h} += {scale} * b{union_bra_index[bt]};")
-    # Accumulator updates for plan2
+        sc = mj_scale_name_1[(m, j)]
+        hi = plan1['acc_index'][key]
+        W(f"        h1[{hi}] += {sc};" if not any(bt) else f"        h1[{hi}] += {sc} * b{union_bra_index[bt]};")
     for key in plan2['acc_keys']:
         m, j, bt = key
-        scale = mj_scale_name_2[(m, j)]
-        h = f"h2_{plan2['acc_index'][key]}"
-        if not any(bt):
-            W(f"        {h} += {scale};")
-        else:
-            W(f"        {h} += {scale} * b{union_bra_index[bt]};")
-
+        sc = mj_scale_name_2[(m, j)]
+        hi = plan2['acc_index'][key]
+        W(f"        h2[{hi}] += {sc};" if not any(bt) else f"        h2[{hi}] += {sc} * b{union_bra_index[bt]};")
     W("      }  // bra")
-    W("")
 
-    # Stage-2 result assembly. We render two passes through
-    # _render_stage2_for_plan, one for each plan, writing into
-    # result_rotated_1 and result_rotated_2 respectively.
-    _render_pair_stage2(W, plan1, "result_rotated_1", "h1_", union_ket_index)
-    _render_pair_stage2(W, plan2, "result_rotated_2", "h2_", union_ket_index)
-
+    if use_ket_simd:
+        W(f"      stage2_pair_{ptag}<double, false>(h1, h2, {k_arg}, result_rotated_1, result_rotated_2);")
+    else:
+        W(f"      stage2_pair_{ptag}(h1, h2, {k_arg}, result_rotated_1, result_rotated_2);")
     W("    }  // ket")
-    W("")
 
-    # Cylindrical-symmetry copies for plan1
-    copy1 = [(idx, rep)
-             for idx, rep in sorted(plan1['representative_of'].items())
-             if idx != rep]
+    copy1 = [(idx, rep) for idx, rep in sorted(plan1['representative_of'].items()) if idx != rep]
     if copy1:
-        W("    // Cylindrical symmetry copies for quartet 1.")
+        W("")
         for idx, rep in copy1:
             W(f"    result_rotated_1[{idx}] = result_rotated_1[{rep}];")
-    copy2 = [(idx, rep)
-             for idx, rep in sorted(plan2['representative_of'].items())
-             if idx != rep]
+    copy2 = [(idx, rep) for idx, rep in sorted(plan2['representative_of'].items()) if idx != rep]
     if copy2:
-        W("    // Cylindrical symmetry copies for quartet 2.")
+        W("")
         for idx, rep in copy2:
             W(f"    result_rotated_2[{idx}] = result_rotated_2[{rep}];")
     W("}")
@@ -1260,6 +1507,17 @@ def gen_kernel_ph_split_driver(plan, block_size):
         W(_split_signature(_split_block_name(la, lb, lc, ld, block)) + ";")
     W("")
 
+    tag = f"{la}{lb}{lc}{ld}"
+    n_acc = len(acc_keys)
+    W(f"static void eval_bra_simd_step_{tag}_split(")
+    W("    const PhmdSimdPairD& bp,")
+    W("    double eta, double Qz, double PQxy2, double ket_pf, double rij,")
+    W("    PhmdSimd* __restrict__ vh)")
+    W("{")
+    _emit_bra_simd_body_single(W, plan, indent="    ")
+    W("}")
+    W("")
+
     W(f"void compute_eri_{la}{lb}{lc}{ld}_ph(")
     W(f"    const PrimPairD* bra_prims, int n_bra_prim,")
     W(f"    const PrimPairD* ket_prims, int n_ket_prim,")
@@ -1311,8 +1569,20 @@ def gen_kernel_ph_split_driver(plan, block_size):
     W(f"      double h[{len(acc_keys)}] = {{}};")
     W(f"      // h[0..{len(acc_keys)-1}]: one per unique")
     W(f"      // (Boys order m, PQz^j, bra_monomial) triple.")
+    W("      int ibra = 0;")
+    W("      if (n_bra_prim >= 2) {")
+    W(f"        PhmdSimd vh[{n_acc}] = {{}};")
+    W("        for (; ibra + 2 <= n_bra_prim; ibra += 4) {")
+    W("          const int rem = n_bra_prim - ibra;")
+    W(f"          eval_bra_simd_step_{tag}_split(")
+    W("              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)")
+    W("                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),")
+    W("              eta, Qz, PQxy2, ket_pf, rij, vh);")
+    W("        }")
+    W(f"        hsum_phmd_to_scalar_add(vh, {n_acc}, nullptr, h);")
+    W("      }")
     W("")
-    W("      for (int ibra = 0; ibra < n_bra_prim; ++ibra) {")
+    W("      for (; ibra < n_bra_prim; ++ibra) {")
     W("        const auto& bp        = bra_prims[ibra];")
     W("        const double zeta     = bp.zeta;")
     W("        const double inv_zeta = bp.inv_zeta;")
@@ -1515,6 +1785,144 @@ PAIR_BATCH_TYPES_KET = [
 ]
 
 
+def build_pair_dedup_list():
+    """Return all symmetry-deduplicated (t1, slot, t2) PH+MD derivative pairs
+    for canonical t1 with L_total <= 8.
+
+    Matches the symmetry deduplication in compute_phmd_raised_lowered:
+      * slot >= 2 with (la == lc and lb == ld): mapped to slot - 2 by bra<->ket swap
+      * slot == 1 with la == lb: mapped to slot 0 by A<->B swap
+      * slot == 3 with lc == ld: mapped to slot 2 by C<->D swap
+    """
+    can_types = sorted([t for t in (ALL_TYPES + F_TYPES) if sum(t) <= 8],
+                       key=lambda x: (sum(x), x))
+    out = []
+    for t1 in can_types:
+        la, lb, lc, ld = t1
+        for slot in range(4):
+            if t1[slot] < 2:
+                continue
+            if slot >= 2 and la == lc and lb == ld:
+                continue
+            if slot == 1 and la == lb:
+                continue
+            if slot == 3 and lc == ld:
+                continue
+            t2 = list(t1)
+            t2[slot] -= 2
+            out.append((t1, slot, tuple(t2)))
+    return out
+
+
+def gen_pair_dispatch_header():
+    """Emit src/engine/generated/phmd_pair_dispatch.inc (included inside
+    namespace gtoint::engine of md_eri_simd.hpp)."""
+    pairs = build_pair_dedup_list()
+    lines = []
+    W = lines.append
+    W("// SPDX-License-Identifier: Apache-2.0")
+    W("")
+    W("// Auto-generated PH+MD batched (raised+lowered) pair declarations and")
+    W("// unified dispatcher (generated by tools/gen_eri_kernels.py).")
+    W("")
+    for t1, slot, _ in pairs:
+        tag = f"{t1[0]}{t1[1]}{t1[2]}{t1[3]}_s{slot}"
+        if slot < 2:
+            W(f"void compute_eri_pair_{tag}_ph("
+              "const PrimPairD*, const PrimPairD*, int, "
+              "const PrimPairD*, int, const PhRotation&, double*, double*);")
+        else:
+            W(f"void compute_eri_pair_{tag}_ph("
+              "const PrimPairD*, int, "
+              "const PrimPairD*, const PrimPairD*, int, const PhRotation&, double*, double*);")
+    W("")
+    W("inline constexpr int phmd_pair_key(int la1, int lb1, int lc1, int ld1, int slot) noexcept")
+    W("{")
+    W("    return ((((la1 * 4 + lb1) * 4 + lc1) * 4 + ld1) * 4) + slot;")
+    W("}")
+    W("")
+    W("inline bool phmd_has_pair_kernel(int la1, int lb1, int lc1, int ld1, int slot) noexcept")
+    W("{")
+    W("    if ((la1 | lb1 | lc1 | ld1 | slot) < 0 ||")
+    W("        la1 > 3 || lb1 > 3 || lc1 > 3 || ld1 > 3 || slot > 3) {")
+    W("        return false;")
+    W("    }")
+    W("    switch (phmd_pair_key(la1, lb1, lc1, ld1, slot)) {")
+    keys = [((((t1[0] * 4 + t1[1]) * 4 + t1[2]) * 4 + t1[3]) * 4 + slot)
+            for t1, slot, _ in pairs]
+    for i in range(0, len(keys), 8):
+        chunk = " ".join(f"case {k}:" for k in keys[i:i + 8])
+        W(f"      {chunk}")
+    W("        return true;")
+    W("      default:")
+    W("        return false;")
+    W("    }")
+    W("}")
+    W("")
+    W("inline void dispatch_kernel_d_ph_pair(")
+    W("    const PrimPairD* shifted1, const PrimPairD* shifted2, int n_shifted,")
+    W("    const PrimPairD* other, int n_other,")
+    W("    int la1, int lb1, int lc1, int ld1, int slot,")
+    W("    const PhRotation& ph,")
+    W("    double* out_raised, double* out_lowered)")
+    W("{")
+    W("    switch (phmd_pair_key(la1, lb1, lc1, ld1, slot)) {")
+    for t1, slot, _ in pairs:
+        k = ((((t1[0] * 4 + t1[1]) * 4 + t1[2]) * 4 + t1[3]) * 4 + slot)
+        fn = f"compute_eri_pair_{t1[0]}{t1[1]}{t1[2]}{t1[3]}_s{slot}_ph"
+        if slot < 2:
+            W(f"      case {k}: {fn}(shifted1, shifted2, n_shifted, other, n_other, ph, out_raised, out_lowered); break;")
+        else:
+            W(f"      case {k}: {fn}(other, n_other, shifted1, shifted2, n_shifted, ph, out_raised, out_lowered); break;")
+    W("      default: break;")
+    W("    }")
+    W("}")
+    W("")
+    return "\n".join(lines)
+
+
+def gen_pair_shard_files(out_dir, n_shards=16):
+    """Write phmd_pair_dispatch.inc and n_shards balanced translation units
+    md_d_kern_ph_pairs_00.cpp .. md_d_kern_ph_pairs_<N-1>.cpp."""
+    os.makedirs(out_dir, exist_ok=True)
+    written = []
+
+    inc_path = os.path.join(out_dir, "phmd_pair_dispatch.inc")
+    with open(inc_path, "w", encoding="utf-8") as f:
+        f.write(gen_pair_dispatch_header())
+    written.append(inc_path)
+
+    pairs = build_pair_dedup_list()
+    rendered = []
+    for t1, slot, t2 in pairs:
+        code = gen_kernel_ph_pair_batched(*t1, *t2, shift_on_bra=(slot < 2), slot=slot)
+        rendered.append((code.count("\n") + 1, code))
+
+    rem_lines = sum(nl for nl, _ in rendered)
+    idx = 0
+    n_items = len(rendered)
+    for shard in range(n_shards):
+        rem_shards = n_shards - shard
+        target = rem_lines / rem_shards if rem_shards > 0 else rem_lines
+        max_take = n_items - (rem_shards - 1)
+        body = [gen_ph_header()]
+        cur_lines = 0
+        while idx < max_take:
+            nl, code = rendered[idx]
+            if cur_lines > 0 and rem_shards > 1 and (cur_lines + nl > target * 1.15):
+                break
+            body.append(code)
+            body.append("")
+            cur_lines += nl
+            rem_lines -= nl
+            idx += 1
+        shard_path = os.path.join(out_dir, f"md_d_kern_ph_pairs_{shard:02d}.cpp")
+        with open(shard_path, "w", encoding="utf-8") as f:
+            f.write(wrap_translation_unit("\n".join(body)))
+        written.append(shard_path)
+    return written
+
+
 def _emit(mode):
     """Print the translation unit for `mode` (split mode writes files)."""
     if mode.startswith("d_kern_ph_L"):
@@ -1599,28 +2007,28 @@ def _emit(mode):
             shift_on_bra=shift_on_bra))
         print("")
 
+    elif mode == "pair_dispatch_header":
+        sys.stdout.write(gen_pair_dispatch_header())
+
+    elif mode == "d_kern_ph_pairs_split":
+        out_dir = sys.argv[2] if len(sys.argv) > 2 else "."
+        n_shards = int(sys.argv[3]) if len(sys.argv) > 3 else 16
+        for path in gen_pair_shard_files(out_dir, n_shards):
+            print(path)
+
     elif mode == "d_kern_ph_pairs":
-        # Emit all batched pair kernels for the canonical hot set:
-        #   - PAIR_BATCH_TYPES_BRA: shifted-bra raised+lowered pairs
-        #   - PAIR_BATCH_TYPES_KET: shifted-ket (center 2 or 3) pairs
+        # Emit all deduplicated batched pair kernels into stdout.
         print(gen_ph_header())
-        for (la, lb, lc, ld) in PAIR_BATCH_TYPES_BRA:
-            la1, lb1, lc1, ld1 = la + 1, lb, lc, ld
-            la2, lb2, lc2, ld2 = la - 1, lb, lc, ld
+        for t1, slot, t2 in build_pair_dedup_list():
             print(gen_kernel_ph_pair_batched(
-                la1, lb1, lc1, ld1, la2, lb2, lc2, ld2,
-                shift_on_bra=True))
-            print("")
-        for (la1, lb1, lc1, ld1, la2, lb2, lc2, ld2) in PAIR_BATCH_TYPES_KET:
-            print(gen_kernel_ph_pair_batched(
-                la1, lb1, lc1, ld1, la2, lb2, lc2, ld2,
-                shift_on_bra=False))
+                *t1, *t2, shift_on_bra=(slot < 2), slot=slot))
             print("")
 
     else:
         print(f"Unknown mode: {mode}", file=sys.stderr)
         print("Usage: gen_eri_kernels.py "
               "[d_kern_ph_L<N>|f_kern_ph_L<N>|f_kern_ph_L8_hot|d_kern_ph_pairs"
+              "|d_kern_ph_pairs_split [out_dir] [n_shards]|pair_dispatch_header"
               "|pair_<la1><lb1><lc1><ld1>_<la2><lb2><lc2><ld2>[_ket]"
               "|quartet_<la><lb><lc><ld>|quartet_<la><lb><lc><ld>_split [out_dir] [block_size]]",
               file=sys.stderr)
@@ -1632,8 +2040,10 @@ if __name__ == "__main__":
     import io
 
     mode = sys.argv[1] if len(sys.argv) > 1 else "d_kern_ph_L2"
-    if mode.startswith("quartet_") and mode.endswith("_split"):
-        _emit(mode)  # writes wrapped files, prints their paths
+    if (mode.startswith("quartet_") and mode.endswith("_split")) or mode in (
+        "d_kern_ph_pairs_split", "pair_dispatch_header"
+    ):
+        _emit(mode)
     else:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):

@@ -489,6 +489,7 @@ private:
     std::size_t max_nprim_ = 0;
     int max_l_ = 0;
     scalar_type precision_ = std::numeric_limits<scalar_type>::epsilon();
+    scalar_type ln_precision_ = -36.043653389117156;  // ln(DBL_EPSILON)
     scalar_type prescale_ = 1;
     ScreeningMethod screening_method_ = ScreeningMethod::Original;
     CartesianShellNormalization cartesian_normalization_ = CartesianShellNormalization::standard;

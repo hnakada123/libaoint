@@ -16,8 +16,10 @@ Generated files (paths relative to the repository root):
   src/engine/generated/md_f_kern_ph_L<3..7>.cpp     gen_eri_kernels.py f_kern_ph_L<N>
   src/engine/generated/md_f_kern_ph_L8_hot.cpp      gen_eri_kernels.py f_kern_ph_L8_hot
   src/engine/generated/md_f_kern_ph_3122.cpp        gen_eri_kernels.py quartet_3122
+  src/engine/generated/md_f_kern_ph_3131.cpp        gen_eri_kernels.py quartet_3131
   src/engine/generated/md_f_kern_ph_3222_split_*.cpp gen_eri_kernels.py quartet_3222_split DIR 128
-  src/engine/generated/md_d_kern_ph_pairs.cpp       gen_eri_kernels.py d_kern_ph_pairs
+  src/engine/generated/md_d_kern_ph_pairs_*.cpp     gen_eri_kernels.py d_kern_ph_pairs_split DIR 16
+  src/engine/generated/phmd_pair_dispatch.inc       gen_eri_kernels.py d_kern_ph_pairs_split DIR 16
   src/engine/generated/phmd_rotate_back_spd.cpp     gen_phmd_rotate_back_spd.py
   src/engine/boys_grid_cheb_data.inc                gen_chebyshev_boys_grid.py --economize
                                                       --order 6 --grid-step 0.25
@@ -45,8 +47,9 @@ KERNEL_MODES = (
     + [(f"f_kern_ph_L{n}", f"md_f_kern_ph_L{n}.cpp") for n in range(3, 8)]
     + [("f_kern_ph_L8_hot", "md_f_kern_ph_L8_hot.cpp"),
        ("quartet_3122", "md_f_kern_ph_3122.cpp"),
-       ("d_kern_ph_pairs", "md_d_kern_ph_pairs.cpp")]
+       ("quartet_3131", "md_f_kern_ph_3131.cpp")]
 )
+PAIR_SHARDS = 16
 SPLIT_QUARTET = "3222"
 SPLIT_BLOCK = 128
 BOYS_ARGS = ["--economize", "--order", "6", "--grid-step", "0.25"]
@@ -66,6 +69,13 @@ def gen_kernels(out_engine: Path) -> list[Path]:
         with open(gen / name, "w", encoding="utf-8") as f:
             run([PY, TOOLS / "gen_eri_kernels.py", mode], stdout=f)
         written.append(gen / name)
+    with tempfile.TemporaryDirectory() as pair_dir:
+        run([PY, TOOLS / "gen_eri_kernels.py", "d_kern_ph_pairs_split",
+             pair_dir, str(PAIR_SHARDS)], stdout=subprocess.DEVNULL)
+        for p in sorted(Path(pair_dir).iterdir()):
+            if p.suffix in (".cpp", ".inc"):
+                shutil.copy(p, gen / p.name)
+                written.append(gen / p.name)
     with tempfile.TemporaryDirectory() as split_dir:
         run([PY, TOOLS / "gen_eri_kernels.py", f"quartet_{SPLIT_QUARTET}_split",
              split_dir, str(SPLIT_BLOCK)], stdout=subprocess.DEVNULL)

@@ -141,20 +141,50 @@ void require_shiftable(int l, int deriv_order)
     }
 }
 
-// Copy of `shell` with every coefficient multiplied by exponent^(order/2):
-// the primitive set shared by all the shells that `order` centre derivatives
-// produce from it (their angular momentum is set by the caller).
-void make_weighted_shell(const md_eri::Shell& shell, int order, md_eri::Shell& out)
+// Copy of `shell` (whose coefficients already carry N(alpha, l, 0, 0))
+// shifted to angular momentum `new_l` for `order` (1 or 2) centre derivatives,
+// carrying N(alpha, new_l, 0, 0) * alpha^(order/2).
+void make_shifted_1e_shell(const md_eri::Shell& shell, int order, int new_l, md_eri::Shell& out)
 {
-    out.l = shell.l;
+    const int l = shell.l;
+    out.l = new_l;
     out.center = shell.center;
     out.is_sp = false;
     out.primitives.resize(shell.primitives.size());
-    for (std::size_t p = 0; p < shell.primitives.size(); ++p) {
-        const double exponent = shell.primitives[p].exponent;
-        const double weight = order == 1 ? std::sqrt(exponent) : exponent;
-        out.primitives[p].exponent = exponent;
-        out.primitives[p].coefficient = shell.primitives[p].coefficient * weight;
+    if (order == 1) {
+        if (new_l == l + 1) {
+            const double fac = 2.0 / std::sqrt(static_cast<double>(2 * l + 1));
+            for (std::size_t p = 0; p < shell.primitives.size(); ++p) {
+                const double a = shell.primitives[p].exponent;
+                out.primitives[p] = {a, shell.primitives[p].coefficient * (fac * a)};
+            }
+        } else {
+            const double fac = 0.5 * std::sqrt(static_cast<double>(2 * l - 1));
+            for (std::size_t p = 0; p < shell.primitives.size(); ++p) {
+                const double a = shell.primitives[p].exponent;
+                out.primitives[p] = {a, shell.primitives[p].coefficient * fac};
+            }
+        }
+        return;
+    }
+    // order == 2: new_l is l + 2, l, or l - 2
+    if (new_l == l + 2) {
+        const double fac = 4.0 / std::sqrt(static_cast<double>((2 * l + 1) * (2 * l + 3)));
+        for (std::size_t p = 0; p < shell.primitives.size(); ++p) {
+            const double a = shell.primitives[p].exponent;
+            out.primitives[p] = {a, shell.primitives[p].coefficient * (fac * a * a)};
+        }
+    } else if (new_l == l) {
+        for (std::size_t p = 0; p < shell.primitives.size(); ++p) {
+            const double a = shell.primitives[p].exponent;
+            out.primitives[p] = {a, shell.primitives[p].coefficient * a};
+        }
+    } else {
+        const double fac = 0.25 * std::sqrt(static_cast<double>((2 * l - 3) * (2 * l - 1)));
+        for (std::size_t p = 0; p < shell.primitives.size(); ++p) {
+            const double a = shell.primitives[p].exponent;
+            out.primitives[p] = {a, shell.primitives[p].coefficient * fac};
+        }
     }
 }
 
@@ -261,7 +291,6 @@ void compute_pair_deriv1(
     const ShiftTables& T = shift_tables();
     PairScratch& scr = pair_scratch();
     md_eri::Shell& w = scr.wa;
-    make_weighted_shell(sx, 1, w);
 
     double* dX = out + static_cast<std::size_t>(3 * X) * set;
     double* dY = out + static_cast<std::size_t>(3 * (1 - X)) * set;
@@ -269,7 +298,7 @@ void compute_pair_deriv1(
 
     for (int v = 0; v < 2; ++v) {
         if (v == kLowered && sx.l == 0) continue;
-        w.l = shifted_l(sx.l, v);
+        make_shifted_1e_shell(sx, 1, shifted_l(sx.l, v), w);
         const int nw = num_cart(w.l);
         const int nb_src = X == 0 ? nb : nw;
         scr.shifted.resize(static_cast<std::size_t>(X == 0 ? nw : na) * nb_src);
@@ -301,7 +330,6 @@ void compute_pair_deriv2(
     const ShiftTables& T = shift_tables();
     PairScratch& scr = pair_scratch();
     md_eri::Shell& w = scr.wa;
-    make_weighted_shell(sx, 2, w);
 
     auto shell_set = [&](int p, int q) {
         return out + static_cast<std::size_t>(tri(6, p, q)) * set;
@@ -317,7 +345,7 @@ void compute_pair_deriv2(
     // two shifts change l by +2, 0 or -2
     for (int delta = 2; delta >= -2; delta -= 2) {
         if (l + delta < 0) continue;
-        w.l = l + delta;
+        make_shifted_1e_shell(sx, 2, l + delta, w);
         const int nw = num_cart(w.l);
         const int nb_src = X == 0 ? nb : nw;
         scr.shifted.resize(static_cast<std::size_t>(X == 0 ? nw : na) * nb_src);
@@ -368,12 +396,11 @@ void compute_nuclear_deriv1(
     for (int X = 0; X < 2; ++X) {
         const md_eri::Shell& sx = X == 0 ? a : b;
         md_eri::Shell& w = scr.wa;
-        make_weighted_shell(sx, 1, w);
         double* dX = out + static_cast<std::size_t>(3 * X) * set;
 
         for (int v = 0; v < 2; ++v) {
             if (v == kLowered && sx.l == 0) continue;
-            w.l = shifted_l(sx.l, v);
+            make_shifted_1e_shell(sx, 1, shifted_l(sx.l, v), w);
             const int nw = num_cart(w.l);
             const int nb_src = X == 0 ? nb : nw;
             const std::size_t block = static_cast<std::size_t>(X == 0 ? nw : na) * nb_src;
@@ -435,11 +462,10 @@ void compute_nuclear_deriv2(
         const md_eri::Shell& sx = X == 0 ? a : b;
         const int l = sx.l;
         md_eri::Shell& w = scr.wa;
-        make_weighted_shell(sx, 2, w);
 
         for (int delta = 2; delta >= -2; delta -= 2) {
             if (l + delta < 0) continue;
-            w.l = l + delta;
+            make_shifted_1e_shell(sx, 2, l + delta, w);
             const int nw = num_cart(w.l);
             const int nb_src = X == 0 ? nb : nw;
             const std::size_t block = static_cast<std::size_t>(X == 0 ? nw : na) * nb_src;
@@ -471,14 +497,12 @@ void compute_nuclear_deriv2(
     // AB_c: one shift on each centre
     md_eri::Shell& wa = scr.wa;
     md_eri::Shell& wb = scr.wb;
-    make_weighted_shell(a, 1, wa);
-    make_weighted_shell(b, 1, wb);
     for (int va = 0; va < 2; ++va) {
         if (va == kLowered && a.l == 0) continue;
-        wa.l = shifted_l(a.l, va);
+        make_shifted_1e_shell(a, 1, shifted_l(a.l, va), wa);
         for (int vb = 0; vb < 2; ++vb) {
             if (vb == kLowered && b.l == 0) continue;
-            wb.l = shifted_l(b.l, vb);
+            make_shifted_1e_shell(b, 1, shifted_l(b.l, vb), wb);
             const int nwb = num_cart(wb.l);
             const std::size_t block = static_cast<std::size_t>(num_cart(wa.l)) * nwb;
             scr.shifted.resize(ncharges * block);
@@ -531,11 +555,10 @@ void compute_multipole_deriv1(
     for (int X = 0; X < 2; ++X) {
         const md_eri::Shell& sx = X == 0 ? a : b;
         md_eri::Shell& w = scr.wa;
-        make_weighted_shell(sx, 1, w);
 
         for (int v = 0; v < 2; ++v) {
             if (v == kLowered && sx.l == 0) continue;
-            w.l = shifted_l(sx.l, v);
+            make_shifted_1e_shell(sx, 1, shifted_l(sx.l, v), w);
             const int nw = num_cart(w.l);
             const int nb_src = X == 0 ? nb : nw;
             const std::size_t block = static_cast<std::size_t>(X == 0 ? nw : na) * nb_src;
@@ -579,11 +602,10 @@ void compute_multipole_deriv2(
         const md_eri::Shell& sx = X == 0 ? a : b;
         const int l = sx.l;
         md_eri::Shell& w = scr.wa;
-        make_weighted_shell(sx, 2, w);
 
         for (int delta = 2; delta >= -2; delta -= 2) {
             if (l + delta < 0) continue;
-            w.l = l + delta;
+            make_shifted_1e_shell(sx, 2, l + delta, w);
             const int nw = num_cart(w.l);
             const int nb_src = X == 0 ? nb : nw;
             const std::size_t block = static_cast<std::size_t>(X == 0 ? nw : na) * nb_src;
@@ -605,14 +627,12 @@ void compute_multipole_deriv2(
     // one shift on each centre
     md_eri::Shell& wa = scr.wa;
     md_eri::Shell& wb = scr.wb;
-    make_weighted_shell(a, 1, wa);
-    make_weighted_shell(b, 1, wb);
     for (int va = 0; va < 2; ++va) {
         if (va == kLowered && a.l == 0) continue;
-        wa.l = shifted_l(a.l, va);
+        make_shifted_1e_shell(a, 1, shifted_l(a.l, va), wa);
         for (int vb = 0; vb < 2; ++vb) {
             if (vb == kLowered && b.l == 0) continue;
-            wb.l = shifted_l(b.l, vb);
+            make_shifted_1e_shell(b, 1, shifted_l(b.l, vb), wb);
             const int nwb = num_cart(wb.l);
             const std::size_t block = static_cast<std::size_t>(num_cart(wa.l)) * nwb;
             scr.shifted.resize(nmom * block);
@@ -660,14 +680,12 @@ void compute_opvop(
 
     md_eri::Shell& wa = scr.wa;
     md_eri::Shell& wb = scr.wb;
-    make_weighted_shell(a, 1, wa);
-    make_weighted_shell(b, 1, wb);
     for (int va = 0; va < 2; ++va) {
         if (va == kLowered && a.l == 0) continue;
-        wa.l = shifted_l(a.l, va);
+        make_shifted_1e_shell(a, 1, shifted_l(a.l, va), wa);
         for (int vb = 0; vb < 2; ++vb) {
             if (vb == kLowered && b.l == 0) continue;
-            wb.l = shifted_l(b.l, vb);
+            make_shifted_1e_shell(b, 1, shifted_l(b.l, vb), wb);
             const int nwb = num_cart(wb.l);
             scr.shifted.resize(static_cast<std::size_t>(num_cart(wa.l)) * nwb);
             md_1e::compute_nuclear_attraction_sum(wa, wb, charges, ncharges, pot,
@@ -744,10 +762,12 @@ void compute_cartesian_pair(
                                                   out);
             break;
         case 1:
-            compute_nuclear_deriv1(a, b, charges, ncharges, params.potential, out);
+            require_shiftable(std::max(a.l, b.l), 1);
+            md_1e::compute_nuclear_deriv1_1pass(a, b, charges, ncharges, params.potential, out);
             break;
         default:
-            compute_nuclear_deriv2(a, b, charges, ncharges, params.potential, out);
+            require_shiftable(std::max(a.l, b.l), 2);
+            md_1e::compute_nuclear_deriv2_1pass(a, b, charges, ncharges, params.potential, out);
             break;
         }
         return;

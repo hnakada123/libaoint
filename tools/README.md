@@ -24,8 +24,9 @@ python3 tools/regenerate.py --only kernels|boys|rys
 | `src/engine/generated/md_f_kern_ph_L3..L7.cpp` | `gen_eri_kernels.py f_kern_ph_L<N>` |
 | `src/engine/generated/md_f_kern_ph_L8_hot.cpp` | `gen_eri_kernels.py f_kern_ph_L8_hot` |
 | `src/engine/generated/md_f_kern_ph_3122.cpp` | `gen_eri_kernels.py quartet_3122` |
+| `src/engine/generated/md_f_kern_ph_3131.cpp` | `gen_eri_kernels.py quartet_3131` |
 | `src/engine/generated/md_f_kern_ph_3222_split_*.cpp` | `gen_eri_kernels.py quartet_3222_split DIR 128` |
-| `src/engine/generated/md_d_kern_ph_pairs.cpp` | `gen_eri_kernels.py d_kern_ph_pairs` |
+| `src/engine/generated/md_d_kern_ph_pairs_*.cpp`, `phmd_pair_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_split DIR 16` |
 | `src/engine/generated/phmd_rotate_back_spd.cpp` | `gen_phmd_rotate_back_spd.py` |
 | `src/engine/boys_grid_cheb_data.inc` | `gen_chebyshev_boys_grid.py --economize --order 6 --grid-step 0.25` |
 | `src/engine/generated/rys_cheb_coeffs.cpp` | `rys/rys_chebyshev --codegen=cpp --Nmax=13 --Msub=154 --K=200` |

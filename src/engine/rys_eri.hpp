@@ -73,6 +73,8 @@ struct PrimitivePairData {
 struct PrimitivePairContraction {
     PrimitivePairData pair;
     double coef = 0.0;
+    double ex1 = 0.0;
+    double ex2 = 0.0;
 };
 
 // Fixed-order SP shell-pair primitive data.  The two shells of the pair are

@@ -6,9 +6,8 @@
 // ("nuclear attraction").
 //
 // The conventions are those of the ERI engine (eri_quartet.hpp):
-//   * md_eri::Shell coefficients are contraction coefficients WITHOUT the
-//     primitive normalization; the kernels multiply each primitive by its
-//     normalization constant;
+//   * md_eri::Shell coefficients already include the primitive x^l
+//     normalization N(alpha, l, 0, 0) (matching gtoint::Shell);
 //   * output is Cartesian, row-major out[ia * ncart(lb) + ib], Cartesian
 //     components in the standard (CCA) order, each component individually
 //     normalized.
@@ -93,5 +92,24 @@ void compute_nuclear_attraction_many(
     const Attenuation& v,
     double* out,
     std::size_t stride);
+
+// 1-pass nuclear-attraction first and second derivatives (shell centres A, B
+// and all point-charge centres C_c), sharing one Boys + Hermite R evaluation
+// per (primitive pair, 4-charge SIMD batch).
+void compute_nuclear_deriv1_1pass(
+    const Shell& a,
+    const Shell& b,
+    const PointCharge* charges,
+    std::size_t ncharges,
+    const Attenuation& v,
+    double* out);
+
+void compute_nuclear_deriv2_1pass(
+    const Shell& a,
+    const Shell& b,
+    const PointCharge* charges,
+    std::size_t ncharges,
+    const Attenuation& v,
+    double* out);
 
 }  // namespace gtoint::engine::md_1e
