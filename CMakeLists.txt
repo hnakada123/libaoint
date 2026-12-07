@@ -1,18 +1,43 @@
 cmake_minimum_required(VERSION 3.20)
-project(gtoint VERSION 0.1.0 LANGUAGES CXX)
+
+# Single source of truth for version: read from include/gtoint/config.h so
+# CMake, gtointConfigVersion.cmake, gtoint.pc, and C++ macros never drift.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/include/gtoint/config.h" _gtoint_config_h)
+string(REGEX MATCH "#define[ \t]+GTOINT_MAJOR_VERSION[ \t]+([0-9]+)" _ "${_gtoint_config_h}")
+set(_gtoint_ver_major "${CMAKE_MATCH_1}")
+string(REGEX MATCH "#define[ \t]+GTOINT_MINOR_VERSION[ \t]+([0-9]+)" _ "${_gtoint_config_h}")
+set(_gtoint_ver_minor "${CMAKE_MATCH_1}")
+string(REGEX MATCH "#define[ \t]+GTOINT_MICRO_VERSION[ \t]+([0-9]+)" _ "${_gtoint_config_h}")
+set(_gtoint_ver_micro "${CMAKE_MATCH_1}")
+string(REGEX MATCH "#define[ \t]+GTOINT_VERSION[ \t]+\"([^\"]+)\"" _ "${_gtoint_config_h}")
+set(_gtoint_ver_str "${CMAKE_MATCH_1}")
+set(_gtoint_ver_calc "${_gtoint_ver_major}.${_gtoint_ver_minor}.${_gtoint_ver_micro}")
+if(NOT _gtoint_ver_str STREQUAL _gtoint_ver_calc)
+  message(FATAL_ERROR
+    "gtoint: GTOINT_VERSION (${_gtoint_ver_str}) in include/gtoint/config.h "
+    "does not match ${_gtoint_ver_calc}")
+endif()
+
+project(gtoint VERSION "${_gtoint_ver_calc}" LANGUAGES CXX)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(GTOINT_IS_TOP_LEVEL ON)
+else()
+  set(GTOINT_IS_TOP_LEVEL OFF)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+if(GTOINT_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-option(GTOINT_NATIVE "Tune for the build machine (-march=native)" ON)
-option(GTOINT_BUILD_TESTS "Build the test programs" ON)
-option(GTOINT_BUILD_EXAMPLES "Build the examples" ON)
+option(GTOINT_NATIVE "Tune for the build machine (-march=native)" ${GTOINT_IS_TOP_LEVEL})
+option(GTOINT_BUILD_TESTS "Build the test programs" ${GTOINT_IS_TOP_LEVEL})
+option(GTOINT_BUILD_EXAMPLES "Build the examples" ${GTOINT_IS_TOP_LEVEL})
 option(GTOINT_BUILD_BENCHMARKS "Build the libint2 comparison benchmark (needs libint2)" OFF)
 option(BUILD_SHARED_LIBS "Build gtoint as a shared library" OFF)
 set(GTOINT_DATADIR "" CACHE PATH
@@ -141,6 +166,24 @@ install(FILES
   ${CMAKE_CURRENT_BINARY_DIR}/gtointConfig.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/gtointConfigVersion.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gtoint)
+
+if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+  set(GTOINT_PC_LIBDIR "${CMAKE_INSTALL_LIBDIR}")
+else()
+  set(GTOINT_PC_LIBDIR "\${exec_prefix}/${CMAKE_INSTALL_LIBDIR}")
+endif()
+if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+  set(GTOINT_PC_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}")
+else()
+  set(GTOINT_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+endif()
+set(GTOINT_PC_LIBS_PRIVATE "${CMAKE_THREAD_LIBS_INIT}")
+configure_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gtoint.pc.in
+  ${CMAKE_CURRENT_BINARY_DIR}/gtoint.pc
+  @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/gtoint.pc
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 # --------------------------------------------------------------------------
 # Tests and examples

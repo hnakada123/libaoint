@@ -2,7 +2,7 @@
 
 **対象実装:**
 [`tools/gen_eri_kernels.py`](../../tools/gen_eri_kernels.py)（PH+MD 生成カーネルの等価成分の検出と代表成分化）、
-[`tools/phmd_cse_prototype.py`](../../tools/phmd_cse_prototype.py)（成分ごとの多項式展開とアキュムレータ表）、
+[`tools/phmd_codegen/algebra.py`](../../tools/phmd_codegen/algebra.py)（成分ごとの多項式展開とアキュムレータ表）、
 [`src/engine/eri_quartet.cpp`](../../src/engine/eri_quartet.cpp)（Rys PH-direct バックエンドの代表成分表 `build_direct_rys_plan`、クラス数 `cyl_class_count`）
 
 関連ページ: [PH 回転 + MD](../html/phmd_method.html)、[Rys 求積法](../html/rys_method.html)、[シェルカルテット別ディスパッチ表](../html/eri_dispatch_matrix.html)
@@ -61,7 +61,7 @@ Ishimura–Nagase [1] は、quartet ごとに局所的に座標軸を回転さ�
 - $PA_x = PA_y = PB_x = PB_y = 0$ (ブラ中心 P は z 軸上)
 - $QC_y = QD_y = 0$ (C, D は x-z 平面上)
 
-gtoint では、この座標系を四重項ごとに `compute_ph_rotation`（`src/engine/eri_quartet.cpp`）が作る。
+gtoint では、この座標系を四重項ごとに `compute_ph_rotation`（`src/engine/ph_frame.hpp`）が作る。
 
 ### 1.3 既存文献での扱い
 
@@ -363,9 +363,9 @@ $$
 
 ### 5.1 検証手順
 
-等価クラスは以下の手順で検出・検証した。1–3 はジェネレータ自身（`tools/gen_eri_kernels.py` の `gen_kernel_ph`）が行う分類と同じ処理で、4 は分類の正しさを確かめるために別途行った検算である。
+等価クラスは以下の手順で検出・検証した。1–3 はジェネレータ自身（`tools/phmd_codegen/emit_cxx.py` の `gen_kernel_ph`）が行う分類と同じ処理で、4 は分類の正しさを確かめるために別途行った検算である。
 
-1. `build_accumulator_table(la, lb, lc, ld)`（`tools/phmd_cse_prototype.py`）で全 Cartesian 成分の polynomial 展開を生成
+1. `build_accumulator_table(la, lb, lc, ld)`（`tools/phmd_codegen/algebra.py`）で全 Cartesian 成分の polynomial 展開を生成
 2. $(-2)^m$ の因子を吸収した `reduced_groups[idx] = {acc_key: {ket_tuple: coef}}` 辞書を構成
 3. 辞書を deterministic に正規化ハッシュ (`_canonical_signature`) し、ハッシュが一致する成分を同一クラスに分類
 4. SymPy による fully expanded polynomial の比較で、同一クラスの成分が代数的に等価であることを検証
@@ -389,7 +389,7 @@ $$
 
 ### 6.1 コード生成戦略
 
-`tools/gen_eri_kernels.py` は各 quartet $(l_a, l_b, l_c, l_d)$ に対して次の構造のスカラーカーネルを生成する（`gen_kernel_ph`）:
+`tools/phmd_codegen/emit_cxx.py`（CLI 入口：`tools/gen_eri_kernels.py`）は各 quartet $(l_a, l_b, l_c, l_d)$ に対して次の構造のスカラーカーネルを生成する（`gen_kernel_ph`）:
 
 ```
 for iket in [0, n_ket_prim):
@@ -436,7 +436,7 @@ dict の反復順序に依存しないよう tuple sort する。`ket_factors` �
 - 代表成分のみ inner ループで更新
 - 非代表成分は 0 のままで ket ループを抜ける
 - 代表の最終値を非代表に代入
-- 回転戻し (global frame 復帰、`apply_phmd_rotation_back` / `apply_ph_rotation_back`) は全 $n_{\text{eri}}$ 成分を入力とするので、後続処理に変更不要
+- 回転戻し (global frame 復帰、`apply_ph_transform_to_modes`) は全 $n_{\text{eri}}$ 成分を入力とするので、後続処理に変更不要
 
 ジェネレータはこの代表成分化を、gtoint に同梱する PH+MD 生成カーネルのすべての生成モード（s/p/d の全型、選抜 f 型、raised/lowered 同時計算カーネル、17 ブロックに分割した (fd|dd) カーネル）で行う。ブラの一方が s 殻の型のように削減が生じない型では、コピーが出力されないだけである。
 
@@ -539,7 +539,7 @@ PH 回転後座標系の cylindrical symmetry により Cartesian ERI 成分の�
 - gtoint では PH+MD 生成カーネル（s/p/d と選抜 f）と f 四重項の Rys PH-direct バックエンドで利用している
 - g 以上では、1 プリミティブの分極関数に対して回転戻しのコストが利得を上回るため使っていない
 
-本対称性は既存の 8-fold ERI 対称性とは独立であり、PH 回転に固有な現象として公開文献では利用されていない。gtoint の [`tools/gen_eri_kernels.py`](../../tools/gen_eri_kernels.py) に実装されたコード生成ロジックが本対称性の機械的検出と活用を可能にし、同じ署名による分類が Rys PH-direct バックエンド（[`src/engine/eri_quartet.cpp`](../../src/engine/eri_quartet.cpp)）でも使われている。
+本対称性は既存の 8-fold ERI 対称性とは独立であり、PH 回転に固有な現象として公開文献では利用されていない。gtoint の [`tools/phmd_codegen/`](../../tools/phmd_codegen/emit_cxx.py)（CLI 入口：[`tools/gen_eri_kernels.py`](../../tools/gen_eri_kernels.py)）に実装されたコード生成ロジックが本対称性の機械的検出と活用を可能にし、同じ署名による分類が Rys PH-direct バックエンド（[`src/engine/rys_direct.cpp`](../../src/engine/rys_direct.cpp)）でも使われている。
 
 ---
 
@@ -557,18 +557,18 @@ PH 回転後座標系の cylindrical symmetry により Cartesian ERI 成分の�
 
 | 本稿の章節 | 対応ファイル・関数 |
 |---|---|
-| §1.2 PH-zero 条件 | `src/engine/eri_quartet.cpp` の `compute_ph_rotation` |
-| §2 (MD 再帰の記号展開) | `tools/phmd_cse_prototype.py` の `e1d_poly`（E 係数）、`r_poly_all`（Hermite vertex）、`build_accumulator_table` |
-| §3, §6.2 等価性検出 | `tools/gen_eri_kernels.py` の `gen_kernel_ph`（`_canonical_signature`） |
-| §4.3 独立クラス数 | `src/engine/eri_quartet.cpp` の `cyl_class_count` |
-| §6.1, §6.3 コード生成とコピー | `tools/gen_eri_kernels.py` の `gen_kernel_ph`、生成物は `src/engine/generated/md_*_kern_ph_*.cpp` |
-| §6.5 Rys PH-direct | `src/engine/eri_quartet.cpp` の `build_direct_rys_plan`、`expand_cyl_representatives`、`contract_rys_cart_from_pairs_full_direct_ph_cyl`、`select_ph_direct_rys_backend` |
+| §1.2 PH-zero 条件 | `src/engine/ph_frame.hpp` の `compute_ph_rotation` |
+| §2 (MD 再帰の記号展開) | `tools/phmd_codegen/algebra.py` の `e1d_poly`（E 係数）、`r_poly_all`（Hermite vertex）、`build_accumulator_table` |
+| §3, §6.2 等価性検出 | `tools/phmd_codegen/emit_cxx.py` の `gen_kernel_ph`（`_canonical_signature`） |
+| §4.3 独立クラス数 | `src/engine/rys_direct.cpp` の `cyl_class_count` |
+| §6.1, §6.3 コード生成とコピー | `tools/phmd_codegen/emit_cxx.py` の `gen_kernel_ph`、生成物は `src/engine/generated/md_*_kern_ph_*.cpp` |
+| §6.5 Rys PH-direct | `src/engine/rys_direct.cpp` および `src/engine/wigner_so3.cpp` |
 | §7 検証 | `tests/`（libint2 との比較、4 倍精度参照値との比較） |
 
 ## 付録 B. 再現手順
 
 ```bash
-# 生成カーネルの再生成（PH+MD カーネル・回転戻し・Boys 表）
+# 生成カーネルの再生成（PH+MD カーネル・Boys 表・Yukawa 表）
 python3 tools/regenerate.py
 # 同梱の生成ファイルと一致するかだけを確認する
 python3 tools/regenerate.py --check

@@ -60,7 +60,6 @@ int main() { __float128 x = 2; return sqrtq(x) > 1 ? 0 : 1; }
 unset(CMAKE_REQUIRED_LIBRARIES)
 if(GTOINT_HAVE_QUADMATH)
   add_executable(test_reference test_reference.cpp)
-  target_include_directories(test_reference PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(test_reference PRIVATE gtoint::gtoint quadmath)
   set_target_properties(test_reference PROPERTIES CXX_EXTENSIONS ON)
   add_test(NAME reference_quick COMMAND test_reference --quick)
@@ -75,7 +74,13 @@ endif()
 # system directories, so <libint2.hpp> is gtoint's even where the real
 # libint2 is installed.  The second run checks, in a process of its own, what
 # has to happen before the first Engine is made.
-add_executable(test_libint2_api test_libint2_api.cpp)
+set(GTOINT_LIBINT2_API_TEST_SOURCES
+  test_libint2_api.cpp
+  test_libint2_api_engine.cpp
+  test_libint2_api_utilities.cpp
+)
+
+add_executable(test_libint2_api ${GTOINT_LIBINT2_API_TEST_SOURCES})
 target_link_libraries(test_libint2_api PRIVATE gtoint::libint2_compat)
 if(TARGET Eigen3::Eigen)
   target_link_libraries(test_libint2_api PRIVATE Eigen3::Eigen)
@@ -92,7 +97,6 @@ if(Libint2_FOUND)
   if(GTOINT_HAVE_QUADMATH)
     # disagreements with libint2 are settled with test_reference's reference
     target_compile_definitions(test_vs_libint2 PRIVATE GTOINT_TEST_HAVE_QUADMATH)
-    target_include_directories(test_vs_libint2 PRIVATE ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(test_vs_libint2 PRIVATE quadmath)
     set_target_properties(test_vs_libint2 PROPERTIES CXX_EXTENSIONS ON)
   endif()
@@ -103,8 +107,8 @@ if(Libint2_FOUND)
   target_link_libraries(test_utilities_vs_libint2 PRIVATE gtoint::gtoint Libint2::cxx)
   add_test(NAME utilities_vs_libint2 COMMAND test_utilities_vs_libint2)
 
-  # The same source against the real libint2: nothing of gtoint is used.
-  add_executable(test_libint2_api_reference test_libint2_api.cpp)
+  # The same sources against the real libint2: nothing of gtoint is used.
+  add_executable(test_libint2_api_reference ${GTOINT_LIBINT2_API_TEST_SOURCES})
   target_link_libraries(test_libint2_api_reference PRIVATE Libint2::cxx)
   add_test(NAME libint2_api_reference COMMAND test_libint2_api_reference)
   add_test(NAME libint2_api_reference_gaussian_ordering

@@ -7,10 +7,10 @@
 
 #pragma once
 
-#include "atom.h"
-#include "basis.h"
-#include "chemistry/sto3g_atomic_density.h"
-#include "engine.h"
+#include "gtoint/atom.h"
+#include "gtoint/basis.h"
+#include "gtoint/chemistry/sto3g_atomic_density.h"
+#include "gtoint/engine.h"
 
 #include <Eigen/Dense>
 

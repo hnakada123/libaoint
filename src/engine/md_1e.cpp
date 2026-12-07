@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "md_1e.hpp"
-#include "eri_quartet.hpp"
 
 // Vec4d / Simd / load_simd / hsum and Boys evaluation. The Boys function is
 // read from the shared Chebyshev grid (F_0 .. F_15); one-electron integrals

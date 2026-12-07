@@ -6,11 +6,11 @@
 
 #pragma once
 
-#include "../atom.h"
-#include "../basis.h"
-#include "../chemistry/elements.h"
-#include "../initialize.h"
-#include "../shell.h"
+#include "gtoint/atom.h"
+#include "gtoint/basis.h"
+#include "gtoint/chemistry/elements.h"
+#include "gtoint/initialize.h"
+#include "gtoint/shell.h"
 
 #include <Eigen/Core>
 

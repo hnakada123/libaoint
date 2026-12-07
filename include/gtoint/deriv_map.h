@@ -16,9 +16,9 @@
 
 #pragma once
 
-#include "braket.h"
-#include "config.h"
-#include "tensor.h"
+#include "gtoint/braket.h"
+#include "gtoint/config.h"
+#include "gtoint/tensor.h"
 
 #include <algorithm>
 #include <array>

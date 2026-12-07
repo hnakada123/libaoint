@@ -1,13 +1,13 @@
 CXX      ?= g++
-CXXFLAGS ?= -O2 -std=c++17 -Wall -Wextra -fext-numeric-literals
+CXXFLAGS ?= -O2 -std=c++20 -Wall -Wextra -fext-numeric-literals
 LDLIBS   ?= -lquadmath
 
 all: rys_tmax rys_chebyshev
 
-rys_tmax: rys_tmax.cpp rys_quad.hpp
+rys_tmax: rys_tmax.cpp rys_quad_quadmath.hpp
 	$(CXX) $(CXXFLAGS) -o $@ $< $(LDLIBS)
 
-rys_chebyshev: rys_chebyshev.cpp rys_quad.hpp
+rys_chebyshev: rys_chebyshev.cpp rys_quad_quadmath.hpp
 	$(CXX) $(CXXFLAGS) -o $@ $< $(LDLIBS)
 
 run: rys_tmax

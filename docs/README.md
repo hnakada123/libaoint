@@ -24,6 +24,8 @@
 | [clean_room/phmd_paper_notes.md](clean_room/phmd_paper_notes.md) | PH+MD 論文ノート（clean-room 手順の入力資料） |
 | [PROVENANCE.md](PROVENANCE.md) | 各部分のコードの由来と参考文献 |
 | [dev/derivative_eri_deadends.md](dev/derivative_eri_deadends.md) | 微分 ERI の高速化で効果がなかった方式 |
+| [../benchmarks/benchmark_report.md](../benchmarks/benchmark_report.md) | libint2 2.14.1 との精度・計算時間ベンチマーク報告書 |
+| [../tools/rys/M154_REGENERATION.md](../tools/rys/M154_REGENERATION.md) | Rys 係数表の 154 区間選定と精度・容量の記録（補助表：[CHEBYSHEV_TABLE.md](../tools/rys/CHEBYSHEV_TABLE.md)、[TMAX_TABLE.md](../tools/rys/TMAX_TABLE.md)） |
 
 数値例を再現するスクリプトは [`../tools/doc_examples/`](../tools/doc_examples/)、
 生成器と再生成の手順は [`../tools/README.md`](../tools/README.md) にあります。

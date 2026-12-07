@@ -421,7 +421,7 @@
           <tr><td>PQ<sub>x</sub>, PQ<sub>y</sub></td><td class="role">定数</td><td class="role">2 直線 AB・CD の隙間ぶん。<strong>ゼロではない</strong>が bra（P の位置）に依らない → 一度計算して使い回す。PQ<sub>y</sub> は四重項全体で一定、PQ<sub>x</sub> = −Q<sub>x</sub> は ket の原始関数対ごとに 1 回</td></tr>
         </tbody>
       </table></div>
-      <p>回転行列の構築は <code>src/engine/eri_quartet.cpp</code> の <code>compute_ph_rotation</code>（新 z=IJ／新 y=IJ×KL。I, J, K, L は正準順に並べた後の A, B, C, D）。回転情報は <code>PhRotation</code> 構造体（<code>src/engine/md_eri_simd.hpp</code>。3×3 回転行列 <code>rot</code>、回転系での I→K ベクトル <code>xyzik</code>、KL の x・z 成分 <code>xzkl</code>、|IJ| と |KL|）に持ち、計算後に <strong>逆回転</strong>で元の座標系の Cartesian 成分（または球面調和成分）へ戻します（<code>src/engine/eri_quartet.cpp</code> の融合逆回転 <code>apply_phmd_rotation_back</code>）。</p>
+      <p>回転行列の構築は <code>src/engine/ph_frame.hpp</code> の <code>compute_ph_rotation</code>（新 z=IJ／新 y=IJ×KL。I, J, K, L は正準順に並べた後の A, B, C, D）。回転情報は <code>PhRotation</code> 構造体（<code>src/engine/md_eri_simd.hpp</code>。3×3 回転行列 <code>rot</code>、回転系での I→K ベクトル <code>xyzik</code>、KL の x・z 成分 <code>xzkl</code>、|IJ| と |KL|）に持ち、計算後に <strong>逆回転</strong>で元の座標系の Cartesian 成分（または球面調和成分）へ戻します（<code>src/engine/axis_transform.cpp</code> の融合逆回転 <code>apply_ph_transform_to_modes</code>）。</p>
       <div class="callout teal">
         <p class="t">要点</p>
         <p style="margin:0">回転自体にコストはかかりますが、消えた成分のぶん<strong>漸化式・最終縮約の項数が桁で減る</strong>ので、高角運動量ほど得。回転 → MD で計算 → 逆回転、が PH+MD の外枠です。</p>
@@ -541,9 +541,9 @@
   <div class="calc">
     <div class="calc-head"><span class="calc-num">仕組</span><h3>記号展開 — ERI 成分を F<sub>m</sub> の多項式に潰す</h3></div>
     <div class="calc-body">
-      <p>ジェネレータ（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a> ＋ 導出本体 <a href="../../tools/phmd_cse_prototype.py"><code>tools/phmd_cse_prototype.py</code></a>）は、各 Cartesian 成分について E 漸化式（論文 Eq. 13/14）と R 漸化式（Eq. 16/17）を<strong>整数係数の多項式として記号的に展開</strong>し、次の閉形式まで潰します：</p>
+      <p>ジェネレータ（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a> ＋ 導出本体 <a href="../../tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a>）は、各 Cartesian 成分について E 漸化式（論文 Eq. 13/14）と R 漸化式（Eq. 16/17）を<strong>整数係数の多項式として記号的に展開</strong>し、次の閉形式まで潰します：</p>
       <div class="eqbox">ERI 成分 = Σ<sub>項</sub> （整数係数） × PA<sub>z</sub><sup>a</sup> PB<sub>z</sub><sup>b</sup> σ<sub>b</sub><sup>c</sup> × QC<sub>x</sub><sup>d</sup> QD<sub>x</sub><sup>e</sup> QC<sub>z</sub><sup>f</sup> QD<sub>z</sub><sup>g</sup> σ<sub>k</sub><sup>h</sup> PQ<sub>x</sub><sup>i</sup> PQ<sub>y</sub><sup>j'</sup> × PQ<sub>z</sub><sup>j</sup> ρ<sup>m</sup> F<sub>m</sub>(T)
-        <span class="cap">σ<sub>b</sub> = 1/(2p)、σ<sub>k</sub> = 1/(2q)。<strong>各項はちょうど 1 個の F<sub>m</sub> を持ち、ρ のべきが必ず m と一致</strong>する（R の種 R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup>F<sub>m</sub> の名残）—— ジェネレータ（<code>phmd_cse_prototype.py</code> の <code>decompose_monomial</code>）はこの不変量を検査し、破れていれば生成を中断します。</span></div>
+        <span class="cap">σ<sub>b</sub> = 1/(2p)、σ<sub>k</sub> = 1/(2q)。<strong>各項はちょうど 1 個の F<sub>m</sub> を持ち、ρ のべきが必ず m と一致</strong>する（R の種 R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup>F<sub>m</sub> の名残）—— ジェネレータ（<code>tools/phmd_codegen/algebra.py</code> の <code>decompose_monomial</code>）はこの不変量を検査し、破れていれば生成を中断します。</span></div>
       <p>この展開に <strong>PH ゼロは最初から織り込まれます</strong>。bra の x・y と ket の y の E 係数は PA=PB=0 を代入した形で構築されるので、消える項（奇パリティの E）は<strong>多項式に現れることすらなく</strong>、生成されるコードにも存在しません。「回して減らす」の削減が、コンパイル前に確定しているわけです。</p>
       <p style="margin:0">つまり本ページ（と <a href="dpps_example.html">(dp|ps) の計算例</a>）で追った E・R の梯子登りは、<strong>ジェネレータが分子に依らず記号的に一度だけ実行し</strong>、その結果だけが C++（<code>src/engine/generated/</code>）としてコミットされています。実行時に残るのは Boys 関数 F<sub>0</sub>…F<sub>L</sub> の評価だけです。この展開と仕分けを 1 成分について省略なしで追った実例：<a href="generator_reorder_example.html"><strong>同じ 8 項をジェネレータの形に組み替える →</strong></a></p>
     </div>
@@ -586,7 +586,7 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
           <p>各 Cartesian 成分は「h × ket 専用多項式」の<strong>線形結合を評価するだけ</strong>。E 表も R 配列も出てこない、完全な直線コードです。例：(pp|ss) は 9 積分を 10 個の h で組みます。</p>
         </div>
       </div>
-      <p style="margin:14px 0 12px">この <strong>(m, PQ<sub>z</sub><sup>j</sup>, bra 単項式) をキーにした成分横断の共通部分式除去（cross-component CSE）</strong>が生成カーネルの核心で、論文には書かれていない、このジェネレータ独自の構造です。展開の正しさは <code>phmd_cse_prototype.py --verify-sympy</code> が SymPy による直接展開（論文式そのままの per-component 展開）と照合して確かめます（仕分け後の式から元の多項式を組み直して一致を見る検査 <code>verify_reconstruction</code> も同じファイルにあります）。</p>
+      <p style="margin:14px 0 12px">この <strong>(m, PQ<sub>z</sub><sup>j</sup>, bra 単項式) をキーにした成分横断の共通部分式除去（cross-component CSE）</strong>が生成カーネルの核心で、論文には書かれていない、このジェネレータ独自の構造です。展開の正しさは <code>python3 -m phmd_codegen.algebra --verify-sympy</code>（<code>tools/phmd_codegen/algebra.py</code>）が SymPy による直接展開（論文式そのままの per-component 展開）と照合して確かめます（仕分け後の式から元の多項式を組み直して一致を見る検査 <code>verify_reconstruction</code> も同じファイルにあります）。</p>
       <p style="margin:0">カーネルは角運動量クラスごとに生成されます —— <code>md_d_kern_ph_L0</code> 〜 <code>md_d_kern_ph_L8</code>（d までの四重項、L=0…8）、f を含む四重項は <code>md_f_kern_ph_L3</code> 〜 <code>md_f_kern_ph_L7</code>・<code>md_f_kern_ph_L8_hot</code>・<code>md_f_kern_ph_3122</code>（選抜型）、最大の (fd|dd)=3222・L=9 は 17 ブロックに分割した <code>md_f_kern_ph_3222_split_*</code>（いずれも <code>src/engine/generated/</code>）。次節の<a href="#cyl">軸対称性</a>による代表成分の選別も、この生成段階で（簡約した多項式が一致する成分をまとめる形で）行われます。</p>
       <div class="callout">
         <p class="t">PH+MD の守備範囲（L ≤ 8 ＋ 選抜 f）</p>
@@ -786,7 +786,7 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
         <div class="flow-arrow">↓</div>
         <div class="flow-node"><span class="lv">生成カーネル</span><span class="lbl"><b>dispatch_kernel_d_ph → compute_eri_XXXX_ph</b><span>型番号で switch し、回転座標系での Cartesian 積分を一括で出す（Boys 関数＋焼き込まれた多項式）</span></span></div>
         <div class="flow-arrow">↓</div>
-        <div class="flow-node"><span class="lv">逆回転</span><span class="lbl"><b>apply_phmd_rotation_back</b><span>元の座標系へ戻し、成分ごとの規格化を掛ける（生成コード <code>apply_phmd_spdf_rotation_back_generated</code>）</span></span></div>
+        <div class="flow-node"><span class="lv">逆回転</span><span class="lbl"><b>apply_ph_transform_to_modes</b><span>元の座標系へ戻し、成分ごとの規格化や球面調和射影を 1 パスで融合適用する（<code>src/engine/axis_transform.cpp</code>）</span></span></div>
         <div class="flow-arrow">↓</div>
         <div class="flow-node"><span class="lv">並べ戻し</span><span class="lbl"><b>reorder_from_canonical</b><span>正準順の結果を呼び出し側の (a, b, c, d) の順に並べ戻す</span></span></div>
       </div>
@@ -812,7 +812,7 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
       <p style="margin:0">変換は 4 本のシェル軸に 1 本ずつ掛ける（<code>convert_shellset</code>）ので、四重項全体を作り直すことはありません。3 中心・2 中心積分では、空いた位置に指数 0 の「単位シェル」（定数関数 1）を置いて同じ 4 中心エンジンで計算します。</p>
       <div class="callout teal">
         <p class="t">核座標で微分するとき</p>
-        <p style="margin:0">微分積分も同じエンジンで作ります。Gaussian の中心微分 ∂g/∂A = 2α g(l+1) − l g(l−1) により、微分 ERI は角運動量を l±1 にずらしたシェルの<strong>通常の ERI（PH+MD または Rys）</strong>の線形結合になるので、ずらした四重項を計算して x, y, z の各成分へ畳み込みます（shift-and-fold）。並進不変性で最も l の大きい中心の分は計算せず、p・d シェルの微分の 10 型では raised と lowered の 2 つの四重項を 1 パスで計算する生成カーネル（<code>md_d_kern_ph_pairs.cpp</code>、<code>compute_phmd_raised_lowered</code>）も使います。詳しくは<a href="eri_first_derivative.html">二電子積分の核座標一次微分</a>で解説しています。</p>
+        <p style="margin:0">微分積分も同じエンジンで作ります。Gaussian の中心微分 ∂g/∂A = 2α g(l+1) − l g(l−1) により、微分 ERI は角運動量を l±1 にずらしたシェルの<strong>通常の ERI（PH+MD または Rys）</strong>の線形結合になるので、ずらした四重項を計算して x, y, z の各成分へ畳み込みます（shift-and-fold）。並進不変性で最も機会費用の大きい中心の分は計算せず、L<sub>raised</sub> ≤ 8 の対象型では raised と lowered の 2 つの四重項を 1 パスで計算する生成カーネル（<code>md_d_kern_ph_pairs_00..15.cpp</code> および共面特化版、<code>compute_phmd_raised_lowered</code>）も使います。詳しくは<a href="eri_first_derivative.html">二電子積分の核座標一次微分</a>で解説しています。</p>
       </div>
     </div>
   </div>
@@ -827,11 +827,11 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
         <div class="flow-arrow">↓</div>
         <div class="flow-node"><span class="lv">ディスパッチ</span><span class="lbl"><b>compute_cartesian_quartet → use_phmd_quartet</b><span>生成カーネルがあれば PH+MD、そうでなければ Rys — src/engine/eri_quartet.cpp（型の一覧 <code>phmd_has_kernel</code> は src/engine/md_eri_simd.hpp）</span></span></div>
         <div class="flow-arrow">↓</div>
-        <div class="flow-node"><span class="lv">PH+MD</span><span class="lbl"><b>compute_quartet_phmd_d</b><span>正準順・原始関数対キャッシュ・<code>compute_ph_rotation</code> — src/engine/eri_quartet.cpp</span></span></div>
+        <div class="flow-node"><span class="lv">PH+MD</span><span class="lbl"><b>compute_quartet_phmd_d</b><span>正準順・原始関数対キャッシュ（<code>pair_cache.cpp</code>）・<code>compute_ph_rotation</code>（<code>ph_frame.hpp</code>） — src/engine/eri_quartet.cpp</span></span></div>
         <div class="flow-arrow">↓</div>
         <div class="flow-node"><span class="lv">生成カーネル</span><span class="lbl"><b>dispatch_kernel_d_ph → md_d_kern_ph_L0…L8 / md_f_kern_ph_*</b><span>回転座標系での縮約（Boys 関数＋焼き込まれた多項式）— src/engine/md_eri_simd.hpp / src/engine/generated/</span></span></div>
         <div class="flow-arrow">↓</div>
-        <div class="flow-node"><span class="lv">逆回転</span><span class="lbl"><b>apply_phmd_rotation_back → reorder_from_canonical</b><span>元の座標系・元のシェル順へ — src/engine/eri_quartet.cpp</span></span></div>
+        <div class="flow-node"><span class="lv">逆回転</span><span class="lbl"><b>apply_ph_transform_to_modes → reorder_from_canonical</b><span>融合逆回転・規格化／球面変換・元のシェル順へ — src/engine/axis_transform.cpp, src/engine/ph_frame.hpp</span></span></div>
         <div class="flow-arrow">↓</div>
         <div class="flow-node"><span class="lv">出力</span><span class="lbl"><b>convert_shellset</b><span>libint2 の規格化・球面調和関数へ — src/engine.cpp, src/solid_harmonics.cpp</span></span></div>
       </div>
@@ -845,17 +845,17 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
           <tr><td class="role">PH+MD 可否（型の一覧）</td><td><span class="id">phmd_has_kernel</span></td><td class="loc"><a href="../../src/engine/md_eri_simd.hpp"><b>src/engine/md_eri_simd.hpp</b></a></td></tr>
           <tr><td class="role">f 型の L ゲート</td><td><span class="id">use_f_phmd_kernels_for_quartet</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
           <tr><td class="role">PH+MD ドライバ</td><td><span class="id">compute_quartet_phmd_d</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
-          <tr><td class="role">原始関数対データ・キャッシュ</td><td><span class="id">build_phmd_pool</span> / <span class="id">PrimitivePairCache</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
-          <tr><td class="role">PH 回転の構築</td><td><span class="id">compute_ph_rotation</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
+          <tr><td class="role">原始関数対データ・キャッシュ</td><td><span class="id">build_phmd_pool</span> / <span class="id">PrimitivePairCache</span></td><td class="loc"><a href="../../src/engine/pair_cache.hpp"><b>src/engine/pair_cache.hpp</b></a>, <a href="../../src/engine/pair_cache.cpp"><b>pair_cache.cpp</b></a></td></tr>
+          <tr><td class="role">PH 回転の構築</td><td><span class="id">compute_ph_rotation</span></td><td class="loc"><a href="../../src/engine/ph_frame.hpp"><b>src/engine/ph_frame.hpp</b></a></td></tr>
           <tr><td class="role">PH 回転データ / 原始関数対</td><td><span class="id">PhRotation</span> / <span class="id">PrimPairD</span></td><td class="loc"><a href="../../src/engine/md_eri_simd.hpp"><b>src/engine/md_eri_simd.hpp</b></a></td></tr>
           <tr><td class="role">カーネル switch</td><td><span class="id">dispatch_kernel_d_ph</span></td><td class="loc"><a href="../../src/engine/md_eri_simd.hpp"><b>src/engine/md_eri_simd.hpp</b></a></td></tr>
           <tr><td class="role">生成カーネル（s〜d, L≤8）</td><td><span class="id">md_d_kern_ph_L0…L8</span></td><td class="loc"><b>src/engine/generated/</b></td></tr>
           <tr><td class="role">生成カーネル（f 含む）</td><td><span class="id">md_f_kern_ph_L3…L7</span> / <span class="id">_L8_hot</span> / <span class="id">_3122</span> / <span class="id">_3222_split_*</span></td><td class="loc"><b>src/engine/generated/</b></td></tr>
-          <tr><td class="role">逆回転</td><td><span class="id">apply_phmd_rotation_back</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
-          <tr><td class="role">Boys 関数 / 前因子</td><td><span class="id">boys_func_scalar</span> / <span class="id">kTwoPi52</span></td><td class="loc"><a href="../../src/engine/md_eri_simd.hpp"><b>src/engine/md_eri_simd.hpp</b></a></td></tr>
+          <tr><td class="role">融合逆回転・軸変換</td><td><span class="id">apply_ph_transform_to_modes</span></td><td class="loc"><a href="../../src/engine/axis_transform.cpp"><b>src/engine/axis_transform.cpp</b></a></td></tr>
+          <tr><td class="role">Boys 関数 / 前因子</td><td><span class="id">boys_func_scalar</span> / <span class="id">kTwoPi52</span></td><td class="loc"><a href="../../src/engine/boys_eval.hpp"><b>src/engine/boys_eval.hpp</b></a>, <a href="../../src/engine/md_eri_simd.hpp"><b>md_eri_simd.hpp</b></a></td></tr>
           <tr><td class="role">Rys フォールバック</td><td><span class="id">compute_quartet_rys</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
-          <tr><td class="role">libint2 規約への変換</td><td><span class="id">convert_shellset</span> / <span class="id">cart2pure</span></td><td class="loc"><a href="../../src/engine.cpp"><b>src/engine.cpp</b></a>, <a href="../../src/solid_harmonics.cpp"><b>src/solid_harmonics.cpp</b></a></td></tr>
-          <tr><td class="role">カーネル生成</td><td><span class="id">gen_eri_kernels.py</span> / <span class="id">phmd_cse_prototype.py</span></td><td class="loc"><a href="../../tools/gen_eri_kernels.py"><b>tools/gen_eri_kernels.py</b></a>, <a href="../../tools/phmd_cse_prototype.py"><b>tools/phmd_cse_prototype.py</b></a></td></tr>
+          <tr><td class="role">libint2 規約への変換</td><td><span class="id">apply_ph_transform_to_modes</span> / <span class="id">cart2pure</span></td><td class="loc"><a href="../../src/engine/axis_transform.cpp"><b>src/engine/axis_transform.cpp</b></a>, <a href="../../src/solid_harmonics.cpp"><b>src/solid_harmonics.cpp</b></a></td></tr>
+          <tr><td class="role">カーネル生成</td><td><span class="id">gen_eri_kernels.py</span> / <span class="id">phmd_codegen</span></td><td class="loc"><a href="../../tools/gen_eri_kernels.py"><b>tools/gen_eri_kernels.py</b></a>, <a href="../../tools/phmd_codegen/algebra.py"><b>tools/phmd_codegen/algebra.py</b></a>, <a href="../../tools/phmd_codegen/emit_cxx.py"><b>emit_cxx.py</b></a></td></tr>
         </tbody>
       </table></div>
     </div>

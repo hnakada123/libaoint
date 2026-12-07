@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// rys_quad.hpp
+// rys_quad_quadmath.hpp
 //
 // Shared IEEE-quad-precision routines for Rys-quadrature analysis.
 // Included by rys_tmax.cpp and rys_chebyshev.cpp.

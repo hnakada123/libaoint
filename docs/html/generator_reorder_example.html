@@ -354,7 +354,7 @@ result_rotated[0] += -3.0 * h17 * k8 - h46 * k31 + (-3.0 * h3 - 3.0 * h18) * (si
         </tbody>
       </table></div>
       <p>数値照合に使った値：ρ = 1.147917、PQ<sub>x</sub> = +0.260605、F₁ = 0.07837893、F₂ = 0.03103672、F₃ = 0.01731582、F₄ = 0.01148567（T = 2.913554）。</p>
-      <p style="margin:0">大事な観察：<strong>どの R も「（整数係数）× PQ<sub>x</sub> のべき × ρ<sup>m</sup>F<sub>m</sub>」の和</strong>という形をしています。ρ のべきが必ず F の次数 m と一致するのは、種 (−2ρ)<sup>m</sup>F<sub>m</sub> で ρ と F が対で生まれ、漸化式が両者を切り離さないから。ジェネレータはこの不変量を検査しており、破れていれば生成を中断します（<code>tools/phmd_cse_prototype.py</code> の <code>decompose_monomial</code>）。</p>
+      <p style="margin:0">大事な観察：<strong>どの R も「（整数係数）× PQ<sub>x</sub> のべき × ρ<sup>m</sup>F<sub>m</sub>」の和</strong>という形をしています。ρ のべきが必ず F の次数 m と一致するのは、種 (−2ρ)<sup>m</sup>F<sub>m</sub> で ρ と F が対で生まれ、漸化式が両者を切り離さないから。ジェネレータはこの不変量を検査しており、破れていれば生成を中断します（<code>tools/phmd_codegen/algebra.py</code> の <code>decompose_monomial</code>）。</p>
     </div>
   </div>
 
@@ -507,7 +507,7 @@ double h1 = 0.0;  <span class="c">// (m=0, j=0, PAz*sigma_b)</span>
 double h3 = 0.0;  <span class="c">// (m=1, j=0, sigma_b*sigma_b)   ← このページの h₁ に当たる</span>
 double h11 = 0.0; <span class="c">// (m=1, j=1, sigma_b*sigma_b)   ← PQz が付く成分用</span>
 <span class="c">…（全 51 個。コメントの (m, j, bra) がこのページの仕分けキーそのもの）</span></div>
-      <p>検証：カーネルに宣言された h のキー 51 個と、ジェネレータの導出コード <code>phmd_cse_prototype.build_accumulator_table(2,1,1,0)</code> が返すキー 51 個は<strong>集合として完全一致</strong>します。</p>
+      <p>検証：カーネルに宣言された h のキー 51 個と、ジェネレータの導出コード <code>phmd_codegen.algebra.build_accumulator_table(2,1,1,0)</code> が返すキー 51 個は<strong>集合として完全一致</strong>します。</p>
       <p>成分 (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) を組む行（冒頭の「なぜ」で見せた <code>result_rotated[0] += …</code>）も、STEP 5 の 5 本とそのまま対応します。カーネルの h は ρ<sup>m</sup>F<sub>m</sub> の代わりに R の種 (−2ρ)<sup>m</sup>F<sub>m</sub> と前因子 <code>pf</code>（STEP 1 の scale に縮約係数・規格化定数を含めたもの）を取り込んでいるので、ket 多項式はこのページのものを (−2)<sup>m</sup> で割った形になります：</p>
       <div class="tbl-scroll"><table>
         <thead><tr><th>このページ</th><th>実カーネルの h</th><th class="kx">ket 多項式（このページ）</th><th class="kx">÷ (−2)<sup>m</sup></th><th>実カーネルでの形</th></tr></thead>
@@ -550,7 +550,7 @@ double h11 = 0.0; <span class="c">// (m=1, j=1, sigma_b*sigma_b)   ← PQz が�
   <p class="section-label">出典・再現</p>
   <div class="calc">
     <div class="calc-body">
-      <p style="margin:0 0 8px">本ページの数値はすべて実際に計算・照合したものです。STEP 0〜6 の数値（E/R の式展開、8 単項式・5 グループ、scale）は <a href="../../tools/doc_examples/dpps_reorder_check.py"><code>tools/doc_examples/dpps_reorder_check.py</code></a> が、ジェネレータの表（<code>build_accumulator_table</code>）で 54 成分すべてを組んで梯子順と照合し、h の個数 51・のべ参照 444 を数えるのは <a href="../../tools/doc_examples/dpps_generator_order.py"><code>tools/doc_examples/dpps_generator_order.py</code></a> が出力します（どちらも同じディレクトリの <a href="../../tools/doc_examples/dpps.py"><code>dpps.py</code></a>、つまり (dp|ps) 計算例の計算本体を読み込みます）。h キーの一致検証は、ジェネレータの導出コード <a href="../../tools/phmd_cse_prototype.py"><code>tools/phmd_cse_prototype.py</code></a> の <code>build_accumulator_table</code> と、実カーネル <a href="../../src/engine/generated/md_d_kern_ph_L4.cpp"><code>src/engine/generated/md_d_kern_ph_L4.cpp</code></a> の宣言コメントの突き合わせによります。</p>
+      <p style="margin:0 0 8px">本ページの数値はすべて実際に計算・照合したものです。STEP 0〜6 の数値（E/R の式展開、8 単項式・5 グループ、scale）は <a href="../../tools/doc_examples/dpps_reorder_check.py"><code>tools/doc_examples/dpps_reorder_check.py</code></a> が、ジェネレータの表（<code>build_accumulator_table</code>）で 54 成分すべてを組んで梯子順と照合し、h の個数 51・のべ参照 444 を数えるのは <a href="../../tools/doc_examples/dpps_generator_order.py"><code>tools/doc_examples/dpps_generator_order.py</code></a> が出力します（どちらも同じディレクトリの <a href="../../tools/doc_examples/dpps.py"><code>dpps.py</code></a>、つまり (dp|ps) 計算例の計算本体を読み込みます）。h キーの一致検証は、ジェネレータの導出コード <a href="../../tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a> の <code>build_accumulator_table</code> と、実カーネル <a href="../../src/engine/generated/md_d_kern_ph_L4.cpp"><code>src/engine/generated/md_d_kern_ph_L4.cpp</code></a> の宣言コメントの突き合わせによります。</p>
       <p style="margin:0" class="ref">アルゴリズムの出典は <a href="#ref-phmd">Ishimura–Nagase（2008）[1]</a>、ループ構造は同論文の Fig. 2 を参照。cross-component CSE は論文にはない、gtoint のカーネルジェネレータ（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a>）独自の構造です。論文の内容だけをまとめたノートは <a href="../clean_room/phmd_paper_notes.md">phmd_paper_notes.md</a> にあります。</p>
     </div>
   </div>

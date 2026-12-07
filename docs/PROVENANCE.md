@@ -18,7 +18,7 @@ Pople–Hehre 回転と McMurchie–Davidson 法を組み合わせた PH+MD 法�
 1. 論文の数式と概念だけを自然言語で書き起こしたノートを作成した。ノートは既存実装の
    ソースコード、変数名、関数名、配列構造に一切触れない
    （[`clean_room/phmd_paper_notes.md`](clean_room/phmd_paper_notes.md)）。
-2. 生成器 [`tools/gen_eri_kernels.py`](../tools/gen_eri_kernels.py) の整備は、論文 PDF・
+2. 生成器 [`tools/phmd_codegen/`](../tools/phmd_codegen/cli.py)（CLI 入口：[`tools/gen_eri_kernels.py`](../tools/gen_eri_kernels.py)）の整備は、論文 PDF・
    このノート・既存の clean-room 生成器だけを入力として行った。既存実装のソースコード、
    それを解説・移植した資料、他の量子化学プログラムのソースは参照禁止とし、
    開発環境のアクセス制限でも読めないようにした。

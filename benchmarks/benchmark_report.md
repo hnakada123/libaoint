@@ -1,6 +1,6 @@
 # gtoint vs libint2 2.14.1 ベンチマーク報告書（計算精度・計算時間）
 
-本報告書は、GTO 積分ライブラリ **gtoint**（高速化改修後）とローカルビルドされた **libint2 2.14.1**（`/home/nakada/libint2`）について、計算精度および計算時間（単一スレッド性能）を比較検証した結果をまとめたものです。
+本報告書は、GTO 積分ライブラリ **gtoint**（高速化改修後）とローカルビルドされた **libint2 2.14.1**（AVX2 有効）について、計算精度および計算時間（単一スレッド性能）を比較検証した結果をまとめたものです。
 
 ---
 
@@ -36,8 +36,8 @@
 | CPU | AMD Ryzen 7 2700X（8 コア / 16 スレッド, 2.20–4.35 GHz） |
 | コンパイラ | GCC 16.2.1 (`c++ (GCC) 16.2.1 20260810`, `-std=c++20`) |
 | gtoint | 異分野理論統合最適化版（Release, `-O3 -march=native`；全 14 CTest スイート（`reference_full` 含む）および `regenerate.py --check` 全 89 生成ファイル一致確認済み） |
-| libint2 | `/home/nakada/libint2`（**libint2 2.14.1**、`LIBINT_MAX_AM_LIST="6,5,4"`、`3eri/2eri="7,6,5"`、`LIBINT2_DERIV_ERI_ORDER=2`、`LIBINT2_DERIV_ONEBODY_ORDER=2`、`libint2.so.3` は AVX2 命令使用を確認） |
-| 基底ライブラリ | `/home/nakada/libint2/share/libint/2.14.1/basis`（球面調和関数基底） |
+| libint2 | ローカルビルド **libint2 2.14.1**（`LIBINT_MAX_AM_LIST="6,5,4"`、`3eri/2eri="7,6,5"`、`LIBINT2_DERIV_ERI_ORDER=2`、`LIBINT2_DERIV_ONEBODY_ORDER=2`、`libint2.so.3` は AVX2 命令使用を確認） |
+| 基底ライブラリ | `<libint2-prefix>/share/libint/2.14.1/basis`（球面調和関数基底） |
 | 測定プログラム | 計算時間：`benchmarks/bench_vs_libint2.cpp`（公式）および追加ベンチマーク（1 スレッド実行）<br>計算精度：全要素比較ツール（OpenMP 並列 + `__float128` 参照照合）および `tests/test_reference`・`tests/test_rys_quadrature`・`tests/test_utilities_vs_libint2` |
 
 > **ビルドフラグの公平性確認**: `benchmarks/CMakeLists.txt` では `bench_vs_libint2.cpp` 自身には `-march=native` が渡されません（`gtoint` ライブラリ側のみ `PRIVATE -march=native`）。`libint2` の C++ ラッパはヘッダオンリー展開されるため、`bench_vs_libint2.cpp` にも `-O3 -march=native` を付けてベンゼン / `cc-pVDZ`（0〜2 次微分）を再測定したところ、`libint2` の時間は 2.123 s / 6.115 s / 29.938 s に対して 2.136 s / 6.084 s / 29.986 s（差 0.5% 以内）であり、カーネル本体（`libint2.so.3`）が既に AVX2 最適化されているため測定の公平性に影響はありません。

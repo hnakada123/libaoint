@@ -18,8 +18,9 @@
 #include "reference_1e.hpp"
 #include "reference_eri.hpp"
 #include "reference_eri_elements.hpp"
-#include "solid_harmonics.hpp"
 #include "test_common.hpp"
+
+#include <gtoint/solidharmonics.h>
 
 #include <algorithm>
 #include <cstdio>

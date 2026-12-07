@@ -1,11 +1,13 @@
 # src/engine — 積分エンジン
 
-gtoint の内部エンジンです。4 つのシェルの Cartesian 二電子積分（Coulomb 型と、ジェミナル・
+gtoint の内部エンジンです。4 つのシェルの二電子積分（Coulomb 型と、ジェミナル・
 Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェルの一電子積分（重なり・運動エネルギー・
 多極子・点電荷のポテンシャル・opVop）、およびそれらの原子核座標での一次・二次微分を
-計算します。libint2 の規約への変換（規格化・成分順・球面調和関数・シェルセットの並び、
-二電子積分での並進不変性による 1 中心分の省略）は API 層（`src/engine.cpp`）が行い、ここのコードは
-エンジン内部の規約（成分ごとに規格化した Cartesian）だけを扱います。
+計算します。カーネル本体は内部規約（成分ごとに規格化した Cartesian）で計算しつつ、
+回転戻し・規格化・実球面調和関数変換は `axis_transform.{hpp,cpp}` / `wigner_so3.{hpp,cpp}`
+によって 1 パスに融合して `ShellAxisMode`（`uniform_cartesian` / `xl_cartesian` /
+`pure_standard` / `pure_gaussian`）へ直接変換します。API 層（`src/engine.cpp`）は
+シェル変換・スクリーニング・シェルセットの並べ替え・二電子積分での並進不変性による 1 中心分の復元を担います。
 すべての記号は `gtoint::engine` 名前空間にあります。
 
 ## ファイル
@@ -22,9 +24,9 @@ Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェル�
 | `wigner_so3.{hpp,cpp}` | Pinchon–Hoggan 実 $SO(3)$ Wigner-$D$ 回転と疎方位角 CYL 射影 |
 | `rys_direct.{hpp,cpp}` | Direct Rys バックエンド（Global Direct / PH-CYL Direct）、遅延初期化 2D 計画キャッシュ、1 パス SIMD 一次・二次微分 |
 | `df_2center.{hpp,cpp}` | 2 中心 DF 積分（`BraKet::xs_xs`, deriv_order = 0..2）専用 1 パス McMurchie–Davidson Hermite 評価器 |
-| `core_yukawa.cpp`, `fast_yukawa_tables.inc` | 一般二体核のコア積分 G_n(ρ, T)（Boys、erf、Gaussian ジェミナル、δ、r₁₂、湯川、Slater）。単一スカラー・4 レーン `Vec4d` 実装、射影 BVP（T ≤ 30）＋ Thomas 三重対角 BVP（大 T／高次） |
+| `core_yukawa.cpp`, `generated/fast_yukawa_tables.inc` | 一般二体核のコア積分 G_n(ρ, T)（Boys、erf、Gaussian ジェミナル、δ、r₁₂、湯川、Slater）。単一スカラー・4 レーン `Vec4d` 実装、射影 BVP（T ≤ 30）＋ Thomas 三重対角 BVP（大 T／高次） |
 | `md_general.{hpp,cpp}` | 一般経路：任意の二体核 g(r₁₂) の McMurchie–Davidson 四重項（l ≤ 8）および δ 核 1D 因子分解経路 |
-| `md_eri.hpp`, `md_eri_helpers.cpp` | シェルの型（事前ハッシュ UID メタデータを含む）と Cartesian 成分の表 |
+| `md_eri.hpp`, `md_eri_helpers.cpp` | シェルの型（事前ハッシュ UID メタデータを含む）、Cartesian 成分の表、成分規格化係数 `cartesian_component_corrections` |
 | `md_eri_simd.hpp` | 生成カーネルの共通型・`PhRotation::core` 経由の明示的コア積分パラメータ・TN-UV 用スレッド局所スクラッチ・単一／共面／ペア自動生成ディスパッチ `.inc` の取り込み |
 | `generated/boys_grid_cheb_data.cpp` | Boys 関数の補間表（単一 TU、`tools/gen_chebyshev_boys_grid.py` で生成） |
 | `generated/md_d_kern_ph_*.cpp`, `md_f_kern_ph_*.cpp`, `phmd_{single,coplanar}_dispatch.inc`, `generated_sources.cmake` | PH+MD 生成カーネル（s・p・d の全型と選抜 f 型、および `PQy == 0` 共面鏡映パリティ特化版）と自動生成ディスパッチ・CMake マニフェスト |
@@ -35,7 +37,7 @@ Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェル�
 | `md_1e.{hpp,cpp}` | 一電子積分のカーネル（McMurchie–Davidson）：重なり、運動エネルギー、Cartesian 多極子、点電荷の（erf 減衰つきの）ポテンシャルおよび 1 パス一次・二次微分 |
 | `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ：積分と、shift-and-fold／1 パスによる一次・二次微分（点電荷の位置での微分を含む）、opVop |
 
-`generated/` のファイルと `fast_yukawa_tables.inc` は `tools/` の生成器で作ったもので、
+`generated/` のファイルはすべて `tools/` の生成器で作ったもので、
 `python3 tools/regenerate.py` で再生成できます（[`tools/README.md`](../../tools/README.md)）。
 
 ## 設計上の要点

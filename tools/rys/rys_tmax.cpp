@@ -18,7 +18,7 @@
 // the smallest natural T for which the truncation error is at most the
 // double-precision machine epsilon (DBL_EPSILON).
 
-#include "rys_quad.hpp"
+#include "rys_quad_quadmath.hpp"
 
 // Print r_alpha^2 and w_alpha (Table 3 sanity check).
 static void print_hermite_table(int Nmax) {

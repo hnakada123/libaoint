@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  codegen-tools:
+    name: Codegen Unit Tests & Table Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install generator dependencies
+        run: python3 -m pip install -r tools/requirements.txt
+      - name: Run PH+MD codegen unit tests
+        run: python3 -m unittest discover -s tools/tests -v
+      - name: Verify Boys and Yukawa generated tables
+        run: python3 tools/regenerate.py --check --only boys --only yukawa
+
+  build-and-test:
+    name: Build & Test (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libeigen3-dev
+      - name: Configure
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGTOINT_NATIVE=OFF \
+            -DGTOINT_BUILD_TESTS=ON \
+            -DGTOINT_BUILD_EXAMPLES=ON
+      - name: Build
+        run: cmake --build build -j
+      - name: Run tests (excluding long)
+        run: ctest --test-dir build --output-on-failure -LE long
+      - name: Verify install & find_package export
+        run: cmake --install build --prefix "${RUNNER_TEMP}/gtoint-install"

@@ -1165,7 +1165,7 @@
       <p><strong>1 プリミティブ（＝実基底の g/h/i 分極関数）では PH-direct は約 2× 遅く</strong>、3 プリミティブまで縮約すると g/h でも <strong>1.6〜1.76× 速く</strong>なります。PH-direct には利得と負債があり、<strong>どちらも L とともに増大</strong>します：</p>
       <ul>
         <li><strong>利得（CYL 軸対称削減）は高 L ほど大きい</strong> —— 成分数は (gg) が 225 → 125（0.56×）、(ff) が 100 → 64（0.64×）。削減率はむしろ g のほうが良く、<strong>FLOP 的には高 L でも不利ではない</strong>。</li>
-        <li><strong>負債（回転戻し <code>apply_ph_rotation_back</code>）が急増</strong> —— PH フレームの結果をグローバル Cartesian に戻す密な殻内回転で、コストは成分数（ncart: f=10, g=15, h=21）とともに急増。しかも<strong>縮約四重項あたり 1 回の固定コスト</strong>。</li>
+        <li><strong>負債（回転戻し <code>apply_ph_transform_to_modes</code>）が急増</strong> —— PH フレームの結果をグローバル Cartesian に戻す密な殻内回転で、コストは成分数（ncart: f=10, g=15, h=21）とともに急増。しかも<strong>縮約四重項あたり 1 回の固定コスト</strong>。</li>
       </ul>
       <p style="margin:0">決め手は<strong>償却</strong>です。回転戻しは四重項あたり 1 回、CYL の利得はプリミティブ対ごと。深く縮約していれば回転戻しが薄まって利得が勝つが、<strong>1 プリミティブだと償却相手がなく、急増した回転戻しが支配</strong>して全損します。cc-pVQZ 以上の g/h/i 分極関数は単一プリミティブなので、<strong>full-direct（PH 回転なし）に回すのが最適</strong> —— これが PH-direct を全殻 l ≤ 3 の四重項（<code>select_ph_direct_rys_backend</code> の前提）と Engine の <code>max_l</code> ≤ 3 に限っている理由で、閾値関数 <code>ph_direct_rys_term_pct_max</code> に残る測定コメント「g+ PH3/cc-pVQZ loses to rotate/expand overhead」そのものです。</p>
     </div>

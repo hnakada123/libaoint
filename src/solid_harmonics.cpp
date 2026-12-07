@@ -12,7 +12,7 @@
 //   <x^a y^b z^c | x^a' y^b' z^c'> / <x^l | x^l>
 //     = (a+a'-1)!! (b+b'-1)!! (c+c'-1)!! / (2l-1)!!   (all sums even).
 
-#include "solid_harmonics.hpp"
+#include "gtoint/solidharmonics.h"
 
 #include <array>
 #include <cmath>

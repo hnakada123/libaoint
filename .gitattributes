@@ -1,0 +1,7 @@
+# Mark auto-generated C++ kernels, dispatch tables, and numerical tables so
+# diffs stay collapsed and language statistics reflect hand-written sources.
+src/engine/generated/** linguist-generated=true
+tools/rys/chebyshev_table.txt linguist-generated=true
+
+# Mark standalone HTML explanation pages as documentation.
+docs/html/** linguist-documentation=true

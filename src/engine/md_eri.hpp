@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "math_tables.hpp"
+
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -34,7 +36,10 @@ struct Shell {
     std::uint8_t uid_shift_depth = 0;
 };
 
-int num_cartesian(int l);
+inline constexpr int num_cartesian(int l) noexcept
+{
+    return ncart(l);
+}
 const std::vector<AngularIndex>& cartesian_components(int l);
 
 }  // namespace gtoint::engine::md_eri

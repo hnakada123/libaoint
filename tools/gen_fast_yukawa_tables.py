@@ -79,7 +79,7 @@ def asymp_func(z):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--output", default="src/engine/fast_yukawa_tables.inc")
+    ap.add_argument("--output", default="src/engine/generated/fast_yukawa_tables.inc")
     args = ap.parse_args()
 
     n_grid = 128

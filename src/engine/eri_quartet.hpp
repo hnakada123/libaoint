@@ -5,10 +5,11 @@
 // All routines here work in the engine's internal conventions:
 //   * md_eri::Shell coefficients already include the primitive x^l
 //     normalization N(alpha, l, 0, 0) (matching gtoint::Shell's storage).
-//   * Output is Cartesian, row-major (a, b, c, d), Cartesian components in
-//     the standard (CCA) order, each component individually normalized
-//     (the engine's "Cartesian" normalization convention).  gtoint's public layer
-//     converts this to the libint2 convention.
+//   * Kernel accumulation uses internal per-component normalized Cartesian
+//     components in standard (CCA) row-major (a, b, c, d) order; rotate-back
+//     and axis_transform / wigner_so3 fuse conversion directly into each
+//     shell's requested `ShellAxisMode` (uniform Cartesian, libint2 x^l
+//     Cartesian, or standard/Gaussian solid harmonics).
 //
 // Derivatives are built by the shift-and-fold scheme: the derivative of
 // a Gaussian with respect to its centre is a combination of the l+1 and l-1

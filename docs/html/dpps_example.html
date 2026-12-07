@@ -407,7 +407,7 @@
         </p>
       </div>
 
-      <p style="margin:0">この R で 4 中心を r′ = R r と移したのが次の B-2 です。gtoint の実装は <a href="../../src/engine/eri_quartet.cpp"><code>src/engine/eri_quartet.cpp</code></a> の <code>compute_ph_rotation</code> で、ここで見た STEP 1〜4 をそのまま行い、R を <code>PhRotation::rot</code>（行 = 新しい x, y, z 軸）に格納します。AB や CD の長さがゼロの退化ケース（その方向を元の z 軸で代用）と、CD が新 z 軸とほぼ平行で外積が潰れるケース（新 z 軸に垂直な y 軸を固定の規則で作る）のフォールバックも含みます。</p>
+      <p style="margin:0">この R で 4 中心を r′ = R r と移したのが次の B-2 です。gtoint の実装は <a href="../../src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a> の <code>compute_ph_rotation</code> で、ここで見た STEP 1〜4 をそのまま行い、R を <code>PhRotation::rot</code>（行 = 新しい x, y, z 軸）に格納します。AB や CD の長さがゼロの退化ケース（その方向を元の z 軸で代用）と、CD が新 z 軸とほぼ平行で外積が潰れるケース（新 z 軸に垂直な y 軸を固定の規則で作る）のフォールバックも含みます。</p>
     </div>
   </div>
 
@@ -626,13 +626,13 @@
         </tbody>
       </table></div>
       <p><span class="ref">他の 5 行（d<sub>xy</sub> = x·y なら 1 本目 × 2 本目、…）も同じ要領で作れます。6 行 × 6 列で T<sub>d</sub> の完成です。</span></p>
-      <p><span class="ref">gtoint の d 殻の行列（<code>src/engine/eri_quartet.cpp</code> の <code>apply_phmd_rotation_back</code>）は、出力規約に応じてこの T<sub>d</sub> に成分規格化（Cartesian の場合、d<sub>xy</sub>・d<sub>xz</sub>・d<sub>yz</sub> の行に √3）や球面調和射影を融合した行列を構成します。このページは規格化なしの Gaussian なので √3 は付かず、d<sub>xx</sub> 行はどちらでも同じです。</span></p>
+      <p><span class="ref">gtoint の d 殻の行列（<code>src/engine/axis_transform.cpp</code> の <code>apply_ph_transform_to_modes</code>）は、出力規約に応じてこの T<sub>d</sub> に成分規格化（Cartesian の場合、d<sub>xy</sub>・d<sub>xz</sub>・d<sub>yz</sub> の行に √3）や球面調和射影を融合した行列を構成します。このページは規格化なしの Gaussian なので √3 は付かず、d<sub>xx</sub> 行はどちらでも同じです。</span></p>
 
       <p><b>STEP 6 — 全体の式は「4 つの添字を 1 個ずつ戻す」の積み重ね。</b> ERI は 4 つの殻の積なので、それぞれの添字に T を掛けます。これが冒頭に掲げていた式の意味です：</p>
       <div class="eqbox">(ab|cd)<sup>元</sup> = Σ<sub>n,m,k,l</sub> T<sub>A</sub>[a][n] · T<sub>B</sub>[b][m] · T<sub>C</sub>[c][k] · T<sub>D</sub>[d][l] · (nm|kl)<sup>回転系</sup>
         <span class="cap">T<sub>A</sub> = T<sub>d</sub>（6×6）、T<sub>B</sub> = T<sub>C</sub> = T<sub>p</sub>（3×3）、T<sub>D</sub> = T<sub>s</sub>（1×1 の [1]、和に効かない）。「T[a][n] = 元の成分 a に、回転系の成分 n がどれだけ混ざるか」。</span></div>
 
-      <p><b>STEP 7 — 実演：(d<sub>xx</sub> p<sub>x</sub>|p<sub>x</sub> s) を 3 段階で戻す。</b> 4 重和を一気に計算する代わりに、<strong>添字を 1 個ずつ</strong>縮約します。gtoint の <code>apply_phmd_rotation_back</code>（<code>eri_quartet.cpp</code>）もこの方式で、型ごとに固定サイズで 1 軸ずつ縮約します。(dp|ps) なら 4 重和の 54 × 54 = 2916 項に対し、1 軸ずつなら 324 + 162 + 162 = 648 回の積和で済みます。実装は A → B → C の順に縮約しますが（s の D は何もしない）、軸ごとの縮約は互いに独立なので、下のように ket 側から戻しても結果は同じです。</p>
+      <p><b>STEP 7 — 実演：(d<sub>xx</sub> p<sub>x</sub>|p<sub>x</sub> s) を 3 段階で戻す。</b> 4 重和を一気に計算する代わりに、<strong>添字を 1 個ずつ</strong>縮約します。gtoint の <code>apply_ph_transform_to_modes</code>（<code>axis_transform.cpp</code>）もこの方式で、型ごとに固定サイズで 1 軸ずつ縮約します。(dp|ps) なら 4 重和の 54 × 54 = 2916 項に対し、1 軸ずつなら 324 + 162 + 162 = 648 回の積和で済みます。実装は A → B → C の順に縮約しますが（s の D は何もしない）、軸ごとの縮約は互いに独立なので、下のように ket 側から戻しても結果は同じです。</p>
       <p>段階 1（ket の p を戻す）と段階 2（bra の p を戻す）は同じ形の 3 項和です。例として最初の 1 本ずつ：</p>
       <p class="vec">段階1: S[xx,x] = (0.044529)×(<b>+3.332288e−04</b>) + (0.914728)×(+2.164687e−04) + (0.401610)×(−3.541570e−04) = +7.061538e−05</p>
       <p class="vec">段階2: A[xx] = (0.044529)×(+7.061538e−05) + (0.914728)×(+1.024405e−04) + (0.401610)×(−1.429950e−03) = −4.774321e−04</p>
@@ -741,7 +741,7 @@
           <tr><td colspan="1" style="text-align:right"><b>差</b></td><td class="num zero"><b>5.4e−19（一致）</b></td><td class="num" style="color:var(--accent-2)"><b>6.6e−04（別物）</b></td></tr>
         </tbody>
       </table></div>
-      <p style="margin:0">つまりこれは <strong>局所フレーム内の中間値レベルの代数的冗長性</strong>を除去するもので、最終的な物理量は変わりません。だから実装では「代表成分だけカーネルで計算 → ket ループ後に非代表成分へコピー（<code>compute_eri_2110_ph</code> の末尾）→ まとめて逆回転（<code>compute_quartet_phmd_d</code> が呼ぶ <code>apply_phmd_rotation_back</code>）」という順序になります。</p>
+      <p style="margin:0">つまりこれは <strong>局所フレーム内の中間値レベルの代数的冗長性</strong>を除去するもので、最終的な物理量は変わりません。だから実装では「代表成分だけカーネルで計算 → ket ループ後に非代表成分へコピー（<code>compute_eri_2110_ph</code> の末尾）→ まとめて逆回転（<code>compute_quartet_phmd_d</code> が呼ぶ <code>apply_ph_transform_to_modes</code>）」という順序になります。</p>
       <div class="callout">
         <p class="t">通常の 8 重対称性とは別物</p>
         <p style="margin:0">教科書的な (ab|cd) = (ba|cd) = (cd|ab) … の 8 重対称性は<strong>中心の入れ替え</strong>に基づき、元の座標で常に成立します。軸対称性はそれとは<strong>独立</strong>で、1 つの四重項の内部で PH 回転後にだけ現れる別の削減です。gtoint は呼び出し側が求めた四重項をそのまま計算するので、8 重対称性で計算する四重項を減らすのは呼び出し側の役目です（gtoint 自身は、(pd|sp) のような並びを正準型 (dp|ps) = (21|10) の生成カーネルへ割り当てるためにだけ入れ替えを使い、結果を元の並びへ戻します）。両方を重ねて使えます。</p>
@@ -763,7 +763,7 @@
   <div class="calc" id="d-stage-values">
     <div class="calc-head"><span class="calc-num">D-1</span><h3>ジェネレータ順で同じ (dp|ps) を評価すると</h3></div>
     <div class="calc-body">
-      <p>ジェネレータの導出コード <a href="../../tools/phmd_cse_prototype.py"><code>tools/phmd_cse_prototype.py</code></a> の <code>build_accumulator_table(2,1,1,0)</code>（<code>gen_eri_kernels.py</code> の <code>gen_kernel_ph</code> が <code>compute_eri_2110_ph</code> を生成するときに使う表と同じもの）をそのまま使い、このページと同じ回転後の幾何量・Boys 値を代入して 54 成分を評価すると：</p>
+      <p>ジェネレータの導出コード <a href="../../tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a> の <code>build_accumulator_table(2,1,1,0)</code>（<a href="../../tools/phmd_codegen/emit_cxx.py"><code>emit_cxx.py</code></a> の <code>gen_kernel_ph</code> が <code>compute_eri_2110_ph</code> を生成するときに使う表と同じもの）をそのまま使い、このページと同じ回転後の幾何量・Boys 値を代入して 54 成分を評価すると：</p>
       <div class="chip-row">
         <span class="chip">梯子順（このページ）との差: <b>最大 4.3e−18（相対 5.6e−16）</b></span>
         <span class="chip">＝ 倍精度の丸め誤差そのもの。<b>代数的に同一</b></span>
@@ -940,7 +940,7 @@ for ket 対 v:
     <div class="calc-body">
       <p style="margin:0 0 8px">本ページの数値はすべて、上記の設定で MD を素直に実装したスクリプト（計算の本体は <a href="../../tools/doc_examples/dpps.py"><code>tools/doc_examples/dpps.py</code></a>）を実走させた結果です。E 係数は 3 項漸化式、R は Boys 関数からの 3 項漸化式、逆回転は 4 殻の変換行列によるテンソル縮約で、経路 A・B を独立に計算して突き合わせています。</p>
       <p>D-1 の 5 本への組み替えと数値表は <a href="../../tools/doc_examples/dpps_reorder_check.py">tools/doc_examples/dpps_reorder_check.py</a>、D-1・D-2 の 54 成分の一致と 51・444・485 の計数は <a href="../../tools/doc_examples/dpps_generator_order.py">tools/doc_examples/dpps_generator_order.py</a> で再現できます。どちらも置き場所に依らず、たとえばリポジトリのルートで <code>python3 tools/doc_examples/dpps_reorder_check.py</code>、<code>python3 tools/doc_examples/dpps_generator_order.py</code> と実行します（NumPy と SciPy が必要。同じディレクトリの <code>dpps.py</code> を読み込みます）。</p>
-      <p>因子分離の導出は <a href="../../tools/phmd_cse_prototype.py">tools/phmd_cse_prototype.py</a>、D-1a の実行順と係数の規約は <a href="../../tools/gen_eri_kernels.py">tools/gen_eri_kernels.py</a> の <code>gen_kernel_ph</code> に対応します。<code>python3 tools/gen_eri_kernels.py quartet_2110</code> は <code>compute_eri_2110_ph</code> だけを含む翻訳単位を標準出力に書き、その関数は <a href="../../src/engine/generated/md_d_kern_ph_L4.cpp">src/engine/generated/md_d_kern_ph_L4.cpp</a> に入っているものと一字一句同じです。PH 回転と逆回転は <a href="../../src/engine/eri_quartet.cpp">src/engine/eri_quartet.cpp</a>（<code>compute_ph_rotation</code>、<code>compute_quartet_phmd_d</code>、<code>apply_phmd_rotation_back</code>）にあります。</p>
+      <p>因子分離の導出は <a href="../../tools/phmd_codegen/algebra.py">tools/phmd_codegen/algebra.py</a>、D-1a の実行順と係数の規約は <a href="../../tools/phmd_codegen/emit_cxx.py">tools/phmd_codegen/emit_cxx.py</a> の <code>gen_kernel_ph</code>（CLI 入口 <a href="../../tools/gen_eri_kernels.py">tools/gen_eri_kernels.py</a>）に対応します。<code>python3 tools/gen_eri_kernels.py quartet_2110</code> は <code>compute_eri_2110_ph</code> だけを含む翻訳単位を標準出力に書き、その関数は <a href="../../src/engine/generated/md_d_kern_ph_L4.cpp">src/engine/generated/md_d_kern_ph_L4.cpp</a> に入っているものと一字一句同じです。PH 回転は <a href="../../src/engine/ph_frame.hpp">src/engine/ph_frame.hpp</a>（<code>compute_ph_rotation</code>）、PH+MD ドライバは <a href="../../src/engine/eri_quartet.cpp">src/engine/eri_quartet.cpp</a>（<code>compute_quartet_phmd_d</code>）、逆回転は <a href="../../src/engine/axis_transform.cpp">src/engine/axis_transform.cpp</a>（<code>apply_ph_transform_to_modes</code>）にあります。</p>
       <p style="margin:0" class="ref">アルゴリズムの出典は <a href="#ref-phmd">Ishimura–Nagase（2008）[1]</a>、回転の定義は同論文の p.186 および Fig. 1 を参照。論文の式の整理は <a href="../clean_room/phmd_paper_notes.md">phmd_paper_notes.md</a> にあります。</p>
     </div>
   </div>

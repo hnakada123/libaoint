@@ -40,7 +40,7 @@ constexpr double kInvLn2 = 1.442695040888963407359924681001892137427;
 constexpr double kLn2HiS = 0.69314718055966295651160180568695068359375;
 constexpr double kLn2LoS = 2.8235290563031577122588448175013436025525e-13;
 
-#include "fast_yukawa_tables.inc"
+#include "generated/fast_yukawa_tables.inc"
 
 // ---------------------------------------------------------------------------
 // Generic small helpers shared by scalar and Vec4d paths

@@ -16,11 +16,11 @@
 
 #pragma once
 
-#include "atom.h"
-#include "basis.h"
-#include "engine.h"
-#include "pivoted_cholesky.h"
-#include "shell.h"
+#include "gtoint/atom.h"
+#include "gtoint/basis.h"
+#include "gtoint/engine.h"
+#include "gtoint/pivoted_cholesky.h"
+#include "gtoint/shell.h"
 
 #include <Eigen/Dense>
 

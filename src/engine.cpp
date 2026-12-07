@@ -16,12 +16,12 @@
 //   4. shell sets are ordered as libint2 orders geometrical derivatives.
 
 #include "gtoint/engine.h"
+#include "gtoint/solidharmonics.h"
 
 #include "engine/axis_transform.hpp"
 #include "engine/eri_quartet.hpp"
 #include "engine/md_eri.hpp"
 #include "engine/one_electron.hpp"
-#include "solid_harmonics.hpp"
 
 #include <algorithm>
 #include <any>

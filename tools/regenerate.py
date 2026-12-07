@@ -6,7 +6,7 @@
     python3 tools/regenerate.py --rys       # also the Rys Chebyshev table (~10 min)
     python3 tools/regenerate.py --check     # regenerate into a temporary
                                             # directory and compare
-    python3 tools/regenerate.py --only kernels|boys|rys
+    python3 tools/regenerate.py --only kernels|boys|yukawa|rys
 
 Requirements: Python 3 with sympy and mpmath (kernels, Boys table); a C++
 compiler with libquadmath (Rys table; set CXX to choose it).
@@ -104,9 +104,15 @@ def gen_boys(out_engine: Path) -> list[Path]:
     gen.mkdir(parents=True, exist_ok=True)
     target = gen / "boys_grid_cheb_data.cpp"
     run([PY, TOOLS / "gen_chebyshev_boys_grid.py", *BOYS_ARGS, "--output", target])
-    yukawa_target = out_engine / "fast_yukawa_tables.inc"
-    run([PY, TOOLS / "gen_fast_yukawa_tables.py", "--output", yukawa_target])
-    return [target, yukawa_target]
+    return [target]
+
+
+def gen_yukawa(out_engine: Path) -> list[Path]:
+    gen = out_engine / "generated"
+    gen.mkdir(parents=True, exist_ok=True)
+    target = gen / "fast_yukawa_tables.inc"
+    run([PY, TOOLS / "gen_fast_yukawa_tables.py", "--output", target])
+    return [target]
 
 
 def gen_rys(out_engine: Path) -> list[Path]:
@@ -115,7 +121,7 @@ def gen_rys(out_engine: Path) -> list[Path]:
     cxx = os.environ.get("CXX", "c++")
     with tempfile.TemporaryDirectory() as build:
         exe = Path(build) / "rys_chebyshev"
-        run([cxx, "-O2", "-std=c++17", "-fext-numeric-literals",
+        run([cxx, "-O2", "-std=c++20", "-fext-numeric-literals",
              "-I", TOOLS / "rys", TOOLS / "rys" / "rys_chebyshev.cpp",
              "-o", exe, "-lquadmath"])
         target = gen / "rys_cheb_coeffs.cpp"
@@ -124,7 +130,12 @@ def gen_rys(out_engine: Path) -> list[Path]:
     return [target]
 
 
-GENERATORS = {"kernels": gen_kernels, "boys": gen_boys, "rys": gen_rys}
+GENERATORS = {
+    "kernels": gen_kernels,
+    "boys": gen_boys,
+    "yukawa": gen_yukawa,
+    "rys": gen_rys,
+}
 
 
 def main() -> int:
@@ -139,7 +150,7 @@ def main() -> int:
                          "the files in src/engine instead of overwriting them")
     args = ap.parse_args()
 
-    groups = args.only or (["kernels", "boys"] + (["rys"] if args.rys else []))
+    groups = args.only or (["kernels", "boys", "yukawa"] + (["rys"] if args.rys else []))
     engine = ROOT / "src" / "engine"
     if not args.check:
         for g in groups:

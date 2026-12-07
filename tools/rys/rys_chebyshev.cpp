@@ -32,7 +32,7 @@
 // sub-interval, which is always the worst case because that is where
 // f_alpha(T) varies most rapidly.
 
-#include "rys_quad.hpp"
+#include "rys_quad_quadmath.hpp"
 
 // ==========================================================================
 // Truth oracle: dense pre-computed grid of u_alpha(T) and W_alpha(T) over

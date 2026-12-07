@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Evaluate (dp|ps) the GENERATOR's way (accumulator table from
-phmd_cse_prototype.build_accumulator_table) and compare with the
+phmd_codegen.algebra.build_accumulator_table) and compare with the
 ladder-order computation shown in dpps_example.html."""
 import os, sys, numpy as np
 _here = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(_here))  # tools/ (phmd_cse_prototype)
-from phmd_cse_prototype import build_accumulator_table, CART, NF
+sys.path.insert(0, os.path.dirname(_here))  # tools/ (phmd_codegen)
+from phmd_codegen.algebra import build_accumulator_table, CART, NF
 exec(open(os.path.join(_here, 'dpps.py')).read().split('# =============================================================== run')[0])
 
 # --- same quartet as the page ---

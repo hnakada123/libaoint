@@ -112,7 +112,8 @@ libint2 用に書かれたコードは、`include/gtoint/compat` をインクル
 ## libint2 互換シム
 
 `include/gtoint/compat` をインクルードパスの先頭に加えると、libint2 2.13.1 の C++ インターフェース向けの
-コードをそのままコンパイルできます。`namespace libint2` は `gtoint` の別名です。CMake では
+コードをそのままコンパイルできます。`namespace libint2` は `using namespace ::gtoint;` により `::gtoint` を取り込み、
+libint2 固有の互換ヘルパも提供します。CMake では
 `gtoint::gtoint` の代わりに `gtoint::libint2_compat` をリンクすれば、このインクルードパスが付きます。
 
 * **ヘッダ** — `<libint2.hpp>` のほか、個別の `<libint2/engine.h>`、`shell.h`、`basis.h`、`atom.h`、
@@ -162,8 +163,10 @@ libint2 用に書かれたコードは、`include/gtoint/compat` をインクル
 * libint2 の低水準の G12 クラス（ジェミナル積分とその交換子）。そのマクロ（`LIBINT_INCLUDE_G12`、
   `LIBINT2_SUPPORT_G12` など）は、libint2 が未対応のビルドでそうするのと同じく未定義にしてある。
   `Engine` のジェミナル演算子（`cgtg` など）はこれに依存しない。
-* `libint2` が別名なので、利用側での `namespace libint2 { class Engine; }` のような前方宣言は
-  コンパイルできない（ヘッダをインクルードする）。
+* コアの型は `::gtoint` に定義され `namespace libint2` へ `using namespace ::gtoint;` で取り込んでいるため、
+  利用側での `namespace libint2 { class Engine; }` のような前方宣言は取り込まれた型と衝突します
+  （ヘッダをインクルードしてください）。一方で `namespace libint2` を再オープンして独自の補助型を定義することや
+  `libint2::diis::traits` の特殊化は可能です。
 
 この範囲は `tests/test_libint2_api.cpp` で固定しています。libint2 の API だけで書いた 1 つのソースを、
 シムと（インストールされていれば）実物の libint2 の両方に対してビルドして実行するので、期待値はすべて
@@ -235,12 +238,12 @@ HTML のページはブラウザで開いて読む形式です（`docs/html/inde
 
 ## 生成コードの再生成
 
-`src/engine/generated/` のカーネル、Boys 関数表、Rys 係数表は [`tools/`](tools/README.md) の
+`src/engine/generated/` のカーネル、Boys 関数表、Yukawa 係数表、Rys 係数表は [`tools/`](tools/README.md) の
 生成器で作られています。
 
 ```bash
 python3 tools/regenerate.py --check   # 同梱のファイルが生成器の出力と一致するか確認
-python3 tools/regenerate.py           # PH+MD カーネル・回転戻し・Boys 表を再生成
+python3 tools/regenerate.py           # PH+MD カーネル・Boys 表・Yukawa 表を再生成
 python3 tools/regenerate.py --rys     # Rys 係数表も再生成（4 倍精度、約 10 分）
 ```
 
@@ -464,16 +467,20 @@ precision = 10⁻¹²、球面調和関数基底、erf/erfc は ω = 0.4、erfx_
 ```
 include/gtoint.hpp            公開ヘッダ（libint2.hpp 相当）
 include/gtoint/*.h            Shell, BasisSet, Atom, Engine, ShellPair, Operator・BraKet（braket.h）,
-                              initialize, config・configuration, Boys 関数, 球面調和変換, Timers
-include/gtoint/compat/        libint2 互換シム（libint2.hpp・libint2/*.h、namespace libint2 = gtoint）
-src/*.cpp                     libint2 互換 API 層（規格化・並び・球面変換・微分の並べ替え）
-src/engine/                   積分エンジン（PH+MD, Rys, 一電子積分, shift-and-fold）
-src/engine/generated/         生成カーネル・Rys 係数表（tools/ で再生成）
-tools/                        生成器（PH+MD カーネル、回転戻し、Boys 表、Rys 係数表）と解説用スクリプト
+                              initialize, config・configuration, Boys・コア積分, 球面調和変換, Timers,
+                              周辺ユーティリティ（diis, soad_fock, dfbs_generator, pivoted_cholesky,
+                              deriv_map, tensor）
+include/gtoint/chemistry/     元素情報（elements.h）, STO-3G 原子密度（sto3g_atomic_density.h）
+include/gtoint/lcao/          Molden 出力（molden.h）
+include/gtoint/compat/        libint2 互換シム（libint2.hpp・libint2/*.h、using namespace ::gtoint）
+src/*.cpp                     libint2 互換 API 層（規格化・並び・球面変換・微分の並べ替え・Slater フィット）
+src/engine/                   積分エンジン（PH+MD, Rys, Wigner-D, 一電子積分, 一般二体核, 2 中心 DF）
+src/engine/generated/         生成カーネル・ディスパッチ表・Boys 表・Yukawa 表・Rys 係数表（tools/ で再生成）
+tools/                        生成器（phmd_codegen/, Boys 表, Yukawa 表, Rys 係数表）・解説用スクリプト・単体テスト
 docs/                         解説（html/）、理論メモ、clean-room ノート、由来（PROVENANCE.md）
 tests/                        テスト（4 倍精度参照実装 reference_eri.hpp・reference_1e.hpp を含む）
 examples/                     使用例
-benchmarks/                   libint2 との速度比較
+benchmarks/                   libint2 との速度・精度比較（ベンチマーク報告書 benchmark_report.md を含む）
 ```
 
 ## ライセンス
