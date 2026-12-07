@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -117,7 +118,8 @@ inline double exact_pow2_inv_scale(double bound) noexcept
 // ---------------------------------------------------------------------------
 inline double fast_exp_scalar(double x_hi, double x_lo = 0.0) noexcept
 {
-    if (x_hi <= -745.2) return 0.0;
+    if (!(x_hi > -745.2)) return std::isnan(x_hi) ? x_hi : 0.0;
+    if (x_hi >= 709.782712893384) return std::numeric_limits<double>::infinity();
     const double n_d = std::nearbyint(x_hi * kInvLn2);
     const double r = ((x_hi - n_d * kLn2HiS) + x_lo) - n_d * kLn2LoS;
     const auto* c = kExpPoly;
@@ -147,9 +149,9 @@ inline double fast_exp_scalar(double x_hi, double x_lo = 0.0) noexcept
 
 inline double fast_erfcx_scalar(double x) noexcept
 {
-    if (x < 8.0) {
+    if (x >= 0.0 && x < 8.0) {
         const double scaled = x * 16.0;
-        const int ig = static_cast<int>(scaled);
+        const int ig = std::min(static_cast<int>(scaled), 127);
         const double u = scaled - static_cast<double>(ig);
         const double* c = kErfcxGrid[ig];
         double s = c[7];
@@ -161,6 +163,9 @@ inline double fast_erfcx_scalar(double x) noexcept
         s = std::fma(s, u, c[1]);
         s = std::fma(s, u, c[0]);
         return s;
+    }
+    if (!(x >= 0.0)) {
+        return std::isnan(x) ? x : (std::exp(x * x) * std::erfc(x));
     }
     if (x > 1.0e150) return 0.0;
     const double inv_x = 1.0 / x;
@@ -229,8 +234,10 @@ inline Vec4d fast_exp_vec4(Vec4d x_hi_v, Vec4d x_lo_v = Vec4d(0.0)) noexcept
 inline Vec4d fast_erfcx_vec4(Vec4d x_v) noexcept
 {
     const __m256d xv = x_v.raw();
-    const int ge8_mask = _mm256_movemask_pd(_mm256_cmp_pd(xv, _mm256_set1_pd(8.0), _CMP_GE_OQ));
-    if (ge8_mask == 0) [[likely]] {
+    const __m256d in_grid = _mm256_and_pd(
+        _mm256_cmp_pd(xv, _mm256_setzero_pd(), _CMP_GE_OQ),
+        _mm256_cmp_pd(xv, _mm256_set1_pd(8.0), _CMP_LT_OQ));
+    if (_mm256_movemask_pd(in_grid) == 0xF) [[likely]] {
         const __m256d scaled = _mm256_mul_pd(xv, _mm256_set1_pd(16.0));
         const __m128i ig_i32 = _mm256_cvttpd_epi32(scaled);
         const __m256d u = _mm256_sub_pd(scaled, _mm256_cvtepi32_pd(ig_i32));
@@ -264,7 +271,7 @@ inline Vec4d fast_erfcx_vec4(Vec4d x_v) noexcept
         s = gtoint_mm256_fmadd_pd(s, u, c1);
         return Vec4d::from_raw(gtoint_mm256_fmadd_pd(s, u, c0));
     }
-    if (ge8_mask == 0xF) {
+    if (_mm256_movemask_pd(_mm256_cmp_pd(xv, _mm256_set1_pd(8.0), _CMP_GE_OQ)) == 0xF) {
         const __m256d inv_x = _mm256_div_pd(_mm256_set1_pd(1.0), xv);
         const __m256d t = _mm256_mul_pd(_mm256_set1_pd(8.0), inv_x);
         const __m256d z = _mm256_mul_pd(t, t);
@@ -431,7 +438,7 @@ inline void yukawa_quadrature(double T, double U, double expT, int K,
     // which satisfies E(smax) >= cutoff tightly across all (T, U, K).
     constexpr double cutoff = 46.0;
     const double Bq = (U - T + static_cast<double>(K)) - cutoff;
-    const double disc = std::sqrt(Bq * Bq + 4.0 * U * cutoff);
+    const double disc = std::hypot(Bq, 2.0 * std::sqrt(U) * std::sqrt(cutoff));
     const double wmax = (Bq >= 0.0) ? (2.0 * cutoff / (Bq + disc))
                                     : ((-Bq + disc) / (2.0 * U));
     const double sq1w = std::sqrt(1.0 + wmax);
@@ -466,6 +473,10 @@ inline void yukawa_quadrature(double T, double U, double expT, int K,
 // Unified scalar Yukawa evaluator for all mmax >= -1 (arguments pre-validated).
 void yukawa_core_integrals_unchecked(double T, double U, int mmax, double* G)
 {
+    if (!std::isfinite(T) || !std::isfinite(U)) {
+        for (int m = 0; m <= mmax + 1; ++m) G[m] = 0.0;
+        return;
+    }
     const double a = std::sqrt(T);
     const double b = std::sqrt(U);
     const double expT = fast_exp_scalar(-T);
@@ -504,7 +515,10 @@ void yukawa_core_integrals_unchecked(double T, double U, int mmax, double* G)
         return;
     }
 
-    const int K = std::min(static_cast<int>(std::floor(U - T - 0.5)), mmax);
+    const double k_est = std::floor(U - T - 0.5);
+    const int K = (k_est >= static_cast<double>(mmax))
+                      ? mmax
+                      : ((k_est <= 0.0) ? 0 : static_cast<int>(k_est));
     double GK = 0.0, GK1 = 0.0;
     yukawa_quadrature(T, U, expT, K, GK, GK1);
     G[K + 1] = GK;
@@ -529,12 +543,15 @@ inline void yukawa_core_integrals_simd4(
     Vec4d T_v, Vec4d U_v, int mmax, Vec4d* __restrict__ G_out)
 {
     const __m256d diff_UT = (U_v - T_v).raw();
-    const int gt_bvp_mask =
-        _mm256_movemask_pd(_mm256_cmp_pd(diff_UT, _mm256_set1_pd(2.8), _CMP_GT_OQ));
-    const int zeroT_mask =
-        _mm256_movemask_pd(_mm256_cmp_pd(T_v.raw(), _mm256_set1_pd(1.0e-30), _CMP_LE_OQ));
+    const __m256d le_bvp = _mm256_cmp_pd(diff_UT, _mm256_set1_pd(2.8), _CMP_LE_OQ);
+    const __m256d ok_T = _mm256_and_pd(
+        _mm256_cmp_pd(T_v.raw(), _mm256_set1_pd(1.0e-30), _CMP_GT_OQ),
+        _mm256_cmp_pd(T_v.raw(), _mm256_set1_pd(1.0e150), _CMP_LT_OQ));
+    const __m256d ok_U = _mm256_and_pd(
+        _mm256_cmp_pd(U_v.raw(), _mm256_setzero_pd(), _CMP_GT_OQ),
+        _mm256_cmp_pd(U_v.raw(), _mm256_set1_pd(1.0e150), _CMP_LT_OQ));
 
-    if (gt_bvp_mask == 0 && zeroT_mask == 0) [[likely]] {
+    if (_mm256_movemask_pd(_mm256_and_pd(le_bvp, _mm256_and_pd(ok_T, ok_U))) == 0xF) [[likely]] {
         const Vec4d a = vec4_sqrt(T_v);
         const Vec4d b = vec4_sqrt(U_v);
         const Vec4d expT = fast_exp_vec4(-T_v);
@@ -610,7 +627,12 @@ inline void yukawa_core_integrals_simd4(
     U_v.store(U_l);
     alignas(32) double G_l[4][24];
     for (int l = 0; l < 4; ++l) {
-        yukawa_core_integrals_unchecked(T_l[l], U_l[l], mmax, G_l[l]);
+        if (!(T_l[l] >= 0.0) || !(U_l[l] > 0.0)) {
+            const double nan_val = std::numeric_limits<double>::quiet_NaN();
+            for (int m = 0; m <= mmax + 1; ++m) G_l[l][m] = nan_val;
+        } else {
+            yukawa_core_integrals_unchecked(T_l[l], U_l[l], mmax, G_l[l]);
+        }
     }
     for (int m = 0; m <= mmax + 1; ++m) {
         G_out[m] = Vec4d::make(G_l[0][m], G_l[1][m], G_l[2][m], G_l[3][m]);
@@ -776,12 +798,16 @@ void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, in
             break;
         }
         case KernelKind::yukawa: {
-            yukawa_core_integrals(T, param * param / (4.0 * rho), nmax, Y);
+            const double U = param * param / (4.0 * rho);
+            if (std::isinf(U)) break;
+            yukawa_core_integrals(T, U, nmax, Y);
             for (int n = 0; n <= nmax; ++n) G[n] += c * Y[n + 1];
             break;
         }
         case KernelKind::slater: {
-            yukawa_core_integrals(T, param * param / (4.0 * rho), nmax, Y);
+            const double U = param * param / (4.0 * rho);
+            if (std::isinf(U)) break;
+            yukawa_core_integrals(T, U, nmax, Y);
             const double scale = c * param / (2.0 * rho);
             for (int n = 0; n <= nmax; ++n) G[n] += scale * (Y[n] - Y[n + 1]);
             break;

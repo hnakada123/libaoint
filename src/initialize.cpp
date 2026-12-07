@@ -75,4 +75,20 @@ bool verbose()
            g_verbose.load(std::memory_order_acquire);
 }
 
+namespace detail {
+
+void write_verbose_line(const std::string& message)
+{
+    const std::lock_guard<std::mutex> lock(g_init_mutex);
+    if (!g_initialized.load(std::memory_order_relaxed) ||
+        !g_verbose.load(std::memory_order_relaxed)) {
+        return;
+    }
+    std::ostream* os = g_verbose_stream.load(std::memory_order_relaxed);
+    std::ostream& target = (os != nullptr) ? *os : std::clog;
+    target << message << std::endl;
+}
+
+}  // namespace detail
+
 }  // namespace gtoint

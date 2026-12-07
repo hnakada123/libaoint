@@ -83,6 +83,7 @@ public:
           coefficient_epsilon_(coefficient_epsilon)
     {
         validate_basis();
+        validate_orbitals();
         initialize_bf_map();
     }
 
@@ -258,8 +259,12 @@ private:
                     "molden::Export cannot handle shells with more than one contraction");
             }
             const auto& contr = shell.contr[0];
-            if (contr.l > 4) {
-                throw std::logic_error("molden::Export cannot handle shells with l > 4");
+            if (contr.coeff.size() != shell.alpha.size()) {
+                throw std::logic_error(
+                    "molden::Export: shell coefficients and exponents have different sizes");
+            }
+            if (contr.l < 0 || contr.l > 4) {
+                throw std::logic_error("molden::Export cannot handle shells with l < 0 or l > 4");
             }
             if (contr.l >= 2) {
                 const int k = contr.l - 2;
@@ -270,6 +275,36 @@ private:
                     throw std::logic_error(
                         "molden::Export: the shells of one angular momentum (d, f or g) "
                         "must be all Cartesian or all solid harmonics");
+                }
+            }
+        }
+    }
+
+    void validate_orbitals() const
+    {
+        const Eigen::Index nmo = coefs_.cols();
+        if (occupancies_.size() < nmo) {
+            throw std::invalid_argument(
+                "molden::Export: occupancies vector is shorter than the number of orbitals");
+        }
+        if (energies_.size() != 0 && energies_.size() < nmo) {
+            throw std::invalid_argument(
+                "molden::Export: energies vector is shorter than the number of orbitals");
+        }
+        if (!labels_.empty() && labels_.size() < static_cast<std::size_t>(nmo)) {
+            throw std::invalid_argument(
+                "molden::Export: symmetry_labels vector is shorter than the number of orbitals");
+        }
+        if (!spins_.empty() && spins_.size() < static_cast<std::size_t>(nmo)) {
+            throw std::invalid_argument(
+                "molden::Export: spincases vector is shorter than the number of orbitals");
+        }
+        for (const auto& label : labels_) {
+            for (const char ch : label) {
+                const auto uch = static_cast<unsigned char>(ch);
+                if (uch < 0x20 || uch == 0x7f) {
+                    throw std::invalid_argument(
+                        "molden::Export: symmetry label contains control or newline characters");
                 }
             }
         }

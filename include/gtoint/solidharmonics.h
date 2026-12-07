@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -164,6 +165,9 @@ template <typename Real>
 void transform_index(std::size_t outer, std::size_t l, std::size_t inner, const Real* src,
                      Real* tgt)
 {
+    if (l > 8) {
+        throw std::out_of_range("gtoint::solidharmonics: only l <= 8 is supported");
+    }
     const auto& coefs = SolidHarmonicsCoefficients<Real>::instance(static_cast<unsigned int>(l));
     const std::size_t nc = (l + 1) * (l + 2) / 2;
     const std::size_t np = 2 * l + 1;
@@ -214,9 +218,16 @@ template <typename Real>
 void transform_first2(int l1, int l2, std::size_t inner_dim, const Real* source_blk,
                       Real* target_blk)
 {
+    if (l1 < 0 || l1 > 8 || l2 < 0 || l2 > 8) {
+        throw std::out_of_range("gtoint::solidharmonics: only 0 <= l <= 8 is supported");
+    }
     const std::size_t nc1 = static_cast<std::size_t>((l1 + 1) * (l1 + 2) / 2);
     const std::size_t np2 = static_cast<std::size_t>(2 * l2 + 1);
-    const std::size_t half_size = nc1 * np2 * inner_dim;
+    const std::size_t block = nc1 * np2;
+    if (inner_dim > std::numeric_limits<std::size_t>::max() / block) {
+        throw std::overflow_error("gtoint::solidharmonics::transform_first2: size overflow");
+    }
+    const std::size_t half_size = block * inner_dim;
     constexpr std::size_t kStackSize = 512;
     Real stack_buf[kStackSize];
     std::vector<Real> heap_buf;
@@ -235,9 +246,16 @@ template <typename Real>
 void tform_last2(std::size_t n1, int l_row, int l_col, const Real* source_blk,
                  Real* target_blk)
 {
+    if (l_row < 0 || l_row > 8 || l_col < 0 || l_col > 8) {
+        throw std::out_of_range("gtoint::solidharmonics: only 0 <= l <= 8 is supported");
+    }
     const std::size_t nc_row = static_cast<std::size_t>((l_row + 1) * (l_row + 2) / 2);
     const std::size_t np_col = static_cast<std::size_t>(2 * l_col + 1);
-    const std::size_t half_size = n1 * nc_row * np_col;
+    const std::size_t block = nc_row * np_col;
+    if (n1 > std::numeric_limits<std::size_t>::max() / block) {
+        throw std::overflow_error("gtoint::solidharmonics::tform_last2: size overflow");
+    }
+    const std::size_t half_size = n1 * block;
     constexpr std::size_t kStackSize = 512;
     Real stack_buf[kStackSize];
     std::vector<Real> heap_buf;
@@ -254,6 +272,9 @@ void tform_last2(std::size_t n1, int l_row, int l_col, const Real* source_blk,
 template <typename Real>
 void tform_cols(std::size_t nrow, int l_col, const Real* source_blk, Real* target_blk)
 {
+    if (l_col < 0 || l_col > 8) {
+        throw std::out_of_range("gtoint::solidharmonics: only 0 <= l <= 8 is supported");
+    }
     detail::transform_index(nrow, static_cast<std::size_t>(l_col), 1, source_blk, target_blk);
 }
 
@@ -261,6 +282,9 @@ void tform_cols(std::size_t nrow, int l_col, const Real* source_blk, Real* targe
 template <typename Real>
 void tform_rows(int l_row, std::size_t ncol, const Real* source_blk, Real* target_blk)
 {
+    if (l_row < 0 || l_row > 8) {
+        throw std::out_of_range("gtoint::solidharmonics: only 0 <= l <= 8 is supported");
+    }
     detail::transform_index(1, static_cast<std::size_t>(l_row), ncol, source_blk, target_blk);
 }
 

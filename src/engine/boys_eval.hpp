@@ -10,6 +10,7 @@
 #include "math_tables.hpp"
 #include "simd.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace gtoint::engine {
@@ -34,18 +35,22 @@ alignas(64) extern const double boys_grid_cheb[kBoysNGrid][kBoysMaxM + 1][kBoysO
 // Uses the Chebyshev grid for T < 40 and the asymptotic recurrence for T >= 40.
 inline void boys_func_scalar(double T, int max_m, double* F) noexcept
 {
-    if (T < 1.0e-15) {
+    if (!(T >= 1.0e-15)) [[unlikely]] {
+        if (std::isnan(T)) {
+            for (int m = 0; m <= max_m; ++m) F[m] = T;
+            return;
+        }
         for (int m = 0; m <= max_m; ++m) F[m] = 1.0 / (2 * m + 1);
         return;
     }
-    if (T >= kBoysTMax) {
+    if (!(T < kBoysTMax)) {
         F[0] = 0.5 * std::sqrt(kPi / T);
         const double inv2T = 0.5 / T;
         for (int m = 0; m < max_m; ++m) F[m + 1] = F[m] * (2 * m + 1) * inv2T;
         return;
     }
     const double scaled = T * kBoysInvDelta;
-    const int ig = static_cast<int>(scaled);
+    const int ig = std::min(static_cast<int>(scaled), kBoysNGrid - 1);
     const double t = scaled - static_cast<double>(ig);
     for (int m = 0; m <= max_m; ++m) {
         const double* c = boys_grid_cheb[ig][m];
@@ -96,58 +101,57 @@ inline void boys_func_vec4(Vec4d T_v, int max_m, Vec4d* __restrict__ F_out) noex
 #if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
     const __m256d Tv = T_v.raw();
     const __m256d v_tmax = _mm256_set1_pd(kBoysTMax);
-    const int ge_tmax_mask = _mm256_movemask_pd(_mm256_cmp_pd(Tv, v_tmax, _CMP_GE_OQ));
-    if (ge_tmax_mask == 0) [[likely]] {
-        const int lt_tiny_mask =
-            _mm256_movemask_pd(_mm256_cmp_pd(Tv, _mm256_set1_pd(1.0e-15), _CMP_LT_OQ));
-        if (lt_tiny_mask == 0) [[likely]] {
-            const __m256d scaled = _mm256_mul_pd(Tv, _mm256_set1_pd(kBoysInvDelta));
-            const __m128i ig_i32 = _mm256_cvttpd_epi32(scaled);
-            const __m256d tv = _mm256_sub_pd(scaled, _mm256_cvtepi32_pd(ig_i32));
-            alignas(16) int ig[4];
-            _mm_store_si128(reinterpret_cast<__m128i*>(ig), ig_i32);
-            const auto& row0 = boys_grid_cheb[ig[0]];
-            const auto& row1 = boys_grid_cheb[ig[1]];
-            const auto& row2 = boys_grid_cheb[ig[2]];
-            const auto& row3 = boys_grid_cheb[ig[3]];
-            for (int m = 0; m <= max_m; ++m) {
-                const double* p0 = row0[m];
-                const double* p1 = row1[m];
-                const double* p2 = row2[m];
-                const double* p3 = row3[m];
+    const __m256d in_grid = _mm256_and_pd(
+        _mm256_cmp_pd(Tv, _mm256_set1_pd(1.0e-15), _CMP_GE_OQ),
+        _mm256_cmp_pd(Tv, v_tmax, _CMP_LT_OQ));
+    if (_mm256_movemask_pd(in_grid) == 0xF) [[likely]] {
+        const __m256d scaled = _mm256_mul_pd(Tv, _mm256_set1_pd(kBoysInvDelta));
+        const __m128i ig_i32 = _mm256_cvttpd_epi32(scaled);
+        const __m256d tv = _mm256_sub_pd(scaled, _mm256_cvtepi32_pd(ig_i32));
+        alignas(16) int ig[4];
+        _mm_store_si128(reinterpret_cast<__m128i*>(ig), ig_i32);
+        const auto& row0 = boys_grid_cheb[ig[0]];
+        const auto& row1 = boys_grid_cheb[ig[1]];
+        const auto& row2 = boys_grid_cheb[ig[2]];
+        const auto& row3 = boys_grid_cheb[ig[3]];
+        for (int m = 0; m <= max_m; ++m) {
+            const double* p0 = row0[m];
+            const double* p1 = row1[m];
+            const double* p2 = row2[m];
+            const double* p3 = row3[m];
 
-                const __m256d a45_02 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 4)), _mm_loadu_pd(p2 + 4), 1);
-                const __m256d a45_13 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 4)), _mm_loadu_pd(p3 + 4), 1);
-                const __m256d c4 = _mm256_unpacklo_pd(a45_02, a45_13);
-                const __m256d c5 = _mm256_unpackhi_pd(a45_02, a45_13);
+            const __m256d a45_02 = _mm256_insertf128_pd(
+                _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 4)), _mm_loadu_pd(p2 + 4), 1);
+            const __m256d a45_13 = _mm256_insertf128_pd(
+                _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 4)), _mm_loadu_pd(p3 + 4), 1);
+            const __m256d c4 = _mm256_unpacklo_pd(a45_02, a45_13);
+            const __m256d c5 = _mm256_unpackhi_pd(a45_02, a45_13);
 
-                const __m256d a23_02 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 2)), _mm_loadu_pd(p2 + 2), 1);
-                const __m256d a23_13 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 2)), _mm_loadu_pd(p3 + 2), 1);
-                const __m256d c2 = _mm256_unpacklo_pd(a23_02, a23_13);
-                const __m256d c3 = _mm256_unpackhi_pd(a23_02, a23_13);
+            const __m256d a23_02 = _mm256_insertf128_pd(
+                _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 2)), _mm_loadu_pd(p2 + 2), 1);
+            const __m256d a23_13 = _mm256_insertf128_pd(
+                _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 2)), _mm_loadu_pd(p3 + 2), 1);
+            const __m256d c2 = _mm256_unpacklo_pd(a23_02, a23_13);
+            const __m256d c3 = _mm256_unpackhi_pd(a23_02, a23_13);
 
-                const __m256d a01_02 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p0)), _mm_loadu_pd(p2), 1);
-                const __m256d a01_13 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p1)), _mm_loadu_pd(p3), 1);
-                const __m256d c0 = _mm256_unpacklo_pd(a01_02, a01_13);
-                const __m256d c1 = _mm256_unpackhi_pd(a01_02, a01_13);
+            const __m256d a01_02 = _mm256_insertf128_pd(
+                _mm256_castpd128_pd256(_mm_loadu_pd(p0)), _mm_loadu_pd(p2), 1);
+            const __m256d a01_13 = _mm256_insertf128_pd(
+                _mm256_castpd128_pd256(_mm_loadu_pd(p1)), _mm_loadu_pd(p3), 1);
+            const __m256d c0 = _mm256_unpacklo_pd(a01_02, a01_13);
+            const __m256d c1 = _mm256_unpackhi_pd(a01_02, a01_13);
 
-                __m256d s = _mm256_set_pd(p3[6], p2[6], p1[6], p0[6]);
-                s = gtoint_mm256_fmadd_pd(tv, s, c5);
-                s = gtoint_mm256_fmadd_pd(tv, s, c4);
-                s = gtoint_mm256_fmadd_pd(tv, s, c3);
-                s = gtoint_mm256_fmadd_pd(tv, s, c2);
-                s = gtoint_mm256_fmadd_pd(tv, s, c1);
-                F_out[m] = Vec4d::from_raw(gtoint_mm256_fmadd_pd(tv, s, c0));
-            }
-            return;
+            __m256d s = _mm256_set_pd(p3[6], p2[6], p1[6], p0[6]);
+            s = gtoint_mm256_fmadd_pd(tv, s, c5);
+            s = gtoint_mm256_fmadd_pd(tv, s, c4);
+            s = gtoint_mm256_fmadd_pd(tv, s, c3);
+            s = gtoint_mm256_fmadd_pd(tv, s, c2);
+            s = gtoint_mm256_fmadd_pd(tv, s, c1);
+            F_out[m] = Vec4d::from_raw(gtoint_mm256_fmadd_pd(tv, s, c0));
         }
-    } else if (ge_tmax_mask == 0xF) {
+        return;
+    }
+    if (_mm256_movemask_pd(_mm256_cmp_pd(Tv, v_tmax, _CMP_GE_OQ)) == 0xF) {
         const __m256d invT = _mm256_div_pd(_mm256_set1_pd(1.0), Tv);
         const __m256d inv2T = _mm256_mul_pd(_mm256_set1_pd(0.5), invT);
         __m256d fm = _mm256_mul_pd(

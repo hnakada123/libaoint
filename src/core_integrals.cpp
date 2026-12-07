@@ -9,6 +9,7 @@
 
 #include "engine/two_body_core.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <stdexcept>
 
@@ -22,9 +23,10 @@ using engine::TwoBodyKernel;
 
 void check_arguments(double rho, double T, int mmax)
 {
-    if (!(rho > 0.0) || !(T >= 0.0) || mmax < 0 || mmax > boys_max_m) {
+    if (!(rho > 0.0) || !std::isfinite(rho) || !(T >= 0.0) || !std::isfinite(T) ||
+        mmax < 0 || mmax > boys_max_m) {
         throw std::invalid_argument(
-            "gtoint: core integrals need rho > 0, T >= 0 and 0 <= m <= 128");
+            "gtoint: core integrals need finite rho > 0, T >= 0 and 0 <= m <= 128");
     }
 }
 
@@ -41,13 +43,17 @@ void evaluate(KernelKind kind, double param, double rho, double T, int mmax, dou
 
 void yukawa_core_integrals(double zeta, double rho, double T, int mmax, double* G)
 {
-    if (!(zeta >= 0.0)) throw std::invalid_argument("gtoint: the Yukawa kernel needs zeta >= 0");
+    if (!(zeta >= 0.0) || !std::isfinite(zeta)) {
+        throw std::invalid_argument("gtoint: the Yukawa kernel needs finite zeta >= 0");
+    }
     evaluate(KernelKind::yukawa, zeta, rho, T, mmax, G);
 }
 
 void slater_core_integrals(double zeta, double rho, double T, int mmax, double* G)
 {
-    if (!(zeta >= 0.0)) throw std::invalid_argument("gtoint: the Slater kernel needs zeta >= 0");
+    if (!(zeta >= 0.0) || !std::isfinite(zeta)) {
+        throw std::invalid_argument("gtoint: the Slater kernel needs finite zeta >= 0");
+    }
     evaluate(KernelKind::slater, zeta, rho, T, mmax, G);
 }
 
@@ -65,8 +71,10 @@ void geminal_core_integrals(int k, std::size_t n, const double* exponents,
     static thread_local TwoBodyKernel kernel;
     kernel.terms.resize(n);
     for (std::size_t i = 0; i < n; ++i) {
-        if (!(exponents[i] >= 0.0)) {
-            throw std::invalid_argument("gtoint: Gaussian geminals need exponents >= 0");
+        if (!(exponents[i] >= 0.0) || !std::isfinite(exponents[i]) ||
+            !std::isfinite(coefficients[i])) {
+            throw std::invalid_argument(
+                "gtoint: Gaussian geminals need finite exponents >= 0 and finite coefficients");
         }
         kernel.terms[i] = KernelTerm{kind, coefficients[i], exponents[i]};
     }
@@ -87,7 +95,10 @@ void erfx_coulomb_core_integrals(double omega, double lambda, double sigma, doub
                                  int mmax, double* G)
 {
     check_arguments(rho, T, mmax);
-    if (!(omega >= 0.0)) throw std::invalid_argument("gtoint: erf kernels need omega >= 0");
+    if (!(omega >= 0.0) || !std::isfinite(lambda) || !std::isfinite(sigma)) {
+        throw std::invalid_argument(
+            "gtoint: erf kernels need omega >= 0 and finite lambda, sigma");
+    }
     // (lambda erf + sigma erfc) / r = ((lambda - sigma) erf + sigma) / r
     static thread_local TwoBodyKernel kernel;
     kernel.terms.resize(2);

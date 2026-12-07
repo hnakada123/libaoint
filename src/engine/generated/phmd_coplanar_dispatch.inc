@@ -58,6 +58,9 @@ inline void dispatch_kernel_d_ph_coplanar(
     const PhRotation& ph,
     double* result_rotated)
 {
+    if ((la | lb | lc | ld) < 0 || la > 3 || lb > 3 || lc > 3 || ld > 3) {
+        throw std::invalid_argument("phmd: invalid angular momentum quartet");
+    }
     const int type = ((la * 4 + lb) * 4 + lc) * 4 + ld;
     switch (type) {
       case 0: compute_eri_0000_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
@@ -107,6 +110,7 @@ inline void dispatch_kernel_d_ph_coplanar(
       case 218: compute_eri_3122_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       case 221: compute_eri_3131_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       case 234: compute_eri_3222_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      default: break;
+      default:
+        throw std::logic_error("phmd: unsupported coplanar angular momentum quartet");
     }
 }

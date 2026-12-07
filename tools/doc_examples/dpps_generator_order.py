@@ -3,11 +3,14 @@
 """Evaluate (dp|ps) the GENERATOR's way (accumulator table from
 phmd_codegen.algebra.build_accumulator_table) and compare with the
 ladder-order computation shown in dpps_example.html."""
+from math import exp, pi, sqrt
 import os, sys, numpy as np
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(_here))  # tools/ (phmd_codegen)
+if _here not in sys.path:
+    sys.path.insert(0, _here)
 from phmd_codegen.algebra import build_accumulator_table, CART, NF
-exec(open(os.path.join(_here, 'dpps.py')).read().split('# =============================================================== run')[0])
+from dpps import boys, eri_block, ph_frame
 
 # --- same quartet as the page ---
 A=np.array([0.0,0.0,0.0]); aA=1.8

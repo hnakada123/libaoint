@@ -197,13 +197,17 @@ def gen_single_dispatch_header() -> str:
     W("            bra, n_bra, ket, n_ket, la, lb, lc, ld, ph, result_rotated);")
     W("        return;")
     W("    }")
+    W("    if ((la | lb | lc | ld) < 0 || la > 3 || lb > 3 || lc > 3 || ld > 3) {")
+    W("        throw std::invalid_argument(\"phmd: invalid angular momentum quartet\");")
+    W("    }")
     W("    const int type = ((la * 4 + lb) * 4 + lc) * 4 + ld;")
     W("    switch (type) {")
     for la, lb, lc, ld in ALL_SINGLE_PHMD_TYPES:
         tp = ((la * 4 + lb) * 4 + lc) * 4 + ld
         tag = f"{la}{lb}{lc}{ld}"
         W(f"      case {tp}: compute_eri_{tag}_ph(bra, n_bra, ket, n_ket, ph, result_rotated); break;")
-    W("      default: break;")
+    W("      default:")
+    W("        throw std::logic_error(\"phmd: unsupported angular momentum quartet\");")
     W("    }")
     W("}")
     W("")
@@ -232,13 +236,17 @@ def gen_coplanar_dispatch_header() -> str:
     W("    const PhRotation& ph,")
     W("    double* result_rotated)")
     W("{")
+    W("    if ((la | lb | lc | ld) < 0 || la > 3 || lb > 3 || lc > 3 || ld > 3) {")
+    W("        throw std::invalid_argument(\"phmd: invalid angular momentum quartet\");")
+    W("    }")
     W("    const int type = ((la * 4 + lb) * 4 + lc) * 4 + ld;")
     W("    switch (type) {")
     for la, lb, lc, ld in ALL_SINGLE_PHMD_TYPES:
         tp = ((la * 4 + lb) * 4 + lc) * 4 + ld
         tag = f"{la}{lb}{lc}{ld}"
         W(f"      case {tp}: compute_eri_{tag}_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;")
-    W("      default: break;")
+    W("      default:")
+    W("        throw std::logic_error(\"phmd: unsupported coplanar angular momentum quartet\");")
     W("    }")
     W("}")
     W("")
@@ -299,6 +307,10 @@ def gen_pair_dispatch_header() -> str:
     W("    const PhRotation& ph,")
     W("    double* out_raised, double* out_lowered)")
     W("{")
+    W("    if ((la1 | lb1 | lc1 | ld1 | slot) < 0 ||")
+    W("        la1 > 3 || lb1 > 3 || lc1 > 3 || ld1 > 3 || slot > 3) {")
+    W("        throw std::invalid_argument(\"phmd: invalid pair angular momentum quartet\");")
+    W("    }")
     W("    switch (phmd_pair_key(la1, lb1, lc1, ld1, slot)) {")
     for t1, slot, _ in pairs:
         k = ((((t1[0] * 4 + t1[1]) * 4 + t1[2]) * 4 + t1[3]) * 4 + slot)
@@ -307,7 +319,8 @@ def gen_pair_dispatch_header() -> str:
             W(f"      case {k}: {fn}(shifted1, shifted2, n_shifted, other, n_other, ph, out_raised, out_lowered); break;")
         else:
             W(f"      case {k}: {fn}(other, n_other, shifted1, shifted2, n_shifted, ph, out_raised, out_lowered); break;")
-    W("      default: break;")
+    W("      default:")
+    W("        throw std::logic_error(\"phmd: unsupported coplanar pair angular momentum quartet\");")
     W("    }")
     W("}")
     W("")
@@ -324,6 +337,10 @@ def gen_pair_dispatch_header() -> str:
     W("            la1, lb1, lc1, ld1, slot, ph, out_raised, out_lowered);")
     W("        return;")
     W("    }")
+    W("    if ((la1 | lb1 | lc1 | ld1 | slot) < 0 ||")
+    W("        la1 > 3 || lb1 > 3 || lc1 > 3 || ld1 > 3 || slot > 3) {")
+    W("        throw std::invalid_argument(\"phmd: invalid pair angular momentum quartet\");")
+    W("    }")
     W("    switch (phmd_pair_key(la1, lb1, lc1, ld1, slot)) {")
     for t1, slot, _ in pairs:
         k = ((((t1[0] * 4 + t1[1]) * 4 + t1[2]) * 4 + t1[3]) * 4 + slot)
@@ -332,7 +349,8 @@ def gen_pair_dispatch_header() -> str:
             W(f"      case {k}: {fn}(shifted1, shifted2, n_shifted, other, n_other, ph, out_raised, out_lowered); break;")
         else:
             W(f"      case {k}: {fn}(other, n_other, shifted1, shifted2, n_shifted, ph, out_raised, out_lowered); break;")
-    W("      default: break;")
+    W("      default:")
+    W("        throw std::logic_error(\"phmd: unsupported pair angular momentum quartet\");")
     W("    }")
     W("}")
     W("")

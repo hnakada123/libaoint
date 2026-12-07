@@ -324,6 +324,8 @@ public:
 
     /// Results of the most recent compute call: nshellsets() pointers
     /// (null before the first call, and for skipped quartets).
+    /// The returned pointers remain valid only until the next compute/set/
+    /// set_params call on this Engine or its destruction.
     const target_ptr_vec& results() const { return targets_; }
 
     /// Number of shell sets produced by each compute call.

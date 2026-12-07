@@ -28,6 +28,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -108,6 +109,9 @@ void eval_core_as(Real* Gm, int mmax, Fn&& fn)
 template <typename Evaluator, typename... Args>
 std::shared_ptr<const Evaluator> shared_boys_evaluator(int m_max, Args... args)
 {
+    if (m_max < 0 || m_max > boys_max_m) {
+        throw std::invalid_argument("gtoint: need 0 <= m_max <= 128");
+    }
     static std::mutex mutex;
     static std::shared_ptr<const Evaluator> evaluator;
     const std::lock_guard<std::mutex> lock(mutex);
@@ -224,6 +228,9 @@ public:
     static std::shared_ptr<const FmEval_Taylor> instance(
         unsigned int mmax, Real precision = std::numeric_limits<Real>::epsilon())
     {
+        if (mmax > static_cast<unsigned int>(detail::boys_max_m)) {
+            throw std::invalid_argument("gtoint::FmEval_Taylor: need mmax <= 128");
+        }
         return detail::shared_boys_evaluator<FmEval_Taylor>(static_cast<int>(mmax), precision);
     }
 
@@ -275,6 +282,9 @@ struct TennoGmEval {
     /// A shared evaluator good for m <= m_max.
     static std::shared_ptr<const TennoGmEval> instance(int m_max, double = 0)
     {
+        if (m_max < 0 || m_max > detail::boys_max_m) {
+            throw std::invalid_argument("gtoint::TennoGmEval: need 0 <= m_max <= 128");
+        }
         static std::mutex mutex;
         static std::shared_ptr<const TennoGmEval> evaluator;
         const std::lock_guard<std::mutex> lock(mutex);
@@ -360,6 +370,9 @@ struct GaussianGmEval {
     static std::shared_ptr<GaussianGmEval> instance(
         unsigned int mmax, Real precision = std::numeric_limits<Real>::epsilon())
     {
+        if (mmax > static_cast<unsigned int>(detail::boys_max_m)) {
+            throw std::invalid_argument("gtoint::GaussianGmEval: need mmax <= 128");
+        }
         static std::mutex mutex;
         static std::shared_ptr<GaussianGmEval> evaluator;
         const std::lock_guard<std::mutex> lock(mutex);
@@ -420,6 +433,9 @@ struct GenericGmEval {
     GenericGmEval(int mmax, Real precision)
         : function_(static_cast<unsigned int>(mmax), precision), mmax_(mmax), precision_(precision)
     {
+        if (mmax < 0 || mmax > detail::boys_max_m) {
+            throw std::invalid_argument("gtoint::GenericGmEval: need 0 <= mmax <= 128");
+        }
     }
 
     static std::shared_ptr<const GenericGmEval> instance(
@@ -531,6 +547,14 @@ template <typename Real>
 void stg_ng_fit(unsigned int n, Real zeta, std::vector<std::pair<Real, Real>>& geminal,
                 Real xmin = 0.0, Real xmax = 10.0, unsigned int npts = 1001)
 {
+    if (n == 0) {
+        geminal.clear();
+        return;
+    }
+    if (n > 1024u || static_cast<std::uint64_t>(npts) < 2ULL * static_cast<std::uint64_t>(n)) {
+        throw std::invalid_argument(
+            "gtoint: stg_ng_fit needs n <= 1024 and at least 2 n grid points");
+    }
     std::vector<std::pair<double, double>> fit(n);
     detail::fit_slater_least_squares(n, static_cast<double>(zeta), static_cast<double>(xmin),
                                      static_cast<double>(xmax), npts, fit.data());

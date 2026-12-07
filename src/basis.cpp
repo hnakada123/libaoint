@@ -7,10 +7,12 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
@@ -41,7 +43,8 @@ std::string lower(std::string s)
 
 // Reads a number written with a Fortran (D) or C (E) exponent.  The format
 // never depends on the locale of the program.
-double parse_fortran_double(std::string token, const std::string& file)
+double parse_fortran_double(std::string token, const std::string& display_name,
+                            std::size_t line_no)
 {
     for (auto& c : token) {
         if (c == 'D' || c == 'd') c = 'E';
@@ -51,10 +54,53 @@ double parse_fortran_double(std::string token, const std::string& file)
     if (first != last && *first == '+') ++first;
     double v = 0;
     const auto result = std::from_chars(first, last, v);
-    if (first == last || result.ec != std::errc() || result.ptr != last) {
-        throw std::logic_error("gtoint::BasisSet: cannot parse number '" + token + "' in " + file);
+    if (first == last || result.ec != std::errc() || result.ptr != last || !std::isfinite(v)) {
+        throw std::logic_error("gtoint::BasisSet: invalid floating-point value at line " +
+                               std::to_string(line_no) + " in " + display_name);
     }
     return v;
+}
+
+bool is_safe_basis_char(unsigned char ch) noexcept
+{
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+           (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' ||
+           ch == '*' || ch == '+' || ch == '(' || ch == ')' || ch == ',';
+}
+
+void validate_basis_name_raw(const std::string& name)
+{
+    if (name.empty()) {
+        throw std::invalid_argument("gtoint::BasisSet: basis set name must not be empty");
+    }
+    if (name.front() == '/' || name.front() == '.') {
+        throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+    }
+    if (name.find("..") != std::string::npos) {
+        throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+    }
+    for (const char ch : name) {
+        const auto uch = static_cast<unsigned char>(ch);
+        if (uch < 0x20 || uch == 0x7f || ch == '\\' || ch == ':') {
+            throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+        }
+        if (ch != '/' && !is_safe_basis_char(uch)) {
+            throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+        }
+    }
+}
+
+void validate_basis_component(const std::string& component)
+{
+    if (component.empty() || component.front() == '.' ||
+        component.find("..") != std::string::npos) {
+        throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+    }
+    for (const char ch : component) {
+        if (!is_safe_basis_char(static_cast<unsigned char>(ch))) {
+            throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+        }
+    }
 }
 
 // Gaussian's convention (see gaussian.com/basissets): the 3-21G, 4-31G and
@@ -89,14 +135,32 @@ std::vector<std::string> name_components(const std::string& canonical)
 std::string basis_file(const std::filesystem::path& dir, const std::string& component)
 {
     namespace fs = std::filesystem;
+    validate_basis_component(component);
+    fs::path norm_dir = dir.lexically_normal();
+    if (!norm_dir.empty() && norm_dir.filename().empty() && norm_dir.has_parent_path() &&
+        norm_dir.parent_path() != norm_dir) {
+        norm_dir = norm_dir.parent_path();
+    }
+    const fs::path expected_parent = (norm_dir == ".") ? fs::path() : norm_dir;
+    auto resolve_checked = [&](const std::string& stem) -> fs::path {
+        const std::string fname = stem + ".g94";
+        const fs::path candidate = (norm_dir / fname).lexically_normal();
+        if (candidate.filename() != fname || candidate.parent_path() != expected_parent) {
+            throw std::invalid_argument("gtoint::BasisSet: invalid basis set path");
+        }
+        return candidate;
+    };
     std::string alt = component;
     std::replace(alt.begin(), alt.end(), '*', 's');
+    const fs::path primary = resolve_checked(component);
     std::error_code ec;
-    if (alt != component && !fs::is_regular_file(dir / (component + ".g94"), ec) &&
-        fs::is_regular_file(dir / (alt + ".g94"), ec)) {
-        return (dir / (alt + ".g94")).string();
+    if (alt != component && !fs::is_regular_file(primary, ec)) {
+        const fs::path secondary = resolve_checked(alt);
+        if (fs::is_regular_file(secondary, ec)) {
+            return secondary.string();
+        }
     }
-    return (dir / (component + ".g94")).string();
+    return primary.string();
 }
 
 // Angular momentum of a one-letter shell label in Gaussian's convention:
@@ -148,20 +212,26 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
     bool throw_if_missing,
     std::string /* locale_name */)
 {
+    if (file_dot_g94.find('\0') != std::string::npos) {
+        throw std::invalid_argument("gtoint::BasisSet: basis file path contains NUL byte");
+    }
+    const std::string display_name = std::filesystem::path(file_dot_g94).filename().string();
     std::vector<std::vector<Shell>> by_element(119);
     std::ifstream is(file_dot_g94);
     if (!is) {
         if (throw_if_missing) {
-            throw std::ios_base::failure("gtoint::BasisSet: cannot open " + file_dot_g94);
+            throw std::ios_base::failure("gtoint::BasisSet: cannot open " + display_name);
         }
         return by_element;
     }
     if (verbose()) {
-        verbose_stream() << "gtoint: reading basis set from " << file_dot_g94 << std::endl;
+        detail::write_verbose_line("gtoint: reading basis set from " + file_dot_g94);
     }
 
-    auto next_line = [&is](std::string& line) -> bool {
+    std::size_t line_no = 0;
+    auto next_line = [&is, &line_no](std::string& line) -> bool {
         while (std::getline(is, line)) {
+            ++line_no;
             line = trim(line);
             if (line.empty() || line[0] == '!') continue;
             return true;
@@ -169,7 +239,8 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
         return false;
     };
     auto malformed = [&](const std::string& what) {
-        return std::logic_error("gtoint::BasisSet: " + what + " in " + file_dot_g94);
+        return std::logic_error("gtoint::BasisSet: " + what + " at line " +
+                                std::to_string(line_no) + " in " + display_name);
     };
 
     std::string line;
@@ -184,34 +255,52 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
             std::string symbol;
             iss >> symbol;
             Z = element_to_atomic_number(symbol);
-            if (Z == 0) throw malformed("unknown element '" + symbol + "'");
+            if (Z == 0) throw malformed("unknown element");
             continue;
         }
         std::string label;
         long long nprim_signed = 0;
         std::string scale_token = "1.0";
         if (!(iss >> label >> nprim_signed) || label.empty() || nprim_signed <= 0) {
-            throw malformed("malformed shell line '" + line + "'");
+            throw malformed("malformed shell header");
         }
-        const auto nprim = static_cast<std::size_t>(nprim_signed);
+        const auto nprim_u = static_cast<unsigned long long>(nprim_signed);
+        if (nprim_u > static_cast<unsigned long long>(std::numeric_limits<std::size_t>::max())) {
+            throw malformed("primitive count exceeds size limit");
+        }
+        const auto nprim = static_cast<std::size_t>(nprim_u);
         iss >> scale_token;
-        const double scale = parse_fortran_double(scale_token, file_dot_g94);
+        const double scale = parse_fortran_double(scale_token, display_name, line_no);
         const double exp_scale = scale * scale;
+        if (!(exp_scale > 0.0) || !std::isfinite(exp_scale)) {
+            throw malformed("invalid exponent scale factor");
+        }
         label = lower(label);
 
         // primitives: exponent and one coefficient, or two for an SP shell
-        std::vector<double> exps(nprim), c1(nprim), c2(nprim);
+        constexpr std::size_t kInitialPrimReserveCap = 64;
+        const std::size_t init_cap = std::min(nprim, kInitialPrimReserveCap);
+        std::vector<double> exps, c1, c2;
+        exps.reserve(init_cap);
+        c1.reserve(init_cap);
+        c2.reserve(init_cap);
         std::size_t ncolumns = 0;
         for (std::size_t p = 0; p < nprim; ++p) {
             if (!next_line(line)) throw malformed("unexpected end of file");
             std::istringstream ps(line);
             std::vector<std::string> tokens;
             for (std::string t; ps >> t;) tokens.push_back(t);
-            if (tokens.size() < 2) throw malformed("malformed primitive line '" + line + "'");
+            if (tokens.size() < 2) throw malformed("malformed primitive line");
             if (p == 0) ncolumns = tokens.size();
-            exps[p] = parse_fortran_double(tokens[0], file_dot_g94) * exp_scale;
-            c1[p] = parse_fortran_double(tokens[1], file_dot_g94);
-            if (tokens.size() >= 3) c2[p] = parse_fortran_double(tokens[2], file_dot_g94);
+            const double exp_val =
+                parse_fortran_double(tokens[0], display_name, line_no) * exp_scale;
+            if (!(exp_val > 0.0) || !std::isfinite(exp_val)) {
+                throw malformed("non-positive or non-finite primitive exponent");
+            }
+            exps.push_back(exp_val);
+            c1.push_back(parse_fortran_double(tokens[1], display_name, line_no));
+            c2.push_back(tokens.size() >= 3 ? parse_fortran_double(tokens[2], display_name, line_no)
+                                            : 0.0);
             ncolumns = std::min(ncolumns, tokens.size());
         }
         // "L" is l = 9 in a Gaussian94 file; older files use it for SP
@@ -231,12 +320,12 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
             add_shell(0, c1);
             add_shell(1, c2);
         } else {
-            if (label.size() != 1) throw malformed("unsupported shell label '" + label + "'");
+            if (label.size() != 1) throw malformed("unsupported shell label");
             int l = 0;
             try {
                 l = gaussian_label_to_l(label[0]);
             } catch (const std::invalid_argument&) {
-                throw malformed("unsupported shell label '" + label + "'");
+                throw malformed("unsupported shell label");
             }
             add_shell(l, c1);
         }
@@ -248,6 +337,7 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
                    bool throw_if_no_match)
     : name_(std::move(name))
 {
+    validate_basis_name_raw(name_);
     const std::string canonical = canonicalize_name(name_);
     const bool force_cartesian_d = gaussian_cartesian_d_convention(canonical);
     const std::filesystem::path dir = data_path();

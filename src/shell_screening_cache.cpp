@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -24,12 +25,14 @@ double compute_original_pair_estimate_ab2(const Shell& s1, const Shell& s2, doub
 {
     const std::size_t n1 = s1.alpha.size();
     const std::size_t n2 = s2.alpha.size();
+    const std::size_t nln1 = s1.max_ln_coeff.size();
+    const std::size_t nln2 = s2.max_ln_coeff.size();
     double best = std::numeric_limits<double>::lowest();
     for (std::size_t p1 = 0; p1 < n1; ++p1) {
-        const double c1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[p1];
+        const double c1 = p1 < nln1 ? s1.max_ln_coeff[p1] : 0.0;
         const double a1 = s1.alpha[p1];
         for (std::size_t p2 = 0; p2 < n2; ++p2) {
-            const double c2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[p2];
+            const double c2 = p2 < nln2 ? s2.max_ln_coeff[p2] : 0.0;
             const double a2 = s2.alpha[p2];
             best = std::max(best, -a1 * a2 / (a1 + a2) * AB2 + c1 + c2);
         }
@@ -115,11 +118,11 @@ private:
             h = engine::hash_mix(h, engine::double_bits(s.O[static_cast<std::size_t>(k)]));
         }
         const std::size_t n = s.alpha.size();
+        const std::size_t nln = s.max_ln_coeff.size();
         h = engine::hash_mix(h, n);
-        const bool has_ln = !s.max_ln_coeff.empty();
         for (std::size_t p = 0; p < n; ++p) {
             h = engine::hash_mix(h, engine::double_bits(s.alpha[p]));
-            h = engine::hash_mix(h, engine::double_bits(has_ln ? s.max_ln_coeff[p] : 0.0));
+            h = engine::hash_mix(h, engine::double_bits(p < nln ? s.max_ln_coeff[p] : 0.0));
         }
         return h;
     }
@@ -128,9 +131,9 @@ private:
     {
         const auto off = static_cast<std::uint32_t>(prim_arena_.size());
         const std::size_t n = s.alpha.size();
-        const bool has_ln = !s.max_ln_coeff.empty();
+        const std::size_t nln = s.max_ln_coeff.size();
         for (std::size_t p = 0; p < n; ++p) {
-            prim_arena_.push_back({s.alpha[p], has_ln ? s.max_ln_coeff[p] : 0.0});
+            prim_arena_.push_back({s.alpha[p], p < nln ? s.max_ln_coeff[p] : 0.0});
         }
         return {off, static_cast<std::uint32_t>(n), s.O};
     }
@@ -139,9 +142,9 @@ private:
     {
         if (r.n != s.alpha.size() || r.O != s.O) return false;
         const Prim* pa = prim_arena_.data() + r.off;
-        const bool has_ln = !s.max_ln_coeff.empty();
+        const std::size_t nln = s.max_ln_coeff.size();
         for (std::size_t p = 0; p < r.n; ++p) {
-            const double c = has_ln ? s.max_ln_coeff[p] : 0.0;
+            const double c = p < nln ? s.max_ln_coeff[p] : 0.0;
             if (pa[p].alpha != s.alpha[p] || pa[p].max_ln_c != c) return false;
         }
         return true;
@@ -325,12 +328,26 @@ void to_engine_shell(const Shell& s, engine::md_eri::Shell& out)
             "(split them into one contraction per shell)");
     }
     const auto& c = s.contr[0];
+    if (c.l < 0) {
+        throw std::invalid_argument("gtoint::Engine: angular momentum must be non-negative");
+    }
+    if (c.coeff.size() != s.alpha.size()) {
+        throw std::invalid_argument(
+            "gtoint::Engine: number of coefficients != number of exponents");
+    }
+    if (!std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
+        throw std::invalid_argument("gtoint::Engine: shell center coordinates must be finite");
+    }
     out.l = c.l;
     out.center = s.O;
     out.uid = 0;
     out.uid_shift_depth = 0;
     out.primitives.resize(s.alpha.size());
     for (std::size_t p = 0; p < s.alpha.size(); ++p) {
+        if (!std::isfinite(s.alpha[p]) || !std::isfinite(c.coeff[p])) {
+            throw std::invalid_argument(
+                "gtoint::Engine: primitive exponents and coefficients must be finite");
+        }
         out.primitives[p].exponent = s.alpha[p];
         out.primitives[p].coefficient = c.coeff[p];
     }

@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
+from math import exp, pi, sqrt
 import os
+import sys
 import numpy as np
+
 _here = os.path.dirname(os.path.abspath(__file__))
-exec(open(os.path.join(_here, 'dpps.py')).read().split('# =============================================================== run')[0])
+if _here not in sys.path:
+    sys.path.insert(0, _here)
+from dpps import boys, ph_frame
 A=np.array([0.0,0.0,0.0]); aA=1.8
 B=np.array([0.5,-0.3,1.1]); aB=1.1
 C=np.array([1.4,0.9,-0.4]); aC=1.2

@@ -33,6 +33,7 @@
 #include <functional>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -92,8 +93,15 @@ inline double gamma_function(const double x) { return std::tgamma(x); }
 /// shells coupled to angular momentum L.
 inline double alpha_eff(const Shell& shell1, const Shell& shell2, const int L)
 {
+    if (shell1.contr.empty() || shell2.contr.empty() ||
+        shell1.alpha.empty() || shell2.alpha.empty()) {
+        throw std::invalid_argument("gtoint::dfbs: shells must have at least one contraction and primitive");
+    }
     const int l1 = shell1.contr[0].l;
     const int l2 = shell2.contr[0].l;
+    if (l1 < 0 || l2 < 0 || L < 0 || l1 > 64 || l2 > 64 || L > 128) {
+        throw std::invalid_argument("gtoint::dfbs: angular momentum out of range");
+    }
     const double ratio = gamma_function(L + 2.0) * gamma_function(l1 + l2 + 1.5) /
                          (gamma_function(l1 + l2 + 2.0) * gamma_function(L + 1.5));
     return ratio * ratio * (shell1.alpha[0] + shell2.alpha[0]);
@@ -104,6 +112,11 @@ inline double alpha_eff(const Shell& shell1, const Shell& shell2, const int L)
 /// primitive with the effective exponent; without repeats.
 inline std::vector<Shell> product_functions(const std::vector<Shell>& primitive_shells)
 {
+    for (const auto& s : primitive_shells) {
+        if (s.contr.empty() || s.alpha.empty() || s.contr[0].l < 0 || s.contr[0].l > 64) {
+            throw std::invalid_argument("gtoint::dfbs: invalid primitive shell");
+        }
+    }
     std::vector<Shell> products;
     std::unordered_set<Shell, ShellHash> seen;
     for (std::size_t i = 0; i < primitive_shells.size(); ++i) {
@@ -172,9 +185,17 @@ inline Eigen::MatrixXd compute_coulomb_matrix(const std::vector<Shell>& shells)
 /// the shells with l = L, in their original order.
 inline std::vector<std::vector<Shell>> split_by_L(const std::vector<Shell>& shells)
 {
+    constexpr int kMaxSplitL = 128;
     std::vector<std::vector<Shell>> result;
     for (const auto& shell : shells) {
-        const auto l = static_cast<std::size_t>(shell.contr[0].l);
+        if (shell.contr.empty()) {
+            throw std::invalid_argument("gtoint::dfbs::split_by_L: shell has no contractions");
+        }
+        const int l_raw = shell.contr[0].l;
+        if (l_raw < 0 || l_raw > kMaxSplitL) {
+            throw std::invalid_argument("gtoint::dfbs::split_by_L: angular momentum out of range");
+        }
+        const auto l = static_cast<std::size_t>(l_raw);
         if (result.size() <= l) result.resize(l + 1);
         result[l].push_back(shell);
     }
@@ -201,7 +222,12 @@ inline std::vector<Shell> pivoted_cholesky_in_L(const std::vector<Shell>& shells
     std::iota(pivot.begin(), pivot.end(), std::size_t(0));
     const Eigen::VectorXd column_sums = metric.colwise().sum();
     std::stable_sort(pivot.begin(), pivot.end(), [&column_sums](std::size_t a, std::size_t b) {
-        return column_sums(static_cast<Eigen::Index>(a)) < column_sums(static_cast<Eigen::Index>(b));
+        const double sa = column_sums(static_cast<Eigen::Index>(a));
+        const double sb = column_sums(static_cast<Eigen::Index>(b));
+        const bool na = std::isnan(sa);
+        const bool nb = std::isnan(sb);
+        if (na != nb) return !na;
+        return !na && sa < sb;
     });
     const auto selected = pivoted_cholesky(metric, cholesky_threshold, pivot);
     std::vector<Shell> reduced;

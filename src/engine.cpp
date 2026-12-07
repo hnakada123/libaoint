@@ -24,8 +24,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -68,18 +70,22 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     std::size_t out_size = 1;
     for (std::size_t p = 0; p < 2; ++p) {
         const Shell& s = *in[p];
-        detail::to_engine_shell(s, cache.shells[p]);  // rejects general contractions
+        detail::to_engine_shell(s, cache.shells[p]);  // rejects general contractions, l < 0, non-finite
         const int l = s.contr[0].l;
+        if (l < 0) {
+            throw std::invalid_argument(
+                "gtoint::Engine: angular momentum must be non-negative");
+        }
         if (l > max_l_) {
             detail::throw_lmax_exceeded(oper_, braket_, deriv_order_,
                                         static_cast<std::size_t>(max_l_),
                                         static_cast<std::size_t>(l));
         }
         for (const double exponent : s.alpha) {
-            if (!(exponent > 0.0)) {
+            if (!(exponent > 0.0) || !std::isfinite(exponent)) {
                 throw std::invalid_argument(
                     "gtoint::Engine: one-body integrals need shells with positive "
-                    "exponents (the unit shell is not one)");
+                    "finite exponents (the unit shell is not one)");
             }
         }
         axis_modes[p] = detail::to_shell_axis_mode(l, s.contr[0].pure, convention);
@@ -94,16 +100,21 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
 
     const std::size_t nengine_sets =
         engine::one_body_pair_set_count(oper, deriv_order_, params);
-    const unsigned nsets = nshellsets();
+    const std::size_t nsets = static_cast<std::size_t>(nshellsets());
     targets_.resize(nsets);
 
     if (!(nuclear && deriv_order_ == 2)) {
-        const std::size_t needed = static_cast<std::size_t>(nsets) * out_size;
+        if (nsets != nengine_sets) {
+            throw std::overflow_error(
+                "gtoint::Engine::compute1: shell-set count mismatch or overflow");
+        }
+        const std::size_t needed =
+            detail::checked_mul(nsets, out_size, "gtoint::Engine::compute1");
         if (storage_.size() < needed) storage_.resize(needed);
         engine::compute_one_body_pair(oper, deriv_order_, cache.shells[0], cache.shells[1],
                                       params, storage_.data());
-        for (unsigned t = 0; t < nsets; ++t) {
-            targets_[t] = storage_.data() + static_cast<std::size_t>(t) * out_size;
+        for (std::size_t t = 0; t < nsets; ++t) {
+            targets_[t] = storage_.data() + t * out_size;
         }
         return targets_;
     }
@@ -112,7 +123,11 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     // shell block (21 sets) and 24 sets per charge; libint2's layout is the
     // upper triangle over (bra, ket, charge 0, ...), in which the sets of two
     // different charges vanish identically.  Block 0 holds that shared zero set.
-    const std::size_t needed = (1 + nengine_sets) * out_size;
+    if (nengine_sets == std::numeric_limits<std::size_t>::max()) {
+        throw std::overflow_error("gtoint::Engine::compute1: shell-set count overflow");
+    }
+    const std::size_t needed =
+        detail::checked_mul(1 + nengine_sets, out_size, "gtoint::Engine::compute1");
     if (storage_.size() < needed) storage_.resize(needed);
     std::fill_n(storage_.data(), out_size, 0.0);
     engine::compute_one_body_pair(oper, deriv_order_, cache.shells[0], cache.shells[1],
@@ -214,7 +229,16 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
             throw std::invalid_argument(
                 "gtoint::Engine: generally contracted shells are not supported");
         }
-        const int l = s.contr[0].l;
+        const auto& c = s.contr[0];
+        if (c.coeff.size() != s.alpha.size()) {
+            throw std::invalid_argument(
+                "gtoint::Engine: number of coefficients != number of exponents");
+        }
+        const int l = c.l;
+        if (l < 0) {
+            throw std::invalid_argument(
+                "gtoint::Engine: angular momentum must be non-negative");
+        }
         const int limit = detail::is_fitting_position(braket_, pos)
                               ? max_l_
                               : std::min(max_l_, max_am(deriv_order_));
@@ -222,6 +246,20 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
             detail::throw_lmax_exceeded(oper_, braket_, deriv_order_,
                                         static_cast<std::size_t>(limit),
                                         static_cast<std::size_t>(l));
+        }
+        if (!std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
+            throw std::invalid_argument(
+                "gtoint::Engine: shell center coordinates must be finite");
+        }
+        for (std::size_t k = 0; k < s.alpha.size(); ++k) {
+            if (!(s.alpha[k] > 0.0) || !std::isfinite(s.alpha[k])) {
+                throw std::invalid_argument(
+                    "gtoint::Engine: primitive exponents must be finite and positive");
+            }
+            if (!std::isfinite(c.coeff[k])) {
+                throw std::invalid_argument(
+                    "gtoint::Engine: primitive coefficients must be finite");
+            }
         }
     }
 
@@ -316,7 +354,8 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     const bool zero_operator = detail::populate_two_body_operator(
         oper_, omega_, triple_, geminal_, cache.kernel, config);
 
-    const std::size_t needed = static_cast<std::size_t>(nsets) * out_size;
+    const std::size_t needed =
+        detail::checked_mul(static_cast<std::size_t>(nsets), out_size, "gtoint::Engine::compute2");
     if (storage_.size() < needed) storage_.resize(needed);
     if (targets_.size() != nsets) targets_.resize(nsets);
     for (unsigned t = 0; t < nsets; ++t) {

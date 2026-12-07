@@ -10,6 +10,7 @@
 #pragma once
 
 #include <iosfwd>
+#include <string>
 
 namespace gtoint {
 
@@ -45,7 +46,9 @@ bool initialized();
 void initialize(bool verbose = false);
 
 /// Starts the library with diagnostics written to `os`; does nothing if it
-/// is already started.
+/// is already started.  The caller must ensure `os` remains alive until
+/// finalize() has been called (and no concurrent diagnostic writes remain in
+/// flight).
 void initialize(std::ostream& os);
 
 /// Stops the library: diagnostics are switched off, verbose_stream() and
@@ -66,5 +69,13 @@ std::ostream& verbose_stream();
 
 /// Whether diagnostics may be written; false whenever !initialized().
 bool verbose();
+
+namespace detail {
+
+/// Writes one diagnostic line to verbose_stream() under the initialization
+/// mutex when verbose() is true (safe for concurrent callers).
+void write_verbose_line(const std::string& message);
+
+}  // namespace detail
 
 }  // namespace gtoint

@@ -37,6 +37,15 @@ inline std::vector<std::size_t> pivoted_cholesky(const Eigen::MatrixXd& A,
     if (order.size() != n) {
         order.resize(n);
         for (std::size_t i = 0; i < n; ++i) order[i] = i;
+    } else {
+        std::vector<unsigned char> seen(n, 0);
+        for (const std::size_t idx : order) {
+            if (idx >= n || seen[idx] != 0) {
+                throw std::invalid_argument(
+                    "gtoint::pivoted_cholesky: pivot must be a permutation of 0..n-1");
+            }
+            seen[idx] = 1;
+        }
     }
     std::vector<double> diagonal(n);
     for (std::size_t i = 0; i < n; ++i) {

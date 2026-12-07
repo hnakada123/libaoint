@@ -30,6 +30,9 @@ std::string task_name(Operator oper, BraKet braket, int deriv_order);
 [[noreturn]] void throw_lmax_exceeded(Operator oper, BraKet braket, int deriv_order,
                                       std::size_t largest_supported, std::size_t requested);
 std::array<bool, 4> unit_positions(BraKet b) noexcept;
+std::size_t checked_mul(std::size_t a, std::size_t b, const char* context);
+std::size_t checked_nshellsets(Operator oper, BraKet braket, int deriv_order,
+                               std::size_t ncharges);
 
 struct ShellConvention {
     bool uniform_cartesian = false;  // CartesianShellNormalization::uniform

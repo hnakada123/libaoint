@@ -4,10 +4,12 @@
 
 #include "gtoint/chemistry/elements.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
 #include <istream>
+#include <limits>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
@@ -128,12 +130,20 @@ std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCe
         if (!(iss >> natom_signed) || natom_signed < 0) {
             throw std::logic_error(who + ": first line must hold a non-negative atom count");
         }
-        natom = static_cast<std::size_t>(natom_signed);
+        const auto natom_u = static_cast<unsigned long long>(natom_signed);
+        if (natom_u > static_cast<unsigned long long>(std::numeric_limits<std::size_t>::max() - 3)) {
+            throw std::logic_error(who + ": atom count exceeds size limit");
+        }
+        natom = static_cast<std::size_t>(natom_u);
     }
     std::getline(is, line);  // comment line
     const double to_bohr = 1.0 / bohr_to_angstrom;
+    if (!std::isfinite(to_bohr)) {
+        throw std::invalid_argument(who + ": bohr_to_angstrom is too small");
+    }
     std::vector<Atom> atoms;
-    atoms.reserve(natom);
+    constexpr std::size_t kInitialReserveCap = 1024;
+    atoms.reserve(std::min(natom, kInitialReserveCap));
     std::array<bool, 3> have_vector{{false, false, false}};
     if (cell != nullptr) *cell = UnitCell{};
     const std::size_t nlines = natom + (cell != nullptr ? 3 : 0);
@@ -148,7 +158,15 @@ std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCe
         std::string symbol;
         double x = 0, y = 0, z = 0;
         if (!(iss >> symbol >> x >> y >> z)) {
-            throw std::logic_error(who + ": malformed line: " + line);
+            throw std::logic_error(who + ": malformed line at entry " + std::to_string(i + 1));
+        }
+        const double xb = x * to_bohr;
+        const double yb = y * to_bohr;
+        const double zb = z * to_bohr;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+            !std::isfinite(xb) || !std::isfinite(yb) || !std::isfinite(zb)) {
+            throw std::logic_error(who + ": non-finite coordinate at entry " +
+                                   std::to_string(i + 1));
         }
         if (cell != nullptr) {
             const std::string label = lower(symbol);
@@ -160,7 +178,7 @@ std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCe
                                            " is given more than once");
                 }
                 have_vector[k] = true;
-                (*cell)[k] = {x * to_bohr, y * to_bohr, z * to_bohr};
+                (*cell)[k] = {xb, yb, zb};
                 continue;
             }
         }
@@ -172,9 +190,9 @@ std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCe
         if (atoms.size() == natom) {
             throw std::logic_error(who + ": more atoms than declared");
         }
-        a.x = x * to_bohr;
-        a.y = y * to_bohr;
-        a.z = z * to_bohr;
+        a.x = xb;
+        a.y = yb;
+        a.z = zb;
         atoms.push_back(a);
     }
     if (cell != nullptr) {

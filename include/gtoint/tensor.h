@@ -6,6 +6,8 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
+#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
@@ -24,12 +26,24 @@ public:
     /// A tensor of the given dimensions, its elements value-initialized.
     template <typename... Dims,
               std::enable_if_t<(sizeof...(Dims) > 0) && (std::is_integral_v<Dims> && ...), int> = 0>
-    Tensor(Dims... dims) : dims_{static_cast<std::size_t>(dims)...}
+    Tensor(Dims... dims)
     {
+        auto check_dim = [](auto d) -> std::size_t {
+            if constexpr (std::is_signed_v<decltype(d)>) {
+                if (d < 0) {
+                    throw std::invalid_argument("gtoint::Tensor: negative dimension");
+                }
+            }
+            return static_cast<std::size_t>(d);
+        };
+        dims_ = {check_dim(dims)...};
         strides_.assign(dims_.size(), 1);
         std::size_t size = 1;
         for (std::size_t d = dims_.size(); d-- > 0;) {
             strides_[d] = size;
+            if (dims_[d] != 0 && size > std::numeric_limits<std::size_t>::max() / dims_[d]) {
+                throw std::overflow_error("gtoint::Tensor: total size overflow");
+            }
             size *= dims_[d];
         }
         data_.assign(size, T());
@@ -69,10 +83,23 @@ private:
         if constexpr (sizeof...(MultiIndex) == 0) {
             return 0;
         } else {
-            const std::size_t indices[sizeof...(MultiIndex)] = {
-                static_cast<std::size_t>(index)...};
+            if (sizeof...(MultiIndex) > strides_.size()) {
+                throw std::out_of_range("gtoint::Tensor: too many indices");
+            }
+            auto check_index = [](auto idx) -> std::size_t {
+                if constexpr (std::is_signed_v<decltype(idx)>) {
+                    if (idx < 0) {
+                        throw std::out_of_range("gtoint::Tensor: negative index");
+                    }
+                }
+                return static_cast<std::size_t>(idx);
+            };
+            const std::size_t indices[sizeof...(MultiIndex)] = {check_index(index)...};
             std::size_t result = 0;
             for (std::size_t d = 0; d < sizeof...(MultiIndex); ++d) {
+                if (indices[d] >= dims_[d]) {
+                    throw std::out_of_range("gtoint::Tensor: index out of range");
+                }
                 result += indices[d] * strides_[d];
             }
             return result;

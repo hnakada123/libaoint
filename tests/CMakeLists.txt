@@ -40,6 +40,13 @@ if(TARGET Eigen3::Eigen)
 endif()
 add_test(NAME api COMMAND test_api)
 
+add_executable(test_security test_security.cpp)
+target_link_libraries(test_security PRIVATE gtoint::gtoint Threads::Threads)
+if(TARGET Eigen3::Eigen)
+  target_link_libraries(test_security PRIVATE Eigen3::Eigen)
+endif()
+add_test(NAME security COMMAND test_security)
+
 # Rys roots/weights against an independent Boys function (run it after
 # regenerating the Chebyshev table: python3 tools/regenerate.py --rys).
 add_executable(test_rys_quadrature test_rys_quadrature.cpp)

@@ -77,9 +77,16 @@ void validate_shell(const Shell& shell)
     if (shell.primitives.empty()) {
         throw std::invalid_argument("md_1e: shell must contain at least one primitive");
     }
+    if (!std::isfinite(shell.center[0]) || !std::isfinite(shell.center[1]) ||
+        !std::isfinite(shell.center[2])) {
+        throw std::invalid_argument("md_1e: shell center coordinates must be finite");
+    }
     for (const auto& p : shell.primitives) {
-        if (!(p.exponent > 0.0)) {
-            throw std::invalid_argument("md_1e: primitive exponents must be positive");
+        if (!(p.exponent > 0.0) || !std::isfinite(p.exponent)) {
+            throw std::invalid_argument("md_1e: primitive exponents must be positive and finite");
+        }
+        if (!std::isfinite(p.coefficient)) {
+            throw std::invalid_argument("md_1e: primitive coefficients must be finite");
         }
     }
 }
@@ -88,6 +95,12 @@ void validate_charges(const PointCharge* charges, std::size_t ncharges)
 {
     if (ncharges > 0 && charges == nullptr) {
         throw std::invalid_argument("md_1e: charges pointer must not be null when ncharges > 0");
+    }
+    for (std::size_t i = 0; i < ncharges; ++i) {
+        if (!std::isfinite(charges[i].charge) || !std::isfinite(charges[i].center[0]) ||
+            !std::isfinite(charges[i].center[1]) || !std::isfinite(charges[i].center[2])) {
+            throw std::invalid_argument("md_1e: point charges and coordinates must be finite");
+        }
     }
 }
 

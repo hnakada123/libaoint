@@ -138,6 +138,7 @@ bool prefer_phmd_quartet_k(
     const md_eri::Shell& a, const md_eri::Shell& b,
     const md_eri::Shell& c, const md_eri::Shell& d)
 {
+    if ((a.l | b.l | c.l | d.l) < 0) return false;
     const int qmax = std::max(std::max(a.l, b.l), std::max(c.l, d.l));
     const int lsum = a.l + b.l + c.l + d.l;
     if (qmax <= 2 && lsum <= 6) [[likely]] return true;

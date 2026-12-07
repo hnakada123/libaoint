@@ -158,6 +158,10 @@ inline void dispatch_kernel_d_ph_pair_coplanar(
     const PhRotation& ph,
     double* out_raised, double* out_lowered)
 {
+    if ((la1 | lb1 | lc1 | ld1 | slot) < 0 ||
+        la1 > 3 || lb1 > 3 || lc1 > 3 || ld1 > 3 || slot > 3) {
+        throw std::invalid_argument("phmd: invalid pair angular momentum quartet");
+    }
     switch (phmd_pair_key(la1, lb1, lc1, ld1, slot)) {
       case 512: compute_eri_pair_2000_s0_ph_coplanar(shifted1, shifted2, n_shifted, other, n_other, ph, out_raised, out_lowered); break;
       case 528: compute_eri_pair_2010_s0_ph_coplanar(shifted1, shifted2, n_shifted, other, n_other, ph, out_raised, out_lowered); break;
@@ -219,7 +223,8 @@ inline void dispatch_kernel_d_ph_pair_coplanar(
       case 980: compute_eri_pair_3311_s0_ph_coplanar(shifted1, shifted2, n_shifted, other, n_other, ph, out_raised, out_lowered); break;
       case 992: compute_eri_pair_3320_s0_ph_coplanar(shifted1, shifted2, n_shifted, other, n_other, ph, out_raised, out_lowered); break;
       case 994: compute_eri_pair_3320_s2_ph_coplanar(other, n_other, shifted1, shifted2, n_shifted, ph, out_raised, out_lowered); break;
-      default: break;
+      default:
+        throw std::logic_error("phmd: unsupported coplanar pair angular momentum quartet");
     }
 }
 
@@ -235,6 +240,10 @@ inline void dispatch_kernel_d_ph_pair(
             shifted1, shifted2, n_shifted, other, n_other,
             la1, lb1, lc1, ld1, slot, ph, out_raised, out_lowered);
         return;
+    }
+    if ((la1 | lb1 | lc1 | ld1 | slot) < 0 ||
+        la1 > 3 || lb1 > 3 || lc1 > 3 || ld1 > 3 || slot > 3) {
+        throw std::invalid_argument("phmd: invalid pair angular momentum quartet");
     }
     switch (phmd_pair_key(la1, lb1, lc1, ld1, slot)) {
       case 512: compute_eri_pair_2000_s0_ph(shifted1, shifted2, n_shifted, other, n_other, ph, out_raised, out_lowered); break;
@@ -297,6 +306,7 @@ inline void dispatch_kernel_d_ph_pair(
       case 980: compute_eri_pair_3311_s0_ph(shifted1, shifted2, n_shifted, other, n_other, ph, out_raised, out_lowered); break;
       case 992: compute_eri_pair_3320_s0_ph(shifted1, shifted2, n_shifted, other, n_other, ph, out_raised, out_lowered); break;
       case 994: compute_eri_pair_3320_s2_ph(other, n_other, shifted1, shifted2, n_shifted, ph, out_raised, out_lowered); break;
-      default: break;
+      default:
+        throw std::logic_error("phmd: unsupported pair angular momentum quartet");
     }
 }

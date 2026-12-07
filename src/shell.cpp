@@ -46,6 +46,9 @@ Shell::Shell(svector<real_t> _alpha,
              bool embed_normalization_into_coefficients)
     : alpha(std::move(_alpha)), contr(std::move(_contr)), O(_O)
 {
+    if (!std::isfinite(O[0]) || !std::isfinite(O[1]) || !std::isfinite(O[2])) {
+        throw std::invalid_argument("gtoint::Shell: center coordinates must be finite");
+    }
     for (const auto& c : contr) {
         if (c.coeff.size() != alpha.size()) {
             throw std::invalid_argument(
@@ -54,10 +57,21 @@ Shell::Shell(svector<real_t> _alpha,
         if (c.l < 0) {
             throw std::invalid_argument("gtoint::Shell: negative angular momentum");
         }
+        for (const real_t coef : c.coeff) {
+            if (!std::isfinite(coef)) {
+                throw std::invalid_argument("gtoint::Shell: contraction coefficients must be finite");
+            }
+        }
     }
     if (embed_normalization_into_coefficients) {
         renorm();
     } else {
+        for (const real_t a : alpha) {
+            if (!(a >= 0.0) || !std::isfinite(a)) {
+                throw std::invalid_argument(
+                    "gtoint::Shell: primitive exponents must be finite and non-negative");
+            }
+        }
         max_ln_coeff.resize(alpha.size());
         for (std::size_t p = 0; p < alpha.size(); ++p) {
             real_t m = 0;
@@ -69,10 +83,27 @@ Shell::Shell(svector<real_t> _alpha,
 
 void Shell::renorm()
 {
+    if (!std::isfinite(O[0]) || !std::isfinite(O[1]) || !std::isfinite(O[2])) {
+        throw std::invalid_argument("gtoint::Shell: center coordinates must be finite");
+    }
     const std::size_t np = alpha.size();
     for (std::size_t p = 0; p < np; ++p) {
         if (!(alpha[p] > 0.0) || !std::isfinite(alpha[p])) {
             throw std::invalid_argument("gtoint::Shell: primitive exponents must be positive");
+        }
+    }
+    for (const auto& c : contr) {
+        if (c.coeff.size() != np) {
+            throw std::invalid_argument(
+                "gtoint::Shell: number of coefficients != number of exponents");
+        }
+        if (c.l < 0) {
+            throw std::invalid_argument("gtoint::Shell: negative angular momentum");
+        }
+        for (const real_t coef : c.coeff) {
+            if (!std::isfinite(coef)) {
+                throw std::invalid_argument("gtoint::Shell: contraction coefficients must be finite");
+            }
         }
     }
     const bool enforce_unit = do_enforce_unit_normalization();
@@ -200,13 +231,24 @@ std::ostream& operator<<(std::ostream& os, const Shell& sh)
     os << "Shell:( O={" << sh.O[0] << "," << sh.O[1] << "," << sh.O[2] << "}\n";
     os << "  ";
     for (const auto& c : sh.contr) {
-        os << " " << Shell::am_symbol(static_cast<std::size_t>(c.l))
-           << "(" << (c.pure ? "pure" : "cart") << ")";
+        os << " ";
+        if (c.l >= 0 && static_cast<std::size_t>(c.l) < kNumAmSymbols) {
+            os << Shell::am_symbol(static_cast<std::size_t>(c.l));
+        } else {
+            os << "l=" << c.l;
+        }
+        os << "(" << (c.pure ? "pure" : "cart") << ")";
     }
     os << "\n";
     for (std::size_t p = 0; p < sh.nprim(); ++p) {
         os << "  " << sh.alpha[p];
-        for (const auto& c : sh.contr) os << " " << c.coeff[p];
+        for (const auto& c : sh.contr) {
+            if (p < c.coeff.size()) {
+                os << " " << c.coeff[p];
+            } else {
+                os << " <missing>";
+            }
+        }
         os << "\n";
     }
     os << ")";

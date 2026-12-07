@@ -116,7 +116,13 @@ inline void eval_row_num_den(int row, double T,
     constexpr int M = cheb::M_SUB;
     const double Tmax = static_cast<double>(cheb::T_MAX_TABLE[row]);
 
-    if (T >= Tmax) {
+    if (!(T < Tmax)) {
+        if (std::isnan(T)) [[unlikely]] {
+            u_num = T;
+            u_den = 1.0;
+            w_out = T;
+            return;
+        }
         if (!have_asymptotic_scale) {
             inv_T = 1.0 / T;
             inv_sqrt_T = std::sqrt(inv_T);
@@ -128,7 +134,8 @@ inline void eval_row_num_den(int row, double T,
         return;
     }
 
-    const double scaled = T * kMOverTmax[static_cast<std::size_t>(row)];
+    const double clamped_T = (T > 0.0) ? T : 0.0;
+    const double scaled = clamped_T * kMOverTmax[static_cast<std::size_t>(row)];
     int i = static_cast<int>(scaled) + 1;
     if (i < 1) i = 1;
     if (i > M) i = M;

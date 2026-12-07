@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -672,13 +673,31 @@ std::size_t one_body_pair_set_count(
     }
     const std::size_t nc = oper == OneBodyOperator::nuclear ? params.ncharges : 0;
     const std::size_t n = one_body_pair_component_count(oper, params);
+    constexpr std::size_t kMaxSz = std::numeric_limits<std::size_t>::max();
+    std::size_t factor = 1;
     switch (deriv_order) {
-    case 0: return n;
-    case 1: return n * (6 + 3 * nc);
-    case 2: return n * (21 + 24 * nc);
-    default: break;
+    case 0:
+        factor = 1;
+        break;
+    case 1:
+        if (nc > (kMaxSz - 6) / 3) {
+            throw std::overflow_error("one_body_pair_set_count: charge count overflow");
+        }
+        factor = 6 + 3 * nc;
+        break;
+    case 2:
+        if (nc > (kMaxSz - 21) / 24) {
+            throw std::overflow_error("one_body_pair_set_count: charge count overflow");
+        }
+        factor = 21 + 24 * nc;
+        break;
+    default:
+        throw std::invalid_argument("one-electron derivative order must be 0, 1 or 2");
     }
-    throw std::invalid_argument("one-electron derivative order must be 0, 1 or 2");
+    if (n != 0 && factor > kMaxSz / n) {
+        throw std::overflow_error("one_body_pair_set_count: set count overflow");
+    }
+    return n * factor;
 }
 
 void compute_one_body_pair(

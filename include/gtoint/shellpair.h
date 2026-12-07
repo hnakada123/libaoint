@@ -167,7 +167,7 @@ private:
 
     static real_t max_ln_coeff(const Shell& s, std::size_t p)
     {
-        return s.max_ln_coeff.empty() ? real_t(0) : s.max_ln_coeff[p];
+        return p < s.max_ln_coeff.size() ? s.max_ln_coeff[p] : real_t(0);
     }
 
     static real_t polynomial_factor(const Shell& s1, const Shell& s2, const real_t* P,

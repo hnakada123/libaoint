@@ -128,6 +128,42 @@ std::array<bool, 4> unit_positions(BraKet b) noexcept
     }
 }
 
+std::size_t checked_mul(std::size_t a, std::size_t b, const char* context)
+{
+    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+        throw std::overflow_error(std::string(context) + ": size overflow");
+    }
+    return a * b;
+}
+
+std::size_t checked_nshellsets(Operator oper, BraKet braket, int deriv_order,
+                               std::size_t ncharges)
+{
+    if (oper == Operator::invalid || braket == BraKet::invalid) return 0;
+    const auto base_centers = static_cast<std::size_t>(rank(braket));
+    const std::size_t extra = is_nuclear_family(oper) ? ncharges : 0;
+    if (extra > std::numeric_limits<std::size_t>::max() - base_centers) {
+        throw std::overflow_error("gtoint::Engine::nshellsets: too many centres");
+    }
+    const std::size_t ncenter = base_centers + extra;
+    std::size_t nderiv = 1;
+    if (deriv_order == 1) {
+        nderiv = checked_mul(3, ncenter, "gtoint::Engine::nshellsets");
+    } else if (deriv_order == 2) {
+        const std::size_t m = checked_mul(3, ncenter, "gtoint::Engine::nshellsets");
+        if (m == std::numeric_limits<std::size_t>::max()) {
+            throw std::overflow_error("gtoint::Engine::nshellsets: size overflow");
+        }
+        const std::size_t a = (m % 2 == 0) ? (m / 2) : m;
+        const std::size_t b = (m % 2 == 0) ? (m + 1) : ((m + 1) / 2);
+        nderiv = checked_mul(a, b, "gtoint::Engine::nshellsets");
+    } else if (deriv_order != 0) {
+        throw std::invalid_argument("gtoint::Engine: deriv_order must be 0, 1 or 2");
+    }
+    return checked_mul(static_cast<std::size_t>(operator_components(oper)), nderiv,
+                       "gtoint::Engine::nshellsets");
+}
+
 engine::ShellAxisMode to_shell_axis_mode(int l, bool pure,
                                          const ShellConvention& convention) noexcept
 {
@@ -451,6 +487,9 @@ void Engine::params_changed()
 
 void Engine::check_params(bool for_compute) const
 {
+    if (for_compute && !std::isfinite(prescale_)) {
+        throw std::invalid_argument("gtoint::Engine: prescale must be finite");
+    }
     const char* held = "a value of another type";
     switch (params_kind_) {
     case ParamsKind::none: held = "no parameters"; break;
@@ -534,6 +573,63 @@ void Engine::check_params(bool for_compute) const
             "gtoint::Engine: this operator requires point charges, but none were given; "
             "forgot to call set_params()?");
     }
+    if (for_compute) {
+        if (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop) {
+            for (const auto& q : charges_) {
+                if (!std::isfinite(q.first) || !std::isfinite(q.second[0]) ||
+                    !std::isfinite(q.second[1]) || !std::isfinite(q.second[2])) {
+                    throw std::invalid_argument(
+                        "gtoint::Engine: point charges and coordinates must be finite");
+                }
+            }
+        }
+        switch (oper_) {
+        case Operator::erf_nuclear:
+        case Operator::erfc_nuclear:
+        case Operator::erf_coulomb:
+        case Operator::erfc_coulomb:
+            if (std::isnan(omega_)) {
+                throw std::invalid_argument("gtoint::Engine: attenuation parameter must not be NaN");
+            }
+            break;
+        case Operator::erfx_nuclear:
+        case Operator::erfx_coulomb:
+            if (std::isnan(triple_[0]) || !std::isfinite(triple_[1]) ||
+                !std::isfinite(triple_[2])) {
+                throw std::invalid_argument("gtoint::Engine: invalid erfx parameters");
+            }
+            break;
+        case Operator::emultipole1:
+        case Operator::emultipole2:
+        case Operator::emultipole3:
+        case Operator::sphemultipole:
+            if (!std::isfinite(triple_[0]) || !std::isfinite(triple_[1]) ||
+                !std::isfinite(triple_[2])) {
+                throw std::invalid_argument("gtoint::Engine: multipole origin must be finite");
+            }
+            break;
+        case Operator::stg:
+        case Operator::stg_x_coulomb:
+            if (!(omega_ >= 0.0) || !std::isfinite(omega_)) {
+                throw std::invalid_argument(
+                    "gtoint::Engine: Slater/Yukawa exponent must be finite and non-negative");
+            }
+            break;
+        case Operator::cgtg:
+        case Operator::cgtg_x_coulomb:
+        case Operator::delcgtg2:
+            for (const auto& g : geminal_) {
+                if (!(g.first >= 0.0) || !std::isfinite(g.first) || !std::isfinite(g.second)) {
+                    throw std::invalid_argument(
+                        "gtoint::Engine: Gaussian geminal parameters must be finite with "
+                        "non-negative exponents");
+                }
+            }
+            break;
+        default:
+            break;
+        }
+    }
 }
 
 std::array<scalar_type, 3> Engine::origin() const
@@ -548,19 +644,26 @@ unsigned int Engine::nopers() const
 
 unsigned int Engine::nparams() const
 {
-    return (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop)
-               ? static_cast<unsigned int>(charges_.size())
-               : 1;
+    if (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop) {
+        if (charges_.size() >
+            static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
+            throw std::overflow_error(
+                "gtoint::Engine::nparams: point-charge count exceeds unsigned int limit");
+        }
+        return static_cast<unsigned int>(charges_.size());
+    }
+    return 1;
 }
 
 unsigned int Engine::nshellsets() const
 {
-    if (oper_ == Operator::invalid || braket_ == BraKet::invalid) return 0;
-    auto ncenter = static_cast<std::size_t>(rank(braket_));
-    if (detail::is_nuclear_family(oper_)) ncenter += charges_.size();
-    return static_cast<unsigned int>(
-        detail::operator_components(oper_) *
-        num_geometrical_derivatives(ncenter, static_cast<std::size_t>(deriv_order_)));
+    const std::size_t n =
+        detail::checked_nshellsets(oper_, braket_, deriv_order_, charges_.size());
+    if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
+        throw std::overflow_error(
+            "gtoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
+    }
+    return static_cast<unsigned int>(n);
 }
 
 Engine& Engine::set(Operator new_oper)
@@ -571,9 +674,15 @@ Engine& Engine::set(Operator new_oper)
     }
     const BraKet braket = detail::is_1body_operator(new_oper) ? BraKet::x_x : BraKet::xx_xx;
     validate(new_oper, braket, deriv_order_, max_l_);
+    const std::size_t n =
+        detail::checked_nshellsets(new_oper, braket, deriv_order_, charges_.size());
+    if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
+        throw std::overflow_error(
+            "gtoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
+    }
     oper_ = new_oper;
     braket_ = braket;
-    targets_.assign(nshellsets(), nullptr);
+    targets_.assign(n, nullptr);
     return *this;
 }
 
@@ -581,8 +690,14 @@ Engine& Engine::set(BraKet new_braket)
 {
     if (new_braket == braket_) return *this;
     validate(oper_, new_braket, deriv_order_, max_l_);
+    const std::size_t n =
+        detail::checked_nshellsets(oper_, new_braket, deriv_order_, charges_.size());
+    if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
+        throw std::overflow_error(
+            "gtoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
+    }
     braket_ = new_braket;
-    targets_.assign(nshellsets(), nullptr);
+    targets_.assign(n, nullptr);
     return *this;
 }
 
@@ -594,7 +709,7 @@ Engine& Engine::set(CartesianShellNormalization norm)
 
 Engine& Engine::set_precision(scalar_type prec)
 {
-    precision_ = prec > 0 ? prec : 0;
+    precision_ = (prec > 0 && std::isfinite(prec)) ? prec : 0;
     ln_precision_ = precision_ > 0 ? std::log(precision_)
                                    : std::numeric_limits<scalar_type>::lowest();
     return *this;

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -40,9 +41,20 @@ std::vector<std::pair<double, double>> slater_as_gaussians_trapezoidal(
     const double h = kPi * kPi / (std::log(1.0 / eps) + 4.0);
     const double tail = 0.25 * eps;
 
+    constexpr long kMaxQuadratureSteps = 100000L;
     long first = 0;
-    while (std::erfc(0.5 * zeta * std::exp(-0.5 * (static_cast<double>(first) * h))) > tail) --first;
+    long steps = 0;
+    while (std::erfc(0.5 * zeta * std::exp(-0.5 * (static_cast<double>(first) * h))) > tail) {
+        if (++steps > kMaxQuadratureSteps) {
+            throw std::runtime_error("gtoint: fit_slater exceeded quadrature node limit");
+        }
+        --first;
+    }
+    steps = 0;
     while (std::erfc(0.5 * zeta * std::exp(-0.5 * (static_cast<double>(first + 1) * h))) <= tail) {
+        if (++steps > kMaxQuadratureSteps) {
+            throw std::runtime_error("gtoint: fit_slater exceeded quadrature node limit");
+        }
         ++first;
     }
     const auto upper_tail = [&](long k) {
@@ -52,7 +64,16 @@ std::vector<std::pair<double, double>> slater_as_gaussians_trapezoidal(
         return prefactor * std::exp(-0.5 * s) * decay;
     };
     long last = std::max(first, 0L);
-    while (upper_tail(last) > tail) ++last;
+    steps = 0;
+    while (upper_tail(last) > tail) {
+        if (++steps > kMaxQuadratureSteps) {
+            throw std::runtime_error("gtoint: fit_slater exceeded quadrature node limit");
+        }
+        ++last;
+    }
+    if (last - first + 1 > kMaxQuadratureSteps) {
+        throw std::runtime_error("gtoint: fit_slater exceeded quadrature node limit");
+    }
 
     std::vector<std::pair<double, double>> gaussians;
     gaussians.reserve(static_cast<std::size_t>(last - first + 1));
@@ -804,9 +825,11 @@ struct BalancedTruncationModel {
 std::vector<std::pair<double, double>> slater_as_gaussians(double zeta, double lo, double hi,
                                                            double eps)
 {
-    if (!(zeta > 0.0) || !(lo >= 0.0) || !(hi >= lo) || !(eps > 0.0) || !(eps < 1.0)) {
+    if (!(zeta > 0.0) || !std::isfinite(zeta) || !(lo >= 0.0) || !std::isfinite(lo) ||
+        !(hi >= lo) || !std::isfinite(hi) || !(eps > 0.0) || !(eps < 1.0) ||
+        !std::isfinite(eps)) {
         throw std::invalid_argument(
-            "gtoint: fit_slater needs zeta > 0, 0 <= lo <= hi and 0 < eps < 1");
+            "gtoint: fit_slater needs finite zeta > 0, 0 <= lo <= hi and 0 < eps < 1");
     }
     auto trap_gaussians = slater_as_gaussians_trapezoidal(zeta, lo, hi, eps);
     if (!(lo > 0.0) || !(hi > lo) || trap_gaussians.size() <= 4 || trap_gaussians.size() > 75) {
@@ -938,9 +961,14 @@ void fit_slater_least_squares(unsigned int n, double zeta, double xmin, double x
                               unsigned int npts, std::pair<double, double>* geminal)
 {
     if (n == 0) return;
-    if (!(zeta > 0.0) || !(xmax > xmin) || !(xmin >= 0.0) || npts < 2 * n) {
-        throw std::invalid_argument("gtoint: stg_ng_fit needs zeta > 0, 0 <= xmin < xmax "
-                                    "and at least 2 n grid points");
+    constexpr unsigned int kMaxGaussians = 1024;
+    constexpr unsigned int kMaxGridPoints = 10000000u;
+    if (geminal == nullptr || !(zeta > 0.0) || !std::isfinite(zeta) ||
+        !(xmax > xmin) || !(xmin >= 0.0) || !std::isfinite(xmin) || !std::isfinite(xmax) ||
+        n > kMaxGaussians || npts > kMaxGridPoints ||
+        static_cast<std::uint64_t>(npts) < 2ULL * static_cast<std::uint64_t>(n)) {
+        throw std::invalid_argument("gtoint: stg_ng_fit needs finite zeta > 0, 0 <= xmin < xmax, "
+                                    "n <= 1024 and at least 2 n grid points");
     }
 
     std::vector<double> x2(npts), sqrt_w(npts), target(npts);
