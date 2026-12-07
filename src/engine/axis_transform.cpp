@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -112,7 +112,7 @@ inline void contract_axis_3x3(
         return;
     }
     const std::size_t block = static_cast<std::size_t>(3) * inner;
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     const __m256d v00 = _mm256_set1_pd(m00), v01 = _mm256_set1_pd(m01), v02 = _mm256_set1_pd(m02);
     const __m256d v10 = _mm256_set1_pd(m10), v11 = _mm256_set1_pd(m11), v12 = _mm256_set1_pd(m12);
     const __m256d v20 = _mm256_set1_pd(m20), v21 = _mm256_set1_pd(m21), v22 = _mm256_set1_pd(m22);
@@ -125,17 +125,17 @@ inline void contract_axis_3x3(
         double* __restrict__ d1 = d0 + inner;
         double* __restrict__ d2 = d1 + inner;
         int idx = 0;
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
         for (; idx + 4 <= inner; idx += 4) {
             const __m256d x0 = _mm256_loadu_pd(s0 + idx);
             const __m256d x1 = _mm256_loadu_pd(s1 + idx);
             const __m256d x2 = _mm256_loadu_pd(s2 + idx);
             _mm256_storeu_pd(
-                d0 + idx, gtoint_mm256_fmadd_pd(v02, x2, gtoint_mm256_fmadd_pd(v01, x1, _mm256_mul_pd(v00, x0))));
+                d0 + idx, libaoint_mm256_fmadd_pd(v02, x2, libaoint_mm256_fmadd_pd(v01, x1, _mm256_mul_pd(v00, x0))));
             _mm256_storeu_pd(
-                d1 + idx, gtoint_mm256_fmadd_pd(v12, x2, gtoint_mm256_fmadd_pd(v11, x1, _mm256_mul_pd(v10, x0))));
+                d1 + idx, libaoint_mm256_fmadd_pd(v12, x2, libaoint_mm256_fmadd_pd(v11, x1, _mm256_mul_pd(v10, x0))));
             _mm256_storeu_pd(
-                d2 + idx, gtoint_mm256_fmadd_pd(v22, x2, gtoint_mm256_fmadd_pd(v21, x1, _mm256_mul_pd(v20, x0))));
+                d2 + idx, libaoint_mm256_fmadd_pd(v22, x2, libaoint_mm256_fmadd_pd(v21, x1, _mm256_mul_pd(v20, x0))));
         }
 #endif
         for (; idx < inner; ++idx) {
@@ -147,7 +147,7 @@ inline void contract_axis_3x3(
     }
 }
 
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
 // Shared AVX2 `inner == 1` transposed-matrix contraction for NV in {1, 2, 3, 4}
 // (GStride = 4 * NV). Safe for unpadded output: writes `outer - 1` rows with
 // overlapping vector stores (overwritten by the next row) and the final row
@@ -174,7 +174,7 @@ inline void contract_inner1_avx2_nv(
             const __m256d sv = _mm256_set1_pd(s[r]);
             const double* tr = mat_T + r * GStride;
             for (int v = 0; v < NV; ++v) {
-                acc[v] = gtoint_mm256_fmadd_pd(sv, _mm256_load_pd(tr + v * 4), acc[v]);
+                acc[v] = libaoint_mm256_fmadd_pd(sv, _mm256_load_pd(tr + v * 4), acc[v]);
             }
         }
         double* d = dst + static_cast<std::size_t>(o) * dim_out;
@@ -193,7 +193,7 @@ inline void contract_inner1_avx2_nv(
             const __m256d sv = _mm256_set1_pd(s[r]);
             const double* tr = mat_T + r * GStride;
             for (int v = 0; v < NV; ++v) {
-                acc[v] = gtoint_mm256_fmadd_pd(sv, _mm256_load_pd(tr + v * 4), acc[v]);
+                acc[v] = libaoint_mm256_fmadd_pd(sv, _mm256_load_pd(tr + v * 4), acc[v]);
             }
         }
         alignas(32) double tail[GStride];
@@ -229,7 +229,7 @@ inline void contract_axis_fixed(
     int inner,
     const double* __restrict__ mat) noexcept
 {
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     constexpr int GStride = (DimOut + 3) & ~3;
     constexpr int NV = GStride / 4;
     static_assert(NV == 2 || NV == 3);
@@ -264,10 +264,10 @@ inline void contract_axis_fixed(
                 __m256d a3 = _mm256_mul_pd(_mm256_set1_pd(r3[0]), sv0);
                 for (int r = 1; r < DimIn; ++r) {
                     const __m256d sv = _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx);
-                    a0 = gtoint_mm256_fmadd_pd(_mm256_set1_pd(r0[r]), sv, a0);
-                    a1 = gtoint_mm256_fmadd_pd(_mm256_set1_pd(r1[r]), sv, a1);
-                    a2 = gtoint_mm256_fmadd_pd(_mm256_set1_pd(r2[r]), sv, a2);
-                    a3 = gtoint_mm256_fmadd_pd(_mm256_set1_pd(r3[r]), sv, a3);
+                    a0 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r0[r]), sv, a0);
+                    a1 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r1[r]), sv, a1);
+                    a2 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r2[r]), sv, a2);
+                    a3 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r3[r]), sv, a3);
                 }
                 _mm256_storeu_pd(d0 + idx, a0);
                 _mm256_storeu_pd(d1 + idx, a1);
@@ -292,7 +292,7 @@ inline void contract_axis_fixed(
             for (; idx + 4 <= inner; idx += 4) {
                 __m256d a0 = _mm256_mul_pd(_mm256_set1_pd(rg[0]), _mm256_loadu_pd(sb + idx));
                 for (int r = 1; r < DimIn; ++r) {
-                    a0 = gtoint_mm256_fmadd_pd(
+                    a0 = libaoint_mm256_fmadd_pd(
                         _mm256_set1_pd(rg[r]),
                         _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx), a0);
                 }
@@ -338,7 +338,7 @@ inline void contract_pure_axis_avx2(
     int inner,
     const double* __restrict__ mat) noexcept
 {
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     if (inner == 1) {
         constexpr int GStride = (Dim + 3) & ~3;
         constexpr int NV = GStride / 4;
@@ -363,7 +363,7 @@ inline void contract_pure_axis_avx2(
                 const double* mrow = mat + g * Dim;
                 __m256d acc = _mm256_mul_pd(_mm256_set1_pd(mrow[0]), s_reg[0]);
                 for (int r = 1; r < Dim; ++r) {
-                    acc = gtoint_mm256_fmadd_pd(_mm256_set1_pd(mrow[r]), s_reg[r], acc);
+                    acc = libaoint_mm256_fmadd_pd(_mm256_set1_pd(mrow[r]), s_reg[r], acc);
                 }
                 _mm256_storeu_pd(db + static_cast<std::size_t>(g) * inner + idx, acc);
             }
@@ -642,7 +642,7 @@ void contract_axis_rect(
         if (dim_out == 7)  { contract_axis_fixed<10, 7>(src, dst, outer, inner, mat); return; }
         if (dim_out == 10) { contract_axis_fixed<10, 10>(src, dst, outer, inner, mat); return; }
     }
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     if (inner == 1 && dim_out >= 3) {
         const int g_stride = (dim_out + 3) & ~3;
         alignas(32) double mat_T_small[12 * 12];
@@ -672,7 +672,7 @@ void contract_axis_rect(
             for (int gb = 0; gb < g_stride; gb += 4) {
                 __m256d acc = _mm256_setzero_pd();
                 for (int r = 0; r < dim_in; ++r) {
-                    acc = gtoint_mm256_fmadd_pd(_mm256_set1_pd(s[r]),
+                    acc = libaoint_mm256_fmadd_pd(_mm256_set1_pd(s[r]),
                                                 _mm256_load_pd(mat_T + r * g_stride + gb), acc);
                 }
                 _mm256_storeu_pd(d + gb, acc);
@@ -685,7 +685,7 @@ void contract_axis_rect(
             for (int gb = 0; gb < g_stride; gb += 4) {
                 __m256d acc = _mm256_setzero_pd();
                 for (int r = 0; r < dim_in; ++r) {
-                    acc = gtoint_mm256_fmadd_pd(_mm256_set1_pd(s[r]),
+                    acc = libaoint_mm256_fmadd_pd(_mm256_set1_pd(s[r]),
                                                 _mm256_load_pd(mat_T + r * g_stride + gb), acc);
                 }
                 _mm256_store_pd(tail + gb, acc);
@@ -719,10 +719,10 @@ void contract_axis_rect(
                 __m256d a3 = _mm256_setzero_pd();
                 for (int r = 0; r < dim_in; ++r) {
                     const __m256d sv = _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx);
-                    a0 = gtoint_mm256_fmadd_pd(_mm256_set1_pd(r0[r]), sv, a0);
-                    a1 = gtoint_mm256_fmadd_pd(_mm256_set1_pd(r1[r]), sv, a1);
-                    a2 = gtoint_mm256_fmadd_pd(_mm256_set1_pd(r2[r]), sv, a2);
-                    a3 = gtoint_mm256_fmadd_pd(_mm256_set1_pd(r3[r]), sv, a3);
+                    a0 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r0[r]), sv, a0);
+                    a1 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r1[r]), sv, a1);
+                    a2 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r2[r]), sv, a2);
+                    a3 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r3[r]), sv, a3);
                 }
                 _mm256_storeu_pd(d0 + idx, a0);
                 _mm256_storeu_pd(d1 + idx, a1);
@@ -752,7 +752,7 @@ void contract_axis_rect(
                 __m256d a0 = _mm256_setzero_pd();
                 for (int r = 0; r < dim_in; ++r) {
                     const __m256d sv = _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx);
-                    a0 = gtoint_mm256_fmadd_pd(_mm256_set1_pd(rg[r]), sv, a0);
+                    a0 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(rg[r]), sv, a0);
                 }
                 _mm256_storeu_pd(dg + idx, a0);
             }
@@ -1038,4 +1038,4 @@ void transform_uniform_cart_pair_to_modes(
         prescale, src, dst);
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

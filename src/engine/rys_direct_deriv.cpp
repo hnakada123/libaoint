@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -868,4 +868,4 @@ bool compute_rys_quartet_deriv2_direct(
     return true;
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

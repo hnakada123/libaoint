@@ -16,7 +16,7 @@ Option A (default): truncated Taylor expansion around each grid point.
 Option B (--economize): Chebyshev economization on [0, 1), which minimizes
     the maximum error for the given degree.
 
-gtoint's table is produced with
+libaoint's table is produced with
     python3 tools/gen_chebyshev_boys_grid.py --economize --order 6 \
         --grid-step 0.25 --output src/engine/generated/boys_grid_cheb_data.cpp
 (tools/regenerate.py runs exactly this).
@@ -279,7 +279,7 @@ def generate(use_cheb: bool, output_path: str, verify_only: bool = False,
         f.write("//         where u = T/step - ig, T in [ig*step, (ig+1)*step).\n")
         f.write("\n")
         f.write('#include "boys_eval.hpp"\n\n')
-        f.write("namespace gtoint::engine {\n\n")
+        f.write("namespace libaoint::engine {\n\n")
         f.write(f"static_assert(kBoysNGrid == {N_GRID}, \"boys_grid_cheb N_GRID mismatch\");\n")
         f.write(f"static_assert(kBoysMaxM == {MAX_M}, \"boys_grid_cheb MAX_M mismatch\");\n")
         f.write(f"static_assert(kBoysOrder == {N_ORDER}, \"boys_grid_cheb ORDER mismatch\");\n")
@@ -302,7 +302,7 @@ def generate(use_cheb: bool, output_path: str, verify_only: bool = False,
                 f.write(" },\n")
             f.write("    },\n")
         f.write("};\n\n")
-        f.write("}  // namespace gtoint::engine\n")
+        f.write("}  // namespace libaoint::engine\n")
 
     print(f"[gen_chebyshev_boys_grid] wrote {output_path}")
     return max_err_global

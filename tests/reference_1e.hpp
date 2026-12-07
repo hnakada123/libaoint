@@ -2,7 +2,7 @@
 //
 // Independent quadruple-precision (__float128) reference for one-electron
 // integrals -- overlap, kinetic energy and the potential of point charges --
-// and their geometrical derivatives, used to validate gtoint.
+// and their geometrical derivatives, used to validate libaoint.
 //
 // Method: McMurchie-Davidson with the building blocks of reference_eri.hpp
 // (Hermite E coefficients, R_tuv integrals, Boys function), all in

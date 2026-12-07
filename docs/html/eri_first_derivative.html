@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gtoint — 二電子積分の一次・二次微分を型に合う通常ERIへ変換する</title>
+<title>libaoint — 二電子積分の一次・二次微分を型に合う通常ERIへ変換する</title>
 <style>
   :root {
     color-scheme:light dark;
@@ -122,7 +122,7 @@
 
 <nav class="topnav">
   <div class="wrap">
-    <a class="back" href="index.html">gtoint ドキュメント</a>
+    <a class="back" href="index.html">libaoint ドキュメント</a>
     <span class="sep">/</span>
     <a class="back" href="eri_dispatch_matrix.html">二電子積分の型別経路</a>
     <span class="sep">/</span>
@@ -139,8 +139,8 @@
     <p class="eyebrow">ERI の幾何微分 &nbsp;·&nbsp; shift-and-fold 入門</p>
     <h1>二電子積分の一次・二次微分を<br><em>型に合う「通常ERI」へ変換する</em></h1>
     <p class="lede">
-      gtoint は、二電子積分（ERI）を基底関数の中心（原子核の位置）で微分した値を、libint2 と同じ並びのシェルセットとして返します。
-      gtoint はこの「ERI の微分」を、新しい種類の積分として正面から計算しません。
+      libaoint は、二電子積分（ERI）を基底関数の中心（原子核の位置）で微分した値を、libint2 と同じ並びのシェルセットとして返します。
+      libaoint はこの「ERI の微分」を、新しい種類の積分として正面から計算しません。
       計算に使う Gaussian 型の基底関数の性質を利用し、<strong>角運動量（基底関数の形を表す番号）が一つ上または下の、中心座標で微分していない二電子積分</strong>へ正確に言い換えて、通常の積分と同じ計算エンジンへ渡します。
       この方法が <strong>shift-and-fold</strong> です。二次微分は同じ言い換えを 2 回適用して求めます。
     </p>
@@ -155,7 +155,7 @@
 
   <p class="section-label">結論</p>
   <h2 class="big">「微分専用」にせず、「型に合う通常ERIへ変換する」</h2>
-  <p class="intro">ここでは、中心座標で微分していない二電子積分を、便宜上<strong>「通常ERI」</strong>と呼びます。「値積分」という正式名称があるわけではありません。gtoint は微分を次の 3 段階に分け、角運動量の型に応じた通常ERI計算エンジンへ渡します。</p>
+  <p class="intro">ここでは、中心座標で微分していない二電子積分を、便宜上<strong>「通常ERI」</strong>と呼びます。「値積分」という正式名称があるわけではありません。libaoint は微分を次の 3 段階に分け、角運動量の型に応じた通常ERI計算エンジンへ渡します。</p>
   <div class="summary">
     <div class="mini"><p class="tag">1 · shift</p><b>微分を通常ERIに言い換える</b><p>微分する基底関数の角運動量を <span class="m">l</span>+1 または <span class="m">l</span>−1 へずらします。微分専用の演算子は必要ありません。</p></div>
     <div class="mini"><p class="tag">2 · dispatch</p><b>型に合う通常ERIを計算する</b><p>s・p・d の全型と一部の f 型は PH+MD、それ以外は Rys 求積と、通常の積分と同じ規則で経路を選びます。</p></div>
@@ -206,11 +206,11 @@
         ∂(ab|cd)/∂A<sub>x</sub> = ((∂a/∂A<sub>x</sub>)b|cd)
         <span class="cap"><span class="m">b</span>、<span class="m">c</span>、<span class="m">d</span> は別の核に載っているものとします。同じ核 A に複数の関数が載っていれば、積の微分と同じように、それぞれを微分した項を足します。</span>
       </div>
-      <p class="note">「四中心積分」の四中心は、四つの基底関数の置き場所を指します。四つが必ず別々の原子に載るわけではなく、同じ原子上に二つ以上ある場合や、四つすべてが同じ原子上にある場合もあります。gtoint は libint2 と同様に、<strong>原子ではなく四つの shell の中心</strong>それぞれについての微分を返します。</p>
+      <p class="note">「四中心積分」の四中心は、四つの基底関数の置き場所を指します。四つが必ず別々の原子に載るわけではなく、同じ原子上に二つ以上ある場合や、四つすべてが同じ原子上にある場合もあります。libaoint は libint2 と同様に、<strong>原子ではなく四つの shell の中心</strong>それぞれについての微分を返します。</p>
 
       <div class="callout teal">
         <p class="t">このページが扱う範囲</p>
-        <p>gtoint が行うのは、こうして得た<strong>二電子積分の微分を shell 四重項ごとに計算し、libint2 と同じ並びのシェルセットとして返すところ</strong>までです。密度行列を重みとした足し合わせ、同じ原子に載った中心の合計、一電子積分・重なり・核間反発の微分を含む勾配全体の組み立ては、呼び出し側のプログラムが行います（重なり・運動エネルギー・核引力の積分とその微分は、同じ shift-and-fold を使う gtoint の一電子積分エンジンで計算できます）。呼び出し側での縮約の例は<a href="#usage">第8節</a>、微分前の通常ERIの計算法は<a href="phmd_method.html">PH+MD のページ</a>で解説しています。</p>
+        <p>libaoint が行うのは、こうして得た<strong>二電子積分の微分を shell 四重項ごとに計算し、libint2 と同じ並びのシェルセットとして返すところ</strong>までです。密度行列を重みとした足し合わせ、同じ原子に載った中心の合計、一電子積分・重なり・核間反発の微分を含む勾配全体の組み立ては、呼び出し側のプログラムが行います（重なり・運動エネルギー・核引力の積分とその微分は、同じ shift-and-fold を使う libaoint の一電子積分エンジンで計算できます）。呼び出し側での縮約の例は<a href="#usage">第8節</a>、微分前の通常ERIの計算法は<a href="phmd_method.html">PH+MD のページ</a>で解説しています。</p>
       </div>
     </div>
   </div>
@@ -296,7 +296,7 @@
         <figcaption>shift では、元の shell を <span class="m">l+1</span> と <span class="m">l−1</span> の shell に置き換えて通常ERIを計算します。得られた成分を式どおりに選んで足し戻す処理が fold です。</figcaption>
       </figure>
 
-      <p>実際の基底関数は、広がり α の異なる複数の原始 Gaussian を係数付きで足した「縮約 Gaussian」です。さらに各関数には大きさをそろえる規格化係数があります。gtoint の積分エンジンは内部で、Cartesian 成分ごとに規格化した原始 Gaussian を使います。</p>
+      <p>実際の基底関数は、広がり α の異なる複数の原始 Gaussian を係数付きで足した「縮約 Gaussian」です。さらに各関数には大きさをそろえる規格化係数があります。libaoint の積分エンジンは内部で、Cartesian 成分ごとに規格化した原始 Gaussian を使います。</p>
       <div class="eqbox">
         N(α; l<sub>x</sub>,l<sub>y</sub>,l<sub>z</sub>) = (2α/π)<sup>3/4</sup>(4α)<sup>l/2</sup> / √[(2l<sub>x</sub>−1)!!(2l<sub>y</sub>−1)!!(2l<sub>z</sub>−1)!!]
         <span class="cap">指数部分 <span class="m">(4α)<sup>l/2</sup></span> は <span class="m">l</span> だけで決まり、二重階乗の部分（以下 df と書きます）は成分ごとに変わります。</span>
@@ -319,13 +319,13 @@
         </div>
       </div>
       <p style="margin-top:14px"><strong>shift-and-fold は近似ではなく、同じ微分を計算しやすい形へ書き換えたもの</strong>です。この分配が、次の第3節で x・y・z を一つの計算結果から作れる理由にもなっています。</p>
-      <p class="note">高速化のため、gtoint は「元の成分に対して、shift 後のどの成分を選び、どの係数を掛けるか」の表を <span class="m">(l, 軸)</span> ごとに一度だけ作って保持します（<code>fold_tables</code>。単位 shell に <code>make_folded_derivative_shift_source</code> を適用して表の部分だけを使う）。shifted shell は <code>make_shifted_shell</code> が四重項の中心ごとに 1 回だけ作ります。ERI を処理する内側のループでは、成分を探したり規格化係数を計算し直したりしません。どちらも <a href="../../src/engine/eri_quartet.cpp">eri_quartet.cpp</a> にあります。</p>
+      <p class="note">高速化のため、libaoint は「元の成分に対して、shift 後のどの成分を選び、どの係数を掛けるか」の表を <span class="m">(l, 軸)</span> ごとに一度だけ作って保持します（<code>fold_tables</code>。単位 shell に <code>make_folded_derivative_shift_source</code> を適用して表の部分だけを使う）。shifted shell は <code>make_shifted_shell</code> が四重項の中心ごとに 1 回だけ作ります。ERI を処理する内側のループでは、成分を探したり規格化係数を計算し直したりしません。どちらも <a href="../../src/engine/eri_quartet.cpp">eri_quartet.cpp</a> にあります。</p>
     </div>
   </div>
 
   <p class="section-label">2 · non-derivative ERI</p>
   <h2 class="big">shift した shell を、型に合う通常ERI計算エンジンへ渡す</h2>
-  <p class="intro">前節で、微分 ERI は角運動量をずらした通常ERIの組み合わせになると分かりました。gtoint はすべてを PH+MD で計算するのではなく、shift 後の四重項に対応できる通常ERI計算エンジンを選びます。</p>
+  <p class="intro">前節で、微分 ERI は角運動量をずらした通常ERIの組み合わせになると分かりました。libaoint はすべてを PH+MD で計算するのではなく、shift 後の四重項に対応できる通常ERI計算エンジンを選びます。</p>
   <div class="calc">
     <div class="calc-head"><span class="calc-num">2</span><h3>四重項の一か所だけを差し替え、通常ERIとして計算する</h3></div>
     <div class="calc-body">
@@ -371,21 +371,21 @@
 
       <div class="callout teal">
         <p class="t">PH+MD 対象型での選択</p>
-        <p>設計時の低角運動量の比較では、回転座標で全中心を直接微分する経路は正しい値を与えましたが、PH 回転による削減がほぼ残らず、shift-and-fold を上回りませんでした。そのため gtoint は<strong>微分専用のカーネルを持たず、すべての微分を簡約の効く通常ERI計算へ変換</strong>します。唯一の特別扱いは、raised と lowered の二つの通常ERIを 1 パスで計算する生成カーネル（<a href="#pair-kernels">第4節</a>）で、これも出力は通常ERIです。生成カーネル内の式変形は<a href="generator_reorder_example.html">ジェネレータの式変形ページ</a>で具体例を追えます。</p>
+        <p>設計時の低角運動量の比較では、回転座標で全中心を直接微分する経路は正しい値を与えましたが、PH 回転による削減がほぼ残らず、shift-and-fold を上回りませんでした。そのため libaoint は<strong>微分専用のカーネルを持たず、すべての微分を簡約の効く通常ERI計算へ変換</strong>します。唯一の特別扱いは、raised と lowered の二つの通常ERIを 1 パスで計算する生成カーネル（<a href="#pair-kernels">第4節</a>）で、これも出力は通常ERIです。生成カーネル内の式変形は<a href="generator_reorder_example.html">ジェネレータの式変形ページ</a>で具体例を追えます。</p>
       </div>
 
       <div class="callout">
         <p class="t">Rys 対象型：直接微分との関係</p>
-        <p>高角運動量の Rys 経路には PH 回転のゼロ項削除がないため、PH+MD と同じ速度理由は使えません。設計時に試した、Rys の根・重み・漸化式を全中心・全方向で共有する直接微分の試作は、単一 primitive の shell では明確に速い一方、primitive が増えると差が縮まり、型によって優劣が逆転しました（この試作は gtoint には含まれていません）。Rys 経路で shift-and-fold を使う主な理由は、速さではなく、検証済みの通常ERIエンジンを広い型で再利用できることです。</p>
+        <p>高角運動量の Rys 経路には PH 回転のゼロ項削除がないため、PH+MD と同じ速度理由は使えません。設計時に試した、Rys の根・重み・漸化式を全中心・全方向で共有する直接微分の試作は、単一 primitive の shell では明確に速い一方、primitive が増えると差が縮まり、型によって優劣が逆転しました（この試作は libaoint には含まれていません）。Rys 経路で shift-and-fold を使う主な理由は、速さではなく、検証済みの通常ERIエンジンを広い型で再利用できることです。</p>
       </div>
 
-      <p>実装では、shift 後の四重項は <code>compute_shifted_quartet</code> から、通常の積分と同じ <code>compute_cartesian_quartet</code>（<a href="../../src/engine/eri_quartet.cpp">eri_quartet.cpp</a>）に渡されます。PH+MD の条件がそろう型は <code>compute_quartet_phmd_d</code> へ、それ以外は <code>compute_quartet_rys</code> → <code>contract_rys_cart_from_quartet</code> へ進みます。これは失敗時の代替ではなく、頻出域は専用 PH+MD、複雑な高角運動量域は汎用 Rys、という守備範囲の分担です。<code>erf_coulomb</code> の微分は、PH+MD カーネルが減衰に対応していないため Rys+HRR で計算し、<code>erfc_coulomb</code> は <code>coulomb</code> と <code>erf_coulomb</code> の差として微分シェルセットごとに求めます。照合用の <code>Engine::set_rys_mode(gtoint::RysMode::hrr)</code> を指定すると、Rys で計算する shift 後の四重項もすべて汎用 Rys+HRR へ送られます。</p>
+      <p>実装では、shift 後の四重項は <code>compute_shifted_quartet</code> から、通常の積分と同じ <code>compute_cartesian_quartet</code>（<a href="../../src/engine/eri_quartet.cpp">eri_quartet.cpp</a>）に渡されます。PH+MD の条件がそろう型は <code>compute_quartet_phmd_d</code> へ、それ以外は <code>compute_quartet_rys</code> → <code>contract_rys_cart_from_quartet</code> へ進みます。これは失敗時の代替ではなく、頻出域は専用 PH+MD、複雑な高角運動量域は汎用 Rys、という守備範囲の分担です。<code>erf_coulomb</code> の微分は、PH+MD カーネルが減衰に対応していないため Rys+HRR で計算し、<code>erfc_coulomb</code> は <code>coulomb</code> と <code>erf_coulomb</code> の差として微分シェルセットごとに求めます。照合用の <code>Engine::set_rys_mode(libaoint::RysMode::hrr)</code> を指定すると、Rys で計算する shift 後の四重項もすべて汎用 Rys+HRR へ送られます。</p>
     </div>
   </div>
 
   <p class="section-label" id="fold-all-axes">3 · fold all axes</p>
   <h2 class="big">2 種類の通常ERIから、x・y・z 微分をまとめて作る</h2>
-  <p class="intro">x・y・z を別々に計算すると、同じような通常ERI計算を 3 回繰り返すように見えます。しかし shell は、同じ角運動量を持つ複数の向きをひとまとめにしたものです。第1節で見たとおり shifted shell は微分方向に依存しないので、gtoint は raised と lowered の計算結果を 3 方向で共有します。</p>
+  <p class="intro">x・y・z を別々に計算すると、同じような通常ERI計算を 3 回繰り返すように見えます。しかし shell は、同じ角運動量を持つ複数の向きをひとまとめにしたものです。第1節で見たとおり shifted shell は微分方向に依存しないので、libaoint は raised と lowered の計算結果を 3 方向で共有します。</p>
   <div class="calc">
     <div class="calc-head"><span class="calc-num">xyz</span><h3>一つの shell の中に、3 方向で使う成分がそろっている</h3></div>
     <div class="calc-body">
@@ -425,7 +425,7 @@
 
       <div class="callout teal">
         <p class="t">高速化の要点：ERI の計算を 3 方向で共有する</p>
-        <p>高価なのは通常ERIの計算で、fold は成分を選んで係数を掛けて足すだけの軽い処理です。gtoint は raised / lowered の通常ERIを中心ごとに 1 回だけ計算し、方向ごとの対応表で、その結果から x・y・z の 3 つのシェルセットへ振り分けます。fold は方向ごとに 1 回行い、元の成分ごとに対応表が示す shifted 成分の部分だけを、一定の stride で読み出して加えます。</p>
+        <p>高価なのは通常ERIの計算で、fold は成分を選んで係数を掛けて足すだけの軽い処理です。libaoint は raised / lowered の通常ERIを中心ごとに 1 回だけ計算し、方向ごとの対応表で、その結果から x・y・z の 3 つのシェルセットへ振り分けます。fold は方向ごとに 1 回行い、元の成分ごとに対応表が示す shifted 成分の部分だけを、一定の stride で読み出して加えます。</p>
       </div>
       <p class="note">実装では <code>compute_cartesian_quartet_deriv1</code> が、計算する中心ごとに <code>make_shifted_shell</code> で raised / lowered shell を作り、それぞれの通常ERIを 1 回計算してから、<code>fold_tables(l, axis)</code> の 3 方向の表を使って <code>accumulate_folded_shifted_components</code> で x・y・z のシェルセットへ fold します（いずれも <a href="../../src/engine/eri_quartet.cpp">eri_quartet.cpp</a>）。対応する PH+MD 型では、<code>compute_phmd_raised_lowered</code> が raised と lowered の計算をまとめます（次節）。</p>
     </div>
@@ -461,13 +461,13 @@
         </tbody>
       </table></div>
       <p>カーネル本体は 16 分割された <code>src/engine/generated/md_d_kern_ph_pairs_00..15.cpp</code>（および共面特化 <code>md_d_kern_ph_pairs_coplanar_00..15.cpp</code>）にあり、自動生成ディスパッチ <a href="../../src/engine/generated/phmd_pair_dispatch.inc">generated/phmd_pair_dispatch.inc</a> の <code>dispatch_kernel_d_ph_pair_bra</code> / <code>dispatch_kernel_d_ph_pair_ket</code> から呼ばれます。結果は回転座標系の二つの通常ERIで、それぞれ通常の PH+MD と同じ回転戻しと並べ替えを経て、第3節の fold へ渡されます。一次微分のほか、二次微分の 2 回目のずらし（<a href="#second-derivatives">第5節</a>）でも使います。</p>
-      <p class="note">対象は p・d shell を微分する 10 型だけです。一方、gtoint は並進不変性で最も <span class="m">l</span> の大きい中心を計算しないため（<a href="#translation-recovery">第7節</a>）、このカーネルの対象になりやすい p/d の中心がしばしば省かれ、一次微分で実際に使われるのは raised/lowered の組の一部にとどまります。対象の中心をあえて残す選び方も試しましたが、最も高価な中心を省く方が速かったため採用していません。</p>
+      <p class="note">対象は p・d shell を微分する 10 型だけです。一方、libaoint は並進不変性で最も <span class="m">l</span> の大きい中心を計算しないため（<a href="#translation-recovery">第7節</a>）、このカーネルの対象になりやすい p/d の中心がしばしば省かれ、一次微分で実際に使われるのは raised/lowered の組の一部にとどまります。対象の中心をあえて残す選び方も試しましたが、最も高価な中心を省く方が速かったため採用していません。</p>
     </div>
   </div>
 
   <p class="section-label" id="second-derivatives">5 · second derivatives</p>
   <h2 class="big">二次微分：shift を 2 回適用する</h2>
-  <p class="intro">二次微分 <span class="m">∂²(ab|cd)/∂X<sub>i</sub>∂Y<sub>j</sub></span>（X、Y は中心、i、j は x・y・z）も、第1節の言い換えを 2 回使えば通常ERIの組み合わせになります。gtoint の <code>compute_cartesian_quartet_deriv2</code> は、まず中心 X をずらし、その結果の四重項の中心 Y をもう一度ずらします。</p>
+  <p class="intro">二次微分 <span class="m">∂²(ab|cd)/∂X<sub>i</sub>∂Y<sub>j</sub></span>（X、Y は中心、i、j は x・y・z）も、第1節の言い換えを 2 回使えば通常ERIの組み合わせになります。libaoint の <code>compute_cartesian_quartet_deriv2</code> は、まず中心 X をずらし、その結果の四重項の中心 Y をもう一度ずらします。</p>
   <div class="calc">
     <div class="calc-head"><span class="calc-num">∂²</span><h3>ずらした shell は方向に依存しないので、四重項ごとに 1 回だけ計算する</h3></div>
     <div class="calc-body">
@@ -512,13 +512,13 @@
         <p class="t">78 シェルセット＝12×12 ヘッセ行列の上三角</p>
         <p>4 中心の座標は (中心, 軸) 順に <span class="m">P = 3×中心 + 軸</span> の 12 個です。二次微分は対称なので、libint2 と同じく <span class="m">P ≤ Q</span> の上三角（対角を含む）を行優先に並べた 78 個のシェルセットを返します。<code>buf[0]</code> = ∂²/∂A<sub>x</sub>²、<code>buf[1]</code> = ∂²/∂A<sub>x</sub>∂A<sub>y</sub>、…、<code>buf[11]</code> = ∂²/∂A<sub>x</sub>∂D<sub>z</sub>、<code>buf[12]</code> = ∂²/∂A<sub>y</sub>²、…、<code>buf[77]</code> = ∂²/∂D<sub>z</sub>² で、一般に <span class="m">t = 12P − P(P−1)/2 + (Q−P)</span> です。内訳は同じ中心 4×6 = 24 個と、異なる中心の組 6×9 = 54 個です。</p>
       </div>
-      <p class="note">2 回ずらすと角運動量は最大 <span class="m">l+2</span> になります。通常ERIエンジンの上限は <span class="m">l=6</span>（i）なので、二次微分で使える shell は <span class="m">l≤4</span>（g）、一次微分は <span class="m">l≤5</span>（h）です（<code>max_am(deriv_order)</code>、<a href="../../include/gtoint/config.h">config.h</a>）。Engine の <code>max_l</code> がこれを超えると構築時に例外になります。</p>
+      <p class="note">2 回ずらすと角運動量は最大 <span class="m">l+2</span> になります。通常ERIエンジンの上限は <span class="m">l=6</span>（i）なので、二次微分で使える shell は <span class="m">l≤4</span>（g）、一次微分は <span class="m">l≤5</span>（h）です（<code>max_am(deriv_order)</code>、<a href="../../include/libaoint/config.h">config.h</a>）。Engine の <code>max_l</code> がこれを超えると構築時に例外になります。</p>
     </div>
   </div>
 
   <p class="section-label" id="output-layout">6 · output layout</p>
   <h2 class="big">libint2 と同じ並びのシェルセットとして返す</h2>
-  <p class="intro">gtoint の積分エンジンは、Cartesian 成分ごとに規格化した独自の内部表現で計算します。API 層（<a href="../../src/engine.cpp">src/engine.cpp</a>）は、それを libint2 と同じ規約・同じ並びのシェルセットへ変換して返します。</p>
+  <p class="intro">libaoint の積分エンジンは、Cartesian 成分ごとに規格化した独自の内部表現で計算します。API 層（<a href="../../src/engine.cpp">src/engine.cpp</a>）は、それを libint2 と同じ規約・同じ並びのシェルセットへ変換して返します。</p>
   <div class="calc">
     <div class="calc-head"><span class="calc-num">buf</span><h3>微分次数と中心数で、シェルセットの数と順番が決まる</h3></div>
     <div class="calc-body">
@@ -532,7 +532,7 @@
           <tr><td><code>xs_xs</code></td><td><code>compute(a, c)</code></td><td>2</td><td>6</td><td>21</td></tr>
         </tbody>
       </table></div>
-      <p>3 中心・2 中心積分の単位 shell は定数 1 で、中心座標を持たないので微分の対象になりません（内部では相手の shell の中心に置いた指数 0 の s 関数として扱います）。個数は <code>num_geometrical_derivatives</code>（<a href="../../include/gtoint/engine.h">engine.h</a>）が二項係数 <span class="m">C(3N+k−1, k)</span> として与えます。</p>
+      <p>3 中心・2 中心積分の単位 shell は定数 1 で、中心座標を持たないので微分の対象になりません（内部では相手の shell の中心に置いた指数 0 の s 関数として扱います）。個数は <code>num_geometrical_derivatives</code>（<a href="../../include/libaoint/engine.h">engine.h</a>）が二項係数 <span class="m">C(3N+k−1, k)</span> として与えます。</p>
 
       <div class="flow">
         <div class="flow-node"><span class="lv">入力</span><span><b>libint2 形式の shell を内部 shell へ</b><span><code>to_engine_shell</code>：係数を x<sup>l</sup> 成分の原始規格化で割る（エンジンが成分ごとの規格化を掛け直す）</span></span></div>
@@ -551,7 +551,7 @@
 
   <p class="section-label" id="translation-recovery">7 · translational invariance</p>
   <h2 class="big">4 つ全部は計算せず、最後の 1 つを足し算で求める</h2>
-  <p class="intro">libint2 と同様に、gtoint は一つの中心の微分を計算せず、ほかの中心の微分から求めます。省くのは、ずらした四重項が最も高価になる、角運動量が最も大きい中心です。</p>
+  <p class="intro">libint2 と同様に、libaoint は一つの中心の微分を計算せず、ほかの中心の微分から求めます。省くのは、ずらした四重項が最も高価になる、角運動量が最も大きい中心です。</p>
   <div class="calc">
     <div class="calc-head"><span class="calc-num">Σ=0</span><h3>四つの中心を一緒に動かしても、ERI は変わらない</h3></div>
     <div class="calc-body">
@@ -582,7 +582,7 @@
         = − { ∂(ab|cd)/∂A<sub>x</sub>
         + ∂(ab|cd)/∂B<sub>x</sub>
         + ∂(ab|cd)/∂C<sub>x</sub> }
-        <span class="cap">「残り三つを足し、符号を反転する」だけです。どの一つを省いても数学的には同じですが、gtoint は計算量を最も減らせるものを選びます。</span>
+        <span class="cap">「残り三つを足し、符号を反転する」だけです。どの一つを省いても数学的には同じですが、libaoint は計算量を最も減らせるものを選びます。</span>
       </div>
 
       <div class="callout teal">
@@ -607,12 +607,12 @@
 
   <p class="section-label" id="usage">8 · usage</p>
   <h2 class="big">呼び出し側で、シェルセットを勾配へ縮約する</h2>
-  <p class="intro">解析勾配で最終的に欲しいのは、各原子についての x・y・z の値です。gtoint は微分シェルセットを返すだけなので、密度から決まる重みを掛けて原子ごとに足し合わせるのは呼び出し側です。付属の <code>examples/two_electron_derivatives.cpp</code> は、固定した密度行列 D の二電子エネルギーについて、この縮約を行う例です（一電子積分については <code>examples/one_electron_derivatives.cpp</code>）。</p>
+  <p class="intro">解析勾配で最終的に欲しいのは、各原子についての x・y・z の値です。libaoint は微分シェルセットを返すだけなので、密度から決まる重みを掛けて原子ごとに足し合わせるのは呼び出し側です。付属の <code>examples/two_electron_derivatives.cpp</code> は、固定した密度行列 D の二電子エネルギーについて、この縮約を行う例です（一電子積分については <code>examples/one_electron_derivatives.cpp</code>）。</p>
   <div class="calc">
     <div class="calc-head"><span class="calc-num">Σ</span><h3>例：固定密度の二電子エネルギーの勾配</h3></div>
     <div class="calc-body">
       <p>例では対称性ユニークな四重項（s1 ≥ s2、s3 ≥ s4、(s1s2) ≥ (s3s4)）だけを回し、縮重度 deg と密度の重み <span class="m">W<sub>mnls</sub> = 4D<sub>mn</sub>D<sub>ls</sub> − D<sub>ml</sub>D<sub>ns</sub> − D<sub>ms</sub>D<sub>nl</sub></span> を使って <span class="m">E<sub>2</sub> = Σ deg/8 · W<sub>mnls</sub>(mn|ls)</span> と書きます。勾配の部分を簡略化すると次のとおりです。</p>
-<pre><code>gtoint::Engine eng(gtoint::Operator::coulomb, bs.max_nprim(),
+<pre><code>libaoint::Engine eng(libaoint::Operator::coulomb, bs.max_nprim(),
                    static_cast&lt;int&gt;(bs.max_l()), /*deriv_order=*/1);
 const auto&amp; s2a = bs.shell2atom();           <span class="cm">// shell → 原子</span>
 <span class="cm">// 対称性ユニークな四重項 (s1, s2, s3, s4) と縮重度 deg について:</span>
@@ -626,7 +626,7 @@ const std::array&lt;std::size_t, 4&gt; sh{s1, s2, s3, s4};
 for (int P = 0; P &lt; 12; ++P)                  <span class="cm">// P = 3*中心 + 軸</span>
     grad[3 * s2a[sh[P / 3]] + P % 3] += dot[P];</code></pre>
       <p>中心 P の微分を、その shell が載っている原子の座標へ足すことで、同じ原子に載った中心の合計も自然に行われます。ヘッセ行列では <code>deriv_order=2</code> の 78 個のシェルセットを <span class="m">P ≤ Q</span> の順に読み、<span class="m">H[i][j]</span> に足し、<span class="m">P ≠ Q</span> なら <span class="m">H[j][i]</span> にも足します。</p>
-      <p class="note">対称性ユニークな四重項の選び方、密度の重み、原子への振り分けはこの例の選択で、gtoint の API の一部ではありません。gtoint にはスクリーニング用の上限見積もり（Schwarz など）や密度縮約の機能はなく、呼び出し側が必要に応じて行います。例は、解析的な勾配とヘッセ行列を中心差分と比較して確認します。</p>
+      <p class="note">対称性ユニークな四重項の選び方、密度の重み、原子への振り分けはこの例の選択で、libaoint の API の一部ではありません。libaoint にはスクリーニング用の上限見積もり（Schwarz など）や密度縮約の機能はなく、呼び出し側が必要に応じて行います。例は、解析的な勾配とヘッセ行列を中心差分と比較して確認します。</p>
     </div>
   </div>
 
@@ -648,7 +648,7 @@ for (int P = 0; P &lt; 12; ++P)                  <span class="cm">// P = 3*中�
           <tr><td>二次微分の shift-and-fold</td><td class="loc"><a href="../../src/engine/eri_quartet.cpp">src/engine/eri_quartet.cpp</a></td><td><code>compute_cartesian_quartet_deriv2</code>、<code>accumulate_second_derivative_term</code></td></tr>
           <tr><td>省く中心の選択と並進不変性</td><td class="loc"><a href="../../src/engine.cpp">src/engine.cpp</a></td><td><code>Engine::compute2_impl</code>、<code>fill_by_translational_invariance</code></td></tr>
           <tr><td>libint2 規約への変換と並べ替え</td><td class="loc"><a href="../../src/engine.cpp">src/engine.cpp</a>、<a href="../../src/solid_harmonics.cpp">src/solid_harmonics.cpp</a></td><td><code>to_engine_shell</code>、<code>compute_engine_sets</code>、<code>convert_shellset</code></td></tr>
-          <tr><td>角運動量の上限とシェルセット数</td><td class="loc"><a href="../../include/gtoint/config.h">include/gtoint/config.h</a>、<a href="../../include/gtoint/engine.h">include/gtoint/engine.h</a></td><td><code>max_am</code>、<code>num_geometrical_derivatives</code></td></tr>
+          <tr><td>角運動量の上限とシェルセット数</td><td class="loc"><a href="../../include/libaoint/config.h">include/libaoint/config.h</a>、<a href="../../include/libaoint/engine.h">include/libaoint/engine.h</a></td><td><code>max_am</code>、<code>num_geometrical_derivatives</code></td></tr>
         </tbody>
       </table></div>
     </div>
@@ -666,7 +666,7 @@ for (int P = 0; P &lt; 12; ++P)                  <span class="cm">// P = 3*中�
       </ul>
       <div class="callout teal">
         <p class="t">要するに</p>
-        <p>gtoint は、微分を l±1（二次微分では l±2 と l）の通常ERIへ変換し、型に応じて PH+MD または Rys へ dispatch して、x・y・z（二次微分では全方向の組）へ fold します。<strong>頻出する PH+MD 対象型では、通常ERI計算の強い簡約と生成カーネルを保ったまま微分を求められることが速度上の主因</strong>です。高角運動量の Rys 経路では、同じ shift-and-fold を汎用性と既存の通常ERI計算エンジンの再利用のために使います。Rys については「通常ERIへ変換する方が速い」とは一律に言えません。結果は libint2 と同じ並びのシェルセットで、密度との縮約は呼び出し側が行います。</p>
+        <p>libaoint は、微分を l±1（二次微分では l±2 と l）の通常ERIへ変換し、型に応じて PH+MD または Rys へ dispatch して、x・y・z（二次微分では全方向の組）へ fold します。<strong>頻出する PH+MD 対象型では、通常ERI計算の強い簡約と生成カーネルを保ったまま微分を求められることが速度上の主因</strong>です。高角運動量の Rys 経路では、同じ shift-and-fold を汎用性と既存の通常ERI計算エンジンの再利用のために使います。Rys については「通常ERIへ変換する方が速い」とは一律に言えません。結果は libint2 と同じ並びのシェルセットで、密度との縮約は呼び出し側が行います。</p>
       </div>
     </div>
   </div>
@@ -675,7 +675,7 @@ for (int P = 0; P &lt; 12; ++P)                  <span class="cm">// P = 3*中�
 
 <footer>
   <div class="wrap">
-    <span>gtoint — 二電子積分の一次・二次微分を型に合う通常ERIへ変換する</span>
+    <span>libaoint — 二電子積分の一次・二次微分を型に合う通常ERIへ変換する</span>
     <span>通常ERI：<a href="eri_dispatch_matrix.html">型別ディスパッチ</a> · <a href="phmd_method.html">PH+MD</a> · <a href="rys_method.html">Rys</a> · <a href="index.html">ドキュメント一覧</a></span>
   </div>
 </footer>

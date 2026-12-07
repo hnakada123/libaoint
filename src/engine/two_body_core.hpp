@@ -10,7 +10,7 @@
 
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // g(r) of one term of a kernel; `param` is omega, gamma or zeta.
 enum class KernelKind {
@@ -63,4 +63,4 @@ void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, in
 void kernel_core_integrals_phmd4(const TwoBodyKernel& kernel, Vec4d rho_v, Vec4d T_v,
                                  int nmax, Vec4d* __restrict__ F_out);
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

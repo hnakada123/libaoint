@@ -1,4 +1,4 @@
-# gtoint ドキュメント
+# libaoint ドキュメント
 
 計算方法の解説です（日本語）。HTML のページは図や対話的な表を含むので、リポジトリを
 手元に置いてブラウザで [`html/index.html`](html/index.html) から開いてください。

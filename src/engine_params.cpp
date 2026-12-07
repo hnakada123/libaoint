@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// gtoint::Engine lifecycle, operator metadata, parameter slot storage and
+// libaoint::Engine lifecycle, operator metadata, parameter slot storage and
 // validation, and translation to internal engine operator descriptors.
 
 #include "engine_params.hpp"
@@ -12,7 +12,7 @@
 #include <typeinfo>
 #include <utility>
 
-namespace gtoint {
+namespace libaoint {
 
 namespace detail {
 
@@ -79,7 +79,7 @@ bool is_fitting_position(BraKet braket, int pos) noexcept
 
 int largest_l(Operator oper, BraKet braket, int deriv_order) noexcept
 {
-    if (oper == Operator::opVop) return GTOINT_MAX_AM - 1;
+    if (oper == Operator::opVop) return LIBAOINT_MAX_AM - 1;
     const bool fitting = braket == BraKet::xs_xx || braket == BraKet::xx_xs ||
                          braket == BraKet::xs_xs;
     return fitting ? max_am_fitting(deriv_order) : max_am(deriv_order);
@@ -143,25 +143,25 @@ std::size_t checked_nshellsets(Operator oper, BraKet braket, int deriv_order,
     const auto base_centers = static_cast<std::size_t>(rank(braket));
     const std::size_t extra = is_nuclear_family(oper) ? ncharges : 0;
     if (extra > std::numeric_limits<std::size_t>::max() - base_centers) {
-        throw std::overflow_error("gtoint::Engine::nshellsets: too many centres");
+        throw std::overflow_error("libaoint::Engine::nshellsets: too many centres");
     }
     const std::size_t ncenter = base_centers + extra;
     std::size_t nderiv = 1;
     if (deriv_order == 1) {
-        nderiv = checked_mul(3, ncenter, "gtoint::Engine::nshellsets");
+        nderiv = checked_mul(3, ncenter, "libaoint::Engine::nshellsets");
     } else if (deriv_order == 2) {
-        const std::size_t m = checked_mul(3, ncenter, "gtoint::Engine::nshellsets");
+        const std::size_t m = checked_mul(3, ncenter, "libaoint::Engine::nshellsets");
         if (m == std::numeric_limits<std::size_t>::max()) {
-            throw std::overflow_error("gtoint::Engine::nshellsets: size overflow");
+            throw std::overflow_error("libaoint::Engine::nshellsets: size overflow");
         }
         const std::size_t a = (m % 2 == 0) ? (m / 2) : m;
         const std::size_t b = (m % 2 == 0) ? (m + 1) : ((m + 1) / 2);
-        nderiv = checked_mul(a, b, "gtoint::Engine::nshellsets");
+        nderiv = checked_mul(a, b, "libaoint::Engine::nshellsets");
     } else if (deriv_order != 0) {
-        throw std::invalid_argument("gtoint::Engine: deriv_order must be 0, 1 or 2");
+        throw std::invalid_argument("libaoint::Engine: deriv_order must be 0, 1 or 2");
     }
     return checked_mul(static_cast<std::size_t>(operator_components(oper)), nderiv,
-                       "gtoint::Engine::nshellsets");
+                       "libaoint::Engine::nshellsets");
 }
 
 engine::ShellAxisMode to_shell_axis_mode(int l, bool pure,
@@ -363,26 +363,26 @@ Engine& Engine::operator=(Engine&& other) noexcept = default;
 void Engine::validate(Operator oper, BraKet braket, int deriv_order, int max_l)
 {
     if (oper < Operator::first_oper || oper > Operator::last_oper) {
-        throw std::invalid_argument("gtoint::Engine: invalid operator");
+        throw std::invalid_argument("libaoint::Engine: invalid operator");
     }
     const bool one_body = detail::is_1body_operator(oper);
     if (one_body) {
         if (braket != BraKet::x_x) {
             throw std::invalid_argument(
-                "gtoint::Engine: invalid braket for a one-body operator");
+                "libaoint::Engine: invalid braket for a one-body operator");
         }
     } else if (!detail::is_2body_braket(braket)) {
-        throw std::invalid_argument("gtoint::Engine: invalid braket for a two-body operator");
+        throw std::invalid_argument("libaoint::Engine: invalid braket for a two-body operator");
     }
-    if (deriv_order < 0 || deriv_order > GTOINT_MAX_DERIV_ORDER) {
-        throw std::invalid_argument("gtoint::Engine: deriv_order must be 0, 1 or 2");
+    if (deriv_order < 0 || deriv_order > LIBAOINT_MAX_DERIV_ORDER) {
+        throw std::invalid_argument("libaoint::Engine: deriv_order must be 0, 1 or 2");
     }
     if (oper == Operator::opVop && deriv_order != 0) {
         throw std::invalid_argument(
-            "gtoint::Engine: geometrical derivatives of Operator::opVop are not implemented");
+            "libaoint::Engine: geometrical derivatives of Operator::opVop are not implemented");
     }
     if (max_l < 0) {
-        throw std::invalid_argument("gtoint::Engine: max_l must be non-negative");
+        throw std::invalid_argument("libaoint::Engine: max_l must be non-negative");
     }
     const int limit = detail::largest_l(oper, braket, deriv_order);
     if (max_l > limit) {
@@ -394,7 +394,7 @@ void Engine::validate(Operator oper, BraKet braket, int deriv_order, int max_l)
 void Engine::finish_construction(bool default_params)
 {
     if (oper_ < Operator::first_oper || oper_ > Operator::last_oper) {
-        throw std::invalid_argument("gtoint::Engine: invalid operator");
+        throw std::invalid_argument("libaoint::Engine: invalid operator");
     }
     const BraKet braket =
         braket_ != BraKet::invalid ? braket_
@@ -402,7 +402,7 @@ void Engine::finish_construction(bool default_params)
                                            : BraKet::xx_xx;
     validate(oper_, braket, deriv_order_, max_l_);
     braket_ = braket;
-    solid_harmonics_ordering_ = ::gtoint::solid_harmonics_ordering();  // the global setting
+    solid_harmonics_ordering_ = ::libaoint::solid_harmonics_ordering();  // the global setting
     if (default_params && params_kind_ == ParamsKind::none) store_default_params();
     check_params(false);
     targets_.assign(nshellsets(), nullptr);
@@ -488,7 +488,7 @@ void Engine::params_changed()
 void Engine::check_params(bool for_compute) const
 {
     if (for_compute && !std::isfinite(prescale_)) {
-        throw std::invalid_argument("gtoint::Engine: prescale must be finite");
+        throw std::invalid_argument("libaoint::Engine: prescale must be finite");
     }
     const char* held = "a value of another type";
     switch (params_kind_) {
@@ -564,13 +564,13 @@ void Engine::check_params(bool for_compute) const
     const bool empty_is_default =
         detail::is_multipole(oper_) || oper_ == Operator::nuclear || oper_ == Operator::opVop;
     if (params_kind_ != wanted && !(empty_is_default && params_kind_ == ParamsKind::none)) {
-        throw bad_params(std::string("gtoint::Engine: this operator takes ") + what +
+        throw bad_params(std::string("libaoint::Engine: this operator takes ") + what +
                          " but was given " + held + "; call " + how);
     }
     if (for_compute && (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop) &&
         charges_.empty()) {
         throw std::logic_error(
-            "gtoint::Engine: this operator requires point charges, but none were given; "
+            "libaoint::Engine: this operator requires point charges, but none were given; "
             "forgot to call set_params()?");
     }
     if (for_compute) {
@@ -579,7 +579,7 @@ void Engine::check_params(bool for_compute) const
                 if (!std::isfinite(q.first) || !std::isfinite(q.second[0]) ||
                     !std::isfinite(q.second[1]) || !std::isfinite(q.second[2])) {
                     throw std::invalid_argument(
-                        "gtoint::Engine: point charges and coordinates must be finite");
+                        "libaoint::Engine: point charges and coordinates must be finite");
                 }
             }
         }
@@ -589,14 +589,14 @@ void Engine::check_params(bool for_compute) const
         case Operator::erf_coulomb:
         case Operator::erfc_coulomb:
             if (std::isnan(omega_)) {
-                throw std::invalid_argument("gtoint::Engine: attenuation parameter must not be NaN");
+                throw std::invalid_argument("libaoint::Engine: attenuation parameter must not be NaN");
             }
             break;
         case Operator::erfx_nuclear:
         case Operator::erfx_coulomb:
             if (std::isnan(triple_[0]) || !std::isfinite(triple_[1]) ||
                 !std::isfinite(triple_[2])) {
-                throw std::invalid_argument("gtoint::Engine: invalid erfx parameters");
+                throw std::invalid_argument("libaoint::Engine: invalid erfx parameters");
             }
             break;
         case Operator::emultipole1:
@@ -605,14 +605,14 @@ void Engine::check_params(bool for_compute) const
         case Operator::sphemultipole:
             if (!std::isfinite(triple_[0]) || !std::isfinite(triple_[1]) ||
                 !std::isfinite(triple_[2])) {
-                throw std::invalid_argument("gtoint::Engine: multipole origin must be finite");
+                throw std::invalid_argument("libaoint::Engine: multipole origin must be finite");
             }
             break;
         case Operator::stg:
         case Operator::stg_x_coulomb:
             if (!(omega_ >= 0.0) || !std::isfinite(omega_)) {
                 throw std::invalid_argument(
-                    "gtoint::Engine: Slater/Yukawa exponent must be finite and non-negative");
+                    "libaoint::Engine: Slater/Yukawa exponent must be finite and non-negative");
             }
             break;
         case Operator::cgtg:
@@ -621,7 +621,7 @@ void Engine::check_params(bool for_compute) const
             for (const auto& g : geminal_) {
                 if (!(g.first >= 0.0) || !std::isfinite(g.first) || !std::isfinite(g.second)) {
                     throw std::invalid_argument(
-                        "gtoint::Engine: Gaussian geminal parameters must be finite with "
+                        "libaoint::Engine: Gaussian geminal parameters must be finite with "
                         "non-negative exponents");
                 }
             }
@@ -648,7 +648,7 @@ unsigned int Engine::nparams() const
         if (charges_.size() >
             static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
             throw std::overflow_error(
-                "gtoint::Engine::nparams: point-charge count exceeds unsigned int limit");
+                "libaoint::Engine::nparams: point-charge count exceeds unsigned int limit");
         }
         return static_cast<unsigned int>(charges_.size());
     }
@@ -661,7 +661,7 @@ unsigned int Engine::nshellsets() const
         detail::checked_nshellsets(oper_, braket_, deriv_order_, charges_.size());
     if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
         throw std::overflow_error(
-            "gtoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
+            "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
     }
     return static_cast<unsigned int>(n);
 }
@@ -670,7 +670,7 @@ Engine& Engine::set(Operator new_oper)
 {
     if (new_oper == oper_) return *this;
     if (new_oper < Operator::first_oper || new_oper > Operator::last_oper) {
-        throw std::invalid_argument("gtoint::Engine: invalid operator");
+        throw std::invalid_argument("libaoint::Engine: invalid operator");
     }
     const BraKet braket = detail::is_1body_operator(new_oper) ? BraKet::x_x : BraKet::xx_xx;
     validate(new_oper, braket, deriv_order_, max_l_);
@@ -678,7 +678,7 @@ Engine& Engine::set(Operator new_oper)
         detail::checked_nshellsets(new_oper, braket, deriv_order_, charges_.size());
     if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
         throw std::overflow_error(
-            "gtoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
+            "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
     }
     oper_ = new_oper;
     braket_ = braket;
@@ -694,7 +694,7 @@ Engine& Engine::set(BraKet new_braket)
         detail::checked_nshellsets(oper_, new_braket, deriv_order_, charges_.size());
     if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
         throw std::overflow_error(
-            "gtoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
+            "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
     }
     braket_ = new_braket;
     targets_.assign(n, nullptr);
@@ -738,4 +738,4 @@ Engine& Engine::set_max_l(std::size_t L)
     return *this;
 }
 
-}  // namespace gtoint
+}  // namespace libaoint

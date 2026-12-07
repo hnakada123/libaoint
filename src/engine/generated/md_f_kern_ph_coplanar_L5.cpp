@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // (30|11) Coplanar (PQy==0) PH+MD kernel:
 //   90 integrals (46 reps), L_total=5, 60 accumulators.
@@ -2642,4 +2642,4 @@ void compute_eri_3200_ph_coplanar(
     result_rotated[49] = result_rotated[33];
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

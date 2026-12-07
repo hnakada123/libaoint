@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "gtoint/shell.h"
-#include "gtoint/shellpair.h"
+#include "libaoint/shell.h"
+#include "libaoint/shellpair.h"
 
 #include "engine/math_tables.hpp"
 
@@ -14,7 +14,7 @@
 #include <string>
 #include <utility>
 
-namespace gtoint {
+namespace libaoint {
 
 namespace {
 
@@ -47,19 +47,19 @@ Shell::Shell(svector<real_t> _alpha,
     : alpha(std::move(_alpha)), contr(std::move(_contr)), O(_O)
 {
     if (!std::isfinite(O[0]) || !std::isfinite(O[1]) || !std::isfinite(O[2])) {
-        throw std::invalid_argument("gtoint::Shell: center coordinates must be finite");
+        throw std::invalid_argument("libaoint::Shell: center coordinates must be finite");
     }
     for (const auto& c : contr) {
         if (c.coeff.size() != alpha.size()) {
             throw std::invalid_argument(
-                "gtoint::Shell: number of coefficients != number of exponents");
+                "libaoint::Shell: number of coefficients != number of exponents");
         }
         if (c.l < 0) {
-            throw std::invalid_argument("gtoint::Shell: negative angular momentum");
+            throw std::invalid_argument("libaoint::Shell: negative angular momentum");
         }
         for (const real_t coef : c.coeff) {
             if (!std::isfinite(coef)) {
-                throw std::invalid_argument("gtoint::Shell: contraction coefficients must be finite");
+                throw std::invalid_argument("libaoint::Shell: contraction coefficients must be finite");
             }
         }
     }
@@ -69,7 +69,7 @@ Shell::Shell(svector<real_t> _alpha,
         for (const real_t a : alpha) {
             if (!(a >= 0.0) || !std::isfinite(a)) {
                 throw std::invalid_argument(
-                    "gtoint::Shell: primitive exponents must be finite and non-negative");
+                    "libaoint::Shell: primitive exponents must be finite and non-negative");
             }
         }
         max_ln_coeff.resize(alpha.size());
@@ -84,25 +84,25 @@ Shell::Shell(svector<real_t> _alpha,
 void Shell::renorm()
 {
     if (!std::isfinite(O[0]) || !std::isfinite(O[1]) || !std::isfinite(O[2])) {
-        throw std::invalid_argument("gtoint::Shell: center coordinates must be finite");
+        throw std::invalid_argument("libaoint::Shell: center coordinates must be finite");
     }
     const std::size_t np = alpha.size();
     for (std::size_t p = 0; p < np; ++p) {
         if (!(alpha[p] > 0.0) || !std::isfinite(alpha[p])) {
-            throw std::invalid_argument("gtoint::Shell: primitive exponents must be positive");
+            throw std::invalid_argument("libaoint::Shell: primitive exponents must be positive");
         }
     }
     for (const auto& c : contr) {
         if (c.coeff.size() != np) {
             throw std::invalid_argument(
-                "gtoint::Shell: number of coefficients != number of exponents");
+                "libaoint::Shell: number of coefficients != number of exponents");
         }
         if (c.l < 0) {
-            throw std::invalid_argument("gtoint::Shell: negative angular momentum");
+            throw std::invalid_argument("libaoint::Shell: negative angular momentum");
         }
         for (const real_t coef : c.coeff) {
             if (!std::isfinite(coef)) {
-                throw std::invalid_argument("gtoint::Shell: contraction coefficients must be finite");
+                throw std::invalid_argument("libaoint::Shell: contraction coefficients must be finite");
             }
         }
     }
@@ -193,7 +193,7 @@ void default_screening_method(ScreeningMethod screening_method)
 Shell Shell::extract_primitive(std::size_t p, bool unit_normalized) const
 {
     if (p >= nprim()) {
-        throw std::out_of_range("gtoint::Shell::extract_primitive: no such primitive");
+        throw std::out_of_range("libaoint::Shell::extract_primitive: no such primitive");
     }
     svector<Contraction> prim_contr;
     prim_contr.reserve(contr.size());
@@ -210,7 +210,7 @@ constexpr std::size_t kNumAmSymbols = sizeof(kAmSymbols) - 1;
 char Shell::am_symbol(std::size_t l)
 {
     if (l >= kNumAmSymbols) {
-        throw std::out_of_range("gtoint::Shell::am_symbol: l too large");
+        throw std::out_of_range("libaoint::Shell::am_symbol: l too large");
     }
     return kAmSymbols[l];
 }
@@ -223,7 +223,7 @@ unsigned short Shell::am_symbol_to_l(char am_symbol)
         if (kAmSymbols[l] == c) return static_cast<unsigned short>(l);
     }
     throw std::invalid_argument(
-        std::string("gtoint::Shell::am_symbol_to_l: invalid symbol ") + am_symbol);
+        std::string("libaoint::Shell::am_symbol_to_l: invalid symbol ") + am_symbol);
 }
 
 std::ostream& operator<<(std::ostream& os, const Shell& sh)
@@ -255,4 +255,4 @@ std::ostream& operator<<(std::ostream& os, const Shell& sh)
     return os;
 }
 
-}  // namespace gtoint
+}  // namespace libaoint

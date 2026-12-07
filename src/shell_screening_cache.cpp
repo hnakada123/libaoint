@@ -15,7 +15,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace gtoint::detail {
+namespace libaoint::detail {
 
 namespace {
 
@@ -324,19 +324,19 @@ void to_engine_shell(const Shell& s, engine::md_eri::Shell& out)
 {
     if (s.contr.size() != 1) {
         throw std::invalid_argument(
-            "gtoint::Engine: generally contracted shells are not supported "
+            "libaoint::Engine: generally contracted shells are not supported "
             "(split them into one contraction per shell)");
     }
     const auto& c = s.contr[0];
     if (c.l < 0) {
-        throw std::invalid_argument("gtoint::Engine: angular momentum must be non-negative");
+        throw std::invalid_argument("libaoint::Engine: angular momentum must be non-negative");
     }
     if (c.coeff.size() != s.alpha.size()) {
         throw std::invalid_argument(
-            "gtoint::Engine: number of coefficients != number of exponents");
+            "libaoint::Engine: number of coefficients != number of exponents");
     }
     if (!std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
-        throw std::invalid_argument("gtoint::Engine: shell center coordinates must be finite");
+        throw std::invalid_argument("libaoint::Engine: shell center coordinates must be finite");
     }
     out.l = c.l;
     out.center = s.O;
@@ -346,7 +346,7 @@ void to_engine_shell(const Shell& s, engine::md_eri::Shell& out)
     for (std::size_t p = 0; p < s.alpha.size(); ++p) {
         if (!std::isfinite(s.alpha[p]) || !std::isfinite(c.coeff[p])) {
             throw std::invalid_argument(
-                "gtoint::Engine: primitive exponents and coefficients must be finite");
+                "libaoint::Engine: primitive exponents and coefficients must be finite");
         }
         out.primitives[p].exponent = s.alpha[p];
         out.primitives[p].coefficient = c.coeff[p];
@@ -453,4 +453,4 @@ EngineThreadCache& engine_thread_cache()
     return cache;
 }
 
-}  // namespace gtoint::detail
+}  // namespace libaoint::detail

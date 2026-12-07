@@ -12,7 +12,7 @@
 #include <cstring>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -345,4 +345,4 @@ void rotate_pure_quartet_so3(
     execute_4axis_steps(steps, prescale, rot_pure, global_acc);
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

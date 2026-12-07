@@ -2,7 +2,7 @@
 //
 // libint2 source compatibility: this file is written against libint2
 // (`#include <libint2.hpp>`, `libint2::...`) and is compiled with
-// include/gtoint/compat on the include path, so it runs on gtoint unchanged.
+// include/libaoint/compat on the include path, so it runs on libaoint unchanged.
 
 #include <libint2.hpp>
 

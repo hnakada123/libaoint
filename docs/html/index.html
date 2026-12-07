@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gtoint — ドキュメント</title>
+<title>libaoint — ドキュメント</title>
 <style>
   :root {
     color-scheme:light dark;
@@ -42,8 +42,8 @@
 <body>
 <div class="wrap">
 <header>
-  <h1>gtoint ドキュメント</h1>
-  <p class="lede">gtoint は、ガウス型軌道（GTO）の二電子反発積分（ERI）と一電子積分（重なり・運動エネルギー・核引力）、
+  <h1>libaoint ドキュメント</h1>
+  <p class="lede">libaoint は、ガウス型軌道（GTO）の二電子反発積分（ERI）と一電子積分（重なり・運動エネルギー・核引力）、
   およびそれらの原子核座標での一次・二次微分を計算し、libint2 と同じ C++ インターフェースで提供するライブラリです。
   ここでは、ERI の計算方法（PH+MD 生成カーネルと Rys 求積法）と微分の求め方を順に解説します。
   一電子積分の計算方法は <a href="../../src/engine/README.md">src/engine/README.md</a> に、
@@ -78,14 +78,14 @@
 <ul class="plain">
   <li><a href="../theory/cylindrical_symmetry_reduction.md">PH 回転による円筒対称性を用いた独立成分の削減</a>（理論メモ）</li>
   <li><a href="../clean_room/phmd_paper_notes.md">PH+MD 論文ノート（clean-room 版）</a></li>
-  <li><a href="../PROVENANCE.md">gtoint のコードの由来</a></li>
+  <li><a href="../PROVENANCE.md">libaoint のコードの由来</a></li>
   <li><a href="../dev/derivative_eri_deadends.md">微分 ERI の高速化で効果がなかった方式</a>（設計メモ）</li>
   <li><a href="../../benchmarks/benchmark_report.md">libint2 2.14.1 との精度・計算時間ベンチマーク報告書</a></li>
   <li><a href="../../tools/rys/M154_REGENERATION.md">Rys 係数表の 154 区間選定と検証記録</a>（補助表：<a href="../../tools/rys/CHEBYSHEV_TABLE.md">CHEBYSHEV_TABLE.md</a>、<a href="../../tools/rys/TMAX_TABLE.md">TMAX_TABLE.md</a>）</li>
   <li><a href="../../tools/README.md">生成器と再生成の手順</a></li>
 </ul>
 
-<footer>gtoint — ドキュメント</footer>
+<footer>libaoint — ドキュメント</footer>
 </div>
 </body>
 </html>

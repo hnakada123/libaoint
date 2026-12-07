@@ -1,6 +1,6 @@
-# gtoint のコードの由来
+# libaoint のコードの由来
 
-このページは、gtoint の各部分がどの資料に基づいて書かれたかをまとめます。
+このページは、libaoint の各部分がどの資料に基づいて書かれたかをまとめます。
 積分エンジン（`src/engine/`）のファイル構成は [`src/engine/README.md`](../src/engine/README.md)、
 生成器（`tools/`）は [`tools/README.md`](../tools/README.md) を参照してください。
 
@@ -12,7 +12,7 @@ Pople–Hehre 回転と McMurchie–Davidson 法を組み合わせた PH+MD 法�
 > a combination of Pople–Hehre and McMurchie–Davidson methods",
 > *Theor. Chem. Acc.* **120**, 185–189 (2008). DOI: 10.1007/s00214-007-0295-5
 
-この論文の著者による実装は公開されていますが、gtoint の PH+MD カーネルとその生成器は、
+この論文の著者による実装は公開されていますが、libaoint の PH+MD カーネルとその生成器は、
 **論文だけを入力とする clean-room 手順**で書かれています。開発記録によると手順は次のとおりです。
 
 1. 論文の数式と概念だけを自然言語で書き起こしたノートを作成した。ノートは既存実装の
@@ -78,7 +78,7 @@ Gaussian の中心微分が角運動量を一つ上げた関数と下げた関�
 
 ## libint2 互換インターフェース
 
-公開 API（`include/gtoint/`）と出力の規約は libint2（LGPL-3.0）に合わせていますが、
+公開 API（`include/libaoint/`）と出力の規約は libint2（LGPL-3.0）に合わせていますが、
 libint2 のソースコードは含みません。公開されている振る舞いから独自に実装し、libint2 は
 テスト（`tests/test_vs_libint2.cpp`）での比較にだけ任意で使います。実球面調和関数の係数は、
 立体調和関数の多項式から独自に構成しています（`src/solid_harmonics.cpp`）。

@@ -5,7 +5,7 @@
 // (kinetic energy, attraction by the nuclei, and the overlap term with an
 // "energy-weighted density" W: the one-electron parts of an SCF gradient /
 // Hessian with D and W held fixed), its nuclear gradient and Hessian,
-// computed with gtoint's libint2-style Engine for the one-body operators
+// computed with libaoint's libint2-style Engine for the one-body operators
 // overlap, kinetic and nuclear, and checked against central finite
 // differences.
 //
@@ -20,7 +20,7 @@
 
 #include "example_common.hpp"
 
-#include <gtoint.hpp>
+#include <libaoint.hpp>
 
 #include <array>
 #include <cmath>
@@ -34,31 +34,31 @@
 namespace {
 
 struct System {
-    std::vector<gtoint::Atom> atoms;
-    gtoint::BasisSet basis;
+    std::vector<libaoint::Atom> atoms;
+    libaoint::BasisSet basis;
 };
 
-const std::array<gtoint::Operator, 3> kOperators{
-    gtoint::Operator::overlap, gtoint::Operator::kinetic, gtoint::Operator::nuclear};
+const std::array<libaoint::Operator, 3> kOperators{
+    libaoint::Operator::overlap, libaoint::Operator::kinetic, libaoint::Operator::nuclear};
 
-gtoint::Engine make_engine(gtoint::Operator op, const System& sys, int order)
+libaoint::Engine make_engine(libaoint::Operator op, const System& sys, int order)
 {
-    gtoint::Engine eng(op, sys.basis.max_nprim(), static_cast<int>(sys.basis.max_l()), order);
-    if (op == gtoint::Operator::nuclear) eng.set_params(gtoint::make_point_charges(sys.atoms));
+    libaoint::Engine eng(op, sys.basis.max_nprim(), static_cast<int>(sys.basis.max_l()), order);
+    if (op == libaoint::Operator::nuclear) eng.set_params(libaoint::make_point_charges(sys.atoms));
     return eng;
 }
 
 // Contracts every shell set of the pair (s1, s2), s1 >= s2, with the matrix
 // that multiplies the operator in E1: D for T and V, -W for S.
-std::vector<double> contract(const System& sys, gtoint::Operator op,
-                             const gtoint::Engine::target_ptr_vec& buf, std::size_t s1,
+std::vector<double> contract(const System& sys, libaoint::Operator op,
+                             const libaoint::Engine::target_ptr_vec& buf, std::size_t s1,
                              std::size_t s2, const std::vector<double>& D,
                              const std::vector<double>& W)
 {
     const auto& bs = sys.basis;
     const auto& s2bf = bs.shell2bf();
     const auto nbf = static_cast<std::size_t>(bs.nbf());
-    const bool overlap = op == gtoint::Operator::overlap;
+    const bool overlap = op == libaoint::Operator::overlap;
     const double deg = s1 == s2 ? 1.0 : 2.0;  // (s1, s2) and (s2, s1)
     std::vector<double> dot(buf.size(), 0.0);
     std::size_t idx = 0;
@@ -76,7 +76,7 @@ double energy(const System& sys, const std::vector<double>& D, const std::vector
 {
     double e = 0;
     for (const auto op : kOperators) {
-        gtoint::Engine eng = make_engine(op, sys, 0);
+        libaoint::Engine eng = make_engine(op, sys, 0);
         for (std::size_t s1 = 0; s1 < sys.basis.size(); ++s1) {
             for (std::size_t s2 = 0; s2 <= s1; ++s2) {
                 const auto& buf = eng.compute(sys.basis[s1], sys.basis[s2]);
@@ -98,10 +98,10 @@ void derivatives(const System& sys, const std::vector<double>& D, const std::vec
     hess.assign(ncoord * ncoord, 0.0);
     const auto& s2a = bs.shell2atom();
     for (const auto op : kOperators) {
-        gtoint::Engine eng = make_engine(op, sys, order);
+        libaoint::Engine eng = make_engine(op, sys, order);
         // derivative centres: the two shells, then (nuclear) every point
         // charge, i.e. every atom
-        const std::size_t ncentre = op == gtoint::Operator::nuclear ? 2 + natom : 2;
+        const std::size_t ncentre = op == libaoint::Operator::nuclear ? 2 + natom : 2;
         for (std::size_t s1 = 0; s1 < bs.size(); ++s1) {
             for (std::size_t s2 = 0; s2 <= s1; ++s2) {
                 const auto& buf = eng.compute(bs[s1], bs[s2]);
@@ -158,24 +158,24 @@ std::vector<double> random_density(std::mt19937& rng, long nbf, long ncol)
 
 int main(int argc, char** argv)
 {
-    gtoint::initialize();
+    libaoint::initialize();
     const std::string name = argc > 1 ? argv[1] : "6-31g*";
     System sys;
     if (argc > 2) {
         std::ifstream is(argv[2]);
-        sys.atoms = gtoint::read_dotxyz(is);
+        sys.atoms = libaoint::read_dotxyz(is);
     } else {
         std::istringstream is(example::kWaterXyz);
-        sys.atoms = gtoint::read_dotxyz(is);
+        sys.atoms = libaoint::read_dotxyz(is);
     }
     sys.basis = example::make_basis(name, sys.atoms);
     const long nbf = sys.basis.nbf();
     const std::size_t natom = sys.atoms.size();
-    std::printf("gtoint %s: %zu atoms, basis %s: %zu shells, %ld functions, max l %zu\n",
-                GTOINT_VERSION, natom, name.c_str(), sys.basis.size(), nbf, sys.basis.max_l());
+    std::printf("libaoint %s: %zu atoms, basis %s: %zu shells, %ld functions, max l %zu\n",
+                LIBAOINT_VERSION, natom, name.c_str(), sys.basis.size(), nbf, sys.basis.max_l());
     std::printf("nuclear derivative shell sets per shell pair: %u (first), %u (second)\n",
-                make_engine(gtoint::Operator::nuclear, sys, 1).nshellsets(),
-                make_engine(gtoint::Operator::nuclear, sys, 2).nshellsets());
+                make_engine(libaoint::Operator::nuclear, sys, 1).nshellsets(),
+                make_engine(libaoint::Operator::nuclear, sys, 2).nshellsets());
 
     // fixed, symmetric "density" D and "energy-weighted density" W
     std::mt19937 rng(7);
@@ -213,7 +213,7 @@ int main(int argc, char** argv)
     std::printf("\nmax |gradient - FD| = %.2e (max |g| = %.2e)\n"
                 "max |Hessian - FD(gradient)| = %.2e (max |H| = %.2e)\n",
                 gerr, gmax, herr, hmax);
-    gtoint::finalize();
+    libaoint::finalize();
     const bool ok = gerr < 1e-6 * std::max(1.0, gmax) && herr < 1e-5 * std::max(1.0, hmax);
     std::printf("%s\n", ok ? "OK" : "FAILED");
     return ok ? 0 : 1;

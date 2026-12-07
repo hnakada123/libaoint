@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 using RysPairWork = rys::PrimitivePairContraction;
 
@@ -106,7 +106,7 @@ public:
         const std::size_t base_slot = set_idx * kWays;
 
         if (fast_uid) [[likely]] {
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
             const __m256i vtag = _mm256_set1_epi32(static_cast<int>(tag));
             const __m256i vslots = _mm256_load_si256(reinterpret_cast<const __m256i*>(set.tags));
             unsigned mask = static_cast<unsigned>(
@@ -455,4 +455,4 @@ std::span<const RysPairWork> rys_pool(
 
 void clear_thread_pair_caches() noexcept;
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

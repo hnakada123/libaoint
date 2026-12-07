@@ -1,14 +1,14 @@
 # src/engine — 積分エンジン
 
-gtoint の内部エンジンです。4 つのシェルの二電子積分（Coulomb 型と、ジェミナル・
+libaoint の内部エンジンです。4 つのシェルの二電子積分（Coulomb 型と、ジェミナル・
 Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェルの一電子積分（重なり・運動エネルギー・
 Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およびそれらの原子核座標での一次・二次微分を
 計算します。カーネル本体は内部規約（成分ごとに規格化した Cartesian）で計算しつつ、
 回転戻し・規格化・実球面調和関数変換・prescale・並進不変性による 1 中心復元までを
 エンジン層内で完結させ、呼び出し側（`src/engine.cpp`・`src/engine_params.{hpp,cpp}`・
 `src/shell_screening_cache.{hpp,cpp}`）は公開 API 変換・スクリーニング・結果ポインタ配列の
-組み立てのみを担います。すべての記号は `gtoint::engine` 名前空間にあり、上位の公開ヘッダ
-（`include/gtoint/`）への依存はありません。
+組み立てのみを担います。すべての記号は `libaoint::engine` 名前空間にあり、上位の公開ヘッダ
+（`include/libaoint/`）への依存はありません。
 
 ## ファイル
 
@@ -96,4 +96,4 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
   libint2 の上三角の並びへの対応付けは API 層が行う。
 
 対象外：opVop の微分、RI／DF の行列演算、SP まとめ殻、Fock／密度行列との縮約（SOAD の Fock 行列は
-`include/gtoint/soad_fock.h` が Engine を使って組む）。
+`include/libaoint/soad_fock.h` が Engine を使って組む）。

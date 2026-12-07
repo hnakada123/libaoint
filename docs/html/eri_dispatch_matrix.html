@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gtoint — 二電子積分：シェルカルテット別ディスパッチ表</title>
+<title>libaoint — 二電子積分：シェルカルテット別ディスパッチ表</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -152,7 +152,7 @@
 
 <nav class="topnav">
   <div class="wrap">
-    <a class="back" href="index.html">gtoint ドキュメント</a>
+    <a class="back" href="index.html">libaoint ドキュメント</a>
     <span class="sep">/</span>
     <a class="back" href="phmd_method.html">PH 回転 + MD</a>
     <span class="sep">/</span>
@@ -164,13 +164,13 @@
 
 <header class="hero">
   <div class="wrap hero-inner">
-    <p class="eyebrow">gtoint の二電子積分 &nbsp;·&nbsp; 型別ディスパッチの全体像</p>
+    <p class="eyebrow">libaoint の二電子積分 &nbsp;·&nbsp; 型別ディスパッチの全体像</p>
     <h1>二電子積分 — <em>シェルカルテット別ディスパッチ表</em></h1>
     <p class="lede">
-      gtoint が <strong>(ss|ss) から (ii|ii) までの各シェルカルテット型</strong>をどう計算するか——
+      libaoint が <strong>(ss|ss) から (ii|ii) までの各シェルカルテット型</strong>をどう計算するか——
       <strong>PH 回転の有無</strong>・<strong>MD 法か Rys 法か</strong>・<strong>HRR の有無</strong>を、
       bra 対（行）× ket 対（列）のマトリックスにまとめたものです。既定（<code>RysMode::automatic</code>）・ω=0・f 基底（Engine の <code>max_l</code> = 3）での分岐を、
-      gtoint の判定関数（<code>use_phmd_quartet</code> / <code>use_f_phmd_kernels_for_quartet</code> / <code>phmd_has_kernel</code> /
+      libaoint の判定関数（<code>use_phmd_quartet</code> / <code>use_f_phmd_kernels_for_quartet</code> / <code>phmd_has_kernel</code> /
       <code>select_ph_direct_rys_backend</code> / <code>use_full_direct_rys</code> / <code>contract_rys_cart_from_quartet</code>）を
       そのまま写したスクリプトで全 406 型について導出し、表と照合してあります。
     </p>
@@ -181,7 +181,7 @@
       <span class="chip"><b>Rys · HRR</b> 0 型（既定の振り分けでは 0）</span>
     </div>
     <p class="lede" style="margin:14px 0 0;font-size:.92rem">
-      gtoint は呼び出し側が求めた四重項をそのまま計算します（どの四重項を求めるか、置換対称性 <span class="attmini">(ab|cd) = (ba|cd) = (cd|ab) = …</span> をどう使うかは呼び出し側の仕事です）。経路の判定は bra↔ket と a↔b・c↔d の入れ替えで変わらないので、表は<strong>下三角（対角含む・bra 対 ≥ ket 対）の 406 型だけを色分け</strong>し、上三角 378 型は入れ替えで下三角と同じ経路になるため斜線で省略しています。型数は下三角の内訳です。
+      libaoint は呼び出し側が求めた四重項をそのまま計算します（どの四重項を求めるか、置換対称性 <span class="attmini">(ab|cd) = (ba|cd) = (cd|ab) = …</span> をどう使うかは呼び出し側の仕事です）。経路の判定は bra↔ket と a↔b・c↔d の入れ替えで変わらないので、表は<strong>下三角（対角含む・bra 対 ≥ ket 対）の 406 型だけを色分け</strong>し、上三角 378 型は入れ替えで下三角と同じ経路になるため斜線で省略しています。型数は下三角の内訳です。
     </p>
   </div>
 </header>
@@ -1123,12 +1123,12 @@
   <p class="section-label">前提と変わり方</p>
   <h2 class="big">この表の適用条件</h2>
   <div class="calc"><div class="calc-body">
-    <p>上表は<strong>既定（<code>RysMode::automatic</code>）・ω=0・Engine の <code>max_l</code> = 3（f 基底、例：cc-pVTZ）</strong>での分岐です。gtoint の Engine は <code>QuartetConfig::basis_lmax</code> = min(<code>max_l</code>, 6)、<code>omega</code>、<code>rys_hrr_only</code> を設定して判定に渡します（<code>src/engine.cpp</code>）。次の条件で一部のセルが変わります（いずれも同じスクリプトで導出）。</p>
+    <p>上表は<strong>既定（<code>RysMode::automatic</code>）・ω=0・Engine の <code>max_l</code> = 3（f 基底、例：cc-pVTZ）</strong>での分岐です。libaoint の Engine は <code>QuartetConfig::basis_lmax</code> = min(<code>max_l</code>, 6)、<code>omega</code>、<code>rys_hrr_only</code> を設定して判定に渡します（<code>src/engine.cpp</code>）。次の条件で一部のセルが変わります（いずれも同じスクリプトで導出）。</p>
     <ul>
       <li><strong>Engine の <code>max_l</code> ≥ 4（g 以上を含む基底、例：cc-pVQZ）</strong> —— PH-direct は無効（<code>compute_quartet_rys</code> は <code>basis_lmax</code> ≤ 3 のときだけ PH-direct を試す）。f 帯の <strong>P → F</strong>（10 型）。さらに f 型 PH+MD の総角運動量の上限が 8 → 7 に締まるので、L = 8 の PH+MD f 型 5 型（(ff|pp)・(ff|ds)・(fd|dp)・(fd|fs)・(fp|dd)）も <strong>M → F</strong>。g/h/i セルは元から F なので不変。</li>
       <li><strong>Engine の <code>max_l</code> ≤ 2（s/p/d 基底）</strong> —— f が現れるのは微分でずらした四重項だけです。f 型 PH+MD の上限が L ≤ 9 に広がり、(fd|dd)（L = 9、17 ブロックに分割した生成カーネル）が <strong>P → M</strong>。PH-direct は有効のままなので、二次微分で現れる (ff|dd)・(fd|fd) などは P、l を 2 回上げて g になった四重項は F。</li>
       <li><strong>ω ≠ 0（<code>Operator::erf_coulomb</code>、および <code>erfc_coulomb</code> = coulomb − erf_coulomb の erf 部分）</strong> —— PH+MD 生成カーネルも direct 系 Rys も減衰に対応していないので、<code>compute_cartesian_quartet</code> は全四重項を <code>compute_quartet_rys</code> へ送り、<code>contract_rys_cart_from_quartet</code> は ω≠0 では汎用 HRR だけを使います。<strong>406 型すべてが H</strong>（s/p だけの四重項は θ² 対応の low-L テンプレート高速路）。</li>
-      <li><strong><code>Engine::set_rys_mode(gtoint::RysMode::hrr)</code>（照合用）</strong> —— Rys に回る四重項をすべて汎用 HRR で計算します。M のセルは不変で、<strong>P と F のセルがすべて H</strong> に（上表なら 361 型）。PH+MD で計算できる型を Rys に回すスイッチはありません。</li>
+      <li><strong><code>Engine::set_rys_mode(libaoint::RysMode::hrr)</code>（照合用）</strong> —— Rys に回る四重項をすべて汎用 HRR で計算します。M のセルは不変で、<strong>P と F のセルがすべて H</strong> に（上表なら 361 型）。PH+MD で計算できる型を Rys に回すスイッチはありません。</li>
       <li><strong>基底の大きさ・縮約の深さ</strong> —— 基底関数の数やシェル数は判定に入りません（f 型 PH+MD にも基底サイズによる制限は無い）。プリミティブ数も、上の注のとおり表を変えません。</li>
     </ul>
     <div class="tbl-scroll"><table>
@@ -1199,7 +1199,7 @@
   <div class="calc">
     <div class="calc-head"><span class="calc-num">Q</span><h3>M（PH+MD）の低 L は深く縮約している。[a0|c0] を PH+MD で作って HRR で殻を移せば速くならない？</h3></div>
     <div class="calc-body">
-      <p>直観は鋭い（それは<strong>まさに HGP スキーム</strong>で、gtoint は Rys 側の <code>contracted_eri_pair_hrr</code> で採用済み）——が、<strong>PH+MD が担う低 L 域では効きません。むしろ大きく遅くなります</strong>。理由は 2 つ。</p>
+      <p>直観は鋭い（それは<strong>まさに HGP スキーム</strong>で、libaoint は Rys 側の <code>contracted_eri_pair_hrr</code> で採用済み）——が、<strong>PH+MD が担う低 L 域では効きません。むしろ大きく遅くなります</strong>。理由は 2 つ。</p>
 
       <div class="callout teal">
         <p class="t">用語：テンソル と ラダー</p>
@@ -1264,7 +1264,7 @@
 
   <p class="intro" style="margin-top:22px"><span class="ref">
     関連ページ：<a href="phmd_method.html">PH 回転 + MD</a>（PH+MD の仕組み）、<a href="rys_method.html">Rys 求積法</a>（Rys の経路と性能）、<a href="dpps_example.html">(dp|ps) 計算例</a>、<a href="eri_first_derivative.html">ERI の一次微分</a>（shift-and-fold）、軸対称削減の数理は<a href="../theory/cylindrical_symmetry_reduction.md">理論ノート</a>。
-    分類は gtoint の <code>use_phmd_quartet</code> / <code>select_ph_direct_rys_backend</code> / <code>use_full_direct_rys</code> / <code>contract_rys_cart_from_quartet</code> を写したスクリプトで導出・照合済み（全 406 型）。
+    分類は libaoint の <code>use_phmd_quartet</code> / <code>select_ph_direct_rys_backend</code> / <code>use_full_direct_rys</code> / <code>contract_rys_cart_from_quartet</code> を写したスクリプトで導出・照合済み（全 406 型）。
   </span></p>
 
 </main>
@@ -1272,7 +1272,7 @@
 <footer>
   <div class="wrap">
     <a class="back" href="rys_method.html">← 二電子積分（ERI）：Rys 求積法へ戻る</a>
-    <span>gtoint — 二電子積分：シェルカルテット別ディスパッチ表</span>
+    <span>libaoint — 二電子積分：シェルカルテット別ディスパッチ表</span>
   </div>
 </footer>
 

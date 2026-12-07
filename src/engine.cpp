@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// gtoint::Engine compute facade over the internal integral engines
+// libaoint::Engine compute facade over the internal integral engines
 // (src/engine/eri_quartet.hpp and src/engine/one_electron.hpp).
 //
 // Responsibilities of this file:
@@ -13,7 +13,7 @@
 // multipole projection, and translational invariance recovery are handled
 // inside src/engine/.
 
-#include "gtoint/engine.h"
+#include "libaoint/engine.h"
 
 #include "engine_params.hpp"
 #include "shell_screening_cache.hpp"
@@ -31,7 +31,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace gtoint {
+namespace libaoint {
 
 namespace km = engine::md_eri;
 
@@ -55,7 +55,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     if (oper_ == Operator::invalid) throw using_default_initialized();
     if (!detail::is_1body_operator(oper_)) {
         throw std::logic_error(
-            "gtoint::Engine::compute1: the engine holds a two-body operator");
+            "libaoint::Engine::compute1: the engine holds a two-body operator");
     }
     const bool nuclear = detail::is_nuclear_family(oper_);
     check_params(true);
@@ -74,7 +74,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         const int l = s.contr[0].l;
         if (l < 0) {
             throw std::invalid_argument(
-                "gtoint::Engine: angular momentum must be non-negative");
+                "libaoint::Engine: angular momentum must be non-negative");
         }
         if (l > max_l_) {
             detail::throw_lmax_exceeded(oper_, braket_, deriv_order_,
@@ -84,7 +84,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         for (const double exponent : s.alpha) {
             if (!(exponent > 0.0) || !std::isfinite(exponent)) {
                 throw std::invalid_argument(
-                    "gtoint::Engine: one-body integrals need shells with positive "
+                    "libaoint::Engine: one-body integrals need shells with positive "
                     "finite exponents (the unit shell is not one)");
             }
         }
@@ -106,10 +106,10 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     if (!(nuclear && deriv_order_ == 2)) {
         if (nsets != nengine_sets) {
             throw std::overflow_error(
-                "gtoint::Engine::compute1: shell-set count mismatch or overflow");
+                "libaoint::Engine::compute1: shell-set count mismatch or overflow");
         }
         const std::size_t needed =
-            detail::checked_mul(nsets, out_size, "gtoint::Engine::compute1");
+            detail::checked_mul(nsets, out_size, "libaoint::Engine::compute1");
         if (storage_.size() < needed) storage_.resize(needed);
         engine::compute_one_body_pair(oper, deriv_order_, cache.shells[0], cache.shells[1],
                                       params, storage_.data());
@@ -124,10 +124,10 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     // upper triangle over (bra, ket, charge 0, ...), in which the sets of two
     // different charges vanish identically.  Block 0 holds that shared zero set.
     if (nengine_sets == std::numeric_limits<std::size_t>::max()) {
-        throw std::overflow_error("gtoint::Engine::compute1: shell-set count overflow");
+        throw std::overflow_error("libaoint::Engine::compute1: shell-set count overflow");
     }
     const std::size_t needed =
-        detail::checked_mul(1 + nengine_sets, out_size, "gtoint::Engine::compute1");
+        detail::checked_mul(1 + nengine_sets, out_size, "libaoint::Engine::compute1");
     if (storage_.size() < needed) storage_.resize(needed);
     std::fill_n(storage_.data(), out_size, 0.0);
     engine::compute_one_body_pair(oper, deriv_order_, cache.shells[0], cache.shells[1],
@@ -172,7 +172,7 @@ const Engine::target_ptr_vec& Engine::compute_n(std::size_t nargs, const Shell* 
     if (detail::is_1body_operator(oper_)) {
         if (nargs == 2) return compute1(*shells[0], *shells[1]);
         throw std::invalid_argument(
-            "gtoint::Engine::compute: one-body operators take 2 shells");
+            "libaoint::Engine::compute: one-body operators take 2 shells");
     }
     const Shell& unit = Shell::unit();
     if (nargs == 4) {
@@ -186,17 +186,17 @@ const Engine::target_ptr_vec& Engine::compute_n(std::size_t nargs, const Shell* 
             return compute2_impl(*shells[0], *shells[1], *shells[2], unit, nullptr, nullptr);
         }
         throw std::invalid_argument(
-            "gtoint::Engine::compute: 3 shells require BraKet::xs_xx or BraKet::xx_xs");
+            "libaoint::Engine::compute: 3 shells require BraKet::xs_xx or BraKet::xx_xs");
     }
     if (nargs == 2) {
         if (braket_ == BraKet::xs_xs) {
             return compute2_impl(*shells[0], unit, *shells[1], unit, nullptr, nullptr);
         }
         throw std::invalid_argument(
-            "gtoint::Engine::compute: 2 shells require BraKet::xs_xs "
+            "libaoint::Engine::compute: 2 shells require BraKet::xs_xs "
             "(or a one-body operator)");
     }
-    throw std::invalid_argument("gtoint::Engine::compute: wrong number of shells");
+    throw std::invalid_argument("libaoint::Engine::compute: wrong number of shells");
 }
 
 const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const Shell& bra2,
@@ -207,7 +207,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     if (oper_ == Operator::invalid) throw using_default_initialized();
     if (detail::is_1body_operator(oper_)) {
         throw std::logic_error(
-            "gtoint::Engine::compute2: the engine holds a one-body operator");
+            "libaoint::Engine::compute2: the engine holds a one-body operator");
     }
     check_params(true);
 
@@ -227,17 +227,17 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         const Shell& s = *in[p];
         if (s.contr.size() != 1) {
             throw std::invalid_argument(
-                "gtoint::Engine: generally contracted shells are not supported");
+                "libaoint::Engine: generally contracted shells are not supported");
         }
         const auto& c = s.contr[0];
         if (c.coeff.size() != s.alpha.size()) {
             throw std::invalid_argument(
-                "gtoint::Engine: number of coefficients != number of exponents");
+                "libaoint::Engine: number of coefficients != number of exponents");
         }
         const int l = c.l;
         if (l < 0) {
             throw std::invalid_argument(
-                "gtoint::Engine: angular momentum must be non-negative");
+                "libaoint::Engine: angular momentum must be non-negative");
         }
         const int limit = detail::is_fitting_position(braket_, pos)
                               ? max_l_
@@ -249,16 +249,16 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         }
         if (!std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
             throw std::invalid_argument(
-                "gtoint::Engine: shell center coordinates must be finite");
+                "libaoint::Engine: shell center coordinates must be finite");
         }
         for (std::size_t k = 0; k < s.alpha.size(); ++k) {
             if (!(s.alpha[k] > 0.0) || !std::isfinite(s.alpha[k])) {
                 throw std::invalid_argument(
-                    "gtoint::Engine: primitive exponents must be finite and positive");
+                    "libaoint::Engine: primitive exponents must be finite and positive");
             }
             if (!std::isfinite(c.coeff[k])) {
                 throw std::invalid_argument(
-                    "gtoint::Engine: primitive coefficients must be finite");
+                    "libaoint::Engine: primitive coefficients must be finite");
             }
         }
     }
@@ -355,7 +355,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         oper_, omega_, triple_, geminal_, cache.kernel, config);
 
     const std::size_t needed =
-        detail::checked_mul(static_cast<std::size_t>(nsets), out_size, "gtoint::Engine::compute2");
+        detail::checked_mul(static_cast<std::size_t>(nsets), out_size, "libaoint::Engine::compute2");
     if (storage_.size() < needed) storage_.resize(needed);
     if (targets_.size() != nsets) targets_.resize(nsets);
     for (unsigned t = 0; t < nsets; ++t) {
@@ -401,4 +401,4 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     return targets_;
 }
 
-}  // namespace gtoint
+}  // namespace libaoint

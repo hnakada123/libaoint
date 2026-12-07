@@ -17,7 +17,7 @@
 #include <stdexcept>
 #include <type_traits>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Core-integral parameters for the PH+MD generated kernels, carried explicitly
 // inside `PhRotation::core` (no thread-local global).  In the default state
@@ -292,4 +292,4 @@ inline constexpr int kPhmdMaxGeneratedSphericalQuartetSize = 875;
 #include "generated/phmd_single_dispatch.inc"
 #include "generated/phmd_pair_dispatch.inc"
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

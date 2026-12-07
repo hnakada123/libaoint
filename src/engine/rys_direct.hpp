@@ -12,7 +12,7 @@
 #include <array>
 #include <cstddef>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 inline bool use_ph_direct_rys(int la, int lb, int lc, int ld) noexcept
 {
@@ -72,4 +72,4 @@ bool compute_rys_quartet_deriv2_direct(
     std::size_t k4_limit,
     const std::array<double*, 144>& out);
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

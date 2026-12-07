@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace md_eri {
 
@@ -54,4 +54,4 @@ inline bool is_unit_shell(const md_eri::Shell& s) noexcept
            s.primitives[0].exponent == 0.0 && s.primitives[0].coefficient == 1.0;
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

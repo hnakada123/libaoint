@@ -9,7 +9,7 @@
 #include <array>
 #include <vector>
 
-namespace gtoint::engine::detail {
+namespace libaoint::engine::detail {
 
 // Jointly evaluate a raised (l+1) and lowered (l-1) shell quartet at position
 // `pos` using a single batched PH+MD pair kernel when available.
@@ -22,4 +22,4 @@ bool compute_phmd_raised_lowered(
     std::vector<double>& out_raised,
     std::vector<double>& out_lowered);
 
-}  // namespace gtoint::engine::detail
+}  // namespace libaoint::engine::detail

@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Batched (20|00) + (00|00) PH+MD pair kernel.
 template <typename Real, bool CompactOut>
@@ -10582,4 +10582,4 @@ void compute_eri_pair_3011_s0_ph(
     }  // ket
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

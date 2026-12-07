@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -111,7 +111,7 @@ void build_pair_expansion(const md_eri::Shell& s1, const md_eri::Shell& s2, doub
             const double p = pa.exponent + pb.exponent;
             if (!(p > 0.0)) {
                 throw std::invalid_argument(
-                    "gtoint: two unit shells cannot form a charge distribution");
+                    "libaoint: two unit shells cannot form a charge distribution");
             }
             const double mu = pa.exponent * pb.exponent / p;
             if (std::abs(ca * cb) * std::exp(-mu * AB2) < precision) continue;
@@ -328,7 +328,7 @@ void compute_quartet_delta_1d(double delta_coef, double precision,
                 const double p = p1.exponent + p2.exponent;
                 if (!(p > 0.0)) {
                     throw std::invalid_argument(
-                        "gtoint: two unit shells cannot form a charge distribution");
+                        "libaoint: two unit shells cannot form a charge distribution");
                 }
                 const double inv_p = 1.0 / p;
                 const double mu = p1.exponent * p2.exponent * inv_p;
@@ -460,7 +460,7 @@ void compute_quartet_general(const TwoBodyKernel& kernel, double precision,
 {
     const int lmax = std::max(std::max(a.l, b.l), std::max(c.l, d.l));
     if (lmax > kGeneralMaxL || std::min(std::min(a.l, b.l), std::min(c.l, d.l)) < 0) {
-        throw std::length_error("gtoint: shell angular momentum exceeds the engine limit " +
+        throw std::length_error("libaoint: shell angular momentum exceeds the engine limit " +
                                 std::to_string(kGeneralMaxL));
     }
     if (kernel.terms.size() == 1 && kernel.terms[0].kind == KernelKind::delta) {
@@ -503,4 +503,4 @@ void compute_quartet_general(const TwoBodyKernel& kernel, double precision,
     apply_quartet_component_corrections(a.l, b.l, c.l, d.l, out);
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

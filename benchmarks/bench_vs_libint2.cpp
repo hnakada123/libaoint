@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Timing of gtoint vs libint2 (single thread): the one-body operators
+// Timing of libaoint vs libint2 (single thread): the one-body operators
 // overlap, kinetic and nuclear over all shell pairs s1 >= s2, then the
 // two-electron integrals over all symmetry-unique shell quartets, plain
 // integrals and first derivatives.
@@ -9,7 +9,7 @@
 //
 // Default: benzene / cc-pVDZ.
 
-#include <gtoint.hpp>
+#include <libaoint.hpp>
 #include <libint2.hpp>
 
 #include <algorithm>
@@ -74,13 +74,13 @@ void one_body(const LAtoms& la, const MAtoms& ma, const LBasis& lb, const MBasis
     const char* names[3] = {"overlap", "kinetic", "nuclear"};
     const libint2::Operator lops[3] = {libint2::Operator::overlap, libint2::Operator::kinetic,
                                        libint2::Operator::nuclear};
-    const gtoint::Operator mops[3] = {gtoint::Operator::overlap, gtoint::Operator::kinetic,
-                                      gtoint::Operator::nuclear};
+    const libaoint::Operator mops[3] = {libaoint::Operator::overlap, libaoint::Operator::kinetic,
+                                      libaoint::Operator::nuclear};
     const int lmax = static_cast<int>(mb.max_l());
     for (int o = 0; o < 3; ++o) {
-        for (int d = 0; d <= 2 && lmax <= gtoint::max_am(d); ++d) {
-            gtoint::Engine me(mops[o], mb.max_nprim(), lmax, d);
-            if (o == 2) me.set_params(gtoint::make_point_charges(ma));
+        for (int d = 0; d <= 2 && lmax <= libaoint::max_am(d); ++d) {
+            libaoint::Engine me(mops[o], mb.max_nprim(), lmax, d);
+            if (o == 2) me.set_params(libaoint::make_point_charges(ma));
             double cl = 0, cm = 0;
             const double tm = run_pairs(me, mb, cm);
             // libint2 for comparison where this build has the integrals
@@ -100,11 +100,11 @@ void one_body(const LAtoms& la, const MAtoms& ma, const LBasis& lb, const MBasis
                 libint2::Engine le(lops[o], lb.max_nprim(), lmax, d);
                 if (o == 2) le.set_params(libint2::make_point_charges(la));
                 const double tl = run_pairs(le, lb, cl);
-                std::printf("%s deriv %d: libint2 %.3f ms   gtoint %.3f ms   (gtoint/libint2 = %.2f)"
+                std::printf("%s deriv %d: libint2 %.3f ms   libaoint %.3f ms   (libaoint/libint2 = %.2f)"
                             "  checksums %.10e / %.10e\n",
                             names[o], d, tl * 1e3, tm * 1e3, tm / tl, cl, cm);
             } else {
-                std::printf("%s deriv %d: gtoint %.3f ms   (%u shell sets per pair)\n", names[o],
+                std::printf("%s deriv %d: libaoint %.3f ms   (%u shell sets per pair)\n", names[o],
                             d, tm * 1e3, me.nshellsets());
             }
         }
@@ -129,22 +129,22 @@ int main(int argc, char** argv)
     }
     const int dmax = std::max(0, argc > 3 ? std::atoi(argv[3]) : 1);
     libint2::initialize();
-    gtoint::initialize();
+    libaoint::initialize();
     std::istringstream is1(xyz), is2(xyz);
     const auto la = libint2::read_dotxyz(is1);
-    const auto ma = gtoint::read_dotxyz(is2);
+    const auto ma = libaoint::read_dotxyz(is2);
     libint2::BasisSet lb(name, la);
-    gtoint::BasisSet mb(name, ma);
+    libaoint::BasisSet mb(name, ma);
     std::printf("%s: %zu shells, %ld functions, max l %ld\n", name.c_str(), mb.size(), mb.nbf(),
                 mb.max_l());
     one_body(la, ma, lb, mb);
     const double prec = 1e-15;  // practically no screening in either library
     for (int d = 0; d <= dmax; ++d) {
-        if (d > GTOINT_MAX_DERIV_ORDER || static_cast<int>(mb.max_l()) > gtoint::max_am(d)) {
-            std::printf("deriv %d: basis exceeds gtoint's limits\n", d);
+        if (d > LIBAOINT_MAX_DERIV_ORDER || static_cast<int>(mb.max_l()) > libaoint::max_am(d)) {
+            std::printf("deriv %d: basis exceeds libaoint's limits\n", d);
             continue;
         }
-        gtoint::Engine me(gtoint::Operator::coulomb, mb.max_nprim(), static_cast<int>(mb.max_l()),
+        libaoint::Engine me(libaoint::Operator::coulomb, mb.max_nprim(), static_cast<int>(mb.max_l()),
                           d, prec);
         double cm = 0;
         const double tm = run(me, mb, cm);
@@ -158,7 +158,7 @@ int main(int argc, char** argv)
 #endif
                                            : -1;
         if (d > LIBINT2_DERIV_ERI_ORDER || static_cast<int>(lb.max_l()) > libint_eri_lmax) {
-            std::printf("deriv %d: gtoint %.3f s  checksum %.10e"
+            std::printf("deriv %d: libaoint %.3f s  checksum %.10e"
                         "  (basis/order exceeds the installed libint2's limits)\n",
                         d, tm, cm);
             continue;
@@ -168,11 +168,11 @@ int main(int argc, char** argv)
         double cl = 0;
         const double tl = run(le, lb, cl);
         std::printf(
-            "deriv %d: libint2 %.3f s   gtoint %.3f s   (gtoint/libint2 = %.2f)  checksums %.10e / "
+            "deriv %d: libint2 %.3f s   libaoint %.3f s   (libaoint/libint2 = %.2f)  checksums %.10e / "
             "%.10e\n",
             d, tl, tm, tm / tl, cl, cm);
     }
     libint2::finalize();
-    gtoint::finalize();
+    libaoint::finalize();
     return 0;
 }

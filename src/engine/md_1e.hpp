@@ -7,7 +7,7 @@
 //
 // The conventions are those of the ERI engine (eri_quartet.hpp):
 //   * md_eri::Shell coefficients already include the primitive x^l
-//     normalization N(alpha, l, 0, 0) (matching gtoint::Shell);
+//     normalization N(alpha, l, 0, 0) (matching libaoint::Shell);
 //   * output is Cartesian, row-major out[ia * ncart(lb) + ib], Cartesian
 //     components in the standard (CCA) order, each component individually
 //     normalized.
@@ -21,7 +21,7 @@
 #include <array>
 #include <cstddef>
 
-namespace gtoint::engine::md_1e {
+namespace libaoint::engine::md_1e {
 
 using md_eri::Shell;
 
@@ -101,4 +101,4 @@ void compute_nuclear_deriv2_1pass(
     const Attenuation& v,
     double* out);
 
-}  // namespace gtoint::engine::md_1e
+}  // namespace libaoint::engine::md_1e

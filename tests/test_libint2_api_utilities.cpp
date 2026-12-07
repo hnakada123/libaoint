@@ -27,7 +27,7 @@
 
 // Reopening namespace libint2 for client helpers and customizing
 // libint2::diis::traits for a user-defined type must work both with the real
-// libint2 and with gtoint's compatibility shim.
+// libint2 and with libaoint's compatibility shim.
 namespace libint2 {
 struct client_namespace_probe {
     int value = 7;

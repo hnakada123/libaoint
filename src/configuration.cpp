@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "gtoint/configuration.h"
+#include "libaoint/configuration.h"
 
-#include "gtoint/config.h"
+#include "libaoint/config.h"
 
 #include <cctype>
 #include <sstream>
 
-namespace gtoint {
+namespace libaoint {
 
 namespace {
 
@@ -20,7 +20,7 @@ std::string build_configuration()
     auto upper = [](int l) {
         return static_cast<char>(std::toupper(static_cast<unsigned char>(symbols[l])));
     };
-    for (int deriv = 0; deriv <= GTOINT_MAX_DERIV_ORDER; ++deriv) {
+    for (int deriv = 0; deriv <= LIBAOINT_MAX_DERIV_ORDER; ++deriv) {
         const std::string suffix = "_d" + std::to_string(deriv);
         const int lmax = max_am(deriv);
         const int fitmax = max_am_fitting(deriv);
@@ -58,4 +58,4 @@ bool supports(std::string component)
     return false;
 }
 
-}  // namespace gtoint
+}  // namespace libaoint

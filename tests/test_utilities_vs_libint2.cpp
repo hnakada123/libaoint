@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The utility headers of gtoint against those of the real libint2 (built
+// The utility headers of libaoint against those of the real libint2 (built
 // only when libint2 is found):
 //   * the STO-3G occupation vectors and the SOAD guess (density and Fock
 //     matrix);
@@ -12,20 +12,20 @@
 //   * the core-integral evaluators of boys.h (Yukawa, Slater, Gaussian
 //     geminals, delta, r12, attenuated Coulomb) and the two Gaussian fits of
 //     a Slater function.
-// Where gtoint differs from libint2 2.13.1 on purpose the comment at the
+// Where libaoint differs from libint2 2.13.1 on purpose the comment at the
 // check says so.
 
 #include "test_common.hpp"
 
-#include <gtoint/boys.h>
-#include <gtoint/chemistry/sto3g_atomic_density.h>
-#include <gtoint/deriv_map.h>
-#include <gtoint/dfbs_generator.h>
-#include <gtoint/diis.h>
-#include <gtoint/lcao/molden.h>
-#include <gtoint/pivoted_cholesky.h>
-#include <gtoint/soad_fock.h>
-#include <gtoint/tensor.h>
+#include <libaoint/boys.h>
+#include <libaoint/chemistry/sto3g_atomic_density.h>
+#include <libaoint/deriv_map.h>
+#include <libaoint/dfbs_generator.h>
+#include <libaoint/diis.h>
+#include <libaoint/lcao/molden.h>
+#include <libaoint/pivoted_cholesky.h>
+#include <libaoint/soad_fock.h>
+#include <libaoint/tensor.h>
 
 #include <libint2.hpp>
 #include <libint2/boys.h>
@@ -51,7 +51,7 @@
 #include <utility>
 #include <vector>
 
-using gtoint_test::Stats;
+using libaoint_test::Stats;
 
 namespace {
 
@@ -106,8 +106,8 @@ void check_sto3g_occupations()
     bool same = true;
     for (std::size_t Z = 1; Z <= 53; ++Z) {
         const std::vector<double> ref = libint2::sto3g_ao_occupation_vector<double>(Z);
-        const std::vector<double> mine = gtoint::sto3g_ao_occupation_vector<double>(Z);
-        if (ref != mine || libint2::sto3g_num_ao(Z) != gtoint::sto3g_num_ao(Z)) {
+        const std::vector<double> mine = libaoint::sto3g_ao_occupation_vector<double>(Z);
+        if (ref != mine || libint2::sto3g_num_ao(Z) != libaoint::sto3g_num_ao(Z)) {
             same = false;
             std::printf("  occupations differ for Z = %zu\n", Z);
         }
@@ -115,7 +115,7 @@ void check_sto3g_occupations()
     expect(same, "sto3g_ao_occupation_vector and sto3g_num_ao, Z = 1..53");
     for (const std::size_t Z : {std::size_t(54), std::size_t(86)}) {
         expect(throws_logic_error([&] { libint2::sto3g_ao_occupation_vector<double>(Z); }) &&
-                   throws_logic_error([&] { gtoint::sto3g_ao_occupation_vector<double>(Z); }),
+                   throws_logic_error([&] { libaoint::sto3g_ao_occupation_vector<double>(Z); }),
                "std::logic_error beyond Z = 53");
     }
     // a subshell of `size` functions takes up to 2 * size of the electrons left
@@ -127,7 +127,7 @@ void check_sto3g_occupations()
             double* pb = b.data();
             std::size_t na = ne, nb = ne;
             libint2::detail::subshell_occvec(pa, size, na);
-            gtoint::detail::subshell_occvec(pb, size, nb);
+            libaoint::detail::subshell_occvec(pb, size, nb);
             subshell = subshell && a == b && na == nb && (pa - a.data()) == (pb - b.data());
         }
     }
@@ -143,7 +143,7 @@ void check_pivoted_cholesky()
     const auto compare = [&](const Eigen::MatrixXd& A, double tolerance,
                              const std::vector<std::size_t>& pivot) {
         const std::vector<std::size_t> ref = libint2::pivoted_cholesky(A, tolerance, pivot);
-        const std::vector<std::size_t> mine = gtoint::pivoted_cholesky(A, tolerance, pivot);
+        const std::vector<std::size_t> mine = libaoint::pivoted_cholesky(A, tolerance, pivot);
         ++compared;
         if (ref != mine) {
             ++differing;
@@ -204,16 +204,16 @@ void check_pivoted_cholesky()
 void check_deriv_maps()
 {
     libint2::Tensor<int> ref(2, 3, 4);
-    gtoint::Tensor<int> mine(2, 3, 4);
+    libaoint::Tensor<int> mine(2, 3, 4);
     expect(ref.data(1, 0, 0) - ref.data() == mine.data(1, 0, 0) - mine.data() &&
                ref.data(0, 1, 0) - ref.data() == mine.data(0, 1, 0) - mine.data() &&
                ref.data(0, 0, 1) - ref.data() == mine.data(0, 0, 1) - mine.data() &&
                ref.data(1, 2, 3) - ref.data() == mine.data(1, 2, 3) - mine.data(),
            "Tensor: the layout of libint2's");
 
-    // libint2 has maps up to its largest derivative order, gtoint up to its own
+    // libint2 has maps up to its largest derivative order, libaoint up to its own
     const std::size_t orders = std::min(libint2::DerivMapGenerator::braket_xx_xx().size(),
-                                        gtoint::DerivMapGenerator::braket_xx_xx().size());
+                                        libaoint::DerivMapGenerator::braket_xx_xx().size());
     expect(orders >= 1, "derivative maps exist in both libraries");
     bool same = true;
     for (std::size_t order = 1; order <= orders; ++order) {
@@ -222,8 +222,8 @@ void check_deriv_maps()
             const int nderiv = order == 1 ? ncoord : ncoord * (ncoord + 1) / 2;
             auto& r = libint2::DerivMapGenerator::instance(
                 static_cast<int>(order), four ? libint2::BraKet::xx_xx : libint2::BraKet::xs_xx);
-            auto& m = gtoint::DerivMapGenerator::instance(
-                static_cast<int>(order), four ? gtoint::BraKet::xx_xx : gtoint::BraKet::xs_xx);
+            auto& m = libaoint::DerivMapGenerator::instance(
+                static_cast<int>(order), four ? libaoint::BraKet::xx_xx : libaoint::BraKet::xs_xx);
             for (int sbk = 0; sbk < 2; ++sbk) {
                 for (int sb = 0; sb < 2; ++sb) {
                     for (int sk = 0; sk < 2; ++sk) {
@@ -270,7 +270,7 @@ void check_diis()
     int index = 0;
     for (const DiisCase& p : cases) {
         libint2::DIIS<Matrix> ref(p.start, p.ndiis, p.damping, p.ngroup, p.ngroupdiis);
-        gtoint::DIIS<Matrix> mine(p.start, p.ndiis, p.damping, p.ngroup, p.ngroupdiis);
+        libaoint::DIIS<Matrix> mine(p.start, p.ndiis, p.damping, p.ngroup, p.ngroupdiis);
         std::mt19937 rng(11 + static_cast<unsigned>(index));
         std::normal_distribution<double> gauss;
         const int n = 6;
@@ -310,7 +310,7 @@ void check_diis()
                              tag + " call " + std::to_string(call) + " x[" + std::to_string(i) + "]");
                 }
                 if (p.extrapolate_error && extrapolated) {
-                    // gtoint returns the extrapolated error sum_k c_k e_k;
+                    // libaoint returns the extrapolated error sum_k c_k e_k;
                     // libint2 2.13.1 the latest error plus that sum
                     for (int i = 0; i < n; ++i) {
                         error_relation.check(er(i, 0), raw_m(i, 0) + em(i, 0), 10 * tol, 10 * tol,
@@ -336,7 +336,7 @@ void check_diis()
     }
     early.report("DIIS iterates vs libint2, error > 1e-2");
     late.report("DIIS iterates vs libint2, error > 1e-5");
-    error_relation.report("DIIS extrapolated error (libint2 = raw + gtoint)");
+    error_relation.report("DIIS extrapolated error (libint2 = raw + libaoint)");
     expect(early.failed == 0 && early.checked > 100 && late.failed == 0 && late.checked > 100,
            "DIIS: the iterates of libint2");
     expect(error_relation.failed == 0 && error_relation.checked > 20,
@@ -350,16 +350,16 @@ void check_soad()
     Stats st;
     for (const std::size_t natom : {std::size_t(3), std::size_t(4)}) {
         const auto la = make_atoms<libint2::Atom>(natom);
-        const auto ma = make_atoms<gtoint::Atom>(natom);
+        const auto ma = make_atoms<libaoint::Atom>(natom);
         const Eigen::MatrixXd Dr = libint2::compute_soad(la);
-        const Eigen::MatrixXd Dm = gtoint::compute_soad(ma);
+        const Eigen::MatrixXd Dm = libaoint::compute_soad(ma);
         expect(Dr.rows() == Dm.rows() && Dr.cols() == Dm.cols() && (Dr - Dm).norm() == 0.0,
                "compute_soad");
         for (const char* name : {"sto-3g", "6-31g*", "cc-pvdz"}) {
             const libint2::BasisSet lobs(name, la), lmin("sto-3g", la);
-            const gtoint::BasisSet mobs(name, ma), mmin("sto-3g", ma);
+            const libaoint::BasisSet mobs(name, ma), mmin("sto-3g", ma);
             const Eigen::MatrixXd Fr = libint2::compute_soad_fock(lobs, lmin, la);
-            const Eigen::MatrixXd Fm = gtoint::compute_soad_fock(mobs, mmin, ma);
+            const Eigen::MatrixXd Fm = libaoint::compute_soad_fock(mobs, mmin, ma);
             if (Fr.rows() != Fm.rows() || Fr.cols() != Fm.cols()) {
                 expect(false, std::string("compute_soad_fock dimensions, ") + name);
                 continue;
@@ -410,15 +410,15 @@ void check_dfbs_generator()
                           Case{"sto-3g", 17}, Case{"def2-svp", 14}}) {
         const std::string tag = std::string(c.basis) + " Z=" + std::to_string(c.Z);
         const libint2::Atom la{c.Z, 0.1, -0.2, 0.3};
-        const gtoint::Atom ma{c.Z, 0.1, -0.2, 0.3};
+        const libaoint::Atom ma{c.Z, 0.1, -0.2, 0.3};
         const libint2::BasisSet lobs(c.basis, {la});
-        const gtoint::BasisSet mobs(c.basis, {ma});
+        const libaoint::BasisSet mobs(c.basis, {ma});
 
         expect(same_shells(libint2::detail::uncontract(lobs.shells()),
-                           gtoint::detail::uncontract(mobs.shells()), tag + " uncontract"),
+                           libaoint::detail::uncontract(mobs.shells()), tag + " uncontract"),
                "detail::uncontract, " + tag);
         libint2::DFBasisSetGenerator lgen(c.basis, la);
-        gtoint::DFBasisSetGenerator mgen(c.basis, ma);
+        libaoint::DFBasisSetGenerator mgen(c.basis, ma);
         expect(same_shells(lgen.candidate_shells(), mgen.candidate_shells(), tag + " candidates"),
                "DFBasisSetGenerator::candidate_shells, " + tag);
         expect(same_shells(lgen.reduced_shells(), mgen.reduced_shells(), tag + " reduced"),
@@ -426,44 +426,44 @@ void check_dfbs_generator()
         expect(lgen.reduced_basis().nbf() == mgen.reduced_basis().nbf(),
                "DFBasisSetGenerator::reduced_basis, " + tag);
         libint2::DFBasisSetGenerator lgen2(lobs.shells(), 1e-4);
-        gtoint::DFBasisSetGenerator mgen2(mobs.shells(), 1e-4);
+        libaoint::DFBasisSetGenerator mgen2(mobs.shells(), 1e-4);
         expect(same_shells(lgen2.reduced_shells(), mgen2.reduced_shells(), tag + " reduced 1e-4"),
                "DFBasisSetGenerator(shells, 1e-4)::reduced_shells, " + tag);
 
         // the helper functions
         const auto lsplit = libint2::detail::split_by_L(lgen.candidate_shells());
-        const auto msplit = gtoint::detail::split_by_L(mgen.candidate_shells());
+        const auto msplit = libaoint::detail::split_by_L(mgen.candidate_shells());
         bool split = lsplit.size() == msplit.size();
         for (std::size_t L = 0; split && L < lsplit.size(); ++L) {
             split = same_shells(lsplit[L], msplit[L], tag + " split_by_L");
         }
         expect(split, "detail::split_by_L, " + tag);
         expect(libint2::detail::map_shell_to_basis_function(lobs.shells()) ==
-                   gtoint::detail::map_shell_to_basis_function(mobs.shells()),
+                   libaoint::detail::map_shell_to_basis_function(mobs.shells()),
                "detail::map_shell_to_basis_function, " + tag);
         const Eigen::MatrixXd lC = libint2::detail::compute_coulomb_matrix(lobs.shells());
-        const Eigen::MatrixXd mC = gtoint::detail::compute_coulomb_matrix(mobs.shells());
+        const Eigen::MatrixXd mC = libaoint::detail::compute_coulomb_matrix(mobs.shells());
         expect(lC.rows() == mC.rows() && (lC - mC).cwiseAbs().maxCoeff() <= 1e-10 * lC.norm(),
                "detail::compute_coulomb_matrix, " + tag);
         if (!lsplit.empty() && lsplit.size() > 1) {
             expect(same_shells(libint2::detail::pivoted_cholesky_in_L(lsplit[1], 1e-5),
-                               gtoint::detail::pivoted_cholesky_in_L(msplit[1], 1e-5),
+                               libaoint::detail::pivoted_cholesky_in_L(msplit[1], 1e-5),
                                tag + " pivoted_cholesky_in_L"),
                    "detail::pivoted_cholesky_in_L, " + tag);
         }
     }
     const libint2::Shell lp{{1.5}, {{1, false, {1.0}}}, {{0, 0, 0}}};
     const libint2::Shell ld{{0.5}, {{2, true, {1.0}}}, {{0, 0, 0}}};
-    const gtoint::Shell mp{{1.5}, {{1, false, {1.0}}}, {{0, 0, 0}}};
-    const gtoint::Shell md{{0.5}, {{2, true, {1.0}}}, {{0, 0, 0}}};
+    const libaoint::Shell mp{{1.5}, {{1, false, {1.0}}}, {{0, 0, 0}}};
+    const libaoint::Shell md{{0.5}, {{2, true, {1.0}}}, {{0, 0, 0}}};
     bool alpha = true;
     for (int L = 1; L <= 3; ++L) {
         const double r = libint2::detail::alpha_eff(lp, ld, L);
-        const double m = gtoint::detail::alpha_eff(mp, md, L);
+        const double m = libaoint::detail::alpha_eff(mp, md, L);
         alpha = alpha && std::abs(r - m) <= 1e-13 * r;
     }
     expect(alpha && std::abs(libint2::detail::gamma_function(4.5) -
-                             gtoint::detail::gamma_function(4.5)) < 1e-12,
+                             libaoint::detail::gamma_function(4.5)) < 1e-12,
            "detail::alpha_eff, detail::gamma_function");
 }
 
@@ -471,11 +471,11 @@ void check_dfbs_generator()
 void check_molden()
 {
     const auto la = make_atoms<libint2::Atom>(4);
-    const auto ma = make_atoms<gtoint::Atom>(4);
+    const auto ma = make_atoms<libaoint::Atom>(4);
     for (const bool cartesian : {false, true}) {
         const char* name = cartesian ? "6-31g*" : "cc-pvdz";
         libint2::BasisSet lobs(name, la);
-        gtoint::BasisSet mobs(name, ma);
+        libaoint::BasisSet mobs(name, ma);
         if (cartesian) {
             lobs.set_pure(false);
             mobs.set_pure(false);
@@ -500,7 +500,7 @@ void check_molden()
         const std::string tag = std::string("molden::Export, ") + name;
         {
             const libint2::molden::Export lx(la, lobs, C, occupancies, energies, labels, spins);
-            const gtoint::molden::Export mx(ma, mobs, C, occupancies, energies, labels, spins);
+            const libaoint::molden::Export mx(ma, mobs, C, occupancies, energies, labels, spins);
             std::ostringstream ls, ms;
             lx.write(ls);
             mx.write(ms);
@@ -521,9 +521,9 @@ void check_molden()
         {
             // a vector of shells, and the defaults: no energies, labels, spins
             const std::vector<libint2::Shell> lshells(lobs.begin(), lobs.end());
-            const std::vector<gtoint::Shell> mshells(mobs.begin(), mobs.end());
+            const std::vector<libaoint::Shell> mshells(mobs.begin(), mobs.end());
             const libint2::molden::Export lx(la, lshells, C, occupancies);
-            const gtoint::molden::Export mx(ma, mshells, C, occupancies);
+            const libaoint::molden::Export mx(ma, mshells, C, occupancies);
             std::ostringstream ls, ms;
             lx.write(ls);
             mx.write(ms);
@@ -531,7 +531,7 @@ void check_molden()
             // every coefficient, another conversion factor
             const libint2::molden::Export lx0(la, lobs, C, occupancies, energies, labels, spins,
                                               0.5, 0.0);
-            const gtoint::molden::Export mx0(ma, mobs, C, occupancies, energies, labels, spins,
+            const libaoint::molden::Export mx0(ma, mobs, C, occupancies, energies, labels, spins,
                                              0.5, 0.0);
             std::ostringstream ls0, ms0;
             lx0.write(ls0);
@@ -545,7 +545,7 @@ void check_molden()
                                                       Eigen::Vector3d{0.5, -0.5, 12.0}};
             const libint2::molden::PBCExport lp(la, cell, lshells, C, occupancies, 3, energies,
                                                 labels, spins);
-            const gtoint::molden::PBCExport mp(ma, cell, mshells, C, occupancies, 3, energies,
+            const libaoint::molden::PBCExport mp(ma, cell, mshells, C, occupancies, 3, energies,
                                                labels, spins);
             std::ostringstream lsp, msp;
             lp.write_prologue(lsp);
@@ -562,7 +562,7 @@ void check_molden()
 
     // f and g shells, the keywords for solid harmonics, pure p shells
     const std::vector<libint2::Atom> la2{{6, 0.0, 0.0, 0.0}, {1, 0.0, 1.9, 0.3}};
-    const std::vector<gtoint::Atom> ma2{{6, 0.0, 0.0, 0.0}, {1, 0.0, 1.9, 0.3}};
+    const std::vector<libaoint::Atom> ma2{{6, 0.0, 0.0, 0.0}, {1, 0.0, 1.9, 0.3}};
     struct Spec {
         int l;
         bool pure;
@@ -586,14 +586,14 @@ void check_molden()
     int written = 0;
     for (const auto& specs : cases) {
         std::vector<libint2::Shell> lshells;
-        std::vector<gtoint::Shell> mshells;
+        std::vector<libaoint::Shell> mshells;
         long nbf = 0;
         for (const Spec& s : specs) {
             const std::array<double, 3> O{{ma2[static_cast<std::size_t>(s.atom)].x,
                                            ma2[static_cast<std::size_t>(s.atom)].y,
                                            ma2[static_cast<std::size_t>(s.atom)].z}};
             lshells.push_back(libint2::Shell{{1.3 + s.l, 0.4}, {{s.l, s.pure, {0.6, 0.5}}}, O});
-            mshells.push_back(gtoint::Shell{{1.3 + s.l, 0.4}, {{s.l, s.pure, {0.6, 0.5}}}, O});
+            mshells.push_back(libaoint::Shell{{1.3 + s.l, 0.4}, {{s.l, s.pure, {0.6, 0.5}}}, O});
             nbf += static_cast<long>(mshells.back().size());
         }
         std::mt19937 rng(11);
@@ -615,7 +615,7 @@ void check_molden()
             lthrew = true;
         }
         try {
-            const gtoint::molden::Export mx(ma2, mshells, C, occupancies);
+            const libaoint::molden::Export mx(ma2, mshells, C, occupancies);
             std::ostringstream os;
             mx.write(os);
             mtext = os.str();
@@ -641,7 +641,7 @@ void check_core_integrals()
         // Gaussian fit and says so on stderr; the scan stays below that.)
         Stats yukawa, slater;
         const libint2::TennoGmEval<double> ref(mmax);
-        const gtoint::TennoGmEval<double> mine(mmax);
+        const libaoint::TennoGmEval<double> mine(mmax);
         for (int trial = 0; trial < 20000; ++trial) {
             const double rho = std::pow(10.0, -2.0 + 5.0 * u(rng));
             const double T = trial % 7 == 0 ? 0.0 : std::pow(10.0, -3.0 + 5.0 * u(rng));
@@ -662,7 +662,7 @@ void check_core_integrals()
         expect(slater.failed == 0 && slater.checked > 50000, "TennoGmEval::eval_slater");
         expect(ref.max_m() == mine.max_m() && ref.precision() == mine.precision() &&
                    libint2::TennoGmEval<double>::instance(7)->max_m() ==
-                       gtoint::TennoGmEval<double>::instance(7)->max_m(),
+                       libaoint::TennoGmEval<double>::instance(7)->max_m(),
                "TennoGmEval: max_m(), precision(), instance()");
     }
     {
@@ -672,9 +672,9 @@ void check_core_integrals()
         libint2::GaussianGmEval<double, -1> rm1(mmax, 1e-15);
         libint2::GaussianGmEval<double, 0> r0(mmax, 1e-15);
         libint2::GaussianGmEval<double, 2> r2(mmax, 1e-15);
-        const gtoint::GaussianGmEval<double, -1> mm1(mmax, 1e-15);
-        const gtoint::GaussianGmEval<double, 0> m0(mmax, 1e-15);
-        const gtoint::GaussianGmEval<double, 2> m2(mmax, 1e-15);
+        const libaoint::GaussianGmEval<double, -1> mm1(mmax, 1e-15);
+        const libaoint::GaussianGmEval<double, 0> m0(mmax, 1e-15);
+        const libaoint::GaussianGmEval<double, 2> m2(mmax, 1e-15);
         for (int trial = 0; trial < 6000; ++trial) {
             const double rho = std::pow(10.0, -2.0 + 4.0 * u(rng));
             const double T = trial % 5 == 0 ? 0.0 : std::pow(10.0, -3.0 + 5.0 * u(rng));
@@ -694,7 +694,7 @@ void check_core_integrals()
     }
     {
         using namespace libint2::os_core_ints;
-        namespace mine = gtoint::os_core_ints;
+        namespace mine = libaoint::os_core_ints;
         const auto r_delta = libint2::GenericGmEval<delta_gm_eval<double>>::instance(mmax, 1e-15);
         const auto r_r12 =
             libint2::GenericGmEval<r12_xx_K_gm_eval<double, 1>>::instance(mmax, 1e-15);
@@ -703,13 +703,13 @@ void check_core_integrals()
         const auto r_erfx =
             libint2::GenericGmEval<erfx_coulomb_gm_eval<double>>::instance(mmax, 1e-15);
         const auto m_delta =
-            gtoint::GenericGmEval<mine::delta_gm_eval<double>>::instance(mmax, 1e-15);
+            libaoint::GenericGmEval<mine::delta_gm_eval<double>>::instance(mmax, 1e-15);
         const auto m_r12 =
-            gtoint::GenericGmEval<mine::r12_xx_K_gm_eval<double, 1>>::instance(mmax, 1e-15);
+            libaoint::GenericGmEval<mine::r12_xx_K_gm_eval<double, 1>>::instance(mmax, 1e-15);
         const auto m_erf =
-            gtoint::GenericGmEval<mine::erf_coulomb_gm_eval<double>>::instance(mmax, 1e-15);
+            libaoint::GenericGmEval<mine::erf_coulomb_gm_eval<double>>::instance(mmax, 1e-15);
         const auto m_erfx =
-            gtoint::GenericGmEval<mine::erfx_coulomb_gm_eval<double>>::instance(mmax, 1e-15);
+            libaoint::GenericGmEval<mine::erfx_coulomb_gm_eval<double>>::instance(mmax, 1e-15);
         Stats st, r12;
         for (int trial = 0; trial < 6000; ++trial) {
             const double rho = std::pow(10.0, -2.0 + 4.0 * u(rng));
@@ -733,7 +733,7 @@ void check_core_integrals()
             for (int m = 0; m <= mmax; ++m) r12.check(rho * gm[m], gr[m], 1e-13, 1e-10, "r12");
         }
         st.report("GenericGmEval: delta, erf, erfx vs libint2");
-        r12.report("GenericGmEval: r12 (libint2 = rho * gtoint)");
+        r12.report("GenericGmEval: r12 (libint2 = rho * libaoint)");
         expect(st.failed == 0, "GenericGmEval with delta, erf and erfx evaluators");
         expect(r12.failed == 0, "GenericGmEval with the r12 evaluator, up to libint2's factor rho");
     }
@@ -747,7 +747,7 @@ void check_core_integrals()
                                  std::array<double, 4>{{3.0, 1e-2, 2.0, 1e-6}}}) {
             const auto ref = libint2::TennoGmEval<double>::fit_slater(args[0], args[1], args[2],
                                                                      args[3]);
-            const auto mine = gtoint::TennoGmEval<double>::fit_slater(args[0], args[1], args[2],
+            const auto mine = libaoint::TennoGmEval<double>::fit_slater(args[0], args[1], args[2],
                                                                      args[3]);
             double worst_ref = 0.0, worst_mine = 0.0;
             for (double r = args[1]; r <= args[2]; r *= 1.02) {
@@ -758,7 +758,7 @@ void check_core_integrals()
                 worst_mine = std::max(worst_mine, std::abs(vm - std::exp(-args[0] * r)));
             }
             std::printf("  fit_slater(zeta %g, lo %g, hi %g, eps %g): libint2 %zu Gaussians, "
-                        "error %.1e; gtoint %zu, error %.1e\n",
+                        "error %.1e; libaoint %zu, error %.1e\n",
                         args[0], args[1], args[2], args[3], ref.size(), worst_ref, mine.size(),
                         worst_mine);
             accurate = accurate && worst_ref <= args[3] && worst_mine <= args[3] &&
@@ -805,7 +805,7 @@ void check_core_integrals()
         Stats st;
         for (const Fit& f : reference) {
             std::vector<std::pair<double, double>> mine;
-            gtoint::stg_ng_fit(f.n, f.zeta, mine);
+            libaoint::stg_ng_fit(f.n, f.zeta, mine);
             if (mine.size() != f.geminal.size()) {
                 ++st.failed;
                 continue;
@@ -826,8 +826,8 @@ int main()
 {
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
     libint2::initialize();
-    gtoint::initialize();
-    std::printf("utility headers: gtoint vs libint2\n");
+    libaoint::initialize();
+    std::printf("utility headers: libaoint vs libint2\n");
     check_sto3g_occupations();
     check_pivoted_cholesky();
     check_deriv_maps();
@@ -837,7 +837,7 @@ int main()
     check_molden();
     check_core_integrals();
     libint2::finalize();
-    gtoint::finalize();
+    libaoint::finalize();
     std::printf("%d checks, %d failed\n%s\n", g_checked, g_failed,
                 g_failed == 0 ? "ALL PASSED" : "FAILURES");
     return g_failed == 0 ? 0 : 1;

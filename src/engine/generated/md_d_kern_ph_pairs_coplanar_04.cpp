@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Batched (32|10) + (30|10) coplanar PH+MD pair kernel.
 template <typename Real, bool CompactOut>
@@ -7205,4 +7205,4 @@ void compute_eri_pair_2221_s2_ph_coplanar(
     result_rotated_2[79] = result_rotated_2[49];
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Batched (32|20) + (30|20) PH+MD pair kernel.
 PHMD_NOINLINE static void prep_bm_pair_b1_3220_s1(const double* __restrict__ h1, double* __restrict__ hc1, double* __restrict__ hb1)
@@ -6820,4 +6820,4 @@ void compute_eri_pair_3310_s0_ph(
     result_rotated_2[47] = result_rotated_2[26];
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

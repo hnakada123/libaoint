@@ -5,8 +5,8 @@
 // Per-thread Shell UID registry, shell-pair screening estimate caches, and
 // Engine call scratch buffers (managing safe rollover of engine pair caches).
 
-#include "gtoint/shell.h"
-#include "gtoint/shellpair.h"
+#include "libaoint/shell.h"
+#include "libaoint/shellpair.h"
 
 #include "engine/md_1e.hpp"
 #include "engine/md_eri.hpp"
@@ -17,7 +17,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace gtoint::detail {
+namespace libaoint::detail {
 
 // Convert a public Shell (single contraction) to an internal md_eri::Shell.
 void to_engine_shell(const Shell& s, engine::md_eri::Shell& out);
@@ -61,4 +61,4 @@ private:
 
 EngineThreadCache& engine_thread_cache();
 
-}  // namespace gtoint::detail
+}  // namespace libaoint::detail

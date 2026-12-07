@@ -56,7 +56,7 @@ std::vector<long double> boys(int max_m, long double t)
 
 std::set<double> sample_points(int n)
 {
-    namespace c = gtoint::engine::rys::cheb;
+    namespace c = libaoint::engine::rys::cheb;
     std::set<double> points{0, 1e-16, 1e-12, 1e-8, 1e-4, 0.01, 0.1,
                             1, 10, 100, 1000, 1e4, 1e6};
     for (int a = 1; a <= n; ++a) {
@@ -81,11 +81,11 @@ int main()
     constexpr long double tolerance = 5.0e-14L;
     long double worst = 0;
     std::size_t cases = 0;
-    for (int n = 1; n <= gtoint::engine::rys::N_MAX; ++n) {
+    for (int n = 1; n <= libaoint::engine::rys::N_MAX; ++n) {
         for (const double t : sample_points(n)) {
             ++cases;
-            std::array<double, gtoint::engine::rys::N_MAX> root{}, weight{};
-            gtoint::engine::rys::roots_weights(n, t, root.data(), weight.data());
+            std::array<double, libaoint::engine::rys::N_MAX> root{}, weight{};
+            libaoint::engine::rys::roots_weights(n, t, root.data(), weight.data());
             for (int a = 0; a < n; ++a) {
                 if (!(root[a] > 0 && root[a] < 1 && weight[a] > 0) ||
                     !std::isfinite(weight[a]) || (a > 0 && root[a] <= root[a - 1])) {
@@ -95,7 +95,7 @@ int main()
                 }
             }
             const auto reference = boys(2 * n - 1, t);
-            std::array<long double, gtoint::engine::rys::N_MAX> powers{};
+            std::array<long double, libaoint::engine::rys::N_MAX> powers{};
             powers.fill(1);
             for (int m = 0; m < 2 * n; ++m) {
                 long double sum = 0;

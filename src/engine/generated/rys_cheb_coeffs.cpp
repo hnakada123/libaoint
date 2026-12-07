@@ -10,7 +10,7 @@
 
 #include "rys_cheb_coeffs.hpp"
 
-namespace gtoint::engine::rys::cheb {
+namespace libaoint::engine::rys::cheb {
 
 static_assert(N_MAX == 13, "Regenerate Rys coefficients after changing N_MAX");
 static_assert(M_SUB == 154, "Regenerate Rys coefficients after changing M_SUB");
@@ -56794,4 +56794,4 @@ const double DAT_W[106364] = {
     -1.14425260774469735e-27, 1.63065752829408654e-30, -2.39022107669259995e-33, 3.56846680309357287e-36,
 };
 
-} // namespace gtoint::engine::rys::cheb
+} // namespace libaoint::engine::rys::cheb

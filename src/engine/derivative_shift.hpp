@@ -6,7 +6,7 @@
 
 #include <array>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Precomputed component-index and scale lookup for one centre-derivative shift
 // (l -> l + 1 or l -> l - 1) along a single Cartesian axis, indexed by source
@@ -41,4 +41,4 @@ void make_derivative_shifted_shell(
     md_eri::Shell& out,
     bool update_uid = false);
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

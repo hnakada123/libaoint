@@ -14,7 +14,7 @@
 
 #include "boys_eval.hpp"
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 static_assert(kBoysNGrid == 160, "boys_grid_cheb N_GRID mismatch");
 static_assert(kBoysMaxM == 15, "boys_grid_cheb MAX_M mismatch");
@@ -5625,4 +5625,4 @@ alignas(64) const double boys_grid_cheb[160][16][7] = {
     },
 };
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

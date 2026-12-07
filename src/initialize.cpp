@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "gtoint/initialize.h"
+#include "libaoint/initialize.h"
 
 #include <atomic>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
 
-namespace gtoint {
+namespace libaoint {
 
 namespace {
 
@@ -53,7 +53,7 @@ void set_solid_harmonics_ordering(SHGShellOrdering sho)
     if (sho != SHGShellOrdering_Standard && sho != SHGShellOrdering_Gaussian &&
         sho != SHGShellOrdering_MOLDEN) {
         throw std::invalid_argument(
-            "gtoint::set_solid_harmonics_ordering: not a solid harmonics ordering");
+            "libaoint::set_solid_harmonics_ordering: not a solid harmonics ordering");
     }
     g_solid_harmonics_ordering.store(sho, std::memory_order_release);
 }
@@ -91,4 +91,4 @@ void write_verbose_line(const std::string& message)
 
 }  // namespace detail
 
-}  // namespace gtoint
+}  // namespace libaoint

@@ -14,7 +14,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -184,7 +184,7 @@ const double* cartesian_component_corrections(int l)
         return t;
     }();
     if (l < 0 || l > md_eri::kMaxShellL) {
-        throw std::out_of_range("gtoint: Cartesian corrections requested for unsupported l");
+        throw std::out_of_range("libaoint: Cartesian corrections requested for unsupported l");
     }
     return table[static_cast<std::size_t>(l)].data();
 }
@@ -192,7 +192,7 @@ const double* cartesian_component_corrections(int l)
 const std::vector<double>& cart2pure_standard(int l)
 {
     if (l < 0 || l > kSolidHarmonicMaxL) {
-        throw std::out_of_range("gtoint: solid harmonics requested for unsupported l");
+        throw std::out_of_range("libaoint: solid harmonics requested for unsupported l");
     }
     static std::array<std::vector<double>, kSolidHarmonicMaxL + 1> table;
     static std::array<std::once_flag, kSolidHarmonicMaxL + 1> once;
@@ -201,4 +201,4 @@ const std::vector<double>& cart2pure_standard(int l)
     return table[static_cast<std::size_t>(l)];
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

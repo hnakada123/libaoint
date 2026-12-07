@@ -3,7 +3,7 @@
 // Auto-generated BM-Cube-CSE + TSP + DP-Affinity PH+MD split Stage-2 block.
 // (32|22) affinity block 010 (75 active reps).
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 void compute_eri_3222_ph_block_010(
     const double* __restrict__ h,
@@ -92,4 +92,4 @@ void compute_eri_3222_ph_block_010(
     result_rotated[1980] += hb[621] * k[1140] + 2.0 * (hb[543] * kh[4260]) + hb[419] * kh[3460] + hb[124] * kh[208] + hb[262] * kh[1341];
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

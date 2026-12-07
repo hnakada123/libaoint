@@ -6,7 +6,7 @@
 //
 // Written against libint2's public C++ API only (<libint2.hpp> and the
 // <libint2/...> headers, namespace libint2) and built against both
-// gtoint's compatibility shim and (when installed) the real libint2.
+// libaoint's compatibility shim and (when installed) the real libint2.
 
 #pragma once
 
@@ -50,7 +50,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef GTOINT_LIBINT2_COMPAT
+#ifdef LIBAOINT_LIBINT2_COMPAT
 #define SHIM 1
 #else
 #define SHIM 0
@@ -77,7 +77,7 @@
 #if SHIM && (defined(LIBINT_INCLUDE_G12) || defined(LIBINT_INCLUDE_G12DKH) ||   \
              defined(LIBINT2_SUPPORT_G12) || defined(LIBINT2_SUPPORT_G12DKH) || \
              defined(LIBINT_SUPPORT_T1G12))
-#error "the shim announces a class of integrals that gtoint does not have"
+#error "the shim announces a class of integrals that libaoint does not have"
 #endif
 // Fitting shells beyond the limit of the other shells are announced by
 // LIBINT2_CENTER_DEPENDENT_MAX_AM_3eri.

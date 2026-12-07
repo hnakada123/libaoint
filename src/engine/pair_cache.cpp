@@ -6,7 +6,7 @@
 #include <cmath>
 #include <cstddef>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 void build_phmd_pool(
     const md_eri::Shell& s1, const md_eri::Shell& s2,
@@ -175,4 +175,4 @@ void clear_thread_pair_caches() noexcept
     rys_pool_cache().clear();
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

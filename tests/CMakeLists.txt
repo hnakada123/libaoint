@@ -1,4 +1,4 @@
-# gtoint tests (run with `ctest --test-dir build`)
+# libaoint tests (run with `ctest --test-dir build`)
 #
 #   test_api          libint2-style API behaviour
 #   test_rys_quadrature  Rys roots/weights: moments vs an independent
@@ -18,7 +18,7 @@
 #                     is found; libint2 brings Eigen)
 #   test_libint2_api  libint2 API conformance: one source, written against
 #                     <libint2.hpp> / namespace libint2 only, built against
-#                     gtoint's shim (ctest name libint2_api) and, when
+#                     libaoint's shim (ctest name libint2_api) and, when
 #                     libint2 is found, against the real libint2 as well
 #                     (test_libint2_api_reference, ctest name
 #                     libint2_api_reference), which is what shows that the
@@ -30,18 +30,18 @@ find_package(Threads REQUIRED)
 # Eigen their checks in test_api and test_libint2_api are left out.
 find_package(Eigen3 CONFIG QUIET)
 if(NOT TARGET Eigen3::Eigen)
-  message(STATUS "gtoint: Eigen not found, the checks of the Eigen-based headers are left out")
+  message(STATUS "libaoint: Eigen not found, the checks of the Eigen-based headers are left out")
 endif()
 
 add_executable(test_api test_api.cpp)
-target_link_libraries(test_api PRIVATE gtoint::gtoint Threads::Threads)
+target_link_libraries(test_api PRIVATE libaoint::libaoint Threads::Threads)
 if(TARGET Eigen3::Eigen)
   target_link_libraries(test_api PRIVATE Eigen3::Eigen)
 endif()
 add_test(NAME api COMMAND test_api)
 
 add_executable(test_security test_security.cpp)
-target_link_libraries(test_security PRIVATE gtoint::gtoint Threads::Threads)
+target_link_libraries(test_security PRIVATE libaoint::libaoint Threads::Threads)
 if(TARGET Eigen3::Eigen)
   target_link_libraries(test_security PRIVATE Eigen3::Eigen)
 endif()
@@ -51,11 +51,11 @@ add_test(NAME security COMMAND test_security)
 # regenerating the Chebyshev table: python3 tools/regenerate.py --rys).
 add_executable(test_rys_quadrature test_rys_quadrature.cpp)
 target_include_directories(test_rys_quadrature PRIVATE ${PROJECT_SOURCE_DIR}/src/engine)
-target_link_libraries(test_rys_quadrature PRIVATE gtoint::gtoint)
+target_link_libraries(test_rys_quadrature PRIVATE libaoint::libaoint)
 add_test(NAME rys_quadrature_moments COMMAND test_rys_quadrature)
 
 add_executable(test_derivatives test_derivatives.cpp)
-target_link_libraries(test_derivatives PRIVATE gtoint::gtoint)
+target_link_libraries(test_derivatives PRIVATE libaoint::libaoint)
 add_test(NAME derivatives COMMAND test_derivatives)
 
 include(CheckCXXSourceCompiles)
@@ -63,32 +63,32 @@ set(CMAKE_REQUIRED_LIBRARIES quadmath)
 check_cxx_source_compiles([=[
 #include <quadmath.h>
 int main() { __float128 x = 2; return sqrtq(x) > 1 ? 0 : 1; }
-]=] GTOINT_HAVE_QUADMATH)
+]=] LIBAOINT_HAVE_QUADMATH)
 unset(CMAKE_REQUIRED_LIBRARIES)
-if(GTOINT_HAVE_QUADMATH)
+if(LIBAOINT_HAVE_QUADMATH)
   add_executable(test_reference test_reference.cpp)
-  target_link_libraries(test_reference PRIVATE gtoint::gtoint quadmath)
+  target_link_libraries(test_reference PRIVATE libaoint::libaoint quadmath)
   set_target_properties(test_reference PROPERTIES CXX_EXTENSIONS ON)
   add_test(NAME reference_quick COMMAND test_reference --quick)
   add_test(NAME reference_full COMMAND test_reference)
   set_tests_properties(reference_full PROPERTIES LABELS long TIMEOUT 3600)
 else()
-  message(STATUS "gtoint: __float128/libquadmath not available, test_reference disabled")
+  message(STATUS "libaoint: __float128/libquadmath not available, test_reference disabled")
 endif()
 
-# libint2 API conformance test, against the shim: gtoint::libint2_compat puts
+# libint2 API conformance test, against the shim: libaoint::libint2_compat puts
 # the shim's directory on the include path, where it is found before the
-# system directories, so <libint2.hpp> is gtoint's even where the real
+# system directories, so <libint2.hpp> is libaoint's even where the real
 # libint2 is installed.  The second run checks, in a process of its own, what
 # has to happen before the first Engine is made.
-set(GTOINT_LIBINT2_API_TEST_SOURCES
+set(LIBAOINT_LIBINT2_API_TEST_SOURCES
   test_libint2_api.cpp
   test_libint2_api_engine.cpp
   test_libint2_api_utilities.cpp
 )
 
-add_executable(test_libint2_api ${GTOINT_LIBINT2_API_TEST_SOURCES})
-target_link_libraries(test_libint2_api PRIVATE gtoint::libint2_compat)
+add_executable(test_libint2_api ${LIBAOINT_LIBINT2_API_TEST_SOURCES})
+target_link_libraries(test_libint2_api PRIVATE libaoint::libint2_compat)
 if(TARGET Eigen3::Eigen)
   target_link_libraries(test_libint2_api PRIVATE Eigen3::Eigen)
 endif()
@@ -97,13 +97,13 @@ add_test(NAME libint2_api_gaussian_ordering COMMAND test_libint2_api gaussian-or
 
 find_package(Libint2 CONFIG QUIET)
 if(Libint2_FOUND)
-  message(STATUS "gtoint: libint2 ${Libint2_VERSION} found, building test_vs_libint2 "
+  message(STATUS "libaoint: libint2 ${Libint2_VERSION} found, building test_vs_libint2 "
                  "and test_libint2_api_reference")
   add_executable(test_vs_libint2 test_vs_libint2.cpp)
-  target_link_libraries(test_vs_libint2 PRIVATE gtoint::gtoint Libint2::cxx)
-  if(GTOINT_HAVE_QUADMATH)
+  target_link_libraries(test_vs_libint2 PRIVATE libaoint::libaoint Libint2::cxx)
+  if(LIBAOINT_HAVE_QUADMATH)
     # disagreements with libint2 are settled with test_reference's reference
-    target_compile_definitions(test_vs_libint2 PRIVATE GTOINT_TEST_HAVE_QUADMATH)
+    target_compile_definitions(test_vs_libint2 PRIVATE LIBAOINT_TEST_HAVE_QUADMATH)
     target_link_libraries(test_vs_libint2 PRIVATE quadmath)
     set_target_properties(test_vs_libint2 PROPERTIES CXX_EXTENSIONS ON)
   endif()
@@ -111,16 +111,16 @@ if(Libint2_FOUND)
   set_tests_properties(vs_libint2 PROPERTIES TIMEOUT 3600)
 
   add_executable(test_utilities_vs_libint2 test_utilities_vs_libint2.cpp)
-  target_link_libraries(test_utilities_vs_libint2 PRIVATE gtoint::gtoint Libint2::cxx)
+  target_link_libraries(test_utilities_vs_libint2 PRIVATE libaoint::libaoint Libint2::cxx)
   add_test(NAME utilities_vs_libint2 COMMAND test_utilities_vs_libint2)
 
-  # The same sources against the real libint2: nothing of gtoint is used.
-  add_executable(test_libint2_api_reference ${GTOINT_LIBINT2_API_TEST_SOURCES})
+  # The same sources against the real libint2: nothing of libaoint is used.
+  add_executable(test_libint2_api_reference ${LIBAOINT_LIBINT2_API_TEST_SOURCES})
   target_link_libraries(test_libint2_api_reference PRIVATE Libint2::cxx)
   add_test(NAME libint2_api_reference COMMAND test_libint2_api_reference)
   add_test(NAME libint2_api_reference_gaussian_ordering
            COMMAND test_libint2_api_reference gaussian-ordering)
 else()
-  message(STATUS "gtoint: libint2 not found, test_vs_libint2 and "
+  message(STATUS "libaoint: libint2 not found, test_vs_libint2 and "
                  "test_libint2_api_reference disabled")
 endif()

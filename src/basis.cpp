@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "gtoint/basis.h"
+#include "libaoint/basis.h"
 
-#include "gtoint/initialize.h"
+#include "libaoint/initialize.h"
 
 #include <algorithm>
 #include <cctype>
@@ -19,11 +19,11 @@
 #include <system_error>
 #include <utility>
 
-#ifndef GTOINT_DATADIR
-#define GTOINT_DATADIR ""
+#ifndef LIBAOINT_DATADIR
+#define LIBAOINT_DATADIR ""
 #endif
 
-namespace gtoint {
+namespace libaoint {
 
 namespace {
 
@@ -55,7 +55,7 @@ double parse_fortran_double(std::string token, const std::string& display_name,
     double v = 0;
     const auto result = std::from_chars(first, last, v);
     if (first == last || result.ec != std::errc() || result.ptr != last || !std::isfinite(v)) {
-        throw std::logic_error("gtoint::BasisSet: invalid floating-point value at line " +
+        throw std::logic_error("libaoint::BasisSet: invalid floating-point value at line " +
                                std::to_string(line_no) + " in " + display_name);
     }
     return v;
@@ -71,21 +71,21 @@ bool is_safe_basis_char(unsigned char ch) noexcept
 void validate_basis_name_raw(const std::string& name)
 {
     if (name.empty()) {
-        throw std::invalid_argument("gtoint::BasisSet: basis set name must not be empty");
+        throw std::invalid_argument("libaoint::BasisSet: basis set name must not be empty");
     }
     if (name.front() == '/' || name.front() == '.') {
-        throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+        throw std::invalid_argument("libaoint::BasisSet: invalid basis set name");
     }
     if (name.find("..") != std::string::npos) {
-        throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+        throw std::invalid_argument("libaoint::BasisSet: invalid basis set name");
     }
     for (const char ch : name) {
         const auto uch = static_cast<unsigned char>(ch);
         if (uch < 0x20 || uch == 0x7f || ch == '\\' || ch == ':') {
-            throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+            throw std::invalid_argument("libaoint::BasisSet: invalid basis set name");
         }
         if (ch != '/' && !is_safe_basis_char(uch)) {
-            throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+            throw std::invalid_argument("libaoint::BasisSet: invalid basis set name");
         }
     }
 }
@@ -94,11 +94,11 @@ void validate_basis_component(const std::string& component)
 {
     if (component.empty() || component.front() == '.' ||
         component.find("..") != std::string::npos) {
-        throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+        throw std::invalid_argument("libaoint::BasisSet: invalid basis set name");
     }
     for (const char ch : component) {
         if (!is_safe_basis_char(static_cast<unsigned char>(ch))) {
-            throw std::invalid_argument("gtoint::BasisSet: invalid basis set name");
+            throw std::invalid_argument("libaoint::BasisSet: invalid basis set name");
         }
     }
 }
@@ -146,7 +146,7 @@ std::string basis_file(const std::filesystem::path& dir, const std::string& comp
         const std::string fname = stem + ".g94";
         const fs::path candidate = (norm_dir / fname).lexically_normal();
         if (candidate.filename() != fname || candidate.parent_path() != expected_parent) {
-            throw std::invalid_argument("gtoint::BasisSet: invalid basis set path");
+            throw std::invalid_argument("libaoint::BasisSet: invalid basis set path");
         }
         return candidate;
     };
@@ -184,8 +184,8 @@ std::string BasisSet::canonicalize_name(const std::string& name)
 std::string BasisSet::data_path()
 {
     namespace fs = std::filesystem;
-    std::string root = GTOINT_DATADIR;
-    for (const char* var : {"GTOINT_DATA_PATH", "LIBINT_DATA_PATH"}) {
+    std::string root = LIBAOINT_DATADIR;
+    for (const char* var : {"LIBAOINT_DATA_PATH", "LIBINT_DATA_PATH"}) {
         const char* v = std::getenv(var);
         if (v != nullptr && v[0] != '\0') {
             root = v;
@@ -201,8 +201,8 @@ std::string BasisSet::data_path()
     }
     throw std::system_error(
         std::make_error_code(std::errc::no_such_file_or_directory),
-        "gtoint::BasisSet::data_path(): \"" + root +
-            "\" is not a directory (set GTOINT_DATA_PATH or LIBINT_DATA_PATH to the "
+        "libaoint::BasisSet::data_path(): \"" + root +
+            "\" is not a directory (set LIBAOINT_DATA_PATH or LIBINT_DATA_PATH to the "
             "directory that holds the .g94 files)");
 }
 
@@ -213,19 +213,19 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
     std::string /* locale_name */)
 {
     if (file_dot_g94.find('\0') != std::string::npos) {
-        throw std::invalid_argument("gtoint::BasisSet: basis file path contains NUL byte");
+        throw std::invalid_argument("libaoint::BasisSet: basis file path contains NUL byte");
     }
     const std::string display_name = std::filesystem::path(file_dot_g94).filename().string();
     std::vector<std::vector<Shell>> by_element(119);
     std::ifstream is(file_dot_g94);
     if (!is) {
         if (throw_if_missing) {
-            throw std::ios_base::failure("gtoint::BasisSet: cannot open " + display_name);
+            throw std::ios_base::failure("libaoint::BasisSet: cannot open " + display_name);
         }
         return by_element;
     }
     if (verbose()) {
-        detail::write_verbose_line("gtoint: reading basis set from " + file_dot_g94);
+        detail::write_verbose_line("libaoint: reading basis set from " + file_dot_g94);
     }
 
     std::size_t line_no = 0;
@@ -239,7 +239,7 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
         return false;
     };
     auto malformed = [&](const std::string& what) {
-        return std::logic_error("gtoint::BasisSet: " + what + " at line " +
+        return std::logic_error("libaoint::BasisSet: " + what + " at line " +
                                 std::to_string(line_no) + " in " + display_name);
     };
 
@@ -376,7 +376,7 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
             }
         }
         if (!found && throw_if_no_match) {
-            throw std::logic_error("gtoint::BasisSet: basis " + name_ +
+            throw std::logic_error("libaoint::BasisSet: basis " + name_ +
                                    " has no functions for element " +
                                    atomic_number_to_element(atom.atomic_number) + " (Z=" +
                                    std::to_string(atom.atomic_number) + ")");
@@ -398,7 +398,7 @@ BasisSet::BasisSet(const std::vector<Atom>& atoms,
         const auto Z = valid_Z ? static_cast<std::size_t>(atom.atomic_number) : std::size_t(0);
         if (!valid_Z || Z >= element_bases.size() || element_bases[Z].empty()) {
             if (throw_if_no_match) {
-                throw std::logic_error("gtoint::BasisSet: no shells for element " +
+                throw std::logic_error("libaoint::BasisSet: no shells for element " +
                                        atomic_number_to_element(atom.atomic_number) + " (Z=" +
                                        std::to_string(atom.atomic_number) + ")");
             }
@@ -464,7 +464,7 @@ std::vector<long> BasisSet::shell2atom(const std::vector<Shell>& shells,
             }
         }
         if (idx < 0 && throw_if_no_match) {
-            throw std::logic_error("gtoint::BasisSet::shell2atom: shell " +
+            throw std::logic_error("libaoint::BasisSet::shell2atom: shell " +
                                    std::to_string(result.size()) + " is not centred on an atom");
         }
         result.push_back(idx);
@@ -483,14 +483,14 @@ std::vector<std::vector<long>> BasisSet::atom2shell(const std::vector<Atom>& ato
     return result;
 }
 
-std::size_t BasisSet::nbf(const std::vector<Shell>& shells) { return gtoint::nbf(shells); }
+std::size_t BasisSet::nbf(const std::vector<Shell>& shells) { return libaoint::nbf(shells); }
 
 std::size_t BasisSet::max_nprim(const std::vector<Shell>& shells)
 {
-    return gtoint::max_nprim(shells);
+    return libaoint::max_nprim(shells);
 }
 
-int BasisSet::max_l(const std::vector<Shell>& shells) { return gtoint::max_l(shells); }
+int BasisSet::max_l(const std::vector<Shell>& shells) { return libaoint::max_l(shells); }
 
 std::vector<std::size_t> BasisSet::compute_shell2bf(const std::vector<Shell>& shells)
 {
@@ -504,4 +504,4 @@ std::vector<std::size_t> BasisSet::compute_shell2bf(const std::vector<Shell>& sh
     return result;
 }
 
-}  // namespace gtoint
+}  // namespace libaoint

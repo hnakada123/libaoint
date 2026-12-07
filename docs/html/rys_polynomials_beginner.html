@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta name="description" content="Rys多項式の根と重みを、1点求積の手計算と二つの数値実験で学ぶ入門。点数・パラメータTを動かし、求積の意味と精度を直感から理解します。"/>
-<title>gtoint — Rys多項式の根と重み：手計算と図で学ぶ入門</title>
+<title>libaoint — Rys多項式の根と重み：手計算と図で学ぶ入門</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -92,14 +92,14 @@ h1,h2{font-family:var(--serif);font-weight:500}h1{line-height:1.45}
 @media(max-width:760px){.flow-phase{padding:16px}.flow-steps{grid-template-columns:1fr;gap:30px}.flow-steps>li{padding:16px 18px}.flow-step-number{margin-bottom:6px}.flow-steps p{margin-top:8px}.flow-arrow{right:calc(50% - 9px);top:auto;bottom:-25px;transform:none}.flow-transfer{font-size:.8rem;text-align:left;padding:0 5px}}
 @media print{.flow-phase{break-inside:avoid;padding:12px}.flow-steps{grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.flow-steps>li{padding:10px}.flow-steps strong{font-size:9pt}.flow-steps p{font-size:8pt}.flow-arrow{top:45%;right:-18px;bottom:auto;transform:rotate(-90deg);font-size:16px}.flow-phase-label,.flow-transfer,.flow-step-number{font-size:8pt}}
 </style></head><body><a class="skip" href="#quadrature">本文へ移動</a><nav class="site-nav" aria-label="関連ページ"><div class="site-nav-inner">
-<a href="index.html">gtoint ドキュメント</a>
+<a href="index.html">libaoint ドキュメント</a>
 <a href="rys_method.html">Rys求積法と二電子積分</a>
 <a href="rys_polynomials_implementation.html">理論・計算法・数表へ</a>
 <span class="current" aria-current="page">Rysの根と重み：入門</span>
 </div></nav>
 <main><header class="hero" id="top">
 <p class="eyebrow">
-gtoint · Rys求積をはじめから
+libaoint · Rys求積をはじめから
 </p>
 <h1>
 Rys多項式の<wbr/><span class="title-part">根と重み</span><br/><span>手計算と図でつかむ</span>
@@ -132,7 +132,7 @@ Rys多項式の<wbr/><span class="title-part">根と重み</span><br/><span>手�
 <a href="#hermite">Tを変えると何が起こるか</a>
 </li>
 <li>
-<a href="#overview">gtointの計算を言葉で追う</a>
+<a href="#overview">libaointの計算を言葉で追う</a>
 </li>
 <li>
 <a href="#practice">自分で説明してみる</a>
@@ -366,7 +366,7 @@ T = 5
 </output>
 </div>
 <div>
-<span>gtointが返す t₁²</span>
+<span>libaointが返す t₁²</span>
 <output id="parameter-square">
 0.098297261
 </output>
@@ -382,7 +382,7 @@ T = 5
 T=5では、根がT=0のときより左へ寄り、重みは約0.39571231になります。
 </p>
 <p class="small">
-根と重みの表示値は、gtointの154区間の係数表を使い、各選択値について実際のC++関数（<code>gtoint::engine::rys::roots_weights</code>）から取得したものです。図の曲線はe<sup>−Tt²</sup>を描いています。
+根と重みの表示値は、libaointの154区間の係数表を使い、各選択値について実際のC++関数（<code>libaoint::engine::rys::roots_weights</code>）から取得したものです。図の曲線はe<sup>−Tt²</sup>を描いています。
 </p>
 <noscript>
 <p class="note">
@@ -401,8 +401,8 @@ JavaScriptが無効のため、T=5の固定例を表示しています。
 <p class="further">
 大きいTで簡単な式が使える理由：<a href="rys_polynomials_implementation.html#hermite">技術資料・第3節</a>
 </p>
-<h2 id="overview">5. gtointの計算を言葉で追う</h2>
-<p>手計算では根と重みを一から求めました。二電子積分では、この計算を何度も利用するので、gtointは準備に時間を掛け、積分計算中の処理を短くしています。</p>
+<h2 id="overview">5. libaointの計算を言葉で追う</h2>
+<p>手計算では根と重みを一から求めました。二電子積分では、この計算を何度も利用するので、libaointは準備に時間を掛け、積分計算中の処理を短くしています。</p>
 <figure class="process-flow" id="calculation-flow" aria-labelledby="flow-caption">
   <div class="flow-phase" id="generation">
     <p class="flow-phase-label">事前の準備</p>
@@ -425,7 +425,7 @@ JavaScriptが無効のため、T=5の固定例を表示しています。
 </figure>
 
 <h3 id="chebyshev">何を近似しているのか</h3>
-<p>ここで近似するのは、<strong>Tの関数としての根と重み</strong>です。例えば、実験2で表示した根の位置や重みがTとともに変わる様子を、計算しやすい式で表します。gtointでは、根は <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>u</mi><mo>=</mo><msup><mi>t</mi><mn>2</mn></msup><mi>/</mi><mo form="prefix" stretchy="false">(</mo><mn>1</mn><mo>−</mo><msup><mi>t</mi><mn>2</mn></msup><mo form="postfix" stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">u=t^2/(1-t^2)</annotation></semantics></math> という座標に変換して近似します。</p>
+<p>ここで近似するのは、<strong>Tの関数としての根と重み</strong>です。例えば、実験2で表示した根の位置や重みがTとともに変わる様子を、計算しやすい式で表します。libaointでは、根は <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>u</mi><mo>=</mo><msup><mi>t</mi><mn>2</mn></msup><mi>/</mi><mo form="prefix" stretchy="false">(</mo><mn>1</mn><mo>−</mo><msup><mi>t</mi><mn>2</mn></msup><mo form="postfix" stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">u=t^2/(1-t^2)</annotation></semantics></math> という座標に変換して近似します。</p>
 <p>Chebyshev多項式は、その近似式を組み立てるための部品です。Clenshaw漸化式は、組み立てた式を効率よく計算する手順です。積分する関数 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>p</mi><mo form="prefix" stretchy="false">(</mo><msup><mi>t</mi><mn>2</mn></msup><mo form="postfix" stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">p(t^2)</annotation></semantics></math> の値そのものを、この係数表に保存しているわけではありません。</p>
 <h3 id="symbols">NとPは、別のものを数えている</h3>
 <div class="concept-pair">
@@ -443,7 +443,7 @@ Tから根や重みを求める近似式の細かさに関係する数です。P
 </div>
 </div>
 <p id="eri">
-二電子積分では、原子軌道の角運動量が高いほど、多くの求積点を必要とします。gtointはN=1〜13に対応しています（i殻4つの積分でN=13）。一方、根と重みの補間には154区間を使い、各区間の展開次数はP=5〜10です。点数Nと、補間の区間数・次数は別々に考えます。
+二電子積分では、原子軌道の角運動量が高いほど、多くの求積点を必要とします。libaointはN=1〜13に対応しています（i殻4つの積分でN=13）。一方、根と重みの補間には154区間を使い、各区間の展開次数はP=5〜10です。点数Nと、補間の区間数・次数は別々に考えます。
 </p>
 <p class="further">
 近似式の作り方は<a href="rys_polynomials_implementation.html#chebyshev">技術資料・第4節</a>、M=154・最大P=10の選定理由は<a href="rys_polynomials_implementation.html#sweep">第6節</a>へ。
@@ -453,7 +453,7 @@ Tから根や重みを求める近似式の細かさに関係する数です。P
 <details>
 <summary>
 <ol type="1">
-<li>gtointが根の二乗として0.25を返したら、根そのものはいくつ？
+<li>libaointが根の二乗として0.25を返したら、根そのものはいくつ？
 </li></ol></summary>
 <p>
 0.5です。返された0.25はt²なので、正の平方根を取るとtになります。求積式のp(t²)を計算するなら、0.25をそのままpに渡します。さらに二乗するとt⁴になってしまいます。
@@ -571,10 +571,10 @@ C++での処理と数値精度の検証
   </li>
 </ol>
 <footer class="document-footer">
-<nav aria-label="関連ページ（ページ末尾）"><a href="index.html">gtoint ドキュメント</a><a href="rys_method.html">Rys求積法と二電子積分</a><a href="rys_polynomials_implementation.html">理論・計算法・数表へ</a></nav>
-<p>gtoint — Rys多項式の根と重み：手計算と図で学ぶ入門</p>
+<nav aria-label="関連ページ（ページ末尾）"><a href="index.html">libaoint ドキュメント</a><a href="rys_method.html">Rys求積法と二電子積分</a><a href="rys_polynomials_implementation.html">理論・計算法・数表へ</a></nav>
+<p>libaoint — Rys多項式の根と重み：手計算と図で学ぶ入門</p>
 <p>
-数式は、この入門ページ内の番号（入1）〜（入8）で参照できます。実験2の値は、gtointの係数表（M=154）を使う <code>gtoint::engine::rys::roots_weights</code> の返り値です（確認日2026-12-03）。
+数式は、この入門ページ内の番号（入1）〜（入8）で参照できます。実験2の値は、libaointの係数表（M=154）を使う <code>libaoint::engine::rys::roots_weights</code> の返り値です（確認日2026-12-03）。
 </p>
 <p>
 <a href="rys_polynomials_implementation.html">技術資料「Rys多項式の根と重みの算出」</a> · <a href="#top">先頭へ戻る</a>

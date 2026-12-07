@@ -11,7 +11,7 @@
 #include <cstring>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 inline constexpr double kPi = 3.14159265358979323846;
 inline constexpr double kTwoPi52 = 34.98683665524973;  // 2 * pi^2.5
@@ -94,4 +94,4 @@ const double* cartesian_component_corrections(int l);
 // Cartesian Gaussians (0 <= l <= 8).
 const std::vector<double>& cart2pure_standard(int l);
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

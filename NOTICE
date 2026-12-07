@@ -1,4 +1,4 @@
-gtoint
+libaoint
 Copyright 2026 Hiroshi Nakada
 
 This product is licensed under the Apache License, Version 2.0 (see the
@@ -21,9 +21,9 @@ docs/PROVENANCE.md):
 libint2 interface
 ============================================================================
 
-gtoint reproduces the public C++ interface and the result conventions of
+libaoint reproduces the public C++ interface and the result conventions of
 libint2 (https://github.com/evaleev/libint, LGPL-3.0) so that code written
-for libint2 can use gtoint.  No libint2 source code is included: the
+for libint2 can use libaoint.  No libint2 source code is included: the
 interface was re-implemented from its documented behaviour, and libint2 is
 used only (optionally) by the tests test_vs_libint2 and
 test_libint2_api_reference and by the benchmark, to compare results and

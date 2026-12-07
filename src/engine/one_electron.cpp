@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -776,4 +776,4 @@ void compute_one_body_pair(
     }
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

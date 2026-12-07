@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gtoint — (dp|ps) 計算例：座標回転なし vs Pople–Hehre 回転</title>
+<title>libaoint — (dp|ps) 計算例：座標回転なし vs Pople–Hehre 回転</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -122,7 +122,7 @@
 
 <nav class="topnav">
   <div class="wrap">
-    <a class="back" href="index.html">← gtoint ドキュメント</a>
+    <a class="back" href="index.html">← libaoint ドキュメント</a>
     <span class="sep">/</span>
     <a class="back" href="phmd_method.html">二電子積分（ERI）：PH 回転 + MD</a>
     <span class="sep">/</span>
@@ -142,7 +142,7 @@
       答えは当然一致しますが、途中で<strong>どの項が消えるか</strong>がはっきり違います。
     </p>
     <div class="eri-hero">(d p | p s) &nbsp;=&nbsp; 6 × 3 × 3 × 1 &nbsp;=&nbsp; <strong>54 成分</strong>
-      <span class="cap">L = l<sub>A</sub>+l<sub>B</sub>+l<sub>C</sub>+l<sub>D</sub> = 2+1+1+0 = 4。d は Cartesian 6 成分、p は 3 成分、s は 1 成分。<br>gtoint（<code>Operator::coulomb</code>）ではこの四重項は正準型 (21|10) の生成カーネル <code>compute_eri_2110_ph</code> が計算します。</span></div>
+      <span class="cap">L = l<sub>A</sub>+l<sub>B</sub>+l<sub>C</sub>+l<sub>D</sub> = 2+1+1+0 = 4。d は Cartesian 6 成分、p は 3 成分、s は 1 成分。<br>libaoint（<code>Operator::coulomb</code>）ではこの四重項は正準型 (21|10) の生成カーネル <code>compute_eri_2110_ph</code> が計算します。</span></div>
   </div>
 </header>
 
@@ -192,7 +192,7 @@
 
       <div class="callout">
         <p class="t">このページの「梯子登り」は、実行時ではなく生成時の話</p>
-        <p style="margin:0">以下では E と R の漸化式を 1 段ずつ数値で登っていきますが、gtoint の生成カーネル（<a href="../../src/engine/generated/md_d_kern_ph_L4.cpp"><code>src/engine/generated/md_d_kern_ph_L4.cpp</code></a> の <code>compute_eri_2110_ph</code> など）は<strong>実行時にこの梯子を登りません</strong>。ジェネレータ（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a>）が、これから追うのと同じ展開を<strong>分子に依らず記号的に一度だけ</strong>実行し、各成分を Boys 関数 F<sub>m</sub> と回転系の幾何量の閉じた多項式へ潰した C++ を生成しています。PH でゼロになる項はその多項式に現れることすらありません。実行時に E・R の漸化式は残らず、Boys 関数 F<sub>m</sub>(T) の評価（表からの補間。T が大きいときは漸近形）と、その多項式の積和だけが残ります。つまりこのページは、<strong>ジェネレータが生成時にやっている展開を、具体的な数値で 1 回分だけ再現したもの</strong>と読んでください（詳細は <a href="phmd_method.html">解説ページの「生成カーネルと冗長性」</a>）。なお、生成カーネルは同じ代数を<strong>別の順序</strong>（アキュムレータ共有）で評価します —— その違いと数値一致の検証はページ末尾の<strong>「実装との対応」（D-1〜D-3）</strong>で行います。</p>
+        <p style="margin:0">以下では E と R の漸化式を 1 段ずつ数値で登っていきますが、libaoint の生成カーネル（<a href="../../src/engine/generated/md_d_kern_ph_L4.cpp"><code>src/engine/generated/md_d_kern_ph_L4.cpp</code></a> の <code>compute_eri_2110_ph</code> など）は<strong>実行時にこの梯子を登りません</strong>。ジェネレータ（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a>）が、これから追うのと同じ展開を<strong>分子に依らず記号的に一度だけ</strong>実行し、各成分を Boys 関数 F<sub>m</sub> と回転系の幾何量の閉じた多項式へ潰した C++ を生成しています。PH でゼロになる項はその多項式に現れることすらありません。実行時に E・R の漸化式は残らず、Boys 関数 F<sub>m</sub>(T) の評価（表からの補間。T が大きいときは漸近形）と、その多項式の積和だけが残ります。つまりこのページは、<strong>ジェネレータが生成時にやっている展開を、具体的な数値で 1 回分だけ再現したもの</strong>と読んでください（詳細は <a href="phmd_method.html">解説ページの「生成カーネルと冗長性」</a>）。なお、生成カーネルは同じ代数を<strong>別の順序</strong>（アキュムレータ共有）で評価します —— その違いと数値一致の検証はページ末尾の<strong>「実装との対応」（D-1〜D-3）</strong>で行います。</p>
       </div>
 
       <div class="callout teal">
@@ -379,7 +379,7 @@
           <tr><td class="num"><b>ŷ</b></td><td class="num">(ẑ × <span class="hat">k</span>) / 0.58320022</td><td class="num"><b>(+0.91472775, +0.15245462, −0.37420681)</b></td></tr>
         </tbody>
       </table></div>
-      <p><span class="ref">ついでに cos φ = ẑ · <span class="hat">k</span> = 0.81232844 で、cos²φ + sin²φ = 1.000000000000。gtoint の実装 <code>compute_ph_rotation</code> はこの sin φ・cos φ をそのまま <code>xzkl</code>（回転系での CD の x・z 成分 = (|CD|sin φ, |CD|cos φ)）に使い回しています。</span></p>
+      <p><span class="ref">ついでに cos φ = ẑ · <span class="hat">k</span> = 0.81232844 で、cos²φ + sin²φ = 1.000000000000。libaoint の実装 <code>compute_ph_rotation</code> はこの sin φ・cos φ をそのまま <code>xzkl</code>（回転系での CD の x・z 成分 = (|CD|sin φ, |CD|cos φ)）に使い回しています。</span></p>
 
       <p><b>STEP 4 — 新 x 軸：ŷ × ẑ で右手系を閉じる</b>（ŷ ⊥ ẑ なので、外積は自動的に長さ 1）</p>
       <div class="tbl-scroll"><table>
@@ -407,7 +407,7 @@
         </p>
       </div>
 
-      <p style="margin:0">この R で 4 中心を r′ = R r と移したのが次の B-2 です。gtoint の実装は <a href="../../src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a> の <code>compute_ph_rotation</code> で、ここで見た STEP 1〜4 をそのまま行い、R を <code>PhRotation::rot</code>（行 = 新しい x, y, z 軸）に格納します。AB や CD の長さがゼロの退化ケース（その方向を元の z 軸で代用）と、CD が新 z 軸とほぼ平行で外積が潰れるケース（新 z 軸に垂直な y 軸を固定の規則で作る）のフォールバックも含みます。</p>
+      <p style="margin:0">この R で 4 中心を r′ = R r と移したのが次の B-2 です。libaoint の実装は <a href="../../src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a> の <code>compute_ph_rotation</code> で、ここで見た STEP 1〜4 をそのまま行い、R を <code>PhRotation::rot</code>（行 = 新しい x, y, z 軸）に格納します。AB や CD の長さがゼロの退化ケース（その方向を元の z 軸で代用）と、CD が新 z 軸とほぼ平行で外積が潰れるケース（新 z 軸に垂直な y 軸を固定の規則で作る）のフォールバックも含みます。</p>
     </div>
   </div>
 
@@ -626,13 +626,13 @@
         </tbody>
       </table></div>
       <p><span class="ref">他の 5 行（d<sub>xy</sub> = x·y なら 1 本目 × 2 本目、…）も同じ要領で作れます。6 行 × 6 列で T<sub>d</sub> の完成です。</span></p>
-      <p><span class="ref">gtoint の d 殻の行列（<code>src/engine/axis_transform.cpp</code> の <code>apply_ph_transform_to_modes</code>）は、出力規約に応じてこの T<sub>d</sub> に成分規格化（Cartesian の場合、d<sub>xy</sub>・d<sub>xz</sub>・d<sub>yz</sub> の行に √3）や球面調和射影を融合した行列を構成します。このページは規格化なしの Gaussian なので √3 は付かず、d<sub>xx</sub> 行はどちらでも同じです。</span></p>
+      <p><span class="ref">libaoint の d 殻の行列（<code>src/engine/axis_transform.cpp</code> の <code>apply_ph_transform_to_modes</code>）は、出力規約に応じてこの T<sub>d</sub> に成分規格化（Cartesian の場合、d<sub>xy</sub>・d<sub>xz</sub>・d<sub>yz</sub> の行に √3）や球面調和射影を融合した行列を構成します。このページは規格化なしの Gaussian なので √3 は付かず、d<sub>xx</sub> 行はどちらでも同じです。</span></p>
 
       <p><b>STEP 6 — 全体の式は「4 つの添字を 1 個ずつ戻す」の積み重ね。</b> ERI は 4 つの殻の積なので、それぞれの添字に T を掛けます。これが冒頭に掲げていた式の意味です：</p>
       <div class="eqbox">(ab|cd)<sup>元</sup> = Σ<sub>n,m,k,l</sub> T<sub>A</sub>[a][n] · T<sub>B</sub>[b][m] · T<sub>C</sub>[c][k] · T<sub>D</sub>[d][l] · (nm|kl)<sup>回転系</sup>
         <span class="cap">T<sub>A</sub> = T<sub>d</sub>（6×6）、T<sub>B</sub> = T<sub>C</sub> = T<sub>p</sub>（3×3）、T<sub>D</sub> = T<sub>s</sub>（1×1 の [1]、和に効かない）。「T[a][n] = 元の成分 a に、回転系の成分 n がどれだけ混ざるか」。</span></div>
 
-      <p><b>STEP 7 — 実演：(d<sub>xx</sub> p<sub>x</sub>|p<sub>x</sub> s) を 3 段階で戻す。</b> 4 重和を一気に計算する代わりに、<strong>添字を 1 個ずつ</strong>縮約します。gtoint の <code>apply_ph_transform_to_modes</code>（<code>axis_transform.cpp</code>）もこの方式で、型ごとに固定サイズで 1 軸ずつ縮約します。(dp|ps) なら 4 重和の 54 × 54 = 2916 項に対し、1 軸ずつなら 324 + 162 + 162 = 648 回の積和で済みます。実装は A → B → C の順に縮約しますが（s の D は何もしない）、軸ごとの縮約は互いに独立なので、下のように ket 側から戻しても結果は同じです。</p>
+      <p><b>STEP 7 — 実演：(d<sub>xx</sub> p<sub>x</sub>|p<sub>x</sub> s) を 3 段階で戻す。</b> 4 重和を一気に計算する代わりに、<strong>添字を 1 個ずつ</strong>縮約します。libaoint の <code>apply_ph_transform_to_modes</code>（<code>axis_transform.cpp</code>）もこの方式で、型ごとに固定サイズで 1 軸ずつ縮約します。(dp|ps) なら 4 重和の 54 × 54 = 2916 項に対し、1 軸ずつなら 324 + 162 + 162 = 648 回の積和で済みます。実装は A → B → C の順に縮約しますが（s の D は何もしない）、軸ごとの縮約は互いに独立なので、下のように ket 側から戻しても結果は同じです。</p>
       <p>段階 1（ket の p を戻す）と段階 2（bra の p を戻す）は同じ形の 3 項和です。例として最初の 1 本ずつ：</p>
       <p class="vec">段階1: S[xx,x] = (0.044529)×(<b>+3.332288e−04</b>) + (0.914728)×(+2.164687e−04) + (0.401610)×(−3.541570e−04) = +7.061538e−05</p>
       <p class="vec">段階2: A[xx] = (0.044529)×(+7.061538e−05) + (0.914728)×(+1.024405e−04) + (0.401610)×(−1.429950e−03) = −4.774321e−04</p>
@@ -692,7 +692,7 @@
   <!-- CYLINDRICAL -->
   <p class="section-label">さらに削る</p>
   <h2 class="big" id="cyl">軸対称性（cylindrical symmetry）— 54 成分は全部を計算しなくてよい</h2>
-  <p class="intro">ここまでは「1 成分あたりの項数」の話でした。gtoint の生成カーネルは<strong>その上</strong>に、PH 回転後の座標系でしか成立しない対称性を使い、<strong>そもそも計算する成分の数</strong>も減らしています。(dp|ps) でも実際に効きます。</p>
+  <p class="intro">ここまでは「1 成分あたりの項数」の話でした。libaoint の生成カーネルは<strong>その上</strong>に、PH 回転後の座標系でしか成立しない対称性を使い、<strong>そもそも計算する成分の数</strong>も減らしています。(dp|ps) でも実際に効きます。</p>
 
   <div class="calc">
     <div class="calc-head"><span class="calc-num">C-1</span><h3>なぜ成分どうしが同じ値になるのか</h3></div>
@@ -744,7 +744,7 @@
       <p style="margin:0">つまりこれは <strong>局所フレーム内の中間値レベルの代数的冗長性</strong>を除去するもので、最終的な物理量は変わりません。だから実装では「代表成分だけカーネルで計算 → ket ループ後に非代表成分へコピー（<code>compute_eri_2110_ph</code> の末尾）→ まとめて逆回転（<code>compute_quartet_phmd_d</code> が呼ぶ <code>apply_ph_transform_to_modes</code>）」という順序になります。</p>
       <div class="callout">
         <p class="t">通常の 8 重対称性とは別物</p>
-        <p style="margin:0">教科書的な (ab|cd) = (ba|cd) = (cd|ab) … の 8 重対称性は<strong>中心の入れ替え</strong>に基づき、元の座標で常に成立します。軸対称性はそれとは<strong>独立</strong>で、1 つの四重項の内部で PH 回転後にだけ現れる別の削減です。gtoint は呼び出し側が求めた四重項をそのまま計算するので、8 重対称性で計算する四重項を減らすのは呼び出し側の役目です（gtoint 自身は、(pd|sp) のような並びを正準型 (dp|ps) = (21|10) の生成カーネルへ割り当てるためにだけ入れ替えを使い、結果を元の並びへ戻します）。両方を重ねて使えます。</p>
+        <p style="margin:0">教科書的な (ab|cd) = (ba|cd) = (cd|ab) … の 8 重対称性は<strong>中心の入れ替え</strong>に基づき、元の座標で常に成立します。軸対称性はそれとは<strong>独立</strong>で、1 つの四重項の内部で PH 回転後にだけ現れる別の削減です。libaoint は呼び出し側が求めた四重項をそのまま計算するので、8 重対称性で計算する四重項を減らすのは呼び出し側の役目です（libaoint 自身は、(pd|sp) のような並びを正準型 (dp|ps) = (21|10) の生成カーネルへ割り当てるためにだけ入れ替えを使い、結果を元の並びへ戻します）。両方を重ねて使えます。</p>
       </div>
     </div>
   </div>
@@ -806,7 +806,7 @@
   <div class="calc" id="d-stage-loops">
     <div class="calc-head"><span class="calc-num">D-1a</span><h3>bra/ket 因子分離を、2 段の実行順にする</h3></div>
     <div class="calc-body">
-      <p>ここまではプリミティブが各中心に 1 本ずつでした。縮約基底では AB のプリミティブ対を u、CD の対を v とし、それぞれ N<sub>b</sub> 対、N<sub>k</sub> 対を足し合わせます（gtoint では、|c<sub>a</sub>N<sub>a</sub>c<sub>b</sub>N<sub>b</sub>| exp(−μ|AB|²) が Engine の precision 未満の対は対データを作る段階で除かれ、残った対だけがループに入ります）。4 中心と PH 回転を固定したとき、変数の担当は次のようになります：</p>
+      <p>ここまではプリミティブが各中心に 1 本ずつでした。縮約基底では AB のプリミティブ対を u、CD の対を v とし、それぞれ N<sub>b</sub> 対、N<sub>k</sub> 対を足し合わせます（libaoint では、|c<sub>a</sub>N<sub>a</sub>c<sub>b</sub>N<sub>b</sub>| exp(−μ|AB|²) が Engine の precision 未満の対は対データを作る段階で除かれ、残った対だけがループに入ります）。4 中心と PH 回転を固定したとき、変数の担当は次のようになります：</p>
       <div class="tbl-scroll"><table>
         <thead><tr><th>量</th><th>何を変えると変わるか</th><th>計算する場所</th></tr></thead>
         <tbody>
@@ -928,7 +928,7 @@ for ket 対 v:
         <p style="margin:0">
         ・<strong>R 積分は減りません</strong>（35 → 35）。R は PQ だけで決まり、PQ<sub>y</sub> は<strong>ゼロではなく定数</strong>だからです。PH 回転の得は R ではなく <strong>E 係数と最終縮約</strong>に集中しています。<br>
         ・<strong>z 方向は一切減りません</strong>。減るのは bra が z 軸に乗ったことで対等になった <strong>x と y の 2 方向</strong>だけ。<br>
-        ・<strong>回転と逆回転はタダではありません</strong>。(dp|ps)（L=4）で 2.59× なので既に十分お釣りが来ますが、L が低いほど回転コストの比重が上がります。gtoint の振り分け（<code>eri_quartet.cpp</code> の <code>use_phmd_quartet</code>）では、s・p・d だけの四重項は (ss|ss) から (dd|dd)（L ≤ 8）までの全 21 型と、f を含む型のうち生成カーネルのある選抜型（基底の最大 l に応じた L の上限つき）を PH+MD 生成カーネルで、それ以外（g 以上を含む四重項など）と erf_coulomb を Rys 求積で計算します。
+        ・<strong>回転と逆回転はタダではありません</strong>。(dp|ps)（L=4）で 2.59× なので既に十分お釣りが来ますが、L が低いほど回転コストの比重が上がります。libaoint の振り分け（<code>eri_quartet.cpp</code> の <code>use_phmd_quartet</code>）では、s・p・d だけの四重項は (ss|ss) から (dd|dd)（L ≤ 8）までの全 21 型と、f を含む型のうち生成カーネルのある選抜型（基底の最大 l に応じた L の上限つき）を PH+MD 生成カーネルで、それ以外（g 以上を含む四重項など）と erf_coulomb を Rys 求積で計算します。
         </p>
       </div>
       <p style="margin:14px 0 0">軸対称性の一般論（閉形式の導出、生成カーネルでの代表成分の選び方）は <a href="phmd_method.html#cyl">軸対称性による独立成分削減</a> にあります。</p>
@@ -959,8 +959,8 @@ for ket 対 v:
 
 <footer>
   <div class="wrap">
-    gtoint — (dp|ps) 計算例：座標回転なし vs Pople–Hehre 回転 ·
-    <a href="index.html">gtoint ドキュメント</a> ·
+    libaoint — (dp|ps) 計算例：座標回転なし vs Pople–Hehre 回転 ·
+    <a href="index.html">libaoint ドキュメント</a> ·
     <a href="phmd_method.html">二電子積分（ERI）：PH 回転 + MD</a> ·
     <a href="generator_reorder_example.html">ジェネレータの形への組み替え</a>
   </div>

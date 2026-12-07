@@ -19,7 +19,7 @@
 
 #pragma once
 
-namespace gtoint::engine::rys {
+namespace libaoint::engine::rys {
 
 // Maximum supported quadrature order (matches rys::cheb::N_MAX).
 inline constexpr int N_MAX = 13;
@@ -31,4 +31,4 @@ inline constexpr int N_MAX = 13;
 // t2_out, W_out: arrays of length >= N (1-indexed alpha is at index 0..N-1).
 void roots_weights(int N, double T, double* t2_out, double* W_out);
 
-}  // namespace gtoint::engine::rys
+}  // namespace libaoint::engine::rys

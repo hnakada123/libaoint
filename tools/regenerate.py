@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Regenerate (or check) every generated source file of gtoint.
+"""Regenerate (or check) every generated source file of libaoint.
 
     python3 tools/regenerate.py             # PH+MD kernels, manifests and Boys/Yukawa tables
     python3 tools/regenerate.py --rys       # also the Rys Chebyshev table (~10 min)

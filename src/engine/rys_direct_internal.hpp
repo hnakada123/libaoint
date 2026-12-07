@@ -14,7 +14,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace gtoint::engine::detail {
+namespace libaoint::engine::detail {
 
 using Lxyz = md_eri::AngularIndex;
 
@@ -306,4 +306,4 @@ inline int fill_rys_rsh_root_batches(
     return nbatches;
 }
 
-}  // namespace gtoint::engine::detail
+}  // namespace libaoint::engine::detail

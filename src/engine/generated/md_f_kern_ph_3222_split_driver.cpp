@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Split driver for (32|22) PH+MD kernel:
 //   2160 integrals, L_total=9, 592 accumulators, 1499 ket monomials,
@@ -32608,4 +32608,4 @@ void compute_eri_3222_ph(
     result_rotated[1835] = result_rotated[1259];
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

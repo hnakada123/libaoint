@@ -24,7 +24,7 @@
 #include <utility>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 PhmdTnScratch& phmd_tn_scratch() noexcept
 {
@@ -492,4 +492,4 @@ void compute_quartet(
     compute_quartet_rys(config, a, b, c, d, out);
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

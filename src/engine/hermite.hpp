@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 inline void build_hermite_r_tuv(
     int L,
@@ -59,4 +59,4 @@ inline void build_hermite_r_tuv(
     if (cur != R.data()) R.swap(next);
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

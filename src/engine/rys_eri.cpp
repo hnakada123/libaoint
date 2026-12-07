@@ -29,7 +29,7 @@
 #include <mutex>
 #include <vector>
 
-namespace gtoint::engine::rys {
+namespace libaoint::engine::rys {
 
 // ----------------------------------------------------------------------
 // Cartesian table helpers
@@ -275,7 +275,7 @@ struct HrrLb3Plan {
     std::array<HrrLb3RowPlan, 10> row;
 };
 
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
 inline __m128i load_u8x4_as_i32(const unsigned char* src)
 {
     unsigned int packed = 0;
@@ -702,7 +702,7 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
         for (int axis = 0; axis < 3; ++axis) {
             const int* __restrict__ a_plus = plan.a_plus[axis].data();
             double* __restrict__ row = tmp + axis * kMaxCart;
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
             if (nA >= 4) {
                 const __m256d abv = _mm256_set1_pd(AB[axis]);
                 int ai = 0;
@@ -711,7 +711,7 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
                         _mm_loadu_si128(reinterpret_cast<const __m128i*>(a_plus + ai));
                     const __m256d plus = _mm256_i32gather_pd(lvl_lap1, idx, 8);
                     const __m256d same = _mm256_loadu_pd(lvl_la + ai);
-                    _mm256_storeu_pd(row + ai, gtoint_mm256_fmadd_pd(abv, same, plus));
+                    _mm256_storeu_pd(row + ai, libaoint_mm256_fmadd_pd(abv, same, plus));
                 }
                 for (; ai < nA; ++ai) row[ai] = lvl_lap1[a_plus[ai]] + AB[axis] * lvl_la[ai];
             } else
@@ -743,7 +743,7 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
             const double ab_lam = AB[row_plan.lambda];
             const double ab_mu = AB[row_plan.mu];
             double* __restrict__ row = tmp + bi * kMaxCart;
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
             if (nA >= 4) {
                 const __m256d ab_lam_v = _mm256_set1_pd(ab_lam);
                 const __m256d ab_mu_v = _mm256_set1_pd(ab_mu);
@@ -757,15 +757,15 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
                     const __m128i idx_lam_mu =
                         _mm_loadu_si128(reinterpret_cast<const __m128i*>(a_lam_mu + ai));
                     __m256d acc = _mm256_i32gather_pd(lvl_lap2, idx_lam_mu, 8);
-                    acc = gtoint_mm256_fmadd_pd(
+                    acc = libaoint_mm256_fmadd_pd(
                         ab_mu_v,
                         _mm256_i32gather_pd(lvl_lap1, idx_lam, 8),
                         acc);
-                    acc = gtoint_mm256_fmadd_pd(
+                    acc = libaoint_mm256_fmadd_pd(
                         ab_lam_v,
                         _mm256_i32gather_pd(lvl_lap1, idx_mu, 8),
                         acc);
-                    acc = gtoint_mm256_fmadd_pd(
+                    acc = libaoint_mm256_fmadd_pd(
                         ab_lam_mu_v,
                         _mm256_loadu_pd(lvl_la + ai),
                         acc);
@@ -819,7 +819,7 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
             const double ab_mu = AB[row_plan.mu];
             const double ab_nu = AB[row_plan.nu];
             double* __restrict__ row = tmp + bi * kMaxCart;
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
             if (nA >= 4) {
                 const __m256d ab_nu_v = _mm256_set1_pd(ab_nu);
                 const __m256d ab_mu_v = _mm256_set1_pd(ab_mu);
@@ -838,31 +838,31 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
                     const __m128i idx_mu_nu = load_u8x4_as_i32(a_mu_nu + ai);
                     const __m128i idx_lam_mu_nu = load_u8x4_as_i32(a_lam_mu_nu + ai);
                     __m256d acc = _mm256_i32gather_pd(lvl_lap3, idx_lam_mu_nu, 8);
-                    acc = gtoint_mm256_fmadd_pd(
+                    acc = libaoint_mm256_fmadd_pd(
                         ab_nu_v,
                         _mm256_i32gather_pd(lvl_lap2, idx_lam_mu, 8),
                         acc);
-                    acc = gtoint_mm256_fmadd_pd(
+                    acc = libaoint_mm256_fmadd_pd(
                         ab_mu_v,
                         _mm256_i32gather_pd(lvl_lap2, idx_lam_nu, 8),
                         acc);
-                    acc = gtoint_mm256_fmadd_pd(
+                    acc = libaoint_mm256_fmadd_pd(
                         ab_lam_v,
                         _mm256_i32gather_pd(lvl_lap2, idx_mu_nu, 8),
                         acc);
-                    acc = gtoint_mm256_fmadd_pd(
+                    acc = libaoint_mm256_fmadd_pd(
                         ab_mu_nu_v,
                         _mm256_i32gather_pd(lvl_lap1, idx_lam, 8),
                         acc);
-                    acc = gtoint_mm256_fmadd_pd(
+                    acc = libaoint_mm256_fmadd_pd(
                         ab_lam_nu_v,
                         _mm256_i32gather_pd(lvl_lap1, idx_mu, 8),
                         acc);
-                    acc = gtoint_mm256_fmadd_pd(
+                    acc = libaoint_mm256_fmadd_pd(
                         ab_lam_mu_v,
                         _mm256_i32gather_pd(lvl_lap1, idx_nu, 8),
                         acc);
-                    acc = gtoint_mm256_fmadd_pd(
+                    acc = libaoint_mm256_fmadd_pd(
                         ab_lam_mu_nu_v,
                         _mm256_loadu_pd(lvl_la + ai),
                         acc);
@@ -1323,4 +1323,4 @@ void contracted_eri_pair_hrr(int la, int lb,
     }
 }
 
-}  // namespace gtoint::engine::rys
+}  // namespace libaoint::engine::rys

@@ -21,7 +21,7 @@
 #include "engine_types.hpp"
 #include "two_body_core.hpp"
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // (ab|g|cd) for contracted Cartesian shells; `out` receives
 // ncart(la) * ncart(lb) * ncart(lc) * ncart(ld) values.  Primitive pairs
@@ -35,4 +35,4 @@ void compute_quartet_general(
     const md_eri::Shell& d,
     double* out);
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

@@ -10,13 +10,13 @@
 
 #include "math_tables.hpp"
 
-namespace gtoint::engine::rys {
+namespace libaoint::engine::rys {
 
 inline constexpr int L_MAX = 6;                    // i shells supported
 inline constexpr int LSUM_MAX = 4 * L_MAX;         // 24
 inline constexpr int N_RYS_MAX = LSUM_MAX / 2 + 1; // 13
 
-using ::gtoint::engine::ncart;
+using ::libaoint::engine::ncart;
 
 // Primitive-pair data for the contracted Rys+HRR entry point.
 // For a pair (x, y):
@@ -56,4 +56,4 @@ void contracted_eri_pair_hrr(int la, int lb,
                              double erf_scale = 0.0,
                              double omega = 0.0);
 
-}  // namespace gtoint::engine::rys
+}  // namespace libaoint::engine::rys

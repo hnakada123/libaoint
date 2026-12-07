@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gtoint — (d_xx p_x|p_x s) をジェネレータの形へ：省略なしの組み替え</title>
+<title>libaoint — (d_xx p_x|p_x s) をジェネレータの形へ：省略なしの組み替え</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -112,7 +112,7 @@
 
 <nav class="topnav">
   <div class="wrap">
-    <a class="back" href="index.html">gtoint ドキュメント</a>
+    <a class="back" href="index.html">libaoint ドキュメント</a>
     <span class="sep">/</span>
     <a class="back" href="phmd_method.html">二電子積分（ERI）：PH+MD</a>
     <span class="sep">/</span>
@@ -128,7 +128,7 @@
     <h1>同じ 8 項を、<em>ジェネレータの形</em>に組み替える</h1>
     <p class="lede">
       <a href="dpps_example.html">(dp|ps) 計算例</a>の B-5 で計算した成分 (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) を出発点に、
-      <strong>値を 1 ビットも変えない式変形だけ</strong>で、gtoint の生成カーネルが実行している
+      <strong>値を 1 ビットも変えない式変形だけ</strong>で、libaoint の生成カーネルが実行している
       「h × ket 多項式」の形まで持っていきます。途中の式・数値を一切省略しません。
     </p>
     <div class="eri-hero">梯子の形（人間が理解する形）&nbsp; ⟶ 展開 ⟶ 仕分け ⟶ &nbsp;h の形（機械が実行する形）
@@ -150,7 +150,7 @@
       <div class="tbl-scroll"><table>
         <thead><tr><th></th><th>書き方 1：梯子の形</th><th class="kx">書き方 2：<span class="kx">h</span> の形</th></tr></thead>
         <tbody>
-          <tr><td class="role"><b>誰の形か</b></td><td class="role">教科書・論文の形。<a href="dpps_example.html">(dp|ps) 計算例</a>の B-5 でやった方法</td><td class="role">gtoint の<strong>生成カーネル</strong>（<code>src/engine/generated/md_d_kern_ph_L4.cpp</code> など）が実際に実行している形</td></tr>
+          <tr><td class="role"><b>誰の形か</b></td><td class="role">教科書・論文の形。<a href="dpps_example.html">(dp|ps) 計算例</a>の B-5 でやった方法</td><td class="role">libaoint の<strong>生成カーネル</strong>（<code>src/engine/generated/md_d_kern_ph_L4.cpp</code> など）が実際に実行している形</td></tr>
           <tr><td class="role"><b>手順</b></td><td class="role">E 係数と R 積分を<strong>漸化式で数値として</strong>作り、8 項を掛けて足す</td><td class="role">あらかじめ用意された「h × ket 多項式」という<strong>5 本の積</strong>を足すだけ（その 5 本の正体は <a href="#five-pairs">STEP 5b</a> で導出。「あらかじめ用意」の意味は <a href="#baked-in">STEP 7c</a>：式の形が生成時に C++ へ焼き込み済み、ということ）</td></tr>
           <tr><td class="role"><b>見た目</b></td><td class="role">E<sup>21</sup><sub>1</sub> = 0.0309…、R<sub>200</sub> = −0.1688… のような表</td><td class="role"><code>h3 += s10*b0;</code> のような謎めいたコード</td></tr>
         </tbody>
@@ -162,7 +162,7 @@
   <div class="calc">
     <div class="calc-head"><span class="calc-num">なぜ</span><h3>教科書とコードの間の「失われた環」を埋めるため</h3></div>
     <div class="calc-body">
-      <p>二電子積分は分子軌道計算で最も回数の多い計算なので、gtoint の PH+MD カーネルは<strong>実行時に漸化式を一切回さない</strong>設計を採っています。漸化式はコード生成の段階（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a>）で展開し尽くし、結果だけを C++ に焼き込む —— これが速さの土台です。</p>
+      <p>二電子積分は分子軌道計算で最も回数の多い計算なので、libaoint の PH+MD カーネルは<strong>実行時に漸化式を一切回さない</strong>設計を採っています。漸化式はコード生成の段階（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a>）で展開し尽くし、結果だけを C++ に焼き込む —— これが速さの土台です。</p>
       <p>ところが、その生成されたソースを開くと：</p>
       <div class="codebox">double h3 = 0.0;  <span class="c">// (m=1, j=0, sigma_b*sigma_b)</span>
 ...
@@ -501,7 +501,7 @@ result_rotated[0] += -3.0 * h17 * k8 - h46 * k31 + (-3.0 * h3 - 3.0 * h18) * (si
   <div class="calc" id="baked-in">
     <div class="calc-head"><span class="calc-num">7c</span><h3>得 その3：これがそのまま生成コードになっている</h3></div>
     <div class="calc-body">
-      <p>gtoint の実カーネル <code>compute_eri_2110_ph</code>（<a href="../../src/engine/generated/md_d_kern_ph_L4.cpp"><code>src/engine/generated/md_d_kern_ph_L4.cpp</code></a>）は、このページの手順の<strong>最終結果だけ</strong>を C++ に焼き込んだものです。冒頭にはこう書かれています：</p>
+      <p>libaoint の実カーネル <code>compute_eri_2110_ph</code>（<a href="../../src/engine/generated/md_d_kern_ph_L4.cpp"><code>src/engine/generated/md_d_kern_ph_L4.cpp</code></a>）は、このページの手順の<strong>最終結果だけ</strong>を C++ に焼き込んだものです。冒頭にはこう書かれています：</p>
       <div class="codebox">double h0 = 0.0;  <span class="c">// (m=0, j=0, PBz*sigma_b)</span>
 double h1 = 0.0;  <span class="c">// (m=0, j=0, PAz*sigma_b)</span>
 double h3 = 0.0;  <span class="c">// (m=1, j=0, sigma_b*sigma_b)   ← このページの h₁ に当たる</span>
@@ -551,7 +551,7 @@ double h11 = 0.0; <span class="c">// (m=1, j=1, sigma_b*sigma_b)   ← PQz が�
   <div class="calc">
     <div class="calc-body">
       <p style="margin:0 0 8px">本ページの数値はすべて実際に計算・照合したものです。STEP 0〜6 の数値（E/R の式展開、8 単項式・5 グループ、scale）は <a href="../../tools/doc_examples/dpps_reorder_check.py"><code>tools/doc_examples/dpps_reorder_check.py</code></a> が、ジェネレータの表（<code>build_accumulator_table</code>）で 54 成分すべてを組んで梯子順と照合し、h の個数 51・のべ参照 444 を数えるのは <a href="../../tools/doc_examples/dpps_generator_order.py"><code>tools/doc_examples/dpps_generator_order.py</code></a> が出力します（どちらも同じディレクトリの <a href="../../tools/doc_examples/dpps.py"><code>dpps.py</code></a>、つまり (dp|ps) 計算例の計算本体を読み込みます）。h キーの一致検証は、ジェネレータの導出コード <a href="../../tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a> の <code>build_accumulator_table</code> と、実カーネル <a href="../../src/engine/generated/md_d_kern_ph_L4.cpp"><code>src/engine/generated/md_d_kern_ph_L4.cpp</code></a> の宣言コメントの突き合わせによります。</p>
-      <p style="margin:0" class="ref">アルゴリズムの出典は <a href="#ref-phmd">Ishimura–Nagase（2008）[1]</a>、ループ構造は同論文の Fig. 2 を参照。cross-component CSE は論文にはない、gtoint のカーネルジェネレータ（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a>）独自の構造です。論文の内容だけをまとめたノートは <a href="../clean_room/phmd_paper_notes.md">phmd_paper_notes.md</a> にあります。</p>
+      <p style="margin:0" class="ref">アルゴリズムの出典は <a href="#ref-phmd">Ishimura–Nagase（2008）[1]</a>、ループ構造は同論文の Fig. 2 を参照。cross-component CSE は論文にはない、libaoint のカーネルジェネレータ（<a href="../../tools/gen_eri_kernels.py"><code>tools/gen_eri_kernels.py</code></a>）独自の構造です。論文の内容だけをまとめたノートは <a href="../clean_room/phmd_paper_notes.md">phmd_paper_notes.md</a> にあります。</p>
     </div>
   </div>
 
@@ -569,10 +569,10 @@ double h11 = 0.0; <span class="c">// (m=1, j=1, sigma_b*sigma_b)   ← PQz が�
 
 <footer>
   <div class="wrap">
-    gtoint — (d<sub>xx</sub> p<sub>x</sub>|p<sub>x</sub> s) をジェネレータの形へ：省略なしの組み替え ·
+    libaoint — (d<sub>xx</sub> p<sub>x</sub>|p<sub>x</sub> s) をジェネレータの形へ：省略なしの組み替え ·
     <a href="dpps_example.html">(dp|ps) 計算例</a> ·
     <a href="phmd_method.html">二電子積分（ERI）：PH+MD</a> ·
-    <a href="index.html">gtoint ドキュメント</a>
+    <a href="index.html">libaoint ドキュメント</a>
   </div>
 </footer>
 

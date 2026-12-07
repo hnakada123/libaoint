@@ -824,7 +824,7 @@ void check_two_body_kernels()
         expect(Operator::yukawa == Operator::stg_x_coulomb, "yukawa is stg_x_coulomb");
         // Operator::r12: with exponent 1 for all four functions, where
         // rho = p q / (p + q) = 1.  (libint2 2.13.1 returns rho times the
-        // integral; gtoint returns the integral, 2 / sqrt(pi rho).)
+        // integral; libaoint returns the integral, 2 / sqrt(pi rho).)
         const auto s1 = s_shell(1.0, {{0, 0, 0}});
         Engine r12(Operator::r12, 1, 0);
         expect(close(r12.compute(s1, s1, s1, s1)[0][0], 2.0 / std::sqrt(kPi), 1e-11),

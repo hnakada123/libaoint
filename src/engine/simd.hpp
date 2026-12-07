@@ -12,7 +12,7 @@
 //     vector types in templates and enabling AVX2 on MSVC `/arch:AVX2`.
 //   * ARM64 NEON (`__aarch64__` / `_M_ARM64`): pair of `float64x2_t`.
 //   * Portable scalar fallback (`double v[4]`): used on all other targets or
-//     when `GTOINT_FORCE_PORTABLE_SIMD` is defined.
+//     when `LIBAOINT_FORCE_PORTABLE_SIMD` is defined.
 
 #include <cmath>
 #include <cstddef>
@@ -20,22 +20,22 @@
 
 #if defined(__AVX__)
 #include <immintrin.h>
-#define GTOINT_HAVE_AVX 1
+#define LIBAOINT_HAVE_AVX 1
 #endif
 
 // GCC/Clang set __FMA__ only with -mfma; MSVC enables FMA with /arch:AVX2
 // without defining __FMA__.
 #if defined(__FMA__) || (defined(_MSC_VER) && defined(__AVX2__))
-#define GTOINT_HAVE_FMA 1
+#define LIBAOINT_HAVE_FMA 1
 #endif
 
-#if defined(GTOINT_HAVE_AVX) && !defined(GTOINT_FORCE_PORTABLE_SIMD)
-#define GTOINT_SIMD_AVX 1
-#elif (defined(__aarch64__) || defined(_M_ARM64)) && !defined(GTOINT_FORCE_PORTABLE_SIMD)
+#if defined(LIBAOINT_HAVE_AVX) && !defined(LIBAOINT_FORCE_PORTABLE_SIMD)
+#define LIBAOINT_SIMD_AVX 1
+#elif (defined(__aarch64__) || defined(_M_ARM64)) && !defined(LIBAOINT_FORCE_PORTABLE_SIMD)
 #include <arm_neon.h>
-#define GTOINT_SIMD_NEON 1
+#define LIBAOINT_SIMD_NEON 1
 #else
-#define GTOINT_SIMD_SCALAR 1
+#define LIBAOINT_SIMD_SCALAR 1
 #endif
 
 #ifndef PHMD_NOINLINE
@@ -48,30 +48,30 @@
 #endif
 #endif
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
-#if defined(GTOINT_HAVE_AVX)
-inline __m256d gtoint_mm256_fmadd_pd(__m256d a, __m256d b, __m256d c) noexcept
+#if defined(LIBAOINT_HAVE_AVX)
+inline __m256d libaoint_mm256_fmadd_pd(__m256d a, __m256d b, __m256d c) noexcept
 {
-#if defined(GTOINT_HAVE_FMA)
+#if defined(LIBAOINT_HAVE_FMA)
     return _mm256_fmadd_pd(a, b, c);
 #else
     return _mm256_add_pd(_mm256_mul_pd(a, b), c);
 #endif
 }
 
-inline __m256d gtoint_mm256_fmsub_pd(__m256d a, __m256d b, __m256d c) noexcept
+inline __m256d libaoint_mm256_fmsub_pd(__m256d a, __m256d b, __m256d c) noexcept
 {
-#if defined(GTOINT_HAVE_FMA)
+#if defined(LIBAOINT_HAVE_FMA)
     return _mm256_fmsub_pd(a, b, c);
 #else
     return _mm256_sub_pd(_mm256_mul_pd(a, b), c);
 #endif
 }
 
-inline __m256d gtoint_mm256_fnmadd_pd(__m256d a, __m256d b, __m256d c) noexcept
+inline __m256d libaoint_mm256_fnmadd_pd(__m256d a, __m256d b, __m256d c) noexcept
 {
-#if defined(GTOINT_HAVE_FMA)
+#if defined(LIBAOINT_HAVE_FMA)
     return _mm256_fnmadd_pd(a, b, c);
 #else
     return _mm256_sub_pd(c, _mm256_mul_pd(a, b));
@@ -83,7 +83,7 @@ struct alignas(32) Vec4d {
     using value_type = double;
     static constexpr std::size_t size() noexcept { return 4; }
 
-#if defined(GTOINT_SIMD_AVX)
+#if defined(LIBAOINT_SIMD_AVX)
     __m256d v;
 
     Vec4d() = default;
@@ -120,7 +120,7 @@ struct alignas(32) Vec4d {
     friend Vec4d operator*(Vec4d a, Vec4d b) noexcept { return from_raw(_mm256_mul_pd(a.v, b.v)); }
     friend Vec4d operator/(Vec4d a, Vec4d b) noexcept { return from_raw(_mm256_div_pd(a.v, b.v)); }
 
-#elif defined(GTOINT_SIMD_NEON)
+#elif defined(LIBAOINT_SIMD_NEON)
     float64x2_t lo;
     float64x2_t hi;
 
@@ -260,10 +260,10 @@ static_assert(std::is_trivially_copyable_v<Vec4d>);
 static_assert(std::is_trivially_default_constructible_v<Vec4d>);
 static_assert(std::is_trivially_destructible_v<Vec4d>);
 
-#if defined(GTOINT_HAVE_AVX)
+#if defined(LIBAOINT_HAVE_AVX)
 inline __m256d to_m256d(Vec4d x) noexcept
 {
-#if defined(GTOINT_SIMD_AVX)
+#if defined(LIBAOINT_SIMD_AVX)
     return x.raw();
 #else
     alignas(32) double lanes[4];
@@ -274,7 +274,7 @@ inline __m256d to_m256d(Vec4d x) noexcept
 
 inline Vec4d from_m256d(__m256d x) noexcept
 {
-#if defined(GTOINT_SIMD_AVX)
+#if defined(LIBAOINT_SIMD_AVX)
     return Vec4d::from_raw(x);
 #else
     alignas(32) double lanes[4];
@@ -286,9 +286,9 @@ inline Vec4d from_m256d(__m256d x) noexcept
 
 inline Vec4d vec4_fmadd(Vec4d a, Vec4d b, Vec4d c) noexcept
 {
-#if defined(GTOINT_SIMD_AVX)
-    return Vec4d::from_raw(gtoint_mm256_fmadd_pd(a.v, b.v, c.v));
-#elif defined(GTOINT_SIMD_NEON)
+#if defined(LIBAOINT_SIMD_AVX)
+    return Vec4d::from_raw(libaoint_mm256_fmadd_pd(a.v, b.v, c.v));
+#elif defined(LIBAOINT_SIMD_NEON)
     return Vec4d::from_neon(vfmaq_f64(c.lo, a.lo, b.lo), vfmaq_f64(c.hi, a.hi, b.hi));
 #else
     return a * b + c;
@@ -297,9 +297,9 @@ inline Vec4d vec4_fmadd(Vec4d a, Vec4d b, Vec4d c) noexcept
 
 inline Vec4d vec4_fmsub(Vec4d a, Vec4d b, Vec4d c) noexcept
 {
-#if defined(GTOINT_SIMD_AVX)
-    return Vec4d::from_raw(gtoint_mm256_fmsub_pd(a.v, b.v, c.v));
-#elif defined(GTOINT_SIMD_NEON)
+#if defined(LIBAOINT_SIMD_AVX)
+    return Vec4d::from_raw(libaoint_mm256_fmsub_pd(a.v, b.v, c.v));
+#elif defined(LIBAOINT_SIMD_NEON)
     return Vec4d::from_neon(vfmaq_f64(vnegq_f64(c.lo), a.lo, b.lo),
                             vfmaq_f64(vnegq_f64(c.hi), a.hi, b.hi));
 #else
@@ -309,9 +309,9 @@ inline Vec4d vec4_fmsub(Vec4d a, Vec4d b, Vec4d c) noexcept
 
 inline Vec4d vec4_fnmadd(Vec4d a, Vec4d b, Vec4d c) noexcept
 {
-#if defined(GTOINT_SIMD_AVX)
-    return Vec4d::from_raw(gtoint_mm256_fnmadd_pd(a.v, b.v, c.v));
-#elif defined(GTOINT_SIMD_NEON)
+#if defined(LIBAOINT_SIMD_AVX)
+    return Vec4d::from_raw(libaoint_mm256_fnmadd_pd(a.v, b.v, c.v));
+#elif defined(LIBAOINT_SIMD_NEON)
     return Vec4d::from_neon(vfmsq_f64(c.lo, a.lo, b.lo), vfmsq_f64(c.hi, a.hi, b.hi));
 #else
     return c - a * b;
@@ -320,9 +320,9 @@ inline Vec4d vec4_fnmadd(Vec4d a, Vec4d b, Vec4d c) noexcept
 
 inline Vec4d vec4_sqrt(Vec4d x) noexcept
 {
-#if defined(GTOINT_SIMD_AVX)
+#if defined(LIBAOINT_SIMD_AVX)
     return Vec4d::from_raw(_mm256_sqrt_pd(x.v));
-#elif defined(GTOINT_SIMD_NEON)
+#elif defined(LIBAOINT_SIMD_NEON)
     return Vec4d::from_neon(vsqrtq_f64(x.lo), vsqrtq_f64(x.hi));
 #else
     return Vec4d::make(std::sqrt(x.v[0]), std::sqrt(x.v[1]),
@@ -333,11 +333,11 @@ inline Vec4d vec4_sqrt(Vec4d x) noexcept
 // Horizontal sum in deterministic pairwise order: (v0 + v1) + (v2 + v3).
 inline double hsum(Vec4d x) noexcept
 {
-#if defined(GTOINT_SIMD_AVX)
+#if defined(LIBAOINT_SIMD_AVX)
     const __m256d s = _mm256_hadd_pd(x.v, x.v);
     const __m128d sum = _mm_add_sd(_mm256_castpd256_pd128(s), _mm256_extractf128_pd(s, 1));
     return _mm_cvtsd_f64(sum);
-#elif defined(GTOINT_SIMD_NEON)
+#elif defined(LIBAOINT_SIMD_NEON)
     return vaddvq_f64(x.lo) + vaddvq_f64(x.hi);
 #else
     return (x.v[0] + x.v[1]) + (x.v[2] + x.v[3]);
@@ -347,13 +347,13 @@ inline double hsum(Vec4d x) noexcept
 // Compute {hsum(v0), hsum(v1), hsum(v2), hsum(v3)} in one 4-way reduction.
 inline Vec4d hsum4(Vec4d v0, Vec4d v1, Vec4d v2, Vec4d v3) noexcept
 {
-#if defined(GTOINT_SIMD_AVX)
+#if defined(LIBAOINT_SIMD_AVX)
     const __m256d s01 = _mm256_hadd_pd(v0.v, v1.v);
     const __m256d s23 = _mm256_hadd_pd(v2.v, v3.v);
     const __m256d lo = _mm256_permute2f128_pd(s01, s23, 0x20);
     const __m256d hi = _mm256_permute2f128_pd(s01, s23, 0x31);
     return Vec4d::from_raw(_mm256_add_pd(lo, hi));
-#elif defined(GTOINT_SIMD_NEON)
+#elif defined(LIBAOINT_SIMD_NEON)
     const float64x2_t s01 = vaddq_f64(vpaddq_f64(v0.lo, v1.lo), vpaddq_f64(v0.hi, v1.hi));
     const float64x2_t s23 = vaddq_f64(vpaddq_f64(v2.lo, v3.lo), vpaddq_f64(v2.hi, v3.hi));
     return Vec4d::from_neon(s01, s23);
@@ -426,4 +426,4 @@ inline void hsum_phmd_to_scalar_add(
     hsum_vec4_to_scalar_add(src, n, idx_map, dst);
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

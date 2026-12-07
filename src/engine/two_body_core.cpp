@@ -32,7 +32,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -186,28 +186,28 @@ inline double fast_erfcx_scalar(double x) noexcept
 
 inline Vec4d fast_exp_vec4(Vec4d x_hi_v, Vec4d x_lo_v = Vec4d(0.0)) noexcept
 {
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     const __m256d x_hi = x_hi_v.raw();
     const __m256d x_lo = x_lo_v.raw();
     const __m256d x_clamped = _mm256_max_pd(x_hi, _mm256_set1_pd(-745.2));
     const __m256d n_d = _mm256_round_pd(
         _mm256_mul_pd(x_clamped, _mm256_set1_pd(kInvLn2)),
         _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    __m256d r = _mm256_add_pd(gtoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kLn2HiS), x_clamped), x_lo);
-    r = gtoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kLn2LoS), r);
+    __m256d r = _mm256_add_pd(libaoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kLn2HiS), x_clamped), x_lo);
+    r = libaoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kLn2LoS), r);
 
     __m256d p = _mm256_set1_pd(kExpPoly[11]);
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[10]));
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[9]));
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[8]));
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[7]));
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[6]));
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[5]));
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[4]));
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[3]));
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[2]));
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[1]));
-    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[0]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[10]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[9]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[8]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[7]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[6]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[5]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[4]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[3]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[2]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[1]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[0]));
 
     const __m128i n_i32 = _mm256_cvttpd_epi32(n_d);
     const __m256i n_i64 = _mm256_cvtepi32_epi64(n_i32);
@@ -230,7 +230,7 @@ inline Vec4d fast_exp_vec4(Vec4d x_hi_v, Vec4d x_lo_v = Vec4d(0.0)) noexcept
 #endif
 }
 
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX) && defined(GTOINT_HAVE_FMA)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
 inline Vec4d fast_erfcx_vec4(Vec4d x_v) noexcept
 {
     const __m256d xv = x_v.raw();
@@ -263,27 +263,27 @@ inline Vec4d fast_erfcx_vec4(Vec4d x_v) noexcept
         load_pair(p0, p1, p2, p3, 2, c2, c3);
         load_pair(p0, p1, p2, p3, 0, c0, c1);
 
-        __m256d s = gtoint_mm256_fmadd_pd(c7, u, c6);
-        s = gtoint_mm256_fmadd_pd(s, u, c5);
-        s = gtoint_mm256_fmadd_pd(s, u, c4);
-        s = gtoint_mm256_fmadd_pd(s, u, c3);
-        s = gtoint_mm256_fmadd_pd(s, u, c2);
-        s = gtoint_mm256_fmadd_pd(s, u, c1);
-        return Vec4d::from_raw(gtoint_mm256_fmadd_pd(s, u, c0));
+        __m256d s = libaoint_mm256_fmadd_pd(c7, u, c6);
+        s = libaoint_mm256_fmadd_pd(s, u, c5);
+        s = libaoint_mm256_fmadd_pd(s, u, c4);
+        s = libaoint_mm256_fmadd_pd(s, u, c3);
+        s = libaoint_mm256_fmadd_pd(s, u, c2);
+        s = libaoint_mm256_fmadd_pd(s, u, c1);
+        return Vec4d::from_raw(libaoint_mm256_fmadd_pd(s, u, c0));
     }
     if (_mm256_movemask_pd(_mm256_cmp_pd(xv, _mm256_set1_pd(8.0), _CMP_GE_OQ)) == 0xF) {
         const __m256d inv_x = _mm256_div_pd(_mm256_set1_pd(1.0), xv);
         const __m256d t = _mm256_mul_pd(_mm256_set1_pd(8.0), inv_x);
         const __m256d z = _mm256_mul_pd(t, t);
         __m256d s = _mm256_set1_pd(kErfcxAsymp[8]);
-        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[7]));
-        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[6]));
-        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[5]));
-        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[4]));
-        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[3]));
-        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[2]));
-        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[1]));
-        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[0]));
+        s = libaoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[7]));
+        s = libaoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[6]));
+        s = libaoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[5]));
+        s = libaoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[4]));
+        s = libaoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[3]));
+        s = libaoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[2]));
+        s = libaoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[1]));
+        s = libaoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[0]));
         return Vec4d::from_raw(_mm256_mul_pd(s, inv_x));
     }
     alignas(32) double xl[4], yl[4];
@@ -536,7 +536,7 @@ void yukawa_core_integrals_unchecked(double T, double U, int mmax, double* G)
     }
 }
 
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX) && defined(GTOINT_HAVE_FMA)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
 // 4-lane AVX2+FMA fast path for mmax <= 20; falls back per-lane to the unified
 // scalar evaluator when any lane needs quadrature, T == 0, or T > 30.
 inline void yukawa_core_integrals_simd4(
@@ -655,7 +655,7 @@ CoreScratch& core_scratch()
 void boys_core_integrals(double T, int mmax, double* F)
 {
     if (!(T >= 0.0) || mmax < 0) {
-        throw std::invalid_argument("gtoint: the Boys function needs T >= 0 and m >= 0");
+        throw std::invalid_argument("libaoint: the Boys function needs T >= 0 and m >= 0");
     }
     if (mmax <= kBoysMaxM) {
         boys_func_exact_scalar(T, mmax, F);
@@ -691,7 +691,7 @@ void yukawa_core_integrals(double T, double U, int mmax, double* G)
 {
     if (!(T >= 0.0) || !(U > 0.0) || mmax < -1) {
         throw std::invalid_argument(
-            "gtoint: the Yukawa core integrals need T >= 0, U > 0 and m >= -1");
+            "libaoint: the Yukawa core integrals need T >= 0, U > 0 and m >= -1");
     }
     yukawa_core_integrals_unchecked(T, U, mmax, G);
 }
@@ -820,7 +820,7 @@ void kernel_core_integrals_phmd4(
     const TwoBodyKernel& kernel, Vec4d rho_v, Vec4d T_v, int nmax,
     Vec4d* __restrict__ F_out)
 {
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX) && defined(GTOINT_HAVE_FMA)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
     if (nmax <= 20 && kernel.terms.size() == 1) [[likely]] {
         const KernelTerm& term = kernel.terms[0];
         const double param = term.param;
@@ -868,4 +868,4 @@ void kernel_core_integrals_phmd4(
     }
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

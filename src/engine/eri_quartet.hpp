@@ -4,7 +4,7 @@
 //
 // All routines here work in the engine's internal shell conventions:
 //   * md_eri::Shell coefficients already include the primitive x^l
-//     normalization N(alpha, l, 0, 0) (matching gtoint::Shell's storage).
+//     normalization N(alpha, l, 0, 0) (matching libaoint::Shell's storage).
 //   * Outputs are written in row-major (a, b, c, d) order using each shell's
 //     requested `ShellAxisMode` (uniform Cartesian, libint2 x^l Cartesian, or
 //     standard/Gaussian solid harmonics), scaled by `config.prescale`.
@@ -19,7 +19,7 @@
 
 #include <array>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Evaluate (ab|cd) in the per-shell representations specified by
 // `config.axis_modes` scaled by `config.prescale`.
@@ -50,4 +50,4 @@ void compute_quartet_deriv2(
     unsigned center_mask,
     const std::array<double*, 144>& out);
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

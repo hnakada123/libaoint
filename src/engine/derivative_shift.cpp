@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -180,4 +180,4 @@ void make_derivative_shifted_shell(
     throw std::invalid_argument("derivative shift order must be 1 or 2");
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

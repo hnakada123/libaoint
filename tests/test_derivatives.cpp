@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Self-consistency checks of gtoint that need no other library:
+// Self-consistency checks of libaoint that need no other library:
 //   * first derivatives vs central finite differences of the integrals,
 //   * second derivatives vs central finite differences of first derivatives,
-//   * translational invariance of first and second derivatives (gtoint
+//   * translational invariance of first and second derivatives (libaoint
 //     itself obtains one centre's derivatives from invariance, so this
 //     mainly checks the assembly of the shell sets; the values of every
 //     centre are checked independently against finite differences here and
 //     against the quad-precision reference / libint2 in the other tests),
 //   * permutational symmetry (ab|cd) = (ba|cd) = (cd|ab), including the
-//     relabelling of derivative shell sets, up to gtoint's limits, and
+//     relabelling of derivative shell sets, up to libaoint's limits, and
 //     (ab|cd) = (ba|dc) for quartets where the Rys path once lost digits,
 //   * 3-centre xs_xx vs xx_xs,
 //   * the two-body operators other than 1/r12 (Gaussian geminals, Slater,
@@ -23,7 +23,7 @@
 //     finite differences with respect to the shell centres and the positions
 //     of the point charges, translational invariance, the symmetry
 //     (a|O|b) = (b|O|a), and the nuclear operator as the sum of its charges.
-// Tolerances follow gtoint's measured accuracy (~1e-12 up to g shells,
+// Tolerances follow libaoint's measured accuracy (~1e-12 up to g shells,
 // ~1e-10 when h/i shells are involved) and the O(h^2) finite-difference
 // truncation error.
 
@@ -36,21 +36,21 @@
 #include <string>
 #include <vector>
 
-using gtoint_test::Stats;
+using libaoint_test::Stats;
 
 namespace {
 
-std::size_t nfunc(const gtoint::Shell& s) { return s.size(); }
+std::size_t nfunc(const libaoint::Shell& s) { return s.size(); }
 
-std::size_t set_size(const std::array<gtoint::Shell, 4>& q)
+std::size_t set_size(const std::array<libaoint::Shell, 4>& q)
 {
     return nfunc(q[0]) * nfunc(q[1]) * nfunc(q[2]) * nfunc(q[3]);
 }
 
 // copy of all shell sets of one compute call
-std::vector<std::vector<double>> run(gtoint::Engine& e, const std::array<gtoint::Shell, 4>& q)
+std::vector<std::vector<double>> run(libaoint::Engine& e, const std::array<libaoint::Shell, 4>& q)
 {
-    return gtoint_test::copy_sets(e.compute(q[0], q[1], q[2], q[3]), set_size(q));
+    return libaoint_test::copy_sets(e.compute(q[0], q[1], q[2], q[3]), set_size(q));
 }
 
 // upper-triangle index of (P, Q), P <= Q, over n coordinates
@@ -67,13 +67,13 @@ double block_max(const std::vector<double>& v)
     return m;
 }
 
-std::array<gtoint::Shell, 4> random_quartet(std::mt19937& rng, std::array<int, 4> l)
+std::array<libaoint::Shell, 4> random_quartet(std::mt19937& rng, std::array<int, 4> l)
 {
     std::bernoulli_distribution coin(0.5);
-    std::array<gtoint::Shell, 4> q;
+    std::array<libaoint::Shell, 4> q;
     for (std::size_t p = 0; p < 4; ++p) {
-        q[p] = gtoint_test::make_gtoint_shell(
-            gtoint_test::random_shell(rng, l[p], l[p] >= 2 && coin(rng), 2));
+        q[p] = libaoint_test::make_libaoint_shell(
+            libaoint_test::random_shell(rng, l[p], l[p] >= 2 && coin(rng), 2));
     }
     return q;
 }
@@ -81,9 +81,9 @@ std::array<gtoint::Shell, 4> random_quartet(std::mt19937& rng, std::array<int, 4
 void finite_difference_tests(std::mt19937& rng, int lmax1, int lmax2, Stats& fd1, Stats& fd2)
 {
     const double h = 1e-4;
-    gtoint::Engine e0(gtoint::Operator::coulomb, 3, lmax1, 0);
-    gtoint::Engine e1(gtoint::Operator::coulomb, 3, lmax1, 1);
-    gtoint::Engine e2(gtoint::Operator::coulomb, 3, lmax2, 2);
+    libaoint::Engine e0(libaoint::Operator::coulomb, 3, lmax1, 0);
+    libaoint::Engine e1(libaoint::Operator::coulomb, 3, lmax1, 1);
+    libaoint::Engine e2(libaoint::Operator::coulomb, 3, lmax2, 2);
     std::uniform_int_distribution<int> ul1(0, lmax1), ul2(0, lmax2);
     for (int trial = 0; trial < 40; ++trial) {
         // first derivatives
@@ -111,7 +111,7 @@ void finite_difference_tests(std::mt19937& rng, int lmax1, int lmax2, Stats& fd1
         {
             auto q = random_quartet(rng, {ul2(rng), ul2(rng), ul2(rng), ul2(rng)});
             const auto d2 = run(e2, q);
-            gtoint::Engine e1b(gtoint::Operator::coulomb, 3, lmax2, 1);
+            libaoint::Engine e1b(libaoint::Operator::coulomb, 3, lmax2, 1);
             for (int P = 0; P < 12; ++P) {
                 auto qp = q, qm = q;
                 qp[static_cast<std::size_t>(P / 3)].O[static_cast<std::size_t>(P % 3)] += h;
@@ -136,8 +136,8 @@ void finite_difference_tests(std::mt19937& rng, int lmax1, int lmax2, Stats& fd1
 
 void invariance_tests(std::mt19937& rng, Stats& t1, Stats& t2)
 {
-    gtoint::Engine e1(gtoint::Operator::coulomb, 3, 5, 1);
-    gtoint::Engine e2(gtoint::Operator::coulomb, 3, 4, 2);
+    libaoint::Engine e1(libaoint::Operator::coulomb, 3, 5, 1);
+    libaoint::Engine e2(libaoint::Operator::coulomb, 3, 4, 2);
     std::uniform_int_distribution<int> ul1(0, 5), ul2(0, 4);
     for (int trial = 0; trial < 60; ++trial) {
         auto q = random_quartet(rng, {ul1(rng), ul1(rng), ul1(rng), ul1(rng)});
@@ -170,12 +170,12 @@ void invariance_tests(std::mt19937& rng, Stats& t1, Stats& t2)
 // Compares the shell sets of quartet q with those of the permuted quartet;
 // perm[k] = original position now at position k.  Tolerance: tol * max(1,
 // max|shell set|).
-void check_permutation(gtoint::Engine& e, const std::array<gtoint::Shell, 4>& q,
+void check_permutation(libaoint::Engine& e, const std::array<libaoint::Shell, 4>& q,
                        const std::array<int, 4>& perm, int deriv, double tol, Stats& st)
 {
     const auto ref = run(e, q);
     std::array<std::size_t, 4> n{nfunc(q[0]), nfunc(q[1]), nfunc(q[2]), nfunc(q[3])};
-    std::array<gtoint::Shell, 4> qp;
+    std::array<libaoint::Shell, 4> qp;
     for (std::size_t k = 0; k < 4; ++k) qp[k] = q[static_cast<std::size_t>(perm[k])];
     const auto got = run(e, qp);
     std::array<std::size_t, 4> np{};
@@ -218,7 +218,7 @@ void check_permutation(gtoint::Engine& e, const std::array<gtoint::Shell, 4>& q,
 
 void permutation_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
 {
-    gtoint::Engine e(gtoint::Operator::coulomb, 3, lmax, deriv);
+    libaoint::Engine e(libaoint::Operator::coulomb, 3, lmax, deriv);
     std::uniform_int_distribution<int> ul(0, lmax);
     const std::array<std::array<int, 4>, 3> perms{{{1, 0, 2, 3}, {0, 1, 3, 2}, {2, 3, 0, 1}}};
     for (int trial = 0; trial < 30; ++trial) {
@@ -236,7 +236,7 @@ void permutation_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
 // still go either way).
 void rys_pair_order_tests(Stats& st)
 {
-    using gtoint_test::ShellSpec;
+    using libaoint_test::ShellSpec;
     struct Case {
         int deriv;
         std::array<ShellSpec, 4> q;
@@ -284,12 +284,12 @@ void rys_pair_order_tests(Stats& st)
     };
     for (const auto& c : cases) {
         int lmax = 0;
-        std::array<gtoint::Shell, 4> q;
+        std::array<libaoint::Shell, 4> q;
         for (std::size_t p = 0; p < 4; ++p) {
-            q[p] = gtoint_test::make_gtoint_shell(c.q[p]);
+            q[p] = libaoint_test::make_libaoint_shell(c.q[p]);
             lmax = std::max(lmax, c.q[p].l);
         }
-        gtoint::Engine e(gtoint::Operator::coulomb, 3, lmax, c.deriv);
+        libaoint::Engine e(libaoint::Operator::coulomb, 3, lmax, c.deriv);
         check_permutation(e, q, {1, 0, 3, 2}, c.deriv, 1e-10, st);
     }
 }
@@ -299,13 +299,13 @@ void rys_pair_order_tests(Stats& st)
 void three_centre_tests(std::mt19937& rng, Stats& st, bool fitting_limit = false)
 {
     for (int deriv = 0; deriv <= 2; ++deriv) {
-        const int lmax = fitting_limit ? gtoint::max_am_fitting(deriv) : 4;
-        gtoint::Engine ex(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
-                          gtoint::default_params(gtoint::Operator::coulomb),
-                          gtoint::BraKet::xs_xx);
-        gtoint::Engine ey(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
-                          gtoint::default_params(gtoint::Operator::coulomb),
-                          gtoint::BraKet::xx_xs);
+        const int lmax = fitting_limit ? libaoint::max_am_fitting(deriv) : 4;
+        libaoint::Engine ex(libaoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
+                          libaoint::default_params(libaoint::Operator::coulomb),
+                          libaoint::BraKet::xs_xx);
+        libaoint::Engine ey(libaoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
+                          libaoint::default_params(libaoint::Operator::coulomb),
+                          libaoint::BraKet::xx_xs);
         std::uniform_int_distribution<int> ul(0, fitting_limit ? 2 : 4);
         for (int trial = 0; trial < (fitting_limit ? 4 : 20); ++trial) {
             auto q = random_quartet(rng, {fitting_limit ? lmax : ul(rng), ul(rng), ul(rng), 0});
@@ -314,8 +314,8 @@ void three_centre_tests(std::mt19937& rng, Stats& st, bool fitting_limit = false
             const auto& B = q[2];
             const std::size_t n = X.size() * A.size() * B.size();
             // (X|AB): centres X, A, B;  (AB|X): centres A, B, X
-            const auto vx = gtoint_test::copy_sets(ex.compute(X, A, B), n);
-            const auto ry = gtoint_test::copy_sets(ey.compute(A, B, X), n);
+            const auto vx = libaoint_test::copy_sets(ex.compute(X, A, B), n);
+            const auto ry = libaoint_test::copy_sets(ey.compute(A, B, X), n);
             // coordinate maps: xs_xx centre order (X, A, B); xx_xs (A, B, X)
             const std::array<int, 3> pos_in_y{2, 0, 1};
             for (std::size_t t = 0; t < vx.size(); ++t) {
@@ -354,10 +354,10 @@ void three_centre_tests(std::mt19937& rng, Stats& st, bool fitting_limit = false
 // the shells that are not unit shells, in the order of the derivative sets.
 // ---------------------------------------------------------------------------
 
-using EngineFactory = std::function<gtoint::Engine(int deriv)>;
+using EngineFactory = std::function<libaoint::Engine(int deriv)>;
 
-std::vector<std::vector<double>> central_difference(gtoint::Engine& e,
-                                                    const std::array<gtoint::Shell, 4>& q,
+std::vector<std::vector<double>> central_difference(libaoint::Engine& e,
+                                                    const std::array<libaoint::Shell, 4>& q,
                                                     int position, int axis, double h)
 {
     std::vector<std::vector<double>> sum;
@@ -379,14 +379,14 @@ std::vector<std::vector<double>> central_difference(gtoint::Engine& e,
     return sum;
 }
 
-void check_against_differences(const EngineFactory& make, const std::array<gtoint::Shell, 4>& q,
+void check_against_differences(const EngineFactory& make, const std::array<libaoint::Shell, 4>& q,
                                const std::vector<int>& centres, int deriv, double tol,
                                Stats& st, const std::string& what)
 {
     const double h = 2e-3;
     const int ncoord = 3 * static_cast<int>(centres.size());
-    gtoint::Engine lower = make(deriv - 1);
-    gtoint::Engine upper = make(deriv);
+    libaoint::Engine lower = make(deriv - 1);
+    libaoint::Engine upper = make(deriv);
     const auto analytic = run(upper, q);
     for (int P = 0; P < ncoord; ++P) {
         const auto fd = central_difference(lower, q, centres[static_cast<std::size_t>(P / 3)],
@@ -413,46 +413,46 @@ void check_against_differences(const EngineFactory& make, const std::array<gtoin
 // derivatives of 4-centre integrals, and one 3- and one 2-centre case each.
 void general_operator_tests(std::mt19937& rng, Stats& fd1, Stats& fd2)
 {
-    using Geminal = gtoint::ContractedGaussianGeminal;
+    using Geminal = libaoint::ContractedGaussianGeminal;
     struct Case {
         const char* name;
-        gtoint::Operator oper;
-        gtoint::any params;
+        libaoint::Operator oper;
+        libaoint::any params;
     };
     const Geminal geminal{{0.3, 0.7}, {1.4, -0.2}};
     const std::vector<Case> cases{
-        {"cgtg", gtoint::Operator::cgtg, geminal},
-        {"cgtg_x_coulomb", gtoint::Operator::cgtg_x_coulomb, geminal},
-        {"delcgtg2", gtoint::Operator::delcgtg2, geminal},
-        {"delta", gtoint::Operator::delta, gtoint::default_params(gtoint::Operator::delta)},
-        {"r12", gtoint::Operator::r12, gtoint::default_params(gtoint::Operator::r12)},
-        {"stg", gtoint::Operator::stg, 0.9},
-        {"stg_x_coulomb", gtoint::Operator::stg_x_coulomb, 0.9},
+        {"cgtg", libaoint::Operator::cgtg, geminal},
+        {"cgtg_x_coulomb", libaoint::Operator::cgtg_x_coulomb, geminal},
+        {"delcgtg2", libaoint::Operator::delcgtg2, geminal},
+        {"delta", libaoint::Operator::delta, libaoint::default_params(libaoint::Operator::delta)},
+        {"r12", libaoint::Operator::r12, libaoint::default_params(libaoint::Operator::r12)},
+        {"stg", libaoint::Operator::stg, 0.9},
+        {"stg_x_coulomb", libaoint::Operator::stg_x_coulomb, 0.9},
     };
     std::uniform_int_distribution<int> ul1(0, 2), ul2(0, 1);
     for (const Case& c : cases) {
-        const auto factory = [&c](gtoint::BraKet braket) {
+        const auto factory = [&c](libaoint::BraKet braket) {
             return [&c, braket](int deriv) {
-                return gtoint::Engine(c.oper, 2, 3, deriv, 1e-30, c.params, braket);
+                return libaoint::Engine(c.oper, 2, 3, deriv, 1e-30, c.params, braket);
             };
         };
         for (int trial = 0; trial < 3; ++trial) {
             auto q1 = random_quartet(rng, {ul1(rng), ul1(rng), ul1(rng), ul1(rng)});
-            check_against_differences(factory(gtoint::BraKet::xx_xx), q1, {0, 1, 2, 3}, 1, 1e-8,
+            check_against_differences(factory(libaoint::BraKet::xx_xx), q1, {0, 1, 2, 3}, 1, 1e-8,
                                       fd1, c.name);
             auto q2 = random_quartet(rng, {ul2(rng), ul2(rng), ul2(rng), ul2(rng)});
-            check_against_differences(factory(gtoint::BraKet::xx_xx), q2, {0, 1, 2, 3}, 2, 1e-8,
+            check_against_differences(factory(libaoint::BraKet::xx_xx), q2, {0, 1, 2, 3}, 2, 1e-8,
                                       fd2, c.name);
         }
         auto q3 = random_quartet(rng, {3, 0, ul1(rng), ul1(rng)});
-        q3[1] = gtoint::Shell::unit();
-        check_against_differences(factory(gtoint::BraKet::xs_xx), q3, {0, 2, 3}, 1, 1e-8, fd1,
+        q3[1] = libaoint::Shell::unit();
+        check_against_differences(factory(libaoint::BraKet::xs_xx), q3, {0, 2, 3}, 1, 1e-8, fd1,
                                   std::string(c.name) + " xs_xx");
-        check_against_differences(factory(gtoint::BraKet::xs_xx), q3, {0, 2, 3}, 2, 1e-8, fd2,
+        check_against_differences(factory(libaoint::BraKet::xs_xx), q3, {0, 2, 3}, 2, 1e-8, fd2,
                                   std::string(c.name) + " xs_xx");
         auto q4 = random_quartet(rng, {2, 0, 3, 0});
-        q4[1] = q4[3] = gtoint::Shell::unit();
-        check_against_differences(factory(gtoint::BraKet::xs_xs), q4, {0, 2}, 2, 1e-8, fd2,
+        q4[1] = q4[3] = libaoint::Shell::unit();
+        check_against_differences(factory(libaoint::BraKet::xs_xs), q4, {0, 2}, 2, 1e-8, fd2,
                                   std::string(c.name) + " xs_xs");
     }
 }
@@ -463,7 +463,7 @@ void general_operator_tests(std::mt19937& rng, Stats& fd1, Stats& fd2)
 // the integrand is (1 - exp(-x^2 r12^2)) / y^2 on (0, 1), smooth at both ends.
 void r12_quadrature_tests(std::mt19937& rng, Stats& st)
 {
-    using Geminal = gtoint::ContractedGaussianGeminal;
+    using Geminal = libaoint::ContractedGaussianGeminal;
     // Gauss-Legendre rule on (0, 1)
     const int n = 64;
     std::vector<double> y(n), w(n);
@@ -486,8 +486,8 @@ void r12_quadrature_tests(std::mt19937& rng, Stats& st)
     }
     for (int deriv = 0; deriv <= 2; ++deriv) {
         const int lmax = deriv == 2 ? 1 : 2;
-        gtoint::Engine r12(gtoint::Operator::r12, 2, lmax, deriv, 1e-30);
-        gtoint::Engine geminal(gtoint::Operator::cgtg, 2, lmax, deriv, 1e-30, Geminal{{0.0, 1.0}});
+        libaoint::Engine r12(libaoint::Operator::r12, 2, lmax, deriv, 1e-30);
+        libaoint::Engine geminal(libaoint::Operator::cgtg, 2, lmax, deriv, 1e-30, Geminal{{0.0, 1.0}});
         std::uniform_int_distribution<int> ul(0, lmax);
         for (int trial = 0; trial < (deriv == 2 ? 3 : 8); ++trial) {
             const auto q = random_quartet(rng, {ul(rng), ul(rng), ul(rng), ul(rng)});
@@ -528,20 +528,20 @@ void r12_quadrature_tests(std::mt19937& rng, Stats& st)
 void fitting_shell_tests(std::mt19937& rng, Stats& st)
 {
     for (int deriv = 1; deriv <= 2; ++deriv) {
-        const int lfit = gtoint::max_am_fitting(deriv);
-        const auto factory = [lfit](gtoint::BraKet braket) {
+        const int lfit = libaoint::max_am_fitting(deriv);
+        const auto factory = [lfit](libaoint::BraKet braket) {
             return [lfit, braket](int d) {
-                return gtoint::Engine(gtoint::Operator::coulomb, 2, lfit, d, 1e-30,
-                                      gtoint::default_params(gtoint::Operator::coulomb), braket);
+                return libaoint::Engine(libaoint::Operator::coulomb, 2, lfit, d, 1e-30,
+                                      libaoint::default_params(libaoint::Operator::coulomb), braket);
             };
         };
         auto q2 = random_quartet(rng, {lfit, 0, lfit, 0});
-        q2[1] = q2[3] = gtoint::Shell::unit();
-        check_against_differences(factory(gtoint::BraKet::xs_xs), q2, {0, 2}, deriv, 1e-7, st,
+        q2[1] = q2[3] = libaoint::Shell::unit();
+        check_against_differences(factory(libaoint::BraKet::xs_xs), q2, {0, 2}, deriv, 1e-7, st,
                                   "xs_xs fitting l=" + std::to_string(lfit));
         auto q3 = random_quartet(rng, {lfit, 0, 1, 2});
-        q3[1] = gtoint::Shell::unit();
-        check_against_differences(factory(gtoint::BraKet::xs_xx), q3, {0, 2, 3}, deriv, 1e-7, st,
+        q3[1] = libaoint::Shell::unit();
+        check_against_differences(factory(libaoint::BraKet::xs_xx), q3, {0, 2, 3}, deriv, 1e-7, st,
                                   "xs_xx fitting l=" + std::to_string(lfit));
     }
 }
@@ -554,35 +554,35 @@ void fitting_shell_tests(std::mt19937& rng, Stats& st)
 // origin of the multipole operators.  The derivative centres are (bra, ket,
 // charge 0, charge 1, ...).
 struct Pair {
-    std::array<gtoint::Shell, 2> shells;
-    gtoint::Engine::point_charges_type charges;
+    std::array<libaoint::Shell, 2> shells;
+    libaoint::Engine::point_charges_type charges;
     std::array<double, 3> origin{{0.3, -0.4, 0.5}};
 };
 
-bool has_charges(gtoint::Operator op)
+bool has_charges(libaoint::Operator op)
 {
-    return op == gtoint::Operator::nuclear || op == gtoint::Operator::erf_nuclear ||
-           op == gtoint::Operator::erfc_nuclear || op == gtoint::Operator::erfx_nuclear;
+    return op == libaoint::Operator::nuclear || op == libaoint::Operator::erf_nuclear ||
+           op == libaoint::Operator::erfc_nuclear || op == libaoint::Operator::erfx_nuclear;
 }
 
-bool is_multipole(gtoint::Operator op)
+bool is_multipole(libaoint::Operator op)
 {
-    return op == gtoint::Operator::emultipole1 || op == gtoint::Operator::emultipole2 ||
-           op == gtoint::Operator::emultipole3 || op == gtoint::Operator::sphemultipole;
+    return op == libaoint::Operator::emultipole1 || op == libaoint::Operator::emultipole2 ||
+           op == libaoint::Operator::emultipole3 || op == libaoint::Operator::sphemultipole;
 }
 
-const char* operator_name(gtoint::Operator op)
+const char* operator_name(libaoint::Operator op)
 {
     switch (op) {
-    case gtoint::Operator::overlap: return "overlap";
-    case gtoint::Operator::kinetic: return "kinetic";
-    case gtoint::Operator::erf_nuclear: return "erf_nuclear";
-    case gtoint::Operator::erfc_nuclear: return "erfc_nuclear";
-    case gtoint::Operator::erfx_nuclear: return "erfx_nuclear";
-    case gtoint::Operator::emultipole1: return "emultipole1";
-    case gtoint::Operator::emultipole2: return "emultipole2";
-    case gtoint::Operator::emultipole3: return "emultipole3";
-    case gtoint::Operator::sphemultipole: return "sphemultipole";
+    case libaoint::Operator::overlap: return "overlap";
+    case libaoint::Operator::kinetic: return "kinetic";
+    case libaoint::Operator::erf_nuclear: return "erf_nuclear";
+    case libaoint::Operator::erfc_nuclear: return "erfc_nuclear";
+    case libaoint::Operator::erfx_nuclear: return "erfx_nuclear";
+    case libaoint::Operator::emultipole1: return "emultipole1";
+    case libaoint::Operator::emultipole2: return "emultipole2";
+    case libaoint::Operator::emultipole3: return "emultipole3";
+    case libaoint::Operator::sphemultipole: return "sphemultipole";
     default: return "nuclear";
     }
 }
@@ -592,10 +592,10 @@ Pair random_pair(std::mt19937& rng, int la, int lb, int ncharges)
     std::bernoulli_distribution coin(0.5);
     std::uniform_real_distribution<double> upos(-2.0, 2.0), ucharge(-2.0, 8.0);
     Pair p;
-    p.shells[0] = gtoint_test::make_gtoint_shell(
-        gtoint_test::random_shell(rng, la, la >= 2 && coin(rng), 2));
-    p.shells[1] = gtoint_test::make_gtoint_shell(
-        gtoint_test::random_shell(rng, lb, lb >= 2 && coin(rng), 2));
+    p.shells[0] = libaoint_test::make_libaoint_shell(
+        libaoint_test::random_shell(rng, la, la >= 2 && coin(rng), 2));
+    p.shells[1] = libaoint_test::make_libaoint_shell(
+        libaoint_test::random_shell(rng, lb, lb >= 2 && coin(rng), 2));
     for (int c = 0; c < ncharges; ++c) {
         p.charges.push_back({ucharge(rng), {upos(rng), upos(rng), upos(rng)}});
     }
@@ -614,17 +614,17 @@ double& coordinate(Pair& p, int P)
 
 // copy of all shell sets of one compute call: set d * nopers + k is component
 // k of the operator, derivative d
-std::vector<std::vector<double>> run(gtoint::Engine& e, const Pair& p)
+std::vector<std::vector<double>> run(libaoint::Engine& e, const Pair& p)
 {
     switch (e.oper()) {
-    case gtoint::Operator::nuclear:
+    case libaoint::Operator::nuclear:
         e.set_params(p.charges);
         break;
-    case gtoint::Operator::erf_nuclear:
-    case gtoint::Operator::erfc_nuclear:
+    case libaoint::Operator::erf_nuclear:
+    case libaoint::Operator::erfc_nuclear:
         e.set_params(std::make_tuple(0.8, p.charges));
         break;
-    case gtoint::Operator::erfx_nuclear:
+    case libaoint::Operator::erfx_nuclear:
         e.set_params(std::make_tuple(std::array<double, 3>{{0.8, 0.25, 1.5}}, p.charges));
         break;
     default:
@@ -638,7 +638,7 @@ std::vector<std::vector<double>> run(gtoint::Engine& e, const Pair& p)
     return out;
 }
 
-void one_body_finite_difference_tests(std::mt19937& rng, gtoint::Operator op, int lmax1,
+void one_body_finite_difference_tests(std::mt19937& rng, libaoint::Operator op, int lmax1,
                                       int lmax2, Stats& fd1, Stats& fd2)
 {
     // Five-point central differences: the error is O(h^4), so that sets which
@@ -651,10 +651,10 @@ void one_body_finite_difference_tests(std::mt19937& rng, gtoint::Operator op, in
     };
     const bool nuclear = has_charges(op);
     const std::string name = operator_name(op);
-    gtoint::Engine e0(op, 3, lmax1, 0);
-    gtoint::Engine e1(op, 3, lmax1, 1);
-    gtoint::Engine e1b(op, 3, lmax2, 1);
-    gtoint::Engine e2(op, 3, lmax2, 2);
+    libaoint::Engine e0(op, 3, lmax1, 0);
+    libaoint::Engine e1(op, 3, lmax1, 1);
+    libaoint::Engine e1b(op, 3, lmax2, 1);
+    libaoint::Engine e2(op, 3, lmax2, 2);
     const std::size_t nopers = e0.nopers();
     std::uniform_int_distribution<int> ul1(0, lmax1), ul2(0, lmax2);
     for (int trial = 0; trial < 40; ++trial) {
@@ -713,12 +713,12 @@ void one_body_finite_difference_tests(std::mt19937& rng, gtoint::Operator op, in
 
 // Translational invariance (the sum over all centres, point charges
 // included, of a derivative vanishes) and the symmetry (a|O|b) = (b|O|a).
-void one_body_symmetry_tests(std::mt19937& rng, gtoint::Operator op, int deriv, int lmax,
+void one_body_symmetry_tests(std::mt19937& rng, libaoint::Operator op, int deriv, int lmax,
                              Stats& invariance, Stats& symmetry)
 {
     const bool nuclear = has_charges(op);
     const std::string name = operator_name(op);
-    gtoint::Engine e(op, 3, lmax, deriv);
+    libaoint::Engine e(op, 3, lmax, deriv);
     const std::size_t nopers = e.nopers();
     std::uniform_int_distribution<int> ul(0, lmax);
     for (int trial = 0; trial < 60; ++trial) {
@@ -790,8 +790,8 @@ void one_body_symmetry_tests(std::mt19937& rng, gtoint::Operator op, int deriv, 
 // summed over the charges before the contraction, the derivatives after it.)
 void nuclear_additivity_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
 {
-    gtoint::Engine all(gtoint::Operator::nuclear, 3, lmax, deriv);
-    gtoint::Engine one(gtoint::Operator::nuclear, 3, lmax, deriv);
+    libaoint::Engine all(libaoint::Operator::nuclear, 3, lmax, deriv);
+    libaoint::Engine one(libaoint::Operator::nuclear, 3, lmax, deriv);
     std::uniform_int_distribution<int> ul(0, lmax);
     for (int trial = 0; trial < 30; ++trial) {
         const int ncharges = 1 + trial % 9;
@@ -862,7 +862,7 @@ void nuclear_additivity_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
 int main()
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    gtoint::initialize();
+    libaoint::initialize();
     std::mt19937 rng(31337);
     Stats fd1, fd2, ti1, ti2, perm0, perm1, perm2, porder, c3;
 
@@ -872,14 +872,14 @@ int main()
     invariance_tests(rng, ti1, ti2);
     ti1.report("translational invariance deriv1 (l<=5)");
     ti2.report("translational invariance deriv2 (l<=4)");
-    // up to gtoint's limits: (ab|cd) and (ba|cd) took different recurrences
+    // up to libaoint's limits: (ab|cd) and (ba|cd) took different recurrences
     // for the Rys quartets, and moving the larger angular momentum of a pair
     // broke the symmetry by up to 1e-6 with h shells (fixed)
-    permutation_tests(rng, 0, gtoint::max_am(0), perm0);
+    permutation_tests(rng, 0, libaoint::max_am(0), perm0);
     perm0.report("permutational symmetry deriv0 (l<=6)");
-    permutation_tests(rng, 1, gtoint::max_am(1), perm1);
+    permutation_tests(rng, 1, libaoint::max_am(1), perm1);
     perm1.report("permutational symmetry deriv1 (l<=5)");
-    permutation_tests(rng, 2, gtoint::max_am(2), perm2);
+    permutation_tests(rng, 2, libaoint::max_am(2), perm2);
     perm2.report("permutational symmetry deriv2 (l<=4)");
     rys_pair_order_tests(porder);
     porder.report("(ab|cd) = (ba|dc), Rys regression quartets");
@@ -900,24 +900,24 @@ int main()
 
     // one-body operators
     Stats ofd1, ofd2, oti, osym, oadd;
-    for (const auto op : {gtoint::Operator::overlap, gtoint::Operator::kinetic,
-                          gtoint::Operator::nuclear}) {
+    for (const auto op : {libaoint::Operator::overlap, libaoint::Operator::kinetic,
+                          libaoint::Operator::nuclear}) {
         one_body_finite_difference_tests(rng, op, 5, 4, ofd1, ofd2);
         one_body_symmetry_tests(rng, op, 0, 6, oti, osym);
         one_body_symmetry_tests(rng, op, 1, 5, oti, osym);
         one_body_symmetry_tests(rng, op, 2, 4, oti, osym);
     }
     // the attenuated point-charge potentials and the multipole moments
-    for (const auto op : {gtoint::Operator::erf_nuclear, gtoint::Operator::erfc_nuclear,
-                          gtoint::Operator::erfx_nuclear, gtoint::Operator::emultipole1,
-                          gtoint::Operator::emultipole3, gtoint::Operator::sphemultipole}) {
+    for (const auto op : {libaoint::Operator::erf_nuclear, libaoint::Operator::erfc_nuclear,
+                          libaoint::Operator::erfx_nuclear, libaoint::Operator::emultipole1,
+                          libaoint::Operator::emultipole3, libaoint::Operator::sphemultipole}) {
         one_body_finite_difference_tests(rng, op, 4, 3, ofd1, ofd2);
         one_body_symmetry_tests(rng, op, 0, 6, oti, osym);
         one_body_symmetry_tests(rng, op, 1, 5, oti, osym);
         one_body_symmetry_tests(rng, op, 2, 4, oti, osym);
     }
     for (int deriv = 0; deriv <= 2; ++deriv) {
-        nuclear_additivity_tests(rng, deriv, gtoint::max_am(deriv), oadd);
+        nuclear_additivity_tests(rng, deriv, libaoint::max_am(deriv), oadd);
     }
     ofd1.report("1e deriv1 vs finite differences (l<=5)");
     ofd2.report("1e deriv2 vs finite differences (l<=4)");
@@ -925,7 +925,7 @@ int main()
     osym.report("1e bra/ket symmetry (deriv 0-2)");
     oadd.report("1e nuclear = sum over charges (deriv 0-2)");
 
-    gtoint::finalize();
+    libaoint::finalize();
     long long failed = 0;
     for (const Stats* s : {&fd1, &fd2, &ti1, &ti2, &perm0, &perm1, &perm2, &porder, &c3, &ofd1, &ofd2,
                            &oti, &osym, &oadd, &gfd1, &gfd2, &r12q, &fit, &fitsym}) {

@@ -39,7 +39,7 @@ tools/rys/rys_chebyshev --codegen=cpp --Nmax=13 --Msub=154 --K=200 \
 - Hermite定数としきい値は185区間版と一致する。
 - 全91組の先頭区間の次数は、既存の`chebyshev_table.txt`のM=154の記録と一致する。
 
-生成ツールは`gtoint::engine::rys::cheb`名前空間のコードを出力する。
+生成ツールは`libaoint::engine::rys::cheb`名前空間のコードを出力する。
 参照値や次数選択の失敗時は非ゼロで終了するようにし、生成ファイルには
 N_MAXとM_SUBを照合する`static_assert`を付けた。
 

@@ -10,7 +10,7 @@
 // Both methods share a single column-pivoted Householder QR + Givens ridge
 // solver (ColPivHouseholder) and Variable-Projection LM solver (VarProLmSolver).
 
-#include "gtoint/boys.h"
+#include "libaoint/boys.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-namespace gtoint::detail {
+namespace libaoint::detail {
 
 namespace {
 
@@ -46,14 +46,14 @@ std::vector<std::pair<double, double>> slater_as_gaussians_trapezoidal(
     long steps = 0;
     while (std::erfc(0.5 * zeta * std::exp(-0.5 * (static_cast<double>(first) * h))) > tail) {
         if (++steps > kMaxQuadratureSteps) {
-            throw std::runtime_error("gtoint: fit_slater exceeded quadrature node limit");
+            throw std::runtime_error("libaoint: fit_slater exceeded quadrature node limit");
         }
         --first;
     }
     steps = 0;
     while (std::erfc(0.5 * zeta * std::exp(-0.5 * (static_cast<double>(first + 1) * h))) <= tail) {
         if (++steps > kMaxQuadratureSteps) {
-            throw std::runtime_error("gtoint: fit_slater exceeded quadrature node limit");
+            throw std::runtime_error("libaoint: fit_slater exceeded quadrature node limit");
         }
         ++first;
     }
@@ -67,12 +67,12 @@ std::vector<std::pair<double, double>> slater_as_gaussians_trapezoidal(
     steps = 0;
     while (upper_tail(last) > tail) {
         if (++steps > kMaxQuadratureSteps) {
-            throw std::runtime_error("gtoint: fit_slater exceeded quadrature node limit");
+            throw std::runtime_error("libaoint: fit_slater exceeded quadrature node limit");
         }
         ++last;
     }
     if (last - first + 1 > kMaxQuadratureSteps) {
-        throw std::runtime_error("gtoint: fit_slater exceeded quadrature node limit");
+        throw std::runtime_error("libaoint: fit_slater exceeded quadrature node limit");
     }
 
     std::vector<std::pair<double, double>> gaussians;
@@ -829,7 +829,7 @@ std::vector<std::pair<double, double>> slater_as_gaussians(double zeta, double l
         !(hi >= lo) || !std::isfinite(hi) || !(eps > 0.0) || !(eps < 1.0) ||
         !std::isfinite(eps)) {
         throw std::invalid_argument(
-            "gtoint: fit_slater needs finite zeta > 0, 0 <= lo <= hi and 0 < eps < 1");
+            "libaoint: fit_slater needs finite zeta > 0, 0 <= lo <= hi and 0 < eps < 1");
     }
     auto trap_gaussians = slater_as_gaussians_trapezoidal(zeta, lo, hi, eps);
     if (!(lo > 0.0) || !(hi > lo) || trap_gaussians.size() <= 4 || trap_gaussians.size() > 75) {
@@ -967,7 +967,7 @@ void fit_slater_least_squares(unsigned int n, double zeta, double xmin, double x
         !(xmax > xmin) || !(xmin >= 0.0) || !std::isfinite(xmin) || !std::isfinite(xmax) ||
         n > kMaxGaussians || npts > kMaxGridPoints ||
         static_cast<std::uint64_t>(npts) < 2ULL * static_cast<std::uint64_t>(n)) {
-        throw std::invalid_argument("gtoint: stg_ng_fit needs finite zeta > 0, 0 <= xmin < xmax, "
+        throw std::invalid_argument("libaoint: stg_ng_fit needs finite zeta > 0, 0 <= xmin < xmax, "
                                     "n <= 1024 and at least 2 n grid points");
     }
 
@@ -1016,7 +1016,7 @@ void fit_slater_least_squares(unsigned int n, double zeta, double xmin, double x
         converged = lm.minimize(x2, sqrt_w, target, b, c, opts);
     }
     if (!converged) {
-        throw std::runtime_error("gtoint: stg_ng_fit did not converge");
+        throw std::runtime_error("libaoint: stg_ng_fit did not converge");
     }
 
     std::vector<std::size_t> order(n);
@@ -1027,4 +1027,4 @@ void fit_slater_least_squares(unsigned int n, double zeta, double xmin, double x
     }
 }
 
-}  // namespace gtoint::detail
+}  // namespace libaoint::detail

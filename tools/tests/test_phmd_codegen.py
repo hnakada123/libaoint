@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Unit tests for gtoint's PH+MD code generator and manifests."""
+"""Unit tests for libaoint's PH+MD code generator and manifests."""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ class CodegenCommonTest(unittest.TestCase):
         src = '// comment\n#include "md_eri_simd.hpp"\n\nvoid foo() {}\n'
         wrapped = codegen_common.wrap_translation_unit(src)
         self.assertTrue(wrapped.startswith("// SPDX-License-Identifier: Apache-2.0\n"))
-        self.assertIn('#include "md_eri_simd.hpp"\n\nnamespace gtoint::engine {', wrapped)
+        self.assertIn('#include "md_eri_simd.hpp"\n\nnamespace libaoint::engine {', wrapped)
         self.assertIn("void foo() {}", wrapped)
-        self.assertTrue(wrapped.endswith("}  // namespace gtoint::engine\n"))
+        self.assertTrue(wrapped.endswith("}  // namespace libaoint::engine\n"))
 
     def test_wrap_translation_unit_without_include(self) -> None:
         src = "// banner\nint x = 1;\n"

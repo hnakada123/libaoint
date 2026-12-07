@@ -25,7 +25,7 @@
 #include <utility>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace detail {
 
@@ -1126,4 +1126,4 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
         frame.ph.rot, {la, lb, lc, ld}, modes, prescale, scr.rotated.data(), global_acc);
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

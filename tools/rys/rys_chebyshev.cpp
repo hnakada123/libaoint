@@ -295,7 +295,7 @@ static void emit_cpp(int Nmax, int M_SUB, int K, quad tol) {
     std::printf("// Each sub-interval checked at %d uniformly spaced points, including endpoints.\n", K + 1);
     std::printf("\n");
     std::printf("#include \"rys_cheb_coeffs.hpp\"\n\n");
-    std::printf("namespace gtoint::engine::rys::cheb {\n\n");
+    std::printf("namespace libaoint::engine::rys::cheb {\n\n");
     std::printf("static_assert(N_MAX == %d, \"Regenerate Rys coefficients after changing N_MAX\");\n", Nmax);
     std::printf("static_assert(M_SUB == %d, \"Regenerate Rys coefficients after changing M_SUB\");\n\n", M_SUB);
     std::printf("// Helpful row size for the OFF_* prefix-sum arrays\n");
@@ -436,7 +436,7 @@ static void emit_cpp(int Nmax, int M_SUB, int K, quad tol) {
     emit_double_array("DAT_U", dat_u);
     emit_double_array("DAT_W", dat_w);
 
-    std::printf("} // namespace gtoint::engine::rys::cheb\n");
+    std::printf("} // namespace libaoint::engine::rys::cheb\n");
     std::fprintf(stderr, "[codegen] done. DAT_U=%zu doubles, DAT_W=%zu doubles\n",
                   dat_u.size(), dat_w.size());
 }

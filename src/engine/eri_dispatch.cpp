@@ -16,7 +16,7 @@
 #include <bit>
 #include <limits>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -353,4 +353,4 @@ int choose_derivative_dropped_center(
     return dropped;
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

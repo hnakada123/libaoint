@@ -24,7 +24,7 @@
 #include <cstddef>
 #include <cstdlib>
 
-namespace gtoint::engine::rys::cheb {
+namespace libaoint::engine::rys::cheb {
 
 inline constexpr int N_MAX = 13;
 inline constexpr int M_SUB = 154;
@@ -63,4 +63,4 @@ inline const double* coeffs_w(int N, int alpha, int i) { return DAT_W + off_w_be
 inline int           coeffs_u_len(int N, int alpha, int i) { return off_u_end(N, alpha, i) - off_u_begin(N, alpha, i); }
 inline int           coeffs_w_len(int N, int alpha, int i) { return off_w_end(N, alpha, i) - off_w_begin(N, alpha, i); }
 
-}  // namespace gtoint::engine::rys::cheb
+}  // namespace libaoint::engine::rys::cheb

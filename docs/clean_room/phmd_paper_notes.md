@@ -1,6 +1,6 @@
 # PH+MD 論文ノート (Ishimura & Nagase 2008) — clean-room 版
 
-> gtoint での位置づけ：gtoint の PH+MD カーネル生成器
+> libaoint での位置づけ：libaoint の PH+MD カーネル生成器
 > （[`tools/gen_eri_kernels.py`](../../tools/gen_eri_kernels.py)）は、論文と本ノートだけを
 > 入力とする clean-room 手順で整備されました。本ノートはその入力資料そのものであり、
 > 記録として内容を変えずに収録しています（変更は、論文 PDF の個人の保存場所の行の削除と、

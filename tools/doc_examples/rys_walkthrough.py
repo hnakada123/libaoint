@@ -2,7 +2,7 @@
 
 """Rys quadrature ERI walkthrough — numeric companion to docs/html/rys_method.html.
 
-Follows gtoint's Rys engine (src/engine/rys_eri.cpp) step by step on
+Follows libaoint's Rys engine (src/engine/rys_eri.cpp) step by step on
 the SAME primitive quartet as tools/doc_examples/dpps.py ((dp|ps), single primitives,
 unnormalized), and cross-checks every number against a plain
 McMurchie-Davidson reference:

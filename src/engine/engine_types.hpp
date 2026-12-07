@@ -15,7 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Largest angular momentum of any shell (after derivative shifts) that the
 // optimized kernels (PH+MD, Rys) evaluate.  Quartets with a shell beyond it,
@@ -86,7 +86,7 @@ struct QuartetConfig {
         ShellAxisMode::uniform_cartesian,
         ShellAxisMode::uniform_cartesian,
     };
-    // gtoint extension (RysMode::hrr): evaluate every Rys-routed quartet with
+    // libaoint extension (RysMode::hrr): evaluate every Rys-routed quartet with
     // the general Rys+HRR backend instead of the Direct Rys backends.
     bool rys_hrr_only = false;
     // Primitive pairs with |c_a N_a c_b N_b| exp(-mu |AB|^2) < precision
@@ -97,4 +97,4 @@ struct QuartetConfig {
     const TwoBodyKernel* kernel = nullptr;
 };
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

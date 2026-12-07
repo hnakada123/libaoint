@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Modular PH+MD ERI kernel code generator for gtoint.
+"""Modular PH+MD ERI kernel code generator for libaoint.
 
 Package layout:
   * algebra.py     -- Pople-Hehre / McMurchie-Davidson exact integer polynomial

@@ -4,15 +4,15 @@
 // The underlying table lives in the internal engine layer (math_tables.hpp /
 // md_eri_helpers.cpp) so the engine never depends upward on public headers.
 
-#include "gtoint/solidharmonics.h"
+#include "libaoint/solidharmonics.h"
 
 #include "engine/math_tables.hpp"
 
-namespace gtoint::detail {
+namespace libaoint::detail {
 
 const std::vector<double>& cart2pure(int l)
 {
     return engine::cart2pure_standard(l);
 }
 
-}  // namespace gtoint::detail
+}  // namespace libaoint::detail

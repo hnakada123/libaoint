@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 struct PureSparseEntry {
     int row;
@@ -141,4 +141,4 @@ void transform_uniform_cart_pair_to_modes(
     const double* src,
     double* dst);
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

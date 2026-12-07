@@ -41,8 +41,8 @@ python3 -m unittest discover -s tools/tests -v
 | `src/engine/generated/fast_yukawa_tables.inc` | `gen_fast_yukawa_tables.py` |
 | `src/engine/generated/rys_cheb_coeffs.cpp` | `rys/rys_chebyshev --codegen=cpp --Nmax=13 --Msub=154 --K=200` |
 
-生成器はどれも、そのままビルドできる gtoint の翻訳単位（SPDX 行、`#include`、
-`namespace gtoint::engine`）を出力します。共通の体裁は `codegen_common.py` にあります。
+生成器はどれも、そのままビルドできる libaoint の翻訳単位（SPDX 行、`#include`、
+`namespace libaoint::engine`）を出力します。共通の体裁は `codegen_common.py` にあります。
 
 ## 各ファイル
 

@@ -5,17 +5,17 @@
 // This file is written against libint2's public C++ API only (<libint2.hpp>
 // and the <libint2/...> headers, namespace libint2) and is built twice:
 //
-//   * test_libint2_api            against gtoint's compatibility shim
-//                                 (include/gtoint/compat), always;
+//   * test_libint2_api            against libaoint's compatibility shim
+//                                 (include/libaoint/compat), always;
 //   * test_libint2_api_reference  against the real libint2, when one is
 //                                 installed.
 //
 // The second build is what makes this a conformance test: it shows that
 // every snippet below is valid libint2 code and that every expected value is
-// libint2's behaviour, not gtoint's.  Expected values are therefore either
+// libint2's behaviour, not libaoint's.  Expected values are therefore either
 // closed formulas or numbers printed by libint2 2.13.1.
 //
-// The shim defines GTOINT_LIBINT2_COMPAT.  Parts of the API that the shim
+// The shim defines LIBAOINT_LIBINT2_COMPAT.  Parts of the API that the shim
 // does not provide yet are compiled for the real libint2 only and recorded
 // with gap(); the list printed at the end is the list of known gaps.  When a
 // gap is closed, move its snippet out of the `#if !SHIM` block.
@@ -998,7 +998,7 @@ int main(int argc, char** argv)
     using namespace libint2_api_test;
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);  // keep the log if a check aborts
     std::printf("libint2 API conformance test, built against %s\n",
-                SHIM ? "gtoint's libint2 shim" : "the real libint2");
+                SHIM ? "libaoint's libint2 shim" : "the real libint2");
     if (argc > 1 && std::string(argv[1]) == "gaussian-ordering") {
         run_gaussian_ordering();
         return report();
@@ -1011,10 +1011,10 @@ int main(int argc, char** argv)
     std::filesystem::create_directories(dir);
 #if defined(_WIN32)
     _putenv_s("LIBINT_DATA_PATH", dir.string().c_str());
-    _putenv_s("GTOINT_DATA_PATH", "");
+    _putenv_s("LIBAOINT_DATA_PATH", "");
 #else
     setenv("LIBINT_DATA_PATH", dir.string().c_str(), 1);
-    unsetenv("GTOINT_DATA_PATH");
+    unsetenv("LIBAOINT_DATA_PATH");
 #endif
 
     libint2::initialize();

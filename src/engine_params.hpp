@@ -2,10 +2,10 @@
 
 #pragma once
 
-// Internal helpers for gtoint::Engine operator classification, angular-momentum
+// Internal helpers for libaoint::Engine operator classification, angular-momentum
 // limits, parameter validation, and translation into internal engine configs.
 
-#include "gtoint/engine.h"
+#include "libaoint/engine.h"
 
 #include "engine/engine_types.hpp"
 #include "engine/one_electron.hpp"
@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace gtoint::detail {
+namespace libaoint::detail {
 
 bool is_coulomb_family(Operator oper) noexcept;
 bool is_1body_operator(Operator oper) noexcept;
@@ -64,4 +64,4 @@ engine::OneBodyOperator populate_one_body_operator(
     std::vector<engine::PointCharge>& charge_storage,
     engine::OneBodyParams& params);
 
-}  // namespace gtoint::detail
+}  // namespace libaoint::detail

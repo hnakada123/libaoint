@@ -24,7 +24,7 @@
 #include <utility>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -280,7 +280,7 @@ void evaluate_quartet_deriv1_mask(
         const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
         if (shell.l + 1 > kGeneralMaxL) {
             throw std::length_error(
-                "gtoint: ERI derivative of angular momentum " + std::to_string(shell.l) +
+                "libaoint: ERI derivative of angular momentum " + std::to_string(shell.l) +
                 " requires l+1 support beyond the engine limit " +
                 std::to_string(kGeneralMaxL));
         }
@@ -431,7 +431,7 @@ void evaluate_quartet_deriv2_mask(
         const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
         if (shell.l + 2 > kGeneralMaxL) {
             throw std::length_error(
-                "gtoint: ERI second derivative of angular momentum " +
+                "libaoint: ERI second derivative of angular momentum " +
                 std::to_string(shell.l) + " requires l+2 support beyond the engine limit " +
                 std::to_string(kGeneralMaxL));
         }
@@ -725,4 +725,4 @@ void compute_quartet_deriv2(
     }
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

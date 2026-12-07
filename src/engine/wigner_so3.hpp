@@ -10,7 +10,7 @@
 #include <array>
 #include <cstddef>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 inline constexpr int kMaxPureSo3L = md_eri::kMaxAngularMomentum;
 
@@ -43,4 +43,4 @@ void rotate_pure_quartet_so3(
     const double* __restrict__ rot_pure,
     double* __restrict__ global_acc);
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

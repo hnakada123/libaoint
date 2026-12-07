@@ -7,7 +7,7 @@
 
 #include "engine_types.hpp"
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 struct Df2cShiftBlock {
     int dt, du, dv;
@@ -23,4 +23,4 @@ void compute_df_2center_blocks(
     const Df2cShiftBlock* blocks,
     int nblocks);
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

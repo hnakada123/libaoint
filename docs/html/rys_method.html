@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gtoint — 二電子積分（ERI）：Rys 求積法</title>
+<title>libaoint — 二電子積分（ERI）：Rys 求積法</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -127,7 +127,7 @@
 
 <nav class="topnav">
   <div class="wrap">
-    <a class="back" href="index.html">gtoint ドキュメント</a>
+    <a class="back" href="index.html">libaoint ドキュメント</a>
     <span class="sep">/</span>
     <a class="back" href="phmd_method.html">PH 回転 + MD</a>
     <span class="sep">/</span>
@@ -139,11 +139,11 @@
 
 <header class="hero">
   <div class="wrap hero-inner">
-    <p class="eyebrow">gtoint の二電子積分 &nbsp;·&nbsp; 高角運動量・長距離演算子</p>
+    <p class="eyebrow">libaoint の二電子積分 &nbsp;·&nbsp; 高角運動量・長距離演算子</p>
     <h1>二電子積分 — <em>Rys 求積法</em></h1>
     <p class="lede">
       <a href="phmd_method.html">PH+MD 生成カーネル</a>の守備範囲（s/p/d の全型と選抜した f 型）の外にある四重項を、
-      gtoint は <strong>Rys 求積法</strong>で評価します（考案者 Dupuis–Rys–King の頭文字から <strong>DRK 法</strong>とも呼ばれます）。
+      libaoint は <strong>Rys 求積法</strong>で評価します（考案者 Dupuis–Rys–King の頭文字から <strong>DRK 法</strong>とも呼ばれます）。
       数値求積の形をしていますが<strong>丸め誤差を除いて厳密</strong>で、
       任意の L を<strong>一定のコード量</strong>で扱える汎用エンジンです。
     </p>
@@ -157,13 +157,13 @@
   <!-- WHERE USED -->
   <p class="section-label">概要</p>
   <h2 class="big">どこで Rys が使われるか</h2>
-  <p class="intro">gtoint は四重項ごとに計算経路を選びます（<code>compute_cartesian_quartet</code>）。既定は PH+MD ですが、次の 3 つの場合に Rys が動きます。役割は「頻出域最速の直線コード（PH+MD）」に対する「行数一定の汎用機」です。</p>
+  <p class="intro">libaoint は四重項ごとに計算経路を選びます（<code>compute_cartesian_quartet</code>）。既定は PH+MD ですが、次の 3 つの場合に Rys が動きます。役割は「頻出域最速の直線コード（PH+MD）」に対する「行数一定の汎用機」です。</p>
   <div class="calc">
     <div class="calc-body">
       <ul>
         <li><strong>高角運動量フォールバック</strong> —— 生成カーネルの集合（<code>phmd_has_kernel</code>、s〜d の全型＋選抜 f 型）に無い四重項は Rys へ落ちます。f を含む型はさらに総角運動量の上限（Engine の <code>max_l</code> が 2 以下／3／4 以上でそれぞれ L ≤ 9／8／7、<code>use_f_phmd_kernels_for_quartet</code>）を満たすときだけ PH+MD です（両方の判定をまとめたのが <code>use_phmd_quartet</code>）。g 以上を含む四重項はすべて Rys です。<a href="phmd_method.html">PH+MD ページ</a>で見たとおり、L の大きい型を全展開するとコンパイラが扱えない規模になるためです。型ごとの経路は<a href="eri_dispatch_matrix.html">ディスパッチ表</a>にまとめてあります。</li>
         <li><strong>長距離 erf 演算子（ω≠0）</strong> —— <code>Operator::erf_coulomb</code>（erf(ωr<sub>12</sub>)/r<sub>12</sub>）は、PH+MD 生成カーネルも後述の direct 系 Rys も使わず、<strong>全四重項を汎用 Rys+HRR</strong>（<code>contracted_eri_pair_hrr</code>）で計算します（<code>compute_cartesian_quartet</code> → <code>compute_quartet_rys</code> → <code>contract_rys_cart_from_quartet</code>）。<code>erfc_coulomb</code> は coulomb − erf_coulomb として求めるので、その erf 部分も同じ経路です。減衰が後述の θ² スケーリング 1 行で入るのが Rys の強みです。</li>
-        <li><strong>照合モード <code>RysMode::hrr</code></strong> —— <code>Engine::set_rys_mode(gtoint::RysMode::hrr)</code> を指定すると、Rys に回る四重項（PH+MD で計算しないもの）を<strong>すべて汎用 Rys+HRR</strong> で計算します。direct 系バックエンドとは別の代数を通る経路なので、照合や切り分けに使えます。PH+MD で計算できる四重項を Rys に回すスイッチはありません。ライブラリ全体の検証は、libint2 2.13.1 との全要素比較と、独立に実装した 4 倍精度（<code>__float128</code>）McMurchie–Davidson 参照値との比較（<code>tests/</code>）で行っています。</li>
+        <li><strong>照合モード <code>RysMode::hrr</code></strong> —— <code>Engine::set_rys_mode(libaoint::RysMode::hrr)</code> を指定すると、Rys に回る四重項（PH+MD で計算しないもの）を<strong>すべて汎用 Rys+HRR</strong> で計算します。direct 系バックエンドとは別の代数を通る経路なので、照合や切り分けに使えます。PH+MD で計算できる四重項を Rys に回すスイッチはありません。ライブラリ全体の検証は、libint2 2.13.1 との全要素比較と、独立に実装した 4 倍精度（<code>__float128</code>）McMurchie–Davidson 参照値との比較（<code>tests/</code>）で行っています。</li>
       </ul>
       <div class="chip-row">
         <span class="chip">各殻の上限 <b>l ≤ 6（i 殻）</b></span>
@@ -349,7 +349,7 @@ b10 = 0.169780020129582   b01 = 0.257022152157835   b00 = 0.00401996927590120
 
   <!-- DRK vs LRL COLUMN -->
   <div class="calc">
-    <div class="calc-head"><span class="calc-num">系譜</span><h3>コラム：DRK と LRL — gtoint の Rys はどちらの流儀か</h3></div>
+    <div class="calc-head"><span class="calc-num">系譜</span><h3>コラム：DRK と LRL — libaoint の Rys はどちらの流儀か</h3></div>
     <div class="calc-body">
       <p>Rys 求積の実装には歴史的に 2 つの流儀があります。<strong>DRK 法</strong>（Dupuis–Rys–King 1976/1983）が原型で、角運動量を A↔B・C↔D 間に配り直す transfer 方程式を<strong>プリミティブレベルの 2D 積分に</strong>適用します。これに対し <strong>LRL</strong>（Lindh–Ryu–Liu 1991）は「DRK の transfer 方程式と HGP の HRR は数学的に同一の操作」であることを見抜き、編成を作り替えました：</p>
       <div class="tbl-scroll"><table>
@@ -362,19 +362,19 @@ b10 = 0.169780020129582   b01 = 0.257022152157835   b00 = 0.00401996927590120
         </tbody>
       </table></div>
       <p>この再編成の動機は 2 つ —— ①縮約があると K⁴ 回まわる最内ループから transfer の演算が丸ごと外に出る、②伝統的 Rys は (ss|ss) ですら「根を評価して 1×1×W を掛ける」冗長をやってしまい低角運動量で auxiliary function 法に大差で負ける（<strong>因子化が低 L では資産でなく負債になる</strong>）—— この弱点を消すと単一アルゴリズムが全 L 域で通用します。理論 FLOP（K⁴ 係数）は (dd|dd) で 14,660 → 10,255、(ff|ff) で 113,140 → 76,901（LRL 論文 Table III）。根と重み・2D 積分の 3 項漸化式そのものは両者共通です。</p>
-      <p style="margin:0">では <strong>gtoint はどちらの流儀か</strong> —— 汎用 HRR 経路（<code>contracted_eri_pair_hrr</code>）は上表の <strong>LRL（reduced multiplication）そのもの</strong>ですが、既定の振り分けで高 L 四重項が実際に通る<strong>direct 系経路はむしろ DRK 寄り</strong>で、さらに PH 回転など LRL に無い要素も持ちます。忠実な部分と離れる部分は<strong>次節で整理</strong>します。</p>
+      <p style="margin:0">では <strong>libaoint はどちらの流儀か</strong> —— 汎用 HRR 経路（<code>contracted_eri_pair_hrr</code>）は上表の <strong>LRL（reduced multiplication）そのもの</strong>ですが、既定の振り分けで高 L 四重項が実際に通る<strong>direct 系経路はむしろ DRK 寄り</strong>で、さらに PH 回転など LRL に無い要素も持ちます。忠実な部分と離れる部分は<strong>次節で整理</strong>します。</p>
     </div>
   </div>
 
-  <!-- gtoint vs LRL -->
+  <!-- libaoint vs LRL -->
   <p class="section-label">原著との異同</p>
-  <h2 class="big">gtoint の Rys は LRL とどこが同じ・どこが違うか</h2>
-  <p class="intro">前コラムの 2 系譜のうち、gtoint は <strong>LRL1（reduced multiplication）を土台</strong>にしつつ、<strong>既定の高 L 経路・PH 回転・球面変換・長距離 erf</strong>で原著から離れています。実装（<a href="../../src/engine/rys_eri.cpp"><code>rys_eri.cpp</code></a> / <a href="../../src/engine/eri_quartet.cpp"><code>eri_quartet.cpp</code></a>）と LRL 論文（Lindh–Ryu–Liu, JCP 95, 5889 (1991)、<a href="#ref-lrl">文献</a>）の突き合わせです。</p>
+  <h2 class="big">libaoint の Rys は LRL とどこが同じ・どこが違うか</h2>
+  <p class="intro">前コラムの 2 系譜のうち、libaoint は <strong>LRL1（reduced multiplication）を土台</strong>にしつつ、<strong>既定の高 L 経路・PH 回転・球面変換・長距離 erf</strong>で原著から離れています。実装（<a href="../../src/engine/rys_eri.cpp"><code>rys_eri.cpp</code></a> / <a href="../../src/engine/eri_quartet.cpp"><code>eri_quartet.cpp</code></a>）と LRL 論文（Lindh–Ryu–Liu, JCP 95, 5889 (1991)、<a href="#ref-lrl">文献</a>）の突き合わせです。</p>
   <div class="calc">
     <div class="calc-body">
       <p><strong>✅ LRL に忠実な部分</strong>（主に汎用 HRR 経路 <code>contracted_eri_pair_hrr</code> = LRL1 そのもの）：</p>
       <div class="tbl-scroll"><table>
-        <thead><tr><th class="kx">LRL の要素</th><th>gtoint</th></tr></thead>
+        <thead><tr><th class="kx">LRL の要素</th><th>libaoint</th></tr></thead>
         <tbody>
           <tr><td class="role">transfer（HRR）を<strong>縮約レベルで 1 回</strong>（K⁰）</td><td>ラダー累積 → HRR 1 回（<code>contracted_eri_pair_hrr</code>）</td></tr>
           <tr><td class="role">2D 積分の<strong>正規化</strong> I(0,0)=1・前因子を根和の外へ</td><td>同じ</td></tr>
@@ -389,28 +389,28 @@ b10 = 0.169780020129582   b01 = 0.257022152157835   b00 = 0.00401996927590120
         <thead><tr><th class="kx">相違点</th><th>内容</th></tr></thead>
         <tbody>
           <tr><td class="role"><strong>① 既定の高 L 経路が LRL でない</strong>（最大の相違）</td><td>既定（ω=0・<code>RysMode::automatic</code>）で高 L 四重項が通るのは <strong>full-direct</strong>（g/h/i と、Engine の <code>max_l</code> ≥ 4 のときの f）と <strong>PH-direct</strong>（<code>max_l</code> ≤ 3 のときの f）。どちらも<strong>縮約レベル HRR を使わず、プリミティブ対ごとに全角運動量を解決してフルテンソルを直接組む</strong>（<code>direct_rys_axis_index</code> が a,b,c,d を別々にインデックスし、HRR（<code>hrr_one_side_ws</code>）を通らない ＝ DRK 原型寄り）。LRL の reduced multiplication（<code>contracted_eri_pair_hrr</code>）は ω≠0 と <code>RysMode::hrr</code> でだけ使われる。<span class="attmini">裏付け：full-direct は深い縮約で HRR に負ける（3 プリミティブで HRR が最大 3×速い、<a href="eri_dispatch_matrix.html">ディスパッチ表</a>の Q&amp;A）＝ transfer をプリミティブごとに払っている証拠。</span></td></tr>
-          <tr><td class="role"><strong>② PH 回転を Rys に適用</strong></td><td>LRL はグローバル座標系で transfer を使うのみ。gtoint は Pople–Hehre 軸回転＋軸対称（CYL）削減を Rys の 2D 積分に被せて回転戻しする独自ハイブリッド（<code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code>、Engine の <code>max_l</code> ≤ 3 のときの f 四重項の既定）。LRL に<strong>無い</strong>要素。</td></tr>
-          <tr><td class="role"><strong>③ LRL2 は未実装</strong></td><td>論文は LRL1 と並び <strong>LRL2</strong>（HGP の 5 項 VRR を 2 つの 4 項漸化式に置換する補助関数スキーム）を提示するが、gtoint は <strong>LRL1 型のみ</strong>。</td></tr>
-          <tr><td class="role"><strong>④ 球面調和の「早期変換」をしない</strong></td><td>LRL は<strong>最後の transfer の前に</strong>球面調和へ変換して FLOP/メモリを削る（(ff|ff) 10000→7400 要素等）。gtoint の積分エンジンはフル Cartesian を計算し、<strong>API 層で末尾に</strong> cart→sph（<a href="../../src/engine.cpp"><code>src/engine.cpp</code></a> の <code>convert_shellset</code>、変換係数は <a href="../../src/solid_harmonics.cpp"><code>src/solid_harmonics.cpp</code></a> の <code>cart2pure</code>）。</td></tr>
-          <tr><td class="role"><strong>⑤ 根・重みの評価法が違う</strong></td><td>LRL/King–Dupuis の根探索に対し、gtoint は <strong>Chebyshev 補間 + Hermite 漸近</strong>（<a href="../../src/engine/rys_quad.cpp"><code>rys_quad.cpp</code></a>、N ≤ 3 はループ全展開）。scheme と直交する実装差。</td></tr>
+          <tr><td class="role"><strong>② PH 回転を Rys に適用</strong></td><td>LRL はグローバル座標系で transfer を使うのみ。libaoint は Pople–Hehre 軸回転＋軸対称（CYL）削減を Rys の 2D 積分に被せて回転戻しする独自ハイブリッド（<code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code>、Engine の <code>max_l</code> ≤ 3 のときの f 四重項の既定）。LRL に<strong>無い</strong>要素。</td></tr>
+          <tr><td class="role"><strong>③ LRL2 は未実装</strong></td><td>論文は LRL1 と並び <strong>LRL2</strong>（HGP の 5 項 VRR を 2 つの 4 項漸化式に置換する補助関数スキーム）を提示するが、libaoint は <strong>LRL1 型のみ</strong>。</td></tr>
+          <tr><td class="role"><strong>④ 球面調和の「早期変換」をしない</strong></td><td>LRL は<strong>最後の transfer の前に</strong>球面調和へ変換して FLOP/メモリを削る（(ff|ff) 10000→7400 要素等）。libaoint の積分エンジンはフル Cartesian を計算し、<strong>API 層で末尾に</strong> cart→sph（<a href="../../src/engine.cpp"><code>src/engine.cpp</code></a> の <code>convert_shellset</code>、変換係数は <a href="../../src/solid_harmonics.cpp"><code>src/solid_harmonics.cpp</code></a> の <code>cart2pure</code>）。</td></tr>
+          <tr><td class="role"><strong>⑤ 根・重みの評価法が違う</strong></td><td>LRL/King–Dupuis の根探索に対し、libaoint は <strong>Chebyshev 補間 + Hermite 漸近</strong>（<a href="../../src/engine/rys_quad.cpp"><code>rys_quad.cpp</code></a>、N ≤ 3 はループ全展開）。scheme と直交する実装差。</td></tr>
           <tr><td class="role"><strong>⑥ θ²（erf）長距離減衰</strong></td><td>King–Dupuis スケーリング θ²=ω²/(ω²+ρ) で erf(ωr<sub>12</sub>)/r<sub>12</sub> に対応。LRL は full Coulomb のみで、これは後年の拡張。</td></tr>
         </tbody>
       </table></div>
 
       <div class="callout teal">
         <p class="t">一言でいうと</p>
-        <p style="margin:0">gtoint は「<strong>LRL の骨格を借りつつ、低 L は PH+MD 生成カーネル、高 L は PH 回転付き／フルテンソル直接 Rys に置き換えたハイブリッド</strong>」です。LRL1 を素直に辿るのは ω≠0 と照合モード <code>RysMode::hrr</code> で使う <code>contracted_eri_pair_hrr</code> 経路。<strong>LRL2・早期球面変換は非採用</strong>、<strong>根重み法は独自</strong>、<strong>erf 減衰は後年拡張</strong>。</p>
+        <p style="margin:0">libaoint は「<strong>LRL の骨格を借りつつ、低 L は PH+MD 生成カーネル、高 L は PH 回転付き／フルテンソル直接 Rys に置き換えたハイブリッド</strong>」です。LRL1 を素直に辿るのは ω≠0 と照合モード <code>RysMode::hrr</code> で使う <code>contracted_eri_pair_hrr</code> 経路。<strong>LRL2・早期球面変換は非採用</strong>、<strong>根重み法は独自</strong>、<strong>erf 減衰は後年拡張</strong>。</p>
       </div>
 
       <div class="callout">
         <p class="t">④ 早期球面変換は入れるべきか —— 現状維持で妥当</p>
-        <p style="margin:0 0 8px"><strong>早期球面変換は本質的に「HRR（transfer）段の成分数を減らす」最適化</strong>で、gtoint が高 L で採る<strong>直接組み立てアーキテクチャには構造的に噛み合いません</strong>。だから既定経路に足す実利は小さい、が結論です。四重項の型で分けると：</p>
+        <p style="margin:0 0 8px"><strong>早期球面変換は本質的に「HRR（transfer）段の成分数を減らす」最適化</strong>で、libaoint が高 L で採る<strong>直接組み立てアーキテクチャには構造的に噛み合いません</strong>。だから既定経路に足す実利は小さい、が結論です。四重項の型で分けると：</p>
         <ul>
           <li><strong>f 四重項（<code>PH-direct</code>）</strong> —— <strong>PH 回転＋CYL 削減で既に成分減</strong>（(ff) の bra 対で 100→64）。早期球面は<strong>重複</strong>。</li>
           <li><strong>g/h/i 四重項（<code>full-direct</code>）</strong> —— PH 回転は<strong>使わない</strong>（成分削減なし）。それでも早期球面は載らない：<strong>(i)</strong> full-direct は HRR を持たず、成分を減らして得する <strong>transfer 段そのものが無い</strong>。<strong>(ii)</strong> 球面調和は軸をまたいで混ざる（d<sub>z²</sub>=2z²−x²−y² 等）が Rys の 2D 積分 I<sub>x</sub>·I<sub>y</sub>·I<sub>z</sub> は<strong>軸ごと</strong>なので、cart→sph は積の後＝本質的に末尾操作にしかできない。各球面成分は Cartesian 成分の密な線形結合ゆえ<strong>root-sum の本数は減らない</strong>（飛ばせる Cartesian 成分が無い）。</li>
           <li><strong>汎用 HRR（ω≠0・<code>RysMode::hrr</code>）</strong> —— ここは transfer 段があるので早期球面が<strong>効く</strong>。ただし非縮約の高 L（実基底の g/h/i はほぼ 1 プリミティブ）では <code>full-direct</code> が HRR に勝つので、既定をそちらへ戻す意味も薄い。</li>
         </ul>
-        <p style="margin:0">補強：高 L 四重項は ERI 中で少数、<strong>Cartesian シェル（<code>pure=false</code>）では利得ゼロ</strong>（cart→sph 自体が無い）。要するに早期球面変換は<strong>HRR 時代の最適化</strong>で、「軸ごと 2D 積分からの直接組み立て」という gtoint の高 L 設計とは（PH 回転の有無に関わらず）構造的に別物。現状維持が妥当。</p>
+        <p style="margin:0">補強：高 L 四重項は ERI 中で少数、<strong>Cartesian シェル（<code>pure=false</code>）では利得ゼロ</strong>（cart→sph 自体が無い）。要するに早期球面変換は<strong>HRR 時代の最適化</strong>で、「軸ごと 2D 積分からの直接組み立て」という libaoint の高 L 設計とは（PH 回転の有無に関わらず）構造的に別物。現状維持が妥当。</p>
       </div>
     </div>
   </div>
@@ -432,7 +432,7 @@ b10 = 0.169780020129582   b01 = 0.257022152157835   b00 = 0.00401996927590120
           <tr><td>(ii|ii)</td><td class="num">24</td><td class="num">13</td><td class="role">エンジン上限（<code>L_MAX</code>=6、<code>N_RYS_MAX</code>=13）</td></tr>
         </tbody>
       </table></div>
-      <p style="margin:0">L が上がると、根の数 N・I 表のサイズ (L<sub>p</sub>+1)(L<sub>q</sub>+1)・成分数が多項式的に増えますが、<strong>コードは同じループが回るだけ</strong>です。「速さの代わりに行数を燃やす」PH+MD と正反対の設計で、この 2 つを <code>use_phmd_quartet</code>（<code>phmd_has_kernel</code> と f の L ゲート）の 1 判定で使い分けるのが gtoint の全体構成です。</p>
+      <p style="margin:0">L が上がると、根の数 N・I 表のサイズ (L<sub>p</sub>+1)(L<sub>q</sub>+1)・成分数が多項式的に増えますが、<strong>コードは同じループが回るだけ</strong>です。「速さの代わりに行数を燃やす」PH+MD と正反対の設計で、この 2 つを <code>use_phmd_quartet</code>（<code>phmd_has_kernel</code> と f の L ゲート）の 1 判定で使い分けるのが libaoint の全体構成です。</p>
     </div>
   </div>
 
@@ -459,7 +459,7 @@ void <b>roots_weights</b>(int N, double T, double* t2_out, double* W_out);</div>
   <div class="calc">
     <div class="calc-body">
       <ul>
-        <li><strong>low-L 高速路</strong> —— 4 殻すべて s/p の四重項は、(L<sub>p</sub>, L<sub>q</sub>) をテンプレート引数にしたコンパイル時特殊化（<code>primitive_eri_low_l_dispatch</code>）へ。根の数も 1〜3 で固定され、分岐とループが消えます。<strong>縮約ドライバ <code>contracted_eri_pair_hrr</code> も s/p だけの四重項をこの高速路へ委譲</strong>します。gtoint で s/p の四重項が Rys に来るのは ω≠0 のときだけなので、長距離 erf の (ss|ss)〜(pp|pp) が汎用 HRR を回避します（汎用 HRR の組み立てと比べて 1.4〜2.2×）。</li>
+        <li><strong>low-L 高速路</strong> —— 4 殻すべて s/p の四重項は、(L<sub>p</sub>, L<sub>q</sub>) をテンプレート引数にしたコンパイル時特殊化（<code>primitive_eri_low_l_dispatch</code>）へ。根の数も 1〜3 で固定され、分岐とループが消えます。<strong>縮約ドライバ <code>contracted_eri_pair_hrr</code> も s/p だけの四重項をこの高速路へ委譲</strong>します。libaoint で s/p の四重項が Rys に来るのは ω≠0 のときだけなので、長距離 erf の (ss|ss)〜(pp|pp) が汎用 HRR を回避します（汎用 HRR の組み立てと比べて 1.4〜2.2×）。</li>
         <li><strong>SIMD 根和＋reduced multiplication</strong> —— N ≥ 4 かつラダーが大きいとき、I 表を root-major に転置し、Z = W·I<sub>z</sub> の折り込みと distinct (i<sub>x</sub>, i<sub>y</sub>) 組の P = I<sub>x</sub>·I<sub>y</sub> 前計算で、各成分を AVX2 の 1 内積 dot(P, Z) に削減（LRL 流。ラダー段で (dd|dd) 1.35〜1.39×、(ff|ff) 1.57〜1.61×。直接の W·x·y·z 和との差は 1〜2 ulp）。</li>
         <li><strong>スクラッチ再利用</strong> —— I 表・ラダー・HRR 作業域はすべて thread-local の <code>Workspace</code> に保持。最初の数呼び出し以降はヒープ確保ゼロ。</li>
         <li><strong>プラン前計算</strong> —— ラダーの添字展開（<code>HgpPairPlan</code>）と HRR の手順（<code>HrrPlan</code>）は (L<sub>p</sub>, L<sub>q</sub>) ごとにキャッシュ。実行時は表引きだけ。</li>
@@ -508,7 +508,7 @@ void <b>roots_weights</b>(int N, double T, double* t2_out, double* W_out);</div>
           <tr><td class="role">Chebyshev 係数表（生成物）</td><td><span class="id">rys_cheb_coeffs</span></td><td class="loc"><a href="../../src/engine/generated/rys_cheb_coeffs.cpp"><b>src/engine/generated/rys_cheb_coeffs.cpp</b></a></td></tr>
           <tr><td class="role">係数表ジェネレータ</td><td><span class="id">rys_chebyshev</span></td><td class="loc"><a href="../../tools/rys/rys_chebyshev.cpp"><b>tools/rys/rys_chebyshev.cpp</b></a></td></tr>
           <tr><td class="role">上限定数（L_MAX / N_RYS_MAX）</td><td><span class="id">rys_eri.hpp</span></td><td class="loc"><a href="../../src/engine/rys_eri.hpp"><b>src/engine/rys_eri.hpp</b></a></td></tr>
-          <tr><td class="role">照合モードの指定</td><td><span class="id">Engine::set_rys_mode</span>（<span class="id">RysMode::hrr</span>）</td><td class="loc"><a href="../../include/gtoint/engine.h"><b>include/gtoint/engine.h</b></a></td></tr>
+          <tr><td class="role">照合モードの指定</td><td><span class="id">Engine::set_rys_mode</span>（<span class="id">RysMode::hrr</span>）</td><td class="loc"><a href="../../include/libaoint/engine.h"><b>include/libaoint/engine.h</b></a></td></tr>
           <tr><td class="role">本ページの数値検証</td><td><span class="id">rys_walkthrough.py</span></td><td class="loc"><a href="../../tools/doc_examples/rys_walkthrough.py"><b>tools/doc_examples/</b></a></td></tr>
         </tbody>
       </table></div>
@@ -558,7 +558,7 @@ void <b>roots_weights</b>(int N, double T, double* t2_out, double* W_out);</div>
 <footer>
   <div class="wrap">
     <a class="back" href="phmd_method.html">← 二電子積分（ERI）：PH 回転 + MD へ戻る</a>
-    <span>gtoint — 二電子積分（ERI）：Rys 求積法</span>
+    <span>libaoint — 二電子積分（ERI）：Rys 求積法</span>
   </div>
 </footer>
 

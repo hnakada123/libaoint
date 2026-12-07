@@ -5,18 +5,18 @@
 // and path validation, utility-header bounds checks, fitting safeguards, and
 // concurrent diagnostic logging.
 
-#include <gtoint.hpp>
-#include <gtoint/boys.h>
-#include <gtoint/solidharmonics.h>
-#include <gtoint/tensor.h>
+#include <libaoint.hpp>
+#include <libaoint/boys.h>
+#include <libaoint/solidharmonics.h>
+#include <libaoint/tensor.h>
 #if __has_include(<Eigen/Dense>)
-#define GTOINT_TEST_HAVE_EIGEN 1
+#define LIBAOINT_TEST_HAVE_EIGEN 1
 #include <Eigen/Dense>
-#include <gtoint/dfbs_generator.h>
-#include <gtoint/lcao/molden.h>
-#include <gtoint/pivoted_cholesky.h>
+#include <libaoint/dfbs_generator.h>
+#include <libaoint/lcao/molden.h>
+#include <libaoint/pivoted_cholesky.h>
 #else
-#define GTOINT_TEST_HAVE_EIGEN 0
+#define LIBAOINT_TEST_HAVE_EIGEN 0
 #endif
 
 #include <array>
@@ -119,7 +119,7 @@ void write_text(const std::filesystem::path& p, const std::string& content)
 void test_nshellsets_overflow()
 {
     std::printf("== #1 Engine::nshellsets() overflow/truncation ==\n");
-    using namespace gtoint;
+    using namespace libaoint;
     // 30,893 point charges: ncenter = 30,895, ncoord = 92,685,
     // ncoord * (ncoord + 1) / 2 = 4,295,300,955 > UINT_MAX.
     Engine::point_charges_type huge_charges(30893, {1.0, {{0.0, 0.0, 0.0}}});
@@ -150,7 +150,7 @@ void test_nshellsets_overflow()
 void test_yukawa_large_u()
 {
     std::printf("== #2 Yukawa/Slater double->int cast safety for huge U ==\n");
-    using namespace gtoint;
+    using namespace libaoint;
     TennoGmEval<double> eval(10);
     std::array<double, 12> G{};
 
@@ -188,7 +188,7 @@ void test_yukawa_large_u()
 void test_negative_angular_momentum()
 {
     std::printf("== #3 Negative angular momentum rejection ==\n");
-    using namespace gtoint;
+    using namespace libaoint;
     Shell s_ok{{1.0}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}};
     Shell s_d{{1.0}, {{2, false, {1.0}}}, {{0.0, 0.0, 0.0}}};
 
@@ -224,7 +224,7 @@ void test_negative_angular_momentum()
 void test_nan_inf_and_extreme_floats()
 {
     std::printf("== #4 NaN/Inf/overflow safety ==\n");
-    using namespace gtoint;
+    using namespace libaoint;
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double inf = std::numeric_limits<double>::infinity();
 
@@ -317,14 +317,14 @@ void test_nan_inf_and_extreme_floats()
 void test_parser_oom_and_basis_path()
 {
     std::printf("== #5 & #6 Parser OOM DoS, path traversal, NUL byte, error sanitization ==\n");
-    using namespace gtoint;
+    using namespace libaoint;
 
     // #5: Huge declared counts with tiny streams must fail fast without OOM
     std::istringstream huge_xyz("9000000000000000000\ncomment\n");
     expect(throws<std::logic_error>([&] { (void)read_dotxyz(huge_xyz); }),
            "read_dotxyz rejects huge atom count without upfront OOM allocation");
 
-    TempDirGuard tmp("gtoint_test_security_basis");
+    TempDirGuard tmp("libaoint_test_security_basis");
     write_text(tmp.dir / "oom.g94", "****\nH 0\nS 9000000000000000000 1.00\n****\n");
     write_text(tmp.dir / "nan.g94", "****\nH 0\nS 1 1.00\n NaN 1.0\n****\n");
     write_text(tmp.dir / "inf.g94", "****\nH 0\nS 1 1.00\n Inf 1.0\n****\n");
@@ -368,9 +368,9 @@ void test_parser_oom_and_basis_path()
            "read_g94_basis_library rejects embedded NUL byte");
 
     // #6: Path traversal / NUL / invalid characters in BasisSet(name, ...)
-    EnvGuard g1("GTOINT_DATA_PATH");
+    EnvGuard g1("LIBAOINT_DATA_PATH");
     EnvGuard g2("LIBINT_DATA_PATH");
-    set_env("GTOINT_DATA_PATH", tmp.dir.string() + "/");  // trailing slash must still work
+    set_env("LIBAOINT_DATA_PATH", tmp.dir.string() + "/");  // trailing slash must still work
     set_env("LIBINT_DATA_PATH", "");
     const std::vector<Atom> h{{1, 0.0, 0.0, 0.0}};
 
@@ -399,7 +399,7 @@ void test_parser_oom_and_basis_path()
 void test_shell_array_mismatch()
 {
     std::printf("== #7 Shell mismatched array lengths ==\n");
-    using namespace gtoint;
+    using namespace libaoint;
     Shell s{{3.0, 1.0, 0.5}, {{0, false, {0.2, 0.5, 0.3}}}, {{0.0, 0.0, 0.0}}};
     Shell short_coeff = s;
     short_coeff.contr[0].coeff.pop_back();
@@ -427,7 +427,7 @@ void test_shell_array_mismatch()
 void test_utility_bounds_and_molden()
 {
     std::printf("== #8 & #11 Utility headers bounds/overflow and Molden CRLF ==\n");
-    using namespace gtoint;
+    using namespace libaoint;
 
     // Tensor
     expect(throws<std::invalid_argument>([] { Tensor<int> t(-1, 2); }) &&
@@ -453,7 +453,7 @@ void test_utility_bounds_and_molden()
                }),
            "solidharmonics rejects negative l and uint32-truncating l before buffer allocation");
 
-#if GTOINT_TEST_HAVE_EIGEN
+#if LIBAOINT_TEST_HAVE_EIGEN
     // pivoted_cholesky
     Eigen::MatrixXd id = Eigen::MatrixXd::Identity(3, 3);
     expect(throws<std::invalid_argument>([&] { (void)pivoted_cholesky(id, 1e-6, {0, 1, 99}); }) &&
@@ -514,7 +514,7 @@ void test_utility_bounds_and_molden()
 void test_slater_fit_and_boys_instances()
 {
     std::printf("== #9 slater_fit DoS/overflow and boys.h instance() checks ==\n");
-    using namespace gtoint;
+    using namespace libaoint;
     const double inf = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
 
@@ -550,8 +550,8 @@ void test_slater_fit_and_boys_instances()
 void test_concurrent_verbose_logging()
 {
     std::printf("== #10 Thread-safe verbose logging ==\n");
-    using namespace gtoint;
-    TempDirGuard tmp("gtoint_test_security_verbose");
+    using namespace libaoint;
+    TempDirGuard tmp("libaoint_test_security_verbose");
     const std::string g94_path = (tmp.dir / "tiny.g94").string();
     write_text(g94_path, "****\nH 0\nS 1 1.00\n 1.0 1.0\n****\n");
 
@@ -576,7 +576,7 @@ void test_concurrent_verbose_logging()
     std::size_t lines = 0;
     std::istringstream iss(out);
     for (std::string line; std::getline(iss, line);) {
-        if (line.rfind("gtoint: reading basis set from ", 0) == 0) ++lines;
+        if (line.rfind("libaoint: reading basis set from ", 0) == 0) ++lines;
     }
     expect(lines == static_cast<std::size_t>(kThreads * 5),
            "concurrent read_g94_basis_library writes 40 intact verbose lines without races");
@@ -586,7 +586,7 @@ void test_concurrent_verbose_logging()
 
 int main()
 {
-    gtoint::initialize();
+    libaoint::initialize();
     test_nshellsets_overflow();
     test_yukawa_large_u();
     test_negative_angular_momentum();
@@ -596,7 +596,7 @@ int main()
     test_utility_bounds_and_molden();
     test_slater_fit_and_boys_instances();
     test_concurrent_verbose_logging();
-    gtoint::finalize();
+    libaoint::finalize();
     std::printf("%s\n", g_failed == 0 ? "ALL PASSED" : "FAILURES");
     return g_failed == 0 ? 0 : 1;
 }

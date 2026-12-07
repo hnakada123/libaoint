@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // (30|10) General 3D PH+MD kernel:
 //   30 integrals (30 reps), L_total=4, 35 accumulators.
@@ -978,4 +978,4 @@ void compute_eri_3100_ph(
     result_rotated[24] = result_rotated[16];
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

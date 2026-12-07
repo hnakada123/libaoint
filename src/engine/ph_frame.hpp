@@ -15,7 +15,7 @@
 #include <cstring>
 #include <utility>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Populate explicit PhmdCoreParams carried inside PhRotation::core (no TLS).
 inline PhmdCoreParams make_phmd_core_params(const QuartetConfig& config) noexcept
@@ -335,4 +335,4 @@ inline void reorder_from_canonical_dims(
     reorder_from_pos_dims({A, B, C, D}, dims_in, dims_can, can, out);
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

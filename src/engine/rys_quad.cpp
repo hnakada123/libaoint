@@ -15,7 +15,7 @@
 #include <cassert>
 #include <cmath>
 
-namespace gtoint::engine::rys {
+namespace libaoint::engine::rys {
 
 namespace {
 
@@ -181,7 +181,7 @@ inline void roots_weights_fixed(double T, double* __restrict__ t2_out, double* _
         return;
     }
 
-#if !defined(GTOINT_SIMD_SCALAR)
+#if !defined(LIBAOINT_SIMD_SCALAR)
     constexpr int N_PAD = (N + 3) & ~3;
     alignas(32) double num[N_PAD];
     alignas(32) double den[N_PAD];
@@ -240,4 +240,4 @@ void roots_weights(int N, double T, double* t2_out, double* W_out)
     }
 }
 
-}  // namespace gtoint::engine::rys
+}  // namespace libaoint::engine::rys

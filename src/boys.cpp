@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The Boys function F_m(T) = int_0^1 t^(2m) exp(-T t^2) dt for the public
-// evaluators of gtoint/boys.h.  (The integral engine has its own tabulated
+// evaluators of libaoint/boys.h.  (The integral engine has its own tabulated
 // evaluation, tuned for speed.)
 //
 // Two standard formulas, each used where it is stable:
@@ -16,17 +16,17 @@
 //     every m < mmax.
 // Everything is evaluated in long double.
 
-#include "gtoint/boys.h"
+#include "libaoint/boys.h"
 
 #include <cmath>
 
-namespace gtoint::detail {
+namespace libaoint::detail {
 
 void boys_function(long double T, int mmax, long double* F)
 {
     if (!(T >= 0) || mmax < 0 || mmax > boys_max_m) {
         throw std::invalid_argument(
-            "gtoint: the Boys function needs T >= 0 and 0 <= m <= 128");
+            "libaoint: the Boys function needs T >= 0 and 0 <= m <= 128");
     }
     if (T == 0) {
         for (int m = 0; m <= mmax; ++m) F[m] = 1.0L / (2 * m + 1);
@@ -56,4 +56,4 @@ void boys_function(long double T, int mmax, long double* F)
     for (int m = mmax; m > 0; --m) F[m - 1] = (2 * T * F[m] + exp_mT) / (2 * m - 1);
 }
 
-}  // namespace gtoint::detail
+}  // namespace libaoint::detail

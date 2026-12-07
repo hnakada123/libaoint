@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <gtoint.hpp>
+#include <libaoint.hpp>
 
 #include <exception>
 #include <filesystem>
@@ -50,23 +50,23 @@ inline const char* const kWaterXyz = "3\nwater\nO 0.000 0.000 0.117\nH 0.000 0.7
 
 // The named basis set from the basis library; "6-31g*" falls back to the
 // copy embedded above when no library is found.
-inline gtoint::BasisSet make_basis(const std::string& name, const std::vector<gtoint::Atom>& atoms)
+inline libaoint::BasisSet make_basis(const std::string& name, const std::vector<libaoint::Atom>& atoms)
 {
     try {
-        return gtoint::BasisSet(name, atoms, true);
+        return libaoint::BasisSet(name, atoms, true);
     } catch (const std::exception&) {
         if (name != "6-31g*") throw;
     }
     // fall back to the embedded copy
-    const auto file = std::filesystem::temp_directory_path() / "gtoint_example_6-31gs.g94";
+    const auto file = std::filesystem::temp_directory_path() / "libaoint_example_6-31gs.g94";
     {
         std::ofstream os(file);
         os << kEmbedded631gs;
     }
     // Pople basis: Cartesian d, as libint2 / Gaussian
-    auto lib = gtoint::BasisSet::read_g94_basis_library(file.string(), true);
+    auto lib = libaoint::BasisSet::read_g94_basis_library(file.string(), true);
     std::filesystem::remove(file);
-    return gtoint::BasisSet(atoms, lib, name);
+    return libaoint::BasisSet(atoms, lib, name);
 }
 
 }  // namespace example

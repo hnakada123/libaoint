@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "gtoint/atom.h"
+#include "libaoint/atom.h"
 
-#include "gtoint/chemistry/elements.h"
+#include "libaoint/chemistry/elements.h"
 
 #include <algorithm>
 #include <array>
@@ -15,7 +15,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace gtoint {
+namespace libaoint {
 
 namespace {
 
@@ -113,7 +113,7 @@ using UnitCell = std::array<std::array<double, 3>, 3>;
 // CC (in any case) in place of an element symbol.
 std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCell* cell)
 {
-    const std::string who = cell != nullptr ? "gtoint::read_dotxyz_pbc" : "gtoint::read_dotxyz";
+    const std::string who = cell != nullptr ? "libaoint::read_dotxyz_pbc" : "libaoint::read_dotxyz";
     if (!(bohr_to_angstrom > 0.0) || !std::isfinite(bohr_to_angstrom)) {
         throw std::invalid_argument(who + ": bohr_to_angstrom must be positive");
     }
@@ -221,4 +221,4 @@ std::tuple<std::vector<Atom>, std::array<std::array<double, 3>, 3>> read_dotxyz_
     return std::make_tuple(std::move(atoms), cell);
 }
 
-}  // namespace gtoint
+}  // namespace libaoint

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gtoint — 二電子積分（ERI）：Pople–Hehre 回転 + McMurchie–Davidson</title>
+<title>libaoint — 二電子積分（ERI）：Pople–Hehre 回転 + McMurchie–Davidson</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -144,7 +144,7 @@
 
 <nav class="topnav">
   <div class="wrap">
-    <a class="back" href="index.html">gtoint ドキュメント</a>
+    <a class="back" href="index.html">libaoint ドキュメント</a>
     <span class="sep">/</span>
     <span class="here">two-electron integrals · PH+MD</span>
     <span class="sep">/</span>
@@ -165,7 +165,7 @@
     <p class="eyebrow">計算方法 &nbsp;·&nbsp; 二電子積分（ERI）</p>
     <h1>二電子積分 — <em>Pople–Hehre 回転</em> ＋ McMurchie–Davidson</h1>
     <p class="lede">
-      gtoint は、s・p・d だけからなる四重項（総角運動量 <strong>L = l<sub>a</sub>+l<sub>b</sub>+l<sub>c</sub>+l<sub>d</sub> ≤ 8</strong>）と選抜した f 型の四重項を、
+      libaoint は、s・p・d だけからなる四重項（総角運動量 <strong>L = l<sub>a</sub>+l<sub>b</sub>+l<sub>c</sub>+l<sub>d</sub> ≤ 8</strong>）と選抜した f 型の四重項を、
       <strong>Pople–Hehre 軸回転</strong>と <strong>McMurchie–Davidson</strong> を組み合わせた PH+MD エンジンで評価します。
       それ以外の四重項は Rys 求積で計算します。
     </p>
@@ -182,13 +182,13 @@
   <p class="intro">ERI は 4 中心の積分です。基底関数が N 個なら形式的に N⁴ 個あり、分子軌道計算の中で最も回数の多い計算になります。だからこそ 1 本（1 つのシェル四重項）あたりを速く計算することが重要です。</p>
   <div class="calc">
     <div class="calc-body">
-      <p>gtoint は libint2 と同じく、<strong>呼び出し側が指定したシェル四重項 (ab|cd) を 1 つずつ計算して返す</strong>ライブラリです（<code>gtoint::Engine::compute</code>）。どの四重項を計算するか —— 四重項単位の間引き（スクリーニング）、置換対称性による重複の省略、得られた積分の使い道 —— は呼び出し側が決めます。エンジンの内側でできることは 2 つです：</p>
+      <p>libaoint は libint2 と同じく、<strong>呼び出し側が指定したシェル四重項 (ab|cd) を 1 つずつ計算して返す</strong>ライブラリです（<code>libaoint::Engine::compute</code>）。どの四重項を計算するか —— 四重項単位の間引き（スクリーニング）、置換対称性による重複の省略、得られた積分の使い道 —— は呼び出し側が決めます。エンジンの内側でできることは 2 つです：</p>
       <ul>
         <li>①<strong>1 本を速く</strong>：PH+MD で漸化式の項を減らし、さらに漸化式そのものをコード生成時に展開し尽くしておく</li>
         <li>②<strong>縮約の中の無視できる原始関数対を省く</strong>：Engine の精度 <code>precision</code> に基づく判定（libint2 と同じ基準）</li>
       </ul>
       <div class="eqbox">|c<sub>a</sub>N<sub>a</sub> · c<sub>b</sub>N<sub>b</sub>| · exp(−μ|AB|²) &lt; precision &nbsp;⇒&nbsp; 原始関数対 (a, b) を省く,&nbsp;&nbsp; μ = α<sub>a</sub>α<sub>b</sub>/(α<sub>a</sub>+α<sub>b</sub>)
-        <span class="cap">c<sub>a</sub>N<sub>a</sub> は x<sup>l</sup> で規格化した原始関数に掛かる縮約係数（<code>gtoint::Shell</code> が保持する係数そのもの）。判定は原始関数対データを作るときに 1 回だけ行う（<code>src/engine/eri_quartet.cpp</code> の <code>build_phmd_pool</code>、Rys 用は <code>append_rys_primitive_pair_pool</code>）。</span></div>
+        <span class="cap">c<sub>a</sub>N<sub>a</sub> は x<sup>l</sup> で規格化した原始関数に掛かる縮約係数（<code>libaoint::Shell</code> が保持する係数そのもの）。判定は原始関数対データを作るときに 1 回だけ行う（<code>src/engine/eri_quartet.cpp</code> の <code>build_phmd_pool</code>、Rys 用は <code>append_rys_primitive_pair_pool</code>）。</span></div>
       <p style="margin:0">以下は主に ① の話です。</p>
     </div>
   </div>
@@ -536,7 +536,7 @@
   <!-- KERNELS / REDUNDANCY -->
   <p class="section-label">生成カーネルと冗長性</p>
   <h2 class="big">漸化式は「生成時に」展開し尽くす</h2>
-  <p class="intro">ここまで E と R の漸化式を説明してきましたが、実は gtoint の生成カーネルは<strong>実行時にこれらの漸化式を一度も回しません</strong>。コード生成の段階で漸化式を記号的に最後まで展開し、Boys 関数 F<sub>m</sub> の閉じた多項式に潰してあるからです。</p>
+  <p class="intro">ここまで E と R の漸化式を説明してきましたが、実は libaoint の生成カーネルは<strong>実行時にこれらの漸化式を一度も回しません</strong>。コード生成の段階で漸化式を記号的に最後まで展開し、Boys 関数 F<sub>m</sub> の閉じた多項式に潰してあるからです。</p>
 
   <div class="calc">
     <div class="calc-head"><span class="calc-num">仕組</span><h3>記号展開 — ERI 成分を F<sub>m</sub> の多項式に潰す</h3></div>
@@ -573,7 +573,7 @@
   result_rotated[8] += h0 + h1 + h2 + h5 + h6 + h9;
 }
 result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対称性：(p_y p_x|ss) = (p_x p_y|ss)</span></div>
-      <p class="note"><code>b0 = σ<sub>b</sub></code>、<code>b1 = σ<sub>b</sub>²</code> は bra 単項式、<code>pf</code> は前因子 2π<sup>5/2</sup>/(pq√(p+q)) に縮約係数・規格化定数・K<sub>AB</sub>K<sub>CD</sub> をまとめたものです。<code>boys_func_maybe_lr</code> は範囲分離（erf 減衰）用の分岐を持つ Boys 関数ですが、gtoint は erf_coulomb を PH+MD ではなく Rys で計算するため、ここでは常に <code>boys_func_scalar</code> と同じ値を返します。</p>
+      <p class="note"><code>b0 = σ<sub>b</sub></code>、<code>b1 = σ<sub>b</sub>²</code> は bra 単項式、<code>pf</code> は前因子 2π<sup>5/2</sup>/(pq√(p+q)) に縮約係数・規格化定数・K<sub>AB</sub>K<sub>CD</sub> をまとめたものです。<code>boys_func_maybe_lr</code> は範囲分離（erf 減衰）用の分岐を持つ Boys 関数ですが、libaoint は erf_coulomb を PH+MD ではなく Rys で計算するため、ここでは常に <code>boys_func_scalar</code> と同じ値を返します。</p>
       <div class="stage2">
         <div class="stagebox">
           <span class="n">Stage 1（bra ループ内）</span>
@@ -704,7 +704,7 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
   <div class="calc">
     <div class="calc-body">
       <p>総角運動量が大きい四重項は、生成カーネルを持たないため <strong>Rys 求積法</strong>で評価します。Rys は Rys 多項式の求積点・重みで積分を数値的に評価する汎用法で、任意の L を有限メモリで扱えます。Rys 法の中身は<a href="rys_method.html"><strong>別ページ「Rys 求積法」</strong></a>で、四重項の型ごとの経路（PH+MD／Rys の各バックエンド）の一覧は<a href="eri_dispatch_matrix.html">振り分け表</a>で解説しています。</p>
-      <p class="note">PH+MD で計算できる四重項を Rys に回す切り替えはありません。<code>Engine::set_rys_mode(gtoint::RysMode::hrr)</code> は、もともと Rys に回る四重項の計算をすべて汎用の Rys+HRR バックエンドで行うための照合用オプションです。</p>
+      <p class="note">PH+MD で計算できる四重項を Rys に回す切り替えはありません。<code>Engine::set_rys_mode(libaoint::RysMode::hrr)</code> は、もともと Rys に回る四重項の計算をすべて汎用の Rys+HRR バックエンドで行うための照合用オプションです。</p>
       <p>「なぜ高い L も PH+MD で生成しないのか」——答えは<strong>生成コードの行数が組合せ的に爆発し、コンパイラが物理的に壊れる</strong>からです。実測に基づいて要因を分解します。</p>
 
       <p><b>要因 1：直線コード方式では「項数 = ソース行数」。</b> 生成カーネルは実行時ループを持たない全項書き下ろしです。普通のループコードなら L が上がっても行数は一定で演算回数だけ増えますが、直線コードでは<strong>演算回数の増加がそのまま行数の増加</strong>になります。速さの源（ゼロ項の除去・係数の定数畳み込み）と行数爆発は<strong>同じコインの裏表</strong>です。</p>
@@ -745,7 +745,7 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
           <tr><td class="role">(hh|hh)</td><td class="num">20</td><td class="num" style="color:var(--mute)">n/a（壁）</td><td class="num">135,207</td><td class="num" style="color:var(--mute)">—</td></tr>
         </tbody>
       </table></div>
-      <p>この縮小トレンド（L8 2.1× → L9 1.68×）を外挿すると、MD/Rys が 1（逆転）に達するのは<strong>総 L ~11〜12</strong>。Rys の因子化オーバーヘッド（根・重み＋x·y·z 分解）が、L が上がるほど相対的に小さくなり、MD の Hermite 逆変換コストの増加に追い抜かれる過程です。<strong>コンパイルの壁（≈ L 9）と実行時クロスオーバー（≈ L 11〜12）がほぼ同じ場所で重なる</strong> —— だから「コンパイルできる範囲では MD が常に速く、それより上はそもそも速い MD を作れない（作れても優位が消える）」となり、ホワイトリストの境界が runtime・compile 両面で最適になります。高 L（g, h, i）は生成カーネルが無いので Rys 一択ですが、行数一定の Rys は L14〜20 も難なく計算します（gtoint は l ≤ 6、すなわち (ii|ii) の L = 24 まで）。</p>
+      <p>この縮小トレンド（L8 2.1× → L9 1.68×）を外挿すると、MD/Rys が 1（逆転）に達するのは<strong>総 L ~11〜12</strong>。Rys の因子化オーバーヘッド（根・重み＋x·y·z 分解）が、L が上がるほど相対的に小さくなり、MD の Hermite 逆変換コストの増加に追い抜かれる過程です。<strong>コンパイルの壁（≈ L 9）と実行時クロスオーバー（≈ L 11〜12）がほぼ同じ場所で重なる</strong> —— だから「コンパイルできる範囲では MD が常に速く、それより上はそもそも速い MD を作れない（作れても優位が消える）」となり、ホワイトリストの境界が runtime・compile 両面で最適になります。高 L（g, h, i）は生成カーネルが無いので Rys 一択ですが、行数一定の Rys は L14〜20 も難なく計算します（libaoint は l ≤ 6、すなわち (ii|ii) の L = 24 まで）。</p>
 
       <div class="callout teal">
         <p class="t">だから Rys</p>
@@ -755,10 +755,10 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
     </div>
   </div>
 
-  <!-- HOW GTOINT USES IT -->
-  <p class="section-label">gtoint での使われ方</p>
+  <!-- HOW LIBAOINT USES IT -->
+  <p class="section-label">libaoint での使われ方</p>
   <h2 class="big">1 つの四重項が計算されるまで</h2>
-  <p class="intro">ここまでのアルゴリズムが、<code>gtoint::Engine::compute</code> の 1 回の呼び出しの中でどう組み合わされるかを、実装の順に追います。</p>
+  <p class="intro">ここまでのアルゴリズムが、<code>libaoint::Engine::compute</code> の 1 回の呼び出しの中でどう組み合わされるかを、実装の順に追います。</p>
 
   <div class="calc">
     <div class="calc-head"><span class="calc-num">1</span><h3>振り分け — PH+MD か Rys か</h3></div>
@@ -800,11 +800,11 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
   <div class="calc">
     <div class="calc-head"><span class="calc-num">3</span><h3>libint2 の規約への変換 — <span class="kx">src/engine.cpp</span></h3></div>
     <div class="calc-body">
-      <p>エンジン内部の規約と、gtoint が返す規約（libint2 と同じ）は 2 点で違います。その差は API 層がまとめて吸収します：</p>
+      <p>エンジン内部の規約と、libaoint が返す規約（libint2 と同じ）は 2 点で違います。その差は API 層がまとめて吸収します：</p>
       <div class="tbl-scroll"><table>
-        <thead><tr><th>段階</th><th>エンジン内部</th><th>gtoint の出力（libint2 と同じ）</th></tr></thead>
+        <thead><tr><th>段階</th><th>エンジン内部</th><th>libaoint の出力（libint2 と同じ）</th></tr></thead>
         <tbody>
-          <tr><td class="role">入力の係数</td><td class="role">原始関数の規格化を含まない縮約係数（エンジンが x<sup>l</sup> 成分の規格化定数を掛け直す）</td><td class="role"><code>gtoint::Shell</code> の係数（原始関数の規格化を取り込み、縮約を単位規格化したもの）。<code>to_engine_shell</code> が x<sup>l</sup> の規格化定数で割ってエンジンに渡す</td></tr>
+          <tr><td class="role">入力の係数</td><td class="role">原始関数の規格化を含まない縮約係数（エンジンが x<sup>l</sup> 成分の規格化定数を掛け直す）</td><td class="role"><code>libaoint::Shell</code> の係数（原始関数の規格化を取り込み、縮約を単位規格化したもの）。<code>to_engine_shell</code> が x<sup>l</sup> の規格化定数で割ってエンジンに渡す</td></tr>
           <tr><td class="role">Cartesian 成分の規格化</td><td class="role">成分ごとに規格化（xy なら N(1,1,0)）</td><td class="role">全成分が x<sup>l</sup> の規格化を共有。成分ごとに 1/corr(l<sub>x</sub>, l<sub>y</sub>, l<sub>z</sub>) を掛ける（corr = N(l<sub>x</sub>,l<sub>y</sub>,l<sub>z</sub>)/N(l,0,0)）</td></tr>
           <tr><td class="role">球面調和関数</td><td class="role">扱わない（常に Cartesian）</td><td class="role"><code>pure</code> のシェルは実球面調和関数 m = −l…l の順に変換（<code>src/solid_harmonics.cpp</code> の <code>cart2pure</code> と 1/corr を合わせた疎行列）</td></tr>
         </tbody>
@@ -823,7 +823,7 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
   <div class="calc">
     <div class="calc-body">
       <div class="flow">
-        <div class="flow-node"><span class="lv">入口</span><span class="lbl"><b>gtoint::Engine::compute / compute2</b><span>libint2 互換の公開 API。シェルをエンジンの形式に変換（<code>to_engine_shell</code>）— include/gtoint/engine.h, src/engine.cpp</span></span></div>
+        <div class="flow-node"><span class="lv">入口</span><span class="lbl"><b>libaoint::Engine::compute / compute2</b><span>libint2 互換の公開 API。シェルをエンジンの形式に変換（<code>to_engine_shell</code>）— include/libaoint/engine.h, src/engine.cpp</span></span></div>
         <div class="flow-arrow">↓</div>
         <div class="flow-node"><span class="lv">ディスパッチ</span><span class="lbl"><b>compute_cartesian_quartet → use_phmd_quartet</b><span>生成カーネルがあれば PH+MD、そうでなければ Rys — src/engine/eri_quartet.cpp（型の一覧 <code>phmd_has_kernel</code> は src/engine/md_eri_simd.hpp）</span></span></div>
         <div class="flow-arrow">↓</div>
@@ -839,7 +839,7 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
       <div class="tbl-scroll" style="margin-top:18px"><table>
         <thead><tr><th>役割</th><th>識別子</th><th>場所</th></tr></thead>
         <tbody>
-          <tr><td class="role">公開 API</td><td><span class="id">Engine::compute</span> / <span class="id">compute2</span></td><td class="loc"><a href="../../include/gtoint/engine.h"><b>include/gtoint/engine.h</b></a>, <a href="../../src/engine.cpp"><b>src/engine.cpp</b></a></td></tr>
+          <tr><td class="role">公開 API</td><td><span class="id">Engine::compute</span> / <span class="id">compute2</span></td><td class="loc"><a href="../../include/libaoint/engine.h"><b>include/libaoint/engine.h</b></a>, <a href="../../src/engine.cpp"><b>src/engine.cpp</b></a></td></tr>
           <tr><td class="role">シェルの変換</td><td><span class="id">to_engine_shell</span></td><td class="loc"><a href="../../src/engine.cpp"><b>src/engine.cpp</b></a></td></tr>
           <tr><td class="role">ディスパッチ hub</td><td><span class="id">compute_cartesian_quartet</span> / <span class="id">use_phmd_quartet</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
           <tr><td class="role">PH+MD 可否（型の一覧）</td><td><span class="id">phmd_has_kernel</span></td><td class="loc"><a href="../../src/engine/md_eri_simd.hpp"><b>src/engine/md_eri_simd.hpp</b></a></td></tr>
@@ -891,8 +891,8 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
 
 <footer>
   <div class="wrap">
-    <a class="back" href="index.html">← gtoint ドキュメント へ戻る</a>
-    <span>gtoint — 二電子積分（ERI）：Pople–Hehre 回転 + McMurchie–Davidson</span>
+    <a class="back" href="index.html">← libaoint ドキュメント へ戻る</a>
+    <span>libaoint — 二電子積分（ERI）：Pople–Hehre 回転 + McMurchie–Davidson</span>
   </div>
 </footer>
 

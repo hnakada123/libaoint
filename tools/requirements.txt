@@ -1,4 +1,4 @@
-# Python dependencies for gtoint code generators (tools/regenerate.py,
+# Python dependencies for libaoint code generators (tools/regenerate.py,
 # tools/gen_eri_kernels.py, tools/gen_chebyshev_boys_grid.py,
 # tools/gen_fast_yukawa_tables.py):
 sympy>=1.12

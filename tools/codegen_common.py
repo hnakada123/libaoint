@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Common output conventions of gtoint's code generators.
+"""Common output conventions of libaoint's code generators.
 
 Every generated C++ translation unit starts with the SPDX licence line,
 keeps its comment header and #include lines at file scope, and puts all
-definitions in namespace gtoint::engine.
+definitions in namespace libaoint::engine.
 """
 
 SPDX_LINE = "// SPDX-License-Identifier: Apache-2.0"
-ENGINE_NAMESPACE = "gtoint::engine"
+ENGINE_NAMESPACE = "libaoint::engine"
 
 
 def wrap_translation_unit(text, namespace=ENGINE_NAMESPACE):
-    """Return `text` as a gtoint translation unit.
+    """Return `text` as a libaoint translation unit.
 
     The namespace is opened after the last top-level ``#include`` line, or
     after the leading ``//`` comment block when the text has no includes.

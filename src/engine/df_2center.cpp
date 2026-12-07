@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 namespace {
 
@@ -161,7 +161,7 @@ void compute_df_2center_blocks(
     if (nblocks <= 0) return;
     if (P.l < 0 || P.l > kGeneralMaxL || Q.l < 0 || Q.l > kGeneralMaxL || deriv_order < 0) {
         throw std::length_error(
-            "gtoint: 2-center ERI angular momentum out of supported range");
+            "libaoint: 2-center ERI angular momentum out of supported range");
     }
     const auto& shP = single_center_hermite_shell(P.l, config.axis_modes[0]);
     const auto& shQ = single_center_hermite_shell(Q.l, config.axis_modes[2]);
@@ -331,4 +331,4 @@ void compute_df_2center_blocks(
     }
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

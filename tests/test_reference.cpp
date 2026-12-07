@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// gtoint vs an independent __float128 McMurchie-Davidson reference
+// libaoint vs an independent __float128 McMurchie-Davidson reference
 // (tests/reference_eri.hpp, tests/reference_1e.hpp).  Covers everything
-// gtoint supports, including what the installed libint2 may not: i shells,
+// libaoint supports, including what the installed libint2 may not: i shells,
 // first derivatives up to h, second derivatives up to g, 3- and 2-centre
 // second derivatives, and every derivative of the one-body operators
 // (overlap, kinetic, nuclear; also with respect to the point charges).
 //
 // For every shell set, the largest element and a few random elements are
-// compared, and for two-electron shell sets also the element where gtoint's
+// compared, and for two-electron shell sets also the element where libaoint's
 // two Rys dispatches disagree most (see run()).  Pass criterion:
 // |err| <= atol + rtol * max|shell set|.
 //
@@ -20,7 +20,7 @@
 #include "reference_eri_elements.hpp"
 #include "test_common.hpp"
 
-#include <gtoint/solidharmonics.h>
+#include <libaoint/solidharmonics.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -29,7 +29,7 @@
 #include <utility>
 #include <vector>
 
-using gtoint_test::ShellSpec;
+using libaoint_test::ShellSpec;
 
 namespace {
 
@@ -56,30 +56,30 @@ using ref::nfunc;
 
 // Two-electron shell sets.  Besides the largest element and nsample random
 // elements of every shell set, the element where `mode` disagrees most with
-// gtoint's other Rys dispatch (RysMode::automatic <-> RysMode::hrr) is
+// libaoint's other Rys dispatch (RysMode::automatic <-> RysMode::hrr) is
 // checked: an error of one dispatch confined to a few percent of the
 // elements of a shell set (as when the Rys path moved the larger angular
 // momentum of a pair with the horizontal recurrence) is easily missed by
 // random samples.  Only `mode` is checked there; the other dispatch merely
 // points at the element.  Quartets that go to the PH+MD kernels give the
 // same values in both modes.
-void run(std::mt19937& rng, gtoint::BraKet bk, int deriv, int lmax, int nsample,
-         int nprim_max, gtoint::RysMode mode, Tol tol, Result& res,
+void run(std::mt19937& rng, libaoint::BraKet bk, int deriv, int lmax, int nsample,
+         int nprim_max, libaoint::RysMode mode, Tol tol, Result& res,
          bool only_top_l = false)
 {
     std::array<bool, 4> unit{false, false, false, false};
-    if (bk == gtoint::BraKet::xs_xx) unit = {false, true, false, false};
-    if (bk == gtoint::BraKet::xs_xs) unit = {false, true, false, true};
+    if (bk == libaoint::BraKet::xs_xx) unit = {false, true, false, false};
+    if (bk == libaoint::BraKet::xs_xs) unit = {false, true, false, true};
     std::vector<int> centre_pos;
     for (int p = 0; p < 4; ++p) {
         if (!unit[static_cast<std::size_t>(p)]) centre_pos.push_back(p);
     }
-    gtoint::Engine eng(gtoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
-                       gtoint::default_params(gtoint::Operator::coulomb), bk);
+    libaoint::Engine eng(libaoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
+                       libaoint::default_params(libaoint::Operator::coulomb), bk);
     eng.set_rys_mode(mode);
-    gtoint::Engine other = eng;
-    other.set_rys_mode(mode == gtoint::RysMode::automatic ? gtoint::RysMode::hrr
-                                                          : gtoint::RysMode::automatic);
+    libaoint::Engine other = eng;
+    other.set_rys_mode(mode == libaoint::RysMode::automatic ? libaoint::RysMode::hrr
+                                                          : libaoint::RysMode::automatic);
     std::bernoulli_distribution coin(0.5);
     std::array<int, 4> l{};
     const std::array<int, 4> lim{lmax, unit[1] ? 0 : lmax, lmax, unit[3] ? 0 : lmax};
@@ -89,21 +89,21 @@ void run(std::mt19937& rng, gtoint::BraKet bk, int deriv, int lmax, int nsample,
     for (l[3] = 0; l[3] <= lim[3]; ++l[3]) {
         if (only_top_l && std::max({l[0], l[1], l[2], l[3]}) < lmax) continue;
         std::array<ShellSpec, 4> q;
-        std::array<gtoint::Shell, 4> ms;
+        std::array<libaoint::Shell, 4> ms;
         std::array<ref::Shell, 4> rs;
         for (std::size_t p = 0; p < 4; ++p) {
-            q[p] = gtoint_test::random_shell(rng, l[p], l[p] >= 1 && coin(rng), nprim_max);
-            ms[p] = unit[p] ? gtoint::Shell::unit() : gtoint_test::make_gtoint_shell(q[p]);
-            rs[p] = ref::from_gtoint(ms[p]);
+            q[p] = libaoint_test::random_shell(rng, l[p], l[p] >= 1 && coin(rng), nprim_max);
+            ms[p] = unit[p] ? libaoint::Shell::unit() : libaoint_test::make_libaoint_shell(q[p]);
+            rs[p] = ref::from_libaoint(ms[p]);
         }
-        // gtoint accepts four shells (unit shells in the unit positions) for
+        // libaoint accepts four shells (unit shells in the unit positions) for
         // every braket
         std::size_t n = 1;
         for (std::size_t p = 0; p < 4; ++p) {
             if (!unit[p]) n *= nfunc(q[p]);
         }
-        const auto out = gtoint_test::copy_sets(eng.compute(ms[0], ms[1], ms[2], ms[3]), n);
-        const auto out2 = gtoint_test::copy_sets(other.compute(ms[0], ms[1], ms[2], ms[3]), n);
+        const auto out = libaoint_test::copy_sets(eng.compute(ms[0], ms[1], ms[2], ms[3]), n);
+        const auto out2 = libaoint_test::copy_sets(other.compute(ms[0], ms[1], ms[2], ms[3]), n);
         ref::Engine re(rs, unit, deriv);
         std::uniform_int_distribution<std::size_t> ui(0, n - 1);
         for (unsigned t = 0; t < out.size(); ++t) {
@@ -154,16 +154,16 @@ void run(std::mt19937& rng, gtoint::BraKet bk, int deriv, int lmax, int nsample,
 // One-body operators
 // ---------------------------------------------------------------------------
 
-ref::OneBody to_ref_operator(gtoint::Operator op)
+ref::OneBody to_ref_operator(libaoint::Operator op)
 {
     switch (op) {
-    case gtoint::Operator::overlap: return ref::OneBody::overlap;
-    case gtoint::Operator::kinetic: return ref::OneBody::kinetic;
+    case libaoint::Operator::overlap: return ref::OneBody::overlap;
+    case libaoint::Operator::kinetic: return ref::OneBody::kinetic;
     default: return ref::OneBody::nuclear;
     }
 }
 
-std::vector<ref::Charge> to_ref_charges(const gtoint::Engine::point_charges_type& charges)
+std::vector<ref::Charge> to_ref_charges(const libaoint::Engine::point_charges_type& charges)
 {
     std::vector<ref::Charge> out;
     for (const auto& c : charges) {
@@ -175,17 +175,17 @@ std::vector<ref::Charge> to_ref_charges(const gtoint::Engine::point_charges_type
 // Compares every shell set of one compute call with the reference: the
 // largest element and `nsample` random ones.  The derivative centres are
 // (bra, ket, charge 0, charge 1, ...).
-void check_pair(gtoint::Engine& eng, const std::array<ShellSpec, 2>& q,
-                const gtoint::Engine::point_charges_type& charges, int deriv, int nsample,
+void check_pair(libaoint::Engine& eng, const std::array<ShellSpec, 2>& q,
+                const libaoint::Engine::point_charges_type& charges, int deriv, int nsample,
                 std::mt19937& rng, Tol tol, Result& res)
 {
-    const gtoint::Operator op = eng.oper();
-    const bool nuclear = op == gtoint::Operator::nuclear;
-    const std::array<gtoint::Shell, 2> ms{gtoint_test::make_gtoint_shell(q[0]),
-                                          gtoint_test::make_gtoint_shell(q[1])};
+    const libaoint::Operator op = eng.oper();
+    const bool nuclear = op == libaoint::Operator::nuclear;
+    const std::array<libaoint::Shell, 2> ms{libaoint_test::make_libaoint_shell(q[0]),
+                                          libaoint_test::make_libaoint_shell(q[1])};
     if (nuclear) eng.set_params(charges);
     const auto& out = eng.compute(ms[0], ms[1]);
-    ref::OneBodyEngine re(to_ref_operator(op), ref::from_gtoint(ms[0]), ref::from_gtoint(ms[1]),
+    ref::OneBodyEngine re(to_ref_operator(op), ref::from_libaoint(ms[0]), ref::from_libaoint(ms[1]),
                           nuclear ? to_ref_charges(charges) : std::vector<ref::Charge>{}, deriv);
 
     std::vector<int> centre_pos{0, 1};
@@ -195,7 +195,7 @@ void check_pair(gtoint::Engine& eng, const std::array<ShellSpec, 2>& q,
         }
     }
     const unsigned expected = static_cast<unsigned>(
-        gtoint::num_geometrical_derivatives(centre_pos.size(), static_cast<std::size_t>(deriv)));
+        libaoint::num_geometrical_derivatives(centre_pos.size(), static_cast<std::size_t>(deriv)));
     if (out.size() != expected) {
         std::printf("  MISMATCH l=(%d|%d) deriv %d: %zu shell sets, expected %u\n", q[0].l,
                     q[1].l, deriv, out.size(), expected);
@@ -244,10 +244,10 @@ void check_pair(gtoint::Engine& eng, const std::array<ShellSpec, 2>& q,
 
 // Every (la|lb) with la, lb <= lmax in two geometries: generic, and both
 // shells on one centre (with one of the charges on it too).
-void run_1e(std::mt19937& rng, gtoint::Operator op, int deriv, int lmax, int nsample,
+void run_1e(std::mt19937& rng, libaoint::Operator op, int deriv, int lmax, int nsample,
             int nprim_max, int ncharge_max, Tol tol, Result& res, bool only_top_l = false)
 {
-    gtoint::Engine eng(op, 3, lmax, deriv);
+    libaoint::Engine eng(op, 3, lmax, deriv);
     std::bernoulli_distribution coin(0.5);
     std::uniform_real_distribution<double> upos(-2.5, 2.5);
     std::uniform_real_distribution<double> ucharge(-2.0, 8.0);
@@ -257,11 +257,11 @@ void run_1e(std::mt19937& rng, gtoint::Operator op, int deriv, int lmax, int nsa
         if (only_top_l && std::max(la, lb) < lmax) continue;
         for (int geometry = 0; geometry < 2; ++geometry) {
             std::array<ShellSpec, 2> q{
-                gtoint_test::random_shell(rng, la, la >= 1 && coin(rng), nprim_max),
-                gtoint_test::random_shell(rng, lb, lb >= 1 && coin(rng), nprim_max)};
+                libaoint_test::random_shell(rng, la, la >= 1 && coin(rng), nprim_max),
+                libaoint_test::random_shell(rng, lb, lb >= 1 && coin(rng), nprim_max)};
             if (geometry == 1) q[1].O = q[0].O;
-            gtoint::Engine::point_charges_type charges;
-            if (op == gtoint::Operator::nuclear) {
+            libaoint::Engine::point_charges_type charges;
+            if (op == libaoint::Operator::nuclear) {
                 const int nc = ucount(rng);
                 for (int c = 0; c < nc; ++c) {
                     charges.push_back({ucharge(rng), {upos(rng), upos(rng), upos(rng)}});
@@ -281,7 +281,7 @@ void run_1e(std::mt19937& rng, gtoint::Operator op, int deriv, int lmax, int nsa
 void run_1e_boys_switch(int l, int deriv, Tol tol, Result& res)
 {
     std::mt19937 rng(7);
-    gtoint::Engine eng(gtoint::Operator::nuclear, 1, l, deriv);
+    libaoint::Engine eng(libaoint::Operator::nuclear, 1, l, deriv);
     for (const double zeta : {0.8, 25.0}) {
         for (const double T : {39.0, 39.99, 40.01, 41.0, 45.0, 55.0, 71.9, 72.1, 90.0}) {
             std::array<ShellSpec, 2> q;
@@ -295,7 +295,7 @@ void run_1e_boys_switch(int l, int deriv, Tol tol, Result& res)
             q[1].alpha = {0.6 * zeta};
             // |P - C|^2 = T / zeta along (2, -1, 2) / 3
             const double d = std::sqrt(T / zeta);
-            const gtoint::Engine::point_charges_type charges{
+            const libaoint::Engine::point_charges_type charges{
                 {1.0, {0.1 + d * 2 / 3, -0.2 - d / 3, 0.3 + d * 2 / 3}}};
             check_pair(eng, q, charges, deriv, 3, rng, tol, res);
         }
@@ -309,11 +309,11 @@ int main(int argc, char** argv)
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const bool quick = argc > 1 && std::string(argv[1]) == "--quick";
     std::mt19937 rng(424242);
-    using gtoint::BraKet;
-    using gtoint::RysMode;
+    using libaoint::BraKet;
+    using libaoint::RysMode;
     const int ns = quick ? 2 : 4;
 
-    // The limits reflect the accuracy measured for gtoint (comparable to
+    // The limits reflect the accuracy measured for libaoint (comparable to
     // libint2's): quartets whose (derivative-shifted) shells stay at l <= 4
     // are good to ~1e-12, quartets involving h/i shells to ~1e-10..1e-9
     // (double-precision Rys recursion at very high total angular momentum).
@@ -355,7 +355,7 @@ int main(int argc, char** argv)
     // derivatives with respect to a distant point charge, which are sums of
     // the much larger shell-centre derivatives -- keeps that absolute error,
     // i.e. up to ~1e-11 of its own largest element.
-    using gtoint::Operator;
+    using libaoint::Operator;
     const Tol one_body{1e-11, 1e-10};
     const Tol boys_switch{0.0, 2e-13};
     const int ns1 = quick ? 2 : 6;

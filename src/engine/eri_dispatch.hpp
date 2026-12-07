@@ -11,7 +11,7 @@
 #include <array>
 #include <cstddef>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Shared thresholds between dropped-center selection and derivative dispatch.
 inline constexpr std::size_t kDirectRysDeriv1HighLNonCoplanarK4Limit = 4u;
@@ -61,4 +61,4 @@ int choose_derivative_dropped_center(
     int deriv_order,
     unsigned center_mask) noexcept;
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

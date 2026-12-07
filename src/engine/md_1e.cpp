@@ -14,7 +14,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace gtoint::engine::md_1e {
+namespace libaoint::engine::md_1e {
 
 namespace {
 
@@ -1253,4 +1253,4 @@ void compute_nuclear_deriv2_1pass(
     }
 }
 
-}  // namespace gtoint::engine::md_1e
+}  // namespace libaoint::engine::md_1e

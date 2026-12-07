@@ -47,12 +47,12 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DGTOINT_NATIVE=OFF \
-            -DGTOINT_BUILD_TESTS=ON \
-            -DGTOINT_BUILD_EXAMPLES=ON
+            -DLIBAOINT_NATIVE=OFF \
+            -DLIBAOINT_BUILD_TESTS=ON \
+            -DLIBAOINT_BUILD_EXAMPLES=ON
       - name: Build
         run: cmake --build build -j
       - name: Run tests (excluding long)
         run: ctest --test-dir build --output-on-failure -LE long
       - name: Verify install & find_package export
-        run: cmake --install build --prefix "${RUNNER_TEMP}/gtoint-install"
+        run: cmake --install build --prefix "${RUNNER_TEMP}/libaoint-install"

@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 // Small-T region [0, 40): degree-6 Chebyshev-economized polynomial on a
 // step-0.25 grid (160 intervals, m = 0..15; max abs error 8.95e-14).
@@ -98,7 +98,7 @@ inline void boys_func_exact_scalar(double T, int max_m, double* F) noexcept
 //   * Fallback (mixed/tiny lanes or non-AVX2): per-lane boys_func_scalar.
 inline void boys_func_vec4(Vec4d T_v, int max_m, Vec4d* __restrict__ F_out) noexcept
 {
-#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     const __m256d Tv = T_v.raw();
     const __m256d v_tmax = _mm256_set1_pd(kBoysTMax);
     const __m256d in_grid = _mm256_and_pd(
@@ -142,12 +142,12 @@ inline void boys_func_vec4(Vec4d T_v, int max_m, Vec4d* __restrict__ F_out) noex
             const __m256d c1 = _mm256_unpackhi_pd(a01_02, a01_13);
 
             __m256d s = _mm256_set_pd(p3[6], p2[6], p1[6], p0[6]);
-            s = gtoint_mm256_fmadd_pd(tv, s, c5);
-            s = gtoint_mm256_fmadd_pd(tv, s, c4);
-            s = gtoint_mm256_fmadd_pd(tv, s, c3);
-            s = gtoint_mm256_fmadd_pd(tv, s, c2);
-            s = gtoint_mm256_fmadd_pd(tv, s, c1);
-            F_out[m] = Vec4d::from_raw(gtoint_mm256_fmadd_pd(tv, s, c0));
+            s = libaoint_mm256_fmadd_pd(tv, s, c5);
+            s = libaoint_mm256_fmadd_pd(tv, s, c4);
+            s = libaoint_mm256_fmadd_pd(tv, s, c3);
+            s = libaoint_mm256_fmadd_pd(tv, s, c2);
+            s = libaoint_mm256_fmadd_pd(tv, s, c1);
+            F_out[m] = Vec4d::from_raw(libaoint_mm256_fmadd_pd(tv, s, c0));
         }
         return;
     }
@@ -176,4 +176,4 @@ inline void boys_func_vec4(Vec4d T_v, int max_m, Vec4d* __restrict__ F_out) noex
     }
 }
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine

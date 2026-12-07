@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Shared helpers for the gtoint tests.
+// Shared helpers for the libaoint tests.
 
 #pragma once
 
-#include <gtoint.hpp>
+#include <libaoint.hpp>
 
 #include <array>
 #include <cmath>
@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace gtoint_test {
+namespace libaoint_test {
 
 struct ShellSpec {
     int l = 0;
@@ -47,12 +47,12 @@ inline ShellSpec random_shell(std::mt19937& rng, int l, bool pure, int nprim_max
     return s;
 }
 
-inline gtoint::Shell make_gtoint_shell(const ShellSpec& s)
+inline libaoint::Shell make_libaoint_shell(const ShellSpec& s)
 {
-    return gtoint::Shell{gtoint::svector<double>(s.alpha.begin(), s.alpha.end()),
-                         {gtoint::Shell::Contraction{
+    return libaoint::Shell{libaoint::svector<double>(s.alpha.begin(), s.alpha.end()),
+                         {libaoint::Shell::Contraction{
                              s.l, s.pure,
-                             gtoint::svector<double>(s.coeff.begin(), s.coeff.end())}},
+                             libaoint::svector<double>(s.coeff.begin(), s.coeff.end())}},
                          s.O};
 }
 
@@ -106,4 +106,4 @@ struct Stats {
     }
 };
 
-}  // namespace gtoint_test
+}  // namespace libaoint_test

@@ -29,7 +29,7 @@ $$
 
 という簡潔な閉形式で導出される。具体値は `L=1 (p)` で 11.1%、`L=2 (d)` で 25.0%、`L=3 (f)` で 36.0%、`L=4 (g)` で 44.4%、`L→∞` で 100% に漸近する。異種ブラ対では `(d,p)` で 16.7%、`(f,d)` で 30.0% 等となり、いずれか一方が s 殻なら削減はゼロである。
 
-実装においてはジェネレータで Cartesian 成分の展開多項式を正規化ハッシュにより分類し、代表成分のみをカーネル内で計算して非代表成分を ket ループ後に一括コピーする。等価な成分は代数的に同一の式なので、コピーしても結果は変わらない。gtoint ではこの分類を、PH+MD 生成カーネル（s/p/d の全型と選抜した f 型）のコード生成と、f 四重項に使う Rys PH-direct バックエンドの代表成分表の両方に用いている。高角運動量ほど削減率が大きく、PH 回転を使う経路ほど効果が大きい。
+実装においてはジェネレータで Cartesian 成分の展開多項式を正規化ハッシュにより分類し、代表成分のみをカーネル内で計算して非代表成分を ket ループ後に一括コピーする。等価な成分は代数的に同一の式なので、コピーしても結果は変わらない。libaoint ではこの分類を、PH+MD 生成カーネル（s/p/d の全型と選抜した f 型）のコード生成と、f 四重項に使う Rys PH-direct バックエンドの代表成分表の両方に用いている。高角運動量ほど削減率が大きく、PH 回転を使う経路ほど効果が大きい。
 
 本対称性は公開文献 [1] では明示的には利用されていない。
 
@@ -61,7 +61,7 @@ Ishimura–Nagase [1] は、quartet ごとに局所的に座標軸を回転さ�
 - $PA_x = PA_y = PB_x = PB_y = 0$ (ブラ中心 P は z 軸上)
 - $QC_y = QD_y = 0$ (C, D は x-z 平面上)
 
-gtoint では、この座標系を四重項ごとに `compute_ph_rotation`（`src/engine/ph_frame.hpp`）が作る。
+libaoint では、この座標系を四重項ごとに `compute_ph_rotation`（`src/engine/ph_frame.hpp`）が作る。
 
 ### 1.3 既存文献での扱い
 
@@ -323,7 +323,7 @@ $$
 = \frac{(l_a+1)(l_b+1)(l_a+l_b+2)}{2}
 $$
 
-で、gtoint の `cyl_class_count(la, lb)`（`src/engine/eri_quartet.cpp`）はこの式そのものである（Rys PH-direct の採否判定 `select_ph_direct_rys_backend` で、代表化後の項数を見積もるのに使う）。
+で、libaoint の `cyl_class_count(la, lb)`（`src/engine/eri_quartet.cpp`）はこの式そのものである（Rys PH-direct の採否判定 `select_ph_direct_rys_backend` で、代表化後の項数を見積もるのに使う）。
 
 数値検証 (§5) の実測値は下表のとおりで、すべて上式と厳密に一致する:
 
@@ -438,7 +438,7 @@ dict の反復順序に依存しないよう tuple sort する。`ket_factors` �
 - 代表の最終値を非代表に代入
 - 回転戻し (global frame 復帰、`apply_ph_transform_to_modes`) は全 $n_{\text{eri}}$ 成分を入力とするので、後続処理に変更不要
 
-ジェネレータはこの代表成分化を、gtoint に同梱する PH+MD 生成カーネルのすべての生成モード（s/p/d の全型、選抜 f 型、raised/lowered 同時計算カーネル、17 ブロックに分割した (fd|dd) カーネル）で行う。ブラの一方が s 殻の型のように削減が生じない型では、コピーが出力されないだけである。
+ジェネレータはこの代表成分化を、libaoint に同梱する PH+MD 生成カーネルのすべての生成モード（s/p/d の全型、選抜 f 型、raised/lowered 同時計算カーネル、17 ブロックに分割した (fd|dd) カーネル）で行う。ブラの一方が s 殻の型のように削減が生じない型では、コピーが出力されないだけである。
 
 ### 6.5 Rys PH-direct バックエンドでの利用
 
@@ -450,7 +450,7 @@ $$
 
 は $I(a, b) = I(a+b, 0)$ に退化し、x・y 方向のブラ因子はべきの合計 $S_x, S_y$ だけに依存する（定理 2.1 の Rys 版）。z 方向は $AB_z \neq 0$ なので個別のべきが残る。したがってブラ成分の分類キーはここでも署名 $(S_x, S_y, l_{za}, l_{zb})$ であり、独立クラス数は §4.3 の $(l_a+1)(l_b+1)(l_a+l_b+2)/2$ になる。
 
-gtoint の f 四重項向け PH-direct バックエンド（`contract_rys_cart_from_pairs_full_direct_ph_cyl`、`src/engine/eri_quartet.cpp`）は:
+libaoint の f 四重項向け PH-direct バックエンド（`contract_rys_cart_from_pairs_full_direct_ph_cyl`、`src/engine/eri_quartet.cpp`）は:
 
 - `build_direct_rys_plan` で各ブラ成分の署名 $(l_{xa}+l_{xb},\; l_{ya}+l_{yb},\; l_{za},\; l_{zb})$ をキーに代表成分表を作り、代表成分だけをプリミティブ対ループで組み立てる
 - ループ後に `expand_cyl_representatives` で非代表成分へコピーし、最後に回転戻しする
@@ -462,7 +462,7 @@ gtoint の f 四重項向け PH-direct バックエンド（`contract_rys_cart_f
 
 ## 7. 検証
 
-代表成分化は結果を変えない変換なので、正しさは生成カーネル全体の検証に含まれる。gtoint の `tests/` では、PH+MD 生成カーネルと Rys PH-direct を含む全経路の積分を、libint2 2.13.1 との全要素比較と、独立に実装した 4 倍精度 (`__float128`) の McMurchie–Davidson 参照値との比較で確認している。
+代表成分化は結果を変えない変換なので、正しさは生成カーネル全体の検証に含まれる。libaoint の `tests/` では、PH+MD 生成カーネルと Rys PH-direct を含む全経路の積分を、libint2 2.13.1 との全要素比較と、独立に実装した 4 倍精度 (`__float128`) の McMurchie–Davidson 参照値との比較で確認している。
 
 ---
 
@@ -509,12 +509,12 @@ dd では $r(2) = 25\%$ だが $\phi(2)$ が小さいため、効果は数 % に
 
 高精度計算 (correlation consistent 基底の Z ≥ T) では本手法の効果が顕著になると予想される。
 
-### 8.5 gtoint での適用範囲と残る課題
+### 8.5 libaoint での適用範囲と残る課題
 
 - **PH+MD 生成カーネル**: s/p/d の全 21 型と選抜した f 型 25 型（`phmd_has_kernel`、`src/engine/md_eri_simd.hpp`）。f の回転戻しは 10×10 の殻回転（`build_f_rotation_matrix`）または生成コード、球面調和関数への変換は API 層（`src/engine.cpp`、`src/solid_harmonics.cpp`）が受け持つ。
 - **Rys PH-direct**: PH+MD カーネルの無い f 四重項のうち、§6.5 の条件を満たすもの（Engine の `max_l` ≤ 3 のとき）。
 - **g 以上**: 適用していない。実基底の g/h/i 分極関数はほぼ 1 プリミティブなので、四重項あたり 1 回の回転戻しのコスト（成分数とともに急増）を CYL の利得で償却できず、PH 回転を使わないグローバル座標系の Rys（full-direct）の方が速い（[ディスパッチ表](../html/eri_dispatch_matrix.html) の Q&A）。§8.3 の見積もりは Stage 2 だけの効果であり、回転戻しを含めた損益は縮約の深さで決まる。
-- **PH+MD の全展開を高 L に広げること**は、生成コード量の爆発（(ff|ff) で 10000 成分 × polynomial terms、推定数十万行）のため現実的でない。gtoint では f 型 PH+MD も総角運動量 L ≤ 9 の選抜型に限っている。
+- **PH+MD の全展開を高 L に広げること**は、生成コード量の爆発（(ff|ff) で 10000 成分 × polynomial terms、推定数十万行）のため現実的でない。libaoint では f 型 PH+MD も総角運動量 L ≤ 9 の選抜型に限っている。
 
 ---
 
@@ -526,7 +526,7 @@ dd では $r(2) = 25\%$ だが $\phi(2)$ が小さいため、効果は数 % に
 
 ### 9.2 PH 回転を用いない ERI 法
 
-Obara–Saika 漸化式、Head-Gordon–Pople の HRR、Rys 求積などをグローバル座標系で用いる方法では、cylindrical symmetry は現れない。これは PH 回転後の frame に特有の性質であり、回転を使わない方法には原理的に適用できない（gtoint でも、回転しない full-direct / HRR の Rys 経路では使っていない）。
+Obara–Saika 漸化式、Head-Gordon–Pople の HRR、Rys 求積などをグローバル座標系で用いる方法では、cylindrical symmetry は現れない。これは PH 回転後の frame に特有の性質であり、回転を使わない方法には原理的に適用できない（libaoint でも、回転しない full-direct / HRR の Rys 経路では使っていない）。
 
 ---
 
@@ -536,10 +536,10 @@ PH 回転後座標系の cylindrical symmetry により Cartesian ERI 成分の�
 
 - $L=2$ (d) で 25%, $L=3$ (f) で 36%, $L=4$ (g) で 44.4%
 - 高角運動量ほど効果大、$L \to \infty$ で 100% に漸近
-- gtoint では PH+MD 生成カーネル（s/p/d と選抜 f）と f 四重項の Rys PH-direct バックエンドで利用している
+- libaoint では PH+MD 生成カーネル（s/p/d と選抜 f）と f 四重項の Rys PH-direct バックエンドで利用している
 - g 以上では、1 プリミティブの分極関数に対して回転戻しのコストが利得を上回るため使っていない
 
-本対称性は既存の 8-fold ERI 対称性とは独立であり、PH 回転に固有な現象として公開文献では利用されていない。gtoint の [`tools/phmd_codegen/`](../../tools/phmd_codegen/emit_cxx.py)（CLI 入口：[`tools/gen_eri_kernels.py`](../../tools/gen_eri_kernels.py)）に実装されたコード生成ロジックが本対称性の機械的検出と活用を可能にし、同じ署名による分類が Rys PH-direct バックエンド（[`src/engine/rys_direct.cpp`](../../src/engine/rys_direct.cpp)）でも使われている。
+本対称性は既存の 8-fold ERI 対称性とは独立であり、PH 回転に固有な現象として公開文献では利用されていない。libaoint の [`tools/phmd_codegen/`](../../tools/phmd_codegen/emit_cxx.py)（CLI 入口：[`tools/gen_eri_kernels.py`](../../tools/gen_eri_kernels.py)）に実装されたコード生成ロジックが本対称性の機械的検出と活用を可能にし、同じ署名による分類が Rys PH-direct バックエンド（[`src/engine/rys_direct.cpp`](../../src/engine/rys_direct.cpp)）でも使われている。
 
 ---
 

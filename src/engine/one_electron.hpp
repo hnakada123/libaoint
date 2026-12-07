@@ -7,7 +7,7 @@
 //
 // Conventions match eri_quartet.hpp:
 //   * md_eri::Shell coefficients already include the primitive x^l
-//     normalization N(alpha, l, 0, 0) (matching gtoint::Shell).
+//     normalization N(alpha, l, 0, 0) (matching libaoint::Shell).
 //   * Outputs are written in row-major (a, b) order using each shell's
 //     requested `ShellAxisMode` (`params.axis_modes`) scaled by
 //     `params.prescale`.
@@ -30,7 +30,7 @@
 #include <array>
 #include <cstddef>
 
-namespace gtoint::engine {
+namespace libaoint::engine {
 
 enum class OneBodyOperator {
     overlap,
@@ -106,4 +106,4 @@ void compute_one_body_pair(
     const OneBodyParams& params,
     double* out);
 
-}  // namespace gtoint::engine
+}  // namespace libaoint::engine
