@@ -40,6 +40,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -247,6 +249,548 @@ void yukawa_quadrature(double T, double U, double expT, int K, double& GK, doubl
     GK1 = expT * smax * sum1;
 }
 
+// ===========================================================================
+// Fast division-free projective & 4-lane AVX2 Yukawa / Slater core integrals
+// ===========================================================================
+#include "fast_yukawa_tables.inc"
+
+constexpr double kInvLn2 = 1.442695040888963407359924681001892137427;
+constexpr double kLn2HiS = 0.69314718055966295651160180568695068359375;
+constexpr double kLn2LoS = 2.8235290563031577122588448175013436025525e-13;
+
+inline double fast_exp_scalar(double x_hi, double x_lo = 0.0) noexcept
+{
+    if (x_hi <= -745.2) return 0.0;
+    const double n_d = std::nearbyint(x_hi * kInvLn2);
+    const double r = ((x_hi - n_d * kLn2HiS) + x_lo) - n_d * kLn2LoS;
+    const auto* c = kExpPoly;
+    double p = c[11];
+    p = std::fma(p, r, c[10]);
+    p = std::fma(p, r, c[9]);
+    p = std::fma(p, r, c[8]);
+    p = std::fma(p, r, c[7]);
+    p = std::fma(p, r, c[6]);
+    p = std::fma(p, r, c[5]);
+    p = std::fma(p, r, c[4]);
+    p = std::fma(p, r, c[3]);
+    p = std::fma(p, r, c[2]);
+    p = std::fma(p, r, c[1]);
+    p = std::fma(p, r, c[0]);
+
+    const std::int64_t n = static_cast<std::int64_t>(n_d);
+    const std::int64_t n1 = (n < -1022) ? -1022 : n;
+    const std::int64_t n2 = n - n1;
+    const std::uint64_t bits1 = static_cast<std::uint64_t>(n1 + 1023) << 52;
+    const std::uint64_t bits2 = static_cast<std::uint64_t>(n2 + 1023) << 52;
+    double s1 = 0.0, s2 = 0.0;
+    std::memcpy(&s1, &bits1, 8);
+    std::memcpy(&s2, &bits2, 8);
+    return (p * s1) * s2;
+}
+
+inline double fast_erfcx_scalar(double x) noexcept
+{
+    if (x < 8.0) {
+        const double scaled = x * 16.0;
+        const int ig = static_cast<int>(scaled);
+        const double u = scaled - static_cast<double>(ig);
+        const double* c = kErfcxGrid[ig];
+        double s = c[7];
+        s = std::fma(s, u, c[6]);
+        s = std::fma(s, u, c[5]);
+        s = std::fma(s, u, c[4]);
+        s = std::fma(s, u, c[3]);
+        s = std::fma(s, u, c[2]);
+        s = std::fma(s, u, c[1]);
+        s = std::fma(s, u, c[0]);
+        return s;
+    }
+    if (x > 1.0e150) return 0.0;
+    const double inv_x = 1.0 / x;
+    const double t = 8.0 * inv_x;
+    const double z = t * t;
+    const double* c = kErfcxAsymp;
+    double s = c[8];
+    s = std::fma(s, z, c[7]);
+    s = std::fma(s, z, c[6]);
+    s = std::fma(s, z, c[5]);
+    s = std::fma(s, z, c[4]);
+    s = std::fma(s, z, c[3]);
+    s = std::fma(s, z, c[2]);
+    s = std::fma(s, z, c[1]);
+    s = std::fma(s, z, c[0]);
+    return s * inv_x;
+}
+
+struct FastGL28 {
+    alignas(32) double x[28];
+    alignas(32) double w[28];
+};
+
+inline const FastGL28& fast_gl28()
+{
+    static const FastGL28 rule = [] {
+        FastGL28 g{};
+        constexpr int n = 28;
+        const long double pi = 3.141592653589793238462643383279502884L;
+        for (int i = 0; i < n; ++i) {
+            long double z = std::cos(pi * (i + 0.75L) / (n + 0.5L));
+            long double dp = 0;
+            for (int it = 0; it < 100; ++it) {
+                long double p0 = 1, p1 = z;
+                for (int k = 2; k <= n; ++k) {
+                    const long double p2 = ((2 * k - 1) * z * p1 - (k - 1) * p0) / k;
+                    p0 = p1;
+                    p1 = p2;
+                }
+                dp = n * (z * p1 - p0) / (z * z - 1);
+                const long double dz = p1 / dp;
+                z -= dz;
+                if (std::abs(dz) < 1e-19L) break;
+            }
+            g.x[i] = static_cast<double>(0.5L * (1 + z));
+            g.w[i] = static_cast<double>(1 / ((1 - z * z) * dp * dp));
+        }
+        return g;
+    }();
+    return rule;
+}
+
+inline double exact_pow2_inv_scale(double bound) noexcept
+{
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &bound, 8);
+    int exp2 = static_cast<int>((bits >> 52) & 0x7FF) - 1023 + 1;
+    if (exp2 < 4) exp2 = 4;
+    if (exp2 > 500) exp2 = 500;
+    const std::uint64_t inv_bits = static_cast<std::uint64_t>(1023 - exp2) << 52;
+    double s = 0.0;
+    std::memcpy(&s, &inv_bits, 8);
+    return s;
+}
+
+#if defined(__AVX2__)
+inline __m256d fast_exp_avx2(__m256d x_hi, __m256d x_lo = _mm256_setzero_pd()) noexcept
+{
+    const __m256d x_clamped = _mm256_max_pd(x_hi, _mm256_set1_pd(-745.2));
+    const __m256d n_d = _mm256_round_pd(
+        _mm256_mul_pd(x_clamped, _mm256_set1_pd(kInvLn2)),
+        _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m256d r = _mm256_add_pd(gtoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kLn2HiS), x_clamped), x_lo);
+    r = gtoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kLn2LoS), r);
+
+    __m256d p = _mm256_set1_pd(kExpPoly[11]);
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[10]));
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[9]));
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[8]));
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[7]));
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[6]));
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[5]));
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[4]));
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[3]));
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[2]));
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[1]));
+    p = gtoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[0]));
+
+    const __m128i n_i32 = _mm256_cvttpd_epi32(n_d);
+    const __m256i n_i64 = _mm256_cvtepi32_epi64(n_i32);
+    const __m256i min_exp = _mm256_set1_epi64x(-1022);
+    const __m256i lt_mask = _mm256_cmpgt_epi64(min_exp, n_i64);
+    const __m256i n1 = _mm256_blendv_epi8(n_i64, min_exp, lt_mask);
+    const __m256i n2 = _mm256_sub_epi64(n_i64, n1);
+    const __m256i bias = _mm256_set1_epi64x(1023);
+    const __m256d s1 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n1, bias), 52));
+    const __m256d s2 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n2, bias), 52));
+    const __m256d underflow_mask = _mm256_cmp_pd(x_hi, _mm256_set1_pd(-745.2), _CMP_GT_OQ);
+    return _mm256_and_pd(_mm256_mul_pd(_mm256_mul_pd(p, s1), s2), underflow_mask);
+}
+
+inline __m256d fast_erfcx_avx2(__m256d xv) noexcept
+{
+    const int ge8_mask = _mm256_movemask_pd(_mm256_cmp_pd(xv, _mm256_set1_pd(8.0), _CMP_GE_OQ));
+    if (ge8_mask == 0) [[likely]] {
+        const __m256d scaled = _mm256_mul_pd(xv, _mm256_set1_pd(16.0));
+        const __m128i ig_i32 = _mm256_cvttpd_epi32(scaled);
+        const __m256d u = _mm256_sub_pd(scaled, _mm256_cvtepi32_pd(ig_i32));
+        alignas(16) int ig[4];
+        _mm_store_si128(reinterpret_cast<__m128i*>(ig), ig_i32);
+        const double* p0 = kErfcxGrid[ig[0]];
+        const double* p1 = kErfcxGrid[ig[1]];
+        const double* p2 = kErfcxGrid[ig[2]];
+        const double* p3 = kErfcxGrid[ig[3]];
+
+        const __m256d a67_02 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_load_pd(p0 + 6)), _mm_load_pd(p2 + 6), 1);
+        const __m256d a67_13 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_load_pd(p1 + 6)), _mm_load_pd(p3 + 6), 1);
+        const __m256d c6 = _mm256_unpacklo_pd(a67_02, a67_13);
+        const __m256d c7 = _mm256_unpackhi_pd(a67_02, a67_13);
+
+        const __m256d a45_02 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_load_pd(p0 + 4)), _mm_load_pd(p2 + 4), 1);
+        const __m256d a45_13 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_load_pd(p1 + 4)), _mm_load_pd(p3 + 4), 1);
+        const __m256d c4 = _mm256_unpacklo_pd(a45_02, a45_13);
+        const __m256d c5 = _mm256_unpackhi_pd(a45_02, a45_13);
+
+        const __m256d a23_02 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_load_pd(p0 + 2)), _mm_load_pd(p2 + 2), 1);
+        const __m256d a23_13 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_load_pd(p1 + 2)), _mm_load_pd(p3 + 2), 1);
+        const __m256d c2 = _mm256_unpacklo_pd(a23_02, a23_13);
+        const __m256d c3 = _mm256_unpackhi_pd(a23_02, a23_13);
+
+        const __m256d a01_02 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_load_pd(p0)), _mm_load_pd(p2), 1);
+        const __m256d a01_13 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_load_pd(p1)), _mm_load_pd(p3), 1);
+        const __m256d c0 = _mm256_unpacklo_pd(a01_02, a01_13);
+        const __m256d c1 = _mm256_unpackhi_pd(a01_02, a01_13);
+
+        __m256d s = gtoint_mm256_fmadd_pd(c7, u, c6);
+        s = gtoint_mm256_fmadd_pd(s, u, c5);
+        s = gtoint_mm256_fmadd_pd(s, u, c4);
+        s = gtoint_mm256_fmadd_pd(s, u, c3);
+        s = gtoint_mm256_fmadd_pd(s, u, c2);
+        s = gtoint_mm256_fmadd_pd(s, u, c1);
+        return gtoint_mm256_fmadd_pd(s, u, c0);
+    }
+    if (ge8_mask == 0xF) {
+        const __m256d inv_x = _mm256_div_pd(_mm256_set1_pd(1.0), xv);
+        const __m256d t = _mm256_mul_pd(_mm256_set1_pd(8.0), inv_x);
+        const __m256d z = _mm256_mul_pd(t, t);
+        __m256d s = _mm256_set1_pd(kErfcxAsymp[8]);
+        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[7]));
+        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[6]));
+        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[5]));
+        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[4]));
+        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[3]));
+        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[2]));
+        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[1]));
+        s = gtoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[0]));
+        return _mm256_mul_pd(s, inv_x);
+    }
+    alignas(32) double xl[4], yl[4];
+    _mm256_store_pd(xl, xv);
+    for (int i = 0; i < 4; ++i) yl[i] = fast_erfcx_scalar(xl[i]);
+    return _mm256_load_pd(yl);
+}
+
+inline __m256d pow_uint_avx2(__m256d base, int exp) noexcept
+{
+    __m256d res = _mm256_set1_pd(1.0);
+    int e = exp;
+    __m256d b = base;
+    while (e > 0) {
+        if ((e & 1) != 0) res = _mm256_mul_pd(res, b);
+        b = _mm256_mul_pd(b, b);
+        e >>= 1;
+    }
+    return res;
+}
+#endif
+
+inline void yukawa_quadrature_fast(double T, double U, double expT, int K,
+                                   double& GK, double& GK1) noexcept
+{
+    constexpr double cutoff = 42.0;
+    const double Bq = (U - T + static_cast<double>(K)) - cutoff;
+    const double disc = std::sqrt(Bq * Bq + 4.0 * U * cutoff);
+    const double wmax = (Bq >= 0.0) ? (2.0 * cutoff / (Bq + disc))
+                                    : ((-Bq + disc) / (2.0 * U));
+    const double sq1w = std::sqrt(1.0 + wmax);
+    const double smax = std::min(0.999999999, wmax / (sq1w * (1.0 + sq1w)));
+
+    const auto& gl = fast_gl28();
+#if defined(__AVX2__)
+    const __m256d v_smax = _mm256_set1_pd(smax);
+    const __m256d v_one  = _mm256_set1_pd(1.0);
+    const __m256d v_two  = _mm256_set1_pd(2.0);
+    const __m256d v_U    = _mm256_set1_pd(U);
+    const __m256d v_T    = _mm256_set1_pd(T);
+
+    __m256d acc0 = _mm256_setzero_pd();
+    __m256d acc1 = _mm256_setzero_pd();
+    for (int i = 0; i < 28; i += 4) {
+        const __m256d s  = _mm256_mul_pd(v_smax, _mm256_load_pd(gl.x + i));
+        const __m256d wv = _mm256_load_pd(gl.w + i);
+        const __m256d s2 = _mm256_mul_pd(s, _mm256_sub_pd(v_two, s));
+        const __m256d t2 = _mm256_sub_pd(v_one, s2);
+        const __m256d q  = _mm256_sub_pd(_mm256_div_pd(_mm256_mul_pd(v_U, s2), t2),
+                                         _mm256_mul_pd(v_T, s2));
+        const __m256d ex = fast_exp_avx2(_mm256_sub_pd(_mm256_setzero_pd(), q));
+        const __m256d tk = pow_uint_avx2(t2, K);
+        const __m256d f  = _mm256_mul_pd(wv, _mm256_mul_pd(tk, ex));
+        acc0 = _mm256_add_pd(acc0, f);
+        acc1 = gtoint_mm256_fmadd_pd(f, t2, acc1);
+    }
+    const __m256d h01 = _mm256_hadd_pd(acc0, acc1);
+    const __m128d sum = _mm_add_pd(_mm256_castpd256_pd128(h01), _mm256_extractf128_pd(h01, 1));
+    alignas(16) double sums[2];
+    _mm_store_pd(sums, sum);
+    const double scale = expT * smax;
+    GK  = scale * sums[0];
+    GK1 = scale * sums[1];
+#else
+    double sum0 = 0.0, sum1 = 0.0;
+    for (int i = 0; i < 28; ++i) {
+        const double s = smax * gl.x[i];
+        const double s2 = s * (2.0 - s);
+        const double t2 = 1.0 - s2;
+        const double q = (U * s2) / t2 - T * s2;
+        const double f = gl.w[i] * pow_uint(t2, K) * fast_exp_scalar(-q);
+        sum0 += f;
+        sum1 += f * t2;
+    }
+    GK  = expT * smax * sum0;
+    GK1 = expT * smax * sum1;
+#endif
+}
+
+inline void solve_bvp_projective_scalar(
+    double T, double U, double expT, int k0, double twoU_lower, int kmax, double* G) noexcept
+{
+    if (k0 > kmax) return;
+    if (T == 0.0) {
+        double prev_2U = twoU_lower;
+        for (int k = k0; k <= kmax; ++k) {
+            const double gk = (1.0 - prev_2U) / static_cast<double>(2 * k + 1);
+            G[k + 1] = gk;
+            prev_2U = 2.0 * U * gk;
+        }
+        return;
+    }
+
+    const int k_start = std::max(kmax, static_cast<int>(T) + 1);
+    const int N = k_start + 22 + static_cast<int>(9.0 * std::sqrt(T));
+    const double s = exact_pow2_inv_scale(static_cast<double>(2 * N + 2) + 4.0 * std::sqrt(T * U));
+    const double s_4TU  = (s * s) * (4.0 * T * U);
+    const double s_expT = s * expT;
+    const double s_2T   = s * (2.0 * T);
+    const double s_2U   = s * (2.0 * U);
+
+    double D_keep[32];
+    double B_keep[32];
+    double Dk2 = 0.0;
+    double Dk1 = 1.0;
+    double Bk1 = 0.0;
+
+    for (int k = N; k > kmax; --k) {
+        const double sc_diag = s * static_cast<double>(2 * k + 1);
+        const double Dk = std::fma(sc_diag, Dk1, s_4TU * Dk2);
+        const double Bk = std::fma(s_expT, Dk1, s_2T * Bk1);
+        Dk2 = Dk1;
+        Dk1 = Dk;
+        Bk1 = Bk;
+    }
+    D_keep[kmax - k0 + 1] = Dk1;
+    for (int k = kmax; k >= k0; --k) {
+        const double sc_diag = s * static_cast<double>(2 * k + 1);
+        const double Dk = std::fma(sc_diag, Dk1, s_4TU * Dk2);
+        const double Bk = std::fma(s_expT, Dk1, s_2T * Bk1);
+        D_keep[k - k0] = Dk;
+        B_keep[k - k0] = Bk;
+        Dk2 = Dk1;
+        Dk1 = Dk;
+        Bk1 = Bk;
+    }
+
+    double gk = std::fma(-s * D_keep[1], twoU_lower, B_keep[0]) / D_keep[0];
+    G[k0 + 1] = gk;
+    for (int k = k0 + 1; k <= kmax; ++k) {
+        const int idx = k - k0;
+        gk = std::fma(-s_2U * D_keep[idx + 1], gk, B_keep[idx]) / D_keep[idx];
+        G[k + 1] = gk;
+    }
+}
+
+inline void yukawa_core_integrals_fast(double T, double U, int mmax, double* G) noexcept
+{
+    const double a = std::sqrt(T);
+    const double b = std::sqrt(U);
+    const double expT = fast_exp_scalar(-T);
+
+    double E1 = 0.0;
+    if (b >= a) {
+        E1 = expT * fast_erfcx_scalar(b - a);
+    } else {
+        const double p_hi = (-2.0 * a) * b;
+        const double p_lo = std::fma(-2.0 * a, b, -p_hi);
+        const double s_hi = U + p_hi;
+        const double v_ts = s_hi - U;
+        const double s_lo = (U - (s_hi - v_ts)) + (p_hi - v_ts);
+        const double corr = (b / a) * std::fma(-a, a, T) +
+                            (b > 0.0 ? (a / b) * std::fma(-b, b, U) : 0.0);
+        E1 = 2.0 * fast_exp_scalar(s_hi, s_lo + p_lo - corr) - expT * fast_erfcx_scalar(a - b);
+    }
+    const double E2 = expT * fast_erfcx_scalar(a + b);
+    const double E_sum = E1 + E2;
+    G[0] = (0.25 * kSqrtPi / b) * E_sum;
+    const double twoU_Gm1 = 0.5 * kSqrtPi * b * E_sum;
+    if (mmax < 0) return;
+
+    if (T - U >= static_cast<double>(mmax) + 12.0) {
+        G[1] = (0.25 * kSqrtPi / a) * (E1 - E2);
+        const double inv2T = 0.5 / T;
+        if (mmax >= 1) G[2] = (G[1] + twoU_Gm1 - expT) * inv2T;
+        for (int k = 1; k < mmax; ++k) {
+            G[k + 2] = (static_cast<double>(2 * k + 1) * G[k + 1] + 2.0 * U * G[k] - expT) * inv2T;
+        }
+        return;
+    }
+
+    if (U - T <= 2.8) {
+        solve_bvp_projective_scalar(T, U, expT, 0, twoU_Gm1, mmax, G);
+        return;
+    }
+
+    const int K = std::min(static_cast<int>(std::floor(U - T - 0.5)), mmax);
+    double GK = 0.0, GK1 = 0.0;
+    yukawa_quadrature_fast(T, U, expT, K, GK, GK1);
+    G[K + 1] = GK;
+    double upper = GK1;
+    const double inv2U = 0.5 / U;
+    for (int k = K; k >= 1; --k) {
+        const double below = (expT - static_cast<double>(2 * k + 1) * G[k + 1] + 2.0 * T * upper) * inv2U;
+        upper = G[k + 1];
+        G[k] = below;
+    }
+    if (K + 1 <= mmax) {
+        G[K + 2] = GK1;
+        solve_bvp_projective_scalar(T, U, expT, K + 2, 2.0 * U * GK1, mmax, G);
+    }
+}
+
+// Uses hardware FMA for Dekker error-free transformations in the b < a branch.
+#if defined(__AVX2__) && defined(GTOINT_HAVE_FMA) && defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
+inline void yukawa_core_integrals_simd4(
+    __m256d T_v, __m256d U_v, int mmax, __m256d* __restrict__ G_out) noexcept
+{
+    const __m256d diff_UT = _mm256_sub_pd(U_v, T_v);
+    const int gt_bvp_mask = _mm256_movemask_pd(_mm256_cmp_pd(diff_UT, _mm256_set1_pd(2.8), _CMP_GT_OQ));
+    const int zeroT_mask = _mm256_movemask_pd(_mm256_cmp_pd(T_v, _mm256_set1_pd(1.0e-30), _CMP_LE_OQ));
+
+    if (gt_bvp_mask == 0 && zeroT_mask == 0) [[likely]] {
+        const __m256d a = _mm256_sqrt_pd(T_v);
+        const __m256d b = _mm256_sqrt_pd(U_v);
+        const __m256d expT = fast_exp_avx2(_mm256_sub_pd(_mm256_setzero_pd(), T_v));
+
+        const __m256d abs_ba = _mm256_andnot_pd(_mm256_set1_pd(-0.0), _mm256_sub_pd(b, a));
+        const __m256d erfcx_diff = fast_erfcx_avx2(abs_ba);
+        const __m256d erfcx_sum  = fast_erfcx_avx2(_mm256_add_pd(a, b));
+        const __m256d term_diff  = _mm256_mul_pd(expT, erfcx_diff);
+        const __m256d E2         = _mm256_mul_pd(expT, erfcx_sum);
+
+        const __m256d b_lt_a = _mm256_cmp_pd(b, a, _CMP_LT_OQ);
+        __m256d E1 = term_diff;
+        if (_mm256_movemask_pd(b_lt_a) != 0) {
+            const __m256d err_T = _mm256_fnmadd_pd(a, a, T_v);
+            const __m256d err_U = _mm256_fnmadd_pd(b, b, U_v);
+            const __m256d corr = _mm256_add_pd(
+                _mm256_mul_pd(_mm256_div_pd(b, a), err_T),
+                _mm256_mul_pd(_mm256_div_pd(a, b), err_U));
+            const __m256d neg2a = _mm256_mul_pd(_mm256_set1_pd(-2.0), a);
+            const __m256d p_hi  = _mm256_mul_pd(neg2a, b);
+            const __m256d p_lo  = _mm256_fmadd_pd(neg2a, b, _mm256_sub_pd(_mm256_setzero_pd(), p_hi));
+            const __m256d s_hi  = _mm256_add_pd(U_v, p_hi);
+            const __m256d v_ts  = _mm256_sub_pd(s_hi, U_v);
+            const __m256d s_lo  = _mm256_add_pd(_mm256_sub_pd(U_v, _mm256_sub_pd(s_hi, v_ts)),
+                                                _mm256_sub_pd(p_hi, v_ts));
+            const __m256d tot_lo = _mm256_sub_pd(_mm256_add_pd(s_lo, p_lo), corr);
+            const __m256d E1_lt = _mm256_fmsub_pd(_mm256_set1_pd(2.0), fast_exp_avx2(s_hi, tot_lo), term_diff);
+            E1 = _mm256_blendv_pd(term_diff, E1_lt, b_lt_a);
+        }
+
+        const __m256d E_sum = _mm256_add_pd(E1, E2);
+        const __m256d q_sqrt_pi = _mm256_set1_pd(0.25 * kSqrtPi);
+        G_out[0] = _mm256_div_pd(_mm256_mul_pd(q_sqrt_pi, E_sum), b);
+        if (mmax < 0) return;
+
+        const __m256d twoU_Gm1 = _mm256_mul_pd(_mm256_set1_pd(0.5 * kSqrtPi), _mm256_mul_pd(b, E_sum));
+        const __m256d diff_TU = _mm256_sub_pd(T_v, U_v);
+        if (_mm256_movemask_pd(_mm256_cmp_pd(diff_TU, _mm256_set1_pd(static_cast<double>(mmax) + 12.0), _CMP_GE_OQ)) == 0xF) {
+            G_out[1] = _mm256_div_pd(_mm256_mul_pd(q_sqrt_pi, _mm256_sub_pd(E1, E2)), a);
+            const __m256d inv2T = _mm256_div_pd(_mm256_set1_pd(0.5), T_v);
+            const __m256d twoU  = _mm256_add_pd(U_v, U_v);
+            if (mmax >= 1) {
+                G_out[2] = _mm256_mul_pd(_mm256_sub_pd(_mm256_add_pd(G_out[1], twoU_Gm1), expT), inv2T);
+            }
+            for (int k = 1; k < mmax; ++k) {
+                const __m256d term = _mm256_fmadd_pd(
+                    _mm256_set1_pd(static_cast<double>(2 * k + 1)), G_out[k + 1],
+                    _mm256_fmsub_pd(twoU, G_out[k], expT));
+                G_out[k + 2] = _mm256_mul_pd(term, inv2T);
+            }
+            return;
+        }
+
+        alignas(32) double a_arr[4], b_arr[4], T_arr[4];
+        _mm256_store_pd(a_arr, a);
+        _mm256_store_pd(b_arr, b);
+        _mm256_store_pd(T_arr, T_v);
+        const double max_T = std::max(std::max(T_arr[0], T_arr[1]), std::max(T_arr[2], T_arr[3]));
+        if (max_T <= 30.0) [[likely]] {
+            const double max_a = std::max(std::max(a_arr[0], a_arr[1]), std::max(a_arr[2], a_arr[3]));
+            const int k_start = std::max(mmax, static_cast<int>(max_T) + 1);
+            const int N = k_start + 22 + static_cast<int>(9.0 * max_a);
+
+            alignas(32) double s_arr[4];
+            for (int l = 0; l < 4; ++l) {
+                s_arr[l] = exact_pow2_inv_scale(
+                    static_cast<double>(2 * N + 2) + 4.0 * a_arr[l] * b_arr[l]);
+            }
+            const __m256d s_v    = _mm256_load_pd(s_arr);
+            const __m256d s_4TU  = _mm256_mul_pd(_mm256_mul_pd(s_v, s_v),
+                                                 _mm256_mul_pd(_mm256_set1_pd(4.0), _mm256_mul_pd(T_v, U_v)));
+            const __m256d s_expT = _mm256_mul_pd(s_v, expT);
+            const __m256d s_2T   = _mm256_mul_pd(s_v, _mm256_add_pd(T_v, T_v));
+            const __m256d s_2U   = _mm256_mul_pd(s_v, _mm256_add_pd(U_v, U_v));
+
+            __m256d D_keep[24];
+            __m256d B_keep[24];
+            __m256d Dk2 = _mm256_setzero_pd();
+            __m256d Dk1 = _mm256_set1_pd(1.0);
+            __m256d Bk1 = _mm256_setzero_pd();
+
+            for (int k = N; k > mmax; --k) {
+                const __m256d sc_diag = _mm256_mul_pd(s_v, _mm256_set1_pd(static_cast<double>(2 * k + 1)));
+                const __m256d Dk = _mm256_fmadd_pd(sc_diag, Dk1, _mm256_mul_pd(s_4TU, Dk2));
+                const __m256d Bk = _mm256_fmadd_pd(s_expT, Dk1, _mm256_mul_pd(s_2T, Bk1));
+                Dk2 = Dk1;
+                Dk1 = Dk;
+                Bk1 = Bk;
+            }
+            D_keep[mmax + 1] = Dk1;
+            for (int k = mmax; k >= 0; --k) {
+                const __m256d sc_diag = _mm256_mul_pd(s_v, _mm256_set1_pd(static_cast<double>(2 * k + 1)));
+                const __m256d Dk = _mm256_fmadd_pd(sc_diag, Dk1, _mm256_mul_pd(s_4TU, Dk2));
+                const __m256d Bk = _mm256_fmadd_pd(s_expT, Dk1, _mm256_mul_pd(s_2T, Bk1));
+                D_keep[k] = Dk;
+                B_keep[k] = Bk;
+                Dk2 = Dk1;
+                Dk1 = Dk;
+                Bk1 = Bk;
+            }
+
+            __m256d gk = _mm256_div_pd(
+                _mm256_fnmadd_pd(_mm256_mul_pd(s_v, D_keep[1]), twoU_Gm1, B_keep[0]),
+                D_keep[0]);
+            G_out[1] = gk;
+            for (int k = 1; k <= mmax; ++k) {
+                gk = _mm256_div_pd(
+                    _mm256_fnmadd_pd(_mm256_mul_pd(s_2U, D_keep[k + 1]), gk, B_keep[k]),
+                    D_keep[k]);
+                G_out[k + 1] = gk;
+            }
+            return;
+        }
+    }
+
+    alignas(32) double T_l[4], U_l[4];
+    _mm256_store_pd(T_l, T_v);
+    _mm256_store_pd(U_l, U_v);
+    alignas(32) double G_l[4][24];
+    for (int l = 0; l < 4; ++l) {
+        yukawa_core_integrals_fast(T_l[l], U_l[l], mmax, G_l[l]);
+    }
+    for (int m = 0; m <= mmax + 1; ++m) {
+        G_out[m] = _mm256_set_pd(G_l[3][m], G_l[2][m], G_l[1][m], G_l[0][m]);
+    }
+}
+#endif
+
 }  // namespace
 
 void boys_core_integrals(double T, int mmax, double* F)
@@ -299,6 +843,10 @@ void yukawa_core_integrals(double T, double U, int mmax, double* G)
     if (!(T >= 0.0) || !(U > 0.0) || mmax < -1) {
         throw std::invalid_argument(
             "gtoint: the Yukawa core integrals need T >= 0, U > 0 and m >= -1");
+    }
+    if (mmax <= 20) {
+        yukawa_core_integrals_fast(T, U, mmax, G);
+        return;
     }
     const double a = std::sqrt(T);
     const double b = std::sqrt(U);
@@ -474,6 +1022,73 @@ void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, in
         }
         }
     }
+}
+
+void kernel_core_integrals_phmd4(
+    const TwoBodyKernel& kernel, PhmdSimd rho_v, PhmdSimd T_v, int nmax,
+    PhmdSimd* __restrict__ F_out)
+{
+#if defined(__AVX2__) && defined(GTOINT_HAVE_FMA) && defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
+    if (nmax <= 20 && kernel.terms.size() == 1) [[likely]] {
+        const KernelTerm& term = kernel.terms[0];
+        const double param = term.param;
+        if (term.kind == KernelKind::yukawa && param > 0.0) {
+            const __m256d U_v = _mm256_div_pd(_mm256_set1_pd(0.25 * param * param), rho_v);
+            __m256d Y[24];
+            yukawa_core_integrals_simd4(T_v, U_v, nmax, Y);
+            if (term.coef == 1.0) {
+                for (int n = 0; n <= nmax; ++n) F_out[n] = Y[n + 1];
+            } else {
+                const __m256d cv = _mm256_set1_pd(term.coef);
+                for (int n = 0; n <= nmax; ++n) F_out[n] = _mm256_mul_pd(cv, Y[n + 1]);
+            }
+            return;
+        }
+        if (term.kind == KernelKind::slater && param > 0.0) {
+            const __m256d U_v = _mm256_div_pd(_mm256_set1_pd(0.25 * param * param), rho_v);
+            __m256d Y[24];
+            yukawa_core_integrals_simd4(T_v, U_v, nmax, Y);
+            const __m256d scale = _mm256_div_pd(_mm256_set1_pd(0.5 * term.coef * param), rho_v);
+            for (int n = 0; n <= nmax; ++n) {
+                F_out[n] = _mm256_mul_pd(scale, _mm256_sub_pd(Y[n], Y[n + 1]));
+            }
+            return;
+        }
+    }
+#endif
+    constexpr int kStackN = 24;
+    const std::size_t stride = static_cast<std::size_t>(nmax + 1);
+    alignas(32) double G_stack[4 * kStackN];
+    std::vector<double> G_heap;
+    double* G_buf = G_stack;
+    if (nmax >= kStackN) [[unlikely]] {
+        G_heap.resize(4 * stride);
+        G_buf = G_heap.data();
+    }
+#if defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
+    alignas(32) double T_l[4], rho_l[4];
+    _mm256_store_pd(T_l, T_v);
+    _mm256_store_pd(rho_l, rho_v);
+    for (int l = 0; l < 4; ++l) {
+        kernel_core_integrals(kernel, rho_l[l], T_l[l], nmax, G_buf + static_cast<std::size_t>(l) * stride);
+    }
+    for (int n = 0; n <= nmax; ++n) {
+        F_out[n] = _mm256_set_pd(G_buf[3 * stride + n], G_buf[2 * stride + n],
+                                 G_buf[1 * stride + n], G_buf[0 * stride + n]);
+    }
+#else
+    alignas(32) double T_lanes[kSimdW], rho_lanes[kSimdW];
+    T_v.copy_to(T_lanes, sx::element_aligned);
+    rho_v.copy_to(rho_lanes, sx::element_aligned);
+    for (int lane = 0; lane < kSimdW; ++lane) {
+        kernel_core_integrals(kernel, rho_lanes[lane], T_lanes[lane], nmax,
+                              G_buf + static_cast<std::size_t>(lane) * stride);
+    }
+    for (int m = 0; m <= nmax; ++m) {
+        F_out[m] = make_simd4(G_buf[0 * stride + m], G_buf[1 * stride + m],
+                              G_buf[2 * stride + m], G_buf[3 * stride + m]);
+    }
+#endif
 }
 
 // ===========================================================================
@@ -871,9 +1486,9 @@ void compute_quartet_delta_1d(double delta_coef, double precision,
 
     const int la = a.l, lb = b.l, lc = c.l, ld = d.l;
     const int L = la + lb + lc + ld;
-    constexpr int kD = kGeneralMaxL + 1;  // 8
-    constexpr int kMaxM = 4 * kGeneralMaxL + 1;  // 29
-    double I_ax[3][kD][kD][kD][kD];
+    constexpr int kD = kGeneralMaxL + 1;  // 9
+    constexpr int kMaxM = 4 * kGeneralMaxL + 1;  // 33
+    static thread_local double I_ax[3][kD][kD][kD][kD];
 
     auto build_axis_1d = [&](int ax, double seed, double half_inv_g, double W) {
         double M[kMaxM]{};

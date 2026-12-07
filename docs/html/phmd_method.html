@@ -421,7 +421,7 @@
           <tr><td>PQ<sub>x</sub>, PQ<sub>y</sub></td><td class="role">定数</td><td class="role">2 直線 AB・CD の隙間ぶん。<strong>ゼロではない</strong>が bra（P の位置）に依らない → 一度計算して使い回す。PQ<sub>y</sub> は四重項全体で一定、PQ<sub>x</sub> = −Q<sub>x</sub> は ket の原始関数対ごとに 1 回</td></tr>
         </tbody>
       </table></div>
-      <p>回転行列の構築は <code>src/engine/eri_quartet.cpp</code> の <code>compute_ph_rotation</code>（新 z=IJ／新 y=IJ×KL。I, J, K, L は正準順に並べた後の A, B, C, D）。回転情報は <code>PhRotation</code> 構造体（<code>src/engine/md_eri_simd.hpp</code>。3×3 回転行列 <code>rot</code>、回転系での I→K ベクトル <code>xyzik</code>、KL の x・z 成分 <code>xzkl</code>、|IJ| と |KL|）に持ち、計算後に <strong>逆回転</strong>で元の座標系の Cartesian 成分へ戻します（<code>apply_phmd_rotation_back</code>。PH+MD が扱う l ≤ 3 の型はすべて生成コード <code>src/engine/generated/phmd_rotate_back_spd.cpp</code> の <code>apply_phmd_spdf_rotation_back_generated</code> が処理し、汎用の <code>apply_ph_rotation_back</code> は予備）。</p>
+      <p>回転行列の構築は <code>src/engine/eri_quartet.cpp</code> の <code>compute_ph_rotation</code>（新 z=IJ／新 y=IJ×KL。I, J, K, L は正準順に並べた後の A, B, C, D）。回転情報は <code>PhRotation</code> 構造体（<code>src/engine/md_eri_simd.hpp</code>。3×3 回転行列 <code>rot</code>、回転系での I→K ベクトル <code>xyzik</code>、KL の x・z 成分 <code>xzkl</code>、|IJ| と |KL|）に持ち、計算後に <strong>逆回転</strong>で元の座標系の Cartesian 成分（または球面調和成分）へ戻します（<code>src/engine/eri_quartet.cpp</code> の融合逆回転 <code>apply_phmd_rotation_back</code>）。</p>
       <div class="callout teal">
         <p class="t">要点</p>
         <p style="margin:0">回転自体にコストはかかりますが、消えた成分のぶん<strong>漸化式・最終縮約の項数が桁で減る</strong>ので、高角運動量ほど得。回転 → MD で計算 → 逆回転、が PH+MD の外枠です。</p>
@@ -831,7 +831,7 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
         <div class="flow-arrow">↓</div>
         <div class="flow-node"><span class="lv">生成カーネル</span><span class="lbl"><b>dispatch_kernel_d_ph → md_d_kern_ph_L0…L8 / md_f_kern_ph_*</b><span>回転座標系での縮約（Boys 関数＋焼き込まれた多項式）— src/engine/md_eri_simd.hpp / src/engine/generated/</span></span></div>
         <div class="flow-arrow">↓</div>
-        <div class="flow-node"><span class="lv">逆回転</span><span class="lbl"><b>apply_phmd_rotation_back → reorder_from_canonical</b><span>元の座標系・元のシェル順へ — src/engine/eri_quartet.cpp, src/engine/generated/phmd_rotate_back_spd.cpp</span></span></div>
+        <div class="flow-node"><span class="lv">逆回転</span><span class="lbl"><b>apply_phmd_rotation_back → reorder_from_canonical</b><span>元の座標系・元のシェル順へ — src/engine/eri_quartet.cpp</span></span></div>
         <div class="flow-arrow">↓</div>
         <div class="flow-node"><span class="lv">出力</span><span class="lbl"><b>convert_shellset</b><span>libint2 の規格化・球面調和関数へ — src/engine.cpp, src/solid_harmonics.cpp</span></span></div>
       </div>
@@ -851,7 +851,7 @@ result_rotated[3] = result_rotated[1];                 <span class="c">// 軸対
           <tr><td class="role">カーネル switch</td><td><span class="id">dispatch_kernel_d_ph</span></td><td class="loc"><a href="../../src/engine/md_eri_simd.hpp"><b>src/engine/md_eri_simd.hpp</b></a></td></tr>
           <tr><td class="role">生成カーネル（s〜d, L≤8）</td><td><span class="id">md_d_kern_ph_L0…L8</span></td><td class="loc"><b>src/engine/generated/</b></td></tr>
           <tr><td class="role">生成カーネル（f 含む）</td><td><span class="id">md_f_kern_ph_L3…L7</span> / <span class="id">_L8_hot</span> / <span class="id">_3122</span> / <span class="id">_3222_split_*</span></td><td class="loc"><b>src/engine/generated/</b></td></tr>
-          <tr><td class="role">逆回転</td><td><span class="id">apply_phmd_rotation_back</span> / <span class="id">apply_phmd_spdf_rotation_back_generated</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a>, <a href="../../src/engine/generated/phmd_rotate_back_spd.cpp"><b>generated/phmd_rotate_back_spd.cpp</b></a></td></tr>
+          <tr><td class="role">逆回転</td><td><span class="id">apply_phmd_rotation_back</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
           <tr><td class="role">Boys 関数 / 前因子</td><td><span class="id">boys_func_scalar</span> / <span class="id">kTwoPi52</span></td><td class="loc"><a href="../../src/engine/md_eri_simd.hpp"><b>src/engine/md_eri_simd.hpp</b></a></td></tr>
           <tr><td class="role">Rys フォールバック</td><td><span class="id">compute_quartet_rys</span></td><td class="loc"><a href="../../src/engine/eri_quartet.cpp"><b>src/engine/eri_quartet.cpp</b></a></td></tr>
           <tr><td class="role">libint2 規約への変換</td><td><span class="id">convert_shellset</span> / <span class="id">cart2pure</span></td><td class="loc"><a href="../../src/engine.cpp"><b>src/engine.cpp</b></a>, <a href="../../src/solid_harmonics.cpp"><b>src/solid_harmonics.cpp</b></a></td></tr>

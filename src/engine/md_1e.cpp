@@ -14,14 +14,12 @@
 #include <cmath>
 #include <stdexcept>
 #include <utility>
-#include <vector>
 
 namespace gtoint::engine::md_1e {
 
 namespace {
 
 constexpr int kMaxAngularMomentum = md_eri::kMaxAngularMomentum;  // 6 (i shell)
-constexpr int kMaxCartesian = md_eri::kMaxCartesian;              // 28
 
 // One-dimensional overlaps: the kinetic energy needs j up to lb + 2.
 constexpr int kMaxJ = kMaxAngularMomentum + 2;                    // 8
@@ -45,14 +43,6 @@ constexpr int num_cart(int l) { return (l + 1) * (l + 2) / 2; }
 // ---------------------------------------------------------------------------
 // Normalization
 // ---------------------------------------------------------------------------
-
-inline int double_factorial_minus_one_int(int n)
-{
-    if (n <= 0) return 1;
-    int result = 1;
-    for (int k = 2 * n - 1; k >= 1; k -= 2) result *= k;
-    return result;
-}
 
 const double* component_norm_corr(int l)
 {
@@ -94,6 +84,30 @@ void validate_shell(const Shell& shell)
         if (!(p.exponent > 0.0)) {
             throw std::invalid_argument("md_1e: primitive exponents must be positive");
         }
+    }
+}
+
+void validate_charges(const PointCharge* charges, std::size_t ncharges)
+{
+    if (ncharges > 0 && charges == nullptr) {
+        throw std::invalid_argument("md_1e: charges pointer must not be null when ncharges > 0");
+    }
+}
+
+void validate_nuclear_deriv(
+    const Shell& a,
+    const Shell& b,
+    int deriv_order,
+    const PointCharge* charges,
+    std::size_t ncharges)
+{
+    validate_shell(a);
+    validate_shell(b);
+    validate_charges(charges, ncharges);
+    if (a.l + b.l + deriv_order > kMaxLTotal ||
+        std::min(a.l, b.l) + deriv_order > kMaxAngularMomentum) {
+        throw std::length_error(
+            "md_1e: nuclear derivative exceeds supported angular momentum");
     }
 }
 
@@ -180,8 +194,6 @@ void compute_overlap_1d(
 // ---------------------------------------------------------------------------
 
 struct Scratch {
-    std::vector<double> coef_a;
-    std::vector<double> coef_b;
     std::array<std::array<double, kMaxESize>, 3> e;
     std::array<std::array<double, kMaxESize>, 3> de1;
     std::array<std::array<double, kMaxESize>, 3> de2;
@@ -398,7 +410,9 @@ const Simd* compute_r_integrals(
     alignas(32) double pc[3][kSimdW];
     alignas(32) double T_arr[kSimdW];
     alignas(32) double mq_arr[kSimdW];
-    bool simd_boys_ok = (nvalid == kSimdW);
+    // Unused lanes (lane >= nvalid) mirror charges[0] with mq = 0, so the
+    // 4-lane SIMD Boys path is valid for partial batches as well.
+    bool simd_boys_ok = true;
     for (int lane = 0; lane < kSimdW; ++lane) {
         const PointCharge& c = charges[lane < nvalid ? lane : 0];
         const double x = P[0] - c.center[0];
@@ -410,10 +424,12 @@ const Simd* compute_r_integrals(
         const double T = zeta * (x * x + y * y + z * z);
         T_arr[lane] = T;
         mq_arr[lane] = lane < nvalid ? -c.charge : 0.0;
-        if (with_full && T >= kBoysTMax && T < kBoysExactTMax) simd_boys_ok = false;
-        if (with_erf) {
-            const double Te = theta2 * T;
-            if (Te >= kBoysTMax && Te < kBoysExactTMax) simd_boys_ok = false;
+        if (lane < nvalid) {
+            if (with_full && T >= kBoysTMax && T < kBoysExactTMax) simd_boys_ok = false;
+            if (with_erf) {
+                const double Te = theta2 * T;
+                if (Te >= kBoysTMax && Te < kBoysExactTMax) simd_boys_ok = false;
+            }
         }
     }
 
@@ -445,10 +461,12 @@ const Simd* compute_r_integrals(
         }
     } else {
         alignas(32) double r000[kMaxLTotal + 1][kSimdW];
-        for (int lane = 0; lane < kSimdW; ++lane) {
+        for (int m = 0; m <= L; ++m) {
+            for (int lane = 0; lane < kSimdW; ++lane) r000[m][lane] = 0.0;
+        }
+        for (int lane = 0; lane < nvalid; ++lane) {
             const double T = T_arr[lane];
             const double minus_q = mq_arr[lane];
-            for (int m = 0; m <= L; ++m) r000[m][lane] = 0.0;
             double boys[kMaxLTotal + 1];
             if (with_full) {
                 boys_values(T, L, boys);
@@ -738,6 +756,7 @@ void compute_nuclear_attraction_sum(
 {
     validate_shell(a);
     validate_shell(b);
+    validate_charges(charges, ncharges);
 
     const int na = num_cart(a.l);
     const int nb = num_cart(b.l);
@@ -791,75 +810,6 @@ void compute_nuclear_attraction_sum(
     });
 
     apply_component_normalization(a.l, b.l, out);
-}
-
-void compute_nuclear_attraction_many(
-    const Shell& a,
-    const Shell& b,
-    const PointCharge* charges,
-    std::size_t ncharges,
-    const Attenuation& v,
-    double* out,
-    std::size_t stride)
-{
-    validate_shell(a);
-    validate_shell(b);
-
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
-    const std::size_t block = static_cast<std::size_t>(na) * nb;
-    for (std::size_t c = 0; c < ncharges; ++c) {
-        std::fill(out + c * stride, out + c * stride + block, 0.0);
-    }
-    if (ncharges == 0) return;
-
-    const auto& comps_a = md_eri::cartesian_components(a.l);
-    const auto& comps_b = md_eri::cartesian_components(b.l);
-    const int L_tot = a.l + b.l;
-    const int stride_j = L_tot + 1;
-    const int stride_i = (b.l + 1) * stride_j;
-    const HermiteTables& H = hermite_tables();
-    Scratch& scr = scratch();
-    const double* const ex = scr.e[0].data();
-    const double* const ey = scr.e[1].data();
-    const double* const ez = scr.e[2].data();
-
-    for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
-        compute_pair_e_coefficients(pair, a.l, b.l, scr);
-        const double prefactor = (2.0 * kPi / pair.zeta) * pair.scale;
-
-        for (std::size_t c0 = 0; c0 < ncharges; c0 += kSimdW) {
-            const int nvalid =
-                static_cast<int>(std::min<std::size_t>(kSimdW, ncharges - c0));
-            const Simd* R = compute_r_integrals(
-                L_tot, pair.zeta, pair.center, charges + c0, nvalid, v, scr);
-            double* const base = out + c0 * stride;
-
-            for (int ia = 0; ia < na; ++ia) {
-                const auto& ca = comps_a[static_cast<std::size_t>(ia)];
-
-                for (int ib = 0; ib < nb; ++ib) {
-                    const auto& cb = comps_b[static_cast<std::size_t>(ib)];
-                    const Simd sum = contract_hermite<Simd>(
-                        ex + ca.lx * stride_i + cb.lx * stride_j, ca.lx + cb.lx,
-                        ey + ca.ly * stride_i + cb.ly * stride_j, ca.ly + cb.ly,
-                        ez + ca.lz * stride_i + cb.lz * stride_j, ca.lz + cb.lz,
-                        R, H);
-                    double lanes[kSimdW];
-                    sum.copy_to(lanes, sx::element_aligned);
-                    const std::size_t element = static_cast<std::size_t>(ia) * nb + ib;
-                    for (int lane = 0; lane < nvalid; ++lane) {
-                        base[static_cast<std::size_t>(lane) * stride + element] +=
-                            prefactor * lanes[lane];
-                    }
-                }
-            }
-        }
-    });
-
-    for (std::size_t c = 0; c < ncharges; ++c) {
-        apply_component_normalization(a.l, b.l, out + c * stride);
-    }
 }
 
 namespace {
@@ -1008,8 +958,7 @@ void compute_nuclear_deriv1_1pass(
     const Attenuation& v,
     double* out)
 {
-    validate_shell(a);
-    validate_shell(b);
+    validate_nuclear_deriv(a, b, 1, charges, ncharges);
 
     const int na = num_cart(a.l);
     const int nb = num_cart(b.l);
@@ -1136,8 +1085,7 @@ void compute_nuclear_deriv2_1pass(
     const Attenuation& v,
     double* out)
 {
-    validate_shell(a);
-    validate_shell(b);
+    validate_nuclear_deriv(a, b, 2, charges, ncharges);
 
     const int na = num_cart(a.l);
     const int nb = num_cart(b.l);

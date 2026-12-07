@@ -12,22 +12,20 @@ Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェル�
 
 | ファイル | 内容 |
 |---|---|
-| `eri_quartet.{hpp,cpp}` | 四重項ドライバ。PH+MD と Rys の振り分け、PH 座標系と回転戻し、PH+MD 四重項ドライバ `compute_quartet_phmd_d`、Rys のバックエンド選択と direct 系バックエンド（full-direct / PH-direct CYL）、原始関数対キャッシュ、shift-and-fold による一次・二次微分 |
-| `md_general.{hpp,cpp}` | 一般経路：任意の二体核 g(r₁₂)（Gaussian ジェミナルとその 1/r₁₂ 倍・∇²、Slater、湯川、δ、r₁₂、erf 減衰 Coulomb）の McMurchie–Davidson 四重項（l ≤ 8）と、核ごとのコア積分 G_n(ρ, T)（湯川は境界値問題と Gauss–Legendre 求積）。最適化カーネルのない演算子と、max_am() を超えるフィッティング殻（3・2 中心）で使う。速度より一般性を優先 |
-| `md_eri.hpp`, `md_eri_helpers.cpp` | シェルの型、Cartesian 成分の表、規格化定数などの補助関数 |
-| `md_eri_simd.hpp`, `portable_simd.hpp` | 生成カーネルの宣言と型ごとの dispatcher、Boys 関数、SIMD 抽象化 |
-| `boys_grid_cheb_data.inc` | Boys 関数の補間表（`tools/gen_chebyshev_boys_grid.py` で生成） |
-| `generated/md_d_kern_ph_L0..L8.cpp`, `md_f_kern_ph_*.cpp` | PH+MD 生成カーネル（s・p・d の全型と選抜した f の型） |
-| `generated/md_d_kern_ph_pairs_00..15.cpp`, `generated/phmd_pair_dispatch.inc` | raised/lowered 同時計算カーネル 60 種（対称性重複排除・16 分割） |
-| `generated/phmd_rotate_back_spd.cpp` | s・p・d・f の回転戻しの生成コード |
+| `eri_quartet.{hpp,cpp}` | 四重項ドライバ。`(K_bra, K_ket)` 線形費用包絡線による PH+MD と Rys の振り分け、PH 座標系（縮退方位角整列を含む）と回転戻し、Pinchon–Hoggan $SO(3)$ Wigner-$D$ 回転と疎方位角射影、PH+MD 四重項ドライバ `compute_quartet_phmd_d`、Rys のバックエンド選択と direct 系バックエンド（full-direct / PH-direct CYL）、事前ハッシュ `Shell` UID + 8-way AVX2 GDSF 原始関数対キャッシュ、shift-and-fold による一次・二次微分 |
+| `md_general.{hpp,cpp}`, `fast_yukawa_tables.inc` | 一般経路：任意の二体核 g(r₁₂)（Gaussian ジェミナルとその 1/r₁₂ 倍・∇²、Slater、湯川、δ、r₁₂、erf 減衰 Coulomb）の McMurchie–Davidson 四重項（l ≤ 8）と、核ごとのコア積分 G_n(ρ, T)（湯川・Slater は同次射影座標による無除算後退消去と 4 レーン AVX2 `kernel_core_integrals_phmd4`） |
+| `md_eri.hpp`, `md_eri_helpers.cpp` | シェルの型（事前ハッシュ UID メタデータを含む）と Cartesian 成分の表 |
+| `md_eri_simd.hpp`, `portable_simd.hpp` | 生成カーネルの宣言と型ごとの dispatcher（`PQy == 0` 共面自動分岐を含む）、Boys 関数、TN-UV 用スレッド局所スクラッチ、SIMD/FMA 抽象化 |
+| `generated/boys_grid_cheb_data.cpp` | Boys 関数の補間表（単一 TU、`tools/gen_chebyshev_boys_grid.py` で生成） |
+| `generated/md_d_kern_ph_*.cpp`, `md_f_kern_ph_*.cpp`, `phmd_coplanar_dispatch.inc` | PH+MD 生成カーネル（s・p・d の全型と選抜 f 型、および `PQy == 0` 共面鏡映パリティ特化版） |
+| `generated/md_d_kern_ph_pairs_*.cpp`, `md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_pair_dispatch.inc` | raised/lowered 同時計算カーネル 60 種（一般配置 + `PQy == 0` 共面特化、各 16 分割） |
 | `rys_eri.{hpp,cpp}` | Rys 求積による ERI（Rys+HRR、低 l 用テンプレート） |
 | `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 の Chebyshev 補間表と Hermite 漸近式） |
-| `derivative_shift.{hpp,cpp}` | 微分用にずらしたシェル（l ± 1）の成分対応表と係数 |
-| `md_1e.{hpp,cpp}` | 一電子積分のカーネル（McMurchie–Davidson）：重なり、運動エネルギー、Cartesian 多極子、点電荷の（erf 減衰つきの）ポテンシャル（全電荷の和／電荷ごと） |
-| `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ：積分と、shift-and-fold による一次・二次微分（点電荷の位置での微分を含む）、opVop |
-| `integral_validation.hpp` | 引数の検査 |
+| `derivative_shift.{hpp,cpp}` | 微分用にずらしたシェル（$x^l$ 規格化規約）の生成と成分対応表・係数 |
+| `md_1e.{hpp,cpp}` | 一電子積分のカーネル（McMurchie–Davidson）：重なり、運動エネルギー、Cartesian 多極子、点電荷の（erf 減衰つきの）ポテンシャルおよび 1 パス一次・二次微分 |
+| `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ：積分と、shift-and-fold／1 パスによる一次・二次微分（点電荷の位置での微分を含む）、opVop |
 
-`generated/` のファイルと `boys_grid_cheb_data.inc` は `tools/` の生成器で作ったもので、
+`generated/` のファイルと `fast_yukawa_tables.inc` は `tools/` の生成器で作ったもので、
 `python3 tools/regenerate.py` で再生成できます（[`tools/README.md`](../../tools/README.md)）。
 
 ## 設計上の要点
@@ -39,26 +37,21 @@ Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェル�
   四重項全体を捨てる判定（bra 対と ket 対の推定値の和が ln precision に届かなければ結果は null）は
   API 層（`src/engine.cpp`）で libint2 の定義どおりに行う。
 * **単位殻**（3・2 中心積分用の指数 0 の s 関数）を扱えるよう、指数 0 の原始関数の規格化定数を 1 とする。
-* **PH+MD と Rys の振り分け**：f を含む型に PH+MD カーネルを使う L ゲートは、Engine の `max_l`
-  （基底の最大 l）が 2 以下 / 3 / 4 以上でそれぞれ L ≤ 9 / 8 / 7。PH-direct Rys は `max_l` ≤ 3 のとき有効。
-  型ごとの経路の一覧は [`docs/html/eri_dispatch_matrix.html`](../../docs/html/eri_dispatch_matrix.html)。
+* **PH+MD と Rys の振り分け**：角運動量だけでなく、スクリーニング後の実効プリミティブ対数 `(K_bra, K_ket)` と共面性に対する線形費用包絡線（回転固定費 vs プリミティブ対限界費用）で比較優位な経路を選ぶ（基礎となる型ごとの経路は [`docs/html/eri_dispatch_matrix.html`](../../docs/html/eri_dispatch_matrix.html)）。球面調和出力の高角運動量殻（f〜i）では Pinchon–Hoggan $SO(3)$ Wigner-$D$ 回転と疎方位角射影を組み合わせた PH-direct CYL も利用する。
 * **微分**：一次・二次微分のドライバは、四重項の全中心・全軸を一度に求める。ずらした殻は軸に
   依存しないので、ずらした通常 ERI は 1 回だけ計算して x・y・z へ fold する。同一中心の二次微分では
   raised→lowered と lowered→raised の四重項を共有する。fold の成分対応表と係数は (l, 軸) だけで
-  決まるので一度だけ作ってキャッシュし、ずらした殻（係数 × √α、l ± 1）は四重項ごとに 1 回だけ作る。
+  決まるので一度だけ作ってキャッシュし、ずらした殻（$x^l$ 規格化係数を変換、l ± 1）は四重項ごとに 1 回だけ作る。
 * **原始関数対データのキャッシュ**：libint2 型の `Engine` はシェル番号を受け取らないので、
-  スレッドごとのキャッシュを 2 つのシェルの**内容**（l・中心・指数・係数）と precision をキーにして
-  持つ（PH+MD 用と Rys 用）。ヒット時は全フィールドを照合するので、同じオブジェクトのシェルを
-  書き換えても古いデータは使われない。原始関数対が 4 未満の対はキャッシュせず毎回作る。
-  1 キャッシュ・1 スレッドあたり 32 MiB に達したら以後は追加せずその場で作る（全消去すると大きな
-  基底で作り直しを繰り返すため）。実測の使用量はベンゼン cc-pVDZ の二次微分でも 9 MiB 程度。
+  `to_engine_shell` 時に全フィールドから一意な事前ハッシュ `Shell` UID を付与（in-place 書き換えも検知）し、
+  8-way セットアソシアティブ AVX2 タグ探索と GDSF（Greedy-Dual-Size-Frequency）スラブ再利用置換を備えた
+  スレッド局所キャッシュ（PH+MD 用と Rys 用）で高速参照する。
 * **raised/lowered 同時計算カーネル**：同じ中心の raised と lowered の四重項が同じ正準順序・PH 座標系を
-  共有し、生成カーネル（bra 側 (ps|ss), (ds|ss), (dp|ss), (dp|ps), (dp|pp)、ket 側 (ds|ps), (dp|ps),
-  (dd|ps), (dd|ds), (dd|dp) の微分）があるとき、2 つを 1 パスで計算する（Boys 関数と ket 側の計算を共有）。
-  一次微分と、二次微分の 2 回目のずらし（X≠Y と同一中心）の両方で使う。カーネルは 2 つの原始関数対の
-  並びが同一であることを要求するので、この場合だけスクリーニングを raised・lowered の両方の大きさの
-  最大値で判定する。
-* **並進不変性**で 1 中心分を省く処理（最も l の大きい中心を省き、他の中心の和の符号反転で埋める）は
+  共有し、`L_raised ≤ 8` の対称性重複排除済み生成カーネル（一般配置 60 種 + `PQy == 0` 共面特化 60 種）が
+  あるとき、2 つを 1 パスで計算する（Boys 関数と相手側対の計算を共有）。一次微分と、二次微分の 2 回目の
+  ずらし（X≠Y と同一中心）の両方で使う。カーネルは 2 つの原始関数対の並びが同一であることを要求するので、
+  この場合だけスクリーニングを raised・lowered の両方の大きさの最大値で判定する。
+* **並進不変性**で 1 中心分を省く処理（角運動量・縮約プリミティブ数・Direct Rys 拡張軸サイズ・ペアカーネル有無から見積もった機会費用が最大の中心を省き、他の中心の和の符号反転で埋める）は
   API 層（`src/engine.cpp`）で行う。ここのドライバは `center_mask` で指定された中心だけを計算する。
 
 ## 一電子積分
@@ -68,13 +61,14 @@ Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェル�
   Hermite Coulomb 積分 R_tuv（Boys 関数からの漸化式）から求める。スクリーニングはしない。
 * **点電荷は SIMD のレーンに 1 個ずつ**載せる。R_tuv の漸化式の形は電荷によらないので、
   4 個の電荷を 1 回の漸化式で処理できる。積分そのもの（微分次数 0）では R_tuv を全電荷について
-  足してから基底関数と縮約するので、縮約は電荷の数によらず 1 回で済む。微分では電荷ごとの値が
-  必要なので、縮約もレーンごとに行う（`compute_nuclear_attraction_many`）。
+  足してから基底関数と縮約するので、縮約は電荷の数によらず 1 回で済む。一次・二次微分は
+  `compute_nuclear_deriv{1,2}_1pass` が 1 回の Boys + Hermite $R$ 評価を共有しつつ 1 パスで計算する。
 * **Boys 関数**は二電子積分と同じ補間表を使う。表の外（T ≥ 40）で使う漸近式は e^{−T} に比例する項を
   落としており、一電子積分で必要な次数（m ≤ 12）ではこの項が T ≈ 66 まで倍精度に効く
   （T = 40、m = 12 で相対 10⁻⁷）ので、40 ≤ T < 72 では e^{−T} を含む上向き漸化式を使う。
-* **微分**（`one_electron.cpp`）は二電子積分と同じ shift-and-fold。ずらしたシェル（一次：係数 × √α で
-  l ± 1、二次：係数 × α で l ± 2 と l）の積分を軸によらず 1 回ずつ計算し、成分対応表で fold する。
+* **微分**（`one_electron.cpp`）は重なり・運動エネルギー・多極子について二電子積分と同じ shift-and-fold。
+  ずらしたシェル（`make_derivative_shifted_shell` で $x^l$ 規格化係数を変換）の積分を軸によらず 1 回ずつ計算し、
+  成分対応表で fold する。
   対応表（一次と、2 回のずらしを合成した二次）は (l, 軸) だけで決まるので最初に 1 回だけ作る。
   * 重なり・運動エネルギー：並進不変性（∂/∂B = −∂/∂A）により、l の小さい方の中心だけを微分する
     （一次で 2 回、二次で 3 回のカーネル呼び出し）。

@@ -82,17 +82,6 @@ void compute_nuclear_attraction_sum(
     const Attenuation& v,
     double* out);
 
-// The same operator charge by charge: block c, ncart(la)*ncart(lb) values at
-// out + c * stride, holds -q_c <a| v(|r - C_c|) |b>.
-void compute_nuclear_attraction_many(
-    const Shell& a,
-    const Shell& b,
-    const PointCharge* charges,
-    std::size_t ncharges,
-    const Attenuation& v,
-    double* out,
-    std::size_t stride);
-
 // 1-pass nuclear-attraction first and second derivatives (shell centres A, B
 // and all point-charge centres C_c), sharing one Boys + Hermite R evaluation
 // per (primitive pair, 4-charge SIMD batch).

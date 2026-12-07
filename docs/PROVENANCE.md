@@ -26,8 +26,11 @@ Pople–Hehre 回転と McMurchie–Davidson 法を組み合わせた PH+MD 法�
 
 公開に向けて生成器と生成ファイルを改めて点検し、既存実装の内部構造に依拠していた
 未使用のコード（シェルの並べ替え用の補助関数）を削除しました。
-円筒対称性による独立成分の削減（[`theory/cylindrical_symmetry_reduction.md`](theory/cylindrical_symmetry_reduction.md)）は、
-PH 回転後の座標系の性質から独自に導いたものです。
+円筒対称性による独立成分の削減（[`theory/cylindrical_symmetry_reduction.md`](theory/cylindrical_symmetry_reduction.md)）と
+`PQy == 0` 鏡映パリティによる成分削減は PH 回転後の座標系の対称性から独自に導いたものであり、
+実球面調和関数空間での直接 $SO(3)$ 逆回転は次の文献の $J_y$ 固有分解法に基づきます。
+
+- D. Pinchon, P. E. Hoggan, *J. Phys. A: Math. Theor.* **40**, 1597–1610 (2007). DOI: 10.1088/1751-8113/40/7/011
 
 生成カーネル（`src/engine/generated/`）はすべて `tools/regenerate.py` で再生成でき、
 同梱のファイルと一致することを確認しています（`python3 tools/regenerate.py --check`）。
@@ -62,10 +65,10 @@ McMurchie–Davidson 法の標準的な式による実装です。Gaussian の�
 対称形 ½⟨∇a|∇b⟩、電荷位置での微分は並進不変性を使わず R_tuv の添字を上げる式）、
 有限差分、および libint2 との比較で確かめています。
 
-## Boys 関数
+## Boys 関数・湯川コア積分表
 
-PH+MD カーネルと一電子積分が使う Boys 関数の補間表は、同梱の生成器
-（[`tools/gen_chebyshev_boys_grid.py`](../tools/gen_chebyshev_boys_grid.py)、mpmath による多倍長計算）で作成しています。
+PH+MD カーネルと一電子積分が使う Boys 関数の補間表、および湯川・Slater コア積分の `erfcx` / `exp` Chebyshev 多項式表は、同梱の生成器
+（[`tools/gen_chebyshev_boys_grid.py`](../tools/gen_chebyshev_boys_grid.py)、[`tools/gen_fast_yukawa_tables.py`](../tools/gen_fast_yukawa_tables.py)、いずれも mpmath による多倍長計算）で作成しています。
 
 ## 微分（shift-and-fold）
 

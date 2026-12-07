@@ -94,7 +94,41 @@ set(GTOINT_ENGINE_GENERATED
   src/engine/generated/md_f_kern_ph_3222_split_block_014.cpp
   src/engine/generated/md_f_kern_ph_3222_split_block_015.cpp
   src/engine/generated/md_f_kern_ph_3222_split_block_016.cpp
-  src/engine/generated/phmd_rotate_back_spd.cpp
+  src/engine/generated/md_d_kern_ph_coplanar_L0.cpp
+  src/engine/generated/md_d_kern_ph_coplanar_L1.cpp
+  src/engine/generated/md_d_kern_ph_coplanar_L2.cpp
+  src/engine/generated/md_d_kern_ph_coplanar_L3.cpp
+  src/engine/generated/md_d_kern_ph_coplanar_L4.cpp
+  src/engine/generated/md_d_kern_ph_coplanar_L5.cpp
+  src/engine/generated/md_d_kern_ph_coplanar_L6.cpp
+  src/engine/generated/md_d_kern_ph_coplanar_L7.cpp
+  src/engine/generated/md_d_kern_ph_coplanar_L8.cpp
+  src/engine/generated/md_f_kern_ph_coplanar_L3.cpp
+  src/engine/generated/md_f_kern_ph_coplanar_L4.cpp
+  src/engine/generated/md_f_kern_ph_coplanar_L5.cpp
+  src/engine/generated/md_f_kern_ph_coplanar_L6.cpp
+  src/engine/generated/md_f_kern_ph_coplanar_L7.cpp
+  src/engine/generated/md_f_kern_ph_coplanar_L8_hot.cpp
+  src/engine/generated/md_f_kern_ph_coplanar_3122.cpp
+  src/engine/generated/md_f_kern_ph_coplanar_3131.cpp
+  src/engine/generated/md_f_kern_ph_coplanar_3222.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_00.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_01.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_02.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_03.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_04.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_05.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_06.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_07.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_08.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_09.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_10.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_11.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_12.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_13.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_14.cpp
+  src/engine/generated/md_d_kern_ph_pairs_coplanar_15.cpp
+  src/engine/generated/boys_grid_cheb_data.cpp
   src/engine/generated/rys_cheb_coeffs.cpp
 )
 

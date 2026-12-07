@@ -1,12 +1,12 @@
 # tools — 生成器と補助スクリプト
 
-`src/engine/generated/` のカーネルと、`src/engine/` の Boys 関数表・Rys 係数表は、
+`src/engine/generated/` のカーネル・Boys 関数表・Rys 係数表と、`src/engine/fast_yukawa_tables.inc` は、
 ここにある生成器で作られたものです（手で編集しないでください）。
 
 ## 再生成
 
 ```bash
-python3 tools/regenerate.py            # PH+MD カーネル・回転戻し・Boys 表（約 3 分）
+python3 tools/regenerate.py            # PH+MD カーネル・Boys 表・Yukawa 表（約 3 分）
 python3 tools/regenerate.py --rys      # Rys 係数表も（4 倍精度、さらに約 10 分）
 python3 tools/regenerate.py --check    # 一時ディレクトリに生成し、同梱のファイルと比較
 python3 tools/regenerate.py --only kernels|boys|rys
@@ -26,9 +26,11 @@ python3 tools/regenerate.py --only kernels|boys|rys
 | `src/engine/generated/md_f_kern_ph_3122.cpp` | `gen_eri_kernels.py quartet_3122` |
 | `src/engine/generated/md_f_kern_ph_3131.cpp` | `gen_eri_kernels.py quartet_3131` |
 | `src/engine/generated/md_f_kern_ph_3222_split_*.cpp` | `gen_eri_kernels.py quartet_3222_split DIR 128` |
+| `src/engine/generated/md_d_kern_ph_coplanar_L0..L8.cpp`, `md_f_kern_ph_coplanar_*.cpp` | `gen_eri_kernels.py *_coplanar*` |
 | `src/engine/generated/md_d_kern_ph_pairs_*.cpp`, `phmd_pair_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_split DIR 16` |
-| `src/engine/generated/phmd_rotate_back_spd.cpp` | `gen_phmd_rotate_back_spd.py` |
-| `src/engine/boys_grid_cheb_data.inc` | `gen_chebyshev_boys_grid.py --economize --order 6 --grid-step 0.25` |
+| `src/engine/generated/md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_coplanar_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_coplanar_split DIR 16` |
+| `src/engine/generated/boys_grid_cheb_data.cpp` | `gen_chebyshev_boys_grid.py --economize --order 6 --grid-step 0.25` |
+| `src/engine/fast_yukawa_tables.inc` | `gen_fast_yukawa_tables.py` |
 | `src/engine/generated/rys_cheb_coeffs.cpp` | `rys/rys_chebyshev --codegen=cpp --Nmax=13 --Msub=154 --K=200` |
 
 生成器はどれも、そのままビルドできる gtoint の翻訳単位（SPDX 行、`#include`、
@@ -38,10 +40,10 @@ python3 tools/regenerate.py --only kernels|boys|rys
 
 | ファイル | 内容 |
 |---|---|
-| `gen_eri_kernels.py` | PH+MD 生成カーネル（通常 ERI、raised/lowered 同時計算、分割カーネル）。論文 Ishimura & Nagase (2008) の式から項を展開し、共通部分式を括り出して C++ を出力する |
+| `gen_eri_kernels.py` | PH+MD 生成カーネル（通常 ERI、`PQy == 0` 共面鏡映パリティ特化、raised/lowered 同時計算、分割カーネル）。Brayton–McMullen 多段矩形被覆 CSE、TSP + 動的計画法によるレジスタ親和分割、および大型縮約殻向けの 4-ket SIMD 二部テンソルネットワーク縮約を備えた C++ を出力する |
 | `phmd_cse_prototype.py` | 上の生成器が使う、成分ごとの多項式展開と共通部分式（アキュムレータ）表の構成。SymPy による検算付き |
-| `gen_phmd_rotate_back_spd.py` | PH 座標系の積分を元の座標系へ戻す回転（s/p/d/f）の段階的コード。`--verify` で SymPy 検算 |
 | `gen_chebyshev_boys_grid.py` | Boys 関数 F_m(T) の区間ごとの補間多項式表（mpmath による多倍長計算） |
+| `gen_fast_yukawa_tables.py` | 湯川・Slater コア積分用の `erfcx` / `exp` Chebyshev 多項式表（mpmath による多倍長計算） |
 | `rys/rys_chebyshev.cpp`, `rys/rys_quad.hpp` | Rys 多項式の根・重みの Chebyshev 補間表（4 倍精度で計算） |
 | `rys/rys_tmax.cpp` | Hermite 漸近式に切り替える T_MAX の表（`TMAX_TABLE.md`） |
 | `rys/Makefile`, `rys/format_chebyshev.py`, `rys/chebyshev_table.txt` | 上 2 つのビルドと、次数表（`CHEBYSHEV_TABLE.md`）の整形 |

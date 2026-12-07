@@ -2,326 +2,190 @@
 
 #include "derivative_shift.hpp"
 
-#include "integral_validation.hpp"
-
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
-#include <utility>
 
 namespace gtoint::engine {
 
 namespace {
 
-const md_eri::AngularIndex& cart_component(int l, int idx)
-{
-    return md_eri::cartesian_components(l)[static_cast<std::size_t>(idx)];
-}
-
-int component_power(const md_eri::AngularIndex& component, int axis)
+int component_power(const md_eri::AngularIndex& c, int axis)
 {
     switch (axis) {
-    case 0: return component.lx;
-    case 1: return component.ly;
-    case 2: return component.lz;
+    case 0: return c.lx;
+    case 1: return c.ly;
+    case 2: return c.lz;
     default: throw std::out_of_range("Cartesian component axis is outside [0, 3)");
     }
 }
 
 md_eri::AngularIndex shifted_component(
-    const md_eri::AngularIndex& component,
-    int axis,
-    int delta)
+    const md_eri::AngularIndex& c, int axis, int delta)
 {
-    md_eri::AngularIndex shifted = component;
+    md_eri::AngularIndex s = c;
     switch (axis) {
-    case 0: shifted.lx += delta; break;
-    case 1: shifted.ly += delta; break;
-    case 2: shifted.lz += delta; break;
+    case 0: s.lx += delta; break;
+    case 1: s.ly += delta; break;
+    case 2: s.lz += delta; break;
     default: throw std::out_of_range("Cartesian component axis is outside [0, 3)");
     }
-    return shifted;
+    return s;
 }
 
-int cartesian_component_df_product(const md_eri::AngularIndex& component)
+int odd_double_factorial(int n) noexcept
 {
-    const auto odd_double_factorial = [](int power) {
-        if (power <= 0) {
-            return 1;
-        }
-        int result = 1;
-        for (int item = 2 * power - 1; item >= 1; item -= 2) {
-            result *= item;
-        }
-        return result;
-    };
-    return odd_double_factorial(component.lx) *
-        odd_double_factorial(component.ly) *
-        odd_double_factorial(component.lz);
-}
-
-double derivative_folded_component_scale(
-    const md_eri::AngularIndex& source_component,
-    int derivative_axis,
-    int angular_delta)
-{
-    const auto target_component =
-        shifted_component(source_component, derivative_axis, angular_delta);
-    const double source_df =
-        static_cast<double>(cartesian_component_df_product(source_component));
-    const double target_df =
-        static_cast<double>(cartesian_component_df_product(target_component));
-    const double normalization_ratio = std::sqrt(target_df / source_df);
-    if (angular_delta > 0) {
-        return normalization_ratio;
+    int result = 1;
+    for (int k = 2 * n - 1; k >= 1; k -= 2) {
+        result *= k;
     }
-    return -2.0 *
-        static_cast<double>(component_power(source_component, derivative_axis)) *
-        normalization_ratio;
+    return result;
+}
+
+int component_df_product(const md_eri::AngularIndex& c) noexcept
+{
+    return odd_double_factorial(c.lx) *
+           odd_double_factorial(c.ly) *
+           odd_double_factorial(c.lz);
 }
 
 int cartesian_component_index(int l, const md_eri::AngularIndex& target)
 {
-    const int ncart = md_eri::num_cartesian(l);
-    for (int idx = 0; idx < ncart; ++idx) {
-        const auto& component = cart_component(l, idx);
-        if (component.lx == target.lx &&
-            component.ly == target.ly &&
-            component.lz == target.lz) {
-            return idx;
+    const auto& comps = md_eri::cartesian_components(l);
+    for (std::size_t idx = 0; idx < comps.size(); ++idx) {
+        if (comps[idx].lx == target.lx &&
+            comps[idx].ly == target.ly &&
+            comps[idx].lz == target.lz) {
+            return static_cast<int>(idx);
         }
     }
     throw std::logic_error("Cartesian component was not found in shell ordering");
 }
 
-md_eri::Shell make_derivative_shift_shell(
-    const md_eri::Shell& shell,
-    const md_eri::AngularIndex& source_component,
-    int derivative_axis,
-    int angular_delta)
+DerivativeShiftSource build_shift_source(int l, int axis)
 {
-    const int shifted_l = shell.l + angular_delta;
-    if (shifted_l < 0 || shifted_l > md_eri::kMaxShellL) {
-        throw std::length_error(
-            "ERI derivative requires angular momentum " + std::to_string(shifted_l) +
-            ", but the ERI engine supports up to " +
-            std::to_string(md_eri::kMaxShellL));
-    }
+    DerivativeShiftSource src;
+    src.raised.shifted_by_source.fill(-1);
+    src.raised.scale_by_source.fill(0.0);
+    src.lowered.shifted_by_source.fill(-1);
+    src.lowered.scale_by_source.fill(0.0);
 
-    const auto target_component =
-        shifted_component(source_component, derivative_axis, angular_delta);
-    const int source_power = component_power(source_component, derivative_axis);
+    const auto& comps = md_eri::cartesian_components(l);
+    src.raised.present = true;
+    for (std::size_t s = 0; s < comps.size(); ++s) {
+        const auto& c = comps[s];
+        const double src_df = static_cast<double>(component_df_product(c));
 
-    md_eri::Shell shifted;
-    shifted.l = shifted_l;
-    shifted.center = shell.center;
-    shifted.primitives.reserve(shell.primitives.size());
-    for (const auto& primitive : shell.primitives) {
-        const double source_norm = md_eri::primitive_cartesian_normalization(
-            primitive.exponent, source_component);
-        const double target_norm = md_eri::primitive_cartesian_normalization(
-            primitive.exponent, target_component);
-        double scale = 0.0;
-        if (angular_delta > 0) {
-            scale = 2.0 * primitive.exponent * source_norm / target_norm;
-        } else {
-            scale = -static_cast<double>(source_power) * source_norm / target_norm;
+        const auto up = shifted_component(c, axis, +1);
+        src.raised.shifted_by_source[s] = cartesian_component_index(l + 1, up);
+        src.raised.scale_by_source[s] =
+            std::sqrt(static_cast<double>(component_df_product(up)) / src_df);
+
+        const int power = component_power(c, axis);
+        if (power > 0) {
+            const auto down = shifted_component(c, axis, -1);
+            src.lowered.shifted_by_source[s] = cartesian_component_index(l - 1, down);
+            src.lowered.scale_by_source[s] =
+                -2.0 * static_cast<double>(power) *
+                std::sqrt(static_cast<double>(component_df_product(down)) / src_df);
+            src.lowered.present = true;
         }
-        shifted.primitives.push_back({
-            primitive.exponent,
-            primitive.coefficient * scale,
-        });
     }
-    return shifted;
+    return src;
 }
 
-md_eri::Shell make_common_derivative_shift_shell(
-    const md_eri::Shell& shell,
-    int angular_delta)
+}  // namespace
+
+const DerivativeShiftSource& derivative_shift_tables(int l, int axis)
 {
-    const int shifted_l = shell.l + angular_delta;
-    if (shifted_l < 0 || shifted_l > md_eri::kMaxShellL) {
-        throw std::length_error(
-            "ERI derivative requires angular momentum " + std::to_string(shifted_l) +
-            ", but the ERI engine supports up to " +
-            std::to_string(md_eri::kMaxShellL));
+    if (axis < 0 || axis >= 3) {
+        throw std::out_of_range(
+            "derivative axis " + std::to_string(axis) + " is outside [0, 3)");
     }
-
-    md_eri::Shell shifted;
-    shifted.l = shifted_l;
-    shifted.center = shell.center;
-    shifted.primitives.reserve(shell.primitives.size());
-    for (const auto& primitive : shell.primitives) {
-        shifted.primitives.push_back({
-            primitive.exponent,
-            primitive.coefficient * std::sqrt(primitive.exponent),
-        });
-    }
-    return shifted;
-}
-
-} // namespace
-
-DerivativeFoldedShiftSource make_folded_derivative_shift_source(
-    const md_eri::Shell& shell,
-    int derivative_axis)
-{
-    validate_derivative_axis(derivative_axis);
-    if (shell.l >= md_eri::kMaxShellL) {
+    if (l < 0 || l >= md_eri::kMaxShellL) {
         throw std::length_error(
-            "ERI derivative of angular momentum " + std::to_string(shell.l) +
+            "derivative of angular momentum " + std::to_string(l) +
             " requires l+1 support beyond the integral engine limit " +
             std::to_string(md_eri::kMaxShellL));
     }
-
-    DerivativeFoldedShiftSource folded_terms;
-    const int nsource = md_eri::num_cartesian(shell.l);
-    folded_terms.raised.shell = make_common_derivative_shift_shell(shell, +1);
-    folded_terms.raised.present = true;
-    if (shell.l > 0) {
-        folded_terms.lowered.shell = make_common_derivative_shift_shell(shell, -1);
-        folded_terms.lowered.present = true;
-    }
-    for (int source_idx = 0; source_idx < nsource; ++source_idx) {
-        const auto source_component = cart_component(shell.l, source_idx);
-
-        const auto raised_component =
-            shifted_component(source_component, derivative_axis, +1);
-        folded_terms.raised.source_component_indices.push_back(source_idx);
-        folded_terms.raised.shifted_component_indices.push_back(
-            cartesian_component_index(folded_terms.raised.shell.l, raised_component));
-        folded_terms.raised.component_scales.push_back(
-            derivative_folded_component_scale(
-                source_component, derivative_axis, +1));
-
-        if (component_power(source_component, derivative_axis) > 0) {
-            const auto lowered_component =
-                shifted_component(source_component, derivative_axis, -1);
-            folded_terms.lowered.source_component_indices.push_back(source_idx);
-            folded_terms.lowered.shifted_component_indices.push_back(
-                cartesian_component_index(folded_terms.lowered.shell.l, lowered_component));
-            folded_terms.lowered.component_scales.push_back(
-                derivative_folded_component_scale(
-                    source_component, derivative_axis, -1));
-        }
-    }
-    if (folded_terms.lowered.source_component_indices.empty()) {
-        folded_terms.lowered.present = false;
-    }
-    // Precompute the flat (source -> shifted) lookup tables so the gradient
-    // hot path can skip rebuilding them per kernel call.
-    auto fill_table = [](DerivativeFoldedShiftTerm& term) {
-        term.shifted_by_source_table.fill(-1);
-        term.scale_by_source_table.fill(0.0);
-        if (!term.present) return;
-        const std::size_t nterms = term.source_component_indices.size();
-        for (std::size_t idx = 0; idx < nterms; ++idx) {
-            const int source = term.source_component_indices[idx];
-            if (source < 0 ||
-                source >= static_cast<int>(md_eri::kMaxShellCartesian)) {
-                continue;
+    static const auto table = [] {
+        std::array<std::array<DerivativeShiftSource, 3>, md_eri::kMaxShellL> t;
+        for (int am = 0; am < md_eri::kMaxShellL; ++am) {
+            for (int ax = 0; ax < 3; ++ax) {
+                t[static_cast<std::size_t>(am)][static_cast<std::size_t>(ax)] =
+                    build_shift_source(am, ax);
             }
-            term.shifted_by_source_table[static_cast<std::size_t>(source)] =
-                term.shifted_component_indices[idx];
-            term.scale_by_source_table[static_cast<std::size_t>(source)] =
-                term.component_scales[idx];
         }
-    };
-    fill_table(folded_terms.raised);
-    fill_table(folded_terms.lowered);
-    return folded_terms;
+        return t;
+    }();
+    return table[static_cast<std::size_t>(l)][static_cast<std::size_t>(axis)];
 }
 
-DerivativeShiftShellCache::DerivativeShiftShellCache(
-    const std::vector<md_eri::Shell>& shells)
-    : shells_(shells), entries_(shells.size())
+void make_derivative_shifted_shell(
+    const md_eri::Shell& src,
+    int order,
+    int new_l,
+    md_eri::Shell& out,
+    bool update_uid)
 {
-}
-
-const DerivativeFoldedShiftSource& DerivativeShiftShellCache::folded_terms(
-    int shell_index,
-    int derivative_axis)
-{
-    validate_derivative_axis(derivative_axis);
-    if (shell_index < 0 || shell_index >= static_cast<int>(shells_.size())) {
-        throw std::out_of_range("derivative folded shifted-shell cache index is out of range");
+    const int l = src.l;
+    out.l = new_l;
+    out.center = src.center;
+    if (update_uid && order == 1 && src.uid > 0 && src.uid_shift_depth < 2) {
+        out.uid = src.uid * 3u + (new_l > l ? 1u : 2u);
+        out.uid_shift_depth = static_cast<std::uint8_t>(src.uid_shift_depth + 1u);
+    } else {
+        out.uid = 0;
+        out.uid_shift_depth = 0;
     }
-    auto& entry = entries_[static_cast<std::size_t>(shell_index)];
-    const auto axis = static_cast<std::size_t>(derivative_axis);
-    if (!entry.ready[axis]) {
-        build_axis(shell_index, derivative_axis);
-    }
-    return entry.folded_by_axis[axis];
-}
 
-void DerivativeShiftShellCache::build_axis(int shell_index, int derivative_axis)
-{
-    const auto& shell = shells_[static_cast<std::size_t>(shell_index)];
-    auto& entry = entries_[static_cast<std::size_t>(shell_index)];
-    entry.folded_by_axis[static_cast<std::size_t>(derivative_axis)] =
-        make_folded_derivative_shift_source(shell, derivative_axis);
-    entry.ready[static_cast<std::size_t>(derivative_axis)] = true;
-}
+    const std::size_t nprim = src.primitives.size();
+    out.primitives.resize(nprim);
 
-void DerivativeShiftedEriQuartetCache::clear() noexcept
-{
-    entries_.clear();
-}
-
-std::size_t DerivativeShiftedEriQuartetCache::size() const noexcept
-{
-    return entries_.size();
-}
-
-const md_eri::Result* DerivativeShiftedEriQuartetCache::find(
-    const DerivativeShiftedEriQuartetKey& key) const noexcept
-{
-    for (const auto& entry : entries_) {
-        if (entry.key == key) {
-            return &entry.result;
+    if (order == 1) {
+        if (new_l == l + 1) {
+            const double fac = 2.0 / std::sqrt(static_cast<double>(2 * l + 1));
+            for (std::size_t p = 0; p < nprim; ++p) {
+                const double a = src.primitives[p].exponent;
+                out.primitives[p] = {a, src.primitives[p].coefficient * (fac * a)};
+            }
+        } else if (new_l == l - 1) {
+            const double fac = 0.5 * std::sqrt(static_cast<double>(2 * l - 1));
+            for (std::size_t p = 0; p < nprim; ++p) {
+                const double a = src.primitives[p].exponent;
+                out.primitives[p] = {a, src.primitives[p].coefficient * fac};
+            }
+        } else {
+            throw std::invalid_argument("invalid 1st-order shifted angular momentum");
         }
+        return;
     }
-    return nullptr;
-}
-
-md_eri::Result& DerivativeShiftedEriQuartetCache::store(
-    DerivativeShiftedEriQuartetKey key,
-    md_eri::Result result)
-{
-    entries_.push_back({key, std::move(result)});
-    return entries_.back().result;
-}
-
-std::vector<DerivativeShiftGroup> make_derivative_shift_groups(
-    const md_eri::Shell& shell,
-    int derivative_axis)
-{
-    validate_derivative_axis(derivative_axis);
-    if (shell.l >= md_eri::kMaxShellL) {
-        throw std::length_error(
-            "derivative Schwarz bound requires angular momentum " +
-            std::to_string(shell.l + 1) +
-            ", but the ERI engine supports up to " +
-            std::to_string(md_eri::kMaxShellL));
-    }
-
-    const int nsource = md_eri::num_cartesian(shell.l);
-    std::vector<DerivativeShiftGroup> groups(static_cast<std::size_t>(nsource));
-    for (int source_idx = 0; source_idx < nsource; ++source_idx) {
-        const auto source_component = cart_component(shell.l, source_idx);
-
-        groups[static_cast<std::size_t>(source_idx)].terms.push_back(
-            make_derivative_shift_shell(
-                shell, source_component, derivative_axis, +1));
-
-        if (component_power(source_component, derivative_axis) > 0) {
-            groups[static_cast<std::size_t>(source_idx)].terms.push_back(
-                make_derivative_shift_shell(
-                    shell, source_component, derivative_axis, -1));
+    if (order == 2) {
+        if (new_l == l + 2) {
+            const double fac = 4.0 / std::sqrt(static_cast<double>((2 * l + 1) * (2 * l + 3)));
+            for (std::size_t p = 0; p < nprim; ++p) {
+                const double a = src.primitives[p].exponent;
+                out.primitives[p] = {a, src.primitives[p].coefficient * (fac * a * a)};
+            }
+        } else if (new_l == l) {
+            for (std::size_t p = 0; p < nprim; ++p) {
+                const double a = src.primitives[p].exponent;
+                out.primitives[p] = {a, src.primitives[p].coefficient * a};
+            }
+        } else if (new_l == l - 2) {
+            const double fac = 0.25 * std::sqrt(static_cast<double>((2 * l - 3) * (2 * l - 1)));
+            for (std::size_t p = 0; p < nprim; ++p) {
+                const double a = src.primitives[p].exponent;
+                out.primitives[p] = {a, src.primitives[p].coefficient * fac};
+            }
+        } else {
+            throw std::invalid_argument("invalid 2nd-order shifted angular momentum");
         }
+        return;
     }
-    return groups;
+    throw std::invalid_argument("derivative shift order must be 1 or 2");
 }
 
-} // namespace gtoint::engine
+}  // namespace gtoint::engine

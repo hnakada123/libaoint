@@ -224,7 +224,8 @@ void to_engine_shell(const Shell& s, km::Shell& out)
     const auto& c = s.contr[0];
     out.l = c.l;
     out.center = s.O;
-    out.is_sp = false;
+    out.uid = 0;
+    out.uid_shift_depth = 0;
     out.primitives.resize(s.alpha.size());
     for (std::size_t p = 0; p < s.alpha.size(); ++p) {
         out.primitives[p].exponent = s.alpha[p];
@@ -236,7 +237,8 @@ void make_unit_shell(const std::array<double, 3>& center, km::Shell& out)
 {
     out.l = 0;
     out.center = center;
-    out.is_sp = false;
+    out.uid = 0;
+    out.uid_shift_depth = 0;
     out.primitives.resize(1);
     out.primitives[0].exponent = 0.0;
     out.primitives[0].coefficient = 1.0;
@@ -576,7 +578,161 @@ double largest_pair_estimate(const ShellPair& pair)
     return best;
 }
 
+// Verified collision-free per-thread Shell UID registry + 1024-entry L1 pointer memo.
+// Verifies full shell contents (l, O, alpha, coeff, max_ln_coeff) against a flat
+// contiguous arena so in-place mutations at the same &Shell address are always detected.
+class ShellUidRegistry {
+public:
+    std::uint32_t get_or_assign(const Shell& s)
+    {
+        if (s.contr.size() != 1 || s.contr[0].coeff.size() != s.alpha.size()) return 0;
+        const auto& c = s.contr[0];
+        const std::size_t mslot = static_cast<std::size_t>(
+            (reinterpret_cast<std::uintptr_t>(&s) * 11400714819323198485ULL) >> 54);
+        Memo& m = memo_[mslot];
+        if (m.uid != 0 && m.ptr == &s &&
+            same_registered_shell(records_[m.uid - 1], s)) [[likely]] {
+            return m.uid;
+        }
+
+        std::uint64_t h = 0x9e3779b97f4a7c15ULL;
+        h = mix(h, static_cast<std::uint64_t>(c.l));
+        for (int k = 0; k < 3; ++k) h = mix(h, bits(s.O[static_cast<std::size_t>(k)]));
+        const std::size_t nprim = s.alpha.size();
+        const std::size_t nln = s.max_ln_coeff.size();
+        h = mix(h, nprim);
+        for (std::size_t p = 0; p < nprim; ++p) {
+            h = mix(h, bits(s.alpha[p]));
+            h = mix(h, bits(c.coeff[p]));
+        }
+        h = mix(h, nln);
+        for (std::size_t p = 0; p < nln; ++p) {
+            h = mix(h, bits(s.max_ln_coeff[p]));
+        }
+
+        const std::size_t mask = kTableSlots - 1;
+        const std::size_t pos = static_cast<std::size_t>(h) & mask;
+        for (std::size_t pr = 0; pr < 16; ++pr) {
+            const std::size_t idx_slot = (pos + pr) & mask;
+            const std::uint32_t uid = table_[idx_slot];
+            if (uid == 0) {
+                const std::size_t needed = 2 * nprim + nln;
+                if (records_.size() >= kMaxShells ||
+                    prim_data_.size() + needed > kMaxArenaDoubles) {
+                    return 0;
+                }
+                if (prim_data_.empty()) prim_data_.reserve(8192);
+                const auto data_off = static_cast<std::uint32_t>(prim_data_.size());
+                prim_data_.insert(prim_data_.end(), s.alpha.begin(), s.alpha.end());
+                prim_data_.insert(prim_data_.end(), c.coeff.begin(), c.coeff.end());
+                prim_data_.insert(prim_data_.end(), s.max_ln_coeff.begin(), s.max_ln_coeff.end());
+
+                const auto new_uid = static_cast<std::uint32_t>(records_.size() + 1);
+                records_.push_back({
+                    c.l,
+                    data_off,
+                    static_cast<std::uint32_t>(nprim),
+                    static_cast<std::uint32_t>(nln),
+                    s.O,
+                });
+                table_[idx_slot] = new_uid;
+                m = {&s, new_uid};
+                return new_uid;
+            }
+            if (same_registered_shell(records_[uid - 1], s)) {
+                m = {&s, uid};
+                return uid;
+            }
+        }
+        return 0;
+    }
+
+private:
+    static constexpr std::size_t kTableSlots = 65536;
+    static constexpr std::size_t kMaxShells = 32768;
+    static constexpr std::size_t kMaxArenaDoubles = 524288;
+
+    struct Memo {
+        const Shell* ptr = nullptr;
+        std::uint32_t uid = 0;
+    };
+
+    struct Rec {
+        int l = 0;
+        std::uint32_t data_off = 0;
+        std::uint32_t nprim = 0;
+        std::uint32_t nln = 0;
+        std::array<double, 3> O{};
+    };
+
+    static std::uint64_t bits(double x) noexcept
+    {
+        std::uint64_t b = 0;
+        std::memcpy(&b, &x, sizeof(b));
+        return b;
+    }
+
+    static std::uint64_t mix(std::uint64_t h, std::uint64_t v) noexcept
+    {
+        h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        h *= 0xff51afd7ed558ccdULL;
+        return h ^ (h >> 33);
+    }
+
+    bool same_registered_shell(const Rec& r, const Shell& s) const noexcept
+    {
+        const auto& c = s.contr[0];
+        if (r.l != c.l || r.nprim != s.alpha.size() || r.nln != s.max_ln_coeff.size() ||
+            r.O != s.O) {
+            return false;
+        }
+        const double* pa = prim_data_.data() + r.data_off;
+        const double* pc = pa + r.nprim;
+        const double* pl = pc + r.nprim;
+        for (std::size_t p = 0; p < r.nprim; ++p) {
+            if (pa[p] != s.alpha[p] || pc[p] != c.coeff[p]) return false;
+        }
+        for (std::size_t p = 0; p < r.nln; ++p) {
+            if (pl[p] != s.max_ln_coeff[p]) return false;
+        }
+        return true;
+    }
+
+    std::array<Memo, 1024> memo_{};
+    std::array<std::uint32_t, kTableSlots> table_{};
+    std::vector<Rec> records_;
+    std::vector<double> prim_data_;
+};
+
+struct UidPairScrCache {
+    struct Slot {
+        std::uint64_t pair_uid = 0;
+        double best = 0.0;
+    };
+    static constexpr std::size_t kSlots = 16384;
+    std::array<Slot, kSlots> slots_{};
+
+    bool lookup(std::uint64_t puid, double& out) const noexcept
+    {
+        const std::size_t idx =
+            static_cast<std::size_t>((puid * 11400714819323198485ULL) >> 50);
+        const Slot& sl = slots_[idx];
+        if (sl.pair_uid != puid) return false;
+        out = sl.best;
+        return true;
+    }
+
+    void insert(std::uint64_t puid, double best) noexcept
+    {
+        const std::size_t idx =
+            static_cast<std::size_t>((puid * 11400714819323198485ULL) >> 50);
+        slots_[idx] = {puid, best};
+    }
+};
+
 struct ThreadScratch {
+    ShellUidRegistry uid_reg;
+    UidPairScrCache uid_scr_cache;
     std::array<km::Shell, 4> shells;
     std::vector<engine::PointCharge> charges;
     std::vector<double> cart;
@@ -1272,21 +1428,61 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
                                 static_cast<std::size_t>(l));
         }
     }
+    std::array<std::uint32_t, 4> in_uid{0, 0, 0, 0};
+    std::array<bool, 4> uid_ready{false, false, false, false};
+    auto get_uid = [&](std::size_t p) -> std::uint32_t {
+        if (!uid_ready[p]) {
+            uid_ready[p] = true;
+            if (!unit[p]) in_uid[p] = scr.uid_reg.get_or_assign(*in[p]);
+        }
+        return in_uid[p];
+    };
+    auto pair_est_uid = [&](std::size_t p1, std::size_t p2) -> double {
+        const Shell& s1 = *in[p1];
+        const Shell& s2 = *in[p2];
+        if (screening_method_ == ScreeningMethod::Original &&
+            !unit[p1] && !unit[p2] &&
+            s1.alpha.size() * s2.alpha.size() >= 4 && s1.O != s2.O) {
+            const std::uint32_t u1 = get_uid(p1);
+            const std::uint32_t u2 = get_uid(p2);
+            if (u1 != 0 && u2 != 0) {
+                const std::uint64_t puid = (static_cast<std::uint64_t>(u1) << 32) | u2;
+                double best = 0.0;
+                if (scr.uid_scr_cache.lookup(puid, best)) return best;
+                const double dx = s1.O[0] - s2.O[0];
+                const double dy = s1.O[1] - s2.O[1];
+                const double dz = s1.O[2] - s2.O[2];
+                const double AB2 = dx * dx + dy * dy + dz * dz;
+                best = std::numeric_limits<double>::lowest();
+                for (std::size_t i1 = 0; i1 < s1.alpha.size(); ++i1) {
+                    const double c1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[i1];
+                    const double a1 = s1.alpha[i1];
+                    for (std::size_t i2 = 0; i2 < s2.alpha.size(); ++i2) {
+                        const double c2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[i2];
+                        const double a2 = s2.alpha[i2];
+                        best = std::max(best, -a1 * a2 / (a1 + a2) * AB2 + c1 + c2);
+                    }
+                }
+                scr.uid_scr_cache.insert(puid, best);
+                return best;
+            }
+        }
+        return largest_pair_estimate(s1, s2, screening_method_, scr.scr_cache);
+    };
+
     // Screening, as libint2 defines it: checked BEFORE copying shells.
     if (precision_ > 0) {
         const double ln_precision = ln_precision_;
         const double bra = spbra != nullptr
                                ? largest_pair_estimate(*spbra)
-                               : largest_pair_estimate(*in[0], *in[1], screening_method_,
-                                                       scr.scr_cache);
+                               : pair_est_uid(0, 1);
         if (bra < ln_precision) {
             targets_.assign(nsets, nullptr);
             return targets_;
         }
         const double ket = spket != nullptr
                                ? largest_pair_estimate(*spket)
-                               : largest_pair_estimate(*in[2], *in[3], screening_method_,
-                                                       scr.scr_cache);
+                               : pair_est_uid(2, 3);
         if (ket < ln_precision || !(bra + ket > ln_precision)) {
             targets_.assign(nsets, nullptr);
             return targets_;
@@ -1302,7 +1498,14 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         }
         const Shell& s = *in[p];
         const int l = s.contr[0].l;
-        to_engine_shell(s, scr.shells[p]);
+        const std::uint32_t suid = get_uid(p);
+        if (suid != 0 && scr.shells[p].uid == suid && scr.shells[p].uid_shift_depth == 0) {
+            // scr.shells[p] already holds this exact verified shell
+        } else {
+            to_engine_shell(s, scr.shells[p]);
+            scr.shells[p].uid = suid;
+            scr.shells[p].uid_shift_depth = 0;
+        }
         kshells[p] = &scr.shells[p];
         axis_modes[p] = to_shell_axis_mode(l, s.contr[0].pure, convention);
         center_of_pos[p] = ncenter++;
@@ -1312,15 +1515,107 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
 
     // Translational invariance (as in libint2): the derivatives with respect
     // to one centre follow from the others, d/dD = -(d/dA + d/dB + d/dC).
-    // The centre with the highest l is the one not evaluated, since its
-    // raised (l+1, l+2) quartets are the most expensive.
+    // Opportunity-cost centre selector chooses which active centre to omit:
+    // minimizes 1-pass Direct Rys VRR volume when active, and breaks max-l
+    // ties by partner angular momentum and side contraction depth.
     int dropped = -1;
     if (deriv_order_ >= 1 && ncenter >= 2) {
+        const std::array<int, 4> bl{
+            scr.shells[0].l, scr.shells[1].l, scr.shells[2].l, scr.shells[3].l};
+        const std::array<int, 4> np{
+            static_cast<int>(scr.shells[0].primitives.size()),
+            static_cast<int>(scr.shells[1].primitives.size()),
+            static_cast<int>(scr.shells[2].primitives.size()),
+            static_cast<int>(scr.shells[3].primitives.size())};
+        const int k_ab = np[0] * np[1];
+        const int k_cd = np[2] * np[3];
+        const int k4 = k_ab * k_cd;
+        const int lsum = bl[0] + bl[1] + bl[2] + bl[3];
+
+        int max_act_l = -1;
+        int n_max_ties = 0;
+        int first_max_pos = -1;
         for (int pos = 0; pos < 4; ++pos) {
             if ((center_mask & (1u << pos)) == 0) continue;
-            if (dropped < 0 || scr.shells[static_cast<std::size_t>(pos)].l >
-                                   scr.shells[static_cast<std::size_t>(dropped)].l) {
-                dropped = pos;
+            if (bl[pos] > max_act_l) {
+                max_act_l = bl[pos];
+                n_max_ties = 1;
+                first_max_pos = pos;
+            } else if (bl[pos] == max_act_l) {
+                ++n_max_ties;
+            }
+        }
+
+        const bool coulomb_auto =
+            is_coulomb_family(oper_) && (rys_mode_ != RysMode::hrr);
+        const int ltot_phmd_max = (std::min(max_l_, engine::kEngineMaxL) <= 2) ? 9 : 8;
+        unsigned f_or_higher_mask = 0;
+        for (int pos = 0; pos < 4; ++pos) {
+            if ((center_mask & (1u << pos)) != 0 && bl[pos] >= 3) {
+                f_or_higher_mask |= (1u << pos);
+            }
+        }
+        const bool direct_rys_1pass =
+            coulomb_auto && ncenter == 4 &&
+            ((deriv_order_ == 1 && k4 <= 16 &&
+              (max_act_l >= 4 || (max_act_l == 3 && lsum >= 7))) ||
+             (deriv_order_ == 2 && k4 <= 64 &&
+              (max_act_l >= 4 || lsum + 2 > ltot_phmd_max)));
+
+        if (direct_rys_1pass) {
+            const int d_shift = deriv_order_;
+            const int a0 = (bl[0] <= bl[1]) ? 0 : 1, a1 = 1 - a0;
+            const int c0 = (bl[2] <= bl[3]) ? 2 : 3, c1 = 5 - c0;
+            double best_cost = std::numeric_limits<double>::infinity();
+            for (int pos = 0; pos < 4; ++pos) {
+                if ((center_mask & (1u << pos)) == 0) continue;
+                const unsigned m = center_mask & ~(1u << pos);
+                if (deriv_order_ == 1 && max_act_l == 3 && lsum + 1 <= ltot_phmd_max &&
+                    (m & f_or_higher_mask) == 0u) {
+                    continue;
+                }
+                const int la_e = bl[a0] + ((m & (1u << a0)) ? d_shift : 0);
+                const int lb_e = bl[a1] + ((m & (1u << a1)) ? d_shift : 0);
+                const int lc_e = bl[c0] + ((m & (1u << c0)) ? d_shift : 0);
+                const int ld_e = bl[c1] + ((m & (1u << c1)) ? d_shift : 0);
+                const int max_e = std::max(std::max(la_e, lb_e), std::max(lc_e, ld_e));
+                if (max_e > engine::kEngineMaxL) continue;
+                double cost = static_cast<double>(lc_e + ld_e + 1) * (lc_e + 1) *
+                              (la_e + lb_e + 1) * (la_e + 1);
+                for (int c = 0; c < 4; ++c) {
+                    if (m & (1u << c)) cost += 0.35 * engine::ncart(bl[c]);
+                }
+                if (cost < best_cost) {
+                    best_cost = cost;
+                    dropped = pos;
+                }
+            }
+        }
+
+        if (dropped < 0) {
+            if (n_max_ties <= 1) {
+                dropped = first_max_pos;
+            } else {
+                int best_score = -1000000000;
+                const int L_raised = lsum + deriv_order_;
+                for (int pos = 0; pos < 4; ++pos) {
+                    if ((center_mask & (1u << pos)) == 0 || bl[pos] != max_act_l) continue;
+                    const int partner = pos ^ 1;
+                    const int side_k = (pos < 2) ? k_ab : k_cd;
+                    const int other_k = (pos < 2) ? k_cd : k_ab;
+                    int score = 10000 * bl[partner];
+                    if (L_raised <= 3) {
+                        score += 64 * side_k + 8 * np[pos];
+                    } else if (L_raised >= 5) {
+                        score += 64 * other_k + 4 * np[pos];
+                    } else {
+                        score += 8 * np[pos] + side_k;
+                    }
+                    if (score > best_score) {
+                        best_score = score;
+                        dropped = pos;
+                    }
+                }
             }
         }
     }
