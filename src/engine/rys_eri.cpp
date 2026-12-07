@@ -16,54 +16,30 @@
 //      ket to shift to (lc, ld).
 
 #include "rys_eri.hpp"
+#include "math_tables.hpp"
 #include "rys_quad.hpp"
+#include "simd.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <cassert>
-#include <algorithm>
 #include <mutex>
 #include <vector>
-#if defined(__AVX2__)
-#include <immintrin.h>
-#endif
 
 namespace gtoint::engine::rys {
 
 // ----------------------------------------------------------------------
 // Cartesian table helpers
+//
+// HGP intermediate ladders require Cartesian component tables up to
+// 2 * L_MAX = 12 (exceeding md_eri::kMaxShellL = 8), so rys_eri keeps a
+// compact compile-time table covering L = 0..12.
 // ----------------------------------------------------------------------
 namespace {
 struct CartIdx { int lx, ly, lz; };
-
-struct LowLQuartetData {
-    struct OutTerm {
-        unsigned char basis_pair;
-        double coeff;
-    };
-
-    struct OutList {
-        unsigned char n = 0;
-        OutTerm term[4] = {};
-    };
-
-    int la = -1;
-    int lb = -1;
-    int lc = -1;
-    int ld = -1;
-    double AB[3] = {};
-    double CD[3] = {};
-    unsigned char basis_idx_x[81] = {};
-    unsigned char basis_idx_y[81] = {};
-    unsigned char basis_idx_z[81] = {};
-    OutList out_combo[81] = {};
-    unsigned char n_basis_pairs = 0;
-    unsigned char nAB = 0;
-    unsigned char nCD = 0;
-    unsigned char dispatch = 0;
-};
 
 constexpr int kCartTableCount = (L_MAX * 2 + 1) * (L_MAX * 2 + 2) * (L_MAX * 2 + 3) / 6;
 
@@ -89,7 +65,6 @@ constexpr CartTablesData make_cart_tables() {
 }
 
 constexpr CartTablesData kCartTables = make_cart_tables();
-constexpr double kPiPow2p5 = 17.493418327624862846262821679871554;
 
 // Index of (lx, ly, lz) within ncart(L).  Uses the canonical "lx desc"
 // ordering (must match cart_table).
@@ -186,32 +161,6 @@ static void build_I_axis(int n_max, int m_max,
 // call is allocation-free.
 // ----------------------------------------------------------------------
 namespace {
-struct SideTerm {
-    unsigned char s;
-    unsigned char idx;
-    double coeff;
-};
-
-struct SideTermList {
-    unsigned char n = 0;
-    SideTerm term[2] = {};
-};
-
-struct SideBasisState {
-    unsigned char s;
-    unsigned char idx;
-};
-
-struct SideComboTerm {
-    unsigned char basis;
-    double coeff;
-};
-
-struct SideComboList {
-    unsigned char n = 0;
-    SideComboTerm term[2] = {};
-};
-
 struct Workspace {
     // I~_lambda(n, m) buffers, one per axis. Flat: aidx * n_per_axis + n*(Lq+1)+m.
     std::vector<double> Ix, Iy, Iz;
@@ -326,25 +275,7 @@ struct HrrLb3Plan {
     std::array<HrrLb3RowPlan, 10> row;
 };
 
-#if defined(__AVX2__)
-inline __m256d rys_fmadd_pd(__m256d a, __m256d b, __m256d c) noexcept
-{
-#if defined(__FMA__) || defined(_MSC_VER)
-    return _mm256_fmadd_pd(a, b, c);
-#else
-    return _mm256_add_pd(_mm256_mul_pd(a, b), c);
-#endif
-}
-
-inline double hsum_pd(__m256d v)
-{
-    const __m128d hi = _mm256_extractf128_pd(v, 1);
-    const __m128d lo = _mm256_castpd256_pd128(v);
-    const __m128d sum2 = _mm_add_pd(lo, hi);
-    const __m128d sum1 = _mm_add_sd(sum2, _mm_unpackhi_pd(sum2, sum2));
-    return _mm_cvtsd_f64(sum1);
-}
-
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
 inline __m128i load_u8x4_as_i32(const unsigned char* src)
 {
     unsigned int packed = 0;
@@ -360,19 +291,16 @@ inline double root_sum_dot(const double* __restrict__ P,
                            const double* __restrict__ Zw,
                            int N)
 {
-#if defined(__AVX2__)
     if (N >= 4) {
         int aidx = 0;
-        __m256d acc = _mm256_setzero_pd();
+        Vec4d acc(0.0);
         for (; aidx + 3 < N; aidx += 4) {
-            acc = rys_fmadd_pd(_mm256_loadu_pd(P + aidx),
-                               _mm256_loadu_pd(Zw + aidx), acc);
+            acc = vec4_fmadd(Vec4d::loadu(P + aidx), Vec4d::loadu(Zw + aidx), acc);
         }
-        double s = hsum_pd(acc);
+        double s = hsum(acc);
         for (; aidx < N; ++aidx) s += P[aidx] * Zw[aidx];
         return s;
     }
-#endif
     double s = 0.0;
     for (int aidx = 0; aidx < N; ++aidx) s += P[aidx] * Zw[aidx];
     return s;
@@ -740,351 +668,6 @@ const HrrLb3Plan& get_hrr_lb3_plan(int la)
     });
     return plan;
 }
-
-inline int d_index_from_axes(int a_axis, int b_axis) {
-    const int lx = (a_axis == 0) + (b_axis == 0);
-    const int ly = (a_axis == 1) + (b_axis == 1);
-    const int lz = (a_axis == 2) + (b_axis == 2);
-    return cart_index_canon(2, lx, ly, lz);
-}
-
-void build_sp_side_terms(int l_left, int l_right, const double delta[3],
-                         SideTermList* out) {
-    if (l_right == 0) {
-        if (l_left == 0) {
-            out[0].n = 1;
-            out[0].term[0] = SideTerm{0, 0, 1.0};
-            return;
-        }
-        for (int i = 0; i < 3; ++i) {
-            out[i].n = 1;
-            out[i].term[0] = SideTerm{1, static_cast<unsigned char>(i), 1.0};
-        }
-        return;
-    }
-
-    if (l_left == 0) {
-        for (int i = 0; i < 3; ++i) {
-            out[i].n = 2;
-            out[i].term[0] = SideTerm{1, static_cast<unsigned char>(i), 1.0};
-            out[i].term[1] = SideTerm{0, 0, delta[i]};
-        }
-        return;
-    }
-
-    for (int ia = 0; ia < 3; ++ia) {
-        for (int ib = 0; ib < 3; ++ib) {
-            SideTermList& terms = out[ia * 3 + ib];
-            terms.n = 2;
-            terms.term[0] = SideTerm{
-                2,
-                static_cast<unsigned char>(d_index_from_axes(ia, ib)),
-                1.0
-            };
-            terms.term[1] = SideTerm{1, static_cast<unsigned char>(ia), delta[ib]};
-        }
-    }
-}
-
-unsigned char get_or_add_sp_basis(SideBasisState* basis, unsigned char& n_basis,
-                                  unsigned char s, unsigned char idx) {
-    for (unsigned char i = 0; i < n_basis; ++i) {
-        if (basis[i].s == s && basis[i].idx == idx) return i;
-    }
-    basis[n_basis] = SideBasisState{s, idx};
-    return n_basis++;
-}
-
-void build_low_l_quartet_data(int la, int lb, int lc, int ld,
-                              const double AB[3], const double CD[3],
-                              LowLQuartetData& prep) {
-    SideTermList bra_terms[9]{};
-    SideTermList ket_terms[9]{};
-    build_sp_side_terms(la, lb, AB, bra_terms);
-    build_sp_side_terms(lc, ld, CD, ket_terms);
-
-    SideBasisState bra_basis[9]{};
-    SideBasisState ket_basis[9]{};
-    SideComboList bra_combo[9]{};
-    SideComboList ket_combo[9]{};
-    unsigned char n_bra_basis = 0;
-    unsigned char n_ket_basis = 0;
-    const int nAB = ncart(la) * ncart(lb);
-    const int nCD = ncart(lc) * ncart(ld);
-    prep.nAB = static_cast<unsigned char>(nAB);
-    prep.nCD = static_cast<unsigned char>(nCD);
-    prep.dispatch = static_cast<unsigned char>((la + lb) * 3 + (lc + ld));
-    for (int abi = 0; abi < nAB; ++abi) {
-        bra_combo[abi].n = bra_terms[abi].n;
-        for (int t = 0; t < bra_terms[abi].n; ++t) {
-            const unsigned char basis =
-                get_or_add_sp_basis(bra_basis, n_bra_basis,
-                                    bra_terms[abi].term[t].s,
-                                    bra_terms[abi].term[t].idx);
-            bra_combo[abi].term[t] = SideComboTerm{
-                basis, bra_terms[abi].term[t].coeff
-            };
-        }
-    }
-    for (int cdi = 0; cdi < nCD; ++cdi) {
-        ket_combo[cdi].n = ket_terms[cdi].n;
-        for (int t = 0; t < ket_terms[cdi].n; ++t) {
-            const unsigned char basis =
-                get_or_add_sp_basis(ket_basis, n_ket_basis,
-                                    ket_terms[cdi].term[t].s,
-                                    ket_terms[cdi].term[t].idx);
-            ket_combo[cdi].term[t] = SideComboTerm{
-                basis, ket_terms[cdi].term[t].coeff
-            };
-        }
-    }
-
-    prep.n_basis_pairs = static_cast<unsigned char>(n_bra_basis * n_ket_basis);
-    unsigned char pair_idx = 0;
-    for (unsigned char bi = 0; bi < n_bra_basis; ++bi) {
-        const SideBasisState bstate = bra_basis[bi];
-        const CartIdx bcart = cart_table(bstate.s)[bstate.idx];
-        for (unsigned char ki = 0; ki < n_ket_basis; ++ki) {
-            const SideBasisState kstate = ket_basis[ki];
-            const CartIdx kcart = cart_table(kstate.s)[kstate.idx];
-            prep.basis_idx_x[pair_idx] =
-                static_cast<unsigned char>(bcart.lx * 3 + kcart.lx);
-            prep.basis_idx_y[pair_idx] =
-                static_cast<unsigned char>(bcart.ly * 3 + kcart.ly);
-            prep.basis_idx_z[pair_idx] =
-                static_cast<unsigned char>(bcart.lz * 3 + kcart.lz);
-            ++pair_idx;
-        }
-    }
-
-    for (int abi = 0; abi < nAB; ++abi) {
-        const SideComboList& bcombo = bra_combo[abi];
-        for (int cdi = 0; cdi < nCD; ++cdi) {
-            const SideComboList& kcombo = ket_combo[cdi];
-            LowLQuartetData::OutList& out = prep.out_combo[abi * nCD + cdi];
-            out.n = 0;
-            for (int bt = 0; bt < bcombo.n; ++bt) {
-                for (int kt = 0; kt < kcombo.n; ++kt) {
-                    out.term[out.n++] = LowLQuartetData::OutTerm{
-                        static_cast<unsigned char>(
-                            bcombo.term[bt].basis * n_ket_basis +
-                            kcombo.term[kt].basis),
-                        bcombo.term[bt].coeff * kcombo.term[kt].coeff
-                    };
-                }
-            }
-        }
-    }
-
-    prep.la = la; prep.lb = lb; prep.lc = lc; prep.ld = ld;
-    std::memcpy(prep.AB, AB, sizeof prep.AB);
-    std::memcpy(prep.CD, CD, sizeof prep.CD);
-}
-
-bool low_l_quartet_matches(const LowLQuartetData& prep,
-                           int la, int lb, int lc, int ld,
-                           const double AB[3], const double CD[3]) {
-    return prep.la == la && prep.lb == lb && prep.lc == lc && prep.ld == ld &&
-           prep.AB[0] == AB[0] && prep.AB[1] == AB[1] && prep.AB[2] == AB[2] &&
-           prep.CD[0] == CD[0] && prep.CD[1] == CD[1] && prep.CD[2] == CD[2];
-}
-
-void ensure_low_l_quartet_data(int la, int lb, int lc, int ld,
-                               const double AB[3], const double CD[3],
-                               LowLQuartetData& prep) {
-    if (low_l_quartet_matches(prep, la, lb, lc, ld, AB, CD)) return;
-    build_low_l_quartet_data(la, lb, lc, ld, AB, CD, prep);
-}
-
-inline void scatter_low_l_basis_matrix(const double* basis_mat,
-                                       const LowLQuartetData& prep,
-                                       double* eri_out,
-                                       const bool* skip_ab,
-                                       bool accumulate) {
-    const int nAB = prep.nAB;
-    const int nCD = prep.nCD;
-
-    for (int abi = 0; abi < nAB; ++abi) {
-        if (skip_ab && skip_ab[abi]) continue;
-        double* __restrict__ dst_row = eri_out + static_cast<std::size_t>(abi) * nCD;
-        const LowLQuartetData::OutList* __restrict__ row_terms =
-            prep.out_combo + static_cast<std::size_t>(abi) * nCD;
-        for (int cdi = 0; cdi < nCD; ++cdi) {
-            const LowLQuartetData::OutList& out = row_terms[cdi];
-            double v = out.term[0].coeff * basis_mat[out.term[0].basis_pair];
-            switch (out.n) {
-                case 4:
-                    v += out.term[3].coeff * basis_mat[out.term[3].basis_pair];
-                    [[fallthrough]];
-                case 3:
-                    v += out.term[2].coeff * basis_mat[out.term[2].basis_pair];
-                    [[fallthrough]];
-                case 2:
-                    v += out.term[1].coeff * basis_mat[out.term[1].basis_pair];
-                    [[fallthrough]];
-                case 1:
-                    break;
-                default:
-                    for (int t = 1; t < out.n; ++t) {
-                        v += out.term[t].coeff * basis_mat[out.term[t].basis_pair];
-                    }
-                    break;
-            }
-            if (accumulate) dst_row[cdi] += v;
-            else dst_row[cdi] = v;
-        }
-    }
-}
-
-template <int N_MAX, int M_MAX>
-inline void build_I_axis_small_ct(double PA, double QC, double PQ,
-                                  double inv_zeta, double inv_eta,
-                                  double rho_t2,
-                                  double* I /* size 9, index n*3 + m */) {
-    const double rho_t2_zeta = rho_t2 * inv_zeta;
-    const double rho_t2_eta  = rho_t2 * inv_eta;
-    const double c00 = PA - PQ * rho_t2_zeta;
-    const double cp0 = QC + PQ * rho_t2_eta;
-    const double b10 = 0.5 * inv_zeta * (1.0 - rho_t2_zeta);
-    const double b01 = 0.5 * inv_eta  * (1.0 - rho_t2_eta);
-    const double b00 = 0.5 * rho_t2 * inv_zeta * inv_eta;
-
-    I[0] = 1.0;
-    if constexpr (N_MAX >= 1) {
-        I[3] = c00;
-        if constexpr (N_MAX >= 2) I[6] = c00 * I[3] + b10;
-    }
-    if constexpr (M_MAX >= 1) {
-        I[1] = cp0;
-        if constexpr (N_MAX >= 1) {
-            I[4] = cp0 * I[3] + b00;
-            if constexpr (N_MAX >= 2) I[7] = cp0 * I[6] + 2.0 * b00 * I[3];
-        }
-        if constexpr (M_MAX >= 2) {
-            I[2] = cp0 * I[1] + b01;
-            if constexpr (N_MAX >= 1) {
-                I[5] = cp0 * I[4] + b01 * I[3] + b00 * I[1];
-                if constexpr (N_MAX >= 2) {
-                    I[8] = cp0 * I[7] + b01 * I[6] + 2.0 * b00 * I[4];
-                }
-            }
-        }
-    }
-}
-
-template <int LP, int LQ>
-void primitive_eri_low_l_impl_ct(const LowLQuartetData& prep,
-                                 const PrimitivePairData& bra,
-                                 const PrimitivePairData& ket,
-                                 double scale, double* eri_out,
-                                 const bool* skip_ab, bool accumulate,
-                                 double omega) {
-    const double zeta = bra.zeta;
-    const double eta  = ket.zeta;
-    double PQ[3];
-    for (int k = 0; k < 3; ++k) {
-        PQ[k] = bra.center[k] - ket.center[k];
-    }
-
-    const double rho = zeta * eta / (zeta + eta);
-    // Range-separated (long-range, erf(omega*r12)/r12) attenuation
-    // (King-Dupuis): scale the Rys argument/node by
-    // theta2 = omega^2/(omega^2+rho) and the overall integral by theta.
-    // omega == 0 gives theta2 == 1, i.e. the unmodified full Coulomb
-    // operator, so all existing full-Coulomb callers are bit-for-bit
-    // unchanged. Because theta2 depends on rho (the primitive-pair reduced
-    // exponent), the attenuation must be applied per primitive-pair product,
-    // which is exactly what this per-pair template kernel does.
-    const double theta2 =
-        (omega > 0.0) ? (omega * omega) / (omega * omega + rho) : 1.0;
-    const double rho_sr = rho * theta2;
-    const double T = rho_sr * (PQ[0] * PQ[0] + PQ[1] * PQ[1] + PQ[2] * PQ[2]);
-    const double pref = scale * 2.0 * kPiPow2p5 /
-                        (zeta * eta * std::sqrt(zeta + eta))
-                        * bra.exp_scale * ket.exp_scale
-                        * ((omega > 0.0) ? std::sqrt(theta2) : 1.0);
-
-    constexpr int N = (LP + LQ) / 2 + 1;
-    double t2[N_RYS_MAX], W[N_RYS_MAX];
-    if constexpr (N == 1) rys::roots_weights_1(T, t2, W);
-    else if constexpr (N == 2) rys::roots_weights_2(T, t2, W);
-    else rys::roots_weights_3(T, t2, W);
-
-    const int nBasisPairs = prep.n_basis_pairs;
-    const double inv_zeta = 1.0 / zeta;
-    const double inv_eta  = 1.0 / eta;
-    double basis_mat[81];
-    std::fill_n(basis_mat, nBasisPairs, 0.0);
-    for (int aidx = 0; aidx < N; ++aidx) {
-        const double rho_t2 = rho_sr * t2[aidx];
-        const double wa = pref * W[aidx];
-        double Ix[9], Iy[9], Iz[9];
-        build_I_axis_small_ct<LP, LQ>(bra.shift[0], ket.shift[0], PQ[0],
-                                      inv_zeta, inv_eta, rho_t2, Ix);
-        build_I_axis_small_ct<LP, LQ>(bra.shift[1], ket.shift[1], PQ[1],
-                                      inv_zeta, inv_eta, rho_t2, Iy);
-        build_I_axis_small_ct<LP, LQ>(bra.shift[2], ket.shift[2], PQ[2],
-                                      inv_zeta, inv_eta, rho_t2, Iz);
-
-        for (int pi = 0; pi < nBasisPairs; ++pi) {
-            basis_mat[pi] += wa
-                           * Ix[prep.basis_idx_x[pi]]
-                           * Iy[prep.basis_idx_y[pi]]
-                           * Iz[prep.basis_idx_z[pi]];
-        }
-    }
-
-    scatter_low_l_basis_matrix(basis_mat, prep, eri_out, skip_ab, accumulate);
-}
-
-void primitive_eri_low_l_dispatch(const LowLQuartetData& prep,
-                                  const PrimitivePairData& bra,
-                                  const PrimitivePairData& ket,
-                                  double scale, double* eri_out,
-                                  const bool* skip_ab, bool accumulate,
-                                  double omega = 0.0) {
-    switch (prep.dispatch) {
-        case 0:
-            primitive_eri_low_l_impl_ct<0, 0>(
-                prep, bra, ket, scale, eri_out, skip_ab, accumulate, omega);
-            return;
-        case 1:
-            primitive_eri_low_l_impl_ct<0, 1>(
-                prep, bra, ket, scale, eri_out, skip_ab, accumulate, omega);
-            return;
-        case 2:
-            primitive_eri_low_l_impl_ct<0, 2>(
-                prep, bra, ket, scale, eri_out, skip_ab, accumulate, omega);
-            return;
-        case 3:
-            primitive_eri_low_l_impl_ct<1, 0>(
-                prep, bra, ket, scale, eri_out, skip_ab, accumulate, omega);
-            return;
-        case 4:
-            primitive_eri_low_l_impl_ct<1, 1>(
-                prep, bra, ket, scale, eri_out, skip_ab, accumulate, omega);
-            return;
-        case 5:
-            primitive_eri_low_l_impl_ct<1, 2>(
-                prep, bra, ket, scale, eri_out, skip_ab, accumulate, omega);
-            return;
-        case 6:
-            primitive_eri_low_l_impl_ct<2, 0>(
-                prep, bra, ket, scale, eri_out, skip_ab, accumulate, omega);
-            return;
-        case 7:
-            primitive_eri_low_l_impl_ct<2, 1>(
-                prep, bra, ket, scale, eri_out, skip_ab, accumulate, omega);
-            return;
-        case 8:
-            primitive_eri_low_l_impl_ct<2, 2>(
-                prep, bra, ket, scale, eri_out, skip_ab, accumulate, omega);
-            return;
-        default:
-            assert(false && "invalid low-L Rys dispatch");
-            return;
-    }
-}
 } // namespace
 
 // ----------------------------------------------------------------------
@@ -1119,7 +702,7 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
         for (int axis = 0; axis < 3; ++axis) {
             const int* __restrict__ a_plus = plan.a_plus[axis].data();
             double* __restrict__ row = tmp + axis * kMaxCart;
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
             if (nA >= 4) {
                 const __m256d abv = _mm256_set1_pd(AB[axis]);
                 int ai = 0;
@@ -1128,7 +711,7 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
                         _mm_loadu_si128(reinterpret_cast<const __m128i*>(a_plus + ai));
                     const __m256d plus = _mm256_i32gather_pd(lvl_lap1, idx, 8);
                     const __m256d same = _mm256_loadu_pd(lvl_la + ai);
-                    _mm256_storeu_pd(row + ai, rys_fmadd_pd(abv, same, plus));
+                    _mm256_storeu_pd(row + ai, gtoint_mm256_fmadd_pd(abv, same, plus));
                 }
                 for (; ai < nA; ++ai) row[ai] = lvl_lap1[a_plus[ai]] + AB[axis] * lvl_la[ai];
             } else
@@ -1160,7 +743,7 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
             const double ab_lam = AB[row_plan.lambda];
             const double ab_mu = AB[row_plan.mu];
             double* __restrict__ row = tmp + bi * kMaxCart;
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
             if (nA >= 4) {
                 const __m256d ab_lam_v = _mm256_set1_pd(ab_lam);
                 const __m256d ab_mu_v = _mm256_set1_pd(ab_mu);
@@ -1174,15 +757,15 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
                     const __m128i idx_lam_mu =
                         _mm_loadu_si128(reinterpret_cast<const __m128i*>(a_lam_mu + ai));
                     __m256d acc = _mm256_i32gather_pd(lvl_lap2, idx_lam_mu, 8);
-                    acc = rys_fmadd_pd(
+                    acc = gtoint_mm256_fmadd_pd(
                         ab_mu_v,
                         _mm256_i32gather_pd(lvl_lap1, idx_lam, 8),
                         acc);
-                    acc = rys_fmadd_pd(
+                    acc = gtoint_mm256_fmadd_pd(
                         ab_lam_v,
                         _mm256_i32gather_pd(lvl_lap1, idx_mu, 8),
                         acc);
-                    acc = rys_fmadd_pd(
+                    acc = gtoint_mm256_fmadd_pd(
                         ab_lam_mu_v,
                         _mm256_loadu_pd(lvl_la + ai),
                         acc);
@@ -1236,7 +819,7 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
             const double ab_mu = AB[row_plan.mu];
             const double ab_nu = AB[row_plan.nu];
             double* __restrict__ row = tmp + bi * kMaxCart;
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
             if (nA >= 4) {
                 const __m256d ab_nu_v = _mm256_set1_pd(ab_nu);
                 const __m256d ab_mu_v = _mm256_set1_pd(ab_mu);
@@ -1255,31 +838,31 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
                     const __m128i idx_mu_nu = load_u8x4_as_i32(a_mu_nu + ai);
                     const __m128i idx_lam_mu_nu = load_u8x4_as_i32(a_lam_mu_nu + ai);
                     __m256d acc = _mm256_i32gather_pd(lvl_lap3, idx_lam_mu_nu, 8);
-                    acc = rys_fmadd_pd(
+                    acc = gtoint_mm256_fmadd_pd(
                         ab_nu_v,
                         _mm256_i32gather_pd(lvl_lap2, idx_lam_mu, 8),
                         acc);
-                    acc = rys_fmadd_pd(
+                    acc = gtoint_mm256_fmadd_pd(
                         ab_mu_v,
                         _mm256_i32gather_pd(lvl_lap2, idx_lam_nu, 8),
                         acc);
-                    acc = rys_fmadd_pd(
+                    acc = gtoint_mm256_fmadd_pd(
                         ab_lam_v,
                         _mm256_i32gather_pd(lvl_lap2, idx_mu_nu, 8),
                         acc);
-                    acc = rys_fmadd_pd(
+                    acc = gtoint_mm256_fmadd_pd(
                         ab_mu_nu_v,
                         _mm256_i32gather_pd(lvl_lap1, idx_lam, 8),
                         acc);
-                    acc = rys_fmadd_pd(
+                    acc = gtoint_mm256_fmadd_pd(
                         ab_lam_nu_v,
                         _mm256_i32gather_pd(lvl_lap1, idx_mu, 8),
                         acc);
-                    acc = rys_fmadd_pd(
+                    acc = gtoint_mm256_fmadd_pd(
                         ab_lam_mu_v,
                         _mm256_i32gather_pd(lvl_lap1, idx_nu, 8),
                         acc);
-                    acc = rys_fmadd_pd(
+                    acc = gtoint_mm256_fmadd_pd(
                         ab_lam_mu_nu_v,
                         _mm256_loadu_pd(lvl_la + ai),
                         acc);
@@ -1360,21 +943,15 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
                         cur_plus + static_cast<std::size_t>(ai) * nB_old;
                     const double* __restrict__ same_bucket = same_row;
                     double* __restrict__ dst = next_row;
-#if defined(__AVX2__)
+                    int bi = 0;
                     if (len >= 4) {
-                        const __m256d abv = _mm256_set1_pd(ab0);
-                        int bi = 0;
+                        const Vec4d abv(ab0);
                         for (; bi + 3 < len; bi += 4) {
-                            const __m256d plus = _mm256_loadu_pd(plus_row + bi);
-                            const __m256d same = _mm256_loadu_pd(same_bucket + bi);
-                            _mm256_storeu_pd(dst + bi, rys_fmadd_pd(abv, same, plus));
+                            vec4_fmadd(abv, Vec4d::loadu(same_bucket + bi),
+                                       Vec4d::loadu(plus_row + bi)).storeu(dst + bi);
                         }
-                        for (; bi < len; ++bi) dst[bi] = plus_row[bi] + ab0 * same_bucket[bi];
-                    } else
-#endif
-                    {
-                        for (int bi = 0; bi < len; ++bi) dst[bi] = plus_row[bi] + ab0 * same_bucket[bi];
                     }
+                    for (; bi < len; ++bi) dst[bi] = plus_row[bi] + ab0 * same_bucket[bi];
                 }
 
                 for (int axis = 1; axis < 3; ++axis) {
@@ -1427,36 +1004,6 @@ void contracted_eri_pair_hrr(int la, int lb,
     const bool has_full = (full_scale != 0.0);
     const bool has_lr = (erf_scale != 0.0 && omega > 0.0);
     if (n_bra_pairs <= 0 || n_ket_pairs <= 0 || (!has_full && !has_lr)) return;
-
-    // Low-L (all shells s/p) reduced-multiplication fast path.
-    constexpr bool low_l_template_enabled = true;
-    if (low_l_template_enabled &&
-        la <= 1 && lb <= 1 && lc <= 1 && ld <= 1) {
-        static thread_local LowLQuartetData low_l_prep;
-        ensure_low_l_quartet_data(la, lb, lc, ld, AB, CD, low_l_prep);
-        for (int ibp = 0; ibp < n_bra_pairs; ++ibp) {
-            const auto& bp = bra_pairs[ibp];
-            if (bp.coef == 0.0) continue;
-            for (int ikp = 0; ikp < n_ket_pairs; ++ikp) {
-                const auto& kp = ket_pairs[ikp];
-                const double scale = bp.coef * kp.coef;
-                if (scale == 0.0) continue;
-                if (has_full) {
-                    primitive_eri_low_l_dispatch(low_l_prep, bp.pair, kp.pair,
-                                                 scale * full_scale, eri_out,
-                                                 /*skip_ab=*/nullptr,
-                                                 /*accumulate=*/true, 0.0);
-                }
-                if (has_lr) {
-                    primitive_eri_low_l_dispatch(low_l_prep, bp.pair, kp.pair,
-                                                 scale * erf_scale, eri_out,
-                                                 /*skip_ab=*/nullptr,
-                                                 /*accumulate=*/true, omega);
-                }
-            }
-        }
-        return;
-    }
 
     const int Lp = la + lb;
     const int Lq = lc + ld;
@@ -1622,7 +1169,7 @@ void contracted_eri_pair_hrr(int la, int lb,
             }
             const double rho = zeta * eta / (zeta + eta);
             const double R2 = PQ[0] * PQ[0] + PQ[1] * PQ[1] + PQ[2] * PQ[2];
-            const double base_pref = scale * 2.0 * kPiPow2p5 /
+            const double base_pref = scale * kTwoPi52 /
                                      (zeta * eta * std::sqrt(zeta + eta)) *
                                      bp.pair.exp_scale * kp.pair.exp_scale;
 

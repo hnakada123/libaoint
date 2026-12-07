@@ -19,7 +19,7 @@
 //   * U - T > 2.8: 28-point Gauss-Legendre quadrature at K = min(floor(U-T-1/2), mmax),
 //     downwards recurrence to k = 0, and BVP above K + 1 if K + 1 <= mmax.
 
-#include "md_general.hpp"
+#include "two_body_core.hpp"
 #include "boys_eval.hpp"
 
 #include <algorithm>

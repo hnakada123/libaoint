@@ -8,15 +8,15 @@
 
 #pragma once
 
+#include "math_tables.hpp"
+
 namespace gtoint::engine::rys {
 
 inline constexpr int L_MAX = 6;                    // i shells supported
 inline constexpr int LSUM_MAX = 4 * L_MAX;         // 24
 inline constexpr int N_RYS_MAX = LSUM_MAX / 2 + 1; // 13
 
-// Number of Cartesian components for a shell of angular momentum L:
-// ncart(L) = (L+1)(L+2)/2.
-constexpr int ncart(int L) { return (L + 1) * (L + 2) / 2; }
+using ::gtoint::engine::ncart;
 
 // Primitive-pair data for the contracted Rys+HRR entry point.
 // For a pair (x, y):

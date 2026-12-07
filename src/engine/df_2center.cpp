@@ -4,8 +4,9 @@
 
 #include "axis_transform.hpp"
 #include "boys_eval.hpp"
+#include "hermite.hpp"
 #include "math_tables.hpp"
-#include "md_general.hpp"
+#include "two_body_core.hpp"
 
 #include <algorithm>
 #include <array>
@@ -294,32 +295,8 @@ void compute_df_2center_blocks(
                 fac *= neg2r;
             }
 
-            double* cur = df_scr.r_buf.data();
-            double* nxt = df_scr.r_nxt.data();
-            cur[0] = G[L];
-            for (int n = L - 1; n >= 0; --n) {
-                const int ord = L - n;
-                nxt[0] = G[n];
-                for (int v = 0; v < ord; ++v) {
-                    nxt[r_at(0, 0, v + 1)] =
-                        PQ[2] * cur[r_at(0, 0, v)] + (v > 0 ? v * cur[r_at(0, 0, v - 1)] : 0.0);
-                }
-                for (int u = 0; u < ord; ++u) {
-                    for (int v = 0; u + v < ord; ++v) {
-                        nxt[r_at(0, u + 1, v)] =
-                            PQ[1] * cur[r_at(0, u, v)] + (u > 0 ? u * cur[r_at(0, u - 1, v)] : 0.0);
-                    }
-                }
-                for (int t = 0; t < ord; ++t) {
-                    for (int u = 0; t + u < ord; ++u) {
-                        for (int v = 0; t + u + v < ord; ++v) {
-                            nxt[r_at(t + 1, u, v)] =
-                                PQ[0] * cur[r_at(t, u, v)] + (t > 0 ? t * cur[r_at(t - 1, u, v)] : 0.0);
-                        }
-                    }
-                }
-                std::swap(cur, nxt);
-            }
+            build_hermite_r_tuv(L, G, PQ, df_scr.r_buf, df_scr.r_nxt);
+            const double* cur = df_scr.r_buf.data();
 
             for (int b = 0; b < nblocks; ++b) {
                 const auto& blk = blocks[b];

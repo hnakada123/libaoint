@@ -3,11 +3,11 @@
 // Core integrals of the two-body kernels for the public evaluators of
 // gtoint/boys.h (TennoGmEval, GaussianGmEval, GenericGmEval).  The core
 // integrals themselves are implemented in the engine layer
-// (engine/core_yukawa.cpp); Gaussian-sum Slater fits live in slater_fit.cpp.
+// (engine/two_body_core.{hpp,cpp}); Gaussian-sum Slater fits live in slater_fit.cpp.
 
 #include "gtoint/boys.h"
 
-#include "engine/md_general.hpp"
+#include "engine/two_body_core.hpp"
 
 #include <cstddef>
 #include <stdexcept>

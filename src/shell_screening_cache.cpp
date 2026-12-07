@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Per-thread Shell UID registry, shell-pair screening estimate caches, and
+// engine shell conversion helpers.
+
+#include "shell_screening_cache.hpp"
+
+#include "engine/math_tables.hpp"
+#include "engine/pair_cache.hpp"
+
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+namespace gtoint::detail {
+
+namespace {
+
+// Compute the libint2 ScreeningMethod::Original max primitive-pair estimate:
+//   max_{p1, p2} ( -a1*a2/(a1+a2) * |O1 - O2|^2 + max_ln_coeff1[p1] + max_ln_coeff2[p2] ).
+double compute_original_pair_estimate_ab2(const Shell& s1, const Shell& s2, double AB2) noexcept
+{
+    const std::size_t n1 = s1.alpha.size();
+    const std::size_t n2 = s2.alpha.size();
+    double best = std::numeric_limits<double>::lowest();
+    for (std::size_t p1 = 0; p1 < n1; ++p1) {
+        const double c1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[p1];
+        const double a1 = s1.alpha[p1];
+        for (std::size_t p2 = 0; p2 < n2; ++p2) {
+            const double c2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[p2];
+            const double a2 = s2.alpha[p2];
+            best = std::max(best, -a1 * a2 / (a1 + a2) * AB2 + c1 + c2);
+        }
+    }
+    return best;
+}
+
+double sq_dist(const std::array<double, 3>& a, const std::array<double, 3>& b) noexcept
+{
+    const double dx = a[0] - b[0];
+    const double dy = a[1] - b[1];
+    const double dz = a[2] - b[2];
+    return dx * dx + dy * dy + dz * dz;
+}
+
+// Fast arena-backed per-thread fallback cache for ScreeningMethod::Original
+// when UID assignment is unavailable (e.g., table probe limit reached).
+class OriginalPairScrCache {
+public:
+    bool lookup(const Shell& s1, const Shell& s2, std::uint64_t key, double& out) const noexcept
+    {
+        const Slot& sl = slots_[key & (kNumSlots - 1)];
+        if (sl.hash != key || sl.idx == kEmpty) return false;
+        const Entry& e = entries_[sl.idx];
+        if (!same_shell(e.s1, s1) || !same_shell(e.s2, s2)) return false;
+        out = e.best;
+        return true;
+    }
+
+    void insert(const Shell& s1, const Shell& s2, std::uint64_t key, double best)
+    {
+        const std::size_t need_prims = s1.alpha.size() + s2.alpha.size();
+        if (need_prims > kMaxArenaPrims) return;
+        if (entries_.size() >= kMaxEntries ||
+            prim_arena_.size() + need_prims > kMaxArenaPrims) {
+            slots_.fill(Slot{});
+            entries_.clear();
+            prim_arena_.clear();
+        }
+        if (prim_arena_.empty()) prim_arena_.reserve(kMaxArenaPrims);
+        Entry e{};
+        e.s1 = store_shell(s1);
+        e.s2 = store_shell(s2);
+        e.best = best;
+        const auto idx = static_cast<std::uint32_t>(entries_.size());
+        entries_.push_back(e);
+        slots_[key & (kNumSlots - 1)] = {key, idx};
+    }
+
+    static std::uint64_t hash_pair(const Shell& s1, const Shell& s2) noexcept
+    {
+        return hash_one(hash_one(0x9e3779b97f4a7c15ULL, s1), s2) | 1ULL;
+    }
+
+private:
+    static constexpr std::size_t kNumSlots = 8192;
+    static constexpr std::size_t kMaxEntries = 8192;
+    static constexpr std::size_t kMaxArenaPrims = 65536;
+    static constexpr std::uint32_t kEmpty = 0xFFFFFFFFu;
+
+    struct Prim {
+        double alpha;
+        double max_ln_c;
+    };
+    struct ShellRef {
+        std::uint32_t off;
+        std::uint32_t n;
+        std::array<double, 3> O;
+    };
+    struct Entry {
+        ShellRef s1;
+        ShellRef s2;
+        double best;
+    };
+    struct Slot {
+        std::uint64_t hash = 0;
+        std::uint32_t idx = kEmpty;
+    };
+
+    static std::uint64_t hash_one(std::uint64_t h, const Shell& s) noexcept
+    {
+        for (int k = 0; k < 3; ++k) {
+            h = engine::hash_mix(h, engine::double_bits(s.O[static_cast<std::size_t>(k)]));
+        }
+        const std::size_t n = s.alpha.size();
+        h = engine::hash_mix(h, n);
+        const bool has_ln = !s.max_ln_coeff.empty();
+        for (std::size_t p = 0; p < n; ++p) {
+            h = engine::hash_mix(h, engine::double_bits(s.alpha[p]));
+            h = engine::hash_mix(h, engine::double_bits(has_ln ? s.max_ln_coeff[p] : 0.0));
+        }
+        return h;
+    }
+
+    ShellRef store_shell(const Shell& s)
+    {
+        const auto off = static_cast<std::uint32_t>(prim_arena_.size());
+        const std::size_t n = s.alpha.size();
+        const bool has_ln = !s.max_ln_coeff.empty();
+        for (std::size_t p = 0; p < n; ++p) {
+            prim_arena_.push_back({s.alpha[p], has_ln ? s.max_ln_coeff[p] : 0.0});
+        }
+        return {off, static_cast<std::uint32_t>(n), s.O};
+    }
+
+    bool same_shell(const ShellRef& r, const Shell& s) const noexcept
+    {
+        if (r.n != s.alpha.size() || r.O != s.O) return false;
+        const Prim* pa = prim_arena_.data() + r.off;
+        const bool has_ln = !s.max_ln_coeff.empty();
+        for (std::size_t p = 0; p < r.n; ++p) {
+            const double c = has_ln ? s.max_ln_coeff[p] : 0.0;
+            if (pa[p].alpha != s.alpha[p] || pa[p].max_ln_c != c) return false;
+        }
+        return true;
+    }
+
+    std::array<Slot, kNumSlots> slots_{};
+    std::vector<Entry> entries_;
+    std::vector<Prim> prim_arena_;
+};
+
+// Verified collision-free per-thread Shell UID registry + 1024-entry L1 pointer memo.
+// Verifies full shell contents (l, O, alpha, coeff, max_ln_coeff) against a flat
+// contiguous arena so in-place mutations at the same &Shell address are always detected.
+class ShellUidRegistry {
+public:
+    std::uint32_t get_or_assign(const Shell& s)
+    {
+        if (s.contr.size() != 1 || s.contr[0].coeff.size() != s.alpha.size()) return 0;
+        const auto& c = s.contr[0];
+        const std::size_t mslot = static_cast<std::size_t>(
+            (reinterpret_cast<std::uintptr_t>(&s) * 11400714819323198485ULL) >> 54);
+        Memo& m = memo_[mslot];
+        if (m.uid != 0 && m.ptr == &s &&
+            same_registered_shell(records_[m.uid - 1], s)) [[likely]] {
+            return m.uid;
+        }
+
+        std::uint64_t h = 0x9e3779b97f4a7c15ULL;
+        h = engine::hash_mix(h, static_cast<std::uint64_t>(c.l));
+        for (int k = 0; k < 3; ++k) {
+            h = engine::hash_mix(h, engine::double_bits(s.O[static_cast<std::size_t>(k)]));
+        }
+        const std::size_t nprim = s.alpha.size();
+        const std::size_t nln = s.max_ln_coeff.size();
+        h = engine::hash_mix(h, nprim);
+        for (std::size_t p = 0; p < nprim; ++p) {
+            h = engine::hash_mix(h, engine::double_bits(s.alpha[p]));
+            h = engine::hash_mix(h, engine::double_bits(c.coeff[p]));
+        }
+        h = engine::hash_mix(h, nln);
+        for (std::size_t p = 0; p < nln; ++p) {
+            h = engine::hash_mix(h, engine::double_bits(s.max_ln_coeff[p]));
+        }
+
+        const std::size_t mask = kTableSlots - 1;
+        const std::size_t pos = static_cast<std::size_t>(h) & mask;
+        for (std::size_t pr = 0; pr < 16; ++pr) {
+            const std::size_t idx_slot = (pos + pr) & mask;
+            const std::uint32_t uid = table_[idx_slot];
+            if (uid == 0) {
+                const std::size_t needed = 2 * nprim + nln;
+                if (records_.size() >= kMaxShells ||
+                    prim_data_.size() + needed > kMaxArenaDoubles) {
+                    return 0;
+                }
+                if (prim_data_.empty()) prim_data_.reserve(8192);
+                const auto data_off = static_cast<std::uint32_t>(prim_data_.size());
+                prim_data_.insert(prim_data_.end(), s.alpha.begin(), s.alpha.end());
+                prim_data_.insert(prim_data_.end(), c.coeff.begin(), c.coeff.end());
+                prim_data_.insert(prim_data_.end(), s.max_ln_coeff.begin(), s.max_ln_coeff.end());
+
+                const auto new_uid = static_cast<std::uint32_t>(records_.size() + 1);
+                records_.push_back({
+                    c.l,
+                    data_off,
+                    static_cast<std::uint32_t>(nprim),
+                    static_cast<std::uint32_t>(nln),
+                    s.O,
+                });
+                table_[idx_slot] = new_uid;
+                m = {&s, new_uid};
+                return new_uid;
+            }
+            if (same_registered_shell(records_[uid - 1], s)) {
+                m = {&s, uid};
+                return uid;
+            }
+        }
+        return 0;
+    }
+
+    bool needs_reset() const noexcept
+    {
+        return records_.size() + 8 >= kMaxShells ||
+               prim_data_.size() + 1024 >= kMaxArenaDoubles;
+    }
+
+    void clear() noexcept
+    {
+        memo_.fill(Memo{});
+        table_.fill(0);
+        records_.clear();
+        prim_data_.clear();
+    }
+
+private:
+    static constexpr std::size_t kTableSlots = 65536;
+    static constexpr std::size_t kMaxShells = 32768;
+    static constexpr std::size_t kMaxArenaDoubles = 524288;
+
+    struct Memo {
+        const Shell* ptr = nullptr;
+        std::uint32_t uid = 0;
+    };
+
+    struct Rec {
+        int l = 0;
+        std::uint32_t data_off = 0;
+        std::uint32_t nprim = 0;
+        std::uint32_t nln = 0;
+        std::array<double, 3> O{};
+    };
+
+    bool same_registered_shell(const Rec& r, const Shell& s) const noexcept
+    {
+        const auto& c = s.contr[0];
+        if (r.l != c.l || r.nprim != s.alpha.size() || r.nln != s.max_ln_coeff.size() ||
+            r.O != s.O) {
+            return false;
+        }
+        const double* pa = prim_data_.data() + r.data_off;
+        const double* pc = pa + r.nprim;
+        const double* pl = pc + r.nprim;
+        for (std::size_t p = 0; p < r.nprim; ++p) {
+            if (pa[p] != s.alpha[p] || pc[p] != c.coeff[p]) return false;
+        }
+        for (std::size_t p = 0; p < r.nln; ++p) {
+            if (pl[p] != s.max_ln_coeff[p]) return false;
+        }
+        return true;
+    }
+
+    std::array<Memo, 1024> memo_{};
+    std::array<std::uint32_t, kTableSlots> table_{};
+    std::vector<Rec> records_;
+    std::vector<double> prim_data_;
+};
+
+struct UidPairScrCache {
+    struct Slot {
+        std::uint64_t pair_uid = 0;
+        double best = 0.0;
+    };
+    static constexpr std::size_t kSlots = 16384;
+    std::array<Slot, kSlots> slots_{};
+
+    bool lookup(std::uint64_t puid, double& out) const noexcept
+    {
+        const std::size_t idx =
+            static_cast<std::size_t>((puid * 11400714819323198485ULL) >> 50);
+        const Slot& sl = slots_[idx];
+        if (sl.pair_uid != puid) return false;
+        out = sl.best;
+        return true;
+    }
+
+    void insert(std::uint64_t puid, double best) noexcept
+    {
+        const std::size_t idx =
+            static_cast<std::size_t>((puid * 11400714819323198485ULL) >> 50);
+        slots_[idx] = {puid, best};
+    }
+
+    void clear() noexcept { slots_.fill(Slot{}); }
+};
+
+}  // namespace
+
+struct EngineThreadCache::Impl {
+    ShellUidRegistry uid_reg;
+    UidPairScrCache uid_scr_cache;
+    OriginalPairScrCache scr_cache;
+    ShellPair conservative_pair;
+};
+
+void to_engine_shell(const Shell& s, engine::md_eri::Shell& out)
+{
+    if (s.contr.size() != 1) {
+        throw std::invalid_argument(
+            "gtoint::Engine: generally contracted shells are not supported "
+            "(split them into one contraction per shell)");
+    }
+    const auto& c = s.contr[0];
+    out.l = c.l;
+    out.center = s.O;
+    out.uid = 0;
+    out.uid_shift_depth = 0;
+    out.primitives.resize(s.alpha.size());
+    for (std::size_t p = 0; p < s.alpha.size(); ++p) {
+        out.primitives[p].exponent = s.alpha[p];
+        out.primitives[p].coefficient = c.coeff[p];
+    }
+}
+
+void make_unit_shell(const std::array<double, 3>& center, engine::md_eri::Shell& out)
+{
+    out.l = 0;
+    out.center = center;
+    out.uid = 0;
+    out.uid_shift_depth = 0;
+    out.primitives.resize(1);
+    out.primitives[0].exponent = 0.0;
+    out.primitives[0].coefficient = 1.0;
+}
+
+double largest_pair_estimate(const ShellPair& pair) noexcept
+{
+    double best = std::numeric_limits<double>::lowest();
+    for (const auto& prim : pair.primpairs) best = std::max(best, prim.ln_scr);
+    return best;
+}
+
+EngineThreadCache::EngineThreadCache() : impl_(new Impl()) {}
+EngineThreadCache::~EngineThreadCache() { delete impl_; }
+
+void EngineThreadCache::maybe_reset_uid_caches() noexcept
+{
+    if (!impl_->uid_reg.needs_reset()) [[likely]] return;
+    impl_->uid_reg.clear();
+    impl_->uid_scr_cache.clear();
+    for (auto& sh : shells) {
+        sh.uid = 0;
+        sh.uid_shift_depth = 0;
+    }
+    engine::clear_thread_pair_caches();
+}
+
+std::uint32_t EngineThreadCache::get_or_assign_uid(const Shell& s)
+{
+    return impl_->uid_reg.get_or_assign(s);
+}
+
+double EngineThreadCache::estimate_pair_screening(
+    const Shell& s1, const Shell& s2,
+    bool is_unit_1, bool is_unit_2,
+    ScreeningMethod method,
+    std::uint32_t uid1, std::uint32_t uid2)
+{
+    double best = std::numeric_limits<double>::lowest();
+    if (method != ScreeningMethod::Original) {
+        impl_->conservative_pair.init(
+            s1, s2, std::numeric_limits<double>::lowest(), ScreeningMethod::Conservative);
+        return largest_pair_estimate(impl_->conservative_pair);
+    }
+    const std::size_t n1 = s1.alpha.size();
+    const std::size_t n2 = s2.alpha.size();
+    if (n1 == 0 || n2 == 0) return best;
+
+    const double AB2 = sq_dist(s1.O, s2.O);
+    if (n1 == 1 && n2 == 1) {
+        const double c1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[0];
+        const double c2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[0];
+        if (AB2 == 0.0) return c1 + c2;
+        const double a1 = s1.alpha[0], a2 = s2.alpha[0];
+        return -a1 * a2 / (a1 + a2) * AB2 + c1 + c2;
+    }
+
+    if (AB2 == 0.0) {
+        double max1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[0];
+        for (std::size_t p1 = 1; p1 < s1.max_ln_coeff.size(); ++p1) {
+            max1 = std::max(max1, s1.max_ln_coeff[p1]);
+        }
+        double max2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[0];
+        for (std::size_t p2 = 1; p2 < s2.max_ln_coeff.size(); ++p2) {
+            max2 = std::max(max2, s2.max_ln_coeff[p2]);
+        }
+        return max1 + max2;
+    }
+
+    const bool cacheable = (n1 * n2 >= 4);
+    if (cacheable && !is_unit_1 && !is_unit_2 && uid1 != 0 && uid2 != 0) {
+        const std::uint64_t puid = (static_cast<std::uint64_t>(uid1) << 32) | uid2;
+        if (impl_->uid_scr_cache.lookup(puid, best)) return best;
+        best = compute_original_pair_estimate_ab2(s1, s2, AB2);
+        impl_->uid_scr_cache.insert(puid, best);
+        return best;
+    }
+
+    std::uint64_t hkey = 0;
+    if (cacheable) {
+        hkey = OriginalPairScrCache::hash_pair(s1, s2);
+        if (impl_->scr_cache.lookup(s1, s2, hkey, best)) return best;
+    }
+    best = compute_original_pair_estimate_ab2(s1, s2, AB2);
+    if (hkey != 0) impl_->scr_cache.insert(s1, s2, hkey, best);
+    return best;
+}
+
+EngineThreadCache& engine_thread_cache()
+{
+    static thread_local EngineThreadCache cache;
+    return cache;
+}
+
+}  // namespace gtoint::detail

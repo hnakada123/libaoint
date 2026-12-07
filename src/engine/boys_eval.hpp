@@ -7,14 +7,12 @@
 // Separated from md_eri_simd.hpp so one-electron integrals, general kernels,
 // and the table TU do not depend on the PH+MD ERI kernel declarations.
 
+#include "math_tables.hpp"
 #include "simd.hpp"
 
 #include <cmath>
 
 namespace gtoint::engine {
-
-inline constexpr double kPi = 3.14159265358979323846;
-inline constexpr double kTwoPi52 = 34.98683665524973;  // 2 * pi^2.5
 
 // Small-T region [0, 40): degree-6 Chebyshev-economized polynomial on a
 // step-0.25 grid (160 intervals, m = 0..15; max abs error 8.95e-14).
@@ -173,12 +171,5 @@ inline void boys_func_vec4(Vec4d T_v, int max_m, Vec4d* __restrict__ F_out) noex
         F_out[m] = Vec4d::make(F_lanes[0][m], F_lanes[1][m], F_lanes[2][m], F_lanes[3][m]);
     }
 }
-
-// General isotropic two-body kernel core integrals (defined in md_general.cpp).
-struct TwoBodyKernel;
-void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, int nmax,
-                           double* G);
-void kernel_core_integrals_phmd4(const TwoBodyKernel& kernel, Vec4d rho_v, Vec4d T_v,
-                                 int nmax, Vec4d* __restrict__ F_out);
 
 }  // namespace gtoint::engine

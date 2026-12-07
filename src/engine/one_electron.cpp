@@ -2,10 +2,13 @@
 
 #include "one_electron.hpp"
 
+#include "axis_transform.hpp"
 #include "derivative_shift.hpp"
+#include "math_tables.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -21,17 +24,54 @@ constexpr int kMaxCart = md_eri::kMaxCartesian;
 constexpr int kRaised = 0;
 constexpr int kLowered = 1;
 
-constexpr int num_cart(int l) { return (l + 1) * (l + 2) / 2; }
-
-constexpr int shifted_l(int l, int variant)
+constexpr int shifted_l(int l, int variant) noexcept
 {
     return variant == kRaised ? l + 1 : l - 1;
 }
 
-// Row-major index of (p, q), p <= q, in the upper triangle of an n x n matrix.
-constexpr int tri(int n, int p, int q)
+// ---------------------------------------------------------------------------
+// Real spherical multipole projection table (Perez-Jorda & Yang, 1996)
+// ---------------------------------------------------------------------------
+
+struct MultipoleTerm {
+    int oper;
+    int moment;
+    double coef;
+};
+
+// Spherical multipole moments (libint2's Operator::sphemultipole): the
+// real regular solid harmonics of Perez-Jorda and Yang (J. Chem. Phys.
+// 104, 8003, 1996), which differ from Racah's normalization by
+//   (-1)^|m| / sqrt((1 + delta_{m != 0}) (l+|m|)! (l-|m|)!).
+// cart2pure_standard(l) gives them up to a single l-dependent scale fixed by
+// the z^l coefficient of m = 0 (which is 1 in Racah's normalization).
+const std::vector<MultipoleTerm>& spherical_multipole_terms()
 {
-    return p * n - p * (p - 1) / 2 + (q - p);
+    static const std::vector<MultipoleTerm> terms = [] {
+        std::vector<MultipoleTerm> t;
+        constexpr double factorial[9] = {1, 1, 2, 6, 24, 120, 720, 5040, 40320};
+        int oper = 0;
+        int first_moment = 0;  // index of the first Cartesian moment of order l
+        for (int l = 0; l <= md_1e::kMaxMultipoleOrder; ++l) {
+            const int nc = ncart(l);
+            const auto& C = cart2pure_standard(l);
+            // z^l is the last Cartesian function; row l is m = 0
+            const double racah = 1.0 / C[static_cast<std::size_t>(l * nc + nc - 1)];
+            for (int m = -l; m <= l; ++m, ++oper) {
+                const int am = m < 0 ? -m : m;
+                const double norm = std::sqrt((m == 0 ? 1.0 : 2.0) * factorial[l + am] *
+                                              factorial[l - am]);
+                const double scale = (am % 2 == 0 ? 1.0 : -1.0) * racah / norm;
+                for (int c = 0; c < nc; ++c) {
+                    const double v = C[static_cast<std::size_t>((m + l) * nc + c)];
+                    if (v != 0.0) t.push_back({oper, first_moment + c, scale * v});
+                }
+            }
+            first_moment += nc;
+        }
+        return t;
+    }();
+    return terms;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,8 +142,8 @@ const ShiftTables& shift_tables()
         for (int l = 0; l < kMaxL; ++l) {
             for (int axis = 0; axis < 3; ++axis) {
                 const auto& folded = derivative_shift_tables(l, axis);
-                t->first[l][axis][kRaised] = make_shift_map(folded.raised, num_cart(l));
-                t->first[l][axis][kLowered] = make_shift_map(folded.lowered, num_cart(l));
+                t->first[l][axis][kRaised] = make_shift_map(folded.raised, ncart(l));
+                t->first[l][axis][kLowered] = make_shift_map(folded.lowered, ncart(l));
             }
         }
         const ShiftMap none = compose(ShiftMap{}, ShiftMap{}, 0);
@@ -116,7 +156,7 @@ const ShiftTables& shift_tables()
                             t->second[l][i][j][v1][v2] =
                                 l1 < 0 ? none
                                        : compose(t->first[l][i][v1], t->first[l1][j][v2],
-                                                 num_cart(l));
+                                                 ncart(l));
                         }
                     }
                 }
@@ -218,6 +258,8 @@ struct PairScratch {
     md_eri::Shell wb;
     std::vector<double> shifted;
     std::vector<double> tmp;
+    std::vector<double> cart;
+    std::vector<double> sphe;
 };
 
 PairScratch& pair_scratch()
@@ -242,7 +284,7 @@ void evaluate(
 
 // The centre with the lower l is differentiated; its raised shells are the
 // cheaper ones.
-inline int differentiated_center(const md_eri::Shell& a, const md_eri::Shell& b)
+inline int differentiated_center(const md_eri::Shell& a, const md_eri::Shell& b) noexcept
 {
     return a.l <= b.l ? 0 : 1;
 }
@@ -252,8 +294,8 @@ void compute_pair_deriv1(
 {
     require_valid_shell_l(a.l);
     require_valid_shell_l(b.l);
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
     const int X = differentiated_center(a, b);
     const md_eri::Shell& sx = X == 0 ? a : b;
@@ -270,7 +312,7 @@ void compute_pair_deriv1(
     for (int v = 0; v < 2; ++v) {
         if (v == kLowered && sx.l == 0) continue;
         make_derivative_shifted_shell(sx, 1, shifted_l(sx.l, v), w);
-        const int nw = num_cart(w.l);
+        const int nw = ncart(w.l);
         const int nb_src = X == 0 ? nb : nw;
         scr.shifted.resize(static_cast<std::size_t>(X == 0 ? nw : na) * nb_src);
         evaluate(oper, X == 0 ? w : a, X == 0 ? b : w, scr.shifted.data());
@@ -292,8 +334,8 @@ void compute_pair_deriv2(
 {
     require_valid_shell_l(a.l);
     require_valid_shell_l(b.l);
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
     const int X = differentiated_center(a, b);
     const md_eri::Shell& sx = X == 0 ? a : b;
@@ -305,7 +347,7 @@ void compute_pair_deriv2(
     md_eri::Shell& w = scr.wa;
 
     auto shell_set = [&](int p, int q) {
-        return out + static_cast<std::size_t>(tri(6, p, q)) * set;
+        return out + static_cast<std::size_t>(tri_index(6, p, q)) * set;
     };
 
     // H_XX(i, j), i <= j, accumulated in the (A_i, A_j) sets
@@ -319,7 +361,7 @@ void compute_pair_deriv2(
     for (int delta = 2; delta >= -2; delta -= 2) {
         if (l + delta < 0) continue;
         make_derivative_shifted_shell(sx, 2, l + delta, w);
-        const int nw = num_cart(w.l);
+        const int nw = ncart(w.l);
         const int nb_src = X == 0 ? nb : nw;
         scr.shifted.resize(static_cast<std::size_t>(X == 0 ? nw : na) * nb_src);
         evaluate(oper, X == 0 ? w : a, X == 0 ? b : w, scr.shifted.data());
@@ -360,8 +402,8 @@ void compute_multipole_deriv1(
     require_multipole_order(order);
     require_shiftable(a.l, 1);
     require_shiftable(b.l, 1);
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
     const auto nmom = static_cast<std::size_t>(md_1e::num_multipoles(order));
 
@@ -376,7 +418,7 @@ void compute_multipole_deriv1(
         for (int v = 0; v < 2; ++v) {
             if (v == kLowered && sx.l == 0) continue;
             make_derivative_shifted_shell(sx, 1, shifted_l(sx.l, v), w);
-            const int nw = num_cart(w.l);
+            const int nw = ncart(w.l);
             const int nb_src = X == 0 ? nb : nw;
             const std::size_t block = static_cast<std::size_t>(X == 0 ? nw : na) * nb_src;
             scr.shifted.resize(nmom * block);
@@ -403,8 +445,8 @@ void compute_multipole_deriv2(
     require_multipole_order(order);
     require_shiftable(a.l, 2);
     require_shiftable(b.l, 2);
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
     const auto nmom = static_cast<std::size_t>(md_1e::num_multipoles(order));
 
@@ -413,7 +455,7 @@ void compute_multipole_deriv2(
     std::fill(out, out + 21 * nmom * set, 0.0);
 
     auto shell_set = [&](int p, int q) {
-        return out + static_cast<std::size_t>(tri(6, p, q)) * nmom * set;
+        return out + static_cast<std::size_t>(tri_index(6, p, q)) * nmom * set;
     };
 
     // both shifts on the same centre
@@ -425,7 +467,7 @@ void compute_multipole_deriv2(
         for (int delta = 2; delta >= -2; delta -= 2) {
             if (l + delta < 0) continue;
             make_derivative_shifted_shell(sx, 2, l + delta, w);
-            const int nw = num_cart(w.l);
+            const int nw = ncart(w.l);
             const int nb_src = X == 0 ? nb : nw;
             const std::size_t block = static_cast<std::size_t>(X == 0 ? nw : na) * nb_src;
             scr.shifted.resize(nmom * block);
@@ -452,8 +494,8 @@ void compute_multipole_deriv2(
         for (int vb = 0; vb < 2; ++vb) {
             if (vb == kLowered && b.l == 0) continue;
             make_derivative_shifted_shell(b, 1, shifted_l(b.l, vb), wb);
-            const int nwb = num_cart(wb.l);
-            const std::size_t block = static_cast<std::size_t>(num_cart(wa.l)) * nwb;
+            const int nwb = ncart(wb.l);
+            const std::size_t block = static_cast<std::size_t>(ncart(wa.l)) * nwb;
             scr.shifted.resize(nmom * block);
             md_1e::compute_multipoles(wa, wb, origin, order, scr.shifted.data(), block);
             for (int i = 0; i < 3; ++i) {
@@ -488,8 +530,8 @@ void compute_opvop(
 {
     require_shiftable(a.l, 1);
     require_shiftable(b.l, 1);
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
 
     const ShiftTables& T = shift_tables();
@@ -506,8 +548,8 @@ void compute_opvop(
         for (int vb = 0; vb < 2; ++vb) {
             if (vb == kLowered && b.l == 0) continue;
             make_derivative_shifted_shell(b, 1, shifted_l(b.l, vb), wb);
-            const int nwb = num_cart(wb.l);
-            scr.shifted.resize(static_cast<std::size_t>(num_cart(wa.l)) * nwb);
+            const int nwb = ncart(wb.l);
+            scr.shifted.resize(static_cast<std::size_t>(ncart(wa.l)) * nwb);
             md_1e::compute_nuclear_attraction_sum(wa, wb, charges, ncharges, pot,
                                                   scr.shifted.data());
             for (int i = 0; i < 3; ++i) {
@@ -532,41 +574,7 @@ void compute_opvop(
     }
 }
 
-}  // namespace
-
-std::size_t cartesian_pair_component_count(OneBodyOperator oper, const OneBodyParams& params)
-{
-    switch (oper) {
-    case OneBodyOperator::multipole:
-        require_multipole_order(params.multipole_order);
-        return static_cast<std::size_t>(md_1e::num_multipoles(params.multipole_order));
-    case OneBodyOperator::opVop:
-        return 4;
-    default:
-        return 1;
-    }
-}
-
-std::size_t cartesian_pair_set_count(
-    OneBodyOperator oper,
-    int deriv_order,
-    const OneBodyParams& params)
-{
-    if (oper == OneBodyOperator::opVop && deriv_order != 0) {
-        throw std::invalid_argument("derivatives of the opVop integrals are not available");
-    }
-    const std::size_t nc = oper == OneBodyOperator::nuclear ? params.ncharges : 0;
-    const std::size_t n = cartesian_pair_component_count(oper, params);
-    switch (deriv_order) {
-    case 0: return n;
-    case 1: return n * (6 + 3 * nc);
-    case 2: return n * (21 + 24 * nc);
-    default: break;
-    }
-    throw std::invalid_argument("one-electron derivative order must be 0, 1 or 2");
-}
-
-void compute_cartesian_pair(
+void compute_cartesian_pair_raw(
     OneBodyOperator oper,
     int deriv_order,
     const md_eri::Shell& a,
@@ -574,9 +582,6 @@ void compute_cartesian_pair(
     const OneBodyParams& params,
     double* out)
 {
-    if (deriv_order < 0 || deriv_order > 2) {
-        throw std::invalid_argument("one-electron derivative order must be 0, 1 or 2");
-    }
     if (oper == OneBodyOperator::nuclear) {
         const PointCharge* charges = params.charges;
         const std::size_t ncharges = params.ncharges;
@@ -603,7 +608,7 @@ void compute_cartesian_pair(
         require_valid_shell_l(b.l);
         require_multipole_order(params.multipole_order);
         const std::size_t set =
-            static_cast<std::size_t>(num_cart(a.l)) * static_cast<std::size_t>(num_cart(b.l));
+            static_cast<std::size_t>(ncart(a.l)) * static_cast<std::size_t>(ncart(b.l));
         switch (deriv_order) {
         case 0:
             md_1e::compute_multipoles(a, b, params.origin, params.multipole_order, out, set);
@@ -634,6 +639,121 @@ void compute_cartesian_pair(
     default:
         compute_pair_deriv2(oper, a, b, out);
         break;
+    }
+}
+
+}  // namespace
+
+std::size_t one_body_pair_component_count(OneBodyOperator oper, const OneBodyParams& params)
+{
+    switch (oper) {
+    case OneBodyOperator::multipole:
+        require_multipole_order(params.multipole_order);
+        return static_cast<std::size_t>(md_1e::num_multipoles(params.multipole_order));
+    case OneBodyOperator::sphemultipole: {
+        require_multipole_order(params.multipole_order);
+        const auto d = static_cast<std::size_t>(params.multipole_order + 1);
+        return d * d;
+    }
+    case OneBodyOperator::opVop:
+        return 4;
+    default:
+        return 1;
+    }
+}
+
+std::size_t one_body_pair_set_count(
+    OneBodyOperator oper,
+    int deriv_order,
+    const OneBodyParams& params)
+{
+    if (oper == OneBodyOperator::opVop && deriv_order != 0) {
+        throw std::invalid_argument("derivatives of the opVop integrals are not available");
+    }
+    const std::size_t nc = oper == OneBodyOperator::nuclear ? params.ncharges : 0;
+    const std::size_t n = one_body_pair_component_count(oper, params);
+    switch (deriv_order) {
+    case 0: return n;
+    case 1: return n * (6 + 3 * nc);
+    case 2: return n * (21 + 24 * nc);
+    default: break;
+    }
+    throw std::invalid_argument("one-electron derivative order must be 0, 1 or 2");
+}
+
+void compute_one_body_pair(
+    OneBodyOperator oper,
+    int deriv_order,
+    const md_eri::Shell& a,
+    const md_eri::Shell& b,
+    const OneBodyParams& params,
+    double* out)
+{
+    if (deriv_order < 0 || deriv_order > 2) {
+        throw std::invalid_argument("one-electron derivative order must be 0, 1 or 2");
+    }
+    const bool direct_out =
+        params.axis_modes[0] == ShellAxisMode::uniform_cartesian &&
+        params.axis_modes[1] == ShellAxisMode::uniform_cartesian &&
+        params.prescale == 1.0;
+
+    if (oper != OneBodyOperator::sphemultipole && direct_out) {
+        compute_cartesian_pair_raw(oper, deriv_order, a, b, params, out);
+        return;
+    }
+
+    PairScratch& scr = pair_scratch();
+    const std::size_t cart_size =
+        static_cast<std::size_t>(ncart(a.l)) * static_cast<std::size_t>(ncart(b.l));
+    const std::size_t out_size =
+        static_cast<std::size_t>(axis_output_dim(a.l, params.axis_modes[0])) *
+        static_cast<std::size_t>(axis_output_dim(b.l, params.axis_modes[1]));
+
+    if (oper == OneBodyOperator::sphemultipole) {
+        const std::size_t ncart_comp =
+            one_body_pair_component_count(OneBodyOperator::multipole, params);
+        const std::size_t ncart_sets =
+            one_body_pair_set_count(OneBodyOperator::multipole, deriv_order, params);
+        const std::size_t nsphe_comp = one_body_pair_component_count(oper, params);
+        const std::size_t nderiv = ncart_sets / ncart_comp;
+        const std::size_t nout_sets = nderiv * nsphe_comp;
+
+        scr.cart.resize(ncart_sets * cart_size);
+        compute_cartesian_pair_raw(
+            OneBodyOperator::multipole, deriv_order, a, b, params, scr.cart.data());
+
+        double* sphe_buf = out;
+        if (!direct_out) {
+            scr.sphe.resize(nout_sets * cart_size);
+            sphe_buf = scr.sphe.data();
+        }
+        std::fill_n(sphe_buf, nout_sets * cart_size, 0.0);
+        for (std::size_t d = 0; d < nderiv; ++d) {
+            const double* src = scr.cart.data() + d * ncart_comp * cart_size;
+            double* dst = sphe_buf + d * nsphe_comp * cart_size;
+            for (const MultipoleTerm& term : spherical_multipole_terms()) {
+                if (term.oper >= static_cast<int>(nsphe_comp)) break;
+                const double* s = src + static_cast<std::size_t>(term.moment) * cart_size;
+                double* t = dst + static_cast<std::size_t>(term.oper) * cart_size;
+                for (std::size_t i = 0; i < cart_size; ++i) t[i] += term.coef * s[i];
+            }
+        }
+        if (direct_out) return;
+        for (std::size_t t = 0; t < nout_sets; ++t) {
+            transform_uniform_cart_pair_to_modes(
+                a.l, b.l, params.axis_modes[0], params.axis_modes[1], params.prescale,
+                sphe_buf + t * cart_size, out + t * out_size);
+        }
+        return;
+    }
+
+    const std::size_t nsets = one_body_pair_set_count(oper, deriv_order, params);
+    scr.cart.resize(nsets * cart_size);
+    compute_cartesian_pair_raw(oper, deriv_order, a, b, params, scr.cart.data());
+    for (std::size_t t = 0; t < nsets; ++t) {
+        transform_uniform_cart_pair_to_modes(
+            a.l, b.l, params.axis_modes[0], params.axis_modes[1], params.prescale,
+            scr.cart.data() + t * cart_size, out + t * out_size);
     }
 }
 

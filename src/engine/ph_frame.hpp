@@ -6,7 +6,7 @@
 // test, and canonical-to-input tensor reordering shared across the PH+MD and
 // Direct Rys backends.
 
-#include "eri_quartet.hpp"
+#include "engine_types.hpp"
 #include "md_eri_simd.hpp"
 
 #include <array>
@@ -209,14 +209,7 @@ inline void compute_ph_rotation(
 
 inline bool ph_rotation_is_identity(const double rot[3][3]) noexcept
 {
-    constexpr double eps = 1.0e-14;
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            const double target = (i == j) ? 1.0 : 0.0;
-            if (std::abs(rot[i][j] - target) > eps) return false;
-        }
-    }
-    return true;
+    return rotation_is_identity(rot);
 }
 
 inline bool centers_are_coplanar(
@@ -265,31 +258,6 @@ inline PhmdCanon canonicalize_phmd(const std::array<int, 4>& l) noexcept
     c.pos = {A, B, C, D};
     c.l = {L(A), L(B), L(C), L(D)};
     return c;
-}
-
-inline std::array<int, 4> quartet_output_dims(
-    const std::array<const md_eri::Shell*, 4>& shells,
-    const std::array<ShellAxisMode, 4>& modes) noexcept
-{
-    return {
-        axis_output_dim(shells[0]->l, modes[0]),
-        axis_output_dim(shells[1]->l, modes[1]),
-        axis_output_dim(shells[2]->l, modes[2]),
-        axis_output_dim(shells[3]->l, modes[3]),
-    };
-}
-
-inline std::size_t dims_size(const std::array<int, 4>& dims) noexcept
-{
-    return static_cast<std::size_t>(dims[0]) * dims[1] * dims[2] * dims[3];
-}
-
-inline std::array<std::size_t, 4> dims_strides(const std::array<int, 4>& dims) noexcept
-{
-    return {static_cast<std::size_t>(dims[1]) * dims[2] * dims[3],
-            static_cast<std::size_t>(dims[2]) * dims[3],
-            static_cast<std::size_t>(dims[3]),
-            1u};
 }
 
 inline void reorder_from_pos_dims(

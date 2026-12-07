@@ -5,10 +5,9 @@
 // Fused 1-axis and 4-axis tensor transformations for rotated->global Cartesian
 // rotation, per-component normalization conversion, and Cartesian->solid
 // harmonic projection. Shared across PH+MD, Direct Rys, Rys+HRR, DF 2-center,
-// and the public 1-electron conversion layer.
+// Wigner SO(3), and 1-electron integrals.
 
-#include "eri_quartet.hpp"
-#include "md_eri_simd.hpp"
+#include "engine_types.hpp"
 
 #include <array>
 #include <cstdint>
@@ -45,14 +44,12 @@ struct FusedTransformTables {
 
 const FusedTransformTables& fused_transform_tables();
 
-// Warm thread-local L1D work buffers for PH+MD and 4-axis transformations
-// (eliminates large per-call stack frames and stack-clash page probing).
-struct PhmdHotWork {
-    alignas(64) double rotated[kPhmdMaxGeneratedQuartetSize];
-    alignas(64) double rotated2[kPhmdMaxGeneratedQuartetSize];
-    alignas(64) double unrot[kPhmdMaxGeneratedQuartetSize];
-    alignas(64) double step_a[kPhmdMaxGeneratedQuartetSize];
-    alignas(64) double step_b[kPhmdMaxGeneratedQuartetSize];
+// Warm thread-local L1D work buffers dedicated to 4-axis tensor transforms.
+inline constexpr int kAxisTransformHotSize = 2160;  // matches (32|22) Cartesian size
+
+struct AxisTransformWork {
+    alignas(64) double step_a[kAxisTransformHotSize];
+    alignas(64) double step_b[kAxisTransformHotSize];
     alignas(32) double mat_T_hi[FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCartPadded];
     double d_raw_hi[FusedTransformTables::kMaxL + 1]
                    [FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
@@ -60,7 +57,7 @@ struct PhmdHotWork {
     double scaled_op_hi[FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
 };
 
-PhmdHotWork& phmd_hot_work() noexcept;
+AxisTransformWork& axis_transform_work() noexcept;
 
 struct FusedAxisStep {
     enum class Kind : std::uint8_t { identity, diag, matrix };
@@ -90,6 +87,14 @@ void contract_axis_rect(
     int inner,
     const double* __restrict__ mat) noexcept;
 
+// Sparse Cartesian (x^l-normalized) -> standard solid-harmonic 1-axis projection.
+void project_axis_sparse_cart2pure(
+    int l,
+    const double* __restrict__ src,
+    double* __restrict__ dst,
+    int outer,
+    int inner) noexcept;
+
 void execute_4axis_steps(
     const std::array<FusedAxisStep, 4>& steps_in,
     double prescale,
@@ -104,7 +109,7 @@ void apply_global_xl_transform_to_modes(
     double* dst);
 
 void apply_ph_transform_to_modes(
-    const PhRotation& ph,
+    const double rot[3][3],
     const std::array<int, 4>& l_arr,
     const std::array<ShellAxisMode, 4>& modes,
     double prescale,

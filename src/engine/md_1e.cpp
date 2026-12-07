@@ -37,8 +37,6 @@ constexpr int num_hermite(int order)
 
 constexpr int kMaxHermite = num_hermite(kMaxLTotal);              // 455
 
-constexpr int num_cart(int l) { return (l + 1) * (l + 2) / 2; }
-
 // ---------------------------------------------------------------------------
 // Normalization
 // ---------------------------------------------------------------------------
@@ -56,8 +54,8 @@ void apply_component_normalization(int la, int lb, double* values)
     if (la < 2 && lb < 2) return;  // all factors are 1 for s and p shells
     const double* shape_a = component_norm_corr(la);
     const double* shape_b = component_norm_corr(lb);
-    const int na = num_cart(la);
-    const int nb = num_cart(lb);
+    const int na = ncart(la);
+    const int nb = ncart(lb);
     for (int ia = 0; ia < na; ++ia) {
         const double fa = shape_a[ia];
         double* row = values + static_cast<std::size_t>(ia) * nb;
@@ -168,9 +166,11 @@ void compute_e_coefficients(
 // which is all that the overlap and kinetic-energy integrals need.
 using Overlap1D = double[kMaxAngularMomentum + 1][kMaxJ + 1];
 
+template <std::size_t NCols>
 void compute_overlap_1d(
     int imax, int jmax, double sigma,
-    double XPA, double XPB, Overlap1D s)
+    double XPA, double XPB,
+    double (&s)[kMaxAngularMomentum + 1][NCols])
 {
     s[0][0] = 1.0;
     for (int i = 0; i < imax; ++i) {
@@ -526,8 +526,8 @@ void compute_overlap(const Shell& a, const Shell& b, double* out)
     validate_shell(a);
     validate_shell(b);
 
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     const auto& comps_a = md_eri::cartesian_components(a.l);
     const auto& comps_b = md_eri::cartesian_components(b.l);
 
@@ -571,8 +571,8 @@ void compute_kinetic(const Shell& a, const Shell& b, double* out)
     validate_shell(a);
     validate_shell(b);
 
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     const auto& comps_a = md_eri::cartesian_components(a.l);
     const auto& comps_b = md_eri::cartesian_components(b.l);
 
@@ -640,8 +640,8 @@ void compute_multipoles(
         throw std::invalid_argument("md_1e: multipole order out of range (max 4)");
     }
 
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     const std::size_t block = static_cast<std::size_t>(na) * nb;
     const int nmom = num_multipoles(order);
     const auto& comps_a = md_eri::cartesian_components(a.l);
@@ -663,24 +663,8 @@ void compute_multipoles(
         Table mom[3][kMaxMultipoleOrder + 1];
         for (int axis = 0; axis < 3; ++axis) {
             const auto xs = static_cast<std::size_t>(axis);
-            Table& s = mom[axis][0];
             const int jmax = b.l + order;
-            const double XPA = pair.pa[xs];
-            const double XPB = pair.pb[xs];
-            s[0][0] = 1.0;
-            for (int i = 0; i < a.l; ++i) {
-                double value = XPA * s[i][0];
-                if (i > 0) value += pair.sigma * i * s[i - 1][0];
-                s[i + 1][0] = value;
-            }
-            for (int i = 0; i <= a.l; ++i) {
-                for (int j = 0; j < jmax; ++j) {
-                    double value = XPB * s[i][j];
-                    if (i > 0) value += pair.sigma * i * s[i - 1][j];
-                    if (j > 0) value += pair.sigma * j * s[i][j - 1];
-                    s[i][j + 1] = value;
-                }
-            }
+            compute_overlap_1d(a.l, jmax, pair.sigma, pair.pa[xs], pair.pb[xs], mom[axis][0]);
             const double bo = b.center[xs] - origin[xs];
             for (int n = 1; n <= order; ++n) {
                 for (int i = 0; i <= a.l; ++i) {
@@ -737,8 +721,8 @@ void compute_nuclear_attraction_sum(
     validate_shell(b);
     validate_charges(charges, ncharges);
 
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     std::fill(out, out + static_cast<std::size_t>(na) * nb, 0.0);
     if (ncharges == 0) return;
 
@@ -922,11 +906,6 @@ inline void build_1d_shell_deriv_e(
     }
 }
 
-constexpr int tri_idx(int n, int p, int q)
-{
-    return p * n - p * (p - 1) / 2 + (q - p);
-}
-
 }  // namespace
 
 void compute_nuclear_deriv1_1pass(
@@ -939,8 +918,8 @@ void compute_nuclear_deriv1_1pass(
 {
     validate_nuclear_deriv(a, b, 1, charges, ncharges);
 
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
     std::fill(out, out + (6 + 3 * ncharges) * set, 0.0);
     if (ncharges == 0) return;
@@ -1066,8 +1045,8 @@ void compute_nuclear_deriv2_1pass(
 {
     validate_nuclear_deriv(a, b, 2, charges, ncharges);
 
-    const int na = num_cart(a.l);
-    const int nb = num_cart(b.l);
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
     std::fill(out, out + (21 + 24 * ncharges) * set, 0.0);
     if (ncharges == 0) return;
@@ -1090,7 +1069,7 @@ void compute_nuclear_deriv2_1pass(
     const double* const de2_ax[3] = {scr.de2[0].data(), scr.de2[1].data(), scr.de2[2].data()};
 
     auto shell_set = [&](int p, int q) {
-        return out + static_cast<std::size_t>(tri_idx(6, p, q)) * set;
+        return out + static_cast<std::size_t>(tri_index(6, p, q)) * set;
     };
     auto charge_set = [&](std::size_t c, int k) {
         return out + (21 + 24 * c + static_cast<std::size_t>(k)) * set;
@@ -1224,7 +1203,7 @@ void compute_nuclear_deriv2_1pass(
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j) {
                 const double* xc = charge_set(c, 9 * X + 3 * i + j);
-                const double* cc = charge_set(c, 18 + tri_idx(3, std::min(i, j), std::max(i, j)));
+                const double* cc = charge_set(c, 18 + tri_index(3, std::min(i, j), std::max(i, j)));
                 double* yc = charge_set(c, 9 * Y + 3 * i + j);
                 for (std::size_t k = 0; k < set; ++k) yc[k] = -xc[k] - cc[k];
             }

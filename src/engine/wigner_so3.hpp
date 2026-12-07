@@ -2,17 +2,17 @@
 
 #pragma once
 
-// Pinchon-Hoggan real SO(3) Wigner-D rotation and sparse azimuthal CYL
-// projection for Pople-Hehre Cylindrical Direct Rys solid-harmonic quartets.
+// Pinchon-Hoggan real SO(3) Wigner-D rotation matrices and 4-axis solid-harmonic
+// tensor rotation (pure representation-theory layer, independent of Direct Rys).
 
-#include "eri_quartet.hpp"
-#include "md_eri_simd.hpp"
-#include "rys_direct.hpp"
+#include "engine_types.hpp"
 
 #include <array>
 #include <cstddef>
 
 namespace gtoint::engine {
+
+inline constexpr int kMaxPureSo3L = md_eri::kMaxAngularMomentum;
 
 inline bool modes_all_pure_so3(
     int la, int lb, int lc, int ld,
@@ -31,15 +31,16 @@ inline bool modes_all_pure_so3(
     return true;
 }
 
-// Direct CYL rep_buf[nRepAB x nRepCD] -> rotated solid harmonics -> SO(3) Wigner-D
-// into global_acc (supports both pure_standard and pure_gaussian per axis).
-void finalize_cyl_via_so3_wigner(
-    const PhRotation& ph,
-    const CompactDirectRysPlan& plan,
-    bool reduce_ab_z,
+// Rotate a 4-index rotated-frame standard solid-harmonic tensor
+// `rot_pure[(2la+1) x (2lb+1) x (2lc+1) x (2ld+1)]` into the global frame via
+// Pinchon-Hoggan real SO(3) Wigner-D matrices, applying per-axis
+// `pure_standard` / `pure_gaussian` ordering and multiplicative `prescale`.
+void rotate_pure_quartet_so3(
+    const double rot[3][3],
+    const std::array<int, 4>& l_arr,
     const std::array<ShellAxisMode, 4>& modes,
     double prescale,
-    const double* __restrict__ rep_buf,
+    const double* __restrict__ rot_pure,
     double* __restrict__ global_acc);
 
 }  // namespace gtoint::engine

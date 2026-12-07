@@ -13,7 +13,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import codegen_common
-from phmd_codegen import algebra, emit_cxx, manifest
+from phmd_codegen import algebra, emit_cxx, emit_pair, manifest, verify
 
 
 class CodegenCommonTest(unittest.TestCase):
@@ -42,7 +42,7 @@ class AlgebraTest(unittest.TestCase):
         for quartet in [(0, 0, 0, 0), (1, 0, 0, 0), (1, 1, 1, 0), (2, 1, 1, 0)]:
             with self.subTest(quartet=quartet):
                 tab = algebra.build_accumulator_table(*quartet)
-                algebra.verify_reconstruction(tab)
+                verify.verify_reconstruction(tab)
 
     def test_dpps_accumulator_count(self) -> None:
         tab = algebra.build_accumulator_table(2, 1, 1, 0)
@@ -57,6 +57,12 @@ class EmitCxxTest(unittest.TestCase):
 
         code_1100_cop = emit_cxx.gen_kernel_ph(1, 1, 0, 0, coplanar=True)
         self.assertIn("void compute_eri_1100_ph_coplanar(", code_1100_cop)
+
+    def test_emit_small_pair_kernel(self) -> None:
+        code_pair = emit_pair.gen_kernel_ph_pair_batched(
+            2, 0, 0, 0, 0, 0, 0, 0, shift_on_bra=True, slot=0, coplanar=False
+        )
+        self.assertIn("void compute_eri_pair_2000_s0_ph(", code_pair)
 
 
 class ManifestTest(unittest.TestCase):

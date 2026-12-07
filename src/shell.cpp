@@ -3,6 +3,8 @@
 #include "gtoint/shell.h"
 #include "gtoint/shellpair.h"
 
+#include "engine/math_tables.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -16,8 +18,6 @@ namespace gtoint {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
-
 std::atomic<bool>& enforce_unit_normalization_flag()
 {
     static std::atomic<bool> flag{true};
@@ -30,20 +30,12 @@ std::atomic<ScreeningMethod>& default_screening_method_flag()
     return method;
 }
 
-// (2n-1)!! with (-1)!! = 1
-double odd_double_factorial(int n)
-{
-    double r = 1.0;
-    for (int k = 2 * n - 1; k > 1; k -= 2) r *= k;
-    return r;
-}
-
 // Norm of the primitive x^l exp(-alpha r^2):
 //   N = (2 alpha / pi)^(3/4) (4 alpha)^(l/2) / sqrt((2l-1)!!)
 double primitive_norm(double alpha, int l)
 {
-    return std::pow(2.0 * alpha / kPi, 0.75) * std::pow(4.0 * alpha, 0.5 * l) /
-           std::sqrt(odd_double_factorial(l));
+    return std::pow(2.0 * alpha / engine::kPi, 0.75) * std::pow(4.0 * alpha, 0.5 * l) /
+           std::sqrt(engine::odd_double_factorial_d(l));
 }
 
 }  // namespace

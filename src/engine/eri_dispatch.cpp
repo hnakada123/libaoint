@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Unified ERI dispatch heuristics, cost-envelope models, and derivative
+// dropped-center selection.
+
+#include "eri_dispatch.hpp"
+
+#include "math_tables.hpp"
+#include "md_eri_simd.hpp"
+#include "pair_cache.hpp"
+#include "ph_frame.hpp"
+#include "rys_direct.hpp"
+#include "wigner_so3.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <limits>
+
+namespace gtoint::engine {
+
+namespace {
+
+inline int cyl_class_count(int la, int lb) noexcept
+{
+    return (la + 1) * (lb + 1) * (la + lb + 2) / 2;
+}
+
+inline bool same_center3(const double P[3], const double Q[3]) noexcept
+{
+    return P[0] == Q[0] && P[1] == Q[1] && P[2] == Q[2];
+}
+
+inline double rys_ket_simd_pairs(int kb, int kk) noexcept
+{
+    return static_cast<double>(kb) *
+           (0.74 * static_cast<double>(kk & ~3) + static_cast<double>(kk & 3));
+}
+
+}  // namespace
+
+RysDirectCostChoice evaluate_rys_direct_cost_envelope(
+    int la, int lb, int lc, int ld,
+    const double A[3], const double B[3],
+    const double C[3], const double D[3],
+    int k_bra, int k_ket,
+    const std::array<ShellAxisMode, 4>& modes,
+    int n_op_passes) noexcept
+{
+    const int lmax = std::max(std::max(la, lb), std::max(lc, ld));
+    const int lsum = la + lb + lc + ld;
+    const int nroots_tot = ((lsum / 2) + 1) * std::max(1, n_op_passes);
+
+    const bool same_ab = same_center3(A, B);
+    const bool same_cd = same_center3(C, D);
+    const int nAB = ncart(la) * ncart(lb);
+    const int nCD = ncart(lc) * ncart(ld);
+    const int n_cart4 = nAB * nCD;
+
+    const int rep_ab_glob = same_ab ? ncart(la + lb) : nAB;
+    const int rep_cd_glob = same_cd ? ncart(lc + ld) : nCD;
+    const int t_glob = rep_ab_glob * rep_cd_glob;
+
+    const double c_glob =
+        240.0 + 1.45 * static_cast<double>(n_cart4) +
+        (135.0 + 0.52 * static_cast<double>(nroots_tot) * static_cast<double>(t_glob)) *
+            rys_ket_simd_pairs(k_bra, k_ket);
+
+    RysDirectCostChoice res{false, false, c_glob};
+    if (!use_ph_direct_rys(la, lb, lc, ld)) return res;
+
+    const int rep_ab_no = same_ab ? ncart(la + lb) : cyl_class_count(la, lb);
+    const int rep_cd_no = same_cd ? ncart(lc + ld)
+                                  : (same_ab ? cyl_class_count(lc, ld) : nCD);
+    const int t_ph_no = rep_ab_no * rep_cd_no;
+
+    const int rep_ab_sw = same_cd ? ncart(lc + ld) : cyl_class_count(lc, ld);
+    const int rep_cd_sw = same_ab ? ncart(la + lb)
+                                  : (same_cd ? cyl_class_count(la, lb) : nAB);
+    const int t_ph_sw = rep_ab_sw * rep_cd_sw;
+
+    if (std::min(t_ph_no, t_ph_sw) >= t_glob) return res;
+
+    double rot_no = 0.0;
+    double rot_sw = 0.0;
+    if (modes_all_pure_so3(la, lb, lc, ld, modes)) {
+        const double n_pure4 = static_cast<double>(2 * la + 1) * (2 * lb + 1) *
+                               (2 * lc + 1) * (2 * ld + 1);
+        rot_no = 400.0 + 0.35 * static_cast<double>(t_ph_no) + 0.70 * n_pure4;
+        rot_sw = 440.0 + 0.35 * static_cast<double>(t_ph_sw) + 0.82 * n_pure4;
+    } else {
+        const double rot_fixed =
+            (lmax <= 3) ? (540.0 + 1.65 * static_cast<double>(n_cart4))
+                        : (820.0 + 1.85 * static_cast<double>(n_cart4));
+        rot_no = rot_fixed;
+        rot_sw = rot_fixed + 40.0 + 0.18 * static_cast<double>(n_cart4);
+    }
+
+    const double c_ph_no =
+        rot_no +
+        (115.0 + 0.52 * static_cast<double>(nroots_tot) * static_cast<double>(t_ph_no)) *
+            rys_ket_simd_pairs(k_bra, k_ket);
+    const double c_ph_sw =
+        rot_sw +
+        (115.0 + 0.52 * static_cast<double>(nroots_tot) * static_cast<double>(t_ph_sw)) *
+            rys_ket_simd_pairs(k_ket, k_bra);
+
+    if (c_ph_sw < c_ph_no && c_ph_sw < c_glob && t_ph_sw < t_glob) {
+        return {true, true, c_ph_sw};
+    }
+    if (c_ph_no < c_glob && t_ph_no < t_glob) {
+        return {true, false, c_ph_no};
+    }
+    return res;
+}
+
+bool use_f_phmd_kernels_for_quartet(
+    int basis_lmax, int la, int lb, int lc, int ld) noexcept
+{
+    const int ltotal = la + lb + lc + ld;
+    const int q_lmax = std::max(std::max(la, lb), std::max(lc, ld));
+    if (q_lmax > 3) return false;
+    return ltotal <= phmd_f_ltotal_limit(basis_lmax);
+}
+
+bool use_phmd_quartet(const QuartetConfig& config, const std::array<int, 4>& l) noexcept
+{
+    if (std::max(std::max(l[0], l[1]), std::max(l[2], l[3])) > kEngineMaxL) return false;
+    const PhmdCanon cn = canonicalize_phmd(l);
+    const bool quartet_has_f_sh = std::max(std::max(l[0], l[1]), std::max(l[2], l[3])) >= 3;
+    const bool enable_f_phmd_kernels =
+        !quartet_has_f_sh ||
+        use_f_phmd_kernels_for_quartet(config.basis_lmax, cn.l[0], cn.l[1], cn.l[2], cn.l[3]);
+    return enable_f_phmd_kernels && phmd_has_kernel(cn.l[0], cn.l[1], cn.l[2], cn.l[3]);
+}
+
+bool prefer_phmd_quartet_k(
+    const QuartetConfig& config,
+    const md_eri::Shell& a, const md_eri::Shell& b,
+    const md_eri::Shell& c, const md_eri::Shell& d)
+{
+    const int qmax = std::max(std::max(a.l, b.l), std::max(c.l, d.l));
+    const int lsum = a.l + b.l + c.l + d.l;
+    if (qmax <= 2 && lsum <= 6) [[likely]] return true;
+
+    const std::array<int, 4> l{a.l, b.l, c.l, d.l};
+    if (config.kernel != nullptr || config.rys_hrr_only) {
+        return use_phmd_quartet(config, l);
+    }
+    if (qmax > 3) return false;
+    const PhmdCanon cn = canonicalize_phmd(l);
+    const int la = cn.l[0], lb = cn.l[1], lc = cn.l[2], ld = cn.l[3];
+    if (!phmd_has_kernel(la, lb, lc, ld)) return false;
+
+    const bool coplanar = centers_are_coplanar(a.center, b.center, c.center, d.center);
+    const int L = lsum;
+    if (L <= 5) {
+        if (!coplanar && L == 3 && la == 3 &&
+            a.primitives.size() == 1 && b.primitives.size() == 1 &&
+            c.primitives.size() == 1 && d.primitives.size() == 1) {
+            return false;
+        }
+        return true;
+    }
+    if (L == 6) {
+        if (coplanar) return true;
+        const bool check_l6 =
+            (la == 3 && ((lb == 0 && lc == 3 && ld == 0) ||
+                         (lb == 1 && lc == 2 && ld == 0) ||
+                         (lb == 1 && lc == 1 && ld == 1)));
+        if (!check_l6) return true;
+    }
+
+    const std::array<const md_eri::Shell*, 4> in{&a, &b, &c, &d};
+    const md_eri::Shell* sA = in[static_cast<std::size_t>(cn.pos[0])];
+    const md_eri::Shell* sB = in[static_cast<std::size_t>(cn.pos[1])];
+    const md_eri::Shell* sC = in[static_cast<std::size_t>(cn.pos[2])];
+    const md_eri::Shell* sD = in[static_cast<std::size_t>(cn.pos[3])];
+
+    int k_bra = 0, k_ket = 0;
+    if (sA->primitives.size() == 1 && sB->primitives.size() == 1 &&
+        sC->primitives.size() == 1 && sD->primitives.size() == 1) {
+        k_bra = 1;
+        k_ket = 1;
+    } else {
+        phmd_pool_cache().begin();
+        k_bra = static_cast<int>(phmd_pool(*sA, *sB, nullptr, nullptr, config.precision).size());
+        if (k_bra == 0) return true;
+        k_ket = static_cast<int>(phmd_pool(*sC, *sD, nullptr, nullptr, config.precision).size());
+        if (k_ket == 0) return true;
+    }
+
+    const bool sym = (la == lc && lb == ld);
+    const bool ket_simd_sym = sym && (lb == 0 || la <= 1);
+    const int kb_eff = sym ? (ket_simd_sym ? std::min(k_bra, k_ket) : std::max(k_bra, k_ket))
+                           : k_bra;
+    const int kk_eff = sym ? (ket_simd_sym ? std::max(k_bra, k_ket) : std::min(k_bra, k_ket))
+                           : k_ket;
+
+    if (L == 6) {
+        return !(kb_eff == 1 && kk_eff <= 4);
+    }
+
+    const double bra_blocks =
+        (kb_eff == 1) ? 1.35 : static_cast<double>((kb_eff + 3) / 4);
+    double c_phmd = 0.0;
+    if (L == 7) {
+        if (lc + ld == 1) {
+            c_phmd = 1500.0 + 650.0 * kk_eff + 800.0 * bra_blocks * kk_eff;
+        } else if (ld == 0) {
+            c_phmd = 800.0 + 2200.0 * kk_eff + 450.0 * bra_blocks * kk_eff;
+        } else {
+            c_phmd = 1200.0 + 2900.0 * kk_eff + 550.0 * bra_blocks * kk_eff;
+        }
+    } else if (L == 8) {
+        if (ld == 0 || (la == 3 && lb == 3 && lc == 1 && ld == 1)) {
+            c_phmd = 2000.0 + 5200.0 * kk_eff + 1100.0 * bra_blocks * kk_eff;
+        } else {
+            c_phmd = 3000.0 + 7800.0 * kk_eff + 1400.0 * bra_blocks * kk_eff;
+        }
+    } else {
+        c_phmd = 6000.0 + 34000.0 * kk_eff + 3600.0 * bra_blocks * kk_eff;
+    }
+    if (coplanar) c_phmd *= 0.45;
+
+    const bool sab = a.l > b.l, scd = c.l > d.l;
+    const md_eri::Shell& r1 = sab ? b : a;
+    const md_eri::Shell& r2 = sab ? a : b;
+    const md_eri::Shell& r3 = scd ? d : c;
+    const md_eri::Shell& r4 = scd ? c : d;
+    const std::array<ShellAxisMode, 4> m_ord{
+        sab ? config.axis_modes[1] : config.axis_modes[0],
+        sab ? config.axis_modes[0] : config.axis_modes[1],
+        scd ? config.axis_modes[3] : config.axis_modes[2],
+        scd ? config.axis_modes[2] : config.axis_modes[3],
+    };
+    const int k_ab = cn.swap_bk ? k_ket : k_bra;
+    const int k_cd = cn.swap_bk ? k_bra : k_ket;
+    const int n_op =
+        ((config.full_scale != 0.0) ? 1 : 0) +
+        ((config.erf_scale != 0.0 && config.omega > 0.0) ? 1 : 0);
+    const auto rys_choice = evaluate_rys_direct_cost_envelope(
+        r1.l, r2.l, r3.l, r4.l,
+        r1.center.data(), r2.center.data(), r3.center.data(), r4.center.data(),
+        k_ab, k_cd, m_ord, std::max(1, n_op));
+
+    return c_phmd <= rys_choice.best_cost_ns;
+}
+
+int choose_derivative_dropped_center(
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    int deriv_order,
+    unsigned center_mask) noexcept
+{
+    const int ncenter = std::popcount(center_mask & 0xFu);
+    if (deriv_order < 1 || ncenter < 2) return -1;
+
+    const std::array<int, 4> bl{
+        shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
+    const std::array<int, 4> np{
+        static_cast<int>(shells[0]->primitives.size()),
+        static_cast<int>(shells[1]->primitives.size()),
+        static_cast<int>(shells[2]->primitives.size()),
+        static_cast<int>(shells[3]->primitives.size())};
+    const int k_ab = np[0] * np[1];
+    const int k_cd = np[2] * np[3];
+    const std::size_t k4 = static_cast<std::size_t>(k_ab) * static_cast<std::size_t>(k_cd);
+    const int lsum = bl[0] + bl[1] + bl[2] + bl[3];
+
+    int max_act_l = -1;
+    int n_max_ties = 0;
+    int first_max_pos = -1;
+    unsigned f_or_higher_mask = 0;
+    for (int pos = 0; pos < 4; ++pos) {
+        if ((center_mask & (1u << pos)) == 0) continue;
+        if (bl[pos] >= 3) f_or_higher_mask |= (1u << pos);
+        if (bl[pos] > max_act_l) {
+            max_act_l = bl[pos];
+            n_max_ties = 1;
+            first_max_pos = pos;
+        } else if (bl[pos] == max_act_l) {
+            ++n_max_ties;
+        }
+    }
+
+    int dropped = -1;
+    const bool coulomb_auto = (config.kernel == nullptr) && !config.rys_hrr_only;
+    const int ltot_phmd_max = phmd_f_ltotal_limit(config.basis_lmax);
+    const bool direct_rys_1pass =
+        coulomb_auto && ncenter == 4 &&
+        ((deriv_order == 1 && k4 <= kDirectRysDeriv1AllK4Limit &&
+          (max_act_l >= 4 || (max_act_l == 3 && lsum >= 7))) ||
+         (deriv_order == 2 && k4 <= kDirectRysDeriv2AllNonPhmdK4Limit &&
+          (max_act_l >= 4 || lsum + 2 > ltot_phmd_max)));
+
+    if (direct_rys_1pass) {
+        const int d_shift = deriv_order;
+        const int a0 = (bl[0] <= bl[1]) ? 0 : 1, a1 = 1 - a0;
+        const int c0 = (bl[2] <= bl[3]) ? 2 : 3, c1 = 5 - c0;
+        double best_cost = std::numeric_limits<double>::infinity();
+        for (int pos = 0; pos < 4; ++pos) {
+            if ((center_mask & (1u << pos)) == 0) continue;
+            const unsigned m = center_mask & ~(1u << pos);
+            if (deriv_order == 1 && max_act_l == 3 && lsum + 1 <= ltot_phmd_max &&
+                (m & f_or_higher_mask) == 0u) {
+                continue;
+            }
+            const int la_e = bl[a0] + ((m & (1u << a0)) ? d_shift : 0);
+            const int lb_e = bl[a1] + ((m & (1u << a1)) ? d_shift : 0);
+            const int lc_e = bl[c0] + ((m & (1u << c0)) ? d_shift : 0);
+            const int ld_e = bl[c1] + ((m & (1u << c1)) ? d_shift : 0);
+            const int max_e = std::max(std::max(la_e, lb_e), std::max(lc_e, ld_e));
+            if (max_e > kEngineMaxL) continue;
+            double cost = static_cast<double>(lc_e + ld_e + 1) * (lc_e + 1) *
+                          (la_e + lb_e + 1) * (la_e + 1);
+            for (int c = 0; c < 4; ++c) {
+                if (m & (1u << c)) cost += 0.35 * ncart(bl[c]);
+            }
+            if (cost < best_cost) {
+                best_cost = cost;
+                dropped = pos;
+            }
+        }
+    }
+
+    if (dropped < 0) {
+        if (n_max_ties <= 1) {
+            dropped = first_max_pos;
+        } else {
+            int best_score = -1000000000;
+            const int L_raised = lsum + deriv_order;
+            for (int pos = 0; pos < 4; ++pos) {
+                if ((center_mask & (1u << pos)) == 0 || bl[pos] != max_act_l) continue;
+                const int partner = pos ^ 1;
+                const int side_k = (pos < 2) ? k_ab : k_cd;
+                const int other_k = (pos < 2) ? k_cd : k_ab;
+                int score = 10000 * bl[partner];
+                if (L_raised <= 3) {
+                    score += 64 * side_k + 8 * np[pos];
+                } else if (L_raised >= 5) {
+                    score += 64 * other_k + 4 * np[pos];
+                } else {
+                    score += 8 * np[pos] + side_k;
+                }
+                if (score > best_score) {
+                    best_score = score;
+                    dropped = pos;
+                }
+            }
+        }
+    }
+    return dropped;
+}
+
+}  // namespace gtoint::engine

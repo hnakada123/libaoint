@@ -5,9 +5,10 @@
 // Thread-local primitive-pair pool caches (`PrimitivePairCache<PairT>`) and
 // pool builders for the PH+MD (`PrimPairD`) and Rys (`RysPairWork`) backends.
 
-#include "md_eri.hpp"
+#include "engine_types.hpp"
 #include "md_eri_simd.hpp"
 #include "rys_eri.hpp"
+#include "simd.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,20 +23,6 @@
 namespace gtoint::engine {
 
 using RysPairWork = rys::PrimitivePairContraction;
-
-inline std::uint64_t double_bits(double x) noexcept
-{
-    std::uint64_t b = 0;
-    std::memcpy(&b, &x, sizeof(b));
-    return b;
-}
-
-inline std::uint64_t hash_mix(std::uint64_t h, std::uint64_t v) noexcept
-{
-    h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-    h *= 0xff51afd7ed558ccdULL;
-    return h ^ (h >> 33);
-}
 
 inline std::uint64_t hash_shell(std::uint64_t h, const md_eri::Shell& s) noexcept
 {
@@ -80,9 +67,7 @@ public:
         const bool has_alt = (alt_s1 != nullptr && alt_s2 != nullptr);
         const std::size_t n1 = s1.primitives.size();
         const std::size_t n2 = s2.primitives.size();
-        const bool has_unit =
-            (n1 == 1 && s1.primitives[0].exponent == 0.0) ||
-            (n2 == 1 && s2.primitives[0].exponent == 0.0);
+        const bool has_unit = is_unit_shell(s1) || is_unit_shell(s2);
         // Unit-shell pairs (DF 2c/3c), uncontracted 1x1 pairs, and tiny 1x2
         // pairs cost <= 2 exp() calls -- faster than probing a cache table,
         // and keeping them out lets contracted pairs fit in L2 cache.
@@ -121,7 +106,7 @@ public:
         const std::size_t base_slot = set_idx * kWays;
 
         if (fast_uid) [[likely]] {
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
             const __m256i vtag = _mm256_set1_epi32(static_cast<int>(tag));
             const __m256i vslots = _mm256_load_si256(reinterpret_cast<const __m256i*>(set.tags));
             unsigned mask = static_cast<unsigned>(

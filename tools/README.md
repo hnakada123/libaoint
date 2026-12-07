@@ -48,7 +48,7 @@ python3 -m unittest discover -s tools/tests -v
 
 | ファイル | 内容 |
 |---|---|
-| `phmd_codegen/` | PH+MD コード生成器本体：`algebra.py`（厳密整数多項式展開・アキュムレータ CSE）、`ir.py`（型付き IR）、`optimize.py`（Brayton–McMullen CSE・別名畳み込み・TSP/2-opt・DP 親和分割・TN-UV 計画）、`emit_cxx.py`（符号正規化 C++ エミッタ・512 文自動チャンク分割）、`manifest.py`（四重項表・ディスパッチ `.inc`・CMake ソース一覧の単一マニフェスト）、`cli.py` |
+| `phmd_codegen/` | PH+MD コード生成器本体：`algebra.py`（厳密整数多項式展開・アキュムレータ CSE）、`verify.py`（多項式再構成検証・SymPy 照合・診断レポート）、`ir.py`（型付き IR）、`optimize.py`（Brayton–McMullen CSE・別名畳み込み・TSP/2-opt・DP 親和分割・TN-UV 計画）、`emit_common.py`（符号正規化 C++ 整形・Stage-1／BM／TN-UV 共通部品）、`emit_cxx.py`（単一／分割ブロック純粋エミッタ）、`emit_pair.py`（raised+lowered ペア純粋エミッタ）、`sharding.py`（分割ブロック出力・並列ペアシャーディング I/O）、`manifest.py`（四重項表・ディスパッチ `.inc`・CMake ソース一覧の単一マニフェスト）、`cli.py` |
 | `gen_eri_kernels.py` | `phmd_codegen.cli` のコマンドライン入口 |
 | `gen_chebyshev_boys_grid.py` | Boys 関数 F_m(T) の区間ごとの補間多項式表（mpmath による多倍長計算） |
 | `gen_fast_yukawa_tables.py` | 湯川・Slater コア積分用の `erfcx` / `exp` Chebyshev 多項式表（mpmath による多倍長計算） |

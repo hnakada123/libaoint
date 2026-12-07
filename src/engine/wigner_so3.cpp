@@ -4,14 +4,12 @@
 
 #include "axis_transform.hpp"
 #include "math_tables.hpp"
-#include "ph_frame.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
-#include <mutex>
 #include <vector>
 
 namespace gtoint::engine {
@@ -132,75 +130,6 @@ const PinchonHogganTables& ph_wigner_tables()
     return tab;
 }
 
-struct BraCylEntry {
-    int rep_ab;
-    double coef;
-};
-
-struct BraCylTable {
-    int np_ab = 0;
-    int n_rep_ab = 0;
-    std::vector<BraCylEntry> entries;
-    std::vector<int> row_ptr;
-};
-
-const BraCylTable& get_bra_cyl_table(int la, int lb, bool reduce_ab_z)
-{
-    constexpr int kLBase = kMaxPureSo3L + 1;
-    constexpr int kCount = 2 * kLBase * kLBase;
-    static std::array<BraCylTable, kCount> cache{};
-    static std::array<std::once_flag, kCount> once{};
-    const std::size_t idx =
-        static_cast<std::size_t>(((reduce_ab_z ? 1 : 0) * kLBase + la) * kLBase + lb);
-    std::call_once(once[idx], [&] {
-        BraCylTable tbl;
-        const CompactDirectRysPlan& plan = get_compact_direct_rys_plan(
-            la, lb, 0, 0, /*ab_reduce_xy=*/true, /*cd_reduce_mode=*/0, reduce_ab_z, false);
-        const int na = ncart(la), nb = ncart(lb);
-        const int np_a = 2 * la + 1, np_b = 2 * lb + 1;
-        const int np_ab = np_a * np_b;
-        const int nRep = plan.nRepAB;
-        tbl.np_ab = np_ab;
-        tbl.n_rep_ab = nRep;
-        tbl.row_ptr.assign(static_cast<std::size_t>(np_ab + 1), 0);
-
-        static const double kOne = 1.0;
-        const auto& ftab = fused_transform_tables();
-        const double* Ca =
-            (la == 0) ? &kOne : ftab.dense_std[static_cast<std::size_t>(la)].data();
-        const double* Cb =
-            (lb == 0) ? &kOne : ftab.dense_std[static_cast<std::size_t>(lb)].data();
-
-        std::vector<double> row_acc(static_cast<std::size_t>(nRep), 0.0);
-        for (int ma = 0; ma < np_a; ++ma) {
-            for (int mb = 0; mb < np_b; ++mb) {
-                const int pab = ma * np_b + mb;
-                std::fill(row_acc.begin(), row_acc.end(), 0.0);
-                for (int ia = 0; ia < na; ++ia) {
-                    const double ca = Ca[static_cast<std::size_t>(ma * na + ia)];
-                    if (ca == 0.0) continue;
-                    for (int ib = 0; ib < nb; ++ib) {
-                        const double cb = Cb[static_cast<std::size_t>(mb * nb + ib)];
-                        if (cb == 0.0) continue;
-                        const int rep = plan.rep_of_ab[static_cast<std::size_t>(ia * nb + ib)];
-                        row_acc[static_cast<std::size_t>(rep)] += ca * cb;
-                    }
-                }
-                for (int r = 0; r < nRep; ++r) {
-                    const double v = row_acc[static_cast<std::size_t>(r)];
-                    if (std::abs(v) > 1.0e-15) {
-                        tbl.entries.push_back({r, v});
-                    }
-                }
-                tbl.row_ptr[static_cast<std::size_t>(pab + 1)] =
-                    static_cast<int>(tbl.entries.size());
-            }
-        }
-        cache[idx] = std::move(tbl);
-    });
-    return cache[idx];
-}
-
 struct ZyzTrig {
     double ca, sa;
     double cb, sb;
@@ -208,7 +137,7 @@ struct ZyzTrig {
 };
 
 // Trig-free, gimbal-lock-free ZYZ Euler cos/sin extraction for A = rot^T in SO(3).
-inline ZyzTrig extract_zyz_from_ph(const double rot[3][3]) noexcept
+inline ZyzTrig extract_zyz_from_rot(const double rot[3][3]) noexcept
 {
     const double a00 = rot[0][0], a01 = rot[1][0], a02 = rot[2][0];
     const double a10 = rot[0][1], a11 = rot[1][1], a12 = rot[2][1];
@@ -358,186 +287,19 @@ inline void build_wigner_d_pinchon_hoggan(const ZyzTrig& z, int l, double* D_out
     apply_rz_right_so3(l, np, z.cg, z.sg, D_out);
 }
 
-inline void project_axis_sparse_cart2pure(
-    int l,
-    const double* __restrict__ src,
-    double* __restrict__ dst,
-    int outer,
-    int inner) noexcept
-{
-    if (l <= 0) {
-        const std::size_t total = static_cast<std::size_t>(outer) * inner;
-        if (src != dst) std::memcpy(dst, src, total * sizeof(double));
-        return;
-    }
-    const int nc = ncart(l);
-    const int np = 2 * l + 1;
-    const auto& ftab = fused_transform_tables();
-    if (inner == 1) {
-        contract_axis_rect(src, dst, outer, nc, np, 1,
-                           ftab.dense_std[static_cast<std::size_t>(l)].data());
-        return;
-    }
-    const auto& sp = ftab.sparse_std[static_cast<std::size_t>(l)];
-    const std::size_t in_block = static_cast<std::size_t>(nc) * inner;
-    const std::size_t out_block = static_cast<std::size_t>(np) * inner;
-    for (int o = 0; o < outer; ++o) {
-        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
-        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
-        std::memset(db, 0, out_block * sizeof(double));
-        for (const auto& e : sp) {
-            const double c = e.coef;
-            const double* __restrict__ srow = sb + static_cast<std::size_t>(e.col) * inner;
-            double* __restrict__ drow = db + static_cast<std::size_t>(e.row) * inner;
-            int idx = 0;
-#if defined(__AVX2__)
-            const __m256d cv = _mm256_set1_pd(c);
-            for (; idx + 4 <= inner; idx += 4) {
-                _mm256_storeu_pd(
-                    drow + idx,
-                    gtoint_mm256_fmadd_pd(cv, _mm256_loadu_pd(srow + idx),
-                                          _mm256_loadu_pd(drow + idx)));
-            }
-#endif
-            for (; idx < inner; ++idx) drow[idx] += c * srow[idx];
-        }
-    }
-}
-
 }  // namespace
 
-void finalize_cyl_via_so3_wigner(
-    const PhRotation& ph,
-    const CompactDirectRysPlan& plan,
-    bool reduce_ab_z,
+void rotate_pure_quartet_so3(
+    const double rot[3][3],
+    const std::array<int, 4>& l_arr,
     const std::array<ShellAxisMode, 4>& modes,
     double prescale,
-    const double* __restrict__ rep_buf,
+    const double* __restrict__ rot_pure,
     double* __restrict__ global_acc)
 {
-    const int la = plan.la, lb = plan.lb, lc = plan.lc, ld = plan.ld;
-    const int nc_c = plan.nc;
-    const int nCD = plan.nCD;
-    const int nRepAB = plan.nRepAB;
-    const int nRepCD = plan.nRepCD;
-    const int np_a = 2 * la + 1, np_b = 2 * lb + 1;
-    const int np_c = 2 * lc + 1, np_d = 2 * ld + 1;
-    const int np_ab = np_a * np_b;
-    const int np_cd = np_c * np_d;
-
-    static thread_local std::vector<double> k1, k2, rot_pure;
-    rot_pure.resize(static_cast<std::size_t>(np_ab) * np_cd);
-
-    // 1. Project ket representatives -> ket rotated solid harmonics [nRepAB x np_cd]
-    const double* ket_ptr = rep_buf;
-    if (nRepCD == nCD) {
-        if (lc == 0 && ld == 0) {
-            ket_ptr = rep_buf;
-        } else if (ld == 0) {
-            k2.resize(static_cast<std::size_t>(nRepAB) * np_c);
-            project_axis_sparse_cart2pure(lc, rep_buf, k2.data(), nRepAB, 1);
-            ket_ptr = k2.data();
-        } else if (lc == 0) {
-            k2.resize(static_cast<std::size_t>(nRepAB) * np_d);
-            project_axis_sparse_cart2pure(ld, rep_buf, k2.data(), nRepAB, 1);
-            ket_ptr = k2.data();
-        } else {
-            k1.resize(static_cast<std::size_t>(nRepAB) * nc_c * np_d);
-            k2.resize(static_cast<std::size_t>(nRepAB) * np_cd);
-            project_axis_sparse_cart2pure(ld, rep_buf, k1.data(), nRepAB * nc_c, 1);
-            project_axis_sparse_cart2pure(lc, k1.data(), k2.data(), nRepAB, np_d);
-            ket_ptr = k2.data();
-        }
-    } else {
-        k2.resize(static_cast<std::size_t>(nRepAB) * np_cd);
-        double cd_cart[28 * 28];
-        double cd_tmp[28 * 13];
-        for (int rab = 0; rab < nRepAB; ++rab) {
-            const double* srow = rep_buf + static_cast<std::size_t>(rab) * nRepCD;
-            for (int cd = 0; cd < nCD; ++cd) {
-                cd_cart[cd] = srow[plan.rep_of_cd[static_cast<std::size_t>(cd)]];
-            }
-            double* drow = k2.data() + static_cast<std::size_t>(rab) * np_cd;
-            if (lc == 0 && ld == 0) {
-                drow[0] = cd_cart[0];
-            } else if (ld == 0) {
-                project_axis_sparse_cart2pure(lc, cd_cart, drow, 1, 1);
-            } else if (lc == 0) {
-                project_axis_sparse_cart2pure(ld, cd_cart, drow, 1, 1);
-            } else {
-                project_axis_sparse_cart2pure(ld, cd_cart, cd_tmp, nc_c, 1);
-                project_axis_sparse_cart2pure(lc, cd_tmp, drow, 1, np_d);
-            }
-        }
-        ket_ptr = k2.data();
-    }
-
-    // 2. CSR-grouped Bra CYL -> (m_a, m_b) contraction into rot_pure [np_ab x np_cd]
-    const BraCylTable& btab = get_bra_cyl_table(la, lb, reduce_ab_z);
-    const auto& sp_bra = btab.entries;
-    const auto& rptr = btab.row_ptr;
-    for (int pab = 0; pab < np_ab; ++pab) {
-        double* __restrict__ drow = rot_pure.data() + static_cast<std::size_t>(pab) * np_cd;
-        const int b0 = rptr[static_cast<std::size_t>(pab)];
-        const int b1 = rptr[static_cast<std::size_t>(pab + 1)];
-        if (b0 == b1) {
-            std::memset(drow, 0, static_cast<std::size_t>(np_cd) * sizeof(double));
-            continue;
-        }
-        int idx = 0;
-#if defined(__AVX2__)
-        for (; idx + 16 <= np_cd; idx += 16) {
-            const auto& e0 = sp_bra[static_cast<std::size_t>(b0)];
-            const double* s0 = ket_ptr + static_cast<std::size_t>(e0.rep_ab) * np_cd + idx;
-            const __m256d c0 = _mm256_set1_pd(e0.coef);
-            __m256d a0 = _mm256_mul_pd(c0, _mm256_loadu_pd(s0));
-            __m256d a1 = _mm256_mul_pd(c0, _mm256_loadu_pd(s0 + 4));
-            __m256d a2 = _mm256_mul_pd(c0, _mm256_loadu_pd(s0 + 8));
-            __m256d a3 = _mm256_mul_pd(c0, _mm256_loadu_pd(s0 + 12));
-            for (int b = b0 + 1; b < b1; ++b) {
-                const auto& e = sp_bra[static_cast<std::size_t>(b)];
-                const double* s = ket_ptr + static_cast<std::size_t>(e.rep_ab) * np_cd + idx;
-                const __m256d cv = _mm256_set1_pd(e.coef);
-                a0 = gtoint_mm256_fmadd_pd(cv, _mm256_loadu_pd(s), a0);
-                a1 = gtoint_mm256_fmadd_pd(cv, _mm256_loadu_pd(s + 4), a1);
-                a2 = gtoint_mm256_fmadd_pd(cv, _mm256_loadu_pd(s + 8), a2);
-                a3 = gtoint_mm256_fmadd_pd(cv, _mm256_loadu_pd(s + 12), a3);
-            }
-            _mm256_storeu_pd(drow + idx, a0);
-            _mm256_storeu_pd(drow + idx + 4, a1);
-            _mm256_storeu_pd(drow + idx + 8, a2);
-            _mm256_storeu_pd(drow + idx + 12, a3);
-        }
-        for (; idx + 4 <= np_cd; idx += 4) {
-            const auto& e0 = sp_bra[static_cast<std::size_t>(b0)];
-            __m256d a0 = _mm256_mul_pd(
-                _mm256_set1_pd(e0.coef),
-                _mm256_loadu_pd(ket_ptr + static_cast<std::size_t>(e0.rep_ab) * np_cd + idx));
-            for (int b = b0 + 1; b < b1; ++b) {
-                const auto& e = sp_bra[static_cast<std::size_t>(b)];
-                a0 = gtoint_mm256_fmadd_pd(
-                    _mm256_set1_pd(e.coef),
-                    _mm256_loadu_pd(ket_ptr + static_cast<std::size_t>(e.rep_ab) * np_cd + idx),
-                    a0);
-            }
-            _mm256_storeu_pd(drow + idx, a0);
-        }
-#endif
-        for (; idx < np_cd; ++idx) {
-            double acc = 0.0;
-            for (int b = b0; b < b1; ++b) {
-                const auto& e = sp_bra[static_cast<std::size_t>(b)];
-                acc += e.coef * ket_ptr[static_cast<std::size_t>(e.rep_ab) * np_cd + idx];
-            }
-            drow[idx] = acc;
-        }
-    }
-
-    // 3. Rotate rotated solid harmonics [np_a, np_b, np_c, np_d] in SO(3) via Pinchon-Hoggan Wigner-D
-    const std::array<int, 4> l_arr{la, lb, lc, ld};
-    const bool is_id = ph_rotation_is_identity(ph.rot);
+    const bool is_id = rotation_is_identity(rot);
     const ZyzTrig z = is_id ? ZyzTrig{1.0, 0.0, 1.0, 0.0, 1.0, 0.0}
-                            : extract_zyz_from_ph(ph.rot);
+                            : extract_zyz_from_rot(rot);
 
     alignas(32) double d_mats[4][13 * 13];
     alignas(32) double d_std_tmp[13 * 13];
@@ -580,7 +342,7 @@ void finalize_cyl_via_so3_wigner(
         st.ptr = dst_m;
     }
 
-    execute_4axis_steps(steps, prescale, rot_pure.data(), global_acc);
+    execute_4axis_steps(steps, prescale, rot_pure, global_acc);
 }
 
 }  // namespace gtoint::engine

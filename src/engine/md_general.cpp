@@ -2,10 +2,12 @@
 //
 // General-kernel two-electron shell-quartet evaluation by the McMurchie-Davidson
 // scheme (plus 1D-factorized Gaussian overlap for KernelKind::delta).
-// Kernel-specific core integrals G_n(rho, T) live in core_yukawa.cpp.
+// Kernel-specific core integrals G_n(rho, T) live in two_body_core.{hpp,cpp}.
 
 #include "md_general.hpp"
+#include "hermite.hpp"
 #include "math_tables.hpp"
+#include "two_body_core.hpp"
 
 #include <algorithm>
 #include <array>
@@ -152,60 +154,25 @@ void build_pair_expansion(const md_eri::Shell& s1, const md_eri::Shell& s2, doub
     }
 }
 
+struct PrimPair4c {
+    double zeta;
+    double scale;
+    double P[3];
+};
+
 struct QuartetScratch {
     PairExpansion bra, ket;
     std::vector<double> G, R, Rnext, Y, w, block;
     std::vector<std::size_t> bra_offset, ket_offset, bra_hermite;
     std::vector<int> hermite_index;
+    std::vector<PrimPair4c> delta_bra, delta_ket;
+    double delta_I_ax[3][kGeneralMaxL + 1][kGeneralMaxL + 1][kGeneralMaxL + 1][kGeneralMaxL + 1];
 };
 
 QuartetScratch& quartet_scratch()
 {
     static thread_local QuartetScratch s;
     return s;
-}
-
-// R_tuv for t + u + v <= L, stored at [(t * (L + 1) + u) * (L + 1) + v], from
-// base[n] = R^n_000.
-void build_hermite_integrals(int L, const double* base, const double* PQ, std::vector<double>& R,
-                             std::vector<double>& next)
-{
-    const std::size_t S = static_cast<std::size_t>(L) + 1;
-    const std::size_t size = S * S * S;
-    if (R.size() < size) {
-        R.resize(size);
-        next.resize(size);
-    }
-    auto at = [S](int t, int u, int v) {
-        return (static_cast<std::size_t>(t) * S + static_cast<std::size_t>(u)) * S +
-               static_cast<std::size_t>(v);
-    };
-    double* cur = R.data();
-    double* nxt = next.data();
-    cur[0] = base[L];
-    for (int n = L - 1; n >= 0; --n) {
-        const int order = L - n;
-        nxt[0] = base[n];
-        for (int v = 0; v < order; ++v) {
-            nxt[at(0, 0, v + 1)] = PQ[2] * cur[at(0, 0, v)] + (v > 0 ? v * cur[at(0, 0, v - 1)] : 0.0);
-        }
-        for (int u = 0; u < order; ++u) {
-            for (int v = 0; u + v < order; ++v) {
-                nxt[at(0, u + 1, v)] =
-                    PQ[1] * cur[at(0, u, v)] + (u > 0 ? u * cur[at(0, u - 1, v)] : 0.0);
-            }
-        }
-        for (int t = 0; t < order; ++t) {
-            for (int u = 0; t + u < order; ++u) {
-                for (int v = 0; t + u + v < order; ++v) {
-                    nxt[at(t + 1, u, v)] =
-                        PQ[0] * cur[at(t, u, v)] + (t > 0 ? t * cur[at(t - 1, u, v)] : 0.0);
-                }
-            }
-        }
-        std::swap(cur, nxt);
-    }
-    if (cur != R.data()) R.swap(next);
 }
 
 void apply_quartet_component_corrections(int la, int lb, int lc, int ld, double* out)
@@ -274,7 +241,6 @@ void accumulate_quartet(const TwoBodyKernel& kernel, const PairExpansion& bra,
     scr.G.resize(static_cast<std::size_t>(L) + 1);
     scr.Y.resize(nh * ncd);
     scr.w.resize(std::max(sb.terms.size(), sk.terms.size()));
-    const double two_pi_52 = 2.0 * std::pow(std::numbers::pi, 2.5);
 
     for (std::size_t ib = 0; ib < bra.npair; ++ib) {
         std::fill(scr.Y.begin(), scr.Y.end(), 0.0);
@@ -287,12 +253,12 @@ void accumulate_quartet(const TwoBodyKernel& kernel, const PairExpansion& bra,
                                   bra.centre[3 * ib + 2] - ket.centre[3 * ik + 2]};
             const double T = rho * (PQ[0] * PQ[0] + PQ[1] * PQ[1] + PQ[2] * PQ[2]);
             kernel_core_integrals(kernel, rho, T, L, scr.G.data());
-            double scale = two_pi_52 / (p * q * std::sqrt(p + q)) * bra.coef[ib] * ket.coef[ik];
+            double scale = kTwoPi52 / (p * q * std::sqrt(p + q)) * bra.coef[ib] * ket.coef[ik];
             for (int n = 0; n <= L; ++n) {
                 scr.G[static_cast<std::size_t>(n)] *= scale;
                 scale *= -2.0 * rho;
             }
-            build_hermite_integrals(L, scr.G.data(), PQ, scr.R, scr.Rnext);
+            build_hermite_r_tuv(L, scr.G.data(), PQ, scr.R, scr.Rnext);
             const double* R = scr.R.data();
 
             const double* Ex = ket.e(ik, 0);
@@ -347,12 +313,9 @@ void compute_quartet_delta_1d(double delta_coef, double precision,
     std::fill(out, out + n_total, 0.0);
     if (delta_coef == 0.0) return;
 
-    struct PrimPair4c {
-        double zeta;
-        double scale;
-        double P[3];
-    };
-    static thread_local std::vector<PrimPair4c> bra_list, ket_list;
+    QuartetScratch& scr = quartet_scratch();
+    auto& bra_list = scr.delta_bra;
+    auto& ket_list = scr.delta_ket;
     auto build_pairs = [precision](const md_eri::Shell& s1, const md_eri::Shell& s2,
                                    std::vector<PrimPair4c>& dst) {
         dst.clear();
@@ -391,7 +354,7 @@ void compute_quartet_delta_1d(double delta_coef, double precision,
     const int L = la + lb + lc + ld;
     constexpr int kD = kGeneralMaxL + 1;
     constexpr int kMaxM = 4 * kGeneralMaxL + 1;
-    static thread_local double I_ax[3][kD][kD][kD][kD];
+    auto& I_ax = scr.delta_I_ax;
 
     auto build_axis_1d = [&](int ax, double seed, double half_inv_g, double W) {
         double M[kMaxM]{};

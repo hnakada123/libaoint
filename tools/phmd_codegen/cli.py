@@ -10,13 +10,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from codegen_common import wrap_translation_unit
 
-from .emit_cxx import (
-    gen_kernel_ph,
-    gen_kernel_ph_pair_batched,
-    gen_kernel_ph_split_files,
-    gen_pair_shard_files,
-    gen_ph_header,
-)
+from .emit_common import gen_ph_header
+from .emit_cxx import gen_kernel_ph
+from .emit_pair import gen_kernel_ph_pair_batched
 from .manifest import (
     ALL_TYPES,
     F_L8_HOT_TYPES,
@@ -27,6 +23,7 @@ from .manifest import (
     gen_pair_dispatch_header,
     gen_single_dispatch_header,
 )
+from .sharding import gen_kernel_ph_split_files, gen_pair_shard_files
 
 
 def render_mode_text(mode: str) -> str | None:

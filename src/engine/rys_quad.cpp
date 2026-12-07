@@ -5,14 +5,11 @@
 // Implementation of rys::roots_weights(N, T, t2, W) — branched Hermite /
 // Chebyshev evaluation in IEEE double precision, with precomputed M/Tmax
 // reciprocals, unrolled Clenshaw recurrences, N = 1..13 compile-time row
-// specializations, and 4-wide AVX2 final root division u / (1 + u).
+// specializations, and 4-wide SIMD final root division u / (1 + u).
 
 #include "rys_quad.hpp"
 #include "rys_cheb_coeffs.hpp"
-
-#if defined(__AVX2__)
-#include <immintrin.h>
-#endif
+#include "simd.hpp"
 
 #include <array>
 #include <cassert>
@@ -177,7 +174,7 @@ inline void roots_weights_fixed(double T, double* __restrict__ t2_out, double* _
         return;
     }
 
-#if defined(__AVX2__)
+#if !defined(GTOINT_SIMD_SCALAR)
     constexpr int N_PAD = (N + 3) & ~3;
     alignas(32) double num[N_PAD];
     alignas(32) double den[N_PAD];
@@ -190,15 +187,14 @@ inline void roots_weights_fixed(double T, double* __restrict__ t2_out, double* _
         den[a] = 1.0;
     }
     for (int a = 0; a + 4 <= N; a += 4) {
-        const __m256d q = _mm256_div_pd(_mm256_load_pd(num + a), _mm256_load_pd(den + a));
-        _mm256_storeu_pd(t2_out + a, q);
+        const Vec4d q = Vec4d::load(num + a) / Vec4d::load(den + a);
+        q.storeu(t2_out + a);
     }
     if constexpr ((N & 3) != 0) {
         constexpr int rem_base = N & ~3;
         alignas(32) double tail[4];
-        const __m256d q = _mm256_div_pd(_mm256_load_pd(num + rem_base),
-                                        _mm256_load_pd(den + rem_base));
-        _mm256_store_pd(tail, q);
+        const Vec4d q = Vec4d::load(num + rem_base) / Vec4d::load(den + rem_base);
+        q.store(tail);
         for (int r = 0; r < (N & 3); ++r) {
             t2_out[rem_base + r] = tail[r];
         }
@@ -214,21 +210,6 @@ inline void roots_weights_fixed(double T, double* __restrict__ t2_out, double* _
 }
 
 }  // namespace
-
-void roots_weights_1(double T, double* t2_out, double* W_out)
-{
-    roots_weights_fixed<1>(T, t2_out, W_out);
-}
-
-void roots_weights_2(double T, double* t2_out, double* W_out)
-{
-    roots_weights_fixed<2>(T, t2_out, W_out);
-}
-
-void roots_weights_3(double T, double* t2_out, double* W_out)
-{
-    roots_weights_fixed<3>(T, t2_out, W_out);
-}
 
 void roots_weights(int N, double T, double* t2_out, double* W_out)
 {

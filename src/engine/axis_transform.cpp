@@ -2,9 +2,8 @@
 
 #include "axis_transform.hpp"
 
-#include "gtoint/solidharmonics.h"
 #include "math_tables.hpp"
-#include "ph_frame.hpp"
+#include "simd.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,16 +16,15 @@ namespace gtoint::engine {
 
 namespace {
 
-inline std::vector<double>& rotation_scratch_a()
-{
-    static thread_local std::vector<double> buf;
-    return buf;
-}
+struct RotationHeapScratch {
+    std::vector<double> a;
+    std::vector<double> b;
+};
 
-inline std::vector<double>& rotation_scratch_b()
+inline RotationHeapScratch& rotation_heap_scratch()
 {
-    static thread_local std::vector<double> buf;
-    return buf;
+    static thread_local RotationHeapScratch s;
+    return s;
 }
 
 // Unified raw geometric Cartesian rotation matrix builder for 1 <= l <= max_l.
@@ -114,7 +112,7 @@ inline void contract_axis_3x3(
         return;
     }
     const std::size_t block = static_cast<std::size_t>(3) * inner;
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
     const __m256d v00 = _mm256_set1_pd(m00), v01 = _mm256_set1_pd(m01), v02 = _mm256_set1_pd(m02);
     const __m256d v10 = _mm256_set1_pd(m10), v11 = _mm256_set1_pd(m11), v12 = _mm256_set1_pd(m12);
     const __m256d v20 = _mm256_set1_pd(m20), v21 = _mm256_set1_pd(m21), v22 = _mm256_set1_pd(m22);
@@ -127,7 +125,7 @@ inline void contract_axis_3x3(
         double* __restrict__ d1 = d0 + inner;
         double* __restrict__ d2 = d1 + inner;
         int idx = 0;
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
         for (; idx + 4 <= inner; idx += 4) {
             const __m256d x0 = _mm256_loadu_pd(s0 + idx);
             const __m256d x1 = _mm256_loadu_pd(s1 + idx);
@@ -149,7 +147,7 @@ inline void contract_axis_3x3(
     }
 }
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
 // Shared AVX2 `inner == 1` transposed-matrix contraction for NV in {1, 2, 3, 4}
 // (GStride = 4 * NV). Safe for unpadded output: writes `outer - 1` rows with
 // overlapping vector stores (overwritten by the next row) and the final row
@@ -231,7 +229,7 @@ inline void contract_axis_fixed(
     int inner,
     const double* __restrict__ mat) noexcept
 {
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
     constexpr int GStride = (DimOut + 3) & ~3;
     constexpr int NV = GStride / 4;
     static_assert(NV == 2 || NV == 3);
@@ -340,7 +338,7 @@ inline void contract_pure_axis_avx2(
     int inner,
     const double* __restrict__ mat) noexcept
 {
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
     if (inner == 1) {
         constexpr int GStride = (Dim + 3) & ~3;
         constexpr int NV = GStride / 4;
@@ -570,7 +568,7 @@ const FusedTransformTables& fused_transform_tables()
             }
             if (l >= 1) {
                 const int np = 2 * l + 1;
-                const auto& C = ::gtoint::detail::cart2pure(l);
+                const auto& C = cart2pure_standard(l);
                 auto& d_std = t.dense_std[static_cast<std::size_t>(l)];
                 auto& d_gau = t.dense_gauss[static_cast<std::size_t>(l)];
                 auto& d_std_c = t.dense_std_over_corr[static_cast<std::size_t>(l)];
@@ -600,16 +598,10 @@ const FusedTransformTables& fused_transform_tables()
     return tables;
 }
 
-PhmdHotWork& phmd_hot_work() noexcept
+AxisTransformWork& axis_transform_work() noexcept
 {
-    static thread_local PhmdHotWork w;
+    static thread_local AxisTransformWork w;
     return w;
-}
-
-PhmdTnScratch& phmd_tn_scratch() noexcept
-{
-    static thread_local PhmdTnScratch scratch;
-    return scratch;
 }
 
 void build_d_raw_matrices(
@@ -650,12 +642,12 @@ void contract_axis_rect(
         if (dim_out == 7)  { contract_axis_fixed<10, 7>(src, dst, outer, inner, mat); return; }
         if (dim_out == 10) { contract_axis_fixed<10, 10>(src, dst, outer, inner, mat); return; }
     }
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(GTOINT_SIMD_AVX)
     if (inner == 1 && dim_out >= 3) {
         const int g_stride = (dim_out + 3) & ~3;
         alignas(32) double mat_T_small[12 * 12];
         double* const mat_T =
-            (dim_in <= 12 && g_stride <= 12) ? mat_T_small : phmd_hot_work().mat_T_hi;
+            (dim_in <= 12 && g_stride <= 12) ? mat_T_small : axis_transform_work().mat_T_hi;
         transpose_padded_mat(mat, dim_in, dim_out, g_stride, mat_T);
         if (g_stride == 4) {
             contract_inner1_avx2_nv<1>(src, dst, outer, dim_in, dim_out, mat_T);
@@ -794,6 +786,47 @@ void contract_axis_rect(
 #endif
 }
 
+void project_axis_sparse_cart2pure(
+    int l,
+    const double* __restrict__ src,
+    double* __restrict__ dst,
+    int outer,
+    int inner) noexcept
+{
+    if (l <= 0) {
+        const std::size_t total = static_cast<std::size_t>(outer) * inner;
+        if (src != dst) std::memcpy(dst, src, total * sizeof(double));
+        return;
+    }
+    const int nc = ncart(l);
+    const int np = 2 * l + 1;
+    const auto& ftab = fused_transform_tables();
+    if (inner == 1) {
+        contract_axis_rect(src, dst, outer, nc, np, 1,
+                           ftab.dense_std[static_cast<std::size_t>(l)].data());
+        return;
+    }
+    const auto& sp = ftab.sparse_std[static_cast<std::size_t>(l)];
+    const std::size_t in_block = static_cast<std::size_t>(nc) * inner;
+    const std::size_t out_block = static_cast<std::size_t>(np) * inner;
+    for (int o = 0; o < outer; ++o) {
+        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
+        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
+        std::memset(db, 0, out_block * sizeof(double));
+        for (const auto& e : sp) {
+            const double c = e.coef;
+            const double* __restrict__ srow = sb + static_cast<std::size_t>(e.col) * inner;
+            double* __restrict__ drow = db + static_cast<std::size_t>(e.row) * inner;
+            int idx = 0;
+            const Vec4d cv(c);
+            for (; idx + 4 <= inner; idx += 4) {
+                vec4_fmadd(cv, Vec4d::loadu(srow + idx), Vec4d::loadu(drow + idx)).storeu(drow + idx);
+            }
+            for (; idx < inner; ++idx) drow[idx] += c * srow[idx];
+        }
+    }
+}
+
 void execute_4axis_steps(
     const std::array<FusedAxisStep, 4>& steps_in,
     double prescale,
@@ -826,7 +859,7 @@ void execute_4axis_steps(
         return;
     }
 
-    PhmdHotWork& hw = phmd_hot_work();
+    AxisTransformWork& hw = axis_transform_work();
     double scaled_op_small[100];
     if (prescale != 1.0) {
         auto& st = steps[static_cast<std::size_t>(first_active)];
@@ -839,16 +872,15 @@ void execute_4axis_steps(
     }
 
     std::array<int, 4> dims{steps[0].dim_in, steps[1].dim_in, steps[2].dim_in, steps[3].dim_in};
-    const bool use_hot = total_in <= static_cast<std::size_t>(kPhmdMaxGeneratedQuartetSize);
+    const bool use_hot = total_in <= static_cast<std::size_t>(kAxisTransformHotSize);
     double* buf_a = hw.step_a;
     double* buf_b = hw.step_b;
     if (!use_hot) {
-        auto& va = rotation_scratch_a();
-        auto& vb = rotation_scratch_b();
-        va.resize(total_in);
-        vb.resize(total_in);
-        buf_a = va.data();
-        buf_b = vb.data();
+        auto& rs = rotation_heap_scratch();
+        rs.a.resize(total_in);
+        rs.b.resize(total_in);
+        buf_a = rs.a.data();
+        buf_b = rs.b.data();
     }
 
     const double* cur = src;
@@ -919,14 +951,14 @@ void apply_global_xl_transform_to_modes(
 }
 
 void apply_ph_transform_to_modes(
-    const PhRotation& ph,
+    const double rot[3][3],
     const std::array<int, 4>& l_arr,
     const std::array<ShellAxisMode, 4>& modes,
     double prescale,
     const double* rotated,
     double* dst)
 {
-    if (ph_rotation_is_identity(ph.rot)) {
+    if (rotation_is_identity(rot)) {
         apply_global_xl_transform_to_modes(l_arr, modes, prescale, rotated, dst);
         return;
     }
@@ -945,17 +977,17 @@ void apply_ph_transform_to_modes(
         double mat_buf3[4][100];
         double* d_ptrs[4] = {d_raw3[0], d_raw3[1], d_raw3[2], d_raw3[3]};
         double* m_ptrs[4] = {mat_buf3[0], mat_buf3[1], mat_buf3[2], mat_buf3[3]};
-        build_d_raw_matrices_ptrs(ph.rot, max_l, need_1, need_2, d_ptrs);
+        build_d_raw_matrices_ptrs(rot, max_l, need_1, need_2, d_ptrs);
         build_ph_axis_steps(d_ptrs, m_ptrs, l_arr, modes, steps);
         execute_4axis_steps(steps, prescale, rotated, dst);
         return;
     }
 
-    PhmdHotWork& hw = phmd_hot_work();
+    AxisTransformWork& hw = axis_transform_work();
     double* d_ptrs[FusedTransformTables::kMaxL + 1];
     for (int l = 0; l <= FusedTransformTables::kMaxL; ++l) d_ptrs[l] = hw.d_raw_hi[l];
     double* m_ptrs[4] = {hw.mat_buf_hi[0], hw.mat_buf_hi[1], hw.mat_buf_hi[2], hw.mat_buf_hi[3]};
-    build_d_raw_matrices_ptrs(ph.rot, max_l, /*need_1=*/true, /*need_2=*/true, d_ptrs);
+    build_d_raw_matrices_ptrs(rot, max_l, /*need_1=*/true, /*need_2=*/true, d_ptrs);
     build_ph_axis_steps(d_ptrs, m_ptrs, l_arr, modes, steps);
     execute_4axis_steps(steps, prescale, rotated, dst);
 }

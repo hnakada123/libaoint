@@ -8,7 +8,9 @@
 #include <cstdint>
 #include <vector>
 
-namespace gtoint::engine::md_eri {
+namespace gtoint::engine {
+
+namespace md_eri {
 
 constexpr int kMaxAngularMomentum = 6;          // up to i
 constexpr int kMaxCartesian = 28;               // i shell size
@@ -42,4 +44,14 @@ inline constexpr int num_cartesian(int l) noexcept
 }
 const std::vector<AngularIndex>& cartesian_components(int l);
 
-}  // namespace gtoint::engine::md_eri
+}  // namespace md_eri
+
+// Whether `s` is the constant unit shell (s-type, single primitive with
+// exponent 0 and coefficient 1) used in 3- and 2-centre integrals.
+inline bool is_unit_shell(const md_eri::Shell& s) noexcept
+{
+    return s.l == 0 && s.primitives.size() == 1 &&
+           s.primitives[0].exponent == 0.0 && s.primitives[0].coefficient == 1.0;
+}
+
+}  // namespace gtoint::engine

@@ -7,6 +7,7 @@
 // kernel translation units (src/engine/generated/).
 
 #include "boys_eval.hpp"
+#include "two_body_core.hpp"
 
 #include <algorithm>
 #include <cmath>
