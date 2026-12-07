@@ -12,15 +12,24 @@ Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェル�
 
 | ファイル | 内容 |
 |---|---|
-| `eri_quartet.{hpp,cpp}` | 四重項ドライバ。`(K_bra, K_ket)` 線形費用包絡線による PH+MD と Rys の振り分け、PH 座標系（縮退方位角整列を含む）と回転戻し、Pinchon–Hoggan $SO(3)$ Wigner-$D$ 回転と疎方位角射影、PH+MD 四重項ドライバ `compute_quartet_phmd_d`、Rys のバックエンド選択と direct 系バックエンド（full-direct / PH-direct CYL）、事前ハッシュ `Shell` UID + 8-way AVX2 GDSF 原始関数対キャッシュ、shift-and-fold による一次・二次微分 |
+| `eri_quartet.{hpp,cpp}` | 四重項ディスパッチャと shift-and-fold 一次・二次微分オーケストレータ。PH+MD と Rys の比較優位費用包絡線振り分け、raised/lowered 同時評価ドライバ、並進不変性で省略する中心の選択 `choose_derivative_dropped_center` |
+| `simd.hpp` | 統一 4 レーン SIMD 型 `Vec4d`（x86 AVX/FMA・ARM64 NEON・スカラー自動フォールバック）、`hsum` / `hsum4` / 水平加算ヘルパ |
+| `boys_eval.hpp` | スカラー・中間域厳密漸化式（40 ≤ T < 72）・4 レーン SIMD Boys 関数評価 |
+| `math_tables.hpp` | 共通の `constexpr` 組合せ補助関数（`ncart`, `odd_double_factorial`, `standard_to_gaussian_row`, `cartesian_component_corrections` 宣言） |
+| `ph_frame.hpp` | Pople–Hehre（PH）座標系回転（縮退方位角整列を含む）、共面判定、正準順序化、テンソル並べ替え |
+| `pair_cache.{hpp,cpp}` | 事前ハッシュ `Shell` UID + 8-way AVX2 GDSF 原始関数対キャッシュ（PH+MD 用と Rys 用、アリーナ満杯時の安全な世代リセット対応） |
+| `axis_transform.{hpp,cpp}` | 融合 4 軸回転戻し・規格化・Cartesian↔球面調和変換（二電子・一電子共有）とスレッド局所作業バッファ |
+| `wigner_so3.{hpp,cpp}` | Pinchon–Hoggan 実 $SO(3)$ Wigner-$D$ 回転と疎方位角 CYL 射影 |
+| `rys_direct.{hpp,cpp}` | Direct Rys バックエンド（Global Direct / PH-CYL Direct）、遅延初期化 2D 計画キャッシュ、1 パス SIMD 一次・二次微分 |
+| `df_2center.{hpp,cpp}` | 2 中心 DF 積分（`BraKet::xs_xs`, deriv_order = 0..2）専用 1 パス McMurchie–Davidson Hermite 評価器 |
 | `md_general.{hpp,cpp}`, `fast_yukawa_tables.inc` | 一般経路：任意の二体核 g(r₁₂)（Gaussian ジェミナルとその 1/r₁₂ 倍・∇²、Slater、湯川、δ、r₁₂、erf 減衰 Coulomb）の McMurchie–Davidson 四重項（l ≤ 8）と、核ごとのコア積分 G_n(ρ, T)（湯川・Slater は同次射影座標による無除算後退消去と 4 レーン AVX2 `kernel_core_integrals_phmd4`） |
 | `md_eri.hpp`, `md_eri_helpers.cpp` | シェルの型（事前ハッシュ UID メタデータを含む）と Cartesian 成分の表 |
-| `md_eri_simd.hpp`, `portable_simd.hpp` | 生成カーネルの宣言と型ごとの dispatcher（`PQy == 0` 共面自動分岐を含む）、Boys 関数、TN-UV 用スレッド局所スクラッチ、SIMD/FMA 抽象化 |
+| `md_eri_simd.hpp` | 生成カーネルの宣言と型ごとの dispatcher（`PQy == 0` 共面自動分岐を含む）、`PhRotation::core` 経由の明示的コア積分パラメータ、TN-UV 用スレッド局所スクラッチ |
 | `generated/boys_grid_cheb_data.cpp` | Boys 関数の補間表（単一 TU、`tools/gen_chebyshev_boys_grid.py` で生成） |
 | `generated/md_d_kern_ph_*.cpp`, `md_f_kern_ph_*.cpp`, `phmd_coplanar_dispatch.inc` | PH+MD 生成カーネル（s・p・d の全型と選抜 f 型、および `PQy == 0` 共面鏡映パリティ特化版） |
 | `generated/md_d_kern_ph_pairs_*.cpp`, `md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_pair_dispatch.inc` | raised/lowered 同時計算カーネル 60 種（一般配置 + `PQy == 0` 共面特化、各 16 分割） |
-| `rys_eri.{hpp,cpp}` | Rys 求積による ERI（Rys+HRR、低 l 用テンプレート） |
-| `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 の Chebyshev 補間表と Hermite 漸近式） |
+| `rys_eri.{hpp,cpp}` | Rys 求積による ERI（Rys+HRR・1 パス RSH 対応・不要 HGP 段スキップ・低 l 用テンプレート） |
+| `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 テンプレート特化 Chebyshev 補間表と Hermite 漸近式） |
 | `derivative_shift.{hpp,cpp}` | 微分用にずらしたシェル（$x^l$ 規格化規約）の生成と成分対応表・係数 |
 | `md_1e.{hpp,cpp}` | 一電子積分のカーネル（McMurchie–Davidson）：重なり、運動エネルギー、Cartesian 多極子、点電荷の（erf 減衰つきの）ポテンシャルおよび 1 パス一次・二次微分 |
 | `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ：積分と、shift-and-fold／1 パスによる一次・二次微分（点電荷の位置での微分を含む）、opVop |

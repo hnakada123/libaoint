@@ -691,6 +691,7 @@ PHMD_NOINLINE static void stage2_pair2_3021_s0_b0(
 static void eval_bra_simd_pair_3021_s0(
     const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
     double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
 {
     const PhmdSimd zeta       = bp.zeta;
@@ -704,7 +705,7 @@ static void eval_bra_simd_pair_3021_s0(
     const PhmdSimd PQz        = PAz - Qz;
     const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
     PhmdSimd F[7];
-    boys_func_maybe_lr_phmd(T, rho, 6, F);
+    boys_func_maybe_lr_phmd(T, rho, 6, F, core);
     const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
     const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
     PhmdSimd rF[7];
@@ -1280,7 +1281,7 @@ void compute_eri_pair_3021_s0_ph(
                        : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
               rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
                        : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, vh1, vh2);
+              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
         }
         hsum_phmd_to_scalar_add(vh1, 91, nullptr, h1);
         hsum_phmd_to_scalar_add(vh2, 24, nullptr, h2);
@@ -1298,7 +1299,7 @@ void compute_eri_pair_3021_s0_ph(
         const double PQz      = PAz - Qz;
         const double T        = rho * (PQxy2 + PQz*PQz);
         double F[7];
-        boys_func_maybe_lr(T, rho, 6, F);
+        boys_func_maybe_lr(T, rho, 6, F, ph.core);
         const double pf_1 = ket_pf * bra_prims_1[ibra].scale_norm_over_zeta * inv_sqrtze;
         const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
         double rF[7];
@@ -2151,6 +2152,7 @@ static inline void eval_ket_simd_pair_3021_s2(
     const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
 {
     (void)PQy_s;
@@ -2552,7 +2554,7 @@ static inline void eval_ket_simd_pair_3021_s2(
       const PhmdSimd PQz        = PAz - Qz;
       const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
       PhmdSimd F[7];
-      boys_func_maybe_lr_phmd(T, rho, 6, F);
+      boys_func_maybe_lr_phmd(T, rho, 6, F, core);
       const PhmdSimd pf_1 = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;
       const PhmdSimd pf_2 = (ket_pf_2 * bp.scale_norm_over_zeta) * inv_sqrtze;
       PhmdSimd rF[7];
@@ -2754,6 +2756,7 @@ static inline void eval_ket_simd_pair_3021_s2(
 static void eval_bra_simd_pair_3021_s2(
     const PhmdSimdPairD& bp,
     double eta, double Qz, double PQxy2, double ket_pf_1, double ket_pf_2, double rij,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
 {
     const PhmdSimd zeta       = bp.zeta;
@@ -2767,7 +2770,7 @@ static void eval_bra_simd_pair_3021_s2(
     const PhmdSimd PQz        = PAz - Qz;
     const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
     PhmdSimd F[7];
-    boys_func_maybe_lr_phmd(T, rho, 6, F);
+    boys_func_maybe_lr_phmd(T, rho, 6, F, core);
     const PhmdSimd pf_1 = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;
     const PhmdSimd pf_2 = (ket_pf_2 * bp.scale_norm_over_zeta) * inv_sqrtze;
     PhmdSimd rF[7];
@@ -2994,7 +2997,7 @@ void compute_eri_pair_3021_s2_ph(
                      : load_prim_pair_d_phmd_tail(ket_prims_1 + iket, rem),
             rem >= 4 ? load_scale_norm_phmd4(ket_prims_2 + iket)
                      : load_scale_norm_phmd_tail(ket_prims_2 + iket, rem),
-            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out1, v_out2);
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
       }
       static constexpr int kRepMap1[180] = {126, 36, 45, 135, 130, 40, 82, 73, 75, 76, 81, 72, 37, 39, 129, 127, 46, 136, 119, 121, 31, 29, 110, 20, 24, 114, 61, 66, 12, 7, 5, 59, 11, 13, 25, 115, 113, 23, 56, 2, 6, 60, 30, 120, 67, 65, 71, 17, 35, 125, 140, 142, 52, 50, 80, 87, 86, 134, 44, 51, 141, 88, 78, 74, 89, 68, 70, 16, 14, 104, 106, 174, 169, 167, 178, 176, 177, 170, 179, 143, 53, 105, 98, 159, 152, 160, 158, 154, 153, 148, 100, 93, 91, 144, 147, 145, 99, 94, 90, 0, 108, 18, 3, 1, 55, 57, 64, 10, 22, 112, 117, 27, 21, 54, 19, 109, 111, 63, 9, 4, 58, 28, 118, 122, 124, 34, 32, 62, 8, 15, 69, 116, 26, 33, 123, 138, 48, 43, 41, 131, 133, 85, 83, 84, 79, 77, 128, 38, 42, 132, 49, 47, 137, 139, 175, 173, 168, 164, 171, 166, 162, 165, 163, 172, 157, 155, 102, 95, 97, 150, 146, 96, 92, 156, 151, 149, 101, 103, 107, 161};
       hsum_phmd_to_scalar_add(v_out1, 180, kRepMap1, result_rotated_1);
@@ -3395,7 +3398,7 @@ void compute_eri_pair_3021_s2_ph(
           eval_bra_simd_pair_3021_s2(
               rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
                        : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
-              eta, Qz, PQxy2, ket_pf_1, ket_pf_2, rij, vh1, vh2);
+              eta, Qz, PQxy2, ket_pf_1, ket_pf_2, rij, ph.core, vh1, vh2);
         }
         hsum_phmd_to_scalar_add(vh1, 91, nullptr, h1);
         hsum_phmd_to_scalar_add(vh2, 35, nullptr, h2);
@@ -3413,7 +3416,7 @@ void compute_eri_pair_3021_s2_ph(
         const double PQz      = PAz - Qz;
         const double T        = rho * (PQxy2 + PQz*PQz);
         double F[7];
-        boys_func_maybe_lr(T, rho, 6, F);
+        boys_func_maybe_lr(T, rho, 6, F, ph.core);
         const double pf_1 = ket_pf_1 * bp.scale_norm_over_zeta * inv_sqrtze;
         const double pf_2 = ket_pf_2 * bp.scale_norm_over_zeta * inv_sqrtze;
         double rF[7];
@@ -4017,6 +4020,7 @@ static inline void eval_ket_simd_pair_3030_s0(
     const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
 {
     (void)PQy_s;
@@ -4238,7 +4242,7 @@ static inline void eval_ket_simd_pair_3030_s0(
       const PhmdSimd PQz        = PAz - Qz;
       const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
       PhmdSimd F[7];
-      boys_func_maybe_lr_phmd(T, rho, 6, F);
+      boys_func_maybe_lr_phmd(T, rho, 6, F, core);
       const PhmdSimd pf_1 = (ket_pf * bra_prims_1[ibra].scale_norm_over_zeta) * inv_sqrtze;
       const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
       PhmdSimd rF[7];
@@ -4431,6 +4435,7 @@ static inline void eval_ket_simd_pair_3030_s0(
 static void eval_bra_simd_pair_3030_s0(
     const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
     double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
 {
     const PhmdSimd zeta       = bp.zeta;
@@ -4444,7 +4449,7 @@ static void eval_bra_simd_pair_3030_s0(
     const PhmdSimd PQz        = PAz - Qz;
     const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
     PhmdSimd F[7];
-    boys_func_maybe_lr_phmd(T, rho, 6, F);
+    boys_func_maybe_lr_phmd(T, rho, 6, F, core);
     const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
     const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
     PhmdSimd rF[7];
@@ -4660,7 +4665,7 @@ void compute_eri_pair_3030_s0_ph(
         eval_ket_simd_pair_3030_s0(
             rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
                      : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out1, v_out2);
+            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
       }
       static constexpr int kRepMap1[100] = {51, 80, 50, 53, 81, 83, 56, 86, 66, 16, 33, 3, 61, 11, 30, 0, 13, 63, 36, 6, 31, 1, 10, 60, 37, 7, 14, 64, 2, 32, 67, 17, 62, 12, 4, 34, 54, 82, 52, 57, 84, 87, 89, 59, 39, 9, 19, 69, 78, 28, 45, 48, 75, 25, 95, 99, 29, 79, 77, 27, 22, 72, 44, 47, 42, 24, 74, 65, 15, 5, 35, 18, 68, 88, 55, 85, 58, 49, 8, 38, 94, 92, 97, 98, 93, 90, 91, 96, 76, 26, 71, 21, 40, 43, 41, 70, 20, 23, 73, 46};
       hsum_phmd_to_scalar_add(v_out1, 100, kRepMap1, result_rotated_1);
@@ -4883,7 +4888,7 @@ void compute_eri_pair_3030_s0_ph(
                        : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
               rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
                        : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, vh1, vh2);
+              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
         }
         hsum_phmd_to_scalar_add(vh1, 91, nullptr, h1);
         hsum_phmd_to_scalar_add(vh2, 24, nullptr, h2);
@@ -4901,7 +4906,7 @@ void compute_eri_pair_3030_s0_ph(
         const double PQz      = PAz - Qz;
         const double T        = rho * (PQxy2 + PQz*PQz);
         double F[7];
-        boys_func_maybe_lr(T, rho, 6, F);
+        boys_func_maybe_lr(T, rho, 6, F, ph.core);
         const double pf_1 = ket_pf * bra_prims_1[ibra].scale_norm_over_zeta * inv_sqrtze;
         const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
         double rF[7];
@@ -5832,6 +5837,7 @@ PHMD_NOINLINE static void stage2_pair2_3111_s0_b0(
 static void eval_bra_simd_pair_3111_s0(
     const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
     double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
 {
     const PhmdSimd zeta       = bp.zeta;
@@ -5846,7 +5852,7 @@ static void eval_bra_simd_pair_3111_s0(
     const PhmdSimd PQz        = PAz - Qz;
     const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
     PhmdSimd F[7];
-    boys_func_maybe_lr_phmd(T, rho, 6, F);
+    boys_func_maybe_lr_phmd(T, rho, 6, F, core);
     const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
     const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
     PhmdSimd rF[7];
@@ -6370,7 +6376,7 @@ void compute_eri_pair_3111_s0_ph(
                        : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
               rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
                        : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, vh1, vh2);
+              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
         }
         hsum_phmd_to_scalar_add(vh1, 155, nullptr, h1);
         hsum_phmd_to_scalar_add(vh2, 43, nullptr, h2);
@@ -6389,7 +6395,7 @@ void compute_eri_pair_3111_s0_ph(
         const double PQz      = PAz - Qz;
         const double T        = rho * (PQxy2 + PQz*PQz);
         double F[7];
-        boys_func_maybe_lr(T, rho, 6, F);
+        boys_func_maybe_lr(T, rho, 6, F, ph.core);
         const double pf_1 = ket_pf * bra_prims_1[ibra].scale_norm_over_zeta * inv_sqrtze;
         const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
         double rF[7];
@@ -7286,6 +7292,7 @@ static inline void eval_ket_simd_pair_3120_s0(
     const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
 {
     (void)PQy_s;
@@ -7448,7 +7455,7 @@ static inline void eval_ket_simd_pair_3120_s0(
       const PhmdSimd PQz        = PAz - Qz;
       const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
       PhmdSimd F[7];
-      boys_func_maybe_lr_phmd(T, rho, 6, F);
+      boys_func_maybe_lr_phmd(T, rho, 6, F, core);
       const PhmdSimd pf_1 = (ket_pf * bra_prims_1[ibra].scale_norm_over_zeta) * inv_sqrtze;
       const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
       PhmdSimd rF[7];
@@ -7734,6 +7741,7 @@ static inline void eval_ket_simd_pair_3120_s0(
 static void eval_bra_simd_pair_3120_s0(
     const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
     double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
 {
     const PhmdSimd zeta       = bp.zeta;
@@ -7748,7 +7756,7 @@ static void eval_bra_simd_pair_3120_s0(
     const PhmdSimd PQz        = PAz - Qz;
     const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
     PhmdSimd F[7];
-    boys_func_maybe_lr_phmd(T, rho, 6, F);
+    boys_func_maybe_lr_phmd(T, rho, 6, F, core);
     const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
     const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
     PhmdSimd rF[7];
@@ -8057,7 +8065,7 @@ void compute_eri_pair_3120_s0_ph(
         eval_ket_simd_pair_3120_s0(
             rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
                      : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out1, v_out2);
+            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
       }
       static constexpr int kRepMap1[144] = {103, 156, 102, 105, 157, 159, 171, 162, 165, 169, 168, 163, 13, 67, 120, 30, 12, 66, 15, 31, 121, 69, 123, 33, 45, 135, 81, 39, 43, 133, 36, 78, 42, 132, 79, 37, 8, 62, 28, 4, 118, 2, 26, 116, 64, 10, 88, 140, 50, 92, 152, 100, 98, 86, 52, 142, 154, 94, 35, 125, 137, 47, 41, 83, 71, 17, 107, 161, 173, 167, 164, 104, 158, 106, 166, 170, 172, 160, 124, 34, 68, 14, 32, 122, 134, 44, 38, 80, 46, 136, 119, 29, 5, 53, 143, 155, 95, 179, 117, 27, 3, 24, 114, 0, 48, 138, 150, 90, 93, 51, 141, 153, 177, 174, 175, 49, 91, 151, 139, 115, 25, 1, 6, 60, 63, 9, 61, 7, 85, 84, 87, 99, 96, 97, 101, 89, 11, 65, 70, 16, 40, 82, 178, 176};
       hsum_phmd_to_scalar_add(v_out1, 144, kRepMap1, result_rotated_1);
@@ -8221,7 +8229,7 @@ void compute_eri_pair_3120_s0_ph(
                        : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
               rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
                        : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, vh1, vh2);
+              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
         }
         hsum_phmd_to_scalar_add(vh1, 155, nullptr, h1);
         hsum_phmd_to_scalar_add(vh2, 43, nullptr, h2);
@@ -8240,7 +8248,7 @@ void compute_eri_pair_3120_s0_ph(
         const double PQz      = PAz - Qz;
         const double T        = rho * (PQxy2 + PQz*PQz);
         double F[7];
-        boys_func_maybe_lr(T, rho, 6, F);
+        boys_func_maybe_lr(T, rho, 6, F, ph.core);
         const double pf_1 = ket_pf * bra_prims_1[ibra].scale_norm_over_zeta * inv_sqrtze;
         const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
         double rF[7];
@@ -9073,6 +9081,7 @@ static inline void eval_ket_simd_pair_3120_s2(
     const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
 {
     (void)PQy_s;
@@ -9250,7 +9259,7 @@ static inline void eval_ket_simd_pair_3120_s2(
       const PhmdSimd PQz        = PAz - Qz;
       const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
       PhmdSimd F[7];
-      boys_func_maybe_lr_phmd(T, rho, 6, F);
+      boys_func_maybe_lr_phmd(T, rho, 6, F, core);
       const PhmdSimd pf_1 = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;
       const PhmdSimd pf_2 = (ket_pf_2 * bp.scale_norm_over_zeta) * inv_sqrtze;
       PhmdSimd rF[7];
@@ -9534,6 +9543,7 @@ static inline void eval_ket_simd_pair_3120_s2(
 static void eval_bra_simd_pair_3120_s2(
     const PhmdSimdPairD& bp,
     double eta, double Qz, double PQxy2, double ket_pf_1, double ket_pf_2, double rij,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
 {
     const PhmdSimd zeta       = bp.zeta;
@@ -9548,7 +9558,7 @@ static void eval_bra_simd_pair_3120_s2(
     const PhmdSimd PQz        = PAz - Qz;
     const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
     PhmdSimd F[7];
-    boys_func_maybe_lr_phmd(T, rho, 6, F);
+    boys_func_maybe_lr_phmd(T, rho, 6, F, core);
     const PhmdSimd pf_1 = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;
     const PhmdSimd pf_2 = (ket_pf_2 * bp.scale_norm_over_zeta) * inv_sqrtze;
     PhmdSimd rF[7];
@@ -9857,7 +9867,7 @@ void compute_eri_pair_3120_s2_ph(
                      : load_prim_pair_d_phmd_tail(ket_prims_1 + iket, rem),
             rem >= 4 ? load_scale_norm_phmd4(ket_prims_2 + iket)
                      : load_scale_norm_phmd_tail(ket_prims_2 + iket, rem),
-            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out1, v_out2);
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
       }
       static constexpr int kRepMap1[144] = {103, 156, 102, 105, 157, 159, 171, 162, 165, 169, 168, 163, 13, 67, 120, 30, 12, 66, 15, 31, 121, 69, 123, 33, 45, 135, 81, 39, 43, 133, 36, 78, 42, 132, 79, 37, 8, 62, 28, 4, 118, 2, 26, 116, 64, 10, 88, 140, 50, 92, 152, 100, 98, 86, 52, 142, 154, 94, 35, 125, 137, 47, 41, 83, 71, 17, 107, 161, 173, 167, 164, 104, 158, 106, 166, 170, 172, 160, 124, 34, 68, 14, 32, 122, 134, 44, 38, 80, 46, 136, 119, 29, 5, 53, 143, 155, 95, 179, 117, 27, 3, 24, 114, 0, 48, 138, 150, 90, 93, 51, 141, 153, 177, 174, 175, 49, 91, 151, 139, 115, 25, 1, 6, 60, 63, 9, 61, 7, 85, 84, 87, 99, 96, 97, 101, 89, 11, 65, 70, 16, 40, 82, 178, 176};
       hsum_phmd_to_scalar_add(v_out1, 144, kRepMap1, result_rotated_1);
@@ -10034,7 +10044,7 @@ void compute_eri_pair_3120_s2_ph(
           eval_bra_simd_pair_3120_s2(
               rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
                        : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
-              eta, Qz, PQxy2, ket_pf_1, ket_pf_2, rij, vh1, vh2);
+              eta, Qz, PQxy2, ket_pf_1, ket_pf_2, rij, ph.core, vh1, vh2);
         }
         hsum_phmd_to_scalar_add(vh1, 155, nullptr, h1);
         hsum_phmd_to_scalar_add(vh2, 45, nullptr, h2);
@@ -10053,7 +10063,7 @@ void compute_eri_pair_3120_s2_ph(
         const double PQz      = PAz - Qz;
         const double T        = rho * (PQxy2 + PQz*PQz);
         double F[7];
-        boys_func_maybe_lr(T, rho, 6, F);
+        boys_func_maybe_lr(T, rho, 6, F, ph.core);
         const double pf_1 = ket_pf_1 * bp.scale_norm_over_zeta * inv_sqrtze;
         const double pf_2 = ket_pf_2 * bp.scale_norm_over_zeta * inv_sqrtze;
         double rF[7];

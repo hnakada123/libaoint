@@ -3,11 +3,11 @@
 #include "md_1e.hpp"
 #include "eri_quartet.hpp"
 
-// Simd / load_simd / hsum and boys_func_scalar.  The Boys function is read
-// from the same compile-time Chebyshev grid as in the two-electron PH+MD
-// kernels (F_0 .. F_15); one-electron integrals need at most F_12.  See
-// boys_values() below for the range beyond the grid.
-#include "md_eri_simd.hpp"
+// Vec4d / Simd / load_simd / hsum and Boys evaluation. The Boys function is
+// read from the shared Chebyshev grid (F_0 .. F_15); one-electron integrals
+// need at most F_12.
+#include "boys_eval.hpp"
+#include "math_tables.hpp"
 
 #include <algorithm>
 #include <array>
@@ -353,29 +353,9 @@ const HermiteTables& hermite_tables()
 
 // Boys function F_0(T) .. F_L(T).
 //
-// Beyond its grid (T >= kBoysTMax = 40) boys_func_scalar uses the asymptotic
-// form F_m = (2m - 1)!! / (2T)^m * sqrt(pi / T) / 2, i.e. the upward
-// recursion F_{m+1} = ((2m + 1) F_m - exp(-T)) / (2T) without its exp(-T)
-// term.  Relative to F_m that term is ~ exp(-T) T^(m - 1/2) 2^m / (2m - 1)!!,
-// which for the orders needed here (m <= 12) is 1e-7 at T = 40 and falls
-// below 1e-16 only near T = 66.  The exact recursion is therefore used up to
-// kBoysExactTMax; it is stable in this range ((2m + 1) / (2T) < 1), and F_0
-// is exact since erf(sqrt(T)) = 1 to machine precision for T >= 40.
-constexpr double kBoysExactTMax = 72.0;
-
-inline void boys_values(double T, int L, double* F)
-{
-    if (T >= kBoysTMax && T < kBoysExactTMax) {
-        const double inv2T = 0.5 / T;
-        const double exp_mT = std::exp(-T);
-        F[0] = 0.5 * std::sqrt(kPi / T);
-        for (int m = 0; m < L; ++m) {
-            F[m + 1] = ((2 * m + 1) * F[m] - exp_mT) * inv2T;
-        }
-        return;
-    }
-    boys_func_scalar(T, L, F);
-}
+// For T in [kBoysTMax, kBoysExactMidRangeTMax), boys_func_exact_scalar uses the
+// exact upward recurrence with exp(-T) so higher orders (m <= 12) remain full
+// double precision across the transition region.
 
 // Hermite Coulomb integrals R^0_tuv (t + u + v <= L) of one primitive pair
 // for kSimdW point charges at once, one charge per SIMD lane, each scaled by
@@ -425,16 +405,16 @@ const Simd* compute_r_integrals(
         T_arr[lane] = T;
         mq_arr[lane] = lane < nvalid ? -c.charge : 0.0;
         if (lane < nvalid) {
-            if (with_full && T >= kBoysTMax && T < kBoysExactTMax) simd_boys_ok = false;
+            if (with_full && T >= kBoysTMax && T < kBoysExactMidRangeTMax) simd_boys_ok = false;
             if (with_erf) {
                 const double Te = theta2 * T;
-                if (Te >= kBoysTMax && Te < kBoysExactTMax) simd_boys_ok = false;
+                if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) simd_boys_ok = false;
             }
         }
     }
 
     const Simd pcv[3] = {load_simd(pc[0]), load_simd(pc[1]), load_simd(pc[2])};
-    Simd r000_v[kMaxLTotal + 1];
+    Simd r000_v[kMaxLTotal + 1]{};
 
     if (simd_boys_ok) {
         const Simd Tv = load_simd(T_arr);
@@ -442,7 +422,7 @@ const Simd* compute_r_integrals(
         for (int m = 0; m <= L; ++m) r000_v[m] = Simd(0.0);
         Simd Fv[kBoysMaxM + 1];
         if (with_full) {
-            boys_func_simd_vec(Tv, L, Fv);
+            boys_func_vec4(Tv, L, Fv);
             Simd factor = mqv * v.full;
             const double neg2z = -2.0 * zeta;
             for (int m = 0; m <= L; ++m) {
@@ -451,7 +431,7 @@ const Simd* compute_r_integrals(
             }
         }
         if (with_erf) {
-            boys_func_simd_vec(theta2 * Tv, L, Fv);
+            boys_func_vec4(theta2 * Tv, L, Fv);
             Simd factor = mqv * (v.erf * std::sqrt(theta2));
             const double neg2z = -2.0 * zeta * theta2;
             for (int m = 0; m <= L; ++m) {
@@ -469,7 +449,7 @@ const Simd* compute_r_integrals(
             const double minus_q = mq_arr[lane];
             double boys[kMaxLTotal + 1];
             if (with_full) {
-                boys_values(T, L, boys);
+                boys_func_exact_scalar(T, L, boys);
                 double factor = minus_q * v.full;
                 const double neg2z = -2.0 * zeta;
                 for (int m = 0; m <= L; ++m) {
@@ -478,7 +458,7 @@ const Simd* compute_r_integrals(
                 }
             }
             if (with_erf) {
-                boys_values(theta2 * T, L, boys);
+                boys_func_exact_scalar(theta2 * T, L, boys);
                 double factor = minus_q * v.erf * std::sqrt(theta2);
                 const double neg2z = -2.0 * zeta * theta2;
                 for (int m = 0; m <= L; ++m) {
@@ -1025,7 +1005,7 @@ void compute_nuclear_deriv1_1pass(
                     const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
                     for (int ax = 0; ax < 3; ++ax) {
                         alignas(32) double lanes[kSimdW];
-                        s3[ax].copy_to(lanes, sx::element_aligned);
+                        s3[ax].store(lanes);
                         for (int lane = 0; lane < nvalid; ++lane) {
                             c_base[static_cast<std::size_t>(3 * lane + ax) * set + elem] +=
                                 neg_pref * lanes[lane];
@@ -1160,7 +1140,7 @@ void compute_nuclear_deriv2_1pass(
                         R, H, cc6);
                     for (int uv = 0; uv < 6; ++uv) {
                         alignas(32) double lanes[kSimdW];
-                        cc6[uv].copy_to(lanes, sx::element_aligned);
+                        cc6[uv].store(lanes);
                         for (int lane = 0; lane < nvalid; ++lane) {
                             charge_set(c0 + static_cast<std::size_t>(lane), 18 + uv)[elem] +=
                                 prefactor * lanes[lane];
@@ -1177,7 +1157,7 @@ void compute_nuclear_deriv2_1pass(
                             R, H, xc3);
                         for (int j = 0; j < 3; ++j) {
                             alignas(32) double lanes[kSimdW];
-                            xc3[j].copy_to(lanes, sx::element_aligned);
+                            xc3[j].store(lanes);
                             for (int lane = 0; lane < nvalid; ++lane) {
                                 charge_set(c0 + static_cast<std::size_t>(lane),
                                            9 * X + 3 * i + j)[elem] += neg_pref * lanes[lane];

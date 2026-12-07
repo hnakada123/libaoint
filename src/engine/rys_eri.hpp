@@ -41,9 +41,9 @@ struct PrimitivePairContraction {
 };
 
 // Contracted primitive-pair Rys+HRR evaluator: accumulates the HGP ladder over
-// all primitive pair products first, then applies HRR once to the contracted
-// ladder.  omega > 0 selects the long-range erf(omega*r12)/r12 operator;
-// omega == 0 (default) evaluates the full 1/r12 Coulomb operator.
+// all primitive pair products (supporting 1-pass range-separated Coulomb
+// `full_scale / r12 + erf_scale * erf(omega * r12) / r12`), then applies HRR
+// once to the contracted ladder.
 void contracted_eri_pair_hrr(int la, int lb,
                              const PrimitivePairContraction* bra_pairs,
                              int n_bra_pairs,
@@ -52,6 +52,8 @@ void contracted_eri_pair_hrr(int la, int lb,
                              int n_ket_pairs,
                              const double AB[3], const double CD[3],
                              double* eri,
+                             double full_scale = 1.0,
+                             double erf_scale = 0.0,
                              double omega = 0.0);
 
 }  // namespace gtoint::engine::rys

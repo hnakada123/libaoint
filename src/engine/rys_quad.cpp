@@ -4,7 +4,7 @@
 //
 // Implementation of rys::roots_weights(N, T, t2, W) — branched Hermite /
 // Chebyshev evaluation in IEEE double precision, with precomputed M/Tmax
-// reciprocals, unrolled Clenshaw recurrences, N = 1..9 compile-time row
+// reciprocals, unrolled Clenshaw recurrences, N = 1..13 compile-time row
 // specializations, and 4-wide AVX2 final root division u / (1 + u).
 
 #include "rys_quad.hpp"
@@ -133,6 +133,7 @@ inline void eval_row_num_den(int row, double T,
 
     const double scaled = T * kMOverTmax[static_cast<std::size_t>(row)];
     int i = static_cast<int>(scaled) + 1;
+    if (i < 1) i = 1;
     if (i > M) i = M;
     const double Y = 2.0 * scaled - static_cast<double>(2 * i - 1);
 
@@ -232,55 +233,23 @@ void roots_weights_3(double T, double* t2_out, double* W_out)
 void roots_weights(int N, double T, double* t2_out, double* W_out)
 {
     assert(N >= 1 && N <= N_MAX);
+    static_assert(N_MAX == 13, "update switch cases if N_MAX changes");
     switch (N) {
-    case 1: roots_weights_fixed<1>(T, t2_out, W_out); return;
-    case 2: roots_weights_fixed<2>(T, t2_out, W_out); return;
-    case 3: roots_weights_fixed<3>(T, t2_out, W_out); return;
-    case 4: roots_weights_fixed<4>(T, t2_out, W_out); return;
-    case 5: roots_weights_fixed<5>(T, t2_out, W_out); return;
-    case 6: roots_weights_fixed<6>(T, t2_out, W_out); return;
-    case 7: roots_weights_fixed<7>(T, t2_out, W_out); return;
-    case 8: roots_weights_fixed<8>(T, t2_out, W_out); return;
-    case 9: roots_weights_fixed<9>(T, t2_out, W_out); return;
-    default: break;
+    case 1:  roots_weights_fixed<1>(T, t2_out, W_out); return;
+    case 2:  roots_weights_fixed<2>(T, t2_out, W_out); return;
+    case 3:  roots_weights_fixed<3>(T, t2_out, W_out); return;
+    case 4:  roots_weights_fixed<4>(T, t2_out, W_out); return;
+    case 5:  roots_weights_fixed<5>(T, t2_out, W_out); return;
+    case 6:  roots_weights_fixed<6>(T, t2_out, W_out); return;
+    case 7:  roots_weights_fixed<7>(T, t2_out, W_out); return;
+    case 8:  roots_weights_fixed<8>(T, t2_out, W_out); return;
+    case 9:  roots_weights_fixed<9>(T, t2_out, W_out); return;
+    case 10: roots_weights_fixed<10>(T, t2_out, W_out); return;
+    case 11: roots_weights_fixed<11>(T, t2_out, W_out); return;
+    case 12: roots_weights_fixed<12>(T, t2_out, W_out); return;
+    case 13: roots_weights_fixed<13>(T, t2_out, W_out); return;
+    default: return;
     }
-
-    const int row_base = N * cheb::N_MAX;
-    double inv_T = 0.0;
-    double inv_sqrt_T = 0.0;
-    bool have_asymptotic_scale = false;
-
-#if defined(__AVX2__)
-    alignas(32) double num[16];
-    alignas(32) double den[16];
-    for (int a = 0; a < N; ++a) {
-        eval_row_num_den(row_base + a, T, num[a], den[a], W_out[a],
-                         inv_T, inv_sqrt_T, have_asymptotic_scale);
-    }
-    const int n_pad = (N + 3) & ~3;
-    for (int a = N; a < n_pad; ++a) {
-        num[a] = 0.0;
-        den[a] = 1.0;
-    }
-    int a = 0;
-    for (; a + 4 <= N; a += 4) {
-        const __m256d q = _mm256_div_pd(_mm256_load_pd(num + a), _mm256_load_pd(den + a));
-        _mm256_storeu_pd(t2_out + a, q);
-    }
-    if (a < N) {
-        alignas(32) double tail[4];
-        const __m256d q = _mm256_div_pd(_mm256_load_pd(num + a), _mm256_load_pd(den + a));
-        _mm256_store_pd(tail, q);
-        for (int r = 0; a + r < N; ++r) t2_out[a + r] = tail[r];
-    }
-#else
-    for (int a = 0; a < N; ++a) {
-        double num = 0.0, den = 1.0;
-        eval_row_num_den(row_base + a, T, num, den, W_out[a],
-                         inv_T, inv_sqrt_T, have_asymptotic_scale);
-        t2_out[a] = num / den;
-    }
-#endif
 }
 
 }  // namespace gtoint::engine::rys

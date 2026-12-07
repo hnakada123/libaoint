@@ -498,9 +498,9 @@ const HrrPlan& get_hrr_plan(int la, int lb)
     std::call_once(once[la][lb], [&] {
 
         const int L = la + lb;
-        plan.init_off.resize(L + 1);
+        plan.init_off.assign(L + 1, 0);
         int init_size = 0;
-        for (int sa = 0; sa <= L; ++sa) {
+        for (int sa = la; sa <= L; ++sa) {
             plan.init_off[sa] = init_size;
             init_size += ncart(sa);
         }
@@ -515,21 +515,21 @@ const HrrPlan& get_hrr_plan(int la, int lb)
 
         std::vector<int> cur_off(sa_top + 2, 0);
         int cur_size = 0;
-        for (int sa = 0; sa <= sa_top + 1; ++sa) {
+        for (int sa = la; sa <= sa_top + 1; ++sa) {
             cur_off[sa] = cur_size;
             cur_size += ncart(sa) * nB_old;
         }
 
         std::vector<int> next_off(sa_top + 1, 0);
         int next_size = 0;
-        for (int sa = 0; sa <= sa_top; ++sa) {
+        for (int sa = la; sa <= sa_top; ++sa) {
             next_off[sa] = next_size;
             next_size += ncart(sa) * nB_new;
         }
 
         HrrStepPlan step;
         step.next_size = next_size;
-        for (int sa = 0; sa <= sa_top; ++sa) {
+        for (int sa = la; sa <= sa_top; ++sa) {
             HrrStepPlan::Block block;
             block.cur_same_off = cur_off[sa];
             block.cur_plus_off = cur_off[sa + 1];
@@ -1324,7 +1324,7 @@ void hrr_one_side_ws(int la, int lb, const double AB[3],
     if ((int)ws.hrr_cur.size() < plan.init_size) {
         ws.hrr_cur.resize((std::size_t)plan.init_size);
     }
-    for (int sa = 0; sa <= L; ++sa) {
+    for (int sa = la; sa <= L; ++sa) {
         const int nA = ncart(sa);
         const double* src = level0_arr + level0_off[sa];
         double* dst = ws.hrr_cur.data() + plan.init_off[sa];
@@ -1407,6 +1407,8 @@ void contracted_eri_pair_hrr(int la, int lb,
                              int n_ket_pairs,
                              const double AB[3], const double CD[3],
                              double* eri_out,
+                             double full_scale,
+                             double erf_scale,
                              double omega) {
     static thread_local Workspace ws;
 
@@ -1422,19 +1424,11 @@ void contracted_eri_pair_hrr(int la, int lb,
     const std::size_t total =
         static_cast<std::size_t>(nAB) * static_cast<std::size_t>(nCD);
     std::fill(eri_out, eri_out + total, 0.0);
-    if (n_bra_pairs <= 0 || n_ket_pairs <= 0) return;
+    const bool has_full = (full_scale != 0.0);
+    const bool has_lr = (erf_scale != 0.0 && omega > 0.0);
+    if (n_bra_pairs <= 0 || n_ket_pairs <= 0 || (!has_full && !has_lr)) return;
 
-    // Low-L (all shells s/p) reduced-multiplication fast path. The generic HGP
-    // ladder + HRR machinery below is a liability at low total angular momentum
-    // (Lindh-Ryu-Liu, JCP 95, 5889 (1991)): for (ss|ss)..(pp|pp) the
-    // factorization overhead dominates. Route these quartets to the specialized
-    // per-pair template kernel instead, which folds the s/p HRR into a compact
-    // contracted scatter and skips the redundant unit 2D-integral products.
-    // In gtoint this path is taken by erf_coulomb / erfc_coulomb (omega != 0,
-    // every quartet goes through Rys+HRR); theta2 attenuation is threaded
-    // through so attenuated low-L quartets are handled here too.
-    // Setting this to false falls back to the generic HGP+HRR assembly below
-    // (useful only for A/B diagnostics).
+    // Low-L (all shells s/p) reduced-multiplication fast path.
     constexpr bool low_l_template_enabled = true;
     if (low_l_template_enabled &&
         la <= 1 && lb <= 1 && lc <= 1 && ld <= 1) {
@@ -1447,10 +1441,18 @@ void contracted_eri_pair_hrr(int la, int lb,
                 const auto& kp = ket_pairs[ikp];
                 const double scale = bp.coef * kp.coef;
                 if (scale == 0.0) continue;
-                primitive_eri_low_l_dispatch(low_l_prep, bp.pair, kp.pair,
-                                             scale, eri_out,
-                                             /*skip_ab=*/nullptr,
-                                             /*accumulate=*/true, omega);
+                if (has_full) {
+                    primitive_eri_low_l_dispatch(low_l_prep, bp.pair, kp.pair,
+                                                 scale * full_scale, eri_out,
+                                                 /*skip_ab=*/nullptr,
+                                                 /*accumulate=*/true, 0.0);
+                }
+                if (has_lr) {
+                    primitive_eri_low_l_dispatch(low_l_prep, bp.pair, kp.pair,
+                                                 scale * erf_scale, eri_out,
+                                                 /*skip_ab=*/nullptr,
+                                                 /*accumulate=*/true, omega);
+                }
             }
         }
         return;
@@ -1466,12 +1468,15 @@ void contracted_eri_pair_hrr(int la, int lb,
     const int Lq1 = Lq + 1;
     const HgpPairPlan& hgp_plan = get_hgp_pair_plan(Lp, Lq);
 
+    // HRR only reads levels sa in [la, Lp] and sc in [lc, Lq], so lower
+    // ladder levels (and all non-la/non-lc levels when lb == 0 or ld == 0)
+    // are skipped completely.
     const int hgp_off_size = (Lp + 1) * (Lq + 1);
     if ((int)ws.hgp_off.size() < hgp_off_size) ws.hgp_off.resize(hgp_off_size);
     int hgp_total = 0;
-    for (int sa = 0; sa <= Lp; ++sa) {
+    for (int sa = la; sa <= Lp; ++sa) {
         const int nA_sa = ncart(sa);
-        for (int sc = 0; sc <= Lq; ++sc) {
+        for (int sc = lc; sc <= Lq; ++sc) {
             ws.hgp_off[sa * Lq1 + sc] = hgp_total;
             hgp_total += nA_sa * ncart(sc);
         }
@@ -1488,13 +1493,6 @@ void contracted_eri_pair_hrr(int la, int lb,
     constexpr int kRootSumSimdHgpThreshold = 64;
     const bool use_simd_root_sum =
         (N >= 4 && ncart(Lp) * ncart(Lq) >= kRootSumSimdHgpThreshold);
-    // Reduced-multiplication assembly (LRL-style): fold W into Iz once and
-    // form Ix*Iy once per distinct (ix, iy) pair, so each ladder component
-    // is a single dot product over roots instead of a triple product.
-    // Same gating as the SIMD root sum (that is where it was benchmarked:
-    // ladder stage 1.35-1.39x on (dd|dd), 1.57-1.61x on (ff|ff)); the
-    // reassociation changes results by <= 1-2 ulp relative to the direct
-    // W*x*y*z sum. Setting this to false restores the direct assembly.
     constexpr bool xy_reuse_enabled = true;
     const bool use_reuse_assembly = use_simd_root_sum && xy_reuse_enabled;
     if (use_simd_root_sum) {
@@ -1509,7 +1507,105 @@ void contracted_eri_pair_hrr(int la, int lb,
         if (ws.Pxy.size() < P_size) ws.Pxy.resize(P_size);
     }
 
+    const double omega2 = omega * omega;
     double t2[N_RYS_MAX], W[N_RYS_MAX];
+
+    auto accumulate_operator_into_hgp = [&](const PrimitivePairData& bp_pair,
+                                            const PrimitivePairData& kp_pair,
+                                            const double PQ[3],
+                                            double zeta, double eta,
+                                            double rho_eff, double T_eff,
+                                            double pref) {
+        rys::roots_weights(N, T_eff, t2, W);
+        for (int aidx = 0; aidx < N; ++aidx) {
+            const double rt2 = rho_eff * t2[aidx];
+            build_I_axis(Lp, Lq,
+                         bp_pair.shift[0], kp_pair.shift[0], PQ[0],
+                         zeta, eta, rt2,
+                         ws.Ix.data() + aidx * n_per_axis);
+            build_I_axis(Lp, Lq,
+                         bp_pair.shift[1], kp_pair.shift[1], PQ[1],
+                         zeta, eta, rt2,
+                         ws.Iy.data() + aidx * n_per_axis);
+            build_I_axis(Lp, Lq,
+                         bp_pair.shift[2], kp_pair.shift[2], PQ[2],
+                         zeta, eta, rt2,
+                         ws.Iz.data() + aidx * n_per_axis);
+        }
+
+        const double* __restrict__ Ix = ws.Ix.data();
+        const double* __restrict__ Iy = ws.Iy.data();
+        const double* __restrict__ Iz = ws.Iz.data();
+        if (use_reuse_assembly) {
+            transpose_root_axes(Ix, Iy, Iz, N, n_per_axis,
+                                ws.Ix_rt.data(), ws.Iy_rt.data(), ws.Iz_rt.data());
+            const double* __restrict__ Ix_rt = ws.Ix_rt.data();
+            const double* __restrict__ Iy_rt = ws.Iy_rt.data();
+            const double* __restrict__ Iz_rt = ws.Iz_rt.data();
+
+            double* __restrict__ Zw = ws.Zw.data();
+            for (int idx = 0; idx < n_per_axis; ++idx) {
+                const double* __restrict__ z = Iz_rt + static_cast<std::size_t>(idx) * N;
+                double* __restrict__ zw = Zw + static_cast<std::size_t>(idx) * N;
+                for (int aidx = 0; aidx < N; ++aidx) zw[aidx] = W[aidx] * z[aidx];
+            }
+            double* __restrict__ Pxy = ws.Pxy.data();
+            for (int p = 0; p < hgp_plan.n_pairs; ++p) {
+                const double* __restrict__ x =
+                    Ix_rt + static_cast<std::size_t>(hgp_plan.pair_ix[p]) * N;
+                const double* __restrict__ y =
+                    Iy_rt + static_cast<std::size_t>(hgp_plan.pair_iy[p]) * N;
+                double* __restrict__ pxy = Pxy + static_cast<std::size_t>(p) * N;
+                for (int aidx = 0; aidx < N; ++aidx) pxy[aidx] = x[aidx] * y[aidx];
+            }
+            for (int sa = la; sa <= Lp; ++sa) {
+                const int nA_sa = ncart(sa);
+                for (int sc = lc; sc <= Lq; ++sc) {
+                    const int nC_sc = ncart(sc);
+                    double* __restrict__ dst =
+                        ws.hgp.data() + ws.hgp_off[sa * Lq1 + sc];
+                    const int off = hgp_plan.block_off[sa * Lq1 + sc];
+                    const unsigned short* __restrict__ pid =
+                        hgp_plan.pair_id_ci.data() + off;
+                    const unsigned char* __restrict__ iz =
+                        hgp_plan.iz_ci.data() + off;
+                    const int n_blk = nC_sc * nA_sa;
+                    for (int k = 0; k < n_blk; ++k) {
+                        const double s = root_sum_dot(
+                            Pxy + static_cast<std::size_t>(pid[k]) * N,
+                            Zw + static_cast<std::size_t>(iz[k]) * N, N);
+                        dst[k] += pref * s;
+                    }
+                }
+            }
+            return;
+        }
+
+        for (int sa = la; sa <= Lp; ++sa) {
+            const int nA_sa = ncart(sa);
+            for (int sc = lc; sc <= Lq; ++sc) {
+                const int nC_sc = ncart(sc);
+                double* __restrict__ dst =
+                    ws.hgp.data() + ws.hgp_off[sa * Lq1 + sc];
+                const int off = hgp_plan.block_off[sa * Lq1 + sc];
+                const unsigned char* __restrict__ ix = hgp_plan.ix_ci.data() + off;
+                const unsigned char* __restrict__ iy = hgp_plan.iy_ci.data() + off;
+                const unsigned char* __restrict__ iz = hgp_plan.iz_ci.data() + off;
+                for (int ci = 0; ci < nC_sc; ++ci) {
+                    double* __restrict__ dst_ci = dst + static_cast<std::size_t>(ci) * nA_sa;
+                    const unsigned char* __restrict__ ix_ci = ix + static_cast<std::size_t>(ci) * nA_sa;
+                    const unsigned char* __restrict__ iy_ci = iy + static_cast<std::size_t>(ci) * nA_sa;
+                    const unsigned char* __restrict__ iz_ci = iz + static_cast<std::size_t>(ci) * nA_sa;
+                    for (int ai = 0; ai < nA_sa; ++ai) {
+                        const double s = root_sum_weighted_xyz_root_major(
+                            W, Ix, Iy, Iz, ix_ci[ai], iy_ci[ai], iz_ci[ai], N, n_per_axis);
+                        dst_ci[ai] += pref * s;
+                    }
+                }
+            }
+        }
+    };
+
     for (int ibp = 0; ibp < n_bra_pairs; ++ibp) {
         const auto& bp = bra_pairs[ibp];
         if (bp.coef == 0.0) continue;
@@ -1526,126 +1622,20 @@ void contracted_eri_pair_hrr(int la, int lb,
             }
             const double rho = zeta * eta / (zeta + eta);
             const double R2 = PQ[0] * PQ[0] + PQ[1] * PQ[1] + PQ[2] * PQ[2];
-            // Range-separated (long-range, erf(omega*r12)/r12) attenuation
-            // (King-Dupuis): scale the Boys/Rys argument and node by
-            // theta2 = omega^2/(omega^2+rho) and the overall integral by theta.
-            // omega == 0 gives theta2 == 1, i.e. the unmodified full Coulomb
-            // operator, so all existing callers are bit-for-bit unchanged.
-            const double theta2 =
-                (omega > 0.0) ? (omega * omega) / (omega * omega + rho) : 1.0;
-            const double rho_sr = rho * theta2;
-            const double T = rho_sr * R2;
-            const double pref = scale * 2.0 * kPiPow2p5 /
-                                (zeta * eta * std::sqrt(zeta + eta)) *
-                                bp.pair.exp_scale * kp.pair.exp_scale *
-                                ((omega > 0.0) ? std::sqrt(theta2) : 1.0);
+            const double base_pref = scale * 2.0 * kPiPow2p5 /
+                                     (zeta * eta * std::sqrt(zeta + eta)) *
+                                     bp.pair.exp_scale * kp.pair.exp_scale;
 
-            rys::roots_weights(N, T, t2, W);
-            for (int aidx = 0; aidx < N; ++aidx) {
-                const double rt2 = rho_sr * t2[aidx];
-                build_I_axis(Lp, Lq,
-                             bp.pair.shift[0], kp.pair.shift[0], PQ[0],
-                             zeta, eta, rt2,
-                             ws.Ix.data() + aidx * n_per_axis);
-                build_I_axis(Lp, Lq,
-                             bp.pair.shift[1], kp.pair.shift[1], PQ[1],
-                             zeta, eta, rt2,
-                             ws.Iy.data() + aidx * n_per_axis);
-                build_I_axis(Lp, Lq,
-                             bp.pair.shift[2], kp.pair.shift[2], PQ[2],
-                             zeta, eta, rt2,
-                             ws.Iz.data() + aidx * n_per_axis);
+            if (has_full) {
+                accumulate_operator_into_hgp(
+                    bp.pair, kp.pair, PQ, zeta, eta, rho, rho * R2, base_pref * full_scale);
             }
-
-            const double* __restrict__ Ix = ws.Ix.data();
-            const double* __restrict__ Iy = ws.Iy.data();
-            const double* __restrict__ Iz = ws.Iz.data();
-            const double* __restrict__ Ix_rt = nullptr;
-            const double* __restrict__ Iy_rt = nullptr;
-            const double* __restrict__ Iz_rt = nullptr;
-            if (use_simd_root_sum) {
-                transpose_root_axes(Ix, Iy, Iz, N, n_per_axis,
-                                    ws.Ix_rt.data(), ws.Iy_rt.data(), ws.Iz_rt.data());
-                Ix_rt = ws.Ix_rt.data();
-                Iy_rt = ws.Iy_rt.data();
-                Iz_rt = ws.Iz_rt.data();
-            }
-
-            if (use_reuse_assembly) {
-                // Zw = W * Iz for every z index (shared across components).
-                double* __restrict__ Zw = ws.Zw.data();
-                for (int idx = 0; idx < n_per_axis; ++idx) {
-                    const double* __restrict__ z =
-                        Iz_rt + static_cast<std::size_t>(idx) * N;
-                    double* __restrict__ zw =
-                        Zw + static_cast<std::size_t>(idx) * N;
-                    for (int aidx = 0; aidx < N; ++aidx) zw[aidx] = W[aidx] * z[aidx];
-                }
-                // Pxy = Ix * Iy once per distinct (ix, iy) pair.
-                double* __restrict__ Pxy = ws.Pxy.data();
-                for (int p = 0; p < hgp_plan.n_pairs; ++p) {
-                    const double* __restrict__ x =
-                        Ix_rt + static_cast<std::size_t>(hgp_plan.pair_ix[p]) * N;
-                    const double* __restrict__ y =
-                        Iy_rt + static_cast<std::size_t>(hgp_plan.pair_iy[p]) * N;
-                    double* __restrict__ pxy =
-                        Pxy + static_cast<std::size_t>(p) * N;
-                    for (int aidx = 0; aidx < N; ++aidx) pxy[aidx] = x[aidx] * y[aidx];
-                }
-                for (int sa = 0; sa <= Lp; ++sa) {
-                    const int nA_sa = ncart(sa);
-                    for (int sc = 0; sc <= Lq; ++sc) {
-                        const int nC_sc = ncart(sc);
-                        double* __restrict__ dst =
-                            ws.hgp.data() + ws.hgp_off[sa * Lq1 + sc];
-                        const int off = hgp_plan.block_off[sa * Lq1 + sc];
-                        const unsigned short* __restrict__ pid =
-                            hgp_plan.pair_id_ci.data() + off;
-                        const unsigned char* __restrict__ iz =
-                            hgp_plan.iz_ci.data() + off;
-                        const int n_blk = nC_sc * nA_sa;
-                        for (int k = 0; k < n_blk; ++k) {
-                            const double s = root_sum_dot(
-                                Pxy + static_cast<std::size_t>(pid[k]) * N,
-                                Zw + static_cast<std::size_t>(iz[k]) * N, N);
-                            dst[k] += pref * s;
-                        }
-                    }
-                }
-                continue;
-            }
-
-            for (int sa = 0; sa <= Lp; ++sa) {
-                const int nA_sa = ncart(sa);
-                for (int sc = 0; sc <= Lq; ++sc) {
-                    const int nC_sc = ncart(sc);
-                    double* __restrict__ dst =
-                        ws.hgp.data() + ws.hgp_off[sa * Lq1 + sc];
-                    const int off = hgp_plan.block_off[sa * Lq1 + sc];
-                    const unsigned char* __restrict__ ix =
-                        hgp_plan.ix_ci.data() + off;
-                    const unsigned char* __restrict__ iy =
-                        hgp_plan.iy_ci.data() + off;
-                    const unsigned char* __restrict__ iz =
-                        hgp_plan.iz_ci.data() + off;
-                    for (int ci = 0; ci < nC_sc; ++ci) {
-                        double* __restrict__ dst_ci =
-                            dst + static_cast<std::size_t>(ci) * nA_sa;
-                        const unsigned char* __restrict__ ix_ci =
-                            ix + static_cast<std::size_t>(ci) * nA_sa;
-                        const unsigned char* __restrict__ iy_ci =
-                            iy + static_cast<std::size_t>(ci) * nA_sa;
-                        const unsigned char* __restrict__ iz_ci =
-                            iz + static_cast<std::size_t>(ci) * nA_sa;
-                        for (int ai = 0; ai < nA_sa; ++ai) {
-                            const double s = root_sum_weighted_xyz_root_major(
-                                W, Ix, Iy, Iz,
-                                ix_ci[ai], iy_ci[ai], iz_ci[ai],
-                                N, n_per_axis);
-                            dst_ci[ai] += pref * s;
-                        }
-                    }
-                }
+            if (has_lr) {
+                const double theta2 = omega2 / (omega2 + rho);
+                const double rho_sr = rho * theta2;
+                accumulate_operator_into_hgp(
+                    bp.pair, kp.pair, PQ, zeta, eta, rho_sr, rho_sr * R2,
+                    base_pref * erf_scale * std::sqrt(theta2));
             }
         }
     }
@@ -1672,7 +1662,7 @@ void contracted_eri_pair_hrr(int la, int lb,
 
     if (lb == 0) {
         int lvl_total = 0;
-        for (int sc = 0; sc <= Lq; ++sc) {
+        for (int sc = lc; sc <= Lq; ++sc) {
             ws.level0_off[sc] = lvl_total;
             lvl_total += ncart(sc);
         }
@@ -1680,7 +1670,7 @@ void contracted_eri_pair_hrr(int la, int lb,
         if ((int)ws.hrr_out.size() < nCD) ws.hrr_out.resize((std::size_t)nCD);
 
         for (int ai = 0; ai < nA; ++ai) {
-            for (int sc = 0; sc <= Lq; ++sc) {
+            for (int sc = lc; sc <= Lq; ++sc) {
                 const int nCsc = ncart(sc);
                 double* lvl_sc = ws.level0.data() + ws.level0_off[sc];
                 for (int ci = 0; ci < nCsc; ++ci) {
@@ -1698,7 +1688,7 @@ void contracted_eri_pair_hrr(int la, int lb,
 
     if (ld == 0) {
         int lvl_total = 0;
-        for (int sa = 0; sa <= Lp; ++sa) {
+        for (int sa = la; sa <= Lp; ++sa) {
             ws.level0_off[sa] = lvl_total;
             lvl_total += ncart(sa);
         }
@@ -1706,7 +1696,7 @@ void contracted_eri_pair_hrr(int la, int lb,
         if ((int)ws.hrr_out.size() < nAB) ws.hrr_out.resize((std::size_t)nAB);
 
         for (int ci = 0; ci < nC; ++ci) {
-            for (int sa = 0; sa <= Lp; ++sa) {
+            for (int sa = la; sa <= Lp; ++sa) {
                 const int nAsa = ncart(sa);
                 double* lvl_sa = ws.level0.data() + ws.level0_off[sa];
                 for (int ai = 0; ai < nAsa; ++ai) {
@@ -1725,14 +1715,14 @@ void contracted_eri_pair_hrr(int la, int lb,
 
     if ((int)ws.bra_done_off.size() < Lq + 1) ws.bra_done_off.resize(Lq + 1);
     int bd_total = 0;
-    for (int sc = 0; sc <= Lq; ++sc) {
+    for (int sc = lc; sc <= Lq; ++sc) {
         ws.bra_done_off[sc] = bd_total;
         bd_total += nAB * ncart(sc);
     }
     if ((int)ws.bra_done.size() < bd_total) ws.bra_done.resize((std::size_t)bd_total);
 
     int lvl_bra_total = 0;
-    for (int sa = 0; sa <= Lp; ++sa) {
+    for (int sa = la; sa <= Lp; ++sa) {
         ws.level0_off[sa] = lvl_bra_total;
         lvl_bra_total += ncart(sa);
     }
@@ -1741,11 +1731,11 @@ void contracted_eri_pair_hrr(int la, int lb,
         ws.hrr_out.resize((std::size_t)std::max(nAB, nCD));
     }
 
-    for (int sc = 0; sc <= Lq; ++sc) {
+    for (int sc = lc; sc <= Lq; ++sc) {
         const int nCsc = ncart(sc);
         double* bra_done_sc = ws.bra_done.data() + ws.bra_done_off[sc];
         for (int ci = 0; ci < nCsc; ++ci) {
-            for (int sa = 0; sa <= Lp; ++sa) {
+            for (int sa = la; sa <= Lp; ++sa) {
                 const int nAsa = ncart(sa);
                 double* lvl_sa = ws.level0.data() + ws.level0_off[sa];
                 for (int ai = 0; ai < nAsa; ++ai) {
@@ -1763,14 +1753,14 @@ void contracted_eri_pair_hrr(int la, int lb,
     }
 
     int lvl_ket_total = 0;
-    for (int sc = 0; sc <= Lq; ++sc) {
+    for (int sc = lc; sc <= Lq; ++sc) {
         ws.level0_off[sc] = lvl_ket_total;
         lvl_ket_total += ncart(sc);
     }
     if ((int)ws.level0.size() < lvl_ket_total) ws.level0.resize((std::size_t)lvl_ket_total);
 
     for (int abi = 0; abi < nAB; ++abi) {
-        for (int sc = 0; sc <= Lq; ++sc) {
+        for (int sc = lc; sc <= Lq; ++sc) {
             const int nCsc = ncart(sc);
             const double* bra_done_sc =
                 ws.bra_done.data() + ws.bra_done_off[sc];

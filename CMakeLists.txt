@@ -142,14 +142,19 @@ add_library(gtoint
   src/initialize.cpp
   src/shell.cpp
   src/solid_harmonics.cpp
+  src/engine/axis_transform.cpp
   src/engine/derivative_shift.cpp
+  src/engine/df_2center.cpp
   src/engine/eri_quartet.cpp
   src/engine/md_1e.cpp
   src/engine/md_general.cpp
   src/engine/md_eri_helpers.cpp
   src/engine/one_electron.cpp
+  src/engine/pair_cache.cpp
+  src/engine/rys_direct.cpp
   src/engine/rys_eri.cpp
   src/engine/rys_quad.cpp
+  src/engine/wigner_so3.cpp
   ${GTOINT_ENGINE_GENERATED}
 )
 add_library(gtoint::gtoint ALIAS gtoint)

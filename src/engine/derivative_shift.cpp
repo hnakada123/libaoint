@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "derivative_shift.hpp"
+#include "math_tables.hpp"
 
 #include <array>
 #include <cmath>
@@ -33,15 +34,6 @@ md_eri::AngularIndex shifted_component(
     default: throw std::out_of_range("Cartesian component axis is outside [0, 3)");
     }
     return s;
-}
-
-int odd_double_factorial(int n) noexcept
-{
-    int result = 1;
-    for (int k = 2 * n - 1; k >= 1; k -= 2) {
-        result *= k;
-    }
-    return result;
 }
 
 int component_df_product(const md_eri::AngularIndex& c) noexcept

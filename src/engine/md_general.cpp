@@ -34,7 +34,8 @@
 //     exp(-z r)/r = (2 / sqrt(pi)) int_0^inf exp(-u^2 r^2 - z^2 / (4 u^2)) du.
 
 #include "md_general.hpp"
-#include "md_eri_simd.hpp"
+#include "boys_eval.hpp"
+#include "math_tables.hpp"
 
 #include <algorithm>
 #include <array>
@@ -654,7 +655,7 @@ inline void yukawa_core_integrals_fast(double T, double U, int mmax, double* G) 
 }
 
 // Uses hardware FMA for Dekker error-free transformations in the b < a branch.
-#if defined(__AVX2__) && defined(GTOINT_HAVE_FMA) && defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
+#if defined(__AVX2__) && defined(GTOINT_HAVE_FMA)
 inline void yukawa_core_integrals_simd4(
     __m256d T_v, __m256d U_v, int mmax, __m256d* __restrict__ G_out) noexcept
 {
@@ -799,14 +800,7 @@ void boys_core_integrals(double T, int mmax, double* F)
         throw std::invalid_argument("gtoint: the Boys function needs T >= 0 and m >= 0");
     }
     if (mmax <= kBoysMaxM) {
-        if (T < kBoysTMax || T >= 72.0) {
-            boys_func_scalar(T, mmax, F);
-            return;
-        }
-        const double inv2T = 0.5 / T;
-        const double expT = std::exp(-T);
-        F[0] = 0.5 * std::sqrt(kPi / T);
-        for (int m = 0; m < mmax; ++m) F[m + 1] = ((2 * m + 1) * F[m] - expT) * inv2T;
+        boys_func_exact_scalar(T, mmax, F);
         return;
     }
     if (T == 0.0) {
@@ -1025,32 +1019,34 @@ void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, in
 }
 
 void kernel_core_integrals_phmd4(
-    const TwoBodyKernel& kernel, PhmdSimd rho_v, PhmdSimd T_v, int nmax,
-    PhmdSimd* __restrict__ F_out)
+    const TwoBodyKernel& kernel, Vec4d rho_v, Vec4d T_v, int nmax,
+    Vec4d* __restrict__ F_out)
 {
-#if defined(__AVX2__) && defined(GTOINT_HAVE_FMA) && defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
+#if defined(__AVX2__) && defined(GTOINT_HAVE_FMA)
     if (nmax <= 20 && kernel.terms.size() == 1) [[likely]] {
         const KernelTerm& term = kernel.terms[0];
         const double param = term.param;
         if (term.kind == KernelKind::yukawa && param > 0.0) {
-            const __m256d U_v = _mm256_div_pd(_mm256_set1_pd(0.25 * param * param), rho_v);
+            const __m256d rho_raw = to_m256d(rho_v);
+            const __m256d U_v = _mm256_div_pd(_mm256_set1_pd(0.25 * param * param), rho_raw);
             __m256d Y[24];
-            yukawa_core_integrals_simd4(T_v, U_v, nmax, Y);
+            yukawa_core_integrals_simd4(to_m256d(T_v), U_v, nmax, Y);
             if (term.coef == 1.0) {
-                for (int n = 0; n <= nmax; ++n) F_out[n] = Y[n + 1];
+                for (int n = 0; n <= nmax; ++n) F_out[n] = from_m256d(Y[n + 1]);
             } else {
                 const __m256d cv = _mm256_set1_pd(term.coef);
-                for (int n = 0; n <= nmax; ++n) F_out[n] = _mm256_mul_pd(cv, Y[n + 1]);
+                for (int n = 0; n <= nmax; ++n) F_out[n] = from_m256d(_mm256_mul_pd(cv, Y[n + 1]));
             }
             return;
         }
         if (term.kind == KernelKind::slater && param > 0.0) {
-            const __m256d U_v = _mm256_div_pd(_mm256_set1_pd(0.25 * param * param), rho_v);
+            const __m256d rho_raw = to_m256d(rho_v);
+            const __m256d U_v = _mm256_div_pd(_mm256_set1_pd(0.25 * param * param), rho_raw);
             __m256d Y[24];
-            yukawa_core_integrals_simd4(T_v, U_v, nmax, Y);
-            const __m256d scale = _mm256_div_pd(_mm256_set1_pd(0.5 * term.coef * param), rho_v);
+            yukawa_core_integrals_simd4(to_m256d(T_v), U_v, nmax, Y);
+            const __m256d scale = _mm256_div_pd(_mm256_set1_pd(0.5 * term.coef * param), rho_raw);
             for (int n = 0; n <= nmax; ++n) {
-                F_out[n] = _mm256_mul_pd(scale, _mm256_sub_pd(Y[n], Y[n + 1]));
+                F_out[n] = from_m256d(_mm256_mul_pd(scale, _mm256_sub_pd(Y[n], Y[n + 1])));
             }
             return;
         }
@@ -1065,30 +1061,17 @@ void kernel_core_integrals_phmd4(
         G_heap.resize(4 * stride);
         G_buf = G_heap.data();
     }
-#if defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
-    alignas(32) double T_l[4], rho_l[4];
-    _mm256_store_pd(T_l, T_v);
-    _mm256_store_pd(rho_l, rho_v);
-    for (int l = 0; l < 4; ++l) {
-        kernel_core_integrals(kernel, rho_l[l], T_l[l], nmax, G_buf + static_cast<std::size_t>(l) * stride);
-    }
-    for (int n = 0; n <= nmax; ++n) {
-        F_out[n] = _mm256_set_pd(G_buf[3 * stride + n], G_buf[2 * stride + n],
-                                 G_buf[1 * stride + n], G_buf[0 * stride + n]);
-    }
-#else
-    alignas(32) double T_lanes[kSimdW], rho_lanes[kSimdW];
-    T_v.copy_to(T_lanes, sx::element_aligned);
-    rho_v.copy_to(rho_lanes, sx::element_aligned);
-    for (int lane = 0; lane < kSimdW; ++lane) {
+    alignas(32) double T_lanes[4], rho_lanes[4];
+    T_v.store(T_lanes);
+    rho_v.store(rho_lanes);
+    for (int lane = 0; lane < 4; ++lane) {
         kernel_core_integrals(kernel, rho_lanes[lane], T_lanes[lane], nmax,
                               G_buf + static_cast<std::size_t>(lane) * stride);
     }
     for (int m = 0; m <= nmax; ++m) {
-        F_out[m] = make_simd4(G_buf[0 * stride + m], G_buf[1 * stride + m],
-                              G_buf[2 * stride + m], G_buf[3 * stride + m]);
+        F_out[m] = Vec4d::make(G_buf[0 * stride + m], G_buf[1 * stride + m],
+                               G_buf[2 * stride + m], G_buf[3 * stride + m]);
     }
-#endif
 }
 
 // ===========================================================================
@@ -1104,13 +1087,6 @@ struct Component {
     double correction;  // N(x, y, z) / N(l, 0, 0)
 };
 
-double odd_factorial(int n)  // (2n - 1)!!
-{
-    double f = 1.0;
-    for (int k = 2 * n - 1; k > 1; k -= 2) f *= k;
-    return f;
-}
-
 // The Cartesian functions of a shell in the standard order.
 const std::vector<Component>& shell_components(int l)
 {
@@ -1122,8 +1098,10 @@ const std::vector<Component>& shell_components(int l)
                     const int z = am - x - y;
                     t[static_cast<std::size_t>(am)].push_back(
                         {x, y, z,
-                         std::sqrt(odd_factorial(am) /
-                                   (odd_factorial(x) * odd_factorial(y) * odd_factorial(z)))});
+                         std::sqrt(odd_double_factorial_d(am) /
+                                   (odd_double_factorial_d(x) *
+                                    odd_double_factorial_d(y) *
+                                    odd_double_factorial_d(z)))});
                 }
             }
         }

@@ -12,7 +12,7 @@
 // Layout: boys_grid_cheb[ig][m][k] = coefficient of u^k
 //         where u = T/step - ig, T in [ig*step, (ig+1)*step).
 
-#include "md_eri_simd.hpp"
+#include "boys_eval.hpp"
 
 namespace gtoint::engine {
 

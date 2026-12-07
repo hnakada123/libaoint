@@ -31,6 +31,7 @@ static inline void eval_ket_simd_1010_coplanar(
     const PhmdSimdPairD& kp,
     const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ out_rep)
 {
     const PhmdSimd eta      = kp.zeta;
@@ -66,7 +67,7 @@ static inline void eval_ket_simd_1010_coplanar(
       const PhmdSimd PQz        = PAz - Qz;
       const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
       PhmdSimd F[3];
-      boys_func_maybe_lr_phmd(T, rho, 2, F);
+      boys_func_maybe_lr_phmd(T, rho, 2, F, core);
       const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
       PhmdSimd rF[3];
       rF[0] = F[0];
@@ -100,6 +101,7 @@ static inline void eval_ket_simd_1010_coplanar(
 static inline void eval_bra_simd_step_1010_coplanar(
     const PhmdSimdPairD& bp,
     double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ vh)
 {
     const PhmdSimd zeta       = bp.zeta;
@@ -113,7 +115,7 @@ static inline void eval_bra_simd_step_1010_coplanar(
     const PhmdSimd PQz        = PAz - Qz;
     const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
     PhmdSimd F[3];
-    boys_func_maybe_lr_phmd(T, rho, 2, F);
+    boys_func_maybe_lr_phmd(T, rho, 2, F, core);
     const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
     PhmdSimd rF[3];
     rF[0] = F[0];
@@ -164,7 +166,7 @@ void compute_eri_1010_ph_coplanar(
         eval_ket_simd_1010_coplanar(
             rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
                      : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, v_out);
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, ph.core, v_out);
       }
       static constexpr int kRepMap[5] = {0, 2, 4, 6, 8};
       hsum_phmd_to_scalar_add(v_out, 5, kRepMap, result_rotated);
@@ -199,7 +201,7 @@ void compute_eri_1010_ph_coplanar(
           eval_bra_simd_step_1010_coplanar(
               rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
                        : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, vh);
+              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh);
         }
         hsum_phmd_to_scalar_add(vh, 8, nullptr, h);
       }
@@ -216,7 +218,7 @@ void compute_eri_1010_ph_coplanar(
         const double PQz      = PAz - Qz;
         const double T        = rho * (PQxy2 + PQz*PQz);
         double F[3];
-        boys_func_maybe_lr(T, rho, 2, F);
+        boys_func_maybe_lr(T, rho, 2, F, ph.core);
         const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
         double rF[3];
         rF[0] = F[0];
@@ -268,6 +270,7 @@ static inline void eval_ket_simd_1100_coplanar(
     const PhmdSimdPairD& kp,
     const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ out_rep)
 {
     const PhmdSimd eta      = kp.zeta;
@@ -297,7 +300,7 @@ static inline void eval_ket_simd_1100_coplanar(
       const PhmdSimd PQz        = PAz - Qz;
       const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
       PhmdSimd F[3];
-      boys_func_maybe_lr_phmd(T, rho, 2, F);
+      boys_func_maybe_lr_phmd(T, rho, 2, F, core);
       const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
       PhmdSimd rF[3];
       rF[0] = F[0];
@@ -336,6 +339,7 @@ static inline void eval_ket_simd_1100_coplanar(
 static inline void eval_bra_simd_step_1100_coplanar(
     const PhmdSimdPairD& bp,
     double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ vh)
 {
     const PhmdSimd zeta       = bp.zeta;
@@ -350,7 +354,7 @@ static inline void eval_bra_simd_step_1100_coplanar(
     const PhmdSimd PQz        = PAz - Qz;
     const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
     PhmdSimd F[3];
-    boys_func_maybe_lr_phmd(T, rho, 2, F);
+    boys_func_maybe_lr_phmd(T, rho, 2, F, core);
     const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
     PhmdSimd rF[3];
     rF[0] = F[0];
@@ -406,7 +410,7 @@ void compute_eri_1100_ph_coplanar(
         eval_ket_simd_1100_coplanar(
             rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
                      : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, v_out);
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, ph.core, v_out);
       }
       static constexpr int kRepMap[5] = {0, 2, 4, 6, 8};
       hsum_phmd_to_scalar_add(v_out, 5, kRepMap, result_rotated);
@@ -434,7 +438,7 @@ void compute_eri_1100_ph_coplanar(
           eval_bra_simd_step_1100_coplanar(
               rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
                        : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, vh);
+              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh);
         }
         hsum_phmd_to_scalar_add(vh, 10, nullptr, h);
       }
@@ -452,7 +456,7 @@ void compute_eri_1100_ph_coplanar(
         const double PQz      = PAz - Qz;
         const double T        = rho * (PQxy2 + PQz*PQz);
         double F[3];
-        boys_func_maybe_lr(T, rho, 2, F);
+        boys_func_maybe_lr(T, rho, 2, F, ph.core);
         const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
         double rF[3];
         rF[0] = F[0];
@@ -508,6 +512,7 @@ static inline void eval_ket_simd_2000_coplanar(
     const PhmdSimdPairD& kp,
     const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ out_rep)
 {
     const PhmdSimd eta      = kp.zeta;
@@ -536,7 +541,7 @@ static inline void eval_ket_simd_2000_coplanar(
       const PhmdSimd PQz        = PAz - Qz;
       const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
       PhmdSimd F[3];
-      boys_func_maybe_lr_phmd(T, rho, 2, F);
+      boys_func_maybe_lr_phmd(T, rho, 2, F, core);
       const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
       PhmdSimd rF[3];
       rF[0] = F[0];
@@ -572,6 +577,7 @@ static inline void eval_ket_simd_2000_coplanar(
 static inline void eval_bra_simd_step_2000_coplanar(
     const PhmdSimdPairD& bp,
     double eta, double Qz, double PQxy2, double ket_pf, double rij,
+    const PhmdCoreParams& core,
     PhmdSimd* __restrict__ vh)
 {
     const PhmdSimd zeta       = bp.zeta;
@@ -585,7 +591,7 @@ static inline void eval_bra_simd_step_2000_coplanar(
     const PhmdSimd PQz        = PAz - Qz;
     const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
     PhmdSimd F[3];
-    boys_func_maybe_lr_phmd(T, rho, 2, F);
+    boys_func_maybe_lr_phmd(T, rho, 2, F, core);
     const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
     PhmdSimd rF[3];
     rF[0] = F[0];
@@ -638,7 +644,7 @@ void compute_eri_2000_ph_coplanar(
         eval_ket_simd_2000_coplanar(
             rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
                      : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, v_out);
+            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, ph.core, v_out);
       }
       static constexpr int kRepMap[4] = {0, 2, 3, 5};
       hsum_phmd_to_scalar_add(v_out, 4, kRepMap, result_rotated);
@@ -666,7 +672,7 @@ void compute_eri_2000_ph_coplanar(
           eval_bra_simd_step_2000_coplanar(
               rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
                        : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, vh);
+              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh);
         }
         hsum_phmd_to_scalar_add(vh, 8, nullptr, h);
       }
@@ -683,7 +689,7 @@ void compute_eri_2000_ph_coplanar(
         const double PQz      = PAz - Qz;
         const double T        = rho * (PQxy2 + PQz*PQz);
         double F[3];
-        boys_func_maybe_lr(T, rho, 2, F);
+        boys_func_maybe_lr(T, rho, 2, F, ph.core);
         const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
         double rF[3];
         rF[0] = F[0];

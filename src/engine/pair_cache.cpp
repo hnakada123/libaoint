@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#include "pair_cache.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+namespace gtoint::engine {
+
+void build_phmd_pool(
+    const md_eri::Shell& s1, const md_eri::Shell& s2,
+    const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
+    double precision,
+    std::vector<PrimPairD>& pool)
+{
+    const bool joint = (alt_s1 != nullptr && alt_s2 != nullptr);
+    const double dx = s1.center[0] - s2.center[0];
+    const double dy = s1.center[1] - s2.center[1];
+    const double dz = s1.center[2] - s2.center[2];
+    const double ab2 = dx * dx + dy * dy + dz * dz;
+    pool.reserve(s1.primitives.size() * s2.primitives.size());
+    if (ab2 == 0.0) {
+        for (std::size_t p = 0; p < s1.primitives.size(); ++p) {
+            const auto& pa = s1.primitives[p];
+            const double ca = std::abs(pa.coefficient);
+            const double ca_alt = joint ? std::abs(alt_s1->primitives[p].coefficient) : 0.0;
+            for (std::size_t q = 0; q < s2.primitives.size(); ++q) {
+                const auto& pb = s2.primitives[q];
+                const double cb = std::abs(pb.coefficient);
+                const double size =
+                    joint ? std::max(ca * cb, ca_alt * std::abs(alt_s2->primitives[q].coefficient))
+                          : (ca * cb);
+                if (size < precision) continue;
+                const double zeta = pa.exponent + pb.exponent;
+                const double inv_zeta = 1.0 / zeta;
+                const double scale = pa.coefficient * pb.coefficient;
+                PrimPairD pp{};
+                pp.zeta = zeta;
+                pp.exi = pa.exponent;
+                pp.exj = pb.exponent;
+                pp.scale = scale;
+                pp.norm_ab_base = 1.0;
+                pp.inv_zeta = inv_zeta;
+                pp.exj_over_zeta = pp.exj * inv_zeta;
+                pp.scale_norm_over_zeta = scale * inv_zeta;
+                pool.push_back(pp);
+            }
+        }
+        return;
+    }
+    for (std::size_t p = 0; p < s1.primitives.size(); ++p) {
+        const auto& pa = s1.primitives[p];
+        const double ca = std::abs(pa.coefficient);
+        const double ca_alt = joint ? std::abs(alt_s1->primitives[p].coefficient) : 0.0;
+        for (std::size_t q = 0; q < s2.primitives.size(); ++q) {
+            const auto& pb = s2.primitives[q];
+            const double zeta = pa.exponent + pb.exponent;
+            const double inv_zeta = 1.0 / zeta;
+            const double ea = pa.exponent * pb.exponent * inv_zeta * ab2;
+            const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
+            const double cb = std::abs(pb.coefficient);
+            const double size =
+                (joint ? std::max(ca * cb, ca_alt * std::abs(alt_s2->primitives[q].coefficient))
+                       : (ca * cb)) * exp_ab;
+            if (size < precision) continue;
+            PrimPairD pp{};
+            pp.zeta = zeta;
+            pp.exi = pa.exponent;
+            pp.exj = pb.exponent;
+            pp.scale = pa.coefficient * pb.coefficient * exp_ab;
+            pp.norm_ab_base = 1.0;
+            pp.inv_zeta = inv_zeta;
+            pp.exj_over_zeta = pp.exj * inv_zeta;
+            pp.scale_norm_over_zeta = pp.scale * inv_zeta;
+            pool.push_back(pp);
+        }
+    }
+}
+
+void append_rys_primitive_pair_pool(
+    const md_eri::Shell& s1,
+    const md_eri::Shell& s2,
+    double precision,
+    std::vector<rys::PrimitivePairContraction>& pool)
+{
+    const double dx = s1.center[0] - s2.center[0];
+    const double dy = s1.center[1] - s2.center[1];
+    const double dz = s1.center[2] - s2.center[2];
+    const double ab2 = dx * dx + dy * dy + dz * dz;
+    pool.reserve(pool.size() + s1.primitives.size() * s2.primitives.size());
+    if (ab2 == 0.0) {
+        for (const auto& pa : s1.primitives) {
+            const double ca = pa.coefficient;
+            for (const auto& pb : s2.primitives) {
+                const double cb = pb.coefficient;
+                if (std::abs(ca * cb) < precision) continue;
+                rys::PrimitivePairContraction work{};
+                work.coef = ca * cb;
+                work.ex1 = pa.exponent;
+                work.ex2 = pb.exponent;
+                work.pair.zeta = pa.exponent + pb.exponent;
+                work.pair.exp_scale = 1.0;
+                for (int k = 0; k < 3; ++k) {
+                    work.pair.center[k] = s1.center[k];
+                    work.pair.shift[k] = 0.0;
+                }
+                pool.push_back(work);
+            }
+        }
+        return;
+    }
+    for (const auto& pa : s1.primitives) {
+        const double ca = pa.coefficient;
+        for (const auto& pb : s2.primitives) {
+            const double zeta = pa.exponent + pb.exponent;
+            const double inv_zeta = 1.0 / zeta;
+            const double ea = pa.exponent * pb.exponent * ab2 * inv_zeta;
+            const double cb = pb.coefficient;
+            const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
+            if (std::abs(ca * cb) * exp_ab < precision) continue;
+
+            rys::PrimitivePairContraction work{};
+            work.coef = ca * cb;
+            work.ex1 = pa.exponent;
+            work.ex2 = pb.exponent;
+            work.pair.zeta = zeta;
+            work.pair.exp_scale = exp_ab;
+            for (int k = 0; k < 3; ++k) {
+                work.pair.center[k] =
+                    (pa.exponent * s1.center[k] + pb.exponent * s2.center[k]) * inv_zeta;
+                work.pair.shift[k] = work.pair.center[k] - s1.center[k];
+            }
+            pool.push_back(work);
+        }
+    }
+}
+
+PrimitivePairCache<PrimPairD>& phmd_pool_cache()
+{
+    static thread_local PrimitivePairCache<PrimPairD> cache;
+    return cache;
+}
+
+std::span<const PrimPairD> phmd_pool(
+    const md_eri::Shell& s1, const md_eri::Shell& s2,
+    const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
+    double precision)
+{
+    return phmd_pool_cache().get(s1, s2, alt_s1, alt_s2, precision,
+                                 [&](std::vector<PrimPairD>& pool) {
+                                     build_phmd_pool(s1, s2, alt_s1, alt_s2, precision, pool);
+                                 });
+}
+
+PrimitivePairCache<RysPairWork>& rys_pool_cache()
+{
+    static thread_local PrimitivePairCache<RysPairWork> cache;
+    return cache;
+}
+
+std::span<const RysPairWork> rys_pool(
+    const md_eri::Shell& s1, const md_eri::Shell& s2,
+    double precision)
+{
+    return rys_pool_cache().get(s1, s2, nullptr, nullptr, precision,
+                                [&](std::vector<RysPairWork>& pool) {
+                                    append_rys_primitive_pair_pool(s1, s2, precision, pool);
+                                });
+}
+
+void clear_thread_pair_caches() noexcept
+{
+    phmd_pool_cache().clear();
+    rys_pool_cache().clear();
+}
+
+}  // namespace gtoint::engine

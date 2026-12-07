@@ -1464,6 +1464,7 @@ def _emit_tn_uv_hybrid_helpers(W, sfx: str, plan, uv_plan):
     else:
         W("    double rij, double ikx, double ikz, double klx, double klz,")
         W("    double PQy_s, double PQy2_s,")
+    W("    const PhmdCoreParams& core,")
     W("    PhmdSimd* __restrict__ vw)")
     W("{")
     if not coplanar:
@@ -1506,7 +1507,7 @@ def _emit_tn_uv_hybrid_helpers(W, sfx: str, plan, uv_plan):
     W("      const PhmdSimd PQz        = PAz - Qz;")
     W("      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);")
     W(f"      PhmdSimd F[{L_total + 1}];")
-    W(f"      boys_func_maybe_lr_phmd(T, rho, {L_total}, F);")
+    W(f"      boys_func_maybe_lr_phmd(T, rho, {L_total}, F, core);")
     W("      const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;")
     if max_m >= 1:
         W(f"      PhmdSimd rF[{max_m + 1}];")
@@ -1675,7 +1676,7 @@ def _emit_bra_simd_body_single(W, plan, use_estrin: bool = False, indent: str = 
     W(f"{indent}const PhmdSimd PQz        = PAz - Qz;")
     W(f"{indent}const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);")
     W(f"{indent}PhmdSimd F[{L_total + 1}];")
-    W(f"{indent}boys_func_maybe_lr_phmd(T, rho, {L_total}, F);")
+    W(f"{indent}boys_func_maybe_lr_phmd(T, rho, {L_total}, F, core);")
     W(f"{indent}const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;")
     if use_estrin:
         emit_estrin_rf(W, indent, max_m, "PhmdSimd")
@@ -1839,6 +1840,7 @@ def gen_kernel_ph(la: int, lb: int, lc: int, ld: int, coplanar: bool = False) ->
         W("    double rij, double ikx, double ikz, double klx, double klz,")
         if not coplanar:
             W("    double PQy_s, double PQy2_s,")
+        W("    const PhmdCoreParams& core,")
         W("    PhmdSimd* __restrict__ out_rep)")
         W("{")
         if not coplanar:
@@ -1884,7 +1886,7 @@ def gen_kernel_ph(la: int, lb: int, lc: int, ld: int, coplanar: bool = False) ->
         W("      const PhmdSimd PQz        = PAz - Qz;")
         W("      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);")
         W(f"      PhmdSimd F[{L_total + 1}];")
-        W(f"      boys_func_maybe_lr_phmd(T, rho, {L_total}, F);")
+        W(f"      boys_func_maybe_lr_phmd(T, rho, {L_total}, F, core);")
         W("      const PhmdSimd pf         = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;")
         if max_m >= 1:
             W(f"      PhmdSimd rF[{max_m + 1}];")
@@ -1928,6 +1930,7 @@ def gen_kernel_ph(la: int, lb: int, lc: int, ld: int, coplanar: bool = False) ->
     W(f"{bra_qual} void eval_bra_simd_step_{sfx}(")
     W("    const PhmdSimdPairD& bp,")
     W("    double eta, double Qz, double PQxy2, double ket_pf, double rij,")
+    W("    const PhmdCoreParams& core,")
     W("    PhmdSimd* __restrict__ vh)")
     W("{")
     _emit_bra_simd_body_single(W, plan, use_estrin=use_estrin, indent="    ")
@@ -1963,9 +1966,9 @@ def gen_kernel_ph(la: int, lb: int, lc: int, ld: int, coplanar: bool = False) ->
         W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)")
         W("                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),")
         if coplanar:
-            W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, v_out);")
+            W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, ph.core, v_out);")
         else:
-            W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, v_out);")
+            W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out);")
         W("      }")
         if active_reps == list(range(n_reps)):
             W(f"      hsum_phmd_to_scalar_add(v_out, {n_reps}, nullptr, result_rotated);")
@@ -1985,9 +1988,9 @@ def gen_kernel_ph(la: int, lb: int, lc: int, ld: int, coplanar: bool = False) ->
         W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)")
         W("                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),")
         if coplanar:
-            W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, vw);")
+            W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, ph.core, vw);")
         else:
-            W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, vw);")
+            W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, vw);")
         W("      }")
         W(f"      double* __restrict__ w_tot = tn_scr.w_tot_zero({n_e});")
         W(f"      hsum_phmd_to_scalar_add(vw, {n_e}, nullptr, w_tot);")
@@ -2037,7 +2040,7 @@ def gen_kernel_ph(la: int, lb: int, lc: int, ld: int, coplanar: bool = False) ->
     W(f"          eval_bra_simd_step_{sfx}(")
     W("              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)")
     W("                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),")
-    W("              eta, Qz, PQxy2, ket_pf, rij, vh);")
+    W("              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh);")
     W("        }")
     W(f"        hsum_phmd_to_scalar_add(vh, {n_acc}, nullptr, h);")
     W("      }")
@@ -2056,7 +2059,7 @@ def gen_kernel_ph(la: int, lb: int, lc: int, ld: int, coplanar: bool = False) ->
     W("        const double PQz      = PAz - Qz;")
     W("        const double T        = rho * (PQxy2 + PQz*PQz);")
     W(f"        double F[{L_total + 1}];")
-    W(f"        boys_func_maybe_lr(T, rho, {L_total}, F);")
+    W(f"        boys_func_maybe_lr(T, rho, {L_total}, F, ph.core);")
     W("        const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;")
     if use_estrin:
         emit_estrin_rf(W, "        ", max_m, "double")
@@ -2349,6 +2352,7 @@ def gen_kernel_ph_pair_batched(
         W("    double rij, double ikx, double ikz, double klx, double klz,")
         if not coplanar:
             W("    double PQy_s, double PQy2_s,")
+        W("    const PhmdCoreParams& core,")
         W("    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)")
         W("{")
         if not coplanar:
@@ -2399,7 +2403,7 @@ def gen_kernel_ph_pair_batched(
         W("      const PhmdSimd PQz        = PAz - Qz;")
         W("      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);")
         W(f"      PhmdSimd F[{L_total_max + 1}];")
-        W(f"      boys_func_maybe_lr_phmd(T, rho, {L_total_max}, F);")
+        W(f"      boys_func_maybe_lr_phmd(T, rho, {L_total_max}, F, core);")
         if shift_on_bra:
             W("      const PhmdSimd pf_1 = (ket_pf * bra_prims_1[ibra].scale_norm_over_zeta) * inv_sqrtze;")
             W("      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;")
@@ -2459,6 +2463,7 @@ def gen_kernel_ph_pair_batched(
     else:
         W("    const PhmdSimdPairD& bp,")
         W("    double eta, double Qz, double PQxy2, double ket_pf_1, double ket_pf_2, double rij,")
+    W("    const PhmdCoreParams& core,")
     W("    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)")
     W("{")
     W("    const PhmdSimd zeta       = bp.zeta;")
@@ -2473,7 +2478,7 @@ def gen_kernel_ph_pair_batched(
     W("    const PhmdSimd PQz        = PAz - Qz;")
     W("    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);")
     W(f"    PhmdSimd F[{L_total_max + 1}];")
-    W(f"    boys_func_maybe_lr_phmd(T, rho, {L_total_max}, F);")
+    W(f"    boys_func_maybe_lr_phmd(T, rho, {L_total_max}, F, core);")
     if shift_on_bra:
         W("    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;")
         W("    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;")
@@ -2566,14 +2571,14 @@ def gen_kernel_ph_pair_batched(
             W(f"        eval_ket_simd_pair_{psfx}(")
             W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)")
             W("                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),")
-            W(f"            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, {pqy_args}v_out1, v_out2);")
+            W(f"            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, {pqy_args}ph.core, v_out1, v_out2);")
         else:
             W(f"        eval_ket_simd_pair_{psfx}(")
             W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_1 + iket)")
             W("                     : load_prim_pair_d_phmd_tail(ket_prims_1 + iket, rem),")
             W("            rem >= 4 ? load_scale_norm_phmd4(ket_prims_2 + iket)")
             W("                     : load_scale_norm_phmd_tail(ket_prims_2 + iket, rem),")
-            W(f"            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, {pqy_args}v_out1, v_out2);")
+            W(f"            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, {pqy_args}ph.core, v_out1, v_out2);")
         W("      }")
         if active_reps_1 == list(range(n_reps_1)):
             W(f"      hsum_phmd_to_scalar_add(v_out1, {n_reps_1}, nullptr, result_rotated_1);")
@@ -2642,12 +2647,12 @@ def gen_kernel_ph_pair_batched(
         W("                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),")
         W("              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)")
         W("                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),")
-        W("              eta, Qz, PQxy2, ket_pf, rij, vh1, vh2);")
+        W("              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);")
     else:
         W(f"          eval_bra_simd_pair_{psfx}(")
         W("              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)")
         W("                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),")
-        W("              eta, Qz, PQxy2, ket_pf_1, ket_pf_2, rij, vh1, vh2);")
+        W("              eta, Qz, PQxy2, ket_pf_1, ket_pf_2, rij, ph.core, vh1, vh2);")
     W("        }")
     W(f"        hsum_phmd_to_scalar_add(vh1, {n_acc1}, nullptr, h1);")
     W(f"        hsum_phmd_to_scalar_add(vh2, {n_acc2}, nullptr, h2);")
@@ -2667,7 +2672,7 @@ def gen_kernel_ph_pair_batched(
     W("        const double PQz      = PAz - Qz;")
     W("        const double T        = rho * (PQxy2 + PQz*PQz);")
     W(f"        double F[{L_total_max + 1}];")
-    W(f"        boys_func_maybe_lr(T, rho, {L_total_max}, F);")
+    W(f"        boys_func_maybe_lr(T, rho, {L_total_max}, F, ph.core);")
     if shift_on_bra:
         W("        const double pf_1 = ket_pf * bra_prims_1[ibra].scale_norm_over_zeta * inv_sqrtze;")
         W("        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;")
@@ -2852,6 +2857,7 @@ def gen_kernel_ph_split_driver(plan, s2_plan, nblocks: int, uv_plan) -> str:
     W(f"static void eval_bra_simd_step_{tag}_split(")
     W("    const PhmdSimdPairD& bp,")
     W("    double eta, double Qz, double PQxy2, double ket_pf, double rij,")
+    W("    const PhmdCoreParams& core,")
     W("    PhmdSimd* __restrict__ vh)")
     W("{")
     _emit_bra_simd_body_single(W, plan, use_estrin=False, indent="    ")
@@ -2886,7 +2892,7 @@ def gen_kernel_ph_split_driver(plan, s2_plan, nblocks: int, uv_plan) -> str:
         W(f"        eval_ket4_uv_{tag}_split(")
         W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)")
         W("                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),")
-        W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, vw);")
+        W("            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, vw);")
         W("      }")
         W(f"      double* __restrict__ w_tot = tn_scr.w_tot_zero({n_e});")
         W(f"      hsum_phmd_to_scalar_add(vw, {n_e}, nullptr, w_tot);")
@@ -2928,7 +2934,7 @@ def gen_kernel_ph_split_driver(plan, s2_plan, nblocks: int, uv_plan) -> str:
     W(f"          eval_bra_simd_step_{tag}_split(")
     W("              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)")
     W("                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),")
-    W("              eta, Qz, PQxy2, ket_pf, rij, vh);")
+    W("              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh);")
     W("        }")
     W(f"        hsum_phmd_to_scalar_add(vh, {n_acc}, nullptr, h);")
     W("      }")
@@ -2947,7 +2953,7 @@ def gen_kernel_ph_split_driver(plan, s2_plan, nblocks: int, uv_plan) -> str:
     W("        const double PQz      = PAz - Qz;")
     W("        const double T        = rho * (PQxy2 + PQz*PQz);")
     W(f"        double F[{L_total + 1}];")
-    W(f"        boys_func_maybe_lr(T, rho, {L_total}, F);")
+    W(f"        boys_func_maybe_lr(T, rho, {L_total}, F, ph.core);")
     W("        const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;")
     if max_m >= 1:
         W(f"        double rF[{max_m + 1}];")

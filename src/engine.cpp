@@ -17,6 +17,7 @@
 
 #include "gtoint/engine.h"
 
+#include "engine/axis_transform.hpp"
 #include "engine/eri_quartet.hpp"
 #include "engine/md_eri.hpp"
 #include "engine/one_electron.hpp"
@@ -252,52 +253,6 @@ void make_unit_shell(const std::array<double, 3>& center, km::Shell& out)
 //   solid harmonics  : out[m] = sum_k C[m][k] / corr[k] * in[k], the rows in
 //                      the order m = -l, ..., l or (Gaussian) 0, 1, -1, ...
 //   s, p Cartesian   : identity
-struct SparseEntry {
-    int out;
-    int in;
-    double coef;
-};
-
-struct AxisOp {
-    bool identity = true;
-    const SparseEntry* entries = nullptr;
-    std::size_t nentries = 0;
-    int n_in = 1;
-    int n_out = 1;
-};
-
-struct AxisTables {
-    std::vector<SparseEntry> cart;
-    std::vector<SparseEntry> pure;           // m = -l, ..., l
-    std::vector<SparseEntry> pure_gaussian;  // m = 0, 1, -1, ..., l, -l
-};
-
-const AxisTables& axis_tables(int l)
-{
-    constexpr int kMaxTableL = engine::kGeneralMaxL;
-    static std::array<AxisTables, kMaxTableL + 1> tables;
-    static std::array<std::once_flag, kMaxTableL + 1> once;
-    std::call_once(once[static_cast<std::size_t>(l)], [l] {
-        auto& t = tables[static_cast<std::size_t>(l)];
-        const int nc = static_cast<int>(ncart(l));
-        const double* corr = engine::cartesian_component_corrections(l);
-        for (int c = 0; c < nc; ++c) t.cart.push_back({c, c, 1.0 / corr[c]});
-        const auto& C = detail::cart2pure(l);
-        const int np = 2 * l + 1;
-        for (int row = 0; row < np; ++row) {
-            const int m = row - l;
-            const int gaussian_row = m == 0 ? 0 : (m > 0 ? 2 * m - 1 : -2 * m);
-            for (int c = 0; c < nc; ++c) {
-                const double v = C[static_cast<std::size_t>(row * nc + c)];
-                if (v == 0.0) continue;
-                t.pure.push_back({row, c, v / corr[c]});
-                t.pure_gaussian.push_back({gaussian_row, c, v / corr[c]});
-            }
-        }
-    });
-    return tables[static_cast<std::size_t>(l)];
-}
-
 // How Engine presents the functions of a shell.
 struct ShellConvention {
     bool uniform_cartesian = false;  // CartesianShellNormalization::uniform
@@ -316,87 +271,6 @@ engine::ShellAxisMode to_shell_axis_mode(int l, bool pure, const ShellConvention
                : engine::ShellAxisMode::uniform_cartesian;
 }
 
-AxisOp make_axis_op(int l, bool pure, const ShellConvention& convention)
-{
-    AxisOp op;
-    op.n_in = static_cast<int>(ncart(l));
-    op.n_out = op.n_in;
-    if (pure && l >= 1) {
-        const auto& tables = axis_tables(l);
-        const auto& e = convention.gaussian_order ? tables.pure_gaussian : tables.pure;
-        op.identity = false;
-        op.entries = e.data();
-        op.nentries = e.size();
-        op.n_out = 2 * l + 1;
-    } else if (l >= 2 && !convention.uniform_cartesian) {
-        const auto& e = axis_tables(l).cart;
-        op.identity = false;
-        op.entries = e.data();
-        op.nentries = e.size();
-    }
-    return op;
-}
-
-// dst[o, j, i] = sum_{(j, k, c)} c * src[o, k, i]
-void apply_axis(const double* __restrict__ src, double* __restrict__ dst, int outer,
-                int inner, const AxisOp& op)
-{
-    const std::size_t in_block = static_cast<std::size_t>(op.n_in) * inner;
-    const std::size_t out_block = static_cast<std::size_t>(op.n_out) * inner;
-    for (int o = 0; o < outer; ++o) {
-        const double* s = src + static_cast<std::size_t>(o) * in_block;
-        double* d = dst + static_cast<std::size_t>(o) * out_block;
-        std::fill(d, d + out_block, 0.0);
-        for (std::size_t e = 0; e < op.nentries; ++e) {
-            const SparseEntry& en = op.entries[e];
-            const double c = en.coef;
-            const double* sr = s + static_cast<std::size_t>(en.in) * inner;
-            double* dr = d + static_cast<std::size_t>(en.out) * inner;
-            for (int i = 0; i < inner; ++i) dr[i] += c * sr[i];
-        }
-    }
-}
-
-// Convert one engine Cartesian shell set into the output convention.
-void convert_shellset(const std::array<AxisOp, 4>& ops, const double* src,
-                      double* dst, double prescale, std::vector<double>& tmp_a,
-                      std::vector<double>& tmp_b)
-{
-    std::array<int, 4> dims{ops[0].n_in, ops[1].n_in, ops[2].n_in, ops[3].n_in};
-    int nops = 0;
-    for (const auto& op : ops) nops += op.identity ? 0 : 1;
-    const double* cur = src;
-    int done = 0;
-    for (int axis = 0; axis < 4; ++axis) {
-        const AxisOp& op = ops[static_cast<std::size_t>(axis)];
-        if (op.identity) continue;
-        ++done;
-        int outer = 1, inner = 1;
-        for (int a = 0; a < axis; ++a) outer *= dims[static_cast<std::size_t>(a)];
-        for (int a = axis + 1; a < 4; ++a) inner *= dims[static_cast<std::size_t>(a)];
-        double* target = dst;
-        if (done < nops) {
-            auto& buf = (cur == tmp_a.data()) ? tmp_b : tmp_a;
-            buf.resize(static_cast<std::size_t>(outer) * op.n_out * inner);
-            target = buf.data();
-        }
-        apply_axis(cur, target, outer, inner, op);
-        dims[static_cast<std::size_t>(axis)] = op.n_out;
-        cur = target;
-    }
-    const std::size_t n_out_total =
-        static_cast<std::size_t>(dims[0]) * dims[1] * dims[2] * dims[3];
-    if (nops == 0) {
-        if (prescale == 1.0) {
-            std::copy(src, src + n_out_total, dst);
-        } else {
-            for (std::size_t i = 0; i < n_out_total; ++i) dst[i] = prescale * src[i];
-        }
-    } else if (prescale != 1.0) {
-        for (std::size_t i = 0; i < n_out_total; ++i) dst[i] *= prescale;
-    }
-}
-
 // Fast arena-backed per-thread cache for ScreeningMethod::Original shell-pair
 // estimates when K1 * K2 >= 4 and AB2 > 0.
 class OriginalPairScrCache {
@@ -413,9 +287,13 @@ public:
 
     void insert(const Shell& s1, const Shell& s2, std::uint64_t key, double best)
     {
+        const std::size_t need_prims = s1.alpha.size() + s2.alpha.size();
+        if (need_prims > kMaxArenaPrims) return;
         if (entries_.size() >= kMaxEntries ||
-            prim_arena_.size() + s1.alpha.size() + s2.alpha.size() > kMaxArenaPrims) {
-            return;
+            prim_arena_.size() + need_prims > kMaxArenaPrims) {
+            slots_.fill(Slot{});
+            entries_.clear();
+            prim_arena_.clear();
         }
         if (prim_arena_.empty()) prim_arena_.reserve(kMaxArenaPrims);
         Entry e{};
@@ -647,6 +525,20 @@ public:
         return 0;
     }
 
+    bool needs_reset() const noexcept
+    {
+        return records_.size() + 8 >= kMaxShells ||
+               prim_data_.size() + 1024 >= kMaxArenaDoubles;
+    }
+
+    void clear() noexcept
+    {
+        memo_.fill(Memo{});
+        table_.fill(0);
+        records_.clear();
+        prim_data_.clear();
+    }
+
 private:
     static constexpr std::size_t kTableSlots = 65536;
     static constexpr std::size_t kMaxShells = 32768;
@@ -728,6 +620,8 @@ struct UidPairScrCache {
             static_cast<std::size_t>((puid * 11400714819323198485ULL) >> 50);
         slots_[idx] = {puid, best};
     }
+
+    void clear() noexcept { slots_.fill(Slot{}); }
 };
 
 struct ThreadScratch {
@@ -737,10 +631,20 @@ struct ThreadScratch {
     std::vector<engine::PointCharge> charges;
     std::vector<double> cart;
     std::vector<double> cart_erf;
-    std::vector<double> tmp_a;
-    std::vector<double> tmp_b;
     engine::TwoBodyKernel kernel;
     OriginalPairScrCache scr_cache;
+
+    void maybe_reset_uid_caches() noexcept
+    {
+        if (!uid_reg.needs_reset()) [[likely]] return;
+        uid_reg.clear();
+        uid_scr_cache.clear();
+        for (auto& sh : shells) {
+            sh.uid = 0;
+            sh.uid_shift_depth = 0;
+        }
+        engine::clear_thread_pair_caches();
+    }
 };
 
 ThreadScratch& thread_scratch()
@@ -1199,11 +1103,13 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     check_params(true);
 
     ThreadScratch& scr = thread_scratch();
+    scr.maybe_reset_uid_caches();
     const ShellConvention convention{
         cartesian_normalization_ == CartesianShellNormalization::uniform,
         solid_harmonics_ordering_ != SHGShellOrdering_Standard};
     const std::array<const Shell*, 2> in{&s1, &s2};
-    std::array<AxisOp, 4> ops{};
+    std::array<int, 2> l_pair{};
+    std::array<engine::ShellAxisMode, 2> axis_modes{};
     std::size_t out_size = 1;
     std::size_t cart_size = 1;
     for (std::size_t p = 0; p < 2; ++p) {
@@ -1221,9 +1127,10 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
                     "exponents (the unit shell is not one)");
             }
         }
-        ops[p] = make_axis_op(l, s.contr[0].pure, convention);
-        out_size *= static_cast<std::size_t>(ops[p].n_out);
-        cart_size *= static_cast<std::size_t>(ops[p].n_in);
+        l_pair[p] = l;
+        axis_modes[p] = to_shell_axis_mode(l, s.contr[0].pure, convention);
+        out_size *= static_cast<std::size_t>(engine::axis_output_dim(l, axis_modes[p]));
+        cart_size *= static_cast<std::size_t>(engine::ncart(l));
     }
 
     // the engine's operator and its parameters
@@ -1293,8 +1200,9 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         for (unsigned t = 0; t < nsets; ++t) {
             double* dst = storage_.data() + static_cast<std::size_t>(t) * out_size;
             targets_[t] = dst;
-            convert_shellset(ops, scr.cart.data() + static_cast<std::size_t>(t) * cart_size,
-                             dst, prescale_, scr.tmp_a, scr.tmp_b);
+            engine::transform_uniform_cart_pair_to_modes(
+                l_pair[0], l_pair[1], axis_modes[0], axis_modes[1], prescale_,
+                scr.cart.data() + static_cast<std::size_t>(t) * cart_size, dst);
         }
         return targets_;
     }
@@ -1307,9 +1215,9 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     storage_.resize((1 + ncart_sets) * out_size);
     std::fill(storage_.begin(), storage_.begin() + static_cast<std::ptrdiff_t>(out_size), 0.0);
     for (std::size_t k = 0; k < ncart_sets; ++k) {
-        convert_shellset(ops, scr.cart.data() + k * cart_size,
-                         storage_.data() + (1 + k) * out_size, prescale_, scr.tmp_a,
-                         scr.tmp_b);
+        engine::transform_uniform_cart_pair_to_modes(
+            l_pair[0], l_pair[1], axis_modes[0], axis_modes[1], prescale_,
+            scr.cart.data() + k * cart_size, storage_.data() + (1 + k) * out_size);
     }
     const double* const zero = storage_.data();
     auto engine_set = [&](std::size_t k) -> const double* {
@@ -1396,6 +1304,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     }
 
     ThreadScratch& scr = thread_scratch();
+    scr.maybe_reset_uid_caches();
     const ShellConvention convention{
         cartesian_normalization_ == CartesianShellNormalization::uniform,
         solid_harmonics_ordering_ != SHGShellOrdering_Standard};
@@ -1513,114 +1422,6 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         out_size *= static_cast<std::size_t>(engine::axis_output_dim(l, axis_modes[p]));
     }
 
-    // Translational invariance (as in libint2): the derivatives with respect
-    // to one centre follow from the others, d/dD = -(d/dA + d/dB + d/dC).
-    // Opportunity-cost centre selector chooses which active centre to omit:
-    // minimizes 1-pass Direct Rys VRR volume when active, and breaks max-l
-    // ties by partner angular momentum and side contraction depth.
-    int dropped = -1;
-    if (deriv_order_ >= 1 && ncenter >= 2) {
-        const std::array<int, 4> bl{
-            scr.shells[0].l, scr.shells[1].l, scr.shells[2].l, scr.shells[3].l};
-        const std::array<int, 4> np{
-            static_cast<int>(scr.shells[0].primitives.size()),
-            static_cast<int>(scr.shells[1].primitives.size()),
-            static_cast<int>(scr.shells[2].primitives.size()),
-            static_cast<int>(scr.shells[3].primitives.size())};
-        const int k_ab = np[0] * np[1];
-        const int k_cd = np[2] * np[3];
-        const int k4 = k_ab * k_cd;
-        const int lsum = bl[0] + bl[1] + bl[2] + bl[3];
-
-        int max_act_l = -1;
-        int n_max_ties = 0;
-        int first_max_pos = -1;
-        for (int pos = 0; pos < 4; ++pos) {
-            if ((center_mask & (1u << pos)) == 0) continue;
-            if (bl[pos] > max_act_l) {
-                max_act_l = bl[pos];
-                n_max_ties = 1;
-                first_max_pos = pos;
-            } else if (bl[pos] == max_act_l) {
-                ++n_max_ties;
-            }
-        }
-
-        const bool coulomb_auto =
-            is_coulomb_family(oper_) && (rys_mode_ != RysMode::hrr);
-        const int ltot_phmd_max = (std::min(max_l_, engine::kEngineMaxL) <= 2) ? 9 : 8;
-        unsigned f_or_higher_mask = 0;
-        for (int pos = 0; pos < 4; ++pos) {
-            if ((center_mask & (1u << pos)) != 0 && bl[pos] >= 3) {
-                f_or_higher_mask |= (1u << pos);
-            }
-        }
-        const bool direct_rys_1pass =
-            coulomb_auto && ncenter == 4 &&
-            ((deriv_order_ == 1 && k4 <= 16 &&
-              (max_act_l >= 4 || (max_act_l == 3 && lsum >= 7))) ||
-             (deriv_order_ == 2 && k4 <= 64 &&
-              (max_act_l >= 4 || lsum + 2 > ltot_phmd_max)));
-
-        if (direct_rys_1pass) {
-            const int d_shift = deriv_order_;
-            const int a0 = (bl[0] <= bl[1]) ? 0 : 1, a1 = 1 - a0;
-            const int c0 = (bl[2] <= bl[3]) ? 2 : 3, c1 = 5 - c0;
-            double best_cost = std::numeric_limits<double>::infinity();
-            for (int pos = 0; pos < 4; ++pos) {
-                if ((center_mask & (1u << pos)) == 0) continue;
-                const unsigned m = center_mask & ~(1u << pos);
-                if (deriv_order_ == 1 && max_act_l == 3 && lsum + 1 <= ltot_phmd_max &&
-                    (m & f_or_higher_mask) == 0u) {
-                    continue;
-                }
-                const int la_e = bl[a0] + ((m & (1u << a0)) ? d_shift : 0);
-                const int lb_e = bl[a1] + ((m & (1u << a1)) ? d_shift : 0);
-                const int lc_e = bl[c0] + ((m & (1u << c0)) ? d_shift : 0);
-                const int ld_e = bl[c1] + ((m & (1u << c1)) ? d_shift : 0);
-                const int max_e = std::max(std::max(la_e, lb_e), std::max(lc_e, ld_e));
-                if (max_e > engine::kEngineMaxL) continue;
-                double cost = static_cast<double>(lc_e + ld_e + 1) * (lc_e + 1) *
-                              (la_e + lb_e + 1) * (la_e + 1);
-                for (int c = 0; c < 4; ++c) {
-                    if (m & (1u << c)) cost += 0.35 * engine::ncart(bl[c]);
-                }
-                if (cost < best_cost) {
-                    best_cost = cost;
-                    dropped = pos;
-                }
-            }
-        }
-
-        if (dropped < 0) {
-            if (n_max_ties <= 1) {
-                dropped = first_max_pos;
-            } else {
-                int best_score = -1000000000;
-                const int L_raised = lsum + deriv_order_;
-                for (int pos = 0; pos < 4; ++pos) {
-                    if ((center_mask & (1u << pos)) == 0 || bl[pos] != max_act_l) continue;
-                    const int partner = pos ^ 1;
-                    const int side_k = (pos < 2) ? k_ab : k_cd;
-                    const int other_k = (pos < 2) ? k_cd : k_ab;
-                    int score = 10000 * bl[partner];
-                    if (L_raised <= 3) {
-                        score += 64 * side_k + 8 * np[pos];
-                    } else if (L_raised >= 5) {
-                        score += 64 * other_k + 4 * np[pos];
-                    } else {
-                        score += 8 * np[pos] + side_k;
-                    }
-                    if (score > best_score) {
-                        best_score = score;
-                        dropped = pos;
-                    }
-                }
-            }
-        }
-    }
-    const unsigned eval_mask = dropped >= 0 ? (center_mask & ~(1u << dropped)) : center_mask;
-
     engine::QuartetConfig config;
     config.basis_lmax = std::min(max_l_, engine::kEngineMaxL);
     config.rys_hrr_only = (rys_mode_ == RysMode::hrr);
@@ -1686,6 +1487,14 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     config.erf_scale = erf;
     config.omega = omega;
     const bool zero_operator = general ? kernel.terms.empty() : (full == 0.0 && erf == 0.0);
+
+    // Translational invariance (as in libint2): the derivatives with respect
+    // to one centre follow from the others, d/dD = -(d/dA + d/dB + d/dC).
+    // The internal engine chooses which active centre to omit based on the
+    // PH+MD vs 1-pass Direct Rys cost model.
+    const int dropped =
+        engine::choose_derivative_dropped_center(config, kshells, deriv_order_, center_mask);
+    const unsigned eval_mask = dropped >= 0 ? (center_mask & ~(1u << dropped)) : center_mask;
 
     const std::size_t needed = static_cast<std::size_t>(nsets) * out_size;
     if (storage_.size() < needed) storage_.resize(needed);

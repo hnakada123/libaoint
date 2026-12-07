@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "math_tables.hpp"
 #include "md_eri.hpp"
 #include "md_general.hpp"
 
@@ -36,8 +37,6 @@ enum class ShellAxisMode : std::uint8_t {
     pure_standard = 2,      // solid harmonics, m = -l .. +l: 2*l + 1
     pure_gaussian = 3,      // solid harmonics, m = 0, +1, -1, ...: 2*l + 1
 };
-
-inline constexpr int ncart(int l) { return (l + 1) * (l + 2) / 2; }
 
 inline constexpr int axis_output_dim(int l, ShellAxisMode mode) noexcept
 {
@@ -117,9 +116,16 @@ void compute_cartesian_quartet_deriv2(
     unsigned center_mask,
     const std::array<double*, 144>& out);
 
-// Per-component normalization factor N(lx,ly,lz)/N(l,0,0) that the engine's
-// Cartesian convention applies on top of the common (l,0,0) normalization.
-// Indexed by the component index of `cartesian_components(l)`.
-const double* cartesian_component_corrections(int l);
+// Choose which active centre (0..3) to omit and recover by translational
+// invariance during 1st/2nd ERI derivative evaluation, or -1 if fewer than
+// two active centres are requested (or deriv_order < 1).
+int choose_derivative_dropped_center(
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    int deriv_order,
+    unsigned center_mask) noexcept;
+
+// Clear thread-local primitive-pair caches (called if shell UIDs roll over).
+void clear_thread_pair_caches() noexcept;
 
 }  // namespace gtoint::engine

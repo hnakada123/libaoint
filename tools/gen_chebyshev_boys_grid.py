@@ -3,7 +3,7 @@
 
 """
 Generate the Boys-function interpolation table used by the PH+MD kernels
-(boys_func_scalar in src/engine/md_eri_simd.hpp).
+(boys_func_scalar in src/engine/boys_eval.hpp).
 
 The small-T region T in [0, 40) is covered by a uniform grid of step h; on
 each grid interval F_m(T) is a polynomial of degree `order` in the reduced
@@ -278,7 +278,7 @@ def generate(use_cheb: bool, output_path: str, verify_only: bool = False,
         f.write("// Layout: boys_grid_cheb[ig][m][k] = coefficient of u^k\n")
         f.write("//         where u = T/step - ig, T in [ig*step, (ig+1)*step).\n")
         f.write("\n")
-        f.write('#include "md_eri_simd.hpp"\n\n')
+        f.write('#include "boys_eval.hpp"\n\n')
         f.write("namespace gtoint::engine {\n\n")
         f.write(f"static_assert(kBoysNGrid == {N_GRID}, \"boys_grid_cheb N_GRID mismatch\");\n")
         f.write(f"static_assert(kBoysMaxM == {MAX_M}, \"boys_grid_cheb MAX_M mismatch\");\n")

@@ -1,292 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
-// Shared SIMD utilities, Boys function, primitive-pair structs and kernel
-// declarations for the PH+MD ERI kernels.  Included by eri_quartet.cpp and
-// by the generated kernel translation units (src/engine/generated/).
+// Primitive-pair structs, range-separated / general-kernel Boys wrappers,
+// thread-local scratch, PhRotation, and generated PH+MD ERI kernel declarations.
+// Included by eri_quartet.cpp (and its PH/axis helpers) and by the generated
+// kernel translation units (src/engine/generated/).
+
+#include "boys_eval.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
-#include <memory>
 #include <new>
 #include <type_traits>
-#include "portable_simd.hpp"
-
-// The pack type and its arithmetic are portable; the helpers below reach for
-// AVX intrinsics only where they exist.  Without AVX -- aarch64, or x86 built
-// without -mavx2 -- the fallbacks produce the same lane values and, for hsum,
-// the same summation order as the intrinsic sequence they replace.
-#if defined(__AVX__)
-#include <immintrin.h>
-#define GTOINT_HAVE_AVX 1
-#endif
-
-// GCC/Clang set __FMA__ only with -mfma; MSVC enables FMA with /arch:AVX2
-// without defining __FMA__.
-#if defined(__FMA__) || (defined(_MSC_VER) && defined(__AVX2__))
-#define GTOINT_HAVE_FMA 1
-#endif
-
-#ifndef PHMD_NOINLINE
-#if defined(__GNUC__) || defined(__clang__)
-#define PHMD_NOINLINE __attribute__((noinline))
-#elif defined(_MSC_VER)
-#define PHMD_NOINLINE __declspec(noinline)
-#else
-#define PHMD_NOINLINE
-#endif
-#endif
 
 namespace gtoint::engine {
 
-namespace sx = ::gtoint_simd;
-using Simd = sx::fixed_size_simd<double, 4>;
-constexpr int kSimdW = Simd::size();
-
-#if defined(GTOINT_HAVE_AVX)
-inline __m256d gtoint_mm256_fmadd_pd(__m256d a, __m256d b, __m256d c) noexcept
-{
-#if defined(GTOINT_HAVE_FMA)
-    return _mm256_fmadd_pd(a, b, c);
-#else
-    return _mm256_add_pd(_mm256_mul_pd(a, b), c);
-#endif
-}
-
-inline __m256d gtoint_mm256_fmsub_pd(__m256d a, __m256d b, __m256d c) noexcept
-{
-#if defined(GTOINT_HAVE_FMA)
-    return _mm256_fmsub_pd(a, b, c);
-#else
-    return _mm256_sub_pd(_mm256_mul_pd(a, b), c);
-#endif
-}
-
-inline __m256d gtoint_mm256_fnmadd_pd(__m256d a, __m256d b, __m256d c) noexcept
-{
-#if defined(GTOINT_HAVE_FMA)
-    return _mm256_fnmadd_pd(a, b, c);
-#else
-    return _mm256_sub_pd(c, _mm256_mul_pd(a, b));
-#endif
-}
-
-inline Simd simd_from_m256d(__m256d v) {
-    alignas(32) double lanes[kSimdW];
-    _mm256_store_pd(lanes, v);
-    Simd r;
-    r.copy_from(lanes, sx::element_aligned);
-    return r;
-}
-
-inline __m256d m256d_from_simd(Simd v) {
-    alignas(32) double lanes[kSimdW];
-    v.copy_to(lanes, sx::element_aligned);
-    return _mm256_load_pd(lanes);
-}
-#endif
-
-inline Simd load_simd(const double* p) {
-    Simd v;
-    v.copy_from(p, sx::element_aligned);
-    return v;
-}
-inline Simd make_simd4(double a, double b, double c, double d) {
-#if defined(GTOINT_HAVE_AVX)
-    return simd_from_m256d(_mm256_set_pd(d, c, b, a));
-#else
-    const double lanes[kSimdW] = {a, b, c, d};
-    Simd r;
-    r.copy_from(lanes, sx::element_aligned);
-    return r;
-#endif
-}
-inline double hsum(Simd v) {
-#if defined(GTOINT_HAVE_AVX)
-    const __m256d vv = m256d_from_simd(v);
-    __m256d s = _mm256_hadd_pd(vv, vv);
-    __m128d hi = _mm256_extractf128_pd(s, 1);
-    __m128d lo = _mm256_castpd256_pd128(s);
-    __m128d sum = _mm_add_sd(lo, hi);
-    return _mm_cvtsd_f64(sum);
-#else
-    double lanes[kSimdW];
-    v.copy_to(lanes, sx::element_aligned);
-    // (v0+v1) + (v2+v3): the order the _mm256_hadd_pd sequence above realises.
-    return (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]);
-#endif
-}
-inline Simd simd_sqrt(Simd v) {
-#if defined(GTOINT_HAVE_AVX)
-    return simd_from_m256d(_mm256_sqrt_pd(m256d_from_simd(v)));
-#else
-    return sx::sqrt(v);
-#endif
-}
-
-#if (defined(__GNUC__) || defined(__clang__)) && defined(__AVX__)
-#define GTOINT_HAVE_NATIVE_PHMD_SIMD 1
-using PhmdSimd = __m256d;
-inline PhmdSimd phmd_broadcast(double x) noexcept { return _mm256_set1_pd(x); }
-inline PhmdSimd phmd_make4(double a, double b, double c, double d) noexcept
-{
-    return _mm256_set_pd(d, c, b, a);
-}
-inline PhmdSimd phmd_sqrt(PhmdSimd v) noexcept { return _mm256_sqrt_pd(v); }
-#else
-using PhmdSimd = Simd;
-inline PhmdSimd phmd_broadcast(double x) noexcept { return Simd(x); }
-inline PhmdSimd phmd_make4(double a, double b, double c, double d) noexcept
-{
-    return make_simd4(a, b, c, d);
-}
-inline PhmdSimd phmd_sqrt(PhmdSimd v) noexcept { return simd_sqrt(v); }
-#endif
-
-// Add horizontal sums of `n` Simd accumulators into `dst[idx_map[i]]` (or `dst[i]`
-// when `idx_map == nullptr`), reducing 4 vectors at a time on AVX.
-inline void hsum_simd_to_scalar_add(
-    const Simd* __restrict__ src,
-    int n,
-    const int* __restrict__ idx_map,
-    double* __restrict__ dst)
-{
-    int i = 0;
-#if defined(GTOINT_HAVE_AVX)
-    for (; i + 4 <= n; i += 4) {
-        const __m256d v0 = m256d_from_simd(src[i + 0]);
-        const __m256d v1 = m256d_from_simd(src[i + 1]);
-        const __m256d v2 = m256d_from_simd(src[i + 2]);
-        const __m256d v3 = m256d_from_simd(src[i + 3]);
-        const __m256d s01 = _mm256_hadd_pd(v0, v1);
-        const __m256d s23 = _mm256_hadd_pd(v2, v3);
-        const __m256d lo = _mm256_permute2f128_pd(s01, s23, 0x20);
-        const __m256d hi = _mm256_permute2f128_pd(s01, s23, 0x31);
-        const __m256d sum = _mm256_add_pd(lo, hi);
-        if (idx_map == nullptr) {
-            _mm256_storeu_pd(dst + i, _mm256_add_pd(_mm256_loadu_pd(dst + i), sum));
-        } else {
-            alignas(32) double tmp[4];
-            _mm256_store_pd(tmp, sum);
-            dst[idx_map[i + 0]] += tmp[0];
-            dst[idx_map[i + 1]] += tmp[1];
-            dst[idx_map[i + 2]] += tmp[2];
-            dst[idx_map[i + 3]] += tmp[3];
-        }
-    }
-#endif
-    for (; i < n; ++i) {
-        const int idx = (idx_map == nullptr) ? i : idx_map[i];
-        dst[idx] += hsum(src[i]);
-    }
-}
-
-inline void hsum_phmd_to_scalar_add(
-    const PhmdSimd* __restrict__ src,
-    int n,
-    const int* __restrict__ idx_map,
-    double* __restrict__ dst)
-{
-#if defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
-    int i = 0;
-    for (; i + 4 <= n; i += 4) {
-        const __m256d s01 = _mm256_hadd_pd(src[i + 0], src[i + 1]);
-        const __m256d s23 = _mm256_hadd_pd(src[i + 2], src[i + 3]);
-        const __m256d lo = _mm256_permute2f128_pd(s01, s23, 0x20);
-        const __m256d hi = _mm256_permute2f128_pd(s01, s23, 0x31);
-        const __m256d sum = _mm256_add_pd(lo, hi);
-        if (idx_map == nullptr) {
-            _mm256_storeu_pd(dst + i, _mm256_add_pd(_mm256_loadu_pd(dst + i), sum));
-        } else {
-            alignas(32) double tmp[4];
-            _mm256_store_pd(tmp, sum);
-            dst[idx_map[i + 0]] += tmp[0];
-            dst[idx_map[i + 1]] += tmp[1];
-            dst[idx_map[i + 2]] += tmp[2];
-            dst[idx_map[i + 3]] += tmp[3];
-        }
-    }
-    for (; i < n; ++i) {
-        const int idx = (idx_map == nullptr) ? i : idx_map[i];
-        const __m256d s = _mm256_hadd_pd(src[i], src[i]);
-        const __m128d sum = _mm_add_sd(_mm256_castpd256_pd128(s), _mm256_extractf128_pd(s, 1));
-        dst[idx] += _mm_cvtsd_f64(sum);
-    }
-#else
-    hsum_simd_to_scalar_add(src, n, idx_map, dst);
-#endif
-}
-
-constexpr double kPi = 3.14159265358979323846;
-constexpr double kTwoPi52 = 34.98683665524973;  // 2 * pi^2.5
-
-// ---- Boys function with grid interpolation ----
-//
-// The small-T branch evaluates, on each grid interval of T in [0, 40), a
-// polynomial in the reduced variable u = T/h - ig. Coefficients live in a
-// single translation unit (src/engine/generated/boys_grid_cheb_data.cpp),
-// generated by
-// `python3 tools/gen_chebyshev_boys_grid.py --economize --order 6 --grid-step 0.25`
-// (Chebyshev economization of F_m on each interval; see tools/regenerate.py).
-//
-// Table footprint: 160 * 16 * 7 * 8 bytes = 143,360 bytes (~140 KB), shared
-// once across the library instead of duplicated into every kernel TU.
-// Fine grid + low polynomial degree: degree-6 on a step-0.25
-// grid (160 points) gives the same accuracy (max abs err 8.95e-14) as the
-// previous degree-10 step-1.0 grid, but with 40% fewer Horner FMAs per Boys
-// evaluation.
-constexpr int kBoysOrder = 6;           // polynomial degree at each grid point
-constexpr int kBoysMaxM  = 15;          // m dimension of coeff table
-constexpr double kBoysDelta = 0.25;     // grid step
-constexpr double kBoysInvDelta = 4.0;   // 1.0 / kBoysDelta
-constexpr double kBoysTMax  = 40.0;     // upper bound of small-T region
-constexpr int kBoysNGrid    = 160;      // grid points: T0 = 0, 0.25, ..., 39.75
-
-alignas(64) extern const double boys_grid_cheb[kBoysNGrid][kBoysMaxM + 1][kBoysOrder + 1];
-
-// Scalar Boys F_m(T). Used by PH kernels (generated by
-// tools/gen_eri_kernels.py d_kern_ph_L<N>) which operate on per-primitive-pair
-// rotated-frame variables and do not benefit from SIMD batching across ket
-// lanes.
-inline void boys_func_scalar(double T, int max_m, double* F)
-{
-    if (T < 1.0e-15) {
-        for (int m = 0; m <= max_m; ++m) F[m] = 1.0 / (2 * m + 1);
-        return;
-    }
-    if (T >= kBoysTMax) {
-        F[0] = 0.5 * std::sqrt(kPi / T);
-        const double inv2T = 0.5 / T;
-        for (int m = 0; m < max_m; ++m) F[m + 1] = F[m] * (2 * m + 1) * inv2T;
-        return;
-    }
-    const double scaled = T * kBoysInvDelta;             // T / grid step
-    const int ig    = static_cast<int>(scaled);          // 0..kBoysNGrid-1
-    const double t  = scaled - static_cast<double>(ig);  // u in [0, 1)
-    for (int m = 0; m <= max_m; ++m) {
-        const double* c = boys_grid_cheb[ig][m];
-        double s = c[6];
-        s = c[5] + t * s;
-        s = c[4] + t * s;
-        s = c[3] + t * s;
-        s = c[2] + t * s;
-        s = c[1] + t * s;
-        s = c[0] + t * s;
-        F[m] = s;
-    }
-}
-
-struct TwoBodyKernel;
-void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, int nmax,
-                           double* G);
-void kernel_core_integrals_phmd4(const TwoBodyKernel& kernel, PhmdSimd rho_v, PhmdSimd T_v,
-                                 int nmax, PhmdSimd* __restrict__ F_out);
-
-// Core-integral parameters for the PH+MD generated kernels.  In the default
-// state (has_custom == false) boys_func_maybe_lr reduces to boys_func_scalar
-// (plain 1/r12 Coulomb, bit-for-bit).  When has_custom == true, a single pass
+// Core-integral parameters for the PH+MD generated kernels, carried explicitly
+// inside `PhRotation::core` (no thread-local global).  In the default state
+// (`has_custom == false`), `boys_func_maybe_lr*` reduces directly to plain
+// 1/r12 Coulomb Boys evaluation.  When `has_custom == true`, a single pass
 // through any PH+MD kernel evaluates either:
 //   * a general isotropic two-body kernel (`kernel != nullptr`), or
 //   * a range-separated Coulomb combination
@@ -299,32 +33,30 @@ struct PhmdCoreParams {
     const TwoBodyKernel* kernel = nullptr;
 };
 
-inline thread_local PhmdCoreParams g_phmd_core_params{};
-
-inline void boys_func_maybe_lr(double T, double rho, int max_m, double* F)
+inline void boys_func_maybe_lr(
+    double T, double rho, int max_m, double* F, const PhmdCoreParams& core)
 {
-    const PhmdCoreParams& p = g_phmd_core_params;
-    if (!p.has_custom) [[likely]] {
+    if (!core.has_custom) [[likely]] {
         boys_func_scalar(T, max_m, F);
         return;
     }
-    if (p.kernel != nullptr) {
-        kernel_core_integrals(*p.kernel, rho, T, max_m, F);
+    if (core.kernel != nullptr) {
+        kernel_core_integrals(*core.kernel, rho, T, max_m, F);
         return;
     }
-    if (p.full_scale != 0.0) {
+    if (core.full_scale != 0.0) {
         boys_func_scalar(T, max_m, F);
-        if (p.full_scale != 1.0) {
-            for (int m = 0; m <= max_m; ++m) F[m] *= p.full_scale;
+        if (core.full_scale != 1.0) {
+            for (int m = 0; m <= max_m; ++m) F[m] *= core.full_scale;
         }
     } else {
         for (int m = 0; m <= max_m; ++m) F[m] = 0.0;
     }
-    if (p.erf_scale != 0.0 && p.omega2 > 0.0) {
-        const double theta2 = p.omega2 / (p.omega2 + rho);
+    if (core.erf_scale != 0.0 && core.omega2 > 0.0) {
+        const double theta2 = core.omega2 / (core.omega2 + rho);
         double F_lr[kBoysMaxM + 1];
         boys_func_scalar(theta2 * T, max_m, F_lr);
-        double s = p.erf_scale * std::sqrt(theta2);
+        double s = core.erf_scale * std::sqrt(theta2);
         for (int m = 0; m <= max_m; ++m) {
             F[m] += s * F_lr[m];
             s *= theta2;
@@ -332,203 +64,38 @@ inline void boys_func_maybe_lr(double T, double rho, int max_m, double* F)
     }
 }
 
-#if defined(__AVX2__)
-// Core 4-lane AVX2 Boys evaluator shared by boys_func_simd_vec and
-// boys_func_maybe_lr_phmd. Returns true when handled by the grid or asymptotic
-// fast path; returns false when lanes are mixed or tiny and need scalar fallback.
-template <typename StoreFn>
-inline bool boys_func_avx2_fast(__m256d Tv, int max_m, StoreFn&& store) noexcept
+inline void boys_func_maybe_lr_phmd(
+    PhmdSimd T_v, PhmdSimd rho_v, int max_m, PhmdSimd* __restrict__ F_out,
+    const PhmdCoreParams& core)
 {
-    const __m256d v_tmax = _mm256_set1_pd(kBoysTMax);
-    const int ge_tmax_mask = _mm256_movemask_pd(_mm256_cmp_pd(Tv, v_tmax, _CMP_GE_OQ));
-    if (ge_tmax_mask == 0) [[likely]] {
-        const int lt_tiny_mask =
-            _mm256_movemask_pd(_mm256_cmp_pd(Tv, _mm256_set1_pd(1.0e-15), _CMP_LT_OQ));
-        if (lt_tiny_mask == 0) [[likely]] {
-            const __m256d scaled = _mm256_mul_pd(Tv, _mm256_set1_pd(kBoysInvDelta));
-            const __m128i ig_i32 = _mm256_cvttpd_epi32(scaled);
-            const __m256d tv = _mm256_sub_pd(scaled, _mm256_cvtepi32_pd(ig_i32));
-            alignas(16) int ig[4];
-            _mm_store_si128(reinterpret_cast<__m128i*>(ig), ig_i32);
-            const auto& row0 = boys_grid_cheb[ig[0]];
-            const auto& row1 = boys_grid_cheb[ig[1]];
-            const auto& row2 = boys_grid_cheb[ig[2]];
-            const auto& row3 = boys_grid_cheb[ig[3]];
-            for (int m = 0; m <= max_m; ++m) {
-                const double* p0 = row0[m];
-                const double* p1 = row1[m];
-                const double* p2 = row2[m];
-                const double* p3 = row3[m];
-
-                const __m256d a45_02 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 4)), _mm_loadu_pd(p2 + 4), 1);
-                const __m256d a45_13 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 4)), _mm_loadu_pd(p3 + 4), 1);
-                const __m256d c4 = _mm256_unpacklo_pd(a45_02, a45_13);
-                const __m256d c5 = _mm256_unpackhi_pd(a45_02, a45_13);
-
-                const __m256d a23_02 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 2)), _mm_loadu_pd(p2 + 2), 1);
-                const __m256d a23_13 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 2)), _mm_loadu_pd(p3 + 2), 1);
-                const __m256d c2 = _mm256_unpacklo_pd(a23_02, a23_13);
-                const __m256d c3 = _mm256_unpackhi_pd(a23_02, a23_13);
-
-                const __m256d a01_02 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p0)), _mm_loadu_pd(p2), 1);
-                const __m256d a01_13 = _mm256_insertf128_pd(
-                    _mm256_castpd128_pd256(_mm_loadu_pd(p1)), _mm_loadu_pd(p3), 1);
-                const __m256d c0 = _mm256_unpacklo_pd(a01_02, a01_13);
-                const __m256d c1 = _mm256_unpackhi_pd(a01_02, a01_13);
-
-                __m256d s = _mm256_set_pd(p3[6], p2[6], p1[6], p0[6]);
-                s = gtoint_mm256_fmadd_pd(tv, s, c5);
-                s = gtoint_mm256_fmadd_pd(tv, s, c4);
-                s = gtoint_mm256_fmadd_pd(tv, s, c3);
-                s = gtoint_mm256_fmadd_pd(tv, s, c2);
-                s = gtoint_mm256_fmadd_pd(tv, s, c1);
-                store(m, gtoint_mm256_fmadd_pd(tv, s, c0));
-            }
-            return true;
-        }
-    } else if (ge_tmax_mask == 0xF) {
-        const __m256d invT = _mm256_div_pd(_mm256_set1_pd(1.0), Tv);
-        const __m256d inv2T = _mm256_mul_pd(_mm256_set1_pd(0.5), invT);
-        __m256d fm = _mm256_mul_pd(
-            _mm256_set1_pd(0.5), _mm256_sqrt_pd(_mm256_mul_pd(_mm256_set1_pd(kPi), invT)));
-        store(0, fm);
-        for (int m = 0; m < max_m; ++m) {
-            fm = _mm256_mul_pd(
-                fm, _mm256_mul_pd(_mm256_set1_pd(static_cast<double>(2 * m + 1)), inv2T));
-            store(m + 1, fm);
-        }
-        return true;
-    }
-    return false;
-}
-#endif
-
-// 4-lane SIMD Boys F_m(T):
-//   * Fast path 1 (all 4 lanes in [1e-15, kBoysTMax)): 2x2 SSE/AVX row loads +
-//     unpacks (avoiding slow microcoded vgatherdpd on Zen/Zen+) + 6th-order
-//     FMA Horner per m.
-//   * Fast path 2 (all 4 lanes >= kBoysTMax): 1 SIMD div + 1 SIMD sqrt +
-//     upward recurrence.
-//   * Mixed / tiny-T fallback: exact per-lane boys_func_scalar.
-inline void boys_func_simd_vec(Simd T_v, int max_m, Simd* __restrict__ F_simd)
-{
-#if defined(__AVX2__)
-    if (boys_func_avx2_fast(m256d_from_simd(T_v), max_m,
-                            [&](int m, __m256d v) noexcept { F_simd[m] = simd_from_m256d(v); }))
-        [[likely]] {
+    if (!core.has_custom) [[likely]] {
+        boys_func_vec4(T_v, max_m, F_out);
         return;
     }
-#endif
-    alignas(32) double T_lanes[kSimdW];
-    T_v.copy_to(T_lanes, sx::element_aligned);
-    alignas(32) double F_lanes[kSimdW][kBoysMaxM + 1];
-    for (int lane = 0; lane < kSimdW; ++lane) {
-        boys_func_scalar(T_lanes[lane], max_m, F_lanes[lane]);
-    }
-    for (int m = 0; m <= max_m; ++m) {
-        F_simd[m] = make_simd4(F_lanes[0][m], F_lanes[1][m], F_lanes[2][m], F_lanes[3][m]);
-    }
-}
-
-inline void boys_func_maybe_lr_simd(Simd T_v, Simd rho_v, int max_m,
-                                    Simd* __restrict__ F_out)
-{
-    const PhmdCoreParams& p = g_phmd_core_params;
-    if (!p.has_custom) [[likely]] {
-        boys_func_simd_vec(T_v, max_m, F_out);
+    if (core.kernel != nullptr) {
+        kernel_core_integrals_phmd4(*core.kernel, rho_v, T_v, max_m, F_out);
         return;
     }
-    if (p.kernel != nullptr) {
-        alignas(32) double T_lanes[kSimdW], rho_lanes[kSimdW];
-        T_v.copy_to(T_lanes, sx::element_aligned);
-        rho_v.copy_to(rho_lanes, sx::element_aligned);
-        alignas(32) double F_lanes[kSimdW][kBoysMaxM + 1];
-        for (int lane = 0; lane < kSimdW; ++lane) {
-            kernel_core_integrals(*p.kernel, rho_lanes[lane], T_lanes[lane], max_m, F_lanes[lane]);
-        }
-        for (int m = 0; m <= max_m; ++m) {
-            F_out[m] = make_simd4(F_lanes[0][m], F_lanes[1][m], F_lanes[2][m], F_lanes[3][m]);
-        }
-        return;
-    }
-    if (p.full_scale != 0.0) {
-        boys_func_simd_vec(T_v, max_m, F_out);
-        if (p.full_scale != 1.0) {
-            const Simd fs(p.full_scale);
-            for (int m = 0; m <= max_m; ++m) F_out[m] *= fs;
-        }
-    } else {
-        for (int m = 0; m <= max_m; ++m) F_out[m] = Simd(0.0);
-    }
-    if (p.erf_scale != 0.0 && p.omega2 > 0.0) {
-        const Simd w2(p.omega2);
-        const Simd theta2 = w2 / (w2 + rho_v);
-        Simd F_lr[kBoysMaxM + 1];
-        boys_func_simd_vec(theta2 * T_v, max_m, F_lr);
-        Simd s = p.erf_scale * simd_sqrt(theta2);
-        for (int m = 0; m <= max_m; ++m) {
-            F_out[m] += s * F_lr[m];
-            s *= theta2;
-        }
-    }
-}
-
-inline void boys_func_maybe_lr_phmd(PhmdSimd T_v, PhmdSimd rho_v, int max_m,
-                                    PhmdSimd* __restrict__ F_out)
-{
-#if defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
-    auto eval_pure_coulomb = [](PhmdSimd Tv, int mm, PhmdSimd* __restrict__ F) {
-#if defined(__AVX2__)
-        if (boys_func_avx2_fast(Tv, mm, [&](int m, __m256d v) noexcept { F[m] = v; })) [[likely]] {
-            return;
-        }
-#endif
-        alignas(32) double T_lanes[4];
-        _mm256_store_pd(T_lanes, Tv);
-        alignas(32) double F_lanes[4][kBoysMaxM + 1];
-        for (int lane = 0; lane < 4; ++lane) boys_func_scalar(T_lanes[lane], mm, F_lanes[lane]);
-        for (int m = 0; m <= mm; ++m) {
-            F[m] = _mm256_set_pd(F_lanes[3][m], F_lanes[2][m], F_lanes[1][m], F_lanes[0][m]);
-        }
-    };
-
-    const PhmdCoreParams& p = g_phmd_core_params;
-    if (!p.has_custom) [[likely]] {
-        eval_pure_coulomb(T_v, max_m, F_out);
-        return;
-    }
-    if (p.kernel != nullptr) {
-        kernel_core_integrals_phmd4(*p.kernel, rho_v, T_v, max_m, F_out);
-        return;
-    }
-    if (p.full_scale != 0.0) {
-        eval_pure_coulomb(T_v, max_m, F_out);
-        if (p.full_scale != 1.0) {
-            const PhmdSimd fs = phmd_broadcast(p.full_scale);
+    if (core.full_scale != 0.0) {
+        boys_func_vec4(T_v, max_m, F_out);
+        if (core.full_scale != 1.0) {
+            const PhmdSimd fs = phmd_broadcast(core.full_scale);
             for (int m = 0; m <= max_m; ++m) F_out[m] *= fs;
         }
     } else {
         for (int m = 0; m <= max_m; ++m) F_out[m] = phmd_broadcast(0.0);
     }
-    if (p.erf_scale != 0.0 && p.omega2 > 0.0) {
-        const PhmdSimd w2 = phmd_broadcast(p.omega2);
+    if (core.erf_scale != 0.0 && core.omega2 > 0.0) {
+        const PhmdSimd w2 = phmd_broadcast(core.omega2);
         const PhmdSimd theta2 = w2 / (w2 + rho_v);
         PhmdSimd F_lr[kBoysMaxM + 1];
-        eval_pure_coulomb(theta2 * T_v, max_m, F_lr);
-        PhmdSimd s = p.erf_scale * phmd_sqrt(theta2);
+        boys_func_vec4(theta2 * T_v, max_m, F_lr);
+        PhmdSimd s = core.erf_scale * phmd_sqrt(theta2);
         for (int m = 0; m <= max_m; ++m) {
             F_out[m] += s * F_lr[m];
             s *= theta2;
         }
     }
-#else
-    boys_func_maybe_lr_simd(T_v, rho_v, max_m, F_out);
-#endif
 }
 
 // Pople-Hehre (PH) primitive-pair struct. Holds only exponent/coefficient
@@ -543,17 +110,17 @@ inline void boys_func_maybe_lr_phmd(PhmdSimd T_v, PhmdSimd rho_v, int max_m,
 // given (a, b) primitive pair. The last three fields cache scalar values used
 // in the PH+MD primitive loops so generated kernels do not repeat divisions.
 struct PrimPairD {
-    double zeta;                 // exi + exj
-    double exi;                  // exponent on center A (shell 1)
-    double exj;                  // exponent on center B (shell 2)
-    double scale;                // ci * cj * exp(-ea)
-    double norm_ab_base;         // cart_norm_base(exi, la) * cart_norm_base(exj, lb)
-    double inv_zeta;             // 1 / zeta
-    double exj_over_zeta;        // exj / zeta
-    double scale_norm_over_zeta; // scale * norm_ab_base / zeta
+    double zeta;                  // exi + exj
+    double exi;                   // exponent on center A (shell 1)
+    double exj;                   // exponent on center B (shell 2)
+    double scale;                 // ci * cj * exp(-ea)
+    double norm_ab_base;          // cart_norm_base(exi, la) * cart_norm_base(exj, lb)
+    double inv_zeta;              // 1 / zeta
+    double exj_over_zeta;         // exj / zeta
+    double scale_norm_over_zeta;  // scale * norm_ab_base / zeta
 };
 
-inline void finalize_prim_pair_d(PrimPairD& pp)
+inline void finalize_prim_pair_d(PrimPairD& pp) noexcept
 {
     pp.inv_zeta = 1.0 / pp.zeta;
     pp.exj_over_zeta = pp.exj * pp.inv_zeta;
@@ -617,84 +184,52 @@ inline PhmdSimd load_scale_norm_phmd_tail(const PrimPairD* p, int rem) noexcept
 // Lazily allocated, 64-byte-aligned thread-local scratch used by large
 // generated PH+MD kernels (TN-UV-Hybrid vw/w_tot/u/v/uc/vc/wc and large
 // BM-CSE hc/hb/kc/kh) so they stay well under a 1 MB thread stack even on
-// Windows / worker threads.  Uses non-templated buffers so GCC does not emit
-// -Wignored-attributes when PhmdSimd aliases __m256d.
-struct AlignedRawBuf {
+// Windows / worker threads.
+template <class T>
+struct AlignedScratchBuf {
     static constexpr std::size_t kAlign = 64;
-    void* data = nullptr;
-    std::size_t bytes = 0;
+    static_assert(alignof(T) <= kAlign);
+    static_assert(std::is_trivially_copyable_v<T>);
+    static_assert(std::is_trivially_destructible_v<T>);
 
-    AlignedRawBuf() = default;
-    AlignedRawBuf(const AlignedRawBuf&) = delete;
-    AlignedRawBuf& operator=(const AlignedRawBuf&) = delete;
-    ~AlignedRawBuf() { release(); }
+    T* data = nullptr;
+    std::size_t cap = 0;
+
+    AlignedScratchBuf() = default;
+    AlignedScratchBuf(const AlignedScratchBuf&) = delete;
+    AlignedScratchBuf& operator=(const AlignedScratchBuf&) = delete;
+    ~AlignedScratchBuf() { release(); }
 
     void release() noexcept
     {
         if (data != nullptr) {
             ::operator delete(data, std::align_val_t{kAlign});
             data = nullptr;
-            bytes = 0;
+            cap = 0;
         }
     }
 
-    void* ensure_bytes(std::size_t need)
+    T* ensure(std::size_t n)
     {
-        if (need > bytes) [[unlikely]] {
-            const std::size_t new_bytes = std::max(need, bytes * 2);
-            void* fresh = ::operator new(new_bytes, std::align_val_t{kAlign});
+        if (n > cap) [[unlikely]] {
+            const std::size_t new_cap = std::max(n, cap * 2);
+            void* fresh = ::operator new(new_cap * sizeof(T), std::align_val_t{kAlign});
             release();
-            data = fresh;
-            bytes = new_bytes;
+            data = static_cast<T*>(fresh);
+            cap = new_cap;
         }
         return data;
     }
 };
 
-struct AlignedPhmdBuf {
-    static_assert(alignof(PhmdSimd) <= AlignedRawBuf::kAlign);
-#if !defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
-    static_assert(std::is_trivially_destructible_v<PhmdSimd>);
-#endif
-    AlignedRawBuf raw;
-
-    PhmdSimd* ensure(std::size_t n)
-    {
-        const std::size_t need = n * sizeof(PhmdSimd);
-#if !defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
-        const bool grew = need > raw.bytes;
-#endif
-        auto* p = static_cast<PhmdSimd*>(raw.ensure_bytes(need));
-#if !defined(GTOINT_HAVE_NATIVE_PHMD_SIMD)
-        if constexpr (!std::is_trivially_default_constructible_v<PhmdSimd>) {
-            if (grew) [[unlikely]] {
-                std::uninitialized_default_construct_n(p, raw.bytes / sizeof(PhmdSimd));
-            }
-        } else {
-            (void)grew;
-        }
-#endif
-        return p;
-    }
-};
-
-struct AlignedDoubleBuf {
-    AlignedRawBuf raw;
-
-    double* ensure(std::size_t n)
-    {
-        return static_cast<double*>(raw.ensure_bytes(n * sizeof(double)));
-    }
-};
-
 struct PhmdTnScratch {
-    AlignedPhmdBuf vw;
-    AlignedPhmdBuf u;
-    AlignedPhmdBuf v;
-    AlignedPhmdBuf uv_cube;
-    AlignedDoubleBuf w_tot;
-    AlignedDoubleBuf wc;
-    AlignedDoubleBuf bm;
+    AlignedScratchBuf<PhmdSimd> vw;
+    AlignedScratchBuf<PhmdSimd> u;
+    AlignedScratchBuf<PhmdSimd> v;
+    AlignedScratchBuf<PhmdSimd> uv_cube;
+    AlignedScratchBuf<double> w_tot;
+    AlignedScratchBuf<double> wc;
+    AlignedScratchBuf<double> bm;
 
     PhmdSimd* vw_zero(std::size_t n)
     {
@@ -717,22 +252,23 @@ struct PhmdTnScratch {
 
 PhmdTnScratch& phmd_tn_scratch() noexcept;
 
-// PhRotation: per-quartet rotation data. Shell centers A (i-center) and
-// C (k-center) are translated so A is at the origin of the rotated frame.
-// In that frame: I = (0,0,0), J = (0,0,rij), K = xyzik, L = K + KL_rotated
-// where KL_rotated = (xzkl[0], 0, xzkl[1]) since KL has no y-component by
-// construction. `rot` is the global->rotated rotation matrix in row-major
-// convention: its rows are the new x, y, z axes expressed in the global
-// frame, so v_rotated[a] = sum_b rot[a][b] * v_global[b].
+// PhRotation: per-quartet rotation data and core-integral parameters. Shell
+// centers A (i-center) and C (k-center) are translated so A is at the origin
+// of the rotated frame. In that frame: I = (0,0,0), J = (0,0,rij), K = xyzik,
+// L = K + KL_rotated where KL_rotated = (xzkl[0], 0, xzkl[1]) since KL has no
+// y-component by construction. `rot` is the global->rotated rotation matrix in
+// row-major convention: its rows are the new x, y, z axes expressed in the
+// global frame, so v_rotated[a] = sum_b rot[a][b] * v_global[b].
 //
 // To rotate integrals back to the global frame (and optionally contract to
-// spherical harmonics), see apply_phmd_rotation_back in src/engine/eri_quartet.cpp.
+// spherical harmonics), see apply_ph_transform_to_modes in axis_transform.hpp.
 struct PhRotation {
     double rot[3][3];    // 3x3 global->rotated rotation (rows = new axes)
     double xyzik[3];     // I->K vector in rotated frame (xyzik[1] != 0 in general)
     double xzkl[2];      // KL in rotated frame: (rkl*sinph, rkl*cosph)
     double rij;          // |IJ|
     double rkl;          // |KL|
+    PhmdCoreParams core{};
 };
 
 inline bool ph_is_coplanar(const PhRotation& ph) noexcept
@@ -750,8 +286,7 @@ inline constexpr int kPhmdMaxGeneratedSphericalQuartetSize = 875;
 
 // PH-rotated kernels generated by tools/gen_eri_kernels.py d_kern_ph_L<N>
 // (output: src/engine/generated/md_d_kern_ph_L<N>.cpp). Output is in the
-// rotated frame; the caller applies the inverse rotation (see
-// apply_phmd_rotation_back in src/engine/eri_quartet.cpp) to return to the
+// rotated frame; the caller applies the inverse rotation to return to the
 // global frame.
 void compute_eri_0000_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_1000_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
@@ -812,7 +347,7 @@ void compute_eri_3222_ph(const PrimPairD*, int, const PrimPairD*, int, const PhR
 // f quartets stay on the Rys+HRR path.
 // Canonicalization (la>=lb, lc>=ld, (la+lb)>=(lc+ld), tie-break la>=lc) must
 // have been applied by the caller before querying.
-inline bool phmd_has_kernel(int la, int lb, int lc, int ld)
+inline bool phmd_has_kernel(int la, int lb, int lc, int ld) noexcept
 {
     if (la < 0 || la > 3 || lb < 0 || lb > 3 ||
         lc < 0 || lc > 3 || ld < 0 || ld > 3) {
@@ -853,7 +388,7 @@ inline void dispatch_kernel_d_ph(
         return;
     }
     const int type = ((la*4+lb)*4+lc)*4+ld;
-    switch(type){
+    switch (type) {
       case 0:   compute_eri_0000_ph(bra,n_bra,ket,n_ket,ph,result_rotated); break;
       case 64:  compute_eri_1000_ph(bra,n_bra,ket,n_ket,ph,result_rotated); break;
       case 68:  compute_eri_1010_ph(bra,n_bra,ket,n_ket,ph,result_rotated); break;
