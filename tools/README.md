@@ -29,6 +29,7 @@ python3 tools/regenerate.py --only kernels|boys|rys
 | `src/engine/generated/md_d_kern_ph_coplanar_L0..L8.cpp`, `md_f_kern_ph_coplanar_*.cpp` | `gen_eri_kernels.py *_coplanar*` |
 | `src/engine/generated/md_d_kern_ph_pairs_*.cpp`, `phmd_pair_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_split DIR 16` |
 | `src/engine/generated/md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_coplanar_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_coplanar_split DIR 16` |
+| `src/engine/generated/phmd_single_dispatch.inc`, `generated_sources.cmake` | `phmd_codegen/manifest.py`（単一マニフェストから自動生成） |
 | `src/engine/generated/boys_grid_cheb_data.cpp` | `gen_chebyshev_boys_grid.py --economize --order 6 --grid-step 0.25` |
 | `src/engine/fast_yukawa_tables.inc` | `gen_fast_yukawa_tables.py` |
 | `src/engine/generated/rys_cheb_coeffs.cpp` | `rys/rys_chebyshev --codegen=cpp --Nmax=13 --Msub=154 --K=200` |
@@ -40,8 +41,9 @@ python3 tools/regenerate.py --only kernels|boys|rys
 
 | ファイル | 内容 |
 |---|---|
-| `gen_eri_kernels.py` | PH+MD 生成カーネル（通常 ERI、`PQy == 0` 共面鏡映パリティ特化、raised/lowered 同時計算、分割カーネル）。Brayton–McMullen 多段矩形被覆 CSE、TSP + 動的計画法によるレジスタ親和分割、および大型縮約殻向けの 4-ket SIMD 二部テンソルネットワーク縮約を備えた C++ を出力する |
-| `phmd_cse_prototype.py` | 上の生成器が使う、成分ごとの多項式展開と共通部分式（アキュムレータ）表の構成。SymPy による検算付き |
+| `phmd_codegen/` | PH+MD コード生成器本体：`algebra.py`（厳密整数多項式展開・アキュムレータ CSE）、`ir.py`（型付き IR）、`optimize.py`（Brayton–McMullen CSE・別名畳み込み・TSP/2-opt・DP 親和分割・TN-UV 計画）、`emit_cxx.py`（符号正規化 C++ エミッタ・512 文自動チャンク分割）、`manifest.py`（四重項表・ディスパッチ `.inc`・CMake ソース一覧の単一マニフェスト）、`cli.py` |
+| `gen_eri_kernels.py` | `phmd_codegen.cli` のコマンドライン入口 |
+| `phmd_cse_prototype.py` | `phmd_codegen.algebra` の互換シム（`doc_examples/` 向け） |
 | `gen_chebyshev_boys_grid.py` | Boys 関数 F_m(T) の区間ごとの補間多項式表（mpmath による多倍長計算） |
 | `gen_fast_yukawa_tables.py` | 湯川・Slater コア積分用の `erfcx` / `exp` Chebyshev 多項式表（mpmath による多倍長計算） |
 | `rys/rys_chebyshev.cpp`, `rys/rys_quad.hpp` | Rys 多項式の根・重みの Chebyshev 補間表（4 倍精度で計算） |

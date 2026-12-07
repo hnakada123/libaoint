@@ -22,11 +22,12 @@ Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェル�
 | `wigner_so3.{hpp,cpp}` | Pinchon–Hoggan 実 $SO(3)$ Wigner-$D$ 回転と疎方位角 CYL 射影 |
 | `rys_direct.{hpp,cpp}` | Direct Rys バックエンド（Global Direct / PH-CYL Direct）、遅延初期化 2D 計画キャッシュ、1 パス SIMD 一次・二次微分 |
 | `df_2center.{hpp,cpp}` | 2 中心 DF 積分（`BraKet::xs_xs`, deriv_order = 0..2）専用 1 パス McMurchie–Davidson Hermite 評価器 |
-| `md_general.{hpp,cpp}`, `fast_yukawa_tables.inc` | 一般経路：任意の二体核 g(r₁₂)（Gaussian ジェミナルとその 1/r₁₂ 倍・∇²、Slater、湯川、δ、r₁₂、erf 減衰 Coulomb）の McMurchie–Davidson 四重項（l ≤ 8）と、核ごとのコア積分 G_n(ρ, T)（湯川・Slater は同次射影座標による無除算後退消去と 4 レーン AVX2 `kernel_core_integrals_phmd4`） |
+| `core_yukawa.cpp`, `fast_yukawa_tables.inc` | 一般二体核のコア積分 G_n(ρ, T)（Boys、erf、Gaussian ジェミナル、δ、r₁₂、湯川、Slater）。単一スカラー・4 レーン `Vec4d` 実装、射影 BVP（T ≤ 30）＋ Thomas 三重対角 BVP（大 T／高次） |
+| `md_general.{hpp,cpp}` | 一般経路：任意の二体核 g(r₁₂) の McMurchie–Davidson 四重項（l ≤ 8）および δ 核 1D 因子分解経路 |
 | `md_eri.hpp`, `md_eri_helpers.cpp` | シェルの型（事前ハッシュ UID メタデータを含む）と Cartesian 成分の表 |
-| `md_eri_simd.hpp` | 生成カーネルの宣言と型ごとの dispatcher（`PQy == 0` 共面自動分岐を含む）、`PhRotation::core` 経由の明示的コア積分パラメータ、TN-UV 用スレッド局所スクラッチ |
+| `md_eri_simd.hpp` | 生成カーネルの共通型・`PhRotation::core` 経由の明示的コア積分パラメータ・TN-UV 用スレッド局所スクラッチ・単一／共面／ペア自動生成ディスパッチ `.inc` の取り込み |
 | `generated/boys_grid_cheb_data.cpp` | Boys 関数の補間表（単一 TU、`tools/gen_chebyshev_boys_grid.py` で生成） |
-| `generated/md_d_kern_ph_*.cpp`, `md_f_kern_ph_*.cpp`, `phmd_coplanar_dispatch.inc` | PH+MD 生成カーネル（s・p・d の全型と選抜 f 型、および `PQy == 0` 共面鏡映パリティ特化版） |
+| `generated/md_d_kern_ph_*.cpp`, `md_f_kern_ph_*.cpp`, `phmd_{single,coplanar}_dispatch.inc`, `generated_sources.cmake` | PH+MD 生成カーネル（s・p・d の全型と選抜 f 型、および `PQy == 0` 共面鏡映パリティ特化版）と自動生成ディスパッチ・CMake マニフェスト |
 | `generated/md_d_kern_ph_pairs_*.cpp`, `md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_pair_dispatch.inc` | raised/lowered 同時計算カーネル 60 種（一般配置 + `PQy == 0` 共面特化、各 16 分割） |
 | `rys_eri.{hpp,cpp}` | Rys 求積による ERI（Rys+HRR・1 パス RSH 対応・不要 HGP 段スキップ・低 l 用テンプレート） |
 | `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 テンプレート特化 Chebyshev 補間表と Hermite 漸近式） |

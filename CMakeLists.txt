@@ -42,95 +42,7 @@ message(STATUS "gtoint: default basis data path = ${GTOINT_DATADIR_EFFECTIVE}")
 # --------------------------------------------------------------------------
 # Library
 # --------------------------------------------------------------------------
-set(GTOINT_ENGINE_GENERATED
-  src/engine/generated/md_d_kern_ph_L0.cpp
-  src/engine/generated/md_d_kern_ph_L1.cpp
-  src/engine/generated/md_d_kern_ph_L2.cpp
-  src/engine/generated/md_d_kern_ph_L3.cpp
-  src/engine/generated/md_d_kern_ph_L4.cpp
-  src/engine/generated/md_d_kern_ph_L5.cpp
-  src/engine/generated/md_d_kern_ph_L6.cpp
-  src/engine/generated/md_d_kern_ph_L7.cpp
-  src/engine/generated/md_d_kern_ph_L8.cpp
-  src/engine/generated/md_d_kern_ph_pairs_00.cpp
-  src/engine/generated/md_d_kern_ph_pairs_01.cpp
-  src/engine/generated/md_d_kern_ph_pairs_02.cpp
-  src/engine/generated/md_d_kern_ph_pairs_03.cpp
-  src/engine/generated/md_d_kern_ph_pairs_04.cpp
-  src/engine/generated/md_d_kern_ph_pairs_05.cpp
-  src/engine/generated/md_d_kern_ph_pairs_06.cpp
-  src/engine/generated/md_d_kern_ph_pairs_07.cpp
-  src/engine/generated/md_d_kern_ph_pairs_08.cpp
-  src/engine/generated/md_d_kern_ph_pairs_09.cpp
-  src/engine/generated/md_d_kern_ph_pairs_10.cpp
-  src/engine/generated/md_d_kern_ph_pairs_11.cpp
-  src/engine/generated/md_d_kern_ph_pairs_12.cpp
-  src/engine/generated/md_d_kern_ph_pairs_13.cpp
-  src/engine/generated/md_d_kern_ph_pairs_14.cpp
-  src/engine/generated/md_d_kern_ph_pairs_15.cpp
-  src/engine/generated/md_f_kern_ph_L3.cpp
-  src/engine/generated/md_f_kern_ph_L4.cpp
-  src/engine/generated/md_f_kern_ph_L5.cpp
-  src/engine/generated/md_f_kern_ph_L6.cpp
-  src/engine/generated/md_f_kern_ph_L7.cpp
-  src/engine/generated/md_f_kern_ph_L8_hot.cpp
-  src/engine/generated/md_f_kern_ph_3122.cpp
-  src/engine/generated/md_f_kern_ph_3131.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_driver.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_000.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_001.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_002.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_003.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_004.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_005.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_006.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_007.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_008.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_009.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_010.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_011.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_012.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_013.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_014.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_015.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_016.cpp
-  src/engine/generated/md_d_kern_ph_coplanar_L0.cpp
-  src/engine/generated/md_d_kern_ph_coplanar_L1.cpp
-  src/engine/generated/md_d_kern_ph_coplanar_L2.cpp
-  src/engine/generated/md_d_kern_ph_coplanar_L3.cpp
-  src/engine/generated/md_d_kern_ph_coplanar_L4.cpp
-  src/engine/generated/md_d_kern_ph_coplanar_L5.cpp
-  src/engine/generated/md_d_kern_ph_coplanar_L6.cpp
-  src/engine/generated/md_d_kern_ph_coplanar_L7.cpp
-  src/engine/generated/md_d_kern_ph_coplanar_L8.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_L3.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_L4.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_L5.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_L6.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_L7.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_L8_hot.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_3122.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_3131.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_3222.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_00.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_01.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_02.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_03.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_04.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_05.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_06.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_07.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_08.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_09.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_10.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_11.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_12.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_13.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_14.cpp
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_15.cpp
-  src/engine/generated/boys_grid_cheb_data.cpp
-  src/engine/generated/rys_cheb_coeffs.cpp
-)
+include(src/engine/generated/generated_sources.cmake)
 
 add_library(gtoint
   src/atom.cpp
@@ -141,8 +53,10 @@ add_library(gtoint
   src/engine.cpp
   src/initialize.cpp
   src/shell.cpp
+  src/slater_fit.cpp
   src/solid_harmonics.cpp
   src/engine/axis_transform.cpp
+  src/engine/core_yukawa.cpp
   src/engine/derivative_shift.cpp
   src/engine/df_2center.cpp
   src/engine/eri_quartet.cpp

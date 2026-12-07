@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Regenerate (or check) every generated source file of gtoint.
 
-    python3 tools/regenerate.py             # PH+MD kernels and Boys/Yukawa tables
+    python3 tools/regenerate.py             # PH+MD kernels, manifests and Boys/Yukawa tables
     python3 tools/regenerate.py --rys       # also the Rys Chebyshev table (~10 min)
     python3 tools/regenerate.py --check     # regenerate into a temporary
                                             # directory and compare
@@ -11,23 +11,8 @@
 Requirements: Python 3 with sympy and mpmath (kernels, Boys table); a C++
 compiler with libquadmath (Rys table; set CXX to choose it).
 
-Generated files (paths relative to the repository root):
-  src/engine/generated/md_d_kern_ph_L<0..8>.cpp           gen_eri_kernels.py d_kern_ph_L<N>
-  src/engine/generated/md_f_kern_ph_L<3..7>.cpp           gen_eri_kernels.py f_kern_ph_L<N>
-  src/engine/generated/md_f_kern_ph_L8_hot.cpp            gen_eri_kernels.py f_kern_ph_L8_hot
-  src/engine/generated/md_f_kern_ph_3122.cpp              gen_eri_kernels.py quartet_3122
-  src/engine/generated/md_f_kern_ph_3131.cpp              gen_eri_kernels.py quartet_3131
-  src/engine/generated/md_f_kern_ph_3222_split_*.cpp      gen_eri_kernels.py quartet_3222_split DIR 128
-  src/engine/generated/md_{d,f}_kern_ph_coplanar_*.cpp    gen_eri_kernels.py *_coplanar*
-  src/engine/generated/md_d_kern_ph_pairs_*.cpp           gen_eri_kernels.py d_kern_ph_pairs_split DIR 16
-  src/engine/generated/phmd_pair_dispatch.inc             gen_eri_kernels.py d_kern_ph_pairs_split DIR 16
-  src/engine/generated/md_d_kern_ph_pairs_coplanar_*.cpp  gen_eri_kernels.py d_kern_ph_pairs_coplanar_split DIR 16
-  src/engine/generated/phmd_coplanar_dispatch.inc         gen_eri_kernels.py d_kern_ph_pairs_coplanar_split DIR 16
-  src/engine/generated/boys_grid_cheb_data.cpp            gen_chebyshev_boys_grid.py --economize
-                                                            --order 6 --grid-step 0.25
-  src/engine/fast_yukawa_tables.inc                       gen_fast_yukawa_tables.py
-  src/engine/generated/rys_cheb_coeffs.cpp                rys/rys_chebyshev --codegen=cpp
-                                                            --Nmax=13 --Msub=154 --K=200
+Canonical PH+MD quartet lists, shard counts, split parameters, dispatch
+headers, and CMake source lists live in `tools/phmd_codegen/manifest.py`.
 """
 
 from __future__ import annotations
@@ -46,22 +31,16 @@ TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 PY = sys.executable
 
-KERNEL_MODES = (
-    [(f"d_kern_ph_L{n}", f"md_d_kern_ph_L{n}.cpp") for n in range(0, 9)]
-    + [(f"f_kern_ph_L{n}", f"md_f_kern_ph_L{n}.cpp") for n in range(3, 8)]
-    + [("f_kern_ph_L8_hot", "md_f_kern_ph_L8_hot.cpp"),
-       ("quartet_3122", "md_f_kern_ph_3122.cpp"),
-       ("quartet_3131", "md_f_kern_ph_3131.cpp")]
-    + [(f"d_kern_ph_coplanar_L{n}", f"md_d_kern_ph_coplanar_L{n}.cpp") for n in range(0, 9)]
-    + [(f"f_kern_ph_coplanar_L{n}", f"md_f_kern_ph_coplanar_L{n}.cpp") for n in range(3, 8)]
-    + [("f_kern_ph_coplanar_L8_hot", "md_f_kern_ph_coplanar_L8_hot.cpp"),
-       ("quartet_3122_coplanar", "md_f_kern_ph_coplanar_3122.cpp"),
-       ("quartet_3131_coplanar", "md_f_kern_ph_coplanar_3131.cpp"),
-       ("quartet_3222_coplanar", "md_f_kern_ph_coplanar_3222.cpp")]
+sys.path.insert(0, str(TOOLS))
+from phmd_codegen.manifest import (
+    PAIR_SHARDS,
+    SINGLE_KERNEL_MODES,
+    SPLIT_BLOCK,
+    SPLIT_QUARTET,
+    gen_cmake_manifest,
+    gen_single_dispatch_header,
 )
-PAIR_SHARDS = 16
-SPLIT_QUARTET = "3222"
-SPLIT_BLOCK = 128
+
 BOYS_ARGS = ["--economize", "--order", "6", "--grid-step", "0.25"]
 RYS_ARGS = ["--codegen=cpp", "--Nmax=13", "--Msub=154", "--K=200"]
 
@@ -81,10 +60,11 @@ def _gen_single_mode(args):
 def gen_kernels(out_engine: Path) -> list[Path]:
     gen = out_engine / "generated"
     gen.mkdir(parents=True, exist_ok=True)
-    written = []
+    written: list[Path] = []
     n_workers = min(8, os.cpu_count() or 1)
-    tasks = [(mode, gen / name) for mode, name in KERNEL_MODES]
-    print(f"  $ generating {len(tasks)} single/coplanar PH+MD kernel TUs ({n_workers} workers)...", flush=True)
+    tasks = [(mode, gen / name) for mode, name in SINGLE_KERNEL_MODES]
+    print(f"  $ generating {len(tasks)} single/coplanar PH+MD kernel TUs ({n_workers} workers)...",
+          flush=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
         for p in ex.map(_gen_single_mode, tasks):
             written.append(p)
@@ -108,6 +88,14 @@ def gen_kernels(out_engine: Path) -> list[Path]:
         for p in sorted(Path(split_dir).glob("*.cpp")):
             shutil.copy(p, gen / p.name)
             written.append(gen / p.name)
+
+    single_inc = gen / "phmd_single_dispatch.inc"
+    single_inc.write_text(gen_single_dispatch_header(), encoding="utf-8")
+    written.append(single_inc)
+
+    cmake_inc = gen / "generated_sources.cmake"
+    cmake_inc.write_text(gen_cmake_manifest(), encoding="utf-8")
+    written.append(cmake_inc)
     return written
 
 
