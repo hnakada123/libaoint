@@ -14,7 +14,7 @@
 #include "../../initialize.h"
 #include "cgshellinfo.h"
 
-namespace gtoint {
+namespace libint2 {
 
 /// Number of Cartesian functions in a shell of angular momentum am.
 inline int INT_NCART(int am) { return (am + 1) * (am + 2) / 2; }
@@ -38,29 +38,29 @@ inline int INT_CARTINDEX_MOLDEN(unsigned int am, int i, int j)
     return CGShellInfo<CGShellOrderingData<CGShellOrdering_MOLDEN, 4u>>::cartindex(am, i, j);
 }
 
-}  // namespace gtoint
+}  // namespace libint2
 
 // libint2 still has these at global scope, deprecated, for old code.
 [[deprecated("use libint2::INT_CARTINDEX_MOLDEN")]] inline int INT_CARTINDEX_MOLDEN(
     unsigned int am, int i, int j)
 {
-    return gtoint::INT_CARTINDEX_MOLDEN(am, i, j);
+    return ::libint2::INT_CARTINDEX_MOLDEN(am, i, j);
 }
 [[deprecated("use libint2::INT_NCART")]] inline int INT_NCART(int am)
 {
-    return gtoint::INT_NCART(am);
+    return ::libint2::INT_NCART(am);
 }
 [[deprecated("use libint2::INT_NCART_DEC")]] inline int INT_NCART_DEC(int am, int n)
 {
-    return gtoint::INT_NCART_DEC(am, n);
+    return ::libint2::INT_NCART_DEC(am, n);
 }
 [[deprecated("use libint2::INT_NCART_INC")]] inline int INT_NCART_INC(int am, int n)
 {
-    return gtoint::INT_NCART_INC(am, n);
+    return ::libint2::INT_NCART_INC(am, n);
 }
 [[deprecated("use libint2::INT_CARTINDEX")]] inline int INT_CARTINDEX(unsigned int am, int i, int j)
 {
-    return gtoint::INT_CARTINDEX(am, i, j);
+    return ::libint2::INT_CARTINDEX(am, i, j);
 }
 
 /// Loops over the functions of a shell in order:
@@ -80,10 +80,10 @@ inline int INT_CARTINDEX_MOLDEN(unsigned int am, int i, int j)
 ///   FOR_CART_MOLDEN(i, j, k, am)
 ///     ...
 ///   END_FOR_CART_MOLDEN
-#define FOR_CART_MOLDEN(i, j, k, am)                                                  \
-    for (int gtoint_molden_position_ = 0;                                             \
-         gtoint_molden_position_ < ::gtoint::INT_NCART(am); ++gtoint_molden_position_) { \
-        ::gtoint::CGShellInfo<::gtoint::CGShellOrderingData<                           \
-            ::gtoint::CGShellOrdering_MOLDEN, 4u>>::cartindex_to_ijk(                  \
+#define FOR_CART_MOLDEN(i, j, k, am)                                                   \
+    for (int gtoint_molden_position_ = 0;                                              \
+         gtoint_molden_position_ < ::libint2::INT_NCART(am); ++gtoint_molden_position_) { \
+        ::libint2::CGShellInfo<::libint2::CGShellOrderingData<                         \
+            ::libint2::CGShellOrdering_MOLDEN, 4u>>::cartindex_to_ijk(                 \
             am, gtoint_molden_position_, i, j, k);
 #define END_FOR_CART_MOLDEN }

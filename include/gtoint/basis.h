@@ -168,7 +168,6 @@ public:
 
 private:
     void init();
-    void init_atoms(const std::vector<Atom>& atoms);
 
     std::string name_;
     long nbf_ = -1;

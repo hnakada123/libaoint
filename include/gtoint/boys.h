@@ -87,6 +87,23 @@ void boys_function_as(Real* Fm, Real T, int mmax)
     for (int m = 0; m <= mmax; ++m) Fm[m] = static_cast<Real>(F[m]);
 }
 
+template <typename Real, typename Fn>
+void eval_core_as(Real* Gm, int mmax, Fn&& fn)
+{
+    static_assert(std::is_floating_point<Real>::value,
+                  "the core-integral evaluators need a built-in floating-point type");
+    if constexpr (std::is_same_v<Real, double>) {
+        fn(Gm);
+    } else {
+        if (mmax < 0 || mmax > boys_max_m) {
+            throw std::invalid_argument("gtoint: need 0 <= mmax <= 128");
+        }
+        double G[boys_max_m + 1];
+        fn(G);
+        for (int m = 0; m <= mmax; ++m) Gm[m] = static_cast<Real>(G[m]);
+    }
+}
+
 // one shared evaluator per class, replaced when a larger m_max is asked for
 template <typename Evaluator, typename... Args>
 std::shared_ptr<const Evaluator> shared_boys_evaluator(int m_max, Args... args)
@@ -114,14 +131,20 @@ struct FmEval_Reference {
     /// F_m(T)
     static Real eval(Real T, std::size_t m)
     {
-        std::vector<Real> F(m + 1);
-        detail::boys_function_as(F.data(), T, static_cast<int>(m));
+        if (m > static_cast<std::size_t>(detail::boys_max_m)) {
+            throw std::invalid_argument("gtoint::FmEval_Reference: need m <= 128");
+        }
+        Real F[detail::boys_max_m + 1];
+        detail::boys_function_as(F, T, static_cast<int>(m));
         return F[m];
     }
 
     /// Fm[m] = F_m(T), m = 0..mmax
     static void eval(Real* Fm, Real T, std::size_t mmax)
     {
+        if (mmax > static_cast<std::size_t>(detail::boys_max_m)) {
+            throw std::invalid_argument("gtoint::FmEval_Reference: need mmax <= 128");
+        }
         detail::boys_function_as(Fm, T, static_cast<int>(mmax));
     }
 };
@@ -138,6 +161,9 @@ struct FmEval_Reference2 {
     /// Fm[m] = F_m(t), m = 0..mmax
     static void eval(Real* Fm, Real t, std::size_t mmax)
     {
+        if (mmax > static_cast<std::size_t>(detail::boys_max_m)) {
+            throw std::invalid_argument("gtoint::FmEval_Reference2: need mmax <= 128");
+        }
         detail::boys_function_as(Fm, t, static_cast<int>(mmax));
     }
 };
@@ -265,6 +291,9 @@ struct TennoGmEval {
     /// integrals of exp(-zeta r)/r.  zeta = 0 gives the Boys function.
     void eval_yukawa(Real* Gm, Real one_over_rho, Real T, std::size_t mmax, Real zeta) const
     {
+        if (mmax > static_cast<std::size_t>(detail::boys_max_m)) {
+            throw std::invalid_argument("gtoint::TennoGmEval: need mmax <= 128");
+        }
         detail::yukawa_core_integrals(zeta, 1.0 / one_over_rho, T, static_cast<int>(mmax), Gm);
     }
 
@@ -272,6 +301,9 @@ struct TennoGmEval {
     /// 0..mmax: the core integrals of exp(-zeta r).
     void eval_slater(Real* Gm, Real one_over_rho, Real T, std::size_t mmax, Real zeta) const
     {
+        if (mmax > static_cast<std::size_t>(detail::boys_max_m)) {
+            throw std::invalid_argument("gtoint::TennoGmEval: need mmax <= 128");
+        }
         detail::slater_core_integrals(zeta, 1.0 / one_over_rho, T, static_cast<int>(mmax), Gm);
     }
 
@@ -348,17 +380,28 @@ struct GaussianGmEval {
     void eval(Real* Gm, Real rho, Real T, std::size_t mmax,
               const std::vector<std::pair<AnyReal, AnyReal>>& geminal, void* /* scr */ = 0) const
     {
+        if (mmax > static_cast<std::size_t>(detail::boys_max_m)) {
+            throw std::invalid_argument("gtoint::GaussianGmEval: need mmax <= 128");
+        }
         const std::size_t n = geminal.size();
-        std::vector<double> parameters(2 * n);
+        constexpr std::size_t kStackTerms = 32;
+        double param_stk[2 * kStackTerms];
+        std::vector<double> param_heap;
+        double* parameters = param_stk;
+        if (n > kStackTerms) {
+            param_heap.resize(2 * n);
+            parameters = param_heap.data();
+        }
         for (std::size_t i = 0; i < n; ++i) {
             parameters[i] = static_cast<double>(geminal[i].first);
             parameters[n + i] = static_cast<double>(geminal[i].second);
         }
-        std::vector<double> G(mmax + 1);
-        detail::geminal_core_integrals(k, n, parameters.data(), parameters.data() + n,
-                                       static_cast<double>(rho), static_cast<double>(T),
-                                       static_cast<int>(mmax), G.data());
-        for (std::size_t m = 0; m <= mmax; ++m) Gm[m] = static_cast<Real>(G[m]);
+        const int mmax_i = static_cast<int>(mmax);
+        detail::eval_core_as(Gm, mmax_i, [&](double* G) {
+            detail::geminal_core_integrals(k, n, parameters, parameters + n,
+                                           static_cast<double>(rho), static_cast<double>(T),
+                                           mmax_i, G);
+        });
     }
 
 private:
@@ -415,7 +458,10 @@ struct delta_gm_eval {
     delta_gm_eval(unsigned int, Real) {}
     void operator()(Real* Gm, Real rho, Real T, int mmax) const
     {
-        detail::delta_core_integrals(rho, T, mmax, Gm);
+        detail::eval_core_as(Gm, mmax, [&](double* G) {
+            detail::delta_core_integrals(static_cast<double>(rho), static_cast<double>(T), mmax,
+                                         G);
+        });
     }
 };
 
@@ -430,9 +476,11 @@ struct r12_xx_K_gm_eval<Real, 1> {
     r12_xx_K_gm_eval(unsigned int, Real) {}
     /// See the top of this file for the factor rho between these values and
     /// libint2's.
-    void operator()(Real* Gm, Real rho, Real T, int mmax)
+    void operator()(Real* Gm, Real rho, Real T, int mmax) const
     {
-        detail::r12_core_integrals(rho, T, mmax, Gm);
+        detail::eval_core_as(Gm, mmax, [&](double* G) {
+            detail::r12_core_integrals(static_cast<double>(rho), static_cast<double>(T), mmax, G);
+        });
     }
 };
 
@@ -444,7 +492,11 @@ struct erf_coulomb_gm_eval {
     erf_coulomb_gm_eval(unsigned int, Real) {}
     void operator()(Real* Gm, Real rho, Real T, int mmax, Real omega) const
     {
-        detail::erfx_coulomb_core_integrals(omega, 1.0, 0.0, rho, T, mmax, Gm);
+        detail::eval_core_as(Gm, mmax, [&](double* G) {
+            detail::erfx_coulomb_core_integrals(static_cast<double>(omega), 1.0, 0.0,
+                                                static_cast<double>(rho), static_cast<double>(T),
+                                                mmax, G);
+        });
     }
 };
 
@@ -454,9 +506,14 @@ struct erfx_coulomb_gm_eval {
     typedef Real value_type;
 
     erfx_coulomb_gm_eval(unsigned int, Real) {}
-    void operator()(Real* Gm, Real rho, Real T, int mmax, Real omega, Real lambda, Real sigma)
+    void operator()(Real* Gm, Real rho, Real T, int mmax, Real omega, Real lambda, Real sigma) const
     {
-        detail::erfx_coulomb_core_integrals(omega, lambda, sigma, rho, T, mmax, Gm);
+        detail::eval_core_as(Gm, mmax, [&](double* G) {
+            detail::erfx_coulomb_core_integrals(
+                static_cast<double>(omega), static_cast<double>(lambda),
+                static_cast<double>(sigma), static_cast<double>(rho), static_cast<double>(T),
+                mmax, G);
+        });
     }
 };
 

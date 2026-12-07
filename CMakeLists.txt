@@ -20,6 +20,7 @@ set(GTOINT_DATADIR "" CACHE PATH
 
 include(GNUInstallDirs)
 include(CheckCXXCompilerFlag)
+find_package(Threads REQUIRED)
 
 # --------------------------------------------------------------------------
 # Default basis-set library location: reuse libint2's if one is installed.
@@ -83,13 +84,15 @@ target_include_directories(gtoint
 )
 target_compile_definitions(gtoint PRIVATE
   GTOINT_DATADIR="${GTOINT_DATADIR_EFFECTIVE}")
+target_compile_features(gtoint PUBLIC cxx_std_17 PRIVATE cxx_std_20)
+target_link_libraries(gtoint PUBLIC Threads::Threads)
 set_target_properties(gtoint PROPERTIES
   POSITION_INDEPENDENT_CODE ON
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR})
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(gtoint PRIVATE -O3)
+  target_compile_options(gtoint PRIVATE $<$<CONFIG:Release,RelWithDebInfo>:-O3>)
   if(GTOINT_NATIVE)
     check_cxx_compiler_flag(-march=native GTOINT_HAVE_MARCH_NATIVE)
     if(GTOINT_HAVE_MARCH_NATIVE)
@@ -128,6 +131,8 @@ install(EXPORT gtointTargets NAMESPACE gtoint::
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gtoint)
 include(CMakePackageConfigHelpers)
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/gtointConfig.cmake
+  "include(CMakeFindDependencyMacro)\n"
+  "find_dependency(Threads)\n"
   "include(\"\${CMAKE_CURRENT_LIST_DIR}/gtointTargets.cmake\")\n")
 write_basic_package_version_file(
   ${CMAKE_CURRENT_BINARY_DIR}/gtointConfigVersion.cmake

@@ -13,7 +13,7 @@
 #include "config.h"
 #include "../../initialize.h"
 
-namespace gtoint {
+namespace libint2 {
 
 /// Position of the solid harmonic m in a shell of angular momentum l.
 inline int INT_SOLIDHARMINDEX_STANDARD(int l, int m) { return m + l; }
@@ -36,7 +36,7 @@ inline int INT_SOLIDHARMINDEX(int sho, int l, int m)
                                                     : INT_SOLIDHARMINDEX_GAUSSIAN(l, m);
 }
 
-}  // namespace gtoint
+}  // namespace libint2
 
 /// Loops over the solid harmonics of a shell in order:
 ///   int m;

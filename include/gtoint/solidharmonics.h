@@ -13,6 +13,7 @@
 
 #include "initialize.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <stdexcept>
 #include <vector>
@@ -44,7 +45,7 @@ public:
     typedef Real real_t;
 
     SolidHarmonicsCoefficients() : l_(-1) {}
-    SolidHarmonicsCoefficients(unsigned char l) : l_(l) { init(); }
+    SolidHarmonicsCoefficients(unsigned char l) : l_(static_cast<int>(l)) { init(); }
     SolidHarmonicsCoefficients(const SolidHarmonicsCoefficients&) = default;
     SolidHarmonicsCoefficients(SolidHarmonicsCoefficients&&) = default;
     SolidHarmonicsCoefficients& operator=(const SolidHarmonicsCoefficients&) = default;
@@ -52,29 +53,30 @@ public:
 
     void init(unsigned char l)
     {
-        l_ = l;
+        l_ = static_cast<int>(l);
         init();
     }
 
-    /// The shared, immutable coefficients of angular momentum l.
+    /// The shared, immutable coefficients of angular momentum l, in the
+    /// currently selected solid_harmonics_ordering().
     static const SolidHarmonicsCoefficients& instance(unsigned int l)
     {
-        static const std::vector<SolidHarmonicsCoefficients> all = [] {
-            std::vector<SolidHarmonicsCoefficients> v;
-            for (unsigned int k = 0; k <= max_l; ++k) {
-                v.emplace_back(static_cast<unsigned char>(k));
-            }
-            return v;
-        }();
         if (l > max_l) {
             throw std::out_of_range("gtoint::solidharmonics: only l <= 8 is supported");
         }
-        return all[l];
+        static const std::vector<SolidHarmonicsCoefficients> standard_all = make_table(true);
+        static const std::vector<SolidHarmonicsCoefficients> gaussian_all = make_table(false);
+        return ::gtoint::solid_harmonics_ordering() == SHGShellOrdering_Standard
+                   ? standard_all[l]
+                   : gaussian_all[l];
     }
 
     /// A new object for angular momentum l.
     static SolidHarmonicsCoefficients make_instance(unsigned int l)
     {
+        if (l > max_l) {
+            throw std::out_of_range("gtoint::solidharmonics: only l <= 8 is supported");
+        }
         return SolidHarmonicsCoefficients(static_cast<unsigned char>(l));
     }
 
@@ -100,21 +102,40 @@ public:
 private:
     static constexpr unsigned int max_l = 8;
 
+    SolidHarmonicsCoefficients(int l, bool standard) : l_(l) { init_for_ordering(standard); }
+
+    static std::vector<SolidHarmonicsCoefficients> make_table(bool standard)
+    {
+        std::vector<SolidHarmonicsCoefficients> v;
+        v.reserve(max_l + 1);
+        for (unsigned int k = 0; k <= max_l; ++k) {
+            v.push_back(SolidHarmonicsCoefficients(static_cast<int>(k), standard));
+        }
+        return v;
+    }
+
     std::vector<Real> values_;
     std::vector<unsigned int> row_offset_;
     std::vector<unsigned int> colidx_;
-    signed char l_;
+    int l_;
 
     void init()
     {
+        init_for_ordering(::gtoint::solid_harmonics_ordering() == SHGShellOrdering_Standard);
+    }
+
+    void init_for_ordering(bool standard)
+    {
         const int l = l_;
+        if (l < 0 || static_cast<unsigned int>(l) > max_l) {
+            throw std::out_of_range("gtoint::solidharmonics: only l <= 8 is supported");
+        }
         const auto& C = ::gtoint::detail::cart2pure(l);
         const unsigned int nc = static_cast<unsigned int>((l + 1) * (l + 2) / 2);
         const unsigned int np = static_cast<unsigned int>(2 * l + 1);
         values_.clear();
         colidx_.clear();
         row_offset_.assign(np + 1, 0);
-        const bool standard = ::gtoint::solid_harmonics_ordering() == SHGShellOrdering_Standard;
         for (unsigned int r = 0; r < np; ++r) {
             row_offset_[r] = static_cast<unsigned int>(values_.size());
             // the row of C that belongs to row r: m = 0, +1, -1, +2, -2, ...
@@ -195,11 +216,17 @@ void transform_first2(int l1, int l2, std::size_t inner_dim, const Real* source_
 {
     const std::size_t nc1 = static_cast<std::size_t>((l1 + 1) * (l1 + 2) / 2);
     const std::size_t np2 = static_cast<std::size_t>(2 * l2 + 1);
-    std::vector<Real> half(nc1 * np2 * inner_dim);
-    detail::transform_index(nc1, static_cast<std::size_t>(l2), inner_dim, source_blk,
-                            half.data());
-    detail::transform_index(1, static_cast<std::size_t>(l1), np2 * inner_dim, half.data(),
-                            target_blk);
+    const std::size_t half_size = nc1 * np2 * inner_dim;
+    constexpr std::size_t kStackSize = 512;
+    Real stack_buf[kStackSize];
+    std::vector<Real> heap_buf;
+    Real* half = stack_buf;
+    if (half_size > kStackSize) {
+        heap_buf.resize(half_size);
+        half = heap_buf.data();
+    }
+    detail::transform_index(nc1, static_cast<std::size_t>(l2), inner_dim, source_blk, half);
+    detail::transform_index(1, static_cast<std::size_t>(l1), np2 * inner_dim, half, target_blk);
 }
 
 /// Transforms the last two indices:
@@ -210,11 +237,17 @@ void tform_last2(std::size_t n1, int l_row, int l_col, const Real* source_blk,
 {
     const std::size_t nc_row = static_cast<std::size_t>((l_row + 1) * (l_row + 2) / 2);
     const std::size_t np_col = static_cast<std::size_t>(2 * l_col + 1);
-    std::vector<Real> half(n1 * nc_row * np_col);
-    detail::transform_index(n1 * nc_row, static_cast<std::size_t>(l_col), 1, source_blk,
-                            half.data());
-    detail::transform_index(n1, static_cast<std::size_t>(l_row), np_col, half.data(),
-                            target_blk);
+    const std::size_t half_size = n1 * nc_row * np_col;
+    constexpr std::size_t kStackSize = 512;
+    Real stack_buf[kStackSize];
+    std::vector<Real> heap_buf;
+    Real* half = stack_buf;
+    if (half_size > kStackSize) {
+        heap_buf.resize(half_size);
+        half = heap_buf.data();
+    }
+    detail::transform_index(n1 * nc_row, static_cast<std::size_t>(l_col), 1, source_blk, half);
+    detail::transform_index(n1, static_cast<std::size_t>(l_row), np_col, half, target_blk);
 }
 
 /// Transforms the columns of a matrix: [nrow x ncart(l_col)] -> [nrow x (2 l_col + 1)].
@@ -240,8 +273,9 @@ void tform(int l_row, int l_col, const Real* source_blk, Real* target_blk)
 }
 
 /// Transforms a matrix over the Cartesian functions of two contractions
-/// (Shell::Contraction), at least one of which is `pure`: the index of a
-/// pure contraction is transformed, that of a Cartesian one is left alone.
+/// (Shell::Contraction): the index of a pure contraction is transformed,
+/// that of a Cartesian one is left alone (if both are Cartesian, the block
+/// is copied unchanged).
 template <typename Real, typename Shell>
 void tform(const Shell& shell_row, const Shell& shell_col, const Real* source_blk,
            Real* target_blk)
@@ -252,8 +286,11 @@ void tform(const Shell& shell_row, const Shell& shell_col, const Real* source_bl
         } else {
             tform_rows(shell_row.l, shell_col.cartesian_size(), source_blk, target_blk);
         }
-    } else {
+    } else if (shell_col.pure) {
         tform_cols(shell_row.cartesian_size(), shell_col.l, source_blk, target_blk);
+    } else {
+        std::copy_n(source_blk, shell_row.cartesian_size() * shell_col.cartesian_size(),
+                    target_blk);
     }
 }
 

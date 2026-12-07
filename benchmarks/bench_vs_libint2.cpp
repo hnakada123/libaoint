@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -83,7 +84,19 @@ void one_body(const LAtoms& la, const MAtoms& ma, const LBasis& lb, const MBasis
             double cl = 0, cm = 0;
             const double tm = run_pairs(me, mb, cm);
             // libint2 for comparison where this build has the integrals
-            if (d <= LIBINT2_DERIV_ONEBODY_ORDER && lmax <= LIBINT2_MAX_AM_default) {
+            const int libint_1e_lmax =
+                d == 0 ? (o == 0 ? LIBINT2_MAX_AM_overlap
+                                 : (o == 1 ? LIBINT2_MAX_AM_kinetic : LIBINT2_MAX_AM_elecpot))
+#if LIBINT2_DERIV_ONEBODY_ORDER >= 1
+              : d == 1 ? (o == 0 ? LIBINT2_MAX_AM_overlap1
+                                 : (o == 1 ? LIBINT2_MAX_AM_kinetic1 : LIBINT2_MAX_AM_elecpot1))
+#endif
+#if LIBINT2_DERIV_ONEBODY_ORDER >= 2
+              : d == 2 ? (o == 0 ? LIBINT2_MAX_AM_overlap2
+                                 : (o == 1 ? LIBINT2_MAX_AM_kinetic2 : LIBINT2_MAX_AM_elecpot2))
+#endif
+                       : -1;
+            if (d <= LIBINT2_DERIV_ONEBODY_ORDER && lmax <= libint_1e_lmax) {
                 libint2::Engine le(lops[o], lb.max_nprim(), lmax, d);
                 if (o == 2) le.set_params(libint2::make_point_charges(la));
                 const double tl = run_pairs(le, lb, cl);
@@ -106,11 +119,15 @@ int main(int argc, char** argv)
     std::string xyz = kBenzene;
     if (argc > 2) {
         std::ifstream is(argv[2]);
+        if (!is) {
+            std::fprintf(stderr, "bench_vs_libint2: cannot open %s\n", argv[2]);
+            return 1;
+        }
         std::stringstream ss;
         ss << is.rdbuf();
         xyz = ss.str();
     }
-    const int dmax = argc > 3 ? std::atoi(argv[3]) : 1;
+    const int dmax = std::max(0, argc > 3 ? std::atoi(argv[3]) : 1);
     libint2::initialize();
     gtoint::initialize();
     std::istringstream is1(xyz), is2(xyz);
@@ -118,22 +135,42 @@ int main(int argc, char** argv)
     const auto ma = gtoint::read_dotxyz(is2);
     libint2::BasisSet lb(name, la);
     gtoint::BasisSet mb(name, ma);
-    std::printf("%s: %zu shells, %ld functions, max l %zu\n", name.c_str(), mb.size(), mb.nbf(),
+    std::printf("%s: %zu shells, %ld functions, max l %ld\n", name.c_str(), mb.size(), mb.nbf(),
                 mb.max_l());
     one_body(la, ma, lb, mb);
     const double prec = 1e-15;  // practically no screening in either library
     for (int d = 0; d <= dmax; ++d) {
-        if (static_cast<int>(lb.max_l()) > (d == 0 ? LIBINT2_MAX_AM_eri : LIBINT2_MAX_AM_eri1)) {
-            std::printf("deriv %d: basis exceeds the installed libint2's limits\n", d);
+        if (d > GTOINT_MAX_DERIV_ORDER || static_cast<int>(mb.max_l()) > gtoint::max_am(d)) {
+            std::printf("deriv %d: basis exceeds gtoint's limits\n", d);
             continue;
         }
-        libint2::Engine le(libint2::Operator::coulomb, lb.max_nprim(), static_cast<int>(lb.max_l()), d, prec);
-        gtoint::Engine me(gtoint::Operator::coulomb, mb.max_nprim(), static_cast<int>(mb.max_l()), d, prec);
-        double cl = 0, cm = 0;
-        const double tl = run(le, lb, cl);
+        gtoint::Engine me(gtoint::Operator::coulomb, mb.max_nprim(), static_cast<int>(mb.max_l()),
+                          d, prec);
+        double cm = 0;
         const double tm = run(me, mb, cm);
-        std::printf("deriv %d: libint2 %.3f s   gtoint %.3f s   (gtoint/libint2 = %.2f)  checksums %.10e / %.10e\n",
-                    d, tl, tm, tm / tl, cl, cm);
+
+        const int libint_eri_lmax = d == 0 ? LIBINT2_MAX_AM_eri
+#if LIBINT2_DERIV_ERI_ORDER >= 1
+                                  : d == 1 ? LIBINT2_MAX_AM_eri1
+#endif
+#if LIBINT2_DERIV_ERI_ORDER >= 2
+                                  : d == 2 ? LIBINT2_MAX_AM_eri2
+#endif
+                                           : -1;
+        if (d > LIBINT2_DERIV_ERI_ORDER || static_cast<int>(lb.max_l()) > libint_eri_lmax) {
+            std::printf("deriv %d: gtoint %.3f s  checksum %.10e"
+                        "  (basis/order exceeds the installed libint2's limits)\n",
+                        d, tm, cm);
+            continue;
+        }
+        libint2::Engine le(libint2::Operator::coulomb, lb.max_nprim(), static_cast<int>(lb.max_l()),
+                           d, prec);
+        double cl = 0;
+        const double tl = run(le, lb, cl);
+        std::printf(
+            "deriv %d: libint2 %.3f s   gtoint %.3f s   (gtoint/libint2 = %.2f)  checksums %.10e / "
+            "%.10e\n",
+            d, tl, tm, tm / tl, cl, cm);
     }
     libint2::finalize();
     gtoint::finalize();

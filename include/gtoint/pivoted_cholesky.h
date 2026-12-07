@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <stdexcept>
 #include <vector>
 
 namespace gtoint {
@@ -28,6 +29,9 @@ inline std::vector<std::size_t> pivoted_cholesky(const Eigen::MatrixXd& A,
                                                  const double& tolerance,
                                                  const std::vector<std::size_t>& pivot)
 {
+    if (A.rows() != A.cols()) {
+        throw std::invalid_argument("gtoint::pivoted_cholesky: matrix must be square");
+    }
     const std::size_t n = static_cast<std::size_t>(A.rows());
     std::vector<std::size_t> order(pivot);
     if (order.size() != n) {
@@ -46,7 +50,7 @@ inline std::vector<std::size_t> pivoted_cholesky(const Eigen::MatrixXd& A,
         for (std::size_t k = m + 1; k < n; ++k) {
             if (diagonal[order[k]] > diagonal[order[best]]) best = k;
         }
-        if (!(diagonal[order[best]] > tolerance)) break;
+        if (!(diagonal[order[best]] > tolerance) || !(diagonal[order[best]] > 0.0)) break;
         // bring it to position m; the others keep their order
         std::rotate(order.begin() + static_cast<std::ptrdiff_t>(m),
                     order.begin() + static_cast<std::ptrdiff_t>(best),

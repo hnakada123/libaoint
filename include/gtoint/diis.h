@@ -64,13 +64,37 @@ void axpy(Eigen::Matrix<Scalar, Rows, Cols, Options, MaxRows, MaxCols>& y, Facto
     y += a * x;
 }
 
+namespace detail {
+struct default_ops {
+    template <typename D>
+    static auto dot(const D& a, const D& b)
+    {
+        using namespace ::gtoint::diis;
+        return dot_product(a, b);
+    }
+    template <typename D>
+    static void make_zero(D& target)
+    {
+        using namespace ::gtoint::diis;
+        zero(target);
+    }
+    template <typename D, typename Factor>
+    static void add_scaled(D& y, Factor a, const D& x)
+    {
+        using namespace ::gtoint::diis;
+        axpy(y, a, x);
+    }
+};
+}  // namespace detail
+
 }  // namespace diis
 
 /// @tparam D the type of x and of the error
-template <typename D>
+template <typename D, typename Traits = diis::traits<D>,
+          typename Ops = diis::detail::default_ops>
 class DIIS {
 public:
-    typedef typename diis::traits<D>::element_type value_type;
+    typedef typename Traits::element_type value_type;
 
     /// @param strt     the number of calls of extrapolate() before the
     ///                 extrapolation starts (the data of those calls are
@@ -104,7 +128,6 @@ public:
     ///                       latest error plus that sum for Eigen matrices.)
     void extrapolate(D& x, D& error, bool extrapolate_error = false)
     {
-        using namespace ::gtoint::diis;
         ++iter;
         const bool do_mixing = mixing_fraction != value_type(0);
         // make room: the oldest pair goes
@@ -124,8 +147,8 @@ public:
             EigenMatrixX grown = EigenMatrixX::Zero(nvec, nvec);
             if (nvec > 1) grown.topLeftCorner(nvec - 1, nvec - 1) = B_;
             for (Eigen::Index i = 0; i < nvec; ++i) {
-                const value_type bij = dot_product(errors_[static_cast<std::size_t>(i)],
-                                                   errors_[static_cast<std::size_t>(nvec - 1)]);
+                const value_type bij = Ops::dot(errors_[static_cast<std::size_t>(i)],
+                                                errors_[static_cast<std::size_t>(nvec - 1)]);
                 grown(i, nvec - 1) = bij;
                 grown(nvec - 1, i) = bij;
             }
@@ -198,66 +221,73 @@ public:
                         }
 
                         Eigen::SelfAdjointEigenSolver<EigenMatrixX> es(G_hat);
-                        const EigenVectorX evals = es.eigenvalues();
-                        const EigenMatrixX& U = es.eigenvectors();
-                        const value_type lmax = std::max(evals.maxCoeff(), value_type(1));
-                        const value_type lmin = evals.minCoeff();
-                        const EigenVectorX ut_g = U.transpose() * g_hat;
-                        const value_type null_tol = value_type(64) * eps_mach * lmax;
-
-                        auto eval_coeffs = [&](value_type ridge, EigenVectorX& c_out) -> value_type {
-                            c_out.setZero(nvec);
-                            EigenVectorX gamma_hat = EigenVectorX::Zero(mv);
-                            for (Eigen::Index p = 0; p < mv; ++p) {
-                                const value_type lp = evals(p);
-                                if (lp <= null_tol) continue;
-                                gamma_hat(p) = ut_g(p) / (lp + ridge);
-                            }
-                            const EigenVectorX gamma = U * gamma_hat;
-                            value_type sum_other = value_type(0);
-                            value_type l1_norm = value_type(0);
-                            for (Eigen::Index a = 0; a < mv; ++a) {
-                                const Eigen::Index j = valid_idx[static_cast<std::size_t>(a)];
-                                const value_type cj = gamma(a) / d_norm[static_cast<std::size_t>(a)];
-                                c_out(j) = cj;
-                                sum_other += cj;
-                                l1_norm += abs(cj);
-                            }
-                            c_out(piv) = value_type(1) - sum_other;
-                            l1_norm += abs(c_out(piv));
-                            return l1_norm;
-                        };
-
-                        if (lmin > value_type(5000) * eps_mach * lmax) {
-                            eval_coeffs(value_type(0), c);
-                        } else {
-                            const value_type max_coeff_gain = value_type(10);
-                            value_type ridge = value_type(500) * eps_mach * lmax;
-                            if (eval_coeffs(ridge, c) > max_coeff_gain) {
-                                value_type lo_r = ridge, hi_r = lmax * value_type(1e4);
-                                while (eval_coeffs(hi_r, c) > max_coeff_gain &&
-                                       hi_r < lmax * value_type(1e12)) {
-                                    hi_r *= value_type(10);
-                                }
-                                for (int bis = 0; bis < 24; ++bis) {
-                                    const value_type mid = sqrt(lo_r * hi_r);
-                                    if (eval_coeffs(mid, c) > max_coeff_gain) lo_r = mid;
-                                    else hi_r = mid;
-                                }
-                                eval_coeffs(hi_r, c);
-                            }
-                        }
-
-                        bool finite_ok = true;
-                        for (Eigen::Index k = 0; k < nvec; ++k) {
-                            if (!isfinite(c(k))) {
-                                finite_ok = false;
-                                break;
-                            }
-                        }
-                        if (!finite_ok) {
+                        if (es.info() != Eigen::Success) {
                             c.setZero(nvec);
                             c(piv) = value_type(1);
+                        } else {
+                            const EigenVectorX evals = es.eigenvalues();
+                            const EigenMatrixX& U = es.eigenvectors();
+                            const value_type lmax = std::max(evals.maxCoeff(), value_type(1));
+                            const value_type lmin = evals.minCoeff();
+                            const EigenVectorX ut_g = U.transpose() * g_hat;
+                            const value_type null_tol = value_type(64) * eps_mach * lmax;
+
+                            auto eval_coeffs = [&](value_type ridge,
+                                                   EigenVectorX& c_out) -> value_type {
+                                c_out.setZero(nvec);
+                                EigenVectorX gamma_hat = EigenVectorX::Zero(mv);
+                                for (Eigen::Index p = 0; p < mv; ++p) {
+                                    const value_type lp = evals(p);
+                                    if (lp <= null_tol) continue;
+                                    gamma_hat(p) = ut_g(p) / (lp + ridge);
+                                }
+                                const EigenVectorX gamma = U * gamma_hat;
+                                value_type sum_other = value_type(0);
+                                value_type l1_norm = value_type(0);
+                                for (Eigen::Index a = 0; a < mv; ++a) {
+                                    const Eigen::Index j = valid_idx[static_cast<std::size_t>(a)];
+                                    const value_type cj =
+                                        gamma(a) / d_norm[static_cast<std::size_t>(a)];
+                                    c_out(j) = cj;
+                                    sum_other += cj;
+                                    l1_norm += abs(cj);
+                                }
+                                c_out(piv) = value_type(1) - sum_other;
+                                l1_norm += abs(c_out(piv));
+                                return l1_norm;
+                            };
+
+                            if (lmin > value_type(5000) * eps_mach * lmax) {
+                                eval_coeffs(value_type(0), c);
+                            } else {
+                                const value_type max_coeff_gain = value_type(10);
+                                value_type ridge = value_type(500) * eps_mach * lmax;
+                                if (eval_coeffs(ridge, c) > max_coeff_gain) {
+                                    value_type lo_r = ridge, hi_r = lmax * value_type(1e4);
+                                    while (eval_coeffs(hi_r, c) > max_coeff_gain &&
+                                           hi_r < lmax * value_type(1e12)) {
+                                        hi_r *= value_type(10);
+                                    }
+                                    for (int bis = 0; bis < 24; ++bis) {
+                                        const value_type mid = sqrt(lo_r * hi_r);
+                                        if (eval_coeffs(mid, c) > max_coeff_gain) lo_r = mid;
+                                        else hi_r = mid;
+                                    }
+                                    eval_coeffs(hi_r, c);
+                                }
+                            }
+
+                            bool finite_ok = true;
+                            for (Eigen::Index k = 0; k < nvec; ++k) {
+                                if (!isfinite(c(k))) {
+                                    finite_ok = false;
+                                    break;
+                                }
+                            }
+                            if (!finite_ok) {
+                                c.setZero(nvec);
+                                c(piv) = value_type(1);
+                            }
                         }
                     }
                 }
@@ -269,10 +299,10 @@ public:
                 const value_type ck = c(k);
                 if (ck == value_type(0)) continue;
                 if (do_mixing && iter > 1 && kk < x_extrap_.size()) {
-                    axpy(result, ck * (value_type(1) - mixing_fraction), x_[kk]);
-                    axpy(result, ck * mixing_fraction, x_extrap_[kk]);
+                    Ops::add_scaled(result, ck * (value_type(1) - mixing_fraction), x_[kk]);
+                    Ops::add_scaled(result, ck * mixing_fraction, x_extrap_[kk]);
                 } else {
-                    axpy(result, ck, x_[kk]);
+                    Ops::add_scaled(result, ck, x_[kk]);
                 }
             }
             x = result;
@@ -280,7 +310,7 @@ public:
                 D combined;
                 zero_like(combined, error);
                 for (Eigen::Index k = 0; k < nvec; ++k) {
-                    axpy(combined, c(k), errors_[static_cast<std::size_t>(k)]);
+                    Ops::add_scaled(combined, c(k), errors_[static_cast<std::size_t>(k)]);
                 }
                 error = combined;
             }
@@ -313,7 +343,7 @@ private:
     static void zero_like(D& target, const D& like)
     {
         target = like;
-        ::gtoint::diis::zero(target);
+        Ops::make_zero(target);
     }
 
     unsigned int start;

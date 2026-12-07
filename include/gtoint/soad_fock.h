@@ -58,11 +58,14 @@ inline Eigen::MatrixXd compute_soad_fock(const BasisSet& obs, const BasisSet& mi
                                          const std::vector<Atom>& atoms)
 {
     const Eigen::MatrixXd D = compute_soad(atoms);
-    if (static_cast<std::size_t>(D.rows()) != static_cast<std::size_t>(minbs.nbf())) {
+    const long minbs_nbf = minbs.nbf();
+    const long minbs_nbf_eff = minbs_nbf < 0 ? 0L : minbs_nbf;
+    if (static_cast<std::size_t>(D.rows()) != static_cast<std::size_t>(minbs_nbf_eff)) {
         throw std::logic_error(
             "gtoint::compute_soad_fock: minbs is not the STO-3G basis of the atoms");
     }
-    const auto nbf = static_cast<Eigen::Index>(obs.nbf());
+    const long obs_nbf = obs.nbf();
+    const Eigen::Index nbf = obs_nbf > 0 ? static_cast<Eigen::Index>(obs_nbf) : Eigen::Index(0);
     Eigen::MatrixXd F = Eigen::MatrixXd::Zero(nbf, nbf);
     if (nbf == 0 || D.rows() == 0) return F;
 

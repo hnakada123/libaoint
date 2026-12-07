@@ -27,26 +27,59 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <functional>
 #include <limits>
 #include <numeric>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace gtoint {
 
 namespace detail {
 
+struct ShellHash {
+    static std::size_t hash_double(double v) noexcept
+    {
+        if (v == 0.0) v = 0.0;  // canonicalize -0.0 == +0.0 to match Shell::operator==
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        return std::hash<std::uint64_t>{}(bits);
+    }
+    static void combine(std::size_t& seed, std::size_t h) noexcept
+    {
+        seed ^= h + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+    }
+    std::size_t operator()(const Shell& s) const noexcept
+    {
+        std::size_t h = 0;
+        for (double x : s.O) combine(h, hash_double(x));
+        combine(h, std::hash<std::size_t>{}(s.alpha.size()));
+        for (double a : s.alpha) combine(h, hash_double(a));
+        combine(h, std::hash<std::size_t>{}(s.contr.size()));
+        for (const auto& c : s.contr) {
+            combine(h, std::hash<int>{}(c.l));
+            combine(h, std::hash<bool>{}(c.pure));
+            combine(h, std::hash<std::size_t>{}(c.coeff.size()));
+            for (double w : c.coeff) combine(h, hash_double(w));
+        }
+        return h;
+    }
+};
+
 /// The primitives of `shells`, each as a shell of its own, without repeats.
 inline std::vector<Shell> uncontract(const std::vector<Shell>& shells)
 {
     std::vector<Shell> primitive_shells;
+    std::unordered_set<Shell, ShellHash> seen;
     for (const auto& shell : shells) {
         for (std::size_t p = 0; p < shell.nprim(); ++p) {
-            const Shell primitive = shell.extract_primitive(p);
-            if (std::find(primitive_shells.begin(), primitive_shells.end(), primitive) ==
-                primitive_shells.end()) {
-                primitive_shells.push_back(primitive);
+            Shell primitive = shell.extract_primitive(p);
+            if (seen.insert(primitive).second) {
+                primitive_shells.push_back(std::move(primitive));
             }
         }
     }
@@ -72,15 +105,16 @@ inline double alpha_eff(const Shell& shell1, const Shell& shell2, const int L)
 inline std::vector<Shell> product_functions(const std::vector<Shell>& primitive_shells)
 {
     std::vector<Shell> products;
+    std::unordered_set<Shell, ShellHash> seen;
     for (std::size_t i = 0; i < primitive_shells.size(); ++i) {
         for (std::size_t j = 0; j <= i; ++j) {
             const int li = primitive_shells[i].contr[0].l;
             const int lj = primitive_shells[j].contr[0].l;
             for (int L = std::abs(li - lj); L <= li + lj; ++L) {
                 const double alpha = alpha_eff(primitive_shells[i], primitive_shells[j], L);
-                const Shell product{{alpha}, {{L, true, {1.0}}}, primitive_shells[i].O};
-                if (std::find(products.begin(), products.end(), product) == products.end()) {
-                    products.push_back(product);
+                Shell product{{alpha}, {{L, true, {1.0}}}, primitive_shells[i].O};
+                if (seen.insert(product).second) {
+                    products.push_back(std::move(product));
                 }
             }
         }
@@ -171,9 +205,10 @@ inline std::vector<Shell> pivoted_cholesky_in_L(const std::vector<Shell>& shells
     });
     const auto selected = pivoted_cholesky(metric, cholesky_threshold, pivot);
     std::vector<Shell> reduced;
+    std::unordered_set<Shell, ShellHash> seen;
     for (const std::size_t function : selected) {
         const Shell& shell = shells[shell_of[function]];
-        if (std::find(reduced.begin(), reduced.end(), shell) == reduced.end()) {
+        if (seen.insert(shell).second) {
             reduced.push_back(shell);
         }
     }

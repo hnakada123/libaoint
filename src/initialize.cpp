@@ -4,12 +4,14 @@
 
 #include <atomic>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 
 namespace gtoint {
 
 namespace {
 
+std::mutex g_init_mutex;
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_verbose{false};
 std::atomic<std::ostream*> g_verbose_stream{nullptr};  // nullptr = std::clog
@@ -17,31 +19,33 @@ std::atomic<SHGShellOrdering> g_solid_harmonics_ordering{SHGShellOrdering_Standa
 
 }  // namespace
 
-bool initialized() { return g_initialized.load(); }
+bool initialized() { return g_initialized.load(std::memory_order_acquire); }
 
 void initialize(bool verbose)
 {
-    bool expected = false;
-    if (g_initialized.compare_exchange_strong(expected, true)) g_verbose.store(verbose);
+    const std::lock_guard<std::mutex> lock(g_init_mutex);
+    if (g_initialized.load(std::memory_order_relaxed)) return;
+    g_verbose_stream.store(nullptr, std::memory_order_release);
+    g_verbose.store(verbose, std::memory_order_release);
+    g_initialized.store(true, std::memory_order_release);
 }
 
 void initialize(std::ostream& os)
 {
-    bool expected = false;
-    if (g_initialized.compare_exchange_strong(expected, true)) {
-        g_verbose.store(true);
-        g_verbose_stream.store(&os);
-    }
+    const std::lock_guard<std::mutex> lock(g_init_mutex);
+    if (g_initialized.load(std::memory_order_relaxed)) return;
+    g_verbose_stream.store(&os, std::memory_order_release);
+    g_verbose.store(true, std::memory_order_release);
+    g_initialized.store(true, std::memory_order_release);
 }
 
 void finalize()
 {
-    bool expected = true;
-    if (g_initialized.compare_exchange_strong(expected, false)) {
-        g_verbose.store(false);
-        g_verbose_stream.store(nullptr);
-        g_solid_harmonics_ordering.store(SHGShellOrdering_Standard);
-    }
+    const std::lock_guard<std::mutex> lock(g_init_mutex);
+    g_verbose.store(false, std::memory_order_release);
+    g_verbose_stream.store(nullptr, std::memory_order_release);
+    g_solid_harmonics_ordering.store(SHGShellOrdering_Standard, std::memory_order_release);
+    g_initialized.store(false, std::memory_order_release);
 }
 
 void set_solid_harmonics_ordering(SHGShellOrdering sho)
@@ -51,17 +55,24 @@ void set_solid_harmonics_ordering(SHGShellOrdering sho)
         throw std::invalid_argument(
             "gtoint::set_solid_harmonics_ordering: not a solid harmonics ordering");
     }
-    g_solid_harmonics_ordering.store(sho);
+    g_solid_harmonics_ordering.store(sho, std::memory_order_release);
 }
 
-SHGShellOrdering solid_harmonics_ordering() { return g_solid_harmonics_ordering.load(); }
+SHGShellOrdering solid_harmonics_ordering()
+{
+    return g_solid_harmonics_ordering.load(std::memory_order_acquire);
+}
 
 std::ostream& verbose_stream()
 {
-    std::ostream* os = g_verbose_stream.load();
+    std::ostream* os = g_verbose_stream.load(std::memory_order_acquire);
     return os != nullptr ? *os : std::clog;
 }
 
-bool verbose() { return g_initialized.load() && g_verbose.load(); }
+bool verbose()
+{
+    return g_initialized.load(std::memory_order_acquire) &&
+           g_verbose.load(std::memory_order_acquire);
+}
 
 }  // namespace gtoint

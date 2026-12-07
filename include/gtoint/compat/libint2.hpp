@@ -10,8 +10,9 @@
 //     libint2::Engine engine(libint2::Operator::coulomb, max_nprim, max_l, 1);
 //     ...
 //
-// compile against gtoint: `libint2` is a namespace alias of `gtoint`, and the
-// LIBINT* / LIBINT2_* configuration macros describe what gtoint computes.
+// compile against gtoint: `namespace libint2` imports `::gtoint` and houses
+// libint2-only compatibility helpers, while the LIBINT* / LIBINT2_*
+// configuration macros describe what gtoint computes.
 //
 // The interface is re-implemented from libint2's documented behaviour; no
 // libint2 code is included.  tests/test_libint2_api.cpp checks it, and is
@@ -26,9 +27,12 @@
 //     commutators): its macros (LIBINT_INCLUDE_G12, ...) are left undefined,
 //     as a libint2 build without it leaves them.  The geminal operators of
 //     Engine (cgtg, ...) do not depend on it;
-//   * because `libint2` is an alias, client code cannot declare things
-//     inside it: `namespace libint2 { class Engine; }` does not compile.
-//     Include <libint2/engine.h> (etc.) instead of forward-declaring.
+//   * because core classes are defined in `::gtoint` and imported into
+//     `namespace libint2`, forward-declaring them directly inside
+//     `namespace libint2` (`namespace libint2 { class Engine; }`) conflicts
+//     with the imported types; include <libint2/engine.h> (etc.) instead.
+//     Reopening `namespace libint2` for client helpers and specializing
+//     `libint2::diis::traits` are supported.
 // The headers that work with matrices (diis.h, soad_fock.h,
 // dfbs_generator.h, lcao/molden.h, pivoted_cholesky.h) need Eigen, as
 // libint2's do.  Where gtoint's behaviour differs from libint2 2.13.1 on

@@ -38,22 +38,22 @@ public:
     }
 
     /// The maps of BraKet::xx_xx for derivative orders 1..GTOINT_MAX_DERIV_ORDER.
-    static std::vector<Tensor<std::size_t>>& braket_xx_xx()
+    static const std::vector<Tensor<std::size_t>>& braket_xx_xx()
     {
-        static std::vector<Tensor<std::size_t>> maps = generate_all(BraKet::xx_xx);
+        static const std::vector<Tensor<std::size_t>> maps = generate_all(BraKet::xx_xx);
         return maps;
     }
 
     /// The maps of BraKet::xs_xx.
-    static std::vector<Tensor<std::size_t>>& braket_xs_xx()
+    static const std::vector<Tensor<std::size_t>>& braket_xs_xx()
     {
-        static std::vector<Tensor<std::size_t>> maps = generate_all(BraKet::xs_xx);
+        static const std::vector<Tensor<std::size_t>> maps = generate_all(BraKet::xs_xx);
         return maps;
     }
 
     /// @throw std::invalid_argument for another braket or a derivative order
     ///        outside 1..GTOINT_MAX_DERIV_ORDER
-    static Tensor<std::size_t>& instance(int deriv_order_, BraKet braket_)
+    static const Tensor<std::size_t>& instance(int deriv_order_, BraKet braket_)
     {
         if (deriv_order_ < 1 || deriv_order_ > GTOINT_MAX_DERIV_ORDER) {
             throw std::invalid_argument("gtoint::DerivMapGenerator: derivative order out of range");

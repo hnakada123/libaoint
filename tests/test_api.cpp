@@ -9,12 +9,17 @@
 
 #include <gtoint.hpp>
 #include <gtoint/boys.h>
+#include <gtoint/deriv_map.h>
 #include <gtoint/tensor.h>
+#include <gtoint/timer.h>
 #if __has_include(<Eigen/Dense>)
 #define GTOINT_TEST_HAVE_EIGEN 1
 #include <Eigen/Dense>
+#include <gtoint/dfbs_generator.h>
 #include <gtoint/diis.h>
 #include <gtoint/lcao/molden.h>
+#include <gtoint/pivoted_cholesky.h>
+#include <gtoint/soad_fock.h>
 #else
 #define GTOINT_TEST_HAVE_EIGEN 0
 #endif
@@ -26,13 +31,49 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <ios>
+#include <limits>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <vector>
+
+#if GTOINT_TEST_HAVE_EIGEN
+namespace adl_diis_test {
+
+struct Vec2 {
+    double a = 0.0;
+    double b = 0.0;
+};
+
+inline double dot_product(const Vec2& x, const Vec2& y) { return x.a * y.a + x.b * y.b; }
+inline void zero(Vec2& x)
+{
+    x.a = 0.0;
+    x.b = 0.0;
+}
+inline void axpy(Vec2& y, double alpha, const Vec2& x)
+{
+    y.a += alpha * x.a;
+    y.b += alpha * x.b;
+}
+
+}  // namespace adl_diis_test
+
+namespace gtoint {
+namespace diis {
+template <>
+struct traits<adl_diis_test::Vec2> {
+    using element_type = double;
+};
+}  // namespace diis
+}  // namespace gtoint
+#endif
 
 namespace {
 
@@ -74,6 +115,52 @@ void set_env(const char* name, const std::string& value)
     }
 #endif
 }
+
+struct EnvGuard {
+    std::string name;
+    bool had_value = false;
+    std::string previous;
+
+    explicit EnvGuard(const char* var) : name(var)
+    {
+        if (const char* v = std::getenv(var); v != nullptr) {
+            had_value = true;
+            previous = v;
+        }
+    }
+    ~EnvGuard() { set_env(name.c_str(), had_value ? previous : std::string()); }
+    EnvGuard(const EnvGuard&) = delete;
+    EnvGuard& operator=(const EnvGuard&) = delete;
+};
+
+struct TempDir {
+    std::filesystem::path path;
+
+    explicit TempDir(const std::string& prefix)
+    {
+        std::random_device rd;
+        const auto base = std::filesystem::temp_directory_path();
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            const auto candidate = base / (prefix + "_" + std::to_string(rd()) + "_" +
+                                           std::to_string(attempt));
+            std::error_code ec;
+            if (std::filesystem::create_directories(candidate, ec)) {
+                path = candidate;
+                return;
+            }
+        }
+        throw std::runtime_error("failed to create unique temporary directory");
+    }
+    ~TempDir()
+    {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+};
 
 }  // namespace
 
@@ -431,8 +518,9 @@ int main()
 
     // --- BasisSet from a g94 file -------------------------------------------------
     {
-        const auto dir = std::filesystem::temp_directory_path() / "gtoint_test_api";
-        std::filesystem::create_directories(dir);
+        TempDir tmp("gtoint_test_api");
+        const auto& dir = tmp.path;
+        EnvGuard guard_gtoint("GTOINT_DATA_PATH");
         {
             std::ofstream os(dir / "mini-basis.g94");
             os << "! test basis\n****\nH     0\nS   2   1.00\n      3.0  0.4\n      0.6  0.7\n"
@@ -460,7 +548,6 @@ int main()
         set_env("GTOINT_DATA_PATH", dir.string());
         gtoint::BasisSet named("MINI-BASIS", atoms);
         expect(named.size() == 7, "BasisSet(name, atoms) via GTOINT_DATA_PATH");
-        std::filesystem::remove_all(dir);
     }
 
     // --- operator parameters: where gtoint is more lenient than libint2 ---------------
@@ -528,8 +615,10 @@ int main()
     // --- basis set files: gtoint's rules ----------------------------------------------
     {
         namespace fs = std::filesystem;
-        const auto root = fs::temp_directory_path() / "gtoint_test_api_data";
-        fs::remove_all(root);
+        TempDir tmp("gtoint_test_api_data");
+        const auto& root = tmp.path;
+        EnvGuard guard_gtoint("GTOINT_DATA_PATH");
+        EnvGuard guard_libint("LIBINT_DATA_PATH");
         fs::create_directories(root / "one" / "basis");
         fs::create_directories(root / "two");
         auto write = [](const fs::path& file, const std::string& text) {
@@ -549,6 +638,7 @@ int main()
               "L 1 1.00\n +0.5D+00 1.0d0\nS 1 2.00\n 1.0 1.0\n****\n");
         write(root / "two" / "broken.g94", "****\nH 0\nS 2 1.00\n 1.0 1.0\n****\n");
         write(root / "two" / "unknown.g94", "****\nQq 0\nS 1 1.00\n 1.0 1.0\n****\n");
+        write(root / "two" / "neg_nprim.g94", "****\nH 0\nS -3 1.00\n 1.0 1.0\n****\n");
         const std::vector<gtoint::Atom> h{{1, 0.0, 0.0, 0.0}};
 
         set_env("GTOINT_DATA_PATH", (root / "one").string());
@@ -574,15 +664,17 @@ int main()
                    throws<std::logic_error>([&] {
                        (void)gtoint::BasisSet::read_g94_basis_library(
                            (root / "two" / "unknown.g94").string());
+                   }) &&
+                   throws<std::logic_error>([&] {
+                       (void)gtoint::BasisSet::read_g94_basis_library(
+                           (root / "two" / "neg_nprim.g94").string());
                    }),
-               "g94: a truncated shell or an unknown element throws std::logic_error");
+               "g94: truncated shell, unknown element, or negative nprim throws std::logic_error");
 
         set_env("LIBINT_DATA_PATH", (root / "nowhere").string());
         expect(throws<std::system_error>([&] { (void)gtoint::BasisSet("probe", h); }) &&
                    throws<std::system_error>([] { (void)gtoint::BasisSet::data_path(); }),
                "a data path that is not a directory throws std::system_error");
-        set_env("LIBINT_DATA_PATH", "");
-        fs::remove_all(root);
     }
 
     // --- public utilities: beyond what libint2 offers or guarantees ---------------------
@@ -934,6 +1026,233 @@ int main()
                        const gtoint::molden::Export xport(atoms, shells, C9, occupancies);
                    }),
                "molden::Export: std::logic_error for a shell off the atoms or a wrong row count");
+    }
+#endif
+
+    // --- Phase 4 hardening checks ------------------------------------------------------
+    {
+        // finalize() resets ordering even when !initialized()
+        gtoint::finalize();
+        gtoint::set_solid_harmonics_ordering(gtoint::SHGShellOrdering_Gaussian);
+        gtoint::finalize();
+        expect(!gtoint::initialized() &&
+                   gtoint::solid_harmonics_ordering() == gtoint::SHGShellOrdering_Standard,
+               "finalize() resets solid_harmonics_ordering even when not initialized");
+        std::ostringstream vlog;
+        gtoint::initialize(vlog);
+        expect(gtoint::initialized() && gtoint::verbose() && &gtoint::verbose_stream() == &vlog,
+               "initialize(os) publishes verbose_stream cleanly");
+        gtoint::finalize();
+        gtoint::initialize();
+
+        // Shell::renorm() validates exponents and handles zero contractions without NaN
+        expect(throws<std::invalid_argument>([] {
+                   gtoint::Shell bad{{-0.5}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}};
+                   (void)bad;
+               }) &&
+                   throws<std::invalid_argument>([] {
+                       gtoint::Shell bad{{0.0}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}};
+                       (void)bad;
+                   }),
+               "Shell rejects non-positive exponents during renorm()");
+        const gtoint::Shell zero_c{{1.0, 0.5}, {{1, false, {0.0, 0.0}}}, {{0.0, 0.0, 0.0}}};
+        expect(zero_c.contr[0].coeff[0] == 0.0 && zero_c.contr[0].coeff[1] == 0.0 &&
+                   !std::isnan(zero_c.contr[0].coeff[0]),
+               "Shell handles zero contraction coefficients without NaN");
+
+        // ShellPair guards zero-gamma and NaN screening estimates
+        const gtoint::ShellPair uu(gtoint::Shell::unit(), gtoint::Shell::unit(), -100.0);
+        const gtoint::Shell s_ok{{1.0}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}};
+        const gtoint::ShellPair nan_sp(
+            s_ok, s_ok, -100.0, gtoint::ScreeningMethod::Schwarz,
+            [](const gtoint::Shell&, std::size_t, const gtoint::Shell&, std::size_t) {
+                return std::numeric_limits<double>::quiet_NaN();
+            });
+        expect(uu.primpairs.empty() && nan_sp.primpairs.empty(),
+               "ShellPair skips zero-gamma and NaN-screened pairs");
+
+        // read_dotxyz rejects negative atom count
+        std::istringstream neg_xyz("-5\nbad\n");
+        expect(throws<std::logic_error>([&] { (void)gtoint::read_dotxyz(neg_xyz); }),
+               "read_dotxyz rejects negative atom counts");
+
+        // BasisSet with coincident atoms preserves exact atom attribution
+        std::vector<std::vector<gtoint::Shell>> elem_bases(10);
+        elem_bases[1].push_back(gtoint::Shell{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}});
+        elem_bases[8].push_back(gtoint::Shell{{2.0}, {{0, false, {1.0}}}, {{0, 0, 0}}});
+        elem_bases[8].push_back(gtoint::Shell{{0.8}, {{1, false, {1.0}}}, {{0, 0, 0}}});
+        const std::vector<gtoint::Atom> coincident{{1, 0.5, 0.5, 0.5}, {8, 0.5, 0.5, 0.5}};
+        const gtoint::BasisSet coin_bs(coincident, elem_bases);
+        expect(coin_bs.shell2atom() == std::vector<long>({0, 1, 1}) &&
+                   coin_bs.atom2shell()[0] == std::vector<long>({0}) &&
+                   coin_bs.atom2shell()[1] == std::vector<long>({1, 2}),
+               "BasisSet preserves exact shell2atom/atom2shell for coincident atoms");
+
+        // SolidHarmonicsCoefficients: dynamic ordering switch, make_instance range, cart-cart tform
+        using Coefs = gtoint::solidharmonics::SolidHarmonicsCoefficients<double>;
+        const auto& std_d = Coefs::instance(2);
+        gtoint::set_solid_harmonics_ordering(gtoint::SHGShellOrdering_Gaussian);
+        const auto& gauss_d = Coefs::instance(2);
+        gtoint::set_solid_harmonics_ordering(gtoint::SHGShellOrdering_Standard);
+        expect(std_d.nnz(0) == 1 && gauss_d.nnz(0) == 3 &&
+                   throws<std::out_of_range>([] { (void)Coefs::make_instance(256); }),
+               "SolidHarmonicsCoefficients::instance() follows ordering dynamically; make_instance validates l");
+        const gtoint::Shell::Contraction c_row{2, false, {1.0}};
+        const gtoint::Shell::Contraction c_col{1, false, {1.0}};
+        std::vector<double> cart_in(18), cart_out(18, -1.0);
+        for (std::size_t i = 0; i < cart_in.size(); ++i) cart_in[i] = static_cast<double>(i + 1);
+        gtoint::solidharmonics::tform(c_row, c_col, cart_in.data(), cart_out.data());
+        expect(cart_out == cart_in,
+               "solidharmonics::tform copies unchanged when both shells are Cartesian");
+
+        // boys.h: float os_core_ints evaluators and GaussianGmEval (>32 terms heap fallback)
+        {
+            using namespace gtoint::os_core_ints;
+            float fd[4], fr[4], fe[4], fx[4];
+            double dd[4], dr[4], de[4], dx[4];
+            delta_gm_eval<float>(3, 1e-6f)(fd, 1.5f, 0.8f, 3);
+            delta_gm_eval<double>(3, 1e-14)(dd, 1.5, 0.8, 3);
+            r12_xx_K_gm_eval<float, 1>(3, 1e-6f)(fr, 1.5f, 0.8f, 3);
+            r12_xx_K_gm_eval<double, 1>(3, 1e-14)(dr, 1.5, 0.8, 3);
+            erf_coulomb_gm_eval<float>(3, 1e-6f)(fe, 1.5f, 0.8f, 3, 0.5f);
+            erf_coulomb_gm_eval<double>(3, 1e-14)(de, 1.5, 0.8, 3, 0.5);
+            erfx_coulomb_gm_eval<float>(3, 1e-6f)(fx, 1.5f, 0.8f, 3, 0.5f, 0.3f, 0.7f);
+            erfx_coulomb_gm_eval<double>(3, 1e-14)(dx, 1.5, 0.8, 3, 0.5, 0.3, 0.7);
+            bool float_ok = true;
+            for (int m = 0; m <= 3; ++m) {
+                float_ok = float_ok &&
+                           std::abs(fd[m] - dd[m]) <= 1e-5 * std::max(1.0, std::abs(dd[m])) &&
+                           std::abs(fr[m] - dr[m]) <= 1e-5 * std::max(1.0, std::abs(dr[m])) &&
+                           std::abs(fe[m] - de[m]) <= 1e-5 * std::max(1.0, std::abs(de[m])) &&
+                           std::abs(fx[m] - dx[m]) <= 1e-5 * std::max(1.0, std::abs(dx[m]));
+            }
+            expect(float_ok &&
+                       throws<std::invalid_argument>(
+                           [] { (void)gtoint::FmEval_Reference<double>::eval(1.0, 129); }),
+                   "boys.h: os_core_ints<float> evaluators work and m > 128 throws");
+
+            std::vector<std::pair<double, double>> many;
+            for (int i = 0; i < 40; ++i) many.emplace_back(0.2 + 0.1 * i, 0.05);
+            gtoint::GaussianGmEval<double, 0> g0(4, 1e-14);
+            double G_many[5], G_sum[5] = {};
+            g0.eval(G_many, 1.2, 0.7, 4, many);
+            for (const auto& term : many) {
+                double G_one[5];
+                g0.eval(G_one, 1.2, 0.7, 4, std::vector<std::pair<double, double>>{term});
+                for (int m = 0; m <= 4; ++m) G_sum[m] += G_one[m];
+            }
+            double gdiff = 0.0;
+            for (int m = 0; m <= 4; ++m) gdiff = std::max(gdiff, std::abs(G_many[m] - G_sum[m]));
+            expect(gdiff < 1e-13, "GaussianGmEval: >32-term fallback matches sum of terms");
+        }
+
+        // Tensor: non-const operator(), non-const copy constructor, 0-arg access
+        {
+            gtoint::Tensor<int> t(2, 3);
+            t(1, 2) = 42;
+            gtoint::Tensor<int> copy(t);
+            expect(copy(1, 2) == 42 && t() == t(0, 0) && t.data() == &t(0, 0),
+                   "Tensor: non-const operator(), copy from non-const, 0-arg access");
+        }
+
+        // DerivMapGenerator returns const references; Timers uses steady_clock
+        static_assert(std::is_const_v<std::remove_reference_t<decltype(
+                          gtoint::DerivMapGenerator::instance(1, gtoint::BraKet::xx_xx))>>,
+                      "DerivMapGenerator::instance must return const ref");
+        static_assert(gtoint::Timers<2>::clock_t::is_steady,
+                      "Timers::clock_t must be monotonic steady_clock");
+        expect(true, "DerivMapGenerator const refs and Timers monotonic steady_clock");
+    }
+#if GTOINT_TEST_HAVE_EIGEN
+    {
+        // DIIS with custom user type using ADL for dot_product, zero, axpy
+        gtoint::DIIS<adl_diis_test::Vec2> diis(1, 4);
+        adl_diis_test::Vec2 x{0.0, 0.0};
+        for (int it = 0; it < 6; ++it) {
+            adl_diis_test::Vec2 next{0.2 * x.a - 0.1 * x.b + 1.0, 0.1 * x.a + 0.3 * x.b - 0.5};
+            adl_diis_test::Vec2 err{next.a - x.a, next.b - x.b};
+            diis.extrapolate(next, err);
+            x = next;
+        }
+        // exact fixed point of 0.8 a + 0.1 b = 1.0, -0.1 a + 0.7 b = -0.5
+        const double a_ref = 0.75 / 0.57;
+        const double b_ref = -0.3 / 0.57;
+        expect(std::abs(x.a - a_ref) < 1e-10 && std::abs(x.b - b_ref) < 1e-10,
+               "DIIS: ADL dot_product/zero/axpy for user-defined type");
+
+        // molden::Export: safe with temporary vectors, preserves ostream format, checks file errors
+        Eigen::MatrixXd C1(1, 1);
+        C1(0, 0) = 1.0;
+        Eigen::VectorXd occ1(1);
+        occ1 << 2.0;
+        const gtoint::molden::Export from_temps(
+            std::vector<gtoint::Atom>{{1, 0.0, 0.0, 0.0}},
+            std::vector<gtoint::Shell>{gtoint::Shell{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}}}, C1,
+            occ1);
+        std::ostringstream fmt_os;
+        fmt_os.fill('*');
+        fmt_os << std::hex << std::setprecision(3);
+        const auto saved_flags = fmt_os.flags();
+        const auto saved_prec = fmt_os.precision();
+        const auto saved_fill = fmt_os.fill();
+        from_temps.write(fmt_os);
+        expect(fmt_os.flags() == saved_flags && fmt_os.precision() == saved_prec &&
+                   fmt_os.fill() == saved_fill && fmt_os.str().find("[Molden Format]") == 0,
+               "molden::Export: safe with temporaries and restores ostream state");
+        expect(throws<std::ios_base::failure>(
+                   [&] { from_temps.write("/nonexistent_gtoint_dir_xyz/out.molden"); }),
+               "molden::Export::write(filename) throws std::ios_base::failure on open error");
+
+        // PBCExport: clamped acos (no NaN) and zero-axis guard
+        const std::array<Eigen::Vector3d, 3> collinear{Eigen::Vector3d{5.0, 0.0, 0.0},
+                                                       Eigen::Vector3d{5.0, 0.0, 0.0},
+                                                       Eigen::Vector3d{0.0, 0.0, 5.0}};
+        const gtoint::molden::PBCExport pbc_ok(
+            std::vector<gtoint::Atom>{{1, 0.0, 0.0, 0.0}}, collinear,
+            std::vector<gtoint::Shell>{gtoint::Shell{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}}}, C1,
+            occ1, 1);
+        std::ostringstream pbc_os;
+        pbc_ok.write_cell_axes(pbc_os);
+        expect(pbc_os.str().find("nan") == std::string::npos &&
+                   pbc_os.str().find("NaN") == std::string::npos,
+               "molden::PBCExport: clamps acos argument without NaN");
+        const std::array<Eigen::Vector3d, 3> zero_cell{Eigen::Vector3d{0.0, 0.0, 0.0},
+                                                       Eigen::Vector3d{0.0, 5.0, 0.0},
+                                                       Eigen::Vector3d{0.0, 0.0, 5.0}};
+        const gtoint::molden::PBCExport pbc_bad(
+            std::vector<gtoint::Atom>{{1, 0.0, 0.0, 0.0}}, zero_cell,
+            std::vector<gtoint::Shell>{gtoint::Shell{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}}}, C1,
+            occ1, 1);
+        expect(throws<std::logic_error>([&] {
+                   std::ostringstream tmp_os;
+                   pbc_bad.write_cell_axes(tmp_os);
+               }),
+               "molden::PBCExport: rejects zero-length cell axis");
+
+        // compute_soad_fock with default-constructed empty BasisSet
+        const gtoint::BasisSet empty_bs;
+        const Eigen::MatrixXd F_empty = gtoint::compute_soad_fock(empty_bs, empty_bs, {});
+        expect(F_empty.rows() == 0 && F_empty.cols() == 0 &&
+                   throws<std::logic_error>([&] {
+                       (void)gtoint::compute_soad_fock(empty_bs, empty_bs, {{1, 0, 0, 0}});
+                   }),
+               "compute_soad_fock handles default-constructed empty BasisSet safely");
+
+        // pivoted_cholesky: non-square check and negative tolerance guard
+        Eigen::MatrixXd rect = Eigen::MatrixXd::Zero(2, 3);
+        Eigen::MatrixXd rank1(2, 2);
+        rank1 << 1.0, 1.0, 1.0, 1.0;
+        const auto p1 = gtoint::pivoted_cholesky(rank1, -1.0, {0, 1});
+        expect(throws<std::invalid_argument>([&] { (void)gtoint::pivoted_cholesky(rect, 1e-6, {}); }) &&
+                   p1.size() == 1 && p1[0] == 0,
+               "pivoted_cholesky validates square matrix and guards non-positive residual");
+
+        // DFBasisSetGenerator deduplicates identical shells while preserving order
+        const gtoint::Shell dup_s{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}};
+        const gtoint::Shell dup_p{{0.5}, {{1, false, {1.0}}}, {{0, 0, 0}}};
+        const auto uncontr = gtoint::detail::uncontract({dup_s, dup_s, dup_p, dup_s});
+        expect(uncontr.size() == 2 && uncontr[0] == dup_s && uncontr[1] == dup_p,
+               "DFBasisSetGenerator::uncontract deduplicates in insertion order");
     }
 #endif
 

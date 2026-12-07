@@ -13,7 +13,6 @@
 #include "gtoint/shell.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -38,39 +37,25 @@ enum class ScreeningMethod {
     Invalid = 0x0000
 };
 
-namespace detail {
-inline std::atomic<ScreeningMethod>& default_screening_method_accessor()
-{
-    static std::atomic<ScreeningMethod> method{ScreeningMethod::Original};
-    return method;
-}
-}  // namespace detail
-
 /// The screening method new Engine and ShellPair objects use unless told
 /// otherwise (ScreeningMethod::Original until changed).
-inline ScreeningMethod default_screening_method()
-{
-    return detail::default_screening_method_accessor().load();
-}
-inline void default_screening_method(ScreeningMethod screening_method)
-{
-    detail::default_screening_method_accessor().store(screening_method);
-}
+ScreeningMethod default_screening_method();
+void default_screening_method(ScreeningMethod screening_method);
 
 struct ShellPair {
     using real_t = Shell::real_t;
 
     struct PrimPairData {
-        real_t P[3];               ///< Gaussian product centre
-        real_t K;                  ///< sqrt(2) pi^(5/4) exp(-rho |AB|^2) / gamma
-        real_t one_over_gamma;     ///< 1 / (alpha1 + alpha2)
-        real_t nonsph_screen_fac;  ///< polynomial factor of the Conservative
-                                   ///< estimate (0 for the other methods)
-        real_t ln_scr;             ///< natural logarithm of the screening
+        real_t P[3] = {0, 0, 0};   ///< Gaussian product centre
+        real_t K = 0;              ///< sqrt(2) pi^(5/4) exp(-rho |AB|^2) / gamma
+        real_t one_over_gamma = 0; ///< 1 / (alpha1 + alpha2)
+        real_t nonsph_screen_fac = 0;  ///< polynomial factor of the Conservative
+                                       ///< estimate (0 for the other methods)
+        real_t ln_scr = 0;         ///< natural logarithm of the screening
                                    ///< estimate; its definition depends on
                                    ///< the screening method
-        int p1;                    ///< primitive index on the first shell
-        int p2;                    ///< primitive index on the second shell
+        int p1 = 0;                ///< primitive index on the first shell
+        int p2 = 0;                ///< primitive index on the second shell
     };
 
     std::vector<PrimPairData> primpairs;
@@ -216,7 +201,9 @@ private:
             for (std::size_t p2 = 0; p2 < s2.alpha.size(); ++p2) {
                 const real_t a1 = s1.alpha[p1];
                 const real_t a2 = s2.alpha[p2];
-                const real_t oogamma = 1 / (a1 + a2);
+                const real_t gamma = a1 + a2;
+                if (!(gamma > real_t(0))) continue;
+                const real_t oogamma = real_t(1) / gamma;
                 const real_t minus_rho_AB2 = -a1 * a2 * oogamma * AB2;
                 PrimPairData d;
                 for (int k = 0; k < 3; ++k) {
@@ -224,7 +211,7 @@ private:
                 }
                 d.nonsph_screen_fac = 0;
                 d.ln_scr = estimate(p1, p2, minus_rho_AB2, oogamma, d.P, d.nonsph_screen_fac);
-                if (d.ln_scr < ln_prec) continue;
+                if (std::isnan(d.ln_scr) || d.ln_scr < ln_prec) continue;
                 d.K = prefactor() * std::exp(minus_rho_AB2) * oogamma;
                 d.one_over_gamma = oogamma;
                 d.p1 = static_cast<int>(p1);

@@ -84,6 +84,44 @@
 #define SHIM 0
 #endif
 
+// Reopening namespace libint2 for client helpers and customizing
+// libint2::diis::traits for a user-defined type must work both with the real
+// libint2 and with gtoint's compatibility shim.
+namespace libint2 {
+struct client_namespace_probe {
+    int value = 7;
+};
+}  // namespace libint2
+
+#if HAVE_EIGEN
+namespace custom_diis_ns {
+struct Scalar2 {
+    double a = 0.0;
+    double b = 0.0;
+};
+inline double dot_product(const Scalar2& x, const Scalar2& y) { return x.a * y.a + x.b * y.b; }
+inline void zero(Scalar2& x)
+{
+    x.a = 0.0;
+    x.b = 0.0;
+}
+inline void axpy(Scalar2& y, double alpha, const Scalar2& x)
+{
+    y.a += alpha * x.a;
+    y.b += alpha * x.b;
+}
+}  // namespace custom_diis_ns
+
+namespace libint2 {
+namespace diis {
+template <>
+struct traits<custom_diis_ns::Scalar2> {
+    typedef double element_type;
+};
+}  // namespace diis
+}  // namespace libint2
+#endif
+
 // libint2 2.14.0 changed behaviour that this test pins down (see its CHANGES):
 // the Operator enumerators were renumbered (operators were inserted),
 // lmax_exceeded reports the largest supported angular momentum rather than
@@ -2577,6 +2615,22 @@ void check_utilities()
             z = next;
         }
         expect((z - exact).norm() < 1e-7, "DIIS::start_extrapolation()");
+
+        // Custom type with libint2::diis::traits specialization + ADL ops,
+        // plus reopening namespace libint2 for client helpers
+        libint2::client_namespace_probe probe;
+        libint2::DIIS<custom_diis_ns::Scalar2> custom_diis(1, 4);
+        custom_diis_ns::Scalar2 cx{0.0, 0.0};
+        for (int call = 0; call < 6; ++call) {
+            custom_diis_ns::Scalar2 next{0.2 * cx.a - 0.1 * cx.b + 1.0,
+                                         0.1 * cx.a + 0.3 * cx.b - 0.5};
+            custom_diis_ns::Scalar2 err{next.a - cx.a, next.b - cx.b};
+            custom_diis.extrapolate(next, err);
+            cx = next;
+        }
+        expect(probe.value == 7 && close(cx.a, 0.75 / 0.57, 1e-9) &&
+                   close(cx.b, -0.3 / 0.57, 1e-9),
+               "namespace libint2 reopening & DIIS<CustomType> via libint2::diis::traits");
     }
     {
         // SOAD: the density matrix of the neutral atoms in a minimal basis

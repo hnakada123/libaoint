@@ -21,9 +21,9 @@
 #include <tuple>
 #include <vector>
 
-namespace gtoint {
+namespace libint2 {
 
-namespace detail {
+namespace compat_detail {
 
 /// The functions x^i y^j z^k of a Cartesian shell of angular momentum l, as
 /// (i, j, k), in the order `ord`:
@@ -92,7 +92,7 @@ inline std::vector<std::array<int, 3>> cartesian_shell_order(CGShellOrdering ord
     return shell;
 }
 
-}  // namespace detail
+}  // namespace compat_detail
 
 /// Fills cartindex[l][i][j], the position of x^i y^j z^(l-i-j) in a shell of
 /// angular momentum l <= lmax in the order Ord.
@@ -101,7 +101,7 @@ struct CGShellOrderingGenerator {
     static void compute(int (&cartindex)[lmax + 1][lmax + 1][lmax + 1])
     {
         for (unsigned int l = 0; l <= lmax; ++l) {
-            const auto shell = detail::cartesian_shell_order(Ord, static_cast<int>(l));
+            const auto shell = compat_detail::cartesian_shell_order(Ord, static_cast<int>(l));
             for (std::size_t c = 0; c < shell.size(); ++c) {
                 cartindex[l][shell[c][0]][shell[c][1]] = static_cast<int>(c);
             }
@@ -160,4 +160,4 @@ private:
     }
 };
 
-}  // namespace gtoint
+}  // namespace libint2

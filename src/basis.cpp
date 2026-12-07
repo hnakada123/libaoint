@@ -188,11 +188,13 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
             continue;
         }
         std::string label;
-        std::size_t nprim = 0;
+        long long nprim_signed = 0;
         std::string scale_token = "1.0";
-        iss >> label >> nprim;
+        if (!(iss >> label >> nprim_signed) || label.empty() || nprim_signed <= 0) {
+            throw malformed("malformed shell line '" + line + "'");
+        }
+        const auto nprim = static_cast<std::size_t>(nprim_signed);
         iss >> scale_token;
-        if (label.empty() || nprim == 0) throw malformed("malformed shell line '" + line + "'");
         const double scale = parse_fortran_double(scale_token, file_dot_g94);
         const double exp_scale = scale * scale;
         label = lower(label);
@@ -264,15 +266,23 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
         components.push_back(read_g94_basis_library(basis_file(dir, component),
                                                     force_cartesian_d, throw_if_no_match));
     }
-    for (const auto& atom : atoms) {
-        const auto Z = static_cast<std::size_t>(atom.atomic_number);
+    atom2shell_.assign(atoms.size(), {});
+    for (std::size_t a = 0; a < atoms.size(); ++a) {
+        const auto& atom = atoms[a];
+        const bool valid_Z = atom.atomic_number >= 0;
+        const auto Z = valid_Z ? static_cast<std::size_t>(atom.atomic_number) : std::size_t(0);
         bool found = false;
-        for (const auto& comp : components) {
-            if (Z >= comp.size() || comp[Z].empty()) continue;
-            found = true;
-            for (auto shell : comp[Z]) {
-                shell.move({{atom.x, atom.y, atom.z}});
-                push_back(std::move(shell));
+        if (valid_Z) {
+            for (const auto& comp : components) {
+                if (Z >= comp.size() || comp[Z].empty()) continue;
+                found = true;
+                for (auto shell : comp[Z]) {
+                    shell.move({{atom.x, atom.y, atom.z}});
+                    const long sh_idx = static_cast<long>(size());
+                    push_back(std::move(shell));
+                    shell2atom_.push_back(static_cast<long>(a));
+                    atom2shell_[a].push_back(sh_idx);
+                }
             }
         }
         if (!found && throw_if_no_match) {
@@ -283,7 +293,6 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
         }
     }
     init();
-    init_atoms(atoms);
 }
 
 BasisSet::BasisSet(const std::vector<Atom>& atoms,
@@ -292,9 +301,12 @@ BasisSet::BasisSet(const std::vector<Atom>& atoms,
                    bool throw_if_no_match)
     : name_(std::move(name))
 {
-    for (const auto& atom : atoms) {
-        const auto Z = static_cast<std::size_t>(atom.atomic_number);
-        if (Z >= element_bases.size() || element_bases[Z].empty()) {
+    atom2shell_.assign(atoms.size(), {});
+    for (std::size_t a = 0; a < atoms.size(); ++a) {
+        const auto& atom = atoms[a];
+        const bool valid_Z = atom.atomic_number >= 0;
+        const auto Z = valid_Z ? static_cast<std::size_t>(atom.atomic_number) : std::size_t(0);
+        if (!valid_Z || Z >= element_bases.size() || element_bases[Z].empty()) {
             if (throw_if_no_match) {
                 throw std::logic_error("gtoint::BasisSet: no shells for element " +
                                        atomic_number_to_element(atom.atomic_number) + " (Z=" +
@@ -304,11 +316,13 @@ BasisSet::BasisSet(const std::vector<Atom>& atoms,
         }
         for (auto shell : element_bases[Z]) {
             shell.move({{atom.x, atom.y, atom.z}});
+            const long sh_idx = static_cast<long>(size());
             push_back(std::move(shell));
+            shell2atom_.push_back(static_cast<long>(a));
+            atom2shell_[a].push_back(sh_idx);
         }
     }
     init();
-    init_atoms(atoms);
 }
 
 BasisSet::BasisSet(const base_type& shells) : base_type(shells)
@@ -333,12 +347,6 @@ void BasisSet::init()
 {
     nbf_ = static_cast<long>(nbf(*this));
     shell2bf_ = compute_shell2bf(*this);
-}
-
-void BasisSet::init_atoms(const std::vector<Atom>& atoms)
-{
-    shell2atom_ = shell2atom(*this, atoms);
-    atom2shell_ = atom2shell(atoms, *this);
 }
 
 std::vector<long> BasisSet::shell2atom(const std::vector<Atom>& atoms) const

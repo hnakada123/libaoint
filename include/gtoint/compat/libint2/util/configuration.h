@@ -15,7 +15,7 @@
 #include <string>
 #include <tuple>
 
-namespace gtoint {
+namespace libint2 {
 
 /// (major, minor, micro) of the libint2 interface the shim follows.
 inline std::tuple<int, int, int> libint_version()
@@ -55,4 +55,4 @@ inline std::string libint_bibtex()
            "}\n";
 }
 
-}  // namespace gtoint
+}  // namespace libint2

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "gtoint/shell.h"
+#include "gtoint/shellpair.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +22,12 @@ std::atomic<bool>& enforce_unit_normalization_flag()
 {
     static std::atomic<bool> flag{true};
     return flag;
+}
+
+std::atomic<ScreeningMethod>& default_screening_method_flag()
+{
+    static std::atomic<ScreeningMethod> method{ScreeningMethod::Original};
+    return method;
 }
 
 // (2n-1)!! with (-1)!! = 1
@@ -71,28 +78,34 @@ Shell::Shell(svector<real_t> _alpha,
 void Shell::renorm()
 {
     const std::size_t np = alpha.size();
+    for (std::size_t p = 0; p < np; ++p) {
+        if (!(alpha[p] > 0.0) || !std::isfinite(alpha[p])) {
+            throw std::invalid_argument("gtoint::Shell: primitive exponents must be positive");
+        }
+    }
+    const bool enforce_unit = do_enforce_unit_normalization();
     for (auto& c : contr) {
         const int l = c.l;
-        // coefficients of normalized primitives -> unnormalized primitives
-        for (std::size_t p = 0; p < np; ++p) {
-            c.coeff[p] *= primitive_norm(alpha[p], l);
-        }
-        if (do_enforce_unit_normalization()) {
+        double scale = 1.0;
+        if (enforce_unit) {
             // <phi|phi> for phi = sum_p c_p x^l exp(-a_p r^2); with the
             // normalized-primitive overlap S_pq = (2 sqrt(a_p a_q)/(a_p+a_q))^(l+3/2)
             double norm2 = 0.0;
             for (std::size_t p = 0; p < np; ++p) {
-                for (std::size_t q = 0; q < np; ++q) {
-                    const double cp = c.coeff[p] / primitive_norm(alpha[p], l);
-                    const double cq = c.coeff[q] / primitive_norm(alpha[q], l);
+                const double cp = c.coeff[p];
+                norm2 += cp * cp;
+                for (std::size_t q = p + 1; q < np; ++q) {
                     const double s = std::pow(
                         2.0 * std::sqrt(alpha[p] * alpha[q]) / (alpha[p] + alpha[q]),
                         l + 1.5);
-                    norm2 += cp * cq * s;
+                    norm2 += 2.0 * cp * c.coeff[q] * s;
                 }
             }
-            const double scale = 1.0 / std::sqrt(norm2);
-            for (auto& v : c.coeff) v *= scale;
+            if (norm2 > 0.0) scale = 1.0 / std::sqrt(norm2);
+        }
+        // coefficients of normalized primitives -> unnormalized primitives
+        for (std::size_t p = 0; p < np; ++p) {
+            c.coeff[p] *= scale * primitive_norm(alpha[p], l);
         }
     }
     max_ln_coeff.resize(np);
@@ -142,6 +155,16 @@ bool Shell::do_enforce_unit_normalization(bool flag)
 bool Shell::do_enforce_unit_normalization()
 {
     return enforce_unit_normalization_flag().load();
+}
+
+ScreeningMethod default_screening_method()
+{
+    return default_screening_method_flag().load(std::memory_order_acquire);
+}
+
+void default_screening_method(ScreeningMethod screening_method)
+{
+    default_screening_method_flag().store(screening_method, std::memory_order_release);
 }
 
 Shell Shell::extract_primitive(std::size_t p, bool unit_normalized) const

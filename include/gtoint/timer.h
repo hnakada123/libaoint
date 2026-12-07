@@ -17,7 +17,7 @@ template <std::size_t N>
 class Timers {
 public:
     typedef std::chrono::duration<double> dur_t;
-    typedef std::chrono::high_resolution_clock clock_t;
+    typedef std::chrono::steady_clock clock_t;
     typedef std::chrono::time_point<clock_t> time_point_t;
 
     Timers()

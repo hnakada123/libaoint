@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <istream>
 #include <locale>
 #include <sstream>
@@ -111,6 +112,9 @@ using UnitCell = std::array<std::array<double, 3>, 3>;
 std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCell* cell)
 {
     const std::string who = cell != nullptr ? "gtoint::read_dotxyz_pbc" : "gtoint::read_dotxyz";
+    if (!(bohr_to_angstrom > 0.0) || !std::isfinite(bohr_to_angstrom)) {
+        throw std::invalid_argument(who + ": bohr_to_angstrom must be positive");
+    }
     std::string line;
     if (!std::getline(is, line)) {
         throw std::logic_error(who + ": empty input");
@@ -120,9 +124,11 @@ std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCe
     {
         std::istringstream iss(line);
         iss.imbue(std::locale::classic());
-        if (!(iss >> natom)) {
-            throw std::logic_error(who + ": first line must hold the atom count");
+        long long natom_signed = -1;
+        if (!(iss >> natom_signed) || natom_signed < 0) {
+            throw std::logic_error(who + ": first line must hold a non-negative atom count");
         }
+        natom = static_cast<std::size_t>(natom_signed);
     }
     std::getline(is, line);  // comment line
     const double to_bohr = 1.0 / bohr_to_angstrom;

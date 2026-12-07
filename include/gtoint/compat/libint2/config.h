@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // libint2 compatibility shim: the configuration macros of <libint2/config.h>
-// and <libint2.h>, with gtoint's values, and the namespace alias
-// libint2 = gtoint.
+// and <libint2.h>, with gtoint's values, and namespace libint2 importing
+// ::gtoint.
 //
 // Written from libint2's documented interface; contains no libint2 code.
 
@@ -21,8 +21,8 @@
 
 // ---- what can be computed ---------------------------------------------------
 // Largest angular momentum, in general and per class of integrals ("task")
-// and derivative order.  The limits do not depend on the class or on the
-// centre: 3- and 2-centre integrals have the same limit on the fitting shell.
+// and derivative order.  Orbital shells follow GTOINT_MAX_AM*, while fitting
+// shells of 3- and 2-centre integrals go one unit higher (GTOINT_MAX_AM_FITTING*).
 #define LIBINT_MAX_AM GTOINT_MAX_AM
 #define LIBINT2_MAX_AM GTOINT_MAX_AM
 #define LIBINT2_MAX_AM_default GTOINT_MAX_AM
@@ -131,4 +131,6 @@
 
 namespace gtoint {
 }
-namespace libint2 = ::gtoint;
+namespace libint2 {
+using namespace ::gtoint;
+}  // namespace libint2

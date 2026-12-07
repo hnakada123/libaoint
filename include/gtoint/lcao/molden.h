@@ -14,11 +14,13 @@
 
 #include <Eigen/Core>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <iomanip>
+#include <ios>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -60,8 +62,6 @@ public:
     /// @param bohr_to_angstrom  conversion factor, for the cell of PBCExport
     /// @param coefficient_epsilon  coefficients smaller than this in
     ///                      magnitude are not written (0: write all)
-    /// The atoms and the shells are referred to, not copied: they must
-    /// outlive the exporter.
     /// @throw std::logic_error if the basis does not meet the restrictions,
     ///        or the coefficient matrix does not have one row per function
     template <typename ShellSequence, typename Coeffs, typename Occs,
@@ -73,7 +73,7 @@ public:
            const double bohr_to_angstrom = constants::codata_2018::bohr_to_angstrom,
            double coefficient_epsilon = 5e-11)
         : atoms_(atoms),
-          basis_(validate(basis)),
+          basis_(extract_shells(basis)),
           coefs_(coefficients),
           occupancies_(occupancies),
           energies_(energies),
@@ -82,8 +82,15 @@ public:
           bohr_to_angstrom_(bohr_to_angstrom),
           coefficient_epsilon_(coefficient_epsilon)
     {
+        validate_basis();
         initialize_bf_map();
     }
+
+    Export(const Export&) = default;
+    Export(Export&&) = default;
+    Export& operator=(const Export&) = default;
+    Export& operator=(Export&&) = default;
+    virtual ~Export() = default;
 
     /// "[Molden Format]"
     void write_prologue(std::ostream& os) const { os << "[Molden Format]" << std::endl; }
@@ -91,6 +98,7 @@ public:
     /// The "[Atoms]" section, in atomic units.
     void write_atoms(std::ostream& os) const
     {
+        const OstreamFormatGuard guard(os);
         os << "[Atoms] AU" << std::endl;
         os.fill(' ');
         os << std::fixed << std::setprecision(8);
@@ -110,6 +118,8 @@ public:
     /// The "[GTO]" section and the keywords that announce solid harmonics.
     void write_basis(std::ostream& os) const
     {
+        const OstreamFormatGuard guard(os);
+        os.fill(' ');
         os << "[GTO]" << std::endl;
         bool found[3] = {false, false, false};  // d, f, g shells present
         for (std::size_t iatom = 0; iatom < atoms_.size(); ++iatom) {
@@ -145,6 +155,8 @@ public:
     /// The "[MO]" section.
     void write_lcao(std::ostream& os) const
     {
+        const OstreamFormatGuard guard(os);
+        os.fill(' ');
         os << "[MO]" << std::endl;
         for (Eigen::Index imo = 0; imo < coefs_.cols(); ++imo) {
             const auto mo = static_cast<std::size_t>(imo);
@@ -166,7 +178,7 @@ public:
     }
 
     /// The whole file.
-    void write(std::ostream& os) const
+    virtual void write(std::ostream& os) const
     {
         write_prologue(os);
         write_atoms(os);
@@ -175,17 +187,48 @@ public:
     }
 
     /// The whole file, to a new file `filename`.
+    /// @throw std::ios_base::failure if opening or writing fails
     void write(const std::string& filename) const
     {
         std::ofstream os(filename);
+        if (!os) {
+            throw std::ios_base::failure("molden::Export: cannot open " + filename);
+        }
         write(os);
+        os.flush();
+        if (!os) {
+            throw std::ios_base::failure("molden::Export: failed to write " + filename);
+        }
     }
 
     double bohr_to_angstrom() const { return bohr_to_angstrom_; }
 
+protected:
+    class OstreamFormatGuard {
+    public:
+        explicit OstreamFormatGuard(std::ostream& os)
+            : os_(os), flags_(os.flags()), precision_(os.precision()), fill_(os.fill())
+        {
+        }
+        ~OstreamFormatGuard()
+        {
+            os_.flags(flags_);
+            os_.precision(precision_);
+            os_.fill(fill_);
+        }
+        OstreamFormatGuard(const OstreamFormatGuard&) = delete;
+        OstreamFormatGuard& operator=(const OstreamFormatGuard&) = delete;
+
+    private:
+        std::ostream& os_;
+        std::ios_base::fmtflags flags_;
+        std::streamsize precision_;
+        char fill_;
+    };
+
 private:
-    const std::vector<Atom>& atoms_;
-    const std::vector<Shell>& basis_;
+    std::vector<Atom> atoms_;
+    std::vector<Shell> basis_;
     Eigen::MatrixXd coefs_;
     Eigen::VectorXd occupancies_;
     Eigen::VectorXd energies_;
@@ -193,15 +236,23 @@ private:
     std::vector<bool> spins_;
     double bohr_to_angstrom_;
     double coefficient_epsilon_;
-    mutable bool dfg_is_cart_[3];             // whether the d, f, g shells are Cartesian
-    std::vector<std::vector<long>> atom2shell_;  // the shells of each atom
-    std::vector<long> ao_map_;                // Molden's function number -> row of coefs_
+    bool dfg_is_cart_[3] = {true, true, true};  // whether the d, f, g shells are Cartesian
+    std::vector<std::vector<long>> atom2shell_; // the shells of each atom
+    std::vector<long> ao_map_;                  // Molden's function number -> row of coefs_
 
-    const std::vector<Shell>& validate(const std::vector<Shell>& shells) const
+    static std::vector<Shell> extract_shells(const std::vector<Shell>& shells) { return shells; }
+    static std::vector<Shell> extract_shells(const BasisSet& bs) { return bs.shells(); }
+    template <typename ShellSequence>
+    static std::vector<Shell> extract_shells(const ShellSequence& shells)
+    {
+        return std::vector<Shell>(shells.begin(), shells.end());
+    }
+
+    void validate_basis()
     {
         bool found[3] = {false, false, false};
         for (bool& cart : dfg_is_cart_) cart = true;
-        for (const auto& shell : shells) {
+        for (const auto& shell : basis_) {
             if (shell.contr.size() != 1) {
                 throw std::logic_error(
                     "molden::Export cannot handle shells with more than one contraction");
@@ -222,10 +273,7 @@ private:
                 }
             }
         }
-        return shells;
     }
-
-    const std::vector<Shell>& validate(const BasisSet& bs) const { return validate(bs.shells()); }
 
     // Molden's order of the Cartesian functions of a shell, as exponents (x, y, z)
     static std::vector<std::array<int, 3>> molden_cartesian_order(int l)
@@ -332,22 +380,32 @@ public:
     /// alpha (between b and c), beta (a and c), gamma (a and b) in degrees.
     void write_cell_axes(std::ostream& os) const
     {
+        const OstreamFormatGuard guard(os);
+        os.fill(' ');
         os << "[Cell]" << std::endl;
         const double a = cell_axes_[0].norm();
         const double b = cell_axes_[1].norm();
         const double c = cell_axes_[2].norm();
+        if (!(a > 0.0) || !(b > 0.0) || !(c > 0.0)) {
+            throw std::logic_error("molden::PBCExport: unit cell axes must have positive length");
+        }
         const double degrees = 180.0 / std::acos(-1.0);
-        const double alpha = std::acos(cell_axes_[1].dot(cell_axes_[2]) / (b * c)) * degrees;
-        const double beta = std::acos(cell_axes_[0].dot(cell_axes_[2]) / (a * c)) * degrees;
-        const double gamma = std::acos(cell_axes_[0].dot(cell_axes_[1]) / (a * b)) * degrees;
+        const double alpha =
+            std::acos(std::clamp(cell_axes_[1].dot(cell_axes_[2]) / (b * c), -1.0, 1.0)) * degrees;
+        const double beta =
+            std::acos(std::clamp(cell_axes_[0].dot(cell_axes_[2]) / (a * c), -1.0, 1.0)) * degrees;
+        const double gamma =
+            std::acos(std::clamp(cell_axes_[0].dot(cell_axes_[1]) / (a * b), -1.0, 1.0)) * degrees;
         os.unsetf(std::ios_base::floatfield);
         os << std::setprecision(6) << std::setw(12) << a * bohr_to_angstrom() << std::setw(12)
            << b * bohr_to_angstrom() << std::setw(12) << c * bohr_to_angstrom() << std::setw(12)
            << alpha << std::setw(12) << beta << std::setw(12) << gamma << std::endl;
     }
 
+    using Export::write;
+
     /// The whole file.
-    void write(std::ostream& os) const
+    void write(std::ostream& os) const override
     {
         write_prologue(os);
         write_space_group(os);
@@ -356,13 +414,6 @@ public:
         write_atoms(os);
         write_basis(os);
         write_lcao(os);
-    }
-
-    /// The whole file, to a new file `filename`.
-    void write(const std::string& filename) const
-    {
-        std::ofstream os(filename);
-        write(os);
     }
 
 private:

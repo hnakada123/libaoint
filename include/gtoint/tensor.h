@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstddef>
+#include <type_traits>
 #include <vector>
 
 namespace gtoint {
@@ -21,7 +22,8 @@ public:
     ~Tensor() = default;
 
     /// A tensor of the given dimensions, its elements value-initialized.
-    template <typename... Dims>
+    template <typename... Dims,
+              std::enable_if_t<(sizeof...(Dims) > 0) && (std::is_integral_v<Dims> && ...), int> = 0>
     Tensor(Dims... dims) : dims_{static_cast<std::size_t>(dims)...}
     {
         strides_.assign(dims_.size(), 1);
@@ -50,6 +52,11 @@ public:
     }
 
     template <typename... MultiIndex>
+    T& operator()(MultiIndex... index)
+    {
+        return data_[offset(index...)];
+    }
+    template <typename... MultiIndex>
     const T& operator()(MultiIndex... index) const
     {
         return data_[offset(index...)];
@@ -59,10 +66,17 @@ private:
     template <typename... MultiIndex>
     std::size_t offset(MultiIndex... index) const
     {
-        const std::size_t indices[] = {static_cast<std::size_t>(index)...};
-        std::size_t result = 0;
-        for (std::size_t d = 0; d < sizeof...(MultiIndex); ++d) result += indices[d] * strides_[d];
-        return result;
+        if constexpr (sizeof...(MultiIndex) == 0) {
+            return 0;
+        } else {
+            const std::size_t indices[sizeof...(MultiIndex)] = {
+                static_cast<std::size_t>(index)...};
+            std::size_t result = 0;
+            for (std::size_t d = 0; d < sizeof...(MultiIndex); ++d) {
+                result += indices[d] * strides_[d];
+            }
+            return result;
+        }
     }
 
     std::vector<std::size_t> dims_;
