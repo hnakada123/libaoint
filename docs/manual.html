@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="libaoint 利用マニュアル I: ビルド方法、基底関数・出力配列規約、添字駆動 Evaluator / BasisContext、libint2 互換 Engine・ドロップインシム、拡張一電子エンジン。">
+  <title>利用マニュアル I: ビルド・基底規約・C++ API — libaoint</title>
+  <link rel="stylesheet" href="assets/site.css">
+  <script defer src="assets/site.js"></script>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap nav-bar">
+    <a class="brand" href="index.html">libaoint <span class="badge-ver">User Manual I</span></a>
+    <nav class="nav-links" aria-label="主要ナビゲーション">
+      <a href="index.html">ホーム</a>
+      <a class="active" href="manual.html">マニュアル I: C++ API</a>
+      <a href="manual_screening_capi.html">マニュアル II: Schwarz・C99</a>
+      <a href="theory_eri.html">理論 I: 二電子積分</a>
+      <a href="theory_derivatives_1e.html">理論 II: 微分・一電子</a>
+      <a href="theory_schwarz.html">理論 III: Schwarz 見積もり</a>
+    </nav>
+    <button type="button" class="theme-btn" data-theme-toggle aria-label="テーマ切替">☾ Dark</button>
+  </div>
+</header>
+
+<header class="hero">
+  <div class="wrap hero-inner">
+    <p class="eyebrow">User Manual · Part I &nbsp;·&nbsp; Build, Basis Conventions &amp; C++17 Interfaces</p>
+    <h1>利用マニュアル I：<br><em>ビルド・基底規約・C++ インターフェース</em></h1>
+    <p class="lede">
+      <code>libaoint</code> のビルド・CMake 組み込みから、シェルと基底セットの定義、出力テンソル・微分の並び順、添字駆動の高速 <code>Evaluator</code> API、<code>libint2</code> 互換 <code>Engine</code> とドロップインシム、拡張一電子エンジンまでの実践リファレンスです。
+    </p>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="doc-layout">
+    <aside class="doc-toc" aria-label="ページ内目次">
+      <p class="toc-title">Contents</p>
+      <ul>
+        <li><a href="#build">1. ビルドと CMake 連携</a></li>
+        <li><a class="toc-sub" href="#cmake-opts">CMake オプションと省メモリ設定</a></li>
+        <li><a class="toc-sub" href="#basis-path">基底データパス (.g94)</a></li>
+        <li><a href="#conventions">2. 初期化・基底・出力配列規約</a></li>
+        <li><a class="toc-sub" href="#norm-order">規格化・Cartesian・球面調和順</a></li>
+        <li><a class="toc-sub" href="#deriv-order">一次・二次微分の並び順</a></li>
+        <li><a href="#evaluator">3. 添字駆動 API (Evaluator)</a></li>
+        <li><a class="toc-sub" href="#basis-context">BasisContext と Workspace</a></li>
+        <li><a class="toc-sub" href="#eval-methods">1体・4c/3c/2c DF・行列一括評価</a></li>
+        <li><a class="toc-sub" href="#eval-deriv">原子群・マスク付き部分微分</a></li>
+        <li><a href="#engine">4. libint2 互換 Engine とシム</a></li>
+        <li><a class="toc-sub" href="#op-params">全 22 演算子とパラメータ型</a></li>
+        <li><a class="toc-sub" href="#compat-shim">&lt;libint2.hpp&gt; 互換シムの範囲</a></li>
+        <li><a href="#ext-1e">5. 拡張一電子エンジン</a></li>
+      </ul>
+    </aside>
+
+    <div>
+      <!-- 1. BUILD -->
+      <p class="section-label" id="build">Section 1</p>
+      <h2 class="big">ビルドと CMake 連携</h2>
+      <p class="intro">
+        <code>libaoint</code> 本体およびテストは外部ライブラリ（Eigen・Boost・BLAS 等）に一切依存しません。ライブラリのコンパイルには C++20 コンパイラ（GCC / Clang）と CMake 3.20 以降を使用し、公開ヘッダ（<code>include/libaoint/*.h</code>）は <strong>C++17 互換</strong>（C ABI は <strong>ISO C99 互換</strong>）に保たれています。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">1.1</span><h3>標準ビルド手順と省メモリ並列数の目安</h3></div>
+        <div class="panel-body">
+<pre data-copyable><code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 4
+ctest --test-dir build -LE long --output-on-failure
+cmake --install build --prefix /opt/libaoint</code></pre>
+
+          <div class="callout amber" id="cmake-opts">
+            <p class="t">メモリ容量・Swap なし環境でのビルド注意</p>
+            <p><code>src/engine/generated/</code> 内の大規模 PH+MD 生成カーネルは <code>-O3</code> 最適化時に 1 並列あたり数백 MB〜1 GB 超のコンパイラメモリを使用します。32 GB RAM で Swap が無効（0 B）のマシン等では、初回フルビルド時の並列数を <code>cmake --build build -j 2</code>〜<code>-j 4</code> に抑えることでメモリ枯渇を確実に防げます。</p>
+          </div>
+
+          <div class="tbl-scroll">
+            <table>
+              <thead>
+                <tr><th>CMake オプション</th><th>既定値</th><th>説明</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>LIBAOINT_NATIVE</code></td><td><code>ON</code></td><td><code>-march=native</code> で AVX2/FMA 等を有効化（配布バイナリ作成時は <code>OFF</code>）</td></tr>
+                <tr><td><code>BUILD_SHARED_LIBS</code></td><td><code>OFF</code></td><td>共有ライブラリ（<code>libaoint.so</code>）としてビルド（既定は静的 <code>libaoint.a</code>、PIC 有効）</td></tr>
+                <tr><td><code>LIBAOINT_BUILD_TESTS</code></td><td><code>ON</code></td><td>単体・参照・C99・Schwarz 検証テスト群をビルド</td></tr>
+                <tr><td><code>LIBAOINT_BUILD_EXAMPLES</code></td><td><code>ON</code></td><td><code>examples/</code> 配下のサンプルプログラムをビルド</td></tr>
+                <tr><td><code>LIBAOINT_BUILD_BENCHMARKS</code></td><td><code>OFF</code></td><td><code>libint2</code> との速度比較ベンチマークをビルド</td></tr>
+                <tr><td><code>LIBAOINT_DATADIR</code></td><td>自動検出</td><td><code>.g94</code> 基底ライブラリの既定パス（未指定時はシステムの libint2 データパスを探索）</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h4>外部プロジェクトからのリンク（CMake / pkg-config）</h4>
+<pre data-copyable><code>find_package(libaoint REQUIRED)
+
+# 1. ネイティブ C++17 / C99 API を使う場合 (#include &lt;libaoint.hpp&gt; または &lt;libaoint/c_api.h&gt;)
+target_link_libraries(my_qchem PRIVATE libaoint::libaoint)
+
+# 2. 既存の libint2 コード (#include &lt;libint2.hpp&gt;, namespace libint2) を無変更でビルドする場合
+target_link_libraries(legacy_scf PRIVATE libaoint::libint2_compat)</code></pre>
+          <p id="basis-path">
+            <strong>基底データパス（<code>.g94</code>）の解決順</strong>：<code>BasisSet(name, atoms)</code> は Gaussian94 形式の <code>&lt;name&gt;.g94</code>（小文字化、<code>*</code> は <code>s</code> に置換可能）を読み込み、SP（および 2 列係数の L）殻の分割や <code>aug-cc-pVXZ</code> の自動合成を行います。探索順は ① 明示引数 <code>data_path</code> → ② 環境変数 <code>LIBAOINT_DATA_PATH</code> → ③ 環境変数 <code>LIBINT_DATA_PATH</code> → ④ ビルド時の <code>LIBAOINT_DATADIR</code> です（直下の <code>basis/</code> サブディレクトリがあれば優先）。
+          </p>
+        </div>
+      </div>
+
+      <!-- 2. CONVENTIONS -->
+      <p class="section-label" id="conventions">Section 2</p>
+      <h2 class="big">初期化・基底関数・出力配列の規約</h2>
+      <p class="intro">
+        出力シェルセットの成分順序・規格化・微分添字の順序はすべて <code>libint2</code> の標準ビルドと完全互換です。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">2.1</span><h3 id="norm-order">ライフサイクル・規格化・角度成分の並び</h3></div>
+        <div class="panel-body">
+          <ul>
+            <li><strong>初期化と終了</strong>：計算開始前に <code>libaoint::initialize()</code> を呼びます（再入安全）。実球面調和関数の並びを Gaussian 流（<span class="math">m = 0, +1, −1, +2, −2, …</span>）に変更する場合は、最初の <code>Engine</code> / <code>Evaluator</code> を作る前に <code>libaoint::set_solid_harmonics_ordering(libaoint::SHGShellOrdering_Gaussian)</code> を呼びます。</li>
+            <li><strong>Cartesian 成分（<code>pure = false</code>）</strong>：CCA 標準の辞書順 — <span class="math">p</span>: <span class="math">(x, y, z)</span>、<span class="math">d</span>: <span class="math">(xx, xy, xz, yy, yz, zz)</span>、一般に `for i = l..0: for j = l-i..0: k = l-i-j` の <span class="math">((l+1)(l+2))/2</span> 成分です。既定（<code>CartesianShellNormalization::standard</code>）では軸方向成分 <span class="math">x<sup>l</sup></span> が単位規格化される共通係数を全成分で共有し、<code>CartesianShellNormalization::uniform</code> を指定すると全成分が個別に自己重なり 1 に規格化されます。</li>
+            <li><strong>実球面調和成分（<code>pure = true</code>）</strong>：既定（<code>SHGShellOrdering_Standard</code>）は <span class="math">m = −l, −l+1, …, +l</span> の <span class="math">(2l+1)</span> 成分です（<span class="math">l=1</span> で `pure=true` の場合は <span class="math">p<sub>y</sub>, p<sub>z</sub>, p<sub>x</sub></span> の順になる点に注意。通常の基底セットでは <span class="math">s, p</span> は `pure=false` で <span class="math">(x, y, z)</span> 順になります）。</li>
+            <li><strong>配列レイアウト</strong>：4 中心二電子積分 <span class="math">(ab|cd)</span> は <span class="math">(((i<sub>a</sub> ·n<sub>b</sub> + i<sub>b</sub>)·n<sub>c</sub> + i<sub>c</sub>)·n<sub>d</sub> + i<sub>d</sub>)</span> の C 行優先（row-major）連続配列です。3 中心 DF <code>xs_xx</code> <span class="math">(P|ab)</span> は <span class="math">(i<sub>P</sub> ·n<sub>a</sub> + i<sub>a</sub>)·n<sub>b</sub> + i<sub>b</sub></span>、2 中心 DF <code>xs_xs</code> <span class="math">(P|Q)</span> および一電子積分 <span class="math">⟨a|<span class=\"hat\">h</span>|b⟩</span> は <span class="math">i<sub>a</sub> ·n<sub>b</sub> + i<sub>b</sub></span> です。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">2.2</span><h3 id="deriv-order">幾何微分シェルセットと多成分演算子の並び順</h3></div>
+        <div class="panel-body">
+          <p>単位シェル以外の実中心数を <span class="math">N</span> とすると、座標数は <span class="math">3N</span>（中心 0 の <span class="math">x,y,z</span>、中心 1 の <span class="math">x,y,z, …</span>）です：</p>
+          <div class="tbl-scroll">
+            <table>
+              <thead>
+                <tr><th>積分種別</th><th>実中心数 <span class="m">N</span></th><th>d0 個数</th><th>d1 個数 (<span class="m">3N</span>)</th><th>d2 個数 (<span class="m">3N(3N+1)/2</span>)</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>4 中心二電子 <code>xx_xx</code> <span class="math">(ab|cd)</span></td><td>4 <span class="math">(A, B, C, D)</span></td><td>1</td><td>12</td><td>78（12 座標の上三角）</td></tr>
+                <tr><td>3 中心 DF <code>xs_xx</code> / <code>xx_xs</code></td><td>3</td><td>1</td><td>9</td><td>45（9 座標の上三角）</td></tr>
+                <tr><td>2 中心 DF <code>xs_xs</code> / 基本 1 電子 (<code>overlap</code>, <code>kinetic</code>)</td><td>2 <span class="math">(A, B)</span></td><td>1</td><td>6</td><td>21（6 座標の上三角）</td></tr>
+                <tr><td>核引力系 (<code>nuclear</code>, <code>erf*_nuclear</code>, 電荷 <span class="math">N<sub>q</sub></span> 個)</td><td><span class="math">2 + N<sub>q</sub></span> <span class="math">(A, B, C<sub>0</sub>…)</span></td><td>1</td><td><span class="math">6 + 3N<sub>q</sub></span></td><td><span class="math">((6+3N<sub>q</sub>)(7+3N<sub>q</sub>))/2</span> ※</td></tr>
+                <tr><td>多成分演算子（成分数 <span class="math">M = nopers</span>）</td><td>上記 <span class="math">N</span></td><td><span class="math">M</span></td><td><span class="math">3N ·M</span></td><td><span class="math">(3N(3N+1))/2 ·M</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="font-size:.87rem;color:var(--mute)">
+            ※ <strong>多成分演算子の添字</strong>：微分ブロック <span class="math">d</span> の演算子成分 <span class="math">m ∈[0, M)</span> は <code>set = d * M + m</code> 番目に格納されます（<code>emultipole1</code>: <span class="math">M=4</span>, <code>emultipole2</code>: <span class="math">M=10</span>, <code>emultipole3</code>: <span class="math">M=20</span>, <code>sphemultipole</code>: <span class="math">M=25</span>, <code>opVop</code>: <span class="math">M=4</span>）。<br>
+            ※ <strong>核引力二次微分のコンパクト形式</strong>：異なる 2 電荷間の交差微分 <span class="math">∂<sup>2</sup> / (∂C<sub>p</sub> ∂C<sub>q</sub>)</span> (<span class="math">p ≠q</span>) は恒等的に 0 です。<code>Evaluator::compute1_compact</code> を使うと非ゼロの <span class="math">M ·(21 + 24 N<sub>q</sub>)</span> シェルセットのみを <span class="math">O(N<sub>q</sub>)</span> で連続出力できます。
+          </p>
+        </div>
+      </div>
+
+      <!-- 3. EVALUATOR -->
+      <p class="section-label" id="evaluator">Section 3</p>
+      <h2 class="big">ネイティブ添字駆動 API（<code>BasisContext</code> / <code>Workspace</code> / <code>Evaluator</code>）</h2>
+      <p class="intro">
+        <code>&lt;libaoint/context.h&gt;</code> と <code>&lt;libaoint/evaluator.h&gt;</code>（<code>&lt;libaoint.hpp&gt;</code> に同梱）は、<code>libint2</code> の豊かな演算子・微分表現力と、<code>libcint</code> / <code>qcint</code> 流の整数シェル添字・呼び出し側バッファ・スレッド共有設計を融合した推奨インターフェースです。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">3.1</span><h3 id="basis-context">BasisContext とスレッド局所 Workspace</h3></div>
+        <div class="panel-body">
+          <p>
+            <code>Engine::compute(Shell, ...)</code> に毎回シェルオブジェクトを渡す方式と異なり、<code>BasisContext</code> は構築時に一度だけシェルの妥当性検証・基底関数オフセット表（<code>shell2bf()</code>）・原子番号マップ（<code>shell2atom()</code>）・内部キャッシュ用の一意 UID 割り当てを行います。構築後の <code>BasisContext</code> と設定完了後の <code>const Evaluator</code> は<strong>完全に不変（immutable）であり、ロックなしで全スレッドから同時共有</strong>できます。
+          </p>
+<pre data-copyable><code>// BasisSet + Atom リストから構築（シェル中心と原子座標を自動照合）
+libaoint::BasisContext obs_ctx(obs, atoms);
+libaoint::BasisContext aux_ctx(df_obs, atoms);
+
+// または C / Fortran / Python 互換のフラット配列から直接構築
+auto flat_ctx = libaoint::BasisContext::from_flat(
+    nshells, angular_momenta, pure_flags, nprims,
+    exponents, coeffs, origins_xyz, /*embed_norm=*/1, shell2atom);</code></pre>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">3.2</span><h3 id="eval-methods">1 体・4c / 3c / 2c DF 評価と OpenMP 並列パターン</h3></div>
+        <div class="panel-body">
+          <div class="tbl-scroll">
+            <table>
+              <thead>
+                <tr><th>メソッド</th><th>対象 BraKet</th><th>動作と出力サイズ</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>compute1(i, j, out, ws)</code></td><td><code>x_x</code></td><td><code>nshellsets() * shellset_size(i, j)</code> 個の double を <code>out</code> に格納</td></tr>
+                <tr><td><code>compute1_compact(i, j, out, ws)</code></td><td><code>x_x</code></td><td>核引力 / <code>opVop</code> d2 のゼロ交差電荷ブロックを除いた <code>ncompact_shellsets()</code> 個を格納</td></tr>
+                <tr><td><code>compute_matrix(out, ws)</code></td><td><code>x_x</code> / <code>xs_xs</code> (d0)</td><td><code>nbf_bra × nbf_ket</code> 全行列を一括構築（同一基底の対称演算子は上三角のみ評価し折り返し）</td></tr>
+                <tr><td><code>compute2(i, j, k, l, out, ws, cutoff)</code></td><td><code>xx_xx</code></td><td>4 中心積分を <code>out</code> に格納。スクリーニングで省略された場合は <code>false</code> を返し <code>out</code> 不変</td></tr>
+                <tr><td><code>compute3c(p, i, j, out, ws, cutoff)</code></td><td><code>xs_xx</code> / <code>xx_xs</code></td><td>2 基底コンストラクタ <code>Evaluator(aux_ctx, obs_ctx, op, d, prec, param, BraKet::xs_xx)</code> で 3c DF <span class="math">(P|ij)</span> を評価</td></tr>
+                <tr><td><code>compute2c(p, q, out, ws, cutoff)</code></td><td><code>xs_xs</code></td><td>2 中心 DF <span class="math">(P|Q)</span>（0〜2 次微分）を単中心調和 Hermite 評価器で高速評価</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h4>OpenMP 並列ループでの標準イディオム</h4>
+<pre data-copyable><code>// ループ前に 1 つだけ構築して設定を完了させる
+libaoint::SchwarzBounds bounds(obs_ctx, libaoint::Operator::coulomb, 0);
+libaoint::Evaluator eri(obs_ctx, libaoint::Operator::coulomb, /*deriv_order=*/0, /*precision=*/1e-12);
+eri.set_schwarz_bounds(&amp;bounds);
+
+const libaoint::Evaluator&amp; shared_eri = eri;  // const 参照で全スレッド共有
+
+#pragma omp parallel
+{
+    libaoint::Workspace ws;  // スレッドごとに 1 回だけ確保（ループ内ヒープ確保ゼロ）
+    std::vector&lt;double&gt; buf(shared_eri.max_buffer_size());
+
+    #pragma omp for schedule(dynamic, 4)
+    for (int i = 0; i &lt; obs_ctx.nshells(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                const int lmax = (k == i) ? j : k;
+                for (int l = 0; l &lt;= lmax; ++l) {
+                    const double local_cutoff = 1.0e-10 / max_density_quartet(i, j, k, l);
+                    if (shared_eri.compute2(i, j, k, l, buf.data(), ws, local_cutoff)) {
+                        // Fock 行列のスレッド局所バッファへ縮約
+                    }
+                }
+            }
+        }
+    }
+}</code></pre>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">3.3</span><h3 id="eval-deriv">原子単位グループ化・軸マスク付き部分微分評価</h3></div>
+        <div class="panel-body">
+          <p>
+            分子勾配や部分ヘッセ計算では、12 個（または 78 個）のシェル中心微分すべてが必要とは限りません：
+          </p>
+          <ul>
+            <li>同一原子上の複数スロット（例：<code>(AB|BB)</code> の第 1, 2, 3 スロット）は原子勾配で合算され、さらに 1 原子分（<code>skipped_group</code>）は並進不変性 <span class="math">J<sub>skip,u</sub> = −∑<sub>g ≠skip</sub> J<sub>g,u</sub></span> で厳密に復元できます。</li>
+            <li>微分 Schwarz スクリーニングにより、特定の座標軸（例：<span class="math">y, z</span> 軸）や微小な原子群が閾値未満と判定された場合、その中心の shift カーネルやその軸の fold 変換自体をエンジン内部でスキップできます。</li>
+          </ul>
+          <p>
+            <code>plan_deriv1_atoms</code> + <code>compute_deriv1_atoms</code> はこの原子グループ化・最重グループ省略・<code>BOUND</code> スクリーニングを自動で計画・実行します（実践コードは <a href="manual_screening_capi.html#deriv1-recipe">利用マニュアル II §3</a> を参照）。スロット単位で細かく指定したい場合は <code>compute_deriv1_masked</code>（12 ポインタ配列）および <code>compute_deriv2_masked</code>（12×12 上三角ポインタ配列）を使用できます。
+          </p>
+        </div>
+      </div>
+
+      <!-- 4. ENGINE & COMPAT -->
+      <p class="section-label" id="engine">Section 4</p>
+      <h2 class="big"><code>libint2</code> 互換 <code>Engine</code> API と互換シム</h2>
+      <p class="intro">
+        <code>libaoint::Engine</code> は <code>libint2::Engine</code> と同じコンストラクタ・<code>set_params</code>・<code>compute</code> シグネチャを持ちます。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">4.1</span><h3 id="op-params">全 22 演算子と <code>set_params</code> に渡すパラメータ型</h3></div>
+        <div class="panel-body">
+          <div class="tbl-scroll">
+            <table>
+              <thead>
+                <tr><th>Operator</th><th>数式 / 核</th><th><code>set_params(...)</code> の型</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>overlap</code>, <code>kinetic</code></td><td><span class="math">⟨μ|ν⟩</span>, <span class="math">⟨μ|−1/2∇<sup>2</sup>|ν⟩</span></td><td>パラメータ不要（<code>Engine::empty_pod</code>）</td></tr>
+                <tr><td><code>emultipole1..3</code>, <code>sphemultipole</code></td><td>Cartesian 1〜3 次 / 実球面 <span class="math">l ≤4</span> 多極子</td><td>原点 <code>std::array&lt;double, 3&gt;{Ox, Oy, Oz}</code>（既定 <code>{0,0,0}</code>）</td></tr>
+                <tr><td><code>nuclear</code>, <code>opVop</code></td><td><span class="math">−∑<sub>C</sub> q<sub>C</sub> / |<b>r</b>−<b>R</b><sub>C</sub>|</span>（またはガウス核）, <span class="math"><b>p</b>V<b>p</b></span></td><td><code>make_point_charges(atoms)</code> または <code>GaussianCharges</code>（<code>make_gaussian_charges(atoms, zetas)</code>）</td></tr>
+                <tr><td><code>erf_nuclear</code>, <code>erfc_nuclear</code></td><td><span class="math">−∑<sub>C</sub> q<sub>C</sub> erf(ωr<sub>C</sub>)/r<sub>C</sub></span> 等</td><td><code>std::tuple&lt;double, point_charges_type&gt;</code>（または <code>GaussianCharges</code> 版）</td></tr>
+                <tr><td><code>erfx_nuclear</code></td><td><span class="math">−∑<sub>C</sub> q<sub>C</sub> (λ erf + σ erfc)/r<sub>C</sub></span></td><td><code>std::tuple&lt;std::array&lt;double,3&gt;, point_charges_type&gt;</code> (<code>{ω, λ, σ}</code>)</td></tr>
+                <tr><td><code>coulomb</code>, <code>delta</code>, <code>r12</code></td><td><span class="math">1/r<sub>12</sub></span>, <span class="math">δ(<b>r</b><sub>12</sub>)</span>, <span class="math">r<sub>12</sub></span></td><td>パラメータ不要</td></tr>
+                <tr><td><code>erf_coulomb</code>, <code>erfc_coulomb</code></td><td><span class="math">erf(ωr<sub>12</sub>)/r<sub>12</sub></span>, <span class="math">erfc(ωr<sub>12</sub>)/r<sub>12</sub></span></td><td><code>double omega</code></td></tr>
+                <tr><td><code>erfx_coulomb</code></td><td><span class="math">(λ erf(ωr<sub>12</sub>) + σ erfc(ωr<sub>12</sub>))/r<sub>12</sub></span></td><td><code>std::array&lt;double, 3&gt;{omega, lambda, sigma}</code>（CAM-B3LYP 等）</td></tr>
+                <tr><td><code>stg</code>, <code>stg_x_coulomb</code></td><td><span class="math">e<sup>−ζr<sub>12</sub></sup></span>, <span class="math">e<sup>−ζr<sub>12</sub></sup>/r<sub>12</sub></span>（湯川）</td><td><code>double zeta</code></td></tr>
+                <tr><td><code>cgtg</code>, <code>cgtg_x_coulomb</code>, <code>delcgtg2</code></td><td><span class="math">∑<sub>k</sub> c<sub>k</sub> e<sup>−γ<sub>k</sub> r<sub>12</sub><sup>2</sup></sup></span>, 同 <span class="math">/r<sub>12</sub></span>, <span class="math">|∇g|<sup>2</sup></span></td><td><code>ContractedGaussianGeminal</code> (<code>std::vector&lt;std::pair&lt;double,double&gt;&gt;</code>: <code>{γ_k, c_k}</code>)</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h4 id="compat-shim"><code>libaoint::libint2_compat</code> シムの互換範囲と注意点</h4>
+          <ul>
+            <li><strong>対応ヘッダ・機能</strong>：<code>&lt;libint2.hpp&gt;</code>、<code>&lt;libint2/engine.h&gt;</code>、<code>shell.h</code>、<code>basis.h</code>、<code>atom.h</code>、<code>deriv_map.h</code>、<code>solidharmonics.h</code>、<code>chemistry/elements.h</code>、<code>LIBINT2_MAX_AM_*</code> マクロ群、<code>libint2::supports(...)</code> 等。</li>
+            <li><strong><code>Operator::r12</code> の正確な値</strong>：<code>libaoint</code> は物理的な <span class="math">r<sub>12</sub></span> 積分そのものを返します（<code>libint2 2.13.1</code> はプリミティブ四重項ごとに <span class="math">ρ= pq/(p+q)</span> 倍した値を返す既知の挙動差があります）。</li>
+            <li><strong>非同梱の周辺ユーティリティ</strong>：Eigen に依存する Fock / DIIS / Molden / Cholesky 等の周辺クラス（<code>diis.h</code>, <code>soad_fock.h</code>, <code>molden.h</code> 等）や低水準の <code>Libint_t</code> 構造体 C API は対象外です（C 言語からは高水準の <a href="manual_screening_capi.html#c99-abi"><code>&lt;libaoint/c_api.h&gt;</code></a> を使用します）。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- 5. EXTENDED 1E -->
+      <p class="section-label" id="ext-1e">Section 5</p>
+      <h2 class="big">拡張一電子エンジン（グリッド静電位・3 中心重なり・有限ガウス核）</h2>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">5.1</span><h3>GridPotentialEngine（<code>int1e_grids</code>）と ThreeCenterOverlapEngine（<code>int3c1e</code>）</h3></div>
+        <div class="panel-body">
+          <p>
+            QM/MM・PCM/COSMO 溶媒和・静電ポテンシャル（ESP）フィッティング向けに、任意のグリッド点配列 <span class="math">{<b>R</b><sub>g</sub>}<sub>g=0</sub><sup>N<sub>g</sub>−1</sup></span> に対する <span class="math">⟨s<sub>1</sub> | v(|<b>r</b> − <b>R</b><sub>g</sub>|) | s<sub>2</sub> ⟩</span>（正の単位試験電荷、0〜2 次微分、<code>erf</code>/<code>erfc</code>/<code>erfx</code> 減衰対応）を 4 レーン SIMD バッチで評価する <code>GridPotentialEngine</code> と、補助基底展開や DFT 密度投影に使われる 3 中心重なり <span class="math">⟨s<sub>1</sub> s<sub>2</sub> s<sub>3</sub> ⟩</span>（0〜2 次微分、<span class="math">l ≤7/6/5</span>）を Obara–Saika 法で評価する <code>ThreeCenterOverlapEngine</code> を備えています。
+          </p>
+<pre data-copyable><code>#include &lt;libaoint.hpp&gt;
+
+// 1. 任意グリッド点静電ポテンシャル (d1: A_x..A_z, B_x..B_z, G_x..G_z の 9 セット)
+libaoint::GridPotentialEngine esp(/*max_l=*/obs.max_l(), /*deriv_order=*/1);
+esp.set_erf(0.35);  // 省略時は 1/r (set_coulomb)
+std::vector&lt;std::array&lt;double, 3&gt;&gt; grids = {{0.0, 0.0, 2.5}, {1.0, -0.5, 3.0}};
+std::vector&lt;double&gt; esp_out(esp.nderiv_sets() * grids.size() * obs[0].size() * obs[1].size());
+esp.compute(obs[0], obs[1], grids, esp_out.data());
+
+// 2. 3 中心 1 電子重なり積分 <P | mu nu> (d0..d2, l <= 7/6/5)
+libaoint::ThreeCenterOverlapEngine ov3(/*max_l=*/df_obs.max_l(), /*deriv_order=*/0);
+const auto&amp; ptrs = ov3.compute(df_obs[p], obs[i], obs[j]);
+
+// 3. 有限ガウス核電荷モデル（RMS 核半径から指数 zeta [bohr^-2] を算出可能）
+std::vector&lt;double&gt; zetas = {
+    libaoint::gaussian_nuclear_exponent_from_rms_radius(/*rms_fm=*/2.70), // O 原子核
+    0.0, 0.0                                                              // H は点電荷 (0.0)
+};
+auto gcharges = libaoint::make_gaussian_charges(atoms, zetas);</code></pre>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:28px">
+        <a class="btn" href="index.html">← ホームへ戻る</a>
+        <a class="btn primary" href="manual_screening_capi.html">利用マニュアル II：Schwarz スクリーニングと C99 ABI →</a>
+      </div>
+    </div>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <div><strong>libaoint</strong> — 利用マニュアル I（ビルド・基底規約・C++ API）</div>
+    <div class="footer-links">
+      <a href="index.html">ホーム</a>
+      <a href="manual_screening_capi.html">マニュアル II</a>
+      <a href="theory_eri.html">理論 I</a>
+      <a href="theory_derivatives_1e.html">理論 II</a>
+      <a href="theory_schwarz.html">理論 III</a>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

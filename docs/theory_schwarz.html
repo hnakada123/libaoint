@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="libaoint 理論 III: Cauchy–Schwarz 上界の正定値核理論、出力基底折り返し厳密対角自己積分 (E, D^a, D^b, G)、一次微分ERIの14中心配置 CLASS 修正理論（式182〜197・表21・拡散s関数監査）、および Bilinear + BOUND と skipped_group 累積誤差ガード。">
+  <title>理論 III: Schwarz 上界と一次微分スクリーニング (CLASS &amp; Bilinear/BOUND) — libaoint</title>
+  <link rel="stylesheet" href="assets/site.css">
+  <script defer src="assets/site.js"></script>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap nav-bar">
+    <a class="brand" href="index.html">libaoint <span class="badge-ver">Theory III</span></a>
+    <nav class="nav-links" aria-label="主要ナビゲーション">
+      <a href="index.html">ホーム</a>
+      <a href="manual.html">マニュアル I: C++ API</a>
+      <a href="manual_screening_capi.html">マニュアル II: Schwarz・C99</a>
+      <a href="theory_eri.html">理論 I: 二電子積分</a>
+      <a href="theory_derivatives_1e.html">理論 II: 微分・一電子</a>
+      <a class="active" href="theory_schwarz.html">理論 III: Schwarz 見積もり</a>
+    </nav>
+    <button type="button" class="theme-btn" data-theme-toggle aria-label="テーマ切替">☾ Dark</button>
+  </div>
+</header>
+
+<header class="hero">
+  <div class="wrap hero-inner">
+    <p class="eyebrow">Theory &amp; Algorithms · Part III &nbsp;·&nbsp; Cauchy–Schwarz &amp; Derivative-Schwarz Screening</p>
+    <h1>理論 III：Schwarz 上界と一次微分見積もり<br><em>14 配置 CLASS 修正理論と Bilinear + BOUND</em></h1>
+    <p class="lede">
+      二電子積分およびその核座標一次微分の <span class="math">O(N<sup>4</sup>)</span> 四重項から、閾値 <span class="math">τ</span> 未満と<strong>数学的に証明できる候補のみを見逃しゼロで除外</strong>する理論と実装を解説します。
+      定符号二体核の Fourier 判定、出力基底での厳密折り返し対角自己積分 <span class="math">E, D<sup>a</sup>, D<sup>b</sup>, G</span>、14 中心配置 <code>CLASS</code> 法の修正理論（式 182〜197・表 21・拡散 <span class="math">s</span> 関数監査例）、および内殻 <span class="math">1s</span> 膨張を解消し <code>skipped_group</code> 累積誤差も保護する 2 リスト降順 <code>Bilinear + BOUND</code> 法を体系的に導出します。
+    </p>
+    <div class="hero-eq">
+      |I<sub>a,u</sub>| ≤ √D<sup>a</sup><sub>ij,u</sub> √E<sub>kl</sub>, &nbsp;&nbsp;
+      B<sup>eff</sup><sub>g,u</sub> = min(B<sub>g,u</sub>, ∑<sub>h</sub> B<sub>h,u</sub> − B<sub>g,u</sub>), &nbsp;&nbsp;
+      U<sup>a</sup><sub>ij,u</sub> = √W √E<sub>ij</sub> + √E<sub>max</sub> √D<sup>a</sup><sub>ij,u</sub>
+      <span class="cap">単項 Cauchy–Schwarz 上界、並進不変性による原子群タイト化、および異なるペアに跨がる二項和の修正混合上界。</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="doc-layout">
+    <aside class="doc-toc" aria-label="ページ内目次">
+      <p class="toc-title">Contents</p>
+      <ul>
+        <li><a href="#kernel-psd">1. 二体核の定符号条件 (Fourier 判定)</a></li>
+        <li><a href="#folded-diag">2. 出力基底折り返し厳密対角 E・D・G</a></li>
+        <li><a href="#inequalities">3. 一次微分の基本不等式 (式182〜188)</a></li>
+        <li><a class="toc-sub" href="#sum-same">同一ペア内二項和 (4W, 2E_max)</a></li>
+        <li><a class="toc-sub" href="#sum-cross">異ペア間二項和 (√W√E + √E_max√D)</a></li>
+        <li><a href="#class-rules">4. 9 つの選別規則 (式189〜197) と表21</a></li>
+        <li><a href="#fourteen-classes">5. 14 種類の中心配置と (AA|AA)</a></li>
+        <li><a href="#audit">6. 拡散 s 関数による検証と訂正一覧</a></li>
+        <li><a href="#bilinear-bound">7. Bilinear + BOUND と累積誤差ガード</a></li>
+        <li><a class="toc-sub" href="#skipped-guard">skipped_group の累積誤差定理</a></li>
+      </ul>
+    </aside>
+
+    <div>
+      <!-- 1. FOURIER PSD -->
+      <p class="section-label" id="kernel-psd">Section 1</p>
+      <h2 class="big">二体演算子の定符号内積条件（Fourier 空間判定）</h2>
+      <p class="intro">
+        双線形形式 <span class="math">⟨f, g ⟩<sub>v</sub> = ∬f(<b>r</b><sub>1</sub>) v(|<b>r</b><sub>1</sub> − <b>r</b><sub>2</sub>|) g(<b>r</b><sub>2</sub>)  d<b>r</b><sub>1</sub> d<b>r</b><sub>2</sub></span> に対して Cauchy–Schwarz 不等式 <span class="math">|⟨f, g ⟩<sub>v</sub>| ≤√(|⟨f, f ⟩<sub>v</sub>| ·|⟨g, g ⟩<sub>v</sub>|)</span> が任意の電荷分布 <span class="math">f, g</span>（微分により正負に振動する分布 <span class="math">f = (∂<sub>u</sub> μ)ν</span> を含む）で成立するための必要十分条件は、Bochner の定理により 3 次元 Fourier 変換 <span class="math"><span class=\"hat\">v</span>(k)</span> が全波数 <span class="math">k &gt; 0</span> で<strong>同符号</strong>（<span class="math"><span class=\"hat\">v</span>(k) ≥0</span> または <span class="math"><span class=\"hat\">v</span>(k) ≤0</span>）となることです。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">1.1</span><h3>各演算子の Fourier 変換と <code>supports_operator</code> の判定則</h3></div>
+        <div class="panel-body">
+          <div class="tbl-scroll">
+            <table>
+              <thead>
+                <tr><th>演算子</th><th>実空間核 <span class="m">v(r)</span></th><th>Fourier 変換 <span class="m"><span class=\"hat\">v</span>(k)</span> (<span class="math">k &gt; 0</span>)</th><th>Schwarz 成否</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>coulomb</code></td><td><span class="math">1/r</span></td><td><span class="math">4π/ k<sup>2</sup> &gt; 0</span></td><td class="zero">成立 (PSD)</td></tr>
+                <tr><td><code>erf_coulomb</code> (<span class="math">ω≥0</span>)</td><td><span class="math">erf(ωr)/r</span></td><td><span class="math">(4π/ k<sup>2</sup>) e<sup>−k<sup>2</sup>/(4ω<sup>2</sup>)</sup> ≥0</span></td><td class="zero">成立 (PSD)</td></tr>
+                <tr><td><code>erfc_coulomb</code> (<span class="math">ω≥0</span>)</td><td><span class="math">erfc(ωr)/r</span></td><td><span class="math">(4π/ k<sup>2</sup>)(1 − e<sup>−k<sup>2</sup>/(4ω<sup>2</sup>)</sup>) ≥0</span></td><td class="zero">成立 (PSD)</td></tr>
+                <tr><td><code>erfx_coulomb</code> <span class="math">(ω, λ, σ)</span></td><td><span class="math">(λ erf(ωr) + σ erfc(ωr))/r</span></td><td><span class="math">c<sub>∞</sub> = σ</span> と <span class="math">c<sub>0</sub> = σ+ sgn(ω)(λ− σ)</span> の単調凸結合</td><td class="zero"><span class="math">c<sub>∞</sub>, c<sub>0</sub></span> が同符号のとき成立</td></tr>
+                <tr><td><code>stg_x_coulomb</code> / <code>stg</code> (<span class="math">ζ≥0</span>)</td><td><span class="math">e<sup>−ζr</sup>/r</span>, <span class="math">e<sup>−ζr</sup></span></td><td><span class="math">4π/(k<sup>2</sup>+ζ<sup>2</sup>) &gt; 0</span>, <span class="math">8πζ/(k<sup>2</sup>+ζ<sup>2</sup>)<sup>2</sup> ≥0</span></td><td class="zero">成立 (PSD)</td></tr>
+                <tr><td><code>delta</code> / 同符号 <code>cgtg*</code></td><td><span class="math">δ(<b>r</b>)</span>, <span class="math">∑<sub>m</sub> c<sub>m</sub> e<sup>−γ<sub>m</sub> r<sup>2</sup></sup></span></td><td><span class="math">1 &gt; 0</span>, <span class="math">∑<sub>m</sub> c<sub>m</sub> (π/γ<sub>m</sub>)<sup>3/2</sup> e<sup>−k<sup>2</sup>/(4γ<sub>m</sub>)</sup></span></td><td class="zero"><span class="math">c<sub>m</sub></span> が全て同符号なら成立</td></tr>
+                <tr><td><code>r12</code> / <code>delcgtg2</code></td><td><span class="math">r</span>, <span class="math">|∇g(r)|<sup>2</sup></span></td><td>条件付き負定値／高波数で符号反転</td><td style="color:var(--accent-2);font-weight:600">不成立（拒否）</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="font-size:.87rem;color:var(--mute)">
+            注意：<code>erfx_coulomb</code> で <span class="math">ω&lt; 0</span> の場合、<span class="math">erf(ωr)</span> が奇関数であるため長距離極限係数は <span class="math">c<sub>0</sub> = 2σ− λ</span> へと変化します。<code>SchwarzBounds::supports_operator</code> は <span class="math">(c<sub>∞</sub> ≥0 ∧c<sub>0</sub> ≥0) ∨(c<sub>∞</sub> ≤0 ∧c<sub>0</sub> ≤0)</span> を厳密に検査します。
+          </p>
+        </div>
+      </div>
+
+      <!-- 2. EXACT FOLDED SELF-INTEGRALS -->
+      <p class="section-label" id="folded-diag">Section 2</p>
+      <h2 class="big">記号の定義と出力基底へ折り返した厳密対角自己積分 <span class="math">E, D<sup>a</sup>, D<sup>b</sup>, G</span></h2>
+      <p class="intro">
+        小文字 <span class="math">a, b, c, d</span> を基底関数、<span class="math">i, j, k, l</span> をそれらの属するシェル、大文字 <span class="math">A, B, C, D</span> を原子中心の同一性、<span class="math">u ∈{x, y, z}</span> を微分する座標軸とします。各スロットの中心微分を <span class="math">I<sub>a,u</sub> = (a'<sub>u</sub> b|cd)</span>, <span class="math">I<sub>b,u</sub> = (a b'<sub>u</sub>|cd)</span>, <span class="math">I<sub>c,u</sub> = (ab|c'<sub>u</sub> d)</span>, <span class="math">I<sub>d,u</sub> = (ab|c d'<sub>u</sub>)</span> とおくと、平行移動不変性より <span class="math">I<sub>a,u</sub> + I<sub>b,u</sub> + I<sub>c,u</sub> + I<sub>d,u</sub> = 0</span>（したがって原子勾配の総和 <span class="math">∑<sub>X</sub> J<sub>X,u</sub> = 0</span>）が厳密に成り立ちます。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">2.1</span><h3>保存する 4 種類の自己積分上界と球面調和 <span class="math">L<sub>1</sub></span> 膨張の解消</h3></div>
+        <div class="panel-body">
+          <div class="tbl-scroll">
+            <table>
+              <thead>
+                <tr><th>記号</th><th><code>SchwarzBounds</code> アクセサ</th><th>定義（シェル内の全出力成分を覆う厳密対角最大値）</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><span class="math">E<sub>ij</sub></span></td><td><code>eri_bound(i, j)</code></td><td><span class="math">max<sub>μ∈i, ν∈j</sub> |(μν|μν)|</span>（Schwarz ノルムは <span class="math">√E<sub>ij</sub></span>）</td></tr>
+                <tr><td><span class="math">D<sup>a</sup><sub>ij,u</sub></span></td><td><code>deriv1_first_bound(i, j, u)</code></td><td><span class="math">max<sub>μ∈i, ν∈j</sub> |(∂<sub>u</sub> μ ν| ∂<sub>u</sub> μ ν)|</span>（第 1 位置の一次微分自己積分）</td></tr>
+                <tr><td><span class="math">D<sup>b</sup><sub>ij,u</sub></span></td><td><code>deriv1_second_bound(i, j, u)</code></td><td><span class="math">max<sub>μ∈i, ν∈j</sub> |(μ ∂<sub>u</sub> ν| μ ∂<sub>u</sub> ν)|</span>（第 2 位置の一次微分自己積分 ※二階微分ではない）</td></tr>
+                <tr><td><span class="math">G<sub>i,u</sub></span></td><td><code>deriv1_aa_bound(i, u)</code></td><td><span class="math">max<sub>μ∈i</sub> |(∂<sub>u</sub> μ ∂<sub>u</sub> μ| ∂<sub>u</sub> μ ∂<sub>u</sub> μ)|</span>（全体最大値 <span class="math">W</span> 構築用の同一殻補助量）</td></tr>
+                <tr><td><span class="math">E<sub>P</sub><sup>aux</sup></span></td><td><code>aux_eri_bound(P)</code></td><td><span class="math">max<sub>p ∈P</sub> |(p|p)|</span>（3c / 2c DF 補助基底用）</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="eqbox">
+            E<sub>max</sub> = max<sub>i,j</sub> E<sub>ij</sub>, &nbsp;&nbsp;
+            G<sub>max</sub> = max<sub>i,u</sub> G<sub>i,u</sub>, &nbsp;&nbsp;
+            W = √(E<sub>max</sub> G<sub>max</sub>)
+          </div>
+          <p>
+            <strong>なぜ折り返し対角評価が重要か</strong>：シフト項のノルムを三角不等式で足し、さらに Cartesian→実球面調和変換行列の行 <span class="math">L<sub>1</sub></span> ノルム <span class="math">T<sub>i</sub> = max<sub>μ</sub> ∑<sub>s</sub> |C<sub>μs</sub>|</span> を掛ける簡易上界（<span class="math">√D<sup>a</sup> ≤T<sub>i</sub> T<sub>j</sub> max∑<sub>t</sub> √(E<sup>cart</sup>(q<sub>t</sub>, b))</span>）では、<span class="math">d, f, g, h</span> 殻で <span class="math">T<sub>i</sub> &gt; 1</span> と raised/lowered 間の打ち消し無視が重なって上界が過大になり、<span class="math">D<sup>a</sup> &gt; W</span> となることさえあります。<code>libaoint::SchwarzBounds</code> は、軸非依存のシフト自己四重項ブロック（<span class="math">D</span> には <span class="math">M<sub>uu</sub>, M<sub>ud</sub>, M<sub>dd</sub></span> の最大 3 本、<span class="math">G</span> には <span class="math">Q<sub>uuuu</sub>…Q<sub>dddd</sub></span> の最大 6 本）に融合変換表 <span class="math"><b>T</b><b>S</b><sup>(u)</sup></span> の二次形式・四次形式を直接作用させ、出力基底での<strong>厳密な対角自己積分値</strong>（<span class="math">D<sub>max</sub> ≤W</span> を常に満たす最小のシェル上界）を <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> で前計算します。
+          </p>
+        </div>
+      </div>
+
+      <!-- 3. BASIC INEQUALITIES (EQ 182-188) -->
+      <p class="section-label" id="inequalities">Section 3</p>
+      <h2 class="big">一次微分に対する基本不等式（式 182〜188）</h2>
+      <p class="intro">
+        定符号内積の Cauchy–Schwarz 不等式から、各スロットの単項微分と、同一原子または並進不変性復元に現れる二項和の上界を導出します（論文第 5 節の式番号 182〜197 を継承し、二項和の係数および混合平方根を厳密に訂正した形を示します）。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">3.1</span><h3>単項評価と全体最大値 <span class="m">W</span> による抑え込み（式 182〜184）</h3></div>
+        <div class="panel-body">
+          <div class="eqbox">
+            |I<sub>a,u</sub>| ≤ √D<sup>a</sup><sub>ij,u</sub> √E<sub>kl</sub>, &nbsp;&nbsp;
+            |I<sub>b,u</sub>| ≤ √D<sup>b</sup><sub>ij,u</sub> √E<sub>kl</sub>, &nbsp;&nbsp;
+            |I<sub>c,u</sub>| ≤ √E<sub>ij</sub> √D<sup>c</sup><sub>kl,u</sub>, &nbsp;&nbsp;
+            |I<sub>d,u</sub>| ≤ √E<sub>ij</sub> √D<sup>d</sup><sub>kl,u</sub>
+          </div>
+          <p>
+            さらに真の微分自己積分 <span class="math">d<sub>ab,u</sub> = |(a'<sub>u</sub> b | a'<sub>u</sub> b)|</span> に対し、電荷分布 <span class="math">a'<sub>u</sub>(<b>r</b><sub>1</sub>)a'<sub>u</sub>(<b>r</b><sub>2</sub>)</span> と <span class="math">b(<b>r</b><sub>1</sub>)b(<b>r</b><sub>2</sub>)</span> について再度 Cauchy–Schwarz を適用すると <span class="math">d<sub>ab,u</sub><sup>2</sup> ≤|(a'<sub>u</sub> a'<sub>u</sub> | a'<sub>u</sub> a'<sub>u</sub>)| ·|(bb|bb)| ≤G<sub>max</sub> E<sub>max</sub> = W<sup>2</sup></span> すなわち <span class="math">d<sub>ab,u</sub> ≤W</span> を得ます。これより片側のペアのみから任意の相手ペアに対する省略十分条件が得られます：
+          </p>
+          <div class="eqbox">
+            <span class="eqno">(182)</span>
+            |I<sub>a,u</sub>|² / W ≤ E<sub>kl</sub> &lt; τ² / W &nbsp;&nbsp;⟹&nbsp;&nbsp; 任意の微分ペア (ij) に対し |I<sub>a,u</sub>| &lt; τ
+          </div>
+          <div class="eqbox">
+            <span class="eqno">(183), (184)</span>
+            |I<sub>a,u</sub>|² / E<sub>max</sub> ≤ D<sup>a</sup><sub>ij,u</sub> &lt; τ² / E<sub>max</sub>, &nbsp;&nbsp;
+            |I<sub>b,u</sub>|² / E<sub>max</sub> ≤ D<sup>b</sup><sub>ij,u</sub> &lt; τ² / E<sub>max</sub>
+          </div>
+
+          <h4 id="sum-same">同じペア内の二項の和：係数 2 と分母 <span class="m">4W</span>（式 185・186）</h4>
+          <p>
+            <code>(AA|BB)</code> の A 原子微分や <code>(AB|CC)</code> の C 原子復元 <span class="math">−(I<sub>a,u</sub>+I<sub>b,u</sub>)</span> では、同一ペア内の 2 位置の和 <span class="math">S<sub>ab,u</sub> = |I<sub>a,u</sub>| + |I<sub>b,u</sub>|</span> を抑える必要があります。<span class="math">(x+y)<sup>2</sup> ≤2(x<sup>2</sup> + y<sup>2</sup>)</span> より<strong>二乗和への評価には係数 2 が不可欠</strong>であり、各単項 <span class="math">≤√(W E<sub>kl</sub>)</span> からは <span class="math">(1+1)<sup>2</sup> = 4</span> より<strong>分母 <span class="math">4W</span> が必要</strong>です：
+          </p>
+          <div class="eqbox amber">
+            S<sub>ab,u</sub>² ≤ (√D<sup>a</sup><sub>ij,u</sub> + √D<sup>b</sup><sub>ij,u</sub>)² E<sub>kl</sub> ≤ 2(D<sup>a</sup><sub>ij,u</sub> + D<sup>b</sup><sub>ij,u</sub>) E<sub>kl</sub>
+          </div>
+          <div class="eqbox">
+            <span class="eqno">(185)</span>
+            S<sub>ab,u</sub>² / (4W) ≤ E<sub>kl</sub> &lt; τ² / (4W) &nbsp;&nbsp;（旧式の 2W を 4W へ訂正）
+          </div>
+          <div class="eqbox">
+            <span class="eqno">(186)</span>
+            S<sub>ab,u</sub>² / (2E<sub>max</sub>) ≤ D<sup>a</sup><sub>ij,u</sub> + D<sup>b</sup><sub>ij,u</sub> &lt; τ² / (2E<sub>max</sub>) &nbsp;&nbsp;⟺&nbsp;&nbsp; 2(D<sup>a</sup><sub>ij,u</sub> + D<sup>b</sup><sub>ij,u</sub>) &lt; τ² / E<sub>max</sub>
+          </div>
+
+          <h4 id="sum-cross">異なるペアに属する二項の和：混合平方根上界（式 187・188）</h4>
+          <p>
+            <code>(AB|AB)</code> の A 原子微分 <span class="math">I<sub>a,u</sub> + I<sub>c,u</sub></span> や 3 中心配置 <code>(AB|BC)</code> の繰り返し原子 B の微分 <span class="math">−(I<sub>a,u</sub> + I<sub>d,u</sub>)</span> では、bra 微分項と ket 微分項の和 <span class="math">S<sub>ac,u</sub> = |I<sub>a,u</sub>| + |I<sub>c,u</sub>|</span> が現れます。<span class="math">E<sub>kl</sub> ≤E<sub>max</sub></span> および ket 側の真の微分自己積分 <span class="math">≤W</span> を代入すると：
+          </p>
+          <div class="eqbox amber">
+            <span class="eqno">(187), (188)</span>
+            S<sub>ac,u</sub> ≤ U<sup>a</sup><sub>ij,u</sub> = √W √E<sub>ij</sub> + √E<sub>max</sub> √D<sup>a</sup><sub>ij,u</sub> &lt; τ, &nbsp;&nbsp;
+            S<sub>bc,u</sub> ≤ U<sup>b</sup><sub>ij,u</sub> = √W √E<sub>ij</sub> + √E<sub>max</sub> √D<sup>b</sup><sub>ij,u</sub> &lt; τ
+            <span class="cap">ここで <span class="m">√W = (E<sub>max</sub> G<sub>max</sub>)<sup>1/4</sup></span>。旧式の <span class="m">W√E + E<sub>max</sub>√D</span> は <span class="m">W &lt; 1, E<sub>max</sub> &lt; 1</span> となる拡散関数系で真の微分値より小さくなり得るため、必ず平方根付きの <span class="m">√W, √E<sub>max</sub></span> を用いる。</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. NINE PAIR RULES & TABLE 21 -->
+      <p class="section-label" id="class-rules">Section 4</p>
+      <h2 class="big"><code>CLASS</code> モードの 9 つの選別規則（式 189〜197）とグループ表（表 21）</h2>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">4.1</span><h3>9 つのペア選別規則と <code>G1</code>〜<code>G4</code> グループ積条件</h3></div>
+        <div class="panel-body">
+          <p>同一原子ペア <code>(AA)</code> に <code>Eq189</code>〜<code>Eq191</code>、異原子ペア <code>(AB)</code> に <code>Eq192</code>〜<code>Eq197</code> を割り当て、選別値 <span class="math">V ≥L</span> を満たすペアのみを候補に残します：</p>
+          <div class="tbl-scroll">
+            <table>
+              <thead>
+                <tr><th>規則 (<code>Deriv1PairRule</code>)</th><th>対象ペア</th><th>選別値 <span class="m">V</span></th><th>下限 <span class="m">L</span></th><th>用途</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>Eq189</code></td><td>(AA)</td><td><span class="math">E<sub>ij</sub></span></td><td><span class="math">τ<sup>2</sup> / W</span></td><td>通常自己積分（単項相手用）</td></tr>
+                <tr><td><code>Eq190</code></td><td>(AA)</td><td><span class="math">E<sub>ij</sub></span></td><td><span class="math">τ<sup>2</sup> / (4W)</span></td><td>通常自己積分（二項和相手用、分母 <span class="math">4W</span>）</td></tr>
+                <tr><td><code>Eq191</code></td><td>(AA)</td><td><span class="math">2(D<sup>a</sup><sub>ij,u</sub> + D<sup>b</sup><sub>ij,u</sub>)</span></td><td><span class="math">τ<sup>2</sup> / E<sub>max</sub></span></td><td>両位置の微分和（<span class="math">V</span> 自体に係数 2 を含める）</td></tr>
+                <tr><td><code>Eq192</code></td><td>(AB)</td><td><span class="math">E<sub>ij</sub></span></td><td><span class="math">τ<sup>2</sup> / W</span></td><td>通常自己積分（単項相手用）</td></tr>
+                <tr><td><code>Eq193</code></td><td>(AB)</td><td><span class="math">D<sup>a</sup><sub>ij,u</sub></span></td><td><span class="math">τ<sup>2</sup> / E<sub>max</sub></span></td><td>第 1 位置の微分単項</td></tr>
+                <tr><td><code>Eq194</code></td><td>(AB)</td><td><span class="math">D<sup>b</sup><sub>ij,u</sub></span></td><td><span class="math">τ<sup>2</sup> / E<sub>max</sub></span></td><td>第 2 位置の微分単項</td></tr>
+                <tr><td><code>Eq195</code></td><td>(AB)</td><td><span class="math">2(D<sup>a</sup><sub>ij,u</sub> + D<sup>b</sup><sub>ij,u</sub>)</span></td><td><span class="math">τ<sup>2</sup> / E<sub>max</sub></span></td><td>両位置の微分和（<span class="math">V</span> と分類の両方に係数 2）</td></tr>
+                <tr><td><code>Eq196</code></td><td>(AB)</td><td><span class="math">√W√E<sub>ij</sub> + √E<sub>max</sub>√(D<sup>a</sup><sub>ij,u</sub>)</span></td><td><span class="math">τ</span></td><td>第 1 位置微分＋相手ペア微分の混合上界</td></tr>
+                <tr><td><code>Eq197</code></td><td>(AB)</td><td><span class="math">√W√E<sub>ij</sub> + √E<sub>max</sub>√(D<sup>b</sup><sub>ij,u</sub>)</span></td><td><span class="math">τ</span></td><td>第 2 位置微分＋相手ペア微分の混合上界</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p>
+            <span class="math">V ≥L</span> を通過したペアを <span class="math">0 &lt; τ&lt; 1</span> の下で 4 段階のバケットに分類します：
+            <strong>G1</strong> (<span class="math">V ≥√τ</span>)、<strong>G2</strong> (<span class="math">√τ &gt; V ≥τ</span>)、<strong>G3</strong> (<span class="math">τ&gt; V ≥τ√τ</span>)、<strong>G4</strong> (<span class="math">τ√τ &gt; V ≥L</span>)。
+            複数規則の論理和（<span class="math">∨</span>：いずれか通過）または論理積（<span class="math">∧</span>：すべて通過）を評価した際、通過した規則の<strong>最小グループ番号</strong>を代表番号 <span class="math">g ∈{1,2,3,4}</span> とし、<span class="math">g<sub>bra</sub> + g<sub>ket</sub> ≤5</span>（表 21）を満たす四重項を残します：
+          </p>
+
+          <div class="tbl-scroll" style="max-width:560px">
+            <table>
+              <caption>表 21：両側の規則条件を通過した後のグループ組合せ判定（<span class="math">g<sub>bra</sub> + g<sub>ket</sub> ≤5</span>）</caption>
+              <thead>
+                <tr><th>bra ＼ ket</th><th style="text-align:center">G1 (<span class="math">V≥√τ</span>)</th><th style="text-align:center">G2 (<span class="math">V≥τ</span>)</th><th style="text-align:center">G3 (<span class="math">V≥τ<sup>3/2</sup></span>)</th><th style="text-align:center">G4 (<span class="math">V≥L</span>)</th></tr>
+              </thead>
+              <tbody>
+                <tr><th>G1</th><td class="keep-cell">計算候補</td><td class="keep-cell">計算候補</td><td class="keep-cell">計算候補</td><td class="keep-cell">計算候補</td></tr>
+                <tr><th>G2</th><td class="keep-cell">計算候補</td><td class="keep-cell">計算候補</td><td class="keep-cell">計算候補</td><td class="drop-cell">省略 (&lt; τ)</td></tr>
+                <tr><th>G3</th><td class="keep-cell">計算候補</td><td class="keep-cell">計算候補</td><td class="drop-cell">省略 (&lt; τ)</td><td class="drop-cell">省略 (&lt; τ)</td></tr>
+                <tr><th>G4</th><td class="keep-cell">計算候補</td><td class="drop-cell">省略 (&lt; τ)</td><td class="drop-cell">省略 (&lt; τ)</td><td class="drop-cell">省略 (&lt; τ)</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="font-size:.87rem;color:var(--mute)">
+            <strong>証明の要点</strong>：除外される <code>G3×G3</code> では <span class="math">V<sub>bra</sub> V<sub>ket</sub> &lt; τ·τ= τ<sup>2</sup></span>、<code>G2×G4</code> では <span class="math">V<sub>bra</sub> V<sub>ket</sub> &lt; √τ ·τ√τ = τ<sup>2</sup></span> となるため、<span class="math">√(V<sub>bra</sub> V<sub>ket</sub>) &lt; τ</span> が常に成立します。なお <code>Eq191</code>/<code>Eq195</code> で係数 2 を <span class="math">V</span> に含め忘れると、<span class="math">E = 0.9τ, D<sup>a</sup>+D<sup>b</sup> = 0.9τ</span>（二項和上界 <span class="math">√(2×0.81) τ≈1.27τ&gt; τ</span>）が <code>G3×G3</code> に誤分類されて落ちてしまうため、分類値 <span class="math">V = 2(D<sup>a</sup>+D<sup>b</sup>)</span>（<code>G2</code> へ昇格）が必須となります。
+          </p>
+        </div>
+      </div>
+
+      <!-- 5. 14 CENTER CLASSES -->
+      <p class="section-label" id="fourteen-classes">Section 5</p>
+      <h2 class="big">14 種類の非自明な原子中心配置と <code>(AA|AA)</code> の厳密除外</h2>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">5.1</span><h3><code>classify_deriv1_quartet_atoms</code> の全 15 分類と規則集合</h3></div>
+        <div class="panel-body">
+          <p>
+            4 スロットの原子番号の一致パターンは全 15 通りに分かれます。全中心が同一原子上の <strong><code>(AA|AA)</code></strong> は並進不変性 <span class="math">J<sub>A,u</sub> = I<sub>a,u</sub>+I<sub>b,u</sub>+I<sub>c,u</sub>+I<sub>d,u</sub> = 0</span> により全成分が恒等的にゼロとなるため無条件で除外し、残る 14 配置に以下の規則集合を適用します（未割当の浮遊中心 <code>atom &lt; 0</code> は他のどのスロットとも一致しない独立中心として安全に扱います）：
+          </p>
+          <div class="tbl-scroll">
+            <table>
+              <thead>
+                <tr><th>配置クラス</th><th>bra (ij) 規則条件</th><th>ket (kl) 規則条件</th><th>原子座標微分と並進不変性復元</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>(AB|BB)</code></td><td><code>Eq193</code></td><td><code>Eq189</code></td><td><span class="math">J<sub>A</sub> = I<sub>a</sub>,  J<sub>B</sub> = −I<sub>a</sub></span></td></tr>
+                <tr><td><code>(BA|BB)</code></td><td><code>Eq194</code></td><td><code>Eq189</code></td><td><span class="math">J<sub>A</sub> = I<sub>b</sub>,  J<sub>B</sub> = −I<sub>b</sub></span></td></tr>
+                <tr><td><code>(BB|AB)</code></td><td><code>Eq189</code></td><td><code>Eq193</code></td><td><span class="math">J<sub>A</sub> = I<sub>c</sub>,  J<sub>B</sub> = −I<sub>c</sub></span></td></tr>
+                <tr><td><code>(BB|BA)</code></td><td><code>Eq189</code></td><td><code>Eq194</code></td><td><span class="math">J<sub>A</sub> = I<sub>d</sub>,  J<sub>B</sub> = −I<sub>d</sub></span>（ket 第 2 位置微分）</td></tr>
+                <tr><td><code>(AA|BB)</code></td><td><code>Eq190 ∧ Eq191</code></td><td><code>Eq190 ∧ Eq191</code></td><td><span class="math">J<sub>A</sub> = I<sub>a</sub> + I<sub>b</sub>,  J<sub>B</sub> = −(I<sub>a</sub> + I<sub>b</sub>)</span>（両側対称評価の論理積）</td></tr>
+                <tr><td><code>(AB|AB)</code></td><td><code>Eq196</code></td><td><code>Eq196</code></td><td><span class="math">J<sub>A</sub> = I<sub>a</sub> + I<sub>c</sub>,  J<sub>B</sub> = −(I<sub>a</sub> + I<sub>c</sub>)</span></td></tr>
+                <tr><td><code>(AB|BA)</code></td><td><code>Eq196</code></td><td><code>Eq197</code></td><td><span class="math">J<sub>A</sub> = I<sub>a</sub> + I<sub>d</sub>,  J<sub>B</sub> = −(I<sub>a</sub> + I<sub>d</sub>)</span></td></tr>
+                <tr><td><code>(AB|CC)</code></td><td><code>Eq193 ∨ Eq194 ∨ Eq195</code></td><td><code>Eq189 ∨ Eq190</code></td><td><span class="math">J<sub>A</sub> = I<sub>a</sub>,  J<sub>B</sub> = I<sub>b</sub>,  J<sub>C</sub> = −(I<sub>a</sub> + I<sub>b</sub>)</span></td></tr>
+                <tr><td><code>(CC|AB)</code></td><td><code>Eq189 ∨ Eq190</code></td><td><code>Eq193 ∨ Eq194 ∨ Eq195</code></td><td><span class="math">J<sub>A</sub> = I<sub>c</sub>,  J<sub>B</sub> = I<sub>d</sub>,  J<sub>C</sub> = −(I<sub>c</sub> + I<sub>d</sub>)</span></td></tr>
+                <tr><td><code>(BA|BC)</code></td><td><code>Eq192 ∨ Eq194 ∨ Eq197</code></td><td><code>Eq192 ∨ Eq194 ∨ Eq197</code></td><td><span class="math">J<sub>A</sub> = I<sub>b</sub>,  J<sub>C</sub> = I<sub>d</sub>,  J<sub>B</sub> = −(I<sub>b</sub> + I<sub>d</sub>)</span></td></tr>
+                <tr><td><code>(BA|CB)</code></td><td><code>Eq192 ∨ Eq194 ∨ Eq197</code></td><td><code>Eq192 ∨ Eq193 ∨ Eq196</code></td><td><span class="math">J<sub>A</sub> = I<sub>b</sub>,  J<sub>C</sub> = I<sub>c</sub>,  J<sub>B</sub> = −(I<sub>b</sub> + I<sub>c</sub>)</span></td></tr>
+                <tr><td><code>(AB|BC)</code></td><td><code>Eq192 ∨ Eq193 ∨ Eq196</code></td><td><code>Eq192 ∨ Eq194 ∨ Eq197</code></td><td><span class="math">J<sub>A</sub> = I<sub>a</sub>,  J<sub>C</sub> = I<sub>d</sub>,  J<sub>B</sub> = −(I<sub>a</sub> + I<sub>d</sub>)</span></td></tr>
+                <tr><td><code>(AB|CB)</code></td><td><code>Eq192 ∨ Eq193 ∨ Eq196</code></td><td><code>Eq192 ∨ Eq193 ∨ Eq196</code></td><td><span class="math">J<sub>A</sub> = I<sub>a</sub>,  J<sub>C</sub> = I<sub>c</sub>,  J<sub>B</sub> = −(I<sub>a</sub> + I<sub>c</sub>)</span></td></tr>
+                <tr><td><code>(AB|CD)</code></td><td><code>Eq192 ∨ Eq193 ∨ Eq194</code></td><td><code>Eq192 ∨ Eq193 ∨ Eq194</code></td><td><span class="math">J<sub>A</sub> = I<sub>a</sub>,  J<sub>B</sub> = I<sub>b</sub>,  J<sub>C</sub> = I<sub>c</sub>,  J<sub>D</sub> = −(I<sub>a</sub> + I<sub>b</sub> + I<sub>c</sub>)</span></td></tr>
+                <tr><td><code>(AA|AA)</code></td><td colspan="2" style="color:var(--mute)">常に除外（<code>axis_mask = 0</code>）</td><td><span class="math">J<sub>A</sub> = I<sub>a</sub> + I<sub>b</sub> + I<sub>c</sub> + I<sub>d</sub> ≡0</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="font-size:.87rem;color:var(--mute)">
+            <strong><span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> 行ストリーミング実装</strong>：<code>libaoint::Deriv1Screener(Class)</code> は <span class="math">O(N<sub>sh</sub><sup>4</sup>)</span> の全四重項 1 バイトマスク配列を作らず、各規則集合の <code>G1</code>〜<code>G4</code> バケットリスト（合計 <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span>）のみを保持し、<code>scan_bra_pair</code> 呼び出し時に 1 行分の作業配列上で <span class="math">x, y, z</span> ビットを合成します。
+          </p>
+        </div>
+      </div>
+
+      <!-- 6. DIFFUSE S AUDIT -->
+      <p class="section-label" id="audit">Section 6</p>
+      <h2 class="big">拡散 <span class="m">s</span> 関数による解析監査例（<code>Eq196</code> の平方根検証）</h2>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num amber">監査</span><h3><span class="m">α = 10⁻⁴ bohr⁻², R = 100 bohr</span> の <code>(AB|AB)</code> 一次微分</h3></div>
+        <div class="panel-body">
+          <p>
+            規格化 <span class="math">s</span> 型 Gaussian 2 個（<span class="math">α= 10<sup>−4</sup> bohr<sup>−2</sup></span>、中心間距離 <span class="math">R = 100 bohr</span> を <span class="math">x</span> 軸上に配置）の交換型四重項 <span class="math">(AB|AB)</span> は閉じた解析解 <span class="math">(AB|AB) = 2√(α/π)exp(−αR<sup>2</sup>)</span> を持ち、<span class="math">A</span> 原子の <span class="math">x</span> 微分絶対値は <span class="math">|J<sub>A,x</sub>| = 2αR (AB|AB)</span> となります（<code>tests/test_schwarz.cpp</code> に回帰テストとして収録）：
+          </p>
+          <div class="tbl-scroll">
+            <table>
+              <thead><tr><th>物理量 / 判定式</th><th class="num">数値（原子単位系）</th><th>判定結果</th></tr></thead>
+              <tbody>
+                <tr><td><span class="math">E<sub>max</sub></span> / <span class="math">G<sub>max</sub></span></td><td class="num">1.128379167096e−02 / 9.215096531280e−11</td><td><span class="math">W = √(E<sub>max</sub>G<sub>max</sub>) = 1.0197×10<sup>−6</sup> ≪1</span></td></tr>
+                <tr><td><span class="math">E<sub>AB</sub></span> / <span class="math">D<sup>a</sup><sub>AB,x</sub></span></td><td class="num">4.151074974206e−03 / 4.842920803240e−07</td><td>対象ペアの自己積分</td></tr>
+                <tr><td>省略閾値 <span class="math">τ</span></td><td class="num">3.000000000000e−05</td><td>これ以上の微分は必ず残さなければならない</td></tr>
+                <tr><td>旧式 <span class="math">F = W√E<sub>AB</sub> + E<sub>max</sub>√(D<sup>a</sup><sub>AB,x</sub>)</span></td><td class="num" style="color:var(--accent-2)">7.918213273773e−06</td><td style="color:var(--accent-2);font-weight:600"><span class="math">F &lt; τ</span> となり誤って除外（偽陰性）</td></tr>
+                <tr><td><strong>真の原子微分 <span class="math">|J<sub>A,x</sub>| = |(A'<sub>x</sub> B|AB)+(AB|A'<sub>x</sub> B)|</span></strong></td><td class="num"><strong>8.302149948412e−05</strong></td><td><strong><span class="math">&gt; τ</span>（閾値の約 2.77 倍）</strong></td></tr>
+                <tr><td>修正後 <code>Eq196</code> 上界 <span class="math">U<sup>a</sup> = √W√E<sub>AB</sub> + √E<sub>max</sub>√(D<sup>a</sup><sub>AB,x</sub>)</span></td><td class="num" style="color:var(--accent);font-weight:600">1.389840214710e−04</td><td class="zero"><span class="math">U<sup>a</sup> ≥|J<sub>A,x</sub>| &gt; τ</span> → 正しく候補に保持</td></tr>
+                <tr><td>四重項の直接双線形上界 <span class="math">2√(D<sup>a</sup><sub>AB,x</sub> E<sub>AB</sub>)</span>（<code>Bilinear</code> / <code>BOUND</code>）</td><td class="num" style="color:var(--accent);font-weight:600">8.967346842493e−05</td><td class="zero">真値直上のタイトな上界で正しく保持</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 7. BILINEAR + BOUND & SKIPPED_GROUP GUARD -->
+      <p class="section-label" id="bilinear-bound">Section 7</p>
+      <h2 class="big"><code>Bilinear + BOUND</code> 法と <code>skipped_group</code> 累積誤差ガード</h2>
+      <p class="intro">
+        修正後の <code>CLASS</code> 法は見逃しゼロを厳密に満たしますが、実分子の全電子基底では ① 重原子の内殻 <span class="math">1s</span>（例：酸素で <span class="math">α∼10<sup>3</sup> ⟹G<sub>max</sub></span> が巨大）によって <span class="math">W</span> が跳ね上がり、6 つの 3・2 中心クラスで使われる <code>Eq196</code>/<code>Eq197</code> の <span class="math">√W√E<sub>ij</sub></span> 項が弱い原子価・遠方ペアまで <code>G1</code>/<code>G2</code> へ昇格させる、② 4 段階バケットの境界で最大 <span class="math">τ<sup>−1/4</sup></span> 倍の余裕が生じる、③ 密度行列要素の減衰を候補列挙段階で反映できない、という 3 つの構造的制約があります。<code>libaoint</code> の既定モード <strong><code>Deriv1ScreenMode::Bilinear</code> + <code>BOUND</code></strong> はこれらをすべて解消します。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">7.1</span><h3>2 リスト降順 Early-Exit と並進不変性による原子群タイト化</h3></div>
+        <div class="panel-body">
+          <p>
+            任意の四重項 <span class="math">(ij|kl)</span> の全スロット微分絶対値和は、全体定数 <span class="math">W</span> を一切含まない純粋な双線形積で上から抑えられます：
+          </p>
+          <div class="eqbox">
+            ∑<sub>r∈{a,b,c,d}</sub> |I<sub>r,u</sub>| ≤ D<sup>sum</sup><sub>ij</sub> · √E<sub>kl</sub> + √E<sub>ij</sub> · D<sup>sum</sup><sub>kl</sub>, &nbsp;&nbsp;
+            D<sup>sum</sup><sub>ij</sub> = max<sub>u</sub>(√D<sup>a</sup><sub>ij,u</sub> + √D<sup>b</sup><sub>ij,u</sub>)
+          </div>
+          <p>
+            したがって、与えられた bra ペア <span class="math">(ij)</span> に対して和が <span class="math">τ/ P<sub>max</sub></span> 以上となり得る ket ペア <span class="math">(kl)</span> は、<strong>① <span class="math">√E<sub>kl</sub> ≥(τ/ P<sub>max</sub>)/(2 D<sup>sum</sup><sub>ij</sub>)</span></strong> または <strong>② <span class="math">D<sup>sum</sup><sub>kl</sub> ≥(τ/ P<sub>max</sub>)/(2 √E<sub>ij</sub>)</span></strong> の少なくとも一方を必ず満たします。<code>Deriv1Screener(Bilinear)</code> は全ユニーク対を <span class="math">√E</span> 降順と <span class="math">D<sup>sum</sup></span> 降順に並べた 2 本の <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> リストだけを走査し、閾値を下回った時点で即座に <code>break</code> します。
+          </p>
+          <p>
+            さらに通過した候補四重項では、4 スロットを同一原子ごとにまとめた原子グループ <span class="math">g ∈{0, …, G−1}</span> について <span class="math">B<sub>g,u</sub> = ∑<sub>r ∈g</sub> B<sub>r,u</sub></span>、総和 <span class="math">B<sub>tot,u</sub> = ∑<sub>h=0</sub><sup>G−1</sup> B<sub>h,u</sub></span> とおくと、並進不変性 <span class="math">J<sub>g,u</sub> = −∑<sub>h ≠g</sub> J<sub>h,u</sub></span> より各原子の真の力は<strong>自分自身の直接上界と残り全原子の上界和の小さい方</strong>で抑えられます：
+          </p>
+          <div class="eqbox amber">
+            |J<sub>g,u</sub>| ≤ B<sup>eff</sup><sub>g,u</sub> = min( B<sub>g,u</sub>, &nbsp; B<sub>tot,u</sub> − B<sub>g,u</sub> )
+            <span class="cap">たとえば <code>(AB|BB)</code> で B 原子に重い殻が集まって <span class="m">B<sub>B,u</sub></span> が大きくても、<span class="m">|J<sub>B,u</sub>| = |−J<sub>A,u</sub>| ≤ B<sub>A,u</sub></span> へと自動的に引き締まります。</span>
+          </div>
+
+          <h4 id="skipped-guard">3・4 中心四重項における <code>skipped_group</code> の累積省略誤差ガード</h4>
+          <p>
+            3 中心または 4 中心四重項で並進不変性によりグループ <span class="math">s = skipped_group</span> の評価を省き、<span class="math">J<sub>s,u</sub> = −∑<sub>g ≠s</sub> J<sub>g,u</sub></span> で復元する場合を考えます。もし非省略グループ <span class="math">g ≠s</span> のうち複数のグループ集合 <span class="math">𝒟<sub>u</sub></span> をそれぞれ独立に <span class="math">B<sup>eff</sup><sub>g,u</sub> P<sub>local</sub> &lt; τ</span> でゼロに落としてしまうと、復元される原子 <span class="math">s</span> 上での誤差は <span class="math">−∑<sub>g ∈𝒟<sub>u</sub></sub> J<sub>g,u</sub></span> となり、最大で <span class="math">|𝒟<sub>u</sub>|τ</span>（4 中心で最大 <span class="math">3τ</span>）に達して閾値 <span class="math">τ</span> を超える恐れがあります。
+          </p>
+          <p>
+            <code>Evaluator::plan_deriv1_atoms</code> に実装された <code>apply_deriv1_bound_screening</code> は、各軸 <span class="math">u</span> ごとに非省略グループを <span class="math">B<sub>g,u</sub></span> の<strong>昇順（小さい順）</strong>に検査し、累積省略上界和を維持して次の条件を満たす間だけグループ <span class="math">g</span> を省略します：
+          </p>
+          <div class="eqbox">
+            ( ∑<sub>h ∈ D<sub>u</sub></sub> B<sub>h,u</sub> + B<sub>g,u</sub> ) · P<sub>local</sub> &lt; τ &nbsp;&nbsp;⟹&nbsp;&nbsp; D<sub>u</sub> ← D<sub>u</sub> ∪ {g}
+            <span class="cap">この貪欲法により、省略可能な微小原子グループを最大限スキップしつつ、直接評価される全原子と並進不変性で復元される <code>skipped_group</code> の<strong>すべての原子上で省略誤差が厳密に <span class="m">&lt; τ</span></strong> となることが保証されます（<code>tests/test_schwarz.cpp</code> で全 4,186 四重項×5 閾値について全原子検証済み）。</span>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:28px">
+        <a class="btn" href="theory_derivatives_1e.html">← 理論 II：解析的微分と一電子積分へ戻る</a>
+        <a class="btn primary" href="index.html">ホームページ（トップ）へ戻る →</a>
+      </div>
+    </div>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <div><strong>libaoint</strong> — 理論と実装 III（Cauchy–Schwarz・一次微分スクリーニング）</div>
+    <div class="footer-links">
+      <a href="index.html">ホーム</a>
+      <a href="manual.html">マニュアル I</a>
+      <a href="manual_screening_capi.html">マニュアル II</a>
+      <a href="theory_eri.html">理論 I</a>
+      <a href="theory_derivatives_1e.html">理論 II</a>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

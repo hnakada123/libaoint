@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="libaoint 理論 I: Pople–Hehre 回転 + McMurchie–Davidson (PH+MD)、PQy==0 鏡映パリティ特化、Direct Rys 求積法 + Pinchon–Hoggan SO(3) Wigner-D 回転、一般二体核（RSH・湯川・Slater）、GDSF キャッシュ。">
+  <title>理論 I: 二電子積分エンジン (PH+MD・Direct Rys・一般二体核) — libaoint</title>
+  <link rel="stylesheet" href="assets/site.css">
+  <script defer src="assets/site.js"></script>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap nav-bar">
+    <a class="brand" href="index.html">libaoint <span class="badge-ver">Theory I</span></a>
+    <nav class="nav-links" aria-label="主要ナビゲーション">
+      <a href="index.html">ホーム</a>
+      <a href="manual.html">マニュアル I: C++ API</a>
+      <a href="manual_screening_capi.html">マニュアル II: Schwarz・C99</a>
+      <a class="active" href="theory_eri.html">理論 I: 二電子積分</a>
+      <a href="theory_derivatives_1e.html">理論 II: 微分・一電子</a>
+      <a href="theory_schwarz.html">理論 III: Schwarz 見積もり</a>
+    </nav>
+    <button type="button" class="theme-btn" data-theme-toggle aria-label="テーマ切替">☾ Dark</button>
+  </div>
+</header>
+
+<header class="hero">
+  <div class="wrap hero-inner">
+    <p class="eyebrow">Theory &amp; Algorithms · Part I &nbsp;·&nbsp; Two-Electron Integrals</p>
+    <h1>理論 I：二電子積分エンジン<br><em>PH+MD・Direct Rys・一般二体核</em></h1>
+    <p class="lede">
+      <code>libaoint</code> は、低〜中角運動量域で圧倒的なスループットを発揮する <strong>Pople–Hehre 回転 + McMurchie–Davidson（PH+MD）生成カーネル</strong>（<code>PQy == 0</code> 鏡映パリティ特化を含む）と、高角運動量域（最大 <span class="math">l = 6</span>, <span class="math">i</span> 殻）をコンパクトなコードで高精度に処理する <strong>Direct Rys 求積 + Pinchon–Hoggan <span class="math">SO(3)</span> 回転</strong> を、実効プリミティブ対数 <span class="math">(K<sub>bra</sub>, K<sub>ket</sub>)</span> の費用包絡線モデルで動的に使い分けます。
+    </p>
+    <div class="hero-eq">
+      (μν|v(r<sub>12</sub>)|λσ) = ∬ φ<sub>μ</sub>(r<sub>1</sub>)φ<sub>ν</sub>(r<sub>1</sub>) v(|r<sub>1</sub> − r<sub>2</sub>|) φ<sub>λ</sub>(r<sub>2</sub>)φ<sub>σ</sub>(r<sub>2</sub>) dr<sub>1</sub>dr<sub>2</sub>
+      <span class="cap">電子 1（bra: μν）と電子 2（ket: λσ）の二体相互作用。4 中心 6 次元積分を、座標回転・記号展開・ガウス求積で最小演算数へ還元します。</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="doc-layout">
+    <aside class="doc-toc" aria-label="ページ内目次">
+      <p class="toc-title">Contents</p>
+      <ul>
+        <li><a href="#gpt">1. ガウス積と Boys 関数</a></li>
+        <li><a href="#ph-frame">2. Pople–Hehre 軸回転と 3D 幾何</a></li>
+        <li><a class="toc-sub" href="#e-parity">Hermite E 係数の半減と同一視</a></li>
+        <li><a class="toc-sub" href="#phmd-codegen">記号展開・CSE・PQy==0 特化</a></li>
+        <li><a href="#rys">3. Rys 求積と SO(3) Direct Rys</a></li>
+        <li><a class="toc-sub" href="#rys-exact">求積の厳密性と M=154 数表</a></li>
+        <li><a class="toc-sub" href="#ph-cyl-so3">PH-CYL と Pinchon–Hoggan SO(3)</a></li>
+        <li><a href="#dispatch">4. 費用包絡線ディスパッチと 2c DF</a></li>
+        <li><a href="#general-kernels">5. 一般二体核（RSH・湯川・Slater）</a></li>
+        <li><a href="#pair-cache">6. 事前ハッシュ UID と GDSF キャッシュ</a></li>
+      </ul>
+    </aside>
+
+    <div>
+      <!-- 1. GPT & BOYS -->
+      <p class="section-label" id="gpt">Section 1</p>
+      <h2 class="big">ガウス積の定理と (ss|ss)・Boys 関数</h2>
+      <p class="intro">
+        すべての二電子積分アルゴリズムの出発点は、2 つの原始ガウス関数の積を単一中心のガウス関数にまとめるガウス積の定理と、<span class="math">s</span> 型 4 中心積分 <span class="math">(ss|ss)</span> の閉形式です。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">1.1</span><h3>(ss|ss) の閉じた式と 3 区間 Boys 関数評価</h3></div>
+        <div class="panel-body">
+          <div class="eqbox">
+            (ss|ss) = <span style="white-space:nowrap">2π<sup>5/2</sup> / (p q √(p + q))</span> · K<sub>AB</sub> · K<sub>CD</sub> · F<sub>0</sub>(T), &nbsp;&nbsp;
+            F<sub>m</sub>(T) = ∫<sub>0</sub><sup>1</sup> t<sup>2m</sup> exp(−T t<sup>2</sup>) dt
+            <span class="cap">bra 合成指数 <span class="m">p = α<sub>A</sub> + α<sub>B</sub></span>、合成中心 <span class="m">P = (α<sub>A</sub>A + α<sub>B</sub>B)/p</span>、前因子 <span class="m">K<sub>AB</sub> = exp(−α<sub>A</sub>α<sub>B</sub>|AB|²/p)</span>。ket 側 <span class="m">q, Q, K<sub>CD</sub></span> も同様。縮約指数 <span class="m">ρ = pq/(p+q)</span>、引数 <span class="m">T = ρ|P − Q|²</span>。</span>
+          </div>
+          <p>
+            <code>src/engine/boys_eval.hpp</code> では、倍精度の丸め誤差を全領域で最小化するため 3 つの領域を使い分けます（4 レーン SIMD <code>Vec4d</code> 対応）：
+          </p>
+          <ul>
+            <li><strong><span class="math">T &lt; 40</span></strong>：刻み <span class="math">0.25</span> の格子点ごとに構築した 6 次 Chebyshev 多項式表（<code>generated/boys_grid_cheb_data.cpp</code>）で各次数 <span class="math">F<sub>m</sub>(T)</span> を直接評価。</li>
+            <li><strong><span class="math">40 ≤T &lt; 72</span></strong>：高次（<span class="math">m ≤12</span> 等）では <span class="math">e<sup>−T</sup></span> 項が <span class="math">T ≈66</span> まで倍精度有効桁に寄与するため、<span class="math">e<sup>−T</sup></span> を保持した厳密上向き漸化式を使用。</li>
+            <li><strong><span class="math">T ≥72</span></strong>：<span class="math">F<sub>0</sub>(T) ≃1/2√(π/T)</span> からの無指数関数漸近上向き漸化式を使用。</li>
+          </ul>
+          <p>
+            また、縮約シェル対の生成時に <span class="math">|c<sub>a</sub> N<sub>a</sub> ·c<sub>b</sub> N<sub>b</sub>| exp(−μ|AB|<sup>2</sup>) &lt; precision</span> （<span class="math">μ= α<sub>a</sub>α<sub>b</sub>/(α<sub>a</sub>+α<sub>b</sub>)</span>）を満たす原始関数対を事前除去します（係数を見ない固定閾値 <span class="math">μ|AB|<sup>2</sup> &gt; 30</span> で生じる締まった高角運動量殻での <span class="math">∼10<sup>−10</sup></span> 誤差を回避）。
+          </p>
+        </div>
+      </div>
+
+      <!-- 2. PH+MD -->
+      <p class="section-label" id="ph-frame">Section 2</p>
+      <h2 class="big">Pople–Hehre（PH）軸回転と生成カーネル</h2>
+      <p class="intro">
+        McMurchie–Davidson（MD）漸化式は中心差ベクトル <span class="math"><b>PA</b>, <b>PB</b>, <b>QC</b>, <b>QD</b></span> および <span class="math"><b>PQ</b></span> の全成分に沿って項が増大します。四重項ごとに直交座標系を回転し、これらの成分の大半を<strong>厳密にゼロ</strong>または<strong>ループ不変定数</strong>へ潰すのが Pople–Hehre 法（1978）です。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">2.1</span><h3>PH 座標フレームの幾何学（対話 3D ビュー）</h3></div>
+        <div class="panel-body">
+          <div class="chip-row">
+            <span class="chip">新 <b>z 軸</b> = AB ベクトル方向</span>
+            <span class="chip">新 <b>y 軸</b> = AB × CD 方向（両直線に垂直）</span>
+            <span class="chip">新 <b>x 軸</b> = y × z（右手直交系）</span>
+          </div>
+
+          <div class="figbox">
+            <svg viewBox="0 0 480 356" width="440" role="img" aria-label="PH フレームの座標図：ABを新z軸に、AB×CDを新y軸にとる" style="font-family:var(--serif)">
+              <defs>
+                <marker id="phAx" markerWidth="9" markerHeight="9" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="var(--mute)"/></marker>
+                <marker id="phZ" markerWidth="10" markerHeight="10" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="var(--accent)"/></marker>
+              </defs>
+              <line x1="132" y1="132" x2="412" y2="239" stroke="var(--mute)" stroke-width="1.3"/>
+              <line x1="150" y1="326" x2="432" y2="114" stroke="var(--accent-2)" stroke-width="3"/>
+              <line x1="205" y1="340" x2="205" y2="22" stroke="var(--accent)" stroke-width="2.4"/>
+              <line x1="205" y1="159" x2="205" y2="124" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#phZ)"/>
+              <line x1="205" y1="159" x2="152" y2="204" stroke="var(--mute)" stroke-width="1.5" marker-end="url(#phAx)"/>
+              <line x1="292" y1="193" x2="300" y2="196" stroke="var(--mute)" stroke-width="1.5" marker-end="url(#phAx)"/>
+              <polyline points="205,148 215.3,151.9 215.3,162.9" fill="none" stroke="var(--mute)" stroke-width="1.1"/>
+              <polyline points="325.2,195.8 335.5,199.7 326.8,206.4" fill="none" stroke="var(--mute)" stroke-width="1.1"/>
+              <circle cx="205" cy="340" r="6.5" fill="var(--ink)"/><text x="214" y="346" font-size="16" font-style="italic" fill="var(--ink)">A</text>
+              <circle cx="205" cy="22" r="6.5" fill="var(--ink)"/><text x="214" y="27" font-size="16" font-style="italic" fill="var(--ink)">B</text>
+              <circle cx="150" cy="326" r="6.5" fill="var(--ink)"/><text x="130" y="333" font-size="16" font-style="italic" fill="var(--ink)">C</text>
+              <circle cx="432" cy="114" r="6.5" fill="var(--ink)"/><text x="440" y="116" font-size="16" font-style="italic" fill="var(--ink)">D</text>
+              <circle cx="205" cy="88" r="5" fill="var(--accent)"/><text x="186" y="86" font-size="15" font-style="italic" fill="var(--accent)">P</text>
+              <circle cx="353" cy="174" r="5" fill="var(--accent-2)"/><text x="358" y="168" font-size="15" font-style="italic" fill="var(--accent-2)">Q</text>
+              <text x="138" y="218" font-size="15" font-style="italic" fill="var(--mute)">x</text>
+              <text x="306" y="190" font-size="15" font-style="italic" fill="var(--mute)">y</text>
+              <text x="216" y="145" font-size="15" font-style="italic" fill="var(--accent)">z</text>
+            </svg>
+            <figcaption>PH フレーム：bra 直線 <span style="color:var(--accent)">AB</span> を新 z 軸に載せ、共通垂線 AB×CD を新 y 軸にとる。AB と <span style="color:var(--accent-2)">CD</span> は一般にねじれの位置にあり、y 方向の共通垂線距離 PQ<sub>y</sub> は四重項全体で一定となる。</figcaption>
+          </div>
+
+          <div class="cg3d">
+            <canvas id="phCanvas" height="340" aria-label="PH フレームのドラッグ回転可能な 3D 図"></canvas>
+            <div class="cg3d-bar">
+              <button type="button" id="phSpin">▶ 自動回転</button>
+              <button type="button" id="phReset">視点をリセット</button>
+              <button type="button" id="phEdge">横から見て隙間 PQ_y を確認</button>
+              <label><input type="checkbox" id="phPlane" checked> AB を含む面 (y=0) を表示</label>
+              <label><input type="checkbox" id="phGap" checked> 共通垂線 PQ<sub>y</sub> を表示</label>
+            </div>
+            <p class="cg3d-hint">ドラッグ／スワイプで自由回転。AB は z 軸上（x=y=0）、CD は平面 y = PQ<sub>y</sub> に平行（QC<sub>y</sub>=QD<sub>y</sub>=0）。4 中心が同一平面に乗る特別な配置では <strong>PQ<sub>y</sub> = 0</strong> となり、後述の鏡映パリティ特化カーネルが起動します。</p>
+          </div>
+
+          <script>
+          (function(){
+            const cv = document.getElementById('phCanvas');
+            if(!cv || !cv.getContext) return;
+            const ctx = cv.getContext('2d');
+            const P3 = (x,y,z)=>({x,y,z});
+            const d=1.0;
+            const O=P3(0,0,0), A=P3(0,0,-1.35), B=P3(0,0,1.35), Pc=P3(0,0,0.30);
+            const u=P3(0.946,0,0.324);
+            const F=P3(0,d,0);
+            const C=P3(F.x-1.70*u.x, d, F.z-1.70*u.z);
+            const D=P3(F.x+2.40*u.x, d, F.z+2.40*u.z);
+            const Q=P3(F.x+1.20*u.x, d, F.z+1.20*u.z);
+            const rs=0.22;
+            const raCD=[P3(F.x,d-rs,F.z), P3(F.x+rs*u.x,d-rs,F.z+rs*u.z), P3(F.x+rs*u.x,d,F.z+rs*u.z)];
+            const raAB=[P3(0,rs,0), P3(0,rs,rs), P3(0,0,rs)];
+            const plane=[P3(-2.4,0,-1.9),P3(2.9,0,-1.9),P3(2.9,0,1.9),P3(-2.4,0,1.9)];
+            const axX=P3(1.7,0,0), axY=P3(0,1.55,0), axZ=P3(0,0,1.7);
+            let yaw=0.62, pitch=0.42, spin=false, showPlane=true, showGap=true;
+            const HOME={yaw:0.62,pitch:0.42};
+            function css(n,f){ const v=getComputedStyle(document.documentElement).getPropertyValue(n).trim(); return v||f; }
+            function project(p){
+              let wx=p.x, wy=p.z, wz=p.y;
+              const cyy=Math.cos(yaw), syy=Math.sin(yaw);
+              let x1=cyy*wx+syy*wz, z1=-syy*wx+cyy*wz, y1=wy;
+              const cp=Math.cos(pitch), sp=Math.sin(pitch);
+              let y2=cp*y1-sp*z1, z2=sp*y1+cp*z1;
+              return {x:x1, y:y2, depth:z2};
+            }
+            let W=0,H=0,S=1,cx=0,cy=0;
+            function layout(){
+              const dpr=Math.min(window.devicePixelRatio||1,2);
+              W=cv.clientWidth||600; H=340;
+              cv.width=W*dpr; cv.height=H*dpr;
+              ctx.setTransform(dpr,0,0,dpr,0,0);
+              S=Math.min(W,H)/6.3; cx=W/2; cy=H/2;
+            }
+            function sc(p){ const q=project(p); return {x:cx+S*q.x, y:cy-S*q.y}; }
+            function line(a,b,color,w){
+              const p=sc(a),q=sc(b);
+              ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(q.x,q.y);
+              ctx.strokeStyle=color; ctx.lineWidth=w; ctx.stroke();
+            }
+            function arrow(a,b,color,label){
+              line(a,b,color,1.6);
+              const p=sc(a),q=sc(b); const ang=Math.atan2(q.y-p.y,q.x-p.x), h=8;
+              ctx.beginPath(); ctx.moveTo(q.x,q.y);
+              ctx.lineTo(q.x-h*Math.cos(ang-0.4),q.y-h*Math.sin(ang-0.4));
+              ctx.lineTo(q.x-h*Math.cos(ang+0.4),q.y-h*Math.sin(ang+0.4));
+              ctx.closePath(); ctx.fillStyle=color; ctx.fill();
+              ctx.fillStyle=color; ctx.font='italic 15px serif';
+              ctx.fillText(label, q.x+6, q.y-4);
+            }
+            function dot(p,r,color,label,lc,dx,dy){
+              const q=sc(p);
+              ctx.beginPath(); ctx.arc(q.x,q.y,r,0,7); ctx.fillStyle=color; ctx.fill();
+              if(label){ ctx.fillStyle=lc||color; ctx.font='italic 16px serif';
+                ctx.fillText(label, q.x+(dx==null?9:dx), q.y+(dy==null?5:dy)); }
+            }
+            function poly(pts,color){
+              ctx.beginPath();
+              pts.forEach((p,i)=>{ const q=sc(p); i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y); });
+              ctx.strokeStyle=color; ctx.lineWidth=1.2; ctx.stroke();
+            }
+            function draw(){
+              layout();
+              const accent=css('--accent','#0c7a82'), accent2=css('--accent-2','#a8560c');
+              const ink=css('--ink','#16202b'), mute=css('--mute','#526070');
+              ctx.clearRect(0,0,W,H);
+              if(showPlane){
+                ctx.beginPath();
+                plane.forEach((p,i)=>{ const q=sc(p); i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y); });
+                ctx.closePath();
+                ctx.globalAlpha=0.10; ctx.fillStyle=accent; ctx.fill();
+                ctx.globalAlpha=0.4; ctx.strokeStyle=accent; ctx.lineWidth=1; ctx.stroke();
+                ctx.globalAlpha=1;
+              }
+              arrow(O,axX,mute,'x'); arrow(O,axY,mute,'y'); arrow(O,axZ,accent,'z');
+              line(A,B,accent,2.6); line(C,D,accent2,2.6);
+              if(showGap){
+                line(O,F,accent2,2.4); dot(F,3.5,accent2);
+                const g=sc(P3(0,d/2,0));
+                ctx.fillStyle=accent2; ctx.font='italic 13px serif';
+                ctx.fillText('PQ_y (一定)', g.x+8, g.y+4);
+              }
+              poly(raCD,mute); poly(raAB,mute);
+              dot(A,6,ink,'A',ink); dot(B,6,ink,'B',ink);
+              dot(C,6,ink,'C',ink,-16,6); dot(D,6,ink,'D',ink,8,10);
+              dot(Pc,4.5,accent,'P',accent,-16,-2); dot(Q,4.5,accent2,'Q',accent2,8,-4);
+            }
+            const sy=document.getElementById('phSpin');
+            function stopSpin(){ spin=false; sy.textContent='▶ 自動回転'; }
+            let drag=false, lx=0, ly=0;
+            cv.addEventListener('pointerdown',e=>{ drag=true; lx=e.clientX; ly=e.clientY; cv.setPointerCapture(e.pointerId); stopSpin(); });
+            cv.addEventListener('pointermove',e=>{ if(!drag)return; yaw+=(e.clientX-lx)*0.01; pitch+=(e.clientY-ly)*0.01; pitch=Math.max(-1.45,Math.min(1.45,pitch)); lx=e.clientX; ly=e.clientY; draw(); });
+            cv.addEventListener('pointerup',()=>{ drag=false; });
+            sy.addEventListener('click',()=>{ spin=!spin; sy.textContent=spin?'⏸ 停止':'▶ 自動回転'; });
+            document.getElementById('phReset').addEventListener('click',()=>{ stopSpin(); yaw=HOME.yaw; pitch=HOME.pitch; draw(); });
+            document.getElementById('phEdge').addEventListener('click',()=>{ stopSpin(); yaw=Math.PI/2; pitch=0; draw(); });
+            document.getElementById('phPlane').addEventListener('change',e=>{ showPlane=e.target.checked; draw(); });
+            document.getElementById('phGap').addEventListener('change',e=>{ showGap=e.target.checked; draw(); });
+            window.addEventListener('resize',draw);
+            function frame(){ if(spin){ yaw+=0.008; draw(); } requestAnimationFrame(frame); }
+            draw(); requestAnimationFrame(frame);
+          })();
+          </script>
+
+          <div class="tbl-scroll">
+            <table>
+              <thead><tr><th>幾何量</th><th>PH 回転後</th><th>漸化式・生成コードへの効果</th></tr></thead>
+              <tbody>
+                <tr><td><code>PA_x, PA_y, PB_x, PB_y</code></td><td class="zero">0</td><td>bra の x, y 方向 Hermite 展開が 2 項漸化式に縮退し、奇パリティが厳密消滅</td></tr>
+                <tr><td><code>QC_y, QD_y</code></td><td class="zero">0</td><td>ket の y 方向 Hermite 展開も同様に最小次数へ縮退</td></tr>
+                <tr><td><code>PQ_x, PQ_y</code></td><td>bra 非依存の定数</td><td><code>PQ_y</code> は四重項全体で定数、<code>PQ_x</code> は ket 対ごとに 1 回計算すれば内ループ不変</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">2.2</span><h3 id="e-parity">Hermite 展開係数 <span class="m">E</span> のパリティ半減と <span class="m">i+j</span> 同一視</h3></div>
+        <div class="panel-body">
+          <p>1 次元の Hermite 展開係数 <span class="math">E<sup>ij</sup><sub>t</sub></span> の 3 項漸化式において <span class="math">PA<sub>x</sub> = PB<sub>x</sub> = 0</span> を代入すると中央項が消えます：</p>
+          <div class="eqbox amber">
+            E<sup>i+1,j</sup><sub>t</sub> = (1/2p) E<sup>ij</sup><sub>t−1</sub> + <span style="text-decoration:line-through;color:var(--mute)">PA<sub>x</sub> E<sup>ij</sup><sub>t</sub></span> + (t + 1) E<sup>ij</sup><sub>t+1</sub>
+            <span class="cap">種 <span class="m">E<sup>00</sup><sub>0</sub> = K<sub>AB</sub></span> から <span class="m">t</span> が ±1 しか動かないため、① <span class="m">(i+j−t)</span> が奇数の係数はすべて厳密に 0、② <span class="m">E<sup>ij</sup><sub>t</sub></span> は合計 <span class="m">i+j</span> のみの関数となり <span class="m">(l, l)</span> 対で独立値が <span class="m">(l+1)²</span> 個（削減率 <span class="m">l+1</span> 倍）に圧縮されます。</span>
+          </div>
+          <p>さらに PH 軸まわりの円筒対称性（CYL）により、Cartesian 出力成分自体も独立代表成分だけに削減できます（数理の詳細は <a href="theory/cylindrical_symmetry_reduction.md"><code>theory/cylindrical_symmetry_reduction.md</code></a>、具体的な 54 成分手計算比較は <a href="oldhtml/dpps_example.html"><code>(dp|ps) 計算例</code></a> を参照）。</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">2.3</span><h3 id="phmd-codegen">記号展開ジェネレータ・多段 CSE・<code>PQy == 0</code> 鏡映パリティ特化</h3></div>
+        <div class="panel-body">
+          <p>
+            <code>tools/gen_eri_kernels.py</code> は <span class="math">s, p, d</span> の全型（<span class="math">L ≤8</span>）と <span class="math">f</span> 殻を含む型（<span class="math">L ≤7</span>）について、実行時に漸化式ループを回さず、<span class="math">E</span> と <span class="math">R</span> の漸化式をコンパイル前に Boys 関数 <span class="math">F<sub>m</sub>(T)</span> の閉じた整数係数多項式へ記号展開し尽くします（恒等変形の全手順：<a href="oldhtml/generator_reorder_example.html"><code>生成器の組み替え例</code></a>）。さらに以下の 3 段階の最適化を施した 4 レーン AVX2 コードを出力します：
+          </p>
+          <ol>
+            <li><strong>Brayton–McMullen 多段矩形被覆 CSE と TSP ブロック分割</strong>：多項式行列の共通部分式を抽出し、レジスタスピルを抑える巡回セールスマン（TSP）＋動的計画法（DP）順序でブロック分割します。</li>
+            <li><strong>大型縮約殻向け 4-ket SIMD 二部テンソルネットワーク縮約（TN-UV）</strong>：ket プリミティブ対数 <span class="math">n<sub>ket</sub> ≥4</span> では、bra 因子と ket 因子を分離した二部縮約へ切り替えて積和演算数を削減します。</li>
+            <li><strong><code>PQy == 0</code> 共面鏡映パリティ特化カーネル</strong>：PH 座標系の縮退方位角をベクトル <span class="math">I →K</span> に整列させた上で、4 中心が同一平面に乗る場合（<strong>3 中心 DF の全四重項、平面分子の全四重項、一般 3 次元分子でも 1〜3 原子上に乗る約 6 割の四重項</strong>）には厳密に <span class="math">PQ<sub>y</sub> = 0</span> が成立します。このとき <span class="math">xz</span> 平面鏡映（<span class="math">y ↦−y</span>, <span class="math">C<sub>s</sub></span> パリティ選択則）により <span class="math">y</span> べき合計が奇数の出力成分と Stage-2 中間項が恒等的にゼロとなるため、出力成分・演算項数を半減させた専用共面カーネル（<code>phmd_coplanar_dispatch.inc</code>）へ自動分岐します。</li>
+          </ol>
+        </div>
+      </div>
+
+      <!-- 3. RYS & SO(3) -->
+      <p class="section-label" id="rys">Section 3</p>
+      <h2 class="big">Rys 求積法と Pinchon–Hoggan <span class="math">SO(3)</span> Direct Rys</h2>
+      <p class="intro">
+        <span class="math">g, h, i</span> 殻（<span class="math">l = 4, 5, 6</span>）や総角運動量 <span class="math">L &gt; 7</span> の <span class="math">f</span> 四重項を記号展開するとコード規模が爆発します。<code>libaoint</code> はこれらを一定のコードサイズで厳密に評価する <strong>Direct Rys 求積エンジン</strong> で処理します。
+      </p>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">3.1</span><h3 id="rys-exact">ガウス求積としての厳密性と 154 区間 Chebyshev / Hermite 根評価</h3></div>
+        <div class="panel-body">
+          <p>
+            Coulomb 核の Laplace–Gauss 表示 <span class="math">1/r<sub>12</sub> = (2/√π)∫<sub>0</sub><sup>∞</sup> e<sup>−u<sup>2</sup> r<sub>12</sub><sup>2</sup></sup> du</span> に変数変換 <span class="math">t<sup>2</sup> = u<sup>2</sup>/(ρ+ u<sup>2</sup>) ∈[0, 1]</span> を施すと、総角運動量 <span class="math">L = l<sub>a</sub> + l<sub>b</sub> + l<sub>c</sub> + l<sub>d</sub></span> の ERI 被積分関数は重み <span class="math">e<sup>−T t<sup>2</sup></sup></span> に対する <strong><span class="math">t<sup>2</sup></span> の <span class="math">L</span> 次以下の多項式</strong>になります。したがって <span class="math">N = ⌊L/2 ⌋+ 1</span> 点（最大 <span class="math">(ii|ii)</span> の <span class="math">L=24 ⟹N=13</span> 点）の Rys 直交多項式ガウス求積は、<span class="math">2N − 1 ≥L</span> より<strong>丸め誤差を除いて数学的に厳密</strong>です：
+          </p>
+          <div class="eqbox">
+            (ab|cd) = pref · ∑<sub>α=1</sub><sup>N</sup> W<sub>α</sub> · I<sub>x</sub>(a<sub>x</sub>, b<sub>x</sub>, c<sub>x</sub>, d<sub>x</sub>; t<sub>α</sub>²) · I<sub>y</sub>(…; t<sub>α</sub>²) · I<sub>z</sub>(…; t<sub>α</sub>²)
+            <span class="cap">各求積点 <span class="m">t<sub>α</sub>²</span> で 6 次元積分が x, y, z 独立な 1 次元テーブルの 3 重積に完全分離されます。</span>
+          </div>
+          <p>
+            根 <span class="math">t<sub>α</sub><sup>2</sup>(T)</span> と重み <span class="math">W<sub>α</sub>(T)</span>（<code>src/engine/rys_quad.cpp</code>）は、<span class="math">T &lt; T<sub>max</sub>(N, α)</span> では 154 区間に細分した Chebyshev 補間表を Clenshaw 法で評価し（<span class="math">N ≤9</span> はループ展開テンプレート）、<span class="math">T ≥T<sub>max</sub></span> では Gauss–Hermite 漸近式 <span class="math">t<sub>α</sub><sup>2</sup> →r<sub>α</sub><sup>2</sup> / T,   W<sub>α</sub> →w<sub>α</sub> / √T</span> で高速・高精度に算出します（導出と全数表：<a href="oldhtml/rys_polynomials_beginner.html"><code>入門編</code></a>・<a href="oldhtml/rys_polynomials_implementation.html"><code>実装・154区間数表</code></a>）。
+          </p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">3.2</span><h3 id="ph-cyl-so3">Global Direct Rys と PH-CYL + Pinchon–Hoggan <span class="math">SO(3)</span> Wigner-<span class="math">D</span> 回転</h3></div>
+        <div class="panel-body">
+          <p>
+            従来の HRR（水平漸化式）後段適用方式は、高角運動量で大きな中心間距離ベクトルの加減算による桁落ち（<span class="math">(ip|hi)</span> 等での精度劣化）や巨大な中間ラダー配列を招きます。<code>libaoint</code> は HRR 経路を廃止し、2 つの高精度 Direct Rys 経路のみを採用しています：
+          </p>
+          <ul>
+            <li><strong>Global-Frame Direct Rys</strong>（<code>rys_direct.cpp</code>）：座標回転を行わず、小さい方の角運動量のみを 1D テーブル内で安全に移すハイブリッド 4-ket / 4-root SIMD 縮約で直接ターゲット成分を組み立てます。</li>
+            <li><strong>PH-CYL Direct Rys + Pinchon–Hoggan <span class="math">SO(3)</span> 回転</strong>（<code>rys_direct.cpp</code> + <code>wigner_so3.cpp</code>）：実球面調和出力（<code>pure = true</code>）の高角運動量四重項（<span class="math">(ff|ff)</span>, <span class="math">(gg|gg)</span> 等）に対し、PH 回転フレームで円筒対称代表成分のみを Rys 縮約した後、重い Cartesian <span class="math">(l+1)(l+2)/2</span> 空間での逆回転を行わず、疎方位角射影で実球面調和空間 <span class="math">(2l+1)<sup>4</sup></span> へ直接写し、<strong>Pinchon–Hoggan の <span class="math">J<sub>y</sub></span> 90° 回転＋軸順列分解による実 <span class="math">SO(3)</span> Wigner-<span class="math">D</span> 行列</strong>でグローバル座標系へ高速・高精度に回転戻しします。これにより非縮約の <span class="math">(gg|gg)</span> 等でも円筒対称性の演算削減を引き出しつつ、4 倍精度参照値に対する丸め誤差を劇的に低減しています。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- 4. DISPATCH & 2C DF -->
+      <p class="section-label" id="dispatch">Section 4</p>
+      <h2 class="big">費用包絡線ディスパッチと 2 中心 DF 専用評価器</h2>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">4.1</span><h3>実効プリミティブ対数 <span class="m">(K<sub>bra</sub>, K<sub>ket</sub>)</span> による経路選択と単中心 Hermite 2c DF</h3></div>
+        <div class="panel-body">
+          <ul>
+            <li><strong>線形費用包絡線モデル（<code>eri_dispatch.cpp</code>）</strong>：四重項の角運動量組だけでなく、プリミティブ対スクリーニングを通過した実効対数 <span class="math">(K<sub>bra</sub>, K<sub>ket</sub>)</span> と共面性（<span class="math">PQ<sub>y</sub> = 0</span>）を入力として、「座標回転・基底変換の固定費 <span class="math">C<sub>fix</sub></span>」と「プリミティブ対ペアあたりの限界費用 <span class="math">C<sub>pair</sub> ·K<sub>bra</sub> K<sub>ket</sub></span>」の線形包絡線を比較し、<strong>PH+MD（一般／共面）</strong>・<strong>PH-CYL Direct Rys + <span class="math">SO(3)</span></strong>・<strong>Global Direct Rys</strong> の中から最速経路を四重項ごとに選択します。</li>
+            <li><strong>2 中心 DF 単中心調和 Hermite 評価器（<code>df_2center.cpp</code>）</strong>：<code>BraKet::xs_xs</code> <span class="math">(P|Q)</span>（補助殻 <span class="math">l ≤7</span>）では、実球面調和多項式の調和性（<span class="math">∇<sup>2</sup> S<sub>lm</sub> = 0</span>）により Gaussian 微分演算子が純粋な Hermite 微分と等価になる性質を利用し、中間回転や 4 中心汎用コードを一切介さず単一の Hermite <span class="math">R<sub>tuv</sub></span> 評価から 0〜2 次微分を直接計算します。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- 5. GENERAL KERNELS -->
+      <p class="section-label" id="general-kernels">Section 5</p>
+      <h2 class="big">距離減衰 Coulomb（RSH）と一般二体演算子（湯川・Slater・ジェミナル）</h2>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">5.1</span><h3>1 パス RSH 同時評価と湯川・Slater の無除算射影 BVP 消去</h3></div>
+        <div class="panel-body">
+          <ul>
+            <li><strong>距離減衰 Coulomb（<code>erf_coulomb</code>, <code>erfc_coulomb</code>, <code>erfx_coulomb</code>）</strong>：King–Dupuis の減衰スケーリング <span class="math">θ<sup>2</sup> = ω<sup>2</sup>/(ω<sup>2</sup> + ρ)</span> を用い、<span class="math">v(r<sub>12</sub>) = c<sub>full</sub>/r<sub>12</sub> + c<sub>erf</sub> erf(ωr<sub>12</sub>)/r<sub>12</sub></span> のフル項と減衰項を PH+MD 生成カーネル（共面特化を含む）および Direct Rys の<strong>単一パス内</strong>でコア積分 <span class="math">G<sub>m</sub>(ρ, T) = F<sub>m</sub>(T)<sub>full</sub> + θ<sup>2m+1</sup> F<sub>m</sub>(θ<sup>2</sup> T)<sub>erf</sub></span> として同時合成します（2 回エンジンを回す必要がありません）。</li>
+            <li><strong>湯川（<code>stg_x_coulomb</code>: <span class="math">e<sup>−ζr<sub>12</sub></sup>/r<sub>12</sub></span>）・Slater（<code>stg</code>: <span class="math">e<sup>−ζr<sub>12</sub></sup></span>）</strong>：PH+MD 生成カーネルの対象域（<span class="math">L ≤8</span>）では、生成カーネルの Boys 入力配列を一般コア積分 <span class="math">G<sub>m</sub>(T, U)</span>（<span class="math">U = ζ<sup>2</sup>/(4ρ)</span>）に差し替えてそのまま高速評価します。<span class="math">G<sub>m</sub>(T, U)</span> の算出（<code>two_body_core.cpp</code>）では、3 項漸化式の不安定性を避ける境界値問題（BVP）を <span class="math">T ≤30</span> で<strong>同次射影座標によるループ内無除算の後退消去（4 レーン <code>Vec4d</code> SIMD）</strong>、大 <span class="math">T</span>・高次で Thomas 三重対角ソルバにより倍精度限界まで安定かつ高速に解きます（<code>libint2 2.14.1</code> 比で 2.1〜3.8 倍高速）。</li>
+            <li><strong>Gaussian ジェミナル・<span class="math">δ(<b>r</b><sub>12</sub>)</span>・<span class="math">r<sub>12</sub></span></strong>：同様に <span class="math">L ≤8</span> では PH+MD 生成カーネルに閉形式コア積分を注入し、高角運動量域や <span class="math">l=7</span> フィッティング殻では一般 McMurchie–Davidson エンジン（<code>md_general.cpp</code>、<span class="math">δ</span> 核は 1D 因子分解高速路）へ自動フォールバックします。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- 6. PAIR CACHE -->
+      <p class="section-label" id="pair-cache">Section 6</p>
+      <h2 class="big">事前ハッシュ Shell UID と 8-way AVX2 GDSF 対キャッシュ</h2>
+
+      <div class="panel">
+        <div class="panel-head"><span class="panel-num">6.1</span><h3>ロックフリー再利用とスラブ世代管理（<code>pair_cache.cpp</code>）</h3></div>
+        <div class="panel-body">
+          <p>
+            四重項評価でプリミティブ対プール（指数和・中心座標・前因子・スクリーニング結果）を毎回再構築する無駄を省くため、スレッド局所の <code>PrimitivePairCache</code> を備えています：
+          </p>
+          <ul>
+            <li><code>BasisContext</code> は構築時に各シェルへ衝突フリーの連番 UID を付与し、<code>Engine</code> 経路でも全フィールドの事前ハッシュと in-place 書き換え検知付き UID を付与します。</li>
+            <li>キャッシュ探索は <strong>8-way セットアソシアティブ AVX2 タグ比較</strong>で行い、退避ポリシーにはデータサイズと参照頻度の双方を考慮する <strong>GDSF（Greedy-Dual-Size-Frequency）</strong>スラブ再利用を採用しているため、固定サイズのアリーナ内でヒープ断片化を起こさず 99% 超のヒット率を維持します。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:28px">
+        <a class="btn" href="manual_screening_capi.html">← マニュアル II：Schwarz・C99 へ戻る</a>
+        <a class="btn primary" href="theory_derivatives_1e.html">理論 II：解析的微分と一電子積分へ進む →</a>
+      </div>
+    </div>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <div><strong>libaoint</strong> — 理論と実装 I（二電子積分エンジン）</div>
+    <div class="footer-links">
+      <a href="index.html">ホーム</a>
+      <a href="manual.html">マニュアル I</a>
+      <a href="manual_screening_capi.html">マニュアル II</a>
+      <a href="theory_derivatives_1e.html">理論 II</a>
+      <a href="theory_schwarz.html">理論 III</a>
+      <a href="oldhtml/dpps_example.html">(dp|ps) 計算例</a>
+      <a href="oldhtml/rys_polynomials_implementation.html">Rys 154区間数表</a>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

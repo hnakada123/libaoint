@@ -55,6 +55,6 @@ python3 -m unittest discover -s tools/tests -v
 | `regenerate.py` | 上の生成器をまとめて実行する入口 |
 | `requirements.txt` | Python 生成器・解説スクリプトの依存パッケージ一覧 |
 | `tests/` | コード生成器（`phmd_codegen/`・`codegen_common.py`・マニフェスト整合）の単体テスト |
-| `doc_examples/` | 解説ページ（`docs/html/`）の数値例を再現するスクリプト：`dpps.py`（(dp\|ps) を通常の MD と PH 回転 MD で計算）、`dpps_reorder_check.py`、`dpps_generator_order.py`、`rys_walkthrough.py`。numpy・scipy が必要 |
+| `doc_examples/` | 解説ページ（`docs/theory_eri.html`・`docs/oldhtml/`）の数値例を再現するスクリプト：`dpps.py`（(dp\|ps) を通常の MD と PH 回転 MD で計算）、`dpps_reorder_check.py`、`dpps_generator_order.py`、`rys_walkthrough.py`。numpy・scipy が必要 |
 
 PH+MD 生成器の由来（clean-room 手順）は [`../docs/PROVENANCE.md`](../docs/PROVENANCE.md) を参照してください。

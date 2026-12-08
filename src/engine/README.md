@@ -54,7 +54,7 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
   四重項全体を捨てる判定（bra 対と ket 対の推定値の和が ln precision に届かなければ結果は null）は
   API 層（`src/engine.cpp`・`src/shell_screening_cache.{hpp,cpp}`）で libint2 の定義どおりに行う。
 * **単位殻**（3・2 中心積分用の指数 0 の s 関数）を扱えるよう、指数 0 の原始関数の規格化定数を 1 とする。
-* **PH+MD と Rys の振り分け**（`eri_dispatch.{hpp,cpp}`）：角運動量だけでなく、スクリーニング後の実効プリミティブ対数 `(K_bra, K_ket)` と共面性に対する線形費用包絡線（回転固定費 vs プリミティブ対限界費用）で比較優位な経路を選ぶ（基礎となる型ごとの経路は [`docs/html/eri_dispatch_matrix.html`](../../docs/html/eri_dispatch_matrix.html)）。球面調和出力の高角運動量殻（f〜i）では Pinchon–Hoggan $SO(3)$ Wigner-$D$ 回転と疎方位角射影を組み合わせた PH-direct CYL も利用する。
+* **PH+MD と Rys の振り分け**（`eri_dispatch.{hpp,cpp}`）：角運動量だけでなく、スクリーニング後の実効プリミティブ対数 `(K_bra, K_ket)` と共面性に対する線形費用包絡線（回転固定費 vs プリミティブ対限界費用）で比較優位な経路を選ぶ（詳細は [`docs/theory_eri.html`](../../docs/theory_eri.html) および旧型別表 [`docs/oldhtml/eri_dispatch_matrix.html`](../../docs/oldhtml/eri_dispatch_matrix.html)）。球面調和出力の高角運動量殻（f〜i）では Pinchon–Hoggan $SO(3)$ Wigner-$D$ 回転と疎方位角射影を組み合わせた PH-direct CYL も利用する。
 * **微分**（`eri_deriv.cpp`・`rys_direct_deriv.cpp`）：一次・二次微分のドライバは、四重項の全中心・全軸を一度に求める。ずらした殻は軸に
   依存しないので、ずらした通常 ERI は 1 回だけ計算して x・y・z へ fold する。同一中心の二次微分では
   raised→lowered と lowered→raised の四重項を共有する。fold の成分対応表と係数は (l, 軸) だけで

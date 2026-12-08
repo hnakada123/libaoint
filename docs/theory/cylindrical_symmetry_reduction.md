@@ -5,7 +5,7 @@
 [`tools/phmd_codegen/algebra.py`](../../tools/phmd_codegen/algebra.py)（成分ごとの多項式展開とアキュムレータ表）、
 [`src/engine/eri_quartet.cpp`](../../src/engine/eri_quartet.cpp)（Rys PH-direct バックエンドの代表成分表 `build_direct_rys_plan`、クラス数 `cyl_class_count`）
 
-関連ページ: [PH 回転 + MD](../html/phmd_method.html)、[Rys 求積法](../html/rys_method.html)、[シェルカルテット別ディスパッチ表](../html/eri_dispatch_matrix.html)
+関連ページ: [理論 I：二電子積分（PH+MD・Direct Rys）](../theory_eri.html)、[旧ディスパッチ表アーカイブ](../oldhtml/eri_dispatch_matrix.html)
 
 ---
 
@@ -456,7 +456,7 @@ libaoint の f 四重項向け PH-direct バックエンド（`contract_rys_cart
 - ループ後に `expand_cyl_representatives` で非代表成分へコピーし、最後に回転戻しする
 - ケット側も $QC_y = QD_y = 0$ なので y 方向の 2 次元積分表は合計べきだけで引く。C, D が z 軸に平行な直線上に乗る特殊配置 ($CD_x = CD_y = 0$) ではケット成分にも同じ削減を適用する
 
-この経路を使うかどうかは `select_ph_direct_rys_backend` が四重項ごとに判定する（全殻 l ≤ 3 で f を含み、総角運動量 L ≥ 8、`cyl_class_count` で見積もった代表化後の項数が全項数の 80% 以下）。(ff|ff) では 10000 → 6400 項（64%）になる。どの型がこの経路を通るかは [ディスパッチ表](../html/eri_dispatch_matrix.html) を参照。
+この経路を使うかどうかは `select_ph_direct_rys_backend` が四重項ごとに判定する（全殻 l ≤ 3 で f を含み、総角運動量 L ≥ 8、`cyl_class_count` で見積もった代表化後の項数が全項数の 80% 以下）。(ff|ff) では 10000 → 6400 項（64%）になる。どの型がこの経路を通るかは [ディスパッチ表](../oldhtml/eri_dispatch_matrix.html) を参照。
 
 ---
 
@@ -513,7 +513,7 @@ dd では $r(2) = 25\%$ だが $\phi(2)$ が小さいため、効果は数 % に
 
 - **PH+MD 生成カーネル**: s/p/d の全 21 型と選抜した f 型 25 型（`phmd_has_kernel`、`src/engine/md_eri_simd.hpp`）。f の回転戻しは 10×10 の殻回転（`build_f_rotation_matrix`）または生成コード、球面調和関数への変換は API 層（`src/engine.cpp`、`src/solid_harmonics.cpp`）が受け持つ。
 - **Rys PH-direct**: PH+MD カーネルの無い f 四重項のうち、§6.5 の条件を満たすもの（Engine の `max_l` ≤ 3 のとき）。
-- **g 以上**: 適用していない。実基底の g/h/i 分極関数はほぼ 1 プリミティブなので、四重項あたり 1 回の回転戻しのコスト（成分数とともに急増）を CYL の利得で償却できず、PH 回転を使わないグローバル座標系の Rys（full-direct）の方が速い（[ディスパッチ表](../html/eri_dispatch_matrix.html) の Q&A）。§8.3 の見積もりは Stage 2 だけの効果であり、回転戻しを含めた損益は縮約の深さで決まる。
+- **g 以上**: 適用していない。実基底の g/h/i 分極関数はほぼ 1 プリミティブなので、四重項あたり 1 回の回転戻しのコスト（成分数とともに急増）を CYL の利得で償却できず、PH 回転を使わないグローバル座標系の Rys（full-direct）の方が速い（[ディスパッチ表](../oldhtml/eri_dispatch_matrix.html) の Q&A）。§8.3 の見積もりは Stage 2 だけの効果であり、回転戻しを含めた損益は縮約の深さで決まる。
 - **PH+MD の全展開を高 L に広げること**は、生成コード量の爆発（(ff|ff) で 10000 成分 × polynomial terms、推定数十万行）のため現実的でない。libaoint では f 型 PH+MD も総角運動量 L ≤ 9 の選抜型に限っている。
 
 ---
