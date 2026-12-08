@@ -77,11 +77,14 @@ add_library(libaoint
   src/basis.cpp
   src/c_api.cpp
   src/configuration.cpp
+  src/context.cpp
   src/engine.cpp
   src/engine_params.cpp
+  src/evaluator.cpp
   src/grid_potential.cpp
   src/initialize.cpp
   src/overlap_3c.cpp
+  src/schwarz.cpp
   src/shell.cpp
   src/shell_screening_cache.cpp
   src/solid_harmonics.cpp

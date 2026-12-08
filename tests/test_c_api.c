@@ -218,6 +218,241 @@ int main(void)
                "null handle returns LIBAOINT_ERR_INVALID_ARG");
     }
 
+    /* 6. Phase 3 C99 ABI: BasisContext, Workspace, Evaluator, SchwarzBounds,
+     *    Deriv1Screener (Bilinear & Class), whole-matrix, and atom-grouped d1/d2
+     */
+    {
+        const int am[4] = {0, 1, 2, 0};
+        const int pure[4] = {0, 0, 1, 0};
+        const size_t nprims[4] = {2, 2, 1, 1};
+        const double exps[6] = {1.5, 0.4, 1.1, 0.35, 0.8, 0.45};
+        const double cfs[6] = {0.6, 0.5, 0.7, 0.4, 1.0, 1.0};
+        const double origs[12] = {
+            0.0,  0.0, 0.0,
+            0.6, -0.4, 0.5,
+           -0.3,  0.8, 0.2,
+            7.5,  0.0, 0.0
+        };
+        const int s2a[4] = {0, 1, 2, 3};
+
+        const libaoint_shell_t* aux_list[2];
+        const int aux_s2a[2] = {0, 2};
+        aux_list[0] = s_sh;
+        aux_list[1] = d_sh;
+
+        libaoint_basis_t* basis = libaoint_basis_create_flat(
+            4, am, pure, nprims, exps, cfs, origs, 1, s2a);
+        libaoint_basis_t* aux_basis = libaoint_basis_create_from_shells(
+            2, aux_list, aux_s2a);
+        libaoint_workspace_t* ws = libaoint_workspace_create(256);
+
+        expect(basis != NULL && aux_basis != NULL && ws != NULL,
+               "basis_create_flat / basis_create_from_shells / workspace_create");
+        expect(libaoint_basis_nshells(basis) == 4 &&
+               libaoint_basis_nbf(basis) == 10 &&
+               libaoint_basis_natoms(basis) == 4 &&
+               libaoint_basis_max_l(basis) == 2 &&
+               libaoint_basis_shell_size(basis, 2) == 5 &&
+               libaoint_basis_shell_bf_offset(basis, 3) == 9 &&
+               libaoint_basis_shell_atom(basis, 2) == 2,
+               "libaoint_basis_* metadata accessors");
+
+        /* 6a. Whole-matrix overlap & compact nuclear d2 */
+        {
+            double smat[100];
+            size_t i;
+            libaoint_evaluator_t* ev_s = libaoint_evaluator_create(
+                basis, NULL, LIBAOINT_OP_OVERLAP, LIBAOINT_BRAKET_AUTO, 0, 0.0);
+            expect(ev_s != NULL, "create overlap evaluator");
+            expect(libaoint_evaluator_compute_matrix(ev_s, smat, ws) == LIBAOINT_OK,
+                   "evaluator_compute_matrix(overlap)");
+            for (i = 0; i < 10; ++i) {
+                expect(fabs(smat[i * 10 + i] - 1.0) < 1e-13, "S_ii == 1.0");
+                if (i + 1 < 10) {
+                    expect(fabs(smat[i * 10 + (i + 1)] - smat[(i + 1) * 10 + i]) < 1e-15,
+                           "S symmetric");
+                }
+            }
+            libaoint_evaluator_destroy(ev_s);
+        }
+
+        {
+            const double q[3] = {8.0, 6.0, 7.0};
+            const double qxyz[9] = {0.0, 0.0, 0.0, 0.6, -0.4, 0.5, -0.3, 0.8, 0.2};
+            size_t nfull = 0, ncomp = 0;
+            double* cbuf = NULL;
+            libaoint_evaluator_t* ev_v2 = libaoint_evaluator_create(
+                basis, NULL, LIBAOINT_OP_NUCLEAR, LIBAOINT_BRAKET_AUTO, 2, 0.0);
+            expect(ev_v2 != NULL &&
+                   libaoint_evaluator_set_point_charges(ev_v2, 3, q, qxyz) == LIBAOINT_OK,
+                   "nuclear d2 evaluator with 3 charges");
+            expect(libaoint_evaluator_nshellsets(ev_v2, &nfull) == LIBAOINT_OK &&
+                   libaoint_evaluator_ncompact_shellsets(ev_v2, &ncomp) == LIBAOINT_OK &&
+                   nfull == 120 && ncomp == (21 + 24 * 3),
+                   "compact nuclear d2 shellset count == 93 vs 120");
+            cbuf = (double*)malloc(ncomp * 15 * sizeof(double));
+            expect(cbuf != NULL &&
+                   libaoint_evaluator_compute1_compact(ev_v2, 1, 2, cbuf, ws) == LIBAOINT_OK,
+                   "compute1_compact(nuclear d2)");
+            free(cbuf);
+            libaoint_evaluator_destroy(ev_v2);
+        }
+
+        /* 6b. SchwarzBounds, 3c/2c DF, and early-destroy safety on attached SchwarzBounds */
+        {
+            libaoint_schwarz_t* sch = libaoint_schwarz_create(
+                basis, aux_basis, LIBAOINT_OP_COULOMB, 1, LIBAOINT_CART_NORM_STANDARD);
+            libaoint_evaluator_t* ev_4c = libaoint_evaluator_create(
+                basis, NULL, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+            libaoint_evaluator_t* ev_3c = libaoint_evaluator_create(
+                aux_basis, basis, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XS_XX, 0, 0.0);
+            libaoint_evaluator_t* ev_2c = libaoint_evaluator_create(
+                aux_basis, aux_basis, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XS_XS, 0, 0.0);
+            double e22 = 0.0, qbnd = 0.0, tbnd = 0.0, pbnd = 0.0;
+            libaoint_shell_pair_bound_t pairs[10];
+            size_t npairs = 0;
+            double buf4[25], buf3[75], mat2[36];
+            int nz = 0;
+
+            expect(libaoint_schwarz_supports_operator(LIBAOINT_OP_COULOMB) == 1 &&
+                   libaoint_schwarz_supports_operator(LIBAOINT_OP_R12) == 0,
+                   "schwarz_supports_operator");
+            expect(sch != NULL && ev_4c != NULL && ev_3c != NULL && ev_2c != NULL,
+                   "create schwarz & 4c/3c/2c evaluators");
+            expect(libaoint_schwarz_eri_bound(sch, 2, 2, &e22) == LIBAOINT_OK && e22 > 0.0 &&
+                   libaoint_schwarz_quartet_bound_d0(sch, 2, 1, 0, 3, &qbnd) == LIBAOINT_OK &&
+                   libaoint_schwarz_triplet_bound_d0(sch, 1, 1, 2, &tbnd) == LIBAOINT_OK &&
+                   libaoint_schwarz_aux_pair_bound_d0(sch, 1, 0, &pbnd) == LIBAOINT_OK,
+                   "schwarz bound queries");
+            expect(libaoint_schwarz_significant_pairs_d0(sch, 1e-8, pairs, 10, &npairs) == LIBAOINT_OK &&
+                   npairs > 0 && npairs <= 10 && pairs[0].norm >= pairs[npairs - 1].norm,
+                   "schwarz_significant_pairs_d0 sorted descending");
+
+            expect(libaoint_evaluator_compute3c(ev_3c, 1, 1, 2, buf3, ws, 0.0, &nz) == LIBAOINT_OK &&
+                   nz == 1 && fabs(buf3[0]) <= tbnd * (1.0 + 1e-12),
+                   "compute3c bounded by triplet_bound_d0");
+            expect(libaoint_evaluator_compute_matrix(ev_2c, mat2, ws) == LIBAOINT_OK &&
+                   mat2[0] > 0.0 && fabs(mat2[1] - mat2[6]) < 1e-14,
+                   "2c DF compute_matrix symmetric positive");
+
+            /* Attach Schwarz bounds, destroy `sch` handle, and verify `ev_4c` still works */
+            expect(libaoint_evaluator_set_schwarz_bounds(ev_4c, sch) == LIBAOINT_OK,
+                   "evaluator_set_schwarz_bounds");
+
+            /* 6c. Deriv1Screener (Bilinear & Class), atom-grouped d1, masked d1 & d2 */
+            {
+                libaoint_deriv1_screener_t* scr_bil = libaoint_deriv1_screener_create(
+                    sch, 1e-8, LIBAOINT_DERIV1_SCREEN_BILINEAR, 1.5);
+                libaoint_deriv1_screener_t* scr_cls = libaoint_deriv1_screener_create(
+                    sch, 1e-8, LIBAOINT_DERIV1_SCREEN_CLASS, 1.0);
+                libaoint_deriv1_screener_scratch_t* s_work =
+                    libaoint_deriv1_screener_scratch_create();
+                libaoint_evaluator_t* ev_d1 = libaoint_evaluator_create(
+                    basis, NULL, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 1, 0.0);
+                libaoint_evaluator_t* ev_d2 = libaoint_evaluator_create(
+                    basis, NULL, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 2, 0.0);
+                libaoint_deriv1_candidate_t batch[8];
+                size_t cursor = 0, written = 0, total_cands = 0;
+
+                expect(scr_bil != NULL && scr_cls != NULL && s_work != NULL &&
+                       ev_d1 != NULL && ev_d2 != NULL,
+                       "create deriv1 screeners & d1/d2 evaluators");
+                expect(libaoint_deriv1_screener_num_bra_pairs(scr_bil) == 10,
+                       "num_bra_pairs == 4*5/2 == 10");
+
+                while (1) {
+                    size_t c;
+                    expect(libaoint_deriv1_screener_next_batch(
+                               scr_bil, &cursor, s_work, batch, 8, &written) == LIBAOINT_OK,
+                           "deriv1_screener_next_batch");
+                    if (written == 0) break;
+                    total_cands += written;
+                    for (c = 0; c < written; ++c) {
+                        libaoint_quartet_atom_plan_t plan;
+                        double gstorage[12 * 625];
+                        double* gptrs[12];
+                        int g, ax, d1_nz = 0;
+                        size_t nq = libaoint_basis_shell_size(basis, batch[c].i) *
+                                    libaoint_basis_shell_size(basis, batch[c].j) *
+                                    libaoint_basis_shell_size(basis, batch[c].k) *
+                                    libaoint_basis_shell_size(basis, batch[c].l);
+
+                        expect(libaoint_evaluator_plan_deriv1_atoms(
+                                   ev_d1,
+                                   batch[c].i, batch[c].j, batch[c].k, batch[c].l,
+                                   batch[c].axis_mask,
+                                   sch, 1e-8, 1.5,
+                                   &plan) == LIBAOINT_OK,
+                               "plan_deriv1_atoms via C99");
+                        if (plan.group_count <= 1 || plan.active_axes == 0) continue;
+
+                        for (g = 0; g < 12; ++g) gptrs[g] = NULL;
+                        for (g = 0; g < plan.group_count; ++g) {
+                            if (g == plan.skipped_group) continue;
+                            for (ax = 0; ax < 3; ++ax) {
+                                if (plan.axis_mask_of_group[g] & (1u << ax)) {
+                                    gptrs[3 * g + ax] = gstorage + (size_t)(3 * g + ax) * nq;
+                                }
+                            }
+                        }
+                        expect(libaoint_evaluator_compute_deriv1_atoms(
+                                   ev_d1,
+                                   batch[c].i, batch[c].j, batch[c].k, batch[c].l,
+                                   &plan, gptrs, ws, 0.0, &d1_nz) == LIBAOINT_OK &&
+                               d1_nz == 1,
+                               "compute_deriv1_atoms via C99");
+                    }
+                }
+                expect(total_cands > 0, "deriv1 screener yielded candidates");
+
+                /* Masked d1 & d2 single-slot / single-block evaluation */
+                {
+                    double slot_d1[15];
+                    double* d1_ptrs[12];
+                    double slot_d2[15];
+                    double* d2_ptrs[144];
+                    int idx, m_nz = 0;
+                    for (idx = 0; idx < 12; ++idx) d1_ptrs[idx] = NULL;
+                    d1_ptrs[0] = slot_d1; /* centre A, x-axis only */
+                    expect(libaoint_evaluator_compute_deriv1_masked(
+                               ev_d1, 0, 1, 2, 0, 0x1u, d1_ptrs, ws, 0.0, &m_nz) == LIBAOINT_OK &&
+                           m_nz == 1 && fabs(slot_d1[0]) > 0.0,
+                           "compute_deriv1_masked single component via C99");
+
+                    for (idx = 0; idx < 144; ++idx) d2_ptrs[idx] = NULL;
+                    d2_ptrs[0 * 12 + 3] = slot_d2; /* d^2 / (dA_x dB_x) */
+                    expect(libaoint_evaluator_compute_deriv2_masked(
+                               ev_d2, 0, 1, 2, 0, 0x3u, d2_ptrs, ws, 0.0, &m_nz) == LIBAOINT_OK &&
+                           m_nz == 1,
+                           "compute_deriv2_masked single block via C99");
+                }
+
+                libaoint_evaluator_destroy(ev_d2);
+                libaoint_evaluator_destroy(ev_d1);
+                libaoint_deriv1_screener_scratch_destroy(s_work);
+                libaoint_deriv1_screener_destroy(scr_cls);
+                libaoint_deriv1_screener_destroy(scr_bil);
+            }
+
+            libaoint_schwarz_destroy(sch);
+            /* Distant quartet (3, 0 | 3, 0) vs (3, 0 | 0, 0) with attached copy */
+            expect(libaoint_evaluator_compute2(ev_4c, 3, 0, 3, 0, buf4, ws, 1e-3, &nz) == LIBAOINT_OK &&
+                   nz == 0,
+                   "distant quartet screened out after C schwarz handle destroyed");
+            expect(libaoint_evaluator_compute2(ev_4c, 0, 0, 0, 0, buf4, ws, 1e-3, &nz) == LIBAOINT_OK &&
+                   nz == 1 && buf4[0] > 0.1,
+                   "on-site quartet survives after C schwarz handle destroyed");
+
+            libaoint_evaluator_destroy(ev_2c);
+            libaoint_evaluator_destroy(ev_3c);
+            libaoint_evaluator_destroy(ev_4c);
+        }
+
+        libaoint_workspace_destroy(ws);
+        libaoint_basis_destroy(aux_basis);
+        libaoint_basis_destroy(basis);
+    }
+
     libaoint_shell_destroy(s_sh);
     libaoint_shell_destroy(p_sh);
     libaoint_shell_destroy(d_sh);

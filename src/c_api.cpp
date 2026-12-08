@@ -16,10 +16,17 @@ static_assert(LIBAOINT_BRAKET_XX_XX == static_cast<int>(libaoint::BraKet::xx_xx)
 static_assert(LIBAOINT_BRAKET_XS_XX == static_cast<int>(libaoint::BraKet::xs_xx));
 static_assert(LIBAOINT_BRAKET_XX_XS == static_cast<int>(libaoint::BraKet::xx_xs));
 static_assert(LIBAOINT_BRAKET_XS_XS == static_cast<int>(libaoint::BraKet::xs_xs));
+static_assert(LIBAOINT_DERIV1_SCREEN_BILINEAR ==
+              static_cast<int>(libaoint::Deriv1ScreenMode::Bilinear));
+static_assert(LIBAOINT_DERIV1_SCREEN_CLASS ==
+              static_cast<int>(libaoint::Deriv1ScreenMode::Class));
 
+#include <algorithm>
 #include <array>
 #include <exception>
+#include <memory>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -42,6 +49,32 @@ struct libaoint_grid_engine {
 struct libaoint_overlap3c_engine {
     libaoint::ThreeCenterOverlapEngine impl;
     libaoint_overlap3c_engine(int max_l, int deriv_order) : impl(max_l, deriv_order) {}
+};
+
+struct libaoint_basis {
+    libaoint::BasisContext impl;
+};
+
+struct libaoint_workspace {
+    libaoint::Workspace impl;
+    explicit libaoint_workspace(size_t reserve_doubles) : impl(reserve_doubles) {}
+};
+
+struct libaoint_schwarz {
+    libaoint::SchwarzBounds impl;
+};
+
+struct libaoint_deriv1_screener_scratch {
+    libaoint::Deriv1ScreenerScratch impl;
+};
+
+struct libaoint_deriv1_screener {
+    libaoint::Deriv1Screener impl;
+};
+
+struct libaoint_evaluator {
+    libaoint::Evaluator impl;
+    std::optional<libaoint::SchwarzBounds> held_schwarz;
 };
 
 namespace {
@@ -606,6 +639,850 @@ int libaoint_overlap3c_engine_compute(
             throw std::invalid_argument("libaoint_overlap3c_engine_compute: null argument");
         }
         eng->impl.compute(s1->impl, s2->impl, s3->impl, out);
+    });
+}
+
+/* -------------------------------------------------------------------------
+ * BasisContext & Workspace
+ * ------------------------------------------------------------------------- */
+
+libaoint_basis_t* libaoint_basis_create_flat(
+    size_t nshells,
+    const int* angular_momenta,
+    const int* pure_flags,
+    const size_t* nprims,
+    const double* exponents,
+    const double* coeffs,
+    const double* origins_xyz,
+    int embed_norm,
+    const int* shell2atom)
+{
+    libaoint_basis_t* result = nullptr;
+    const int status = guard([&] {
+        auto ctx = libaoint::BasisContext::from_flat(
+            nshells, angular_momenta, pure_flags, nprims,
+            exponents, coeffs, origins_xyz, embed_norm, shell2atom);
+        result = new libaoint_basis{std::move(ctx)};
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+libaoint_basis_t* libaoint_basis_create_from_shells(
+    size_t nshells,
+    const libaoint_shell_t* const* shells,
+    const int* shell2atom)
+{
+    libaoint_basis_t* result = nullptr;
+    const int status = guard([&] {
+        if (nshells > 0 && shells == nullptr) {
+            throw std::invalid_argument("libaoint_basis_create_from_shells: null shells array");
+        }
+        std::vector<libaoint::Shell> vec;
+        vec.reserve(nshells);
+        for (size_t i = 0; i < nshells; ++i) {
+            if (!shells[i]) {
+                throw std::invalid_argument("libaoint_basis_create_from_shells: null shell element");
+            }
+            vec.push_back(shells[i]->impl);
+        }
+        libaoint::BasisContext ctx(
+            vec, shell2atom, shell2atom ? nshells : 0);
+        result = new libaoint_basis{std::move(ctx)};
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+void libaoint_basis_destroy(libaoint_basis_t* basis)
+{
+    delete basis;
+}
+
+int libaoint_basis_nshells(const libaoint_basis_t* basis)
+{
+    return basis ? basis->impl.nshells() : 0;
+}
+
+size_t libaoint_basis_nbf(const libaoint_basis_t* basis)
+{
+    return basis ? basis->impl.nbf() : 0;
+}
+
+int libaoint_basis_natoms(const libaoint_basis_t* basis)
+{
+    return basis ? basis->impl.natoms() : 0;
+}
+
+int libaoint_basis_max_l(const libaoint_basis_t* basis)
+{
+    return basis ? basis->impl.max_l() : -1;
+}
+
+size_t libaoint_basis_max_nprim(const libaoint_basis_t* basis)
+{
+    return basis ? basis->impl.max_nprim() : 0;
+}
+
+size_t libaoint_basis_max_shell_size(const libaoint_basis_t* basis)
+{
+    return basis ? basis->impl.max_shell_size() : 0;
+}
+
+size_t libaoint_basis_shell_size(const libaoint_basis_t* basis, int sh)
+{
+    size_t out = 0;
+    guard([&] {
+        if (!basis) throw std::invalid_argument("libaoint_basis_shell_size: null basis");
+        out = basis->impl.shell_size(sh);
+    });
+    return out;
+}
+
+size_t libaoint_basis_shell_bf_offset(const libaoint_basis_t* basis, int sh)
+{
+    size_t out = 0;
+    guard([&] {
+        if (!basis) throw std::invalid_argument("libaoint_basis_shell_bf_offset: null basis");
+        out = basis->impl.shell_bf_offset(sh);
+    });
+    return out;
+}
+
+int libaoint_basis_shell_atom(const libaoint_basis_t* basis, int sh)
+{
+    int out = -1;
+    guard([&] {
+        if (!basis) throw std::invalid_argument("libaoint_basis_shell_atom: null basis");
+        out = basis->impl.shell_atom(sh);
+    });
+    return out;
+}
+
+libaoint_workspace_t* libaoint_workspace_create(size_t reserve_doubles)
+{
+    libaoint_workspace_t* result = nullptr;
+    const int status = guard([&] { result = new libaoint_workspace(reserve_doubles); });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+void libaoint_workspace_destroy(libaoint_workspace_t* ws)
+{
+    delete ws;
+}
+
+/* -------------------------------------------------------------------------
+ * SchwarzBounds & Deriv1Screener
+ * ------------------------------------------------------------------------- */
+
+int libaoint_schwarz_supports_operator(int oper)
+{
+    bool ok = false;
+    guard([&] {
+        ok = libaoint::SchwarzBounds::supports_operator(static_cast<libaoint::Operator>(oper));
+    });
+    return ok ? 1 : 0;
+}
+
+libaoint_schwarz_t* libaoint_schwarz_create(
+    const libaoint_basis_t* basis,
+    const libaoint_basis_t* aux_basis,
+    int oper,
+    int max_deriv_order,
+    int cart_norm)
+{
+    libaoint_schwarz_t* result = nullptr;
+    const int status = guard([&] {
+        if (!basis) throw std::invalid_argument("libaoint_schwarz_create: null basis");
+        const libaoint::BasisContext empty_aux;
+        const libaoint::BasisContext& aux = aux_basis ? aux_basis->impl : empty_aux;
+        libaoint::SchwarzBounds b(
+            basis->impl, aux,
+            static_cast<libaoint::Operator>(oper),
+            max_deriv_order,
+            libaoint::Engine::empty_pod{},
+            parse_cart_norm(cart_norm));
+        result = new libaoint_schwarz{std::move(b)};
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+libaoint_schwarz_t* libaoint_schwarz_create_omega(
+    const libaoint_basis_t* basis,
+    const libaoint_basis_t* aux_basis,
+    int oper,
+    int max_deriv_order,
+    double omega,
+    int cart_norm)
+{
+    libaoint_schwarz_t* result = nullptr;
+    const int status = guard([&] {
+        if (!basis) throw std::invalid_argument("libaoint_schwarz_create_omega: null basis");
+        const libaoint::BasisContext empty_aux;
+        const libaoint::BasisContext& aux = aux_basis ? aux_basis->impl : empty_aux;
+        libaoint::SchwarzBounds b(
+            basis->impl, aux,
+            static_cast<libaoint::Operator>(oper),
+            max_deriv_order,
+            omega,
+            parse_cart_norm(cart_norm));
+        result = new libaoint_schwarz{std::move(b)};
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+libaoint_schwarz_t* libaoint_schwarz_create_erfx(
+    const libaoint_basis_t* basis,
+    const libaoint_basis_t* aux_basis,
+    int max_deriv_order,
+    double omega,
+    double lambda,
+    double sigma,
+    int cart_norm)
+{
+    libaoint_schwarz_t* result = nullptr;
+    const int status = guard([&] {
+        if (!basis) throw std::invalid_argument("libaoint_schwarz_create_erfx: null basis");
+        const libaoint::BasisContext empty_aux;
+        const libaoint::BasisContext& aux = aux_basis ? aux_basis->impl : empty_aux;
+        const std::array<double, 3> tr{{omega, lambda, sigma}};
+        libaoint::SchwarzBounds b(
+            basis->impl, aux,
+            libaoint::Operator::erfx_coulomb,
+            max_deriv_order,
+            tr,
+            parse_cart_norm(cart_norm));
+        result = new libaoint_schwarz{std::move(b)};
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+void libaoint_schwarz_destroy(libaoint_schwarz_t* bounds)
+{
+    delete bounds;
+}
+
+int libaoint_schwarz_eri_bound(
+    const libaoint_schwarz_t* bounds, int i, int j, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_eri_bound: null argument");
+        }
+        *out_val = bounds->impl.eri_bound(i, j);
+    });
+}
+
+int libaoint_schwarz_quartet_bound_d0(
+    const libaoint_schwarz_t* bounds, int i, int j, int k, int l, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_quartet_bound_d0: null argument");
+        }
+        *out_val = bounds->impl.quartet_bound_d0(i, j, k, l);
+    });
+}
+
+int libaoint_schwarz_triplet_bound_d0(
+    const libaoint_schwarz_t* bounds, int p_aux, int i, int j, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_triplet_bound_d0: null argument");
+        }
+        *out_val = bounds->impl.triplet_bound_d0(p_aux, i, j);
+    });
+}
+
+int libaoint_schwarz_aux_pair_bound_d0(
+    const libaoint_schwarz_t* bounds, int p_aux, int q_aux, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_aux_pair_bound_d0: null argument");
+        }
+        *out_val = bounds->impl.aux_pair_bound_d0(p_aux, q_aux);
+    });
+}
+
+int libaoint_schwarz_deriv1_first_bound(
+    const libaoint_schwarz_t* bounds, int a, int b, int axis, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_deriv1_first_bound: null argument");
+        }
+        *out_val = bounds->impl.deriv1_first_bound(a, b, axis);
+    });
+}
+
+int libaoint_schwarz_deriv1_second_bound(
+    const libaoint_schwarz_t* bounds, int a, int b, int axis, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_deriv1_second_bound: null argument");
+        }
+        *out_val = bounds->impl.deriv1_second_bound(a, b, axis);
+    });
+}
+
+int libaoint_schwarz_deriv1_slot_bound(
+    const libaoint_schwarz_t* bounds,
+    int i, int j, int k, int l, int slot, int axis, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_deriv1_slot_bound: null argument");
+        }
+        *out_val = bounds->impl.deriv1_slot_bound(i, j, k, l, slot, axis);
+    });
+}
+
+int libaoint_schwarz_classify_quartet_axes(
+    const libaoint_schwarz_t* bounds,
+    int i, int j, int k, int l, double threshold, uint8_t* out_mask)
+{
+    return guard([&] {
+        if (!bounds || !out_mask) {
+            throw std::invalid_argument("libaoint_schwarz_classify_quartet_axes: null argument");
+        }
+        *out_mask = bounds->impl.classify_quartet_axes(i, j, k, l, threshold);
+    });
+}
+
+int libaoint_schwarz_significant_pairs_d0(
+    const libaoint_schwarz_t* bounds,
+    double threshold,
+    libaoint_shell_pair_bound_t* out_pairs,
+    size_t max_pairs,
+    size_t* out_total_count)
+{
+    return guard([&] {
+        if (!bounds || !out_total_count) {
+            throw std::invalid_argument("libaoint_schwarz_significant_pairs_d0: null argument");
+        }
+        const auto pairs = bounds->impl.significant_pairs_d0(threshold);
+        *out_total_count = pairs.size();
+        if (out_pairs && max_pairs > 0) {
+            const size_t ncopy = std::min(max_pairs, pairs.size());
+            for (size_t idx = 0; idx < ncopy; ++idx) {
+                out_pairs[idx].i = pairs[idx].i;
+                out_pairs[idx].j = pairs[idx].j;
+                out_pairs[idx].norm = pairs[idx].norm;
+            }
+        }
+    });
+}
+
+libaoint_deriv1_screener_scratch_t* libaoint_deriv1_screener_scratch_create(void)
+{
+    libaoint_deriv1_screener_scratch_t* result = nullptr;
+    const int status = guard([&] { result = new libaoint_deriv1_screener_scratch{}; });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+void libaoint_deriv1_screener_scratch_destroy(libaoint_deriv1_screener_scratch_t* scratch)
+{
+    delete scratch;
+}
+
+libaoint_deriv1_screener_t* libaoint_deriv1_screener_create(
+    const libaoint_schwarz_t* bounds,
+    double threshold,
+    int mode,
+    double max_density_factor)
+{
+    libaoint_deriv1_screener_t* result = nullptr;
+    const int status = guard([&] {
+        if (!bounds) {
+            throw std::invalid_argument("libaoint_deriv1_screener_create: null bounds");
+        }
+        if (mode != LIBAOINT_DERIV1_SCREEN_BILINEAR &&
+            mode != LIBAOINT_DERIV1_SCREEN_CLASS) {
+            throw std::invalid_argument("libaoint_deriv1_screener_create: invalid screen mode");
+        }
+        libaoint::Deriv1Screener scr(
+            bounds->impl,
+            threshold,
+            static_cast<libaoint::Deriv1ScreenMode>(mode),
+            max_density_factor);
+        result = new libaoint_deriv1_screener{std::move(scr)};
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+void libaoint_deriv1_screener_destroy(libaoint_deriv1_screener_t* screener)
+{
+    delete screener;
+}
+
+size_t libaoint_deriv1_screener_num_bra_pairs(const libaoint_deriv1_screener_t* screener)
+{
+    return screener ? screener->impl.num_bra_pairs() : 0;
+}
+
+int libaoint_deriv1_screener_next_batch(
+    const libaoint_deriv1_screener_t* screener,
+    size_t* inout_bra_pair_cursor,
+    libaoint_deriv1_screener_scratch_t* scratch,
+    libaoint_deriv1_candidate_t* out_candidates,
+    size_t max_out,
+    size_t* out_written)
+{
+    return guard([&] {
+        if (!screener || !inout_bra_pair_cursor || !scratch || !out_written) {
+            throw std::invalid_argument("libaoint_deriv1_screener_next_batch: null argument");
+        }
+        if (max_out == 0) {
+            *out_written = 0;
+            return;
+        }
+        if (!out_candidates) {
+            throw std::invalid_argument(
+                "libaoint_deriv1_screener_next_batch: out_candidates is null");
+        }
+        static_assert(sizeof(libaoint_deriv1_candidate_t) ==
+                      sizeof(libaoint::Deriv1QuartetCandidate));
+        std::vector<libaoint::Deriv1QuartetCandidate> tmp(max_out);
+        const size_t n = screener->impl.next_batch(
+            inout_bra_pair_cursor, scratch->impl, tmp.data(), max_out);
+        for (size_t idx = 0; idx < n; ++idx) {
+            out_candidates[idx].i = tmp[idx].i;
+            out_candidates[idx].j = tmp[idx].j;
+            out_candidates[idx].k = tmp[idx].k;
+            out_candidates[idx].l = tmp[idx].l;
+            out_candidates[idx].axis_mask = tmp[idx].axis_mask;
+        }
+        *out_written = n;
+    });
+}
+
+/* -------------------------------------------------------------------------
+ * Evaluator
+ * ------------------------------------------------------------------------- */
+
+libaoint_evaluator_t* libaoint_evaluator_create(
+    const libaoint_basis_t* bra_basis,
+    const libaoint_basis_t* ket_basis,
+    int oper,
+    int braket,
+    int deriv_order,
+    double precision)
+{
+    libaoint_evaluator_t* result = nullptr;
+    const int status = guard([&] {
+        if (!bra_basis) {
+            throw std::invalid_argument("libaoint_evaluator_create: null bra_basis");
+        }
+        const libaoint::BasisContext& ket = ket_basis ? ket_basis->impl : bra_basis->impl;
+        libaoint::Evaluator ev(
+            bra_basis->impl,
+            ket,
+            static_cast<libaoint::Operator>(oper),
+            deriv_order,
+            precision,
+            libaoint::Engine::empty_pod{},
+            static_cast<libaoint::BraKet>(braket));
+        result = new libaoint_evaluator{std::move(ev), std::nullopt};
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+void libaoint_evaluator_destroy(libaoint_evaluator_t* ev)
+{
+    delete ev;
+}
+
+int libaoint_evaluator_set_precision(libaoint_evaluator_t* ev, double prec)
+{
+    return guard([&] {
+        if (!ev) throw std::invalid_argument("libaoint_evaluator_set_precision: null evaluator");
+        ev->impl.set_precision(prec);
+    });
+}
+
+int libaoint_evaluator_prescale_by(libaoint_evaluator_t* ev, double scale)
+{
+    return guard([&] {
+        if (!ev) throw std::invalid_argument("libaoint_evaluator_prescale_by: null evaluator");
+        ev->impl.prescale_by(scale);
+    });
+}
+
+int libaoint_evaluator_set_cartesian_norm(libaoint_evaluator_t* ev, int norm)
+{
+    return guard([&] {
+        if (!ev) {
+            throw std::invalid_argument("libaoint_evaluator_set_cartesian_norm: null evaluator");
+        }
+        ev->impl.set(parse_cart_norm(norm));
+    });
+}
+
+int libaoint_evaluator_set_schwarz_bounds(
+    libaoint_evaluator_t* ev, const libaoint_schwarz_t* bounds)
+{
+    return guard([&] {
+        if (!ev) {
+            throw std::invalid_argument("libaoint_evaluator_set_schwarz_bounds: null evaluator");
+        }
+        if (bounds == nullptr) {
+            ev->impl.set_schwarz_bounds(nullptr);
+            ev->held_schwarz.reset();
+        } else {
+            // Validate against `bounds->impl` first; keep an internal shared_ptr-backed
+            // copy so destroying the C `libaoint_schwarz_t*` early cannot dangle.
+            libaoint::SchwarzBounds copy = bounds->impl;
+            ev->impl.set_schwarz_bounds(&copy);
+            ev->held_schwarz.emplace(std::move(copy));
+            ev->impl.set_schwarz_bounds(&(*ev->held_schwarz));
+        }
+    });
+}
+
+int libaoint_evaluator_set_omega(libaoint_evaluator_t* ev, double omega)
+{
+    return guard([&] {
+        if (!ev) throw std::invalid_argument("libaoint_evaluator_set_omega: null evaluator");
+        ev->impl.set_params(omega);
+    });
+}
+
+int libaoint_evaluator_set_erfx(
+    libaoint_evaluator_t* ev, double omega, double lambda, double sigma)
+{
+    return guard([&] {
+        if (!ev) throw std::invalid_argument("libaoint_evaluator_set_erfx: null evaluator");
+        ev->impl.set_params(std::array<double, 3>{{omega, lambda, sigma}});
+    });
+}
+
+int libaoint_evaluator_set_origin(libaoint_evaluator_t* ev, const double origin[3])
+{
+    return guard([&] {
+        if (!ev || !origin) {
+            throw std::invalid_argument("libaoint_evaluator_set_origin: null argument");
+        }
+        ev->impl.set_params(std::array<double, 3>{{origin[0], origin[1], origin[2]}});
+    });
+}
+
+int libaoint_evaluator_set_point_charges(
+    libaoint_evaluator_t* ev,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz)
+{
+    return guard([&] {
+        if (!ev) {
+            throw std::invalid_argument("libaoint_evaluator_set_point_charges: null evaluator");
+        }
+        ev->impl.set_params(build_point_charges(ncharges, charges, coords_xyz));
+    });
+}
+
+int libaoint_evaluator_set_gaussian_charges(
+    libaoint_evaluator_t* ev,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz,
+    const double* zetas)
+{
+    return guard([&] {
+        if (!ev) {
+            throw std::invalid_argument("libaoint_evaluator_set_gaussian_charges: null evaluator");
+        }
+        ev->impl.set_params(build_gaussian_charges(ncharges, charges, coords_xyz, zetas));
+    });
+}
+
+int libaoint_evaluator_set_attenuated_charges(
+    libaoint_evaluator_t* ev,
+    double omega,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz,
+    const double* zetas)
+{
+    return guard([&] {
+        if (!ev) {
+            throw std::invalid_argument(
+                "libaoint_evaluator_set_attenuated_charges: null evaluator");
+        }
+        if (zetas == nullptr) {
+            ev->impl.set_params(
+                std::make_tuple(omega, build_point_charges(ncharges, charges, coords_xyz)));
+        } else {
+            ev->impl.set_params(
+                std::make_tuple(omega,
+                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)));
+        }
+    });
+}
+
+int libaoint_evaluator_set_erfx_charges(
+    libaoint_evaluator_t* ev,
+    double omega,
+    double lambda,
+    double sigma,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz,
+    const double* zetas)
+{
+    return guard([&] {
+        if (!ev) {
+            throw std::invalid_argument("libaoint_evaluator_set_erfx_charges: null evaluator");
+        }
+        const std::array<double, 3> triple{{omega, lambda, sigma}};
+        if (zetas == nullptr) {
+            ev->impl.set_params(
+                std::make_tuple(triple, build_point_charges(ncharges, charges, coords_xyz)));
+        } else {
+            ev->impl.set_params(
+                std::make_tuple(triple,
+                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)));
+        }
+    });
+}
+
+int libaoint_evaluator_set_geminal(
+    libaoint_evaluator_t* ev,
+    size_t nterms,
+    const double* exponents,
+    const double* coeffs)
+{
+    return guard([&] {
+        if (!ev) throw std::invalid_argument("libaoint_evaluator_set_geminal: null evaluator");
+        if (nterms > 0 && (!exponents || !coeffs)) {
+            throw std::invalid_argument("libaoint_evaluator_set_geminal: null geminal array");
+        }
+        libaoint::ContractedGaussianGeminal g;
+        g.reserve(nterms);
+        for (size_t i = 0; i < nterms; ++i) g.emplace_back(exponents[i], coeffs[i]);
+        ev->impl.set_params(std::move(g));
+    });
+}
+
+int libaoint_evaluator_nshellsets(const libaoint_evaluator_t* ev, size_t* out_nsets)
+{
+    return guard([&] {
+        if (!ev || !out_nsets) {
+            throw std::invalid_argument("libaoint_evaluator_nshellsets: null argument");
+        }
+        *out_nsets = ev->impl.nshellsets();
+    });
+}
+
+int libaoint_evaluator_ncompact_shellsets(const libaoint_evaluator_t* ev, size_t* out_nsets)
+{
+    return guard([&] {
+        if (!ev || !out_nsets) {
+            throw std::invalid_argument("libaoint_evaluator_ncompact_shellsets: null argument");
+        }
+        *out_nsets = ev->impl.ncompact_shellsets();
+    });
+}
+
+int libaoint_evaluator_max_buffer_size(const libaoint_evaluator_t* ev, size_t* out_size)
+{
+    return guard([&] {
+        if (!ev || !out_size) {
+            throw std::invalid_argument("libaoint_evaluator_max_buffer_size: null argument");
+        }
+        *out_size = ev->impl.max_buffer_size();
+    });
+}
+
+int libaoint_evaluator_compute1(
+    const libaoint_evaluator_t* ev,
+    int i, int j,
+    double* out,
+    libaoint_workspace_t* ws)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute1: null argument");
+        }
+        ev->impl.compute1(i, j, out, ws->impl);
+    });
+}
+
+int libaoint_evaluator_compute1_compact(
+    const libaoint_evaluator_t* ev,
+    int i, int j,
+    double* out,
+    libaoint_workspace_t* ws)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute1_compact: null argument");
+        }
+        ev->impl.compute1_compact(i, j, out, ws->impl);
+    });
+}
+
+int libaoint_evaluator_compute2(
+    const libaoint_evaluator_t* ev,
+    int i, int j, int k, int l,
+    double* out,
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute2: null argument");
+        }
+        const bool nz = ev->impl.compute2(i, j, k, l, out, ws->impl, cutoff);
+        if (out_nonzero) *out_nonzero = nz ? 1 : 0;
+    });
+}
+
+int libaoint_evaluator_compute3c(
+    const libaoint_evaluator_t* ev,
+    int s1, int s2, int s3,
+    double* out,
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute3c: null argument");
+        }
+        const bool nz = ev->impl.compute3c(s1, s2, s3, out, ws->impl, cutoff);
+        if (out_nonzero) *out_nonzero = nz ? 1 : 0;
+    });
+}
+
+int libaoint_evaluator_compute2c(
+    const libaoint_evaluator_t* ev,
+    int p, int q,
+    double* out,
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute2c: null argument");
+        }
+        const bool nz = ev->impl.compute2c(p, q, out, ws->impl, cutoff);
+        if (out_nonzero) *out_nonzero = nz ? 1 : 0;
+    });
+}
+
+int libaoint_evaluator_compute_matrix(
+    const libaoint_evaluator_t* ev,
+    double* out,
+    libaoint_workspace_t* ws)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute_matrix: null argument");
+        }
+        ev->impl.compute_matrix(out, ws->impl);
+    });
+}
+
+int libaoint_evaluator_plan_deriv1_atoms(
+    const libaoint_evaluator_t* ev,
+    int i, int j, int k, int l,
+    uint8_t initial_axis_mask,
+    const libaoint_schwarz_t* bounds,
+    double threshold,
+    double density_factor,
+    libaoint_quartet_atom_plan_t* out_plan)
+{
+    return guard([&] {
+        if (!ev || !out_plan) {
+            throw std::invalid_argument("libaoint_evaluator_plan_deriv1_atoms: null argument");
+        }
+        const auto p = ev->impl.plan_deriv1_atoms(
+            i, j, k, l,
+            initial_axis_mask,
+            bounds ? &bounds->impl : nullptr,
+            threshold,
+            density_factor);
+        out_plan->group_count = p.group_count;
+        out_plan->skipped_group = p.skipped_group;
+        for (size_t g = 0; g < 4; ++g) {
+            out_plan->atom_of_group[g] = p.atom_of_group[g];
+            out_plan->center_mask_of_group[g] = p.center_mask_of_group[g];
+            out_plan->axis_mask_of_group[g] = p.axis_mask_of_group[g];
+        }
+        out_plan->active_axes = p.active_axes;
+    });
+}
+
+int libaoint_evaluator_compute_deriv1_atoms(
+    const libaoint_evaluator_t* ev,
+    int i, int j, int k, int l,
+    const libaoint_quartet_atom_plan_t* plan,
+    double* const* group_out,
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero)
+{
+    return guard([&] {
+        if (!ev || !plan || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute_deriv1_atoms: null argument");
+        }
+        libaoint::QuartetAtomPlan cpp_plan;
+        cpp_plan.group_count = plan->group_count;
+        cpp_plan.skipped_group = plan->skipped_group;
+        for (size_t g = 0; g < 4; ++g) {
+            cpp_plan.atom_of_group[g] = plan->atom_of_group[g];
+            cpp_plan.center_mask_of_group[g] = plan->center_mask_of_group[g];
+            cpp_plan.axis_mask_of_group[g] = plan->axis_mask_of_group[g];
+        }
+        cpp_plan.active_axes = plan->active_axes;
+        const bool nz = ev->impl.compute_deriv1_atoms(
+            i, j, k, l, cpp_plan, group_out, ws->impl, cutoff);
+        if (out_nonzero) *out_nonzero = nz ? 1 : 0;
+    });
+}
+
+int libaoint_evaluator_compute_deriv1_masked(
+    const libaoint_evaluator_t* ev,
+    int i, int j, int k, int l,
+    unsigned eval_center_mask,
+    double* const slot_out[12],
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero)
+{
+    return guard([&] {
+        if (!ev || !slot_out || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute_deriv1_masked: null argument");
+        }
+        std::array<double*, 12> ptrs{};
+        for (size_t idx = 0; idx < 12; ++idx) ptrs[idx] = slot_out[idx];
+        const bool nz = ev->impl.compute_deriv1_masked(
+            i, j, k, l, eval_center_mask, ptrs, ws->impl, cutoff);
+        if (out_nonzero) *out_nonzero = nz ? 1 : 0;
+    });
+}
+
+int libaoint_evaluator_compute_deriv2_masked(
+    const libaoint_evaluator_t* ev,
+    int i, int j, int k, int l,
+    unsigned eval_center_mask,
+    double* const slot_out[144],
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero)
+{
+    return guard([&] {
+        if (!ev || !slot_out || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute_deriv2_masked: null argument");
+        }
+        std::array<double*, 144> ptrs{};
+        for (size_t idx = 0; idx < 144; ++idx) ptrs[idx] = slot_out[idx];
+        const bool nz = ev->impl.compute_deriv2_masked(
+            i, j, k, l, eval_center_mask, ptrs, ws->impl, cutoff);
+        if (out_nonzero) *out_nonzero = nz ? 1 : 0;
     });
 }
 

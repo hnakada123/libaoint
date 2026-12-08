@@ -22,6 +22,7 @@
 #define LIBAOINT_C_API_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -87,11 +88,49 @@ typedef enum libaoint_shg_ordering {
     LIBAOINT_SHG_GAUSSIAN = 1
 } libaoint_shg_ordering_t;
 
-/* Opaque handle types (one handle per thread for concurrent compute calls) */
+/* 1st-derivative ERI quartet screening modes */
+typedef enum libaoint_deriv1_screen_mode {
+    LIBAOINT_DERIV1_SCREEN_BILINEAR = 0,
+    LIBAOINT_DERIV1_SCREEN_CLASS = 1
+} libaoint_deriv1_screen_mode_t;
+
+/* Descending Schwarz-sorted shell-pair entry (i >= j) */
+typedef struct libaoint_shell_pair_bound {
+    int i;
+    int j;
+    double norm;
+} libaoint_shell_pair_bound_t;
+
+/* Atomic-group translational-invariance & BOUND screening plan for 1st derivs */
+typedef struct libaoint_quartet_atom_plan {
+    int group_count;
+    int skipped_group;
+    int atom_of_group[4];
+    uint8_t center_mask_of_group[4];
+    uint8_t axis_mask_of_group[4];
+    uint8_t active_axes;
+} libaoint_quartet_atom_plan_t;
+
+/* Symmetry-unique quartet candidate surviving 1st-derivative Schwarz screening */
+typedef struct libaoint_deriv1_candidate {
+    int i;
+    int j;
+    int k;
+    int l;
+    uint8_t axis_mask;
+} libaoint_deriv1_candidate_t;
+
+/* Opaque handle types */
 typedef struct libaoint_shell libaoint_shell_t;
 typedef struct libaoint_engine libaoint_engine_t;
 typedef struct libaoint_grid_engine libaoint_grid_engine_t;
 typedef struct libaoint_overlap3c_engine libaoint_overlap3c_engine_t;
+typedef struct libaoint_basis libaoint_basis_t;
+typedef struct libaoint_workspace libaoint_workspace_t;
+typedef struct libaoint_evaluator libaoint_evaluator_t;
+typedef struct libaoint_schwarz libaoint_schwarz_t;
+typedef struct libaoint_deriv1_screener libaoint_deriv1_screener_t;
+typedef struct libaoint_deriv1_screener_scratch libaoint_deriv1_screener_scratch_t;
 
 /* -------------------------------------------------------------------------
  * Lifecycle, metadata, and error reporting
@@ -292,6 +331,284 @@ int libaoint_overlap3c_engine_compute(
     const libaoint_shell_t* s2,
     const libaoint_shell_t* s3,
     double* out);
+
+/* -------------------------------------------------------------------------
+ * Immutable BasisContext, per-thread Workspace, and stateless Evaluator
+ * ------------------------------------------------------------------------- */
+
+/* Build an immutable pre-validated basis context from flat C/Fortran arrays.
+ *   angular_momenta[nshells] : l >= 0
+ *   pure_flags[nshells]      : 0 = Cartesian, non-zero = solid harmonics
+ *   nprims[nshells]          : primitives per shell (> 0)
+ *   exponents                : packed exponents (sum of nprims)
+ *   coeffs                   : packed contraction coefficients (sum of nprims)
+ *   origins_xyz              : packed shell centres (3 * nshells, Bohr)
+ *   embed_norm               : non-zero absorbs primitive norm
+ *   shell2atom               : optional atom index per shell (NULL -> -1)
+ */
+libaoint_basis_t* libaoint_basis_create_flat(
+    size_t nshells,
+    const int* angular_momenta,
+    const int* pure_flags,
+    const size_t* nprims,
+    const double* exponents,
+    const double* coeffs,
+    const double* origins_xyz,
+    int embed_norm,
+    const int* shell2atom);
+
+/* Build an immutable basis context from an array of existing shell handles.
+ * `shell2atom` may be NULL.
+ */
+libaoint_basis_t* libaoint_basis_create_from_shells(
+    size_t nshells,
+    const libaoint_shell_t* const* shells,
+    const int* shell2atom);
+
+void libaoint_basis_destroy(libaoint_basis_t* basis);
+
+int libaoint_basis_nshells(const libaoint_basis_t* basis);
+size_t libaoint_basis_nbf(const libaoint_basis_t* basis);
+int libaoint_basis_natoms(const libaoint_basis_t* basis);
+int libaoint_basis_max_l(const libaoint_basis_t* basis);
+size_t libaoint_basis_max_nprim(const libaoint_basis_t* basis);
+size_t libaoint_basis_max_shell_size(const libaoint_basis_t* basis);
+size_t libaoint_basis_shell_size(const libaoint_basis_t* basis, int sh);
+size_t libaoint_basis_shell_bf_offset(const libaoint_basis_t* basis, int sh);
+int libaoint_basis_shell_atom(const libaoint_basis_t* basis, int sh);
+
+/* Per-thread scratch workspace for concurrent `libaoint_evaluator_*` calls */
+libaoint_workspace_t* libaoint_workspace_create(size_t reserve_doubles);
+void libaoint_workspace_destroy(libaoint_workspace_t* ws);
+
+/* -------------------------------------------------------------------------
+ * Cauchy-Schwarz bounds and O(N_shell^2) 1st-derivative quartet screener
+ * ------------------------------------------------------------------------- */
+
+/* Non-zero if `oper` (with default parameters) is supported by SchwarzBounds */
+int libaoint_schwarz_supports_operator(int oper);
+
+/* Build SchwarzBounds (`aux_basis` may be NULL; `max_deriv_order` in {0, 1}) */
+libaoint_schwarz_t* libaoint_schwarz_create(
+    const libaoint_basis_t* basis,
+    const libaoint_basis_t* aux_basis,
+    int oper,
+    int max_deriv_order,
+    int cart_norm);
+
+libaoint_schwarz_t* libaoint_schwarz_create_omega(
+    const libaoint_basis_t* basis,
+    const libaoint_basis_t* aux_basis,
+    int oper,
+    int max_deriv_order,
+    double omega,
+    int cart_norm);
+
+libaoint_schwarz_t* libaoint_schwarz_create_erfx(
+    const libaoint_basis_t* basis,
+    const libaoint_basis_t* aux_basis,
+    int max_deriv_order,
+    double omega,
+    double lambda,
+    double sigma,
+    int cart_norm);
+
+void libaoint_schwarz_destroy(libaoint_schwarz_t* bounds);
+
+int libaoint_schwarz_eri_bound(
+    const libaoint_schwarz_t* bounds, int i, int j, double* out_val);
+int libaoint_schwarz_quartet_bound_d0(
+    const libaoint_schwarz_t* bounds, int i, int j, int k, int l, double* out_val);
+int libaoint_schwarz_triplet_bound_d0(
+    const libaoint_schwarz_t* bounds, int p_aux, int i, int j, double* out_val);
+int libaoint_schwarz_aux_pair_bound_d0(
+    const libaoint_schwarz_t* bounds, int p_aux, int q_aux, double* out_val);
+int libaoint_schwarz_deriv1_first_bound(
+    const libaoint_schwarz_t* bounds, int a, int b, int axis, double* out_val);
+int libaoint_schwarz_deriv1_second_bound(
+    const libaoint_schwarz_t* bounds, int a, int b, int axis, double* out_val);
+int libaoint_schwarz_deriv1_slot_bound(
+    const libaoint_schwarz_t* bounds,
+    int i, int j, int k, int l, int slot, int axis, double* out_val);
+int libaoint_schwarz_classify_quartet_axes(
+    const libaoint_schwarz_t* bounds,
+    int i, int j, int k, int l, double threshold, uint8_t* out_mask);
+
+/* Queries descending Schwarz-sorted unique pairs `i >= j` above `threshold`.
+ * Pass `out_pairs = NULL` or `max_pairs = 0` to query `*out_total_count` only.
+ */
+int libaoint_schwarz_significant_pairs_d0(
+    const libaoint_schwarz_t* bounds,
+    double threshold,
+    libaoint_shell_pair_bound_t* out_pairs,
+    size_t max_pairs,
+    size_t* out_total_count);
+
+libaoint_deriv1_screener_scratch_t* libaoint_deriv1_screener_scratch_create(void);
+void libaoint_deriv1_screener_scratch_destroy(libaoint_deriv1_screener_scratch_t* scratch);
+
+libaoint_deriv1_screener_t* libaoint_deriv1_screener_create(
+    const libaoint_schwarz_t* bounds,
+    double threshold,
+    int mode,
+    double max_density_factor);
+
+void libaoint_deriv1_screener_destroy(libaoint_deriv1_screener_t* screener);
+size_t libaoint_deriv1_screener_num_bra_pairs(const libaoint_deriv1_screener_t* screener);
+
+/* Chunked O(N_shell^2)-memory iteration over surviving 1st-derivative quartets.
+ * Initialize `*inout_bra_pair_cursor = 0` before the first call; `*out_written == 0`
+ * signals completion.
+ */
+int libaoint_deriv1_screener_next_batch(
+    const libaoint_deriv1_screener_t* screener,
+    size_t* inout_bra_pair_cursor,
+    libaoint_deriv1_screener_scratch_t* scratch,
+    libaoint_deriv1_candidate_t* out_candidates,
+    size_t max_out,
+    size_t* out_written);
+
+/* -------------------------------------------------------------------------
+ * Index-based thread-safe Evaluator
+ * ------------------------------------------------------------------------- */
+
+/* Create an index-based Evaluator (`ket_basis` may be NULL to use `bra_basis`).
+ * Once configured, a `const libaoint_evaluator_t*` may be shared concurrently
+ * across any number of threads as long as each thread uses its own Workspace.
+ */
+libaoint_evaluator_t* libaoint_evaluator_create(
+    const libaoint_basis_t* bra_basis,
+    const libaoint_basis_t* ket_basis,
+    int oper,
+    int braket,
+    int deriv_order,
+    double precision);
+
+void libaoint_evaluator_destroy(libaoint_evaluator_t* ev);
+
+int libaoint_evaluator_set_precision(libaoint_evaluator_t* ev, double prec);
+int libaoint_evaluator_prescale_by(libaoint_evaluator_t* ev, double scale);
+int libaoint_evaluator_set_cartesian_norm(libaoint_evaluator_t* ev, int norm);
+int libaoint_evaluator_set_schwarz_bounds(
+    libaoint_evaluator_t* ev, const libaoint_schwarz_t* bounds);
+
+int libaoint_evaluator_set_omega(libaoint_evaluator_t* ev, double omega);
+int libaoint_evaluator_set_erfx(
+    libaoint_evaluator_t* ev, double omega, double lambda, double sigma);
+int libaoint_evaluator_set_origin(libaoint_evaluator_t* ev, const double origin[3]);
+int libaoint_evaluator_set_point_charges(
+    libaoint_evaluator_t* ev,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz);
+int libaoint_evaluator_set_gaussian_charges(
+    libaoint_evaluator_t* ev,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz,
+    const double* zetas);
+int libaoint_evaluator_set_attenuated_charges(
+    libaoint_evaluator_t* ev,
+    double omega,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz,
+    const double* zetas);
+int libaoint_evaluator_set_erfx_charges(
+    libaoint_evaluator_t* ev,
+    double omega,
+    double lambda,
+    double sigma,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz,
+    const double* zetas);
+int libaoint_evaluator_set_geminal(
+    libaoint_evaluator_t* ev,
+    size_t nterms,
+    const double* exponents,
+    const double* coeffs);
+
+int libaoint_evaluator_nshellsets(const libaoint_evaluator_t* ev, size_t* out_nsets);
+int libaoint_evaluator_ncompact_shellsets(const libaoint_evaluator_t* ev, size_t* out_nsets);
+int libaoint_evaluator_max_buffer_size(const libaoint_evaluator_t* ev, size_t* out_size);
+
+int libaoint_evaluator_compute1(
+    const libaoint_evaluator_t* ev,
+    int i, int j,
+    double* out,
+    libaoint_workspace_t* ws);
+
+int libaoint_evaluator_compute1_compact(
+    const libaoint_evaluator_t* ev,
+    int i, int j,
+    double* out,
+    libaoint_workspace_t* ws);
+
+int libaoint_evaluator_compute2(
+    const libaoint_evaluator_t* ev,
+    int i, int j, int k, int l,
+    double* out,
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero);
+
+int libaoint_evaluator_compute3c(
+    const libaoint_evaluator_t* ev,
+    int s1, int s2, int s3,
+    double* out,
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero);
+
+int libaoint_evaluator_compute2c(
+    const libaoint_evaluator_t* ev,
+    int p, int q,
+    double* out,
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero);
+
+int libaoint_evaluator_compute_matrix(
+    const libaoint_evaluator_t* ev,
+    double* out,
+    libaoint_workspace_t* ws);
+
+int libaoint_evaluator_plan_deriv1_atoms(
+    const libaoint_evaluator_t* ev,
+    int i, int j, int k, int l,
+    uint8_t initial_axis_mask,
+    const libaoint_schwarz_t* bounds,
+    double threshold,
+    double density_factor,
+    libaoint_quartet_atom_plan_t* out_plan);
+
+int libaoint_evaluator_compute_deriv1_atoms(
+    const libaoint_evaluator_t* ev,
+    int i, int j, int k, int l,
+    const libaoint_quartet_atom_plan_t* plan,
+    double* const* group_out,
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero);
+
+int libaoint_evaluator_compute_deriv1_masked(
+    const libaoint_evaluator_t* ev,
+    int i, int j, int k, int l,
+    unsigned eval_center_mask,
+    double* const slot_out[12],
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero);
+
+int libaoint_evaluator_compute_deriv2_masked(
+    const libaoint_evaluator_t* ev,
+    int i, int j, int k, int l,
+    unsigned eval_center_mask,
+    double* const slot_out[144],
+    libaoint_workspace_t* ws,
+    double cutoff,
+    int* out_nonzero);
 
 #ifdef __cplusplus
 }

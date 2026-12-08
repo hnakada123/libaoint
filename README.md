@@ -36,6 +36,7 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
 | 二電子演算子 | `Operator::coulomb`（1/r₁₂）、`erf_coulomb`・`erfc_coulomb`・`erfx_coulomb`（ω などはパラメータで指定）、Gaussian ジェミナル `cgtg`・`cgtg_x_coulomb`・`delcgtg2`、`stg`（e^{−ζr₁₂}）・`stg_x_coulomb`（湯川 e^{−ζr₁₂}/r₁₂）、`delta`（δ(r₁₂)）、`r12` |
 | 一電子演算子 | `Operator::overlap`、`kinetic`（−½∇²）、`nuclear`（点電荷または原子別ガウス核電荷のポテンシャル −Σ_c q_c/\|r − C_c\|。`make_point_charges(atoms)` や `make_gaussian_charges(atoms, zetas)` で指定）、`erf_nuclear`・`erfc_nuclear`・`erfx_nuclear`、多極子 `emultipole1`〜`emultipole3`・`sphemultipole`（原点をパラメータで指定）、`opVop`（0〜2 次微分） |
 | 拡張一電子・C ABI | 任意グリッド点静電ポテンシャル `GridPotentialEngine`（`int1e_grids` 相当、1/r・`erf`/`erfc`/`erfx`・0〜2 次微分、`<libaoint/grid_potential.h>`）、3 中心 1 電子重なり `ThreeCenterOverlapEngine`（`int3c1e` 相当、0〜2 次微分・l ≤ 7/6/5、`<libaoint/overlap_3c.h>`）、C99 互換 C ABI（`<libaoint/c_api.h>`） |
+| 添字駆動 API・Schwarz スクリーニング | 不変基底コンテキスト `BasisContext`（`<libaoint/context.h>`）、スレッド共有 `const Evaluator` + スレッド局所 `Workspace`（`<libaoint/evaluator.h>`、1 体／2c DF 行列一括 `compute_matrix`、疎点電荷 `compute1_compact`、原子単位・軸マスク微分 `plan_deriv1_atoms` / `compute_deriv1_atoms` / `compute_deriv1_masked` / `compute_deriv2_masked`）、Cauchy–Schwarz 対角上界 `SchwarzBounds` と $O(N_{\mathrm{sh}}^2)$ メモリ 1 次微分四重項スクリーナ `Deriv1Screener`（`Deriv1ScreenMode::Bilinear` + `BOUND` 密度重み・`skipped_group` 累積誤差ガード、および 14 中心クラス `Deriv1ScreenMode::Class`、`<libaoint/schwarz.h>`） |
 | ブラケット | 二電子：`xx_xx`（4 中心）、`xs_xx`・`xx_xs`（3 中心）、`xs_xs`（2 中心）。一電子：`x_x` |
 | 微分次数 | 0、1、2（原子核座標＝シェル中心での幾何微分。点電荷／ガウス核電荷を持つ `nuclear` 系・`opVop` では電荷位置の微分も返す） |
 | 最大角運動量 | 微分 0: l ≤ 6（i）、微分 1: l ≤ 5（h）、微分 2: l ≤ 4（g）。3 中心・2 中心積分のフィッティング側の殻および 3 中心 1 電子重なりはそれぞれ 1 つ上（l ≤ 7 / 6 / 5）。`opVop` は l ≤ 5 / 4 / 3 |
@@ -101,7 +102,9 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
   持たない（`LIBINT2_DERIV_ONEBODY_ORDER 0`）ため libint2 とは照合していない（有限差分、4 倍精度参照実装、および `qcint 6.2.0` と照合検証）。
 * 一般縮約シェル（`contr.size() > 1`）は不可（`BasisSet` は libint2 と同じく 1 縮約ずつに分割する）。
 * `max_nprim` による上限はなく、値は互換性のためだけに保持する。
-* 独自拡張：`GridPotentialEngine`（`<libaoint/grid_potential.h>`、任意グリッド点静電ポテンシャル d0〜d2）、
+* 独自拡張：`BasisContext` / `Workspace` / `Evaluator`（`<libaoint/context.h>`、`<libaoint/evaluator.h>`、添字駆動・呼び出し側バッファ・行列一括評価・原子単位／軸マスク微分）、
+  `SchwarzBounds` / `Deriv1Screener`（`<libaoint/schwarz.h>`、全定符号二体演算子と 4c/3c/2c DF の厳密 Cauchy–Schwarz 上界、および $O(N_{\mathrm{sh}}^2)$ メモリの `Bilinear + BOUND` / 14 クラス `Class` 1 次微分スクリーナ）、
+  `GridPotentialEngine`（`<libaoint/grid_potential.h>`、任意グリッド点静電ポテンシャル d0〜d2）、
   `ThreeCenterOverlapEngine`（`<libaoint/overlap_3c.h>`、3 中心 1 電子重なり d0〜d2）、
   C99 互換 C ABI（`<libaoint/c_api.h>`）、`GaussianCharge` / `make_gaussian_charges`、
   `Engine::omega()`・`point_charges()`・`charge_zetas()`、`BasisSet::name()`・引数なしの
@@ -272,7 +275,9 @@ target_link_libraries(legacy PRIVATE libaoint::libint2_compat)
 |---|---|
 | `test_api` | API の振る舞い（シェルセット数、例外、prescale、erf/erfc、単位シェル、一電子演算子と点電荷、g94 読み込み、マルチスレッド、対データキャッシュの安全性、独自拡張と libint2 より緩い点、スクリーニング、一般経路の核が 1/r₁₂ や δ(r₁₂) になる極限での最適化カーネルとの一致、周辺ユーティリティで libint2 と意図的に違う点等） |
 | `test_libint2_api` | libint2 API の適合テスト。libint2 の API だけで書いた 1 つのソースを互換シムに対してビルドする（ctest 名 `libint2_api`）。libint2 が見つかれば同じソースを実物に対してもビルドし（`test_libint2_api_reference`）、期待値が libint2 の振る舞いであることを確かめる。マクロ、`Operator`・`BraKet` の値、`Shell`・`ShellPair`・`BasisSet`・`Atom`、`Engine` の設定・パラメータ・例外、s 関数の閉じた式による積分値と微分の並び、球面調和変換、`Tensor`・`DerivMapGenerator` を検証 |
-| `test_c_api` | C99 互換 C ABI（`<libaoint/c_api.h>`）を `-std=c99 -Wall -Wextra -Werror` で検証 |
+| `test_c_api` | C99 互換 C ABI（`<libaoint/c_api.h>`：`Engine`、`BasisContext`、`Workspace`、`Evaluator`、`SchwarzBounds`、`Deriv1Screener` 等）を `-std=c99 -Wall -Wextra -Werror` で検証 |
+| `test_evaluator` | `BasisContext`・`Workspace`・`Evaluator` の添字駆動 1 体／4c・3c・2c DF 評価、`compute_matrix`、`compute1_compact`、原子単位・軸マスク 1 次／2 次微分、およびマルチスレッド共有 `const Evaluator` を `-std=c++17 -Wall -Wextra -Werror` で検証 |
+| `test_schwarz` | `SchwarzBounds` の折り返し対角自己積分（$E_{ij}, D^a_{ij,u}, D^b_{ij,u}, G_{i,u}$・$l=5$ を含む）と全定符号二体演算子・4c/3c/2c DF 上界、拡散関数ケース、全 15 原子配置クラス、`Deriv1Screener`（`Bilinear` / `Class`）および `BOUND` 原子群スクリーニング（`skipped_group` 累積誤差ガードを含む）の見逃しゼロ保証と 2 電子 RHF 勾配精度を検証 |
 | `test_extensions` | `opVop` d1/d2、原子別ガウス核モデル、`GridPotentialEngine`、`ThreeCenterOverlapEngine` の有限差分・並進不変性・4 倍精度照合テスト |
 | `test_rys_quadrature` | Rys 多項式の根・重みが、独立に計算した Boys 関数のモーメントを再現すること（全 N・全区間境界）。ctest 名は `rys_quadrature_moments` |
 | `test_derivatives` | 一次・二次微分と有限差分の一致、並進不変性、置換対称性、`xs_xx`↔`xx_xs`。一般経路の演算子（ジェミナル、Slater・湯川、δ、r₁₂）とフィッティング殻 l = 7 の微分、r₁₂ の積分と微分をジェミナル積分の求積と比較。一電子積分は微分のある全演算子について点電荷の位置での微分も含めた有限差分、並進不変性、bra/ket の対称性、電荷についての加法性 |
