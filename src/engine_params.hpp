@@ -60,6 +60,7 @@ engine::OneBodyOperator populate_one_body_operator(
     scalar_type omega_param,
     const std::array<scalar_type, 3>& triple_param,
     const Engine::point_charges_type& charges_param,
+    const std::vector<scalar_type>& charge_zetas_param,
     const std::array<scalar_type, 3>& origin_param,
     std::vector<engine::PointCharge>& charge_storage,
     engine::OneBodyParams& params);

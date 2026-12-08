@@ -523,23 +523,32 @@ void compute_multipole_deriv2(
 // With p = -i nabla and after one integration by parts,
 //     <a| p_i V p_j |b> = <d a / d r_i | V | d b / d r_j> = t_ij,
 // and since a Gaussian depends on r - A only, t_ij = d2 <a|V|b> / dA_i dB_j at
-// fixed charges: one shift on each shell.  The four components are
+// fixed charges: one shift on each shell.  Because the shift coefficients are
+// independent of the nuclear coordinates (A, B, C_c), geometrical derivatives
+// of order 0, 1 and 2 of t_ij are obtained by folding the corresponding
+// nuclear-attraction derivatives of the shifted shell pairs (wa, wb).
+// The four components are
 //     p.Vp = t_xx + t_yy + t_zz,   (p x Vp)_k = eps_kij t_ij.
 void compute_opvop(
+    int deriv_order,
     const md_eri::Shell& a, const md_eri::Shell& b,
     const PointCharge* charges, std::size_t ncharges, const Attenuation& pot, double* out)
 {
-    require_shiftable(a.l, 1);
-    require_shiftable(b.l, 1);
+    require_shiftable(a.l, 1 + deriv_order);
+    require_shiftable(b.l, 1 + deriv_order);
     const int na = ncart(a.l);
     const int nb = ncart(b.l);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
+    const std::size_t nderiv =
+        deriv_order == 0 ? 1u
+      : deriv_order == 1 ? (6u + 3u * ncharges)
+                         : (21u + 24u * ncharges);
 
     const ShiftTables& T = shift_tables();
     PairScratch& scr = pair_scratch();
     scr.tmp.resize(set);
     double* tmp = scr.tmp.data();
-    std::fill(out, out + 4 * set, 0.0);
+    std::fill(out, out + nderiv * 4u * set, 0.0);
 
     md_eri::Shell& wa = scr.wa;
     md_eri::Shell& wb = scr.wb;
@@ -550,25 +559,38 @@ void compute_opvop(
             if (vb == kLowered && b.l == 0) continue;
             make_derivative_shifted_shell(b, 1, shifted_l(b.l, vb), wb);
             const int nwb = ncart(wb.l);
-            scr.shifted.resize(static_cast<std::size_t>(ncart(wa.l)) * nwb);
-            md_1e::compute_nuclear_attraction_sum(wa, wb, charges, ncharges, pot,
-                                                  scr.shifted.data());
-            for (int i = 0; i < 3; ++i) {
-                const ShiftMap& map_a = T.first[a.l][i][va];
-                if (!map_a.present) continue;
-                for (int j = 0; j < 3; ++j) {
-                    const ShiftMap& map_b = T.first[b.l][j][vb];
-                    if (!map_b.present) continue;
-                    if (i == j) {
-                        fold(scr.shifted.data(), nwb, &map_a, &map_b, na, nb, out);
-                        continue;
+            const std::size_t block = static_cast<std::size_t>(ncart(wa.l)) * nwb;
+            scr.shifted.resize(nderiv * block);
+            if (deriv_order == 0) {
+                md_1e::compute_nuclear_attraction_sum(wa, wb, charges, ncharges, pot,
+                                                      scr.shifted.data());
+            } else if (deriv_order == 1) {
+                md_1e::compute_nuclear_deriv1_1pass(wa, wb, charges, ncharges, pot,
+                                                    scr.shifted.data());
+            } else {
+                md_1e::compute_nuclear_deriv2_1pass(wa, wb, charges, ncharges, pot,
+                                                    scr.shifted.data());
+            }
+            for (std::size_t d = 0; d < nderiv; ++d) {
+                const double* src_d = scr.shifted.data() + d * block;
+                double* dst_d = out + d * 4u * set;
+                for (int i = 0; i < 3; ++i) {
+                    const ShiftMap& map_a = T.first[a.l][i][va];
+                    if (!map_a.present) continue;
+                    for (int j = 0; j < 3; ++j) {
+                        const ShiftMap& map_b = T.first[b.l][j][vb];
+                        if (!map_b.present) continue;
+                        if (i == j) {
+                            fold(src_d, nwb, &map_a, &map_b, na, nb, dst_d);
+                            continue;
+                        }
+                        // (i, j, k) cyclic: + t_ij in component k; anticyclic: -
+                        const int k = 3 - i - j;
+                        const double sign = (j - i + 3) % 3 == 1 ? 1.0 : -1.0;
+                        std::fill(tmp, tmp + set, 0.0);
+                        fold(src_d, nwb, &map_a, &map_b, na, nb, tmp);
+                        add_scaled(dst_d + static_cast<std::size_t>(1 + k) * set, tmp, set, sign);
                     }
-                    // (i, j, k) cyclic: + t_ij in component k; anticyclic: -
-                    const int k = 3 - i - j;
-                    const double sign = (j - i + 3) % 3 == 1 ? 1.0 : -1.0;
-                    std::fill(tmp, tmp + set, 0.0);
-                    fold(scr.shifted.data(), nwb, &map_a, &map_b, na, nb, tmp);
-                    add_scaled(out + static_cast<std::size_t>(1 + k) * set, tmp, set, sign);
                 }
             }
         }
@@ -624,10 +646,7 @@ void compute_cartesian_pair_raw(
         return;
     }
     if (oper == OneBodyOperator::opVop) {
-        if (deriv_order != 0) {
-            throw std::invalid_argument("derivatives of the opVop integrals are not available");
-        }
-        compute_opvop(a, b, params.charges, params.ncharges, params.potential, out);
+        compute_opvop(deriv_order, a, b, params.charges, params.ncharges, params.potential, out);
         return;
     }
     switch (deriv_order) {
@@ -668,10 +687,10 @@ std::size_t one_body_pair_set_count(
     int deriv_order,
     const OneBodyParams& params)
 {
-    if (oper == OneBodyOperator::opVop && deriv_order != 0) {
-        throw std::invalid_argument("derivatives of the opVop integrals are not available");
-    }
-    const std::size_t nc = oper == OneBodyOperator::nuclear ? params.ncharges : 0;
+    const std::size_t nc =
+        (oper == OneBodyOperator::nuclear || oper == OneBodyOperator::opVop)
+            ? params.ncharges
+            : 0;
     const std::size_t n = one_body_pair_component_count(oper, params);
     constexpr std::size_t kMaxSz = std::numeric_limits<std::size_t>::max();
     std::size_t factor = 1;
@@ -773,6 +792,66 @@ void compute_one_body_pair(
         transform_uniform_cart_pair_to_modes(
             a.l, b.l, params.axis_modes[0], params.axis_modes[1], params.prescale,
             scr.cart.data() + t * cart_size, out + t * out_size);
+    }
+}
+
+std::size_t grid_potential_deriv_set_count(int deriv_order)
+{
+    switch (deriv_order) {
+    case 0: return 1;
+    case 1: return 9;
+    case 2: return 45;
+    default:
+        throw std::invalid_argument("grid potential derivative order must be 0, 1 or 2");
+    }
+}
+
+void compute_grid_potential_pair(
+    int deriv_order,
+    const md_eri::Shell& a,
+    const md_eri::Shell& b,
+    const std::array<double, 3>* grids,
+    std::size_t ngrids,
+    const GridPotentialParams& params,
+    double* out)
+{
+    const std::size_t nsets = grid_potential_deriv_set_count(deriv_order);
+    require_shiftable(a.l, deriv_order);
+    require_shiftable(b.l, deriv_order);
+    if (ngrids == 0) return;
+
+    const bool direct_out =
+        params.axis_modes[0] == ShellAxisMode::uniform_cartesian &&
+        params.axis_modes[1] == ShellAxisMode::uniform_cartesian &&
+        params.prescale == 1.0;
+
+    if (direct_out) {
+        md_1e::compute_grid_potential(a, b, deriv_order, grids, ngrids, params.potential, out);
+        return;
+    }
+
+    const std::size_t cart_size =
+        static_cast<std::size_t>(ncart(a.l)) * static_cast<std::size_t>(ncart(b.l));
+    const std::size_t out_size =
+        static_cast<std::size_t>(axis_output_dim(a.l, params.axis_modes[0])) *
+        static_cast<std::size_t>(axis_output_dim(b.l, params.axis_modes[1]));
+
+    PairScratch& scr = pair_scratch();
+    constexpr std::size_t kChunk = 64;
+    for (std::size_t g0 = 0; g0 < ngrids; g0 += kChunk) {
+        const std::size_t chunk_n = std::min(kChunk, ngrids - g0);
+        scr.cart.resize(nsets * chunk_n * cart_size);
+        md_1e::compute_grid_potential(
+            a, b, deriv_order, grids + g0, chunk_n, params.potential, scr.cart.data());
+        for (std::size_t d = 0; d < nsets; ++d) {
+            for (std::size_t g = 0; g < chunk_n; ++g) {
+                const double* src = scr.cart.data() + (d * chunk_n + g) * cart_size;
+                double* dst = out + (d * ngrids + g0 + g) * out_size;
+                transform_uniform_cart_pair_to_modes(
+                    a.l, b.l, params.axis_modes[0], params.axis_modes[1], params.prescale,
+                    src, dst);
+            }
+        }
     }
 }
 

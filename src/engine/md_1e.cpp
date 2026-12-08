@@ -101,6 +101,10 @@ void validate_charges(const PointCharge* charges, std::size_t ncharges)
             !std::isfinite(charges[i].center[1]) || !std::isfinite(charges[i].center[2])) {
             throw std::invalid_argument("md_1e: point charges and coordinates must be finite");
         }
+        if (std::isnan(charges[i].zeta) || charges[i].zeta < 0.0) {
+            throw std::invalid_argument(
+                "md_1e: Gaussian nuclear exponent zeta must be non-negative (0 or +inf for point charge)");
+        }
     }
 }
 
@@ -394,14 +398,27 @@ const Simd* compute_r_integrals(
     const HermiteTables& H = hermite_tables();
 
     // theta^2 = 1 / (1 + zeta / omega^2): 0 for omega = 0, 1 for omega = inf
-    const double theta2 =
-        v.erf != 0.0 && v.omega != 0.0 ? 1.0 / (1.0 + zeta / (v.omega * v.omega)) : 0.0;
-    const bool with_erf = theta2 > 0.0;
+    const bool has_global_erf = (v.erf != 0.0 && v.omega != 0.0);
+    const double inv_omega2 = has_global_erf ? (1.0 / (v.omega * v.omega)) : 0.0;
+    const double theta2 = has_global_erf ? 1.0 / (1.0 + zeta * inv_omega2) : 0.0;
+    const bool with_erf = has_global_erf && (theta2 > 0.0);
     const bool with_full = v.full != 0.0;
+
+    bool any_gauss = false;
+    for (int lane = 0; lane < nvalid; ++lane) {
+        if (charges[lane].zeta > 0.0 && std::isfinite(charges[lane].zeta)) {
+            any_gauss = true;
+            break;
+        }
+    }
 
     alignas(32) double pc[3][kSimdW];
     alignas(32) double T_arr[kSimdW];
     alignas(32) double mq_arr[kSimdW];
+    alignas(32) double tf2_arr[kSimdW];
+    alignas(32) double stf_arr[kSimdW];
+    alignas(32) double te2_arr[kSimdW];
+    alignas(32) double ste_arr[kSimdW];
     // Unused lanes (lane >= nvalid) mirror charges[0] with mq = 0, so the
     // 4-lane SIMD Boys path is valid for partial batches as well.
     bool simd_boys_ok = true;
@@ -416,11 +433,35 @@ const Simd* compute_r_integrals(
         const double T = zeta * (x * x + y * y + z * z);
         T_arr[lane] = T;
         mq_arr[lane] = lane < nvalid ? -c.charge : 0.0;
-        if (lane < nvalid) {
-            if (with_full && T >= kBoysTMax && T < kBoysExactMidRangeTMax) simd_boys_ok = false;
-            if (with_erf) {
-                const double Te = theta2 * T;
-                if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) simd_boys_ok = false;
+
+        if (!any_gauss) {
+            if (lane < nvalid) {
+                if (with_full && T >= kBoysTMax && T < kBoysExactMidRangeTMax) {
+                    simd_boys_ok = false;
+                }
+                if (with_erf) {
+                    const double Te = theta2 * T;
+                    if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) simd_boys_ok = false;
+                }
+            }
+        } else {
+            const bool is_g = (c.zeta > 0.0 && std::isfinite(c.zeta));
+            const double inv_zc = is_g ? (1.0 / c.zeta) : 0.0;
+            const double tf2 = is_g ? 1.0 / (1.0 + zeta * inv_zc) : 1.0;
+            const double te2 = with_erf ? 1.0 / (1.0 + zeta * (inv_zc + inv_omega2)) : 0.0;
+            tf2_arr[lane] = tf2;
+            stf_arr[lane] = is_g ? std::sqrt(tf2) : 1.0;
+            te2_arr[lane] = te2;
+            ste_arr[lane] = with_erf ? std::sqrt(te2) : 0.0;
+            if (lane < nvalid) {
+                if (with_full) {
+                    const double Tf = tf2 * T;
+                    if (Tf >= kBoysTMax && Tf < kBoysExactMidRangeTMax) simd_boys_ok = false;
+                }
+                if (with_erf) {
+                    const double Te = te2 * T;
+                    if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) simd_boys_ok = false;
+                }
             }
         }
     }
@@ -433,22 +474,47 @@ const Simd* compute_r_integrals(
         const Simd mqv = load_simd(mq_arr);
         for (int m = 0; m <= L; ++m) r000_v[m] = Simd(0.0);
         Simd Fv[kBoysMaxM + 1];
-        if (with_full) {
-            boys_func_vec4(Tv, L, Fv);
-            Simd factor = mqv * v.full;
-            const double neg2z = -2.0 * zeta;
-            for (int m = 0; m <= L; ++m) {
-                r000_v[m] += factor * Fv[m];
-                factor *= neg2z;
+        if (!any_gauss) {
+            if (with_full) {
+                boys_func_vec4(Tv, L, Fv);
+                Simd factor = mqv * v.full;
+                const double neg2z = -2.0 * zeta;
+                for (int m = 0; m <= L; ++m) {
+                    r000_v[m] += factor * Fv[m];
+                    factor *= neg2z;
+                }
             }
-        }
-        if (with_erf) {
-            boys_func_vec4(theta2 * Tv, L, Fv);
-            Simd factor = mqv * (v.erf * std::sqrt(theta2));
-            const double neg2z = -2.0 * zeta * theta2;
-            for (int m = 0; m <= L; ++m) {
-                r000_v[m] += factor * Fv[m];
-                factor *= neg2z;
+            if (with_erf) {
+                boys_func_vec4(theta2 * Tv, L, Fv);
+                Simd factor = mqv * (v.erf * std::sqrt(theta2));
+                const double neg2z = -2.0 * zeta * theta2;
+                for (int m = 0; m <= L; ++m) {
+                    r000_v[m] += factor * Fv[m];
+                    factor *= neg2z;
+                }
+            }
+        } else {
+            if (with_full) {
+                const Simd tf2v = load_simd(tf2_arr);
+                const Simd stfv = load_simd(stf_arr);
+                boys_func_vec4(tf2v * Tv, L, Fv);
+                Simd factor = mqv * (Simd(v.full) * stfv);
+                const Simd neg2zv = Simd(-2.0 * zeta) * tf2v;
+                for (int m = 0; m <= L; ++m) {
+                    r000_v[m] += factor * Fv[m];
+                    factor = factor * neg2zv;
+                }
+            }
+            if (with_erf) {
+                const Simd te2v = load_simd(te2_arr);
+                const Simd stev = load_simd(ste_arr);
+                boys_func_vec4(te2v * Tv, L, Fv);
+                Simd factor = mqv * (Simd(v.erf) * stev);
+                const Simd neg2zv = Simd(-2.0 * zeta) * te2v;
+                for (int m = 0; m <= L; ++m) {
+                    r000_v[m] += factor * Fv[m];
+                    factor = factor * neg2zv;
+                }
             }
         }
     } else {
@@ -459,20 +525,24 @@ const Simd* compute_r_integrals(
         for (int lane = 0; lane < nvalid; ++lane) {
             const double T = T_arr[lane];
             const double minus_q = mq_arr[lane];
+            const double tf2 = any_gauss ? tf2_arr[lane] : 1.0;
+            const double stf = any_gauss ? stf_arr[lane] : 1.0;
+            const double te2 = any_gauss ? te2_arr[lane] : theta2;
+            const double ste = any_gauss ? ste_arr[lane] : (with_erf ? std::sqrt(theta2) : 0.0);
             double boys[kMaxLTotal + 1];
             if (with_full) {
-                boys_func_exact_scalar(T, L, boys);
-                double factor = minus_q * v.full;
-                const double neg2z = -2.0 * zeta;
+                boys_func_exact_scalar(tf2 * T, L, boys);
+                double factor = minus_q * v.full * stf;
+                const double neg2z = -2.0 * zeta * tf2;
                 for (int m = 0; m <= L; ++m) {
                     r000[m][lane] += factor * boys[m];
                     factor *= neg2z;
                 }
             }
             if (with_erf) {
-                boys_func_exact_scalar(theta2 * T, L, boys);
-                double factor = minus_q * v.erf * std::sqrt(theta2);
-                const double neg2z = -2.0 * zeta * theta2;
+                boys_func_exact_scalar(te2 * T, L, boys);
+                double factor = minus_q * v.erf * ste;
+                const double neg2z = -2.0 * zeta * te2;
                 for (int m = 0; m <= L; ++m) {
                     r000[m][lane] += factor * boys[m];
                     factor *= neg2z;
@@ -1248,6 +1318,306 @@ void compute_nuclear_deriv2_1pass(
             for (std::size_t c = 0; c < ncharges; ++c) {
                 const double* yc = charge_set(c, 9 * Y + 3 * i + j);
                 for (std::size_t k = 0; k < set; ++k) h_yy[k] -= yc[k];
+            }
+        }
+    }
+}
+
+void compute_grid_potential(
+    const Shell& a,
+    const Shell& b,
+    int deriv_order,
+    const std::array<double, 3>* grids,
+    std::size_t ngrids,
+    const Attenuation& v,
+    double* out)
+{
+    validate_shell(a);
+    validate_shell(b);
+    if (deriv_order < 0 || deriv_order > 2) {
+        throw std::invalid_argument("md_1e: grid potential deriv_order must be 0, 1 or 2");
+    }
+    if (a.l + b.l + deriv_order > kMaxLTotal ||
+        std::min(a.l, b.l) + deriv_order > kMaxAngularMomentum) {
+        throw std::length_error(
+            "md_1e: grid potential derivative exceeds supported angular momentum");
+    }
+    if (ngrids > 0 && grids == nullptr) {
+        throw std::invalid_argument("md_1e: grids pointer must not be null when ngrids > 0");
+    }
+    for (std::size_t g = 0; g < ngrids; ++g) {
+        if (!std::isfinite(grids[g][0]) || !std::isfinite(grids[g][1]) ||
+            !std::isfinite(grids[g][2])) {
+            throw std::invalid_argument("md_1e: grid coordinates must be finite");
+        }
+    }
+    if (ngrids == 0) return;
+
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
+    const std::size_t set = static_cast<std::size_t>(na) * nb;
+    const std::size_t nsets = deriv_order == 0 ? 1u : (deriv_order == 1 ? 9u : 45u);
+    const auto& comps_a = md_eri::cartesian_components(a.l);
+    const auto& comps_b = md_eri::cartesian_components(b.l);
+    const HermiteTables& H = hermite_tables();
+    Scratch& scr = scratch();
+
+    auto grid_slot = [&](std::size_t d, std::size_t g) -> double* {
+        return out + (d * ngrids + g) * set;
+    };
+    auto hess_slot = [&](int P, int Q, std::size_t g) -> double* {
+        const int p = std::min(P, Q);
+        const int q = std::max(P, Q);
+        return grid_slot(static_cast<std::size_t>(tri_index(9, p, q)), g);
+    };
+
+    const int X = (a.l <= b.l) ? 0 : 1;
+    const int Y = 1 - X;
+    const int imax = a.l + (X == 0 ? deriv_order : 0);
+    const int jmax = b.l + (X == 1 ? deriv_order : 0);
+    const int L_ext = a.l + b.l + deriv_order;
+    const int stride_j = L_ext + 1;
+    const int stride_i = (jmax + 1) * stride_j;
+
+    constexpr std::size_t kGridChunk = 64;
+    for (std::size_t g_chunk = 0; g_chunk < ngrids; g_chunk += kGridChunk) {
+        const std::size_t chunk_n = std::min(kGridChunk, ngrids - g_chunk);
+        for (std::size_t d = 0; d < nsets; ++d) {
+            std::fill_n(grid_slot(d, g_chunk), chunk_n * set, 0.0);
+        }
+
+        for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
+            const double alpha_X = (X == 0) ? pair.alpha : pair.beta;
+            for (int ax = 0; ax < 3; ++ax) {
+                const auto axs = static_cast<std::size_t>(ax);
+                compute_e_coefficients(imax, jmax, pair.sigma, pair.pa[axs], pair.pb[axs],
+                                       scr.e[axs].data());
+                if (deriv_order >= 1) {
+                    build_1d_shell_deriv_e(
+                        a.l, b.l, X, deriv_order, alpha_X, stride_i, stride_j,
+                        scr.e[axs].data(), scr.de1[axs].data(),
+                        deriv_order >= 2 ? scr.de2[axs].data() : nullptr);
+                }
+            }
+
+            const double prefactor = (2.0 * kPi / pair.zeta) * pair.scale;
+            const double neg_pref = -prefactor;
+            const double* const e_ax[3] = {scr.e[0].data(), scr.e[1].data(), scr.e[2].data()};
+            const double* const de1_ax[3] = {scr.de1[0].data(), scr.de1[1].data(), scr.de1[2].data()};
+            const double* const de2_ax[3] = {scr.de2[0].data(), scr.de2[1].data(), scr.de2[2].data()};
+
+            for (std::size_t g0 = 0; g0 < chunk_n; g0 += kSimdW) {
+                const int nvalid =
+                    static_cast<int>(std::min<std::size_t>(kSimdW, chunk_n - g0));
+                PointCharge batch[kSimdW];
+                for (int lane = 0; lane < nvalid; ++lane) {
+                    // charge = -1.0 -> -charge = +1.0 for positive <a| v(|r - R_g|) |b>
+                    batch[lane] = {-1.0, grids[g_chunk + g0 + static_cast<std::size_t>(lane)], 0.0};
+                }
+                const Simd* R = compute_r_integrals(
+                    L_ext, pair.zeta, pair.center, batch, nvalid, v, scr);
+
+                if (deriv_order == 0) {
+                    for (int ia = 0; ia < na; ++ia) {
+                        const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+                        for (int ib = 0; ib < nb; ++ib) {
+                            const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+                            const Simd val = contract_hermite<Simd>(
+                                e_ax[0] + ca.lx * stride_i + cb.lx * stride_j, ca.lx + cb.lx,
+                                e_ax[1] + ca.ly * stride_i + cb.ly * stride_j, ca.ly + cb.ly,
+                                e_ax[2] + ca.lz * stride_i + cb.lz * stride_j, ca.lz + cb.lz,
+                                R, H);
+                            alignas(32) double lanes[kSimdW];
+                            val.store(lanes);
+                            const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+                            for (int lane = 0; lane < nvalid; ++lane) {
+                                grid_slot(0, g_chunk + g0 + static_cast<std::size_t>(lane))[elem] +=
+                                    prefactor * lanes[lane];
+                            }
+                        }
+                    }
+                } else if (deriv_order == 1) {
+                    for (int ia = 0; ia < na; ++ia) {
+                        const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+                        for (int ib = 0; ib < nb; ++ib) {
+                            const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+                            const int ox = ca.lx * stride_i + cb.lx * stride_j;
+                            const int oy = ca.ly * stride_i + cb.ly * stride_j;
+                            const int oz = ca.lz * stride_i + cb.lz * stride_j;
+                            const int tx = ca.lx + cb.lx, ty = ca.ly + cb.ly, tz = ca.lz + cb.lz;
+                            const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+
+                            // d/dG_0..2
+                            Simd dg3[3];
+                            contract_hermite_3shift(
+                                e_ax[0] + ox, tx, e_ax[1] + oy, ty, e_ax[2] + oz, tz, R, H, dg3);
+                            // d/dX_0..2
+                            Simd dx3[3];
+                            dx3[0] = contract_hermite<Simd>(
+                                de1_ax[0] + ox, tx + 1, e_ax[1] + oy, ty, e_ax[2] + oz, tz, R, H);
+                            dx3[1] = contract_hermite<Simd>(
+                                e_ax[0] + ox, tx, de1_ax[1] + oy, ty + 1, e_ax[2] + oz, tz, R, H);
+                            dx3[2] = contract_hermite<Simd>(
+                                e_ax[0] + ox, tx, e_ax[1] + oy, ty, de1_ax[2] + oz, tz + 1, R, H);
+
+                            for (int ax = 0; ax < 3; ++ax) {
+                                alignas(32) double gl[kSimdW], xl[kSimdW];
+                                dg3[ax].store(gl);
+                                dx3[ax].store(xl);
+                                for (int lane = 0; lane < nvalid; ++lane) {
+                                    const std::size_t gg =
+                                        g_chunk + g0 + static_cast<std::size_t>(lane);
+                                    grid_slot(static_cast<std::size_t>(6 + ax), gg)[elem] +=
+                                        neg_pref * gl[lane];
+                                    grid_slot(static_cast<std::size_t>(3 * X + ax), gg)[elem] +=
+                                        prefactor * xl[lane];
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // deriv_order == 2: GG (6), XG (9), XX (6) per grid in SIMD
+                    for (int ia = 0; ia < na; ++ia) {
+                        const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+                        for (int ib = 0; ib < nb; ++ib) {
+                            const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+                            const int off[3] = {
+                                ca.lx * stride_i + cb.lx * stride_j,
+                                ca.ly * stride_i + cb.ly * stride_j,
+                                ca.lz * stride_i + cb.lz * stride_j,
+                            };
+                            const int tmax[3] = {ca.lx + cb.lx, ca.ly + cb.ly, ca.lz + cb.lz};
+                            const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+
+                            // GG(i, j), i <= j
+                            Simd gg6[6];
+                            contract_hermite_6shift(
+                                e_ax[0] + off[0], tmax[0],
+                                e_ax[1] + off[1], tmax[1],
+                                e_ax[2] + off[2], tmax[2],
+                                R, H, gg6);
+                            int uv = 0;
+                            for (int i = 0; i < 3; ++i) {
+                                for (int j = i; j < 3; ++j, ++uv) {
+                                    alignas(32) double lanes[kSimdW];
+                                    gg6[uv].store(lanes);
+                                    for (int lane = 0; lane < nvalid; ++lane) {
+                                        const std::size_t gg =
+                                            g_chunk + g0 + static_cast<std::size_t>(lane);
+                                        hess_slot(6 + i, 6 + j, gg)[elem] +=
+                                            prefactor * lanes[lane];
+                                    }
+                                }
+                            }
+
+                            // XG(i, j)
+                            for (int i = 0; i < 3; ++i) {
+                                Simd xg3[3];
+                                contract_hermite_3shift(
+                                    (i == 0 ? de1_ax[0] : e_ax[0]) + off[0],
+                                    tmax[0] + (i == 0 ? 1 : 0),
+                                    (i == 1 ? de1_ax[1] : e_ax[1]) + off[1],
+                                    tmax[1] + (i == 1 ? 1 : 0),
+                                    (i == 2 ? de1_ax[2] : e_ax[2]) + off[2],
+                                    tmax[2] + (i == 2 ? 1 : 0),
+                                    R, H, xg3);
+                                for (int j = 0; j < 3; ++j) {
+                                    alignas(32) double lanes[kSimdW];
+                                    xg3[j].store(lanes);
+                                    for (int lane = 0; lane < nvalid; ++lane) {
+                                        const std::size_t gg =
+                                            g_chunk + g0 + static_cast<std::size_t>(lane);
+                                        hess_slot(3 * X + i, 6 + j, gg)[elem] +=
+                                            neg_pref * lanes[lane];
+                                    }
+                                }
+                            }
+
+                            // XX(i, j), i <= j
+                            for (int i = 0; i < 3; ++i) {
+                                for (int j = i; j < 3; ++j) {
+                                    const double* ex_use = e_ax[0] + off[0];
+                                    const double* ey_use = e_ax[1] + off[1];
+                                    const double* ez_use = e_ax[2] + off[2];
+                                    int tx = tmax[0], ty = tmax[1], tz = tmax[2];
+                                    if (i == j) {
+                                        if (i == 0) { ex_use = de2_ax[0] + off[0]; tx += 2; }
+                                        if (i == 1) { ey_use = de2_ax[1] + off[1]; ty += 2; }
+                                        if (i == 2) { ez_use = de2_ax[2] + off[2]; tz += 2; }
+                                    } else {
+                                        if (i == 0 || j == 0) { ex_use = de1_ax[0] + off[0]; tx += 1; }
+                                        if (i == 1 || j == 1) { ey_use = de1_ax[1] + off[1]; ty += 1; }
+                                        if (i == 2 || j == 2) { ez_use = de1_ax[2] + off[2]; tz += 1; }
+                                    }
+                                    const Simd xxv = contract_hermite<Simd>(
+                                        ex_use, tx, ey_use, ty, ez_use, tz, R, H);
+                                    alignas(32) double lanes[kSimdW];
+                                    xxv.store(lanes);
+                                    for (int lane = 0; lane < nvalid; ++lane) {
+                                        const std::size_t gg =
+                                            g_chunk + g0 + static_cast<std::size_t>(lane);
+                                        hess_slot(3 * X + i, 3 * X + j, gg)[elem] +=
+                                            prefactor * lanes[lane];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // Component normalization and translational invariance for this chunk
+        for (std::size_t g0 = 0; g0 < chunk_n; ++g0) {
+            const std::size_t g = g_chunk + g0;
+            if (deriv_order == 0) {
+                apply_component_normalization(a.l, b.l, grid_slot(0, g));
+            } else if (deriv_order == 1) {
+                for (int ax = 0; ax < 3; ++ax) {
+                    apply_component_normalization(a.l, b.l, grid_slot(static_cast<std::size_t>(3 * X + ax), g));
+                    apply_component_normalization(a.l, b.l, grid_slot(static_cast<std::size_t>(6 + ax), g));
+                    const double* dx = grid_slot(static_cast<std::size_t>(3 * X + ax), g);
+                    const double* dg = grid_slot(static_cast<std::size_t>(6 + ax), g);
+                    double* dy = grid_slot(static_cast<std::size_t>(3 * Y + ax), g);
+                    for (std::size_t k = 0; k < set; ++k) dy[k] = -(dx[k] + dg[k]);
+                }
+            } else {
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = i; j < 3; ++j) {
+                        apply_component_normalization(a.l, b.l, hess_slot(6 + i, 6 + j, g));
+                        apply_component_normalization(a.l, b.l, hess_slot(3 * X + i, 3 * X + j, g));
+                    }
+                    for (int j = 0; j < 3; ++j) {
+                        apply_component_normalization(a.l, b.l, hess_slot(3 * X + i, 6 + j, g));
+                    }
+                }
+                // YG(i, j) = -XG(i, j) - GG(min, max)
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j < 3; ++j) {
+                        const double* xg = hess_slot(3 * X + i, 6 + j, g);
+                        const double* gg = hess_slot(6 + i, 6 + j, g);
+                        double* yg = hess_slot(3 * Y + i, 6 + j, g);
+                        for (std::size_t k = 0; k < set; ++k) yg[k] = -xg[k] - gg[k];
+                    }
+                }
+                // XY(i, j) = -XX(i, j) - XG(i, j)
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j < 3; ++j) {
+                        const double* xx = hess_slot(3 * X + i, 3 * X + j, g);
+                        const double* xg = hess_slot(3 * X + i, 6 + j, g);
+                        double* xy = hess_slot(3 * X + i, 3 * Y + j, g);
+                        for (std::size_t k = 0; k < set; ++k) xy[k] = -xx[k] - xg[k];
+                    }
+                }
+                // YY(i, j) = -XY(j, i) - YG(i, j)
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = i; j < 3; ++j) {
+                        const double* xy_ji = hess_slot(3 * X + j, 3 * Y + i, g);
+                        const double* yg = hess_slot(3 * Y + i, 6 + j, g);
+                        double* yy = hess_slot(3 * Y + i, 3 * Y + j, g);
+                        for (std::size_t k = 0; k < set; ++k) yy[k] = -xy_ji[k] - yg[k];
+                    }
+                }
             }
         }
     }

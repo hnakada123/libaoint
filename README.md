@@ -34,10 +34,11 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
 | 項目 | 対応 |
 |---|---|
 | 二電子演算子 | `Operator::coulomb`（1/r₁₂）、`erf_coulomb`・`erfc_coulomb`・`erfx_coulomb`（ω などはパラメータで指定）、Gaussian ジェミナル `cgtg`・`cgtg_x_coulomb`・`delcgtg2`、`stg`（e^{−ζr₁₂}）・`stg_x_coulomb`（湯川 e^{−ζr₁₂}/r₁₂）、`delta`（δ(r₁₂)）、`r12` |
-| 一電子演算子 | `Operator::overlap`、`kinetic`（−½∇²）、`nuclear`（点電荷のポテンシャル −Σ_c q_c/\|r − C_c\|。電荷は `set_params(make_point_charges(atoms))` などで指定）、`erf_nuclear`・`erfc_nuclear`・`erfx_nuclear`、多極子 `emultipole1`〜`emultipole3`・`sphemultipole`（原点をパラメータで指定）、`opVop` |
+| 一電子演算子 | `Operator::overlap`、`kinetic`（−½∇²）、`nuclear`（点電荷または原子別ガウス核電荷のポテンシャル −Σ_c q_c/\|r − C_c\|。`make_point_charges(atoms)` や `make_gaussian_charges(atoms, zetas)` で指定）、`erf_nuclear`・`erfc_nuclear`・`erfx_nuclear`、多極子 `emultipole1`〜`emultipole3`・`sphemultipole`（原点をパラメータで指定）、`opVop`（0〜2 次微分） |
+| 拡張一電子・C ABI | 任意グリッド点静電ポテンシャル `GridPotentialEngine`（`int1e_grids` 相当、1/r・`erf`/`erfc`/`erfx`・0〜2 次微分、`<libaoint/grid_potential.h>`）、3 中心 1 電子重なり `ThreeCenterOverlapEngine`（`int3c1e` 相当、0〜2 次微分・l ≤ 7/6/5、`<libaoint/overlap_3c.h>`）、C99 互換 C ABI（`<libaoint/c_api.h>`） |
 | ブラケット | 二電子：`xx_xx`（4 中心）、`xs_xx`・`xx_xs`（3 中心）、`xs_xs`（2 中心）。一電子：`x_x` |
-| 微分次数 | 0、1、2（原子核座標＝シェル中心での幾何微分。点電荷を持つ演算子では点電荷の位置での微分も返す）。`opVop` は 0 のみ |
-| 最大角運動量 | 微分 0: l ≤ 6（i）、微分 1: l ≤ 5（h）、微分 2: l ≤ 4（g）。3 中心・2 中心積分のフィッティング側の殻はそれぞれ 1 つ上（l ≤ 7 / 6 / 5）。`opVop` は l ≤ 5 |
+| 微分次数 | 0、1、2（原子核座標＝シェル中心での幾何微分。点電荷／ガウス核電荷を持つ `nuclear` 系・`opVop` では電荷位置の微分も返す） |
+| 最大角運動量 | 微分 0: l ≤ 6（i）、微分 1: l ≤ 5（h）、微分 2: l ≤ 4（g）。3 中心・2 中心積分のフィッティング側の殻および 3 中心 1 電子重なりはそれぞれ 1 つ上（l ≤ 7 / 6 / 5）。`opVop` は l ≤ 5 / 4 / 3 |
 | 基底関数 | Cartesian / 実球面調和関数（シェルごとに `pure` を指定）。球面調和関数の並びは standard と Gaussian、Cartesian の規格化は standard と uniform |
 | 周辺ユーティリティ | libint2 と同じヘッダ・同じインターフェースで：DIIS（`diis.h`）、SOAD 初期推定と Fock 行列（`soad_fock.h`）、密度フィッティング基底の自動生成（`dfbs_generator.h`）、Molden 出力（`lcao/molden.h`）、ピボット付き Cholesky、微分添字の対応表（`deriv_map.h`、`tensor.h`）、STO-3G の占有数、二体核のコア積分評価器（`TennoGmEval`、`GaussianGmEval`、`GenericGmEval`、`stg_ng_fit`）。行列を扱うものは Eigen が必要（libint2 と同じ） |
 
@@ -93,18 +94,21 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
   その場で、`set_params` の後では次の `compute` で）。libint2 より緩い点が 3 つある：数値はどの算術型でも
   ω として受け付ける、`set(Operator)` は枠の中身（点電荷を含む）を消さない、パラメータを取らない演算子の
   コンストラクタに渡したパラメータは無視する。
-* 点電荷を持つ演算子の二次微分のうち、異なる 2 つの点電荷の座標についてのシェルセットは恒等的に 0 で、
+* 点電荷を持つ演算子（`nuclear` 系・`opVop`）の二次微分のうち、異なる 2 つの電荷の座標についてのシェルセットは恒等的に 0 で、
   そのポインタはすべて共通の 1 つのゼロ配列を指す。
-* `opVop` の幾何微分は未実装（`deriv_order > 0` は `std::invalid_argument`）。
+* `opVop` の 1 次・2 次幾何微分も対応（最大角運動量は 0/1/2 次で l ≤ 5 / 4 / 3）。
+* 原子別の有限ガウス核電荷モデル（`GaussianCharge` / `make_gaussian_charges` / `gaussian_nuclear_exponent_from_rms_radius`）を `nuclear` 系・`opVop`（0〜2 次微分）で利用可能。
 * 一電子積分の微分と、成分が複数ある演算子の微分の並びは、手元の libint2 2.13.1 が一電子積分の微分を
-  持たない（`LIBINT2_DERIV_ONEBODY_ORDER 0`）ため libint2 とは照合していない（有限差分と 4 倍精度の
-  参照実装で検証）。
+  持たない（`LIBINT2_DERIV_ONEBODY_ORDER 0`）ため libint2 とは照合していない（有限差分、4 倍精度参照実装、および `qcint 6.2.0` と照合検証）。
 * 一般縮約シェル（`contr.size() > 1`）は不可（`BasisSet` は libint2 と同じく 1 縮約ずつに分割する）。
 * `max_nprim` による上限はなく、値は互換性のためだけに保持する。
 * 独自拡張：`Engine::set_rys_mode(libaoint::RysMode::hrr)` — Rys で計算する四重項
   （g 以上と、PH+MD カーネルのない f）をすべて汎用 Rys+HRR で計算する（照合・切り分け用）。
   既定（`RysMode::automatic`）は型ごとに経路を選ぶ振り分けで、高角運動量ではこちらの方が精度が良い。
-* そのほかの独自拡張：`Engine::omega()`・`point_charges()`、`BasisSet::name()`・引数なしの
+* そのほかの独自拡張：`GridPotentialEngine`（`<libaoint/grid_potential.h>`、任意グリッド点静電ポテンシャル d0〜d2）、
+  `ThreeCenterOverlapEngine`（`<libaoint/overlap_3c.h>`、3 中心 1 電子重なり d0〜d2）、
+  C99 互換 C ABI（`<libaoint/c_api.h>`）、`GaussianCharge` / `make_gaussian_charges`、
+  `Engine::omega()`・`point_charges()`・`charge_zetas()`、`BasisSet::name()`・引数なしの
   `shell2atom()`・`atom2shell()`・`data_path()`、環境変数 `LIBAOINT_DATA_PATH`、g94 で係数が 2 列ある
   `L` 殻を SP 殻として読むこと（1 列なら Gaussian の規約どおり l = 9）、基底名の `*` をファイル名では
   `s` と書けること。

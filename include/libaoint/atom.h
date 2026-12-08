@@ -4,8 +4,11 @@
 
 #pragma once
 
+#include "libaoint/braket.h"
+
 #include <array>
 #include <iosfwd>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -88,6 +91,38 @@ inline std::vector<std::pair<double, std::array<double, 3>>> make_point_charges(
                              std::array<double, 3>{{atom.x, atom.y, atom.z}});
     }
     return charges;
+}
+
+/// libaoint extension: Gaussian nuclear exponent zeta = 3 / (2 * R_rms^2)
+/// (in bohr^-2) from a nuclear RMS charge radius in Bohr.
+inline double gaussian_nuclear_exponent_from_rms_radius(double rms_radius_bohr)
+{
+    if (!(rms_radius_bohr > 0.0)) {
+        throw std::invalid_argument(
+            "libaoint::gaussian_nuclear_exponent_from_rms_radius: RMS radius must be positive");
+    }
+    return 1.5 / (rms_radius_bohr * rms_radius_bohr);
+}
+
+/// libaoint extension: converts atoms and per-atom Gaussian exponents (0 for a
+/// point charge, > 0 in bohr^-2 for a finite Gaussian nucleus) into parameters
+/// accepted by Engine::set_params() for Operator::nuclear / opVop and
+/// attenuated nuclear operators.
+inline GaussianCharges make_gaussian_charges(const std::vector<Atom>& atoms,
+                                             const std::vector<double>& zetas)
+{
+    if (atoms.size() != zetas.size()) {
+        throw std::invalid_argument(
+            "libaoint::make_gaussian_charges: atoms.size() != zetas.size()");
+    }
+    GaussianCharges out;
+    out.reserve(atoms.size());
+    for (std::size_t i = 0; i < atoms.size(); ++i) {
+        out.push_back(GaussianCharge{static_cast<double>(atoms[i].atomic_number),
+                                     std::array<double, 3>{{atoms[i].x, atoms[i].y, atoms[i].z}},
+                                     zetas[i]});
+    }
+    return out;
 }
 
 }  // namespace libaoint

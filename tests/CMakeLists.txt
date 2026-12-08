@@ -58,6 +58,14 @@ add_executable(test_derivatives test_derivatives.cpp)
 target_link_libraries(test_derivatives PRIVATE libaoint::libaoint)
 add_test(NAME derivatives COMMAND test_derivatives)
 
+add_executable(test_c_api test_c_api.c)
+target_link_libraries(test_c_api PRIVATE libaoint::libaoint m)
+set_target_properties(test_c_api PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(test_c_api PRIVATE -Wall -Wextra -Werror)
+endif()
+add_test(NAME c_api COMMAND test_c_api)
+
 include(CheckCXXSourceCompiles)
 set(CMAKE_REQUIRED_LIBRARIES quadmath)
 check_cxx_source_compiles([=[
@@ -65,6 +73,16 @@ check_cxx_source_compiles([=[
 int main() { __float128 x = 2; return sqrtq(x) > 1 ? 0 : 1; }
 ]=] LIBAOINT_HAVE_QUADMATH)
 unset(CMAKE_REQUIRED_LIBRARIES)
+
+add_executable(test_extensions test_extensions.cpp)
+target_link_libraries(test_extensions PRIVATE libaoint::libaoint)
+if(LIBAOINT_HAVE_QUADMATH)
+  target_compile_definitions(test_extensions PRIVATE LIBAOINT_TEST_HAVE_QUADMATH)
+  target_link_libraries(test_extensions PRIVATE quadmath)
+  set_target_properties(test_extensions PROPERTIES CXX_EXTENSIONS ON)
+endif()
+add_test(NAME extensions COMMAND test_extensions)
+
 if(LIBAOINT_HAVE_QUADMATH)
   add_executable(test_reference test_reference.cpp)
   target_link_libraries(test_reference PRIVATE libaoint::libaoint quadmath)

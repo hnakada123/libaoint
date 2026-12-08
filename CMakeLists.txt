@@ -18,7 +18,7 @@ if(NOT _libaoint_ver_str STREQUAL _libaoint_ver_calc)
     "does not match ${_libaoint_ver_calc}")
 endif()
 
-project(libaoint VERSION "${_libaoint_ver_calc}" LANGUAGES CXX)
+project(libaoint VERSION "${_libaoint_ver_calc}" LANGUAGES C CXX)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(LIBAOINT_IS_TOP_LEVEL ON)
@@ -76,11 +76,14 @@ add_library(libaoint
   src/atom.cpp
   src/basis.cpp
   src/boys.cpp
+  src/c_api.cpp
   src/core_integrals.cpp
   src/configuration.cpp
   src/engine.cpp
   src/engine_params.cpp
+  src/grid_potential.cpp
   src/initialize.cpp
+  src/overlap_3c.cpp
   src/shell.cpp
   src/shell_screening_cache.cpp
   src/slater_fit.cpp
@@ -95,6 +98,7 @@ add_library(libaoint
   src/engine/md_eri_helpers.cpp
   src/engine/md_general.cpp
   src/engine/one_electron.cpp
+  src/engine/overlap_3c.cpp
   src/engine/pair_cache.cpp
   src/engine/rys_direct.cpp
   src/engine/rys_direct_deriv.cpp

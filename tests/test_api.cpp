@@ -208,11 +208,20 @@ int main()
                "max_l above the deriv-2 limit throws lmax_exceeded");
         expect(throws<std::invalid_argument>([] {
                    libaoint::Engine x(static_cast<libaoint::Operator>(1000), 2, 2, 0);
-               }) &&
-                   throws<std::invalid_argument>([] {
-                       libaoint::Engine x(libaoint::Operator::opVop, 2, 2, 1);
-                   }),
-               "a value that is not an operator, and derivatives of opVop, are rejected");
+               }),
+               "a value that is not an operator is rejected");
+        {
+            libaoint::Engine op1(libaoint::Operator::opVop, 2, 4, 1);
+            libaoint::Engine op2(libaoint::Operator::opVop, 2, 3, 2);
+            expect(op1.nshellsets() == 24 && op2.nshellsets() == 84 &&
+                       throws<libaoint::Engine::lmax_exceeded>([] {
+                           libaoint::Engine x(libaoint::Operator::opVop, 2, 5, 1);
+                       }) &&
+                       throws<libaoint::Engine::lmax_exceeded>([] {
+                           libaoint::Engine x(libaoint::Operator::opVop, 2, 4, 2);
+                       }),
+                   "opVop derivatives (d1 up to l=4, d2 up to l=3) are supported and enforce limits");
+        }
         expect(throws<libaoint::Engine::using_default_initialized>([] {
                    libaoint::Engine x;
                    const auto s = shell(0, false, {0, 0, 0});

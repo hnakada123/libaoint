@@ -57,7 +57,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         throw std::logic_error(
             "libaoint::Engine::compute1: the engine holds a two-body operator");
     }
-    const bool nuclear = detail::is_nuclear_family(oper_);
+    const bool has_charge_derivs = detail::is_nuclear_family(oper_) || oper_ == Operator::opVop;
     check_params(true);
 
     detail::EngineThreadCache& cache = detail::engine_thread_cache();
@@ -96,14 +96,14 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     params.axis_modes = axis_modes;
     params.prescale = prescale_;
     const engine::OneBodyOperator oper = detail::populate_one_body_operator(
-        oper_, omega_, triple_, charges_, origin(), cache.charges, params);
+        oper_, omega_, triple_, charges_, charge_zetas_, origin(), cache.charges, params);
 
     const std::size_t nengine_sets =
         engine::one_body_pair_set_count(oper, deriv_order_, params);
     const std::size_t nsets = static_cast<std::size_t>(nshellsets());
     targets_.resize(nsets);
 
-    if (!(nuclear && deriv_order_ == 2)) {
+    if (!(has_charge_derivs && deriv_order_ == 2)) {
         if (nsets != nengine_sets) {
             throw std::overflow_error(
                 "libaoint::Engine::compute1: shell-set count mismatch or overflow");
@@ -119,10 +119,12 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         return targets_;
     }
 
-    // Second derivatives of the point-charge operators: the engine writes the
-    // shell block (21 sets) and 24 sets per charge; libint2's layout is the
-    // upper triangle over (bra, ket, charge 0, ...), in which the sets of two
-    // different charges vanish identically.  Block 0 holds that shared zero set.
+    // Second derivatives of the point-charge operators (nuclear family and
+    // opVop): the engine writes the shell block (21 * ncomp sets) and
+    // 24 * ncomp sets per charge; libint2's layout is the upper triangle over
+    // (bra, ket, charge 0, ...) with ncomp consecutive shell sets per
+    // derivative, in which the sets of two different charges vanish
+    // identically.  Block 0 holds that shared zero set.
     if (nengine_sets == std::numeric_limits<std::size_t>::max()) {
         throw std::overflow_error("libaoint::Engine::compute1: shell-set count overflow");
     }
@@ -134,33 +136,38 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
                                   params, storage_.data() + out_size);
 
     const double* const zero = storage_.data();
-    auto engine_set = [&](std::size_t k) -> const double* {
-        return storage_.data() + (1 + k) * out_size;
+    const std::size_t ncomp = static_cast<std::size_t>(detail::operator_components(oper_));
+    auto engine_set = [&](std::size_t d_eng, std::size_t m) -> const double* {
+        return storage_.data() + (1 + d_eng * ncomp + m) * out_size;
     };
     const std::size_t ncharges = charges_.size();
     const std::size_t ncoord = 6 + 3 * ncharges;
     std::size_t t = 0;
     for (std::size_t P = 0; P < ncoord; ++P) {
         for (std::size_t Q = P; Q < ncoord; ++Q, ++t) {
-            const double* ptr = zero;
+            std::size_t d_eng = std::numeric_limits<std::size_t>::max();
             if (Q < 6) {
-                ptr = engine_set(static_cast<std::size_t>(
-                    engine::tri_index(6, static_cast<int>(P), static_cast<int>(Q))));
+                d_eng = static_cast<std::size_t>(
+                    engine::tri_index(6, static_cast<int>(P), static_cast<int>(Q)));
             } else {
                 const std::size_t cq = (Q - 6) / 3;
                 const std::size_t j = (Q - 6) % 3;
                 if (P < 6) {
                     // d2/dA_i dC_j at 3*i + j, d2/dB_i dC_j at 9 + 3*i + j
-                    ptr = engine_set(21 + 24 * cq + 3 * P + j);
+                    d_eng = 21 + 24 * cq + 3 * P + j;
                 } else if ((P - 6) / 3 == cq) {
                     const std::size_t i = (P - 6) % 3;
-                    ptr = engine_set(21 + 24 * cq + 18 +
-                                     static_cast<std::size_t>(
-                                         engine::tri_index(3, static_cast<int>(i),
-                                                           static_cast<int>(j))));
+                    d_eng = 21 + 24 * cq + 18 +
+                            static_cast<std::size_t>(
+                                engine::tri_index(3, static_cast<int>(i), static_cast<int>(j)));
                 }
             }
-            targets_[t] = ptr;
+            for (std::size_t m = 0; m < ncomp; ++m) {
+                targets_[t * ncomp + m] =
+                    (d_eng == std::numeric_limits<std::size_t>::max())
+                        ? zero
+                        : engine_set(d_eng, m);
+            }
         }
     }
     return targets_;

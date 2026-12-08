@@ -3,7 +3,7 @@
 // Integral engine with the libint2::Engine interface.
 //
 // Every operator of libint2 is implemented, with geometrical derivatives of
-// order 0, 1 and 2 (opVop: order 0 only):
+// order 0, 1 and 2:
 //   * two-body operators, for the brakets xx_xx (4-centre), xs_xx / xx_xs
 //     (3-centre) and xs_xs (2-centre): coulomb (1/r12), erf_coulomb,
 //     erfc_coulomb, erfx_coulomb, the Gaussian geminal operators cgtg,
@@ -150,6 +150,9 @@ public:
     /// Parameters of Operator::nuclear: (charge, position) of every point
     /// charge, as returned by make_point_charges().
     using point_charges_type = operator_traits<Operator::nuclear>::oper_params_type;
+    /// libaoint extension: per-atom Gaussian nuclear charge parameters
+    /// (charge, position, zeta), as returned by make_gaussian_charges().
+    using gaussian_charges_type = GaussianCharges;
 
     /// Largest number of shell sets of a two-body compute call (the second
     /// derivatives of a 4-centre integral).  The nuclear operator produces
@@ -236,7 +239,7 @@ public:
     /// @param screening_method  how primitive pairs are estimated for the
     ///                    screening of shell quartets (top of this file)
     /// @throw std::invalid_argument  braket not valid for the operator,
-    ///                    deriv_order not 0, 1 or 2 (opVop: not 0)
+    ///                    deriv_order not 0, 1 or 2
     /// @throw lmax_exceeded  max_l beyond libaoint's limit for this integral
     ///                    class and derivative order
     /// @throw bad_params  `params` of a type the operator cannot use
@@ -410,6 +413,8 @@ public:
     /// zero vector when the slot holds something else.
     scalar_type omega() const { return omega_; }
     const point_charges_type& point_charges() const { return charges_; }
+    /// Per-charge Gaussian nuclear exponents (empty if all charges are point charges).
+    const std::vector<scalar_type>& charge_zetas() const { return charge_zetas_; }
     const ContractedGaussianGeminal& geminal() const { return geminal_; }
     std::array<scalar_type, 3> origin() const;
 
@@ -448,31 +453,44 @@ private:
         if constexpr (std::is_same_v<P, any>) {
             store_any(params);
         } else if constexpr (std::is_arithmetic_v<P>) {
-            store(ParamsKind::number, {{static_cast<scalar_type>(params), 0, 0}}, {}, {});
+            store(ParamsKind::number, {{static_cast<scalar_type>(params), 0, 0}}, {}, {}, {});
         } else if constexpr (std::is_convertible_v<const P&, point_charges_type>) {
-            store(ParamsKind::charges, {{0, 0, 0}}, params, {});
+            store(ParamsKind::charges, {{0, 0, 0}}, params, {}, {});
+        } else if constexpr (std::is_convertible_v<const P&, gaussian_charges_type>) {
+            store_gaussian_charges(ParamsKind::charges, {{0, 0, 0}}, params);
         } else if constexpr (std::is_convertible_v<const P&, ContractedGaussianGeminal>) {
-            store(ParamsKind::geminal, {{0, 0, 0}}, {}, params);
+            store(ParamsKind::geminal, {{0, 0, 0}}, {}, {}, params);
         } else if constexpr (std::is_convertible_v<const P&, triple_type>) {
-            store(ParamsKind::triple, params, {}, {});
+            store(ParamsKind::triple, params, {}, {}, {});
         } else if constexpr (std::is_convertible_v<
                                  const P&, std::tuple<scalar_type, point_charges_type>>) {
             const std::tuple<scalar_type, point_charges_type> t = params;
-            store(ParamsKind::number_charges, {{std::get<0>(t), 0, 0}}, std::get<1>(t), {});
+            store(ParamsKind::number_charges, {{std::get<0>(t), 0, 0}}, std::get<1>(t), {}, {});
+        } else if constexpr (std::is_convertible_v<
+                                 const P&, std::tuple<scalar_type, gaussian_charges_type>>) {
+            const std::tuple<scalar_type, gaussian_charges_type> t = params;
+            store_gaussian_charges(ParamsKind::number_charges, {{std::get<0>(t), 0, 0}},
+                                   std::get<1>(t));
         } else if constexpr (std::is_convertible_v<
                                  const P&, std::tuple<triple_type, point_charges_type>>) {
             const std::tuple<triple_type, point_charges_type> t = params;
-            store(ParamsKind::triple_charges, std::get<0>(t), std::get<1>(t), {});
+            store(ParamsKind::triple_charges, std::get<0>(t), std::get<1>(t), {}, {});
+        } else if constexpr (std::is_convertible_v<
+                                 const P&, std::tuple<triple_type, gaussian_charges_type>>) {
+            const std::tuple<triple_type, gaussian_charges_type> t = params;
+            store_gaussian_charges(ParamsKind::triple_charges, std::get<0>(t), std::get<1>(t));
         } else {
             // an empty type means "no parameters"; anything else is kept
             // only as "something this engine cannot use"
-            store(std::is_empty_v<P> ? ParamsKind::none : ParamsKind::other, {{0, 0, 0}}, {},
+            store(std::is_empty_v<P> ? ParamsKind::none : ParamsKind::other, {{0, 0, 0}}, {}, {},
                   {});
         }
     }
     void store_any(const any& params);
     void store(ParamsKind kind, const triple_type& numbers, point_charges_type charges,
-               ContractedGaussianGeminal geminal);
+               std::vector<scalar_type> charge_zetas, ContractedGaussianGeminal geminal);
+    void store_gaussian_charges(ParamsKind kind, const triple_type& numbers,
+                                const gaussian_charges_type& gcharges);
     void store_default_params();
     void finish_construction(bool default_params);
     void params_changed();
@@ -501,6 +519,7 @@ private:
     scalar_type omega_ = 0;              // the number, or the first of three
     triple_type triple_{{0, 0, 0}};      // the three numbers
     point_charges_type charges_;
+    std::vector<scalar_type> charge_zetas_;
     ContractedGaussianGeminal geminal_;
 
     std::vector<value_type> storage_;

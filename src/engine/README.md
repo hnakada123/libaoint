@@ -36,8 +36,9 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
 | `rys_eri.{hpp,cpp}` | Rys 求積による汎用 ERI（Rys+HRR・1 パス RSH 対応・不要 HGP 段スキップ） |
 | `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 テンプレート特化 Chebyshev 補間表と Hermite 漸近式） |
 | `derivative_shift.{hpp,cpp}` | 微分用にずらしたシェル（$x^l$ 規格化規約）の生成と成分対応表・係数 |
-| `md_1e.{hpp,cpp}` | 一電子積分のカーネル（McMurchie–Davidson）：重なり、運動エネルギー、Cartesian 多極子、点電荷の（erf 減衰つきの）ポテンシャルおよび 1 パス一次・二次微分 |
-| `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ（`compute_one_body_pair`）：重なり・運動エネルギー・Cartesian／球面多極子（Perez–Jordá–Yang）・点電荷・opVop の積分と一次・二次微分、`ShellAxisMode` 基底変換・prescale |
+| `md_1e.{hpp,cpp}` | 一電子積分のカーネル（McMurchie–Davidson）：重なり、運動エネルギー、Cartesian 多極子、点電荷／原子別ガウス核の（erf 減衰つき）ポテンシャルおよび 1 パス一次・二次微分、任意グリッド点静電ポテンシャル `compute_grid_potential`（d0〜d2, AVX2 バッチ化） |
+| `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ（`compute_one_body_pair`・`compute_grid_potential_pair`）：重なり・運動エネルギー・Cartesian／球面多極子（Perez–Jordá–Yang）・点電荷／ガウス核・opVop（0〜2 次微分）・任意グリッド点静電ポテンシャル（0〜2 次微分）、`ShellAxisMode` 基底変換・prescale |
+| `overlap_3c.{hpp,cpp}` | 3 中心 1 電子重なり積分エンジン（`compute_overlap_3c`、d0〜d2、Obara–Saika 3 中心 1D 漸化式 + 1 パス並進不変性、`l ≤ 7/6/5`、`ShellAxisMode` 基底変換・prescale） |
 | `generated/boys_grid_cheb_data.cpp` | Boys 関数の補間表（単一 TU、`tools/gen_chebyshev_boys_grid.py` で生成） |
 | `generated/md_d_kern_ph_*.cpp`, `md_f_kern_ph_*.cpp`, `phmd_{single,coplanar}_dispatch.inc`, `generated_sources.cmake` | PH+MD 生成カーネル（s・p・d の全型と選抜 f 型、および `PQy == 0` 共面鏡映パリティ特化版）と自動生成ディスパッチ・CMake マニフェスト |
 | `generated/md_d_kern_ph_pairs_*.cpp`, `md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_pair_dispatch.inc` | raised/lowered 同時計算カーネル 60 種（一般配置 + `PQy == 0` 共面特化、各 16 分割） |
@@ -95,5 +96,5 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
   （A, B, 電荷 0, 電荷 1, … の順に各 3 成分）。二次微分は (A, B) の 21 個に電荷ごとの 24 個が続く形で、
   libint2 の上三角の並びへの対応付けは API 層が行う。
 
-対象外：opVop の微分、RI／DF の行列演算、SP まとめ殻、Fock／密度行列との縮約（SOAD の Fock 行列は
+対象外：RI／DF の行列演算、一般縮約・SP まとめ殻、Fock／密度行列との縮約（SOAD の Fock 行列は
 `include/libaoint/soad_fock.h` が Engine を使って組む）。

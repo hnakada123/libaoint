@@ -79,7 +79,7 @@ bool is_fitting_position(BraKet braket, int pos) noexcept
 
 int largest_l(Operator oper, BraKet braket, int deriv_order) noexcept
 {
-    if (oper == Operator::opVop) return LIBAOINT_MAX_AM - 1;
+    if (oper == Operator::opVop) return max_am(deriv_order) - 1;
     const bool fitting = braket == BraKet::xs_xx || braket == BraKet::xx_xs ||
                          braket == BraKet::xs_xs;
     return fitting ? max_am_fitting(deriv_order) : max_am(deriv_order);
@@ -141,7 +141,8 @@ std::size_t checked_nshellsets(Operator oper, BraKet braket, int deriv_order,
 {
     if (oper == Operator::invalid || braket == BraKet::invalid) return 0;
     const auto base_centers = static_cast<std::size_t>(rank(braket));
-    const std::size_t extra = is_nuclear_family(oper) ? ncharges : 0;
+    const std::size_t extra =
+        (is_nuclear_family(oper) || oper == Operator::opVop) ? ncharges : 0;
     if (extra > std::numeric_limits<std::size_t>::max() - base_centers) {
         throw std::overflow_error("libaoint::Engine::nshellsets: too many centres");
     }
@@ -263,6 +264,7 @@ engine::OneBodyOperator populate_one_body_operator(
     scalar_type omega_param,
     const std::array<scalar_type, 3>& triple_param,
     const Engine::point_charges_type& charges_param,
+    const std::vector<scalar_type>& charge_zetas_param,
     const std::array<scalar_type, 3>& origin_param,
     std::vector<engine::PointCharge>& charge_storage,
     engine::OneBodyParams& params)
@@ -273,6 +275,7 @@ engine::OneBodyOperator populate_one_body_operator(
         for (std::size_t c = 0; c < ncharges; ++c) {
             charge_storage[c].charge = charges_param[c].first;
             charge_storage[c].center = charges_param[c].second;
+            charge_storage[c].zeta = (c < charge_zetas_param.size()) ? charge_zetas_param[c] : 0.0;
         }
         params.charges = charge_storage.data();
         params.ncharges = ncharges;
@@ -325,6 +328,7 @@ Engine::Engine(const Engine& other)
       omega_(other.omega_),
       triple_(other.triple_),
       charges_(other.charges_),
+      charge_zetas_(other.charge_zetas_),
       geminal_(other.geminal_),
       targets_(other.targets_.size(), nullptr)
 {
@@ -351,6 +355,7 @@ Engine& Engine::operator=(const Engine& other)
         omega_ = other.omega_;
         triple_ = other.triple_;
         charges_ = other.charges_;
+        charge_zetas_ = other.charge_zetas_;
         geminal_ = other.geminal_;
         storage_.clear();
         targets_.assign(other.targets_.size(), nullptr);
@@ -376,10 +381,6 @@ void Engine::validate(Operator oper, BraKet braket, int deriv_order, int max_l)
     }
     if (deriv_order < 0 || deriv_order > LIBAOINT_MAX_DERIV_ORDER) {
         throw std::invalid_argument("libaoint::Engine: deriv_order must be 0, 1 or 2");
-    }
-    if (oper == Operator::opVop && deriv_order != 0) {
-        throw std::invalid_argument(
-            "libaoint::Engine: geometrical derivatives of Operator::opVop are not implemented");
     }
     if (max_l < 0) {
         throw std::invalid_argument("libaoint::Engine: max_l must be non-negative");
@@ -411,36 +412,63 @@ void Engine::finish_construction(bool default_params)
 void Engine::store_any(const any& params)
 {
     using number_charges = std::tuple<scalar_type, point_charges_type>;
+    using number_gcharges = std::tuple<scalar_type, gaussian_charges_type>;
     using triple_charges = std::tuple<triple_type, point_charges_type>;
+    using triple_gcharges = std::tuple<triple_type, gaussian_charges_type>;
     if (const auto* number = any_cast<scalar_type>(&params)) {
-        store(ParamsKind::number, {{*number, 0, 0}}, {}, {});
+        store(ParamsKind::number, {{*number, 0, 0}}, {}, {}, {});
     } else if (const auto* charges = any_cast<point_charges_type>(&params)) {
-        store(ParamsKind::charges, {{0, 0, 0}}, *charges, {});
+        store(ParamsKind::charges, {{0, 0, 0}}, *charges, {}, {});
+    } else if (const auto* gcharges = any_cast<gaussian_charges_type>(&params)) {
+        store_gaussian_charges(ParamsKind::charges, {{0, 0, 0}}, *gcharges);
     } else if (const auto* nc = any_cast<number_charges>(&params)) {
-        store(ParamsKind::number_charges, {{std::get<0>(*nc), 0, 0}}, std::get<1>(*nc), {});
+        store(ParamsKind::number_charges, {{std::get<0>(*nc), 0, 0}}, std::get<1>(*nc), {}, {});
+    } else if (const auto* ngc = any_cast<number_gcharges>(&params)) {
+        store_gaussian_charges(ParamsKind::number_charges, {{std::get<0>(*ngc), 0, 0}},
+                               std::get<1>(*ngc));
     } else if (const auto* tc = any_cast<triple_charges>(&params)) {
-        store(ParamsKind::triple_charges, std::get<0>(*tc), std::get<1>(*tc), {});
+        store(ParamsKind::triple_charges, std::get<0>(*tc), std::get<1>(*tc), {}, {});
+    } else if (const auto* tgc = any_cast<triple_gcharges>(&params)) {
+        store_gaussian_charges(ParamsKind::triple_charges, std::get<0>(*tgc), std::get<1>(*tgc));
     } else if (const auto* triple = any_cast<triple_type>(&params)) {
-        store(ParamsKind::triple, *triple, {}, {});
+        store(ParamsKind::triple, *triple, {}, {}, {});
     } else if (const auto* geminal = any_cast<ContractedGaussianGeminal>(&params)) {
-        store(ParamsKind::geminal, {{0, 0, 0}}, {}, *geminal);
+        store(ParamsKind::geminal, {{0, 0, 0}}, {}, {}, *geminal);
     } else if (params.has_value() &&
                (params.type() == typeid(detail::default_operator_traits::oper_params_type) ||
                 params.type() == typeid(empty_pod))) {
-        store(ParamsKind::none, {{0, 0, 0}}, {}, {});
+        store(ParamsKind::none, {{0, 0, 0}}, {}, {}, {});
     } else {
-        store(ParamsKind::other, {{0, 0, 0}}, {}, {});  // an empty `any` included
+        store(ParamsKind::other, {{0, 0, 0}}, {}, {}, {});  // an empty `any` included
     }
 }
 
 void Engine::store(ParamsKind kind, const triple_type& numbers, point_charges_type charges,
-                   ContractedGaussianGeminal geminal)
+                   std::vector<scalar_type> charge_zetas, ContractedGaussianGeminal geminal)
 {
     params_kind_ = kind;
     omega_ = numbers[0];
     triple_ = numbers;
     charges_ = std::move(charges);
+    charge_zetas_ = std::move(charge_zetas);
     geminal_ = std::move(geminal);
+}
+
+void Engine::store_gaussian_charges(ParamsKind kind, const triple_type& numbers,
+                                    const gaussian_charges_type& gcharges)
+{
+    point_charges_type charges;
+    std::vector<scalar_type> zetas;
+    charges.reserve(gcharges.size());
+    zetas.reserve(gcharges.size());
+    bool any_nonzero = false;
+    for (const auto& gc : gcharges) {
+        charges.emplace_back(gc.charge, gc.center);
+        zetas.push_back(gc.zeta);
+        if (gc.zeta != 0.0) any_nonzero = true;
+    }
+    if (!any_nonzero) zetas.clear();
+    store(kind, numbers, std::move(charges), std::move(zetas), {});
 }
 
 void Engine::store_default_params()
@@ -448,32 +476,32 @@ void Engine::store_default_params()
     switch (oper_) {
     case Operator::nuclear:
     case Operator::opVop:
-        store(ParamsKind::charges, {{0, 0, 0}}, {}, {});
+        store(ParamsKind::charges, {{0, 0, 0}}, {}, {}, {});
         break;
     case Operator::erf_nuclear:
     case Operator::erfc_nuclear:
-        store(ParamsKind::number_charges, {{0, 0, 0}}, {}, {});
+        store(ParamsKind::number_charges, {{0, 0, 0}}, {}, {}, {});
         break;
     case Operator::erfx_nuclear:
-        store(ParamsKind::triple_charges, {{0, 0, 0}}, {}, {});
+        store(ParamsKind::triple_charges, {{0, 0, 0}}, {}, {}, {});
         break;
     case Operator::emultipole1:
     case Operator::emultipole2:
     case Operator::emultipole3:
     case Operator::sphemultipole:
     case Operator::erfx_coulomb:
-        store(ParamsKind::triple, {{0, 0, 0}}, {}, {});
+        store(ParamsKind::triple, {{0, 0, 0}}, {}, {}, {});
         break;
     case Operator::erf_coulomb:
     case Operator::erfc_coulomb:
     case Operator::stg:
     case Operator::stg_x_coulomb:
-        store(ParamsKind::number, {{0, 0, 0}}, {}, {});
+        store(ParamsKind::number, {{0, 0, 0}}, {}, {}, {});
         break;
     case Operator::cgtg:
     case Operator::cgtg_x_coulomb:
     case Operator::delcgtg2:
-        store(ParamsKind::geminal, {{0, 0, 0}}, {}, {});
+        store(ParamsKind::geminal, {{0, 0, 0}}, {}, {}, {});
         break;
     default:
         break;
@@ -580,6 +608,12 @@ void Engine::check_params(bool for_compute) const
                     !std::isfinite(q.second[1]) || !std::isfinite(q.second[2])) {
                     throw std::invalid_argument(
                         "libaoint::Engine: point charges and coordinates must be finite");
+                }
+            }
+            for (const double z : charge_zetas_) {
+                if (std::isnan(z) || z < 0.0) {
+                    throw std::invalid_argument(
+                        "libaoint::Engine: Gaussian nuclear exponent zeta must be non-negative");
                 }
             }
         }

@@ -106,6 +106,17 @@ constexpr BraKet default_braket(Operator oper)
 /// of every primitive geminal.
 using ContractedGaussianGeminal = std::vector<std::pair<double, double>>;
 
+/// libaoint extension: nuclear charge with optional finite Gaussian charge
+/// distribution rho_c(r) = charge * (zeta / pi)^(3/2) * exp(-zeta |r - center|^2).
+/// zeta == 0 (or +inf) represents a point charge; zeta > 0 represents a
+/// Gaussian nuclear charge whose potential is -charge * erf(sqrt(zeta) r) / r.
+struct GaussianCharge {
+    scalar_type charge = 0;
+    std::array<scalar_type, 3> center{{0, 0, 0}};
+    scalar_type zeta = 0;
+};
+using GaussianCharges = std::vector<GaussianCharge>;
+
 namespace detail {
 
 /// What an operator has unless its operator_traits says otherwise.

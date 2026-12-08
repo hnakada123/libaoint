@@ -28,6 +28,9 @@ using md_eri::Shell;
 struct PointCharge {
     double charge = 0.0;
     std::array<double, 3> center{0.0, 0.0, 0.0};
+    // 0 (or +inf) = point charge; > 0 = finite Gaussian nuclear exponent
+    // rho_c(r) = q_c (zeta / pi)^(3/2) exp(-zeta |r - C_c|^2).
+    double zeta = 0.0;
 };
 
 // The radial form of the potential of a unit point charge,
@@ -98,6 +101,23 @@ void compute_nuclear_deriv2_1pass(
     const Shell& b,
     const PointCharge* charges,
     std::size_t ncharges,
+    const Attenuation& v,
+    double* out);
+
+// Electrostatic potential integrals over arbitrary grid points R_g
+// (unit positive test charge, matching int1e_grids convention):
+//   deriv_order == 0: 1 set per grid,  V_ab(g) = <a| v(|r - R_g|) |b>
+//   deriv_order == 1: 9 sets per grid  (A_x..A_z, B_x..B_z, G_x..G_z)
+//   deriv_order == 2: 45 sets per grid (upper triangle of 9 coords A_x..G_z)
+// Output layout (Cartesian uniform-normalized, row-major):
+//   out[(d * ngrids + g) * (ncart(la) * ncart(lb)) + ia * ncart(lb) + ib]
+// where d in [0, nsets), g in [0, ngrids).
+void compute_grid_potential(
+    const Shell& a,
+    const Shell& b,
+    int deriv_order,
+    const std::array<double, 3>* grids,
+    std::size_t ngrids,
     const Attenuation& v,
     double* out);
 
