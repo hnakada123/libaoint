@@ -45,7 +45,7 @@ struct FusedTransformTables {
 const FusedTransformTables& fused_transform_tables();
 
 // Warm thread-local L1D work buffers dedicated to 4-axis tensor transforms.
-inline constexpr int kAxisTransformHotSize = 2160;  // matches (32|22) Cartesian size
+inline constexpr int kAxisTransformHotSize = 2160;  // fits up to (fd|dd) Cartesian size without heap fallback
 
 struct AxisTransformWork {
     alignas(64) double step_a[kAxisTransformHotSize];

@@ -354,7 +354,6 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
 
     engine::QuartetConfig config;
     config.basis_lmax = std::min(max_l_, engine::kEngineMaxL);
-    config.rys_hrr_only = (rys_mode_ == RysMode::hrr);
     config.precision = precision_;
     config.prescale = prescale_;
     config.axis_modes = axis_modes;

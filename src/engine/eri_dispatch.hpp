@@ -20,9 +20,9 @@ inline constexpr std::size_t kDirectRysDeriv1NonPhmdK4Limit = 1024u;
 inline constexpr std::size_t kDirectRysDeriv2MixedK4Limit = 16u;
 inline constexpr std::size_t kDirectRysDeriv2AllNonPhmdK4Limit = 64u;
 
-inline constexpr int phmd_f_ltotal_limit(int basis_lmax) noexcept
+inline constexpr int phmd_f_ltotal_limit(int /*basis_lmax*/) noexcept
 {
-    return (basis_lmax <= 2) ? 9 : 8;
+    return 8;
 }
 
 // (K_bra, K_ket) linear cost-envelope choice for Direct Rys

@@ -126,21 +126,6 @@ constexpr std::size_t nbrakets_2body = static_cast<std::size_t>(
     static_cast<int>(BraKet::last_2body_braket) - static_cast<int>(BraKet::first_2body_braket) + 1);
 constexpr std::size_t nderivorders_2body = LIBAOINT_MAX_DERIV_ORDER + 1;
 
-/// libaoint extension: how the quartets evaluated by Rys quadrature
-/// (those without a generated PH+MD kernel: g and higher, and f quartets
-/// outside the PH+MD set) are computed.
-enum class RysMode {
-    /// Default dispatch: Pople-Hehre "direct" Rys for
-    /// f-only bases, global-frame full-direct Rys for the other f/g/h/i
-    /// quartets, Rys+HRR otherwise.
-    automatic,
-    /// The general Rys+HRR backend for all of them.  Useful as an
-    /// independent cross-check; faster for strongly contracted high-l shells,
-    /// slower for single-primitive ones, and less accurate than `automatic`
-    /// for quartets involving h/i shells.
-    hrr,
-};
-
 class Engine {
 public:
     using value_type = libaoint::value_type;
@@ -389,14 +374,6 @@ public:
     /// @throw lmax_exceeded if `L` is beyond libaoint's limit
     Engine& set_max_l(std::size_t L);
 
-    /// libaoint extension (not in libint2): select the Rys algorithm.
-    Engine& set_rys_mode(RysMode mode)
-    {
-        rys_mode_ = mode;
-        return *this;
-    }
-    RysMode rys_mode() const { return rys_mode_; }
-
     Operator oper() const { return oper_; }
     BraKet braket() const { return braket_; }
     /// rank(oper()) and rank(braket()); @throw std::logic_error for a
@@ -514,7 +491,6 @@ private:
     ScreeningMethod screening_method_ = ScreeningMethod::Original;
     CartesianShellNormalization cartesian_normalization_ = CartesianShellNormalization::standard;
     SHGShellOrdering solid_harmonics_ordering_ = SHGShellOrdering_Standard;
-    RysMode rys_mode_ = RysMode::automatic;
     ParamsKind params_kind_ = ParamsKind::none;
     scalar_type omega_ = 0;              // the number, or the first of three
     triple_type triple_{{0, 0, 0}};      // the three numbers

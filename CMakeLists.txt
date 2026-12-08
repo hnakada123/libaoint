@@ -75,9 +75,7 @@ include(src/engine/generated/generated_sources.cmake)
 add_library(libaoint
   src/atom.cpp
   src/basis.cpp
-  src/boys.cpp
   src/c_api.cpp
-  src/core_integrals.cpp
   src/configuration.cpp
   src/engine.cpp
   src/engine_params.cpp
@@ -86,7 +84,6 @@ add_library(libaoint
   src/overlap_3c.cpp
   src/shell.cpp
   src/shell_screening_cache.cpp
-  src/slater_fit.cpp
   src/solid_harmonics.cpp
   src/engine/axis_transform.cpp
   src/engine/derivative_shift.cpp
@@ -102,7 +99,6 @@ add_library(libaoint
   src/engine/pair_cache.cpp
   src/engine/rys_direct.cpp
   src/engine/rys_direct_deriv.cpp
-  src/engine/rys_eri.cpp
   src/engine/rys_quad.cpp
   src/engine/two_body_core.cpp
   src/engine/wigner_so3.cpp

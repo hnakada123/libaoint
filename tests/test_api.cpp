@@ -8,21 +8,8 @@
 #include "test_common.hpp"
 
 #include <libaoint.hpp>
-#include <libaoint/boys.h>
 #include <libaoint/deriv_map.h>
 #include <libaoint/tensor.h>
-#include <libaoint/timer.h>
-#if __has_include(<Eigen/Dense>)
-#define LIBAOINT_TEST_HAVE_EIGEN 1
-#include <Eigen/Dense>
-#include <libaoint/dfbs_generator.h>
-#include <libaoint/diis.h>
-#include <libaoint/lcao/molden.h>
-#include <libaoint/pivoted_cholesky.h>
-#include <libaoint/soad_fock.h>
-#else
-#define LIBAOINT_TEST_HAVE_EIGEN 0
-#endif
 
 #include <any>
 #include <cmath>
@@ -42,38 +29,6 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
-
-#if LIBAOINT_TEST_HAVE_EIGEN
-namespace adl_diis_test {
-
-struct Vec2 {
-    double a = 0.0;
-    double b = 0.0;
-};
-
-inline double dot_product(const Vec2& x, const Vec2& y) { return x.a * y.a + x.b * y.b; }
-inline void zero(Vec2& x)
-{
-    x.a = 0.0;
-    x.b = 0.0;
-}
-inline void axpy(Vec2& y, double alpha, const Vec2& x)
-{
-    y.a += alpha * x.a;
-    y.b += alpha * x.b;
-}
-
-}  // namespace adl_diis_test
-
-namespace libaoint {
-namespace diis {
-template <>
-struct traits<adl_diis_test::Vec2> {
-    using element_type = double;
-};
-}  // namespace diis
-}  // namespace libaoint
-#endif
 
 namespace {
 
@@ -280,13 +235,6 @@ int main()
         double maxdiff = 0;
         for (std::size_t i = 0; i < n; ++i) maxdiff = std::max(maxdiff, std::abs(ve[i] + vc[0][i] - ref[i]));
         expect(maxdiff < 1e-14, "erf + erfc = coulomb");
-
-        libaoint::Engine hrr(libaoint::Operator::coulomb, 2, 3, 0);
-        hrr.set_rys_mode(libaoint::RysMode::hrr);
-        const auto& vh = hrr.compute(a, b, c, d);
-        double hd = 0;
-        for (std::size_t i = 0; i < n; ++i) hd = std::max(hd, std::abs(vh[0][i] - ref[i]));
-        expect(hd < 1e-12, "RysMode::hrr agrees with the default dispatch");
 
         libaoint::ShellPair empty;  // no primitive pairs: fully screened
         const auto& rnull =
@@ -688,37 +636,6 @@ int main()
 
     // --- public utilities: beyond what libint2 offers or guarantees ---------------------
     {
-        const double pi = std::acos(-1.0);
-        // large T: F_m(T) = (2m-1)!! / 2^(m+1) sqrt(pi / T^(2m+1)); no overflow anywhere
-        bool ok = true;
-        for (const double T : {800.0, 1.0e4, 1.0e8}) {
-            double ref = 0.5 * std::sqrt(pi / T);
-            for (std::size_t m = 0; m <= 6; ++m) {
-                const double f = libaoint::FmEval_Reference<double>::eval(T, m);
-                ok = ok && std::abs(f - ref) <= 4e-16 * ref;
-                ref *= (2.0 * static_cast<double>(m) + 1.0) / (2.0 * T);
-            }
-        }
-        expect(ok, "FmEval_Reference: asymptotic values for T up to 1e8");
-        double F[129];
-        libaoint::FmEval_Chebyshev7<double> boys(128);
-        boys.eval(F, 0.0, 128);
-        bool zero_T = boys.max_m() == 128;
-        for (int m = 0; m <= 128; ++m) zero_T = zero_T && F[m] == 1.0 / (2 * m + 1);
-        // downward recursion F_(m-1) = (2T F_m + exp(-T)) / (2m - 1) as a consistency check
-        boys.eval(F, 37.5, 128);
-        double dev = 0;
-        for (int m = 128; m > 0; --m) {
-            const double lower = (2 * 37.5 * F[m] + std::exp(-37.5)) / (2 * m - 1);
-            dev = std::max(dev, std::abs(lower - F[m - 1]) / F[m - 1]);
-        }
-        expect(zero_T && dev < 1e-14, "Boys function for m up to 128");
-        expect(throws<std::invalid_argument>([] { libaoint::FmEval_Chebyshev7<double> b(129); }) &&
-                   throws<std::invalid_argument>([] { libaoint::FmEval_Taylor<double> b(129); }) &&
-                   throws<std::invalid_argument>(
-                       [] { (void)libaoint::FmEval_Reference<double>::eval(-1.0, 0); }),
-               "Boys function: m > 128 or T < 0 throws std::invalid_argument");
-
         using Coefs = libaoint::solidharmonics::SolidHarmonicsCoefficients<double>;
         // d0 = zz - (xx + yy) / 2, with every Cartesian function normalized like x^l
         expect(Coefs::coeff(2, 0, 0, 0, 2) == 1.0 && Coefs::coeff(2, 0, 2, 0, 0) == -0.5 &&
@@ -928,115 +845,7 @@ int main()
         const libaoint::Tensor<double>& ct = t;
         expect(ct(2, 1, 0) == 4.5 && ct.data(2, 1, 0) == ct.data() + 10 && ct(0, 0, 0) == 0.0,
                "Tensor: const operator() and data(index...)");
-
-        // Yukawa core integrals beyond libint2's m <= 36: the recurrence
-        //   2T G_(m+1) = (2m + 1) G_m + 2U G_(m-1) - exp(-T)
-        const int mmax = 80;
-        const double rho = 1.3, T = 30.0, zeta = 3.1, U = zeta * zeta / (4.0 * rho);
-        const auto tenno = libaoint::TennoGmEval<double>::instance(mmax);
-        std::vector<double> G(mmax + 1);
-        tenno->eval_yukawa(G.data(), 1.0 / rho, T, mmax, zeta);
-        double worst = 0.0;
-        for (int m = 1; m < mmax; ++m) {
-            const double rhs = (2 * m + 1) * G[m] + 2.0 * U * G[m - 1] - std::exp(-T);
-            const double scale = std::max({2.0 * T * G[m + 1], (2 * m + 1) * G[m], 2.0 * U * G[m - 1]});
-            worst = std::max(worst, std::abs(2.0 * T * G[m + 1] - rhs) / scale);
-        }
-        expect(tenno->max_m() >= 80u && worst < 1e-11 && G[mmax] > 0.0,
-               "TennoGmEval: G_m(T, U) for m up to 80");
     }
-#if LIBAOINT_TEST_HAVE_EIGEN
-    {
-        // DIIS with two retained pairs of scalars is the secant step:
-        //   c_1 = e_2 / (e_2 - e_1), c_2 = -e_1 / (e_2 - e_1).
-        // Mixing (documented by libint2 as sum_k c_k ((1 - f) x_k + f x'_k),
-        // x'_k the result of call k) cannot be compared with libint2 2.13.1,
-        // whose implementation reads past the end of a container then.
-        using M1 = Eigen::MatrixXd;
-        const double xs[3] = {0.3, 0.9, 1.4}, es[3] = {0.8, -0.5, 0.2};
-        const double f = 0.35;
-        libaoint::DIIS<M1> plain(1, 2), mixed(1, 2, 0.0, 1, 1, f), errors(1, 2);
-        double out_plain[3], out_mixed[3], out_error[3];
-        for (int k = 0; k < 3; ++k) {
-            M1 x(1, 1), e(1, 1);
-            x(0, 0) = xs[k];
-            e(0, 0) = es[k];
-            M1 y = x, g = e, z = x, h = e;
-            plain.extrapolate(x, e);
-            mixed.extrapolate(y, g);
-            errors.extrapolate(z, h, true);
-            out_plain[k] = x(0, 0);
-            out_mixed[k] = y(0, 0);
-            out_error[k] = h(0, 0);
-        }
-        const auto secant = [](double x1, double e1, double x2, double e2) {
-            return (e2 * x1 - e1 * x2) / (e2 - e1);
-        };
-        const auto near = [](double a, double b) { return std::abs(a - b) <= 1e-13; };
-        const double s12 = secant(xs[0], es[0], xs[1], es[1]);
-        const double s23 = secant(xs[1], es[1], xs[2], es[2]);
-        const double c2 = es[2] / (es[2] - es[1]), c3 = -es[1] / (es[2] - es[1]);
-        const double m23 = c2 * ((1.0 - f) * xs[1] + f * s12) + c3 * xs[2];
-        expect(out_plain[0] == xs[0] && near(out_plain[1], s12) && near(out_plain[2], s23),
-               "DIIS: the secant step for two scalar pairs");
-        expect(out_mixed[0] == xs[0] && near(out_mixed[1], s12) && near(out_mixed[2], m23) &&
-                   std::abs(m23 - s23) > 0.01,
-               "DIIS: mixing replaces the older guesses by (1 - f) x_k + f x'_k");
-        // the extrapolated error sum_k c_k e_k vanishes for the secant step
-        // (libint2 2.13.1 returns the latest error plus this sum)
-        expect(out_error[0] == es[0] && std::abs(out_error[1]) < 1e-15 &&
-                   std::abs(out_error[2]) < 1e-15,
-               "DIIS: extrapolate_error returns sum_k c_k e_k");
-    }
-    {
-        // Molden: the rows of the coefficients are read in the solid-harmonic
-        // ordering in force (libint2 2.13.1 assumes the standard one), and a
-        // shell on none of the atoms is an error (libint2 drops it silently)
-        const std::vector<libaoint::Atom> atoms{{8, 0.0, 0.0, 0.0}};
-        const std::vector<libaoint::Shell> shells{
-            libaoint::Shell{{1.1}, {{1, true, {1.0}}}, {{0.0, 0.0, 0.0}}},
-            libaoint::Shell{{0.9}, {{2, true, {1.0}}}, {{0.0, 0.0, 0.0}}}};
-        Eigen::MatrixXd C(8, 1);
-        for (int i = 0; i < 8; ++i) C(i, 0) = i + 1;
-        Eigen::VectorXd occupancies(1);
-        occupancies << 2.0;
-        const auto written_order = [&]() {
-            const libaoint::molden::Export xport(atoms, shells, C, occupancies);
-            std::ostringstream os;
-            xport.write_lcao(os);
-            std::istringstream is(os.str());
-            std::string line;
-            std::vector<int> order;
-            while (std::getline(is, line)) {
-                int index = 0;
-                double value = 0.0;
-                if (std::sscanf(line.c_str(), "%d %lf", &index, &value) == 2) {
-                    order.push_back(static_cast<int>(value));
-                }
-            }
-            return order;
-        };
-        // p: x, y, z; d: m = 0, +1, -1, +2, -2.  Standard rows m = -l..l
-        const std::vector<int> standard = written_order();
-        libaoint::set_solid_harmonics_ordering(libaoint::SHGShellOrdering_Gaussian);
-        // Gaussian rows m = 0, +1, -1, ...
-        const std::vector<int> gaussian = written_order();
-        libaoint::set_solid_harmonics_ordering(libaoint::SHGShellOrdering_Standard);
-        expect(standard == std::vector<int>({3, 1, 2, 6, 7, 5, 8, 4}) &&
-                   gaussian == std::vector<int>({2, 3, 1, 4, 5, 6, 7, 8}),
-               "molden::Export: solid harmonics read in the ordering in force");
-        std::vector<libaoint::Shell> stray = shells;
-        stray.push_back(libaoint::Shell{{0.5}, {{0, false, {1.0}}}, {{0.0, 3.0, 0.0}}});
-        Eigen::MatrixXd C9 = Eigen::MatrixXd::Zero(9, 1);
-        expect(throws<std::logic_error>([&] {
-                   const libaoint::molden::Export xport(atoms, stray, C9, occupancies);
-               }) &&
-                   throws<std::logic_error>([&] {
-                       const libaoint::molden::Export xport(atoms, shells, C9, occupancies);
-                   }),
-               "molden::Export: std::logic_error for a shell off the atoms or a wrong row count");
-    }
-#endif
 
     // --- Phase 4 hardening checks ------------------------------------------------------
     {
@@ -1114,47 +923,6 @@ int main()
         expect(cart_out == cart_in,
                "solidharmonics::tform copies unchanged when both shells are Cartesian");
 
-        // boys.h: float os_core_ints evaluators and GaussianGmEval (>32 terms heap fallback)
-        {
-            using namespace libaoint::os_core_ints;
-            float fd[4], fr[4], fe[4], fx[4];
-            double dd[4], dr[4], de[4], dx[4];
-            delta_gm_eval<float>(3, 1e-6f)(fd, 1.5f, 0.8f, 3);
-            delta_gm_eval<double>(3, 1e-14)(dd, 1.5, 0.8, 3);
-            r12_xx_K_gm_eval<float, 1>(3, 1e-6f)(fr, 1.5f, 0.8f, 3);
-            r12_xx_K_gm_eval<double, 1>(3, 1e-14)(dr, 1.5, 0.8, 3);
-            erf_coulomb_gm_eval<float>(3, 1e-6f)(fe, 1.5f, 0.8f, 3, 0.5f);
-            erf_coulomb_gm_eval<double>(3, 1e-14)(de, 1.5, 0.8, 3, 0.5);
-            erfx_coulomb_gm_eval<float>(3, 1e-6f)(fx, 1.5f, 0.8f, 3, 0.5f, 0.3f, 0.7f);
-            erfx_coulomb_gm_eval<double>(3, 1e-14)(dx, 1.5, 0.8, 3, 0.5, 0.3, 0.7);
-            bool float_ok = true;
-            for (int m = 0; m <= 3; ++m) {
-                float_ok = float_ok &&
-                           std::abs(fd[m] - dd[m]) <= 1e-5 * std::max(1.0, std::abs(dd[m])) &&
-                           std::abs(fr[m] - dr[m]) <= 1e-5 * std::max(1.0, std::abs(dr[m])) &&
-                           std::abs(fe[m] - de[m]) <= 1e-5 * std::max(1.0, std::abs(de[m])) &&
-                           std::abs(fx[m] - dx[m]) <= 1e-5 * std::max(1.0, std::abs(dx[m]));
-            }
-            expect(float_ok &&
-                       throws<std::invalid_argument>(
-                           [] { (void)libaoint::FmEval_Reference<double>::eval(1.0, 129); }),
-                   "boys.h: os_core_ints<float> evaluators work and m > 128 throws");
-
-            std::vector<std::pair<double, double>> many;
-            for (int i = 0; i < 40; ++i) many.emplace_back(0.2 + 0.1 * i, 0.05);
-            libaoint::GaussianGmEval<double, 0> g0(4, 1e-14);
-            double G_many[5], G_sum[5] = {};
-            g0.eval(G_many, 1.2, 0.7, 4, many);
-            for (const auto& term : many) {
-                double G_one[5];
-                g0.eval(G_one, 1.2, 0.7, 4, std::vector<std::pair<double, double>>{term});
-                for (int m = 0; m <= 4; ++m) G_sum[m] += G_one[m];
-            }
-            double gdiff = 0.0;
-            for (int m = 0; m <= 4; ++m) gdiff = std::max(gdiff, std::abs(G_many[m] - G_sum[m]));
-            expect(gdiff < 1e-13, "GaussianGmEval: >32-term fallback matches sum of terms");
-        }
-
         // Tensor: non-const operator(), non-const copy constructor, 0-arg access
         {
             libaoint::Tensor<int> t(2, 3);
@@ -1164,106 +932,12 @@ int main()
                    "Tensor: non-const operator(), copy from non-const, 0-arg access");
         }
 
-        // DerivMapGenerator returns const references; Timers uses steady_clock
+        // DerivMapGenerator returns const references
         static_assert(std::is_const_v<std::remove_reference_t<decltype(
                           libaoint::DerivMapGenerator::instance(1, libaoint::BraKet::xx_xx))>>,
                       "DerivMapGenerator::instance must return const ref");
-        static_assert(libaoint::Timers<2>::clock_t::is_steady,
-                      "Timers::clock_t must be monotonic steady_clock");
-        expect(true, "DerivMapGenerator const refs and Timers monotonic steady_clock");
+        expect(true, "DerivMapGenerator const refs");
     }
-#if LIBAOINT_TEST_HAVE_EIGEN
-    {
-        // DIIS with custom user type using ADL for dot_product, zero, axpy
-        libaoint::DIIS<adl_diis_test::Vec2> diis(1, 4);
-        adl_diis_test::Vec2 x{0.0, 0.0};
-        for (int it = 0; it < 6; ++it) {
-            adl_diis_test::Vec2 next{0.2 * x.a - 0.1 * x.b + 1.0, 0.1 * x.a + 0.3 * x.b - 0.5};
-            adl_diis_test::Vec2 err{next.a - x.a, next.b - x.b};
-            diis.extrapolate(next, err);
-            x = next;
-        }
-        // exact fixed point of 0.8 a + 0.1 b = 1.0, -0.1 a + 0.7 b = -0.5
-        const double a_ref = 0.75 / 0.57;
-        const double b_ref = -0.3 / 0.57;
-        expect(std::abs(x.a - a_ref) < 1e-10 && std::abs(x.b - b_ref) < 1e-10,
-               "DIIS: ADL dot_product/zero/axpy for user-defined type");
-
-        // molden::Export: safe with temporary vectors, preserves ostream format, checks file errors
-        Eigen::MatrixXd C1(1, 1);
-        C1(0, 0) = 1.0;
-        Eigen::VectorXd occ1(1);
-        occ1 << 2.0;
-        const libaoint::molden::Export from_temps(
-            std::vector<libaoint::Atom>{{1, 0.0, 0.0, 0.0}},
-            std::vector<libaoint::Shell>{libaoint::Shell{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}}}, C1,
-            occ1);
-        std::ostringstream fmt_os;
-        fmt_os.fill('*');
-        fmt_os << std::hex << std::setprecision(3);
-        const auto saved_flags = fmt_os.flags();
-        const auto saved_prec = fmt_os.precision();
-        const auto saved_fill = fmt_os.fill();
-        from_temps.write(fmt_os);
-        expect(fmt_os.flags() == saved_flags && fmt_os.precision() == saved_prec &&
-                   fmt_os.fill() == saved_fill && fmt_os.str().find("[Molden Format]") == 0,
-               "molden::Export: safe with temporaries and restores ostream state");
-        expect(throws<std::ios_base::failure>(
-                   [&] { from_temps.write("/nonexistent_libaoint_dir_xyz/out.molden"); }),
-               "molden::Export::write(filename) throws std::ios_base::failure on open error");
-
-        // PBCExport: clamped acos (no NaN) and zero-axis guard
-        const std::array<Eigen::Vector3d, 3> collinear{Eigen::Vector3d{5.0, 0.0, 0.0},
-                                                       Eigen::Vector3d{5.0, 0.0, 0.0},
-                                                       Eigen::Vector3d{0.0, 0.0, 5.0}};
-        const libaoint::molden::PBCExport pbc_ok(
-            std::vector<libaoint::Atom>{{1, 0.0, 0.0, 0.0}}, collinear,
-            std::vector<libaoint::Shell>{libaoint::Shell{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}}}, C1,
-            occ1, 1);
-        std::ostringstream pbc_os;
-        pbc_ok.write_cell_axes(pbc_os);
-        expect(pbc_os.str().find("nan") == std::string::npos &&
-                   pbc_os.str().find("NaN") == std::string::npos,
-               "molden::PBCExport: clamps acos argument without NaN");
-        const std::array<Eigen::Vector3d, 3> zero_cell{Eigen::Vector3d{0.0, 0.0, 0.0},
-                                                       Eigen::Vector3d{0.0, 5.0, 0.0},
-                                                       Eigen::Vector3d{0.0, 0.0, 5.0}};
-        const libaoint::molden::PBCExport pbc_bad(
-            std::vector<libaoint::Atom>{{1, 0.0, 0.0, 0.0}}, zero_cell,
-            std::vector<libaoint::Shell>{libaoint::Shell{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}}}, C1,
-            occ1, 1);
-        expect(throws<std::logic_error>([&] {
-                   std::ostringstream tmp_os;
-                   pbc_bad.write_cell_axes(tmp_os);
-               }),
-               "molden::PBCExport: rejects zero-length cell axis");
-
-        // compute_soad_fock with default-constructed empty BasisSet
-        const libaoint::BasisSet empty_bs;
-        const Eigen::MatrixXd F_empty = libaoint::compute_soad_fock(empty_bs, empty_bs, {});
-        expect(F_empty.rows() == 0 && F_empty.cols() == 0 &&
-                   throws<std::logic_error>([&] {
-                       (void)libaoint::compute_soad_fock(empty_bs, empty_bs, {{1, 0, 0, 0}});
-                   }),
-               "compute_soad_fock handles default-constructed empty BasisSet safely");
-
-        // pivoted_cholesky: non-square check and negative tolerance guard
-        Eigen::MatrixXd rect = Eigen::MatrixXd::Zero(2, 3);
-        Eigen::MatrixXd rank1(2, 2);
-        rank1 << 1.0, 1.0, 1.0, 1.0;
-        const auto p1 = libaoint::pivoted_cholesky(rank1, -1.0, {0, 1});
-        expect(throws<std::invalid_argument>([&] { (void)libaoint::pivoted_cholesky(rect, 1e-6, {}); }) &&
-                   p1.size() == 1 && p1[0] == 0,
-               "pivoted_cholesky validates square matrix and guards non-positive residual");
-
-        // DFBasisSetGenerator deduplicates identical shells while preserving order
-        const libaoint::Shell dup_s{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}};
-        const libaoint::Shell dup_p{{0.5}, {{1, false, {1.0}}}, {{0, 0, 0}}};
-        const auto uncontr = libaoint::detail::uncontract({dup_s, dup_s, dup_p, dup_s});
-        expect(uncontr.size() == 2 && uncontr[0] == dup_s && uncontr[1] == dup_p,
-               "DFBasisSetGenerator::uncontract deduplicates in insertion order");
-    }
-#endif
 
     libaoint::finalize();
     std::printf("%s\n", g_failed == 0 ? "ALL PASSED" : "FAILURES");

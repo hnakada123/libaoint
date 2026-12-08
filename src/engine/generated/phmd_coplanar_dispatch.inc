@@ -49,7 +49,6 @@ void compute_eri_3311_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, 
 void compute_eri_3320_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_3122_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_3131_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3222_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 
 inline void dispatch_kernel_d_ph_coplanar(
     const PrimPairD* bra, int n_bra,
@@ -109,7 +108,6 @@ inline void dispatch_kernel_d_ph_coplanar(
       case 248: compute_eri_3320_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       case 218: compute_eri_3122_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       case 221: compute_eri_3131_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 234: compute_eri_3222_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       default:
         throw std::logic_error("phmd: unsupported coplanar angular momentum quartet");
     }

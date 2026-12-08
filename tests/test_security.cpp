@@ -6,18 +6,8 @@
 // concurrent diagnostic logging.
 
 #include <libaoint.hpp>
-#include <libaoint/boys.h>
 #include <libaoint/solidharmonics.h>
 #include <libaoint/tensor.h>
-#if __has_include(<Eigen/Dense>)
-#define LIBAOINT_TEST_HAVE_EIGEN 1
-#include <Eigen/Dense>
-#include <libaoint/dfbs_generator.h>
-#include <libaoint/lcao/molden.h>
-#include <libaoint/pivoted_cholesky.h>
-#else
-#define LIBAOINT_TEST_HAVE_EIGEN 0
-#endif
 
 #include <array>
 #include <cmath>
@@ -151,28 +141,6 @@ void test_yukawa_large_u()
 {
     std::printf("== #2 Yukawa/Slater double->int cast safety for huge U ==\n");
     using namespace libaoint;
-    TennoGmEval<double> eval(10);
-    std::array<double, 12> G{};
-
-    // U = zeta^2 * one_over_rho / 4 = 2.5e11 >> INT_MAX
-    eval.eval_yukawa(G.data(), 1.0e6, 0.0, 10, 1.0e3);
-    bool ok_y = true;
-    for (int m = 0; m <= 10; ++m) ok_y = ok_y && std::isfinite(G[static_cast<std::size_t>(m)]) && G[static_cast<std::size_t>(m)] >= 0.0;
-    expect(ok_y, "TennoGmEval::eval_yukawa handles U = 2.5e11 (> INT_MAX) safely");
-
-    eval.eval_slater(G.data(), 1.0e6, 0.0, 10, 1.0e3);
-    bool ok_s = true;
-    for (int m = 0; m <= 10; ++m) ok_s = ok_s && std::isfinite(G[static_cast<std::size_t>(m)]) && G[static_cast<std::size_t>(m)] >= 0.0;
-    expect(ok_s, "TennoGmEval::eval_slater handles U = 2.5e11 (> INT_MAX) safely");
-
-    // Extreme finite U overflowing to +Inf
-    eval.eval_yukawa(G.data(), 1.0e200, 0.0, 4, 1.0e200);
-    bool ok_inf_y = true;
-    for (int m = 0; m <= 4; ++m) ok_inf_y = ok_inf_y && G[static_cast<std::size_t>(m)] == 0.0;
-    eval.eval_slater(G.data(), 1.0e200, 0.0, 4, 1.0e200);
-    bool ok_inf_s = true;
-    for (int m = 0; m <= 4; ++m) ok_inf_s = ok_inf_s && G[static_cast<std::size_t>(m)] == 0.0;
-    expect(ok_inf_y && ok_inf_s, "TennoGmEval handles U overflow to +Inf cleanly as 0");
 
     // Through Engine::compute with Operator::stg and Operator::stg_x_coulomb
     const Shell diffuse{{1.0e-6}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}};
@@ -183,6 +151,14 @@ void test_yukawa_large_u()
     expect(e_yuk.results()[0] != nullptr && std::isfinite(e_yuk.results()[0][0]) &&
                e_stg.results()[0] != nullptr && std::isfinite(e_stg.results()[0][0]),
            "Engine stg/stg_x_coulomb with huge U completes safely with finite results");
+
+    Engine e_yuk_inf(Operator::stg_x_coulomb, 1, 0, 0, 0.0, 1.0e200);
+    e_yuk_inf.compute(diffuse, diffuse, diffuse, diffuse);
+    Engine e_stg_inf(Operator::stg, 1, 0, 0, 0.0, 1.0e200);
+    e_stg_inf.compute(diffuse, diffuse, diffuse, diffuse);
+    expect(e_yuk_inf.results()[0] != nullptr && e_yuk_inf.results()[0][0] == 0.0 &&
+               e_stg_inf.results()[0] != nullptr && e_stg_inf.results()[0][0] == 0.0,
+           "Engine stg/stg_x_coulomb handles U overflow to +Inf cleanly as 0");
 }
 
 void test_negative_angular_momentum()
@@ -424,9 +400,9 @@ void test_shell_array_mismatch()
            "ShellPair and Engine screening handle short max_ln_coeff safely");
 }
 
-void test_utility_bounds_and_molden()
+void test_utility_bounds()
 {
-    std::printf("== #8 & #11 Utility headers bounds/overflow and Molden CRLF ==\n");
+    std::printf("== #8 Utility headers bounds/overflow ==\n");
     using namespace libaoint;
 
     // Tensor
@@ -452,99 +428,6 @@ void test_utility_bounds_and_molden()
                    solidharmonics::transform_first(std::size_t(1) << 32, 1, buf, buf);
                }),
            "solidharmonics rejects negative l and uint32-truncating l before buffer allocation");
-
-#if LIBAOINT_TEST_HAVE_EIGEN
-    // pivoted_cholesky
-    Eigen::MatrixXd id = Eigen::MatrixXd::Identity(3, 3);
-    expect(throws<std::invalid_argument>([&] { (void)pivoted_cholesky(id, 1e-6, {0, 1, 99}); }) &&
-               throws<std::invalid_argument>([&] { (void)pivoted_cholesky(id, 1e-6, {0, 1, 1}); }),
-           "pivoted_cholesky rejects out-of-range and duplicate pivot indices");
-
-    // dfbs_generator
-    Shell empty_contr;
-    Shell neg_l{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}};
-    neg_l.contr[0].l = -2;
-    Shell huge_l{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}};
-    huge_l.contr[0].l = 1000000;
-    expect(throws<std::invalid_argument>([&] { (void)detail::split_by_L({empty_contr}); }) &&
-               throws<std::invalid_argument>([&] { (void)detail::split_by_L({neg_l}); }) &&
-               throws<std::invalid_argument>([&] { (void)detail::split_by_L({huge_l}); }) &&
-               throws<std::invalid_argument>([&] { (void)detail::alpha_eff(empty_contr, empty_contr, 0); }),
-           "dfbs_generator rejects empty contractions, negative l, and huge l");
-
-    // molden::Export bounds & CRLF sanitization (#8 & #11)
-    const std::vector<Atom> atoms{{1, 0.0, 0.0, 0.0}};
-    const std::vector<Shell> basis{Shell{{1.0}, {{0, false, {1.0}}}, {{0, 0, 0}}}};
-    Eigen::MatrixXd C(1, 2);
-    C << 1.0, 0.5;
-    Eigen::VectorXd occ_ok(2);
-    occ_ok << 2.0, 0.0;
-    Eigen::VectorXd occ_short(1);
-    occ_short << 2.0;
-    Eigen::VectorXd ene_short(1);
-    ene_short << -0.5;
-
-    expect(throws<std::invalid_argument>([&] { molden::Export x(atoms, basis, C, occ_short); }) &&
-               throws<std::invalid_argument>([&] { molden::Export x(atoms, basis, C, occ_ok, ene_short); }) &&
-               throws<std::invalid_argument>([&] {
-                   molden::Export x(atoms, basis, C, occ_ok, Eigen::VectorXd(), {"A"});
-               }) &&
-               throws<std::invalid_argument>([&] {
-                   molden::Export x(atoms, basis, C, occ_ok, Eigen::VectorXd(), {}, {true});
-               }) &&
-               throws<std::logic_error>([&] {
-                   molden::Export x(atoms, std::vector<Shell>{neg_l}, Eigen::MatrixXd::Ones(1, 1), occ_short);
-               }),
-           "molden::Export rejects short occupancies/energies/labels/spins and negative l");
-
-    expect(throws<std::invalid_argument>([&] {
-               molden::Export x(atoms, basis, C, occ_ok, Eigen::VectorXd(), {"A\n[Atoms]", "A"});
-           }) &&
-               throws<std::invalid_argument>([&] {
-                   molden::Export x(atoms, basis, C, occ_ok, Eigen::VectorXd(), {"A\r", "A"});
-               }) &&
-               throws<std::invalid_argument>([&] {
-                   molden::Export x(atoms, basis, C, occ_ok, Eigen::VectorXd(),
-                                    {std::string("A\0B", 3), "A"});
-               }),
-           "molden::Export rejects newlines, CR, and NUL in symmetry_labels");
-#endif
-}
-
-void test_slater_fit_and_boys_instances()
-{
-    std::printf("== #9 slater_fit DoS/overflow and boys.h instance() checks ==\n");
-    using namespace libaoint;
-    const double inf = std::numeric_limits<double>::infinity();
-    const double nan = std::numeric_limits<double>::quiet_NaN();
-
-    expect(throws<std::invalid_argument>([&] { (void)TennoGmEval<>::fit_slater(inf); }) &&
-               throws<std::invalid_argument>([&] { (void)TennoGmEval<>::fit_slater(nan); }) &&
-               throws<std::invalid_argument>([&] { (void)TennoGmEval<>::fit_slater(1.0, 0.0, inf); }),
-           "TennoGmEval::fit_slater rejects Inf/NaN without spinning");
-
-    std::vector<std::pair<double, double>> gem;
-    expect(throws<std::invalid_argument>([&] {
-               stg_ng_fit(0x80000000u, 1.0, gem, 0.0, 10.0, 10u);
-           }) &&
-               throws<std::invalid_argument>([&] {
-                   stg_ng_fit(2u, inf, gem, 0.0, 10.0, 100u);
-               }) &&
-               throws<std::invalid_argument>([&] {
-                   stg_ng_fit(2u, 1.0, gem, 0.0, inf, 100u);
-               }),
-           "stg_ng_fit rejects 2*n uint32 overflow and non-finite parameters");
-
-    // Pre-populate shared instances, then pass values > INT_MAX or < 0
-    (void)GaussianGmEval<double, -1>::instance(4);
-    (void)FmEval_Taylor<double>::instance(4);
-    (void)FmEval_Chebyshev7<double>::instance(4);
-    (void)TennoGmEval<double>::instance(4);
-    expect(throws<std::invalid_argument>([] { (void)GaussianGmEval<double, -1>::instance(0x80000001u); }) &&
-               throws<std::invalid_argument>([] { (void)FmEval_Taylor<double>::instance(0x80000001u); }) &&
-               throws<std::invalid_argument>([] { (void)FmEval_Chebyshev7<double>::instance(-1); }) &&
-               throws<std::invalid_argument>([] { (void)TennoGmEval<double>::instance(-1); }),
-           "boys.h instance() methods reject mmax > INT_MAX and negative mmax even when cached");
 }
 
 void test_concurrent_verbose_logging()
@@ -593,8 +476,7 @@ int main()
     test_nan_inf_and_extreme_floats();
     test_parser_oom_and_basis_path();
     test_shell_array_mismatch();
-    test_utility_bounds_and_molden();
-    test_slater_fit_and_boys_instances();
+    test_utility_bounds();
     test_concurrent_verbose_logging();
     libaoint::finalize();
     std::printf("%s\n", g_failed == 0 ? "ALL PASSED" : "FAILURES");

@@ -86,9 +86,6 @@ struct QuartetConfig {
         ShellAxisMode::uniform_cartesian,
         ShellAxisMode::uniform_cartesian,
     };
-    // libaoint extension (RysMode::hrr): evaluate every Rys-routed quartet with
-    // the general Rys+HRR backend instead of the Direct Rys backends.
-    bool rys_hrr_only = false;
     // Primitive pairs with |c_a N_a c_b N_b| exp(-mu |AB|^2) < precision
     // are skipped (libint2-style screening; default: double epsilon).
     double precision = 2.220446049250313e-16;

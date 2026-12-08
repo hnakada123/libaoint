@@ -9,8 +9,6 @@ and `src/engine/generated/generated_sources.cmake` so `regenerate.py`,
 
 from __future__ import annotations
 
-from .algebra import CART
-
 # ---- Canonical Quartet Lists -----------------------------------------------
 
 SP_TYPES: list[tuple[int, int, int, int]] = [
@@ -55,13 +53,10 @@ ALL_SINGLE_PHMD_TYPES: list[tuple[int, int, int, int]] = (
     ALL_TYPES
     + [t for t in F_TYPES if sum(t) <= 7]
     + F_L8_HOT_TYPES
-    + [(3, 1, 2, 2), (3, 1, 3, 1), (3, 2, 2, 2)]
+    + [(3, 1, 2, 2), (3, 1, 3, 1)]
 )
 
 PAIR_SHARDS = 16
-SPLIT_QUARTET = "3222"
-SPLIT_QUARTET_TUPLE = (3, 2, 2, 2)
-SPLIT_BLOCK = 128
 
 SINGLE_KERNEL_MODES: list[tuple[str, str]] = (
     [(f"d_kern_ph_L{n}", f"md_d_kern_ph_L{n}.cpp") for n in range(0, 9)]
@@ -77,18 +72,8 @@ SINGLE_KERNEL_MODES: list[tuple[str, str]] = (
         ("f_kern_ph_coplanar_L8_hot", "md_f_kern_ph_coplanar_L8_hot.cpp"),
         ("quartet_3122_coplanar", "md_f_kern_ph_coplanar_3122.cpp"),
         ("quartet_3131_coplanar", "md_f_kern_ph_coplanar_3131.cpp"),
-        ("quartet_3222_coplanar", "md_f_kern_ph_coplanar_3222.cpp"),
     ]
 )
-
-
-def split_quartet_block_count(
-    quartet: tuple[int, int, int, int] = SPLIT_QUARTET_TUPLE,
-    block_size: int = SPLIT_BLOCK,
-) -> int:
-    la, lb, lc, ld = quartet
-    neri = len(CART[la]) * len(CART[lb]) * len(CART[lc]) * len(CART[ld])
-    return (neri + block_size - 1) // block_size
 
 
 def build_pair_dedup_list() -> list[tuple[tuple[int, int, int, int], int, tuple[int, int, int, int]]]:
@@ -117,7 +102,6 @@ def build_pair_dedup_list() -> list[tuple[tuple[int, int, int, int], int, tuple[
 
 def all_generated_cpp_sources() -> list[str]:
     """Return the canonical ordered list of generated engine `.cpp` files."""
-    nblocks = split_quartet_block_count()
     out: list[str] = []
     for n in range(0, 9):
         out.append(f"src/engine/generated/md_d_kern_ph_L{n}.cpp")
@@ -129,10 +113,7 @@ def all_generated_cpp_sources() -> list[str]:
         "src/engine/generated/md_f_kern_ph_L8_hot.cpp",
         "src/engine/generated/md_f_kern_ph_3122.cpp",
         "src/engine/generated/md_f_kern_ph_3131.cpp",
-        f"src/engine/generated/md_f_kern_ph_{SPLIT_QUARTET}_split_driver.cpp",
     ])
-    for b in range(nblocks):
-        out.append(f"src/engine/generated/md_f_kern_ph_{SPLIT_QUARTET}_split_block_{b:03d}.cpp")
     for n in range(0, 9):
         out.append(f"src/engine/generated/md_d_kern_ph_coplanar_L{n}.cpp")
     for n in range(3, 8):
@@ -141,7 +122,6 @@ def all_generated_cpp_sources() -> list[str]:
         "src/engine/generated/md_f_kern_ph_coplanar_L8_hot.cpp",
         "src/engine/generated/md_f_kern_ph_coplanar_3122.cpp",
         "src/engine/generated/md_f_kern_ph_coplanar_3131.cpp",
-        "src/engine/generated/md_f_kern_ph_coplanar_3222.cpp",
     ])
     for s in range(PAIR_SHARDS):
         out.append(f"src/engine/generated/md_d_kern_ph_pairs_coplanar_{s:02d}.cpp")

@@ -11,11 +11,8 @@
 //     McMurchie-Davidson scheme,
 // and their first and second derivatives with respect to nuclear coordinates.
 //
-// This header includes the integral interface.  The utilities of libint2
-// that are headers of their own there are so here too: <libaoint/diis.h>,
-// <libaoint/soad_fock.h>, <libaoint/dfbs_generator.h>, <libaoint/lcao/molden.h>,
-// <libaoint/pivoted_cholesky.h> (these need Eigen), <libaoint/deriv_map.h>,
-// <libaoint/tensor.h>, <libaoint/chemistry/sto3g_atomic_density.h>.
+// This header includes the integral interface.  Additional lightweight helpers
+// live in <libaoint/deriv_map.h>, <libaoint/tensor.h>, and <libaoint/c_api.h>.
 //
 //   #include <libaoint.hpp>
 //   libaoint::initialize();
@@ -33,7 +30,6 @@
 
 #include "libaoint/atom.h"
 #include "libaoint/basis.h"
-#include "libaoint/boys.h"
 #include "libaoint/braket.h"
 #include "libaoint/chemistry/elements.h"
 #include "libaoint/config.h"
@@ -45,4 +41,3 @@
 #include "libaoint/shell.h"
 #include "libaoint/shellpair.h"
 #include "libaoint/solidharmonics.h"
-#include "libaoint/timer.h"

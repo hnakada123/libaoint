@@ -2,13 +2,13 @@
 
 **libaoint** は、ガウス型軌道（GTO）の積分ライブラリです。二電子積分（Coulomb 反発のほか、erf/erfc 減衰
 Coulomb、Gaussian ジェミナル、Slater・湯川、δ、r₁₂ という libint2 のすべての二体演算子）と一電子積分
-（重なり・運動エネルギー・点電荷のポテンシャル・多極子・opVop）、およびそれらの原子核座標での一次・二次微分を
-計算し、[libint2](https://github.com/evaleev/libint) と同じ C++ インターフェース
-（`Shell` / `BasisSet` / `Engine` / `Operator` / `BraKet`）で提供します。DIIS、SOAD 初期推定、
-密度フィッティング基底の生成、Molden 出力などの libint2 の周辺ユーティリティも同じ形で備えています。
-Coulomb 型・距離減衰 Coulomb 型の ERI は PH+MD（Pople–Hehre 回転 + McMurchie–Davidson）生成カーネルと Rys 求積法、
+（重なり・運動エネルギー・点電荷／ガウス核のポテンシャル・多極子・opVop・任意グリッド点静電ポテンシャル・
+3 中心重なり）、およびそれらの原子核座標での一次・二次微分を計算し、[libint2](https://github.com/evaleev/libint) と
+同じ C++ インターフェース（`Shell` / `BasisSet` / `Engine` / `Operator` / `BraKet`）および C99 互換 C ABI で提供します。
+外部ライブラリへの依存は一切ありません。
+Coulomb 型・距離減衰 Coulomb 型の ERI は PH+MD（Pople–Hehre 回転 + McMurchie–Davidson）生成カーネルと Direct Rys 求積法、
 それ以外の二体演算子は PH+MD 対象域では同じ生成カーネル（高角運動量では一般 McMurchie–Davidson 経路）、
-一電子積分は McMurchie–Davidson 法で計算します。
+一電子積分は McMurchie–Davidson 法（3 中心重なりは Obara–Saika 法）で計算します。
 
 ```cpp
 #include <libaoint.hpp>
@@ -40,7 +40,7 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
 | 微分次数 | 0、1、2（原子核座標＝シェル中心での幾何微分。点電荷／ガウス核電荷を持つ `nuclear` 系・`opVop` では電荷位置の微分も返す） |
 | 最大角運動量 | 微分 0: l ≤ 6（i）、微分 1: l ≤ 5（h）、微分 2: l ≤ 4（g）。3 中心・2 中心積分のフィッティング側の殻および 3 中心 1 電子重なりはそれぞれ 1 つ上（l ≤ 7 / 6 / 5）。`opVop` は l ≤ 5 / 4 / 3 |
 | 基底関数 | Cartesian / 実球面調和関数（シェルごとに `pure` を指定）。球面調和関数の並びは standard と Gaussian、Cartesian の規格化は standard と uniform |
-| 周辺ユーティリティ | libint2 と同じヘッダ・同じインターフェースで：DIIS（`diis.h`）、SOAD 初期推定と Fock 行列（`soad_fock.h`）、密度フィッティング基底の自動生成（`dfbs_generator.h`）、Molden 出力（`lcao/molden.h`）、ピボット付き Cholesky、微分添字の対応表（`deriv_map.h`、`tensor.h`）、STO-3G の占有数、二体核のコア積分評価器（`TennoGmEval`、`GaussianGmEval`、`GenericGmEval`、`stg_ng_fit`）。行列を扱うものは Eigen が必要（libint2 と同じ） |
+| 補助ヘッダ | 球面調和変換（`solidharmonics.h`）、微分添字の対応表（`deriv_map.h`、`tensor.h`）、元素情報（`chemistry/elements.h`）。外部ライブラリ不要（Eigen 非依存） |
 
 出力の規約はすべて libint2（既定ビルド）と同じです。
 
@@ -71,8 +71,7 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
 
 * **`Operator::r12` の値**：libaoint は r₁₂ の積分そのものを返す。libint2 2.13.1 は原始関数の四重項ごとに
   ρ = pq/(p+q)（p, q は bra 対・ket 対の指数の和）倍した値を返し、ρ = 1 のときだけ両者が一致する
-  （(ss|r₁₂|ss) の閉じた式と、ジェミナル積分の求積による独立な計算で確認）。コア積分評価器
-  `os_core_ints::r12_xx_K_gm_eval` も同じく ρ 倍の違いがある。
+  （(ss|r₁₂|ss) の閉じた式と、ジェミナル積分の求積による独立な計算で確認）。
 * **スクリーニング**：`precision` > 0 のとき、libint2 と同じ定義で殻四重項を丸ごと捨てる。原始関数対の推定値
   ln_scr（既定の `ScreeningMethod::Original` では ln(max|c₁|·max|c₂|) − μ|AB|²、ほかの方式では `ShellPair` の
   Conservative の式。Schwarz 系の推定に要る積分はこの時点で無いので Conservative で代える）の bra 側・ket 側の
@@ -102,10 +101,7 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
   持たない（`LIBINT2_DERIV_ONEBODY_ORDER 0`）ため libint2 とは照合していない（有限差分、4 倍精度参照実装、および `qcint 6.2.0` と照合検証）。
 * 一般縮約シェル（`contr.size() > 1`）は不可（`BasisSet` は libint2 と同じく 1 縮約ずつに分割する）。
 * `max_nprim` による上限はなく、値は互換性のためだけに保持する。
-* 独自拡張：`Engine::set_rys_mode(libaoint::RysMode::hrr)` — Rys で計算する四重項
-  （g 以上と、PH+MD カーネルのない f）をすべて汎用 Rys+HRR で計算する（照合・切り分け用）。
-  既定（`RysMode::automatic`）は型ごとに経路を選ぶ振り分けで、高角運動量ではこちらの方が精度が良い。
-* そのほかの独自拡張：`GridPotentialEngine`（`<libaoint/grid_potential.h>`、任意グリッド点静電ポテンシャル d0〜d2）、
+* 独自拡張：`GridPotentialEngine`（`<libaoint/grid_potential.h>`、任意グリッド点静電ポテンシャル d0〜d2）、
   `ThreeCenterOverlapEngine`（`<libaoint/overlap_3c.h>`、3 中心 1 電子重なり d0〜d2）、
   C99 互換 C ABI（`<libaoint/c_api.h>`）、`GaussianCharge` / `make_gaussian_charges`、
   `Engine::omega()`・`point_charges()`・`charge_zetas()`、`BasisSet::name()`・引数なしの
@@ -121,10 +117,9 @@ libint2 固有の互換ヘルパも提供します。CMake では
 `libaoint::libaoint` の代わりに `libaoint::libint2_compat` をリンクすれば、このインクルードパスが付きます。
 
 * **ヘッダ** — `<libint2.hpp>` のほか、個別の `<libint2/engine.h>`、`shell.h`、`basis.h`、`atom.h`、
-  `braket.h`、`boys.h`、`solidharmonics.h`、`initialize.h`、`cxxapi.h`、`config.h`、`cgshell_ordering.h`、
-  `shgshell_ordering.h`、`chemistry/elements.h`、`util/any.h`、`util/timer.h`、`util/configuration.h`、
-  周辺ユーティリティの `diis.h`、`soad_fock.h`、`dfbs_generator.h`、`lcao/molden.h`、`pivoted_cholesky.h`、
-  `deriv_map.h`、`tensor.h`、`chemistry/sto3g_atomic_density.h` など。
+  `braket.h`、`solidharmonics.h`、`initialize.h`、`cxxapi.h`、`config.h`、`cgshell_ordering.h`、
+  `shgshell_ordering.h`、`chemistry/elements.h`、`util/any.h`、`util/configuration.h`、
+  `deriv_map.h`、`tensor.h` など。
 * **マクロ** — `LIBINT_VERSION`（"2.13.1"：シムが従うインターフェースの版）、`LIBINT_MAX_AM`、
   `LIBINT2_MAX_AM_eri`・`_eri1`・`_eri2`（`_3eri`、`_2eri`、`_overlap`、`_opVop` なども同様）、
   `LIBINT2_MAX_DERIV_ORDER`、`LIBINT2_DERIV_ERI_ORDER` などは libaoint の対応範囲（l ≤ 6 / 5 / 4、
@@ -133,44 +128,25 @@ libint2 固有の互換ヘルパも提供します。CMake では
   シムでコンパイルされていることは `LIBAOINT_LIBINT2_COMPAT` で判別できる。
 * **実行時の問い合わせ** — `libint2::supports("eri_hhhh_d1")`、`configuration_accessor()`、
   `libint_version()`。
-* **Boys 関数とコア積分** — `FmEval_Chebyshev7`、`FmEval_Taylor`、`FmEval_Reference`、`FmEval_Reference2` は
-  m ≤ 128 の全域で倍精度の丸め誤差程度の値を返すが、呼び出しごとに級数と漸化式を評価するので libint2 の補間より
-  遅い（`Engine` 自身は別の表を使う）。libint2 の `FmEval_Reference` と違い、T が大きくても例外を投げない。
-  `TennoGmEval`（湯川・Slater）、`GaussianGmEval`、`GenericGmEval` は m ≤ 128 まで（libint2 の `TennoGmEval` は
-  m ≤ 36）。`TennoGmEval::fit_slater` は Hankel 特異値分解（平方根平衡打ち切り）＋ Householder-QR 変数射影法・
-  Lawson IRLS ミニマックス最適化により、要求精度を満たすより少数の Gaussian の組（libint2 の約 1/2〜2/3 の項数）を返す。
-  `stg_ng_fit` は LAPACK なしで使える（libint2 では `HAVE_LAPACK` のときだけ宣言される）。
-* **そのほか** — 球面調和変換（`solidharmonics::`、l ≤ 8）、`Timers`、`math::fac` などの表、
+* **そのほか** — 球面調和変換（`solidharmonics::`、l ≤ 8）、`math::fac` などの表、
   `chemistry::get_element_info()`、`constants::codata_2022`、周期系の `read_dotxyz_pbc` など。
-
-周辺ユーティリティで libint2 2.13.1 と意図的に違う点：
-
-* `DIIS::extrapolate(x, error, true)` が返す誤差は外挿した誤差 Σ c_k e_k（libint2 はこれに最新の誤差を足した
-  値を返す）。混合（mixing fraction ≠ 0）は libint2 が文書に書いている式 Σ c_k((1−f)x_k + f x′_k) で
-  実装した。libint2 自身の実装はこのとき配列の範囲外を読むため、比較できていない。また、部分空間方程式は
-  Anderson 差分座標の単位対角コサイン Gram 行列で平衡化し、悪条件時のみスペクトル Tikhonov 正則化を行うため、
-  良条件域では Pulay DIIS と機械精度で一致しつつ、SCF 終盤や広がった基底での行列式アンダーフローによる不要な履歴切り捨てを防ぐ。
-* `molden::Export` は、どの原子にも載っていない殻があると `std::logic_error`（libint2 はその殻を黙って落とし、
-  係数がずれたファイルを書く）。係数行列の行は、エクスポータを作った時点の球面調和関数の並びで読む
-  （libint2 は常に standard とみなす）。
-* `Tensor` の `operator()` と添字つきの `data()` は const でも使える（libint2 の `operator()` は非 const、
+  `Tensor` の `operator()` と添字つきの `data()` は const でも使える（libint2 の `operator()` は非 const、
   const の `data(index...)` は添字を無視する）。
 
 対応していないもの：
 
-* `<libint2/lcao/1body.h>`。libint2 ではこれはライブラリのヘッダではなく Hartree–Fock の例題プログラムの
-  ソース（`main()` を定義し、BTAS が無いと `#error` で止まる）なので、互換の対象になるインターフェースがない。
-  シムのものはインクルードすると `#error` で止まる。
+* 積分計算以外の周辺ユーティリティ（`diis.h`、`soad_fock.h`、`dfbs_generator.h`、`lcao/molden.h`、
+  `lcao/1body.h`、`pivoted_cholesky.h`、`chemistry/sto3g_atomic_density.h`、`util/timer.h`、および
+  独立した `boys.h`／Slater フィット API）。libaoint は分子積分ライブラリ本体に専念し、Eigen 依存を持たない。
 * `<libint2.h>` の C API（`Libint_t`、`libint2_build_*`。シムの `libint2.h` はマクロだけを定義する）と、
   それに基づく Fortran・Python インターフェース。生成コードの中間量（`PA_x`、`oo2z` など）を利用側が
-  原始関数ごとに詰める低水準の層で、libaoint の計算方式とは別物になる。
+  原始関数ごとに詰める低水準の層で、libaoint の計算方式とは別物になる（代わりに C99 互換の `<libaoint/c_api.h>` を提供）。
 * libint2 の低水準の G12 クラス（ジェミナル積分とその交換子）。そのマクロ（`LIBINT_INCLUDE_G12`、
   `LIBINT2_SUPPORT_G12` など）は、libint2 が未対応のビルドでそうするのと同じく未定義にしてある。
   `Engine` のジェミナル演算子（`cgtg` など）はこれに依存しない。
 * コアの型は `::libaoint` に定義され `namespace libint2` へ `using namespace ::libaoint;` で取り込んでいるため、
   利用側での `namespace libint2 { class Engine; }` のような前方宣言は取り込まれた型と衝突します
-  （ヘッダをインクルードしてください）。一方で `namespace libint2` を再オープンして独自の補助型を定義することや
-  `libint2::diis::traits` の特殊化は可能です。
+  （ヘッダをインクルードしてください）。一方で `namespace libint2` を再オープンして独自の補助型を定義することは可能です。
 
 この範囲は `tests/test_libint2_api.cpp` で固定しています。libint2 の API だけで書いた 1 つのソースを、
 シムと（インストールされていれば）実物の libint2 の両方に対してビルドして実行するので、期待値はすべて
@@ -187,7 +163,7 @@ libint2 の実際の振る舞いです。シムが対応していない項目は
   1〜3 原子上に乗る約 6 割の四重項で成立）の鏡映対称性（$C_s$ パリティ選択則）により出力成分と Stage-2 項数を半減する特化カーネルへ自動分岐する。
   球面調和出力の PH 逆回転および高角運動量（f, g, h, i）の PH-direct CYL では、疎方位角射影と Pinchon–Hoggan $SO(3)$ Wigner-$D$ 回転を
   `(2l+1)⁴` 空間で直接実行し、非縮約の `(gg|gg)` などでも円筒対称性の利得を引き出す。それ以外はハイブリッド 4-ket / 4-root SIMD の
-  global-frame Direct Rys 求積または Rys+HRR を使う。2 中心 DF（`xs_xs`）は球面調和関数の調和性
+  global-frame Direct Rys 求積を使う。2 中心 DF（`xs_xs`）は球面調和関数の調和性
   （∇²S_lm = 0）を利用した単中心 Hermite MD 評価器で直接計算する。
   Rys の根と重みは N = 1..13 の Chebyshev 補間表（N = 1..9 は定数展開）と Hermite 漸近式で求める。
   原始関数対データ（PH+MD 用・Rys 用）は、全単射の事前ハッシュ `Shell` UID（in-place 書き換え検知つき）と 8-way AVX2 GDSF
@@ -255,9 +231,8 @@ Python 3（sympy・mpmath）と、Rys 係数表には libquadmath を使える C
 
 ## ビルド
 
-必要なもの：C++20 コンパイラ（GCC 16.2 と Clang 23.1 で確認）、CMake 3.20 以降。ライブラリ本体に外部ライブラリは
-不要です。行列を扱う周辺ユーティリティのヘッダ（`diis.h`、`soad_fock.h`、`dfbs_generator.h`、`lcao/molden.h`、
-`pivoted_cholesky.h`）を使うときだけ Eigen 3 が必要です（ヘッダのみ。テストは見つかれば使う）。
+必要なもの：C++20 コンパイラ（GCC 16.2 と Clang 23.1 で確認）、CMake 3.20 以降。ライブラリ本体・テストとも外部ライブラリは
+不要です（Eigen 等への依存はありません）。
 x86-64（AVX2）で検証しています。`LIBAOINT_NATIVE=OFF`（AVX を使わない経路）はコンパイルのみ確認しています。
 
 ```bash
@@ -296,12 +271,13 @@ target_link_libraries(legacy PRIVATE libaoint::libint2_compat)
 | テスト | 内容 |
 |---|---|
 | `test_api` | API の振る舞い（シェルセット数、例外、prescale、erf/erfc、単位シェル、一電子演算子と点電荷、g94 読み込み、マルチスレッド、対データキャッシュの安全性、独自拡張と libint2 より緩い点、スクリーニング、一般経路の核が 1/r₁₂ や δ(r₁₂) になる極限での最適化カーネルとの一致、周辺ユーティリティで libint2 と意図的に違う点等） |
-| `test_libint2_api` | libint2 API の適合テスト。libint2 の API だけで書いた 1 つのソースを互換シムに対してビルドする（ctest 名 `libint2_api`）。libint2 が見つかれば同じソースを実物に対してもビルドし（`test_libint2_api_reference`）、期待値が libint2 の振る舞いであることを確かめる。マクロ、`Operator`・`BraKet` の値、`Shell`・`ShellPair`・`BasisSet`・`Atom`、`Engine` の設定・パラメータ・例外、s 関数の閉じた式による積分値と微分の並び、Boys 関数とコア積分評価器、球面調和変換、周辺ユーティリティ（DIIS、SOAD、DF 基底生成、Molden 出力など）。実行される項目はシムで 279、実物で 254（片方でだけ実行される項目がある）。シムが対応していない項目はシム側の出力の末尾に一覧 |
+| `test_libint2_api` | libint2 API の適合テスト。libint2 の API だけで書いた 1 つのソースを互換シムに対してビルドする（ctest 名 `libint2_api`）。libint2 が見つかれば同じソースを実物に対してもビルドし（`test_libint2_api_reference`）、期待値が libint2 の振る舞いであることを確かめる。マクロ、`Operator`・`BraKet` の値、`Shell`・`ShellPair`・`BasisSet`・`Atom`、`Engine` の設定・パラメータ・例外、s 関数の閉じた式による積分値と微分の並び、球面調和変換、`Tensor`・`DerivMapGenerator` を検証 |
+| `test_c_api` | C99 互換 C ABI（`<libaoint/c_api.h>`）を `-std=c99 -Wall -Wextra -Werror` で検証 |
+| `test_extensions` | `opVop` d1/d2、原子別ガウス核モデル、`GridPotentialEngine`、`ThreeCenterOverlapEngine` の有限差分・並進不変性・4 倍精度照合テスト |
 | `test_rys_quadrature` | Rys 多項式の根・重みが、独立に計算した Boys 関数のモーメントを再現すること（全 N・全区間境界）。ctest 名は `rys_quadrature_moments` |
 | `test_derivatives` | 一次・二次微分と有限差分の一致、並進不変性、置換対称性、`xs_xx`↔`xx_xs`。一般経路の演算子（ジェミナル、Slater・湯川、δ、r₁₂）とフィッティング殻 l = 7 の微分、r₁₂ の積分と微分をジェミナル積分の求積と比較。一電子積分は微分のある全演算子について点電荷の位置での微分も含めた有限差分、並進不変性、bra/ket の対称性、電荷についての加法性 |
 | `test_reference` | 独立に実装した 4 倍精度（`__float128`）McMurchie–Davidson 参照値との比較（i 殻、h の一次微分、g の二次微分を含む。一電子積分も同じ範囲） |
 | `test_vs_libint2` | 実物の libint2 と全要素比較（libint2 が見つかったときのみ）。全演算子、基底ライブラリの全ファイルの読み込み結果の比較を含む。4 中心 ERI で差が許容誤差を超えた要素は、4 倍精度参照値でどちらがずれているかを判定し、libaoint のずれだけを失敗とする（libquadmath があるとき） |
-| `test_utilities_vs_libint2` | 周辺ユーティリティとコア積分評価器を実物の libint2 と比較（libint2 と Eigen が見つかったときのみ。ctest 名 `utilities_vs_libint2`）：STO-3G 占有数、ピボット付き Cholesky、微分添字の対応表、DIIS の 12 通りの設定での反復、SOAD の Fock 行列、DF 基底生成、Molden 出力（ファイル全体を文字単位で）、`TennoGmEval`・`GaussianGmEval`・`GenericGmEval` の各 20 万点前後、`fit_slater`・`stg_ng_fit` の精度。82 項目 |
 
 ### libint2 2.13.1 との比較（`test_vs_libint2`）
 
@@ -361,8 +337,7 @@ libaoint の参照値に対する誤差は最大 2.7×10⁻¹¹ だった。最�
 libaoint・libint2 とは独立に、`__float128` で McMurchie–Davidson 法と Gaussian の中心微分公式を
 実装した参照値（`tests/reference_eri.hpp`、一電子積分は `tests/reference_1e.hpp`）と比べた最大絶対誤差。
 既定の構成の libint2 では比較できない i 殻の ERI、h 殻の一次微分、二次微分、一電子積分の微分もここで確認している。
-各シェルセットで調べる要素は、絶対値最大の要素、ランダムな 4 要素と、2 つの Rys 経路（`RysMode::automatic` と
-`RysMode::hrr`）の値の差が最大の要素（一方の経路だけが一部の要素で精度を落とす誤りを拾うため）。
+各シェルセットで調べる要素は、絶対値最大の要素とランダムな 4 要素。
 
 | 範囲 | 最大絶対誤差 |
 |---|---:|
@@ -471,20 +446,19 @@ precision = 10⁻¹²、球面調和関数基底、erf/erfc は ω = 0.4、erfx_
 ```
 include/libaoint.hpp          公開ヘッダ（libint2.hpp 相当）
 include/libaoint/*.h          Shell, BasisSet, Atom, Engine, ShellPair, Operator・BraKet（braket.h）,
-                              initialize, config・configuration, Boys・コア積分, 球面調和変換, Timers,
-                              周辺ユーティリティ（diis, soad_fock, dfbs_generator, pivoted_cholesky,
-                              deriv_map, tensor）
-include/libaoint/chemistry/   元素情報（elements.h）, STO-3G 原子密度（sto3g_atomic_density.h）
-include/libaoint/lcao/        Molden 出力（molden.h）
+                              GridPotentialEngine（grid_potential.h）, ThreeCenterOverlapEngine（overlap_3c.h）,
+                              C99 C ABI（c_api.h）, initialize, config・configuration, 球面調和変換,
+                              deriv_map, tensor
+include/libaoint/chemistry/   元素情報（elements.h）
 include/libaoint/compat/      libint2 互換シム（libint2.hpp・libint2/*.h、using namespace ::libaoint）
-src/*.cpp                     libint2 互換 API 層（規格化・並び・球面変換・微分の並べ替え・Slater フィット）
-src/engine/                   積分エンジン（PH+MD, Rys, Wigner-D, 一電子積分, 一般二体核, 2 中心 DF）
+src/*.cpp                     公開 C++ / C99 API 層（規格化・並び・球面変換・微分の並べ替え・スクリーニング）
+src/engine/                   積分エンジン（PH+MD, Direct Rys, Wigner-D, 一電子積分, 3c1e 重なり, 一般二体核, 2 中心 DF）
 src/engine/generated/         生成カーネル・ディスパッチ表・Boys 表・Yukawa 表・Rys 係数表（tools/ で再生成）
 tools/                        生成器（phmd_codegen/, Boys 表, Yukawa 表, Rys 係数表）・解説用スクリプト・単体テスト
 docs/                         解説（html/）、理論メモ、clean-room ノート、由来（PROVENANCE.md）
 tests/                        テスト（4 倍精度参照実装 reference_eri.hpp・reference_1e.hpp を含む）
 examples/                     使用例
-benchmarks/                   libint2 との速度・精度比較（ベンチマーク報告書 benchmark_report.md を含む）
+benchmarks/                   libint2・qcint との速度・精度比較（ベンチマーク報告書を含む）
 ```
 
 ## ライセンス

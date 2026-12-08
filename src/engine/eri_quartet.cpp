@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Shell-quartet ERI driver dispatching across 2-centre DF Hermite, generated
-// PH+MD kernels, Direct Rys (Global / PH-CYL + SO(3)), Rys+HRR, and general
+// PH+MD kernels, Direct Rys (Global / PH-CYL + SO(3)), and general
 // McMurchie-Davidson fallback.
 
 #include "eri_quartet.hpp"
@@ -15,7 +15,6 @@
 #include "pair_cache.hpp"
 #include "ph_frame.hpp"
 #include "rys_direct.hpp"
-#include "rys_eri.hpp"
 
 #include <algorithm>
 #include <array>
@@ -147,24 +146,8 @@ void compute_quartet_phmd_d(
 }
 
 // ---------------------------------------------------------------------------
-// Rys quartet driver (Direct Rys vs Rys+HRR).
+// Direct Rys quartet driver (Global Direct vs PH-CYL + SO(3)).
 // ---------------------------------------------------------------------------
-
-void contract_rys_cart_from_pairs_hrr(
-    int la, int lb, int lc, int ld,
-    const RysPairWork* bra_pairs, int n_bra_pairs, const double bra_AB[3],
-    const RysPairWork* ket_pairs, int n_ket_pairs, const double ket_AB[3],
-    const std::array<ShellAxisMode, 4>& modes,
-    double prescale,
-    double full_scale, double erf_scale, double omega,
-    double* __restrict__ acc)
-{
-    rys::contracted_eri_pair_hrr(
-        la, lb, bra_pairs, n_bra_pairs,
-        lc, ld, ket_pairs, n_ket_pairs,
-        bra_AB, ket_AB, acc, full_scale, erf_scale, omega);
-    apply_global_xl_transform_to_modes({la, lb, lc, ld}, modes, prescale, acc, acc);
-}
 
 // Returns true when the result was written in (cd|ab) order.
 bool contract_rys_cart_from_quartet(
@@ -199,24 +182,9 @@ bool contract_rys_cart_from_quartet(
         return false;
     }
 
-    if (use_full_direct_rys(la, lb, lc, ld)) {
-        contract_rys_cart_from_pairs_full_direct(
-            la, lb, lc, ld, A, B, C, D,
-            bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs,
-            modes, prescale, full_scale, erf_scale, omega, acc);
-        return false;
-    }
-
-    double AB[3], CD[3];
-    for (int k = 0; k < 3; ++k) {
-        AB[k] = A[k] - B[k];
-        CD[k] = C[k] - D[k];
-    }
-    const std::size_t n_cart =
-        static_cast<std::size_t>(ncart(la)) * ncart(lb) * ncart(lc) * ncart(ld);
-    std::fill(acc, acc + n_cart, 0.0);
-    contract_rys_cart_from_pairs_hrr(
-        la, lb, lc, ld, bra_pairs, n_bra_pairs, AB, ket_pairs, n_ket_pairs, CD,
+    contract_rys_cart_from_pairs_full_direct(
+        la, lb, lc, ld, A, B, C, D,
+        bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs,
         modes, prescale, full_scale, erf_scale, omega, acc);
     return false;
 }
@@ -229,10 +197,8 @@ void compute_quartet_rys(
     const md_eri::Shell& d,
     double* out)
 {
-    const bool direct =
-        rys_uses_direct_backend(a.l, b.l, c.l, d.l, config.rys_hrr_only);
-    const bool swap_ab = direct ? a.l > b.l : a.l < b.l;
-    const bool swap_cd = direct ? c.l > d.l : c.l < d.l;
+    const bool swap_ab = a.l > b.l;
+    const bool swap_cd = c.l > d.l;
     const md_eri::Shell& s1 = swap_ab ? b : a;
     const md_eri::Shell& s2 = swap_ab ? a : b;
     const md_eri::Shell& s3 = swap_cd ? d : c;
@@ -266,31 +232,14 @@ void compute_quartet_rys(
     auto& acc = eri_quartet_scratch().rys_acc;
     acc.resize(n_cart);
 
-    bool swap_braket = false;
-    if (config.rys_hrr_only) {
-        double AB[3], CD[3];
-        for (int k = 0; k < 3; ++k) {
-            AB[k] = s1.center[k] - s2.center[k];
-            CD[k] = s3.center[k] - s4.center[k];
-        }
-        acc.assign(n_cart, 0.0);
-        contract_rys_cart_from_pairs_hrr(
-            l1, l2, l3, l4,
-            bra_pairs.data(), static_cast<int>(bra_pairs.size()), AB,
-            ket_pairs.data(), static_cast<int>(ket_pairs.size()), CD,
-            m_ord, config.prescale,
-            config.full_scale, config.erf_scale, config.omega,
-            acc.data());
-    } else {
-        swap_braket = contract_rys_cart_from_quartet(
-            l1, l2, l3, l4,
-            s1.center.data(), s2.center.data(), s3.center.data(), s4.center.data(),
-            bra_pairs.data(), static_cast<int>(bra_pairs.size()),
-            ket_pairs.data(), static_cast<int>(ket_pairs.size()),
-            m_ord, config.prescale,
-            config.full_scale, config.erf_scale, config.omega,
-            acc.data());
-    }
+    const bool swap_braket = contract_rys_cart_from_quartet(
+        l1, l2, l3, l4,
+        s1.center.data(), s2.center.data(), s3.center.data(), s4.center.data(),
+        bra_pairs.data(), static_cast<int>(bra_pairs.size()),
+        ket_pairs.data(), static_cast<int>(ket_pairs.size()),
+        m_ord, config.prescale,
+        config.full_scale, config.erf_scale, config.omega,
+        acc.data());
 
     const int n1_out = axis_output_dim(l1, m_ord[0]);
     const int n2_out = axis_output_dim(l2, m_ord[1]);

@@ -19,8 +19,10 @@
 // built against the real libint2 as well when one is installed.
 //
 // What the shim does not cover:
-//   * <libint2/lcao/1body.h>, which in libint2 is the source of its
-//     Hartree-Fock example program (it defines main()), not an interface;
+//   * peripheral non-integral utilities of libint2 (diis.h, soad_fock.h,
+//     dfbs_generator.h, lcao/molden.h, lcao/1body.h, pivoted_cholesky.h,
+//     chemistry/sto3g_atomic_density.h, util/timer.h, and the standalone
+//     boys.h / Slater-fitting wrappers);
 //   * the C interface of <libint2.h> (Libint_t, libint2_build_*), and the
 //     Fortran and Python interfaces built on it;
 //   * libint2's low-level G12 class (geminal integrals with their
@@ -31,13 +33,7 @@
 //     `namespace libint2`, forward-declaring them directly inside
 //     `namespace libint2` (`namespace libint2 { class Engine; }`) conflicts
 //     with the imported types; include <libint2/engine.h> (etc.) instead.
-//     Reopening `namespace libint2` for client helpers and specializing
-//     `libint2::diis::traits` are supported.
-// The headers that work with matrices (diis.h, soad_fock.h,
-// dfbs_generator.h, lcao/molden.h, pivoted_cholesky.h) need Eigen, as
-// libint2's do.  Where libaoint's behaviour differs from libint2 2.13.1 on
-// purpose (r12 integrals, the error DIIS returns when asked to extrapolate
-// it, Molden export of shells off the atoms) the header concerned says so.
+//     Reopening `namespace libint2` for client helpers is supported.
 // LIBAOINT_LIBINT2_COMPAT is defined for code that has to tell the shim from
 // the real library.
 

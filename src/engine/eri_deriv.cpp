@@ -305,7 +305,7 @@ void evaluate_quartet_deriv1_mask(
     }
 
     unsigned remaining_mask = eval_mask;
-    if (!config.rys_hrr_only && config.kernel == nullptr && remaining_mask != 0) {
+    if (config.kernel == nullptr && remaining_mask != 0) {
         const std::array<int, 4> base_l{
             shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
         const int base_lsum = base_l[0] + base_l[1] + base_l[2] + base_l[3];
@@ -465,7 +465,7 @@ void evaluate_quartet_deriv2_mask(
         return;
     }
 
-    if (!config.rys_hrr_only && config.kernel == nullptr && eval_mask != 0) {
+    if (config.kernel == nullptr && eval_mask != 0) {
         const std::array<int, 4> base_l{
             shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
         bool any_non_phmd = false;

@@ -144,7 +144,7 @@ bool prefer_phmd_quartet_k(
     if (qmax <= 2 && lsum <= 6) [[likely]] return true;
 
     const std::array<int, 4> l{a.l, b.l, c.l, d.l};
-    if (config.kernel != nullptr || config.rys_hrr_only) {
+    if (config.kernel != nullptr) {
         return use_phmd_quartet(config, l);
     }
     if (qmax > 3) return false;
@@ -212,14 +212,12 @@ bool prefer_phmd_quartet_k(
         } else {
             c_phmd = 1200.0 + 2900.0 * kk_eff + 550.0 * bra_blocks * kk_eff;
         }
-    } else if (L == 8) {
+    } else {
         if (ld == 0 || (la == 3 && lb == 3 && lc == 1 && ld == 1)) {
             c_phmd = 2000.0 + 5200.0 * kk_eff + 1100.0 * bra_blocks * kk_eff;
         } else {
             c_phmd = 3000.0 + 7800.0 * kk_eff + 1400.0 * bra_blocks * kk_eff;
         }
-    } else {
-        c_phmd = 6000.0 + 34000.0 * kk_eff + 3600.0 * bra_blocks * kk_eff;
     }
     if (coplanar) c_phmd *= 0.45;
 
@@ -285,7 +283,7 @@ int choose_derivative_dropped_center(
     }
 
     int dropped = -1;
-    const bool coulomb_auto = (config.kernel == nullptr) && !config.rys_hrr_only;
+    const bool coulomb_auto = (config.kernel == nullptr);
     const int ltot_phmd_max = phmd_f_ltotal_limit(config.basis_lmax);
     const bool direct_rys_1pass =
         coulomb_auto && ncenter == 4 &&

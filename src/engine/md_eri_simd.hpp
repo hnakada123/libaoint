@@ -280,11 +280,10 @@ inline bool ph_is_coplanar(const PhRotation& ph) noexcept
     return std::abs(ph.xyzik[1]) <= 1.0e-15 * scale;
 }
 
-// Largest output among currently generated PH+MD kernels. The derivative hot
-// path includes (32|22), whose Cartesian size is 10 * 6 * 6 * 6 = 2160.
-inline constexpr int kPhmdMaxGeneratedQuartetSize = 2160;
-// Spherical counterpart for the same shell quartet: 7 * 5 * 5 * 5 = 875.
-inline constexpr int kPhmdMaxGeneratedSphericalQuartetSize = 875;
+// Largest output among currently generated PH+MD kernels (L <= 8): (22|22),
+// whose Cartesian size is 6^4 = 1296 (spherical 5^4 = 625).
+inline constexpr int kPhmdMaxGeneratedQuartetSize = 1296;
+inline constexpr int kPhmdMaxGeneratedSphericalQuartetSize = 625;
 
 // Auto-generated PH+MD single, coplanar, and batched-pair declarations and
 // unified dispatchers (generated from tools/phmd_codegen/manifest.py).

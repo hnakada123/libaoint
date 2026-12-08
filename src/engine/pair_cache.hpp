@@ -7,7 +7,7 @@
 
 #include "engine_types.hpp"
 #include "md_eri_simd.hpp"
-#include "rys_eri.hpp"
+#include "rys_quad.hpp"
 #include "simd.hpp"
 
 #include <algorithm>

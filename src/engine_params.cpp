@@ -323,7 +323,6 @@ Engine::Engine(const Engine& other)
       screening_method_(other.screening_method_),
       cartesian_normalization_(other.cartesian_normalization_),
       solid_harmonics_ordering_(other.solid_harmonics_ordering_),
-      rys_mode_(other.rys_mode_),
       params_kind_(other.params_kind_),
       omega_(other.omega_),
       triple_(other.triple_),
@@ -350,7 +349,6 @@ Engine& Engine::operator=(const Engine& other)
         screening_method_ = other.screening_method_;
         cartesian_normalization_ = other.cartesian_normalization_;
         solid_harmonics_ordering_ = other.solid_harmonics_ordering_;
-        rys_mode_ = other.rys_mode_;
         params_kind_ = other.params_kind_;
         omega_ = other.omega_;
         triple_ = other.triple_;

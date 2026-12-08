@@ -6,7 +6,5 @@
 
 #include "config.h"
 #include "../../engine.h"
-#include "boys.h"
 #include "util/any.h"
 #include "util/configuration.h"
-#include "util/timer.h"

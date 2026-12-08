@@ -15,7 +15,6 @@
 // The individual headers must be usable too.
 #include <libint2/atom.h>
 #include <libint2/basis.h>
-#include <libint2/boys.h>
 #include <libint2/braket.h>
 #include <libint2/cgshell_ordering.h>
 #include <libint2/cgshellinfo.h>
@@ -28,7 +27,6 @@
 #include <libint2/shgshell_ordering.h>
 #include <libint2/solidharmonics.h>
 #include <libint2/util/any.h>
-#include <libint2/util/timer.h>
 
 #include <algorithm>
 #include <array>
@@ -180,10 +178,8 @@ void check_more_operators();
 void check_shell_conventions();
 void check_two_body_kernels();
 
-// Boys, solid harmonics, core evaluators, and utilities (test_libint2_api_utilities.cpp)
-void check_boys();
+// Solid harmonics and lightweight utilities (test_libint2_api_utilities.cpp)
 void check_solidharmonics();
-void check_core_integral_evaluators();
 void check_utilities();
 
 }  // namespace libint2_api_test

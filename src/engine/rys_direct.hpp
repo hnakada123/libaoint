@@ -21,21 +21,6 @@ inline bool use_ph_direct_rys(int la, int lb, int lc, int ld) noexcept
     return lmax <= md_eri::kMaxAngularMomentum && (lmax >= 3 || lsum >= 6);
 }
 
-inline bool use_full_direct_rys(int la, int lb, int lc, int ld) noexcept
-{
-    const int lmax = std::max(std::max(la, lb), std::max(lc, ld));
-    const int lsum = la + lb + lc + ld;
-    return lmax <= md_eri::kMaxAngularMomentum &&
-           (lmax >= 3 || lsum >= 6) &&
-           lsum >= 3;
-}
-
-inline bool rys_uses_direct_backend(
-    int la, int lb, int lc, int ld, bool rys_hrr_only) noexcept
-{
-    return !rys_hrr_only && use_full_direct_rys(la, lb, lc, ld);
-}
-
 void contract_rys_cart_from_pairs_full_direct(
     int la, int lb, int lc, int ld,
     const double A[3], const double B[3],

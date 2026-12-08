@@ -35,8 +35,6 @@ sys.path.insert(0, str(TOOLS))
 from phmd_codegen.manifest import (
     PAIR_SHARDS,
     SINGLE_KERNEL_MODES,
-    SPLIT_BLOCK,
-    SPLIT_QUARTET,
     gen_cmake_manifest,
     gen_single_dispatch_header,
 )
@@ -82,12 +80,6 @@ def gen_kernels(out_engine: Path) -> list[Path]:
             if p.suffix in (".cpp", ".inc"):
                 shutil.copy(p, gen / p.name)
                 written.append(gen / p.name)
-    with tempfile.TemporaryDirectory() as split_dir:
-        run([PY, TOOLS / "gen_eri_kernels.py", f"quartet_{SPLIT_QUARTET}_split",
-             split_dir, str(SPLIT_BLOCK)], stdout=subprocess.DEVNULL)
-        for p in sorted(Path(split_dir).glob("*.cpp")):
-            shutil.copy(p, gen / p.name)
-            written.append(gen / p.name)
 
     single_inc = gen / "phmd_single_dispatch.inc"
     single_inc.write_text(gen_single_dispatch_header(), encoding="utf-8")

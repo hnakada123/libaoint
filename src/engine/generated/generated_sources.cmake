@@ -34,24 +34,6 @@ set(LIBAOINT_ENGINE_GENERATED
   src/engine/generated/md_f_kern_ph_L8_hot.cpp
   src/engine/generated/md_f_kern_ph_3122.cpp
   src/engine/generated/md_f_kern_ph_3131.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_driver.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_000.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_001.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_002.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_003.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_004.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_005.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_006.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_007.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_008.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_009.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_010.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_011.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_012.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_013.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_014.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_015.cpp
-  src/engine/generated/md_f_kern_ph_3222_split_block_016.cpp
   src/engine/generated/md_d_kern_ph_coplanar_L0.cpp
   src/engine/generated/md_d_kern_ph_coplanar_L1.cpp
   src/engine/generated/md_d_kern_ph_coplanar_L2.cpp
@@ -69,7 +51,6 @@ set(LIBAOINT_ENGINE_GENERATED
   src/engine/generated/md_f_kern_ph_coplanar_L8_hot.cpp
   src/engine/generated/md_f_kern_ph_coplanar_3122.cpp
   src/engine/generated/md_f_kern_ph_coplanar_3131.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_3222.cpp
   src/engine/generated/md_d_kern_ph_pairs_coplanar_00.cpp
   src/engine/generated/md_d_kern_ph_pairs_coplanar_01.cpp
   src/engine/generated/md_d_kern_ph_pairs_coplanar_02.cpp

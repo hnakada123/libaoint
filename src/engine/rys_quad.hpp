@@ -21,8 +21,34 @@
 
 namespace libaoint::engine::rys {
 
-// Maximum supported quadrature order (matches rys::cheb::N_MAX).
-inline constexpr int N_MAX = 13;
+// Maximum angular momentum supported by the Direct Rys backend (i shells)
+// and matching maximum quadrature order (matches rys::cheb::N_MAX).
+inline constexpr int L_MAX = 6;                    // i shells supported
+inline constexpr int LSUM_MAX = 4 * L_MAX;         // 24
+inline constexpr int N_RYS_MAX = LSUM_MAX / 2 + 1; // 13
+inline constexpr int N_MAX = N_RYS_MAX;
+
+// Primitive-pair data for contracted Rys evaluation.
+// For a pair (x, y):
+//   zeta      = exponent sum
+//   center    = weighted product center P or Q
+//   shift     = center - first_center (PA on bra, QC on ket)
+//   exp_scale = exp(-ax*ay/zeta * |X - Y|^2)
+struct PrimitivePairData {
+    double zeta;
+    double center[3];
+    double shift[3];
+    double exp_scale;
+};
+
+// Primitive-pair data plus its contraction coefficient and primitive exponents
+// (used by the Direct Rys derivative evaluators).
+struct PrimitivePairContraction {
+    PrimitivePairData pair;
+    double coef = 0.0;
+    double ex1 = 0.0;
+    double ex2 = 0.0;
+};
 
 // Compute t_alpha^2 and W_alpha for alpha = 1..N at the given T.
 //

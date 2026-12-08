@@ -33,8 +33,7 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
 | `eri_dispatch.{hpp,cpp}` | ERI 経路選択ヒューリスティクスと費用包絡線モデル（PH+MD vs Global Direct Rys vs PH-CYL Direct Rys、1 パス Direct Rys 微分閾値、並進不変性で省略する中心の選択 `choose_derivative_dropped_center`） |
 | `eri_quartet.{hpp,cpp}`, `eri_quartet_internal.hpp` | 四重項 ERI の入口 `compute_quartet`、PH+MD 単一／raised+lowered ペアドライバ、Rys ドライバ、`phmd_tn_scratch()` 定義 |
 | `eri_deriv.cpp` | 四重項一次・二次微分オーケストレータ（`compute_quartet_deriv{1,2}`）：並進不変性による中心省略・復元、2 中心 DF、1 パス Direct Rys、shift-and-fold |
-| `rys_eri.{hpp,cpp}` | Rys 求積による汎用 ERI（Rys+HRR・1 パス RSH 対応・不要 HGP 段スキップ） |
-| `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 テンプレート特化 Chebyshev 補間表と Hermite 漸近式） |
+| `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 テンプレート特化 Chebyshev 補間表と Hermite 漸近式）および Rys プリミティブ対型 |
 | `derivative_shift.{hpp,cpp}` | 微分用にずらしたシェル（$x^l$ 規格化規約）の生成と成分対応表・係数 |
 | `md_1e.{hpp,cpp}` | 一電子積分のカーネル（McMurchie–Davidson）：重なり、運動エネルギー、Cartesian 多極子、点電荷／原子別ガウス核の（erf 減衰つき）ポテンシャルおよび 1 パス一次・二次微分、任意グリッド点静電ポテンシャル `compute_grid_potential`（d0〜d2, AVX2 バッチ化） |
 | `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ（`compute_one_body_pair`・`compute_grid_potential_pair`）：重なり・運動エネルギー・Cartesian／球面多極子（Perez–Jordá–Yang）・点電荷／ガウス核・opVop（0〜2 次微分）・任意グリッド点静電ポテンシャル（0〜2 次微分）、`ShellAxisMode` 基底変換・prescale |
@@ -96,5 +95,4 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
   （A, B, 電荷 0, 電荷 1, … の順に各 3 成分）。二次微分は (A, B) の 21 個に電荷ごとの 24 個が続く形で、
   libint2 の上三角の並びへの対応付けは API 層が行う。
 
-対象外：RI／DF の行列演算、一般縮約・SP まとめ殻、Fock／密度行列との縮約（SOAD の Fock 行列は
-`include/libaoint/soad_fock.h` が Engine を使って組む）。
+対象外：RI／DF の行列演算、一般縮約・SP まとめ殻、Fock／密度行列との縮約。

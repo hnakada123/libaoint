@@ -32,7 +32,6 @@ python3 -m unittest discover -s tools/tests -v
 | `src/engine/generated/md_f_kern_ph_L8_hot.cpp` | `gen_eri_kernels.py f_kern_ph_L8_hot` |
 | `src/engine/generated/md_f_kern_ph_3122.cpp` | `gen_eri_kernels.py quartet_3122` |
 | `src/engine/generated/md_f_kern_ph_3131.cpp` | `gen_eri_kernels.py quartet_3131` |
-| `src/engine/generated/md_f_kern_ph_3222_split_*.cpp` | `gen_eri_kernels.py quartet_3222_split DIR 128` |
 | `src/engine/generated/md_d_kern_ph_coplanar_L0..L8.cpp`, `md_f_kern_ph_coplanar_*.cpp` | `gen_eri_kernels.py *_coplanar*` |
 | `src/engine/generated/md_d_kern_ph_pairs_*.cpp`, `phmd_pair_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_split DIR 16` |
 | `src/engine/generated/md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_coplanar_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_coplanar_split DIR 16` |

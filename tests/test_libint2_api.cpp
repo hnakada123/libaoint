@@ -905,34 +905,14 @@ void check_verbose(const std::filesystem::path& dir)
 }
 
 // ---------------------------------------------------------------------------
-void check_timers()
-{
-    section("Timers");
-    libint2::Timers<3> timers;
-    timers.set_now_overhead(0);
-    timers.start(1);
-    volatile double x = 0;
-    for (int i = 0; i < 1000; ++i) x = x + std::sqrt(static_cast<double>(i));
-    const libint2::Timers<3>::dur_t d = timers.stop(1);
-    const bool ran = d.count() >= 0.0 && timers.read(1) == d.count() && timers.read(0) == 0.0;
-    timers.start(1);
-    timers.stop(1);
-    const bool accumulated = timers.read(1) >= d.count();
-    timers.clear();
-    const libint2::Timers<3>::time_point_t t0 = libint2::Timers<3>::now();
-    const libint2::Timers<3>::time_point_t t1 = libint2::Timers<3>::now();
-    expect(ran && accumulated && timers.read(1) == 0.0 && t0 <= t1,
-           "Timers<N>: start, stop, read, clear, now");
-}
-
-// ---------------------------------------------------------------------------
 // What libint2 2.13.1 offers and the shim does not.
 void check_known_gaps()
 {
     section("not provided by the shim");
 #if SHIM
-    gap("<libint2/lcao/1body.h>: in libint2 this header is its Hartree-Fock example program "
-        "(it defines main()), not an interface; including the shim's stops with #error");
+    gap("peripheral non-integral utilities of libint2 (diis.h, soad_fock.h, dfbs_generator.h, "
+        "lcao/molden.h, lcao/1body.h, pivoted_cholesky.h, sto3g_atomic_density.h, util/timer.h, "
+        "and standalone boys.h / Slater fitting wrappers)");
     gap("the C API of <libint2.h> (Libint_t, libint2_build_*) and the Fortran / Python interfaces");
 #endif
 }
@@ -1030,12 +1010,9 @@ int main(int argc, char** argv)
     check_engine_params();
     check_more_operators();
     check_shell_conventions();
-    check_boys();
     check_solidharmonics();
     check_library();
-    check_timers();
     check_two_body_kernels();
-    check_core_integral_evaluators();
     check_utilities();
     check_known_gaps();
     check_verbose(dir);

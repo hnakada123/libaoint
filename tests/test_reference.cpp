@@ -54,18 +54,10 @@ using ref::cartesian_terms;
 using ref::deriv_coords;
 using ref::nfunc;
 
-// Two-electron shell sets.  Besides the largest element and nsample random
-// elements of every shell set, the element where `mode` disagrees most with
-// libaoint's other Rys dispatch (RysMode::automatic <-> RysMode::hrr) is
-// checked: an error of one dispatch confined to a few percent of the
-// elements of a shell set (as when the Rys path moved the larger angular
-// momentum of a pair with the horizontal recurrence) is easily missed by
-// random samples.  Only `mode` is checked there; the other dispatch merely
-// points at the element.  Quartets that go to the PH+MD kernels give the
-// same values in both modes.
+// Two-electron shell sets: verify the largest element and nsample random
+// elements of every shell set against the independent __float128 reference.
 void run(std::mt19937& rng, libaoint::BraKet bk, int deriv, int lmax, int nsample,
-         int nprim_max, libaoint::RysMode mode, Tol tol, Result& res,
-         bool only_top_l = false)
+         int nprim_max, Tol tol, Result& res, bool only_top_l = false)
 {
     std::array<bool, 4> unit{false, false, false, false};
     if (bk == libaoint::BraKet::xs_xx) unit = {false, true, false, false};
@@ -76,10 +68,6 @@ void run(std::mt19937& rng, libaoint::BraKet bk, int deriv, int lmax, int nsampl
     }
     libaoint::Engine eng(libaoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
                        libaoint::default_params(libaoint::Operator::coulomb), bk);
-    eng.set_rys_mode(mode);
-    libaoint::Engine other = eng;
-    other.set_rys_mode(mode == libaoint::RysMode::automatic ? libaoint::RysMode::hrr
-                                                          : libaoint::RysMode::automatic);
     std::bernoulli_distribution coin(0.5);
     std::array<int, 4> l{};
     const std::array<int, 4> lim{lmax, unit[1] ? 0 : lmax, lmax, unit[3] ? 0 : lmax};
@@ -103,34 +91,21 @@ void run(std::mt19937& rng, libaoint::BraKet bk, int deriv, int lmax, int nsampl
             if (!unit[p]) n *= nfunc(q[p]);
         }
         const auto out = libaoint_test::copy_sets(eng.compute(ms[0], ms[1], ms[2], ms[3]), n);
-        const auto out2 = libaoint_test::copy_sets(other.compute(ms[0], ms[1], ms[2], ms[3]), n);
         ref::Engine re(rs, unit, deriv);
         std::uniform_int_distribution<std::size_t> ui(0, n - 1);
         for (unsigned t = 0; t < out.size(); ++t) {
             double block_max = 0;
             std::size_t imax = 0;
-            double dis_max = 0;
-            std::size_t idis = 0;
             for (std::size_t i = 0; i < n; ++i) {
                 if (std::abs(out[t][i]) > block_max) {
                     block_max = std::abs(out[t][i]);
                     imax = i;
-                }
-                if (std::abs(out[t][i] - out2[t][i]) > dis_max) {
-                    dis_max = std::abs(out[t][i] - out2[t][i]);
-                    idis = i;
                 }
             }
             const double limit = tol.atol + tol.rtol * block_max;
             const auto derivs = deriv_coords(deriv, t, centre_pos);
             std::vector<std::size_t> idx{imax};
             for (int s = 0; s < nsample; ++s) idx.push_back(ui(rng));
-            // a disagreement below 1% of the tolerance cannot hide an error
-            // of `mode` beyond it that the other dispatch does not share
-            // (shared errors are what the samples look for)
-            if (dis_max > 0.01 * limit && std::find(idx.begin(), idx.end(), idis) == idx.end()) {
-                idx.push_back(idis);
-            }
             for (std::size_t i : idx) {
                 const double r = ref::element(re, q, unit, i, derivs);
                 const double err = std::abs(out[t][i] - r);
@@ -332,8 +307,6 @@ void run_high_am_deriv2_regression(Tol tol, Result& res)
     const std::array<bool, 4> unit{false, false, false, false};
     const std::vector<int> centres{0, 1, 2, 3};
     libaoint::Engine eng(libaoint::Operator::coulomb, 3, 4, 2, 1e-30);
-    libaoint::Engine hrr = eng;
-    hrr.set_rys_mode(libaoint::RysMode::hrr);
     const std::array<unsigned, 6> check_sets{0, 3, 6, 33, 39, 57};
     for (const auto& q : quartets) {
         std::array<libaoint::Shell, 4> ms;
@@ -345,28 +318,19 @@ void run_high_am_deriv2_regression(Tol tol, Result& res)
             n *= nfunc(q[p]);
         }
         const auto out = libaoint_test::copy_sets(eng.compute(ms[0], ms[1], ms[2], ms[3]), n);
-        const auto out_hrr = libaoint_test::copy_sets(hrr.compute(ms[0], ms[1], ms[2], ms[3]), n);
         ref::Engine re(rs, unit, 2);
         for (unsigned t : check_sets) {
             double block_max = 0.0;
             std::size_t imax = 0;
-            double dis_max = 0.0;
-            std::size_t idis = 0;
             for (std::size_t i = 0; i < n; ++i) {
                 if (std::abs(out[t][i]) > block_max) {
                     block_max = std::abs(out[t][i]);
                     imax = i;
                 }
-                const double d = std::abs(out[t][i] - out_hrr[t][i]);
-                if (d > dis_max) {
-                    dis_max = d;
-                    idis = i;
-                }
             }
             const double limit = tol.atol + tol.rtol * block_max;
             const auto derivs = deriv_coords(2, t, centres);
             std::vector<std::size_t> idxs{imax};
-            if (idis != imax) idxs.push_back(idis);
             for (std::size_t extra : {std::size_t{2268}, std::size_t{3000}, std::size_t{3018}}) {
                 if (extra < n && std::find(idxs.begin(), idxs.end(), extra) == idxs.end()) {
                     idxs.push_back(extra);
@@ -399,7 +363,6 @@ int main(int argc, char** argv)
     const bool quick = argc > 1 && std::string(argv[1]) == "--quick";
     std::mt19937 rng(424242);
     using libaoint::BraKet;
-    using libaoint::RysMode;
     const int ns = quick ? 2 : 4;
 
     // The limits reflect the accuracy measured for libaoint (comparable to
@@ -416,26 +379,22 @@ int main(int argc, char** argv)
         r.report(name.c_str());
         results.emplace_back(name, r);
     };
-    const auto A = RysMode::automatic;
-    const auto H = RysMode::hrr;
 
-    add("4c deriv0 l<=4", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 4, ns, 3, A, tight, r); });
-    add("4c deriv0 l<=3 (RysMode::hrr)", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 3, ns, 3, H, tight, r); });
-    add("4c deriv1 l<=3", [&](Result& r) { run(rng, BraKet::xx_xx, 1, 3, ns, 2, A, tight, r); });
-    add("4c deriv1 l<=2 (RysMode::hrr)", [&](Result& r) { run(rng, BraKet::xx_xx, 1, 2, ns, 2, H, tight, r); });
-    add("4c deriv2 l<=2", [&](Result& r) { run(rng, BraKet::xx_xx, 2, 2, ns, 2, A, tight, r); });
-    add("3c xs_xx deriv1 l<=4", [&](Result& r) { run(rng, BraKet::xs_xx, 1, 4, ns, 2, A, tight, r); });
-    add("3c xs_xx deriv2 l<=3", [&](Result& r) { run(rng, BraKet::xs_xx, 2, 3, ns, 2, A, tight, r); });
-    add("2c xs_xs deriv2 l<=4", [&](Result& r) { run(rng, BraKet::xs_xs, 2, 4, ns, 2, A, tight, r); });
-    add("2c xs_xs deriv0 l<=6", [&](Result& r) { run(rng, BraKet::xs_xs, 0, 6, ns, 2, A, tight, r); });
+    add("4c deriv0 l<=4", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 4, ns, 3, tight, r); });
+    add("4c deriv1 l<=3", [&](Result& r) { run(rng, BraKet::xx_xx, 1, 3, ns, 2, tight, r); });
+    add("4c deriv2 l<=2", [&](Result& r) { run(rng, BraKet::xx_xx, 2, 2, ns, 2, tight, r); });
+    add("3c xs_xx deriv1 l<=4", [&](Result& r) { run(rng, BraKet::xs_xx, 1, 4, ns, 2, tight, r); });
+    add("3c xs_xx deriv2 l<=3", [&](Result& r) { run(rng, BraKet::xs_xx, 2, 3, ns, 2, tight, r); });
+    add("2c xs_xs deriv2 l<=4", [&](Result& r) { run(rng, BraKet::xs_xs, 2, 4, ns, 2, tight, r); });
+    add("2c xs_xs deriv0 l<=6", [&](Result& r) { run(rng, BraKet::xs_xs, 0, 6, ns, 2, tight, r); });
     add("4c deriv2 high-AM HRR regression", [&](Result& r) { run_high_am_deriv2_regression(tight, r); });
     if (!quick) {
-        add("4c deriv0 with l=5 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 5, 1, 2, A, high_l, r, true); });
-        add("4c deriv0 with l=6 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 6, 1, 1, A, high_l, r, true); });
-        add("4c deriv1 with l=4 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 1, 4, 1, 2, A, high_l, r, true); });
-        add("4c deriv1 with l=5 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 1, 5, 1, 1, A, high_l, r, true); });
-        add("4c deriv2 with l=3 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 2, 3, 1, 1, A, tight, r, true); });
-        add("4c deriv2 with l=4 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 2, 4, 1, 1, A, high_l, r, true); });
+        add("4c deriv0 with l=5 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 5, 1, 2, high_l, r, true); });
+        add("4c deriv0 with l=6 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 6, 1, 1, high_l, r, true); });
+        add("4c deriv1 with l=4 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 1, 4, 1, 2, high_l, r, true); });
+        add("4c deriv1 with l=5 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 1, 5, 1, 1, high_l, r, true); });
+        add("4c deriv2 with l=3 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 2, 3, 1, 1, tight, r, true); });
+        add("4c deriv2 with l=4 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 2, 4, 1, 1, high_l, r, true); });
     }
 
     // One-body operators.  Measured errors: overlap and kinetic ~1e-15 of
