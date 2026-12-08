@@ -7,7 +7,7 @@
 
 | ページ | 内容 |
 |---|---|
-| [index.html](index.html) | **ホームページ**：全体概要、3 方式クイックスタート（`Evaluator` / `Engine` / C99）、アーキテクチャ図、機能一覧と代表ベンチマーク |
+| [index.html](index.html) | **ホームページ**：ガウス型軌道の等値面図、積分・微分の対応範囲、ビルド手順と C++ の最小例、API・理論資料と代表ベンチマーク |
 | [manual.html](manual.html) | **利用マニュアル I**：ビルド・CMake 連携（省メモリ設定含む）、基底・出力配列・微分の並び順、添字駆動 `BasisContext` / `Workspace` / `Evaluator`、`libint2` 互換 `Engine` とシム、拡張一電子エンジン |
 | [manual_screening_capi.html](manual_screening_capi.html) | **利用マニュアル II**：`SchwarzBounds` と `Deriv1Screener`（`Bilinear + BOUND` / 14 配置 `Class`）による Fock・DF・並列 2e 核勾配レシピ、および ISO C99 ABI（`<libaoint/c_api.h>`） |
 | [theory_eri.html](theory_eri.html) | **理論と実装 I**：ガウス積・Boys 関数、Pople–Hehre 回転（対話 3D 図）・`PQy == 0` 鏡映パリティ特化生成カーネル、Direct Rys + Pinchon–Hoggan $SO(3)$ 回転、費用包絡線ディスパッチ、一般二体核（RSH・湯川・Slater）、8-way AVX2 GDSF 対キャッシュ |

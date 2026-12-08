@@ -36,7 +36,7 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
 | 二電子演算子 | `Operator::coulomb`（1/r₁₂）、`erf_coulomb`・`erfc_coulomb`・`erfx_coulomb`（ω などはパラメータで指定）、Gaussian ジェミナル `cgtg`・`cgtg_x_coulomb`・`delcgtg2`、`stg`（e^{−ζr₁₂}）・`stg_x_coulomb`（湯川 e^{−ζr₁₂}/r₁₂）、`delta`（δ(r₁₂)）、`r12` |
 | 一電子演算子 | `Operator::overlap`、`kinetic`（−½∇²）、`nuclear`（点電荷または原子別ガウス核電荷のポテンシャル −Σ_c q_c/\|r − C_c\|。`make_point_charges(atoms)` や `make_gaussian_charges(atoms, zetas)` で指定）、`erf_nuclear`・`erfc_nuclear`・`erfx_nuclear`、多極子 `emultipole1`〜`emultipole3`・`sphemultipole`（原点をパラメータで指定）、`opVop`（0〜2 次微分） |
 | 拡張一電子・C ABI | 任意グリッド点静電ポテンシャル `GridPotentialEngine`（`int1e_grids` 相当、1/r・`erf`/`erfc`/`erfx`・0〜2 次微分、`<libaoint/grid_potential.h>`）、3 中心 1 電子重なり `ThreeCenterOverlapEngine`（`int3c1e` 相当、0〜2 次微分・l ≤ 7/6/5、`<libaoint/overlap_3c.h>`）、C99 互換 C ABI（`<libaoint/c_api.h>`） |
-| 添字駆動 API・Schwarz スクリーニング | 不変基底コンテキスト `BasisContext`（`<libaoint/context.h>`）、スレッド共有 `const Evaluator` + スレッド局所 `Workspace`（`<libaoint/evaluator.h>`、1 体／2c DF 行列一括 `compute_matrix`、疎点電荷 `compute1_compact`、原子単位・軸マスク微分 `plan_deriv1_atoms` / `compute_deriv1_atoms` / `compute_deriv1_masked` / `compute_deriv2_masked`）、Cauchy–Schwarz 対角上界 `SchwarzBounds` と $O(N_{\mathrm{sh}}^2)$ メモリ 1 次微分四重項スクリーナ `Deriv1Screener`（`Deriv1ScreenMode::Bilinear` + `BOUND` 密度重み・`skipped_group` 累積誤差ガード、および 14 中心クラス `Deriv1ScreenMode::Class`、`<libaoint/schwarz.h>`） |
+| 添字駆動 API・Schwarz スクリーニング | 不変基底コンテキスト `BasisContext`（`<libaoint/context.h>`）、スレッド共有 `const Evaluator` + スレッド局所 `Workspace`（`<libaoint/evaluator.h>`、1 体／2c DF 行列一括 `compute_matrix`、疎点電荷 `compute1_compact`、原子単位・軸マスク微分 `plan_deriv1_atoms` / `compute_deriv1_atoms` / `compute_deriv1_masked` / `compute_deriv2_masked`）、Cauchy–Schwarz 対角上界 `SchwarzBounds`（`max_deriv_order = 0, 1, 2`）と $O(N_{\mathrm{sh}}^2)$ メモリ四重項スクリーナ `Deriv1Screener`（2 ソートリスト双線形早期打切り + 原子グループ並進不変 `BOUND`・密度重み・`skipped_group` 累積誤差ガード）・`Deriv2Screener`（2 次微分 3 ソートリスト早期打切り・同一原子四重項並進不変スキップ、`<libaoint/schwarz.h>`） |
 | ブラケット | 二電子：`xx_xx`（4 中心）、`xs_xx`・`xx_xs`（3 中心）、`xs_xs`（2 中心）。一電子：`x_x` |
 | 微分次数 | 0、1、2（原子核座標＝シェル中心での幾何微分。点電荷／ガウス核電荷を持つ `nuclear` 系・`opVop` では電荷位置の微分も返す） |
 | 最大角運動量 | 微分 0: l ≤ 6（i）、微分 1: l ≤ 5（h）、微分 2: l ≤ 4（g）。3 中心・2 中心積分のフィッティング側の殻および 3 中心 1 電子重なりはそれぞれ 1 つ上（l ≤ 7 / 6 / 5）。`opVop` は l ≤ 5 / 4 / 3 |
@@ -103,7 +103,7 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
 * 一般縮約シェル（`contr.size() > 1`）は不可（`BasisSet` は libint2 と同じく 1 縮約ずつに分割する）。
 * `max_nprim` による上限はなく、値は互換性のためだけに保持する。
 * 独自拡張：`BasisContext` / `Workspace` / `Evaluator`（`<libaoint/context.h>`、`<libaoint/evaluator.h>`、添字駆動・呼び出し側バッファ・行列一括評価・原子単位／軸マスク微分）、
-  `SchwarzBounds` / `Deriv1Screener`（`<libaoint/schwarz.h>`、全定符号二体演算子と 4c/3c/2c DF の厳密 Cauchy–Schwarz 上界、および $O(N_{\mathrm{sh}}^2)$ メモリの `Bilinear + BOUND` / 14 クラス `Class` 1 次微分スクリーナ）、
+  `SchwarzBounds` / `Deriv1Screener` / `Deriv2Screener`（`<libaoint/schwarz.h>`、全定符号二体演算子と 4c/3c/2c DF の d0〜d2 厳密 Cauchy–Schwarz 上界、および $O(N_{\mathrm{sh}}^2)$ メモリの `Bilinear + BOUND` 1 次微分スクリーナ・2 次微分スクリーナ）、
   `GridPotentialEngine`（`<libaoint/grid_potential.h>`、任意グリッド点静電ポテンシャル d0〜d2）、
   `ThreeCenterOverlapEngine`（`<libaoint/overlap_3c.h>`、3 中心 1 電子重なり d0〜d2）、
   C99 互換 C ABI（`<libaoint/c_api.h>`）、`GaussianCharge` / `make_gaussian_charges`、
@@ -376,7 +376,7 @@ AddressSanitizer / UndefinedBehaviorSanitizer 付きでビルドし、`test_api`
 
 ## 性能
 
-詳細な精度・速度比較レポートは [`benchmarks/benchmark_report.md`](benchmarks/benchmark_report.md) にまとめています。
+詳細な精度・速度比較レポートは [`benchmarks/benchmark_report_schwarz.html`](benchmarks/benchmark_report_schwarz.html)（Cauchy–Schwarz スクリーニング組み込み `libaoint` vs `libint2 2.14.1` vs `qcint 6.2.0` の d0/d1/d2 3 ライブラリ比較）、[`benchmarks/benchmark_report.html`](benchmarks/benchmark_report.html)（対 `libint2 2.14.1` 全演算子比較）、[`benchmarks/benchmark_report_qcint.html`](benchmarks/benchmark_report_qcint.html)（対 `qcint 6.2.0` 全重複機能比較）、および [`benchmarks/benchmark_report.md`](benchmarks/benchmark_report.md) にまとめています。
 `benchmarks/bench_vs_libint2`（`-DLIBAOINT_BUILD_BENCHMARKS=ON`）で、対称性ユニークな全シェル四重項
 （s1 ≥ s2, s3 ≥ s4, (s1s2) ≥ (s3s4)）を 1 スレッドで計算した時間（precision = 10⁻¹⁵、球面調和関数基底、
 AMD Ryzen 7 2700X・GCC 16.2・`-O3 -march=native`・**libint2 2.14.1** AVX2 ビルド）：
@@ -448,7 +448,7 @@ precision = 10⁻¹²、球面調和関数基底、erf/erfc は ω = 0.4、erfx_
 ```
 include/libaoint.hpp          公開ヘッダ（libint2.hpp 相当）
 include/libaoint/*.h          Shell, BasisSet, Atom, Engine, BasisContext（context.h）, Evaluator / Workspace（evaluator.h）,
-                              SchwarzBounds / Deriv1Screener（schwarz.h）, ShellPair, Operator・BraKet（braket.h）,
+                              SchwarzBounds / Deriv1Screener / Deriv2Screener（schwarz.h）, ShellPair, Operator・BraKet（braket.h）,
                               GridPotentialEngine（grid_potential.h）, ThreeCenterOverlapEngine（overlap_3c.h）,
                               C99 C ABI（c_api.h）, initialize, config・configuration, 球面調和変換,
                               deriv_map, tensor

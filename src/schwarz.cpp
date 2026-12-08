@@ -22,38 +22,6 @@
 
 namespace libaoint {
 
-Deriv1QuartetClass classify_deriv1_quartet_atoms(
-    int atom_a, int atom_b, int atom_c, int atom_d) noexcept
-{
-    const int a = (atom_a >= 0) ? atom_a : -1;
-    const int b = (atom_b >= 0) ? atom_b : -2;
-    const int c = (atom_c >= 0) ? atom_c : -3;
-    const int d = (atom_d >= 0) ? atom_d : -4;
-
-    const bool ab = (a == b);
-    const bool ac = (a == c);
-    const bool ad = (a == d);
-    const bool bc = (b == c);
-    const bool bd = (b == d);
-    const bool cd = (c == d);
-
-    if (ab && ac && ad) return Deriv1QuartetClass::AaAa;
-    if (!ab && bc && bd) return Deriv1QuartetClass::AbBb;
-    if (!ab && ac && ad) return Deriv1QuartetClass::BaBb;
-    if (ab && !ac && bd) return Deriv1QuartetClass::BbAb;
-    if (ab && ac && !ad) return Deriv1QuartetClass::BbBa;
-    if (ab && cd && !ac) return Deriv1QuartetClass::AaBb;
-    if (ac && bd && !ab) return Deriv1QuartetClass::AbAb;
-    if (ad && bc && !ab) return Deriv1QuartetClass::AbBa;
-    if (cd && !ab && !ac && !bc) return Deriv1QuartetClass::AbCc;
-    if (ab && !cd && !ac && !ad) return Deriv1QuartetClass::CcAb;
-    if (ac && !ab && !ad && !bd) return Deriv1QuartetClass::BaBc;
-    if (ad && !ab && !ac && !bc) return Deriv1QuartetClass::BaCb;
-    if (bc && !ab && !bd && !ad) return Deriv1QuartetClass::AbBc;
-    if (bd && !ab && !bc && !ac) return Deriv1QuartetClass::AbCb;
-    return Deriv1QuartetClass::AbCd;
-}
-
 namespace {
 
 struct PairBoundRecord {
@@ -72,6 +40,43 @@ struct SparseShiftTerm {
 };
 
 using ShellDerivBasis = std::array<std::vector<std::vector<SparseShiftTerm>>, 3>;
+using ShellDeriv2Basis = std::array<std::vector<std::vector<SparseShiftTerm>>, 6>;
+
+inline std::size_t tri3_index(int a, int b) noexcept
+{
+    if (a > b) std::swap(a, b);
+    return static_cast<std::size_t>(a * (5 - a) / 2 + b);
+}
+
+inline std::size_t tri6_index(int p, int q) noexcept
+{
+    if (p > q) std::swap(p, q);
+    return static_cast<std::size_t>(p * (11 - p) / 2 + q);
+}
+
+double target_axis_elem(
+    const engine::FusedTransformTables& ftab,
+    int l,
+    engine::ShellAxisMode mode,
+    int mu,
+    int s) noexcept
+{
+    const int nc = ncart(l);
+    if (l <= 0 || mode == engine::ShellAxisMode::uniform_cartesian ||
+        (l == 1 && mode == engine::ShellAxisMode::xl_cartesian)) {
+        return (mu == s) ? 1.0 : 0.0;
+    }
+    if (mode == engine::ShellAxisMode::xl_cartesian) {
+        return (mu == s) ? ftab.inv_corr[static_cast<std::size_t>(l)][static_cast<std::size_t>(s)]
+                         : 0.0;
+    }
+    if (mode == engine::ShellAxisMode::pure_standard) {
+        return ftab.dense_std_over_corr[static_cast<std::size_t>(l)]
+                                       [static_cast<std::size_t>(mu * nc + s)];
+    }
+    return ftab.dense_gauss_over_corr[static_cast<std::size_t>(l)]
+                                     [static_cast<std::size_t>(mu * nc + s)];
+}
 
 // Build sparse mapping from target basis functions `mu in [0, dim_out)` of a
 // shell `(l, mode)` to uniform-Cartesian components of its `l + 1` (kind 0) and
@@ -83,23 +88,6 @@ ShellDerivBasis build_shell_deriv_basis(int l, engine::ShellAxisMode mode)
     const int nout = engine::axis_output_dim(l, mode);
     const int nc_up = ncart(l + 1);
     const int nc_dn = (l > 0) ? ncart(l - 1) : 0;
-
-    auto t_elem = [&](int mu, int s) -> double {
-        if (l <= 0 || mode == engine::ShellAxisMode::uniform_cartesian ||
-            (l == 1 && mode == engine::ShellAxisMode::xl_cartesian)) {
-            return (mu == s) ? 1.0 : 0.0;
-        }
-        if (mode == engine::ShellAxisMode::xl_cartesian) {
-            return (mu == s) ? ftab.inv_corr[static_cast<std::size_t>(l)][static_cast<std::size_t>(s)]
-                             : 0.0;
-        }
-        if (mode == engine::ShellAxisMode::pure_standard) {
-            return ftab.dense_std_over_corr[static_cast<std::size_t>(l)]
-                                           [static_cast<std::size_t>(mu * nc + s)];
-        }
-        return ftab.dense_gauss_over_corr[static_cast<std::size_t>(l)]
-                                         [static_cast<std::size_t>(mu * nc + s)];
-    };
 
     ShellDerivBasis out;
     std::vector<double> acc_up(static_cast<std::size_t>(nc_up), 0.0);
@@ -115,7 +103,7 @@ ShellDerivBasis build_shell_deriv_basis(int l, engine::ShellAxisMode mode)
             if (nc_dn > 0) std::fill(acc_dn.begin(), acc_dn.end(), 0.0);
 
             for (int s = 0; s < nc; ++s) {
-                const double t_ms = t_elem(mu, s);
+                const double t_ms = target_axis_elem(ftab, l, mode, mu, s);
                 if (t_ms == 0.0) continue;
                 const int up_idx = st.raised.shifted_by_source[static_cast<std::size_t>(s)];
                 if (up_idx >= 0) {
@@ -139,6 +127,85 @@ ShellDerivBasis build_shell_deriv_basis(int l, engine::ShellAxisMode mode)
             for (int t = 0; t < nc_dn; ++t) {
                 const double w = acc_dn[static_cast<std::size_t>(t)];
                 if (w != 0.0) terms.push_back({1, t, w});
+            }
+        }
+    }
+    return out;
+}
+
+// Build sparse mapping from target basis functions `mu in [0, dim_out)` of a
+// shell `(l, mode)` to uniform-Cartesian components of its `order == 2`
+// derivative-shifted shells `l + 2` (kind 0), `l` (kind 1), and `l - 2` (kind 2)
+// for each of the 6 upper-triangle axis pairs `0 <= ax1 <= ax2 < 3`.
+ShellDeriv2Basis build_shell_deriv2_basis(int l, engine::ShellAxisMode mode)
+{
+    const auto& ftab = engine::fused_transform_tables();
+    const int nc = ncart(l);
+    const int nout = engine::axis_output_dim(l, mode);
+    const int nc_pp = ncart(l + 2);
+    const int nc_z0 = nc;
+    const int nc_mm = (l >= 2) ? ncart(l - 2) : 0;
+
+    ShellDeriv2Basis out;
+    std::vector<double> acc_pp(static_cast<std::size_t>(nc_pp), 0.0);
+    std::vector<double> acc_z0(static_cast<std::size_t>(nc_z0), 0.0);
+    std::vector<double> acc_mm(static_cast<std::size_t>(std::max(1, nc_mm)), 0.0);
+
+    for (int ax1 = 0; ax1 < 3; ++ax1) {
+        const auto& st1 = engine::derivative_shift_tables(l, ax1);
+        for (int ax2 = ax1; ax2 < 3; ++ax2) {
+            auto& by_mu = out[tri3_index(ax1, ax2)];
+            by_mu.resize(static_cast<std::size_t>(nout));
+
+            for (int mu = 0; mu < nout; ++mu) {
+                std::fill(acc_pp.begin(), acc_pp.end(), 0.0);
+                std::fill(acc_z0.begin(), acc_z0.end(), 0.0);
+                if (nc_mm > 0) std::fill(acc_mm.begin(), acc_mm.end(), 0.0);
+
+                for (int s = 0; s < nc; ++s) {
+                    const double t_ms = target_axis_elem(ftab, l, mode, mu, s);
+                    if (t_ms == 0.0) continue;
+
+                    for (int v1 = 0; v1 < 2; ++v1) {
+                        const auto& term1 = (v1 == 0) ? st1.raised : st1.lowered;
+                        if (!term1.present) continue;
+                        const int t1 = term1.shifted_by_source[static_cast<std::size_t>(s)];
+                        if (t1 < 0) continue;
+                        const double w1 = t_ms * term1.scale_by_source[static_cast<std::size_t>(s)];
+                        const int l1 = (v1 == 0) ? (l + 1) : (l - 1);
+                        const auto& st2 = engine::derivative_shift_tables(l1, ax2);
+
+                        for (int v2 = 0; v2 < 2; ++v2) {
+                            const auto& term2 = (v2 == 0) ? st2.raised : st2.lowered;
+                            if (!term2.present) continue;
+                            const int t2 = term2.shifted_by_source[static_cast<std::size_t>(t1)];
+                            if (t2 < 0) continue;
+                            const double w12 = w1 * term2.scale_by_source[static_cast<std::size_t>(t1)];
+                            const int kind = v1 + v2;
+                            if (kind == 0) {
+                                acc_pp[static_cast<std::size_t>(t2)] += w12;
+                            } else if (kind == 1) {
+                                acc_z0[static_cast<std::size_t>(t2)] += w12;
+                            } else {
+                                acc_mm[static_cast<std::size_t>(t2)] += w12;
+                            }
+                        }
+                    }
+                }
+
+                auto& terms = by_mu[static_cast<std::size_t>(mu)];
+                for (int t = 0; t < nc_pp; ++t) {
+                    const double w = acc_pp[static_cast<std::size_t>(t)];
+                    if (w != 0.0) terms.push_back({0, t, w});
+                }
+                for (int t = 0; t < nc_z0; ++t) {
+                    const double w = acc_z0[static_cast<std::size_t>(t)];
+                    if (w != 0.0) terms.push_back({1, t, w});
+                }
+                for (int t = 0; t < nc_mm; ++t) {
+                    const double w = acc_mm[static_cast<std::size_t>(t)];
+                    if (w != 0.0) terms.push_back({2, t, w});
+                }
             }
         }
     }
@@ -231,32 +298,155 @@ std::array<double, 3> compute_exact_single_deriv_pair_bounds(
     return best;
 }
 
-struct DoubleShellDerivWork {
-    engine::md_eri::Shell up;
-    engine::md_eri::Shell dn;
-    std::vector<double> q_uuuu;
-    std::vector<double> q_uuud;
-    std::vector<double> q_uudd;
-    std::vector<double> q_udud;
-    std::vector<double> q_uddd;
-    std::vector<double> q_dddd;
+struct SameShellDeriv2PairWork {
+    std::array<engine::md_eri::Shell, 3> sh;
+    std::array<std::array<std::vector<double>, 3>, 3> mat;
 };
 
-// Compute exact `G_{a,u} = max_{mu in a} |(d_u mu d_u mu | d_u mu d_u mu)|` for
-// `u in {0, 1, 2}` from the 6 canonical single-shell shifted self-quartets.
-std::array<double, 3> compute_exact_double_shell_bounds(
+// Compute exact `max_{mu in a, nu in b} |(d_u d_v mu  nu | d_u d_v mu  nu)|` for
+// all 6 axis pairs `0 <= u <= v < 3` from at most 6 order-2 shifted self-quartets.
+std::array<double, 6> compute_exact_same_shell_deriv2_pair_bounds(
     const engine::QuartetConfig& base_cfg,
     const engine::md_eri::Shell& sh_a,
-    const ShellDerivBasis& basis_a,
-    DoubleShellDerivWork& work)
+    const ShellDeriv2Basis& basis2_a,
+    const engine::md_eri::Shell& sh_b,
+    engine::ShellAxisMode mode_b,
+    SameShellDeriv2PairWork& work)
 {
     const int la = sh_a.l;
-    const int nu = ncart(la + 1);
-    const int nd = (la > 0) ? ncart(la - 1) : 0;
+    const int nb = engine::axis_output_dim(sh_b.l, mode_b);
+    const std::array<int, 3> nc{{
+        static_cast<int>(ncart(la + 2)),
+        static_cast<int>(ncart(la)),
+        (la >= 2) ? static_cast<int>(ncart(la - 2)) : 0,
+    }};
+    const int nkind = (la >= 2) ? 3 : 2;
 
-    engine::make_derivative_shifted_shell(sh_a, 1, la + 1, work.up, /*update_uid=*/true);
+    engine::make_derivative_shifted_shell(sh_a, 2, la + 2, work.sh[0], /*update_uid=*/false);
+    engine::make_derivative_shifted_shell(sh_a, 2, la,     work.sh[1], /*update_uid=*/false);
+    if (la >= 2) {
+        engine::make_derivative_shifted_shell(sh_a, 2, la - 2, work.sh[2], /*update_uid=*/false);
+    }
+
+    engine::QuartetConfig cfg = base_cfg;
+    cfg.precision = 0.0;
+    cfg.prescale = 1.0;
+    cfg.axis_modes = {
+        engine::ShellAxisMode::uniform_cartesian,
+        mode_b,
+        engine::ShellAxisMode::uniform_cartesian,
+        mode_b,
+    };
+
+    std::array<std::size_t, 3> row{{
+        static_cast<std::size_t>(nc[0] * nb),
+        static_cast<std::size_t>(nc[1] * nb),
+        static_cast<std::size_t>(nc[2] * nb),
+    }};
+    for (int k1 = 0; k1 < nkind; ++k1) {
+        for (int k2 = k1; k2 < nkind; ++k2) {
+            auto& m = work.mat[static_cast<std::size_t>(k1)][static_cast<std::size_t>(k2)];
+            m.resize(row[static_cast<std::size_t>(k1)] * row[static_cast<std::size_t>(k2)]);
+            engine::compute_quartet(
+                cfg,
+                work.sh[static_cast<std::size_t>(k1)],
+                sh_b,
+                work.sh[static_cast<std::size_t>(k2)],
+                sh_b,
+                m.data());
+        }
+    }
+
+    auto lookup = [&](int k1, int t1, int k2, int t2, int nu) noexcept -> double {
+        auto r1 = static_cast<std::size_t>(t1 * nb + nu);
+        auto r2 = static_cast<std::size_t>(t2 * nb + nu);
+        if (k1 > k2) {
+            std::swap(k1, k2);
+            std::swap(r1, r2);
+        }
+        return work.mat[static_cast<std::size_t>(k1)][static_cast<std::size_t>(k2)]
+                       [r1 * row[static_cast<std::size_t>(k2)] + r2];
+    };
+
+    std::array<double, 6> best{};
+    for (std::size_t uv = 0; uv < 6; ++uv) {
+        const auto& by_mu = basis2_a[uv];
+        double max_val = 0.0;
+        for (const auto& terms : by_mu) {
+            const std::size_t nt = terms.size();
+            if (nt == 0) continue;
+            for (int nu = 0; nu < nb; ++nu) {
+                double sum = 0.0;
+                for (std::size_t p = 0; p < nt; ++p) {
+                    const auto& tp = terms[p];
+                    sum += tp.weight * tp.weight * lookup(tp.kind, tp.idx, tp.kind, tp.idx, nu);
+                    for (std::size_t q = p + 1; q < nt; ++q) {
+                        const auto& tq = terms[q];
+                        sum += 2.0 * tp.weight * tq.weight *
+                               lookup(tp.kind, tp.idx, tq.kind, tq.idx, nu);
+                    }
+                }
+                max_val = std::max(max_val, std::abs(sum));
+            }
+        }
+        best[uv] = max_val;
+    }
+    return best;
+}
+
+struct CrossShellDeriv2PairWork {
+    std::array<engine::md_eri::Shell, 2> sha;
+    std::array<engine::md_eri::Shell, 2> shb;
+    std::array<std::array<std::vector<double>, 4>, 4> q;
+    struct ProdTerm {
+        int pk = 0;
+        std::size_t off = 0;
+        double weight = 0.0;
+    };
+    std::vector<ProdTerm> prod;
+};
+
+// Compute exact `max_{mu in a, nu in b} |(d_{A_u} mu  d_{B_v} nu | d_{A_u} mu  d_{B_v} nu)|`
+// for all 9 axis pairs `(u, v) in {0,1,2}^2` from at most 10 order-1 shifted self-quartets.
+std::array<double, 9> compute_exact_cross_deriv2_pair_bounds(
+    const engine::QuartetConfig& base_cfg,
+    const engine::md_eri::Shell& sh_a,
+    const ShellDerivBasis& basis1_a,
+    const engine::md_eri::Shell& sh_b,
+    const ShellDerivBasis& basis1_b,
+    CrossShellDeriv2PairWork& work)
+{
+    const int la = sh_a.l;
+    const int lb = sh_b.l;
+    const int nka = (la > 0) ? 2 : 1;
+    const int nkb = (lb > 0) ? 2 : 1;
+
+    engine::make_derivative_shifted_shell(sh_a, 1, la + 1, work.sha[0], /*update_uid=*/true);
     if (la > 0) {
-        engine::make_derivative_shifted_shell(sh_a, 1, la - 1, work.dn, /*update_uid=*/true);
+        engine::make_derivative_shifted_shell(sh_a, 1, la - 1, work.sha[1], /*update_uid=*/true);
+    }
+    engine::make_derivative_shifted_shell(sh_b, 1, lb + 1, work.shb[0], /*update_uid=*/true);
+    if (lb > 0) {
+        engine::make_derivative_shifted_shell(sh_b, 1, lb - 1, work.shb[1], /*update_uid=*/true);
+    }
+
+    const std::array<int, 2> dim_a{{
+        static_cast<int>(ncart(la + 1)),
+        (la > 0) ? static_cast<int>(ncart(la - 1)) : 0,
+    }};
+    const std::array<int, 2> dim_b{{
+        static_cast<int>(ncart(lb + 1)),
+        (lb > 0) ? static_cast<int>(ncart(lb - 1)) : 0,
+    }};
+    std::array<bool, 4> active{{false, false, false, false}};
+    std::array<std::size_t, 4> pair_dim{{0, 0, 0, 0}};
+    for (int ka = 0; ka < nka; ++ka) {
+        for (int kb = 0; kb < nkb; ++kb) {
+            const auto pk = static_cast<std::size_t>(ka * 2 + kb);
+            active[pk] = true;
+            pair_dim[pk] = static_cast<std::size_t>(
+                dim_a[static_cast<std::size_t>(ka)] * dim_b[static_cast<std::size_t>(kb)]);
+        }
     }
 
     engine::QuartetConfig cfg = base_cfg;
@@ -269,88 +459,69 @@ std::array<double, 3> compute_exact_double_shell_bounds(
         engine::ShellAxisMode::uniform_cartesian,
     };
 
-    const auto suu = static_cast<std::size_t>(nu * nu);
-    const auto sud = static_cast<std::size_t>(nu * nd);
-    const auto sdd = static_cast<std::size_t>(nd * nd);
-
-    work.q_uuuu.resize(suu * suu);
-    engine::compute_quartet(cfg, work.up, work.up, work.up, work.up, work.q_uuuu.data());
-
-    if (la > 0) {
-        work.q_uuud.resize(suu * sud);
-        work.q_uudd.resize(suu * sdd);
-        work.q_udud.resize(sud * sud);
-        work.q_uddd.resize(sud * sdd);
-        work.q_dddd.resize(sdd * sdd);
-        engine::compute_quartet(cfg, work.up, work.up, work.up, work.dn, work.q_uuud.data());
-        engine::compute_quartet(cfg, work.up, work.up, work.dn, work.dn, work.q_uudd.data());
-        engine::compute_quartet(cfg, work.up, work.dn, work.up, work.dn, work.q_udud.data());
-        engine::compute_quartet(cfg, work.up, work.dn, work.dn, work.dn, work.q_uddd.data());
-        engine::compute_quartet(cfg, work.dn, work.dn, work.dn, work.dn, work.q_dddd.data());
+    for (std::size_t pk1 = 0; pk1 < 4; ++pk1) {
+        if (!active[pk1]) continue;
+        for (std::size_t pk2 = pk1; pk2 < 4; ++pk2) {
+            if (!active[pk2]) continue;
+            auto& buf = work.q[pk1][pk2];
+            buf.resize(pair_dim[pk1] * pair_dim[pk2]);
+            engine::compute_quartet(
+                cfg,
+                work.sha[pk1 / 2],
+                work.shb[pk1 % 2],
+                work.sha[pk2 / 2],
+                work.shb[pk2 % 2],
+                buf.data());
+        }
     }
-
-    struct CanonPair {
-        int pair_kind;       // 0 = (up,up), 1 = (up,dn), 2 = (dn,dn)
-        std::size_t offset;  // linear index inside that pair space
-        double weight;
-    };
 
     auto lookup_4 = [&](int pk1, std::size_t off1, int pk2, std::size_t off2) noexcept -> double {
         if (pk1 > pk2) {
             std::swap(pk1, pk2);
             std::swap(off1, off2);
         }
-        if (pk1 == 0 && pk2 == 0) return work.q_uuuu[off1 * suu + off2];
-        if (pk1 == 0 && pk2 == 1) return work.q_uuud[off1 * sud + off2];
-        if (pk1 == 0 && pk2 == 2) return work.q_uudd[off1 * sdd + off2];
-        if (pk1 == 1 && pk2 == 1) return work.q_udud[off1 * sud + off2];
-        if (pk1 == 1 && pk2 == 2) return work.q_uddd[off1 * sdd + off2];
-        return work.q_dddd[off1 * sdd + off2];
+        const auto s1 = static_cast<std::size_t>(pk1);
+        const auto s2 = static_cast<std::size_t>(pk2);
+        return work.q[s1][s2][off1 * pair_dim[s2] + off2];
     };
 
-    std::array<double, 3> best{{0.0, 0.0, 0.0}};
-    std::vector<CanonPair> pairs;
-    for (int ax = 0; ax < 3; ++ax) {
-        const auto& by_mu = basis_a[static_cast<std::size_t>(ax)];
-        double max_val = 0.0;
-        for (const auto& terms : by_mu) {
-            const std::size_t nt = terms.size();
-            if (nt == 0) continue;
-            pairs.clear();
-            pairs.reserve(nt * (nt + 1) / 2);
-            for (std::size_t a = 0; a < nt; ++a) {
-                for (std::size_t b = a; b < nt; ++b) {
-                    int k1 = terms[a].kind, i1 = terms[a].idx;
-                    int k2 = terms[b].kind, i2 = terms[b].idx;
-                    if (k1 > k2) {
-                        std::swap(k1, k2);
-                        std::swap(i1, i2);
+    std::array<double, 9> best{};
+    for (int u = 0; u < 3; ++u) {
+        const auto& by_mu = basis1_a[static_cast<std::size_t>(u)];
+        for (int v = 0; v < 3; ++v) {
+            const auto& by_nu = basis1_b[static_cast<std::size_t>(v)];
+            double max_val = 0.0;
+            for (const auto& terms_a : by_mu) {
+                if (terms_a.empty()) continue;
+                for (const auto& terms_b : by_nu) {
+                    if (terms_b.empty()) continue;
+                    work.prod.clear();
+                    work.prod.reserve(terms_a.size() * terms_b.size());
+                    for (const auto& ta : terms_a) {
+                        for (const auto& tb : terms_b) {
+                            const int pk = ta.kind * 2 + tb.kind;
+                            const std::size_t off = static_cast<std::size_t>(
+                                ta.idx * dim_b[static_cast<std::size_t>(tb.kind)] + tb.idx);
+                            work.prod.push_back({pk, off, ta.weight * tb.weight});
+                        }
                     }
-                    const int pk = k1 + k2;
-                    const std::size_t off =
-                        (pk == 0) ? static_cast<std::size_t>(i1 * nu + i2)
-                        : (pk == 1) ? static_cast<std::size_t>(i1 * nd + i2)
-                                    : static_cast<std::size_t>(i1 * nd + i2);
-                    const double w =
-                        (a == b ? 1.0 : 2.0) * terms[a].weight * terms[b].weight;
-                    pairs.push_back({pk, off, w});
+                    double val = 0.0;
+                    const std::size_t np = work.prod.size();
+                    for (std::size_t p = 0; p < np; ++p) {
+                        const auto& cp = work.prod[p];
+                        val += cp.weight * cp.weight *
+                               lookup_4(cp.pk, cp.off, cp.pk, cp.off);
+                        for (std::size_t q = p + 1; q < np; ++q) {
+                            const auto& cq = work.prod[q];
+                            val += 2.0 * cp.weight * cq.weight *
+                                   lookup_4(cp.pk, cp.off, cq.pk, cq.off);
+                        }
+                    }
+                    max_val = std::max(max_val, std::abs(val));
                 }
             }
-            double val = 0.0;
-            const std::size_t np = pairs.size();
-            for (std::size_t p = 0; p < np; ++p) {
-                const auto& cp = pairs[p];
-                val += cp.weight * cp.weight *
-                       lookup_4(cp.pair_kind, cp.offset, cp.pair_kind, cp.offset);
-                for (std::size_t q = p + 1; q < np; ++q) {
-                    const auto& cq = pairs[q];
-                    val += 2.0 * cp.weight * cq.weight *
-                           lookup_4(cp.pair_kind, cp.offset, cq.pair_kind, cq.offset);
-                }
-            }
-            max_val = std::max(max_val, std::abs(val));
+            best[static_cast<std::size_t>(u * 3 + v)] = max_val;
         }
-        best[static_cast<std::size_t>(ax)] = max_val;
     }
     return best;
 }
@@ -441,106 +612,6 @@ bool unpack_two_body_params_and_check_psd(
     }
 }
 
-int selector_group_for_class(double value, double threshold, double lower_bound) noexcept
-{
-    if (value < lower_bound) return 0;
-    const double sqrt_tau = std::sqrt(threshold);
-    if (value >= sqrt_tau) return 1;
-    if (value >= threshold) return 2;
-    if (value >= threshold * sqrt_tau) return 3;
-    return 4;
-}
-
-enum class ClassRuleSet : int {
-    Eq189 = 0,
-    Eq193 = 1,
-    Eq194 = 2,
-    Eq196 = 3,
-    Eq197 = 4,
-    Eq190AndEq191 = 5,
-    Eq189OrEq190 = 6,
-    Eq193OrEq194OrEq195 = 7,
-    Eq192OrEq194OrEq197 = 8,
-    Eq192OrEq193OrEq196 = 9,
-    Eq192OrEq193OrEq194 = 10,
-    Count = 11,
-};
-
-constexpr int kClassRuleSetCount = static_cast<int>(ClassRuleSet::Count);
-
-struct ClassProductRule {
-    Deriv1QuartetClass qclass;
-    ClassRuleSet bra_set;
-    ClassRuleSet ket_set;
-};
-
-constexpr std::array<ClassProductRule, 14> kClassProductRules = {{
-    {Deriv1QuartetClass::AbBb, ClassRuleSet::Eq193, ClassRuleSet::Eq189},
-    {Deriv1QuartetClass::BaBb, ClassRuleSet::Eq194, ClassRuleSet::Eq189},
-    {Deriv1QuartetClass::BbAb, ClassRuleSet::Eq189, ClassRuleSet::Eq193},
-    {Deriv1QuartetClass::BbBa, ClassRuleSet::Eq189, ClassRuleSet::Eq194},
-    {Deriv1QuartetClass::AaBb, ClassRuleSet::Eq190AndEq191, ClassRuleSet::Eq190AndEq191},
-    {Deriv1QuartetClass::AbAb, ClassRuleSet::Eq196, ClassRuleSet::Eq196},
-    {Deriv1QuartetClass::AbBa, ClassRuleSet::Eq196, ClassRuleSet::Eq197},
-    {Deriv1QuartetClass::AbCc, ClassRuleSet::Eq193OrEq194OrEq195, ClassRuleSet::Eq189OrEq190},
-    {Deriv1QuartetClass::CcAb, ClassRuleSet::Eq189OrEq190, ClassRuleSet::Eq193OrEq194OrEq195},
-    {Deriv1QuartetClass::BaBc, ClassRuleSet::Eq192OrEq194OrEq197, ClassRuleSet::Eq192OrEq194OrEq197},
-    {Deriv1QuartetClass::BaCb, ClassRuleSet::Eq192OrEq194OrEq197, ClassRuleSet::Eq192OrEq193OrEq196},
-    {Deriv1QuartetClass::AbBc, ClassRuleSet::Eq192OrEq193OrEq196, ClassRuleSet::Eq192OrEq194OrEq197},
-    {Deriv1QuartetClass::AbCb, ClassRuleSet::Eq192OrEq193OrEq196, ClassRuleSet::Eq192OrEq193OrEq196},
-    {Deriv1QuartetClass::AbCd, ClassRuleSet::Eq192OrEq193OrEq194, ClassRuleSet::Eq192OrEq193OrEq194},
-}};
-
-int eval_class_rule_set_group(
-    const SchwarzBounds& bounds,
-    int a, int b, int axis, double threshold,
-    ClassRuleSet rset) noexcept
-{
-    auto g_of = [&](Deriv1PairRule r) noexcept {
-        return bounds.select_pair(a, b, axis, threshold, r).group;
-    };
-    auto any2 = [&](Deriv1PairRule r1, Deriv1PairRule r2) noexcept {
-        const int g1 = g_of(r1), g2 = g_of(r2);
-        int best = 5;
-        if (g1 > 0) best = std::min(best, g1);
-        if (g2 > 0) best = std::min(best, g2);
-        return best <= 4 ? best : 0;
-    };
-    auto any3 = [&](Deriv1PairRule r1, Deriv1PairRule r2, Deriv1PairRule r3) noexcept {
-        const int g1 = g_of(r1), g2 = g_of(r2), g3 = g_of(r3);
-        int best = 5;
-        if (g1 > 0) best = std::min(best, g1);
-        if (g2 > 0) best = std::min(best, g2);
-        if (g3 > 0) best = std::min(best, g3);
-        return best <= 4 ? best : 0;
-    };
-    switch (rset) {
-    case ClassRuleSet::Eq189: return g_of(Deriv1PairRule::Eq189);
-    case ClassRuleSet::Eq193: return g_of(Deriv1PairRule::Eq193);
-    case ClassRuleSet::Eq194: return g_of(Deriv1PairRule::Eq194);
-    case ClassRuleSet::Eq196: return g_of(Deriv1PairRule::Eq196);
-    case ClassRuleSet::Eq197: return g_of(Deriv1PairRule::Eq197);
-    case ClassRuleSet::Eq190AndEq191: {
-        const int g1 = g_of(Deriv1PairRule::Eq190);
-        const int g2 = g_of(Deriv1PairRule::Eq191);
-        return (g1 > 0 && g2 > 0) ? std::min(g1, g2) : 0;
-    }
-    case ClassRuleSet::Eq189OrEq190:
-        return any2(Deriv1PairRule::Eq189, Deriv1PairRule::Eq190);
-    case ClassRuleSet::Eq193OrEq194OrEq195:
-        return any3(Deriv1PairRule::Eq193, Deriv1PairRule::Eq194, Deriv1PairRule::Eq195);
-    case ClassRuleSet::Eq192OrEq194OrEq197:
-        return any3(Deriv1PairRule::Eq192, Deriv1PairRule::Eq194, Deriv1PairRule::Eq197);
-    case ClassRuleSet::Eq192OrEq193OrEq196:
-        return any3(Deriv1PairRule::Eq192, Deriv1PairRule::Eq193, Deriv1PairRule::Eq196);
-    case ClassRuleSet::Eq192OrEq193OrEq194:
-        return any3(Deriv1PairRule::Eq192, Deriv1PairRule::Eq193, Deriv1PairRule::Eq194);
-    case ClassRuleSet::Count:
-        break;
-    }
-    return 0;
-}
-
 }  // namespace
 
 struct SchwarzBounds::Impl {
@@ -550,17 +621,17 @@ struct SchwarzBounds::Impl {
     int max_deriv_order = 0;
 
     std::vector<PairBoundRecord> pairs;
-    std::vector<std::array<double, 3>> aa_deriv;
+    std::vector<double> pair_max_sqrt_d1;
+    std::vector<std::array<double, 21>> pairs_d2;
+    std::vector<std::array<double, 21>> pairs_sqrt_d2;
+    std::vector<double> pair_max_sqrt_d2;
     std::vector<double> aux_eri;
     std::vector<double> aux_sqrt_eri;
 
     double emax = 0.0;
     double sqrt_emax = 0.0;
-    double gmax = 0.0;
-    double sqrt_gmax = 0.0;
     double dmax = 0.0;
-    double w = 0.0;
-    double sqrt_w = 0.0;
+    double hmax = 0.0;
 
     std::size_t tri_index(int i, int j) const noexcept
     {
@@ -608,6 +679,39 @@ struct SchwarzBounds::Impl {
         const auto ax = static_cast<std::size_t>(axis);
         return (a < b) ? rec.sqrt_d_first[ax] : rec.sqrt_d_second[ax];
     }
+
+    void check_deriv2_local(int p_local, int q_local) const
+    {
+        if (max_deriv_order < 2) {
+            throw std::logic_error(
+                "libaoint::SchwarzBounds: 2nd-derivative bounds were not computed (max_deriv_order < 2)");
+        }
+        if (p_local < 0 || p_local >= 6 || q_local < 0 || q_local >= 6) {
+            throw std::out_of_range(
+                "libaoint::SchwarzBounds: local pair derivative index must be in 0..5");
+        }
+    }
+
+    std::size_t oriented_tri6_index(int a, int b, int p_local, int q_local) const noexcept
+    {
+        if (a < b) {
+            p_local = (p_local < 3) ? (p_local + 3) : (p_local - 3);
+            q_local = (q_local < 3) ? (q_local + 3) : (q_local - 3);
+        }
+        return tri6_index(p_local, q_local);
+    }
+
+    double deriv1_local_norm_unchecked(int a, int b, int p_local) const noexcept
+    {
+        return (p_local < 3)
+                   ? first_norm_unchecked(a, b, p_local)
+                   : second_norm_unchecked(a, b, p_local - 3);
+    }
+
+    double deriv2_pair_norm_unchecked(int a, int b, int p_local, int q_local) const noexcept
+    {
+        return pairs_sqrt_d2[tri_index(a, b)][oriented_tri6_index(a, b, p_local, q_local)];
+    }
 };
 
 bool SchwarzBounds::supports_operator(Operator oper, const any& params)
@@ -626,9 +730,9 @@ SchwarzBounds::SchwarzBounds(
     const any& params,
     CartesianShellNormalization cart_norm)
 {
-    if (max_deriv_order < 0 || max_deriv_order > 1) {
+    if (max_deriv_order < 0 || max_deriv_order > 2) {
         throw std::invalid_argument(
-            "libaoint::SchwarzBounds: max_deriv_order must be 0 or 1");
+            "libaoint::SchwarzBounds: max_deriv_order must be 0, 1, or 2");
     }
     double omega = 0.0;
     std::array<double, 3> triple{{0.0, 0.0, 0.0}};
@@ -721,24 +825,11 @@ SchwarzBounds::SchwarzBounds(
         }
 
         if (max_deriv_order >= 1) {
-            impl->aa_deriv.assign(static_cast<std::size_t>(nsh), {{0.0, 0.0, 0.0}});
+            impl->pair_max_sqrt_d1.assign(npair, 0.0);
             std::vector<ShellDerivBasis> deriv_bases(static_cast<std::size_t>(nsh));
             for (int i = 0; i < nsh; ++i) {
                 const auto si = static_cast<std::size_t>(i);
                 deriv_bases[si] = build_shell_deriv_basis(b_impl.engine_shells[si].l, modes[si]);
-            }
-
-            {
-                DoubleShellDerivWork gwork;
-                for (int i = 0; i < nsh; ++i) {
-                    const auto si = static_cast<std::size_t>(i);
-                    const auto g_axes = compute_exact_double_shell_bounds(
-                        base_cfg, b_impl.engine_shells[si], deriv_bases[si], gwork);
-                    impl->aa_deriv[si] = g_axes;
-                    for (int ax = 0; ax < 3; ++ax) {
-                        impl->gmax = std::max(impl->gmax, g_axes[static_cast<std::size_t>(ax)]);
-                    }
-                }
             }
 
             {
@@ -747,7 +838,8 @@ SchwarzBounds::SchwarzBounds(
                     const auto si = static_cast<std::size_t>(i);
                     for (int j = 0; j <= i; ++j) {
                         const auto sj = static_cast<std::size_t>(j);
-                        auto& rec = impl->pairs[impl->tri_index(i, j)];
+                        const std::size_t ij = impl->tri_index(i, j);
+                        auto& rec = impl->pairs[ij];
                         rec.d_first = compute_exact_single_deriv_pair_bounds(
                             base_cfg,
                             b_impl.engine_shells[si], deriv_bases[si],
@@ -762,12 +854,78 @@ SchwarzBounds::SchwarzBounds(
                                 b_impl.engine_shells[si], modes[si],
                                 dwork);
                         }
+                        double max_sd1 = 0.0;
                         for (int ax = 0; ax < 3; ++ax) {
                             const auto u = static_cast<std::size_t>(ax);
                             rec.sqrt_d_first[u] = std::sqrt(rec.d_first[u]);
                             rec.sqrt_d_second[u] = std::sqrt(rec.d_second[u]);
+                            max_sd1 = std::max({max_sd1, rec.sqrt_d_first[u], rec.sqrt_d_second[u]});
                             impl->dmax = std::max({impl->dmax, rec.d_first[u], rec.d_second[u]});
                         }
+                        impl->pair_max_sqrt_d1[ij] = max_sd1;
+                    }
+                }
+            }
+
+            if (max_deriv_order >= 2) {
+                impl->pairs_d2.resize(npair);
+                impl->pairs_sqrt_d2.resize(npair);
+                impl->pair_max_sqrt_d2.assign(npair, 0.0);
+
+                std::vector<ShellDeriv2Basis> deriv2_bases(static_cast<std::size_t>(nsh));
+                for (int i = 0; i < nsh; ++i) {
+                    const auto si = static_cast<std::size_t>(i);
+                    deriv2_bases[si] =
+                        build_shell_deriv2_basis(b_impl.engine_shells[si].l, modes[si]);
+                }
+
+                SameShellDeriv2PairWork swork;
+                CrossShellDeriv2PairWork cwork;
+                for (int i = 0; i < nsh; ++i) {
+                    const auto si = static_cast<std::size_t>(i);
+                    for (int j = 0; j <= i; ++j) {
+                        const auto sj = static_cast<std::size_t>(j);
+                        const std::size_t ij = impl->tri_index(i, j);
+
+                        const auto aa = compute_exact_same_shell_deriv2_pair_bounds(
+                            base_cfg,
+                            b_impl.engine_shells[si], deriv2_bases[si],
+                            b_impl.engine_shells[sj], modes[sj],
+                            swork);
+                        const auto bb =
+                            (i == j)
+                                ? aa
+                                : compute_exact_same_shell_deriv2_pair_bounds(
+                                      base_cfg,
+                                      b_impl.engine_shells[sj], deriv2_bases[sj],
+                                      b_impl.engine_shells[si], modes[si],
+                                      swork);
+                        const auto ab = compute_exact_cross_deriv2_pair_bounds(
+                            base_cfg,
+                            b_impl.engine_shells[si], deriv_bases[si],
+                            b_impl.engine_shells[sj], deriv_bases[sj],
+                            cwork);
+
+                        auto& h = impl->pairs_d2[ij];
+                        auto& sh = impl->pairs_sqrt_d2[ij];
+                        for (int u = 0; u < 3; ++u) {
+                            for (int v = u; v < 3; ++v) {
+                                const std::size_t t3 = tri3_index(u, v);
+                                h[tri6_index(u, v)] = aa[t3];
+                                h[tri6_index(3 + u, 3 + v)] = bb[t3];
+                            }
+                            for (int v = 0; v < 3; ++v) {
+                                h[tri6_index(u, 3 + v)] = ab[static_cast<std::size_t>(u * 3 + v)];
+                            }
+                        }
+
+                        double max_sd2 = 0.0;
+                        for (std::size_t t = 0; t < 21; ++t) {
+                            sh[t] = std::sqrt(h[t]);
+                            max_sd2 = std::max(max_sd2, sh[t]);
+                            impl->hmax = std::max(impl->hmax, h[t]);
+                        }
+                        impl->pair_max_sqrt_d2[ij] = max_sd2;
                     }
                 }
             }
@@ -814,9 +972,6 @@ SchwarzBounds::SchwarzBounds(
     }
 
     impl->sqrt_emax = std::sqrt(impl->emax);
-    impl->sqrt_gmax = std::sqrt(impl->gmax);
-    impl->w = impl->sqrt_emax * impl->sqrt_gmax;
-    impl->sqrt_w = std::sqrt(impl->w);
     impl_ = std::move(impl);
 }
 
@@ -827,6 +982,7 @@ int SchwarzBounds::nshells() const noexcept { return impl_->basis.nshells(); }
 int SchwarzBounds::aux_nshells() const noexcept { return impl_->aux_basis.nshells(); }
 int SchwarzBounds::max_deriv_order() const noexcept { return impl_->max_deriv_order; }
 bool SchwarzBounds::has_deriv1() const noexcept { return impl_->max_deriv_order >= 1; }
+bool SchwarzBounds::has_deriv2() const noexcept { return impl_->max_deriv_order >= 2; }
 bool SchwarzBounds::has_aux() const noexcept { return !impl_->aux_basis.empty(); }
 
 std::size_t SchwarzBounds::pair_index(int i, int j) const
@@ -905,13 +1061,6 @@ double SchwarzBounds::deriv1_second_norm(int a, int b, int axis) const
     return impl_->second_norm_unchecked(a, b, axis);
 }
 
-double SchwarzBounds::deriv1_aa_bound(int a, int axis) const
-{
-    impl_->check_deriv1_axis(axis);
-    impl_->check_shell(a);
-    return impl_->aa_deriv[static_cast<std::size_t>(a)][static_cast<std::size_t>(axis)];
-}
-
 double SchwarzBounds::deriv1_slot_bound(int i, int j, int k, int l, int slot, int axis) const
 {
     impl_->check_deriv1_axis(axis);
@@ -938,120 +1087,81 @@ double SchwarzBounds::max_quartet_bound_d1(int i, int j, int k, int l) const
     impl_->check_shell(j);
     impl_->check_shell(k);
     impl_->check_shell(l);
-    const double s_ij = impl_->pairs[impl_->tri_index(i, j)].sqrt_eri;
-    const double s_kl = impl_->pairs[impl_->tri_index(k, l)].sqrt_eri;
-    double best = 0.0;
-    for (int ax = 0; ax < 3; ++ax) {
-        best = std::max({
-            best,
-            impl_->first_norm_unchecked(i, j, ax) * s_kl,
-            impl_->second_norm_unchecked(i, j, ax) * s_kl,
-            s_ij * impl_->first_norm_unchecked(k, l, ax),
-            s_ij * impl_->second_norm_unchecked(k, l, ax),
-        });
-    }
-    return best;
+    const std::size_t ij = impl_->tri_index(i, j);
+    const std::size_t kl = impl_->tri_index(k, l);
+    const double s0_ij = impl_->pairs[ij].sqrt_eri;
+    const double s0_kl = impl_->pairs[kl].sqrt_eri;
+    const double s1_ij = impl_->pair_max_sqrt_d1[ij];
+    const double s1_kl = impl_->pair_max_sqrt_d1[kl];
+    return std::max(s1_ij * s0_kl, s0_ij * s1_kl);
 }
 
-double SchwarzBounds::emax() const noexcept { return impl_->emax; }
-double SchwarzBounds::gmax() const noexcept { return impl_->gmax; }
-double SchwarzBounds::dmax() const noexcept { return impl_->dmax; }
-double SchwarzBounds::w() const noexcept { return impl_->w; }
-
-Deriv1PairSelection SchwarzBounds::select_pair(
-    int a, int b, int axis, double threshold, Deriv1PairRule rule) const
+double SchwarzBounds::deriv2_pair_bound(int a, int b, int p_local, int q_local) const
 {
-    impl_->check_deriv1_axis(axis);
-    if (!(threshold > 0.0) || !std::isfinite(threshold)) {
-        throw std::invalid_argument("libaoint::SchwarzBounds::select_pair: threshold must be > 0");
-    }
-    const auto& rec = impl_->pairs[pair_index(a, b)];
-    const double eab = rec.eri;
-    const double sqrt_eab = rec.sqrt_eri;
-    const auto u = static_cast<std::size_t>(axis);
-    const double da = (a < b) ? rec.d_second[u] : rec.d_first[u];
-    const double db = (a < b) ? rec.d_first[u] : rec.d_second[u];
-    const double sqrt_da = (a < b) ? rec.sqrt_d_second[u] : rec.sqrt_d_first[u];
-    const double sqrt_db = (a < b) ? rec.sqrt_d_first[u] : rec.sqrt_d_second[u];
-    const double eps2 = threshold * threshold;
-
-    Deriv1PairSelection sel;
-    switch (rule) {
-    case Deriv1PairRule::Eq189:
-    case Deriv1PairRule::Eq192:
-        if (!(impl_->w > 0.0)) return sel;
-        sel.value = eab;
-        sel.lower_bound = eps2 / impl_->w;
-        break;
-    case Deriv1PairRule::Eq190:
-        if (!(impl_->w > 0.0)) return sel;
-        sel.value = eab;
-        sel.lower_bound = eps2 / (4.0 * impl_->w);
-        break;
-    case Deriv1PairRule::Eq191:
-    case Deriv1PairRule::Eq195:
-        if (!(impl_->emax > 0.0)) return sel;
-        sel.value = 2.0 * (da + db);
-        sel.lower_bound = eps2 / impl_->emax;
-        break;
-    case Deriv1PairRule::Eq193:
-        if (!(impl_->emax > 0.0)) return sel;
-        sel.value = da;
-        sel.lower_bound = eps2 / impl_->emax;
-        break;
-    case Deriv1PairRule::Eq194:
-        if (!(impl_->emax > 0.0)) return sel;
-        sel.value = db;
-        sel.lower_bound = eps2 / impl_->emax;
-        break;
-    case Deriv1PairRule::Eq196:
-        sel.value = impl_->sqrt_w * sqrt_eab + impl_->sqrt_emax * sqrt_da;
-        sel.lower_bound = threshold;
-        break;
-    case Deriv1PairRule::Eq197:
-        sel.value = impl_->sqrt_w * sqrt_eab + impl_->sqrt_emax * sqrt_db;
-        sel.lower_bound = threshold;
-        break;
-    }
-    sel.group = selector_group_for_class(sel.value, threshold, sel.lower_bound);
-    sel.keep = (sel.group != 0);
-    return sel;
+    impl_->check_deriv2_local(p_local, q_local);
+    const std::size_t ij = pair_index(a, b);
+    return impl_->pairs_d2[ij][impl_->oriented_tri6_index(a, b, p_local, q_local)];
 }
 
-std::uint8_t SchwarzBounds::classify_quartet_axes(
-    int i, int j, int k, int l, double threshold) const
+double SchwarzBounds::deriv2_pair_norm(int a, int b, int p_local, int q_local) const
 {
-    impl_->check_deriv1_axis(0);
+    impl_->check_deriv2_local(p_local, q_local);
+    const std::size_t ij = pair_index(a, b);
+    return impl_->pairs_sqrt_d2[ij][impl_->oriented_tri6_index(a, b, p_local, q_local)];
+}
+
+double SchwarzBounds::deriv2_block_bound(int i, int j, int k, int l, int p, int q) const
+{
+    if (impl_->max_deriv_order < 2) {
+        throw std::logic_error(
+            "libaoint::SchwarzBounds: 2nd-derivative bounds were not computed (max_deriv_order < 2)");
+    }
+    if (p < 0 || p >= 12 || q < 0 || q >= 12) {
+        throw std::out_of_range(
+            "libaoint::SchwarzBounds::deriv2_block_bound: derivative index must be in 0..11");
+    }
     impl_->check_shell(i);
     impl_->check_shell(j);
     impl_->check_shell(k);
     impl_->check_shell(l);
-    if (!(threshold > 0.0) || !std::isfinite(threshold)) {
-        throw std::invalid_argument(
-            "libaoint::SchwarzBounds::classify_quartet_axes: threshold must be > 0");
+    if (p > q) std::swap(p, q);
+    const std::size_t ij = impl_->tri_index(i, j);
+    const std::size_t kl = impl_->tri_index(k, l);
+    if (q < 6) {
+        return impl_->deriv2_pair_norm_unchecked(i, j, p, q) * impl_->pairs[kl].sqrt_eri;
     }
-
-    const auto& s2a = impl_->basis.impl().shell2atom;
-    const auto qcls = classify_deriv1_quartet_atoms(
-        s2a[static_cast<std::size_t>(i)],
-        s2a[static_cast<std::size_t>(j)],
-        s2a[static_cast<std::size_t>(k)],
-        s2a[static_cast<std::size_t>(l)]);
-    if (qcls == Deriv1QuartetClass::AaAa) return 0u;
-
-    const auto& prod_rule = kClassProductRules[static_cast<std::size_t>(qcls)];
-    std::uint8_t mask = 0u;
-    for (int ax = 0; ax < 3; ++ax) {
-        const int g_bra = eval_class_rule_set_group(*this, i, j, ax, threshold, prod_rule.bra_set);
-        if (g_bra == 0) continue;
-        const int g_ket = eval_class_rule_set_group(*this, k, l, ax, threshold, prod_rule.ket_set);
-        if (g_ket == 0) continue;
-        if (g_bra + g_ket <= 5) {
-            mask |= static_cast<std::uint8_t>(1u << ax);
-        }
+    if (p < 6) {
+        return impl_->deriv1_local_norm_unchecked(i, j, p) *
+               impl_->deriv1_local_norm_unchecked(k, l, q - 6);
     }
-    return mask;
+    return impl_->pairs[ij].sqrt_eri *
+           impl_->deriv2_pair_norm_unchecked(k, l, p - 6, q - 6);
 }
+
+double SchwarzBounds::max_quartet_bound_d2(int i, int j, int k, int l) const
+{
+    if (impl_->max_deriv_order < 2) {
+        throw std::logic_error(
+            "libaoint::SchwarzBounds: 2nd-derivative bounds were not computed (max_deriv_order < 2)");
+    }
+    impl_->check_shell(i);
+    impl_->check_shell(j);
+    impl_->check_shell(k);
+    impl_->check_shell(l);
+    const std::size_t ij = impl_->tri_index(i, j);
+    const std::size_t kl = impl_->tri_index(k, l);
+    const double s0_ij = impl_->pairs[ij].sqrt_eri;
+    const double s0_kl = impl_->pairs[kl].sqrt_eri;
+    const double s1_ij = impl_->pair_max_sqrt_d1[ij];
+    const double s1_kl = impl_->pair_max_sqrt_d1[kl];
+    const double s2_ij = impl_->pair_max_sqrt_d2[ij];
+    const double s2_kl = impl_->pair_max_sqrt_d2[kl];
+    return std::max({s2_ij * s0_kl, s1_ij * s1_kl, s0_ij * s2_kl});
+}
+
+double SchwarzBounds::emax() const noexcept { return impl_->emax; }
+double SchwarzBounds::dmax() const noexcept { return impl_->dmax; }
+double SchwarzBounds::hmax() const noexcept { return impl_->hmax; }
 
 std::vector<ShellPairBoundEntry> SchwarzBounds::significant_pairs_d0(double threshold) const
 {
@@ -1114,6 +1224,9 @@ bool check_schwarz_cutoff_2body(
         }
         if (deriv_order == 1 && braket == BraKet::xx_xx && bounds->has_deriv1()) {
             return bounds->max_quartet_bound_d1(s0, s1, s2, s3) >= cutoff;
+        }
+        if (deriv_order == 2 && braket == BraKet::xx_xx && bounds->has_deriv2()) {
+            return bounds->max_quartet_bound_d2(s0, s1, s2, s3) >= cutoff;
         }
     } catch (...) {
         return true;
@@ -1222,13 +1335,12 @@ void apply_deriv1_bound_screening(
 }  // namespace detail
 
 // ---------------------------------------------------------------------------
-// O(N_shell^2)-memory `Deriv1Screener` (`Bilinear` and `Class` modes)
+// O(N_shell^2)-memory `Deriv1Screener` (Two-List Sorted Bilinear + BOUND)
 // ---------------------------------------------------------------------------
 
 struct Deriv1ScreenerScratch::Impl {
     std::vector<std::uint32_t> stamp;
     std::uint32_t epoch = 1;
-    std::vector<std::uint8_t> row_axes;
     std::vector<std::size_t> touched_kl;
     std::vector<Deriv1QuartetCandidate> pending_row;
     std::size_t pending_offset = 0;
@@ -1269,13 +1381,6 @@ struct SortedPairNode {
     double key = 0.0;
 };
 
-struct ClassAxisPairBuckets {
-    // `groups[ij * kClassRuleSetCount + rset]` in `0..4`
-    std::vector<std::uint8_t> groups;
-    // `ket_buckets[rset][group 1..4]` sorted ascending by `kl` for `kl > ij` break!
-    std::array<std::array<std::vector<std::size_t>, 5>, kClassRuleSetCount> ket_buckets;
-};
-
 }  // namespace
 
 struct Deriv1Screener::Impl {
@@ -1283,7 +1388,6 @@ struct Deriv1Screener::Impl {
 
     SchwarzBounds bounds;
     double threshold = 0.0;
-    Deriv1ScreenMode mode = Deriv1ScreenMode::Bilinear;
     double max_density_factor = 1.0;
 
     int nshells = 0;
@@ -1292,16 +1396,12 @@ struct Deriv1Screener::Impl {
     std::vector<int> second_shell;
     std::vector<int> shell_atom;
 
-    // Bilinear mode O(N_shell^2) structures
     std::vector<double> pair_e_norm;
     std::vector<double> pair_d_sum_max;
     std::vector<SortedPairNode> sorted_by_e;
     std::vector<SortedPairNode> sorted_by_d;
     double max_e_norm = 0.0;
     double max_d_sum = 0.0;
-
-    // Class mode O(N_shell^2) structures
-    std::array<ClassAxisPairBuckets, 3> class_axes;
 
     std::uint8_t eval_bilinear_quartet_axes(std::size_t ij, std::size_t kl) const noexcept
     {
@@ -1377,7 +1477,6 @@ struct Deriv1Screener::Impl {
 Deriv1Screener::Deriv1Screener(
     const SchwarzBounds& bounds,
     double threshold,
-    Deriv1ScreenMode mode,
     double max_density_factor)
 {
     if (!bounds.has_deriv1()) {
@@ -1387,16 +1486,14 @@ Deriv1Screener::Deriv1Screener(
     if (!(threshold > 0.0) || !std::isfinite(threshold)) {
         throw std::invalid_argument("libaoint::Deriv1Screener: threshold must be finite and > 0");
     }
-    if (mode == Deriv1ScreenMode::Bilinear &&
-        (!(max_density_factor >= 0.0) || !std::isfinite(max_density_factor))) {
+    if (!(max_density_factor >= 0.0) || !std::isfinite(max_density_factor)) {
         throw std::invalid_argument(
             "libaoint::Deriv1Screener: max_density_factor must be finite and >= 0");
     }
 
     auto impl = std::make_shared<Impl>(bounds);
     impl->threshold = threshold;
-    impl->mode = mode;
-    impl->max_density_factor = (mode == Deriv1ScreenMode::Class) ? 1.0 : max_density_factor;
+    impl->max_density_factor = max_density_factor;
     impl->nshells = bounds.nshells();
     impl->npair = static_cast<std::size_t>(impl->nshells) *
                   static_cast<std::size_t>(impl->nshells + 1) / 2;
@@ -1415,66 +1512,44 @@ Deriv1Screener::Deriv1Screener(
     }
 
     const auto& b_impl = bounds.impl();
-    if (mode == Deriv1ScreenMode::Bilinear) {
-        impl->pair_e_norm.resize(impl->npair, 0.0);
-        impl->pair_d_sum_max.resize(impl->npair, 0.0);
+    impl->pair_e_norm.resize(impl->npair, 0.0);
+    impl->pair_d_sum_max.resize(impl->npair, 0.0);
+    for (std::size_t ij = 0; ij < impl->npair; ++ij) {
+        const auto& rec = b_impl.pairs[ij];
+        impl->pair_e_norm[ij] = rec.sqrt_eri;
+        double dsum = 0.0;
+        for (std::size_t u = 0; u < 3; ++u) {
+            dsum = std::max(dsum, rec.sqrt_d_first[u] + rec.sqrt_d_second[u]);
+        }
+        impl->pair_d_sum_max[ij] = dsum;
+        impl->max_e_norm = std::max(impl->max_e_norm, rec.sqrt_eri);
+        impl->max_d_sum = std::max(impl->max_d_sum, dsum);
+    }
+
+    if (impl->max_density_factor > 0.0 && impl->max_e_norm > 0.0 && impl->max_d_sum > 0.0) {
+        const double half_tau_over_p = 0.5 * threshold / impl->max_density_factor;
+        const double min_e = half_tau_over_p / impl->max_d_sum;
+        const double min_d = half_tau_over_p / impl->max_e_norm;
+
         for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-            const auto& rec = b_impl.pairs[ij];
-            impl->pair_e_norm[ij] = rec.sqrt_eri;
-            double dsum = 0.0;
-            for (std::size_t u = 0; u < 3; ++u) {
-                dsum = std::max(dsum, rec.sqrt_d_first[u] + rec.sqrt_d_second[u]);
+            if (impl->pair_e_norm[ij] >= min_e) {
+                impl->sorted_by_e.push_back({ij, impl->pair_e_norm[ij]});
             }
-            impl->pair_d_sum_max[ij] = dsum;
-            impl->max_e_norm = std::max(impl->max_e_norm, rec.sqrt_eri);
-            impl->max_d_sum = std::max(impl->max_d_sum, dsum);
-        }
-
-        if (impl->max_density_factor > 0.0 && impl->max_e_norm > 0.0 && impl->max_d_sum > 0.0) {
-            const double half_tau_over_p = 0.5 * threshold / impl->max_density_factor;
-            const double min_e = half_tau_over_p / impl->max_d_sum;
-            const double min_d = half_tau_over_p / impl->max_e_norm;
-
-            for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-                if (impl->pair_e_norm[ij] >= min_e) {
-                    impl->sorted_by_e.push_back({ij, impl->pair_e_norm[ij]});
-                }
-                if (impl->pair_d_sum_max[ij] >= min_d) {
-                    impl->sorted_by_d.push_back({ij, impl->pair_d_sum_max[ij]});
-                }
-            }
-            auto desc = [](const SortedPairNode& a, const SortedPairNode& b) {
-                if (a.key != b.key) return a.key > b.key;
-                return a.pair_idx < b.pair_idx;
-            };
-            std::sort(impl->sorted_by_e.begin(), impl->sorted_by_e.end(), desc);
-            std::sort(impl->sorted_by_d.begin(), impl->sorted_by_d.end(), desc);
-        }
-    } else {
-        for (int ax = 0; ax < 3; ++ax) {
-            auto& ca = impl->class_axes[static_cast<std::size_t>(ax)];
-            ca.groups.assign(impl->npair * static_cast<std::size_t>(kClassRuleSetCount), 0u);
-            for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-                const int i = impl->first_shell[ij];
-                const int j = impl->second_shell[ij];
-                for (int r = 0; r < kClassRuleSetCount; ++r) {
-                    const int g = eval_class_rule_set_group(
-                        bounds, i, j, ax, threshold, static_cast<ClassRuleSet>(r));
-                    if (g >= 1 && g <= 4) {
-                        ca.groups[ij * static_cast<std::size_t>(kClassRuleSetCount) +
-                                  static_cast<std::size_t>(r)] = static_cast<std::uint8_t>(g);
-                        ca.ket_buckets[static_cast<std::size_t>(r)][static_cast<std::size_t>(g)]
-                            .push_back(ij);
-                    }
-                }
+            if (impl->pair_d_sum_max[ij] >= min_d) {
+                impl->sorted_by_d.push_back({ij, impl->pair_d_sum_max[ij]});
             }
         }
+        auto desc = [](const SortedPairNode& a, const SortedPairNode& b) {
+            if (a.key != b.key) return a.key > b.key;
+            return a.pair_idx < b.pair_idx;
+        };
+        std::sort(impl->sorted_by_e.begin(), impl->sorted_by_e.end(), desc);
+        std::sort(impl->sorted_by_d.begin(), impl->sorted_by_d.end(), desc);
     }
 
     impl_ = std::move(impl);
 }
 
-Deriv1ScreenMode Deriv1Screener::mode() const noexcept { return impl_->mode; }
 double Deriv1Screener::threshold() const noexcept { return impl_->threshold; }
 double Deriv1Screener::max_density_factor() const noexcept { return impl_->max_density_factor; }
 std::size_t Deriv1Screener::num_bra_pairs() const noexcept { return impl_->npair; }
@@ -1488,116 +1563,52 @@ void Deriv1Screener::scan_bra_pair(
     if (bra_pair_idx >= impl_->npair) {
         throw std::out_of_range("libaoint::Deriv1Screener::scan_bra_pair: pair index out of range");
     }
+    if (!(impl_->max_density_factor > 0.0)) return;
+
     auto& scr = scratch.impl();
     const int i = impl_->first_shell[bra_pair_idx];
     const int j = impl_->second_shell[bra_pair_idx];
 
-    if (impl_->mode == Deriv1ScreenMode::Bilinear) {
-        if (!(impl_->max_density_factor > 0.0)) return;
-        const double half_tau_over_p = 0.5 * impl_->threshold / impl_->max_density_factor;
-        const double d_bra = impl_->pair_d_sum_max[bra_pair_idx];
-        const double e_bra = impl_->pair_e_norm[bra_pair_idx];
+    const double half_tau_over_p = 0.5 * impl_->threshold / impl_->max_density_factor;
+    const double d_bra = impl_->pair_d_sum_max[bra_pair_idx];
+    const double e_bra = impl_->pair_e_norm[bra_pair_idx];
 
-        scr.advance_epoch(impl_->npair);
-        const std::uint32_t ep = scr.epoch;
-        scr.touched_kl.clear();
+    scr.advance_epoch(impl_->npair);
+    const std::uint32_t ep = scr.epoch;
+    scr.touched_kl.clear();
 
-        if (d_bra > 0.0) {
-            const double cut_e_ket = half_tau_over_p / d_bra;
-            for (const auto& node : impl_->sorted_by_e) {
-                if (node.key < cut_e_ket) break;
-                if (node.pair_idx > bra_pair_idx) continue;
+    if (d_bra > 0.0) {
+        const double cut_e_ket = half_tau_over_p / d_bra;
+        for (const auto& node : impl_->sorted_by_e) {
+            if (node.key < cut_e_ket) break;
+            if (node.pair_idx > bra_pair_idx) continue;
+            scr.stamp[node.pair_idx] = ep;
+            scr.touched_kl.push_back(node.pair_idx);
+        }
+    }
+    if (e_bra > 0.0) {
+        const double cut_d_ket = half_tau_over_p / e_bra;
+        for (const auto& node : impl_->sorted_by_d) {
+            if (node.key < cut_d_ket) break;
+            if (node.pair_idx > bra_pair_idx) continue;
+            if (scr.stamp[node.pair_idx] != ep) {
                 scr.stamp[node.pair_idx] = ep;
                 scr.touched_kl.push_back(node.pair_idx);
-            }
-        }
-        if (e_bra > 0.0) {
-            const double cut_d_ket = half_tau_over_p / e_bra;
-            for (const auto& node : impl_->sorted_by_d) {
-                if (node.key < cut_d_ket) break;
-                if (node.pair_idx > bra_pair_idx) continue;
-                if (scr.stamp[node.pair_idx] != ep) {
-                    scr.stamp[node.pair_idx] = ep;
-                    scr.touched_kl.push_back(node.pair_idx);
-                }
-            }
-        }
-
-        std::sort(scr.touched_kl.begin(), scr.touched_kl.end());
-        for (const std::size_t kl : scr.touched_kl) {
-            const std::uint8_t amask = impl_->eval_bilinear_quartet_axes(bra_pair_idx, kl);
-            if (amask != 0u) {
-                out_row.push_back({
-                    i, j,
-                    impl_->first_shell[kl],
-                    impl_->second_shell[kl],
-                    amask,
-                });
-            }
-        }
-        return;
-    }
-
-    // `Deriv1ScreenMode::Class` — O(N_shell^2)-memory per-bra-row streaming
-    if (scr.row_axes.size() < impl_->npair) {
-        scr.row_axes.assign(impl_->npair, 0u);
-    }
-    scr.touched_kl.clear();
-    const int ai = impl_->shell_atom[static_cast<std::size_t>(i)];
-    const int aj = impl_->shell_atom[static_cast<std::size_t>(j)];
-    const bool bra_same_atom = (ai >= 0 && ai == aj);
-
-    for (int ax = 0; ax < 3; ++ax) {
-        const auto axis_bit = static_cast<std::uint8_t>(1u << ax);
-        const auto& ca = impl_->class_axes[static_cast<std::size_t>(ax)];
-        const std::uint8_t* bra_groups =
-            ca.groups.data() + bra_pair_idx * static_cast<std::size_t>(kClassRuleSetCount);
-
-        for (const auto& pr : kClassProductRules) {
-            // Fast pre-filter: skip product rules incompatible with `bra_same_atom`
-            const bool rule_bra_same =
-                (pr.qclass == Deriv1QuartetClass::BbAb ||
-                 pr.qclass == Deriv1QuartetClass::BbBa ||
-                 pr.qclass == Deriv1QuartetClass::AaBb ||
-                 pr.qclass == Deriv1QuartetClass::CcAb);
-            if (bra_same_atom != rule_bra_same) continue;
-
-            const int g_bra = bra_groups[static_cast<std::size_t>(pr.bra_set)];
-            if (g_bra == 0) continue;
-
-            const int max_ket_g = 5 - g_bra;
-            const auto& ket_by_g = ca.ket_buckets[static_cast<std::size_t>(pr.ket_set)];
-            for (int gk = 1; gk <= max_ket_g; ++gk) {
-                for (const std::size_t kl : ket_by_g[static_cast<std::size_t>(gk)]) {
-                    if (kl > bra_pair_idx) break;  // buckets are ascending in `kl`
-                    const int k = impl_->first_shell[kl];
-                    const int l = impl_->second_shell[kl];
-                    if (classify_deriv1_quartet_atoms(
-                            ai, aj,
-                            impl_->shell_atom[static_cast<std::size_t>(k)],
-                            impl_->shell_atom[static_cast<std::size_t>(l)]) != pr.qclass) {
-                        continue;
-                    }
-                    if (scr.row_axes[kl] == 0u) {
-                        scr.touched_kl.push_back(kl);
-                    }
-                    scr.row_axes[kl] |= axis_bit;
-                }
             }
         }
     }
 
     std::sort(scr.touched_kl.begin(), scr.touched_kl.end());
-    out_row.reserve(scr.touched_kl.size());
     for (const std::size_t kl : scr.touched_kl) {
-        const std::uint8_t amask = scr.row_axes[kl];
-        scr.row_axes[kl] = 0u;
-        out_row.push_back({
-            i, j,
-            impl_->first_shell[kl],
-            impl_->second_shell[kl],
-            amask,
-        });
+        const std::uint8_t amask = impl_->eval_bilinear_quartet_axes(bra_pair_idx, kl);
+        if (amask != 0u) {
+            out_row.push_back({
+                i, j,
+                impl_->first_shell[kl],
+                impl_->second_shell[kl],
+                amask,
+            });
+        }
     }
 }
 
@@ -1613,6 +1624,275 @@ std::size_t Deriv1Screener::next_batch(
     if (max_out == 0) return 0;
     if (out == nullptr) {
         throw std::invalid_argument("libaoint::Deriv1Screener::next_batch: null output buffer");
+    }
+
+    auto& scr = scratch.impl();
+    std::size_t written = 0;
+
+    while (written < max_out) {
+        if (scr.pending_offset < scr.pending_row.size()) {
+            const std::size_t avail = scr.pending_row.size() - scr.pending_offset;
+            const std::size_t take = std::min(avail, max_out - written);
+            std::copy_n(scr.pending_row.data() + scr.pending_offset, take, out + written);
+            scr.pending_offset += take;
+            written += take;
+            if (scr.pending_offset == scr.pending_row.size()) {
+                scr.pending_row.clear();
+                scr.pending_offset = 0;
+            }
+            continue;
+        }
+        if (*inout_bra_pair_cursor >= impl_->npair) break;
+        const std::size_t ij = (*inout_bra_pair_cursor)++;
+        scan_bra_pair(ij, scratch, scr.pending_row);
+        scr.pending_offset = 0;
+    }
+    return written;
+}
+
+// ---------------------------------------------------------------------------
+// O(N_shell^2)-memory `Deriv2Screener` (Three-List Sorted Bilinear mode)
+// ---------------------------------------------------------------------------
+
+struct Deriv2ScreenerScratch::Impl {
+    std::vector<std::uint32_t> stamp;
+    std::uint32_t epoch = 1;
+    std::vector<std::size_t> touched_kl;
+    std::vector<Deriv2QuartetCandidate> pending_row;
+    std::size_t pending_offset = 0;
+
+    void advance_epoch(std::size_t npair)
+    {
+        if (stamp.size() < npair) {
+            stamp.assign(npair, 0u);
+            epoch = 1u;
+            return;
+        }
+        ++epoch;
+        if (epoch == 0u) {
+            std::fill(stamp.begin(), stamp.end(), 0u);
+            epoch = 1u;
+        }
+    }
+};
+
+Deriv2ScreenerScratch::Deriv2ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
+Deriv2ScreenerScratch::~Deriv2ScreenerScratch() = default;
+Deriv2ScreenerScratch::Deriv2ScreenerScratch(const Deriv2ScreenerScratch& other)
+    : impl_(std::make_unique<Impl>(*other.impl_))
+{
+}
+Deriv2ScreenerScratch::Deriv2ScreenerScratch(Deriv2ScreenerScratch&&) noexcept = default;
+Deriv2ScreenerScratch& Deriv2ScreenerScratch::operator=(const Deriv2ScreenerScratch& other)
+{
+    if (this != &other) *impl_ = *other.impl_;
+    return *this;
+}
+Deriv2ScreenerScratch& Deriv2ScreenerScratch::operator=(Deriv2ScreenerScratch&&) noexcept = default;
+
+struct Deriv2Screener::Impl {
+    explicit Impl(SchwarzBounds b) : bounds(std::move(b)) {}
+
+    SchwarzBounds bounds;
+    double threshold = 0.0;
+    double max_density_factor = 1.0;
+    bool skip_same_atom = false;
+
+    int nshells = 0;
+    std::size_t npair = 0;
+    std::vector<int> first_shell;
+    std::vector<int> second_shell;
+    std::vector<int> shell_atom;
+
+    std::vector<SortedPairNode> sorted_by_s0;
+    std::vector<SortedPairNode> sorted_by_s1;
+    std::vector<SortedPairNode> sorted_by_s2;
+};
+
+Deriv2Screener::Deriv2Screener(
+    const SchwarzBounds& bounds,
+    double threshold,
+    double max_density_factor,
+    bool skip_same_atom_quartets)
+{
+    if (!bounds.has_deriv2()) {
+        throw std::invalid_argument(
+            "libaoint::Deriv2Screener: SchwarzBounds must be built with max_deriv_order >= 2");
+    }
+    if (!(threshold > 0.0) || !std::isfinite(threshold)) {
+        throw std::invalid_argument("libaoint::Deriv2Screener: threshold must be finite and > 0");
+    }
+    if (!(max_density_factor >= 0.0) || !std::isfinite(max_density_factor)) {
+        throw std::invalid_argument(
+            "libaoint::Deriv2Screener: max_density_factor must be finite and >= 0");
+    }
+
+    auto impl = std::make_shared<Impl>(bounds);
+    impl->threshold = threshold;
+    impl->max_density_factor = max_density_factor;
+    impl->skip_same_atom = skip_same_atom_quartets;
+    impl->nshells = bounds.nshells();
+    impl->npair = static_cast<std::size_t>(impl->nshells) *
+                  static_cast<std::size_t>(impl->nshells + 1) / 2;
+    impl->first_shell.resize(impl->npair);
+    impl->second_shell.resize(impl->npair);
+    impl->shell_atom = bounds.basis().shell2atom();
+
+    for (int i = 0; i < impl->nshells; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            const std::size_t ij =
+                static_cast<std::size_t>(i) * static_cast<std::size_t>(i + 1) / 2 +
+                static_cast<std::size_t>(j);
+            impl->first_shell[ij] = i;
+            impl->second_shell[ij] = j;
+        }
+    }
+
+    const auto& b_impl = bounds.impl();
+    double max_s0 = 0.0, max_s1 = 0.0, max_s2 = 0.0;
+    for (std::size_t ij = 0; ij < impl->npair; ++ij) {
+        max_s0 = std::max(max_s0, b_impl.pairs[ij].sqrt_eri);
+        max_s1 = std::max(max_s1, b_impl.pair_max_sqrt_d1[ij]);
+        max_s2 = std::max(max_s2, b_impl.pair_max_sqrt_d2[ij]);
+    }
+
+    if (max_density_factor > 0.0) {
+        const double tau_over_p = threshold / max_density_factor;
+        const double guard = 1.0 - 8.0 * std::numeric_limits<double>::epsilon();
+
+        if (max_s2 > 0.0) {
+            const double min_s0 = (tau_over_p / max_s2) * guard;
+            for (std::size_t ij = 0; ij < impl->npair; ++ij) {
+                const double v = b_impl.pairs[ij].sqrt_eri;
+                if (v >= min_s0) impl->sorted_by_s0.push_back({ij, v});
+            }
+        }
+        if (max_s1 > 0.0) {
+            const double min_s1 = (tau_over_p / max_s1) * guard;
+            for (std::size_t ij = 0; ij < impl->npair; ++ij) {
+                const double v = b_impl.pair_max_sqrt_d1[ij];
+                if (v >= min_s1) impl->sorted_by_s1.push_back({ij, v});
+            }
+        }
+        if (max_s0 > 0.0) {
+            const double min_s2 = (tau_over_p / max_s0) * guard;
+            for (std::size_t ij = 0; ij < impl->npair; ++ij) {
+                const double v = b_impl.pair_max_sqrt_d2[ij];
+                if (v >= min_s2) impl->sorted_by_s2.push_back({ij, v});
+            }
+        }
+
+        auto desc = [](const SortedPairNode& a, const SortedPairNode& b) {
+            if (a.key != b.key) return a.key > b.key;
+            return a.pair_idx < b.pair_idx;
+        };
+        std::sort(impl->sorted_by_s0.begin(), impl->sorted_by_s0.end(), desc);
+        std::sort(impl->sorted_by_s1.begin(), impl->sorted_by_s1.end(), desc);
+        std::sort(impl->sorted_by_s2.begin(), impl->sorted_by_s2.end(), desc);
+    }
+
+    impl_ = std::move(impl);
+}
+
+double Deriv2Screener::threshold() const noexcept { return impl_->threshold; }
+double Deriv2Screener::max_density_factor() const noexcept { return impl_->max_density_factor; }
+bool Deriv2Screener::skip_same_atom_quartets() const noexcept { return impl_->skip_same_atom; }
+std::size_t Deriv2Screener::num_bra_pairs() const noexcept { return impl_->npair; }
+
+void Deriv2Screener::scan_bra_pair(
+    std::size_t bra_pair_idx,
+    Deriv2ScreenerScratch& scratch,
+    std::vector<Deriv2QuartetCandidate>& out_row) const
+{
+    out_row.clear();
+    if (bra_pair_idx >= impl_->npair) {
+        throw std::out_of_range("libaoint::Deriv2Screener::scan_bra_pair: pair index out of range");
+    }
+    if (!(impl_->max_density_factor > 0.0)) return;
+
+    auto& scr = scratch.impl();
+    const auto& b_impl = impl_->bounds.impl();
+    const int i = impl_->first_shell[bra_pair_idx];
+    const int j = impl_->second_shell[bra_pair_idx];
+    const int ai = impl_->shell_atom[static_cast<std::size_t>(i)];
+    const int aj = impl_->shell_atom[static_cast<std::size_t>(j)];
+    const bool bra_same_atom = (ai >= 0 && ai == aj);
+
+    const double s0_bra = b_impl.pairs[bra_pair_idx].sqrt_eri;
+    const double s1_bra = b_impl.pair_max_sqrt_d1[bra_pair_idx];
+    const double s2_bra = b_impl.pair_max_sqrt_d2[bra_pair_idx];
+    const double tau_over_p = impl_->threshold / impl_->max_density_factor;
+    const double guard = 1.0 - 8.0 * std::numeric_limits<double>::epsilon();
+
+    scr.advance_epoch(impl_->npair);
+    const std::uint32_t ep = scr.epoch;
+    scr.touched_kl.clear();
+
+    if (s2_bra > 0.0) {
+        const double cut0 = (tau_over_p / s2_bra) * guard;
+        for (const auto& node : impl_->sorted_by_s0) {
+            if (node.key < cut0) break;
+            if (node.pair_idx > bra_pair_idx) continue;
+            scr.stamp[node.pair_idx] = ep;
+            scr.touched_kl.push_back(node.pair_idx);
+        }
+    }
+    if (s1_bra > 0.0) {
+        const double cut1 = (tau_over_p / s1_bra) * guard;
+        for (const auto& node : impl_->sorted_by_s1) {
+            if (node.key < cut1) break;
+            if (node.pair_idx > bra_pair_idx) continue;
+            if (scr.stamp[node.pair_idx] != ep) {
+                scr.stamp[node.pair_idx] = ep;
+                scr.touched_kl.push_back(node.pair_idx);
+            }
+        }
+    }
+    if (s0_bra > 0.0) {
+        const double cut2 = (tau_over_p / s0_bra) * guard;
+        for (const auto& node : impl_->sorted_by_s2) {
+            if (node.key < cut2) break;
+            if (node.pair_idx > bra_pair_idx) continue;
+            if (scr.stamp[node.pair_idx] != ep) {
+                scr.stamp[node.pair_idx] = ep;
+                scr.touched_kl.push_back(node.pair_idx);
+            }
+        }
+    }
+
+    std::sort(scr.touched_kl.begin(), scr.touched_kl.end());
+    out_row.reserve(scr.touched_kl.size());
+    for (const std::size_t kl : scr.touched_kl) {
+        const int k = impl_->first_shell[kl];
+        const int l = impl_->second_shell[kl];
+        if (impl_->skip_same_atom && bra_same_atom) {
+            const int ak = impl_->shell_atom[static_cast<std::size_t>(k)];
+            const int al = impl_->shell_atom[static_cast<std::size_t>(l)];
+            if (ak == ai && al == ai) continue;
+        }
+        const double bnd = std::max({
+            s2_bra * b_impl.pairs[kl].sqrt_eri,
+            s1_bra * b_impl.pair_max_sqrt_d1[kl],
+            s0_bra * b_impl.pair_max_sqrt_d2[kl],
+        });
+        if (bnd * impl_->max_density_factor >= impl_->threshold) {
+            out_row.push_back({i, j, k, l, bnd});
+        }
+    }
+}
+
+std::size_t Deriv2Screener::next_batch(
+    std::size_t* inout_bra_pair_cursor,
+    Deriv2ScreenerScratch& scratch,
+    Deriv2QuartetCandidate* out,
+    std::size_t max_out) const
+{
+    if (inout_bra_pair_cursor == nullptr) {
+        throw std::invalid_argument("libaoint::Deriv2Screener::next_batch: null cursor");
+    }
+    if (max_out == 0) return 0;
+    if (out == nullptr) {
+        throw std::invalid_argument("libaoint::Deriv2Screener::next_batch: null output buffer");
     }
 
     auto& scr = scratch.impl();

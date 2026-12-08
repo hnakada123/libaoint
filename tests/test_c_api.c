@@ -339,12 +339,11 @@ int main(void)
             expect(libaoint_evaluator_set_schwarz_bounds(ev_4c, sch) == LIBAOINT_OK,
                    "evaluator_set_schwarz_bounds");
 
-            /* 6c. Deriv1Screener (Bilinear & Class), atom-grouped d1, masked d1 & d2 */
+            /* 6c. Deriv1Screener (Bilinear + BOUND), atom-grouped d1, masked d1 & d2 */
             {
+                double qbnd_d1 = 0.0;
                 libaoint_deriv1_screener_t* scr_bil = libaoint_deriv1_screener_create(
-                    sch, 1e-8, LIBAOINT_DERIV1_SCREEN_BILINEAR, 1.5);
-                libaoint_deriv1_screener_t* scr_cls = libaoint_deriv1_screener_create(
-                    sch, 1e-8, LIBAOINT_DERIV1_SCREEN_CLASS, 1.0);
+                    sch, 1e-8, 1.5);
                 libaoint_deriv1_screener_scratch_t* s_work =
                     libaoint_deriv1_screener_scratch_create();
                 libaoint_evaluator_t* ev_d1 = libaoint_evaluator_create(
@@ -354,9 +353,12 @@ int main(void)
                 libaoint_deriv1_candidate_t batch[8];
                 size_t cursor = 0, written = 0, total_cands = 0;
 
-                expect(scr_bil != NULL && scr_cls != NULL && s_work != NULL &&
+                expect(libaoint_schwarz_max_quartet_bound_d1(sch, 2, 1, 0, 1, &qbnd_d1) == LIBAOINT_OK &&
+                       qbnd_d1 > 0.0,
+                       "schwarz_max_quartet_bound_d1");
+                expect(scr_bil != NULL && s_work != NULL &&
                        ev_d1 != NULL && ev_d2 != NULL,
-                       "create deriv1 screeners & d1/d2 evaluators");
+                       "create deriv1 screener & d1/d2 evaluators");
                 expect(libaoint_deriv1_screener_num_bra_pairs(scr_bil) == 10,
                        "num_bra_pairs == 4*5/2 == 10");
 
@@ -430,7 +432,6 @@ int main(void)
                 libaoint_evaluator_destroy(ev_d2);
                 libaoint_evaluator_destroy(ev_d1);
                 libaoint_deriv1_screener_scratch_destroy(s_work);
-                libaoint_deriv1_screener_destroy(scr_cls);
                 libaoint_deriv1_screener_destroy(scr_bil);
             }
 

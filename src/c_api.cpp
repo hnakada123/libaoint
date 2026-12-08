@@ -16,10 +16,6 @@ static_assert(LIBAOINT_BRAKET_XX_XX == static_cast<int>(libaoint::BraKet::xx_xx)
 static_assert(LIBAOINT_BRAKET_XS_XX == static_cast<int>(libaoint::BraKet::xs_xx));
 static_assert(LIBAOINT_BRAKET_XX_XS == static_cast<int>(libaoint::BraKet::xx_xs));
 static_assert(LIBAOINT_BRAKET_XS_XS == static_cast<int>(libaoint::BraKet::xs_xs));
-static_assert(LIBAOINT_DERIV1_SCREEN_BILINEAR ==
-              static_cast<int>(libaoint::Deriv1ScreenMode::Bilinear));
-static_assert(LIBAOINT_DERIV1_SCREEN_CLASS ==
-              static_cast<int>(libaoint::Deriv1ScreenMode::Class));
 
 #include <algorithm>
 #include <array>
@@ -70,6 +66,14 @@ struct libaoint_deriv1_screener_scratch {
 
 struct libaoint_deriv1_screener {
     libaoint::Deriv1Screener impl;
+};
+
+struct libaoint_deriv2_screener_scratch {
+    libaoint::Deriv2ScreenerScratch impl;
+};
+
+struct libaoint_deriv2_screener {
+    libaoint::Deriv2Screener impl;
 };
 
 struct libaoint_evaluator {
@@ -938,15 +942,51 @@ int libaoint_schwarz_deriv1_slot_bound(
     });
 }
 
-int libaoint_schwarz_classify_quartet_axes(
+int libaoint_schwarz_max_quartet_bound_d1(
     const libaoint_schwarz_t* bounds,
-    int i, int j, int k, int l, double threshold, uint8_t* out_mask)
+    int i, int j, int k, int l, double* out_val)
 {
     return guard([&] {
-        if (!bounds || !out_mask) {
-            throw std::invalid_argument("libaoint_schwarz_classify_quartet_axes: null argument");
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_max_quartet_bound_d1: null argument");
         }
-        *out_mask = bounds->impl.classify_quartet_axes(i, j, k, l, threshold);
+        *out_val = bounds->impl.max_quartet_bound_d1(i, j, k, l);
+    });
+}
+
+int libaoint_schwarz_deriv2_pair_bound(
+    const libaoint_schwarz_t* bounds,
+    int a, int b, int p_local, int q_local, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_deriv2_pair_bound: null argument");
+        }
+        *out_val = bounds->impl.deriv2_pair_bound(a, b, p_local, q_local);
+    });
+}
+
+int libaoint_schwarz_deriv2_block_bound(
+    const libaoint_schwarz_t* bounds,
+    int i, int j, int k, int l, int p, int q, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_deriv2_block_bound: null argument");
+        }
+        *out_val = bounds->impl.deriv2_block_bound(i, j, k, l, p, q);
+    });
+}
+
+int libaoint_schwarz_max_quartet_bound_d2(
+    const libaoint_schwarz_t* bounds,
+    int i, int j, int k, int l, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_max_quartet_bound_d2: null argument");
+        }
+        *out_val = bounds->impl.max_quartet_bound_d2(i, j, k, l);
     });
 }
 
@@ -989,7 +1029,6 @@ void libaoint_deriv1_screener_scratch_destroy(libaoint_deriv1_screener_scratch_t
 libaoint_deriv1_screener_t* libaoint_deriv1_screener_create(
     const libaoint_schwarz_t* bounds,
     double threshold,
-    int mode,
     double max_density_factor)
 {
     libaoint_deriv1_screener_t* result = nullptr;
@@ -997,14 +1036,9 @@ libaoint_deriv1_screener_t* libaoint_deriv1_screener_create(
         if (!bounds) {
             throw std::invalid_argument("libaoint_deriv1_screener_create: null bounds");
         }
-        if (mode != LIBAOINT_DERIV1_SCREEN_BILINEAR &&
-            mode != LIBAOINT_DERIV1_SCREEN_CLASS) {
-            throw std::invalid_argument("libaoint_deriv1_screener_create: invalid screen mode");
-        }
         libaoint::Deriv1Screener scr(
             bounds->impl,
             threshold,
-            static_cast<libaoint::Deriv1ScreenMode>(mode),
             max_density_factor);
         result = new libaoint_deriv1_screener{std::move(scr)};
     });
@@ -1052,6 +1086,85 @@ int libaoint_deriv1_screener_next_batch(
             out_candidates[idx].k = tmp[idx].k;
             out_candidates[idx].l = tmp[idx].l;
             out_candidates[idx].axis_mask = tmp[idx].axis_mask;
+        }
+        *out_written = n;
+    });
+}
+
+libaoint_deriv2_screener_scratch_t* libaoint_deriv2_screener_scratch_create(void)
+{
+    libaoint_deriv2_screener_scratch_t* result = nullptr;
+    const int status = guard([&] { result = new libaoint_deriv2_screener_scratch{}; });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+void libaoint_deriv2_screener_scratch_destroy(libaoint_deriv2_screener_scratch_t* scratch)
+{
+    delete scratch;
+}
+
+libaoint_deriv2_screener_t* libaoint_deriv2_screener_create(
+    const libaoint_schwarz_t* bounds,
+    double threshold,
+    double max_density_factor,
+    int skip_same_atom_quartets)
+{
+    libaoint_deriv2_screener_t* result = nullptr;
+    const int status = guard([&] {
+        if (!bounds) {
+            throw std::invalid_argument("libaoint_deriv2_screener_create: null bounds");
+        }
+        libaoint::Deriv2Screener scr(
+            bounds->impl,
+            threshold,
+            max_density_factor,
+            skip_same_atom_quartets != 0);
+        result = new libaoint_deriv2_screener{std::move(scr)};
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+void libaoint_deriv2_screener_destroy(libaoint_deriv2_screener_t* screener)
+{
+    delete screener;
+}
+
+size_t libaoint_deriv2_screener_num_bra_pairs(const libaoint_deriv2_screener_t* screener)
+{
+    return screener ? screener->impl.num_bra_pairs() : 0;
+}
+
+int libaoint_deriv2_screener_next_batch(
+    const libaoint_deriv2_screener_t* screener,
+    size_t* inout_bra_pair_cursor,
+    libaoint_deriv2_screener_scratch_t* scratch,
+    libaoint_deriv2_candidate_t* out_candidates,
+    size_t max_out,
+    size_t* out_written)
+{
+    return guard([&] {
+        if (!screener || !inout_bra_pair_cursor || !scratch || !out_written) {
+            throw std::invalid_argument("libaoint_deriv2_screener_next_batch: null argument");
+        }
+        if (max_out == 0) {
+            *out_written = 0;
+            return;
+        }
+        if (!out_candidates) {
+            throw std::invalid_argument(
+                "libaoint_deriv2_screener_next_batch: out_candidates is null");
+        }
+        static_assert(sizeof(libaoint_deriv2_candidate_t) ==
+                      sizeof(libaoint::Deriv2QuartetCandidate));
+        std::vector<libaoint::Deriv2QuartetCandidate> tmp(max_out);
+        const size_t n = screener->impl.next_batch(
+            inout_bra_pair_cursor, scratch->impl, tmp.data(), max_out);
+        for (size_t idx = 0; idx < n; ++idx) {
+            out_candidates[idx].i = tmp[idx].i;
+            out_candidates[idx].j = tmp[idx].j;
+            out_candidates[idx].k = tmp[idx].k;
+            out_candidates[idx].l = tmp[idx].l;
+            out_candidates[idx].bound = tmp[idx].bound;
         }
         *out_written = n;
     });

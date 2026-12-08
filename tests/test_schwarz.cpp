@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Phase 2 accuracy, upper-bound guarantee, zero-false-omission, and
-// O(N_shell^2) screener tests for `SchwarzBounds` and `Deriv1Screener`
-// (`Deriv1ScreenMode::Bilinear` + `BOUND` and 14-class `Deriv1ScreenMode::Class`).
+// O(N_shell^2) screener tests for `SchwarzBounds`, `Deriv1Screener`
+// (Two-List Sorted Bilinear + `BOUND`), and `Deriv2Screener`.
 // Compiled in strict C++17 mode with `-Wall -Wextra -Werror`.
 
 #include "test_common.hpp"
@@ -57,7 +57,7 @@ std::size_t deriv2_flat_index(int p, int q)
 
 // ---------------------------------------------------------------------------
 // 1. Exactness of folded diagonal self-integrals E_{ij}, D^a_{ij,u}, D^b_{ij,u},
-//    G_{i,u}, and high-AM h-shell (l = 5) derivative bounds.
+//    and high-AM h-shell (l = 5) derivative bounds.
 // ---------------------------------------------------------------------------
 void test_exact_self_integral_bounds(libaoint_test::Stats& stats)
 {
@@ -88,7 +88,7 @@ void test_exact_self_integral_bounds(libaoint_test::Stats& stats)
     SchwarzBounds bounds(ctx, Operator::coulomb, 1);
 
     expect(bounds.has_deriv1(), "bounds.has_deriv1()");
-    expect(bounds.dmax() <= bounds.w() * (1.0 + 1e-12), "D_max <= W = sqrt(E_max * G_max)");
+    expect(bounds.emax() > 0.0 && bounds.dmax() > 0.0, "bounds.emax() > 0 && bounds.dmax() > 0");
 
     Evaluator eval_d0(ctx, Operator::coulomb, 0);
     Evaluator eval_d2(ctx, Operator::coulomb, 2);
@@ -129,59 +129,6 @@ void test_exact_self_integral_bounds(libaoint_test::Stats& stats)
                 stats.check(bounds.deriv1_second_bound(a, b, u), exact_db, 1e-13, 1e-12,
                             "exact D^b_{ab,u} folded diagonal");
             }
-        }
-    }
-
-    // Independent verification of `G_{a,u} = max_{mu in a} |(d_u mu d_u mu | d_u mu d_u mu)|`
-    // via 4-point central finite differences over (B_u, D_u) of the analytic 2nd
-    // derivative `d^2 / (dA_u dC_u) (a(A) a(B) | a(C) a(D))` evaluated at A=B=C=D.
-    const double h = 1.0e-4;
-    for (int a = 0; a < nsh; ++a) {
-        const Shell& base_sh = ctx.shell(a);
-        const std::size_t na = ctx.shell_size(a);
-        const std::size_t na2 = na * na;
-        const auto orig = ctx.shell_origin(a);
-
-        for (int u = 0; u < 3; ++u) {
-            auto make_shifted = [&](double delta) {
-                Shell s = base_sh;
-                auto p = orig;
-                p[static_cast<std::size_t>(u)] += delta;
-                s.move(p);
-                return s;
-            };
-            std::vector<Shell> fd_shells{
-                base_sh,
-                make_shifted(+h),
-                make_shifted(-h),
-            };
-            BasisContext fd_ctx(fd_shells);
-            Evaluator fd_d2(fd_ctx, Operator::coulomb, 2);
-            Workspace fd_ws;
-            std::vector<double> fd_buf(fd_d2.max_buffer_size());
-
-            const std::size_t ac_idx = deriv2_flat_index(u, 6 + u);
-            const std::size_t block_sz = na2 * na2;
-            auto eval_ac = [&](int ib, int id) {
-                expect(fd_d2.compute2(0, ib, 0, id, fd_buf.data(), fd_ws), "fd d2 evaluated");
-                const double* p = fd_buf.data() + ac_idx * block_sz;
-                return std::vector<double>(p, p + block_sz);
-            };
-            const auto pp = eval_ac(1, 1);
-            const auto pm = eval_ac(1, 2);
-            const auto mp = eval_ac(2, 1);
-            const auto mm = eval_ac(2, 2);
-
-            double fd_g = 0.0;
-            const double inv_4h2 = 1.0 / (4.0 * h * h);
-            for (std::size_t mu = 0; mu < na; ++mu) {
-                const std::size_t diag_pair = mu * na + mu;
-                const std::size_t flat = diag_pair * na2 + diag_pair;
-                const double val = (pp[flat] - pm[flat] - mp[flat] + mm[flat]) * inv_4h2;
-                fd_g = std::max(fd_g, std::abs(val));
-            }
-            stats.check(bounds.deriv1_aa_bound(a, u), fd_g, 1e-7, 1e-6,
-                        "exact G_{a,u} vs central-FD of analytic d2");
         }
     }
 
@@ -441,30 +388,11 @@ void test_operators_and_df_bounds(libaoint_test::Stats& stats)
 }
 
 // ---------------------------------------------------------------------------
-// 3. KAGAMI diffuse s-function audit case & all 15 centre-class labels.
+// 3. Diffuse s-function audit case (alpha = 1e-4, R = 100 bohr).
 // ---------------------------------------------------------------------------
-void test_diffuse_audit_case_and_class_labels(libaoint_test::Stats& stats)
+void test_diffuse_audit_case(libaoint_test::Stats& stats)
 {
     using namespace libaoint;
-
-    expect(classify_deriv1_quartet_atoms(0, 0, 0, 0) == Deriv1QuartetClass::AaAa, "AaAa");
-    expect(classify_deriv1_quartet_atoms(0, 1, 1, 1) == Deriv1QuartetClass::AbBb, "AbBb");
-    expect(classify_deriv1_quartet_atoms(1, 0, 1, 1) == Deriv1QuartetClass::BaBb, "BaBb");
-    expect(classify_deriv1_quartet_atoms(1, 1, 0, 1) == Deriv1QuartetClass::BbAb, "BbAb");
-    expect(classify_deriv1_quartet_atoms(1, 1, 1, 0) == Deriv1QuartetClass::BbBa, "BbBa");
-    expect(classify_deriv1_quartet_atoms(0, 0, 1, 1) == Deriv1QuartetClass::AaBb, "AaBb");
-    expect(classify_deriv1_quartet_atoms(0, 1, 0, 1) == Deriv1QuartetClass::AbAb, "AbAb");
-    expect(classify_deriv1_quartet_atoms(0, 1, 1, 0) == Deriv1QuartetClass::AbBa, "AbBa");
-    expect(classify_deriv1_quartet_atoms(0, 1, 2, 2) == Deriv1QuartetClass::AbCc, "AbCc");
-    expect(classify_deriv1_quartet_atoms(2, 2, 0, 1) == Deriv1QuartetClass::CcAb, "CcAb");
-    expect(classify_deriv1_quartet_atoms(1, 0, 1, 2) == Deriv1QuartetClass::BaBc, "BaBc");
-    expect(classify_deriv1_quartet_atoms(1, 0, 2, 1) == Deriv1QuartetClass::BaCb, "BaCb");
-    expect(classify_deriv1_quartet_atoms(0, 1, 1, 2) == Deriv1QuartetClass::AbBc, "AbBc");
-    expect(classify_deriv1_quartet_atoms(0, 1, 2, 1) == Deriv1QuartetClass::AbCb, "AbCb");
-    expect(classify_deriv1_quartet_atoms(0, 1, 2, 3) == Deriv1QuartetClass::AbCd, "AbCd");
-    // Unassigned (< 0) centres are never coalesced with one another
-    expect(classify_deriv1_quartet_atoms(-1, -1, -1, -1) == Deriv1QuartetClass::AbCd,
-           "floating negative atom indices stay distinct");
 
     // Two normalized diffuse s-shells: alpha = 1e-4 bohr^-2, separation R = 100 bohr
     // along x.  Exact |d/dA_x (AB|AB)| = 8.302149948412e-5 > tau = 3.0e-5.
@@ -495,24 +423,14 @@ void test_diffuse_audit_case_and_class_labels(libaoint_test::Stats& stats)
                 "diffuse s translational invariance");
 
     const double tau = 3.0e-5;
-    const std::uint8_t cls_mask = bounds.classify_quartet_axes(1, 0, 1, 0, tau);
-    expect((cls_mask & 0x1u) != 0u, "CLASS Eq196 retains diffuse (AB|AB) x-derivative");
-
-    Deriv1Screener scr_cls(bounds, tau, Deriv1ScreenMode::Class);
-    Deriv1Screener scr_bil(bounds, tau, Deriv1ScreenMode::Bilinear, 1.0);
-    bool found_cls = false, found_bil = false;
-    scr_cls.for_each_candidate([&](const Deriv1QuartetCandidate& c) {
-        if (c.i == 1 && c.j == 0 && c.k == 1 && c.l == 0 && (c.axis_mask & 0x1u)) {
-            found_cls = true;
-        }
-    });
+    Deriv1Screener scr_bil(bounds, tau, 1.0);
+    bool found_bil = false;
     scr_bil.for_each_candidate([&](const Deriv1QuartetCandidate& c) {
         if (c.i == 1 && c.j == 0 && c.k == 1 && c.l == 0 && (c.axis_mask & 0x1u)) {
             found_bil = true;
         }
     });
-    expect(found_cls, "Deriv1Screener(Class) retains diffuse (AB|AB)");
-    expect(found_bil, "Deriv1Screener(Bilinear) retains diffuse (AB|AB)");
+    expect(found_bil, "Deriv1Screener retains diffuse (AB|AB)");
 
     const QuartetAtomPlan plan =
         eval_d1.plan_deriv1_atoms(1, 0, 1, 0, 0x07u, &bounds, tau, 1.0);
@@ -757,64 +675,46 @@ void test_zero_false_omissions_and_scf_gradient(libaoint_test::Stats& stats)
         return ij * (ij + 1) / 2 + kl;
     };
 
-    // 4b. Test all thresholds: zero false omissions for Class, Bilinear (P=1 and P=3.5),
+    // 4b. Test all thresholds: zero false omissions for Bilinear (P=1 and P=3.5),
     //     AND partial atom-group dropping (`BOUND` + `skipped_group` error guard)!
     const std::array<double, 5> thresholds{{1.0e-4, 1.0e-6, 1.0e-8, 1.0e-10, 1.0e-12}};
-    std::vector<std::uint8_t> seen_cls(n_unique_q, 0);
     std::vector<std::uint8_t> seen_bil(n_unique_q, 0);
     std::vector<std::uint8_t> seen_bil_p(n_unique_q, 0);
     std::vector<double> recon_blocks;
 
     for (double tau : thresholds) {
-        std::fill(seen_cls.begin(), seen_cls.end(), 0);
         std::fill(seen_bil.begin(), seen_bil.end(), 0);
         std::fill(seen_bil_p.begin(), seen_bil_p.end(), 0);
 
         const double p_scale = 3.5;
-        Deriv1Screener scr_cls(bounds, tau, Deriv1ScreenMode::Class);
-        Deriv1Screener scr_bil(bounds, tau, Deriv1ScreenMode::Bilinear, 1.0);
-        Deriv1Screener scr_bil_p(bounds, tau, Deriv1ScreenMode::Bilinear, p_scale);
+        Deriv1Screener scr_bil(bounds, tau, 1.0);
+        Deriv1Screener scr_bil_p(bounds, tau, p_scale);
 
-        std::size_t axis_count_cls = 0;
-        std::size_t axis_count_bil = 0;
+        std::size_t kept_q_bil = 0;
 
-        scr_cls.for_each_candidate([&](const Deriv1QuartetCandidate& c) {
-            const std::size_t qid = q_tri_idx(pair_idx(c.i, c.j), pair_idx(c.k, c.l));
-            seen_cls[qid] = c.axis_mask;
-            for (int u = 0; u < 3; ++u) {
-                if (c.axis_mask & (1u << u)) ++axis_count_cls;
-            }
-        });
         scr_bil.for_each_candidate([&](const Deriv1QuartetCandidate& c) {
+            expect(!(ctx.shell_atom(c.i) == ctx.shell_atom(c.j) &&
+                     ctx.shell_atom(c.i) == ctx.shell_atom(c.k) &&
+                     ctx.shell_atom(c.i) == ctx.shell_atom(c.l)),
+                   "Deriv1Screener omits 1-centre (AA|AA)");
             const std::size_t qid = q_tri_idx(pair_idx(c.i, c.j), pair_idx(c.k, c.l));
             seen_bil[qid] = c.axis_mask;
-            for (int u = 0; u < 3; ++u) {
-                if (c.axis_mask & (1u << u)) ++axis_count_bil;
-            }
+            ++kept_q_bil;
         });
         scr_bil_p.for_each_candidate([&](const Deriv1QuartetCandidate& c) {
             const std::size_t qid = q_tri_idx(pair_idx(c.i, c.j), pair_idx(c.k, c.l));
             seen_bil_p[qid] = c.axis_mask;
         });
-
-        // With a realistic core-1s W, Bilinear must screen more tightly than Class
-        expect(axis_count_bil < axis_count_cls,
-               "Bilinear eliminates core-1s W inflation and retains fewer quartet-axes than Class");
+        if (tau >= 1.0e-6) {
+            expect(kept_q_bil < n_unique_q, "Deriv1Screener skips distant quartets");
+        }
 
         std::size_t partial_drop_count = 0;
         for (const auto& rq : ref_quartets) {
             const std::size_t qid = q_tri_idx(rq.ij, rq.kl);
-            const std::uint8_t direct_cls =
-                bounds.classify_quartet_axes(rq.i, rq.j, rq.k, rq.l, tau);
-            expect(direct_cls == seen_cls[qid],
-                   "classify_quartet_axes matches streamed Deriv1Screener(Class) exactly");
 
             for (int u = 0; u < 3; ++u) {
                 const double exact_max = rq.max_over_atoms[static_cast<std::size_t>(u)];
-                if ((seen_cls[qid] & (1u << u)) == 0u) {
-                    expect(exact_max < tau * (1.0 + 1e-11),
-                           "Class mode zero false omissions");
-                }
                 if ((seen_bil[qid] & (1u << u)) == 0u) {
                     expect(exact_max < tau * (1.0 + 1e-11),
                            "Bilinear (P=1) zero false omissions");
@@ -876,9 +776,9 @@ void test_zero_false_omissions_and_scf_gradient(libaoint_test::Stats& stats)
     }
 
     // 4c. Traversal equivalence: `next_batch` (chunk sizes 1, 7, 64) and
-    //     4-thread `scan_bra_pair` vs `for_each_candidate` in both modes.
-    for (Deriv1ScreenMode mode : {Deriv1ScreenMode::Bilinear, Deriv1ScreenMode::Class}) {
-        Deriv1Screener scr(bounds, 1.0e-7, mode, 2.0);
+    //     4-thread `scan_bra_pair` vs `for_each_candidate`.
+    {
+        Deriv1Screener scr(bounds, 1.0e-7, 2.0);
         std::vector<Deriv1QuartetCandidate> expected;
         scr.for_each_candidate([&](const Deriv1QuartetCandidate& c) { expected.push_back(c); });
         expect(!expected.empty(), "candidates non-empty");
@@ -1072,7 +972,7 @@ void test_zero_false_omissions_and_scf_gradient(libaoint_test::Stats& stats)
 
         const double tau_grad = 1.0e-10;
         std::vector<double> grad_bil(static_cast<std::size_t>(natoms * 3), 0.0);
-        Deriv1Screener scr_bil(bounds, tau_grad, Deriv1ScreenMode::Bilinear, global_pmax);
+        Deriv1Screener scr_bil(bounds, tau_grad, global_pmax);
         scr_bil.for_each_candidate([&](const Deriv1QuartetCandidate& c) {
             const double pf = quartet_pfactor(c.i, c.j, c.k, c.l);
             const QuartetAtomPlan pl =
@@ -1080,31 +980,410 @@ void test_zero_false_omissions_and_scf_gradient(libaoint_test::Stats& stats)
             eval_and_accum(c.i, c.j, c.k, c.l, pl, ws_g, work_buf, grad_bil);
         });
 
-        std::vector<double> grad_cls(static_cast<std::size_t>(natoms * 3), 0.0);
-        const double tau_cls = tau_grad / std::max(1.0, global_pmax);
-        Deriv1Screener scr_cls(bounds, tau_cls, Deriv1ScreenMode::Class);
-        scr_cls.for_each_candidate([&](const Deriv1QuartetCandidate& c) {
-            const double pf = quartet_pfactor(c.i, c.j, c.k, c.l);
-            const QuartetAtomPlan pl =
-                eval_d1.plan_deriv1_atoms(c.i, c.j, c.k, c.l, c.axis_mask, &bounds, tau_grad, pf);
-            eval_and_accum(c.i, c.j, c.k, c.l, pl, ws_g, work_buf, grad_cls);
-        });
-
         for (int idx = 0; idx < natoms * 3; ++idx) {
             const auto s = static_cast<std::size_t>(idx);
             stats.check(grad_bil[s], grad_exact[s], 5.0e-8, 5.0e-8,
                         "Bilinear+BOUND screened 2e RHF gradient");
-            stats.check(grad_cls[s], grad_exact[s], 5.0e-8, 5.0e-8,
-                        "Class+BOUND screened 2e RHF gradient");
         }
         for (int u = 0; u < 3; ++u) {
-            double sum_bil = 0.0, sum_cls = 0.0;
+            double sum_bil = 0.0;
             for (int at = 0; at < natoms; ++at) {
                 sum_bil += grad_bil[static_cast<std::size_t>(at * 3 + u)];
-                sum_cls += grad_cls[static_cast<std::size_t>(at * 3 + u)];
             }
             stats.check(sum_bil, 0.0, 1e-13, 1e-13, "Bilinear+BOUND translational invariance");
-            stats.check(sum_cls, 0.0, 1e-13, 1e-13, "Class+BOUND translational invariance");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Exact 2nd-derivative (`d2`) folded diagonal bounds `H_{ab,(p,q)}`,
+//    78-block upper-bound guarantee, and O(N_shell^2) `Deriv2Screener`
+//    zero-false-omission + 2e RHF nuclear Hessian audit.
+// ---------------------------------------------------------------------------
+void test_deriv2_bounds_and_screener(libaoint_test::Stats& stats)
+{
+    using namespace libaoint;
+
+    // Basis with l = 5 must reject max_deriv_order = 2 (max_am(2) == 4)
+    {
+        std::vector<Shell> h_sh;
+        h_sh.emplace_back(
+            svector<double>{0.8},
+            svector<Shell::Contraction>{{5, true, svector<double>{1.0}}},
+            std::array<double, 3>{{0.0, 0.0, 0.0}});
+        BasisContext h_ctx(h_sh);
+        expect_throws<std::exception>(
+            [&]() { SchwarzBounds b(h_ctx, Operator::coulomb, 2); (void)b; },
+            "SchwarzBounds(l=5, max_deriv_order=2) throws lmax exceeded");
+    }
+
+    // 5a. Exactness of all 21 `H_{ab,(p,q)}` entries (including `a < b` orientation
+    //     remap) on s, p, pure-d, Cart-d, pure-f, pure-g shells via central FD of
+    //     analytic Pure-Bra `d2`.
+    {
+        std::vector<Shell> shells;
+        std::vector<int> s2a;
+        auto add = [&](int atom, int l, bool pure,
+                       std::initializer_list<double> a,
+                       std::initializer_list<double> c,
+                       std::array<double, 3> pos) {
+            shells.emplace_back(
+                svector<double>(a),
+                svector<Shell::Contraction>{{l, pure, svector<double>(c)}},
+                pos);
+            s2a.push_back(atom);
+        };
+        add(0, 0, false, {9.0, 1.4}, {0.35, 0.75}, {0.0, 0.0, 0.1});
+        add(0, 1, false, {1.7, 0.45}, {0.45, 0.68}, {0.0, 0.0, 0.1});
+        add(1, 2, true,  {1.15}, {1.0}, {1.2, -0.3, 0.2});
+        add(1, 2, false, {0.90}, {1.0}, {1.2, -0.3, 0.2});
+        add(2, 3, true,  {0.82}, {1.0}, {-0.8, 1.0, -0.25});
+        add(2, 4, true,  {0.72}, {1.0}, {-0.8, 1.0, -0.25});
+
+        BasisContext ctx(shells, s2a);
+        SchwarzBounds bounds(ctx, Operator::coulomb, 2);
+        expect(bounds.has_deriv2(), "bounds.has_deriv2()");
+        expect(bounds.hmax() > 0.0, "bounds.hmax() > 0");
+
+        const int nsh = ctx.nshells();
+        // Verify orientation symmetry `a < b` vs `b > a` on all pairs & all (p, q)
+        for (int a = 0; a < nsh; ++a) {
+            for (int b = 0; b < nsh; ++b) {
+                for (int p = 0; p < 6; ++p) {
+                    const int pr = (p < 3) ? (p + 3) : (p - 3);
+                    for (int q = 0; q < 6; ++q) {
+                        const int qr = (q < 3) ? (q + 3) : (q - 3);
+                        stats.check(
+                            bounds.deriv2_pair_bound(a, b, p, q),
+                            bounds.deriv2_pair_bound(b, a, pr, qr),
+                            1e-14, 1e-13,
+                            "deriv2_pair_bound orientation symmetry");
+                    }
+                }
+            }
+        }
+
+        // Central FD check of H_{ab,(p,q)} against analytic Pure-Bra d2 on representative pairs
+        const std::array<std::pair<int, int>, 5> test_pairs{{
+            {0, 1}, {2, 1}, {1, 3}, {4, 2}, {5, 0},
+        }};
+        const double h = 5.0e-4;
+        for (const auto& [a, b] : test_pairs) {
+            const Shell& sha = ctx.shell(a);
+            const Shell& shb = ctx.shell(b);
+            const auto orig_a = ctx.shell_origin(a);
+            const auto orig_b = ctx.shell_origin(b);
+            const std::size_t na = ctx.shell_size(a);
+            const std::size_t nb = ctx.shell_size(b);
+            const std::size_t nab = na * nb;
+            const std::size_t nq = nab * nab;
+
+            auto eval_pure_bra = [&](int p, int q, double dp, double dq) {
+                Shell ka = sha;
+                Shell kb = shb;
+                auto pa = orig_a;
+                auto pb = orig_b;
+                if (p < 3) pa[static_cast<std::size_t>(p)] += dp;
+                else       pb[static_cast<std::size_t>(p - 3)] += dp;
+                if (q < 3) pa[static_cast<std::size_t>(q)] += dq;
+                else       pb[static_cast<std::size_t>(q - 3)] += dq;
+                ka.move(pa);
+                kb.move(pb);
+
+                std::vector<Shell> sh4{sha, shb, ka, kb};
+                BasisContext c4(sh4);
+                Evaluator ev(c4, Operator::coulomb, 2);
+                Workspace ws;
+                std::vector<double> buf(ev.max_buffer_size());
+                expect(ev.compute2(0, 1, 2, 3, buf.data(), ws), "fd pure-bra d2");
+                const double* blk = buf.data() + deriv2_flat_index(p, q) * nq;
+                std::vector<double> diag(nab);
+                for (std::size_t idx = 0; idx < nab; ++idx) {
+                    diag[idx] = blk[idx * nab + idx];
+                }
+                return diag;
+            };
+
+            for (int p = 0; p < 6; ++p) {
+                for (int q = p; q < 6; ++q) {
+                    double fd_max = 0.0;
+                    if (p == q) {
+                        const auto fp2 = eval_pure_bra(p, p, +2.0 * h, 0.0);
+                        const auto fp1 = eval_pure_bra(p, p, +h, 0.0);
+                        const auto f0  = eval_pure_bra(p, p, 0.0, 0.0);
+                        const auto fm1 = eval_pure_bra(p, p, -h, 0.0);
+                        const auto fm2 = eval_pure_bra(p, p, -2.0 * h, 0.0);
+                        const double inv_12h2 = 1.0 / (12.0 * h * h);
+                        for (std::size_t idx = 0; idx < nab; ++idx) {
+                            const double v =
+                                (-fp2[idx] + 16.0 * fp1[idx] - 30.0 * f0[idx] +
+                                 16.0 * fm1[idx] - fm2[idx]) * inv_12h2;
+                            fd_max = std::max(fd_max, std::abs(v));
+                        }
+                    } else {
+                        const auto pp = eval_pure_bra(p, q, +h, +h);
+                        const auto pm = eval_pure_bra(p, q, +h, -h);
+                        const auto mp = eval_pure_bra(p, q, -h, +h);
+                        const auto mm = eval_pure_bra(p, q, -h, -h);
+                        const double inv_4h2 = 1.0 / (4.0 * h * h);
+                        for (std::size_t idx = 0; idx < nab; ++idx) {
+                            const double v = (pp[idx] - pm[idx] - mp[idx] + mm[idx]) * inv_4h2;
+                            fd_max = std::max(fd_max, std::abs(v));
+                        }
+                    }
+                    stats.check(bounds.deriv2_pair_bound(a, b, p, q), fd_max, 1e-6, 5e-6,
+                                "exact H_{ab,(p,q)} vs central FD of analytic d2");
+                }
+            }
+        }
+    }
+
+    // 5b. Exhaustive 78-block upper-bound guarantee, zero-false-omission audit of
+    //     `Deriv2Screener`, batch/parallel equivalence, and 2e RHF nuclear Hessian.
+    const std::vector<Atom> atoms{
+        Atom{8,  0.0,  0.0,  0.10},
+        Atom{6,  1.8, -0.4, -0.25},
+        Atom{7, -1.6,  1.2,  0.35},
+        Atom{1,  5.2,  2.2, -1.10},
+        Atom{1, -6.5, -3.4,  2.30},
+    };
+    std::vector<Shell> shells;
+    std::vector<int> s2a;
+    auto add_sh = [&](int atom, int l, bool pure,
+                      std::initializer_list<double> a,
+                      std::initializer_list<double> c) {
+        const auto& at = atoms[static_cast<std::size_t>(atom)];
+        shells.emplace_back(
+            svector<double>(a),
+            svector<Shell::Contraction>{{l, pure, svector<double>(c)}},
+            std::array<double, 3>{{at.x, at.y, at.z}});
+        s2a.push_back(atom);
+    };
+    add_sh(0, 0, false, {1200.0, 180.0}, {0.16, 0.87});
+    add_sh(0, 1, false, {1.9, 0.48}, {0.45, 0.68});
+    add_sh(0, 2, true,  {1.05}, {1.0});
+    add_sh(1, 0, false, {7.5, 0.52}, {0.35, 0.75});
+    add_sh(1, 2, false, {0.85}, {1.0});
+    add_sh(2, 0, false, {9.0, 0.58}, {0.32, 0.78});
+    add_sh(2, 3, true,  {0.88}, {1.0});
+    add_sh(3, 0, false, {3.2, 0.30}, {0.40, 0.72});
+    add_sh(3, 1, false, {0.72}, {1.0});
+    add_sh(4, 0, false, {2.8, 0.24}, {0.42, 0.70});
+
+    BasisContext ctx(shells, s2a);
+    SchwarzBounds bounds(ctx, Operator::coulomb, 2);
+    Evaluator eval_d2(ctx, Operator::coulomb, 2);
+    Evaluator eval_d2_scr(ctx, Operator::coulomb, 2);
+    eval_d2_scr.set_schwarz_bounds(&bounds);
+
+    Workspace ws, ws_scr;
+    std::vector<double> buf(eval_d2.max_buffer_size());
+    std::vector<double> buf_scr(eval_d2_scr.max_buffer_size());
+
+    const int nsh = ctx.nshells();
+    const std::size_t npair =
+        static_cast<std::size_t>(nsh) * static_cast<std::size_t>(nsh + 1) / 2;
+    const std::size_t n_unique_q = npair * (npair + 1) / 2;
+    auto pair_idx = [](int i, int j) -> std::size_t {
+        if (i < j) std::swap(i, j);
+        return static_cast<std::size_t>(i) * static_cast<std::size_t>(i + 1) / 2 +
+               static_cast<std::size_t>(j);
+    };
+    auto q_tri_idx = [](std::size_t ij, std::size_t kl) -> std::size_t {
+        return ij * (ij + 1) / 2 + kl;
+    };
+
+    std::vector<double> exact_max_d2(n_unique_q, 0.0);
+    std::vector<double> bound_max_d2(n_unique_q, 0.0);
+
+    // Positive-definite synthetic density matrix D for 2e RHF Hessian test
+    const std::size_t nbf = ctx.nbf();
+    const int natoms = ctx.natoms();
+    const int ncoord = natoms * 3;
+    std::vector<double> dm(nbf * nbf, 0.0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+            const double d = static_cast<double>(mu) - static_cast<double>(nu);
+            dm[mu * nbf + nu] = 0.25 * std::exp(-0.08 * d * d);
+        }
+    }
+
+    auto accum_hessian = [&](int i, int j, int k, int l,
+                             const double* d2_buf,
+                             std::vector<double>& hess) {
+        const std::array<int, 4> sh_idx{{i, j, k, l}};
+        const std::array<int, 4> at_idx{{
+            ctx.shell_atom(i), ctx.shell_atom(j), ctx.shell_atom(k), ctx.shell_atom(l)}};
+        const std::size_t ni = ctx.shell_size(i), nj = ctx.shell_size(j);
+        const std::size_t nk = ctx.shell_size(k), nl = ctx.shell_size(l);
+        const std::size_t oi = ctx.shell_bf_offset(i), oj = ctx.shell_bf_offset(j);
+        const std::size_t ok = ctx.shell_bf_offset(k), ol = ctx.shell_bf_offset(l);
+        const std::size_t nq = ni * nj * nk * nl;
+
+        double deg = 1.0;
+        if (i != j) deg *= 2.0;
+        if (k != l) deg *= 2.0;
+        if (pair_idx(i, j) != pair_idx(k, l)) deg *= 2.0;
+
+        // Precompute effective RHF 2-PDM weights w[idx] for this quartet once
+        std::vector<double> w_pdm(nq);
+        for (std::size_t a = 0; a < ni; ++a) {
+            const std::size_t mu = oi + a;
+            for (std::size_t b = 0; b < nj; ++b) {
+                const std::size_t nu = oj + b;
+                const double d_mn = dm[mu * nbf + nu];
+                for (std::size_t c = 0; c < nk; ++c) {
+                    const std::size_t ka = ok + c;
+                    const double d_mk = dm[mu * nbf + ka];
+                    const double d_nk = dm[nu * nbf + ka];
+                    for (std::size_t d = 0; d < nl; ++d) {
+                        const std::size_t la = ol + d;
+                        const double gamma =
+                            0.5 * d_mn * dm[ka * nbf + la] -
+                            0.125 * (d_mk * dm[nu * nbf + la] + d_nk * dm[mu * nbf + la]);
+                        w_pdm[((a * nj + b) * nk + c) * nl + d] = deg * gamma;
+                    }
+                }
+            }
+        }
+        (void)sh_idx;
+
+        for (int p = 0; p < 12; ++p) {
+            const int ap = at_idx[static_cast<std::size_t>(p / 3)];
+            if (ap < 0) continue;
+            const int cp = ap * 3 + (p % 3);
+            for (int q = 0; q < 12; ++q) {
+                const int aq = at_idx[static_cast<std::size_t>(q / 3)];
+                if (aq < 0) continue;
+                const int cq = aq * 3 + (q % 3);
+                const double* blk = d2_buf + deriv2_flat_index(p, q) * nq;
+                double dot = 0.0;
+                for (std::size_t m = 0; m < nq; ++m) {
+                    dot += w_pdm[m] * blk[m];
+                }
+                hess[static_cast<std::size_t>(cp * ncoord + cq)] += dot;
+            }
+        }
+    };
+
+    std::vector<double> hess_exact(static_cast<std::size_t>(ncoord * ncoord), 0.0);
+
+    for (int i = 0; i < nsh; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            const std::size_t ij = pair_idx(i, j);
+            for (int k = 0; k <= i; ++k) {
+                const int lmax = (k == i) ? j : k;
+                for (int l = 0; l <= lmax; ++l) {
+                    const std::size_t kl = pair_idx(k, l);
+                    const std::size_t qid = q_tri_idx(ij, kl);
+                    const std::size_t nq = eval_d2.shellset_size(i, j, k, l);
+
+                    expect(eval_d2.compute2(i, j, k, l, buf.data(), ws, 0.0), "exact d2");
+                    accum_hessian(i, j, k, l, buf.data(), hess_exact);
+
+                    double q_max_exact = 0.0;
+                    double q_max_blk_bnd = 0.0;
+                    for (int p = 0; p < 12; ++p) {
+                        for (int q = p; q < 12; ++q) {
+                            const double* blk = buf.data() + deriv2_flat_index(p, q) * nq;
+                            double b_ex = 0.0;
+                            for (std::size_t m = 0; m < nq; ++m) {
+                                b_ex = std::max(b_ex, std::abs(blk[m]));
+                            }
+                            const double b_bnd = bounds.deriv2_block_bound(i, j, k, l, p, q);
+                            expect(b_ex <= b_bnd * (1.0 + 1e-12) + 1e-13,
+                                   "deriv2_block_bound bounds all 78 d2 shell sets");
+                            q_max_exact = std::max(q_max_exact, b_ex);
+                            q_max_blk_bnd = std::max(q_max_blk_bnd, b_bnd);
+                        }
+                    }
+                    const double fast_bnd = bounds.max_quartet_bound_d2(i, j, k, l);
+                    stats.check(fast_bnd, q_max_blk_bnd, 1e-13, 1e-12,
+                                "max_quartet_bound_d2 equals max over 78 blocks");
+                    exact_max_d2[qid] = q_max_exact;
+                    bound_max_d2[qid] = fast_bnd;
+                }
+            }
+        }
+    }
+
+    // Zero-false-omission sweep across thresholds
+    const std::array<double, 5> taus{{1.0e-3, 1.0e-5, 1.0e-7, 1.0e-9, 1.0e-11}};
+    std::vector<std::uint8_t> kept(n_unique_q, 0);
+    for (double tau : taus) {
+        std::fill(kept.begin(), kept.end(), 0);
+        Deriv2Screener scr(bounds, tau, 1.0, false);
+        std::size_t n_kept = 0;
+        scr.for_each_candidate([&](const Deriv2QuartetCandidate& c) {
+            const std::size_t qid = q_tri_idx(pair_idx(c.i, c.j), pair_idx(c.k, c.l));
+            kept[qid] = 1u;
+            ++n_kept;
+            stats.check(c.bound, bound_max_d2[qid], 1e-14, 1e-13, "Deriv2 candidate bound");
+        });
+        for (std::size_t qid = 0; qid < n_unique_q; ++qid) {
+            if (kept[qid] == 0u) {
+                expect(exact_max_d2[qid] < tau * (1.0 + 1e-11),
+                       "Deriv2Screener zero false omissions");
+                expect(bound_max_d2[qid] < tau, "Deriv2Screener omits iff bound < tau");
+            } else {
+                expect(bound_max_d2[qid] >= tau, "Deriv2Screener keeps iff bound >= tau");
+            }
+        }
+        if (tau == 1.0e-5) {
+            expect(n_kept < n_unique_q, "Deriv2Screener skips distant quartets");
+
+            // Verify `next_batch` (prime chunk 7) & multi-threaded `scan_bra_pair`
+            std::vector<Deriv2QuartetCandidate> ref_list;
+            scr.for_each_candidate([&](const Deriv2QuartetCandidate& c) { ref_list.push_back(c); });
+
+            std::vector<Deriv2QuartetCandidate> batch_list;
+            Deriv2ScreenerScratch bscr;
+            std::size_t cur = 0;
+            std::array<Deriv2QuartetCandidate, 7> chunk{};
+            for (;;) {
+                const std::size_t got = scr.next_batch(&cur, bscr, chunk.data(), chunk.size());
+                if (got == 0) break;
+                batch_list.insert(batch_list.end(), chunk.begin(), chunk.begin() + got);
+            }
+            expect(batch_list.size() == ref_list.size(), "Deriv2Screener next_batch size");
+
+            std::vector<std::vector<Deriv2QuartetCandidate>> rows(scr.num_bra_pairs());
+            std::vector<std::thread> workers;
+            for (int tid = 0; tid < 4; ++tid) {
+                workers.emplace_back([&, tid]() {
+                    Deriv2ScreenerScratch tscr;
+                    for (std::size_t r = static_cast<std::size_t>(tid);
+                         r < scr.num_bra_pairs(); r += 4) {
+                        scr.scan_bra_pair(r, tscr, rows[r]);
+                    }
+                });
+            }
+            for (auto& th : workers) th.join();
+            std::size_t par_cnt = 0;
+            for (const auto& r : rows) par_cnt += r.size();
+            expect(par_cnt == ref_list.size(), "Deriv2Screener parallel scan_bra_pair size");
+
+            // Evaluator::compute2 d2 cutoff hook on distant exchange quartet (9, 0 | 9, 0)
+            expect(!eval_d2_scr.compute2(9, 0, 9, 0, buf_scr.data(), ws_scr, 1.0e-3),
+                   "Evaluator d2 Schwarz cutoff skips far exchange quartet");
+        }
+    }
+
+    // Screened 2e RHF nuclear Hessian with `skip_same_atom_quartets = true`
+    {
+        std::vector<double> hess_scr(static_cast<std::size_t>(ncoord * ncoord), 0.0);
+        Deriv2Screener scr_h(bounds, 1.0e-10, 4.0, /*skip_same_atom_quartets=*/true);
+        scr_h.for_each_candidate([&](const Deriv2QuartetCandidate& c) {
+            expect(!(ctx.shell_atom(c.i) == ctx.shell_atom(c.j) &&
+                     ctx.shell_atom(c.i) == ctx.shell_atom(c.k) &&
+                     ctx.shell_atom(c.i) == ctx.shell_atom(c.l)),
+                   "skip_same_atom_quartets drops (AA|AA)");
+            expect(eval_d2.compute2(c.i, c.j, c.k, c.l, buf.data(), ws, 0.0), "kept d2");
+            accum_hessian(c.i, c.j, c.k, c.l, buf.data(), hess_scr);
+        });
+        for (std::size_t idx = 0; idx < hess_exact.size(); ++idx) {
+            stats.check(hess_scr[idx], hess_exact[idx], 5.0e-9, 5.0e-9,
+                        "Deriv2Screener 2e RHF nuclear Hessian accuracy");
         }
     }
 }
@@ -1115,21 +1394,23 @@ int main()
 {
     libaoint::initialize();
 
-    libaoint_test::Stats s_self, s_ops, s_diff, s_audit;
+    libaoint_test::Stats s_self, s_ops, s_diff, s_audit, s_d2;
     test_exact_self_integral_bounds(s_self);
     test_operators_and_df_bounds(s_ops);
-    test_diffuse_audit_case_and_class_labels(s_diff);
+    test_diffuse_audit_case(s_diff);
     test_zero_false_omissions_and_scf_gradient(s_audit);
+    test_deriv2_bounds_and_screener(s_d2);
 
-    s_self.report("Phase 2: exact E / D^a / D^b / G & l=5 bounds");
+    s_self.report("Phase 2: exact E / D^a / D^b & l=5 bounds");
     s_ops.report("Phase 2: PSD operators & 4c/3c/2c DF bounds");
-    s_diff.report("Phase 2: diffuse s audit & 15 centre classes");
+    s_diff.report("Phase 2: diffuse s audit");
     s_audit.report("Phase 2: zero-omission audit & 2e RHF gradient");
+    s_d2.report("Phase 2+: exact d2 H bounds, 78-block guarantee & Deriv2Screener");
 
     libaoint::finalize();
 
     const long long total_fail =
         static_cast<long long>(g_failures) +
-        s_self.failed + s_ops.failed + s_diff.failed + s_audit.failed;
+        s_self.failed + s_ops.failed + s_diff.failed + s_audit.failed + s_d2.failed;
     return (total_fail == 0) ? 0 : 1;
 }

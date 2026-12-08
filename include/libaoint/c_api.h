@@ -88,12 +88,6 @@ typedef enum libaoint_shg_ordering {
     LIBAOINT_SHG_GAUSSIAN = 1
 } libaoint_shg_ordering_t;
 
-/* 1st-derivative ERI quartet screening modes */
-typedef enum libaoint_deriv1_screen_mode {
-    LIBAOINT_DERIV1_SCREEN_BILINEAR = 0,
-    LIBAOINT_DERIV1_SCREEN_CLASS = 1
-} libaoint_deriv1_screen_mode_t;
-
 /* Descending Schwarz-sorted shell-pair entry (i >= j) */
 typedef struct libaoint_shell_pair_bound {
     int i;
@@ -120,6 +114,15 @@ typedef struct libaoint_deriv1_candidate {
     uint8_t axis_mask;
 } libaoint_deriv1_candidate_t;
 
+/* Symmetry-unique quartet candidate surviving 2nd-derivative Schwarz screening */
+typedef struct libaoint_deriv2_candidate {
+    int i;
+    int j;
+    int k;
+    int l;
+    double bound;
+} libaoint_deriv2_candidate_t;
+
 /* Opaque handle types */
 typedef struct libaoint_shell libaoint_shell_t;
 typedef struct libaoint_engine libaoint_engine_t;
@@ -131,6 +134,8 @@ typedef struct libaoint_evaluator libaoint_evaluator_t;
 typedef struct libaoint_schwarz libaoint_schwarz_t;
 typedef struct libaoint_deriv1_screener libaoint_deriv1_screener_t;
 typedef struct libaoint_deriv1_screener_scratch libaoint_deriv1_screener_scratch_t;
+typedef struct libaoint_deriv2_screener libaoint_deriv2_screener_t;
+typedef struct libaoint_deriv2_screener_scratch libaoint_deriv2_screener_scratch_t;
 
 /* -------------------------------------------------------------------------
  * Lifecycle, metadata, and error reporting
@@ -388,7 +393,7 @@ void libaoint_workspace_destroy(libaoint_workspace_t* ws);
 /* Non-zero if `oper` (with default parameters) is supported by SchwarzBounds */
 int libaoint_schwarz_supports_operator(int oper);
 
-/* Build SchwarzBounds (`aux_basis` may be NULL; `max_deriv_order` in {0, 1}) */
+/* Build SchwarzBounds (`aux_basis` may be NULL; `max_deriv_order` in {0, 1, 2}) */
 libaoint_schwarz_t* libaoint_schwarz_create(
     const libaoint_basis_t* basis,
     const libaoint_basis_t* aux_basis,
@@ -430,9 +435,18 @@ int libaoint_schwarz_deriv1_second_bound(
 int libaoint_schwarz_deriv1_slot_bound(
     const libaoint_schwarz_t* bounds,
     int i, int j, int k, int l, int slot, int axis, double* out_val);
-int libaoint_schwarz_classify_quartet_axes(
+int libaoint_schwarz_max_quartet_bound_d1(
     const libaoint_schwarz_t* bounds,
-    int i, int j, int k, int l, double threshold, uint8_t* out_mask);
+    int i, int j, int k, int l, double* out_val);
+int libaoint_schwarz_deriv2_pair_bound(
+    const libaoint_schwarz_t* bounds,
+    int a, int b, int p_local, int q_local, double* out_val);
+int libaoint_schwarz_deriv2_block_bound(
+    const libaoint_schwarz_t* bounds,
+    int i, int j, int k, int l, int p, int q, double* out_val);
+int libaoint_schwarz_max_quartet_bound_d2(
+    const libaoint_schwarz_t* bounds,
+    int i, int j, int k, int l, double* out_val);
 
 /* Queries descending Schwarz-sorted unique pairs `i >= j` above `threshold`.
  * Pass `out_pairs = NULL` or `max_pairs = 0` to query `*out_total_count` only.
@@ -450,7 +464,6 @@ void libaoint_deriv1_screener_scratch_destroy(libaoint_deriv1_screener_scratch_t
 libaoint_deriv1_screener_t* libaoint_deriv1_screener_create(
     const libaoint_schwarz_t* bounds,
     double threshold,
-    int mode,
     double max_density_factor);
 
 void libaoint_deriv1_screener_destroy(libaoint_deriv1_screener_t* screener);
@@ -465,6 +478,27 @@ int libaoint_deriv1_screener_next_batch(
     size_t* inout_bra_pair_cursor,
     libaoint_deriv1_screener_scratch_t* scratch,
     libaoint_deriv1_candidate_t* out_candidates,
+    size_t max_out,
+    size_t* out_written);
+
+libaoint_deriv2_screener_scratch_t* libaoint_deriv2_screener_scratch_create(void);
+void libaoint_deriv2_screener_scratch_destroy(libaoint_deriv2_screener_scratch_t* scratch);
+
+libaoint_deriv2_screener_t* libaoint_deriv2_screener_create(
+    const libaoint_schwarz_t* bounds,
+    double threshold,
+    double max_density_factor,
+    int skip_same_atom_quartets);
+
+void libaoint_deriv2_screener_destroy(libaoint_deriv2_screener_t* screener);
+size_t libaoint_deriv2_screener_num_bra_pairs(const libaoint_deriv2_screener_t* screener);
+
+/* Chunked O(N_shell^2)-memory iteration over surviving 2nd-derivative quartets. */
+int libaoint_deriv2_screener_next_batch(
+    const libaoint_deriv2_screener_t* screener,
+    size_t* inout_bra_pair_cursor,
+    libaoint_deriv2_screener_scratch_t* scratch,
+    libaoint_deriv2_candidate_t* out_candidates,
     size_t max_out,
     size_t* out_written);
 

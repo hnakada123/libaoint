@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Cauchy-Schwarz upper-bound tables (`SchwarzBounds`) and 1st-derivative ERI
-// quartet screeners (`Deriv1Screener`: Two-List Sorted Bilinear + BOUND mode,
-// and corrected 14-centre-class `CLASS` mode).
+// Cauchy-Schwarz upper-bound tables (`SchwarzBounds`) and 1st/2nd-derivative ERI
+// quartet screeners (`Deriv1Screener`: Two-List Sorted Bilinear + BOUND;
+// `Deriv2Screener`: Three-List Sorted Bilinear).
 //
 // Memory discipline:
-//   All data structures in `SchwarzBounds` and `Deriv1Screener` scale strictly
-//   as O(N_shell^2) (never O(N_shell^4)).  Candidate quartets are enumerated
-//   either row-by-row (`scan_bra_pair`, ideal for OpenMP dynamic loops with a
-//   small thread-local row buffer) or in caller-sized chunks (`next_batch`).
+//   All data structures in `SchwarzBounds`, `Deriv1Screener`, and `Deriv2Screener`
+//   scale strictly as O(N_shell^2) (never O(N_shell^4)).  Candidate quartets are
+//   enumerated either row-by-row (`scan_bra_pair`, ideal for OpenMP dynamic loops
+//   with a small thread-local row buffer) or in caller-sized chunks (`next_batch`).
 
 #pragma once
 
@@ -34,64 +34,14 @@ struct ShellPairBoundEntry {
     double norm = 0.0;  ///< sqrt(E_{ij}) = max_{mu in i, nu in j} sqrt(|(mu nu | mu nu)|)
 };
 
-/// Atomic-centre coincidence classes of a 4-centre integral `(A B | C D)`.
-/// `AaAa` vanishes identically for nuclear derivatives by translational invariance.
-enum class Deriv1QuartetClass : int {
-    AbBb = 0,
-    BaBb = 1,
-    BbAb = 2,
-    BbBa = 3,
-    AaBb = 4,
-    AbAb = 5,
-    AbBa = 6,
-    AbCc = 7,
-    CcAb = 8,
-    BaBc = 9,
-    BaCb = 10,
-    AbBc = 11,
-    AbCb = 12,
-    AbCd = 13,
-    AaAa = 14,
-};
-
-/// Classifies the 4 atom indices of a quartet into one of the 15 centre classes.
-/// Negative atom indices (`< 0`, unassigned floating centres) are treated as
-/// distinct from every other slot.
-Deriv1QuartetClass classify_deriv1_quartet_atoms(
-    int atom_a, int atom_b, int atom_c, int atom_d) noexcept;
-
-/// Corrected pair-selection rules of the 14-class derivative Schwarz method
-/// (retaining equation identifiers `Eq189`..`Eq197` with the corrected sum
-/// factor `4W` in `Eq190`, `2(D^a + D^b)` in `Eq191`/`Eq195` for both cutoff
-/// and G1..G4 grouping, and `sqrt(W) sqrt(E) + sqrt(E_max) sqrt(D)` in
-/// `Eq196`/`Eq197`).
-enum class Deriv1PairRule : int {
-    Eq189 = 0,
-    Eq190 = 1,
-    Eq191 = 2,
-    Eq192 = 3,
-    Eq193 = 4,
-    Eq194 = 5,
-    Eq195 = 6,
-    Eq196 = 7,
-    Eq197 = 8,
-};
-
-struct Deriv1PairSelection {
-    bool keep = false;
-    int group = 0;            ///< 1..4 for G1..G4, or 0 if `value < lower_bound`
-    double value = 0.0;       ///< rule selector V
-    double lower_bound = 0.0; ///< rule lower cutoff L
-};
-
 /// Precomputed Cauchy-Schwarz self-integral bounds for a two-body operator:
 ///   - `E_{ij}      = max_{mu in i, nu in j} |(mu nu | mu nu)|` (0th order),
 ///   - `D^a_{ij,u}  = max_{mu in i, nu in j} |(d_u mu  nu | d_u mu  nu)|` (1st order, slot 0),
 ///   - `D^b_{ij,u}  = max_{mu in i, nu in j} |(mu  d_u nu | mu  d_u nu)|` (1st order, slot 1),
-///   - `G_{i,u}     = max_{mu in i}          |(d_u mu d_u mu | d_u mu d_u mu)|` (for CLASS W),
+///   - `H_{ij,pq}   = max_{mu in i, nu in j} |(d_p d_q(mu nu) | d_p d_q(mu nu))|` (2nd order, 0<=p<=q<6),
 ///   - `E_P^{aux}   = max_{p in P}           |(p | p)|` (optional auxiliary DF basis).
 ///
-/// Derivative bounds `D^a, D^b, G` are computed from exact folded diagonal
+/// Derivative bounds `D^a, D^b, H` are computed from exact folded diagonal
 /// self-integrals in the target (solid-harmonic or Cartesian) basis, avoiding
 /// Cartesian-to-spherical L1 row-norm inflation while remaining strict shell-set
 /// upper bounds.
@@ -103,8 +53,8 @@ public:
     /// `stg`, `delta`, same-sign `cgtg` / `cgtg_x_coulomb`).
     static bool supports_operator(Operator oper, const any& params = {});
 
-    /// Builds bounds for `basis` (0th order if `max_deriv_order == 0`; 0th and
-    /// 1st order if `max_deriv_order == 1`).
+    /// Builds bounds for `basis` (0th order if `max_deriv_order == 0`; up to
+    /// 1st order if `max_deriv_order == 1`; up to 2nd order if `max_deriv_order == 2`).
     template <typename Params = Engine::empty_pod>
     SchwarzBounds(const BasisContext& basis,
                   Operator oper = Operator::coulomb,
@@ -145,6 +95,7 @@ public:
     int aux_nshells() const noexcept;
     int max_deriv_order() const noexcept;
     bool has_deriv1() const noexcept;
+    bool has_deriv2() const noexcept;
     bool has_aux() const noexcept;
 
     /// Triangular pair index `p*(p+1)/2 + q` with `p = max(i,j), q = min(i,j)`.
@@ -172,28 +123,30 @@ public:
     double deriv1_first_norm(int a, int b, int axis) const;
     double deriv1_second_norm(int a, int b, int axis) const;
 
-    /// Same-shell double-derivative self-bound `G_{a,axis} = max |(a'_u a'_u | a'_u a'_u)|`.
-    double deriv1_aa_bound(int a, int axis) const;
-
     /// Single-slot 1st-derivative bound on `|d/dR_{slot,axis} (ij|kl)|` (`slot` in `0..3`).
     double deriv1_slot_bound(int i, int j, int k, int l, int slot, int axis) const;
 
     /// Maximum single-slot 1st-derivative bound over all 4 slots and 3 axes.
     double max_quartet_bound_d1(int i, int j, int k, int l) const;
 
+    /// Orientation-adjusted 2nd-derivative pair self-bounds `H_{ab,(p,q)}` and
+    /// `sqrt(H_{ab,(p,q)})` (`0 <= p_local, q_local < 6`, where `0..2` differentiate
+    /// `a` along `x,y,z` and `3..5` differentiate `b` along `x,y,z`; properly
+    /// remapped when `a < b`).
+    double deriv2_pair_bound(int a, int b, int p_local, int q_local) const;
+    double deriv2_pair_norm(int a, int b, int p_local, int q_local) const;
+
+    /// Exact Cauchy-Schwarz bound on the `(p, q)` 2nd-derivative shell set
+    /// `|d^2 / (dR_p dR_q) (ij|kl)|` (`0 <= p, q < 12`, symmetric in `p` and `q`).
+    double deriv2_block_bound(int i, int j, int k, int l, int p, int q) const;
+
+    /// Maximum 2nd-derivative Cauchy-Schwarz bound over all 78 blocks `(0 <= p <= q < 12)`:
+    /// `max(s2_{ij} * s0_{kl}, s1_{ij} * s1_{kl}, s0_{ij} * s2_{kl})`.
+    double max_quartet_bound_d2(int i, int j, int k, int l) const;
+
     double emax() const noexcept;
-    double gmax() const noexcept;
     double dmax() const noexcept;
-    /// `W = sqrt(emax() * gmax())`.
-    double w() const noexcept;
-
-    /// Evaluates corrected CLASS rule `Eq189`..`Eq197` on ordered pair `(a, b)`.
-    Deriv1PairSelection select_pair(
-        int a, int b, int axis, double threshold, Deriv1PairRule rule) const;
-
-    /// Evaluates the 3-bit `(x=1, y=2, z=4)` CLASS axis mask of `(i, j, k, l)`
-    /// (`0` if `(AA|AA)` or omitted on all 3 axes).
-    std::uint8_t classify_quartet_axes(int i, int j, int k, int l, double threshold) const;
+    double hmax() const noexcept;
 
     /// Returns unique shell pairs `i >= j` with `schwarz_norm(i, j) * sqrt(emax()) >= threshold`,
     /// sorted in descending order of `norm = schwarz_norm(i, j)` for early-exit ket loops.
@@ -230,20 +183,6 @@ private:
     std::shared_ptr<const Impl> impl_;
 };
 
-/// Screening algorithm used by `Deriv1Screener`.
-enum class Deriv1ScreenMode : int {
-    /// Continuous two-list sorted early-exit (`sqrt(E)` and `sqrt(D^a)+sqrt(D^b)`)
-    /// combined with exact per-atom-group translational-invariance bounds
-    /// `min(B_g, B_tot - B_g)`.  Immune to core-1s `W` inflation and G1..G4
-    /// bucket slack, supports global density scaling, and uses O(N_shell^2) memory.
-    Bilinear = 0,
-
-    /// Corrected 14-centre-class `CLASS` rules (`Eq189`..`Eq197`, `G1`..`G4` with
-    /// `g_bra + g_ket <= 5`, `(AA|AA)` omitted), streamed row-by-row in O(N_shell^2)
-    /// memory without allocating an O(N_shell^4) byte mask.
-    Class = 1,
-};
-
 /// Symmetry-unique quartet candidate `(i >= j, k >= l, pair(i,j) >= pair(k,l))`
 /// surviving 1st-derivative Schwarz screening, with 3-bit `axis_mask` (`x=1, y=2, z=4`).
 struct Deriv1QuartetCandidate {
@@ -273,17 +212,17 @@ private:
 };
 
 /// O(N_shell^2)-memory 1st-derivative quartet screener over symmetry-unique
-/// shell quartets (`i >= j`, `k >= l`, `ij >= kl`).
+/// shell quartets (`i >= j`, `k >= l`, `ij >= kl`), using two descending-sorted
+/// shell-pair lists (`sqrt(E)` and `sqrt(D^a) + sqrt(D^b)`) combined with exact
+/// per-atom-group translational-invariance `BOUND` screening `min(B_g, B_tot - B_g)`
+/// (omitting 1-centre `(AA|AA)` quartets automatically).
 class Deriv1Screener {
 public:
     /// @param bounds             precomputed `SchwarzBounds` with `has_deriv1() == true`
     /// @param threshold          omission cutoff `tau > 0`
-    /// @param mode               `Deriv1ScreenMode::Bilinear` (recommended) or `Class`
-    /// @param max_density_factor global upper bound on `density_factor` (`P_max`) in
-    ///                           `Bilinear` mode (ignored in `Class` mode; default 1.0)
+    /// @param max_density_factor global upper bound on `density_factor` (`P_max`, default 1.0)
     Deriv1Screener(const SchwarzBounds& bounds,
                    double threshold,
-                   Deriv1ScreenMode mode = Deriv1ScreenMode::Bilinear,
                    double max_density_factor = 1.0);
 
     Deriv1Screener(const Deriv1Screener&) = default;
@@ -292,7 +231,6 @@ public:
     Deriv1Screener& operator=(Deriv1Screener&&) noexcept = default;
     ~Deriv1Screener() = default;
 
-    Deriv1ScreenMode mode() const noexcept;
     double threshold() const noexcept;
     double max_density_factor() const noexcept;
     /// Total number of triangular bra pairs `N_shell * (N_shell + 1) / 2`.
@@ -321,6 +259,100 @@ public:
     {
         Deriv1ScreenerScratch scratch;
         std::vector<Deriv1QuartetCandidate> row;
+        const std::size_t npair = num_bra_pairs();
+        for (std::size_t ij = 0; ij < npair; ++ij) {
+            scan_bra_pair(ij, scratch, row);
+            for (const auto& cand : row) {
+                fn(cand);
+            }
+        }
+    }
+
+private:
+    struct Impl;
+    std::shared_ptr<const Impl> impl_;
+};
+
+/// Symmetry-unique quartet candidate `(i >= j, k >= l, pair(i,j) >= pair(k,l))`
+/// surviving 2nd-derivative Schwarz screening (`bound = max_quartet_bound_d2(i,j,k,l)`).
+struct Deriv2QuartetCandidate {
+    int i = 0;
+    int j = 0;
+    int k = 0;
+    int l = 0;
+    double bound = 0.0;
+};
+
+/// Thread-local scratch state for row-wise or chunked `Deriv2Screener` traversal
+/// (`O(N_shell^2)` bytes, never `O(N_shell^4)`).
+class Deriv2ScreenerScratch {
+public:
+    Deriv2ScreenerScratch();
+    ~Deriv2ScreenerScratch();
+    Deriv2ScreenerScratch(const Deriv2ScreenerScratch&);
+    Deriv2ScreenerScratch(Deriv2ScreenerScratch&&) noexcept;
+    Deriv2ScreenerScratch& operator=(const Deriv2ScreenerScratch&);
+    Deriv2ScreenerScratch& operator=(Deriv2ScreenerScratch&&) noexcept;
+
+    struct Impl;
+    Impl& impl() noexcept { return *impl_; }
+
+private:
+    std::unique_ptr<Impl> impl_;
+};
+
+/// O(N_shell^2)-memory 2nd-derivative quartet screener over symmetry-unique
+/// shell quartets (`i >= j`, `k >= l`, `ij >= kl`), using three descending-sorted
+/// shell-pair lists (`s0 = sqrt(E)`, `s1 = max sqrt(D)`, `s2 = max sqrt(H)`) so
+/// every surviving quartet satisfies `max_quartet_bound_d2(i,j,k,l) * max_density_factor >= threshold`.
+class Deriv2Screener {
+public:
+    /// @param bounds                   precomputed `SchwarzBounds` with `has_deriv2() == true`
+    /// @param threshold                omission cutoff `tau > 0`
+    /// @param max_density_factor       global upper bound on density factor `P_max` (default 1.0)
+    /// @param skip_same_atom_quartets  when true, omits 1-centre `(AA|AA)` quartets whose
+    ///                                 summed atomic nuclear Hessian vanishes by translational
+    ///                                 invariance (default false: keeps all quartets with
+    ///                                 non-negligible raw 78-block shell sets)
+    Deriv2Screener(const SchwarzBounds& bounds,
+                   double threshold,
+                   double max_density_factor = 1.0,
+                   bool skip_same_atom_quartets = false);
+
+    Deriv2Screener(const Deriv2Screener&) = default;
+    Deriv2Screener(Deriv2Screener&&) noexcept = default;
+    Deriv2Screener& operator=(const Deriv2Screener&) = default;
+    Deriv2Screener& operator=(Deriv2Screener&&) noexcept = default;
+    ~Deriv2Screener() = default;
+
+    double threshold() const noexcept;
+    double max_density_factor() const noexcept;
+    bool skip_same_atom_quartets() const noexcept;
+    /// Total number of triangular bra pairs `N_shell * (N_shell + 1) / 2`.
+    std::size_t num_bra_pairs() const noexcept;
+
+    /// Appends (after clearing `out_row`) all surviving ket quartets `kl <= bra_pair_idx`
+    /// for row `bra_pair_idx` (`0 <= bra_pair_idx < num_bra_pairs()`).
+    /// Thread-safe when each worker thread uses its own `scratch` and `out_row`.
+    void scan_bra_pair(std::size_t bra_pair_idx,
+                       Deriv2ScreenerScratch& scratch,
+                       std::vector<Deriv2QuartetCandidate>& out_row) const;
+
+    /// Fills up to `max_out` candidates into `out` starting from `*inout_bra_pair_cursor`
+    /// (initialize `*inout_bra_pair_cursor = 0` before the first call).
+    /// Returns the number of candidates written (`0` when traversal is complete).
+    std::size_t next_batch(std::size_t* inout_bra_pair_cursor,
+                           Deriv2ScreenerScratch& scratch,
+                           Deriv2QuartetCandidate* out,
+                           std::size_t max_out) const;
+
+    /// Visits every surviving unique quartet `(i, j, k, l, bound)` sequentially
+    /// using bounded O(N_shell^2) memory.
+    template <typename Fn>
+    void for_each_candidate(Fn&& fn) const
+    {
+        Deriv2ScreenerScratch scratch;
+        std::vector<Deriv2QuartetCandidate> row;
         const std::size_t npair = num_bra_pairs();
         for (std::size_t ij = 0; ij < npair; ++ij) {
             scan_bra_pair(ij, scratch, row);
