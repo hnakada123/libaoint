@@ -698,6 +698,26 @@ bool compute_rys_quartet_deriv2_direct_ordered(
     return true;
 }
 
+// For equal extended and base angular momenta on distinct centres, place the
+// tighter shell (larger maximum exponent) at the VRR origin (slot 1 / slot 3)
+// so |P - origin| is smaller and HRR avoids cancellation against |A - B|.
+bool should_swap_deriv_pair(
+    const md_eri::Shell& s0, int l_ext0,
+    const md_eri::Shell& s1, int l_ext1) noexcept
+{
+    if (l_ext0 != l_ext1) return l_ext0 > l_ext1;
+    if (s0.l != s1.l) return s0.l > s1.l;
+    if (s0.center == s1.center) return false;
+    auto max_exp = [](const md_eri::Shell& s) noexcept {
+        double mx = 0.0;
+        for (const auto& p : s.primitives) {
+            if (p.exponent > mx) mx = p.exponent;
+        }
+        return mx;
+    };
+    return max_exp(s0) > max_exp(s1);
+}
+
 }  // namespace
 
 bool compute_rys_quartet_deriv1_direct(
@@ -713,10 +733,8 @@ bool compute_rys_quartet_deriv1_direct(
         l_ext[c] = shells[static_cast<std::size_t>(c)]->l +
                    (((eval_mask & (1u << c)) != 0) ? 1 : 0);
     }
-    const bool swap_ab =
-        (l_ext[0] > l_ext[1]) || (l_ext[0] == l_ext[1] && shells[0]->l > shells[1]->l);
-    const bool swap_cd =
-        (l_ext[2] > l_ext[3]) || (l_ext[2] == l_ext[3] && shells[2]->l > shells[3]->l);
+    const bool swap_ab = should_swap_deriv_pair(*shells[0], l_ext[0], *shells[1], l_ext[1]);
+    const bool swap_cd = should_swap_deriv_pair(*shells[2], l_ext[2], *shells[3], l_ext[3]);
     const std::array<int, 4> pos{
         swap_ab ? 1 : 0, swap_ab ? 0 : 1, swap_cd ? 3 : 2, swap_cd ? 2 : 3};
 
@@ -792,10 +810,8 @@ bool compute_rys_quartet_deriv2_direct(
         l_ext[c] = shells[static_cast<std::size_t>(c)]->l +
                    (((eval_mask & (1u << c)) != 0) ? 2 : 0);
     }
-    const bool swap_ab =
-        (l_ext[0] > l_ext[1]) || (l_ext[0] == l_ext[1] && shells[0]->l > shells[1]->l);
-    const bool swap_cd =
-        (l_ext[2] > l_ext[3]) || (l_ext[2] == l_ext[3] && shells[2]->l > shells[3]->l);
+    const bool swap_ab = should_swap_deriv_pair(*shells[0], l_ext[0], *shells[1], l_ext[1]);
+    const bool swap_cd = should_swap_deriv_pair(*shells[2], l_ext[2], *shells[3], l_ext[3]);
     const std::array<int, 4> pos{
         swap_ab ? 1 : 0, swap_ab ? 0 : 1, swap_cd ? 3 : 2, swap_cd ? 2 : 3};
 

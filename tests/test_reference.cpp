@@ -302,6 +302,95 @@ void run_1e_boys_switch(int l, int deriv, Tol tol, Result& res)
     }
 }
 
+// Regression: 2nd derivatives of high-AM tight/diffuse pairs ((g*g|d*d*) with
+// C = D and (g*g|g*g*) on four distinct centres).  Dropping a d shell or using
+// the diffuse shell as the VRR origin magnifies AB^6 HRR cancellation up to
+// ~1.4e-9; keeping excess HRR depth minimal and placing the tighter shell at
+// the VRR origin restores near-machine precision against the __float128 ref.
+void run_high_am_deriv2_regression(Tol tol, Result& res)
+{
+    const std::vector<std::array<ShellSpec, 4>> quartets{
+        {{{4, true, {15.219023985886205}, {0.54505032163159961},
+           {-1.4148542752919802, 0.51587751978388763, 1.3344753490402073}},
+          {4, false, {0.45144596310465424}, {0.60263465683180861},
+           {1.0874642113798965, 0.67464601504139576, 0.20660434365957658}},
+          {2, true, {0.38134656285709362, 7.8891701879007092},
+           {0.83767969416068122, 0.50487663457015242},
+           {-0.069267914164543587, -0.75316788981955485, -0.61802922433978602}},
+          {2, true, {0.35135969608795065, 0.87373314098461963, 0.19205071740499891},
+           {0.80050610349883877, 0.83967028939628841, 0.58389658101926556},
+           {-0.069267914164543587, -0.75316788981955485, -0.61802922433978602}}}},
+        {{{4, true, {15.219023985886205}, {0.54505032163159961},
+           {-1.4148542752919802, 0.51587751978388763, 1.3344753490402073}},
+          {4, false, {0.45144596310465424}, {0.60263465683180861},
+           {1.0874642113798965, 0.67464601504139576, 0.20660434365957658}},
+          {4, true, {12.5}, {0.7},
+           {-0.25, -0.85, -0.62}},
+          {4, true, {0.52}, {0.8},
+           {1.15, -0.35, 0.78}}}},
+    };
+    const std::array<bool, 4> unit{false, false, false, false};
+    const std::vector<int> centres{0, 1, 2, 3};
+    libaoint::Engine eng(libaoint::Operator::coulomb, 3, 4, 2, 1e-30);
+    libaoint::Engine hrr = eng;
+    hrr.set_rys_mode(libaoint::RysMode::hrr);
+    const std::array<unsigned, 6> check_sets{0, 3, 6, 33, 39, 57};
+    for (const auto& q : quartets) {
+        std::array<libaoint::Shell, 4> ms;
+        std::array<ref::Shell, 4> rs;
+        std::size_t n = 1;
+        for (std::size_t p = 0; p < 4; ++p) {
+            ms[p] = libaoint_test::make_libaoint_shell(q[p]);
+            rs[p] = ref::from_libaoint(ms[p]);
+            n *= nfunc(q[p]);
+        }
+        const auto out = libaoint_test::copy_sets(eng.compute(ms[0], ms[1], ms[2], ms[3]), n);
+        const auto out_hrr = libaoint_test::copy_sets(hrr.compute(ms[0], ms[1], ms[2], ms[3]), n);
+        ref::Engine re(rs, unit, 2);
+        for (unsigned t : check_sets) {
+            double block_max = 0.0;
+            std::size_t imax = 0;
+            double dis_max = 0.0;
+            std::size_t idis = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (std::abs(out[t][i]) > block_max) {
+                    block_max = std::abs(out[t][i]);
+                    imax = i;
+                }
+                const double d = std::abs(out[t][i] - out_hrr[t][i]);
+                if (d > dis_max) {
+                    dis_max = d;
+                    idis = i;
+                }
+            }
+            const double limit = tol.atol + tol.rtol * block_max;
+            const auto derivs = deriv_coords(2, t, centres);
+            std::vector<std::size_t> idxs{imax};
+            if (idis != imax) idxs.push_back(idis);
+            for (std::size_t extra : {std::size_t{2268}, std::size_t{3000}, std::size_t{3018}}) {
+                if (extra < n && std::find(idxs.begin(), idxs.end(), extra) == idxs.end()) {
+                    idxs.push_back(extra);
+                }
+            }
+            for (std::size_t i : idxs) {
+                const double r = ref::element(re, q, unit, i, derivs);
+                const double err = std::abs(out[t][i] - r);
+                ++res.checked;
+                res.max_abs = std::max(res.max_abs, err);
+                if (block_max > 1e-6) res.max_blockrel = std::max(res.max_blockrel, err / block_max);
+                if (err > limit) {
+                    if (res.failed < 10) {
+                        std::printf("  MISMATCH deriv2 regression l=(%d%d|%d%d) set %u idx %zu:"
+                                    " %.15e ref %.15e (err %.2e)\n",
+                                    q[0].l, q[1].l, q[2].l, q[3].l, t, i, out[t][i], r, err);
+                    }
+                    ++res.failed;
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -339,6 +428,7 @@ int main(int argc, char** argv)
     add("3c xs_xx deriv2 l<=3", [&](Result& r) { run(rng, BraKet::xs_xx, 2, 3, ns, 2, A, tight, r); });
     add("2c xs_xs deriv2 l<=4", [&](Result& r) { run(rng, BraKet::xs_xs, 2, 4, ns, 2, A, tight, r); });
     add("2c xs_xs deriv0 l<=6", [&](Result& r) { run(rng, BraKet::xs_xs, 0, 6, ns, 2, A, tight, r); });
+    add("4c deriv2 high-AM HRR regression", [&](Result& r) { run_high_am_deriv2_regression(tight, r); });
     if (!quick) {
         add("4c deriv0 with l=5 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 5, 1, 2, A, high_l, r, true); });
         add("4c deriv0 with l=6 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 6, 1, 1, A, high_l, r, true); });
