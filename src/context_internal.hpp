@@ -20,6 +20,11 @@ namespace libaoint::detail {
 struct BasisContextImpl {
     std::vector<Shell> shells;
     std::vector<engine::md_eri::Shell> engine_shells;
+    std::vector<engine::md_eri::Shell> shells_up1;
+    std::vector<engine::md_eri::Shell> shells_dn1;
+    std::vector<engine::md_eri::Shell> shells_up2;
+    std::vector<engine::md_eri::Shell> shells_mid2;
+    std::vector<engine::md_eri::Shell> shells_dn2;
     std::vector<std::size_t> shell_sizes;
     std::vector<std::size_t> shell2bf;
     std::vector<int> shell2atom;
@@ -51,5 +56,12 @@ void apply_deriv1_bound_screening(
     double threshold,
     double density_factor,
     QuartetAtomPlan& plan) noexcept;
+
+void apply_deriv2_bound_screening(
+    const SchwarzBounds& bounds,
+    int i, int j, int k, int l,
+    double threshold,
+    double density_factor,
+    QuartetAtomHessianPlan& plan) noexcept;
 
 }  // namespace libaoint::detail

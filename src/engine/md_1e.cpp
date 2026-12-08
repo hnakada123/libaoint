@@ -183,31 +183,47 @@ void compute_e_coefficients(
 // which is all that the overlap and kinetic-energy integrals need.
 using Overlap1D = double[kMaxAngularMomentum + 1][kMaxJ + 1];
 
+template <class Val, std::size_t NCols>
+inline void compute_overlap_1d_t(
+    int imax, int jmax, Val sigma,
+    Val XPA, Val XPB,
+    Val (&s)[kMaxAngularMomentum + 1][NCols]) noexcept
+{
+    s[0][0] = Val(1.0);
+    for (int i = 0; i < imax; ++i) {
+        Val value = XPA * s[i][0];
+        if (i > 0) value += sigma * (Val(static_cast<double>(i)) * s[i - 1][0]);
+        s[i + 1][0] = value;
+    }
+    for (int i = 0; i <= imax; ++i) {
+        for (int j = 0; j < jmax; ++j) {
+            Val value = XPB * s[i][j];
+            if (i > 0) value += sigma * (Val(static_cast<double>(i)) * s[i - 1][j]);
+            if (j > 0) value += sigma * (Val(static_cast<double>(j)) * s[i][j - 1]);
+            s[i][j + 1] = value;
+        }
+    }
+}
+
 template <std::size_t NCols>
 void compute_overlap_1d(
     int imax, int jmax, double sigma,
     double XPA, double XPB,
     double (&s)[kMaxAngularMomentum + 1][NCols])
 {
-    s[0][0] = 1.0;
-    for (int i = 0; i < imax; ++i) {
-        double value = XPA * s[i][0];
-        if (i > 0) value += sigma * i * s[i - 1][0];
-        s[i + 1][0] = value;
-    }
-    for (int i = 0; i <= imax; ++i) {
-        for (int j = 0; j < jmax; ++j) {
-            double value = XPB * s[i][j];
-            if (i > 0) value += sigma * i * s[i - 1][j];
-            if (j > 0) value += sigma * j * s[i][j - 1];
-            s[i][j + 1] = value;
-        }
-    }
+    compute_overlap_1d_t<double, NCols>(imax, jmax, sigma, XPA, XPB, s);
 }
 
 // ---------------------------------------------------------------------------
 // Primitive pairs
 // ---------------------------------------------------------------------------
+
+constexpr int kMaxT1Size =
+    (kMaxAngularMomentum + 1) * (kMaxAngularMomentum + 1) *
+    (kMaxLTotal + 1) * (kMaxLTotal + 1);  // 8281
+constexpr int kMaxPairCartSize =
+    ((kMaxAngularMomentum + 1) * (kMaxAngularMomentum + 2) / 2) *
+    ((kMaxAngularMomentum + 1) * (kMaxAngularMomentum + 2) / 2);  // 784
 
 struct Scratch {
     std::array<std::array<double, kMaxESize>, 3> e;
@@ -216,6 +232,9 @@ struct Scratch {
     std::array<Simd, kMaxHermite> r_a;
     std::array<Simd, kMaxHermite> r_b;
     std::array<Simd, kMaxHermite> r_sum;
+    std::array<std::array<Simd, kMaxT1Size>, 5> t1_simd;
+    std::array<std::array<double, kMaxT1Size>, 3> t1_scalar;
+    std::array<std::array<Simd, kMaxPairCartSize>, 6> pair_acc_simd;
 };
 
 Scratch& scratch()
@@ -235,7 +254,7 @@ struct PrimitivePair {
     std::array<double, 3> pb{};      // P - B
 };
 
-// Calls body(pair) for every primitive pair.
+// Calls body(pair) for every non-underflowing primitive pair.
 template <class Body>
 void for_each_primitive_pair(const Shell& a, const Shell& b, Body&& body)
 {
@@ -251,16 +270,23 @@ void for_each_primitive_pair(const Shell& a, const Shell& b, Body&& body)
     for (std::size_t ipa = 0; ipa < nprim_a; ++ipa) {
         const double alpha = a.primitives[ipa].exponent;
         const double ca = a.primitives[ipa].coefficient;
+        if (ca == 0.0) continue;
         for (std::size_t ipb = 0; ipb < nprim_b; ++ipb) {
+            const double cb = b.primitives[ipb].coefficient;
+            if (cb == 0.0) continue;
             const double beta = b.primitives[ipb].exponent;
+            const double zeta = alpha + beta;
+            const double inv_zeta = 1.0 / zeta;
+            const double exp_ab = (ab2 == 0.0) ? 1.0 : std::exp(-alpha * beta * inv_zeta * ab2);
+            const double scale = exp_ab * ca * cb;
+            if (scale == 0.0) continue;
+
             PrimitivePair pair;
-            pair.zeta = alpha + beta;
+            pair.zeta = zeta;
             pair.alpha = alpha;
             pair.beta = beta;
-            const double inv_zeta = 1.0 / pair.zeta;
             pair.sigma = 0.5 * inv_zeta;
-            const double exp_ab = (ab2 == 0.0) ? 1.0 : std::exp(-alpha * beta * inv_zeta * ab2);
-            pair.scale = exp_ab * ca * b.primitives[ipb].coefficient;
+            pair.scale = scale;
             // P - A = -(beta / zeta) (A - B),  P - B = (alpha / zeta) (A - B)
             const double wa = -beta * inv_zeta;
             const double wb = alpha * inv_zeta;
@@ -602,106 +628,328 @@ inline Value contract_hermite(
 // Public API
 // ===========================================================================
 
-// S_ab = sum_pairs (pi/zeta)^{3/2} * scale * N_a * N_b *
-//        E^{ax,bx}_0 * E^{ay,by}_0 * E^{az,bz}_0
-void compute_overlap(const Shell& a, const Shell& b, double* out)
+namespace {
+
+template <class Val, int DerivOrder, std::size_t NColsIn>
+inline void build_1d_shell_deriv_from_table(
+    int la, int lb, int X, Val alpha_X,
+    const Val (&src)[kMaxAngularMomentum + 1][NColsIn],
+    Val (&d0)[kMaxAngularMomentum + 1][kMaxAngularMomentum + 1],
+    Val (&d1)[kMaxAngularMomentum + 1][kMaxAngularMomentum + 1],
+    Val (&d2)[kMaxAngularMomentum + 1][kMaxAngularMomentum + 1]) noexcept
 {
-    validate_shell(a);
-    validate_shell(b);
-
-    const int na = ncart(a.l);
-    const int nb = ncart(b.l);
-    const auto& comps_a = md_eri::cartesian_components(a.l);
-    const auto& comps_b = md_eri::cartesian_components(b.l);
-
-    std::fill(out, out + static_cast<std::size_t>(na) * nb, 0.0);
-
-    for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
-        const double x = kPi / pair.zeta;
-        const double prefactor = x * std::sqrt(x) * pair.scale;
-
-        Overlap1D sx, sy, sz;
-        compute_overlap_1d(a.l, b.l, pair.sigma, pair.pa[0], pair.pb[0], sx);
-        compute_overlap_1d(a.l, b.l, pair.sigma, pair.pa[1], pair.pb[1], sy);
-        compute_overlap_1d(a.l, b.l, pair.sigma, pair.pa[2], pair.pb[2], sz);
-
-        for (int ia = 0; ia < na; ++ia) {
-            const auto& ca = comps_a[static_cast<std::size_t>(ia)];
-            const double* sxa = sx[ca.lx];
-            const double* sya = sy[ca.ly];
-            const double* sza = sz[ca.lz];
-            double* row = out + static_cast<std::size_t>(ia) * nb;
-
-            for (int ib = 0; ib < nb; ++ib) {
-                const auto& cb = comps_b[static_cast<std::size_t>(ib)];
-                row[ib] += prefactor * sxa[cb.lx] * sya[cb.ly] * sza[cb.lz];
+    const Val two_a = Val(2.0) * alpha_X;
+    const Val four_a2 = Val(4.0) * alpha_X * alpha_X;
+    for (int i = 0; i <= la; ++i) {
+        for (int j = 0; j <= lb; ++j) {
+            d0[i][j] = src[i][j];
+            if constexpr (DerivOrder >= 1) {
+                if (X == 0) {
+                    Val v1 = two_a * src[i + 1][j];
+                    if (i > 0) v1 -= Val(static_cast<double>(i)) * src[i - 1][j];
+                    d1[i][j] = v1;
+                } else {
+                    Val v1 = two_a * src[i][j + 1];
+                    if (j > 0) v1 -= Val(static_cast<double>(j)) * src[i][j - 1];
+                    d1[i][j] = v1;
+                }
             }
-        }
-    });
-
-    apply_component_normalization(a.l, b.l, out);
-}
-
-// T_ab = -1/2 * sum_pairs (pi/zeta)^{3/2} * scale * N_a * N_b *
-//   [ Dx * Sy * Sz + Sx * Dy * Sz + Sx * Sy * Dz ]
-//
-// where Sx = E^{ax,bx}_0 (1D overlap) and
-// Dx = bx(bx-1) E^{ax,bx-2}_0 - 2*beta*(2*bx+1) E^{ax,bx}_0
-//      + 4*beta^2 E^{ax,bx+2}_0
-// (second derivative of the right Gaussian in x)
-void compute_kinetic(const Shell& a, const Shell& b, double* out)
-{
-    validate_shell(a);
-    validate_shell(b);
-
-    const int na = ncart(a.l);
-    const int nb = ncart(b.l);
-    const auto& comps_a = md_eri::cartesian_components(a.l);
-    const auto& comps_b = md_eri::cartesian_components(b.l);
-
-    std::fill(out, out + static_cast<std::size_t>(na) * nb, 0.0);
-
-    for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
-        const double x = kPi / pair.zeta;
-        const double prefactor = -0.5 * x * std::sqrt(x) * pair.scale;
-        const double beta = pair.beta;
-        const double beta2 = beta * beta;
-
-        // 1D overlaps s[axis][i][j], j <= lb + 2, and the second derivatives
-        // of the right function d[axis][i][j], j <= lb
-        Overlap1D s[3];
-        double d[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
-        for (int axis = 0; axis < 3; ++axis) {
-            const auto xs = static_cast<std::size_t>(axis);
-            compute_overlap_1d(a.l, b.l + 2, pair.sigma, pair.pa[xs], pair.pb[xs], s[axis]);
-            for (int i = 0; i <= a.l; ++i) {
-                const double* si = s[axis][i];
-                for (int j = 0; j <= b.l; ++j) {
-                    double d2 = -2.0 * beta * (2.0 * j + 1.0) * si[j] + 4.0 * beta2 * si[j + 2];
-                    if (j >= 2) d2 += static_cast<double>(j * (j - 1)) * si[j - 2];
-                    d[axis][i][j] = d2;
+            if constexpr (DerivOrder >= 2) {
+                if (X == 0) {
+                    Val v2 = four_a2 * src[i + 2][j] -
+                             two_a * Val(static_cast<double>(2 * i + 1)) * src[i][j];
+                    if (i >= 2) v2 += Val(static_cast<double>(i * (i - 1))) * src[i - 2][j];
+                    d2[i][j] = v2;
+                } else {
+                    Val v2 = four_a2 * src[i][j + 2] -
+                             two_a * Val(static_cast<double>(2 * j + 1)) * src[i][j];
+                    if (j >= 2) v2 += Val(static_cast<double>(j * (j - 1))) * src[i][j - 2];
+                    d2[i][j] = v2;
                 }
             }
         }
+    }
+}
 
-        for (int ia = 0; ia < na; ++ia) {
-            const auto& ca = comps_a[static_cast<std::size_t>(ia)];
-            double* row = out + static_cast<std::size_t>(ia) * nb;
+template <bool IsKinetic, int DerivOrder, class Val>
+inline void eval_ovlp_kin_batch(
+    int la, int lb, int na, int nb, int X,
+    const std::vector<md_eri::AngularIndex>& comps_a,
+    const std::vector<md_eri::AngularIndex>& comps_b,
+    Val pref, Val sigma, Val alpha_X, Val beta,
+    const Val pa[3], const Val pb[3],
+    Val* const dst_sets[]) noexcept
+{
+    const int imax = la + (X == 0 ? DerivOrder : 0);
+    const int jmax_d = lb + (X == 1 ? DerivOrder : 0);
+    const int jmax_s = jmax_d + (IsKinetic ? 2 : 0);
 
-            for (int ib = 0; ib < nb; ++ib) {
-                const auto& cb = comps_b[static_cast<std::size_t>(ib)];
-                const double sx = s[0][ca.lx][cb.lx];
-                const double sy = s[1][ca.ly][cb.ly];
-                const double sz = s[2][ca.lz][cb.lz];
-                const double dx = d[0][ca.lx][cb.lx];
-                const double dy = d[1][ca.ly][cb.ly];
-                const double dz = d[2][ca.lz][cb.lz];
-                row[ib] += prefactor * (dx * sy * sz + sx * dy * sz + sx * sy * dz);
+    Val S0[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
+    Val S1[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
+    Val S2[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
+    Val D0[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
+    Val D1[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
+    Val D2[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
+
+    const Val two_b = Val(2.0) * beta;
+    const Val four_b2 = Val(4.0) * beta * beta;
+
+    for (int ax = 0; ax < 3; ++ax) {
+        Val s[kMaxAngularMomentum + 1][kMaxJ + 1];
+        compute_overlap_1d_t(imax, jmax_s, sigma, pa[ax], pb[ax], s);
+        build_1d_shell_deriv_from_table<Val, DerivOrder>(
+            la, lb, X, alpha_X, s, S0[ax], S1[ax], S2[ax]);
+
+        if constexpr (IsKinetic) {
+            Val d_raw[kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
+            for (int i = 0; i <= imax; ++i) {
+                for (int j = 0; j <= jmax_d; ++j) {
+                    Val dv = four_b2 * s[i][j + 2] -
+                             two_b * Val(static_cast<double>(2 * j + 1)) * s[i][j];
+                    if (j >= 2) dv += Val(static_cast<double>(j * (j - 1))) * s[i][j - 2];
+                    d_raw[i][j] = dv;
+                }
+            }
+            build_1d_shell_deriv_from_table<Val, DerivOrder>(
+                la, lb, X, alpha_X, d_raw, D0[ax], D1[ax], D2[ax]);
+        }
+    }
+
+    for (int ia = 0; ia < na; ++ia) {
+        const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+        const int ix = ca.lx, iy = ca.ly, iz = ca.lz;
+        const std::size_t row_off = static_cast<std::size_t>(ia) * nb;
+
+        for (int ib = 0; ib < nb; ++ib) {
+            const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+            const int jx = cb.lx, jy = cb.ly, jz = cb.lz;
+            const std::size_t idx = row_off + static_cast<std::size_t>(ib);
+
+            const Val sx0 = S0[0][ix][jx], sy0 = S0[1][iy][jy], sz0 = S0[2][iz][jz];
+
+            if constexpr (!IsKinetic) {
+                if constexpr (DerivOrder == 0) {
+                    dst_sets[0][idx] += pref * (sx0 * sy0 * sz0);
+                } else if constexpr (DerivOrder == 1) {
+                    const Val sx1 = S1[0][ix][jx], sy1 = S1[1][iy][jy], sz1 = S1[2][iz][jz];
+                    dst_sets[0][idx] += pref * (sx1 * sy0 * sz0);
+                    dst_sets[1][idx] += pref * (sx0 * sy1 * sz0);
+                    dst_sets[2][idx] += pref * (sx0 * sy0 * sz1);
+                } else {
+                    const Val sx1 = S1[0][ix][jx], sy1 = S1[1][iy][jy], sz1 = S1[2][iz][jz];
+                    const Val sx2 = S2[0][ix][jx], sy2 = S2[1][iy][jy], sz2 = S2[2][iz][jz];
+                    dst_sets[0][idx] += pref * (sx2 * sy0 * sz0);
+                    dst_sets[1][idx] += pref * (sx1 * sy1 * sz0);
+                    dst_sets[2][idx] += pref * (sx1 * sy0 * sz1);
+                    dst_sets[3][idx] += pref * (sx0 * sy2 * sz0);
+                    dst_sets[4][idx] += pref * (sx0 * sy1 * sz1);
+                    dst_sets[5][idx] += pref * (sx0 * sy0 * sz2);
+                }
+            } else {
+                const Val dx0 = D0[0][ix][jx], dy0 = D0[1][iy][jy], dz0 = D0[2][iz][jz];
+                if constexpr (DerivOrder == 0) {
+                    dst_sets[0][idx] += pref * (dx0 * sy0 * sz0 + sx0 * dy0 * sz0 + sx0 * sy0 * dz0);
+                } else if constexpr (DerivOrder == 1) {
+                    const Val sx1 = S1[0][ix][jx], sy1 = S1[1][iy][jy], sz1 = S1[2][iz][jz];
+                    const Val dx1 = D1[0][ix][jx], dy1 = D1[1][iy][jy], dz1 = D1[2][iz][jz];
+                    dst_sets[0][idx] += pref * (dx1 * sy0 * sz0 + sx1 * (dy0 * sz0 + sy0 * dz0));
+                    dst_sets[1][idx] += pref * (dy1 * sx0 * sz0 + sy1 * (dx0 * sz0 + sx0 * dz0));
+                    dst_sets[2][idx] += pref * (dz1 * sx0 * sy0 + sz1 * (dx0 * sy0 + sx0 * dy0));
+                } else {
+                    const Val sx1 = S1[0][ix][jx], sy1 = S1[1][iy][jy], sz1 = S1[2][iz][jz];
+                    const Val sx2 = S2[0][ix][jx], sy2 = S2[1][iy][jy], sz2 = S2[2][iz][jz];
+                    const Val dx1 = D1[0][ix][jx], dy1 = D1[1][iy][jy], dz1 = D1[2][iz][jz];
+                    const Val dx2 = D2[0][ix][jx], dy2 = D2[1][iy][jy], dz2 = D2[2][iz][jz];
+                    dst_sets[0][idx] += pref * (dx2 * sy0 * sz0 + sx2 * (dy0 * sz0 + sy0 * dz0));
+                    dst_sets[1][idx] += pref * (dx1 * sy1 * sz0 + sx1 * dy1 * sz0 + sx1 * sy1 * dz0);
+                    dst_sets[2][idx] += pref * (dx1 * sy0 * sz1 + sx1 * dy0 * sz1 + sx1 * sy0 * dz1);
+                    dst_sets[3][idx] += pref * (dy2 * sx0 * sz0 + sy2 * (dx0 * sz0 + sx0 * dz0));
+                    dst_sets[4][idx] += pref * (dx0 * sy1 * sz1 + sx0 * dy1 * sz1 + sx0 * sy1 * dz1);
+                    dst_sets[5][idx] += pref * (dz2 * sx0 * sy0 + sz2 * (dx0 * sy0 + sx0 * dy0));
+                }
             }
         }
+    }
+}
+
+template <bool IsKinetic, int DerivOrder>
+void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out)
+{
+    validate_shell(a);
+    validate_shell(b);
+    if constexpr (DerivOrder > 0) {
+        if (std::min(a.l, b.l) + DerivOrder > kMaxAngularMomentum) {
+            throw std::length_error(
+                "md_1e: overlap/kinetic derivative exceeds supported angular momentum");
+        }
+    }
+
+    const int na = ncart(a.l);
+    const int nb = ncart(b.l);
+    const std::size_t set = static_cast<std::size_t>(na) * nb;
+    const int X = (a.l <= b.l) ? 0 : 1;
+
+    constexpr int kPrimarySets = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6);
+    double* primary_dst[kPrimarySets];
+    if constexpr (DerivOrder == 0) {
+        primary_dst[0] = out;
+    } else if constexpr (DerivOrder == 1) {
+        for (int ax = 0; ax < 3; ++ax) {
+            primary_dst[ax] = out + static_cast<std::size_t>(3 * X + ax) * set;
+        }
+    } else {
+        // Upper triangle indices of (A_x, A_y, A_z) inside 6x6 tri_index(6, p, q):
+        // {0, 1, 2, 6, 7, 11}. Note H_AA == H_BB == H_XX regardless of X.
+        constexpr int kAAIdx[6] = {0, 1, 2, 6, 7, 11};
+        for (int b_idx = 0; b_idx < 6; ++b_idx) {
+            primary_dst[b_idx] = out + static_cast<std::size_t>(kAAIdx[b_idx]) * set;
+        }
+    }
+
+    PrimitivePair pairs_stack[64];
+    std::vector<PrimitivePair> pairs_vec;
+    const std::size_t max_pairs = a.primitives.size() * b.primitives.size();
+    PrimitivePair* pairs = pairs_stack;
+    if (max_pairs > 64) {
+        pairs_vec.resize(max_pairs);
+        pairs = pairs_vec.data();
+    }
+    int npairs = 0;
+    for_each_primitive_pair(a, b, [&](const PrimitivePair& p) {
+        pairs[npairs++] = p;
     });
 
-    apply_component_normalization(a.l, b.l, out);
+    if (npairs == 0) {
+        constexpr std::size_t kTotalSets = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 6 : 21);
+        std::fill_n(out, kTotalSets * set, 0.0);
+        return;
+    }
+
+    const auto& comps_a = md_eri::cartesian_components(a.l);
+    const auto& comps_b = md_eri::cartesian_components(b.l);
+    constexpr double kKinScale = IsKinetic ? -0.5 : 1.0;
+
+    if (npairs == 1) {
+        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+            std::fill_n(primary_dst[b_idx], set, 0.0);
+        }
+        const auto& p = pairs[0];
+        const double x = kPi / p.zeta;
+        const double pref = kKinScale * x * std::sqrt(x) * p.scale;
+        const double alpha_X = (X == 0) ? p.alpha : p.beta;
+        const double pa[3] = {p.pa[0], p.pa[1], p.pa[2]};
+        const double pb[3] = {p.pb[0], p.pb[1], p.pb[2]};
+        eval_ovlp_kin_batch<IsKinetic, DerivOrder, double>(
+            a.l, b.l, na, nb, X, comps_a, comps_b,
+            pref, p.sigma, alpha_X, p.beta, pa, pb, primary_dst);
+    } else {
+        Scratch& scr = scratch();
+        Simd* simd_dst[kPrimarySets];
+        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+            simd_dst[b_idx] = scr.pair_acc_simd[static_cast<std::size_t>(b_idx)].data();
+            for (std::size_t k = 0; k < set; ++k) simd_dst[b_idx][k] = Simd(0.0);
+        }
+
+        for (int p0 = 0; p0 < npairs; p0 += kSimdW) {
+            const int nvalid = std::min(kSimdW, npairs - p0);
+            alignas(32) double pref_arr[kSimdW];
+            alignas(32) double sig_arr[kSimdW];
+            alignas(32) double ax_arr[kSimdW];
+            alignas(32) double beta_arr[kSimdW];
+            alignas(32) double pa_arr[3][kSimdW];
+            alignas(32) double pb_arr[3][kSimdW];
+
+            for (int lane = 0; lane < kSimdW; ++lane) {
+                const auto& p = pairs[p0 + (lane < nvalid ? lane : 0)];
+                const double x = kPi / p.zeta;
+                pref_arr[lane] = (lane < nvalid) ? (kKinScale * x * std::sqrt(x) * p.scale) : 0.0;
+                sig_arr[lane] = p.sigma;
+                ax_arr[lane] = (X == 0) ? p.alpha : p.beta;
+                beta_arr[lane] = p.beta;
+                for (int axis = 0; axis < 3; ++axis) {
+                    const auto xs = static_cast<std::size_t>(axis);
+                    pa_arr[axis][lane] = p.pa[xs];
+                    pb_arr[axis][lane] = p.pb[xs];
+                }
+            }
+
+            const Simd pa_v[3] = {load_simd(pa_arr[0]), load_simd(pa_arr[1]), load_simd(pa_arr[2])};
+            const Simd pb_v[3] = {load_simd(pb_arr[0]), load_simd(pb_arr[1]), load_simd(pb_arr[2])};
+            eval_ovlp_kin_batch<IsKinetic, DerivOrder, Simd>(
+                a.l, b.l, na, nb, X, comps_a, comps_b,
+                load_simd(pref_arr), load_simd(sig_arr),
+                load_simd(ax_arr), load_simd(beta_arr),
+                pa_v, pb_v, simd_dst);
+        }
+
+        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+            double* __restrict__ dst = primary_dst[b_idx];
+            const Simd* __restrict__ src = simd_dst[b_idx];
+            std::size_t k = 0;
+            for (; k + 4 <= set; k += 4) {
+                hsum4(src[k + 0], src[k + 1], src[k + 2], src[k + 3]).storeu(dst + k);
+            }
+            for (; k < set; ++k) dst[k] = hsum(src[k]);
+        }
+    }
+
+    for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+        apply_component_normalization(a.l, b.l, primary_dst[b_idx]);
+    }
+
+    if constexpr (DerivOrder == 1) {
+        const double* __restrict__ dX = out + static_cast<std::size_t>(3 * X) * set;
+        double* __restrict__ dY = out + static_cast<std::size_t>(3 * (1 - X)) * set;
+        for (std::size_t k = 0; k < 3 * set; ++k) dY[k] = -dX[k];
+    } else if constexpr (DerivOrder == 2) {
+        auto shell_set = [&](int p, int q) {
+            return out + static_cast<std::size_t>(tri_index(6, p, q)) * set;
+        };
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                const double* __restrict__ src = shell_set(std::min(i, j), std::max(i, j));
+                double* __restrict__ dst = shell_set(i, 3 + j);
+                for (std::size_t k = 0; k < set; ++k) dst[k] = -src[k];
+            }
+        }
+        for (int i = 0; i < 3; ++i) {
+            for (int j = i; j < 3; ++j) {
+                std::copy_n(shell_set(i, j), set, shell_set(3 + i, 3 + j));
+            }
+        }
+    }
+}
+
+}  // namespace
+
+void compute_overlap(const Shell& a, const Shell& b, double* out)
+{
+    compute_ovlp_kin_unified<false, 0>(a, b, out);
+}
+
+void compute_overlap_deriv1(const Shell& a, const Shell& b, double* out)
+{
+    compute_ovlp_kin_unified<false, 1>(a, b, out);
+}
+
+void compute_overlap_deriv2(const Shell& a, const Shell& b, double* out)
+{
+    compute_ovlp_kin_unified<false, 2>(a, b, out);
+}
+
+void compute_kinetic(const Shell& a, const Shell& b, double* out)
+{
+    compute_ovlp_kin_unified<true, 0>(a, b, out);
+}
+
+void compute_kinetic_deriv1(const Shell& a, const Shell& b, double* out)
+{
+    compute_ovlp_kin_unified<true, 1>(a, b, out);
+}
+
+void compute_kinetic_deriv2(const Shell& a, const Shell& b, double* out)
+{
+    compute_ovlp_kin_unified<true, 2>(a, b, out);
 }
 
 // M_ab = sum_pairs (pi/zeta)^{3/2} * scale * N_a * N_b * mx^i * my^j * mz^k,
@@ -789,6 +1037,62 @@ void compute_multipoles(
     }
 }
 
+namespace {
+
+// Stage-1 z-contraction for 3-stage Hermite sum-factorization (O(l^7) -> O(l^5)):
+//   T1[(iz * jz_stride + jz) * tu_stride + t * u_stride + u]
+//     = sum_{v = 0}^{iz + jz + dv_extra} ez(iz, jz)[v] * R[H.index[t][u][v + r_vshift]]
+// evaluated over 0 <= iz <= la, 0 <= jz <= lb, t + u <= (la - iz) + (lb - jz) + tu_extra.
+template <class Value>
+inline void build_t1_z_table(
+    int la, int lb,
+    int dv_extra,
+    int r_vshift,
+    int tu_extra,
+    int stride_i, int stride_j,
+    int u_stride,
+    const double* __restrict__ ez_table,
+    const Value* __restrict__ R,
+    const HermiteTables& H,
+    Value* __restrict__ T1) noexcept
+{
+    const int jz_stride = lb + 1;
+    const int tu_stride = u_stride * u_stride;
+    for (int iz = 0; iz <= la; ++iz) {
+        for (int jz = 0; jz <= lb; ++jz) {
+            const double* __restrict__ ez = ez_table + iz * stride_i + jz * stride_j;
+            const int vmax = iz + jz + dv_extra;
+            const int l_xy = (la - iz) + (lb - jz) + tu_extra;
+            Value* __restrict__ dst_tu =
+                T1 + static_cast<std::size_t>(iz * jz_stride + jz) * tu_stride;
+            for (int t = 0; t <= l_xy; ++t) {
+                Value* __restrict__ dst_u = dst_tu + t * u_stride;
+                const int u_lim = l_xy - t;
+                for (int u = 0; u <= u_lim; ++u) {
+                    const short* __restrict__ idx_v = H.index[t][u] + r_vshift;
+                    Value acc = Value(ez[0]) * R[idx_v[0]];
+                    for (int v = 1; v <= vmax; ++v) {
+                        acc += Value(ez[v]) * R[idx_v[v]];
+                    }
+                    dst_u[u] = acc;
+                }
+            }
+        }
+    }
+}
+
+template <class Value>
+inline Value dot_1d(const double* __restrict__ e, const Value* __restrict__ u, int tmax) noexcept
+{
+    Value acc = Value(e[0]) * u[0];
+    for (int t = 1; t <= tmax; ++t) {
+        acc += Value(e[t]) * u[t];
+    }
+    return acc;
+}
+
+}  // namespace
+
 // V_ab = sum_pairs (2*pi/zeta) * scale * N_a * N_b *
 //   sum_{tuv} E^{ax,bx}_t * E^{ay,by}_u * E^{az,bz}_v *
 //   sum_c -q_c R^0_{tuv}(zeta, P - C_c)
@@ -814,12 +1118,16 @@ void compute_nuclear_attraction_sum(
     const int L_tot = a.l + b.l;
     const int stride_j = L_tot + 1;
     const int stride_i = (b.l + 1) * stride_j;
+    const int u_stride = L_tot + 1;
+    const int tu_stride = u_stride * u_stride;
+    const int jz_stride = b.l + 1;
     const int nherm = num_hermite(L_tot);
     const HermiteTables& H = hermite_tables();
     Scratch& scr = scratch();
     const double* const ex = scr.e[0].data();
     const double* const ey = scr.e[1].data();
     const double* const ez = scr.e[2].data();
+    double* const T1 = scr.t1_scalar[0].data();
 
     for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
         compute_pair_e_coefficients(pair, a.l, b.l, scr);
@@ -837,19 +1145,33 @@ void compute_nuclear_attraction_sum(
         double R_buf[kMaxHermite];
         for (int h = 0; h < nherm; ++h) R_buf[h] = hsum(r_sum[h]);
 
+        build_t1_z_table<double>(
+            a.l, b.l, 0, 0, 0, stride_i, stride_j, u_stride, ez, R_buf, H, T1);
+
         const double prefactor = (2.0 * kPi / pair.zeta) * pair.scale;
 
         for (int ia = 0; ia < na; ++ia) {
             const auto& ca = comps_a[static_cast<std::size_t>(ia)];
-            double* row = out + static_cast<std::size_t>(ia) * nb;
+            double* __restrict__ row = out + static_cast<std::size_t>(ia) * nb;
 
             for (int ib = 0; ib < nb; ++ib) {
                 const auto& cb = comps_b[static_cast<std::size_t>(ib)];
-                const double sum = contract_hermite<double>(
-                    ex + ca.lx * stride_i + cb.lx * stride_j, ca.lx + cb.lx,
-                    ey + ca.ly * stride_i + cb.ly * stride_j, ca.ly + cb.ly,
-                    ez + ca.lz * stride_i + cb.lz * stride_j, ca.lz + cb.lz,
-                    R_buf, H);
+                const double* __restrict__ ex_ab = ex + ca.lx * stride_i + cb.lx * stride_j;
+                const double* __restrict__ ey_ab = ey + ca.ly * stride_i + cb.ly * stride_j;
+                const double* __restrict__ t1_tu =
+                    T1 + static_cast<std::size_t>(ca.lz * jz_stride + cb.lz) * tu_stride;
+                const int tx = ca.lx + cb.lx;
+                const int ty = ca.ly + cb.ly;
+
+                double sum = 0.0;
+                for (int t = 0; t <= tx; ++t) {
+                    const double* __restrict__ t1_u = t1_tu + t * u_stride;
+                    double in_u = ey_ab[0] * t1_u[0];
+                    for (int u = 1; u <= ty; ++u) {
+                        in_u += ey_ab[u] * t1_u[u];
+                    }
+                    sum += ex_ab[t] * in_u;
+                }
                 row[ib] += prefactor * sum;
             }
         }
@@ -1030,6 +1352,14 @@ void compute_nuclear_deriv1_1pass(
     double* const dX = out + static_cast<std::size_t>(3 * X) * set;
     double* const dY = out + static_cast<std::size_t>(3 * Y) * set;
 
+    const int u_stride = L_ext + 1;
+    const int tu_stride = u_stride * u_stride;
+    const int jz_stride = b.l + 1;
+    Simd* const T1_0 = scr.t1_simd[0].data();
+    Simd* const T1_z = scr.t1_simd[1].data();
+    double* const T1s_e = scr.t1_scalar[0].data();
+    double* const T1s_de = scr.t1_scalar[1].data();
+
     for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
         const double alpha_X = (X == 0) ? pair.alpha : pair.beta;
         for (int ax = 0; ax < 3; ++ax) {
@@ -1041,7 +1371,7 @@ void compute_nuclear_deriv1_1pass(
         }
 
         const double prefactor = (2.0 * kPi / pair.zeta) * pair.scale;
-        const double neg_pref = -prefactor;
+        const Simd neg_pref_v(-prefactor);
         Simd* r_sum = scr.r_sum.data();
         for (int h = 0; h < nherm_ext; ++h) r_sum[h] = Simd(0.0);
 
@@ -1052,24 +1382,66 @@ void compute_nuclear_deriv1_1pass(
                 L_ext, pair.zeta, pair.center, charges + c0, nvalid, v, scr);
             for (int h = 0; h < nherm_ext; ++h) r_sum[h] += R[h];
 
+            build_t1_z_table<Simd>(
+                a.l, b.l, 0, 0, 1, stride_i, stride_j, u_stride, ez, R, H, T1_0);
+            build_t1_z_table<Simd>(
+                a.l, b.l, 0, 1, 0, stride_i, stride_j, u_stride, ez, R, H, T1_z);
+
             double* const c_base = out + (6 + 3 * c0) * set;
             for (int ia = 0; ia < na; ++ia) {
                 const auto& ca = comps_a[static_cast<std::size_t>(ia)];
                 for (int ib = 0; ib < nb; ++ib) {
                     const auto& cb = comps_b[static_cast<std::size_t>(ib)];
-                    Simd s3[3];
-                    contract_hermite_3shift(
-                        ex + ca.lx * stride_i + cb.lx * stride_j, ca.lx + cb.lx,
-                        ey + ca.ly * stride_i + cb.ly * stride_j, ca.ly + cb.ly,
-                        ez + ca.lz * stride_i + cb.lz * stride_j, ca.lz + cb.lz,
-                        R, H, s3);
+                    const double* __restrict__ ex_ab = ex + ca.lx * stride_i + cb.lx * stride_j;
+                    const double* __restrict__ ey_ab = ey + ca.ly * stride_i + cb.ly * stride_j;
+                    const std::size_t z_off =
+                        static_cast<std::size_t>(ca.lz * jz_stride + cb.lz) * tu_stride;
+                    const Simd* __restrict__ t1_0 = T1_0 + z_off;
+                    const Simd* __restrict__ t1_z = T1_z + z_off;
+                    const int tx = ca.lx + cb.lx;
+                    const int ty = ca.ly + cb.ly;
+
+                    Simd U0[kMaxLTotal + 1];
+                    Simd s1_y(0.0), s2_z(0.0);
+                    for (int t = 0; t <= tx; ++t) {
+                        const Simd* __restrict__ r0 = t1_0 + t * u_stride;
+                        const Simd* __restrict__ rz = t1_z + t * u_stride;
+                        Simd u0 = Simd(ey_ab[0]) * r0[0];
+                        Simd uy = Simd(ey_ab[0]) * r0[1];
+                        Simd uz = Simd(ey_ab[0]) * rz[0];
+                        for (int u = 1; u <= ty; ++u) {
+                            const Simd eyv(ey_ab[u]);
+                            u0 += eyv * r0[u];
+                            uy += eyv * r0[u + 1];
+                            uz += eyv * rz[u];
+                        }
+                        U0[t] = u0;
+                        const Simd exv(ex_ab[t]);
+                        s1_y += exv * uy;
+                        s2_z += exv * uz;
+                    }
+                    {
+                        const Simd* __restrict__ r0_hi = t1_0 + (tx + 1) * u_stride;
+                        Simd u0_hi = Simd(ey_ab[0]) * r0_hi[0];
+                        for (int u = 1; u <= ty; ++u) {
+                            u0_hi += Simd(ey_ab[u]) * r0_hi[u];
+                        }
+                        U0[tx + 1] = u0_hi;
+                    }
+                    const Simd s0_x = dot_1d<Simd>(ex_ab, U0 + 1, tx);
+
+                    const Simd s3[3] = {
+                        neg_pref_v * s0_x,
+                        neg_pref_v * s1_y,
+                        neg_pref_v * s2_z,
+                    };
                     const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
                     for (int ax = 0; ax < 3; ++ax) {
                         alignas(32) double lanes[kSimdW];
                         s3[ax].store(lanes);
                         for (int lane = 0; lane < nvalid; ++lane) {
                             c_base[static_cast<std::size_t>(3 * lane + ax) * set + elem] +=
-                                neg_pref * lanes[lane];
+                                lanes[lane];
                         }
                     }
                 }
@@ -1079,21 +1451,57 @@ void compute_nuclear_deriv1_1pass(
         double R_buf[kMaxHermite];
         for (int h = 0; h < nherm_ext; ++h) R_buf[h] = hsum(r_sum[h]);
 
+        build_t1_z_table<double>(
+            a.l, b.l, 0, 0, 1, stride_i, stride_j, u_stride, ez, R_buf, H, T1s_e);
+        build_t1_z_table<double>(
+            a.l, b.l, 1, 0, 0, stride_i, stride_j, u_stride, dez, R_buf, H, T1s_de);
+
         for (int ia = 0; ia < na; ++ia) {
             const auto& ca = comps_a[static_cast<std::size_t>(ia)];
             for (int ib = 0; ib < nb; ++ib) {
                 const auto& cb = comps_b[static_cast<std::size_t>(ib)];
                 const int ox = ca.lx * stride_i + cb.lx * stride_j;
                 const int oy = ca.ly * stride_i + cb.ly * stride_j;
-                const int oz = ca.lz * stride_i + cb.lz * stride_j;
-                const int tx = ca.lx + cb.lx, ty = ca.ly + cb.ly, tz = ca.lz + cb.lz;
+                const int tx = ca.lx + cb.lx, ty = ca.ly + cb.ly;
+                const std::size_t z_off =
+                    static_cast<std::size_t>(ca.lz * jz_stride + cb.lz) * tu_stride;
+                const double* __restrict__ t1_e = T1s_e + z_off;
+                const double* __restrict__ t1_de = T1s_de + z_off;
+                const double* __restrict__ ex_ab = ex + ox;
+                const double* __restrict__ dex_ab = dex + ox;
+                const double* __restrict__ ey_ab = ey + oy;
+                const double* __restrict__ dey_ab = dey + oy;
+
+                double U_e[kMaxLTotal + 1];
+                double val_y = 0.0, val_z = 0.0;
+                for (int t = 0; t <= tx; ++t) {
+                    const double* __restrict__ re = t1_e + t * u_stride;
+                    const double* __restrict__ rde = t1_de + t * u_stride;
+                    double ue = ey_ab[0] * re[0];
+                    double udey = dey_ab[0] * re[0];
+                    double udez = ey_ab[0] * rde[0];
+                    for (int u = 1; u <= ty; ++u) {
+                        ue += ey_ab[u] * re[u];
+                        udey += dey_ab[u] * re[u];
+                        udez += ey_ab[u] * rde[u];
+                    }
+                    udey += dey_ab[ty + 1] * re[ty + 1];
+                    U_e[t] = ue;
+                    val_y += ex_ab[t] * udey;
+                    val_z += ex_ab[t] * udez;
+                }
+                {
+                    const double* __restrict__ re_hi = t1_e + (tx + 1) * u_stride;
+                    double ue_hi = ey_ab[0] * re_hi[0];
+                    for (int u = 1; u <= ty; ++u) ue_hi += ey_ab[u] * re_hi[u];
+                    U_e[tx + 1] = ue_hi;
+                }
+                const double val_x = dot_1d<double>(dex_ab, U_e, tx + 1);
+
                 const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
-                dX[0 * set + elem] += prefactor * contract_hermite<double>(
-                    dex + ox, tx + 1, ey + oy, ty, ez + oz, tz, R_buf, H);
-                dX[1 * set + elem] += prefactor * contract_hermite<double>(
-                    ex + ox, tx, dey + oy, ty + 1, ez + oz, tz, R_buf, H);
-                dX[2 * set + elem] += prefactor * contract_hermite<double>(
-                    ex + ox, tx, ey + oy, ty, dez + oz, tz + 1, R_buf, H);
+                dX[0 * set + elem] += prefactor * val_x;
+                dX[1 * set + elem] += prefactor * val_y;
+                dX[2 * set + elem] += prefactor * val_z;
             }
         }
     });
@@ -1158,6 +1566,18 @@ void compute_nuclear_deriv2_1pass(
         return out + (21 + 24 * c + static_cast<std::size_t>(k)) * set;
     };
 
+    const int u_stride = L_ext + 1;
+    const int tu_stride = u_stride * u_stride;
+    const int jz_stride = b.l + 1;
+    Simd* const T1_0 = scr.t1_simd[0].data();
+    Simd* const T1_z1 = scr.t1_simd[1].data();
+    Simd* const T1_z2 = scr.t1_simd[2].data();
+    Simd* const T1_dz1 = scr.t1_simd[3].data();
+    Simd* const T1_dz1_z1 = scr.t1_simd[4].data();
+    double* const T1s_e = scr.t1_scalar[0].data();
+    double* const T1s_de1 = scr.t1_scalar[1].data();
+    double* const T1s_de2 = scr.t1_scalar[2].data();
+
     for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
         const double alpha_X = (X == 0) ? pair.alpha : pair.beta;
         for (int ax = 0; ax < 3; ++ax) {
@@ -1169,7 +1589,8 @@ void compute_nuclear_deriv2_1pass(
         }
 
         const double prefactor = (2.0 * kPi / pair.zeta) * pair.scale;
-        const double neg_pref = -prefactor;
+        const Simd pref_v(prefactor);
+        const Simd neg_pref_v(-prefactor);
         Simd* r_sum = scr.r_sum.data();
         for (int h = 0; h < nherm_ext; ++h) r_sum[h] = Simd(0.0);
 
@@ -1180,49 +1601,161 @@ void compute_nuclear_deriv2_1pass(
                 L_ext, pair.zeta, pair.center, charges + c0, nvalid, v, scr);
             for (int h = 0; h < nherm_ext; ++h) r_sum[h] += R[h];
 
+            build_t1_z_table<Simd>(
+                a.l, b.l, 0, 0, 2, stride_i, stride_j, u_stride, e_ax[2], R, H, T1_0);
+            build_t1_z_table<Simd>(
+                a.l, b.l, 0, 1, 1, stride_i, stride_j, u_stride, e_ax[2], R, H, T1_z1);
+            build_t1_z_table<Simd>(
+                a.l, b.l, 0, 2, 0, stride_i, stride_j, u_stride, e_ax[2], R, H, T1_z2);
+            build_t1_z_table<Simd>(
+                a.l, b.l, 1, 0, 1, stride_i, stride_j, u_stride, de1_ax[2], R, H, T1_dz1);
+            build_t1_z_table<Simd>(
+                a.l, b.l, 1, 1, 0, stride_i, stride_j, u_stride, de1_ax[2], R, H, T1_dz1_z1);
+
             for (int ia = 0; ia < na; ++ia) {
                 const auto& ca = comps_a[static_cast<std::size_t>(ia)];
                 for (int ib = 0; ib < nb; ++ib) {
                     const auto& cb = comps_b[static_cast<std::size_t>(ib)];
-                    const int off[3] = {
-                        ca.lx * stride_i + cb.lx * stride_j,
-                        ca.ly * stride_i + cb.ly * stride_j,
-                        ca.lz * stride_i + cb.lz * stride_j,
-                    };
-                    const int tmax[3] = {ca.lx + cb.lx, ca.ly + cb.ly, ca.lz + cb.lz};
+                    const int ox = ca.lx * stride_i + cb.lx * stride_j;
+                    const int oy = ca.ly * stride_i + cb.ly * stride_j;
+                    const int tx = ca.lx + cb.lx;
+                    const int ty = ca.ly + cb.ly;
                     const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+                    const std::size_t z_off =
+                        static_cast<std::size_t>(ca.lz * jz_stride + cb.lz) * tu_stride;
 
-                    // CC_c(i, j), i <= j (6 blocks): +R_{(t,u,v)+e_i+e_j}
-                    Simd cc6[6];
-                    contract_hermite_6shift(
-                        e_ax[0] + off[0], tmax[0],
-                        e_ax[1] + off[1], tmax[1],
-                        e_ax[2] + off[2], tmax[2],
-                        R, H, cc6);
+                    const double* __restrict__ ex_ab = e_ax[0] + ox;
+                    const double* __restrict__ dex_ab = de1_ax[0] + ox;
+                    const double* __restrict__ ey_ab = e_ax[1] + oy;
+                    const double* __restrict__ dey_ab = de1_ax[1] + oy;
+
+                    const Simd* __restrict__ t1_0 = T1_0 + z_off;
+                    const Simd* __restrict__ t1_z1 = T1_z1 + z_off;
+                    const Simd* __restrict__ t1_z2 = T1_z2 + z_off;
+                    const Simd* __restrict__ t1_dz1 = T1_dz1 + z_off;
+                    const Simd* __restrict__ t1_dz1_z1 = T1_dz1_z1 + z_off;
+
+                    Simd U0[kMaxLTotal + 1];
+                    Simd U0_u1[kMaxLTotal + 1];
+                    Simd Uz1[kMaxLTotal + 1];
+                    Simd Ud0[kMaxLTotal + 1];
+                    Simd U_dz1[kMaxLTotal + 1];
+
+                    Simd cc_yy(0.0), cc_yz(0.0), cc_zz(0.0);
+                    Simd xc_11(0.0), xc_12(0.0), xc_21(0.0), xc_22(0.0);
+
+                    for (int t = 0; t <= tx; ++t) {
+                        const Simd* __restrict__ r0 = t1_0 + t * u_stride;
+                        const Simd* __restrict__ rz1 = t1_z1 + t * u_stride;
+                        const Simd* __restrict__ rz2 = t1_z2 + t * u_stride;
+                        const Simd* __restrict__ rdz1 = t1_dz1 + t * u_stride;
+                        const Simd* __restrict__ rdzz = t1_dz1_z1 + t * u_stride;
+
+                        Simd u0(0.0), u0_1(0.0), u0_2(0.0);
+                        Simd uz1(0.0), uz1_1(0.0), uz2(0.0);
+                        Simd u_dz1(0.0), u_dz1_1(0.0), u_dzz(0.0);
+                        for (int u = 0; u <= ty; ++u) {
+                            const Simd eyv(ey_ab[u]);
+                            u0 += eyv * r0[u];
+                            u0_1 += eyv * r0[u + 1];
+                            u0_2 += eyv * r0[u + 2];
+                            uz1 += eyv * rz1[u];
+                            uz1_1 += eyv * rz1[u + 1];
+                            uz2 += eyv * rz2[u];
+                            u_dz1 += eyv * rdz1[u];
+                            u_dz1_1 += eyv * rdz1[u + 1];
+                            u_dzz += eyv * rdzz[u];
+                        }
+                        Simd ud0(0.0), ud0_1(0.0), udz1(0.0);
+                        for (int u = 0; u <= ty + 1; ++u) {
+                            const Simd deyv(dey_ab[u]);
+                            ud0 += deyv * r0[u];
+                            ud0_1 += deyv * r0[u + 1];
+                            udz1 += deyv * rz1[u];
+                        }
+
+                        U0[t] = u0;
+                        U0_u1[t] = u0_1;
+                        Uz1[t] = uz1;
+                        Ud0[t] = ud0;
+                        U_dz1[t] = u_dz1;
+
+                        const Simd exv(ex_ab[t]);
+                        cc_yy += exv * u0_2;
+                        cc_yz += exv * uz1_1;
+                        cc_zz += exv * uz2;
+                        xc_11 += exv * ud0_1;
+                        xc_12 += exv * udz1;
+                        xc_21 += exv * u_dz1_1;
+                        xc_22 += exv * u_dzz;
+                    }
+                    {
+                        const int t1 = tx + 1;
+                        const Simd* __restrict__ r0 = t1_0 + t1 * u_stride;
+                        const Simd* __restrict__ rz1 = t1_z1 + t1 * u_stride;
+                        const Simd* __restrict__ rdz1 = t1_dz1 + t1 * u_stride;
+                        Simd u0(0.0), u0_1(0.0), uz1(0.0), u_dz1(0.0);
+                        for (int u = 0; u <= ty; ++u) {
+                            const Simd eyv(ey_ab[u]);
+                            u0 += eyv * r0[u];
+                            u0_1 += eyv * r0[u + 1];
+                            uz1 += eyv * rz1[u];
+                            u_dz1 += eyv * rdz1[u];
+                        }
+                        Simd ud0(0.0);
+                        for (int u = 0; u <= ty + 1; ++u) {
+                            ud0 += Simd(dey_ab[u]) * r0[u];
+                        }
+                        U0[t1] = u0;
+                        U0_u1[t1] = u0_1;
+                        Uz1[t1] = uz1;
+                        Ud0[t1] = ud0;
+                        U_dz1[t1] = u_dz1;
+                    }
+                    {
+                        const int t2 = tx + 2;
+                        const Simd* __restrict__ r0 = t1_0 + t2 * u_stride;
+                        Simd u0(0.0);
+                        for (int u = 0; u <= ty; ++u) {
+                            u0 += Simd(ey_ab[u]) * r0[u];
+                        }
+                        U0[t2] = u0;
+                    }
+
+                    const Simd cc6[6] = {
+                        pref_v * dot_1d<Simd>(ex_ab, U0 + 2, tx),
+                        pref_v * dot_1d<Simd>(ex_ab, U0_u1 + 1, tx),
+                        pref_v * dot_1d<Simd>(ex_ab, Uz1 + 1, tx),
+                        pref_v * cc_yy,
+                        pref_v * cc_yz,
+                        pref_v * cc_zz,
+                    };
                     for (int uv = 0; uv < 6; ++uv) {
                         alignas(32) double lanes[kSimdW];
                         cc6[uv].store(lanes);
                         for (int lane = 0; lane < nvalid; ++lane) {
                             charge_set(c0 + static_cast<std::size_t>(lane), 18 + uv)[elem] +=
-                                prefactor * lanes[lane];
+                                lanes[lane];
                         }
                     }
 
-                    // XC_c(i, j), i, j in 0..2 (9 blocks): dE1_X[i] with -R_{(t,u,v)+e_j}
-                    for (int i = 0; i < 3; ++i) {
-                        Simd xc3[3];
-                        contract_hermite_3shift(
-                            (i == 0 ? de1_ax[0] : e_ax[0]) + off[0], tmax[0] + (i == 0 ? 1 : 0),
-                            (i == 1 ? de1_ax[1] : e_ax[1]) + off[1], tmax[1] + (i == 1 ? 1 : 0),
-                            (i == 2 ? de1_ax[2] : e_ax[2]) + off[2], tmax[2] + (i == 2 ? 1 : 0),
-                            R, H, xc3);
-                        for (int j = 0; j < 3; ++j) {
-                            alignas(32) double lanes[kSimdW];
-                            xc3[j].store(lanes);
-                            for (int lane = 0; lane < nvalid; ++lane) {
-                                charge_set(c0 + static_cast<std::size_t>(lane),
-                                           9 * X + 3 * i + j)[elem] += neg_pref * lanes[lane];
-                            }
+                    const Simd xc9[9] = {
+                        neg_pref_v * dot_1d<Simd>(dex_ab, U0 + 1, tx + 1),
+                        neg_pref_v * dot_1d<Simd>(dex_ab, U0_u1, tx + 1),
+                        neg_pref_v * dot_1d<Simd>(dex_ab, Uz1, tx + 1),
+                        neg_pref_v * dot_1d<Simd>(ex_ab, Ud0 + 1, tx),
+                        neg_pref_v * xc_11,
+                        neg_pref_v * xc_12,
+                        neg_pref_v * dot_1d<Simd>(ex_ab, U_dz1 + 1, tx),
+                        neg_pref_v * xc_21,
+                        neg_pref_v * xc_22,
+                    };
+                    for (int ij = 0; ij < 9; ++ij) {
+                        alignas(32) double lanes[kSimdW];
+                        xc9[ij].store(lanes);
+                        for (int lane = 0; lane < nvalid; ++lane) {
+                            charge_set(c0 + static_cast<std::size_t>(lane),
+                                       9 * X + ij)[elem] += lanes[lane];
                         }
                     }
                 }
@@ -1232,39 +1765,110 @@ void compute_nuclear_deriv2_1pass(
         double R_buf[kMaxHermite];
         for (int h = 0; h < nherm_ext; ++h) R_buf[h] = hsum(r_sum[h]);
 
+        build_t1_z_table<double>(
+            a.l, b.l, 0, 0, 2, stride_i, stride_j, u_stride, e_ax[2], R_buf, H, T1s_e);
+        build_t1_z_table<double>(
+            a.l, b.l, 1, 0, 1, stride_i, stride_j, u_stride, de1_ax[2], R_buf, H, T1s_de1);
+        build_t1_z_table<double>(
+            a.l, b.l, 2, 0, 0, stride_i, stride_j, u_stride, de2_ax[2], R_buf, H, T1s_de2);
+
         // H_XX(i, j), i <= j (6 scalar contractions against R_sum)
+        double* const h_xx_dst[6] = {
+            shell_set(3 * X + 0, 3 * X + 0),
+            shell_set(3 * X + 0, 3 * X + 1),
+            shell_set(3 * X + 0, 3 * X + 2),
+            shell_set(3 * X + 1, 3 * X + 1),
+            shell_set(3 * X + 1, 3 * X + 2),
+            shell_set(3 * X + 2, 3 * X + 2),
+        };
         for (int ia = 0; ia < na; ++ia) {
             const auto& ca = comps_a[static_cast<std::size_t>(ia)];
             for (int ib = 0; ib < nb; ++ib) {
                 const auto& cb = comps_b[static_cast<std::size_t>(ib)];
-                const int off[3] = {
-                    ca.lx * stride_i + cb.lx * stride_j,
-                    ca.ly * stride_i + cb.ly * stride_j,
-                    ca.lz * stride_i + cb.lz * stride_j,
-                };
-                const int tmax[3] = {ca.lx + cb.lx, ca.ly + cb.ly, ca.lz + cb.lz};
+                const int ox = ca.lx * stride_i + cb.lx * stride_j;
+                const int oy = ca.ly * stride_i + cb.ly * stride_j;
+                const int tx = ca.lx + cb.lx;
+                const int ty = ca.ly + cb.ly;
                 const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+                const std::size_t z_off =
+                    static_cast<std::size_t>(ca.lz * jz_stride + cb.lz) * tu_stride;
 
-                for (int i = 0; i < 3; ++i) {
-                    for (int j = i; j < 3; ++j) {
-                        const double* ex_use = e_ax[0] + off[0];
-                        const double* ey_use = e_ax[1] + off[1];
-                        const double* ez_use = e_ax[2] + off[2];
-                        int tx = tmax[0], ty = tmax[1], tz = tmax[2];
-                        if (i == j) {
-                            if (i == 0) { ex_use = de2_ax[0] + off[0]; tx += 2; }
-                            if (i == 1) { ey_use = de2_ax[1] + off[1]; ty += 2; }
-                            if (i == 2) { ez_use = de2_ax[2] + off[2]; tz += 2; }
-                        } else {
-                            if (i == 0 || j == 0) { ex_use = de1_ax[0] + off[0]; tx += 1; }
-                            if (i == 1 || j == 1) { ey_use = de1_ax[1] + off[1]; ty += 1; }
-                            if (i == 2 || j == 2) { ez_use = de1_ax[2] + off[2]; tz += 1; }
-                        }
-                        shell_set(3 * X + i, 3 * X + j)[elem] +=
-                            prefactor * contract_hermite<double>(
-                                ex_use, tx, ey_use, ty, ez_use, tz, R_buf, H);
+                const double* __restrict__ ex_ab = e_ax[0] + ox;
+                const double* __restrict__ de1x_ab = de1_ax[0] + ox;
+                const double* __restrict__ de2x_ab = de2_ax[0] + ox;
+                const double* __restrict__ ey_ab = e_ax[1] + oy;
+                const double* __restrict__ de1y_ab = de1_ax[1] + oy;
+                const double* __restrict__ de2y_ab = de2_ax[1] + oy;
+
+                const double* __restrict__ ts_e = T1s_e + z_off;
+                const double* __restrict__ ts_d1 = T1s_de1 + z_off;
+                const double* __restrict__ ts_d2 = T1s_de2 + z_off;
+
+                double Us_ey_ez[kMaxLTotal + 1];
+                double Us_d1y_ez[kMaxLTotal + 1];
+                double Us_ey_d1z[kMaxLTotal + 1];
+                double h_11 = 0.0, h_12 = 0.0, h_22 = 0.0;
+
+                for (int t = 0; t <= tx; ++t) {
+                    const double* __restrict__ re = ts_e + t * u_stride;
+                    const double* __restrict__ rd1 = ts_d1 + t * u_stride;
+                    const double* __restrict__ rd2 = ts_d2 + t * u_stride;
+                    double u_ee = 0.0, u_ed1 = 0.0, u_ed2 = 0.0;
+                    for (int u = 0; u <= ty; ++u) {
+                        const double eyv = ey_ab[u];
+                        u_ee += eyv * re[u];
+                        u_ed1 += eyv * rd1[u];
+                        u_ed2 += eyv * rd2[u];
                     }
+                    double u_d1e = 0.0, u_d1d1 = 0.0;
+                    for (int u = 0; u <= ty + 1; ++u) {
+                        const double d1yv = de1y_ab[u];
+                        u_d1e += d1yv * re[u];
+                        u_d1d1 += d1yv * rd1[u];
+                    }
+                    double u_d2e = 0.0;
+                    for (int u = 0; u <= ty + 2; ++u) {
+                        u_d2e += de2y_ab[u] * re[u];
+                    }
+                    Us_ey_ez[t] = u_ee;
+                    Us_d1y_ez[t] = u_d1e;
+                    Us_ey_d1z[t] = u_ed1;
+                    const double exv = ex_ab[t];
+                    h_11 += exv * u_d2e;
+                    h_12 += exv * u_d1d1;
+                    h_22 += exv * u_ed2;
                 }
+                {
+                    const int t1 = tx + 1;
+                    const double* __restrict__ re = ts_e + t1 * u_stride;
+                    const double* __restrict__ rd1 = ts_d1 + t1 * u_stride;
+                    double u_ee = 0.0, u_ed1 = 0.0;
+                    for (int u = 0; u <= ty; ++u) {
+                        u_ee += ey_ab[u] * re[u];
+                        u_ed1 += ey_ab[u] * rd1[u];
+                    }
+                    double u_d1e = 0.0;
+                    for (int u = 0; u <= ty + 1; ++u) {
+                        u_d1e += de1y_ab[u] * re[u];
+                    }
+                    Us_ey_ez[t1] = u_ee;
+                    Us_d1y_ez[t1] = u_d1e;
+                    Us_ey_d1z[t1] = u_ed1;
+                }
+                {
+                    const int t2 = tx + 2;
+                    const double* __restrict__ re = ts_e + t2 * u_stride;
+                    double u_ee = 0.0;
+                    for (int u = 0; u <= ty; ++u) u_ee += ey_ab[u] * re[u];
+                    Us_ey_ez[t2] = u_ee;
+                }
+
+                h_xx_dst[0][elem] += prefactor * dot_1d<double>(de2x_ab, Us_ey_ez, tx + 2);
+                h_xx_dst[1][elem] += prefactor * dot_1d<double>(de1x_ab, Us_d1y_ez, tx + 1);
+                h_xx_dst[2][elem] += prefactor * dot_1d<double>(de1x_ab, Us_ey_d1z, tx + 1);
+                h_xx_dst[3][elem] += prefactor * h_11;
+                h_xx_dst[4][elem] += prefactor * h_12;
+                h_xx_dst[5][elem] += prefactor * h_22;
             }
         }
     });

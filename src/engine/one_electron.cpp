@@ -654,10 +654,24 @@ void compute_cartesian_pair_raw(
         evaluate(oper, a, b, out);
         break;
     case 1:
-        compute_pair_deriv1(oper, a, b, out);
+        require_valid_shell_l(a.l);
+        require_valid_shell_l(b.l);
+        require_shiftable(std::min(a.l, b.l), 1);
+        if (oper == OneBodyOperator::overlap) {
+            md_1e::compute_overlap_deriv1(a, b, out);
+        } else {
+            md_1e::compute_kinetic_deriv1(a, b, out);
+        }
         break;
     default:
-        compute_pair_deriv2(oper, a, b, out);
+        require_valid_shell_l(a.l);
+        require_valid_shell_l(b.l);
+        require_shiftable(std::min(a.l, b.l), 2);
+        if (oper == OneBodyOperator::overlap) {
+            md_1e::compute_overlap_deriv2(a, b, out);
+        } else {
+            md_1e::compute_kinetic_deriv2(a, b, out);
+        }
         break;
     }
 }
@@ -777,10 +791,12 @@ void compute_one_body_pair(
             }
         }
         if (direct_out) return;
-        for (std::size_t t = 0; t < nout_sets; ++t) {
-            transform_uniform_cart_pair_to_modes(
-                a.l, b.l, params.axis_modes[0], params.axis_modes[1], params.prescale,
-                sphe_buf + t * cart_size, out + t * out_size);
+        constexpr std::size_t kBatchLimit = 32768;
+        for (std::size_t t0 = 0; t0 < nout_sets; t0 += kBatchLimit) {
+            const int batch = static_cast<int>(std::min(kBatchLimit, nout_sets - t0));
+            transform_uniform_cart_pair_batch_to_modes(
+                a.l, b.l, params.axis_modes[0], params.axis_modes[1], batch, params.prescale,
+                sphe_buf + t0 * cart_size, out + t0 * out_size);
         }
         return;
     }
@@ -788,10 +804,12 @@ void compute_one_body_pair(
     const std::size_t nsets = one_body_pair_set_count(oper, deriv_order, params);
     scr.cart.resize(nsets * cart_size);
     compute_cartesian_pair_raw(oper, deriv_order, a, b, params, scr.cart.data());
-    for (std::size_t t = 0; t < nsets; ++t) {
-        transform_uniform_cart_pair_to_modes(
-            a.l, b.l, params.axis_modes[0], params.axis_modes[1], params.prescale,
-            scr.cart.data() + t * cart_size, out + t * out_size);
+    constexpr std::size_t kBatchLimit = 32768;
+    for (std::size_t t0 = 0; t0 < nsets; t0 += kBatchLimit) {
+        const int batch = static_cast<int>(std::min(kBatchLimit, nsets - t0));
+        transform_uniform_cart_pair_batch_to_modes(
+            a.l, b.l, params.axis_modes[0], params.axis_modes[1], batch, params.prescale,
+            scr.cart.data() + t0 * cart_size, out + t0 * out_size);
     }
 }
 
@@ -844,13 +862,11 @@ void compute_grid_potential_pair(
         md_1e::compute_grid_potential(
             a, b, deriv_order, grids + g0, chunk_n, params.potential, scr.cart.data());
         for (std::size_t d = 0; d < nsets; ++d) {
-            for (std::size_t g = 0; g < chunk_n; ++g) {
-                const double* src = scr.cart.data() + (d * chunk_n + g) * cart_size;
-                double* dst = out + (d * ngrids + g0 + g) * out_size;
-                transform_uniform_cart_pair_to_modes(
-                    a.l, b.l, params.axis_modes[0], params.axis_modes[1], params.prescale,
-                    src, dst);
-            }
+            const double* src = scr.cart.data() + d * chunk_n * cart_size;
+            double* dst = out + (d * ngrids + g0) * out_size;
+            transform_uniform_cart_pair_batch_to_modes(
+                a.l, b.l, params.axis_modes[0], params.axis_modes[1],
+                static_cast<int>(chunk_n), params.prescale, src, dst);
         }
     }
 }

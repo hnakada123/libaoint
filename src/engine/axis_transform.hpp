@@ -21,6 +21,23 @@ struct PureSparseEntry {
     double coef;
 };
 
+struct PureCsrMatrix {
+    static constexpr int kMaxNnz = 256;
+    int dim_in = 1;
+    int dim_out = 1;
+    int g_stride = 4;
+    int nnz = 0;
+    std::array<int, 2 * kGeneralMaxL + 3> row_ptr{};
+    std::array<int, kMaxNnz> cols{};
+    std::array<double, kMaxNnz> vals{};
+    // Pre-transposed 32-byte-aligned dense matrix [dim_in x g_stride] for
+    // register-resident AVX2 `inner == 1` contraction without runtime transpose
+    // or cross-lane permutes.
+    alignas(32) std::array<double, ((kGeneralMaxL + 1) * (kGeneralMaxL + 2) / 2) *
+                                       (((2 * kGeneralMaxL + 1) + 3) & ~3)>
+        mat_T{};
+};
+
 struct FusedTransformTables {
     static constexpr int kMaxL = kGeneralMaxL;
     static constexpr int kMaxCart = (kMaxL + 1) * (kMaxL + 2) / 2;  // 45 for l=8
@@ -34,6 +51,10 @@ struct FusedTransformTables {
     // Solid harmonic matrices (row-major (2l+1) x ncart(l)) and sparse nonzeros.
     std::array<std::vector<PureSparseEntry>, kMaxL + 1> sparse_std;
     std::array<std::vector<PureSparseEntry>, kMaxL + 1> sparse_gauss;
+    std::array<PureCsrMatrix, kMaxL + 1> csr_std;
+    std::array<PureCsrMatrix, kMaxL + 1> csr_gauss;
+    std::array<PureCsrMatrix, kMaxL + 1> csr_std_over_corr;
+    std::array<PureCsrMatrix, kMaxL + 1> csr_gauss_over_corr;
     std::array<std::vector<double>, kMaxL + 1> dense_std;
     std::array<std::vector<double>, kMaxL + 1> dense_gauss;
     std::array<std::vector<double>, kMaxL + 1> dense_std_over_corr;
@@ -60,15 +81,23 @@ struct AxisTransformWork {
 AxisTransformWork& axis_transform_work() noexcept;
 
 struct FusedAxisStep {
-    enum class Kind : std::uint8_t { identity, diag, matrix };
+    enum class Kind : std::uint8_t { identity, diag, matrix, sparse_csr };
     Kind kind = Kind::identity;
     int dim_in = 1;
     int dim_out = 1;
     const double* ptr = nullptr;
+    const PureCsrMatrix* csr = nullptr;
 };
 
 // Build raw geometric Cartesian rotation matrices D_raw[l] (ncart(l) x ncart(l),
 // without per-component `corr` factors) for 1 <= l <= max_l.
+void build_d_raw_matrices_ptrs(
+    const double rot[3][3],
+    int max_l,
+    bool need_1,
+    bool need_2,
+    double* const d_raw[]) noexcept;
+
 void build_d_raw_matrices(
     const double rot[3][3],
     int max_l,
@@ -108,8 +137,38 @@ void apply_global_xl_transform_to_modes(
     const double* src,
     double* dst);
 
+void apply_global_xl_transform_batch_to_modes(
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    int batch_count,
+    double prescale,
+    const double* src,
+    double* dst);
+
+// Batched 2-axis global x^l-Cartesian -> output-mode transform over a tensor
+// of shape [batch_outer, ncart(la), ncart(lb), batch_inner].
+void apply_global_xl_pair_batch_to_modes(
+    int la, int lb,
+    ShellAxisMode mode_a, ShellAxisMode mode_b,
+    int batch_outer,
+    int batch_inner,
+    double prescale,
+    const double* src,
+    double* dst);
+
 void apply_ph_transform_to_modes(
     const double rot[3][3],
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
+    const double* rotated,
+    double* dst);
+
+// Same as `apply_ph_transform_to_modes`, reusing prebuilt `d_raw` matrices
+// (or identity fast path when `is_identity_rot` is true).
+void apply_ph_transform_precomputed(
+    bool is_identity_rot,
+    const double* const d_raw[],
     const std::array<int, 4>& l_arr,
     const std::array<ShellAxisMode, 4>& modes,
     double prescale,
@@ -137,6 +196,16 @@ void transform_uniform_cart_single_axis(
 void transform_uniform_cart_pair_to_modes(
     int la, int lb,
     ShellAxisMode mode_a, ShellAxisMode mode_b,
+    double prescale,
+    const double* src,
+    double* dst);
+
+// Batched 2-shell uniform-Cartesian transform over `nsets` contiguous blocks
+// of shape [nsets, ncart(la), ncart(lb)] -> [nsets, dim_a, dim_b].
+void transform_uniform_cart_pair_batch_to_modes(
+    int la, int lb,
+    ShellAxisMode mode_a, ShellAxisMode mode_b,
+    int nsets,
     double prescale,
     const double* src,
     double* dst);

@@ -70,7 +70,11 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     std::size_t out_size = 1;
     for (std::size_t p = 0; p < 2; ++p) {
         const Shell& s = *in[p];
-        detail::to_engine_shell(s, cache.shells[p]);  // rejects general contractions, l < 0, non-finite
+        if (s.contr.size() != 1) {
+            throw std::invalid_argument(
+                "libaoint::Engine: generally contracted shells are not supported "
+                "(split them into one contraction per shell)");
+        }
         const int l = s.contr[0].l;
         if (l < 0) {
             throw std::invalid_argument(
@@ -81,12 +85,19 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
                                         static_cast<std::size_t>(max_l_),
                                         static_cast<std::size_t>(l));
         }
-        for (const double exponent : s.alpha) {
-            if (!(exponent > 0.0) || !std::isfinite(exponent)) {
-                throw std::invalid_argument(
-                    "libaoint::Engine: one-body integrals need shells with positive "
-                    "finite exponents (the unit shell is not one)");
+        const std::uint32_t suid = cache.get_or_assign_uid(s);
+        if (!(suid != 0 && cache.shells[p].uid == suid &&
+              cache.shells[p].uid_shift_depth == 0)) {
+            for (const double exponent : s.alpha) {
+                if (!(exponent > 0.0) || !std::isfinite(exponent)) {
+                    throw std::invalid_argument(
+                        "libaoint::Engine: one-body integrals need shells with positive "
+                        "finite exponents (the unit shell is not one)");
+                }
             }
+            detail::to_engine_shell(s, cache.shells[p]);
+            cache.shells[p].uid = suid;
+            cache.shells[p].uid_shift_depth = 0;
         }
         axis_modes[p] = detail::to_shell_axis_mode(l, s.contr[0].pure, convention);
         out_size *= static_cast<std::size_t>(engine::axis_output_dim(l, axis_modes[p]));

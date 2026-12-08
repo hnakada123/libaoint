@@ -342,6 +342,8 @@ void to_engine_shell(const Shell& s, engine::md_eri::Shell& out)
     out.center = s.O;
     out.uid = 0;
     out.uid_shift_depth = 0;
+    out.shifted_up = nullptr;
+    out.shifted_dn = nullptr;
     out.primitives.resize(s.alpha.size());
     for (std::size_t p = 0; p < s.alpha.size(); ++p) {
         if (!std::isfinite(s.alpha[p]) || !std::isfinite(c.coeff[p])) {
@@ -351,6 +353,8 @@ void to_engine_shell(const Shell& s, engine::md_eri::Shell& out)
         out.primitives[p].exponent = s.alpha[p];
         out.primitives[p].coefficient = c.coeff[p];
     }
+    out.single_prim_inv_exp =
+        (s.alpha.size() == 1 && s.alpha[0] > 0.0) ? (1.0 / s.alpha[0]) : 0.0;
 }
 
 void make_unit_shell(const std::array<double, 3>& center, engine::md_eri::Shell& out)
@@ -359,6 +363,9 @@ void make_unit_shell(const std::array<double, 3>& center, engine::md_eri::Shell&
     out.center = center;
     out.uid = 0;
     out.uid_shift_depth = 0;
+    out.single_prim_inv_exp = 0.0;
+    out.shifted_up = nullptr;
+    out.shifted_dn = nullptr;
     out.primitives.resize(1);
     out.primitives[0].exponent = 0.0;
     out.primitives[0].coefficient = 1.0;

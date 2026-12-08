@@ -1,87 +1,118 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // General-kernel two-electron shell-quartet evaluation by the McMurchie-Davidson
-// scheme (plus 1D-factorized Gaussian overlap for KernelKind::delta).
+// scheme with compact tetrahedral Hermite recurrence, 4-ket-pair AVX2 SIMD core
+// integrals, and 3-stage sum-factorization (plus 1D-factorized Gaussian overlap
+// for KernelKind::delta).
 // Kernel-specific core integrals G_n(rho, T) live in two_body_core.{hpp,cpp}.
 
 #include "md_general.hpp"
-#include "hermite.hpp"
 #include "math_tables.hpp"
+#include "simd.hpp"
 #include "two_body_core.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace libaoint::engine {
 
 namespace {
 
-// One term of the Hermite expansion of a product of two Cartesian
-// functions: Hermite indices (t, u, v) and where its coefficient
-// E_x E_y E_z is found in the tables of a primitive pair.
-struct ProductTerm {
-    int t, u, v;
-    int ex, ey, ez;
-    double sign;  // (-1)^(t+u+v)
-};
+constexpr int kMaxGenL = 4 * kGeneralMaxL;  // 32
 
-struct PairStructure {
-    bool ready = false;
-    std::vector<ProductTerm> terms;
-    std::vector<std::size_t> first;  // per function pair, into terms; size npair + 1
-};
-
-// Terms of all function pairs of shells (l1, l2).  E tables are indexed
-// [(i * (l2 + 1) + j) * (l1 + l2 + 1) + t].
-const PairStructure& pair_structure(int l1, int l2)
+constexpr int num_gen_hermite(int order) noexcept
 {
-    static thread_local std::array<std::array<PairStructure, kGeneralMaxL + 1>, kGeneralMaxL + 1>
-        cache;
-    PairStructure& s = cache[static_cast<std::size_t>(l1)][static_cast<std::size_t>(l2)];
-    if (s.ready) return s;
-    const int nt = l1 + l2 + 1;
-    const auto& c1 = md_eri::cartesian_components(l1);
-    const auto& c2 = md_eri::cartesian_components(l2);
-    for (const auto& f1 : c1) {
-        for (const auto& f2 : c2) {
-            s.first.push_back(s.terms.size());
-            const int bx = (f1.lx * (l2 + 1) + f2.lx) * nt;
-            const int by = (f1.ly * (l2 + 1) + f2.ly) * nt;
-            const int bz = (f1.lz * (l2 + 1) + f2.lz) * nt;
-            for (int t = 0; t <= f1.lx + f2.lx; ++t) {
-                for (int u = 0; u <= f1.ly + f2.ly; ++u) {
-                    for (int v = 0; v <= f1.lz + f2.lz; ++v) {
-                        s.terms.push_back({t, u, v, bx + t, by + u, bz + v,
-                                           ((t + u + v) % 2 == 0) ? 1.0 : -1.0});
+    return (order + 1) * (order + 2) * (order + 3) / 6;
+}
+
+constexpr int kMaxGenHermite = num_gen_hermite(kMaxGenL);  // 6545
+
+struct GenHermiteTables {
+    std::array<short, kMaxGenHermite> lower1{};
+    std::array<short, kMaxGenHermite> lower2{};
+    std::array<unsigned char, kMaxGenHermite> axis{};
+    std::array<double, kMaxGenHermite> coef{};
+    short index[kMaxGenL + 1][kMaxGenL + 1][kMaxGenL + 1]{};
+};
+
+const GenHermiteTables& gen_hermite_tables()
+{
+    static const GenHermiteTables tables = [] {
+        GenHermiteTables h{};
+        int pos = 0;
+        for (int order = 0; order <= kMaxGenL; ++order) {
+            for (int t = order; t >= 0; --t) {
+                for (int u = order - t; u >= 0; --u) {
+                    h.index[t][u][order - t - u] = static_cast<short>(pos++);
+                }
+            }
+        }
+        for (int order = 1; order <= kMaxGenL; ++order) {
+            for (int t = order; t >= 0; --t) {
+                for (int u = order - t; u >= 0; --u) {
+                    const int v = order - t - u;
+                    const auto p = static_cast<std::size_t>(h.index[t][u][v]);
+                    int ax = 2;
+                    int power = v;
+                    int low[3] = {t, u, v};
+                    if (t > 0) {
+                        ax = 0;
+                        power = t;
+                    } else if (u > 0) {
+                        ax = 1;
+                        power = u;
+                    }
+                    low[ax] -= 1;
+                    h.axis[p] = static_cast<unsigned char>(ax);
+                    h.lower1[p] = h.index[low[0]][low[1]][low[2]];
+                    h.coef[p] = static_cast<double>(power - 1);
+                    if (power > 1) {
+                        low[ax] -= 1;
+                        h.lower2[p] = h.index[low[0]][low[1]][low[2]];
+                    } else {
+                        h.lower2[p] = 0;
                     }
                 }
             }
         }
-    }
-    s.first.push_back(s.terms.size());
-    s.ready = true;
-    return s;
+        return h;
+    }();
+    return tables;
+}
+
+inline constexpr int cca_cart_index(int l, int lx, int lz) noexcept
+{
+    const int r = l - lx;
+    return (r * (r + 1)) / 2 + lz;
 }
 
 // The primitive pairs of two shells: exponent sum, centre, coefficient and
-// the Hermite expansion coefficients E[axis][i][j][t] of each.
+// the Hermite expansion coefficients E[axis][i][j][t] (and ket-signed
+// (-1)^t E[axis][i][j][t]) of each.
 struct PairExpansion {
     int l1 = 0, l2 = 0;
     std::size_t npair = 0;
     std::size_t axis_size = 0;  // (l1 + 1) (l2 + 1) (l1 + l2 + 1)
-    std::vector<double> p, coef;
+    std::vector<double> p, inv_p, coef;
     std::vector<double> centre;  // 3 per pair
     std::vector<double> E;       // 3 * axis_size per pair
+    std::vector<double> E_neg;   // 3 * axis_size per pair, with (-1)^t factor
 
-    const double* e(std::size_t pair, int axis) const
+    const double* e(std::size_t pair, int axis) const noexcept
     {
         return E.data() + (pair * 3 + static_cast<std::size_t>(axis)) * axis_size;
+    }
+    const double* e_neg(std::size_t pair, int axis) const noexcept
+    {
+        return E_neg.data() + (pair * 3 + static_cast<std::size_t>(axis)) * axis_size;
     }
 };
 
@@ -95,9 +126,12 @@ void build_pair_expansion(const md_eri::Shell& s1, const md_eri::Shell& s2, doub
     out.axis_size = static_cast<std::size_t>((l1 + 1) * (l2 + 1) * nt);
     out.npair = 0;
     out.p.clear();
+    out.inv_p.clear();
     out.coef.clear();
     out.centre.clear();
     out.E.clear();
+    out.E_neg.clear();
+
     const std::array<double, 3> AB{s1.center[0] - s2.center[0], s1.center[1] - s2.center[1],
                                    s1.center[2] - s2.center[2]};
     const double AB2 = AB[0] * AB[0] + AB[1] * AB[1] + AB[2] * AB[2];
@@ -113,21 +147,28 @@ void build_pair_expansion(const md_eri::Shell& s1, const md_eri::Shell& s2, doub
                 throw std::invalid_argument(
                     "libaoint: two unit shells cannot form a charge distribution");
             }
-            const double mu = pa.exponent * pb.exponent / p;
-            if (std::abs(ca * cb) * std::exp(-mu * AB2) < precision) continue;
+            const double inv_p = 1.0 / p;
+            const double mu = pa.exponent * pb.exponent * inv_p;
+            const double c12 = ca * cb;
+            const double exp_ab = (AB2 == 0.0) ? 1.0 : std::exp(-mu * AB2);
+            if (std::abs(c12) * exp_ab < precision) continue;
+
             const std::size_t base = out.E.size();
             out.E.resize(base + 3 * out.axis_size, 0.0);
+            out.E_neg.resize(base + 3 * out.axis_size, 0.0);
             out.p.push_back(p);
-            out.coef.push_back(ca * cb);
-            const double inv2p = 0.5 / p;
+            out.inv_p.push_back(inv_p);
+            out.coef.push_back(c12);
+            const double inv2p = 0.5 * inv_p;
             for (int axis = 0; axis < 3; ++axis) {
                 const auto x = static_cast<std::size_t>(axis);
-                const double P = (pa.exponent * s1.center[x] + pb.exponent * s2.center[x]) / p;
+                const double P = (pa.exponent * s1.center[x] + pb.exponent * s2.center[x]) * inv_p;
                 out.centre.push_back(P);
-                const double PA = -pb.exponent / p * AB[x];
-                const double PB = pa.exponent / p * AB[x];
-                double* E = out.E.data() + base + x * out.axis_size;
-                E[at(0, 0, 0)] = std::exp(-mu * AB[x] * AB[x]);
+                const double PA = -pb.exponent * inv_p * AB[x];
+                const double PB = pa.exponent * inv_p * AB[x];
+                double* __restrict__ E = out.E.data() + base + x * out.axis_size;
+                double* __restrict__ En = out.E_neg.data() + base + x * out.axis_size;
+                E[at(0, 0, 0)] = (AB[x] == 0.0) ? 1.0 : std::exp(-mu * AB[x] * AB[x]);
                 for (int i = 0; i < l1; ++i) {
                     for (int t = 0; t <= i + 1; ++t) {
                         double v = 0.0;
@@ -148,6 +189,14 @@ void build_pair_expansion(const md_eri::Shell& s1, const md_eri::Shell& s2, doub
                         }
                     }
                 }
+                for (int i = 0; i <= l1; ++i) {
+                    for (int j = 0; j <= l2; ++j) {
+                        for (int t = 0; t <= i + j; ++t) {
+                            const std::size_t idx = at(i, j, t);
+                            En[idx] = ((t & 1) != 0) ? -E[idx] : E[idx];
+                        }
+                    }
+                }
             }
             ++out.npair;
         }
@@ -162,9 +211,9 @@ struct PrimPair4c {
 
 struct QuartetScratch {
     PairExpansion bra, ket;
-    std::vector<double> G, R, Rnext, Y, w, block;
-    std::vector<std::size_t> bra_offset, ket_offset, bra_hermite;
-    std::vector<int> hermite_index;
+    std::vector<double> G, R, Rnext, Y, K1, B1, u_row, block;
+    std::vector<Vec4d> R_v, Rnext_v;
+    std::array<std::vector<double>, 4> R_lanes;
     std::vector<PrimPair4c> delta_bra, delta_ket;
     double delta_I_ax[3][kGeneralMaxL + 1][kGeneralMaxL + 1][kGeneralMaxL + 1][kGeneralMaxL + 1];
 };
@@ -177,6 +226,7 @@ QuartetScratch& quartet_scratch()
 
 void apply_quartet_component_corrections(int la, int lb, int lc, int ld, double* out)
 {
+    if (la < 2 && lb < 2 && lc < 2 && ld < 2) return;
     const double* na_p = cartesian_component_corrections(la);
     const double* nb_p = cartesian_component_corrections(lb);
     const double* nc_p = cartesian_component_corrections(lc);
@@ -195,103 +245,351 @@ void apply_quartet_component_corrections(int la, int lb, int lc, int ld, double*
     }
 }
 
-void accumulate_quartet(const TwoBodyKernel& kernel, const PairExpansion& bra,
-                        const PairExpansion& ket, QuartetScratch& scr, double* out)
+// 3-stage Ket sum-factorization (z_k -> y_k -> x_k):
+// Accumulates one primitive pair's tetrahedral R[0..nh_tot-1] into Y[nh_bra x ncd].
+inline void contract_ket_3stage(
+    int lab, int lc, int ld, std::size_t ncd,
+    const double* __restrict__ Ex_neg,
+    const double* __restrict__ Ey_neg,
+    const double* __restrict__ Ez_neg,
+    const double* __restrict__ R,
+    const GenHermiteTables& H,
+    double* __restrict__ K1,
+    double* __restrict__ Y) noexcept
 {
-    const int lab = bra.l1 + bra.l2;
-    const int lcd = ket.l1 + ket.l2;
-    const int L = lab + lcd;
-    const std::size_t S = static_cast<std::size_t>(L) + 1;
-    const PairStructure& sb = pair_structure(bra.l1, bra.l2);
-    const PairStructure& sk = pair_structure(ket.l1, ket.l2);
-    const std::size_t nab = sb.first.size() - 1;
-    const std::size_t ncd = sk.first.size() - 1;
+    const int L = lab + lc + ld;
+    const int nt_k = lc + ld + 1;
+    const int nd = ncart(ld);
+    const int u_stride = L + 1;
+    const int tu_stride = u_stride * u_stride;
 
-    const std::size_t side = static_cast<std::size_t>(lab) + 1;
-    scr.hermite_index.assign(side * side * side, -1);
-    scr.bra_offset.clear();
-    for (int t = 0; t <= lab; ++t) {
-        for (int u = 0; t + u <= lab; ++u) {
-            for (int v = 0; t + u + v <= lab; ++v) {
-                scr.hermite_index[(static_cast<std::size_t>(t) * side + static_cast<std::size_t>(u)) *
-                                      side + static_cast<std::size_t>(v)] =
-                    static_cast<int>(scr.bra_offset.size());
-                scr.bra_offset.push_back((static_cast<std::size_t>(t) * S +
-                                          static_cast<std::size_t>(u)) * S +
-                                         static_cast<std::size_t>(v));
-            }
-        }
-    }
-    const std::size_t nh = scr.bra_offset.size();
-    scr.bra_hermite.resize(sb.terms.size());
-    for (std::size_t i = 0; i < sb.terms.size(); ++i) {
-        const ProductTerm& term = sb.terms[i];
-        scr.bra_hermite[i] = static_cast<std::size_t>(
-            scr.hermite_index[(static_cast<std::size_t>(term.t) * side +
-                               static_cast<std::size_t>(term.u)) * side +
-                              static_cast<std::size_t>(term.v)]);
-    }
-    scr.ket_offset.resize(sk.terms.size());
-    for (std::size_t i = 0; i < sk.terms.size(); ++i) {
-        const ProductTerm& term = sk.terms[i];
-        scr.ket_offset[i] = (static_cast<std::size_t>(term.t) * S +
-                             static_cast<std::size_t>(term.u)) * S +
-                            static_cast<std::size_t>(term.v);
-    }
-    scr.G.resize(static_cast<std::size_t>(L) + 1);
-    scr.Y.resize(nh * ncd);
-    scr.w.resize(std::max(sb.terms.size(), sk.terms.size()));
+    double U_ket[kMaxGenL + 1];
 
-    for (std::size_t ib = 0; ib < bra.npair; ++ib) {
-        std::fill(scr.Y.begin(), scr.Y.end(), 0.0);
-        const double p = bra.p[ib];
-        for (std::size_t ik = 0; ik < ket.npair; ++ik) {
-            const double q = ket.p[ik];
-            const double rho = p * q / (p + q);
-            const double PQ[3] = {bra.centre[3 * ib] - ket.centre[3 * ik],
-                                  bra.centre[3 * ib + 1] - ket.centre[3 * ik + 1],
-                                  bra.centre[3 * ib + 2] - ket.centre[3 * ik + 2]};
-            const double T = rho * (PQ[0] * PQ[0] + PQ[1] * PQ[1] + PQ[2] * PQ[2]);
-            kernel_core_integrals(kernel, rho, T, L, scr.G.data());
-            double scale = kTwoPi52 / (p * q * std::sqrt(p + q)) * bra.coef[ib] * ket.coef[ik];
-            for (int n = 0; n <= L; ++n) {
-                scr.G[static_cast<std::size_t>(n)] *= scale;
-                scale *= -2.0 * rho;
-            }
-            build_hermite_r_tuv(L, scr.G.data(), PQ, scr.R, scr.Rnext);
-            const double* R = scr.R.data();
+    for (int cz = 0; cz <= lc; ++cz) {
+        const int lc_rem = lc - cz;
+        for (int dz = 0; dz <= ld; ++dz) {
+            const int ld_rem = ld - dz;
+            const int l_xy_ket = lc_rem + ld_rem;
+            const int vz_ket = cz + dz;
+            const double* __restrict__ ez_k = Ez_neg + (cz * (ld + 1) + dz) * nt_k;
 
-            const double* Ex = ket.e(ik, 0);
-            const double* Ey = ket.e(ik, 1);
-            const double* Ez = ket.e(ik, 2);
-            for (std::size_t i = 0; i < sk.terms.size(); ++i) {
-                const ProductTerm& term = sk.terms[i];
-                scr.w[i] = term.sign * Ex[term.ex] * Ey[term.ey] * Ez[term.ez];
-            }
-            const double* w = scr.w.data();
-            const std::size_t* offset = scr.ket_offset.data();
-            for (std::size_t h = 0; h < nh; ++h) {
-                const double* Rh = R + scr.bra_offset[h];
-                double* Yh = scr.Y.data() + h * ncd;
-                for (std::size_t cd = 0; cd < ncd; ++cd) {
-                    double sum = 0.0;
-                    for (std::size_t i = sk.first[cd]; i < sk.first[cd + 1]; ++i) {
-                        sum += w[i] * Rh[offset[i]];
+            // Stage 1: contract v_k for this (cz, dz) slice into L1-resident K1[vb, T, U]
+            for (int vb = 0; vb <= lab; ++vb) {
+                const int tu_max = (lab - vb) + l_xy_ket;
+                double* __restrict__ k1_vb = K1 + static_cast<std::size_t>(vb) * tu_stride;
+                for (int T = 0; T <= tu_max; ++T) {
+                    double* __restrict__ k1_row = k1_vb + T * u_stride;
+                    const int u_lim = tu_max - T;
+                    for (int U = 0; U <= u_lim; ++U) {
+                        const short* __restrict__ idx_v = H.index[T][U] + vb;
+                        double acc = ez_k[0] * R[idx_v[0]];
+                        for (int vk = 1; vk <= vz_ket; ++vk) {
+                            acc += ez_k[vk] * R[idx_v[vk]];
+                        }
+                        k1_row[U] = acc;
                     }
-                    Yh[cd] += sum;
+                }
+            }
+
+            // Stages 2 & 3: contract u_k then t_k for all (cx, cy) and (dx, dy) in this slice
+            for (int cx = lc_rem; cx >= 0; --cx) {
+                const int cy = lc_rem - cx;
+                const int ic = cca_cart_index(lc, cx, cz);
+                for (int dx = ld_rem; dx >= 0; --dx) {
+                    const int dy = ld_rem - dx;
+                    const int id = cca_cart_index(ld, dx, dz);
+                    const std::size_t cd = static_cast<std::size_t>(ic * nd + id);
+
+                    const int tx_k = cx + dx;
+                    const int ty_k = cy + dy;
+                    const double* __restrict__ ex_k = Ex_neg + (cx * (ld + 1) + dx) * nt_k;
+                    const double* __restrict__ ey_k = Ey_neg + (cy * (ld + 1) + dy) * nt_k;
+
+                    for (int vb = 0; vb <= lab; ++vb) {
+                        const double* __restrict__ k1_vb =
+                            K1 + static_cast<std::size_t>(vb) * tu_stride;
+                        const int ub_lim = lab - vb;
+                        for (int ub = 0; ub <= ub_lim; ++ub) {
+                            const int tb_lim = ub_lim - ub;
+                            const int T_lim = tb_lim + tx_k;
+                            for (int T = 0; T <= T_lim; ++T) {
+                                const double* __restrict__ k1_u = k1_vb + T * u_stride + ub;
+                                double acc = ey_k[0] * k1_u[0];
+                                for (int uk = 1; uk <= ty_k; ++uk) {
+                                    acc += ey_k[uk] * k1_u[uk];
+                                }
+                                U_ket[T] = acc;
+                            }
+                            const short* __restrict__ h_tb_col = &H.index[0][ub][vb];
+                            constexpr int kStepT = (kMaxGenL + 1) * (kMaxGenL + 1);
+                            for (int tb = 0; tb <= tb_lim; ++tb) {
+                                const int h_bra = h_tb_col[tb * kStepT];
+                                double val = ex_k[0] * U_ket[tb];
+                                for (int tk = 1; tk <= tx_k; ++tk) {
+                                    val += ex_k[tk] * U_ket[tb + tk];
+                                }
+                                Y[static_cast<std::size_t>(h_bra) * ncd + cd] += val;
+                            }
+                        }
+                    }
                 }
             }
         }
-        const double* Ex = bra.e(ib, 0);
-        const double* Ey = bra.e(ib, 1);
-        const double* Ez = bra.e(ib, 2);
-        for (std::size_t ab = 0; ab < nab; ++ab) {
-            double* row = out + ab * ncd;
-            for (std::size_t i = sb.first[ab]; i < sb.first[ab + 1]; ++i) {
-                const ProductTerm& term = sb.terms[i];
-                const double e = Ex[term.ex] * Ey[term.ey] * Ez[term.ez];
-                const double* Yh = scr.Y.data() + scr.bra_hermite[i] * ncd;
-                for (std::size_t cd = 0; cd < ncd; ++cd) row[cd] += e * Yh[cd];
+    }
+}
+
+void accumulate_quartet(const TwoBodyKernel& kernel, const PairExpansion& bra,
+                        const PairExpansion& ket, QuartetScratch& scr, double* out)
+{
+    const int la = bra.l1, lb = bra.l2;
+    const int lc = ket.l1, ld = ket.l2;
+    const int lab = la + lb;
+    const int lcd = lc + ld;
+    const int L = lab + lcd;
+    const int nb = ncart(lb);
+    const std::size_t ncd = static_cast<std::size_t>(ncart(lc)) * static_cast<std::size_t>(ncart(ld));
+
+    const GenHermiteTables& H = gen_hermite_tables();
+    const int nh_bra = num_gen_hermite(lab);
+    const int nh_tot = num_gen_hermite(L);
+
+    const std::size_t y_size = static_cast<std::size_t>(nh_bra) * ncd;
+    if (scr.Y.size() < y_size) scr.Y.resize(y_size);
+
+    const std::size_t k1_size =
+        static_cast<std::size_t>(lab + 1) * (L + 1) * (L + 1);
+    if (scr.K1.size() < k1_size) scr.K1.resize(k1_size);
+
+    const int u_b_stride = lab + 1;
+    const std::size_t b1_size =
+        static_cast<std::size_t>(u_b_stride * u_b_stride) * ncd;
+    if (scr.B1.size() < b1_size) scr.B1.resize(b1_size);
+    if (scr.u_row.size() < ncd) scr.u_row.resize(ncd);
+
+    if (scr.R.size() < static_cast<std::size_t>(nh_tot)) {
+        scr.R.resize(static_cast<std::size_t>(nh_tot));
+        scr.Rnext.resize(static_cast<std::size_t>(nh_tot));
+    }
+    if (ket.npair >= 2) {
+        const auto nht = static_cast<std::size_t>(nh_tot);
+        if (scr.R_v.size() < nht) {
+            scr.R_v.resize(nht);
+            scr.Rnext_v.resize(nht);
+            for (int l = 0; l < 4; ++l) scr.R_lanes[static_cast<std::size_t>(l)].resize(nht);
+        }
+    }
+
+    const int nt_b = lab + 1;
+    double G_stk[kMaxGenL + 1];
+    Vec4d G_v_stk[kMaxGenL + 1];
+
+    for (std::size_t ib = 0; ib < bra.npair; ++ib) {
+        std::memset(scr.Y.data(), 0, y_size * sizeof(double));
+        const double p = bra.p[ib];
+        const double inv_p = bra.inv_p[ib];
+        const double bcoef = bra.coef[ib];
+        const double P0 = bra.centre[3 * ib];
+        const double P1 = bra.centre[3 * ib + 1];
+        const double P2 = bra.centre[3 * ib + 2];
+
+        if (ket.npair == 1) {
+            const double q = ket.p[0];
+            const double inv_pq = 1.0 / (p + q);
+            const double rho = p * q * inv_pq;
+            const double PQ[3] = {
+                P0 - ket.centre[0],
+                P1 - ket.centre[1],
+                P2 - ket.centre[2],
+            };
+            const double T = rho * (PQ[0] * PQ[0] + PQ[1] * PQ[1] + PQ[2] * PQ[2]);
+            kernel_core_integrals(kernel, rho, T, L, G_stk);
+            double scale =
+                kTwoPi52 * inv_p * ket.inv_p[0] * std::sqrt(inv_pq) * bcoef * ket.coef[0];
+            const double neg2r = -2.0 * rho;
+            for (int n = 0; n <= L; ++n) {
+                G_stk[n] *= scale;
+                scale *= neg2r;
+            }
+
+            double* cur = scr.R.data();
+            double* nxt = scr.Rnext.data();
+            cur[0] = G_stk[L];
+            for (int m = L - 1; m >= 0; --m) {
+                nxt[0] = G_stk[m];
+                const int nh_m = num_gen_hermite(L - m);
+                for (int h = 1; h < nh_m; ++h) {
+                    const auto hi = static_cast<std::size_t>(h);
+                    nxt[h] = PQ[H.axis[hi]] * cur[H.lower1[hi]] + H.coef[hi] * cur[H.lower2[hi]];
+                }
+                std::swap(cur, nxt);
+            }
+
+            contract_ket_3stage(
+                lab, lc, ld, ncd,
+                ket.e_neg(0, 0), ket.e_neg(0, 1), ket.e_neg(0, 2),
+                cur, H, scr.K1.data(), scr.Y.data());
+        } else {
+            for (std::size_t ik0 = 0; ik0 < ket.npair; ik0 += 4) {
+                const int nvalid = static_cast<int>(std::min<std::size_t>(4, ket.npair - ik0));
+                alignas(32) double rho_arr[4];
+                alignas(32) double T_arr[4];
+                alignas(32) double scale_arr[4];
+                alignas(32) double pq_arr[3][4];
+
+                for (int lane = 0; lane < 4; ++lane) {
+                    const std::size_t ik = ik0 + static_cast<std::size_t>(lane < nvalid ? lane : 0);
+                    const double q = ket.p[ik];
+                    const double inv_pq = 1.0 / (p + q);
+                    const double rho = p * q * inv_pq;
+                    const double dx = P0 - ket.centre[3 * ik];
+                    const double dy = P1 - ket.centre[3 * ik + 1];
+                    const double dz = P2 - ket.centre[3 * ik + 2];
+                    rho_arr[lane] = rho;
+                    T_arr[lane] = rho * (dx * dx + dy * dy + dz * dz);
+                    pq_arr[0][lane] = dx;
+                    pq_arr[1][lane] = dy;
+                    pq_arr[2][lane] = dz;
+                    scale_arr[lane] =
+                        (lane < nvalid)
+                            ? (kTwoPi52 * inv_p * ket.inv_p[ik] * std::sqrt(inv_pq) *
+                               bcoef * ket.coef[ik])
+                            : 0.0;
+                }
+
+                const Vec4d rho_v = Vec4d::load(rho_arr);
+                const Vec4d T_v = Vec4d::load(T_arr);
+                kernel_core_integrals_phmd4(kernel, rho_v, T_v, L, G_v_stk);
+
+                Vec4d fac_v = Vec4d::load(scale_arr);
+                const Vec4d neg2r_v = Vec4d(-2.0) * rho_v;
+                for (int n = 0; n <= L; ++n) {
+                    G_v_stk[n] *= fac_v;
+                    fac_v *= neg2r_v;
+                }
+
+                const Vec4d pq_v[3] = {
+                    Vec4d::load(pq_arr[0]),
+                    Vec4d::load(pq_arr[1]),
+                    Vec4d::load(pq_arr[2]),
+                };
+                Vec4d* cur_v = scr.R_v.data();
+                Vec4d* nxt_v = scr.Rnext_v.data();
+                cur_v[0] = G_v_stk[L];
+                for (int m = L - 1; m >= 0; --m) {
+                    nxt_v[0] = G_v_stk[m];
+                    const int nh_m = num_gen_hermite(L - m);
+                    for (int h = 1; h < nh_m; ++h) {
+                        const auto hi = static_cast<std::size_t>(h);
+                        nxt_v[h] = pq_v[H.axis[hi]] * cur_v[H.lower1[hi]] +
+                                   Vec4d(H.coef[hi]) * cur_v[H.lower2[hi]];
+                    }
+                    std::swap(cur_v, nxt_v);
+                }
+
+                double* rl[4] = {
+                    scr.R_lanes[0].data(), scr.R_lanes[1].data(),
+                    scr.R_lanes[2].data(), scr.R_lanes[3].data(),
+                };
+                for (int h = 0; h < nh_tot; ++h) {
+                    alignas(32) double tmp[4];
+                    cur_v[h].store(tmp);
+                    for (int lane = 0; lane < nvalid; ++lane) {
+                        rl[lane][h] = tmp[lane];
+                    }
+                }
+
+                for (int lane = 0; lane < nvalid; ++lane) {
+                    const std::size_t ik = ik0 + static_cast<std::size_t>(lane);
+                    contract_ket_3stage(
+                        lab, lc, ld, ncd,
+                        ket.e_neg(ik, 0), ket.e_neg(ik, 1), ket.e_neg(ik, 2),
+                        rl[lane], H, scr.K1.data(), scr.Y.data());
+                }
+            }
+        }
+
+        // 3-stage Bra sum-factorization (z_b -> y_b -> x_b) over contiguous [0..ncd-1] rows.
+        const double* __restrict__ Ex_bra = bra.e(ib, 0);
+        const double* __restrict__ Ey_bra = bra.e(ib, 1);
+        const double* __restrict__ Ez_bra = bra.e(ib, 2);
+        const double* __restrict__ Y = scr.Y.data();
+        double* __restrict__ B1 = scr.B1.data();
+        double* __restrict__ u_row = scr.u_row.data();
+
+        for (int az = 0; az <= la; ++az) {
+            const int la_rem = la - az;
+            for (int bz = 0; bz <= lb; ++bz) {
+                const int lb_rem = lb - bz;
+                const int l_xy_bra = la_rem + lb_rem;
+                const int vz_bra = az + bz;
+                const double* __restrict__ ez_b = Ez_bra + (az * (lb + 1) + bz) * nt_b;
+
+                for (int tb = 0; tb <= l_xy_bra; ++tb) {
+                    for (int ub = 0; ub <= l_xy_bra - tb; ++ub) {
+                        double* __restrict__ b1_row =
+                            B1 + static_cast<std::size_t>(tb * u_b_stride + ub) * ncd;
+                        const short* __restrict__ idx_v = H.index[tb][ub];
+                        const double c0 = ez_b[0];
+                        const double* __restrict__ y0 =
+                            Y + static_cast<std::size_t>(idx_v[0]) * ncd;
+                        for (std::size_t cd = 0; cd < ncd; ++cd) {
+                            b1_row[cd] = c0 * y0[cd];
+                        }
+                        for (int vb = 1; vb <= vz_bra; ++vb) {
+                            const double cv = ez_b[vb];
+                            const double* __restrict__ yv =
+                                Y + static_cast<std::size_t>(idx_v[vb]) * ncd;
+                            for (std::size_t cd = 0; cd < ncd; ++cd) {
+                                b1_row[cd] += cv * yv[cd];
+                            }
+                        }
+                    }
+                }
+
+                for (int ax = la_rem; ax >= 0; --ax) {
+                    const int ay = la_rem - ax;
+                    const int ia = cca_cart_index(la, ax, az);
+                    for (int bx = lb_rem; bx >= 0; --bx) {
+                        const int by = lb_rem - bx;
+                        const int ib_c = cca_cart_index(lb, bx, bz);
+                        const std::size_t ab = static_cast<std::size_t>(ia * nb + ib_c);
+                        double* __restrict__ dst_row = out + ab * ncd;
+
+                        const int tx_b = ax + bx;
+                        const int ty_b = ay + by;
+                        const double* __restrict__ ex_b = Ex_bra + (ax * (lb + 1) + bx) * nt_b;
+                        const double* __restrict__ ey_b = Ey_bra + (ay * (lb + 1) + by) * nt_b;
+
+                        for (int tb = 0; tb <= tx_b; ++tb) {
+                            const double cx = ex_b[tb];
+                            if (cx == 0.0) continue;
+                            const double* __restrict__ b1_u0 =
+                                B1 + static_cast<std::size_t>(tb * u_b_stride) * ncd;
+                            if (ty_b == 0) {
+                                const double cxy = cx * ey_b[0];
+                                for (std::size_t cd = 0; cd < ncd; ++cd) {
+                                    dst_row[cd] += cxy * b1_u0[cd];
+                                }
+                            } else {
+                                const double cy0 = ey_b[0];
+                                for (std::size_t cd = 0; cd < ncd; ++cd) {
+                                    u_row[cd] = cy0 * b1_u0[cd];
+                                }
+                                for (int ub = 1; ub <= ty_b; ++ub) {
+                                    const double cy = ey_b[ub];
+                                    const double* __restrict__ b1_u =
+                                        B1 + static_cast<std::size_t>(tb * u_b_stride + ub) * ncd;
+                                    for (std::size_t cd = 0; cd < ncd; ++cd) {
+                                        u_row[cd] += cy * b1_u[cd];
+                                    }
+                                }
+                                for (std::size_t cd = 0; cd < ncd; ++cd) {
+                                    dst_row[cd] += cx * u_row[cd];
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -452,6 +750,13 @@ void compute_quartet_delta_1d(double delta_coef, double precision,
     apply_quartet_component_corrections(a.l, b.l, c.l, d.l, out);
 }
 
+double estimate_3stage_side_cost(int l1, int l2) noexcept
+{
+    const double n12 = static_cast<double>(ncart(l1)) * static_cast<double>(ncart(l2));
+    const double lsum = static_cast<double>(l1 + l2);
+    return n12 * (1.0 + 0.65 * lsum + 0.18 * lsum * lsum);
+}
+
 }  // namespace
 
 void compute_quartet_general(const TwoBodyKernel& kernel, double precision,
@@ -479,18 +784,19 @@ void compute_quartet_general(const TwoBodyKernel& kernel, double precision,
     build_pair_expansion(c, d, precision, scr.ket);
     if (scr.bra.npair == 0 || scr.ket.npair == 0 || kernel.terms.empty()) return;
 
-    // The side that is transformed inside the loop over primitive quartets
-    // costs (Hermite functions of the other side) x (its terms) each time:
-    // put the cheaper combination there ((ab|cd) = (cd|ab)).
+    // Put the cheaper angular side on ket (inside the primitive-quartet loop),
+    // accounting for 4-lane SIMD batching over ket.npair.
     const auto hermite_count = [](int l) { return (l + 1.0) * (l + 2.0) * (l + 3.0) / 6.0; };
-    const double nquartets = static_cast<double>(scr.bra.npair) * static_cast<double>(scr.ket.npair);
-    const double terms_ab = static_cast<double>(pair_structure(a.l, b.l).terms.size());
-    const double terms_cd = static_cast<double>(pair_structure(c.l, d.l).terms.size());
-    const double cost = nquartets * hermite_count(a.l + b.l) * terms_cd +
-                        static_cast<double>(scr.bra.npair) * terms_ab * static_cast<double>(ncd);
-    const double cost_swapped =
-        nquartets * hermite_count(c.l + d.l) * terms_ab +
-        static_cast<double>(scr.ket.npair) * terms_cd * static_cast<double>(nab);
+    const double kb = static_cast<double>(scr.bra.npair);
+    const double kk = static_cast<double>(scr.ket.npair);
+    const double nq_no = kb * ((kk >= 2.0) ? (0.45 * kk + 0.55) : kk);
+    const double nq_sw = kk * ((kb >= 2.0) ? (0.45 * kb + 0.55) : kb);
+    const double c_ab = estimate_3stage_side_cost(a.l, b.l);
+    const double c_cd = estimate_3stage_side_cost(c.l, d.l);
+    const double cost = nq_no * hermite_count(a.l + b.l) * c_cd +
+                        kb * c_ab * static_cast<double>(ncd);
+    const double cost_swapped = nq_sw * hermite_count(c.l + d.l) * c_ab +
+                                kk * c_cd * static_cast<double>(nab);
     if (cost <= cost_swapped) {
         accumulate_quartet(kernel, scr.bra, scr.ket, scr, out);
     } else {

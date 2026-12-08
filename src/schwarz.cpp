@@ -1332,6 +1332,105 @@ void apply_deriv1_bound_screening(
     plan.active_axes = new_active;
 }
 
+void apply_deriv2_bound_screening(
+    const SchwarzBounds& bounds,
+    int i, int j, int k, int l,
+    double threshold,
+    double density_factor,
+    QuartetAtomHessianPlan& plan) noexcept
+{
+    if (!bounds.has_deriv2() || plan.group_count <= 1 || !plan.any_active ||
+        !(threshold > 0.0)) {
+        return;
+    }
+    if (!(density_factor > 0.0)) {
+        plan.active_row_mask.fill(0u);
+        plan.any_active = false;
+        return;
+    }
+
+    struct CandBlock {
+        int p;
+        int q;
+        int g1;
+        int ax1;
+        int g2;
+        int ax2;
+        double wb;
+    };
+    std::array<CandBlock, 45> cands{};
+    int n_cand = 0;
+
+    const int ncoord = 3 * plan.group_count;
+    for (int p = 0; p < ncoord; ++p) {
+        const int g1 = p / 3;
+        if (g1 == plan.skipped_group) continue;
+        const int ax1 = p % 3;
+        const std::uint8_t cm1 = plan.center_mask_of_group[static_cast<std::size_t>(g1)];
+        for (int q = p; q < ncoord; ++q) {
+            const int g2 = q / 3;
+            if (g2 == plan.skipped_group) continue;
+            if (!plan.is_block_active(p, q)) continue;
+            const int ax2 = q % 3;
+            const std::uint8_t cm2 = plan.center_mask_of_group[static_cast<std::size_t>(g2)];
+
+            double b_sum = 0.0;
+            for (int c1 = 0; c1 < 4; ++c1) {
+                if ((cm1 & (1u << c1)) == 0u) continue;
+                for (int c2 = 0; c2 < 4; ++c2) {
+                    if ((cm2 & (1u << c2)) == 0u) continue;
+                    b_sum += bounds.deriv2_block_bound(i, j, k, l, 3 * c1 + ax1, 3 * c2 + ax2);
+                }
+            }
+            const double wb = b_sum * density_factor;
+            if (wb < threshold) {
+                cands[static_cast<std::size_t>(n_cand++)] = {p, q, g1, ax1, g2, ax2, wb};
+            }
+        }
+    }
+
+    if (n_cand == 0) return;
+
+    std::sort(cands.begin(), cands.begin() + n_cand,
+              [](const CandBlock& a, const CandBlock& b) { return a.wb < b.wb; });
+
+    const bool has_skipped =
+        (plan.skipped_group >= 0 && plan.skipped_group < plan.group_count);
+    double row_err[12][3]{};
+    double ss_err[3][3]{};
+
+    for (int idx = 0; idx < n_cand; ++idx) {
+        const auto& c = cands[static_cast<std::size_t>(idx)];
+        if (has_skipped) {
+            const int u = std::min(c.ax1, c.ax2);
+            const int v = std::max(c.ax1, c.ax2);
+            const double ss_add = (c.p < c.q && c.ax1 == c.ax2) ? (2.0 * c.wb) : c.wb;
+            if (ss_err[u][v] + ss_add >= threshold) continue;
+            if (c.p == c.q) {
+                if (row_err[c.p][c.ax1] + c.wb >= threshold) continue;
+                row_err[c.p][c.ax1] += c.wb;
+            } else {
+                if (row_err[c.p][c.ax2] + c.wb >= threshold) continue;
+                if (row_err[c.q][c.ax1] + c.wb >= threshold) continue;
+                row_err[c.p][c.ax2] += c.wb;
+                row_err[c.q][c.ax1] += c.wb;
+            }
+            ss_err[u][v] += ss_add;
+        }
+        plan.active_row_mask[static_cast<std::size_t>(c.p)] &=
+            static_cast<std::uint16_t>(~(1u << (c.q - c.p)));
+    }
+
+    bool any = false;
+    for (int p = 0; p < ncoord; ++p) {
+        if (plan.active_row_mask[static_cast<std::size_t>(p)] != 0u) {
+            any = true;
+            break;
+        }
+    }
+    plan.any_active = any;
+}
+
 }  // namespace detail
 
 // ---------------------------------------------------------------------------

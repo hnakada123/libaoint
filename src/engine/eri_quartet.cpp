@@ -63,11 +63,51 @@ EriQuartetScratch& eri_quartet_scratch()
 // PH+MD quartet driver over generated kernels.
 // ---------------------------------------------------------------------------
 
+detail::QuartetPhCacheEntry& lookup_or_build_ph_cache(
+    detail::QuartetPhCache& cache,
+    std::uint8_t key,
+    const std::array<double, 3>& pA,
+    const std::array<double, 3>& pB,
+    const std::array<double, 3>& pC,
+    const std::array<double, 3>& pD,
+    const QuartetConfig& config,
+    int req_max_l) noexcept
+{
+    detail::QuartetPhCacheEntry* entry = nullptr;
+    for (int i = 0; i < cache.count; ++i) {
+        if (cache.entries[static_cast<std::size_t>(i)].key == key) {
+            entry = &cache.entries[static_cast<std::size_t>(i)];
+            break;
+        }
+    }
+    if (entry == nullptr) {
+        const int slot = (cache.count < detail::QuartetPhCache::kMaxEntries)
+                             ? (cache.count++)
+                             : (detail::QuartetPhCache::kMaxEntries - 1);
+        entry = &cache.entries[static_cast<std::size_t>(slot)];
+        entry->key = key;
+        entry->built_max_l = 0;
+        compute_ph_rotation(pA, pB, pC, pD, entry->ph);
+        entry->is_identity_rot = rotation_is_identity(entry->ph.rot);
+    }
+    entry->ph.core = make_phmd_core_params(config);
+    const int target_l = std::min(3, std::max(req_max_l, cache.hint_max_l));
+    if (!entry->is_identity_rot && target_l > entry->built_max_l) {
+        double* d_ptrs[4] = {
+            entry->d_raw[0], entry->d_raw[1], entry->d_raw[2], entry->d_raw[3]};
+        build_d_raw_matrices_ptrs(
+            entry->ph.rot, target_l, /*need_1=*/true, /*need_2=*/(target_l >= 2), d_ptrs);
+        entry->built_max_l = target_l;
+    }
+    return *entry;
+}
+
 void compute_quartet_phmd_d(
     const QuartetConfig& config,
     const md_eri::Shell& a, const md_eri::Shell& b,
     const md_eri::Shell& c, const md_eri::Shell& d,
-    double* __restrict__ out)
+    double* __restrict__ out,
+    detail::QuartetPhCache* ph_cache = nullptr)
 {
     phmd_pool_cache().begin();
     const std::array<const md_eri::Shell*, 4> in{&a, &b, &c, &d};
@@ -81,6 +121,7 @@ void compute_quartet_phmd_d(
     const std::size_t n_out = dims_size(out_dims_in);
 
     const PhmdCanon cn = canonicalize_phmd(l_in);
+    std::array<int, 4> eff_pos = cn.pos;
     const md_eri::Shell* A = in[static_cast<std::size_t>(cn.pos[0])];
     const md_eri::Shell* B = in[static_cast<std::size_t>(cn.pos[1])];
     const md_eri::Shell* C = in[static_cast<std::size_t>(cn.pos[2])];
@@ -107,6 +148,8 @@ void compute_quartet_phmd_d(
             std::swap(B, D);
             std::swap(m_can[0], m_can[2]);
             std::swap(m_can[1], m_can[3]);
+            std::swap(eff_pos[0], eff_pos[2]);
+            std::swap(eff_pos[1], eff_pos[3]);
             std::swap(bra_prims, ket_prims);
             swap_bk = !swap_bk;
         }
@@ -117,12 +160,43 @@ void compute_quartet_phmd_d(
         return;
     }
 
+    PhmdWork& hw = phmd_work();
+    double* const rotated = hw.rotated;
+
+    if (ph_cache != nullptr) {
+        const auto key = static_cast<std::uint8_t>(
+            eff_pos[0] | (eff_pos[1] << 2) | (eff_pos[2] << 4) | (eff_pos[3] << 6));
+        const int max_l = std::max(std::max(l_can[0], l_can[1]), std::max(l_can[2], l_can[3]));
+        auto& ce = lookup_or_build_ph_cache(
+            *ph_cache, key, A->center, B->center, C->center, D->center, config, max_l);
+        dispatch_kernel_d_ph(
+            bra_prims.data(), static_cast<int>(bra_prims.size()),
+            ket_prims.data(), static_cast<int>(ket_prims.size()),
+            l_can[0], l_can[1], l_can[2], l_can[3], ce.ph, rotated);
+        const double* d_ptrs[4] = {ce.d_raw[0], ce.d_raw[1], ce.d_raw[2], ce.d_raw[3]};
+        if (!cn.swap_ab && !cn.swap_cd && !swap_bk) {
+            apply_ph_transform_precomputed(
+                ce.is_identity_rot, d_ptrs, l_can, m_can, config.prescale, rotated, out);
+            return;
+        }
+        double* const unrot = hw.unrot;
+        apply_ph_transform_precomputed(
+            ce.is_identity_rot, d_ptrs, l_can, m_can, config.prescale, rotated, unrot);
+        const std::array<int, 4> out_dims_can{
+            axis_output_dim(l_can[0], m_can[0]),
+            axis_output_dim(l_can[1], m_can[1]),
+            axis_output_dim(l_can[2], m_can[2]),
+            axis_output_dim(l_can[3], m_can[3]),
+        };
+        reorder_from_canonical_dims(
+            cn.swap_ab, cn.swap_cd, swap_bk, out_dims_in, out_dims_can, unrot, out);
+        return;
+    }
+
     PhRotation ph;
     compute_ph_rotation(A->center, B->center, C->center, D->center, ph);
     ph.core = make_phmd_core_params(config);
 
-    PhmdWork& hw = phmd_work();
-    double* const rotated = hw.rotated;
     dispatch_kernel_d_ph(
         bra_prims.data(), static_cast<int>(bra_prims.size()),
         ket_prims.data(), static_cast<int>(ket_prims.size()),
@@ -287,15 +361,19 @@ bool compute_phmd_raised_lowered(
     const md_eri::Shell& raised,
     const md_eri::Shell& lowered,
     std::vector<double>& out_raised,
-    std::vector<double>& out_lowered)
+    std::vector<double>& out_lowered,
+    QuartetPhCache* ph_cache,
+    bool trusted_same_exponents)
 {
-    if (raised.center != lowered.center ||
-        raised.primitives.size() != lowered.primitives.size()) {
-        return false;
-    }
-    for (std::size_t p = 0; p < raised.primitives.size(); ++p) {
-        if (raised.primitives[p].exponent != lowered.primitives[p].exponent) {
+    if (!trusted_same_exponents) {
+        if (raised.center != lowered.center ||
+            raised.primitives.size() != lowered.primitives.size()) {
             return false;
+        }
+        for (std::size_t p = 0; p < raised.primitives.size(); ++p) {
+            if (raised.primitives[p].exponent != lowered.primitives[p].exponent) {
+                return false;
+            }
         }
     }
     auto sr = base;
@@ -304,7 +382,8 @@ bool compute_phmd_raised_lowered(
     sl[static_cast<std::size_t>(pos)] = &lowered;
     const std::array<int, 4> lr{sr[0]->l, sr[1]->l, sr[2]->l, sr[3]->l};
     const std::array<int, 4> ll{sl[0]->l, sl[1]->l, sl[2]->l, sl[3]->l};
-    if (std::max(std::max(lr[0], lr[1]), std::max(lr[2], lr[3])) > 3) return false;
+    const int max_lr = std::max(std::max(lr[0], lr[1]), std::max(lr[2], lr[3]));
+    if (max_lr > 3) return false;
 
     PhmdCanon c = canonicalize_phmd(lr);
     int slot = 0;
@@ -353,19 +432,10 @@ bool compute_phmd_raised_lowered(
         return true;
     }
 
-    PhRotation ph;
-    compute_ph_rotation(sr[at(0)]->center, sr[at(1)]->center,
-                        sr[at(2)]->center, sr[at(3)]->center, ph);
-    ph.core = make_phmd_core_params(config);
-
     PhmdWork& hw = phmd_work();
     double* const rotated_r = hw.rotated;
     double* const rotated_l = hw.rotated2;
     double* const unrot = hw.unrot;
-    dispatch_kernel_d_ph_pair(
-        pool_r.data(), pool_l.data(), static_cast<int>(pool_r.size()),
-        pool_o.data(), static_cast<int>(pool_o.size()),
-        c.l[0], c.l[1], c.l[2], c.l[3], slot, ph, rotated_r, rotated_l);
 
     const std::array<ShellAxisMode, 4> m_can{
         config.axis_modes[at(0)],
@@ -375,6 +445,61 @@ bool compute_phmd_raised_lowered(
     };
     const bool id_order =
         (c.pos[0] == 0 && c.pos[1] == 1 && c.pos[2] == 2 && c.pos[3] == 3);
+
+    if (ph_cache != nullptr) {
+        const auto key = static_cast<std::uint8_t>(
+            c.pos[0] | (c.pos[1] << 2) | (c.pos[2] << 4) | (c.pos[3] << 6));
+        auto& ce = lookup_or_build_ph_cache(
+            *ph_cache, key,
+            sr[at(0)]->center, sr[at(1)]->center,
+            sr[at(2)]->center, sr[at(3)]->center,
+            config, max_lr);
+        dispatch_kernel_d_ph_pair(
+            pool_r.data(), pool_l.data(), static_cast<int>(pool_r.size()),
+            pool_o.data(), static_cast<int>(pool_o.size()),
+            c.l[0], c.l[1], c.l[2], c.l[3], slot, ce.ph, rotated_r, rotated_l);
+        const double* d_ptrs[4] = {ce.d_raw[0], ce.d_raw[1], ce.d_raw[2], ce.d_raw[3]};
+        const auto finish_cached = [&](const std::array<int, 4>& l_can_cur,
+                                       const std::array<int, 4>& l_in_cur,
+                                       const double* rotated, std::vector<double>& out) {
+            const std::array<int, 4> dims_in{
+                axis_output_dim(l_in_cur[0], config.axis_modes[0]),
+                axis_output_dim(l_in_cur[1], config.axis_modes[1]),
+                axis_output_dim(l_in_cur[2], config.axis_modes[2]),
+                axis_output_dim(l_in_cur[3], config.axis_modes[3]),
+            };
+            out.resize(dims_size(dims_in));
+            if (id_order) {
+                apply_ph_transform_precomputed(
+                    ce.is_identity_rot, d_ptrs, l_can_cur, m_can, config.prescale, rotated,
+                    out.data());
+                return;
+            }
+            apply_ph_transform_precomputed(
+                ce.is_identity_rot, d_ptrs, l_can_cur, m_can, config.prescale, rotated, unrot);
+            const std::array<int, 4> dims_can{
+                axis_output_dim(l_can_cur[0], m_can[0]),
+                axis_output_dim(l_can_cur[1], m_can[1]),
+                axis_output_dim(l_can_cur[2], m_can[2]),
+                axis_output_dim(l_can_cur[3], m_can[3]),
+            };
+            reorder_from_pos_dims(c.pos, dims_in, dims_can, unrot, out.data());
+        };
+        finish_cached(c.l, lr, rotated_r, out_raised);
+        finish_cached(l_low_can, ll, rotated_l, out_lowered);
+        return true;
+    }
+
+    PhRotation ph;
+    compute_ph_rotation(sr[at(0)]->center, sr[at(1)]->center,
+                        sr[at(2)]->center, sr[at(3)]->center, ph);
+    ph.core = make_phmd_core_params(config);
+
+    dispatch_kernel_d_ph_pair(
+        pool_r.data(), pool_l.data(), static_cast<int>(pool_r.size()),
+        pool_o.data(), static_cast<int>(pool_o.size()),
+        c.l[0], c.l[1], c.l[2], c.l[3], slot, ph, rotated_r, rotated_l);
+
     const auto finish = [&](const std::array<int, 4>& l_can_cur,
                             const std::array<int, 4>& l_in_cur,
                             const double* rotated, std::vector<double>& out) {
@@ -403,15 +528,14 @@ bool compute_phmd_raised_lowered(
     return true;
 }
 
-}  // namespace detail
-
-void compute_quartet(
+void compute_quartet_with_ph_cache(
     const QuartetConfig& config,
     const md_eri::Shell& a,
     const md_eri::Shell& b,
     const md_eri::Shell& c,
     const md_eri::Shell& d,
-    double* out)
+    double* out,
+    QuartetPhCache* ph_cache)
 {
     if (is_unit_shell(b) && is_unit_shell(d) && !is_unit_shell(a) && !is_unit_shell(c)) {
         const Df2cShiftBlock blk{0, 0, 0, config.prescale, out};
@@ -419,7 +543,7 @@ void compute_quartet(
         return;
     }
     if (prefer_phmd_quartet_k(config, a, b, c, d)) {
-        compute_quartet_phmd_d(config, a, b, c, d, out);
+        compute_quartet_phmd_d(config, a, b, c, d, out, ph_cache);
         return;
     }
     if (config.kernel != nullptr) {
@@ -439,6 +563,19 @@ void compute_quartet(
         return;
     }
     compute_quartet_rys(config, a, b, c, d, out);
+}
+
+}  // namespace detail
+
+void compute_quartet(
+    const QuartetConfig& config,
+    const md_eri::Shell& a,
+    const md_eri::Shell& b,
+    const md_eri::Shell& c,
+    const md_eri::Shell& d,
+    double* out)
+{
+    detail::compute_quartet_with_ph_cache(config, a, b, c, d, out, nullptr);
 }
 
 }  // namespace libaoint::engine

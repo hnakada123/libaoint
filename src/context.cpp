@@ -3,6 +3,7 @@
 #include "libaoint/context.h"
 
 #include "context_internal.hpp"
+#include "engine/derivative_shift.hpp"
 #include "engine_params.hpp"
 
 #include <algorithm>
@@ -61,6 +62,8 @@ void validate_and_convert_shell(
     out.center = s.O;
     out.uid = uid;
     out.uid_shift_depth = 0;
+    out.shifted_up = nullptr;
+    out.shifted_dn = nullptr;
     out.primitives.resize(s.alpha.size());
     for (std::size_t p = 0; p < s.alpha.size(); ++p) {
         if (!(s.alpha[p] > 0.0) || !std::isfinite(s.alpha[p])) {
@@ -76,6 +79,8 @@ void validate_and_convert_shell(
         out.primitives[p].exponent = s.alpha[p];
         out.primitives[p].coefficient = c.coeff[p];
     }
+    out.single_prim_inv_exp =
+        (out.primitives.size() == 1) ? (1.0 / out.primitives[0].exponent) : 0.0;
 }
 
 std::shared_ptr<const BasisContextImpl> build_context_impl(
@@ -99,6 +104,11 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
 
     impl->shells = shells;
     impl->engine_shells.resize(nsh);
+    impl->shells_up1.resize(nsh);
+    impl->shells_dn1.resize(nsh);
+    impl->shells_up2.resize(nsh);
+    impl->shells_mid2.resize(nsh);
+    impl->shells_dn2.resize(nsh);
     impl->shell_sizes.resize(nsh);
     impl->shell2bf.resize(nsh);
     impl->shell2atom.resize(nsh, -1);
@@ -108,9 +118,38 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
     for (std::size_t i = 0; i < nsh; ++i) {
         const std::uint32_t uid =
             (base_uid != 0) ? (base_uid + static_cast<std::uint32_t>(i)) : 0u;
-        validate_and_convert_shell(impl->shells[i], i, uid, impl->engine_shells[i]);
+        auto& esh = impl->engine_shells[i];
+        validate_and_convert_shell(impl->shells[i], i, uid, esh);
 
         const int l = impl->shells[i].contr[0].l;
+        if (l + 1 <= engine::md_eri::kMaxShellL) {
+            engine::make_derivative_shifted_shell(
+                esh, 1, l + 1, impl->shells_up1[i], /*update_uid=*/true);
+            esh.shifted_up = &impl->shells_up1[i];
+
+            engine::make_derivative_shifted_shell(
+                impl->shells_up1[i], 1, l, impl->shells_mid2[i], /*update_uid=*/true);
+            impl->shells_up1[i].shifted_dn = &impl->shells_mid2[i];
+
+            if (l + 2 <= engine::md_eri::kMaxShellL) {
+                engine::make_derivative_shifted_shell(
+                    impl->shells_up1[i], 1, l + 2, impl->shells_up2[i], /*update_uid=*/true);
+                impl->shells_up1[i].shifted_up = &impl->shells_up2[i];
+            }
+        }
+        if (l >= 1) {
+            engine::make_derivative_shifted_shell(
+                esh, 1, l - 1, impl->shells_dn1[i], /*update_uid=*/true);
+            esh.shifted_dn = &impl->shells_dn1[i];
+            if (l + 1 <= engine::md_eri::kMaxShellL) {
+                impl->shells_dn1[i].shifted_up = &impl->shells_mid2[i];
+            }
+            if (l >= 2) {
+                engine::make_derivative_shifted_shell(
+                    impl->shells_dn1[i], 1, l - 2, impl->shells_dn2[i], /*update_uid=*/true);
+                impl->shells_dn1[i].shifted_dn = &impl->shells_dn2[i];
+            }
+        }
         const std::size_t sz = impl->shells[i].size();
         const std::size_t nprim = impl->shells[i].nprim();
 

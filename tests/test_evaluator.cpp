@@ -547,6 +547,252 @@ void test_masked_and_atom_grouped_derivatives()
             stats.check(blk00[m], ref2[0][m], 1e-11, 1e-11, "deriv2_masked (Ax, Ax)");
             stats.check(blk02[m], ref2[8][m], 1e-11, 1e-11, "deriv2_masked (Ax, Cz)");
         }
+
+        // 4. Atom-grouped 2nd derivatives (`plan_deriv2_atoms` / `compute_deriv2_atoms`)
+        // across 1-atom, 2-atom, 3-atom, and 4-atom quartets, both unscreened and
+        // with per-block SchwarzBounds screening (verifying zero false omissions).
+        const libaoint::SchwarzBounds sb2(obs, libaoint::Operator::coulomb, 2);
+        const std::array<std::array<int, 4>, 5> d2_quartets{{
+            {0, 1, 0, 1},  // 1-atom (AA|AA) -> vanishes
+            {0, 1, 3, 4},  // 2-atom (AA|BB)
+            {0, 1, 0, 4},  // 2-atom (AA|AB) -> 3 slots on A, 1 on B
+            {0, 2, 4, 7},  // 3-atom (AA|BC)
+            {2, 5, 8, 10}, // 4-atom (AB|CD)
+        }};
+        auto tri12 = [](int p, int q) {
+            if (p > q) std::swap(p, q);
+            return p * 12 - p * (p - 1) / 2 + (q - p);
+        };
+        for (const auto& q : d2_quartets) {
+            const std::size_t qsz = ev2.shellset_size(q[0], q[1], q[2], q[3]);
+            const auto& full_ref =
+                eng2.compute(obs.shell(q[0]), obs.shell(q[1]), obs.shell(q[2]), obs.shell(q[3]));
+
+            const int nat = obs.natoms();
+            const int ndof = 3 * nat;
+            std::vector<std::vector<double>> ref_hess(
+                static_cast<std::size_t>(ndof * ndof), std::vector<double>(qsz, 0.0));
+            const std::array<int, 4> q_at{
+                obs.shell_atom(q[0]), obs.shell_atom(q[1]),
+                obs.shell_atom(q[2]), obs.shell_atom(q[3]),
+            };
+            for (int c1 = 0; c1 < 4; ++c1) {
+                for (int a1 = 0; a1 < 3; ++a1) {
+                    const int A1 = 3 * q_at[static_cast<std::size_t>(c1)] + a1;
+                    for (int c2 = 0; c2 < 4; ++c2) {
+                        for (int a2 = 0; a2 < 3; ++a2) {
+                            const int A2 = 3 * q_at[static_cast<std::size_t>(c2)] + a2;
+                            const int tidx = tri12(3 * c1 + a1, 3 * c2 + a2);
+                            for (std::size_t m = 0; m < qsz; ++m) {
+                                ref_hess[static_cast<std::size_t>(A1 * ndof + A2)][m] +=
+                                    full_ref[static_cast<std::size_t>(tidx)][m];
+                            }
+                        }
+                    }
+                }
+            }
+
+            const auto plan = ev2.plan_deriv2_atoms(q[0], q[1], q[2], q[3]);
+            if (q_at[0] == q_at[1] && q_at[1] == q_at[2] && q_at[2] == q_at[3]) {
+                expect(plan.group_count == 1 && !plan.any_active,
+                       "1-centre quartet deriv2 plan inactive");
+                std::array<double*, 144> empty_ptrs{};
+                expect(!ev2.compute_deriv2_atoms(q[0], q[1], q[2], q[3], plan, empty_ptrs, ws),
+                       "1-centre quartet compute_deriv2_atoms returns false");
+                continue;
+            }
+
+            std::vector<double> gbuf(144 * qsz, 0.0);
+            std::array<double*, 144> gptrs{};
+            const int ncoord = 3 * plan.group_count;
+            for (int p = 0; p < ncoord; ++p) {
+                for (int r = p; r < ncoord; ++r) {
+                    if (plan.is_block_active(p, r)) {
+                        gptrs[static_cast<std::size_t>(p * 12 + r)] =
+                            gbuf.data() + static_cast<std::size_t>(p * 12 + r) * qsz;
+                    }
+                }
+            }
+            expect(ev2.compute_deriv2_atoms(q[0], q[1], q[2], q[3], plan, gptrs, ws),
+                   "compute_deriv2_atoms active quartet");
+
+            // Reconstruct full group Hessian including `skipped_group` via translational invariance.
+            std::vector<std::vector<double>> grp_hess(
+                static_cast<std::size_t>(ncoord * ncoord), std::vector<double>(qsz, 0.0));
+            for (int p = 0; p < ncoord; ++p) {
+                if ((p / 3) == plan.skipped_group) continue;
+                for (int r = p; r < ncoord; ++r) {
+                    if ((r / 3) == plan.skipped_group) continue;
+                    const double* src = gptrs[static_cast<std::size_t>(p * 12 + r)];
+                    if (src == nullptr) continue;
+                    for (std::size_t m = 0; m < qsz; ++m) {
+                        grp_hess[static_cast<std::size_t>(p * ncoord + r)][m] = src[m];
+                        grp_hess[static_cast<std::size_t>(r * ncoord + p)][m] = src[m];
+                    }
+                }
+            }
+            const int S = plan.skipped_group;
+            for (int g = 0; g < plan.group_count; ++g) {
+                if (g == S) continue;
+                for (int a1 = 0; a1 < 3; ++a1) {
+                    const int p = 3 * g + a1;
+                    for (int a2 = 0; a2 < 3; ++a2) {
+                        const int sp = 3 * S + a2;
+                        for (int h = 0; h < plan.group_count; ++h) {
+                            if (h == S) continue;
+                            const int hp = 3 * h + a2;
+                            for (std::size_t m = 0; m < qsz; ++m) {
+                                grp_hess[static_cast<std::size_t>(p * ncoord + sp)][m] -=
+                                    grp_hess[static_cast<std::size_t>(p * ncoord + hp)][m];
+                            }
+                        }
+                        grp_hess[static_cast<std::size_t>(sp * ncoord + p)] =
+                            grp_hess[static_cast<std::size_t>(p * ncoord + sp)];
+                    }
+                }
+            }
+            for (int a1 = 0; a1 < 3; ++a1) {
+                for (int a2 = 0; a2 < 3; ++a2) {
+                    const int s1 = 3 * S + a1;
+                    const int s2 = 3 * S + a2;
+                    for (int g = 0; g < plan.group_count; ++g) {
+                        if (g == S) continue;
+                        const int gp = 3 * g + a1;
+                        for (std::size_t m = 0; m < qsz; ++m) {
+                            grp_hess[static_cast<std::size_t>(s1 * ncoord + s2)][m] -=
+                                grp_hess[static_cast<std::size_t>(gp * ncoord + s2)][m];
+                        }
+                    }
+                }
+            }
+
+            std::vector<std::vector<double>> got_hess(
+                static_cast<std::size_t>(ndof * ndof), std::vector<double>(qsz, 0.0));
+            for (int g1 = 0; g1 < plan.group_count; ++g1) {
+                const int at1 = plan.atom_of_group[static_cast<std::size_t>(g1)];
+                for (int g2 = 0; g2 < plan.group_count; ++g2) {
+                    const int at2 = plan.atom_of_group[static_cast<std::size_t>(g2)];
+                    for (int a1 = 0; a1 < 3; ++a1) {
+                        for (int a2 = 0; a2 < 3; ++a2) {
+                            const int A1 = 3 * at1 + a1;
+                            const int A2 = 3 * at2 + a2;
+                            const int P1 = 3 * g1 + a1;
+                            const int P2 = 3 * g2 + a2;
+                            for (std::size_t m = 0; m < qsz; ++m) {
+                                got_hess[static_cast<std::size_t>(A1 * ndof + A2)][m] +=
+                                    grp_hess[static_cast<std::size_t>(P1 * ncoord + P2)][m];
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (int d1 = 0; d1 < ndof; ++d1) {
+                for (int d2 = 0; d2 < ndof; ++d2) {
+                    for (std::size_t m = 0; m < qsz; ++m) {
+                        stats.check(got_hess[static_cast<std::size_t>(d1 * ndof + d2)][m],
+                                    ref_hess[static_cast<std::size_t>(d1 * ndof + d2)][m],
+                                    1e-11, 1e-11, "compute_deriv2_atoms exact Hessian match");
+                    }
+                }
+            }
+
+            // Test screened plan with threshold = 1e-3: verify error < threshold everywhere.
+            constexpr double tau = 1.0e-3;
+            const auto splan = ev2.plan_deriv2_atoms(q[0], q[1], q[2], q[3], &sb2, tau, 1.0);
+            std::fill(gbuf.begin(), gbuf.end(), 0.0);
+            gptrs.fill(nullptr);
+            for (int p = 0; p < ncoord; ++p) {
+                for (int r = p; r < ncoord; ++r) {
+                    if (splan.is_block_active(p, r)) {
+                        gptrs[static_cast<std::size_t>(p * 12 + r)] =
+                            gbuf.data() + static_cast<std::size_t>(p * 12 + r) * qsz;
+                    }
+                }
+            }
+            if (splan.any_active) {
+                ev2.compute_deriv2_atoms(q[0], q[1], q[2], q[3], splan, gptrs, ws);
+            }
+            std::vector<std::vector<double>> sgrp_hess(
+                static_cast<std::size_t>(ncoord * ncoord), std::vector<double>(qsz, 0.0));
+            for (int p = 0; p < ncoord; ++p) {
+                if ((p / 3) == splan.skipped_group) continue;
+                for (int r = p; r < ncoord; ++r) {
+                    if ((r / 3) == splan.skipped_group) continue;
+                    const double* src = gptrs[static_cast<std::size_t>(p * 12 + r)];
+                    if (src == nullptr) continue;
+                    for (std::size_t m = 0; m < qsz; ++m) {
+                        sgrp_hess[static_cast<std::size_t>(p * ncoord + r)][m] = src[m];
+                        sgrp_hess[static_cast<std::size_t>(r * ncoord + p)][m] = src[m];
+                    }
+                }
+            }
+            const int sS = splan.skipped_group;
+            for (int g = 0; g < splan.group_count; ++g) {
+                if (g == sS) continue;
+                for (int a1 = 0; a1 < 3; ++a1) {
+                    const int p = 3 * g + a1;
+                    for (int a2 = 0; a2 < 3; ++a2) {
+                        const int sp = 3 * sS + a2;
+                        for (int h = 0; h < splan.group_count; ++h) {
+                            if (h == sS) continue;
+                            const int hp = 3 * h + a2;
+                            for (std::size_t m = 0; m < qsz; ++m) {
+                                sgrp_hess[static_cast<std::size_t>(p * ncoord + sp)][m] -=
+                                    sgrp_hess[static_cast<std::size_t>(p * ncoord + hp)][m];
+                            }
+                        }
+                        sgrp_hess[static_cast<std::size_t>(sp * ncoord + p)] =
+                            sgrp_hess[static_cast<std::size_t>(p * ncoord + sp)];
+                    }
+                }
+            }
+            for (int a1 = 0; a1 < 3; ++a1) {
+                for (int a2 = 0; a2 < 3; ++a2) {
+                    const int s1 = 3 * sS + a1;
+                    const int s2 = 3 * sS + a2;
+                    for (int g = 0; g < splan.group_count; ++g) {
+                        if (g == sS) continue;
+                        const int gp = 3 * g + a1;
+                        for (std::size_t m = 0; m < qsz; ++m) {
+                            sgrp_hess[static_cast<std::size_t>(s1 * ncoord + s2)][m] -=
+                                sgrp_hess[static_cast<std::size_t>(gp * ncoord + s2)][m];
+                        }
+                    }
+                }
+            }
+            std::vector<std::vector<double>> sgot_hess(
+                static_cast<std::size_t>(ndof * ndof), std::vector<double>(qsz, 0.0));
+            for (int g1 = 0; g1 < splan.group_count; ++g1) {
+                const int at1 = splan.atom_of_group[static_cast<std::size_t>(g1)];
+                for (int g2 = 0; g2 < splan.group_count; ++g2) {
+                    const int at2 = splan.atom_of_group[static_cast<std::size_t>(g2)];
+                    for (int a1 = 0; a1 < 3; ++a1) {
+                        for (int a2 = 0; a2 < 3; ++a2) {
+                            const int A1 = 3 * at1 + a1;
+                            const int A2 = 3 * at2 + a2;
+                            const int P1 = 3 * g1 + a1;
+                            const int P2 = 3 * g2 + a2;
+                            for (std::size_t m = 0; m < qsz; ++m) {
+                                sgot_hess[static_cast<std::size_t>(A1 * ndof + A2)][m] +=
+                                    sgrp_hess[static_cast<std::size_t>(P1 * ncoord + P2)][m];
+                            }
+                        }
+                    }
+                }
+            }
+            for (int d1 = 0; d1 < ndof; ++d1) {
+                for (int d2 = 0; d2 < ndof; ++d2) {
+                    for (std::size_t m = 0; m < qsz; ++m) {
+                        const double err = std::abs(
+                            sgot_hess[static_cast<std::size_t>(d1 * ndof + d2)][m] -
+                            ref_hess[static_cast<std::size_t>(d1 * ndof + d2)][m]);
+                        expect(err < tau + 1e-12,
+                               "screened compute_deriv2_atoms zero false omissions");
+                    }
+                }
+            }
+        }
     }
 
     stats.report("Phase 1: masked & atom-grouped d1/d2");

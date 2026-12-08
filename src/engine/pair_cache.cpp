@@ -142,7 +142,7 @@ PrimitivePairCache<PrimPairD>& phmd_pool_cache()
     return cache;
 }
 
-std::span<const PrimPairD> phmd_pool(
+std::span<const PrimPairD> phmd_pool_cached(
     const md_eri::Shell& s1, const md_eri::Shell& s2,
     const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
     double precision)

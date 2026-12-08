@@ -60,6 +60,47 @@ struct QuartetAtomPlan {
     std::uint8_t active_axes = 0;
 };
 
+/// Atomic-group decomposition, translational-invariance omission, and
+/// per-coordinate-pair block mask for the 2nd nuclear derivatives (Hessian)
+/// of a 4-centre shell quartet.
+struct QuartetAtomHessianPlan {
+    /// Number of distinct atom / centre groups (0..4).
+    /// When `group_count <= 1` (e.g. `(AA|AA)`), all nuclear 2nd derivatives
+    /// vanish identically by translational invariance (`any_active == false`).
+    int group_count = 0;
+
+    /// Index in `[0, group_count)` of the group omitted by translational
+    /// invariance, or -1 if none.
+    int skipped_group = -1;
+
+    /// Atom index of each group (`>= 0` for nuclear centres, `< 0` for
+    /// unassigned floating centres).
+    std::array<int, 4> atom_of_group{{-1, -1, -1, -1}};
+
+    /// 4-bit slot mask (`bit pos` = shell slot `pos` in `0..3`) of each group.
+    std::array<std::uint8_t, 4> center_mask_of_group{{0, 0, 0, 0}};
+
+    /// Upper-triangle active bitmask for `0 <= p <= q < 12` (`p = 3*g1 + ax1`,
+    /// `q = 3*g2 + ax2`): bit `(q - p)` of `active_row_mask[p]` is 1 when
+    /// block `(p, q)` is active (`g1, g2 != skipped_group` and not screened out).
+    std::array<std::uint16_t, 12> active_row_mask{};
+
+    /// True if at least one upper-triangle block `(p, q)` is active.
+    bool any_active = false;
+
+    constexpr bool is_block_active(int p, int q) const noexcept
+    {
+        if (p > q) {
+            const int tmp = p;
+            p = q;
+            q = tmp;
+        }
+        if (p < 0 || q >= 12) return false;
+        return (active_row_mask[static_cast<std::size_t>(p)] &
+                static_cast<std::uint16_t>(1u << (q - p))) != 0;
+    }
+};
+
 /// Per-thread reusable scratch memory for `Evaluator` calls.
 /// Create one `Workspace` per worker thread before an OpenMP / thread-pool
 /// loop; `Evaluator` itself is `const` and shared across all threads.
@@ -271,6 +312,32 @@ public:
         int i, int j, int k, int l,
         unsigned eval_center_mask,
         const std::array<double*, 144>& slot_out,
+        Workspace& ws,
+        double cutoff = -1.0) const;
+
+    /// Groups the 4 centres of `(i, j, k, l)` (`BraKet::xx_xx`) by atom index,
+    /// selects `skipped_group` using the 2nd-derivative engine cost model, and
+    /// optionally screens upper-triangle atomic Hessian blocks against
+    /// `threshold` using `bounds` (guarding accumulated omitted error on
+    /// `skipped_group` blocks recovered by translational invariance to remain
+    /// strictly `< threshold`).
+    QuartetAtomHessianPlan plan_deriv2_atoms(
+        int i, int j, int k, int l,
+        const SchwarzBounds* bounds = nullptr,
+        double threshold = 0.0,
+        double density_factor = 1.0) const;
+
+    /// Evaluates 2nd derivatives of `(i, j, k, l)` (`BraKet::xx_xx`,
+    /// `deriv_order() == 2`) grouped by atom according to `plan`.
+    /// `group_out` is a 12x12 row-major pointer table (`144` entries): for each
+    /// upper-triangle coordinate pair `0 <= p <= q < 3 * plan.group_count`
+    /// (`p = 3*g1 + ax1`, `q = 3*g2 + ax2`) with `plan.is_block_active(p, q)`
+    /// and `group_out[p * 12 + q] != nullptr`, writes the summed atomic 2nd
+    /// derivative block of `(g1, ax1; g2, ax2)` (size `shellset_size(i, j, k, l)`).
+    bool compute_deriv2_atoms(
+        int i, int j, int k, int l,
+        const QuartetAtomHessianPlan& plan,
+        const std::array<double*, 144>& group_out,
         Workspace& ws,
         double cutoff = -1.0) const;
 

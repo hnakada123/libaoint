@@ -27,6 +27,8 @@ inline RotationHeapScratch& rotation_heap_scratch()
     return s;
 }
 
+}  // namespace
+
 // Unified raw geometric Cartesian rotation matrix builder for 1 <= l <= max_l.
 // `d_raw[l]` points to a row-major buffer of size >= ncart(l) * ncart(l).
 void build_d_raw_matrices_ptrs(
@@ -88,6 +90,8 @@ void build_d_raw_matrices_ptrs(
         }
     }
 }
+
+namespace {
 
 // Fast register-resident 3x3 axis contraction (p shells, spherical & Cartesian).
 inline void contract_axis_3x3(
@@ -232,7 +236,7 @@ inline void contract_axis_fixed(
 #if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     constexpr int GStride = (DimOut + 3) & ~3;
     constexpr int NV = GStride / 4;
-    static_assert(NV == 2 || NV == 3);
+    static_assert(NV == 2 || NV == 3 || NV == 4);
     if (inner == 1) {
         alignas(32) double mat_T[DimIn * GStride];
         transpose_padded_mat(mat, DimIn, DimOut, GStride, mat_T);
@@ -506,13 +510,228 @@ FusedAxisStep make_uniform_cart_axis_step(int l, ShellAxisMode mode) noexcept
         st.kind = FusedAxisStep::Kind::diag;
         st.ptr = tab.inv_corr[static_cast<std::size_t>(l)].data();
     } else if (mode == ShellAxisMode::pure_standard) {
-        st.kind = FusedAxisStep::Kind::matrix;
-        st.ptr = tab.dense_std_over_corr[static_cast<std::size_t>(l)].data();
+        st.kind = FusedAxisStep::Kind::sparse_csr;
+        st.csr = &tab.csr_std_over_corr[static_cast<std::size_t>(l)];
     } else {
-        st.kind = FusedAxisStep::Kind::matrix;
-        st.ptr = tab.dense_gauss_over_corr[static_cast<std::size_t>(l)].data();
+        st.kind = FusedAxisStep::Kind::sparse_csr;
+        st.csr = &tab.csr_gauss_over_corr[static_cast<std::size_t>(l)];
     }
     return st;
+}
+
+FusedAxisStep make_global_xl_axis_step(int l, ShellAxisMode mode) noexcept
+{
+    const auto& tab = fused_transform_tables();
+    FusedAxisStep st{};
+    st.dim_in = ncart(l);
+    st.dim_out = axis_output_dim(l, mode);
+    if (l <= 0 || mode == ShellAxisMode::xl_cartesian ||
+        (l == 1 && mode == ShellAxisMode::uniform_cartesian)) {
+        st.kind = FusedAxisStep::Kind::identity;
+    } else if (mode == ShellAxisMode::uniform_cartesian) {
+        st.kind = FusedAxisStep::Kind::diag;
+        st.ptr = tab.corr[static_cast<std::size_t>(l)].data();
+    } else if (mode == ShellAxisMode::pure_standard) {
+        st.kind = FusedAxisStep::Kind::sparse_csr;
+        st.csr = &tab.csr_std[static_cast<std::size_t>(l)];
+    } else {
+        st.kind = FusedAxisStep::Kind::sparse_csr;
+        st.csr = &tab.csr_gauss[static_cast<std::size_t>(l)];
+    }
+    return st;
+}
+
+void contract_axis_sparse_csr(
+    const double* __restrict__ src,
+    double* __restrict__ dst,
+    int outer,
+    int inner,
+    const PureCsrMatrix& csr,
+    double scale) noexcept
+{
+    const int dim_in = csr.dim_in;
+    const int dim_out = csr.dim_out;
+
+    if (inner == 1) {
+        if (dim_in == 3 && dim_out == 3 && csr.nnz == 3) {
+            const int c0 = csr.cols[0], c1 = csr.cols[1], c2 = csr.cols[2];
+            const double v0 = scale * csr.vals[0];
+            const double v1 = scale * csr.vals[1];
+            const double v2 = scale * csr.vals[2];
+            if (v0 == 1.0 && v1 == 1.0 && v2 == 1.0) {
+                for (int o = 0; o < outer; ++o) {
+                    const double* s = src + static_cast<std::size_t>(o) * 3;
+                    double* d = dst + static_cast<std::size_t>(o) * 3;
+                    d[0] = s[c0];
+                    d[1] = s[c1];
+                    d[2] = s[c2];
+                }
+            } else {
+                for (int o = 0; o < outer; ++o) {
+                    const double* s = src + static_cast<std::size_t>(o) * 3;
+                    double* d = dst + static_cast<std::size_t>(o) * 3;
+                    d[0] = v0 * s[c0];
+                    d[1] = v1 * s[c1];
+                    d[2] = v2 * s[c2];
+                }
+            }
+            return;
+        }
+
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
+        if (dim_out >= 3 && outer >= 2) {
+            const int g_stride = csr.g_stride;
+            alignas(32) double scaled_T[FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCartPadded];
+            const double* mat_T = csr.mat_T.data();
+            if (scale != 1.0) {
+                const int n_t = dim_in * g_stride;
+                const Vec4d vs(scale);
+                for (int i = 0; i < n_t; i += 4) {
+                    (vs * Vec4d::load(mat_T + i)).store(scaled_T + i);
+                }
+                mat_T = scaled_T;
+            }
+            if (g_stride == 4) {
+                contract_inner1_avx2_nv<1>(src, dst, outer, dim_in, dim_out, mat_T);
+                return;
+            }
+            if (g_stride == 8) {
+                contract_inner1_avx2_nv<2>(src, dst, outer, dim_in, dim_out, mat_T);
+                return;
+            }
+            if (g_stride == 12) {
+                contract_inner1_avx2_nv<3>(src, dst, outer, dim_in, dim_out, mat_T);
+                return;
+            }
+            if (g_stride == 16) {
+                contract_inner1_avx2_nv<4>(src, dst, outer, dim_in, dim_out, mat_T);
+                return;
+            }
+        }
+#endif
+        for (int o = 0; o < outer; ++o) {
+            const double* s = src + static_cast<std::size_t>(o) * dim_in;
+            double* d = dst + static_cast<std::size_t>(o) * dim_out;
+            for (int g = 0; g < dim_out; ++g) {
+                int p = csr.row_ptr[static_cast<std::size_t>(g)];
+                const int p1 = csr.row_ptr[static_cast<std::size_t>(g + 1)];
+                double sum =
+                    (scale * csr.vals[static_cast<std::size_t>(p)]) *
+                    s[csr.cols[static_cast<std::size_t>(p)]];
+                for (++p; p < p1; ++p) {
+                    sum += (scale * csr.vals[static_cast<std::size_t>(p)]) *
+                           s[csr.cols[static_cast<std::size_t>(p)]];
+                }
+                d[g] = sum;
+            }
+        }
+        return;
+    }
+
+    double scaled_vals[PureCsrMatrix::kMaxNnz];
+    const double* vals = csr.vals.data();
+    if (scale != 1.0) {
+        for (int p = 0; p < csr.nnz; ++p) scaled_vals[p] = scale * vals[p];
+        vals = scaled_vals;
+    }
+    const int* cols = csr.cols.data();
+
+    const std::size_t in_block = static_cast<std::size_t>(dim_in) * inner;
+    const std::size_t out_block = static_cast<std::size_t>(dim_out) * inner;
+    for (int o = 0; o < outer; ++o) {
+        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
+        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
+        for (int g = 0; g < dim_out; ++g) {
+            const int p0 = csr.row_ptr[static_cast<std::size_t>(g)];
+            const int p1 = csr.row_ptr[static_cast<std::size_t>(g + 1)];
+            const int nnz = p1 - p0;
+            double* __restrict__ drow = db + static_cast<std::size_t>(g) * inner;
+            if (nnz == 1) {
+                const double c0 = vals[p0];
+                const double* __restrict__ s0 =
+                    sb + static_cast<std::size_t>(cols[p0]) * inner;
+                if (c0 == 1.0) {
+                    int idx = 0;
+                    for (; idx + 4 <= inner; idx += 4) {
+                        Vec4d::loadu(s0 + idx).storeu(drow + idx);
+                    }
+                    for (; idx < inner; ++idx) drow[idx] = s0[idx];
+                } else {
+                    const Vec4d vc0(c0);
+                    int idx = 0;
+                    for (; idx + 4 <= inner; idx += 4) {
+                        (vc0 * Vec4d::loadu(s0 + idx)).storeu(drow + idx);
+                    }
+                    for (; idx < inner; ++idx) drow[idx] = c0 * s0[idx];
+                }
+            } else if (nnz == 2) {
+                const double c0 = vals[p0], c1 = vals[p0 + 1];
+                const double* __restrict__ s0 = sb + static_cast<std::size_t>(cols[p0]) * inner;
+                const double* __restrict__ s1 = sb + static_cast<std::size_t>(cols[p0 + 1]) * inner;
+                const Vec4d vc0(c0), vc1(c1);
+                int idx = 0;
+                for (; idx + 4 <= inner; idx += 4) {
+                    vec4_fmadd(vc1, Vec4d::loadu(s1 + idx), vc0 * Vec4d::loadu(s0 + idx))
+                        .storeu(drow + idx);
+                }
+                for (; idx < inner; ++idx) drow[idx] = c0 * s0[idx] + c1 * s1[idx];
+            } else if (nnz == 3) {
+                const double c0 = vals[p0], c1 = vals[p0 + 1], c2 = vals[p0 + 2];
+                const double* __restrict__ s0 = sb + static_cast<std::size_t>(cols[p0]) * inner;
+                const double* __restrict__ s1 = sb + static_cast<std::size_t>(cols[p0 + 1]) * inner;
+                const double* __restrict__ s2 = sb + static_cast<std::size_t>(cols[p0 + 2]) * inner;
+                const Vec4d vc0(c0), vc1(c1), vc2(c2);
+                int idx = 0;
+                for (; idx + 4 <= inner; idx += 4) {
+                    const Vec4d a0 =
+                        vec4_fmadd(vc1, Vec4d::loadu(s1 + idx), vc0 * Vec4d::loadu(s0 + idx));
+                    vec4_fmadd(vc2, Vec4d::loadu(s2 + idx), a0).storeu(drow + idx);
+                }
+                for (; idx < inner; ++idx) {
+                    drow[idx] = c0 * s0[idx] + c1 * s1[idx] + c2 * s2[idx];
+                }
+            } else if (nnz == 4) {
+                const double c0 = vals[p0], c1 = vals[p0 + 1], c2 = vals[p0 + 2], c3 = vals[p0 + 3];
+                const double* __restrict__ s0 = sb + static_cast<std::size_t>(cols[p0]) * inner;
+                const double* __restrict__ s1 = sb + static_cast<std::size_t>(cols[p0 + 1]) * inner;
+                const double* __restrict__ s2 = sb + static_cast<std::size_t>(cols[p0 + 2]) * inner;
+                const double* __restrict__ s3 = sb + static_cast<std::size_t>(cols[p0 + 3]) * inner;
+                const Vec4d vc0(c0), vc1(c1), vc2(c2), vc3(c3);
+                int idx = 0;
+                for (; idx + 4 <= inner; idx += 4) {
+                    const Vec4d a0 =
+                        vec4_fmadd(vc1, Vec4d::loadu(s1 + idx), vc0 * Vec4d::loadu(s0 + idx));
+                    const Vec4d a1 = vec4_fmadd(vc2, Vec4d::loadu(s2 + idx), a0);
+                    vec4_fmadd(vc3, Vec4d::loadu(s3 + idx), a1).storeu(drow + idx);
+                }
+                for (; idx < inner; ++idx) {
+                    drow[idx] = c0 * s0[idx] + c1 * s1[idx] + c2 * s2[idx] + c3 * s3[idx];
+                }
+            } else {
+                const double* s_ptrs[32];
+                Vec4d v_coefs[32];
+                for (int k = 0; k < nnz; ++k) {
+                    s_ptrs[k] = sb + static_cast<std::size_t>(cols[p0 + k]) * inner;
+                    v_coefs[k] = Vec4d(vals[p0 + k]);
+                }
+                int idx = 0;
+                for (; idx + 4 <= inner; idx += 4) {
+                    Vec4d acc = v_coefs[0] * Vec4d::loadu(s_ptrs[0] + idx);
+                    for (int k = 1; k < nnz; ++k) {
+                        acc = vec4_fmadd(v_coefs[k], Vec4d::loadu(s_ptrs[k] + idx), acc);
+                    }
+                    acc.storeu(drow + idx);
+                }
+                for (; idx < inner; ++idx) {
+                    double acc = vals[p0] * s_ptrs[0][idx];
+                    for (int k = 1; k < nnz; ++k) {
+                        acc += vals[p0 + k] * s_ptrs[k][idx];
+                    }
+                    drow[idx] = acc;
+                }
+            }
+        }
+    }
 }
 
 }  // namespace
@@ -591,6 +810,38 @@ const FusedTransformTables& fused_transform_tables()
                         t.sparse_gauss[static_cast<std::size_t>(l)].push_back({grow, c, v});
                     }
                 }
+                auto build_csr = [](const std::vector<double>& dense, int rows, int cols,
+                                    PureCsrMatrix& csr) {
+                    csr.dim_in = cols;
+                    csr.dim_out = rows;
+                    csr.g_stride = (rows + 3) & ~3;
+                    csr.nnz = 0;
+                    csr.row_ptr[0] = 0;
+                    for (int r = 0; r < rows; ++r) {
+                        for (int c = 0; c < cols; ++c) {
+                            const double v = dense[static_cast<std::size_t>(r * cols + c)];
+                            if (v != 0.0) {
+                                csr.cols[static_cast<std::size_t>(csr.nnz)] = c;
+                                csr.vals[static_cast<std::size_t>(csr.nnz)] = v;
+                                ++csr.nnz;
+                            }
+                        }
+                        csr.row_ptr[static_cast<std::size_t>(r + 1)] = csr.nnz;
+                    }
+                    for (int c = 0; c < cols; ++c) {
+                        double* trow = csr.mat_T.data() + c * csr.g_stride;
+                        for (int r = 0; r < rows; ++r) {
+                            trow[r] = dense[static_cast<std::size_t>(r * cols + c)];
+                        }
+                        for (int r = rows; r < csr.g_stride; ++r) {
+                            trow[r] = 0.0;
+                        }
+                    }
+                };
+                build_csr(d_std, np, nc, t.csr_std[static_cast<std::size_t>(l)]);
+                build_csr(d_gau, np, nc, t.csr_gauss[static_cast<std::size_t>(l)]);
+                build_csr(d_std_c, np, nc, t.csr_std_over_corr[static_cast<std::size_t>(l)]);
+                build_csr(d_gau_c, np, nc, t.csr_gauss_over_corr[static_cast<std::size_t>(l)]);
             }
         }
         return t;
@@ -641,6 +892,9 @@ void contract_axis_rect(
     } else if (dim_in == 10) {
         if (dim_out == 7)  { contract_axis_fixed<10, 7>(src, dst, outer, inner, mat); return; }
         if (dim_out == 10) { contract_axis_fixed<10, 10>(src, dst, outer, inner, mat); return; }
+    } else if (dim_in == 15) {
+        if (dim_out == 9)  { contract_axis_fixed<15, 9>(src, dst, outer, inner, mat); return; }
+        if (dim_out == 15) { contract_axis_fixed<15, 15>(src, dst, outer, inner, mat); return; }
     }
 #if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     if (inner == 1 && dim_out >= 3) {
@@ -827,12 +1081,14 @@ void project_axis_sparse_cart2pure(
     }
 }
 
-void execute_4axis_steps(
+void execute_4axis_steps_impl(
     const std::array<FusedAxisStep, 4>& steps_in,
+    int batch_count,
     double prescale,
     const double* src,
     double* dst)
 {
+    if (batch_count <= 0) return;
     std::array<FusedAxisStep, 4> steps = steps_in;
     int remaining = 0;
     int first_active = -1;
@@ -844,6 +1100,7 @@ void execute_4axis_steps(
     }
 
     const std::size_t total_in =
+        static_cast<std::size_t>(batch_count) *
         static_cast<std::size_t>(steps[0].dim_in) * steps[1].dim_in *
         steps[2].dim_in * steps[3].dim_in;
     if (remaining == 0) {
@@ -861,14 +1118,19 @@ void execute_4axis_steps(
 
     AxisTransformWork& hw = axis_transform_work();
     double scaled_op_small[100];
+    double sparse_first_scale = 1.0;
     if (prescale != 1.0) {
         auto& st = steps[static_cast<std::size_t>(first_active)];
-        const int count = (st.kind == FusedAxisStep::Kind::diag)
-                              ? st.dim_in
-                              : (st.dim_out * st.dim_in);
-        double* const sop = (count <= 100) ? scaled_op_small : hw.scaled_op_hi;
-        for (int i = 0; i < count; ++i) sop[i] = prescale * st.ptr[i];
-        st.ptr = sop;
+        if (st.kind == FusedAxisStep::Kind::sparse_csr) {
+            sparse_first_scale = prescale;
+        } else {
+            const int count = (st.kind == FusedAxisStep::Kind::diag)
+                                  ? st.dim_in
+                                  : (st.dim_out * st.dim_in);
+            double* const sop = (count <= 100) ? scaled_op_small : hw.scaled_op_hi;
+            for (int i = 0; i < count; ++i) sop[i] = prescale * st.ptr[i];
+            st.ptr = sop;
+        }
     }
 
     std::array<int, 4> dims{steps[0].dim_in, steps[1].dim_in, steps[2].dim_in, steps[3].dim_in};
@@ -888,7 +1150,7 @@ void execute_4axis_steps(
         const auto& st = steps[static_cast<std::size_t>(axis)];
         if (st.kind == FusedAxisStep::Kind::identity) continue;
         --remaining;
-        int outer = 1, inner = 1;
+        int outer = batch_count, inner = 1;
         for (int a = 0; a < axis; ++a) outer *= dims[static_cast<std::size_t>(a)];
         for (int a = axis + 1; a < 4; ++a) inner *= dims[static_cast<std::size_t>(a)];
 
@@ -904,6 +1166,9 @@ void execute_4axis_steps(
         }
         if (st.kind == FusedAxisStep::Kind::diag) {
             scale_axis_diag(cur, target, outer, st.dim_in, inner, st.ptr);
+        } else if (st.kind == FusedAxisStep::Kind::sparse_csr) {
+            const double sc = (axis == first_active) ? sparse_first_scale : 1.0;
+            contract_axis_sparse_csr(cur, target, outer, inner, *st.csr, sc);
         } else {
             contract_axis_rect(cur, target, outer, st.dim_in, st.dim_out, inner, st.ptr);
         }
@@ -911,11 +1176,21 @@ void execute_4axis_steps(
         cur = target;
         if (copy_back) {
             const std::size_t total_out =
+                static_cast<std::size_t>(batch_count) *
                 static_cast<std::size_t>(dims[0]) * dims[1] * dims[2] * dims[3];
             std::memcpy(dst, target, total_out * sizeof(double));
             return;
         }
     }
+}
+
+void execute_4axis_steps(
+    const std::array<FusedAxisStep, 4>& steps_in,
+    double prescale,
+    const double* src,
+    double* dst)
+{
+    execute_4axis_steps_impl(steps_in, 1, prescale, src, dst);
 }
 
 void apply_global_xl_transform_to_modes(
@@ -925,29 +1200,80 @@ void apply_global_xl_transform_to_modes(
     const double* src,
     double* dst)
 {
-    const auto& tab = fused_transform_tables();
-    std::array<FusedAxisStep, 4> steps{};
-    for (int k = 0; k < 4; ++k) {
-        const int l = l_arr[static_cast<std::size_t>(k)];
-        const ShellAxisMode m = modes[static_cast<std::size_t>(k)];
-        auto& st = steps[static_cast<std::size_t>(k)];
-        st.dim_in = ncart(l);
-        st.dim_out = axis_output_dim(l, m);
-        if (l <= 0 || m == ShellAxisMode::xl_cartesian ||
-            (l == 1 && m == ShellAxisMode::uniform_cartesian)) {
-            st.kind = FusedAxisStep::Kind::identity;
-        } else if (m == ShellAxisMode::uniform_cartesian) {
-            st.kind = FusedAxisStep::Kind::diag;
-            st.ptr = tab.corr[static_cast<std::size_t>(l)].data();
-        } else if (m == ShellAxisMode::pure_standard) {
-            st.kind = FusedAxisStep::Kind::matrix;
-            st.ptr = tab.dense_std[static_cast<std::size_t>(l)].data();
-        } else {
-            st.kind = FusedAxisStep::Kind::matrix;
-            st.ptr = tab.dense_gauss[static_cast<std::size_t>(l)].data();
-        }
-    }
+    std::array<FusedAxisStep, 4> steps{
+        make_global_xl_axis_step(l_arr[0], modes[0]),
+        make_global_xl_axis_step(l_arr[1], modes[1]),
+        make_global_xl_axis_step(l_arr[2], modes[2]),
+        make_global_xl_axis_step(l_arr[3], modes[3]),
+    };
+    execute_4axis_steps_impl(steps, 1, prescale, src, dst);
+}
+
+void apply_global_xl_transform_batch_to_modes(
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    int batch_count,
+    double prescale,
+    const double* src,
+    double* dst)
+{
+    std::array<FusedAxisStep, 4> steps{
+        make_global_xl_axis_step(l_arr[0], modes[0]),
+        make_global_xl_axis_step(l_arr[1], modes[1]),
+        make_global_xl_axis_step(l_arr[2], modes[2]),
+        make_global_xl_axis_step(l_arr[3], modes[3]),
+    };
+    execute_4axis_steps_impl(steps, batch_count, prescale, src, dst);
+}
+
+void apply_global_xl_pair_batch_to_modes(
+    int la, int lb,
+    ShellAxisMode mode_a, ShellAxisMode mode_b,
+    int batch_outer,
+    int batch_inner,
+    double prescale,
+    const double* src,
+    double* dst)
+{
+    std::array<FusedAxisStep, 4> steps{{
+        FusedAxisStep{FusedAxisStep::Kind::identity, batch_outer, batch_outer, nullptr, nullptr},
+        make_global_xl_axis_step(la, mode_a),
+        make_global_xl_axis_step(lb, mode_b),
+        FusedAxisStep{FusedAxisStep::Kind::identity, batch_inner, batch_inner, nullptr, nullptr},
+    }};
     execute_4axis_steps(steps, prescale, src, dst);
+}
+
+void apply_ph_transform_precomputed(
+    bool is_identity_rot,
+    const double* const d_raw[],
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
+    const double* rotated,
+    double* dst)
+{
+    if (is_identity_rot) {
+        apply_global_xl_transform_to_modes(l_arr, modes, prescale, rotated, dst);
+        return;
+    }
+    const int max_l = std::max(std::max(l_arr[0], l_arr[1]), std::max(l_arr[2], l_arr[3]));
+    if (max_l <= 0) {
+        dst[0] = prescale * rotated[0];
+        return;
+    }
+    std::array<FusedAxisStep, 4> steps{};
+    if (max_l <= 3) {
+        double mat_buf3[4][100];
+        double* m_ptrs[4] = {mat_buf3[0], mat_buf3[1], mat_buf3[2], mat_buf3[3]};
+        build_ph_axis_steps(d_raw, m_ptrs, l_arr, modes, steps);
+        execute_4axis_steps(steps, prescale, rotated, dst);
+        return;
+    }
+    AxisTransformWork& hw = axis_transform_work();
+    double* m_ptrs[4] = {hw.mat_buf_hi[0], hw.mat_buf_hi[1], hw.mat_buf_hi[2], hw.mat_buf_hi[3]};
+    build_ph_axis_steps(d_raw, m_ptrs, l_arr, modes, steps);
+    execute_4axis_steps(steps, prescale, rotated, dst);
 }
 
 void apply_ph_transform_to_modes(
@@ -1036,6 +1362,24 @@ void transform_uniform_cart_pair_to_modes(
         {la, lb, 0, 0},
         {mode_a, mode_b, ShellAxisMode::uniform_cartesian, ShellAxisMode::uniform_cartesian},
         prescale, src, dst);
+}
+
+void transform_uniform_cart_pair_batch_to_modes(
+    int la, int lb,
+    ShellAxisMode mode_a, ShellAxisMode mode_b,
+    int nsets,
+    double prescale,
+    const double* src,
+    double* dst)
+{
+    if (nsets <= 0) return;
+    std::array<FusedAxisStep, 4> steps{{
+        FusedAxisStep{FusedAxisStep::Kind::identity, nsets, nsets, nullptr, nullptr},
+        make_uniform_cart_axis_step(la, mode_a),
+        make_uniform_cart_axis_step(lb, mode_b),
+        FusedAxisStep{FusedAxisStep::Kind::identity, 1, 1, nullptr, nullptr},
+    }};
+    execute_4axis_steps(steps, prescale, src, dst);
 }
 
 }  // namespace libaoint::engine

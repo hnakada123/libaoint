@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -250,10 +251,18 @@ public:
     void begin() noexcept
     {
         next_scratch_ = 0;
+        next_tiny_ = 0;
         if (needs_non_uid_reset_) [[unlikely]] {
             reset_non_uid_entries();
             needs_non_uid_reset_ = false;
         }
+    }
+
+    PairT* alloc_tiny_pair() noexcept
+    {
+        auto& slot = tiny_scratch_[next_tiny_ & 7u];
+        ++next_tiny_;
+        return slot.data();
     }
 
     // Drop all cached entries (called when shell UIDs roll over).
@@ -425,7 +434,9 @@ private:
     std::vector<md_eri::Primitive> prim_arena_;
     std::vector<PairT> pair_arena_;
     std::array<std::vector<PairT>, 8> scratch_;
+    std::array<std::array<PairT, 2>, 8> tiny_scratch_{};
     std::size_t next_scratch_ = 0;
+    std::size_t next_tiny_ = 0;
     std::uint64_t access_seq_ = 0;
     bool needs_non_uid_reset_ = false;
 };
@@ -443,10 +454,75 @@ void append_rys_primitive_pair_pool(
     std::vector<rys::PrimitivePairContraction>& pool);
 
 PrimitivePairCache<PrimPairD>& phmd_pool_cache();
-std::span<const PrimPairD> phmd_pool(
+std::span<const PrimPairD> phmd_pool_cached(
     const md_eri::Shell& s1, const md_eri::Shell& s2,
     const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
     double precision);
+
+// Inline fast path for 1x1 primitive pairs and DF `(shell, unit_shell)` pairs:
+// avoids out-of-line calls, `std::vector` operations, and redundant 1/alpha
+// divisions on uncontracted and auxiliary shells.
+inline std::span<const PrimPairD> phmd_pool(
+    const md_eri::Shell& s1, const md_eri::Shell& s2,
+    const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
+    double precision)
+{
+    const bool joint = (alt_s1 != nullptr && alt_s2 != nullptr);
+    if (s1.primitives.size() == 1u && s2.primitives.size() == 1u &&
+        (!joint || (alt_s1->primitives.size() == 1u && alt_s2->primitives.size() == 1u))) {
+        const auto& pa = s1.primitives[0];
+        const auto& pb = s2.primitives[0];
+        const double dx = s1.center[0] - s2.center[0];
+        const double dy = s1.center[1] - s2.center[1];
+        const double dz = s1.center[2] - s2.center[2];
+        const double ab2 = dx * dx + dy * dy + dz * dz;
+        const double c_prod = pa.coefficient * pb.coefficient;
+        const double abs_c =
+            joint ? std::max(std::abs(c_prod),
+                             std::abs(alt_s1->primitives[0].coefficient *
+                                      alt_s2->primitives[0].coefficient))
+                  : std::abs(c_prod);
+        if (ab2 == 0.0) {
+            if (abs_c < precision) return {};
+            const double zeta = pa.exponent + pb.exponent;
+            double inv_z = 0.0;
+            if (pb.exponent == 0.0 && s1.single_prim_inv_exp > 0.0) {
+                inv_z = s1.single_prim_inv_exp;
+            } else if (pa.exponent == 0.0 && s2.single_prim_inv_exp > 0.0) {
+                inv_z = s2.single_prim_inv_exp;
+            } else {
+                inv_z = 1.0 / zeta;
+            }
+            PrimPairD* pp = phmd_pool_cache().alloc_tiny_pair();
+            pp->zeta = zeta;
+            pp->exi = pa.exponent;
+            pp->exj = pb.exponent;
+            pp->scale = c_prod;
+            pp->norm_ab_base = 1.0;
+            pp->inv_zeta = inv_z;
+            pp->exj_over_zeta = pb.exponent * inv_z;
+            pp->scale_norm_over_zeta = c_prod * inv_z;
+            return {pp, 1u};
+        }
+        const double zeta = pa.exponent + pb.exponent;
+        const double inv_z = 1.0 / zeta;
+        const double ea = pa.exponent * pb.exponent * inv_z * ab2;
+        const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
+        if (abs_c * exp_ab < precision) return {};
+        const double scale = c_prod * exp_ab;
+        PrimPairD* pp = phmd_pool_cache().alloc_tiny_pair();
+        pp->zeta = zeta;
+        pp->exi = pa.exponent;
+        pp->exj = pb.exponent;
+        pp->scale = scale;
+        pp->norm_ab_base = 1.0;
+        pp->inv_zeta = inv_z;
+        pp->exj_over_zeta = pb.exponent * inv_z;
+        pp->scale_norm_over_zeta = scale * inv_z;
+        return {pp, 1u};
+    }
+    return phmd_pool_cached(s1, s2, alt_s1, alt_s2, precision);
+}
 
 PrimitivePairCache<RysPairWork>& rys_pool_cache();
 std::span<const RysPairWork> rys_pool(

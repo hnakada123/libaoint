@@ -36,6 +36,9 @@ struct Shell {
     std::vector<Primitive> primitives;
     std::uint32_t uid = 0;
     std::uint8_t uid_shift_depth = 0;
+    double single_prim_inv_exp = 0.0;
+    const Shell* shifted_up = nullptr;
+    const Shell* shifted_dn = nullptr;
 };
 
 inline constexpr int num_cartesian(int l) noexcept

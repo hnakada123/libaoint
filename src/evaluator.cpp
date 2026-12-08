@@ -6,6 +6,7 @@
 #include "engine_params.hpp"
 #include "shell_screening_cache.hpp"
 
+#include "engine/df_2center.hpp"
 #include "engine/eri_dispatch.hpp"
 #include "engine/eri_quartet.hpp"
 #include "engine/math_tables.hpp"
@@ -15,6 +16,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -36,6 +38,9 @@ struct Workspace::Impl {
             u.center = {0.0, 0.0, 0.0};
             u.uid = 0;
             u.uid_shift_depth = 0;
+            u.single_prim_inv_exp = 0.0;
+            u.shifted_up = nullptr;
+            u.shifted_dn = nullptr;
             u.primitives.resize(1);
             u.primitives[0].exponent = 0.0;
             u.primitives[0].coefficient = 1.0;
@@ -1077,7 +1082,7 @@ bool Evaluator::compute3c(
 
 bool Evaluator::compute2c(
     int p, int q,
-    double* out, Workspace& ws, double cutoff) const
+    double* out, Workspace& /*ws*/, double cutoff) const
 {
     if (impl_->braket != BraKet::xs_xs) {
         throw std::logic_error("libaoint::Evaluator::compute2c: requires BraKet::xs_xs");
@@ -1097,10 +1102,12 @@ bool Evaluator::compute2c(
 
     const auto ip = static_cast<std::size_t>(p);
     const auto iq = static_cast<std::size_t>(q);
-    auto& u0 = ws.impl().unit_shells[0];
-    auto& u1 = ws.impl().unit_shells[1];
-    u0.center = b_impl.engine_shells[ip].center;
-    u1.center = k_impl.engine_shells[iq].center;
+    const std::size_t out_size = b_impl.shell_sizes[ip] * k_impl.shell_sizes[iq];
+
+    if (impl_->zero_two_body) {
+        std::fill_n(out, nshellsets() * out_size, 0.0);
+        return true;
+    }
 
     engine::QuartetConfig cfg = impl_->base_qconfig;
     cfg.axis_modes = {
@@ -1109,12 +1116,72 @@ bool Evaluator::compute2c(
         impl_->ket_modes[iq],
         engine::ShellAxisMode::uniform_cartesian,
     };
-    const std::array<const engine::md_eri::Shell*, 4> kshells{
-        &b_impl.engine_shells[ip], &u0, &k_impl.engine_shells[iq], &u1};
-    const std::size_t out_size = b_impl.shell_sizes[ip] * k_impl.shell_sizes[iq];
-    return evaluate_2body_full(
-        cfg, impl_->deriv_order, impl_->zero_two_body, kshells,
-        {0, -1, 1, -1}, 0b0101u, 2, nshellsets(), out_size, out);
+    const auto& shP = b_impl.engine_shells[ip];
+    const auto& shQ = k_impl.engine_shells[iq];
+
+    if (impl_->deriv_order == 0) {
+        const engine::Df2cShiftBlock blk{0, 0, 0, cfg.prescale, out};
+        engine::compute_df_2center_blocks(cfg, shP, shQ, 0, &blk, 1);
+    } else if (impl_->deriv_order == 1) {
+        const engine::Df2cShiftBlock blks[3] = {
+            {1, 0, 0, cfg.prescale, out},
+            {0, 1, 0, cfg.prescale, out + out_size},
+            {0, 0, 1, cfg.prescale, out + 2 * out_size},
+        };
+        engine::compute_df_2center_blocks(cfg, shP, shQ, 1, blks, 3);
+        const double* __restrict__ src_p = out;
+        double* __restrict__ dst_q = out + 3 * out_size;
+        const std::size_t n3 = 3 * out_size;
+        for (std::size_t k = 0; k < n3; ++k) dst_q[k] = -src_p[k];
+    } else {
+        // Upper triangle over (P_x, P_y, P_z, Q_x, Q_y, Q_z) (21 shell sets):
+        //   PP upper triangle sits at set indices {0, 1, 2, 6, 7, 11}.
+        //   PQ 3x3 block sits at {3, 4, 5}, {8, 9, 10}, {12, 13, 14} (= -H_PP).
+        //   QQ upper triangle sits at {15, 16, 17, 18, 19, 20} (= +H_PP).
+        const engine::Df2cShiftBlock blks[6] = {
+            {2, 0, 0, cfg.prescale, out + 0 * out_size},
+            {1, 1, 0, cfg.prescale, out + 1 * out_size},
+            {1, 0, 1, cfg.prescale, out + 2 * out_size},
+            {0, 2, 0, cfg.prescale, out + 6 * out_size},
+            {0, 1, 1, cfg.prescale, out + 7 * out_size},
+            {0, 0, 2, cfg.prescale, out + 11 * out_size},
+        };
+        engine::compute_df_2center_blocks(cfg, shP, shQ, 2, blks, 6);
+
+        auto copy_neg = [out_size](double* __restrict__ dst, const double* __restrict__ src) {
+            for (std::size_t k = 0; k < out_size; ++k) dst[k] = -src[k];
+        };
+        auto copy_pos = [out_size](double* __restrict__ dst, const double* __restrict__ src) {
+            std::memcpy(dst, src, out_size * sizeof(double));
+        };
+
+        const double* const h_xx = out + 0 * out_size;
+        const double* const h_xy = out + 1 * out_size;
+        const double* const h_xz = out + 2 * out_size;
+        const double* const h_yy = out + 6 * out_size;
+        const double* const h_yz = out + 7 * out_size;
+        const double* const h_zz = out + 11 * out_size;
+
+        copy_neg(out + 3 * out_size, h_xx);
+        copy_neg(out + 4 * out_size, h_xy);
+        copy_neg(out + 5 * out_size, h_xz);
+
+        copy_neg(out + 8 * out_size, h_xy);
+        copy_neg(out + 9 * out_size, h_yy);
+        copy_neg(out + 10 * out_size, h_yz);
+
+        copy_neg(out + 12 * out_size, h_xz);
+        copy_neg(out + 13 * out_size, h_yz);
+        copy_neg(out + 14 * out_size, h_zz);
+
+        copy_pos(out + 15 * out_size, h_xx);
+        copy_pos(out + 16 * out_size, h_xy);
+        copy_pos(out + 17 * out_size, h_xz);
+        copy_pos(out + 18 * out_size, h_yy);
+        copy_pos(out + 19 * out_size, h_yz);
+        copy_pos(out + 20 * out_size, h_zz);
+    }
+    return true;
 }
 
 QuartetAtomPlan Evaluator::plan_deriv1_atoms(
@@ -1547,6 +1614,276 @@ bool Evaluator::compute_deriv2_masked(
         &k_impl.engine_shells[sl],
     };
     engine::compute_quartet_deriv2(cfg, kshells, cmask, active_out);
+    return true;
+}
+
+QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms(
+    int i, int j, int k, int l,
+    const SchwarzBounds* bounds,
+    double threshold,
+    double density_factor) const
+{
+    if (impl_->braket != BraKet::xx_xx) {
+        throw std::logic_error(
+            "libaoint::Evaluator::plan_deriv2_atoms: requires BraKet::xx_xx");
+    }
+    const auto& b_impl = impl_->bra_basis.impl();
+    const auto& k_impl = impl_->ket_basis.impl();
+    const auto nb = b_impl.engine_shells.size();
+    const auto nk = k_impl.engine_shells.size();
+    if (i < 0 || static_cast<std::size_t>(i) >= nb ||
+        j < 0 || static_cast<std::size_t>(j) >= nb ||
+        k < 0 || static_cast<std::size_t>(k) >= nk ||
+        l < 0 || static_cast<std::size_t>(l) >= nk) {
+        throw std::out_of_range(
+            "libaoint::Evaluator::plan_deriv2_atoms: shell index out of range");
+    }
+
+    QuartetAtomHessianPlan plan;
+    const std::array<int, 4> atoms{
+        b_impl.shell2atom[static_cast<std::size_t>(i)],
+        b_impl.shell2atom[static_cast<std::size_t>(j)],
+        k_impl.shell2atom[static_cast<std::size_t>(k)],
+        k_impl.shell2atom[static_cast<std::size_t>(l)],
+    };
+
+    for (int pos = 0; pos < 4; ++pos) {
+        const int atom = atoms[static_cast<std::size_t>(pos)];
+        int g = -1;
+        if (atom >= 0) {
+            for (int idx = 0; idx < plan.group_count; ++idx) {
+                if (plan.atom_of_group[static_cast<std::size_t>(idx)] == atom) {
+                    g = idx;
+                    break;
+                }
+            }
+        }
+        if (g < 0) {
+            g = plan.group_count++;
+            plan.atom_of_group[static_cast<std::size_t>(g)] =
+                (atom >= 0) ? atom : (-1 - pos);
+        }
+        plan.center_mask_of_group[static_cast<std::size_t>(g)] |=
+            static_cast<std::uint8_t>(1u << pos);
+    }
+
+    if (plan.group_count <= 1) {
+        plan.skipped_group = (plan.group_count == 1) ? 0 : -1;
+        plan.any_active = false;
+        return plan;
+    }
+
+    const auto si = static_cast<std::size_t>(i);
+    const auto sj = static_cast<std::size_t>(j);
+    const auto sk = static_cast<std::size_t>(k);
+    const auto sl = static_cast<std::size_t>(l);
+    const std::array<const engine::md_eri::Shell*, 4> kshells{
+        &b_impl.engine_shells[si],
+        &b_impl.engine_shells[sj],
+        &k_impl.engine_shells[sk],
+        &k_impl.engine_shells[sl],
+    };
+
+    if (plan.group_count == 4) {
+        engine::QuartetConfig cfg = impl_->base_qconfig;
+        cfg.axis_modes = {
+            impl_->bra_modes[si],
+            impl_->bra_modes[sj],
+            impl_->ket_modes[sk],
+            impl_->ket_modes[sl],
+        };
+        const int dropped_slot =
+            engine::choose_derivative_dropped_center(cfg, kshells, 2, 0xFu);
+        plan.skipped_group = (dropped_slot >= 0) ? dropped_slot : 3;
+    } else {
+        double best_saved = -1.0;
+        int best_group = 0;
+        for (int g = 0; g < plan.group_count; ++g) {
+            const std::uint8_t cmask = plan.center_mask_of_group[static_cast<std::size_t>(g)];
+            double saved = 0.0;
+            for (int pos = 0; pos < 4; ++pos) {
+                if (cmask & (1u << pos)) {
+                    const int lp = kshells[static_cast<std::size_t>(pos)]->l;
+                    const double hi2 = (lp + 2 >= 4) ? 2.2 : 1.0;
+                    saved += hi2 * estimate_slot_deriv1_cost(kshells, pos) *
+                             static_cast<double>(ncart(lp + 2)) /
+                             static_cast<double>(ncart(lp + 1));
+                }
+            }
+            if (saved > best_saved) {
+                best_saved = saved;
+                best_group = g;
+            }
+        }
+        plan.skipped_group = best_group;
+    }
+
+    const int ncoord = 3 * plan.group_count;
+    for (int p = 0; p < ncoord; ++p) {
+        if ((p / 3) == plan.skipped_group) continue;
+        std::uint16_t rmask = 0u;
+        for (int q = p; q < ncoord; ++q) {
+            if ((q / 3) == plan.skipped_group) continue;
+            rmask |= static_cast<std::uint16_t>(1u << (q - p));
+        }
+        plan.active_row_mask[static_cast<std::size_t>(p)] = rmask;
+        if (rmask != 0u) plan.any_active = true;
+    }
+
+    const SchwarzBounds* eff_bounds = (bounds != nullptr) ? bounds : impl_->schwarz_bounds;
+    if (eff_bounds != nullptr && threshold > 0.0) {
+        detail::apply_deriv2_bound_screening(
+            *eff_bounds, i, j, k, l, threshold, density_factor, plan);
+    }
+    return plan;
+}
+
+bool Evaluator::compute_deriv2_atoms(
+    int i, int j, int k, int l,
+    const QuartetAtomHessianPlan& plan,
+    const std::array<double*, 144>& group_out,
+    Workspace& ws,
+    double cutoff) const
+{
+    if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 2) {
+        throw std::logic_error(
+            "libaoint::Evaluator::compute_deriv2_atoms: requires BraKet::xx_xx and deriv_order == 2");
+    }
+    if (plan.group_count <= 1 || !plan.any_active) return false;
+
+    const auto& b_impl = impl_->bra_basis.impl();
+    const auto& k_impl = impl_->ket_basis.impl();
+    const auto nb = b_impl.engine_shells.size();
+    const auto nk = k_impl.engine_shells.size();
+    if (i < 0 || static_cast<std::size_t>(i) >= nb ||
+        j < 0 || static_cast<std::size_t>(j) >= nb ||
+        k < 0 || static_cast<std::size_t>(k) >= nk ||
+        l < 0 || static_cast<std::size_t>(l) >= nk) {
+        throw std::out_of_range(
+            "libaoint::Evaluator::compute_deriv2_atoms: shell index out of range");
+    }
+
+    const std::size_t out_size =
+        b_impl.shell_sizes[static_cast<std::size_t>(i)] *
+        b_impl.shell_sizes[static_cast<std::size_t>(j)] *
+        k_impl.shell_sizes[static_cast<std::size_t>(k)] *
+        k_impl.shell_sizes[static_cast<std::size_t>(l)];
+
+    struct ExtraHessianAdd {
+        double* dst;
+        std::size_t scratch_block;
+        double weight;
+    };
+    std::array<ExtraHessianAdd, 78> extra_adds{};
+    std::size_t nextra = 0;
+
+    struct PendingExtra {
+        int slot_idx;
+        double* dst;
+        double weight;
+    };
+    std::array<PendingExtra, 78> pending{};
+
+    std::array<double*, 144> slot_ptrs{};
+    unsigned eval_center_mask = 0u;
+    bool any_target = false;
+
+    const int ngroup = std::min(plan.group_count, 4);
+    const int ncoord = 3 * ngroup;
+
+    for (int p = 0; p < ncoord; ++p) {
+        const int g1 = p / 3;
+        if (g1 == plan.skipped_group) continue;
+        const int ax1 = p % 3;
+        const std::uint8_t cm1 =
+            static_cast<std::uint8_t>(plan.center_mask_of_group[static_cast<std::size_t>(g1)] & 0x0Fu);
+        if (cm1 == 0u) continue;
+
+        for (int q = p; q < ncoord; ++q) {
+            const int g2 = q / 3;
+            if (g2 == plan.skipped_group) continue;
+            if (!plan.is_block_active(p, q)) continue;
+            double* dst = group_out[static_cast<std::size_t>(p * 12 + q)];
+            if (dst == nullptr) continue;
+
+            const int ax2 = q % 3;
+            const std::uint8_t cm2 =
+                static_cast<std::uint8_t>(plan.center_mask_of_group[static_cast<std::size_t>(g2)] & 0x0Fu);
+            if (cm2 == 0u) continue;
+
+            bool primary_bound = false;
+            auto bind_slot_pair = [&](int ps, int qs, double w) {
+                if (ps > qs) std::swap(ps, qs);
+                eval_center_mask |= (1u << (ps / 3)) | (1u << (qs / 3));
+                const int sidx = ps * 12 + qs;
+                if (!primary_bound && w == 1.0) {
+                    slot_ptrs[static_cast<std::size_t>(sidx)] = dst;
+                    primary_bound = true;
+                    any_target = true;
+                } else {
+                    pending[nextra++] = {sidx, dst, w};
+                    any_target = true;
+                }
+            };
+
+            if (g1 == g2) {
+                for (int c = 0; c < 4; ++c) {
+                    if ((cm1 & (1u << c)) != 0u) {
+                        bind_slot_pair(3 * c + ax1, 3 * c + ax2, 1.0);
+                    }
+                }
+                for (int c1 = 0; c1 < 4; ++c1) {
+                    if ((cm1 & (1u << c1)) == 0u) continue;
+                    for (int c2 = c1 + 1; c2 < 4; ++c2) {
+                        if ((cm1 & (1u << c2)) == 0u) continue;
+                        if (ax1 == ax2) {
+                            bind_slot_pair(3 * c1 + ax1, 3 * c2 + ax1, 2.0);
+                        } else {
+                            bind_slot_pair(3 * c1 + ax1, 3 * c2 + ax2, 1.0);
+                            bind_slot_pair(3 * c1 + ax2, 3 * c2 + ax1, 1.0);
+                        }
+                    }
+                }
+            } else {
+                for (int c1 = 0; c1 < 4; ++c1) {
+                    if ((cm1 & (1u << c1)) == 0u) continue;
+                    for (int c2 = 0; c2 < 4; ++c2) {
+                        if ((cm2 & (1u << c2)) == 0u) continue;
+                        bind_slot_pair(3 * c1 + ax1, 3 * c2 + ax2, 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    if (!any_target || eval_center_mask == 0u) return false;
+
+    auto& scratch = ws.impl().scratch;
+    if (nextra > 0) {
+        const std::size_t scratch_needed =
+            detail::checked_mul(nextra, out_size, "libaoint::Evaluator::compute_deriv2_atoms");
+        if (scratch.size() < scratch_needed) scratch.resize(scratch_needed);
+        for (std::size_t e = 0; e < nextra; ++e) {
+            double* extra_buf = scratch.data() + e * out_size;
+            slot_ptrs[static_cast<std::size_t>(pending[e].slot_idx)] = extra_buf;
+            extra_adds[e] = {pending[e].dst, e, pending[e].weight};
+        }
+    }
+
+    if (!compute_deriv2_masked(i, j, k, l, eval_center_mask, slot_ptrs, ws, cutoff)) {
+        return false;
+    }
+
+    for (std::size_t e = 0; e < nextra; ++e) {
+        double* __restrict__ dst = extra_adds[e].dst;
+        const double* __restrict__ src = scratch.data() + extra_adds[e].scratch_block * out_size;
+        const double w = extra_adds[e].weight;
+        if (w == 1.0) {
+            for (std::size_t m = 0; m < out_size; ++m) dst[m] += src[m];
+        } else {
+            for (std::size_t m = 0; m < out_size; ++m) dst[m] += w * src[m];
+        }
+    }
     return true;
 }
 
