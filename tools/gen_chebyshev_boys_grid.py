@@ -17,8 +17,9 @@ Option B (--economize): Chebyshev economization on [0, 1), which minimizes
     the maximum error for the given degree.
 
 libaoint's table is produced with
-    python3 tools/gen_chebyshev_boys_grid.py --economize --order 6 \
-        --grid-step 0.25 --output src/engine/generated/boys_grid_cheb_data.cpp
+    python3 tools/gen_chebyshev_boys_grid.py --economize --order 7 \
+        --grid-step 0.125 --target-error 1e-17 \
+        --output src/engine/generated/boys_grid_cheb_data.cpp
 (tools/regenerate.py runs exactly this).
 """
 from __future__ import annotations
@@ -206,21 +207,89 @@ def generate(use_cheb: bool, output_path: str, verify_only: bool = False,
     err_by_m = [mpf(0)] * (MAX_M + 1)
     err_by_ig = [mpf(0)] * N_GRID
 
-    for ig in range(N_GRID):
-        for m in range(MAX_M + 1):
-            if use_cheb:
-                coeffs = chebyshev_interp(mpf(ig) * mpf(GRID_STEP), m, N_ORDER,
-                                          step=GRID_STEP)
-            else:
+    if use_cheb:
+        N = N_ORDER + 1
+        t_nodes = []
+        cos_mat = [[mpf(0)] * N for _ in range(N)]
+        for k in range(N):
+            s_k = cos(mp.pi * (k + mpf(1) / 2) / N)
+            t_nodes.append((s_k + 1) / 2)
+        for n in range(N):
+            for k in range(N):
+                cos_mat[n][k] = cos(mp.pi * n * (k + mpf(1) / 2) / N)
+
+        cheb_to_pow_s = [[mpf(0)] * N for _ in range(N)]
+        cheb_to_pow_s[0][0] = mpf(1)
+        if N > 1:
+            cheb_to_pow_s[1][1] = mpf(1)
+        for n in range(2, N):
+            a = cheb_to_pow_s[n - 1]
+            b = cheb_to_pow_s[n - 2]
+            new = [mpf(0)] * N
+            for j in range(N - 1):
+                new[j + 1] += 2 * a[j]
+            for j in range(N):
+                new[j] -= b[j]
+            cheb_to_pow_s[n] = new
+
+        n_samples = 21
+        u_samples = [mpf(i) / mpf(n_samples) for i in range(n_samples + 1)]
+        step_mp = mpf(GRID_STEP)
+
+        for ig in range(N_GRID):
+            T0 = mpf(ig) * step_mp
+            f_nodes_by_k = [boys_high_precision(T0 + t_k * step_mp, MAX_M) for t_k in t_nodes]
+            f_samp_by_i = [boys_high_precision(T0 + u * step_mp, MAX_M) for u in u_samples]
+
+            for m in range(MAX_M + 1):
+                cheb = [mpf(0)] * N
+                for n in range(N):
+                    s = mpf(0)
+                    for k in range(N):
+                        s += f_nodes_by_k[k][m] * cos_mat[n][k]
+                    cheb[n] = s / N if n == 0 else 2 * s / N
+
+                s_poly = [mpf(0)] * N
+                for n in range(N):
+                    for j in range(N):
+                        s_poly[j] += cheb[n] * cheb_to_pow_s[n][j]
+
+                t_poly = [mpf(0)] * N
+                for j in range(N):
+                    if s_poly[j] == 0:
+                        continue
+                    binom = mpf(1)
+                    for k in range(j + 1):
+                        if k > 0:
+                            binom = binom * (j - k + 1) / k
+                        t_poly[k] += s_poly[j] * (mpf(2) ** k) * ((-1) ** (j - k)) * binom
+
+                all_coeffs[ig][m] = t_poly
+                err = mpf(0)
+                for idx_u, u in enumerate(u_samples):
+                    F_poly = mpf(0)
+                    for k in range(N - 1, -1, -1):
+                        F_poly = t_poly[k] + u * F_poly
+                    err = max(err, abs(F_poly - f_samp_by_i[idx_u][m]))
+
+                if err > max_err_global:
+                    max_err_global = err
+                if err > err_by_m[m]:
+                    err_by_m[m] = err
+                if err > err_by_ig[ig]:
+                    err_by_ig[ig] = err
+    else:
+        for ig in range(N_GRID):
+            for m in range(MAX_M + 1):
                 coeffs = taylor_coeffs(ig, m, F_at[ig], step=GRID_STEP)
-            all_coeffs[ig][m] = coeffs
-            err = max_abs_err(coeffs, mpf(ig) * mpf(GRID_STEP), m, step=GRID_STEP)
-            if err > max_err_global:
-                max_err_global = err
-            if err > err_by_m[m]:
-                err_by_m[m] = err
-            if err > err_by_ig[ig]:
-                err_by_ig[ig] = err
+                all_coeffs[ig][m] = coeffs
+                err = max_abs_err(coeffs, mpf(ig) * mpf(GRID_STEP), m, step=GRID_STEP)
+                if err > max_err_global:
+                    max_err_global = err
+                if err > err_by_m[m]:
+                    err_by_m[m] = err
+                if err > err_by_ig[ig]:
+                    err_by_ig[ig] = err
 
     print(f"[gen_chebyshev_boys_grid] max abs error (all m, all ig): "
           f"{mp.nstr(max_err_global, 4)}")

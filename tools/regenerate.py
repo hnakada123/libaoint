@@ -39,7 +39,7 @@ from phmd_codegen.manifest import (
     gen_single_dispatch_header,
 )
 
-BOYS_ARGS = ["--economize", "--order", "6", "--grid-step", "0.25"]
+BOYS_ARGS = ["--economize", "--order", "7", "--grid-step", "0.125", "--target-error", "1e-17"]
 RYS_ARGS = ["--codegen=cpp", "--Nmax=13", "--Msub=154", "--K=200"]
 
 

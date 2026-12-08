@@ -33,7 +33,7 @@ python3 -m unittest discover -s tools/tests -v
 | `src/engine/generated/md_d_kern_ph_pairs_*.cpp`, `phmd_pair_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_split DIR 16` |
 | `src/engine/generated/md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_coplanar_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_coplanar_split DIR 16` |
 | `src/engine/generated/phmd_single_dispatch.inc`, `generated_sources.cmake` | `phmd_codegen/manifest.py`（単一マニフェストから自動生成） |
-| `src/engine/generated/boys_grid_cheb_data.cpp` | `gen_chebyshev_boys_grid.py --economize --order 6 --grid-step 0.25` |
+| `src/engine/generated/boys_grid_cheb_data.cpp` | `gen_chebyshev_boys_grid.py --economize --order 7 --grid-step 0.125 --target-error 1e-17` |
 | `src/engine/generated/fast_yukawa_tables.inc` | `gen_fast_yukawa_tables.py` |
 | `src/engine/generated/rys_cheb_coeffs.cpp` | `rys/rys_chebyshev --codegen=cpp --Nmax=13 --Msub=154 --K=200` |
 
