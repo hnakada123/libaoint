@@ -69,24 +69,58 @@ inline void compute_ph_rotation(
     const double len_kl2 = kl[0] * kl[0] + kl[1] * kl[1] + kl[2] * kl[2];
     const double len_ik2 = ik[0] * ik[0] + ik[1] * ik[1] + ik[2] * ik[2];
 
-    // Pick unit y perpendicular to z=(zx,zy,zz) with ik lying in xz-plane (ik.y = 0).
-    auto align_y_with_ik = [&](double zx, double zy, double zz,
-                               double& yx, double& yy, double& yz) noexcept {
-        yx = zy * ik[2] - zz * ik[1];
-        yy = zz * ik[0] - zx * ik[2];
-        yz = zx * ik[1] - zy * ik[0];
-        const double cross_len2 = yx * yx + yy * yy + yz * yz;
-        if (cross_len2 > 1.0e-28 * len_ik2 && cross_len2 > 1.0e-300) {
-            const double inv_y = 1.0 / std::sqrt(cross_len2);
-            yx *= inv_y;
-            yy *= inv_y;
-            yz *= inv_y;
-        } else if (std::fabs(zx) <= 0.7) {
+    // Re-orthogonalize candidate unit y against unit z = (zx, zy, zz) via one
+    // Gram-Schmidt step so |y . z| <= O(eps_mach) even when y came from a
+    // nearly-collinear cross product (where 1/sin(phi) amplifies rounding).
+    auto gs_reorth = [](double zx, double zy, double zz,
+                        double& yx, double& yy, double& yz) noexcept -> bool {
+        const double d = yx * zx + yy * zy + yz * zz;
+        yx -= d * zx;
+        yy -= d * zy;
+        yz -= d * zz;
+        const double yn2 = yx * yx + yy * yy + yz * yz;
+        if (!(yn2 > 0.25)) return false;
+        const double inv_yn = 1.0 / std::sqrt(yn2);
+        yx *= inv_yn;
+        yy *= inv_yn;
+        yz *= inv_yn;
+        return true;
+    };
+
+    auto perp_fallback = [&](double zx, double zy, double zz,
+                             double& yx, double& yy, double& yz) noexcept {
+        if (std::fabs(zx) <= 0.7) {
             const double inv = 1.0 / std::sqrt(1.0 - zx * zx);
             yx = 0.0;      yy = zz * inv;   yz = -zy * inv;
         } else {
             const double inv = 1.0 / std::sqrt(1.0 - zz * zz);
             yx = zy * inv; yy = -zx * inv;  yz = 0.0;
+        }
+        (void)gs_reorth(zx, zy, zz, yx, yy, yz);
+    };
+
+    auto try_unit_cross = [&](double zx, double zy, double zz,
+                              const double v[3], double len_v2,
+                              double& yx, double& yy, double& yz) noexcept -> bool {
+        yx = zy * v[2] - zz * v[1];
+        yy = zz * v[0] - zx * v[2];
+        yz = zx * v[1] - zy * v[0];
+        const double cross_len2 = yx * yx + yy * yy + yz * yz;
+        if (!(cross_len2 > 1.0e-30 * len_v2 && cross_len2 > 1.0e-300)) {
+            return false;
+        }
+        const double inv_y = 1.0 / std::sqrt(cross_len2);
+        yx *= inv_y;
+        yy *= inv_y;
+        yz *= inv_y;
+        return gs_reorth(zx, zy, zz, yx, yy, yz);
+    };
+
+    // Pick unit y perpendicular to z=(zx,zy,zz) with ik lying in xz-plane (ik.y = 0).
+    auto align_y_with_ik = [&](double zx, double zy, double zz,
+                               double& yx, double& yy, double& yz) noexcept {
+        if (!try_unit_cross(zx, zy, zz, ik, len_ik2, yx, yy, yz)) {
+            perp_fallback(zx, zy, zz, yx, yy, yz);
         }
     };
 
@@ -149,13 +183,7 @@ inline void compute_ph_rotation(
         const double inv_ik = 1.0 / rik;
         const double zx = ik[0] * inv_ik, zy = ik[1] * inv_ik, zz = ik[2] * inv_ik;
         double yx, yy, yz;
-        if (std::fabs(zx) <= 0.7) {
-            const double inv = 1.0 / std::sqrt(1.0 - zx * zx);
-            yx = 0.0;      yy = zz * inv;   yz = -zy * inv;
-        } else {
-            const double inv = 1.0 / std::sqrt(1.0 - zz * zz);
-            yx = zy * inv; yy = -zx * inv;  yz = 0.0;
-        }
+        perp_fallback(zx, zy, zz, yx, yy, yz);
         const double xx  = yy * zz - yz * zy;
         const double xhy = yz * zx - yx * zz;
         const double xhz = yx * zy - yy * zx;
@@ -177,34 +205,20 @@ inline void compute_ph_rotation(
     const double zx = ij[0] * inv_ij, zy = ij[1] * inv_ij, zz = ij[2] * inv_ij;
 
     const double rkl = std::sqrt(len_kl2);
-    const double inv_kl = 1.0 / rkl;
-    const double kx = kl[0] * inv_kl, ky = kl[1] * inv_kl, kz = kl[2] * inv_kl;
 
-    double cosph = zx * kx + zy * ky + zz * kz;
-    if (cosph >  1.0) cosph =  1.0;
-    if (cosph < -1.0) cosph = -1.0;
-
-    double yx = zy * kz - zz * ky;
-    double yy = zz * kx - zx * kz;
-    double yz = zx * ky - zy * kx;
-
-    const double cross_len = std::sqrt(yx * yx + yy * yy + yz * yz);
-    const bool near_axis = std::fabs(cosph) > 0.9;
-    double sinph = near_axis ? cross_len : std::sqrt(1.0 - cosph * cosph);
-
-    if (!near_axis || cross_len >= 1.0e-12) {
-        const double inv = 1.0 / sinph;
-        yx *= inv; yy *= inv; yz *= inv;
-    } else {
-        // KL is (anti)parallel to IJ: align y = unit(z x IK) so IK lies in xz-plane.
-        sinph = 0.0;
+    double yx, yy, yz;
+    if (!try_unit_cross(zx, zy, zz, kl, len_kl2, yx, yy, yz)) {
+        // KL is (anti)parallel to IJ to machine precision: align y = unit(z x IK)
+        // so IK lies in the xz-plane.
         align_y_with_ik(zx, zy, zz, yx, yy, yz);
     }
 
     const double xx  = yy * zz - yz * zy;
     const double xhy = yz * zx - yx * zz;
     const double xhz = yx * zy - yy * zx;
-    store_frame(xx, xhy, xhz, yx, yy, yz, zx, zy, zz, rkl * sinph, rkl * cosph, rij, rkl);
+    const double xzkl0 = kl[0] * xx + kl[1] * xhy + kl[2] * xhz;
+    const double xzkl1 = kl[0] * zx + kl[1] * zy  + kl[2] * zz;
+    store_frame(xx, xhy, xhz, yx, yy, yz, zx, zy, zz, xzkl0, xzkl1, rij, rkl);
 }
 
 inline bool ph_rotation_is_identity(const double rot[3][3]) noexcept

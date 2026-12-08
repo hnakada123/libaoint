@@ -355,6 +355,96 @@ void run_high_am_deriv2_regression(Tol tol, Result& res)
     }
 }
 
+// Regression: 3D non-coplanar quartets whose bra IJ and ket KL axes are nearly
+// (anti)parallel (e.g. trans-alkane terminal/methylene C-H pairs with
+// |z x k| ~ 1e-16..1e-4).  Without Gram-Schmidt re-orthogonalization of y
+// against z in compute_ph_rotation(), dividing z x k by sin(phi) amplifies
+// rounding into y.z ~ O(eps / sin(phi)), degrading (ss|ss) and higher-AM ERIs
+// to ~4e-13; with re-orthogonalization they match __float128 to < 1e-14.
+void run_near_collinear_ph_regression(Result& res)
+{
+    const Tol machine_tol{1e-14, 1e-14};
+    const std::array<bool, 4> unit{false, false, false, false};
+    const std::vector<int> centres{0, 1, 2, 3};
+    const std::array<double, 3> A{-1.7179443507189138,  1.1500627530076235,  0.0};
+    const std::array<double, 3> B{ 0.0,                -1.2180815551374036,  1.6704064003278278};
+    const std::array<double, 3> C{ 8.9493271864802300,  0.4635989512499417,  0.0};
+    const std::array<double, 3> ij{B[0] - A[0], B[1] - A[1], B[2] - A[2]};
+
+    for (int deriv : {0, 1}) {
+        libaoint::Engine eng_s(libaoint::Operator::coulomb, 3, 0, deriv, 1e-30);
+        libaoint::Engine eng_p(libaoint::Operator::coulomb, 3, 2, deriv, 1e-30);
+        for (double eps : {0.0, 1e-16, 1e-14, 1e-12, 3.9896e-7, 1e-4}) {
+            for (double sgn : {-1.0, 1.0}) {
+                const std::array<double, 3> D{
+                    C[0] + sgn * ij[0] + eps * 0.7,
+                    C[1] + sgn * ij[1] - eps * 1.1,
+                    C[2] + sgn * ij[2] + eps * 0.3,
+                };
+                for (int case_id = 0; case_id < 2; ++case_id) {
+                    std::array<ShellSpec, 4> q;
+                    if (case_id == 0) {
+                        q = {{
+                            {0, false, {13.01, 1.962, 0.4446}, {0.019685, 0.137977, 0.478148}, A},
+                            {0, false, {13.01, 0.122},         {0.019685, 1.0},                B},
+                            {0, false, {13.01, 1.962, 0.4446}, {0.019685, 0.137977, 0.478148}, C},
+                            {0, false, {13.01, 0.122},         {0.019685, 1.0},                D},
+                        }};
+                    } else {
+                        q = {{
+                            {1, true, {1.8, 0.45}, {0.6, 0.5}, A},
+                            {2, true, {0.9},       {1.0},      B},
+                            {2, true, {1.1},       {1.0},      C},
+                            {1, true, {1.5, 0.35}, {0.5, 0.6}, D},
+                        }};
+                    }
+                    std::array<libaoint::Shell, 4> ms;
+                    std::array<ref::Shell, 4> rs;
+                    std::size_t n = 1;
+                    for (std::size_t p = 0; p < 4; ++p) {
+                        ms[p] = libaoint_test::make_libaoint_shell(q[p]);
+                        rs[p] = ref::from_libaoint(ms[p]);
+                        n *= nfunc(q[p]);
+                    }
+                    auto& eng = (case_id == 0) ? eng_s : eng_p;
+                    const auto out = libaoint_test::copy_sets(
+                        eng.compute(ms[0], ms[1], ms[2], ms[3]), n);
+                    ref::Engine re(rs, unit, deriv);
+                    for (unsigned t = 0; t < out.size(); ++t) {
+                        double block_max = 0.0;
+                        std::size_t imax = 0;
+                        for (std::size_t i = 0; i < n; ++i) {
+                            if (std::abs(out[t][i]) > block_max) {
+                                block_max = std::abs(out[t][i]);
+                                imax = i;
+                            }
+                        }
+                        const auto derivs = deriv_coords(deriv, t, centres);
+                        const double r = ref::element(re, q, unit, imax, derivs);
+                        const double err = std::abs(out[t][imax] - r);
+                        const double limit = machine_tol.atol + machine_tol.rtol * block_max;
+                        ++res.checked;
+                        res.max_abs = std::max(res.max_abs, err);
+                        if (block_max > 1e-6) {
+                            res.max_blockrel = std::max(res.max_blockrel, err / block_max);
+                        }
+                        if (err > limit) {
+                            if (res.failed < 10) {
+                                std::printf("  MISMATCH near-collinear PH deriv=%d eps=%.1e"
+                                            " l=(%d%d|%d%d) set %u idx %zu: %.16e ref %.16e"
+                                            " (err %.2e)\n",
+                                            deriv, eps, q[0].l, q[1].l, q[2].l, q[3].l,
+                                            t, imax, out[t][imax], r, err);
+                            }
+                            ++res.failed;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -388,6 +478,7 @@ int main(int argc, char** argv)
     add("2c xs_xs deriv2 l<=4", [&](Result& r) { run(rng, BraKet::xs_xs, 2, 4, ns, 2, tight, r); });
     add("2c xs_xs deriv0 l<=6", [&](Result& r) { run(rng, BraKet::xs_xs, 0, 6, ns, 2, tight, r); });
     add("4c deriv2 high-AM HRR regression", [&](Result& r) { run_high_am_deriv2_regression(tight, r); });
+    add("4c near-collinear PH rotation regression", [&](Result& r) { run_near_collinear_ph_regression(r); });
     if (!quick) {
         add("4c deriv0 with l=5 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 5, 1, 2, high_l, r, true); });
         add("4c deriv0 with l=6 shells", [&](Result& r) { run(rng, BraKet::xx_xx, 0, 6, 1, 1, high_l, r, true); });
