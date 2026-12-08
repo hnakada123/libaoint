@@ -42,18 +42,9 @@ F_TYPES: list[tuple[int, int, int, int]] = [
     (3, 3, 3, 2),                                                     # L=11
 ]
 
-F_L8_HOT_TYPES: list[tuple[int, int, int, int]] = [
-    (3, 2, 2, 1),
-    (3, 2, 3, 0),
-    (3, 3, 1, 1),
-    (3, 3, 2, 0),
-]
-
 ALL_SINGLE_PHMD_TYPES: list[tuple[int, int, int, int]] = (
     ALL_TYPES
     + [t for t in F_TYPES if sum(t) <= 7]
-    + F_L8_HOT_TYPES
-    + [(3, 1, 2, 2), (3, 1, 3, 1)]
 )
 
 PAIR_SHARDS = 16
@@ -61,18 +52,8 @@ PAIR_SHARDS = 16
 SINGLE_KERNEL_MODES: list[tuple[str, str]] = (
     [(f"d_kern_ph_L{n}", f"md_d_kern_ph_L{n}.cpp") for n in range(0, 9)]
     + [(f"f_kern_ph_L{n}", f"md_f_kern_ph_L{n}.cpp") for n in range(3, 8)]
-    + [
-        ("f_kern_ph_L8_hot", "md_f_kern_ph_L8_hot.cpp"),
-        ("quartet_3122", "md_f_kern_ph_3122.cpp"),
-        ("quartet_3131", "md_f_kern_ph_3131.cpp"),
-    ]
     + [(f"d_kern_ph_coplanar_L{n}", f"md_d_kern_ph_coplanar_L{n}.cpp") for n in range(0, 9)]
     + [(f"f_kern_ph_coplanar_L{n}", f"md_f_kern_ph_coplanar_L{n}.cpp") for n in range(3, 8)]
-    + [
-        ("f_kern_ph_coplanar_L8_hot", "md_f_kern_ph_coplanar_L8_hot.cpp"),
-        ("quartet_3122_coplanar", "md_f_kern_ph_coplanar_3122.cpp"),
-        ("quartet_3131_coplanar", "md_f_kern_ph_coplanar_3131.cpp"),
-    ]
 )
 
 
@@ -109,20 +90,10 @@ def all_generated_cpp_sources() -> list[str]:
         out.append(f"src/engine/generated/md_d_kern_ph_pairs_{s:02d}.cpp")
     for n in range(3, 8):
         out.append(f"src/engine/generated/md_f_kern_ph_L{n}.cpp")
-    out.extend([
-        "src/engine/generated/md_f_kern_ph_L8_hot.cpp",
-        "src/engine/generated/md_f_kern_ph_3122.cpp",
-        "src/engine/generated/md_f_kern_ph_3131.cpp",
-    ])
     for n in range(0, 9):
         out.append(f"src/engine/generated/md_d_kern_ph_coplanar_L{n}.cpp")
     for n in range(3, 8):
         out.append(f"src/engine/generated/md_f_kern_ph_coplanar_L{n}.cpp")
-    out.extend([
-        "src/engine/generated/md_f_kern_ph_coplanar_L8_hot.cpp",
-        "src/engine/generated/md_f_kern_ph_coplanar_3122.cpp",
-        "src/engine/generated/md_f_kern_ph_coplanar_3131.cpp",
-    ])
     for s in range(PAIR_SHARDS):
         out.append(f"src/engine/generated/md_d_kern_ph_pairs_coplanar_{s:02d}.cpp")
     out.extend([

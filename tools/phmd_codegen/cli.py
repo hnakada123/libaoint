@@ -15,7 +15,6 @@ from .emit_cxx import gen_kernel_ph
 from .emit_pair import gen_kernel_ph_pair_batched
 from .manifest import (
     ALL_TYPES,
-    F_L8_HOT_TYPES,
     F_TYPES,
     build_pair_dedup_list,
     gen_cmake_manifest,
@@ -37,14 +36,6 @@ def render_mode_text(mode: str) -> str | None:
             if sum(t) == target_L:
                 parts.append(gen_kernel_ph(*t, coplanar=coplanar))
                 parts.append("")
-        return "\n".join(parts)
-
-    if mode in ("f_kern_ph_L8_hot", "f_kern_ph_coplanar_L8_hot"):
-        coplanar = "coplanar" in mode
-        parts = [gen_ph_header(coplanar=coplanar)]
-        for t in F_L8_HOT_TYPES:
-            parts.append(gen_kernel_ph(*t, coplanar=coplanar))
-            parts.append("")
         return "\n".join(parts)
 
     m = re.match(r"f_kern_ph_(coplanar_)?L(\d+)$", mode)

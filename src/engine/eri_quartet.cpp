@@ -304,7 +304,7 @@ bool compute_phmd_raised_lowered(
     sl[static_cast<std::size_t>(pos)] = &lowered;
     const std::array<int, 4> lr{sr[0]->l, sr[1]->l, sr[2]->l, sr[3]->l};
     const std::array<int, 4> ll{sl[0]->l, sl[1]->l, sl[2]->l, sl[3]->l};
-    if (!use_phmd_quartet(config, lr)) return false;
+    if (std::max(std::max(lr[0], lr[1]), std::max(lr[2], lr[3])) > 3) return false;
 
     PhmdCanon c = canonicalize_phmd(lr);
     int slot = 0;

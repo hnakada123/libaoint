@@ -29,10 +29,7 @@ python3 -m unittest discover -s tools/tests -v
 |---|---|
 | `src/engine/generated/md_d_kern_ph_L0..L8.cpp` | `gen_eri_kernels.py d_kern_ph_L<N>` |
 | `src/engine/generated/md_f_kern_ph_L3..L7.cpp` | `gen_eri_kernels.py f_kern_ph_L<N>` |
-| `src/engine/generated/md_f_kern_ph_L8_hot.cpp` | `gen_eri_kernels.py f_kern_ph_L8_hot` |
-| `src/engine/generated/md_f_kern_ph_3122.cpp` | `gen_eri_kernels.py quartet_3122` |
-| `src/engine/generated/md_f_kern_ph_3131.cpp` | `gen_eri_kernels.py quartet_3131` |
-| `src/engine/generated/md_d_kern_ph_coplanar_L0..L8.cpp`, `md_f_kern_ph_coplanar_*.cpp` | `gen_eri_kernels.py *_coplanar*` |
+| `src/engine/generated/md_d_kern_ph_coplanar_L0..L8.cpp`, `md_f_kern_ph_coplanar_L3..L7.cpp` | `gen_eri_kernels.py *_coplanar*` |
 | `src/engine/generated/md_d_kern_ph_pairs_*.cpp`, `phmd_pair_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_split DIR 16` |
 | `src/engine/generated/md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_coplanar_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_coplanar_split DIR 16` |
 | `src/engine/generated/phmd_single_dispatch.inc`, `generated_sources.cmake` | `phmd_codegen/manifest.py`（単一マニフェストから自動生成） |

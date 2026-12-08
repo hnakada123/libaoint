@@ -326,11 +326,14 @@ void evaluate_quartet_deriv1_mask(
             if ((remaining_mask & (1u << c)) == 0) continue;
             auto lr = base_l;
             lr[static_cast<std::size_t>(c)] += 1;
-            bool ok = use_phmd_quartet(config, lr);
-            if (ok && base_l[static_cast<std::size_t>(c)] > 0) {
-                auto ll = base_l;
-                ll[static_cast<std::size_t>(c)] -= 1;
-                ok = use_phmd_quartet(config, ll);
+            bool ok = (base_l[static_cast<std::size_t>(c)] > 0 && use_phmd_deriv_pair(lr, c));
+            if (!ok) {
+                ok = use_phmd_quartet(config, lr);
+                if (ok && base_l[static_cast<std::size_t>(c)] > 0) {
+                    auto ll = base_l;
+                    ll[static_cast<std::size_t>(c)] -= 1;
+                    ok = use_phmd_quartet(config, ll);
+                }
             }
             if (!ok) non_phmd_mask |= (1u << c);
         }
@@ -477,7 +480,13 @@ void evaluate_quartet_deriv2_mask(
                 auto lrr = base_l;
                 lrr[static_cast<std::size_t>(X)] += 1;
                 lrr[static_cast<std::size_t>(Y)] += 1;
-                if (!use_phmd_quartet(config, lrr)) {
+                const bool ok =
+                    use_phmd_quartet(config, lrr) ||
+                    ((X == Y || base_l[static_cast<std::size_t>(Y)] > 0) &&
+                     use_phmd_deriv_pair(lrr, Y)) ||
+                    (base_l[static_cast<std::size_t>(X)] > 0 &&
+                     use_phmd_deriv_pair(lrr, X));
+                if (!ok) {
                     any_non_phmd = true;
                 } else {
                     all_non_phmd = false;

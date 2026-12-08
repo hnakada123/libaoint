@@ -39,7 +39,7 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
 | `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ（`compute_one_body_pair`・`compute_grid_potential_pair`）：重なり・運動エネルギー・Cartesian／球面多極子（Perez–Jordá–Yang）・点電荷／ガウス核・opVop（0〜2 次微分）・任意グリッド点静電ポテンシャル（0〜2 次微分）、`ShellAxisMode` 基底変換・prescale |
 | `overlap_3c.{hpp,cpp}` | 3 中心 1 電子重なり積分エンジン（`compute_overlap_3c`、d0〜d2、Obara–Saika 3 中心 1D 漸化式 + 1 パス並進不変性、`l ≤ 7/6/5`、`ShellAxisMode` 基底変換・prescale） |
 | `generated/boys_grid_cheb_data.cpp` | Boys 関数の補間表（単一 TU、`tools/gen_chebyshev_boys_grid.py` で生成） |
-| `generated/md_d_kern_ph_*.cpp`, `md_f_kern_ph_*.cpp`, `phmd_{single,coplanar}_dispatch.inc`, `generated_sources.cmake` | PH+MD 生成カーネル（s・p・d の全型と選抜 f 型、および `PQy == 0` 共面鏡映パリティ特化版）と自動生成ディスパッチ・CMake マニフェスト |
+| `generated/md_d_kern_ph_*.cpp`, `md_f_kern_ph_*.cpp`, `phmd_{single,coplanar}_dispatch.inc`, `generated_sources.cmake` | PH+MD 生成カーネル（s・p・d の全型 L ≤ 8 と f 殻 L ≤ 7、および `PQy == 0` 共面鏡映パリティ特化版）と自動生成ディスパッチ・CMake マニフェスト |
 | `generated/md_d_kern_ph_pairs_*.cpp`, `md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_pair_dispatch.inc` | raised/lowered 同時計算カーネル 60 種（一般配置 + `PQy == 0` 共面特化、各 16 分割） |
 
 `generated/` のファイルはすべて `tools/` の生成器で作ったもので、

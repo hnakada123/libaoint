@@ -81,7 +81,7 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
   関数どうしの無視できない積分を落とすことがある（既定の precision で 3×10⁻¹³ の (ab|ab) が落ちる例を確認）。
   `ScreeningMethod::Conservative` か `set_precision(0)` で避けられる。四重項の中では
   |c_a c_b| e^{−μ|AB|²} < precision の原始関数対を省く。一電子積分はスクリーニングしない。
-* **一般二体演算子の速度**：`coulomb`・距離減衰 Coulomb 以外の二体演算子も、PH+MD 生成カーネルの対象範囲（L ≤ 8）では
+* **一般二体演算子の速度**：`coulomb`・距離減衰 Coulomb 以外の二体演算子も、PH+MD 生成カーネルの対象範囲（s/p/d は L ≤ 8、f 殻は L ≤ 7、raised/lowered 微分ペアは L ≤ 8）では
   核ごとのコア積分を差し替えて 1 パスで計算し（湯川・Slater は無除算射影 BVP 消去と 4 レーン AVX2 SIMD を適用）、
   それを超える高角運動量や `max_am()` を超えるフィッティング殻では一般の McMurchie–Davidson 経路
   （`src/engine/md_general.cpp`）を使う。水分子 `cc-pVDZ`〜`cc-pVTZ` では通常積分で libint2 2.14.1 の
@@ -157,7 +157,7 @@ libint2 の実際の振る舞いです。シムが対応していない項目は
 
 * **通常 ERI** — 四重項の角運動量とスクリーニング後の実効プリミティブ対数 `(K_bra, K_ket)` に対する線形費用包絡線モデル
   （回転の固定費 vs プリミティブ対あたりの限界費用）により計算経路を選ぶ。
-  s/p/d の全型と選抜 f 型は 4 レーン AVX2（`__m256d`）PH+MD 生成カーネル（Brayton–McMullen 多段矩形被覆 CSE、
+  s/p/d の全型（L ≤ 8）と f 殻（L ≤ 7）は 4 レーン AVX2（`__m256d`）PH+MD 生成カーネル（Brayton–McMullen 多段矩形被覆 CSE、
   TSP + 動的計画法によるレジスタ親和ブロック分割、および大型縮約殻 `n_ket ≥ 4` 向けの 4-ket SIMD 二部テンソルネットワーク縮約）で計算する。
   さらに PH 座標系の縮退方位角を `ik` へ整列させた上で `PQy == 0`（3 中心 DF の全四重項、平面分子の全四重項、および一般 3 次元分子でも
   1〜3 原子上に乗る約 6 割の四重項で成立）の鏡映対称性（$C_s$ パリティ選択則）により出力成分と Stage-2 項数を半減する特化カーネルへ自動分岐する。
@@ -185,9 +185,9 @@ libint2 の実際の振る舞いです。シムが対応していない項目は
   μ|AB|² > 30 では、高角運動量の締まった原始関数で最大 ~1e-10 の誤差が出るため）。
 * **距離減衰 Coulomb とそのほかの二体演算子** — `erf_coulomb`・`erfc_coulomb`・`erfx_coulomb` は PH+MD 生成カーネル
   および Direct Rys 内で 1/r₁₂ 項と erf(ωr₁₂)/r₁₂ 項を 1 パスで同時評価する。ジェミナル・湯川・Slater・δ・r₁₂ などの
-  二体演算子も L ≤ 8 では PH+MD 生成カーネル（`PQy == 0` 特化を含む）のコア積分を G_n(ρ, T) に差し替えて計算する。
+  二体演算子も PH+MD 対象範囲（s/p/d は L ≤ 8、f 殻は L ≤ 7）では PH+MD 生成カーネル（`PQy == 0` 特化を含む）のコア積分を G_n(ρ, T) に差し替えて計算する。
   特に湯川・Slater のコア積分 G_m(T, U) は同次射影座標によるループ内無除算の後退消去と 4 レーン AVX2 SIMD により高速評価し、
-  L > 8 や max_am() を超えるフィッティング殻では一般の McMurchie–Davidson 経路（`src/engine/md_general.cpp`）を使う。
+  対象範囲外や max_am() を超えるフィッティング殻では一般の McMurchie–Davidson 経路（`src/engine/md_general.cpp`）を使う。
 * **一電子積分** — McMurchie–Davidson 法。重なりと運動エネルギーは一次元の重なり積分の漸化式から、
   多極子は同じ一次元積分の原点まわりのモーメントから、点電荷のポテンシャル（erf 減衰を含む）は
   Hermite 展開係数と Hermite Coulomb 積分 R_tuv（4 レーン AVX2 Boys 関数）から計算する。点電荷は SIMD の

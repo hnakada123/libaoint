@@ -133,6 +133,27 @@ bool use_phmd_quartet(const QuartetConfig& config, const std::array<int, 4>& l) 
     return enable_f_phmd_kernels && phmd_has_kernel(cn.l[0], cn.l[1], cn.l[2], cn.l[3]);
 }
 
+bool use_phmd_deriv_pair(const std::array<int, 4>& l_raised, int pos) noexcept
+{
+    if (pos < 0 || pos > 3) return false;
+    if (std::max(std::max(l_raised[0], l_raised[1]),
+                 std::max(l_raised[2], l_raised[3])) > 3) {
+        return false;
+    }
+    PhmdCanon c = canonicalize_phmd(l_raised);
+    int slot = 0;
+    while (c.pos[static_cast<std::size_t>(slot)] != pos) ++slot;
+    if (slot >= 2 && c.l[0] == c.l[2] && c.l[1] == c.l[3]) {
+        slot -= 2;
+    }
+    if (slot == 1 && c.l[0] == c.l[1]) {
+        slot = 0;
+    } else if (slot == 3 && c.l[2] == c.l[3]) {
+        slot = 2;
+    }
+    return phmd_has_pair_kernel(c.l[0], c.l[1], c.l[2], c.l[3], slot);
+}
+
 bool prefer_phmd_quartet_k(
     const QuartetConfig& config,
     const md_eri::Shell& a, const md_eri::Shell& b,
@@ -213,11 +234,7 @@ bool prefer_phmd_quartet_k(
             c_phmd = 1200.0 + 2900.0 * kk_eff + 550.0 * bra_blocks * kk_eff;
         }
     } else {
-        if (ld == 0 || (la == 3 && lb == 3 && lc == 1 && ld == 1)) {
-            c_phmd = 2000.0 + 5200.0 * kk_eff + 1100.0 * bra_blocks * kk_eff;
-        } else {
-            c_phmd = 3000.0 + 7800.0 * kk_eff + 1400.0 * bra_blocks * kk_eff;
-        }
+        c_phmd = 3000.0 + 7800.0 * kk_eff + 1400.0 * bra_blocks * kk_eff;
     }
     if (coplanar) c_phmd *= 0.45;
 
@@ -284,7 +301,7 @@ int choose_derivative_dropped_center(
 
     int dropped = -1;
     const bool coulomb_auto = (config.kernel == nullptr);
-    const int ltot_phmd_max = phmd_f_ltotal_limit(config.basis_lmax);
+    const int ltot_phmd_max = kPhmdPairMaxLTotal;
     const bool direct_rys_1pass =
         coulomb_auto && ncenter == 4 &&
         ((deriv_order == 1 && k4 <= kDirectRysDeriv1AllK4Limit &&

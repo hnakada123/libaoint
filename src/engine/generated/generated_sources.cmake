@@ -31,9 +31,6 @@ set(LIBAOINT_ENGINE_GENERATED
   src/engine/generated/md_f_kern_ph_L5.cpp
   src/engine/generated/md_f_kern_ph_L6.cpp
   src/engine/generated/md_f_kern_ph_L7.cpp
-  src/engine/generated/md_f_kern_ph_L8_hot.cpp
-  src/engine/generated/md_f_kern_ph_3122.cpp
-  src/engine/generated/md_f_kern_ph_3131.cpp
   src/engine/generated/md_d_kern_ph_coplanar_L0.cpp
   src/engine/generated/md_d_kern_ph_coplanar_L1.cpp
   src/engine/generated/md_d_kern_ph_coplanar_L2.cpp
@@ -48,9 +45,6 @@ set(LIBAOINT_ENGINE_GENERATED
   src/engine/generated/md_f_kern_ph_coplanar_L5.cpp
   src/engine/generated/md_f_kern_ph_coplanar_L6.cpp
   src/engine/generated/md_f_kern_ph_coplanar_L7.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_L8_hot.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_3122.cpp
-  src/engine/generated/md_f_kern_ph_coplanar_3131.cpp
   src/engine/generated/md_d_kern_ph_pairs_coplanar_00.cpp
   src/engine/generated/md_d_kern_ph_pairs_coplanar_01.cpp
   src/engine/generated/md_d_kern_ph_pairs_coplanar_02.cpp

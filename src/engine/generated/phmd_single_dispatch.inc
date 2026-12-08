@@ -43,12 +43,6 @@ void compute_eri_3130_ph(const PrimPairD*, int, const PrimPairD*, int, const PhR
 void compute_eri_3211_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_3220_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_3310_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3221_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3230_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3311_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3320_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3122_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3131_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 
 inline bool phmd_has_kernel(int la, int lb, int lc, int ld) noexcept
 {
@@ -62,7 +56,6 @@ inline bool phmd_has_kernel(int la, int lb, int lc, int ld) noexcept
       case 164: case 165: case 168: case 169: case 170: case 192: case 196: case 208:
       case 197: case 200: case 212: case 224: case 201: case 204: case 213: case 216:
       case 228: case 240: case 172: case 217: case 220: case 229: case 232: case 244:
-      case 233: case 236: case 245: case 248: case 218: case 221:
         return true;
       default:
         return false;
@@ -126,12 +119,6 @@ inline void dispatch_kernel_d_ph(
       case 229: compute_eri_3211_ph(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       case 232: compute_eri_3220_ph(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       case 244: compute_eri_3310_ph(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 233: compute_eri_3221_ph(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 236: compute_eri_3230_ph(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 245: compute_eri_3311_ph(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 248: compute_eri_3320_ph(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 218: compute_eri_3122_ph(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 221: compute_eri_3131_ph(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       default:
         throw std::logic_error("phmd: unsupported angular momentum quartet");
     }

@@ -43,12 +43,6 @@ void compute_eri_3130_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, 
 void compute_eri_3211_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_3220_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_3310_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3221_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3230_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3311_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3320_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3122_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
-void compute_eri_3131_ph_coplanar(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 
 inline void dispatch_kernel_d_ph_coplanar(
     const PrimPairD* bra, int n_bra,
@@ -102,12 +96,6 @@ inline void dispatch_kernel_d_ph_coplanar(
       case 229: compute_eri_3211_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       case 232: compute_eri_3220_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       case 244: compute_eri_3310_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 233: compute_eri_3221_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 236: compute_eri_3230_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 245: compute_eri_3311_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 248: compute_eri_3320_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 218: compute_eri_3122_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
-      case 221: compute_eri_3131_ph_coplanar(bra, n_bra, ket, n_ket, ph, result_rotated); break;
       default:
         throw std::logic_error("phmd: unsupported coplanar angular momentum quartet");
     }
