@@ -301,6 +301,16 @@ inline void reorder_from_pos_dims(
         std::memcpy(out, can, static_cast<std::size_t>(na) * nbcd * sizeof(double));
         return;
     }
+    if (pos[0] == 2 && pos[1] == 3 && pos[2] == 0 && pos[3] == 1) {
+        const std::size_t nab = static_cast<std::size_t>(na) * nb;
+        for (std::size_t ab = 0; ab < nab; ++ab) {
+            double* __restrict__ drow = out + ab * ncd;
+            for (std::size_t cd = 0; cd < ncd; ++cd) {
+                drow[cd] = can[cd * nab + ab];
+            }
+        }
+        return;
+    }
     if ((nc <= 1 || sc == static_cast<std::size_t>(nd)) && (nd <= 1 || sd == 1u)) {
         double* __restrict__ dst = out;
         for (int ia = 0; ia < na; ++ia) {

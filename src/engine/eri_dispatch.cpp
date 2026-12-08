@@ -60,12 +60,18 @@ RysDirectCostChoice evaluate_rys_direct_cost_envelope(
     const int rep_cd_glob = same_cd ? ncart(lc + ld) : nCD;
     const int t_glob = rep_ab_glob * rep_cd_glob;
 
-    const double c_glob =
+    const double c_glob_no =
         240.0 + 1.45 * static_cast<double>(n_cart4) +
         (135.0 + 0.52 * static_cast<double>(nroots_tot) * static_cast<double>(t_glob)) *
             rys_ket_simd_pairs(k_bra, k_ket);
+    const double c_glob_sw =
+        280.0 + 1.70 * static_cast<double>(n_cart4) +
+        (135.0 + 0.52 * static_cast<double>(nroots_tot) * static_cast<double>(t_glob)) *
+            rys_ket_simd_pairs(k_ket, k_bra);
+    const bool glob_swap = (c_glob_sw < c_glob_no);
 
-    RysDirectCostChoice res{false, false, c_glob};
+    RysDirectCostChoice res{false, glob_swap, glob_swap ? c_glob_sw : c_glob_no};
+    const double c_glob = res.best_cost_ns;
     if (!use_ph_direct_rys(la, lb, lc, ld)) return res;
 
     const int rep_ab_no = same_ab ? ncart(la + lb) : cyl_class_count(la, lb);
@@ -303,7 +309,7 @@ int choose_derivative_dropped_center(
     const bool coulomb_auto = (config.kernel == nullptr);
     const int ltot_phmd_max = kPhmdPairMaxLTotal;
     const bool direct_rys_1pass =
-        coulomb_auto && ncenter == 4 &&
+        coulomb_auto && (ncenter == 3 || ncenter == 4) &&
         ((deriv_order == 1 && k4 <= kDirectRysDeriv1AllK4Limit &&
           (max_act_l >= 4 || (max_act_l == 3 && lsum >= 7))) ||
          (deriv_order == 2 && k4 <= kDirectRysDeriv2AllNonPhmdK4Limit &&

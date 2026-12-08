@@ -905,6 +905,15 @@ void kernel_core_integrals_phmd4(
         for (int n = 0; n <= nmax; ++n) F_out[n] = Vec4d(0.0);
         Vec4d Fv[kBoysMaxM + 1];
         Vec4d Y[24];
+        Vec4d inv_rho_v(0.0);
+        bool have_inv_rho = false;
+        auto get_inv_rho = [&]() noexcept -> Vec4d {
+            if (!have_inv_rho) {
+                inv_rho_v = Vec4d(1.0) / rho_v;
+                have_inv_rho = true;
+            }
+            return inv_rho_v;
+        };
 
         for (const KernelTerm& term : kernel.terms) {
             const double c = term.coef;
@@ -996,7 +1005,7 @@ void kernel_core_integrals_phmd4(
             }
             case KernelKind::r12: {
                 boys_core_vec4_exact(T_v, nmax, Fv);
-                const Vec4d scale = Vec4d(c * 0.5) / rho_v;
+                const Vec4d scale = Vec4d(c * 0.5) * get_inv_rho();
                 const Vec4d exp_mT = fast_exp_vec4(-T_v);
                 F_out[0] = vec4_fmadd(
                     scale, vec4_fmadd(T_v + T_v + Vec4d(1.0), Fv[0], exp_mT), F_out[0]);
@@ -1006,7 +1015,7 @@ void kernel_core_integrals_phmd4(
                 break;
             }
             case KernelKind::yukawa: {
-                const Vec4d U_v = Vec4d(0.25 * param * param) / rho_v;
+                const Vec4d U_v = Vec4d(0.25 * param * param) * get_inv_rho();
                 yukawa_core_integrals_simd4(T_v, U_v, nmax, Y);
                 const Vec4d cv(c);
                 for (int n = 0; n <= nmax; ++n) {
@@ -1015,9 +1024,10 @@ void kernel_core_integrals_phmd4(
                 break;
             }
             case KernelKind::slater: {
-                const Vec4d U_v = Vec4d(0.25 * param * param) / rho_v;
+                const Vec4d inv_r = get_inv_rho();
+                const Vec4d U_v = Vec4d(0.25 * param * param) * inv_r;
                 yukawa_core_integrals_simd4(T_v, U_v, nmax, Y);
-                const Vec4d scale = Vec4d(0.5 * c * param) / rho_v;
+                const Vec4d scale = Vec4d(0.5 * c * param) * inv_r;
                 for (int n = 0; n <= nmax; ++n) {
                     F_out[n] = vec4_fmadd(scale, Y[n] - Y[n + 1], F_out[n]);
                 }

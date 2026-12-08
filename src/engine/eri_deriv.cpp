@@ -13,8 +13,10 @@
 #include "derivative_shift.hpp"
 #include "df_2center.hpp"
 #include "eri_dispatch.hpp"
+#include "md_general.hpp"
 #include "ph_frame.hpp"
 #include "rys_direct.hpp"
+#include "rys_direct_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -37,6 +39,7 @@ struct EriDerivScratch {
     std::array<md_eri::Shell, 2> shifted_shell;
     std::array<std::array<md_eri::Shell, 2>, 4> first_shell_buf;
     std::array<md_eri::Shell, 2> second_shell_buf;
+    detail::QuartetPhCache ph_cache;
 };
 
 EriDerivScratch& eri_deriv_scratch()
@@ -63,7 +66,8 @@ void compute_shifted_quartet(
     detail::QuartetPhCache* ph_cache)
 {
     const auto dims = quartet_output_dims(shells, config.axis_modes);
-    out.resize(dims_size(dims));
+    const std::size_t need_sz = dims_size(dims);
+    if (out.size() < need_sz) out.resize(need_sz);
     detail::compute_quartet_with_ph_cache(
         config, *shells[0], *shells[1], *shells[2], *shells[3], out.data(), ph_cache);
 }
@@ -71,6 +75,7 @@ void compute_shifted_quartet(
 // 1-centre slice fold over a 4D row-major tensor reshaped as
 // `[outer, dim_center, inner]` (`outer = prod_{a < center} D_a`,
 // `inner = prod_{a > center} D_a`).
+template <bool Overwrite>
 inline void accumulate_1center_sparse(
     double* __restrict__ derivative,
     int outer,
@@ -92,8 +97,12 @@ inline void accumulate_1center_sparse(
             const double* __restrict__ sp = shifted + dst_idx[k];
             const double sc = scales[k];
             for (int o = 0; o < outer; ++o) {
-                d[static_cast<std::size_t>(o) * d_step] +=
-                    sc * sp[static_cast<std::size_t>(o) * s_step];
+                const double val = sc * sp[static_cast<std::size_t>(o) * s_step];
+                if constexpr (Overwrite) {
+                    d[static_cast<std::size_t>(o) * d_step] = val;
+                } else {
+                    d[static_cast<std::size_t>(o) * d_step] += val;
+                }
             }
         }
         return;
@@ -110,7 +119,11 @@ inline void accumulate_1center_sparse(
             const double* __restrict__ sp =
                 shifted + static_cast<std::size_t>(o) * s_ostride + s_base;
             for (int idx = 0; idx < inner; ++idx) {
-                d[idx] += sc * sp[idx];
+                if constexpr (Overwrite) {
+                    d[idx] = sc * sp[idx];
+                } else {
+                    d[idx] += sc * sp[idx];
+                }
             }
         }
     }
@@ -118,6 +131,7 @@ inline void accumulate_1center_sparse(
 
 // Cross-centre (`X < Y`) 2nd-derivative fold over a 4D row-major tensor
 // reshaped as `[outer, dimX, mid, dimY, inner]`.
+template <bool Overwrite>
 inline void accumulate_2center_cross_sparse(
     double* __restrict__ derivative,
     int outer,
@@ -160,8 +174,12 @@ inline void accumulate_2center_cross_sparse(
                     const double* __restrict__ sp =
                         shifted + base_s + static_cast<std::size_t>(o) * stride_out_s;
                     for (int m = 0; m < mid; ++m) {
-                        d[static_cast<std::size_t>(m) * d_ystep] +=
-                            sc * sp[static_cast<std::size_t>(m) * s_ystep];
+                        const double val = sc * sp[static_cast<std::size_t>(m) * s_ystep];
+                        if constexpr (Overwrite) {
+                            d[static_cast<std::size_t>(m) * d_ystep] = val;
+                        } else {
+                            d[static_cast<std::size_t>(m) * d_ystep] += val;
+                        }
                     }
                 }
             }
@@ -188,7 +206,11 @@ inline void accumulate_2center_cross_sparse(
                     const double* __restrict__ sp =
                         shifted + o_s + static_cast<std::size_t>(m) * stride_mid_s;
                     for (int idx = 0; idx < inner; ++idx) {
-                        d[idx] += sc * sp[idx];
+                        if constexpr (Overwrite) {
+                            d[idx] = sc * sp[idx];
+                        } else {
+                            d[idx] += sc * sp[idx];
+                        }
                     }
                 }
             }
@@ -203,18 +225,46 @@ inline const DerivativeShiftMap* shift_term(
     return term.present ? &term : nullptr;
 }
 
+inline void neg_sum_ptrs(
+    double* __restrict__ dst, const double* const* srcs, int nsrc, std::size_t n) noexcept
+{
+    if (nsrc == 3) [[likely]] {
+        const double* __restrict__ s0 = srcs[0];
+        const double* __restrict__ s1 = srcs[1];
+        const double* __restrict__ s2 = srcs[2];
+        for (std::size_t k = 0; k < n; ++k) dst[k] = -(s0[k] + s1[k] + s2[k]);
+        return;
+    }
+    if (nsrc == 2) {
+        const double* __restrict__ s0 = srcs[0];
+        const double* __restrict__ s1 = srcs[1];
+        for (std::size_t k = 0; k < n; ++k) dst[k] = -(s0[k] + s1[k]);
+        return;
+    }
+    if (nsrc == 1) {
+        const double* __restrict__ s0 = srcs[0];
+        for (std::size_t k = 0; k < n; ++k) dst[k] = -s0[k];
+        return;
+    }
+    std::fill(dst, dst + n, 0.0);
+}
+
 void fill_translational_invariance_deriv1(
     unsigned center_mask, int dropped, std::size_t out_size,
     const std::array<double*, 12>& out) noexcept
 {
+    int act[3]{};
+    int nact = 0;
+    for (int c = 0; c < 4; ++c) {
+        if (c != dropped && (center_mask & (1u << c)) != 0) act[nact++] = c;
+    }
     for (int axis = 0; axis < 3; ++axis) {
         double* dst = out[static_cast<std::size_t>(3 * dropped + axis)];
-        std::fill(dst, dst + out_size, 0.0);
-        for (int c = 0; c < 4; ++c) {
-            if (c == dropped || (center_mask & (1u << c)) == 0) continue;
-            const double* src = out[static_cast<std::size_t>(3 * c + axis)];
-            for (std::size_t i = 0; i < out_size; ++i) dst[i] -= src[i];
+        const double* srcs[3]{};
+        for (int a = 0; a < nact; ++a) {
+            srcs[a] = out[static_cast<std::size_t>(3 * act[a] + axis)];
         }
+        neg_sum_ptrs(dst, srcs, nact, out_size);
     }
 }
 
@@ -226,29 +276,32 @@ void fill_translational_invariance_deriv2(
         if (p > q) std::swap(p, q);
         return out[static_cast<std::size_t>(p * 12 + q)];
     };
-    for (int cX = 0; cX < 4; ++cX) {
-        if (cX == dropped || (center_mask & (1u << cX)) == 0) continue;
+    int act[3]{};
+    int nact = 0;
+    for (int c = 0; c < 4; ++c) {
+        if (c != dropped && (center_mask & (1u << c)) != 0) act[nact++] = c;
+    }
+    for (int ai = 0; ai < nact; ++ai) {
+        const int cX = act[ai];
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 3; ++j) {
                 double* dst = sym_ptr(3 * cX + i, 3 * dropped + j);
-                std::fill(dst, dst + out_size, 0.0);
-                for (int cY = 0; cY < 4; ++cY) {
-                    if (cY == dropped || (center_mask & (1u << cY)) == 0) continue;
-                    const double* src = sym_ptr(3 * cX + i, 3 * cY + j);
-                    for (std::size_t k = 0; k < out_size; ++k) dst[k] -= src[k];
+                const double* srcs[3]{};
+                for (int aj = 0; aj < nact; ++aj) {
+                    srcs[aj] = sym_ptr(3 * cX + i, 3 * act[aj] + j);
                 }
+                neg_sum_ptrs(dst, srcs, nact, out_size);
             }
         }
     }
     for (int i = 0; i < 3; ++i) {
         for (int j = i; j < 3; ++j) {
             double* dst = sym_ptr(3 * dropped + i, 3 * dropped + j);
-            std::fill(dst, dst + out_size, 0.0);
-            for (int cX = 0; cX < 4; ++cX) {
-                if (cX == dropped || (center_mask & (1u << cX)) == 0) continue;
-                const double* src = sym_ptr(3 * cX + i, 3 * dropped + j);
-                for (std::size_t k = 0; k < out_size; ++k) dst[k] -= src[k];
+            const double* srcs[3]{};
+            for (int ai = 0; ai < nact; ++ai) {
+                srcs[ai] = sym_ptr(3 * act[ai] + i, 3 * dropped + j);
             }
+            neg_sum_ptrs(dst, srcs, nact, out_size);
         }
     }
 }
@@ -290,9 +343,36 @@ void evaluate_quartet_deriv1_mask(
 
     const std::array<int, 4> base_l{
         shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+    const std::size_t out_size = dims_size(out_dims);
     unsigned remaining_mask = eval_mask;
-    if (config.kernel == nullptr && remaining_mask != 0) {
-        const int base_lsum = base_l[0] + base_l[1] + base_l[2] + base_l[3];
+    for (int c = 0; c < 4; ++c) {
+        if ((remaining_mask & (1u << c)) == 0) continue;
+        if (is_unit_shell(*shells[static_cast<std::size_t>(c)])) {
+            for (int ax = 0; ax < 3; ++ax) {
+                double* p = out[static_cast<std::size_t>(3 * c + ax)];
+                if (p != nullptr) std::fill(p, p + out_size, 0.0);
+            }
+            remaining_mask &= ~(1u << c);
+        }
+    }
+    if (remaining_mask == 0) return;
+
+    const int base_lsum = base_l[0] + base_l[1] + base_l[2] + base_l[3];
+    const bool invalid_unit_pair =
+        (is_unit_shell(*shells[0]) && is_unit_shell(*shells[1])) ||
+        (is_unit_shell(*shells[2]) && is_unit_shell(*shells[3]));
+    const bool can_direct_rys =
+        detail::rys_config_total_roots(config, (base_lsum + 1) / 2 + 1, invalid_unit_pair) >= 0;
+
+    if (detail::is_1root_per_term_rys_kernel(config.kernel) && can_direct_rys) {
+        if (compute_rys_quartet_deriv1_direct(
+                config, shells, remaining_mask, /*k4_limit=*/256u, out)) {
+            return;
+        }
+    }
+
+    if (can_direct_rys && config.kernel == nullptr) {
         const std::size_t k4_bound =
             shells[0]->primitives.size() * shells[1]->primitives.size() *
             shells[2]->primitives.size() * shells[3]->primitives.size();
@@ -305,23 +385,26 @@ void evaluate_quartet_deriv1_mask(
                 return;
             }
         }
-        unsigned non_phmd_mask = 0;
-        for (int c = 0; c < 4; ++c) {
-            if ((remaining_mask & (1u << c)) == 0) continue;
-            auto lr = base_l;
-            lr[static_cast<std::size_t>(c)] += 1;
-            bool ok = (base_l[static_cast<std::size_t>(c)] > 0 && use_phmd_deriv_pair(lr, c));
-            if (!ok) {
-                ok = use_phmd_quartet(config, lr);
-                if (ok && base_l[static_cast<std::size_t>(c)] > 0) {
-                    auto ll = base_l;
-                    ll[static_cast<std::size_t>(c)] -= 1;
-                    ok = use_phmd_quartet(config, ll);
-                }
+    }
+
+    unsigned non_phmd_mask = 0;
+    for (int c = 0; c < 4; ++c) {
+        if ((remaining_mask & (1u << c)) == 0) continue;
+        auto lr = base_l;
+        lr[static_cast<std::size_t>(c)] += 1;
+        bool ok = (base_l[static_cast<std::size_t>(c)] > 0 && use_phmd_deriv_pair(lr, c));
+        if (!ok) {
+            ok = use_phmd_quartet(config, lr);
+            if (ok && base_l[static_cast<std::size_t>(c)] > 0) {
+                auto ll = base_l;
+                ll[static_cast<std::size_t>(c)] -= 1;
+                ok = use_phmd_quartet(config, ll);
             }
-            if (!ok) non_phmd_mask |= (1u << c);
         }
-        if (non_phmd_mask != 0) {
+        if (!ok) non_phmd_mask |= (1u << c);
+    }
+    if (non_phmd_mask != 0) {
+        if (can_direct_rys) {
             if (compute_rys_quartet_deriv1_direct(
                     config, shells, remaining_mask, kDirectRysDeriv1AllK4Limit, out)) {
                 return;
@@ -330,17 +413,18 @@ void evaluate_quartet_deriv1_mask(
                     config, shells, non_phmd_mask, kDirectRysDeriv1NonPhmdK4Limit, out)) {
                 remaining_mask &= ~non_phmd_mask;
                 if (remaining_mask == 0) return;
+                non_phmd_mask = 0;
             }
+        }
+        if (config.kernel != nullptr && non_phmd_mask != 0) {
+            compute_quartet_general_deriv1(*config.kernel, config, shells, remaining_mask, out);
+            return;
         }
     }
 
-    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
     auto& dscr = eri_deriv_scratch();
-
-    const int max_base_l =
-        std::max(std::max(base_l[0], base_l[1]), std::max(base_l[2], base_l[3]));
-    detail::QuartetPhCache ph_cache;
-    ph_cache.hint_max_l = std::min(3, max_base_l + 1);
+    detail::QuartetPhCache& ph_cache = dscr.ph_cache;
+    ph_cache.count = 0;
 
     for (int center = 0; center < 4; ++center) {
         if ((remaining_mask & (1u << center)) == 0) continue;
@@ -374,14 +458,9 @@ void evaluate_quartet_deriv1_mask(
         for (int axis = 0; axis < 3; ++axis) {
             double* out_p = out[static_cast<std::size_t>(3 * center + axis)];
             if (out_p == nullptr) continue;
-            if (direct_out) {
-                dst_axes[static_cast<std::size_t>(axis)] = out_p;
-                std::memset(out_p, 0, work_size * sizeof(double));
-            } else {
-                double* w = dscr.work_arena.data() + static_cast<std::size_t>(axis) * work_size;
-                std::memset(w, 0, work_size * sizeof(double));
-                dst_axes[static_cast<std::size_t>(axis)] = w;
-            }
+            dst_axes[static_cast<std::size_t>(axis)] =
+                direct_out ? out_p
+                           : (dscr.work_arena.data() + static_cast<std::size_t>(axis) * work_size);
         }
 
         const int nvariant = (shell.l == 0) ? 1 : 2;
@@ -410,10 +489,17 @@ void evaluate_quartet_deriv1_mask(
                 if (dst_ax == nullptr) continue;
                 const auto* term = shift_term(derivative_shift_tables(shell.l, axis), variant);
                 if (term == nullptr) continue;
-                accumulate_1center_sparse(
-                    dst_ax, outer, nc_c, dim_src, inner, dscr.shifted[v].data(),
-                    term->nnz, term->source_idx.data(), term->target_idx.data(),
-                    term->nz_scale.data());
+                if (variant == 0) {
+                    accumulate_1center_sparse<true>(
+                        dst_ax, outer, nc_c, dim_src, inner, dscr.shifted[v].data(),
+                        term->nnz, term->source_idx.data(), term->target_idx.data(),
+                        term->nz_scale.data());
+                } else {
+                    accumulate_1center_sparse<false>(
+                        dst_ax, outer, nc_c, dim_src, inner, dscr.shifted[v].data(),
+                        term->nnz, term->source_idx.data(), term->target_idx.data(),
+                        term->nz_scale.data());
+                }
             }
         }
 
@@ -476,7 +562,41 @@ void evaluate_quartet_deriv2_mask(
 
     const std::array<int, 4> base_l{
         shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
-    if (config.kernel == nullptr && eval_mask != 0) {
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+    const std::size_t out_size = dims_size(out_dims);
+    for (int c = 0; c < 4; ++c) {
+        if ((eval_mask & (1u << c)) == 0) continue;
+        if (!is_unit_shell(*shells[static_cast<std::size_t>(c)])) continue;
+        for (int Y = 0; Y < 4; ++Y) {
+            if ((eval_mask & (1u << Y)) == 0) continue;
+            for (int i = 0; i < 3; ++i) {
+                for (int j = 0; j < 3; ++j) {
+                    int p = 3 * c + i, q = 3 * Y + j;
+                    if (p > q) std::swap(p, q);
+                    double* dst = out[static_cast<std::size_t>(p * 12 + q)];
+                    if (dst != nullptr) std::fill(dst, dst + out_size, 0.0);
+                }
+            }
+        }
+        eval_mask &= ~(1u << c);
+    }
+    if (eval_mask == 0) return;
+
+    const int max_base_l =
+        std::max(std::max(base_l[0], base_l[1]), std::max(base_l[2], base_l[3]));
+    const int base_lsum = base_l[0] + base_l[1] + base_l[2] + base_l[3];
+    const bool invalid_unit_pair =
+        (is_unit_shell(*shells[0]) && is_unit_shell(*shells[1])) ||
+        (is_unit_shell(*shells[2]) && is_unit_shell(*shells[3]));
+    const bool can_direct_rys =
+        detail::rys_config_total_roots(config, (base_lsum + 2) / 2 + 1, invalid_unit_pair) >= 0;
+    if (can_direct_rys) {
+        if (detail::is_1root_per_term_rys_kernel(config.kernel)) {
+            if (compute_rys_quartet_deriv2_direct(
+                    config, shells, eval_mask, /*k4_limit=*/128u, out)) {
+                return;
+            }
+        }
         bool any_non_phmd = false;
         bool all_non_phmd = true;
         for (int X = 0; X < 4; ++X) {
@@ -500,8 +620,11 @@ void evaluate_quartet_deriv2_mask(
             }
         }
         if (any_non_phmd) {
+            const std::size_t mixed_limit =
+                (max_base_l >= 3) ? kDirectRysDeriv2HighLMixedK4Limit
+                                  : kDirectRysDeriv2MixedK4Limit;
             const std::size_t k4_limit =
-                all_non_phmd ? kDirectRysDeriv2AllNonPhmdK4Limit : kDirectRysDeriv2MixedK4Limit;
+                all_non_phmd ? kDirectRysDeriv2AllNonPhmdK4Limit : mixed_limit;
             if (compute_rys_quartet_deriv2_direct(
                     config, shells, eval_mask, k4_limit, out)) {
                 return;
@@ -509,13 +632,9 @@ void evaluate_quartet_deriv2_mask(
         }
     }
 
-    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
     auto& dscr = eri_deriv_scratch();
-
-    const int max_base_l =
-        std::max(std::max(base_l[0], base_l[1]), std::max(base_l[2], base_l[3]));
-    detail::QuartetPhCache ph_cache;
-    ph_cache.hint_max_l = std::min(3, max_base_l + 2);
+    detail::QuartetPhCache& ph_cache = dscr.ph_cache;
+    ph_cache.count = 0;
 
     const md_eri::Shell* first_shells_ptr[4][2]{};
     for (int center = 0; center < 4; ++center) {
@@ -581,14 +700,7 @@ void evaluate_quartet_deriv2_mask(
                     const auto b = static_cast<std::size_t>(i * 3 + j);
                     double* d = out[static_cast<std::size_t>((3 * X + i) * 12 + (3 * Y + j))];
                     if (d == nullptr) continue;
-                    if (direct_out) {
-                        std::memset(d, 0, work_size * sizeof(double));
-                        block_dst[b] = d;
-                    } else {
-                        double* w = dscr.work_arena.data() + b * work_size;
-                        std::memset(w, 0, work_size * sizeof(double));
-                        block_dst[b] = w;
-                    }
+                    block_dst[b] = direct_out ? d : (dscr.work_arena.data() + b * work_size);
                 }
             }
 
@@ -647,16 +759,24 @@ void evaluate_quartet_deriv2_mask(
                     if (vals == nullptr) continue;
                     const int dimY_src = ncart(ysh[static_cast<std::size_t>(v2)]->l);
 
+                    const bool first_write = (v1 == 0 && v2 == 0);
                     if (same) {
                         for (int i = 0; i < 3; ++i) {
                             for (int j = i; j < 3; ++j) {
                                 double* dst_b = block_dst[static_cast<std::size_t>(i * 3 + j)];
                                 if (dst_b == nullptr) continue;
                                 const auto& cmap = composed_second_shift_map(lX, v1, v2, i, j);
-                                accumulate_1center_sparse(
-                                    dst_b, outer_X, ncX, dimY_src, inner_X, vals->data(),
-                                    cmap.nnz, cmap.source_idx.data(), cmap.target_idx.data(),
-                                    cmap.nz_scale.data());
+                                if (first_write) {
+                                    accumulate_1center_sparse<true>(
+                                        dst_b, outer_X, ncX, dimY_src, inner_X, vals->data(),
+                                        cmap.nnz, cmap.source_idx.data(), cmap.target_idx.data(),
+                                        cmap.nz_scale.data());
+                                } else {
+                                    accumulate_1center_sparse<false>(
+                                        dst_b, outer_X, ncX, dimY_src, inner_X, vals->data(),
+                                        cmap.nnz, cmap.source_idx.data(), cmap.target_idx.data(),
+                                        cmap.nz_scale.data());
+                                }
                             }
                         }
                     } else {
@@ -669,10 +789,17 @@ void evaluate_quartet_deriv2_mask(
                                 if (dst_b == nullptr) continue;
                                 const auto* t2 = shift_term(derivative_shift_tables(lY, j), v2);
                                 if (t2 == nullptr) continue;
-                                accumulate_2center_cross_sparse(
-                                    dst_b, outer_X, ncX, dimX_src, cross_mid,
-                                    ncY_orig, dimY_src, cross_inner_Y,
-                                    vals->data(), *t1, *t2);
+                                if (first_write) {
+                                    accumulate_2center_cross_sparse<true>(
+                                        dst_b, outer_X, ncX, dimX_src, cross_mid,
+                                        ncY_orig, dimY_src, cross_inner_Y,
+                                        vals->data(), *t1, *t2);
+                                } else {
+                                    accumulate_2center_cross_sparse<false>(
+                                        dst_b, outer_X, ncX, dimX_src, cross_mid,
+                                        ncY_orig, dimY_src, cross_inner_Y,
+                                        vals->data(), *t1, *t2);
+                                }
                             }
                         }
                     }
@@ -691,7 +818,10 @@ void evaluate_quartet_deriv2_mask(
                 for (int a = 0; a < Y; ++a) outer_Y *= mid_dims[static_cast<std::size_t>(a)];
                 for (int a = Y + 1; a < 4; ++a) inner_Y *= mid_dims[static_cast<std::size_t>(a)];
 
-                if (need_X && need_Y) dscr.mid_block.resize(dims_size(mid_dims));
+                if (need_X && need_Y) {
+                    const std::size_t mid_sz = dims_size(mid_dims);
+                    if (dscr.mid_block.size() < mid_sz) dscr.mid_block.resize(mid_sz);
+                }
 
                 for (int i = 0; i < 3; ++i) {
                     for (int j = same ? i : 0; j < 3; ++j) {

@@ -58,7 +58,11 @@ int main() { __float128 x = 2; return sqrtq(x) > 1 ? 0 : 1; }
 unset(CMAKE_REQUIRED_LIBRARIES)
 
 add_executable(test_extensions test_extensions.cpp)
+target_include_directories(test_extensions PRIVATE ${PROJECT_SOURCE_DIR}/src/engine)
 target_link_libraries(test_extensions PRIVATE libaoint::libaoint)
+if(LIBAOINT_NATIVE AND LIBAOINT_HAVE_MARCH_NATIVE)
+  target_compile_options(test_extensions PRIVATE -march=native)
+endif()
 if(LIBAOINT_HAVE_QUADMATH)
   target_compile_definitions(test_extensions PRIVATE LIBAOINT_TEST_HAVE_QUADMATH)
   target_link_libraries(test_extensions PRIVATE quadmath)

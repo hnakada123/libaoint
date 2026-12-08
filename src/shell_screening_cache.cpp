@@ -5,12 +5,14 @@
 
 #include "shell_screening_cache.hpp"
 
+#include "engine/derivative_shift.hpp"
 #include "engine/math_tables.hpp"
 #include "engine/pair_cache.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -172,12 +174,23 @@ public:
             return m.uid;
         }
 
+        if (c.l < 0 || !std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) ||
+            !std::isfinite(s.O[2])) {
+            return 0;
+        }
+        const std::size_t nprim = s.alpha.size();
+        for (std::size_t p = 0; p < nprim; ++p) {
+            if (!(s.alpha[p] > 0.0) || !std::isfinite(s.alpha[p]) ||
+                !std::isfinite(c.coeff[p])) {
+                return 0;
+            }
+        }
+
         std::uint64_t h = 0x9e3779b97f4a7c15ULL;
         h = engine::hash_mix(h, static_cast<std::uint64_t>(c.l));
         for (int k = 0; k < 3; ++k) {
             h = engine::hash_mix(h, engine::double_bits(s.O[static_cast<std::size_t>(k)]));
         }
-        const std::size_t nprim = s.alpha.size();
         const std::size_t nln = s.max_ln_coeff.size();
         h = engine::hash_mix(h, nprim);
         for (std::size_t p = 0; p < nprim; ++p) {
@@ -313,11 +326,33 @@ struct UidPairScrCache {
 
 }  // namespace
 
+struct CachedEngineShellSet {
+    bool base_built = false;
+    bool deriv1_built = false;
+    bool deriv2_built = false;
+    engine::md_eri::Shell base;
+    engine::md_eri::Shell up;
+    engine::md_eri::Shell dn;
+    engine::md_eri::Shell up_up;
+    engine::md_eri::Shell up_dn;
+    engine::md_eri::Shell dn_up;
+    engine::md_eri::Shell dn_dn;
+};
+
 struct EngineThreadCache::Impl {
     ShellUidRegistry uid_reg;
     UidPairScrCache uid_scr_cache;
     OriginalPairScrCache scr_cache;
     ShellPair conservative_pair;
+    std::deque<CachedEngineShellSet> cached_shells;
+    std::array<engine::md_eri::Shell, 4> unit_shells;
+
+    Impl()
+    {
+        for (auto& u : unit_shells) {
+            make_unit_shell({0.0, 0.0, 0.0}, u);
+        }
+    }
 };
 
 void to_engine_shell(const Shell& s, engine::md_eri::Shell& out)
@@ -386,9 +421,12 @@ void EngineThreadCache::maybe_reset_uid_caches() noexcept
     if (!impl_->uid_reg.needs_reset()) [[likely]] return;
     impl_->uid_reg.clear();
     impl_->uid_scr_cache.clear();
+    impl_->cached_shells.clear();
     for (auto& sh : shells) {
         sh.uid = 0;
         sh.uid_shift_depth = 0;
+        sh.shifted_up = nullptr;
+        sh.shifted_dn = nullptr;
     }
     engine::clear_thread_pair_caches();
 }
@@ -396,6 +434,73 @@ void EngineThreadCache::maybe_reset_uid_caches() noexcept
 std::uint32_t EngineThreadCache::get_or_assign_uid(const Shell& s)
 {
     return impl_->uid_reg.get_or_assign(s);
+}
+
+const engine::md_eri::Shell& EngineThreadCache::get_engine_shell(
+    const Shell& s, std::uint32_t uid, int deriv_order, std::size_t fallback_slot)
+{
+    if (uid == 0) [[unlikely]] {
+        auto& dst = shells[fallback_slot];
+        to_engine_shell(s, dst);
+        dst.uid = 0;
+        dst.uid_shift_depth = 0;
+        return dst;
+    }
+    if (impl_->cached_shells.size() < uid) {
+        impl_->cached_shells.resize(uid);
+    }
+    CachedEngineShellSet& cs = impl_->cached_shells[uid - 1];
+    if (!cs.base_built) [[unlikely]] {
+        to_engine_shell(s, cs.base);
+        cs.base.uid = uid;
+        cs.base.uid_shift_depth = 0;
+        cs.base_built = true;
+    }
+    if (deriv_order >= 1 && !cs.deriv1_built) [[unlikely]] {
+        if (cs.base.l + 1 <= engine::kGeneralMaxL) {
+            engine::make_derivative_shifted_shell(
+                cs.base, 1, cs.base.l + 1, cs.up, /*update_uid=*/true);
+            cs.base.shifted_up = &cs.up;
+        }
+        if (cs.base.l > 0) {
+            engine::make_derivative_shifted_shell(
+                cs.base, 1, cs.base.l - 1, cs.dn, /*update_uid=*/true);
+            cs.base.shifted_dn = &cs.dn;
+        }
+        cs.deriv1_built = true;
+    }
+    if (deriv_order >= 2 && !cs.deriv2_built) [[unlikely]] {
+        if (cs.base.shifted_up != nullptr) {
+            if (cs.up.l + 1 <= engine::kGeneralMaxL) {
+                engine::make_derivative_shifted_shell(
+                    cs.up, 1, cs.up.l + 1, cs.up_up, /*update_uid=*/true);
+                cs.up.shifted_up = &cs.up_up;
+            }
+            engine::make_derivative_shifted_shell(
+                cs.up, 1, cs.up.l - 1, cs.up_dn, /*update_uid=*/true);
+            cs.up.shifted_dn = &cs.up_dn;
+        }
+        if (cs.base.shifted_dn != nullptr) {
+            engine::make_derivative_shifted_shell(
+                cs.dn, 1, cs.dn.l + 1, cs.dn_up, /*update_uid=*/true);
+            cs.dn.shifted_up = &cs.dn_up;
+            if (cs.dn.l > 0) {
+                engine::make_derivative_shifted_shell(
+                    cs.dn, 1, cs.dn.l - 1, cs.dn_dn, /*update_uid=*/true);
+                cs.dn.shifted_dn = &cs.dn_dn;
+            }
+        }
+        cs.deriv2_built = true;
+    }
+    return cs.base;
+}
+
+const engine::md_eri::Shell& EngineThreadCache::get_unit_shell(
+    const std::array<double, 3>& center, std::size_t slot) noexcept
+{
+    auto& u = impl_->unit_shells[slot];
+    u.center = center;
+    return u;
 }
 
 double EngineThreadCache::estimate_pair_screening(
@@ -413,6 +518,23 @@ double EngineThreadCache::estimate_pair_screening(
     const std::size_t n1 = s1.alpha.size();
     const std::size_t n2 = s2.alpha.size();
     if (n1 == 0 || n2 == 0) return best;
+
+    if (is_unit_2) {
+        if (s1.max_ln_coeff.empty()) return 0.0;
+        double max1 = s1.max_ln_coeff[0];
+        for (std::size_t p1 = 1; p1 < s1.max_ln_coeff.size(); ++p1) {
+            max1 = std::max(max1, s1.max_ln_coeff[p1]);
+        }
+        return max1;
+    }
+    if (is_unit_1) {
+        if (s2.max_ln_coeff.empty()) return 0.0;
+        double max2 = s2.max_ln_coeff[0];
+        for (std::size_t p2 = 1; p2 < s2.max_ln_coeff.size(); ++p2) {
+            max2 = std::max(max2, s2.max_ln_coeff[p2]);
+        }
+        return max2;
+    }
 
     const double AB2 = sq_dist(s1.O, s2.O);
     if (n1 == 1 && n2 == 1) {

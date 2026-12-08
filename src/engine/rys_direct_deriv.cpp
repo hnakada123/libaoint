@@ -34,8 +34,9 @@ using detail::DirectRysPreparedPair;
 using detail::build_direct_rys_axis_simd_seeded;
 using detail::cart_component;
 using detail::direct_rys_scratch;
-using detail::fill_rys_rsh_root_batches;
-using detail::fill_rys_rsh_roots;
+using detail::fill_rys_config_root_batches;
+using detail::fill_rys_config_roots;
+using detail::rys_config_total_roots;
 using detail::hadd4_vec4_add;
 using detail::prepare_direct_frame_global;
 using detail::prepare_direct_pairs_in_frame;
@@ -54,6 +55,7 @@ struct RysDerivBaseTables {
     static constexpr int kMax1D = kRysDim * kRysDim * kRysDim * kRysDim;
     static constexpr int kMaxPairCart = ncart(rys::L_MAX) * ncart(rys::L_MAX);
 
+    std::uint32_t cached_key = 0xFFFFFFFFu;
     int na = 0, nb = 0, nc = 0, nd = 0;
     int nAB = 0, nCD = 0;
     int nAB_1d = 0, nCD_1d = 0;
@@ -90,11 +92,29 @@ inline bool is_global_xl_axis_identity(int l, ShellAxisMode m) noexcept
            (l == 1 && m == ShellAxisMode::uniform_cartesian);
 }
 
+template <class T>
+LIBAOINT_ALWAYS_INLINE void ensure_vec_size(std::vector<T>& v, std::size_t n)
+{
+    if (v.size() < n) v.resize(n);
+}
+
 void build_rys_deriv_base_tables(
     const std::array<int, 4>& l_arr,
     const std::array<int, 4>& l_ext,
     RysDerivBaseTables& tbl)
 {
+    const std::uint32_t key =
+        static_cast<std::uint32_t>(l_arr[0] & 0xF) |
+        (static_cast<std::uint32_t>(l_arr[1] & 0xF) << 4) |
+        (static_cast<std::uint32_t>(l_arr[2] & 0xF) << 8) |
+        (static_cast<std::uint32_t>(l_arr[3] & 0xF) << 12) |
+        (static_cast<std::uint32_t>(l_ext[0] & 0xF) << 16) |
+        (static_cast<std::uint32_t>(l_ext[1] & 0xF) << 20) |
+        (static_cast<std::uint32_t>(l_ext[2] & 0xF) << 24) |
+        (static_cast<std::uint32_t>(l_ext[3] & 0xF) << 28);
+    if (tbl.cached_key == key) [[likely]] return;
+    tbl.cached_key = key;
+
     const int la = l_arr[0], lb = l_arr[1], lc = l_arr[2], ld = l_arr[3];
     const int la_e = l_ext[0], lb_e = l_ext[1], lc_e = l_ext[2], ld_e = l_ext[3];
     const int mmax_e = la_e + lb_e, nmax_e = lc_e + ld_e;
@@ -327,7 +347,7 @@ void transform_full_cart_blocks_to_ptrs(
     std::vector<double>& batch_out)
 {
     if (nblocks > 1 && out_size <= 256u) {
-        batch_out.resize(static_cast<std::size_t>(nblocks) * out_size);
+        ensure_vec_size(batch_out, static_cast<std::size_t>(nblocks) * out_size);
         apply_global_xl_transform_batch_to_modes(
             l_arr, axis_modes, nblocks, prescale, cart_acc, batch_out.data());
         for (int blk = 0; blk < nblocks; ++blk) {
@@ -395,9 +415,13 @@ bool compute_rys_quartet_deriv1_direct_ordered(
 
     const auto out_dims = quartet_output_dims(shells, config.axis_modes);
     const std::size_t out_size = dims_size(out_dims);
-    const bool has_full = (config.full_scale != 0.0);
-    const bool has_lr = (config.erf_scale != 0.0 && config.omega > 0.0);
-    if (bra_pairs.empty() || ket_pairs.empty() || (!has_full && !has_lr)) {
+    const int nroots = (lsum + 1) / 2 + 1;
+    const bool invalid_unit_pair =
+        (is_unit_shell(*shells[0]) && is_unit_shell(*shells[1])) ||
+        (is_unit_shell(*shells[2]) && is_unit_shell(*shells[3]));
+    const int total_roots = rys_config_total_roots(config, nroots, invalid_unit_pair);
+    if (total_roots < 0) return false;
+    if (bra_pairs.empty() || ket_pairs.empty() || total_roots == 0) {
         for (int b = 0; b < nblocks; ++b) {
             std::fill(block_out_ptrs[b], block_out_ptrs[b] + out_size, 0.0);
         }
@@ -415,20 +439,16 @@ bool compute_rys_quartet_deriv1_direct_ordered(
         shells[0]->center.data(), shells[1]->center.data(),
         shells[2]->center.data(), shells[3]->center.data());
     auto& scr = direct_rys_scratch();
-    prepare_direct_pairs_in_frame(
-        frame, bra_pairs.data(), static_cast<int>(bra_pairs.size()), frame.bra_second, scr.bra);
-    prepare_direct_pairs_in_frame(
-        frame, ket_pairs.data(), static_cast<int>(ket_pairs.size()), frame.ket_second, scr.ket);
+    const int n_bra = static_cast<int>(bra_pairs.size());
+    const int n_ket = static_cast<int>(ket_pairs.size());
+    prepare_direct_pairs_in_frame(frame, bra_pairs.data(), n_bra, frame.bra_second, scr.bra);
+    prepare_direct_pairs_in_frame(frame, ket_pairs.data(), n_ket, frame.ket_second, scr.ket);
 
-    scr.axis_x.resize(tbl.ext_axis_size);
-    scr.axis_y.resize(tbl.ext_axis_size);
-    scr.axis_z.resize(tbl.ext_axis_size);
+    ensure_vec_size(scr.axis_x, tbl.ext_axis_size);
+    ensure_vec_size(scr.axis_y, tbl.ext_axis_size);
+    ensure_vec_size(scr.axis_z, tbl.ext_axis_size);
 
-    const int nroots = (lsum + 1) / 2 + 1;
-    const int total_roots = (has_full ? nroots : 0) + (has_lr ? nroots : 0);
     const int root_batches = (total_roots + 3) / 4;
-    const int n_bra = static_cast<int>(scr.bra.size());
-    const int n_ket = static_cast<int>(scr.ket.size());
     const int n_ket_vec4 = n_ket / 4;
     const int n_ket_rem = n_ket % 4;
     const int n_groups = n_bra * (n_ket_vec4 + n_ket_rem);
@@ -445,7 +465,7 @@ bool compute_rys_quartet_deriv1_direct_ordered(
         (static_cast<std::size_t>(total_all_batches) * bytes_per_batch <= kMaxPreSliceBytes);
     const int nb_cap = single_pass ? total_all_batches : max_group_batches;
 
-    dscr.slice_buf.resize(static_cast<std::size_t>(3 * n_kinds * nb_cap) * n1d);
+    ensure_vec_size(dscr.slice_buf, static_cast<std::size_t>(3 * n_kinds * nb_cap) * n1d);
     auto slice_ptr = [&](int ax, int kind, int b) noexcept -> Simd* {
         return dscr.slice_buf.data() +
                static_cast<std::size_t>((ax * n_kinds + kind) * nb_cap + b) * n1d;
@@ -570,9 +590,9 @@ bool compute_rys_quartet_deriv1_direct_ordered(
             const double base_pref = kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
             const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
 
-            fill_rys_rsh_roots(
+            fill_rys_config_roots(
                 nroots, T, rho, base_pref,
-                has_full, config.full_scale, has_lr, config.erf_scale, omega2,
+                config, omega2,
                 t2_lane[lane], prefW_lane[lane]);
 
             ex41h_lane[lane] = 0.5 * ex41;
@@ -648,9 +668,9 @@ bool compute_rys_quartet_deriv1_direct_ordered(
 
         alignas(64) double all_t2[2 * rys::N_RYS_MAX + 4];
         alignas(64) double all_prefW[2 * rys::N_RYS_MAX + 4];
-        const int nbatches = fill_rys_rsh_root_batches(
+        const int nbatches = fill_rys_config_root_batches(
             nroots, T, rho, base_pref,
-            has_full, config.full_scale, has_lr, config.erf_scale, omega2,
+            config, omega2,
             all_t2, all_prefW);
 
         const Simd v_ex41h(0.5 * ex41);
@@ -735,7 +755,7 @@ bool compute_rys_quartet_deriv1_direct_ordered(
 
         const std::size_t total_cart = static_cast<std::size_t>(nblocks) * n_cart;
         if (ket_id || total_cart <= kL2CartTileDoubles) {
-            dscr.cart_acc.resize(total_cart);
+            ensure_vec_size(dscr.cart_acc, total_cart);
             for (int ab = 0; ab < nAB; ++ab) {
                 const std::size_t row_off = static_cast<std::size_t>(ab) * nCD;
                 for (int blk = 0; blk < nblocks; ++blk) {
@@ -757,10 +777,10 @@ bool compute_rys_quartet_deriv1_direct_ordered(
         const int ab_tile = std::clamp(
             static_cast<int>(kL2CartTileDoubles / (static_cast<std::size_t>(nblocks) * nCD)),
             8, nAB);
-        dscr.tile_cd.resize(static_cast<std::size_t>(nblocks) * ab_tile * nCD);
-        dscr.tile_ket_out.resize(static_cast<std::size_t>(nblocks) * ab_tile * out_CD);
+        ensure_vec_size(dscr.tile_cd, static_cast<std::size_t>(nblocks) * ab_tile * nCD);
+        ensure_vec_size(dscr.tile_ket_out, static_cast<std::size_t>(nblocks) * ab_tile * out_CD);
         if (!bra_id) {
-            dscr.half_acc.resize(static_cast<std::size_t>(nblocks) * nAB * out_CD);
+            ensure_vec_size(dscr.half_acc, static_cast<std::size_t>(nblocks) * nAB * out_CD);
         }
         const double ket_scale = bra_id ? config.prescale : 1.0;
 
@@ -814,7 +834,7 @@ bool compute_rys_quartet_deriv1_direct_ordered(
     }
 
     // Multi-group fallback when all-group pre-slicing exceeds 512 KiB budget.
-    dscr.cart_acc.resize(static_cast<std::size_t>(nblocks) * n_cart);
+    ensure_vec_size(dscr.cart_acc, static_cast<std::size_t>(nblocks) * n_cart);
     bool first_group = true;
     double* dst_ptrs[12]{};
 
@@ -952,9 +972,13 @@ bool compute_rys_quartet_deriv2_direct_ordered(
 
     const auto out_dims = quartet_output_dims(shells, config.axis_modes);
     const std::size_t out_size = dims_size(out_dims);
-    const bool has_full = (config.full_scale != 0.0);
-    const bool has_lr = (config.erf_scale != 0.0 && config.omega > 0.0);
-    if (bra_pairs.empty() || ket_pairs.empty() || (!has_full && !has_lr)) {
+    const int nroots = (lsum + 2) / 2 + 1;
+    const bool invalid_unit_pair =
+        (is_unit_shell(*shells[0]) && is_unit_shell(*shells[1])) ||
+        (is_unit_shell(*shells[2]) && is_unit_shell(*shells[3]));
+    const int total_roots = rys_config_total_roots(config, nroots, invalid_unit_pair);
+    if (total_roots < 0) return false;
+    if (bra_pairs.empty() || ket_pairs.empty() || total_roots == 0) {
         for (int b = 0; b < nblocks; ++b) {
             std::fill(block_out_ptrs[b], block_out_ptrs[b] + out_size, 0.0);
         }
@@ -972,20 +996,16 @@ bool compute_rys_quartet_deriv2_direct_ordered(
         shells[0]->center.data(), shells[1]->center.data(),
         shells[2]->center.data(), shells[3]->center.data());
     auto& scr = direct_rys_scratch();
-    prepare_direct_pairs_in_frame(
-        frame, bra_pairs.data(), static_cast<int>(bra_pairs.size()), frame.bra_second, scr.bra);
-    prepare_direct_pairs_in_frame(
-        frame, ket_pairs.data(), static_cast<int>(ket_pairs.size()), frame.ket_second, scr.ket);
+    const int n_bra = static_cast<int>(bra_pairs.size());
+    const int n_ket = static_cast<int>(ket_pairs.size());
+    prepare_direct_pairs_in_frame(frame, bra_pairs.data(), n_bra, frame.bra_second, scr.bra);
+    prepare_direct_pairs_in_frame(frame, ket_pairs.data(), n_ket, frame.ket_second, scr.ket);
 
-    scr.axis_x.resize(tbl.ext_axis_size);
-    scr.axis_y.resize(tbl.ext_axis_size);
-    scr.axis_z.resize(tbl.ext_axis_size);
+    ensure_vec_size(scr.axis_x, tbl.ext_axis_size);
+    ensure_vec_size(scr.axis_y, tbl.ext_axis_size);
+    ensure_vec_size(scr.axis_z, tbl.ext_axis_size);
 
-    const int nroots = (lsum + 2) / 2 + 1;
-    const int total_roots = (has_full ? nroots : 0) + (has_lr ? nroots : 0);
     const int root_batches = (total_roots + 3) / 4;
-    const int n_bra = static_cast<int>(scr.bra.size());
-    const int n_ket = static_cast<int>(scr.ket.size());
     const int n_ket_vec4 = n_ket / 4;
     const int n_ket_rem = n_ket % 4;
     const int n_groups = n_bra * (n_ket_vec4 + n_ket_rem);
@@ -1001,7 +1021,7 @@ bool compute_rys_quartet_deriv2_direct_ordered(
         (static_cast<std::size_t>(total_all_batches) * bytes_per_batch <= kMaxPreSliceBytes);
     const int nb_cap = single_pass ? total_all_batches : max_group_batches;
 
-    dscr.slice_buf.resize(static_cast<std::size_t>(3 * n_kinds * nb_cap) * n1d);
+    ensure_vec_size(dscr.slice_buf, static_cast<std::size_t>(3 * n_kinds * nb_cap) * n1d);
     auto slice_ptr = [&](int ax, int kind, int b) noexcept -> Simd* {
         return dscr.slice_buf.data() +
                static_cast<std::size_t>((ax * n_kinds + kind) * nb_cap + b) * n1d;
@@ -1217,9 +1237,9 @@ bool compute_rys_quartet_deriv2_direct_ordered(
             const double base_pref = kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
             const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
 
-            fill_rys_rsh_roots(
+            fill_rys_config_roots(
                 nroots, T, rho, base_pref,
-                has_full, config.full_scale, has_lr, config.erf_scale, omega2,
+                config, omega2,
                 t2_lane[lane], prefW_lane[lane]);
 
             ex41h_lane[lane] = 0.5 * ex41;
@@ -1295,9 +1315,9 @@ bool compute_rys_quartet_deriv2_direct_ordered(
 
         alignas(64) double all_t2[2 * rys::N_RYS_MAX + 4];
         alignas(64) double all_prefW[2 * rys::N_RYS_MAX + 4];
-        const int nbatches = fill_rys_rsh_root_batches(
+        const int nbatches = fill_rys_config_root_batches(
             nroots, T, rho, base_pref,
-            has_full, config.full_scale, has_lr, config.erf_scale, omega2,
+            config, omega2,
             all_t2, all_prefW);
 
         const Simd v_ex41h(0.5 * ex41);
@@ -1382,7 +1402,7 @@ bool compute_rys_quartet_deriv2_direct_ordered(
 
         const std::size_t total_cart = static_cast<std::size_t>(nblocks) * n_cart;
         if (ket_id || total_cart <= kL2CartTileDoubles) {
-            dscr.cart_acc.resize(total_cart);
+            ensure_vec_size(dscr.cart_acc, total_cart);
             for (int ab = 0; ab < nAB; ++ab) {
                 const std::size_t row_off = static_cast<std::size_t>(ab) * nCD;
                 for (int blk = 0; blk < nblocks; ++blk) {
@@ -1404,10 +1424,10 @@ bool compute_rys_quartet_deriv2_direct_ordered(
         const int ab_tile = std::clamp(
             static_cast<int>(kL2CartTileDoubles / (static_cast<std::size_t>(nblocks) * nCD)),
             8, nAB);
-        dscr.tile_cd.resize(static_cast<std::size_t>(nblocks) * ab_tile * nCD);
-        dscr.tile_ket_out.resize(static_cast<std::size_t>(nblocks) * ab_tile * out_CD);
+        ensure_vec_size(dscr.tile_cd, static_cast<std::size_t>(nblocks) * ab_tile * nCD);
+        ensure_vec_size(dscr.tile_ket_out, static_cast<std::size_t>(nblocks) * ab_tile * out_CD);
         if (!bra_id) {
-            dscr.half_acc.resize(static_cast<std::size_t>(nblocks) * nAB * out_CD);
+            ensure_vec_size(dscr.half_acc, static_cast<std::size_t>(nblocks) * nAB * out_CD);
         }
         const double ket_scale = bra_id ? config.prescale : 1.0;
 
@@ -1461,7 +1481,7 @@ bool compute_rys_quartet_deriv2_direct_ordered(
     }
 
     // Multi-group fallback when all-group pre-slicing exceeds 512 KiB budget.
-    dscr.cart_acc.resize(static_cast<std::size_t>(nblocks) * n_cart);
+    ensure_vec_size(dscr.cart_acc, static_cast<std::size_t>(nblocks) * n_cart);
     bool first_group = true;
     double* dst_ptrs[78]{};
 
@@ -1540,21 +1560,40 @@ bool compute_rys_quartet_deriv1_direct(
     }
     const bool swap_ab = should_swap_deriv_pair(*shells[0], l_ext[0], *shells[1], l_ext[1]);
     const bool swap_cd = should_swap_deriv_pair(*shells[2], l_ext[2], *shells[3], l_ext[3]);
-    const std::array<int, 4> pos{
+    std::array<int, 4> pos{
         swap_ab ? 1 : 0, swap_ab ? 0 : 1, swap_cd ? 3 : 2, swap_cd ? 2 : 3};
 
-    const std::array<const md_eri::Shell*, 4> ord_shells{
+    std::array<const md_eri::Shell*, 4> ord_shells{
         shells[static_cast<std::size_t>(pos[0])],
         shells[static_cast<std::size_t>(pos[1])],
         shells[static_cast<std::size_t>(pos[2])],
         shells[static_cast<std::size_t>(pos[3])],
     };
     rys_pool_cache().begin();
-    const auto bra_pairs = rys_pool(*ord_shells[0], *ord_shells[1], config.precision);
-    const auto ket_pairs = rys_pool(*ord_shells[2], *ord_shells[3], config.precision);
-    if (bra_pairs.size() * ket_pairs.size() > k4_limit) return false;
+    auto bra_pairs = rys_pool(*ord_shells[0], *ord_shells[1], config.precision);
+    auto ket_pairs = rys_pool(*ord_shells[2], *ord_shells[3], config.precision);
+    const std::size_t nb_p = bra_pairs.size();
+    const std::size_t nk_p = ket_pairs.size();
+    if (nb_p * nk_p > k4_limit) return false;
 
-    if (!swap_ab && !swap_cd) {
+    const bool already_perm = swap_ab || swap_cd;
+    const bool swap_bk =
+        (nb_p > 0 && nk_p > 0) &&
+        (already_perm
+             ? ((nb_p / 4 > nk_p / 4) ||
+                (nb_p == nk_p &&
+                 ncart(ord_shells[0]->l) * ncart(ord_shells[1]->l) >
+                     ncart(ord_shells[2]->l) * ncart(ord_shells[3]->l)))
+             : ((nk_p < 4 && nb_p >= 4) || (nb_p / 4 >= nk_p / 4 + 2)));
+    if (swap_bk) {
+        std::swap(pos[0], pos[2]);
+        std::swap(pos[1], pos[3]);
+        std::swap(ord_shells[0], ord_shells[2]);
+        std::swap(ord_shells[1], ord_shells[3]);
+        std::swap(bra_pairs, ket_pairs);
+    }
+
+    if (!already_perm && !swap_bk) {
         return compute_rys_quartet_deriv1_direct_ordered(
             config, shells, eval_mask, bra_pairs, ket_pairs, out);
     }
@@ -1572,7 +1611,7 @@ bool compute_rys_quartet_deriv1_direct(
     const std::size_t out_size = dims_size(out_dims);
 
     auto& ord_buf = rys_deriv_scratch().ord_buf;
-    ord_buf.resize(12 * out_size);
+    ensure_vec_size(ord_buf, 12 * out_size);
     std::array<double*, 12> ord_out{};
     for (int k = 0; k < 4; ++k) {
         if ((ord_mask & (1u << k)) == 0) continue;
@@ -1617,21 +1656,40 @@ bool compute_rys_quartet_deriv2_direct(
     }
     const bool swap_ab = should_swap_deriv_pair(*shells[0], l_ext[0], *shells[1], l_ext[1]);
     const bool swap_cd = should_swap_deriv_pair(*shells[2], l_ext[2], *shells[3], l_ext[3]);
-    const std::array<int, 4> pos{
+    std::array<int, 4> pos{
         swap_ab ? 1 : 0, swap_ab ? 0 : 1, swap_cd ? 3 : 2, swap_cd ? 2 : 3};
 
-    const std::array<const md_eri::Shell*, 4> ord_shells{
+    std::array<const md_eri::Shell*, 4> ord_shells{
         shells[static_cast<std::size_t>(pos[0])],
         shells[static_cast<std::size_t>(pos[1])],
         shells[static_cast<std::size_t>(pos[2])],
         shells[static_cast<std::size_t>(pos[3])],
     };
     rys_pool_cache().begin();
-    const auto bra_pairs = rys_pool(*ord_shells[0], *ord_shells[1], config.precision);
-    const auto ket_pairs = rys_pool(*ord_shells[2], *ord_shells[3], config.precision);
-    if (bra_pairs.size() * ket_pairs.size() > k4_limit) return false;
+    auto bra_pairs = rys_pool(*ord_shells[0], *ord_shells[1], config.precision);
+    auto ket_pairs = rys_pool(*ord_shells[2], *ord_shells[3], config.precision);
+    const std::size_t nb_p = bra_pairs.size();
+    const std::size_t nk_p = ket_pairs.size();
+    if (nb_p * nk_p > k4_limit) return false;
 
-    if (!swap_ab && !swap_cd) {
+    const bool already_perm = swap_ab || swap_cd;
+    const bool swap_bk =
+        (nb_p > 0 && nk_p > 0) &&
+        (already_perm
+             ? ((nb_p / 4 > nk_p / 4) ||
+                (nb_p == nk_p &&
+                 ncart(ord_shells[0]->l) * ncart(ord_shells[1]->l) >
+                     ncart(ord_shells[2]->l) * ncart(ord_shells[3]->l)))
+             : ((nk_p < 4 && nb_p >= 4) || (nb_p / 4 >= nk_p / 4 + 2)));
+    if (swap_bk) {
+        std::swap(pos[0], pos[2]);
+        std::swap(pos[1], pos[3]);
+        std::swap(ord_shells[0], ord_shells[2]);
+        std::swap(ord_shells[1], ord_shells[3]);
+        std::swap(bra_pairs, ket_pairs);
+    }
+
+    if (!already_perm && !swap_bk) {
         return compute_rys_quartet_deriv2_direct_ordered(
             config, shells, eval_mask, bra_pairs, ket_pairs, out);
     }
@@ -1657,7 +1715,7 @@ bool compute_rys_quartet_deriv2_direct(
     MapPair maps[78]{};
     int nmaps = 0;
     auto& ord_buf = rys_deriv_scratch().ord_buf;
-    ord_buf.resize(78 * out_size);
+    ensure_vec_size(ord_buf, 78 * out_size);
     std::array<double*, 144> ord_out{};
 
     for (int X = 0; X < 4; ++X) {

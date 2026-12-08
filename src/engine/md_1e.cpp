@@ -7,11 +7,13 @@
 // need at most F_12.
 #include "boys_eval.hpp"
 #include "math_tables.hpp"
+#include "simd512.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace libaoint::engine::md_1e {
@@ -183,11 +185,35 @@ void compute_e_coefficients(
 // which is all that the overlap and kinetic-energy integrals need.
 using Overlap1D = double[kMaxAngularMomentum + 1][kMaxJ + 1];
 
-template <class Val, std::size_t NCols>
-inline void compute_overlap_1d_t(
+struct CartTriple1e {
+    unsigned char lx, ly, lz;
+};
+
+struct CartShellTable1e {
+    CartTriple1e comps[kMaxAngularMomentum + 1][(kMaxAngularMomentum + 1) * (kMaxAngularMomentum + 2) / 2];
+};
+
+constexpr CartShellTable1e kCartComps1e = [] {
+    CartShellTable1e t{};
+    for (int l = 0; l <= kMaxAngularMomentum; ++l) {
+        int idx = 0;
+        for (int lx = l; lx >= 0; --lx) {
+            for (int ly = l - lx; ly >= 0; --ly) {
+                t.comps[l][idx++] = {
+                    static_cast<unsigned char>(lx),
+                    static_cast<unsigned char>(ly),
+                    static_cast<unsigned char>(l - lx - ly)};
+            }
+        }
+    }
+    return t;
+}();
+
+template <class Val, std::size_t NRows, std::size_t NCols>
+inline void compute_overlap_1d_dim_t(
     int imax, int jmax, Val sigma,
     Val XPA, Val XPB,
-    Val (&s)[kMaxAngularMomentum + 1][NCols]) noexcept
+    Val (&s)[NRows][NCols]) noexcept
 {
     s[0][0] = Val(1.0);
     for (int i = 0; i < imax; ++i) {
@@ -203,6 +229,15 @@ inline void compute_overlap_1d_t(
             s[i][j + 1] = value;
         }
     }
+}
+
+template <class Val, std::size_t NCols>
+inline void compute_overlap_1d_t(
+    int imax, int jmax, Val sigma,
+    Val XPA, Val XPB,
+    Val (&s)[kMaxAngularMomentum + 1][NCols]) noexcept
+{
+    compute_overlap_1d_dim_t<Val, kMaxAngularMomentum + 1, NCols>(imax, jmax, sigma, XPA, XPB, s);
 }
 
 template <std::size_t NCols>
@@ -231,10 +266,13 @@ struct Scratch {
     std::array<std::array<double, kMaxESize>, 3> de2;
     std::array<Simd, kMaxHermite> r_a;
     std::array<Simd, kMaxHermite> r_b;
+    std::array<Vec8d, kMaxHermite> r8_a;
+    std::array<Vec8d, kMaxHermite> r8_b;
     std::array<Simd, kMaxHermite> r_sum;
     std::array<std::array<Simd, kMaxT1Size>, 5> t1_simd;
     std::array<std::array<double, kMaxT1Size>, 3> t1_scalar;
     std::array<std::array<Simd, kMaxPairCartSize>, 6> pair_acc_simd;
+    std::array<std::array<Vec8d, kMaxPairCartSize>, 6> pair_acc_simd8;
 };
 
 Scratch& scratch()
@@ -277,7 +315,8 @@ void for_each_primitive_pair(const Shell& a, const Shell& b, Body&& body)
             const double beta = b.primitives[ipb].exponent;
             const double zeta = alpha + beta;
             const double inv_zeta = 1.0 / zeta;
-            const double exp_ab = (ab2 == 0.0) ? 1.0 : std::exp(-alpha * beta * inv_zeta * ab2);
+            const double exp_ab =
+                (ab2 == 0.0) ? 1.0 : detail_simd512::simd_exp_scalar(-alpha * beta * inv_zeta * ab2);
             const double scale = exp_ab * ca * cb;
             if (scale == 0.0) continue;
 
@@ -594,6 +633,175 @@ const Simd* compute_r_integrals(
     return cur;
 }
 
+// 8-lane Vec8d (AVX-512 / dual-AVX2) Hermite Coulomb integrals R^0_tuv for 8
+// full point/Gaussian charges or grid points at once (`nvalid == 8`).
+const Vec8d* compute_r_integrals8(
+    int L, double zeta,
+    const std::array<double, 3>& P,
+    const PointCharge* charges,
+    const Attenuation& v,
+    Scratch& scr)
+{
+    const HermiteTables& H = hermite_tables();
+    const bool has_global_erf = (v.erf != 0.0 && v.omega != 0.0);
+    const double inv_omega2 = has_global_erf ? (1.0 / (v.omega * v.omega)) : 0.0;
+    const double theta2 = has_global_erf ? 1.0 / (1.0 + zeta * inv_omega2) : 0.0;
+    const bool with_erf = has_global_erf && (theta2 > 0.0);
+    const bool with_full = v.full != 0.0;
+
+    bool any_gauss = false;
+    for (int lane = 0; lane < 8; ++lane) {
+        if (charges[lane].zeta > 0.0 && std::isfinite(charges[lane].zeta)) {
+            any_gauss = true;
+            break;
+        }
+    }
+
+    alignas(64) double pc[3][8];
+    alignas(64) double T_arr[8];
+    alignas(64) double mq_arr[8];
+    alignas(64) double tf2_arr[8];
+    alignas(64) double stf_arr[8];
+    alignas(64) double te2_arr[8];
+    alignas(64) double ste_arr[8];
+    bool simd_boys_ok = true;
+    for (int lane = 0; lane < 8; ++lane) {
+        const PointCharge& c = charges[lane];
+        const double x = P[0] - c.center[0];
+        const double y = P[1] - c.center[1];
+        const double z = P[2] - c.center[2];
+        pc[0][lane] = x;
+        pc[1][lane] = y;
+        pc[2][lane] = z;
+        const double T = zeta * (x * x + y * y + z * z);
+        T_arr[lane] = T;
+        mq_arr[lane] = -c.charge;
+
+        if (!any_gauss) {
+            if (with_full && T >= kBoysTMax && T < kBoysExactMidRangeTMax) simd_boys_ok = false;
+            if (with_erf) {
+                const double Te = theta2 * T;
+                if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) simd_boys_ok = false;
+            }
+        } else {
+            const bool is_g = (c.zeta > 0.0 && std::isfinite(c.zeta));
+            const double inv_zc = is_g ? (1.0 / c.zeta) : 0.0;
+            const double tf2 = is_g ? 1.0 / (1.0 + zeta * inv_zc) : 1.0;
+            const double te2 = with_erf ? 1.0 / (1.0 + zeta * (inv_zc + inv_omega2)) : 0.0;
+            tf2_arr[lane] = tf2;
+            stf_arr[lane] = is_g ? std::sqrt(tf2) : 1.0;
+            te2_arr[lane] = te2;
+            ste_arr[lane] = with_erf ? std::sqrt(te2) : 0.0;
+            if (with_full) {
+                const double Tf = tf2 * T;
+                if (Tf >= kBoysTMax && Tf < kBoysExactMidRangeTMax) simd_boys_ok = false;
+            }
+            if (with_erf) {
+                const double Te = te2 * T;
+                if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) simd_boys_ok = false;
+            }
+        }
+    }
+
+    const Vec8d pcv[3] = {Vec8d::load(pc[0]), Vec8d::load(pc[1]), Vec8d::load(pc[2])};
+    Vec8d r000_v[kMaxLTotal + 1]{};
+
+    if (simd_boys_ok) [[likely]] {
+        const Vec8d Tv = Vec8d::load(T_arr);
+        const Vec8d mqv = Vec8d::load(mq_arr);
+        for (int m = 0; m <= L; ++m) r000_v[m] = Vec8d(0.0);
+        Vec8d Fv[kBoysMaxM + 1];
+        if (!any_gauss) {
+            if (with_full) {
+                boys_func_vec8(Tv, L, Fv);
+                Vec8d factor = mqv * Vec8d(v.full);
+                const Vec8d neg2z(-2.0 * zeta);
+                for (int m = 0; m <= L; ++m) {
+                    r000_v[m] = vec8_fmadd(factor, Fv[m], r000_v[m]);
+                    factor *= neg2z;
+                }
+            }
+            if (with_erf) {
+                boys_func_vec8(Vec8d(theta2) * Tv, L, Fv);
+                Vec8d factor = mqv * Vec8d(v.erf * std::sqrt(theta2));
+                const Vec8d neg2z(-2.0 * zeta * theta2);
+                for (int m = 0; m <= L; ++m) {
+                    r000_v[m] = vec8_fmadd(factor, Fv[m], r000_v[m]);
+                    factor *= neg2z;
+                }
+            }
+        } else {
+            if (with_full) {
+                const Vec8d tf2v = Vec8d::load(tf2_arr);
+                const Vec8d stfv = Vec8d::load(stf_arr);
+                boys_func_vec8(tf2v * Tv, L, Fv);
+                Vec8d factor = mqv * (Vec8d(v.full) * stfv);
+                const Vec8d neg2zv = Vec8d(-2.0 * zeta) * tf2v;
+                for (int m = 0; m <= L; ++m) {
+                    r000_v[m] = vec8_fmadd(factor, Fv[m], r000_v[m]);
+                    factor *= neg2zv;
+                }
+            }
+            if (with_erf) {
+                const Vec8d te2v = Vec8d::load(te2_arr);
+                const Vec8d stev = Vec8d::load(ste_arr);
+                boys_func_vec8(te2v * Tv, L, Fv);
+                Vec8d factor = mqv * (Vec8d(v.erf) * stev);
+                const Vec8d neg2zv = Vec8d(-2.0 * zeta) * te2v;
+                for (int m = 0; m <= L; ++m) {
+                    r000_v[m] = vec8_fmadd(factor, Fv[m], r000_v[m]);
+                    factor *= neg2zv;
+                }
+            }
+        }
+    } else {
+        alignas(64) double r000[kMaxLTotal + 1][8]{};
+        for (int lane = 0; lane < 8; ++lane) {
+            const double T = T_arr[lane];
+            const double minus_q = mq_arr[lane];
+            const double tf2 = any_gauss ? tf2_arr[lane] : 1.0;
+            const double stf = any_gauss ? stf_arr[lane] : 1.0;
+            const double te2 = any_gauss ? te2_arr[lane] : theta2;
+            const double ste = any_gauss ? ste_arr[lane] : (with_erf ? std::sqrt(theta2) : 0.0);
+            double boys[kMaxLTotal + 1];
+            if (with_full) {
+                boys_func_exact_scalar(tf2 * T, L, boys);
+                double factor = minus_q * v.full * stf;
+                const double neg2z = -2.0 * zeta * tf2;
+                for (int m = 0; m <= L; ++m) {
+                    r000[m][lane] += factor * boys[m];
+                    factor *= neg2z;
+                }
+            }
+            if (with_erf) {
+                boys_func_exact_scalar(te2 * T, L, boys);
+                double factor = minus_q * v.erf * ste;
+                const double neg2z = -2.0 * zeta * te2;
+                for (int m = 0; m <= L; ++m) {
+                    r000[m][lane] += factor * boys[m];
+                    factor *= neg2z;
+                }
+            }
+        }
+        for (int m = 0; m <= L; ++m) r000_v[m] = Vec8d::load(r000[m]);
+    }
+
+    Vec8d* cur = scr.r8_a.data();
+    Vec8d* nxt = scr.r8_b.data();
+    cur[0] = r000_v[L];
+    for (int m = L - 1; m >= 0; --m) {
+        nxt[0] = r000_v[m];
+        const int n = num_hermite(L - m);
+        for (int h = 1; h < n; ++h) {
+            const auto p = static_cast<std::size_t>(h);
+            nxt[h] = vec8_fmadd(pcv[H.axis[p]], cur[H.lower1[p]],
+                                Vec8d(H.coef[p]) * cur[H.lower2[p]]);
+        }
+        std::swap(cur, nxt);
+    }
+    return cur;
+}
+
 // sum_{tuv} E^{ax,bx}_t E^{ay,by}_u E^{az,bz}_v R_tuv for one pair of
 // Cartesian components; ex/ey/ez point at the t = 0 entries.
 template <class Value>
@@ -630,16 +838,18 @@ inline Value contract_hermite(
 
 namespace {
 
-template <class Val, int DerivOrder, std::size_t NColsIn>
-inline void build_1d_shell_deriv_from_table(
+struct Unused1eTable {};
+
+template <class Val, int DerivOrder, int MaxDim, std::size_t NRowsIn, std::size_t NColsIn>
+inline void build_1d_shell_deriv_from_table_dim(
     int la, int lb, int X, Val alpha_X,
-    const Val (&src)[kMaxAngularMomentum + 1][NColsIn],
-    Val (&d0)[kMaxAngularMomentum + 1][kMaxAngularMomentum + 1],
-    Val (&d1)[kMaxAngularMomentum + 1][kMaxAngularMomentum + 1],
-    Val (&d2)[kMaxAngularMomentum + 1][kMaxAngularMomentum + 1]) noexcept
+    const Val (&src)[NRowsIn][NColsIn],
+    Val (&d0)[MaxDim + 1][MaxDim + 1],
+    std::conditional_t<(DerivOrder >= 1), Val[MaxDim + 1][MaxDim + 1], Unused1eTable>& d1,
+    std::conditional_t<(DerivOrder >= 2), Val[MaxDim + 1][MaxDim + 1], Unused1eTable>& d2) noexcept
 {
     const Val two_a = Val(2.0) * alpha_X;
-    const Val four_a2 = Val(4.0) * alpha_X * alpha_X;
+    const Val four_a2 = two_a * two_a;
     for (int i = 0; i <= la; ++i) {
         for (int j = 0; j <= lb; ++j) {
             d0[i][j] = src[i][j];
@@ -671,37 +881,72 @@ inline void build_1d_shell_deriv_from_table(
     }
 }
 
-template <bool IsKinetic, int DerivOrder, class Val>
-inline void eval_ovlp_kin_batch(
+template <bool IsKinetic, int DerivOrder, int MaxDim, class Val>
+inline void eval_ovlp_kin_batch_dim(
     int la, int lb, int na, int nb, int X,
-    const std::vector<md_eri::AngularIndex>& comps_a,
-    const std::vector<md_eri::AngularIndex>& comps_b,
     Val pref, Val sigma, Val alpha_X, Val beta,
     const Val pa[3], const Val pb[3],
     Val* const dst_sets[]) noexcept
 {
+    if constexpr (!IsKinetic && DerivOrder == 0 && MaxDim <= 2) {
+        if (la <= 1 && lb <= 1) {
+            Val* __restrict__ d0 = dst_sets[0];
+            if (la == 0 && lb == 0) {
+                d0[0] += pref;
+                return;
+            }
+            if (la == 1 && lb == 0) {
+                d0[0] += pref * pa[0];
+                d0[1] += pref * pa[1];
+                d0[2] += pref * pa[2];
+                return;
+            }
+            if (la == 0 && lb == 1) {
+                d0[0] += pref * pb[0];
+                d0[1] += pref * pb[1];
+                d0[2] += pref * pb[2];
+                return;
+            }
+            // (p|p)
+            d0[0] += pref * (pa[0] * pb[0] + sigma);
+            d0[1] += pref * (pa[0] * pb[1]);
+            d0[2] += pref * (pa[0] * pb[2]);
+            d0[3] += pref * (pa[1] * pb[0]);
+            d0[4] += pref * (pa[1] * pb[1] + sigma);
+            d0[5] += pref * (pa[1] * pb[2]);
+            d0[6] += pref * (pa[2] * pb[0]);
+            d0[7] += pref * (pa[2] * pb[1]);
+            d0[8] += pref * (pa[2] * pb[2] + sigma);
+            return;
+        }
+    }
+
+    constexpr int kMaxSRow = MaxDim + DerivOrder;
+    constexpr int kMaxSCol = MaxDim + DerivOrder + (IsKinetic ? 2 : 0);
+
     const int imax = la + (X == 0 ? DerivOrder : 0);
     const int jmax_d = lb + (X == 1 ? DerivOrder : 0);
     const int jmax_s = jmax_d + (IsKinetic ? 2 : 0);
 
-    Val S0[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
-    Val S1[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
-    Val S2[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
-    Val D0[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
-    Val D1[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
-    Val D2[3][kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
+    using Table = Val[MaxDim + 1][MaxDim + 1];
+    Table S0[3];
+    std::conditional_t<(DerivOrder >= 1), Table, Unused1eTable> S1[3];
+    std::conditional_t<(DerivOrder >= 2), Table, Unused1eTable> S2[3];
+    std::conditional_t<IsKinetic, Table, Unused1eTable> D0[3];
+    std::conditional_t<(IsKinetic && DerivOrder >= 1), Table, Unused1eTable> D1[3];
+    std::conditional_t<(IsKinetic && DerivOrder >= 2), Table, Unused1eTable> D2[3];
 
     const Val two_b = Val(2.0) * beta;
-    const Val four_b2 = Val(4.0) * beta * beta;
+    const Val four_b2 = two_b * two_b;
 
     for (int ax = 0; ax < 3; ++ax) {
-        Val s[kMaxAngularMomentum + 1][kMaxJ + 1];
-        compute_overlap_1d_t(imax, jmax_s, sigma, pa[ax], pb[ax], s);
-        build_1d_shell_deriv_from_table<Val, DerivOrder>(
+        Val s[kMaxSRow + 1][kMaxSCol + 1];
+        compute_overlap_1d_dim_t(imax, jmax_s, sigma, pa[ax], pb[ax], s);
+        build_1d_shell_deriv_from_table_dim<Val, DerivOrder, MaxDim>(
             la, lb, X, alpha_X, s, S0[ax], S1[ax], S2[ax]);
 
         if constexpr (IsKinetic) {
-            Val d_raw[kMaxAngularMomentum + 1][kMaxAngularMomentum + 1];
+            Val d_raw[kMaxSRow + 1][MaxDim + DerivOrder + 1];
             for (int i = 0; i <= imax; ++i) {
                 for (int j = 0; j <= jmax_d; ++j) {
                     Val dv = four_b2 * s[i][j + 2] -
@@ -710,18 +955,21 @@ inline void eval_ovlp_kin_batch(
                     d_raw[i][j] = dv;
                 }
             }
-            build_1d_shell_deriv_from_table<Val, DerivOrder>(
+            build_1d_shell_deriv_from_table_dim<Val, DerivOrder, MaxDim>(
                 la, lb, X, alpha_X, d_raw, D0[ax], D1[ax], D2[ax]);
         }
     }
 
+    const CartTriple1e* __restrict__ comps_a = kCartComps1e.comps[la];
+    const CartTriple1e* __restrict__ comps_b = kCartComps1e.comps[lb];
+
     for (int ia = 0; ia < na; ++ia) {
-        const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+        const auto ca = comps_a[ia];
         const int ix = ca.lx, iy = ca.ly, iz = ca.lz;
         const std::size_t row_off = static_cast<std::size_t>(ia) * nb;
 
         for (int ib = 0; ib < nb; ++ib) {
-            const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+            const auto cb = comps_b[ib];
             const int jx = cb.lx, jy = cb.ly, jz = cb.lz;
             const std::size_t idx = row_off + static_cast<std::size_t>(ib);
 
@@ -772,6 +1020,210 @@ inline void eval_ovlp_kin_batch(
     }
 }
 
+template <bool IsKinetic, int DerivOrder, int MaxDim>
+void compute_ovlp_kin_impl(
+    const Shell& a, const Shell& b,
+    int na, int nb, std::size_t set, int X,
+    int npairs,
+    const double* __restrict__ alpha_raw,
+    const double* __restrict__ beta_raw,
+    const double* __restrict__ cacb_raw,
+    const double ab[3], double ab2,
+    double* (&primary_dst)[(DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6)])
+{
+    constexpr int kPrimarySets = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6);
+    constexpr double kKinScale = IsKinetic ? -0.5 : 1.0;
+
+    auto eval_scalar_one = [&](int idx) noexcept {
+        const double alpha = alpha_raw[idx];
+        const double beta = beta_raw[idx];
+        const double inv_zeta = 1.0 / (alpha + beta);
+        const double exp_ab =
+            (ab2 == 0.0) ? 1.0 : detail_simd512::simd_exp_scalar(-alpha * beta * inv_zeta * ab2);
+        const double scale = exp_ab * cacb_raw[idx];
+        if (scale == 0.0) return;
+        const double x = kPi * inv_zeta;
+        const double pref = kKinScale * x * std::sqrt(x) * scale;
+        const double sigma = 0.5 * inv_zeta;
+        const double alpha_X = (X == 0) ? alpha : beta;
+        const double wa = -beta * inv_zeta;
+        const double wb = alpha * inv_zeta;
+        const double pa[3] = {wa * ab[0], wa * ab[1], wa * ab[2]};
+        const double pb[3] = {wb * ab[0], wb * ab[1], wb * ab[2]};
+        eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, double>(
+            a.l, b.l, na, nb, X, pref, sigma, alpha_X, beta, pa, pb, primary_dst);
+    };
+
+    if (npairs == 1) {
+        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+            std::fill_n(primary_dst[b_idx], set, 0.0);
+        }
+        eval_scalar_one(0);
+        return;
+    }
+
+    // Ultra-fast closed-form (s|s) overlap d0 path without Scratch TLS lookup.
+    if constexpr (!IsKinetic && DerivOrder == 0 && MaxDim <= 2) {
+        if (a.l == 0 && b.l == 0) {
+            Vec4d acc4(0.0);
+            int p0 = 0;
+            const Vec8d v8_pi(kPi);
+            const Vec8d v8_nab2(-ab2);
+            for (; p0 + 8 <= npairs; p0 += 8) {
+                const Vec8d va = Vec8d::loadu(alpha_raw + p0);
+                const Vec8d vb = Vec8d::loadu(beta_raw + p0);
+                const Vec8d vc = Vec8d::loadu(cacb_raw + p0);
+                const Vec8d inv_z = Vec8d(1.0) / (va + vb);
+                const Vec8d scale = (ab2 == 0.0) ? vc : (vc * vec8_exp((va * vb) * inv_z * v8_nab2));
+                const Vec8d x = v8_pi * inv_z;
+                const Vec8d pref = x * vec8_sqrt(x) * scale;
+                acc4 += pref.lo() + pref.hi();
+            }
+            const Vec4d v4_pi(kPi);
+            const Vec4d v4_nab2(-ab2);
+            for (; p0 + 4 <= npairs; p0 += 4) {
+                const Vec4d va = Vec4d::loadu(alpha_raw + p0);
+                const Vec4d vb = Vec4d::loadu(beta_raw + p0);
+                const Vec4d vc = Vec4d::loadu(cacb_raw + p0);
+                const Vec4d inv_z = Vec4d(1.0) / (va + vb);
+                const Vec4d scale = (ab2 == 0.0) ? vc : (vc * vec4_exp((va * vb) * inv_z * v4_nab2));
+                const Vec4d x = v4_pi * inv_z;
+                acc4 += x * vec4_sqrt(x) * scale;
+            }
+            double sum = hsum(acc4);
+            for (; p0 < npairs; ++p0) {
+                const double alpha = alpha_raw[p0];
+                const double beta = beta_raw[p0];
+                const double inv_z = 1.0 / (alpha + beta);
+                const double exp_ab =
+                    (ab2 == 0.0) ? 1.0 : detail_simd512::simd_exp_scalar(-alpha * beta * inv_z * ab2);
+                const double x = kPi * inv_z;
+                sum += x * std::sqrt(x) * (cacb_raw[p0] * exp_ab);
+            }
+            primary_dst[0][0] = sum;
+            return;
+        }
+    }
+
+    constexpr std::size_t kStackAccCap = (MaxDim <= 2) ? 36u : 1u;
+    alignas(64) Vec4d stack_acc4[kPrimarySets][kStackAccCap];
+    alignas(64) Vec8d stack_acc8[kPrimarySets][kStackAccCap];
+    const bool use_stack = (MaxDim <= 2 && set <= kStackAccCap);
+
+    Simd* simd_dst[kPrimarySets];
+    Vec8d* simd8_dst[kPrimarySets];
+    if (use_stack) {
+        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+            simd_dst[b_idx] = stack_acc4[b_idx];
+            simd8_dst[b_idx] = stack_acc8[b_idx];
+            for (std::size_t k = 0; k < set; ++k) simd_dst[b_idx][k] = Simd(0.0);
+        }
+    } else {
+        Scratch& scr = scratch();
+        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+            simd_dst[b_idx] = scr.pair_acc_simd[static_cast<std::size_t>(b_idx)].data();
+            simd8_dst[b_idx] = scr.pair_acc_simd8[static_cast<std::size_t>(b_idx)].data();
+            for (std::size_t k = 0; k < set; ++k) simd_dst[b_idx][k] = Simd(0.0);
+        }
+    }
+
+    int p0 = 0;
+    if (npairs >= 8) {
+        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+            for (std::size_t k = 0; k < set; ++k) simd8_dst[b_idx][k] = Vec8d(0.0);
+        }
+        const Vec8d v_ab[3] = {Vec8d(ab[0]), Vec8d(ab[1]), Vec8d(ab[2])};
+        const Vec8d v_nab2(-ab2);
+        const Vec8d v_pi(kPi);
+        const Vec8d v_kscale(kKinScale);
+        for (; p0 + 8 <= npairs; p0 += 8) {
+            const Vec8d va = Vec8d::loadu(alpha_raw + p0);
+            const Vec8d vb = Vec8d::loadu(beta_raw + p0);
+            const Vec8d vc = Vec8d::loadu(cacb_raw + p0);
+            const Vec8d inv_z = Vec8d(1.0) / (va + vb);
+            const Vec8d scale = (ab2 == 0.0) ? vc : (vc * vec8_exp((va * vb) * inv_z * v_nab2));
+            const Vec8d x = v_pi * inv_z;
+            const Vec8d pref = v_kscale * (x * vec8_sqrt(x)) * scale;
+            const Vec8d sigma = Vec8d(0.5) * inv_z;
+            const Vec8d ax_v = (X == 0) ? va : vb;
+            const Vec8d wa = -vb * inv_z;
+            const Vec8d wb = va * inv_z;
+            const Vec8d pa_v[3] = {wa * v_ab[0], wa * v_ab[1], wa * v_ab[2]};
+            const Vec8d pb_v[3] = {wb * v_ab[0], wb * v_ab[1], wb * v_ab[2]};
+            eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, Vec8d>(
+                a.l, b.l, na, nb, X, pref, sigma, ax_v, vb, pa_v, pb_v, simd8_dst);
+        }
+        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+            for (std::size_t k = 0; k < set; ++k) {
+                simd_dst[b_idx][k] += simd8_dst[b_idx][k].lo() + simd8_dst[b_idx][k].hi();
+            }
+        }
+    }
+
+    const Vec4d v4_ab[3] = {Vec4d(ab[0]), Vec4d(ab[1]), Vec4d(ab[2])};
+    const Vec4d v4_nab2(-ab2);
+    const Vec4d v4_pi(kPi);
+    const Vec4d v4_kscale(kKinScale);
+    for (; p0 + 4 <= npairs; p0 += 4) {
+        const Vec4d va = Vec4d::loadu(alpha_raw + p0);
+        const Vec4d vb = Vec4d::loadu(beta_raw + p0);
+        const Vec4d vc = Vec4d::loadu(cacb_raw + p0);
+        const Vec4d inv_z = Vec4d(1.0) / (va + vb);
+        const Vec4d scale = (ab2 == 0.0) ? vc : (vc * vec4_exp((va * vb) * inv_z * v4_nab2));
+        const Vec4d x = v4_pi * inv_z;
+        const Vec4d pref = v4_kscale * (x * vec4_sqrt(x)) * scale;
+        const Vec4d sigma = Vec4d(0.5) * inv_z;
+        const Vec4d ax_v = (X == 0) ? va : vb;
+        const Vec4d wa = -vb * inv_z;
+        const Vec4d wb = va * inv_z;
+        const Vec4d pa_v[3] = {wa * v4_ab[0], wa * v4_ab[1], wa * v4_ab[2]};
+        const Vec4d pb_v[3] = {wb * v4_ab[0], wb * v4_ab[1], wb * v4_ab[2]};
+        eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, Vec4d>(
+            a.l, b.l, na, nb, X, pref, sigma, ax_v, vb, pa_v, pb_v, simd_dst);
+    }
+
+    const int rem = npairs - p0;
+    if (rem >= 2) {
+        alignas(32) double a_tail[4], b_tail[4], c_tail[4];
+        for (int l = 0; l < 4; ++l) {
+            const int src_i = p0 + (l < rem ? l : 0);
+            a_tail[l] = alpha_raw[src_i];
+            b_tail[l] = beta_raw[src_i];
+            c_tail[l] = (l < rem) ? cacb_raw[src_i] : 0.0;
+        }
+        const Vec4d va = Vec4d::load(a_tail);
+        const Vec4d vb = Vec4d::load(b_tail);
+        const Vec4d vc = Vec4d::load(c_tail);
+        const Vec4d inv_z = Vec4d(1.0) / (va + vb);
+        const Vec4d scale = (ab2 == 0.0) ? vc : (vc * vec4_exp((va * vb) * inv_z * v4_nab2));
+        const Vec4d x = v4_pi * inv_z;
+        const Vec4d pref = v4_kscale * (x * vec4_sqrt(x)) * scale;
+        const Vec4d sigma = Vec4d(0.5) * inv_z;
+        const Vec4d ax_v = (X == 0) ? va : vb;
+        const Vec4d wa = -vb * inv_z;
+        const Vec4d wb = va * inv_z;
+        const Vec4d pa_v[3] = {wa * v4_ab[0], wa * v4_ab[1], wa * v4_ab[2]};
+        const Vec4d pb_v[3] = {wb * v4_ab[0], wb * v4_ab[1], wb * v4_ab[2]};
+        eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, Vec4d>(
+            a.l, b.l, na, nb, X, pref, sigma, ax_v, vb, pa_v, pb_v, simd_dst);
+        p0 = npairs;
+    }
+
+    for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+        double* __restrict__ dst = primary_dst[b_idx];
+        const Simd* __restrict__ src = simd_dst[b_idx];
+        std::size_t k = 0;
+        for (; k + 4 <= set; k += 4) {
+            hsum4(src[k + 0], src[k + 1], src[k + 2], src[k + 3]).storeu(dst + k);
+        }
+        for (; k < set; ++k) dst[k] = hsum(src[k]);
+    }
+
+    if (p0 < npairs) {
+        eval_scalar_one(p0);
+    }
+}
+
 template <bool IsKinetic, int DerivOrder>
 void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out)
 {
@@ -798,26 +1250,44 @@ void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out)
             primary_dst[ax] = out + static_cast<std::size_t>(3 * X + ax) * set;
         }
     } else {
-        // Upper triangle indices of (A_x, A_y, A_z) inside 6x6 tri_index(6, p, q):
-        // {0, 1, 2, 6, 7, 11}. Note H_AA == H_BB == H_XX regardless of X.
         constexpr int kAAIdx[6] = {0, 1, 2, 6, 7, 11};
         for (int b_idx = 0; b_idx < 6; ++b_idx) {
             primary_dst[b_idx] = out + static_cast<std::size_t>(kAAIdx[b_idx]) * set;
         }
     }
 
-    PrimitivePair pairs_stack[64];
-    std::vector<PrimitivePair> pairs_vec;
-    const std::size_t max_pairs = a.primitives.size() * b.primitives.size();
-    PrimitivePair* pairs = pairs_stack;
-    if (max_pairs > 64) {
-        pairs_vec.resize(max_pairs);
-        pairs = pairs_vec.data();
+    const std::size_t nprim_a = a.primitives.size();
+    const std::size_t nprim_b = b.primitives.size();
+    const std::size_t max_pairs = nprim_a * nprim_b;
+
+    alignas(64) double alpha_stk[64];
+    alignas(64) double beta_stk[64];
+    alignas(64) double cacb_stk[64];
+    std::vector<double> heap_raw;
+    double* alpha_raw = alpha_stk;
+    double* beta_raw = beta_stk;
+    double* cacb_raw = cacb_stk;
+    if (max_pairs > 64) [[unlikely]] {
+        heap_raw.resize(3 * max_pairs);
+        alpha_raw = heap_raw.data();
+        beta_raw = alpha_raw + max_pairs;
+        cacb_raw = beta_raw + max_pairs;
     }
+
     int npairs = 0;
-    for_each_primitive_pair(a, b, [&](const PrimitivePair& p) {
-        pairs[npairs++] = p;
-    });
+    for (std::size_t ipa = 0; ipa < nprim_a; ++ipa) {
+        const double ca = a.primitives[ipa].coefficient;
+        if (ca == 0.0) continue;
+        const double alpha = a.primitives[ipa].exponent;
+        for (std::size_t ipb = 0; ipb < nprim_b; ++ipb) {
+            const double cb = b.primitives[ipb].coefficient;
+            if (cb == 0.0) continue;
+            alpha_raw[npairs] = alpha;
+            beta_raw[npairs] = b.primitives[ipb].exponent;
+            cacb_raw[npairs] = ca * cb;
+            ++npairs;
+        }
+    }
 
     if (npairs == 0) {
         constexpr std::size_t kTotalSets = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 6 : 21);
@@ -825,72 +1295,19 @@ void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out)
         return;
     }
 
-    const auto& comps_a = md_eri::cartesian_components(a.l);
-    const auto& comps_b = md_eri::cartesian_components(b.l);
-    constexpr double kKinScale = IsKinetic ? -0.5 : 1.0;
+    const double ab[3] = {
+        a.center[0] - b.center[0],
+        a.center[1] - b.center[1],
+        a.center[2] - b.center[2],
+    };
+    const double ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
 
-    if (npairs == 1) {
-        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
-            std::fill_n(primary_dst[b_idx], set, 0.0);
-        }
-        const auto& p = pairs[0];
-        const double x = kPi / p.zeta;
-        const double pref = kKinScale * x * std::sqrt(x) * p.scale;
-        const double alpha_X = (X == 0) ? p.alpha : p.beta;
-        const double pa[3] = {p.pa[0], p.pa[1], p.pa[2]};
-        const double pb[3] = {p.pb[0], p.pb[1], p.pb[2]};
-        eval_ovlp_kin_batch<IsKinetic, DerivOrder, double>(
-            a.l, b.l, na, nb, X, comps_a, comps_b,
-            pref, p.sigma, alpha_X, p.beta, pa, pb, primary_dst);
+    if (a.l <= 2 && b.l <= 2) [[likely]] {
+        compute_ovlp_kin_impl<IsKinetic, DerivOrder, 2>(
+            a, b, na, nb, set, X, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2, primary_dst);
     } else {
-        Scratch& scr = scratch();
-        Simd* simd_dst[kPrimarySets];
-        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
-            simd_dst[b_idx] = scr.pair_acc_simd[static_cast<std::size_t>(b_idx)].data();
-            for (std::size_t k = 0; k < set; ++k) simd_dst[b_idx][k] = Simd(0.0);
-        }
-
-        for (int p0 = 0; p0 < npairs; p0 += kSimdW) {
-            const int nvalid = std::min(kSimdW, npairs - p0);
-            alignas(32) double pref_arr[kSimdW];
-            alignas(32) double sig_arr[kSimdW];
-            alignas(32) double ax_arr[kSimdW];
-            alignas(32) double beta_arr[kSimdW];
-            alignas(32) double pa_arr[3][kSimdW];
-            alignas(32) double pb_arr[3][kSimdW];
-
-            for (int lane = 0; lane < kSimdW; ++lane) {
-                const auto& p = pairs[p0 + (lane < nvalid ? lane : 0)];
-                const double x = kPi / p.zeta;
-                pref_arr[lane] = (lane < nvalid) ? (kKinScale * x * std::sqrt(x) * p.scale) : 0.0;
-                sig_arr[lane] = p.sigma;
-                ax_arr[lane] = (X == 0) ? p.alpha : p.beta;
-                beta_arr[lane] = p.beta;
-                for (int axis = 0; axis < 3; ++axis) {
-                    const auto xs = static_cast<std::size_t>(axis);
-                    pa_arr[axis][lane] = p.pa[xs];
-                    pb_arr[axis][lane] = p.pb[xs];
-                }
-            }
-
-            const Simd pa_v[3] = {load_simd(pa_arr[0]), load_simd(pa_arr[1]), load_simd(pa_arr[2])};
-            const Simd pb_v[3] = {load_simd(pb_arr[0]), load_simd(pb_arr[1]), load_simd(pb_arr[2])};
-            eval_ovlp_kin_batch<IsKinetic, DerivOrder, Simd>(
-                a.l, b.l, na, nb, X, comps_a, comps_b,
-                load_simd(pref_arr), load_simd(sig_arr),
-                load_simd(ax_arr), load_simd(beta_arr),
-                pa_v, pb_v, simd_dst);
-        }
-
-        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
-            double* __restrict__ dst = primary_dst[b_idx];
-            const Simd* __restrict__ src = simd_dst[b_idx];
-            std::size_t k = 0;
-            for (; k + 4 <= set; k += 4) {
-                hsum4(src[k + 0], src[k + 1], src[k + 2], src[k + 3]).storeu(dst + k);
-            }
-            for (; k < set; ++k) dst[k] = hsum(src[k]);
-        }
+        compute_ovlp_kin_impl<IsKinetic, DerivOrder, kMaxAngularMomentum>(
+            a, b, na, nb, set, X, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2, primary_dst);
     }
 
     for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
@@ -1132,10 +1549,16 @@ void compute_nuclear_attraction_sum(
     for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
         compute_pair_e_coefficients(pair, a.l, b.l, scr);
 
-        // R integrals of all the charges, kSimdW charges per pass
+        // R integrals of all the charges, 8 charges (Vec8d) or 4 charges (Vec4d) per pass
         Simd* r_sum = scr.r_sum.data();
         for (int h = 0; h < nherm; ++h) r_sum[h] = Simd(0.0);
-        for (std::size_t c0 = 0; c0 < ncharges; c0 += kSimdW) {
+        std::size_t c0 = 0;
+        for (; c0 + 8 <= ncharges; c0 += 8) {
+            const Vec8d* R8 = compute_r_integrals8(
+                L_tot, pair.zeta, pair.center, charges + c0, v, scr);
+            for (int h = 0; h < nherm; ++h) r_sum[h] += R8[h].lo() + R8[h].hi();
+        }
+        for (; c0 < ncharges; c0 += kSimdW) {
             const int nvalid =
                 static_cast<int>(std::min<std::size_t>(kSimdW, ncharges - c0));
             const Simd* R = compute_r_integrals(
@@ -2010,7 +2433,36 @@ void compute_grid_potential(
             const double* const de1_ax[3] = {scr.de1[0].data(), scr.de1[1].data(), scr.de1[2].data()};
             const double* const de2_ax[3] = {scr.de2[0].data(), scr.de2[1].data(), scr.de2[2].data()};
 
-            for (std::size_t g0 = 0; g0 < chunk_n; g0 += kSimdW) {
+            std::size_t g0 = 0;
+            if (deriv_order == 0) {
+                for (; g0 + 8 <= chunk_n; g0 += 8) {
+                    PointCharge batch8[8];
+                    for (int lane = 0; lane < 8; ++lane) {
+                        batch8[lane] = {-1.0, grids[g_chunk + g0 + static_cast<std::size_t>(lane)], 0.0};
+                    }
+                    const Vec8d* R8 = compute_r_integrals8(
+                        L_ext, pair.zeta, pair.center, batch8, v, scr);
+                    for (int ia = 0; ia < na; ++ia) {
+                        const auto& ca = comps_a[static_cast<std::size_t>(ia)];
+                        for (int ib = 0; ib < nb; ++ib) {
+                            const auto& cb = comps_b[static_cast<std::size_t>(ib)];
+                            const Vec8d val = contract_hermite<Vec8d>(
+                                e_ax[0] + ca.lx * stride_i + cb.lx * stride_j, ca.lx + cb.lx,
+                                e_ax[1] + ca.ly * stride_i + cb.ly * stride_j, ca.ly + cb.ly,
+                                e_ax[2] + ca.lz * stride_i + cb.lz * stride_j, ca.lz + cb.lz,
+                                R8, H);
+                            alignas(64) double lanes[8];
+                            val.store(lanes);
+                            const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+                            for (int lane = 0; lane < 8; ++lane) {
+                                grid_slot(0, g_chunk + g0 + static_cast<std::size_t>(lane))[elem] +=
+                                    prefactor * lanes[lane];
+                            }
+                        }
+                    }
+                }
+            }
+            for (; g0 < chunk_n; g0 += kSimdW) {
                 const int nvalid =
                     static_cast<int>(std::min<std::size_t>(kSimdW, chunk_n - g0));
                 PointCharge batch[kSimdW];

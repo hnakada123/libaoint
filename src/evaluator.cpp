@@ -1395,14 +1395,22 @@ bool Evaluator::compute_deriv1_masked(
             if (dropped >= 0) {
                 engine::compute_quartet_deriv1(
                     cfg, kshells, 0xFu & ~(1u << dropped), active_out);
+                int act_c[3]{};
+                int nact_c = 0;
+                for (int c = 0; c < 4; ++c) {
+                    if (c != dropped) act_c[nact_c++] = c;
+                }
                 for (int ax = 0; ax < 3; ++ax) {
                     if ((ax_mask & (1u << ax)) == 0) continue;
-                    double* dst = active_out[static_cast<std::size_t>(3 * dropped + ax)];
-                    std::fill_n(dst, out_size, 0.0);
-                    for (int c = 0; c < 4; ++c) {
-                        if (c == dropped) continue;
-                        const double* src = active_out[static_cast<std::size_t>(3 * c + ax)];
-                        for (std::size_t m = 0; m < out_size; ++m) dst[m] -= src[m];
+                    double* __restrict__ dst = active_out[static_cast<std::size_t>(3 * dropped + ax)];
+                    const double* __restrict__ s0 =
+                        active_out[static_cast<std::size_t>(3 * act_c[0] + ax)];
+                    const double* __restrict__ s1 =
+                        active_out[static_cast<std::size_t>(3 * act_c[1] + ax)];
+                    const double* __restrict__ s2 =
+                        active_out[static_cast<std::size_t>(3 * act_c[2] + ax)];
+                    for (std::size_t m = 0; m < out_size; ++m) {
+                        dst[m] = -(s0[m] + s1[m] + s2[m]);
                     }
                 }
                 return true;

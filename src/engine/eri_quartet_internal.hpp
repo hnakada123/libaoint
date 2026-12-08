@@ -21,15 +21,16 @@ struct QuartetPhCacheEntry {
     std::uint8_t key = 0xFFu;
     bool is_identity_rot = false;
     int built_max_l = 0;
-    PhRotation ph{};
-    double d_raw[4][100]{};
+    PhRotation ph;
+    double d_raw_1[9];
+    double d_raw_2[36];
+    double d_raw_3[100];
 };
 
 struct QuartetPhCache {
-    static constexpr int kMaxEntries = 6;
-    int hint_max_l = 3;
+    static constexpr int kMaxEntries = 8;
     int count = 0;
-    std::array<QuartetPhCacheEntry, kMaxEntries> entries{};
+    std::array<QuartetPhCacheEntry, kMaxEntries> entries;
 };
 
 void compute_quartet_with_ph_cache(

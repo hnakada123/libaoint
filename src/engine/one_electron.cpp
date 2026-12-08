@@ -744,22 +744,67 @@ void compute_one_body_pair(
     if (deriv_order < 0 || deriv_order > 2) {
         throw std::invalid_argument("one-electron derivative order must be 0, 1 or 2");
     }
-    const bool direct_out =
-        params.axis_modes[0] == ShellAxisMode::uniform_cartesian &&
-        params.axis_modes[1] == ShellAxisMode::uniform_cartesian &&
-        params.prescale == 1.0;
+    const bool a_id =
+        a.l == 0 || params.axis_modes[0] == ShellAxisMode::uniform_cartesian ||
+        (a.l == 1 && params.axis_modes[0] == ShellAxisMode::xl_cartesian);
+    const bool b_id =
+        b.l == 0 || params.axis_modes[1] == ShellAxisMode::uniform_cartesian ||
+        (b.l == 1 && params.axis_modes[1] == ShellAxisMode::xl_cartesian);
+    const bool direct_out = a_id && b_id && params.prescale == 1.0;
 
     if (oper != OneBodyOperator::sphemultipole && direct_out) {
         compute_cartesian_pair_raw(oper, deriv_order, a, b, params, out);
         return;
     }
 
-    PairScratch& scr = pair_scratch();
     const std::size_t cart_size =
         static_cast<std::size_t>(ncart(a.l)) * static_cast<std::size_t>(ncart(b.l));
     const std::size_t out_size =
         static_cast<std::size_t>(axis_output_dim(a.l, params.axis_modes[0])) *
         static_cast<std::size_t>(axis_output_dim(b.l, params.axis_modes[1]));
+
+    // Fast stack-allocated path for s/p shell pairs (no PairScratch TLS or CSR transform).
+    if (oper != OneBodyOperator::sphemultipole && a.l <= 1 && b.l <= 1) {
+        const std::size_t nsets = one_body_pair_set_count(oper, deriv_order, params);
+        const std::size_t total_cart = nsets * cart_size;
+        alignas(64) double stk_buf[512];
+        double* raw = stk_buf;
+        if (total_cart > 512) [[unlikely]] {
+            PairScratch& scr_sp = pair_scratch();
+            scr_sp.cart.resize(total_cart);
+            raw = scr_sp.cart.data();
+        }
+        compute_cartesian_pair_raw(oper, deriv_order, a, b, params, raw);
+
+        auto p_perm = [](ShellAxisMode m) noexcept -> std::array<int, 3> {
+            if (m == ShellAxisMode::pure_standard) return {1, 2, 0};  // (y, z, x)
+            if (m == ShellAxisMode::pure_gaussian) return {2, 0, 1};  // (z, x, y)
+            return {0, 1, 2};
+        };
+        const auto pa = p_perm(params.axis_modes[0]);
+        const auto pb = p_perm(params.axis_modes[1]);
+        const int da = (a.l == 0) ? 1 : 3;
+        const int db = (b.l == 0) ? 1 : 3;
+        const double sc = params.prescale;
+        if (a_id && b_id) {
+            for (std::size_t k = 0; k < total_cart; ++k) out[k] = sc * raw[k];
+            return;
+        }
+        for (std::size_t s = 0; s < nsets; ++s) {
+            const double* src_s = raw + s * cart_size;
+            double* dst_s = out + s * out_size;
+            for (int i = 0; i < da; ++i) {
+                const int si = (a.l == 0) ? 0 : pa[static_cast<std::size_t>(i)];
+                for (int j = 0; j < db; ++j) {
+                    const int sj = (b.l == 0) ? 0 : pb[static_cast<std::size_t>(j)];
+                    dst_s[i * db + j] = sc * src_s[si * db + sj];
+                }
+            }
+        }
+        return;
+    }
+
+    PairScratch& scr = pair_scratch();
 
     if (oper == OneBodyOperator::sphemultipole) {
         const std::size_t ncart_comp =
@@ -802,14 +847,20 @@ void compute_one_body_pair(
     }
 
     const std::size_t nsets = one_body_pair_set_count(oper, deriv_order, params);
-    scr.cart.resize(nsets * cart_size);
-    compute_cartesian_pair_raw(oper, deriv_order, a, b, params, scr.cart.data());
+    const std::size_t total_cart = nsets * cart_size;
+    alignas(64) double stk_cart[2048];
+    double* cart_ptr = stk_cart;
+    if (total_cart > 2048) {
+        scr.cart.resize(total_cart);
+        cart_ptr = scr.cart.data();
+    }
+    compute_cartesian_pair_raw(oper, deriv_order, a, b, params, cart_ptr);
     constexpr std::size_t kBatchLimit = 32768;
     for (std::size_t t0 = 0; t0 < nsets; t0 += kBatchLimit) {
         const int batch = static_cast<int>(std::min(kBatchLimit, nsets - t0));
         transform_uniform_cart_pair_batch_to_modes(
             a.l, b.l, params.axis_modes[0], params.axis_modes[1], batch, params.prescale,
-            scr.cart.data() + t0 * cart_size, out + t0 * out_size);
+            cart_ptr + t0 * cart_size, out + t0 * out_size);
     }
 }
 

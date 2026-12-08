@@ -38,9 +38,18 @@ public:
     // capacity, before processing a new quartet/pair.
     void maybe_reset_uid_caches() noexcept;
 
-    // Assign or look up a verified collision-free UID for `s` (0 if full or
-    // multi-contraction).
+    // Assign or look up a verified collision-free UID for `s` (0 if full,
+    // multi-contraction, or non-positive/non-finite primitives).
     std::uint32_t get_or_assign_uid(const Shell& s);
+
+    // Return a cached internal `md_eri::Shell` for `(s, uid)` with pre-attached
+    // 1st- and (when `deriv_order >= 2`) 2nd-derivative shifted shells.
+    const engine::md_eri::Shell& get_engine_shell(
+        const Shell& s, std::uint32_t uid, int deriv_order, std::size_t fallback_slot);
+
+    // Return a pre-sized unit shell positioned at `center`.
+    const engine::md_eri::Shell& get_unit_shell(
+        const std::array<double, 3>& center, std::size_t slot) noexcept;
 
     // Estimate the largest primitive-pair `ln_scr` for `(s1, s2)` using the
     // UID cache when available, falling back to content-hashed screening cache.

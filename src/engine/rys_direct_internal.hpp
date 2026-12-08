@@ -5,10 +5,12 @@
 // Internal helpers shared strictly between rys_direct.cpp and rys_direct_deriv.cpp.
 
 #include "engine_types.hpp"
+#include "math_tables.hpp"
 #include "pair_cache.hpp"
 #include "ph_frame.hpp"
 #include "rys_quad.hpp"
-#include "simd.hpp"
+#include "simd512.hpp"
+#include "two_body_core.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -241,7 +243,9 @@ inline void prepare_direct_pairs_in_frame(
     const double second[3],
     std::vector<DirectRysPreparedPair>& dst_pairs)
 {
-    dst_pairs.resize(static_cast<std::size_t>(n_src_pairs));
+    if (dst_pairs.size() < static_cast<std::size_t>(n_src_pairs)) {
+        dst_pairs.resize(static_cast<std::size_t>(n_src_pairs));
+    }
     for (int ip = 0; ip < n_src_pairs; ++ip) {
         const auto& src = src_pairs[ip];
         auto& dst = dst_pairs[static_cast<std::size_t>(ip)];
@@ -298,6 +302,167 @@ inline int fill_rys_rsh_root_batches(
     const int total = fill_rys_rsh_roots(
         nroots, T, rho, base_pref, has_full, full_scale, has_lr, erf_scale, omega2,
         all_t2, all_prefW);
+    const int nbatches = (total + 3) / 4;
+    for (int r = total; r < nbatches * 4; ++r) {
+        all_t2[r] = 0.0;
+        all_prefW[r] = 0.0;
+    }
+    return nbatches;
+}
+
+// Returns true when `kernel` consists purely of 1-root-per-term separable
+// Gaussian / Dirac-delta terms (`cgtg`, `delta`).
+inline bool is_1root_per_term_rys_kernel(const TwoBodyKernel* kernel) noexcept
+{
+    if (kernel == nullptr || kernel->terms.empty()) return false;
+    for (const KernelTerm& term : kernel->terms) {
+        if (term.coef == 0.0) continue;
+        if (term.kind == KernelKind::gaussian) {
+            if (!(term.param >= 0.0) || !std::isfinite(term.param)) return false;
+        } else if (term.kind != KernelKind::delta) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Returns exact total Rys roots required by `config` (0 if identically zero,
+// or -1 if `config.kernel` is not Rys-representable or exceeds `2 * N_RYS_MAX`).
+inline int rys_config_total_roots(
+    const QuartetConfig& config, int nroots, bool invalid_unit_pair = false) noexcept
+{
+    if (invalid_unit_pair || nroots <= 0 || nroots > rys::N_RYS_MAX) return -1;
+    if (config.kernel == nullptr) {
+        const bool has_full = (config.full_scale != 0.0);
+        const bool has_lr = (config.erf_scale != 0.0 && config.omega > 0.0);
+        return (has_full ? nroots : 0) + (has_lr ? nroots : 0);
+    }
+    int total = 0;
+    for (const KernelTerm& term : config.kernel->terms) {
+        if (term.coef == 0.0) continue;
+        switch (term.kind) {
+        case KernelKind::coulomb:
+            total += nroots;
+            break;
+        case KernelKind::erf_coulomb:
+            if (std::isnan(term.param)) return -1;
+            if (term.param != 0.0) total += nroots;
+            break;
+        case KernelKind::gaussian:
+            if (!(term.param >= 0.0) || !std::isfinite(term.param)) return -1;
+            total += 1;
+            break;
+        case KernelKind::delta:
+            total += 1;
+            break;
+        case KernelKind::gaussian_coulomb:
+            if (!(term.param >= 0.0) || !std::isfinite(term.param)) return -1;
+            total += nroots;
+            break;
+        default:
+            return -1;
+        }
+        if (total > 2 * rys::N_RYS_MAX) return -1;
+    }
+    return total;
+}
+
+inline int fill_rys_config_roots(
+    int nroots, double T, double rho, double base_pref,
+    const QuartetConfig& config, double omega2,
+    double* __restrict__ t2_out,
+    double* __restrict__ prefW_out) noexcept
+{
+    if (config.kernel == nullptr) [[likely]] {
+        const bool has_full = (config.full_scale != 0.0);
+        const bool has_lr = (config.erf_scale != 0.0 && config.omega > 0.0);
+        return fill_rys_rsh_roots(
+            nroots, T, rho, base_pref,
+            has_full, config.full_scale, has_lr, config.erf_scale, omega2,
+            t2_out, prefW_out);
+    }
+    constexpr double kHalfSqrtPi = 0.886226925452758013649083741670572591399;
+    int total = 0;
+    for (const KernelTerm& term : config.kernel->terms) {
+        const double c = term.coef;
+        if (c == 0.0) continue;
+        switch (term.kind) {
+        case KernelKind::coulomb: {
+            rys::roots_weights(nroots, T, t2_out + total, prefW_out + total);
+            const double fp = c * base_pref;
+            for (int r = 0; r < nroots; ++r) prefW_out[total + r] *= fp;
+            total += nroots;
+            break;
+        }
+        case KernelKind::erf_coulomb: {
+            if (term.param == 0.0) break;
+            if (std::isinf(term.param)) {
+                rys::roots_weights(nroots, T, t2_out + total, prefW_out + total);
+                const double sign = (term.param < 0.0) ? -c : c;
+                const double fp = sign * base_pref;
+                for (int r = 0; r < nroots; ++r) prefW_out[total + r] *= fp;
+                total += nroots;
+                break;
+            }
+            const double w2 = term.param * term.param;
+            const double theta2 = w2 / (w2 + rho);
+            rys::roots_weights(nroots, theta2 * T, t2_out + total, prefW_out + total);
+            const double sign = (term.param < 0.0) ? -c : c;
+            const double lp = sign * std::sqrt(theta2) * base_pref;
+            for (int r = 0; r < nroots; ++r) {
+                t2_out[total + r] *= theta2;
+                prefW_out[total + r] *= lp;
+            }
+            total += nroots;
+            break;
+        }
+        case KernelKind::gaussian: {
+            const double sum = rho + term.param;
+            const double inv_sum = 1.0 / sum;
+            const double x = term.param * inv_sum;
+            t2_out[total] = x;
+            prefW_out[total] = base_pref * (c * kHalfSqrtPi * rho * inv_sum *
+                                            std::sqrt(inv_sum) *
+                                            detail_simd512::simd_exp_scalar(-T * x));
+            total += 1;
+            break;
+        }
+        case KernelKind::delta: {
+            t2_out[total] = 1.0;
+            prefW_out[total] =
+                base_pref * (c * rho * (0.5 / kPi) * detail_simd512::simd_exp_scalar(-T));
+            total += 1;
+            break;
+        }
+        case KernelKind::gaussian_coulomb: {
+            const double sum = rho + term.param;
+            const double inv_sum = 1.0 / sum;
+            const double x = term.param * inv_sum;
+            const double y = rho * inv_sum;
+            rys::roots_weights(nroots, y * T, t2_out + total, prefW_out + total);
+            const double gp = base_pref * (c * y * detail_simd512::simd_exp_scalar(-T * x));
+            for (int r = 0; r < nroots; ++r) {
+                t2_out[total + r] = x + y * t2_out[total + r];
+                prefW_out[total + r] *= gp;
+            }
+            total += nroots;
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    return total;
+}
+
+inline int fill_rys_config_root_batches(
+    int nroots, double T, double rho, double base_pref,
+    const QuartetConfig& config, double omega2,
+    double* __restrict__ all_t2,
+    double* __restrict__ all_prefW) noexcept
+{
+    const int total = fill_rys_config_roots(
+        nroots, T, rho, base_pref, config, omega2, all_t2, all_prefW);
     const int nbatches = (total + 3) / 4;
     for (int r = total; r < nbatches * 4; ++r) {
         all_t2[r] = 0.0;

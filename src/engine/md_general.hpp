@@ -21,6 +21,8 @@
 #include "engine_types.hpp"
 #include "two_body_core.hpp"
 
+#include <array>
+
 namespace libaoint::engine {
 
 // (ab|g|cd) for contracted Cartesian shells; `out` receives
@@ -34,5 +36,16 @@ void compute_quartet_general(
     const md_eri::Shell& c,
     const md_eri::Shell& d,
     double* out);
+
+// 1-pass McMurchie-Davidson first-derivative evaluator for general two-body
+// kernels g(r12), evaluating core integrals G_n(rho, T) and 3D Hermite tables
+// R_(tuv) up to L + 1 once per primitive quartet for all requested centres in
+// `eval_mask` and writing directly in `config.axis_modes` with `config.prescale`.
+void compute_quartet_general_deriv1(
+    const TwoBodyKernel& kernel,
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    unsigned eval_mask,
+    const std::array<double*, 12>& out);
 
 }  // namespace libaoint::engine

@@ -91,12 +91,15 @@ detail::QuartetPhCacheEntry& lookup_or_build_ph_cache(
         entry->is_identity_rot = rotation_is_identity(entry->ph.rot);
     }
     entry->ph.core = make_phmd_core_params(config);
-    const int target_l = std::min(3, std::max(req_max_l, cache.hint_max_l));
+    const int target_l = std::min(3, req_max_l);
     if (!entry->is_identity_rot && target_l > entry->built_max_l) {
         double* d_ptrs[4] = {
-            entry->d_raw[0], entry->d_raw[1], entry->d_raw[2], entry->d_raw[3]};
+            nullptr, entry->d_raw_1, entry->d_raw_2, entry->d_raw_3};
         build_d_raw_matrices_ptrs(
-            entry->ph.rot, target_l, /*need_1=*/true, /*need_2=*/(target_l >= 2), d_ptrs);
+            entry->ph.rot, target_l,
+            /*need_1=*/(entry->built_max_l < 1),
+            /*need_2=*/(target_l >= 2 && entry->built_max_l < 2),
+            d_ptrs);
         entry->built_max_l = target_l;
     }
     return *entry;
@@ -173,7 +176,7 @@ void compute_quartet_phmd_d(
             bra_prims.data(), static_cast<int>(bra_prims.size()),
             ket_prims.data(), static_cast<int>(ket_prims.size()),
             l_can[0], l_can[1], l_can[2], l_can[3], ce.ph, rotated);
-        const double* d_ptrs[4] = {ce.d_raw[0], ce.d_raw[1], ce.d_raw[2], ce.d_raw[3]};
+        const double* d_ptrs[4] = {nullptr, ce.d_raw_1, ce.d_raw_2, ce.d_raw_3};
         if (!cn.swap_ab && !cn.swap_cd && !swap_bk) {
             apply_ph_transform_precomputed(
                 ce.is_identity_rot, d_ptrs, l_can, m_can, config.prescale, rotated, out);
@@ -256,6 +259,15 @@ bool contract_rys_cart_from_quartet(
         return false;
     }
 
+    if (ph_sel.swap_braket) {
+        const std::array<ShellAxisMode, 4> swapped_modes{
+            modes[2], modes[3], modes[0], modes[1]};
+        contract_rys_cart_from_pairs_full_direct(
+            lc, ld, la, lb, C, D, A, B,
+            ket_pairs, n_ket_pairs, bra_pairs, n_bra_pairs,
+            swapped_modes, prescale, full_scale, erf_scale, omega, acc);
+        return true;
+    }
     contract_rys_cart_from_pairs_full_direct(
         la, lb, lc, ld, A, B, C, D,
         bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs,
@@ -304,7 +316,7 @@ void compute_quartet_rys(
     }
 
     auto& acc = eri_quartet_scratch().rys_acc;
-    acc.resize(n_cart);
+    if (acc.size() < n_cart) acc.resize(n_cart);
 
     const bool swap_braket = contract_rys_cart_from_quartet(
         l1, l2, l3, l4,
@@ -344,7 +356,7 @@ void compute_quartet_general_with_modes(
     const std::size_t n_cart =
         static_cast<std::size_t>(ncart(a.l)) * ncart(b.l) * ncart(c.l) * ncart(d.l);
     auto& gen_buf = eri_quartet_scratch().gen_buf;
-    gen_buf.resize(n_cart);
+    if (gen_buf.size() < n_cart) gen_buf.resize(n_cart);
     compute_quartet_general(kernel, config.precision, a, b, c, d, gen_buf.data());
     convert_uniform_cart_quartet_to_modes(
         {a.l, b.l, c.l, d.l}, config.axis_modes, config.prescale, gen_buf.data(), out);
@@ -427,8 +439,10 @@ bool compute_phmd_raised_lowered(
             sz_r *= static_cast<std::size_t>(axis_output_dim(lr[k], config.axis_modes[k]));
             sz_l *= static_cast<std::size_t>(axis_output_dim(ll[k], config.axis_modes[k]));
         }
-        out_raised.assign(sz_r, 0.0);
-        out_lowered.assign(sz_l, 0.0);
+        if (out_raised.size() < sz_r) out_raised.resize(sz_r);
+        if (out_lowered.size() < sz_l) out_lowered.resize(sz_l);
+        std::memset(out_raised.data(), 0, sz_r * sizeof(double));
+        std::memset(out_lowered.data(), 0, sz_l * sizeof(double));
         return true;
     }
 
@@ -458,7 +472,7 @@ bool compute_phmd_raised_lowered(
             pool_r.data(), pool_l.data(), static_cast<int>(pool_r.size()),
             pool_o.data(), static_cast<int>(pool_o.size()),
             c.l[0], c.l[1], c.l[2], c.l[3], slot, ce.ph, rotated_r, rotated_l);
-        const double* d_ptrs[4] = {ce.d_raw[0], ce.d_raw[1], ce.d_raw[2], ce.d_raw[3]};
+        const double* d_ptrs[4] = {nullptr, ce.d_raw_1, ce.d_raw_2, ce.d_raw_3};
         const auto finish_cached = [&](const std::array<int, 4>& l_can_cur,
                                        const std::array<int, 4>& l_in_cur,
                                        const double* rotated, std::vector<double>& out) {
@@ -468,7 +482,8 @@ bool compute_phmd_raised_lowered(
                 axis_output_dim(l_in_cur[2], config.axis_modes[2]),
                 axis_output_dim(l_in_cur[3], config.axis_modes[3]),
             };
-            out.resize(dims_size(dims_in));
+            const std::size_t need_sz = dims_size(dims_in);
+            if (out.size() < need_sz) out.resize(need_sz);
             if (id_order) {
                 apply_ph_transform_precomputed(
                     ce.is_identity_rot, d_ptrs, l_can_cur, m_can, config.prescale, rotated,
@@ -509,7 +524,8 @@ bool compute_phmd_raised_lowered(
             axis_output_dim(l_in_cur[2], config.axis_modes[2]),
             axis_output_dim(l_in_cur[3], config.axis_modes[3]),
         };
-        out.resize(dims_size(dims_in));
+        const std::size_t need_sz = dims_size(dims_in);
+        if (out.size() < need_sz) out.resize(need_sz);
         if (id_order) {
             apply_ph_transform_to_modes(ph.rot, l_can_cur, m_can, config.prescale, rotated, out.data());
             return;
@@ -544,6 +560,18 @@ void compute_quartet_with_ph_cache(
     }
     if (prefer_phmd_quartet_k(config, a, b, c, d)) {
         compute_quartet_phmd_d(config, a, b, c, d, out, ph_cache);
+        return;
+    }
+    if (!is_unit_shell(a) && is_unit_shell(b) && !is_unit_shell(c) && !is_unit_shell(d)) {
+        compute_df_3center(
+            config, a, config.axis_modes[0], c, config.axis_modes[2], d, config.axis_modes[3],
+            /*p_on_bra=*/true, out);
+        return;
+    }
+    if (!is_unit_shell(a) && !is_unit_shell(b) && !is_unit_shell(c) && is_unit_shell(d)) {
+        compute_df_3center(
+            config, c, config.axis_modes[2], a, config.axis_modes[0], b, config.axis_modes[1],
+            /*p_on_bra=*/false, out);
         return;
     }
     if (config.kernel != nullptr) {

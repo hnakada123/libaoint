@@ -206,15 +206,25 @@ bool populate_two_body_operator(
 
     kernel_storage.terms.clear();
     using engine::KernelKind;
+    auto push_term = [&](KernelKind kind, double coef, double param) {
+        if (coef == 0.0) return;
+        for (auto& existing : kernel_storage.terms) {
+            if (existing.kind == kind && existing.param == param) {
+                existing.coef += coef;
+                return;
+            }
+        }
+        kernel_storage.terms.push_back({kind, coef, param});
+    };
     switch (oper) {
     case Operator::cgtg:
         for (const auto& g : geminal_param) {
-            kernel_storage.terms.push_back({KernelKind::gaussian, g.second, g.first});
+            push_term(KernelKind::gaussian, g.second, g.first);
         }
         break;
     case Operator::cgtg_x_coulomb:
         for (const auto& g : geminal_param) {
-            kernel_storage.terms.push_back({KernelKind::gaussian_coulomb, g.second, g.first});
+            push_term(KernelKind::gaussian_coulomb, g.second, g.first);
         }
         break;
     case Operator::delcgtg2:
@@ -224,9 +234,8 @@ bool populate_two_body_operator(
                 const double c = (i == j ? 4.0 : 8.0) *
                                  geminal_param[i].first * geminal_param[j].first *
                                  geminal_param[i].second * geminal_param[j].second;
-                kernel_storage.terms.push_back(
-                    {KernelKind::r2_gaussian, c,
-                     geminal_param[i].first + geminal_param[j].first});
+                push_term(KernelKind::r2_gaussian, c,
+                          geminal_param[i].first + geminal_param[j].first);
             }
         }
         break;
@@ -245,6 +254,7 @@ bool populate_two_body_operator(
     default:
         break;
     }
+    std::erase_if(kernel_storage.terms, [](const engine::KernelTerm& t) { return t.coef == 0.0; });
 
     const bool general = !is_coulomb_family(oper);
     if (general) {

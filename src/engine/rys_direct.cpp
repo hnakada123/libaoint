@@ -359,7 +359,10 @@ void finalize_cyl_via_so3_wigner(
     auto& k1 = scr.cyl_k1;
     auto& k2 = scr.cyl_k2;
     auto& rot_pure = scr.cyl_rot_pure;
-    rot_pure.resize(static_cast<std::size_t>(np_ab) * np_cd);
+    const auto ensure_d = [](std::vector<double>& v, std::size_t n) {
+        if (v.size() < n) v.resize(n);
+    };
+    ensure_d(rot_pure, static_cast<std::size_t>(np_ab) * np_cd);
 
     // 1. Project ket representatives -> ket rotated solid harmonics [nRepAB x np_cd].
     const double* ket_ptr = rep_buf;
@@ -367,22 +370,22 @@ void finalize_cyl_via_so3_wigner(
         if (lc == 0 && ld == 0) {
             ket_ptr = rep_buf;
         } else if (ld == 0) {
-            k2.resize(static_cast<std::size_t>(nRepAB) * np_c);
+            ensure_d(k2, static_cast<std::size_t>(nRepAB) * np_c);
             project_axis_sparse_cart2pure(lc, rep_buf, k2.data(), nRepAB, 1);
             ket_ptr = k2.data();
         } else if (lc == 0) {
-            k2.resize(static_cast<std::size_t>(nRepAB) * np_d);
+            ensure_d(k2, static_cast<std::size_t>(nRepAB) * np_d);
             project_axis_sparse_cart2pure(ld, rep_buf, k2.data(), nRepAB, 1);
             ket_ptr = k2.data();
         } else {
-            k1.resize(static_cast<std::size_t>(nRepAB) * nc_c * np_d);
-            k2.resize(static_cast<std::size_t>(nRepAB) * np_cd);
+            ensure_d(k1, static_cast<std::size_t>(nRepAB) * nc_c * np_d);
+            ensure_d(k2, static_cast<std::size_t>(nRepAB) * np_cd);
             project_axis_sparse_cart2pure(ld, rep_buf, k1.data(), nRepAB * nc_c, 1);
             project_axis_sparse_cart2pure(lc, k1.data(), k2.data(), nRepAB, np_d);
             ket_ptr = k2.data();
         }
     } else {
-        k2.resize(static_cast<std::size_t>(nRepAB) * np_cd);
+        ensure_d(k2, static_cast<std::size_t>(nRepAB) * np_cd);
         double cd_cart[28 * 28];
         double cd_tmp[28 * 13];
         for (int rab = 0; rab < nRepAB; ++rab) {
@@ -778,9 +781,12 @@ void accumulate_direct_compact_hybrid(
                                 : max_root_batches;
 
     auto& scr = direct_rys_scratch();
-    scr.axis_x.resize(static_cast<std::size_t>(max_batches) * ax_stride);
-    scr.axis_y.resize(static_cast<std::size_t>(max_batches) * ay_stride);
-    scr.axis_z.resize(static_cast<std::size_t>(max_batches) * az_stride);
+    const std::size_t need_x = static_cast<std::size_t>(max_batches) * ax_stride;
+    const std::size_t need_y = static_cast<std::size_t>(max_batches) * ay_stride;
+    const std::size_t need_z = static_cast<std::size_t>(max_batches) * az_stride;
+    if (scr.axis_x.size() < need_x) scr.axis_x.resize(need_x);
+    if (scr.axis_y.size() < need_y) scr.axis_y.resize(need_y);
+    if (scr.axis_z.size() < need_z) scr.axis_z.resize(need_z);
 
     const Simd one(1.0);
     const int n_ket_vec = (n_ket_pairs / kSimdW) * kSimdW;
@@ -1052,7 +1058,9 @@ void contract_rys_cart_from_pairs_full_direct(
     const bool reduced = (plan.nRepAB < plan.nAB || plan.nRepCD < plan.nCD);
     double* rep_target = acc;
     if (reduced) {
-        scr.rep.assign(static_cast<std::size_t>(plan.nRepAB) * plan.nRepCD, 0.0);
+        const std::size_t rep_sz = static_cast<std::size_t>(plan.nRepAB) * plan.nRepCD;
+        if (scr.rep.size() < rep_sz) scr.rep.resize(rep_sz);
+        std::memset(scr.rep.data(), 0, rep_sz * sizeof(double));
         rep_target = scr.rep.data();
     } else {
         std::fill(acc, acc + n, 0.0);
@@ -1107,7 +1115,9 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
     prepare_direct_pairs_in_frame(frame, bra_pairs, n_bra_pairs, frame.bra_second, scr.bra);
     prepare_direct_pairs_in_frame(frame, ket_pairs, n_ket_pairs, frame.ket_second, scr.ket);
 
-    scr.rep.assign(static_cast<std::size_t>(plan.nRepAB) * plan.nRepCD, 0.0);
+    const std::size_t rep_sz = static_cast<std::size_t>(plan.nRepAB) * plan.nRepCD;
+    if (scr.rep.size() < rep_sz) scr.rep.resize(rep_sz);
+    std::memset(scr.rep.data(), 0, rep_sz * sizeof(double));
     accumulate_direct_compact_hybrid<true>(
         la, lb, lc, ld, frame.AB, frame.CD,
         scr.bra.data(), n_bra_pairs,
@@ -1120,7 +1130,7 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
         return;
     }
 
-    scr.rotated.resize(n);
+    if (scr.rotated.size() < n) scr.rotated.resize(n);
     expand_compact_rys_representatives(plan, scr.rep.data(), scr.rotated.data());
     apply_ph_transform_to_modes(
         frame.ph.rot, {la, lb, lc, ld}, modes, prescale, scr.rotated.data(), global_acc);

@@ -57,8 +57,15 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         throw std::logic_error(
             "libaoint::Engine::compute1: the engine holds a two-body operator");
     }
-    const bool has_charge_derivs = detail::is_nuclear_family(oper_) || oper_ == Operator::opVop;
-    check_params(true);
+    const bool is_ovlp_or_kin =
+        (oper_ == Operator::overlap || oper_ == Operator::kinetic);
+    const bool has_charge_derivs =
+        !is_ovlp_or_kin && (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop);
+    if (is_ovlp_or_kin) {
+        if (!std::isfinite(prescale_)) check_params(true);
+    } else {
+        check_params(true);
+    }
 
     detail::EngineThreadCache& cache = detail::engine_thread_cache();
     cache.maybe_reset_uid_caches();
@@ -66,6 +73,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         cartesian_normalization_ == CartesianShellNormalization::uniform,
         solid_harmonics_ordering_ != SHGShellOrdering_Standard};
     const std::array<const Shell*, 2> in{&s1, &s2};
+    std::array<const km::Shell*, 2> kshells{};
     std::array<engine::ShellAxisMode, 2> axis_modes{};
     std::size_t out_size = 1;
     for (std::size_t p = 0; p < 2; ++p) {
@@ -86,8 +94,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
                                         static_cast<std::size_t>(l));
         }
         const std::uint32_t suid = cache.get_or_assign_uid(s);
-        if (!(suid != 0 && cache.shells[p].uid == suid &&
-              cache.shells[p].uid_shift_depth == 0)) {
+        if (suid == 0) [[unlikely]] {
             for (const double exponent : s.alpha) {
                 if (!(exponent > 0.0) || !std::isfinite(exponent)) {
                     throw std::invalid_argument(
@@ -95,10 +102,8 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
                         "finite exponents (the unit shell is not one)");
                 }
             }
-            detail::to_engine_shell(s, cache.shells[p]);
-            cache.shells[p].uid = suid;
-            cache.shells[p].uid_shift_depth = 0;
         }
+        kshells[p] = &cache.get_engine_shell(s, suid, 0, p);
         axis_modes[p] = detail::to_shell_axis_mode(l, s.contr[0].pure, convention);
         out_size *= static_cast<std::size_t>(engine::axis_output_dim(l, axis_modes[p]));
     }
@@ -106,13 +111,19 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     engine::OneBodyParams params;
     params.axis_modes = axis_modes;
     params.prescale = prescale_;
-    const engine::OneBodyOperator oper = detail::populate_one_body_operator(
-        oper_, omega_, triple_, charges_, charge_zetas_, origin(), cache.charges, params);
+    const engine::OneBodyOperator oper =
+        is_ovlp_or_kin
+            ? (oper_ == Operator::overlap ? engine::OneBodyOperator::overlap
+                                          : engine::OneBodyOperator::kinetic)
+            : detail::populate_one_body_operator(
+                  oper_, omega_, triple_, charges_, charge_zetas_, origin(), cache.charges, params);
 
+    const std::size_t nsets = is_ovlp_or_kin
+                                  ? (deriv_order_ == 0 ? 1u : (deriv_order_ == 1 ? 6u : 21u))
+                                  : static_cast<std::size_t>(nshellsets());
     const std::size_t nengine_sets =
-        engine::one_body_pair_set_count(oper, deriv_order_, params);
-    const std::size_t nsets = static_cast<std::size_t>(nshellsets());
-    targets_.resize(nsets);
+        is_ovlp_or_kin ? nsets : engine::one_body_pair_set_count(oper, deriv_order_, params);
+    if (targets_.size() != nsets) targets_.resize(nsets);
 
     if (!(has_charge_derivs && deriv_order_ == 2)) {
         if (nsets != nengine_sets) {
@@ -122,7 +133,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         const std::size_t needed =
             detail::checked_mul(nsets, out_size, "libaoint::Engine::compute1");
         if (storage_.size() < needed) storage_.resize(needed);
-        engine::compute_one_body_pair(oper, deriv_order_, cache.shells[0], cache.shells[1],
+        engine::compute_one_body_pair(oper, deriv_order_, *kshells[0], *kshells[1],
                                       params, storage_.data());
         for (std::size_t t = 0; t < nsets; ++t) {
             targets_[t] = storage_.data() + t * out_size;
@@ -143,7 +154,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         detail::checked_mul(1 + nengine_sets, out_size, "libaoint::Engine::compute1");
     if (storage_.size() < needed) storage_.resize(needed);
     std::fill_n(storage_.data(), out_size, 0.0);
-    engine::compute_one_body_pair(oper, deriv_order_, cache.shells[0], cache.shells[1],
+    engine::compute_one_body_pair(oper, deriv_order_, *kshells[0], *kshells[1],
                                   params, storage_.data() + out_size);
 
     const double* const zero = storage_.data();
@@ -239,6 +250,19 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         return targets_;
     }
 
+    detail::EngineThreadCache& cache = detail::engine_thread_cache();
+    cache.maybe_reset_uid_caches();
+
+    std::array<std::uint32_t, 4> in_uid{0, 0, 0, 0};
+    std::array<bool, 4> uid_ready{false, false, false, false};
+    auto get_uid = [&](std::size_t p) -> std::uint32_t {
+        if (!uid_ready[p]) {
+            uid_ready[p] = true;
+            if (!unit[p]) in_uid[p] = cache.get_or_assign_uid(*in[p]);
+        }
+        return in_uid[p];
+    };
+
     for (int pos = 0; pos < 4; ++pos) {
         const auto p = static_cast<std::size_t>(pos);
         if (unit[p]) continue;
@@ -265,34 +289,23 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
                                         static_cast<std::size_t>(limit),
                                         static_cast<std::size_t>(l));
         }
-        if (!std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
-            throw std::invalid_argument(
-                "libaoint::Engine: shell center coordinates must be finite");
-        }
-        for (std::size_t k = 0; k < s.alpha.size(); ++k) {
-            if (!(s.alpha[k] > 0.0) || !std::isfinite(s.alpha[k])) {
+        if (get_uid(p) == 0) [[unlikely]] {
+            if (!std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
                 throw std::invalid_argument(
-                    "libaoint::Engine: primitive exponents must be finite and positive");
+                    "libaoint::Engine: shell center coordinates must be finite");
             }
-            if (!std::isfinite(c.coeff[k])) {
-                throw std::invalid_argument(
-                    "libaoint::Engine: primitive coefficients must be finite");
+            for (std::size_t k = 0; k < s.alpha.size(); ++k) {
+                if (!(s.alpha[k] > 0.0) || !std::isfinite(s.alpha[k])) {
+                    throw std::invalid_argument(
+                        "libaoint::Engine: primitive exponents must be finite and positive");
+                }
+                if (!std::isfinite(c.coeff[k])) {
+                    throw std::invalid_argument(
+                        "libaoint::Engine: primitive coefficients must be finite");
+                }
             }
         }
     }
-
-    detail::EngineThreadCache& cache = detail::engine_thread_cache();
-    cache.maybe_reset_uid_caches();
-
-    std::array<std::uint32_t, 4> in_uid{0, 0, 0, 0};
-    std::array<bool, 4> uid_ready{false, false, false, false};
-    auto get_uid = [&](std::size_t p) -> std::uint32_t {
-        if (!uid_ready[p]) {
-            uid_ready[p] = true;
-            if (!unit[p]) in_uid[p] = cache.get_or_assign_uid(*in[p]);
-        }
-        return in_uid[p];
-    };
 
     // Screening, as libint2 defines it: checked before copying shells.
     if (precision_ > 0) {
@@ -343,20 +356,12 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         const auto p = static_cast<std::size_t>(pos);
         if (unit[p]) {
             const std::size_t partner = (pos == 1) ? 0 : 2;
-            detail::make_unit_shell(in[partner]->O, cache.shells[p]);
-            kshells[p] = &cache.shells[p];
+            kshells[p] = &cache.get_unit_shell(in[partner]->O, p);
             continue;
         }
         const Shell& s = *in[p];
         const int l = s.contr[0].l;
-        const std::uint32_t suid = get_uid(p);
-        if (!(suid != 0 && cache.shells[p].uid == suid &&
-              cache.shells[p].uid_shift_depth == 0)) {
-            detail::to_engine_shell(s, cache.shells[p]);
-            cache.shells[p].uid = suid;
-            cache.shells[p].uid_shift_depth = 0;
-        }
-        kshells[p] = &cache.shells[p];
+        kshells[p] = &cache.get_engine_shell(s, in_uid[p], deriv_order_, p);
         axis_modes[p] = detail::to_shell_axis_mode(l, s.contr[0].pure, convention);
         center_of_pos[p] = ncenter++;
         center_mask |= 1u << pos;

@@ -11,6 +11,7 @@
 // libquadmath is available) independent __float128 reference values.
 
 #include "test_common.hpp"
+#include "simd512.hpp"
 
 #ifdef LIBAOINT_TEST_HAVE_QUADMATH
 #include "reference_1e.hpp"
@@ -948,6 +949,207 @@ void test_quad_reference()
 }
 #endif
 
+// ---------------------------------------------------------------------------
+// 6. Vec8d / AVX-512 SIMD primitives, vec8_exp, boys_func_vec8,
+//    1-pass general 2-body high-AM derivatives, and 2c/3c DF kernels
+// ---------------------------------------------------------------------------
+void test_simd512_and_boys8()
+{
+    using namespace libaoint::engine;
+
+    alignas(64) const double a_in[8] = {1.5, -2.25, 3.0, 0.125, 4.5, -0.75, 2.0, 8.0};
+    alignas(64) const double b_in[8] = {2.0, 4.0, -1.5, 8.0, 0.5, -2.0, 3.5, 0.25};
+    alignas(64) const double c_in[8] = {0.5, 1.0, 2.5, -0.5, 1.25, 0.25, -1.0, 3.0};
+    const Vec8d va = Vec8d::load(a_in);
+    const Vec8d vb = Vec8d::load(b_in);
+    const Vec8d vc = Vec8d::load(c_in);
+
+    alignas(64) double fma_out[8], fms_out[8], fnma_out[8], sq_out[8];
+    vec8_fmadd(va, vb, vc).store(fma_out);
+    vec8_fmsub(va, vb, vc).store(fms_out);
+    vec8_fnmadd(va, vb, vc).store(fnma_out);
+    vec8_sqrt(Vec8d::make(1.0, 4.0, 9.0, 16.0, 25.0, 36.0, 49.0, 64.0)).store(sq_out);
+
+    double max_arith_err = 0.0;
+    double ref_sum = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        ref_sum += a_in[i];
+        max_arith_err = std::max(max_arith_err, std::abs(fma_out[i] - (a_in[i] * b_in[i] + c_in[i])));
+        max_arith_err = std::max(max_arith_err, std::abs(fms_out[i] - (a_in[i] * b_in[i] - c_in[i])));
+        max_arith_err = std::max(max_arith_err, std::abs(fnma_out[i] - (-a_in[i] * b_in[i] + c_in[i])));
+        max_arith_err = std::max(max_arith_err, std::abs(sq_out[i] - static_cast<double>(i + 1)));
+    }
+    max_arith_err = std::max(max_arith_err, std::abs(hsum(va) - ref_sum));
+    expect(max_arith_err < 1e-14, "Vec8d arithmetic, FMA, sqrt, and hsum");
+
+    double max_exp_rel = 0.0;
+    const double test_x[16] = {
+        -750.0, -700.0, -120.5, -35.25, -10.1, -1.73, -1e-7, 0.0,
+        1e-7, 0.42, 2.718, 12.3, 45.6, 88.0, -0.6931471805599453, 1.3862943611198906};
+    for (int base = 0; base < 16; base += 8) {
+        const Vec8d vx = Vec8d::loadu(test_x + base);
+        alignas(64) double e8[8];
+        vec8_exp(vx).store(e8);
+        for (int i = 0; i < 8; ++i) {
+            const double x = test_x[base + i];
+            const double ref = std::exp(x);
+            const double sc = std::max(1e-300, std::abs(ref));
+            max_exp_rel = std::max(max_exp_rel, std::abs(e8[i] - ref) / sc);
+            max_exp_rel = std::max(
+                max_exp_rel, std::abs(detail_simd512::simd_exp_scalar(x) - ref) / sc);
+        }
+    }
+    expect(max_exp_rel < 1e-14, "vec8_exp and simd_exp_scalar relative accuracy");
+
+    double max_boys8_err = 0.0;
+    const double T_grid[8] = {0.0, 1e-6, 0.17, 1.85, 7.4, 15.9, 23.8, 29.5};
+    const double T_asym[8] = {45.5, 50.0, 62.3, 78.1, 95.0, 112.4, 140.0, 210.0};
+    const double T_mix[8]  = {0.05, 3.2, 29.9, 35.0, 44.0, 55.0, 80.0, 130.0};
+    for (const double* T_set : {T_grid, T_asym, T_mix}) {
+        Vec8d F8[kBoysMaxM + 1];
+        boys_func_vec8(Vec8d::loadu(T_set), 12, F8);
+        double F_ref[8][kBoysMaxM + 1];
+        for (int l = 0; l < 8; ++l) boys_func_exact_scalar(T_set[l], 12, F_ref[l]);
+        for (int m = 0; m <= 12; ++m) {
+            alignas(64) double got[8];
+            F8[m].store(got);
+            for (int l = 0; l < 8; ++l) {
+                max_boys8_err = std::max(max_boys8_err, std::abs(got[l] - F_ref[l][m]));
+            }
+        }
+    }
+    expect(max_boys8_err < 1e-14, "boys_func_vec8 vs boys_func_exact_scalar");
+}
+
+void test_general_2body_and_df_high_am()
+{
+    std::mt19937 rng(7777);
+    const double h = 1.5e-3;
+
+    // 1. Contracted bra (K=6) x uncontracted high-AM ket (f, d; K=1) exercising
+    //    swap_bk in Direct Rys (cgtg, delta, cgtg_x_coulomb, coulomb) and 1-pass
+    //    md_general deriv1 (stg, r12, delcgtg2), plus duplicate/zero geminal terms.
+    const auto s_p3 = libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 1, false, 3));
+    const auto s_s2 = libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 0, false, 2));
+    const auto s_f1 = libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 3, true, 1));
+    const auto s_d1 = libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 2, true, 1));
+    const std::array<libaoint::Shell, 4> q_high{s_p3, s_s2, s_f1, s_d1};
+    const std::size_t q_blk = s_p3.size() * s_s2.size() * s_f1.size() * s_d1.size();
+
+    const libaoint::ContractedGaussianGeminal gem_dup{
+        {0.4, 0.3}, {0.0, 0.0}, {1.2, -0.25}, {0.4, 0.4}};
+
+    struct OpSpec {
+        libaoint::Operator op;
+        libaoint::any par;
+    };
+    const std::vector<OpSpec> ops{
+        {libaoint::Operator::coulomb, libaoint::any{}},
+        {libaoint::Operator::cgtg, gem_dup},
+        {libaoint::Operator::cgtg_x_coulomb, gem_dup},
+        {libaoint::Operator::delcgtg2, gem_dup},
+        {libaoint::Operator::delta, libaoint::default_params(libaoint::Operator::delta)},
+        {libaoint::Operator::r12, libaoint::default_params(libaoint::Operator::r12)},
+        {libaoint::Operator::stg, 0.85},
+        {libaoint::Operator::stg_x_coulomb, 0.85},
+    };
+
+    double max_gen_fd1 = 0.0, max_gen_sym1 = 0.0;
+    for (const auto& sp : ops) {
+        libaoint::Engine e0(sp.op, 3, 3, 0, 1e-30, sp.par);
+        libaoint::Engine e1(sp.op, 3, 3, 1, 1e-30, sp.par);
+        const auto d1 = libaoint_test::copy_sets(
+            e1.compute(q_high[0], q_high[1], q_high[2], q_high[3]), q_blk);
+        const auto d1_sw = libaoint_test::copy_sets(
+            e1.compute(q_high[2], q_high[3], q_high[0], q_high[1]), q_blk);
+
+        // Verify bra <-> ket permutational symmetry (ab|cd) == (cd|ab)
+        const std::size_t nab = s_p3.size() * s_s2.size();
+        const std::size_t ncd = s_f1.size() * s_d1.size();
+        for (int c = 0; c < 4; ++c) {
+            const int c_sw = (c < 2) ? (c + 2) : (c - 2);
+            for (int ax = 0; ax < 3; ++ax) {
+                const auto& a = d1[static_cast<std::size_t>(3 * c + ax)];
+                const auto& b = d1_sw[static_cast<std::size_t>(3 * c_sw + ax)];
+                double sc = 1.0;
+                for (double v : a) sc = std::max(sc, std::abs(v));
+                for (std::size_t ab = 0; ab < nab; ++ab) {
+                    for (std::size_t cd = 0; cd < ncd; ++cd) {
+                        max_gen_sym1 = std::max(
+                            max_gen_sym1, std::abs(a[ab * ncd + cd] - b[cd * nab + ab]) / sc);
+                    }
+                }
+            }
+        }
+
+        // Spot-check 4th-order central FD on centres 0 and 2
+        for (int c : {0, 2}) {
+            for (int ax = 0; ax < 3; ++ax) {
+                auto eval0 = [&](double delta) {
+                    auto qm = q_high;
+                    qm[static_cast<std::size_t>(c)].O[static_cast<std::size_t>(ax)] += delta;
+                    return libaoint_test::copy_sets(e0.compute(qm[0], qm[1], qm[2], qm[3]), q_blk)[0];
+                };
+                const auto fp1 = eval0(+h), fm1 = eval0(-h);
+                const auto fp2 = eval0(+2 * h), fm2 = eval0(-2 * h);
+                const auto& an = d1[static_cast<std::size_t>(3 * c + ax)];
+                double sc = 1e-3;
+                for (double v : an) sc = std::max(sc, std::abs(v));
+                for (std::size_t k = 0; k < q_blk; ++k) {
+                    const double fd = (-fp2[k] + 8.0 * fp1[k] - 8.0 * fm1[k] + fm2[k]) / (12.0 * h);
+                    max_gen_fd1 = std::max(max_gen_fd1, std::abs(an[k] - fd) / sc);
+                }
+            }
+        }
+    }
+
+    // 2. Dedicated 3-center DF (g and h fitting shells) xs_xx vs xx_xs + d1/d2 FD
+    const auto s_g_fit = libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 4, true, 1));
+    const auto s_h_fit = libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 5, true, 1));
+    const auto s_d2 = libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 2, true, 2));
+    double max_3c_sym = 0.0, max_3c_fd = 0.0;
+
+    for (const auto& fit : {s_g_fit, s_h_fit}) {
+        libaoint::Engine e_xs(libaoint::Operator::coulomb, 3, 5, 0, 1e-30, {}, libaoint::BraKet::xs_xx);
+        libaoint::Engine e_xx(libaoint::Operator::coulomb, 3, 5, 0, 1e-30, {}, libaoint::BraKet::xx_xs);
+        const std::size_t np = fit.size(), nij = s_p3.size() * s_d2.size();
+        const auto v_xs = libaoint_test::copy_sets(e_xs.compute(fit, s_p3, s_d2), np * nij)[0];
+        const auto v_xx = libaoint_test::copy_sets(e_xx.compute(s_p3, s_d2, fit), np * nij)[0];
+        for (std::size_t p = 0; p < np; ++p) {
+            for (std::size_t ij = 0; ij < nij; ++ij) {
+                max_3c_sym = std::max(max_3c_sym, std::abs(v_xs[p * nij + ij] - v_xx[ij * np + p]));
+            }
+        }
+    }
+    {
+        const std::size_t blk3 = s_g_fit.size() * s_p3.size() * s_d2.size();
+        libaoint::Engine e3_1(libaoint::Operator::coulomb, 3, 4, 1, 1e-30, {}, libaoint::BraKet::xs_xx);
+        libaoint::Engine e3_2(libaoint::Operator::coulomb, 3, 4, 2, 1e-30, {}, libaoint::BraKet::xs_xx);
+        const auto d2_3c = libaoint_test::copy_sets(e3_2.compute(s_g_fit, s_p3, s_d2), blk3);
+        for (int ax = 0; ax < 3; ++ax) {
+            auto eval1 = [&](double delta) {
+                auto pf = shifted_shell(s_g_fit, ax, delta);
+                return libaoint_test::copy_sets(e3_1.compute(pf, s_p3, s_d2), blk3);
+            };
+            const auto fp1 = eval1(+h), fm1 = eval1(-h), fp2 = eval1(+2 * h), fm2 = eval1(-2 * h);
+            for (std::size_t Q = 0; Q < 9; ++Q) {
+                const auto& an = d2_3c[tri_idx(9, static_cast<std::size_t>(ax), Q)];
+                double sc = 1e-3;
+                for (double v : an) sc = std::max(sc, std::abs(v));
+                for (std::size_t k = 0; k < blk3; ++k) {
+                    const double fd =
+                        (-fp2[Q][k] + 8.0 * fp1[Q][k] - 8.0 * fm1[Q][k] + fm2[Q][k]) / (12.0 * h);
+                    max_3c_fd = std::max(max_3c_fd, std::abs(an[k] - fd) / sc);
+                }
+            }
+        }
+    }
+    std::printf("High-AM 2-body & DF: gen_fd1=%.2e gen_sym1=%.2e | 3c_sym=%.2e 3c_d2_fd=%.2e\n",
+                max_gen_fd1, max_gen_sym1, max_3c_sym, max_3c_fd);
+    expect(max_gen_fd1 < 1e-8 && max_gen_sym1 < 1e-11, "high-AM general 2-body d1 FD & symmetry");
+    expect(max_3c_sym < 1e-13 && max_3c_fd < 1e-7, "3c DF g/h fitting symmetry & d2 FD");
+}
+
 }  // namespace
 
 int main()
@@ -957,6 +1159,8 @@ int main()
     test_gaussian_nuclear();
     test_grid_potential();
     test_overlap_3c();
+    test_simd512_and_boys8();
+    test_general_2body_and_df_high_am();
 #ifdef LIBAOINT_TEST_HAVE_QUADMATH
     test_quad_reference();
 #endif
