@@ -68,12 +68,20 @@ public:
     template <typename... MultiIndex>
     T& operator()(MultiIndex... index)
     {
-        return data_[offset(index...)];
+        const std::size_t off = offset(index...);
+        if (off >= data_.size()) {
+            throw std::out_of_range("libaoint::Tensor: invalid element access");
+        }
+        return data_[off];
     }
     template <typename... MultiIndex>
     const T& operator()(MultiIndex... index) const
     {
-        return data_[offset(index...)];
+        const std::size_t off = offset(index...);
+        if (off >= data_.size()) {
+            throw std::out_of_range("libaoint::Tensor: invalid element access");
+        }
+        return data_[off];
     }
 
 private:

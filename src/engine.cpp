@@ -114,6 +114,26 @@ void Engine::finish_construction(bool default_params)
     targets_.assign(nshellsets(), nullptr);
 }
 
+void Engine::apply_param_slot(detail::OperatorParamSlot next)
+{
+    if (oper_ != Operator::invalid &&
+        (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop)) {
+        const std::size_t n = detail::checked_nshellsets(
+            oper_, braket_, deriv_order_, next.point_charges().size());
+        if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
+            throw std::overflow_error(
+                "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
+        }
+        targets_.assign(n, nullptr);
+        params_ = std::move(next);
+        return;
+    }
+    params_ = std::move(next);
+    if (oper_ != Operator::invalid) {
+        targets_.assign(nshellsets(), nullptr);
+    }
+}
+
 void Engine::params_changed()
 {
     targets_.assign(nshellsets(), nullptr);

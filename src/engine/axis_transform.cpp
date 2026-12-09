@@ -20,6 +20,7 @@ namespace {
 struct RotationHeapScratch {
     std::vector<double> a;
     std::vector<double> b;
+    std::vector<double> scaled_op;
 };
 
 inline RotationHeapScratch& rotation_heap_scratch()
@@ -960,7 +961,11 @@ void execute_4axis_steps_impl(
     int remaining = 0;
     int first_active = -1;
     for (int k = 0; k < 4; ++k) {
-        if (steps[static_cast<std::size_t>(k)].kind != FusedAxisStep::Kind::identity) {
+        const auto& st = steps[static_cast<std::size_t>(k)];
+        if (st.dim_in <= 0 || st.dim_out <= 0) {
+            throw std::invalid_argument("libaoint: non-positive axis dimension in execute_4axis_steps");
+        }
+        if (st.kind != FusedAxisStep::Kind::identity) {
             if (first_active < 0) first_active = k;
             ++remaining;
         }
@@ -991,23 +996,48 @@ void execute_4axis_steps_impl(
         if (st.kind == FusedAxisStep::Kind::sparse_csr) {
             sparse_first_scale = prescale;
         } else {
-            const int count = (st.kind == FusedAxisStep::Kind::diag)
-                                  ? st.dim_in
-                                  : (st.dim_out * st.dim_in);
-            double* const sop = (count <= 100) ? scaled_op_small : hw.scaled_op_hi;
-            for (int i = 0; i < count; ++i) sop[i] = prescale * st.ptr[i];
+            const std::size_t count =
+                (st.kind == FusedAxisStep::Kind::diag)
+                    ? static_cast<std::size_t>(st.dim_in)
+                    : (static_cast<std::size_t>(st.dim_out) * static_cast<std::size_t>(st.dim_in));
+            constexpr std::size_t kHiCap =
+                static_cast<std::size_t>(FusedTransformTables::kMaxCart) *
+                static_cast<std::size_t>(FusedTransformTables::kMaxCart);
+            double* sop = nullptr;
+            if (count <= 100u) {
+                sop = scaled_op_small;
+            } else if (count <= kHiCap) {
+                sop = hw.scaled_op_hi;
+            } else {
+                auto& rs = rotation_heap_scratch();
+                rs.scaled_op.resize(count);
+                sop = rs.scaled_op.data();
+            }
+            for (std::size_t i = 0; i < count; ++i) sop[i] = prescale * st.ptr[i];
             st.ptr = sop;
         }
     }
 
+    std::size_t max_elems = total_in;
+    {
+        std::size_t cur_elems = total_in;
+        for (int k = 0; k < 4; ++k) {
+            const auto& st = steps[static_cast<std::size_t>(k)];
+            if (st.kind == FusedAxisStep::Kind::identity) continue;
+            cur_elems = (cur_elems / static_cast<std::size_t>(st.dim_in)) *
+                        static_cast<std::size_t>(st.dim_out);
+            max_elems = std::max(max_elems, cur_elems);
+        }
+    }
+
     std::array<int, 4> dims{steps[0].dim_in, steps[1].dim_in, steps[2].dim_in, steps[3].dim_in};
-    const bool use_hot = total_in <= static_cast<std::size_t>(kAxisTransformHotSize);
+    const bool use_hot = max_elems <= static_cast<std::size_t>(kAxisTransformHotSize);
     double* buf_a = hw.step_a;
     double* buf_b = hw.step_b;
     if (!use_hot) {
         auto& rs = rotation_heap_scratch();
-        rs.a.resize(total_in);
-        rs.b.resize(total_in);
+        rs.a.resize(max_elems);
+        rs.b.resize(max_elems);
         buf_a = rs.a.data();
         buf_b = rs.b.data();
     }

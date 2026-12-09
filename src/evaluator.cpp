@@ -25,7 +25,7 @@ Workspace::Workspace(std::size_t reserve_doubles) : impl_(std::make_unique<Impl>
 }
 
 Workspace::Workspace(const Workspace& other)
-    : impl_(std::make_unique<Impl>(*other.impl_))
+    : impl_(other.impl_ ? std::make_unique<Impl>(*other.impl_) : std::make_unique<Impl>())
 {
 }
 
@@ -34,13 +34,25 @@ Workspace::Workspace(Workspace&&) noexcept = default;
 Workspace& Workspace::operator=(const Workspace& other)
 {
     if (this != &other) {
-        *impl_ = *other.impl_;
+        if (!impl_) impl_ = std::make_unique<Impl>();
+        if (other.impl_) {
+            *impl_ = *other.impl_;
+        } else {
+            impl_->scratch.clear();
+            impl_->engine_scratch.release();
+        }
     }
     return *this;
 }
 
 Workspace& Workspace::operator=(Workspace&&) noexcept = default;
 Workspace::~Workspace() = default;
+
+Workspace::Impl& Workspace::impl()
+{
+    if (!impl_) impl_ = std::make_unique<Impl>();
+    return *impl_;
+}
 
 void Evaluator::Impl::rebuild_axis_modes()
 {
@@ -98,9 +110,10 @@ bool Evaluator::Impl::pass_2body_screening(
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : precision;
     if (!(eff_cutoff > 0.0)) return true;
 
-    if (schwarz_bounds != nullptr) {
+    const SchwarzBounds* sb = schwarz_bounds();
+    if (sb != nullptr) {
         return detail::check_schwarz_cutoff_2body(
-            schwarz_bounds, braket, deriv_order, s0, s1, s2, s3, eff_cutoff);
+            sb, braket, deriv_order, s0, s1, s2, s3, eff_cutoff, std::abs(prescale));
     }
     if (screening_method == ScreeningMethod::Invalid) {
         return true;
@@ -236,7 +249,7 @@ Evaluator::Evaluator(
 }
 
 Evaluator::Evaluator(const Evaluator& other)
-    : impl_(std::make_unique<Impl>(*other.impl_))
+    : impl_(other.impl_ ? std::make_unique<Impl>(*other.impl_) : nullptr)
 {
 }
 
@@ -245,7 +258,13 @@ Evaluator::Evaluator(Evaluator&&) noexcept = default;
 Evaluator& Evaluator::operator=(const Evaluator& other)
 {
     if (this != &other) {
-        *impl_ = *other.impl_;
+        if (!other.impl_) {
+            impl_.reset();
+        } else if (impl_) {
+            *impl_ = *other.impl_;
+        } else {
+            impl_ = std::make_unique<Impl>(*other.impl_);
+        }
     }
     return *this;
 }
@@ -253,124 +272,220 @@ Evaluator& Evaluator::operator=(const Evaluator& other)
 Evaluator& Evaluator::operator=(Evaluator&&) noexcept = default;
 Evaluator::~Evaluator() = default;
 
+namespace {
+
+bool basis_context_matches(const BasisContext& a, const BasisContext& b) noexcept
+{
+    if (&a.impl() == &b.impl()) return true;
+    return a.impl().shells == b.impl().shells;
+}
+
+bool schwarz_kernel_matches_evaluator(
+    const SchwarzBounds::Impl& sb,
+    const Evaluator::Impl& ev) noexcept
+{
+    if (sb.cartesian_norm != ev.cartesian_norm || sb.shg_ordering != ev.shg_ordering) {
+        return false;
+    }
+    if (sb.zero_op != ev.zero_two_body) return false;
+    if (sb.zero_op) return true;
+    if (!ev.use_general_two_body_kernel) {
+        return sb.kernel_terms.empty() &&
+               sb.full_scale == ev.base_qconfig.full_scale &&
+               sb.erf_scale == ev.base_qconfig.erf_scale &&
+               sb.omega == ev.base_qconfig.omega;
+    }
+    const auto& ev_terms = ev.two_body_kernel.terms;
+    if (sb.kernel_terms.size() != ev_terms.size()) return false;
+    for (std::size_t idx = 0; idx < ev_terms.size(); ++idx) {
+        if (sb.kernel_terms[idx].kind != ev_terms[idx].kind ||
+            sb.kernel_terms[idx].coef != ev_terms[idx].coef ||
+            sb.kernel_terms[idx].param != ev_terms[idx].param) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 void Evaluator::set_param_slot(detail::OperatorParamSlot slot)
 {
-    impl_->params = std::move(slot);
-    impl_->validate_params_and_bake(/*from_ctor=*/false);
+    auto& ev = require_evaluator_impl(impl_);
+    if (!detail::is_1body_operator(ev.oper)) {
+        const auto status = detail::validate_operator_params(
+            ev.oper, slot, ev.prescale, /*check_values=*/true, "libaoint::Evaluator");
+        if (!status) status.rethrow();
+    } else {
+        const auto status = detail::validate_operator_params(
+            ev.oper, slot, ev.prescale, /*check_values=*/true, "libaoint::Evaluator");
+        if (!status && status.kind != detail::ParamErrorKind::missing_charges) {
+            status.rethrow();
+        }
+        (void)detail::checked_nshellsets(
+            ev.oper, ev.braket, ev.deriv_order, slot.point_charges().size());
+    }
+    ev.params = std::move(slot);
+    ev.validate_params_and_bake(/*from_ctor=*/true);
+    if (ev.held_schwarz_bounds &&
+        !schwarz_kernel_matches_evaluator(ev.held_schwarz_bounds->impl(), ev)) {
+        ev.held_schwarz_bounds.reset();
+    }
 }
 
 Evaluator& Evaluator::set_precision(double prec)
 {
-    impl_->precision = (prec > 0.0 && std::isfinite(prec)) ? prec : 0.0;
-    impl_->ln_precision = impl_->precision > 0.0
-                              ? std::log(impl_->precision)
-                              : std::numeric_limits<double>::lowest();
-    impl_->base_qconfig.precision = impl_->precision;
+    auto& ev = require_evaluator_impl(impl_);
+    ev.precision = (prec > 0.0 && std::isfinite(prec)) ? prec : 0.0;
+    ev.ln_precision = ev.precision > 0.0
+                          ? std::log(ev.precision)
+                          : std::numeric_limits<double>::lowest();
+    ev.base_qconfig.precision = ev.precision;
     return *this;
 }
 
-double Evaluator::precision() const noexcept { return impl_->precision; }
+double Evaluator::precision() const noexcept { return impl_ ? impl_->precision : 0.0; }
 
 Evaluator& Evaluator::set(ScreeningMethod method)
 {
-    impl_->screening_method = method;
+    auto& ev = require_evaluator_impl(impl_);
+    ev.screening_method = method;
     return *this;
 }
 
-ScreeningMethod Evaluator::screening_method() const noexcept { return impl_->screening_method; }
+ScreeningMethod Evaluator::screening_method() const noexcept
+{
+    return impl_ ? impl_->screening_method : ScreeningMethod::Invalid;
+}
 
 Evaluator& Evaluator::set_schwarz_bounds(const SchwarzBounds* bounds)
 {
+    auto& ev = require_evaluator_impl(impl_);
     if (bounds != nullptr) {
-        if (detail::is_1body_operator(impl_->oper)) {
+        if (detail::is_1body_operator(ev.oper)) {
             throw std::logic_error(
                 "libaoint::Evaluator::set_schwarz_bounds: SchwarzBounds applies only to two-body operators");
         }
-        if (bounds->oper() != impl_->oper) {
+        if (bounds->oper() != ev.oper) {
             throw std::invalid_argument(
                 "libaoint::Evaluator::set_schwarz_bounds: SchwarzBounds operator does not match Evaluator");
         }
-        const int nbra = impl_->bra_basis.nshells();
-        const int nket = impl_->ket_basis.nshells();
         bool match = false;
-        switch (impl_->braket) {
+        switch (ev.braket) {
         case BraKet::xx_xx:
-            match = (bounds->nshells() == nbra && bounds->nshells() == nket);
+            match = basis_context_matches(bounds->basis(), ev.bra_basis) &&
+                    basis_context_matches(bounds->basis(), ev.ket_basis);
             break;
         case BraKet::xs_xx:
-            match = (bounds->has_aux() && bounds->aux_nshells() == nbra &&
-                     bounds->nshells() == nket);
+            match = bounds->has_aux() &&
+                    basis_context_matches(bounds->aux_basis(), ev.bra_basis) &&
+                    basis_context_matches(bounds->basis(), ev.ket_basis);
             break;
         case BraKet::xx_xs:
-            match = (bounds->has_aux() && bounds->nshells() == nbra &&
-                     bounds->aux_nshells() == nket);
+            match = bounds->has_aux() &&
+                    basis_context_matches(bounds->basis(), ev.bra_basis) &&
+                    basis_context_matches(bounds->aux_basis(), ev.ket_basis);
             break;
         case BraKet::xs_xs:
-            match = (bounds->has_aux() && bounds->aux_nshells() == nbra &&
-                     bounds->aux_nshells() == nket);
+            match = bounds->has_aux() &&
+                    basis_context_matches(bounds->aux_basis(), ev.bra_basis) &&
+                    basis_context_matches(bounds->aux_basis(), ev.ket_basis);
             break;
         default:
             break;
         }
         if (!match) {
             throw std::invalid_argument(
-                "libaoint::Evaluator::set_schwarz_bounds: SchwarzBounds basis dimensions do not match Evaluator");
+                "libaoint::Evaluator::set_schwarz_bounds: SchwarzBounds basis does not match Evaluator");
         }
+        if (!schwarz_kernel_matches_evaluator(bounds->impl(), ev)) {
+            throw std::invalid_argument(
+                "libaoint::Evaluator::set_schwarz_bounds: SchwarzBounds operator parameters or basis convention do not match Evaluator");
+        }
+        ev.held_schwarz_bounds = *bounds;
+    } else {
+        ev.held_schwarz_bounds.reset();
     }
-    impl_->schwarz_bounds = bounds;
     return *this;
 }
 
-const SchwarzBounds* Evaluator::schwarz_bounds() const noexcept { return impl_->schwarz_bounds; }
+const SchwarzBounds* Evaluator::schwarz_bounds() const noexcept
+{
+    return impl_ ? impl_->schwarz_bounds() : nullptr;
+}
 
 Evaluator& Evaluator::prescale_by(double scale)
 {
-    impl_->prescale = scale;
-    impl_->validate_params_and_bake(/*from_ctor=*/false);
+    auto& ev = require_evaluator_impl(impl_);
+    if (!std::isfinite(scale)) {
+        throw std::invalid_argument("libaoint::Evaluator::prescale_by: prescale must be finite");
+    }
+    ev.prescale = scale;
+    ev.validate_params_and_bake(/*from_ctor=*/false);
     return *this;
 }
 
-double Evaluator::prescaled_by() const noexcept { return impl_->prescale; }
+double Evaluator::prescaled_by() const noexcept { return impl_ ? impl_->prescale : 1.0; }
 
 Evaluator& Evaluator::set(CartesianShellNormalization norm)
 {
-    impl_->cartesian_norm = norm;
-    impl_->rebuild_axis_modes();
+    auto& ev = require_evaluator_impl(impl_);
+    if (norm != CartesianShellNormalization::standard &&
+        norm != CartesianShellNormalization::uniform) {
+        throw std::invalid_argument(
+            "libaoint::Evaluator::set: invalid Cartesian shell normalization");
+    }
+    ev.cartesian_norm = norm;
+    ev.rebuild_axis_modes();
+    if (ev.held_schwarz_bounds &&
+        ev.held_schwarz_bounds->impl().cartesian_norm != norm) {
+        ev.held_schwarz_bounds.reset();
+    }
     return *this;
 }
 
 CartesianShellNormalization Evaluator::cartesian_shell_normalization() const noexcept
 {
-    return impl_->cartesian_norm;
+    return impl_ ? impl_->cartesian_norm : CartesianShellNormalization::standard;
 }
 
 SHGShellOrdering Evaluator::solid_harmonics_ordering() const noexcept
 {
-    return impl_->shg_ordering;
+    return impl_ ? impl_->shg_ordering : SHGShellOrdering_Standard;
 }
 
-Operator Evaluator::oper() const noexcept { return impl_->oper; }
-BraKet Evaluator::braket() const noexcept { return impl_->braket; }
-int Evaluator::deriv_order() const noexcept { return impl_->deriv_order; }
-const BasisContext& Evaluator::bra_basis() const noexcept { return impl_->bra_basis; }
-const BasisContext& Evaluator::ket_basis() const noexcept { return impl_->ket_basis; }
+Operator Evaluator::oper() const noexcept { return impl_ ? impl_->oper : Operator::invalid; }
+BraKet Evaluator::braket() const noexcept { return impl_ ? impl_->braket : BraKet::invalid; }
+int Evaluator::deriv_order() const noexcept { return impl_ ? impl_->deriv_order : 0; }
+const BasisContext& Evaluator::bra_basis() const noexcept
+{
+    static const BasisContext kEmpty;
+    return impl_ ? impl_->bra_basis : kEmpty;
+}
+const BasisContext& Evaluator::ket_basis() const noexcept
+{
+    static const BasisContext kEmpty;
+    return impl_ ? impl_->ket_basis : kEmpty;
+}
 
 std::size_t Evaluator::nshellsets() const
 {
+    const auto& ev = require_evaluator_impl(impl_);
     return detail::checked_nshellsets(
-        impl_->oper, impl_->braket, impl_->deriv_order,
-        impl_->params.point_charges().size());
+        ev.oper, ev.braket, ev.deriv_order,
+        ev.params.point_charges().size());
 }
 
 std::size_t Evaluator::ncompact_shellsets() const
 {
+    const auto& ev = require_evaluator_impl(impl_);
     const bool has_charge_derivs =
-        detail::is_nuclear_family(impl_->oper) || impl_->oper == Operator::opVop;
-    if (has_charge_derivs && impl_->deriv_order == 2) {
+        detail::is_nuclear_family(ev.oper) || ev.oper == Operator::opVop;
+    if (has_charge_derivs && ev.deriv_order == 2) {
         const std::size_t ncomp =
-            static_cast<std::size_t>(detail::operator_components(impl_->oper));
+            static_cast<std::size_t>(detail::operator_components(ev.oper));
         const std::size_t per_comp =
-            21 + detail::checked_mul(24, impl_->params.point_charges().size(),
+            21 + detail::checked_mul(24, ev.params.point_charges().size(),
                                      "libaoint::Evaluator::ncompact_shellsets");
         return detail::checked_mul(ncomp, per_comp, "libaoint::Evaluator::ncompact_shellsets");
     }
@@ -379,24 +494,26 @@ std::size_t Evaluator::ncompact_shellsets() const
 
 std::size_t Evaluator::shellset_size(int s1, int s2) const
 {
-    if (impl_->braket != BraKet::x_x && impl_->braket != BraKet::xs_xs) {
+    const auto& ev = require_evaluator_impl(impl_);
+    if (ev.braket != BraKet::x_x && ev.braket != BraKet::xs_xs) {
         throw std::invalid_argument(
             "libaoint::Evaluator::shellset_size(s1, s2): requires BraKet::x_x or xs_xs");
     }
-    return impl_->bra_basis.shell_size(s1) * impl_->ket_basis.shell_size(s2);
+    return ev.bra_basis.shell_size(s1) * ev.ket_basis.shell_size(s2);
 }
 
 std::size_t Evaluator::shellset_size(int s1, int s2, int s3) const
 {
-    if (impl_->braket == BraKet::xs_xx) {
-        return impl_->bra_basis.shell_size(s1) *
-               impl_->ket_basis.shell_size(s2) *
-               impl_->ket_basis.shell_size(s3);
+    const auto& ev = require_evaluator_impl(impl_);
+    if (ev.braket == BraKet::xs_xx) {
+        return ev.bra_basis.shell_size(s1) *
+               ev.ket_basis.shell_size(s2) *
+               ev.ket_basis.shell_size(s3);
     }
-    if (impl_->braket == BraKet::xx_xs) {
-        return impl_->bra_basis.shell_size(s1) *
-               impl_->bra_basis.shell_size(s2) *
-               impl_->ket_basis.shell_size(s3);
+    if (ev.braket == BraKet::xx_xs) {
+        return ev.bra_basis.shell_size(s1) *
+               ev.bra_basis.shell_size(s2) *
+               ev.ket_basis.shell_size(s3);
     }
     throw std::invalid_argument(
         "libaoint::Evaluator::shellset_size(s1, s2, s3): requires BraKet::xs_xx or xx_xs");
@@ -404,16 +521,18 @@ std::size_t Evaluator::shellset_size(int s1, int s2, int s3) const
 
 std::size_t Evaluator::shellset_size(int s1, int s2, int s3, int s4) const
 {
-    if (impl_->braket != BraKet::xx_xx) {
+    const auto& ev = require_evaluator_impl(impl_);
+    if (ev.braket != BraKet::xx_xx) {
         throw std::invalid_argument(
             "libaoint::Evaluator::shellset_size(s1, s2, s3, s4): requires BraKet::xx_xx");
     }
-    return impl_->bra_basis.shell_size(s1) * impl_->bra_basis.shell_size(s2) *
-           impl_->ket_basis.shell_size(s3) * impl_->ket_basis.shell_size(s4);
+    return ev.bra_basis.shell_size(s1) * ev.bra_basis.shell_size(s2) *
+           ev.ket_basis.shell_size(s3) * ev.ket_basis.shell_size(s4);
 }
 
 std::size_t Evaluator::max_shellset_size() const noexcept
 {
+    if (!impl_) return 0;
     const std::size_t mb = impl_->bra_basis.max_shell_size();
     const std::size_t mk = impl_->ket_basis.max_shell_size();
     switch (impl_->braket) {
@@ -439,6 +558,7 @@ std::size_t Evaluator::max_buffer_size() const
 
 void Evaluator::compute1_compact(int i, int j, double* out, Workspace& ws) const
 {
+    (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (!detail::is_1body_operator(impl_->oper)) {
         throw std::logic_error(
@@ -469,6 +589,7 @@ void Evaluator::compute1_compact(int i, int j, double* out, Workspace& ws) const
 
 void Evaluator::compute1(int i, int j, double* out, Workspace& ws) const
 {
+    (void)require_evaluator_impl(impl_);
     const bool has_charge_derivs =
         detail::is_nuclear_family(impl_->oper) || impl_->oper == Operator::opVop;
     if (!(has_charge_derivs && impl_->deriv_order == 2)) {
@@ -506,6 +627,7 @@ bool Evaluator::compute2(
     int i, int j, int k, int l,
     double* out, Workspace& ws, double cutoff) const
 {
+    (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (impl_->braket != BraKet::xx_xx) {
         throw std::logic_error("libaoint::Evaluator::compute2: requires BraKet::xx_xx");
@@ -557,6 +679,7 @@ bool Evaluator::compute3c(
     int s1, int s2, int s3,
     double* out, Workspace& ws, double cutoff) const
 {
+    (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (impl_->braket != BraKet::xs_xx && impl_->braket != BraKet::xx_xs) {
         throw std::logic_error(
@@ -639,6 +762,7 @@ bool Evaluator::compute2c(
     int p, int q,
     double* out, Workspace& ws, double cutoff) const
 {
+    (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (impl_->braket != BraKet::xs_xs) {
         throw std::logic_error("libaoint::Evaluator::compute2c: requires BraKet::xs_xs");

@@ -217,6 +217,14 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
     }
     const std::string display_name = std::filesystem::path(file_dot_g94).filename().string();
     std::vector<std::vector<Shell>> by_element(119);
+    std::error_code dir_ec;
+    if (std::filesystem::is_directory(file_dot_g94, dir_ec)) {
+        if (throw_if_missing) {
+            throw std::ios_base::failure(
+                "libaoint::BasisSet: path is a directory, not a basis file: " + display_name);
+        }
+        return by_element;
+    }
     std::ifstream is(file_dot_g94);
     if (!is) {
         if (throw_if_missing) {
@@ -229,8 +237,27 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
     }
 
     std::size_t line_no = 0;
-    auto next_line = [&is, &line_no](std::string& line) -> bool {
-        while (std::getline(is, line)) {
+    constexpr std::size_t kMaxBasisLineBytes = 1024u * 1024u;  // 1 MiB cap per line
+    auto read_bounded_line = [&](std::string& out) -> bool {
+        out.clear();
+        char ch = '\0';
+        while (is.get(ch)) {
+            if (ch == '\n') return true;
+            if (out.size() >= kMaxBasisLineBytes) {
+                throw std::logic_error("libaoint::BasisSet: line exceeds 1 MiB limit at line " +
+                                       std::to_string(line_no + 1) + " in " + display_name);
+            }
+            out.push_back(ch);
+        }
+        if (is.bad()) {
+            throw std::ios_base::failure("libaoint::BasisSet: I/O error while reading " +
+                                         display_name);
+        }
+        return !out.empty();
+    };
+
+    auto next_line = [&](std::string& line) -> bool {
+        while (read_bounded_line(line)) {
             ++line_no;
             line = trim(line);
             if (line.empty() || line[0] == '!') continue;

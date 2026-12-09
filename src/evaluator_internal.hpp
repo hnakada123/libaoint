@@ -6,6 +6,7 @@
 // `src/evaluator_deriv.cpp`, and `src/evaluator_matrix.cpp`.
 
 #include "libaoint/evaluator.h"
+#include "libaoint/schwarz.h"
 
 #include "context_internal.hpp"
 #include "engine_bridge.hpp"
@@ -18,6 +19,8 @@
 
 #include <array>
 #include <limits>
+#include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace libaoint {
@@ -69,7 +72,12 @@ struct Evaluator::Impl {
     double ln_precision = std::numeric_limits<double>::lowest();
     double prescale = 1.0;
     ScreeningMethod screening_method = ScreeningMethod::Invalid;
-    const SchwarzBounds* schwarz_bounds = nullptr;
+    std::optional<SchwarzBounds> held_schwarz_bounds;
+
+    const SchwarzBounds* schwarz_bounds() const noexcept
+    {
+        return held_schwarz_bounds ? &(*held_schwarz_bounds) : nullptr;
+    }
 
     CartesianShellNormalization cartesian_norm = CartesianShellNormalization::standard;
     SHGShellOrdering shg_ordering = SHGShellOrdering_Standard;
@@ -121,5 +129,13 @@ struct Evaluator::Impl {
         int s0, int s1, int s2, int s3,
         double cutoff) const;
 };
+
+inline Evaluator::Impl& require_evaluator_impl(const std::unique_ptr<Evaluator::Impl>& p)
+{
+    if (!p) {
+        throw std::logic_error("libaoint::Evaluator: operation on moved-from Evaluator");
+    }
+    return *p;
+}
 
 }  // namespace libaoint

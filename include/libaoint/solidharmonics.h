@@ -82,17 +82,35 @@ public:
     }
 
     /// The nonzero coefficients of row r ...
-    const Real* row_values(std::size_t r) const { return values_.data() + row_offset_[r]; }
+    const Real* row_values(std::size_t r) const
+    {
+        check_row(r);
+        return values_.data() + row_offset_[r];
+    }
     /// ... the Cartesian functions they multiply ...
-    const unsigned int* row_idx(std::size_t r) const { return colidx_.data() + row_offset_[r]; }
+    const unsigned int* row_idx(std::size_t r) const
+    {
+        check_row(r);
+        return colidx_.data() + row_offset_[r];
+    }
     /// ... and their number.
-    unsigned int nnz(std::size_t r) const { return row_offset_[r + 1] - row_offset_[r]; }
+    unsigned int nnz(std::size_t r) const
+    {
+        check_row(r);
+        return row_offset_[r + 1] - row_offset_[r];
+    }
 
     /// Coefficient of the Cartesian Gaussian x^lx y^ly z^lz in the real
     /// solid harmonic Gaussian (l, m); 0 unless lx + ly + lz == l.
     static Real coeff(int l, int m, int lx, int ly, int lz)
     {
-        if (lx < 0 || ly < 0 || lz < 0 || lx + ly + lz != l || m < -l || m > l) return Real(0);
+        if (l < 0 || lx < 0 || ly < 0 || lz < 0) return Real(0);
+        if (static_cast<unsigned int>(l) > max_l) {
+            throw std::out_of_range("libaoint::solidharmonics: only 0 <= l <= 8 is supported");
+        }
+        if (lx > l || ly > l || lz > l || lx + ly + lz != l || m < -l || m > l) {
+            return Real(0);
+        }
         const int nc = (l + 1) * (l + 2) / 2;
         // position of (lx, ly, lz) in CCA order
         const int c = (l - lx) * (l - lx + 1) / 2 + lz;
@@ -102,6 +120,13 @@ public:
 
 private:
     static constexpr unsigned int max_l = 8;
+
+    void check_row(std::size_t r) const
+    {
+        if (row_offset_.size() < 2 || r + 1 >= row_offset_.size()) {
+            throw std::out_of_range("libaoint::solidharmonics: row index out of range");
+        }
+    }
 
     SolidHarmonicsCoefficients(int l, bool standard) : l_(l) { init_for_ordering(standard); }
 
@@ -171,6 +196,10 @@ void transform_index(std::size_t outer, std::size_t l, std::size_t inner, const 
     const auto& coefs = SolidHarmonicsCoefficients<Real>::instance(static_cast<unsigned int>(l));
     const std::size_t nc = (l + 1) * (l + 2) / 2;
     const std::size_t np = 2 * l + 1;
+    const std::size_t max_dim = std::max(nc, np);
+    if (inner != 0 && outer > std::numeric_limits<std::size_t>::max() / max_dim / inner) {
+        throw std::overflow_error("libaoint::solidharmonics: size overflow");
+    }
     for (std::size_t o = 0; o < outer; ++o) {
         const Real* s = src + o * nc * inner;
         Real* t = tgt + o * np * inner;
@@ -313,6 +342,9 @@ void tform(const Shell& shell_row, const Shell& shell_col, const Real* source_bl
     } else if (shell_col.pure) {
         tform_cols(shell_row.cartesian_size(), shell_col.l, source_blk, target_blk);
     } else {
+        if (shell_row.l < 0 || shell_row.l > 8 || shell_col.l < 0 || shell_col.l > 8) {
+            throw std::out_of_range("libaoint::solidharmonics: only 0 <= l <= 8 is supported");
+        }
         std::copy_n(source_blk, shell_row.cartesian_size() * shell_col.cartesian_size(),
                     target_blk);
     }

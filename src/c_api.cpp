@@ -3,6 +3,8 @@
 #include "libaoint/c_api.h"
 #include "libaoint.hpp"
 
+#include "engine_params.hpp"
+
 static_assert(LIBAOINT_OP_OVERLAP == static_cast<int>(libaoint::Operator::overlap));
 static_assert(LIBAOINT_OP_OPVOP == static_cast<int>(libaoint::Operator::opVop));
 static_assert(LIBAOINT_OP_DELTA == static_cast<int>(libaoint::Operator::delta));
@@ -19,12 +21,14 @@ static_assert(LIBAOINT_BRAKET_XS_XS == static_cast<int>(libaoint::BraKet::xs_xs)
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <new>
-#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -80,7 +84,6 @@ struct libaoint_deriv2_screener {
 
 struct libaoint_evaluator {
     libaoint::Evaluator impl;
-    std::optional<libaoint::SchwarzBounds> held_schwarz;
 };
 
 namespace {
@@ -117,7 +120,12 @@ int guard(Fn&& fn) noexcept
     } catch (const std::overflow_error& e) {
         return set_error(LIBAOINT_ERR_OVERFLOW, e.what());
     } catch (const std::length_error& e) {
-        return set_error(LIBAOINT_ERR_LMAX, e.what());
+        const std::string_view msg(e.what());
+        const bool is_lmax =
+            msg.find("angular momentum") != std::string_view::npos ||
+            msg.find("Hermite order") != std::string_view::npos ||
+            msg.find("l+1") != std::string_view::npos;
+        return set_error(is_lmax ? LIBAOINT_ERR_LMAX : LIBAOINT_ERR_OVERFLOW, e.what());
     } catch (const std::logic_error& e) {
         return set_error(LIBAOINT_ERR_LOGIC, e.what());
     } catch (const std::bad_alloc& e) {
@@ -186,8 +194,24 @@ int c_prescale_by(Handle* h, double scale, const char* fn)
 {
     return guard([&] {
         if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        if (!std::isfinite(scale)) {
+            throw std::invalid_argument(std::string(fn) + ": prescale must be finite");
+        }
         h->impl.prescale_by(scale);
     });
+}
+
+template <class Handle, class Params>
+void apply_checked_c_params(Handle* h, const Params& params, const char* fn)
+{
+    libaoint::detail::OperatorParamSlot slot;
+    slot.store(params);
+    const auto status = libaoint::detail::validate_operator_params(
+        h->impl.oper(), slot, h->impl.prescaled_by(), /*check_values=*/true, fn);
+    if (!status && status.kind != libaoint::detail::ParamErrorKind::missing_charges) {
+        status.rethrow();
+    }
+    h->impl.set_params(params);
 }
 
 template <class Handle>
@@ -204,7 +228,7 @@ int c_set_omega(Handle* h, double omega, const char* fn)
 {
     return guard([&] {
         if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        h->impl.set_params(omega);
+        apply_checked_c_params(h, omega, fn);
     });
 }
 
@@ -213,7 +237,7 @@ int c_set_erfx(Handle* h, double omega, double lambda, double sigma, const char*
 {
     return guard([&] {
         if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        h->impl.set_params(std::array<double, 3>{{omega, lambda, sigma}});
+        apply_checked_c_params(h, std::array<double, 3>{{omega, lambda, sigma}}, fn);
     });
 }
 
@@ -222,7 +246,7 @@ int c_set_origin(Handle* h, const double origin[3], const char* fn)
 {
     return guard([&] {
         if (!h || !origin) throw std::invalid_argument(std::string(fn) + ": null argument");
-        h->impl.set_params(std::array<double, 3>{{origin[0], origin[1], origin[2]}});
+        apply_checked_c_params(h, std::array<double, 3>{{origin[0], origin[1], origin[2]}}, fn);
     });
 }
 
@@ -232,7 +256,7 @@ int c_set_point_charges(
 {
     return guard([&] {
         if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        h->impl.set_params(build_point_charges(ncharges, charges, coords_xyz));
+        apply_checked_c_params(h, build_point_charges(ncharges, charges, coords_xyz), fn);
     });
 }
 
@@ -247,7 +271,8 @@ int c_set_gaussian_charges(
 {
     return guard([&] {
         if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        h->impl.set_params(build_gaussian_charges(ncharges, charges, coords_xyz, zetas));
+        apply_checked_c_params(
+            h, build_gaussian_charges(ncharges, charges, coords_xyz, zetas), fn);
     });
 }
 
@@ -264,12 +289,14 @@ int c_set_attenuated_charges(
     return guard([&] {
         if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
         if (zetas == nullptr) {
-            h->impl.set_params(
-                std::make_tuple(omega, build_point_charges(ncharges, charges, coords_xyz)));
+            apply_checked_c_params(
+                h, std::make_tuple(omega, build_point_charges(ncharges, charges, coords_xyz)), fn);
         } else {
-            h->impl.set_params(
+            apply_checked_c_params(
+                h,
                 std::make_tuple(omega,
-                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)));
+                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)),
+                fn);
         }
     });
 }
@@ -290,12 +317,14 @@ int c_set_erfx_charges(
         if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
         const std::array<double, 3> triple{{omega, lambda, sigma}};
         if (zetas == nullptr) {
-            h->impl.set_params(
-                std::make_tuple(triple, build_point_charges(ncharges, charges, coords_xyz)));
+            apply_checked_c_params(
+                h, std::make_tuple(triple, build_point_charges(ncharges, charges, coords_xyz)), fn);
         } else {
-            h->impl.set_params(
+            apply_checked_c_params(
+                h,
                 std::make_tuple(triple,
-                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)));
+                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)),
+                fn);
         }
     });
 }
@@ -312,7 +341,7 @@ int c_set_geminal(
         libaoint::ContractedGaussianGeminal g;
         g.reserve(nterms);
         for (size_t i = 0; i < nterms; ++i) g.emplace_back(exponents[i], coeffs[i]);
-        h->impl.set_params(std::move(g));
+        apply_checked_c_params(h, g, fn);
     });
 }
 
@@ -377,8 +406,8 @@ libaoint_shell_t* libaoint_shell_create(
         if (nprim == 0 || alpha == nullptr || coeff == nullptr || origin == nullptr) {
             throw std::invalid_argument("libaoint_shell_create: null pointer or zero primitives");
         }
-        if (l < 0) {
-            throw std::invalid_argument("libaoint_shell_create: angular momentum must be >= 0");
+        if (l < 0 || l > libaoint::max_shell_am) {
+            throw std::invalid_argument("libaoint_shell_create: angular momentum out of valid range");
         }
         libaoint::svector<double> a(alpha, alpha + nprim);
         libaoint::Shell::Contraction c;
@@ -629,6 +658,9 @@ int libaoint_grid_engine_prescale_by(libaoint_grid_engine_t* eng, double scale)
 {
     return guard([&] {
         if (!eng) throw std::invalid_argument("libaoint_grid_engine_prescale_by: null engine");
+        if (!std::isfinite(scale)) {
+            throw std::invalid_argument("libaoint_grid_engine_prescale_by: prescale must be finite");
+        }
         eng->impl.prescale_by(scale);
     });
 }
@@ -669,6 +701,7 @@ int libaoint_grid_engine_compute(
             throw std::invalid_argument(
                 "libaoint_grid_engine_compute: grids_xyz must not be null when ngrids > 0");
         }
+        (void)libaoint::detail::checked_mul(3, ngrids, "libaoint_grid_engine_compute");
         // std::array<double, 3> is layout-compatible with double[3]
         static_assert(sizeof(std::array<double, 3>) == 3 * sizeof(double),
                       "std::array<double, 3> must be tightly packed");
@@ -694,6 +727,10 @@ int libaoint_overlap3c_engine_prescale_by(libaoint_overlap3c_engine_t* eng, doub
     return guard([&] {
         if (!eng) {
             throw std::invalid_argument("libaoint_overlap3c_engine_prescale_by: null engine");
+        }
+        if (!std::isfinite(scale)) {
+            throw std::invalid_argument(
+                "libaoint_overlap3c_engine_prescale_by: prescale must be finite");
         }
         eng->impl.prescale_by(scale);
     });
@@ -1420,7 +1457,7 @@ libaoint_evaluator_t* libaoint_evaluator_create(
             precision,
             libaoint::Engine::empty_pod{},
             static_cast<libaoint::BraKet>(braket));
-        result = new libaoint_evaluator{std::move(ev), std::nullopt};
+        result = new libaoint_evaluator{std::move(ev)};
     });
     return status == LIBAOINT_OK ? result : nullptr;
 }
@@ -1477,12 +1514,8 @@ int libaoint_evaluator_set_schwarz_bounds(
         }
         if (bounds == nullptr) {
             ev->impl.set_schwarz_bounds(nullptr);
-            ev->held_schwarz.reset();
         } else {
-            libaoint::SchwarzBounds copy = bounds->impl;
-            ev->impl.set_schwarz_bounds(&copy);
-            ev->held_schwarz.emplace(std::move(copy));
-            ev->impl.set_schwarz_bounds(&(*ev->held_schwarz));
+            ev->impl.set_schwarz_bounds(&bounds->impl);
         }
     });
 }

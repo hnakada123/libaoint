@@ -144,10 +144,12 @@ SchwarzBounds::SchwarzBounds(
     impl->aux_basis = aux_basis;
     impl->oper = oper;
     impl->max_deriv_order = max_deriv_order;
+    impl->cartesian_norm = cart_norm;
+    impl->shg_ordering = solid_harmonics_ordering();
 
     const detail::ShellConvention conv{
         cart_norm == CartesianShellNormalization::uniform,
-        solid_harmonics_ordering() != SHGShellOrdering_Standard};
+        impl->shg_ordering != SHGShellOrdering_Standard};
 
     engine::TwoBodyKernel kernel;
     engine::QuartetConfig base_cfg;
@@ -157,12 +159,17 @@ SchwarzBounds::SchwarzBounds(
     base_cfg.prescale = 1.0;
     const bool zero_op =
         detail::populate_two_body_operator(oper, params, kernel, base_cfg);
+    impl->zero_op = zero_op;
+    impl->full_scale = base_cfg.full_scale;
+    impl->erf_scale = base_cfg.erf_scale;
+    impl->omega = base_cfg.omega;
+    impl->kernel_terms = kernel.terms;
 
     const auto& b_impl = basis.impl();
     const int nsh = basis.nshells();
     const std::size_t npair =
         detail::checked_mul(static_cast<std::size_t>(nsh),
-                            static_cast<std::size_t>(nsh + 1),
+                            static_cast<std::size_t>(nsh) + 1u,
                             "libaoint::SchwarzBounds") / 2;
     impl->pairs_sqrt_d0.assign(npair, 0.0);
     if (max_deriv_order >= 1) {
@@ -374,6 +381,29 @@ SchwarzBounds::SchwarzBounds(
 
     impl->sqrt_emax = upper_sqrt(impl->emax);
     impl_ = std::move(impl);
+}
+
+namespace {
+
+const std::shared_ptr<const SchwarzBounds::Impl>& empty_schwarz_impl() noexcept
+{
+    static const auto kEmpty = std::make_shared<const SchwarzBounds::Impl>();
+    return kEmpty;
+}
+
+}  // namespace
+
+SchwarzBounds::SchwarzBounds(SchwarzBounds&& other) noexcept
+    : impl_(std::exchange(other.impl_, empty_schwarz_impl()))
+{
+}
+
+SchwarzBounds& SchwarzBounds::operator=(SchwarzBounds&& other) noexcept
+{
+    if (this != &other) {
+        impl_ = std::exchange(other.impl_, empty_schwarz_impl());
+    }
+    return *this;
 }
 
 const BasisContext& SchwarzBounds::basis() const noexcept { return impl_->basis; }

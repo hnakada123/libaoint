@@ -30,9 +30,9 @@ void validate_public_shell(
             ": generally contracted shells are not supported (split into one contraction per shell)");
     }
     const auto& c = s.contr[0];
-    if (c.l < 0) {
+    if (c.l < 0 || c.l > max_shell_am) {
         throw std::invalid_argument(
-            std::string(caller) + ": angular momentum must be non-negative");
+            std::string(caller) + ": angular momentum out of valid range");
     }
     if (require_nonempty && s.alpha.empty()) {
         throw std::invalid_argument(
@@ -116,11 +116,11 @@ void attach_shifted_shells_d1(
     engine::md_eri::Shell& up1,
     engine::md_eri::Shell& dn1)
 {
-    if (base.l + 1 <= engine::kGeneralMaxL) {
+    if (base.l >= 0 && base.l < engine::kGeneralMaxL) {
         engine::make_derivative_shifted_shell(base, 1, base.l + 1, up1, /*update_uid=*/true);
         base.shifted_up = &up1;
     }
-    if (base.l >= 1) {
+    if (base.l >= 1 && base.l - 1 <= engine::kGeneralMaxL) {
         engine::make_derivative_shifted_shell(base, 1, base.l - 1, dn1, /*update_uid=*/true);
         base.shifted_dn = &dn1;
     }
@@ -136,7 +136,7 @@ void attach_shifted_shells_d2(
 {
     bool mid_built = false;
     if (base.shifted_up != nullptr) {
-        if (up1.l + 1 <= engine::kGeneralMaxL) {
+        if (up1.l >= 0 && up1.l < engine::kGeneralMaxL) {
             engine::make_derivative_shifted_shell(up1, 1, up1.l + 1, up2, /*update_uid=*/true);
             up1.shifted_up = &up2;
         }
@@ -145,11 +145,14 @@ void attach_shifted_shells_d2(
         mid_built = true;
     }
     if (base.shifted_dn != nullptr) {
-        if (!mid_built) {
+        if (!mid_built && base.l <= engine::kGeneralMaxL) {
             engine::make_derivative_shifted_shell(dn1, 1, base.l, mid2, /*update_uid=*/true);
+            mid_built = true;
         }
-        dn1.shifted_up = &mid2;
-        if (dn1.l >= 1) {
+        if (mid_built) {
+            dn1.shifted_up = &mid2;
+        }
+        if (dn1.l >= 1 && dn1.l - 1 <= engine::kGeneralMaxL) {
             engine::make_derivative_shifted_shell(dn1, 1, dn1.l - 1, dn2, /*update_uid=*/true);
             dn1.shifted_dn = &dn2;
         }

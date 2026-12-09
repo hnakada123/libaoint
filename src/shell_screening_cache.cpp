@@ -235,8 +235,8 @@ public:
             return m.uid;
         }
 
-        if (c.l < 0 || !std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) ||
-            !std::isfinite(s.O[2])) {
+        if (c.l < 0 || c.l > max_shell_am || s.alpha.empty() ||
+            !std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
             return 0;
         }
         const std::size_t nprim = s.alpha.size();

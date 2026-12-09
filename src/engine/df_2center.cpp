@@ -177,11 +177,20 @@ const SingleCenterHermiteShell& single_center_hermite_shell(int l, ShellAxisMode
         }
         return tbl;
     }();
+    if (l < 0 || l > kGeneralMaxL) {
+        throw std::out_of_range("libaoint: single_center_hermite_shell angular momentum out of range");
+    }
     return all_tables[static_cast<std::size_t>(l)][static_cast<std::size_t>(mode)];
 }
 
 inline void eval_boys_df(double T, int L, double* F) noexcept
 {
+    if (L < 0) return;
+    if (std::isnan(T)) [[unlikely]] {
+        for (int m = 0; m <= L; ++m) F[m] = T;
+        return;
+    }
+    if (T < 0.0) T = 0.0;
     if (L <= kBoysMaxM) [[likely]] {
         boys_func_exact_scalar(T, L, F);
     } else {
@@ -281,8 +290,12 @@ void compute_df_2center_blocks(
     const std::size_t out_size = static_cast<std::size_t>(dimP) * dimQ;
 
     const bool has_kernel = (config.kernel != nullptr);
-    const bool has_full = (!has_kernel && config.full_scale != 0.0);
-    const bool has_lr = (!has_kernel && config.erf_scale != 0.0 && config.omega > 0.0);
+    double full_scale = config.full_scale;
+    double erf_scale = config.erf_scale;
+    double omega = config.omega;
+    const double omega2 = has_kernel ? 0.0 : normalize_rsh_scales(full_scale, erf_scale, omega);
+    const bool has_full = (!has_kernel && full_scale != 0.0);
+    const bool has_lr = (!has_kernel && erf_scale != 0.0 && omega2 > 0.0);
     if (!has_kernel && !has_full && !has_lr) {
         for (int b = 0; b < nblocks; ++b) {
             if (blocks[b].dst != nullptr) std::fill_n(blocks[b].dst, out_size, 0.0);
@@ -309,7 +322,7 @@ void compute_df_2center_blocks(
         q_list = primQ_vec.data();
     }
     for (const auto& pr : P.primitives) {
-        if (std::abs(pr.coefficient) < config.precision) continue;
+        if (!(pr.exponent > 0.0) || std::abs(pr.coefficient) < config.precision) continue;
         const double inv = 1.0 / pr.exponent;
         const double half_inv = 0.5 * inv;
         double pref = pr.coefficient * inv;
@@ -321,7 +334,7 @@ void compute_df_2center_blocks(
         for (int k = 1; k < shP.num_sp; ++k) dst_p.rel_pow[k] = dst_p.rel_pow[k - 1] * half_inv;
     }
     for (const auto& pr : Q.primitives) {
-        if (std::abs(pr.coefficient) < config.precision) continue;
+        if (!(pr.exponent > 0.0) || std::abs(pr.coefficient) < config.precision) continue;
         const double inv = 1.0 / pr.exponent;
         const double half_inv = 0.5 * inv;
         double pref = pr.coefficient * inv;
@@ -345,7 +358,6 @@ void compute_df_2center_blocks(
         P.center[2] - Q.center[2],
     };
     const double PQ2 = PQ[0] * PQ[0] + PQ[1] * PQ[1] + PQ[2] * PQ[2];
-    const double omega2 = config.omega * config.omega;
 
     const auto& H = df2c_hermite_tables();
     const int nHerm = num_tetrahedral_hermite(L);
@@ -381,12 +393,12 @@ void compute_df_2center_blocks(
         } else {
             if (has_full) {
                 eval_boys_df(T, L, F_tmp);
-                for (int m = 0; m <= L; ++m) G[m] += config.full_scale * F_tmp[m];
+                for (int m = 0; m <= L; ++m) G[m] += full_scale * F_tmp[m];
             }
             if (has_lr) {
                 const double theta2 = omega2 / (omega2 + rho);
                 eval_boys_df(theta2 * T, L, F_tmp);
-                double s = config.erf_scale * std::sqrt(theta2);
+                double s = erf_scale * std::sqrt(theta2);
                 for (int m = 0; m <= L; ++m) {
                     G[m] += s * F_tmp[m];
                     s *= theta2;
@@ -459,7 +471,7 @@ void compute_df_2center_blocks(
             Vec4d G_v[kBoysMaxM + 1];
             eval_rsh_boys_scaled_vec4(
                 L, Vec4d::load(rho_arr), Vec4d::load(T_arr), Vec4d::load(pref_arr),
-                has_full, config.full_scale, has_lr, config.erf_scale, omega2, G_v);
+                has_full, full_scale, has_lr, erf_scale, omega2, G_v);
 
             Vec4d* cur_v = eval_tetrahedral_hermite_r(L, H, G_v, pq_v, r_va, r_vb);
 
@@ -526,12 +538,12 @@ void compute_df_2center_blocks(
                 } else {
                     if (has_full) {
                         eval_boys_df(T, L, F_tmp);
-                        for (int m = 0; m <= L; ++m) G[m] += config.full_scale * F_tmp[m];
+                        for (int m = 0; m <= L; ++m) G[m] += full_scale * F_tmp[m];
                     }
                     if (has_lr) {
                         const double theta2 = omega2 / (omega2 + rho);
                         eval_boys_df(theta2 * T, L, F_tmp);
-                        double s = config.erf_scale * std::sqrt(theta2);
+                        double s = erf_scale * std::sqrt(theta2);
                         for (int m = 0; m <= L; ++m) {
                             G[m] += s * F_tmp[m];
                             s *= theta2;
@@ -873,8 +885,12 @@ void compute_df_3center(
     const std::size_t out_size = static_cast<std::size_t>(dimP) * dim_ij;
 
     const bool has_kernel = (config.kernel != nullptr);
-    const bool has_full = (!has_kernel && config.full_scale != 0.0);
-    const bool has_lr = (!has_kernel && config.erf_scale != 0.0 && config.omega > 0.0);
+    double full_scale = config.full_scale;
+    double erf_scale = config.erf_scale;
+    double omega = config.omega;
+    const double omega2 = has_kernel ? 0.0 : normalize_rsh_scales(full_scale, erf_scale, omega);
+    const bool has_full = (!has_kernel && full_scale != 0.0);
+    const bool has_lr = (!has_kernel && erf_scale != 0.0 && omega2 > 0.0);
     const int nSlotP = static_cast<int>(shP.tuv_slots.size());
     if ((!has_kernel && !has_full && !has_lr) || nSlotP == 0) {
         std::fill_n(out, out_size, 0.0);
@@ -895,7 +911,7 @@ void compute_df_3center(
     }
     int nP = 0;
     for (const auto& pr : P.primitives) {
-        if (std::abs(pr.coefficient) < config.precision) continue;
+        if (!(pr.exponent > 0.0) || std::abs(pr.coefficient) < config.precision) continue;
         const double inv = 1.0 / pr.exponent;
         const double half_inv = 0.5 * inv;
         double pref = pr.coefficient * inv;
@@ -948,7 +964,6 @@ void compute_df_3center(
         std::memset(scr.Y_slots.data(), 0, ys_sz * sizeof(double));
     }
 
-    const double omega2 = config.omega * config.omega;
     const double P0 = P.center[0], P1 = P.center[1], P2 = P.center[2];
     double r_a[kMaxDfHermite];
     double r_b[kMaxDfHermite];
@@ -978,12 +993,12 @@ void compute_df_3center(
                     for (int m = 0; m <= L; ++m) G_stk[m] = 0.0;
                     if (has_full) {
                         eval_boys_df(T, L, F_tmp);
-                        for (int m = 0; m <= L; ++m) G_stk[m] += config.full_scale * F_tmp[m];
+                        for (int m = 0; m <= L; ++m) G_stk[m] += full_scale * F_tmp[m];
                     }
                     if (has_lr) {
                         const double theta2 = omega2 / (omega2 + rho);
                         eval_boys_df(theta2 * T, L, F_tmp);
-                        double s = config.erf_scale * std::sqrt(theta2);
+                        double s = erf_scale * std::sqrt(theta2);
                         for (int m = 0; m <= L; ++m) {
                             G_stk[m] += s * F_tmp[m];
                             s *= theta2;
@@ -1048,7 +1063,7 @@ void compute_df_3center(
                 } else {
                     eval_rsh_boys_scaled_vec4(
                         L, rho_v, T_v, pref_v,
-                        has_full, config.full_scale, has_lr, config.erf_scale, omega2, G_v);
+                        has_full, full_scale, has_lr, erf_scale, omega2, G_v);
                 }
 
                 const Vec4d pq_v[3] = {

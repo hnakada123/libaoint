@@ -769,11 +769,10 @@ void accumulate_direct_compact_hybrid(
     double full_scale, double erf_scale, double omega,
     double* __restrict__ rep_acc)
 {
+    const double omega2 = normalize_rsh_scales(full_scale, erf_scale, omega);
     const bool has_full = (full_scale != 0.0);
-    const bool has_lr = (erf_scale != 0.0 && omega > 0.0);
+    const bool has_lr = (erf_scale != 0.0 && omega2 > 0.0);
     if (!has_full && !has_lr) return;
-
-    const double omega2 = omega * omega;
     const int nroots = (la + lb + lc + ld) / 2 + 1;
     const std::size_t full_axis_size =
         static_cast<std::size_t>(plan.nmax + 1) * (lc + 1) * (plan.mmax + 1) * (la + 1);
@@ -1012,6 +1011,10 @@ void contract_rys_cart_from_pairs_full_direct(
     double full_scale, double erf_scale, double omega,
     double* __restrict__ acc)
 {
+    if (la < 0 || la > kEngineMaxL || lb < 0 || lb > kEngineMaxL ||
+        lc < 0 || lc > kEngineMaxL || ld < 0 || ld > kEngineMaxL) {
+        throw std::length_error("libaoint: Direct Rys angular momentum out of supported range");
+    }
     const int na = ncart(la), nb = ncart(lb), nc = ncart(lc), nd = ncart(ld);
     const std::size_t n = static_cast<std::size_t>(na) * nb * nc * nd;
     const std::size_t n_out =
@@ -1067,6 +1070,10 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
     double full_scale, double erf_scale, double omega,
     double* __restrict__ global_acc)
 {
+    if (la < 0 || la > kEngineMaxL || lb < 0 || lb > kEngineMaxL ||
+        lc < 0 || lc > kEngineMaxL || ld < 0 || ld > kEngineMaxL) {
+        throw std::length_error("libaoint: Direct Rys angular momentum out of supported range");
+    }
     const int na = ncart(la), nb = ncart(lb), nc = ncart(lc), nd = ncart(ld);
     const std::size_t n = static_cast<std::size_t>(na) * nb * nc * nd;
     const std::size_t n_out =

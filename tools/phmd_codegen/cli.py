@@ -107,13 +107,16 @@ def main(argv: list[str] | None = None) -> None:
 
     # Multi-file split modes.
     if mode.startswith("quartet_") and mode.endswith("_split"):
-        m = re.match(r"quartet_(\d)(\d)(\d)(\d)_split$", mode)
+        m = re.match(r"quartet_([0-3])([0-3])([0-3])([0-3])_split$", mode)
         if not m:
             print(f"Unknown mode: {mode}", file=sys.stderr)
             sys.exit(1)
         la, lb, lc, ld = (int(m.group(i)) for i in (1, 2, 3, 4))
         out_dir = args[1] if len(args) > 1 else "."
         block_size = int(args[2]) if len(args) > 2 else 128
+        if block_size < 1:
+            print(f"block_size must be >= 1, got {block_size}", file=sys.stderr)
+            sys.exit(1)
         for path in gen_kernel_ph_split_files(la, lb, lc, ld, out_dir, block_size):
             print(path)
         return
@@ -121,6 +124,9 @@ def main(argv: list[str] | None = None) -> None:
     if mode == "d_kern_ph_pairs_split":
         out_dir = args[1] if len(args) > 1 else "."
         n_shards = int(args[2]) if len(args) > 2 else 16
+        if n_shards < 1:
+            print(f"n_shards must be >= 1, got {n_shards}", file=sys.stderr)
+            sys.exit(1)
         for path in gen_pair_shard_files(out_dir, n_shards, coplanar=False):
             print(path)
         return
@@ -128,6 +134,9 @@ def main(argv: list[str] | None = None) -> None:
     if mode == "d_kern_ph_pairs_coplanar_split":
         out_dir = args[1] if len(args) > 1 else "."
         n_shards = int(args[2]) if len(args) > 2 else 16
+        if n_shards < 1:
+            print(f"n_shards must be >= 1, got {n_shards}", file=sys.stderr)
+            sys.exit(1)
         for path in gen_pair_shard_files(out_dir, n_shards, coplanar=True):
             print(path)
         return

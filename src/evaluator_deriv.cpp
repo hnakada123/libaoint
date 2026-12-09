@@ -39,6 +39,84 @@ inline void check_quartet_shell_indices(
     }
 }
 
+inline bool same_basis_shells(
+    const BasisContext& a,
+    const BasisContext& b) noexcept
+{
+    if (&a.impl() == &b.impl()) return true;
+    return a.impl().shells == b.impl().shells;
+}
+
+inline void validate_explicit_4c_bounds(
+    const Evaluator::Impl& ev,
+    const SchwarzBounds& bounds,
+    const char* caller)
+{
+    if (bounds.oper() != ev.oper) {
+        throw std::invalid_argument(
+            std::string(caller) + ": SchwarzBounds operator does not match Evaluator");
+    }
+    if (!same_basis_shells(bounds.basis(), ev.bra_basis) ||
+        !same_basis_shells(bounds.basis(), ev.ket_basis)) {
+        throw std::invalid_argument(
+            std::string(caller) + ": SchwarzBounds basis does not match Evaluator");
+    }
+    const auto& sb = bounds.impl();
+    if (sb.cartesian_norm != ev.cartesian_norm || sb.shg_ordering != ev.shg_ordering ||
+        sb.zero_op != ev.zero_two_body ||
+        (!sb.zero_op && !ev.use_general_two_body_kernel &&
+         (!sb.kernel_terms.empty() ||
+          sb.full_scale != ev.base_qconfig.full_scale ||
+          sb.erf_scale != ev.base_qconfig.erf_scale ||
+          sb.omega != ev.base_qconfig.omega))) {
+        throw std::invalid_argument(
+            std::string(caller) + ": SchwarzBounds operator parameters or basis convention do not match Evaluator");
+    }
+    if (!sb.zero_op && ev.use_general_two_body_kernel) {
+        const auto& ev_terms = ev.two_body_kernel.terms;
+        bool ok = (sb.kernel_terms.size() == ev_terms.size());
+        for (std::size_t idx = 0; ok && idx < ev_terms.size(); ++idx) {
+            ok = sb.kernel_terms[idx].kind == ev_terms[idx].kind &&
+                 sb.kernel_terms[idx].coef == ev_terms[idx].coef &&
+                 sb.kernel_terms[idx].param == ev_terms[idx].param;
+        }
+        if (!ok) {
+            throw std::invalid_argument(
+                std::string(caller) + ": SchwarzBounds operator parameters do not match Evaluator");
+        }
+    }
+}
+
+inline void validate_atom_group_plan(
+    int group_count,
+    int skipped_group,
+    const std::array<std::uint8_t, 4>& center_mask_of_group,
+    const char* caller)
+{
+    if (group_count < 0 || group_count > 4) {
+        throw std::invalid_argument(
+            std::string(caller) + ": plan.group_count must be in 0..4");
+    }
+    if (skipped_group < -1 ||
+        (group_count == 0 ? skipped_group != -1 : skipped_group >= group_count)) {
+        throw std::invalid_argument(
+            std::string(caller) + ": plan.skipped_group is out of range");
+    }
+    std::uint8_t seen = 0u;
+    for (int g = 0; g < group_count; ++g) {
+        const std::uint8_t cmask = center_mask_of_group[static_cast<std::size_t>(g)];
+        if ((cmask & ~0x0Fu) != 0u) {
+            throw std::invalid_argument(
+                std::string(caller) + ": plan.center_mask_of_group has bits outside 0..3");
+        }
+        if ((seen & cmask) != 0u) {
+            throw std::invalid_argument(
+                std::string(caller) + ": plan.center_mask_of_group masks must be pairwise disjoint");
+        }
+        seen |= cmask;
+    }
+}
+
 }  // namespace
 
 QuartetAtomPlan Evaluator::plan_deriv1_atoms(
@@ -48,6 +126,7 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms(
     double threshold,
     double density_factor) const
 {
+    (void)require_evaluator_impl(impl_);
     if (impl_->braket != BraKet::xx_xx) {
         throw std::logic_error(
             "libaoint::Evaluator::plan_deriv1_atoms: requires BraKet::xx_xx");
@@ -100,7 +179,10 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms(
     }
     plan.active_axes = ax_init;
 
-    const SchwarzBounds* eff_bounds = (bounds != nullptr) ? bounds : impl_->schwarz_bounds;
+    if (bounds != nullptr) {
+        validate_explicit_4c_bounds(*impl_, *bounds, "libaoint::Evaluator::plan_deriv1_atoms");
+    }
+    const SchwarzBounds* eff_bounds = (bounds != nullptr) ? bounds : impl_->schwarz_bounds();
     if (eff_bounds != nullptr && threshold > 0.0) {
         detail::apply_deriv1_bound_screening(
             *eff_bounds, i, j, k, l, threshold, density_factor, plan);
@@ -115,6 +197,7 @@ bool Evaluator::compute_deriv1_masked(
     Workspace& ws,
     double cutoff) const
 {
+    (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 1) {
         throw std::logic_error(
@@ -233,11 +316,15 @@ bool Evaluator::compute_deriv1_atoms(
     Workspace& ws,
     double cutoff) const
 {
+    (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 1) {
         throw std::logic_error(
             "libaoint::Evaluator::compute_deriv1_atoms: requires BraKet::xx_xx and deriv_order == 1");
     }
+    validate_atom_group_plan(
+        plan.group_count, plan.skipped_group, plan.center_mask_of_group,
+        "libaoint::Evaluator::compute_deriv1_atoms");
     if (plan.group_count <= 1 || plan.active_axes == 0) return false;
     if (group_out == nullptr) {
         throw std::invalid_argument(
@@ -324,6 +411,10 @@ bool Evaluator::compute_deriv1_atoms(
             rest &= (rest - 1u);
             for (int ax = 0; ax < 3; ++ax) {
                 if ((g_axes & (1u << ax)) == 0) continue;
+                if (extra_idx >= extra_adds.size()) {
+                    throw std::invalid_argument(
+                        "libaoint::Evaluator::compute_deriv1_atoms: invalid overlapping atom plan");
+                }
                 double* extra_buf = scratch.data() + extra_idx * out_size;
                 slot_ptrs[static_cast<std::size_t>(3 * slot + ax)] = extra_buf;
                 extra_adds[extra_idx] = {
@@ -356,6 +447,7 @@ bool Evaluator::compute_deriv2_masked(
     Workspace& ws,
     double cutoff) const
 {
+    (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 2) {
         throw std::logic_error(
@@ -422,6 +514,7 @@ QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms(
     double threshold,
     double density_factor) const
 {
+    (void)require_evaluator_impl(impl_);
     if (impl_->braket != BraKet::xx_xx) {
         throw std::logic_error(
             "libaoint::Evaluator::plan_deriv2_atoms: requires BraKet::xx_xx");
@@ -479,7 +572,10 @@ QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms(
         if (rmask != 0u) plan.any_active = true;
     }
 
-    const SchwarzBounds* eff_bounds = (bounds != nullptr) ? bounds : impl_->schwarz_bounds;
+    if (bounds != nullptr) {
+        validate_explicit_4c_bounds(*impl_, *bounds, "libaoint::Evaluator::plan_deriv2_atoms");
+    }
+    const SchwarzBounds* eff_bounds = (bounds != nullptr) ? bounds : impl_->schwarz_bounds();
     if (eff_bounds != nullptr && threshold > 0.0) {
         detail::apply_deriv2_bound_screening(
             *eff_bounds, i, j, k, l, threshold, density_factor, plan);
@@ -494,11 +590,15 @@ bool Evaluator::compute_deriv2_atoms(
     Workspace& ws,
     double cutoff) const
 {
+    (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 2) {
         throw std::logic_error(
             "libaoint::Evaluator::compute_deriv2_atoms: requires BraKet::xx_xx and deriv_order == 2");
     }
+    validate_atom_group_plan(
+        plan.group_count, plan.skipped_group, plan.center_mask_of_group,
+        "libaoint::Evaluator::compute_deriv2_atoms");
     if (plan.group_count <= 1 || !plan.any_active) return false;
 
     const auto& b_impl = impl_->bra_basis.impl();
@@ -564,6 +664,10 @@ bool Evaluator::compute_deriv2_atoms(
                     primary_bound = true;
                     any_target = true;
                 } else {
+                    if (nextra >= pending.size()) {
+                        throw std::invalid_argument(
+                            "libaoint::Evaluator::compute_deriv2_atoms: invalid overlapping atom plan");
+                    }
                     pending[nextra++] = {sidx, dst, w};
                     any_target = true;
                 }

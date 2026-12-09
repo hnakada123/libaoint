@@ -39,22 +39,28 @@ option(LIBAOINT_NATIVE "Tune for the build machine (-march=native)" ${LIBAOINT_I
 option(LIBAOINT_BUILD_TESTS "Build the test programs" ${LIBAOINT_IS_TOP_LEVEL})
 option(LIBAOINT_BUILD_EXAMPLES "Build the examples" ${LIBAOINT_IS_TOP_LEVEL})
 option(LIBAOINT_BUILD_BENCHMARKS "Build the libint2 comparison benchmark (needs libint2)" OFF)
-option(LIBAOINT_ENABLE_HARDENING "Enable stack-protector and fortify hardening flags (GCC/Clang)" OFF)
+option(LIBAOINT_ENABLE_HARDENING "Enable compiler/linker hardening and stdlib bounds assertions (GCC/Clang)" ON)
 option(LIBAOINT_ENABLE_WARNINGS "Enable extra compiler warnings (-Wall -Wextra)" OFF)
+option(LIBAOINT_SANITIZE_GENERATED "Instrument generated PH+MD kernel TUs when sanitizers are active" OFF)
+option(LIBAOINT_AUTODETECT_LIBINT_DATADIR "Auto-detect system libint2 basis directory (/usr/share/libint) when LIBAOINT_DATADIR is empty" ON)
 option(BUILD_SHARED_LIBS "Build libaoint as a shared library" OFF)
 set(LIBAOINT_DATADIR "" CACHE PATH
-    "Default directory with basis-set .g94 files (or a 'basis' subdirectory); empty = auto-detect libint2's")
+    "Default directory with basis-set .g94 files (or a 'basis' subdirectory); empty = auto-detect system libint2's")
 
 include(GNUInstallDirs)
 include(CheckCXXCompilerFlag)
+include(CheckLinkerFlag)
 find_package(Threads REQUIRED)
 
 # --------------------------------------------------------------------------
-# Default basis-set library location: reuse libint2's if one is installed.
+# Default basis-set library location: reuse system libint2's if enabled.
 # --------------------------------------------------------------------------
 if(LIBAOINT_DATADIR STREQUAL "")
-  file(GLOB _libint_data_dirs LIST_DIRECTORIES true
-       /usr/share/libint/*/basis /usr/local/share/libint/*/basis)
+  set(_libint_data_dirs "")
+  if(LIBAOINT_AUTODETECT_LIBINT_DATADIR)
+    file(GLOB _libint_data_dirs LIST_DIRECTORIES true
+         /usr/share/libint/*/basis)
+  endif()
   if(_libint_data_dirs)
     list(SORT _libint_data_dirs COMPARE NATURAL)
     list(GET _libint_data_dirs -1 _libint_basis)
@@ -65,6 +71,8 @@ if(LIBAOINT_DATADIR STREQUAL "")
 else()
   set(LIBAOINT_DATADIR_EFFECTIVE "${LIBAOINT_DATADIR}")
 endif()
+string(REPLACE "\\" "\\\\" _libaoint_datadir_escaped "${LIBAOINT_DATADIR_EFFECTIVE}")
+string(REPLACE "\"" "\\\"" _libaoint_datadir_escaped "${_libaoint_datadir_escaped}")
 message(STATUS "libaoint: default basis data path = ${LIBAOINT_DATADIR_EFFECTIVE}")
 
 # --------------------------------------------------------------------------
@@ -127,7 +135,7 @@ target_include_directories(libaoint
     ${CMAKE_CURRENT_SOURCE_DIR}/src/engine
 )
 target_compile_definitions(libaoint PRIVATE
-  LIBAOINT_DATADIR="${LIBAOINT_DATADIR_EFFECTIVE}")
+  LIBAOINT_DATADIR="${_libaoint_datadir_escaped}")
 target_compile_features(libaoint PUBLIC cxx_std_17 PRIVATE cxx_std_20)
 target_link_libraries(libaoint PUBLIC Threads::Threads)
 # Strip the leading "lib" from OUTPUT_NAME so Unix toolchains produce
@@ -150,19 +158,84 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(libaoint PRIVATE -Wall -Wextra)
   endif()
   if(LIBAOINT_ENABLE_HARDENING)
+    target_compile_definitions(libaoint PRIVATE _GLIBCXX_ASSERTIONS)
     check_cxx_compiler_flag(-fstack-protector-strong LIBAOINT_HAVE_STACK_PROTECTOR)
     if(LIBAOINT_HAVE_STACK_PROTECTOR)
       target_compile_options(libaoint PRIVATE -fstack-protector-strong)
     endif()
-    target_compile_definitions(libaoint PRIVATE
-      $<$<NOT:$<CONFIG:Debug>>:_FORTIFY_SOURCE=2>)
+    check_cxx_compiler_flag(-fstack-clash-protection LIBAOINT_HAVE_STACK_CLASH_PROTECTION)
+    if(LIBAOINT_HAVE_STACK_CLASH_PROTECTION)
+      target_compile_options(libaoint PRIVATE -fstack-clash-protection)
+    endif()
+    check_cxx_compiler_flag(-fcf-protection=full LIBAOINT_HAVE_CF_PROTECTION)
+    if(LIBAOINT_HAVE_CF_PROTECTION)
+      target_compile_options(libaoint PRIVATE -fcf-protection=full)
+    endif()
+    check_cxx_compiler_flag("-O2 -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3" LIBAOINT_HAVE_FORTIFY3)
+    if(LIBAOINT_HAVE_FORTIFY3)
+      target_compile_options(libaoint PRIVATE
+        "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>:-Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3>")
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      check_linker_flag(CXX "-Wl,-z,relro,-z,now" LIBAOINT_HAVE_LD_RELRO_NOW)
+      if(LIBAOINT_HAVE_LD_RELRO_NOW)
+        target_link_options(libaoint PRIVATE "-Wl,-z,relro,-z,now")
+      endif()
+      check_linker_flag(CXX "-Wl,-z,noexecstack" LIBAOINT_HAVE_LD_NOEXECSTACK)
+      if(LIBAOINT_HAVE_LD_NOEXECSTACK)
+        target_link_options(libaoint PRIVATE "-Wl,-z,noexecstack")
+      endif()
+    endif()
   endif()
 endif()
 
-# The largest generated kernels are slow to optimize with LTO.
+# The largest generated kernels are slow to optimize with LTO, and internal
+# engine translation units do not form part of the public shared-library ABI.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(${LIBAOINT_ENGINE_GENERATED}
-    PROPERTIES COMPILE_OPTIONS "-fno-lto")
+  set(_libaoint_internal_engine_sources
+    src/engine/axis_transform.cpp
+    src/engine/derivative_shift.cpp
+    src/engine/df_2center.cpp
+    src/engine/engine_scratch.cpp
+    src/engine/eri_deriv.cpp
+    src/engine/eri_dispatch.cpp
+    src/engine/eri_quartet.cpp
+    src/engine/grid_potential_1e.cpp
+    src/engine/md_1e.cpp
+    src/engine/md_1e_nuclear.cpp
+    src/engine/md_eri_helpers.cpp
+    src/engine/md_general.cpp
+    src/engine/one_electron.cpp
+    src/engine/overlap_3c.cpp
+    src/engine/pair_cache.cpp
+    src/engine/rys_direct.cpp
+    src/engine/rys_direct_deriv.cpp
+    src/engine/schwarz_diag.cpp
+    src/engine/two_body_core.cpp
+    src/engine/wigner_so3.cpp
+  )
+  if(NOT (BUILD_SHARED_LIBS AND LIBAOINT_BUILD_TESTS))
+    list(APPEND _libaoint_internal_engine_sources src/engine/rys_quad.cpp)
+  endif()
+  set_source_files_properties(${_libaoint_internal_engine_sources}
+    PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
+
+  set(_libaoint_generated_hidden ${LIBAOINT_ENGINE_GENERATED})
+  if(BUILD_SHARED_LIBS AND LIBAOINT_BUILD_TESTS)
+    list(REMOVE_ITEM _libaoint_generated_hidden
+      src/engine/generated/boys_grid_cheb_data.cpp
+      src/engine/generated/rys_cheb_coeffs.cpp)
+    set_source_files_properties(
+      src/engine/generated/boys_grid_cheb_data.cpp
+      src/engine/generated/rys_cheb_coeffs.cpp
+      PROPERTIES COMPILE_OPTIONS "-fno-lto;-g0")
+  endif()
+  set(_libaoint_gen_flags "-fno-lto;-g0;-fvisibility=hidden;-fvisibility-inlines-hidden")
+  if(NOT LIBAOINT_SANITIZE_GENERATED AND CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
+    list(APPEND _libaoint_gen_flags "-fno-sanitize=all")
+  endif()
+  set_source_files_properties(${_libaoint_generated_hidden}
+    PROPERTIES COMPILE_OPTIONS "${_libaoint_gen_flags}")
 endif()
 
 # libint2 compatibility shim: code written for libint2 links

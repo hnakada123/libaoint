@@ -13,7 +13,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import codegen_common
-from phmd_codegen import algebra, emit_cxx, emit_pair, manifest, verify
+from phmd_codegen import algebra, emit_cxx, emit_pair, manifest, sharding, verify
 
 
 class CodegenCommonTest(unittest.TestCase):
@@ -85,9 +85,30 @@ class ManifestTest(unittest.TestCase):
         single_ref = (gen_dir / "phmd_single_dispatch.inc").read_text(encoding="utf-8")
         self.assertEqual(manifest.gen_single_dispatch_header(), single_ref)
 
+        coplanar_ref = (gen_dir / "phmd_coplanar_dispatch.inc").read_text(encoding="utf-8")
+        self.assertEqual(manifest.gen_coplanar_dispatch_header(), coplanar_ref)
+
+        pair_ref = (gen_dir / "phmd_pair_dispatch.inc").read_text(encoding="utf-8")
+        self.assertEqual(manifest.gen_pair_dispatch_header(), pair_ref)
+
     def test_all_generated_cpp_sources_exist(self) -> None:
         for rel in manifest.all_generated_cpp_sources():
             self.assertTrue((ROOT_DIR / rel).is_file(), f"Missing generated source: {rel}")
+
+    def test_sharding_and_verify_bounds_validation(self) -> None:
+        with self.assertRaises(ValueError):
+            sharding.gen_kernel_ph_split_files(1, 0, 0, 0, "/tmp/unused", block_size=0)
+        with self.assertRaises(ValueError):
+            sharding.gen_pair_shard_files("/tmp/unused", n_shards=0)
+        with self.assertRaises(ValueError):
+            sharding.gen_pair_shard_files("/tmp/unused", n_shards=61)
+        with self.assertRaises(SystemExit):
+            orig_argv = sys.argv
+            try:
+                sys.argv = ["verify.py", "9999"]
+                verify.main()
+            finally:
+                sys.argv = orig_argv
 
 
 if __name__ == "__main__":

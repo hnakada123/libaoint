@@ -11,9 +11,11 @@
 #include "rys_cheb_coeffs.hpp"
 #include "simd.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <stdexcept>
 
 namespace libaoint::engine::rys {
 
@@ -220,7 +222,6 @@ inline void roots_weights_fixed(double T, double* __restrict__ t2_out, double* _
 
 void roots_weights(int N, double T, double* t2_out, double* W_out)
 {
-    assert(N >= 1 && N <= N_MAX);
     static_assert(N_MAX == 13, "update switch cases if N_MAX changes");
     switch (N) {
     case 1:  roots_weights_fixed<1>(T, t2_out, W_out); return;
@@ -236,7 +237,13 @@ void roots_weights(int N, double T, double* t2_out, double* W_out)
     case 11: roots_weights_fixed<11>(T, t2_out, W_out); return;
     case 12: roots_weights_fixed<12>(T, t2_out, W_out); return;
     case 13: roots_weights_fixed<13>(T, t2_out, W_out); return;
-    default: return;
+    default:
+        if (N > 0) {
+            if (t2_out != nullptr) std::fill_n(t2_out, N, 0.0);
+            if (W_out != nullptr) std::fill_n(W_out, N, 0.0);
+        }
+        throw std::out_of_range(
+            "libaoint::engine::rys::roots_weights: quadrature order N is outside [1, 13]");
     }
 }
 

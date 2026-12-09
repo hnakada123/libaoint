@@ -54,8 +54,8 @@ Shell::Shell(svector<real_t> _alpha,
             throw std::invalid_argument(
                 "libaoint::Shell: number of coefficients != number of exponents");
         }
-        if (c.l < 0) {
-            throw std::invalid_argument("libaoint::Shell: negative angular momentum");
+        if (c.l < 0 || c.l > max_shell_am) {
+            throw std::invalid_argument("libaoint::Shell: angular momentum out of valid range");
         }
         for (const real_t coef : c.coeff) {
             if (!std::isfinite(coef)) {
@@ -97,8 +97,8 @@ void Shell::renorm()
             throw std::invalid_argument(
                 "libaoint::Shell: number of coefficients != number of exponents");
         }
-        if (c.l < 0) {
-            throw std::invalid_argument("libaoint::Shell: negative angular momentum");
+        if (c.l < 0 || c.l > max_shell_am) {
+            throw std::invalid_argument("libaoint::Shell: angular momentum out of valid range");
         }
         for (const real_t coef : c.coeff) {
             if (!std::isfinite(coef)) {
@@ -118,17 +118,33 @@ void Shell::renorm()
                 const double cp = c.coeff[p];
                 norm2 += cp * cp;
                 for (std::size_t q = p + 1; q < np; ++q) {
-                    const double s = std::pow(
-                        2.0 * std::sqrt(alpha[p] * alpha[q]) / (alpha[p] + alpha[q]),
-                        l + 1.5);
+                    const double sum_pq = alpha[p] + alpha[q];
+                    const double s = std::isfinite(sum_pq)
+                                         ? std::pow(2.0 * std::sqrt(alpha[p] / sum_pq) *
+                                                        std::sqrt(alpha[q] / sum_pq),
+                                                    l + 1.5)
+                                         : 0.0;
                     norm2 += 2.0 * cp * c.coeff[q] * s;
                 }
+            }
+            if (!std::isfinite(norm2)) {
+                throw std::invalid_argument(
+                    "libaoint::Shell: contraction norm overflowed to non-finite value");
             }
             if (norm2 > 0.0) scale = 1.0 / std::sqrt(norm2);
         }
         // coefficients of normalized primitives -> unnormalized primitives
         for (std::size_t p = 0; p < np; ++p) {
-            c.coeff[p] *= scale * primitive_norm(alpha[p], l);
+            const double pnorm = primitive_norm(alpha[p], l);
+            if (!(pnorm > 0.0) || !std::isfinite(pnorm) || !std::isfinite(scale)) {
+                throw std::invalid_argument(
+                    "libaoint::Shell: primitive normalization overflowed or underflowed");
+            }
+            c.coeff[p] *= scale * pnorm;
+            if (!std::isfinite(c.coeff[p])) {
+                throw std::invalid_argument(
+                    "libaoint::Shell: normalized contraction coefficient overflowed");
+            }
         }
     }
     max_ln_coeff.resize(np);

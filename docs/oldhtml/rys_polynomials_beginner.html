@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;"/>
 <meta name="description" content="Rys多項式の根と重みを、1点求積の手計算と二つの数値実験で学ぶ入門。点数・パラメータTを動かし、求積の意味と精度を直感から理解します。"/>
 <title>libaoint — Rys多項式の根と重み：手計算と図で学ぶ入門</title>
 <style>
@@ -598,16 +599,32 @@ C++での処理と数値精度の検証
             {s: (15 + 2 * r) / 35, W: (18 - r) / 36}];
   }
 
-  function nodePlot(points) {
-    const nodes = points.map((point, a) => {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svgEl(tag, attrs, text) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, String(v));
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function renderNodePlot(container, points) {
+    const children = [
+      svgEl('path', {d: 'M50 60H670 M50 54V66 M360 54V66 M670 54V66', class: 'axis'}),
+      svgEl('text', {x: 50, y: 88, 'text-anchor': 'middle'}, '0'),
+      svgEl('text', {x: 360, y: 88, 'text-anchor': 'middle'}, '0.5'),
+      svgEl('text', {x: 670, y: 88, 'text-anchor': 'middle'}, '1'),
+    ];
+    points.forEach((point, a) => {
       const x = 50 + 620 * Math.sqrt(point.s);
-      return `<circle cx="${x}" cy="60" r="7" class="node"/>
-        <text x="${x}" y="32" text-anchor="middle" class="node-label">t${a + 1} = ${Math.sqrt(point.s).toFixed(5)}</text>
-        <text x="${x}" y="118" text-anchor="middle" class="weight-label">W${a + 1} = ${point.W.toFixed(5)}</text>`;
-    }).join('');
-    return `<path d="M50 60H670 M50 54V66 M360 54V66 M670 54V66" class="axis"/>
-      <text x="50" y="88" text-anchor="middle">0</text><text x="360" y="88" text-anchor="middle">0.5</text>
-      <text x="670" y="88" text-anchor="middle">1</text>${nodes}`;
+      children.push(
+        svgEl('circle', {cx: x, cy: 60, r: 7, class: 'node'}),
+        svgEl('text', {x, y: 32, 'text-anchor': 'middle', class: 'node-label'},
+              `t${a + 1} = ${Math.sqrt(point.s).toFixed(5)}`),
+        svgEl('text', {x, y: 118, 'text-anchor': 'middle', class: 'weight-label'},
+              `W${a + 1} = ${point.W.toFixed(5)}`),
+      );
+    });
+    container.replaceChildren(...children);
   }
 
   function renderQuadrature() {
@@ -649,7 +666,7 @@ C++での処理と数値精度の検証
     byId('quad-exact').textContent = fmt(exact);
     byId('quad-value').textContent = fmt(result);
     byId('quad-error').textContent = fmt(error);
-    byId('quad-nodes').innerHTML = nodePlot(points);
+    renderNodePlot(byId('quad-nodes'), points);
     byId('quad-nodes').setAttribute('aria-label', `${N}点求積の根の位置と重み`);
     const close = error <= 64 * Number.EPSILON * Math.max(1, Math.abs(exact), absoluteSum);
     status.className = close ? 'lab-status' : 'lab-status difference';
@@ -659,7 +676,7 @@ C++での処理と数値精度の検証
   }
 
   const slider = byId('parameter-step');
-  function parameterPlot(sample) {
+  function renderParameterPlot(container, sample) {
     const coords = Array.from({length: 201}, (_, i) => {
       const t = i / 200;
       return `${(50 + 620 * t).toFixed(3)},${(190 - 155 * Math.exp(-sample.T * t * t)).toFixed(3)}`;
@@ -667,14 +684,19 @@ C++での処理と数値精度の検証
     const path = 'M' + coords.join(' L');
     const rootX = 50 + 620 * Math.sqrt(sample.s);
     const rootY = 190 - 155 * Math.exp(-sample.T * sample.s);
-    return `<path d="${path} L670,190 L50,190Z" class="curve-area"/>
-      <path d="M50 35V190H670 M360 185V195 M670 185V195" class="axis"/>
-      <path d="${path}" class="curve"/>
-      <path d="M${rootX} 30V190" class="root-marker"/>
-      <circle cx="${rootX}" cy="${rootY}" r="5" class="root-dot"/>
-      <text x="30" y="41" text-anchor="end">1</text><text x="50" y="221" text-anchor="middle">0</text>
-      <text x="360" y="221" text-anchor="middle">0.5</text><text x="670" y="221" text-anchor="middle">1</text>
-      <text x="697" y="221">t</text><text x="430" y="35" class="node-label">T = ${sample.T}</text>`;
+    container.replaceChildren(
+      svgEl('path', {d: `${path} L670,190 L50,190Z`, class: 'curve-area'}),
+      svgEl('path', {d: 'M50 35V190H670 M360 185V195 M670 185V195', class: 'axis'}),
+      svgEl('path', {d: path, class: 'curve'}),
+      svgEl('path', {d: `M${rootX} 30V190`, class: 'root-marker'}),
+      svgEl('circle', {cx: rootX, cy: rootY, r: 5, class: 'root-dot'}),
+      svgEl('text', {x: 30, y: 41, 'text-anchor': 'end'}, '1'),
+      svgEl('text', {x: 50, y: 221, 'text-anchor': 'middle'}, '0'),
+      svgEl('text', {x: 360, y: 221, 'text-anchor': 'middle'}, '0.5'),
+      svgEl('text', {x: 670, y: 221, 'text-anchor': 'middle'}, '1'),
+      svgEl('text', {x: 697, y: 221}, 't'),
+      svgEl('text', {x: 430, y: 35, class: 'node-label'}, `T = ${sample.T}`),
+    );
   }
 
   function renderParameter() {
@@ -683,7 +705,7 @@ C++での処理と数値精度の検証
     const sample = samples[index];
     slider.setAttribute('aria-valuetext', `T = ${sample.T}`);
     byId('parameter-value').textContent = `T = ${sample.T}`;
-    byId('parameter-plot').innerHTML = parameterPlot(sample);
+    renderParameterPlot(byId('parameter-plot'), sample);
     byId('parameter-plot').setAttribute('aria-label', `T=${sample.T}の重み関数と1点求積の根。根は${concise(Math.sqrt(sample.s))}、重みは${concise(sample.W)}`);
     byId('parameter-root').textContent = concise(Math.sqrt(sample.s));
     byId('parameter-square').textContent = concise(sample.s);

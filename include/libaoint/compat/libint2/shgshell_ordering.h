@@ -45,7 +45,7 @@ inline int INT_SOLIDHARMINDEX(int sho, int l, int m)
 ///   END_FOR_SOLIDHARM
 #define FOR_SOLIDHARM_STANDARD(l, m) for ((m) = -(l); (m) <= (l); ++(m)) {
 #define FOR_SOLIDHARM_GAUSSIAN(l, m) \
-    for ((m) = 0; (m) != (l) + 1; (m) = (m) > 0 ? -(m) : 1 - (m)) {
+    for ((m) = 0; (l) >= 0 && (m) != (l) + 1; (m) = (m) > 0 ? -(m) : 1 - (m)) {
 #define FOR_SOLIDHARM_MOLDEN(l, m) FOR_SOLIDHARM_GAUSSIAN(l, m)
 #define FOR_SOLIDHARM FOR_SOLIDHARM_STANDARD
 #define END_FOR_SOLIDHARM }

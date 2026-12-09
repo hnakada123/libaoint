@@ -66,7 +66,7 @@ struct ShellPair {
     ShellPair() = default;
 
     /// Reserves room for the pairs of two shells of `max_nprim` primitives.
-    ShellPair(std::size_t max_nprim) { primpairs.reserve(max_nprim * max_nprim); }
+    ShellPair(std::size_t max_nprim) { primpairs.reserve(checked_square(max_nprim)); }
 
     /// Builds the pairs with the Original or the Conservative estimate.
     template <typename Real>
@@ -99,7 +99,7 @@ struct ShellPair {
     /// Makes room for max_nprim^2 pairs if there are fewer.
     void resize(std::size_t max_nprim)
     {
-        const std::size_t n = max_nprim * max_nprim;
+        const std::size_t n = checked_square(max_nprim);
         if (n > primpairs.size()) primpairs.resize(n);
     }
 
@@ -159,6 +159,14 @@ struct ShellPair {
     }
 
 private:
+    static std::size_t checked_square(std::size_t n)
+    {
+        if (n != 0 && n > std::numeric_limits<std::size_t>::max() / n) {
+            throw std::overflow_error("libaoint::ShellPair: max_nprim^2 size overflow");
+        }
+        return n * n;
+    }
+
     static real_t prefactor()
     {
         // sqrt(2) pi^(5/4)
@@ -214,6 +222,10 @@ private:
                 if (std::isnan(d.ln_scr) || d.ln_scr < ln_prec) continue;
                 d.K = prefactor() * std::exp(minus_rho_AB2) * oogamma;
                 d.one_over_gamma = oogamma;
+                if (p1 > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+                    p2 > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                    throw std::overflow_error("libaoint::ShellPair: primitive index exceeds int limit");
+                }
                 d.p1 = static_cast<int>(p1);
                 d.p2 = static_cast<int>(p2);
                 primpairs.push_back(d);

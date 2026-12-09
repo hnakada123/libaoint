@@ -115,7 +115,7 @@ public:
     ~Workspace();
 
     struct Impl;
-    Impl& impl() noexcept { return *impl_; }
+    Impl& impl();
 
 private:
     std::unique_ptr<Impl> impl_;
@@ -190,8 +190,8 @@ public:
     ScreeningMethod screening_method() const noexcept;
 
     /// Attaches optional precomputed Schwarz bounds for exact quartet-level
-    /// screening against `cutoff` (or `precision()`).  The caller keeps
-    /// `*bounds` alive while attached; pass `nullptr` to detach.
+    /// screening against `cutoff` (or `precision()`).  `Evaluator` retains a
+    /// shared reference to `SchwarzBounds`; pass `nullptr` to detach.
     Evaluator& set_schwarz_bounds(const SchwarzBounds* bounds);
     const SchwarzBounds* schwarz_bounds() const noexcept;
 
@@ -395,8 +395,9 @@ public:
         Workspace& ws,
         double cutoff = -1.0) const;
 
-private:
     struct Impl;
+
+private:
     std::unique_ptr<Impl> impl_;
 
     Evaluator(const BasisContext& bra_basis,

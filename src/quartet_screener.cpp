@@ -36,6 +36,17 @@ struct ScreenerScratchState {
     std::vector<std::size_t> touched_kl;
     std::vector<Candidate> pending_row;
     std::size_t pending_offset = 0;
+    const void* bound_owner = nullptr;
+    std::size_t expected_cursor = 0;
+
+    void reset() noexcept
+    {
+        touched_kl.clear();
+        pending_row.clear();
+        pending_offset = 0;
+        bound_owner = nullptr;
+        expected_cursor = 0;
+    }
 
     void begin_row_scan(std::size_t npair)
     {
@@ -70,6 +81,7 @@ struct ScreenerScratchState {
 
     template <class ScanFn>
     std::size_t drain_next_batch(
+        const void* owner,
         std::size_t npair,
         std::size_t* inout_bra_pair_cursor,
         Candidate* out,
@@ -80,7 +92,15 @@ struct ScreenerScratchState {
         if (inout_bra_pair_cursor == nullptr) {
             throw std::invalid_argument(std::string(caller) + ": null cursor");
         }
-        if (max_out == 0) return 0;
+        if (bound_owner != owner || *inout_bra_pair_cursor != expected_cursor) {
+            pending_row.clear();
+            pending_offset = 0;
+            bound_owner = owner;
+        }
+        if (max_out == 0) {
+            expected_cursor = *inout_bra_pair_cursor;
+            return 0;
+        }
         if (out == nullptr) {
             throw std::invalid_argument(std::string(caller) + ": null output buffer");
         }
@@ -104,6 +124,7 @@ struct ScreenerScratchState {
             scan_fn(ij, pending_row);
             pending_offset = 0;
         }
+        expected_cursor = *inout_bra_pair_cursor;
         return written;
     }
 };
@@ -118,6 +139,8 @@ struct ScreenerPairGeometry {
     std::vector<int> first_shell;
     std::vector<int> second_shell;
     std::vector<int> shell_atom;
+
+    ScreenerPairGeometry() = default;
 
     ScreenerPairGeometry(
         SchwarzBounds b,
@@ -139,7 +162,7 @@ struct ScreenerPairGeometry {
 
         nshells = bounds.nshells();
         npair = static_cast<std::size_t>(nshells) *
-                static_cast<std::size_t>(nshells + 1) / 2;
+                (static_cast<std::size_t>(nshells) + 1u) / 2u;
         first_shell.resize(npair);
         second_shell.resize(npair);
         shell_atom = bounds.basis().shell2atom();
@@ -147,7 +170,7 @@ struct ScreenerPairGeometry {
         for (int i = 0; i < nshells; ++i) {
             for (int j = 0; j <= i; ++j) {
                 const std::size_t ij =
-                    static_cast<std::size_t>(i) * static_cast<std::size_t>(i + 1) / 2 +
+                    static_cast<std::size_t>(i) * (static_cast<std::size_t>(i) + 1u) / 2u +
                     static_cast<std::size_t>(j);
                 first_shell[ij] = i;
                 second_shell[ij] = j;
@@ -183,18 +206,37 @@ struct Deriv1ScreenerScratch::Impl : ScreenerScratchState<Deriv1QuartetCandidate
 Deriv1ScreenerScratch::Deriv1ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
 Deriv1ScreenerScratch::~Deriv1ScreenerScratch() = default;
 Deriv1ScreenerScratch::Deriv1ScreenerScratch(const Deriv1ScreenerScratch& other)
-    : impl_(std::make_unique<Impl>(*other.impl_))
+    : impl_(other.impl_ ? std::make_unique<Impl>(*other.impl_) : std::make_unique<Impl>())
 {
 }
 Deriv1ScreenerScratch::Deriv1ScreenerScratch(Deriv1ScreenerScratch&&) noexcept = default;
 Deriv1ScreenerScratch& Deriv1ScreenerScratch::operator=(const Deriv1ScreenerScratch& other)
 {
-    if (this != &other) *impl_ = *other.impl_;
+    if (this != &other) {
+        if (!impl_) impl_ = std::make_unique<Impl>();
+        if (other.impl_) {
+            *impl_ = *other.impl_;
+        } else {
+            impl_->reset();
+        }
+    }
     return *this;
 }
 Deriv1ScreenerScratch& Deriv1ScreenerScratch::operator=(Deriv1ScreenerScratch&&) noexcept = default;
 
+void Deriv1ScreenerScratch::reset() noexcept
+{
+    if (impl_) impl_->reset();
+}
+
+Deriv1ScreenerScratch::Impl& Deriv1ScreenerScratch::impl()
+{
+    if (!impl_) impl_ = std::make_unique<Impl>();
+    return *impl_;
+}
+
 struct Deriv1Screener::Impl : ScreenerPairGeometry {
+    Impl() = default;
     Impl(const SchwarzBounds& b, double thresh, double max_dens)
         : ScreenerPairGeometry(b, thresh, max_dens, "libaoint::Deriv1Screener")
     {
@@ -298,9 +340,15 @@ Deriv1Screener::Deriv1Screener(
     impl_ = std::move(impl);
 }
 
-double Deriv1Screener::threshold() const noexcept { return impl_->threshold; }
-double Deriv1Screener::max_density_factor() const noexcept { return impl_->max_density_factor; }
-std::size_t Deriv1Screener::num_bra_pairs() const noexcept { return impl_->npair; }
+Deriv1Screener::Deriv1Screener(Deriv1Screener&& other) noexcept = default;
+Deriv1Screener& Deriv1Screener::operator=(Deriv1Screener&& other) noexcept = default;
+
+double Deriv1Screener::threshold() const noexcept { return impl_ ? impl_->threshold : 0.0; }
+double Deriv1Screener::max_density_factor() const noexcept
+{
+    return impl_ ? impl_->max_density_factor : 0.0;
+}
+std::size_t Deriv1Screener::num_bra_pairs() const noexcept { return impl_ ? impl_->npair : 0; }
 
 void Deriv1Screener::scan_bra_pair(
     std::size_t bra_pair_idx,
@@ -308,7 +356,7 @@ void Deriv1Screener::scan_bra_pair(
     std::vector<Deriv1QuartetCandidate>& out_row) const
 {
     out_row.clear();
-    if (bra_pair_idx >= impl_->npair) {
+    if (!impl_ || bra_pair_idx >= impl_->npair) {
         throw std::out_of_range("libaoint::Deriv1Screener::scan_bra_pair: pair index out of range");
     }
     if (!(impl_->max_density_factor > 0.0)) return;
@@ -345,7 +393,7 @@ std::size_t Deriv1Screener::next_batch(
     std::size_t max_out) const
 {
     return scratch.impl().drain_next_batch(
-        impl_->npair, inout_bra_pair_cursor, out, max_out,
+        impl_.get(), impl_ ? impl_->npair : 0, inout_bra_pair_cursor, out, max_out,
         "libaoint::Deriv1Screener::next_batch",
         [&](std::size_t ij, std::vector<Deriv1QuartetCandidate>& row) {
             scan_bra_pair(ij, scratch, row);
@@ -361,18 +409,37 @@ struct Deriv2ScreenerScratch::Impl : ScreenerScratchState<Deriv2QuartetCandidate
 Deriv2ScreenerScratch::Deriv2ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
 Deriv2ScreenerScratch::~Deriv2ScreenerScratch() = default;
 Deriv2ScreenerScratch::Deriv2ScreenerScratch(const Deriv2ScreenerScratch& other)
-    : impl_(std::make_unique<Impl>(*other.impl_))
+    : impl_(other.impl_ ? std::make_unique<Impl>(*other.impl_) : std::make_unique<Impl>())
 {
 }
 Deriv2ScreenerScratch::Deriv2ScreenerScratch(Deriv2ScreenerScratch&&) noexcept = default;
 Deriv2ScreenerScratch& Deriv2ScreenerScratch::operator=(const Deriv2ScreenerScratch& other)
 {
-    if (this != &other) *impl_ = *other.impl_;
+    if (this != &other) {
+        if (!impl_) impl_ = std::make_unique<Impl>();
+        if (other.impl_) {
+            *impl_ = *other.impl_;
+        } else {
+            impl_->reset();
+        }
+    }
     return *this;
 }
 Deriv2ScreenerScratch& Deriv2ScreenerScratch::operator=(Deriv2ScreenerScratch&&) noexcept = default;
 
+void Deriv2ScreenerScratch::reset() noexcept
+{
+    if (impl_) impl_->reset();
+}
+
+Deriv2ScreenerScratch::Impl& Deriv2ScreenerScratch::impl()
+{
+    if (!impl_) impl_ = std::make_unique<Impl>();
+    return *impl_;
+}
+
 struct Deriv2Screener::Impl : ScreenerPairGeometry {
+    Impl() = default;
     Impl(const SchwarzBounds& b, double thresh, double max_dens, bool skip_same)
         : ScreenerPairGeometry(b, thresh, max_dens, "libaoint::Deriv2Screener"),
           skip_same_atom(skip_same)
@@ -431,10 +498,19 @@ Deriv2Screener::Deriv2Screener(
     impl_ = std::move(impl);
 }
 
-double Deriv2Screener::threshold() const noexcept { return impl_->threshold; }
-double Deriv2Screener::max_density_factor() const noexcept { return impl_->max_density_factor; }
-bool Deriv2Screener::skip_same_atom_quartets() const noexcept { return impl_->skip_same_atom; }
-std::size_t Deriv2Screener::num_bra_pairs() const noexcept { return impl_->npair; }
+Deriv2Screener::Deriv2Screener(Deriv2Screener&& other) noexcept = default;
+Deriv2Screener& Deriv2Screener::operator=(Deriv2Screener&& other) noexcept = default;
+
+double Deriv2Screener::threshold() const noexcept { return impl_ ? impl_->threshold : 0.0; }
+double Deriv2Screener::max_density_factor() const noexcept
+{
+    return impl_ ? impl_->max_density_factor : 0.0;
+}
+bool Deriv2Screener::skip_same_atom_quartets() const noexcept
+{
+    return impl_ ? impl_->skip_same_atom : false;
+}
+std::size_t Deriv2Screener::num_bra_pairs() const noexcept { return impl_ ? impl_->npair : 0; }
 
 void Deriv2Screener::scan_bra_pair(
     std::size_t bra_pair_idx,
@@ -442,7 +518,7 @@ void Deriv2Screener::scan_bra_pair(
     std::vector<Deriv2QuartetCandidate>& out_row) const
 {
     out_row.clear();
-    if (bra_pair_idx >= impl_->npair) {
+    if (!impl_ || bra_pair_idx >= impl_->npair) {
         throw std::out_of_range("libaoint::Deriv2Screener::scan_bra_pair: pair index out of range");
     }
     if (!(impl_->max_density_factor > 0.0)) return;
@@ -494,7 +570,7 @@ std::size_t Deriv2Screener::next_batch(
     std::size_t max_out) const
 {
     return scratch.impl().drain_next_batch(
-        impl_->npair, inout_bra_pair_cursor, out, max_out,
+        impl_.get(), impl_ ? impl_->npair : 0, inout_bra_pair_cursor, out, max_out,
         "libaoint::Deriv2Screener::next_batch",
         [&](std::size_t ij, std::vector<Deriv2QuartetCandidate>& row) {
             scan_bra_pair(ij, scratch, row);

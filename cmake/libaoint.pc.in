@@ -6,6 +6,6 @@ includedir=@LIBAOINT_PC_INCLUDEDIR@
 Name: libaoint
 Description: Gaussian-type orbital integral library with libint2-compatible C++ interface
 Version: @PROJECT_VERSION@
-Libs: -L${libdir} -laoint
+Libs: -L"${libdir}" -laoint
 Libs.private: @LIBAOINT_PC_LIBS_PRIVATE@
-Cflags: -I${includedir}
+Cflags: -I"${includedir}"

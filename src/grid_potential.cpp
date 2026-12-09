@@ -61,6 +61,10 @@ GridPotentialEngine& GridPotentialEngine::set_attenuation(
             "libaoint::GridPotentialEngine: attenuation parameters must be valid numbers");
     }
     detail::normalize_attenuation(full_scale, erf_scale, omega);
+    if (!std::isfinite(full_scale) || !std::isfinite(erf_scale)) {
+        throw std::invalid_argument(
+            "libaoint::GridPotentialEngine: combined attenuation scale overflowed");
+    }
     full_scale_ = full_scale;
     erf_scale_ = erf_scale;
     omega_ = omega;
@@ -103,9 +107,9 @@ void GridPotentialEngine::compute(const Shell& s1, const Shell& s2,
     if (!std::isfinite(prescale_)) {
         throw std::invalid_argument("libaoint::GridPotentialEngine: prescale must be finite");
     }
-    if (ngrids > 0 && out == nullptr) {
+    if (ngrids > 0 && (grids == nullptr || out == nullptr)) {
         throw std::invalid_argument(
-            "libaoint::GridPotentialEngine: output pointer must not be null when ngrids > 0");
+            "libaoint::GridPotentialEngine: grids and output pointers must not be null when ngrids > 0");
     }
 
     detail::EngineThreadCache& cache = detail::engine_thread_cache();
@@ -131,6 +135,12 @@ void GridPotentialEngine::compute(const Shell& s1, const Shell& s2,
         axis_modes[p] = detail::to_shell_axis_mode(l, s.contr[0].pure, convention);
     }
 
+    const std::size_t block =
+        detail::checked_mul(s1.size(), s2.size(), "libaoint::GridPotentialEngine::compute");
+    const std::size_t sets_x_grids =
+        detail::checked_mul(nderiv_sets(), ngrids, "libaoint::GridPotentialEngine::compute");
+    (void)detail::checked_mul(sets_x_grids, block, "libaoint::GridPotentialEngine::compute");
+
     engine::GridPotentialParams params;
     params.potential = {full_scale_, erf_scale_, omega_};
     params.axis_modes = axis_modes;
@@ -144,6 +154,10 @@ const std::vector<double>& GridPotentialEngine::compute(
     const Shell& s1, const Shell& s2,
     const std::array<double, 3>* grids, std::size_t ngrids)
 {
+    if (ngrids > 0 && grids == nullptr) {
+        throw std::invalid_argument(
+            "libaoint::GridPotentialEngine: grids pointer must not be null when ngrids > 0");
+    }
     const std::size_t block =
         detail::checked_mul(s1.size(), s2.size(), "libaoint::GridPotentialEngine::compute");
     const std::size_t sets_x_grids = detail::checked_mul(

@@ -24,6 +24,12 @@ constexpr std::uint64_t kMaxContextUid = 0x03FFFFFFFFFFFFFFULL;     // prevents 
 
 std::atomic<std::uint64_t> g_next_context_uid{kFirstContextUid};
 
+const std::shared_ptr<const BasisContextImpl>& empty_context_impl() noexcept
+{
+    static const auto kEmpty = std::make_shared<const BasisContextImpl>();
+    return kEmpty;
+}
+
 std::shared_ptr<const BasisContextImpl> build_context_impl(
     const std::vector<Shell>& shells,
     const int* atom_map,
@@ -32,14 +38,15 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
     if (shells.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw std::overflow_error("libaoint::BasisContext: shell count exceeds int limit");
     }
-    if (atom_map != nullptr && atom_map_len != shells.size()) {
+    if ((atom_map != nullptr && atom_map_len != shells.size()) ||
+        (atom_map == nullptr && atom_map_len != 0)) {
         throw std::invalid_argument(
             "libaoint::BasisContext: shell2atom length does not match shell count");
     }
 
+    if (shells.empty()) return empty_context_impl();
     auto impl = std::make_shared<BasisContextImpl>();
     const std::size_t nsh = shells.size();
-    if (nsh == 0) return impl;
 
     const std::uint64_t base_uid = allocate_context_uid_block(nsh);
 
@@ -67,6 +74,16 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
             /*require_nonempty=*/true,
             caller.c_str(),
             esh);
+        {
+            auto& sh = impl->shells[i];
+            const auto& cfs = sh.contr[0].coeff;
+            sh.max_ln_coeff.resize(cfs.size());
+            for (std::size_t p = 0; p < cfs.size(); ++p) {
+                const double m = std::abs(cfs[p]);
+                sh.max_ln_coeff[p] =
+                    m > 0.0 ? std::log(m) : -std::numeric_limits<double>::infinity();
+            }
+        }
         attach_shifted_shells_d1(esh, impl->shells_up1[i], impl->shells_dn1[i]);
         attach_shifted_shells_d2(
             esh,
@@ -129,12 +146,25 @@ std::uint64_t allocate_context_uid_block(std::size_t count) noexcept
 }  // namespace detail
 
 BasisContext::BasisContext()
-    : impl_(std::make_shared<detail::BasisContextImpl>())
+    : impl_(detail::empty_context_impl())
 {
 }
 
+BasisContext::BasisContext(BasisContext&& other) noexcept
+    : impl_(std::exchange(other.impl_, detail::empty_context_impl()))
+{
+}
+
+BasisContext& BasisContext::operator=(BasisContext&& other) noexcept
+{
+    if (this != &other) {
+        impl_ = std::exchange(other.impl_, detail::empty_context_impl());
+    }
+    return *this;
+}
+
 BasisContext::BasisContext(std::shared_ptr<const detail::BasisContextImpl> impl) noexcept
-    : impl_(std::move(impl))
+    : impl_(impl ? std::move(impl) : detail::empty_context_impl())
 {
 }
 
@@ -171,11 +201,13 @@ BasisContext::BasisContext(const std::vector<Shell>& shells,
 
 BasisContext::BasisContext(const std::vector<Shell>& shells,
                            const std::vector<int>& shell2atom)
-    : impl_(detail::build_context_impl(
-          shells,
-          shell2atom.empty() && shells.empty() ? nullptr : shell2atom.data(),
-          shell2atom.size()))
 {
+    if (shell2atom.size() != shells.size()) {
+        throw std::invalid_argument(
+            "libaoint::BasisContext: shell2atom length does not match shell count");
+    }
+    impl_ = detail::build_context_impl(
+        shells, shells.empty() ? nullptr : shell2atom.data(), shells.size());
 }
 
 BasisContext::BasisContext(const std::vector<Shell>& shells,

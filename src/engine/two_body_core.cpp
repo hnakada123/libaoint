@@ -190,7 +190,9 @@ inline Vec4d fast_exp_compensated_vec4(Vec4d x_hi_v, Vec4d x_lo_v) noexcept
 #if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     const __m256d x_hi = x_hi_v.raw();
     const __m256d x_lo = x_lo_v.raw();
-    const __m256d x_clamped = _mm256_max_pd(x_hi, _mm256_set1_pd(-745.2));
+    const __m256d v_min = _mm256_set1_pd(-745.2);
+    const __m256d v_max = _mm256_set1_pd(709.782712893384);
+    const __m256d x_clamped = _mm256_min_pd(_mm256_max_pd(x_hi, v_min), v_max);
     const __m256d n_d = _mm256_round_pd(
         _mm256_mul_pd(x_clamped, _mm256_set1_pd(kInvLn2)),
         _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
@@ -213,15 +215,25 @@ inline Vec4d fast_exp_compensated_vec4(Vec4d x_hi_v, Vec4d x_lo_v) noexcept
     const __m128i n_i32 = _mm256_cvttpd_epi32(n_d);
     const __m256i n_i64 = _mm256_cvtepi32_epi64(n_i32);
     const __m256i min_exp = _mm256_set1_epi64x(-1022);
+    const __m256i max_exp = _mm256_set1_epi64x(1023);
     const __m256i lt_mask = _mm256_cmpgt_epi64(min_exp, n_i64);
-    const __m256i n1 = _mm256_blendv_epi8(n_i64, min_exp, lt_mask);
+    const __m256i gt_mask = _mm256_cmpgt_epi64(n_i64, max_exp);
+    __m256i n1 = _mm256_blendv_epi8(n_i64, min_exp, lt_mask);
+    n1 = _mm256_blendv_epi8(n1, max_exp, gt_mask);
     const __m256i n2 = _mm256_sub_epi64(n_i64, n1);
     const __m256i bias = _mm256_set1_epi64x(1023);
     const __m256d s1 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n1, bias), 52));
     const __m256d s2 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n2, bias), 52));
-    const __m256d underflow_mask = _mm256_cmp_pd(x_hi, _mm256_set1_pd(-745.2), _CMP_GT_OQ);
-    return Vec4d::from_raw(
-        _mm256_and_pd(_mm256_mul_pd(_mm256_mul_pd(p, s1), s2), underflow_mask));
+    const __m256d underflow_mask = _mm256_cmp_pd(x_hi, v_min, _CMP_GT_OQ);
+    __m256d res = _mm256_and_pd(_mm256_mul_pd(_mm256_mul_pd(p, s1), s2), underflow_mask);
+    const __m256d ovf_mask = _mm256_cmp_pd(x_hi, v_max, _CMP_GT_OQ);
+    const __m256d nan_mask = _mm256_cmp_pd(x_hi, x_hi, _CMP_UNORD_Q);
+    if (_mm256_movemask_pd(_mm256_or_pd(ovf_mask, nan_mask)) != 0) [[unlikely]] {
+        res = _mm256_blendv_pd(
+            res, _mm256_set1_pd(std::numeric_limits<double>::infinity()), ovf_mask);
+        res = _mm256_blendv_pd(res, x_hi, nan_mask);
+    }
+    return Vec4d::from_raw(res);
 #else
     alignas(32) double xh[4], xl[4], out[4];
     x_hi_v.store(xh);
@@ -663,24 +675,144 @@ inline void eval_boys_core(Vec4d T_v, int mmax, Vec4d* __restrict__ F_out) noexc
     boys_func_exact_vec4(T_v, mmax, F_out);
 }
 
-inline bool eval_yukawa_core(double T, double U, int mmax, double* Y)
+inline void add_yukawa_term_scalar(
+    double c, double param, double inv_rho, double T, int nmax,
+    double* __restrict__ G_out, double* __restrict__ F_buf, double* __restrict__ Y_buf)
 {
-    if (std::isinf(U)) return false;
-    yukawa_core_integrals(T, U, mmax, Y);
-    return true;
+    const double U = (0.25 * param * param) * inv_rho;
+    if (std::isinf(U)) return;
+    if (U == 0.0) {
+        eval_boys_core(T, nmax, F_buf);
+        for (int n = 0; n <= nmax; ++n) G_out[n] = std::fma(c, F_buf[n], G_out[n]);
+        return;
+    }
+    yukawa_core_integrals(T, U, nmax, Y_buf);
+    for (int n = 0; n <= nmax; ++n) G_out[n] = std::fma(c, Y_buf[n + 1], G_out[n]);
 }
 
-inline bool eval_yukawa_core(Vec4d T_v, Vec4d U_v, int mmax, Vec4d* __restrict__ Y_out)
+inline void add_slater_term_scalar(
+    double c, double param, double inv_rho, double T, int nmax,
+    double* __restrict__ G_out, double* __restrict__ Y_buf)
 {
-    yukawa_core_integrals_simd4(T_v, U_v, mmax, Y_out);
-    return true;
+    const double U = (0.25 * param * param) * inv_rho;
+    if (std::isinf(U)) return;
+    if (U == 0.0) {
+        if (!(T >= 0.0)) {
+            throw std::invalid_argument("libaoint: Slater core integral needs T >= 0");
+        }
+        G_out[0] += c * 0.5 * kSqrtPi * std::sqrt(inv_rho);
+        return;
+    }
+    yukawa_core_integrals(T, U, nmax, Y_buf);
+    const double scale = (0.5 * c * param) * inv_rho;
+    for (int n = 0; n <= nmax; ++n) {
+        G_out[n] = std::fma(scale, Y_buf[n] - Y_buf[n + 1], G_out[n]);
+    }
+}
+
+inline void add_yukawa_term(
+    double c, double param, double inv_rho, double T, int nmax,
+    double* __restrict__ G_out, double* __restrict__ F_buf, double* __restrict__ Y_buf)
+{
+    add_yukawa_term_scalar(c, param, inv_rho, T, nmax, G_out, F_buf, Y_buf);
+}
+
+inline void add_yukawa_term(
+    double c, double param, Vec4d inv_rho_v, Vec4d T_v, int nmax,
+    Vec4d* __restrict__ G_out, Vec4d* __restrict__ /*F_buf*/, Vec4d* __restrict__ Y_buf)
+{
+    const Vec4d U_v = Vec4d(0.25 * param * param) * inv_rho_v;
+    alignas(32) double T_l[4], U_l[4];
+    T_v.store(T_l);
+    U_v.store(U_l);
+    bool all_positive_finite = true;
+    for (int l = 0; l < 4; ++l) {
+        if (!(T_l[l] >= 0.0) || !(U_l[l] > 0.0) || !std::isfinite(U_l[l])) {
+            all_positive_finite = false;
+            break;
+        }
+    }
+    if (all_positive_finite) [[likely]] {
+        yukawa_core_integrals_simd4(T_v, U_v, nmax, Y_buf);
+        const Vec4d cv(c);
+        for (int n = 0; n <= nmax; ++n) {
+            G_out[n] = vec4_fmadd(cv, Y_buf[n + 1], G_out[n]);
+        }
+        return;
+    }
+    alignas(32) double inv_r_l[4];
+    inv_rho_v.store(inv_r_l);
+    double g_lane[4][24]{};
+    double f_tmp[24], y_tmp[24];
+    for (int l = 0; l < 4; ++l) {
+        if (!(T_l[l] >= 0.0) || std::isnan(U_l[l])) {
+            const double nan_val = std::numeric_limits<double>::quiet_NaN();
+            for (int n = 0; n <= nmax; ++n) g_lane[l][n] = nan_val;
+        } else {
+            add_yukawa_term_scalar(c, param, inv_r_l[l], T_l[l], nmax, g_lane[l], f_tmp, y_tmp);
+        }
+    }
+    for (int n = 0; n <= nmax; ++n) {
+        G_out[n] += Vec4d::make(g_lane[0][n], g_lane[1][n], g_lane[2][n], g_lane[3][n]);
+    }
+}
+
+inline void add_slater_term(
+    double c, double param, double inv_rho, double T, int nmax,
+    double* __restrict__ G_out, double* __restrict__ Y_buf)
+{
+    add_slater_term_scalar(c, param, inv_rho, T, nmax, G_out, Y_buf);
+}
+
+inline void add_slater_term(
+    double c, double param, Vec4d inv_rho_v, Vec4d T_v, int nmax,
+    Vec4d* __restrict__ G_out, Vec4d* __restrict__ Y_buf)
+{
+    const Vec4d U_v = Vec4d(0.25 * param * param) * inv_rho_v;
+    alignas(32) double T_l[4], U_l[4];
+    T_v.store(T_l);
+    U_v.store(U_l);
+    bool all_positive_finite = true;
+    for (int l = 0; l < 4; ++l) {
+        if (!(T_l[l] >= 0.0) || !(U_l[l] > 0.0) || !std::isfinite(U_l[l])) {
+            all_positive_finite = false;
+            break;
+        }
+    }
+    if (all_positive_finite) [[likely]] {
+        yukawa_core_integrals_simd4(T_v, U_v, nmax, Y_buf);
+        const Vec4d scale = Vec4d(0.5 * c * param) * inv_rho_v;
+        for (int n = 0; n <= nmax; ++n) {
+            G_out[n] = vec4_fmadd(scale, Y_buf[n] - Y_buf[n + 1], G_out[n]);
+        }
+        return;
+    }
+    alignas(32) double inv_r_l[4];
+    inv_rho_v.store(inv_r_l);
+    double g_lane[4][24]{};
+    double y_tmp[24];
+    for (int l = 0; l < 4; ++l) {
+        if (!(T_l[l] >= 0.0) || std::isnan(U_l[l])) {
+            const double nan_val = std::numeric_limits<double>::quiet_NaN();
+            for (int n = 0; n <= nmax; ++n) g_lane[l][n] = nan_val;
+        } else {
+            add_slater_term_scalar(c, param, inv_r_l[l], T_l[l], nmax, g_lane[l], y_tmp);
+        }
+    }
+    for (int n = 0; n <= nmax; ++n) {
+        G_out[n] += Vec4d::make(g_lane[0][n], g_lane[1][n], g_lane[2][n], g_lane[3][n]);
+    }
 }
 
 inline void normalize_kernel_term(KernelKind& kind, double& param) noexcept
 {
-    if (kind == KernelKind::erf_coulomb && std::isinf(param)) kind = KernelKind::coulomb;
-    if (kind == KernelKind::yukawa && param == 0.0) kind = KernelKind::coulomb;
-    if (kind == KernelKind::slater && param == 0.0) {
+    if (kind == KernelKind::erf_coulomb && !std::isfinite(param * param)) {
+        kind = KernelKind::coulomb;
+    }
+    if (kind == KernelKind::yukawa && 0.25 * param * param == 0.0) {
+        kind = KernelKind::coulomb;
+    }
+    if (kind == KernelKind::slater && 0.25 * param * param == 0.0) {
         kind = KernelKind::gaussian;
         param = 0.0;
     }
@@ -803,22 +935,11 @@ void eval_kernel_terms_core(
             break;
         }
         case KernelKind::yukawa: {
-            const Val U = Val(0.25 * param * param) * get_inv_rho();
-            if (!eval_yukawa_core(T, U, nmax, Y_buf)) break;
-            const Val cv(c);
-            for (int n = 0; n <= nmax; ++n) {
-                G_out[n] = simd_fmadd(cv, Y_buf[n + 1], G_out[n]);
-            }
+            add_yukawa_term(c, param, get_inv_rho(), T, nmax, G_out, F_buf, Y_buf);
             break;
         }
         case KernelKind::slater: {
-            const Val inv_r = get_inv_rho();
-            const Val U = Val(0.25 * param * param) * inv_r;
-            if (!eval_yukawa_core(T, U, nmax, Y_buf)) break;
-            const Val scale = Val(0.5 * c * param) * inv_r;
-            for (int n = 0; n <= nmax; ++n) {
-                G_out[n] = simd_fmadd(scale, Y_buf[n] - Y_buf[n + 1], G_out[n]);
-            }
+            add_slater_term(c, param, get_inv_rho(), T, nmax, G_out, Y_buf);
             break;
         }
         }

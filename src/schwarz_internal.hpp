@@ -8,6 +8,8 @@
 
 #include "libaoint/schwarz.h"
 
+#include "engine/two_body_core.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -56,7 +58,8 @@ bool check_schwarz_cutoff_2body(
     BraKet braket,
     int deriv_order,
     int s0, int s1, int s2, int s3,
-    double cutoff) noexcept;
+    double cutoff,
+    double abs_prescale = 1.0) noexcept;
 
 void apply_deriv1_bound_screening(
     const SchwarzBounds& bounds,
@@ -96,6 +99,13 @@ struct SchwarzBounds::Impl {
     BasisContext aux_basis;
     Operator oper = Operator::coulomb;
     int max_deriv_order = 0;
+    CartesianShellNormalization cartesian_norm = CartesianShellNormalization::standard;
+    SHGShellOrdering shg_ordering = SHGShellOrdering_Standard;
+    bool zero_op = false;
+    double full_scale = 1.0;
+    double erf_scale = 0.0;
+    double omega = 0.0;
+    std::vector<engine::KernelTerm> kernel_terms;
     bool aux_has_deriv1 = false;
     bool aux_has_deriv2 = false;
 
@@ -120,7 +130,7 @@ struct SchwarzBounds::Impl {
     {
         const int p = (i >= j) ? i : j;
         const int q = (i >= j) ? j : i;
-        return static_cast<std::size_t>(p) * static_cast<std::size_t>(p + 1) / 2 +
+        return static_cast<std::size_t>(p) * (static_cast<std::size_t>(p) + 1u) / 2u +
                static_cast<std::size_t>(q);
     }
 

@@ -116,4 +116,21 @@ int main()
     }
     std::cout << std::setprecision(8) << "Checked " << cases
               << " Rys parameter points, max relative moment error=" << worst << '\n';
+
+    double dummy_t2[14]{1.0, 1.0}, dummy_w[14]{1.0, 1.0};
+    bool threw_zero = false, threw_over = false;
+    try {
+        libaoint::engine::rys::roots_weights(0, 1.0, dummy_t2, dummy_w);
+    } catch (const std::out_of_range&) {
+        threw_zero = true;
+    }
+    try {
+        libaoint::engine::rys::roots_weights(14, 1.0, dummy_t2, dummy_w);
+    } catch (const std::out_of_range&) {
+        threw_over = (dummy_t2[0] == 0.0 && dummy_w[0] == 0.0);
+    }
+    if (!threw_zero || !threw_over) {
+        std::cerr << "Expected out_of_range for out-of-bounds Rys quadrature order\n";
+        return 1;
+    }
 }

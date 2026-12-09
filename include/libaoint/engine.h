@@ -461,8 +461,9 @@ public:
     template <typename Params>
     Engine& set_params(const Params& params)
     {
-        params_.store(params);
-        params_changed();
+        detail::OperatorParamSlot next;
+        next.store(params);
+        apply_param_slot(std::move(next));
         return *this;
     }
 
@@ -515,6 +516,7 @@ public:
 
 private:
     void finish_construction(bool default_params);
+    void apply_param_slot(detail::OperatorParamSlot next);
     void params_changed();
     void check_params(bool for_compute) const;
 

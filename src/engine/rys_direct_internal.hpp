@@ -63,6 +63,38 @@ inline void rotate_point_to_ph(
     out[2] = ph.rot[2][0] * dx + ph.rot[2][1] * dy + ph.rot[2][2] * dz;
 }
 
+inline Simd rys_fmadd_exact(Simd a, Simd b, Simd c) noexcept
+{
+#if (defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)) || defined(LIBAOINT_SIMD_NEON)
+    return vec4_fmadd(a, b, c);
+#else
+    alignas(32) double av[4], bv[4], cv[4];
+    a.store(av);
+    b.store(bv);
+    c.store(cv);
+    return Simd::make(std::fma(av[0], bv[0], cv[0]),
+                      std::fma(av[1], bv[1], cv[1]),
+                      std::fma(av[2], bv[2], cv[2]),
+                      std::fma(av[3], bv[3], cv[3]));
+#endif
+}
+
+inline Simd rys_fnmadd_exact(Simd a, Simd b, Simd c) noexcept
+{
+#if (defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)) || defined(LIBAOINT_SIMD_NEON)
+    return vec4_fnmadd(a, b, c);
+#else
+    alignas(32) double av[4], bv[4], cv[4];
+    a.store(av);
+    b.store(bv);
+    c.store(cv);
+    return Simd::make(std::fma(-av[0], bv[0], cv[0]),
+                      std::fma(-av[1], bv[1], cv[1]),
+                      std::fma(-av[2], bv[2], cv[2]),
+                      std::fma(-av[3], bv[3], cv[3]));
+#endif
+}
+
 template <bool ZeroXYZKL, bool ZeroXYZIJ>
 inline void build_direct_rys_axis_simd_seeded_impl(
     int la, int lb, int lc, int ld,
@@ -85,36 +117,36 @@ inline void build_direct_rys_axis_simd_seeded_impl(
     if (nmax >= 1) {
         buf[IDX(1, 0, 0, 0)] = c00 * seed;
         for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, 0, 0, 0)] =
-                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, 0, 0)] +
-                c00 * buf[IDX(l - 1, 0, 0, 0)];
+            buf[IDX(l, 0, 0, 0)] = rys_fmadd_exact(
+                c00, buf[IDX(l - 1, 0, 0, 0)],
+                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, 0, 0)]);
         }
     }
 
     if (mmax >= 1) {
         buf[IDX(0, 0, 1, 0)] = cp00 * seed;
         for (int j = 2; j <= mmax; ++j) {
-            buf[IDX(0, 0, j, 0)] =
-                Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(0, 0, j - 2, 0)] +
-                cp00 * buf[IDX(0, 0, j - 1, 0)];
+            buf[IDX(0, 0, j, 0)] = rys_fmadd_exact(
+                cp00, buf[IDX(0, 0, j - 1, 0)],
+                Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(0, 0, j - 2, 0)]);
         }
         if (nmax >= 1) {
-            buf[IDX(1, 0, 1, 0)] = b00 * seed + c00 * buf[IDX(0, 0, 1, 0)];
+            buf[IDX(1, 0, 1, 0)] = rys_fmadd_exact(c00, buf[IDX(0, 0, 1, 0)], b00 * seed);
             for (int j = 2; j <= mmax; ++j) {
-                buf[IDX(1, 0, j, 0)] =
-                    Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(1, 0, j - 2, 0)] +
-                    b00 * buf[IDX(0, 0, j - 1, 0)] +
-                    cp00 * buf[IDX(1, 0, j - 1, 0)];
+                buf[IDX(1, 0, j, 0)] = rys_fmadd_exact(
+                    cp00, buf[IDX(1, 0, j - 1, 0)],
+                    rys_fmadd_exact(b00, buf[IDX(0, 0, j - 1, 0)],
+                                    Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(1, 0, j - 2, 0)]));
             }
         }
     }
 
     for (int j = 1; j <= mmax; ++j) {
         for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, 0, j, 0)] =
-                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, j, 0)] +
-                Simd(static_cast<double>(j)) * b00 * buf[IDX(l - 1, 0, j - 1, 0)] +
-                c00 * buf[IDX(l - 1, 0, j, 0)];
+            buf[IDX(l, 0, j, 0)] = rys_fmadd_exact(
+                c00, buf[IDX(l - 1, 0, j, 0)],
+                rys_fmadd_exact(Simd(static_cast<double>(j)) * b00, buf[IDX(l - 1, 0, j - 1, 0)],
+                                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, j, 0)]));
         }
     }
 
@@ -127,9 +159,8 @@ inline void build_direct_rys_axis_simd_seeded_impl(
                 }
             } else {
                 for (int l = 0; l <= lmax; ++l) {
-                    buf[IDX(l, k, j, 0)] =
-                        buf[IDX(l + 1, k - 1, j, 0)] -
-                        v_xyzkl * buf[IDX(l, k - 1, j, 0)];
+                    buf[IDX(l, k, j, 0)] = rys_fnmadd_exact(
+                        v_xyzkl, buf[IDX(l, k - 1, j, 0)], buf[IDX(l + 1, k - 1, j, 0)]);
                 }
             }
         }
@@ -145,9 +176,8 @@ inline void build_direct_rys_axis_simd_seeded_impl(
                     }
                 } else {
                     for (int l = 0; l <= lmax; ++l) {
-                        buf[IDX(l, k, j, i)] =
-                            buf[IDX(l, k, j + 1, i - 1)] -
-                            v_xyzij * buf[IDX(l, k, j, i - 1)];
+                        buf[IDX(l, k, j, i)] = rys_fnmadd_exact(
+                            v_xyzij, buf[IDX(l, k, j, i - 1)], buf[IDX(l, k, j + 1, i - 1)]);
                     }
                 }
             }
@@ -333,8 +363,12 @@ inline int rys_config_total_roots(
 {
     if (invalid_unit_pair || nroots <= 0 || nroots > rys::N_RYS_MAX) return -1;
     if (config.kernel == nullptr) {
-        const bool has_full = (config.full_scale != 0.0);
-        const bool has_lr = (config.erf_scale != 0.0 && config.omega > 0.0);
+        double full_scale = config.full_scale;
+        double erf_scale = config.erf_scale;
+        double omega = config.omega;
+        const double omega2 = normalize_rsh_scales(full_scale, erf_scale, omega);
+        const bool has_full = (full_scale != 0.0);
+        const bool has_lr = (erf_scale != 0.0 && omega2 > 0.0);
         return (has_full ? nroots : 0) + (has_lr ? nroots : 0);
     }
     int total = 0;
@@ -374,11 +408,16 @@ inline int fill_rys_config_roots(
     double* __restrict__ prefW_out) noexcept
 {
     if (config.kernel == nullptr) [[likely]] {
-        const bool has_full = (config.full_scale != 0.0);
-        const bool has_lr = (config.erf_scale != 0.0 && config.omega > 0.0);
+        double full_scale = config.full_scale;
+        double erf_scale = config.erf_scale;
+        double omega = config.omega;
+        const double eff_omega2 = normalize_rsh_scales(full_scale, erf_scale, omega);
+        (void)omega2;
+        const bool has_full = (full_scale != 0.0);
+        const bool has_lr = (erf_scale != 0.0 && eff_omega2 > 0.0);
         return fill_rys_rsh_roots(
             nroots, T, rho, base_pref,
-            has_full, config.full_scale, has_lr, config.erf_scale, omega2,
+            has_full, full_scale, has_lr, erf_scale, eff_omega2,
             t2_out, prefW_out);
     }
     constexpr double kHalfSqrtPi = 0.886226925452758013649083741670572591399;
@@ -396,7 +435,8 @@ inline int fill_rys_config_roots(
         }
         case KernelKind::erf_coulomb: {
             if (term.param == 0.0) break;
-            if (std::isinf(term.param)) {
+            const double w2 = term.param * term.param;
+            if (!std::isfinite(w2)) {
                 rys::roots_weights(nroots, T, t2_out + total, prefW_out + total);
                 const double sign = (term.param < 0.0) ? -c : c;
                 const double fp = sign * base_pref;
@@ -404,7 +444,6 @@ inline int fill_rys_config_roots(
                 total += nroots;
                 break;
             }
-            const double w2 = term.param * term.param;
             const double theta2 = w2 / (w2 + rho);
             rys::roots_weights(nroots, theta2 * T, t2_out + total, prefW_out + total);
             const double sign = (term.param < 0.0) ? -c : c;

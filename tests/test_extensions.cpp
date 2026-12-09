@@ -1001,6 +1001,33 @@ void test_simd512_and_boys8()
     }
     expect(max_exp_rel < 1e-14, "vec8_exp and fast_exp_scalar relative accuracy");
 
+    {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+        const double edge_x[8] = {nan, inf, -inf, 1.0e25, -1.0e25, 709.7, 710.0, -800.0};
+        alignas(64) double e8_edge[8];
+        alignas(32) double e4_edge0[4], e4_edge1[4];
+        vec8_exp(Vec8d::loadu(edge_x)).store(e8_edge);
+        vec4_exp(Vec4d::loadu(edge_x)).store(e4_edge0);
+        vec4_exp(Vec4d::loadu(edge_x + 4)).store(e4_edge1);
+        expect(std::isnan(e8_edge[0]) && std::isnan(e4_edge0[0]) &&
+               std::isnan(fast_exp_scalar(nan)),
+               "SIMD/scalar fast_exp preserves NaN");
+        expect(std::isinf(e8_edge[1]) && e8_edge[1] > 0.0 &&
+               std::isinf(e4_edge0[1]) &&
+               std::isinf(e8_edge[3]) && std::isinf(e4_edge0[3]) &&
+               std::isinf(e8_edge[6]) && std::isinf(e4_edge1[2]) &&
+               std::isinf(fast_exp_scalar(inf)) && std::isinf(fast_exp_scalar(1.0e25)) &&
+               std::isinf(fast_exp_scalar(710.0)),
+               "SIMD/scalar fast_exp overflows cleanly to +Inf above 709.78");
+        expect(e8_edge[2] == 0.0 && e4_edge0[2] == 0.0 &&
+               e8_edge[4] == 0.0 && e4_edge1[0] == 0.0 &&
+               e8_edge[7] == 0.0 && e4_edge1[3] == 0.0 &&
+               std::isfinite(e8_edge[5]) && std::isfinite(e4_edge1[1]) &&
+               std::isfinite(fast_exp_scalar(709.7)),
+               "SIMD/scalar fast_exp underflows to 0 and evaluates finite 709.7 without Inf*0=NaN");
+    }
+
     double max_boys8_err = 0.0;
     double max_boys8_exact_rel = 0.0;
     const double T_grid[8] = {0.0, 1e-6, 0.17, 1.85, 7.4, 15.9, 23.8, 29.5};

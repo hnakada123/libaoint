@@ -95,4 +95,28 @@ struct QuartetConfig {
     const TwoBodyKernel* kernel = nullptr;
 };
 
+// Normalize `(full_scale, erf_scale, omega)` for negative, zero, infinite, or
+// omega^2-overflowing attenuation parameters, returning finite `omega2 >= 0`.
+inline double normalize_rsh_scales(
+    double& full_scale, double& erf_scale, double& omega) noexcept
+{
+    if (omega < 0.0) {
+        omega = -omega;
+        erf_scale = -erf_scale;
+    }
+    if (omega == 0.0) erf_scale = 0.0;
+    const double omega2 = omega * omega;
+    if (!std::isfinite(omega2)) {
+        full_scale += erf_scale;
+        erf_scale = 0.0;
+        omega = 0.0;
+        return 0.0;
+    }
+    if (erf_scale == 0.0) {
+        omega = 0.0;
+        return 0.0;
+    }
+    return omega2;
+}
+
 }  // namespace libaoint::engine

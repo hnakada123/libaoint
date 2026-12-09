@@ -21,7 +21,7 @@ import argparse
 import concurrent.futures
 import filecmp
 import os
-import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -48,11 +48,40 @@ def run(cmd, stdout=None):
     subprocess.run(cmd, check=True, stdout=stdout, cwd=ROOT)
 
 
+def _atomic_write_text(target: Path, text: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_str = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    tmp_path = Path(tmp_str)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_copy(src: Path, dst: Path) -> None:
+    _atomic_write_text(dst, src.read_text(encoding="utf-8"))
+
+
+def _run_to_file_atomic(cmd, target: Path) -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_str = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    tmp_path = Path(tmp_str)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            subprocess.run(cmd, check=True, stdout=f, cwd=ROOT)
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return target
+
+
 def _gen_single_mode(args):
     mode, out_path = args
-    with open(out_path, "w", encoding="utf-8") as f:
-        subprocess.run([PY, TOOLS / "gen_eri_kernels.py", mode], check=True, stdout=f, cwd=ROOT)
-    return out_path
+    return _run_to_file_atomic([PY, TOOLS / "gen_eri_kernels.py", mode], out_path)
 
 
 def gen_kernels(out_engine: Path) -> list[Path]:
@@ -71,22 +100,22 @@ def gen_kernels(out_engine: Path) -> list[Path]:
              pair_dir, str(PAIR_SHARDS)], stdout=subprocess.DEVNULL)
         for p in sorted(Path(pair_dir).iterdir()):
             if p.suffix in (".cpp", ".inc"):
-                shutil.copy(p, gen / p.name)
+                _atomic_copy(p, gen / p.name)
                 written.append(gen / p.name)
     with tempfile.TemporaryDirectory() as cop_pair_dir:
         run([PY, TOOLS / "gen_eri_kernels.py", "d_kern_ph_pairs_coplanar_split",
              cop_pair_dir, str(PAIR_SHARDS)], stdout=subprocess.DEVNULL)
         for p in sorted(Path(cop_pair_dir).iterdir()):
             if p.suffix in (".cpp", ".inc"):
-                shutil.copy(p, gen / p.name)
+                _atomic_copy(p, gen / p.name)
                 written.append(gen / p.name)
 
     single_inc = gen / "phmd_single_dispatch.inc"
-    single_inc.write_text(gen_single_dispatch_header(), encoding="utf-8")
+    _atomic_write_text(single_inc, gen_single_dispatch_header())
     written.append(single_inc)
 
     cmake_inc = gen / "generated_sources.cmake"
-    cmake_inc.write_text(gen_cmake_manifest(), encoding="utf-8")
+    _atomic_write_text(cmake_inc, gen_cmake_manifest())
     written.append(cmake_inc)
     return written
 
@@ -110,15 +139,30 @@ def gen_yukawa(out_engine: Path) -> list[Path]:
 def gen_rys(out_engine: Path) -> list[Path]:
     gen = out_engine / "generated"
     gen.mkdir(parents=True, exist_ok=True)
-    cxx = os.environ.get("CXX", "c++")
-    with tempfile.TemporaryDirectory() as build:
-        exe = Path(build) / "rys_chebyshev"
-        run([cxx, "-O2", "-std=c++20", "-fext-numeric-literals",
-             "-I", TOOLS / "rys", TOOLS / "rys" / "rys_chebyshev.cpp",
-             "-o", exe, "-lquadmath"])
-        target = gen / "rys_cheb_coeffs.cpp"
-        with open(target, "w", encoding="utf-8") as f:
-            run([exe, *RYS_ARGS], stdout=f)
+    cxx_cmd = shlex.split(os.environ.get("CXX", "c++"))
+    if not cxx_cmd:
+        raise ValueError("CXX environment variable must not be empty")
+    target = gen / "rys_cheb_coeffs.cpp"
+
+    def _build_and_run(base_dir: Path | None) -> None:
+        if base_dir is not None:
+            base_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=base_dir) as build:
+            exe = Path(build) / "rys_chebyshev"
+            run([*cxx_cmd, "-O2", "-std=c++20", "-fext-numeric-literals",
+                 "-I", TOOLS / "rys", TOOLS / "rys" / "rys_chebyshev.cpp",
+                 "-o", exe, "-lquadmath"])
+            print("  $", exe, *RYS_ARGS, flush=True)
+            _run_to_file_atomic([exe, *RYS_ARGS], target)
+
+    custom_tmp = os.environ.get("LIBAOINT_BUILD_TMPDIR")
+    try:
+        _build_and_run(Path(custom_tmp) if custom_tmp else None)
+    except PermissionError:
+        if custom_tmp:
+            raise
+        # Fallback when system /tmp is mounted noexec.
+        _build_and_run(ROOT / ".cache")
     return [target]
 
 

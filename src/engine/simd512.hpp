@@ -214,8 +214,12 @@ inline Vec8d vec8_exp(Vec8d x_v) noexcept
 #if defined(LIBAOINT_SIMD_AVX512)
     using namespace detail_simd_exp;
     const __m512d x = x_v.raw();
-    const __mmask8 keep_mask = _mm512_cmp_pd_mask(x, _mm512_set1_pd(-745.2), _CMP_GT_OQ);
-    const __m512d x_clamped = _mm512_max_pd(x, _mm512_set1_pd(-745.2));
+    const __m512d v_min = _mm512_set1_pd(-745.2);
+    const __m512d v_max = _mm512_set1_pd(709.782712893384);
+    const __mmask8 keep_mask = _mm512_cmp_pd_mask(x, v_min, _CMP_GT_OQ);
+    const __mmask8 ovf_mask  = _mm512_cmp_pd_mask(x, v_max, _CMP_GT_OQ);
+    const __mmask8 nan_mask  = _mm512_cmp_pd_mask(x, x, _CMP_UNORD_Q);
+    const __m512d x_clamped = _mm512_min_pd(_mm512_max_pd(x, v_min), v_max);
     const __m512d n_d = _mm512_roundscale_pd(
         _mm512_mul_pd(x_clamped, _mm512_set1_pd(kExpInvLn2)),
         _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
@@ -235,7 +239,13 @@ inline Vec8d vec8_exp(Vec8d x_v) noexcept
     p = _mm512_fmadd_pd(p, r, _mm512_set1_pd(kSimdExpPoly[1]));
     p = _mm512_fmadd_pd(p, r, _mm512_set1_pd(kSimdExpPoly[0]));
 
-    return Vec8d::from_raw(_mm512_maskz_scalef_pd(keep_mask, p, n_d));
+    __m512d res = _mm512_maskz_scalef_pd(keep_mask, p, n_d);
+    if ((ovf_mask | nan_mask) != 0) [[unlikely]] {
+        res = _mm512_mask_blend_pd(
+            ovf_mask, res, _mm512_set1_pd(std::numeric_limits<double>::infinity()));
+        res = _mm512_mask_blend_pd(nan_mask, res, x);
+    }
+    return Vec8d::from_raw(res);
 #else
     return Vec8d::from_pair(vec4_exp(x_v.lo()), vec4_exp(x_v.hi()));
 #endif

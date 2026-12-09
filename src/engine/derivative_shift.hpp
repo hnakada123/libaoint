@@ -73,6 +73,17 @@ inline const DerivativeShiftSource& derivative_shift_tables(int l, int axis)
 inline const ComposedSecondShiftMap& composed_second_shift_map(
     int l, int v1, int v2, int ax_i, int ax_j)
 {
+    if (l < 0 || l >= md_eri::kMaxShellL - 1) [[unlikely]] {
+        throw std::out_of_range(
+            "second-derivative angular momentum " + std::to_string(l) +
+            " is outside [0, " + std::to_string(md_eri::kMaxShellL - 1) + ")");
+    }
+    if (static_cast<unsigned>(v1) >= 2u || static_cast<unsigned>(v2) >= 2u) [[unlikely]] {
+        throw std::out_of_range("second-derivative shift variant is outside [0, 2)");
+    }
+    if (static_cast<unsigned>(ax_i) >= 3u || static_cast<unsigned>(ax_j) >= 3u) [[unlikely]] {
+        throw std::out_of_range("second-derivative axis index is outside [0, 3)");
+    }
     return detail::composed_second_shift_table_storage()
         [static_cast<std::size_t>(l)][static_cast<std::size_t>(v1)]
         [static_cast<std::size_t>(v2)][static_cast<std::size_t>(ax_i)]

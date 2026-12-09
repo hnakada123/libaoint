@@ -96,7 +96,22 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (Nmax < 1 || Nmax > 20) {
+        std::fprintf(stderr, "error: --Nmax must be in [1, 20] (got %d)\n", Nmax);
+        return 1;
+    }
+    if (dump_N < 0 || dump_N > 20) {
+        std::fprintf(stderr, "error: --dump N must be in [1, 20] (got %d)\n", dump_N);
+        return 1;
+    }
+
     if (dump_N > 0) {
+        if (dump_alpha < 1 || dump_alpha > dump_N || dump_lo > dump_hi) {
+            std::fprintf(stderr,
+                         "error: invalid --dump=%d,%d,%d,%d (require 1 <= alpha <= N and lo <= hi)\n",
+                         dump_N, dump_alpha, dump_lo, dump_hi);
+            return 1;
+        }
         vector<quad> r;
         hermite_pos_roots_q(dump_N, r);
         vector<quad> wh(dump_N);

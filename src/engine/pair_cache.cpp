@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <stdexcept>
 
 namespace libaoint::engine {
 
@@ -16,6 +17,11 @@ void build_phmd_pool(
     std::vector<PrimPairD>& pool)
 {
     const bool joint = (alt_s1 != nullptr && alt_s2 != nullptr);
+    if (joint && (alt_s1->primitives.size() < s1.primitives.size() ||
+                  alt_s2->primitives.size() < s2.primitives.size())) {
+        throw std::invalid_argument(
+            "libaoint::engine::build_phmd_pool: alternate shell primitive count mismatch");
+    }
     const double dx = s1.center[0] - s2.center[0];
     const double dy = s1.center[1] - s2.center[1];
     const double dz = s1.center[2] - s2.center[2];
@@ -32,8 +38,9 @@ void build_phmd_pool(
                 const double size =
                     joint ? std::max(ca * cb, ca_alt * std::abs(alt_s2->primitives[q].coefficient))
                           : (ca * cb);
-                if (size < precision) continue;
+                if (!(size >= precision)) continue;
                 const double zeta = pa.exponent + pb.exponent;
+                if (!(zeta > 0.0)) continue;
                 const double inv_zeta = 1.0 / zeta;
                 const double scale = pa.coefficient * pb.coefficient;
                 PrimPairD pp{};
@@ -57,6 +64,7 @@ void build_phmd_pool(
         for (std::size_t q = 0; q < s2.primitives.size(); ++q) {
             const auto& pb = s2.primitives[q];
             const double zeta = pa.exponent + pb.exponent;
+            if (!(zeta > 0.0)) continue;
             const double inv_zeta = 1.0 / zeta;
             const double ea = pa.exponent * pb.exponent * inv_zeta * ab2;
             const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
@@ -64,7 +72,7 @@ void build_phmd_pool(
             const double size =
                 (joint ? std::max(ca * cb, ca_alt * std::abs(alt_s2->primitives[q].coefficient))
                        : (ca * cb)) * exp_ab;
-            if (size < precision) continue;
+            if (!(size >= precision)) continue;
             PrimPairD pp{};
             pp.zeta = zeta;
             pp.exi = pa.exponent;
@@ -95,12 +103,14 @@ void append_rys_primitive_pair_pool(
             const double ca = pa.coefficient;
             for (const auto& pb : s2.primitives) {
                 const double cb = pb.coefficient;
-                if (std::abs(ca * cb) < precision) continue;
+                if (!(std::abs(ca * cb) >= precision)) continue;
+                const double zeta = pa.exponent + pb.exponent;
+                if (!(zeta > 0.0)) continue;
                 rys::PrimitivePairContraction work{};
                 work.coef = ca * cb;
                 work.ex1 = pa.exponent;
                 work.ex2 = pb.exponent;
-                work.pair.zeta = pa.exponent + pb.exponent;
+                work.pair.zeta = zeta;
                 work.pair.exp_scale = 1.0;
                 for (int k = 0; k < 3; ++k) {
                     work.pair.center[k] = s1.center[k];
@@ -115,11 +125,12 @@ void append_rys_primitive_pair_pool(
         const double ca = pa.coefficient;
         for (const auto& pb : s2.primitives) {
             const double zeta = pa.exponent + pb.exponent;
+            if (!(zeta > 0.0)) continue;
             const double inv_zeta = 1.0 / zeta;
             const double ea = pa.exponent * pb.exponent * ab2 * inv_zeta;
             const double cb = pb.coefficient;
             const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
-            if (std::abs(ca * cb) * exp_ab < precision) continue;
+            if (!(std::abs(ca * cb) * exp_ab >= precision)) continue;
 
             rys::PrimitivePairContraction work{};
             work.coef = ca * cb;

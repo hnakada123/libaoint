@@ -467,6 +467,26 @@ int main(int argc, char** argv) {
         else if (std::strncmp(a, "--Msub=", 7) == 0) M_codegen= std::atoi(a + 7);
         else if (std::strcmp(a, "--codegen=cpp") == 0) codegen = true;
     }
+    if (Nmax < 1 || Nmax > 20) {
+        std::fprintf(stderr, "error: --Nmax must be in [1, 20] (got %d)\n", Nmax);
+        return 1;
+    }
+    if (K < 1 || K > 100000) {
+        std::fprintf(stderr, "error: --K must be in [1, 100000] (got %d)\n", K);
+        return 1;
+    }
+    if (M_codegen < 1 || M_codegen > 100000) {
+        std::fprintf(stderr, "error: --Msub must be in [1, 100000] (got %d)\n", M_codegen);
+        return 1;
+    }
+    if (M_lo < 1 || M_hi < M_lo || M_hi > 100000) {
+        std::fprintf(stderr, "error: invalid M sweep [%d, %d]\n", M_lo, M_hi);
+        return 1;
+    }
+    if (P_max < 1 || P_max > 200) {
+        std::fprintf(stderr, "error: --Pmax must be in [1, 200] (got %d)\n", P_max);
+        return 1;
+    }
     quad tol = (user_tol > 0.0) ? (quad)user_tol : (quad)DBL_EPSILON;
 
     if (codegen) {

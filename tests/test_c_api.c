@@ -529,6 +529,36 @@ int main(void)
                        scr_nz == 0,
                        "C99 evaluator fallback Conservative screening skips distant quartet");
 
+                /* 7. Fail-fast C99 setter validation & shell AM cap */
+                {
+                    const double ex_bad = 1.0, co_bad = 1.0, o_bad[3] = {0.0, 0.0, 0.0};
+                    const double nan_val = HUGE_VAL - HUGE_VAL;
+                    libaoint_engine_t* eng_cgtg = libaoint_engine_create(
+                        LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XX_XX, 1, 0, 0, 0.0);
+                    libaoint_engine_t* eng_erf = libaoint_engine_create(
+                        LIBAOINT_OP_ERF_COULOMB, LIBAOINT_BRAKET_XX_XX, 1, 0, 0, 0.0);
+                    libaoint_evaluator_t* ev_cgtg = libaoint_evaluator_create(
+                        basis, NULL, LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+                    libaoint_evaluator_t* ev_erf = libaoint_evaluator_create(
+                        basis, NULL, LIBAOINT_OP_ERF_COULOMB, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+                    expect(libaoint_shell_create(33, 0, 1, &ex_bad, &co_bad, o_bad, 1) == NULL &&
+                           libaoint_last_error()[0] != '\0',
+                           "C99 shell_create rejects am > 32");
+                    expect(eng_cgtg != NULL && eng_erf != NULL &&
+                           ev_cgtg != NULL && ev_erf != NULL &&
+                           libaoint_engine_set_omega(eng_cgtg, 0.5) == LIBAOINT_ERR_BAD_PARAMS &&
+                           libaoint_engine_set_omega(eng_erf, nan_val) == LIBAOINT_ERR_INVALID_ARG &&
+                           libaoint_engine_prescale_by(eng_erf, HUGE_VAL) == LIBAOINT_ERR_INVALID_ARG &&
+                           libaoint_evaluator_set_omega(ev_cgtg, 0.5) == LIBAOINT_ERR_BAD_PARAMS &&
+                           libaoint_evaluator_set_omega(ev_erf, nan_val) == LIBAOINT_ERR_INVALID_ARG &&
+                           libaoint_evaluator_prescale_by(ev_erf, HUGE_VAL) == LIBAOINT_ERR_INVALID_ARG,
+                           "C99 engine and evaluator setters fail fast on invalid params and non-finite prescale");
+                    libaoint_evaluator_destroy(ev_erf);
+                    libaoint_evaluator_destroy(ev_cgtg);
+                    libaoint_engine_destroy(eng_erf);
+                    libaoint_engine_destroy(eng_cgtg);
+                }
+
                 libaoint_evaluator_destroy(ev_scr);
                 libaoint_evaluator_destroy(ev_3c_b);
                 libaoint_evaluator_destroy(ev_ovlp);

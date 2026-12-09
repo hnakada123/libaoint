@@ -81,9 +81,9 @@ public:
     }
 
     SchwarzBounds(const SchwarzBounds&) = default;
-    SchwarzBounds(SchwarzBounds&&) noexcept = default;
+    SchwarzBounds(SchwarzBounds&&) noexcept;
     SchwarzBounds& operator=(const SchwarzBounds&) = default;
-    SchwarzBounds& operator=(SchwarzBounds&&) noexcept = default;
+    SchwarzBounds& operator=(SchwarzBounds&&) noexcept;
     ~SchwarzBounds() = default;
 
     const BasisContext& basis() const noexcept;
@@ -226,8 +226,10 @@ public:
     Deriv1ScreenerScratch& operator=(const Deriv1ScreenerScratch&);
     Deriv1ScreenerScratch& operator=(Deriv1ScreenerScratch&&) noexcept;
 
+    void reset() noexcept;
+
     struct Impl;
-    Impl& impl() noexcept { return *impl_; }
+    Impl& impl();
 
 private:
     std::unique_ptr<Impl> impl_;
@@ -248,9 +250,9 @@ public:
                    double max_density_factor = 1.0);
 
     Deriv1Screener(const Deriv1Screener&) = default;
-    Deriv1Screener(Deriv1Screener&&) noexcept = default;
+    Deriv1Screener(Deriv1Screener&&) noexcept;
     Deriv1Screener& operator=(const Deriv1Screener&) = default;
-    Deriv1Screener& operator=(Deriv1Screener&&) noexcept = default;
+    Deriv1Screener& operator=(Deriv1Screener&&) noexcept;
     ~Deriv1Screener() = default;
 
     double threshold() const noexcept;
@@ -316,8 +318,10 @@ public:
     Deriv2ScreenerScratch& operator=(const Deriv2ScreenerScratch&);
     Deriv2ScreenerScratch& operator=(Deriv2ScreenerScratch&&) noexcept;
 
+    void reset() noexcept;
+
     struct Impl;
-    Impl& impl() noexcept { return *impl_; }
+    Impl& impl();
 
 private:
     std::unique_ptr<Impl> impl_;
@@ -342,9 +346,9 @@ public:
                    bool skip_same_atom_quartets = false);
 
     Deriv2Screener(const Deriv2Screener&) = default;
-    Deriv2Screener(Deriv2Screener&&) noexcept = default;
+    Deriv2Screener(Deriv2Screener&&) noexcept;
     Deriv2Screener& operator=(const Deriv2Screener&) = default;
-    Deriv2Screener& operator=(Deriv2Screener&&) noexcept = default;
+    Deriv2Screener& operator=(Deriv2Screener&&) noexcept;
     ~Deriv2Screener() = default;
 
     double threshold() const noexcept;

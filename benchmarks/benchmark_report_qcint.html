@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;">
 <title>libaoint vs qcint 6.2.0 — 計算精度・計算時間ベンチマーク報告書（1 スレッド）</title>
 <style>
   :root {
@@ -359,8 +360,8 @@
         <tr><td>CPU</td><td>AMD Ryzen 7 2700X Eight-Core Processor（8 コア / 16 スレッド, AVX2 + FMA）</td></tr>
         <tr><td>コンパイラ</td><td><code>g++ / gcc (GCC) 16.2.1 20260810</code></td></tr>
         <tr><td>libaoint</td><td>バージョン <code>0.1.0</code>（コミット <code>d61b883</code>、<code>build-libint2-2.14</code> Release ビルド、<code>-std=c++20 -O3 -march=native</code>、<code>-ffast-math</code> なし）</td></tr>
-        <tr><td>qcint</td><td>バージョン <b>6.2.0</b>（コミット <code>526bfaf</code>、<code>/home/nakada/GitHub/qcint/build/libcint.so.6.2.0</code>、CMake 標準構成：<code>CMAKE_BUILD_TYPE=Release</code>, <code>BUILD_MARCH_NATIVE=ON</code>, <code>AVX / SIMDD=4</code>, <code>HAVE_QUADMATH_H=1</code>, <code>PYPZPX=OFF</code>, <code>WITH_POLYNOMIAL_FIT=OFF</code>, <code>WITH_F12=OFF</code>；qcint 既定の <code>-O2 -march=native -funroll-loops -ftree-vectorize -ffast-math</code> でビルド）</td></tr>
-        <tr><td>分子座標・基底</td><td>ベンゼン（平面 12 原子）、水（<code>O(0,0,0.117), H(0,±0.757,-0.469)</code> Å）、球面調和基底 <code>/home/nakada/libint2/share/libint/2.14.1/basis</code>（<code>libint2 2.14.1</code> 報告書と同一座標・同一基底）</td></tr>
+        <tr><td>qcint</td><td>バージョン <b>6.2.0</b>（コミット <code>526bfaf</code>、<code>$QCINT_ROOT/build/libcint.so.6.2.0</code>、CMake 標準構成：<code>CMAKE_BUILD_TYPE=Release</code>, <code>BUILD_MARCH_NATIVE=ON</code>, <code>AVX / SIMDD=4</code>, <code>HAVE_QUADMATH_H=1</code>, <code>PYPZPX=OFF</code>, <code>WITH_POLYNOMIAL_FIT=OFF</code>, <code>WITH_F12=OFF</code>；qcint 既定の <code>-O2 -march=native -funroll-loops -ftree-vectorize -ffast-math</code> でビルド）</td></tr>
+        <tr><td>分子座標・基底</td><td>ベンゼン（平面 12 原子）、水（<code>O(0,0,0.117), H(0,±0.757,-0.469)</code> Å）、球面調和基底 <code>$LIBINT2_PREFIX/share/libint/2.14.1/basis</code>（<code>libint2 2.14.1</code> 報告書と同一座標・同一基底）</td></tr>
         <tr><td>比較対象（重複機能）</td><td>① 4 中心 Coulomb ERI（d0–d2） ② 1 電子重なり・運動エネルギー・核引力（d0–d2） ③ DF 2 中心（<code>xs_xs</code> / <code>int2c2e</code>）および 3 中心（<code>xs_xx</code> / <code>int3c2e</code>）（d0–d2） ④ 長短距離分離 Coulomb <code>erf_coulomb</code>（ω=+0.4）・<code>erfc_coulomb</code>（ω=−0.4）（d0–d1）</td></tr>
       </tbody>
     </table>
@@ -675,7 +676,7 @@ function svgEl(tag, attrs, text) {
 }
 
 function renderRatioChart(container, items, maxDomain, unitFormatter) {
-  container.innerHTML = "";
+  container.replaceChildren();
   const rowH = 27, padL = 200, padR = 190, padT = 26, padB = 26;
   const W = 920;
   const plotW = W - padL - padR;
@@ -714,7 +715,7 @@ function renderRatioChart(container, items, maxDomain, unitFormatter) {
 }
 
 function renderQ128Chart(container, items) {
-  container.innerHTML = "";
+  container.replaceChildren();
   const rowH = 32, padL = 148, padR = 152, padT = 26, padB = 28;
   const W = 920;
   const plotW = W - padL - padR;

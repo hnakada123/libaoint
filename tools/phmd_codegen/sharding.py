@@ -6,6 +6,7 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from codegen_common import wrap_translation_unit
@@ -28,10 +29,27 @@ from .optimize import (
 )
 
 
+def _atomic_write_text(path: str, content: str) -> None:
+    out_dir = os.path.dirname(os.path.abspath(path))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{os.path.basename(path)}.", suffix=".tmp", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
 def gen_kernel_ph_split_files(
     la: int, lb: int, lc: int, ld: int, out_dir: str, block_size: int = 128
 ) -> list[str]:
     """Write a split PH+MD kernel as one driver plus Exact-DP affinity Stage-2 block TUs."""
+    if block_size < 1:
+        raise ValueError(f"block_size must be >= 1, got {block_size}")
     plan = build_cse_plan(la, lb, lc, ld, coplanar=False)
     nblocks = (plan['neri'] + block_size - 1) // block_size
     s2 = build_stage2_single_plan(plan, use_bm_cse=True, use_estrin=False)
@@ -48,16 +66,16 @@ def gen_kernel_ph_split_files(
         plan, s2, s2.rep_accums, uv_plan, use_ket_simd=False, split_nblocks=nblocks,
     )
     driver_path = os.path.join(out_dir, f"{stem}_driver.cpp")
-    with open(driver_path, "w", encoding="utf-8") as f:
-        f.write(wrap_translation_unit(driver_src))
+    _atomic_write_text(driver_path, wrap_translation_unit(driver_src))
     written.append(driver_path)
 
     for block in range(nblocks):
         block_accums = [s2.rep_accums[pos] for pos in dp_blocks[block]]
         block_path = os.path.join(out_dir, f"{stem}_block_{block:03d}.cpp")
-        with open(block_path, "w", encoding="utf-8") as f:
-            f.write(wrap_translation_unit(
-                gen_kernel_ph_split_block(la, lb, lc, ld, block, block_accums)))
+        _atomic_write_text(
+            block_path,
+            wrap_translation_unit(gen_kernel_ph_split_block(la, lb, lc, ld, block, block_accums)),
+        )
         written.append(block_path)
     return written
 
@@ -71,21 +89,21 @@ def _pair_worker(args):
 
 def gen_pair_shard_files(out_dir: str, n_shards: int = 16, coplanar: bool = False) -> list[str]:
     """Write dispatch `.inc` and `n_shards` line-balanced pair kernel TUs."""
+    pairs = build_pair_dedup_list()
+    if not (1 <= n_shards <= len(pairs)):
+        raise ValueError(f"n_shards must be in [1, {len(pairs)}], got {n_shards}")
     os.makedirs(out_dir, exist_ok=True)
     written: list[str] = []
 
     if coplanar:
         inc_path = os.path.join(out_dir, "phmd_coplanar_dispatch.inc")
-        with open(inc_path, "w", encoding="utf-8") as f:
-            f.write(gen_coplanar_dispatch_header())
+        _atomic_write_text(inc_path, gen_coplanar_dispatch_header())
         written.append(inc_path)
     else:
         inc_path = os.path.join(out_dir, "phmd_pair_dispatch.inc")
-        with open(inc_path, "w", encoding="utf-8") as f:
-            f.write(gen_pair_dispatch_header())
+        _atomic_write_text(inc_path, gen_pair_dispatch_header())
         written.append(inc_path)
 
-    pairs = build_pair_dedup_list()
     tasks = [(t1, slot, t2, coplanar) for t1, slot, t2 in pairs]
     n_workers = min(8, os.cpu_count() or 1)
     if n_workers > 1:
@@ -114,7 +132,6 @@ def gen_pair_shard_files(out_dir: str, n_shards: int = 16, coplanar: bool = Fals
             rem_lines -= nl
             idx += 1
         shard_path = os.path.join(out_dir, f"{stem}_{shard:02d}.cpp")
-        with open(shard_path, "w", encoding="utf-8") as f:
-            f.write(wrap_translation_unit("\n".join(body)))
+        _atomic_write_text(shard_path, wrap_translation_unit("\n".join(body)))
         written.append(shard_path)
     return written

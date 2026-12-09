@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -129,16 +130,21 @@ constexpr Real bc_real(Int i, Int j)
 template <typename T>
 using svector = std::vector<T>;
 
+/// Largest shell angular momentum accepted by `Shell` containers.
+inline constexpr int max_shell_am = 32;
+
 /// Number of Cartesian functions in a shell of angular momentum l.
 constexpr std::size_t ncart(int l)
 {
-    return static_cast<std::size_t>((l + 1) * (l + 2) / 2);
+    return l < 0 ? 0u
+                 : (static_cast<std::size_t>(l) + 1u) *
+                       (static_cast<std::size_t>(l) + 2u) / 2u;
 }
 
 /// Number of solid harmonics in a shell of angular momentum l.
 constexpr std::size_t npure(int l)
 {
-    return static_cast<std::size_t>(2 * l + 1);
+    return l < 0 ? 0u : 2u * static_cast<std::size_t>(l) + 1u;
 }
 
 /// A contracted Gaussian shell: primitive exponents `alpha`, one or more
@@ -191,6 +197,10 @@ struct Shell {
     /// Moves the shell to a new origin.
     Shell& move(std::array<real_t, 3> new_origin)
     {
+        if (!std::isfinite(new_origin[0]) || !std::isfinite(new_origin[1]) ||
+            !std::isfinite(new_origin[2])) {
+            throw std::invalid_argument("libaoint::Shell::move: center coordinates must be finite");
+        }
         O = new_origin;
         return *this;
     }

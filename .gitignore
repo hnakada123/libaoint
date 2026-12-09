@@ -6,3 +6,4 @@ __pycache__/
 # binaries built by tools/rys/Makefile
 /tools/rys/rys_chebyshev
 /tools/rys/rys_tmax
+/docs/backup/

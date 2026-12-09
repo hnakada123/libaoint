@@ -1,5 +1,5 @@
 CXX      ?= g++
-CXXFLAGS ?= -O2 -std=c++20 -Wall -Wextra -fext-numeric-literals
+CXXFLAGS ?= -O2 -std=c++20 -Wall -Wextra -fext-numeric-literals -D_GLIBCXX_ASSERTIONS -fstack-protector-strong
 LDLIBS   ?= -lquadmath
 
 all: rys_tmax rys_chebyshev

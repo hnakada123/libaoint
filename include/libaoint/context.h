@@ -68,9 +68,9 @@ public:
         const int* shell2atom = nullptr);
 
     BasisContext(const BasisContext&) = default;
-    BasisContext(BasisContext&&) noexcept = default;
+    BasisContext(BasisContext&&) noexcept;
     BasisContext& operator=(const BasisContext&) = default;
-    BasisContext& operator=(BasisContext&&) noexcept = default;
+    BasisContext& operator=(BasisContext&&) noexcept;
     ~BasisContext() = default;
 
     bool empty() const noexcept;

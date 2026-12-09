@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;">
 <title>libaoint (Cauchy–Schwarz) vs libint2 2.14.1 vs qcint 6.2.0 — d0/d1/d2 計算精度・速度ベンチマーク報告書</title>
 <style>
   :root {
@@ -378,8 +379,8 @@
         <tr><td>測定日時・実行規律</td><td>2026-12-08 — 全計測を単一プロセス・1 スレッド直列（<code>OMP_NUM_THREADS=1</code>）で実行。RAM 31 GiB / Swap 0 B 環境の安全性を守るため、ベンチマーク・スクリーナともに <i>O</i>(<i>N</i><sub>sh</sub><sup>4</sup>) 配列を一切確保せず <b>厳格に <i>O</i>(<i>N</i><sub>sh</sub><sup>2</sup>) / <i>O</i>(<i>N</i><sub>bf</sub><sup>2</sup>) メモリ</b>で動作。</td></tr>
         <tr><td>CPU / コンパイラ</td><td>AMD Ryzen 7 2700X Eight-Core Processor（AVX2 + FMA） / <code>g++ (GCC) 16.2.1</code>（<code>-std=c++20 -O3 -march=native</code>、<code>-ffast-math</code> 不使用）</td></tr>
         <tr><td>libaoint 0.1.0</td><td><code>BasisContext</code> + <code>Evaluator</code>（7 次 Chebyshev 経済化 Boys 補間表：Δ<i>T</i> = 0.125, 320 区間, 最大近似誤差 2.53×10⁻¹⁸ + Gram–Schmidt 再直交化 Pople–Hehre 回転座標系） + <code>SchwarzBounds(ctx, coulomb, max_deriv_order=2)</code>（<code>significant_pairs_d0</code>、<code>Deriv1Screener</code>［<code>Bilinear + BOUND</code>］、<code>Deriv2Screener</code>）。<b>計算時間には <code>SchwarzBounds</code> 構築時間を加算した End-to-End 総時間</b>を使用。</td></tr>
-        <tr><td>libint2 2.14.1</td><td><code>/home/nakada/libint2</code>（AVX2 有効 Release ビルド、<code>d0/d1/d2</code> フル対応）。無選別 <code>prec = 0</code>、既定組込スクリーニング <code>Engine::set_precision(τ)</code>（<code>ScreeningMethod::Original</code>）、および外部 Schwarz 生存リスト供給（τ = 10⁻¹⁰）の 3 モードで計測。</td></tr>
-        <tr><td>qcint 6.2.0</td><td><code>/home/nakada/GitHub/qcint/build/libcint.so.6.2.0</code>（AVX2/FMA <code>SIMDD=4</code>、<code>CINTOpt</code> 事前構築 + 64 B アライン <code>cache</code> 再利用）。並進不変性で最大角運動量殻を省略する最適呼出（<code>d0</code>: 1 回［逆順 C 行優先直書込］、<code>d1</code>: <code>int2e_ip1_sph</code>×3 回、<code>d2</code>: <code>ipip1</code>×3 + <code>ipvip1</code>×1 + <code>ip1ip2</code>×2 = 計 6 回、計時パスは C 順並べ替え費を課さない純カーネル時間）。</td></tr>
+        <tr><td>libint2 2.14.1</td><td><code>$LIBINT2_PREFIX</code>（AVX2 有効 Release ビルド、<code>d0/d1/d2</code> フル対応）。無選別 <code>prec = 0</code>、既定組込スクリーニング <code>Engine::set_precision(τ)</code>（<code>ScreeningMethod::Original</code>）、および外部 Schwarz 生存リスト供給（τ = 10⁻¹⁰）の 3 モードで計測。</td></tr>
+        <tr><td>qcint 6.2.0</td><td><code>$QCINT_ROOT/build/libcint.so.6.2.0</code>（AVX2/FMA <code>SIMDD=4</code>、<code>CINTOpt</code> 事前構築 + 64 B アライン <code>cache</code> 再利用）。並進不変性で最大角運動量殻を省略する最適呼出（<code>d0</code>: 1 回［逆順 C 行優先直書込］、<code>d1</code>: <code>int2e_ip1_sph</code>×3 回、<code>d2</code>: <code>ipip1</code>×3 + <code>ipvip1</code>×1 + <code>ip1ip2</code>×2 = 計 6 回、計時パスは C 順並べ替え費を課さない純カーネル時間）。</td></tr>
         <tr><td>検証分子系</td><td>① 水 <code>H₂O</code>（<code>cc-pVDZ</code> / <code>TZ</code> / <code>QZ</code> / <code>5Z</code>） ② 3 次元非共面直鎖アルカン <code>C₂H₆</code>・<code>C₄H₁₀</code>・<code>C₆H₁₄</code>・<code>C₈H₁₈</code>（<code>cc-pVDZ</code>）および 32 原子 <code>C₁₀H₂₂</code>（<code>6-31G</code>） ③ 芳香族平面分子ベンゼン <code>C₆H₆</code>（<code>cc-pVDZ</code> / <code>cc-pVTZ</code>）。すべて球面調和基底、3 ライブラリ間で 1e 重なり行列が <code>≤ 2.36×10⁻¹⁵</code> で一致することを事前検証済み。</td></tr>
       </tbody>
     </table>
@@ -725,7 +726,7 @@ function svgEl(tag, attrs, text) {
 
 // 1. 3-way __float128 accuracy chart
 function renderQ128ThreeWay(container, items) {
-  container.innerHTML = "";
+  container.replaceChildren();
   const rowH = 42, padL = 165, padR = 175, padT = 28, padB = 30;
   const W = 960;
   const plotW = W - padL - padR;
@@ -775,7 +776,7 @@ function renderQ128ThreeWay(container, items) {
 
 // 2. Screening omitted-error vs threshold tau chart (log10 scale from 1e-16 to 1e-2)
 function renderAuditChart(container, items) {
-  container.innerHTML = "";
+  container.replaceChildren();
   if (!items || !items.length) return;
   const rowH = 38, padL = 195, padR = 175, padT = 28, padB = 30;
   const W = 960;
@@ -828,7 +829,7 @@ function renderAuditChart(container, items) {
 
 // 3. Multi-bar timing chart
 function renderTimingChart(container, derivKey, tauKey) {
-  container.innerHTML = "";
+  container.replaceChildren();
   if (derivKey === "water_base") {
     const items = DATA.timing.water_base;
     const rowH = 40, padL = 165, padR = 160, padT = 28, padB = 26;

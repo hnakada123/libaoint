@@ -18,7 +18,10 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <memory>
+#include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace libint2 {
@@ -112,6 +115,8 @@ struct CGShellOrderingGenerator {
 /// The order Ord for all shells up to lmax, in both directions.
 template <CGShellOrdering Ord, unsigned int lmax = LIBINT_CARTGAUSS_MAX_AM>
 struct CGShellOrderingData {
+    static constexpr unsigned int max_am = lmax;
+
     struct Triple {
         Triple() : i(0), j(0), k(0) {}
         Triple(int ii, int jj, int kk) : i(ii), j(jj), k(kk) {}
@@ -140,13 +145,40 @@ struct CGShellOrderingData {
 template <typename OrderingData>
 struct CGShellInfo {
     /// Position of x^i y^j z^(am-i-j) in the shell.
-    static int cartindex(unsigned int am, int i, int j) { return data().cartindex[am][i][j]; }
+    static int cartindex(unsigned int am, int i, int j)
+    {
+        if (am > OrderingData::max_am || i < 0 || j < 0 ||
+            i > static_cast<int>(am) || j > static_cast<int>(am) - i) {
+            throw std::out_of_range("libint2::CGShellInfo::cartindex: index out of range");
+        }
+        return data().cartindex[am][i][j];
+    }
 
     /// The exponents of the function at position xyz of the shell.
     template <typename I1, typename I2, typename I3>
     static void cartindex_to_ijk(I1 am, I2 xyz, I3& i, I3& j, I3& k)
     {
-        const typename OrderingData::Triple& t = data().cartindex_to_ijk[am][xyz];
+        if constexpr (std::is_signed_v<I1>) {
+            if (am < 0) {
+                throw std::out_of_range("libint2::CGShellInfo::cartindex_to_ijk: negative am");
+            }
+        }
+        if constexpr (std::is_signed_v<I2>) {
+            if (xyz < 0) {
+                throw std::out_of_range("libint2::CGShellInfo::cartindex_to_ijk: negative xyz");
+            }
+        }
+        const auto uam = static_cast<unsigned int>(am);
+        if (uam > OrderingData::max_am) {
+            throw std::out_of_range("libint2::CGShellInfo::cartindex_to_ijk: am out of range");
+        }
+        const auto uxyz = static_cast<std::size_t>(xyz);
+        const std::size_t ncart =
+            (static_cast<std::size_t>(uam) + 1u) * (static_cast<std::size_t>(uam) + 2u) / 2u;
+        if (uxyz >= ncart) {
+            throw std::out_of_range("libint2::CGShellInfo::cartindex_to_ijk: xyz out of range");
+        }
+        const typename OrderingData::Triple& t = data().cartindex_to_ijk[uam][uxyz];
         i = t.i;
         j = t.j;
         k = t.k;
@@ -155,8 +187,9 @@ struct CGShellInfo {
 private:
     static const OrderingData& data()
     {
-        static const OrderingData tables;
-        return tables;
+        static const std::unique_ptr<const OrderingData> tables =
+            std::make_unique<OrderingData>();
+        return *tables;
     }
 };
 

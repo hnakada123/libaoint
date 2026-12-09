@@ -286,6 +286,8 @@ public:
         prim_arena_.clear();
         pair_arena_.clear();
         next_scratch_ = 0;
+        next_tiny_ = 0;
+        access_seq_ = 0;
         needs_non_uid_reset_ = false;
     }
 
@@ -495,8 +497,9 @@ inline std::span<const PrimPairD> phmd_pool(
                                       alt_s2->primitives[0].coefficient))
                   : std::abs(c_prod);
         if (ab2 == 0.0) {
-            if (abs_c < precision) return {};
+            if (!(abs_c >= precision)) return {};
             const double zeta = pa.exponent + pb.exponent;
+            if (!(zeta > 0.0)) return {};
             double inv_z = 0.0;
             if (pb.exponent == 0.0 && s1.single_prim_inv_exp > 0.0) {
                 inv_z = s1.single_prim_inv_exp;
@@ -517,10 +520,11 @@ inline std::span<const PrimPairD> phmd_pool(
             return {pp, 1u};
         }
         const double zeta = pa.exponent + pb.exponent;
+        if (!(zeta > 0.0)) return {};
         const double inv_z = 1.0 / zeta;
         const double ea = pa.exponent * pb.exponent * inv_z * ab2;
         const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
-        if (abs_c * exp_ab < precision) return {};
+        if (!(abs_c * exp_ab >= precision)) return {};
         const double scale = c_prod * exp_ab;
         PrimPairD* pp = phmd_pool_cache().alloc_tiny_pair();
         pp->zeta = zeta;

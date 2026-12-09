@@ -5,21 +5,26 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   codegen-tools:
     name: Codegen Unit Tests & Table Checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
         with:
           python-version: "3.12"
-      - name: Install generator dependencies
-        run: python3 -m pip install -r tools/requirements.txt
+      - name: Install generator dependencies (hash-verified)
+        run: python3 -m pip install --require-hashes --no-deps -r tools/requirements-codegen.lock
       - name: Run PH+MD codegen unit tests
         run: python3 -m unittest discover -s tools/tests -v
-      - name: Verify Boys and Yukawa generated tables
-        run: python3 tools/regenerate.py --check --only boys --only yukawa
+      - name: Verify PH+MD kernels, Boys, and Yukawa generated sources
+        run: python3 tools/regenerate.py --check --only kernels --only boys --only yukawa
 
   build-and-test:
     name: Build & Test (${{ matrix.compiler }})
@@ -35,11 +40,13 @@ jobs:
             cc: clang
             cxx: clang++
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libeigen3-dev
+          sudo apt-get install -y ninja-build
       - name: Configure
         env:
           CC: ${{ matrix.cc }}
@@ -48,11 +55,69 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DLIBAOINT_NATIVE=OFF \
+            -DLIBAOINT_ENABLE_HARDENING=ON \
+            -DLIBAOINT_ENABLE_WARNINGS=ON \
             -DLIBAOINT_BUILD_TESTS=ON \
             -DLIBAOINT_BUILD_EXAMPLES=ON
       - name: Build
         run: cmake --build build -j
       - name: Run tests (excluding long)
         run: ctest --test-dir build --output-on-failure -LE long
-      - name: Verify install & find_package export
-        run: cmake --install build --prefix "${RUNNER_TEMP}/libaoint-install"
+      - name: Verify install & downstream find_package export
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake --install build --prefix "${RUNNER_TEMP}/libaoint-install"
+          mkdir -p "${RUNNER_TEMP}/consumer"
+          cat > "${RUNNER_TEMP}/consumer/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(libaoint_consumer LANGUAGES CXX)
+          find_package(libaoint CONFIG REQUIRED)
+          add_executable(dropin "${LIBAOINT_SRC}/examples/libint2_dropin.cpp")
+          target_include_directories(dropin PRIVATE "${LIBAOINT_SRC}/examples")
+          target_link_libraries(dropin PRIVATE libaoint::libint2_compat)
+          EOF
+          cmake -S "${RUNNER_TEMP}/consumer" -B "${RUNNER_TEMP}/consumer-build" -G Ninja \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/libaoint-install" \
+            -DLIBAOINT_SRC="${GITHUB_WORKSPACE}"
+          cmake --build "${RUNNER_TEMP}/consumer-build"
+
+  sanitizers-and-shared:
+    name: Shared Library + ASan/UBSan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+      - name: Configure shared library with ASan & UBSan
+        env:
+          CC: gcc
+          CXX: g++
+        run: |
+          cmake -S . -B build-san -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DLIBAOINT_NATIVE=OFF \
+            -DLIBAOINT_ENABLE_HARDENING=ON \
+            -DLIBAOINT_ENABLE_WARNINGS=ON \
+            -DLIBAOINT_BUILD_TESTS=ON \
+            -DLIBAOINT_BUILD_EXAMPLES=OFF \
+            -DCMAKE_C_FLAGS="-g1 -mavx2 -mfma -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-g1 -mavx2 -mfma -fsanitize=address,undefined -fno-omit-frame-pointer"
+      - name: Build instrumented targets
+        run: |
+          cmake --build build-san -j --target \
+            test_api test_security test_c_api test_evaluator test_schwarz \
+            test_extensions test_libint2_api test_rys_quadrature
+      - name: Run instrumented tests
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          ctest --test-dir build-san --output-on-failure \
+            -R "^(api|security|c_api|evaluator|schwarz|extensions|libint2_api|libint2_api_gaussian_ordering|rys_quadrature_moments)$"

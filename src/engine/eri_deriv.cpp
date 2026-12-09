@@ -314,7 +314,7 @@ void evaluate_quartet_deriv1_mask(
     for (int center = 0; center < 4; ++center) {
         if ((eval_mask & (1u << center)) == 0) continue;
         const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
-        if (shell.l + 1 > kGeneralMaxL) {
+        if (shell.l < 0 || shell.l > kGeneralMaxL - 1) {
             throw std::length_error(
                 "libaoint: ERI derivative of angular momentum " + std::to_string(shell.l) +
                 " requires l+1 support beyond the engine limit " +
@@ -523,7 +523,7 @@ void evaluate_quartet_deriv2_mask(
     for (int center = 0; center < 4; ++center) {
         if ((eval_mask & (1u << center)) == 0) continue;
         const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
-        if (shell.l + 2 > kGeneralMaxL) {
+        if (shell.l < 0 || shell.l > kGeneralMaxL - 2) {
             throw std::length_error(
                 "libaoint: ERI second derivative of angular momentum " +
                 std::to_string(shell.l) + " requires l+2 support beyond the engine limit " +
@@ -853,6 +853,21 @@ void evaluate_quartet_deriv2_mask(
     }
 }
 
+void validate_deriv_quartet_shells(const std::array<const md_eri::Shell*, 4>& shells)
+{
+    for (int pos = 0; pos < 4; ++pos) {
+        const md_eri::Shell* s = shells[static_cast<std::size_t>(pos)];
+        if (s == nullptr) {
+            throw std::invalid_argument("libaoint: null shell pointer in derivative quartet");
+        }
+        if (s->l < 0 || s->l > kGeneralMaxL) {
+            throw std::length_error(
+                "libaoint: shell angular momentum " + std::to_string(s->l) +
+                " is outside the engine limit [0, " + std::to_string(kGeneralMaxL) + "]");
+        }
+    }
+}
+
 }  // namespace
 
 void compute_quartet_deriv1(
@@ -861,6 +876,7 @@ void compute_quartet_deriv1(
     unsigned center_mask,
     const std::array<double*, 12>& out)
 {
+    validate_deriv_quartet_shells(shells);
     int dropped = -1;
     const unsigned rmask = real_center_mask(shells);
     if ((center_mask & rmask) == rmask) {
@@ -892,6 +908,7 @@ void compute_quartet_deriv2(
     unsigned center_mask,
     const std::array<double*, 144>& out)
 {
+    validate_deriv_quartet_shells(shells);
     int dropped = -1;
     const unsigned rmask = real_center_mask(shells);
     if ((center_mask & rmask) == rmask) {

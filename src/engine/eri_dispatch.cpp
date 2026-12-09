@@ -279,14 +279,18 @@ int choose_derivative_dropped_center(
 
     const std::array<int, 4> bl{
         shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
-    const std::array<int, 4> np{
-        static_cast<int>(shells[0]->primitives.size()),
-        static_cast<int>(shells[1]->primitives.size()),
-        static_cast<int>(shells[2]->primitives.size()),
-        static_cast<int>(shells[3]->primitives.size())};
-    const int k_ab = np[0] * np[1];
-    const int k_cd = np[2] * np[3];
-    const std::size_t k4 = static_cast<std::size_t>(k_ab) * static_cast<std::size_t>(k_cd);
+    const std::array<std::int64_t, 4> np{
+        static_cast<std::int64_t>(shells[0]->primitives.size()),
+        static_cast<std::int64_t>(shells[1]->primitives.size()),
+        static_cast<std::int64_t>(shells[2]->primitives.size()),
+        static_cast<std::int64_t>(shells[3]->primitives.size())};
+    const std::int64_t k_ab = np[0] * np[1];
+    const std::int64_t k_cd = np[2] * np[3];
+    const std::size_t k4 =
+        (k_ab > 0 && static_cast<std::size_t>(k_cd) >
+                         std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(k_ab))
+            ? std::numeric_limits<std::size_t>::max()
+            : static_cast<std::size_t>(k_ab) * static_cast<std::size_t>(k_cd);
     const int lsum = bl[0] + bl[1] + bl[2] + bl[3];
 
     int max_act_l = -1;
@@ -389,20 +393,20 @@ int choose_derivative_dropped_center(
         if (n_max_ties <= 1) {
             dropped = first_max_pos;
         } else {
-            int best_score = -1000000000;
+            std::int64_t best_score = std::numeric_limits<std::int64_t>::min();
             const int L_raised = lsum + deriv_order;
             for (int pos = 0; pos < 4; ++pos) {
                 if ((center_mask & (1u << pos)) == 0 || bl[pos] != max_act_l) continue;
                 const int partner = pos ^ 1;
-                const int side_k = (pos < 2) ? k_ab : k_cd;
-                const int other_k = (pos < 2) ? k_cd : k_ab;
-                int score = 10000 * bl[partner];
+                const std::int64_t side_k = (pos < 2) ? k_ab : k_cd;
+                const std::int64_t other_k = (pos < 2) ? k_cd : k_ab;
+                std::int64_t score = 10000LL * bl[partner];
                 if (L_raised <= 3) {
-                    score += 64 * side_k + 8 * np[pos];
+                    score += 64LL * side_k + 8LL * np[pos];
                 } else if (L_raised >= 5) {
-                    score += 64 * other_k + 4 * np[pos];
+                    score += 64LL * other_k + 4LL * np[pos];
                 } else {
-                    score += 8 * np[pos] + side_k;
+                    score += 8LL * np[pos] + side_k;
                 }
                 if (score > best_score) {
                     best_score = score;

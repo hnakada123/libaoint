@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import time
 
 from .algebra import (
@@ -229,4 +230,6 @@ def main():
                    help="Cross-check expansion against SymPy (slow for L>=6)")
     args = p.parse_args()
     for q in (args.quartets or ['1100', '1111']):
+        if not re.fullmatch(r"[0-3]{4}", q):
+            p.error(f"invalid quartet '{q}': expected four digits in 0..3 (e.g. '1100')")
         report(int(q[0]), int(q[1]), int(q[2]), int(q[3]), verify_sympy=args.verify_sympy)

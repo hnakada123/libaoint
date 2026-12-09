@@ -117,8 +117,22 @@ std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCe
     if (!(bohr_to_angstrom > 0.0) || !std::isfinite(bohr_to_angstrom)) {
         throw std::invalid_argument(who + ": bohr_to_angstrom must be positive");
     }
+    constexpr std::size_t kMaxXyzLineBytes = 1024u * 1024u;  // 1 MiB cap per line
+    auto read_bounded_line = [&](std::string& out) -> bool {
+        out.clear();
+        char ch = '\0';
+        while (is.get(ch)) {
+            if (ch == '\n') return true;
+            if (out.size() >= kMaxXyzLineBytes) {
+                throw std::logic_error(who + ": line exceeds 1 MiB limit");
+            }
+            out.push_back(ch);
+        }
+        return !out.empty();
+    };
+
     std::string line;
-    if (!std::getline(is, line)) {
+    if (!read_bounded_line(line)) {
         throw std::logic_error(who + ": empty input");
     }
     // numbers are read in the "C" format whatever the locale of the program
@@ -136,7 +150,7 @@ std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCe
         }
         natom = static_cast<std::size_t>(natom_u);
     }
-    std::getline(is, line);  // comment line
+    read_bounded_line(line);  // comment line
     const double to_bohr = 1.0 / bohr_to_angstrom;
     if (!std::isfinite(to_bohr)) {
         throw std::invalid_argument(who + ": bohr_to_angstrom is too small");
@@ -148,7 +162,7 @@ std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCe
     if (cell != nullptr) *cell = UnitCell{};
     const std::size_t nlines = natom + (cell != nullptr ? 3 : 0);
     for (std::size_t i = 0; i < nlines; ++i) {
-        if (!std::getline(is, line)) {
+        if (!read_bounded_line(line)) {
             throw std::logic_error(who + ": " + std::to_string(nlines) +
                                    " lines of coordinates expected, " + std::to_string(i) +
                                    " found");
@@ -174,8 +188,9 @@ std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCe
             if (axis >= 0) {
                 const auto k = static_cast<std::size_t>(axis);
                 if (have_vector[k]) {
-                    throw std::logic_error(who + ": unit cell vector " + symbol +
-                                           " is given more than once");
+                    throw std::logic_error(who + ": unit cell vector " + std::string(2, "ABC"[k]) +
+                                           " is given more than once at entry " +
+                                           std::to_string(i + 1));
                 }
                 have_vector[k] = true;
                 (*cell)[k] = {xb, yb, zb};
@@ -185,7 +200,7 @@ std::vector<Atom> parse_dotxyz(std::istream& is, double bohr_to_angstrom, UnitCe
         Atom a;
         a.atomic_number = element_to_atomic_number(symbol);
         if (a.atomic_number == 0) {
-            throw std::logic_error(who + ": unknown element " + symbol);
+            throw std::logic_error(who + ": unknown element at entry " + std::to_string(i + 1));
         }
         if (atoms.size() == natom) {
             throw std::logic_error(who + ": more atoms than declared");

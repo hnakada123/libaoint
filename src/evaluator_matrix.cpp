@@ -13,6 +13,7 @@ namespace libaoint {
 
 void Evaluator::compute_matrix(double* out, Workspace& ws) const
 {
+    (void)require_evaluator_impl(impl_);
     compute_matrix_block(
         0, impl_->bra_basis.nshells(),
         0, impl_->ket_basis.nshells(),
@@ -26,6 +27,7 @@ void Evaluator::compute_matrix_block(
     Workspace& ws,
     double cutoff) const
 {
+    (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (impl_->deriv_order != 0) {
         throw std::logic_error(
@@ -135,6 +137,7 @@ void Evaluator::compute3c_block(
     Workspace& ws,
     double cutoff) const
 {
+    (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (impl_->braket != BraKet::xs_xx && impl_->braket != BraKet::xx_xs) {
         throw std::logic_error(

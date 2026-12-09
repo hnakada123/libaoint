@@ -7,6 +7,7 @@
 #include "libaoint/braket.h"
 
 #include <array>
+#include <cmath>
 #include <iosfwd>
 #include <stdexcept>
 #include <string>
@@ -97,11 +98,16 @@ inline std::vector<std::pair<double, std::array<double, 3>>> make_point_charges(
 /// (in bohr^-2) from a nuclear RMS charge radius in Bohr.
 inline double gaussian_nuclear_exponent_from_rms_radius(double rms_radius_bohr)
 {
-    if (!(rms_radius_bohr > 0.0)) {
+    if (!(rms_radius_bohr > 0.0) || !std::isfinite(rms_radius_bohr)) {
         throw std::invalid_argument(
-            "libaoint::gaussian_nuclear_exponent_from_rms_radius: RMS radius must be positive");
+            "libaoint::gaussian_nuclear_exponent_from_rms_radius: RMS radius must be finite and positive");
     }
-    return 1.5 / (rms_radius_bohr * rms_radius_bohr);
+    const double zeta = 1.5 / (rms_radius_bohr * rms_radius_bohr);
+    if (!(zeta > 0.0) || !std::isfinite(zeta)) {
+        throw std::invalid_argument(
+            "libaoint::gaussian_nuclear_exponent_from_rms_radius: computed exponent is non-finite or underflowed");
+    }
+    return zeta;
 }
 
 /// libaoint extension: converts atoms and per-atom Gaussian exponents (0 for a

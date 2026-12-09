@@ -14,10 +14,12 @@
 //   * Portable scalar fallback (`double v[4]`): used on all other targets or
 //     when `LIBAOINT_FORCE_PORTABLE_SIMD` is defined.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <limits>
 #include <type_traits>
 
@@ -477,7 +479,7 @@ inline double fast_exp_scalar(double x) noexcept
     p = std::fma(p, r, c[0]);
 
     const std::int64_t n = static_cast<std::int64_t>(n_d);
-    const std::int64_t n1 = (n < -1022) ? -1022 : n;
+    const std::int64_t n1 = std::clamp<std::int64_t>(n, -1022, 1023);
     const std::int64_t n2 = n - n1;
     const std::uint64_t bits1 = static_cast<std::uint64_t>(n1 + 1023) << 52;
     const std::uint64_t bits2 = static_cast<std::uint64_t>(n2 + 1023) << 52;
@@ -492,8 +494,9 @@ inline Vec4d vec4_exp(Vec4d x_v) noexcept
 #if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     using namespace detail_simd_exp;
     const __m256d x = x_v.raw();
-    const __m256d x_clamped = _mm256_min_pd(_mm256_max_pd(x, _mm256_set1_pd(-745.2)),
-                                            _mm256_set1_pd(709.782712893384));
+    const __m256d v_min = _mm256_set1_pd(-745.2);
+    const __m256d v_max = _mm256_set1_pd(709.782712893384);
+    const __m256d x_clamped = _mm256_min_pd(_mm256_max_pd(x, v_min), v_max);
     const __m256d n_d = _mm256_round_pd(
         _mm256_mul_pd(x_clamped, _mm256_set1_pd(kExpInvLn2)),
         _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
@@ -516,15 +519,25 @@ inline Vec4d vec4_exp(Vec4d x_v) noexcept
     const __m128i n_i32 = _mm256_cvttpd_epi32(n_d);
     const __m256i n_i64 = _mm256_cvtepi32_epi64(n_i32);
     const __m256i min_exp = _mm256_set1_epi64x(-1022);
+    const __m256i max_exp = _mm256_set1_epi64x(1023);
     const __m256i lt_mask = _mm256_cmpgt_epi64(min_exp, n_i64);
-    const __m256i n1 = _mm256_blendv_epi8(n_i64, min_exp, lt_mask);
+    const __m256i gt_mask = _mm256_cmpgt_epi64(n_i64, max_exp);
+    __m256i n1 = _mm256_blendv_epi8(n_i64, min_exp, lt_mask);
+    n1 = _mm256_blendv_epi8(n1, max_exp, gt_mask);
     const __m256i n2 = _mm256_sub_epi64(n_i64, n1);
     const __m256i bias = _mm256_set1_epi64x(1023);
     const __m256d s1 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n1, bias), 52));
     const __m256d s2 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n2, bias), 52));
-    const __m256d underflow_mask = _mm256_cmp_pd(x, _mm256_set1_pd(-745.2), _CMP_GT_OQ);
-    return Vec4d::from_raw(
-        _mm256_and_pd(_mm256_mul_pd(_mm256_mul_pd(p, s1), s2), underflow_mask));
+    const __m256d underflow_mask = _mm256_cmp_pd(x, v_min, _CMP_GT_OQ);
+    __m256d res = _mm256_and_pd(_mm256_mul_pd(_mm256_mul_pd(p, s1), s2), underflow_mask);
+    const __m256d ovf_mask = _mm256_cmp_pd(x, v_max, _CMP_GT_OQ);
+    const __m256d nan_mask = _mm256_cmp_pd(x, x, _CMP_UNORD_Q);
+    if (_mm256_movemask_pd(_mm256_or_pd(ovf_mask, nan_mask)) != 0) [[unlikely]] {
+        res = _mm256_blendv_pd(
+            res, _mm256_set1_pd(std::numeric_limits<double>::infinity()), ovf_mask);
+        res = _mm256_blendv_pd(res, x, nan_mask);
+    }
+    return Vec4d::from_raw(res);
 #else
     alignas(32) double xv[4], out[4];
     x_v.store(xv);

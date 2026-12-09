@@ -31,11 +31,12 @@ inline int INT_CARTINDEX(unsigned int am, int i, int j)
     return rest * (rest + 1) / 2 + rest - j;
 }
 
-/// Position of x^i y^j z^(am-i-j) in a shell of angular momentum am <= 4 in
-/// the order of the Molden format.
+/// Position of x^i y^j z^(am-i-j) in a shell of angular momentum am in
+/// the order of the Molden format (Standard order for am > 4).
 inline int INT_CARTINDEX_MOLDEN(unsigned int am, int i, int j)
 {
-    return CGShellInfo<CGShellOrderingData<CGShellOrdering_MOLDEN, 4u>>::cartindex(am, i, j);
+    return CGShellInfo<
+        CGShellOrderingData<CGShellOrdering_MOLDEN, LIBINT_CARTGAUSS_MAX_AM>>::cartindex(am, i, j);
 }
 
 }  // namespace libint2
@@ -84,6 +85,6 @@ inline int INT_CARTINDEX_MOLDEN(unsigned int am, int i, int j)
     for (int libaoint_molden_position_ = 0;                                                    \
          libaoint_molden_position_ < ::libint2::INT_NCART(am); ++libaoint_molden_position_) {  \
         ::libint2::CGShellInfo<::libint2::CGShellOrderingData<                                 \
-            ::libint2::CGShellOrdering_MOLDEN, 4u>>::cartindex_to_ijk(                         \
+            ::libint2::CGShellOrdering_MOLDEN, LIBINT_CARTGAUSS_MAX_AM>>::cartindex_to_ijk(    \
             am, libaoint_molden_position_, i, j, k);
 #define END_FOR_CART_MOLDEN }

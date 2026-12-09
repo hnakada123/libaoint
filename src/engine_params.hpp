@@ -51,17 +51,7 @@ engine::ShellAxisMode to_shell_axis_mode(int l, bool pure,
 inline void normalize_attenuation(
     double& full_scale, double& erf_scale, double& omega) noexcept
 {
-    if (omega < 0.0) {
-        omega = -omega;
-        erf_scale = -erf_scale;
-    }
-    if (omega == 0.0) erf_scale = 0.0;
-    if (std::isinf(omega)) {
-        full_scale += erf_scale;
-        erf_scale = 0.0;
-        omega = 0.0;
-    }
-    if (erf_scale == 0.0) omega = 0.0;
+    (void)engine::normalize_rsh_scales(full_scale, erf_scale, omega);
 }
 
 // Unified validation status for `OperatorParamSlot` across `Engine` and `Evaluator`.

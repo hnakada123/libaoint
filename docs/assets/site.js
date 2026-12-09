@@ -69,7 +69,7 @@
     for (var p = 0; p < pres.length; ++p) {
       (function (pre) {
         var code = pre.querySelector('code');
-        if (!code || !navigator.clipboard) return;
+        if (!code || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') return;
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'copy-btn';
@@ -80,7 +80,7 @@
             setTimeout(function () {
               btn.textContent = 'Copy';
             }, 1400);
-          });
+          }).catch(function () {});
         });
         pre.appendChild(btn);
       })(pres[p]);

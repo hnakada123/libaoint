@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;">
 <title>libaoint vs libint2 2.14.1 — 計算精度・計算時間ベンチマーク報告書（1 スレッド）</title>
 <style>
   :root {
@@ -361,7 +362,7 @@
         <tr><td>コンパイラ</td><td><code>g++ (GCC) 16.2.1 20260810</code>（<code>-std=c++20 -O3 -march=native</code>）</td></tr>
         <tr><td>libaoint</td><td>バージョン <code>0.1.0</code>（コミット <code>d61b883</code>、<code>build-libint2-2.14</code> Release ビルド、CTest 14/14 通過）</td></tr>
         <tr><td>libint2</td><td>ローカルビルド <b>libint2 2.14.1</b>（<code>LIBINT_MAX_AM_LIST="6,5,4"</code>、<code>3eri/2eri="7,6,5"</code>、<code>DERIV_ERI=2</code>、<code>DERIV_ONEBODY=2</code>、<code>libint2.so.3</code> AVX2 有効）</td></tr>
-        <tr><td>分子座標・基底</td><td>ベンゼン（<code>benchmarks/bench_vs_libint2.cpp</code> 既定平面 12 原子）、水（<code>examples/example_common.hpp</code> <code>O(0,0,0.117), H(0,±0.757,-0.469)</code> Å）、球面調和基底 <code>/home/nakada/libint2/share/libint/2.14.1/basis</code></td></tr>
+        <tr><td>分子座標・基底</td><td>ベンゼン（<code>benchmarks/bench_vs_libint2.cpp</code> 既定平面 12 原子）、水（<code>examples/example_common.hpp</code> <code>O(0,0,0.117), H(0,±0.757,-0.469)</code> Å）、球面調和基底 <code>$LIBINT2_PREFIX/share/libint/2.14.1/basis</code></td></tr>
         <tr><td>計測プログラム</td><td>4 中心 ERI &amp; 1 電子時間：公式 <code>benchmarks/bench_vs_libint2</code>（1 スレッド）<br>DF &amp; 一般二体時間：1 スレッド適応反復ハーネス（各条件 ≥0.3〜0.4 s 平均）<br>計算精度：1 スレッド全要素比較 + 最大差要素の独立 <code>__float128</code> McMurchie–Davidson 照合 + <code>test_reference</code> / <code>test_rys_quadrature</code> / <code>test_utilities_vs_libint2</code></td></tr>
       </tbody>
     </table>
@@ -671,7 +672,7 @@ function svgEl(tag, attrs, text) {
 }
 
 function renderRatioChart(container, items, maxDomain, unitFormatter) {
-  container.innerHTML = "";
+  container.replaceChildren();
   const rowH = 27, padL = 178, padR = 175, padT = 26, padB = 26;
   const W = 900;
   const plotW = W - padL - padR;
@@ -713,7 +714,7 @@ function renderRatioChart(container, items, maxDomain, unitFormatter) {
 }
 
 function renderQ128Chart(container, items) {
-  container.innerHTML = "";
+  container.replaceChildren();
   const rowH = 32, padL = 138, padR = 148, padT = 26, padB = 28;
   const W = 900;
   const plotW = W - padL - padR;

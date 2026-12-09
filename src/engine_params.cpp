@@ -352,12 +352,6 @@ ParamValidationStatus validate_operator_params(
 
     if (is_nuclear_family(oper) || oper == Operator::opVop) {
         const auto& charges = slot.point_charges();
-        if (charges.empty()) {
-            return {ParamErrorKind::missing_charges,
-                    std::string(caller) +
-                        ": this operator requires point charges, but none were given; "
-                        "forgot to call set_params()?"};
-        }
         for (const auto& q : charges) {
             if (!std::isfinite(q.first) || !std::isfinite(q.second[0]) ||
                 !std::isfinite(q.second[1]) || !std::isfinite(q.second[2])) {
@@ -388,12 +382,21 @@ ParamValidationStatus validate_operator_params(
         }
         break;
     case Operator::erfx_nuclear:
-    case Operator::erfx_coulomb:
+    case Operator::erfx_coulomb: {
         if (std::isnan(tr[0]) || !std::isfinite(tr[1]) || !std::isfinite(tr[2])) {
             return {ParamErrorKind::invalid_value,
                     std::string(caller) + ": invalid erfx parameters"};
         }
+        double full = tr[2];
+        double erf = tr[1] - tr[2];
+        double om = tr[0];
+        normalize_attenuation(full, erf, om);
+        if (!std::isfinite(full) || !std::isfinite(erf)) {
+            return {ParamErrorKind::invalid_value,
+                    std::string(caller) + ": erfx scale combination overflowed"};
+        }
         break;
+    }
     case Operator::emultipole1:
     case Operator::emultipole2:
     case Operator::emultipole3:
@@ -413,8 +416,9 @@ ParamValidationStatus validate_operator_params(
         break;
     case Operator::cgtg:
     case Operator::cgtg_x_coulomb:
-    case Operator::delcgtg2:
-        for (const auto& g : slot.geminal()) {
+    case Operator::delcgtg2: {
+        const auto& gem = slot.geminal();
+        for (const auto& g : gem) {
             if (!(g.first >= 0.0) || !std::isfinite(g.first) || !std::isfinite(g.second)) {
                 return {ParamErrorKind::invalid_value,
                         std::string(caller) +
@@ -422,9 +426,39 @@ ParamValidationStatus validate_operator_params(
                             "exponents"};
             }
         }
+        if (oper == Operator::delcgtg2) {
+            constexpr std::size_t kMaxDelcgtg2Terms = 16384;
+            if (gem.size() > kMaxDelcgtg2Terms) {
+                return {ParamErrorKind::invalid_value,
+                        std::string(caller) +
+                            ": delcgtg2 geminal term count exceeds safe quadratic expansion limit"};
+            }
+            for (std::size_t i = 0; i < gem.size(); ++i) {
+                for (std::size_t j = i; j < gem.size(); ++j) {
+                    const double c = (i == j ? 4.0 : 8.0) *
+                                     gem[i].first * gem[j].first *
+                                     gem[i].second * gem[j].second;
+                    const double p = gem[i].first + gem[j].first;
+                    if (!std::isfinite(c) || !std::isfinite(p)) {
+                        return {ParamErrorKind::invalid_value,
+                                std::string(caller) +
+                                    ": delcgtg2 product term overflowed to non-finite value"};
+                    }
+                }
+            }
+        }
         break;
+    }
     default:
         break;
+    }
+
+    if ((is_nuclear_family(oper) || oper == Operator::opVop) &&
+        slot.point_charges().empty()) {
+        return {ParamErrorKind::missing_charges,
+                std::string(caller) +
+                    ": this operator requires point charges, but none were given; "
+                    "forgot to call set_params()?"};
     }
     return {};
 }
@@ -621,30 +655,35 @@ bool populate_two_body_operator(
 
     kernel_storage.terms.clear();
     using engine::KernelKind;
+    struct SeqTerm {
+        KernelKind kind;
+        double coef;
+        double param;
+        std::size_t seq;
+    };
+    std::vector<SeqTerm> raw_terms;
     auto push_term = [&](KernelKind kind, double coef, double param) {
         if (coef == 0.0) return;
-        for (auto& existing : kernel_storage.terms) {
-            if (existing.kind == kind && existing.param == param) {
-                existing.coef += coef;
-                return;
-            }
-        }
-        kernel_storage.terms.push_back({kind, coef, param});
+        raw_terms.push_back({kind, coef, param, raw_terms.size()});
     };
     switch (oper) {
     case Operator::cgtg:
+        raw_terms.reserve(geminal_param.size());
         for (const auto& g : geminal_param) {
             push_term(KernelKind::gaussian, g.second, g.first);
         }
         break;
     case Operator::cgtg_x_coulomb:
+        raw_terms.reserve(geminal_param.size());
         for (const auto& g : geminal_param) {
             push_term(KernelKind::gaussian_coulomb, g.second, g.first);
         }
         break;
-    case Operator::delcgtg2:
-        for (std::size_t i = 0; i < geminal_param.size(); ++i) {
-            for (std::size_t j = i; j < geminal_param.size(); ++j) {
+    case Operator::delcgtg2: {
+        const std::size_t ng = geminal_param.size();
+        raw_terms.reserve(ng * (ng + 1) / 2);
+        for (std::size_t i = 0; i < ng; ++i) {
+            for (std::size_t j = i; j < ng; ++j) {
                 const double c = (i == j ? 4.0 : 8.0) *
                                  geminal_param[i].first * geminal_param[j].first *
                                  geminal_param[i].second * geminal_param[j].second;
@@ -653,6 +692,7 @@ bool populate_two_body_operator(
             }
         }
         break;
+    }
     case Operator::delta:
         kernel_storage.terms.push_back({KernelKind::delta, 1.0, 0.0});
         break;
@@ -667,6 +707,36 @@ bool populate_two_body_operator(
         break;
     default:
         break;
+    }
+    if (!raw_terms.empty()) {
+        std::sort(raw_terms.begin(), raw_terms.end(),
+                  [](const SeqTerm& a, const SeqTerm& b) {
+                      if (a.kind != b.kind) return static_cast<int>(a.kind) < static_cast<int>(b.kind);
+                      if (a.param != b.param) return a.param < b.param;
+                      return a.seq < b.seq;
+                  });
+        std::vector<SeqTerm> merged;
+        merged.reserve(raw_terms.size());
+        for (const auto& t : raw_terms) {
+            if (!merged.empty() && merged.back().kind == t.kind &&
+                merged.back().param == t.param) {
+                merged.back().coef += t.coef;
+            } else {
+                merged.push_back(t);
+            }
+        }
+        std::sort(merged.begin(), merged.end(),
+                  [](const SeqTerm& a, const SeqTerm& b) { return a.seq < b.seq; });
+        kernel_storage.terms.reserve(merged.size());
+        for (const auto& t : merged) {
+            if (!std::isfinite(t.coef)) {
+                throw std::invalid_argument(
+                    "libaoint: merged geminal coefficient overflowed to non-finite value");
+            }
+            if (t.coef != 0.0) {
+                kernel_storage.terms.push_back({t.kind, t.coef, t.param});
+            }
+        }
     }
     std::erase_if(kernel_storage.terms, [](const engine::KernelTerm& t) { return t.coef == 0.0; });
 

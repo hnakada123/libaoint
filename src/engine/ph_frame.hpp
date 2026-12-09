@@ -24,11 +24,17 @@ inline PhmdCoreParams make_phmd_core_params(const QuartetConfig& config) noexcep
     if (config.kernel != nullptr) {
         p.has_custom = true;
         p.kernel = config.kernel;
-    } else if (config.erf_scale != 0.0 || config.full_scale != 1.0) {
-        p.has_custom = true;
-        p.full_scale = config.full_scale;
-        p.erf_scale = config.erf_scale;
-        p.omega2 = config.omega * config.omega;
+    } else {
+        double full_scale = config.full_scale;
+        double erf_scale = config.erf_scale;
+        double omega = config.omega;
+        const double omega2 = normalize_rsh_scales(full_scale, erf_scale, omega);
+        if (erf_scale != 0.0 || full_scale != 1.0) {
+            p.has_custom = true;
+            p.full_scale = full_scale;
+            p.erf_scale = erf_scale;
+            p.omega2 = omega2;
+        }
     }
     return p;
 }
