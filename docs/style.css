@@ -235,8 +235,8 @@ var { font-size: 1.08em; }
 .integral-notes { margin-top: 1rem; font-size: 0.875rem; line-height: 1.85; color: var(--muted); }
 .integral-notes p { margin: 0 0 0.5rem; }
 .integral-notes .math { font-size: 1rem; color: var(--text); }
-/* 4 列の微分表は狭い画面では潰さずに横スクロールさせる */
-.deriv-table { min-width: 40rem; }
+/* シェルセットの数と最大角運動量の表は、狭い画面では潰さずに横スクロールさせる */
+.limits-table { min-width: 40rem; }
 
 .card-grid.guide-cards { margin-top: 2.25rem; gap: 1.5rem; }
 .guide-cards .link-card { gap: 0.75rem; padding: 1.75rem; }

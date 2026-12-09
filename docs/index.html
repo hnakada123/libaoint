@@ -177,6 +177,39 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
           </div>
         </div>
       </div>
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table class="limits-table">
+              <caption id="integral-limits">シェルセットの数と最大角運動量</caption>
+              <thead>
+                <tr><th scope="col">積分</th><th scope="col">シェルセットの数</th><th scope="col">最大角運動量</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">重なり・運動エネルギー</th><td>1</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">3 中心重なり</th><td>1</td><td>ℓ ≤ 7</td></tr>
+                <tr><th scope="row">核引力（点電荷・有限ガウス核）</th><td>1（全電荷の寄与の和）</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">グリッド点 G での静電ポテンシャル</th><td>グリッド点ごとに 1</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">直交座標の電気多極子</th><td>4・10・20（双極子・四極子・八極子まで）</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">球面電気多極子</th><td>25</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">相対論的な核ポテンシャル項（opVop）</th><td>4</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row">二電子・4 中心 (ab | W | cd)</th><td>1</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">二電子・3 中心 (P | W | cd)、(ab | W | Q)</th><td>1</td><td>ℓ ≤ 6（P、Q は ℓ ≤ 7）</td></tr>
+                <tr><th scope="row">二電子・2 中心 (P | W | Q)</th><td>1</td><td>ℓ ≤ 7</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>シェルセットは、シェルの組 1 つについての積分値を、各シェルの関数の組すべてにわたって並べた配列です。
+              エンジンは 1 回の計算で、表の数のシェルセットをまとめて返します。W は二電子積分の表の 9 種類の演算子のいずれかで、
+              シェルセットの数と最大角運動量は演算子によりません。P、Q は補助基底のシェルです。</p>
+            <p>直交座標の多極子は、重なり（0 次）、双極子 3 成分、四極子 6 成分、八極子 10 成分の順に、指定した次数までを返します。
+              球面多極子は 0 次から 4 次までの (2ℓ + 1) 成分ずつ、opVop は p·Vp と p × Vp の 3 成分を返します。</p>
+            <p>最大角運動量はシェルごとの上限で、ℓ = 0, 1, 2, 3, 4, 5, 6, 7 はそれぞれ s, p, d, f, g, h, i, k 型です。
+              3 中心重なりは 3 つのシェルすべてが ℓ ≤ 7 まで使えます。</p>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section class="wrap section" id="derivatives" aria-labelledby="derivatives-title">
@@ -188,7 +221,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <div class="integral-tables">
         <div>
           <div class="table-wrap">
-            <table class="deriv-table">
+            <table class="limits-table">
               <caption id="deriv1">1 次微分</caption>
               <thead>
                 <tr><th scope="col">積分</th><th scope="col">微分する座標</th><th scope="col">シェルセットの数</th><th scope="col">最大角運動量</th></tr>
@@ -211,8 +244,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
               W は二電子積分の表の 9 種類の演算子のいずれかで、シェルセットの数と最大角運動量は演算子によりません。
               P、Q は補助基底のシェルです。</p>
             <p>シェルセットは (中心, 軸) の順、つまり ∂/∂A<sub>x</sub>、∂/∂A<sub>y</sub>、∂/∂A<sub>z</sub>、∂/∂B<sub>x</sub>、… の順に並びます。
-              成分が複数ある演算子では、微分 d の成分 m が d × 成分数 + m 番目です。成分数は直交座標の多極子が 4（双極子まで）・10（四極子まで）・20（八極子まで）、
-              球面多極子が 25、opVop が 4 です。</p>
+              成分が複数ある演算子では、微分 d の成分 m が d × 成分数 + m 番目です。成分数は、微分なしの<a href="#integral-limits">シェルセットの数</a>です。</p>
             <p>核引力と opVop では、電荷の位置についての微分も返します。原子核座標についての微分は、その原子に載っているシェルの分と、
               その原子核の電荷の分を呼び出し側で足し合わせます。</p>
           </div>
@@ -222,7 +254,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <div class="integral-tables">
         <div>
           <div class="table-wrap">
-            <table class="deriv-table">
+            <table class="limits-table">
               <caption id="deriv2">2 次微分</caption>
               <thead>
                 <tr><th scope="col">積分</th><th scope="col">微分する座標</th><th scope="col">シェルセットの数</th><th scope="col">最大角運動量</th></tr>
@@ -244,8 +276,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <p>2 次微分は、1 次微分と同じ順に番号を付けた n 個の座標から 2 つを選んだ組 (p, q)（p ≤ q、同じ座標の 2 回微分を含む）についての微分です。
               シェルセットは上三角を行優先にたどる順に並び、組 (p, q) は n·p − p(p − 1)/2 + (q − p) 番目です。</p>
             <p>点電荷を持つ演算子では、異なる 2 つの電荷の座標についてのシェルセットは恒等的に 0 です。</p>
-            <p>最大角運動量は、微分次数を 1 つ上げるごとに 1 ずつ下がります。微分なしでは ℓ ≤ 6
-              （3 中心重なりと補助基底のシェルは 7、opVop は 5）です。</p>
+            <p>最大角運動量は、微分なしの<a href="#integral-limits">上限</a>から微分次数を 1 つ上げるごとに 1 ずつ下がります。</p>
           </div>
         </div>
       </div>
