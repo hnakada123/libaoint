@@ -342,6 +342,10 @@ var { font-size: 1.08em; }
 .toc-bar a.is-current { background: var(--teal-soft); color: var(--teal); font-weight: 500; }
 .toc-num { font-family: var(--font-mono); font-size: 0.8125rem; color: var(--teal); }
 .doc-single { max-width: 52rem; padding-block: 3.5rem 6rem; }
+/* 表が中心のページ（derivatives.html・uses.html）は、トップページの節の組み方を目次バーの下で使う */
+.ref-page .section { padding-top: 4.5rem; scroll-margin-top: 0.5rem; }
+.ref-page .section:last-of-type { padding-bottom: 0; }
+.ref-page .page-nav { margin-bottom: 6rem; }
 
 .prose > :first-child { margin-top: 0; }
 .prose h2 { margin: 3.5rem 0 1.125rem; font-size: 1.625rem; line-height: 1.45; scroll-margin-top: 5rem; }
