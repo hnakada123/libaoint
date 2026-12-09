@@ -11,6 +11,23 @@
     <nav><a href="index.html#one-electron">一電子積分の一覧に戻る</a></nav>
     <h1>重なり積分の計算</h1>
     <p>実数の基底関数 a と b の重なり積分は ⟨a | b⟩ = ∫ a(r) b(r) d³r です。</p>
+    <h2 id="algorithm">計算アルゴリズム</h2>
+    <p>libaoint の <code class="libaoint-api">Operator::overlap</code> は、2 中心の重なり積分を
+      <strong>McMurchie–Davidson 法</strong>に基づく一次元の漸化式で計算します。</p>
+    <ol>
+      <li><strong>s 型の積分を求める。</strong> 中心 A、B、指数 α、β の原始ガウス関数の対ごとに、
+        ガウス積定理を使います。p = α + β、R = |A − B| とすると、規格化前の s 型同士の重なりは
+        S<sub>ss</sub> = (π/p)<sup>3/2</sup> exp(−αβR²/p) です。</li>
+      <li><strong>p 型や d 型に拡張する。</strong> 積の中心 P = (αA + βB)/p を使い、
+        x、y、z の各軸で低い次数から順に重なりの係数を求めます。3 軸の係数の積を
+        S<sub>ss</sub> に掛けると、各成分の積分になります。例えば A 側が p<sub>x</sub> 型、B 側が s 型なら、
+        規格化前の積分は (P<sub>x</sub> − A<sub>x</sub>) S<sub>ss</sub> です。</li>
+      <li><strong>縮約基底の積分を作る。</strong> 各原始関数対の積分に、規格化因子を含む両側の縮約係数を掛けて足し合わせます。
+        これが重なり行列の 1 要素です。</li>
+    </ol>
+    <p>下の基本例では、規格化した s 型原始関数を 1 個ずつ使います。原子単位系で α = β = 1、R = 1 とすると、
+      ⟨a | b⟩ = exp(−½) ≈ 0.6065306597 になります。
+      <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp">重なり積分の実装（md_1e.cpp）</a></p>
     <h2>計算例</h2>
     <ul>
       <li><a href="overlap/basic.html">2 つの s 型ガウス関数の重なり積分</a></li>
