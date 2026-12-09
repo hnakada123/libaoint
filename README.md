@@ -255,6 +255,10 @@ cmake --install build --prefix /path/to/prefix
 基底ライブラリの場所は実行時に `LIBAOINT_DATA_PATH`、次に `LIBINT_DATA_PATH` 環境変数で上書きできます
 （libint2 と同じく、`<dir>/basis` があればその中の、無ければ `<dir>` 直下の `<name>.g94` を読む。
 どちらのディレクトリも無ければ `std::system_error`）。
+libaoint 本体は基底関数データ一式を同梱していないため、libint2 未導入の環境では
+`python3 tools/fetch_basis.py --preset standard`（要 `pip install basis_set_exchange`）で定番の `.g94` ファイルを
+生成するか、Basis Set Exchange から取得して `LIBAOINT_DATA_PATH` で指定してください
+（詳細は [`docs/overlap.html#basis-data`](docs/overlap.html#basis-data)）。
 
 他の CMake プロジェクトからは：
 

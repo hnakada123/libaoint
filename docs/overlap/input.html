@@ -56,9 +56,11 @@ H  0.0  0.0   0.3704240476321</code></pre>
         <tr><th scope="row"><code class="sample-input">cc-pvdz</code></th><td><a href="../h2-basis/cc-pvdz.g94">cc-pvdz.g94</a></td><td>s 型 2 個と p 型 3 成分</td><td>10 × 10</td></tr>
       </tbody>
     </table>
-    <p>添付ファイルの収録元素は水素です。他の元素を含む分子のデータは Basis Set Exchange で基底名と分子に含まれる全元素を選び、
-      Gaussian94 形式で取得できます。たとえば水分子の cc-pVDZ なら H と O を選び、取得した内容を
-      <code class="sample-input">cc-pvdz.g94</code> として手元のディレクトリに保存し、<code>LIBAOINT_DATA_PATH</code> にそのディレクトリを指定します。
+    <p>添付ファイルの収録元素は水素です。他の元素を含む分子のデータは、付属の <code>tools/fetch_basis.py</code>
+      （<code>basis_set_exchange</code> 利用）で生成するか、Basis Set Exchange の Web サイトから Gaussian94 形式で取得できます。
+      たとえば水分子の cc-pVDZ なら <code>python3 tools/fetch_basis.py --elements H,O cc-pvdz</code> で
+      <code class="sample-input">basis/cc-pvdz.g94</code> を作成し、<code>LIBAOINT_DATA_PATH=basis</code> を指定します。
+      詳しくは <a href="../overlap.html#basis-data">基底関数データの作成と libaoint への渡し方</a> を参照してください。
       <a href="https://www.basissetexchange.org/">Basis Set Exchange から基底データを取得する</a></p>
   </main>
 </body>

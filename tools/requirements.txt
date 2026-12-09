@@ -8,3 +8,6 @@ mpmath==1.3.0
 # Optional: numerical walkthrough scripts in tools/doc_examples/:
 numpy>=1.24
 scipy>=1.10
+
+# Optional: basis set fetch helper (tools/fetch_basis.py):
+# basis_set_exchange>=0.10

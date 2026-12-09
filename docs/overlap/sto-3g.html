@@ -45,7 +45,7 @@ int main()
     const std::vector&lt;double&gt; <span class="sample-input">coefficients{0.15432897, 0.53532814, 0.44463454}</span>;
     const <span class="libaoint-api">Shell</span> <span class="sample-input">hydrogen_1s{exponents, {{0, false, coefficients}}, {0.0, 0.0, 0.0}}</span>;
 
-    std::vector&lt;std::vector&lt;<span class="libaoint-api">Shell</span>&gt;&gt; <span class="sample-input">shells_by_element</span>(<span class="sample-input">2</span>);
+    std::vector&lt;std::vector&lt;<span class="libaoint-api">Shell</span>&gt;&gt; <span class="sample-input">shells_by_element</span>(<span class="sample-input">2</span>);  // 長さは最大の Z + 1（添字 0 は未使用）
     <span class="sample-input">shells_by_element</span>[<span class="sample-input">1</span>].push_back(<span class="sample-input">hydrogen_1s</span>);  // 水素の原子番号は 1
     const <span class="libaoint-api">BasisSet</span> <span class="sample-input">basis</span>(<span class="sample-input">atoms</span>, <span class="sample-input">shells_by_element</span>, <span class="sample-input">"STO-3G"</span>, <span class="sample-input">true</span>);
 

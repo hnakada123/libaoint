@@ -82,7 +82,8 @@ public:
              bool throw_if_no_match = false);
 
     /// Builds the basis from per-element shell lists
-    /// (element_bases[Z] = shells of element Z, centred at the origin).
+    /// (element_bases[Z] = shells of element Z, centred at the origin;
+    /// size must be at least max_Z + 1 since indexing is 0-based).
     /// @throw std::logic_error if throw_if_no_match and an element of
     ///        `atoms` has no shells
     BasisSet(const std::vector<Atom>& atoms,

@@ -40,6 +40,19 @@ python3 -m unittest discover -s tools/tests -v
 生成器はどれも、そのままビルドできる libaoint の翻訳単位（SPDX 行、`#include`、
 `namespace libaoint::engine`）を出力します。共通の体裁は `codegen_common.py` にあります。
 
+## 基底関数ファイル（.g94）の取得
+
+libaoint 本体は基底関数データ一式を同梱していません。`basis_set_exchange` パッケージをインストールした環境では、
+`fetch_basis.py` を使って Basis Set Exchange から libaoint 用の `.g94` ファイルを生成できます
+（ファイル名の正規化と ECP 元素の自動除外を行います）。
+
+```bash
+pip install basis_set_exchange
+python3 tools/fetch_basis.py --preset standard          # 定番 17 種を basis/ に生成
+python3 tools/fetch_basis.py --elements H,O cc-pvdz "6-31g*"
+python3 tools/fetch_basis.py --list-presets
+```
+
 ## 各ファイル
 
 | ファイル | 内容 |
@@ -52,9 +65,10 @@ python3 -m unittest discover -s tools/tests -v
 | `rys/rys_tmax.cpp` | Hermite 漸近式に切り替える T_MAX の表（`TMAX_TABLE.md`） |
 | `rys/Makefile`, `rys/format_chebyshev.py`, `rys/chebyshev_table.txt` | 上 2 つのビルドと、次数表（`CHEBYSHEV_TABLE.md`）の整形 |
 | `rys/M154_REGENERATION.md` | 現行の 154 区間の係数表を選んだ理由と検証の記録 |
+| `fetch_basis.py` | MolSSI Basis Set Exchange（`basis_set_exchange`）から libaoint 向けの Gaussian94（`.g94`）基底ファイルを生成する補助スクリプト（`*`→`s` 正規化・ECP 元素の自動除外に対応） |
 | `regenerate.py` | 上の生成器をまとめて実行する入口 |
 | `requirements.txt` | Python 生成器・解説スクリプトの依存パッケージ一覧 |
-| `tests/` | コード生成器（`phmd_codegen/`・`codegen_common.py`・マニフェスト整合）の単体テスト |
+| `tests/` | コード生成器（`phmd_codegen/`・`codegen_common.py`・マニフェスト整合）および `fetch_basis.py` の単体テスト |
 | `doc_examples/` | 解説ページ（`docs/oldhtml/`）の数値例を再現するスクリプト：`dpps.py`（(dp\|ps) を通常の MD と PH 回転 MD で計算）、`dpps_reorder_check.py`、`dpps_generator_order.py`、`rys_walkthrough.py`。numpy・scipy が必要 |
 
 PH+MD 生成器の由来（clean-room 手順）は [`../docs/PROVENANCE.md`](../docs/PROVENANCE.md) を参照してください。
