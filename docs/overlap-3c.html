@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3 中心重なり積分の計算 | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">重なり積分ガイド</a></li>
+          <li><a href="overlap/basis-data.html">基底関数データ</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li><a href="index.html#one-electron">一電子積分</a></li>
+            <li aria-current="page">3 中心重なり</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">GUIDE · 一電子積分</p>
+        <h1>3 中心重なり積分の計算</h1>
+        <p class="lead">このページでは、libaoint で 3 つの基底関数の積の積分（3 中心重なり積分）を計算する手順の全体像と、目的別の計算例を紹介します。
+          初めての方は 1 から順に読んでください。2 中心の<a href="overlap.html">重なり積分ガイド</a>と共通する事項は、そちらへのリンクで示します。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨ab | c⟩ = ∫ a(r) b(r) c(r) d³r</span>
+        <span class="math"><var>T</var><sub>μν,P</sub> = ⟨χ<sub>μ</sub>χ<sub>ν</sub> | φ<sub>P</sub>⟩</span>
+        <p>実数の基底関数 a、b、c の積の積分です。基底関数の積 χ<sub>μ</sub>χ<sub>ν</sub> を補助基底 φ<sub>P</sub> で展開する
+          密度フィッティング（重なり計量）などで、3 添字の配列 <var>T</var> として使います。3 つの関数の順番を入れ替えても値は変わりません。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#build"><span class="toc-num">01</span>ライブラリをビルドする</a></li>
+        <li><a href="#api"><span class="toc-num">02</span>使う API を選ぶ</a></li>
+        <li><a href="#examples"><span class="toc-num">03</span>計算例</a></li>
+        <li><a href="#conventions"><span class="toc-num">04</span>共通の約束事</a></li>
+        <li><a href="#basis-data"><span class="toc-num">05</span>入力データと基底関数</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>計算アルゴリズム</a></li>
+        <li><a href="#next"><span class="toc-num">07</span>次のステップ</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="build"><span class="sec-num">01</span>ライブラリをビルドする</h2>
+      <p>C++20 に対応したコンパイラと CMake が必要です。外部ライブラリは使いません。
+        Linux では、libaoint のリポジトリ直下で次のコマンドを実行すると、静的ライブラリ <code>build/libaoint.a</code> ができます。
+        重なり積分ガイドでビルド済みなら、同じライブラリをそのまま使えます。</p>
+      <pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+cmake --build build --target libaoint --parallel</code></pre>
+      <div class="note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#a14a15" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <p>ビルドには数分以上かかります。16 コアの環境では約 4 分でした。CPU 時間は合計約 30 分なので、コア数が少ないとさらに長くなります。</p>
+      </div>
+      <p>C++ の計算例のプログラムは、リポジトリ直下で次の形のコマンドでコンパイルします。
+        C から呼ぶ場合のコマンドは<a href="overlap-3c/c-api.html#build">計算例 4</a>を参照してください。</p>
+      <pre><code>c++ -std=c++20 -Iinclude <var>プログラム名</var>.cpp build/libaoint.a -pthread -o <var>プログラム名</var></code></pre>
+
+      <h2 id="api"><span class="sec-num">02</span>使う API を選ぶ</h2>
+      <p>3 中心重なり積分は、専用のエンジン <code class="libaoint-api">ThreeCenterOverlapEngine</code> で計算します。
+        libint2 にはない libaoint 独自の拡張で、PySCF の <code>int3c1e</code> に相当します。
+        重なり行列で使う <code class="libaoint-api">BasisContext</code>・<code class="libaoint-api">Evaluator</code>・<code class="libaoint-api">compute_matrix</code> は
+        3 中心重なりに対応していません。分子全体の積分は、シェルの 3 つ組ごとに <code class="libaoint-api">compute</code> を呼んで組み立てます（<a href="overlap-3c/h2-tensor.html">計算例 2</a>）。
+        呼び出す言語に応じて、次のどちらかを使います。</p>
+      <div class="choice-grid">
+        <section class="choice is-recommended" aria-labelledby="choice-a">
+          <div class="choice-head"><span>(A)</span><span class="pill pill-solid">推奨</span></div>
+          <h3 id="choice-a">C++ から計算する</h3>
+          <p class="choice-api"><code class="libaoint-api">ThreeCenterOverlapEngine</code>・<code class="libaoint-api">compute</code></p>
+          <p>シェル a、b、c の成分の組ごとの積分と、原子核座標についての 1 次・2 次微分が得られます。</p>
+        </section>
+        <section class="choice" aria-labelledby="choice-b">
+          <div class="choice-head"><span>(B)</span></div>
+          <h3 id="choice-b">C・Fortran・Python から計算する</h3>
+          <p class="choice-api"><code class="libaoint-api">libaoint_overlap3c_engine_create</code>・<code class="libaoint-api">libaoint_overlap3c_engine_compute</code></p>
+          <p>(A) と同じ並びの積分を、呼び出し側で確保した配列に書き込みます。</p>
+        </section>
+      </div>
+      <p>(A) の中心部分は次のとおりです。<code class="sample-input">a</code>、<code class="sample-input">b</code>、<code class="sample-input">c</code> には
+        <code class="libaoint-api">Shell</code> を渡します。<code class="libaoint-api">BasisSet</code> から取り出したシェルも使えます。作り方は<a href="#examples">計算例</a>を参照してください。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">入力データ</span>
+      </div>
+      <pre><code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(<span class="sample-input">max_l</span>);                // 使うシェルの最大の角運動量
+const auto&amp; buf = engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>);        // ⟨ab | c⟩ のシェルセット
+const std::size_t nb = <span class="sample-input">b</span>.<span class="libaoint-api">size</span>(), nc = <span class="sample-input">c</span>.<span class="libaoint-api">size</span>();      // b と c の成分数
+const double value = buf[0][(i * nb + j) * nc + k];   // a の i 番目、b の j 番目、c の k 番目の成分</code></pre>
+
+      <h2 id="examples"><span class="sec-num">03</span>計算例</h2>
+      <p>どの例も省略のない完全なプログラムで、出力例も載せています。例 2 だけは、付属の XYZ ファイルと基底ファイルも使います。
+        初めての方は、例 1 で計算の流れと引数の意味を確かめてから、目的に近い例に進んでください。</p>
+      <ol class="example-list">
+        <li>
+          <a class="example-card is-first" href="overlap-3c/basic.html">
+            <span class="example-num" aria-hidden="true">1</span>
+            <span class="example-body">
+              <span class="example-title">3 つの s 型ガウス関数の 3 中心重なり積分</span>
+              <span class="example-when">まず動かして、引数の意味を知りたい</span>
+              <span class="example-how">シェル 3 個をコードで定義し、(A) で計算して解析式の値と比べる</span>
+            </span>
+            <span class="pill">最初に</span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap-3c/h2-tensor.html">
+            <span class="example-num" aria-hidden="true">2</span>
+            <span class="example-body">
+              <span class="example-title">H₂ の 3 中心重なりテンソルを計算する例</span>
+              <span class="example-when">分子の軌道基底と補助基底から 3 添字の配列 <var>T</var> を作りたい</span>
+              <span class="example-how">XYZ ファイルと基底ファイル（<code>.g94</code>）から <code class="libaoint-api">BasisSet</code> を 2 つ作り、シェルの 3 つ組でループして (A) で計算</span>
+            </span>
+            <span class="pill pill-input">付属ファイル</span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap-3c/derivatives.html">
+            <span class="example-num" aria-hidden="true">3</span>
+            <span class="example-body">
+              <span class="example-title">原子核座標についての微分を計算する例</span>
+              <span class="example-when">構造最適化や原子に働く力の計算に使う微分が欲しい</span>
+              <span class="example-how">微分次数 1 で 9 個の微分をまとめて計算し、中心差分の値と比べる</span>
+            </span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap-3c/c-api.html">
+            <span class="example-num" aria-hidden="true">4</span>
+            <span class="example-body">
+              <span class="example-title">C から 3 中心重なり積分を計算する例</span>
+              <span class="example-when">C・Fortran・Python のプログラムから使いたい</span>
+              <span class="example-how">C ABI でシェルとエンジンのハンドルを作り、p 型シェルを含む積分を (B) で計算</span>
+            </span>
+          </a>
+        </li>
+      </ol>
+
+      <h2 id="conventions"><span class="sec-num">04</span>すべての例に共通する約束事</h2>
+      <h3>用語</h3>
+      <p>原始ガウス関数、縮約、シェル、<code class="libaoint-api">pure</code> フラグの意味は重なり積分と同じです（<a href="overlap.html#conventions">重なり積分ガイドの用語</a>）。
+        このガイドでは、さらに次の用語を使います。</p>
+      <dl class="terms">
+        <div>
+          <dt>シェルセット</dt>
+          <dd>3 つのシェル a、b、c の成分のすべての組についての積分のまとまりです。
+            <code class="libaoint-api">compute</code> を 1 回呼ぶと、微分なしなら 1 個、微分ありなら座標の数だけのシェルセットが得られます。</dd>
+        </div>
+        <div>
+          <dt>軌道基底と補助基底</dt>
+          <dd>密度フィッティングでは、分子軌道を表す軌道基底 χ<sub>μ</sub> の積 χ<sub>μ</sub>χ<sub>ν</sub> を、別に用意した補助基底 φ<sub>P</sub> で展開します。
+            libaoint は両者を区別しないので、どのシェルでも a、b、c に渡せます。</dd>
+        </div>
+      </dl>
+      <h3>単位</h3>
+      <ul>
+        <li>座標は <strong>bohr</strong>、指数 α は <strong>bohr<sup>−2</sup></strong> で渡します。Å の座標の扱いは<a href="overlap.html#conventions">重なり積分と同じ</a>です。</li>
+        <li>縮約係数は、基底関数データの値をそのまま渡せます。<code class="libaoint-api">Shell</code> が既定で規格化します。</li>
+        <li>規格化した 3 つの関数の積の積分は、bohr<sup>−3/2</sup> の単位を持ちます。
+          2 中心の ⟨a | a⟩ = 1 と違い、⟨aa | a⟩ のような値は 1 になりません。</li>
+      </ul>
+      <h3>結果の並び</h3>
+      <ul>
+        <li><code>engine.<span class="libaoint-api">compute</span>(a, b, c)</code> は、シェルセットへのポインタの配列を返します。
+          <code>[d]</code> が d 番目のシェルセットで、各シェルセットは n<sub>a</sub> × n<sub>b</sub> × n<sub>c</sub> の行優先の配列です
+          （n<sub>a</sub> = <code>a.<span class="libaoint-api">size</span>()</code> などは各シェルの成分数）。
+          a の i 番目、b の j 番目、c の k 番目の成分の積分は <code>[d][(i * n<sub>b</sub> + j) * n<sub>c</sub> + k]</code> です。</li>
+        <li>返された配列はエンジンが持ち、同じエンジンで次に <code class="libaoint-api">compute</code> を呼ぶと上書きされます。値を残すときはコピーします。</li>
+        <li>呼び出し側の配列に直接書き込む <code>engine.<span class="libaoint-api">compute</span>(a, b, c, out)</code> もあります。
+          並びは <code>out[d * (n<sub>a</sub> n<sub>b</sub> n<sub>c</sub>) + (i * n<sub>b</sub> + j) * n<sub>c</sub> + k]</code> で、
+          <code>out</code> の長さは <code>engine.<span class="libaoint-api">nderiv_sets</span>()</code> × n<sub>a</sub> n<sub>b</sub> n<sub>c</sub> 以上必要です。</li>
+        <li>シェル内の成分の順は重なり積分と同じで、直交座標型が CCA 順、実球面調和関数型が既定で m = −ℓ, …, +ℓ です。</li>
+        <li>引数の順を入れ替えても値は同じで、並びだけが変わります。たとえば <code>compute(c, a, b)</code> では、上と同じ積分が
+          <code>[0][(k * n<sub>a</sub> + i) * n<sub>b</sub> + j]</code> に入ります。</li>
+      </ul>
+      <h3>微分の並び</h3>
+      <ul>
+        <li>コンストラクタの第 2 引数（微分次数）を 0、1、2 にすると、シェルセットの数（<code class="libaoint-api">nderiv_sets</code>）は 1、9、45 になります。</li>
+        <li>1 次微分では、シェルセット d = 3 × 中心 + 軸 が、中心（A = 0、B = 1、C = 2）の座標（x = 0、y = 1、z = 2）についての微分です。
+          並びは ∂/∂A<sub>x</sub>、∂/∂A<sub>y</sub>、∂/∂A<sub>z</sub>、∂/∂B<sub>x</sub>、…、∂/∂C<sub>z</sub> です。A、B、C はそれぞれ第 1、第 2、第 3 引数のシェルの中心です。</li>
+        <li>2 次微分では、9 個の座標を上の順に 0〜8 と番号付けし、組 (p, q)（p ≤ q）の上三角を行優先に並べます。
+          シェルセットの番号は d = 9p − p(p − 1)/2 + (q − p) です。
+          たとえば (A<sub>x</sub>, A<sub>x</sub>) が 0、(A<sub>x</sub>, C<sub>z</sub>) が 8、(A<sub>y</sub>, A<sub>y</sub>) が 9、(C<sub>z</sub>, C<sub>z</sub>) が 44 です。</li>
+        <li>3 つの中心を同じだけ平行移動しても積分は変わらないので、各軸について ∂/∂A + ∂/∂B + ∂/∂C = 0 が成り立ちます（並進不変性）。</li>
+      </ul>
+      <h3>角運動量の上限とその他の設定</h3>
+      <ul>
+        <li>扱える最大の角運動量は、微分次数 0、1、2 でそれぞれ ℓ = 7、6、5 です。コンストラクタの第 1 引数にこれを超える値を渡すと、
+          <code class="libaoint-api">Engine::lmax_exceeded</code> 例外が発生します。コンストラクタに渡した値を超える ℓ のシェルを
+          <code class="libaoint-api">compute</code> に渡した場合も同じです。上限は後から <code class="libaoint-api">set_max_l</code> で引き上げられます。</li>
+        <li><code>engine.<span class="libaoint-api">prescale_by</span>(x)</code> で、すべての積分に係数 x を掛けた値が得られます。</li>
+        <li>d 型以上の直交座標型シェルの成分は、既定（<code class="libaoint-api">CartesianShellNormalization::standard</code>）では
+          x<sup>ℓ</sup> 成分を規格化する因子をすべての成分に掛けた値です（libint2 と同じ）。
+          各成分を個別に規格化するには <code>engine.<span class="libaoint-api">set</span>(<span class="libaoint-api">CartesianShellNormalization::uniform</span>)</code> を呼びます。</li>
+      </ul>
+
+      <h2 id="basis-data"><span class="sec-num">05</span>入力データと基底関数の準備</h2>
+      <p>シェルや <code class="libaoint-api">BasisSet</code> の作り方は重なり積分と同じです。補助基底も <code>.g94</code> ファイルで用意し、
+        <code class="libaoint-api">BasisSet</code> で読めます。libaoint は基底関数データ本体を内蔵しておらず、
+        リポジトリには水素用のサンプル基底（STO-3G・6-31G・cc-pVDZ）だけが付属しています。
+        ほかの元素や基底を使うときは、次のページを参照してください。</p>
+      <ul class="card-grid">
+        <li>
+          <a class="link-card" href="overlap/basis-data.html">
+            <span class="link-card-title">基底関数データの作成と libaoint への渡し方 →</span>
+            <span class="link-card-desc"><code>.g94</code> ファイルの入手方法（<code>tools/fetch_basis.py</code>・Basis Set Exchange）と書式、ファイルの置き場所、C++ の配列で渡す方法</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="overlap/input.html">
+            <span class="link-card-title">原子核座標と基底データの準備 →</span>
+            <span class="link-card-desc">座標を C++ の配列で用意する方法、XYZ ファイルの形式、付属する H₂ 用サンプル基底の切り替え方</span>
+          </a>
+        </li>
+      </ul>
+
+      <h2 id="algorithm"><span class="sec-num">06</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
+      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。
+        <code class="libaoint-api">ThreeCenterOverlapEngine</code> は、3 中心の重なり積分を
+        <strong>Obara–Saika 型</strong>の一次元の漸化式で計算します。
+        以下では、中心 A、B、C、指数 α、β、γ の原始ガウス関数の 3 つ組を考えます。</p>
+      <ol class="steps">
+        <li><div><strong>s 型の積分を求める。</strong> ガウス積定理を 2 回使うと、3 つのガウス関数の積は、
+          中心 G = (αA + βB + γC)/η の 1 つのガウス関数になります（η = α + β + γ）。
+          規格化前の s 型の 3 中心重なりは次の式です。
+          <p class="formula">S<sub>sss</sub> = (π/η)<sup>3/2</sup> exp[−(αβ|A − B|² + αγ|A − C|² + βγ|B − C|²)/η]</p>
+          実装では、まず a と b の積の中心 P = (αA + βB)/p（p = α + β）を求め、次に P と C を組み合わせて G を求めます。
+          途中の指数因子 exp(−αβ|A − B|²/p) は c の原始関数によらないので、a と b の原始関数の組ごとに 1 回だけ計算します。</div></li>
+        <li><div><strong>p 型や d 型に拡張する。</strong> 3 中心重なりも x、y、z の 3 軸の積に分かれます。
+          x 軸では、A、B、C 側の x の次数を i、j、k とした係数 s<sub>ijk</sub> を、s<sub>000</sub> = 1 から次の漸化式で順に求めます。
+          <p class="formula">s<sub>i+1,j,k</sub> = (G<sub>x</sub> − A<sub>x</sub>) s<sub>ijk</sub> + (1/2η)(i s<sub>i−1,j,k</sub> + j s<sub>i,j−1,k</sub> + k s<sub>i,j,k−1</sub>)<br>
+            s<sub>i,j+1,k</sub> = (G<sub>x</sub> − B<sub>x</sub>) s<sub>ijk</sub> + (1/2η)(i s<sub>i−1,j,k</sub> + j s<sub>i,j−1,k</sub> + k s<sub>i,j,k−1</sub>)<br>
+            s<sub>i,j,k+1</sub> = (G<sub>x</sub> − C<sub>x</sub>) s<sub>ijk</sub> + (1/2η)(i s<sub>i−1,j,k</sub> + j s<sub>i,j−1,k</sub> + k s<sub>i,j,k−1</sub>)</p>
+          y 軸と z 軸も同様です。3 軸の係数の積を S<sub>sss</sub> に掛けると、各成分の積分になります。
+          たとえば a と b が s 型、c が p<sub>x</sub> 型なら s<sub>001</sub> = G<sub>x</sub> − C<sub>x</sub> なので、
+          規格化前の積分は (G<sub>x</sub> − C<sub>x</sub>) S<sub>sss</sub> です。</div></li>
+        <li><div><strong>縮約基底の積分を作る。</strong> 各原始関数の 3 つ組の積分に、規格化因子を含む 3 つの縮約係数を掛けて足し合わせます。
+          実球面調和関数型のシェルでは、直交座標型の成分の積分を線形結合して変換します。</div></li>
+        <li><div><strong>微分を求める。</strong> 中心 A<sub>x</sub> についての微分は、同じ表の係数から
+          2α s<sub>i+1,j,k</sub> − i s<sub>i−1,j,k</sub> で得られます（B、C も同様）。
+          並進不変性により、3 つの中心のうち角運動量が最大の中心の微分は、残り 2 つの中心の微分の和の符号を反転して求めます。
+          2 次微分も、45 個のシェルセットのうち 21 個を直接計算し、残りの 24 個を並進不変性から組み立てます。</div></li>
+      </ol>
+      <p>計算例 1 では、規格化した s 型原始関数 a、b（α = β = 1 bohr<sup>−2</sup>）を x = 0、1 bohr に、
+        c（γ = 0.5 bohr<sup>−2</sup>）をその中点に置きます。このとき G は c の中心と一致し、指数因子は exp(−½) になります。
+        規格化因子を掛けると ⟨ab | c⟩ = 8/(5√5) · π<sup>−3/4</sup> · exp(−½) ≈ 0.1839184656 です（<a href="overlap-3c/basic.html#result">導出</a>）。</p>
+      <p>実装は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/overlap_3c.cpp"><code>src/engine/overlap_3c.cpp</code></a> にあります。
+        上の漸化式は <code>compute_overlap_3c_1d</code>、原始関数のループと微分は <code>compute_overlap_3c_cartesian</code> です。
+        公開 API の <code class="libaoint-api">ThreeCenterOverlapEngine</code> は
+        <a href="https://github.com/hnakada123/libaoint/blob/main/src/overlap_3c.cpp"><code>src/overlap_3c.cpp</code></a> にあります。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> では、
+        解析式、2 中心の重なりへの帰着、引数の入れ替えに対する対称性、有限差分、並進不変性、4 倍精度の参照実装と照合しています。</p>
+
+      <h2 id="next"><span class="sec-num">07</span>次のステップ</h2>
+      <ul>
+        <li>補助基底の重なり行列 <var>S</var><sub>PQ</sub> = ⟨φ<sub>P</sub> | φ<sub>Q</sub>⟩ は、
+          <a href="overlap.html">重なり積分ガイド</a>の方法で補助基底の <code class="libaoint-api">BasisSet</code> から計算できます。
+          重なり計量の密度フィッティングでは、この <var>S</var> と <var>T</var> から展開係数を求めます（<a href="overlap-3c/h2-tensor.html#fitting">計算例 2</a>）。</li>
+        <li>電子反発の 3 中心積分 (P | 1/r₁₂ | μν) など、二電子演算子を挟む 3 中心積分は <code class="libaoint-api">Engine</code> で計算できます（<a href="index.html#two-electron">二電子積分の一覧</a>）。</li>
+        <li>libaoint で計算できるほかの積分は、<a href="index.html#integrals">トップページ</a>の一覧にあります。</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="index.html"><span class="page-nav-label">← 戻る</span><span class="page-nav-title">トップページ</span></a>
+        <a class="page-nav-next" href="overlap-3c/basic.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">計算例 1：3 つの s 型ガウス関数</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

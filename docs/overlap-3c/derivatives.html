@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>原子核座標についての微分を計算する例 | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">重なり積分ガイド</a></li>
+          <li><a href="../overlap/basis-data.html">基底関数データ</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../overlap-3c.html">3 中心重なり積分</a></li>
+              <li aria-current="page">計算例 3</li>
+            </ol>
+          </nav>
+          <nav aria-label="計算例">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="計算例 1：3 つの s 型ガウス関数の 3 中心重なり積分">1</a></li>
+              <li><a href="h2-tensor.html" aria-label="計算例 2：H₂ の 3 中心重なりテンソルを計算する例">2</a></li>
+              <li><a href="derivatives.html" aria-label="計算例 3：原子核座標についての微分を計算する例" aria-current="page">3</a></li>
+              <li><a href="c-api.html" aria-label="計算例 4：C から 3 中心重なり積分を計算する例">4</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 3 · API (A)</p>
+        <h1>原子核座標についての微分を計算する例</h1>
+        <p class="lead">3 中心重なり積分は、3 つのシェルの中心 A、B、C の座標に依存します。
+          <code class="libaoint-api">ThreeCenterOverlapEngine</code> の第 2 引数に微分次数 1 を渡すと、
+          9 個の座標 A<sub>x</sub>、A<sub>y</sub>、…、C<sub>z</sub> についての 1 次微分をまとめて計算できます。
+          ここでは計算例 1 の c の中心を (0.25, 0.5, 0.5) に移し、どの微分も 0 にならない配置で計算します。</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+
+    <h2>入力データ</h2>
+    <p>a と b は計算例 1 と同じです。c は中心座標だけを変えています。</p>
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">入力</th><th scope="col">シェル a</th><th scope="col">シェル b</th><th scope="col">シェル c</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">中心座標 (x, y, z)［bohr］</th><td class="sample-input">A = (0, 0, 0)</td><td class="sample-input">B = (1, 0, 0)</td><td class="sample-input">C = (0.25, 0.5, 0.5)</td></tr>
+        <tr><th scope="row">原始ガウス関数の指数［bohr<sup>−2</sup>］</th><td class="sample-input">1.0</td><td class="sample-input">1.0</td><td class="sample-input">0.5</td></tr>
+        <tr><th scope="row">縮約係数</th><td class="sample-input">1.0</td><td class="sample-input">1.0</td><td class="sample-input">1.0</td></tr>
+        <tr><th scope="row">角運動量 ℓ</th><td class="sample-input">0（s 型）</td><td class="sample-input">0（s 型）</td><td class="sample-input">0（s 型）</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h2>サンプルコード</h2>
+    <p>次のコードを <code>overlap3c_deriv.cpp</code> として保存します。解析的な微分を表示したあと、
+      a の中心を x 方向に少しずらした積分から中心差分で ∂/∂A<sub>x</sub> を求め、両者を比べます。</p>
+    <div class="code-key" role="group" aria-label="コードの凡例">
+      <span class="libaoint-api">libaoint の API</span>
+      <span class="sample-input">入力データ・設定値</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>overlap3c_deriv.cpp</span></div>
+    <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    <span class="libaoint-api">initialize</span>();
+
+    const <span class="libaoint-api">Shell::Contraction</span> <span class="sample-input">s{0, false, {1.0}}</span>;  // s 型、直交座標、縮約係数 1
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">a{{1.0}, {s}, {0.0, 0.0, 0.0}}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">b{{1.0}, {s}, {1.0, 0.0, 0.0}}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">c{{0.5}, {s}, {0.25, 0.5, 0.5}}</span>;
+    <span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(<span class="sample-input">0</span>, <span class="sample-input">1</span>);         // 最大の角運動量 0、微分次数 1
+
+    const auto&amp; d = engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>);       // d[3 * 中心 + 軸]：d/dA_x, d/dA_y, ..., d/dC_z
+    const char* names[3] = {"A", "B", "C"};
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(10) &lt;&lt; ' '
+              &lt;&lt; std::setw(14) &lt;&lt; "d/dx" &lt;&lt; std::setw(14) &lt;&lt; "d/dy" &lt;&lt; std::setw(14) &lt;&lt; "d/dz" &lt;&lt; '\n';
+    for (int center = 0; center &lt; 3; ++center) {
+        std::cout &lt;&lt; names[center];
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            std::cout &lt;&lt; std::setw(14) &lt;&lt; d[3 * center + axis][0];
+        }
+        std::cout &lt;&lt; '\n';
+    }
+
+    // a の中心を x 方向に ±h ずらした積分から、中心差分で d/dA_x を求めて比べる
+    <span class="libaoint-api">ThreeCenterOverlapEngine</span> engine0(<span class="sample-input">0</span>);           // 微分なしのエンジン
+    const double <span class="sample-input">h = 1e-4</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">a_plus{{1.0}, {s}, {+h, 0.0, 0.0}}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">a_minus{{1.0}, {s}, {-h, 0.0, 0.0}}</span>;
+    const double value = engine0.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)[0][0];
+    const double plus = engine0.<span class="libaoint-api">compute</span>(<span class="sample-input">a_plus</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)[0][0];
+    const double minus = engine0.<span class="libaoint-api">compute</span>(<span class="sample-input">a_minus</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)[0][0];
+    std::cout &lt;&lt; "&lt;ab|c&gt;            = " &lt;&lt; value &lt;&lt; '\n'
+              &lt;&lt; "d/dA_x (analytic) = " &lt;&lt; d[0][0] &lt;&lt; '\n'
+              &lt;&lt; "d/dA_x (central)  = " &lt;&lt; (plus - minus) / (2.0 * h) &lt;&lt; '\n';
+
+    <span class="libaoint-api">finalize</span>();
+}</code></pre>
+    </div>
+
+    <h2>libaoint に渡す引数</h2>
+    <dl class="args">
+      <dt><code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(<span class="sample-input">0</span>, <span class="sample-input">1</span>)</code></dt>
+      <dd>第 1 引数は使用するシェルの最大の角運動量、第 2 引数は微分次数です。微分次数 1 では 9 個、2 では 45 個のシェルセットが得られます。
+        微分次数を上げると、扱える最大の角運動量は ℓ = 7（微分なし）から 6（1 次）、5（2 次）に下がります。</dd>
+
+      <dt><code>engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)</code></dt>
+      <dd>9 個のシェルセットへのポインタの配列を返します。<code>d[3 * center + axis]</code> は、
+        中心（A = 0、B = 1、C = 2）の座標（x = 0、y = 1、z = 2）についての微分のシェルセットです。
+        A、B、C は第 1、第 2、第 3 引数のシェルの中心で、引数の順を変えると微分の並びも変わります。
+        各シェルセットの中の並びは微分なしの場合と同じで、成分 (i, j, k) は <code>d[…][(i * n<sub>b</sub> + j) * n<sub>c</sub> + k]</code> です。
+        この例ではどのシェルも成分が 1 個なので、<code>[0]</code> だけを読みます。</dd>
+
+      <dt><code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine0(<span class="sample-input">0</span>)</code></dt>
+      <dd>中心差分の確認用に、微分なしのエンジンを別に作ります。エンジンごとに結果の配列を持つので、
+        <code>engine0</code> で計算しても <code>engine</code> の結果 <code>d</code> は上書きされません。</dd>
+
+      <dt><code><span class="libaoint-api">Shell</span> <span class="sample-input">a_plus{{1.0}, {s}, {+h, 0.0, 0.0}}</span></code></dt>
+      <dd>a の中心を x 方向に <code class="sample-input">h</code> = 10<sup>−4</sup> bohr ずらしたシェルです。
+        (⟨a<sub>+h</sub>b | c⟩ − ⟨a<sub>−h</sub>b | c⟩)/2h が ∂⟨ab | c⟩/∂A<sub>x</sub> の近似値になります。</dd>
+    </dl>
+
+    <h2>ビルドと実行</h2>
+    <p>リポジトリ直下に <code>overlap3c_deriv.cpp</code> を置き、<a href="basic.html#build">ビルド手順</a>で作成した
+      <code>build/libaoint.a</code> にリンクします。</p>
+    <pre><code>c++ -std=c++20 -Iinclude overlap3c_deriv.cpp build/libaoint.a -pthread -o overlap3c_deriv
+./overlap3c_deriv</code></pre>
+
+    <h2 id="result">計算結果</h2>
+    <pre><code>           d/dx          d/dy          d/dz
+A  0.1321756899  0.0293723755  0.0293723755
+B -0.1615480655  0.0293723755  0.0293723755
+C  0.0293723755 -0.0587447511 -0.0587447511
+&lt;ab|c&gt;            = 0.1468618777
+d/dA_x (analytic) = 0.1321756899
+d/dA_x (central)  = 0.1321756893</code></pre>
+    <p>表の 3 行は中心 A、B、C、3 列は x、y、z 方向の微分です。結果は次のように確かめられます。</p>
+    <ul>
+      <li>s 型の関数では、中心 A についての微分は ∂⟨ab | c⟩/∂A = 2α (G − A) ⟨ab | c⟩ です（B、C も同様で、α を β、γ に替えます）。
+        この配置では G = (αA + βB + γC)/η = (0.45, 0.1, 0.1) なので、たとえば ∂/∂A<sub>x</sub> = 2 × 1 × 0.45 × 0.1468618777 ≈ 0.1321756899 です。</li>
+      <li>各列の 3 つの値の和は 0 です（表示桁の丸めを除く）。3 つの中心を同じだけ動かしても積分が変わらないためです（並進不変性）。
+        libaoint はこの性質を使い、角運動量が最大の中心の微分を、残り 2 つの中心の微分から求めます。</li>
+      <li>中心差分の値は解析的な微分と 9 桁一致します。差は中心差分の誤差（h² に比例）です。</li>
+    </ul>
+
+    <h2>2 次微分と原子への足し込み</h2>
+    <ul>
+      <li>微分次数 2 のエンジン <code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine2(<span class="sample-input">max_l</span>, <span class="sample-input">2</span>)</code> は、
+        9 個の座標の組 (p, q)（p ≤ q）についての 45 個のシェルセットを返します。
+        組 (p, q) のシェルセットは <code>[9 * p - p * (p - 1) / 2 + (q - p)]</code> です（<a href="../overlap-3c.html#conventions">微分の並び</a>）。</li>
+      <li>分子の計算では、各シェルの中心は原子核の位置にあります。中心 A、B、C についての微分を、それぞれのシェルが属する原子
+        （<code class="libaoint-api">BasisSet</code> の <code class="libaoint-api">shell2atom</code> で取得）の座標についての微分に足し込むと、
+        原子核座標についての微分になります。同じ原子に属するシェルが複数あれば、その分の微分を合計します。</li>
+    </ul>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="h2-tensor.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">計算例 2：H₂ の 3 中心重なりテンソルを計算する例</span></a>
+        <a class="page-nav-next" href="c-api.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">計算例 4：C から 3 中心重なり積分を計算する例</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

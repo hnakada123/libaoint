@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>H₂ の 3 中心重なりテンソルを計算する例 | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">重なり積分ガイド</a></li>
+          <li><a href="../overlap/basis-data.html">基底関数データ</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../overlap-3c.html">3 中心重なり積分</a></li>
+              <li aria-current="page">計算例 2</li>
+            </ol>
+          </nav>
+          <nav aria-label="計算例">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="計算例 1：3 つの s 型ガウス関数の 3 中心重なり積分">1</a></li>
+              <li><a href="h2-tensor.html" aria-label="計算例 2：H₂ の 3 中心重なりテンソルを計算する例" aria-current="page">2</a></li>
+              <li><a href="derivatives.html" aria-label="計算例 3：原子核座標についての微分を計算する例">3</a></li>
+              <li><a href="c-api.html" aria-label="計算例 4：C から 3 中心重なり積分を計算する例">4</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 2 · API (A)</p>
+        <h1>H₂ の 3 中心重なりテンソルを計算する例</h1>
+        <p class="lead">密度フィッティングでは、軌道基底の関数の積 χ<sub>μ</sub>(r) χ<sub>ν</sub>(r) を、補助基底 φ<sub>P</sub> の線形結合で近似します。
+          重なり計量を使う場合に必要になるのが、3 添字の配列 <var>T</var><sub>μν,P</sub> = ⟨χ<sub>μ</sub>χ<sub>ν</sub> | φ<sub>P</sub>⟩ です。
+          このプログラムは <code class="sample-input">h2.xyz</code> から原子核座標を、<code class="sample-input">sto-3g.g94</code> と
+          <code class="sample-input">cc-pvdz.g94</code> から 2 組の基底を読み、<var>T</var> を組み立てて表示します。
+          以下のソース全体を <code>h2_overlap3c.cpp</code> として保存するか、掲載ファイルをダウンロードしてください。
+          <a href="h2_overlap3c.cpp" download>h2_overlap3c.cpp をダウンロード</a></p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+
+    <h2>入力データ</h2>
+    <p>核間距離 1.4 bohr の H₂ を z 軸上に置き、各原子に軌道基底と補助基底の両方を配置します。</p>
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">入力</th><th scope="col">内容</th><th scope="col">基底関数の数</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">原子核座標</th><td><code class="sample-input">h2.xyz</code>：H<sub>A</sub> (0, 0, −0.7)、H<sub>B</sub> (0, 0, 0.7)［bohr］</td><td>—</td></tr>
+        <tr><th scope="row">軌道基底（μ, ν）</th><td><code class="sample-input">sto-3g</code>：各原子に s 型 1 個</td><td>nbf = 2</td></tr>
+        <tr><th scope="row">補助基底（P）</th><td><code class="sample-input">cc-pvdz</code>：各原子に s 型 2 個と p 型 3 成分</td><td>naux = 10</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="note">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#a14a15" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg>
+      <p>cc-pVDZ は本来は軌道基底で、密度フィッティング用の補助基底ではありません。この例では付属ファイルだけで動かすために代用しています。
+        実際の計算では、cc-pVDZ-RI などの補助基底の <code>.g94</code> ファイルを<a href="../overlap/basis-data.html">基底関数データ</a>の方法で用意し、
+        その基底名を <code class="libaoint-api">BasisSet</code> に渡します。</p>
+    </div>
+    <p>補助基底の関数の添字 P は、<code class="libaoint-api">BasisSet</code> のシェルの順（原子の順、各原子では <code>.g94</code> ファイルの順）に並びます。
+      cc-pVDZ の p 型シェルは直交座標型なので、成分は x、y、z の順です。</p>
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">P</th><th scope="col">原子</th><th scope="col">補助基底の関数</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">0</th><td>H<sub>A</sub></td><td>s 型（3 個の原始関数を縮約）</td></tr>
+        <tr><th scope="row">1</th><td>H<sub>A</sub></td><td>s 型（指数 0.122 bohr<sup>−2</sup>）</td></tr>
+        <tr><th scope="row">2、3、4</th><td>H<sub>A</sub></td><td>p<sub>x</sub>、p<sub>y</sub>、p<sub>z</sub>（指数 0.727 bohr<sup>−2</sup>）</td></tr>
+        <tr><th scope="row">5、6</th><td>H<sub>B</sub></td><td>P = 0、1 と同じ s 型</td></tr>
+        <tr><th scope="row">7、8、9</th><td>H<sub>B</sub></td><td>P = 2〜4 と同じ p<sub>x</sub>、p<sub>y</sub>、p<sub>z</sub></td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h2>サンプルコード</h2>
+    <p>軌道基底と補助基底の <code class="libaoint-api">BasisSet</code> を作り、シェルの 3 つ組 (s1, s2, s3) ごとに
+      <code class="libaoint-api">compute</code> を呼んで、得られたシェルセットを <var>T</var> の該当位置にコピーします。</p>
+    <div class="code-key" role="group" aria-label="コードの凡例">
+      <span class="libaoint-api">libaoint の API</span>
+      <span class="sample-input">入力データ・設定値</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>h2_overlap3c.cpp</span></div>
+    <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstddef&gt;
+#include &lt;exception&gt;
+#include &lt;fstream&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    std::ifstream <span class="sample-input">xyz</span>(<span class="sample-input">"h2.xyz"</span>);
+    if (!<span class="sample-input">xyz</span>) {
+        std::cerr &lt;&lt; "実行ディレクトリの h2.xyz を開けません。\n";
+        return 1;
+    }
+
+    try {
+        <span class="libaoint-api">initialize</span>();
+        const std::vector&lt;<span class="libaoint-api">Atom</span>&gt; <span class="sample-input">atoms</span> = <span class="libaoint-api">read_dotxyz</span>(<span class="sample-input">xyz</span>);  // Å から bohr に変換
+        const <span class="libaoint-api">BasisSet</span> obs(<span class="sample-input">"sto-3g"</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>);          // 軌道基底（μ, ν）
+        const <span class="libaoint-api">BasisSet</span> aux(<span class="sample-input">"cc-pvdz"</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>);         // 補助基底（P）
+        const std::size_t nbf = obs.<span class="libaoint-api">nbf</span>();
+        const std::size_t naux = aux.<span class="libaoint-api">nbf</span>();
+        const auto&amp; obs_bf = obs.<span class="libaoint-api">shell2bf</span>();                // 各シェルの先頭の基底関数の添字
+        const auto&amp; aux_bf = aux.<span class="libaoint-api">shell2bf</span>();
+
+        <span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(static_cast&lt;int&gt;(std::max(obs.<span class="libaoint-api">max_l</span>(), aux.<span class="libaoint-api">max_l</span>())));
+        std::vector&lt;double&gt; T(nbf * nbf * naux);            // ⟨μν | P⟩ は T[(mu * nbf + nu) * naux + P]
+        for (std::size_t s1 = 0; s1 &lt; obs.size(); ++s1) {
+            for (std::size_t s2 = 0; s2 &lt; obs.size(); ++s2) {
+                for (std::size_t s3 = 0; s3 &lt; aux.size(); ++s3) {
+                    const double* buf = engine.<span class="libaoint-api">compute</span>(obs[s1], obs[s2], aux[s3])[0];
+                    const std::size_t n1 = obs[s1].<span class="libaoint-api">size</span>();
+                    const std::size_t n2 = obs[s2].<span class="libaoint-api">size</span>();
+                    const std::size_t n3 = aux[s3].<span class="libaoint-api">size</span>();
+                    for (std::size_t i = 0; i &lt; n1; ++i) {
+                        for (std::size_t j = 0; j &lt; n2; ++j) {
+                            for (std::size_t k = 0; k &lt; n3; ++k) {
+                                const std::size_t mu = obs_bf[s1] + i;
+                                const std::size_t nu = obs_bf[s2] + j;
+                                const std::size_t P = aux_bf[s3] + k;
+                                T[(mu * nbf + nu) * naux + P] = buf[(i * n2 + j) * n3 + k];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 対称性から 0 になる値は丸め誤差（1e-17 程度）を含むので、0 として表示する
+        auto show = [](double v) { return std::abs(v) &lt; 1e-12 ? 0.0 : v; };
+        std::cout &lt;&lt; "&lt;mu nu|P&gt;  nbf = " &lt;&lt; nbf &lt;&lt; ", naux = " &lt;&lt; naux &lt;&lt; '\n'
+                  &lt;&lt; "  P" &lt;&lt; std::setw(14) &lt;&lt; "(0,0)" &lt;&lt; std::setw(14) &lt;&lt; "(0,1)"
+                  &lt;&lt; std::setw(14) &lt;&lt; "(1,1)" &lt;&lt; '\n'
+                  &lt;&lt; std::fixed &lt;&lt; std::setprecision(8);
+        for (std::size_t P = 0; P &lt; naux; ++P) {
+            std::cout &lt;&lt; std::setw(3) &lt;&lt; P
+                      &lt;&lt; std::setw(14) &lt;&lt; show(T[(0 * nbf + 0) * naux + P])
+                      &lt;&lt; std::setw(14) &lt;&lt; show(T[(0 * nbf + 1) * naux + P])
+                      &lt;&lt; std::setw(14) &lt;&lt; show(T[(1 * nbf + 1) * naux + P]) &lt;&lt; '\n';
+        }
+        <span class="libaoint-api">finalize</span>();
+    } catch (const std::exception&amp; error) {
+        std::cerr &lt;&lt; error.what() &lt;&lt; '\n';
+        return 1;
+    }
+    return 0;
+}</code></pre>
+    </div>
+
+    <h2>コードの要点</h2>
+    <dl class="args">
+      <dt><code><span class="libaoint-api">BasisSet</span> obs(<span class="sample-input">"sto-3g"</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>)</code>・<code><span class="libaoint-api">BasisSet</span> aux(<span class="sample-input">"cc-pvdz"</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>)</code></dt>
+      <dd>同じ原子の並びに、軌道基底と補助基底を別々に配置します。基底ファイルは <code>LIBAOINT_DATA_PATH</code> が指すディレクトリから読みます。
+        末尾の <code><span class="sample-input">true</span></code> を指定すると、ファイルや必要な元素の定義が見つからない場合に例外が発生します
+        （<a href="../overlap/input.html#xyz">XYZ ファイルと基底ファイル</a>）。</dd>
+
+      <dt><code>obs.<span class="libaoint-api">shell2bf</span>()</code></dt>
+      <dd>各シェルの先頭の基底関数の添字の配列です。シェルセットの i 番目の成分は、基底関数の添字では <code>obs_bf[s1] + i</code> になります。</dd>
+
+      <dt><code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(std::max(obs.<span class="libaoint-api">max_l</span>(), aux.<span class="libaoint-api">max_l</span>()))</code></dt>
+      <dd>2 つの基底のうち大きいほうの最大の角運動量（この例では補助基底の p 型の 1）でエンジンを作ります。
+        <code class="libaoint-api">max_l</code> は <code>long</code> を返すので、<code>int</code> に変換して渡します。</dd>
+
+      <dt><code>engine.<span class="libaoint-api">compute</span>(obs[s1], obs[s2], aux[s3])[0]</code></dt>
+      <dd>軌道基底のシェル s1、s2 と補助基底のシェル s3 のシェルセットです。
+        成分 (i, j, k) の積分は <code>buf[(i * n2 + j) * n3 + k]</code> にあります（<a href="../overlap-3c.html#conventions">結果の並び</a>）。
+        配列は次の <code class="libaoint-api">compute</code> で上書きされるため、ループの中ですぐに <var>T</var> へコピーします。</dd>
+
+      <dt><code>T[(mu * nbf + nu) * naux + P]</code></dt>
+      <dd><var>T</var> を (μ, ν) の組を行、P を列とする nbf² × naux の行優先の行列として格納します。
+        密度フィッティングでは、この形のまま補助基底の行列と掛け合わせられます。</dd>
+    </dl>
+
+    <h2>ビルドと実行</h2>
+    <p>リポジトリ直下に <code>h2_overlap3c.cpp</code> を置き、<a href="basic.html#build">ビルド手順</a>で作成した
+      <code>build/libaoint.a</code> にリンクします。</p>
+    <pre><code>c++ -std=c++20 -Iinclude h2_overlap3c.cpp build/libaoint.a -pthread -o h2_overlap3c</code></pre>
+    <p>リポジトリ付属の座標ファイルと基底ファイルを使う場合は、<code class="sample-input">h2.xyz</code> をリポジトリ直下にコピーしてから、そこで次のように実行します。</p>
+    <pre><code>cp docs/h2.xyz .
+LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./h2_overlap3c</code></pre>
+    <p>ファイルを個別に用意する場合は、次の 3 つを実行ディレクトリに置き、<code>LIBAOINT_DATA_PATH=<span class="sample-input">.</span> ./h2_overlap3c</code> で実行します。
+      <a href="../h2.xyz" download>h2.xyz</a>・
+      <a href="../h2-basis/sto-3g.g94" download>sto-3g.g94</a>・
+      <a href="../h2-basis/cc-pvdz.g94" download>cc-pvdz.g94</a></p>
+
+    <h2 id="result">計算結果</h2>
+    <pre><code>&lt;mu nu|P&gt;  nbf = 2, naux = 10
+  P         (0,0)         (0,1)         (1,1)
+  0    0.24480854    0.11499709    0.10839179
+  1    0.11980488    0.07213346    0.09708179
+  2    0.00000000    0.00000000    0.00000000
+  3    0.00000000    0.00000000    0.00000000
+  4    0.00000000    0.06993919    0.14668598
+  5    0.10839179    0.11499709    0.24480854
+  6    0.09708179    0.07213346    0.11980488
+  7    0.00000000    0.00000000    0.00000000
+  8    0.00000000    0.00000000    0.00000000
+  9   -0.14668598   -0.06993919    0.00000000</code></pre>
+    <p>列 (0,0) は H<sub>A</sub> の 1s 同士の積 χ<sub>0</sub>χ<sub>0</sub>、(0,1) は H<sub>A</sub> と H<sub>B</sub> の 1s の積、(1,1) は H<sub>B</sub> の 1s 同士の積についての値です。
+      (1,0) は (0,1) と同じ値なので表示していません。数値から次のことが確かめられます。</p>
+    <ul>
+      <li>2 つの水素原子を入れ替えると、(0,0) と (1,1) が入れ替わり、P = 0、1 と P = 5、6 が入れ替わります。
+        そのため (0,0) 列の P = 0、1 の値は、(1,1) 列の P = 5、6 の値と一致します。</li>
+      <li>p<sub>x</sub>、p<sub>y</sub>（P = 2、3、7、8）は分子軸に垂直な方向の関数なので、すべて 0 です。</li>
+      <li>p<sub>z</sub> は H<sub>A</sub> 側（P = 4）と H<sub>B</sub> 側（P = 9）で符号が反転します。
+        (0,0) 列の P = 4 が 0 になるのは、χ<sub>0</sub>² が H<sub>A</sub> を中心に球対称で、同じ中心の p<sub>z</sub> との積が奇関数になるためです。</li>
+    </ul>
+
+    <h2 id="fitting">密度フィッティングへの使い方</h2>
+    <p>重なり計量の密度フィッティングでは、積 χ<sub>μ</sub>χ<sub>ν</sub> を Σ<sub>Q</sub> c<sub>Q</sub><sup>μν</sup> φ<sub>Q</sub> で近似し、
+      差の二乗積分が最小になるように係数を決めます。これは各 (μ, ν) について次の連立一次方程式を解くことと同じです。</p>
+    <p class="formula">Σ<sub>Q</sub> <var>S</var><sub>PQ</sub> c<sub>Q</sub><sup>μν</sup> = <var>T</var><sub>μν,P</sub>　　（<var>S</var><sub>PQ</sub> = ⟨φ<sub>P</sub> | φ<sub>Q</sub>⟩）</p>
+    <p>補助基底の重なり行列 <var>S</var><sub>PQ</sub> は、<code class="sample-input">aux</code> から作った <code class="libaoint-api">BasisContext</code> と
+      <code class="libaoint-api">Evaluator</code>（<code class="libaoint-api">Operator::overlap</code>）の <code class="libaoint-api">compute_matrix</code> で計算できます
+      （<a href="../overlap.html#api">重なり積分ガイドの API (A)</a>）。連立一次方程式は、お使いの線形代数ライブラリで解いてください。</p>
+    <h3>大きな分子で計算するとき</h3>
+    <ul>
+      <li><var>T</var><sub>μν,P</sub> = <var>T</var><sub>νμ,P</sub> なので、s2 ≤ s1 のシェルの組だけを計算して対称な位置にもコピーすれば、計算量はおよそ半分になります。</li>
+      <li><var>T</var> の大きさは nbf² × naux に比例します。メモリが足りない場合は、s1 ごとなど一部ずつ計算して使います。</li>
+      <li>スレッドで並列に計算する場合は、スレッドごとに <code class="libaoint-api">ThreeCenterOverlapEngine</code> を 1 個ずつ作ります。</li>
+    </ul>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="basic.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">計算例 1：3 つの s 型ガウス関数の 3 中心重なり積分</span></a>
+        <a class="page-nav-next" href="derivatives.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">計算例 3：原子核座標についての微分を計算する例</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
