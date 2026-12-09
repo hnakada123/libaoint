@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>libaoint | ガウス型軌道の積分ライブラリ</title>
+  <style>
+    body { margin: 0; background: #faf9f6; color: #242c30; font-family: Inter, sans-serif; }
+    main { max-width: 46rem; margin: 12vh auto; padding: 0 1.5rem; line-height: 1.8; }
+    h1 { margin: 0; color: #155c53; font-size: 3rem; line-height: 1.2; }
+    a { color: #155c53; text-underline-offset: 0.2em; }
+    h2 { margin: 2.5rem 0 0.5rem; }
+    table { width: 100%; border-collapse: collapse; }
+    caption { text-align: left; color: #155c53; font-size: 1.2rem; font-weight: bold; }
+    th, td { padding: 0.5rem; border-bottom: 1px solid #cbd5d1; text-align: left; }
+    thead { background: #eaf0ed; }
+    tbody th { font-weight: normal; }
+    .math { font-family: "Cambria Math", "STIX Two Text", serif; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>libaoint</h1>
+    <p>libaoint は、量子化学計算で使うガウス型軌道の積分ライブラリです。</p>
+    <p>重なり積分や電子反発積分などの一電子・二電子積分と、原子核座標に関する一次・二次微分を計算できます。外部ライブラリへの依存はなく、C++ と C から利用できます。</p>
+    <p><a href="https://github.com/hnakada123/libaoint#readme">ビルド方法と使用例を読む（GitHub）</a></p>
+
+    <h2>計算できる積分</h2>
+    <p>以下では a、b、c、d を実数のガウス型基底関数とし、原子単位系で表します。</p>
+    <table>
+      <caption id="one-electron">一電子積分</caption>
+      <thead>
+        <tr><th scope="col">種類</th><th scope="col">ブラケット表記</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row"><a href="overlap.html">重なり</a></th><td class="math">⟨a | b⟩</td></tr>
+        <tr><th scope="row">3 中心重なり</th><td class="math">⟨ab | c⟩ = ∫ a(r) b(r) c(r) d³r</td></tr>
+        <tr><th scope="row">運動エネルギー</th><td class="math">⟨a | −½∇² | b⟩</td></tr>
+        <tr><th scope="row">核引力（点電荷・有限ガウス核）</th><td class="math">⟨a | V | b⟩</td></tr>
+        <tr><th scope="row">グリッド点 G での静電ポテンシャル</th><td class="math">⟨a | K(|r − R<sub>G</sub>|) | b⟩</td></tr>
+        <tr><th scope="row">直交座標の電気多極子</th><td class="math">⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩　(i + j + k ≤ 3)</td></tr>
+        <tr><th scope="row">球面電気多極子</th><td class="math">⟨a | R<sub>ℓm</sub>(r) | b⟩　(0 ≤ ℓ ≤ 4)</td></tr>
+        <tr><th scope="row">相対論的な核ポテンシャル項（opVop）</th><td class="math">⟨a | (σ·p) V (σ·p) | b⟩</td></tr>
+      </tbody>
+    </table>
+    <p>点電荷の核引力は <span class="math">V(r) = −Σ<sub>A</sub> Z<sub>A</sub> K(|r − R<sub>A</sub>|)</span> です。
+      核引力とグリッド点の積分には、クーロン核 <span class="math">K(s) = 1/s</span> のほか、
+      長距離核 <span class="math">erf(ωs)/s</span>、短距離核 <span class="math">erfc(ωs)/s</span>、両者の線形結合を使えます。</p>
+    <p>多極子の座標は指定した原点を基準とし、<span class="math">R<sub>ℓm</sub></span> は実正則固体調和関数です。
+      opVop の <span class="math">σ</span> はパウリ行列、<span class="math">p</span> は運動量演算子を表します。</p>
+
+    <table>
+      <caption>二電子積分</caption>
+      <thead>
+        <tr><th scope="col">種類</th><th scope="col">ブラケット表記（化学者表記）</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">電子反発（クーロン）</th><td class="math">(ab | 1/r₁₂ | cd) = (ab | cd)</td></tr>
+        <tr><th scope="row">距離分離クーロン（長距離・短距離・混合）</th><td class="math">(ab | K(r₁₂) | cd)</td></tr>
+        <tr><th scope="row">ガウス型ジェミナル</th><td class="math">(ab | g(r₁₂) | cd)</td></tr>
+        <tr><th scope="row">ガウス型ジェミナルとクーロン核の積</th><td class="math">(ab | g(r₁₂)/r₁₂ | cd)</td></tr>
+        <tr><th scope="row">ガウス型ジェミナルの勾配の二乗</th><td class="math">(ab | ‖∇₁g(r₁₂)‖² | cd)</td></tr>
+        <tr><th scope="row">スレーター型ジェミナル</th><td class="math">(ab | exp(−ζr₁₂) | cd)</td></tr>
+        <tr><th scope="row">湯川ポテンシャル</th><td class="math">(ab | exp(−ζr₁₂)/r₁₂ | cd)</td></tr>
+        <tr><th scope="row">接触（デルタ関数）</th><td class="math">(ab | δ<sup>(3)</sup>(r₁ − r₂) | cd)</td></tr>
+        <tr><th scope="row">電子間距離</th><td class="math">(ab | r₁₂ | cd)</td></tr>
+      </tbody>
+    </table>
+    <p>積 ab は電子 1、積 cd は電子 2 の座標で評価します。<span class="math">r₁₂ = |r₁ − r₂|</span> は電子間距離、
+      <span class="math">g(s) = Σ<sub>i</sub> c<sub>i</sub> exp(−α<sub>i</sub>s²)</span> は縮約ガウス型ジェミナルです。</p>
+    <p>表の 4 中心積分 <span class="math">(ab | W | cd)</span> に加え、補助基底関数 P、Q を使った
+      3 中心積分 <span class="math">(P | W | cd)</span>、<span class="math">(ab | W | Q)</span> と
+      2 中心積分 <span class="math">(P | W | Q)</span> も計算できます。W は表の各二電子演算子を表します。</p>
+  </main>
+</body>
+</html>

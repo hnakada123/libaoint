@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>重なり積分の計算 | libaoint</title>
+  <style>
+    body { margin: 0; background: #faf9f6; color: #242c30; font-family: Inter, sans-serif; }
+    main { max-width: 46rem; margin: 8vh auto; padding: 0 1.5rem; line-height: 1.8; }
+    h1, a { color: #155c53; }
+    a { text-underline-offset: 0.2em; }
+    pre { overflow-x: auto; padding: 1rem; background: #eaf0ed; line-height: 1.5; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.5rem; border-bottom: 1px solid #cbd5d1; text-align: left; }
+    thead { background: #eaf0ed; }
+    dt { margin-top: 1rem; font-weight: bold; }
+    dd { margin: 0.25rem 0 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav><a href="index.html#one-electron">一電子積分の一覧に戻る</a></nav>
+    <h1>重なり積分の計算</h1>
+    <p>実数の基底関数 a と b の重なり積分は ⟨a | b⟩ = ∫ a(r) b(r) d³r です。
+      ここでは指数がともに 1 bohr<sup>−2</sup> の規格化された s 型ガウス関数を、
+      x 軸上に 1 bohr 離して置きます。</p>
+
+    <h2>C++ の使用例</h2>
+    <h3>入力データ</h3>
+    <p>この例では基底関数をコード内で定義します。a と b の形は同じで、中心座標だけが異なります。</p>
+    <table>
+      <thead>
+        <tr><th scope="col">入力</th><th scope="col">シェル a</th><th scope="col">シェル b</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">中心座標 (x, y, z)［bohr］</th><td>(0, 0, 0)</td><td>(1, 0, 0)</td></tr>
+        <tr><th scope="row">原始ガウス関数の指数 α［bohr<sup>−2</sup>］</th><td>1.0</td><td>1.0</td></tr>
+        <tr><th scope="row">縮約係数</th><td>1.0</td><td>1.0</td></tr>
+        <tr><th scope="row">角運動量 ℓ</th><td>0（s 型）</td><td>0（s 型）</td></tr>
+      </tbody>
+    </table>
+    <p>指数 α はガウス関数 exp(−α|r − R|²) の広がりを、中心座標 R はその位置を決めます。
+      縮約係数は、規格化された各原始ガウス関数をどの重みで足し合わせるかを表します。</p>
+
+    <h3>サンプルコード</h3>
+    <p>次のコードを <code>overlap.cpp</code> として保存します。</p>
+    <pre><code>#include &lt;libaoint.hpp&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+
+int main()
+{
+    using namespace libaoint;
+    initialize();
+
+    const Shell::Contraction s{0, false, {1.0}};  // s 型、直交座標、縮約係数 1
+    const Shell a{{1.0}, {s}, {0.0, 0.0, 0.0}};
+    const Shell b{{1.0}, {s}, {1.0, 0.0, 0.0}};
+    Engine engine(Operator::overlap, 1, 0);
+
+    const double saa = engine.compute(a, a)[0][0];
+    const double sab = engine.compute(a, b)[0][0];
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(10)
+              &lt;&lt; "S_aa = " &lt;&lt; saa &lt;&lt; '\n'
+              &lt;&lt; "S_ab = " &lt;&lt; sab &lt;&lt; '\n';
+
+    finalize();
+}</code></pre>
+    <h3>libaoint に渡す引数</h3>
+    <dl>
+      <dt><code>Shell::Contraction s{0, false, {1.0}}</code></dt>
+      <dd>先頭の <code>0</code> は角運動量 ℓ、<code>false</code> は直交座標型を指定する
+        <code>pure</code> フラグです。最後の <code>{1.0}</code> は縮約係数のリストで、
+        指数と同じ順序で原始関数ごとに 1 個の係数を渡します。</dd>
+
+      <dt><code>Shell b{{1.0}, {s}, {1.0, 0.0, 0.0}}</code></dt>
+      <dd>第 1 引数は指数のリスト、第 2 引数は縮約のリスト、第 3 引数は中心座標です。
+        a と b は同じ縮約 <code>s</code> を使います。中心間距離を変えるには、
+        b の第 3 引数の x 座標を変更します。<code>Shell</code> は既定でこの s 型関数を規格化します。</dd>
+
+      <dt><code>Engine engine(Operator::overlap, 1, 0)</code></dt>
+      <dd><code>Operator::overlap</code> で重なり積分を選びます。第 2 引数の <code>1</code> は
+        使用するシェルのうち最大の原始関数数、第 3 引数の <code>0</code> は最大の角運動量です。
+        省略した第 4 引数（微分次数）は既定値 0 なので、積分値そのものを計算します。</dd>
+
+      <dt><code>engine.compute(a, b)[0][0]</code></dt>
+      <dd>第 1 引数はブラ側のシェル、第 2 引数はケット側のシェルです。
+        <code>(a, a)</code> なら ⟨a | a⟩、<code>(a, b)</code> なら ⟨a | b⟩ を計算します。
+        最初の <code>[0]</code> は重なり積分の結果バッファを選び、次の <code>[0]</code> はその先頭要素を読みます。
+        この例では各シェルに基底関数が 1 個ずつなので、結果は 1 要素です。
+        バッファは次の計算で再利用されるため、各値を <code>double</code> にコピーしています。</dd>
+    </dl>
+
+    <h2>ビルドと実行</h2>
+    <p>Linux では <code>overlap.cpp</code> を libaoint のリポジトリ直下に置き、
+      同じディレクトリで次のコマンドを実行します。</p>
+    <pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+cmake --build build --target libaoint --parallel
+c++ -std=c++20 -Iinclude overlap.cpp build/libaoint.a -pthread -o overlap
+./overlap</code></pre>
+
+    <h2>計算結果</h2>
+    <pre><code>S_aa = 1.0000000000
+S_ab = 0.6065306597</code></pre>
+    <p>規格化された関数と自分自身との重なりは 1 です。同じ指数 α の s 型ガウス関数を
+      距離 R だけ離すと、重なりは exp(−αR²/2) になります。この例の ⟨a | b⟩ は exp(−½) です。</p>
+
+    <h2>分子全体の重なり行列を作る</h2>
+    <p>Hartree–Fock 法や Kohn–Sham 密度汎関数法では、分子軌道を原子軌道基底 χ<sub>μ</sub> の線形結合で表します。
+      基底関数の各組について積分した <var>S</var><sub>μν</sub> = ⟨χ<sub>μ</sub> | χ<sub>ν</sub>⟩ が重なり行列です。
+      原子核座標と基底が固定されていれば、SCF 反復の前に一度計算し、各反復の一般化固有値問題
+      <var>FC = SCε</var> に使えます。<var>F</var> は Fock 行列または Kohn–Sham 行列、
+      <var>C</var> の各列は軌道係数、<var>ε</var> は軌道エネルギーの対角行列です。</p>
+
+    <h3>H₂ を STO-3G 基底で計算する例</h3>
+    <p>核間距離を 1.4 bohr とし、各水素原子に 3 個の原始ガウス関数を縮約した 1s 基底関数を 1 個ずつ置きます。
+      この例では指数と縮約係数をコードで直接渡すため、libaoint だけで実行できます。libint2 のインストールや基底ファイルの準備は不要です。
+      次のコードを <code>molecular_overlap.cpp</code> として保存してください。
+      <code>compute_matrix</code> はすべてのシェル対から 2 × 2 の重なり行列を組み立てます。</p>
+    <pre><code>#include &lt;libaoint.hpp&gt;
+#include &lt;cmath&gt;
+#include &lt;cstddef&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    using namespace libaoint;
+    initialize();
+
+    const std::vector&lt;Atom&gt; atoms{
+        {1, 0.0, 0.0, -0.7},  // H_A
+        {1, 0.0, 0.0,  0.7}   // H_B
+    };
+    const std::vector&lt;double&gt; exponents{3.42525091, 0.62391373, 0.16885540};
+    const std::vector&lt;double&gt; coefficients{0.15432897, 0.53532814, 0.44463454};
+    const Shell hydrogen_1s{exponents, {{0, false, coefficients}}, {0.0, 0.0, 0.0}};
+
+    std::vector&lt;std::vector&lt;Shell&gt;&gt; shells_by_element(2);
+    shells_by_element[1].push_back(hydrogen_1s);  // 水素の原子番号は 1
+    const BasisSet basis(atoms, shells_by_element, "STO-3G", true);
+
+    const BasisContext context(basis);
+    const std::size_t nbf = context.nbf();
+    std::vector&lt;double&gt; S(nbf * nbf);
+    const Evaluator overlap(context, Operator::overlap);
+    Workspace workspace;
+    overlap.compute_matrix(S.data(), workspace);
+
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(8);
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            std::cout &lt;&lt; std::setw(12) &lt;&lt; S[mu * nbf + nu];
+        }
+        std::cout &lt;&lt; '\n';
+    }
+
+    // H₂ の対称な結合性軌道 ψ = c (χ_A + χ_B) を規格化する。
+    const double s_ab = S[1];  // 0 行 1 列
+    const double c = 1.0 / std::sqrt(2.0 * (1.0 + s_ab));
+    std::cout &lt;&lt; "c_A = c_B = " &lt;&lt; c &lt;&lt; '\n';
+    finalize();
+}</code></pre>
+    <p>先ほどと同じリポジトリ直下で、ビルド済みのライブラリにリンクして実行します。</p>
+    <pre><code>c++ -std=c++20 -Iinclude molecular_overlap.cpp build/libaoint.a -pthread -o molecular_overlap
+./molecular_overlap</code></pre>
+    <pre><code>  1.00000000  0.65931821
+  0.65931821  1.00000000
+c_A = c_B = 0.54893404</code></pre>
+    <p>行と列は基底関数の順で、この例では χ<sub>A</sub>、χ<sub>B</sub> です。
+      <code>S[mu * nbf + nu]</code> で μ 行 ν 列を読み取れます。実軌道の規格化条件は
+      <var>C</var><sup>T</sup><var>SC = I</var> です。H₂ の結合性軌道では対称性から 2 個の係数が等しく、
+      ⟨ψ | ψ⟩ = c²(2 + 2S<sub>AB</sub>) = 1 を解くと、出力の係数が得られます。</p>
+
+    <h2>入力データの準備</h2>
+    <dl>
+      <dt>原子核座標は <code>std::vector&lt;libaoint::Atom&gt;</code></dt>
+      <dd>原子 1 個につき <code>{原子番号, x, y, z}</code> を 1 要素にします。座標の単位は bohr です。
+        手元の配列の座標が Å なら、各座標に <code>libaoint::angstrom_to_bohr</code> を掛けて格納します。</dd>
+      <dt>シェルの指数と縮約係数はそれぞれ <code>std::vector&lt;double&gt;</code></dt>
+      <dd><code>exponents[i]</code>（bohr<sup>−2</sup>）と <code>coefficients[i]</code> は同じ原始関数を指します。
+        この例では長さ 3 の両配列から、水素用の縮約 1s シェルを原点に 1 個作ります。</dd>
+      <dt>元素ごとのシェルは <code>std::vector&lt;std::vector&lt;libaoint::Shell&gt;&gt;</code></dt>
+      <dd>外側の添字は原子番号 Z、内側はその元素のシェルの列です。外側の長さを最大の Z + 1 とし、
+        使う元素ごとにシェルを登録します。<code>BasisSet(atoms, shells_by_element, "STO-3G", true)</code>
+        が各原子の座標に対応するシェルを複製・配置します。この呼び方での <code>"STO-3G"</code> は基底の名前で、
+        指数・係数は渡したシェルから取得します。末尾の <code>true</code> は、必要な元素の基底が未登録ならエラーにする指定です。</dd>
+    </dl>
+    <h3>XYZ ファイルと基底ライブラリを使う場合</h3>
+    <p>座標と基底をファイルで管理している場合は、上の例の <code>atoms</code> から <code>basis</code>
+      までの定義を次のコードに置き換え、ヘッダーに <code>#include &lt;fstream&gt;</code> を追加します。
+      <code>h2.xyz</code> は 1 行目に原子数、2 行目にコメント、以降に原子ごとの「元素記号 x y z」を Å で書きます。
+      次の内容は上の例と同じ配置です。<code>read_dotxyz</code> が bohr に変換します。</p>
+    <pre><code>2
+H2, coordinates in angstrom
+H  0.0  0.0  -0.3704240476321
+H  0.0  0.0   0.3704240476321</code></pre>
+    <p>基底を名前で指定する場合は、その指数と縮約係数を収めた Gaussian94 形式のファイルが必要です。
+      このページには H₂ 用の基底ファイルを添付しています。リポジトリ直下で次のコマンドを実行すると、
+      libaoint が添付ファイルを読み込みます。libint2 のインストールは不要です。</p>
+    <pre><code>export LIBAOINT_DATA_PATH="$PWD/docs/h2-basis"</code></pre>
+    <pre><code>std::ifstream xyz("h2.xyz");
+const std::vector&lt;Atom&gt; atoms = read_dotxyz(xyz);
+const BasisSet basis("sto-3g", atoms, true);</code></pre>
+    <p>この設定では <code>docs/h2-basis/sto-3g.g94</code> から水素の基底を読み込みます。
+      <a href="h2-basis/sto-3g.g94">水素の STO-3G 基底ファイル</a></p>
+    <p>自分のデータを使う場合も、<code>LIBAOINT_DATA_PATH</code> にそのディレクトリを指定します。
+      中に <code>basis/</code> があればその下を、なければ直下を参照します。この環境変数を省略した場合は
+      <code>LIBINT_DATA_PATH</code>、両方とも未設定ならビルド時の既定ディレクトリを使います。</p>
+
+    <h3>STO-3G から別の基底に切り替える</h3>
+    <p>添付の cc-pVDZ を同じ H₂ の座標で使うには、上と同じ検索先を指定し、
+      XYZ を読み込む例の <code>BasisSet</code> の行を次のように置き換えます。</p>
+    <pre><code>const BasisSet basis("cc-pvdz", atoms, true);</code></pre>
+    <p>libaoint 本体は cc-pVDZ の指数・縮約係数を内蔵していません。<code>"cc-pvdz"</code> は
+      外部ファイル <code>cc-pvdz.g94</code> を指定する名前です。そこから <code>atoms</code> に含まれる
+      各元素のシェルを読み、原子座標に配置します。<code>true</code> を指定すると、ファイルや必要な元素の定義が
+      見つからない場合に例外が発生します。</p>
+    <table>
+      <thead>
+        <tr><th scope="col">指定する基底名</th><th scope="col">ファイル名</th><th scope="col">水素 1 原子あたりの基底関数</th><th scope="col">H₂ の行列 S</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row"><code>"6-31g"</code></th><td><a href="h2-basis/6-31g.g94">6-31g.g94</a></td><td>s 型 2 個</td><td>4 × 4</td></tr>
+        <tr><th scope="row"><code>"cc-pvdz"</code></th><td><a href="h2-basis/cc-pvdz.g94">cc-pvdz.g94</a></td><td>s 型 2 個と p 型 3 成分</td><td>10 × 10</td></tr>
+      </tbody>
+    </table>
+    <p>上の C++ 例は <code>context.nbf()</code> から行列の大きさを決めるので、
+      <code>compute_matrix</code> と表示用の二重ループはどちらの基底にも使えます。
+      これらの例では行列を表示したら <code>finalize()</code> に進みます。
+      <code>s_ab = S[1]</code> から軌道係数を表示するまでの 3 行は、H₂ の各原子に同じ規格化 1s 関数を 1 個ずつ置いた場合の式です。
+      たとえば 6-31G の <code>S[1]</code> は、同じ水素原子上の 2 個の s 型関数の重なりです。
+      分子軌道の係数は、選んだ基底で構築した F と S を用いて <var>FC = SCε</var> を解いて求めます。</p>
+
+    <h4>6-31G の指数と係数をコードで渡す場合</h4>
+    <p>水素の 6-31G には、原始関数 3 個を縮約した s シェルと、原始関数 1 個の s シェルがあります。
+      配列を使う例では、<code>exponents</code> の定義から <code>BasisSet basis</code> の行までを
+      次のコードに置き換えます。基底名とともに、実際に使う 2 個のシェルを水素の欄に登録します。</p>
+    <pre><code>const Shell inner_s{
+    {18.7311370, 2.8253937, 0.6401217},
+    {{0, false, {0.03349460, 0.23472695, 0.81375733}}},
+    {0.0, 0.0, 0.0}
+};
+const Shell outer_s{{0.1612778}, {{0, false, {1.0}}}, {0.0, 0.0, 0.0}};
+std::vector&lt;std::vector&lt;Shell&gt;&gt; shells_by_element(2);
+shells_by_element[1] = {inner_s, outer_s};
+const BasisSet basis(atoms, shells_by_element, "6-31G", true);</code></pre>
+    <p>添付ファイルの収録元素は水素です。他の元素を含む分子のデータは Basis Set Exchange で基底名と分子に含まれる全元素を選び、
+      Gaussian94 形式で取得できます。たとえば水分子の cc-pVDZ なら H と O を選び、取得した内容を
+      <code>cc-pvdz.g94</code> として手元のディレクトリに保存し、<code>LIBAOINT_DATA_PATH</code> にそのディレクトリを指定します。
+      <a href="https://www.basissetexchange.org/">Basis Set Exchange から基底データを取得する</a></p>
+  </main>
+</body>
+</html>

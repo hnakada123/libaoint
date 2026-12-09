@@ -1,0 +1,13 @@
+! cc-pVDZ, hydrogen only. EMSL Basis Set Exchange (https://www.basissetexchange.org/).
+! T. H. Dunning, Jr., J. Chem. Phys. 90, 1007 (1989).
+****
+H 0
+S 3 1.00
+  13.0100000  0.0196850
+   1.9620000  0.1379770
+   0.4446000  0.4781480
+S 1 1.00
+   0.1220000  1.0000000
+P 1 1.00
+   0.7270000  1.0000000
+****
