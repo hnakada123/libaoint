@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>基底関数データの作成と libaoint への渡し方 | libaoint</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <nav><a href="../overlap.html">重なり積分の目次に戻る</a></nav>
+    <h1>基底関数データの作成と libaoint への渡し方</h1>
+    <p>libaoint は積分計算と Gaussian94 形式（<code>.g94</code>）ファイルの読み込み機能を提供しますが、
+      <strong>STO-3G や cc-pVDZ などの基底関数データ本体は内蔵していません</strong>。
+      通常の分子計算では、Gaussian94 形式の基底ファイルを用意して読み込む <strong>方法 1</strong> がもっとも手軽です。
+      上位の量子化学プログラムから組み込む場合や、小規模な検証・カスタム基底を使う場合は <strong>方法 2</strong> を選びます。</p>
+    <table>
+      <thead>
+        <tr><th scope="col">渡し方</th><th scope="col">用意するもの</th><th scope="col">主な用途</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row"><a href="#basis-file">方法 1：基底ファイル（<code>.g94</code>）</a>（推奨）</th>
+          <td>Gaussian94 形式のテキストファイル</td>
+          <td>通常の分子計算。基底の切り替えや Basis Set Exchange・libint2 基底の利用</td>
+        </tr>
+        <tr>
+          <th scope="row"><a href="#basis-inline">方法 2：C++ で <code>Shell</code> を直接構築</a></th>
+          <td>コード内の指数・縮約係数・中心座標</td>
+          <td>上位ソフトからの組み込み、動的生成するカスタム基底、外部ファイル不要の最小テスト</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="basis-file">方法 1：Gaussian94 形式（.g94）のファイルを用意して渡す</h2>
+    <p>一般的な分子計算では、Gaussian94 形式の基底ファイル（拡張子 <code>.g94</code>）を用意して
+      <code class="libaoint-api">BasisSet</code> で読み込みます。</p>
+
+    <h3>1. 基底ファイルを取得・作成する</h3>
+    <dl>
+      <dt>付属スクリプト（<code>tools/fetch_basis.py</code>）で生成する（おすすめ）</dt>
+      <dd>Python パッケージ <code>basis_set_exchange</code> があれば、リポジトリ付属の
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tools/fetch_basis.py"><code>tools/fetch_basis.py</code></a>
+        で libaoint 向けの <code>.g94</code> ファイルをまとめて作成できます。
+        ファイル名の正規化（小文字化・<code>*</code> → <code>s</code>）と、後述する ECP 元素の除外を自動で行います。
+        <pre><code>pip install basis_set_exchange
+python3 tools/fetch_basis.py --preset <span class="sample-input">standard</span>                 # 定番 17 種を basis/ に生成
+python3 tools/fetch_basis.py --elements <span class="sample-input">H,O</span> <span class="sample-input">cc-pvdz</span> <span class="sample-input">"6-31g*"</span>  # 基底と元素を指定して生成</code></pre>
+        利用可能なプリセット一覧は <code>python3 tools/fetch_basis.py --list-presets</code>、
+        出力先の変更は <code>-o &lt;ディレクトリ&gt;</code> で指定できます。</dd>
+
+      <dt>Basis Set Exchange（Web）から取得する</dt>
+      <dd>Python を使わずに取得したい場合は、<a href="https://www.basissetexchange.org/">Basis Set Exchange</a> で基底名（例：<code>cc-pVDZ</code> や <code>6-31G*</code>）と
+        分子に含まれる全元素（例：H と O）を選び、Format に <strong>Gaussian94</strong> を指定して出力します。
+        取得したテキストを小文字のファイル名（例：<code>basis/cc-pvdz.g94</code>、<code>basis/6-31gs.g94</code>）で保存します。</dd>
+
+      <dt>テキストファイルを手作業で作成する（<code>.g94</code> の書式）</dt>
+      <dd>論文の数値表などから自前で作る場合は、次の Gaussian94 形式で記述します。
+        <code>!</code> で始まる行と空行は無視され、元素ごとのブロックを <code>****</code> で区切ります。
+        各元素は <code>元素記号 0</code> の行から始め、シェルごとに <code>殻ラベル 原始関数数 スケール因子</code>（通常は <code>1.00</code>）の行と、
+        各原始関数の <code>指数 α［bohr<sup>−2</sup>］ 縮約係数</code> の行を並べます。
+        <code>SP</code> 殻では s 係数と p 係数の 2 列を並べます（指数表記は <code>E</code>・Fortran の <code>D</code> の両方に対応）。
+        以下は水分子（H と O）用の 6-31G* の完全な例です。
+        <pre><code class="sample-input">! 6-31G* for H and O (Basis Set Exchange)
+****
+H     0
+S   3   1.00
+     18.7311370              0.03349460
+      2.8253937              0.23472695
+      0.6401217              0.81375733
+S   1   1.00
+      0.1612778              1.0000000
+****
+O     0
+S   6   1.00
+   5484.6717000              0.0018311
+    825.2349500              0.0139501
+    188.0469600              0.0684451
+     52.9645000              0.2327143
+     16.8975700              0.4701930
+      5.7996353              0.3585209
+SP   3   1.00
+     15.5396160             -0.1107775              0.0708743
+      3.5999336             -0.1480263              0.3397528
+      1.0137618              1.1307670              0.7271586
+SP   1   1.00
+      0.2700058              1.0000000              1.0000000
+D   1   1.00
+      0.8000000              1.0000000
+****</code></pre>
+        殻ラベルは Gaussian の規約（<code>S, P, D, F, G, H, I, J, K, …</code>）に従い、<code>SP</code> 殻は読み込み時に自動で s 殻と p 殻に分割されます。
+        なお、手元の環境に libint2 がインストール済みであれば、その <code>share/libint/&lt;version&gt;/basis/</code> 下の <code>.g94</code> ファイルをそのまま流用できます。</dd>
+    </dl>
+    <p><strong>注意（ECP を含む基底）</strong>：libaoint は全電子積分ライブラリであり、
+      Gaussian94 ファイル末尾の ECP（有効内殻ポテンシャル）ブロックは読み込めません。
+      <code>def2-SVP</code> など重元素に ECP を伴う基底を使う場合、<code>tools/fetch_basis.py</code> では全電子元素（H〜Kr など）だけを自動出力します。
+      Web サイト等から直接出力する場合は、計算対象の全電子元素だけを選んで作成してください。</p>
+
+    <h3>2. ファイル名と配置ディレクトリ</h3>
+    <ul>
+      <li><strong>ファイル名</strong>：基底名を小文字にした <code>&lt;基底名&gt;.g94</code> にします（<code>/</code> は <code>I</code> に置換）。
+        <code>6-31G*</code> のように <code>*</code> を含む名前は、<code>6-31g*.g94</code> が無ければ <code>*</code> を <code>s</code> に替えた
+        <code>6-31gs.g94</code>（<code>6-31G**</code> なら <code>6-31gss.g94</code>）を自動で参照します。</li>
+      <li><strong><code>aug-cc-pVXZ</code> の扱い</strong>：<code>aug-cc-pvdz.g94</code> があればそれを直接読み込み、
+        無ければ libint2 互換で <code>cc-pvdz.g94</code> と <code>augmentation-cc-pvdz.g94</code> から合成します。</li>
+      <li><strong>検索ディレクトリの優先順位</strong>：
+        (1) 環境変数 <code>LIBAOINT_DATA_PATH</code> →
+        (2) 環境変数 <code>LIBINT_DATA_PATH</code> →
+        (3) ビルド時の既定ディレクトリ（<code>LIBAOINT_DATADIR</code>。未指定時はシステム上の libint2 の <code>basis/</code> を自動検出し、無ければ <code>&lt;prefix&gt;/share/libaoint</code>）。
+        いずれのディレクトリでも、直下に <code>basis/</code> サブディレクトリがあればその中を、無ければディレクトリ直下を参照します。</li>
+    </ul>
+
+    <h3>3. C++ コードから libaoint に渡す</h3>
+    <p>ファイルの読み込みには「基底名で検索する」方法と「ファイルパスを直接指定する」方法の 2 通りがあります。</p>
+    <div class="code-key" role="group" aria-label="コードの凡例">
+      <span class="libaoint-api">libaoint の API</span>
+      <span class="sample-input">入力データ・設定値</span>
+    </div>
+    <pre><code>using namespace <span class="libaoint-api">libaoint</span>;
+
+// (A) 基底名で指定（LIBAOINT_DATA_PATH 等から 6-31g*.g94 または 6-31gs.g94 を検索）
+const <span class="libaoint-api">BasisSet</span> basis(<span class="sample-input">"6-31g*"</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>);
+
+// (B) 環境変数を使わず、ファイルパスを直接指定して読み込む
+//     第 2 引数 true は Pople 系などで d 殻を直交座標（6 成分）にする指定（球面調和なら false）
+const auto shells_by_element =
+    <span class="libaoint-api">BasisSet::read_g94_basis_library</span>(<span class="sample-input">"basis/6-31gs.g94"</span>, <span class="sample-input">true</span>);
+const <span class="libaoint-api">BasisSet</span> basis_from_file(<span class="sample-input">atoms</span>, shells_by_element, <span class="sample-input">"6-31G*"</span>, <span class="sample-input">true</span>);</code></pre>
+    <p>(A) の場合は実行時に環境変数で基底ディレクトリを渡します。</p>
+    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">./basis</span> ./my_app</code></pre>
+    <ul>
+      <li><strong>欠落チェック</strong>：末尾の引数（<code>throw_if_no_match</code>）を <code><span class="sample-input">true</span></code> にすると、
+        ファイルや必要な元素の定義が見つからない場合に例外が発生します（省略時の既定 <code>false</code> では殻なしになります）。</li>
+      <li><strong>直交座標型と実球面調和関数</strong>：(A) では Pople 系基底（3-21G・4-31G・6-31G・6-31G*・6-31G**）の d 殻が直交座標（6 成分）、
+        それ以外の ℓ ≥ 2 が実球面調和関数（2ℓ + 1 成分）になります。非 <code>const</code> の <code><span class="libaoint-api">BasisSet</span></code> に対し、
+        構築後に <code><span class="libaoint-api">set_pure</span>(<span class="sample-input">true</span>)</code> /
+        <code><span class="libaoint-api">set_pure</span>(<span class="sample-input">false</span>)</code> で一括変更できます。</li>
+    </ul>
+
+    <h2 id="basis-inline">方法 2：C++ コードで Shell を直接構築して渡す</h2>
+    <p>外部ファイルを使いたくない場合や、上位の量子化学プログラムが自前の基底データベースから数値を渡す場合は、
+      <code class="libaoint-api">Shell</code> をコード内で直接生成します。</p>
+    <ul>
+      <li><strong>シェルの構成</strong>：原始関数の指数配列（bohr<sup>−2</sup>）、
+        縮約 <code>{角運動量 ℓ, pure フラグ, 縮約係数配列}</code>、中心座標 <code>{x, y, z}</code>（bohr）の 3 つを渡します。
+        <code>pure</code> は <code>false</code> で直交座標、<code>true</code> で実球面調和関数です。</li>
+      <li><strong>自動規格化</strong>：<code class="libaoint-api">Shell</code> のコンストラクタは既定で各原始関数の規格化因子を縮約係数に取り込み、
+        縮約全体を単位規格化します。Basis Set Exchange や論文の表にある未規格化の縮約係数をそのまま渡せます。</li>
+      <li><strong>1 シェル 1 縮約</strong>：一般縮約や SP 殻のように複数縮約を共有する基底は、縮約ごとに別の
+        <code class="libaoint-api">Shell</code> として作成します。</li>
+    </ul>
+    <p>構築した <code class="libaoint-api">Shell</code> は、用途に応じて次のいずれかで渡せます。</p>
+    <div class="code-key" role="group" aria-label="コードの凡例">
+      <span class="libaoint-api">libaoint の API</span>
+      <span class="sample-input">入力データ・設定値</span>
+    </div>
+    <pre><code>using namespace <span class="libaoint-api">libaoint</span>;
+
+// 1. 元素ごとのシェル表を作り、原子座標 atoms に自動配置する
+const <span class="libaoint-api">Shell</span> h_1s{
+    <span class="sample-input">{3.42525091, 0.62391373, 0.16885540}</span>,                // 指数 α [bohr^-2]
+    <span class="sample-input">{{0, false, {0.15432897, 0.53532814, 0.44463454}}}</span>,  // ℓ=0 (s), 直交座標, 縮約係数
+    <span class="sample-input">{0.0, 0.0, 0.0}</span>                                      // 仮の中心座標（配置時に原子座標へ移動）
+};
+std::vector&lt;std::vector&lt;<span class="libaoint-api">Shell</span>&gt;&gt; shells_by_element(<span class="sample-input">2</span>);  // 長さは最大の Z + 1（添字 0 は未使用、1 が H）
+shells_by_element[<span class="sample-input">1</span>].push_back(h_1s);                  // H (Z = 1)
+const <span class="libaoint-api">BasisSet</span> basis1(<span class="sample-input">atoms</span>, shells_by_element, <span class="sample-input">"STO-3G"</span>, <span class="sample-input">true</span>);
+
+// 2. 各原子の中心座標を詰めた std::vector&lt;Shell&gt; をそのまま BasisSet に渡す
+std::vector&lt;<span class="libaoint-api">Shell</span>&gt; placed_shells{
+    {<span class="sample-input">{3.42525091, 0.62391373, 0.16885540}</span>, <span class="sample-input">{{0, false, {0.15432897, 0.53532814, 0.44463454}}}</span>, <span class="sample-input">{0.0, 0.0, -0.7}</span>},
+    {<span class="sample-input">{3.42525091, 0.62391373, 0.16885540}</span>, <span class="sample-input">{{0, false, {0.15432897, 0.53532814, 0.44463454}}}</span>, <span class="sample-input">{0.0, 0.0,  0.7}</span>},
+};
+const <span class="libaoint-api">BasisSet</span> basis2(placed_shells);
+
+// どちらの BasisSet も BasisContext / Evaluator にそのまま渡せる
+const <span class="libaoint-api">BasisContext</span> context(basis1);
+const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);</code></pre>
+    <p>少数のシェル対だけを直接評価したい場合は、<code class="libaoint-api">BasisSet</code> を作らずに
+      <code>engine.<span class="libaoint-api">compute</span>(shell_a, shell_b)</code> へ渡すこともできます。</p>
+    <p>SCF などの分子軌道計算プログラムがすでに分子の座標と基底データをメモリ上に保持している場合は、
+      <code class="libaoint-api">BasisSet</code> を介さず <code><span class="libaoint-api">BasisContext</span>(shells, shell2atom)</code> または
+      <code><span class="libaoint-api">BasisContext::from_flat</span>(...)</code> から直接構築し、
+      <code><span class="libaoint-api">Evaluator::compute_matrix</span></code> で重なり行列を一括計算するのが推奨インタフェースです。
+      <a href="scf-integration.html">SCF プログラム向けのデータインタフェースとサンプルコード（H₂O / STO-3G）</a></p>
+
+    <h2>関連ページ</h2>
+    <ul>
+      <li><a href="input.html">原子核座標（XYZ）の単位と、リポジトリ付属の H₂ サンプル基底の切り替え方</a></li>
+      <li><a href="scf-integration.html">SCF プログラムのメモリ上の座標・基底データから重なり行列を一括計算する（H₂O / STO-3G）</a></li>
+    </ul>
+  </main>
+</body>
+</html>

@@ -258,7 +258,7 @@ cmake --install build --prefix /path/to/prefix
 libaoint 本体は基底関数データ一式を同梱していないため、libint2 未導入の環境では
 `python3 tools/fetch_basis.py --preset standard`（要 `pip install basis_set_exchange`）で定番の `.g94` ファイルを
 生成するか、Basis Set Exchange から取得して `LIBAOINT_DATA_PATH` で指定してください
-（詳細は [`docs/overlap.html#basis-data`](docs/overlap.html#basis-data)）。
+（詳細は [`docs/overlap/basis-data.html`](docs/overlap/basis-data.html)）。
 
 他の CMake プロジェクトからは：
 
