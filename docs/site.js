@@ -49,19 +49,22 @@
     (head ?? block).append(button);
   }
 
-  const tocLinks = [...document.querySelectorAll('.toc a[href^="#"]')];
+  const tocLinks = [...document.querySelectorAll('.toc-bar a[href^="#"]')];
   const sections = tocLinks
     .map((link) => document.getElementById(decodeURIComponent(link.hash.slice(1))))
     .filter(Boolean);
   if (sections.length === 0) {
     return;
   }
+  const bar = tocLinks[0].closest("ol");
+  const barHeight = () => bar.closest(".toc-bar").getBoundingClientRect().height;
+  let shown = null;
   let pending = false;
   const update = () => {
     pending = false;
     let current = sections[0];
     for (const section of sections) {
-      if (section.getBoundingClientRect().top <= 120) {
+      if (section.getBoundingClientRect().top <= barHeight() + 48) {
         current = section;
       }
     }
@@ -72,6 +75,16 @@
         link.setAttribute("aria-current", "location");
       } else {
         link.removeAttribute("aria-current");
+      }
+    }
+    // 狭い画面で横にはみ出した現在の項目を、目次バーの中で見える位置まで横スクロールする
+    const active = tocLinks.find((link) => link.hash === `#${current.id}`);
+    if (active && active !== shown) {
+      shown = active;
+      const linkBox = active.getBoundingClientRect();
+      const barBox = bar.getBoundingClientRect();
+      if (linkBox.left < barBox.left || linkBox.right > barBox.right) {
+        bar.scrollLeft += linkBox.left - barBox.left - 16;
       }
     }
   };

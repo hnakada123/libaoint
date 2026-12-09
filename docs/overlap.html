@@ -55,21 +55,22 @@
     </div>
   </div>
 
-  <div class="wrap doc-layout">
-    <nav class="toc" aria-label="このページの目次">
-      <p class="toc-title">このページ</p>
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
       <ol>
-        <li><a href="#build">1. ライブラリをビルドする</a></li>
-        <li><a href="#api">2. 使う API を選ぶ</a></li>
-        <li><a href="#examples">3. 計算例</a></li>
-        <li><a href="#conventions">4. 共通の約束事</a></li>
-        <li><a href="#basis-data">5. 入力データと基底関数</a></li>
-        <li><a href="#algorithm">6. 計算アルゴリズム</a></li>
-        <li><a href="#next">7. 次のステップ</a></li>
+        <li><a href="#build"><span class="toc-num">01</span>ライブラリをビルドする</a></li>
+        <li><a href="#api"><span class="toc-num">02</span>使う API を選ぶ</a></li>
+        <li><a href="#examples"><span class="toc-num">03</span>計算例</a></li>
+        <li><a href="#conventions"><span class="toc-num">04</span>共通の約束事</a></li>
+        <li><a href="#basis-data"><span class="toc-num">05</span>入力データと基底関数</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>計算アルゴリズム</a></li>
+        <li><a href="#next"><span class="toc-num">07</span>次のステップ</a></li>
       </ol>
-    </nav>
+    </div>
+  </nav>
 
-    <main class="prose doc-main">
+  <main class="wrap">
+    <div class="prose doc-single">
       <h2 id="build"><span class="sec-num">01</span>ライブラリをビルドする</h2>
       <p>C++20 に対応したコンパイラと CMake が必要です。外部ライブラリは使いません。
         Linux では、libaoint のリポジトリ直下で次のコマンドを実行すると、静的ライブラリ <code>build/libaoint.a</code> ができます。</p>
@@ -272,8 +273,8 @@ overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);  
         <a href="index.html"><span class="page-nav-label">← 戻る</span><span class="page-nav-title">トップページ</span></a>
         <a class="page-nav-next" href="overlap/basic.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">計算例 1：2 つの s 型ガウス関数</span></a>
       </nav>
-    </main>
-  </div>
+    </div>
+  </main>
 
   <footer class="site-footer">
     <div class="wrap">
