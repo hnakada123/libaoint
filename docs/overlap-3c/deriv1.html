@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>原子核座標についての微分を計算する例 | libaoint</title>
+  <title>原子核座標についての 1 次微分を計算する例 | libaoint</title>
   <meta name="theme-color" content="#0f1d24">
   <link rel="icon" href="../favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -45,17 +45,19 @@
             <ol class="pager">
               <li><a href="basic.html" aria-label="計算例 1：3 つの s 型ガウス関数の 3 中心重なり積分">1</a></li>
               <li><a href="h2-tensor.html" aria-label="計算例 2：H₂ の 3 中心重なりテンソルを計算する例">2</a></li>
-              <li><a href="derivatives.html" aria-label="計算例 3：原子核座標についての微分を計算する例" aria-current="page">3</a></li>
-              <li><a href="c-api.html" aria-label="計算例 4：C から 3 中心重なり積分を計算する例">4</a></li>
+              <li><a href="deriv1.html" aria-label="計算例 3：原子核座標についての 1 次微分を計算する例" aria-current="page">3</a></li>
+              <li><a href="deriv2.html" aria-label="計算例 4：原子核座標についての 2 次微分を計算する例">4</a></li>
+              <li><a href="c-api.html" aria-label="計算例 5：C から 3 中心重なり積分を計算する例">5</a></li>
             </ol>
           </nav>
         </div>
         <p class="eyebrow">EXAMPLE 3 · API (A)</p>
-        <h1>原子核座標についての微分を計算する例</h1>
+        <h1>原子核座標についての 1 次微分を計算する例</h1>
         <p class="lead">3 中心重なり積分は、3 つのシェルの中心 A、B、C の座標に依存します。
           <code class="libaoint-api">ThreeCenterOverlapEngine</code> の第 2 引数に微分次数 1 を渡すと、
           9 個の座標 A<sub>x</sub>、A<sub>y</sub>、…、C<sub>z</sub> についての 1 次微分をまとめて計算できます。
-          ここでは計算例 1 の c の中心を (0.25, 0.5, 0.5) に移し、どの微分も 0 にならない配置で計算します。</p>
+          ここでは計算例 1 の c の中心を (0.25, 0.5, 0.5) に移し、どの微分も 0 にならない配置で計算します。
+          2 次微分は<a href="deriv2.html">計算例 4</a> で扱います。</p>
       </div>
     </div>
   </div>
@@ -134,8 +136,8 @@ int main()
     <h2>libaoint に渡す引数</h2>
     <dl class="args">
       <dt><code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(<span class="sample-input">0</span>, <span class="sample-input">1</span>)</code></dt>
-      <dd>第 1 引数は使用するシェルの最大の角運動量、第 2 引数は微分次数です。微分次数 1 では 9 個、2 では 45 個のシェルセットが得られます。
-        微分次数を上げると、扱える最大の角運動量は ℓ = 7（微分なし）から 6（1 次）、5（2 次）に下がります。</dd>
+      <dd>第 1 引数は使用するシェルの最大の角運動量、第 2 引数は微分次数です。微分次数 1 では 9 個のシェルセットが得られます。
+        微分次数 1 で扱える最大の角運動量は ℓ = 6 です（微分なしでは 7）。</dd>
 
       <dt><code>engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)</code></dt>
       <dd>9 個のシェルセットへのポインタの配列を返します。<code>d[3 * center + axis]</code> は、
@@ -156,7 +158,8 @@ int main()
     <h2>ビルドと実行</h2>
     <p>リポジトリ直下に <code>overlap3c_deriv.cpp</code> を置き、<a href="basic.html#build">ビルド手順</a>で作成した
       <code>build/libaoint.a</code> にリンクします。</p>
-    <pre><code>c++ -std=c++20 -Iinclude overlap3c_deriv.cpp build/libaoint.a -pthread -o overlap3c_deriv
+    <pre><code>c++ -std=c++20 -Iinclude overlap3c_deriv.cpp build/libaoint.a -pthread \
+    -o overlap3c_deriv
 ./overlap3c_deriv</code></pre>
 
     <h2 id="result">計算結果</h2>
@@ -176,19 +179,14 @@ d/dA_x (central)  = 0.1321756893</code></pre>
       <li>中心差分の値は解析的な微分と 9 桁一致します。差は中心差分の誤差（h² に比例）です。</li>
     </ul>
 
-    <h2>2 次微分と原子への足し込み</h2>
-    <ul>
-      <li>微分次数 2 のエンジン <code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine2(<span class="sample-input">max_l</span>, <span class="sample-input">2</span>)</code> は、
-        9 個の座標の組 (p, q)（p ≤ q）についての 45 個のシェルセットを返します。
-        組 (p, q) のシェルセットは <code>[9 * p - p * (p - 1) / 2 + (q - p)]</code> です（<a href="../overlap-3c.html#conventions">微分の並び</a>）。</li>
-      <li>分子の計算では、各シェルの中心は原子核の位置にあります。中心 A、B、C についての微分を、それぞれのシェルが属する原子
-        （<code class="libaoint-api">BasisSet</code> の <code class="libaoint-api">shell2atom</code> で取得）の座標についての微分に足し込むと、
-        原子核座標についての微分になります。同じ原子に属するシェルが複数あれば、その分の微分を合計します。</li>
-    </ul>
+    <h2>原子核座標の微分への足し込み</h2>
+    <p>分子の計算では、各シェルの中心は原子核の位置にあります。中心 A、B、C についての微分を、それぞれのシェルが属する原子
+      （<code class="libaoint-api">BasisSet</code> の <code class="libaoint-api">shell2atom</code> で取得）の座標についての微分に足し込むと、
+      原子核座標についての微分になります。3 つのシェルのうち複数が同じ原子に属する場合は、それらの微分を合計します。</p>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="h2-tensor.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">計算例 2：H₂ の 3 中心重なりテンソルを計算する例</span></a>
-        <a class="page-nav-next" href="c-api.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">計算例 4：C から 3 中心重なり積分を計算する例</span></a>
+        <a class="page-nav-next" href="deriv2.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">計算例 4：原子核座標についての 2 次微分を計算する例</span></a>
       </nav>
     </div>
   </main>

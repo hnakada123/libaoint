@@ -82,7 +82,7 @@ cmake --build build --target libaoint --parallel</code></pre>
         <p>ビルドには数分以上かかります。16 コアの環境では約 4 分でした。CPU 時間は合計約 30 分なので、コア数が少ないとさらに長くなります。</p>
       </div>
       <p>C++ の計算例のプログラムは、リポジトリ直下で次の形のコマンドでコンパイルします。
-        C から呼ぶ場合のコマンドは<a href="overlap-3c/c-api.html#build">計算例 4</a>を参照してください。</p>
+        C から呼ぶ場合のコマンドは<a href="overlap-3c/c-api.html#build">計算例 5</a>を参照してください。</p>
       <pre><code>c++ -std=c++20 -Iinclude <var>プログラム名</var>.cpp build/libaoint.a -pthread -o <var>プログラム名</var></code></pre>
 
       <h2 id="api"><span class="sec-num">02</span>使う API を選ぶ</h2>
@@ -143,18 +143,28 @@ const double value = buf[0][(i * nb + j) * nc + k];   // a の i 番目、b の 
           </a>
         </li>
         <li>
-          <a class="example-card" href="overlap-3c/derivatives.html">
+          <a class="example-card" href="overlap-3c/deriv1.html">
             <span class="example-num" aria-hidden="true">3</span>
             <span class="example-body">
-              <span class="example-title">原子核座標についての微分を計算する例</span>
+              <span class="example-title">原子核座標についての 1 次微分を計算する例</span>
               <span class="example-when">構造最適化や原子に働く力の計算に使う微分が欲しい</span>
               <span class="example-how">微分次数 1 で 9 個の微分をまとめて計算し、中心差分の値と比べる</span>
             </span>
           </a>
         </li>
         <li>
-          <a class="example-card" href="overlap-3c/c-api.html">
+          <a class="example-card" href="overlap-3c/deriv2.html">
             <span class="example-num" aria-hidden="true">4</span>
+            <span class="example-body">
+              <span class="example-title">原子核座標についての 2 次微分を計算する例</span>
+              <span class="example-when">基準振動解析などに使う 2 次微分（ヘッセ行列）が欲しい</span>
+              <span class="example-how">微分次数 2 で 45 個の微分を計算して 9 × 9 の対称行列に並べ直し、1 次微分の中心差分と比べる</span>
+            </span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap-3c/c-api.html">
+            <span class="example-num" aria-hidden="true">5</span>
             <span class="example-body">
               <span class="example-title">C から 3 中心重なり積分を計算する例</span>
               <span class="example-when">C・Fortran・Python のプログラムから使いたい</span>
@@ -205,10 +215,12 @@ const double value = buf[0][(i * nb + j) * nc + k];   // a の i 番目、b の 
       <ul>
         <li>コンストラクタの第 2 引数（微分次数）を 0、1、2 にすると、シェルセットの数（<code class="libaoint-api">nderiv_sets</code>）は 1、9、45 になります。</li>
         <li>1 次微分では、シェルセット d = 3 × 中心 + 軸 が、中心（A = 0、B = 1、C = 2）の座標（x = 0、y = 1、z = 2）についての微分です。
-          並びは ∂/∂A<sub>x</sub>、∂/∂A<sub>y</sub>、∂/∂A<sub>z</sub>、∂/∂B<sub>x</sub>、…、∂/∂C<sub>z</sub> です。A、B、C はそれぞれ第 1、第 2、第 3 引数のシェルの中心です。</li>
+          並びは ∂/∂A<sub>x</sub>、∂/∂A<sub>y</sub>、∂/∂A<sub>z</sub>、∂/∂B<sub>x</sub>、…、∂/∂C<sub>z</sub> です。A、B、C はそれぞれ第 1、第 2、第 3 引数のシェルの中心です
+          （<a href="overlap-3c/deriv1.html">計算例 3</a>）。</li>
         <li>2 次微分では、9 個の座標を上の順に 0〜8 と番号付けし、組 (p, q)（p ≤ q）の上三角を行優先に並べます。
           シェルセットの番号は d = 9p − p(p − 1)/2 + (q − p) です。
-          たとえば (A<sub>x</sub>, A<sub>x</sub>) が 0、(A<sub>x</sub>, C<sub>z</sub>) が 8、(A<sub>y</sub>, A<sub>y</sub>) が 9、(C<sub>z</sub>, C<sub>z</sub>) が 44 です。</li>
+          たとえば (A<sub>x</sub>, A<sub>x</sub>) が 0、(A<sub>x</sub>, C<sub>z</sub>) が 8、(A<sub>y</sub>, A<sub>y</sub>) が 9、(C<sub>z</sub>, C<sub>z</sub>) が 44 です
+          （<a href="overlap-3c/deriv2.html">計算例 4</a>）。</li>
         <li>3 つの中心を同じだけ平行移動しても積分は変わらないので、各軸について ∂/∂A + ∂/∂B + ∂/∂C = 0 が成り立ちます（並進不変性）。</li>
       </ul>
       <h3>角運動量の上限とその他の設定</h3>
