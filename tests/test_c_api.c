@@ -447,6 +447,94 @@ int main(void)
             libaoint_evaluator_destroy(ev_2c);
             libaoint_evaluator_destroy(ev_3c);
             libaoint_evaluator_destroy(ev_4c);
+
+            /* 6. C99 shell_range_nbf, DF d1/d2 Schwarz bounds, fallback screening, and block APIs */
+            {
+                libaoint_schwarz_t* sch0 = libaoint_schwarz_create(
+                    basis, aux_basis, LIBAOINT_OP_COULOMB, 0, LIBAOINT_CART_NORM_STANDARD);
+                libaoint_schwarz_t* sch2 = libaoint_schwarz_create(
+                    basis, aux_basis, LIBAOINT_OP_COULOMB, 2, LIBAOINT_CART_NORM_STANDARD);
+                libaoint_evaluator_t* ev_ovlp = libaoint_evaluator_create(
+                    basis, NULL, LIBAOINT_OP_OVERLAP, LIBAOINT_BRAKET_AUTO, 0, 0.0);
+                libaoint_evaluator_t* ev_3c_b = libaoint_evaluator_create(
+                    aux_basis, basis, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XS_XX, 0, 0.0);
+                libaoint_evaluator_t* ev_scr = libaoint_evaluator_create(
+                    basis, NULL, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 0, 1e-10);
+                size_t rnbf1 = 0, rnbf2 = 0, aux_rnbf = 0;
+                double bval1 = 0.0, bval2 = 0.0, bval3 = 0.0, bval4 = 0.0;
+                double full_s[100];
+                double sub_s[100];
+                double blk3c[200];
+                double one3c[200];
+                int scr_nz = 1;
+                size_t r, c_idx;
+
+                expect(sch0 != NULL && sch2 != NULL && ev_ovlp != NULL &&
+                       ev_3c_b != NULL && ev_scr != NULL,
+                       "create C99 block & DF deriv schwarz handles");
+                expect(libaoint_schwarz_memory_bytes(sch0) > 0 &&
+                       libaoint_schwarz_memory_bytes(sch0) * 5 < libaoint_schwarz_memory_bytes(sch2),
+                       "C99 schwarz memory_bytes d0 << d2");
+
+                expect(libaoint_schwarz_aux_deriv1_bound(sch2, 0, 0, &bval1) == LIBAOINT_OK &&
+                       libaoint_schwarz_aux_deriv2_bound(sch2, 0, 0, 0, &bval2) == LIBAOINT_OK &&
+                       libaoint_schwarz_max_triplet_bound_d1(sch2, 0, 0, 1, &bval3) == LIBAOINT_OK &&
+                       libaoint_schwarz_max_triplet_bound_d2(sch2, 0, 0, 1, &bval4) == LIBAOINT_OK &&
+                       bval1 > 0.0 && bval2 > 0.0 && bval3 > 0.0 && bval4 > 0.0,
+                       "C99 3c DF d1/d2 Schwarz bounds positive");
+                expect(libaoint_schwarz_max_aux_pair_bound_d1(sch2, 0, 1, &bval1) == LIBAOINT_OK &&
+                       libaoint_schwarz_max_aux_pair_bound_d2(sch2, 0, 1, &bval2) == LIBAOINT_OK &&
+                       bval1 > 0.0 && bval2 > 0.0,
+                       "C99 2c DF d1/d2 Schwarz bounds positive");
+
+                expect(libaoint_basis_shell_range_nbf(basis, 1, 3, &rnbf1) == LIBAOINT_OK &&
+                       libaoint_basis_shell_range_nbf(basis, 0, 2, &rnbf2) == LIBAOINT_OK &&
+                       rnbf1 == 8 && rnbf2 == 4,
+                       "C99 libaoint_basis_shell_range_nbf");
+
+                expect(libaoint_evaluator_compute_matrix(ev_ovlp, full_s, ws) == LIBAOINT_OK &&
+                       libaoint_evaluator_compute_matrix_block(
+                           ev_ovlp, 1, 3, 0, 2, sub_s, ws, -1.0) == LIBAOINT_OK,
+                       "C99 compute_matrix_block");
+                for (r = 0; r < rnbf1; ++r) {
+                    for (c_idx = 0; c_idx < rnbf2; ++c_idx) {
+                        const size_t full_nbf = libaoint_basis_nbf(basis);
+                        const size_t off_r = libaoint_basis_shell_bf_offset(basis, 1);
+                        if (fabs(sub_s[r * rnbf2 + c_idx] -
+                                 full_s[(off_r + r) * full_nbf + c_idx]) > 1e-14) {
+                            expect(0, "C99 compute_matrix_block element mismatch");
+                        }
+                    }
+                }
+
+                expect(libaoint_basis_shell_range_nbf(aux_basis, 1, 2, &aux_rnbf) == LIBAOINT_OK &&
+                       aux_rnbf == 5,
+                       "C99 aux shell_range_nbf");
+                expect(libaoint_evaluator_compute3c_block(
+                           ev_3c_b, 1, 2, 0, 1, 1, 2, blk3c, ws, -1.0) == LIBAOINT_OK &&
+                       libaoint_evaluator_compute3c(
+                           ev_3c_b, 1, 0, 1, one3c, ws, -1.0, &scr_nz) == LIBAOINT_OK &&
+                       scr_nz == 1,
+                       "C99 compute3c_block single-triplet slice");
+                for (r = 0; r < 5 * 1 * 3; ++r) {
+                    if (fabs(blk3c[r] - one3c[r]) > 1e-14) {
+                        expect(0, "C99 compute3c_block element mismatch");
+                    }
+                }
+
+                expect(libaoint_evaluator_set_screening_method(
+                           ev_scr, LIBAOINT_SCREEN_CONSERVATIVE) == LIBAOINT_OK &&
+                       libaoint_evaluator_compute2(
+                           ev_scr, 3, 0, 3, 0, buf4, ws, -1.0, &scr_nz) == LIBAOINT_OK &&
+                       scr_nz == 0,
+                       "C99 evaluator fallback Conservative screening skips distant quartet");
+
+                libaoint_evaluator_destroy(ev_scr);
+                libaoint_evaluator_destroy(ev_3c_b);
+                libaoint_evaluator_destroy(ev_ovlp);
+                libaoint_schwarz_destroy(sch2);
+                libaoint_schwarz_destroy(sch0);
+            }
         }
 
         libaoint_workspace_destroy(ws);

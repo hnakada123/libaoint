@@ -24,14 +24,20 @@ namespace libaoint {
 
 namespace {
 
-struct PairBoundRecord {
-    double eri = 0.0;
-    double sqrt_eri = 0.0;
-    std::array<double, 3> d_first{{0.0, 0.0, 0.0}};
-    std::array<double, 3> d_second{{0.0, 0.0, 0.0}};
+struct PairDeriv1Norms {
     std::array<double, 3> sqrt_d_first{{0.0, 0.0, 0.0}};
     std::array<double, 3> sqrt_d_second{{0.0, 0.0, 0.0}};
 };
+
+inline double upper_sqrt(double val) noexcept
+{
+    if (!(val > 0.0)) return 0.0;
+    double s = std::sqrt(val);
+    if (s * s < val) {
+        s = std::nextafter(s, std::numeric_limits<double>::infinity());
+    }
+    return s;
+}
 
 struct SparseShiftTerm {
     int kind = 0;  // 0 = raised (l + 1), 1 = lowered (l - 1)
@@ -619,14 +625,20 @@ struct SchwarzBounds::Impl {
     BasisContext aux_basis;
     Operator oper = Operator::coulomb;
     int max_deriv_order = 0;
+    bool aux_has_deriv1 = false;
+    bool aux_has_deriv2 = false;
 
-    std::vector<PairBoundRecord> pairs;
+    std::vector<double> pairs_sqrt_d0;
+    std::vector<PairDeriv1Norms> pairs_sqrt_d1;
     std::vector<double> pair_max_sqrt_d1;
-    std::vector<std::array<double, 21>> pairs_d2;
     std::vector<std::array<double, 21>> pairs_sqrt_d2;
     std::vector<double> pair_max_sqrt_d2;
-    std::vector<double> aux_eri;
-    std::vector<double> aux_sqrt_eri;
+
+    std::vector<double> aux_sqrt_d0;
+    std::vector<std::array<double, 3>> aux_sqrt_d1;
+    std::vector<double> aux_max_sqrt_d1;
+    std::vector<std::array<double, 6>> aux_sqrt_d2;
+    std::vector<double> aux_max_sqrt_d2;
 
     double emax = 0.0;
     double sqrt_emax = 0.0;
@@ -666,16 +678,38 @@ struct SchwarzBounds::Impl {
         }
     }
 
+    void check_aux_deriv1_axis(int axis) const
+    {
+        if (!aux_has_deriv1) {
+            throw std::logic_error(
+                "libaoint::SchwarzBounds: auxiliary 1st-derivative bounds were not computed");
+        }
+        if (axis < 0 || axis >= 3) {
+            throw std::out_of_range("libaoint::SchwarzBounds: axis must be 0, 1 or 2");
+        }
+    }
+
+    void check_aux_deriv2_axes(int ax1, int ax2) const
+    {
+        if (!aux_has_deriv2) {
+            throw std::logic_error(
+                "libaoint::SchwarzBounds: auxiliary 2nd-derivative bounds were not computed");
+        }
+        if (ax1 < 0 || ax1 >= 3 || ax2 < 0 || ax2 >= 3) {
+            throw std::out_of_range("libaoint::SchwarzBounds: axis must be 0, 1 or 2");
+        }
+    }
+
     double first_norm_unchecked(int a, int b, int axis) const noexcept
     {
-        const auto& rec = pairs[tri_index(a, b)];
+        const auto& rec = pairs_sqrt_d1[tri_index(a, b)];
         const auto ax = static_cast<std::size_t>(axis);
         return (a < b) ? rec.sqrt_d_second[ax] : rec.sqrt_d_first[ax];
     }
 
     double second_norm_unchecked(int a, int b, int axis) const noexcept
     {
-        const auto& rec = pairs[tri_index(a, b)];
+        const auto& rec = pairs_sqrt_d1[tri_index(a, b)];
         const auto ax = static_cast<std::size_t>(axis);
         return (a < b) ? rec.sqrt_d_first[ax] : rec.sqrt_d_second[ax];
     }
@@ -785,7 +819,15 @@ SchwarzBounds::SchwarzBounds(
         detail::checked_mul(static_cast<std::size_t>(nsh),
                             static_cast<std::size_t>(nsh + 1),
                             "libaoint::SchwarzBounds") / 2;
-    impl->pairs.resize(npair);
+    impl->pairs_sqrt_d0.assign(npair, 0.0);
+    if (max_deriv_order >= 1) {
+        impl->pairs_sqrt_d1.resize(npair);
+        impl->pair_max_sqrt_d1.assign(npair, 0.0);
+    }
+    if (max_deriv_order >= 2) {
+        impl->pairs_sqrt_d2.resize(npair);
+        impl->pair_max_sqrt_d2.assign(npair, 0.0);
+    }
 
     std::vector<engine::ShellAxisMode> modes(static_cast<std::size_t>(nsh));
     for (int i = 0; i < nsh; ++i) {
@@ -817,15 +859,12 @@ SchwarzBounds::SchwarzBounds(
                 for (std::size_t idx = 0; idx < n_ij; ++idx) {
                     max_diag = std::max(max_diag, std::abs(self_buf[idx * n_ij + idx]));
                 }
-                auto& rec = impl->pairs[impl->tri_index(i, j)];
-                rec.eri = max_diag;
-                rec.sqrt_eri = std::sqrt(max_diag);
+                impl->pairs_sqrt_d0[impl->tri_index(i, j)] = upper_sqrt(max_diag);
                 impl->emax = std::max(impl->emax, max_diag);
             }
         }
 
         if (max_deriv_order >= 1) {
-            impl->pair_max_sqrt_d1.assign(npair, 0.0);
             std::vector<ShellDerivBasis> deriv_bases(static_cast<std::size_t>(nsh));
             for (int i = 0; i < nsh; ++i) {
                 const auto si = static_cast<std::size_t>(i);
@@ -839,28 +878,27 @@ SchwarzBounds::SchwarzBounds(
                     for (int j = 0; j <= i; ++j) {
                         const auto sj = static_cast<std::size_t>(j);
                         const std::size_t ij = impl->tri_index(i, j);
-                        auto& rec = impl->pairs[ij];
-                        rec.d_first = compute_exact_single_deriv_pair_bounds(
+                        auto& rec = impl->pairs_sqrt_d1[ij];
+                        const auto d_first = compute_exact_single_deriv_pair_bounds(
                             base_cfg,
                             b_impl.engine_shells[si], deriv_bases[si],
                             b_impl.engine_shells[sj], modes[sj],
                             dwork);
-                        if (i == j) {
-                            rec.d_second = rec.d_first;
-                        } else {
-                            rec.d_second = compute_exact_single_deriv_pair_bounds(
-                                base_cfg,
-                                b_impl.engine_shells[sj], deriv_bases[sj],
-                                b_impl.engine_shells[si], modes[si],
-                                dwork);
-                        }
+                        const auto d_second =
+                            (i == j)
+                                ? d_first
+                                : compute_exact_single_deriv_pair_bounds(
+                                      base_cfg,
+                                      b_impl.engine_shells[sj], deriv_bases[sj],
+                                      b_impl.engine_shells[si], modes[si],
+                                      dwork);
                         double max_sd1 = 0.0;
                         for (int ax = 0; ax < 3; ++ax) {
                             const auto u = static_cast<std::size_t>(ax);
-                            rec.sqrt_d_first[u] = std::sqrt(rec.d_first[u]);
-                            rec.sqrt_d_second[u] = std::sqrt(rec.d_second[u]);
+                            rec.sqrt_d_first[u] = upper_sqrt(d_first[u]);
+                            rec.sqrt_d_second[u] = upper_sqrt(d_second[u]);
                             max_sd1 = std::max({max_sd1, rec.sqrt_d_first[u], rec.sqrt_d_second[u]});
-                            impl->dmax = std::max({impl->dmax, rec.d_first[u], rec.d_second[u]});
+                            impl->dmax = std::max({impl->dmax, d_first[u], d_second[u]});
                         }
                         impl->pair_max_sqrt_d1[ij] = max_sd1;
                     }
@@ -868,10 +906,6 @@ SchwarzBounds::SchwarzBounds(
             }
 
             if (max_deriv_order >= 2) {
-                impl->pairs_d2.resize(npair);
-                impl->pairs_sqrt_d2.resize(npair);
-                impl->pair_max_sqrt_d2.assign(npair, 0.0);
-
                 std::vector<ShellDeriv2Basis> deriv2_bases(static_cast<std::size_t>(nsh));
                 for (int i = 0; i < nsh; ++i) {
                     const auto si = static_cast<std::size_t>(i);
@@ -906,7 +940,7 @@ SchwarzBounds::SchwarzBounds(
                             b_impl.engine_shells[sj], deriv_bases[sj],
                             cwork);
 
-                        auto& h = impl->pairs_d2[ij];
+                        std::array<double, 21> h{};
                         auto& sh = impl->pairs_sqrt_d2[ij];
                         for (int u = 0; u < 3; ++u) {
                             for (int v = u; v < 3; ++v) {
@@ -921,7 +955,7 @@ SchwarzBounds::SchwarzBounds(
 
                         double max_sd2 = 0.0;
                         for (std::size_t t = 0; t < 21; ++t) {
-                            sh[t] = std::sqrt(h[t]);
+                            sh[t] = upper_sqrt(h[t]);
                             max_sd2 = std::max(max_sd2, sh[t]);
                             impl->hmax = std::max(impl->hmax, h[t]);
                         }
@@ -935,8 +969,20 @@ SchwarzBounds::SchwarzBounds(
     if (!aux_basis.empty()) {
         const auto& a_impl = aux_basis.impl();
         const int naux = aux_basis.nshells();
-        impl->aux_eri.assign(static_cast<std::size_t>(naux), 0.0);
-        impl->aux_sqrt_eri.assign(static_cast<std::size_t>(naux), 0.0);
+        const auto unaux = static_cast<std::size_t>(naux);
+        impl->aux_sqrt_d0.assign(unaux, 0.0);
+        impl->aux_has_deriv1 =
+            (max_deriv_order >= 1 && aux_basis.max_l() <= max_am_fitting(1));
+        impl->aux_has_deriv2 =
+            (max_deriv_order >= 2 && aux_basis.max_l() <= max_am_fitting(2));
+        if (impl->aux_has_deriv1) {
+            impl->aux_sqrt_d1.assign(unaux, std::array<double, 3>{{0.0, 0.0, 0.0}});
+            impl->aux_max_sqrt_d1.assign(unaux, 0.0);
+        }
+        if (impl->aux_has_deriv2) {
+            impl->aux_sqrt_d2.assign(unaux, std::array<double, 6>{});
+            impl->aux_max_sqrt_d2.assign(unaux, 0.0);
+        }
 
         if (!zero_op) {
             std::vector<double> aux_buf(
@@ -944,6 +990,9 @@ SchwarzBounds::SchwarzBounds(
             engine::md_eri::Shell unit;
             unit.l = 0;
             unit.primitives = {{0.0, 1.0}};
+
+            SinglePairDerivWork aux_d1_work;
+            SameShellDeriv2PairWork aux_d2_work;
 
             for (int p = 0; p < naux; ++p) {
                 const auto sp = static_cast<std::size_t>(p);
@@ -965,13 +1014,40 @@ SchwarzBounds::SchwarzBounds(
                 for (std::size_t idx = 0; idx < np; ++idx) {
                     max_diag = std::max(max_diag, std::abs(aux_buf[idx * np + idx]));
                 }
-                impl->aux_eri[sp] = max_diag;
-                impl->aux_sqrt_eri[sp] = std::sqrt(max_diag);
+                impl->aux_sqrt_d0[sp] = upper_sqrt(max_diag);
+
+                if (impl->aux_has_deriv1) {
+                    const auto db1 = build_shell_deriv_basis(shp.l, mode_p);
+                    const auto d1 = compute_exact_single_deriv_pair_bounds(
+                        base_cfg, shp, db1, unit,
+                        engine::ShellAxisMode::uniform_cartesian, aux_d1_work);
+                    double m1 = 0.0;
+                    for (std::size_t u = 0; u < 3; ++u) {
+                        const double s1 = upper_sqrt(d1[u]);
+                        impl->aux_sqrt_d1[sp][u] = s1;
+                        m1 = std::max(m1, s1);
+                    }
+                    impl->aux_max_sqrt_d1[sp] = m1;
+                }
+
+                if (impl->aux_has_deriv2) {
+                    const auto db2 = build_shell_deriv2_basis(shp.l, mode_p);
+                    const auto d2 = compute_exact_same_shell_deriv2_pair_bounds(
+                        base_cfg, shp, db2, unit,
+                        engine::ShellAxisMode::uniform_cartesian, aux_d2_work);
+                    double m2 = 0.0;
+                    for (std::size_t t = 0; t < 6; ++t) {
+                        const double s2 = upper_sqrt(d2[t]);
+                        impl->aux_sqrt_d2[sp][t] = s2;
+                        m2 = std::max(m2, s2);
+                    }
+                    impl->aux_max_sqrt_d2[sp] = m2;
+                }
             }
         }
     }
 
-    impl->sqrt_emax = std::sqrt(impl->emax);
+    impl->sqrt_emax = upper_sqrt(impl->emax);
     impl_ = std::move(impl);
 }
 
@@ -984,6 +1060,22 @@ int SchwarzBounds::max_deriv_order() const noexcept { return impl_->max_deriv_or
 bool SchwarzBounds::has_deriv1() const noexcept { return impl_->max_deriv_order >= 1; }
 bool SchwarzBounds::has_deriv2() const noexcept { return impl_->max_deriv_order >= 2; }
 bool SchwarzBounds::has_aux() const noexcept { return !impl_->aux_basis.empty(); }
+bool SchwarzBounds::has_aux_deriv1() const noexcept { return impl_->aux_has_deriv1; }
+bool SchwarzBounds::has_aux_deriv2() const noexcept { return impl_->aux_has_deriv2; }
+
+std::size_t SchwarzBounds::memory_bytes() const noexcept
+{
+    return impl_->pairs_sqrt_d0.capacity() * sizeof(double) +
+           impl_->pairs_sqrt_d1.capacity() * sizeof(PairDeriv1Norms) +
+           impl_->pair_max_sqrt_d1.capacity() * sizeof(double) +
+           impl_->pairs_sqrt_d2.capacity() * sizeof(std::array<double, 21>) +
+           impl_->pair_max_sqrt_d2.capacity() * sizeof(double) +
+           impl_->aux_sqrt_d0.capacity() * sizeof(double) +
+           impl_->aux_sqrt_d1.capacity() * sizeof(std::array<double, 3>) +
+           impl_->aux_max_sqrt_d1.capacity() * sizeof(double) +
+           impl_->aux_sqrt_d2.capacity() * sizeof(std::array<double, 6>) +
+           impl_->aux_max_sqrt_d2.capacity() * sizeof(double);
+}
 
 std::size_t SchwarzBounds::pair_index(int i, int j) const
 {
@@ -994,24 +1086,51 @@ std::size_t SchwarzBounds::pair_index(int i, int j) const
 
 double SchwarzBounds::eri_bound(int i, int j) const
 {
-    return impl_->pairs[pair_index(i, j)].eri;
+    const double s = schwarz_norm(i, j);
+    return s * s;
 }
 
 double SchwarzBounds::schwarz_norm(int i, int j) const
 {
-    return impl_->pairs[pair_index(i, j)].sqrt_eri;
+    return impl_->pairs_sqrt_d0[pair_index(i, j)];
 }
 
 double SchwarzBounds::aux_eri_bound(int p_aux) const
 {
-    impl_->check_aux_shell(p_aux);
-    return impl_->aux_eri[static_cast<std::size_t>(p_aux)];
+    const double s = aux_schwarz_norm(p_aux);
+    return s * s;
 }
 
 double SchwarzBounds::aux_schwarz_norm(int p_aux) const
 {
     impl_->check_aux_shell(p_aux);
-    return impl_->aux_sqrt_eri[static_cast<std::size_t>(p_aux)];
+    return impl_->aux_sqrt_d0[static_cast<std::size_t>(p_aux)];
+}
+
+double SchwarzBounds::aux_deriv1_bound(int p_aux, int axis) const
+{
+    const double s = aux_deriv1_norm(p_aux, axis);
+    return s * s;
+}
+
+double SchwarzBounds::aux_deriv1_norm(int p_aux, int axis) const
+{
+    impl_->check_aux_deriv1_axis(axis);
+    impl_->check_aux_shell(p_aux);
+    return impl_->aux_sqrt_d1[static_cast<std::size_t>(p_aux)][static_cast<std::size_t>(axis)];
+}
+
+double SchwarzBounds::aux_deriv2_bound(int p_aux, int ax1, int ax2) const
+{
+    const double s = aux_deriv2_norm(p_aux, ax1, ax2);
+    return s * s;
+}
+
+double SchwarzBounds::aux_deriv2_norm(int p_aux, int ax1, int ax2) const
+{
+    impl_->check_aux_deriv2_axes(ax1, ax2);
+    impl_->check_aux_shell(p_aux);
+    return impl_->aux_sqrt_d2[static_cast<std::size_t>(p_aux)][tri3_index(ax1, ax2)];
 }
 
 double SchwarzBounds::quartet_bound_d0(int i, int j, int k, int l) const
@@ -1029,20 +1148,172 @@ double SchwarzBounds::aux_pair_bound_d0(int p_aux, int q_aux) const
     return aux_schwarz_norm(p_aux) * aux_schwarz_norm(q_aux);
 }
 
-double SchwarzBounds::deriv1_first_bound(int a, int b, int axis) const
+double SchwarzBounds::triplet_deriv1_slot_bound(
+    int p_aux, int i, int j, int slot, int axis) const
 {
     impl_->check_deriv1_axis(axis);
-    const auto& rec = impl_->pairs[pair_index(a, b)];
-    const auto ax = static_cast<std::size_t>(axis);
-    return (a < b) ? rec.d_second[ax] : rec.d_first[ax];
+    impl_->check_aux_deriv1_axis(axis);
+    impl_->check_aux_shell(p_aux);
+    impl_->check_shell(i);
+    impl_->check_shell(j);
+    const auto sp = static_cast<std::size_t>(p_aux);
+    const auto u = static_cast<std::size_t>(axis);
+    const std::size_t ij = impl_->tri_index(i, j);
+    switch (slot) {
+    case 0:
+        return impl_->aux_sqrt_d1[sp][u] * impl_->pairs_sqrt_d0[ij];
+    case 1:
+        return impl_->aux_sqrt_d0[sp] * impl_->first_norm_unchecked(i, j, axis);
+    case 2:
+        return impl_->aux_sqrt_d0[sp] * impl_->second_norm_unchecked(i, j, axis);
+    default:
+        throw std::out_of_range(
+            "libaoint::SchwarzBounds::triplet_deriv1_slot_bound: slot must be 0..2");
+    }
+}
+
+double SchwarzBounds::max_triplet_bound_d1(int p_aux, int i, int j) const
+{
+    impl_->check_deriv1_axis(0);
+    impl_->check_aux_deriv1_axis(0);
+    impl_->check_aux_shell(p_aux);
+    impl_->check_shell(i);
+    impl_->check_shell(j);
+    const auto sp = static_cast<std::size_t>(p_aux);
+    const std::size_t ij = impl_->tri_index(i, j);
+    return std::max(impl_->aux_max_sqrt_d1[sp] * impl_->pairs_sqrt_d0[ij],
+                    impl_->aux_sqrt_d0[sp] * impl_->pair_max_sqrt_d1[ij]);
+}
+
+double SchwarzBounds::triplet_deriv2_block_bound(
+    int p_aux, int i, int j, int c1, int c2) const
+{
+    if (impl_->max_deriv_order < 2 || !impl_->aux_has_deriv2) {
+        throw std::logic_error(
+            "libaoint::SchwarzBounds: 3-centre 2nd-derivative bounds were not computed");
+    }
+    if (c1 < 0 || c1 >= 9 || c2 < 0 || c2 >= 9) {
+        throw std::out_of_range(
+            "libaoint::SchwarzBounds::triplet_deriv2_block_bound: coordinate index must be in 0..8");
+    }
+    impl_->check_aux_shell(p_aux);
+    impl_->check_shell(i);
+    impl_->check_shell(j);
+    if (c1 > c2) std::swap(c1, c2);
+    const auto sp = static_cast<std::size_t>(p_aux);
+    const std::size_t ij = impl_->tri_index(i, j);
+    if (c2 < 3) {
+        return impl_->aux_sqrt_d2[sp][tri3_index(c1, c2)] * impl_->pairs_sqrt_d0[ij];
+    }
+    if (c1 < 3) {
+        return impl_->aux_sqrt_d1[sp][static_cast<std::size_t>(c1)] *
+               impl_->deriv1_local_norm_unchecked(i, j, c2 - 3);
+    }
+    return impl_->aux_sqrt_d0[sp] * impl_->deriv2_pair_norm_unchecked(i, j, c1 - 3, c2 - 3);
+}
+
+double SchwarzBounds::max_triplet_bound_d2(int p_aux, int i, int j) const
+{
+    if (impl_->max_deriv_order < 2 || !impl_->aux_has_deriv2) {
+        throw std::logic_error(
+            "libaoint::SchwarzBounds: 3-centre 2nd-derivative bounds were not computed");
+    }
+    impl_->check_aux_shell(p_aux);
+    impl_->check_shell(i);
+    impl_->check_shell(j);
+    const auto sp = static_cast<std::size_t>(p_aux);
+    const std::size_t ij = impl_->tri_index(i, j);
+    return std::max({
+        impl_->aux_max_sqrt_d2[sp] * impl_->pairs_sqrt_d0[ij],
+        impl_->aux_max_sqrt_d1[sp] * impl_->pair_max_sqrt_d1[ij],
+        impl_->aux_sqrt_d0[sp] * impl_->pair_max_sqrt_d2[ij],
+    });
+}
+
+double SchwarzBounds::aux_pair_deriv1_slot_bound(
+    int p_aux, int q_aux, int slot, int axis) const
+{
+    impl_->check_aux_deriv1_axis(axis);
+    impl_->check_aux_shell(p_aux);
+    impl_->check_aux_shell(q_aux);
+    const auto sp = static_cast<std::size_t>(p_aux);
+    const auto sq = static_cast<std::size_t>(q_aux);
+    const auto u = static_cast<std::size_t>(axis);
+    switch (slot) {
+    case 0:
+        return impl_->aux_sqrt_d1[sp][u] * impl_->aux_sqrt_d0[sq];
+    case 1:
+        return impl_->aux_sqrt_d0[sp] * impl_->aux_sqrt_d1[sq][u];
+    default:
+        throw std::out_of_range(
+            "libaoint::SchwarzBounds::aux_pair_deriv1_slot_bound: slot must be 0..1");
+    }
+}
+
+double SchwarzBounds::max_aux_pair_bound_d1(int p_aux, int q_aux) const
+{
+    impl_->check_aux_deriv1_axis(0);
+    impl_->check_aux_shell(p_aux);
+    impl_->check_aux_shell(q_aux);
+    const auto sp = static_cast<std::size_t>(p_aux);
+    const auto sq = static_cast<std::size_t>(q_aux);
+    return std::max(impl_->aux_max_sqrt_d1[sp] * impl_->aux_sqrt_d0[sq],
+                    impl_->aux_sqrt_d0[sp] * impl_->aux_max_sqrt_d1[sq]);
+}
+
+double SchwarzBounds::aux_pair_deriv2_block_bound(
+    int p_aux, int q_aux, int c1, int c2) const
+{
+    if (!impl_->aux_has_deriv2) {
+        throw std::logic_error(
+            "libaoint::SchwarzBounds: auxiliary 2nd-derivative bounds were not computed");
+    }
+    if (c1 < 0 || c1 >= 6 || c2 < 0 || c2 >= 6) {
+        throw std::out_of_range(
+            "libaoint::SchwarzBounds::aux_pair_deriv2_block_bound: coordinate index must be in 0..5");
+    }
+    impl_->check_aux_shell(p_aux);
+    impl_->check_aux_shell(q_aux);
+    if (c1 > c2) std::swap(c1, c2);
+    const auto sp = static_cast<std::size_t>(p_aux);
+    const auto sq = static_cast<std::size_t>(q_aux);
+    if (c2 < 3) {
+        return impl_->aux_sqrt_d2[sp][tri3_index(c1, c2)] * impl_->aux_sqrt_d0[sq];
+    }
+    if (c1 < 3) {
+        return impl_->aux_sqrt_d1[sp][static_cast<std::size_t>(c1)] *
+               impl_->aux_sqrt_d1[sq][static_cast<std::size_t>(c2 - 3)];
+    }
+    return impl_->aux_sqrt_d0[sp] * impl_->aux_sqrt_d2[sq][tri3_index(c1 - 3, c2 - 3)];
+}
+
+double SchwarzBounds::max_aux_pair_bound_d2(int p_aux, int q_aux) const
+{
+    if (!impl_->aux_has_deriv2) {
+        throw std::logic_error(
+            "libaoint::SchwarzBounds: auxiliary 2nd-derivative bounds were not computed");
+    }
+    impl_->check_aux_shell(p_aux);
+    impl_->check_aux_shell(q_aux);
+    const auto sp = static_cast<std::size_t>(p_aux);
+    const auto sq = static_cast<std::size_t>(q_aux);
+    return std::max({
+        impl_->aux_max_sqrt_d2[sp] * impl_->aux_sqrt_d0[sq],
+        impl_->aux_max_sqrt_d1[sp] * impl_->aux_max_sqrt_d1[sq],
+        impl_->aux_sqrt_d0[sp] * impl_->aux_max_sqrt_d2[sq],
+    });
+}
+
+double SchwarzBounds::deriv1_first_bound(int a, int b, int axis) const
+{
+    const double s = deriv1_first_norm(a, b, axis);
+    return s * s;
 }
 
 double SchwarzBounds::deriv1_second_bound(int a, int b, int axis) const
 {
-    impl_->check_deriv1_axis(axis);
-    const auto& rec = impl_->pairs[pair_index(a, b)];
-    const auto ax = static_cast<std::size_t>(axis);
-    return (a < b) ? rec.d_first[ax] : rec.d_second[ax];
+    const double s = deriv1_second_norm(a, b, axis);
+    return s * s;
 }
 
 double SchwarzBounds::deriv1_first_norm(int a, int b, int axis) const
@@ -1068,8 +1339,8 @@ double SchwarzBounds::deriv1_slot_bound(int i, int j, int k, int l, int slot, in
     impl_->check_shell(j);
     impl_->check_shell(k);
     impl_->check_shell(l);
-    const double s_ij = impl_->pairs[impl_->tri_index(i, j)].sqrt_eri;
-    const double s_kl = impl_->pairs[impl_->tri_index(k, l)].sqrt_eri;
+    const double s_ij = impl_->pairs_sqrt_d0[impl_->tri_index(i, j)];
+    const double s_kl = impl_->pairs_sqrt_d0[impl_->tri_index(k, l)];
     switch (slot) {
     case 0: return impl_->first_norm_unchecked(i, j, axis) * s_kl;
     case 1: return impl_->second_norm_unchecked(i, j, axis) * s_kl;
@@ -1089,8 +1360,8 @@ double SchwarzBounds::max_quartet_bound_d1(int i, int j, int k, int l) const
     impl_->check_shell(l);
     const std::size_t ij = impl_->tri_index(i, j);
     const std::size_t kl = impl_->tri_index(k, l);
-    const double s0_ij = impl_->pairs[ij].sqrt_eri;
-    const double s0_kl = impl_->pairs[kl].sqrt_eri;
+    const double s0_ij = impl_->pairs_sqrt_d0[ij];
+    const double s0_kl = impl_->pairs_sqrt_d0[kl];
     const double s1_ij = impl_->pair_max_sqrt_d1[ij];
     const double s1_kl = impl_->pair_max_sqrt_d1[kl];
     return std::max(s1_ij * s0_kl, s0_ij * s1_kl);
@@ -1098,9 +1369,8 @@ double SchwarzBounds::max_quartet_bound_d1(int i, int j, int k, int l) const
 
 double SchwarzBounds::deriv2_pair_bound(int a, int b, int p_local, int q_local) const
 {
-    impl_->check_deriv2_local(p_local, q_local);
-    const std::size_t ij = pair_index(a, b);
-    return impl_->pairs_d2[ij][impl_->oriented_tri6_index(a, b, p_local, q_local)];
+    const double s = deriv2_pair_norm(a, b, p_local, q_local);
+    return s * s;
 }
 
 double SchwarzBounds::deriv2_pair_norm(int a, int b, int p_local, int q_local) const
@@ -1128,13 +1398,13 @@ double SchwarzBounds::deriv2_block_bound(int i, int j, int k, int l, int p, int 
     const std::size_t ij = impl_->tri_index(i, j);
     const std::size_t kl = impl_->tri_index(k, l);
     if (q < 6) {
-        return impl_->deriv2_pair_norm_unchecked(i, j, p, q) * impl_->pairs[kl].sqrt_eri;
+        return impl_->deriv2_pair_norm_unchecked(i, j, p, q) * impl_->pairs_sqrt_d0[kl];
     }
     if (p < 6) {
         return impl_->deriv1_local_norm_unchecked(i, j, p) *
                impl_->deriv1_local_norm_unchecked(k, l, q - 6);
     }
-    return impl_->pairs[ij].sqrt_eri *
+    return impl_->pairs_sqrt_d0[ij] *
            impl_->deriv2_pair_norm_unchecked(k, l, p - 6, q - 6);
 }
 
@@ -1150,8 +1420,8 @@ double SchwarzBounds::max_quartet_bound_d2(int i, int j, int k, int l) const
     impl_->check_shell(l);
     const std::size_t ij = impl_->tri_index(i, j);
     const std::size_t kl = impl_->tri_index(k, l);
-    const double s0_ij = impl_->pairs[ij].sqrt_eri;
-    const double s0_kl = impl_->pairs[kl].sqrt_eri;
+    const double s0_ij = impl_->pairs_sqrt_d0[ij];
+    const double s0_kl = impl_->pairs_sqrt_d0[kl];
     const double s1_ij = impl_->pair_max_sqrt_d1[ij];
     const double s1_kl = impl_->pair_max_sqrt_d1[kl];
     const double s2_ij = impl_->pair_max_sqrt_d2[ij];
@@ -1174,7 +1444,7 @@ std::vector<ShellPairBoundEntry> SchwarzBounds::significant_pairs_d0(double thre
 
     for (int i = 0; i < nsh; ++i) {
         for (int j = 0; j <= i; ++j) {
-            const double sn = impl_->pairs[impl_->tri_index(i, j)].sqrt_eri;
+            const double sn = impl_->pairs_sqrt_d0[impl_->tri_index(i, j)];
             if (eff_thresh <= 0.0 || sn * max_norm >= eff_thresh) {
                 out.push_back({i, j, sn});
             }
@@ -1222,11 +1492,49 @@ bool check_schwarz_cutoff_2body(
                 return true;
             }
         }
-        if (deriv_order == 1 && braket == BraKet::xx_xx && bounds->has_deriv1()) {
-            return bounds->max_quartet_bound_d1(s0, s1, s2, s3) >= cutoff;
+        if (deriv_order == 1) {
+            switch (braket) {
+            case BraKet::xx_xx:
+                return bounds->has_deriv1()
+                           ? (bounds->max_quartet_bound_d1(s0, s1, s2, s3) >= cutoff)
+                           : true;
+            case BraKet::xs_xx:
+                return (bounds->has_deriv1() && bounds->has_aux_deriv1())
+                           ? (bounds->max_triplet_bound_d1(s0, s2, s3) >= cutoff)
+                           : true;
+            case BraKet::xx_xs:
+                return (bounds->has_deriv1() && bounds->has_aux_deriv1())
+                           ? (bounds->max_triplet_bound_d1(s2, s0, s1) >= cutoff)
+                           : true;
+            case BraKet::xs_xs:
+                return bounds->has_aux_deriv1()
+                           ? (bounds->max_aux_pair_bound_d1(s0, s2) >= cutoff)
+                           : true;
+            default:
+                return true;
+            }
         }
-        if (deriv_order == 2 && braket == BraKet::xx_xx && bounds->has_deriv2()) {
-            return bounds->max_quartet_bound_d2(s0, s1, s2, s3) >= cutoff;
+        if (deriv_order == 2) {
+            switch (braket) {
+            case BraKet::xx_xx:
+                return bounds->has_deriv2()
+                           ? (bounds->max_quartet_bound_d2(s0, s1, s2, s3) >= cutoff)
+                           : true;
+            case BraKet::xs_xx:
+                return (bounds->has_deriv2() && bounds->has_aux_deriv2())
+                           ? (bounds->max_triplet_bound_d2(s0, s2, s3) >= cutoff)
+                           : true;
+            case BraKet::xx_xs:
+                return (bounds->has_deriv2() && bounds->has_aux_deriv2())
+                           ? (bounds->max_triplet_bound_d2(s2, s0, s1) >= cutoff)
+                           : true;
+            case BraKet::xs_xs:
+                return bounds->has_aux_deriv2()
+                           ? (bounds->max_aux_pair_bound_d2(s0, s2) >= cutoff)
+                           : true;
+            default:
+                return true;
+            }
         }
     } catch (...) {
         return true;
@@ -1252,8 +1560,8 @@ void apply_deriv1_bound_screening(
     }
 
     const auto& b_impl = bounds.impl();
-    const double s_ij = b_impl.pairs[b_impl.tri_index(i, j)].sqrt_eri;
-    const double s_kl = b_impl.pairs[b_impl.tri_index(k, l)].sqrt_eri;
+    const double s_ij = b_impl.pairs_sqrt_d0[b_impl.tri_index(i, j)];
+    const double s_kl = b_impl.pairs_sqrt_d0[b_impl.tri_index(k, l)];
 
     std::uint8_t new_active = 0u;
     for (int ax = 0; ax < 3; ++ax) {
@@ -1535,10 +1843,10 @@ struct Deriv1Screener::Impl {
         if (ngroups <= 1) return 0u;
 
         const auto& b_impl = bounds.impl();
-        const auto& rec_ij = b_impl.pairs[ij];
-        const auto& rec_kl = b_impl.pairs[kl];
-        const double s_ij = rec_ij.sqrt_eri;
-        const double s_kl = rec_kl.sqrt_eri;
+        const auto& rec_ij = b_impl.pairs_sqrt_d1[ij];
+        const auto& rec_kl = b_impl.pairs_sqrt_d1[kl];
+        const double s_ij = b_impl.pairs_sqrt_d0[ij];
+        const double s_kl = b_impl.pairs_sqrt_d0[kl];
 
         std::uint8_t mask = 0u;
         for (int ax = 0; ax < 3; ++ax) {
@@ -1614,14 +1922,15 @@ Deriv1Screener::Deriv1Screener(
     impl->pair_e_norm.resize(impl->npair, 0.0);
     impl->pair_d_sum_max.resize(impl->npair, 0.0);
     for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-        const auto& rec = b_impl.pairs[ij];
-        impl->pair_e_norm[ij] = rec.sqrt_eri;
+        const double s0 = b_impl.pairs_sqrt_d0[ij];
+        const auto& rec = b_impl.pairs_sqrt_d1[ij];
+        impl->pair_e_norm[ij] = s0;
         double dsum = 0.0;
         for (std::size_t u = 0; u < 3; ++u) {
             dsum = std::max(dsum, rec.sqrt_d_first[u] + rec.sqrt_d_second[u]);
         }
         impl->pair_d_sum_max[ij] = dsum;
-        impl->max_e_norm = std::max(impl->max_e_norm, rec.sqrt_eri);
+        impl->max_e_norm = std::max(impl->max_e_norm, s0);
         impl->max_d_sum = std::max(impl->max_d_sum, dsum);
     }
 
@@ -1850,7 +2159,7 @@ Deriv2Screener::Deriv2Screener(
     const auto& b_impl = bounds.impl();
     double max_s0 = 0.0, max_s1 = 0.0, max_s2 = 0.0;
     for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-        max_s0 = std::max(max_s0, b_impl.pairs[ij].sqrt_eri);
+        max_s0 = std::max(max_s0, b_impl.pairs_sqrt_d0[ij]);
         max_s1 = std::max(max_s1, b_impl.pair_max_sqrt_d1[ij]);
         max_s2 = std::max(max_s2, b_impl.pair_max_sqrt_d2[ij]);
     }
@@ -1862,7 +2171,7 @@ Deriv2Screener::Deriv2Screener(
         if (max_s2 > 0.0) {
             const double min_s0 = (tau_over_p / max_s2) * guard;
             for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-                const double v = b_impl.pairs[ij].sqrt_eri;
+                const double v = b_impl.pairs_sqrt_d0[ij];
                 if (v >= min_s0) impl->sorted_by_s0.push_back({ij, v});
             }
         }
@@ -1917,7 +2226,7 @@ void Deriv2Screener::scan_bra_pair(
     const int aj = impl_->shell_atom[static_cast<std::size_t>(j)];
     const bool bra_same_atom = (ai >= 0 && ai == aj);
 
-    const double s0_bra = b_impl.pairs[bra_pair_idx].sqrt_eri;
+    const double s0_bra = b_impl.pairs_sqrt_d0[bra_pair_idx];
     const double s1_bra = b_impl.pair_max_sqrt_d1[bra_pair_idx];
     const double s2_bra = b_impl.pair_max_sqrt_d2[bra_pair_idx];
     const double tau_over_p = impl_->threshold / impl_->max_density_factor;
@@ -1970,7 +2279,7 @@ void Deriv2Screener::scan_bra_pair(
             if (ak == ai && al == ai) continue;
         }
         const double bnd = std::max({
-            s2_bra * b_impl.pairs[kl].sqrt_eri,
+            s2_bra * b_impl.pairs_sqrt_d0[kl],
             s1_bra * b_impl.pair_max_sqrt_d1[kl],
             s0_bra * b_impl.pair_max_sqrt_d2[kl],
         });

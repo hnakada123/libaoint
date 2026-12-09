@@ -899,6 +899,233 @@ void test_multithreaded_shared_evaluator()
     expect(stats.failed == 0, "4-thread shared const Evaluator bitwise match");
 }
 
+void test_block_slices_screening_cache_and_64bit_uids()
+{
+    using namespace libaoint;
+
+    const auto mol = make_test_molecule();
+    const BasisContext obs(mol.shells, mol.shell2atom);
+    const BasisContext aux(mol.aux_shells, mol.aux_shell2atom);
+    Workspace ws;
+    libaoint_test::Stats stats;
+
+    // 1. BasisContext::shell_range_nbf validation and sums
+    expect(obs.shell_range_nbf(0, 0) == 0, "empty shell_range_nbf(0, 0)");
+    expect(obs.shell_range_nbf(obs.nshells(), obs.nshells()) == 0,
+           "empty shell_range_nbf(nsh, nsh)");
+    expect(obs.shell_range_nbf(0, obs.nshells()) == obs.nbf(),
+           "full shell_range_nbf == nbf()");
+    expect_throws<std::out_of_range>(
+        [&] { (void)obs.shell_range_nbf(-1, 2); }, "shell_range_nbf negative begin");
+    expect_throws<std::out_of_range>(
+        [&] { (void)obs.shell_range_nbf(4, 3); }, "shell_range_nbf begin > end");
+    expect_throws<std::out_of_range>(
+        [&] { (void)obs.shell_range_nbf(0, obs.nshells() + 1); },
+        "shell_range_nbf end > nshells");
+
+    // 2. compute_matrix_block: symmetric multi-component (emultipole2, 10 comps),
+    //    asymmetric (opVop, 4 comps), cross-basis, and screened 2-centre DF
+    {
+        const auto charges = make_point_charges(mol.atoms);
+        for (Operator op : {Operator::emultipole2, Operator::opVop}) {
+            Evaluator ev = (op == Operator::opVop)
+                               ? Evaluator(obs, op, 0, 0.0, charges)
+                               : Evaluator(obs, op, 0, 0.0, std::array<double, 3>{{0.2, -0.1, 0.3}});
+            const std::size_t nbf = obs.nbf();
+            const std::size_t ncomp = ev.nshellsets();
+            std::vector<double> full(ncomp * nbf * nbf, -99.0);
+            ev.compute_matrix(full.data(), ws);
+
+            // Test partially overlapping, diagonal, and disjoint shell ranges
+            const std::array<std::pair<int, int>, 4> ranges{{
+                {0, 4}, {2, 7}, {5, 10}, {9, obs.nshells()},
+            }};
+            for (const auto& rb : ranges) {
+                const std::size_t nb_sub = obs.shell_range_nbf(rb.first, rb.second);
+                const std::size_t off_b = obs.shell_bf_offset(rb.first);
+                for (const auto& rk : ranges) {
+                    const std::size_t nk_sub = obs.shell_range_nbf(rk.first, rk.second);
+                    const std::size_t off_k = obs.shell_bf_offset(rk.first);
+                    std::vector<double> sub(ncomp * nb_sub * nk_sub, -77.0);
+                    ev.compute_matrix_block(
+                        rb.first, rb.second, rk.first, rk.second, sub.data(), ws);
+
+                    for (std::size_t m = 0; m < ncomp; ++m) {
+                        for (std::size_t r = 0; r < nb_sub; ++r) {
+                            for (std::size_t c = 0; c < nk_sub; ++c) {
+                                stats.check(
+                                    sub[(m * nb_sub + r) * nk_sub + c],
+                                    full[(m * nbf + (off_b + r)) * nbf + (off_k + c)],
+                                    1e-15, 1e-15, "compute_matrix_block vs compute_matrix");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Screened 2-centre DF compute_matrix_block zeroes screened-out blocks
+        SchwarzBounds sb_df(obs, aux, Operator::coulomb, 0);
+        Evaluator ev_2c(aux, aux, Operator::coulomb, 0, 0.0, Engine::empty_pod{}, BraKet::xs_xs);
+        ev_2c.set_schwarz_bounds(&sb_df);
+        const std::size_t nb_a = aux.shell_range_nbf(1, 5);
+        std::vector<double> blk_2c(nb_a * nb_a, 123.0);
+        ev_2c.compute_matrix_block(1, 5, 1, 5, blk_2c.data(), ws, 1.0e30);
+        for (double v : blk_2c) {
+            stats.check(v, 0.0, 0.0, 0.0, "screened 2c compute_matrix_block zero-filled");
+        }
+    }
+
+    // 3. compute3c_block across deriv_order = 0, 1, 2 and both xs_xx and xx_xs
+    {
+        for (int deriv : {0, 1, 2}) {
+            // Note: aux shell 5 has l = 5 (valid up to d2 fitting limit = 5);
+            // obs shell 9 has l = 4 (valid up to d2 orbital limit = 4).
+            Evaluator ev_xs(aux, obs, Operator::coulomb, deriv, 0.0,
+                            Engine::empty_pod{}, BraKet::xs_xx);
+            Evaluator ev_xx(obs, aux, Operator::coulomb, deriv, 0.0,
+                            Engine::empty_pod{}, BraKet::xx_xs);
+            const std::size_t nsets = ev_xs.nshellsets();
+
+            // Partially overlapping orbital slices [1, 7) x [3, 10) + aux slice [1, 5)
+            const int p0 = 1, p1 = 5;
+            const int i0 = 1, i1 = 7;
+            const int j0 = 3, j1 = 10;
+            const std::size_t np = aux.shell_range_nbf(p0, p1);
+            const std::size_t ni = obs.shell_range_nbf(i0, i1);
+            const std::size_t nj = obs.shell_range_nbf(j0, j1);
+
+            std::vector<double> blk_xs(nsets * np * ni * nj, -55.0);
+            std::vector<double> blk_xx(nsets * ni * nj * np, -55.0);
+            ev_xs.compute3c_block(p0, p1, i0, i1, j0, j1, blk_xs.data(), ws);
+            ev_xx.compute3c_block(i0, i1, j0, j1, p0, p1, blk_xx.data(), ws);
+
+            std::vector<double> tile(ev_xs.max_buffer_size());
+            const std::size_t bfp0 = aux.shell_bf_offset(p0);
+            const std::size_t bfi0 = obs.shell_bf_offset(i0);
+            const std::size_t bfj0 = obs.shell_bf_offset(j0);
+
+            for (int p = p0; p < p1; ++p) {
+                const std::size_t sp = aux.shell_size(p);
+                const std::size_t rp = aux.shell_bf_offset(p) - bfp0;
+                for (int i = i0; i < i1; ++i) {
+                    const std::size_t si = obs.shell_size(i);
+                    const std::size_t ri = obs.shell_bf_offset(i) - bfi0;
+                    for (int j = j0; j < j1; ++j) {
+                        const std::size_t sj = obs.shell_size(j);
+                        const std::size_t rj = obs.shell_bf_offset(j) - bfj0;
+                        const std::size_t tsz = sp * si * sj;
+
+                        expect(ev_xs.compute3c(p, i, j, tile.data(), ws), "ref xs_xx");
+                        for (std::size_t s = 0; s < nsets; ++s) {
+                            for (std::size_t a = 0; a < sp; ++a) {
+                                for (std::size_t b = 0; b < si; ++b) {
+                                    for (std::size_t c = 0; c < sj; ++c) {
+                                        const double got =
+                                            blk_xs[((s * np + (rp + a)) * ni + (ri + b)) * nj +
+                                                   (rj + c)];
+                                        const double ref =
+                                            tile[s * tsz + (a * si + b) * sj + c];
+                                        stats.check(got, ref, 1e-14, 1e-14,
+                                                    "compute3c_block xs_xx match");
+                                    }
+                                }
+                            }
+                        }
+
+                        expect(ev_xx.compute3c(i, j, p, tile.data(), ws), "ref xx_xs");
+                        for (std::size_t s = 0; s < nsets; ++s) {
+                            for (std::size_t b = 0; b < si; ++b) {
+                                for (std::size_t c = 0; c < sj; ++c) {
+                                    for (std::size_t a = 0; a < sp; ++a) {
+                                        const double got =
+                                            blk_xx[((s * ni + (ri + b)) * nj + (rj + c)) * np +
+                                                   (rp + a)];
+                                        const double ref =
+                                            tile[s * tsz + (b * sj + c) * sp + a];
+                                        stats.check(got, ref, 1e-14, 1e-14,
+                                                    "compute3c_block xx_xs match");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Cached Original & Conservative fallback screening in Evaluator matches Engine
+    {
+        std::vector<Shell> wide_shells = mol.shells;
+        std::vector<int> wide_atoms = mol.shell2atom;
+        Shell far_sh = mol.shells[0];
+        far_sh.move({40.0, 0.0, 0.0});
+        wide_shells.push_back(far_sh);
+        wide_atoms.push_back(0);
+        const BasisContext wide_ctx(wide_shells, wide_atoms);
+
+        for (ScreeningMethod sm : {ScreeningMethod::Original, ScreeningMethod::Conservative}) {
+            Engine eng(Operator::coulomb, wide_ctx.max_nprim(), wide_ctx.max_l(), 0,
+                       1.0e-10, Engine::empty_pod{}, BraKet::xx_xx, sm);
+            Evaluator ev(wide_ctx, Operator::coulomb, 0, 1.0e-10);
+            ev.set(sm);
+            std::vector<double> buf(ev.max_buffer_size());
+
+            // Run two passes so second pass exercises warm UidPairScrCache
+            for (int pass = 0; pass < 2; ++pass) {
+                for (int i = 0; i < wide_ctx.nshells(); i += 3) {
+                    for (int j = 0; j <= i; j += 2) {
+                        for (int k = 0; k <= i; k += 3) {
+                            const int l = j;
+                            const auto& res = eng.compute(
+                                wide_ctx.shell(i), wide_ctx.shell(j),
+                                wide_ctx.shell(k), wide_ctx.shell(l));
+                            const bool eng_kept = (res[0] != nullptr);
+                            const bool ev_kept = ev.compute2(i, j, k, l, buf.data(), ws);
+                            expect(eng_kept == ev_kept,
+                                   "Evaluator cached ScreeningMethod keep/skip matches Engine");
+                            if (eng_kept && ev_kept) {
+                                stats.check(buf[0], res[0][0], 1e-15, 1e-15,
+                                            "Evaluator cached screening value match");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Repeated BasisContext creation across threads (64-bit UID stress test)
+    {
+        std::vector<std::thread> workers;
+        std::vector<double> thread_vals(4, 0.0);
+        for (int tid = 0; tid < 4; ++tid) {
+            workers.emplace_back([&, tid] {
+                Workspace tws;
+                double sum = 0.0;
+                for (int iter = 0; iter < 64; ++iter) {
+                    BasisContext local_ctx(mol.shells, mol.shell2atom);
+                    Evaluator local_ev(local_ctx, Operator::coulomb, 1, 0.0);
+                    std::vector<double> tbuf(local_ev.max_buffer_size());
+                    if (local_ev.compute2(2, 1, 5, 0, tbuf.data(), tws)) {
+                        sum += tbuf[0];
+                    }
+                }
+                thread_vals[static_cast<std::size_t>(tid)] = sum;
+            });
+        }
+        for (auto& th : workers) th.join();
+        for (int tid = 1; tid < 4; ++tid) {
+            stats.check(thread_vals[static_cast<std::size_t>(tid)], thread_vals[0],
+                        0.0, 0.0, "64-bit BasisContext UID repeated MT consistency");
+        }
+    }
+
+    stats.report("Phase 1+: block slices, cached pair screening & 64-bit UIDs");
+    expect(stats.failed == 0, "block slices, cached pair screening & 64-bit UIDs");
+}
+
 }  // namespace
 
 int main()
@@ -909,6 +1136,7 @@ int main()
     test_two_body_and_df();
     test_masked_and_atom_grouped_derivatives();
     test_multithreaded_shared_evaluator();
+    test_block_slices_screening_cache_and_64bit_uids();
     libaoint::finalize();
     return g_failures == 0 ? 0 : 1;
 }

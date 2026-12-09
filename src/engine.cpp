@@ -313,14 +313,18 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         const auto pair_est = [&](std::size_t p1, std::size_t p2) {
             const Shell& s1 = *in[p1];
             const Shell& s2 = *in[p2];
-            const bool want_uid =
-                screening_method_ == ScreeningMethod::Original &&
-                !unit[p1] && !unit[p2] &&
-                s1.alpha.size() * s2.alpha.size() >= 4 && s1.O != s2.O;
+            const bool want_uid1 =
+                !unit[p1] &&
+                (screening_method_ != ScreeningMethod::Original ||
+                 (s1.alpha.size() * s2.alpha.size() >= 4 && s1.O != s2.O));
+            const bool want_uid2 =
+                !unit[p2] &&
+                (screening_method_ != ScreeningMethod::Original ||
+                 (s1.alpha.size() * s2.alpha.size() >= 4 && s1.O != s2.O));
             return cache.estimate_pair_screening(
                 s1, s2, unit[p1], unit[p2], screening_method_,
-                want_uid ? get_uid(p1) : 0u,
-                want_uid ? get_uid(p2) : 0u);
+                want_uid1 ? static_cast<std::uint64_t>(get_uid(p1)) : 0ULL,
+                want_uid2 ? static_cast<std::uint64_t>(get_uid(p2)) : 0ULL);
         };
         const double bra = spbra != nullptr
                                ? detail::largest_pair_estimate(*spbra)

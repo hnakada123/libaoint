@@ -57,7 +57,7 @@ public:
         const Shell& s1, const Shell& s2,
         bool is_unit_1, bool is_unit_2,
         ScreeningMethod method,
-        std::uint32_t uid1, std::uint32_t uid2);
+        std::uint64_t uid1, std::uint64_t uid2);
 
     std::array<engine::md_eri::Shell, 4> shells;
     std::vector<engine::md_1e::PointCharge> charges;

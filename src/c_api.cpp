@@ -751,6 +751,17 @@ size_t libaoint_basis_shell_bf_offset(const libaoint_basis_t* basis, int sh)
     return out;
 }
 
+int libaoint_basis_shell_range_nbf(
+    const libaoint_basis_t* basis, int sh_begin, int sh_end, size_t* out_nbf)
+{
+    return guard([&] {
+        if (!basis || !out_nbf) {
+            throw std::invalid_argument("libaoint_basis_shell_range_nbf: null argument");
+        }
+        *out_nbf = basis->impl.shell_range_nbf(sh_begin, sh_end);
+    });
+}
+
 int libaoint_basis_shell_atom(const libaoint_basis_t* basis, int sh)
 {
     int out = -1;
@@ -864,6 +875,11 @@ void libaoint_schwarz_destroy(libaoint_schwarz_t* bounds)
     delete bounds;
 }
 
+size_t libaoint_schwarz_memory_bytes(const libaoint_schwarz_t* bounds)
+{
+    return bounds ? bounds->impl.memory_bytes() : 0;
+}
+
 int libaoint_schwarz_eri_bound(
     const libaoint_schwarz_t* bounds, int i, int j, double* out_val)
 {
@@ -905,6 +921,126 @@ int libaoint_schwarz_aux_pair_bound_d0(
             throw std::invalid_argument("libaoint_schwarz_aux_pair_bound_d0: null argument");
         }
         *out_val = bounds->impl.aux_pair_bound_d0(p_aux, q_aux);
+    });
+}
+
+int libaoint_schwarz_aux_deriv1_bound(
+    const libaoint_schwarz_t* bounds, int p_aux, int axis, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_aux_deriv1_bound: null argument");
+        }
+        *out_val = bounds->impl.aux_deriv1_bound(p_aux, axis);
+    });
+}
+
+int libaoint_schwarz_aux_deriv2_bound(
+    const libaoint_schwarz_t* bounds, int p_aux, int ax1, int ax2, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_aux_deriv2_bound: null argument");
+        }
+        *out_val = bounds->impl.aux_deriv2_bound(p_aux, ax1, ax2);
+    });
+}
+
+int libaoint_schwarz_triplet_deriv1_slot_bound(
+    const libaoint_schwarz_t* bounds,
+    int p_aux, int i, int j, int slot, int axis, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument(
+                "libaoint_schwarz_triplet_deriv1_slot_bound: null argument");
+        }
+        *out_val = bounds->impl.triplet_deriv1_slot_bound(p_aux, i, j, slot, axis);
+    });
+}
+
+int libaoint_schwarz_max_triplet_bound_d1(
+    const libaoint_schwarz_t* bounds, int p_aux, int i, int j, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_max_triplet_bound_d1: null argument");
+        }
+        *out_val = bounds->impl.max_triplet_bound_d1(p_aux, i, j);
+    });
+}
+
+int libaoint_schwarz_triplet_deriv2_block_bound(
+    const libaoint_schwarz_t* bounds,
+    int p_aux, int i, int j, int c1, int c2, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument(
+                "libaoint_schwarz_triplet_deriv2_block_bound: null argument");
+        }
+        *out_val = bounds->impl.triplet_deriv2_block_bound(p_aux, i, j, c1, c2);
+    });
+}
+
+int libaoint_schwarz_max_triplet_bound_d2(
+    const libaoint_schwarz_t* bounds, int p_aux, int i, int j, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument("libaoint_schwarz_max_triplet_bound_d2: null argument");
+        }
+        *out_val = bounds->impl.max_triplet_bound_d2(p_aux, i, j);
+    });
+}
+
+int libaoint_schwarz_aux_pair_deriv1_slot_bound(
+    const libaoint_schwarz_t* bounds,
+    int p_aux, int q_aux, int slot, int axis, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument(
+                "libaoint_schwarz_aux_pair_deriv1_slot_bound: null argument");
+        }
+        *out_val = bounds->impl.aux_pair_deriv1_slot_bound(p_aux, q_aux, slot, axis);
+    });
+}
+
+int libaoint_schwarz_max_aux_pair_bound_d1(
+    const libaoint_schwarz_t* bounds, int p_aux, int q_aux, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument(
+                "libaoint_schwarz_max_aux_pair_bound_d1: null argument");
+        }
+        *out_val = bounds->impl.max_aux_pair_bound_d1(p_aux, q_aux);
+    });
+}
+
+int libaoint_schwarz_aux_pair_deriv2_block_bound(
+    const libaoint_schwarz_t* bounds,
+    int p_aux, int q_aux, int c1, int c2, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument(
+                "libaoint_schwarz_aux_pair_deriv2_block_bound: null argument");
+        }
+        *out_val = bounds->impl.aux_pair_deriv2_block_bound(p_aux, q_aux, c1, c2);
+    });
+}
+
+int libaoint_schwarz_max_aux_pair_bound_d2(
+    const libaoint_schwarz_t* bounds, int p_aux, int q_aux, double* out_val)
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument(
+                "libaoint_schwarz_max_aux_pair_bound_d2: null argument");
+        }
+        *out_val = bounds->impl.max_aux_pair_bound_d2(p_aux, q_aux);
     });
 }
 
@@ -1214,6 +1350,29 @@ int libaoint_evaluator_set_precision(libaoint_evaluator_t* ev, double prec)
     });
 }
 
+int libaoint_evaluator_set_screening_method(libaoint_evaluator_t* ev, int method)
+{
+    return guard([&] {
+        if (!ev) {
+            throw std::invalid_argument("libaoint_evaluator_set_screening_method: null evaluator");
+        }
+        switch (method) {
+        case LIBAOINT_SCREEN_INVALID:
+            ev->impl.set(libaoint::ScreeningMethod::Invalid);
+            break;
+        case LIBAOINT_SCREEN_ORIGINAL:
+            ev->impl.set(libaoint::ScreeningMethod::Original);
+            break;
+        case LIBAOINT_SCREEN_CONSERVATIVE:
+            ev->impl.set(libaoint::ScreeningMethod::Conservative);
+            break;
+        default:
+            throw std::invalid_argument(
+                "libaoint_evaluator_set_screening_method: invalid screening method");
+        }
+    });
+}
+
 int libaoint_evaluator_prescale_by(libaoint_evaluator_t* ev, double scale)
 {
     return guard([&] {
@@ -1496,6 +1655,41 @@ int libaoint_evaluator_compute_matrix(
             throw std::invalid_argument("libaoint_evaluator_compute_matrix: null argument");
         }
         ev->impl.compute_matrix(out, ws->impl);
+    });
+}
+
+int libaoint_evaluator_compute_matrix_block(
+    const libaoint_evaluator_t* ev,
+    int bra_sh_begin, int bra_sh_end,
+    int ket_sh_begin, int ket_sh_end,
+    double* out,
+    libaoint_workspace_t* ws,
+    double cutoff)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute_matrix_block: null argument");
+        }
+        ev->impl.compute_matrix_block(
+            bra_sh_begin, bra_sh_end, ket_sh_begin, ket_sh_end, out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_evaluator_compute3c_block(
+    const libaoint_evaluator_t* ev,
+    int s1_begin, int s1_end,
+    int s2_begin, int s2_end,
+    int s3_begin, int s3_end,
+    double* out,
+    libaoint_workspace_t* ws,
+    double cutoff)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_evaluator_compute3c_block: null argument");
+        }
+        ev->impl.compute3c_block(
+            s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end, out, ws->impl, cutoff);
     });
 }
 

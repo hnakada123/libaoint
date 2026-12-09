@@ -35,11 +35,11 @@ struct BasisContextImpl {
     int natoms = 0;
 };
 
-// Allocate a block of `count` unique non-zero internal shell UIDs in
-// `[0x10000u, 0x3FFFFFFFu]` (disjoint from `ShellUidRegistry`'s `[1, 32768]`).
-// Returns 0 if the 30-bit counter space would be exceeded, in which case
-// callers fall back to `uid = 0` (content-hashed pair caching).
-std::uint32_t allocate_context_uid_block(std::size_t count) noexcept;
+// Allocate a block of `count` unique non-zero 64-bit internal shell UIDs in
+// `[0x80000ULL, 0x03FFFFFFFFFFFFFFULL]` (disjoint from `ShellUidRegistry`'s
+// `[1, 32768]` across all derivative shift depths).  Returns 0 only if the
+// 58-bit counter space would be exceeded.
+std::uint64_t allocate_context_uid_block(std::size_t count) noexcept;
 
 // Optional hooks implemented in `src/schwarz.cpp` (Phase 2); return `true`
 // (keep) when `bounds == nullptr`.

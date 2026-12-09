@@ -88,6 +88,8 @@ public:
     std::size_t shell_size(int sh) const;
     std::size_t shell_nprim(int sh) const;
     std::size_t shell_bf_offset(int sh) const;
+    /// Number of basis functions in the half-open shell range `[sh_begin, sh_end)`.
+    std::size_t shell_range_nbf(int sh_begin, int sh_end) const;
     /// Atom index of shell `sh`, or -1 if unassigned / floating.
     int shell_atom(int sh) const;
     std::array<double, 3> shell_origin(int sh) const;

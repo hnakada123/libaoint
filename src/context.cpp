@@ -20,15 +20,15 @@ namespace detail {
 
 namespace {
 
-constexpr std::uint32_t kFirstContextUid = 0x00080000u;  // > 9 * ShellUidRegistry::kMaxShells + 8
-constexpr std::uint32_t kMaxContextUid = 0x07000000u;    // prevents 32-bit wrap after two (3*uid+2) shifts and << 2
+constexpr std::uint64_t kFirstContextUid = 0x00080000ULL;           // > 9 * ShellUidRegistry::kMaxShells + 8
+constexpr std::uint64_t kMaxContextUid = 0x03FFFFFFFFFFFFFFULL;     // prevents 64-bit wrap after two (3*uid+2) shifts and << 2
 
-std::atomic<std::uint32_t> g_next_context_uid{kFirstContextUid};
+std::atomic<std::uint64_t> g_next_context_uid{kFirstContextUid};
 
 void validate_and_convert_shell(
     const Shell& s,
     std::size_t index,
-    std::uint32_t uid,
+    std::uint64_t uid,
     engine::md_eri::Shell& out)
 {
     if (s.contr.size() != 1) {
@@ -100,7 +100,7 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
     const std::size_t nsh = shells.size();
     if (nsh == 0) return impl;
 
-    const std::uint32_t base_uid = allocate_context_uid_block(nsh);
+    const std::uint64_t base_uid = allocate_context_uid_block(nsh);
 
     impl->shells = shells;
     impl->engine_shells.resize(nsh);
@@ -116,8 +116,8 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
     std::size_t offset = 0;
     int max_atom = -1;
     for (std::size_t i = 0; i < nsh; ++i) {
-        const std::uint32_t uid =
-            (base_uid != 0) ? (base_uid + static_cast<std::uint32_t>(i)) : 0u;
+        const std::uint64_t uid =
+            (base_uid != 0) ? (base_uid + static_cast<std::uint64_t>(i)) : 0ULL;
         auto& esh = impl->engine_shells[i];
         validate_and_convert_shell(impl->shells[i], i, uid, esh);
 
@@ -186,13 +186,13 @@ void check_shell_index(const BasisContextImpl& impl, int sh)
 
 }  // namespace
 
-std::uint32_t allocate_context_uid_block(std::size_t count) noexcept
+std::uint64_t allocate_context_uid_block(std::size_t count) noexcept
 {
-    if (count == 0 || count > (kMaxContextUid - kFirstContextUid)) return 0;
-    const auto n = static_cast<std::uint32_t>(count);
-    std::uint32_t cur = g_next_context_uid.load(std::memory_order_relaxed);
+    const auto n = static_cast<std::uint64_t>(count);
+    if (n == 0 || n > (kMaxContextUid - kFirstContextUid)) return 0;
+    std::uint64_t cur = g_next_context_uid.load(std::memory_order_relaxed);
     while (true) {
-        if (cur > kMaxContextUid || n > kMaxContextUid - cur + 1u) {
+        if (cur > kMaxContextUid || n > kMaxContextUid - cur + 1ULL) {
             return 0;
         }
         if (g_next_context_uid.compare_exchange_weak(
@@ -359,6 +359,19 @@ std::size_t BasisContext::shell_bf_offset(int sh) const
 {
     detail::check_shell_index(*impl_, sh);
     return impl_->shell2bf[static_cast<std::size_t>(sh)];
+}
+
+std::size_t BasisContext::shell_range_nbf(int sh_begin, int sh_end) const
+{
+    const int nsh = nshells();
+    if (sh_begin < 0 || sh_end < sh_begin || sh_end > nsh) {
+        throw std::out_of_range("libaoint::BasisContext::shell_range_nbf: invalid shell range");
+    }
+    if (sh_begin == sh_end) return 0;
+    const std::size_t bf_begin = impl_->shell2bf[static_cast<std::size_t>(sh_begin)];
+    const std::size_t bf_end =
+        (sh_end == nsh) ? impl_->nbf : impl_->shell2bf[static_cast<std::size_t>(sh_end)];
+    return bf_end - bf_begin;
 }
 
 int BasisContext::shell_atom(int sh) const

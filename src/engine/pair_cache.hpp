@@ -42,10 +42,20 @@ inline bool shell_has_uid(const md_eri::Shell& s) noexcept
     return s.uid > 0 && s.uid_shift_depth <= 2;
 }
 
-inline std::uint32_t shell_full_uid(const md_eri::Shell& s) noexcept
+inline std::uint64_t shell_full_uid(const md_eri::Shell& s) noexcept
 {
-    return (s.uid << 2) | static_cast<std::uint32_t>(s.uid_shift_depth);
+    return (s.uid << 2) | static_cast<std::uint64_t>(s.uid_shift_depth);
 }
+
+struct PairUidKey {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+
+    constexpr bool operator==(const PairUidKey& other) const noexcept
+    {
+        return first == other.first && second == other.second;
+    }
+};
 
 template <class PairT>
 class PrimitivePairCache {
@@ -83,17 +93,19 @@ public:
             shell_has_uid(s1) && shell_has_uid(s2) &&
             (!has_alt || (shell_has_uid(*alt_s1) && shell_has_uid(*alt_s2)));
 
-        std::uint64_t pair_uid = 0, alt_uid = 0, key = 0;
+        PairUidKey pair_uid{}, alt_uid{};
+        std::uint64_t key = 0;
         if (fast_uid) [[likely]] {
-            pair_uid = (static_cast<std::uint64_t>(shell_full_uid(s1)) << 32) |
-                       shell_full_uid(s2);
-            alt_uid = has_alt
-                          ? ((static_cast<std::uint64_t>(shell_full_uid(*alt_s1)) << 32) |
-                             shell_full_uid(*alt_s2))
-                          : 0ULL;
+            pair_uid = {shell_full_uid(s1), shell_full_uid(s2)};
+            const std::uint64_t pair_h = hash_mix(pair_uid.first, pair_uid.second);
             const std::uint64_t pbits = double_bits(precision);
-            key = hash_mix(pair_uid ^ 0x51ed270b2f3c4a1dULL,
-                           has_alt ? hash_mix(alt_uid, pbits ^ 1ULL) : pbits);
+            if (has_alt) {
+                alt_uid = {shell_full_uid(*alt_s1), shell_full_uid(*alt_s2)};
+                const std::uint64_t alt_h = hash_mix(alt_uid.first, alt_uid.second);
+                key = hash_mix(pair_h ^ 0x51ed270b2f3c4a1dULL, hash_mix(alt_h, pbits ^ 1ULL));
+            } else {
+                key = hash_mix(pair_h ^ 0x51ed270b2f3c4a1dULL, pbits);
+            }
         } else {
             key = hash_shell(hash_shell(0x51ed270b2f3c4a1dULL, s1), s2);
             key = hash_mix(key, static_cast<std::uint64_t>(has_alt ? 1u : 0u));
@@ -301,8 +313,8 @@ private:
     };
 
     struct Entry {
-        std::uint64_t pair_uid = 0;
-        std::uint64_t alt_uid = 0;
+        PairUidKey pair_uid{};
+        PairUidKey alt_uid{};
         std::uint64_t last_seq = 0;
         double precision = 0.0;
         std::uint32_t pool_off = 0;

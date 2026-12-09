@@ -181,7 +181,7 @@ void make_derivative_shifted_shell(
     out.shifted_up = nullptr;
     out.shifted_dn = nullptr;
     if (update_uid && order == 1 && src.uid > 0 && src.uid_shift_depth < 2) {
-        out.uid = src.uid * 3u + (new_l > l ? 1u : 2u);
+        out.uid = src.uid * 3ULL + (new_l > l ? 1ULL : 2ULL);
         out.uid_shift_depth = static_cast<std::uint8_t>(src.uid_shift_depth + 1u);
     } else {
         out.uid = 0;

@@ -97,6 +97,11 @@ public:
     bool has_deriv1() const noexcept;
     bool has_deriv2() const noexcept;
     bool has_aux() const noexcept;
+    bool has_aux_deriv1() const noexcept;
+    bool has_aux_deriv2() const noexcept;
+
+    /// Approximate heap storage (in bytes) of the precomputed bound tables.
+    std::size_t memory_bytes() const noexcept;
 
     /// Triangular pair index `p*(p+1)/2 + q` with `p = max(i,j), q = min(i,j)`.
     std::size_t pair_index(int i, int j) const;
@@ -109,10 +114,37 @@ public:
     double aux_eri_bound(int p_aux) const;
     double aux_schwarz_norm(int p_aux) const;
 
+    /// Auxiliary-shell 1st-derivative diagonal `D_P,u = max |(d_u P | d_u P)|`
+    /// and `sqrt(D_P,u)` (`axis` in `0..2`), plus 2nd-derivative diagonal
+    /// `H_P,(u,v) = max |(d_u d_v P | d_u d_v P)|` and `sqrt(H_P,(u,v))`
+    /// (`ax1, ax2` in `0..2`).
+    double aux_deriv1_bound(int p_aux, int axis) const;
+    double aux_deriv1_norm(int p_aux, int axis) const;
+    double aux_deriv2_bound(int p_aux, int ax1, int ax2) const;
+    double aux_deriv2_norm(int p_aux, int ax1, int ax2) const;
+
     /// 0th-order Cauchy-Schwarz upper bounds on 4c `(ij|kl)`, 3c `(P|ij)`, 2c `(P|Q)`.
     double quartet_bound_d0(int i, int j, int k, int l) const;
     double triplet_bound_d0(int p_aux, int i, int j) const;
     double aux_pair_bound_d0(int p_aux, int q_aux) const;
+
+    /// 3-centre DF `(P | i j)` 1st- and 2nd-derivative Cauchy-Schwarz upper bounds:
+    ///   - `slot` in `0..2` (`0 = P`, `1 = i`, `2 = j`), `axis` in `0..2`;
+    ///   - `c1, c2` in `0..8` (`0..2` on `P`, `3..5` on `i`, `6..8` on `j`).
+    /// `max_triplet_bound_d1` and `max_triplet_bound_d2` bound all 9 / 45 shell sets
+    /// of both `(P | i j)` (`BraKet::xs_xx`) and `(i j | P)` (`BraKet::xx_xs`).
+    double triplet_deriv1_slot_bound(int p_aux, int i, int j, int slot, int axis) const;
+    double max_triplet_bound_d1(int p_aux, int i, int j) const;
+    double triplet_deriv2_block_bound(int p_aux, int i, int j, int c1, int c2) const;
+    double max_triplet_bound_d2(int p_aux, int i, int j) const;
+
+    /// 2-centre DF `(P | Q)` 1st- and 2nd-derivative Cauchy-Schwarz upper bounds:
+    ///   - `slot` in `0..1` (`0 = P`, `1 = Q`), `axis` in `0..2`;
+    ///   - `c1, c2` in `0..5` (`0..2` on `P`, `3..5` on `Q`).
+    double aux_pair_deriv1_slot_bound(int p_aux, int q_aux, int slot, int axis) const;
+    double max_aux_pair_bound_d1(int p_aux, int q_aux) const;
+    double aux_pair_deriv2_block_bound(int p_aux, int q_aux, int c1, int c2) const;
+    double max_aux_pair_bound_d2(int p_aux, int q_aux) const;
 
     /// Orientation-adjusted 1st-derivative pair self-bounds:
     ///   - `deriv1_first_bound(a, b, axis)`  = `D^a_{ab,axis}` (differentiating `a`),

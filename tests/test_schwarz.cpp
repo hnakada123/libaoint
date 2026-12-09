@@ -1388,29 +1388,284 @@ void test_deriv2_bounds_and_screener(libaoint_test::Stats& stats)
     }
 }
 
+// ---------------------------------------------------------------------------
+// 6. Tiered d0/d1/d2 memory footprint and 3c / 2c DF 1st & 2nd derivative
+//    Cauchy-Schwarz bounds + Evaluator compute3c / compute2c d1/d2 screening.
+// ---------------------------------------------------------------------------
+void test_memory_and_df_derivative_bounds(libaoint_test::Stats& stats)
+{
+    using namespace libaoint;
+
+    std::vector<Shell> shells;
+    std::vector<int> s2a{0, 0, 1, 1, 2};
+    shells.emplace_back(
+        svector<double>{8.0, 1.3},
+        svector<Shell::Contraction>{{0, false, svector<double>{0.4, 0.7}}},
+        std::array<double, 3>{{0.0, 0.0, 0.0}});
+    shells.emplace_back(
+        svector<double>{1.1, 0.35},
+        svector<Shell::Contraction>{{1, false, svector<double>{0.5, 0.6}}},
+        std::array<double, 3>{{0.0, 0.0, 0.0}});
+    shells.emplace_back(
+        svector<double>{0.95},
+        svector<Shell::Contraction>{{2, true, svector<double>{1.0}}},
+        std::array<double, 3>{{1.4, -0.3, 0.2}});
+    shells.emplace_back(
+        svector<double>{0.85},
+        svector<Shell::Contraction>{{3, true, svector<double>{1.0}}},
+        std::array<double, 3>{{1.4, -0.3, 0.2}});
+    // Distant shell at R = 35 bohr for d1/d2 DF cutoff skipping check
+    shells.emplace_back(
+        svector<double>{1.5},
+        svector<Shell::Contraction>{{1, false, svector<double>{1.0}}},
+        std::array<double, 3>{{35.0, 0.0, 0.0}});
+
+    std::vector<Shell> aux_shells;
+    std::vector<int> aux_s2a{0, 1, 1, 2};
+    aux_shells.emplace_back(
+        svector<double>{2.5, 0.6},
+        svector<Shell::Contraction>{{0, false, svector<double>{0.5, 0.6}}},
+        std::array<double, 3>{{0.0, 0.0, 0.0}});
+    aux_shells.emplace_back(
+        svector<double>{1.2},
+        svector<Shell::Contraction>{{2, true, svector<double>{1.0}}},
+        std::array<double, 3>{{1.4, -0.3, 0.2}});
+    aux_shells.emplace_back(
+        svector<double>{0.8},
+        svector<Shell::Contraction>{{5, true, svector<double>{1.0}}},
+        std::array<double, 3>{{1.4, -0.3, 0.2}});
+    aux_shells.emplace_back(
+        svector<double>{1.6},
+        svector<Shell::Contraction>{{1, false, svector<double>{1.0}}},
+        std::array<double, 3>{{35.0, 0.0, 0.0}});
+
+    BasisContext ctx(shells, s2a);
+    BasisContext aux_ctx(aux_shells, aux_s2a);
+
+    // 1. Tiered memory separation check (d0 allocates only 1 double per pair)
+    {
+        const std::size_t npair =
+            static_cast<std::size_t>(ctx.nshells()) *
+            static_cast<std::size_t>(ctx.nshells() + 1) / 2;
+        SchwarzBounds b0(ctx, Operator::coulomb, 0);
+        SchwarzBounds b1(ctx, Operator::coulomb, 1);
+        SchwarzBounds b2(ctx, Operator::coulomb, 2);
+
+        expect(b0.memory_bytes() == npair * sizeof(double),
+               "d0 SchwarzBounds allocates strictly 8 bytes per shell pair");
+        expect(b1.memory_bytes() == npair * 8 * sizeof(double),
+               "d1 SchwarzBounds allocates 64 bytes per shell pair");
+        expect(b2.memory_bytes() == npair * 30 * sizeof(double),
+               "d2 SchwarzBounds allocates 240 bytes per shell pair");
+    }
+
+    // 2. Fitting angular momentum limits: l=6 supports aux d1 (not aux d2);
+    //    l=7 keeps aux d0 without throwing even when max_deriv_order == 2.
+    {
+        std::vector<Shell> aux_l6{Shell(
+            svector<double>{0.9},
+            svector<Shell::Contraction>{{6, true, svector<double>{1.0}}},
+            std::array<double, 3>{{0.0, 0.0, 0.0}})};
+        std::vector<Shell> aux_l7{Shell(
+            svector<double>{0.9},
+            svector<Shell::Contraction>{{7, true, svector<double>{1.0}}},
+            std::array<double, 3>{{0.0, 0.0, 0.0}})};
+        BasisContext ctx_l6(aux_l6);
+        BasisContext ctx_l7(aux_l7);
+
+        SchwarzBounds sb6(ctx, ctx_l6, Operator::coulomb, 2);
+        expect(sb6.has_aux() && sb6.has_aux_deriv1() && !sb6.has_aux_deriv2(),
+               "l=6 fitting basis enables aux_deriv1 and disables aux_deriv2");
+        expect(sb6.aux_deriv1_bound(0, 0) > 0.0, "l=6 aux_deriv1_bound > 0");
+
+        SchwarzBounds sb7(ctx, ctx_l7, Operator::coulomb, 2);
+        expect(sb7.has_aux() && !sb7.has_aux_deriv1() && !sb7.has_aux_deriv2(),
+               "l=7 fitting basis preserves aux d0 without throwing");
+    }
+
+    // 3. Exactness and zero-false-omission audit for 3c (xs_xx & xx_xs) and 2c (xs_xs) d1 & d2
+    SchwarzBounds bounds(ctx, aux_ctx, Operator::coulomb, 2);
+    expect(bounds.has_aux_deriv1() && bounds.has_aux_deriv2(),
+           "aux d1 and d2 bounds available for l <= 5");
+
+    Evaluator ev3_xs_d1(aux_ctx, ctx, Operator::coulomb, 1, 0.0, Engine::empty_pod{}, BraKet::xs_xx);
+    Evaluator ev3_xx_d1(ctx, aux_ctx, Operator::coulomb, 1, 0.0, Engine::empty_pod{}, BraKet::xx_xs);
+    Evaluator ev3_xs_d2(aux_ctx, ctx, Operator::coulomb, 2, 0.0, Engine::empty_pod{}, BraKet::xs_xx);
+    Evaluator ev3_xx_d2(ctx, aux_ctx, Operator::coulomb, 2, 0.0, Engine::empty_pod{}, BraKet::xx_xs);
+    Evaluator ev2_d1(aux_ctx, aux_ctx, Operator::coulomb, 1, 0.0, Engine::empty_pod{}, BraKet::xs_xs);
+    Evaluator ev2_d2(aux_ctx, aux_ctx, Operator::coulomb, 2, 0.0, Engine::empty_pod{}, BraKet::xs_xs);
+
+    Workspace ws;
+    std::vector<double> buf3_d1(ev3_xs_d1.max_buffer_size());
+    std::vector<double> buf3_d2(ev3_xs_d2.max_buffer_size());
+    std::vector<double> buf2_d1(ev2_d1.max_buffer_size());
+    std::vector<double> buf2_d2(ev2_d2.max_buffer_size());
+
+    auto tri_idx = [](int ncoord, int p, int q) -> std::size_t {
+        if (p > q) std::swap(p, q);
+        std::size_t off = 0;
+        for (int r = 0; r < p; ++r) off += static_cast<std::size_t>(ncoord - r);
+        return off + static_cast<std::size_t>(q - p);
+    };
+
+    const int nsh = ctx.nshells();
+    const int naux = aux_ctx.nshells();
+
+    // Check 2c self-diagonal match for aux_deriv1_bound and all 2c d1/d2 bounds
+    for (int p = 0; p < naux; ++p) {
+        const std::size_t np = aux_ctx.shell_size(p);
+        const std::size_t npp = np * np;
+        expect(ev2_d2.compute2c(p, p, buf2_d2.data(), ws), "self 2c d2");
+        for (int u = 0; u < 3; ++u) {
+            const double* blk_pq = buf2_d2.data() + tri_idx(6, u, 3 + u) * npp;
+            double exact_dp = 0.0;
+            for (std::size_t idx = 0; idx < np; ++idx) {
+                exact_dp = std::max(exact_dp, std::abs(blk_pq[idx * np + idx]));
+            }
+            stats.check(bounds.aux_deriv1_bound(p, u), exact_dp, 1e-13, 1e-11,
+                        "exact aux D_{P,u} diagonal");
+        }
+
+        for (int q = 0; q <= p; ++q) {
+            const std::size_t npq = ev2_d1.shellset_size(p, q);
+            expect(ev2_d1.compute2c(p, q, buf2_d1.data(), ws), "2c d1");
+            double max_all_d1 = 0.0;
+            for (int slot = 0; slot < 2; ++slot) {
+                for (int u = 0; u < 3; ++u) {
+                    const double* blk =
+                        buf2_d1.data() + static_cast<std::size_t>(3 * slot + u) * npq;
+                    double m = 0.0;
+                    for (std::size_t idx = 0; idx < npq; ++idx) {
+                        m = std::max(m, std::abs(blk[idx]));
+                    }
+                    max_all_d1 = std::max(max_all_d1, m);
+                    const double b = bounds.aux_pair_deriv1_slot_bound(p, q, slot, u);
+                    expect(m <= b * (1.0 + 1e-12) + 1e-14, "2c d1 slot bound holds");
+                }
+            }
+            expect(max_all_d1 <= bounds.max_aux_pair_bound_d1(p, q) * (1.0 + 1e-12) + 1e-14,
+                   "2c d1 max bound holds");
+
+            expect(ev2_d2.compute2c(p, q, buf2_d2.data(), ws), "2c d2");
+            double max_all_d2 = 0.0;
+            for (int c1 = 0; c1 < 6; ++c1) {
+                for (int c2 = c1; c2 < 6; ++c2) {
+                    const double* blk = buf2_d2.data() + tri_idx(6, c1, c2) * npq;
+                    double m = 0.0;
+                    for (std::size_t idx = 0; idx < npq; ++idx) {
+                        m = std::max(m, std::abs(blk[idx]));
+                    }
+                    max_all_d2 = std::max(max_all_d2, m);
+                    const double b = bounds.aux_pair_deriv2_block_bound(p, q, c1, c2);
+                    expect(m <= b * (1.0 + 1e-12) + 1e-14, "2c d2 block bound holds");
+                }
+            }
+            expect(max_all_d2 <= bounds.max_aux_pair_bound_d2(p, q) * (1.0 + 1e-12) + 1e-14,
+                   "2c d2 max bound holds");
+        }
+    }
+
+    // Check all 3c triplets (P | i j) for d1 (9 sets) and d2 (45 sets)
+    for (int p = 0; p < naux; ++p) {
+        for (int i = 0; i < nsh; ++i) {
+            for (int j = 0; j <= i; ++j) {
+                const std::size_t nt = ev3_xs_d1.shellset_size(p, i, j);
+                expect(ev3_xs_d1.compute3c(p, i, j, buf3_d1.data(), ws), "3c xs_xx d1");
+                double max_t1 = 0.0;
+                for (int slot = 0; slot < 3; ++slot) {
+                    for (int u = 0; u < 3; ++u) {
+                        const double* blk =
+                            buf3_d1.data() + static_cast<std::size_t>(3 * slot + u) * nt;
+                        double m = 0.0;
+                        for (std::size_t idx = 0; idx < nt; ++idx) {
+                            m = std::max(m, std::abs(blk[idx]));
+                        }
+                        max_t1 = std::max(max_t1, m);
+                        const double b = bounds.triplet_deriv1_slot_bound(p, i, j, slot, u);
+                        expect(m <= b * (1.0 + 1e-12) + 1e-14, "3c d1 slot bound holds");
+                    }
+                }
+                expect(max_t1 <= bounds.max_triplet_bound_d1(p, i, j) * (1.0 + 1e-12) + 1e-14,
+                       "3c d1 max bound holds");
+
+                expect(ev3_xs_d2.compute3c(p, i, j, buf3_d2.data(), ws), "3c xs_xx d2");
+                double max_t2 = 0.0;
+                for (int c1 = 0; c1 < 9; ++c1) {
+                    for (int c2 = c1; c2 < 9; ++c2) {
+                        const double* blk = buf3_d2.data() + tri_idx(9, c1, c2) * nt;
+                        double m = 0.0;
+                        for (std::size_t idx = 0; idx < nt; ++idx) {
+                            m = std::max(m, std::abs(blk[idx]));
+                        }
+                        max_t2 = std::max(max_t2, m);
+                        const double b = bounds.triplet_deriv2_block_bound(p, i, j, c1, c2);
+                        expect(m <= b * (1.0 + 1e-12) + 1e-14, "3c d2 block bound holds");
+                    }
+                }
+                expect(max_t2 <= bounds.max_triplet_bound_d2(p, i, j) * (1.0 + 1e-12) + 1e-14,
+                       "3c d2 max bound holds");
+            }
+        }
+    }
+
+    // Verify Evaluator::compute3c & compute2c Schwarz cutoff skipping on d1 and d2
+    ev3_xs_d1.set_schwarz_bounds(&bounds);
+    ev3_xx_d1.set_schwarz_bounds(&bounds);
+    ev3_xs_d2.set_schwarz_bounds(&bounds);
+    ev3_xx_d2.set_schwarz_bounds(&bounds);
+    ev2_d1.set_schwarz_bounds(&bounds);
+    ev2_d2.set_schwarz_bounds(&bounds);
+
+    // Distant orbital pair (0, 4) (35 bohr apart) has tiny overlap -> screened out!
+    expect(!ev3_xs_d1.compute3c(0, 0, 4, buf3_d1.data(), ws, 1.0e-6),
+           "Evaluator xs_xx d1 skips distant ket pair via SchwarzBounds");
+    expect(!ev3_xx_d1.compute3c(0, 4, 0, buf3_d1.data(), ws, 1.0e-6),
+           "Evaluator xx_xs d1 skips distant bra pair via SchwarzBounds");
+    expect(!ev3_xs_d2.compute3c(0, 0, 4, buf3_d2.data(), ws, 1.0e-6),
+           "Evaluator xs_xx d2 skips distant ket pair via SchwarzBounds");
+    expect(!ev3_xx_d2.compute3c(0, 4, 0, buf3_d2.data(), ws, 1.0e-6),
+           "Evaluator xx_xs d2 skips distant bra pair via SchwarzBounds");
+
+    // 2c DF Cauchy-Schwarz bound sqrt(D_P)*sqrt(E_Q) depends on single-centre norms:
+    // verify exact cutoff bracketing just above and below max_aux_pair_bound_d1 / d2.
+    const double b2c_d1 = bounds.max_aux_pair_bound_d1(0, 3);
+    const double b2c_d2 = bounds.max_aux_pair_bound_d2(0, 3);
+    expect(!ev2_d1.compute2c(0, 3, buf2_d1.data(), ws, b2c_d1 * 1.01),
+           "Evaluator 2c d1 skips when cutoff > max_aux_pair_bound_d1");
+    expect(ev2_d1.compute2c(0, 3, buf2_d1.data(), ws, b2c_d1 * 0.99),
+           "Evaluator 2c d1 keeps when cutoff < max_aux_pair_bound_d1");
+    expect(!ev2_d2.compute2c(0, 3, buf2_d2.data(), ws, b2c_d2 * 1.01),
+           "Evaluator 2c d2 skips when cutoff > max_aux_pair_bound_d2");
+    expect(ev2_d2.compute2c(0, 3, buf2_d2.data(), ws, b2c_d2 * 0.99),
+           "Evaluator 2c d2 keeps when cutoff < max_aux_pair_bound_d2");
+}
+
 }  // namespace
 
 int main()
 {
     libaoint::initialize();
 
-    libaoint_test::Stats s_self, s_ops, s_diff, s_audit, s_d2;
+    libaoint_test::Stats s_self, s_ops, s_diff, s_audit, s_d2, s_df_mem;
     test_exact_self_integral_bounds(s_self);
     test_operators_and_df_bounds(s_ops);
     test_diffuse_audit_case(s_diff);
     test_zero_false_omissions_and_scf_gradient(s_audit);
     test_deriv2_bounds_and_screener(s_d2);
+    test_memory_and_df_derivative_bounds(s_df_mem);
 
     s_self.report("Phase 2: exact E / D^a / D^b & l=5 bounds");
     s_ops.report("Phase 2: PSD operators & 4c/3c/2c DF bounds");
     s_diff.report("Phase 2: diffuse s audit");
     s_audit.report("Phase 2: zero-omission audit & 2e RHF gradient");
     s_d2.report("Phase 2+: exact d2 H bounds, 78-block guarantee & Deriv2Screener");
+    s_df_mem.report("Phase 2+: tiered memory & 3c/2c DF d1/d2 Schwarz bounds");
 
     libaoint::finalize();
 
     const long long total_fail =
         static_cast<long long>(g_failures) +
-        s_self.failed + s_ops.failed + s_diff.failed + s_audit.failed + s_d2.failed;
+        s_self.failed + s_ops.failed + s_diff.failed + s_audit.failed + s_d2.failed +
+        s_df_mem.failed;
     return (total_fail == 0) ? 0 : 1;
 }

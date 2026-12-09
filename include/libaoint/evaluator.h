@@ -342,7 +342,7 @@ public:
         double cutoff = -1.0) const;
 
     // -----------------------------------------------------------------------
-    // Whole-matrix batch evaluation helpers (1-body and 2-centre DF, deriv 0)
+    // Whole-matrix and shell-slice block evaluation helpers
     // -----------------------------------------------------------------------
 
     /// Fills the full `nbf_bra x nbf_ket` matrix for a 0th-derivative 1-body
@@ -353,6 +353,47 @@ public:
     /// `bra_basis` and `ket_basis` are the same context and the operator is
     /// symmetric.
     void compute_matrix(double* out, Workspace& ws) const;
+
+    /// Fills the basis-function sub-block corresponding to half-open shell ranges
+    /// `[bra_sh_begin, bra_sh_end)` and `[ket_sh_begin, ket_sh_end)` for a
+    /// 0th-derivative 1-body (`BraKet::x_x`) or 2-centre DF (`BraKet::xs_xs`)
+    /// operator.  Writes `nshellsets()` contiguous row-major submatrices of shape
+    /// `nbf_sub_bra x nbf_sub_ket` (`nbf_sub_bra = bra_basis().shell_range_nbf(...)`,
+    /// `nbf_sub_ket = ket_basis().shell_range_nbf(...)`) into `out`:
+    ///   `out[(m * nbf_sub_bra + r) * nbf_sub_ket + c]`.
+    /// Screened-out 2-centre blocks (`cutoff < 0` uses `precision()`, `cutoff == 0`
+    /// disables skipping) are filled with zeros.  Exploits Hermitian symmetry on
+    /// overlapping shell ranges when `bra_basis` and `ket_basis` share the same
+    /// context and the operator is symmetric.
+    void compute_matrix_block(
+        int bra_sh_begin, int bra_sh_end,
+        int ket_sh_begin, int ket_sh_end,
+        double* out,
+        Workspace& ws,
+        double cutoff = -1.0) const;
+
+    /// Fills the contiguous 3-centre sub-tensor for half-open shell ranges
+    /// `[s1_begin, s1_end) x [s2_begin, s2_end) x [s3_begin, s3_end)` on a
+    /// 3-centre 2-body `Evaluator` (`BraKet::xs_xx` or `BraKet::xx_xs`,
+    /// `deriv_order()` in `0..2`).
+    ///
+    /// Let `(n1, n2, n3)` be `shell_range_nbf` of the three shell slices
+    /// (`s1` in `bra_basis`, `s2, s3` in `ket_basis` for `BraKet::xs_xx`;
+    ///  `s1, s2` in `bra_basis`, `s3` in `ket_basis` for `BraKet::xx_xs`).
+    /// Writes `nshellsets()` contiguous row-major 3D blocks of shape
+    /// `n1 x n2 x n3` into `out`:
+    ///   `out[((set * n1 + b1) * n2 + b2) * n3 + b3]`.
+    /// Screened-out triplets (`cutoff < 0` uses `precision()`, `cutoff == 0`
+    /// disables skipping) are filled with zeros.  At `deriv_order() == 0`,
+    /// exploits ket-pair (`xs_xx`) or bra-pair (`xx_xs`) permutation symmetry
+    /// automatically on overlapping shell ranges.
+    void compute3c_block(
+        int s1_begin, int s1_end,
+        int s2_begin, int s2_end,
+        int s3_begin, int s3_end,
+        double* out,
+        Workspace& ws,
+        double cutoff = -1.0) const;
 
 private:
     struct Impl;

@@ -42,6 +42,65 @@ double compute_original_pair_estimate_ab2(const Shell& s1, const Shell& s2, doub
     return best;
 }
 
+// Compute the libint2 ScreeningMethod::Conservative max primitive-pair estimate
+// without allocating a `ShellPair` / `std::vector<PrimPairData>`.
+double compute_conservative_pair_estimate_ab2(const Shell& s1, const Shell& s2, double AB2) noexcept
+{
+    constexpr double kPrefactor = 5.9149671727956128778234784350536;  // sqrt(2) pi^(5/4)
+    const std::size_t n1 = s1.alpha.size();
+    const std::size_t n2 = s2.alpha.size();
+    if (n1 == 0 || n2 == 0) return std::numeric_limits<double>::lowest();
+
+    int l1 = 0, l2 = 0;
+    for (const auto& c : s1.contr) l1 = std::max(l1, c.l);
+    for (const auto& c : s2.contr) l2 = std::max(l2, c.l);
+    double factorials = 1.0;
+    for (int k = 2; k <= l1; ++k) factorials *= static_cast<double>(k);
+    for (int k = 2; k <= l2; ++k) factorials *= static_cast<double>(k);
+
+    const double ln_npair = std::log(static_cast<double>(n1 * n2));
+    const std::size_t nln1 = s1.max_ln_coeff.size();
+    const std::size_t nln2 = s2.max_ln_coeff.size();
+    double best = std::numeric_limits<double>::lowest();
+
+    for (std::size_t p1 = 0; p1 < n1; ++p1) {
+        const double a1 = s1.alpha[p1];
+        const double c1 = p1 < nln1 ? s1.max_ln_coeff[p1] : 0.0;
+        for (std::size_t p2 = 0; p2 < n2; ++p2) {
+            const double a2 = s2.alpha[p2];
+            const double gamma = a1 + a2;
+            if (!(gamma > 0.0)) continue;
+            const double oogamma = 1.0 / gamma;
+            const double minus_rho_ab2 = -a1 * a2 * oogamma * AB2;
+            const double c2 = p2 < nln2 ? s2.max_ln_coeff[p2] : 0.0;
+
+            double max_pa = 0.0, max_pb = 0.0;
+            if (AB2 != 0.0) {
+                for (int k = 0; k < 3; ++k) {
+                    const double pk =
+                        (a1 * s1.O[static_cast<std::size_t>(k)] +
+                         a2 * s2.O[static_cast<std::size_t>(k)]) *
+                        oogamma;
+                    max_pa = std::max(max_pa, std::abs(pk - s1.O[static_cast<std::size_t>(k)]));
+                    max_pb = std::max(max_pb, std::abs(pk - s2.O[static_cast<std::size_t>(k)]));
+                }
+            }
+            const double nonsph = std::max(
+                std::pow(max_pa, l1) * std::pow(max_pb, l2),
+                factorials * std::pow(oogamma, l1 + l2));
+            const double ln_scr =
+                minus_rho_ab2 + c1 + c2 +
+                std::log(kPrefactor * oogamma) +
+                std::log(std::max(nonsph, 1.0)) +
+                ln_npair;
+            if (!std::isnan(ln_scr)) {
+                best = std::max(best, ln_scr);
+            }
+        }
+    }
+    return best;
+}
+
 double sq_dist(const std::array<double, 3>& a, const std::array<double, 3>& b) noexcept
 {
     const double dx = a[0] - b[0];
@@ -298,27 +357,29 @@ private:
 
 struct UidPairScrCache {
     struct Slot {
-        std::uint64_t pair_uid = 0;
+        std::uint64_t uid1 = 0;
+        std::uint64_t uid2 = 0;
         double best = 0.0;
     };
     static constexpr std::size_t kSlots = 16384;
     std::array<Slot, kSlots> slots_{};
 
-    bool lookup(std::uint64_t puid, double& out) const noexcept
+    static std::size_t slot_index(std::uint64_t u1, std::uint64_t u2) noexcept
     {
-        const std::size_t idx =
-            static_cast<std::size_t>((puid * 11400714819323198485ULL) >> 50);
-        const Slot& sl = slots_[idx];
-        if (sl.pair_uid != puid) return false;
+        return static_cast<std::size_t>(engine::hash_mix(u1, u2) >> 50);
+    }
+
+    bool lookup(std::uint64_t u1, std::uint64_t u2, double& out) const noexcept
+    {
+        const Slot& sl = slots_[slot_index(u1, u2)];
+        if (sl.uid1 != u1 || sl.uid2 != u2) return false;
         out = sl.best;
         return true;
     }
 
-    void insert(std::uint64_t puid, double best) noexcept
+    void insert(std::uint64_t u1, std::uint64_t u2, double best) noexcept
     {
-        const std::size_t idx =
-            static_cast<std::size_t>((puid * 11400714819323198485ULL) >> 50);
-        slots_[idx] = {puid, best};
+        slots_[slot_index(u1, u2)] = {u1, u2, best};
     }
 
     void clear() noexcept { slots_.fill(Slot{}); }
@@ -343,7 +404,6 @@ struct EngineThreadCache::Impl {
     ShellUidRegistry uid_reg;
     UidPairScrCache uid_scr_cache;
     OriginalPairScrCache scr_cache;
-    ShellPair conservative_pair;
     std::deque<CachedEngineShellSet> cached_shells;
     std::array<engine::md_eri::Shell, 4> unit_shells;
 
@@ -504,16 +564,29 @@ const engine::md_eri::Shell& EngineThreadCache::get_unit_shell(
 }
 
 double EngineThreadCache::estimate_pair_screening(
-    const Shell& s1, const Shell& s2,
+    const Shell& s1_in, const Shell& s2_in,
     bool is_unit_1, bool is_unit_2,
     ScreeningMethod method,
-    std::uint32_t uid1, std::uint32_t uid2)
+    std::uint64_t uid1, std::uint64_t uid2)
 {
+    static constexpr std::uint64_t kUnitShellScrUid = (1ULL << 62);
+    static constexpr std::uint64_t kConservativeUidBit = (1ULL << 63);
+
+    const Shell& s1 = is_unit_1 ? Shell::unit() : s1_in;
+    const Shell& s2 = is_unit_2 ? Shell::unit() : s2_in;
+
     double best = std::numeric_limits<double>::lowest();
     if (method != ScreeningMethod::Original) {
-        impl_->conservative_pair.init(
-            s1, s2, std::numeric_limits<double>::lowest(), ScreeningMethod::Conservative);
-        return largest_pair_estimate(impl_->conservative_pair);
+        const std::uint64_t cu1 = is_unit_1 ? kUnitShellScrUid : uid1;
+        const std::uint64_t cu2 = is_unit_2 ? kUnitShellScrUid : uid2;
+        if (cu1 != 0 && cu2 != 0) {
+            const std::uint64_t ku1 = cu1 | kConservativeUidBit;
+            if (impl_->uid_scr_cache.lookup(ku1, cu2, best)) return best;
+            best = compute_conservative_pair_estimate_ab2(s1, s2, sq_dist(s1.O, s2.O));
+            impl_->uid_scr_cache.insert(ku1, cu2, best);
+            return best;
+        }
+        return compute_conservative_pair_estimate_ab2(s1, s2, sq_dist(s1.O, s2.O));
     }
     const std::size_t n1 = s1.alpha.size();
     const std::size_t n2 = s2.alpha.size();
@@ -559,10 +632,9 @@ double EngineThreadCache::estimate_pair_screening(
 
     const bool cacheable = (n1 * n2 >= 4);
     if (cacheable && !is_unit_1 && !is_unit_2 && uid1 != 0 && uid2 != 0) {
-        const std::uint64_t puid = (static_cast<std::uint64_t>(uid1) << 32) | uid2;
-        if (impl_->uid_scr_cache.lookup(puid, best)) return best;
+        if (impl_->uid_scr_cache.lookup(uid1, uid2, best)) return best;
         best = compute_original_pair_estimate_ab2(s1, s2, AB2);
-        impl_->uid_scr_cache.insert(puid, best);
+        impl_->uid_scr_cache.insert(uid1, uid2, best);
         return best;
     }
 
