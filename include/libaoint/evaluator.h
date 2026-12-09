@@ -158,7 +158,7 @@ public:
               const Params& params = Params{},
               BraKet braket = BraKet::invalid)
         : Evaluator(bra_basis, ket_basis, oper, deriv_order, precision, braket,
-                    std::is_empty_v<std::decay_t<Params>> ? any{} : normalize_params(params))
+                    make_param_slot(params), std::is_empty_v<std::decay_t<Params>>)
     {
     }
 
@@ -175,7 +175,7 @@ public:
     template <typename Params>
     Evaluator& set_params(const Params& params)
     {
-        store_any_params(normalize_params(params));
+        set_param_slot(make_param_slot(params));
         return *this;
     }
 
@@ -405,51 +405,18 @@ private:
               int deriv_order,
               double precision,
               BraKet braket,
-              const any& init_params);
+              detail::OperatorParamSlot init_params,
+              bool apply_defaults);
 
     template <typename Params>
-    static any normalize_params(const Params& params)
+    static detail::OperatorParamSlot make_param_slot(const Params& params)
     {
-        using P = std::decay_t<Params>;
-        if constexpr (std::is_same_v<P, any>) {
-            return params;
-        } else if constexpr (std::is_arithmetic_v<P>) {
-            return any(static_cast<scalar_type>(params));
-        } else if constexpr (std::is_convertible_v<const P&, point_charges_type>) {
-            return any(point_charges_type(params));
-        } else if constexpr (std::is_convertible_v<const P&, gaussian_charges_type>) {
-            return any(gaussian_charges_type(params));
-        } else if constexpr (std::is_convertible_v<const P&, ContractedGaussianGeminal>) {
-            return any(ContractedGaussianGeminal(params));
-        } else if constexpr (std::is_convertible_v<const P&, std::array<scalar_type, 3>>) {
-            return any(std::array<scalar_type, 3>(params));
-        } else if constexpr (std::is_convertible_v<
-                                 const P&, std::tuple<scalar_type, point_charges_type>>) {
-            return any(std::tuple<scalar_type, point_charges_type>(params));
-        } else if constexpr (std::is_convertible_v<
-                                 const P&, std::tuple<scalar_type, gaussian_charges_type>>) {
-            return any(std::tuple<scalar_type, gaussian_charges_type>(params));
-        } else if constexpr (std::is_convertible_v<
-                                 const P&,
-                                 std::tuple<std::array<scalar_type, 3>, point_charges_type>>) {
-            return any(std::tuple<std::array<scalar_type, 3>, point_charges_type>(params));
-        } else if constexpr (std::is_convertible_v<
-                                 const P&,
-                                 std::tuple<std::array<scalar_type, 3>, gaussian_charges_type>>) {
-            return any(std::tuple<std::array<scalar_type, 3>, gaussian_charges_type>(params));
-        } else {
-            return any(params);
-        }
+        detail::OperatorParamSlot slot;
+        slot.store(params);
+        return slot;
     }
 
-    void init_bases(const BasisContext& bra_basis,
-                    const BasisContext& ket_basis,
-                    Operator oper,
-                    int deriv_order,
-                    double precision,
-                    BraKet braket);
-    void store_any_params(const any& params, bool from_ctor = false);
-    void finalize_setup(bool apply_defaults);
+    void set_param_slot(detail::OperatorParamSlot slot);
 };
 
 }  // namespace libaoint

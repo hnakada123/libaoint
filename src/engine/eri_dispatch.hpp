@@ -69,4 +69,13 @@ int choose_derivative_dropped_center(
     int deriv_order,
     unsigned center_mask) noexcept;
 
+// Choose which atom group `g` in `[0, group_count)` (whose member slots are
+// encoded in `center_mask_of_group[g]`) to omit via translational invariance.
+int choose_derivative_dropped_atom_group(
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    int deriv_order,
+    int group_count,
+    const std::array<std::uint8_t, 4>& center_mask_of_group) noexcept;
+
 }  // namespace libaoint::engine

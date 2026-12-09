@@ -16,10 +16,12 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
 |---|---|
 | `engine_types.hpp` | エンジン共有の軽量リーフ型（`kEngineMaxL`, `kGeneralMaxL`, `ShellAxisMode`, `QuartetConfig`, 次元・ストライド補助関数） |
 | `math_tables.hpp` | 共通の `constexpr` 組合せ・定数・ハッシュ・回転判定・固調和行列宣言（`kPi`, `kTwoPi52`, `ncart`, `tri_index`, `odd_double_factorial(_d)`, `standard_to_gaussian_row`, `double_bits`, `hash_mix`, `rotation_is_identity`, `cartesian_component_corrections`, `cart2pure_standard`） |
-| `simd.hpp` | 統一 4 レーン SIMD 型 `Vec4d`（x86 AVX/FMA・ARM64 NEON・スカラー自動フォールバック）、`hsum` / `hsum4` / 水平加算ヘルパ |
-| `boys_eval.hpp` | スカラー・中間域厳密漸化式（40 ≤ T < 72）・4 レーン SIMD Boys 関数評価 |
+| `simd.hpp` | 統一 4 レーン SIMD 型 `Vec4d`（x86 AVX/FMA・ARM64 NEON・スカラー自動フォールバック）、`hsum` / `hsum4` / 水平加算ヘルパ、IEEE 倍精度 Chebyshev `fast_exp_scalar` / `vec4_exp` |
+| `simd512.hpp` | 8 レーン SIMD 型 `Vec8d`（AVX-512F / `2 x Vec4d` フォールバック）、`vec8_exp`、`boys_func_vec8` / `boys_func_exact_vec8`、スカラー/`Vec4d`/`Vec8d` 共通算術オーバロード |
+| `boys_eval.hpp`, `boys_exact_simd.hpp` | スカラー・中間域厳密漸化式（40 ≤ T < 72）・4 レーン SIMD Boys 関数評価（`boys_func_vec4` / `boys_func_exact_vec4`）および RSH 減衰 Coulomb シード構築 `eval_rsh_boys_scaled_vec4` |
+| `engine_scratch.{hpp,cpp}` | 全エンジン層スクラッチバッファ・原始関数対キャッシュを統合管理する `EngineScratch` と `Workspace` 束縛スコープ `ScratchScope`（`Workspace` 破棄および `finalize()` による完全解放対応） |
 | `two_body_core.{hpp,cpp}`, `generated/fast_yukawa_tables.inc` | 一般二体核型 `TwoBodyKernel` とコア積分 G_n(ρ, T)（Boys、erf、Gaussian ジェミナル、δ、r₁₂、湯川、Slater）。単一スカラー・4 レーン `Vec4d` 実装、射影 BVP（T ≤ 30）＋ Thomas 三重対角 BVP（大 T／高次） |
-| `hermite.hpp` | 3D Hermite クーロン積分 R_tuv の共通漸化式（`md_general`・`df_2center` 共有） |
+| `hermite.hpp` | 3D 四面体 Hermite 漸化式テーブル・スカラー/SIMD 共通 `R_tuv` 評価・原始関数対 E 展開・3 段 ket sum-factorization（`md_1e`・`df_2center`・`md_general` 共有） |
 | `md_eri.hpp`, `md_eri_helpers.cpp` | シェルの型（`is_unit_shell`・事前ハッシュ UID メタデータを含む）、Cartesian 成分表、成分規格化係数 `cartesian_component_corrections`、実球面調和変換行列 `cart2pure_standard` |
 | `md_eri_simd.hpp` | 生成カーネルの共通型・`PhRotation::core` 経由の明示的コア積分パラメータ・TN-UV 用スレッド局所スクラッチ・単一／共面／ペア自動生成ディスパッチ `.inc` の取り込み |
 | `ph_frame.hpp` | Pople–Hehre（PH）座標系回転（縮退方位角整列を含む）、共面判定、正準順序化、テンソル並べ替え |
@@ -84,11 +86,7 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
 * **Boys 関数**は二電子積分と同じ補間表を使う。表の外（T ≥ 40）で使う漸近式は e^{−T} に比例する項を
   落としており、一電子積分で必要な次数（m ≤ 12）ではこの項が T ≈ 66 まで倍精度に効く
   （T = 40、m = 12 で相対 10⁻⁷）ので、40 ≤ T < 72 では e^{−T} を含む上向き漸化式を使う。
-* **ドライバ・微分**（`one_electron.cpp`）：重なり・運動エネルギー・多極子（Cartesian／球面）について
-  二電子積分と同じ shift-and-fold を行い、球面多極子射影（Perez–Jordá–Yang）および出力 `ShellAxisMode`・
-  `prescale` 変換まで完結させる。
-  * 重なり・運動エネルギー：並進不変性（∂/∂B = −∂/∂A）により、l の小さい方の中心だけを微分する
-    （一次で 2 回、二次で 3 回のカーネル呼び出し）。
+* **ドライバ・微分**（`one_electron.cpp`）：重なり・運動エネルギーの一次・二次微分は `md_1e.cpp` の直接 1 パス微分（並進不変性により l の小さい方の中心のみ微分）を呼び出し、多極子（Cartesian／球面）および opVop については `derivative_shift.hpp` の疎シフト表を用いた shift-and-fold を行い、球面多極子射影（Perez–Jordá–Yang）および出力 `ShellAxisMode`・`prescale` 変換まで完結させる。
   * 点電荷の引力：1 パス Hermite 微分により、シェル中心と全点電荷の微分をまとめて計算する。
     異なる 2 つの電荷についての二次微分は恒等的に 0 なので保持せず、API 層で共有ゼロブロックに割り当てる。
 * 出力のシェルセットの並び（`one_electron.hpp`）は、一次微分までは libint2 と同じ

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "pair_cache.hpp"
+#include "engine_scratch.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -138,8 +139,7 @@ void append_rys_primitive_pair_pool(
 
 PrimitivePairCache<PrimPairD>& phmd_pool_cache()
 {
-    static thread_local PrimitivePairCache<PrimPairD> cache;
-    return cache;
+    return engine_scratch_slot<ScratchSlot::PhmdPairCache, PrimitivePairCache<PrimPairD>>();
 }
 
 std::span<const PrimPairD> phmd_pool_cached(
@@ -155,8 +155,7 @@ std::span<const PrimPairD> phmd_pool_cached(
 
 PrimitivePairCache<RysPairWork>& rys_pool_cache()
 {
-    static thread_local PrimitivePairCache<RysPairWork> cache;
-    return cache;
+    return engine_scratch_slot<ScratchSlot::RysPairCache, PrimitivePairCache<RysPairWork>>();
 }
 
 std::span<const RysPairWork> rys_pool(
@@ -171,8 +170,13 @@ std::span<const RysPairWork> rys_pool(
 
 void clear_thread_pair_caches() noexcept
 {
-    phmd_pool_cache().clear();
-    rys_pool_cache().clear();
+    auto& scr = active_engine_scratch();
+    if (auto* p = scr.try_get<ScratchSlot::PhmdPairCache, PrimitivePairCache<PrimPairD>>()) {
+        p->clear();
+    }
+    if (auto* p = scr.try_get<ScratchSlot::RysPairCache, PrimitivePairCache<RysPairWork>>()) {
+        p->clear();
+    }
 }
 
 }  // namespace libaoint::engine

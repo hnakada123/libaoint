@@ -8,6 +8,7 @@
 #include "rys_direct_internal.hpp"
 
 #include "axis_transform.hpp"
+#include "engine_scratch.hpp"
 #include "math_tables.hpp"
 #include "ph_frame.hpp"
 #include "rys_quad.hpp"
@@ -31,8 +32,7 @@ namespace detail {
 
 DirectRysScratch& direct_rys_scratch()
 {
-    static thread_local DirectRysScratch s;
-    return s;
+    return engine_scratch_slot<ScratchSlot::DirectRys, DirectRysScratch>();
 }
 
 }  // namespace detail
@@ -798,6 +798,63 @@ void accumulate_direct_compact_hybrid(
         const Simd v_bp_m2y(bp.minus_second[1]);
         const Simd v_bp_m2z(bp.minus_second[2]);
 
+        auto build_and_accumulate_batches = [&](
+            int nbatches,
+            const Simd& v_ex41h,
+            const Simd& v_k_half_inv,
+            const Simd& v_b10t,
+            const Simd& v_bp01t,
+            const Simd& v_k_m2x, const Simd& v_k_m2y, const Simd& v_k_m2z,
+            const Simd& v_cx, const Simd& v_cy, const Simd& v_cz,
+            const Simd& v_cpx, const Simd& v_cpy, const Simd& v_cpz,
+            auto&& load_batch_tr_seed) noexcept {
+            for (int b = 0; b < nbatches; ++b) {
+                Simd v_tr, v_seed;
+                load_batch_tr_seed(b, v_tr, v_seed);
+                const Simd v_b00 = v_ex41h * v_tr;
+                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
+                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
+
+                Simd* ax_dst = scr.axis_x.data() + static_cast<std::size_t>(b) * ax_stride;
+                Simd* ay_dst = scr.axis_y.data() + static_cast<std::size_t>(b) * ay_stride;
+                Simd* az_dst = scr.axis_z.data() + static_cast<std::size_t>(b) * az_stride;
+                if constexpr (PhFrame) {
+                    build_direct_rys_axis_simd_ph_x(
+                        la, lb, lc, ld,
+                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                        v_b10, v_b00, v_bp01, CD[0], ax_dst);
+                    build_direct_rys_axis_simd_ph_y_seeded(
+                        la, lb, lc, ld, v_seed,
+                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                        v_b10, v_b00, v_bp01, ay_dst);
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, one,
+                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                        v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
+                } else {
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, one,
+                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                        v_b10, v_b00, v_bp01, CD[0], AB[0], ax_dst);
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, v_seed,
+                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                        v_b10, v_b00, v_bp01, CD[1], AB[1], ay_dst);
+                    build_direct_rys_axis_simd_seeded(
+                        la, lb, lc, ld, one,
+                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                        v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
+                }
+            }
+
+            accumulate_2d_rys_batches<PhFrame>(
+                plan, nbatches,
+                scr.axis_x.data(), ax_stride,
+                scr.axis_y.data(), ay_stride,
+                scr.axis_z.data(), az_stride,
+                rep_acc);
+        };
+
         for (int ikp0 = 0; ikp0 < n_ket_vec; ikp0 += kSimdW) {
             const auto& k0 = ket_pairs[ikp0 + 0];
             const auto& k1 = ket_pairs[ikp0 + 1];
@@ -848,65 +905,21 @@ void accumulate_direct_compact_hybrid(
                 cpz_lane[lane] = kp.zeta * pqz * ex41;
             }
 
-            const Simd v_ex41h = make_simd4(
-                0.5 * ex41_lane[0], 0.5 * ex41_lane[1],
-                0.5 * ex41_lane[2], 0.5 * ex41_lane[3]);
-            const Simd v_b10t = load_simd(b10t_lane);
-            const Simd v_bp01t = load_simd(bp01t_lane);
-            const Simd v_cx = load_simd(cx_lane);
-            const Simd v_cy = load_simd(cy_lane);
-            const Simd v_cz = load_simd(cz_lane);
-            const Simd v_cpx = load_simd(cpx_lane);
-            const Simd v_cpy = load_simd(cpy_lane);
-            const Simd v_cpz = load_simd(cpz_lane);
-
-            for (int b = 0; b < max_ket_batches; ++b) {
-                const Simd v_tr = make_simd4(
-                    t2_lane[0][b], t2_lane[1][b], t2_lane[2][b], t2_lane[3][b]);
-                const Simd v_seed = make_simd4(
-                    prefW_lane[0][b], prefW_lane[1][b], prefW_lane[2][b], prefW_lane[3][b]);
-                const Simd v_b00 = v_ex41h * v_tr;
-                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
-                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
-
-                Simd* ax_dst = scr.axis_x.data() + static_cast<std::size_t>(b) * ax_stride;
-                Simd* ay_dst = scr.axis_y.data() + static_cast<std::size_t>(b) * ay_stride;
-                Simd* az_dst = scr.axis_z.data() + static_cast<std::size_t>(b) * az_stride;
-                if constexpr (PhFrame) {
-                    build_direct_rys_axis_simd_ph_x(
-                        la, lb, lc, ld,
-                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
-                        v_b10, v_b00, v_bp01, CD[0], ax_dst);
-                    build_direct_rys_axis_simd_ph_y_seeded(
-                        la, lb, lc, ld, v_seed,
-                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
-                        v_b10, v_b00, v_bp01, ay_dst);
-                    build_direct_rys_axis_simd_seeded(
-                        la, lb, lc, ld, one,
-                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
-                        v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
-                } else {
-                    build_direct_rys_axis_simd_seeded(
-                        la, lb, lc, ld, one,
-                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
-                        v_b10, v_b00, v_bp01, CD[0], AB[0], ax_dst);
-                    build_direct_rys_axis_simd_seeded(
-                        la, lb, lc, ld, v_seed,
-                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
-                        v_b10, v_b00, v_bp01, CD[1], AB[1], ay_dst);
-                    build_direct_rys_axis_simd_seeded(
-                        la, lb, lc, ld, one,
-                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
-                        v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
-                }
-            }
-
-            accumulate_2d_rys_batches<PhFrame>(
-                plan, max_ket_batches,
-                scr.axis_x.data(), ax_stride,
-                scr.axis_y.data(), ay_stride,
-                scr.axis_z.data(), az_stride,
-                rep_acc);
+            build_and_accumulate_batches(
+                max_ket_batches,
+                make_simd4(0.5 * ex41_lane[0], 0.5 * ex41_lane[1],
+                           0.5 * ex41_lane[2], 0.5 * ex41_lane[3]),
+                v_k_half_inv,
+                load_simd(b10t_lane), load_simd(bp01t_lane),
+                v_k_m2x, v_k_m2y, v_k_m2z,
+                load_simd(cx_lane), load_simd(cy_lane), load_simd(cz_lane),
+                load_simd(cpx_lane), load_simd(cpy_lane), load_simd(cpz_lane),
+                [&](int b, Simd& v_tr, Simd& v_seed) noexcept {
+                    v_tr = make_simd4(
+                        t2_lane[0][b], t2_lane[1][b], t2_lane[2][b], t2_lane[3][b]);
+                    v_seed = make_simd4(
+                        prefW_lane[0][b], prefW_lane[1][b], prefW_lane[2][b], prefW_lane[3][b]);
+                });
         }
 
         for (int ikp = n_ket_vec; ikp < n_ket_pairs; ++ikp) {
@@ -926,65 +939,19 @@ void accumulate_direct_compact_hybrid(
                 has_full, full_scale, has_lr, erf_scale, omega2,
                 all_t2, all_prefW);
 
-            const Simd v_ex41h(0.5 * ex41);
-            const Simd v_k_half_inv(kp.half_inv);
-            const Simd v_b10t(bp.zeta * kp.half_inv * ex41);
-            const Simd v_bp01t(kp.zeta * bp.half_inv * ex41);
-            const Simd v_k_m2x(kp.minus_second[0]);
-            const Simd v_k_m2y(kp.minus_second[1]);
-            const Simd v_k_m2z(kp.minus_second[2]);
-            const Simd v_cx(bp.zeta * pqx * ex41);
-            const Simd v_cy(bp.zeta * pqy * ex41);
-            const Simd v_cz(bp.zeta * pqz * ex41);
-            const Simd v_cpx(kp.zeta * pqx * ex41);
-            const Simd v_cpy(kp.zeta * pqy * ex41);
-            const Simd v_cpz(kp.zeta * pqz * ex41);
-
-            for (int b = 0; b < nbatches; ++b) {
-                const Simd v_tr = load_simd(all_t2 + 4 * b);
-                const Simd v_seed = load_simd(all_prefW + 4 * b);
-                const Simd v_b00 = v_ex41h * v_tr;
-                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
-                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
-
-                Simd* ax_dst = scr.axis_x.data() + static_cast<std::size_t>(b) * ax_stride;
-                Simd* ay_dst = scr.axis_y.data() + static_cast<std::size_t>(b) * ay_stride;
-                Simd* az_dst = scr.axis_z.data() + static_cast<std::size_t>(b) * az_stride;
-                if constexpr (PhFrame) {
-                    build_direct_rys_axis_simd_ph_x(
-                        la, lb, lc, ld,
-                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
-                        v_b10, v_b00, v_bp01, CD[0], ax_dst);
-                    build_direct_rys_axis_simd_ph_y_seeded(
-                        la, lb, lc, ld, v_seed,
-                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
-                        v_b10, v_b00, v_bp01, ay_dst);
-                    build_direct_rys_axis_simd_seeded(
-                        la, lb, lc, ld, one,
-                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
-                        v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
-                } else {
-                    build_direct_rys_axis_simd_seeded(
-                        la, lb, lc, ld, one,
-                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
-                        v_b10, v_b00, v_bp01, CD[0], AB[0], ax_dst);
-                    build_direct_rys_axis_simd_seeded(
-                        la, lb, lc, ld, v_seed,
-                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
-                        v_b10, v_b00, v_bp01, CD[1], AB[1], ay_dst);
-                    build_direct_rys_axis_simd_seeded(
-                        la, lb, lc, ld, one,
-                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
-                        v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
-                }
-            }
-
-            accumulate_2d_rys_batches<PhFrame>(
-                plan, nbatches,
-                scr.axis_x.data(), ax_stride,
-                scr.axis_y.data(), ay_stride,
-                scr.axis_z.data(), az_stride,
-                rep_acc);
+            build_and_accumulate_batches(
+                nbatches,
+                Simd(0.5 * ex41),
+                Simd(kp.half_inv),
+                Simd(bp.zeta * kp.half_inv * ex41),
+                Simd(kp.zeta * bp.half_inv * ex41),
+                Simd(kp.minus_second[0]), Simd(kp.minus_second[1]), Simd(kp.minus_second[2]),
+                Simd(bp.zeta * pqx * ex41), Simd(bp.zeta * pqy * ex41), Simd(bp.zeta * pqz * ex41),
+                Simd(kp.zeta * pqx * ex41), Simd(kp.zeta * pqy * ex41), Simd(kp.zeta * pqz * ex41),
+                [&](int b, Simd& v_tr, Simd& v_seed) noexcept {
+                    v_tr = load_simd(all_t2 + 4 * b);
+                    v_seed = load_simd(all_prefW + 4 * b);
+                });
         }
     }
 }

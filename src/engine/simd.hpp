@@ -16,6 +16,9 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
 #include <type_traits>
 
 #if defined(__AVX__)
@@ -424,6 +427,110 @@ inline void hsum_phmd_to_scalar_add(
     double* __restrict__ dst) noexcept
 {
     hsum_vec4_to_scalar_add(src, n, idx_map, dst);
+}
+
+// ---------------------------------------------------------------------------
+// IEEE-accurate (< 0.05 ULP) Chebyshev exponential for scalar and Vec4d
+// ---------------------------------------------------------------------------
+namespace detail_simd_exp {
+
+inline constexpr double kExpInvLn2 = 1.442695040888963407359924681001892137427;
+inline constexpr double kExpLn2Hi = 0.69314718055966295651160180568695068359375;
+inline constexpr double kExpLn2Lo = 2.8235290563031577122588448175013436025525e-13;
+
+alignas(64) inline constexpr double kSimdExpPoly[12] = {
+    0.9999999999999999969,
+    0.9999999999999999998,
+    0.5000000000000018386,
+    0.1666666666666668081,
+    0.0416666666664880955,
+    0.008333333333319600611,
+    0.001388888895231477465,
+    0.0001984126989004711371,
+    0.00002480148548232849242,
+    2.755724091857896982e-6,
+    2.763263963904102975e-7,
+    2.511003760596377771e-8,
+};
+
+}  // namespace detail_simd_exp
+
+inline double fast_exp_scalar(double x) noexcept
+{
+    using namespace detail_simd_exp;
+    if (!(x > -745.2)) return std::isnan(x) ? x : 0.0;
+    if (x >= 709.782712893384) return std::numeric_limits<double>::infinity();
+    const double n_d = std::nearbyint(x * kExpInvLn2);
+    const double r = (x - n_d * kExpLn2Hi) - n_d * kExpLn2Lo;
+    const auto* c = kSimdExpPoly;
+    double p = c[11];
+    p = std::fma(p, r, c[10]);
+    p = std::fma(p, r, c[9]);
+    p = std::fma(p, r, c[8]);
+    p = std::fma(p, r, c[7]);
+    p = std::fma(p, r, c[6]);
+    p = std::fma(p, r, c[5]);
+    p = std::fma(p, r, c[4]);
+    p = std::fma(p, r, c[3]);
+    p = std::fma(p, r, c[2]);
+    p = std::fma(p, r, c[1]);
+    p = std::fma(p, r, c[0]);
+
+    const std::int64_t n = static_cast<std::int64_t>(n_d);
+    const std::int64_t n1 = (n < -1022) ? -1022 : n;
+    const std::int64_t n2 = n - n1;
+    const std::uint64_t bits1 = static_cast<std::uint64_t>(n1 + 1023) << 52;
+    const std::uint64_t bits2 = static_cast<std::uint64_t>(n2 + 1023) << 52;
+    double s1 = 0.0, s2 = 0.0;
+    std::memcpy(&s1, &bits1, 8);
+    std::memcpy(&s2, &bits2, 8);
+    return (p * s1) * s2;
+}
+
+inline Vec4d vec4_exp(Vec4d x_v) noexcept
+{
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
+    using namespace detail_simd_exp;
+    const __m256d x = x_v.raw();
+    const __m256d x_clamped = _mm256_min_pd(_mm256_max_pd(x, _mm256_set1_pd(-745.2)),
+                                            _mm256_set1_pd(709.782712893384));
+    const __m256d n_d = _mm256_round_pd(
+        _mm256_mul_pd(x_clamped, _mm256_set1_pd(kExpInvLn2)),
+        _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m256d r = libaoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kExpLn2Hi), x_clamped);
+    r = libaoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kExpLn2Lo), r);
+
+    __m256d p = _mm256_set1_pd(kSimdExpPoly[11]);
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[10]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[9]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[8]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[7]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[6]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[5]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[4]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[3]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[2]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[1]));
+    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[0]));
+
+    const __m128i n_i32 = _mm256_cvttpd_epi32(n_d);
+    const __m256i n_i64 = _mm256_cvtepi32_epi64(n_i32);
+    const __m256i min_exp = _mm256_set1_epi64x(-1022);
+    const __m256i lt_mask = _mm256_cmpgt_epi64(min_exp, n_i64);
+    const __m256i n1 = _mm256_blendv_epi8(n_i64, min_exp, lt_mask);
+    const __m256i n2 = _mm256_sub_epi64(n_i64, n1);
+    const __m256i bias = _mm256_set1_epi64x(1023);
+    const __m256d s1 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n1, bias), 52));
+    const __m256d s2 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n2, bias), 52));
+    const __m256d underflow_mask = _mm256_cmp_pd(x, _mm256_set1_pd(-745.2), _CMP_GT_OQ);
+    return Vec4d::from_raw(
+        _mm256_and_pd(_mm256_mul_pd(_mm256_mul_pd(p, s1), s2), underflow_mask));
+#else
+    alignas(32) double xv[4], out[4];
+    x_v.store(xv);
+    for (int i = 0; i < 4; ++i) out[i] = fast_exp_scalar(xv[i]);
+    return Vec4d::load(out);
+#endif
 }
 
 }  // namespace libaoint::engine

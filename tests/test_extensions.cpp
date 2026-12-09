@@ -996,29 +996,37 @@ void test_simd512_and_boys8()
             const double sc = std::max(1e-300, std::abs(ref));
             max_exp_rel = std::max(max_exp_rel, std::abs(e8[i] - ref) / sc);
             max_exp_rel = std::max(
-                max_exp_rel, std::abs(detail_simd512::simd_exp_scalar(x) - ref) / sc);
+                max_exp_rel, std::abs(fast_exp_scalar(x) - ref) / sc);
         }
     }
-    expect(max_exp_rel < 1e-14, "vec8_exp and simd_exp_scalar relative accuracy");
+    expect(max_exp_rel < 1e-14, "vec8_exp and fast_exp_scalar relative accuracy");
 
     double max_boys8_err = 0.0;
+    double max_boys8_exact_rel = 0.0;
     const double T_grid[8] = {0.0, 1e-6, 0.17, 1.85, 7.4, 15.9, 23.8, 29.5};
-    const double T_asym[8] = {45.5, 50.0, 62.3, 78.1, 95.0, 112.4, 140.0, 210.0};
-    const double T_mix[8]  = {0.05, 3.2, 29.9, 35.0, 44.0, 55.0, 80.0, 130.0};
+    const double T_asym[8] = {40.05, 45.5, 50.0, 62.3, 78.1, 95.0, 140.0, 210.0};
+    const double T_mix[8]  = {0.05, 3.2, 29.9, 35.0, 40.1, 55.0, 80.0, 130.0};
     for (const double* T_set : {T_grid, T_asym, T_mix}) {
         Vec8d F8[kBoysMaxM + 1];
+        Vec8d F8_exact[kBoysMaxM + 1];
         boys_func_vec8(Vec8d::loadu(T_set), 12, F8);
+        boys_func_exact_vec8(Vec8d::loadu(T_set), 12, F8_exact);
         double F_ref[8][kBoysMaxM + 1];
         for (int l = 0; l < 8; ++l) boys_func_exact_scalar(T_set[l], 12, F_ref[l]);
         for (int m = 0; m <= 12; ++m) {
-            alignas(64) double got[8];
+            alignas(64) double got[8], got_exact[8];
             F8[m].store(got);
+            F8_exact[m].store(got_exact);
             for (int l = 0; l < 8; ++l) {
                 max_boys8_err = std::max(max_boys8_err, std::abs(got[l] - F_ref[l][m]));
+                max_boys8_exact_rel = std::max(
+                    max_boys8_exact_rel,
+                    std::abs(got_exact[l] - F_ref[l][m]) / std::max(1e-300, std::abs(F_ref[l][m])));
             }
         }
     }
     expect(max_boys8_err < 1e-14, "boys_func_vec8 vs boys_func_exact_scalar");
+    expect(max_boys8_exact_rel < 1e-14, "boys_func_exact_vec8 relative accuracy across [40, 72)");
 }
 
 void test_general_2body_and_df_high_am()

@@ -6,6 +6,8 @@
 // read from the shared Chebyshev grid (F_0 .. F_15); one-electron integrals
 // need at most F_12.
 #include "boys_eval.hpp"
+#include "engine_scratch.hpp"
+#include "hermite.hpp"
 #include "math_tables.hpp"
 #include "simd512.hpp"
 
@@ -32,12 +34,13 @@ constexpr int kMaxESize =
 // Hermite Coulomb integrals R_tuv with t + u + v <= la + lb.
 constexpr int kMaxLTotal = 2 * kMaxAngularMomentum;               // 12
 
-constexpr int num_hermite(int order)
+constexpr int num_hermite(int order) noexcept
 {
-    return (order + 1) * (order + 2) * (order + 3) / 6;
+    return num_tetrahedral_hermite(order);
 }
 
 constexpr int kMaxHermite = num_hermite(kMaxLTotal);              // 455
+using HermiteTables = TetrahedralHermiteTables<kMaxLTotal, /*WithShifts=*/true>;
 
 // ---------------------------------------------------------------------------
 // Normalization
@@ -277,8 +280,7 @@ struct Scratch {
 
 Scratch& scratch()
 {
-    static thread_local Scratch s;
-    return s;
+    return engine_scratch_slot<ScratchSlot::Md1e, Scratch>();
 }
 
 struct PrimitivePair {
@@ -316,7 +318,7 @@ void for_each_primitive_pair(const Shell& a, const Shell& b, Body&& body)
             const double zeta = alpha + beta;
             const double inv_zeta = 1.0 / zeta;
             const double exp_ab =
-                (ab2 == 0.0) ? 1.0 : detail_simd512::simd_exp_scalar(-alpha * beta * inv_zeta * ab2);
+                (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-alpha * beta * inv_zeta * ab2);
             const double scale = exp_ab * ca * cb;
             if (scale == 0.0) continue;
 
@@ -354,82 +356,9 @@ inline void compute_pair_e_coefficients(const PrimitivePair& pair, int la, int l
 // R integrals for nuclear attraction (Hermite Coulomb integrals)
 // ---------------------------------------------------------------------------
 
-// Hermite indices (t, u, v) are stored by increasing order t + u + v, so that
-// the indices up to a given order form a prefix of the list.  Each entry of
-// order >= 1 is obtained from lower entries along one axis:
-//   R^m_{t+1,u,v} = X_PC R^{m+1}_{tuv} + t R^{m+1}_{t-1,u,v}   (same for u, v).
-struct HermiteTables {
-    std::array<short, kMaxHermite> lower1{};        // (t,u,v) - e_axis
-    std::array<short, kMaxHermite> lower2{};        // (t,u,v) - 2 e_axis
-    std::array<unsigned char, kMaxHermite> axis{};
-    std::array<double, kMaxHermite> coef{};         // factor of the lower2 term
-    short index[kMaxLTotal + 1][kMaxLTotal + 1][kMaxLTotal + 1] = {};
-    short shift1[3][kMaxHermite] = {};              // (t,u,v) + e_i
-    short shift2[6][kMaxHermite] = {};              // (t,u,v) + e_i + e_j (i <= j)
-};
-
 const HermiteTables& hermite_tables()
 {
-    static const HermiteTables tables = [] {
-        HermiteTables h;
-        int pos = 0;
-        for (int order = 0; order <= kMaxLTotal; ++order) {
-            for (int t = order; t >= 0; --t) {
-                for (int u = order - t; u >= 0; --u) {
-                    h.index[t][u][order - t - u] = static_cast<short>(pos++);
-                }
-            }
-        }
-        for (int order = 0; order < kMaxLTotal; ++order) {
-            for (int t = order; t >= 0; --t) {
-                for (int u = order - t; u >= 0; --u) {
-                    const int v = order - t - u;
-                    const auto p = static_cast<std::size_t>(h.index[t][u][v]);
-                    h.shift1[0][p] = h.index[t + 1][u][v];
-                    h.shift1[1][p] = h.index[t][u + 1][v];
-                    h.shift1[2][p] = h.index[t][u][v + 1];
-                    if (order + 2 <= kMaxLTotal) {
-                        h.shift2[0][p] = h.index[t + 2][u][v];
-                        h.shift2[1][p] = h.index[t + 1][u + 1][v];
-                        h.shift2[2][p] = h.index[t + 1][u][v + 1];
-                        h.shift2[3][p] = h.index[t][u + 2][v];
-                        h.shift2[4][p] = h.index[t][u + 1][v + 1];
-                        h.shift2[5][p] = h.index[t][u][v + 2];
-                    }
-                }
-            }
-        }
-        for (int order = 1; order <= kMaxLTotal; ++order) {
-            for (int t = order; t >= 0; --t) {
-                for (int u = order - t; u >= 0; --u) {
-                    const int v = order - t - u;
-                    const auto p = static_cast<std::size_t>(h.index[t][u][v]);
-                    int axis = 2;
-                    int power = v;
-                    std::array<int, 3> low{t, u, v};
-                    if (t > 0) {
-                        axis = 0;
-                        power = t;
-                    } else if (u > 0) {
-                        axis = 1;
-                        power = u;
-                    }
-                    low[static_cast<std::size_t>(axis)] -= 1;
-                    h.axis[p] = static_cast<unsigned char>(axis);
-                    h.lower1[p] = h.index[low[0]][low[1]][low[2]];
-                    h.coef[p] = static_cast<double>(power - 1);
-                    if (power > 1) {
-                        low[static_cast<std::size_t>(axis)] -= 1;
-                        h.lower2[p] = h.index[low[0]][low[1]][low[2]];
-                    } else {
-                        h.lower2[p] = 0;  // multiplied by coef = 0
-                    }
-                }
-            }
-        }
-        return h;
-    }();
-    return tables;
+    return tetrahedral_hermite_tables<kMaxLTotal, /*WithShifts=*/true>();
 }
 
 // Boys function F_0(T) .. F_L(T).
@@ -452,14 +381,17 @@ const HermiteTables& hermite_tables()
 // theta^2 zeta in the Boys function and its derivatives,
 //   R^m_000 = -q theta (-2 theta^2 zeta)^m F_m(theta^2 zeta |P - C|^2),
 //   theta^2 = omega^2 / (omega^2 + zeta).
-const Simd* compute_r_integrals(
+template <class Vec>
+const Vec* compute_r_integrals_simd(
     int L, double zeta,
     const std::array<double, 3>& P,
     const PointCharge* charges,
     int nvalid,
     const Attenuation& v,
-    Scratch& scr)
+    Vec* __restrict__ r_buf_a,
+    Vec* __restrict__ r_buf_b)
 {
+    constexpr int kW = static_cast<int>(Vec::size());
     const HermiteTables& H = hermite_tables();
 
     // theta^2 = 1 / (1 + zeta / omega^2): 0 for omega = 0, 1 for omega = inf
@@ -477,17 +409,17 @@ const Simd* compute_r_integrals(
         }
     }
 
-    alignas(32) double pc[3][kSimdW];
-    alignas(32) double T_arr[kSimdW];
-    alignas(32) double mq_arr[kSimdW];
-    alignas(32) double tf2_arr[kSimdW];
-    alignas(32) double stf_arr[kSimdW];
-    alignas(32) double te2_arr[kSimdW];
-    alignas(32) double ste_arr[kSimdW];
-    // Unused lanes (lane >= nvalid) mirror charges[0] with mq = 0, so the
-    // 4-lane SIMD Boys path is valid for partial batches as well.
-    bool simd_boys_ok = true;
-    for (int lane = 0; lane < kSimdW; ++lane) {
+    alignas(64) double pc[3][kW];
+    alignas(64) double T_arr[kW];
+    alignas(64) double mq_arr[kW];
+    alignas(64) double tf2_arr[kW];
+    alignas(64) double stf_arr[kW];
+    alignas(64) double te2_arr[kW];
+    alignas(64) double ste_arr[kW];
+
+    // Unused lanes (lane >= nvalid) mirror charges[0] with mq = 0, so SIMD Boys
+    // evaluation is valid for partial batches as well.
+    for (int lane = 0; lane < kW; ++lane) {
         const PointCharge& c = charges[lane < nvalid ? lane : 0];
         const double x = P[0] - c.center[0];
         const double y = P[1] - c.center[1];
@@ -495,21 +427,10 @@ const Simd* compute_r_integrals(
         pc[0][lane] = x;
         pc[1][lane] = y;
         pc[2][lane] = z;
-        const double T = zeta * (x * x + y * y + z * z);
-        T_arr[lane] = T;
+        T_arr[lane] = zeta * (x * x + y * y + z * z);
         mq_arr[lane] = lane < nvalid ? -c.charge : 0.0;
 
-        if (!any_gauss) {
-            if (lane < nvalid) {
-                if (with_full && T >= kBoysTMax && T < kBoysExactMidRangeTMax) {
-                    simd_boys_ok = false;
-                }
-                if (with_erf) {
-                    const double Te = theta2 * T;
-                    if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) simd_boys_ok = false;
-                }
-            }
-        } else {
+        if (any_gauss) {
             const bool is_g = (c.zeta > 0.0 && std::isfinite(c.zeta));
             const double inv_zc = is_g ? (1.0 / c.zeta) : 0.0;
             const double tf2 = is_g ? 1.0 / (1.0 + zeta * inv_zc) : 1.0;
@@ -518,123 +439,75 @@ const Simd* compute_r_integrals(
             stf_arr[lane] = is_g ? std::sqrt(tf2) : 1.0;
             te2_arr[lane] = te2;
             ste_arr[lane] = with_erf ? std::sqrt(te2) : 0.0;
-            if (lane < nvalid) {
-                if (with_full) {
-                    const double Tf = tf2 * T;
-                    if (Tf >= kBoysTMax && Tf < kBoysExactMidRangeTMax) simd_boys_ok = false;
-                }
-                if (with_erf) {
-                    const double Te = te2 * T;
-                    if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) simd_boys_ok = false;
-                }
-            }
         }
     }
 
-    const Simd pcv[3] = {load_simd(pc[0]), load_simd(pc[1]), load_simd(pc[2])};
-    Simd r000_v[kMaxLTotal + 1]{};
+    const Vec pcv[3] = {Vec::load(pc[0]), Vec::load(pc[1]), Vec::load(pc[2])};
+    const Vec Tv = Vec::load(T_arr);
+    const Vec mqv = Vec::load(mq_arr);
+    Vec r000_v[kMaxLTotal + 1];
+    for (int m = 0; m <= L; ++m) r000_v[m] = Vec(0.0);
+    Vec Fv[kBoysMaxM + 1];
 
-    if (simd_boys_ok) {
-        const Simd Tv = load_simd(T_arr);
-        const Simd mqv = load_simd(mq_arr);
-        for (int m = 0; m <= L; ++m) r000_v[m] = Simd(0.0);
-        Simd Fv[kBoysMaxM + 1];
-        if (!any_gauss) {
-            if (with_full) {
-                boys_func_vec4(Tv, L, Fv);
-                Simd factor = mqv * v.full;
-                const double neg2z = -2.0 * zeta;
-                for (int m = 0; m <= L; ++m) {
-                    r000_v[m] += factor * Fv[m];
-                    factor *= neg2z;
-                }
+    if (!any_gauss) {
+        if (with_full) {
+            boys_func_exact_simd(Tv, L, Fv);
+            Vec factor = mqv * Vec(v.full);
+            const Vec neg2z(-2.0 * zeta);
+            for (int m = 0; m <= L; ++m) {
+                r000_v[m] = simd_fmadd(factor, Fv[m], r000_v[m]);
+                factor *= neg2z;
             }
-            if (with_erf) {
-                boys_func_vec4(theta2 * Tv, L, Fv);
-                Simd factor = mqv * (v.erf * std::sqrt(theta2));
-                const double neg2z = -2.0 * zeta * theta2;
-                for (int m = 0; m <= L; ++m) {
-                    r000_v[m] += factor * Fv[m];
-                    factor *= neg2z;
-                }
-            }
-        } else {
-            if (with_full) {
-                const Simd tf2v = load_simd(tf2_arr);
-                const Simd stfv = load_simd(stf_arr);
-                boys_func_vec4(tf2v * Tv, L, Fv);
-                Simd factor = mqv * (Simd(v.full) * stfv);
-                const Simd neg2zv = Simd(-2.0 * zeta) * tf2v;
-                for (int m = 0; m <= L; ++m) {
-                    r000_v[m] += factor * Fv[m];
-                    factor = factor * neg2zv;
-                }
-            }
-            if (with_erf) {
-                const Simd te2v = load_simd(te2_arr);
-                const Simd stev = load_simd(ste_arr);
-                boys_func_vec4(te2v * Tv, L, Fv);
-                Simd factor = mqv * (Simd(v.erf) * stev);
-                const Simd neg2zv = Simd(-2.0 * zeta) * te2v;
-                for (int m = 0; m <= L; ++m) {
-                    r000_v[m] += factor * Fv[m];
-                    factor = factor * neg2zv;
-                }
+        }
+        if (with_erf) {
+            boys_func_exact_simd(Vec(theta2) * Tv, L, Fv);
+            Vec factor = mqv * Vec(v.erf * std::sqrt(theta2));
+            const Vec neg2z(-2.0 * zeta * theta2);
+            for (int m = 0; m <= L; ++m) {
+                r000_v[m] = simd_fmadd(factor, Fv[m], r000_v[m]);
+                factor *= neg2z;
             }
         }
     } else {
-        alignas(32) double r000[kMaxLTotal + 1][kSimdW];
-        for (int m = 0; m <= L; ++m) {
-            for (int lane = 0; lane < kSimdW; ++lane) r000[m][lane] = 0.0;
-        }
-        for (int lane = 0; lane < nvalid; ++lane) {
-            const double T = T_arr[lane];
-            const double minus_q = mq_arr[lane];
-            const double tf2 = any_gauss ? tf2_arr[lane] : 1.0;
-            const double stf = any_gauss ? stf_arr[lane] : 1.0;
-            const double te2 = any_gauss ? te2_arr[lane] : theta2;
-            const double ste = any_gauss ? ste_arr[lane] : (with_erf ? std::sqrt(theta2) : 0.0);
-            double boys[kMaxLTotal + 1];
-            if (with_full) {
-                boys_func_exact_scalar(tf2 * T, L, boys);
-                double factor = minus_q * v.full * stf;
-                const double neg2z = -2.0 * zeta * tf2;
-                for (int m = 0; m <= L; ++m) {
-                    r000[m][lane] += factor * boys[m];
-                    factor *= neg2z;
-                }
-            }
-            if (with_erf) {
-                boys_func_exact_scalar(te2 * T, L, boys);
-                double factor = minus_q * v.erf * ste;
-                const double neg2z = -2.0 * zeta * te2;
-                for (int m = 0; m <= L; ++m) {
-                    r000[m][lane] += factor * boys[m];
-                    factor *= neg2z;
-                }
+        if (with_full) {
+            const Vec tf2v = Vec::load(tf2_arr);
+            const Vec stfv = Vec::load(stf_arr);
+            boys_func_exact_simd(tf2v * Tv, L, Fv);
+            Vec factor = mqv * (Vec(v.full) * stfv);
+            const Vec neg2zv = Vec(-2.0 * zeta) * tf2v;
+            for (int m = 0; m <= L; ++m) {
+                r000_v[m] = simd_fmadd(factor, Fv[m], r000_v[m]);
+                factor *= neg2zv;
             }
         }
-        for (int m = 0; m <= L; ++m) r000_v[m] = load_simd(r000[m]);
+        if (with_erf) {
+            const Vec te2v = Vec::load(te2_arr);
+            const Vec stev = Vec::load(ste_arr);
+            boys_func_exact_simd(te2v * Tv, L, Fv);
+            Vec factor = mqv * (Vec(v.erf) * stev);
+            const Vec neg2zv = Vec(-2.0 * zeta) * te2v;
+            for (int m = 0; m <= L; ++m) {
+                r000_v[m] = simd_fmadd(factor, Fv[m], r000_v[m]);
+                factor *= neg2zv;
+            }
+        }
     }
 
-    Simd* cur = scr.r_a.data();
-    Simd* nxt = scr.r_b.data();
-    cur[0] = r000_v[L];
-    for (int m = L - 1; m >= 0; --m) {
-        nxt[0] = r000_v[m];
-        const int n = num_hermite(L - m);
-        for (int h = 1; h < n; ++h) {
-            const auto p = static_cast<std::size_t>(h);
-            nxt[h] = pcv[H.axis[p]] * cur[H.lower1[p]] +
-                     Simd(H.coef[p]) * cur[H.lower2[p]];
-        }
-        std::swap(cur, nxt);
-    }
-    return cur;
+    return eval_tetrahedral_hermite_r(L, H, r000_v, pcv, r_buf_a, r_buf_b);
 }
 
-// 8-lane Vec8d (AVX-512 / dual-AVX2) Hermite Coulomb integrals R^0_tuv for 8
-// full point/Gaussian charges or grid points at once (`nvalid == 8`).
+const Simd* compute_r_integrals(
+    int L, double zeta,
+    const std::array<double, 3>& P,
+    const PointCharge* charges,
+    int nvalid,
+    const Attenuation& v,
+    Scratch& scr)
+{
+    return compute_r_integrals_simd<Simd>(
+        L, zeta, P, charges, nvalid, v, scr.r_a.data(), scr.r_b.data());
+}
+
 const Vec8d* compute_r_integrals8(
     int L, double zeta,
     const std::array<double, 3>& P,
@@ -642,164 +515,8 @@ const Vec8d* compute_r_integrals8(
     const Attenuation& v,
     Scratch& scr)
 {
-    const HermiteTables& H = hermite_tables();
-    const bool has_global_erf = (v.erf != 0.0 && v.omega != 0.0);
-    const double inv_omega2 = has_global_erf ? (1.0 / (v.omega * v.omega)) : 0.0;
-    const double theta2 = has_global_erf ? 1.0 / (1.0 + zeta * inv_omega2) : 0.0;
-    const bool with_erf = has_global_erf && (theta2 > 0.0);
-    const bool with_full = v.full != 0.0;
-
-    bool any_gauss = false;
-    for (int lane = 0; lane < 8; ++lane) {
-        if (charges[lane].zeta > 0.0 && std::isfinite(charges[lane].zeta)) {
-            any_gauss = true;
-            break;
-        }
-    }
-
-    alignas(64) double pc[3][8];
-    alignas(64) double T_arr[8];
-    alignas(64) double mq_arr[8];
-    alignas(64) double tf2_arr[8];
-    alignas(64) double stf_arr[8];
-    alignas(64) double te2_arr[8];
-    alignas(64) double ste_arr[8];
-    bool simd_boys_ok = true;
-    for (int lane = 0; lane < 8; ++lane) {
-        const PointCharge& c = charges[lane];
-        const double x = P[0] - c.center[0];
-        const double y = P[1] - c.center[1];
-        const double z = P[2] - c.center[2];
-        pc[0][lane] = x;
-        pc[1][lane] = y;
-        pc[2][lane] = z;
-        const double T = zeta * (x * x + y * y + z * z);
-        T_arr[lane] = T;
-        mq_arr[lane] = -c.charge;
-
-        if (!any_gauss) {
-            if (with_full && T >= kBoysTMax && T < kBoysExactMidRangeTMax) simd_boys_ok = false;
-            if (with_erf) {
-                const double Te = theta2 * T;
-                if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) simd_boys_ok = false;
-            }
-        } else {
-            const bool is_g = (c.zeta > 0.0 && std::isfinite(c.zeta));
-            const double inv_zc = is_g ? (1.0 / c.zeta) : 0.0;
-            const double tf2 = is_g ? 1.0 / (1.0 + zeta * inv_zc) : 1.0;
-            const double te2 = with_erf ? 1.0 / (1.0 + zeta * (inv_zc + inv_omega2)) : 0.0;
-            tf2_arr[lane] = tf2;
-            stf_arr[lane] = is_g ? std::sqrt(tf2) : 1.0;
-            te2_arr[lane] = te2;
-            ste_arr[lane] = with_erf ? std::sqrt(te2) : 0.0;
-            if (with_full) {
-                const double Tf = tf2 * T;
-                if (Tf >= kBoysTMax && Tf < kBoysExactMidRangeTMax) simd_boys_ok = false;
-            }
-            if (with_erf) {
-                const double Te = te2 * T;
-                if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) simd_boys_ok = false;
-            }
-        }
-    }
-
-    const Vec8d pcv[3] = {Vec8d::load(pc[0]), Vec8d::load(pc[1]), Vec8d::load(pc[2])};
-    Vec8d r000_v[kMaxLTotal + 1]{};
-
-    if (simd_boys_ok) [[likely]] {
-        const Vec8d Tv = Vec8d::load(T_arr);
-        const Vec8d mqv = Vec8d::load(mq_arr);
-        for (int m = 0; m <= L; ++m) r000_v[m] = Vec8d(0.0);
-        Vec8d Fv[kBoysMaxM + 1];
-        if (!any_gauss) {
-            if (with_full) {
-                boys_func_vec8(Tv, L, Fv);
-                Vec8d factor = mqv * Vec8d(v.full);
-                const Vec8d neg2z(-2.0 * zeta);
-                for (int m = 0; m <= L; ++m) {
-                    r000_v[m] = vec8_fmadd(factor, Fv[m], r000_v[m]);
-                    factor *= neg2z;
-                }
-            }
-            if (with_erf) {
-                boys_func_vec8(Vec8d(theta2) * Tv, L, Fv);
-                Vec8d factor = mqv * Vec8d(v.erf * std::sqrt(theta2));
-                const Vec8d neg2z(-2.0 * zeta * theta2);
-                for (int m = 0; m <= L; ++m) {
-                    r000_v[m] = vec8_fmadd(factor, Fv[m], r000_v[m]);
-                    factor *= neg2z;
-                }
-            }
-        } else {
-            if (with_full) {
-                const Vec8d tf2v = Vec8d::load(tf2_arr);
-                const Vec8d stfv = Vec8d::load(stf_arr);
-                boys_func_vec8(tf2v * Tv, L, Fv);
-                Vec8d factor = mqv * (Vec8d(v.full) * stfv);
-                const Vec8d neg2zv = Vec8d(-2.0 * zeta) * tf2v;
-                for (int m = 0; m <= L; ++m) {
-                    r000_v[m] = vec8_fmadd(factor, Fv[m], r000_v[m]);
-                    factor *= neg2zv;
-                }
-            }
-            if (with_erf) {
-                const Vec8d te2v = Vec8d::load(te2_arr);
-                const Vec8d stev = Vec8d::load(ste_arr);
-                boys_func_vec8(te2v * Tv, L, Fv);
-                Vec8d factor = mqv * (Vec8d(v.erf) * stev);
-                const Vec8d neg2zv = Vec8d(-2.0 * zeta) * te2v;
-                for (int m = 0; m <= L; ++m) {
-                    r000_v[m] = vec8_fmadd(factor, Fv[m], r000_v[m]);
-                    factor *= neg2zv;
-                }
-            }
-        }
-    } else {
-        alignas(64) double r000[kMaxLTotal + 1][8]{};
-        for (int lane = 0; lane < 8; ++lane) {
-            const double T = T_arr[lane];
-            const double minus_q = mq_arr[lane];
-            const double tf2 = any_gauss ? tf2_arr[lane] : 1.0;
-            const double stf = any_gauss ? stf_arr[lane] : 1.0;
-            const double te2 = any_gauss ? te2_arr[lane] : theta2;
-            const double ste = any_gauss ? ste_arr[lane] : (with_erf ? std::sqrt(theta2) : 0.0);
-            double boys[kMaxLTotal + 1];
-            if (with_full) {
-                boys_func_exact_scalar(tf2 * T, L, boys);
-                double factor = minus_q * v.full * stf;
-                const double neg2z = -2.0 * zeta * tf2;
-                for (int m = 0; m <= L; ++m) {
-                    r000[m][lane] += factor * boys[m];
-                    factor *= neg2z;
-                }
-            }
-            if (with_erf) {
-                boys_func_exact_scalar(te2 * T, L, boys);
-                double factor = minus_q * v.erf * ste;
-                const double neg2z = -2.0 * zeta * te2;
-                for (int m = 0; m <= L; ++m) {
-                    r000[m][lane] += factor * boys[m];
-                    factor *= neg2z;
-                }
-            }
-        }
-        for (int m = 0; m <= L; ++m) r000_v[m] = Vec8d::load(r000[m]);
-    }
-
-    Vec8d* cur = scr.r8_a.data();
-    Vec8d* nxt = scr.r8_b.data();
-    cur[0] = r000_v[L];
-    for (int m = L - 1; m >= 0; --m) {
-        nxt[0] = r000_v[m];
-        const int n = num_hermite(L - m);
-        for (int h = 1; h < n; ++h) {
-            const auto p = static_cast<std::size_t>(h);
-            nxt[h] = vec8_fmadd(pcv[H.axis[p]], cur[H.lower1[p]],
-                                Vec8d(H.coef[p]) * cur[H.lower2[p]]);
-        }
-        std::swap(cur, nxt);
-    }
-    return cur;
+    return compute_r_integrals_simd<Vec8d>(
+        L, zeta, P, charges, 8, v, scr.r8_a.data(), scr.r8_b.data());
 }
 
 // sum_{tuv} E^{ax,bx}_t E^{ay,by}_u E^{az,bz}_v R_tuv for one pair of
@@ -1034,24 +751,27 @@ void compute_ovlp_kin_impl(
     constexpr int kPrimarySets = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6);
     constexpr double kKinScale = IsKinetic ? -0.5 : 1.0;
 
+    auto eval_pair_chunk = [&]<class Val>(
+                               Val va, Val vb, Val vc, Val* const dst[]) noexcept {
+        const Val inv_z = Val(1.0) / (va + vb);
+        const Val scale = (ab2 == 0.0) ? vc : (vc * simd_exp((va * vb) * inv_z * Val(-ab2)));
+        if constexpr (std::is_same_v<Val, double>) {
+            if (scale == 0.0) return;
+        }
+        const Val x = Val(kPi) * inv_z;
+        const Val pref = Val(kKinScale) * (x * simd_sqrt(x)) * scale;
+        const Val sigma = Val(0.5) * inv_z;
+        const Val ax_v = (X == 0) ? va : vb;
+        const Val wa = -vb * inv_z;
+        const Val wb = va * inv_z;
+        const Val pa_v[3] = {wa * Val(ab[0]), wa * Val(ab[1]), wa * Val(ab[2])};
+        const Val pb_v[3] = {wb * Val(ab[0]), wb * Val(ab[1]), wb * Val(ab[2])};
+        eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, Val>(
+            a.l, b.l, na, nb, X, pref, sigma, ax_v, vb, pa_v, pb_v, dst);
+    };
+
     auto eval_scalar_one = [&](int idx) noexcept {
-        const double alpha = alpha_raw[idx];
-        const double beta = beta_raw[idx];
-        const double inv_zeta = 1.0 / (alpha + beta);
-        const double exp_ab =
-            (ab2 == 0.0) ? 1.0 : detail_simd512::simd_exp_scalar(-alpha * beta * inv_zeta * ab2);
-        const double scale = exp_ab * cacb_raw[idx];
-        if (scale == 0.0) return;
-        const double x = kPi * inv_zeta;
-        const double pref = kKinScale * x * std::sqrt(x) * scale;
-        const double sigma = 0.5 * inv_zeta;
-        const double alpha_X = (X == 0) ? alpha : beta;
-        const double wa = -beta * inv_zeta;
-        const double wb = alpha * inv_zeta;
-        const double pa[3] = {wa * ab[0], wa * ab[1], wa * ab[2]};
-        const double pb[3] = {wb * ab[0], wb * ab[1], wb * ab[2]};
-        eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, double>(
-            a.l, b.l, na, nb, X, pref, sigma, alpha_X, beta, pa, pb, primary_dst);
+        eval_pair_chunk(alpha_raw[idx], beta_raw[idx], cacb_raw[idx], primary_dst);
     };
 
     if (npairs == 1) {
@@ -1096,7 +816,7 @@ void compute_ovlp_kin_impl(
                 const double beta = beta_raw[p0];
                 const double inv_z = 1.0 / (alpha + beta);
                 const double exp_ab =
-                    (ab2 == 0.0) ? 1.0 : detail_simd512::simd_exp_scalar(-alpha * beta * inv_z * ab2);
+                    (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-alpha * beta * inv_z * ab2);
                 const double x = kPi * inv_z;
                 sum += x * std::sqrt(x) * (cacb_raw[p0] * exp_ab);
             }
@@ -1132,26 +852,12 @@ void compute_ovlp_kin_impl(
         for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
             for (std::size_t k = 0; k < set; ++k) simd8_dst[b_idx][k] = Vec8d(0.0);
         }
-        const Vec8d v_ab[3] = {Vec8d(ab[0]), Vec8d(ab[1]), Vec8d(ab[2])};
-        const Vec8d v_nab2(-ab2);
-        const Vec8d v_pi(kPi);
-        const Vec8d v_kscale(kKinScale);
         for (; p0 + 8 <= npairs; p0 += 8) {
-            const Vec8d va = Vec8d::loadu(alpha_raw + p0);
-            const Vec8d vb = Vec8d::loadu(beta_raw + p0);
-            const Vec8d vc = Vec8d::loadu(cacb_raw + p0);
-            const Vec8d inv_z = Vec8d(1.0) / (va + vb);
-            const Vec8d scale = (ab2 == 0.0) ? vc : (vc * vec8_exp((va * vb) * inv_z * v_nab2));
-            const Vec8d x = v_pi * inv_z;
-            const Vec8d pref = v_kscale * (x * vec8_sqrt(x)) * scale;
-            const Vec8d sigma = Vec8d(0.5) * inv_z;
-            const Vec8d ax_v = (X == 0) ? va : vb;
-            const Vec8d wa = -vb * inv_z;
-            const Vec8d wb = va * inv_z;
-            const Vec8d pa_v[3] = {wa * v_ab[0], wa * v_ab[1], wa * v_ab[2]};
-            const Vec8d pb_v[3] = {wb * v_ab[0], wb * v_ab[1], wb * v_ab[2]};
-            eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, Vec8d>(
-                a.l, b.l, na, nb, X, pref, sigma, ax_v, vb, pa_v, pb_v, simd8_dst);
+            eval_pair_chunk(
+                Vec8d::loadu(alpha_raw + p0),
+                Vec8d::loadu(beta_raw + p0),
+                Vec8d::loadu(cacb_raw + p0),
+                simd8_dst);
         }
         for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
             for (std::size_t k = 0; k < set; ++k) {
@@ -1160,26 +866,12 @@ void compute_ovlp_kin_impl(
         }
     }
 
-    const Vec4d v4_ab[3] = {Vec4d(ab[0]), Vec4d(ab[1]), Vec4d(ab[2])};
-    const Vec4d v4_nab2(-ab2);
-    const Vec4d v4_pi(kPi);
-    const Vec4d v4_kscale(kKinScale);
     for (; p0 + 4 <= npairs; p0 += 4) {
-        const Vec4d va = Vec4d::loadu(alpha_raw + p0);
-        const Vec4d vb = Vec4d::loadu(beta_raw + p0);
-        const Vec4d vc = Vec4d::loadu(cacb_raw + p0);
-        const Vec4d inv_z = Vec4d(1.0) / (va + vb);
-        const Vec4d scale = (ab2 == 0.0) ? vc : (vc * vec4_exp((va * vb) * inv_z * v4_nab2));
-        const Vec4d x = v4_pi * inv_z;
-        const Vec4d pref = v4_kscale * (x * vec4_sqrt(x)) * scale;
-        const Vec4d sigma = Vec4d(0.5) * inv_z;
-        const Vec4d ax_v = (X == 0) ? va : vb;
-        const Vec4d wa = -vb * inv_z;
-        const Vec4d wb = va * inv_z;
-        const Vec4d pa_v[3] = {wa * v4_ab[0], wa * v4_ab[1], wa * v4_ab[2]};
-        const Vec4d pb_v[3] = {wb * v4_ab[0], wb * v4_ab[1], wb * v4_ab[2]};
-        eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, Vec4d>(
-            a.l, b.l, na, nb, X, pref, sigma, ax_v, vb, pa_v, pb_v, simd_dst);
+        eval_pair_chunk(
+            Vec4d::loadu(alpha_raw + p0),
+            Vec4d::loadu(beta_raw + p0),
+            Vec4d::loadu(cacb_raw + p0),
+            simd_dst);
     }
 
     const int rem = npairs - p0;
@@ -1191,21 +883,7 @@ void compute_ovlp_kin_impl(
             b_tail[l] = beta_raw[src_i];
             c_tail[l] = (l < rem) ? cacb_raw[src_i] : 0.0;
         }
-        const Vec4d va = Vec4d::load(a_tail);
-        const Vec4d vb = Vec4d::load(b_tail);
-        const Vec4d vc = Vec4d::load(c_tail);
-        const Vec4d inv_z = Vec4d(1.0) / (va + vb);
-        const Vec4d scale = (ab2 == 0.0) ? vc : (vc * vec4_exp((va * vb) * inv_z * v4_nab2));
-        const Vec4d x = v4_pi * inv_z;
-        const Vec4d pref = v4_kscale * (x * vec4_sqrt(x)) * scale;
-        const Vec4d sigma = Vec4d(0.5) * inv_z;
-        const Vec4d ax_v = (X == 0) ? va : vb;
-        const Vec4d wa = -vb * inv_z;
-        const Vec4d wb = va * inv_z;
-        const Vec4d pa_v[3] = {wa * v4_ab[0], wa * v4_ab[1], wa * v4_ab[2]};
-        const Vec4d pb_v[3] = {wb * v4_ab[0], wb * v4_ab[1], wb * v4_ab[2]};
-        eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, Vec4d>(
-            a.l, b.l, na, nb, X, pref, sigma, ax_v, vb, pa_v, pb_v, simd_dst);
+        eval_pair_chunk(Vec4d::load(a_tail), Vec4d::load(b_tail), Vec4d::load(c_tail), simd_dst);
         p0 = npairs;
     }
 

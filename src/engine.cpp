@@ -1,17 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // libaoint::Engine compute facade over the internal integral engines
-// (src/engine/eri_quartet.hpp and src/engine/one_electron.hpp).
-//
-// Responsibilities of this file:
-//   * shell validation and screening (delegating caching/UIDs to
-//     shell_screening_cache.{hpp,cpp});
-//   * translating public operator/braket settings (delegating metadata and
-//     parameter management to engine_params.{hpp,cpp});
-//   * mapping internal engine output blocks into libint2's result pointer table.
-// Basis transformations (Cartesian / solid harmonics), prescaling, spherical
-// multipole projection, and translational invariance recovery are handled
-// inside src/engine/.
+// (`src/engine/eri_quartet.hpp` and `src/engine/one_electron.hpp`).
 
 #include "libaoint/engine.h"
 
@@ -78,30 +68,17 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     std::size_t out_size = 1;
     for (std::size_t p = 0; p < 2; ++p) {
         const Shell& s = *in[p];
-        if (s.contr.size() != 1) {
-            throw std::invalid_argument(
-                "libaoint::Engine: generally contracted shells are not supported "
-                "(split them into one contraction per shell)");
+        const std::uint32_t suid = cache.get_or_assign_uid(s);
+        if (suid == 0) [[unlikely]] {
+            detail::validate_public_shell(
+                s, /*require_positive_exponents=*/true, /*require_nonempty=*/false,
+                "libaoint::Engine");
         }
         const int l = s.contr[0].l;
-        if (l < 0) {
-            throw std::invalid_argument(
-                "libaoint::Engine: angular momentum must be non-negative");
-        }
         if (l > max_l_) {
             detail::throw_lmax_exceeded(oper_, braket_, deriv_order_,
                                         static_cast<std::size_t>(max_l_),
                                         static_cast<std::size_t>(l));
-        }
-        const std::uint32_t suid = cache.get_or_assign_uid(s);
-        if (suid == 0) [[unlikely]] {
-            for (const double exponent : s.alpha) {
-                if (!(exponent > 0.0) || !std::isfinite(exponent)) {
-                    throw std::invalid_argument(
-                        "libaoint::Engine: one-body integrals need shells with positive "
-                        "finite exponents (the unit shell is not one)");
-                }
-            }
         }
         kshells[p] = &cache.get_engine_shell(s, suid, 0, p);
         axis_modes[p] = detail::to_shell_axis_mode(l, s.contr[0].pure, convention);
@@ -115,8 +92,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         is_ovlp_or_kin
             ? (oper_ == Operator::overlap ? engine::OneBodyOperator::overlap
                                           : engine::OneBodyOperator::kinetic)
-            : detail::populate_one_body_operator(
-                  oper_, omega_, triple_, charges_, charge_zetas_, origin(), cache.charges, params);
+            : detail::populate_one_body_operator(oper_, params_, cache.charges, params);
 
     const std::size_t nsets = is_ovlp_or_kin
                                   ? (deriv_order_ == 0 ? 1u : (deriv_order_ == 1 ? 6u : 21u))
@@ -141,12 +117,6 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         return targets_;
     }
 
-    // Second derivatives of the point-charge operators (nuclear family and
-    // opVop): the engine writes the shell block (21 * ncomp sets) and
-    // 24 * ncomp sets per charge; libint2's layout is the upper triangle over
-    // (bra, ket, charge 0, ...) with ncomp consecutive shell sets per
-    // derivative, in which the sets of two different charges vanish
-    // identically.  Block 0 holds that shared zero set.
     if (nengine_sets == std::numeric_limits<std::size_t>::max()) {
         throw std::overflow_error("libaoint::Engine::compute1: shell-set count overflow");
     }
@@ -159,36 +129,16 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
 
     const double* const zero = storage_.data();
     const std::size_t ncomp = static_cast<std::size_t>(detail::operator_components(oper_));
-    auto engine_set = [&](std::size_t d_eng, std::size_t m) -> const double* {
-        return storage_.data() + (1 + d_eng * ncomp + m) * out_size;
-    };
-    const std::size_t ncharges = charges_.size();
-    const std::size_t ncoord = 6 + 3 * ncharges;
+    const std::size_t ncoord = 6 + 3 * params_.point_charges().size();
     std::size_t t = 0;
     for (std::size_t P = 0; P < ncoord; ++P) {
         for (std::size_t Q = P; Q < ncoord; ++Q, ++t) {
-            std::size_t d_eng = std::numeric_limits<std::size_t>::max();
-            if (Q < 6) {
-                d_eng = static_cast<std::size_t>(
-                    engine::tri_index(6, static_cast<int>(P), static_cast<int>(Q)));
-            } else {
-                const std::size_t cq = (Q - 6) / 3;
-                const std::size_t j = (Q - 6) % 3;
-                if (P < 6) {
-                    // d2/dA_i dC_j at 3*i + j, d2/dB_i dC_j at 9 + 3*i + j
-                    d_eng = 21 + 24 * cq + 3 * P + j;
-                } else if ((P - 6) / 3 == cq) {
-                    const std::size_t i = (P - 6) % 3;
-                    d_eng = 21 + 24 * cq + 18 +
-                            static_cast<std::size_t>(
-                                engine::tri_index(3, static_cast<int>(i), static_cast<int>(j)));
-                }
-            }
+            const std::size_t d_eng = detail::nuclear_deriv2_compact_index(P, Q);
             for (std::size_t m = 0; m < ncomp; ++m) {
                 targets_[t * ncomp + m] =
                     (d_eng == std::numeric_limits<std::size_t>::max())
                         ? zero
-                        : engine_set(d_eng, m);
+                        : (storage_.data() + (1 + d_eng * ncomp + m) * out_size);
             }
         }
     }
@@ -267,20 +217,12 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         const auto p = static_cast<std::size_t>(pos);
         if (unit[p]) continue;
         const Shell& s = *in[p];
-        if (s.contr.size() != 1) {
-            throw std::invalid_argument(
-                "libaoint::Engine: generally contracted shells are not supported");
+        if (get_uid(p) == 0) [[unlikely]] {
+            detail::validate_public_shell(
+                s, /*require_positive_exponents=*/true, /*require_nonempty=*/false,
+                "libaoint::Engine");
         }
-        const auto& c = s.contr[0];
-        if (c.coeff.size() != s.alpha.size()) {
-            throw std::invalid_argument(
-                "libaoint::Engine: number of coefficients != number of exponents");
-        }
-        const int l = c.l;
-        if (l < 0) {
-            throw std::invalid_argument(
-                "libaoint::Engine: angular momentum must be non-negative");
-        }
+        const int l = s.contr[0].l;
         const int limit = detail::is_fitting_position(braket_, pos)
                               ? max_l_
                               : std::min(max_l_, max_am(deriv_order_));
@@ -289,25 +231,8 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
                                         static_cast<std::size_t>(limit),
                                         static_cast<std::size_t>(l));
         }
-        if (get_uid(p) == 0) [[unlikely]] {
-            if (!std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
-                throw std::invalid_argument(
-                    "libaoint::Engine: shell center coordinates must be finite");
-            }
-            for (std::size_t k = 0; k < s.alpha.size(); ++k) {
-                if (!(s.alpha[k] > 0.0) || !std::isfinite(s.alpha[k])) {
-                    throw std::invalid_argument(
-                        "libaoint::Engine: primitive exponents must be finite and positive");
-                }
-                if (!std::isfinite(c.coeff[k])) {
-                    throw std::invalid_argument(
-                        "libaoint::Engine: primitive coefficients must be finite");
-                }
-            }
-        }
     }
 
-    // Screening, as libint2 defines it: checked before copying shells.
     if (precision_ > 0) {
         const double ln_precision = ln_precision_;
         const auto pair_est = [&](std::size_t p1, std::size_t p2) {
@@ -378,7 +303,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     config.prescale = prescale_;
     config.axis_modes = axis_modes;
     const bool zero_operator = detail::populate_two_body_operator(
-        oper_, omega_, triple_, geminal_, cache.kernel, config);
+        oper_, params_, cache.kernel, config);
 
     const std::size_t needed =
         detail::checked_mul(static_cast<std::size_t>(nsets), out_size, "libaoint::Engine::compute2");
@@ -387,43 +312,10 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     for (unsigned t = 0; t < nsets; ++t) {
         targets_[t] = storage_.data() + static_cast<std::size_t>(t) * out_size;
     }
-    if (zero_operator) {
-        std::fill_n(storage_.data(), needed, 0.0);
-        return targets_;
-    }
 
-    if (deriv_order_ == 0) {
-        engine::compute_quartet(
-            config, *kshells[0], *kshells[1], *kshells[2], *kshells[3], storage_.data());
-    } else if (deriv_order_ == 1) {
-        std::array<double*, 12> out_ptrs{};
-        for (int pos = 0; pos < 4; ++pos) {
-            if ((center_mask & (1u << pos)) == 0) continue;
-            const int c = center_of_pos[static_cast<std::size_t>(pos)];
-            for (int axis = 0; axis < 3; ++axis) {
-                out_ptrs[static_cast<std::size_t>(3 * pos + axis)] =
-                    storage_.data() + static_cast<std::size_t>(3 * c + axis) * out_size;
-            }
-        }
-        engine::compute_quartet_deriv1(config, kshells, center_mask, out_ptrs);
-    } else {
-        const int ncoord = 3 * ncenter;
-        std::array<double*, 144> out_ptrs{};
-        for (int p = 0; p < 12; ++p) {
-            const int pos_p = p / 3;
-            if ((center_mask & (1u << pos_p)) == 0) continue;
-            const int P = 3 * center_of_pos[static_cast<std::size_t>(pos_p)] + (p % 3);
-            for (int q = p; q < 12; ++q) {
-                const int pos_q = q / 3;
-                if ((center_mask & (1u << pos_q)) == 0) continue;
-                const int Q = 3 * center_of_pos[static_cast<std::size_t>(pos_q)] + (q % 3);
-                const std::size_t idx =
-                    static_cast<std::size_t>(engine::tri_index(ncoord, P, Q));
-                out_ptrs[static_cast<std::size_t>(p * 12 + q)] = storage_.data() + idx * out_size;
-            }
-        }
-        engine::compute_quartet_deriv2(config, kshells, center_mask, out_ptrs);
-    }
+    detail::evaluate_two_body_full(
+        config, deriv_order_, zero_operator, kshells,
+        center_of_pos, center_mask, ncenter, nsets, out_size, storage_.data());
     return targets_;
 }
 

@@ -69,5 +69,6 @@ private:
 };
 
 EngineThreadCache& engine_thread_cache();
+void release_engine_thread_cache() noexcept;
 
 }  // namespace libaoint::detail

@@ -61,9 +61,7 @@ public:
                   int max_deriv_order = 1,
                   const Params& params = Params{},
                   CartesianShellNormalization cart_norm = CartesianShellNormalization::standard)
-        : SchwarzBounds(basis, BasisContext(), oper, max_deriv_order,
-                        std::is_empty_v<std::decay_t<Params>> ? any{} : normalize_param(params),
-                        cart_norm)
+        : SchwarzBounds(basis, BasisContext(), oper, max_deriv_order, params, cart_norm)
     {
     }
 
@@ -77,7 +75,7 @@ public:
                   const Params& params = Params{},
                   CartesianShellNormalization cart_norm = CartesianShellNormalization::standard)
         : SchwarzBounds(basis, aux_basis, oper, max_deriv_order,
-                        std::is_empty_v<std::decay_t<Params>> ? any{} : normalize_param(params),
+                        make_param_slot(params), std::is_empty_v<std::decay_t<Params>>,
                         cart_norm)
     {
     }
@@ -192,24 +190,16 @@ private:
                   const BasisContext& aux_basis,
                   Operator oper,
                   int max_deriv_order,
-                  const any& params,
+                  detail::OperatorParamSlot params,
+                  bool apply_defaults,
                   CartesianShellNormalization cart_norm);
 
     template <typename Params>
-    static any normalize_param(const Params& p)
+    static detail::OperatorParamSlot make_param_slot(const Params& p)
     {
-        using P = std::decay_t<Params>;
-        if constexpr (std::is_same_v<P, any>) {
-            return p;
-        } else if constexpr (std::is_arithmetic_v<P>) {
-            return any(static_cast<scalar_type>(p));
-        } else if constexpr (std::is_convertible_v<const P&, std::array<scalar_type, 3>>) {
-            return any(std::array<scalar_type, 3>(p));
-        } else if constexpr (std::is_convertible_v<const P&, ContractedGaussianGeminal>) {
-            return any(ContractedGaussianGeminal(p));
-        } else {
-            return any(p);
-        }
+        detail::OperatorParamSlot slot;
+        slot.store(p);
+        return slot;
     }
 
     std::shared_ptr<const Impl> impl_;

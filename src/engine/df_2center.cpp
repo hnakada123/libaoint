@@ -4,9 +4,11 @@
 
 #include "axis_transform.hpp"
 #include "boys_eval.hpp"
+#include "boys_exact_simd.hpp"
+#include "engine_scratch.hpp"
+#include "hermite.hpp"
 #include "math_tables.hpp"
 #include "simd.hpp"
-#include "simd512.hpp"
 #include "two_body_core.hpp"
 
 #include <algorithm>
@@ -27,65 +29,14 @@ constexpr int kMaxDfSlots = 96;                // max Hermite slots for l <= 8 (
 constexpr int kMaxDfDim = 48;                  // max output dim for l <= 8 (ncart(8) = 45)
 constexpr int kMaxDfSpCount = kGeneralMaxL / 2 + 1;  // 5
 
-constexpr int num_df_hermite(int order) noexcept
-{
-    return (order + 1) * (order + 2) * (order + 3) / 6;
-}
+constexpr int kMaxDfHermite = num_tetrahedral_hermite(kMaxDfL);  // 2925
+constexpr int kMaxDfSimdHermite = num_tetrahedral_hermite(kBoysMaxM);  // 816
 
-constexpr int kMaxDfHermite = num_df_hermite(kMaxDfL);  // 1771
-constexpr int kMaxDfSimdHermite = num_df_hermite(kBoysMaxM);  // 816
-
-struct Df2cHermiteTables {
-    std::array<short, kMaxDfHermite> lower1{};
-    std::array<short, kMaxDfHermite> lower2{};
-    std::array<unsigned char, kMaxDfHermite> axis{};
-    std::array<double, kMaxDfHermite> coef{};
-    short index[kMaxDfL + 1][kMaxDfL + 1][kMaxDfL + 1]{};
-};
+using Df2cHermiteTables = TetrahedralHermiteTables<kMaxDfL>;
 
 const Df2cHermiteTables& df2c_hermite_tables()
 {
-    static const Df2cHermiteTables tables = [] {
-        Df2cHermiteTables h{};
-        int pos = 0;
-        for (int order = 0; order <= kMaxDfL; ++order) {
-            for (int t = order; t >= 0; --t) {
-                for (int u = order - t; u >= 0; --u) {
-                    h.index[t][u][order - t - u] = static_cast<short>(pos++);
-                }
-            }
-        }
-        for (int order = 1; order <= kMaxDfL; ++order) {
-            for (int t = order; t >= 0; --t) {
-                for (int u = order - t; u >= 0; --u) {
-                    const int v = order - t - u;
-                    const auto p = static_cast<std::size_t>(h.index[t][u][v]);
-                    int ax = 2;
-                    int power = v;
-                    int low[3] = {t, u, v};
-                    if (t > 0) {
-                        ax = 0;
-                        power = t;
-                    } else if (u > 0) {
-                        ax = 1;
-                        power = u;
-                    }
-                    low[ax] -= 1;
-                    h.axis[p] = static_cast<unsigned char>(ax);
-                    h.lower1[p] = h.index[low[0]][low[1]][low[2]];
-                    h.coef[p] = static_cast<double>(power - 1);
-                    if (power > 1) {
-                        low[ax] -= 1;
-                        h.lower2[p] = h.index[low[0]][low[1]][low[2]];
-                    } else {
-                        h.lower2[p] = 0;
-                    }
-                }
-            }
-        }
-        return h;
-    }();
-    return tables;
+    return tetrahedral_hermite_tables<kMaxDfL>();
 }
 
 struct SingleCenterHermiteShell {
@@ -299,19 +250,7 @@ inline const double* build_df2c_hermite_scalar(
         r_a[19] = pz * (pz2g3 + 3.0 * g2);
         return r_a;
     }
-    double* cur = r_a;
-    double* nxt = r_b;
-    cur[0] = G[L];
-    for (int m = L - 1; m >= 0; --m) {
-        nxt[0] = G[m];
-        const int n = num_df_hermite(L - m);
-        for (int h = 1; h < n; ++h) {
-            const auto p = static_cast<std::size_t>(h);
-            nxt[h] = PQ[H.axis[p]] * cur[H.lower1[p]] + H.coef[p] * cur[H.lower2[p]];
-        }
-        std::swap(cur, nxt);
-    }
-    return cur;
+    return eval_tetrahedral_hermite_r(L, H, G, PQ, r_a, r_b);
 }
 
 }  // namespace
@@ -409,7 +348,7 @@ void compute_df_2center_blocks(
     const double omega2 = config.omega * config.omega;
 
     const auto& H = df2c_hermite_tables();
-    const int nHerm = num_df_hermite(L);
+    const int nHerm = num_tetrahedral_hermite(L);
     const int num_sp_P = shP.num_sp;
     const int num_sp_Q = shQ.num_sp;
     const int num_sp_pairs = num_sp_P * num_sp_Q;
@@ -425,7 +364,7 @@ void compute_df_2center_blocks(
         std::vector<Vec4d> r_sp_v;
         std::vector<Vec4d> mid_v;
     };
-    static thread_local MultiSpScratch mscr;
+    auto& mscr = engine_scratch_slot<ScratchSlot::Df2cMultiSp, MultiSpScratch>();
 
     if (nPairs == 1) {
         const auto& pp = p_list[0];
@@ -503,7 +442,6 @@ void compute_df_2center_blocks(
             alignas(32) double rho_arr[4];
             alignas(32) double T_arr[4];
             alignas(32) double pref_arr[4];
-            bool simd_boys_ok = true;
 
             for (int l = 0; l < 4; ++l) {
                 const int idx = (l < nvalid) ? l : 0;
@@ -511,98 +449,19 @@ void compute_df_2center_blocks(
                 const auto& pq = q_list[batch_iq[idx]];
                 const double inv_ze = 1.0 / (pp.exp + pq.exp);
                 const double rho = pp.exp * pq.exp * inv_ze;
-                const double T = rho * PQ2;
                 rho_arr[l] = rho;
-                T_arr[l] = T;
+                T_arr[l] = rho * PQ2;
                 pref_arr[l] = (l < nvalid)
                                   ? (kTwoPi52 * pp.pref_sp0 * pq.pref_sp0 * std::sqrt(inv_ze))
                                   : 0.0;
-                if (l < nvalid) {
-                    if (has_full && T >= kBoysTMax && T < kBoysExactMidRangeTMax) {
-                        simd_boys_ok = false;
-                    }
-                    if (has_lr) {
-                        const double theta2 = omega2 / (omega2 + rho);
-                        const double Te = theta2 * T;
-                        if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) {
-                            simd_boys_ok = false;
-                        }
-                    }
-                }
             }
 
             Vec4d G_v[kBoysMaxM + 1];
-            for (int m = 0; m <= L; ++m) G_v[m] = Vec4d(0.0);
+            eval_rsh_boys_scaled_vec4(
+                L, Vec4d::load(rho_arr), Vec4d::load(T_arr), Vec4d::load(pref_arr),
+                has_full, config.full_scale, has_lr, config.erf_scale, omega2, G_v);
 
-            if (simd_boys_ok) [[likely]] {
-                const Vec4d rho_v = Vec4d::load(rho_arr);
-                const Vec4d T_v = Vec4d::load(T_arr);
-                const Vec4d pref_v = Vec4d::load(pref_arr);
-                const Vec4d neg2r_v = Vec4d(-2.0) * rho_v;
-                Vec4d F_v[kBoysMaxM + 1];
-
-                if (has_full) {
-                    boys_func_vec4(T_v, L, F_v);
-                    Vec4d fac = pref_v * Vec4d(config.full_scale);
-                    for (int m = 0; m <= L; ++m) {
-                        G_v[m] += fac * F_v[m];
-                        fac *= neg2r_v;
-                    }
-                }
-                if (has_lr) {
-                    const Vec4d omega2_v(omega2);
-                    const Vec4d theta2_v = omega2_v / (omega2_v + rho_v);
-                    boys_func_vec4(theta2_v * T_v, L, F_v);
-                    Vec4d fac = pref_v * Vec4d(config.erf_scale) * vec4_sqrt(theta2_v);
-                    const Vec4d step_v = neg2r_v * theta2_v;
-                    for (int m = 0; m <= L; ++m) {
-                        G_v[m] += fac * F_v[m];
-                        fac *= step_v;
-                    }
-                }
-            } else {
-                alignas(32) double G_lane[kBoysMaxM + 1][4]{};
-                double F_tmp[kBoysMaxM + 1];
-                for (int l = 0; l < nvalid; ++l) {
-                    const double rho = rho_arr[l];
-                    const double T = T_arr[l];
-                    const double pref = pref_arr[l];
-                    const double neg2r = -2.0 * rho;
-                    if (has_full) {
-                        boys_func_exact_scalar(T, L, F_tmp);
-                        double fac = pref * config.full_scale;
-                        for (int m = 0; m <= L; ++m) {
-                            G_lane[m][l] += fac * F_tmp[m];
-                            fac *= neg2r;
-                        }
-                    }
-                    if (has_lr) {
-                        const double theta2 = omega2 / (omega2 + rho);
-                        boys_func_exact_scalar(theta2 * T, L, F_tmp);
-                        double fac = pref * config.erf_scale * std::sqrt(theta2);
-                        const double step = neg2r * theta2;
-                        for (int m = 0; m <= L; ++m) {
-                            G_lane[m][l] += fac * F_tmp[m];
-                            fac *= step;
-                        }
-                    }
-                }
-                for (int m = 0; m <= L; ++m) G_v[m] = Vec4d::load(G_lane[m]);
-            }
-
-            Vec4d* cur_v = r_va;
-            Vec4d* nxt_v = r_vb;
-            cur_v[0] = G_v[L];
-            for (int m = L - 1; m >= 0; --m) {
-                nxt_v[0] = G_v[m];
-                const int n = num_df_hermite(L - m);
-                for (int h = 1; h < n; ++h) {
-                    const auto p = static_cast<std::size_t>(h);
-                    nxt_v[h] = pq_v[H.axis[p]] * cur_v[H.lower1[p]] +
-                               Vec4d(H.coef[p]) * cur_v[H.lower2[p]];
-                }
-                std::swap(cur_v, nxt_v);
-            }
+            Vec4d* cur_v = eval_tetrahedral_hermite_r(L, H, G_v, pq_v, r_va, r_vb);
 
             if (single_sp) {
                 for (int h = 0; h < nHerm; ++h) r_acc_v[h] += cur_v[h];
@@ -974,204 +833,8 @@ void compute_df_2center_blocks(
 
 namespace {
 
-inline constexpr int df3c_cca_cart_index(int l, int lx, int lz) noexcept
-{
-    const int r = l - lx;
-    return (r * (r + 1)) / 2 + lz;
-}
-
-struct Df3cKetExpansion {
-    int l1 = 0, l2 = 0;
-    std::size_t npair = 0;
-    std::size_t axis_size = 0;
-    std::vector<double> p, inv_p, coef, centre, E_neg;
-
-    const double* e_neg(std::size_t pair, int axis) const noexcept
-    {
-        return E_neg.data() + (pair * 3 + static_cast<std::size_t>(axis)) * axis_size;
-    }
-};
-
-void build_df3c_ket_expansion(
-    const md_eri::Shell& s1, const md_eri::Shell& s2, double precision,
-    Df3cKetExpansion& out)
-{
-    const int l1 = s1.l, l2 = s2.l;
-    const int nt = l1 + l2 + 1;
-    out.l1 = l1;
-    out.l2 = l2;
-    out.axis_size = static_cast<std::size_t>((l1 + 1) * (l2 + 1) * nt);
-    out.npair = 0;
-    out.p.clear();
-    out.inv_p.clear();
-    out.coef.clear();
-    out.centre.clear();
-    out.E_neg.clear();
-
-    const std::array<double, 3> AB{
-        s1.center[0] - s2.center[0],
-        s1.center[1] - s2.center[1],
-        s1.center[2] - s2.center[2],
-    };
-    const double AB2 = AB[0] * AB[0] + AB[1] * AB[1] + AB[2] * AB[2];
-    auto at = [l2, nt](int i, int j, int t) noexcept {
-        return static_cast<std::size_t>((i * (l2 + 1) + j) * nt + t);
-    };
-    double E_stk[(kGeneralMaxL + 1) * (kGeneralMaxL + 1) * (2 * kGeneralMaxL + 1)];
-
-    for (const auto& pa : s1.primitives) {
-        const double ca = pa.coefficient;
-        for (const auto& pb : s2.primitives) {
-            const double cb = pb.coefficient;
-            const double p = pa.exponent + pb.exponent;
-            if (!(p > 0.0)) continue;
-            const double inv_p = 1.0 / p;
-            const double mu = pa.exponent * pb.exponent * inv_p;
-            const double c12 = ca * cb;
-            const double exp_ab = (AB2 == 0.0) ? 1.0 : detail_simd512::simd_exp_scalar(-mu * AB2);
-            if (std::abs(c12) * exp_ab < precision) continue;
-
-            const std::size_t base = out.E_neg.size();
-            out.E_neg.resize(base + 3 * out.axis_size, 0.0);
-            out.p.push_back(p);
-            out.inv_p.push_back(inv_p);
-            out.coef.push_back(c12);
-            const double inv2p = 0.5 * inv_p;
-            for (int axis = 0; axis < 3; ++axis) {
-                const auto x = static_cast<std::size_t>(axis);
-                const double P = (pa.exponent * s1.center[x] + pb.exponent * s2.center[x]) * inv_p;
-                out.centre.push_back(P);
-                const double PA = -pb.exponent * inv_p * AB[x];
-                const double PB = pa.exponent * inv_p * AB[x];
-
-                E_stk[at(0, 0, 0)] =
-                    (AB[x] == 0.0) ? 1.0 : detail_simd512::simd_exp_scalar(-mu * AB[x] * AB[x]);
-                for (int i = 0; i < l1; ++i) {
-                    for (int t = 0; t <= i + 1; ++t) {
-                        double v = 0.0;
-                        if (t > 0) v += inv2p * E_stk[at(i, 0, t - 1)];
-                        if (t <= i) v += PA * E_stk[at(i, 0, t)];
-                        if (t + 1 <= i) v += (t + 1) * E_stk[at(i, 0, t + 1)];
-                        E_stk[at(i + 1, 0, t)] = v;
-                    }
-                }
-                for (int i = 0; i <= l1; ++i) {
-                    for (int j = 0; j < l2; ++j) {
-                        for (int t = 0; t <= i + j + 1; ++t) {
-                            double v = 0.0;
-                            if (t > 0) v += inv2p * E_stk[at(i, j, t - 1)];
-                            if (t <= i + j) v += PB * E_stk[at(i, j, t)];
-                            if (t + 1 <= i + j) v += (t + 1) * E_stk[at(i, j, t + 1)];
-                            E_stk[at(i, j + 1, t)] = v;
-                        }
-                    }
-                }
-                double* __restrict__ En = out.E_neg.data() + base + x * out.axis_size;
-                for (int i = 0; i <= l1; ++i) {
-                    for (int j = 0; j <= l2; ++j) {
-                        for (int t = 0; t <= i + j; ++t) {
-                            const std::size_t idx = at(i, j, t);
-                            const double v = E_stk[idx];
-                            En[idx] = ((t & 1) != 0) ? -v : v;
-                        }
-                    }
-                }
-            }
-            ++out.npair;
-        }
-    }
-}
-
-inline void contract_df3c_ket_3stage(
-    int lP, int lc, int ld, std::size_t ncd,
-    const double* __restrict__ Ex_neg,
-    const double* __restrict__ Ey_neg,
-    const double* __restrict__ Ez_neg,
-    const double* __restrict__ R,
-    const Df2cHermiteTables& H,
-    double* __restrict__ K1,
-    double* __restrict__ Y) noexcept
-{
-    const int L = lP + lc + ld;
-    const int nt_k = lc + ld + 1;
-    const int nd = ncart(ld);
-    const int u_stride = L + 1;
-    const int tu_stride = u_stride * u_stride;
-    double U_ket[kMaxDfL + 1];
-
-    for (int cz = 0; cz <= lc; ++cz) {
-        const int lc_rem = lc - cz;
-        for (int dz = 0; dz <= ld; ++dz) {
-            const int ld_rem = ld - dz;
-            const int l_xy_ket = lc_rem + ld_rem;
-            const int vz_ket = cz + dz;
-            const double* __restrict__ ez_k = Ez_neg + (cz * (ld + 1) + dz) * nt_k;
-
-            for (int vb = 0; vb <= lP; ++vb) {
-                const int tu_max = (lP - vb) + l_xy_ket;
-                double* __restrict__ k1_vb = K1 + static_cast<std::size_t>(vb) * tu_stride;
-                for (int T = 0; T <= tu_max; ++T) {
-                    double* __restrict__ k1_row = k1_vb + T * u_stride;
-                    const int u_lim = tu_max - T;
-                    for (int U = 0; U <= u_lim; ++U) {
-                        const short* __restrict__ idx_v = H.index[T][U] + vb;
-                        double acc = ez_k[0] * R[idx_v[0]];
-                        for (int vk = 1; vk <= vz_ket; ++vk) {
-                            acc += ez_k[vk] * R[idx_v[vk]];
-                        }
-                        k1_row[U] = acc;
-                    }
-                }
-            }
-
-            for (int cx = lc_rem; cx >= 0; --cx) {
-                const int cy = lc_rem - cx;
-                const int ic = df3c_cca_cart_index(lc, cx, cz);
-                for (int dx = ld_rem; dx >= 0; --dx) {
-                    const int dy = ld_rem - dx;
-                    const int id = df3c_cca_cart_index(ld, dx, dz);
-                    const std::size_t cd = static_cast<std::size_t>(ic * nd + id);
-
-                    const int tx_k = cx + dx;
-                    const int ty_k = cy + dy;
-                    const double* __restrict__ ex_k = Ex_neg + (cx * (ld + 1) + dx) * nt_k;
-                    const double* __restrict__ ey_k = Ey_neg + (cy * (ld + 1) + dy) * nt_k;
-
-                    for (int vb = 0; vb <= lP; ++vb) {
-                        const double* __restrict__ k1_vb =
-                            K1 + static_cast<std::size_t>(vb) * tu_stride;
-                        const int ub_lim = lP - vb;
-                        for (int ub = 0; ub <= ub_lim; ++ub) {
-                            const int tb_lim = ub_lim - ub;
-                            const int T_lim = tb_lim + tx_k;
-                            for (int T = 0; T <= T_lim; ++T) {
-                                const double* __restrict__ k1_u = k1_vb + T * u_stride + ub;
-                                double acc = ey_k[0] * k1_u[0];
-                                for (int uk = 1; uk <= ty_k; ++uk) {
-                                    acc += ey_k[uk] * k1_u[uk];
-                                }
-                                U_ket[T] = acc;
-                            }
-                            const short* __restrict__ h_tb_col = &H.index[0][ub][vb];
-                            constexpr int kStepT = (kMaxDfL + 1) * (kMaxDfL + 1);
-                            for (int tb = 0; tb <= tb_lim; ++tb) {
-                                const int h_bra = h_tb_col[tb * kStepT];
-                                double val = ex_k[0] * U_ket[tb];
-                                for (int tk = 1; tk <= tx_k; ++tk) {
-                                    val += ex_k[tk] * U_ket[tb + tk];
-                                }
-                                Y[static_cast<std::size_t>(h_bra) * ncd + cd] += val;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 struct Df3cScratch {
-    Df3cKetExpansion ket;
+    HermitePairExpansion ket;
     std::vector<double> Y_herm, Y_slots, Y_ij_out, p_ij_buf, K1;
     std::vector<Vec4d> R_v, Rnext_v;
     std::array<std::vector<double>, 4> R_lanes;
@@ -1179,8 +842,7 @@ struct Df3cScratch {
 
 Df3cScratch& df3c_scratch()
 {
-    static thread_local Df3cScratch s;
-    return s;
+    return engine_scratch_slot<ScratchSlot::Df3c, Df3cScratch>();
 }
 
 }  // namespace
@@ -1250,15 +912,17 @@ void compute_df_3center(
     }
 
     Df3cScratch& scr = df3c_scratch();
-    build_df3c_ket_expansion(s_i, s_j, config.precision, scr.ket);
+    build_hermite_pair_expansion(
+        s_i, s_j, config.precision,
+        /*keep_unsigned_e=*/false, /*reject_zero_exp_sum=*/false, scr.ket);
     if (scr.ket.npair == 0) {
         std::fill_n(out, out_size, 0.0);
         return;
     }
 
     const auto& H = df2c_hermite_tables();
-    const int nh_P = num_df_hermite(lP);
-    const int nh_tot = num_df_hermite(L);
+    const int nh_P = num_tetrahedral_hermite(lP);
+    const int nh_tot = num_tetrahedral_hermite(L);
     const std::size_t n_ij_cart =
         static_cast<std::size_t>(ncart(li)) * static_cast<std::size_t>(ncart(lj));
 
@@ -1334,7 +998,7 @@ void compute_df_3center(
                     fac *= neg2r;
                 }
                 const double* cur = build_df2c_hermite_scalar(L, G_stk, PQ, H, r_a, r_b);
-                contract_df3c_ket_3stage(
+                contract_hermite_ket_3stage(
                     lP, li, lj, n_ij_cart,
                     scr.ket.e_neg(ik, 0), scr.ket.e_neg(ik, 1), scr.ket.e_neg(ik, 2),
                     cur, H, scr.K1.data(), scr.Y_herm.data());
@@ -1346,7 +1010,6 @@ void compute_df_3center(
                 alignas(32) double T_arr[4];
                 alignas(32) double scale_arr[4];
                 alignas(32) double pq_arr[3][4];
-                bool simd_boys_ok = true;
 
                 for (int lane = 0; lane < 4; ++lane) {
                     const std::size_t ik =
@@ -1357,9 +1020,8 @@ void compute_df_3center(
                     const double dx = P0 - scr.ket.centre[3 * ik];
                     const double dy = P1 - scr.ket.centre[3 * ik + 1];
                     const double dz = P2 - scr.ket.centre[3 * ik + 2];
-                    const double T = rho * (dx * dx + dy * dy + dz * dz);
                     rho_arr[lane] = rho;
-                    T_arr[lane] = T;
+                    T_arr[lane] = rho * (dx * dx + dy * dy + dz * dz);
                     pq_arr[0][lane] = dx;
                     pq_arr[1][lane] = dy;
                     pq_arr[2][lane] = dz;
@@ -1368,80 +1030,25 @@ void compute_df_3center(
                             ? (kTwoPi52 * p_pref * scr.ket.inv_p[ik] * std::sqrt(inv_pq) *
                                scr.ket.coef[ik])
                             : 0.0;
-                    if (!has_kernel && lane < nvalid) {
-                        if (has_full && T >= kBoysTMax && T < kBoysExactMidRangeTMax) {
-                            simd_boys_ok = false;
-                        }
-                        if (has_lr) {
-                            const double theta2 = omega2 / (omega2 + rho);
-                            const double Te = theta2 * T;
-                            if (Te >= kBoysTMax && Te < kBoysExactMidRangeTMax) {
-                                simd_boys_ok = false;
-                            }
-                        }
-                    }
                 }
 
                 const Vec4d rho_v = Vec4d::load(rho_arr);
                 const Vec4d T_v = Vec4d::load(T_arr);
                 const Vec4d pref_v = Vec4d::load(scale_arr);
-                const Vec4d neg2r_v = Vec4d(-2.0) * rho_v;
                 Vec4d G_v[kBoysMaxM + 1];
 
                 if (has_kernel) {
+                    const Vec4d neg2r_v = Vec4d(-2.0) * rho_v;
                     kernel_core_integrals_phmd4(*config.kernel, rho_v, T_v, L, G_v);
                     Vec4d fac = pref_v;
                     for (int m = 0; m <= L; ++m) {
                         G_v[m] *= fac;
                         fac *= neg2r_v;
                     }
-                } else if (simd_boys_ok) [[likely]] {
-                    for (int m = 0; m <= L; ++m) G_v[m] = Vec4d(0.0);
-                    Vec4d F_v[kBoysMaxM + 1];
-                    if (has_full) {
-                        boys_func_vec4(T_v, L, F_v);
-                        Vec4d fac = pref_v * Vec4d(config.full_scale);
-                        for (int m = 0; m <= L; ++m) {
-                            G_v[m] = vec4_fmadd(fac, F_v[m], G_v[m]);
-                            fac *= neg2r_v;
-                        }
-                    }
-                    if (has_lr) {
-                        const Vec4d omega2_v(omega2);
-                        const Vec4d theta2_v = omega2_v / (omega2_v + rho_v);
-                        boys_func_vec4(theta2_v * T_v, L, F_v);
-                        Vec4d fac = pref_v * Vec4d(config.erf_scale) * vec4_sqrt(theta2_v);
-                        const Vec4d step_v = neg2r_v * theta2_v;
-                        for (int m = 0; m <= L; ++m) {
-                            G_v[m] = vec4_fmadd(fac, F_v[m], G_v[m]);
-                            fac *= step_v;
-                        }
-                    }
                 } else {
-                    alignas(32) double G_lane[kBoysMaxM + 1][4]{};
-                    for (int l = 0; l < nvalid; ++l) {
-                        const double rho = rho_arr[l], T = T_arr[l], pref = scale_arr[l];
-                        const double neg2r = -2.0 * rho;
-                        if (has_full) {
-                            boys_func_exact_scalar(T, L, F_tmp);
-                            double fac = pref * config.full_scale;
-                            for (int m = 0; m <= L; ++m) {
-                                G_lane[m][l] += fac * F_tmp[m];
-                                fac *= neg2r;
-                            }
-                        }
-                        if (has_lr) {
-                            const double theta2 = omega2 / (omega2 + rho);
-                            boys_func_exact_scalar(theta2 * T, L, F_tmp);
-                            double fac = pref * config.erf_scale * std::sqrt(theta2);
-                            const double step = neg2r * theta2;
-                            for (int m = 0; m <= L; ++m) {
-                                G_lane[m][l] += fac * F_tmp[m];
-                                fac *= step;
-                            }
-                        }
-                    }
-                    for (int m = 0; m <= L; ++m) G_v[m] = Vec4d::load(G_lane[m]);
+                    eval_rsh_boys_scaled_vec4(
+                        L, rho_v, T_v, pref_v,
+                        has_full, config.full_scale, has_lr, config.erf_scale, omega2, G_v);
                 }
 
                 const Vec4d pq_v[3] = {
@@ -1449,34 +1056,14 @@ void compute_df_3center(
                     Vec4d::load(pq_arr[1]),
                     Vec4d::load(pq_arr[2]),
                 };
-                Vec4d* cur_v = scr.R_v.data();
-                Vec4d* nxt_v = scr.Rnext_v.data();
-                cur_v[0] = G_v[L];
-                for (int m = L - 1; m >= 0; --m) {
-                    nxt_v[0] = G_v[m];
-                    const int n = num_df_hermite(L - m);
-                    for (int h = 1; h < n; ++h) {
-                        const auto hi = static_cast<std::size_t>(h);
-                        nxt_v[h] = pq_v[H.axis[hi]] * cur_v[H.lower1[hi]] +
-                                   Vec4d(H.coef[hi]) * cur_v[H.lower2[hi]];
-                    }
-                    std::swap(cur_v, nxt_v);
-                }
+                Vec4d* cur_v = eval_tetrahedral_hermite_r(
+                    L, H, G_v, pq_v, scr.R_v.data(), scr.Rnext_v.data());
 
-                double* rl[4] = {
-                    scr.R_lanes[0].data(), scr.R_lanes[1].data(),
-                    scr.R_lanes[2].data(), scr.R_lanes[3].data(),
-                };
-                for (int h = 0; h < nh_tot; ++h) {
-                    alignas(32) double tmp[4];
-                    cur_v[h].store(tmp);
-                    for (int lane = 0; lane < nvalid; ++lane) {
-                        rl[lane][h] = tmp[lane];
-                    }
-                }
+                double* rl[4];
+                unpack_hermite_vec4_lanes(cur_v, nh_tot, nvalid, scr.R_lanes, rl);
                 for (int lane = 0; lane < nvalid; ++lane) {
                     const std::size_t ik = ik0 + static_cast<std::size_t>(lane);
-                    contract_df3c_ket_3stage(
+                    contract_hermite_ket_3stage(
                         lP, li, lj, n_ij_cart,
                         scr.ket.e_neg(ik, 0), scr.ket.e_neg(ik, 1), scr.ket.e_neg(ik, 2),
                         rl[lane], H, scr.K1.data(), scr.Y_herm.data());

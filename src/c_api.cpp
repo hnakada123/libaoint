@@ -62,6 +62,7 @@ struct libaoint_schwarz {
 
 struct libaoint_deriv1_screener_scratch {
     libaoint::Deriv1ScreenerScratch impl;
+    std::vector<libaoint::Deriv1QuartetCandidate> c_batch_buf;
 };
 
 struct libaoint_deriv1_screener {
@@ -70,6 +71,7 @@ struct libaoint_deriv1_screener {
 
 struct libaoint_deriv2_screener_scratch {
     libaoint::Deriv2ScreenerScratch impl;
+    std::vector<libaoint::Deriv2QuartetCandidate> c_batch_buf;
 };
 
 struct libaoint_deriv2_screener {
@@ -168,6 +170,150 @@ libaoint::GaussianCharges build_gaussian_charges(
             zetas[i]});
     }
     return out;
+}
+
+template <class Handle>
+int c_set_precision(Handle* h, double prec, const char* fn)
+{
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        h->impl.set_precision(prec);
+    });
+}
+
+template <class Handle>
+int c_prescale_by(Handle* h, double scale, const char* fn)
+{
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        h->impl.prescale_by(scale);
+    });
+}
+
+template <class Handle>
+int c_set_cartesian_norm(Handle* h, int norm, const char* fn)
+{
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        h->impl.set(parse_cart_norm(norm));
+    });
+}
+
+template <class Handle>
+int c_set_omega(Handle* h, double omega, const char* fn)
+{
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        h->impl.set_params(omega);
+    });
+}
+
+template <class Handle>
+int c_set_erfx(Handle* h, double omega, double lambda, double sigma, const char* fn)
+{
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        h->impl.set_params(std::array<double, 3>{{omega, lambda, sigma}});
+    });
+}
+
+template <class Handle>
+int c_set_origin(Handle* h, const double origin[3], const char* fn)
+{
+    return guard([&] {
+        if (!h || !origin) throw std::invalid_argument(std::string(fn) + ": null argument");
+        h->impl.set_params(std::array<double, 3>{{origin[0], origin[1], origin[2]}});
+    });
+}
+
+template <class Handle>
+int c_set_point_charges(
+    Handle* h, size_t ncharges, const double* charges, const double* coords_xyz, const char* fn)
+{
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        h->impl.set_params(build_point_charges(ncharges, charges, coords_xyz));
+    });
+}
+
+template <class Handle>
+int c_set_gaussian_charges(
+    Handle* h,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz,
+    const double* zetas,
+    const char* fn)
+{
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        h->impl.set_params(build_gaussian_charges(ncharges, charges, coords_xyz, zetas));
+    });
+}
+
+template <class Handle>
+int c_set_attenuated_charges(
+    Handle* h,
+    double omega,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz,
+    const double* zetas,
+    const char* fn)
+{
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        if (zetas == nullptr) {
+            h->impl.set_params(
+                std::make_tuple(omega, build_point_charges(ncharges, charges, coords_xyz)));
+        } else {
+            h->impl.set_params(
+                std::make_tuple(omega,
+                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)));
+        }
+    });
+}
+
+template <class Handle>
+int c_set_erfx_charges(
+    Handle* h,
+    double omega,
+    double lambda,
+    double sigma,
+    size_t ncharges,
+    const double* charges,
+    const double* coords_xyz,
+    const double* zetas,
+    const char* fn)
+{
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        const std::array<double, 3> triple{{omega, lambda, sigma}};
+        if (zetas == nullptr) {
+            h->impl.set_params(
+                std::make_tuple(triple, build_point_charges(ncharges, charges, coords_xyz)));
+        } else {
+            h->impl.set_params(
+                std::make_tuple(triple,
+                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)));
+        }
+    });
+}
+
+template <class Handle>
+int c_set_geminal(
+    Handle* h, size_t nterms, const double* exponents, const double* coeffs, const char* fn)
+{
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
+        if (nterms > 0 && (!exponents || !coeffs)) {
+            throw std::invalid_argument(std::string(fn) + ": null geminal array");
+        }
+        libaoint::ContractedGaussianGeminal g;
+        g.reserve(nterms);
+        for (size_t i = 0; i < nterms; ++i) g.emplace_back(exponents[i], coeffs[i]);
+        h->impl.set_params(std::move(g));
+    });
 }
 
 }  // namespace
@@ -300,64 +446,39 @@ void libaoint_engine_destroy(libaoint_engine_t* eng)
 
 int libaoint_engine_set_precision(libaoint_engine_t* eng, double prec)
 {
-    return guard([&] {
-        if (!eng) throw std::invalid_argument("libaoint_engine_set_precision: null engine");
-        eng->impl.set_precision(prec);
-    });
+    return c_set_precision(eng, prec, "libaoint_engine_set_precision");
 }
 
 int libaoint_engine_prescale_by(libaoint_engine_t* eng, double scale)
 {
-    return guard([&] {
-        if (!eng) throw std::invalid_argument("libaoint_engine_prescale_by: null engine");
-        eng->impl.prescale_by(scale);
-    });
+    return c_prescale_by(eng, scale, "libaoint_engine_prescale_by");
 }
 
 int libaoint_engine_set_cartesian_norm(libaoint_engine_t* eng, int norm)
 {
-    return guard([&] {
-        if (!eng) throw std::invalid_argument("libaoint_engine_set_cartesian_norm: null engine");
-        eng->impl.set(parse_cart_norm(norm));
-    });
+    return c_set_cartesian_norm(eng, norm, "libaoint_engine_set_cartesian_norm");
 }
 
 int libaoint_engine_set_omega(libaoint_engine_t* eng, double omega)
 {
-    return guard([&] {
-        if (!eng) throw std::invalid_argument("libaoint_engine_set_omega: null engine");
-        eng->impl.set_params(omega);
-    });
+    return c_set_omega(eng, omega, "libaoint_engine_set_omega");
 }
 
 int libaoint_engine_set_erfx(libaoint_engine_t* eng, double omega, double lambda, double sigma)
 {
-    return guard([&] {
-        if (!eng) throw std::invalid_argument("libaoint_engine_set_erfx: null engine");
-        eng->impl.set_params(std::array<double, 3>{{omega, lambda, sigma}});
-    });
+    return c_set_erfx(eng, omega, lambda, sigma, "libaoint_engine_set_erfx");
 }
 
 int libaoint_engine_set_origin(libaoint_engine_t* eng, const double origin[3])
 {
-    return guard([&] {
-        if (!eng || !origin) {
-            throw std::invalid_argument("libaoint_engine_set_origin: null argument");
-        }
-        eng->impl.set_params(std::array<double, 3>{{origin[0], origin[1], origin[2]}});
-    });
+    return c_set_origin(eng, origin, "libaoint_engine_set_origin");
 }
 
 int libaoint_engine_set_point_charges(
-    libaoint_engine_t* eng,
-    size_t ncharges,
-    const double* charges,
-    const double* coords_xyz)
+    libaoint_engine_t* eng, size_t ncharges, const double* charges, const double* coords_xyz)
 {
-    return guard([&] {
-        if (!eng) throw std::invalid_argument("libaoint_engine_set_point_charges: null engine");
-        eng->impl.set_params(build_point_charges(ncharges, charges, coords_xyz));
-    });
+    return c_set_point_charges(
+        eng, ncharges, charges, coords_xyz, "libaoint_engine_set_point_charges");
 }
 
 int libaoint_engine_set_gaussian_charges(
@@ -367,10 +488,8 @@ int libaoint_engine_set_gaussian_charges(
     const double* coords_xyz,
     const double* zetas)
 {
-    return guard([&] {
-        if (!eng) throw std::invalid_argument("libaoint_engine_set_gaussian_charges: null engine");
-        eng->impl.set_params(build_gaussian_charges(ncharges, charges, coords_xyz, zetas));
-    });
+    return c_set_gaussian_charges(
+        eng, ncharges, charges, coords_xyz, zetas, "libaoint_engine_set_gaussian_charges");
 }
 
 int libaoint_engine_set_attenuated_charges(
@@ -381,18 +500,9 @@ int libaoint_engine_set_attenuated_charges(
     const double* coords_xyz,
     const double* zetas)
 {
-    return guard([&] {
-        if (!eng) {
-            throw std::invalid_argument("libaoint_engine_set_attenuated_charges: null engine");
-        }
-        if (zetas == nullptr) {
-            eng->impl.set_params(
-                std::make_tuple(omega, build_point_charges(ncharges, charges, coords_xyz)));
-        } else {
-            eng->impl.set_params(
-                std::make_tuple(omega, build_gaussian_charges(ncharges, charges, coords_xyz, zetas)));
-        }
-    });
+    return c_set_attenuated_charges(
+        eng, omega, ncharges, charges, coords_xyz, zetas,
+        "libaoint_engine_set_attenuated_charges");
 }
 
 int libaoint_engine_set_erfx_charges(
@@ -405,35 +515,15 @@ int libaoint_engine_set_erfx_charges(
     const double* coords_xyz,
     const double* zetas)
 {
-    return guard([&] {
-        if (!eng) throw std::invalid_argument("libaoint_engine_set_erfx_charges: null engine");
-        const std::array<double, 3> triple{{omega, lambda, sigma}};
-        if (zetas == nullptr) {
-            eng->impl.set_params(
-                std::make_tuple(triple, build_point_charges(ncharges, charges, coords_xyz)));
-        } else {
-            eng->impl.set_params(
-                std::make_tuple(triple, build_gaussian_charges(ncharges, charges, coords_xyz, zetas)));
-        }
-    });
+    return c_set_erfx_charges(
+        eng, omega, lambda, sigma, ncharges, charges, coords_xyz, zetas,
+        "libaoint_engine_set_erfx_charges");
 }
 
 int libaoint_engine_set_geminal(
-    libaoint_engine_t* eng,
-    size_t nterms,
-    const double* exponents,
-    const double* coeffs)
+    libaoint_engine_t* eng, size_t nterms, const double* exponents, const double* coeffs)
 {
-    return guard([&] {
-        if (!eng) throw std::invalid_argument("libaoint_engine_set_geminal: null engine");
-        if (nterms > 0 && (!exponents || !coeffs)) {
-            throw std::invalid_argument("libaoint_engine_set_geminal: null geminal array");
-        }
-        libaoint::ContractedGaussianGeminal g;
-        g.reserve(nterms);
-        for (size_t i = 0; i < nterms; ++i) g.emplace_back(exponents[i], coeffs[i]);
-        eng->impl.set_params(std::move(g));
-    });
+    return c_set_geminal(eng, nterms, exponents, coeffs, "libaoint_engine_set_geminal");
 }
 
 int libaoint_engine_nshellsets(const libaoint_engine_t* eng, size_t* out_nsets)
@@ -1211,17 +1301,16 @@ int libaoint_deriv1_screener_next_batch(
             throw std::invalid_argument(
                 "libaoint_deriv1_screener_next_batch: out_candidates is null");
         }
-        static_assert(sizeof(libaoint_deriv1_candidate_t) ==
-                      sizeof(libaoint::Deriv1QuartetCandidate));
-        std::vector<libaoint::Deriv1QuartetCandidate> tmp(max_out);
+        auto& buf = scratch->c_batch_buf;
+        if (buf.size() < max_out) buf.resize(max_out);
         const size_t n = screener->impl.next_batch(
-            inout_bra_pair_cursor, scratch->impl, tmp.data(), max_out);
+            inout_bra_pair_cursor, scratch->impl, buf.data(), max_out);
         for (size_t idx = 0; idx < n; ++idx) {
-            out_candidates[idx].i = tmp[idx].i;
-            out_candidates[idx].j = tmp[idx].j;
-            out_candidates[idx].k = tmp[idx].k;
-            out_candidates[idx].l = tmp[idx].l;
-            out_candidates[idx].axis_mask = tmp[idx].axis_mask;
+            out_candidates[idx].i = buf[idx].i;
+            out_candidates[idx].j = buf[idx].j;
+            out_candidates[idx].k = buf[idx].k;
+            out_candidates[idx].l = buf[idx].l;
+            out_candidates[idx].axis_mask = buf[idx].axis_mask;
         }
         *out_written = n;
     });
@@ -1290,17 +1379,16 @@ int libaoint_deriv2_screener_next_batch(
             throw std::invalid_argument(
                 "libaoint_deriv2_screener_next_batch: out_candidates is null");
         }
-        static_assert(sizeof(libaoint_deriv2_candidate_t) ==
-                      sizeof(libaoint::Deriv2QuartetCandidate));
-        std::vector<libaoint::Deriv2QuartetCandidate> tmp(max_out);
+        auto& buf = scratch->c_batch_buf;
+        if (buf.size() < max_out) buf.resize(max_out);
         const size_t n = screener->impl.next_batch(
-            inout_bra_pair_cursor, scratch->impl, tmp.data(), max_out);
+            inout_bra_pair_cursor, scratch->impl, buf.data(), max_out);
         for (size_t idx = 0; idx < n; ++idx) {
-            out_candidates[idx].i = tmp[idx].i;
-            out_candidates[idx].j = tmp[idx].j;
-            out_candidates[idx].k = tmp[idx].k;
-            out_candidates[idx].l = tmp[idx].l;
-            out_candidates[idx].bound = tmp[idx].bound;
+            out_candidates[idx].i = buf[idx].i;
+            out_candidates[idx].j = buf[idx].j;
+            out_candidates[idx].k = buf[idx].k;
+            out_candidates[idx].l = buf[idx].l;
+            out_candidates[idx].bound = buf[idx].bound;
         }
         *out_written = n;
     });
@@ -1344,10 +1432,7 @@ void libaoint_evaluator_destroy(libaoint_evaluator_t* ev)
 
 int libaoint_evaluator_set_precision(libaoint_evaluator_t* ev, double prec)
 {
-    return guard([&] {
-        if (!ev) throw std::invalid_argument("libaoint_evaluator_set_precision: null evaluator");
-        ev->impl.set_precision(prec);
-    });
+    return c_set_precision(ev, prec, "libaoint_evaluator_set_precision");
 }
 
 int libaoint_evaluator_set_screening_method(libaoint_evaluator_t* ev, int method)
@@ -1375,20 +1460,12 @@ int libaoint_evaluator_set_screening_method(libaoint_evaluator_t* ev, int method
 
 int libaoint_evaluator_prescale_by(libaoint_evaluator_t* ev, double scale)
 {
-    return guard([&] {
-        if (!ev) throw std::invalid_argument("libaoint_evaluator_prescale_by: null evaluator");
-        ev->impl.prescale_by(scale);
-    });
+    return c_prescale_by(ev, scale, "libaoint_evaluator_prescale_by");
 }
 
 int libaoint_evaluator_set_cartesian_norm(libaoint_evaluator_t* ev, int norm)
 {
-    return guard([&] {
-        if (!ev) {
-            throw std::invalid_argument("libaoint_evaluator_set_cartesian_norm: null evaluator");
-        }
-        ev->impl.set(parse_cart_norm(norm));
-    });
+    return c_set_cartesian_norm(ev, norm, "libaoint_evaluator_set_cartesian_norm");
 }
 
 int libaoint_evaluator_set_schwarz_bounds(
@@ -1402,8 +1479,6 @@ int libaoint_evaluator_set_schwarz_bounds(
             ev->impl.set_schwarz_bounds(nullptr);
             ev->held_schwarz.reset();
         } else {
-            // Validate against `bounds->impl` first; keep an internal shared_ptr-backed
-            // copy so destroying the C `libaoint_schwarz_t*` early cannot dangle.
             libaoint::SchwarzBounds copy = bounds->impl;
             ev->impl.set_schwarz_bounds(&copy);
             ev->held_schwarz.emplace(std::move(copy));
@@ -1414,43 +1489,25 @@ int libaoint_evaluator_set_schwarz_bounds(
 
 int libaoint_evaluator_set_omega(libaoint_evaluator_t* ev, double omega)
 {
-    return guard([&] {
-        if (!ev) throw std::invalid_argument("libaoint_evaluator_set_omega: null evaluator");
-        ev->impl.set_params(omega);
-    });
+    return c_set_omega(ev, omega, "libaoint_evaluator_set_omega");
 }
 
 int libaoint_evaluator_set_erfx(
     libaoint_evaluator_t* ev, double omega, double lambda, double sigma)
 {
-    return guard([&] {
-        if (!ev) throw std::invalid_argument("libaoint_evaluator_set_erfx: null evaluator");
-        ev->impl.set_params(std::array<double, 3>{{omega, lambda, sigma}});
-    });
+    return c_set_erfx(ev, omega, lambda, sigma, "libaoint_evaluator_set_erfx");
 }
 
 int libaoint_evaluator_set_origin(libaoint_evaluator_t* ev, const double origin[3])
 {
-    return guard([&] {
-        if (!ev || !origin) {
-            throw std::invalid_argument("libaoint_evaluator_set_origin: null argument");
-        }
-        ev->impl.set_params(std::array<double, 3>{{origin[0], origin[1], origin[2]}});
-    });
+    return c_set_origin(ev, origin, "libaoint_evaluator_set_origin");
 }
 
 int libaoint_evaluator_set_point_charges(
-    libaoint_evaluator_t* ev,
-    size_t ncharges,
-    const double* charges,
-    const double* coords_xyz)
+    libaoint_evaluator_t* ev, size_t ncharges, const double* charges, const double* coords_xyz)
 {
-    return guard([&] {
-        if (!ev) {
-            throw std::invalid_argument("libaoint_evaluator_set_point_charges: null evaluator");
-        }
-        ev->impl.set_params(build_point_charges(ncharges, charges, coords_xyz));
-    });
+    return c_set_point_charges(
+        ev, ncharges, charges, coords_xyz, "libaoint_evaluator_set_point_charges");
 }
 
 int libaoint_evaluator_set_gaussian_charges(
@@ -1460,12 +1517,8 @@ int libaoint_evaluator_set_gaussian_charges(
     const double* coords_xyz,
     const double* zetas)
 {
-    return guard([&] {
-        if (!ev) {
-            throw std::invalid_argument("libaoint_evaluator_set_gaussian_charges: null evaluator");
-        }
-        ev->impl.set_params(build_gaussian_charges(ncharges, charges, coords_xyz, zetas));
-    });
+    return c_set_gaussian_charges(
+        ev, ncharges, charges, coords_xyz, zetas, "libaoint_evaluator_set_gaussian_charges");
 }
 
 int libaoint_evaluator_set_attenuated_charges(
@@ -1476,20 +1529,9 @@ int libaoint_evaluator_set_attenuated_charges(
     const double* coords_xyz,
     const double* zetas)
 {
-    return guard([&] {
-        if (!ev) {
-            throw std::invalid_argument(
-                "libaoint_evaluator_set_attenuated_charges: null evaluator");
-        }
-        if (zetas == nullptr) {
-            ev->impl.set_params(
-                std::make_tuple(omega, build_point_charges(ncharges, charges, coords_xyz)));
-        } else {
-            ev->impl.set_params(
-                std::make_tuple(omega,
-                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)));
-        }
-    });
+    return c_set_attenuated_charges(
+        ev, omega, ncharges, charges, coords_xyz, zetas,
+        "libaoint_evaluator_set_attenuated_charges");
 }
 
 int libaoint_evaluator_set_erfx_charges(
@@ -1502,20 +1544,9 @@ int libaoint_evaluator_set_erfx_charges(
     const double* coords_xyz,
     const double* zetas)
 {
-    return guard([&] {
-        if (!ev) {
-            throw std::invalid_argument("libaoint_evaluator_set_erfx_charges: null evaluator");
-        }
-        const std::array<double, 3> triple{{omega, lambda, sigma}};
-        if (zetas == nullptr) {
-            ev->impl.set_params(
-                std::make_tuple(triple, build_point_charges(ncharges, charges, coords_xyz)));
-        } else {
-            ev->impl.set_params(
-                std::make_tuple(triple,
-                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)));
-        }
-    });
+    return c_set_erfx_charges(
+        ev, omega, lambda, sigma, ncharges, charges, coords_xyz, zetas,
+        "libaoint_evaluator_set_erfx_charges");
 }
 
 int libaoint_evaluator_set_geminal(
@@ -1524,16 +1555,7 @@ int libaoint_evaluator_set_geminal(
     const double* exponents,
     const double* coeffs)
 {
-    return guard([&] {
-        if (!ev) throw std::invalid_argument("libaoint_evaluator_set_geminal: null evaluator");
-        if (nterms > 0 && (!exponents || !coeffs)) {
-            throw std::invalid_argument("libaoint_evaluator_set_geminal: null geminal array");
-        }
-        libaoint::ContractedGaussianGeminal g;
-        g.reserve(nterms);
-        for (size_t i = 0; i < nterms; ++i) g.emplace_back(exponents[i], coeffs[i]);
-        ev->impl.set_params(std::move(g));
-    });
+    return c_set_geminal(ev, nterms, exponents, coeffs, "libaoint_evaluator_set_geminal");
 }
 
 int libaoint_evaluator_nshellsets(const libaoint_evaluator_t* ev, size_t* out_nsets)

@@ -9,7 +9,7 @@
 #include "pair_cache.hpp"
 #include "ph_frame.hpp"
 #include "rys_quad.hpp"
-#include "simd512.hpp"
+#include "simd.hpp"
 #include "two_body_core.hpp"
 
 #include <cmath>
@@ -423,14 +423,14 @@ inline int fill_rys_config_roots(
             t2_out[total] = x;
             prefW_out[total] = base_pref * (c * kHalfSqrtPi * rho * inv_sum *
                                             std::sqrt(inv_sum) *
-                                            detail_simd512::simd_exp_scalar(-T * x));
+                                            fast_exp_scalar(-T * x));
             total += 1;
             break;
         }
         case KernelKind::delta: {
             t2_out[total] = 1.0;
             prefW_out[total] =
-                base_pref * (c * rho * (0.5 / kPi) * detail_simd512::simd_exp_scalar(-T));
+                base_pref * (c * rho * (0.5 / kPi) * fast_exp_scalar(-T));
             total += 1;
             break;
         }
@@ -440,7 +440,7 @@ inline int fill_rys_config_roots(
             const double x = term.param * inv_sum;
             const double y = rho * inv_sum;
             rys::roots_weights(nroots, y * T, t2_out + total, prefW_out + total);
-            const double gp = base_pref * (c * y * detail_simd512::simd_exp_scalar(-T * x));
+            const double gp = base_pref * (c * y * fast_exp_scalar(-T * x));
             for (int r = 0; r < nroots; ++r) {
                 t2_out[total + r] = x + y * t2_out[total + r];
                 prefW_out[total + r] *= gp;

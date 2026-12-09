@@ -2,6 +2,10 @@
 
 #include "libaoint/initialize.h"
 
+#include "shell_screening_cache.hpp"
+
+#include "engine/engine_scratch.hpp"
+
 #include <atomic>
 #include <iostream>
 #include <mutex>
@@ -41,11 +45,15 @@ void initialize(std::ostream& os)
 
 void finalize()
 {
-    const std::lock_guard<std::mutex> lock(g_init_mutex);
-    g_verbose.store(false, std::memory_order_release);
-    g_verbose_stream.store(nullptr, std::memory_order_release);
-    g_solid_harmonics_ordering.store(SHGShellOrdering_Standard, std::memory_order_release);
-    g_initialized.store(false, std::memory_order_release);
+    {
+        const std::lock_guard<std::mutex> lock(g_init_mutex);
+        g_verbose.store(false, std::memory_order_release);
+        g_verbose_stream.store(nullptr, std::memory_order_release);
+        g_solid_harmonics_ordering.store(SHGShellOrdering_Standard, std::memory_order_release);
+        g_initialized.store(false, std::memory_order_release);
+    }
+    detail::release_engine_thread_cache();
+    engine::release_thread_engine_scratch();
 }
 
 void set_solid_harmonics_ordering(SHGShellOrdering sho)

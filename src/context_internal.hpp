@@ -35,6 +35,38 @@ struct BasisContextImpl {
     int natoms = 0;
 };
 
+struct QuartetAtomGroups {
+    int group_count = 0;
+    std::array<int, 4> atom_of_group{{-1, -1, -1, -1}};
+    std::array<std::uint8_t, 4> center_mask_of_group{{0, 0, 0, 0}};
+};
+
+// Group 4 shell centres by nuclear atom index (`>= 0`); floating centres (`< 0`)
+// receive distinct negative group tags `(-1 - pos)`.
+inline QuartetAtomGroups group_quartet_atoms(const std::array<int, 4>& atoms) noexcept
+{
+    QuartetAtomGroups out;
+    for (int pos = 0; pos < 4; ++pos) {
+        const int atom = atoms[static_cast<std::size_t>(pos)];
+        int g = -1;
+        if (atom >= 0) {
+            for (int idx = 0; idx < out.group_count; ++idx) {
+                if (out.atom_of_group[static_cast<std::size_t>(idx)] == atom) {
+                    g = idx;
+                    break;
+                }
+            }
+        }
+        if (g < 0) {
+            g = out.group_count++;
+            out.atom_of_group[static_cast<std::size_t>(g)] = (atom >= 0) ? atom : (-1 - pos);
+        }
+        out.center_mask_of_group[static_cast<std::size_t>(g)] |=
+            static_cast<std::uint8_t>(1u << pos);
+    }
+    return out;
+}
+
 // Allocate a block of `count` unique non-zero 64-bit internal shell UIDs in
 // `[0x80000ULL, 0x03FFFFFFFFFFFFFFULL]` (disjoint from `ShellUidRegistry`'s
 // `[1, 32768]` across all derivative shift depths).  Returns 0 only if the

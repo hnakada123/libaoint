@@ -3,6 +3,7 @@
 #include "overlap_3c.hpp"
 
 #include "axis_transform.hpp"
+#include "engine_scratch.hpp"
 #include "math_tables.hpp"
 
 #include <algorithm>
@@ -494,7 +495,7 @@ void compute_overlap_3c(
         static_cast<std::size_t>(axis_output_dim(b.l, params.axis_modes[1])) *
         static_cast<std::size_t>(axis_output_dim(c.l, params.axis_modes[2]));
 
-    static thread_local std::vector<double> cart_buf;
+    auto& cart_buf = engine_scratch_slot<ScratchSlot::Overlap3c, std::vector<double>>();
     cart_buf.resize(nsets * cart_block);
     compute_overlap_3c_cartesian(deriv_order, a, b, c, cart_buf.data());
 

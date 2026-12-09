@@ -3,7 +3,6 @@
 #include "libaoint/context.h"
 
 #include "context_internal.hpp"
-#include "engine/derivative_shift.hpp"
 #include "engine_params.hpp"
 
 #include <algorithm>
@@ -24,64 +23,6 @@ constexpr std::uint64_t kFirstContextUid = 0x00080000ULL;           // > 9 * She
 constexpr std::uint64_t kMaxContextUid = 0x03FFFFFFFFFFFFFFULL;     // prevents 64-bit wrap after two (3*uid+2) shifts and << 2
 
 std::atomic<std::uint64_t> g_next_context_uid{kFirstContextUid};
-
-void validate_and_convert_shell(
-    const Shell& s,
-    std::size_t index,
-    std::uint64_t uid,
-    engine::md_eri::Shell& out)
-{
-    if (s.contr.size() != 1) {
-        throw std::invalid_argument(
-            "libaoint::BasisContext: shell " + std::to_string(index) +
-            " has " + std::to_string(s.contr.size()) +
-            " contractions (split general contractions into one shell per contraction)");
-    }
-    const auto& c = s.contr[0];
-    if (c.l < 0) {
-        throw std::invalid_argument(
-            "libaoint::BasisContext: shell " + std::to_string(index) +
-            " has negative angular momentum");
-    }
-    if (s.alpha.empty()) {
-        throw std::invalid_argument(
-            "libaoint::BasisContext: shell " + std::to_string(index) +
-            " has zero primitives");
-    }
-    if (c.coeff.size() != s.alpha.size()) {
-        throw std::invalid_argument(
-            "libaoint::BasisContext: shell " + std::to_string(index) +
-            " coefficient count does not match exponent count");
-    }
-    if (!std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
-        throw std::invalid_argument(
-            "libaoint::BasisContext: shell " + std::to_string(index) +
-            " has non-finite center coordinates");
-    }
-    out.l = c.l;
-    out.center = s.O;
-    out.uid = uid;
-    out.uid_shift_depth = 0;
-    out.shifted_up = nullptr;
-    out.shifted_dn = nullptr;
-    out.primitives.resize(s.alpha.size());
-    for (std::size_t p = 0; p < s.alpha.size(); ++p) {
-        if (!(s.alpha[p] > 0.0) || !std::isfinite(s.alpha[p])) {
-            throw std::invalid_argument(
-                "libaoint::BasisContext: shell " + std::to_string(index) +
-                " primitive exponents must be positive and finite");
-        }
-        if (!std::isfinite(c.coeff[p])) {
-            throw std::invalid_argument(
-                "libaoint::BasisContext: shell " + std::to_string(index) +
-                " primitive coefficients must be finite");
-        }
-        out.primitives[p].exponent = s.alpha[p];
-        out.primitives[p].coefficient = c.coeff[p];
-    }
-    out.single_prim_inv_exp =
-        (out.primitives.size() == 1) ? (1.0 / out.primitives[0].exponent) : 0.0;
-}
 
 std::shared_ptr<const BasisContextImpl> build_context_impl(
     const std::vector<Shell>& shells,
@@ -119,37 +60,20 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
         const std::uint64_t uid =
             (base_uid != 0) ? (base_uid + static_cast<std::uint64_t>(i)) : 0ULL;
         auto& esh = impl->engine_shells[i];
-        validate_and_convert_shell(impl->shells[i], i, uid, esh);
+        const std::string caller = "libaoint::BasisContext: shell " + std::to_string(i);
+        validate_and_convert_shell(
+            impl->shells[i], uid,
+            /*require_positive_exponents=*/true,
+            /*require_nonempty=*/true,
+            caller.c_str(),
+            esh);
+        attach_shifted_shells_d1(esh, impl->shells_up1[i], impl->shells_dn1[i]);
+        attach_shifted_shells_d2(
+            esh,
+            impl->shells_up1[i], impl->shells_dn1[i],
+            impl->shells_up2[i], impl->shells_mid2[i], impl->shells_dn2[i]);
 
-        const int l = impl->shells[i].contr[0].l;
-        if (l + 1 <= engine::md_eri::kMaxShellL) {
-            engine::make_derivative_shifted_shell(
-                esh, 1, l + 1, impl->shells_up1[i], /*update_uid=*/true);
-            esh.shifted_up = &impl->shells_up1[i];
-
-            engine::make_derivative_shifted_shell(
-                impl->shells_up1[i], 1, l, impl->shells_mid2[i], /*update_uid=*/true);
-            impl->shells_up1[i].shifted_dn = &impl->shells_mid2[i];
-
-            if (l + 2 <= engine::md_eri::kMaxShellL) {
-                engine::make_derivative_shifted_shell(
-                    impl->shells_up1[i], 1, l + 2, impl->shells_up2[i], /*update_uid=*/true);
-                impl->shells_up1[i].shifted_up = &impl->shells_up2[i];
-            }
-        }
-        if (l >= 1) {
-            engine::make_derivative_shifted_shell(
-                esh, 1, l - 1, impl->shells_dn1[i], /*update_uid=*/true);
-            esh.shifted_dn = &impl->shells_dn1[i];
-            if (l + 1 <= engine::md_eri::kMaxShellL) {
-                impl->shells_dn1[i].shifted_up = &impl->shells_mid2[i];
-            }
-            if (l >= 2) {
-                engine::make_derivative_shifted_shell(
-                    impl->shells_dn1[i], 1, l - 2, impl->shells_dn2[i], /*update_uid=*/true);
-                impl->shells_dn1[i].shifted_dn = &impl->shells_dn2[i];
-            }
-        }
+        const int l = esh.l;
         const std::size_t sz = impl->shells[i].size();
         const std::size_t nprim = impl->shells[i].nprim();
 

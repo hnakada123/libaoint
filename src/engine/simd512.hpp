@@ -7,6 +7,7 @@
 // and 8-lane Boys function evaluator (`boys_func_vec8`).
 
 #include "boys_eval.hpp"
+#include "boys_exact_simd.hpp"
 #include "simd.hpp"
 
 #include <algorithm>
@@ -204,112 +205,14 @@ inline Vec4d hsum4(Vec8d v0, Vec8d v1, Vec8d v2, Vec8d v3) noexcept
 }
 
 // ---------------------------------------------------------------------------
-// IEEE-accurate (< 0.05 ULP) Chebyshev SIMD exponential for Vec4d and Vec8d
+// 8-lane IEEE-accurate Chebyshev exponential (`fast_exp_scalar` and `vec4_exp`
+// live in `simd.hpp`).
 // ---------------------------------------------------------------------------
-namespace detail_simd512 {
-
-inline constexpr double kExpInvLn2 = 1.442695040888963407359924681001892137427;
-inline constexpr double kExpLn2Hi = 0.69314718055966295651160180568695068359375;
-inline constexpr double kExpLn2Lo = 2.8235290563031577122588448175013436025525e-13;
-
-alignas(64) inline constexpr double kSimdExpPoly[12] = {
-    0.9999999999999999969,
-    0.9999999999999999998,
-    0.5000000000000018386,
-    0.1666666666666668081,
-    0.0416666666664880955,
-    0.008333333333319600611,
-    0.001388888895231477465,
-    0.0001984126989004711371,
-    0.00002480148548232849242,
-    2.755724091857896982e-6,
-    2.763263963904102975e-7,
-    2.511003760596377771e-8,
-};
-
-inline double simd_exp_scalar(double x) noexcept
-{
-    if (!(x > -745.2)) return std::isnan(x) ? x : 0.0;
-    if (x >= 709.782712893384) return std::numeric_limits<double>::infinity();
-    const double n_d = std::nearbyint(x * kExpInvLn2);
-    const double r = (x - n_d * kExpLn2Hi) - n_d * kExpLn2Lo;
-    const auto* c = kSimdExpPoly;
-    double p = c[11];
-    p = std::fma(p, r, c[10]);
-    p = std::fma(p, r, c[9]);
-    p = std::fma(p, r, c[8]);
-    p = std::fma(p, r, c[7]);
-    p = std::fma(p, r, c[6]);
-    p = std::fma(p, r, c[5]);
-    p = std::fma(p, r, c[4]);
-    p = std::fma(p, r, c[3]);
-    p = std::fma(p, r, c[2]);
-    p = std::fma(p, r, c[1]);
-    p = std::fma(p, r, c[0]);
-
-    const std::int64_t n = static_cast<std::int64_t>(n_d);
-    const std::int64_t n1 = (n < -1022) ? -1022 : n;
-    const std::int64_t n2 = n - n1;
-    const std::uint64_t bits1 = static_cast<std::uint64_t>(n1 + 1023) << 52;
-    const std::uint64_t bits2 = static_cast<std::uint64_t>(n2 + 1023) << 52;
-    double s1 = 0.0, s2 = 0.0;
-    std::memcpy(&s1, &bits1, 8);
-    std::memcpy(&s2, &bits2, 8);
-    return (p * s1) * s2;
-}
-
-}  // namespace detail_simd512
-
-inline Vec4d vec4_exp(Vec4d x_v) noexcept
-{
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
-    using namespace detail_simd512;
-    const __m256d x = x_v.raw();
-    const __m256d x_clamped = _mm256_min_pd(_mm256_max_pd(x, _mm256_set1_pd(-745.2)),
-                                            _mm256_set1_pd(709.782712893384));
-    const __m256d n_d = _mm256_round_pd(
-        _mm256_mul_pd(x_clamped, _mm256_set1_pd(kExpInvLn2)),
-        _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    __m256d r = libaoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kExpLn2Hi), x_clamped);
-    r = libaoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kExpLn2Lo), r);
-
-    __m256d p = _mm256_set1_pd(kSimdExpPoly[11]);
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[10]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[9]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[8]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[7]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[6]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[5]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[4]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[3]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[2]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[1]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kSimdExpPoly[0]));
-
-    const __m128i n_i32 = _mm256_cvttpd_epi32(n_d);
-    const __m256i n_i64 = _mm256_cvtepi32_epi64(n_i32);
-    const __m256i min_exp = _mm256_set1_epi64x(-1022);
-    const __m256i lt_mask = _mm256_cmpgt_epi64(min_exp, n_i64);
-    const __m256i n1 = _mm256_blendv_epi8(n_i64, min_exp, lt_mask);
-    const __m256i n2 = _mm256_sub_epi64(n_i64, n1);
-    const __m256i bias = _mm256_set1_epi64x(1023);
-    const __m256d s1 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n1, bias), 52));
-    const __m256d s2 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n2, bias), 52));
-    const __m256d underflow_mask = _mm256_cmp_pd(x, _mm256_set1_pd(-745.2), _CMP_GT_OQ);
-    return Vec4d::from_raw(
-        _mm256_and_pd(_mm256_mul_pd(_mm256_mul_pd(p, s1), s2), underflow_mask));
-#else
-    alignas(32) double xv[4], out[4];
-    x_v.store(xv);
-    for (int i = 0; i < 4; ++i) out[i] = detail_simd512::simd_exp_scalar(xv[i]);
-    return Vec4d::load(out);
-#endif
-}
 
 inline Vec8d vec8_exp(Vec8d x_v) noexcept
 {
 #if defined(LIBAOINT_SIMD_AVX512)
-    using namespace detail_simd512;
+    using namespace detail_simd_exp;
     const __m512d x = x_v.raw();
     const __mmask8 keep_mask = _mm512_cmp_pd_mask(x, _mm512_set1_pd(-745.2), _CMP_GT_OQ);
     const __m512d x_clamped = _mm512_max_pd(x, _mm512_set1_pd(-745.2));
@@ -422,6 +325,50 @@ inline void boys_func_vec8(Vec8d T_v, int max_m, Vec8d* __restrict__ F_out) noex
     for (int m = 0; m <= max_m; ++m) {
         F_out[m] = Vec8d::from_pair(F_lo[m], F_hi[m]);
     }
+}
+
+inline void boys_func_exact_vec8(Vec8d T_v, int max_m, Vec8d* __restrict__ F_out) noexcept
+{
+#if defined(LIBAOINT_SIMD_AVX512)
+    const __m512d Tv = T_v.raw();
+    const __m512d v_tmax = _mm512_set1_pd(kBoysTMax);
+    const __mmask8 ge_tmax = _mm512_cmp_pd_mask(Tv, v_tmax, _CMP_GE_OQ);
+    const __mmask8 in_mid =
+        ge_tmax & _mm512_cmp_pd_mask(Tv, _mm512_set1_pd(kBoysExactMidRangeTMax), _CMP_LT_OQ);
+    if (in_mid == 0) [[likely]] {
+        boys_func_vec8(T_v, max_m, F_out);
+        return;
+    }
+    if (ge_tmax == 0xFF) {
+        const Vec8d invT = Vec8d(1.0) / T_v;
+        const Vec8d inv2T = Vec8d(0.5) * invT;
+        const Vec8d exp_mT = vec8_exp(-T_v);
+        Vec8d fm = Vec8d(0.5) * vec8_sqrt(Vec8d(kPi) * invT);
+        F_out[0] = fm;
+        for (int m = 0; m < max_m; ++m) {
+            fm = vec8_fmsub(Vec8d(static_cast<double>(2 * m + 1)), fm, exp_mT) * inv2T;
+            F_out[m + 1] = fm;
+        }
+        return;
+    }
+#endif
+    Vec4d F_lo[kBoysMaxM + 1];
+    Vec4d F_hi[kBoysMaxM + 1];
+    boys_func_exact_vec4(T_v.lo(), max_m, F_lo);
+    boys_func_exact_vec4(T_v.hi(), max_m, F_hi);
+    for (int m = 0; m <= max_m; ++m) {
+        F_out[m] = Vec8d::from_pair(F_lo[m], F_hi[m]);
+    }
+}
+
+inline Vec8d simd_fmadd(Vec8d a, Vec8d b, Vec8d c) noexcept { return vec8_fmadd(a, b, c); }
+inline Vec8d simd_fmsub(Vec8d a, Vec8d b, Vec8d c) noexcept { return vec8_fmsub(a, b, c); }
+inline Vec8d simd_fnmadd(Vec8d a, Vec8d b, Vec8d c) noexcept { return vec8_fnmadd(a, b, c); }
+inline Vec8d simd_sqrt(Vec8d x) noexcept { return vec8_sqrt(x); }
+inline Vec8d simd_exp(Vec8d x) noexcept { return vec8_exp(x); }
+inline void boys_func_exact_simd(Vec8d T_v, int max_m, Vec8d* __restrict__ F_out) noexcept
+{
+    boys_func_exact_vec8(T_v, max_m, F_out);
 }
 
 }  // namespace libaoint::engine

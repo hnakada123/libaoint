@@ -20,7 +20,8 @@
 //     downwards recurrence to k = 0, and BVP above K + 1 if K + 1 <= mmax.
 
 #include "two_body_core.hpp"
-#include "boys_eval.hpp"
+#include "boys_exact_simd.hpp"
+#include "engine_scratch.hpp"
 
 #include <algorithm>
 #include <array>
@@ -116,7 +117,7 @@ inline double exact_pow2_inv_scale(double bound) noexcept
 // ---------------------------------------------------------------------------
 // Fast Chebyshev exp & erfcx (scalar + Vec4d)
 // ---------------------------------------------------------------------------
-inline double fast_exp_scalar(double x_hi, double x_lo = 0.0) noexcept
+inline double fast_exp_compensated_scalar(double x_hi, double x_lo) noexcept
 {
     if (!(x_hi > -745.2)) return std::isnan(x_hi) ? x_hi : 0.0;
     if (x_hi >= 709.782712893384) return std::numeric_limits<double>::infinity();
@@ -184,7 +185,7 @@ inline double fast_erfcx_scalar(double x) noexcept
     return s * inv_x;
 }
 
-inline Vec4d fast_exp_vec4(Vec4d x_hi_v, Vec4d x_lo_v = Vec4d(0.0)) noexcept
+inline Vec4d fast_exp_compensated_vec4(Vec4d x_hi_v, Vec4d x_lo_v) noexcept
 {
 #if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     const __m256d x_hi = x_hi_v.raw();
@@ -225,7 +226,7 @@ inline Vec4d fast_exp_vec4(Vec4d x_hi_v, Vec4d x_lo_v = Vec4d(0.0)) noexcept
     alignas(32) double xh[4], xl[4], out[4];
     x_hi_v.store(xh);
     x_lo_v.store(xl);
-    for (int i = 0; i < 4; ++i) out[i] = fast_exp_scalar(xh[i], xl[i]);
+    for (int i = 0; i < 4; ++i) out[i] = fast_exp_compensated_scalar(xh[i], xl[i]);
     return Vec4d::load(out);
 #endif
 }
@@ -306,8 +307,7 @@ struct YukawaScratch {
 
 YukawaScratch& yukawa_scratch()
 {
-    static thread_local YukawaScratch s;
-    return s;
+    return engine_scratch_slot<ScratchSlot::TwoBodyYukawa, YukawaScratch>();
 }
 
 template <class T>
@@ -459,7 +459,7 @@ inline void yukawa_quadrature(double T, double U, double expT, int K,
         const Vec4d s2 = s * (v_two - s);
         const Vec4d t2 = v_one - s2;
         const Vec4d q  = (v_U * s2) / t2 - v_T * s2;
-        const Vec4d ex = fast_exp_vec4(-q);
+        const Vec4d ex = vec4_exp(-q);
         const Vec4d tk = pow_uint(t2, K);
         const Vec4d f  = wv * (tk * ex);
         acc0 += f;
@@ -492,7 +492,7 @@ void yukawa_core_integrals_unchecked(double T, double U, int mmax, double* G)
         const double s_lo = (U - (s_hi - v_ts)) + (p_hi - v_ts);
         const double corr = (b / a) * std::fma(-a, a, T) +
                             (b > 0.0 ? (a / b) * std::fma(-b, b, U) : 0.0);
-        E1 = 2.0 * fast_exp_scalar(s_hi, s_lo + p_lo - corr) - expT * fast_erfcx_scalar(a - b);
+        E1 = 2.0 * fast_exp_compensated_scalar(s_hi, s_lo + p_lo - corr) - expT * fast_erfcx_scalar(a - b);
     }
     const double E2 = expT * fast_erfcx_scalar(a + b);
     const double E_sum = E1 + E2;
@@ -536,12 +536,12 @@ void yukawa_core_integrals_unchecked(double T, double U, int mmax, double* G)
     }
 }
 
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
-// 4-lane AVX2+FMA fast path for mmax <= 20; falls back per-lane to the unified
-// scalar evaluator when any lane needs quadrature, T == 0, or T > 30.
+// 4-lane SIMD Yukawa evaluator for mmax <= 20 (AVX2+FMA fast path with per-lane
+// fallback to the unified scalar evaluator).
 inline void yukawa_core_integrals_simd4(
     Vec4d T_v, Vec4d U_v, int mmax, Vec4d* __restrict__ G_out)
 {
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
     const __m256d diff_UT = (U_v - T_v).raw();
     const __m256d le_bvp = _mm256_cmp_pd(diff_UT, _mm256_set1_pd(2.8), _CMP_LE_OQ);
     const __m256d ok_T = _mm256_and_pd(
@@ -554,7 +554,7 @@ inline void yukawa_core_integrals_simd4(
     if (_mm256_movemask_pd(_mm256_and_pd(le_bvp, _mm256_and_pd(ok_T, ok_U))) == 0xF) [[likely]] {
         const Vec4d a = vec4_sqrt(T_v);
         const Vec4d b = vec4_sqrt(U_v);
-        const Vec4d expT = fast_exp_vec4(-T_v);
+        const Vec4d expT = vec4_exp(-T_v);
 
         const Vec4d abs_ba = Vec4d::from_raw(
             _mm256_andnot_pd(_mm256_set1_pd(-0.0), (b - a).raw()));
@@ -574,7 +574,7 @@ inline void yukawa_core_integrals_simd4(
             const Vec4d v_ts  = s_hi - U_v;
             const Vec4d s_lo  = (U_v - (s_hi - v_ts)) + (p_hi - v_ts);
             const Vec4d tot_lo = (s_lo + p_lo) - corr;
-            const Vec4d E1_lt = vec4_fmsub(Vec4d(2.0), fast_exp_vec4(s_hi, tot_lo), term_diff);
+            const Vec4d E1_lt = vec4_fmsub(Vec4d(2.0), fast_exp_compensated_vec4(s_hi, tot_lo), term_diff);
             E1 = Vec4d::from_raw(_mm256_blendv_pd(term_diff.raw(), E1_lt.raw(), b_lt_a));
         }
 
@@ -621,6 +621,7 @@ inline void yukawa_core_integrals_simd4(
             return;
         }
     }
+#endif
 
     alignas(32) double T_l[4], U_l[4];
     T_v.store(T_l);
@@ -638,7 +639,6 @@ inline void yukawa_core_integrals_simd4(
         G_out[m] = Vec4d::make(G_l[0][m], G_l[1][m], G_l[2][m], G_l[3][m]);
     }
 }
-#endif
 
 struct CoreScratch {
     std::vector<double> f, y;
@@ -646,11 +646,10 @@ struct CoreScratch {
 
 CoreScratch& core_scratch()
 {
-    static thread_local CoreScratch s;
-    return s;
+    return engine_scratch_slot<ScratchSlot::TwoBodyCore, CoreScratch>();
 }
 
-inline void eval_boys_core_fast(double T, int mmax, double* F)
+inline void eval_boys_core(double T, int mmax, double* F)
 {
     if (mmax <= kBoysMaxM && T >= 0.0) [[likely]] {
         boys_func_exact_scalar(T, mmax, F);
@@ -659,28 +658,172 @@ inline void eval_boys_core_fast(double T, int mmax, double* F)
     boys_core_integrals(T, mmax, F);
 }
 
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
-inline void boys_core_vec4_exact(Vec4d Tv, int max_m, Vec4d* __restrict__ F_out) noexcept
+inline void eval_boys_core(Vec4d T_v, int mmax, Vec4d* __restrict__ F_out) noexcept
 {
-    const __m256d raw_T = Tv.raw();
-    const __m256d in_mid = _mm256_and_pd(
-        _mm256_cmp_pd(raw_T, _mm256_set1_pd(kBoysTMax), _CMP_GE_OQ),
-        _mm256_cmp_pd(raw_T, _mm256_set1_pd(kBoysExactMidRangeTMax), _CMP_LT_OQ));
-    if (_mm256_movemask_pd(in_mid) == 0) [[likely]] {
-        boys_func_vec4(Tv, max_m, F_out);
-        return;
-    }
-    alignas(32) double T_l[4];
-    Tv.store(T_l);
-    double F_l[4][kBoysMaxM + 1];
-    for (int l = 0; l < 4; ++l) {
-        boys_func_exact_scalar(T_l[l], max_m, F_l[l]);
-    }
-    for (int m = 0; m <= max_m; ++m) {
-        F_out[m] = Vec4d::make(F_l[0][m], F_l[1][m], F_l[2][m], F_l[3][m]);
+    boys_func_exact_vec4(T_v, mmax, F_out);
+}
+
+inline bool eval_yukawa_core(double T, double U, int mmax, double* Y)
+{
+    if (std::isinf(U)) return false;
+    yukawa_core_integrals(T, U, mmax, Y);
+    return true;
+}
+
+inline bool eval_yukawa_core(Vec4d T_v, Vec4d U_v, int mmax, Vec4d* __restrict__ Y_out)
+{
+    yukawa_core_integrals_simd4(T_v, U_v, mmax, Y_out);
+    return true;
+}
+
+inline void normalize_kernel_term(KernelKind& kind, double& param) noexcept
+{
+    if (kind == KernelKind::erf_coulomb && std::isinf(param)) kind = KernelKind::coulomb;
+    if (kind == KernelKind::yukawa && param == 0.0) kind = KernelKind::coulomb;
+    if (kind == KernelKind::slater && param == 0.0) {
+        kind = KernelKind::gaussian;
+        param = 0.0;
     }
 }
-#endif
+
+// Unified scalar (`double`) and 4-lane SIMD (`Vec4d`) evaluator for all 9
+// isotropic two-body kernel term types.
+template <class Val>
+void eval_kernel_terms_core(
+    const TwoBodyKernel& kernel,
+    Val rho, Val T, int nmax,
+    Val* __restrict__ G_out,
+    Val* __restrict__ F_buf,
+    Val* __restrict__ Y_buf)
+{
+    for (int n = 0; n <= nmax; ++n) G_out[n] = Val(0.0);
+
+    Val inv_rho(0.0);
+    bool have_inv_rho = false;
+    auto get_inv_rho = [&]() noexcept -> Val {
+        if (!have_inv_rho) {
+            inv_rho = Val(1.0) / rho;
+            have_inv_rho = true;
+        }
+        return inv_rho;
+    };
+
+    for (const KernelTerm& term : kernel.terms) {
+        const double c = term.coef;
+        if (c == 0.0) continue;
+        KernelKind kind = term.kind;
+        double param = term.param;
+        normalize_kernel_term(kind, param);
+
+        switch (kind) {
+        case KernelKind::coulomb: {
+            eval_boys_core(T, nmax, F_buf);
+            const Val cv(c);
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] = simd_fmadd(cv, F_buf[n], G_out[n]);
+            }
+            break;
+        }
+        case KernelKind::erf_coulomb: {
+            if (param == 0.0) break;
+            const Val theta2 =
+                Val(1.0) / simd_fmadd(rho, Val(1.0 / (param * param)), Val(1.0));
+            eval_boys_core(theta2 * T, nmax, F_buf);
+            Val power = Val(c) * simd_sqrt(theta2);
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] = simd_fmadd(power, F_buf[n], G_out[n]);
+                power *= theta2;
+            }
+            break;
+        }
+        case KernelKind::gaussian: {
+            const Val sum = rho + Val(param);
+            const Val inv_sum = Val(1.0) / sum;
+            const Val x = Val(param) * inv_sum;
+            Val value = (Val(c * 0.5 * kSqrtPi) * rho) *
+                        (inv_sum * simd_sqrt(inv_sum)) * simd_exp(-(T * x));
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] += value;
+                value *= x;
+            }
+            break;
+        }
+        case KernelKind::gaussian_coulomb: {
+            const Val sum = rho + Val(param);
+            const Val inv_sum = Val(1.0) / sum;
+            const Val x = Val(param) * inv_sum;
+            const Val y = rho * inv_sum;
+            eval_boys_core(T * y, nmax, F_buf);
+            Val power(1.0);
+            for (int k = 0; k <= nmax; ++k) {
+                Y_buf[k] = power * F_buf[k];
+                power *= y;
+            }
+            const Val pref = Val(c) * y * simd_exp(-(T * x));
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] = simd_fmadd(pref, Y_buf[0], G_out[n]);
+                for (int k = 0; k < nmax - n; ++k) {
+                    Y_buf[k] = simd_fmadd(x, Y_buf[k], Y_buf[k + 1]);
+                }
+            }
+            break;
+        }
+        case KernelKind::r2_gaussian: {
+            const Val sum = rho + Val(param);
+            const Val inv_sum = Val(1.0) / sum;
+            const Val inv_sum2 = inv_sum * inv_sum;
+            const Val x = Val(param) * inv_sum;
+            const Val y = rho * inv_sum;
+            const Val pref = (Val(c * 0.5 * kSqrtPi) * rho) *
+                             (inv_sum2 * simd_sqrt(inv_sum)) * simd_exp(-(T * x));
+            const Val linear = simd_fmadd(y, T, Val(1.5));
+            Val xn(1.0);
+            Val xm(0.0);
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] = simd_fmadd(pref, simd_fmsub(xn, linear, xm * y), G_out[n]);
+                xm = Val(static_cast<double>(n + 1)) * xn;
+                xn *= x;
+            }
+            break;
+        }
+        case KernelKind::delta: {
+            const Val value = Val(c / (2.0 * kPi)) * rho * simd_exp(-T);
+            for (int n = 0; n <= nmax; ++n) G_out[n] += value;
+            break;
+        }
+        case KernelKind::r12: {
+            eval_boys_core(T, nmax, F_buf);
+            const Val scale = Val(c * 0.5) * get_inv_rho();
+            const Val exp_mT = simd_exp(-T);
+            G_out[0] = simd_fmadd(
+                scale, simd_fmadd(T + T + Val(1.0), F_buf[0], exp_mT), G_out[0]);
+            for (int n = 1; n <= nmax; ++n) {
+                G_out[n] = simd_fmadd(scale, F_buf[n] - F_buf[n - 1], G_out[n]);
+            }
+            break;
+        }
+        case KernelKind::yukawa: {
+            const Val U = Val(0.25 * param * param) * get_inv_rho();
+            if (!eval_yukawa_core(T, U, nmax, Y_buf)) break;
+            const Val cv(c);
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] = simd_fmadd(cv, Y_buf[n + 1], G_out[n]);
+            }
+            break;
+        }
+        case KernelKind::slater: {
+            const Val inv_r = get_inv_rho();
+            const Val U = Val(0.25 * param * param) * inv_r;
+            if (!eval_yukawa_core(T, U, nmax, Y_buf)) break;
+            const Val scale = Val(0.5 * c * param) * inv_r;
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] = simd_fmadd(scale, Y_buf[n] - Y_buf[n + 1], G_out[n]);
+            }
+            break;
+        }
+        }
+    }
+}
 
 }  // namespace
 
@@ -745,120 +888,16 @@ void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, in
         F = scr.f.data();
         Y = scr.y.data();
     }
-    for (int n = 0; n <= nmax; ++n) G[n] = 0.0;
-
-    for (const KernelTerm& term : kernel.terms) {
-        const double c = term.coef;
-        if (c == 0.0) continue;
-        KernelKind kind = term.kind;
-        double param = term.param;
-        if (kind == KernelKind::erf_coulomb && std::isinf(param)) kind = KernelKind::coulomb;
-        if (kind == KernelKind::yukawa && param == 0.0) kind = KernelKind::coulomb;
-        if (kind == KernelKind::slater && param == 0.0) {
-            kind = KernelKind::gaussian;
-            param = 0.0;
-        }
-        switch (kind) {
-        case KernelKind::coulomb:
-            eval_boys_core_fast(T, nmax, F);
-            for (int n = 0; n <= nmax; ++n) G[n] += c * F[n];
-            break;
-        case KernelKind::erf_coulomb: {
-            if (param == 0.0) break;
-            const double theta2 = 1.0 / (1.0 + rho / (param * param));
-            eval_boys_core_fast(theta2 * T, nmax, F);
-            double power = c * std::sqrt(theta2);
-            for (int n = 0; n <= nmax; ++n) {
-                G[n] += power * F[n];
-                power *= theta2;
-            }
-            break;
-        }
-        case KernelKind::gaussian: {
-            const double sum = rho + param;
-            const double inv_sum = 1.0 / sum;
-            const double x = param * inv_sum;
-            double value =
-                c * 0.5 * kSqrtPi * rho * inv_sum * std::sqrt(inv_sum) * fast_exp_scalar(-T * x);
-            for (int n = 0; n <= nmax; ++n) {
-                G[n] += value;
-                value *= x;
-            }
-            break;
-        }
-        case KernelKind::gaussian_coulomb: {
-            const double sum = rho + param;
-            const double inv_sum = 1.0 / sum;
-            const double x = param * inv_sum;
-            const double y = rho * inv_sum;
-            eval_boys_core_fast(T * y, nmax, F);
-            double power = 1.0;
-            for (int k = 0; k <= nmax; ++k) {
-                Y[k] = power * F[k];
-                power *= y;
-            }
-            const double pref = c * y * fast_exp_scalar(-T * x);
-            for (int n = 0; n <= nmax; ++n) {
-                G[n] += pref * Y[0];
-                for (int k = 0; k < nmax - n; ++k) Y[k] = x * Y[k] + Y[k + 1];
-            }
-            break;
-        }
-        case KernelKind::r2_gaussian: {
-            const double sum = rho + param;
-            const double inv_sum = 1.0 / sum;
-            const double x = param * inv_sum;
-            const double y = rho * inv_sum;
-            const double pref = c * 0.5 * kSqrtPi * rho * (inv_sum * inv_sum) *
-                                std::sqrt(inv_sum) * fast_exp_scalar(-T * x);
-            const double linear = 1.5 + y * T;
-            double xn = 1.0;
-            double xm = 0.0;
-            for (int n = 0; n <= nmax; ++n) {
-                G[n] += pref * (xn * linear - xm * y);
-                xm = (n + 1) * xn;
-                xn *= x;
-            }
-            break;
-        }
-        case KernelKind::delta: {
-            const double value = c * rho / (2.0 * kPi) * fast_exp_scalar(-T);
-            for (int n = 0; n <= nmax; ++n) G[n] += value;
-            break;
-        }
-        case KernelKind::r12: {
-            eval_boys_core_fast(T, nmax, F);
-            const double scale = c * 0.5 / rho;
-            G[0] += scale * (fast_exp_scalar(-T) + (2.0 * T + 1.0) * F[0]);
-            for (int n = 1; n <= nmax; ++n) G[n] += scale * (F[n] - F[n - 1]);
-            break;
-        }
-        case KernelKind::yukawa: {
-            const double U = param * param / (4.0 * rho);
-            if (std::isinf(U)) break;
-            yukawa_core_integrals(T, U, nmax, Y);
-            for (int n = 0; n <= nmax; ++n) G[n] += c * Y[n + 1];
-            break;
-        }
-        case KernelKind::slater: {
-            const double U = param * param / (4.0 * rho);
-            if (std::isinf(U)) break;
-            yukawa_core_integrals(T, U, nmax, Y);
-            const double scale = c * param / (2.0 * rho);
-            for (int n = 0; n <= nmax; ++n) G[n] += scale * (Y[n] - Y[n + 1]);
-            break;
-        }
-        }
-    }
+    eval_kernel_terms_core<double>(kernel, rho, T, nmax, G, F, Y);
 }
 
 void kernel_core_integrals_phmd4(
     const TwoBodyKernel& kernel, Vec4d rho_v, Vec4d T_v, int nmax,
     Vec4d* __restrict__ F_out)
 {
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
     bool can_simd = (nmax >= 0 && nmax <= 20);
     if (can_simd) {
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
         const __m256d ok_rho = _mm256_and_pd(
             _mm256_cmp_pd(rho_v.raw(), _mm256_set1_pd(1.0e-30), _CMP_GT_OQ),
             _mm256_cmp_pd(rho_v.raw(), _mm256_set1_pd(1.0e150), _CMP_LT_OQ));
@@ -868,18 +907,24 @@ void kernel_core_integrals_phmd4(
         if (_mm256_movemask_pd(_mm256_and_pd(ok_rho, ok_T)) != 0xF) {
             can_simd = false;
         }
+#else
+        alignas(32) double rl[4], tl[4];
+        rho_v.store(rl);
+        T_v.store(tl);
+        for (int l = 0; l < 4; ++l) {
+            if (!(rl[l] > 1.0e-30 && rl[l] < 1.0e150 && tl[l] >= 0.0 && tl[l] < 1.0e150)) {
+                can_simd = false;
+                break;
+            }
+        }
+#endif
     }
     for (const KernelTerm& term : kernel.terms) {
         if (!can_simd) break;
         if (term.coef == 0.0) continue;
         KernelKind kind = term.kind;
         double param = term.param;
-        if (kind == KernelKind::erf_coulomb && std::isinf(param)) kind = KernelKind::coulomb;
-        if (kind == KernelKind::yukawa && param == 0.0) kind = KernelKind::coulomb;
-        if (kind == KernelKind::slater && param == 0.0) {
-            kind = KernelKind::gaussian;
-            param = 0.0;
-        }
+        normalize_kernel_term(kind, param);
         if (kind == KernelKind::coulomb || kind == KernelKind::erf_coulomb ||
             kind == KernelKind::gaussian_coulomb || kind == KernelKind::r12) {
             if (nmax > kBoysMaxM) {
@@ -895,149 +940,19 @@ void kernel_core_integrals_phmd4(
         }
         if ((kind == KernelKind::yukawa || kind == KernelKind::slater ||
              kind == KernelKind::erf_coulomb) &&
-            !std::isfinite(param)) {
+            (!std::isfinite(param) || !(std::abs(param) < 1.0e150))) {
             can_simd = false;
             break;
         }
     }
 
     if (can_simd) [[likely]] {
-        for (int n = 0; n <= nmax; ++n) F_out[n] = Vec4d(0.0);
         Vec4d Fv[kBoysMaxM + 1];
         Vec4d Y[24];
-        Vec4d inv_rho_v(0.0);
-        bool have_inv_rho = false;
-        auto get_inv_rho = [&]() noexcept -> Vec4d {
-            if (!have_inv_rho) {
-                inv_rho_v = Vec4d(1.0) / rho_v;
-                have_inv_rho = true;
-            }
-            return inv_rho_v;
-        };
-
-        for (const KernelTerm& term : kernel.terms) {
-            const double c = term.coef;
-            if (c == 0.0) continue;
-            KernelKind kind = term.kind;
-            double param = term.param;
-            if (kind == KernelKind::erf_coulomb && std::isinf(param)) kind = KernelKind::coulomb;
-            if (kind == KernelKind::yukawa && param == 0.0) kind = KernelKind::coulomb;
-            if (kind == KernelKind::slater && param == 0.0) {
-                kind = KernelKind::gaussian;
-                param = 0.0;
-            }
-
-            switch (kind) {
-            case KernelKind::coulomb: {
-                boys_core_vec4_exact(T_v, nmax, Fv);
-                const Vec4d cv(c);
-                for (int n = 0; n <= nmax; ++n) {
-                    F_out[n] = vec4_fmadd(cv, Fv[n], F_out[n]);
-                }
-                break;
-            }
-            case KernelKind::erf_coulomb: {
-                if (param == 0.0) break;
-                const Vec4d theta2 =
-                    Vec4d(1.0) / vec4_fmadd(rho_v, Vec4d(1.0 / (param * param)), Vec4d(1.0));
-                boys_core_vec4_exact(theta2 * T_v, nmax, Fv);
-                Vec4d power = Vec4d(c) * vec4_sqrt(theta2);
-                for (int n = 0; n <= nmax; ++n) {
-                    F_out[n] = vec4_fmadd(power, Fv[n], F_out[n]);
-                    power *= theta2;
-                }
-                break;
-            }
-            case KernelKind::gaussian: {
-                const Vec4d sum = rho_v + Vec4d(param);
-                const Vec4d inv_sum = Vec4d(1.0) / sum;
-                const Vec4d x = Vec4d(param) * inv_sum;
-                Vec4d value = (Vec4d(c * 0.5 * kSqrtPi) * rho_v) *
-                              (inv_sum * vec4_sqrt(inv_sum)) * fast_exp_vec4(-(T_v * x));
-                for (int n = 0; n <= nmax; ++n) {
-                    F_out[n] += value;
-                    value *= x;
-                }
-                break;
-            }
-            case KernelKind::gaussian_coulomb: {
-                const Vec4d sum = rho_v + Vec4d(param);
-                const Vec4d inv_sum = Vec4d(1.0) / sum;
-                const Vec4d x = Vec4d(param) * inv_sum;
-                const Vec4d y = rho_v * inv_sum;
-                boys_core_vec4_exact(T_v * y, nmax, Fv);
-                Vec4d power(1.0);
-                for (int k = 0; k <= nmax; ++k) {
-                    Y[k] = power * Fv[k];
-                    power *= y;
-                }
-                const Vec4d pref = Vec4d(c) * y * fast_exp_vec4(-(T_v * x));
-                for (int n = 0; n <= nmax; ++n) {
-                    F_out[n] = vec4_fmadd(pref, Y[0], F_out[n]);
-                    for (int k = 0; k < nmax - n; ++k) {
-                        Y[k] = vec4_fmadd(x, Y[k], Y[k + 1]);
-                    }
-                }
-                break;
-            }
-            case KernelKind::r2_gaussian: {
-                const Vec4d sum = rho_v + Vec4d(param);
-                const Vec4d inv_sum = Vec4d(1.0) / sum;
-                const Vec4d inv_sum2 = inv_sum * inv_sum;
-                const Vec4d x = Vec4d(param) * inv_sum;
-                const Vec4d y = rho_v * inv_sum;
-                const Vec4d pref = (Vec4d(c * 0.5 * kSqrtPi) * rho_v) *
-                                   (inv_sum2 * vec4_sqrt(inv_sum)) * fast_exp_vec4(-(T_v * x));
-                const Vec4d linear = vec4_fmadd(y, T_v, Vec4d(1.5));
-                Vec4d xn(1.0);
-                Vec4d xm(0.0);
-                for (int n = 0; n <= nmax; ++n) {
-                    F_out[n] = vec4_fmadd(pref, vec4_fmsub(xn, linear, xm * y), F_out[n]);
-                    xm = Vec4d(static_cast<double>(n + 1)) * xn;
-                    xn *= x;
-                }
-                break;
-            }
-            case KernelKind::delta: {
-                const Vec4d value = Vec4d(c / (2.0 * kPi)) * rho_v * fast_exp_vec4(-T_v);
-                for (int n = 0; n <= nmax; ++n) F_out[n] += value;
-                break;
-            }
-            case KernelKind::r12: {
-                boys_core_vec4_exact(T_v, nmax, Fv);
-                const Vec4d scale = Vec4d(c * 0.5) * get_inv_rho();
-                const Vec4d exp_mT = fast_exp_vec4(-T_v);
-                F_out[0] = vec4_fmadd(
-                    scale, vec4_fmadd(T_v + T_v + Vec4d(1.0), Fv[0], exp_mT), F_out[0]);
-                for (int n = 1; n <= nmax; ++n) {
-                    F_out[n] = vec4_fmadd(scale, Fv[n] - Fv[n - 1], F_out[n]);
-                }
-                break;
-            }
-            case KernelKind::yukawa: {
-                const Vec4d U_v = Vec4d(0.25 * param * param) * get_inv_rho();
-                yukawa_core_integrals_simd4(T_v, U_v, nmax, Y);
-                const Vec4d cv(c);
-                for (int n = 0; n <= nmax; ++n) {
-                    F_out[n] = vec4_fmadd(cv, Y[n + 1], F_out[n]);
-                }
-                break;
-            }
-            case KernelKind::slater: {
-                const Vec4d inv_r = get_inv_rho();
-                const Vec4d U_v = Vec4d(0.25 * param * param) * inv_r;
-                yukawa_core_integrals_simd4(T_v, U_v, nmax, Y);
-                const Vec4d scale = Vec4d(0.5 * c * param) * inv_r;
-                for (int n = 0; n <= nmax; ++n) {
-                    F_out[n] = vec4_fmadd(scale, Y[n] - Y[n + 1], F_out[n]);
-                }
-                break;
-            }
-            }
-        }
+        eval_kernel_terms_core<Vec4d>(kernel, rho_v, T_v, nmax, F_out, Fv, Y);
         return;
     }
-#endif
+
     constexpr int kStackN = 24;
     const std::size_t stride = static_cast<std::size_t>(nmax + 1);
     alignas(32) double G_stack[4 * kStackN];

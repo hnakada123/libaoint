@@ -84,6 +84,7 @@ add_library(libaoint
   src/grid_potential.cpp
   src/initialize.cpp
   src/overlap_3c.cpp
+  src/quartet_screener.cpp
   src/schwarz.cpp
   src/shell.cpp
   src/shell_screening_cache.cpp
@@ -91,6 +92,7 @@ add_library(libaoint
   src/engine/axis_transform.cpp
   src/engine/derivative_shift.cpp
   src/engine/df_2center.cpp
+  src/engine/engine_scratch.cpp
   src/engine/eri_deriv.cpp
   src/engine/eri_dispatch.cpp
   src/engine/eri_quartet.cpp

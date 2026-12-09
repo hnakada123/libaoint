@@ -9,6 +9,7 @@
 
 #include "axis_transform.hpp"
 #include "df_2center.hpp"
+#include "engine_scratch.hpp"
 #include "eri_dispatch.hpp"
 #include "md_eri_simd.hpp"
 #include "md_general.hpp"
@@ -27,13 +28,12 @@ namespace libaoint::engine {
 
 PhmdTnScratch& phmd_tn_scratch() noexcept
 {
-    static thread_local PhmdTnScratch s;
-    return s;
+    return engine_scratch_slot<ScratchSlot::PhmdTn, PhmdTnScratch>();
 }
 
 namespace {
 
-// Warm thread-local L1D buffers for PH+MD kernel output and rotate-back.
+// Warm per-Workspace / per-thread L1D buffers for PH+MD kernel output and rotate-back.
 struct PhmdWork {
     alignas(64) double rotated[kPhmdMaxGeneratedQuartetSize];
     alignas(64) double rotated2[kPhmdMaxGeneratedQuartetSize];
@@ -42,8 +42,7 @@ struct PhmdWork {
 
 PhmdWork& phmd_work() noexcept
 {
-    static thread_local PhmdWork w;
-    return w;
+    return engine_scratch_slot<ScratchSlot::PhmdWork, PhmdWork>();
 }
 
 // Consolidated heap scratch for Rys and general-MD quartet evaluation.
@@ -55,8 +54,7 @@ struct EriQuartetScratch {
 
 EriQuartetScratch& eri_quartet_scratch()
 {
-    static thread_local EriQuartetScratch s;
-    return s;
+    return engine_scratch_slot<ScratchSlot::EriQuartet, EriQuartetScratch>();
 }
 
 // ---------------------------------------------------------------------------

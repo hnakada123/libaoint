@@ -84,21 +84,16 @@ void ThreeCenterOverlapEngine::compute(const Shell& s1, const Shell& s2, const S
     std::array<engine::ShellAxisMode, 3> axis_modes{};
     for (std::size_t p = 0; p < 3; ++p) {
         const Shell& s = *in[p];
-        detail::to_engine_shell(s, cache.shells[p]);
-        const int l = s.contr[0].l;
-        if (l < 0) {
-            throw std::invalid_argument(
-                "libaoint::ThreeCenterOverlapEngine: angular momentum must be non-negative");
-        }
+        detail::validate_and_convert_shell(
+            s, 0ULL,
+            /*require_positive_exponents=*/true,
+            /*require_nonempty=*/false,
+            "libaoint::ThreeCenterOverlapEngine",
+            cache.shells[p]);
+        const int l = cache.shells[p].l;
         if (l > max_l_) {
             throw Engine::lmax_exceeded("overlap_3c", static_cast<std::size_t>(max_l_ + 1),
                                         static_cast<std::size_t>(l));
-        }
-        for (const double exponent : s.alpha) {
-            if (!(exponent > 0.0) || !std::isfinite(exponent)) {
-                throw std::invalid_argument(
-                    "libaoint::ThreeCenterOverlapEngine: shell exponents must be positive and finite");
-            }
         }
         axis_modes[p] = detail::to_shell_axis_mode(l, s.contr[0].pure, convention);
     }

@@ -4,6 +4,7 @@
 
 #include "context_internal.hpp"
 #include "engine_params.hpp"
+#include "schwarz_internal.hpp"
 
 #include "engine/axis_transform.hpp"
 #include "engine/derivative_shift.hpp"
@@ -24,10 +25,9 @@ namespace libaoint {
 
 namespace {
 
-struct PairDeriv1Norms {
-    std::array<double, 3> sqrt_d_first{{0.0, 0.0, 0.0}};
-    std::array<double, 3> sqrt_d_second{{0.0, 0.0, 0.0}};
-};
+using detail::PairDeriv1Norms;
+using detail::tri3_index;
+using detail::tri6_index;
 
 inline double upper_sqrt(double val) noexcept
 {
@@ -47,18 +47,6 @@ struct SparseShiftTerm {
 
 using ShellDerivBasis = std::array<std::vector<std::vector<SparseShiftTerm>>, 3>;
 using ShellDeriv2Basis = std::array<std::vector<std::vector<SparseShiftTerm>>, 6>;
-
-inline std::size_t tri3_index(int a, int b) noexcept
-{
-    if (a > b) std::swap(a, b);
-    return static_cast<std::size_t>(a * (5 - a) / 2 + b);
-}
-
-inline std::size_t tri6_index(int p, int q) noexcept
-{
-    if (p > q) std::swap(p, q);
-    return static_cast<std::size_t>(p * (11 - p) / 2 + q);
-}
 
 double target_axis_elem(
     const engine::FusedTransformTables& ftab,
@@ -532,228 +520,65 @@ std::array<double, 9> compute_exact_cross_deriv2_pair_bounds(
     return best;
 }
 
-bool unpack_two_body_params_and_check_psd(
+bool is_psd_two_body_kernel(
     Operator oper,
-    const any& params,
-    double& out_omega,
-    std::array<double, 3>& out_triple,
-    ContractedGaussianGeminal& out_geminal)
+    const detail::OperatorParamSlot& slot)
 {
-    out_omega = 0.0;
-    out_triple = {{0.0, 0.0, 0.0}};
-    out_geminal.clear();
-
     switch (oper) {
     case Operator::coulomb:
     case Operator::delta:
-        return true;
-
     case Operator::erf_coulomb:
     case Operator::erfc_coulomb:
-        if (params.has_value()) {
-            const auto* v = any_cast<scalar_type>(&params);
-            if (!v || std::isnan(*v)) return false;
-            out_omega = *v;
-        }
-        return true;
-
     case Operator::stg:
     case Operator::stg_x_coulomb:
-        if (params.has_value()) {
-            const auto* v = any_cast<scalar_type>(&params);
-            if (!v || !(*v >= 0.0) || !std::isfinite(*v)) return false;
-            out_omega = *v;
-        }
-        return true;
-
+        break;
     case Operator::erfx_coulomb:
-        if (params.has_value()) {
-            const auto* tr = any_cast<std::array<scalar_type, 3>>(&params);
-            if (!tr) return false;
-            if (std::isnan((*tr)[0]) || !std::isfinite((*tr)[1]) || !std::isfinite((*tr)[2])) {
-                return false;
-            }
-            out_triple = *tr;
-            out_omega = (*tr)[0];
-            // Write v(r) = c_sr * erfc(|w|r)/r + c_lr * erf(|w|r)/r.
-            // Definite in Fourier and real space iff c_sr and c_lr share sign.
-            const double w = (*tr)[0];
-            const double lam = (*tr)[1];
-            const double sig = (*tr)[2];
-            if (w == 0.0) return true;  // reduces to sig / r
-            if (std::isinf(w)) return true;
-            // Exact Fourier coefficients at k->0 and k->inf:
-            // v(r) = full/r + erf_s * erf(|w|r)/r with full = sig, erf_s = sign(w)*(lam - sig).
-            // FT(k) = (4 pi / k^2) [ full * (1 - exp(-k^2/4w^2)) + (full + erf_s) * exp(-k^2/4w^2) ].
-            // Monotone between limits `full` (k->inf) and `full + erf_s` (k->0).
-            const double full = sig;
-            const double erf_s = (w >= 0.0) ? (lam - sig) : (sig - lam);
-            const double lim_inf = full;
-            const double lim_zero = full + erf_s;
-            return (lim_inf >= 0.0 && lim_zero >= 0.0) ||
-                   (lim_inf <= 0.0 && lim_zero <= 0.0);
-        }
-        return true;
-
     case Operator::cgtg:
     case Operator::cgtg_x_coulomb:
-        if (params.has_value()) {
-            const auto* gem = any_cast<ContractedGaussianGeminal>(&params);
-            if (!gem) return false;
-            bool has_pos = false, has_neg = false;
-            for (const auto& g : *gem) {
-                if (!(g.first >= 0.0) || !std::isfinite(g.first) || !std::isfinite(g.second)) {
-                    return false;
-                }
-                if (g.second > 0.0) has_pos = true;
-                if (g.second < 0.0) has_neg = true;
-            }
-            if (has_pos && has_neg) return false;
-            out_geminal = *gem;
-        }
-        return true;
-
+        break;
     default:
         return false;
     }
+
+    if (!detail::validate_operator_params(
+            oper, slot, /*prescale=*/1.0, /*check_values=*/true, "libaoint::SchwarzBounds")) {
+        return false;
+    }
+
+    if (oper == Operator::erfx_coulomb) {
+        const auto tr = slot.triple();
+        const double w = tr[0];
+        const double lam = tr[1];
+        const double sig = tr[2];
+        if (w == 0.0 || std::isinf(w)) return true;
+        const double full = sig;
+        const double erf_s = (w >= 0.0) ? (lam - sig) : (sig - lam);
+        const double lim_inf = full;
+        const double lim_zero = full + erf_s;
+        return (lim_inf >= 0.0 && lim_zero >= 0.0) ||
+               (lim_inf <= 0.0 && lim_zero <= 0.0);
+    }
+    if (oper == Operator::cgtg || oper == Operator::cgtg_x_coulomb) {
+        bool has_pos = false, has_neg = false;
+        for (const auto& g : slot.geminal()) {
+            if (g.second > 0.0) has_pos = true;
+            if (g.second < 0.0) has_neg = true;
+        }
+        return !(has_pos && has_neg);
+    }
+    return true;
 }
 
 }  // namespace
 
-struct SchwarzBounds::Impl {
-    BasisContext basis;
-    BasisContext aux_basis;
-    Operator oper = Operator::coulomb;
-    int max_deriv_order = 0;
-    bool aux_has_deriv1 = false;
-    bool aux_has_deriv2 = false;
-
-    std::vector<double> pairs_sqrt_d0;
-    std::vector<PairDeriv1Norms> pairs_sqrt_d1;
-    std::vector<double> pair_max_sqrt_d1;
-    std::vector<std::array<double, 21>> pairs_sqrt_d2;
-    std::vector<double> pair_max_sqrt_d2;
-
-    std::vector<double> aux_sqrt_d0;
-    std::vector<std::array<double, 3>> aux_sqrt_d1;
-    std::vector<double> aux_max_sqrt_d1;
-    std::vector<std::array<double, 6>> aux_sqrt_d2;
-    std::vector<double> aux_max_sqrt_d2;
-
-    double emax = 0.0;
-    double sqrt_emax = 0.0;
-    double dmax = 0.0;
-    double hmax = 0.0;
-
-    std::size_t tri_index(int i, int j) const noexcept
-    {
-        const int p = (i >= j) ? i : j;
-        const int q = (i >= j) ? j : i;
-        return static_cast<std::size_t>(p) * static_cast<std::size_t>(p + 1) / 2 +
-               static_cast<std::size_t>(q);
-    }
-
-    void check_shell(int sh) const
-    {
-        if (sh < 0 || sh >= basis.nshells()) {
-            throw std::out_of_range("libaoint::SchwarzBounds: shell index out of range");
-        }
-    }
-
-    void check_aux_shell(int p) const
-    {
-        if (p < 0 || p >= aux_basis.nshells()) {
-            throw std::out_of_range("libaoint::SchwarzBounds: auxiliary shell index out of range");
-        }
-    }
-
-    void check_deriv1_axis(int axis) const
-    {
-        if (max_deriv_order < 1) {
-            throw std::logic_error(
-                "libaoint::SchwarzBounds: 1st-derivative bounds were not computed (max_deriv_order < 1)");
-        }
-        if (axis < 0 || axis >= 3) {
-            throw std::out_of_range("libaoint::SchwarzBounds: axis must be 0, 1 or 2");
-        }
-    }
-
-    void check_aux_deriv1_axis(int axis) const
-    {
-        if (!aux_has_deriv1) {
-            throw std::logic_error(
-                "libaoint::SchwarzBounds: auxiliary 1st-derivative bounds were not computed");
-        }
-        if (axis < 0 || axis >= 3) {
-            throw std::out_of_range("libaoint::SchwarzBounds: axis must be 0, 1 or 2");
-        }
-    }
-
-    void check_aux_deriv2_axes(int ax1, int ax2) const
-    {
-        if (!aux_has_deriv2) {
-            throw std::logic_error(
-                "libaoint::SchwarzBounds: auxiliary 2nd-derivative bounds were not computed");
-        }
-        if (ax1 < 0 || ax1 >= 3 || ax2 < 0 || ax2 >= 3) {
-            throw std::out_of_range("libaoint::SchwarzBounds: axis must be 0, 1 or 2");
-        }
-    }
-
-    double first_norm_unchecked(int a, int b, int axis) const noexcept
-    {
-        const auto& rec = pairs_sqrt_d1[tri_index(a, b)];
-        const auto ax = static_cast<std::size_t>(axis);
-        return (a < b) ? rec.sqrt_d_second[ax] : rec.sqrt_d_first[ax];
-    }
-
-    double second_norm_unchecked(int a, int b, int axis) const noexcept
-    {
-        const auto& rec = pairs_sqrt_d1[tri_index(a, b)];
-        const auto ax = static_cast<std::size_t>(axis);
-        return (a < b) ? rec.sqrt_d_first[ax] : rec.sqrt_d_second[ax];
-    }
-
-    void check_deriv2_local(int p_local, int q_local) const
-    {
-        if (max_deriv_order < 2) {
-            throw std::logic_error(
-                "libaoint::SchwarzBounds: 2nd-derivative bounds were not computed (max_deriv_order < 2)");
-        }
-        if (p_local < 0 || p_local >= 6 || q_local < 0 || q_local >= 6) {
-            throw std::out_of_range(
-                "libaoint::SchwarzBounds: local pair derivative index must be in 0..5");
-        }
-    }
-
-    std::size_t oriented_tri6_index(int a, int b, int p_local, int q_local) const noexcept
-    {
-        if (a < b) {
-            p_local = (p_local < 3) ? (p_local + 3) : (p_local - 3);
-            q_local = (q_local < 3) ? (q_local + 3) : (q_local - 3);
-        }
-        return tri6_index(p_local, q_local);
-    }
-
-    double deriv1_local_norm_unchecked(int a, int b, int p_local) const noexcept
-    {
-        return (p_local < 3)
-                   ? first_norm_unchecked(a, b, p_local)
-                   : second_norm_unchecked(a, b, p_local - 3);
-    }
-
-    double deriv2_pair_norm_unchecked(int a, int b, int p_local, int q_local) const noexcept
-    {
-        return pairs_sqrt_d2[tri_index(a, b)][oriented_tri6_index(a, b, p_local, q_local)];
-    }
-};
-
 bool SchwarzBounds::supports_operator(Operator oper, const any& params)
 {
-    double omega = 0.0;
-    std::array<double, 3> triple{{0.0, 0.0, 0.0}};
-    ContractedGaussianGeminal gem;
-    return unpack_two_body_params_and_check_psd(oper, params, omega, triple, gem);
+    detail::OperatorParamSlot slot;
+    if (params.has_value()) {
+        slot.store_any(params);
+    }
+    slot.apply_defaults_if_empty(oper);
+    return is_psd_two_body_kernel(oper, slot);
 }
 
 SchwarzBounds::SchwarzBounds(
@@ -761,17 +586,18 @@ SchwarzBounds::SchwarzBounds(
     const BasisContext& aux_basis,
     Operator oper,
     int max_deriv_order,
-    const any& params,
+    detail::OperatorParamSlot params,
+    bool apply_defaults,
     CartesianShellNormalization cart_norm)
 {
     if (max_deriv_order < 0 || max_deriv_order > 2) {
         throw std::invalid_argument(
             "libaoint::SchwarzBounds: max_deriv_order must be 0, 1, or 2");
     }
-    double omega = 0.0;
-    std::array<double, 3> triple{{0.0, 0.0, 0.0}};
-    ContractedGaussianGeminal gem;
-    if (!unpack_two_body_params_and_check_psd(oper, params, omega, triple, gem)) {
+    if (apply_defaults || params.is_empty()) {
+        params.apply_defaults_if_empty(oper);
+    }
+    if (!is_psd_two_body_kernel(oper, params)) {
         throw std::invalid_argument(
             "libaoint::SchwarzBounds: operator / parameters do not define a definite "
             "Cauchy-Schwarz kernel");
@@ -811,7 +637,7 @@ SchwarzBounds::SchwarzBounds(
     base_cfg.precision = 0.0;
     base_cfg.prescale = 1.0;
     const bool zero_op =
-        detail::populate_two_body_operator(oper, omega, triple, gem, kernel, base_cfg);
+        detail::populate_two_body_operator(oper, params, kernel, base_cfg);
 
     const auto& b_impl = basis.impl();
     const int nsh = basis.nshells();
@@ -1471,75 +1297,93 @@ bool check_schwarz_cutoff_2body(
     double cutoff) noexcept
 {
     if (bounds == nullptr || !(cutoff > 0.0)) return true;
-    try {
+    const auto& b = bounds->impl();
+    const int nsh = bounds->nshells();
+    const int naux = bounds->aux_nshells();
+    auto valid_main = [nsh](int s) noexcept { return s >= 0 && s < nsh; };
+    auto valid_aux = [naux](int s) noexcept { return s >= 0 && s < naux; };
+
+    auto eval_4c = [&](int i, int j, int k, int l) noexcept {
+        if (!valid_main(i) || !valid_main(j) || !valid_main(k) || !valid_main(l)) return true;
+        const std::size_t ij = b.tri_index(i, j);
+        const std::size_t kl = b.tri_index(k, l);
         if (deriv_order == 0) {
-            switch (braket) {
-            case BraKet::xx_xx:
-                return bounds->quartet_bound_d0(s0, s1, s2, s3) >= cutoff;
-            case BraKet::xs_xx:
-                return bounds->has_aux()
-                           ? (bounds->triplet_bound_d0(s0, s2, s3) >= cutoff)
-                           : true;
-            case BraKet::xx_xs:
-                return bounds->has_aux()
-                           ? (bounds->triplet_bound_d0(s2, s0, s1) >= cutoff)
-                           : true;
-            case BraKet::xs_xs:
-                return bounds->has_aux()
-                           ? (bounds->aux_pair_bound_d0(s0, s2) >= cutoff)
-                           : true;
-            default:
-                return true;
-            }
+            return (b.pairs_sqrt_d0[ij] * b.pairs_sqrt_d0[kl]) >= cutoff;
         }
-        if (deriv_order == 1) {
-            switch (braket) {
-            case BraKet::xx_xx:
-                return bounds->has_deriv1()
-                           ? (bounds->max_quartet_bound_d1(s0, s1, s2, s3) >= cutoff)
-                           : true;
-            case BraKet::xs_xx:
-                return (bounds->has_deriv1() && bounds->has_aux_deriv1())
-                           ? (bounds->max_triplet_bound_d1(s0, s2, s3) >= cutoff)
-                           : true;
-            case BraKet::xx_xs:
-                return (bounds->has_deriv1() && bounds->has_aux_deriv1())
-                           ? (bounds->max_triplet_bound_d1(s2, s0, s1) >= cutoff)
-                           : true;
-            case BraKet::xs_xs:
-                return bounds->has_aux_deriv1()
-                           ? (bounds->max_aux_pair_bound_d1(s0, s2) >= cutoff)
-                           : true;
-            default:
-                return true;
-            }
+        if (deriv_order == 1 && bounds->has_deriv1()) {
+            const double bnd = std::max(
+                b.pair_max_sqrt_d1[ij] * b.pairs_sqrt_d0[kl],
+                b.pairs_sqrt_d0[ij] * b.pair_max_sqrt_d1[kl]);
+            return bnd >= cutoff;
         }
-        if (deriv_order == 2) {
-            switch (braket) {
-            case BraKet::xx_xx:
-                return bounds->has_deriv2()
-                           ? (bounds->max_quartet_bound_d2(s0, s1, s2, s3) >= cutoff)
-                           : true;
-            case BraKet::xs_xx:
-                return (bounds->has_deriv2() && bounds->has_aux_deriv2())
-                           ? (bounds->max_triplet_bound_d2(s0, s2, s3) >= cutoff)
-                           : true;
-            case BraKet::xx_xs:
-                return (bounds->has_deriv2() && bounds->has_aux_deriv2())
-                           ? (bounds->max_triplet_bound_d2(s2, s0, s1) >= cutoff)
-                           : true;
-            case BraKet::xs_xs:
-                return bounds->has_aux_deriv2()
-                           ? (bounds->max_aux_pair_bound_d2(s0, s2) >= cutoff)
-                           : true;
-            default:
-                return true;
-            }
+        if (deriv_order == 2 && bounds->has_deriv2()) {
+            const double bnd = std::max({
+                b.pair_max_sqrt_d2[ij] * b.pairs_sqrt_d0[kl],
+                b.pair_max_sqrt_d1[ij] * b.pair_max_sqrt_d1[kl],
+                b.pairs_sqrt_d0[ij] * b.pair_max_sqrt_d2[kl],
+            });
+            return bnd >= cutoff;
         }
-    } catch (...) {
         return true;
+    };
+
+    auto eval_3c = [&](int p_aux, int i, int j) noexcept {
+        if (!bounds->has_aux() || !valid_aux(p_aux) || !valid_main(i) || !valid_main(j)) {
+            return true;
+        }
+        const auto sp = static_cast<std::size_t>(p_aux);
+        const std::size_t ij = b.tri_index(i, j);
+        if (deriv_order == 0) {
+            return (b.aux_sqrt_d0[sp] * b.pairs_sqrt_d0[ij]) >= cutoff;
+        }
+        if (deriv_order == 1 && bounds->has_deriv1() && bounds->has_aux_deriv1()) {
+            const double bnd = std::max(
+                b.aux_max_sqrt_d1[sp] * b.pairs_sqrt_d0[ij],
+                b.aux_sqrt_d0[sp] * b.pair_max_sqrt_d1[ij]);
+            return bnd >= cutoff;
+        }
+        if (deriv_order == 2 && bounds->has_deriv2() && bounds->has_aux_deriv2()) {
+            const double bnd = std::max({
+                b.aux_max_sqrt_d2[sp] * b.pairs_sqrt_d0[ij],
+                b.aux_max_sqrt_d1[sp] * b.pair_max_sqrt_d1[ij],
+                b.aux_sqrt_d0[sp] * b.pair_max_sqrt_d2[ij],
+            });
+            return bnd >= cutoff;
+        }
+        return true;
+    };
+
+    auto eval_2c = [&](int p_aux, int q_aux) noexcept {
+        if (!bounds->has_aux() || !valid_aux(p_aux) || !valid_aux(q_aux)) return true;
+        const auto sp = static_cast<std::size_t>(p_aux);
+        const auto sq = static_cast<std::size_t>(q_aux);
+        if (deriv_order == 0) {
+            return (b.aux_sqrt_d0[sp] * b.aux_sqrt_d0[sq]) >= cutoff;
+        }
+        if (deriv_order == 1 && bounds->has_aux_deriv1()) {
+            const double bnd = std::max(
+                b.aux_max_sqrt_d1[sp] * b.aux_sqrt_d0[sq],
+                b.aux_sqrt_d0[sp] * b.aux_max_sqrt_d1[sq]);
+            return bnd >= cutoff;
+        }
+        if (deriv_order == 2 && bounds->has_aux_deriv2()) {
+            const double bnd = std::max({
+                b.aux_max_sqrt_d2[sp] * b.aux_sqrt_d0[sq],
+                b.aux_max_sqrt_d1[sp] * b.aux_max_sqrt_d1[sq],
+                b.aux_sqrt_d0[sp] * b.aux_max_sqrt_d2[sq],
+            });
+            return bnd >= cutoff;
+        }
+        return true;
+    };
+
+    switch (braket) {
+    case BraKet::xx_xx: return eval_4c(s0, s1, s2, s3);
+    case BraKet::xs_xx: return eval_3c(s0, s2, s3);
+    case BraKet::xx_xs: return eval_3c(s2, s0, s1);
+    case BraKet::xs_xs: return eval_2c(s0, s2);
+    default:            return true;
     }
-    return true;
 }
 
 void apply_deriv1_bound_screening(
@@ -1740,591 +1584,5 @@ void apply_deriv2_bound_screening(
 }
 
 }  // namespace detail
-
-// ---------------------------------------------------------------------------
-// O(N_shell^2)-memory `Deriv1Screener` (Two-List Sorted Bilinear + BOUND)
-// ---------------------------------------------------------------------------
-
-struct Deriv1ScreenerScratch::Impl {
-    std::vector<std::uint32_t> stamp;
-    std::uint32_t epoch = 1;
-    std::vector<std::size_t> touched_kl;
-    std::vector<Deriv1QuartetCandidate> pending_row;
-    std::size_t pending_offset = 0;
-
-    void advance_epoch(std::size_t npair)
-    {
-        if (stamp.size() < npair) {
-            stamp.assign(npair, 0u);
-            epoch = 1u;
-            return;
-        }
-        ++epoch;
-        if (epoch == 0u) {
-            std::fill(stamp.begin(), stamp.end(), 0u);
-            epoch = 1u;
-        }
-    }
-};
-
-Deriv1ScreenerScratch::Deriv1ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
-Deriv1ScreenerScratch::~Deriv1ScreenerScratch() = default;
-Deriv1ScreenerScratch::Deriv1ScreenerScratch(const Deriv1ScreenerScratch& other)
-    : impl_(std::make_unique<Impl>(*other.impl_))
-{
-}
-Deriv1ScreenerScratch::Deriv1ScreenerScratch(Deriv1ScreenerScratch&&) noexcept = default;
-Deriv1ScreenerScratch& Deriv1ScreenerScratch::operator=(const Deriv1ScreenerScratch& other)
-{
-    if (this != &other) *impl_ = *other.impl_;
-    return *this;
-}
-Deriv1ScreenerScratch& Deriv1ScreenerScratch::operator=(Deriv1ScreenerScratch&&) noexcept = default;
-
-namespace {
-
-struct SortedPairNode {
-    std::size_t pair_idx = 0;
-    double key = 0.0;
-};
-
-}  // namespace
-
-struct Deriv1Screener::Impl {
-    explicit Impl(SchwarzBounds b) : bounds(std::move(b)) {}
-
-    SchwarzBounds bounds;
-    double threshold = 0.0;
-    double max_density_factor = 1.0;
-
-    int nshells = 0;
-    std::size_t npair = 0;
-    std::vector<int> first_shell;
-    std::vector<int> second_shell;
-    std::vector<int> shell_atom;
-
-    std::vector<double> pair_e_norm;
-    std::vector<double> pair_d_sum_max;
-    std::vector<SortedPairNode> sorted_by_e;
-    std::vector<SortedPairNode> sorted_by_d;
-    double max_e_norm = 0.0;
-    double max_d_sum = 0.0;
-
-    std::uint8_t eval_bilinear_quartet_axes(std::size_t ij, std::size_t kl) const noexcept
-    {
-        const int i = first_shell[ij], j = second_shell[ij];
-        const int k = first_shell[kl], l = second_shell[kl];
-        const int ai = shell_atom[static_cast<std::size_t>(i)];
-        const int aj = shell_atom[static_cast<std::size_t>(j)];
-        const int ak = shell_atom[static_cast<std::size_t>(k)];
-        const int al = shell_atom[static_cast<std::size_t>(l)];
-
-        std::array<int, 4> group_atoms{{-1, -1, -1, -1}};
-        std::array<std::uint8_t, 4> group_cmask{{0, 0, 0, 0}};
-        int ngroups = 0;
-        const std::array<int, 4> slots_atom{{ai, aj, ak, al}};
-        for (int pos = 0; pos < 4; ++pos) {
-            const int at = slots_atom[static_cast<std::size_t>(pos)];
-            int g = -1;
-            if (at >= 0) {
-                for (int idx = 0; idx < ngroups; ++idx) {
-                    if (group_atoms[static_cast<std::size_t>(idx)] == at) {
-                        g = idx;
-                        break;
-                    }
-                }
-            }
-            if (g < 0) {
-                g = ngroups++;
-                group_atoms[static_cast<std::size_t>(g)] = (at >= 0) ? at : (-1 - pos);
-            }
-            group_cmask[static_cast<std::size_t>(g)] |= static_cast<std::uint8_t>(1u << pos);
-        }
-        if (ngroups <= 1) return 0u;
-
-        const auto& b_impl = bounds.impl();
-        const auto& rec_ij = b_impl.pairs_sqrt_d1[ij];
-        const auto& rec_kl = b_impl.pairs_sqrt_d1[kl];
-        const double s_ij = b_impl.pairs_sqrt_d0[ij];
-        const double s_kl = b_impl.pairs_sqrt_d0[kl];
-
-        std::uint8_t mask = 0u;
-        for (int ax = 0; ax < 3; ++ax) {
-            const auto u = static_cast<std::size_t>(ax);
-            const std::array<double, 4> sb{{
-                rec_ij.sqrt_d_first[u] * s_kl,
-                rec_ij.sqrt_d_second[u] * s_kl,
-                s_ij * rec_kl.sqrt_d_first[u],
-                s_ij * rec_kl.sqrt_d_second[u],
-            }};
-            std::array<double, 4> gb{{0.0, 0.0, 0.0, 0.0}};
-            double tot = 0.0;
-            for (int g = 0; g < ngroups; ++g) {
-                const std::uint8_t cm = group_cmask[static_cast<std::size_t>(g)];
-                double s = 0.0;
-                for (int pos = 0; pos < 4; ++pos) {
-                    if (cm & (1u << pos)) s += sb[static_cast<std::size_t>(pos)];
-                }
-                gb[static_cast<std::size_t>(g)] = s;
-                tot += s;
-            }
-            double best = 0.0;
-            for (int g = 0; g < ngroups; ++g) {
-                const double v = gb[static_cast<std::size_t>(g)];
-                best = std::max(best, std::min(v, tot - v));
-            }
-            if (best * max_density_factor >= threshold) {
-                mask |= static_cast<std::uint8_t>(1u << ax);
-            }
-        }
-        return mask;
-    }
-};
-
-Deriv1Screener::Deriv1Screener(
-    const SchwarzBounds& bounds,
-    double threshold,
-    double max_density_factor)
-{
-    if (!bounds.has_deriv1()) {
-        throw std::invalid_argument(
-            "libaoint::Deriv1Screener: SchwarzBounds must be built with max_deriv_order >= 1");
-    }
-    if (!(threshold > 0.0) || !std::isfinite(threshold)) {
-        throw std::invalid_argument("libaoint::Deriv1Screener: threshold must be finite and > 0");
-    }
-    if (!(max_density_factor >= 0.0) || !std::isfinite(max_density_factor)) {
-        throw std::invalid_argument(
-            "libaoint::Deriv1Screener: max_density_factor must be finite and >= 0");
-    }
-
-    auto impl = std::make_shared<Impl>(bounds);
-    impl->threshold = threshold;
-    impl->max_density_factor = max_density_factor;
-    impl->nshells = bounds.nshells();
-    impl->npair = static_cast<std::size_t>(impl->nshells) *
-                  static_cast<std::size_t>(impl->nshells + 1) / 2;
-    impl->first_shell.resize(impl->npair);
-    impl->second_shell.resize(impl->npair);
-    impl->shell_atom = bounds.basis().shell2atom();
-
-    for (int i = 0; i < impl->nshells; ++i) {
-        for (int j = 0; j <= i; ++j) {
-            const std::size_t ij =
-                static_cast<std::size_t>(i) * static_cast<std::size_t>(i + 1) / 2 +
-                static_cast<std::size_t>(j);
-            impl->first_shell[ij] = i;
-            impl->second_shell[ij] = j;
-        }
-    }
-
-    const auto& b_impl = bounds.impl();
-    impl->pair_e_norm.resize(impl->npair, 0.0);
-    impl->pair_d_sum_max.resize(impl->npair, 0.0);
-    for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-        const double s0 = b_impl.pairs_sqrt_d0[ij];
-        const auto& rec = b_impl.pairs_sqrt_d1[ij];
-        impl->pair_e_norm[ij] = s0;
-        double dsum = 0.0;
-        for (std::size_t u = 0; u < 3; ++u) {
-            dsum = std::max(dsum, rec.sqrt_d_first[u] + rec.sqrt_d_second[u]);
-        }
-        impl->pair_d_sum_max[ij] = dsum;
-        impl->max_e_norm = std::max(impl->max_e_norm, s0);
-        impl->max_d_sum = std::max(impl->max_d_sum, dsum);
-    }
-
-    if (impl->max_density_factor > 0.0 && impl->max_e_norm > 0.0 && impl->max_d_sum > 0.0) {
-        const double half_tau_over_p = 0.5 * threshold / impl->max_density_factor;
-        const double min_e = half_tau_over_p / impl->max_d_sum;
-        const double min_d = half_tau_over_p / impl->max_e_norm;
-
-        for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-            if (impl->pair_e_norm[ij] >= min_e) {
-                impl->sorted_by_e.push_back({ij, impl->pair_e_norm[ij]});
-            }
-            if (impl->pair_d_sum_max[ij] >= min_d) {
-                impl->sorted_by_d.push_back({ij, impl->pair_d_sum_max[ij]});
-            }
-        }
-        auto desc = [](const SortedPairNode& a, const SortedPairNode& b) {
-            if (a.key != b.key) return a.key > b.key;
-            return a.pair_idx < b.pair_idx;
-        };
-        std::sort(impl->sorted_by_e.begin(), impl->sorted_by_e.end(), desc);
-        std::sort(impl->sorted_by_d.begin(), impl->sorted_by_d.end(), desc);
-    }
-
-    impl_ = std::move(impl);
-}
-
-double Deriv1Screener::threshold() const noexcept { return impl_->threshold; }
-double Deriv1Screener::max_density_factor() const noexcept { return impl_->max_density_factor; }
-std::size_t Deriv1Screener::num_bra_pairs() const noexcept { return impl_->npair; }
-
-void Deriv1Screener::scan_bra_pair(
-    std::size_t bra_pair_idx,
-    Deriv1ScreenerScratch& scratch,
-    std::vector<Deriv1QuartetCandidate>& out_row) const
-{
-    out_row.clear();
-    if (bra_pair_idx >= impl_->npair) {
-        throw std::out_of_range("libaoint::Deriv1Screener::scan_bra_pair: pair index out of range");
-    }
-    if (!(impl_->max_density_factor > 0.0)) return;
-
-    auto& scr = scratch.impl();
-    const int i = impl_->first_shell[bra_pair_idx];
-    const int j = impl_->second_shell[bra_pair_idx];
-
-    const double half_tau_over_p = 0.5 * impl_->threshold / impl_->max_density_factor;
-    const double d_bra = impl_->pair_d_sum_max[bra_pair_idx];
-    const double e_bra = impl_->pair_e_norm[bra_pair_idx];
-
-    scr.advance_epoch(impl_->npair);
-    const std::uint32_t ep = scr.epoch;
-    scr.touched_kl.clear();
-
-    if (d_bra > 0.0) {
-        const double cut_e_ket = half_tau_over_p / d_bra;
-        for (const auto& node : impl_->sorted_by_e) {
-            if (node.key < cut_e_ket) break;
-            if (node.pair_idx > bra_pair_idx) continue;
-            scr.stamp[node.pair_idx] = ep;
-            scr.touched_kl.push_back(node.pair_idx);
-        }
-    }
-    if (e_bra > 0.0) {
-        const double cut_d_ket = half_tau_over_p / e_bra;
-        for (const auto& node : impl_->sorted_by_d) {
-            if (node.key < cut_d_ket) break;
-            if (node.pair_idx > bra_pair_idx) continue;
-            if (scr.stamp[node.pair_idx] != ep) {
-                scr.stamp[node.pair_idx] = ep;
-                scr.touched_kl.push_back(node.pair_idx);
-            }
-        }
-    }
-
-    std::sort(scr.touched_kl.begin(), scr.touched_kl.end());
-    for (const std::size_t kl : scr.touched_kl) {
-        const std::uint8_t amask = impl_->eval_bilinear_quartet_axes(bra_pair_idx, kl);
-        if (amask != 0u) {
-            out_row.push_back({
-                i, j,
-                impl_->first_shell[kl],
-                impl_->second_shell[kl],
-                amask,
-            });
-        }
-    }
-}
-
-std::size_t Deriv1Screener::next_batch(
-    std::size_t* inout_bra_pair_cursor,
-    Deriv1ScreenerScratch& scratch,
-    Deriv1QuartetCandidate* out,
-    std::size_t max_out) const
-{
-    if (inout_bra_pair_cursor == nullptr) {
-        throw std::invalid_argument("libaoint::Deriv1Screener::next_batch: null cursor");
-    }
-    if (max_out == 0) return 0;
-    if (out == nullptr) {
-        throw std::invalid_argument("libaoint::Deriv1Screener::next_batch: null output buffer");
-    }
-
-    auto& scr = scratch.impl();
-    std::size_t written = 0;
-
-    while (written < max_out) {
-        if (scr.pending_offset < scr.pending_row.size()) {
-            const std::size_t avail = scr.pending_row.size() - scr.pending_offset;
-            const std::size_t take = std::min(avail, max_out - written);
-            std::copy_n(scr.pending_row.data() + scr.pending_offset, take, out + written);
-            scr.pending_offset += take;
-            written += take;
-            if (scr.pending_offset == scr.pending_row.size()) {
-                scr.pending_row.clear();
-                scr.pending_offset = 0;
-            }
-            continue;
-        }
-        if (*inout_bra_pair_cursor >= impl_->npair) break;
-        const std::size_t ij = (*inout_bra_pair_cursor)++;
-        scan_bra_pair(ij, scratch, scr.pending_row);
-        scr.pending_offset = 0;
-    }
-    return written;
-}
-
-// ---------------------------------------------------------------------------
-// O(N_shell^2)-memory `Deriv2Screener` (Three-List Sorted Bilinear mode)
-// ---------------------------------------------------------------------------
-
-struct Deriv2ScreenerScratch::Impl {
-    std::vector<std::uint32_t> stamp;
-    std::uint32_t epoch = 1;
-    std::vector<std::size_t> touched_kl;
-    std::vector<Deriv2QuartetCandidate> pending_row;
-    std::size_t pending_offset = 0;
-
-    void advance_epoch(std::size_t npair)
-    {
-        if (stamp.size() < npair) {
-            stamp.assign(npair, 0u);
-            epoch = 1u;
-            return;
-        }
-        ++epoch;
-        if (epoch == 0u) {
-            std::fill(stamp.begin(), stamp.end(), 0u);
-            epoch = 1u;
-        }
-    }
-};
-
-Deriv2ScreenerScratch::Deriv2ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
-Deriv2ScreenerScratch::~Deriv2ScreenerScratch() = default;
-Deriv2ScreenerScratch::Deriv2ScreenerScratch(const Deriv2ScreenerScratch& other)
-    : impl_(std::make_unique<Impl>(*other.impl_))
-{
-}
-Deriv2ScreenerScratch::Deriv2ScreenerScratch(Deriv2ScreenerScratch&&) noexcept = default;
-Deriv2ScreenerScratch& Deriv2ScreenerScratch::operator=(const Deriv2ScreenerScratch& other)
-{
-    if (this != &other) *impl_ = *other.impl_;
-    return *this;
-}
-Deriv2ScreenerScratch& Deriv2ScreenerScratch::operator=(Deriv2ScreenerScratch&&) noexcept = default;
-
-struct Deriv2Screener::Impl {
-    explicit Impl(SchwarzBounds b) : bounds(std::move(b)) {}
-
-    SchwarzBounds bounds;
-    double threshold = 0.0;
-    double max_density_factor = 1.0;
-    bool skip_same_atom = false;
-
-    int nshells = 0;
-    std::size_t npair = 0;
-    std::vector<int> first_shell;
-    std::vector<int> second_shell;
-    std::vector<int> shell_atom;
-
-    std::vector<SortedPairNode> sorted_by_s0;
-    std::vector<SortedPairNode> sorted_by_s1;
-    std::vector<SortedPairNode> sorted_by_s2;
-};
-
-Deriv2Screener::Deriv2Screener(
-    const SchwarzBounds& bounds,
-    double threshold,
-    double max_density_factor,
-    bool skip_same_atom_quartets)
-{
-    if (!bounds.has_deriv2()) {
-        throw std::invalid_argument(
-            "libaoint::Deriv2Screener: SchwarzBounds must be built with max_deriv_order >= 2");
-    }
-    if (!(threshold > 0.0) || !std::isfinite(threshold)) {
-        throw std::invalid_argument("libaoint::Deriv2Screener: threshold must be finite and > 0");
-    }
-    if (!(max_density_factor >= 0.0) || !std::isfinite(max_density_factor)) {
-        throw std::invalid_argument(
-            "libaoint::Deriv2Screener: max_density_factor must be finite and >= 0");
-    }
-
-    auto impl = std::make_shared<Impl>(bounds);
-    impl->threshold = threshold;
-    impl->max_density_factor = max_density_factor;
-    impl->skip_same_atom = skip_same_atom_quartets;
-    impl->nshells = bounds.nshells();
-    impl->npair = static_cast<std::size_t>(impl->nshells) *
-                  static_cast<std::size_t>(impl->nshells + 1) / 2;
-    impl->first_shell.resize(impl->npair);
-    impl->second_shell.resize(impl->npair);
-    impl->shell_atom = bounds.basis().shell2atom();
-
-    for (int i = 0; i < impl->nshells; ++i) {
-        for (int j = 0; j <= i; ++j) {
-            const std::size_t ij =
-                static_cast<std::size_t>(i) * static_cast<std::size_t>(i + 1) / 2 +
-                static_cast<std::size_t>(j);
-            impl->first_shell[ij] = i;
-            impl->second_shell[ij] = j;
-        }
-    }
-
-    const auto& b_impl = bounds.impl();
-    double max_s0 = 0.0, max_s1 = 0.0, max_s2 = 0.0;
-    for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-        max_s0 = std::max(max_s0, b_impl.pairs_sqrt_d0[ij]);
-        max_s1 = std::max(max_s1, b_impl.pair_max_sqrt_d1[ij]);
-        max_s2 = std::max(max_s2, b_impl.pair_max_sqrt_d2[ij]);
-    }
-
-    if (max_density_factor > 0.0) {
-        const double tau_over_p = threshold / max_density_factor;
-        const double guard = 1.0 - 8.0 * std::numeric_limits<double>::epsilon();
-
-        if (max_s2 > 0.0) {
-            const double min_s0 = (tau_over_p / max_s2) * guard;
-            for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-                const double v = b_impl.pairs_sqrt_d0[ij];
-                if (v >= min_s0) impl->sorted_by_s0.push_back({ij, v});
-            }
-        }
-        if (max_s1 > 0.0) {
-            const double min_s1 = (tau_over_p / max_s1) * guard;
-            for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-                const double v = b_impl.pair_max_sqrt_d1[ij];
-                if (v >= min_s1) impl->sorted_by_s1.push_back({ij, v});
-            }
-        }
-        if (max_s0 > 0.0) {
-            const double min_s2 = (tau_over_p / max_s0) * guard;
-            for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-                const double v = b_impl.pair_max_sqrt_d2[ij];
-                if (v >= min_s2) impl->sorted_by_s2.push_back({ij, v});
-            }
-        }
-
-        auto desc = [](const SortedPairNode& a, const SortedPairNode& b) {
-            if (a.key != b.key) return a.key > b.key;
-            return a.pair_idx < b.pair_idx;
-        };
-        std::sort(impl->sorted_by_s0.begin(), impl->sorted_by_s0.end(), desc);
-        std::sort(impl->sorted_by_s1.begin(), impl->sorted_by_s1.end(), desc);
-        std::sort(impl->sorted_by_s2.begin(), impl->sorted_by_s2.end(), desc);
-    }
-
-    impl_ = std::move(impl);
-}
-
-double Deriv2Screener::threshold() const noexcept { return impl_->threshold; }
-double Deriv2Screener::max_density_factor() const noexcept { return impl_->max_density_factor; }
-bool Deriv2Screener::skip_same_atom_quartets() const noexcept { return impl_->skip_same_atom; }
-std::size_t Deriv2Screener::num_bra_pairs() const noexcept { return impl_->npair; }
-
-void Deriv2Screener::scan_bra_pair(
-    std::size_t bra_pair_idx,
-    Deriv2ScreenerScratch& scratch,
-    std::vector<Deriv2QuartetCandidate>& out_row) const
-{
-    out_row.clear();
-    if (bra_pair_idx >= impl_->npair) {
-        throw std::out_of_range("libaoint::Deriv2Screener::scan_bra_pair: pair index out of range");
-    }
-    if (!(impl_->max_density_factor > 0.0)) return;
-
-    auto& scr = scratch.impl();
-    const auto& b_impl = impl_->bounds.impl();
-    const int i = impl_->first_shell[bra_pair_idx];
-    const int j = impl_->second_shell[bra_pair_idx];
-    const int ai = impl_->shell_atom[static_cast<std::size_t>(i)];
-    const int aj = impl_->shell_atom[static_cast<std::size_t>(j)];
-    const bool bra_same_atom = (ai >= 0 && ai == aj);
-
-    const double s0_bra = b_impl.pairs_sqrt_d0[bra_pair_idx];
-    const double s1_bra = b_impl.pair_max_sqrt_d1[bra_pair_idx];
-    const double s2_bra = b_impl.pair_max_sqrt_d2[bra_pair_idx];
-    const double tau_over_p = impl_->threshold / impl_->max_density_factor;
-    const double guard = 1.0 - 8.0 * std::numeric_limits<double>::epsilon();
-
-    scr.advance_epoch(impl_->npair);
-    const std::uint32_t ep = scr.epoch;
-    scr.touched_kl.clear();
-
-    if (s2_bra > 0.0) {
-        const double cut0 = (tau_over_p / s2_bra) * guard;
-        for (const auto& node : impl_->sorted_by_s0) {
-            if (node.key < cut0) break;
-            if (node.pair_idx > bra_pair_idx) continue;
-            scr.stamp[node.pair_idx] = ep;
-            scr.touched_kl.push_back(node.pair_idx);
-        }
-    }
-    if (s1_bra > 0.0) {
-        const double cut1 = (tau_over_p / s1_bra) * guard;
-        for (const auto& node : impl_->sorted_by_s1) {
-            if (node.key < cut1) break;
-            if (node.pair_idx > bra_pair_idx) continue;
-            if (scr.stamp[node.pair_idx] != ep) {
-                scr.stamp[node.pair_idx] = ep;
-                scr.touched_kl.push_back(node.pair_idx);
-            }
-        }
-    }
-    if (s0_bra > 0.0) {
-        const double cut2 = (tau_over_p / s0_bra) * guard;
-        for (const auto& node : impl_->sorted_by_s2) {
-            if (node.key < cut2) break;
-            if (node.pair_idx > bra_pair_idx) continue;
-            if (scr.stamp[node.pair_idx] != ep) {
-                scr.stamp[node.pair_idx] = ep;
-                scr.touched_kl.push_back(node.pair_idx);
-            }
-        }
-    }
-
-    std::sort(scr.touched_kl.begin(), scr.touched_kl.end());
-    out_row.reserve(scr.touched_kl.size());
-    for (const std::size_t kl : scr.touched_kl) {
-        const int k = impl_->first_shell[kl];
-        const int l = impl_->second_shell[kl];
-        if (impl_->skip_same_atom && bra_same_atom) {
-            const int ak = impl_->shell_atom[static_cast<std::size_t>(k)];
-            const int al = impl_->shell_atom[static_cast<std::size_t>(l)];
-            if (ak == ai && al == ai) continue;
-        }
-        const double bnd = std::max({
-            s2_bra * b_impl.pairs_sqrt_d0[kl],
-            s1_bra * b_impl.pair_max_sqrt_d1[kl],
-            s0_bra * b_impl.pair_max_sqrt_d2[kl],
-        });
-        if (bnd * impl_->max_density_factor >= impl_->threshold) {
-            out_row.push_back({i, j, k, l, bnd});
-        }
-    }
-}
-
-std::size_t Deriv2Screener::next_batch(
-    std::size_t* inout_bra_pair_cursor,
-    Deriv2ScreenerScratch& scratch,
-    Deriv2QuartetCandidate* out,
-    std::size_t max_out) const
-{
-    if (inout_bra_pair_cursor == nullptr) {
-        throw std::invalid_argument("libaoint::Deriv2Screener::next_batch: null cursor");
-    }
-    if (max_out == 0) return 0;
-    if (out == nullptr) {
-        throw std::invalid_argument("libaoint::Deriv2Screener::next_batch: null output buffer");
-    }
-
-    auto& scr = scratch.impl();
-    std::size_t written = 0;
-
-    while (written < max_out) {
-        if (scr.pending_offset < scr.pending_row.size()) {
-            const std::size_t avail = scr.pending_row.size() - scr.pending_offset;
-            const std::size_t take = std::min(avail, max_out - written);
-            std::copy_n(scr.pending_row.data() + scr.pending_offset, take, out + written);
-            scr.pending_offset += take;
-            written += take;
-            if (scr.pending_offset == scr.pending_row.size()) {
-                scr.pending_row.clear();
-                scr.pending_offset = 0;
-            }
-            continue;
-        }
-        if (*inout_bra_pair_cursor >= impl_->npair) break;
-        const std::size_t ij = (*inout_bra_pair_cursor)++;
-        scan_bra_pair(ij, scratch, scr.pending_row);
-        scr.pending_offset = 0;
-    }
-    return written;
-}
 
 }  // namespace libaoint

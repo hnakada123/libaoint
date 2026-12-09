@@ -414,4 +414,78 @@ int choose_derivative_dropped_center(
     return dropped;
 }
 
+namespace {
+
+double estimate_slot_deriv1_cost(
+    const std::array<const md_eri::Shell*, 4>& shells,
+    int pos) noexcept
+{
+    const std::array<int, 4> bl{
+        shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
+    const int l_pos = bl[static_cast<std::size_t>(pos)];
+    const int l_partner = bl[static_cast<std::size_t>(pos ^ 1)];
+    auto l_raised = bl;
+    l_raised[static_cast<std::size_t>(pos)] += 1;
+
+    const double nvar =
+        (l_pos == 0)
+            ? 1.0
+            : (use_phmd_deriv_pair(l_raised, pos) ? 1.35 : 2.0);
+    const double high_l_penalty = (l_pos + 1 >= 4) ? 2.8 : 1.0;
+
+    const std::size_t np0 = shells[0]->primitives.size();
+    const std::size_t np1 = shells[1]->primitives.size();
+    const std::size_t np2 = shells[2]->primitives.size();
+    const std::size_t np3 = shells[3]->primitives.size();
+    const double k_side =
+        static_cast<double>((pos < 2) ? (np0 * np1) : (np2 * np3));
+    const double k_other =
+        static_cast<double>((pos < 2) ? (np2 * np3) : (np0 * np1));
+
+    const double angular_work =
+        static_cast<double>(ncart(l_pos + 1) * std::max<int>(1, ncart(l_partner)));
+    return nvar * high_l_penalty * angular_work * (6.0 + k_side + 0.35 * k_other);
+}
+
+}  // namespace
+
+int choose_derivative_dropped_atom_group(
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    int deriv_order,
+    int group_count,
+    const std::array<std::uint8_t, 4>& center_mask_of_group) noexcept
+{
+    if (group_count <= 0) return -1;
+    if (group_count == 1) return 0;
+    if (group_count == 4) {
+        const int dropped = choose_derivative_dropped_center(config, shells, deriv_order, 0xFu);
+        return (dropped >= 0) ? dropped : 3;
+    }
+
+    double best_saved = -1.0;
+    int best_group = 0;
+    for (int g = 0; g < group_count; ++g) {
+        const std::uint8_t cmask = center_mask_of_group[static_cast<std::size_t>(g)];
+        double saved = 0.0;
+        for (int pos = 0; pos < 4; ++pos) {
+            if ((cmask & (1u << pos)) == 0) continue;
+            const double c1 = estimate_slot_deriv1_cost(shells, pos);
+            if (deriv_order >= 2) {
+                const int lp = shells[static_cast<std::size_t>(pos)]->l;
+                const double hi2 = (lp + 2 >= 4) ? 2.2 : 1.0;
+                saved += hi2 * c1 * static_cast<double>(ncart(lp + 2)) /
+                         static_cast<double>(ncart(lp + 1));
+            } else {
+                saved += c1;
+            }
+        }
+        if (saved > best_saved) {
+            best_saved = saved;
+            best_group = g;
+        }
+    }
+    return best_group;
+}
+
 }  // namespace libaoint::engine

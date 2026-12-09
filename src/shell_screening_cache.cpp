@@ -5,7 +5,8 @@
 
 #include "shell_screening_cache.hpp"
 
-#include "engine/derivative_shift.hpp"
+#include "engine_params.hpp"
+
 #include "engine/math_tables.hpp"
 #include "engine/pair_cache.hpp"
 
@@ -14,6 +15,7 @@
 #include <cmath>
 #include <deque>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -395,8 +397,7 @@ struct CachedEngineShellSet {
     engine::md_eri::Shell up;
     engine::md_eri::Shell dn;
     engine::md_eri::Shell up_up;
-    engine::md_eri::Shell up_dn;
-    engine::md_eri::Shell dn_up;
+    engine::md_eri::Shell mid2;
     engine::md_eri::Shell dn_dn;
 };
 
@@ -417,39 +418,12 @@ struct EngineThreadCache::Impl {
 
 void to_engine_shell(const Shell& s, engine::md_eri::Shell& out)
 {
-    if (s.contr.size() != 1) {
-        throw std::invalid_argument(
-            "libaoint::Engine: generally contracted shells are not supported "
-            "(split them into one contraction per shell)");
-    }
-    const auto& c = s.contr[0];
-    if (c.l < 0) {
-        throw std::invalid_argument("libaoint::Engine: angular momentum must be non-negative");
-    }
-    if (c.coeff.size() != s.alpha.size()) {
-        throw std::invalid_argument(
-            "libaoint::Engine: number of coefficients != number of exponents");
-    }
-    if (!std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
-        throw std::invalid_argument("libaoint::Engine: shell center coordinates must be finite");
-    }
-    out.l = c.l;
-    out.center = s.O;
-    out.uid = 0;
-    out.uid_shift_depth = 0;
-    out.shifted_up = nullptr;
-    out.shifted_dn = nullptr;
-    out.primitives.resize(s.alpha.size());
-    for (std::size_t p = 0; p < s.alpha.size(); ++p) {
-        if (!std::isfinite(s.alpha[p]) || !std::isfinite(c.coeff[p])) {
-            throw std::invalid_argument(
-                "libaoint::Engine: primitive exponents and coefficients must be finite");
-        }
-        out.primitives[p].exponent = s.alpha[p];
-        out.primitives[p].coefficient = c.coeff[p];
-    }
-    out.single_prim_inv_exp =
-        (s.alpha.size() == 1 && s.alpha[0] > 0.0) ? (1.0 / s.alpha[0]) : 0.0;
+    validate_and_convert_shell(
+        s, 0ULL,
+        /*require_positive_exponents=*/false,
+        /*require_nonempty=*/false,
+        "libaoint::Engine",
+        out);
 }
 
 void make_unit_shell(const std::array<double, 3>& center, engine::md_eri::Shell& out)
@@ -511,45 +485,15 @@ const engine::md_eri::Shell& EngineThreadCache::get_engine_shell(
     }
     CachedEngineShellSet& cs = impl_->cached_shells[uid - 1];
     if (!cs.base_built) [[unlikely]] {
-        to_engine_shell(s, cs.base);
-        cs.base.uid = uid;
-        cs.base.uid_shift_depth = 0;
+        convert_shell_unchecked(s, uid, cs.base);
         cs.base_built = true;
     }
     if (deriv_order >= 1 && !cs.deriv1_built) [[unlikely]] {
-        if (cs.base.l + 1 <= engine::kGeneralMaxL) {
-            engine::make_derivative_shifted_shell(
-                cs.base, 1, cs.base.l + 1, cs.up, /*update_uid=*/true);
-            cs.base.shifted_up = &cs.up;
-        }
-        if (cs.base.l > 0) {
-            engine::make_derivative_shifted_shell(
-                cs.base, 1, cs.base.l - 1, cs.dn, /*update_uid=*/true);
-            cs.base.shifted_dn = &cs.dn;
-        }
+        attach_shifted_shells_d1(cs.base, cs.up, cs.dn);
         cs.deriv1_built = true;
     }
     if (deriv_order >= 2 && !cs.deriv2_built) [[unlikely]] {
-        if (cs.base.shifted_up != nullptr) {
-            if (cs.up.l + 1 <= engine::kGeneralMaxL) {
-                engine::make_derivative_shifted_shell(
-                    cs.up, 1, cs.up.l + 1, cs.up_up, /*update_uid=*/true);
-                cs.up.shifted_up = &cs.up_up;
-            }
-            engine::make_derivative_shifted_shell(
-                cs.up, 1, cs.up.l - 1, cs.up_dn, /*update_uid=*/true);
-            cs.up.shifted_dn = &cs.up_dn;
-        }
-        if (cs.base.shifted_dn != nullptr) {
-            engine::make_derivative_shifted_shell(
-                cs.dn, 1, cs.dn.l + 1, cs.dn_up, /*update_uid=*/true);
-            cs.dn.shifted_up = &cs.dn_up;
-            if (cs.dn.l > 0) {
-                engine::make_derivative_shifted_shell(
-                    cs.dn, 1, cs.dn.l - 1, cs.dn_dn, /*update_uid=*/true);
-                cs.dn.shifted_dn = &cs.dn_dn;
-            }
-        }
+        attach_shifted_shells_d2(cs.base, cs.up, cs.dn, cs.up_up, cs.mid2, cs.dn_dn);
         cs.deriv2_built = true;
     }
     return cs.base;
@@ -648,10 +592,28 @@ double EngineThreadCache::estimate_pair_screening(
     return best;
 }
 
+namespace {
+
+std::unique_ptr<EngineThreadCache>& thread_cache_holder() noexcept
+{
+    static thread_local std::unique_ptr<EngineThreadCache> cache;
+    return cache;
+}
+
+}  // namespace
+
 EngineThreadCache& engine_thread_cache()
 {
-    static thread_local EngineThreadCache cache;
-    return cache;
+    auto& ptr = thread_cache_holder();
+    if (!ptr) [[unlikely]] {
+        ptr = std::make_unique<EngineThreadCache>();
+    }
+    return *ptr;
+}
+
+void release_engine_thread_cache() noexcept
+{
+    thread_cache_holder().reset();
 }
 
 }  // namespace libaoint::detail

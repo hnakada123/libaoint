@@ -59,17 +59,7 @@ GridPotentialEngine& GridPotentialEngine::set_attenuation(
         throw std::invalid_argument(
             "libaoint::GridPotentialEngine: attenuation parameters must be valid numbers");
     }
-    if (omega < 0.0) {
-        omega = -omega;
-        erf_scale = -erf_scale;
-    }
-    if (omega == 0.0) erf_scale = 0.0;
-    if (std::isinf(omega)) {
-        full_scale += erf_scale;
-        erf_scale = 0.0;
-        omega = 0.0;
-    }
-    if (erf_scale == 0.0) omega = 0.0;
+    detail::normalize_attenuation(full_scale, erf_scale, omega);
     full_scale_ = full_scale;
     erf_scale_ = erf_scale;
     omega_ = omega;
@@ -126,21 +116,16 @@ void GridPotentialEngine::compute(const Shell& s1, const Shell& s2,
     std::array<engine::ShellAxisMode, 2> axis_modes{};
     for (std::size_t p = 0; p < 2; ++p) {
         const Shell& s = *in[p];
-        detail::to_engine_shell(s, cache.shells[p]);
-        const int l = s.contr[0].l;
-        if (l < 0) {
-            throw std::invalid_argument(
-                "libaoint::GridPotentialEngine: angular momentum must be non-negative");
-        }
+        detail::validate_and_convert_shell(
+            s, 0ULL,
+            /*require_positive_exponents=*/true,
+            /*require_nonempty=*/false,
+            "libaoint::GridPotentialEngine",
+            cache.shells[p]);
+        const int l = cache.shells[p].l;
         if (l > max_l_) {
             throw Engine::lmax_exceeded("grid_potential", static_cast<std::size_t>(max_l_ + 1),
                                         static_cast<std::size_t>(l));
-        }
-        for (const double exponent : s.alpha) {
-            if (!(exponent > 0.0) || !std::isfinite(exponent)) {
-                throw std::invalid_argument(
-                    "libaoint::GridPotentialEngine: shell exponents must be positive and finite");
-            }
         }
         axis_modes[p] = detail::to_shell_axis_mode(l, s.contr[0].pure, convention);
     }

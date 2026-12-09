@@ -1126,6 +1126,53 @@ void test_block_slices_screening_cache_and_64bit_uids()
     expect(stats.failed == 0, "block slices, cached pair screening & 64-bit UIDs");
 }
 
+void test_workspace_and_evaluator_value_lifecycle()
+{
+    const auto mol = make_test_molecule();
+    const libaoint::BasisContext obs(mol.shells, mol.shell2atom);
+
+    // Value copy/move semantics of Evaluator (including general geminal kernel & charges)
+    const libaoint::ContractedGaussianGeminal gem{{0.5, 0.7}, {1.3, -0.2}};
+    libaoint::Evaluator ev_orig(obs, libaoint::Operator::cgtg_x_coulomb, 1, 0.0, gem);
+    std::vector<double> ref_buf(ev_orig.max_buffer_size(), 0.0);
+    std::vector<double> got_buf(ev_orig.max_buffer_size(), 0.0);
+
+    {
+        libaoint::Workspace ws1(256);
+        expect(ev_orig.compute2(1, 0, 2, 1, ref_buf.data(), ws1), "ev_orig compute2");
+
+        // Copy & move Workspace after populating engine scratch slots
+        libaoint::Workspace ws_copy(ws1);
+        libaoint::Workspace ws_assigned;
+        ws_assigned = ws_copy;
+        libaoint::Workspace ws_moved(std::move(ws_copy));
+
+        // Copy & assign Evaluator and destroy original kernel storage / move
+        libaoint::Evaluator ev_copy(ev_orig);
+        libaoint::Evaluator ev_assigned(obs, libaoint::Operator::coulomb, 0, 0.0);
+        ev_assigned = ev_copy;
+
+        expect(ev_assigned.compute2(1, 0, 2, 1, got_buf.data(), ws_moved),
+               "copied Evaluator + moved Workspace compute2");
+    }
+    expect(got_buf == ref_buf, "copied Evaluator + moved Workspace bitwise match");
+
+    // Verify finalize() releases thread-local engine scratch & screening cache and
+    // lazily re-allocates on subsequent Engine / Evaluator calls.
+    libaoint::finalize();
+    libaoint::initialize();
+
+    libaoint::Engine eng(libaoint::Operator::cgtg_x_coulomb, obs.max_nprim(), obs.max_l(), 1, 0.0, gem);
+    const auto& eng_res = eng.compute(obs.shell(1), obs.shell(0), obs.shell(2), obs.shell(1));
+    expect(eng_res[0] != nullptr, "Engine::compute after finalize()+initialize()");
+
+    libaoint::Workspace ws_post;
+    std::fill(got_buf.begin(), got_buf.end(), 0.0);
+    expect(ev_orig.compute2(1, 0, 2, 1, got_buf.data(), ws_post),
+           "Evaluator::compute2 after finalize()+initialize()");
+    expect(got_buf == ref_buf, "post-finalize Evaluator::compute2 bitwise match");
+}
+
 }  // namespace
 
 int main()
@@ -1137,6 +1184,7 @@ int main()
     test_masked_and_atom_grouped_derivatives();
     test_multithreaded_shared_evaluator();
     test_block_slices_screening_cache_and_64bit_uids();
+    test_workspace_and_evaluator_value_lifecycle();
     libaoint::finalize();
     return g_failures == 0 ? 0 : 1;
 }

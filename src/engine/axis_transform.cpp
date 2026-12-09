@@ -2,6 +2,7 @@
 
 #include "axis_transform.hpp"
 
+#include "engine_scratch.hpp"
 #include "math_tables.hpp"
 #include "simd.hpp"
 
@@ -23,8 +24,7 @@ struct RotationHeapScratch {
 
 inline RotationHeapScratch& rotation_heap_scratch()
 {
-    static thread_local RotationHeapScratch s;
-    return s;
+    return engine_scratch_slot<ScratchSlot::AxisRotationHeap, RotationHeapScratch>();
 }
 
 }  // namespace
@@ -116,11 +116,9 @@ inline void contract_axis_3x3(
         return;
     }
     const std::size_t block = static_cast<std::size_t>(3) * inner;
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
-    const __m256d v00 = _mm256_set1_pd(m00), v01 = _mm256_set1_pd(m01), v02 = _mm256_set1_pd(m02);
-    const __m256d v10 = _mm256_set1_pd(m10), v11 = _mm256_set1_pd(m11), v12 = _mm256_set1_pd(m12);
-    const __m256d v20 = _mm256_set1_pd(m20), v21 = _mm256_set1_pd(m21), v22 = _mm256_set1_pd(m22);
-#endif
+    const Vec4d v00(m00), v01(m01), v02(m02);
+    const Vec4d v10(m10), v11(m11), v12(m12);
+    const Vec4d v20(m20), v21(m21), v22(m22);
     for (int o = 0; o < outer; ++o) {
         const double* __restrict__ s0 = src + static_cast<std::size_t>(o) * block;
         const double* __restrict__ s1 = s0 + inner;
@@ -129,19 +127,14 @@ inline void contract_axis_3x3(
         double* __restrict__ d1 = d0 + inner;
         double* __restrict__ d2 = d1 + inner;
         int idx = 0;
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
         for (; idx + 4 <= inner; idx += 4) {
-            const __m256d x0 = _mm256_loadu_pd(s0 + idx);
-            const __m256d x1 = _mm256_loadu_pd(s1 + idx);
-            const __m256d x2 = _mm256_loadu_pd(s2 + idx);
-            _mm256_storeu_pd(
-                d0 + idx, libaoint_mm256_fmadd_pd(v02, x2, libaoint_mm256_fmadd_pd(v01, x1, _mm256_mul_pd(v00, x0))));
-            _mm256_storeu_pd(
-                d1 + idx, libaoint_mm256_fmadd_pd(v12, x2, libaoint_mm256_fmadd_pd(v11, x1, _mm256_mul_pd(v10, x0))));
-            _mm256_storeu_pd(
-                d2 + idx, libaoint_mm256_fmadd_pd(v22, x2, libaoint_mm256_fmadd_pd(v21, x1, _mm256_mul_pd(v20, x0))));
+            const Vec4d x0 = Vec4d::loadu(s0 + idx);
+            const Vec4d x1 = Vec4d::loadu(s1 + idx);
+            const Vec4d x2 = Vec4d::loadu(s2 + idx);
+            vec4_fmadd(v02, x2, vec4_fmadd(v01, x1, v00 * x0)).storeu(d0 + idx);
+            vec4_fmadd(v12, x2, vec4_fmadd(v11, x1, v10 * x0)).storeu(d1 + idx);
+            vec4_fmadd(v22, x2, vec4_fmadd(v21, x1, v20 * x0)).storeu(d2 + idx);
         }
-#endif
         for (; idx < inner; ++idx) {
             const double x0 = s0[idx], x1 = s1[idx], x2 = s2[idx];
             d0[idx] = m00 * x0 + m01 * x1 + m02 * x2;
@@ -151,13 +144,12 @@ inline void contract_axis_3x3(
     }
 }
 
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
-// Shared AVX2 `inner == 1` transposed-matrix contraction for NV in {1, 2, 3, 4}
-// (GStride = 4 * NV). Safe for unpadded output: writes `outer - 1` rows with
-// overlapping vector stores (overwritten by the next row) and the final row
-// through an aligned tail buffer.
+// Shared portable 4-lane `inner == 1` transposed-matrix contraction for
+// NV in {1, 2, 3, 4} (GStride = 4 * NV). Safe for unpadded output: writes
+// `outer - 1` rows with overlapping vector stores (overwritten by the next row)
+// and the final row through an aligned tail buffer.
 template <int NV>
-inline void contract_inner1_avx2_nv(
+inline void contract_inner1_vec4_nv(
     const double* __restrict__ src,
     double* __restrict__ dst,
     int outer,
@@ -166,43 +158,35 @@ inline void contract_inner1_avx2_nv(
     const double* __restrict__ mat_T) noexcept
 {
     constexpr int GStride = 4 * NV;
-    const int safe_outer = outer - 1;
-    for (int o = 0; o < safe_outer; ++o) {
-        const double* s = src + static_cast<std::size_t>(o) * dim_in;
-        const __m256d s0 = _mm256_set1_pd(s[0]);
-        __m256d acc[NV];
+    auto eval_row = [&](const double* __restrict__ s, Vec4d (&acc)[NV]) noexcept {
+        const Vec4d s0(s[0]);
         for (int v = 0; v < NV; ++v) {
-            acc[v] = _mm256_mul_pd(s0, _mm256_load_pd(mat_T + v * 4));
+            acc[v] = s0 * Vec4d::load(mat_T + v * 4);
         }
         for (int r = 1; r < dim_in; ++r) {
-            const __m256d sv = _mm256_set1_pd(s[r]);
+            const Vec4d sv(s[r]);
             const double* tr = mat_T + r * GStride;
             for (int v = 0; v < NV; ++v) {
-                acc[v] = libaoint_mm256_fmadd_pd(sv, _mm256_load_pd(tr + v * 4), acc[v]);
+                acc[v] = vec4_fmadd(sv, Vec4d::load(tr + v * 4), acc[v]);
             }
         }
+    };
+
+    const int safe_outer = outer - 1;
+    for (int o = 0; o < safe_outer; ++o) {
+        Vec4d acc[NV];
+        eval_row(src + static_cast<std::size_t>(o) * dim_in, acc);
         double* d = dst + static_cast<std::size_t>(o) * dim_out;
         for (int v = 0; v < NV; ++v) {
-            _mm256_storeu_pd(d + v * 4, acc[v]);
+            acc[v].storeu(d + v * 4);
         }
     }
     if (outer > 0) {
-        const double* s = src + static_cast<std::size_t>(outer - 1) * dim_in;
-        const __m256d s0 = _mm256_set1_pd(s[0]);
-        __m256d acc[NV];
-        for (int v = 0; v < NV; ++v) {
-            acc[v] = _mm256_mul_pd(s0, _mm256_load_pd(mat_T + v * 4));
-        }
-        for (int r = 1; r < dim_in; ++r) {
-            const __m256d sv = _mm256_set1_pd(s[r]);
-            const double* tr = mat_T + r * GStride;
-            for (int v = 0; v < NV; ++v) {
-                acc[v] = libaoint_mm256_fmadd_pd(sv, _mm256_load_pd(tr + v * 4), acc[v]);
-            }
-        }
+        Vec4d acc[NV];
+        eval_row(src + static_cast<std::size_t>(outer - 1) * dim_in, acc);
         alignas(32) double tail[GStride];
         for (int v = 0; v < NV; ++v) {
-            _mm256_store_pd(tail + v * 4, acc[v]);
+            acc[v].store(tail + v * 4);
         }
         double* d = dst + static_cast<std::size_t>(outer - 1) * dim_out;
         for (int g = 0; g < dim_out; ++g) d[g] = tail[g];
@@ -222,9 +206,90 @@ inline void transpose_padded_mat(
         for (int g = dim_out; g < g_stride; ++g) trow[g] = 0.0;
     }
 }
-#endif
 
-// Compile-time unrolled axis contraction for d/f shells (<6,5>, <6,6>, <10,7>, <10,10>).
+// Portable 4-row-blocked Vec4d axis contraction shared by `contract_axis_fixed`
+// (`FixedDimIn > 0`, unrolled over `DimIn`) and `contract_axis_rect` (`FixedDimIn == 0`).
+template <int FixedDimIn = 0>
+inline void contract_axis_rows_vec4(
+    const double* __restrict__ src,
+    double* __restrict__ dst,
+    int outer,
+    int dim_in_rt,
+    int dim_out,
+    int inner,
+    const double* __restrict__ mat) noexcept
+{
+    const int dim_in = (FixedDimIn > 0) ? FixedDimIn : dim_in_rt;
+    const std::size_t in_block = static_cast<std::size_t>(dim_in) * inner;
+    const std::size_t out_block = static_cast<std::size_t>(dim_out) * inner;
+    for (int o = 0; o < outer; ++o) {
+        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
+        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
+        int g = 0;
+        for (; g + 4 <= dim_out; g += 4) {
+            const double* r0 = mat + (g + 0) * dim_in;
+            const double* r1 = mat + (g + 1) * dim_in;
+            const double* r2 = mat + (g + 2) * dim_in;
+            const double* r3 = mat + (g + 3) * dim_in;
+            double* d0 = db + static_cast<std::size_t>(g + 0) * inner;
+            double* d1 = db + static_cast<std::size_t>(g + 1) * inner;
+            double* d2 = db + static_cast<std::size_t>(g + 2) * inner;
+            double* d3 = db + static_cast<std::size_t>(g + 3) * inner;
+            int idx = 0;
+            for (; idx + 4 <= inner; idx += 4) {
+                const Vec4d sv0 = Vec4d::loadu(sb + idx);
+                Vec4d a0 = Vec4d(r0[0]) * sv0;
+                Vec4d a1 = Vec4d(r1[0]) * sv0;
+                Vec4d a2 = Vec4d(r2[0]) * sv0;
+                Vec4d a3 = Vec4d(r3[0]) * sv0;
+                for (int r = 1; r < dim_in; ++r) {
+                    const Vec4d sv = Vec4d::loadu(sb + static_cast<std::size_t>(r) * inner + idx);
+                    a0 = vec4_fmadd(Vec4d(r0[r]), sv, a0);
+                    a1 = vec4_fmadd(Vec4d(r1[r]), sv, a1);
+                    a2 = vec4_fmadd(Vec4d(r2[r]), sv, a2);
+                    a3 = vec4_fmadd(Vec4d(r3[r]), sv, a3);
+                }
+                a0.storeu(d0 + idx);
+                a1.storeu(d1 + idx);
+                a2.storeu(d2 + idx);
+                a3.storeu(d3 + idx);
+            }
+            for (; idx < inner; ++idx) {
+                double s0 = r0[0] * sb[idx], s1 = r1[0] * sb[idx];
+                double s2 = r2[0] * sb[idx], s3 = r3[0] * sb[idx];
+                for (int r = 1; r < dim_in; ++r) {
+                    const double sv = sb[static_cast<std::size_t>(r) * inner + idx];
+                    s0 += r0[r] * sv; s1 += r1[r] * sv;
+                    s2 += r2[r] * sv; s3 += r3[r] * sv;
+                }
+                d0[idx] = s0; d1[idx] = s1; d2[idx] = s2; d3[idx] = s3;
+            }
+        }
+        for (; g < dim_out; ++g) {
+            const double* rg = mat + g * dim_in;
+            double* dg = db + static_cast<std::size_t>(g) * inner;
+            int idx = 0;
+            for (; idx + 4 <= inner; idx += 4) {
+                Vec4d a0 = Vec4d(rg[0]) * Vec4d::loadu(sb + idx);
+                for (int r = 1; r < dim_in; ++r) {
+                    a0 = vec4_fmadd(
+                        Vec4d(rg[r]),
+                        Vec4d::loadu(sb + static_cast<std::size_t>(r) * inner + idx), a0);
+                }
+                a0.storeu(dg + idx);
+            }
+            for (; idx < inner; ++idx) {
+                double s0 = rg[0] * sb[idx];
+                for (int r = 1; r < dim_in; ++r) {
+                    s0 += rg[r] * sb[static_cast<std::size_t>(r) * inner + idx];
+                }
+                dg[idx] = s0;
+            }
+        }
+    }
+}
+
+// Compile-time unrolled axis contraction for d/f/g shells (<6,5>, <6,6>, <10,7>, <10,10>, <15,9>, <15,15>).
 template <int DimIn, int DimOut>
 inline void contract_axis_fixed(
     const double* __restrict__ src,
@@ -233,123 +298,35 @@ inline void contract_axis_fixed(
     int inner,
     const double* __restrict__ mat) noexcept
 {
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     constexpr int GStride = (DimOut + 3) & ~3;
     constexpr int NV = GStride / 4;
     static_assert(NV == 2 || NV == 3 || NV == 4);
     if (inner == 1) {
         alignas(32) double mat_T[DimIn * GStride];
         transpose_padded_mat(mat, DimIn, DimOut, GStride, mat_T);
-        contract_inner1_avx2_nv<NV>(src, dst, outer, DimIn, DimOut, mat_T);
+        contract_inner1_vec4_nv<NV>(src, dst, outer, DimIn, DimOut, mat_T);
         return;
     }
-
-    const std::size_t in_block = static_cast<std::size_t>(DimIn) * inner;
-    const std::size_t out_block = static_cast<std::size_t>(DimOut) * inner;
-    for (int o = 0; o < outer; ++o) {
-        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
-        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
-        int g = 0;
-        for (; g + 4 <= DimOut; g += 4) {
-            const double* r0 = mat + (g + 0) * DimIn;
-            const double* r1 = mat + (g + 1) * DimIn;
-            const double* r2 = mat + (g + 2) * DimIn;
-            const double* r3 = mat + (g + 3) * DimIn;
-            double* d0 = db + static_cast<std::size_t>(g + 0) * inner;
-            double* d1 = db + static_cast<std::size_t>(g + 1) * inner;
-            double* d2 = db + static_cast<std::size_t>(g + 2) * inner;
-            double* d3 = db + static_cast<std::size_t>(g + 3) * inner;
-            int idx = 0;
-            for (; idx + 4 <= inner; idx += 4) {
-                const __m256d sv0 = _mm256_loadu_pd(sb + idx);
-                __m256d a0 = _mm256_mul_pd(_mm256_set1_pd(r0[0]), sv0);
-                __m256d a1 = _mm256_mul_pd(_mm256_set1_pd(r1[0]), sv0);
-                __m256d a2 = _mm256_mul_pd(_mm256_set1_pd(r2[0]), sv0);
-                __m256d a3 = _mm256_mul_pd(_mm256_set1_pd(r3[0]), sv0);
-                for (int r = 1; r < DimIn; ++r) {
-                    const __m256d sv = _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx);
-                    a0 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r0[r]), sv, a0);
-                    a1 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r1[r]), sv, a1);
-                    a2 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r2[r]), sv, a2);
-                    a3 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r3[r]), sv, a3);
-                }
-                _mm256_storeu_pd(d0 + idx, a0);
-                _mm256_storeu_pd(d1 + idx, a1);
-                _mm256_storeu_pd(d2 + idx, a2);
-                _mm256_storeu_pd(d3 + idx, a3);
-            }
-            for (; idx < inner; ++idx) {
-                double s0 = r0[0] * sb[idx], s1 = r1[0] * sb[idx];
-                double s2 = r2[0] * sb[idx], s3 = r3[0] * sb[idx];
-                for (int r = 1; r < DimIn; ++r) {
-                    const double sv = sb[static_cast<std::size_t>(r) * inner + idx];
-                    s0 += r0[r] * sv; s1 += r1[r] * sv;
-                    s2 += r2[r] * sv; s3 += r3[r] * sv;
-                }
-                d0[idx] = s0; d1[idx] = s1; d2[idx] = s2; d3[idx] = s3;
-            }
-        }
-        for (; g < DimOut; ++g) {
-            const double* rg = mat + g * DimIn;
-            double* dg = db + static_cast<std::size_t>(g) * inner;
-            int idx = 0;
-            for (; idx + 4 <= inner; idx += 4) {
-                __m256d a0 = _mm256_mul_pd(_mm256_set1_pd(rg[0]), _mm256_loadu_pd(sb + idx));
-                for (int r = 1; r < DimIn; ++r) {
-                    a0 = libaoint_mm256_fmadd_pd(
-                        _mm256_set1_pd(rg[r]),
-                        _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx), a0);
-                }
-                _mm256_storeu_pd(dg + idx, a0);
-            }
-            for (; idx < inner; ++idx) {
-                double s0 = rg[0] * sb[idx];
-                for (int r = 1; r < DimIn; ++r) {
-                    s0 += rg[r] * sb[static_cast<std::size_t>(r) * inner + idx];
-                }
-                dg[idx] = s0;
-            }
-        }
-    }
-#else
-    const std::size_t in_block = static_cast<std::size_t>(DimIn) * inner;
-    const std::size_t out_block = static_cast<std::size_t>(DimOut) * inner;
-    for (int o = 0; o < outer; ++o) {
-        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
-        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
-        for (int g = 0; g < DimOut; ++g) {
-            const double* rg = mat + g * DimIn;
-            double* dg = db + static_cast<std::size_t>(g) * inner;
-            for (int idx = 0; idx < inner; ++idx) {
-                double sum = 0.0;
-                for (int r = 0; r < DimIn; ++r) {
-                    sum += rg[r] * sb[static_cast<std::size_t>(r) * inner + idx];
-                }
-                dg[idx] = sum;
-            }
-        }
-    }
-#endif
+    contract_axis_rows_vec4<DimIn>(src, dst, outer, DimIn, DimOut, inner, mat);
 }
 
 // Register-resident square (2l+1)x(2l+1) solid-harmonic Wigner-D contraction
 // for Dim in {5, 7, 9, 11, 13} (l = 2..6).
 template <int Dim>
-inline void contract_pure_axis_avx2(
+inline void contract_pure_axis_vec4(
     const double* __restrict__ src,
     double* __restrict__ dst,
     int outer,
     int inner,
     const double* __restrict__ mat) noexcept
 {
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     if (inner == 1) {
         constexpr int GStride = (Dim + 3) & ~3;
         constexpr int NV = GStride / 4;
         static_assert(NV == 2 || NV == 3 || NV == 4);
         alignas(32) double mat_T[Dim * GStride];
         transpose_padded_mat(mat, Dim, Dim, GStride, mat_T);
-        contract_inner1_avx2_nv<NV>(src, dst, outer, Dim, Dim, mat_T);
+        contract_inner1_vec4_nv<NV>(src, dst, outer, Dim, Dim, mat_T);
         return;
     }
 
@@ -359,17 +336,17 @@ inline void contract_pure_axis_avx2(
         double* __restrict__ db = dst + static_cast<std::size_t>(o) * block;
         int idx = 0;
         for (; idx + 4 <= inner; idx += 4) {
-            __m256d s_reg[Dim];
+            Vec4d s_reg[Dim];
             for (int r = 0; r < Dim; ++r) {
-                s_reg[r] = _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx);
+                s_reg[r] = Vec4d::loadu(sb + static_cast<std::size_t>(r) * inner + idx);
             }
             for (int g = 0; g < Dim; ++g) {
                 const double* mrow = mat + g * Dim;
-                __m256d acc = _mm256_mul_pd(_mm256_set1_pd(mrow[0]), s_reg[0]);
+                Vec4d acc = Vec4d(mrow[0]) * s_reg[0];
                 for (int r = 1; r < Dim; ++r) {
-                    acc = libaoint_mm256_fmadd_pd(_mm256_set1_pd(mrow[r]), s_reg[r], acc);
+                    acc = vec4_fmadd(Vec4d(mrow[r]), s_reg[r], acc);
                 }
-                _mm256_storeu_pd(db + static_cast<std::size_t>(g) * inner + idx, acc);
+                acc.storeu(db + static_cast<std::size_t>(g) * inner + idx);
             }
         }
         for (; idx < inner; ++idx) {
@@ -383,24 +360,6 @@ inline void contract_pure_axis_avx2(
             }
         }
     }
-#else
-    const std::size_t block = static_cast<std::size_t>(Dim) * inner;
-    for (int o = 0; o < outer; ++o) {
-        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * block;
-        double* __restrict__ db = dst + static_cast<std::size_t>(o) * block;
-        for (int g = 0; g < Dim; ++g) {
-            const double* mrow = mat + g * Dim;
-            double* dg = db + static_cast<std::size_t>(g) * inner;
-            for (int idx = 0; idx < inner; ++idx) {
-                double sum = 0.0;
-                for (int r = 0; r < Dim; ++r) {
-                    sum += mrow[r] * sb[static_cast<std::size_t>(r) * inner + idx];
-                }
-                dg[idx] = sum;
-            }
-        }
-    }
-#endif
 }
 
 inline void scale_axis_diag(
@@ -578,7 +537,6 @@ void contract_axis_sparse_csr(
             return;
         }
 
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
         if (dim_out >= 3 && outer >= 2) {
             const int g_stride = csr.g_stride;
             alignas(32) double scaled_T[FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCartPadded];
@@ -592,23 +550,22 @@ void contract_axis_sparse_csr(
                 mat_T = scaled_T;
             }
             if (g_stride == 4) {
-                contract_inner1_avx2_nv<1>(src, dst, outer, dim_in, dim_out, mat_T);
+                contract_inner1_vec4_nv<1>(src, dst, outer, dim_in, dim_out, mat_T);
                 return;
             }
             if (g_stride == 8) {
-                contract_inner1_avx2_nv<2>(src, dst, outer, dim_in, dim_out, mat_T);
+                contract_inner1_vec4_nv<2>(src, dst, outer, dim_in, dim_out, mat_T);
                 return;
             }
             if (g_stride == 12) {
-                contract_inner1_avx2_nv<3>(src, dst, outer, dim_in, dim_out, mat_T);
+                contract_inner1_vec4_nv<3>(src, dst, outer, dim_in, dim_out, mat_T);
                 return;
             }
             if (g_stride == 16) {
-                contract_inner1_avx2_nv<4>(src, dst, outer, dim_in, dim_out, mat_T);
+                contract_inner1_vec4_nv<4>(src, dst, outer, dim_in, dim_out, mat_T);
                 return;
             }
         }
-#endif
         for (int o = 0; o < outer; ++o) {
             const double* s = src + static_cast<std::size_t>(o) * dim_in;
             double* d = dst + static_cast<std::size_t>(o) * dim_out;
@@ -851,8 +808,7 @@ const FusedTransformTables& fused_transform_tables()
 
 AxisTransformWork& axis_transform_work() noexcept
 {
-    static thread_local AxisTransformWork w;
-    return w;
+    return engine_scratch_slot<ScratchSlot::AxisTransformWork, AxisTransformWork>();
 }
 
 void build_d_raw_matrices(
@@ -875,14 +831,15 @@ void contract_axis_rect(
     int inner,
     const double* __restrict__ mat) noexcept
 {
+    if (dim_in <= 0 || dim_out <= 0) return;
     if (dim_in == dim_out) {
         switch (dim_in) {
         case 3:  contract_axis_3x3(src, dst, outer, inner, mat); return;
-        case 5:  contract_pure_axis_avx2<5>(src, dst, outer, inner, mat); return;
-        case 7:  contract_pure_axis_avx2<7>(src, dst, outer, inner, mat); return;
-        case 9:  contract_pure_axis_avx2<9>(src, dst, outer, inner, mat); return;
-        case 11: contract_pure_axis_avx2<11>(src, dst, outer, inner, mat); return;
-        case 13: contract_pure_axis_avx2<13>(src, dst, outer, inner, mat); return;
+        case 5:  contract_pure_axis_vec4<5>(src, dst, outer, inner, mat); return;
+        case 7:  contract_pure_axis_vec4<7>(src, dst, outer, inner, mat); return;
+        case 9:  contract_pure_axis_vec4<9>(src, dst, outer, inner, mat); return;
+        case 11: contract_pure_axis_vec4<11>(src, dst, outer, inner, mat); return;
+        case 13: contract_pure_axis_vec4<13>(src, dst, outer, inner, mat); return;
         default: break;
         }
     }
@@ -896,7 +853,6 @@ void contract_axis_rect(
         if (dim_out == 9)  { contract_axis_fixed<15, 9>(src, dst, outer, inner, mat); return; }
         if (dim_out == 15) { contract_axis_fixed<15, 15>(src, dst, outer, inner, mat); return; }
     }
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     if (inner == 1 && dim_out >= 3) {
         const int g_stride = (dim_out + 3) & ~3;
         alignas(32) double mat_T_small[12 * 12];
@@ -904,19 +860,19 @@ void contract_axis_rect(
             (dim_in <= 12 && g_stride <= 12) ? mat_T_small : axis_transform_work().mat_T_hi;
         transpose_padded_mat(mat, dim_in, dim_out, g_stride, mat_T);
         if (g_stride == 4) {
-            contract_inner1_avx2_nv<1>(src, dst, outer, dim_in, dim_out, mat_T);
+            contract_inner1_vec4_nv<1>(src, dst, outer, dim_in, dim_out, mat_T);
             return;
         }
         if (g_stride == 8) {
-            contract_inner1_avx2_nv<2>(src, dst, outer, dim_in, dim_out, mat_T);
+            contract_inner1_vec4_nv<2>(src, dst, outer, dim_in, dim_out, mat_T);
             return;
         }
         if (g_stride == 12) {
-            contract_inner1_avx2_nv<3>(src, dst, outer, dim_in, dim_out, mat_T);
+            contract_inner1_vec4_nv<3>(src, dst, outer, dim_in, dim_out, mat_T);
             return;
         }
         if (g_stride == 16) {
-            contract_inner1_avx2_nv<4>(src, dst, outer, dim_in, dim_out, mat_T);
+            contract_inner1_vec4_nv<4>(src, dst, outer, dim_in, dim_out, mat_T);
             return;
         }
         const int safe_outer = outer - 1;
@@ -924,12 +880,11 @@ void contract_axis_rect(
             const double* s = src + static_cast<std::size_t>(o) * dim_in;
             double* d = dst + static_cast<std::size_t>(o) * dim_out;
             for (int gb = 0; gb < g_stride; gb += 4) {
-                __m256d acc = _mm256_setzero_pd();
+                Vec4d acc(0.0);
                 for (int r = 0; r < dim_in; ++r) {
-                    acc = libaoint_mm256_fmadd_pd(_mm256_set1_pd(s[r]),
-                                                _mm256_load_pd(mat_T + r * g_stride + gb), acc);
+                    acc = vec4_fmadd(Vec4d(s[r]), Vec4d::load(mat_T + r * g_stride + gb), acc);
                 }
-                _mm256_storeu_pd(d + gb, acc);
+                acc.storeu(d + gb);
             }
         }
         if (outer > 0) {
@@ -937,12 +892,11 @@ void contract_axis_rect(
             const double* s = src + static_cast<std::size_t>(o) * dim_in;
             alignas(32) double tail[FusedTransformTables::kMaxCartPadded];
             for (int gb = 0; gb < g_stride; gb += 4) {
-                __m256d acc = _mm256_setzero_pd();
+                Vec4d acc(0.0);
                 for (int r = 0; r < dim_in; ++r) {
-                    acc = libaoint_mm256_fmadd_pd(_mm256_set1_pd(s[r]),
-                                                _mm256_load_pd(mat_T + r * g_stride + gb), acc);
+                    acc = vec4_fmadd(Vec4d(s[r]), Vec4d::load(mat_T + r * g_stride + gb), acc);
                 }
-                _mm256_store_pd(tail + gb, acc);
+                acc.store(tail + gb);
             }
             double* d = dst + static_cast<std::size_t>(o) * dim_out;
             for (int g = 0; g < dim_out; ++g) d[g] = tail[g];
@@ -950,94 +904,7 @@ void contract_axis_rect(
         return;
     }
 
-    const std::size_t in_block = static_cast<std::size_t>(dim_in) * inner;
-    const std::size_t out_block = static_cast<std::size_t>(dim_out) * inner;
-    for (int o = 0; o < outer; ++o) {
-        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
-        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
-        int g = 0;
-        for (; g + 4 <= dim_out; g += 4) {
-            const double* r0 = mat + (g + 0) * dim_in;
-            const double* r1 = mat + (g + 1) * dim_in;
-            const double* r2 = mat + (g + 2) * dim_in;
-            const double* r3 = mat + (g + 3) * dim_in;
-            double* d0 = db + static_cast<std::size_t>(g + 0) * inner;
-            double* d1 = db + static_cast<std::size_t>(g + 1) * inner;
-            double* d2 = db + static_cast<std::size_t>(g + 2) * inner;
-            double* d3 = db + static_cast<std::size_t>(g + 3) * inner;
-            int idx = 0;
-            for (; idx + 4 <= inner; idx += 4) {
-                __m256d a0 = _mm256_setzero_pd();
-                __m256d a1 = _mm256_setzero_pd();
-                __m256d a2 = _mm256_setzero_pd();
-                __m256d a3 = _mm256_setzero_pd();
-                for (int r = 0; r < dim_in; ++r) {
-                    const __m256d sv = _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx);
-                    a0 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r0[r]), sv, a0);
-                    a1 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r1[r]), sv, a1);
-                    a2 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r2[r]), sv, a2);
-                    a3 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(r3[r]), sv, a3);
-                }
-                _mm256_storeu_pd(d0 + idx, a0);
-                _mm256_storeu_pd(d1 + idx, a1);
-                _mm256_storeu_pd(d2 + idx, a2);
-                _mm256_storeu_pd(d3 + idx, a3);
-            }
-            for (; idx < inner; ++idx) {
-                double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
-                for (int r = 0; r < dim_in; ++r) {
-                    const double sv = sb[static_cast<std::size_t>(r) * inner + idx];
-                    s0 += r0[r] * sv;
-                    s1 += r1[r] * sv;
-                    s2 += r2[r] * sv;
-                    s3 += r3[r] * sv;
-                }
-                d0[idx] = s0;
-                d1[idx] = s1;
-                d2[idx] = s2;
-                d3[idx] = s3;
-            }
-        }
-        for (; g < dim_out; ++g) {
-            const double* rg = mat + g * dim_in;
-            double* dg = db + static_cast<std::size_t>(g) * inner;
-            int idx = 0;
-            for (; idx + 4 <= inner; idx += 4) {
-                __m256d a0 = _mm256_setzero_pd();
-                for (int r = 0; r < dim_in; ++r) {
-                    const __m256d sv = _mm256_loadu_pd(sb + static_cast<std::size_t>(r) * inner + idx);
-                    a0 = libaoint_mm256_fmadd_pd(_mm256_set1_pd(rg[r]), sv, a0);
-                }
-                _mm256_storeu_pd(dg + idx, a0);
-            }
-            for (; idx < inner; ++idx) {
-                double s0 = 0.0;
-                for (int r = 0; r < dim_in; ++r) {
-                    s0 += rg[r] * sb[static_cast<std::size_t>(r) * inner + idx];
-                }
-                dg[idx] = s0;
-            }
-        }
-    }
-#else
-    const std::size_t in_block = static_cast<std::size_t>(dim_in) * inner;
-    const std::size_t out_block = static_cast<std::size_t>(dim_out) * inner;
-    for (int o = 0; o < outer; ++o) {
-        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
-        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
-        for (int g = 0; g < dim_out; ++g) {
-            const double* rg = mat + g * dim_in;
-            double* dg = db + static_cast<std::size_t>(g) * inner;
-            for (int idx = 0; idx < inner; ++idx) {
-                double sum = 0.0;
-                for (int r = 0; r < dim_in; ++r) {
-                    sum += rg[r] * sb[static_cast<std::size_t>(r) * inner + idx];
-                }
-                dg[idx] = sum;
-            }
-        }
-    }
-#endif
+    contract_axis_rows_vec4<0>(src, dst, outer, dim_in, dim_out, inner, mat);
 }
 
 void project_axis_sparse_cart2pure(

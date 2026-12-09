@@ -12,6 +12,7 @@
 #include "axis_transform.hpp"
 #include "derivative_shift.hpp"
 #include "df_2center.hpp"
+#include "engine_scratch.hpp"
 #include "eri_dispatch.hpp"
 #include "md_general.hpp"
 #include "ph_frame.hpp"
@@ -44,8 +45,7 @@ struct EriDerivScratch {
 
 EriDerivScratch& eri_deriv_scratch()
 {
-    static thread_local EriDerivScratch s;
-    return s;
+    return engine_scratch_slot<ScratchSlot::EriDeriv, EriDerivScratch>();
 }
 
 unsigned real_center_mask(const std::array<const md_eri::Shell*, 4>& shells) noexcept
