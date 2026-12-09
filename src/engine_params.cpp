@@ -467,11 +467,50 @@ ParamValidationStatus validate_operator_params(
 // Operator classification & config translation
 // ---------------------------------------------------------------------------
 
+namespace {
+
 bool is_coulomb_family(Operator oper) noexcept
 {
     return oper == Operator::coulomb || oper == Operator::erf_coulomb ||
            oper == Operator::erfc_coulomb || oper == Operator::erfx_coulomb;
 }
+
+int multipole_order(Operator oper) noexcept
+{
+    switch (oper) {
+    case Operator::emultipole1: return 1;
+    case Operator::emultipole2: return 2;
+    case Operator::emultipole3: return 3;
+    default: return 4;  // sphemultipole
+    }
+}
+
+std::string task_name(Operator oper, BraKet braket, int deriv_order)
+{
+    std::string name;
+    switch (oper) {
+    case Operator::overlap: name = "overlap"; break;
+    case Operator::kinetic: name = "kinetic"; break;
+    case Operator::nuclear:
+    case Operator::erf_nuclear:
+    case Operator::erfc_nuclear:
+    case Operator::erfx_nuclear: name = "elecpot"; break;
+    case Operator::emultipole1: name = "1emultipole"; break;
+    case Operator::emultipole2: name = "2emultipole"; break;
+    case Operator::emultipole3: name = "3emultipole"; break;
+    case Operator::sphemultipole: name = "sphemultipole"; break;
+    case Operator::opVop: name = "opVop"; break;
+    default:
+        name = braket == BraKet::xs_xs ? "2eri"
+             : (braket == BraKet::xs_xx || braket == BraKet::xx_xs) ? "3eri"
+                                                                    : "eri";
+        break;
+    }
+    if (deriv_order > 0) name += std::to_string(deriv_order);
+    return name;
+}
+
+}  // namespace
 
 bool is_1body_operator(Operator oper) noexcept
 {
@@ -488,16 +527,6 @@ bool is_multipole(Operator oper) noexcept
 {
     return oper == Operator::emultipole1 || oper == Operator::emultipole2 ||
            oper == Operator::emultipole3 || oper == Operator::sphemultipole;
-}
-
-int multipole_order(Operator oper) noexcept
-{
-    switch (oper) {
-    case Operator::emultipole1: return 1;
-    case Operator::emultipole2: return 2;
-    case Operator::emultipole3: return 3;
-    default: return 4;  // sphemultipole
-    }
 }
 
 unsigned int operator_components(Operator oper) noexcept
@@ -534,31 +563,6 @@ int largest_l(Operator oper, BraKet braket, int deriv_order) noexcept
     const bool fitting = braket == BraKet::xs_xx || braket == BraKet::xx_xs ||
                          braket == BraKet::xs_xs;
     return fitting ? max_am_fitting(deriv_order) : max_am(deriv_order);
-}
-
-std::string task_name(Operator oper, BraKet braket, int deriv_order)
-{
-    std::string name;
-    switch (oper) {
-    case Operator::overlap: name = "overlap"; break;
-    case Operator::kinetic: name = "kinetic"; break;
-    case Operator::nuclear:
-    case Operator::erf_nuclear:
-    case Operator::erfc_nuclear:
-    case Operator::erfx_nuclear: name = "elecpot"; break;
-    case Operator::emultipole1: name = "1emultipole"; break;
-    case Operator::emultipole2: name = "2emultipole"; break;
-    case Operator::emultipole3: name = "3emultipole"; break;
-    case Operator::sphemultipole: name = "sphemultipole"; break;
-    case Operator::opVop: name = "opVop"; break;
-    default:
-        name = braket == BraKet::xs_xs ? "2eri"
-             : (braket == BraKet::xs_xx || braket == BraKet::xx_xs) ? "3eri"
-                                                                    : "eri";
-        break;
-    }
-    if (deriv_order > 0) name += std::to_string(deriv_order);
-    return name;
 }
 
 [[noreturn]] void throw_lmax_exceeded(Operator oper, BraKet braket, int deriv_order,

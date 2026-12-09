@@ -103,7 +103,6 @@ public:
     const detail::BasisContextImpl& impl() const noexcept { return *impl_; }
 
 private:
-    explicit BasisContext(std::shared_ptr<const detail::BasisContextImpl> impl) noexcept;
     std::shared_ptr<const detail::BasisContextImpl> impl_;
 };
 

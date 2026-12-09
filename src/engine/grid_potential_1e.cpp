@@ -181,6 +181,8 @@ std::size_t grid_potential_deriv_set_count(int deriv_order)
     }
 }
 
+namespace {
+
 void compute_grid_potential_cartesian(
     const md_eri::Shell& a,
     const md_eri::Shell& b,
@@ -500,6 +502,8 @@ void compute_grid_potential_cartesian(
         }
     }
 }
+
+}  // namespace
 
 void compute_grid_potential_pair(
     int deriv_order,

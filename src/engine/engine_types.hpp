@@ -59,21 +59,9 @@ inline std::size_t dims_size(const std::array<int, 4>& dims) noexcept
     return static_cast<std::size_t>(dims[0]) * dims[1] * dims[2] * dims[3];
 }
 
-inline std::array<std::size_t, 4> dims_strides(const std::array<int, 4>& dims) noexcept
-{
-    return {static_cast<std::size_t>(dims[1]) * dims[2] * dims[3],
-            static_cast<std::size_t>(dims[2]) * dims[3],
-            static_cast<std::size_t>(dims[3]),
-            1u};
-}
-
 // Engine-level settings that drive dispatch heuristics, operator evaluation,
 // and output basis representation.
 struct QuartetConfig {
-    // Largest angular momentum of the basis.  The dispatch uses it to decide
-    // whether generated f-shell PH+MD kernels are profitable.  It never
-    // changes the integral values.
-    int basis_lmax = md_eri::kMaxAngularMomentum;
     // Operator combination: full_scale / r12 + erf_scale * erf(omega r12) / r12.
     double full_scale = 1.0;
     double erf_scale = 0.0;

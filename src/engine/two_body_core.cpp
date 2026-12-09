@@ -62,9 +62,11 @@ inline T pow_uint(T base, int exp) noexcept
 }
 
 inline double core_fmadd(double a, double b, double c) noexcept { return std::fma(a, b, c); }
-inline Vec4d  core_fmadd(Vec4d  a, Vec4d  b, Vec4d  c) noexcept { return vec4_fmadd(a, b, c); }
 inline double core_fnmadd(double a, double b, double c) noexcept { return std::fma(-a, b, c); }
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
+inline Vec4d  core_fmadd(Vec4d  a, Vec4d  b, Vec4d  c) noexcept { return vec4_fmadd(a, b, c); }
 inline Vec4d  core_fnmadd(Vec4d  a, Vec4d  b, Vec4d  c) noexcept { return vec4_fnmadd(a, b, c); }
+#endif
 
 template <int N>
 struct GaussLegendreRule {
@@ -185,9 +187,9 @@ inline double fast_erfcx_scalar(double x) noexcept
     return s * inv_x;
 }
 
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
 inline Vec4d fast_exp_compensated_vec4(Vec4d x_hi_v, Vec4d x_lo_v) noexcept
 {
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
     const __m256d x_hi = x_hi_v.raw();
     const __m256d x_lo = x_lo_v.raw();
     const __m256d v_min = _mm256_set1_pd(-745.2);
@@ -234,14 +236,8 @@ inline Vec4d fast_exp_compensated_vec4(Vec4d x_hi_v, Vec4d x_lo_v) noexcept
         res = _mm256_blendv_pd(res, x_hi, nan_mask);
     }
     return Vec4d::from_raw(res);
-#else
-    alignas(32) double xh[4], xl[4], out[4];
-    x_hi_v.store(xh);
-    x_lo_v.store(xl);
-    for (int i = 0; i < 4; ++i) out[i] = fast_exp_compensated_scalar(xh[i], xl[i]);
-    return Vec4d::load(out);
-#endif
 }
+#endif
 
 #if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
 inline Vec4d fast_erfcx_vec4(Vec4d x_v) noexcept
@@ -675,6 +671,16 @@ inline void eval_boys_core(Vec4d T_v, int mmax, Vec4d* __restrict__ F_out) noexc
     boys_func_exact_vec4(T_v, mmax, F_out);
 }
 
+// G[m + 1] = G_m(T, U) for m = -1..mmax, T >= 0, U > 0.
+void yukawa_core_integrals(double T, double U, int mmax, double* G)
+{
+    if (!(T >= 0.0) || !(U > 0.0) || mmax < -1) {
+        throw std::invalid_argument(
+            "libaoint: the Yukawa core integrals need T >= 0, U > 0 and m >= -1");
+    }
+    yukawa_core_integrals_unchecked(T, U, mmax, G);
+}
+
 inline void add_yukawa_term_scalar(
     double c, double param, double inv_rho, double T, int nmax,
     double* __restrict__ G_out, double* __restrict__ F_buf, double* __restrict__ Y_buf)
@@ -981,15 +987,6 @@ void boys_core_integrals(double T, int mmax, double* F)
     }
     F[mmax] = expT * sum;
     for (int m = mmax; m > 0; --m) F[m - 1] = (twoT * F[m] + expT) / (2 * m - 1);
-}
-
-void yukawa_core_integrals(double T, double U, int mmax, double* G)
-{
-    if (!(T >= 0.0) || !(U > 0.0) || mmax < -1) {
-        throw std::invalid_argument(
-            "libaoint: the Yukawa core integrals need T >= 0, U > 0 and m >= -1");
-    }
-    yukawa_core_integrals_unchecked(T, U, mmax, G);
 }
 
 void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, int nmax,

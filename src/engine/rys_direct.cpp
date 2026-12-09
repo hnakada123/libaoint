@@ -282,8 +282,6 @@ struct BraCylEntry {
 };
 
 struct BraCylTable {
-    int np_ab = 0;
-    int n_rep_ab = 0;
     std::vector<BraCylEntry> entries;
     std::vector<int> row_ptr;
 };
@@ -304,8 +302,6 @@ const BraCylTable& get_bra_cyl_table(int la, int lb, bool reduce_ab_z)
         const int np_a = 2 * la + 1, np_b = 2 * lb + 1;
         const int np_ab = np_a * np_b;
         const int nRep = plan.nRepAB;
-        tbl.np_ab = np_ab;
-        tbl.n_rep_ab = nRep;
         tbl.row_ptr.assign(static_cast<std::size_t>(np_ab + 1), 0);
 
         static const double kOne = 1.0;
@@ -616,7 +612,6 @@ inline DirectRysFrame prepare_direct_frame_ph(
 {
     DirectRysFrame frame;
     frame.rotate_points = true;
-    frame.needs_rotate_back = true;
     for (int k = 0; k < 3; ++k) {
         frame.rotate_origin[k] = A[k];
     }

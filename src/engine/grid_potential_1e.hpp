@@ -26,17 +26,6 @@ struct GridPotentialParams {
 // Number of derivative shell sets per grid point: 1 (d0), 9 (d1), 45 (d2).
 std::size_t grid_potential_deriv_set_count(int deriv_order);
 
-// Raw uniform-normalized Cartesian grid electrostatic potential kernel:
-//   out[(d * ngrids + g) * (ncart(la) * ncart(lb)) + ia * ncart(lb) + ib].
-void compute_grid_potential_cartesian(
-    const md_eri::Shell& a,
-    const md_eri::Shell& b,
-    int deriv_order,
-    const std::array<double, 3>* grids,
-    std::size_t ngrids,
-    const md_1e::Attenuation& v,
-    double* out);
-
 // Evaluates electrostatic potential integrals <a| v(|r - R_g|) |b> (unit
 // positive test charge) and optional derivatives of order 0, 1 or 2 for all
 // `ngrids` grid points, applying `params.axis_modes` and `params.prescale`.

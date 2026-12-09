@@ -25,11 +25,7 @@ inline constexpr std::size_t kDirectRysDeriv2SeparableK4Limit = 128u;
 inline constexpr std::size_t kDirectRysDeriv2AllNonPhmdK4Limit = 128u;
 
 inline constexpr int kPhmdPairMaxLTotal = 8;
-
-inline constexpr int phmd_f_ltotal_limit(int /*basis_lmax*/) noexcept
-{
-    return 7;
-}
+inline constexpr int kPhmdFLTotalLimit = 7;
 
 // (K_bra, K_ket) linear cost-envelope choice for Direct Rys
 // (Global Direct vs Pople-Hehre Cylindrical Direct + SO(3) Wigner-D, noswap vs swap).
@@ -47,11 +43,7 @@ RysDirectCostChoice evaluate_rys_direct_cost_envelope(
     const std::array<ShellAxisMode, 4>& modes,
     int n_op_passes = 1) noexcept;
 
-bool use_f_phmd_kernels_for_quartet(
-    int basis_lmax, int la, int lb, int lc, int ld) noexcept;
-
-bool use_phmd_quartet(
-    const QuartetConfig& config, const std::array<int, 4>& l) noexcept;
+bool use_phmd_quartet(const std::array<int, 4>& l) noexcept;
 
 // Returns true when a batched raised+lowered PH+MD pair kernel exists for
 // shifting position `pos` up to `l_raised` (independent of whether a single

@@ -231,7 +231,6 @@ struct DirectRysFrame {
     double AB[3]{};
     double CD[3]{};
     bool rotate_points = false;
-    bool needs_rotate_back = false;
     PhRotation ph{};
 };
 
@@ -403,7 +402,7 @@ inline int rys_config_total_roots(
 
 inline int fill_rys_config_roots(
     int nroots, double T, double rho, double base_pref,
-    const QuartetConfig& config, double omega2,
+    const QuartetConfig& config,
     double* __restrict__ t2_out,
     double* __restrict__ prefW_out) noexcept
 {
@@ -412,7 +411,6 @@ inline int fill_rys_config_roots(
         double erf_scale = config.erf_scale;
         double omega = config.omega;
         const double eff_omega2 = normalize_rsh_scales(full_scale, erf_scale, omega);
-        (void)omega2;
         const bool has_full = (full_scale != 0.0);
         const bool has_lr = (erf_scale != 0.0 && eff_omega2 > 0.0);
         return fill_rys_rsh_roots(
@@ -496,12 +494,12 @@ inline int fill_rys_config_roots(
 
 inline int fill_rys_config_root_batches(
     int nroots, double T, double rho, double base_pref,
-    const QuartetConfig& config, double omega2,
+    const QuartetConfig& config,
     double* __restrict__ all_t2,
     double* __restrict__ all_prefW) noexcept
 {
     const int total = fill_rys_config_roots(
-        nroots, T, rho, base_pref, config, omega2, all_t2, all_prefW);
+        nroots, T, rho, base_pref, config, all_t2, all_prefW);
     const int nbatches = (total + 3) / 4;
     for (int r = total; r < nbatches * 4; ++r) {
         all_t2[r] = 0.0;

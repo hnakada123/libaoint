@@ -30,7 +30,6 @@ namespace libaoint::engine {
 namespace {
 
 constexpr int kMaxGenL = 4 * kGeneralMaxL + 2;  // 34 (covers d0/d1/d2 up to kGeneralMaxL)
-constexpr int kMaxGenHermite = num_tetrahedral_hermite(kMaxGenL);  // 7140
 
 using GenHermiteTables = TetrahedralHermiteTables<kMaxGenL>;
 using PairExpansion = HermitePairExpansion;

@@ -5,7 +5,7 @@
 [`tools/phmd_codegen/algebra.py`](../../tools/phmd_codegen/algebra.py)（成分ごとの多項式展開とアキュムレータ表）、
 [`src/engine/eri_quartet.cpp`](../../src/engine/eri_quartet.cpp)（Rys PH-direct バックエンドの代表成分表 `build_direct_rys_plan`、クラス数 `cyl_class_count`）
 
-関連ページ: [理論 I：二電子積分（PH+MD・Direct Rys）](../theory_eri.html)、[旧ディスパッチ表アーカイブ](../oldhtml/eri_dispatch_matrix.html)
+関連ページ: [PH+MD 法](../oldhtml/phmd_method.html)、[Rys 求積法](../oldhtml/rys_method.html)、[旧ディスパッチ表アーカイブ](../oldhtml/eri_dispatch_matrix.html)
 
 ---
 

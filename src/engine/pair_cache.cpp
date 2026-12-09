@@ -10,6 +10,8 @@
 
 namespace libaoint::engine {
 
+namespace {
+
 void build_phmd_pool(
     const md_eri::Shell& s1, const md_eri::Shell& s2,
     const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
@@ -45,12 +47,8 @@ void build_phmd_pool(
                 const double scale = pa.coefficient * pb.coefficient;
                 PrimPairD pp{};
                 pp.zeta = zeta;
-                pp.exi = pa.exponent;
-                pp.exj = pb.exponent;
-                pp.scale = scale;
-                pp.norm_ab_base = 1.0;
                 pp.inv_zeta = inv_zeta;
-                pp.exj_over_zeta = pp.exj * inv_zeta;
+                pp.exj_over_zeta = pb.exponent * inv_zeta;
                 pp.scale_norm_over_zeta = scale * inv_zeta;
                 pool.push_back(pp);
             }
@@ -73,15 +71,12 @@ void build_phmd_pool(
                 (joint ? std::max(ca * cb, ca_alt * std::abs(alt_s2->primitives[q].coefficient))
                        : (ca * cb)) * exp_ab;
             if (!(size >= precision)) continue;
+            const double scale = pa.coefficient * pb.coefficient * exp_ab;
             PrimPairD pp{};
             pp.zeta = zeta;
-            pp.exi = pa.exponent;
-            pp.exj = pb.exponent;
-            pp.scale = pa.coefficient * pb.coefficient * exp_ab;
-            pp.norm_ab_base = 1.0;
             pp.inv_zeta = inv_zeta;
-            pp.exj_over_zeta = pp.exj * inv_zeta;
-            pp.scale_norm_over_zeta = pp.scale * inv_zeta;
+            pp.exj_over_zeta = pb.exponent * inv_zeta;
+            pp.scale_norm_over_zeta = scale * inv_zeta;
             pool.push_back(pp);
         }
     }
@@ -114,7 +109,6 @@ void append_rys_primitive_pair_pool(
                 work.pair.exp_scale = 1.0;
                 for (int k = 0; k < 3; ++k) {
                     work.pair.center[k] = s1.center[k];
-                    work.pair.shift[k] = 0.0;
                 }
                 pool.push_back(work);
             }
@@ -141,12 +135,13 @@ void append_rys_primitive_pair_pool(
             for (int k = 0; k < 3; ++k) {
                 work.pair.center[k] =
                     (pa.exponent * s1.center[k] + pb.exponent * s2.center[k]) * inv_zeta;
-                work.pair.shift[k] = work.pair.center[k] - s1.center[k];
             }
             pool.push_back(work);
         }
     }
 }
+
+}  // namespace
 
 PrimitivePairCache<PrimPairD>& phmd_pool_cache()
 {

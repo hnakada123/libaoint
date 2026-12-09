@@ -66,7 +66,6 @@ struct Evaluator::Impl {
     Operator oper = Operator::invalid;
     BraKet braket = BraKet::invalid;
     int deriv_order = 0;
-    int basis_lmax = 0;
 
     double precision = 0.0;
     double ln_precision = std::numeric_limits<double>::lowest();

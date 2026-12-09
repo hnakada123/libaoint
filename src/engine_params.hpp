@@ -21,16 +21,13 @@
 
 namespace libaoint::detail {
 
-bool is_coulomb_family(Operator oper) noexcept;
 bool is_1body_operator(Operator oper) noexcept;
 bool is_nuclear_family(Operator oper) noexcept;
 bool is_multipole(Operator oper) noexcept;
-int multipole_order(Operator oper) noexcept;
 unsigned int operator_components(Operator oper) noexcept;
 bool is_2body_braket(BraKet b) noexcept;
 bool is_fitting_position(BraKet braket, int pos) noexcept;
 int largest_l(Operator oper, BraKet braket, int deriv_order) noexcept;
-std::string task_name(Operator oper, BraKet braket, int deriv_order);
 [[noreturn]] void throw_lmax_exceeded(Operator oper, BraKet braket, int deriv_order,
                                       std::size_t largest_supported, std::size_t requested);
 std::array<bool, 4> unit_positions(BraKet b) noexcept;

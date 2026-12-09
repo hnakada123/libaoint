@@ -105,8 +105,6 @@ inline double simd_fmadd(double a, double b, double c) noexcept { return std::fm
 inline Vec4d  simd_fmadd(Vec4d  a, Vec4d  b, Vec4d  c) noexcept { return vec4_fmadd(a, b, c); }
 inline double simd_fmsub(double a, double b, double c) noexcept { return std::fma(a, b, -c); }
 inline Vec4d  simd_fmsub(Vec4d  a, Vec4d  b, Vec4d  c) noexcept { return vec4_fmsub(a, b, c); }
-inline double simd_fnmadd(double a, double b, double c) noexcept { return std::fma(-a, b, c); }
-inline Vec4d  simd_fnmadd(Vec4d  a, Vec4d  b, Vec4d  c) noexcept { return vec4_fnmadd(a, b, c); }
 
 inline double simd_sqrt(double x) noexcept { return std::sqrt(x); }
 

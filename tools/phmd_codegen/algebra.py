@@ -63,9 +63,6 @@ class PolyCtx:
         mono[NF + m] = 1
         return {tuple(mono): 1}
 
-    def is_zero(self, p):
-        return not p
-
 
 def poly_add(p1, p2):
     if not p1:

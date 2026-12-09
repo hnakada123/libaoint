@@ -134,11 +134,6 @@ void Engine::apply_param_slot(detail::OperatorParamSlot next)
     }
 }
 
-void Engine::params_changed()
-{
-    targets_.assign(nshellsets(), nullptr);
-}
-
 void Engine::check_params(bool for_compute) const
 {
     const auto status = detail::validate_operator_params(
@@ -515,7 +510,6 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     }
 
     engine::QuartetConfig config;
-    config.basis_lmax = std::min(max_l_, engine::kEngineMaxL);
     config.precision = precision_;
     config.prescale = prescale_;
     config.axis_modes = axis_modes;

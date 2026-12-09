@@ -205,16 +205,15 @@ PH+MD カーネルは、論文だけを入力とする clean-room 手順で書�
 
 ## 解説ドキュメント
 
-[`docs/index.html`](docs/index.html)（および目次 [`docs/README.md`](docs/README.md)）に公式ホームページ・利用マニュアル・理論解説があります（日本語・オフライン閲覧可能）。
+[`docs/README.md`](docs/README.md)（および HTML 目次 [`docs/oldhtml/index.html`](docs/oldhtml/index.html)）にアルゴリズム解説・数値例・設計メモがあります（日本語・オフライン閲覧可能）。
 
-* **ホームページ・利用マニュアル**：[トップページ](docs/index.html)、[利用マニュアル I：ビルド・基底規約・C++ API](docs/manual.html)、[利用マニュアル II：Schwarz スクリーニングと C99 ABI](docs/manual_screening_capi.html)
-* **理論とアルゴリズム解説**：[理論 I：二電子積分（PH+MD・Direct Rys・一般二体核）](docs/theory_eri.html)、[理論 II：解析的微分と一電子積分](docs/theory_derivatives_1e.html)、[理論 III：Schwarz 上界と一次微分スクリーニング（CLASS & Bilinear/BOUND）](docs/theory_schwarz.html)
-* **手計算例・Rys 数表（アーカイブ付録）**：[(dp|ps) の計算例](docs/oldhtml/dpps_example.html)、[生成器の項の並べ替え](docs/oldhtml/generator_reorder_example.html)、Rys 多項式の根と重み（[入門](docs/oldhtml/rys_polynomials_beginner.html)・[実装と 154 区間数表](docs/oldhtml/rys_polynomials_implementation.html)）
+* **アルゴリズム解説（HTML）**：[PH 回転 + McMurchie–Davidson 法](docs/oldhtml/phmd_method.html)、[Rys 求積法](docs/oldhtml/rys_method.html)、[一次・二次微分（shift-and-fold）](docs/oldhtml/eri_first_derivative.html)、[型別ディスパッチ表](docs/oldhtml/eri_dispatch_matrix.html)
+* **手計算例・Rys 数表（HTML）**：[(dp|ps) の計算例](docs/oldhtml/dpps_example.html)、[生成器の項の並べ替え](docs/oldhtml/generator_reorder_example.html)、Rys 多項式の根と重み（[入門](docs/oldhtml/rys_polynomials_beginner.html)・[実装と 154 区間数表](docs/oldhtml/rys_polynomials_implementation.html)）
 * **理論・設計メモ（Markdown）**：[円筒対称性による独立成分の削減](docs/theory/cylindrical_symmetry_reduction.md)、
   [PH+MD の clean-room 論文ノート](docs/clean_room/phmd_paper_notes.md)、
   [微分 ERI で効果がなかった方式](docs/dev/derivative_eri_deadends.md)
 
-HTML のページはブラウザで直接開いて読む形式です（`docs/index.html` から全ページを辿れます）。
+HTML のページはブラウザで直接開いて読む形式です（[`docs/oldhtml/index.html`](docs/oldhtml/index.html) から各ページを辿れます）。
 
 ## 生成コードの再生成
 

@@ -9,7 +9,7 @@ _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(_here))  # tools/ (phmd_codegen)
 if _here not in sys.path:
     sys.path.insert(0, _here)
-from phmd_codegen.algebra import build_accumulator_table, CART, NF
+from phmd_codegen.algebra import build_accumulator_table, CART
 from dpps import boys, eri_block, ph_frame
 
 # --- same quartet as the page ---
@@ -28,7 +28,6 @@ T=rho*(PQ@PQ)
 vals={'PAz':(P-Ar)[2],'PBz':(P-Br)[2],'sigma_b':1/(2*p),
       'QCx':(Q-Cr)[0],'QDx':(Q-Dr)[0],'QCz':(Q-Cr)[2],'QDz':(Q-Dr)[2],
       'sigma_k':1/(2*q),'PQx':PQ[0],'PQy':PQ[1],'PQz':PQ[2],'rho':rho}
-ATOMS=('PAz','PBz','sigma_b','QCx','QDx','QCz','QDz','sigma_k','PQx','PQy','PQz','rho')
 KAB=exp(-aA*aB/p*((Ar-Br)@(Ar-Br))); KCD=exp(-aC*aD/q*((Cr-Dr)@(Cr-Dr)))
 pref=2*pi**2.5/(p*q*sqrt(p+q))
 scale=pref*KAB*KCD

@@ -58,12 +58,9 @@ struct OneBodyParams {
     double prescale = 1.0;
 };
 
-// Number of components of the operator: num_multipoles(order) for `multipole`,
-// (order + 1)^2 for `sphemultipole`, 4 for `opVop`, 1 otherwise.
-std::size_t one_body_pair_component_count(OneBodyOperator oper, const OneBodyParams& params);
-
 // Number of shell sets written by compute_one_body_pair, with
-// n = one_body_pair_component_count and ncharges counted for `nuclear` and `opVop`:
+// n = num_multipoles(order) for `multipole`, (order + 1)^2 for `sphemultipole`,
+// 4 for `opVop`, 1 otherwise, and ncharges counted for `nuclear` and `opVop`:
 //   deriv_order 0: n
 //   deriv_order 1: n * (6 + 3 * ncharges)
 //   deriv_order 2: n * (21 + 24 * ncharges)

@@ -140,8 +140,6 @@ struct ScreenerPairGeometry {
     std::vector<int> second_shell;
     std::vector<int> shell_atom;
 
-    ScreenerPairGeometry() = default;
-
     ScreenerPairGeometry(
         SchwarzBounds b,
         double thresh,
@@ -236,7 +234,6 @@ Deriv1ScreenerScratch::Impl& Deriv1ScreenerScratch::impl()
 }
 
 struct Deriv1Screener::Impl : ScreenerPairGeometry {
-    Impl() = default;
     Impl(const SchwarzBounds& b, double thresh, double max_dens)
         : ScreenerPairGeometry(b, thresh, max_dens, "libaoint::Deriv1Screener")
     {
@@ -439,7 +436,6 @@ Deriv2ScreenerScratch::Impl& Deriv2ScreenerScratch::impl()
 }
 
 struct Deriv2Screener::Impl : ScreenerPairGeometry {
-    Impl() = default;
     Impl(const SchwarzBounds& b, double thresh, double max_dens, bool skip_same)
         : ScreenerPairGeometry(b, thresh, max_dens, "libaoint::Deriv2Screener"),
           skip_same_atom(skip_same)

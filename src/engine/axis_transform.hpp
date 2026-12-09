@@ -65,21 +65,6 @@ struct FusedTransformTables {
 
 const FusedTransformTables& fused_transform_tables();
 
-// Warm thread-local L1D work buffers dedicated to 4-axis tensor transforms.
-inline constexpr int kAxisTransformHotSize = 2160;  // fits up to (fd|dd) Cartesian size without heap fallback
-
-struct AxisTransformWork {
-    alignas(64) double step_a[kAxisTransformHotSize];
-    alignas(64) double step_b[kAxisTransformHotSize];
-    alignas(32) double mat_T_hi[FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCartPadded];
-    double d_raw_hi[FusedTransformTables::kMaxL + 1]
-                   [FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
-    double mat_buf_hi[4][FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
-    double scaled_op_hi[FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
-};
-
-AxisTransformWork& axis_transform_work() noexcept;
-
 struct FusedAxisStep {
     enum class Kind : std::uint8_t { identity, diag, matrix, sparse_csr };
     Kind kind = Kind::identity;
@@ -103,18 +88,6 @@ void build_d_raw_matrices(
     int max_l,
     double d_raw[FusedTransformTables::kMaxL + 1]
                 [FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart]) noexcept;
-
-// Rectangular 1-axis contraction:
-//   dst[o, g, idx] = sum_{r=0}^{dim_in-1} mat[g * dim_in + r] * src[o, r, idx]
-// `src` and `dst` must not alias.
-void contract_axis_rect(
-    const double* __restrict__ src,
-    double* __restrict__ dst,
-    int outer,
-    int dim_in,
-    int dim_out,
-    int inner,
-    const double* __restrict__ mat) noexcept;
 
 // Sparse Cartesian (x^l-normalized) -> standard solid-harmonic 1-axis projection.
 void project_axis_sparse_cart2pure(
@@ -193,13 +166,6 @@ void transform_uniform_cart_single_axis(
 
 // Transform a 2-shell (1-electron) uniform-Cartesian block [ncart(la) x ncart(lb)]
 // into the requested per-shell output modes with multiplicative `prescale`.
-void transform_uniform_cart_pair_to_modes(
-    int la, int lb,
-    ShellAxisMode mode_a, ShellAxisMode mode_b,
-    double prescale,
-    const double* src,
-    double* dst);
-
 // Batched 2-shell uniform-Cartesian transform over `nsets` contiguous blocks
 // of shape [nsets, ncart(la), ncart(lb)] -> [nsets, dim_a, dim_b].
 void transform_uniform_cart_pair_batch_to_modes(

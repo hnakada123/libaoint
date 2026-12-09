@@ -29,7 +29,7 @@ import os
 import sys
 import tempfile
 
-from mpmath import mp, mpf, exp, sqrt, pi, factorial, cos
+from mpmath import mp, mpf, exp, factorial, cos
 
 mp.dps = 40  # 40 decimal digits is plenty (target err 1e-13, double has 16 digits)
 
@@ -38,9 +38,6 @@ TMAX = 40.0        # small-T region upper bound
 N_GRID = 40        # number of grid points = TMAX / GRID_STEP
 N_ORDER = 10       # polynomial order; overridable via --order
 MAX_M = 15         # kBoysMaxM: m dimension of coeff table
-# Need F_{m+k} for k=0..N_ORDER+1 (Option B uses k=11 term too), m=0..MAX_M
-# => boys m range = 0..(MAX_M + N_ORDER + 1)
-MAX_BOYS_M = MAX_M + N_ORDER + 1
 
 
 def boys_series(T, max_m):
@@ -98,7 +95,7 @@ def boys_high_precision(T, max_m):
     return boys_series(T, max_m)
 
 
-def taylor_coeffs(ig, m, F_at_ig, step=1.0):
+def taylor_coeffs(m, F_at_ig, step=1.0):
     """Taylor coefficients of F_m(T0 + u * step) around T0 = ig * step, up to order N_ORDER.
 
     F_m(T0 + u * step) = sum_{k=0..inf} (-u * step)^k / k! * F_{m+k}(T0)
@@ -106,72 +103,6 @@ def taylor_coeffs(ig, m, F_at_ig, step=1.0):
     """
     h = mpf(step)
     return [((-h) ** k) * F_at_ig[m + k] / factorial(k) for k in range(N_ORDER + 1)]
-
-
-def chebyshev_interp(T0, m, n_order=N_ORDER, step=1.0):
-    """Near-minimax 10th-order polynomial approximation of F_m(T0+t) on [0,1].
-
-    Method: Chebyshev interpolation at the (n_order+1) Chebyshev nodes,
-    using mpmath for full-precision sampling of F_m. The result is the
-    polynomial that interpolates F_m exactly at those nodes; for analytic
-    functions (Boys is analytic) this is within a small constant of the
-    true minimax (the discrete Chebyshev coefficients converge spectrally).
-
-    Returns coefficients [c_0, ..., c_n_order] for p(t) = Σ c_k * t^k.
-    """
-    N = n_order + 1  # number of nodes / Chebyshev terms
-    # Chebyshev nodes on [-1, 1] and the corresponding t in [0, 1]:
-    #   s_k = cos(pi * (k + 0.5) / N), t_k = (s_k + 1) / 2
-    s_nodes = []
-    f_at = []
-    for k in range(N):
-        s_k = cos(mp.pi * (k + mpf(1) / 2) / N)
-        s_nodes.append(s_k)
-        t_k = (s_k + 1) / 2  # normalized u in [0,1]
-        # Sample F over the physical interval [T0, T0+step]; coefficients are
-        # returned in the normalized variable u = (T-T0)/step in [0,1].
-        f_at.append(boys_one(T0 + t_k * mpf(step), m))
-
-    # Discrete Chebyshev coefficients:
-    #   c_n = (2/N) Σ f_k T_n(s_k);   c_0 has factor 1/N.
-    cheb = [mpf(0)] * N
-    for n in range(N):
-        s = mpf(0)
-        for k in range(N):
-            s += f_at[k] * cos(mp.pi * n * (k + mpf(1) / 2) / N)
-        cheb[n] = s / N if n == 0 else 2 * s / N
-
-    # Convert {c_0,..,c_{N-1}} (Chebyshev T_n(s) basis) → power basis in s.
-    cheb_to_pow_s = [[mpf(0)] * N for _ in range(N)]
-    cheb_to_pow_s[0][0] = mpf(1)
-    if N > 1:
-        cheb_to_pow_s[1][1] = mpf(1)
-    for n in range(2, N):
-        a = cheb_to_pow_s[n - 1]
-        b = cheb_to_pow_s[n - 2]
-        new = [mpf(0)] * N
-        for j in range(N - 1):
-            new[j + 1] += 2 * a[j]
-        for j in range(N):
-            new[j] -= b[j]
-        cheb_to_pow_s[n] = new
-
-    s_poly = [mpf(0)] * N
-    for n in range(N):
-        for j in range(N):
-            s_poly[j] += cheb[n] * cheb_to_pow_s[n][j]
-
-    # Substitute s = 2t - 1: s^j = Σ_{k=0..j} C(j,k) (2t)^k (-1)^(j-k)
-    t_poly = [mpf(0)] * N
-    for j in range(N):
-        if s_poly[j] == 0:
-            continue
-        binom = mpf(1)
-        for k in range(j + 1):
-            if k > 0:
-                binom = binom * (j - k + 1) / k
-            t_poly[k] += s_poly[j] * (mpf(2) ** k) * ((-1) ** (j - k)) * binom
-    return t_poly
 
 
 def max_abs_err(coeffs, T0, m, n_samples=21, step=1.0):
@@ -283,7 +214,7 @@ def generate(use_cheb: bool, output_path: str, verify_only: bool = False,
     else:
         for ig in range(N_GRID):
             for m in range(MAX_M + 1):
-                coeffs = taylor_coeffs(ig, m, F_at[ig], step=GRID_STEP)
+                coeffs = taylor_coeffs(m, F_at[ig], step=GRID_STEP)
                 all_coeffs[ig][m] = coeffs
                 err = max_abs_err(coeffs, mpf(ig) * mpf(GRID_STEP), m, step=GRID_STEP)
                 if err > max_err_global:
@@ -405,13 +336,12 @@ def main():
                     help="Grid spacing h (default 1.0); finer grid allows lower order")
     args = ap.parse_args()
 
-    global N_ORDER, GRID_STEP, N_GRID, MAX_BOYS_M
+    global N_ORDER, GRID_STEP, N_GRID
     if args.order is not None:
         N_ORDER = args.order
     if args.grid_step is not None:
         GRID_STEP = args.grid_step
     N_GRID = int(round(TMAX / GRID_STEP))
-    MAX_BOYS_M = MAX_M + N_ORDER + 1
 
     err = generate(use_cheb=args.economize, output_path=args.output,
                    verify_only=args.verify_only,

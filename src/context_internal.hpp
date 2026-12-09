@@ -33,10 +33,4 @@ struct BasisContextImpl {
     int natoms = 0;
 };
 
-// Allocate a block of `count` unique non-zero 64-bit internal shell UIDs in
-// `[0x80000ULL, 0x03FFFFFFFFFFFFFFULL]` (disjoint from `ShellUidRegistry`'s
-// `[1, 32768]` across all derivative shift depths).  Returns 0 only if the
-// 58-bit counter space would be exceeded.
-std::uint64_t allocate_context_uid_block(std::size_t count) noexcept;
-
 }  // namespace libaoint::detail

@@ -100,34 +100,16 @@ inline void boys_func_maybe_lr_phmd(
     }
 }
 
-// Pople-Hehre (PH) primitive-pair struct. Holds only exponent/coefficient
-// data; Hermite E coefficients are computed on the fly in the rotated frame
-// inside the PH+MD kernel (paper Eq. 13/14), where many terms collapse to
-// zero (bra x/y axes have PA=PB=0; ket y axis has QC=QD=0).
-//
-// `exi`, `exj` are the primitive exponents on shells 1 (bra/center A) and 2
-// (bra/center B) respectively. `scale` = ci*cj*exp(-ea), no pi^2.5 factor
-// (the kernel applies it once per quartet). `norm_ab_base` uses
-// cart_norm_base, which is the same value for all Cartesian components of a
-// given (a, b) primitive pair. The last three fields cache scalar values used
-// in the PH+MD primitive loops so generated kernels do not repeat divisions.
+// Pople-Hehre (PH) primitive-pair struct. Holds precomputed scalar combinations
+// of the primitive exponents (`exi` on center A, `exj` on center B) and the
+// radial prefactor (`scale = ci * cj * exp(-ea)`, without the pi^2.5 factor
+// applied once per quartet) so generated PH+MD kernels do not repeat divisions.
 struct PrimPairD {
     double zeta;                  // exi + exj
-    double exi;                   // exponent on center A (shell 1)
-    double exj;                   // exponent on center B (shell 2)
-    double scale;                 // ci * cj * exp(-ea)
-    double norm_ab_base;          // cart_norm_base(exi, la) * cart_norm_base(exj, lb)
     double inv_zeta;              // 1 / zeta
     double exj_over_zeta;         // exj / zeta
-    double scale_norm_over_zeta;  // scale * norm_ab_base / zeta
+    double scale_norm_over_zeta;  // scale / zeta
 };
-
-inline void finalize_prim_pair_d(PrimPairD& pp) noexcept
-{
-    pp.inv_zeta = 1.0 / pp.zeta;
-    pp.exj_over_zeta = pp.exj * pp.inv_zeta;
-    pp.scale_norm_over_zeta = pp.scale * pp.norm_ab_base * pp.inv_zeta;
-}
 
 struct PhmdSimdPairD {
     PhmdSimd zeta;
@@ -281,9 +263,8 @@ inline bool ph_is_coplanar(const PhRotation& ph) noexcept
 }
 
 // Largest output among currently generated PH+MD kernels (L <= 8): (22|22),
-// whose Cartesian size is 6^4 = 1296 (spherical 5^4 = 625).
+// whose Cartesian size is 6^4 = 1296.
 inline constexpr int kPhmdMaxGeneratedQuartetSize = 1296;
-inline constexpr int kPhmdMaxGeneratedSphericalQuartetSize = 625;
 
 // Auto-generated PH+MD single, coplanar, and batched-pair declarations and
 // unified dispatchers (generated from tools/phmd_codegen/manifest.py).

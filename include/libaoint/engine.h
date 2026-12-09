@@ -517,7 +517,6 @@ public:
 private:
     void finish_construction(bool default_params);
     void apply_param_slot(detail::OperatorParamSlot next);
-    void params_changed();
     void check_params(bool for_compute) const;
 
     static void validate(Operator oper, BraKet braket, int deriv_order, int max_l);

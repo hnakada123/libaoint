@@ -889,11 +889,6 @@ bool execute_rys_quartet_deriv_ordered(
                static_cast<std::size_t>((ax * n_kinds + kind) * nb_cap + b) * n1d;
     };
 
-    QuartetConfig norm_cfg = config;
-    const double omega2 = (norm_cfg.kernel == nullptr)
-                              ? normalize_rsh_scales(
-                                    norm_cfg.full_scale, norm_cfg.erf_scale, norm_cfg.omega)
-                              : 0.0;
     const Simd one(1.0);
     const Simd* ext_ptrs[3] = {scr.axis_x.data(), scr.axis_y.data(), scr.axis_z.data()};
 
@@ -963,7 +958,7 @@ bool execute_rys_quartet_deriv_ordered(
 
             fill_rys_config_roots(
                 nroots, T, rho, base_pref,
-                norm_cfg, omega2,
+                config,
                 t2_lane[lane], prefW_lane[lane]);
 
             ex41h_lane[lane] = 0.5 * ex41;
@@ -1025,7 +1020,7 @@ bool execute_rys_quartet_deriv_ordered(
         alignas(64) double all_prefW[2 * rys::N_RYS_MAX + 4];
         const int nbatches = fill_rys_config_root_batches(
             nroots, T, rho, base_pref,
-            norm_cfg, omega2,
+            config,
             all_t2, all_prefW);
 
         const Simd two_a[4] = {

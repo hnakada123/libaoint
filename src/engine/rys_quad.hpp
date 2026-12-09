@@ -32,12 +32,10 @@ inline constexpr int N_MAX = N_RYS_MAX;
 // For a pair (x, y):
 //   zeta      = exponent sum
 //   center    = weighted product center P or Q
-//   shift     = center - first_center (PA on bra, QC on ket)
 //   exp_scale = exp(-ax*ay/zeta * |X - Y|^2)
 struct PrimitivePairData {
     double zeta;
     double center[3];
-    double shift[3];
     double exp_scale;
 };
 

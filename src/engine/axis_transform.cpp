@@ -807,10 +807,27 @@ const FusedTransformTables& fused_transform_tables()
     return tables;
 }
 
+namespace {
+
+// Warm thread-local L1D work buffers dedicated to 4-axis tensor transforms.
+constexpr int kAxisTransformHotSize = 2160;  // fits up to (fd|dd) Cartesian size without heap fallback
+
+struct AxisTransformWork {
+    alignas(64) double step_a[kAxisTransformHotSize];
+    alignas(64) double step_b[kAxisTransformHotSize];
+    alignas(32) double mat_T_hi[FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCartPadded];
+    double d_raw_hi[FusedTransformTables::kMaxL + 1]
+                   [FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
+    double mat_buf_hi[4][FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
+    double scaled_op_hi[FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart];
+};
+
 AxisTransformWork& axis_transform_work() noexcept
 {
     return engine_scratch_slot<ScratchSlot::AxisTransformWork, AxisTransformWork>();
 }
+
+}  // namespace
 
 void build_d_raw_matrices(
     const double rot[3][3],
@@ -822,6 +839,8 @@ void build_d_raw_matrices(
     for (int l = 0; l <= FusedTransformTables::kMaxL; ++l) ptrs[l] = d_raw[l];
     build_d_raw_matrices_ptrs(rot, max_l, /*need_1=*/true, /*need_2=*/true, ptrs);
 }
+
+namespace {
 
 void contract_axis_rect(
     const double* __restrict__ src,
@@ -908,6 +927,8 @@ void contract_axis_rect(
     contract_axis_rows_vec4<0>(src, dst, outer, dim_in, dim_out, inner, mat);
 }
 
+}  // namespace
+
 void project_axis_sparse_cart2pure(
     int l,
     const double* __restrict__ src,
@@ -948,6 +969,8 @@ void project_axis_sparse_cart2pure(
         }
     }
 }
+
+namespace {
 
 void execute_4axis_steps_impl(
     const std::array<FusedAxisStep, 4>& steps_in,
@@ -1080,6 +1103,8 @@ void execute_4axis_steps_impl(
         }
     }
 }
+
+}  // namespace
 
 void execute_4axis_steps(
     const std::array<FusedAxisStep, 4>& steps_in,
@@ -1246,19 +1271,6 @@ void transform_uniform_cart_single_axis(
     steps[2] = {FusedAxisStep::Kind::identity, inner, inner, nullptr};
     steps[3] = {FusedAxisStep::Kind::identity, 1, 1, nullptr};
     execute_4axis_steps(steps, prescale, src, dst);
-}
-
-void transform_uniform_cart_pair_to_modes(
-    int la, int lb,
-    ShellAxisMode mode_a, ShellAxisMode mode_b,
-    double prescale,
-    const double* src,
-    double* dst)
-{
-    convert_uniform_cart_quartet_to_modes(
-        {la, lb, 0, 0},
-        {mode_a, mode_b, ShellAxisMode::uniform_cartesian, ShellAxisMode::uniform_cartesian},
-        prescale, src, dst);
 }
 
 void transform_uniform_cart_pair_batch_to_modes(

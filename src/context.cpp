@@ -24,6 +24,22 @@ constexpr std::uint64_t kMaxContextUid = 0x03FFFFFFFFFFFFFFULL;     // prevents 
 
 std::atomic<std::uint64_t> g_next_context_uid{kFirstContextUid};
 
+std::uint64_t allocate_context_uid_block(std::size_t count) noexcept
+{
+    const auto n = static_cast<std::uint64_t>(count);
+    if (n == 0 || n > (kMaxContextUid - kFirstContextUid)) return 0;
+    std::uint64_t cur = g_next_context_uid.load(std::memory_order_relaxed);
+    while (true) {
+        if (cur > kMaxContextUid || n > kMaxContextUid - cur + 1ULL) {
+            return 0;
+        }
+        if (g_next_context_uid.compare_exchange_weak(
+                cur, cur + n, std::memory_order_relaxed, std::memory_order_relaxed)) {
+            return cur;
+        }
+    }
+}
+
 const std::shared_ptr<const BasisContextImpl>& empty_context_impl() noexcept
 {
     static const auto kEmpty = std::make_shared<const BasisContextImpl>();
@@ -127,22 +143,6 @@ void check_shell_index(const BasisContextImpl& impl, int sh)
 
 }  // namespace
 
-std::uint64_t allocate_context_uid_block(std::size_t count) noexcept
-{
-    const auto n = static_cast<std::uint64_t>(count);
-    if (n == 0 || n > (kMaxContextUid - kFirstContextUid)) return 0;
-    std::uint64_t cur = g_next_context_uid.load(std::memory_order_relaxed);
-    while (true) {
-        if (cur > kMaxContextUid || n > kMaxContextUid - cur + 1ULL) {
-            return 0;
-        }
-        if (g_next_context_uid.compare_exchange_weak(
-                cur, cur + n, std::memory_order_relaxed, std::memory_order_relaxed)) {
-            return cur;
-        }
-    }
-}
-
 }  // namespace detail
 
 BasisContext::BasisContext()
@@ -161,11 +161,6 @@ BasisContext& BasisContext::operator=(BasisContext&& other) noexcept
         impl_ = std::exchange(other.impl_, detail::empty_context_impl());
     }
     return *this;
-}
-
-BasisContext::BasisContext(std::shared_ptr<const detail::BasisContextImpl> impl) noexcept
-    : impl_(impl ? std::move(impl) : detail::empty_context_impl())
-{
 }
 
 BasisContext::BasisContext(const BasisSet& basis)

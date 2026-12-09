@@ -119,23 +119,26 @@ RysDirectCostChoice evaluate_rys_direct_cost_envelope(
     return res;
 }
 
-bool use_f_phmd_kernels_for_quartet(
-    int basis_lmax, int la, int lb, int lc, int ld) noexcept
+namespace {
+
+bool use_f_phmd_kernels_for_quartet(int la, int lb, int lc, int ld) noexcept
 {
     const int ltotal = la + lb + lc + ld;
     const int q_lmax = std::max(std::max(la, lb), std::max(lc, ld));
     if (q_lmax > 3) return false;
-    return ltotal <= phmd_f_ltotal_limit(basis_lmax);
+    return ltotal <= kPhmdFLTotalLimit;
 }
 
-bool use_phmd_quartet(const QuartetConfig& config, const std::array<int, 4>& l) noexcept
+}  // namespace
+
+bool use_phmd_quartet(const std::array<int, 4>& l) noexcept
 {
     if (std::max(std::max(l[0], l[1]), std::max(l[2], l[3])) > kEngineMaxL) return false;
     const PhmdCanon cn = canonicalize_phmd(l);
     const bool quartet_has_f_sh = std::max(std::max(l[0], l[1]), std::max(l[2], l[3])) >= 3;
     const bool enable_f_phmd_kernels =
         !quartet_has_f_sh ||
-        use_f_phmd_kernels_for_quartet(config.basis_lmax, cn.l[0], cn.l[1], cn.l[2], cn.l[3]);
+        use_f_phmd_kernels_for_quartet(cn.l[0], cn.l[1], cn.l[2], cn.l[3]);
     return enable_f_phmd_kernels && phmd_has_kernel(cn.l[0], cn.l[1], cn.l[2], cn.l[3]);
 }
 
@@ -172,7 +175,7 @@ bool prefer_phmd_quartet_k(
 
     const std::array<int, 4> l{a.l, b.l, c.l, d.l};
     if (config.kernel != nullptr) {
-        return use_phmd_quartet(config, l);
+        return use_phmd_quartet(l);
     }
     if (qmax > 3) return false;
     const PhmdCanon cn = canonicalize_phmd(l);

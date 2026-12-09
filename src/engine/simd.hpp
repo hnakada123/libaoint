@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <limits>
 #include <type_traits>
 
 #if defined(__AVX__)
@@ -265,30 +264,6 @@ static_assert(std::is_trivially_copyable_v<Vec4d>);
 static_assert(std::is_trivially_default_constructible_v<Vec4d>);
 static_assert(std::is_trivially_destructible_v<Vec4d>);
 
-#if defined(LIBAOINT_HAVE_AVX)
-inline __m256d to_m256d(Vec4d x) noexcept
-{
-#if defined(LIBAOINT_SIMD_AVX)
-    return x.raw();
-#else
-    alignas(32) double lanes[4];
-    x.store(lanes);
-    return _mm256_load_pd(lanes);
-#endif
-}
-
-inline Vec4d from_m256d(__m256d x) noexcept
-{
-#if defined(LIBAOINT_SIMD_AVX)
-    return Vec4d::from_raw(x);
-#else
-    alignas(32) double lanes[4];
-    _mm256_store_pd(lanes, x);
-    return Vec4d::load(lanes);
-#endif
-}
-#endif
-
 inline Vec4d vec4_fmadd(Vec4d a, Vec4d b, Vec4d c) noexcept
 {
 #if defined(LIBAOINT_SIMD_AVX)
@@ -412,15 +387,6 @@ inline PhmdSimd phmd_make4(double a, double b, double c, double d) noexcept
     return Vec4d::make(a, b, c, d);
 }
 inline PhmdSimd phmd_sqrt(PhmdSimd v) noexcept { return vec4_sqrt(v); }
-
-inline void hsum_simd_to_scalar_add(
-    const Simd* __restrict__ src,
-    int n,
-    const int* __restrict__ idx_map,
-    double* __restrict__ dst) noexcept
-{
-    hsum_vec4_to_scalar_add(src, n, idx_map, dst);
-}
 
 inline void hsum_phmd_to_scalar_add(
     const PhmdSimd* __restrict__ src,

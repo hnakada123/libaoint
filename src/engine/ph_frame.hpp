@@ -227,11 +227,6 @@ inline void compute_ph_rotation(
     store_frame(xx, xhy, xhz, yx, yy, yz, zx, zy, zz, xzkl0, xzkl1, rij, rkl);
 }
 
-inline bool ph_rotation_is_identity(const double rot[3][3]) noexcept
-{
-    return rotation_is_identity(rot);
-}
-
 inline bool centers_are_coplanar(
     const std::array<double, 3>& A, const std::array<double, 3>& B,
     const std::array<double, 3>& C, const std::array<double, 3>& D) noexcept

@@ -153,8 +153,6 @@ SchwarzBounds::SchwarzBounds(
 
     engine::TwoBodyKernel kernel;
     engine::QuartetConfig base_cfg;
-    base_cfg.basis_lmax = std::min(
-        std::max({0, basis.max_l(), aux_basis.max_l()}), engine::kEngineMaxL);
     base_cfg.precision = 0.0;
     base_cfg.prescale = 1.0;
     const bool zero_op =

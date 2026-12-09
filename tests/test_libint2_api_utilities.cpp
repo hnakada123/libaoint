@@ -7,6 +7,16 @@
 
 #include <libint2/deriv_map.h>
 #include <libint2/tensor.h>
+#if SHIM
+#include <libint2.h>
+#include <libint2/engine.impl.h>
+#include <libint2/numeric.h>
+#include <libint2/statics_definition.h>
+#include <libint2/util/small_vector.h>
+static_assert(std::is_same_v<libint2::value_type, double>);
+static_assert(std::is_same_v<libint2::scalar_type, double>);
+static_assert(sizeof(libint2::svector<double>) > 0);
+#endif
 
 // Reopening namespace libint2 for client helpers must work both with the real
 // libint2 and with libaoint's compatibility shim.

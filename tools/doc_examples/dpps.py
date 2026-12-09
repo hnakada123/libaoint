@@ -9,7 +9,6 @@ import numpy as np
 from itertools import product
 from math import gamma, sqrt, pi, exp
 from scipy.special import gammainc
-from functools import lru_cache
 
 # ---------------------------------------------------------------- Boys
 def boys(n, T):
@@ -192,7 +191,6 @@ def main():
 
     # actual zero counts in the computed tables
     Eb_r = [Etab(lA, lB, p_, (Pr - Ar)[d], (Pr - Br)[d], 1.0) for d in range(3)]
-    Ek_r = [Etab(lC, lD, q_, (Qr - Cr)[d], (Qr - Dr)[d], 1.0) for d in range(3)]
     Eb_o = [Etab(lA, lB, p_, (meta[3] * 0 + (aA * A + aB * B) / p_ - A)[d], ((aA * A + aB * B) / p_ - B)[d], 1.0) for d in range(3)]
     print("\n=== 実際に計算した表の非ゼロ数 (bra) ===")
     for d, nm in enumerate("xyz"):

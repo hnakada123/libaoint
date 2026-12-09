@@ -422,7 +422,6 @@ static void emit_cpp(int Nmax, int M_SUB, int K, quad tol) {
     emit_int_array("OFF_W", off_w);
 
     auto emit_double_array = [&](const char* name, const vector<double>& v) {
-        std::printf("const std::size_t %s_LEN = %zu;\n", name, v.size());
         std::printf("const double %s[%zu] = {\n", name, v.size());
         for (size_t k = 0; k < v.size(); ++k) {
             if (k % 4 == 0) std::printf("    ");

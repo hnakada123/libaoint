@@ -197,13 +197,6 @@ inline double hsum(Vec8d x) noexcept
     return hsum(x.lo()) + hsum(x.hi());
 }
 
-// Reduce 4 Vec8d accumulators to one Vec4d {hsum(v0), hsum(v1), hsum(v2), hsum(v3)}.
-inline Vec4d hsum4(Vec8d v0, Vec8d v1, Vec8d v2, Vec8d v3) noexcept
-{
-    return hsum4(v0.lo(), v1.lo(), v2.lo(), v3.lo()) +
-           hsum4(v0.hi(), v1.hi(), v2.hi(), v3.hi());
-}
-
 // ---------------------------------------------------------------------------
 // 8-lane IEEE-accurate Chebyshev exponential (`fast_exp_scalar` and `vec4_exp`
 // live in `simd.hpp`).
@@ -372,8 +365,6 @@ inline void boys_func_exact_vec8(Vec8d T_v, int max_m, Vec8d* __restrict__ F_out
 }
 
 inline Vec8d simd_fmadd(Vec8d a, Vec8d b, Vec8d c) noexcept { return vec8_fmadd(a, b, c); }
-inline Vec8d simd_fmsub(Vec8d a, Vec8d b, Vec8d c) noexcept { return vec8_fmsub(a, b, c); }
-inline Vec8d simd_fnmadd(Vec8d a, Vec8d b, Vec8d c) noexcept { return vec8_fnmadd(a, b, c); }
 inline Vec8d simd_sqrt(Vec8d x) noexcept { return vec8_sqrt(x); }
 inline Vec8d simd_exp(Vec8d x) noexcept { return vec8_exp(x); }
 inline void boys_func_exact_simd(Vec8d T_v, int max_m, Vec8d* __restrict__ F_out) noexcept

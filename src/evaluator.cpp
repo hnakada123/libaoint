@@ -93,7 +93,6 @@ void Evaluator::Impl::validate_params_and_bake(bool from_ctor)
         base_one_body_params.charges = nullptr;
     } else {
         base_qconfig = engine::QuartetConfig{};
-        base_qconfig.basis_lmax = std::min(basis_lmax, engine::kEngineMaxL);
         base_qconfig.precision = precision;
         base_qconfig.prescale = prescale;
         zero_two_body = detail::populate_two_body_operator(
@@ -235,7 +234,6 @@ Evaluator::Evaluator(
     impl_->oper = oper;
     impl_->braket = eff_braket;
     impl_->deriv_order = deriv_order;
-    impl_->basis_lmax = std::max(bra_l, ket_l);
     impl_->shg_ordering = ::libaoint::solid_harmonics_ordering();
     impl_->precision = (precision > 0.0 && std::isfinite(precision)) ? precision : 0.0;
     impl_->ln_precision = impl_->precision > 0.0

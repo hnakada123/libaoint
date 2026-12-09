@@ -479,8 +479,6 @@ void compute_cartesian_pair_raw(
     }
 }
 
-}  // namespace
-
 std::size_t one_body_pair_component_count(OneBodyOperator oper, const OneBodyParams& params)
 {
     switch (oper) {
@@ -498,6 +496,8 @@ std::size_t one_body_pair_component_count(OneBodyOperator oper, const OneBodyPar
         return 1;
     }
 }
+
+}  // namespace
 
 std::size_t one_body_pair_set_count(
     OneBodyOperator oper,

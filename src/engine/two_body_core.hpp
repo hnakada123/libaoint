@@ -48,13 +48,6 @@ struct TwoBodyKernel {
 // F[m] = F_m(T) for m = 0..mmax; T >= 0, any mmax >= 0.
 void boys_core_integrals(double T, int mmax, double* F);
 
-// G[m + 1] = G_m(T, U) for m = -1..mmax, where
-//     G_m(T, U) = int_0^1 t^(2m) exp(-T t^2 + U (1 - 1/t^2)) dt;
-// T >= 0, U > 0.  The Yukawa kernel exp(-zeta r)/r has G_n = G_n(T, U) with
-// U = zeta^2 / (4 rho), the Slater kernel exp(-zeta r) has
-// (zeta / (2 rho)) (G_(n-1) - G_n).
-void yukawa_core_integrals(double T, double U, int mmax, double* G);
-
 // G[n] = G_n(T) of the whole kernel for n = 0..nmax.
 void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, int nmax,
                            double* G);

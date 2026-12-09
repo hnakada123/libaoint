@@ -455,18 +455,6 @@ private:
     bool needs_non_uid_reset_ = false;
 };
 
-void build_phmd_pool(
-    const md_eri::Shell& s1, const md_eri::Shell& s2,
-    const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
-    double precision,
-    std::vector<PrimPairD>& pool);
-
-void append_rys_primitive_pair_pool(
-    const md_eri::Shell& s1,
-    const md_eri::Shell& s2,
-    double precision,
-    std::vector<rys::PrimitivePairContraction>& pool);
-
 PrimitivePairCache<PrimPairD>& phmd_pool_cache();
 std::span<const PrimPairD> phmd_pool_cached(
     const md_eri::Shell& s1, const md_eri::Shell& s2,
@@ -510,10 +498,6 @@ inline std::span<const PrimPairD> phmd_pool(
             }
             PrimPairD* pp = phmd_pool_cache().alloc_tiny_pair();
             pp->zeta = zeta;
-            pp->exi = pa.exponent;
-            pp->exj = pb.exponent;
-            pp->scale = c_prod;
-            pp->norm_ab_base = 1.0;
             pp->inv_zeta = inv_z;
             pp->exj_over_zeta = pb.exponent * inv_z;
             pp->scale_norm_over_zeta = c_prod * inv_z;
@@ -528,10 +512,6 @@ inline std::span<const PrimPairD> phmd_pool(
         const double scale = c_prod * exp_ab;
         PrimPairD* pp = phmd_pool_cache().alloc_tiny_pair();
         pp->zeta = zeta;
-        pp->exi = pa.exponent;
-        pp->exj = pb.exponent;
-        pp->scale = scale;
-        pp->norm_ab_base = 1.0;
         pp->inv_zeta = inv_z;
         pp->exj_over_zeta = pb.exponent * inv_z;
         pp->scale_norm_over_zeta = scale * inv_z;

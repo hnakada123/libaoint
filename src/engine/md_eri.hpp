@@ -13,7 +13,6 @@ namespace libaoint::engine {
 namespace md_eri {
 
 constexpr int kMaxAngularMomentum = 6;          // up to i
-constexpr int kMaxCartesian = 28;               // i shell size
 // Shells the general path (md_general) and the derivative shifts accept:
 // the optimized kernels and their tables stop at kMaxAngularMomentum.
 constexpr int kMaxShellL = 8;
@@ -41,10 +40,6 @@ struct Shell {
     const Shell* shifted_dn = nullptr;
 };
 
-inline constexpr int num_cartesian(int l) noexcept
-{
-    return ncart(l);
-}
 const std::vector<AngularIndex>& cartesian_components(int l);
 
 }  // namespace md_eri
