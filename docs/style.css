@@ -238,6 +238,26 @@ var { font-size: 1.08em; }
 /* シェルセットの数と最大角運動量の表は、狭い画面では潰さずに横スクロールさせる */
 .limits-table { min-width: 40rem; }
 
+/* 積分と微分の用途：微分次数ごとのカードと、積分 × 微分次数の表 */
+.order-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(17.5rem, 1fr)); gap: 1.5rem; margin: 2.25rem 0 0; padding: 0; list-style: none; }
+.order-cards li { display: flex; flex-direction: column; gap: 0.625rem; padding: 1.75rem; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.order-label { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.1em; color: var(--teal); }
+.order-cards h3 { margin: 0; font-size: 1.25rem; line-height: 1.6; }
+.order-cards p { margin: 0; font-size: 0.875rem; line-height: 1.85; color: var(--muted); }
+.order-cards .math { font-size: 1rem; color: var(--text); }
+.order-cards .order-uses { margin-top: auto; padding-top: 0.875rem; border-top: 1px solid var(--line-soft); color: var(--text-body); font-weight: 500; }
+.uses-formula { max-width: 52rem; margin-top: 2.25rem; color: var(--text-sub); }
+.uses-formula p { margin: 0 0 0.5rem; }
+.uses-formula .formula { margin: 0.75rem 0; }
+.uses-formula .math { font-size: 1.0625rem; color: var(--text); }
+/* 用途の表は文章が多いので、狭い画面では横スクロールさせる */
+.uses-table { min-width: 60rem; table-layout: fixed; }
+.uses-table thead th:nth-child(1) { width: 17%; }
+.uses-table thead th:nth-child(2) { width: 35%; }
+.uses-table thead th:nth-child(3), .uses-table thead th:nth-child(4) { width: 24%; }
+.uses-table td { font-size: 0.875rem; line-height: 1.8; color: var(--text-body); }
+.uses-table td .math { font-size: 1rem; color: var(--text); }
+
 .card-grid.guide-cards { margin-top: 2.25rem; gap: 1.5rem; }
 .guide-cards .link-card { gap: 0.75rem; padding: 1.75rem; }
 .guide-cards .link-card-title { font-size: 1.25rem; color: var(--text); }

@@ -117,7 +117,8 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <p class="eyebrow">OPERATORS</p>
       <h2 class="section-title" id="integrals-title">計算できる積分</h2>
       <p class="section-intro">以下では a、b、c、d を実数のガウス型基底関数とし、原子単位系で表します。
-        どの積分も、原子核座標についての 1 次・2 次微分を計算できます（<a href="#derivatives">計算できる微分</a>）。</p>
+        どの積分も、原子核座標についての 1 次・2 次微分を計算できます（<a href="#derivatives">計算できる微分</a>）。
+        積分と微分がそれぞれ何に使われるかは、<a href="#uses">積分と微分の用途</a>にまとめています。</p>
 
       <div class="integral-tables">
         <div>
@@ -277,6 +278,179 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
               シェルセットは上三角を行優先にたどる順に並び、組 (p, q) は n·p − p(p − 1)/2 + (q − p) 番目です。</p>
             <p>点電荷を持つ演算子では、異なる 2 つの電荷の座標についてのシェルセットは恒等的に 0 です。</p>
             <p>最大角運動量は、微分なしの<a href="#integral-limits">上限</a>から微分次数を 1 つ上げるごとに 1 ずつ下がります。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="uses" aria-labelledby="uses-title">
+      <p class="eyebrow">APPLICATIONS</p>
+      <h2 class="section-title" id="uses-title">積分と微分の用途</h2>
+      <p class="section-intro">量子化学計算では、積分の値からエネルギーと物性値を、1 次微分から原子に働く力を、2 次微分から分子振動を求めます。
+        libaoint が計算するのは積分とその微分までで、SCF 方程式や応答方程式は呼び出し側のプログラムが解きます。</p>
+
+      <ol class="order-cards">
+        <li>
+          <span class="order-label">微分 0 · 積分値</span>
+          <h3>エネルギーと物性値</h3>
+          <p>積分から Fock 行列などの行列を組み立て、SCF（Hartree–Fock・DFT）や電子相関計算でエネルギーと分子軌道を求めます。
+            多極子や静電ポテンシャルの積分からは、双極子モーメントなどの物性値が得られます。</p>
+          <p class="order-uses">分子軌道計算・電子相関計算・物性値・電子スペクトル</p>
+        </li>
+        <li>
+          <span class="order-label">微分 1 · 勾配</span>
+          <h3>エネルギー勾配（原子に働く力）</h3>
+          <p>原子核座標 X についてのエネルギーの 1 次微分 <span class="math">∂E/∂X</span> で、原子に働く力は <span class="math">−∂E/∂X</span> です。
+            Hartree–Fock や DFT のような変分的な方法では、分子軌道の微分は要らず、積分の 1 次微分を密度行列と縮約するだけで求まります。</p>
+          <p class="order-uses">構造最適化・遷移状態探索・反応経路（IRC）・第一原理分子動力学</p>
+        </li>
+        <li>
+          <span class="order-label">微分 2 · ヘシアン</span>
+          <h3>ヘシアン（力の定数）</h3>
+          <p>エネルギーの 2 次微分 <span class="math">∂²E/∂X∂Y</span> です。積分の 2 次微分に加えて、積分の 1 次微分を右辺とする応答方程式（CPHF・CPKS）を解いて得る、分子軌道の変化が必要です。</p>
+          <p class="order-uses">振動数解析・ゼロ点エネルギーと熱力学量・停留点の判定（極小か遷移状態か）</p>
+        </li>
+      </ol>
+
+      <div class="uses-formula">
+        <p>たとえば Hartree–Fock 法のエネルギー勾配には、各積分の 1 次微分が次のように 1 項ずつ入ります（Σ は基底関数の添字についての和）。</p>
+        <p class="formula">∂E/∂X = Σ P<sub>μν</sub> ∂h<sub>μν</sub>/∂X + ½ Σ Γ<sub>μνλσ</sub> ∂(μν|λσ)/∂X − Σ W<sub>μν</sub> ∂S<sub>μν</sub>/∂X + ∂V<sub>NN</sub>/∂X</p>
+        <p><span class="math">h = T + V</span> は運動エネルギーと核引力の和（コアハミルトニアン）、P は密度行列、Γ は 2 電子密度行列、
+          W は軌道エネルギーで重み付けした密度行列（エネルギー加重密度行列）、<span class="math">V<sub>NN</sub></span> は原子核間の反発です。
+          重なりの項は、基底関数が原子核と一緒に動くために現れる項（Pulay 力）の一つです。</p>
+      </div>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table class="uses-table">
+              <caption id="uses-one-electron">一電子積分の用途</caption>
+              <thead>
+                <tr><th scope="col">積分</th><th scope="col">積分値</th><th scope="col">1 次微分</th><th scope="col">2 次微分</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><a href="overlap.html">重なり</a></th>
+                  <td>分子軌道計算（SCF）で解く Roothaan–Hall 方程式 <span class="math">FC = SCε</span> の計量。基底の直交化（<span class="math">S<sup>−1/2</sup></span>）と線形従属の除去、Mulliken 電子密度解析、別の基底で求めた分子軌道の射影（SCF の初期推定）。</td>
+                  <td>勾配の <span class="math">−Σ W ∂S/∂X</span> 項。</td>
+                  <td>ヘシアンの <span class="math">−Σ W ∂²S/∂X∂Y</span> 項。</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="overlap-3c.html">3 中心重なり</a></th>
+                  <td>重なり計量の密度フィッティング（軌道の積 ab を補助基底 c で展開）。補助基底で展開した交換相関ポテンシャルの行列要素（DFT の XC フィッティング）。</td>
+                  <td>これらの近似を使う計算のエネルギー勾配。</td>
+                  <td>同じ計算のヘシアン。</td>
+                </tr>
+                <tr>
+                  <th scope="row">運動エネルギー</th>
+                  <td>コアハミルトニアン h の運動エネルギー部分で、すべての SCF・電子相関計算に必要です。運動エネルギーの期待値からビリアル比 <span class="math">−V/T</span> を確かめられます。</td>
+                  <td>勾配の <span class="math">Σ P ∂T/∂X</span> 項。</td>
+                  <td>ヘシアンの <span class="math">Σ P ∂²T/∂X∂Y</span> 項。</td>
+                </tr>
+                <tr>
+                  <th scope="row">核引力（点電荷・有限ガウス核）</th>
+                  <td>コアハミルトニアンの電子–核引力。有限ガウス核は、重元素の相対論計算で原子核の大きさを考えるときに使います。原子核以外の点電荷を渡せば、QM/MM の静電的埋め込み（MM 原子の部分電荷が電子に及ぼすポテンシャル）になります。</td>
+                  <td>勾配の <span class="math">Σ P ∂V/∂X</span> 項。電荷の位置についての微分は Hellmann–Feynman 力で、QM/MM では MM 原子に働く力になります。</td>
+                  <td>ヘシアンの電子–核の項。QM/MM で MM 原子も含めた振動解析。</td>
+                </tr>
+                <tr>
+                  <th scope="row">グリッド点 G での静電ポテンシャル</th>
+                  <td>分子の静電ポテンシャル（MEP）の作図、ESP 電荷（Merz–Kollman・CHELPG・RESP）のフィッティング、連続誘電体モデル（PCM・COSMO）で表面電荷が電子に及ぼすポテンシャル。</td>
+                  <td>G についての微分は点 G での電場の積分で、分極を考える埋め込み（誘起双極子）に使います。A・B・G についての微分は、表面の点が原子と一緒に動く PCM のエネルギー勾配に使います。</td>
+                  <td>G について 2 回微分すると電場勾配の積分になり、原子核の位置での値（トレースを除いた部分）から核四極子結合定数（NQR・Mössbauer 分光）が求まります。PCM のヘシアン。</td>
+                </tr>
+                <tr>
+                  <th scope="row">直交座標の電気多極子</th>
+                  <td>双極子・四極子・八極子モーメント。外部電場の摂動（有限場法、分極率の応答計算）、遷移双極子モーメントから求める振動子強度（UV-Vis 吸収）、Foster–Boys の軌道局在化。</td>
+                  <td>双極子モーメントの核座標微分（原子極性テンソル）の積分の項で、赤外吸収強度の計算に使います。外部電場の中でのエネルギー勾配。</td>
+                  <td>双極子モーメントの 2 次微分（電気的非調和性）の積分の項。非調和振動計算（VPT2）での赤外強度。</td>
+                </tr>
+                <tr>
+                  <th scope="row">球面電気多極子</th>
+                  <td>実球面調和関数で表した 16 極子までの多極子モーメント。分散多極子解析（DMA）による分子間の静電相互作用や、多極子を使う力場（AMOEBA など）のパラメータ作成。</td>
+                  <td colspan="2">多極子モーメントの核座標微分（分子振動に伴う多極子の変化）。</td>
+                </tr>
+                <tr>
+                  <th scope="row">相対論的な核ポテンシャル項（opVop）</th>
+                  <td>X2C（厳密な 2 成分法）や Douglas–Kroll–Hess 法で 1 電子の相対論的ハミルトニアンを作るための行列。p·Vp はスピンによらないスカラー相対論の項、p × Vp はスピン–軌道相互作用の項で、重元素を含む分子の計算に使います。</td>
+                  <td>X2C・DKH ハミルトニアンでのエネルギー勾配（重元素化合物の構造最適化）。</td>
+                  <td>同じハミルトニアンでのヘシアン（重元素化合物の振動数）。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>長距離核 <span class="math">erf(ωs)/s</span> は、ガウス分布に広げた電荷が作るポテンシャルです。核引力にこの核を使うと、QM/MM の MM 電荷をガウス分布でぼかして、電子の過剰な分極を避けられます。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table class="uses-table">
+              <caption id="uses-two-electron">二電子積分の用途</caption>
+              <thead>
+                <tr><th scope="col">積分</th><th scope="col">積分値</th><th scope="col">1 次微分</th><th scope="col">2 次微分</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">電子反発（クーロン）</th>
+                  <td>Hartree–Fock・DFT のクーロン行列 J と交換行列 K。分子軌道の積分に変換して、MP2・結合クラスター・CI・CASSCF などの電子相関計算に使います。3 中心・2 中心積分は、クーロン計量の密度フィッティング（RI-J・RI-K・RI-MP2 など）に使います。</td>
+                  <td>勾配の 2 電子項 <span class="math">½ Σ Γ ∂(μν|λσ)/∂X</span>（Hartree–Fock・DFT・電子相関法）。密度フィッティングでは、3 中心・2 中心積分の微分で置き換えます。</td>
+                  <td>ヘシアンの 2 電子項。1 次微分は、CPHF 方程式の右辺（Fock 行列の微分）にも使います。</td>
+                </tr>
+                <tr>
+                  <th scope="row">距離分離クーロン（長距離・短距離・混合）</th>
+                  <td>長距離補正汎関数（LC-ωPBE・ωB97X 系）の長距離 HF 交換（erf）、遮蔽ハイブリッド汎関数（HSE06）の短距離 HF 交換（erfc）、両者を線形結合する CAM-B3LYP（混合）。短距離を DFT、長距離を波動関数法で扱う距離分離法。</td>
+                  <td>距離分離ハイブリッド汎関数のエネルギー勾配。</td>
+                  <td>同じ汎関数のヘシアン（振動数計算）。</td>
+                </tr>
+                <tr>
+                  <th scope="row">ガウス型ジェミナル</th>
+                  <td>明示的電子相関法（MP2-F12・CCSD(T)-F12）で、相関因子 <span class="math">f₁₂</span> をガウス関数の線形結合で近似したときの F12 積分。<span class="math">f₁₂²</span> もガウス型ジェミナルなので、X 中間体にも使います。</td>
+                  <td rowspan="3">F12 法のエネルギー勾配（明示的電子相関法での構造最適化）。</td>
+                  <td rowspan="3">F12 法のヘシアン。</td>
+                </tr>
+                <tr>
+                  <th scope="row">ガウス型ジェミナルとクーロン核の積</th>
+                  <td>F12 法の V 中間体に入る <span class="math">f₁₂/r₁₂</span> の積分。</td>
+                </tr>
+                <tr>
+                  <th scope="row">ガウス型ジェミナルの勾配の二乗</th>
+                  <td>F12 法の B 中間体に入る二重交換子 <span class="math">[f₁₂, [T̂₁, f₁₂]] = ‖∇₁f₁₂‖²</span> の積分。</td>
+                </tr>
+                <tr>
+                  <th scope="row">スレーター型ジェミナル</th>
+                  <td>F12 法の相関因子 <span class="math">f₁₂ = exp(−ζr₁₂)</span> を、ガウス関数で展開せずにそのまま使うときの積分。</td>
+                  <td>F12 法のエネルギー勾配。</td>
+                  <td>F12 法のヘシアン。</td>
+                </tr>
+                <tr>
+                  <th scope="row">湯川ポテンシャル</th>
+                  <td>スレーター型の相関因子を使う F12 法の V 中間体（<span class="math">f₁₂/r₁₂</span>）。湯川型に遮蔽したクーロン相互作用を使う距離分離汎関数。</td>
+                  <td>これらの方法のエネルギー勾配。</td>
+                  <td>同じ方法のヘシアン。</td>
+                </tr>
+                <tr>
+                  <th scope="row">接触（デルタ関数）</th>
+                  <td>Breit–Pauli 近似の相対論補正（2 電子 Darwin 項・スピン–スピン相互作用の接触項）と、2 つの電子が同じ点に来る確率 <span class="math">⟨δ(r₁₂)⟩</span> の評価。</td>
+                  <td colspan="2">これらの量の核座標微分。</td>
+                </tr>
+                <tr>
+                  <th scope="row">電子間距離</th>
+                  <td>線形の <span class="math">r₁₂</span> を相関因子とする R12 法（F12 法の前身）。電子間距離の期待値 <span class="math">⟨r₁₂⟩</span> による電子相関の解析。</td>
+                  <td colspan="2">R12 法のエネルギー勾配・ヘシアン、<span class="math">⟨r₁₂⟩</span> の核座標微分。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>F12 法は、電子間距離 <span class="math">r₁₂</span> に依存する相関因子を波動関数に入れて、電子相関エネルギーの基底関数に対する収束を速める方法です。
+              ガウス型ジェミナルの 3 種類の積分は、相関因子をガウス関数で展開した F12 計算でまとめて使います。</p>
+            <p>3 中心積分 <span class="math">(P | W | cd)</span> と 2 中心積分 <span class="math">(P | W | Q)</span> は、密度フィッティングで 4 中心積分を
+              <span class="math">(ab | cd) ≈ Σ<sub>PQ</sub> (ab | P) [J<sup>−1</sup>]<sub>PQ</sub> (Q | cd)</span>（<span class="math">J<sub>PQ</sub> = (P | Q)</span>）と分解するときに使います。
+              4 中心積分を保存しないため、大きな分子の SCF や MP2 を速く計算できます。</p>
           </div>
         </div>
       </div>
