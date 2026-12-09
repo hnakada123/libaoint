@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SCF プログラムから重なり行列を一括計算する | libaoint</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <nav><a href="../overlap.html">重なり積分の目次に戻る</a></nav>
+    <h1>SCF プログラムから重なり行列を一括計算する</h1>
+    <p>分子軌道計算（SCF など）のコードがすでに原子核座標と基底関数データをメモリ上に保持している場合は、
+      <code>.g94</code> ファイルや <code class="libaoint-api">BasisSet</code> を経由せず、
+      不変コンテキスト <code class="libaoint-api">BasisContext</code> と
+      <code class="libaoint-api">Evaluator::compute_matrix</code> で重なり行列 <var>S</var> を一括計算するのが推奨インタフェースです。</p>
+
+    <h2>推奨データインタフェース</h2>
+    <p>ホスト側データの持ち方に応じて、次の 2 通りの入口から <code class="libaoint-api">BasisContext</code> を 1 回だけ構築します。
+      <code class="libaoint-api">BasisContext</code> は構築時に全シェルの妥当性検証・基底関数オフセット計算・内部 ID 割り当てを済ませるため、
+      以降の重なり・運動エネルギー・核引力・二電子積分でそのまま使い回せます。</p>
+    <table>
+      <thead>
+        <tr><th scope="col">ホスト側のデータ形式</th><th scope="col">推奨 API</th><th scope="col">特徴</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">C++ の構造体・シェル配列</th>
+          <td><code><span class="libaoint-api">BasisContext</span>(shells, shell2atom)</code></td>
+          <td>各シェルを <code class="libaoint-api">Shell</code> にして渡し、原子添字の配列 <code>shell2atom</code> を添える</td>
+        </tr>
+        <tr>
+          <th scope="row">フラット連続配列（SoA / C / Fortran）</th>
+          <td><code><span class="libaoint-api">BasisContext::from_flat</span>(...)</code><br>
+            （C99 ABI: <code><span class="libaoint-api">libaoint_basis_create_flat</span></code>）</td>
+          <td><code class="libaoint-api">Shell</code> オブジェクトを作らず、指数・係数・座標の連続配列から直接構築する</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>入力データと出力行列の規約</h3>
+    <dl>
+      <dt>原子核座標（シェル中心）</dt>
+      <dd>単位は <strong>bohr</strong> です。ホスト側が Å で持っている場合は
+        <code class="libaoint-api">libaoint::angstrom_to_bohr</code> を掛けて渡します。</dd>
+
+      <dt>指数・縮約係数・規格化</dt>
+      <dd>原始ガウス関数の指数は <strong>bohr<sup>−2</sup></strong>（正の有限値）で渡します。
+        既定（<code class="libaoint-api">Shell</code> の第 4 引数 <code>true</code>、または <code>from_flat</code> の <code>embed_norm = 1</code>）では、
+        各原始関数の規格化因子を縮約係数に取り込んだうえで縮約全体を単位規格化します。
+        Basis Set Exchange や論文の数値表にある未規格化の係数をそのまま渡せます
+        （すでに原始関数規格化を取り込んだ係数を使う場合は <code>false</code> / <code>embed_norm = 0</code> を指定します）。</dd>
+
+      <dt>角運動量・<code>pure</code> フラグ・1 シェル 1 縮約</dt>
+      <dd>角運動量 ℓ は <code>0</code>（s）、<code>1</code>（p）、<code>2</code>（d）、… です。
+        <code>pure</code> は <code>false</code>（<code>0</code>）で直交座標型（(ℓ+1)(ℓ+2)/2 成分）、
+        <code>true</code>（非 0）で実球面調和関数（2ℓ+1 成分）になります。
+        SP 殻や一般縮約基底のように 1 組の指数で複数縮約を共有する殻は、縮約ごとに別のシェルとして並べて渡します。</dd>
+
+      <dt>原子対応表 <code>shell2atom</code></dt>
+      <dd>長さ <code>nshells</code> の配列で、各シェルが属する原子の添字（<code>0 .. natoms - 1</code>、原子に属さない中心は <code>-1</code>）を入れます。
+        重なり行列だけなら省略もできますが、同じ <code class="libaoint-api">BasisContext</code> を後の原子核勾配やスクリーニングに流用するため渡しておくのを推奨します。</dd>
+
+      <dt>出力バッファと基底関数の並び順</dt>
+      <dd><code>overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace)</code> は、呼び出し側が確保した
+        長さ <code>nbf * nbf</code> の配列へ <strong>行優先 <code>S[mu * nbf + nu]</code></strong> で一括書き込みします
+        （対称性 <var>S</var><sub>νμ</sub> = <var>S</var><sub>μν</sub> を内部で利用し、コピーなしで Eigen や BLAS/LAPACK の行列バッファへ直接書けます）。
+        各シェルの先頭基底関数添字と個数は <code>context.<span class="libaoint-api">shell_bf_offset</span>(sh)</code>・<code>context.<span class="libaoint-api">shell_size</span>(sh)</code>（一括配列は <code>context.<span class="libaoint-api">shell2bf</span>()</code>）で取得できます。
+        直交座標成分は CCA 順（<code>xx, xy, xz, yy, yz, zz</code>）、実球面調和関数は既定で <code>m = −ℓ, …, +ℓ</code> です。</dd>
+    </dl>
+
+    <h2>サンプルコード（C++：構造体から一括計算）</h2>
+    <p>ホスト側のデータ構造（<code>HostAtom</code>・<code>HostShell</code>）に H₂O の座標（bohr）と STO-3G 基底が入っている想定で、
+      <code class="libaoint-api">BasisContext</code> を作り 7 × 7 の重なり行列を一括計算します。
+      次のコードを <code>scf_overlap.cpp</code> として保存します。</p>
+    <div class="code-key" role="group" aria-label="コードの凡例">
+      <span class="libaoint-api">libaoint の API</span>
+      <span class="sample-input">ホスト側データ・設定値</span>
+    </div>
+    <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+
+#include &lt;array&gt;
+#include &lt;cstddef&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;vector&gt;
+
+// SCF プログラム側が保持している分子座標・基底データ構造の例
+struct <span class="sample-input">HostAtom</span> {
+    int Z;
+    std::array&lt;double, 3&gt; xyz_bohr;
+};
+
+struct <span class="sample-input">HostShell</span> {
+    int atom_index;               // 属する原子の添字（0 .. atoms.size()-1）
+    int l;                        // 角運動量（0=s, 1=p, 2=d, ...）
+    bool pure;                    // false: 直交座標, true: 実球面調和関数
+    std::vector&lt;double&gt; alpha;    // 原始関数の指数 [bohr^-2]
+    std::vector&lt;double&gt; coeff;    // 縮約係数（未規格化のままでよい）
+};
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+
+    // 1. ホスト側の座標（H2O, bohr）と基底関数データ（STO-3G）
+    //    O の SP 殻は s 成分（l=0）と p 成分（l=1）の 2 シェルに分けて保持する
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; <span class="sample-input">atoms</span>{
+        {8, {0.0,  0.0,    0.0}},     // 0: O
+        {1, {0.0,  1.4305, 1.1072}},  // 1: H1
+        {1, {0.0, -1.4305, 1.1072}},  // 2: H2
+    };
+    const std::vector&lt;<span class="sample-input">HostShell</span>&gt; <span class="sample-input">host_shells</span>{
+        // O 1s
+        {0, 0, false, {130.7093214, 23.80886605, 6.443608313}, {0.1543289673, 0.5353281423, 0.4446345422}},
+        // O 2s（STO-3G の SP 殻の s 成分）
+        {0, 0, false, {5.033151319, 1.169596125, 0.3803889600}, {-0.09996722919, 0.3995128261, 0.7001154689}},
+        // O 2p（STO-3G の SP 殻の p 成分）
+        {0, 1, false, {5.033151319, 1.169596125, 0.3803889600}, {0.1559162750, 0.6076837186, 0.3919573931}},
+        // H1 1s
+        {1, 0, false, {3.425250914, 0.6239137298, 0.1688554040}, {0.1543289673, 0.5353281423, 0.4446345422}},
+        // H2 1s
+        {2, 0, false, {3.425250914, 0.6239137298, 0.1688554040}, {0.1543289673, 0.5353281423, 0.4446345422}},
+    };
+
+    // 2. libaoint の不変コンテキスト BasisContext を 1 回だけ構築する
+    std::vector&lt;<span class="libaoint-api">Shell</span>&gt; shells;
+    std::vector&lt;int&gt; shell2atom;
+    shells.reserve(<span class="sample-input">host_shells</span>.size());
+    shell2atom.reserve(<span class="sample-input">host_shells</span>.size());
+    for (const auto&amp; hs : <span class="sample-input">host_shells</span>) {
+        shells.emplace_back(
+            hs.alpha,
+            std::vector&lt;<span class="libaoint-api">Shell::Contraction</span>&gt;{{hs.l, hs.pure, hs.coeff}},
+            <span class="sample-input">atoms</span>[hs.atom_index].xyz_bohr);
+        shell2atom.push_back(hs.atom_index);
+    }
+    const <span class="libaoint-api">BasisContext</span> context(shells, shell2atom);
+
+    // 3. 重なり行列 S（nbf x nbf、行優先）を一括計算する
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+    std::vector&lt;double&gt; S(nbf * nbf);
+    const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+    <span class="libaoint-api">Workspace</span> workspace;
+    overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);
+
+    // 4. シェルと基底関数添字の対応および重なり行列を確認する
+    std::cout &lt;&lt; "nshells = " &lt;&lt; context.<span class="libaoint-api">nshells</span>() &lt;&lt; ", nbf = " &lt;&lt; nbf &lt;&lt; '\n';
+    for (int sh = 0; sh &lt; context.<span class="libaoint-api">nshells</span>(); ++sh) {
+        std::cout &lt;&lt; "shell " &lt;&lt; sh
+                  &lt;&lt; ": atom=" &lt;&lt; context.<span class="libaoint-api">shell_atom</span>(sh)
+                  &lt;&lt; " l=" &lt;&lt; context.<span class="libaoint-api">shell_l</span>(sh)
+                  &lt;&lt; " bf=[" &lt;&lt; context.<span class="libaoint-api">shell_bf_offset</span>(sh)
+                  &lt;&lt; ", " &lt;&lt; context.<span class="libaoint-api">shell_bf_offset</span>(sh) + context.<span class="libaoint-api">shell_size</span>(sh) &lt;&lt; ")\n";
+    }
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(6);
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            std::cout &lt;&lt; std::setw(10) &lt;&lt; S[mu * nbf + nu];
+        }
+        std::cout &lt;&lt; '\n';
+    }
+    return 0;
+}</code></pre>
+
+    <h2>ビルドと実行</h2>
+    <p>リポジトリ直下で <a href="basic.html#build">ビルド手順</a> により <code>build/libaoint.a</code> を用意したあと、
+      次のようにコンパイルして実行します（基底ファイルや環境変数は不要です）。</p>
+    <pre><code>c++ -std=c++20 -Iinclude scf_overlap.cpp build/libaoint.a -pthread -o scf_overlap
+./scf_overlap</code></pre>
+
+    <h2>計算結果</h2>
+    <pre><code>nshells = 5, nbf = 7
+shell 0: atom=0 l=0 bf=[0, 1)
+shell 1: atom=0 l=0 bf=[1, 2)
+shell 2: atom=0 l=1 bf=[2, 5)
+shell 3: atom=1 l=0 bf=[5, 6)
+shell 4: atom=2 l=0 bf=[6, 7)
+  1.000000  0.236704  0.000000  0.000000  0.000000  0.053972  0.053972
+  0.236704  1.000000  0.000000  0.000000  0.000000  0.474778  0.474778
+  0.000000  0.000000  1.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  1.000000  0.000000  0.311130 -0.311130
+  0.000000  0.000000  0.000000  0.000000  1.000000  0.240813  0.240813
+  0.053972  0.474778  0.000000  0.311130  0.240813  1.000000  0.251690
+  0.053972  0.474778  0.000000 -0.311130  0.240813  0.251690  1.000000</code></pre>
+    <p>分子を yz 平面内に置いているため、面外を向く O 2p<sub>x</sub>（添字 2）は他の軌道と直交して 0 になり、
+      O 2p<sub>y</sub>（添字 3）は H1（+y）と H2（−y）に対して符号が反転した重なり（±0.311130）になります。</p>
+
+    <h2 id="from-flat">フラット配列（SoA）・C / Fortran からの渡し方</h2>
+    <p>ホスト側がシェル配列ではなく「角運動量配列・原始関数数配列・パック済みの指数／係数／座標配列」のような
+      フラットな連続配列でデータを持っている場合は、<code class="libaoint-api">BasisContext::from_flat</code> にそのまま渡せます。</p>
+    <div class="code-key" role="group" aria-label="コードの凡例">
+      <span class="libaoint-api">libaoint の API</span>
+      <span class="sample-input">ホスト側フラット配列</span>
+    </div>
+    <pre><code>// angular_momenta[nshells], pure_flags[nshells] (0=Cartesian, 非0=pure), nprims[nshells]
+// exponents[sum(nprims)], coeffs[sum(nprims)], origins_xyz[3 * nshells] (bohr)
+// shell2atom[nshells]（不要なら nullptr）
+const <span class="libaoint-api">BasisContext</span> context = <span class="libaoint-api">BasisContext::from_flat</span>(
+    <span class="sample-input">nshells</span>,
+    <span class="sample-input">angular_momenta</span>,
+    <span class="sample-input">pure_flags</span>,
+    <span class="sample-input">nprims</span>,
+    <span class="sample-input">exponents</span>,
+    <span class="sample-input">coeffs</span>,
+    <span class="sample-input">origins_xyz</span>,
+    <span class="sample-input">1</span>,            // embed_norm: 1 = 原始関数の規格化を取り込む（既定）
+    <span class="sample-input">shell2atom</span>);
+
+std::vector&lt;double&gt; S(context.<span class="libaoint-api">nbf</span>() * context.<span class="libaoint-api">nbf</span>());
+const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+<span class="libaoint-api">Workspace</span> workspace;
+overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);</code></pre>
+    <p>C や Fortran・Python（<code>ctypes</code> 等）から呼ぶ場合も、<code>&lt;libaoint/c_api.h&gt;</code> に同じ並びの C99 ABI
+      （<code><span class="libaoint-api">libaoint_basis_create_flat</span></code> →
+      <code><span class="libaoint-api">libaoint_evaluator_create</span></code> →
+      <code><span class="libaoint-api">libaoint_workspace_create</span></code> →
+      <code><span class="libaoint-api">libaoint_evaluator_compute_matrix</span></code>）が用意されています。</p>
+
+    <h2>SCF 計算全体への再利用と並列化</h2>
+    <ul>
+      <li><strong>他の積分での再利用</strong>：一度作った <code class="libaoint-api">BasisContext</code> と <code class="libaoint-api">Workspace</code> は、
+        そのまま運動エネルギー（<code><span class="libaoint-api">Operator::kinetic</span></code>）、核引力（<code><span class="libaoint-api">Operator::nuclear</span></code>）、
+        二電子反発積分（<code><span class="libaoint-api">Operator::coulomb</span></code>）や Schwarz スクリーニング（<code class="libaoint-api">SchwarzBounds</code>）に使えます。</li>
+      <li><strong>マルチスレッド並列計算</strong>：<code>const <span class="libaoint-api">BasisContext</span></code> と <code>const <span class="libaoint-api">Evaluator</span></code> は不変かつスレッド安全です。
+        大きな分子で並列に重なり行列を組み立てたい場合は、スレッドごとに <code class="libaoint-api">Workspace</code> を 1 個用意し、
+        <code>overlap.<span class="libaoint-api">compute_matrix_block</span>(bra_begin, bra_end, ket_begin, ket_end, block.data(), ws)</code> または
+        <code>overlap.<span class="libaoint-api">compute1</span>(i, j, buf.data(), ws)</code> を並列に呼び出します。</li>
+      <li><strong>構造最適化で座標が動くとき</strong>：<code class="libaoint-api">BasisContext</code> は不変オブジェクトのため、原子核座標を更新したステップごとに新しい座標で作り直します。</li>
+    </ul>
+  </main>
+</body>
+</html>

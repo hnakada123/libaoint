@@ -52,7 +52,8 @@ void initialize(bool verbose = false);
 void initialize(std::ostream& os);
 
 /// Stops the library: diagnostics are switched off, verbose_stream() and
-/// solid_harmonics_ordering() return to their defaults.
+/// solid_harmonics_ordering() return to their defaults, and the calling
+/// thread's internal caches and scratch buffers are released.
 void finalize();
 
 /// Selects the order in which Engine and SolidHarmonicsCoefficients present

@@ -81,6 +81,10 @@ int main()
         最初の <code>[0]</code> は重なり積分の結果バッファを選び、次の <code>[0]</code> はその先頭要素を読みます。
         この例では各シェルに基底関数が 1 個ずつなので、結果は 1 要素です。
         バッファは次の計算で再利用されるため、各値を <code>double</code> にコピーしています。</dd>
+
+      <dt><code><span class="libaoint-api">initialize</span>()</code>・<code><span class="libaoint-api">finalize</span>()</code></dt>
+      <dd>libint2 互換の開始・終了処理です。<code><span class="libaoint-api">finalize</span>()</code> は診断出力や球面調和関数の並び順などの設定を既定に戻し、
+        呼び出しスレッドの内部キャッシュ（スクラッチ領域など）を解放します。libaoint の積分計算自体はこれらを呼ばなくても動作します。</dd>
     </dl>
 
     <h2 id="build">ビルドと実行</h2>

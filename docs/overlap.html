@@ -198,6 +198,11 @@ const <span class="libaoint-api">BasisContext</span> context(basis1);
 const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);</code></pre>
     <p>少数のシェル対だけを直接評価したい場合は、<code class="libaoint-api">BasisSet</code> を作らずに
       <code>engine.<span class="libaoint-api">compute</span>(shell_a, shell_b)</code> へ渡すこともできます。</p>
+    <p>SCF などの分子軌道計算プログラムがすでに分子の座標と基底データをメモリ上に保持している場合は、
+      <code class="libaoint-api">BasisSet</code> を介さず <code><span class="libaoint-api">BasisContext</span>(shells, shell2atom)</code> または
+      <code><span class="libaoint-api">BasisContext::from_flat</span>(...)</code> から直接構築し、
+      <code><span class="libaoint-api">Evaluator::compute_matrix</span></code> で重なり行列を一括計算するのが推奨インタフェースです。
+      <a href="overlap/scf-integration.html">SCF プログラム向けのデータインタフェースとサンプルコード（H₂O / STO-3G）</a></p>
 
     <h2>計算例</h2>
     <ul>
@@ -205,6 +210,7 @@ const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="
       <li><a href="overlap/sto-3g.html">H₂ の重なり行列と結合性軌道の規格化（STO-3G）</a></li>
       <li id="h2-6-31g"><a href="overlap/6-31g-file.html">H₂ の重なり行列を XYZ と基底ファイルから計算する（6-31G）</a></li>
       <li><a href="overlap/6-31g-inline.html">H₂ の 6-31G 基底を配列で指定する</a></li>
+      <li><a href="overlap/scf-integration.html">SCF プログラムのメモリ上の座標・基底データから重なり行列を一括計算する（H₂O / STO-3G）</a></li>
     </ul>
     <h2>入力データの詳細とサンプルファイル</h2>
     <p><a href="overlap/input.html">原子核座標（XYZ）の単位、リポジトリ付属の H₂ サンプル基底の切り替え方</a></p>

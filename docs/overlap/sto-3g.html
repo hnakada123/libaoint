@@ -82,7 +82,9 @@ c_A = c_B = 0.54893404</code></pre>
     <p>行と列は基底関数の順で、この例では χ<sub>A</sub>、χ<sub>B</sub> です。
       <code>S[mu * nbf + nu]</code> で μ 行 ν 列を読み取れます。実軌道の規格化条件は
       <var>C</var><sup>T</sup><var>SC = I</var> です。H₂ の結合性軌道では対称性から 2 個の係数が等しく、
-      ⟨ψ | ψ⟩ = c²(2 + 2S<sub>AB</sub>) = 1 を解くと、出力の係数が得られます。</p>
+      ⟨ψ | ψ⟩ = c²(2 + 2S<sub>AB</sub>) = 1 を解くと、出力の係数が得られます。
+      なお、先頭・末尾の <code><span class="libaoint-api">initialize</span>()</code>・<code><span class="libaoint-api">finalize</span>()</code> は
+      libint2 互換の開始・終了処理（設定の初期化とスレッド局所キャッシュの解放）であり、libaoint 単体では省略することもできます。</p>
   </main>
 </body>
 </html>
