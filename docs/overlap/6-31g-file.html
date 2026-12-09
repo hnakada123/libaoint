@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>H₂ を 6-31G 基底ファイルで計算する例 | libaoint</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <nav><a href="../overlap.html">重なり積分の目次に戻る</a></nav>
+    <h1>H₂ を 6-31G 基底ファイルで計算する例</h1>
+    <p>このプログラムは <code class="sample-input">h2.xyz</code> から原子核座標を、<code class="sample-input">6-31g.g94</code> から水素の基底を読み、
+      重なり行列を表示します。引数を省略すると 6-31G を使います。以下のソース全体を
+      <code>molecular_overlap.cpp</code> として保存するか、掲載ファイルをダウンロードしてください。
+      <a href="../molecular_overlap.cpp" download>molecular_overlap.cpp をダウンロード</a></p>
+    <div class="code-key" role="group" aria-label="コードの凡例">
+      <span class="libaoint-api">libaoint の API</span>
+      <span class="sample-input">入力データ・設定値</span>
+    </div>
+    <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+
+#include &lt;cstddef&gt;
+#include &lt;exception&gt;
+#include &lt;fstream&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main(int argc, char* argv[])
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    if (argc &gt; 2) {
+        std::cerr &lt;&lt; "使い方: molecular_overlap [基底名]\n";
+        return 1;
+    }
+    const std::string <span class="sample-input">basis_name</span> = argc == 2 ? <span class="sample-input">argv[1]</span> : <span class="sample-input">"6-31g"</span>;
+    std::ifstream <span class="sample-input">xyz</span>(<span class="sample-input">"h2.xyz"</span>);
+    if (!<span class="sample-input">xyz</span>) {
+        std::cerr &lt;&lt; "実行ディレクトリの h2.xyz を開けません。\n";
+        return 1;
+    }
+
+    try {
+        const std::vector&lt;<span class="libaoint-api">Atom</span>&gt; <span class="sample-input">atoms</span> = <span class="libaoint-api">read_dotxyz</span>(<span class="sample-input">xyz</span>);  // Å から bohr に変換
+        const <span class="libaoint-api">BasisSet</span> <span class="sample-input">basis</span>(<span class="sample-input">basis_name</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>);     // 各原子に基底を配置
+        const <span class="libaoint-api">BasisContext</span> context(<span class="sample-input">basis</span>);
+        const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+        std::vector&lt;double&gt; S(nbf * nbf);
+        <span class="libaoint-api">Workspace</span> workspace;
+        const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+        overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);
+
+        std::cout &lt;&lt; <span class="sample-input">basis_name</span> &lt;&lt; "  S (" &lt;&lt; nbf &lt;&lt; " x " &lt;&lt; nbf &lt;&lt; ")\n";
+        std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(8);
+        for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+            for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+                std::cout &lt;&lt; std::setw(12) &lt;&lt; S[mu * nbf + nu];
+            }
+            std::cout &lt;&lt; '\n';
+        }
+    } catch (const std::exception&amp; error) {
+        std::cerr &lt;&lt; error.what() &lt;&lt; '\n';
+        return 1;
+    }
+    return 0;
+}</code></pre>
+
+    <h2>ビルドと実行</h2>
+    <p>リポジトリ直下に <code>molecular_overlap.cpp</code> と <code class="sample-input">h2.xyz</code> を置き、
+      <a href="basic.html#build">ビルド手順</a>で作成した <code>build/<span class="libaoint-api">libaoint</span>.<span class="sample-input">a</span></code> にリンクします。座標ファイルには核間距離 1.4 bohr の H₂ が入っています。
+      <a href="../h2.xyz" download>h2.xyz をダウンロード</a></p>
+    <pre><code>c++ -std=c++20 -Iinclude molecular_overlap.cpp build/libaoint.a -pthread -o molecular_overlap</code></pre>
+    <p><code class="sample-input">6-31g.g94</code> も同じディレクトリに置いた場合は、そこで次のコマンドを実行します。
+      <code>.</code> はコマンドを実行するディレクトリです。
+      <a href="../h2-basis/6-31g.g94" download>水素用の 6-31g.g94 をダウンロード</a></p>
+    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">.</span> ./molecular_overlap</code></pre>
+    <p>リポジトリ付属の基底ファイルをそのまま使う場合は、リポジトリ直下で次のように実行します。</p>
+    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./molecular_overlap</code></pre>
+    <h2>計算結果</h2>
+    <p>どちらの配置でも、行と列は原子 A の 2 個の s 型関数、次いで原子 B の 2 個の s 型関数の順に並びます。</p>
+    <pre><code>6-31g  S (4 x 4)
+  1.00000000  0.65829205  0.45453899  0.50876163
+  0.65829205  1.00000000  0.50876163  0.85380517
+  0.45453899  0.50876163  1.00000000  0.65829205
+  0.50876163  0.85380517  0.65829205  1.00000000</code></pre>
+    <p>たとえば <code>S[1]</code> は同じ原子 A の 2 個の関数の重なり（0.65829205）、
+      <code>S[2]</code> は A と B の先頭の関数同士の重なり（0.45453899）です。
+      この基底での分子軌道係数は、4 × 4 の F と S で <var>FC = SCε</var> を解いて求めます。</p>
+    <p><a href="input.html#xyz">XYZ の形式と基底の切り替え方</a></p>
+  </main>
+</body>
+</html>

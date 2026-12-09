@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>H₂ を STO-3G 基底で計算する例 | libaoint</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <nav><a href="../overlap.html">重なり積分の目次に戻る</a></nav>
+    <h1>H₂ を STO-3G 基底で計算する例</h1>
+    <p>Hartree–Fock 法や Kohn–Sham 密度汎関数法では、分子軌道を原子軌道基底 χ<sub>μ</sub> の線形結合で表します。
+      基底関数の各組について積分した <var>S</var><sub>μν</sub> = ⟨χ<sub>μ</sub> | χ<sub>ν</sub>⟩ が重なり行列です。
+      原子核座標と基底が固定されていれば、SCF 反復の前に一度計算し、各反復の一般化固有値問題
+      <var>FC = SCε</var> に使えます。<var>F</var> は Fock 行列または Kohn–Sham 行列、
+      <var>C</var> の各列は軌道係数、<var>ε</var> は軌道エネルギーの対角行列です。</p>
+
+    <h2>STO-3G の入力とサンプルコード</h2>
+    <p>核間距離を 1.4 bohr とし、各水素原子に 3 個の原始ガウス関数を縮約した 1s 基底関数を 1 個ずつ置きます。
+      この例では指数と縮約係数をコードで直接渡すため、libaoint だけで実行できます。libint2 のインストールや基底ファイルの準備は不要です。
+      次のコードを <code>molecular_overlap.cpp</code> として保存してください。
+      <code><span class="libaoint-api">compute_matrix</span></code> はすべてのシェル対から 2 × 2 の重なり行列を組み立てます。</p>
+    <div class="code-key" role="group" aria-label="コードの凡例">
+      <span class="libaoint-api">libaoint の API</span>
+      <span class="sample-input">入力データ・設定値</span>
+    </div>
+    <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;cmath&gt;
+#include &lt;cstddef&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    <span class="libaoint-api">initialize</span>();
+
+    const std::vector&lt;<span class="libaoint-api">Atom</span>&gt; <span class="sample-input">atoms</span>{
+        <span class="sample-input">{1, 0.0, 0.0, -0.7}</span>,  // H_A
+        <span class="sample-input">{1, 0.0, 0.0,  0.7}</span>   // H_B
+    };
+    const std::vector&lt;double&gt; <span class="sample-input">exponents{3.42525091, 0.62391373, 0.16885540}</span>;
+    const std::vector&lt;double&gt; <span class="sample-input">coefficients{0.15432897, 0.53532814, 0.44463454}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">hydrogen_1s{exponents, {{0, false, coefficients}}, {0.0, 0.0, 0.0}}</span>;
+
+    std::vector&lt;std::vector&lt;<span class="libaoint-api">Shell</span>&gt;&gt; <span class="sample-input">shells_by_element</span>(<span class="sample-input">2</span>);
+    <span class="sample-input">shells_by_element</span>[<span class="sample-input">1</span>].push_back(<span class="sample-input">hydrogen_1s</span>);  // 水素の原子番号は 1
+    const <span class="libaoint-api">BasisSet</span> <span class="sample-input">basis</span>(<span class="sample-input">atoms</span>, <span class="sample-input">shells_by_element</span>, <span class="sample-input">"STO-3G"</span>, <span class="sample-input">true</span>);
+
+    const <span class="libaoint-api">BasisContext</span> context(<span class="sample-input">basis</span>);
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+    std::vector&lt;double&gt; S(nbf * nbf);
+    const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+    <span class="libaoint-api">Workspace</span> workspace;
+    overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);
+
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(8);
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            std::cout &lt;&lt; std::setw(12) &lt;&lt; S[mu * nbf + nu];
+        }
+        std::cout &lt;&lt; '\n';
+    }
+
+    // H₂ の対称な結合性軌道 ψ = c (χ_A + χ_B) を規格化する。
+    const double s_ab = S[1];  // 0 行 1 列
+    const double c = 1.0 / std::sqrt(2.0 * (1.0 + s_ab));
+    std::cout &lt;&lt; "c_A = c_B = " &lt;&lt; c &lt;&lt; '\n';
+    <span class="libaoint-api">finalize</span>();
+}</code></pre>
+    <h2>ビルドと実行</h2>
+    <p>リポジトリ直下で <code>build/<span class="libaoint-api">libaoint</span>.<span class="sample-input">a</span></code> を用意し、サンプルをコンパイルして実行します。
+      <a href="basic.html#build">libaoint のビルド手順</a></p>
+    <pre><code>c++ -std=c++20 -Iinclude molecular_overlap.cpp build/libaoint.a -pthread -o molecular_overlap
+./molecular_overlap</code></pre>
+    <h2>計算結果</h2>
+    <pre><code>  1.00000000  0.65931821
+  0.65931821  1.00000000
+c_A = c_B = 0.54893404</code></pre>
+    <p>行と列は基底関数の順で、この例では χ<sub>A</sub>、χ<sub>B</sub> です。
+      <code>S[mu * nbf + nu]</code> で μ 行 ν 列を読み取れます。実軌道の規格化条件は
+      <var>C</var><sup>T</sup><var>SC = I</var> です。H₂ の結合性軌道では対称性から 2 個の係数が等しく、
+      ⟨ψ | ψ⟩ = c²(2 + 2S<sub>AB</sub>) = 1 を解くと、出力の係数が得られます。</p>
+  </main>
+</body>
+</html>

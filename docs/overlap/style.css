@@ -1,0 +1,13 @@
+body { margin: 0; background: #faf9f6; color: #242c30; font-family: Inter, sans-serif; }
+main { max-width: 46rem; margin: 8vh auto; padding: 0 1.5rem; line-height: 1.8; }
+h1, a { color: #155c53; }
+a { text-underline-offset: 0.2em; }
+pre { overflow-x: auto; padding: 1rem; background: #eaf0ed; line-height: 1.5; }
+.code-key { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin-bottom: 0.25rem; font-size: 0.9rem; }
+.libaoint-api { color: #174e90; font-weight: bold; }
+.sample-input { color: #813b10; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 0.5rem; border-bottom: 1px solid #cbd5d1; text-align: left; }
+thead { background: #eaf0ed; }
+dt { margin-top: 1rem; font-weight: bold; }
+dd { margin: 0.25rem 0 0; }
