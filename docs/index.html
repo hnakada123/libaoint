@@ -116,7 +116,8 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
     <section class="wrap section" id="integrals" aria-labelledby="integrals-title">
       <p class="eyebrow">OPERATORS</p>
       <h2 class="section-title" id="integrals-title">計算できる積分</h2>
-      <p class="section-intro">以下では a、b、c、d を実数のガウス型基底関数とし、原子単位系で表します。</p>
+      <p class="section-intro">以下では a、b、c、d を実数のガウス型基底関数とし、原子単位系で表します。
+        どの積分も、原子核座標についての 1 次・2 次微分を計算できます（<a href="#derivatives">計算できる微分</a>）。</p>
 
       <div class="integral-tables">
         <div>
@@ -173,6 +174,78 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <p>表の 4 中心積分 <span class="math">(ab | W | cd)</span> に加え、補助基底関数 P、Q を使った
               3 中心積分 <span class="math">(P | W | cd)</span>、<span class="math">(ab | W | Q)</span> と
               2 中心積分 <span class="math">(P | W | Q)</span> も計算できます。W は表の各二電子演算子を表します。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="derivatives" aria-labelledby="derivatives-title">
+      <p class="eyebrow">DERIVATIVES</p>
+      <h2 class="section-title" id="derivatives-title">計算できる微分</h2>
+      <p class="section-intro">上の表のすべての積分について、原子核座標（シェルの中心）についての 1 次微分と 2 次微分を計算できます。
+        エンジンのコンストラクタに微分次数 1 または 2 を渡すと、微分する座標ごとのシェルセットがまとめて返ります。</p>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table class="deriv-table">
+              <caption id="deriv1">1 次微分</caption>
+              <thead>
+                <tr><th scope="col">積分</th><th scope="col">微分する座標</th><th scope="col">シェルセットの数</th><th scope="col">最大角運動量</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">重なり・運動エネルギー</th><td>A, B</td><td>6</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row"><a href="overlap-3c/deriv1.html">3 中心重なり</a> <span class="pill">計算例あり</span></th><td>A, B, C</td><td>9</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">核引力（点電荷・有限ガウス核）</th><td>A, B, 各電荷の位置</td><td>3(2 + M)</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row">グリッド点 G での静電ポテンシャル</th><td>A, B, G</td><td>グリッド点ごとに 9</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row">電気多極子（直交座標・球面）</th><td>A, B</td><td>6 × 成分数</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row">相対論的な核ポテンシャル項（opVop）</th><td>A, B, 各電荷の位置</td><td>4 × 3(2 + M)</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row">二電子・4 中心 (ab | W | cd)</th><td>A, B, C, D</td><td>12</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row">二電子・3 中心 (P | W | cd)、(ab | W | Q)</th><td>3 つのシェルの中心</td><td>9</td><td>ℓ ≤ 5（P、Q は ℓ ≤ 6）</td></tr>
+                <tr><th scope="row">二電子・2 中心 (P | W | Q)</th><td>P, Q の中心</td><td>6</td><td>ℓ ≤ 6</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>A、B、C、D は各シェルの中心、G はグリッド点、M は点電荷（原子核）の数です。
+              W は二電子積分の表の 9 種類の演算子のいずれかで、シェルセットの数と最大角運動量は演算子によりません。
+              P、Q は補助基底のシェルです。</p>
+            <p>シェルセットは (中心, 軸) の順、つまり ∂/∂A<sub>x</sub>、∂/∂A<sub>y</sub>、∂/∂A<sub>z</sub>、∂/∂B<sub>x</sub>、… の順に並びます。
+              成分が複数ある演算子では、微分 d の成分 m が d × 成分数 + m 番目です。成分数は直交座標の多極子が 4（双極子まで）・10（四極子まで）・20（八極子まで）、
+              球面多極子が 25、opVop が 4 です。</p>
+            <p>核引力と opVop では、電荷の位置についての微分も返します。原子核座標についての微分は、その原子に載っているシェルの分と、
+              その原子核の電荷の分を呼び出し側で足し合わせます。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table class="deriv-table">
+              <caption id="deriv2">2 次微分</caption>
+              <thead>
+                <tr><th scope="col">積分</th><th scope="col">微分する座標</th><th scope="col">シェルセットの数</th><th scope="col">最大角運動量</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">重なり・運動エネルギー</th><td>A, B</td><td>21</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row"><a href="overlap-3c/deriv2.html">3 中心重なり</a> <span class="pill">計算例あり</span></th><td>A, B, C</td><td>45</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row">核引力（点電荷・有限ガウス核）</th><td>A, B, 各電荷の位置</td><td>n(n + 1)/2（n = 3(2 + M)）</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row">グリッド点 G での静電ポテンシャル</th><td>A, B, G</td><td>グリッド点ごとに 45</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row">電気多極子（直交座標・球面）</th><td>A, B</td><td>21 × 成分数</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row">相対論的な核ポテンシャル項（opVop）</th><td>A, B, 各電荷の位置</td><td>4 × n(n + 1)/2</td><td>ℓ ≤ 3</td></tr>
+                <tr><th scope="row">二電子・4 中心 (ab | W | cd)</th><td>A, B, C, D</td><td>78</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row">二電子・3 中心 (P | W | cd)、(ab | W | Q)</th><td>3 つのシェルの中心</td><td>45</td><td>ℓ ≤ 4（P、Q は ℓ ≤ 5）</td></tr>
+                <tr><th scope="row">二電子・2 中心 (P | W | Q)</th><td>P, Q の中心</td><td>21</td><td>ℓ ≤ 5</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>2 次微分は、1 次微分と同じ順に番号を付けた n 個の座標から 2 つを選んだ組 (p, q)（p ≤ q、同じ座標の 2 回微分を含む）についての微分です。
+              シェルセットは上三角を行優先にたどる順に並び、組 (p, q) は n·p − p(p − 1)/2 + (q − p) 番目です。</p>
+            <p>点電荷を持つ演算子では、異なる 2 つの電荷の座標についてのシェルセットは恒等的に 0 です。</p>
+            <p>最大角運動量は、微分次数を 1 つ上げるごとに 1 ずつ下がります。微分なしでは ℓ ≤ 6
+              （3 中心重なりと補助基底のシェルは 7、opVop は 5）です。</p>
           </div>
         </div>
       </div>
