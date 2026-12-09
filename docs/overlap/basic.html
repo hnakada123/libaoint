@@ -4,29 +4,98 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>2 つの s 型ガウス関数の重なり積分 | libaoint</title>
-  <link rel="stylesheet" href="style.css">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
 </head>
 <body>
-  <main>
-    <nav><a href="../overlap.html">重なり積分の目次に戻る</a></nav>
-    <h1>2 つの s 型ガウス関数の重なり積分</h1>
-    <p>実数の基底関数 a と b の重なり積分は ⟨a | b⟩ = ∫ a(r) b(r) d³r です。
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html" aria-current="true">重なり積分ガイド</a></li>
+          <li><a href="basis-data.html">基底関数データ</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+                <li><a href="../index.html">トップ</a></li>
+                <li><a href="../overlap.html">重なり積分</a></li>
+              <li aria-current="page">計算例 1</li>
+            </ol>
+          </nav>
+          <nav aria-label="計算例">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="計算例 1：2 つの s 型ガウス関数の重なり積分" aria-current="page">1</a></li>
+              <li><a href="sto-3g.html" aria-label="計算例 2：H₂ を STO-3G 基底で計算する例">2</a></li>
+              <li><a href="6-31g-file.html" aria-label="計算例 3：H₂ を 6-31G 基底ファイルで計算する例">3</a></li>
+              <li><a href="6-31g-inline.html" aria-label="計算例 4：H₂ の 6-31G 基底を配列で指定する例">4</a></li>
+              <li><a href="scf-integration.html" aria-label="計算例 5：SCF プログラムから重なり行列を一括計算する">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 1 · API (B)</p>
+        <h1>2 つの s 型ガウス関数の重なり積分</h1>
+        <p class="lead">実数の基底関数 a と b の重なり積分は ⟨a | b⟩ = ∫ a(r) b(r) d³r です。
       ここでは指数がともに 1 bohr<sup>−2</sup> の規格化された s 型ガウス関数を、
       x 軸上に 1 bohr 離して置きます。</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
 
     <h2>入力データ</h2>
     <p>この例では基底関数をコード内で定義します。a と b の形は同じで、中心座標だけが異なります。</p>
+    <div class="input-grid">
+    <div class="table-wrap">
     <table>
       <thead>
         <tr><th scope="col">入力</th><th scope="col">シェル a</th><th scope="col">シェル b</th></tr>
       </thead>
       <tbody>
-        <tr><th scope="row">中心座標 (x, y, z)［bohr］</th><td>(0, 0, 0)</td><td>(1, 0, 0)</td></tr>
-        <tr><th scope="row">原始ガウス関数の指数 α［bohr<sup>−2</sup>］</th><td>1.0</td><td>1.0</td></tr>
-        <tr><th scope="row">縮約係数</th><td>1.0</td><td>1.0</td></tr>
-        <tr><th scope="row">角運動量 ℓ</th><td>0（s 型）</td><td>0（s 型）</td></tr>
+        <tr><th scope="row">中心座標 (x, y, z)［bohr］</th><td class="sample-input">(0, 0, 0)</td><td class="sample-input">(1, 0, 0)</td></tr>
+        <tr><th scope="row">原始ガウス関数の指数 α［bohr<sup>−2</sup>］</th><td class="sample-input">1.0</td><td class="sample-input">1.0</td></tr>
+        <tr><th scope="row">縮約係数</th><td class="sample-input">1.0</td><td class="sample-input">1.0</td></tr>
+        <tr><th scope="row">角運動量 ℓ</th><td class="sample-input">0（s 型）</td><td class="sample-input">0（s 型）</td></tr>
       </tbody>
     </table>
+    </div>
+    <figure class="diagram">
+      <svg viewBox="0 0 380 190" role="img" aria-label="x = 0 と x = 1 bohr に置いた同じ形の 2 つの s 型ガウス関数 a と b。中心間距離 R は 1 bohr。">
+        <polyline points="20,148 28,147 37,145 46,142 54,138 62,133 71,127 80,119 88,110 96,99 105,87 114,76 122,64 130,54 139,47 148,42 156,40 164,42 173,47 182,54 190,64 198,76 207,87 215,99 224,110 232,119 241,127 250,133 258,138 266,142 275,145 284,147 292,148 300,149 309,149 318,150 326,150 334,150 343,150 352,150 360,150" fill="none" stroke="#1b4f95" stroke-width="2"/>
+        <polyline points="20,150 28,150 37,150 46,150 54,150 62,150 71,149 80,149 88,148 96,147 105,145 114,142 122,138 130,133 139,127 148,119 156,110 164,99 173,87 182,76 190,64 198,54 207,47 215,42 224,40 232,42 241,47 250,54 258,64 266,76 275,87 284,99 292,110 300,119 309,127 318,133 326,138 334,142 343,145 352,147 360,148" fill="none" stroke="#a14a15" stroke-width="2" stroke-dasharray="6 3"/>
+        <path d="M20 150H360M156 150v6M224 150v6" stroke="#7a8a90" stroke-width="1"/>
+        <path d="M156 26H224M156 21v10M224 21v10" stroke="#14232c" stroke-width="1"/>
+        <g font-family="'STIX Two Text', 'Cambria Math', serif" font-size="16">
+          <text x="174" y="17" fill="#14232c" font-style="italic">R = 1</text>
+          <text x="88" y="70" fill="#1b4f95" font-style="italic">a</text>
+          <text x="284" y="70" fill="#a14a15" font-style="italic">b</text>
+          <text x="151" y="174" fill="#3f5058">0</text>
+          <text x="219" y="174" fill="#3f5058">1</text>
+          <text x="318" y="174" fill="#3f5058" font-style="italic">x / bohr</text>
+        </g>
+      </svg>
+    </figure>
+    </div>
     <p>指数 α はガウス関数 exp(−α|r − R|²) の広がりを、中心座標 R はその位置を決めます。
       縮約係数は、規格化された各原始ガウス関数をどの重みで足し合わせるかを表します。</p>
 
@@ -36,6 +105,8 @@
       <span class="libaoint-api">libaoint の API</span>
       <span class="sample-input">入力データ・設定値</span>
     </div>
+    <div class="code-block">
+      <div class="code-head"><span>overlap.cpp</span></div>
     <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
 #include &lt;iomanip&gt;
 #include &lt;iostream&gt;
@@ -58,8 +129,9 @@ int main()
 
     <span class="libaoint-api">finalize</span>();
 }</code></pre>
+    </div>
     <h2>libaoint に渡す引数</h2>
-    <dl>
+    <dl class="args">
       <dt><code><span class="libaoint-api">Shell::Contraction</span> <span class="sample-input">s{0, false, {1.0}}</span></code></dt>
       <dd>先頭の <code><span class="sample-input">0</span></code> は角運動量 ℓ、<code><span class="sample-input">false</span></code> は直交座標型を指定する
         <code><span class="libaoint-api">pure</span></code> フラグです。最後の <code><span class="sample-input">{1.0}</span></code> は縮約係数のリストで、
@@ -102,6 +174,19 @@ c++ -std=c++20 -Iinclude overlap.cpp build/libaoint.a -pthread -o overlap
 S_ab = 0.6065306597</code></pre>
     <p>規格化された関数と自分自身との重なりは 1 です。同じ指数 α の s 型ガウス関数を
       距離 R だけ離すと、重なりは exp(−αR²/2) になります。この例の ⟨a | b⟩ は exp(−½) です。</p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="../overlap.html"><span class="page-nav-label">← 目次</span><span class="page-nav-title">重なり積分の計算（目次）</span></a>
+        <a class="page-nav-next" href="sto-3g.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">計算例 2：H₂ を STO-3G 基底で計算する例</span></a>
+      </nav>
+    </div>
   </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
 </body>
 </html>

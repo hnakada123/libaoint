@@ -4,20 +4,71 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>H₂ を 6-31G 基底ファイルで計算する例 | libaoint</title>
-  <link rel="stylesheet" href="style.css">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
 </head>
 <body>
-  <main>
-    <nav><a href="../overlap.html">重なり積分の目次に戻る</a></nav>
-    <h1>H₂ を 6-31G 基底ファイルで計算する例</h1>
-    <p>このプログラムは <code class="sample-input">h2.xyz</code> から原子核座標を、<code class="sample-input">6-31g.g94</code> から水素の基底を読み、
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html" aria-current="true">重なり積分ガイド</a></li>
+          <li><a href="basis-data.html">基底関数データ</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+                <li><a href="../index.html">トップ</a></li>
+                <li><a href="../overlap.html">重なり積分</a></li>
+              <li aria-current="page">計算例 3</li>
+            </ol>
+          </nav>
+          <nav aria-label="計算例">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="計算例 1：2 つの s 型ガウス関数の重なり積分">1</a></li>
+              <li><a href="sto-3g.html" aria-label="計算例 2：H₂ を STO-3G 基底で計算する例">2</a></li>
+              <li><a href="6-31g-file.html" aria-label="計算例 3：H₂ を 6-31G 基底ファイルで計算する例" aria-current="page">3</a></li>
+              <li><a href="6-31g-inline.html" aria-label="計算例 4：H₂ の 6-31G 基底を配列で指定する例">4</a></li>
+              <li><a href="scf-integration.html" aria-label="計算例 5：SCF プログラムから重なり行列を一括計算する">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 3 · API (A)</p>
+        <h1>H₂ を 6-31G 基底ファイルで計算する例</h1>
+        <p class="lead">このプログラムは <code class="sample-input">h2.xyz</code> から原子核座標を、<code class="sample-input">6-31g.g94</code> から水素の基底を読み、
       重なり行列を表示します。引数を省略すると 6-31G を使います。以下のソース全体を
       <code>h2_basis_file.cpp</code> として保存するか、掲載ファイルをダウンロードしてください。
       <a href="../h2_basis_file.cpp" download>h2_basis_file.cpp をダウンロード</a></p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
     <div class="code-key" role="group" aria-label="コードの凡例">
       <span class="libaoint-api">libaoint の API</span>
       <span class="sample-input">入力データ・設定値</span>
     </div>
+    <div class="code-block">
+      <div class="code-head"><span>h2_basis_file.cpp</span></div>
     <pre><code>// SPDX-License-Identifier: Apache-2.0
 #include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
 
@@ -67,6 +118,7 @@ int main(int argc, char* argv[])
     }
     return 0;
 }</code></pre>
+    </div>
 
     <h2>ビルドと実行</h2>
     <p>リポジトリ直下に <code>h2_basis_file.cpp</code> と <code class="sample-input">h2.xyz</code> を置き、
@@ -90,6 +142,19 @@ int main(int argc, char* argv[])
       <code>S[2]</code> は A と B の先頭の関数同士の重なり（0.45453899）です。
       この基底での分子軌道係数は、4 × 4 の F と S で <var>FC = SCε</var> を解いて求めます。</p>
     <p><a href="input.html#xyz">XYZ の形式と基底の切り替え方</a></p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="sto-3g.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">計算例 2：H₂ を STO-3G 基底で計算する例</span></a>
+        <a class="page-nav-next" href="6-31g-inline.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">計算例 4：H₂ の 6-31G 基底を配列で指定する例</span></a>
+      </nav>
+    </div>
   </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
 </body>
 </html>

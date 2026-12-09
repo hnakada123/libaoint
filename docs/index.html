@@ -4,73 +4,217 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>libaoint | ガウス型軌道の積分ライブラリ</title>
-  <style>
-    body { margin: 0; background: #faf9f6; color: #242c30; font-family: Inter, sans-serif; }
-    main { max-width: 46rem; margin: 12vh auto; padding: 0 1.5rem; line-height: 1.8; }
-    h1 { margin: 0; color: #155c53; font-size: 3rem; line-height: 1.2; }
-    a { color: #155c53; text-underline-offset: 0.2em; }
-    h2 { margin: 2.5rem 0 0.5rem; }
-    table { width: 100%; border-collapse: collapse; }
-    caption { text-align: left; color: #155c53; font-size: 1.2rem; font-weight: bold; }
-    th, td { padding: 0.5rem; border-bottom: 1px solid #cbd5d1; text-align: left; }
-    thead { background: #eaf0ed; }
-    tbody th { font-weight: normal; }
-    .math { font-family: "Cambria Math", "STIX Two Text", serif; }
-  </style>
+  <meta name="description" content="libaoint は、量子化学計算で使うガウス型軌道の一電子・二電子積分と、その一次・二次微分を計算する外部依存のないライブラリです。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
 </head>
 <body>
+  <header class="site-header site-header--hero">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">重なり積分ガイド</a></li>
+          <li><a href="overlap/basis-data.html">基底関数データ</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>GitHub</a></li>
+        </ul>
+      </nav>
+
+      <div class="hero">
+        <div class="hero-text">
+          <p class="eyebrow">GAUSSIAN-TYPE ORBITAL INTEGRALS</p>
+          <div>
+            <h1>libaoint</h1>
+            <p class="hero-tagline">ガウス型軌道の積分ライブラリ</p>
+          </div>
+          <p class="hero-lead">量子化学計算で使う重なり積分や電子反発積分などの一電子・二電子積分と、原子核座標に関する一次・二次微分を計算できます。外部ライブラリへの依存はなく、C++ と C から利用できます。</p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="overlap.html">重なり積分から始める<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+            <a class="button button-secondary" href="https://github.com/hnakada123/libaoint#readme">ビルド方法と使用例を読む（GitHub）</a>
+          </div>
+        </div>
+
+        <figure class="hero-figure">
+          <div class="hero-figure-head"><span>FIG. ガウス積定理</span><span class="math">⟨a | b⟩ = ∫ a(r) b(r) d³r</span></div>
+          <svg viewBox="0 0 520 280" role="img" aria-label="中心 A のガウス関数 a と中心 B のガウス関数 b。その積は A と B の間の点 P を中心とする 1 つのガウス関数になる。">
+            <path d="M30 50H490M30 107H490M30 164H490" stroke="#253740" stroke-width="1"/>
+            <path d="M199 46V240M269 170V240M314 46V240" stroke="#3a5260" stroke-width="1" stroke-dasharray="3 4"/>
+            <polygon points="153,240 160,239 168,239 176,238 183,237 191,235 199,232 206,228 214,223 222,217 229,210 237,203 245,196 252,190 260,186 268,185 275,186 283,189 291,194 298,201 306,208 314,215 321,221 329,227 337,231 344,234 352,236 360,238 367,239 375,239 383,240" fill="#6fd1bf" fill-opacity="0.28" stroke="#6fd1bf" stroke-width="2.5"/>
+            <polyline points="30,238 39,236 48,234 56,231 65,228 74,222 83,216 92,207 101,197 109,184 118,170 127,153 136,136 145,119 153,101 162,85 171,71 180,60 189,53 198,50 206,52 215,58 224,68 233,81 242,97 250,114 259,132 268,149 277,166 286,180 295,193 303,204 312,214 321,221 330,226 339,231 347,234 356,236 365,237 374,238 383,239" fill="none" stroke="#8ec5ff" stroke-width="2"/>
+            <polyline points="153,240 161,239 169,239 177,238 185,236 193,234 201,231 209,226 217,219 225,211 233,199 241,186 249,169 257,151 265,131 273,111 281,92 290,75 298,61 306,53 314,50 322,53 330,61 338,75 346,92 354,111 362,131 370,151 378,169 386,186 394,199 402,211 410,219 418,226 426,231 434,234 442,236 451,238 459,239 467,239 475,240" fill="none" stroke="#f2a766" stroke-width="2"/>
+            <path d="M30 240H490" stroke="#9fb3b0" stroke-width="1.2"/>
+            <g font-family="'STIX Two Text', 'Cambria Math', serif" font-style="italic" font-size="19">
+              <text x="120" y="62" fill="#8ec5ff">a(x)</text>
+              <text x="352" y="62" fill="#f2a766">b(x)</text>
+              <text x="286" y="168" fill="#6fd1bf">a(x) b(x)</text>
+              <text x="193" y="266" fill="#c9d6d3">A</text>
+              <text x="263" y="266" fill="#6fd1bf">P</text>
+              <text x="308" y="266" fill="#c9d6d3">B</text>
+            </g>
+          </svg>
+          <figcaption>2 つのガウス関数の積は、中心 <span class="math">P = (αA + βB)/p</span>（<span class="math">p = α + β</span>）の 1 つのガウス関数になります。ガウス型基底の積分計算は、この性質から出発します。</figcaption>
+        </figure>
+      </div>
+    </div>
+  </header>
+
   <main>
-    <h1>libaoint</h1>
-    <p>libaoint は、量子化学計算で使うガウス型軌道の積分ライブラリです。</p>
-    <p>重なり積分や電子反発積分などの一電子・二電子積分と、原子核座標に関する一次・二次微分を計算できます。外部ライブラリへの依存はなく、C++ と C から利用できます。</p>
-    <p><a href="https://github.com/hnakada123/libaoint#readme">ビルド方法と使用例を読む（GitHub）</a></p>
+    <section class="facts" aria-label="特徴">
+      <div class="wrap">
+        <ul>
+          <li><span class="fact-value">0</span><span class="fact-label">外部ライブラリへの依存</span></li>
+          <li><span class="fact-value">C++ / C</span><span class="fact-label">C++20 のインターフェースと C99 互換の C ABI</span></li>
+          <li><span class="fact-value">0–2 次</span><span class="fact-label">原子核座標についての幾何微分</span></li>
+          <li><span class="fact-value"><var>ℓ</var> ≤ 6</span><span class="fact-label">最大角運動量（微分 0 で i 型まで）</span></li>
+          <li><span class="fact-value">libint2</span><span class="fact-label">と同じ Shell / BasisSet / Engine の API</span></li>
+        </ul>
+      </div>
+    </section>
 
-    <h2>計算できる積分</h2>
-    <p>以下では a、b、c、d を実数のガウス型基底関数とし、原子単位系で表します。</p>
-    <table>
-      <caption id="one-electron">一電子積分</caption>
-      <thead>
-        <tr><th scope="col">種類</th><th scope="col">ブラケット表記</th></tr>
-      </thead>
-      <tbody>
-        <tr><th scope="row"><a href="overlap.html">重なり</a></th><td class="math">⟨a | b⟩</td></tr>
-        <tr><th scope="row">3 中心重なり</th><td class="math">⟨ab | c⟩ = ∫ a(r) b(r) c(r) d³r</td></tr>
-        <tr><th scope="row">運動エネルギー</th><td class="math">⟨a | −½∇² | b⟩</td></tr>
-        <tr><th scope="row">核引力（点電荷・有限ガウス核）</th><td class="math">⟨a | V | b⟩</td></tr>
-        <tr><th scope="row">グリッド点 G での静電ポテンシャル</th><td class="math">⟨a | K(|r − R<sub>G</sub>|) | b⟩</td></tr>
-        <tr><th scope="row">直交座標の電気多極子</th><td class="math">⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩　(i + j + k ≤ 3)</td></tr>
-        <tr><th scope="row">球面電気多極子</th><td class="math">⟨a | R<sub>ℓm</sub>(r) | b⟩　(0 ≤ ℓ ≤ 4)</td></tr>
-        <tr><th scope="row">相対論的な核ポテンシャル項（opVop）</th><td class="math">⟨a | (σ·p) V (σ·p) | b⟩</td></tr>
-      </tbody>
-    </table>
-    <p>点電荷の核引力は <span class="math">V(r) = −Σ<sub>A</sub> Z<sub>A</sub> K(|r − R<sub>A</sub>|)</span> です。
-      核引力とグリッド点の積分には、クーロン核 <span class="math">K(s) = 1/s</span> のほか、
-      長距離核 <span class="math">erf(ωs)/s</span>、短距離核 <span class="math">erfc(ωs)/s</span>、両者の線形結合を使えます。</p>
-    <p>多極子の座標は指定した原点を基準とし、<span class="math">R<sub>ℓm</sub></span> は実正則固体調和関数です。
-      opVop の <span class="math">σ</span> はパウリ行列、<span class="math">p</span> は運動量演算子を表します。</p>
+    <section class="wrap quick" aria-labelledby="quick-title">
+      <div class="quick-text">
+        <p class="eyebrow">QUICK LOOK</p>
+        <h2 id="quick-title">数行のコードで<br>積分を計算する</h2>
+        <p>基底関数を読み込み、演算子を選んで <code class="libaoint-api">Engine</code> を作り、シェルの組で <code class="libaoint-api">compute</code> を呼びます。
+          libint2 用に書かれたコードは、<code>include/libaoint/compat</code> をインクルードパスに加えるだけで、<code>#include &lt;libint2.hpp&gt;</code> のまま動きます（対応範囲は <a href="https://github.com/hnakada123/libaoint#readme">README</a> を参照）。</p>
+        <div class="code-key" role="group" aria-label="コードの凡例">
+          <span class="libaoint-api">libaoint の API</span>
+          <span class="sample-input">入力データ</span>
+        </div>
+        <p><a href="overlap.html">重なり積分ガイドで手順を見る →</a></p>
+      </div>
+      <div class="quick-code">
+        <div class="code-block">
+          <div class="code-head"><span>C++</span></div>
+          <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
 
-    <table>
-      <caption>二電子積分</caption>
-      <thead>
-        <tr><th scope="col">種類</th><th scope="col">ブラケット表記（化学者表記）</th></tr>
-      </thead>
-      <tbody>
-        <tr><th scope="row">電子反発（クーロン）</th><td class="math">(ab | 1/r₁₂ | cd) = (ab | cd)</td></tr>
-        <tr><th scope="row">距離分離クーロン（長距離・短距離・混合）</th><td class="math">(ab | K(r₁₂) | cd)</td></tr>
-        <tr><th scope="row">ガウス型ジェミナル</th><td class="math">(ab | g(r₁₂) | cd)</td></tr>
-        <tr><th scope="row">ガウス型ジェミナルとクーロン核の積</th><td class="math">(ab | g(r₁₂)/r₁₂ | cd)</td></tr>
-        <tr><th scope="row">ガウス型ジェミナルの勾配の二乗</th><td class="math">(ab | ‖∇₁g(r₁₂)‖² | cd)</td></tr>
-        <tr><th scope="row">スレーター型ジェミナル</th><td class="math">(ab | exp(−ζr₁₂) | cd)</td></tr>
-        <tr><th scope="row">湯川ポテンシャル</th><td class="math">(ab | exp(−ζr₁₂)/r₁₂ | cd)</td></tr>
-        <tr><th scope="row">接触（デルタ関数）</th><td class="math">(ab | δ<sup>(3)</sup>(r₁ − r₂) | cd)</td></tr>
-        <tr><th scope="row">電子間距離</th><td class="math">(ab | r₁₂ | cd)</td></tr>
-      </tbody>
-    </table>
-    <p>積 ab は電子 1、積 cd は電子 2 の座標で評価します。<span class="math">r₁₂ = |r₁ − r₂|</span> は電子間距離、
-      <span class="math">g(s) = Σ<sub>i</sub> c<sub>i</sub> exp(−α<sub>i</sub>s²)</span> は縮約ガウス型ジェミナルです。</p>
-    <p>表の 4 中心積分 <span class="math">(ab | W | cd)</span> に加え、補助基底関数 P、Q を使った
-      3 中心積分 <span class="math">(P | W | cd)</span>、<span class="math">(ab | W | Q)</span> と
-      2 中心積分 <span class="math">(P | W | Q)</span> も計算できます。W は表の各二電子演算子を表します。</p>
+libaoint::<span class="libaoint-api">initialize</span>();
+libaoint::<span class="libaoint-api">BasisSet</span> obs(<span class="sample-input">"cc-pvdz"</span>, <span class="sample-input">atoms</span>);  // libint2 と同じ g94 ライブラリを読む
+libaoint::<span class="libaoint-api">Engine</span> eri(libaoint::<span class="libaoint-api">Operator::coulomb</span>,
+                     obs.<span class="libaoint-api">max_nprim</span>(), obs.<span class="libaoint-api">max_l</span>(), <span class="sample-input">/*deriv_order=*/1</span>);
+const auto&amp; buf = eri.<span class="libaoint-api">compute</span>(obs[<span class="sample-input">s1</span>], obs[<span class="sample-input">s2</span>], obs[<span class="sample-input">s3</span>], obs[<span class="sample-input">s4</span>]);
+// buf[0..11] : d/dA_x, d/dA_y, ..., d/dD_z の (s1 s2|s3 s4) シェルセット
+
+libaoint::<span class="libaoint-api">Engine</span> nuc(libaoint::<span class="libaoint-api">Operator::nuclear</span>, obs.<span class="libaoint-api">max_nprim</span>(), obs.<span class="libaoint-api">max_l</span>());
+nuc.<span class="libaoint-api">set_params</span>(libaoint::<span class="libaoint-api">make_point_charges</span>(<span class="sample-input">atoms</span>));  // 核引力には点電荷（原子核）を渡す
+const auto&amp; vbuf = nuc.<span class="libaoint-api">compute</span>(obs[<span class="sample-input">s1</span>], obs[<span class="sample-input">s2</span>]);  // vbuf[0] : (s1|V|s2)
+libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="integrals" aria-labelledby="integrals-title">
+      <p class="eyebrow">OPERATORS</p>
+      <h2 class="section-title" id="integrals-title">計算できる積分</h2>
+      <p class="section-intro">以下では a、b、c、d を実数のガウス型基底関数とし、原子単位系で表します。</p>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table>
+              <caption id="one-electron">一電子積分</caption>
+              <thead>
+                <tr><th scope="col">種類</th><th scope="col">ブラケット表記</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row"><a href="overlap.html">重なり</a> <span class="pill">ガイドあり</span></th><td class="math">⟨a | b⟩</td></tr>
+                <tr><th scope="row">3 中心重なり</th><td class="math">⟨ab | c⟩ = ∫ a(r) b(r) c(r) d³r</td></tr>
+                <tr><th scope="row">運動エネルギー</th><td class="math">⟨a | −½∇² | b⟩</td></tr>
+                <tr><th scope="row">核引力（点電荷・有限ガウス核）</th><td class="math">⟨a | V | b⟩</td></tr>
+                <tr><th scope="row">グリッド点 G での静電ポテンシャル</th><td class="math">⟨a | K(|r − R<sub>G</sub>|) | b⟩</td></tr>
+                <tr><th scope="row">直交座標の電気多極子</th><td class="math">⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩　(i + j + k ≤ 3)</td></tr>
+                <tr><th scope="row">球面電気多極子</th><td class="math">⟨a | R<sub>ℓm</sub>(r) | b⟩　(0 ≤ ℓ ≤ 4)</td></tr>
+                <tr><th scope="row">相対論的な核ポテンシャル項（opVop）</th><td class="math">⟨a | (σ·p) V (σ·p) | b⟩</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>点電荷の核引力は <span class="math">V(r) = −Σ<sub>A</sub> Z<sub>A</sub> K(|r − R<sub>A</sub>|)</span> です。
+              核引力とグリッド点の積分には、クーロン核 <span class="math">K(s) = 1/s</span> のほか、
+              長距離核 <span class="math">erf(ωs)/s</span>、短距離核 <span class="math">erfc(ωs)/s</span>、両者の線形結合を使えます。</p>
+            <p>多極子の座標は指定した原点を基準とし、<span class="math">R<sub>ℓm</sub></span> は実正則固体調和関数です。
+              opVop の <span class="math">σ</span> はパウリ行列、<span class="math">p</span> は運動量演算子を表します。</p>
+          </div>
+        </div>
+
+        <div>
+          <div class="table-wrap">
+            <table>
+              <caption id="two-electron">二電子積分</caption>
+              <thead>
+                <tr><th scope="col">種類</th><th scope="col">ブラケット表記（化学者表記）</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">電子反発（クーロン）</th><td class="math">(ab | 1/r₁₂ | cd) = (ab | cd)</td></tr>
+                <tr><th scope="row">距離分離クーロン（長距離・短距離・混合）</th><td class="math">(ab | K(r₁₂) | cd)</td></tr>
+                <tr><th scope="row">ガウス型ジェミナル</th><td class="math">(ab | g(r₁₂) | cd)</td></tr>
+                <tr><th scope="row">ガウス型ジェミナルとクーロン核の積</th><td class="math">(ab | g(r₁₂)/r₁₂ | cd)</td></tr>
+                <tr><th scope="row">ガウス型ジェミナルの勾配の二乗</th><td class="math">(ab | ‖∇₁g(r₁₂)‖² | cd)</td></tr>
+                <tr><th scope="row">スレーター型ジェミナル</th><td class="math">(ab | exp(−ζr₁₂) | cd)</td></tr>
+                <tr><th scope="row">湯川ポテンシャル</th><td class="math">(ab | exp(−ζr₁₂)/r₁₂ | cd)</td></tr>
+                <tr><th scope="row">接触（デルタ関数）</th><td class="math">(ab | δ<sup>(3)</sup>(r₁ − r₂) | cd)</td></tr>
+                <tr><th scope="row">電子間距離</th><td class="math">(ab | r₁₂ | cd)</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>積 ab は電子 1、積 cd は電子 2 の座標で評価します。<span class="math">r₁₂ = |r₁ − r₂|</span> は電子間距離、
+              <span class="math">g(s) = Σ<sub>i</sub> c<sub>i</sub> exp(−α<sub>i</sub>s²)</span> は縮約ガウス型ジェミナルです。</p>
+            <p>表の 4 中心積分 <span class="math">(ab | W | cd)</span> に加え、補助基底関数 P、Q を使った
+              3 中心積分 <span class="math">(P | W | cd)</span>、<span class="math">(ab | W | Q)</span> と
+              2 中心積分 <span class="math">(P | W | Q)</span> も計算できます。W は表の各二電子演算子を表します。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" aria-labelledby="guides-title">
+      <p class="eyebrow">GUIDES</p>
+      <h2 class="section-title" id="guides-title">ドキュメント</h2>
+      <ul class="card-grid guide-cards">
+        <li>
+          <a class="link-card" href="overlap.html">
+            <span class="link-card-label">01 · はじめに</span>
+            <span class="link-card-title">重なり積分の計算</span>
+            <span class="link-card-desc">ビルド、API の選び方、5 つの計算例、アルゴリズムまで。初めての方はここから読んでください。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="overlap/basis-data.html">
+            <span class="link-card-label">02 · 入力データ</span>
+            <span class="link-card-title">基底関数データの作成と渡し方</span>
+            <span class="link-card-desc">.g94 ファイルの入手（tools/fetch_basis.py・Basis Set Exchange）と書式、C++ の配列で渡す方法。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="overlap/scf-integration.html">
+            <span class="link-card-label">03 · 組み込み</span>
+            <span class="link-card-title">SCF プログラムから一括計算する</span>
+            <span class="link-card-desc">メモリ上の座標・基底データから BasisContext を直接作り、重なり行列を計算。C・Fortran 用のフラット配列の渡し方も。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+      </ul>
+    </section>
   </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
 </body>
 </html>

@@ -4,12 +4,52 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>原子核座標と基底データの準備 | libaoint</title>
-  <link rel="stylesheet" href="style.css">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
 </head>
 <body>
-  <main>
-    <nav><a href="../overlap.html">重なり積分の目次に戻る</a></nav>
-    <h1>原子核座標と基底データの準備</h1>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html" aria-current="true">重なり積分ガイド</a></li>
+          <li><a href="basis-data.html">基底関数データ</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+                <li><a href="../index.html">トップ</a></li>
+                <li><a href="../overlap.html">重なり積分</a></li>
+              <li aria-current="page">座標と基底データ</li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">INPUT DATA</p>
+        <h1>原子核座標と基底データの準備</h1>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
     <div class="code-key" role="group" aria-label="コードの凡例">
       <span class="libaoint-api">libaoint の API</span>
       <span class="sample-input">入力データ・設定値</span>
@@ -46,6 +86,7 @@ H  0.0  0.0   0.3704240476321</code></pre>
     <p>リポジトリの <code class="sample-input">docs/h2-basis/</code> にある 3 種類のファイルには水素の基底データが入っています。<a href="6-31g-file.html">ファイル入力の例</a>のプログラム
       <code>h2_basis_file</code> は、第 1 引数で基底名を受け取ります。たとえば、同じ H₂ を cc-pVDZ で計算するコマンドは次のとおりです。</p>
     <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./h2_basis_file <span class="sample-input">cc-pvdz</span></code></pre>
+    <div class="table-wrap">
     <table>
       <thead>
         <tr><th scope="col">基底名の引数</th><th scope="col">ファイル名</th><th scope="col">水素 1 原子あたりの基底関数</th><th scope="col">H₂ の行列 S</th></tr>
@@ -56,12 +97,26 @@ H  0.0  0.0   0.3704240476321</code></pre>
         <tr><th scope="row"><code class="sample-input">cc-pvdz</code></th><td><a href="../h2-basis/cc-pvdz.g94">cc-pvdz.g94</a></td><td>s 型 2 個と p 型 3 成分</td><td>10 × 10</td></tr>
       </tbody>
     </table>
+    </div>
     <p>添付ファイルの収録元素は水素です。他の元素を含む分子のデータは、付属の <code>tools/fetch_basis.py</code>
       （<code>basis_set_exchange</code> 利用）で生成するか、Basis Set Exchange の Web サイトから Gaussian94 形式で取得できます。
       たとえば水分子の cc-pVDZ なら <code>python3 tools/fetch_basis.py --elements H,O cc-pvdz</code> で
       <code class="sample-input">basis/cc-pvdz.g94</code> を作成し、<code>LIBAOINT_DATA_PATH=basis</code> を指定します。
       詳しくは <a href="basis-data.html">基底関数データの作成と libaoint への渡し方</a> を参照してください。
       <a href="https://www.basissetexchange.org/">Basis Set Exchange から基底データを取得する</a></p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="basis-data.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">基底関数データの作成と渡し方</span></a>
+        <a class="page-nav-next" href="../overlap.html"><span class="page-nav-label">目次へ →</span><span class="page-nav-title">重なり積分の計算（目次）</span></a>
+      </nav>
+    </div>
   </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
 </body>
 </html>

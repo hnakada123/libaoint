@@ -4,16 +4,57 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>基底関数データの作成と libaoint への渡し方 | libaoint</title>
-  <link rel="stylesheet" href="style.css">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
 </head>
 <body>
-  <main>
-    <nav><a href="../overlap.html">重なり積分の目次に戻る</a></nav>
-    <h1>基底関数データの作成と libaoint への渡し方</h1>
-    <p>libaoint は積分計算と Gaussian94 形式（<code>.g94</code>）ファイルの読み込み機能を提供しますが、
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">重なり積分ガイド</a></li>
+          <li><a href="basis-data.html" aria-current="page">基底関数データ</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+                <li><a href="../index.html">トップ</a></li>
+                <li><a href="../overlap.html">重なり積分</a></li>
+              <li aria-current="page">基底関数データ</li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">INPUT DATA</p>
+        <h1>基底関数データの作成と libaoint への渡し方</h1>
+        <p class="lead">libaoint は積分計算と Gaussian94 形式（<code>.g94</code>）ファイルの読み込み機能を提供しますが、
       <strong>STO-3G や cc-pVDZ などの基底関数データ本体は内蔵していません</strong>。
       通常の分子計算では、Gaussian94 形式の基底ファイルを用意して読み込む <strong>方法 1</strong> がもっとも手軽です。
       上位の量子化学プログラムから組み込む場合や、小規模な検証・カスタム基底を使う場合は <strong>方法 2</strong> を選びます。</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+    <div class="table-wrap">
     <table>
       <thead>
         <tr><th scope="col">渡し方</th><th scope="col">用意するもの</th><th scope="col">主な用途</th></tr>
@@ -31,6 +72,7 @@
         </tr>
       </tbody>
     </table>
+    </div>
 
     <h2 id="basis-file">方法 1：Gaussian94 形式（.g94）のファイルを用意して渡す</h2>
     <p>一般的な分子計算では、Gaussian94 形式の基底ファイル（拡張子 <code>.g94</code>）を用意して
@@ -91,10 +133,13 @@ D   1   1.00
         殻ラベルは Gaussian の規約（<code>S, P, D, F, G, H, I, J, K, …</code>）に従い、<code>SP</code> 殻は読み込み時に自動で s 殻と p 殻に分割されます。
         なお、手元の環境に libint2 がインストール済みであれば、その <code>share/libint/&lt;version&gt;/basis/</code> 下の <code>.g94</code> ファイルをそのまま流用できます。</dd>
     </dl>
-    <p><strong>注意（ECP を含む基底）</strong>：libaoint は全電子積分ライブラリであり、
+    <div class="note">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#a14a15" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 10v4M12 17h.01"/></svg>
+      <p><strong>注意（ECP を含む基底）</strong>：libaoint は全電子積分ライブラリであり、
       Gaussian94 ファイル末尾の ECP（有効内殻ポテンシャル）ブロックは読み込めません。
       <code>def2-SVP</code> など重元素に ECP を伴う基底を使う場合、<code>tools/fetch_basis.py</code> では全電子元素（H〜Kr など）だけを自動出力します。
       Web サイト等から直接出力する場合は、計算対象の全電子元素だけを選んで作成してください。</p>
+    </div>
 
     <h3>2. ファイル名と配置ディレクトリ</h3>
     <ul>
@@ -189,6 +234,19 @@ const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="
       <li><a href="input.html">原子核座標（XYZ）の単位と、リポジトリ付属の H₂ サンプル基底の切り替え方</a></li>
       <li><a href="scf-integration.html">SCF プログラムのメモリ上の座標・基底データから重なり行列を一括計算する（H₂O / STO-3G）</a></li>
     </ul>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="../overlap.html"><span class="page-nav-label">← 目次</span><span class="page-nav-title">重なり積分の計算（目次）</span></a>
+        <a class="page-nav-next" href="input.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">原子核座標と基底データの準備</span></a>
+      </nav>
+    </div>
   </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
 </body>
 </html>

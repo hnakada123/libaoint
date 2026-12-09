@@ -4,179 +4,282 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>重なり積分の計算 | libaoint</title>
-  <link rel="stylesheet" href="overlap/style.css">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
 </head>
 <body>
-  <main>
-    <nav><a href="index.html#one-electron">一電子積分の一覧に戻る</a></nav>
-    <h1>重なり積分の計算</h1>
-    <p>実数の基底関数 a と b の重なり積分は ⟨a | b⟩ = ∫ a(r) b(r) d³r です。
-      分子の基底関数 χ<sub>μ</sub> のすべての組について並べた
-      <var>S</var><sub>μν</sub> = ⟨χ<sub>μ</sub> | χ<sub>ν</sub>⟩ を重なり行列といい、
-      Hartree–Fock 法や密度汎関数法の一般化固有値問題 <var>FC = SCε</var> で使います。</p>
-    <p>このページでは、libaoint で重なり積分を計算する手順の全体像と、目的別の計算例を紹介します。
-      初めての方は 1 から順に読んでください。</p>
-
-    <h2 id="build">1. ライブラリをビルドする</h2>
-    <p>C++20 に対応したコンパイラと CMake が必要です。外部ライブラリは使いません。
-      Linux では、libaoint のリポジトリ直下で次のコマンドを実行すると、静的ライブラリ <code>build/libaoint.a</code> ができます。</p>
-    <pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
-cmake --build build --target libaoint --parallel</code></pre>
-    <p>ビルドには数分以上かかります。16 コアの環境では約 4 分でした。CPU 時間は合計約 30 分なので、コア数が少ないとさらに長くなります。</p>
-    <p>各計算例のプログラムも、リポジトリ直下で次の形のコマンドでコンパイルします。
-      詳しくは<a href="overlap/basic.html#build">計算例 1 のビルドと実行</a>を参照してください。</p>
-    <pre><code>c++ -std=c++20 -Iinclude <var>プログラム名</var>.cpp build/libaoint.a -pthread -o <var>プログラム名</var></code></pre>
-
-    <h2 id="api">2. 使う API を選ぶ</h2>
-    <p>libaoint には、重なり積分を計算する方法が 2 つあります。分子の重なり行列を作るときは、通常 (A) を使います。</p>
-    <table>
-      <thead>
-        <tr><th scope="col">目的</th><th scope="col">使う API</th><th scope="col">得られる値</th></tr>
-      </thead>
-      <tbody>
-        <tr>
-          <th scope="row">(A) 分子の重なり行列 <var>S</var> を作る（推奨）</th>
-          <td><code class="libaoint-api">BasisContext</code>、<code class="libaoint-api">Evaluator</code>、<code class="libaoint-api">compute_matrix</code></td>
-          <td>nbf × nbf の行列全体（nbf は基底関数の総数）</td>
-        </tr>
-        <tr>
-          <th scope="row">(B) 2 つのシェルの間の積分だけを調べる</th>
-          <td><code class="libaoint-api">Engine</code>、<code class="libaoint-api">compute</code></td>
-          <td>シェル a と b の成分の組ごとの積分</td>
-        </tr>
-      </tbody>
-    </table>
-    <p>(A) の中心部分は次のとおりです。<code class="sample-input">basis</code> には、
-      基底ファイルや配列から作った <code class="libaoint-api">BasisSet</code> を渡します。作り方は<a href="#examples">計算例</a>を参照してください。</p>
-    <div class="code-key" role="group" aria-label="コードの凡例">
-      <span class="libaoint-api">libaoint の API</span>
-      <span class="sample-input">入力データ</span>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html" aria-current="page">重なり積分ガイド</a></li>
+          <li><a href="overlap/basis-data.html">基底関数データ</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
     </div>
-    <pre><code>const <span class="libaoint-api">BasisContext</span> context(<span class="sample-input">basis</span>);                     // 基底関数の情報をまとめる（1 回だけ作る）
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li><a href="index.html#one-electron">一電子積分</a></li>
+            <li aria-current="page">重なり</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">GUIDE · 一電子積分</p>
+        <h1>重なり積分の計算</h1>
+        <p class="lead">このページでは、libaoint で重なり積分を計算する手順の全体像と、目的別の計算例を紹介します。
+          初めての方は 1 から順に読んでください。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨a | b⟩ = ∫ a(r) b(r) d³r</span>
+        <span class="math"><var>S</var><sub>μν</sub> = ⟨χ<sub>μ</sub> | χ<sub>ν</sub>⟩</span>
+        <p>実数の基底関数 a と b の重なり積分を、分子の基底関数 χ<sub>μ</sub> のすべての組について並べた
+          <var>S</var> を重なり行列といい、Hartree–Fock 法や密度汎関数法の一般化固有値問題 <var>FC = SCε</var> で使います。</p>
+      </aside>
+    </div>
+  </div>
+
+  <div class="wrap doc-layout">
+    <nav class="toc" aria-label="このページの目次">
+      <p class="toc-title">このページ</p>
+      <ol>
+        <li><a href="#build">1. ライブラリをビルドする</a></li>
+        <li><a href="#api">2. 使う API を選ぶ</a></li>
+        <li><a href="#examples">3. 計算例</a></li>
+        <li><a href="#conventions">4. 共通の約束事</a></li>
+        <li><a href="#basis-data">5. 入力データと基底関数</a></li>
+        <li><a href="#algorithm">6. 計算アルゴリズム</a></li>
+        <li><a href="#next">7. 次のステップ</a></li>
+      </ol>
+    </nav>
+
+    <main class="prose doc-main">
+      <h2 id="build"><span class="sec-num">01</span>ライブラリをビルドする</h2>
+      <p>C++20 に対応したコンパイラと CMake が必要です。外部ライブラリは使いません。
+        Linux では、libaoint のリポジトリ直下で次のコマンドを実行すると、静的ライブラリ <code>build/libaoint.a</code> ができます。</p>
+      <pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+cmake --build build --target libaoint --parallel</code></pre>
+      <div class="note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#a14a15" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <p>ビルドには数分以上かかります。16 コアの環境では約 4 分でした。CPU 時間は合計約 30 分なので、コア数が少ないとさらに長くなります。</p>
+      </div>
+      <p>各計算例のプログラムも、リポジトリ直下で次の形のコマンドでコンパイルします。
+        詳しくは<a href="overlap/basic.html#build">計算例 1 のビルドと実行</a>を参照してください。</p>
+      <pre><code>c++ -std=c++20 -Iinclude <var>プログラム名</var>.cpp build/libaoint.a -pthread -o <var>プログラム名</var></code></pre>
+
+      <h2 id="api"><span class="sec-num">02</span>使う API を選ぶ</h2>
+      <p>libaoint には、重なり積分を計算する方法が 2 つあります。分子の重なり行列を作るときは、通常 (A) を使います。</p>
+      <div class="choice-grid">
+        <section class="choice is-recommended" aria-labelledby="choice-a">
+          <div class="choice-head"><span>(A)</span><span class="pill pill-solid">推奨</span></div>
+          <h3 id="choice-a">分子の重なり行列 <var>S</var> を作る</h3>
+          <p class="choice-api"><code class="libaoint-api">BasisContext</code>・<code class="libaoint-api">Evaluator</code>・<code class="libaoint-api">compute_matrix</code></p>
+          <p>nbf × nbf の行列全体（nbf は基底関数の総数）が得られます。</p>
+        </section>
+        <section class="choice" aria-labelledby="choice-b">
+          <div class="choice-head"><span>(B)</span></div>
+          <h3 id="choice-b">2 つのシェルの間の積分だけを調べる</h3>
+          <p class="choice-api"><code class="libaoint-api">Engine</code>・<code class="libaoint-api">compute</code></p>
+          <p>シェル a と b の成分の組ごとの積分が得られます。</p>
+        </section>
+      </div>
+      <p>(A) の中心部分は次のとおりです。<code class="sample-input">basis</code> には、
+        基底ファイルや配列から作った <code class="libaoint-api">BasisSet</code> を渡します。作り方は<a href="#examples">計算例</a>を参照してください。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">入力データ</span>
+      </div>
+      <pre><code>const <span class="libaoint-api">BasisContext</span> context(<span class="sample-input">basis</span>);                     // 基底関数の情報をまとめる（1 回だけ作る）
 const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();                 // 基底関数の総数
 std::vector&lt;double&gt; S(nbf * nbf);                      // 結果を書き込む配列
 const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);   // 重なり積分を選ぶ
 <span class="libaoint-api">Workspace</span> workspace;                                   // 計算用の作業領域
 overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);           // μ 行 ν 列の値は S[mu * nbf + nu]</code></pre>
 
-    <h2 id="examples">3. 計算例</h2>
-    <p>どの例も省略のない完全なプログラムで、出力例も載せています。例 3 だけは、付属の XYZ ファイルと基底ファイルも使います。
-      初めての方は、例 1 で計算の流れと引数の意味を確かめてから、目的に近い例に進んでください。</p>
-    <table>
-      <thead>
-        <tr><th scope="col">計算例</th><th scope="col">こんなときに</th><th scope="col">入力の与え方と主な API</th></tr>
-      </thead>
-      <tbody>
-        <tr>
-          <th scope="row">1. <a href="overlap/basic.html">2 つの s 型ガウス関数の重なり積分</a></th>
-          <td>まず動かして、引数の意味を知りたい</td>
-          <td>シェル 2 個をコードで定義し、(B) で計算</td>
-        </tr>
-        <tr>
-          <th scope="row">2. <a href="overlap/sto-3g.html">H₂ を STO-3G 基底で計算する例</a></th>
-          <td>分子の重なり行列を作りたい</td>
-          <td>座標と基底の数値をコードに書き、<code class="libaoint-api">BasisSet</code> を作って (A) で計算</td>
-        </tr>
-        <tr>
-          <th scope="row">3. <a href="overlap/6-31g-file.html">H₂ を 6-31G 基底ファイルで計算する例</a></th>
-          <td>座標と基底をファイルから読みたい</td>
-          <td>XYZ ファイルを <code class="libaoint-api">read_dotxyz</code> で、基底ファイル（<code>.g94</code>）を <code class="libaoint-api">BasisSet</code> で読み、(A) で計算</td>
-        </tr>
-        <tr>
-          <th scope="row">4. <a href="overlap/6-31g-inline.html">H₂ の 6-31G 基底を配列で指定する例</a></th>
-          <td>ファイルを使わずに例 3 と同じ計算をしたい</td>
-          <td>例 3 と同じ基底の数値をコードに書き、(A) で計算</td>
-        </tr>
-        <tr>
-          <th scope="row">5. <a href="overlap/scf-integration.html">SCF プログラムから重なり行列を一括計算する</a></th>
-          <td>自作の SCF プログラムに組み込みたい（H₂O / STO-3G）</td>
-          <td>メモリ上の座標・基底データから <code class="libaoint-api">BasisContext</code> を直接作り、(A) で計算。C・Fortran 用のフラット配列の渡し方も説明</td>
-        </tr>
-      </tbody>
-    </table>
+      <h2 id="examples"><span class="sec-num">03</span>計算例</h2>
+      <p>どの例も省略のない完全なプログラムで、出力例も載せています。例 3 だけは、付属の XYZ ファイルと基底ファイルも使います。
+        初めての方は、例 1 で計算の流れと引数の意味を確かめてから、目的に近い例に進んでください。</p>
+      <ol class="example-list">
+        <li>
+          <a class="example-card is-first" href="overlap/basic.html">
+            <span class="example-num" aria-hidden="true">1</span>
+            <span class="example-body">
+              <span class="example-title">2 つの s 型ガウス関数の重なり積分</span>
+              <span class="example-when">まず動かして、引数の意味を知りたい</span>
+              <span class="example-how">シェル 2 個をコードで定義し、(B) で計算</span>
+            </span>
+            <span class="pill">最初に</span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap/sto-3g.html">
+            <span class="example-num" aria-hidden="true">2</span>
+            <span class="example-body">
+              <span class="example-title">H₂ を STO-3G 基底で計算する例</span>
+              <span class="example-when">分子の重なり行列を作りたい</span>
+              <span class="example-how">座標と基底の数値をコードに書き、<code class="libaoint-api">BasisSet</code> を作って (A) で計算</span>
+            </span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap/6-31g-file.html">
+            <span class="example-num" aria-hidden="true">3</span>
+            <span class="example-body">
+              <span class="example-title">H₂ を 6-31G 基底ファイルで計算する例</span>
+              <span class="example-when">座標と基底をファイルから読みたい</span>
+              <span class="example-how">XYZ ファイルを <code class="libaoint-api">read_dotxyz</code> で、基底ファイル（<code>.g94</code>）を <code class="libaoint-api">BasisSet</code> で読み、(A) で計算</span>
+            </span>
+            <span class="pill pill-input">付属ファイル</span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap/6-31g-inline.html">
+            <span class="example-num" aria-hidden="true">4</span>
+            <span class="example-body">
+              <span class="example-title">H₂ の 6-31G 基底を配列で指定する例</span>
+              <span class="example-when">ファイルを使わずに例 3 と同じ計算をしたい</span>
+              <span class="example-how">例 3 と同じ基底の数値をコードに書き、(A) で計算</span>
+            </span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap/scf-integration.html">
+            <span class="example-num" aria-hidden="true">5</span>
+            <span class="example-body">
+              <span class="example-title">SCF プログラムから重なり行列を一括計算する</span>
+              <span class="example-when">自作の SCF プログラムに組み込みたい（H₂O / STO-3G）</span>
+              <span class="example-how">メモリ上の座標・基底データから <code class="libaoint-api">BasisContext</code> を直接作り、(A) で計算。C・Fortran 用のフラット配列の渡し方も説明</span>
+            </span>
+          </a>
+        </li>
+      </ol>
 
-    <h2 id="conventions">4. すべての例に共通する約束事</h2>
-    <h3>用語</h3>
-    <dl>
-      <dt>原始ガウス関数</dt>
-      <dd>中心 R、指数 α の関数 (x − R<sub>x</sub>)<sup>i</sup> (y − R<sub>y</sub>)<sup>j</sup> (z − R<sub>z</sub>)<sup>k</sup> exp(−α|r − R|²) です。
-        ℓ = i + j + k を角運動量といい、ℓ = 0、1、2 の関数をそれぞれ s 型、p 型、d 型と呼びます。</dd>
-      <dt>縮約と縮約係数</dt>
-      <dd>中心と ℓ が同じ複数の原始ガウス関数を、決まった重みで足し合わせて 1 つの基底関数にすることを縮約といいます。
-        この重みが縮約係数です。</dd>
-      <dt>シェル（<code class="libaoint-api">Shell</code>）</dt>
-      <dd>中心・指数・縮約係数・ℓ が共通する基底関数のまとまりです。たとえば p 型のシェルは
-        p<sub>x</sub>、p<sub>y</sub>、p<sub>z</sub> の 3 個の基底関数を含みます。libaoint はシェルの組を単位に積分を計算します。</dd>
-      <dt>直交座標型と実球面調和関数型（<code class="libaoint-api">pure</code> フラグ）</dt>
-      <dd>シェルに含まれる基底関数の選び方です。直交座標型（<code>pure = false</code>）は (ℓ + 1)(ℓ + 2)/2 個、
-        実球面調和関数型（<code>pure = true</code>）は 2ℓ + 1 個の基底関数になります。d 型なら、それぞれ 6 個と 5 個です。</dd>
-    </dl>
-    <h3>単位</h3>
-    <ul>
-      <li>座標（シェルの中心と原子核の位置）は <strong>bohr</strong>、指数 α は <strong>bohr<sup>−2</sup></strong> で渡します（原子単位系）。</li>
-      <li>Å の座標は <code class="libaoint-api">libaoint::angstrom_to_bohr</code> を掛けてから渡します。
-        XYZ ファイルを <code class="libaoint-api">read_dotxyz</code> で読む場合は、Å から bohr に自動で変換されます。</li>
-      <li>縮約係数は、基底関数データの値をそのまま渡せます。<code class="libaoint-api">Shell</code> が既定で規格化します。</li>
-    </ul>
-    <h3>結果の並び</h3>
-    <ul>
-      <li><code class="libaoint-api">compute_matrix</code> は、長さ nbf × nbf の配列に行優先で書き込みます。
-        μ 行 ν 列の値は <code>S[mu * nbf + nu]</code> です。<var>S</var> は対称行列なので、列優先の行列ライブラリに渡しても同じ行列になります。</li>
-      <li>基底関数はシェルの順に並びます。<code class="libaoint-api">BasisSet</code> で作った場合は、原子の順に、各原子のシェルが並びます。
-        各シェルの先頭の基底関数の添字は <code>context.<span class="libaoint-api">shell_bf_offset</span>(sh)</code> で取得できます。</li>
-      <li>シェル内の成分の順は、直交座標型が CCA 順（d 型なら xx、xy、xz、yy、yz、zz）、
-        実球面調和関数型が既定で m = −ℓ, …, +ℓ です。</li>
-      <li><code>engine.<span class="libaoint-api">compute</span>(a, b)[0]</code> は、a の成分数 × b の成分数の行優先の配列です。
-        a の i 番目と b の j 番目の成分の積分は <code>[0][i * b.<span class="libaoint-api">size</span>() + j]</code> です。</li>
-    </ul>
+      <h2 id="conventions"><span class="sec-num">04</span>すべての例に共通する約束事</h2>
+      <h3>用語</h3>
+      <dl class="terms">
+        <div>
+          <dt>原始ガウス関数</dt>
+          <dd>中心 R、指数 α の関数 <span class="math">(x − R<sub>x</sub>)<sup>i</sup> (y − R<sub>y</sub>)<sup>j</sup> (z − R<sub>z</sub>)<sup>k</sup> exp(−α|r − R|²)</span> です。
+            ℓ = i + j + k を角運動量といい、ℓ = 0、1、2 の関数をそれぞれ s 型、p 型、d 型と呼びます。</dd>
+        </div>
+        <div>
+          <dt>縮約と縮約係数</dt>
+          <dd>中心と ℓ が同じ複数の原始ガウス関数を、決まった重みで足し合わせて 1 つの基底関数にすることを縮約といいます。
+            この重みが縮約係数です。</dd>
+        </div>
+        <div>
+          <dt>シェル（<code class="libaoint-api">Shell</code>）</dt>
+          <dd>中心・指数・縮約係数・ℓ が共通する基底関数のまとまりです。たとえば p 型のシェルは
+            p<sub>x</sub>、p<sub>y</sub>、p<sub>z</sub> の 3 個の基底関数を含みます。libaoint はシェルの組を単位に積分を計算します。</dd>
+        </div>
+        <div>
+          <dt>直交座標型と実球面調和関数型（<code class="libaoint-api">pure</code> フラグ）</dt>
+          <dd>シェルに含まれる基底関数の選び方です。直交座標型（<code>pure = false</code>）は (ℓ + 1)(ℓ + 2)/2 個、
+            実球面調和関数型（<code>pure = true</code>）は 2ℓ + 1 個の基底関数になります。d 型なら、それぞれ 6 個と 5 個です。</dd>
+        </div>
+      </dl>
+      <h3>単位</h3>
+      <ul>
+        <li>座標（シェルの中心と原子核の位置）は <strong>bohr</strong>、指数 α は <strong>bohr<sup>−2</sup></strong> で渡します（原子単位系）。</li>
+        <li>Å の座標は <code class="libaoint-api">libaoint::angstrom_to_bohr</code> を掛けてから渡します。
+          XYZ ファイルを <code class="libaoint-api">read_dotxyz</code> で読む場合は、Å から bohr に自動で変換されます。</li>
+        <li>縮約係数は、基底関数データの値をそのまま渡せます。<code class="libaoint-api">Shell</code> が既定で規格化します。</li>
+      </ul>
+      <h3>結果の並び</h3>
+      <ul>
+        <li><code class="libaoint-api">compute_matrix</code> は、長さ nbf × nbf の配列に行優先で書き込みます。
+          μ 行 ν 列の値は <code>S[mu * nbf + nu]</code> です。<var>S</var> は対称行列なので、列優先の行列ライブラリに渡しても同じ行列になります。</li>
+        <li>基底関数はシェルの順に並びます。<code class="libaoint-api">BasisSet</code> で作った場合は、原子の順に、各原子のシェルが並びます。
+          各シェルの先頭の基底関数の添字は <code>context.<span class="libaoint-api">shell_bf_offset</span>(sh)</code> で取得できます。</li>
+        <li>シェル内の成分の順は、直交座標型が CCA 順（d 型なら xx、xy、xz、yy、yz、zz）、
+          実球面調和関数型が既定で m = −ℓ, …, +ℓ です。</li>
+        <li><code>engine.<span class="libaoint-api">compute</span>(a, b)[0]</code> は、a の成分数 × b の成分数の行優先の配列です。
+          a の i 番目と b の j 番目の成分の積分は <code>[0][i * b.<span class="libaoint-api">size</span>() + j]</code> です。</li>
+      </ul>
 
-    <h2 id="basis-data">5. 入力データと基底関数の準備</h2>
-    <p>libaoint は基底関数データ本体を内蔵していません。リポジトリには水素用のサンプル基底だけが付属しています。
-      ほかの元素や基底を使うときは、次のページを参照してください。</p>
-    <ul>
-      <li><a href="overlap/basis-data.html">基底関数データの作成と libaoint への渡し方</a>：
-        <code>.g94</code> ファイルの入手方法（<code>tools/fetch_basis.py</code>・Basis Set Exchange）と書式、
-        ファイルの置き場所、C++ の配列で渡す方法</li>
-      <li><a href="overlap/input.html">原子核座標と基底データの準備</a>：
-        座標を C++ の配列で用意する方法、XYZ ファイルの形式、付属する H₂ 用サンプル基底（STO-3G・6-31G・cc-pVDZ）の切り替え方</li>
-    </ul>
+      <h2 id="basis-data"><span class="sec-num">05</span>入力データと基底関数の準備</h2>
+      <p>libaoint は基底関数データ本体を内蔵していません。リポジトリには水素用のサンプル基底だけが付属しています。
+        ほかの元素や基底を使うときは、次のページを参照してください。</p>
+      <ul class="card-grid">
+        <li>
+          <a class="link-card" href="overlap/basis-data.html">
+            <span class="link-card-title">基底関数データの作成と libaoint への渡し方 →</span>
+            <span class="link-card-desc"><code>.g94</code> ファイルの入手方法（<code>tools/fetch_basis.py</code>・Basis Set Exchange）と書式、ファイルの置き場所、C++ の配列で渡す方法</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="overlap/input.html">
+            <span class="link-card-title">原子核座標と基底データの準備 →</span>
+            <span class="link-card-desc">座標を C++ の配列で用意する方法、XYZ ファイルの形式、付属する H₂ 用サンプル基底（STO-3G・6-31G・cc-pVDZ）の切り替え方</span>
+          </a>
+        </li>
+      </ul>
 
-    <h2 id="algorithm">6. 計算アルゴリズム（仕組みを知りたい方へ）</h2>
-    <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。
-      <code class="libaoint-api">Operator::overlap</code> は、2 中心の重なり積分を
-      <strong>McMurchie–Davidson 法</strong>に基づく一次元の漸化式で計算します。
-      以下では、中心 A、B、指数 α、β の原始ガウス関数の対を考えます。</p>
-    <ol>
-      <li><strong>s 型の積分を求める。</strong> ガウス積定理により、2 つのガウス関数の積は、
-        中心 P = (αA + βB)/p の 1 つのガウス関数になります（p = α + β）。
-        R = |A − B| とすると、規格化前の s 型同士の重なりは
-        S<sub>ss</sub> = (π/p)<sup>3/2</sup> exp(−αβR²/p) です。</li>
-      <li><strong>p 型や d 型に拡張する。</strong> 重なり積分は x、y、z の 3 軸の積に分かれます。
-        x 軸では、A 側の x の次数を i、B 側の次数を j とした係数 s<sub>ij</sub> を、s<sub>00</sub> = 1 から次の漸化式で順に求めます。
-        <p class="formula">s<sub>i+1,j</sub> = (P<sub>x</sub> − A<sub>x</sub>) s<sub>ij</sub> + (1/2p)(i s<sub>i−1,j</sub> + j s<sub>i,j−1</sub>)<br>
-          s<sub>i,j+1</sub> = (P<sub>x</sub> − B<sub>x</sub>) s<sub>ij</sub> + (1/2p)(i s<sub>i−1,j</sub> + j s<sub>i,j−1</sub>)</p>
-        y 軸と z 軸も同様です。3 軸の係数の積を S<sub>ss</sub> に掛けると、各成分の積分になります。
-        たとえば A 側が p<sub>x</sub> 型、B 側が s 型なら s<sub>10</sub> = P<sub>x</sub> − A<sub>x</sub> なので、
-        規格化前の積分は (P<sub>x</sub> − A<sub>x</sub>) S<sub>ss</sub> です。</li>
-      <li><strong>縮約基底の積分を作る。</strong> 各原始関数対の積分に、規格化因子を含む両側の縮約係数を掛けて足し合わせます。
-        実球面調和関数型のシェルでは、直交座標型の成分の積分を線形結合して変換します。これが重なり行列の要素になります。</li>
-    </ol>
-    <p>計算例 1 では、規格化した s 型原始関数を 1 個ずつ使います。α = β = 1 bohr<sup>−2</sup> では、
-      両側の規格化因子と (π/p)<sup>3/2</sup> の積がちょうど 1 になります。
-      そのため R = 1 bohr のとき、⟨a | b⟩ = exp(−αβR²/p) = exp(−½) ≈ 0.6065306597 です。</p>
-    <p>実装は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a> の
-      <code>compute_overlap_1d_dim_t</code>（上の漸化式）にあります。
-      P − A、P − B、1/2p、exp(−αβR²/p) の準備は
-      <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_internal.hpp"><code>src/engine/md_1e_internal.hpp</code></a> の
-      <code>for_each_primitive_pair</code> にあります。</p>
+      <h2 id="algorithm"><span class="sec-num">06</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
+      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。
+        <code class="libaoint-api">Operator::overlap</code> は、2 中心の重なり積分を
+        <strong>McMurchie–Davidson 法</strong>に基づく一次元の漸化式で計算します。
+        以下では、中心 A、B、指数 α、β の原始ガウス関数の対を考えます。</p>
+      <ol class="steps">
+        <li><div><strong>s 型の積分を求める。</strong> ガウス積定理により、2 つのガウス関数の積は、
+          中心 P = (αA + βB)/p の 1 つのガウス関数になります（p = α + β）。
+          R = |A − B| とすると、規格化前の s 型同士の重なりは
+          S<sub>ss</sub> = (π/p)<sup>3/2</sup> exp(−αβR²/p) です。</div></li>
+        <li><div><strong>p 型や d 型に拡張する。</strong> 重なり積分は x、y、z の 3 軸の積に分かれます。
+          x 軸では、A 側の x の次数を i、B 側の次数を j とした係数 s<sub>ij</sub> を、s<sub>00</sub> = 1 から次の漸化式で順に求めます。
+          <p class="formula">s<sub>i+1,j</sub> = (P<sub>x</sub> − A<sub>x</sub>) s<sub>ij</sub> + (1/2p)(i s<sub>i−1,j</sub> + j s<sub>i,j−1</sub>)<br>
+            s<sub>i,j+1</sub> = (P<sub>x</sub> − B<sub>x</sub>) s<sub>ij</sub> + (1/2p)(i s<sub>i−1,j</sub> + j s<sub>i,j−1</sub>)</p>
+          y 軸と z 軸も同様です。3 軸の係数の積を S<sub>ss</sub> に掛けると、各成分の積分になります。
+          たとえば A 側が p<sub>x</sub> 型、B 側が s 型なら s<sub>10</sub> = P<sub>x</sub> − A<sub>x</sub> なので、
+          規格化前の積分は (P<sub>x</sub> − A<sub>x</sub>) S<sub>ss</sub> です。</div></li>
+        <li><div><strong>縮約基底の積分を作る。</strong> 各原始関数対の積分に、規格化因子を含む両側の縮約係数を掛けて足し合わせます。
+          実球面調和関数型のシェルでは、直交座標型の成分の積分を線形結合して変換します。これが重なり行列の要素になります。</div></li>
+      </ol>
+      <p>計算例 1 では、規格化した s 型原始関数を 1 個ずつ使います。α = β = 1 bohr<sup>−2</sup> では、
+        両側の規格化因子と (π/p)<sup>3/2</sup> の積がちょうど 1 になります。
+        そのため R = 1 bohr のとき、⟨a | b⟩ = exp(−αβR²/p) = exp(−½) ≈ 0.6065306597 です。</p>
+      <p>実装は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a> の
+        <code>compute_overlap_1d_dim_t</code>（上の漸化式）にあります。
+        P − A、P − B、1/2p、exp(−αβR²/p) の準備は
+        <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_internal.hpp"><code>src/engine/md_1e_internal.hpp</code></a> の
+        <code>for_each_primitive_pair</code> にあります。</p>
 
-    <h2 id="next">7. 次のステップ</h2>
-    <ul>
-      <li>同じ <code class="libaoint-api">BasisContext</code> と <code class="libaoint-api">Workspace</code> で、
-        運動エネルギー・核引力・電子反発積分も計算できます（<a href="overlap/scf-integration.html#reuse">SCF 計算全体への再利用と並列化</a>）。</li>
-      <li>C・Fortran・Python からは C99 ABI で呼び出せます（<a href="overlap/scf-integration.html#from-flat">フラット配列・C / Fortran からの渡し方</a>）。</li>
-      <li>libaoint で計算できるほかの積分は、<a href="index.html">トップページ</a>の一覧にあります。</li>
-    </ul>
-  </main>
+      <h2 id="next"><span class="sec-num">07</span>次のステップ</h2>
+      <ul>
+        <li>同じ <code class="libaoint-api">BasisContext</code> と <code class="libaoint-api">Workspace</code> で、
+          運動エネルギー・核引力・電子反発積分も計算できます（<a href="overlap/scf-integration.html#reuse">SCF 計算全体への再利用と並列化</a>）。</li>
+        <li>C・Fortran・Python からは C99 ABI で呼び出せます（<a href="overlap/scf-integration.html#from-flat">フラット配列・C / Fortran からの渡し方</a>）。</li>
+        <li>libaoint で計算できるほかの積分は、<a href="index.html#integrals">トップページ</a>の一覧にあります。</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="index.html"><span class="page-nav-label">← 戻る</span><span class="page-nav-title">トップページ</span></a>
+        <a class="page-nav-next" href="overlap/basic.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">計算例 1：2 つの s 型ガウス関数</span></a>
+      </nav>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
 </body>
 </html>
