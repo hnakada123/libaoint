@@ -11,3 +11,4 @@ th, td { padding: 0.5rem; border-bottom: 1px solid #cbd5d1; text-align: left; }
 thead { background: #eaf0ed; }
 dt { margin-top: 1rem; font-weight: bold; }
 dd { margin: 0.25rem 0 0; }
+.formula { margin: 0.5rem 0 0.5rem 1.5rem; font-family: "Cambria Math", "STIX Two Text", serif; }

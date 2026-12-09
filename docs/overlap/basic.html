@@ -80,6 +80,8 @@ int main()
         <code>(<span class="sample-input">a</span>, <span class="sample-input">a</span>)</code> なら ⟨a | a⟩、<code>(<span class="sample-input">a</span>, <span class="sample-input">b</span>)</code> なら ⟨a | b⟩ を計算します。
         最初の <code>[0]</code> は重なり積分の結果バッファを選び、次の <code>[0]</code> はその先頭要素を読みます。
         この例では各シェルに基底関数が 1 個ずつなので、結果は 1 要素です。
+        p 型以上のシェルでは、結果は a の成分数 × b の成分数の行優先の配列になります
+        （<a href="../overlap.html#conventions">結果の並び</a>）。
         バッファは次の計算で再利用されるため、各値を <code>double</code> にコピーしています。</dd>
 
       <dt><code><span class="libaoint-api">initialize</span>()</code>・<code><span class="libaoint-api">finalize</span>()</code></dt>

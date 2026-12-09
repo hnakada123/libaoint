@@ -218,7 +218,7 @@ overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);</
       <code><span class="libaoint-api">libaoint_workspace_create</span></code> →
       <code><span class="libaoint-api">libaoint_evaluator_compute_matrix</span></code>）が用意されています。</p>
 
-    <h2>SCF 計算全体への再利用と並列化</h2>
+    <h2 id="reuse">SCF 計算全体への再利用と並列化</h2>
     <ul>
       <li><strong>他の積分での再利用</strong>：一度作った <code class="libaoint-api">BasisContext</code> と <code class="libaoint-api">Workspace</code> は、
         そのまま運動エネルギー（<code><span class="libaoint-api">Operator::kinetic</span></code>）、核引力（<code><span class="libaoint-api">Operator::nuclear</span></code>）、

@@ -43,9 +43,9 @@ H  0.0  0.0   0.3704240476321</code></pre>
       環境変数を省略すると <code>LIBINT_DATA_PATH</code>、両方とも未設定ならビルド時の既定ディレクトリを使います。</p>
 
     <h2>実行時に基底を切り替える</h2>
-    <p>リポジトリの <code class="sample-input">docs/h2-basis/</code> にある 3 種類のファイルには水素の基底データが入っています。ファイル入力のプログラムは、
-      第 1 引数で基底名を受け取ります。たとえば、同じ H₂ を cc-pVDZ で計算するコマンドは次のとおりです。</p>
-    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./molecular_overlap <span class="sample-input">cc-pvdz</span></code></pre>
+    <p>リポジトリの <code class="sample-input">docs/h2-basis/</code> にある 3 種類のファイルには水素の基底データが入っています。<a href="6-31g-file.html">ファイル入力の例</a>のプログラム
+      <code>h2_basis_file</code> は、第 1 引数で基底名を受け取ります。たとえば、同じ H₂ を cc-pVDZ で計算するコマンドは次のとおりです。</p>
+    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./h2_basis_file <span class="sample-input">cc-pvdz</span></code></pre>
     <table>
       <thead>
         <tr><th scope="col">基底名の引数</th><th scope="col">ファイル名</th><th scope="col">水素 1 原子あたりの基底関数</th><th scope="col">H₂ の行列 S</th></tr>

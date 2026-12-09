@@ -13,7 +13,7 @@ int main(int argc, char* argv[])
 {
     using namespace libaoint;
     if (argc > 2) {
-        std::cerr << "使い方: molecular_overlap [基底名]\n";
+        std::cerr << "使い方: h2_basis_file [基底名]\n";
         return 1;
     }
     const std::string basis_name = argc == 2 ? argv[1] : "6-31g";

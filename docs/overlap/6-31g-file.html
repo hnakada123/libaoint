@@ -12,8 +12,8 @@
     <h1>H₂ を 6-31G 基底ファイルで計算する例</h1>
     <p>このプログラムは <code class="sample-input">h2.xyz</code> から原子核座標を、<code class="sample-input">6-31g.g94</code> から水素の基底を読み、
       重なり行列を表示します。引数を省略すると 6-31G を使います。以下のソース全体を
-      <code>molecular_overlap.cpp</code> として保存するか、掲載ファイルをダウンロードしてください。
-      <a href="../molecular_overlap.cpp" download>molecular_overlap.cpp をダウンロード</a></p>
+      <code>h2_basis_file.cpp</code> として保存するか、掲載ファイルをダウンロードしてください。
+      <a href="../h2_basis_file.cpp" download>h2_basis_file.cpp をダウンロード</a></p>
     <div class="code-key" role="group" aria-label="コードの凡例">
       <span class="libaoint-api">libaoint の API</span>
       <span class="sample-input">入力データ・設定値</span>
@@ -33,7 +33,7 @@ int main(int argc, char* argv[])
 {
     using namespace <span class="libaoint-api">libaoint</span>;
     if (argc &gt; 2) {
-        std::cerr &lt;&lt; "使い方: molecular_overlap [基底名]\n";
+        std::cerr &lt;&lt; "使い方: h2_basis_file [基底名]\n";
         return 1;
     }
     const std::string <span class="sample-input">basis_name</span> = argc == 2 ? <span class="sample-input">argv[1]</span> : <span class="sample-input">"6-31g"</span>;
@@ -69,16 +69,16 @@ int main(int argc, char* argv[])
 }</code></pre>
 
     <h2>ビルドと実行</h2>
-    <p>リポジトリ直下に <code>molecular_overlap.cpp</code> と <code class="sample-input">h2.xyz</code> を置き、
+    <p>リポジトリ直下に <code>h2_basis_file.cpp</code> と <code class="sample-input">h2.xyz</code> を置き、
       <a href="basic.html#build">ビルド手順</a>で作成した <code>build/<span class="libaoint-api">libaoint</span>.<span class="sample-input">a</span></code> にリンクします。座標ファイルには核間距離 1.4 bohr の H₂ が入っています。
       <a href="../h2.xyz" download>h2.xyz をダウンロード</a></p>
-    <pre><code>c++ -std=c++20 -Iinclude molecular_overlap.cpp build/libaoint.a -pthread -o molecular_overlap</code></pre>
+    <pre><code>c++ -std=c++20 -Iinclude h2_basis_file.cpp build/libaoint.a -pthread -o h2_basis_file</code></pre>
     <p><code class="sample-input">6-31g.g94</code> も同じディレクトリに置いた場合は、そこで次のコマンドを実行します。
       <code>.</code> はコマンドを実行するディレクトリです。
       <a href="../h2-basis/6-31g.g94" download>水素用の 6-31g.g94 をダウンロード</a></p>
-    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">.</span> ./molecular_overlap</code></pre>
+    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">.</span> ./h2_basis_file</code></pre>
     <p>リポジトリ付属の基底ファイルをそのまま使う場合は、リポジトリ直下で次のように実行します。</p>
-    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./molecular_overlap</code></pre>
+    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./h2_basis_file</code></pre>
     <h2>計算結果</h2>
     <p>どちらの配置でも、行と列は原子 A の 2 個の s 型関数、次いで原子 B の 2 個の s 型関数の順に並びます。</p>
     <pre><code>6-31g  S (4 x 4)

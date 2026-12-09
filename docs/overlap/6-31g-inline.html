@@ -26,6 +26,8 @@
 int main()
 {
     using namespace <span class="libaoint-api">libaoint</span>;
+    <span class="libaoint-api">initialize</span>();
+
     const std::vector&lt;<span class="libaoint-api">Atom</span>&gt; <span class="sample-input">atoms</span>{
         <span class="sample-input">{1, 0.0, 0.0, -0.7}, {1, 0.0, 0.0, 0.7}</span>
     };
@@ -53,12 +55,20 @@ int main()
         }
         std::cout &lt;&lt; '\n';
     }
+    <span class="libaoint-api">finalize</span>();
 }</code></pre>
     <h2>ビルドと実行</h2>
-    <p>この例を <code>molecular_overlap.cpp</code> として保存し、リポジトリ直下で実行します。
+    <p>この例を <code>h2_631g_inline.cpp</code> として保存し、リポジトリ直下で実行します。
       座標と基底は実行ファイルに含まれます。<a href="basic.html#build">libaoint のビルド手順</a></p>
-    <pre><code>c++ -std=c++20 -Iinclude molecular_overlap.cpp build/libaoint.a -pthread -o molecular_overlap
-./molecular_overlap</code></pre>
+    <pre><code>c++ -std=c++20 -Iinclude h2_631g_inline.cpp build/libaoint.a -pthread -o h2_631g_inline
+./h2_631g_inline</code></pre>
+    <h2>計算結果</h2>
+    <pre><code>  1.00000000  0.65829205  0.45453899  0.50876163
+  0.65829205  1.00000000  0.50876163  0.85380517
+  0.45453899  0.50876163  1.00000000  0.65829205
+  0.50876163  0.85380517  0.65829205  1.00000000</code></pre>
+    <p><a href="6-31g-file.html">基底ファイルを使う例</a>と同じ行列です。行と列は、原子 A の inner_s、outer_s、
+      原子 B の inner_s、outer_s の順に並びます。</p>
   </main>
 </body>
 </html>
