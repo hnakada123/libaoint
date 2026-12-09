@@ -19,12 +19,6 @@
 
 namespace libaoint::detail {
 
-// Convert a public Shell (single contraction) to an internal md_eri::Shell.
-void to_engine_shell(const Shell& s, engine::md_eri::Shell& out);
-
-// Populate a unit shell at `center`.
-void make_unit_shell(const std::array<double, 3>& center, engine::md_eri::Shell& out);
-
 // Largest screening estimate (`ln_scr`) among primitive pairs of a ShellPair.
 double largest_pair_estimate(const ShellPair& pair) noexcept;
 

@@ -21,6 +21,15 @@ inline bool use_ph_direct_rys(int la, int lb, int lc, int ld) noexcept
     return lmax <= md_eri::kMaxAngularMomentum && (lmax >= 3 || lsum >= 6);
 }
 
+// Returns true when `kernel` consists purely of 1-root-per-term separable
+// Gaussian / Dirac-delta terms (`cgtg`, `delta`).
+bool is_1root_per_term_rys_kernel(const TwoBodyKernel* kernel) noexcept;
+
+// Returns exact total Rys roots required by `config` (0 if identically zero,
+// or -1 if `config.kernel` is not Rys-representable or exceeds `2 * N_RYS_MAX`).
+int rys_config_total_roots(
+    const QuartetConfig& config, int nroots, bool invalid_unit_pair = false) noexcept;
+
 void contract_rys_cart_from_pairs_full_direct(
     int la, int lb, int lc, int ld,
     const double A[3], const double B[3],

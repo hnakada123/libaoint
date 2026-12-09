@@ -2019,7 +2019,6 @@ int main(int argc, char** argv)
             argv[0]);
         return 1;
     }
-    setenv("LIBINT_DATA_PATH", "/home/nakada/libint2/share/libint/2.14.1/basis", 0);
 
     const std::string mode = argv[1];
     const std::string mol = argv[2];

@@ -37,7 +37,9 @@ enum class ScratchSlot : std::size_t {
     Df3c,
     MdGeneral,
     Md1e,
+    Md1eNuclear,
     OneElectronPair,
+    GridPotential,
     Overlap3c,
     Count,
 };

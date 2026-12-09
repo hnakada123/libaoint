@@ -37,7 +37,6 @@ using detail::cart_component;
 using detail::direct_rys_scratch;
 using detail::fill_rys_config_root_batches;
 using detail::fill_rys_config_roots;
-using detail::rys_config_total_roots;
 using detail::hadd4_vec4_add;
 using detail::prepare_direct_frame_global;
 using detail::prepare_direct_pairs_in_frame;

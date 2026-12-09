@@ -37,6 +37,17 @@ DirectRysScratch& direct_rys_scratch()
 
 }  // namespace detail
 
+bool is_1root_per_term_rys_kernel(const TwoBodyKernel* kernel) noexcept
+{
+    return detail::is_1root_per_term_rys_kernel(kernel);
+}
+
+int rys_config_total_roots(
+    const QuartetConfig& config, int nroots, bool invalid_unit_pair) noexcept
+{
+    return detail::rys_config_total_roots(config, nroots, invalid_unit_pair);
+}
+
 namespace {
 
 using detail::DirectRysFrame;

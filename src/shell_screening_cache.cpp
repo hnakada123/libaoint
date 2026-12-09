@@ -5,7 +5,7 @@
 
 #include "shell_screening_cache.hpp"
 
-#include "engine_params.hpp"
+#include "engine_bridge.hpp"
 
 #include "engine/math_tables.hpp"
 #include "engine/pair_cache.hpp"
@@ -387,6 +387,16 @@ struct UidPairScrCache {
     void clear() noexcept { slots_.fill(Slot{}); }
 };
 
+void to_engine_shell_fallback(const Shell& s, engine::md_eri::Shell& out)
+{
+    validate_and_convert_shell(
+        s, 0ULL,
+        /*require_positive_exponents=*/false,
+        /*require_nonempty=*/false,
+        "libaoint::Engine",
+        out);
+}
+
 }  // namespace
 
 struct CachedEngineShellSet {
@@ -415,30 +425,6 @@ struct EngineThreadCache::Impl {
         }
     }
 };
-
-void to_engine_shell(const Shell& s, engine::md_eri::Shell& out)
-{
-    validate_and_convert_shell(
-        s, 0ULL,
-        /*require_positive_exponents=*/false,
-        /*require_nonempty=*/false,
-        "libaoint::Engine",
-        out);
-}
-
-void make_unit_shell(const std::array<double, 3>& center, engine::md_eri::Shell& out)
-{
-    out.l = 0;
-    out.center = center;
-    out.uid = 0;
-    out.uid_shift_depth = 0;
-    out.single_prim_inv_exp = 0.0;
-    out.shifted_up = nullptr;
-    out.shifted_dn = nullptr;
-    out.primitives.resize(1);
-    out.primitives[0].exponent = 0.0;
-    out.primitives[0].coefficient = 1.0;
-}
 
 double largest_pair_estimate(const ShellPair& pair) noexcept
 {
@@ -475,7 +461,7 @@ const engine::md_eri::Shell& EngineThreadCache::get_engine_shell(
 {
     if (uid == 0) [[unlikely]] {
         auto& dst = shells[fallback_slot];
-        to_engine_shell(s, dst);
+        to_engine_shell_fallback(s, dst);
         dst.uid = 0;
         dst.uid_shift_depth = 0;
         return dst;

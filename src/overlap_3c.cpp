@@ -2,6 +2,7 @@
 
 #include "libaoint/overlap_3c.h"
 
+#include "engine_bridge.hpp"
 #include "engine_params.hpp"
 #include "shell_screening_cache.hpp"
 

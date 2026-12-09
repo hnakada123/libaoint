@@ -3,7 +3,7 @@
 #include "libaoint/context.h"
 
 #include "context_internal.hpp"
-#include "engine_params.hpp"
+#include "engine_bridge.hpp"
 
 #include <algorithm>
 #include <atomic>

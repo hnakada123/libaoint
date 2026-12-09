@@ -2,10 +2,11 @@
 
 #include "libaoint/grid_potential.h"
 
+#include "engine_bridge.hpp"
 #include "engine_params.hpp"
 #include "shell_screening_cache.hpp"
 
-#include "engine/one_electron.hpp"
+#include "engine/grid_potential_1e.hpp"
 
 #include <cmath>
 #include <stdexcept>

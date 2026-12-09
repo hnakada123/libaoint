@@ -6,7 +6,7 @@
 // Included by rys_tmax.cpp and rys_chebyshev.cpp.
 //
 // The formal reference for the algorithms here (derivations, T_MAX tables,
-// design rationale) is docs/html/rys_polynomials_implementation.html.
+// design rationale) is docs/oldhtml/rys_polynomials_implementation.html.
 //
 // All floating-point arithmetic uses __float128 (~34 decimal digits)
 // via libquadmath, so that the measurable numerical residual is

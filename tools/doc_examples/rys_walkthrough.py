@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Rys quadrature ERI walkthrough — numeric companion to docs/html/rys_method.html.
+"""Rys quadrature ERI walkthrough — numeric companion to docs/oldhtml/rys_method.html.
 
-Follows libaoint's Rys engine (src/engine/rys_eri.cpp) step by step on
+Follows libaoint's Rys engine (src/engine/rys_direct.cpp) step by step on
 the SAME primitive quartet as tools/doc_examples/dpps.py ((dp|ps), single primitives,
 unnormalized), and cross-checks every number against a plain
 McMurchie-Davidson reference:
@@ -14,14 +14,14 @@ McMurchie-Davidson reference:
      them by Golub-Welsch on the moments mu_m = F_m(T)).
   3. Exactness: sum_a W_a x_a^m = F_m(T) for m <= 2N-1, and the first failure
      at m = 2N.
-  4. Per-root 1D transfer recurrences I~(n, m) on each axis (rys_eri.cpp
-     build_I_axis), including a polynomial-degree check: I~(n, m; x) is a
+  4. Per-root 1D transfer recurrences I~(n, m) on each axis (rys_direct
+     1D axis recurrence), including a polynomial-degree check: I~(n, m; x) is a
      polynomial of degree n+m in x.
   5. HGP ladder [a0|c0] = pref * sum_a W_a Ix*Iy*Iz, then HRR on bra and ket.
   6. Full (dp|ps) block (54 components) vs the MD reference.
-  7. Bonus: primitive (ss|ss) with the rys_demo.cpp geometry, N = 1.
+  7. Bonus: primitive (ss|ss) test geometry, N = 1.
 
-Run:  python3 tools/rys_walkthrough.py
+Run:  python3 tools/doc_examples/rys_walkthrough.py
 """
 import numpy as np
 from itertools import product
@@ -151,10 +151,10 @@ def rys_roots_weights(N, T):
 
 
 # =====================================================================
-# Rys engine (HGP scheme), following rys_eri.cpp
+# Rys engine (HGP scheme)
 # =====================================================================
 def build_I_axis(n_max, m_max, PA, QC, PQ, zeta, eta, rho_x):
-    """1D transfer recurrence I~(n, m) (rys_eri.cpp build_I_axis)."""
+    """1D transfer recurrence I~(n, m)."""
     I = np.zeros((n_max + 1, m_max + 1))
     c00 = PA + (rho_x / zeta) * (-PQ)
     cp0 = QC + (rho_x / eta) * (PQ)
@@ -311,7 +311,7 @@ assert diff.max() / denom < 1e-12, "Rys vs MD mismatch"
 
 print()
 print("=" * 74)
-print("primitive (ss|ss) — rys_demo.cpp test geometry, N = 1")
+print("primitive (ss|ss) — test geometry, N = 1")
 print("=" * 74)
 As = np.array([0.0, 0.0, 0.0]); aAs = 1.0
 Bs = np.array([0.5, 0.0, 0.0]); aBs = 1.0

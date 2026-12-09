@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// libaoint::Engine compute facade over the internal integral engines
-// (`src/engine/eri_quartet.hpp` and `src/engine/one_electron.hpp`).
+// libaoint::Engine lifecycle, configuration, and compute facade over the
+// internal integral engines (`src/engine_bridge.hpp` and
+// `src/engine/one_electron.hpp`).
 
 #include "libaoint/engine.h"
 
+#include "engine_bridge.hpp"
 #include "engine_params.hpp"
 #include "shell_screening_cache.hpp"
 
-#include "engine/eri_quartet.hpp"
-#include "engine/math_tables.hpp"
 #include "engine/one_electron.hpp"
 
 #include <algorithm>
@@ -24,6 +24,208 @@
 namespace libaoint {
 
 namespace km = engine::md_eri;
+
+Engine::Engine() = default;
+Engine::~Engine() = default;
+
+Engine::Engine(const Engine& other)
+    : oper_(other.oper_),
+      braket_(other.braket_),
+      deriv_order_(other.deriv_order_),
+      max_nprim_(other.max_nprim_),
+      max_l_(other.max_l_),
+      precision_(other.precision_),
+      ln_precision_(other.ln_precision_),
+      prescale_(other.prescale_),
+      screening_method_(other.screening_method_),
+      cartesian_normalization_(other.cartesian_normalization_),
+      solid_harmonics_ordering_(other.solid_harmonics_ordering_),
+      params_(other.params_),
+      targets_(other.targets_.size(), nullptr)
+{
+}
+
+Engine::Engine(Engine&& other) noexcept = default;
+
+Engine& Engine::operator=(const Engine& other)
+{
+    if (this != &other) {
+        oper_ = other.oper_;
+        braket_ = other.braket_;
+        deriv_order_ = other.deriv_order_;
+        max_nprim_ = other.max_nprim_;
+        max_l_ = other.max_l_;
+        precision_ = other.precision_;
+        ln_precision_ = other.ln_precision_;
+        prescale_ = other.prescale_;
+        screening_method_ = other.screening_method_;
+        cartesian_normalization_ = other.cartesian_normalization_;
+        solid_harmonics_ordering_ = other.solid_harmonics_ordering_;
+        params_ = other.params_;
+        storage_.clear();
+        targets_.assign(other.targets_.size(), nullptr);
+    }
+    return *this;
+}
+
+Engine& Engine::operator=(Engine&& other) noexcept = default;
+
+void Engine::validate(Operator oper, BraKet braket, int deriv_order, int max_l)
+{
+    if (oper < Operator::first_oper || oper > Operator::last_oper) {
+        throw std::invalid_argument("libaoint::Engine: invalid operator");
+    }
+    const bool one_body = detail::is_1body_operator(oper);
+    if (one_body) {
+        if (braket != BraKet::x_x) {
+            throw std::invalid_argument(
+                "libaoint::Engine: invalid braket for a one-body operator");
+        }
+    } else if (!detail::is_2body_braket(braket)) {
+        throw std::invalid_argument("libaoint::Engine: invalid braket for a two-body operator");
+    }
+    if (deriv_order < 0 || deriv_order > LIBAOINT_MAX_DERIV_ORDER) {
+        throw std::invalid_argument("libaoint::Engine: deriv_order must be 0, 1 or 2");
+    }
+    if (max_l < 0) {
+        throw std::invalid_argument("libaoint::Engine: max_l must be non-negative");
+    }
+    const int limit = detail::largest_l(oper, braket, deriv_order);
+    if (max_l > limit) {
+        detail::throw_lmax_exceeded(oper, braket, deriv_order, static_cast<std::size_t>(limit),
+                                    static_cast<std::size_t>(max_l));
+    }
+}
+
+void Engine::finish_construction(bool default_params)
+{
+    if (oper_ < Operator::first_oper || oper_ > Operator::last_oper) {
+        throw std::invalid_argument("libaoint::Engine: invalid operator");
+    }
+    const BraKet braket =
+        braket_ != BraKet::invalid ? braket_
+        : detail::is_1body_operator(oper_) ? BraKet::x_x
+                                           : BraKet::xx_xx;
+    validate(oper_, braket, deriv_order_, max_l_);
+    braket_ = braket;
+    solid_harmonics_ordering_ = ::libaoint::solid_harmonics_ordering();
+    if (default_params) params_.apply_defaults_if_empty(oper_);
+    check_params(false);
+    targets_.assign(nshellsets(), nullptr);
+}
+
+void Engine::params_changed()
+{
+    targets_.assign(nshellsets(), nullptr);
+}
+
+void Engine::check_params(bool for_compute) const
+{
+    const auto status = detail::validate_operator_params(
+        oper_, params_, prescale_, for_compute, "libaoint::Engine");
+    if (!status) status.rethrow();
+}
+
+unsigned int Engine::nopers() const
+{
+    return detail::operator_components(oper_);
+}
+
+unsigned int Engine::nparams() const
+{
+    if (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop) {
+        const std::size_t n = params_.point_charges().size();
+        if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
+            throw std::overflow_error(
+                "libaoint::Engine::nparams: point-charge count exceeds unsigned int limit");
+        }
+        return static_cast<unsigned int>(n);
+    }
+    return 1;
+}
+
+unsigned int Engine::nshellsets() const
+{
+    const std::size_t n = detail::checked_nshellsets(
+        oper_, braket_, deriv_order_, params_.point_charges().size());
+    if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
+        throw std::overflow_error(
+            "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
+    }
+    return static_cast<unsigned int>(n);
+}
+
+Engine& Engine::set(Operator new_oper)
+{
+    if (new_oper == oper_) return *this;
+    if (new_oper < Operator::first_oper || new_oper > Operator::last_oper) {
+        throw std::invalid_argument("libaoint::Engine: invalid operator");
+    }
+    const BraKet braket = detail::is_1body_operator(new_oper) ? BraKet::x_x : BraKet::xx_xx;
+    validate(new_oper, braket, deriv_order_, max_l_);
+    const std::size_t n = detail::checked_nshellsets(
+        new_oper, braket, deriv_order_, params_.point_charges().size());
+    if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
+        throw std::overflow_error(
+            "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
+    }
+    oper_ = new_oper;
+    braket_ = braket;
+    targets_.assign(n, nullptr);
+    return *this;
+}
+
+Engine& Engine::set(BraKet new_braket)
+{
+    if (new_braket == braket_) return *this;
+    validate(oper_, new_braket, deriv_order_, max_l_);
+    const std::size_t n = detail::checked_nshellsets(
+        oper_, new_braket, deriv_order_, params_.point_charges().size());
+    if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
+        throw std::overflow_error(
+            "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
+    }
+    braket_ = new_braket;
+    targets_.assign(n, nullptr);
+    return *this;
+}
+
+Engine& Engine::set(CartesianShellNormalization norm)
+{
+    cartesian_normalization_ = norm;
+    return *this;
+}
+
+Engine& Engine::set_precision(scalar_type prec)
+{
+    precision_ = (prec > 0 && std::isfinite(prec)) ? prec : 0;
+    ln_precision_ = precision_ > 0 ? std::log(precision_)
+                                   : std::numeric_limits<scalar_type>::lowest();
+    return *this;
+}
+
+Engine& Engine::prescale_by(scalar_type sc)
+{
+    prescale_ = sc;
+    return *this;
+}
+
+Engine& Engine::set_max_nprim(std::size_t n)
+{
+    if (n > max_nprim_) max_nprim_ = n;
+    return *this;
+}
+
+Engine& Engine::set_max_l(std::size_t L)
+{
+    if (L > static_cast<std::size_t>(max_l_)) {
+        const auto limit =
+            static_cast<std::size_t>(detail::largest_l(oper_, braket_, deriv_order_));
+        if (L > limit) detail::throw_lmax_exceeded(oper_, braket_, deriv_order_, limit, L);
+        max_l_ = static_cast<int>(L);
+    }
+    return *this;
+}
 
 const std::vector<Engine::compute2_ptr_type>& Engine::compute2_ptrs() const
 {
@@ -129,19 +331,14 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
 
     const double* const zero = storage_.data();
     const std::size_t ncomp = static_cast<std::size_t>(detail::operator_components(oper_));
-    const std::size_t ncoord = 6 + 3 * params_.point_charges().size();
-    std::size_t t = 0;
-    for (std::size_t P = 0; P < ncoord; ++P) {
-        for (std::size_t Q = P; Q < ncoord; ++Q, ++t) {
-            const std::size_t d_eng = detail::nuclear_deriv2_compact_index(P, Q);
-            for (std::size_t m = 0; m < ncomp; ++m) {
-                targets_[t * ncomp + m] =
-                    (d_eng == std::numeric_limits<std::size_t>::max())
-                        ? zero
-                        : (storage_.data() + (1 + d_eng * ncomp + m) * out_size);
-            }
-        }
-    }
+    detail::for_each_nuclear_deriv2_slot(
+        params_.point_charges().size(), ncomp,
+        [&](std::size_t out_slot, std::size_t compact_slot) {
+            targets_[out_slot] =
+                (compact_slot == detail::kVanishingDeriv2Index)
+                    ? zero
+                    : (storage_.data() + (1 + compact_slot) * out_size);
+        });
     return targets_;
 }
 
@@ -261,7 +458,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         const double ket = spket != nullptr
                                ? detail::largest_pair_estimate(*spket)
                                : pair_est(2, 3);
-        if (ket < ln_precision || !(bra + ket > ln_precision)) {
+        if (!detail::pass_pair_ln_screening(bra, ket, ln_precision)) {
             targets_.assign(nsets, nullptr);
             return targets_;
         }

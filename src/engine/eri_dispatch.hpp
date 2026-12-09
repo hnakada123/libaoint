@@ -10,15 +10,18 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 
 namespace libaoint::engine {
 
 // Shared thresholds between dropped-center selection and derivative dispatch.
 inline constexpr std::size_t kDirectRysDeriv1HighLNonCoplanarK4Limit = 8u;
 inline constexpr std::size_t kDirectRysDeriv1AllK4Limit = 64u;
+inline constexpr std::size_t kDirectRysDeriv1SeparableK4Limit = 256u;
 inline constexpr std::size_t kDirectRysDeriv1NonPhmdK4Limit = 1024u;
 inline constexpr std::size_t kDirectRysDeriv2MixedK4Limit = 16u;
 inline constexpr std::size_t kDirectRysDeriv2HighLMixedK4Limit = 48u;
+inline constexpr std::size_t kDirectRysDeriv2SeparableK4Limit = 128u;
 inline constexpr std::size_t kDirectRysDeriv2AllNonPhmdK4Limit = 128u;
 
 inline constexpr int kPhmdPairMaxLTotal = 8;

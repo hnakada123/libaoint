@@ -17,7 +17,6 @@
 #include "md_general.hpp"
 #include "ph_frame.hpp"
 #include "rys_direct.hpp"
-#include "rys_direct_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -363,11 +362,11 @@ void evaluate_quartet_deriv1_mask(
         (is_unit_shell(*shells[0]) && is_unit_shell(*shells[1])) ||
         (is_unit_shell(*shells[2]) && is_unit_shell(*shells[3]));
     const bool can_direct_rys =
-        detail::rys_config_total_roots(config, (base_lsum + 1) / 2 + 1, invalid_unit_pair) >= 0;
+        rys_config_total_roots(config, (base_lsum + 1) / 2 + 1, invalid_unit_pair) >= 0;
 
-    if (detail::is_1root_per_term_rys_kernel(config.kernel) && can_direct_rys) {
+    if (is_1root_per_term_rys_kernel(config.kernel) && can_direct_rys) {
         if (compute_rys_quartet_deriv1_direct(
-                config, shells, remaining_mask, /*k4_limit=*/256u, out)) {
+                config, shells, remaining_mask, kDirectRysDeriv1SeparableK4Limit, out)) {
             return;
         }
     }
@@ -589,11 +588,11 @@ void evaluate_quartet_deriv2_mask(
         (is_unit_shell(*shells[0]) && is_unit_shell(*shells[1])) ||
         (is_unit_shell(*shells[2]) && is_unit_shell(*shells[3]));
     const bool can_direct_rys =
-        detail::rys_config_total_roots(config, (base_lsum + 2) / 2 + 1, invalid_unit_pair) >= 0;
+        rys_config_total_roots(config, (base_lsum + 2) / 2 + 1, invalid_unit_pair) >= 0;
     if (can_direct_rys) {
-        if (detail::is_1root_per_term_rys_kernel(config.kernel)) {
+        if (is_1root_per_term_rys_kernel(config.kernel)) {
             if (compute_rys_quartet_deriv2_direct(
-                    config, shells, eval_mask, /*k4_limit=*/128u, out)) {
+                    config, shells, eval_mask, kDirectRysDeriv2SeparableK4Limit, out)) {
                 return;
             }
         }

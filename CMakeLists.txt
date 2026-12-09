@@ -79,13 +79,17 @@ add_library(libaoint
   src/configuration.cpp
   src/context.cpp
   src/engine.cpp
+  src/engine_bridge.cpp
   src/engine_params.cpp
   src/evaluator.cpp
+  src/evaluator_deriv.cpp
+  src/evaluator_matrix.cpp
   src/grid_potential.cpp
   src/initialize.cpp
   src/overlap_3c.cpp
   src/quartet_screener.cpp
   src/schwarz.cpp
+  src/schwarz_screening.cpp
   src/shell.cpp
   src/shell_screening_cache.cpp
   src/solid_harmonics.cpp
@@ -96,7 +100,9 @@ add_library(libaoint
   src/engine/eri_deriv.cpp
   src/engine/eri_dispatch.cpp
   src/engine/eri_quartet.cpp
+  src/engine/grid_potential_1e.cpp
   src/engine/md_1e.cpp
+  src/engine/md_1e_nuclear.cpp
   src/engine/md_eri_helpers.cpp
   src/engine/md_general.cpp
   src/engine/one_electron.cpp
@@ -105,6 +111,7 @@ add_library(libaoint
   src/engine/rys_direct.cpp
   src/engine/rys_direct_deriv.cpp
   src/engine/rys_quad.cpp
+  src/engine/schwarz_diag.cpp
   src/engine/two_body_core.cpp
   src/engine/wigner_so3.cpp
   ${LIBAOINT_ENGINE_GENERATED}

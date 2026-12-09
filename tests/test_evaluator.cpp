@@ -1171,6 +1171,22 @@ void test_workspace_and_evaluator_value_lifecycle()
     expect(ev_orig.compute2(1, 0, 2, 1, got_buf.data(), ws_post),
            "Evaluator::compute2 after finalize()+initialize()");
     expect(got_buf == ref_buf, "post-finalize Evaluator::compute2 bitwise match");
+
+    // Verify Evaluator::set_schwarz_bounds rejects mismatched operator / basis / 1-body
+    const libaoint::BasisContext aux(mol.aux_shells, mol.aux_shell2atom);
+    const libaoint::SchwarzBounds sb_coul(obs, libaoint::Operator::coulomb, 0);
+    libaoint::Evaluator ev_1b(obs, libaoint::Operator::overlap, 0);
+    expect_throws<std::logic_error>(
+        [&] { ev_1b.set_schwarz_bounds(&sb_coul); },
+        "set_schwarz_bounds rejects 1-body Evaluator");
+    expect_throws<std::invalid_argument>(
+        [&] { ev_orig.set_schwarz_bounds(&sb_coul); },
+        "set_schwarz_bounds rejects operator mismatch");
+    libaoint::Evaluator ev_df(aux, obs, libaoint::Operator::coulomb, 0, 0.0,
+                              libaoint::Engine::empty_pod{}, libaoint::BraKet::xs_xx);
+    expect_throws<std::invalid_argument>(
+        [&] { ev_df.set_schwarz_bounds(&sb_coul); },
+        "set_schwarz_bounds rejects missing auxiliary basis on DF Evaluator");
 }
 
 }  // namespace

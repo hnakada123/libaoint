@@ -2,11 +2,9 @@
 
 #pragma once
 
-// Unified internal helpers for operator classification, angular-momentum
-// limits, parameter slot validation, public-to-internal shell conversion,
-// derivative-shifted shell attachment, and output layout assembly shared across
-// `Engine`, `Evaluator`, `BasisContext`, `GridPotentialEngine`, and
-// `ThreeCenterOverlapEngine`.
+// Unified operator classification, angular-momentum limits, `OperatorParamSlot`
+// validation, and public-to-engine operator configuration translation shared
+// across `Engine`, `Evaluator`, and `SchwarzBounds`.
 
 #include "libaoint/engine.h"
 
@@ -111,64 +109,5 @@ engine::OneBodyOperator populate_one_body_operator(
     const OperatorParamSlot& slot,
     std::vector<engine::PointCharge>& charge_storage,
     engine::OneBodyParams& params);
-
-// Validate a public `Shell` (single contraction, finite coordinates/primitives,
-// non-negative `l`, and optionally non-empty / strictly positive exponents).
-void validate_public_shell(
-    const Shell& s,
-    bool require_positive_exponents,
-    bool require_nonempty,
-    const char* caller);
-
-// Convert an already-validated single-contraction `Shell` into `md_eri::Shell`.
-void convert_shell_unchecked(
-    const Shell& s,
-    std::uint64_t uid,
-    engine::md_eri::Shell& out);
-
-// Validate and convert a public `Shell` in one step.
-void validate_and_convert_shell(
-    const Shell& s,
-    std::uint64_t uid,
-    bool require_positive_exponents,
-    bool require_nonempty,
-    const char* caller,
-    engine::md_eri::Shell& out);
-
-// Attach 1st-derivative shifted shells (`l+1`, `l-1`) to `base`.
-void attach_shifted_shells_d1(
-    engine::md_eri::Shell& base,
-    engine::md_eri::Shell& up1,
-    engine::md_eri::Shell& dn1);
-
-// Attach 2nd-derivative shifted shells (`l+2`, shared `l`, `l-2`) to `base`
-// (requires `attach_shifted_shells_d1` to have been run on `base`).
-void attach_shifted_shells_d2(
-    engine::md_eri::Shell& base,
-    engine::md_eri::Shell& up1,
-    engine::md_eri::Shell& dn1,
-    engine::md_eri::Shell& up2,
-    engine::md_eri::Shell& mid2,
-    engine::md_eri::Shell& dn2);
-
-// Map upper-triangle Hessian coordinate pair `(P, Q)` (`0 <= P <= Q < 6 + 3*ncharges`)
-// of a 1-body point-charge operator (`nuclear` family / `opVop`) to its compact
-// engine derivative index, or `std::numeric_limits<std::size_t>::max()` for
-// identically-vanishing cross-charge blocks.
-std::size_t nuclear_deriv2_compact_index(std::size_t P, std::size_t Q) noexcept;
-
-// Dispatch a full 2-body evaluation (deriv_order 0, 1, or 2) into contiguous
-// libint2-layout blocks starting at `out`.
-void evaluate_two_body_full(
-    const engine::QuartetConfig& cfg,
-    int deriv_order,
-    bool zero_operator,
-    const std::array<const engine::md_eri::Shell*, 4>& kshells,
-    const std::array<int, 4>& center_of_pos,
-    unsigned center_mask,
-    int ncenter,
-    std::size_t nsets,
-    std::size_t out_size,
-    double* out);
 
 }  // namespace libaoint::detail

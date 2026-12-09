@@ -2,13 +2,15 @@
 
 #pragma once
 
-// Internal representation of `libaoint::SchwarzBounds::Impl` shared between
-// `src/schwarz.cpp` and `src/quartet_screener.cpp`.
+// Internal representation of `libaoint::SchwarzBounds::Impl` and quartet
+// atom-group screening hooks shared across `src/schwarz.cpp`,
+// `src/quartet_screener.cpp`, and `src/evaluator*.cpp`.
 
 #include "libaoint/schwarz.h"
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -16,6 +18,59 @@
 namespace libaoint {
 
 namespace detail {
+
+struct QuartetAtomGroups {
+    int group_count = 0;
+    std::array<int, 4> atom_of_group{{-1, -1, -1, -1}};
+    std::array<std::uint8_t, 4> center_mask_of_group{{0, 0, 0, 0}};
+};
+
+// Group 4 shell centres by nuclear atom index (`>= 0`); floating centres (`< 0`)
+// receive distinct negative group tags `(-1 - pos)`.
+inline QuartetAtomGroups group_quartet_atoms(const std::array<int, 4>& atoms) noexcept
+{
+    QuartetAtomGroups out;
+    for (int pos = 0; pos < 4; ++pos) {
+        const int atom = atoms[static_cast<std::size_t>(pos)];
+        int g = -1;
+        if (atom >= 0) {
+            for (int idx = 0; idx < out.group_count; ++idx) {
+                if (out.atom_of_group[static_cast<std::size_t>(idx)] == atom) {
+                    g = idx;
+                    break;
+                }
+            }
+        }
+        if (g < 0) {
+            g = out.group_count++;
+            out.atom_of_group[static_cast<std::size_t>(g)] = (atom >= 0) ? atom : (-1 - pos);
+        }
+        out.center_mask_of_group[static_cast<std::size_t>(g)] |=
+            static_cast<std::uint8_t>(1u << pos);
+    }
+    return out;
+}
+
+bool check_schwarz_cutoff_2body(
+    const SchwarzBounds* bounds,
+    BraKet braket,
+    int deriv_order,
+    int s0, int s1, int s2, int s3,
+    double cutoff) noexcept;
+
+void apply_deriv1_bound_screening(
+    const SchwarzBounds& bounds,
+    int i, int j, int k, int l,
+    double threshold,
+    double density_factor,
+    QuartetAtomPlan& plan) noexcept;
+
+void apply_deriv2_bound_screening(
+    const SchwarzBounds& bounds,
+    int i, int j, int k, int l,
+    double threshold,
+    double density_factor,
+    QuartetAtomHessianPlan& plan) noexcept;
 
 struct PairDeriv1Norms {
     std::array<double, 3> sqrt_d_first{{0.0, 0.0, 0.0}};

@@ -9,13 +9,14 @@
 
 #include "math_tables.hpp"
 #include "md_eri.hpp"
-#include "two_body_core.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 
 namespace libaoint::engine {
+
+struct TwoBodyKernel;
 
 // Largest angular momentum of any shell (after derivative shifts) that the
 // optimized kernels (PH+MD, Rys) evaluate.  Quartets with a shell beyond it,
