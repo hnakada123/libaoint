@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>湯川ポテンシャルの積分の 1 次微分を勾配に足し込む | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#two-electron">湯川ポテンシャル</a></li>
+              <li aria-current="page">1 次微分</li>
+            </ol>
+          </nav>
+          <nav aria-label="湯川ポテンシャルのガイド">
+            <ol class="pager">
+              <li><a href="jk.html" aria-label="微分次数 0：湯川ポテンシャルの積分から遮蔽した交換行列を作る">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：湯川ポテンシャルの積分の 1 次微分を勾配に足し込む" aria-current="page">1</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">湯川ポテンシャル · 1 次微分</p>
+        <h1>湯川ポテンシャルの積分の 1 次微分を勾配に足し込む</h1>
+        <p class="lead">湯川型の距離分離ハイブリッド汎関数（CAMY-B3LYP、LCY-PBE など）のエネルギー勾配では、交換の項に、湯川ポテンシャル exp(−ζr<sub>12</sub>)/r<sub>12</sub> の積分の原子核座標についての 1 次微分が入ります。
+          その微分は、<a href="../eri/deriv1.html">電子反発積分の 1 次微分</a>と同じ並び・同じ関数で計算できます。
+          このページでは、1/r<sub>12</sub> と湯川型の 2 つの核の微分を係数を付けて勾配に足し込む方法と、核ごとの上限による省略を、H₂O / STO-3G の例で説明します。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">∂(μν | exp(−ζr<sub>12</sub>)/r<sub>12</sub> | λσ)/∂X</span>
+        <p>湯川ポテンシャルの 4 中心積分の、原子核座標 X についての 1 次微分です。核は r<sub>12</sub> だけの関数で X によらないので、X の原子に載っている基底関数を含む積分だけが変わります。
+          交換の項の係数で縮約して、湯川型の距離分離ハイブリッド汎関数のエネルギー勾配の 2 電子項を作ります。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>微分のシェルセット</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>サンプルコード</a></li>
+        <li><a href="#screening"><span class="toc-num">04</span>微分の上限・並列化</a></li>
+        <li><a href="#dft"><span class="toc-num">05</span>湯川型の汎関数の勾配</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p><a href="jk.html#dft">積分値のページの 05 節</a>のように、湯川型の距離分離ハイブリッド汎関数では交換行列を <var>K</var><sub>x</sub> = α<var>K</var> + β<var>K</var><sub>Y</sub> に置き換えます。<var>K</var> は 1/r<sub>12</sub>、<var>K</var><sub>Y</sub> は湯川型の核の交換行列です。
+        2 電子エネルギーは、<a href="../rscoulomb/deriv1.html#flow">距離分離クーロン積分の 1 次微分</a>と同じ Γ<sup>J</sup> と Γ<sup>K</sup> を使って、次のように書けます。</p>
+      <p class="formula"><var>f</var> = ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var><sub>x</sub>)<br>
+        　= ½ Σ<sub>μνλσ</sub> (Γ<sup>J</sup> + αΓ<sup>K</sup>)<sub>μνλσ</sub> (μν|λσ)<br>
+        　　+ ½ Σ<sub>μνλσ</sub> βΓ<sup>K</sup><sub>μνλσ</sub> (μν|λσ)<sub>Y</sub><br>
+        Γ<sup>J</sup><sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub><br>
+        Γ<sup>K</sup><sub>μνλσ</sub> = −¼ (<var>D</var><sub>μλ</sub><var>D</var><sub>νσ</sub> + <var>D</var><sub>μσ</sub><var>D</var><sub>νλ</sub>)</p>
+      <p>(μν|λσ) は 1/r<sub>12</sub> の積分、(μν|λσ)<sub>Y</sub> は湯川型の核 exp(−ζr<sub>12</sub>)/r<sub>12</sub> の積分です。交換の項の α<var>K</var> の部分はクーロンの項と同じ核なので、係数をまとめて 1 回で縮約できます。
+        <var>D</var> を固定して原子核座標 X で微分すると、それぞれの積分の微分を同じ係数で縮約したものになります。</p>
+      <p class="formula">∂<var>f</var>/∂X = ½ Σ (Γ<sup>J</sup> + αΓ<sup>K</sup>) ∂(μν|λσ)/∂X<br>
+        　　　+ ½ Σ βΓ<sup>K</sup> ∂(μν|λσ)<sub>Y</sub>/∂X</p>
+      <ol>
+        <li><code><span class="libaoint-api">Evaluator</span> eri1(context, <span class="libaoint-api">Operator::coulomb</span>, 1)</code> と <code><span class="libaoint-api">Evaluator</span> yukawa1(context, <span class="libaoint-api">Operator::yukawa</span>, 1, 0.0, zeta)</code> を作ります。第 3 引数が微分次数、第 5 引数が ζ です。</li>
+        <li><code>eri1</code> で重複しない 4 つ組を回り、微分を Γ<sup>J</sup> + αΓ<sup>K</sup> で縮約して勾配に足します。</li>
+        <li><code>yukawa1</code> で同じように回り、微分を βΓ<sup>K</sup> で縮約して勾配に足します。</li>
+      </ol>
+      <p>LCY-PBE（α = 1、β = −1）など、ほかの湯川型の汎関数でも、α、β、ζ を変えるだけで同じです。
+        核が違うので、1/r<sub>12</sub> の項と湯川型の項は別の <code class="libaoint-api">Evaluator</code> で計算します。</p>
+
+      <h2 id="layout"><span class="sec-num">02</span>微分のシェルセット</h2>
+      <p>微分のシェルセットの並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>と同じです。<code class="libaoint-api">compute2</code> は 12 個のシェルセットを返し、シェルセット 3c + axis が中心 c（0〜3 がシェル i、j、k、l）の座標の axis 成分についての微分です。</p>
+      <ul>
+        <li><strong>原子ごとにまとめる</strong>：<code class="libaoint-api">plan_deriv1_atoms</code> と <code class="libaoint-api">compute_deriv1_atoms</code> も、<code class="libaoint-api">yukawa</code> で使えます（<a href="../eri/deriv1.html#atoms">電子反発積分の 1 次微分の 03 節</a>）。</li>
+        <li><strong>並進不変性</strong>：核は r<sub>12</sub> だけの関数なので、4 つの中心を同じだけ動かしても積分は変わりません。同じ軸について 4 つの中心の微分を足すと 0 になり、(AA|AA) の 4 つ組の原子核座標についての微分は 0 です。
+          H₂O の cc-pVDZ のすべての 4 つ組で、ζ = 0.34 の 4 つの中心の微分の和は 4.4 × 10<sup>−16</sup> 以下でした。</li>
+        <li><strong>ζ を省かない</strong>：微分次数 1 の <code class="libaoint-api">Evaluator</code> にも、積分値と同じ ζ を第 5 引数で渡します。省くと ζ = 0 になり、1/r<sub>12</sub> の微分が返ります（H₂O の cc-pVDZ で、<code class="libaoint-api">Operator::coulomb</code> の微分との差は 1.4 × 10<sup>−16</sup> 以下）。
+          0 ではないもっともらしい値が返るので、間違いに気づきにくくなります。</li>
+        <li><strong>3 中心・2 中心</strong>：<code class="libaoint-api">BraKet::xs_xx</code> の 3 中心積分 (P|exp(−ζr<sub>12</sub>)/r<sub>12</sub>|cd) の微分は 9 個（中心 P、c、d の順に 3 軸ずつ）、<code class="libaoint-api">BraKet::xs_xs</code> の 2 中心積分は 6 個のシェルセットを返します。並びは libint2 と同じです。</li>
+        <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_STG_X_COULOMB</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 1, 0.0)</code> のように微分次数を 1 にして、<code class="libaoint-api">libaoint_evaluator_set_omega</code> で ζ を渡します。
+          <code class="libaoint-api">libaoint_evaluator_compute2</code> の 12 個のシェルセットから作った湯川型の項の勾配は、サンプルコードの出力と表示した桁まで同じでした。</li>
+        <li><strong>微分の計算方法</strong>：原子核座標についてのガウス関数の微分を、角運動量を 1 つ上げた関数と 1 つ下げた関数の和に書き直し、それぞれの積分を<a href="jk.html#algorithm">積分値</a>と同じ方法で計算します。4 つの中心のうち 1 つの微分は、並進不変性から残りの 3 つで求めます。</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">03</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、CAMY-B3LYP のパラメータ ζ = 0.34 bohr<sup>−1</sup>、α = 0.65、β = −0.46 と、<a href="jk.html#sample">積分値のページ</a>と同じ固定した対称行列 <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) で、
+        <var>f</var> = ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var><sub>x</sub>) の勾配を計算します。
+        湯川型の項（βΓ<sup>K</sup> で縮約した分）も別に表示し、最後に並進不変性と数値微分で確かめます。次のコードを <code>yukawa_deriv1.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>yukawa_deriv1.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// 4 つ組 (ij|kl) のシェルセット p（積分値または 1 つの座標についての微分）を、係数 ½Γ_μνλσ で
+// 縮約する。8 重対称性で代表する 4 つ組の分（縮重度）も掛ける。
+//   Γ_μνλσ = cj D_μν D_λσ − ck ¼ (D_μλ D_νσ + D_μσ D_νλ)
+// cj はクーロンの項、ck は交換の項の係数
+double contract_gamma(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l,
+                      const std::vector&lt;double&gt;&amp; D, double cj, double ck, const double* p)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    double sum = 0.0;
+    std::size_t idx = 0;
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    const double gamma = cj * D[m * nbf + n] * D[r * nbf + s]
+                                       - ck * 0.25 * (D[m * nbf + r] * D[n * nbf + s]
+                                                    + D[m * nbf + s] * D[n * nbf + r]);
+                    sum += gamma * p[idx];
+                }
+            }
+        }
+    }
+    return 0.5 * deg * sum;
+}
+
+// 4 つ組 (ij|kl) の 1 次微分を原子ごとにまとめて計算し、係数 (cj, ck) の Γ で縮約して
+// 勾配 grad（3 × 原子数）に足し込む。省いた原子のまとまりには並進不変性で足す
+void add_quartet_gradient(const <span class="libaoint-api">Evaluator</span>&amp; ev1, int i, int j, int k, int l,
+                          const <span class="libaoint-api">QuartetAtomPlan</span>&amp; plan, const std::vector&lt;double&gt;&amp; D,
+                          double cj, double ck, std::vector&lt;double&gt;&amp; buf, <span class="libaoint-api">Workspace</span>&amp; ws,
+                          std::vector&lt;double&gt;&amp; grad)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev1.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t size = ev1.<span class="libaoint-api">shellset_size</span>(i, j, k, l);
+    double* out[12] = {};
+    for (int g = 0; g &lt; plan.group_count; ++g) {
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            if (plan.axis_mask_of_group[g] &amp; (1u &lt;&lt; axis)) {
+                out[3 * g + axis] = buf.data() + (3 * g + axis) * size;
+            }
+        }
+    }
+    if (!ev1.<span class="libaoint-api">compute_deriv1_atoms</span>(i, j, k, l, plan, out, ws, 0.0)) {
+        return;    // (AA|AA) では微分はすべて 0
+    }
+    double total[3] = {0.0, 0.0, 0.0};
+    for (int g = 0; g &lt; plan.group_count; ++g) {
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            if (out[3 * g + axis] != nullptr) {
+                const double v = contract_gamma(ctx, i, j, k, l, D, cj, ck, out[3 * g + axis]);
+                grad[3 * plan.atom_of_group[g] + axis] += v;
+                total[axis] += v;
+            }
+        }
+    }
+    if (plan.skipped_group &gt;= 0) {
+        const int atom = plan.atom_of_group[plan.skipped_group];
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            grad[3 * atom + axis] -= total[axis];
+        }
+    }
+}
+
+// 微分次数 1 の Evaluator ev1 の核について、係数 (cj, ck) の Γ で縮約した勾配を grad に足す
+void add_gradient(const <span class="libaoint-api">Evaluator</span>&amp; ev1, const std::vector&lt;double&gt;&amp; D, double cj, double ck,
+                  std::vector&lt;double&gt;&amp; grad)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev1.<span class="libaoint-api">bra_basis</span>();
+    std::vector&lt;double&gt; buf(ev1.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    const <span class="libaoint-api">QuartetAtomPlan</span> plan = ev1.<span class="libaoint-api">plan_deriv1_atoms</span>(i, j, k, l);
+                    add_quartet_gradient(ev1, i, j, k, l, plan, D, cj, ck, buf, ws, grad);
+                }
+            }
+        }
+    }
+}
+
+// 検算用：f = ½ tr(DJ) − ¼ tr(D K_x) を、原子の座標 atoms で計算する。
+// J は 1/r、K_x = α K + β K_Y は 1/r と湯川型 exp(−ζr)/r の積分から作る
+double value(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; D,
+             double zeta, double alpha, double beta)
+{
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);
+    const <span class="libaoint-api">Evaluator</span> yukawa(ctx, <span class="libaoint-api">Operator::yukawa</span>, 0, 0.0, zeta);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    double f = 0.0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+                    f += contract_gamma(ctx, i, j, k, l, D, 1.0, alpha, buf.data());
+                    yukawa.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+                    f += contract_gamma(ctx, i, j, k, l, D, 0.0, beta, buf.data());
+                }
+            }
+        }
+    }
+    return f;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>(), ncoord = 3 * atoms.size();
+
+    // CAMY-B3LYP（libxc の hyb_gga_xc_camy_b3lyp）の ζ [bohr^-1] と、K_x = α K + β K_Y の α、β
+    const double zeta = 0.34, alpha = 0.65, beta = -0.46;
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    // クーロンの項と交換の項の α K の部分は 1/r、β K_Y の部分は湯川型の、
+    // 微分次数 1 の Evaluator で足す
+    const <span class="libaoint-api">Evaluator</span> eri1(context, <span class="libaoint-api">Operator::coulomb</span>, 1);
+    const <span class="libaoint-api">Evaluator</span> yukawa1(context, <span class="libaoint-api">Operator::yukawa</span>, 1, 0.0, zeta);
+    std::vector&lt;double&gt; grad(ncoord, 0.0), grad_y(ncoord, 0.0);
+    add_gradient(eri1, D, 1.0, alpha, grad);
+    add_gradient(yukawa1, D, 0.0, beta, grad_y);
+    for (std::size_t x = 0; x &lt; ncoord; ++x) {
+        grad[x] += grad_y[x];
+    }
+
+    std::printf("f = 1/2 tr(DJ) - 1/4 tr(D K_x) = %.10f\n", value(atoms, D, zeta, alpha, beta));
+    const char* names[3] = {"O ", "H1", "H2"};
+    const char* titles[2] = {"gradient", "part from exp(-zeta r)/r (beta K_Y term)"};
+    const std::vector&lt;double&gt;* blocks[2] = {&amp;grad, &amp;grad_y};
+    for (int b = 0; b &lt; 2; ++b) {
+        std::printf("\n%s\n", titles[b]);
+        for (std::size_t A = 0; A &lt; atoms.size(); ++A) {
+            const std::vector&lt;double&gt;&amp; g = *blocks[b];
+            std::printf("%s %14.10f %14.10f %14.10f\n", names[A], g[3 * A], g[3 * A + 1],
+                        g[3 * A + 2]);
+        }
+    }
+    std::printf("\nsum of gradient over atoms: %.1e %.1e %.1e\n",
+                grad[0] + grad[3] + grad[6], grad[1] + grad[4] + grad[7],
+                grad[2] + grad[5] + grad[8]);
+
+    // 検算：原子核座標を ±h ずらした f の中心差分
+    const double h = 1e-4;
+    double err_fd = 0.0;
+    for (std::size_t x = 0; x &lt; ncoord; ++x) {
+        std::vector&lt;<span class="sample-input">HostAtom</span>&gt; plus = atoms, minus = atoms;
+        plus[x / 3].xyz[x % 3] += h;
+        minus[x / 3].xyz[x % 3] -= h;
+        const double fd = (value(plus, D, zeta, alpha, beta)
+                         - value(minus, D, zeta, alpha, beta)) / (2 * h);
+        err_fd = std::max(err_fd, std::fabs(fd - grad[x]));
+    }
+    std::printf("max |gradient - finite difference| = %.1e\n", err_fd);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>contract_gamma(ctx, i, j, k, l, D, cj, ck, p)</code></dt>
+        <dd>4 つ組のシェルセット <code>p</code> を、係数 ½Γ（Γ = cj Γ<sup>J</sup> + ck Γ<sup>K</sup>）で縮約し、縮重度を掛けます。<a href="../rscoulomb/deriv1.html#sample">距離分離クーロン積分の 1 次微分のページ</a>と同じ関数です。</dd>
+
+        <dt><code>add_gradient(ev1, D, cj, ck, grad)</code></dt>
+        <dd>重複しない 4 つ組を回り、<code>ev1</code> の核の微分を係数 (cj, ck) で縮約して勾配に足します。<code>main</code> では、1/r<sub>12</sub> を (1, α) で、湯川型を (0, β) で足します。
+          4 つ組ごとの足し込みは、距離分離クーロン積分の 1 次微分のページと同じ <code>add_quartet_gradient</code> です。</dd>
+
+        <dt><code><span class="libaoint-api">Evaluator</span> yukawa1(context, <span class="libaoint-api">Operator::yukawa</span>, 1, 0.0, zeta)</code></dt>
+        <dd>湯川型の核の、微分次数 1 の <code class="libaoint-api">Evaluator</code> です。第 5 引数の ζ は <code>double</code> です。</dd>
+
+        <dt><code>value(atoms, D, zeta, alpha, beta)</code></dt>
+        <dd>検算用に、微分次数 0 の <code class="libaoint-api">Evaluator</code> で <var>f</var> を計算します。座標を ±h ずらした <var>f</var> の中心差分を、解析的な勾配と比べます。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>yukawa_deriv1.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude yukawa_deriv1.cpp build/libaoint.a -pthread -o yukawa_deriv1
+./yukawa_deriv1</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>f = 1/2 tr(DJ) - 1/4 tr(D K_x) = 5.0733037155
+
+gradient
+O   -0.1880759791   0.1089170672   0.4193447078
+H1   0.1065562133  -0.4580694919  -0.3078090097
+H2   0.0815197658   0.3491524248  -0.1115356981
+
+part from exp(-zeta r)/r (beta K_Y term)
+O   -0.0264377795   0.0179066017   0.0774870177
+H1   0.0156915069  -0.0741887151  -0.0523404078
+H2   0.0107462726   0.0562821134  -0.0251466099
+
+sum of gradient over atoms: -2.8e-17 0.0e+00 -2.5e-16
+max |gradient - finite difference| = 1.3e-09</code></pre>
+      <p><var>f</var> の値は、<a href="jk.html#sample">積分値のページ</a>の出力の <code>1/2 tr(DJ)</code>（1/r）5.7351794822 から <code>1/4 tr(DK)</code>（<code>alpha/r + beta exp(-zr)/r</code>）0.6618757667 を引いたものと同じです。
+        <code>part from exp(-zeta r)/r</code> は勾配のうち湯川型の微分から来る分で、残りが 1/r<sub>12</sub> の微分から来る分です。
+        勾配を原子について足した値は 10<sup>−16</sup> 程度、数値微分との差は 10<sup>−9</sup> 程度（中心差分の誤差）です。表示される値は環境によって異なります。</p>
+      <ul>
+        <li><strong>libint2 との比較</strong>：libint2（2.13.1）の <code>Operator::yukawa</code> の微分積分とは、H₂O の STO-3G と cc-pVDZ のすべての 4 中心（12 個）・3 中心（9 個）・2 中心（6 個）のシェルセットで、ζ = 0.34〜20 の 5 つの値で比べ、
+          差は 4 中心で 2.5 × 10<sup>−14</sup> 以下、3 中心・2 中心で 2.1 × 10<sup>−13</sup> 以下でした。</li>
+        <li><strong>差の大きい要素</strong>：cc-pVDZ で差の大きかった 5 つの要素（ζ = 0.75〜20 の 4 中心・3 中心・2 中心）を、60 桁の多倍長で計算した値（積分値をシェルの中心をずらして作った中心差分）と比べると、libaoint の差は 2.2 × 10<sup>−16</sup> 以下、libint2 の差は 2.5 × 10<sup>−14</sup>〜2.1 × 10<sup>−13</sup> でした。
+          差は主に libint2 の側にあります。</li>
+      </ul>
+
+      <h2 id="screening"><span class="sec-num">04</span>微分の上限による省略と並列化</h2>
+      <p>大きな分子では、<a href="../eri/deriv1.html#screening">電子反発積分の 1 次微分</a>と同じく、<code class="libaoint-api">Deriv1Screener</code> と <code class="libaoint-api">plan_deriv1_atoms</code> で勾配への寄与が小さい 4 つ組と軸を省きます。
+        <a href="../rscoulomb/deriv1.html#screening">距離分離クーロン積分の 1 次微分</a>と同じく、上限の表と係数の上限 <code>factor</code> を核ごとに用意します。
+        <a href="jk.html#screening">積分値</a>と同じく、湯川型はどの ζ でも上限の表を作れます。</p>
+      <ul>
+        <li><strong>上限の表</strong>：<code><span class="libaoint-api">SchwarzBounds</span>(context, <span class="libaoint-api">Operator::yukawa</span>, 1, zeta)</code> のように、<code class="libaoint-api">Evaluator</code> と同じ演算子と ζ で、第 3 引数（上限を用意する微分次数）を 1 にして作ります。
+          微分次数 0 の表から <code class="libaoint-api">Deriv1Screener</code> を作ると <code>std::invalid_argument</code> を投げます。</li>
+        <li><strong>表と演算子の組み合わせ</strong>：<code class="libaoint-api">plan_deriv1_atoms</code> に、<code class="libaoint-api">Evaluator</code> と違う ζ の表、ζ を省いて作った表、<code class="libaoint-api">coulomb</code> や <code class="libaoint-api">stg</code> の表を渡すと、<code>std::invalid_argument</code> を投げます。
+          C の <code class="libaoint-api">libaoint_evaluator_plan_deriv1_atoms</code> では <code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code> が返ります。C の表は <code class="libaoint-api">libaoint_schwarz_create_omega</code> で、微分次数を 1、ζ を渡して作ります。</li>
+        <li><strong>係数の上限</strong>：½|Γ<sup>J</sup>| ≤ ½ max|<var>D</var>|²、½|Γ<sup>K</sup>| ≤ ¼ max|<var>D</var>|² なので、係数 (cj, ck) には <code>factor</code> = (½|cj| + ¼|ck|) max|<var>D</var>|² を使います。
+          1/r<sub>12</sub> の項は (cj, ck) = (1, α)、湯川型の項は (0, β) です。</li>
+      </ul>
+      <p>次の例は、1/r<sub>12</sub> の項と湯川型の項を、それぞれの核の表で省きながら OpenMP で計算します（コンパイル時に <span class="nowrap"><code>-fopenmp</code> を付けます）</span>。<code>add_quartet_gradient</code> はサンプルコードの関数です。</p>
+      <pre><code>// 核ごとに、Evaluator と同じ核と ζ で作った 1 次微分の上限の表と、係数 (cj, ck) を組にする
+const <span class="libaoint-api">SchwarzBounds</span> bounds_j(context, <span class="libaoint-api">Operator::coulomb</span>, 1);
+const <span class="libaoint-api">SchwarzBounds</span> bounds_y(context, <span class="libaoint-api">Operator::yukawa</span>, 1, zeta);
+struct Term {
+    const <span class="libaoint-api">Evaluator</span>* ev;
+    const <span class="libaoint-api">SchwarzBounds</span>* bounds;
+    double cj, ck;
+};
+const Term terms[2] = {{&amp;eri1, &amp;bounds_j, 1.0, alpha}, {&amp;yukawa1, &amp;bounds_y, 0.0, beta}};
+double dmax = 0.0;
+for (double x : D) {
+    dmax = std::max(dmax, std::fabs(x));
+}
+grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
+for (const Term&amp; t : terms) {
+    // 係数 ½Γ の絶対値の上限：cj の分は ½ max|D|²、ck の分は ¼ max|D|²
+    const double factor = (0.5 * std::fabs(t.cj) + 0.25 * std::fabs(t.ck)) * dmax * dmax;
+    const <span class="libaoint-api">Deriv1Screener</span> screener(*t.bounds, threshold, factor);
+    #pragma omp parallel
+    {
+        <span class="libaoint-api">Workspace</span> ws;
+        std::vector&lt;double&gt; buf(t.ev-&gt;max_buffer_size());
+        std::vector&lt;double&gt; g(grad.size(), 0.0);      // スレッドごとの勾配
+        <span class="libaoint-api">Deriv1ScreenerScratch</span> scratch;
+        std::vector&lt;<span class="libaoint-api">Deriv1QuartetCandidate</span>&gt; row;
+        #pragma omp for schedule(dynamic)
+        for (std::size_t ij = 0; ij &lt; screener.<span class="libaoint-api">num_bra_pairs</span>(); ++ij) {
+            screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row);
+            for (const <span class="libaoint-api">Deriv1QuartetCandidate</span>&amp; c : row) {
+                const <span class="libaoint-api">QuartetAtomPlan</span> plan = t.ev-&gt;plan_deriv1_atoms(
+                    c.i, c.j, c.k, c.l, c.axis_mask, t.bounds, threshold, factor);
+                add_quartet_gradient(*t.ev, c.i, c.j, c.k, c.l, plan, D, t.cj, t.ck,
+                                     buf, ws, g);
+            }
+        }
+        #pragma omp critical
+        for (std::size_t x = 0; x &lt; grad.size(); ++x) {
+            grad[x] += g[x];
+        }
+    }
+}</code></pre>
+      <p>H₂O 6 分子（STO-3G、シェル 30 個、重複しない 4 つ組 108,345 個）で、CAMY-B3LYP のパラメータを使って省略しない勾配と比べました。省略の閾値 <code>threshold</code> ごとに、それぞれの項で計算した 4 つ組の数は次のとおりです。</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">閾値</th><th scope="col">1/r<sub>12</sub> の項</th><th scope="col">湯川型の項</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">10<sup>−12</sup></th><td>81,301</td><td>77,112</td></tr>
+          <tr><th scope="row">10<sup>−10</sup></th><td>70,993</td><td>65,225</td></tr>
+          <tr><th scope="row">10<sup>−8</sup></th><td>57,624</td><td>49,800</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>勾配の差の最大値は、<code>threshold</code> = 10<sup>−12</sup>、10<sup>−10</sup>、10<sup>−8</sup> で 1.5 × 10<sup>−12</sup>、1.8 × 10<sup>−10</sup>、2.0 × 10<sup>−8</sup> で、<code>threshold</code> の 2 倍程度以下でした。
+        1・4・16 スレッドのどれでも、結果は 10<sup>−14</sup> 未満の差で同じです。</p>
+
+      <h2 id="dft"><span class="sec-num">05</span>湯川型の距離分離ハイブリッド汎関数の勾配</h2>
+      <p>閉殻の Kohn–Sham 計算のエネルギー勾配は、<a href="../guide/gradient-hessian.html">ガイド 05</a> の 1 電子積分の項、このページの 2 電子の項、交換相関汎関数の項、原子核間の反発エネルギー <var>V</var><sub>nn</sub> の微分の和です。</p>
+      <p class="formula">d<var>E</var>/dX = Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂<var>h</var><sub>μν</sub>/∂X<br>
+        　　− Σ<sub>μν</sub> <var>W</var><sub>μν</sub> ∂<var>S</var><sub>μν</sub>/∂X<br>
+        　　+ ½ Σ (Γ<sup>J</sup> + αΓ<sup>K</sup>) ∂(μν|λσ)/∂X<br>
+        　　+ ½ Σ βΓ<sup>K</sup> ∂(μν|λσ)<sub>Y</sub>/∂X<br>
+        　　+ ∂<var>E</var><sub>xc</sub>/∂X + ∂<var>V</var><sub>nn</sub>/∂X</p>
+      <p><var>D</var> は SCF で収束した密度行列、<var>W</var> はエネルギー重み付き密度行列です。<span class="math">∂<var>E</var><sub>xc</sub>/∂X</span> は交換相関汎関数（DFT の交換の残りの割合を含む）の微分で、数値積分のグリッドで計算します。
+        α、β、ζ は、<a href="jk.html#dft">積分値のページの 05 節</a>の表のように libxc の <code>xc_hyb_cam_coef</code> で汎関数から取り出せます。</p>
+      <ul>
+        <li><strong>計算時間</strong>：全 4 つ組の 1 次微分を勾配に足した時間は、1/r<sub>12</sub> を 1 とすると、湯川型が H₂O 3 分子の cc-pVDZ（シェル 36 個）で 2.2 倍（ζ = 0.34、0.75）と 2.8 倍（ζ = 5）、H₂O 6 分子の STO-3G で 3.5 倍と 5.1 倍でした（3 回測った最小値。環境によって異なります）。
+          同じ条件の erfc の核（ω = 0.34）は 1.2〜1.4 倍です。サンプルの方法では 1/r<sub>12</sub> と湯川型を 1 回ずつ回るので、2 電子の項の合計は、1/r<sub>12</sub> だけの汎関数の 3〜6 倍程度になります。</li>
+        <li><strong>非制限（UKS）</strong>：Γ<sup>J</sup> は全電子の密度行列 <var>D</var> = <var>D</var><sup>α</sup> + <var>D</var><sup>β</sup> から作り、Γ<sup>K</sup> は −(<var>D</var><sup>α</sup><sub>μλ</sub><var>D</var><sup>α</sup><sub>νσ</sub> + <var>D</var><sup>β</sup><sub>μλ</sub><var>D</var><sup>β</sup><sub>νσ</sub>) を同じように対称にした形に変えます。</li>
+        <li><strong>ヘシアン</strong>：1 次微分は、CPKS 方程式の右辺（Fock 行列の微分）にも使います。ヘシアンの 2 電子の項に使う 2 次微分（78 個のシェルセット）も、同じ ζ を渡した微分次数 2 の <code class="libaoint-api">Evaluator</code> で計算でき、並びは<a href="../eri/deriv2.html#layout">電子反発積分の 2 次微分</a>と同じです。</li>
+        <li><strong>確かめ方</strong>：勾配を全原子について足すと 0 になること（並進不変性）と、座標をずらした全エネルギーの中心差分との比較で、足し込みの誤りを見つけられます。
+          湯川型の勾配を ζ で数値微分して符号を変えると、核 exp(−ζr<sub>12</sub>) の勾配になります（<a href="../stg/deriv1.html#sample">スレーター型ジェミナル積分の 1 次微分のページ</a>）。
+          PySCF の <code>CAMY_B3LYP</code> は交換の項を erf の核で作るので（<a href="jk.html#dft">積分値のページの 05 節</a>）、この勾配の比較には使えません。</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="jk.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">湯川ポテンシャルの積分から遮蔽した交換行列を作る</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

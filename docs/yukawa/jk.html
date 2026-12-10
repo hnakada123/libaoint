@@ -41,6 +41,12 @@
               <li aria-current="page">積分値</li>
             </ol>
           </nav>
+          <nav aria-label="湯川ポテンシャルのガイド">
+            <ol class="pager">
+              <li><a href="jk.html" aria-label="微分次数 0：湯川ポテンシャルの積分から遮蔽した交換行列を作る" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：湯川ポテンシャルの積分の 1 次微分を勾配に足し込む">1</a></li>
+            </ol>
+          </nav>
         </div>
         <p class="eyebrow">湯川ポテンシャル · 積分値</p>
         <h1>湯川ポテンシャルの積分から遮蔽した交換行列を作る</h1>
@@ -106,7 +112,7 @@
         <li><strong>スレーター型との関係</strong>：<span class="math">exp(−ζr) = −∂/∂ζ [exp(−ζr)/r]</span> なので、<code class="libaoint-api">Operator::stg</code> の積分は、湯川型の積分を ζ で微分して符号を変えたものです（<a href="../stg/f12.html#kernels">スレーター型ジェミナルのページの 02 節</a>）。</li>
         <li><strong>ζ を変える</strong>：<code>ev.<span class="libaoint-api">set_params</span>(zeta)</code> で変えられます。違う ζ に変えると、付けていた Schwarz の上限の表は外れます（<a href="#screening">03 節</a>）。同じ ζ を渡したときは外れません。</li>
         <li><strong>3 中心・2 中心</strong>：<code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::yukawa</span>, 0, 0.0, zeta, <span class="libaoint-api">BraKet::xs_xx</span>)</code> のように最後の引数で形を指定すると、3 中心積分 (P|exp(−ζr<sub>12</sub>)/r<sub>12</sub>|cd) と 2 中心積分（<code class="libaoint-api">BraKet::xs_xs</code>）も計算できます。</li>
-        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じ ζ で作れます。シェルセットの数（12 と 78）と並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じです。</li>
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じ ζ で作れます。シェルセットの数（12 と 78）と並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じです。勾配への足し込み方は<a href="deriv1.html">1 次微分のページ</a>で説明します。</li>
         <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_STG_X_COULOMB</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> で作り、<code><span class="libaoint-api">libaoint_evaluator_set_omega</span>(ev, zeta)</code> で ζ を渡します。
           名前は ω ですが、演算子の数のパラメータを設定する関数なので、ζ もこれで渡します。負の ζ では <code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code> が返ります。<a href="#sample">04 節</a>のサンプルの湯川型の J・K を C で作ると、表示したすべての桁が一致しました。</li>
       </ul>
@@ -402,7 +408,7 @@ delta(r)                        10.5880325275  5.2940162637</code></pre>
         <li><strong>非制限（UKS）</strong>：K<sub>x</sub><sup>α</sup>、K<sub>x</sub><sup>β</sup> をそれぞれのスピンの密度行列から作り、F<sup>α</sup> = H + J − K<sub>x</sub><sup>α</sup> + V<sub>xc</sub><sup>α</sup> とします。</li>
         <li><strong>計算時間</strong>：H₂O 3 分子（cc-pVDZ、シェル 36 個）の全 4 つ組の積分から J と K を作った時間は、1/r を 1 とすると、湯川型が ζ = 0.34、0.75 で 3.3 倍、ζ = 5 で 4.3 倍、erfc の核（ω = 0.34）が 1.35 倍でした（3 回測った最小値。環境によって異なります）。</li>
         <li><strong>F12 法</strong>：相関因子 f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ の V 中間体 ⟨ij|f<sub>12</sub>/r<sub>12</sub>|kl⟩ は、ζ = γ の湯川型の積分の −1/γ 倍です（<a href="../stg/f12.html#f12">スレーター型ジェミナルのページの 05 節</a>）。</li>
-        <li><strong>エネルギー勾配</strong>：交換の項の微分には、1/r と湯川型の 1 次微分を使います。シェルセットの並びと足し込み方は<a href="../eri/deriv1.html">電子反発積分の 1 次微分</a>と同じで、交換の項に α、β の係数が付くだけです。</li>
+        <li><strong>エネルギー勾配</strong>：交換の項の微分には、1/r と湯川型の 1 次微分を使います。シェルセットの並びと足し込み方は<a href="../eri/deriv1.html">電子反発積分の 1 次微分</a>と同じで、交換の項に α、β の係数が付くだけです（<a href="deriv1.html">1 次微分のページ</a>）。</li>
       </ul>
 
       <h2 id="algorithm"><span class="sec-num">06</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
@@ -436,7 +442,7 @@ delta(r)                        10.5880325275  5.2940162637</code></pre>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="../stg/f12.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">スレーター型ジェミナル積分で F12 法の積分を当てはめなしに作る</span></a>
-        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">湯川ポテンシャルの積分の 1 次微分を勾配に足し込む</span></a>
       </nav>
     </div>
   </main>

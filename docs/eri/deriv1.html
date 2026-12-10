@@ -428,7 +428,7 @@ grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
       <ul>
         <li><strong>非制限 Hartree–Fock（UHF）</strong>：Γ<sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub> − <var>D</var><sup>α</sup><sub>μλ</sub><var>D</var><sup>α</sup><sub>νσ</sub> − <var>D</var><sup>β</sup><sub>μλ</sub><var>D</var><sup>β</sup><sub>νσ</sub>（<var>D</var> = <var>D</var><sup>α</sup> + <var>D</var><sup>β</sup>）です。
           <code>contract_gamma</code> の Γ を、交換の項を同じように対称にした形に変えます。</li>
-        <li><strong>混成汎関数の DFT</strong>：交換の項（Γ の 2 項目）に厳密交換の割合を掛けます。距離分離ハイブリッド汎関数では、長距離・短距離・混合の核の微分次数 1 の <code class="libaoint-api">Evaluator</code> で、交換の項を同じ方法で足します（<a href="../rscoulomb/deriv1.html">距離分離クーロン積分の 1 次微分</a>）。
+        <li><strong>混成汎関数の DFT</strong>：交換の項（Γ の 2 項目）に厳密交換の割合を掛けます。距離分離ハイブリッド汎関数では、長距離・短距離・混合の核の微分次数 1 の <code class="libaoint-api">Evaluator</code> で、交換の項を同じ方法で足します（<a href="../rscoulomb/deriv1.html">距離分離クーロン積分の 1 次微分</a>、湯川型は<a href="../yukawa/deriv1.html">湯川ポテンシャルの積分の 1 次微分</a>）。
           交換相関汎関数そのものの微分は、数値積分のグリッドで計算します。</li>
         <li><strong>確かめ方</strong>：勾配を全原子について足すと 0 になること（並進不変性）と、座標をずらした全エネルギーの中心差分との比較で、足し込みの誤りを見つけられます。</li>
       </ul>
