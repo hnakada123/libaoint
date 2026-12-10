@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>距離分離クーロン積分から長距離・短距離の交換行列を作る | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#two-electron">距離分離クーロン</a></li>
+              <li aria-current="page">積分値</li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">距離分離クーロン · 積分値</p>
+        <h1>距離分離クーロン積分から長距離・短距離の交換行列を作る</h1>
+        <p class="lead">距離分離ハイブリッド汎関数（CAM-B3LYP、ωB97X、HSE06 など）では、電子間のクーロン相互作用 1/r<sub>12</sub> を誤差関数で長距離部分と短距離部分に分け、それぞれ別の割合で Hartree–Fock 交換を混ぜます。
+          libaoint は、長距離の erf(ωr<sub>12</sub>)/r<sub>12</sub>、短距離の erfc(ωr<sub>12</sub>)/r<sub>12</sub>、その線形結合の 3 つの核の 4 中心積分を、<a href="../eri/jk.html">電子反発積分</a>と同じ <code class="libaoint-api">compute2</code> で計算します。
+          このページでは、核とパラメータの渡し方と Schwarz の上限の注意点を説明し、H₂O / STO-3G の例で長距離・短距離の交換行列を作ります。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | erf(ωr<sub>12</sub>)/r<sub>12</sub> | cd),　(ab | erfc(ωr<sub>12</sub>)/r<sub>12</sub> | cd)</span>
+        <span class="math">(ab | (λ erf(ωr<sub>12</sub>) + σ erfc(ωr<sub>12</sub>))/r<sub>12</sub> | cd)</span>
+        <p>電子反発積分の 1/r<sub>12</sub> を、長距離の核 erf(ωr<sub>12</sub>)/r<sub>12</sub>、短距離の核 erfc(ωr<sub>12</sub>)/r<sub>12</sub>、その線形結合に置き換えた積分です（化学者表記）。
+          erf + erfc = 1 なので、長距離と短距離の積分の和は電子反発積分です。ω [bohr<sup>−1</sup>] は 2 つの部分を分ける距離分離パラメータで、核はおよそ 1/ω の距離で短距離から長距離に移り変わります。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#kernels"><span class="toc-num">02</span>3 つの核とパラメータ</a></li>
+        <li><a href="#screening"><span class="toc-num">03</span>Schwarz の上限</a></li>
+        <li><a href="#sample"><span class="toc-num">04</span>サンプルコード</a></li>
+        <li><a href="#dft"><span class="toc-num">05</span>距離分離ハイブリッド汎関数</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>計算アルゴリズム</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p>シェルの 4 つ組の選び方、出力の並び、8 重対称性は、<a href="../eri/jk.html">電子反発積分</a>と同じです。核は r<sub>12</sub> だけの関数なので、添字の入れ替えについての対称性もそのまま成り立ちます。
+        違うのは、<code class="libaoint-api">Evaluator</code> と Schwarz の上限の表を作るときの演算子とパラメータだけです。</p>
+      <ol>
+        <li><code class="libaoint-api">BasisContext</code> を作ります（<a href="../guide/basis-context.html">ガイド 03</a>）。</li>
+        <li>演算子とパラメータを決めます（<a href="#kernels">02 節</a>）。長距離は <code class="libaoint-api">Operator::erf_coulomb</code> と ω、短距離は <code class="libaoint-api">Operator::erfc_coulomb</code> と ω、混合は <code class="libaoint-api">Operator::erfx_coulomb</code> と (ω, λ, σ) です。</li>
+        <li><code><span class="libaoint-api">SchwarzBounds</span> bounds(context, op, 0, params)</code> で、同じ演算子とパラメータの Schwarz の上限の表を作ります（<a href="#screening">03 節</a>）。</li>
+        <li><code><span class="libaoint-api">Evaluator</span> ev(context, op, 0, 0.0, params)</code> を作り、<code class="libaoint-api">set_schwarz_bounds</code> で表を付けます。第 5 引数がパラメータです。</li>
+        <li>重複しないシェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼び、<var>J</var> と <var>K</var> に足し込みます（<a href="../eri/jk.html#symmetry">電子反発積分のページの 03 節</a>）。</li>
+      </ol>
+      <p>4 つ組の積分を <var>J</var> と <var>K</var> に足し込む関数は、<a href="../eri/jk.html#sample">電子反発積分のページ</a>の <code>add_jk_quartet</code> と <code>build_jk</code> をそのまま使えます。</p>
+
+      <h2 id="kernels"><span class="sec-num">02</span>3 つの核とパラメータ</h2>
+      <p>誤差関数 erf と相補誤差関数 erfc = 1 − erf で、1/r を次のように分けます。</p>
+      <p class="formula">1/r = erf(ωr)/r + erfc(ωr)/r</p>
+      <p>erf(ωr)/r は r = 0 で有限の値 2ω/√π をとり、r が大きいと 1/r に近づく長距離の核です。
+        erfc(ωr)/r は r = 0 で 1/r と同じように発散し、r が大きいと速く 0 に近づく短距離の核です。1/r に対する割合 erfc(ωr) は、ωr = 2 で 0.005、ωr = 3 で 2 × 10<sup>−5</sup> です。</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">演算子</th><th scope="col">核</th><th scope="col">パラメータ（第 5 引数）</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="libaoint-api">Operator::erf_coulomb</code></th>
+            <td><span class="nowrap">erf(ωr<sub>12</sub>)/r<sub>12</sub></span>（長距離）</td>
+            <td><code>double</code> の ω</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="libaoint-api">Operator::erfc_coulomb</code></th>
+            <td><span class="nowrap">erfc(ωr<sub>12</sub>)/r<sub>12</sub></span>（短距離）</td>
+            <td><code>double</code> の ω</td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="libaoint-api">Operator::erfx_coulomb</code></th>
+            <td><span class="nowrap">(λ erf(ωr<sub>12</sub>)</span> <span class="nowrap">+ σ erfc(ωr<sub>12</sub>))/r<sub>12</sub></span>（混合）</td>
+            <td><code>std::array&lt;double, 3&gt;{ω, λ, σ}</code></td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+      <ul>
+        <li><strong>混合のパラメータの順番</strong>：配列は (ω, λ, σ) の順で、λ が長距離（erf）、σ が短距離（erfc）の係数です。
+          (ω, 1, 0) は <code class="libaoint-api">erf_coulomb</code>、(ω, 0, 1) は <code class="libaoint-api">erfc_coulomb</code>、(ω, 1, 1) は 1/r と同じ積分になります。</li>
+        <li><strong>ω を省かない</strong>：パラメータを省くと ω = 0 になり、<code class="libaoint-api">erf_coulomb</code> の積分はすべて 0、<code class="libaoint-api">erfc_coulomb</code> は 1/r と同じ値になります。<code class="libaoint-api">erfx_coulomb</code> の既定値 (0, 0, 0) でもすべて 0 です。
+          どれもエラーにはならないので、ω は必ず渡します。</li>
+        <li><strong>ω の極限</strong>：ω → ∞ で erf の核は 1/r に、erfc の核は 0 に近づきます。
+          ω が小さいと erf(ωr)/r はほぼ定数 2ω/√π になり、長距離の積分は (2ω/√π) S<sub>ab</sub> S<sub>cd</sub>（S は重なり積分）に近づきます。</li>
+        <li><strong>ω を変える</strong>：<code>ev.<span class="libaoint-api">set_params</span>(omega)</code>（混合は配列）で変えられます。このとき付けていた Schwarz の上限の表は外れます（<a href="#screening">03 節</a>）。</li>
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じパラメータで作れます。シェルセットの並びは<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html">2 次微分</a>と同じです。</li>
+        <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_ERF_COULOMB</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> の最後の引数は precision なので、ω は作ったあとに <code>libaoint_evaluator_set_omega(ev, omega)</code> で設定します。
+          混合は <code class="libaoint-api">LIBAOINT_OP_ERFX_COULOMB</code> で作り、<code>libaoint_evaluator_set_erfx(ev, omega, lambda, sigma)</code> で設定します。</li>
+      </ul>
+
+      <h2 id="screening"><span class="sec-num">03</span>Schwarz の上限</h2>
+      <p>erf と erfc の核は正定値（フーリエ変換が正）なので、<a href="../eri/jk.html#screening">電子反発積分</a>と同じ Cauchy–Schwarz の不等式 |(ij|kl)| ≤ √(ij|ij) · √(kl|kl) が成り立ちます。
+        混合の核のフーリエ変換は (4π/k²)[σ + (λ − σ) exp(−k²/4ω²)] で、k = 0 で λ、k → ∞ で σ に比例します。そのため、λ と σ が同じ符号（どちらかが 0 でもよい）のときだけ成り立ちます。</p>
+      <ul>
+        <li><strong>同じ演算子とパラメータで作る</strong>：<code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 0, omega)</code> のように、表は <code class="libaoint-api">Evaluator</code> と同じ演算子・パラメータで作ります。
+          演算子かパラメータが違う表を <code class="libaoint-api">set_schwarz_bounds</code> に渡すと <code>std::invalid_argument</code> を投げます。1/r の表を流用することもできません。</li>
+        <li><strong>λ と σ が異符号の混合</strong>：<code class="libaoint-api">SchwarzBounds</code> のコンストラクタが <code>std::invalid_argument</code> を投げます。<code class="libaoint-api">SchwarzBounds::supports_operator</code> で前もって確かめられます。
+          このときは、erf と erfc の <code class="libaoint-api">Evaluator</code> にそれぞれの表を付けて <var>K</var><sub>LR</sub> と <var>K</var><sub>SR</sub> を作り、λ<var>K</var><sub>LR</sub> + σ<var>K</var><sub>SR</sub> と組み合わせます。</li>
+        <li><strong>パラメータを変えたとき</strong>：<code class="libaoint-api">set_params</code> でパラメータを変えると、付けていた表は外れます。外れたあとの <code class="libaoint-api">compute2</code> は、<code>cutoff</code> を渡しても 4 つ組を省かずに計算します（値は正しいままです）。新しいパラメータで表を作り、付け直します。</li>
+        <li><strong>C の場合</strong>：表は <code>libaoint_schwarz_create_omega(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_ERF_COULOMB</span>, 0, omega, <span class="libaoint-api">LIBAOINT_CART_NORM_STANDARD</span>)</code>、混合は <code class="libaoint-api">libaoint_schwarz_create_erfx</code> で作ります。異符号の λ、σ では NULL が返ります。
+          <code class="libaoint-api">libaoint_evaluator_set_schwarz_bounds</code> は ω を設定したあとに呼びます。先に呼ぶと、ω = 0 の <code class="libaoint-api">Evaluator</code> と表が合わず、<code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code> が返ります。</li>
+        <li><strong>距離による減衰</strong>：上限 √(ij|ij) · √(kl|kl) は 2 つの組の自己積分の積で、組の間の距離を含みません。短距離の核では離れた組の積分が速く小さくなりますが、この減り方は判定に使われません。</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">04</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、CAM-B3LYP のパラメータ ω = 0.33 bohr<sup>−1</sup>、λ = 0.65、σ = 0.19 で、1/r・長距離・短距離・混合の 4 つの核の <var>J</var> と <var>K</var> を作ります。
+        密度行列は<a href="../eri/jk.html#sample">電子反発積分のページ</a>と同じ <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) です。
+        長距離と短距離の <var>K</var> を表示し、4 つの核の 2 電子エネルギーの項を並べます。最後に、erf + erfc = 1 と混合の核の式で検算します。次のコードを <code>rscoulomb_jk.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>rscoulomb_jk.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// add_jk_quartet と build_jk は、電子反発積分のページ（eri_jk.cpp）と同じ。
+// 核が変わっても、出力の並びと 8 重対称性は 1/r と同じ
+// シェルの 4 つ組 (ij|kl) の積分 buf を、J と K に足し込む。
+//   J_μν = Σ_λσ (μν|λσ) D_λσ,   K_μν = Σ_λσ (μλ|νσ) D_λσ
+// (ij|kl) は 8 重対称性で重複しない 4 つ組（i ≥ j、k ≥ l、組 (i, j) ≥ 組 (k, l)）とする
+void add_jk_quartet(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l, const double* buf,
+                    const std::vector&lt;double&gt;&amp; D, std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    // この 4 つ組が代表する、並べ替えた 4 つ組の数（縮重度）
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    std::size_t idx = 0;    // buf の添字：((a·nj + b)·nk + c)·nl + d
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    // (mn|rs) の 8 通りの並べ替えを、それぞれ重み deg / 8 で足す
+                    const double v = deg / 8.0 * buf[idx];
+                    J[m * nbf + n] += 2.0 * v * D[r * nbf + s];
+                    J[n * nbf + m] += 2.0 * v * D[r * nbf + s];
+                    J[r * nbf + s] += 2.0 * v * D[m * nbf + n];
+                    J[s * nbf + r] += 2.0 * v * D[m * nbf + n];
+                    K[m * nbf + r] += v * D[n * nbf + s];
+                    K[r * nbf + m] += v * D[n * nbf + s];
+                    K[m * nbf + s] += v * D[n * nbf + r];
+                    K[s * nbf + m] += v * D[n * nbf + r];
+                    K[n * nbf + r] += v * D[m * nbf + s];
+                    K[r * nbf + n] += v * D[m * nbf + s];
+                    K[n * nbf + s] += v * D[m * nbf + r];
+                    K[s * nbf + n] += v * D[m * nbf + r];
+                }
+            }
+        }
+    }
+}
+
+// 対称な密度行列 D から J と K を作る。Schwarz の上限が cutoff 未満の 4 つ組は省く
+int build_jk(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D, double cutoff,
+             std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    J.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    K.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    int computed = 0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    if (eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, cutoff)) {
+                        add_jk_quartet(ctx, i, j, k, l, buf.data(), D, J, K);
+                        ++computed;
+                    }    // false のときは上限が cutoff 未満で、buf は書かれない
+                }
+            }
+        }
+    }
+    return computed;
+}
+
+void print_matrix(const char* name, const std::vector&lt;double&gt;&amp; M, std::size_t nbf)
+{
+    std::printf("%s\n", name);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            std::printf("%10.6f", M[m * nbf + n]);
+        }
+        std::printf("\n");
+    }
+}
+
+double max_diff(const std::vector&lt;double&gt;&amp; A, const std::vector&lt;double&gt;&amp; B)
+{
+    double d = 0.0;
+    for (std::size_t x = 0; x &lt; A.size(); ++x) {
+        d = std::max(d, std::fabs(A[x] - B[x]));
+    }
+    return d;
+}
+
+int main()
+{
+    const <span class="libaoint-api">BasisContext</span> context = make_context(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // CAM-B3LYP の距離分離パラメータ ω [bohr^-1] と、長距離・短距離の HF 交換の割合 λ、σ
+    const double omega = 0.33, lambda = 0.65, sigma = 0.19;
+    const std::array&lt;double, 3&gt; cam{omega, lambda, sigma};    // erfx_coulomb の (ω, λ, σ)
+
+    // 核ごとに、同じ核・同じパラメータで作った Schwarz の上限の表を付ける
+    const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 0);
+    <span class="libaoint-api">Evaluator</span> eri(context, <span class="libaoint-api">Operator::coulomb</span>);                            // 1/r
+    eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds);
+
+    const <span class="libaoint-api">SchwarzBounds</span> bounds_lr(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 0, omega);
+    <span class="libaoint-api">Evaluator</span> lr(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 0, 0.0, omega);          // erf(ωr)/r
+    lr.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds_lr);
+
+    const <span class="libaoint-api">SchwarzBounds</span> bounds_sr(context, <span class="libaoint-api">Operator::erfc_coulomb</span>, 0, omega);
+    <span class="libaoint-api">Evaluator</span> sr(context, <span class="libaoint-api">Operator::erfc_coulomb</span>, 0, 0.0, omega);         // erfc(ωr)/r
+    sr.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds_sr);
+
+    const <span class="libaoint-api">SchwarzBounds</span> bounds_x(context, <span class="libaoint-api">Operator::erfx_coulomb</span>, 0, cam);
+    <span class="libaoint-api">Evaluator</span> mixed(context, <span class="libaoint-api">Operator::erfx_coulomb</span>, 0, 0.0, cam);   // (λ erf + σ erfc)/r
+    mixed.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds_x);
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    std::vector&lt;double&gt; J, K, J_lr, K_lr, J_sr, K_sr, J_x, K_x;
+    build_jk(eri, D, 1e-12, J, K);
+    build_jk(lr, D, 1e-12, J_lr, K_lr);
+    build_jk(sr, D, 1e-12, J_sr, K_sr);
+    build_jk(mixed, D, 1e-12, J_x, K_x);
+    print_matrix("K_LR (erf)", K_lr, nbf);
+    print_matrix("K_SR (erfc)", K_sr, nbf);
+
+    std::printf("\nomega = %.2f, lambda = %.2f, sigma = %.2f\n", omega, lambda, sigma);
+    std::printf("%-24s %14s %13s\n", "kernel", "1/2 tr(DJ)", "1/4 tr(DK)");
+    const char* names[] = {"1/r", "erf(wr)/r  long range", "erfc(wr)/r short range",
+                           "mixed (lambda, sigma)"};
+    const std::vector&lt;double&gt;* Js[] = {&amp;J, &amp;J_lr, &amp;J_sr, &amp;J_x};
+    const std::vector&lt;double&gt;* Ks[] = {&amp;K, &amp;K_lr, &amp;K_sr, &amp;K_x};
+    for (int t = 0; t &lt; 4; ++t) {
+        double ej = 0.0, ek = 0.0;
+        for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+            ej += 0.5 * D[x] * (*Js[t])[x];
+            ek += 0.25 * D[x] * (*Ks[t])[x];
+        }
+        std::printf("%-24s %14.10f %13.10f\n", names[t], ej, ek);
+    }
+
+    // 検算：erf + erfc = 1 なので J_LR + J_SR = J、K_LR + K_SR = K。
+    // 混合の核は λ erf + σ erfc なので K_x = λ K_LR + σ K_SR
+    std::vector&lt;double&gt; J_sum(nbf * nbf), K_sum(nbf * nbf), K_comb(nbf * nbf);
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        J_sum[x] = J_lr[x] + J_sr[x];
+        K_sum[x] = K_lr[x] + K_sr[x];
+        K_comb[x] = lambda * K_lr[x] + sigma * K_sr[x];
+    }
+    std::printf("\nmax |J_LR + J_SR - J| = %.1e\n", max_diff(J_sum, J));
+    std::printf("max |K_LR + K_SR - K| = %.1e\n", max_diff(K_sum, K));
+    std::printf("max |K_x - (lambda K_LR + sigma K_SR)| = %.1e\n", max_diff(K_x, K_comb));
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const <span class="libaoint-api">SchwarzBounds</span> bounds_lr(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 0, omega)</code></dt>
+        <dd>長距離の核の Schwarz の上限の表を作ります。第 4 引数のパラメータは、<code class="libaoint-api">Evaluator</code> と同じ値にします。</dd>
+        <dt><code><span class="libaoint-api">Evaluator</span> lr(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 0, 0.0, omega)</code></dt>
+        <dd>長距離の核の <code class="libaoint-api">Evaluator</code> を作ります。第 5 引数が ω です。短距離は <code class="libaoint-api">Operator::erfc_coulomb</code> で同じように作ります。</dd>
+        <dt><code>const std::array&lt;double, 3&gt; cam{omega, lambda, sigma}</code></dt>
+        <dd>混合の核 <code class="libaoint-api">Operator::erfx_coulomb</code> のパラメータ (ω, λ, σ) です。表と <code class="libaoint-api">Evaluator</code> の両方に渡します。</dd>
+        <dt><code>build_jk(ev, D, cutoff, J, K)</code></dt>
+        <dd><a href="../eri/jk.html#sample">電子反発積分のページ</a>と同じ関数です。<code class="libaoint-api">Evaluator</code> の核によらず使えます。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>rscoulomb_jk.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude rscoulomb_jk.cpp build/libaoint.a -pthread -o rscoulomb_jk
+./rscoulomb_jk</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>K_LR (erf)
+  0.480533  0.372494  0.143381  0.112298  0.120032  0.252757  0.181025
+  0.372494  0.352989  0.152321  0.127685  0.145429  0.274336  0.189281
+  0.143381  0.152321  0.074335  0.057733  0.066634  0.121217  0.084626
+  0.112298  0.127685  0.057733  0.059653  0.060031  0.113762  0.067599
+  0.120032  0.145429  0.066634  0.060031  0.081310  0.130906  0.091360
+  0.252757  0.274336  0.121217  0.113762  0.130906  0.238257  0.153991
+  0.181025  0.189281  0.084626  0.067599  0.091360  0.153991  0.114969
+K_SR (erfc)
+  5.228617  1.283353  0.326481  0.253300  0.239402  0.439470  0.355710
+  1.283353  0.691210  0.285076  0.240524  0.247790  0.355004  0.233817
+  0.326481  0.285076  0.282948  0.083801  0.088488  0.132390  0.098185
+  0.253300  0.240524  0.083801  0.279598  0.081885  0.194740  0.037065
+  0.239402  0.247790  0.088488  0.081885  0.285474  0.184636  0.126481
+  0.439470  0.355004  0.132390  0.194740  0.184636  0.304368  0.126102
+  0.355710  0.233817  0.098185  0.037065  0.126481  0.126102  0.137669
+
+omega = 0.33, lambda = 0.65, sigma = 0.19
+kernel                       1/2 tr(DJ)    1/4 tr(DK)
+1/r                        5.7351794822  2.5547356307
+erf(wr)/r  long range      1.1928799452  0.4701024062
+erfc(wr)/r short range     4.5422995370  2.0846332244
+mixed (lambda, sigma)      1.6384088764  0.7016468767
+
+max |J_LR + J_SR - J| = 2.7e-15
+max |K_LR + K_SR - K| = 5.6e-16
+max |K_x - (lambda K_LR + sigma K_SR)| = 2.2e-16</code></pre>
+      <p>1/r の行は電子反発積分のページと同じ値です。長距離と短距離の和は 1/r と、混合の <var>K</var> は 0.65 <var>K</var><sub>LR</sub> + 0.19 <var>K</var><sub>SR</sub> と、10<sup>−15</sup> 程度の差で一致します。表示される値は環境によって異なります。
+        コンパクトな O 1s の対角要素では、<var>K</var> の 5.71 のうち 5.23 が短距離の核から来ます。
+        同じ指数・係数・座標を与えた PySCF（<code>cart=True</code>）で、<code>mol.with_range_coulomb(ω)</code>（長距離）と <code>with_range_coulomb(−ω)</code>（短距離）として作った <var>J</var>・<var>K</var> とも、10<sup>−14</sup> 程度の差で一致します。</p>
+
+      <h2 id="dft"><span class="sec-num">05</span>距離分離ハイブリッド汎関数</h2>
+      <p>距離分離ハイブリッド汎関数の閉殻の Kohn–Sham 計算では、Fock 行列の交換行列を長距離と短距離の <var>K</var> の線形結合に置き換えます。<var>J</var> は 1/r のままです。</p>
+      <p class="formula"><var>K</var><sub>x</sub> = λ <var>K</var><sub>LR</sub> + σ <var>K</var><sub>SR</sub><br>
+        <var>F</var> = <var>H</var> + <var>J</var> − ½ <var>K</var><sub>x</sub> + <var>V</var><sub>xc</sub><br>
+        <var>E</var><sub>x</sub><sup>HF</sup> = −¼ tr(<var>D</var><var>K</var><sub>x</sub>)</p>
+      <p><var>V</var><sub>xc</sub> は DFT の交換相関ポテンシャルで、残りの割合の DFT 交換を含みます。<var>K</var><sub>x</sub> は混合の核の <code class="libaoint-api">Evaluator</code> 1 つで作れます。
+        σ<var>K</var> + (λ − σ)<var>K</var><sub>LR</sub> のように、1/r と長距離の <var>K</var> から組み合わせても同じ行列です。主な汎関数のパラメータは次のとおりです（λ が長距離、σ が短距離の HF 交換の割合）。</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">汎関数</th><th scope="col">ω [bohr<sup>−1</sup>]</th><th scope="col">λ</th><th scope="col">σ</th><th scope="col">使う演算子</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">CAM-B3LYP</th><td>0.33</td><td>0.65</td><td>0.19</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">ωB97X</th><td>0.3</td><td>1</td><td>0.157706</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">ωB97X-D</th><td>0.2</td><td>1</td><td>0.222036</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">ωB97X-V</th><td>0.3</td><td>1</td><td>0.167</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">ωB97M-V</th><td>0.3</td><td>1</td><td>0.15</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">LRC-ωPBEh</th><td>0.2</td><td>1</td><td>0.2</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">LC-ωPBE</th><td>0.4</td><td>1</td><td>0</td><td><code class="libaoint-api">erf_coulomb</code></td></tr>
+          <tr><th scope="row">HSE06</th><td>0.11</td><td>0</td><td>0.25</td><td><code class="libaoint-api">erfc_coulomb</code>（<var>K</var> に 0.25 を掛ける）</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>値は libxc の定義で、PySCF（2.12.1）の <code>rsh_and_hybrid_coeff</code> が返す (omega, alpha, hyb) が (ω, λ, σ) にあたります。同じ名前の汎関数でも、プログラムによって ω などが違う版があります。
+        PySCF の CAM-B3LYP の交換行列 hyb·<var>K</var> + (alpha − hyb)·<var>K</var><sub>LR</sub> は、サンプルの <var>K</var><sub>x</sub> と 10<sup>−15</sup> 程度の差で一致します。</p>
+      <ul>
+        <li><strong>非制限（UKS）</strong>：<var>K</var><sub>x</sub><sup>α</sup>、<var>K</var><sub>x</sub><sup>β</sup> をそれぞれのスピンの密度行列から作り、<var>F</var><sup>α</sup> = <var>H</var> + <var>J</var> − <var>K</var><sub>x</sub><sup>α</sup> + <var>V</var><sub>xc</sub><sup>α</sup> とします。</li>
+        <li><strong>距離分離法</strong>：短距離を DFT、長距離を波動関数法（MP2、結合クラスターなど）で扱う方法では、長距離の部分の 2 電子積分すべてに erf の核を使います。分子軌道への変換は 1/r の積分と同じ方法でできます。</li>
+        <li><strong>エネルギー勾配</strong>：交換の項の微分には、混合の核（または長距離・短距離の核）の 1 次微分を使います。シェルセットの並びと足し込み方は<a href="../eri/deriv1.html">電子反発積分の 1 次微分</a>と同じで、交換の項に λ、σ の係数が付くだけです。</li>
+      </ul>
+
+      <h2 id="algorithm"><span class="sec-num">06</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
+      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。距離分離の核の積分は、<a href="../eri/jk.html#algorithm">電子反発積分</a>と同じ PH+MD 法と Rys 求積法で計算し、変わるのは Boys 関数の部分だけです。
+        記号は電子反発積分のページと同じで、ρ = pq/(p + q)、T = ρ|P − Q|² です。</p>
+      <ol class="steps">
+        <li><div><strong>erf の核の Boys 関数。</strong> erf(ωr)/r = (2/√π) ∫<sub>0</sub><sup>ω</sup> exp(−u²r²) du で、1/r はこの積分の上限を ∞ にしたものです。
+          4 中心積分の導出をこの式でたどると、ρ が ρθ²（θ² = ω²/(ω² + ρ)）に変わり、前因子に θ が掛かります。そのため、R<sup>(m)</sup><sub>000</sub> の Boys 関数を次のように置き換えます。
+          <p class="formula">F<sub>m</sub>(T) → θ<sup>2m+1</sup> F<sub>m</sub>(θ²T)</p></div></li>
+        <li><div><strong>3 つの核をまとめる。</strong> erfc の核は 1/r − erf、混合の核は σ/r + (λ − σ) erf/r と、1/r の項と erf の項の和に直します。
+          係数を (c<sub>1</sub>, c<sub>2</sub>) とすると、erf は (0, 1)、erfc は (1, −1)、混合は (σ, λ − σ) です。PH+MD 法では Boys 関数を
+          <p class="formula">c<sub>1</sub> F<sub>m</sub>(T) + c<sub>2</sub> θ<sup>2m+1</sup> F<sub>m</sub>(θ²T)</p>
+          に置き換え、そのあとの漸化式と和は 1/r と同じ 1 回の計算で済ませます。Rys 求積法では、T での根と重み（重みに c<sub>1</sub> を掛ける）N 点と、θ²T での根を θ² 倍し重みに c<sub>2</sub>θ を掛けた N 点を合わせて、2N 点の求積にします。erf の核だけなら N 点です。</div></li>
+        <li><div><strong>ω の特別な値。</strong> ω = 0 では erf の項を落とし、ω = ∞ では erf の項を 1/r の項に足します。係数が 0 になった項は計算しません。</div></li>
+      </ol>
+      <p><a href="../eri/jk.html#algorithm">電子反発積分のページ</a>と同じ 2 つの s 型関数 a、b（α = β = 1 bohr<sup>−2</sup>、距離 1 bohr）で、ω = 1 bohr<sup>−1</sup> のときを確かめます。
+        (aa|bb) では ρ = 1 なので θ = 1/√2 で、長距離の積分は erf(1/√2) ≈ 0.6826894921、短距離の積分は erf(1) − erf(1/√2) ≈ 0.1600113008 です。
+        長距離の値は、1/r の値 erf(√ρ R)/R（R = 1 bohr）の ρ を ρθ² = 1/2 に変えたもので、片方の電荷分布を指数 ω² のガウス分布でさらに広げたときのクーロンエネルギーにあたります。
+        (ab|ab) では T = 0 なので、長距離の積分は <span class="nowrap">(2/√π) e<sup>−1</sup> θ</span> ≈ 0.2935253263、短距離の積分は <span class="nowrap">(2/√π) e<sup>−1</sup> (1 − θ)</span> ≈ 0.1215821711 です。</p>
+      <p>実装は次のファイルにあります。</p>
+      <ul>
+        <li><strong>パラメータから係数へ</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine_params.cpp"><code>src/engine_params.cpp</code></a> の <code>populate_two_body_operator</code>、ω の特別な値の扱いは <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/engine_types.hpp"><code>src/engine/engine_types.hpp</code></a> の <code>normalize_rsh_scales</code> です。</li>
+        <li><strong>PH+MD 法の Boys 関数</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_eri_simd.hpp"><code>src/engine/md_eri_simd.hpp</code></a> の <code>boys_func_maybe_lr</code>。</li>
+        <li><strong>Rys 求積法の根と重み</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_internal.hpp"><code>src/engine/rys_direct_internal.hpp</code></a> の <code>fill_rys_rsh_roots</code>。</li>
+        <li><strong>Schwarz の上限が使えるかの判定</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz.cpp"><code>src/schwarz.cpp</code></a> の <code>is_psd_two_body_kernel</code>。</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> では、erf と erfc の核の積分値（<span class="math">ℓ</span> ≤ 3、ω = 0.4）と erf の核の 1 次微分（<span class="math">ℓ</span> ≤ 2、ω = 0.7）を libint2 と比べます。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_libint2_api_engine.cpp"><code>tests/test_libint2_api_engine.cpp</code></a> では s 型関数の閉じた式と ω = 0 の既定値を、<a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_api.cpp"><code>tests/test_api.cpp</code></a> では erf + erfc = 1/r を確かめます。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_schwarz.cpp"><code>tests/test_schwarz.cpp</code></a> では、混合の核の上限と、異符号の λ、σ を受け付けないことを確かめます。</p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="../eri/jk.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">電子反発積分から Coulomb 行列・交換行列を作る</span></a>
+        <a class="page-nav-next" href="../eri/deriv1.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">電子反発積分の 1 次微分を勾配に足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -359,7 +359,7 @@ max |K - K(all quartets)| = 2.7e-15</code></pre>
         <li><strong>非制限 Hartree–Fock（UHF）</strong>：<var>J</var> は全電子の密度行列 <var>D</var><sup>α</sup> + <var>D</var><sup>β</sup> から作り、<var>K</var><sup>α</sup>、<var>K</var><sup>β</sup> はそれぞれのスピンの密度行列から作ります。
           Fock 行列は <var>F</var><sup>α</sup> = <var>H</var> + <var>J</var> − <var>K</var><sup>α</sup> です。<code>add_jk_quartet</code> を <var>J</var> 用と <var>K</var> 用に分ければ、1 回の 4 つ組のループで 3 つの行列を作れます。</li>
         <li><strong>混成汎関数の DFT</strong>：<var>K</var> に厳密交換の割合を掛けて Fock 行列に加えます。長距離補正（距離分離）の汎関数では、
-          <code class="libaoint-api">Operator::erf_coulomb</code> の <code class="libaoint-api">Evaluator</code> を別に作り、長距離部分の <var>K</var> を同じ方法で作ります。</li>
+          <code class="libaoint-api">Operator::erf_coulomb</code> の <code class="libaoint-api">Evaluator</code> を別に作り、長距離部分の <var>K</var> を同じ方法で作ります（<a href="../rscoulomb/jk.html">距離分離クーロンのページ</a>）。</li>
         <li><strong>反復ごとの計算</strong>：<code class="libaoint-api">Evaluator</code> と <code class="libaoint-api">SchwarzBounds</code> は分子の座標で決まるので、SCF の間は作り直しません。反復ごとに変わるのは <var>D</var> だけです。</li>
       </ul>
 
