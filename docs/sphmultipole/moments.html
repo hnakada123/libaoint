@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>球面電気多極子モーメントを計算する | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#one-electron">球面電気多極子</a></li>
+              <li aria-current="page">積分値</li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">球面電気多極子 · 積分値</p>
+        <h1>球面電気多極子モーメントを計算する</h1>
+        <p class="lead">球面電気多極子モーメントは、電荷分布を実の正則立体調和関数 R<sub><span class="math">ℓ</span>m</sub> で特徴づける量です。
+          <span class="math">ℓ</span> 次の多極子を 2<span class="math">ℓ</span> + 1 個の独立な成分で表すので、直交座標の (<span class="math">ℓ</span> + 1)(<span class="math">ℓ</span> + 2)/2 成分より少なく、トレースを除く必要もありません。
+          libaoint の <code class="libaoint-api">Operator::sphemultipole</code> は、<span class="math">ℓ</span> = 0（電荷）から <span class="math">ℓ</span> = 4（16 極子）までの 25 成分の積分をまとめて返します。
+          このページでは、<a href="../multipole/moments.html">直交座標の電気多極子のページ</a>と同じ H₂O / STO-3G の例で、成分の並びと規格化、密度行列から球面多極子モーメントを作る方法、よく使われる Racah の規格化への変換を説明します。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨a | R<sub>ℓm</sub>(r − O) | b⟩　(0 ≤ ℓ ≤ 4, −ℓ ≤ m ≤ ℓ)</span>
+        <span class="math">q<sub>ℓm</sub> = Σ<sub>A</sub> Z<sub>A</sub> R<sub>ℓm</sub>(R<sub>A</sub> − O) − Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | R<sub>ℓm</sub>(r − O) | ν⟩</span>
+        <p>R<sub><var>ℓ</var>m</sub> は実の正則立体調和関数で、Pérez-Jordá と Yang（1996）の規格化（R<sub><var>ℓ</var>0</sub> = r<sup><var>ℓ</var></sup> P<sub><var>ℓ</var></sub>(cos θ) / <var>ℓ</var>!）です。座標は原点 O から測ります。
+          密度行列 <var>D</var> と縮約した電子の項（電子の電荷は −1）に、原子核 A（電荷 Z<sub>A</sub>、座標 R<sub>A</sub>）の項を足すと、原点 O のまわりの球面多極子モーメント q<sub><var>ℓ</var>m</sub> になります（原子単位）。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>成分の並びと規格化</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>サンプルコード</a></li>
+        <li><a href="#racah"><span class="toc-num">04</span>Racah の規格化と直交座標の多極子</a></li>
+        <li><a href="#origin"><span class="toc-num">05</span>原点を移す</a></li>
+        <li><a href="#uses"><span class="toc-num">06</span>ほかの使い方</a></li>
+        <li><a href="#c"><span class="toc-num">07</span>C からの呼び出し</a></li>
+        <li><a href="#algorithm"><span class="toc-num">08</span>計算アルゴリズム</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p>密度行列 <var>D</var> から、原点 O のまわりの球面多極子モーメント q<sub><span class="math">ℓ</span>m</sub> を次の式で作ります。座標は bohr、モーメントは原子単位（e a<sub>0</sub><sup><span class="math">ℓ</span></sup>）です。</p>
+      <p class="formula">q<sub><span class="math">ℓ</span>m</sub> = Σ<sub>A</sub> Z<sub>A</sub> R<sub><span class="math">ℓ</span>m</sub>(R<sub>A</sub> − O)<br>− Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | R<sub><span class="math">ℓ</span>m</sub>(r − O) | ν⟩</p>
+      <p>第 1 項は原子核によるもの、第 2 項は電子によるもので、電子の電荷が −1 なので負号が付きます。R<sub><span class="math">ℓ</span>m</sub> は x、y、z の多項式（<a href="#layout">02 節</a>）なので、原子核の項はホスト側で計算します。</p>
+      <ol>
+        <li><code class="libaoint-api">BasisContext</code> を作ります（<a href="../guide/basis-context.html">ガイド 03</a>）。</li>
+        <li>原点 O を決め、<code><span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::sphemultipole</span>, 0, 0.0, origin)</code> を作ります。第 5 引数が原点です。</li>
+        <li><code class="libaoint-api">compute_matrix</code> で、25 成分の行列をまとめて書き込みます（<a href="#layout">02 節</a>）。</li>
+        <li>成分ごとに <var>D</var> と縮約して電子の項を作り、原子核の項から引きます。</li>
+      </ol>
+      <p>1〜3 は分子と原点が決まったときに 1 回だけ行います。密度行列が変わったら、4 だけを繰り返します。
+        成分 0 は R<sub>00</sub> = 1 で重なり行列 <var>S</var> なので、q<sub>00</sub> は全電荷です。</p>
+      <h2 id="layout"><span class="sec-num">02</span>成分の並びと規格化</h2>
+      <p><code>ev.<span class="libaoint-api">compute_matrix</span>(M.data(), ws)</code> は、25 個の成分の nbf × nbf 行列を続けて書き込みます。<span class="math">ℓ</span> = 0〜4、m = −<span class="math">ℓ</span>〜<span class="math">ℓ</span> の成分 c = <span class="math">ℓ</span>² + <span class="math">ℓ</span> + m の μ 行 ν 列は、次の位置にあります。</p>
+      <p class="formula">M[(c · nbf + μ) · nbf + ν]</p>
+      <p>x、y、z を r − O の成分として、<span class="math">ℓ</span> ≤ 3 の R<sub><span class="math">ℓ</span>m</sub> は次のとおりです。</p>
+      <ul>
+        <li><span class="math">ℓ</span> = 0（c = 0）：R<sub>00</sub> = 1</li>
+        <li><span class="math">ℓ</span> = 1（c = 1〜3）：R<sub>1,−1</sub> = −y/2、R<sub>10</sub> = z、R<sub>11</sub> = −x/2</li>
+        <li><span class="math">ℓ</span> = 2（c = 4〜8）：R<sub>2,−2</sub> = xy/4、R<sub>2,−1</sub> = −yz/2、R<sub>20</sub> = (2z² − x² − y²)/4、R<sub>21</sub> = −xz/2、R<sub>22</sub> = (x² − y²)/8</li>
+        <li><span class="math">ℓ</span> = 3（c = 9〜15）：R<sub>3,−3</sub> = −y(3x² − y²)/48、R<sub>3,−2</sub> = xyz/4、R<sub>3,−1</sub> = −y(4z² − x² − y²)/16、R<sub>30</sub> = z(2z² − 3x² − 3y²)/12、
+          R<sub>31</sub> = −x(4z² − x² − y²)/16、R<sub>32</sub> = z(x² − y²)/8、R<sub>33</sub> = −x(x² − 3y²)/48</li>
+        <li><span class="math">ℓ</span> = 4（c = 16〜24）：R<sub>40</sub> = (8z⁴ − 24z²(x² + y²) + 3(x² + y²)²)/192 など。下の漸化式で作ります。</li>
+      </ul>
+      <p>一般には、Condon–Shortley の位相を含まない Legendre 陪関数 P<sub><span class="math">ℓ</span></sub><sup>m</sup> を使って、m ≥ 0 について次のように書けます。m &gt; 0 は cos mφ 型、m &lt; 0 は sin |m|φ 型です。</p>
+      <p class="formula">R<sub><span class="math">ℓ</span>m</sub> = (−1)<sup>m</sup> r<sup><span class="math">ℓ</span></sup> P<sub><span class="math">ℓ</span></sub><sup>m</sup>(cos θ) cos mφ / (<span class="math">ℓ</span> + m)!<br>
+        R<sub><span class="math">ℓ</span>,−m</sub> = (−1)<sup>m</sup> r<sup><span class="math">ℓ</span></sup> P<sub><span class="math">ℓ</span></sub><sup>m</sup>(cos θ) sin mφ / (<span class="math">ℓ</span> + m)!</p>
+      <p>ホスト側では、W<sub><span class="math">ℓ</span>m</sub> = R<sub><span class="math">ℓ</span>m</sub> + i R<sub><span class="math">ℓ</span>,−m</sub>（m ≥ 0）をまとめた複素数で、次の漸化式を使うと簡単です（<a href="#sample">03 節</a>のサンプルコードの <code>solid_harmonics</code>）。R<sub><span class="math">ℓ</span>,−m</sub> は W<sub><span class="math">ℓ</span>m</sub> の虚部です。</p>
+      <p class="formula">W<sub>00</sub> = 1<br>W<sub><span class="math">ℓ</span>+1,<span class="math">ℓ</span>+1</sub> = −(x + i y) W<sub><span class="math">ℓ</span><span class="math">ℓ</span></sub> / (2<span class="math">ℓ</span> + 2)<br>
+        W<sub><span class="math">ℓ</span>+1,m</sub> = ((2<span class="math">ℓ</span> + 1) z W<sub><span class="math">ℓ</span>m</sub> − r² W<sub><span class="math">ℓ</span>−1,m</sub>)<br>/ ((<span class="math">ℓ</span> + m + 1)(<span class="math">ℓ</span> − m + 1))</p>
+      <ul>
+        <li><strong>符号</strong>：値は R<sub><span class="math">ℓ</span>m</sub>(r − O) の積分そのもので、電子の電荷 −1 は含みません。m が奇数の成分には (−1)<sup>m</sup> の負号が付くので、たとえば q<sub>11</sub> = −μ<sub>x</sub>/2 です。</li>
+        <li><strong>規格化</strong>：同じ <span class="math">ℓ</span> の中でも、成分ごとに係数が違います（R<sub>21</sub> = −xz/2 と R<sub>22</sub> = (x² − y²)/8 など）。ほかのプログラムや文献の値と比べるときは、Racah の規格化（<a href="#racah">04 節</a>）に直します。</li>
+        <li><strong>成分の数</strong>：<code class="libaoint-api">Operator::sphemultipole</code> は、いつも <span class="math">ℓ</span> = 0〜4 の 25 成分を返します。<span class="math">ℓ</span> ≤ 2 だけが要るときも 25 成分の領域を用意し、使う成分だけを縮約します。
+          直交座標の多極子は八極子（<code class="libaoint-api">Operator::emultipole3</code>）までなので、16 極子（<span class="math">ℓ</span> = 4）はこの演算子で計算します。</li>
+        <li><strong>扱えるシェル</strong>：どの成分も対称行列です。微分次数 0 では <span class="math">ℓ</span> ≤ 6 のシェルまで使え、球面調和関数のシェルでも成分の並びは同じです。
+          行列の一部だけを計算するときは、<a href="../guide/matrices.html#block">ガイド 04</a> の <code class="libaoint-api">compute_matrix_block</code> を使います。</li>
+      </ul>
+      <h2 id="sample"><span class="sec-num">03</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、原点 (0, 0, 0) のまわりの 25 個の球面多極子モーメント q<sub><span class="math">ℓ</span>m</sub> と、Racah の規格化の Q<sub><span class="math">ℓ</span>m</sub>（<a href="#racah">04 節</a>）を表示します。
+        密度行列には、<a href="../multipole/moments.html#sample">直交座標の電気多極子のページ</a>と同じ固定した対称行列 <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) を使います。
+        最後に、<span class="math">ℓ</span> = 1, 2 の Q<sub><span class="math">ℓ</span>m</sub> が、<code class="libaoint-api">Operator::emultipole2</code> から作った双極子モーメントと四極子モーメントに一致することを確かめます。次のコードを <code>sphmultipole_moments.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>sphmultipole_moments.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;complex&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// 実の正則立体調和関数 R_ℓm(x, y, z)（ℓ ≤ 4）を、成分 c = ℓ² + ℓ + m の位置に入れて返す。
+// 複素の R_ℓm（m ≥ 0）を漸化式で作り、m ≥ 0 は実部、m &lt; 0 は R_ℓ|m| の虚部を取る：
+//   R_00 = 1,  R_ℓ+1,ℓ+1 = −(x + i y) R_ℓℓ / (2ℓ + 2),
+//   R_ℓ+1,m = ((2ℓ + 1) z R_ℓm − r² R_ℓ−1,m) / ((ℓ + m + 1)(ℓ − m + 1))
+std::array&lt;double, 25&gt; solid_harmonics(double x, double y, double z)
+{
+    std::complex&lt;double&gt; R[5][5] = {};
+    const double r2 = x * x + y * y + z * z;
+    R[0][0] = 1.0;
+    for (int l = 0; l &lt; 4; ++l) {
+        R[l + 1][l + 1] = -std::complex&lt;double&gt;(x, y) * R[l][l] / (2.0 * l + 2.0);
+        for (int m = 0; m &lt;= l; ++m) {
+            const std::complex&lt;double&gt; lower = m &lt;= l - 1 ? R[l - 1][m] : 0.0;    // R_ℓ−1,m
+            R[l + 1][m] = ((2.0 * l + 1.0) * z * R[l][m] - r2 * lower) /
+                          ((l + m + 1.0) * (l - m + 1.0));
+        }
+    }
+    std::array&lt;double, 25&gt; out{};
+    for (int l = 0; l &lt;= 4; ++l) {
+        for (int m = -l; m &lt;= l; ++m) {
+            out[l * l + l + m] = m &gt;= 0 ? R[l][m].real() : R[l][-m].imag();
+        }
+    }
+    return out;
+}
+
+// 原点 O のまわりの球面多極子モーメント q_ℓm（成分 c = ℓ² + ℓ + m、原子単位）
+std::array&lt;double, 25&gt; spherical_moments(const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                         const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                         const std::vector&lt;double&gt;&amp; D,
+                                         const std::array&lt;double, 3&gt;&amp; origin)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+
+    // 成分 c は ⟨μ| R_ℓm(r − O) |ν⟩（ℓ = 0〜4、m = −ℓ〜ℓ）
+    const <span class="libaoint-api">Evaluator</span> spherical(ctx, <span class="libaoint-api">Operator::sphemultipole</span>, 0, 0.0, origin);
+    std::vector&lt;double&gt; M(spherical.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);    // 25 × nbf × nbf
+    <span class="libaoint-api">Workspace</span> ws;
+    spherical.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+
+    std::array&lt;double, 25&gt; q{};
+    // 原子核の項：電荷 Z_A の点電荷が位置 R_A − O にある
+    for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+        const std::array&lt;double, 25&gt; R = solid_harmonics(
+            atom.xyz[0] - origin[0], atom.xyz[1] - origin[1], atom.xyz[2] - origin[2]);
+        for (int c = 0; c &lt; 25; ++c) {
+            q[c] += atom.Z * R[c];
+        }
+    }
+    // 電子の項：電子の電荷は −1
+    for (int c = 0; c &lt; 25; ++c) {
+        const double* Mc = M.data() + c * nbf * nbf;    // 成分 c の行列
+        double sum = 0.0;
+        for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+            sum += D[k] * Mc[k];
+        }
+        q[c] -= sum;
+    }
+    return q;
+}
+
+// Racah の規格化の Q_ℓm への変換係数 (−1)^m √((2 − δ_m0)(ℓ + |m|)! (ℓ − |m|)!)
+double racah_factor(int l, int m)
+{
+    const int am = std::abs(m);
+    const double f = std::tgamma(l + am + 1.0) * std::tgamma(l - am + 1.0);
+    return (am % 2 == 0 ? 1.0 : -1.0) * std::sqrt((m == 0 ? 1.0 : 2.0) * f);
+}
+
+// 検算用：直交座標の 1 次・2 次モーメント（積分値のページと同じ計算）。
+// 戻り値は 1, x, y, z, xx, xy, xz, yy, yz, zz の 10 成分
+std::array&lt;double, 10&gt; cartesian_moments(const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                         const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                         const std::vector&lt;double&gt;&amp; D,
+                                         const std::array&lt;double, 3&gt;&amp; origin)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const <span class="libaoint-api">Evaluator</span> quadrupole(ctx, <span class="libaoint-api">Operator::emultipole2</span>, 0, 0.0, origin);
+    std::vector&lt;double&gt; M(quadrupole.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);    // 10 × nbf × nbf
+    <span class="libaoint-api">Workspace</span> ws;
+    quadrupole.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+
+    std::array&lt;double, 10&gt; m{};
+    for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+        const double x = atom.xyz[0] - origin[0];
+        const double y = atom.xyz[1] - origin[1];
+        const double z = atom.xyz[2] - origin[2];
+        const std::array&lt;double, 10&gt; r{1.0, x, y, z, x * x, x * y, x * z, y * y, y * z, z * z};
+        for (int c = 0; c &lt; 10; ++c) {
+            m[c] += atom.Z * r[c];
+        }
+    }
+    for (int c = 0; c &lt; 10; ++c) {
+        for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+            m[c] -= D[k] * M[c * nbf * nbf + k];
+        }
+    }
+    return m;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t k = 0; k &lt; nbf; ++k) {
+            D[m * nbf + k] = 1.0 / static_cast&lt;double&gt;(1 + m + k);
+        }
+    }
+
+    const std::array&lt;double, 3&gt; origin{0.0, 0.0, 0.0};
+    const std::array&lt;double, 25&gt; q = spherical_moments(context, atoms, D, origin);
+
+    std::printf("spherical multipole moments about O = (0, 0, 0)\n");
+    std::printf(" l   m          q_lm   Q_lm (Racah)\n");
+    std::array&lt;double, 25&gt; Q{};
+    for (int l = 0; l &lt;= 4; ++l) {
+        for (int m = -l; m &lt;= l; ++m) {
+            const int c = l * l + l + m;
+            Q[c] = racah_factor(l, m) * q[c];
+            std::printf("%2d  %2d  %12.8f  %12.8f\n", l, m, q[c], Q[c]);
+        }
+    }
+
+    // 検算：Racah の規格化の ℓ = 1, 2 は、双極子 μ とトレースを除いた四極子 Θ で表せる
+    const std::array&lt;double, 10&gt; mc = cartesian_moments(context, atoms, D, origin);
+    const double tr = mc[4] + mc[7] + mc[9];
+    const double txx = 1.5 * mc[4] - 0.5 * tr, tyy = 1.5 * mc[7] - 0.5 * tr;
+    const double tzz = 1.5 * mc[9] - 0.5 * tr;
+    const double txy = 1.5 * mc[5], txz = 1.5 * mc[6], tyz = 1.5 * mc[8];
+    const double s = 1.0 / std::sqrt(3.0);
+    // Q_1,−1 = μ_y, Q_10 = μ_z, Q_11 = μ_x
+    const std::array&lt;double, 3&gt; mu{mc[2], mc[3], mc[1]};
+    // Q_2,−2 = 2Θ_xy/√3, Q_2,−1 = 2Θ_yz/√3, Q_20 = Θ_zz, Q_21 = 2Θ_xz/√3, Q_22 = (Θ_xx − Θ_yy)/√3
+    const std::array&lt;double, 5&gt; theta{2 * s * txy, 2 * s * tyz, tzz, 2 * s * txz,
+                                      s * (txx - tyy)};
+    double err_mu = 0.0, err_theta = 0.0;
+    for (int k = 0; k &lt; 3; ++k) {
+        err_mu = std::max(err_mu, std::fabs(Q[1 + k] - mu[k]));
+    }
+    for (int k = 0; k &lt; 5; ++k) {
+        err_theta = std::max(err_theta, std::fabs(Q[4 + k] - theta[k]));
+    }
+    std::printf("\nmax |Q_1m - mu|    = %.1e\n", err_mu);
+    std::printf("max |Q_2m - Theta| = %.1e\n", err_theta);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const <span class="libaoint-api">Evaluator</span> spherical(ctx, <span class="libaoint-api">Operator::sphemultipole</span>, 0, 0.0, origin)</code></dt>
+        <dd>第 3 引数は微分次数、第 4 引数はスクリーニングの閾値（0 は使わない）、第 5 引数は多極子の原点 O（bohr）です。<span class="math">ℓ</span> = 0〜4 の 25 成分を計算します。</dd>
+        <dt><code>solid_harmonics(x, y, z)</code></dt>
+        <dd>原子核の項に使う R<sub><span class="math">ℓ</span>m</sub>(x, y, z) の 25 個の値を、<a href="#layout">02 節</a>の漸化式で作ります。</dd>
+        <dt><code>spherical_moments(ctx, atoms, D, origin)</code></dt>
+        <dd>原点 O のまわりの q<sub><span class="math">ℓ</span>m</sub> を返します。原子核の項を足してから、成分ごとに電子の項を引きます。</dd>
+        <dt><code>racah_factor(l, m)</code></dt>
+        <dd>q<sub><span class="math">ℓ</span>m</sub> を Racah の規格化の Q<sub><span class="math">ℓ</span>m</sub> に直す係数です（<a href="#racah">04 節</a>）。</dd>
+        <dt><code>cartesian_moments(ctx, atoms, D, origin)</code></dt>
+        <dd>検算用に、直交座標の 1 次・2 次モーメントを計算します。<a href="../multipole/moments.html#sample">直交座標の電気多極子のページ</a>と同じ計算です。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>sphmultipole_moments.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude sphmultipole_moments.cpp build/libaoint.a -pthread -o sphmultipole_moments
+./sphmultipole_moments</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>spherical multipole moments about O = (0, 0, 0)
+ l   m          q_lm   Q_lm (Racah)
+ 0   0    7.37959678    7.37959678
+ 1  -1    0.26310793   -0.52621586
+ 1   0    1.46204079    1.46204079
+ 1   1    0.24926568   -0.49853136
+ 2  -2   -0.02575256   -0.17841897
+ 2  -1    0.10109424   -0.35020073
+ 2   0    0.13328266    0.26656532
+ 2   1    0.06862587   -0.23772699
+ 2   2   -0.44988260   -3.11687808
+ 3  -3   -0.00443268    0.16820842
+ 3  -2   -0.00046109   -0.00714317
+ 3  -1    0.00832213   -0.08153987
+ 3   0   -0.61329658   -3.67977949
+ 3   1    0.00353514   -0.03463717
+ 3   2   -0.49896298   -7.72990124
+ 3   3   -0.00253184    0.09607656
+ 4  -4    0.00001758    0.00499178
+ 4  -3   -0.00317293    0.31855957
+ 4  -2   -0.00009121   -0.00489491
+ 4  -1   -0.00378754    0.14372719
+ 4   0   -0.33183951   -7.96414824
+ 4   1   -0.00027928    0.01059786
+ 4   2   -0.20052858  -10.76149289
+ 4   3   -0.00138777    0.13933123
+ 4   4    0.01960036    5.56595103
+
+max |Q_1m - mu|    = 4.4e-16
+max |Q_2m - Theta| = 8.9e-16</code></pre>
+      <p>q<sub>00</sub> = 7.38 は、<a href="../multipole/moments.html#sample">直交座標の電気多極子のページ</a>の全電荷 q と同じです。q<sub>10</sub> は μ<sub>z</sub>、q<sub>11</sub> と q<sub>1,−1</sub> は −μ<sub>x</sub>/2 と −μ<sub>y</sub>/2 で、Racah の規格化の Q<sub>20</sub> は同じページの Θ<sub>zz</sub> = 0.26656532 です。
+        最後の 2 行は、Racah の規格化の <span class="math">ℓ</span> = 1, 2 が μ と Θ に 10<sup>−15</sup> 程度で一致することを示しています。
+        25 個の q<sub><span class="math">ℓ</span>m</sub> はすべて、同じ指数・係数・座標を与えた PySCF（<code>cart=True</code>）の <code>int1e_r</code>〜<code>int1e_rrrr</code> から作った値と、表示した桁まで一致します。</p>
+      <h2 id="racah"><span class="sec-num">04</span>Racah の規格化と直交座標の多極子</h2>
+      <p>分子間相互作用の文献（Stone の教科書 <i>The Theory of Intermolecular Forces</i> など）や分散多極子解析では、Racah の規格化の正則立体調和関数で多極子モーメントを表すのが一般的です。
+        Racah の規格化では R<sub>10</sub> = z、R<sub>11c</sub> = x、R<sub>21c</sub> = √3 xz、R<sub>22c</sub> = (√3/2)(x² − y²) で、q<sub><span class="math">ℓ</span>m</sub> との関係は次のとおりです。</p>
+      <p class="formula">Q<sub><span class="math">ℓ</span>m</sub> = (−1)<sup>m</sup> q<sub><span class="math">ℓ</span>m</sub><br>× √((2 − δ<sub>m0</sub>)(<span class="math">ℓ</span> + |m|)! (<span class="math">ℓ</span> − |m|)!)</p>
+      <p>Q<sub><span class="math">ℓ</span>m</sub>（m &gt; 0）が Stone の表記の Q<sub><span class="math">ℓ</span>mc</sub>、Q<sub><span class="math">ℓ</span>,−m</sub> が Q<sub><span class="math">ℓ</span>ms</sub> にあたります。<span class="math">ℓ</span> = 1, 2 は、双極子モーメント μ と、Buckingham のトレースを除いた四極子モーメント Θ（<a href="../multipole/moments.html#quadrupole">直交座標の電気多極子のページの 05 節</a>）で表せます。</p>
+      <ul>
+        <li><span class="math">ℓ</span> = 1：Q<sub>10</sub> = μ<sub>z</sub>、Q<sub>11</sub> = μ<sub>x</sub>、Q<sub>1,−1</sub> = μ<sub>y</sub></li>
+        <li><span class="math">ℓ</span> = 2：Q<sub>20</sub> = Θ<sub>zz</sub>、Q<sub>21</sub> = (2/√3) Θ<sub>xz</sub>、Q<sub>2,−1</sub> = (2/√3) Θ<sub>yz</sub>、Q<sub>22</sub> = (Θ<sub>xx</sub> − Θ<sub>yy</sub>)/√3、Q<sub>2,−2</sub> = (2/√3) Θ<sub>xy</sub></li>
+      </ul>
+      <p><span class="math">ℓ</span> = 3, 4 の Q<sub>30</sub>、Q<sub>40</sub> は、Buckingham の定義のトレースを除いた八極子 Ω<sub>zzz</sub>、16 極子 Φ<sub>zzzz</sub> と同じです。
+        単位は e a<sub>0</sub><sup><span class="math">ℓ</span></sup> で、<span class="math">ℓ</span> = 1, 2 の SI 単位への換算は<a href="../multipole/moments.html#quadrupole">直交座標のページ</a>と同じです。</p>
+      <h2 id="origin"><span class="sec-num">05</span>原点を移す</h2>
+      <p>原点を O から O′ に移したときのモーメントは、積分を計算し直さなくても、元の原点の同じ次数以下のモーメントから作れます。
+        <a href="#layout">02 節</a>の W と同じように、M<sub><span class="math">ℓ</span>m</sub> = q<sub><span class="math">ℓ</span>m</sub> + i q<sub><span class="math">ℓ</span>,−m</sub>（m ≥ 0）、M<sub><span class="math">ℓ</span>,−m</sub> = (−1)<sup>m</sup> M<sub><span class="math">ℓ</span>m</sub>* とおくと（W<sub><span class="math">ℓ</span>,−m</sub> も同じ）、次の式になります。</p>
+      <p class="formula">M<sub><span class="math">ℓ</span>m</sub>(O′) = Σ<sub>j=0</sub><sup><span class="math">ℓ</span></sup> Σ<sub>k</sub> M<sub>jk</sub>(O) W<sub><span class="math">ℓ</span>−j, m−k</sub>(O − O′)</p>
+      <p>k の和は |k| ≤ j と |m − k| ≤ <span class="math">ℓ</span> − j を満たす範囲を取ります。Pérez-Jordá と Yang の規格化では、この平行移動の式に余分な係数が付きません。高速多極子法でこの規格化がよく使われるのはそのためです。
+        サンプルコードの <var>D</var> で、原点 (0, 0, 0) と (0.3, −0.2, 0.5) の q<sub><span class="math">ℓ</span>m</sub> を libaoint で計算すると、この式は <span class="math">ℓ</span> ≤ 4 のすべての成分で 10<sup>−15</sup> 程度まで成り立ちます。</p>
+      <ul>
+        <li><strong>中性の分子</strong>：全電荷が 0 なら、0 でない最も低い次数のモーメント（極性分子では双極子）は原点によりません。それより高い次数は原点によるので、原点を添えて示します。</li>
+        <li><strong>原点を変えて計算し直す</strong>：<code>ev.<span class="libaoint-api">set_params</span>(origin)</code> で原点を変えてから <code class="libaoint-api">compute_matrix</code> を呼ぶと、新しい原点の積分になります。
+          <code class="libaoint-api">Evaluator</code> を作り直した場合と同じ値です。設定の変更は、複数のスレッドで <code class="libaoint-api">Evaluator</code> を共有する前に行います。</li>
+      </ul>
+      <h2 id="uses"><span class="sec-num">06</span>ほかの使い方</h2>
+      <ul>
+        <li><strong>分子間の静電相互作用</strong>：2 つの分子の電荷分布が重ならないとき、静電相互作用エネルギーは、両分子の多極子モーメントと分子間の距離・向きで展開できます。球面成分を使うと、<span class="math">ℓ</span> ごとに 2<span class="math">ℓ</span> + 1 成分で済みます。</li>
+        <li><strong>分散多極子・力場のパラメータ</strong>：分子全体を 1 つの原点で展開すると収束が遅いので、Stone の分散多極子解析（DMA）などでは、電荷分布を原子などの点に分け、それぞれの点を原点にした多極子で表します。
+          AMOEBA のような多極子を使う力場のパラメータは、こうした原子ごとの多極子をもとに作ります。原子を原点にした積分は、<code class="libaoint-api">set_params</code> で原点を変えて計算できます。</li>
+        <li><strong>多極子モーメントの核座標微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> で、6 × 25 個、21 × 25 個のシェルセットを計算できます。並びは直交座標の多極子と同じです（<a href="../multipole/deriv1.html#sets">1 次微分</a>、<a href="../multipole/deriv2.html#sets">2 次微分</a>）。</li>
+      </ul>
+      <h2 id="c"><span class="sec-num">07</span>C からの呼び出し</h2>
+      <p>C では、<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_SPHEMULTIPOLE</span>, …)</code> で <code class="libaoint-api">Evaluator</code> を作り、<code class="libaoint-api">libaoint_evaluator_set_origin</code> で原点を指定します。
+        原点を指定しないときは (0, 0, 0) です。<code class="libaoint-api">libaoint_evaluator_compute_matrix</code> が書き込む成分の並びは C++ と同じです。次の例は q<sub>20</sub> を計算します。</p>
+      <pre><code>/* basis は libaoint_basis_create_flat で作った基底（ガイド 03 の basis_flat.c と同じ） */
+/* 球面多極子の積分：ℓ = 0〜4 の 25 成分。原点 O は libaoint_evaluator_set_origin で指定する */
+const double sph_origin[3] = {0.0, 0.0, 0.0};
+<span class="libaoint-api">libaoint_evaluator_t</span>* sph = <span class="libaoint-api">libaoint_evaluator_create</span>(
+    basis, NULL, <span class="libaoint-api">LIBAOINT_OP_SPHEMULTIPOLE</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0);
+<span class="libaoint-api">libaoint_workspace_t</span>* ws = <span class="libaoint-api">libaoint_workspace_create</span>(0);
+const size_t nbf = <span class="libaoint-api">libaoint_basis_nbf</span>(basis);
+size_t ncomp = 0;                                          /* 成分の数（25） */
+double* M = NULL;
+if (sph == NULL || ws == NULL
+    || <span class="libaoint-api">libaoint_evaluator_set_origin</span>(sph, sph_origin) != <span class="libaoint-api">LIBAOINT_OK</span>
+    || <span class="libaoint-api">libaoint_evaluator_nshellsets</span>(sph, &amp;ncomp) != <span class="libaoint-api">LIBAOINT_OK</span>
+    || (M = malloc(ncomp * nbf * nbf * sizeof(double))) == NULL
+    || <span class="libaoint-api">libaoint_evaluator_compute_matrix</span>(sph, M, ws) != <span class="libaoint-api">LIBAOINT_OK</span>) {
+    fprintf(stderr, "libaoint: %s\n", <span class="libaoint-api">libaoint_last_error</span>());
+    return 1;
+}
+
+/* q_20：成分 c = ℓ² + ℓ + m = 6、R_20 = (2z² − x² − y²) / 4 */
+/* Z[a] と R[3a..3a+2] は原子 a の原子番号と座標、D は nbf × nbf の密度行列 */
+double q20 = 0.0;
+for (int a = 0; a &lt; NATOMS; ++a) {
+    const double x = R[3 * a] - sph_origin[0];
+    const double y = R[3 * a + 1] - sph_origin[1];
+    const double z = R[3 * a + 2] - sph_origin[2];
+    q20 += Z[a] * (2.0 * z * z - x * x - y * y) / 4.0;
+}
+const double* M20 = M + 6 * nbf * nbf;                     /* 成分 6 の行列 */
+for (size_t i = 0; i &lt; nbf * nbf; ++i) {
+    q20 -= D[i] * M20[i];
+}
+
+free(M);
+<span class="libaoint-api">libaoint_workspace_destroy</span>(ws);
+<span class="libaoint-api">libaoint_evaluator_destroy</span>(sph);</code></pre>
+      <p><a href="../guide/basis-context.html">ガイド 03</a> の <code>basis_flat.c</code> の基底と <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) を使うと、<a href="#sample">03 節</a>のサンプルコードと同じ q<sub>20</sub> = 0.13328266 が得られます。
+        コンパイルでは、ガイド 03 と同じく <code>-lstdc++</code> と <code>-lm</code> をリンクします。</p>
+      <h2 id="algorithm"><span class="sec-num">08</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
+      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。球面多極子の積分は、直交座標の 4 次までの多極子の積分を求め、R<sub><span class="math">ℓ</span>m</sub> の多項式の係数で足し合わせて作ります。</p>
+      <ol class="steps">
+        <li><div><strong>直交座標のモーメントを求める。</strong> <a href="../multipole/moments.html#algorithm">直交座標の電気多極子の計算アルゴリズム</a>で、0〜4 次の 1 + 3 + 6 + 10 + 15 = 35 成分の積分を求めます。原始関数の対ごとに、1 次元の表を 1 回作るだけです。</div></li>
+        <li><div><strong>球面成分に変換する。</strong> 各 R<sub><span class="math">ℓ</span>m</sub> は直交座標の単項式の和なので、35 成分の線形結合で 25 成分を作ります。0 でない係数は全部で 56 個（<span class="math">ℓ</span> = 4 の 9 成分で 28 個）です。
+          係数は、基底関数を実球面調和関数に変換する係数を Racah の規格化にそろえ、(−1)<sup>m</sup> / √((2 − δ<sub>m0</sub>)(<span class="math">ℓ</span> + |m|)! (<span class="math">ℓ</span> − |m|)!) を掛けて作ります（<a href="#racah">04 節</a>の関係の逆）。</div></li>
+        <li><div><strong>基底関数を変換する。</strong> 縮約と、球面調和関数のシェルへの変換は、ほかの一電子積分と同じです。</div></li>
+        <li><div><strong>微分を求める。</strong> 直交座標の多極子の微分（<a href="../multipole/moments.html#algorithm">同じ節の手順 4</a>）を 35 成分について求め、微分ごとに同じ係数で 25 成分に変換します。</div></li>
+      </ol>
+      <p><a href="../multipole/moments.html#algorithm">直交座標の電気多極子の計算例</a>と同じ 2 つの s 型関数 a、b（α = β = 1 bohr<sup>−2</sup>、a は原点、b は x 軸上 1 bohr）で、原点 O を A に置きます。
+        S = exp(−½)、P<sub>x</sub> = ½、<span class="nowrap">⟨a | x² | b⟩</span> = S/2、<span class="nowrap">⟨a | y² | b⟩</span> = <span class="nowrap">⟨a | z² | b⟩</span> = S/4 なので、
+        <span class="nowrap">⟨a | R<sub>11</sub> | b⟩</span> = −P<sub>x</sub> S/2 ≈ −0.1516326649、<span class="nowrap">⟨a | R<sub>20</sub> | b⟩</span> = −S/16 ≈ −0.0379081662、<span class="nowrap">⟨a | R<sub>22</sub> | b⟩</span> = S/32 ≈ 0.0189540831 です。</p>
+      <p>実装は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/one_electron.cpp"><code>src/engine/one_electron.cpp</code></a> の <code>spherical_multipole_terms</code>（変換の係数）にあります。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> では、各座標が −3〜3 bohr の範囲の無作為な原点で、<span class="math">ℓ</span> ≤ 5 のすべての組み合わせについて libint2 の <code>Operator::sphemultipole</code> と比べています。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_libint2_api_engine.cpp"><code>tests/test_libint2_api_engine.cpp</code></a> では、s 型関数で R<sub>00</sub>、R<sub>1m</sub>（3 成分）、R<sub>20</sub> の値を解析的な式と比べ、
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> では、1 次・2 次微分を有限差分と比べています。</p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="../guide/matrices.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">ガイド 04：積分を行列・テンソルで一括計算する</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
