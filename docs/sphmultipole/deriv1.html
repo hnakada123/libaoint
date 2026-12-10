@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>球面電気多極子の 1 次微分を計算する | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#one-electron">球面電気多極子</a></li>
+              <li aria-current="page">1 次微分</li>
+            </ol>
+          </nav>
+          <nav aria-label="球面電気多極子のガイド">
+            <ol class="pager">
+              <li><a href="moments.html" aria-label="微分次数 0：球面電気多極子モーメントを計算する">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：球面電気多極子の 1 次微分を計算する" aria-current="page">1</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">球面電気多極子 · 1 次微分</p>
+        <h1>球面電気多極子の 1 次微分を計算する</h1>
+        <p class="lead">球面多極子の積分を 2 つのシェルの中心 A、B の座標で微分すると、球面多極子モーメントの原子核座標についての微分と、分子の外の電荷が作るポテンシャル（電場勾配など）の中のエネルギー勾配が作れます。
+          このページでは、<a href="moments.html">積分値のページ</a>と同じ H₂O / STO-3G の例で、微分のシェルセットの並びと、25 成分すべてのモーメントの微分の作り方を説明します。
+          正則立体調和関数の微分が 1 つ低い次数の R<sub><span class="math">ℓ</span>m</sub> で書けることを使うと、原子核の項と検算を短く書けます。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">∂⟨a | R<sub>ℓm</sub>(r − O) | b⟩/∂A,　∂⟨a | R<sub>ℓm</sub>(r − O) | b⟩/∂B</span>
+        <span class="math">∂q<sub>ℓm</sub>/∂R<sub>Aj</sub></span>
+        <p>球面多極子の積分の、シェルの中心 A、B の座標についての 1 次微分です。原点 O は空間に固定し、微分しません。
+          密度行列と縮約して原子核の項を足すと、球面多極子モーメント q<sub><var>ℓ</var>m</sub> の、原子 A の j 座標 R<sub>Aj</sub> についての微分（密度行列を固定した積分の項）になります。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#sets"><span class="toc-num">02</span>150 個のシェルセット</a></li>
+        <li><a href="#moments"><span class="toc-num">03</span>多極子モーメントの原子核座標微分</a></li>
+        <li><a href="#potential"><span class="toc-num">04</span>外部ポテンシャルの中のエネルギー勾配</a></li>
+        <li><a href="#sample"><span class="toc-num">05</span>サンプルコード</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p>微分次数 1 の <code class="libaoint-api">Evaluator</code> は、シェルの組 1 つにつき、6 個の座標（A、B の x、y、z）それぞれについて 25 成分の微分を返します。
+        密度行列 <var>D</var> と縮約し、シェルが載っている原子の微分に足します。</p>
+      <ol>
+        <li><code class="libaoint-api">BasisContext</code> を作ります（<a href="../guide/basis-context.html">ガイド 03</a>）。</li>
+        <li><code><span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::sphemultipole</span>, 1, 0.0, origin)</code> を作ります。第 3 引数の 1 が微分次数、第 5 引数が原点です。</li>
+        <li>シェルの組 (i, j)（j ≤ i）ごとに <code>ev.<span class="libaoint-api">compute1</span>(i, j, buf, ws)</code> を呼び、微分のシェルセットを計算します（<a href="#sets">02 節</a>）。</li>
+        <li>各成分のシェルセットを密度行列と縮約し、A の微分をシェル i の原子に、B の微分をシェル j の原子に足します（<a href="#moments">03 節</a>）。</li>
+        <li>原子核の項 Z<sub>A</sub> ∂R<sub><span class="math">ℓ</span>m</sub>(R<sub>A</sub> − O)/∂R<sub>Aj</sub> を足します。</li>
+      </ol>
+      <p>シェルの組の選び方と原子への写し方は、<a href="../multipole/deriv1.html">直交座標の電気多極子の 1 次微分</a>と同じです。
+        微分次数 1 の <code class="libaoint-api">Evaluator</code> は積分値を返しません。モーメントそのものも要るときは、<a href="moments.html">積分値のページ</a>の微分次数 0 の <code class="libaoint-api">Evaluator</code> を別に作ります。</p>
+      <p>微分の計算方法は、<a href="moments.html#algorithm">積分値のページの「計算アルゴリズム」</a>で説明します。</p>
+      <h2 id="sets"><span class="sec-num">02</span>150 個のシェルセット</h2>
+      <p><code>ev.<span class="libaoint-api">compute1</span>(i, j, out, ws)</code> は、微分 d、成分 c の順にシェルセットを並べて <code>out</code> に書き込みます。
+        基底関数 μ = o<sub>i</sub> + a、ν = o<sub>j</sub> + b の微分は次の位置にあります。</p>
+      <p class="formula">out[((d · 25 + c) · n<sub>i</sub> + a) · n<sub>j</sub> + b]</p>
+      <dl class="args">
+        <dt>d = 0, 1, 2</dt>
+        <dd>中心 A（シェル i の中心）の x, y, z。</dd>
+        <dt>d = 3, 4, 5</dt>
+        <dd>中心 B（シェル j の中心）の x, y, z。</dd>
+        <dt>c = <span class="math">ℓ</span>² + <span class="math">ℓ</span> + m</dt>
+        <dd>積分値と同じ成分の並び（<a href="moments.html#layout">積分値のページの 02 節</a>）。<span class="math">ℓ</span> = 0〜4、m = −<span class="math">ℓ</span>〜<span class="math">ℓ</span> の 25 成分です。</dd>
+      </dl>
+      <p><code>ev.<span class="libaoint-api">nshellsets</span>()</code> は 6 × 25 = 150 を返します。<code>buf</code> の長さは <code>ev.<span class="libaoint-api">max_buffer_size</span>()</code> あれば足ります。微分次数 1 では <span class="math">ℓ</span> ≤ 5 のシェルまで使えます。</p>
+      <ul>
+        <li><strong>原点と並進不変性</strong>：原点 O は空間に固定されていて、O についての微分は返しません。A と B を同じ t だけ動かすことは、原点を −t 動かすことと同じなので、
+          (∂/∂A<sub>j</sub> + ∂/∂B<sub>j</sub>) <span class="nowrap">⟨μ | R<sub><span class="math">ℓ</span>m</sub>(r − O) | ν⟩</span> = <span class="nowrap">⟨μ | ∂<sub>j</sub>R<sub><span class="math">ℓ</span>m</sub>(r − O) | ν⟩</span> です。
+          R<sub><span class="math">ℓ</span>m</sub> の微分は 1 つ低い次数の R で書けるので、この和は積分値の <span class="math">ℓ</span> − 1 の成分から作れます。</li>
+        <li><strong>成分 0</strong>：成分 0（R<sub>00</sub> = 1、重なり）のシェルセットは、<code class="libaoint-api">Operator::overlap</code> の微分と同じ値です。</li>
+        <li><strong>符号</strong>：シェルセットは、電子の電荷を含まない積分の微分です。q<sub><span class="math">ℓ</span>m</sub> の電子の項には負号が付くので、縮約した値を引きます。</li>
+        <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_SPHEMULTIPOLE</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 1, 0.0)</code> で微分次数 1 の <code class="libaoint-api">Evaluator</code> を作り、<code class="libaoint-api">libaoint_evaluator_set_origin</code> で原点を指定します。
+          <code class="libaoint-api">libaoint_evaluator_compute1</code> の出力の並びは C++ と同じです。</li>
+      </ul>
+      <p>R<sub><span class="math">ℓ</span>m</sub> の微分は、積分値のページの W<sub><span class="math">ℓ</span>m</sub> = R<sub><span class="math">ℓ</span>m</sub> + i R<sub><span class="math">ℓ</span>,−m</sub>（m ≥ 0）を使うと次のように書けます。
+        m &lt; 0 では W<sub><span class="math">ℓ</span>,−m</sub> = (−1)<sup>m</sup> W<sub><span class="math">ℓ</span>m</sub>*、|m| &gt; <span class="math">ℓ</span> の W は 0 とします。</p>
+      <p class="formula">∂W<sub><span class="math">ℓ</span>m</sub>/∂z = W<sub><span class="math">ℓ</span>−1,m</sub><br>
+        ∂W<sub><span class="math">ℓ</span>m</sub>/∂x = (W<sub><span class="math">ℓ</span>−1,m+1</sub> − W<sub><span class="math">ℓ</span>−1,m−1</sub>) / 2<br>
+        ∂W<sub><span class="math">ℓ</span>m</sub>/∂y = −i (W<sub><span class="math">ℓ</span>−1,m−1</sub> + W<sub><span class="math">ℓ</span>−1,m+1</sub>) / 2</p>
+      <p>実の成分では、たとえば ∂R<sub><span class="math">ℓ</span>m</sub>/∂z = R<sub><span class="math">ℓ</span>−1,m</sub>、∂R<sub><span class="math">ℓ</span>0</sub>/∂x = R<sub><span class="math">ℓ</span>−1,1</sub>、∂R<sub><span class="math">ℓ</span>0</sub>/∂y = R<sub><span class="math">ℓ</span>−1,−1</sub> です。
+        Pérez-Jordá と Yang の規格化では、このように係数のない形になります。サンプルコードの <code>gradient</code> は、この式を 25 成分の配列に使います。</p>
+      <h2 id="moments"><span class="sec-num">03</span>多極子モーメントの原子核座標微分</h2>
+      <p>原子 A の j 座標 R<sub>Aj</sub> を動かすと、A の原子核の項と、A に載っている基底関数が変わります。密度行列を固定した微分は次のとおりです。</p>
+      <p class="formula">∂q<sub><span class="math">ℓ</span>m</sub>/∂R<sub>Aj</sub> = Z<sub>A</sub> ∂<sub>j</sub>R<sub><span class="math">ℓ</span>m</sub>(R<sub>A</sub> − O)<br>− Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂⟨μ | R<sub><span class="math">ℓ</span>m</sub>(r − O) | ν⟩/∂R<sub>Aj</sub></p>
+      <p>第 1 項は、<a href="#sets">02 節</a>の微分の式を、原子核の位置での R<sub><span class="math">ℓ</span>m</sub> の値に使って作ります。電子の項では、A のシェルセット（d = 0, 1, 2）をシェル i の原子 <code>context.<span class="libaoint-api">shell_atom</span>(i)</code> に、B のシェルセット（d = 3, 4, 5）をシェル j の原子に足します。</p>
+      <ul>
+        <li><strong>応答の項</strong>：SCF の密度行列は原子核座標によって変わるので、SCF の値には、CPHF 方程式で求めた密度行列の微分の項も要ります（<a href="../multipole/deriv1.html#apt">直交座標の 1 次微分のページ</a>と同じです）。
+          この項は小さくありません。RHF/STO-3G の H₂O で、O の z 座標についての q<sub>20</sub> の微分は、積分の項が 0.120、応答の項を含む値（SCF のモーメントの数値微分）が −0.017 です。</li>
+        <li><strong>和の規則</strong>：分子全体を t だけ動かすことは、原点を −t 動かすことと同じです。そのため Σ<sub>A</sub> ∂q<sub><span class="math">ℓ</span>m</sub>/∂R<sub>Aj</sub> は、∂<sub>j</sub>R<sub><span class="math">ℓ</span>m</sub> のモーメントになり、1 つ低い次数の q から作れます。
+          たとえば Σ<sub>A</sub> ∂q<sub><span class="math">ℓ</span>m</sub>/∂Z<sub>A</sub> = q<sub><span class="math">ℓ</span>−1,m</sub> で、<span class="math">ℓ</span> = 1 では全電荷 q<sub>00</sub> になります。密度行列を固定した積分の項でも、SCF の値でも成り立ちます。</li>
+        <li><strong>直交座標・Racah の規格化</strong>：<span class="math">ℓ</span> = 1 の成分は双極子モーメントで、q<sub>10</sub> = μ<sub>z</sub>、q<sub>11</sub> = −μ<sub>x</sub>/2、q<sub>1,−1</sub> = −μ<sub>y</sub>/2 です。その微分は原子極性テンソルです。
+          Racah の規格化の微分は、<a href="moments.html#racah">積分値のページの 04 節</a>と同じ係数を掛けて作ります。</li>
+        <li><strong>使い道</strong>：分子振動による四極子モーメントなどの変化（基準振動座標についての微分）は、零点振動による多極子モーメントの補正（振動平均）や、原子ごとの多極子が構造によって変わる力場に使います。</li>
+      </ul>
+      <h2 id="potential"><span class="sec-num">04</span>外部ポテンシャルの中のエネルギー勾配</h2>
+      <p>分子の外にある電荷が作る静電ポテンシャル φ は、分子のある領域でラプラス方程式を満たすので、原点 O のまわりで正則立体調和関数で展開できます。
+        展開の係数を c<sub><span class="math">ℓ</span>m</sub> とすると、一電子ハミルトニアンと原子核のエネルギーは次のように変わります（電子の電荷は −1）。</p>
+      <p class="formula">φ(r) = Σ<sub><span class="math">ℓ</span>m</sub> c<sub><span class="math">ℓ</span>m</sub> R<sub><span class="math">ℓ</span>m</sub>(r − O)<br>
+        h′<sub>μν</sub> = h<sub>μν</sub> − Σ<sub><span class="math">ℓ</span>m</sub> c<sub><span class="math">ℓ</span>m</sub> ⟨μ | R<sub><span class="math">ℓ</span>m</sub>(r − O) | ν⟩<br>
+        E′<sub>nuc</sub> = E<sub>nuc</sub> + Σ<sub>A</sub> Z<sub>A</sub> φ(R<sub>A</sub>)</p>
+      <p>相互作用エネルギーは Σ<sub><span class="math">ℓ</span>m</sub> c<sub><span class="math">ℓ</span>m</sub> q<sub><span class="math">ℓ</span>m</sub> です。一様な電場 F では c<sub>10</sub> = −F<sub>z</sub>、c<sub>11</sub> = 2F<sub>x</sub>、c<sub>1,−1</sub> = 2F<sub>y</sub> で、<a href="../multipole/deriv1.html#field">直交座標の 1 次微分のページ</a>の −F · μ になります。
+        z 軸方向の電場勾配 G<sub>zz</sub> = ∂F<sub>z</sub>/∂z（G<sub>xx</sub> = G<sub>yy</sub> = −G<sub>zz</sub>/2）では φ = −G<sub>zz</sub> R<sub>20</sub> で、相互作用は −G<sub>zz</sub> q<sub>20</sub> = −½ G<sub>zz</sub> Θ<sub>zz</sub> です。</p>
+      <p>このポテンシャルの中の SCF のエネルギーの原子核座標についての勾配は、<a href="../guide/gradient-hessian.html">ガイド 05</a> の項（<var>D</var> と <var>W</var> はポテンシャルの中の SCF の結果）に、次の項を足したものです。</p>
+      <p class="formula">Σ<sub><span class="math">ℓ</span>m</sub> c<sub><span class="math">ℓ</span>m</sub> ∂q<sub><span class="math">ℓ</span>m</sub>/∂R<sub>Aj</sub>　（<var>D</var> を固定した <a href="#moments">03 節</a>の微分）</p>
+      <p>SCF のエネルギーは密度行列について停留しているので、CPHF は要りません。
+        H₂O / STO-3G の RHF で c<sub>10</sub> = 0.003、c<sub>20</sub> = 0.01、c<sub>21</sub> = −0.004、c<sub>2,−2</sub> = 0.006 としたとき、PySCF の RHF の勾配にこの項を足した値は、エネルギーの数値微分と 2 × 10<sup>−9</sup> の差で一致しました。この項を除くと 4 × 10<sup>−3</sup> ずれます。</p>
+      <h2 id="sample"><span class="sec-num">05</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、<a href="moments.html#sample">積分値のページ</a>と同じ密度行列 <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) と原点 (0, 0, 0) で、25 成分すべての ∂q<sub><span class="math">ℓ</span>m</sub>/∂R<sub>Aj</sub> を計算し、<span class="math">ℓ</span> = 2 の成分を表示します。
+        最後に、2 つの方法で検算します。1 つは <a href="#moments">03 節</a>の和の規則、もう 1 つは原子を ±h 動かした q<sub><span class="math">ℓ</span>m</sub> の数値微分です。次のコードを <code>sphmultipole_deriv1.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>sphmultipole_deriv1.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;complex&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// 実の正則立体調和関数 R_ℓm(x, y, z)（ℓ ≤ 4、成分 c = ℓ² + ℓ + m）。積分値のページと同じ
+std::array&lt;double, 25&gt; solid_harmonics(double x, double y, double z)
+{
+    std::complex&lt;double&gt; R[5][5] = {};
+    const double r2 = x * x + y * y + z * z;
+    R[0][0] = 1.0;
+    for (int l = 0; l &lt; 4; ++l) {
+        R[l + 1][l + 1] = -std::complex&lt;double&gt;(x, y) * R[l][l] / (2.0 * l + 2.0);
+        for (int m = 0; m &lt;= l; ++m) {
+            const std::complex&lt;double&gt; lower = m &lt;= l - 1 ? R[l - 1][m] : 0.0;    // R_ℓ−1,m
+            R[l + 1][m] = ((2.0 * l + 1.0) * z * R[l][m] - r2 * lower) /
+                          ((l + m + 1.0) * (l - m + 1.0));
+        }
+    }
+    std::array&lt;double, 25&gt; out{};
+    for (int l = 0; l &lt;= 4; ++l) {
+        for (int m = -l; m &lt;= l; ++m) {
+            out[l * l + l + m] = m &gt;= 0 ? R[l][m].real() : R[l][-m].imag();
+        }
+    }
+    return out;
+}
+
+// 25 成分の配列 v を R_ℓm の値（またはモーメント q_ℓm）とみなし、座標 axis（0, 1, 2 = x, y, z）
+// についての微分 ∂R_ℓm を、1 つ低い次数の成分から作る。W_ℓm = v_ℓm + i v_ℓ,−m（m ≥ 0）として
+//   ∂_x W_ℓm = (W_ℓ−1,m+1 − W_ℓ−1,m−1) / 2,  ∂_y W_ℓm = −i (W_ℓ−1,m−1 + W_ℓ−1,m+1) / 2,
+//   ∂_z W_ℓm = W_ℓ−1,m。ただし W_ℓ,−m = (−1)^m W_ℓm*、|m| &gt; ℓ の W は 0
+std::array&lt;double, 25&gt; gradient(const std::array&lt;double, 25&gt;&amp; v, int axis)
+{
+    auto W = [&amp;](int l, int m) -&gt; std::complex&lt;double&gt; {
+        if (l &lt; 0 || std::abs(m) &gt; l) {
+            return 0.0;
+        }
+        const int am = std::abs(m);
+        const std::complex&lt;double&gt; w(v[l * l + l + am], am &gt; 0 ? v[l * l + l - am] : 0.0);
+        return m &gt;= 0 ? w : (am % 2 == 0 ? 1.0 : -1.0) * std::conj(w);
+    };
+    std::array&lt;double, 25&gt; g{};
+    for (int l = 1; l &lt;= 4; ++l) {
+        for (int m = 0; m &lt;= l; ++m) {
+            std::complex&lt;double&gt; d;
+            if (axis == 0) {
+                d = (W(l - 1, m + 1) - W(l - 1, m - 1)) / 2.0;
+            } else if (axis == 1) {
+                d = std::complex&lt;double&gt;(0.0, -0.5) * (W(l - 1, m - 1) + W(l - 1, m + 1));
+            } else {
+                d = W(l - 1, m);
+            }
+            g[l * l + l + m] = d.real();
+            if (m &gt; 0) {
+                g[l * l + l - m] = d.imag();
+            }
+        }
+    }
+    return g;
+}
+
+// 球面多極子モーメントの原子核座標微分（密度行列 D を固定）
+//   P[(3 A + j) × 25 + c] = ∂q_ℓm / ∂R_Aj
+//                         = Z_A ∂_j R_ℓm(R_A − O) − Σ_μν D_μν ∂⟨μ| R_ℓm(r − O) |ν⟩ / ∂R_Aj
+// ev は Operator::sphemultipole、微分次数 1、原点 origin の Evaluator
+std::vector&lt;double&gt; moment_derivatives(const <span class="libaoint-api">Evaluator</span>&amp; ev, const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                       const std::vector&lt;double&gt;&amp; D,
+                                       const std::array&lt;double, 3&gt;&amp; origin)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), natoms = atoms.size();
+    std::vector&lt;double&gt; P(3 * natoms * 25, 0.0);
+
+    // 原子核の項：R_ℓm の微分を、1 つ低い次数の R_ℓm から作る
+    for (std::size_t A = 0; A &lt; natoms; ++A) {
+        const <span class="sample-input">HostAtom</span>&amp; atom = atoms[A];
+        const std::array&lt;double, 25&gt; R = solid_harmonics(
+            atom.xyz[0] - origin[0], atom.xyz[1] - origin[1], atom.xyz[2] - origin[2]);
+        for (int j = 0; j &lt; 3; ++j) {
+            const std::array&lt;double, 25&gt; g = gradient(R, j);
+            for (int c = 0; c &lt; 25; ++c) {
+                P[(3 * A + j) * 25 + c] += atom.Z * g[c];
+            }
+        }
+    }
+
+    // 電子の項。シェルセット s = d × 25 + c は、微分 d（A_x, A_y, A_z, B_x, B_y, B_z）の成分 c
+    std::vector&lt;double&gt; buf(ev.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            ev.<span class="libaoint-api">compute1</span>(i, j, buf.data(), ws);
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            const double deg = i == j ? 1.0 : 2.0;    // (j, i) の分も含めるため i ≠ j は 2 倍
+            for (std::size_t d = 0; d &lt; 6; ++d) {
+                // 中心 A (d = 0〜2) はシェル i の原子、中心 B (d = 3〜5) はシェル j の原子
+                const std::size_t atom = d &lt; 3 ? ctx.<span class="libaoint-api">shell_atom</span>(i) : ctx.<span class="libaoint-api">shell_atom</span>(j);
+                const std::size_t axis = d % 3;
+                for (std::size_t c = 0; c &lt; 25; ++c) {
+                    const double* block = &amp;buf[(d * 25 + c) * ni * nj];
+                    double sum = 0.0;
+                    for (std::size_t a = 0; a &lt; ni; ++a) {
+                        for (std::size_t b = 0; b &lt; nj; ++b) {
+                            sum += D[(oi + a) * nbf + oj + b] * block[a * nj + b];
+                        }
+                    }
+                    P[(3 * atom + axis) * 25 + c] -= deg * sum;    // 電子の電荷は −1
+                }
+            }
+        }
+    }
+    return P;
+}
+
+// 検算用：原点 O のまわりの球面多極子モーメント q_ℓm（積分値のページと同じ計算）
+std::array&lt;double, 25&gt; spherical_moments(const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                         const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                         const std::vector&lt;double&gt;&amp; D,
+                                         const std::array&lt;double, 3&gt;&amp; origin)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const <span class="libaoint-api">Evaluator</span> spherical(ctx, <span class="libaoint-api">Operator::sphemultipole</span>, 0, 0.0, origin);
+    std::vector&lt;double&gt; M(spherical.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);    // 25 × nbf × nbf
+    <span class="libaoint-api">Workspace</span> ws;
+    spherical.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+
+    std::array&lt;double, 25&gt; q{};
+    for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+        const std::array&lt;double, 25&gt; R = solid_harmonics(
+            atom.xyz[0] - origin[0], atom.xyz[1] - origin[1], atom.xyz[2] - origin[2]);
+        for (int c = 0; c &lt; 25; ++c) {
+            q[c] += atom.Z * R[c];
+        }
+    }
+    for (int c = 0; c &lt; 25; ++c) {
+        for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+            q[c] -= D[k] * M[c * nbf * nbf + k];
+        }
+    }
+    return q;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>(), natoms = atoms.size();
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t k = 0; k &lt; nbf; ++k) {
+            D[m * nbf + k] = 1.0 / static_cast&lt;double&gt;(1 + m + k);
+        }
+    }
+
+    // 微分次数 1 の Evaluator：シェルの組ごとに 6 × 25 = 150 個のシェルセットを返す
+    const std::array&lt;double, 3&gt; origin{0.0, 0.0, 0.0};
+    const <span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::sphemultipole</span>, 1, 0.0, origin);
+    const std::vector&lt;double&gt; P = moment_derivatives(ev, atoms, D, origin);
+
+    // ℓ = 2 の成分（c = 4〜8、m = −2〜2）を表示する
+    const char* name[] = {"O ", "H1", "H2"};
+    const char axis[] = {'x', 'y', 'z'};
+    std::printf("d q_2m / d R_Aj (density matrix fixed)\n");
+    std::printf(" atom  j       m = -2       m = -1        m = 0        m = 1        m = 2\n");
+    for (std::size_t A = 0; A &lt; natoms; ++A) {
+        for (std::size_t j = 0; j &lt; 3; ++j) {
+            std::printf("  %s   %c ", name[A], axis[j]);
+            for (int c = 4; c &lt;= 8; ++c) {
+                std::printf(" %12.8f", P[(3 * A + j) * 25 + c]);
+            }
+            std::printf("\n");
+        }
+    }
+
+    // 検算 1：分子全体を動かすと原点だけを逆に動かしたのと同じなので、
+    // Σ_A ∂q_ℓm / ∂R_Aj は ∂_j R_ℓm のモーメントで、1 つ低い次数の q から作れる
+    const std::array&lt;double, 25&gt; q = spherical_moments(context, atoms, D, origin);
+    double err_sum = 0.0;
+    for (int j = 0; j &lt; 3; ++j) {
+        const std::array&lt;double, 25&gt; g = gradient(q, j);
+        for (int c = 0; c &lt; 25; ++c) {
+            double sum = 0.0;
+            for (std::size_t A = 0; A &lt; natoms; ++A) {
+                sum += P[(3 * A + j) * 25 + c];
+            }
+            err_sum = std::max(err_sum, std::fabs(sum - g[c]));
+        }
+    }
+    std::printf("\nmax |sum_A d q_lm/d R_Aj - (moment of d_j R_lm)| = %.1e\n", err_sum);
+
+    // 検算 2：原子を ±h 動かした q_ℓm の数値微分。BasisContext を作り直すので基底関数も動く
+    const double h = 1.0e-4;
+    double err_fd = 0.0;
+    for (std::size_t A = 0; A &lt; natoms; ++A) {
+        for (std::size_t j = 0; j &lt; 3; ++j) {
+            std::vector&lt;<span class="sample-input">HostAtom</span>&gt; plus = atoms, minus = atoms;
+            plus[A].xyz[j] += h;
+            minus[A].xyz[j] -= h;
+            const <span class="libaoint-api">BasisContext</span> ctx_plus = make_context(plus, <span class="sample-input">h2o_sto3g_shells</span>());
+            const <span class="libaoint-api">BasisContext</span> ctx_minus = make_context(minus, <span class="sample-input">h2o_sto3g_shells</span>());
+            const auto qp = spherical_moments(ctx_plus, plus, D, origin);
+            const auto qm = spherical_moments(ctx_minus, minus, D, origin);
+            for (int c = 0; c &lt; 25; ++c) {
+                const double fd = (qp[c] - qm[c]) / (2.0 * h);
+                err_fd = std::max(err_fd, std::fabs(P[(3 * A + j) * 25 + c] - fd));
+            }
+        }
+    }
+    std::printf("max |analytic - finite difference| = %.1e\n", err_fd);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>gradient(v, axis)</code></dt>
+        <dd>25 成分の配列 v を R<sub><span class="math">ℓ</span>m</sub> の値（またはモーメント q<sub><span class="math">ℓ</span>m</sub>）とみなし、<a href="#sets">02 節</a>の式で座標 axis についての微分を作ります。原子核の項と、和の規則の検算に使います。</dd>
+        <dt><code>const <span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::sphemultipole</span>, 1, 0.0, origin)</code></dt>
+        <dd>微分次数 1 の <code class="libaoint-api">Evaluator</code> を作ります。<code><span class="libaoint-api">nshellsets</span>()</code> は 6 × 25 = 150 を返します。</dd>
+        <dt><code>moment_derivatives(ev, atoms, D, origin)</code></dt>
+        <dd>∂q<sub><span class="math">ℓ</span>m</sub>/∂R<sub>Aj</sub>（3 × 原子数 行 × 25 列）を返します。原子核の項を足してから、j ≤ i のシェルの組ごとに 150 個のシェルセットを縮約して電子の項を引きます。</dd>
+        <dt><code>solid_harmonics(x, y, z)</code>、<code>spherical_moments(ctx, atoms, D, origin)</code></dt>
+        <dd><a href="moments.html#sample">積分値のページ</a>と同じ関数で、原子核の項と検算に使います。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>sphmultipole_deriv1.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude sphmultipole_deriv1.cpp build/libaoint.a -pthread -o sphmultipole_deriv1
+./sphmultipole_deriv1</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>d q_2m / d R_Aj (density matrix fixed)
+ atom  j       m = -2       m = -1        m = 0        m = 1        m = 2
+  O    x   -0.10325946  -0.00112289   0.22805986   0.19727739  -0.11897404
+  O    y   -0.12348207   0.26254643   0.22331349   0.00097194   0.11537799
+  O    z   -0.00048597   0.23723532  -0.41725048   0.23840521   0.00743566
+  H1   x    0.29765732   0.01010600   0.01122661  -0.44997692  -0.00299584
+  H1   y   -0.00060923  -0.49439504  -0.57163310  -0.00874745  -0.31327434
+  H1   z    0.00437372  -0.62856214   0.90560063   0.00574966  -0.01042246
+  H2   x   -0.32595183  -0.00898312   0.00997921  -0.47832087  -0.00266297
+  H2   y   -0.00054154  -0.49917179   0.61142754   0.00777551   0.32945032
+  H2   z   -0.00388775   0.65443475   0.97369064   0.00511081   0.00298680
+
+max |sum_A d q_lm/d R_Aj - (moment of d_j R_lm)| = 2.7e-15
+max |analytic - finite difference| = 9.6e-09</code></pre>
+      <p>行は原子 A の座標 j、列は q<sub>2m</sub> の m です。和の規則との差は 10<sup>−15</sup> 程度です。
+        解析的な微分と数値微分の差は 10<sup>−8</sup> 程度で、これは数値微分の誤差です（<span class="math">ℓ</span> = 4 の成分が大きいので、<a href="../multipole/deriv1.html#sample">直交座標の 1 次微分</a>より少し大きくなります）。表示される値は環境によって異なります。
+        25 成分すべてが、同じ指数・係数・座標を与えた PySCF（<code>cart=True</code>）の <code>int1e_r</code>〜<code>int1e_rrrr</code> で原子を動かして作った数値微分と、10<sup>−8</sup> 程度で一致します。</p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="moments.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">球面電気多極子モーメントを計算する</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

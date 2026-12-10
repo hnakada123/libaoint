@@ -136,7 +136,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
                 <tr><th scope="row">核引力（点電荷・有限ガウス核）<span class="row-guides">ガイド：<a href="guide/matrices.html#core-hamiltonian">積分値</a> · <a href="guide/gradient-hessian.html">1 次微分</a> · <a href="guide/gradient-hessian.html">2 次微分</a></span></th><td class="math">⟨a | V | b⟩</td></tr>
                 <tr><th scope="row">グリッド点 G での静電ポテンシャル<span class="row-guides">ガイド：<a href="esp/potential.html">積分値</a> · <a href="esp/deriv1.html">1 次微分</a> · <a href="esp/deriv2.html">2 次微分</a></span></th><td class="math">⟨a | K(|r − R<sub>G</sub>|) | b⟩</td></tr>
                 <tr><th scope="row">直交座標の電気多極子<span class="row-guides">ガイド：<a href="multipole/moments.html">積分値</a> · <a href="multipole/deriv1.html">1 次微分</a> · <a href="multipole/deriv2.html">2 次微分</a></span></th><td class="math">⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩　(i + j + k ≤ 3)</td></tr>
-                <tr><th scope="row">球面電気多極子<span class="row-guides">ガイド：<a href="sphmultipole/moments.html">積分値</a></span></th><td class="math">⟨a | R<sub>ℓm</sub>(r) | b⟩　(0 ≤ ℓ ≤ 4)</td></tr>
+                <tr><th scope="row">球面電気多極子<span class="row-guides">ガイド：<a href="sphmultipole/moments.html">積分値</a> · <a href="sphmultipole/deriv1.html">1 次微分</a></span></th><td class="math">⟨a | R<sub>ℓm</sub>(r) | b⟩　(0 ≤ ℓ ≤ 4)</td></tr>
                 <tr><th scope="row">相対論的な核ポテンシャル項（opVop）</th><td class="math">⟨a | (σ·p) V (σ·p) | b⟩</td></tr>
               </tbody>
             </table>
@@ -316,6 +316,14 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-label">一電子積分 · 球面電気多極子 · 積分値</span>
             <span class="link-card-title">球面電気多極子モーメントを計算する</span>
             <span class="link-card-desc">25 成分の並びと Pérez-Jordá–Yang の規格化、密度行列からの多極子モーメント、Racah の規格化と直交座標の多極子への変換、原点の平行移動、C からの呼び出し。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="sphmultipole/deriv1.html">
+            <span class="link-card-label">一電子積分 · 球面電気多極子 · 1 次微分</span>
+            <span class="link-card-title">球面電気多極子の 1 次微分を計算する</span>
+            <span class="link-card-desc">150 個のシェルセットの並び、正則立体調和関数の微分の式、多極子モーメントの原子核座標微分と和の規則、外部ポテンシャルの中のエネルギー勾配。</span>
             <span class="link-card-more">読む →</span>
           </a>
         </li>
