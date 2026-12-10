@@ -134,7 +134,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
                 <tr><th scope="row">3 中心重なり<span class="row-guides">ガイド：<a href="overlap-3c.html">積分値</a> · <a href="overlap-3c/deriv1.html">1 次微分</a> · <a href="overlap-3c/deriv2.html">2 次微分</a></span></th><td class="math">⟨ab | c⟩ = ∫ a(r) b(r) c(r) d³r</td></tr>
                 <tr><th scope="row">運動エネルギー<span class="row-guides">ガイド：<a href="guide/matrices.html#core-hamiltonian">積分値</a> · <a href="guide/gradient-hessian.html">1 次微分</a> · <a href="guide/gradient-hessian.html">2 次微分</a></span></th><td class="math">⟨a | −½∇² | b⟩</td></tr>
                 <tr><th scope="row">核引力（点電荷・有限ガウス核）<span class="row-guides">ガイド：<a href="guide/matrices.html#core-hamiltonian">積分値</a> · <a href="guide/gradient-hessian.html">1 次微分</a> · <a href="guide/gradient-hessian.html">2 次微分</a></span></th><td class="math">⟨a | V | b⟩</td></tr>
-                <tr><th scope="row">グリッド点 G での静電ポテンシャル</th><td class="math">⟨a | K(|r − R<sub>G</sub>|) | b⟩</td></tr>
+                <tr><th scope="row">グリッド点 G での静電ポテンシャル<span class="row-guides">ガイド：<a href="esp/potential.html">積分値</a></span></th><td class="math">⟨a | K(|r − R<sub>G</sub>|) | b⟩</td></tr>
                 <tr><th scope="row">直交座標の電気多極子</th><td class="math">⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩　(i + j + k ≤ 3)</td></tr>
                 <tr><th scope="row">球面電気多極子</th><td class="math">⟨a | R<sub>ℓm</sub>(r) | b⟩　(0 ≤ ℓ ≤ 4)</td></tr>
                 <tr><th scope="row">相対論的な核ポテンシャル項（opVop）</th><td class="math">⟨a | (σ·p) V (σ·p) | b⟩</td></tr>
@@ -260,6 +260,14 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-label">一電子積分 · 3 中心重なり</span>
             <span class="link-card-title">3 中心重なり積分の計算</span>
             <span class="link-card-desc">5 つの計算例：s 型関数の積分値、H₂ の 3 中心重なりテンソル、原子核座標についての 1 次微分・2 次微分、C からの呼び出し。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="esp/potential.html">
+            <span class="link-card-label">一電子積分 · グリッド点の静電ポテンシャル</span>
+            <span class="link-card-title">グリッド点の静電ポテンシャルを計算する</span>
+            <span class="link-card-desc">シェルの組ごとに全グリッド点の積分をまとめて計算する出力の並びと符号、点電荷の行列との使い分け、距離分離の核、OpenMP での並列化、C からの呼び出し。</span>
             <span class="link-card-more">読む →</span>
           </a>
         </li>

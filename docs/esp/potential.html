@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>グリッド点の静電ポテンシャルを計算する | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#one-electron">グリッド点の静電ポテンシャル</a></li>
+              <li aria-current="page">積分値</li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">グリッド点の静電ポテンシャル · 積分値</p>
+        <h1>グリッド点の静電ポテンシャルを計算する</h1>
+        <p class="lead">分子の静電ポテンシャル φ(G) は、空間の点 G に置いた正の単位電荷が、分子の原子核と電子から受けるポテンシャルです。
+          静電ポテンシャルの作図、ESP 電荷（Merz–Kollman・CHELPG・RESP）のフィッティング、連続誘電体モデル（PCM・COSMO）に使います。
+          電子の部分には、グリッド点ごとの積分 ⟨μ | 1/|r − G| | ν⟩ が要ります。
+          このページでは、<code class="libaoint-api">GridPotentialEngine</code> でシェルの組ごとに全グリッド点の積分をまとめて計算し、密度行列と縮約して φ(G) を作る方法を、H₂O / STO-3G の例で説明します。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨a | 1/|r − G| | b⟩ = ∫ a(r) b(r) / |r − G| d³r</span>
+        <span class="math">φ(G) = Σ<sub>A</sub> Z<sub>A</sub> / |R<sub>A</sub> − G| − Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | 1/|r − G| | ν⟩</span>
+        <p>電荷分布 a(r)b(r) が点 G に作るクーロンポテンシャルの積分です。
+          密度行列 <var>D</var> と縮約した電子の項（電子の電荷は −1）に、原子核 A（電荷 Z<sub>A</sub>、座標 R<sub>A</sub>）の項を足すと、点 G での分子の静電ポテンシャル φ(G) になります（原子単位）。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>出力の並びと符号</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>サンプルコード</a></li>
+        <li><a href="#charges"><span class="toc-num">04</span>点電荷の行列との使い分け</a></li>
+        <li><a href="#kernel"><span class="toc-num">05</span>核を変える</a></li>
+        <li><a href="#parallel"><span class="toc-num">06</span>大きなグリッド・並列化</a></li>
+        <li><a href="#c"><span class="toc-num">07</span>C からの呼び出し</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p>密度行列 <var>D</var> から、グリッド点 G での静電ポテンシャルを次の式で作ります。座標は bohr、ポテンシャルは原子単位です。</p>
+      <p class="formula">φ(G) = Σ<sub>A</sub> Z<sub>A</sub> / |R<sub>A</sub> − G|<br>− Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | 1/|r − G| | ν⟩</p>
+      <p>第 1 項は原子核によるもの、第 2 項は電子によるもので、電子の電荷が −1 なので負号が付きます。</p>
+      <ol>
+        <li><code class="libaoint-api">BasisContext</code> を作ります（<a href="../guide/basis-context.html">ガイド 03</a>）。</li>
+        <li><code><span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>())</code> を作ります。引数は扱うシェルの角運動量の最大値です。核は既定で 1/r です。</li>
+        <li>グリッド点の座標を <code>std::vector&lt;std::array&lt;double, 3&gt;&gt;</code> に並べます。</li>
+        <li>シェルの組 (i, j) ごとに <code>engine.<span class="libaoint-api">compute</span>(context.<span class="libaoint-api">shell</span>(i), context.<span class="libaoint-api">shell</span>(j), grids, out)</code> を呼び、全グリッド点の積分を密度行列と縮約して電子の項に足します（<a href="#layout">02 節</a>）。</li>
+        <li>原子核の項を足します。</li>
+      </ol>
+      <p>1〜3 は分子とグリッドが決まったときに 1 回だけ行います。密度行列が変わったら、4 と 5 だけを繰り返します。</p>
+      <p>核引力の <code class="libaoint-api">Evaluator</code>（<code class="libaoint-api">Operator::nuclear</code>）でも、グリッド点に電荷 1 の点電荷を置けば同じ積分が得られます（<a href="#layout">02 節</a>）。
+        ただし、グリッド点ごとに行列を作り直すことになります。<code class="libaoint-api">GridPotentialEngine</code> は、シェルの組ごとのガウス関数の積の展開を全グリッド点で使い回すので、点が多いときに速く計算できます。
+        H₂O / STO-3G、13,824 点の例では、グリッド点ごとに <code class="libaoint-api">Evaluator</code> を使う方法のおよそ 1/10 の時間でした。</p>
+      <h2 id="layout"><span class="sec-num">02</span>出力の並びと符号</h2>
+      <p><code>engine.<span class="libaoint-api">compute</span>(s1, s2, grids, out)</code> は、シェル s1、s2 の組の積分を、<code>grids</code> のすべての点について <code>out</code> に書き込みます。
+        シェル i の基底関数の数を n<sub>i</sub> = <code>context.<span class="libaoint-api">shell_size</span>(i)</code>、先頭の基底関数の番号を o<sub>i</sub> = <code>context.<span class="libaoint-api">shell_bf_offset</span>(i)</code> とします。
+        グリッド点 g での基底関数 μ = o<sub>i</sub> + a、ν = o<sub>j</sub> + b の積分 <span class="nowrap">⟨μ | 1/|r − G<sub>g</sub>| | ν⟩</span> は、次の位置にあります。</p>
+      <p class="formula">out[(g · n<sub>i</sub> + a) · n<sub>j</sub> + b]</p>
+      <p><code>out</code> の長さは、グリッド点の数 × n<sub>i</sub> × n<sub>j</sub> です。グリッド点の数 × <code>context.<span class="libaoint-api">max_shell_size</span>()</code> の 2 乗あれば、どのシェルの組にも足ります。
+        <code>context.<span class="libaoint-api">shell</span>(i)</code> は <code class="libaoint-api">BasisContext</code> が持つ <code class="libaoint-api">Shell</code> で、規格化と基底関数の並びは <code class="libaoint-api">Evaluator</code> と同じです。球面調和関数のシェルでも同じです。</p>
+      <ul>
+        <li><strong>符号</strong>：値は点 G に置いた正の単位電荷についての積分 <span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> で、μ = ν では正です。
+          核引力 <code class="libaoint-api">Operator::nuclear</code> に、点 G にある電荷 1 の点電荷を渡して作った行列 <var>V</var><sub>μν</sub> = −<span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> とは符号が逆です。
+          そのため、核引力の行列から φ(G) の電子の項を作るときは、−Σ <var>D</var><sub>μν</sub> <span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> = +Σ <var>D</var><sub>μν</sub> <var>V</var><sub>μν</sub> になります。</li>
+        <li><strong>対称性</strong>：<span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> = <span class="nowrap">⟨ν | 1/|r − G| | μ⟩</span> なので、密度行列が対称なら、シェルの組は j ≤ i だけを計算し、i ≠ j の組を 2 倍します。計算するシェルの組はおよそ半分になります。</li>
+        <li><strong>エンジンが持つ配列</strong>：結果を返す <code>const std::vector&lt;double&gt;&amp; compute(s1, s2, grids)</code> もあります。返すのはエンジンが持つ配列で、次の呼び出しで上書きされます。複数のスレッドから同じエンジンに使えないので、並列化するときは <code>out</code> を渡すほうを使います（<a href="#parallel">06 節</a>）。</li>
+      </ul>
+      <h2 id="sample"><span class="sec-num">03</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、5 個のグリッド点で φ(G) を計算して表示します。
+        密度行列には、<a href="../guide/gradient-hessian.html#sample">ガイド 05</a> と同じ固定した対称行列 <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) を使います。
+        最後に、各グリッド点に電荷 1 の点電荷を置いた核引力の行列から同じ値を作って比べます。次のコードを <code>esp_grid.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>esp_grid.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// グリッド点での静電ポテンシャル
+//   φ(G) = Σ_A Z_A / |R_A − G| − Σ_μν D_μν ⟨μ| 1/|r − G| |ν⟩
+// 第 1 項は原子核、第 2 項は電子による。G は原子核の位置と重ならないものとする
+std::vector&lt;double&gt; electrostatic_potential(const <span class="libaoint-api">GridPotentialEngine</span>&amp; engine,
+                                            const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                            const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                            const std::vector&lt;double&gt;&amp; D,
+                                            const std::vector&lt;std::array&lt;double, 3&gt;&gt;&amp; grids)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), ngrids = grids.size();
+    std::vector&lt;double&gt; phi(ngrids, 0.0);
+
+    // 原子核の項
+    for (std::size_t g = 0; g &lt; ngrids; ++g) {
+        for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+            const double dx = atom.xyz[0] - grids[g][0];
+            const double dy = atom.xyz[1] - grids[g][1];
+            const double dz = atom.xyz[2] - grids[g][2];
+            phi[g] += atom.Z / std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+
+    // 電子の項：シェルの組ごとに、全グリッド点の積分 ⟨μ| 1/|r − G| |ν⟩ をまとめて計算する
+    std::vector&lt;double&gt; buf(ngrids * ctx.<span class="libaoint-api">max_shell_size</span>() * ctx.<span class="libaoint-api">max_shell_size</span>());
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            engine.<span class="libaoint-api">compute</span>(ctx.<span class="libaoint-api">shell</span>(i), ctx.<span class="libaoint-api">shell</span>(j), grids, buf.data());
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            const double deg = i == j ? 1.0 : 2.0;    // (j, i) の分も含めるため i ≠ j は 2 倍
+            for (std::size_t g = 0; g &lt; ngrids; ++g) {
+                double sum = 0.0;
+                for (std::size_t a = 0; a &lt; ni; ++a) {
+                    for (std::size_t b = 0; b &lt; nj; ++b) {
+                        // buf の並び：グリッド点 g、シェル i の a 番目、シェル j の b 番目
+                        sum += D[(oi + a) * nbf + oj + b] * buf[(g * ni + a) * nj + b];
+                    }
+                }
+                phi[g] -= deg * sum;
+            }
+        }
+    }
+    return phi;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    // グリッド点 [bohr]
+    const std::vector&lt;std::array&lt;double, 3&gt;&gt; grids = {
+        {0.0, 0.0, -2.0}, {0.0, 0.0, 3.0}, {2.0, 0.0, 0.0}, {0.0, 3.0, 2.0}, {1.0, 1.0, 1.0}};
+    // 積分のエンジン：最大角運動量、微分次数 0、核 1/r（既定値）
+    const <span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>());
+    const std::vector&lt;double&gt; phi = electrostatic_potential(engine, context, atoms, D, grids);
+
+    // 検算：G に電荷 1 の点電荷を置いた核引力の行列 V_μν = −⟨μ| 1/|r − G| |ν⟩ から同じ値を作る
+    std::printf("       x       y       z           phi\n");
+    <span class="libaoint-api">Workspace</span> ws;
+    double err = 0.0;
+    for (std::size_t g = 0; g &lt; grids.size(); ++g) {
+        const std::vector&lt;std::pair&lt;double, std::array&lt;double, 3&gt;&gt;&gt; unit_charge = {{1.0, grids[g]}};
+        std::vector&lt;double&gt; V(nbf * nbf);
+        <span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, unit_charge).<span class="libaoint-api">compute_matrix</span>(V.data(), ws);
+        double check = 0.0;
+        for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+            const double dx = atom.xyz[0] - grids[g][0];
+            const double dy = atom.xyz[1] - grids[g][1];
+            const double dz = atom.xyz[2] - grids[g][2];
+            check += atom.Z / std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+            check += D[k] * V[k];
+        }
+        err = std::max(err, std::fabs(phi[g] - check));
+        std::printf("%8.4f%8.4f%8.4f %14.10f\n", grids[g][0], grids[g][1], grids[g][2], phi[g]);
+    }
+    std::printf("\nmax |phi - phi from nuclear-attraction matrices| = %.1e\n", err);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>())</code></dt>
+        <dd>第 1 引数は、計算するシェルの角運動量の最大値です。これより大きいシェルを渡すと例外になります。
+          第 2 引数の微分次数は既定値 0 で、積分値だけを計算します。微分次数 0 では ℓ ≤ 6 まで使えます。</dd>
+        <dt><code>electrostatic_potential(engine, ctx, atoms, D, grids)</code></dt>
+        <dd>グリッド点ごとの φ(G) を返します。原子核の項を足してから、j ≤ i のシェルの組ごとに電子の項を引きます。
+          グリッド点は原子核と重ならないものとします。重なると原子核の項が発散します。</dd>
+        <dt><code><span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, unit_charge)</code></dt>
+        <dd>検算用に、グリッド点 G に電荷 1 の点電荷を置いた核引力の行列 <var>V</var><sub>μν</sub> = −<span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> を作ります。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>esp_grid.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude esp_grid.cpp build/libaoint.a -pthread -o esp_grid
+./esp_grid</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>       x       y       z           phi
+  0.0000  0.0000 -2.0000   3.4379301284
+  0.0000  0.0000  3.0000   2.5587810808
+  2.0000  0.0000  0.0000   3.3604665696
+  0.0000  3.0000  2.0000   2.1818424208
+  1.0000  1.0000  1.0000   4.1115047467
+
+max |phi - phi from nuclear-attraction matrices| = 3.6e-15</code></pre>
+      <p>2 つの方法の差は 10<sup>−15</sup> 程度で、表示される値は環境によって異なります。
+        同じ指数・係数・座標を与えた PySCF（<code>cart=True</code>）の <code>int1e_grids</code> から作った φ(G) とも、表示した桁まで一致します。</p>
+      <h2 id="charges"><span class="sec-num">04</span>点電荷の行列との使い分け</h2>
+      <p>グリッド点の積分は、何について縮約するかで使い方が 2 通りに分かれます。</p>
+      <ul>
+        <li><strong>グリッド点での値 φ(G)</strong>：基底関数の添字 μν について密度行列と縮約し、グリッド点ごとの値を作ります。このページの方法です。
+          静電ポテンシャルの作図、ESP 電荷のフィッティング、PCM で表面電荷を決めるときの分子のポテンシャルに使います。
+          ESP 電荷は、グリッド点での φ(G) を原子ごとの点電荷 q<sub>A</sub> のポテンシャル Σ<sub>A</sub> q<sub>A</sub> / |R<sub>A</sub> − G| で最小二乗近似して求めます。</li>
+        <li><strong>点電荷が電子に及ぼすポテンシャルの行列</strong>：QM/MM の静電的埋め込みの MM 原子の電荷や、PCM の表面電荷 q<sub>k</sub>（位置 G<sub>k</sub>）による行列 −Σ<sub>k</sub> q<sub>k</sub> <span class="nowrap">⟨μ | 1/|r − G<sub>k</sub>| | ν⟩</span> です。Fock 行列に足します。
+          これは、<code class="libaoint-api">Operator::nuclear</code> の <code class="libaoint-api">Evaluator</code> に点電荷のリスト {q<sub>k</sub>, G<sub>k</sub>} を渡し、<code class="libaoint-api">compute_matrix</code> で作れます（<a href="../guide/matrices.html#core-hamiltonian">ガイド 04</a>）。</li>
+      </ul>
+      <p>後者の行列は、<code class="libaoint-api">GridPotentialEngine</code> の積分をグリッド点について足し合わせても作れます。
+        しかし、H₂O / STO-3G、13,824 個の点電荷の例では、点電荷のリストを渡した <code class="libaoint-api">Evaluator</code> のほうが 2 倍ほど速く、グリッド点の数に比例する出力用の配列も要りません。</p>
+      <h2 id="kernel"><span class="sec-num">05</span>核を変える</h2>
+      <p>既定の核は 1/r です。次の関数で、距離分離の核に変えられます。<code class="libaoint-api">compute</code> を呼ぶ前に設定します。</p>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">set_coulomb</span>()</code></dt>
+        <dd>1/r（既定値）。</dd>
+        <dt><code><span class="libaoint-api">set_erf</span>(ω)</code></dt>
+        <dd>長距離の核 erf(ωr)/r。</dd>
+        <dt><code><span class="libaoint-api">set_erfc</span>(ω)</code></dt>
+        <dd>短距離の核 erfc(ωr)/r。</dd>
+        <dt><code><span class="libaoint-api">set_erfx</span>(ω, λ, σ)</code></dt>
+        <dd>両者の線形結合 (λ erf(ωr) + σ erfc(ωr))/r。</dd>
+        <dt><code><span class="libaoint-api">set_attenuation</span>(a, b, ω)</code></dt>
+        <dd>a/r + b erf(ωr)/r。</dd>
+      </dl>
+      <pre><code><span class="libaoint-api">GridPotentialEngine</span> long_range(context.<span class="libaoint-api">max_l</span>());
+long_range.<span class="libaoint-api">set_erf</span>(0.4);    // v(r) = erf(0.4 r) / r</code></pre>
+      <p>核を変えたときは、φ(G) の原子核の項にも同じ核を使います。たとえば <code><span class="libaoint-api">set_erf</span>(ω)</code> では、Z<sub>A</sub> erf(ω |R<sub>A</sub> − G|) / |R<sub>A</sub> − G| です。
+        <code><span class="libaoint-api">set_erf</span>(ω)</code> の積分は、<code class="libaoint-api">Operator::erf_nuclear</code>（ω と、点 G にある電荷 1 の点電荷）の行列と、符号が逆で絶対値が一致します。</p>
+      <h2 id="parallel"><span class="sec-num">06</span>大きなグリッド・並列化</h2>
+      <p>計算量は、シェルの組の数 × グリッド点の数に比例します。<code class="libaoint-api">GridPotentialEngine</code> は小さい積分を省く判定をしないので、すべてのシェルの組を計算します。</p>
+      <p>出力用の配列の大きさもグリッド点の数に比例し、100 万点で <code><span class="libaoint-api">max_shell_size</span>()</code> が 10（直交座標の f）なら 800 MB になります。
+        グリッド点を数百点ずつの塊に分けて計算すれば、記憶領域を抑えられ、塊ごとにスレッドへ割り振れます。</p>
+      <p>libaoint は内部でスレッドを起動しません。<code>out</code> を渡す <code class="libaoint-api">compute</code> は <code>const</code> なので、同じエンジンを全スレッドで共有できます。
+        次の例は、サンプルコードの <code>electrostatic_potential</code> をグリッド点の塊ごとに呼び、塊を OpenMP で分けたものです（コンパイル時に <code>-fopenmp</code> を付けます）。</p>
+      <pre><code>// グリッド点を chunk 個ずつの塊に分け、塊ごとにスレッドへ割り振る
+const std::size_t chunk = 256;
+std::vector&lt;double&gt; phi(grids.size());
+#pragma omp parallel for schedule(dynamic)
+for (std::size_t start = 0; start &lt; grids.size(); start += chunk) {
+    const std::size_t end = std::min(start + chunk, grids.size());
+    const std::vector&lt;std::array&lt;double, 3&gt;&gt; part(grids.begin() + start, grids.begin() + end);
+    const std::vector&lt;double&gt; p = electrostatic_potential(engine, context, atoms, D, part);
+    std::copy(p.begin(), p.end(), phi.begin() + start);
+}</code></pre>
+      <ul>
+        <li>グリッド点ごとの値はほかの点と独立なので、スレッドごとの結果を合計する必要はありません。各スレッドは <code>phi</code> の自分の塊にだけ書き込みます。</li>
+        <li>出力用の配列は塊ごとに作られるので、記憶領域は chunk × <code><span class="libaoint-api">max_shell_size</span>()</code> の 2 乗 × スレッドの数で済みます。</li>
+        <li>結果を返す <code class="libaoint-api">compute</code>（エンジンが持つ配列を使うほう）は <code>const</code> ではないので、複数のスレッドから同じエンジンに使わないでください。</li>
+      </ul>
+      <p>H₂O を囲む 24 × 24 × 24 = 13,824 点のグリッドでは、1・4・16 スレッドのどれでも、並列化しない計算と同じ φ(G) になります。</p>
+      <h2 id="c"><span class="sec-num">07</span>C からの呼び出し</h2>
+      <p>C では、<code><span class="libaoint-api">libaoint_grid_engine_create</span>(max_l, deriv_order)</code> でエンジンを作り、シェルの組ごとに <code class="libaoint-api">libaoint_grid_engine_compute</code> を呼びます。
+        シェルは <code class="libaoint-api">libaoint_shell_t</code> で渡すので、<a href="../guide/basis-context.html">ガイド 03</a> の <code>basis_flat.c</code> と同じフラット配列から、<code class="libaoint-api">libaoint_shell_create</code> でシェルごとに作ります。
+        最後の引数 1 は、<code class="libaoint-api">libaoint_basis_create_flat</code> の <code>embed_norm</code> = 1 と同じ規格化で、<code class="libaoint-api">Evaluator</code> と同じ値になります。</p>
+      <p><code>grids_xyz</code> は、グリッド点の座標を x<sub>0</sub>, y<sub>0</sub>, z<sub>0</sub>, x<sub>1</sub>, … の順に 3 × ngrids 個並べた配列です。出力の並びは C++ と同じです。
+        次の例では、<code>phi[g]</code> に原子核の項を入れておき、電子の項を引きます。</p>
+      <pre><code>/* シェルごとに libaoint_shell_t を作る（libaoint_basis_create_flat と同じ配列を使う） */
+<span class="libaoint-api">libaoint_shell_t</span>* shells[NSHELLS];
+size_t offset[NSHELLS], first_prim = 0, nbf = 0;
+for (int s = 0; s &lt; NSHELLS; ++s) {
+    shells[s] = <span class="libaoint-api">libaoint_shell_create</span>(l[s], pure[s], nprim[s], alpha + first_prim,
+                                      coeff + first_prim, origin + 3 * s, 1);
+    first_prim += nprim[s];
+    offset[s] = nbf;                        /* シェル s の先頭の基底関数の番号 */
+    nbf += <span class="libaoint-api">libaoint_shell_size</span>(shells[s]);
+}
+
+/* 最大角運動量 1（p）、微分次数 0。grids_xyz は x0, y0, z0, x1, ... の 3 × ngrids 個 */
+<span class="libaoint-api">libaoint_grid_engine_t</span>* eng = <span class="libaoint-api">libaoint_grid_engine_create</span>(1, 0);
+double* buf = malloc(ngrids * 3 * 3 * sizeof(double));    /* ngrids × 最大のシェルの大きさ² */
+for (int i = 0; i &lt; NSHELLS; ++i) {
+    for (int j = 0; j &lt;= i; ++j) {
+        if (<span class="libaoint-api">libaoint_grid_engine_compute</span>(eng, shells[i], shells[j], ngrids, grids_xyz, buf)
+            != <span class="libaoint-api">LIBAOINT_OK</span>) {
+            fprintf(stderr, "libaoint: %s\n", <span class="libaoint-api">libaoint_last_error</span>());
+            return 1;
+        }
+        const size_t ni = <span class="libaoint-api">libaoint_shell_size</span>(shells[i]), nj = <span class="libaoint-api">libaoint_shell_size</span>(shells[j]);
+        const double deg = i == j ? 1.0 : 2.0;
+        for (size_t g = 0; g &lt; ngrids; ++g) {
+            double sum = 0.0;
+            for (size_t a = 0; a &lt; ni; ++a) {
+                for (size_t b = 0; b &lt; nj; ++b) {
+                    sum += D[(offset[i] + a) * nbf + offset[j] + b] * buf[(g * ni + a) * nj + b];
+                }
+            }
+            phi[g] -= deg * sum;                /* phi[g] には原子核の項を入れておく */
+        }
+    }
+}
+free(buf);
+<span class="libaoint-api">libaoint_grid_engine_destroy</span>(eng);
+for (int s = 0; s &lt; NSHELLS; ++s) {
+    <span class="libaoint-api">libaoint_shell_destroy</span>(shells[s]);
+}</code></pre>
+      <p>STO-3G の H₂O では最大のシェルが p（3 個の基底関数）なので、出力用の配列はグリッド点の数 × 3 × 3 です。
+        <code>basis_flat.c</code> の配列、5 個のグリッド点、<var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) を使うと、<a href="#sample">03 節</a>のサンプルコードと同じ φ(G) が表示した桁まで得られます。
+        コンパイルでは、ガイド 03 と同じく <code>-lstdc++</code> と <code>-lm</code> をリンクします。</p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="../guide/matrices.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">ガイド 04：積分を行列・テンソルで一括計算する</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
