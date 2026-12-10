@@ -281,7 +281,7 @@ three.<span class="libaoint-api">compute3c_block</span>(0, aux.<span class="liba
       <ul>
         <li><strong>4 中心の 2 電子積分 (μν|λσ)</strong>：全体を保存すると nbf<sup>4</sup> の記憶領域が必要になります。
           シェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼び、得られた値をその場で Coulomb 行列・交換行列に足し込みます。
-          4 つ組を間引くための Schwarz の上限は <code class="libaoint-api">SchwarzBounds</code> で計算できます。</li>
+          8 重対称性と Schwarz の上限（<code class="libaoint-api">SchwarzBounds</code>）を使う方法は、<a href="../eri/jk.html">電子反発積分のガイド</a>で説明します。</li>
         <li><strong>3 中心重なり ⟨ab|c⟩</strong>：<code class="libaoint-api">ThreeCenterOverlapEngine</code> に <code class="libaoint-api">Shell</code> を 3 個ずつ渡して計算します。
           全体の配列を組み立てる例は <a href="../overlap-3c/h2-tensor.html">H₂ の 3 中心重なりテンソル</a>にあります。</li>
         <li><strong>グリッド点の静電ポテンシャル</strong>：<code class="libaoint-api">GridPotentialEngine</code> にシェルの組とグリッド点を渡して計算します。</li>

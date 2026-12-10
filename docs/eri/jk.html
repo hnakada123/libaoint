@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>電子反発積分から Coulomb 行列・交換行列を作る | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#two-electron">電子反発積分</a></li>
+              <li aria-current="page">積分値</li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">電子反発積分 · 積分値</p>
+        <h1>電子反発積分から Coulomb 行列・交換行列を作る</h1>
+        <p class="lead">SCF の Fock 行列には、4 中心の電子反発積分 (μν|λσ) を密度行列と縮約した Coulomb 行列 <var>J</var> と交換行列 <var>K</var> が必要です。
+          積分の全体を保存すると nbf<sup>4</sup> の記憶領域が要るので、シェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> で計算し、その場で <var>J</var> と <var>K</var> に足し込みます。
+          このページでは、8 重対称性と Schwarz の上限を使って <var>J</var> と <var>K</var> を作る方法を、H₂O / STO-3G の例で説明します。</p>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>4 つ組と出力の並び</a></li>
+        <li><a href="#symmetry"><span class="toc-num">03</span>8 重対称性</a></li>
+        <li><a href="#screening"><span class="toc-num">04</span>Schwarz の上限</a></li>
+        <li><a href="#sample"><span class="toc-num">05</span>サンプルコード</a></li>
+        <li><a href="#scf"><span class="toc-num">06</span>SCF での使い方</a></li>
+        <li><a href="#parallel"><span class="toc-num">07</span>大きな分子・並列化</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p>対称な密度行列 <var>D</var> から、Coulomb 行列と交換行列を次の式で作ります。積分は化学者表記で、(μν|λσ) の μν が電子 1、λσ が電子 2 の座標です。</p>
+      <p class="formula"><var>J</var><sub>μν</sub> = Σ<sub>λσ</sub> (μν|λσ) <var>D</var><sub>λσ</sub><br><var>K</var><sub>μν</sub> = Σ<sub>λσ</sub> (μλ|νσ) <var>D</var><sub>λσ</sub></p>
+      <ol>
+        <li><code class="libaoint-api">BasisContext</code> を作ります（<a href="../guide/basis-context.html">ガイド 03</a>）。</li>
+        <li><code><span class="libaoint-api">Evaluator</span> eri(context, <span class="libaoint-api">Operator::coulomb</span>)</code> を作ります。演算子が 2 電子なので、4 中心（<code class="libaoint-api">BraKet::xx_xx</code>）の積分になります。</li>
+        <li><code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 0)</code> で Schwarz の上限の表を作り、<code class="libaoint-api">set_schwarz_bounds</code> で <code class="libaoint-api">Evaluator</code> に付けます（<a href="#screening">04 節</a>）。</li>
+        <li><code class="libaoint-api">Workspace</code> と、長さ <code>eri.<span class="libaoint-api">max_buffer_size</span>()</code> の出力用の配列を用意します。</li>
+        <li>重複しないシェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼び、得られた積分を <var>J</var> と <var>K</var> に足し込みます（<a href="#symmetry">03 節</a>）。</li>
+      </ol>
+      <p>1〜4 は分子の座標が決まったときに 1 回だけ行います。SCF の反復ごとに繰り返すのは 5 だけです。</p>
+
+      <h2 id="layout"><span class="sec-num">02</span>シェルの 4 つ組と出力の並び</h2>
+      <p><code>eri.<span class="libaoint-api">compute2</span>(i, j, k, l, out, ws, cutoff)</code> は、シェル i、j、k、l の 4 つ組の積分 (ij|kl) を <code>out</code> に書き込みます。
+        シェル i の基底関数の数を n<sub>i</sub> = <code>context.<span class="libaoint-api">shell_size</span>(i)</code>、先頭の基底関数の番号を o<sub>i</sub> = <code>context.<span class="libaoint-api">shell_bf_offset</span>(i)</code> とすると、
+        基底関数 μ = o<sub>i</sub> + a、ν = o<sub>j</sub> + b、λ = o<sub>k</sub> + c、σ = o<sub>l</sub> + d の積分 (μν|λσ) は次の位置にあります。</p>
+      <p class="formula">out[((a · n<sub>j</sub> + b) · n<sub>k</sub> + c) · n<sub>l</sub> + d]</p>
+      <p><code>out</code> の長さは <code>eri.<span class="libaoint-api">max_buffer_size</span>()</code> あれば、どの 4 つ組にも足ります。STO-3G の H₂O では、4 つとも p シェルの 4 つ組の大きさ 3<sup>4</sup> = 81 です。
+        戻り値は、積分を計算したとき <code>true</code>、<a href="#screening">Schwarz の上限</a>で省いたとき <code>false</code> です。<code>false</code> のときは <code>out</code> に何も書き込まれないので、前の 4 つ組の値が残っています。</p>
+
+      <h2 id="symmetry"><span class="sec-num">03</span>8 重対称性で計算を減らす</h2>
+      <p>実数の基底関数では、電子反発積分は添字を次のように入れ替えても変わりません。</p>
+      <p class="formula">(μν|λσ) = (νμ|λσ) = (μν|σλ) = (νμ|σλ)<br>= (λσ|μν) = (σλ|μν) = (λσ|νμ) = (σλ|νμ)</p>
+      <p>そこで、シェルの 4 つ組のうち i ≥ j、k ≥ l、組 (i, j) ≥ 組 (k, l) を満たすものだけを計算します。組の大小は、k &lt; i、または k = i かつ l ≤ j のとき (i, j) ≥ (k, l) とします。
+        計算する 4 つ組はおよそ 1/8 になり、シェル 5 個の H₂O では全 625 個のうち 120 個です。4 重ループは次のように書けます。</p>
+      <pre><code>for (int i = 0; i &lt; nshells; ++i)
+    for (int j = 0; j &lt;= i; ++j)
+        for (int k = 0; k &lt;= i; ++k)
+            for (int l = 0; l &lt;= (k == i ? j : k); ++l)
+                // (ij|kl) を計算して J と K に足し込む</code></pre>
+      <p>計算した 4 つ組 (ij|kl) は、入れ替えで得られる別の 4 つ組の分も代表します。その数（縮重度）は</p>
+      <p class="formula">deg = (i ≠ j ? 2 : 1) × (k ≠ l ? 2 : 1) × ((i, j) ≠ (k, l) ? 2 : 1)</p>
+      <p>です。足し込むときは、シェルセットの各要素 (μν|λσ) を 8 通りの入れ替えのそれぞれとして、重み deg / 8 で <var>J</var> と <var>K</var> に足します。
+        i = j のように同じシェルが重なるときは、(μν|λσ) と (νμ|λσ) がどちらも同じシェルセットに入っていますが、この重みで足せば、どの積分もちょうど 1 回分だけ数えられます。
+        サンプルコードの <code>add_jk_quartet</code> がこの足し込みです。</p>
+
+      <h2 id="screening"><span class="sec-num">04</span>Schwarz の上限で 4 つ組を省く</h2>
+      <p>電子反発積分には、Cauchy–Schwarz の不等式による上限があります。</p>
+      <p class="formula">|(ij|kl)| ≤ √(ij|ij) · √(kl|kl)</p>
+      <p><code class="libaoint-api">SchwarzBounds</code> は、シェルの組 (i, j) ごとに √(μν|μν) の最大値を前もって計算した表です。記憶領域はシェルの組の数に比例し、nbf<sup>4</sup> にはなりません。
+        <code class="libaoint-api">set_schwarz_bounds</code> で <code class="libaoint-api">Evaluator</code> に付けると、<code class="libaoint-api">compute2</code> は上限が <code>cutoff</code> 未満の 4 つ組を計算せずに <code>false</code> を返します。</p>
+      <dl class="args">
+        <dt><code>cutoff &gt; 0</code></dt>
+        <dd>上限がこの値未満の 4 つ組を省きます。</dd>
+        <dt><code>cutoff == 0</code></dt>
+        <dd>4 つ組を省きません。</dd>
+        <dt><code>cutoff &lt; 0</code>（既定値 −1）</dt>
+        <dd><code class="libaoint-api">Evaluator</code> の <code>precision</code>（コンストラクタの第 4 引数、既定値 0）を使います。既定値のままでは何も省かないので、<code>cutoff</code> は引数で明示します。</dd>
+      </dl>
+      <p>省いた積分の絶対値は <code>cutoff</code> 未満なので、<var>J</var> と <var>K</var> の誤差は、省いた積分と密度行列の要素の積の和で抑えられます。<code>cutoff</code> は求める精度より十分小さく選びます（たとえば 10<sup>−12</sup>）。
+        H₂O / STO-3G のような小さな分子では、上限が 10<sup>−12</sup> を下回る 4 つ組はなく、すべて計算されます。分子が大きくなると、離れた原子の組の上限が小さくなり、省ける 4 つ組の割合が増えます。</p>
+      <p>密度行列の大きさも判定に使うときは、<code>bounds.quartet_bound_d0(i, j, k, l)</code> で 4 つ組の上限を取り出し、関係する密度行列の要素の最大値を掛けて判定します。
+        このときは、自分で省かなかった 4 つ組を <code>cutoff = 0</code> で計算します。</p>
+      <p><code>precision</code> は原始ガウス関数の組を省く精度で、0 以外にすると積分値そのものに誤差が入ります。4 つ組を省く判定は <code>cutoff</code> で行い、<code>precision</code> は既定値 0 のまま使ってください。</p>
+
+      <h2 id="sample"><span class="sec-num">05</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、<var>J</var> と <var>K</var> を作って表示します。
+        SCF では <var>D</var> は分子軌道から作りますが、ここでは<a href="../guide/gradient-hessian.html#sample">ガイド 05</a> と同じ固定した対称行列 <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) を使います。
+        最後に、対称性も省略も使わずに全 625 個の 4 つ組から作った <var>J</var> と <var>K</var> と比べます。次のコードを <code>eri_jk.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>eri_jk.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// シェルの 4 つ組 (ij|kl) の積分 buf を、J と K に足し込む。
+//   J_μν = Σ_λσ (μν|λσ) D_λσ,   K_μν = Σ_λσ (μλ|νσ) D_λσ
+// (ij|kl) は 8 重対称性で重複しない 4 つ組（i ≥ j、k ≥ l、組 (i, j) ≥ 組 (k, l)）とする
+void add_jk_quartet(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l, const double* buf,
+                    const std::vector&lt;double&gt;&amp; D, std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    // この 4 つ組が代表する、並べ替えた 4 つ組の数（縮重度）
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    std::size_t idx = 0;    // buf の添字：((a·nj + b)·nk + c)·nl + d
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    // (mn|rs) の 8 通りの並べ替えを、それぞれ重み deg / 8 で足す
+                    const double v = deg / 8.0 * buf[idx];
+                    J[m * nbf + n] += 2.0 * v * D[r * nbf + s];
+                    J[n * nbf + m] += 2.0 * v * D[r * nbf + s];
+                    J[r * nbf + s] += 2.0 * v * D[m * nbf + n];
+                    J[s * nbf + r] += 2.0 * v * D[m * nbf + n];
+                    K[m * nbf + r] += v * D[n * nbf + s];
+                    K[r * nbf + m] += v * D[n * nbf + s];
+                    K[m * nbf + s] += v * D[n * nbf + r];
+                    K[s * nbf + m] += v * D[n * nbf + r];
+                    K[n * nbf + r] += v * D[m * nbf + s];
+                    K[r * nbf + n] += v * D[m * nbf + s];
+                    K[n * nbf + s] += v * D[m * nbf + r];
+                    K[s * nbf + n] += v * D[m * nbf + r];
+                }
+            }
+        }
+    }
+}
+
+// 対称な密度行列 D から J と K を作る。Schwarz の上限が cutoff 未満の 4 つ組は省く
+int build_jk(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D, double cutoff,
+             std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    J.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    K.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    int computed = 0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    if (eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, cutoff)) {
+                        add_jk_quartet(ctx, i, j, k, l, buf.data(), D, J, K);
+                        ++computed;
+                    }    // false のときは上限が cutoff 未満で、buf は書かれない
+                }
+            }
+        }
+    }
+    return computed;
+}
+
+// 検算用：対称性もスクリーニングも使わず、すべての 4 つ組から J と K を作る
+void build_jk_naive(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D,
+                    std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    J.assign(nbf * nbf, 0.0);
+    K.assign(nbf * nbf, 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    const int nsh = ctx.<span class="libaoint-api">nshells</span>();
+    for (int i = 0; i &lt; nsh; ++i) for (int j = 0; j &lt; nsh; ++j)
+    for (int k = 0; k &lt; nsh; ++k) for (int l = 0; l &lt; nsh; ++l) {
+        eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+        std::size_t idx = 0;
+        for (std::size_t a = 0; a &lt; ctx.<span class="libaoint-api">shell_size</span>(i); ++a)
+        for (std::size_t b = 0; b &lt; ctx.<span class="libaoint-api">shell_size</span>(j); ++b)
+        for (std::size_t c = 0; c &lt; ctx.<span class="libaoint-api">shell_size</span>(k); ++c)
+        for (std::size_t d = 0; d &lt; ctx.<span class="libaoint-api">shell_size</span>(l); ++d, ++idx) {
+            const std::size_t m = ctx.<span class="libaoint-api">shell_bf_offset</span>(i) + a, n = ctx.<span class="libaoint-api">shell_bf_offset</span>(j) + b;
+            const std::size_t r = ctx.<span class="libaoint-api">shell_bf_offset</span>(k) + c, s = ctx.<span class="libaoint-api">shell_bf_offset</span>(l) + d;
+            J[m * nbf + n] += buf[idx] * D[r * nbf + s];
+            K[m * nbf + r] += buf[idx] * D[n * nbf + s];
+        }
+    }
+}
+
+void print_matrix(const char* name, const std::vector&lt;double&gt;&amp; M, std::size_t nbf)
+{
+    std::printf("%s\n", name);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            std::printf("%10.6f", M[m * nbf + n]);
+        }
+        std::printf("\n");
+    }
+}
+
+int main()
+{
+    const <span class="libaoint-api">BasisContext</span> context = make_context(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // 電子反発積分の Evaluator に、Schwarz の上限 sqrt((ij|ij)) の表を付ける
+    const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 0);
+    <span class="libaoint-api">Evaluator</span> eri(context, <span class="libaoint-api">Operator::coulomb</span>);
+    eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds);
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    std::vector&lt;double&gt; J, K;
+    const int computed = build_jk(eri, D, 1e-12, J, K);
+    print_matrix("J", J, nbf);
+    print_matrix("K", K, nbf);
+
+    double ej = 0.0, ek = 0.0;
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        ej += 0.5 * D[x] * J[x];
+        ek += 0.25 * D[x] * K[x];
+    }
+    std::printf("1/2 tr(DJ) = %.10f\n1/4 tr(DK) = %.10f\n", ej, ek);
+
+    std::vector&lt;double&gt; J0, K0;
+    build_jk_naive(eri, D, J0, K0);
+    double dj = 0.0, dk = 0.0;
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        dj = std::max(dj, std::fabs(J[x] - J0[x]));
+        dk = std::max(dk, std::fabs(K[x] - K0[x]));
+    }
+    const int n = context.<span class="libaoint-api">nshells</span>(), npair = n * (n + 1) / 2;
+    std::printf("shell quartets: %d in all, %d unique, %d computed\n",
+                n * n * n * n, npair * (npair + 1) / 2, computed);
+    std::printf("max |J - J(all quartets)| = %.1e\nmax |K - K(all quartets)| = %.1e\n", dj, dk);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 0)</code></dt>
+        <dd>Schwarz の上限の表を作ります。第 3 引数は、上限を用意する微分次数の最大値です。積分値だけなら 0 にします。</dd>
+
+        <dt><code>eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds)</code></dt>
+        <dd>上限の表を <code class="libaoint-api">Evaluator</code> に付けます。<code class="libaoint-api">compute2</code> を呼ぶ前に設定しておきます。</dd>
+
+        <dt><code>add_jk_quartet(ctx, i, j, k, l, buf, D, J, K)</code></dt>
+        <dd>1 個の 4 つ組の積分を <var>J</var> と <var>K</var> に足し込みます（<a href="#symmetry">03 節</a>）。<var>D</var> が対称であることを使い、(μν|λσ) と (μν|σλ) の分をまとめて 2 倍しています。</dd>
+
+        <dt><code>build_jk(eri, D, cutoff, J, K)</code></dt>
+        <dd>重複しない 4 つ組を回り、<code class="libaoint-api">compute2</code> が <code>true</code> を返した 4 つ組だけを足し込みます。戻り値は計算した 4 つ組の数です。</dd>
+
+        <dt><code>build_jk_naive(eri, D, J, K)</code></dt>
+        <dd>検算用に、すべての 4 つ組 (i, j, k, l) を <code>cutoff = 0</code> で計算し、定義の式どおりに足します。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>eri_jk.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude eri_jk.cpp build/libaoint.a -pthread -o eri_jk
+./eri_jk</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>J
+  6.916090  1.194099  0.039932  0.033164  0.031466  0.278375  0.274747
+  1.194099  2.402334  0.142582  0.128815  0.138666  0.981800  0.914322
+  0.039932  0.142582  2.393898  0.016058  0.016750  0.050194  0.044232
+  0.033164  0.128815  0.016058  2.403122  0.017578  0.618864 -0.490955
+  0.031466  0.138666  0.016750  0.017578  2.400028  0.493874  0.455876
+  0.278375  0.981800  0.050194  0.618864  0.493874  1.512344  0.408309
+  0.274747  0.914322  0.044232 -0.490955  0.455876  0.408309  1.325771
+K
+  5.709150  1.655847  0.469862  0.365598  0.359434  0.692227  0.536735
+  1.655847  1.044199  0.437397  0.368209  0.393218  0.629340  0.423098
+  0.469862  0.437397  0.357283  0.141534  0.155122  0.253607  0.182810
+  0.365598  0.368209  0.141534  0.339251  0.141916  0.308502  0.104663
+  0.359434  0.393218  0.155122  0.141916  0.366785  0.315542  0.217841
+  0.692227  0.629340  0.253607  0.308502  0.315542  0.542625  0.280093
+  0.536735  0.423098  0.182810  0.104663  0.217841  0.280093  0.252638
+1/2 tr(DJ) = 5.7351794822
+1/4 tr(DK) = 2.5547356307
+shell quartets: 625 in all, 120 unique, 120 computed
+max |J - J(all quartets)| = 1.8e-15
+max |K - K(all quartets)| = 2.7e-15</code></pre>
+      <p>重複しない 4 つ組は 120 個で、全 625 個のおよそ 1/8 です。対称性と省略を使った <var>J</var>・<var>K</var> と、全 4 つ組から作ったものとの差は 10<sup>−15</sup> 程度で、表示される値は環境によって異なります。
+        同じ指数・係数・座標を与えた PySCF（<code>cart=True</code>）の <var>J</var>・<var>K</var> とも、表示した桁まで一致します。</p>
+
+      <h2 id="scf"><span class="sec-num">06</span>SCF での使い方</h2>
+      <p>閉殻の Hartree–Fock（RHF）では、占有軌道の係数 <var>C</var><sub>occ</sub> から全電子の密度行列 <var>D</var> = 2 <var>C</var><sub>occ</sub> <var>C</var><sub>occ</sub><sup>T</sup> を作り、
+        <code>build_jk</code> で得た <var>J</var>、<var>K</var> と、<a href="../guide/matrices.html#core-hamiltonian">ガイド 04</a> のコアハミルトニアン <var>H</var> から Fock 行列と電子エネルギーを作ります。</p>
+      <p class="formula"><var>F</var> = <var>H</var> + <var>J</var> − ½<var>K</var><br><var>E</var><sub>elec</sub> = ½ tr[<var>D</var>(<var>H</var> + <var>F</var>)] = tr(<var>DH</var>) + ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>)</p>
+      <p>サンプルの出力の <code>1/2 tr(DJ)</code> と <code>1/4 tr(DK)</code> は、この式の 2 電子の項です。全エネルギーは、これに原子核間の反発エネルギーを足したものです。</p>
+      <ul>
+        <li><strong>非制限 Hartree–Fock（UHF）</strong>：<var>J</var> は全電子の密度行列 <var>D</var><sup>α</sup> + <var>D</var><sup>β</sup> から作り、<var>K</var><sup>α</sup>、<var>K</var><sup>β</sup> はそれぞれのスピンの密度行列から作ります。
+          Fock 行列は <var>F</var><sup>α</sup> = <var>H</var> + <var>J</var> − <var>K</var><sup>α</sup> です。<code>add_jk_quartet</code> を <var>J</var> 用と <var>K</var> 用に分ければ、1 回の 4 つ組のループで 3 つの行列を作れます。</li>
+        <li><strong>混成汎関数の DFT</strong>：<var>K</var> に厳密交換の割合を掛けて Fock 行列に加えます。長距離補正（距離分離）の汎関数では、
+          <code class="libaoint-api">Operator::erf_coulomb</code> の <code class="libaoint-api">Evaluator</code> を別に作り、長距離部分の <var>K</var> を同じ方法で作ります。</li>
+        <li><strong>反復ごとの計算</strong>：<code class="libaoint-api">Evaluator</code> と <code class="libaoint-api">SchwarzBounds</code> は分子の座標で決まるので、SCF の間は作り直しません。反復ごとに変わるのは <var>D</var> だけです。</li>
+      </ul>
+
+      <h2 id="parallel"><span class="sec-num">07</span>大きな分子・並列化</h2>
+      <p><a href="#symmetry">03 節</a>の 4 重ループは、省く 4 つ組についても上限を調べるので、ループの回数はシェルの数の 4 乗に比例します。
+        <code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff)</code> は、上限 √(ij|ij) が大きい順に並べたシェルの組 (i ≥ j) のリスト（<code class="libaoint-api">ShellPairBoundEntry</code> の <code>i</code>、<code>j</code>、<code>norm</code>）を返します。
+        組 (i, j) ごとに相手の組をこの順に調べ、<code>norm</code> の積が <code>cutoff</code> を下回った時点でループを抜ければ、上限を調べる回数も、残る 4 つ組の数程度に減ります。</p>
+      <p>libaoint は内部でスレッドを起動しません。<a href="../guide/matrices.html#block">ガイド 04</a> と同じく、<code>const</code> の <code class="libaoint-api">Evaluator</code> を全スレッドで共有し、<code class="libaoint-api">Workspace</code> と出力用の配列はスレッドごとに用意します。
+        <var>J</var> と <var>K</var> はどのスレッドからも書き込まれるので、スレッドごとの <var>J</var>、<var>K</var> に足し込み、最後に合計します。
+        次の例は、組のリストの外側のループを OpenMP で分けたものです（コンパイル時に <code>-fopenmp</code> を付けます）。</p>
+      <pre><code>// Schwarz の上限 sqrt((ij|ij)) が大きい順に並んだシェルの組 (i ≥ j) のリスト
+const std::vector&lt;<span class="libaoint-api">ShellPairBoundEntry</span>&gt; pairs = bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff);
+J.assign(nbf * nbf, 0.0);
+K.assign(nbf * nbf, 0.0);
+#pragma omp parallel
+{
+    <span class="libaoint-api">Workspace</span> ws;                                        // スレッドごとに 1 個
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    std::vector&lt;double&gt; Jt(nbf * nbf, 0.0), Kt(nbf * nbf, 0.0);    // スレッドごとの J と K
+    #pragma omp for schedule(dynamic)
+    for (std::size_t a = 0; a &lt; pairs.size(); ++a) {
+        const <span class="libaoint-api">ShellPairBoundEntry</span>&amp; ij = pairs[a];
+        const int ij_index = ij.i * (ij.i + 1) / 2 + ij.j;
+        for (const <span class="libaoint-api">ShellPairBoundEntry</span>&amp; kl : pairs) {
+            if (ij.norm * kl.norm &lt; cutoff) break;            // 以降の組は上限がさらに小さい
+            if (kl.i * (kl.i + 1) / 2 + kl.j &gt; ij_index) continue;    // 組 (k, l) ≤ 組 (i, j) だけ
+            eri.<span class="libaoint-api">compute2</span>(ij.i, ij.j, kl.i, kl.j, buf.data(), ws, 0.0);
+            add_jk_quartet(context, ij.i, ij.j, kl.i, kl.j, buf.data(), D, Jt, Kt);
+        }
+    }
+    #pragma omp critical
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        J[x] += Jt[x];
+        K[x] += Kt[x];
+    }
+}</code></pre>
+      <ul>
+        <li>リストの先頭の組ほど相手の組が多く、仕事量が偏るので、<code>schedule(dynamic)</code> で割り振ります。</li>
+        <li>省く判定はリストで済んでいるので、<code class="libaoint-api">compute2</code> には <code>cutoff = 0</code> を渡します。</li>
+        <li>スレッドごとの <var>J</var>、<var>K</var> は 2 nbf<sup>2</sup> 個の要素を使います。基底関数が多く記憶領域が足りないときは、行のブロックごとに足し込むなどの工夫が要ります。</li>
+      </ul>
+      <p>サンプルコードの <code>add_jk_quartet</code> と組み合わせると、1・4・16 スレッドのどれでも、<a href="#sample">05 節</a>の <code>build_jk</code> と 10<sup>−15</sup> 程度の差で同じ <var>J</var>、<var>K</var> になります。</p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="../guide/matrices.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">ガイド 04：積分を行列・テンソルで一括計算する</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
