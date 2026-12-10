@@ -52,7 +52,7 @@
         <p class="eyebrow">スレーター型ジェミナル · 2 次微分</p>
         <h1>スレーター型ジェミナル積分の 2 次微分をヘシアンに足し込む</h1>
         <p class="lead">F12 法の解析的ヘシアン（原子核座標についての 2 次微分）では、相関因子 f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ を含む 2 電子積分の 2 次微分が必要になります。
-          核 exp(−ζr<sub>12</sub>)（<code class="libaoint-api">Operator::stg</code>）と exp(−ζr<sub>12</sub>)/r<sub>12</sub>（<code class="libaoint-api">Operator::stg_x_coulomb</code>）の 2 次微分は、<a href="../eri/deriv2.html">電子反発積分の 2 次微分</a>と同じ並び・同じ関数で計算できます。
+          核 exp(−ζr<sub>12</sub>)（<code class="libaoint-api">Operator::stg</code>）と exp(−ζr<sub>12</sub>)/r<sub>12</sub>（<code class="libaoint-api">Operator::stg_x_coulomb</code>、<a href="../yukawa/deriv2.html">湯川ポテンシャルの 2 次微分</a>も参照）の 2 次微分は、<a href="../eri/deriv2.html">電子反発積分の 2 次微分</a>と同じ並び・同じ関数で計算できます。
           このページでは、2 次微分をヘシアンに足し込む方法と、Schwarz の上限による省き方、F12 法のヘシアンでの係数のまとめ方を、H₂O / STO-3G の例で説明します。</p>
       </div>
       <aside class="def-card" aria-label="定義">

@@ -45,6 +45,7 @@
             <ol class="pager">
               <li><a href="jk.html" aria-label="微分次数 0：湯川ポテンシャルの積分から遮蔽した交換行列を作る">0</a></li>
               <li><a href="deriv1.html" aria-label="微分次数 1：湯川ポテンシャルの積分の 1 次微分を勾配に足し込む" aria-current="page">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：湯川ポテンシャルの積分の 2 次微分をヘシアンに足し込む">2</a></li>
             </ol>
           </nav>
         </div>
@@ -341,7 +342,7 @@ max |gradient - finite difference| = 1.3e-09</code></pre>
         <code>part from exp(-zeta r)/r</code> は勾配のうち湯川型の微分から来る分で、残りが 1/r<sub>12</sub> の微分から来る分です。
         勾配を原子について足した値は 10<sup>−16</sup> 程度、数値微分との差は 10<sup>−9</sup> 程度（中心差分の誤差）です。表示される値は環境によって異なります。</p>
       <ul>
-        <li><strong>libint2 との比較</strong>：libint2（2.13.1）の <code>Operator::yukawa</code> の微分積分とは、H₂O の STO-3G と cc-pVDZ のすべての 4 中心（12 個）・3 中心（9 個）・2 中心（6 個）のシェルセットで、ζ = 0.34〜20 の 5 つの値で比べ、
+        <li><strong>libint2 との比較</strong>：libint2（2.14.1）の <code>Operator::yukawa</code> の微分積分とは、H₂O の STO-3G と cc-pVDZ のすべての 4 中心（12 個）・3 中心（9 個）・2 中心（6 個）のシェルセットで、ζ = 0.34〜20 の 5 つの値で比べ、
           差は 4 中心で 2.5 × 10<sup>−14</sup> 以下、3 中心・2 中心で 2.1 × 10<sup>−13</sup> 以下でした。</li>
         <li><strong>差の大きい要素</strong>：cc-pVDZ で差の大きかった 5 つの要素（ζ = 0.75〜20 の 4 中心・3 中心・2 中心）を、60 桁の多倍長で計算した値（積分値をシェルの中心をずらして作った中心差分）と比べると、libaoint の差は 2.2 × 10<sup>−16</sup> 以下、libint2 の差は 2.5 × 10<sup>−14</sup>〜2.1 × 10<sup>−13</sup> でした。
           差は主に libint2 の側にあります。</li>
@@ -430,7 +431,7 @@ for (const Term&amp; t : terms) {
         <li><strong>計算時間</strong>：全 4 つ組の 1 次微分を勾配に足した時間は、1/r<sub>12</sub> を 1 とすると、湯川型が H₂O 3 分子の cc-pVDZ（シェル 36 個）で 2.2 倍（ζ = 0.34、0.75）と 2.8 倍（ζ = 5）、H₂O 6 分子の STO-3G で 3.5 倍と 5.1 倍でした（3 回測った最小値。環境によって異なります）。
           同じ条件の erfc の核（ω = 0.34）は 1.2〜1.4 倍です。サンプルの方法では 1/r<sub>12</sub> と湯川型を 1 回ずつ回るので、2 電子の項の合計は、1/r<sub>12</sub> だけの汎関数の 3〜6 倍程度になります。</li>
         <li><strong>非制限（UKS）</strong>：Γ<sup>J</sup> は全電子の密度行列 <var>D</var> = <var>D</var><sup>α</sup> + <var>D</var><sup>β</sup> から作り、Γ<sup>K</sup> は −(<var>D</var><sup>α</sup><sub>μλ</sub><var>D</var><sup>α</sup><sub>νσ</sub> + <var>D</var><sup>β</sup><sub>μλ</sub><var>D</var><sup>β</sup><sub>νσ</sub>) を同じように対称にした形に変えます。</li>
-        <li><strong>ヘシアン</strong>：1 次微分は、CPKS 方程式の右辺（Fock 行列の微分）にも使います。ヘシアンの 2 電子の項に使う 2 次微分（78 個のシェルセット）も、同じ ζ を渡した微分次数 2 の <code class="libaoint-api">Evaluator</code> で計算でき、並びは<a href="../eri/deriv2.html#layout">電子反発積分の 2 次微分</a>と同じです。</li>
+        <li><strong>ヘシアン</strong>：1 次微分は、CPKS 方程式の右辺（Fock 行列の微分）にも使います。ヘシアンの 2 電子の項に使う 2 次微分は、<a href="deriv2.html">2 次微分のページ</a>で説明します。</li>
         <li><strong>確かめ方</strong>：勾配を全原子について足すと 0 になること（並進不変性）と、座標をずらした全エネルギーの中心差分との比較で、足し込みの誤りを見つけられます。
           湯川型の勾配を ζ で数値微分して符号を変えると、核 exp(−ζr<sub>12</sub>) の勾配になります（<a href="../stg/deriv1.html#sample">スレーター型ジェミナル積分の 1 次微分のページ</a>）。
           PySCF の <code>CAMY_B3LYP</code> は交換の項を erf の核で作るので（<a href="jk.html#dft">積分値のページの 05 節</a>）、この勾配の比較には使えません。</li>
@@ -438,7 +439,7 @@ for (const Term&amp; t : terms) {
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="jk.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">湯川ポテンシャルの積分から遮蔽した交換行列を作る</span></a>
-        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+        <a class="page-nav-next" href="deriv2.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">湯川ポテンシャルの積分の 2 次微分をヘシアンに足し込む</span></a>
       </nav>
     </div>
   </main>
