@@ -130,8 +130,8 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
                 <tr><th scope="col">種類</th><th scope="col">ブラケット表記</th></tr>
               </thead>
               <tbody>
-                <tr><th scope="row"><a href="overlap.html">重なり</a><span class="row-guides">ガイド：<a href="overlap.html">積分値</a> · <a href="guide/gradient-hessian.html">1 次微分</a> · <a href="guide/gradient-hessian.html">2 次微分</a></span></th><td class="math">⟨a | b⟩</td></tr>
-                <tr><th scope="row"><a href="overlap-3c.html">3 中心重なり</a><span class="row-guides">ガイド：<a href="overlap-3c.html">積分値</a> · <a href="overlap-3c/deriv1.html">1 次微分</a> · <a href="overlap-3c/deriv2.html">2 次微分</a></span></th><td class="math">⟨ab | c⟩ = ∫ a(r) b(r) c(r) d³r</td></tr>
+                <tr><th scope="row">重なり<span class="row-guides">ガイド：<a href="overlap.html">積分値</a> · <a href="guide/gradient-hessian.html">1 次微分</a> · <a href="guide/gradient-hessian.html">2 次微分</a></span></th><td class="math">⟨a | b⟩</td></tr>
+                <tr><th scope="row">3 中心重なり<span class="row-guides">ガイド：<a href="overlap-3c.html">積分値</a> · <a href="overlap-3c/deriv1.html">1 次微分</a> · <a href="overlap-3c/deriv2.html">2 次微分</a></span></th><td class="math">⟨ab | c⟩ = ∫ a(r) b(r) c(r) d³r</td></tr>
                 <tr><th scope="row">運動エネルギー<span class="row-guides">ガイド：<a href="guide/matrices.html#core-hamiltonian">積分値</a> · <a href="guide/gradient-hessian.html">1 次微分</a> · <a href="guide/gradient-hessian.html">2 次微分</a></span></th><td class="math">⟨a | −½∇² | b⟩</td></tr>
                 <tr><th scope="row">核引力（点電荷・有限ガウス核）<span class="row-guides">ガイド：<a href="guide/matrices.html#core-hamiltonian">積分値</a> · <a href="guide/gradient-hessian.html">1 次微分</a> · <a href="guide/gradient-hessian.html">2 次微分</a></span></th><td class="math">⟨a | V | b⟩</td></tr>
                 <tr><th scope="row">グリッド点 G での静電ポテンシャル</th><td class="math">⟨a | K(|r − R<sub>G</sub>|) | b⟩</td></tr>
@@ -203,7 +203,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <p class="eyebrow">GUIDES</p>
       <h2 class="section-title" id="guides-title">ドキュメント</h2>
       <p class="section-intro">初めての方は 01 から読んでください。SCF プログラムなどに libaoint を組み込むときは、02 から 05 の組み込みガイドを順に読みます。
-        組み込みガイドはどの積分にも共通の手順です。積分ごとの計算例は、<a href="#integrals">計算できる積分</a>の表の「ガイド」からたどれます。</p>
+        組み込みガイドはどの積分にも共通の手順です。積分ごとのガイドは、下の「積分ごとのガイド」か、<a href="#integrals">計算できる積分</a>の表の「ガイド」からたどれます。</p>
 
       <h3 class="guide-group">はじめに</h3>
       <ul class="card-grid guide-cards guide-cards-pair">
@@ -248,6 +248,26 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-label">05 · 微分</span>
             <span class="link-card-title">微分を勾配・ヘシアンに足し込む</span>
             <span class="link-card-desc">微分のシェルセットを密度行列と縮約し、中心を原子に写して勾配とヘシアンを作る。SCF の 1 電子積分の項を数値微分で確かめる。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">積分ごとのガイド</h3>
+      <ul class="card-grid guide-cards guide-cards-pair">
+        <li>
+          <a class="link-card" href="overlap-3c.html">
+            <span class="link-card-label">一電子積分 · 3 中心重なり</span>
+            <span class="link-card-title">3 中心重なり積分の計算</span>
+            <span class="link-card-desc">5 つの計算例：s 型関数の積分値、H₂ の 3 中心重なりテンソル、原子核座標についての 1 次微分・2 次微分、C からの呼び出し。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="eri/jk.html">
+            <span class="link-card-label">二電子積分 · 電子反発</span>
+            <span class="link-card-title">電子反発積分から Coulomb 行列・交換行列を作る</span>
+            <span class="link-card-desc">シェルの 4 つ組ごとの計算と出力の並び、8 重対称性、Schwarz の上限による省略、SCF での使い方、OpenMP での並列化。</span>
             <span class="link-card-more">読む →</span>
           </a>
         </li>

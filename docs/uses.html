@@ -118,13 +118,13 @@
                   <td>同じ計算のヘシアン。</td>
                 </tr>
                 <tr>
-                  <th scope="row">運動エネルギー</th>
+                  <th scope="row"><a href="guide/matrices.html#core-hamiltonian">運動エネルギー</a></th>
                   <td>コアハミルトニアン h の運動エネルギー部分で、すべての SCF・電子相関計算に必要です。運動エネルギーの期待値からビリアル比 <span class="math">−V/T</span> を確かめられます。</td>
                   <td>勾配の <span class="math">Σ P ∂T/∂X</span> 項。</td>
                   <td>ヘシアンの <span class="math">Σ P ∂²T/∂X∂Y</span> 項。</td>
                 </tr>
                 <tr>
-                  <th scope="row">核引力（点電荷・有限ガウス核）</th>
+                  <th scope="row"><a href="guide/matrices.html#core-hamiltonian">核引力（点電荷・有限ガウス核）</a></th>
                   <td>コアハミルトニアンの電子–核引力。有限ガウス核は、重元素の相対論計算で原子核の大きさを考えるときに使います。原子核以外の点電荷を渡せば、QM/MM の静電的埋め込み（MM 原子の部分電荷が電子に及ぼすポテンシャル）になります。</td>
                   <td>勾配の <span class="math">Σ P ∂V/∂X</span> 項。電荷の位置についての微分は Hellmann–Feynman 力で、QM/MM では MM 原子に働く力になります。</td>
                   <td>ヘシアンの電子–核の項。QM/MM で MM 原子も含めた振動解析。</td>
