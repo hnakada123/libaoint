@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>直交座標の電気多極子の 1 次微分を計算する | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#one-electron">直交座標の電気多極子</a></li>
+              <li aria-current="page">1 次微分</li>
+            </ol>
+          </nav>
+          <nav aria-label="直交座標の電気多極子のガイド">
+            <ol class="pager">
+              <li><a href="moments.html" aria-label="微分次数 0：直交座標の電気多極子モーメントを計算する">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：直交座標の電気多極子の 1 次微分を計算する" aria-current="page">1</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">直交座標の電気多極子 · 1 次微分</p>
+        <h1>直交座標の電気多極子の 1 次微分を計算する</h1>
+        <p class="lead">多極子の積分を 2 つのシェルの中心 A、B の座標で微分すると、双極子モーメントの原子核座標についての微分（原子極性テンソル）と、一様な電場の中のエネルギー勾配が作れます。
+          原子極性テンソルは、赤外吸収強度の計算に使います。
+          このページでは、<a href="moments.html">積分値のページ</a>と同じ H₂O / STO-3G の例で、微分のシェルセットの並びと、原子極性テンソルの積分の項の作り方を説明します。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">∂⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩/∂A,　∂⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩/∂B</span>
+        <span class="math">P<sub>k,Aj</sub> = ∂μ<sub>k</sub>/∂R<sub>Aj</sub></span>
+        <p>多極子の積分の、シェルの中心 A、B の座標についての 1 次微分です。原点 O は空間に固定し、微分しません。
+          双極子の成分の微分から、双極子モーメント μ の k 成分の、原子 A の j 座標 R<sub>Aj</sub> についての微分（原子極性テンソル P）の積分の項を作ります。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#sets"><span class="toc-num">02</span>微分のシェルセットの並び</a></li>
+        <li><a href="#apt"><span class="toc-num">03</span>原子極性テンソル</a></li>
+        <li><a href="#field"><span class="toc-num">04</span>電場の中のエネルギー勾配</a></li>
+        <li><a href="#sample"><span class="toc-num">05</span>サンプルコード</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p>微分次数 1 の <code class="libaoint-api">Evaluator</code> は、シェルの組 1 つにつき、6 個の座標（A、B の x、y、z）それぞれについて全成分の微分を返します。
+        密度行列 <var>D</var> と縮約し、シェルが載っている原子の微分に足します。</p>
+      <ol>
+        <li><code class="libaoint-api">BasisContext</code> を作ります（<a href="../guide/basis-context.html">ガイド 03</a>）。</li>
+        <li><code><span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::emultipole1</span>, 1, 0.0, origin)</code> を作ります。第 3 引数の 1 が微分次数、第 5 引数が原点です。
+          四極子の微分も要るなら <code class="libaoint-api">Operator::emultipole2</code> を使います。</li>
+        <li>シェルの組 (i, j)（j ≤ i）ごとに <code>ev.<span class="libaoint-api">compute1</span>(i, j, buf, ws)</code> を呼び、微分のシェルセットを計算します（<a href="#sets">02 節</a>）。</li>
+        <li>成分 x、y、z のシェルセットを密度行列と縮約し、A の微分をシェル i の原子に、B の微分をシェル j の原子に足します（<a href="#apt">03 節</a>）。</li>
+        <li>原子核の項を足します。</li>
+      </ol>
+      <p>シェルの組の選び方と原子への写し方は、<a href="../guide/gradient-hessian.html">ガイド 05</a> の重なり・運動エネルギーと同じです。
+        微分次数 1 の <code class="libaoint-api">Evaluator</code> は積分値を返しません。μ も要るときは、<a href="moments.html">積分値のページ</a>の微分次数 0 の <code class="libaoint-api">Evaluator</code> を別に作ります。</p>
+      <p>微分の計算方法は、<a href="moments.html#algorithm">積分値のページの「計算アルゴリズム」</a>で説明します。</p>
+      <h2 id="sets"><span class="sec-num">02</span>微分のシェルセットの並び</h2>
+      <p><code>ev.<span class="libaoint-api">compute1</span>(i, j, out, ws)</code> は、微分 d、成分 c の順にシェルセットを並べて <code>out</code> に書き込みます。
+        成分の数を n<sub>c</sub>、シェル i の基底関数の数を n<sub>i</sub> とすると、基底関数 μ = o<sub>i</sub> + a、ν = o<sub>j</sub> + b の微分は次の位置にあります。</p>
+      <p class="formula">out[((d · n<sub>c</sub> + c) · n<sub>i</sub> + a) · n<sub>j</sub> + b]</p>
+      <dl class="args">
+        <dt>d = 0, 1, 2</dt>
+        <dd>中心 A（シェル i の中心）の x, y, z。</dd>
+        <dt>d = 3, 4, 5</dt>
+        <dd>中心 B（シェル j の中心）の x, y, z。</dd>
+        <dt>c = 0, 1, …, n<sub>c</sub> − 1</dt>
+        <dd>積分値と同じ成分の並び（<a href="moments.html#layout">積分値のページの 02 節</a>）。<code class="libaoint-api">Operator::emultipole1</code> では 0 が重なり、1〜3 が x, y, z です。</dd>
+      </dl>
+      <p><code>ev.<span class="libaoint-api">nshellsets</span>()</code> は 6 × n<sub>c</sub> を返します。<code class="libaoint-api">Operator::emultipole1</code>・<code class="libaoint-api">emultipole2</code>・<code class="libaoint-api">emultipole3</code> では 24・60・120 個です。
+        <code>buf</code> の長さは <code>ev.<span class="libaoint-api">max_buffer_size</span>()</code> あれば足ります。微分次数 1 では ℓ ≤ 5 のシェルまで使えます。</p>
+      <ul>
+        <li><strong>原点と並進不変性</strong>：原点 O は空間に固定されていて、O についての微分は返しません。A、B、O を同じだけ動かしても積分は変わらないので、成り立つのは ∂/∂A + ∂/∂B + ∂/∂O = 0 です。
+          そのため、∂/∂A + ∂/∂B は一般に 0 にならず、1 つ低い次数の成分で表せます。たとえば (∂/∂A<sub>x</sub> + ∂/∂B<sub>x</sub>) <span class="nowrap">⟨μ | x − O<sub>x</sub> | ν⟩</span> = <var>S</var><sub>μν</sub>、
+          (∂/∂A<sub>x</sub> + ∂/∂B<sub>x</sub>) <span class="nowrap">⟨μ | (x − O<sub>x</sub>)² | ν⟩</span> = 2 <span class="nowrap">⟨μ | x − O<sub>x</sub> | ν⟩</span> です。</li>
+        <li><strong>成分 0</strong>：成分 0（重なり）のシェルセットは、<code class="libaoint-api">Operator::overlap</code> の微分と同じ値です。</li>
+        <li><strong>符号</strong>：シェルセットは、電子の電荷を含まない積分 <span class="nowrap">⟨μ | x − O<sub>x</sub> | ν⟩</span> などの微分です。μ の電子の項には負号が付くので、縮約した値を引きます。</li>
+        <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_EMULTIPOLE1</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 1, 0.0)</code> で微分次数 1 の <code class="libaoint-api">Evaluator</code> を作り、<code class="libaoint-api">libaoint_evaluator_set_origin</code> で原点を指定します。
+          <code class="libaoint-api">libaoint_evaluator_compute1</code> の出力の並びは C++ と同じです。</li>
+      </ul>
+      <h2 id="apt"><span class="sec-num">03</span>原子極性テンソル</h2>
+      <p>原子 A の j 座標 R<sub>Aj</sub> を動かすと、A の原子核の項と、A に載っている基底関数が変わります。密度行列を固定した双極子モーメントの微分（原子極性テンソルの積分の項）は次のとおりです。</p>
+      <p class="formula">P<sup>int</sup><sub>k,Aj</sub> = Z<sub>A</sub> δ<sub>jk</sub><br>− Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂⟨μ | r<sub>k</sub> − O<sub>k</sub> | ν⟩/∂R<sub>Aj</sub></p>
+      <p>第 1 項は原子核の項 Z<sub>A</sub> (R<sub>A</sub> − O) の微分です。電子の項では、シェルの組 (i, j) の成分 1 + k のシェルセットのうち、A のシェルセット（d = 0, 1, 2）をシェル i の原子 <code>context.<span class="libaoint-api">shell_atom</span>(i)</code> に、B のシェルセット（d = 3, 4, 5）をシェル j の原子に足します。
+        シェル i と j が同じ原子に載っていれば、両方とも同じ原子に入ります。</p>
+      <ul>
+        <li><strong>応答の項</strong>：SCF の密度行列は原子核座標によって変わるので、SCF の原子極性テンソルには、CPHF 方程式で求めた密度行列の微分の項も要ります。
+          <p class="formula">P<sub>k,Aj</sub> = P<sup>int</sup><sub>k,Aj</sub> − Σ<sub>μν</sub> (∂<var>D</var><sub>μν</sub>/∂R<sub>Aj</sub>) ⟨μ | r<sub>k</sub> − O<sub>k</sub> | ν⟩</p>
+          この項は小さくありません。RHF/STO-3G の H₂O で O の z 座標についての μ<sub>z</sub> の微分は、積分の項が −0.836、応答の項を加えた値が 0.038 です。
+          CPHF を解かずに、電場の中の勾配から作る方法もあります（<a href="#field">04 節</a>）。</li>
+        <li><strong>和の規則</strong>：分子全体を t だけ動かすと、μ は q t だけ変わります（q は全電荷）。そのため Σ<sub>A</sub> P<sub>k,Aj</sub> = q δ<sub>jk</sub> で、中性の分子では 0 です。
+          密度行列を固定した積分の項でも、q = Σ<sub>A</sub> Z<sub>A</sub> − Σ<sub>μν</sub> <var>D</var><sub>μν</sub> <var>S</var><sub>μν</sub> として同じ規則が成り立ちます。</li>
+        <li><strong>原点</strong>：SCF の原子極性テンソルは原点によりません。密度行列を固定した積分の項は、電子の数 Σ <var>D</var><sub>μν</sub> <var>S</var><sub>μν</sub> が原子核座標で変わるため、原点を d 動かすと d<sub>k</sub> ∂(Σ <var>D</var><sub>μν</sub> <var>S</var><sub>μν</sub>)/∂R<sub>Aj</sub> だけ変わります。
+          応答の項を加えると、この変化は打ち消されます。</li>
+        <li><strong>赤外吸収強度</strong>：基準振動 n の赤外吸収強度は |∂μ/∂Q<sub>n</sub>|² に比例します。質量加重ヘシアンの固有ベクトルを l<sub>Aj,n</sub>、原子 A の質量を m<sub>A</sub> とすると、
+          ∂μ<sub>k</sub>/∂Q<sub>n</sub> = Σ<sub>A,j</sub> P<sub>k,Aj</sub> l<sub>Aj,n</sub> / √m<sub>A</sub> です。</li>
+      </ul>
+      <h2 id="field"><span class="sec-num">04</span>電場の中のエネルギー勾配</h2>
+      <p>一様な電場 F の中の SCF（<a href="moments.html#uses">積分値のページの 06 節</a>）では、エネルギーに −F · μ の項が加わります。
+        その原子核座標についての勾配は、<a href="../guide/gradient-hessian.html">ガイド 05</a> の項（<var>D</var> と <var>W</var> は電場の中の SCF の結果）に、次の項を足したものです。</p>
+      <p class="formula">Σ<sub>k</sub> F<sub>k</sub> Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂⟨μ | r<sub>k</sub> − O<sub>k</sub> | ν⟩/∂R<sub>Aj</sub> − Z<sub>A</sub> F<sub>j</sub><br>= −Σ<sub>k</sub> F<sub>k</sub> P<sup>int</sup><sub>k,Aj</sub></p>
+      <p>SCF のエネルギーは密度行列について停留しているので、密度行列の微分の項は <var>W</var> の項にまとまり、CPHF は要りません。
+        H₂O / STO-3G の RHF、F = (0, 0.003, 0.01) a.u. で、PySCF の RHF の勾配にこの項を足した値は、エネルギーの数値微分と 10<sup>−9</sup> の差で一致しました。この項を除くと 8 × 10<sup>−3</sup> ずれます。</p>
+      <p>逆に、この勾配 g<sub>Aj</sub>(F) を電場で微分すると、応答の項を含む SCF の原子極性テンソルになります。</p>
+      <p class="formula">P<sub>k,Aj</sub> = −∂g<sub>Aj</sub>/∂F<sub>k</sub></p>
+      <p>電場を ±F<sub>k</sub> にした 2 回の勾配計算の差から、CPHF を解かずに原子極性テンソルを作れます。</p>
+      <h2 id="sample"><span class="sec-num">05</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、<a href="moments.html#sample">積分値のページ</a>と同じ密度行列 <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) と原点 (0, 0, 0) で、原子極性テンソルの積分の項を計算して表示します。
+        最後に、2 つの方法で検算します。1 つは、原子についての和が q δ<sub>jk</sub> になること（<a href="#apt">03 節</a>）です。もう 1 つは、原子を ±h 動かした μ の数値微分です。
+        原子を動かすときは <code>make_context</code> で <code class="libaoint-api">BasisContext</code> を作り直すので、基底関数も原子と一緒に動きます。次のコードを <code>multipole_deriv1.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>multipole_deriv1.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// 原子極性テンソルの積分の項：密度行列 D を固定した双極子モーメントの原子核座標微分
+//   P[(3 A + j) × 3 + k] = ∂μ_k / ∂R_Aj
+//                        = Z_A δ_jk − Σ_μν D_μν ∂⟨μ| r_k − O_k |ν⟩ / ∂R_Aj
+// ev は Operator::emultipole1、微分次数 1 の Evaluator
+std::vector&lt;double&gt; dipole_derivatives(const <span class="libaoint-api">Evaluator</span>&amp; ev, const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                       const std::vector&lt;double&gt;&amp; D)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), natoms = atoms.size();
+    std::vector&lt;double&gt; P(9 * natoms, 0.0);
+
+    // 原子核の項：μ = Σ_A Z_A (R_A − O) を R_Aj で微分すると Z_A δ_jk
+    for (std::size_t A = 0; A &lt; natoms; ++A) {
+        for (std::size_t j = 0; j &lt; 3; ++j) {
+            P[(3 * A + j) * 3 + j] += atoms[A].Z;
+        }
+    }
+
+    // 電子の項。シェルセット s = d × 成分数 + c は、微分 d（A_x, A_y, A_z, B_x, B_y, B_z）の
+    // 成分 c（0 = 重なり、1〜3 = x, y, z）
+    const std::size_t ncomp = ev.<span class="libaoint-api">nshellsets</span>() / 6;    // 4
+    std::vector&lt;double&gt; buf(ev.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            ev.<span class="libaoint-api">compute1</span>(i, j, buf.data(), ws);
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            const double deg = i == j ? 1.0 : 2.0;    // (j, i) の分も含めるため i ≠ j は 2 倍
+            for (std::size_t d = 0; d &lt; 6; ++d) {
+                // 中心 A（d = 0〜2）はシェル i の原子、中心 B（d = 3〜5）はシェル j の原子
+                const std::size_t atom = d &lt; 3 ? ctx.<span class="libaoint-api">shell_atom</span>(i) : ctx.<span class="libaoint-api">shell_atom</span>(j);
+                const std::size_t axis = d % 3;
+                for (std::size_t k = 0; k &lt; 3; ++k) {
+                    const double* block = &amp;buf[(d * ncomp + 1 + k) * ni * nj];    // 成分 1 + k
+                    double sum = 0.0;
+                    for (std::size_t a = 0; a &lt; ni; ++a) {
+                        for (std::size_t b = 0; b &lt; nj; ++b) {
+                            sum += D[(oi + a) * nbf + oj + b] * block[a * nj + b];
+                        }
+                    }
+                    P[(3 * atom + axis) * 3 + k] -= deg * sum;    // 電子の電荷は −1
+                }
+            }
+        }
+    }
+    return P;
+}
+
+// 検算用：全電荷 q と双極子モーメント μ（積分値のページと同じ計算）。戻り値は {q, μx, μy, μz}
+std::array&lt;double, 4&gt; charge_and_dipole(const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                        const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                        const std::vector&lt;double&gt;&amp; D,
+                                        const std::array&lt;double, 3&gt;&amp; origin)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const <span class="libaoint-api">Evaluator</span> dipole(ctx, <span class="libaoint-api">Operator::emultipole1</span>, 0, 0.0, origin);
+    std::vector&lt;double&gt; M(dipole.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);    // 4 × nbf × nbf
+    <span class="libaoint-api">Workspace</span> ws;
+    dipole.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+
+    std::array&lt;double, 4&gt; m{};
+    for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+        m[0] += atom.Z;
+        for (int k = 0; k &lt; 3; ++k) {
+            m[1 + k] += atom.Z * (atom.xyz[k] - origin[k]);
+        }
+    }
+    for (int c = 0; c &lt; 4; ++c) {
+        for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+            m[c] -= D[x] * M[c * nbf * nbf + x];
+        }
+    }
+    return m;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>(), natoms = atoms.size();
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    // 微分次数 1 の Evaluator：シェルの組ごとに 6 × 4 = 24 個のシェルセットを返す
+    const std::array&lt;double, 3&gt; origin{0.0, 0.0, 0.0};
+    const <span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::emultipole1</span>, 1, 0.0, origin);
+    const std::vector&lt;double&gt; P = dipole_derivatives(ev, atoms, D);
+
+    const char* name[] = {"O ", "H1", "H2"};
+    const char axis[] = {'x', 'y', 'z'};
+    std::printf("d mu_k / d R_Aj (density matrix fixed)\n");
+    std::printf(" atom  j      d mu_x        d mu_y        d mu_z\n");
+    for (std::size_t A = 0; A &lt; natoms; ++A) {
+        for (std::size_t j = 0; j &lt; 3; ++j) {
+            const double* row = &amp;P[(3 * A + j) * 3];
+            std::printf("  %s   %c %13.8f %13.8f %13.8f\n", name[A], axis[j], row[0], row[1],
+                        row[2]);
+        }
+    }
+
+    // 検算 1：分子全体を動かすと μ は q × 移動量だけ変わるので、Σ_A ∂μ_k/∂R_Aj = q δ_jk
+    const double q = charge_and_dipole(context, atoms, D, origin)[0];
+    double err_sum = 0.0;
+    for (std::size_t j = 0; j &lt; 3; ++j) {
+        for (std::size_t k = 0; k &lt; 3; ++k) {
+            double sum = 0.0;
+            for (std::size_t A = 0; A &lt; natoms; ++A) {
+                sum += P[(3 * A + j) * 3 + k];
+            }
+            err_sum = std::max(err_sum, std::fabs(sum - (j == k ? q : 0.0)));
+        }
+    }
+    std::printf("\nq = %.8f\n", q);
+    std::printf("max |sum_A d mu_k/d R_Aj - q delta_jk| = %.1e\n", err_sum);
+
+    // 検算 2：原子を ±h 動かした μ の数値微分。make_context で作り直すので基底関数も一緒に動く
+    const double h = 1.0e-4;
+    double err_fd = 0.0;
+    for (std::size_t A = 0; A &lt; natoms; ++A) {
+        for (std::size_t j = 0; j &lt; 3; ++j) {
+            std::vector&lt;<span class="sample-input">HostAtom</span>&gt; plus = atoms, minus = atoms;
+            plus[A].xyz[j] += h;
+            minus[A].xyz[j] -= h;
+            const <span class="libaoint-api">BasisContext</span> ctx_plus = make_context(plus, <span class="sample-input">h2o_sto3g_shells</span>());
+            const <span class="libaoint-api">BasisContext</span> ctx_minus = make_context(minus, <span class="sample-input">h2o_sto3g_shells</span>());
+            const auto mp = charge_and_dipole(ctx_plus, plus, D, origin);
+            const auto mm = charge_and_dipole(ctx_minus, minus, D, origin);
+            for (std::size_t k = 0; k &lt; 3; ++k) {
+                const double fd = (mp[1 + k] - mm[1 + k]) / (2.0 * h);
+                err_fd = std::max(err_fd, std::fabs(P[(3 * A + j) * 3 + k] - fd));
+            }
+        }
+    }
+    std::printf("max |analytic - finite difference| = %.1e\n", err_fd);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const <span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::emultipole1</span>, 1, 0.0, origin)</code></dt>
+        <dd>微分次数 1 の <code class="libaoint-api">Evaluator</code> を作ります。<code><span class="libaoint-api">nshellsets</span>()</code> は 6 × 4 = 24 を返します。</dd>
+        <dt><code>dipole_derivatives(ev, atoms, D)</code></dt>
+        <dd>原子極性テンソルの積分の項 P（3 × 原子数 行 × 3 列）を返します。原子核の項を足してから、j ≤ i のシェルの組ごとに、成分 x、y、z の 18 個のシェルセットを縮約して電子の項を引きます。</dd>
+        <dt><code>charge_and_dipole(ctx, atoms, D, origin)</code></dt>
+        <dd>検算用に、全電荷 q と μ を計算します。<a href="moments.html#sample">積分値のページ</a>と同じ計算で、和の規則と数値微分に使います。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>multipole_deriv1.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude multipole_deriv1.cpp build/libaoint.a -pthread -o multipole_deriv1
+./multipole_deriv1</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>d mu_k / d R_Aj (density matrix fixed)
+ atom  j      d mu_x        d mu_y        d mu_z
+  O    x    5.74251083    0.00378401    0.04978969
+  O    y   -0.00485848    5.58416945   -0.02100676
+  O    z   -0.06392746   -0.11702637    5.63673728
+  H1   x    0.77816443   -0.03405609   -0.02635925
+  H1   y    0.04372631    0.90577556    0.13899385
+  H1   z    0.03384395    0.09495596    0.85545055
+  H2   x    0.85892152    0.03027208   -0.02343044
+  H2   y   -0.03886783    0.88965177   -0.11798709
+  H2   z    0.03008351    0.02207041    0.88740895
+
+q = 7.37959678
+max |sum_A d mu_k/d R_Aj - q delta_jk| = 2.7e-15
+max |analytic - finite difference| = 6.8e-10</code></pre>
+      <p>行は原子 A の座標 j、列は μ の成分 k です。固定した <var>D</var> では q = 7.38 なので、原子についての和は 7.38 δ<sub>jk</sub> になり、その差は 10<sup>−15</sup> 程度です。
+        解析的な微分と数値微分の差は 10<sup>−10</sup> 程度で、これは数値微分の誤差です。表示される値は環境によって異なります。
+        同じ指数・係数・座標を与えた PySCF（<code>cart=True</code>）の <code>int1e_r</code> で原子を動かして作った数値微分とも、表示した桁まで一致します。</p>
+      <p>四極子の微分も、同じ方法で作れます。<code class="libaoint-api">Operator::emultipole2</code> の微分次数 1 の <code class="libaoint-api">Evaluator</code> では n<sub>c</sub> = 10 で、成分 4〜9 のシェルセットを縮約し、原子核の項 Z<sub>A</sub> (X<sub>A</sub> − O<sub>x</sub>)(Y<sub>A</sub> − O<sub>y</sub>) なども微分して足します。</p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="moments.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">直交座標の電気多極子モーメントを計算する</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

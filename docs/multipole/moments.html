@@ -41,6 +41,12 @@
               <li aria-current="page">積分値</li>
             </ol>
           </nav>
+          <nav aria-label="直交座標の電気多極子のガイド">
+            <ol class="pager">
+              <li><a href="moments.html" aria-label="微分次数 0：直交座標の電気多極子モーメントを計算する" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：直交座標の電気多極子の 1 次微分を計算する">1</a></li>
+            </ol>
+          </nav>
         </div>
         <p class="eyebrow">直交座標の電気多極子 · 積分値</p>
         <h1>直交座標の電気多極子モーメントを計算する</h1>
@@ -295,7 +301,7 @@ max |mu(O2) - (mu(O1) - q (O2 - O1))| = 1.7e-16</code></pre>
         <li><strong>遷移双極子モーメント</strong>：分子軌道の係数 C で、<span class="nowrap">⟨i | r | a⟩</span> = Σ<sub>μν</sub> C<sub>μi</sub> C<sub>νa</sub> <span class="nowrap">⟨μ | r | ν⟩</span> に変換して使います。
           励起状態 n の振動子強度は f = (2/3) ΔE |⟨0 | Σ<sub>i</sub> r<sub>i</sub> | n⟩|² です（和は電子 i について取ります）。基底状態と励起状態は直交するので、遷移双極子モーメントは原点によりません。</li>
         <li><strong>Foster–Boys の軌道局在化</strong>：占有軌道の間の <span class="nowrap">⟨i | r | j⟩</span>（3 成分）から、Σ<sub>i</sub> |⟨i | r | i⟩|² を最大にする軌道の回転を求めます。</li>
-        <li><strong>双極子モーメントの核座標微分</strong>：赤外吸収強度に使う原子極性テンソルの積分の項は、微分次数 1 の <code class="libaoint-api">Operator::emultipole1</code> で計算できます（<a href="../derivatives.html">計算できる微分</a>）。</li>
+        <li><strong>双極子モーメントの核座標微分</strong>：赤外吸収強度に使う原子極性テンソルの積分の項は、微分次数 1 の <code class="libaoint-api">Operator::emultipole1</code> で計算できます（<a href="deriv1.html">1 次微分のページ</a>）。</li>
       </ul>
       <h2 id="c"><span class="sec-num">07</span>C からの呼び出し</h2>
       <p>C では、<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_EMULTIPOLE1</span>, …)</code> で <code class="libaoint-api">Evaluator</code> を作り、<code class="libaoint-api">libaoint_evaluator_set_origin</code> で原点を指定します。
@@ -349,17 +355,22 @@ free(M);
         <li><div><strong>3 軸を組み合わせる。</strong> 各成分は 3 軸の係数の積です。
           <p class="formula">⟨a | x<sup>k<sub>x</sub></sup>y<sup>k<sub>y</sub></sup>z<sup>k<sub>z</sub></sup> | b⟩ = (π/p)<sup>3/2</sup> K<sub>AB</sub> M<sup>(k<sub>x</sub>)</sup><sub>x</sub> M<sup>(k<sub>y</sub>)</sup><sub>y</sub> M<sup>(k<sub>z</sub>)</sup><sub>z</sub></p>
           すべての成分を同じ表から作るので、10 成分や 20 成分でも、原始関数の対ごとに表を作るのは 1 回だけです。縮約と実球面調和関数への変換は、重なり積分と同じです。</div></li>
+        <li><div><strong>微分を求める。</strong> 演算子 (x − O<sub>x</sub>)<sup>k</sup> は中心 A、B によらないので、微分は基底関数だけに掛かります。
+          x<sub>A</sub><sup>i</sup> exp(−αx<sub>A</sub>²) を g<sub>i</sub> と書いたときのガウス関数の微分の関係 ∂g<sub>i</sub>/∂A<sub>x</sub> = 2α g<sub>i+1</sub> − i g<sub>i−1</sub> を使い、角運動量を 1 上げたシェルと 1 下げたシェルの多極子の積分から 1 次微分を組み立てます。
+          2 次微分は、同じ中心では角運動量を 2 上げた・そのまま・2 下げたシェル、異なる中心では上げ下げの 4 通りの組み合わせから作ります。
+          原点 O があるので ∂/∂A + ∂/∂B = 0 は成り立たず（成り立つのは ∂/∂A + ∂/∂B + ∂/∂O = 0）、A と B の両方の微分を直接計算します。</div></li>
       </ol>
       <p>重なりの<a href="../overlap/basic.html">計算例 1</a> の 2 つの s 型関数 a、b（α = β = 1 bohr<sup>−2</sup>、a は原点、b は x 軸上 1 bohr）で、原点 O を A に置きます。
         P<sub>x</sub> = ½、重なり S = exp(−½) なので、<span class="nowrap">⟨a | x | b⟩</span> = P<sub>x</sub> S ≈ 0.3032653299 です。
         2 次では <span class="nowrap">⟨a | x² | b⟩</span> = (P<sub>x</sub>² + 1/(2p)) S ≈ 0.3032653299、<span class="nowrap">⟨a | z² | b⟩</span> = S/(2p) ≈ 0.1516326649 で、1/(2p) の項はガウス関数の積の広がりによるものです。</p>
       <p>実装は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a> の <code>compute_multipoles</code> にあります。
         <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> では、各座標が −3〜3 bohr の範囲の無作為な原点で、ℓ ≤ 5 のすべての組み合わせについて libint2 と比べています。
-        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_evaluator.cpp"><code>tests/test_evaluator.cpp</code></a> では、<code class="libaoint-api">Evaluator</code> の計算がシェルの組ごとの <code class="libaoint-api">Engine</code> の計算と同じ値になること、<code class="libaoint-api">compute_matrix_block</code> が <code class="libaoint-api">compute_matrix</code> と同じ値になることを確かめています。</p>
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_evaluator.cpp"><code>tests/test_evaluator.cpp</code></a> では、<code class="libaoint-api">Evaluator</code> の計算がシェルの組ごとの <code class="libaoint-api">Engine</code> の計算と同じ値になること、<code class="libaoint-api">compute_matrix_block</code> が <code class="libaoint-api">compute_matrix</code> と同じ値になることを確かめています。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> では、1 次・2 次微分を有限差分と比べ、2 つのシェルを入れ替えたときの対称性を確かめています。</p>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="../guide/matrices.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">ガイド 04：積分を行列・テンソルで一括計算する</span></a>
-        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">直交座標の電気多極子の 1 次微分を計算する</span></a>
       </nav>
     </div>
   </main>
