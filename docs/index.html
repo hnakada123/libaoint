@@ -135,7 +135,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
                 <tr><th scope="row">運動エネルギー<span class="row-guides">ガイド：<a href="guide/matrices.html#core-hamiltonian">積分値</a> · <a href="guide/gradient-hessian.html">1 次微分</a> · <a href="guide/gradient-hessian.html">2 次微分</a></span></th><td class="math">⟨a | −½∇² | b⟩</td></tr>
                 <tr><th scope="row">核引力（点電荷・有限ガウス核）<span class="row-guides">ガイド：<a href="guide/matrices.html#core-hamiltonian">積分値</a> · <a href="guide/gradient-hessian.html">1 次微分</a> · <a href="guide/gradient-hessian.html">2 次微分</a></span></th><td class="math">⟨a | V | b⟩</td></tr>
                 <tr><th scope="row">グリッド点 G での静電ポテンシャル<span class="row-guides">ガイド：<a href="esp/potential.html">積分値</a> · <a href="esp/deriv1.html">1 次微分</a> · <a href="esp/deriv2.html">2 次微分</a></span></th><td class="math">⟨a | K(|r − R<sub>G</sub>|) | b⟩</td></tr>
-                <tr><th scope="row">直交座標の電気多極子<span class="row-guides">ガイド：<a href="multipole/moments.html">積分値</a> · <a href="multipole/deriv1.html">1 次微分</a></span></th><td class="math">⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩　(i + j + k ≤ 3)</td></tr>
+                <tr><th scope="row">直交座標の電気多極子<span class="row-guides">ガイド：<a href="multipole/moments.html">積分値</a> · <a href="multipole/deriv1.html">1 次微分</a> · <a href="multipole/deriv2.html">2 次微分</a></span></th><td class="math">⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩　(i + j + k ≤ 3)</td></tr>
                 <tr><th scope="row">球面電気多極子</th><td class="math">⟨a | R<sub>ℓm</sub>(r) | b⟩　(0 ≤ ℓ ≤ 4)</td></tr>
                 <tr><th scope="row">相対論的な核ポテンシャル項（opVop）</th><td class="math">⟨a | (σ·p) V (σ·p) | b⟩</td></tr>
               </tbody>
@@ -300,6 +300,14 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-label">一電子積分 · 直交座標の電気多極子 · 1 次微分</span>
             <span class="link-card-title">直交座標の電気多極子の 1 次微分を計算する</span>
             <span class="link-card-desc">6 × 成分数のシェルセットの並び、原子極性テンソルの積分の項と応答の項、和の規則、電場の中のエネルギー勾配。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="multipole/deriv2.html">
+            <span class="link-card-label">一電子積分 · 直交座標の電気多極子 · 2 次微分</span>
+            <span class="link-card-title">直交座標の電気多極子の 2 次微分を計算する</span>
+            <span class="link-card-desc">21 × 成分数のシェルセットの並び、双極子モーメントの 2 次微分の積分の項と応答の項、和の規則、電場の中のヘシアン。</span>
             <span class="link-card-more">読む →</span>
           </a>
         </li>
