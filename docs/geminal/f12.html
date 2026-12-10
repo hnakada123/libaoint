@@ -41,6 +41,12 @@
               <li aria-current="page">積分値</li>
             </ol>
           </nav>
+          <nav aria-label="ガウス型ジェミナルのガイド">
+            <ol class="pager">
+              <li><a href="f12.html" aria-label="微分次数 0：ガウス型ジェミナル積分で F12 法の相関因子の積分を作る" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：ガウス型ジェミナル積分の 1 次微分を勾配に足し込む">1</a></li>
+            </ol>
+          </nav>
         </div>
         <p class="eyebrow">ガウス型ジェミナル · 積分値</p>
         <h1>ガウス型ジェミナル積分で F12 法の相関因子の積分を作る</h1>
@@ -119,7 +125,7 @@
         <li><strong>g<sup>2</sup> の積分</strong>：g<sup>2</sup> もガウス型ジェミナルです。2 乗を展開した n(n + 1)/2 項のジェミナル（サンプルの <code>square</code>）を作り、<code class="libaoint-api">Operator::cgtg</code> に渡します。
           <code class="libaoint-api">delcgtg2</code> は、渡した n 項のジェミナルから n(n + 1)/2 項の核を内部で作ります。</li>
         <li><strong>ジェミナルを変える</strong>：<code>ev.<span class="libaoint-api">set_params</span>(geminal)</code> で変えられます。違うジェミナルに変えると、付けていた Schwarz の上限の表は外れます（<a href="#screening">03 節</a>）。</li>
-        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じジェミナルで作れます。シェルセットの並びは<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じです。</li>
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じジェミナルで作れます。シェルセットの並びは<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じです。1 次微分を勾配に足し込む方法は<a href="deriv1.html">1 次微分のページ</a>で説明します。</li>
         <li><strong>3 中心・2 中心</strong>：<code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::cgtg</span>, 0, 0.0, geminal, <span class="libaoint-api">BraKet::xs_xx</span>)</code> のように最後の引数で形を指定すると、密度フィッティングに使う 3 中心積分 (P|g|cd) と 2 中心積分 (P|g|Q)（<code class="libaoint-api">BraKet::xs_xs</code>）も計算できます。</li>
         <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_CGTG</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> で作り、
           <code>libaoint_evaluator_set_geminal(ev, nterms, exponents, coeffs)</code> で、指数と係数を別々の配列で渡します。演算子は <code class="libaoint-api">LIBAOINT_OP_CGTG_X_COULOMB</code>、<code class="libaoint-api">LIBAOINT_OP_DELCGTG2</code> も同じです。</li>
@@ -401,7 +407,7 @@ f12^2                0.39788475     0.39789919     -1.4e-05
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="../rscoulomb/jk.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">距離分離クーロン積分から長距離・短距離の交換行列を作る</span></a>
-        <a class="page-nav-next" href="../eri/deriv1.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">電子反発積分の 1 次微分を勾配に足し込む</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガウス型ジェミナル積分の 1 次微分を勾配に足し込む</span></a>
       </nav>
     </div>
   </main>
