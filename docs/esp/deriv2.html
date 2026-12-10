@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>グリッド点の静電ポテンシャルの 2 次微分を計算する | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#one-electron">グリッド点の静電ポテンシャル</a></li>
+              <li aria-current="page">2 次微分</li>
+            </ol>
+          </nav>
+          <nav aria-label="グリッド点の静電ポテンシャルのガイド">
+            <ol class="pager">
+              <li><a href="potential.html" aria-label="微分次数 0：グリッド点の静電ポテンシャルを計算する">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：グリッド点の静電ポテンシャルの 1 次微分を計算する">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：グリッド点の静電ポテンシャルの 2 次微分を計算する" aria-current="page">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">グリッド点の静電ポテンシャル · 2 次微分</p>
+        <h1>グリッド点の静電ポテンシャルの 2 次微分を計算する</h1>
+        <p class="lead">グリッド点の積分の 2 次微分からは、グリッド点での電場勾配と、点電荷との相互作用エネルギーのヘシアンが作れます。
+          電場勾配を原子核の位置で求めると、核四極子結合定数（NQR・Mössbauer 分光）が得られます。ヘシアンは、QM/MM で MM 原子も含めた振動解析や、PCM のヘシアンに使います。
+          このページでは、45 個の 2 次微分のシェルセットの並びと、電場勾配とヘシアンの作り方を、H₂O / STO-3G の例で説明します。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨a | 1/|r − G| | b⟩ = ∫ a(r) b(r) / |r − G| d³r</span>
+        <span class="math">V<sub>ab</sub>(G) = ∂²φ(G)/∂G<sub>a</sub>∂G<sub>b</sub>,　∂²φ(G)/∂x<sub>p</sub>∂x<sub>q</sub></span>
+        <p>グリッド点の積分の、シェルの中心 A、B とグリッド点 G の 9 個の座標についての 2 次微分です。
+          G で 2 回微分した部分からグリッド点での電場勾配 V<sub>ab</sub>(G) を、原子核とグリッド点の座標 x<sub>p</sub> についての 2 次微分から点電荷との相互作用エネルギーのヘシアンを作ります。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#sets"><span class="toc-num">02</span>45 個のシェルセット</a></li>
+        <li><a href="#efg"><span class="toc-num">03</span>電場勾配</a></li>
+        <li><a href="#atoms"><span class="toc-num">04</span>原子核座標とグリッド点の 2 次微分</a></li>
+        <li><a href="#sample"><span class="toc-num">05</span>サンプルコード</a></li>
+        <li><a href="#charges"><span class="toc-num">06</span>点電荷が多いときのヘシアン</a></li>
+        <li><a href="#parallel"><span class="toc-num">07</span>大きなグリッド・並列化</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p>微分次数 2 のエンジンは、シェルの組 1 つ、グリッド点 1 つにつき、9 個の座標（A、B、G の x、y、z）の組についての 45 個の 2 次微分を返します。</p>
+      <ol>
+        <li><code class="libaoint-api">BasisContext</code> を作ります（<a href="../guide/basis-context.html">ガイド 03</a>）。</li>
+        <li><code><span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>(), 2)</code> を作ります。第 2 引数の 2 が微分次数です。</li>
+        <li>グリッド点の座標を <code>std::vector&lt;std::array&lt;double, 3&gt;&gt;</code> に並べます。</li>
+        <li>シェルの組 (i, j) ごとに <code>engine.<span class="libaoint-api">compute</span>(context.<span class="libaoint-api">shell</span>(i), context.<span class="libaoint-api">shell</span>(j), grids, out)</code> を呼び、45 個のシェルセットを密度行列と縮約します。
+          A をシェル i の原子、B をシェル j の原子、G をグリッド点の座標に写して足します（<a href="#atoms">04 節</a>）。</li>
+        <li>原子核の項を足します。</li>
+      </ol>
+      <p>微分次数 2 のエンジンは、積分値も 1 次微分も返しません。それらも要るときは、微分次数 0 と 1 のエンジンを別に作ります。</p>
+      <h2 id="sets"><span class="sec-num">02</span>45 個のシェルセット</h2>
+      <p>9 個の座標を p = 3 × 中心 + 軸（中心 0: A、1: B、2: G、軸 0, 1, 2: x, y, z）と番号付けし、組 (p, q)、p ≤ q を上三角の行優先で並べます。組 (p, q) の番号は次のとおりです。</p>
+      <p class="formula">s = 9p − p(p − 1)/2 + (q − p)</p>
+      <p>s = 0 が (A<sub>x</sub>, A<sub>x</sub>)、s = 8 が (A<sub>x</sub>, G<sub>z</sub>)、s = 44 が (G<sub>z</sub>, G<sub>z</sub>) です。出力の並びは 1 次微分と同じく、次のとおりです。</p>
+      <p class="formula">out[((s · ngrids + g) · n<sub>i</sub> + a) · n<sub>j</sub> + b]</p>
+      <p><code>engine.<span class="libaoint-api">nderiv_sets</span>()</code> は 45 を返します。<code>out</code> の長さは 45 × ngrids × n<sub>i</sub> × n<sub>j</sub> で、積分値の 45 倍です。
+        微分次数 2 では ℓ ≤ 4 のシェルまで使えます。</p>
+      <ul>
+        <li><strong>並進不変性</strong>：A、B、G を同じだけ動かしても積分は変わりません。そのため、どの座標 x<sub>q</sub> についても、軸 a ごとに ∂²/∂A<sub>a</sub>∂x<sub>q</sub> + ∂²/∂B<sub>a</sub>∂x<sub>q</sub> + ∂²/∂G<sub>a</sub>∂x<sub>q</sub> = 0 です。</li>
+        <li><strong>符号</strong>：シェルセットは、積分値 <span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span>（正の単位電荷）の 2 次微分です。φ(G) の電子の項には負号が付くので、φ の 2 次微分に足すときは縮約した値を引きます。</li>
+        <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_grid_engine_create</span>(max_l, 2)</code> で微分次数 2 のエンジンを作ります。
+          <code class="libaoint-api">libaoint_grid_engine_nderiv_sets</code> は 45 を返し、出力の並びは C++ と同じです。</li>
+      </ul>
+      <h2 id="efg"><span class="sec-num">03</span>電場勾配</h2>
+      <p>グリッド点 G での電場勾配は、静電ポテンシャルを G で 2 回微分したものです。d = G − R<sub>A</sub> とすると、次のようになります。</p>
+      <p class="formula">V<sub>ab</sub>(G) = ∂²φ(G)/∂G<sub>a</sub>∂G<sub>b</sub><br>= Σ<sub>A</sub> Z<sub>A</sub> (3 d<sub>a</sub> d<sub>b</sub> − |d|² δ<sub>ab</sub>) / |d|⁵<br>− Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂²⟨μ | 1/|r − G| | ν⟩/∂G<sub>a</sub>∂G<sub>b</sub></p>
+      <p>電子の項は、G と G の組（s = 39〜44）のシェルセットを密度行列と縮約し、符号を変えて足します。</p>
+      <ul>
+        <li><strong>原子核の位置での電場勾配</strong>：G = R<sub>C</sub> のときは、その原子核自身の項を除きます。電子の項は、原子核の位置でも有限です。</li>
+        <li><strong>トレース</strong>：電子の項のトレースは、Poisson の式から 4πρ(G) になります。ρ(G) = Σ<sub>μν</sub> <var>D</var><sub>μν</sub> χ<sub>μ</sub>(G) χ<sub>ν</sub>(G) は点 G での電子密度です。原子核の項のトレースは 0 です。
+          核四極子との相互作用に効くのは、トレースを除いた部分 V<sub>ab</sub> − (tr V / 3) δ<sub>ab</sub> です。</li>
+        <li><strong>核四極子結合定数</strong>：トレースを除いた電場勾配を対角化し、絶対値の大きい順に固有値を V<sub>zz</sub>、V<sub>yy</sub>、V<sub>xx</sub> とします。
+          核四極子結合定数は e²qQ/h（eq = V<sub>zz</sub>、Q は原子核の電気四極子モーメント）、非対称パラメータは η = (V<sub>xx</sub> − V<sub>yy</sub>) / V<sub>zz</sub> です。</li>
+      </ul>
+      <h2 id="atoms"><span class="sec-num">04</span>原子核座標とグリッド点の 2 次微分</h2>
+      <p>φ(G) を、原子核の座標とグリッド点の座標の計 3 × 原子数 + 3 個の座標で 2 回微分した行列を作ります。
+        シェルの組 (i, j) の 9 個の座標は、A をシェル i の原子 <code>context.<span class="libaoint-api">shell_atom</span>(i)</code>、B をシェル j の原子、G をグリッド点の座標に写します。</p>
+      <ul>
+        <li><strong>写し方</strong>：組 (p, q) のシェルセットを、写した先の (P, Q) に足し、p ≠ q なら (Q, P) にも足します。
+          A と B が同じ原子に写ると P = Q になり、(A<sub>x</sub>, B<sub>x</sub>) のシェルセットは同じ要素に 2 回入ります。これは ∂²/∂X² = ∂²/∂A² + 2 ∂²/∂A∂B + ∂²/∂B² の 2 倍の項です。</li>
+        <li><strong>原子核の項</strong>：Z<sub>C</sub> / |R<sub>C</sub> − G| の 2 次微分 T<sub>ab</sub> = Z<sub>C</sub> (3 d<sub>a</sub> d<sub>b</sub> − |d|² δ<sub>ab</sub>) / |d|⁵ は、(R<sub>C</sub>, R<sub>C</sub>) と (G, G) に +T、(R<sub>C</sub>, G) と (G, R<sub>C</sub>) に −T として入ります。</li>
+        <li><strong>グリッド点が原子と一緒に動くとき</strong>：PCM の表面の点のように、グリッド点が原子に付いて動くときは、G の座標もその原子に写します。</li>
+        <li><strong>密度行列の変化</strong>：ここでの 2 次微分は、密度行列を固定したものです。SCF のヘシアンでは、密度行列の応答の項を CPHF 方程式で求めます（<a href="../eri/deriv2.html#scf">電子反発積分の 2 次微分のページ</a>）。
+          その右辺に要る点電荷のポテンシャルの行列の 1 次微分は、<a href="../guide/gradient-hessian.html">ガイド 05</a> の方法で作れます。</li>
+      </ul>
+      <h2 id="sample"><span class="sec-num">05</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）と、これまでと同じ密度行列 <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) を使い、次の 2 つを計算します。</p>
+      <ol>
+        <li>3 個の原子核の位置での電場勾配。グリッド点を原子核の位置に置き、その原子核自身の項を除きます。</li>
+        <li>MM の水分子の 3 個の点電荷（TIP3P の −0.834、+0.417、+0.417）との相互作用 E<sub>int</sub> = Σ<sub>k</sub> q<sub>k</sub> φ(G<sub>k</sub>) のヘシアン。
+          座標は QM の原子核 9 個と MM の電荷 9 個の計 18 個で、QM の原子のブロックを表示します。</li>
+      </ol>
+      <p>最後に、ヘシアンの対称性、並進不変性（中心についての行の和が 0）、E<sub>int</sub> の数値微分の 3 つで検算します。
+        数値微分は、座標を ±h ずつ 2 回動かした E<sub>int</sub> から作ります。次のコードを <code>esp_deriv2.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>esp_deriv2.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// グリッド点 g ごとに、φ(G_g) の 2 次微分の行列を作る（密度行列 D は固定）。
+// 座標は原子核の 3 × 原子数 個と、そのあとのグリッド点 G の 3 個で、n = 3 × 原子数 + 3。
+//   hess[(g × n + p) × n + q] = ∂²φ(G_g) / ∂x_p ∂x_q
+// グリッド点に載っている原子核自身の項は除く（原子核の位置での電場勾配のため）
+void potential_hessians(const <span class="libaoint-api">GridPotentialEngine</span>&amp; engine,    // 微分次数 2
+                        const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                        const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                        const std::vector&lt;double&gt;&amp; D,
+                        const std::vector&lt;std::array&lt;double, 3&gt;&gt;&amp; grids,
+                        std::vector&lt;double&gt;&amp; hess)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), ngrids = grids.size(), natoms = atoms.size();
+    const std::size_t n = 3 * natoms + 3, gx = 3 * natoms;    // gx：G の x 座標の番号
+    hess.assign(ngrids * n * n, 0.0);
+    auto H = [&amp;](std::size_t g, std::size_t p, std::size_t q) -&gt; double&amp; {
+        return hess[(g * n + p) * n + q];
+    };
+
+    // 原子核の項：Z_C / |R_C − G| の 2 次微分。d = G − R_C、r = |d| とすると
+    // T_ab = Z_C (3 d_a d_b − r² δ_ab) / r⁵ で、R_C と R_C、G と G は +T、R_C と G は −T
+    for (std::size_t g = 0; g &lt; ngrids; ++g) {
+        for (std::size_t C = 0; C &lt; natoms; ++C) {
+            double d[3], r2 = 0.0;
+            for (int a = 0; a &lt; 3; ++a) {
+                d[a] = grids[g][a] - atoms[C].xyz[a];
+                r2 += d[a] * d[a];
+            }
+            if (r2 &lt; 1e-20) {
+                continue;    // グリッド点に載っている原子核自身の項
+            }
+            const double r5 = r2 * r2 * std::sqrt(r2);
+            for (std::size_t a = 0; a &lt; 3; ++a) {
+                for (std::size_t b = 0; b &lt; 3; ++b) {
+                    const double T = atoms[C].Z * (3.0 * d[a] * d[b] - (a == b ? r2 : 0.0)) / r5;
+                    H(g, 3 * C + a, 3 * C + b) += T;
+                    H(g, gx + a, gx + b) += T;
+                    H(g, 3 * C + a, gx + b) -= T;
+                    H(g, gx + a, 3 * C + b) -= T;
+                }
+            }
+        }
+    }
+
+    // 電子の項：−Σ_μν D_μν ⟨μ| 1/|r − G| |ν⟩ の 2 次微分。
+    // シェルの組ごとに、全グリッド点の 45 個の 2 次微分をまとめて計算する
+    const std::size_t nsets = engine.<span class="libaoint-api">nderiv_sets</span>();    // 45
+    std::vector&lt;double&gt; buf(nsets * ngrids * ctx.<span class="libaoint-api">max_shell_size</span>() * ctx.<span class="libaoint-api">max_shell_size</span>());
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            engine.<span class="libaoint-api">compute</span>(ctx.<span class="libaoint-api">shell</span>(i), ctx.<span class="libaoint-api">shell</span>(j), grids, buf.data());
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            const double deg = i == j ? 1.0 : 2.0;    // (j, i) の分も含めるため i ≠ j は 2 倍
+
+            // 9 個の座標 p = 3 × 中心 + 軸 を、行列の座標の番号に写す。中心 0: A、1: B、2: G
+            const std::size_t base[3] = {3 * static_cast&lt;std::size_t&gt;(ctx.<span class="libaoint-api">shell_atom</span>(i)),
+                                         3 * static_cast&lt;std::size_t&gt;(ctx.<span class="libaoint-api">shell_atom</span>(j)), gx};
+            std::size_t s = 0;    // 組 (p, q)、p ≤ q を上三角の行優先で数える
+            for (std::size_t p = 0; p &lt; 9; ++p) {
+                for (std::size_t q = p; q &lt; 9; ++q, ++s) {
+                    const std::size_t P = base[p / 3] + p % 3, Q = base[q / 3] + q % 3;
+                    for (std::size_t g = 0; g &lt; ngrids; ++g) {
+                        const double* block = &amp;buf[(s * ngrids + g) * ni * nj];
+                        double sum = 0.0;
+                        for (std::size_t a = 0; a &lt; ni; ++a) {
+                            for (std::size_t b = 0; b &lt; nj; ++b) {
+                                sum += D[(oi + a) * nbf + oj + b] * block[a * nj + b];
+                            }
+                        }
+                        H(g, P, Q) -= deg * sum;
+                        if (p != q) {
+                            H(g, Q, P) -= deg * sum;    // P = Q（同じ原子の A と B）なら 2 回足す
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 点電荷 k（電荷 qk）の位置での φ の 2 次微分の行列 hess の g 番目を、相互作用 E_int のヘシアン Hint に足す。
+// Hint の座標は QM の原子核の 3 × natoms 個と、MM の電荷の 3 × 電荷数 個
+void add_charge_hessian(const std::vector&lt;double&gt;&amp; hess, std::size_t g, std::size_t k, double qk,
+                        std::size_t natoms, std::size_t N, std::vector&lt;double&gt;&amp; Hint)
+{
+    const std::size_t n = 3 * natoms + 3, gx = 3 * natoms;
+    const std::size_t mk = 3 * natoms + 3 * k;    // MM の電荷 k の x 座標の番号
+    for (std::size_t p = 0; p &lt; n; ++p) {
+        for (std::size_t r = 0; r &lt; n; ++r) {
+            const std::size_t P = p &lt; gx ? p : mk + (p - gx);
+            const std::size_t R = r &lt; gx ? r : mk + (r - gx);
+            Hint[P * N + R] += qk * hess[(g * n + p) * n + r];
+        }
+    }
+}
+
+// 検算用：グリッド点での静電ポテンシャル φ(G)（積分値のページと同じ計算）
+std::vector&lt;double&gt; electrostatic_potential(const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                            const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                            const std::vector&lt;double&gt;&amp; D,
+                                            const std::vector&lt;std::array&lt;double, 3&gt;&gt;&amp; grids)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), ngrids = grids.size();
+    std::vector&lt;double&gt; phi(ngrids, 0.0);
+    for (std::size_t g = 0; g &lt; ngrids; ++g) {
+        for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+            const double dx = atom.xyz[0] - grids[g][0];
+            const double dy = atom.xyz[1] - grids[g][1];
+            const double dz = atom.xyz[2] - grids[g][2];
+            phi[g] += atom.Z / std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+    const <span class="libaoint-api">GridPotentialEngine</span> engine(ctx.<span class="libaoint-api">max_l</span>());
+    std::vector&lt;double&gt; buf(ngrids * ctx.<span class="libaoint-api">max_shell_size</span>() * ctx.<span class="libaoint-api">max_shell_size</span>());
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            engine.<span class="libaoint-api">compute</span>(ctx.<span class="libaoint-api">shell</span>(i), ctx.<span class="libaoint-api">shell</span>(j), grids, buf.data());
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            const double deg = i == j ? 1.0 : 2.0;
+            for (std::size_t g = 0; g &lt; ngrids; ++g) {
+                double sum = 0.0;
+                for (std::size_t a = 0; a &lt; ni; ++a) {
+                    for (std::size_t b = 0; b &lt; nj; ++b) {
+                        sum += D[(oi + a) * nbf + oj + b] * buf[(g * ni + a) * nj + b];
+                    }
+                }
+                phi[g] -= deg * sum;
+            }
+        }
+    }
+    return phi;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>(), natoms = atoms.size();
+    const std::size_t n = 3 * natoms + 3, gx = 3 * natoms;
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t k = 0; k &lt; nbf; ++k) {
+            D[m * nbf + k] = 1.0 / static_cast&lt;double&gt;(1 + m + k);
+        }
+    }
+
+    // 微分次数 2 のエンジン：グリッド点ごとに 45 個の 2 次微分を返す
+    const <span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>(), 2);
+    std::vector&lt;double&gt; hess;
+
+    // 1. 原子核の位置での電場勾配 V_ab = ∂²φ/∂G_a ∂G_b（その原子核自身の項は除く）
+    std::vector&lt;std::array&lt;double, 3&gt;&gt; nuclei;
+    for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+        nuclei.push_back(atom.xyz);
+    }
+    potential_hessians(engine, context, atoms, D, nuclei, hess);
+    const char* name[] = {"O ", "H1", "H2"};
+    std::printf("electric field gradient at the nuclei\n");
+    std::printf("atom        Vxx         Vyy         Vzz         Vxy         Vxz         Vyz       trace\n");
+    for (std::size_t C = 0; C &lt; natoms; ++C) {
+        auto V = [&amp;](std::size_t a, std::size_t b) { return hess[(C * n + gx + a) * n + gx + b]; };
+        std::printf("%-4s%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f%12.6f\n", name[C], V(0, 0), V(1, 1),
+                    V(2, 2), V(0, 1), V(0, 2), V(1, 2), V(0, 0) + V(1, 1) + V(2, 2));
+    }
+
+    // 2. MM の点電荷 q_k（位置 G_k）との相互作用 E_int = Σ_k q_k φ(G_k) のヘシアン。
+    //    座標は QM の原子核の 3 × 原子数 個と、MM の電荷の 3 × 電荷数 個
+    const std::vector&lt;double&gt; q = {-0.834, 0.417, 0.417};
+    const std::vector&lt;std::array&lt;double, 3&gt;&gt; G = {{0.6, 0.3, -4.2}, {2.1, 0.8, -3.4}, {-0.6, 1.4, -5.0}};
+    const std::size_t ncharges = q.size(), N = 3 * natoms + 3 * ncharges;
+    potential_hessians(engine, context, atoms, D, G, hess);
+    std::vector&lt;double&gt; Hint(N * N, 0.0);
+    for (std::size_t k = 0; k &lt; ncharges; ++k) {
+        add_charge_hessian(hess, k, k, q[k], natoms, N, Hint);
+    }
+    std::printf("\nHessian of E_int = sum_k q_k phi(G_k), QM-atom block (density matrix fixed)\n");
+    for (std::size_t P = 0; P &lt; 3 * natoms; ++P) {
+        for (std::size_t R = 0; R &lt; 3 * natoms; ++R) {
+            std::printf("%10.5f", Hint[P * N + R]);
+        }
+        std::printf("\n");
+    }
+
+    // 検算 1：対称性と、全体を動かしても変わらないこと（中心についての行の和が 0）
+    double err_sym = 0.0, err_trans = 0.0;
+    for (std::size_t P = 0; P &lt; N; ++P) {
+        for (std::size_t a = 0; a &lt; 3; ++a) {
+            double s = 0.0;
+            for (std::size_t c = 0; c &lt; N / 3; ++c) {
+                s += Hint[P * N + 3 * c + a];
+            }
+            err_trans = std::max(err_trans, std::fabs(s));
+        }
+        for (std::size_t R = 0; R &lt; N; ++R) {
+            err_sym = std::max(err_sym, std::fabs(Hint[P * N + R] - Hint[R * N + P]));
+        }
+    }
+
+    // 検算 2：座標を ±h ずつ 2 回動かした E_int の数値微分（原子を動かすと基底関数も一緒に動く）
+    auto energy = [&amp;](const std::vector&lt;double&gt;&amp; shift) {
+        std::vector&lt;<span class="sample-input">HostAtom</span>&gt; a = atoms;
+        std::vector&lt;std::array&lt;double, 3&gt;&gt; g = G;
+        for (std::size_t P = 0; P &lt; N; ++P) {
+            if (P &lt; 3 * natoms) {
+                a[P / 3].xyz[P % 3] += shift[P];
+            } else {
+                g[(P - 3 * natoms) / 3][P % 3] += shift[P];
+            }
+        }
+        const std::vector&lt;double&gt; phi = electrostatic_potential(make_context(a, <span class="sample-input">h2o_sto3g_shells</span>()), a, D, g);
+        double e = 0.0;
+        for (std::size_t k = 0; k &lt; ncharges; ++k) {
+            e += q[k] * phi[k];
+        }
+        return e;
+    };
+    const double h = 1e-3;
+    double err_fd = 0.0;
+    for (std::size_t P = 0; P &lt; N; ++P) {
+        for (std::size_t R = P; R &lt; N; ++R) {
+            double e[2][2];
+            for (int sp = 0; sp &lt; 2; ++sp) {
+                for (int sr = 0; sr &lt; 2; ++sr) {
+                    std::vector&lt;double&gt; shift(N, 0.0);
+                    shift[P] += sp == 0 ? h : -h;
+                    shift[R] += sr == 0 ? h : -h;
+                    e[sp][sr] = energy(shift);
+                }
+            }
+            const double fd = (e[0][0] - e[0][1] - e[1][0] + e[1][1]) / (4 * h * h);
+            err_fd = std::max(err_fd, std::fabs(fd - Hint[P * N + R]));
+        }
+    }
+    std::printf("\nmax |H - H^T| = %.1e\n", err_sym);
+    std::printf("max |sum of a row over centres| = %.1e\n", err_trans);
+    std::printf("max |Hessian - finite difference of E_int| = %.1e\n", err_fd);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>(), 2)</code></dt>
+        <dd>微分次数 2 のエンジンを作ります。<code><span class="libaoint-api">nderiv_sets</span>()</code> は 45 を返します。</dd>
+        <dt><code>potential_hessians(engine, ctx, atoms, D, grids, hess)</code></dt>
+        <dd>グリッド点ごとに、φ(G) の (3 × 原子数 + 3)<sup>2</sup> 個の 2 次微分の行列を作ります。
+          原子核の項（グリッド点に載っている原子核自身の項は除く）を足してから、j ≤ i のシェルの組ごとに 45 個のシェルセットを縮約して電子の項を足します。</dd>
+        <dt><code>add_charge_hessian(hess, g, k, qk, natoms, N, Hint)</code></dt>
+        <dd>グリッド点 g の行列に電荷 q<sub>k</sub> を掛けて、E<sub>int</sub> のヘシアンに足します。原子核の座標はそのまま QM のブロックに、G の座標は MM の電荷 k の座標に写します。</dd>
+        <dt><code>electrostatic_potential(ctx, atoms, D, grids)</code></dt>
+        <dd>検算用に φ(G) を計算します。<a href="potential.html#sample">積分値のページ</a>と同じ計算です。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>esp_deriv2.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude esp_deriv2.cpp build/libaoint.a -pthread -o esp_deriv2
+./esp_deriv2</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>electric field gradient at the nuclei
+atom        Vxx         Vyy         Vzz         Vxy         Vxz         Vyz       trace
+O     404.614882  405.346475  405.197237   -0.711654   -0.659290   -0.601261 1215.158594
+H1     -0.568306    1.209394    0.471486    0.143371    0.107162    1.307309    1.112574
+H2     -0.895076    1.032857    0.394668   -0.099678    0.053292   -1.552098    0.532449
+
+Hessian of E_int = sum_k q_k phi(G_k), QM-atom block (density matrix fixed)
+   0.03773   0.00852  -0.01279   0.00040   0.00083   0.00081   0.00018  -0.00076   0.00073
+   0.00852   0.01965  -0.01715  -0.00013   0.00037   0.00012  -0.00042  -0.00110   0.00057
+  -0.01279  -0.01715  -0.05852   0.00004  -0.00006   0.00061   0.00020  -0.00012   0.00071
+   0.00040  -0.00013   0.00004   0.00050  -0.00027  -0.00140   0.00006  -0.00005   0.00001
+   0.00083   0.00037  -0.00006  -0.00027   0.00013  -0.00100   0.00003  -0.00015   0.00008
+   0.00081   0.00012   0.00061  -0.00140  -0.00100  -0.00122   0.00001  -0.00004   0.00010
+   0.00018  -0.00042   0.00020   0.00006   0.00003   0.00001   0.00115   0.00074  -0.00106
+  -0.00076  -0.00110  -0.00012  -0.00005  -0.00015  -0.00004   0.00074   0.00194  -0.00042
+   0.00073   0.00057   0.00071   0.00001   0.00008   0.00010  -0.00106  -0.00042  -0.00375
+
+max |H - H^T| = 2.8e-17
+max |sum of a row over centres| = 6.1e-16
+max |Hessian - finite difference of E_int| = 2.6e-08</code></pre>
+      <p>対称性と並進不変性の誤差は 10<sup>−16</sup> 程度です。数値微分との差は 10<sup>−8</sup> 程度で、これは数値微分の誤差です。表示される値は環境によって異なります。</p>
+      <p>原子核の位置での電場勾配は、PySCF（<code>cart=True</code>）の <code>int1e_grids_ip</code> から作った電場を数値微分した値と、相対誤差 10<sup>−6</sup> 以内で一致します。
+        トレースは、PySCF で求めた原子核の位置での電子密度の 4π 倍と、表示した桁まで一致します。O の値が大きいのは、O の 1s 軌道の密度が原子核の位置で大きいためです。</p>
+      <h2 id="charges"><span class="sec-num">06</span>点電荷が多いときのヘシアン</h2>
+      <p><a href="deriv1.html#charges">1 次微分</a>では、点電荷で重みを付けた和は、<code class="libaoint-api">Operator::nuclear</code> の <code class="libaoint-api">Evaluator</code> で計算するほうが速くなりました。2 次微分では逆になります。</p>
+      <p><code class="libaoint-api">Operator::nuclear</code> の <code class="libaoint-api">Evaluator</code> に M 個の点電荷を渡すと、微分する座標は n = 3(2 + M) 個になり、2 次微分のシェルセットはその組の数 n(n + 1)/2 個になります（<a href="../guide/gradient-hessian.html">ガイド 05</a>）。
+        異なる点電荷どうしの組の 2 次微分は 0 ですが、シェルセットとしては返されます。<code class="libaoint-api">GridPotentialEngine</code> は点ごとに 45 個なので、点の数に比例します。</p>
+      <p>H₂O / STO-3G、点電荷 1,000 個で比べると、<code class="libaoint-api">Evaluator</code> のシェルセットは 4,519,521 個、出力用の配列は 325 MB になりました。
+        計算時間は 0.48 秒で、<code class="libaoint-api">GridPotentialEngine</code>（0.025 秒、出力用の配列 3.2 MB）の 19 倍です。点電荷が多いヘシアンには <code class="libaoint-api">GridPotentialEngine</code> を使います。</p>
+      <p>相互作用 E<sub>int</sub> = Σ<sub>k</sub> q<sub>k</sub> φ(G<sub>k</sub>) のヘシアンの各ブロックは、点ごとの行列から次のように作れます。</p>
+      <p class="formula">∂²E<sub>int</sub>/∂R<sub>C</sub>∂R<sub>D</sub> = Σ<sub>k</sub> q<sub>k</sub> ∂²φ(G<sub>k</sub>)/∂R<sub>C</sub>∂R<sub>D</sub><br>∂²E<sub>int</sub>/∂R<sub>C</sub>∂G<sub>k</sub> = q<sub>k</sub> ∂²φ(G<sub>k</sub>)/∂R<sub>C</sub>∂G<sub>k</sub><br>∂²E<sub>int</sub>/∂G<sub>k</sub>∂G<sub>k</sub> = q<sub>k</sub> V(G<sub>k</sub>)</p>
+      <p>異なる電荷どうしのブロック ∂²E<sub>int</sub>/∂G<sub>k</sub>∂G<sub>l</sub>（k ≠ l）は 0 です。MM の電荷どうしのクーロン相互作用は、MM 側で計算します。
+        ヘシアン全体は (3 × 原子数 + 3 × 電荷数)<sup>2</sup> 個の要素を持ちます。ただし MM の電荷どうしのブロックは 3 × 3 の対角ブロックだけです。
+        そのため、MM の原子が多いときは、QM のブロック、QM と MM のブロック、MM の対角ブロックに分けて持つと記憶領域を減らせます。</p>
+      <h2 id="parallel"><span class="sec-num">07</span>大きなグリッド・並列化</h2>
+      <p>出力用の配列は、グリッド点の数 × 45 × <code><span class="libaoint-api">max_shell_size</span>()</code> の 2 乗で、積分値の 45 倍です。
+        サンプルコードの <code>potential_hessians</code> は、さらに点ごとに (3 × 原子数 + 3)<sup>2</sup> 個の行列を持ちます。点を塊に分けて計算し、塊ごとにスレッドへ割り振ります。</p>
+      <p>電場勾配は点ごとの値なので、<a href="deriv1.html#parallel">1 次微分のページ</a>と同じく、塊ごとの結果をそれぞれの位置に写します。
+        E<sub>int</sub> のヘシアンでは、QM の原子のブロックにどの電荷からも足すので、スレッドごとの行列に足し込み、最後に合計します（コンパイル時に <code>-fopenmp</code> を付けます）。</p>
+      <pre><code>// MM の電荷を chunk 個ずつの塊に分け、塊ごとにスレッドへ割り振る。
+// QM の原子のブロックにはどの電荷からも足すので、スレッドごとの行列に足して最後に合計する
+const std::size_t chunk = 64;
+std::vector&lt;double&gt; Hint(N * N, 0.0);
+#pragma omp parallel
+{
+    std::vector&lt;double&gt; local(N * N, 0.0), hess;
+    #pragma omp for schedule(dynamic)
+    for (std::size_t start = 0; start &lt; ncharges; start += chunk) {
+        const std::size_t end = std::min(start + chunk, ncharges);
+        const std::vector&lt;std::array&lt;double, 3&gt;&gt; part(G.begin() + start, G.begin() + end);
+        potential_hessians(engine, context, atoms, D, part, hess);
+        for (std::size_t k = start; k &lt; end; ++k) {
+            add_charge_hessian(hess, k - start, k, q[k], natoms, N, local);
+        }
+    }
+    #pragma omp critical
+    for (std::size_t x = 0; x &lt; N * N; ++x) {
+        Hint[x] += local[x];
+    }
+}</code></pre>
+      <p>H₂O のまわりの 500 個の点電荷で、1・4・16 スレッドのどれでも、並列化しない計算と 10<sup>−15</sup> 以内で同じヘシアンになります。差は、合計の順番による丸め誤差です。</p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="deriv1.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">グリッド点の静電ポテンシャルの 1 次微分を計算する</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
