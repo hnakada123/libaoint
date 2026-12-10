@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>積分を行列・テンソルで一括計算する | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides" aria-current="true">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#guides">組み込みガイド</a></li>
+              <li aria-current="page">04</li>
+            </ol>
+          </nav>
+          <nav aria-label="組み込みガイド">
+            <ol class="pager">
+              <li><a href="basis-data.html" aria-label="02：基底関数データの作成と渡し方">02</a></li>
+              <li><a href="basis-context.html" aria-label="03：ホスト側のデータから BasisContext を作る">03</a></li>
+              <li><a href="matrices.html" aria-label="04：積分を行列・テンソルで一括計算する" aria-current="page">04</a></li>
+              <li><a href="gradient-hessian.html" aria-label="05：微分を勾配・ヘシアンに足し込む">05</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">GUIDE 04 · 組み込み</p>
+        <h1>積分を行列・テンソルで一括計算する</h1>
+        <p class="lead"><code class="libaoint-api">BasisContext</code> ができたら、積分の種類ごとに <code class="libaoint-api">Evaluator</code> を作り、
+          基底関数のすべての組についての積分を、呼び出し側が用意した配列に一括で書き込みます。
+          このページでは、SCF の出発点になる重なり行列とコアハミルトニアンを例に、出力の並び、成分が複数ある積分、
+          行列の一部の計算と並列化、密度フィッティングの 2 中心・3 中心積分を説明します。</p>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#core-hamiltonian"><span class="toc-num">02</span>コアハミルトニアン</a></li>
+        <li><a href="#layout"><span class="toc-num">03</span>出力の並び</a></li>
+        <li><a href="#multipole"><span class="toc-num">04</span>成分が複数ある積分</a></li>
+        <li><a href="#block"><span class="toc-num">05</span>行列の一部・並列化</a></li>
+        <li><a href="#df"><span class="toc-num">06</span>密度フィッティング</a></li>
+        <li><a href="#others"><span class="toc-num">07</span>一括計算できない積分</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <ol>
+        <li><code class="libaoint-api">BasisContext</code> を作ります（<a href="basis-context.html">ガイド 03</a>）。</li>
+        <li>積分の種類ごとに <code class="libaoint-api">Evaluator</code> を作ります。核引力の点電荷や多極子の原点などのパラメータも、このときに渡します。</li>
+        <li>計算用の作業領域 <code class="libaoint-api">Workspace</code> を用意します。</li>
+        <li><code class="libaoint-api">compute_matrix</code> などを呼び、呼び出し側の配列に結果を書き込みます。</li>
+      </ol>
+      <p>一括計算に使う関数は、積分の種類によって次のように決まります。</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">積分</th><th scope="col">使う関数</th><th scope="col">出力</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1 電子積分（重なり・運動エネルギー・核引力・多極子・opVop など）</th>
+            <td><code class="libaoint-api">compute_matrix</code></td>
+            <td>nbf × nbf の行列を成分の数だけ</td>
+          </tr>
+          <tr>
+            <th scope="row">2 中心の 2 電子積分 (P|Q)</th>
+            <td><code class="libaoint-api">compute_matrix</code>（<code class="libaoint-api">BraKet::xs_xs</code>）</td>
+            <td>naux × naux の行列</td>
+          </tr>
+          <tr>
+            <th scope="row">3 中心の 2 電子積分 (P|μν)</th>
+            <td><code class="libaoint-api">compute3c_block</code>（<code class="libaoint-api">BraKet::xs_xx</code>）</td>
+            <td>naux × nbf × nbf の配列</td>
+          </tr>
+          <tr>
+            <th scope="row">4 中心の 2 電子積分 (μν|λσ)、3 中心重なり、グリッド点の静電ポテンシャル</th>
+            <td colspan="2">一括計算の関数はありません（<a href="#others">07 節</a>）</td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+      <p>nbf は軌道基底の、naux は補助基底の基底関数の数です。<code class="libaoint-api">compute_matrix</code> と <code class="libaoint-api">compute_matrix_block</code> は積分値（微分次数 0）だけを扱います。
+        <code class="libaoint-api">compute3c_block</code> は微分次数 1・2 の <code class="libaoint-api">Evaluator</code> でも使え、微分のシェルセットごとの配列を続けて書き込みます。
+        微分を勾配・ヘシアンに足し込む方法は <a href="gradient-hessian.html">ガイド 05</a> で説明します。</p>
+
+      <h2 id="core-hamiltonian"><span class="sec-num">02</span>コアハミルトニアンを作る</h2>
+      <p><a href="basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、重なり行列 <var>S</var>、
+        運動エネルギー行列 <var>T</var>、核引力行列 <var>V</var> を計算して、コアハミルトニアン <var>H</var> = <var>T</var> + <var>V</var> を作ります。
+        次のコードを <code>core_hamiltonian.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>core_hamiltonian.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+void print_matrix(const char* name, const std::vector&lt;double&gt;&amp; m, std::size_t nbf)
+{
+    std::printf("%s\n", name);
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            std::printf("%10.6f", m[mu * nbf + nu]);
+        }
+        std::printf("\n");
+    }
+}
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // 積分の種類ごとに Evaluator を作る。核引力には原子核の点電荷を渡す
+    const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+    const <span class="libaoint-api">Evaluator</span> kinetic(context, <span class="libaoint-api">Operator::kinetic</span>);
+    const <span class="libaoint-api">Evaluator</span> nuclear(context, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, point_charges(atoms));
+
+    // nbf x nbf の行列を行優先で一括計算する
+    std::vector&lt;double&gt; S(nbf * nbf), T(nbf * nbf), V(nbf * nbf), H(nbf * nbf);
+    <span class="libaoint-api">Workspace</span> ws;
+    overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), ws);
+    kinetic.<span class="libaoint-api">compute_matrix</span>(T.data(), ws);
+    nuclear.<span class="libaoint-api">compute_matrix</span>(V.data(), ws);
+    for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+        H[k] = T[k] + V[k];    // コアハミルトニアン
+    }
+
+    print_matrix("S", S, nbf);
+    print_matrix("H = T + V", H, nbf);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const <span class="libaoint-api">Evaluator</span> kinetic(context, <span class="libaoint-api">Operator::kinetic</span>)</code></dt>
+        <dd>計算する積分を選びます。第 3 引数以降を省略すると、微分次数 0（積分値）で、スクリーニングを使いません。</dd>
+
+        <dt><code>nuclear(context, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, point_charges(atoms))</code></dt>
+        <dd>第 3 引数は微分次数、第 4 引数はスクリーニングの閾値（0 は使わない）、第 5 引数は積分のパラメータで、核引力では点電荷（電荷, 座標）の配列です。
+          原子核の電荷には原子番号を使います。</dd>
+
+        <dt><code><span class="libaoint-api">Workspace</span> ws</code></dt>
+        <dd>計算用の作業領域です。同じスレッドの中なら、1 個を複数の <code class="libaoint-api">Evaluator</code> で使い回せます。</dd>
+
+        <dt><code>kinetic.<span class="libaoint-api">compute_matrix</span>(T.data(), ws)</code></dt>
+        <dd>長さ nbf × nbf の配列に、行優先で行列全体を書き込みます。対称な行列は、半分だけ計算して残りに写します。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <code>host_h2o.hpp</code> と <code>core_hamiltonian.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude core_hamiltonian.cpp build/libaoint.a -pthread -o core_hamiltonian
+./core_hamiltonian</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>S
+  1.000000  0.236704  0.000000  0.000000  0.000000  0.053972  0.053972
+  0.236704  1.000000  0.000000  0.000000  0.000000  0.474778  0.474778
+  0.000000  0.000000  1.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  1.000000  0.000000  0.311130 -0.311130
+  0.000000  0.000000  0.000000  0.000000  1.000000  0.240813  0.240813
+  0.053972  0.474778  0.000000  0.311130  0.240813  1.000000  0.251690
+  0.053972  0.474778  0.000000 -0.311130  0.240813  0.251690  1.000000
+H = T + V
+-32.720882 -7.612796  0.000000  0.000000 -0.019001 -1.749388 -1.749388
+ -7.612796 -9.334781  0.000000  0.000000 -0.223507 -3.741100 -3.741100
+  0.000000  0.000000 -7.457625  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000 -7.613940  0.000000 -2.030121  2.030121
+ -0.019001 -0.223507  0.000000  0.000000 -7.551269 -1.644279 -1.644279
+ -1.749388 -3.741100  0.000000 -2.030121 -1.644279 -5.076525 -1.608167
+ -1.749388 -3.741100  0.000000  2.030121 -1.644279 -1.608167 -5.076525</code></pre>
+      <p><var>S</var> と <var>H</var> があれば、Fock 行列の初期推定を <var>F</var> = <var>H</var> として一般化固有値問題 <var>FC</var> = <var>SCε</var> を解き、SCF を始められます。
+        分子が yz 平面にあるため、O 2p<sub>x</sub>（添字 2）の行と列は対角要素を除いて 0 です。</p>
+
+      <h2 id="layout"><span class="sec-num">03</span>出力の並び</h2>
+      <ul>
+        <li>行列は行優先で書き込まれ、μ 行 ν 列の値は <code>M[mu * nbf + nu]</code> です。
+          対称行列は、列優先の行列ライブラリ（LAPACK など）にもそのまま渡せます。</li>
+        <li>基底関数の添字とシェル内の成分の順は、<a href="basis-context.html#conventions">ガイド 03 の約束事</a>のとおりです。</li>
+        <li>成分が複数ある積分では、成分 m の行列が順に並び、<code>M[(m * nbf + mu) * nbf + nu]</code> になります（<a href="#multipole">04 節</a>）。
+          成分の数は <code>ev.<span class="libaoint-api">nshellsets</span>()</code> です。</li>
+        <li>bra と ket に別の基底を使う <code><span class="libaoint-api">Evaluator</span>(bra, ket, op)</code> では、行列は nbf<sub>bra</sub> × nbf<sub>ket</sub> になります。</li>
+      </ul>
+
+      <h2 id="multipole"><span class="sec-num">04</span>成分が複数ある積分</h2>
+      <p>直交座標の電気多極子や opVop のように成分が複数ある積分では、<code class="libaoint-api">compute_matrix</code> が全成分の行列を続けて書き込みます。
+        次の例は、双極子モーメントの積分を計算します（<code>context</code>、<code>nbf</code>、<code>ws</code> は <a href="#core-hamiltonian">02 節</a> と同じです）。</p>
+      <pre><code>// 双極子の積分：重なり、x、y、z の 4 成分。多極子の原点は (0, 0, 0)
+const std::array&lt;double, 3&gt; origin{0.0, 0.0, 0.0};
+const <span class="libaoint-api">Evaluator</span> dipole(context, <span class="libaoint-api">Operator::emultipole1</span>, 0, 0.0, origin);
+std::vector&lt;double&gt; dip(dipole.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);    // 4 × nbf × nbf
+dipole.<span class="libaoint-api">compute_matrix</span>(dip.data(), ws);
+// 成分 m（0 = 重なり、1 = x、2 = y、3 = z）の μ 行 ν 列は dip[(m * nbf + mu) * nbf + nu]</code></pre>
+      <p><code class="libaoint-api">Operator::emultipole2</code> は四極子の 6 成分を加えた 10 成分、<code class="libaoint-api">Operator::emultipole3</code> は八極子の 10 成分を加えた 20 成分を返します。
+        各積分の成分の数と並びは、<a href="../derivatives.html">計算できる微分</a>の「微分なし」の表にあります。</p>
+
+      <h2 id="block"><span class="sec-num">05</span>行列の一部を計算する・並列化</h2>
+      <p><code class="libaoint-api">compute_matrix_block</code> は、シェルの範囲 [bra_begin, bra_end) × [ket_begin, ket_end) に対応する部分行列だけを計算します。
+        範囲の基底関数の数は <code class="libaoint-api">shell_range_nbf</code> で求めます。</p>
+      <pre><code>// 行はシェル 3〜4（H1・H2 の 1s）、列はシェル 0〜2（O）の部分だけを計算する
+const std::size_t nrow = context.<span class="libaoint-api">shell_range_nbf</span>(3, 5);    // 2
+const std::size_t ncol = context.<span class="libaoint-api">shell_range_nbf</span>(0, 3);    // 5
+std::vector&lt;double&gt; block(nrow * ncol);
+overlap.<span class="libaoint-api">compute_matrix_block</span>(3, 5, 0, 3, block.data(), ws);
+// block[r * ncol + c] は S[(5 + r) * nbf + c] と同じ値</code></pre>
+      <p>libaoint は内部でスレッドを起動しません。大きな分子で行列を並列に組み立てるときは、呼び出し側でシェルの範囲を分けます。
+        <code>const</code> の <code class="libaoint-api">Evaluator</code> は複数のスレッドから同時に使えるので、<code class="libaoint-api">Workspace</code> だけをスレッドごとに用意します。
+        次の例は OpenMP で、行をシェルごとに分けて計算します（コンパイル時に <code>-fopenmp</code> を付けます）。</p>
+      <pre><code>#pragma omp parallel
+{
+    <span class="libaoint-api">Workspace</span> ws;    // Workspace はスレッドごとに 1 個
+    #pragma omp for schedule(dynamic)
+    for (int i = 0; i &lt; context.<span class="libaoint-api">nshells</span>(); ++i) {
+        // シェル i の行（全列）は、S の shell_bf_offset(i) 行目から連続して並ぶ
+        overlap.<span class="libaoint-api">compute_matrix_block</span>(i, i + 1, 0, context.<span class="libaoint-api">nshells</span>(),
+                                     S.data() + context.<span class="libaoint-api">shell_bf_offset</span>(i) * nbf, ws);
+    }
+}</code></pre>
+      <p>行を分けると、各スレッドが自分の行のすべての列を計算するため、対称性を使う <code class="libaoint-api">compute_matrix</code> よりも計算量はおよそ 2 倍になります。
+        1 電子積分は SCF 全体の計算時間に比べて小さいので、多くの場合はこの方法で十分です。</p>
+
+      <h2 id="df"><span class="sec-num">06</span>密度フィッティングの積分</h2>
+      <p>密度フィッティング（RI）では、軌道基底とは別の補助基底を使います。補助基底の <code class="libaoint-api">BasisContext</code>（ここでは <code>aux</code>）も、
+        <a href="basis-context.html">ガイド 03</a> と同じ方法で補助基底のデータから作ります。bra と ket に別の基底を渡し、<code class="libaoint-api">BraKet</code> で積分の形を指定します。</p>
+      <pre><code>// 2 中心 (P|Q)：補助基底どうしの naux × naux 行列
+const <span class="libaoint-api">Evaluator</span> metric(aux, aux, <span class="libaoint-api">Operator::coulomb</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{}, <span class="libaoint-api">BraKet::xs_xs</span>);
+const std::size_t naux = aux.<span class="libaoint-api">nbf</span>();
+std::vector&lt;double&gt; J(naux * naux);
+metric.<span class="libaoint-api">compute_matrix</span>(J.data(), ws);
+
+// 3 中心 (P|μν)：補助基底 P と軌道基底 μ、ν の naux × nbf × nbf の配列
+const <span class="libaoint-api">Evaluator</span> three(aux, context, <span class="libaoint-api">Operator::coulomb</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{}, <span class="libaoint-api">BraKet::xs_xx</span>);
+std::vector&lt;double&gt; B(naux * nbf * nbf);
+three.<span class="libaoint-api">compute3c_block</span>(0, aux.<span class="libaoint-api">nshells</span>(), 0, context.<span class="libaoint-api">nshells</span>(), 0, context.<span class="libaoint-api">nshells</span>(),
+                      B.data(), ws);
+// (P|μν) は B[(P * nbf + mu) * nbf + nu]</code></pre>
+      <ul>
+        <li><code class="libaoint-api">BraKet::xs_xs</code> は 2 中心 (P|Q)、<code class="libaoint-api">BraKet::xs_xx</code> は 3 中心 (P|μν) です。
+          <code><span class="libaoint-api">Evaluator</span>(aux, context, …)</code> の第 1 引数が P の基底、第 2 引数が μ・ν の基底です。</li>
+        <li><code class="libaoint-api">compute3c_block</code> の引数は、P・μ・ν それぞれのシェルの範囲です。範囲を分けて呼べば、配列全体を一度に持たずに済みます。</li>
+        <li>距離分離クーロン（<code class="libaoint-api">Operator::erf_coulomb</code> など）では、第 6 引数のパラメータに ω を渡します。</li>
+      </ul>
+
+      <h2 id="others"><span class="sec-num">07</span>一括計算の関数がない積分</h2>
+      <ul>
+        <li><strong>4 中心の 2 電子積分 (μν|λσ)</strong>：全体を保存すると nbf<sup>4</sup> の記憶領域が必要になります。
+          シェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼び、得られた値をその場で Coulomb 行列・交換行列に足し込みます。
+          4 つ組を間引くための Schwarz の上限は <code class="libaoint-api">SchwarzBounds</code> で計算できます。</li>
+        <li><strong>3 中心重なり ⟨ab|c⟩</strong>：<code class="libaoint-api">ThreeCenterOverlapEngine</code> に <code class="libaoint-api">Shell</code> を 3 個ずつ渡して計算します。
+          全体の配列を組み立てる例は <a href="../overlap-3c/h2-tensor.html">H₂ の 3 中心重なりテンソル</a>にあります。</li>
+        <li><strong>グリッド点の静電ポテンシャル</strong>：<code class="libaoint-api">GridPotentialEngine</code> にシェルの組とグリッド点を渡して計算します。</li>
+        <li><strong>1 電子積分などの微分</strong>：シェルの組ごとに計算し、密度行列などと縮約して足し込みます（<a href="gradient-hessian.html">ガイド 05</a>）。</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="basis-context.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">03：ホスト側のデータから BasisContext を作る</span></a>
+        <a class="page-nav-next" href="gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

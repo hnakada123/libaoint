@@ -22,8 +22,8 @@
         </a>
         <ul class="nav-links">
           <li><a href="../index.html#integrals">計算できる積分</a></li>
-          <li><a href="../overlap.html">重なり積分ガイド</a></li>
-          <li><a href="basis-data.html" aria-current="page">基底関数データ</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides" aria-current="true">組み込みガイド</a></li>
           <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
         </ul>
       </nav>
@@ -36,13 +36,21 @@
         <div class="page-head-top">
           <nav class="breadcrumb" aria-label="パンくずリスト">
             <ol>
-                <li><a href="../index.html">トップ</a></li>
-                <li><a href="../overlap.html">重なり積分</a></li>
-              <li aria-current="page">基底関数データ</li>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#guides">組み込みガイド</a></li>
+              <li aria-current="page">02</li>
+            </ol>
+          </nav>
+          <nav aria-label="組み込みガイド">
+            <ol class="pager">
+              <li><a href="basis-data.html" aria-label="02：基底関数データの作成と渡し方" aria-current="page">02</a></li>
+              <li><a href="basis-context.html" aria-label="03：ホスト側のデータから BasisContext を作る">03</a></li>
+              <li><a href="matrices.html" aria-label="04：積分を行列・テンソルで一括計算する">04</a></li>
+              <li><a href="gradient-hessian.html" aria-label="05：微分を勾配・ヘシアンに足し込む">05</a></li>
             </ol>
           </nav>
         </div>
-        <p class="eyebrow">INPUT DATA</p>
+        <p class="eyebrow">GUIDE 02 · 入力データ</p>
         <h1>基底関数データの作成と libaoint への渡し方</h1>
         <p class="lead">libaoint は積分計算と Gaussian94 形式（<code>.g94</code>）ファイルの読み込み機能を提供しますが、
       <strong>STO-3G や cc-pVDZ などの基底関数データ本体は内蔵していません</strong>。
@@ -225,19 +233,19 @@ const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="
       <code>engine.<span class="libaoint-api">compute</span>(shell_a, shell_b)</code> へ渡すこともできます。</p>
     <p>SCF などの分子軌道計算プログラムがすでに分子の座標と基底データをメモリ上に保持している場合は、
       <code class="libaoint-api">BasisSet</code> を介さず <code><span class="libaoint-api">BasisContext</span>(shells, shell2atom)</code> または
-      <code><span class="libaoint-api">BasisContext::from_flat</span>(...)</code> から直接構築し、
-      <code><span class="libaoint-api">Evaluator::compute_matrix</span></code> で重なり行列を一括計算するのが推奨インタフェースです。
-      <a href="scf-integration.html">SCF プログラム向けのデータインタフェースとサンプルコード（H₂O / STO-3G）</a></p>
+      <code><span class="libaoint-api">BasisContext::from_flat</span>(...)</code> から直接構築します。
+      作り方は <a href="basis-context.html">03：ホスト側のデータから BasisContext を作る</a>にあります。</p>
 
     <h2>関連ページ</h2>
     <ul>
-      <li><a href="input.html">原子核座標（XYZ）の単位と、リポジトリ付属の H₂ サンプル基底の切り替え方</a></li>
-      <li><a href="scf-integration.html">SCF プログラムのメモリ上の座標・基底データから重なり行列を一括計算する（H₂O / STO-3G）</a></li>
+      <li><a href="../overlap/input.html">原子核座標（XYZ）の単位と、リポジトリ付属の H₂ サンプル基底の切り替え方</a></li>
+      <li><a href="basis-context.html">ホスト側の座標・基底データから BasisContext を作る（C++・C・Fortran）</a></li>
+      <li><a href="../overlap/scf-integration.html">SCF プログラムから重なり行列を一括計算する例（H₂O / STO-3G）</a></li>
     </ul>
 
       <nav class="page-nav" aria-label="前後のページ">
-        <a href="../overlap.html"><span class="page-nav-label">← 目次</span><span class="page-nav-title">重なり積分の計算（目次）</span></a>
-        <a class="page-nav-next" href="input.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">原子核座標と基底データの準備</span></a>
+        <a href="../overlap.html"><span class="page-nav-label">← 戻る</span><span class="page-nav-title">01：重なり積分の計算</span></a>
+        <a class="page-nav-next" href="basis-context.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">03：ホスト側のデータから BasisContext を作る</span></a>
       </nav>
     </div>
   </main>

@@ -22,8 +22,8 @@
         </a>
         <ul class="nav-links">
           <li><a href="../index.html#integrals">計算できる積分</a></li>
-          <li><a href="../overlap.html">重なり積分ガイド</a></li>
-          <li><a href="../overlap/basis-data.html">基底関数データ</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
           <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
         </ul>
       </nav>
@@ -224,7 +224,8 @@ d2/dA_x dB_x (central)  = -0.0279037563</code></pre>
     <h2>原子核座標の 2 次微分への足し込み</h2>
     <p>分子の計算では、中心 X のシェルが原子 I に、中心 Y のシェルが原子 J に属するとき（<code class="libaoint-api">BasisSet</code> の <code class="libaoint-api">shell2atom</code> で取得）、
       ∂²/∂X<sub>i</sub>∂Y<sub>j</sub> を原子核座標の 2 次微分 ∂²/∂R<sub>I,i</sub>∂R<sub>J,j</sub> に足し込みます。
-      X、Y は A、B、C の 9 通りの組（X = Y を含む）すべてについて足します。X ≠ Y でも I = J になる場合は、同じ位置に足し込みます。</p>
+      X、Y は A、B、C の 9 通りの組（X = Y を含む）すべてについて足します。X ≠ Y でも I = J になる場合は、同じ位置に足し込みます。
+      分子全体について、2 次微分を行列と縮約してヘシアンに足し込む手順は、<a href="../guide/gradient-hessian.html">組み込みガイド 05</a> で説明しています。</p>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="deriv1.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">計算例 3：原子核座標についての 1 次微分を計算する例</span></a>

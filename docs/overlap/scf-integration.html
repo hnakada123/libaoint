@@ -22,8 +22,8 @@
         </a>
         <ul class="nav-links">
           <li><a href="../index.html#integrals">計算できる積分</a></li>
-          <li><a href="../overlap.html" aria-current="true">重なり積分ガイド</a></li>
-          <li><a href="basis-data.html">基底関数データ</a></li>
+          <li><a href="../overlap.html" aria-current="true">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
           <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
         </ul>
       </nav>
@@ -53,10 +53,10 @@
         </div>
         <p class="eyebrow">EXAMPLE 5 · API (A)</p>
         <h1>SCF プログラムから重なり行列を一括計算する</h1>
-        <p class="lead">分子軌道計算（SCF など）のコードがすでに原子核座標と基底関数データをメモリ上に保持している場合は、
-      <code>.g94</code> ファイルや <code class="libaoint-api">BasisSet</code> を経由せず、
-      不変コンテキスト <code class="libaoint-api">BasisContext</code> と
-      <code class="libaoint-api">Evaluator::compute_matrix</code> で重なり行列 <var>S</var> を一括計算するのが推奨インタフェースです。</p>
+        <p class="lead">分子軌道計算（SCF など）のプログラムが、原子核の座標と基底関数のデータをすでにメモリ上に持っている場合は、
+      <code>.g94</code> ファイルや <code class="libaoint-api">BasisSet</code> を経由せずに <code class="libaoint-api">BasisContext</code> を直接作り、
+      <code class="libaoint-api">Evaluator::compute_matrix</code> で重なり行列 <var>S</var> を一括計算します。
+      この例は、その最小のプログラムです。ほかの積分や微分も含めた組み込みの手順は、<a href="../index.html#guides">組み込みガイド</a>にまとめています。</p>
       </div>
     </div>
   </div>
@@ -64,65 +64,9 @@
   <main class="wrap">
     <div class="prose doc-single">
 
-    <h2>推奨データインタフェース</h2>
-    <p>ホスト側データの持ち方に応じて、次の 2 通りの入口から <code class="libaoint-api">BasisContext</code> を 1 回だけ構築します。
-      <code class="libaoint-api">BasisContext</code> は構築時に全シェルの妥当性検証・基底関数オフセット計算・内部 ID 割り当てを済ませるため、
-      以降の重なり・運動エネルギー・核引力・二電子積分でそのまま使い回せます。</p>
-    <div class="table-wrap">
-    <table>
-      <thead>
-        <tr><th scope="col">ホスト側のデータ形式</th><th scope="col">推奨 API</th><th scope="col">特徴</th></tr>
-      </thead>
-      <tbody>
-        <tr>
-          <th scope="row">C++ の構造体・シェル配列</th>
-          <td><code><span class="libaoint-api">BasisContext</span>(shells, shell2atom)</code></td>
-          <td>各シェルを <code class="libaoint-api">Shell</code> にして渡し、原子添字の配列 <code>shell2atom</code> を添える</td>
-        </tr>
-        <tr>
-          <th scope="row">フラット連続配列（SoA / C / Fortran）</th>
-          <td><code><span class="libaoint-api">BasisContext::from_flat</span>(...)</code><br>
-            （C99 ABI: <code><span class="libaoint-api">libaoint_basis_create_flat</span></code>）</td>
-          <td><code class="libaoint-api">Shell</code> オブジェクトを作らず、指数・係数・座標の連続配列から直接構築する</td>
-        </tr>
-      </tbody>
-    </table>
-    </div>
-
-    <h3>入力データと出力行列の規約</h3>
-    <dl>
-      <dt>原子核座標（シェル中心）</dt>
-      <dd>単位は <strong>bohr</strong> です。ホスト側が Å で持っている場合は
-        <code class="libaoint-api">libaoint::angstrom_to_bohr</code> を掛けて渡します。</dd>
-
-      <dt>指数・縮約係数・規格化</dt>
-      <dd>原始ガウス関数の指数は <strong>bohr<sup>−2</sup></strong>（正の有限値）で渡します。
-        既定（<code class="libaoint-api">Shell</code> の第 4 引数 <code>true</code>、または <code>from_flat</code> の <code>embed_norm = 1</code>）では、
-        各原始関数の規格化因子を縮約係数に取り込んだうえで縮約全体を単位規格化します。
-        Basis Set Exchange や論文の数値表にある未規格化の係数をそのまま渡せます
-        （すでに原始関数規格化を取り込んだ係数を使う場合は <code>false</code> / <code>embed_norm = 0</code> を指定します）。</dd>
-
-      <dt>角運動量・<code>pure</code> フラグ・1 シェル 1 縮約</dt>
-      <dd>角運動量 ℓ は <code>0</code>（s）、<code>1</code>（p）、<code>2</code>（d）、… です。
-        <code>pure</code> は <code>false</code>（<code>0</code>）で直交座標型（(ℓ+1)(ℓ+2)/2 成分）、
-        <code>true</code>（非 0）で実球面調和関数（2ℓ+1 成分）になります。
-        SP 殻や一般縮約基底のように 1 組の指数で複数縮約を共有する殻は、縮約ごとに別のシェルとして並べて渡します。</dd>
-
-      <dt>原子対応表 <code>shell2atom</code></dt>
-      <dd>長さ <code>nshells</code> の配列で、各シェルが属する原子の添字（<code>0 .. natoms - 1</code>、原子に属さない中心は <code>-1</code>）を入れます。
-        重なり行列だけなら省略もできますが、同じ <code class="libaoint-api">BasisContext</code> を後の原子核勾配やスクリーニングに流用するため渡しておくのを推奨します。</dd>
-
-      <dt>出力バッファと基底関数の並び順</dt>
-      <dd><code>overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace)</code> は、呼び出し側が確保した
-        長さ <code>nbf * nbf</code> の配列へ <strong>行優先 <code>S[mu * nbf + nu]</code></strong> で一括書き込みします
-        （対称性 <var>S</var><sub>νμ</sub> = <var>S</var><sub>μν</sub> を内部で利用し、コピーなしで Eigen や BLAS/LAPACK の行列バッファへ直接書けます）。
-        各シェルの先頭基底関数添字と個数は <code>context.<span class="libaoint-api">shell_bf_offset</span>(sh)</code>・<code>context.<span class="libaoint-api">shell_size</span>(sh)</code>（一括配列は <code>context.<span class="libaoint-api">shell2bf</span>()</code>）で取得できます。
-        直交座標成分は CCA 順（<code>xx, xy, xz, yy, yz, zz</code>）、実球面調和関数は既定で <code>m = −ℓ, …, +ℓ</code> です。</dd>
-    </dl>
-
-    <h2>サンプルコード（C++：構造体から一括計算）</h2>
-    <p>ホスト側のデータ構造（<code>HostAtom</code>・<code>HostShell</code>）に H₂O の座標（bohr）と STO-3G 基底が入っている想定で、
-      <code class="libaoint-api">BasisContext</code> を作り 7 × 7 の重なり行列を一括計算します。
+    <h2>サンプルコード</h2>
+    <p>ホスト側の構造体（<code>HostAtom</code>・<code>HostShell</code>）に H₂O の座標（bohr）と STO-3G 基底が入っている想定で、
+      <code class="libaoint-api">BasisContext</code> を作り、7 × 7 の重なり行列を一括計算します。
       次のコードを <code>scf_overlap.cpp</code> として保存します。</p>
     <div class="code-key" role="group" aria-label="コードの凡例">
       <span class="libaoint-api">libaoint の API</span>
@@ -141,12 +85,12 @@
 
 // SCF プログラム側が保持している分子座標・基底データ構造の例
 struct <span class="sample-input">HostAtom</span> {
-    int Z;
-    std::array&lt;double, 3&gt; xyz_bohr;
+    int Z;                        // 原子番号
+    std::array&lt;double, 3&gt; xyz;    // 原子核の座標 [bohr]
 };
 
 struct <span class="sample-input">HostShell</span> {
-    int atom_index;               // 属する原子の添字（0 .. atoms.size()-1）
+    int atom;                     // 属する原子の添字（0 .. atoms.size()-1）
     int l;                        // 角運動量（0=s, 1=p, 2=d, ...）
     bool pure;                    // false: 直交座標, true: 実球面調和関数
     std::vector&lt;double&gt; alpha;    // 原始関数の指数 [bohr^-2]
@@ -186,8 +130,8 @@ int main()
         shells.emplace_back(
             hs.alpha,
             std::vector&lt;<span class="libaoint-api">Shell::Contraction</span>&gt;{{hs.l, hs.pure, hs.coeff}},
-            <span class="sample-input">atoms</span>[hs.atom_index].xyz_bohr);
-        shell2atom.push_back(hs.atom_index);
+            <span class="sample-input">atoms</span>[hs.atom].xyz);
+        shell2atom.push_back(hs.atom);
     }
     const <span class="libaoint-api">BasisContext</span> context(shells, shell2atom);
 
@@ -218,6 +162,19 @@ int main()
 }</code></pre>
     </div>
 
+    <dl class="args">
+      <dt><code>const <span class="libaoint-api">BasisContext</span> context(shells, shell2atom)</code></dt>
+      <dd>ホスト側のシェルを <code class="libaoint-api">Shell</code> に変換して並べ、各シェルが属する原子の添字 <code>shell2atom</code> を添えて渡します。
+        座標の単位や縮約係数の規格化などの約束事は、<a href="../guide/basis-context.html#conventions">組み込みガイド 03</a> にあります。</dd>
+
+      <dt><code><span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>)</code></dt>
+      <dd>重なり積分の <code class="libaoint-api">Evaluator</code> です。<code class="libaoint-api">Operator</code> を変えれば、同じ <code>context</code> で運動エネルギーや核引力の行列も計算できます
+        （<a href="../guide/matrices.html">組み込みガイド 04</a>）。</dd>
+
+      <dt><code>overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace)</code></dt>
+      <dd>長さ nbf × nbf の配列に、行優先で μ 行 ν 列の値 <code>S[mu * nbf + nu]</code> を書き込みます。</dd>
+    </dl>
+
     <h2>ビルドと実行</h2>
     <p>リポジトリ直下で <a href="basic.html#build">ビルド手順</a> により <code>build/libaoint.a</code> を用意したあと、
       次のようにコンパイルして実行します（基底ファイルや環境変数は不要です）。</p>
@@ -241,52 +198,32 @@ shell 4: atom=2 l=0 bf=[6, 7)
     <p>分子を yz 平面内に置いているため、面外を向く O 2p<sub>x</sub>（添字 2）は他の軌道と直交して 0 になり、
       O 2p<sub>y</sub>（添字 3）は H1（+y）と H2（−y）に対して符号が反転した重なり（±0.311130）になります。</p>
 
-    <h2 id="from-flat">フラット配列（SoA）・C / Fortran からの渡し方</h2>
-    <p>ホスト側がシェル配列ではなく「角運動量配列・原始関数数配列・パック済みの指数／係数／座標配列」のような
-      フラットな連続配列でデータを持っている場合は、<code class="libaoint-api">BasisContext::from_flat</code> にそのまま渡せます。</p>
-    <div class="code-key" role="group" aria-label="コードの凡例">
-      <span class="libaoint-api">libaoint の API</span>
-      <span class="sample-input">ホスト側フラット配列</span>
-    </div>
-    <pre><code>// angular_momenta[nshells], pure_flags[nshells] (0=Cartesian, 非0=pure), nprims[nshells]
-// exponents[sum(nprims)], coeffs[sum(nprims)], origins_xyz[3 * nshells] (bohr)
-// shell2atom[nshells]（不要なら nullptr）
-const <span class="libaoint-api">BasisContext</span> context = <span class="libaoint-api">BasisContext::from_flat</span>(
-    <span class="sample-input">nshells</span>,
-    <span class="sample-input">angular_momenta</span>,
-    <span class="sample-input">pure_flags</span>,
-    <span class="sample-input">nprims</span>,
-    <span class="sample-input">exponents</span>,
-    <span class="sample-input">coeffs</span>,
-    <span class="sample-input">origins_xyz</span>,
-    <span class="sample-input">1</span>,            // embed_norm: 1 = 原始関数の規格化を取り込む（既定）
-    <span class="sample-input">shell2atom</span>);
-
-std::vector&lt;double&gt; S(context.<span class="libaoint-api">nbf</span>() * context.<span class="libaoint-api">nbf</span>());
-const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
-<span class="libaoint-api">Workspace</span> workspace;
-overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);</code></pre>
-    <p>C や Fortran・Python（<code>ctypes</code> 等）から呼ぶ場合も、<code>&lt;libaoint/c_api.h&gt;</code> に同じ並びの C99 ABI
-      （<code><span class="libaoint-api">libaoint_basis_create_flat</span></code> →
-      <code><span class="libaoint-api">libaoint_evaluator_create</span></code> →
-      <code><span class="libaoint-api">libaoint_workspace_create</span></code> →
-      <code><span class="libaoint-api">libaoint_evaluator_compute_matrix</span></code>）が用意されています。</p>
-
-    <h2 id="reuse">SCF 計算全体への再利用と並列化</h2>
-    <ul>
-      <li><strong>他の積分での再利用</strong>：一度作った <code class="libaoint-api">BasisContext</code> と <code class="libaoint-api">Workspace</code> は、
-        そのまま運動エネルギー（<code><span class="libaoint-api">Operator::kinetic</span></code>）、核引力（<code><span class="libaoint-api">Operator::nuclear</span></code>）、
-        二電子反発積分（<code><span class="libaoint-api">Operator::coulomb</span></code>）や Schwarz スクリーニング（<code class="libaoint-api">SchwarzBounds</code>）に使えます。</li>
-      <li><strong>マルチスレッド並列計算</strong>：<code>const <span class="libaoint-api">BasisContext</span></code> と <code>const <span class="libaoint-api">Evaluator</span></code> は不変かつスレッド安全です。
-        大きな分子で並列に重なり行列を組み立てたい場合は、スレッドごとに <code class="libaoint-api">Workspace</code> を 1 個用意し、
-        <code>overlap.<span class="libaoint-api">compute_matrix_block</span>(bra_begin, bra_end, ket_begin, ket_end, block.data(), ws)</code> または
-        <code>overlap.<span class="libaoint-api">compute1</span>(i, j, buf.data(), ws)</code> を並列に呼び出します。</li>
-      <li><strong>構造最適化で座標が動くとき</strong>：<code class="libaoint-api">BasisContext</code> は不変オブジェクトのため、原子核座標を更新したステップごとに新しい座標で作り直します。</li>
+    <h2 id="next">次のステップ</h2>
+    <p>自分のプログラムに組み込むときは、組み込みガイドの次のページに進んでください。</p>
+    <ul class="card-grid">
+      <li>
+        <a class="link-card" href="../guide/basis-context.html">
+          <span class="link-card-title">03：ホスト側のデータから BasisContext を作る →</span>
+          <span class="link-card-desc">データの約束事（単位・規格化・成分の順）、フラット配列からの作り方、C・Fortran から呼ぶ方法</span>
+        </a>
+      </li>
+      <li>
+        <a class="link-card" href="../guide/matrices.html">
+          <span class="link-card-title">04：積分を行列・テンソルで一括計算する →</span>
+          <span class="link-card-desc">コアハミルトニアン、成分が複数ある積分、行列の一部の計算と並列化、密度フィッティングの積分</span>
+        </a>
+      </li>
+      <li>
+        <a class="link-card" href="../guide/gradient-hessian.html">
+          <span class="link-card-title">05：微分を勾配・ヘシアンに足し込む →</span>
+          <span class="link-card-desc">微分のシェルセットの並び、中心から原子への対応、SCF の勾配とヘシアンの 1 電子積分の項</span>
+        </a>
+      </li>
     </ul>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="6-31g-inline.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">計算例 4：H₂ の 6-31G 基底を配列で指定する例</span></a>
-        <a class="page-nav-next" href="basis-data.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">基底関数データの作成と渡し方</span></a>
+        <a class="page-nav-next" href="../guide/basis-context.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">組み込みガイド 03：ホスト側のデータから BasisContext を作る</span></a>
       </nav>
     </div>
   </main>

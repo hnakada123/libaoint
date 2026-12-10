@@ -237,6 +237,8 @@ var { font-size: 1.08em; }
 .integral-notes .math { font-size: 1rem; color: var(--text); }
 /* シェルセットの数と最大角運動量の表は、狭い画面では潰さずに横スクロールさせる */
 .limits-table { min-width: 40rem; }
+/* 微分のシェルセットの数の表：積分名と数は折り返さない */
+.sets-table th[scope="row"], .sets-table td:nth-child(n+3), .sets-table thead th { white-space: nowrap; }
 
 /* 積分と微分の用途：微分次数ごとのカードと、積分 × 微分次数の表 */
 .order-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(17.5rem, 1fr)); gap: 1.5rem; margin: 2.25rem 0 0; padding: 0; list-style: none; }
@@ -261,6 +263,13 @@ var { font-size: 1.08em; }
 .card-grid.guide-cards { margin-top: 2.25rem; gap: 1.5rem; }
 .guide-cards .link-card { gap: 0.75rem; padding: 1.75rem; }
 .guide-cards .link-card-title { font-size: 1.25rem; color: var(--text); }
+.guide-group { margin: 3rem 0 0; font-size: 1.125rem; line-height: 1.5; }
+.guide-group + .card-grid.guide-cards { margin-top: 1.25rem; }
+/* ドキュメントのカードは 2 列に並べる（1 枚だけの段も半幅にする） */
+.card-grid.guide-cards-pair { grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr)); }
+/* 積分の表の各行から、積分値・微分のガイドへのリンク */
+.row-guides { display: block; margin-top: 0.25rem; font-size: 0.8125rem; color: var(--muted); }
+.row-guides a { white-space: nowrap; }
 
 /* ---------- 各ページの見出し帯 ---------- */
 

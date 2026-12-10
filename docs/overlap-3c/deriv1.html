@@ -22,8 +22,8 @@
         </a>
         <ul class="nav-links">
           <li><a href="../index.html#integrals">計算できる積分</a></li>
-          <li><a href="../overlap.html">重なり積分ガイド</a></li>
-          <li><a href="../overlap/basis-data.html">基底関数データ</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
           <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
         </ul>
       </nav>
@@ -182,7 +182,8 @@ d/dA_x (central)  = 0.1321756893</code></pre>
     <h2>原子核座標の微分への足し込み</h2>
     <p>分子の計算では、各シェルの中心は原子核の位置にあります。中心 A、B、C についての微分を、それぞれのシェルが属する原子
       （<code class="libaoint-api">BasisSet</code> の <code class="libaoint-api">shell2atom</code> で取得）の座標についての微分に足し込むと、
-      原子核座標についての微分になります。3 つのシェルのうち複数が同じ原子に属する場合は、それらの微分を合計します。</p>
+      原子核座標についての微分になります。3 つのシェルのうち複数が同じ原子に属する場合は、それらの微分を合計します。
+      分子全体について、微分を行列と縮約して勾配に足し込む手順は、<a href="../guide/gradient-hessian.html">組み込みガイド 05</a> で説明しています。</p>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="h2-tensor.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">計算例 2：H₂ の 3 中心重なりテンソルを計算する例</span></a>
