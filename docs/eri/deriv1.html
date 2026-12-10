@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>電子反発積分の 1 次微分を勾配に足し込む | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#two-electron">電子反発積分</a></li>
+              <li aria-current="page">1 次微分</li>
+            </ol>
+          </nav>
+          <nav aria-label="電子反発積分のガイド">
+            <ol class="pager">
+              <li><a href="jk.html" aria-label="微分次数 0：電子反発積分から Coulomb 行列・交換行列を作る">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：電子反発積分の 1 次微分を勾配に足し込む" aria-current="page">1</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">電子反発積分 · 1 次微分</p>
+        <h1>電子反発積分の 1 次微分を勾配に足し込む</h1>
+        <p class="lead">Hartree–Fock や DFT のエネルギー勾配の 2 電子項は、電子反発積分の原子核座標についての 1 次微分を、密度行列から作った係数 Γ で縮約したものです。
+          積分の微分も全体は保存せず、シェルの 4 つ組ごとに計算して、その場で勾配に足し込みます。
+          このページでは、微分のシェルセットの並び、原子ごとにまとめて計算する関数、Schwarz の上限による省略と並列化を、H₂O / STO-3G の例で説明します。</p>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>微分のシェルセット</a></li>
+        <li><a href="#atoms"><span class="toc-num">03</span>原子ごとにまとめる</a></li>
+        <li><a href="#sample"><span class="toc-num">04</span>サンプルコード</a></li>
+        <li><a href="#screening"><span class="toc-num">05</span>省略と並列化</a></li>
+        <li><a href="#scf"><span class="toc-num">06</span>SCF の勾配</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p><a href="jk.html">積分値のページ</a>の <var>J</var>、<var>K</var> を使うと、2 電子エネルギーは</p>
+      <p class="formula"><var>f</var> = ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>)<br>　= ½ Σ<sub>μνλσ</sub> Γ<sub>μνλσ</sub> (μν|λσ)<br>Γ<sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub> − ½ <var>D</var><sub>μλ</sub><var>D</var><sub>νσ</sub></p>
+      <p>と書けます。<var>D</var> を固定して原子核座標 X で微分すると、積分の微分だけが残ります。</p>
+      <p class="formula">∂<var>f</var>/∂X = ½ Σ<sub>μνλσ</sub> Γ<sub>μνλσ</sub> ∂(μν|λσ)/∂X</p>
+      <p>SCF の密度行列は座標によって変わりますが、その寄与は重なり行列の微分の項にまとまります（<a href="#scf">06 節</a>）。計算の手順は次のとおりです。</p>
+      <ol>
+        <li><code><span class="libaoint-api">Evaluator</span> eri1(context, <span class="libaoint-api">Operator::coulomb</span>, 1)</code> を作ります。第 3 引数が微分次数です。</li>
+        <li><a href="jk.html#symmetry">積分値のページ</a>と同じく、8 重対称性で重複しないシェルの 4 つ組だけを回ります。</li>
+        <li>4 つ組ごとに微分のシェルセットを計算し、係数 ½Γ で縮約して、微分した座標が属する原子の成分に足します。</li>
+      </ol>
+      <p>8 重対称性を使うため、Γ は K の項を対称にした形 Γ<sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub> − ¼ (<var>D</var><sub>μλ</sub><var>D</var><sub>νσ</sub> + <var>D</var><sub>μσ</sub><var>D</var><sub>νλ</sub>) で計算します。
+        (μν|λσ) = (μν|σλ) なので、和の値は変わりません。代表した 4 つ組の分は、積分値のページと同じ縮重度 deg を掛けて数えます。</p>
+
+      <h2 id="layout"><span class="sec-num">02</span>微分のシェルセット</h2>
+      <p>微分次数 1 の <code class="libaoint-api">Evaluator</code> で <code>eri1.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0)</code> を呼ぶと、<code>eri1.<span class="libaoint-api">nshellsets</span>()</code> = 12 個のシェルセットが続けて書き込まれます。
+        シェルセット 3c + axis は、中心 c（0〜3 がシェル i、j、k、l）の座標の axis 成分（0 = x、1 = y、2 = z）についての微分です。
+        各シェルセットの中の並びは<a href="jk.html#layout">積分値</a>と同じで、大きさは <code>eri1.<span class="libaoint-api">shellset_size</span>(i, j, k, l)</code> です。
+        出力用の配列は <code>eri1.<span class="libaoint-api">max_buffer_size</span>()</code>（12 × 最大のシェルセットの大きさ）あれば足ります。</p>
+      <p>中心の微分を原子核座標の微分にするには、中心 c のシェルが載っている原子 <code>ctx.<span class="libaoint-api">shell_atom</span>(shell[c])</code> の成分に足します。
+        1 つの 4 つ組についての足し込みは次のようになります（<code>contract_gamma</code> は<a href="#sample">サンプルコード</a>の、係数 ½Γ での縮約です）。</p>
+      <pre><code>eri1.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+const int shell[4] = {i, j, k, l};
+const std::size_t size = eri1.<span class="libaoint-api">shellset_size</span>(i, j, k, l);
+for (int c = 0; c &lt; 4; ++c) {              // 中心 c：シェル i、j、k、l の順
+    for (int axis = 0; axis &lt; 3; ++axis) {
+        const double* set = buf.data() + (3 * c + axis) * size;    // シェルセット 3c + axis
+        grad[3 * ctx.<span class="libaoint-api">shell_atom</span>(shell[c]) + axis] += contract_gamma(ctx, i, j, k, l, D, set);
+    }
+}</code></pre>
+      <p>4 つの中心を同じだけ動かしても積分は変わらないので、同じ軸について 4 つの中心の微分を足すと 0 になります（並進不変性）。
+        そのため、独立な微分は 12 個のうち 9 個です。4 つのシェルがすべて同じ原子に載っている (AA|AA) では、原子核座標についての微分は 0 になります。</p>
+
+      <h2 id="atoms"><span class="sec-num">03</span>原子ごとにまとめて計算する</h2>
+      <p>並進不変性を使って計算を減らすには、<code class="libaoint-api">plan_deriv1_atoms</code> と <code class="libaoint-api">compute_deriv1_atoms</code> を組み合わせます。</p>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">QuartetAtomPlan</span> plan = eri1.<span class="libaoint-api">plan_deriv1_atoms</span>(i, j, k, l)</code></dt>
+        <dd>4 つのシェルを、載っている原子ごとのまとまり（<code>plan.group_count</code> 個、1〜4）に分けます。<code>plan.atom_of_group[g]</code> がまとまり g の原子です。
+          並進不変性から求める 1 つのまとまり <code>plan.skipped_group</code> を、計算量が少なくなるように選びます。
+          計算する軸は <code>plan.axis_mask_of_group[g]</code> のビット（1 = x、2 = y、4 = z）で表され、省くまとまりでは 0 です。</dd>
+
+        <dt><code>eri1.<span class="libaoint-api">compute_deriv1_atoms</span>(i, j, k, l, plan, out, ws, 0.0)</code></dt>
+        <dd><code>out</code> は 12 個のポインタの配列です。<code>out[3g + axis]</code> が <code>nullptr</code> でなければ、まとまり g に属する中心の微分の和（原子 <code>plan.atom_of_group[g]</code> の座標についての微分）を書き込みます。
+          (AA|AA) のように計算する微分がないときは <code>false</code> を返します。</dd>
+
+        <dt>省いたまとまり</dt>
+        <dd>原子 <code>plan.atom_of_group[plan.skipped_group]</code> の微分は、ほかのまとまりの縮約値の和の符号を変えたものです。縮約したあとの値で求めればよいので、シェルセットは要りません。</dd>
+      </dl>
+      <p>計算する微分のシェルセットは、4 つ組に現れる原子の数を n として (n − 1) × 3 個（最大 9 個）に減り、(AA|AA) の 4 つ組は計算しません。
+        H₂O / STO-3G では、重複しない 120 個の 4 つ組のうち 23 個が (AA|AA) です。結果は <code class="libaoint-api">compute2</code> の 12 個のシェルセットから作った勾配と 10<sup>−15</sup> 程度の差で一致します。</p>
+
+      <h2 id="sample"><span class="sec-num">04</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、<a href="jk.html#sample">積分値のページ</a>と同じ固定した対称行列 <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) で
+        <var>f</var> = ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>) の勾配を計算し、数値微分と比べます。次のコードを <code>eri_deriv1.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>eri_deriv1.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// 4 つ組 (ij|kl) のシェルセット p（積分値または 1 つの座標についての微分）を、
+// 勾配の式の係数 ½Γ_μνλσ で縮約する。8 重対称性で代表する 4 つ組の分（縮重度）も掛ける。
+//   Γ_μνλσ = D_μν D_λσ − ¼ (D_μλ D_νσ + D_μσ D_νλ)
+double contract_gamma(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l,
+                      const std::vector&lt;double&gt;&amp; D, const double* p)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    double sum = 0.0;
+    std::size_t idx = 0;
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    const double gamma = D[m * nbf + n] * D[r * nbf + s]
+                                       - 0.25 * (D[m * nbf + r] * D[n * nbf + s]
+                                               + D[m * nbf + s] * D[n * nbf + r]);
+                    sum += gamma * p[idx];
+                }
+            }
+        }
+    }
+    return 0.5 * deg * sum;
+}
+
+// 4 つ組 (ij|kl) の 1 次微分を原子ごとにまとめて計算し、勾配 grad（3 × 原子数）に足し込む
+void add_quartet_gradient(const <span class="libaoint-api">Evaluator</span>&amp; eri1, int i, int j, int k, int l,
+                          const <span class="libaoint-api">QuartetAtomPlan</span>&amp; plan, const std::vector&lt;double&gt;&amp; D,
+                          std::vector&lt;double&gt;&amp; buf, <span class="libaoint-api">Workspace</span>&amp; ws, std::vector&lt;double&gt;&amp; grad)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri1.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t size = eri1.<span class="libaoint-api">shellset_size</span>(i, j, k, l);
+    // 計算する（原子のまとまり g、軸）ごとに出力先を指定する。省くものは nullptr のまま
+    double* out[12] = {};
+    for (int g = 0; g &lt; plan.group_count; ++g) {
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            if (plan.axis_mask_of_group[g] &amp; (1u &lt;&lt; axis)) {
+                out[3 * g + axis] = buf.data() + (3 * g + axis) * size;
+            }
+        }
+    }
+    if (!eri1.<span class="libaoint-api">compute_deriv1_atoms</span>(i, j, k, l, plan, out, ws, 0.0)) {
+        return;    // 4 つのシェルが 1 つの原子に載っている (AA|AA) では、微分はすべて 0
+    }
+    double total[3] = {0.0, 0.0, 0.0};
+    for (int g = 0; g &lt; plan.group_count; ++g) {
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            if (out[3 * g + axis] != nullptr) {
+                const double v = contract_gamma(ctx, i, j, k, l, D, out[3 * g + axis]);
+                grad[3 * plan.atom_of_group[g] + axis] += v;
+                total[axis] += v;
+            }
+        }
+    }
+    // 省いたまとまりの微分は、並進不変性により残りのまとまりの和の符号を変えたもの
+    if (plan.skipped_group &gt;= 0) {
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            grad[3 * plan.atom_of_group[plan.skipped_group] + axis] -= total[axis];
+        }
+    }
+}
+
+// f = ½ tr(DJ) − ¼ tr(DK) の原子核座標についての勾配（D は固定）
+std::vector&lt;double&gt; gradient(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; D)
+{
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const <span class="libaoint-api">Evaluator</span> eri1(ctx, <span class="libaoint-api">Operator::coulomb</span>, 1);    // 微分次数 1
+    std::vector&lt;double&gt; grad(3 * atoms.size(), 0.0);
+    std::vector&lt;double&gt; buf(eri1.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    const <span class="libaoint-api">QuartetAtomPlan</span> plan = eri1.<span class="libaoint-api">plan_deriv1_atoms</span>(i, j, k, l);
+                    add_quartet_gradient(eri1, i, j, k, l, plan, D, buf, ws, grad);
+                }
+            }
+        }
+    }
+    return grad;
+}
+
+// 検算用：f そのものを、積分値を同じ係数で縮約して計算する
+double value(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; D)
+{
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    double f = 0.0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+                    f += contract_gamma(ctx, i, j, k, l, D, buf.data());
+                }
+            }
+        }
+    }
+    return f;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const std::size_t nbf = 7, ncoord = 9;
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    const std::vector&lt;double&gt; grad = gradient(atoms, D);
+    std::printf("f = %.10f\n\ngradient\n", value(atoms, D));
+    const char* names[3] = {"O ", "H1", "H2"};
+    for (std::size_t A = 0; A &lt; 3; ++A) {
+        std::printf("%s %14.10f %14.10f %14.10f\n", names[A],
+                    grad[3 * A], grad[3 * A + 1], grad[3 * A + 2]);
+    }
+    std::printf("sum of gradient over atoms: %.1e %.1e %.1e\n",
+                grad[0] + grad[3] + grad[6], grad[1] + grad[4] + grad[7],
+                grad[2] + grad[5] + grad[8]);
+
+    // 原子核座標を ±h ずらした中心差分と比べる
+    const double h = 1e-4;
+    double err = 0.0;
+    for (std::size_t x = 0; x &lt; ncoord; ++x) {
+        std::vector&lt;<span class="sample-input">HostAtom</span>&gt; plus = atoms, minus = atoms;
+        plus[x / 3].xyz[x % 3] += h;
+        minus[x / 3].xyz[x % 3] -= h;
+        const double fd = (value(plus, D) - value(minus, D)) / (2 * h);
+        err = std::max(err, std::fabs(fd - grad[x]));
+    }
+    std::printf("\nmax |gradient - finite difference| = %.1e\n", err);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>contract_gamma(ctx, i, j, k, l, D, p)</code></dt>
+        <dd>4 つ組のシェルセット <code>p</code> を係数 ½Γ で縮約し、縮重度 deg を掛けます。積分値のシェルセットを渡すと <var>f</var> への寄与、微分のシェルセットを渡すと勾配の 1 成分への寄与になります。</dd>
+
+        <dt><code>add_quartet_gradient(eri1, i, j, k, l, plan, D, buf, ws, grad)</code></dt>
+        <dd><code>plan</code> にしたがって原子ごとの微分を計算し、縮約して勾配に足します。省いたまとまりの原子には、足した値の和の符号を変えて足します（<a href="#atoms">03 節</a>）。</dd>
+
+        <dt><code>value(atoms, D)</code></dt>
+        <dd>検算用に、微分次数 0 の <code class="libaoint-api">Evaluator</code> で <var>f</var> を計算します。座標を ±h ずらした <var>f</var> の中心差分を、解析的な勾配と比べます。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>eri_deriv1.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude eri_deriv1.cpp build/libaoint.a -pthread -o eri_deriv1
+./eri_deriv1</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>f = 3.1804438515
+
+gradient
+O   -0.1319178296   0.0741291190   0.2669941875
+H1   0.0737203017  -0.3091713213  -0.2036652259
+H2   0.0581975279   0.2350422023  -0.0633289617
+sum of gradient over atoms: 5.6e-17 0.0e+00 -5.6e-17
+
+max |gradient - finite difference| = 8.9e-10</code></pre>
+      <p><var>f</var> の値は、積分値のページの出力の <code>1/2 tr(DJ) − 1/4 tr(DK)</code> と同じです。
+        勾配を原子について足した値（並進不変性により 0）は 10<sup>−16</sup> 以下、数値微分との差は 10<sup>−9</sup> 程度で、中心差分の誤差と同じ大きさです。表示される値は環境によって異なります。
+        同じ基底を与えた PySCF の微分積分（<code>int2e_ip1</code>）から作った勾配とも、表示した桁まで一致します。</p>
+
+      <h2 id="screening"><span class="sec-num">05</span>Schwarz の上限による省略と並列化</h2>
+      <p>大きな分子では、勾配への寄与が小さい 4 つ組を Schwarz の上限で省きます。微分の上限も使うので、<code class="libaoint-api">SchwarzBounds</code> は第 3 引数（上限を用意する微分次数）を 1 にして作ります。</p>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, factor)</code></dt>
+        <dd>重複しない 4 つ組のうち、微分の上限 × <code>factor</code> が <code>threshold</code> 以上になりうるものだけを列挙します。記憶領域はシェルの組の数に比例します。
+          <code>factor</code> には、積分の微分に掛かる係数 ½Γ の絶対値の上限を渡します。|Γ| ≤ 1.5 max|<var>D</var>|² なので、½Γ には 0.75 max|<var>D</var>|² を使います。</dd>
+
+        <dt><code>screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row)</code></dt>
+        <dd>シェルの組の番号 ij（0 〜 <code>num_bra_pairs()</code> − 1）と組み合わせて残る 4 つ組を、<code class="libaoint-api">Deriv1QuartetCandidate</code>（<code>i</code>、<code>j</code>、<code>k</code>、<code>l</code>、<code>axis_mask</code>）の列として <code>row</code> に入れます。
+          スレッドごとに <code class="libaoint-api">Deriv1ScreenerScratch</code> と <code>row</code> を用意すれば、複数のスレッドから同時に呼べます。</dd>
+
+        <dt><code>eri1.<span class="libaoint-api">plan_deriv1_atoms</span>(i, j, k, l, axis_mask, &amp;bounds, threshold, factor)</code></dt>
+        <dd>候補の軸から始めて、原子のまとまりごとの上限でさらに軸を省きます。返す <code class="libaoint-api">QuartetAtomPlan</code> は 03 節と同じように使えます。</dd>
+      </dl>
+      <p>次の例は、シェルの組の番号を OpenMP で分けて勾配を計算します（コンパイル時に <code>-fopenmp</code> を付けます）。
+        <code class="libaoint-api">Evaluator</code> は共有し、<code class="libaoint-api">Workspace</code>、出力用の配列、勾配はスレッドごとに用意して最後に合計します。<code>add_quartet_gradient</code> はサンプルコードの関数です。</p>
+      <pre><code>const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 1);    // 1 次微分の上限も作る
+double dmax = 0.0;
+for (double x : D) {
+    dmax = std::max(dmax, std::fabs(x));
+}
+const double factor = 0.75 * dmax * dmax;            // 係数 ½Γ の絶対値の上限
+const <span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, factor);
+grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
+#pragma omp parallel
+{
+    <span class="libaoint-api">Workspace</span> ws;
+    std::vector&lt;double&gt; buf(eri1.<span class="libaoint-api">max_buffer_size</span>());
+    std::vector&lt;double&gt; g(grad.size(), 0.0);          // スレッドごとの勾配
+    <span class="libaoint-api">Deriv1ScreenerScratch</span> scratch;
+    std::vector&lt;<span class="libaoint-api">Deriv1QuartetCandidate</span>&gt; row;
+    #pragma omp for schedule(dynamic)
+    for (std::size_t ij = 0; ij &lt; screener.<span class="libaoint-api">num_bra_pairs</span>(); ++ij) {
+        screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row);      // 組 ij と組み合わせて残る 4 つ組
+        for (const <span class="libaoint-api">Deriv1QuartetCandidate</span>&amp; c : row) {
+            const <span class="libaoint-api">QuartetAtomPlan</span> plan = eri1.<span class="libaoint-api">plan_deriv1_atoms</span>(
+                c.i, c.j, c.k, c.l, c.axis_mask, &amp;bounds, threshold, factor);
+            add_quartet_gradient(eri1, c.i, c.j, c.k, c.l, plan, D, buf, ws, g);
+        }
+    }
+    #pragma omp critical
+    for (std::size_t x = 0; x &lt; grad.size(); ++x) {
+        grad[x] += g[x];
+    }
+}</code></pre>
+      <p>省いた 4 つ組による勾配の誤差は <code>threshold</code> にほぼ比例します。H₂O 6 分子（STO-3G、シェル 30 個）では、<code>threshold</code> = 10<sup>−12</sup>、10<sup>−10</sup>、10<sup>−8</sup> で、
+        省略しない勾配との差の最大値はそれぞれ 1.1 × 10<sup>−11</sup>、1.1 × 10<sup>−9</sup>、1.0 × 10<sup>−7</sup> でした。<code>threshold</code> は、求める勾配の精度より 2 桁ほど小さく選びます。
+        1・4・16 スレッドのどれでも結果は同じです。</p>
+
+      <h2 id="scf"><span class="sec-num">06</span>SCF の勾配</h2>
+      <p>閉殻の Hartree–Fock（RHF）のエネルギー勾配は、<a href="../guide/gradient-hessian.html">ガイド 05</a> の 1 電子積分の項と、このページの 2 電子の項と、原子核間の反発エネルギー <var>V</var><sub>nn</sub> の微分の和です。</p>
+      <p class="formula">d<var>E</var>/dX = Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂<var>h</var><sub>μν</sub>/∂X − Σ<sub>μν</sub> <var>W</var><sub>μν</sub> ∂<var>S</var><sub>μν</sub>/∂X<br>　　　+ ½ Σ<sub>μνλσ</sub> Γ<sub>μνλσ</sub> ∂(μν|λσ)/∂X + ∂<var>V</var><sub>nn</sub>/∂X</p>
+      <p><var>D</var> は SCF で収束した全電子の密度行列、<var>W</var> はエネルギー重み付き密度行列です。密度行列が座標によって変わる分は、−<var>W</var> ∂<var>S</var> の項に含まれています。</p>
+      <ul>
+        <li><strong>非制限 Hartree–Fock（UHF）</strong>：Γ<sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub> − <var>D</var><sup>α</sup><sub>μλ</sub><var>D</var><sup>α</sup><sub>νσ</sub> − <var>D</var><sup>β</sup><sub>μλ</sub><var>D</var><sup>β</sup><sub>νσ</sub>（<var>D</var> = <var>D</var><sup>α</sup> + <var>D</var><sup>β</sup>）です。
+          <code>contract_gamma</code> の Γ を、交換の項を同じように対称にした形に変えます。</li>
+        <li><strong>混成汎関数の DFT</strong>：交換の項（Γ の 2 項目）に厳密交換の割合を掛けます。長距離補正の汎関数では、<code class="libaoint-api">Operator::erf_coulomb</code> の微分次数 1 の <code class="libaoint-api">Evaluator</code> で、長距離部分の交換の項を同じ方法で足します。
+          交換相関汎関数そのものの微分は、数値積分のグリッドで計算します。</li>
+        <li><strong>確かめ方</strong>：勾配を全原子について足すと 0 になること（並進不変性）と、座標をずらした全エネルギーの中心差分との比較で、足し込みの誤りを見つけられます。</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="jk.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">電子反発積分から Coulomb 行列・交換行列を作る</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

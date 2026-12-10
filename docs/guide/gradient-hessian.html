@@ -386,7 +386,8 @@ max |Hessian - finite difference of gradient| = 1.5e-08</code></pre>
           並びと足し込み方は、<a href="../overlap-3c/deriv1.html">1 次微分の例</a>と<a href="../overlap-3c/deriv2.html">2 次微分の例</a>にあります。</li>
         <li><strong>2 電子積分</strong>：4 中心 (μν|λσ) は 4 つのシェルの中心で 12 個の座標、3 中心は 9 個、2 中心は 6 個の座標についての微分を返します。
           各シェルが属する原子に写して、2 粒子密度行列（密度フィッティングでは対応する係数）と縮約します。原子ごとにまとめた微分を返す
-          <code class="libaoint-api">compute_deriv1_atoms</code>・<code class="libaoint-api">compute_deriv2_atoms</code> もあります。</li>
+          <code class="libaoint-api">compute_deriv1_atoms</code>・<code class="libaoint-api">compute_deriv2_atoms</code> もあります。
+          電子反発積分の 1 次微分を SCF の勾配に足し込む方法は、<a href="../eri/deriv1.html">電子反発積分の 1 次微分のガイド</a>にあります。</li>
         <li><strong>グリッド点の静電ポテンシャル</strong>：グリッド点 G は原子ではないので、G についての微分は原子核座標の勾配には足しません。</li>
       </ul>
 
