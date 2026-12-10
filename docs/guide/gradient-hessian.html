@@ -381,7 +381,7 @@ max |Hessian - finite difference of gradient| = 1.5e-08</code></pre>
       <p>どの積分も、「シェルセットの並びを知る → 縮約する → 中心を原子に写して足す」という手順は同じです。違うのは中心の数と、縮約する相手です。</p>
       <ul>
         <li><strong>成分が複数ある積分</strong>（多極子・opVop）：微分 d の成分 m のシェルセットは d × 成分数 + m 番目です。
-          成分ごとに縮約する相手（電場の成分など）を変えます。opVop の 4 成分の縮約と、修正 Dirac 方程式のエネルギーの勾配の作り方は、<a href="../opvop/deriv1.html">相対論的な核ポテンシャル項の 1 次微分のガイド</a>にあります。</li>
+          成分ごとに縮約する相手（電場の成分など）を変えます。opVop の 4 成分の縮約と、修正 Dirac 方程式のエネルギーの勾配の作り方は<a href="../opvop/deriv1.html">相対論的な核ポテンシャル項の 1 次微分のガイド</a>に、ヘシアンの作り方は<a href="../opvop/deriv2.html">2 次微分のガイド</a>にあります。</li>
         <li><strong>3 中心重なり</strong>：<code class="libaoint-api">ThreeCenterOverlapEngine</code> が 3 つのシェルの中心 A、B、C についての微分を返します。
           並びと足し込み方は、<a href="../overlap-3c/deriv1.html">1 次微分の例</a>と<a href="../overlap-3c/deriv2.html">2 次微分の例</a>にあります。</li>
         <li><strong>2 電子積分</strong>：4 中心 (μν|λσ) は 4 つのシェルの中心で 12 個の座標、3 中心は 9 個、2 中心は 6 個の座標についての微分を返します。

@@ -45,6 +45,7 @@
             <ol class="pager">
               <li><a href="dirac.html" aria-label="微分次数 0：(σ·p)V(σ·p) の積分で相対論的な 1 電子ハミルトニアンを作る" aria-current="page">0</a></li>
               <li><a href="deriv1.html" aria-label="微分次数 1：(σ·p)V(σ·p) の積分の 1 次微分を勾配に足し込む">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：(σ·p)V(σ·p) の積分の 2 次微分をヘシアンに足し込む">2</a></li>
             </ol>
           </nav>
         </div>
@@ -463,7 +464,7 @@ const <span class="libaoint-api">Evaluator</span> pvp(context, <span class="liba
       <ul>
         <li><strong>原子核以外の点電荷</strong>：核引力と同じく、QM/MM の MM 原子の部分電荷なども電荷の並びに加えられます。<var>V</var> と <var>W</var> には同じ電荷を渡します。</li>
         <li><strong>原子核座標についての微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> で、4 × (6 + 3M) 個、4 × (21 + 24M) 個（<code class="libaoint-api">compute1_compact</code>）のシェルセットを計算できます（M は電荷の数）。
-          並びは核引力と同じで、電荷の位置についての微分も含みます（<a href="../derivatives.html">計算できる微分</a>）。X2C 法や DKH 法のエネルギー勾配に使います。使い方は<a href="deriv1.html">1 次微分のガイド</a>で説明します。</li>
+          並びは核引力と同じで、電荷の位置についての微分も含みます（<a href="../derivatives.html">計算できる微分</a>）。X2C 法や DKH 法のエネルギー勾配に使います。使い方は<a href="deriv1.html">1 次微分</a>・<a href="deriv2.html">2 次微分</a>のガイドで説明します。</li>
         <li><strong>計算時間</strong>：H₂O 6 分子（cc-pVDZ、144 関数、電荷 18 個）の <code class="libaoint-api">compute_matrix</code> は 0.036 秒で、核引力の約 7 倍でした。HgH の dyall-v2z（213 関数）では 0.014 秒で、核引力の約 10 倍です（環境によって異なります）。
           角運動量を上げ下げしたシェルで核引力の積分を求め、対称性も使わないためです。</li>
         <li><strong>並列化</strong>：大きな基底では、行列をシェルの範囲に分けて <code class="libaoint-api">compute_matrix_block</code> でスレッドごとに計算します（<a href="../guide/matrices.html#block">ガイド 04</a>）。</li>
