@@ -365,7 +365,7 @@ f12^2                0.39788475     0.39789919     -1.4e-05
         <li><strong>計算時間</strong>：ジェミナルの積分の計算時間は、項の数にほぼ比例します。H₂O 3 分子（cc-pVDZ、シェル 36 個）の全 4 つ組の積分から <var>J</var> と <var>K</var> を作った時間は、1/r を 1 とすると、6 項の <code class="libaoint-api">cgtg</code> が 3.3 倍、21 項の <code class="libaoint-api">cgtg</code>（f<sub>12</sub><sup>2</sup>）が 9.8 倍、<code class="libaoint-api">cgtg_x_coulomb</code> が 6.1 倍、<code class="libaoint-api">delcgtg2</code> が 10.6 倍でした（環境によって異なります）。</li>
         <li><strong>スレーター型をそのまま使う</strong>：f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ なら、f<sub>12</sub><sup>2</sup> = exp(−2γr<sub>12</sub>)/γ<sup>2</sup>、|∇<sub>1</sub>f<sub>12</sub>|<sup>2</sup> = exp(−2γr<sub>12</sub>) なので、どちらも <code class="libaoint-api">Operator::stg</code>（パラメータ 2γ）の積分に定数を掛けたものです。
           f<sub>12</sub> は <code class="libaoint-api">stg</code>、f<sub>12</sub>/r<sub>12</sub> は <code class="libaoint-api">stg_x_coulomb</code> で計算できます（サンプルの <code>Slater form</code> の列）。
-          上の H₂O 3 分子では、<code class="libaoint-api">stg</code> と <code class="libaoint-api">stg_x_coulomb</code> の時間は 1/r の 3.3〜3.4 倍で、当てはめの誤差もありません。</li>
+          上の H₂O 3 分子では、<code class="libaoint-api">stg</code> と <code class="libaoint-api">stg_x_coulomb</code> の時間は 1/r の 3.3〜3.4 倍で、当てはめの誤差もありません。使い方は<a href="../stg/f12.html">スレーター型ジェミナルのページ</a>で説明します。</li>
       </ul>
 
       <h2 id="algorithm"><span class="sec-num">06</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
