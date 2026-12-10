@@ -41,6 +41,12 @@
               <li aria-current="page">積分値</li>
             </ol>
           </nav>
+          <nav aria-label="距離分離クーロンのガイド">
+            <ol class="pager">
+              <li><a href="jk.html" aria-label="微分次数 0：距離分離クーロン積分から長距離・短距離の交換行列を作る" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：距離分離クーロン積分の 1 次微分を勾配に足し込む">1</a></li>
+            </ol>
+          </nav>
         </div>
         <p class="eyebrow">距離分離クーロン · 積分値</p>
         <h1>距離分離クーロン積分から長距離・短距離の交換行列を作る</h1>
@@ -122,7 +128,7 @@
         <li><strong>ω の極限</strong>：ω → ∞ で erf の核は 1/r に、erfc の核は 0 に近づきます。
           ω が小さいと erf(ωr)/r はほぼ定数 2ω/√π になり、長距離の積分は (2ω/√π) S<sub>ab</sub> S<sub>cd</sub>（S は重なり積分）に近づきます。</li>
         <li><strong>ω を変える</strong>：<code>ev.<span class="libaoint-api">set_params</span>(omega)</code>（混合は配列）で変えられます。このとき付けていた Schwarz の上限の表は外れます（<a href="#screening">03 節</a>）。</li>
-        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じパラメータで作れます。シェルセットの並びは<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html">2 次微分</a>と同じです。</li>
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じパラメータで作れます。シェルセットの並びは<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html">2 次微分</a>と同じです。勾配への足し込み方は <a href="deriv1.html">1 次微分のページ</a>で説明します。</li>
         <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_ERF_COULOMB</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> の最後の引数は precision なので、ω は作ったあとに <code>libaoint_evaluator_set_omega(ev, omega)</code> で設定します。
           混合は <code class="libaoint-api">LIBAOINT_OP_ERFX_COULOMB</code> で作り、<code>libaoint_evaluator_set_erfx(ev, omega, lambda, sigma)</code> で設定します。</li>
       </ul>
@@ -394,7 +400,7 @@ max |K_x - (lambda K_LR + sigma K_SR)| = 2.2e-16</code></pre>
       <ul>
         <li><strong>非制限（UKS）</strong>：<var>K</var><sub>x</sub><sup>α</sup>、<var>K</var><sub>x</sub><sup>β</sup> をそれぞれのスピンの密度行列から作り、<var>F</var><sup>α</sup> = <var>H</var> + <var>J</var> − <var>K</var><sub>x</sub><sup>α</sup> + <var>V</var><sub>xc</sub><sup>α</sup> とします。</li>
         <li><strong>距離分離法</strong>：短距離を DFT、長距離を波動関数法（MP2、結合クラスターなど）で扱う方法では、長距離の部分の 2 電子積分すべてに erf の核を使います。分子軌道への変換は 1/r の積分と同じ方法でできます。</li>
-        <li><strong>エネルギー勾配</strong>：交換の項の微分には、混合の核（または長距離・短距離の核）の 1 次微分を使います。シェルセットの並びと足し込み方は<a href="../eri/deriv1.html">電子反発積分の 1 次微分</a>と同じで、交換の項に λ、σ の係数が付くだけです。</li>
+        <li><strong>エネルギー勾配</strong>：交換の項の微分には、混合の核（または長距離・短距離の核）の 1 次微分を使います。シェルセットの並びと足し込み方は<a href="../eri/deriv1.html">電子反発積分の 1 次微分</a>と同じで、交換の項に λ、σ の係数が付くだけです（<a href="deriv1.html">1 次微分のページ</a>）。</li>
       </ul>
 
       <h2 id="algorithm"><span class="sec-num">06</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
@@ -427,7 +433,7 @@ max |K_x - (lambda K_LR + sigma K_SR)| = 2.2e-16</code></pre>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="../eri/jk.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">電子反発積分から Coulomb 行列・交換行列を作る</span></a>
-        <a class="page-nav-next" href="../eri/deriv1.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">電子反発積分の 1 次微分を勾配に足し込む</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">距離分離クーロン積分の 1 次微分を勾配に足し込む</span></a>
       </nav>
     </div>
   </main>
