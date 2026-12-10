@@ -240,7 +240,8 @@ dipole.<span class="libaoint-api">compute_matrix</span>(dip.data(), ws);
 // 成分 m（0 = 重なり、1 = x、2 = y、3 = z）の μ 行 ν 列は dip[(m * nbf + mu) * nbf + nu]</code></pre>
       <p><code class="libaoint-api">Operator::emultipole2</code> は四極子の 6 成分を加えた 10 成分、<code class="libaoint-api">Operator::emultipole3</code> は八極子の 10 成分を加えた 20 成分を返します。
         各積分の成分の数と並びは、<a href="../derivatives.html">計算できる微分</a>の「微分なし」の表にあります。
-        密度行列から双極子・四極子モーメントを作る方法と原点の選び方は、<a href="../multipole/moments.html">直交座標の電気多極子のガイド</a>で説明します。</p>
+        密度行列から双極子・四極子モーメントを作る方法と原点の選び方は、<a href="../multipole/moments.html">直交座標の電気多極子のガイド</a>で説明します。
+        opVop の 4 成分の並びと使い方は、<a href="../opvop/dirac.html">相対論的な核ポテンシャル項のガイド</a>で説明します。</p>
 
       <h2 id="block"><span class="sec-num">05</span>行列の一部を計算する・並列化</h2>
       <p><code class="libaoint-api">compute_matrix_block</code> は、シェルの範囲 [bra_begin, bra_end) × [ket_begin, ket_end) に対応する部分行列だけを計算します。
