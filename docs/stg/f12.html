@@ -53,7 +53,7 @@
         <h1>スレーター型ジェミナル積分で F12 法の積分を当てはめなしに作る</h1>
         <p class="lead">F12 法でよく使われる相関因子は、スレーター型 f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ です。<a href="../geminal/f12.html">ガウス型ジェミナル</a>ではこれをガウス関数の和で近似しますが、libaoint は核 exp(−ζr<sub>12</sub>) の 4 中心積分をそのまま計算できます。
           このページでは、<code class="libaoint-api">Operator::stg</code> へのパラメータ ζ の渡し方と、Schwarz の上限、F12 法の 4 つの積分の作り方を、H₂O / STO-3G の例で説明します。
-          あわせて、組で使う湯川型の核 exp(−ζr<sub>12</sub>)/r<sub>12</sub>（<code class="libaoint-api">Operator::stg_x_coulomb</code>）にも触れます。</p>
+          あわせて、組で使う湯川型の核 exp(−ζr<sub>12</sub>)/r<sub>12</sub>（<code class="libaoint-api">Operator::stg_x_coulomb</code>）にも触れます（詳しくは<a href="../yukawa/jk.html">湯川ポテンシャルのガイド</a>）。</p>
       </div>
       <aside class="def-card" aria-label="定義">
         <p class="eyebrow">DEFINITION</p>

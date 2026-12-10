@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>湯川ポテンシャルの積分から遮蔽した交換行列を作る | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#two-electron">湯川ポテンシャル</a></li>
+              <li aria-current="page">積分値</li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">湯川ポテンシャル · 積分値</p>
+        <h1>湯川ポテンシャルの積分から遮蔽した交換行列を作る</h1>
+        <p class="lead">湯川ポテンシャル exp(−ζr)/r は、クーロン相互作用 1/r を距離 1/ζ 程度から先で指数関数的に弱めた（遮蔽した）相互作用です。湯川型の距離分離ハイブリッド汎関数（CAMY-B3LYP、LCY-PBE など）の交換行列や、F12 法の中間体に使います。
+          このページでは、<code class="libaoint-api">Operator::yukawa</code> へのパラメータ ζ の渡し方と Schwarz の上限、長距離の部分の作り方、湯川型の距離分離汎関数の交換行列の作り方を、H₂O / STO-3G の例で説明します。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | exp(−ζr<sub>12</sub>)/r<sub>12</sub> | cd)</span>
+        <span class="math">= ∫∫ a(r<sub>1</sub>) b(r<sub>1</sub>) exp(−ζ|r<sub>1</sub> − r<sub>2</sub>|) / |r<sub>1</sub> − r<sub>2</sub>| c(r<sub>2</sub>) d(r<sub>2</sub>) dr<sub>1</sub> dr<sub>2</sub></span>
+        <p>電子反発積分の 1/r<sub>12</sub> に因子 exp(−ζr<sub>12</sub>) を掛けた積分です（化学者表記、ζ ≥ 0 の単位は bohr<sup>−1</sup>）。ζ = 0 では電子反発積分と同じになります。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#kernels"><span class="toc-num">02</span>演算子とパラメータ ζ</a></li>
+        <li><a href="#screening"><span class="toc-num">03</span>Schwarz の上限</a></li>
+        <li><a href="#sample"><span class="toc-num">04</span>サンプルコード</a></li>
+        <li><a href="#dft"><span class="toc-num">05</span>湯川型の距離分離汎関数</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>計算アルゴリズム</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p>シェルの 4 つ組の選び方、出力の並び、8 重対称性は、<a href="../eri/jk.html">電子反発積分</a>と同じです。違うのは、<code class="libaoint-api">Evaluator</code> と Schwarz の上限の表を作るときの演算子と、パラメータとして渡す ζ だけです。</p>
+      <ol>
+        <li><code class="libaoint-api">BasisContext</code> を作ります（<a href="../guide/basis-context.html">ガイド 03</a>）。</li>
+        <li><code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::yukawa</span>, 0, zeta)</code> で、同じ ζ の Schwarz の上限の表を作ります（<a href="#screening">03 節</a>）。</li>
+        <li><code><span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::yukawa</span>, 0, 0.0, zeta)</code> を作り、<code class="libaoint-api">set_schwarz_bounds</code> で表を付けます。第 5 引数が double の ζ です（<a href="#kernels">02 節</a>）。</li>
+        <li>重複しないシェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼び、J と K に足し込みます（<a href="../eri/jk.html#symmetry">電子反発積分のページの 03 節</a>）。</li>
+      </ol>
+      <p>4 つ組の積分を J と K に足し込む関数は、電子反発積分のページの <code>add_jk_quartet</code> と <code>build_jk</code> をそのまま使えます。</p>
+
+      <h2 id="kernels"><span class="sec-num">02</span>演算子とパラメータ ζ</h2>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">演算子（<code class="libaoint-api">Operator::</code>）</th><th scope="col">核（ζ = 0 のとき）</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code class="libaoint-api">yukawa</code></th><td>exp(−ζr<sub>12</sub>)/r<sub>12</sub>（1/r<sub>12</sub>）</td></tr>
+          <tr><th scope="row"><code class="libaoint-api">stg</code></th><td>exp(−ζr<sub>12</sub>)（1）</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <ul>
+        <li><strong>2 つの名前</strong>：<code class="libaoint-api">Operator::yukawa</code> は <code class="libaoint-api">Operator::stg_x_coulomb</code> の別名で、同じ演算子です。<a href="../stg/f12.html">スレーター型ジェミナルのページ</a>では <code class="libaoint-api">stg_x_coulomb</code> と書いています。
+          どちらも第 5 引数に double の ζ を渡します。表の <code class="libaoint-api">stg</code> は、関係を比べるために並べたスレーター型の核です。</li>
+        <li><strong>ζ の型と範囲</strong>：ζ は double の数で、単位は bohr<sup>−1</sup> です。0 以上の有限の値でなければならず、負の値、NaN、無限大を渡すと、コンストラクタも <code class="libaoint-api">set_params</code> も <code>std::invalid_argument</code> を投げます。整数で渡しても double に直して使います。</li>
+        <li><strong>ζ を省かない</strong>：パラメータを省くと ζ = 0 になり、1/r と同じ積分になります（H₂O の cc-pVDZ で、電子反発積分との差は 7 × 10<sup>−16</sup> 以下）。エラーにはならないので、ζ は必ず渡します。</li>
+        <li><strong>ζ の極限</strong>：ζ が小さいときは exp(−ζr)/r = 1/r − ζ + ζ<sup>2</sup>r/2 − … なので、積分は (ab|cd) − ζ S<sub>ab</sub>S<sub>cd</sub> + (ζ<sup>2</sup>/2)(ab|r<sub>12</sub>|cd) に近づきます（S は重なり積分）。
+          ζ が大きいときは、核の積分 ∫ exp(−ζr)/r dr = 4π/ζ<sup>2</sup> が 1 点に集まり、積分は接触の核の (4π/ζ<sup>2</sup>)(ab|δ(r<sub>12</sub>)|cd) に近づきます。H₂O の STO-3G と cc-pVDZ では、相対的な差は ζ = 100 で 2 × 10<sup>−2</sup>、ζ = 1000 で 2 × 10<sup>−4</sup> と、1/ζ<sup>2</sup> に比例して小さくなります。</li>
+        <li><strong>長距離の部分</strong>：(1 − exp(−ζr))/r は、r = 0 で有限の値 ζ をとり、r が大きいと 1/r に近づく長距離の核です。専用の演算子はないので、1/r と湯川型の積分の差（J、K なら差の行列）として作ります。</li>
+        <li><strong>erfc の核との違い</strong>：<a href="../rscoulomb/jk.html">距離分離クーロン</a>の短距離の核 erfc(ωr)/r は、r が大きいと exp(−ω<sup>2</sup>r<sup>2</sup>) のように減り、湯川型の exp(−ζr) より速く 0 に近づきます。
+          核の積分は湯川型が 4π/ζ<sup>2</sup>、erfc が π/ω<sup>2</sup> で、ζ = 2ω のときに等しくなります。同じ数値の ζ と ω は同じ遮蔽の強さではありません。</li>
+        <li><strong>スレーター型との関係</strong>：<span class="math">exp(−ζr) = −∂/∂ζ [exp(−ζr)/r]</span> なので、<code class="libaoint-api">Operator::stg</code> の積分は、湯川型の積分を ζ で微分して符号を変えたものです（<a href="../stg/f12.html#kernels">スレーター型ジェミナルのページの 02 節</a>）。</li>
+        <li><strong>ζ を変える</strong>：<code>ev.<span class="libaoint-api">set_params</span>(zeta)</code> で変えられます。違う ζ に変えると、付けていた Schwarz の上限の表は外れます（<a href="#screening">03 節</a>）。同じ ζ を渡したときは外れません。</li>
+        <li><strong>3 中心・2 中心</strong>：<code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::yukawa</span>, 0, 0.0, zeta, <span class="libaoint-api">BraKet::xs_xx</span>)</code> のように最後の引数で形を指定すると、3 中心積分 (P|exp(−ζr<sub>12</sub>)/r<sub>12</sub>|cd) と 2 中心積分（<code class="libaoint-api">BraKet::xs_xs</code>）も計算できます。</li>
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じ ζ で作れます。シェルセットの数（12 と 78）と並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じです。</li>
+        <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_STG_X_COULOMB</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> で作り、<code><span class="libaoint-api">libaoint_evaluator_set_omega</span>(ev, zeta)</code> で ζ を渡します。
+          名前は ω ですが、演算子の数のパラメータを設定する関数なので、ζ もこれで渡します。負の ζ では <code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code> が返ります。<a href="#sample">04 節</a>のサンプルの湯川型の J・K を C で作ると、表示したすべての桁が一致しました。</li>
+      </ul>
+
+      <h2 id="screening"><span class="sec-num">03</span>Schwarz の上限</h2>
+      <p>核 exp(−ζr)/r のフーリエ変換 4π/(k<sup>2</sup> + ζ<sup>2</sup>) は正なので、どの ζ でも電子反発積分と同じ Cauchy–Schwarz の不等式 |(ij|kl)| ≤ √(ij|ij) · √(kl|kl) が成り立ちます。</p>
+      <ul>
+        <li><strong>同じ演算子と ζ で作る</strong>：<code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::yukawa</span>, 0, zeta)</code> のように、表は <code class="libaoint-api">Evaluator</code> と同じ演算子・ζ で作ります。
+          違う ζ の表、1/r の表、<code class="libaoint-api">stg</code> の表を <code class="libaoint-api">set_schwarz_bounds</code> に渡すと <code>std::invalid_argument</code> を投げます。</li>
+        <li><strong>省略の効果</strong>：H₂O 6 分子（STO-3G、シェル 30 個、重複しない 4 つ組 108,345 個）で ζ = 0.34 のとき、cutoff = 10<sup>−12</sup>、10<sup>−10</sup>、10<sup>−8</sup> で残った 4 つ組は 79,175、68,125、54,338 個で、
+          省略しない J・K との差の最大値は 8.5 × 10<sup>−13</sup>、1.3 × 10<sup>−10</sup>、9.5 × 10<sup>−9</sup> でした（1/r では 79,760、69,053、55,718 個）。</li>
+        <li><strong>距離による減衰</strong>：湯川型の積分は、2 つの組が離れると、距離 R について exp(−ζR)/R のように小さくなります。Schwarz の上限はこの減り方を使いません。
+          同じ H₂O 6 分子で、積分の絶対値の最大値が 10<sup>−12</sup> 以上の 4 つ組は、ζ = 0.34 で 72,530 個、ζ = 2 で 52,927 個ですが、cutoff = 10<sup>−12</sup> の Schwarz の上限で残る 4 つ組は 79,175 個と 76,381 個でした。</li>
+        <li><strong>precision</strong>：<code class="libaoint-api">Evaluator</code> の第 4 引数 precision（<a href="../eri/jk.html#screening">電子反発積分のページの 04 節</a>）による原始関数の対の省略も使えます。同じ H₂O 6 分子の ζ = 0.34 では、precision = 10<sup>−14</sup> で計算時間が約半分になり、J・K の差は 3 × 10<sup>−14</sup> でした。</li>
+        <li><strong>組み合わせた交換行列</strong>：<a href="#dft">05 節</a>の K<sub>x</sub> = α K + β K<sub>Y</sub> は、1/r と湯川型の 2 つの <code class="libaoint-api">Evaluator</code> から作るので、それぞれに同じ核の表を付けます。</li>
+        <li><strong>C の場合</strong>：<code><span class="libaoint-api">libaoint_schwarz_create_omega</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_STG_X_COULOMB</span>, 0, zeta, <span class="libaoint-api">LIBAOINT_CART_NORM_STANDARD</span>)</code> で ζ を渡して表を作り、<code class="libaoint-api">libaoint_evaluator_set_omega</code> のあとで <code class="libaoint-api">libaoint_evaluator_set_schwarz_bounds</code> を呼びます。
+          ζ を設定する前に付けると、ζ = 0 の <code class="libaoint-api">Evaluator</code> と表が合わず、<code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code> が返ります。ζ を受け取らない <code class="libaoint-api">libaoint_schwarz_create</code> の表（ζ = 0）も同じです。</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">04</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、CAMY-B3LYP のパラメータ ζ = 0.34 bohr<sup>−1</sup>、α = 0.65、β = −0.46 で、1/r と湯川型の J と K を作ります。
+        密度行列は電子反発積分のページと同じ D<sub>μν</sub> = 1 / (1 + μ + ν) です。
+        湯川型の K を表示し、長距離の部分と CAMY-B3LYP の交換の核の 2 電子エネルギーの項を並べます。最後に、ζ を省いたときと ζ が大きいときの値を確かめます。次のコードを <code>yukawa_jk.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>yukawa_jk.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;numbers&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// add_jk_quartet と build_jk は、電子反発積分のページ（eri_jk.cpp）と同じ。
+// 核が変わっても、出力の並びと 8 重対称性は 1/r と同じ
+// シェルの 4 つ組 (ij|kl) の積分 buf を、J と K に足し込む。
+//   J_μν = Σ_λσ (μν|λσ) D_λσ,   K_μν = Σ_λσ (μλ|νσ) D_λσ
+// (ij|kl) は 8 重対称性で重複しない 4 つ組（i ≥ j、k ≥ l、組 (i, j) ≥ 組 (k, l)）とする
+void add_jk_quartet(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l, const double* buf,
+                    const std::vector&lt;double&gt;&amp; D, std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    // この 4 つ組が代表する、並べ替えた 4 つ組の数（縮重度）
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    std::size_t idx = 0;    // buf の添字：((a·nj + b)·nk + c)·nl + d
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    // (mn|rs) の 8 通りの並べ替えを、それぞれ重み deg / 8 で足す
+                    const double v = deg / 8.0 * buf[idx];
+                    J[m * nbf + n] += 2.0 * v * D[r * nbf + s];
+                    J[n * nbf + m] += 2.0 * v * D[r * nbf + s];
+                    J[r * nbf + s] += 2.0 * v * D[m * nbf + n];
+                    J[s * nbf + r] += 2.0 * v * D[m * nbf + n];
+                    K[m * nbf + r] += v * D[n * nbf + s];
+                    K[r * nbf + m] += v * D[n * nbf + s];
+                    K[m * nbf + s] += v * D[n * nbf + r];
+                    K[s * nbf + m] += v * D[n * nbf + r];
+                    K[n * nbf + r] += v * D[m * nbf + s];
+                    K[r * nbf + n] += v * D[m * nbf + s];
+                    K[n * nbf + s] += v * D[m * nbf + r];
+                    K[s * nbf + n] += v * D[m * nbf + r];
+                }
+            }
+        }
+    }
+}
+
+// 対称な密度行列 D から J と K を作る。Schwarz の上限が cutoff 未満の 4 つ組は省く
+int build_jk(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D, double cutoff,
+             std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    J.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    K.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    int computed = 0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    if (eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, cutoff)) {
+                        add_jk_quartet(ctx, i, j, k, l, buf.data(), D, J, K);
+                        ++computed;
+                    }    // false のときは上限が cutoff 未満で、buf は書かれない
+                }
+            }
+        }
+    }
+    return computed;
+}
+
+void print_matrix(const char* name, const std::vector&lt;double&gt;&amp; M, std::size_t nbf)
+{
+    std::printf("%s\n", name);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            std::printf("%10.6f", M[m * nbf + n]);
+        }
+        std::printf("\n");
+    }
+}
+
+double max_diff(const std::vector&lt;double&gt;&amp; A, const std::vector&lt;double&gt;&amp; B)
+{
+    double d = 0.0;
+    for (std::size_t x = 0; x &lt; A.size(); ++x) {
+        d = std::max(d, std::fabs(A[x] - B[x]));
+    }
+    return d;
+}
+
+// 核ごとの 2 電子エネルギーの項 ½ tr(DJ) と ¼ tr(DK) を 1 行に表示する
+void print_energies(const char* name, const std::vector&lt;double&gt;&amp; D, const std::vector&lt;double&gt;&amp; J,
+                    const std::vector&lt;double&gt;&amp; K)
+{
+    double ej = 0.0, ek = 0.0;
+    for (std::size_t x = 0; x &lt; D.size(); ++x) {
+        ej += 0.5 * D[x] * J[x];
+        ek += 0.25 * D[x] * K[x];
+    }
+    std::printf("%-30s %14.10f %13.10f\n", name, ej, ek);
+}
+
+int main()
+{
+    const <span class="libaoint-api">BasisContext</span> context = make_context(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // CAMY-B3LYP（libxc の hyb_gga_xc_camy_b3lyp）のパラメータ。
+    // 湯川型の遮蔽の ζ [bohr^-1] と、交換行列 K_x = α K + β K_Y の係数 α、β
+    const double zeta = 0.34, alpha = 0.65, beta = -0.46;
+
+    // 核ごとに、同じ核・同じパラメータで作った Schwarz の上限の表を付ける
+    const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 0);
+    <span class="libaoint-api">Evaluator</span> eri(context, <span class="libaoint-api">Operator::coulomb</span>);                       // 1/r
+    eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds);
+
+    const <span class="libaoint-api">SchwarzBounds</span> bounds_y(context, <span class="libaoint-api">Operator::yukawa</span>, 0, zeta);
+    <span class="libaoint-api">Evaluator</span> yukawa(context, <span class="libaoint-api">Operator::yukawa</span>, 0, 0.0, zeta);      // exp(−ζr)/r
+    yukawa.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds_y);
+
+    // 比べるため、短距離の核を誤差関数の erfc(ωr)/r（ω = ζ）に変えたもの
+    const <span class="libaoint-api">SchwarzBounds</span> bounds_c(context, <span class="libaoint-api">Operator::erfc_coulomb</span>, 0, zeta);
+    <span class="libaoint-api">Evaluator</span> erfc(context, <span class="libaoint-api">Operator::erfc_coulomb</span>, 0, 0.0, zeta);
+    erfc.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds_c);
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    std::vector&lt;double&gt; J, K, J_y, K_y, J_c, K_c;
+    build_jk(eri, D, 1e-12, J, K);
+    build_jk(yukawa, D, 1e-12, J_y, K_y);
+    build_jk(erfc, D, 1e-12, J_c, K_c);
+    print_matrix("K_Y (exp(-zeta r)/r)", K_y, nbf);
+
+    // 長距離の部分 (1 − exp(−ζr))/r は 1/r との差。
+    // CAMY-B3LYP の交換の核は α/r + β exp(−ζr)/r
+    std::vector&lt;double&gt; J_lr(nbf * nbf), K_lr(nbf * nbf), J_x(nbf * nbf), K_x(nbf * nbf);
+    std::vector&lt;double&gt; J_xc(nbf * nbf), K_xc(nbf * nbf);
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        J_lr[x] = J[x] - J_y[x];
+        K_lr[x] = K[x] - K_y[x];
+        J_x[x] = alpha * J[x] + beta * J_y[x];
+        K_x[x] = alpha * K[x] + beta * K_y[x];
+        J_xc[x] = alpha * J[x] + beta * J_c[x];
+        K_xc[x] = alpha * K[x] + beta * K_c[x];
+    }
+
+    std::printf("\nzeta = %.2f, alpha = %.2f, beta = %.2f\n", zeta, alpha, beta);
+    std::printf("%-30s %14s %13s\n", "kernel", "1/2 tr(DJ)", "1/4 tr(DK)");
+    print_energies("1/r", D, J, K);
+    print_energies("exp(-zr)/r      short range", D, J_y, K_y);
+    print_energies("(1-exp(-zr))/r  long range", D, J_lr, K_lr);
+    print_energies("alpha/r + beta exp(-zr)/r", D, J_x, K_x);
+    print_energies("alpha/r + beta erfc(zr)/r", D, J_xc, K_xc);
+
+    // 検算 1：ζ を省くと ζ = 0 になり、1/r と同じ積分になる
+    std::vector&lt;double&gt; J0, K0;
+    build_jk(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::yukawa</span>), D, 0.0, J0, K0);
+    std::printf("\nzeta omitted: max |J - J(1/r)| = %.1e, max |K - K(1/r)| = %.1e\n",
+                max_diff(J0, J), max_diff(K0, K));
+
+    // 検算 2：ζ が大きいと exp(−ζr)/r は (4π/ζ²) δ(r) に近づく
+    const double zeta_big = 1000.0, scale = zeta_big * zeta_big / (4.0 * std::numbers::pi);
+    std::vector&lt;double&gt; J_b, K_b, J_d, K_d;
+    build_jk(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::yukawa</span>, 0, 0.0, zeta_big), D, 0.0, J_b, K_b);
+    build_jk(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::delta</span>), D, 0.0, J_d, K_d);
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        K_b[x] *= scale;
+        J_b[x] *= scale;
+    }
+    std::printf("zeta = %.0f, scaled by zeta^2/(4 pi):\n", zeta_big);
+    print_energies("exp(-zr)/r", D, J_b, K_b);
+    print_energies("delta(r)", D, J_d, K_d);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const SchwarzBounds bounds_y(context, Operator::yukawa, 0, zeta)</code></dt>
+        <dd>湯川型の核の Schwarz の上限の表を作ります。第 4 引数の ζ は、<code class="libaoint-api">Evaluator</code> と同じ値にします。</dd>
+
+        <dt><code>Evaluator yukawa(context, Operator::yukawa, 0, 0.0, zeta)</code></dt>
+        <dd>湯川型の核の <code class="libaoint-api">Evaluator</code> を作ります。第 5 引数が double の ζ です。</dd>
+
+        <dt><code>K_x[x] = alpha * K[x] + beta * K_y[x]</code></dt>
+        <dd>CAMY-B3LYP の交換の核 α/r + β exp(−ζr)/r の交換行列です。r = 0 では α + β = 0.19、r が大きいと α = 0.65 の割合の 1/r になります。</dd>
+
+        <dt><code>Evaluator erfc(context, Operator::erfc_coulomb, 0, 0.0, zeta)</code></dt>
+        <dd>比べるため、同じ係数のまま短距離の核を erfc(ζr)/r に変えます（<a href="#dft">05 節</a>）。</dd>
+
+        <dt><code>Evaluator(context, Operator::yukawa)</code></dt>
+        <dd>パラメータを省いた <code class="libaoint-api">Evaluator</code> で、ζ = 0 になります。1/r と同じ J と K になるはずです。</dd>
+
+        <dt><code>Evaluator(context, Operator::delta)</code></dt>
+        <dd>接触の核 δ(r<sub>12</sub>) の <code class="libaoint-api">Evaluator</code> です。ζ = 1000 の湯川型の値に ζ<sup>2</sup>/(4π) を掛けたものと比べます。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>yukawa_jk.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude yukawa_jk.cpp build/libaoint.a -pthread -o yukawa_jk
+./yukawa_jk</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>K_Y (exp(-zeta r)/r)
+  5.291157  1.352500  0.354645  0.275411  0.263712  0.493380  0.393816
+  1.352500  0.763616  0.316421  0.266761  0.278214  0.414759  0.275159
+  0.354645  0.316421  0.295835  0.096195  0.102961  0.159220  0.116778
+  0.275411  0.266761  0.096195  0.288972  0.094867  0.218597  0.052553
+  0.263712  0.278214  0.102961  0.094867  0.300007  0.212776  0.146242
+  0.493380  0.414759  0.159220  0.218597  0.212776  0.356215  0.160506
+  0.393816  0.275159  0.116778  0.052553  0.146242  0.160506  0.162826
+
+zeta = 0.34, alpha = 0.65, beta = -0.46
+kernel                             1/2 tr(DJ)    1/4 tr(DK)
+1/r                              5.7351794822  2.5547356307
+exp(-zr)/r      short range      4.7688423811  2.1710921592
+(1-exp(-zr))/r  long range       0.9663371011  0.3836434715
+alpha/r + beta exp(-zr)/r        1.5341991681  0.6618757667
+alpha/r + beta erfc(zr)/r        1.6529301405  0.7074571829
+
+zeta omitted: max |J - J(1/r)| = 0.0e+00, max |K - K(1/r)| = 0.0e+00
+zeta = 1000, scaled by zeta^2/(4 pi):
+exp(-zr)/r                      10.5859858053  5.2929905459
+delta(r)                        10.5880325275  5.2940162637</code></pre>
+      <p>1/r の行は電子反発積分のページと同じ値です。1/r の交換の項 2.555 のうち 2.171（85 %）が、短距離の部分 exp(−ζr)/r から来ます。最後の行は短距離の核を erfc(ζr)/r に変えたもので、¼ tr(DK) は湯川型の行より約 7 % 大きくなります。
+        ζ を省いた <code class="libaoint-api">Evaluator</code> の J・K は 1/r と同じで、差は 0 でした。ζ = 1000 の湯川型に ζ<sup>2</sup>/(4π) を掛けた値は、接触の核の値と 2 × 10<sup>−4</sup> 程度の相対差で一致します。表示される値は環境によって異なります。</p>
+      <ul>
+        <li><strong>libint2 との比較</strong>：libint2（2.14.1）の <code>Operator::yukawa</code> とは、H₂O の STO-3G と cc-pVDZ の ζ = 0.34〜20 で、すべての 4 中心積分が 4 × 10<sup>−14</sup> 以下の差で一致しました。
+          3 中心・2 中心積分の差は ζ が大きいほど広がり、ζ = 20 では 3 中心で 2.8 × 10<sup>−13</sup>、2 中心で 1.9 × 10<sup>−12</sup>（値の 6 × 10<sup>−11</sup> 倍）でした。</li>
+        <li><strong>多倍長の数値積分との比較</strong>：ζ = 5、20 の 3 中心・2 中心で差の最も大きい要素（どれも s 型関数どうし）を、核のフーリエ変換を使った 40 桁の数値積分（mpmath）で計算すると、libaoint は 10<sup>−16</sup> 程度の相対差で一致し、差は libint2 の誤差でした。</li>
+      </ul>
+
+      <h2 id="dft"><span class="sec-num">05</span>湯川型の距離分離ハイブリッド汎関数</h2>
+      <p>湯川型の距離分離ハイブリッド汎関数（CAMY 型・LCY 型）では、<a href="../rscoulomb/jk.html#dft">CAM 型</a>の erf、erfc の核の代わりに、交換の核を α/r + β exp(−ζr)/r とします。閉殻の Kohn–Sham 計算の Fock 行列は次のとおりです。</p>
+      <p class="formula">K<sub>x</sub> = α K + β K<sub>Y</sub><br>F = H + J − ½ K<sub>x</sub> + V<sub>xc</sub><br>E<sub>x</sub><sup>HF</sup> = −¼ tr(DK<sub>x</sub>)</p>
+      <p>K<sub>Y</sub> は湯川型の交換行列、V<sub>xc</sub> は DFT の交換相関ポテンシャルです。J は 1/r のままです。r = 0 での HF 交換の割合は α + β、r が大きいときは α です。libxc にある湯川型の汎関数のパラメータは次のとおりです（ζ の単位は bohr<sup>−1</sup>）。</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">汎関数</th><th scope="col">ζ</th><th scope="col">α</th><th scope="col">β</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">CAMY-B3LYP</th><td>0.34</td><td>0.65</td><td>−0.46</td></tr>
+          <tr><th scope="row">CAMY-BLYP</th><td>0.44</td><td>1.0</td><td>−0.8</td></tr>
+          <tr><th scope="row">LCY-BLYP</th><td>0.75</td><td>1.0</td><td>−1.0</td></tr>
+          <tr><th scope="row">LCY-PBE</th><td>0.75</td><td>1.0</td><td>−1.0</td></tr>
+          <tr><th scope="row">CAMY-PBEh</th><td>0.7</td><td>0.2</td><td>0.8</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>値は libxc（7.0.0）の <code>xc_hyb_cam_coef</code> が返す (ω, α, β) で、libxc の ω がここでの ζ です。libxc の名前は hyb_gga_xc_ に続けて小文字で書いたもの（例：hyb_gga_xc_camy_b3lyp）で、湯川型の距離分離を表すフラグ <code>XC_FLAGS_HYB_CAMY</code> が付いています。短距離（r = 0）の HF 交換の割合 α + β は、CAMY-B3LYP が 0.19、CAMY-BLYP が 0.2、LCY 型が 0、CAMY-PBEh が 1 です。</p>
+      <ul>
+        <li><strong>CAM 型と混同しない</strong>：CAMY-B3LYP の α、β は CAM-B3LYP と同じですが、ζ = 0.34 は erfc の ω とは別の量です（<a href="#kernels">02 節</a>）。サンプルの最後の行のように、同じ係数で erfc の核を使うと、交換の項が約 7 % 変わります。</li>
+        <li><strong>PySCF での扱い</strong>：PySCF（2.12.1）は CAMY_B3LYP などの名前を受け付け、libxc から (ω, α, β) を読みますが、交換行列の長距離の部分を誤差関数の核 erf(ωr)/r で作ります。HF 交換の部分は、サンプルの最後の行（α/r + β erfc(ζr)/r）と同じ核になり、湯川型にはなりません。</li>
+        <li><strong>非制限（UKS）</strong>：K<sub>x</sub><sup>α</sup>、K<sub>x</sub><sup>β</sup> をそれぞれのスピンの密度行列から作り、F<sup>α</sup> = H + J − K<sub>x</sub><sup>α</sup> + V<sub>xc</sub><sup>α</sup> とします。</li>
+        <li><strong>計算時間</strong>：H₂O 3 分子（cc-pVDZ、シェル 36 個）の全 4 つ組の積分から J と K を作った時間は、1/r を 1 とすると、湯川型が ζ = 0.34、0.75 で 3.3 倍、ζ = 5 で 4.3 倍、erfc の核（ω = 0.34）が 1.35 倍でした（3 回測った最小値。環境によって異なります）。</li>
+        <li><strong>F12 法</strong>：相関因子 f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ の V 中間体 ⟨ij|f<sub>12</sub>/r<sub>12</sub>|kl⟩ は、ζ = γ の湯川型の積分の −1/γ 倍です（<a href="../stg/f12.html#f12">スレーター型ジェミナルのページの 05 節</a>）。</li>
+        <li><strong>エネルギー勾配</strong>：交換の項の微分には、1/r と湯川型の 1 次微分を使います。シェルセットの並びと足し込み方は<a href="../eri/deriv1.html">電子反発積分の 1 次微分</a>と同じで、交換の項に α、β の係数が付くだけです。</li>
+      </ul>
+
+      <h2 id="algorithm"><span class="sec-num">06</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
+      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。湯川型の積分は、<a href="../eri/jk.html#algorithm">電子反発積分</a>と同じ McMurchie–Davidson 法の流れで計算し、変わるのは Boys 関数の部分だけです。
+        記号は電子反発積分のページと同じで、ρ = pq/(p + q)、T = ρ|P − Q|<sup>2</sup> です。</p>
+      <ol class="steps">
+        <li><div><strong>湯川型の補助関数。</strong> U = ζ<sup>2</sup>/(4ρ) として、Ten-no の補助関数
+          <p class="formula">G<sub>m</sub>(T, U)<br>
+            　= ∫<sub>0</sub><sup>1</sup> t<sup>2m</sup> exp(−Tt<sup>2</sup><br>
+            　　+ U(1 − 1/t<sup>2</sup>)) dt</p>
+          を使い、1/r の式の Boys 関数 F<sub>m</sub>(T) を G<sub>m</sub>(T, U) に置き換えます。そのあとの漸化式と和は 1/r と同じです。
+          G<sub>m</sub> の閉じた式と漸化式の使い分けは、<a href="../stg/f12.html#algorithm">スレーター型ジェミナルのページの 06 節</a>で説明しています。</div></li>
+        <li><div><strong>ζ = 0 の扱い。</strong> U = 0 では G<sub>m</sub> は F<sub>m</sub> と同じです。U が 0 になる ζ では、核を 1/r に置き換えて計算します。</div></li>
+        <li><div><strong>方法の選び方。</strong> 積分値は、スレーター型と同じく、s・p・d のシェルなど生成したコードの範囲では PH+MD 法で、それを超える角運動量では一般の McMurchie–Davidson 法で計算します。</div></li>
+      </ol>
+      <p>電子反発積分のページと同じ 2 つの s 型関数 a、b（指数 1 bohr<sup>−2</sup>、距離 1 bohr）で、ζ = 1 のときを確かめます。</p>
+      <ul>
+        <li>(aa|bb) では ρ = 1、T = 1、U = 1/4 で、(aa|bb) = ½ [e<sup>−3/4</sup> erfc(−1/2) − e<sup>5/4</sup> erfc(3/2)] ≈ 0.2999643112 です。ζ = 0（1/r）の値 erf(1) ≈ 0.8427 の 36 % です。</li>
+        <li>(ab|ab) では T = 0 で、K<sub>AB</sub>K<sub>CD</sub> = e<sup>−1</sup> が掛かり、(ab|ab) = e<sup>−1</sup> [2/√π − e<sup>1/4</sup> erfc(1/2)] ≈ 0.1886076777 です。libaoint の値はどちらも 10<sup>−16</sup> 程度の差で一致します。</li>
+      </ul>
+      <p>実装は次のファイルにあります。</p>
+      <ul>
+        <li><strong>演算子から核の項へ</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine_params.cpp"><code>src/engine_params.cpp</code></a> の <code>populate_two_body_operator</code>（ζ の検査を含む）。</li>
+        <li><strong>湯川型の G<sub>m</sub></strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/two_body_core.cpp"><code>src/engine/two_body_core.cpp</code></a> の <code>yukawa_core_integrals</code>。</li>
+        <li><strong>一般の McMurchie–Davidson 法</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>src/engine/md_general.cpp</code></a>。</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_libint2_api_engine.cpp"><code>tests/test_libint2_api_engine.cpp</code></a> では、s 型関数の湯川型の積分を閉じた式と比べます。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_api.cpp"><code>tests/test_api.cpp</code></a> では、ζ = 0 の湯川型が 1/r と一致すること（微分次数 0〜2）と、ℓ = 7 の補助基底のシェルの 2 中心積分が計算できることを確かめます。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> では積分値と 1 次微分を libint2 と比べ、<a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> では 1 次・2 次微分を有限差分と比べます。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_schwarz.cpp"><code>tests/test_schwarz.cpp</code></a> では Schwarz の上限を確かめます。</p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="../stg/f12.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">スレーター型ジェミナル積分で F12 法の積分を当てはめなしに作る</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
