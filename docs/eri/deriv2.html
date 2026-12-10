@@ -475,7 +475,7 @@ hess.assign(ncoord * ncoord, 0.0);
         <li><strong>応答の項</strong>：密度行列が座標によって変わる分は、結合摂動 Hartree–Fock（CPHF）方程式を解いて求めます。その右辺には、密度行列を固定した Fock 行列の座標ごとの微分
           ∂<var>F</var><sub>μν</sub>/∂X = ∂<var>h</var><sub>μν</sub>/∂X + Σ<sub>λσ</sub> [∂(μν|λσ)/∂X − ½ ∂(μλ|νσ)/∂X] <var>D</var><sub>λσ</sub> が要ります。
           これは<a href="jk.html">積分値のページ</a>の <var>J</var>・<var>K</var> を、<a href="deriv1.html">1 次微分</a>の積分で作ったものです。</li>
-        <li><strong>UHF・DFT</strong>：Γ の変え方は<a href="deriv1.html#scf">1 次微分のページ</a>と同じです。</li>
+        <li><strong>UHF・DFT</strong>：Γ の変え方は<a href="deriv1.html#scf">1 次微分のページ</a>と同じです。距離分離ハイブリッド汎関数では、交換の項を長距離・短距離・混合の核の 2 次微分で足します（<a href="../rscoulomb/deriv2.html">距離分離クーロン積分の 2 次微分</a>）。</li>
         <li><strong>確かめ方</strong>：ヘシアンの対称性と並進不変性、勾配の数値微分との比較で、足し込みの誤りを見つけられます。</li>
       </ul>
 

@@ -45,6 +45,7 @@
             <ol class="pager">
               <li><a href="jk.html" aria-label="微分次数 0：距離分離クーロン積分から長距離・短距離の交換行列を作る">0</a></li>
               <li><a href="deriv1.html" aria-label="微分次数 1：距離分離クーロン積分の 1 次微分を勾配に足し込む" aria-current="page">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：距離分離クーロン積分の 2 次微分をヘシアンに足し込む">2</a></li>
             </ol>
           </nav>
         </div>
@@ -406,14 +407,14 @@ for (const Term&amp; t : terms) {
           全 4 つ組の 1 次微分にかかった時間は、1/r を 1 とすると、erf の核が 1.1 倍、erfc と混合の核が 1.2〜1.4 倍でした（H₂O 3 分子の cc-pVDZ と H₂O 6 分子の STO-3G）。
           この分け方にすると、2 つの核の合計時間が 5〜15% 短くなりました（環境によって異なります）。</li>
         <li><strong>非制限（UKS）</strong>：Γ<sup>J</sup> は全電子の密度行列 <var>D</var> = <var>D</var><sup>α</sup> + <var>D</var><sup>β</sup> から作り、Γ<sup>K</sup> は −(<var>D</var><sup>α</sup><sub>μλ</sub><var>D</var><sup>α</sup><sub>νσ</sub> + <var>D</var><sup>β</sup><sub>μλ</sub><var>D</var><sup>β</sup><sub>νσ</sub>) を同じように対称にした形に変えます。</li>
-        <li><strong>ヘシアン</strong>：1 次微分は、CPKS 方程式の右辺（Fock 行列の微分）にも使います。交換の項の Fock 行列の微分は、微分のシェルセットを密度行列と縮約して作ります。</li>
+        <li><strong>ヘシアン</strong>：1 次微分は、CPKS 方程式の右辺（Fock 行列の微分）にも使います。交換の項の Fock 行列の微分は、微分のシェルセットを密度行列と縮約して作ります。ヘシアンの 2 電子の項は <a href="deriv2.html">2 次微分のページ</a>で説明します。</li>
         <li><strong>確かめ方</strong>：勾配を全原子について足すと 0 になること（並進不変性）と、座標をずらした全エネルギーの中心差分との比較で、足し込みの誤りを見つけられます。
           交換の項は、混合の核の代わりに長距離と短距離の核に分けて足した結果とも比べられます。</li>
       </ul>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="jk.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">距離分離クーロン積分から長距離・短距離の交換行列を作る</span></a>
-        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+        <a class="page-nav-next" href="deriv2.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">距離分離クーロン積分の 2 次微分をヘシアンに足し込む</span></a>
       </nav>
     </div>
   </main>

@@ -45,6 +45,7 @@
             <ol class="pager">
               <li><a href="jk.html" aria-label="微分次数 0：距離分離クーロン積分から長距離・短距離の交換行列を作る" aria-current="page">0</a></li>
               <li><a href="deriv1.html" aria-label="微分次数 1：距離分離クーロン積分の 1 次微分を勾配に足し込む">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：距離分離クーロン積分の 2 次微分をヘシアンに足し込む">2</a></li>
             </ol>
           </nav>
         </div>
@@ -128,7 +129,7 @@
         <li><strong>ω の極限</strong>：ω → ∞ で erf の核は 1/r に、erfc の核は 0 に近づきます。
           ω が小さいと erf(ωr)/r はほぼ定数 2ω/√π になり、長距離の積分は (2ω/√π) S<sub>ab</sub> S<sub>cd</sub>（S は重なり積分）に近づきます。</li>
         <li><strong>ω を変える</strong>：<code>ev.<span class="libaoint-api">set_params</span>(omega)</code>（混合は配列）で変えられます。このとき付けていた Schwarz の上限の表は外れます（<a href="#screening">03 節</a>）。</li>
-        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じパラメータで作れます。シェルセットの並びは<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html">2 次微分</a>と同じです。勾配への足し込み方は <a href="deriv1.html">1 次微分のページ</a>で説明します。</li>
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じパラメータで作れます。シェルセットの並びは<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html">2 次微分</a>と同じです。勾配・ヘシアンへの足し込み方は <a href="deriv1.html">1 次微分</a>・<a href="deriv2.html">2 次微分</a>のページで説明します。</li>
         <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_ERF_COULOMB</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> の最後の引数は precision なので、ω は作ったあとに <code>libaoint_evaluator_set_omega(ev, omega)</code> で設定します。
           混合は <code class="libaoint-api">LIBAOINT_OP_ERFX_COULOMB</code> で作り、<code>libaoint_evaluator_set_erfx(ev, omega, lambda, sigma)</code> で設定します。</li>
       </ul>
