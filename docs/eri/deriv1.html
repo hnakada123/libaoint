@@ -64,7 +64,7 @@
         <li><a href="#layout"><span class="toc-num">02</span>微分のシェルセット</a></li>
         <li><a href="#atoms"><span class="toc-num">03</span>原子ごとにまとめる</a></li>
         <li><a href="#sample"><span class="toc-num">04</span>サンプルコード</a></li>
-        <li><a href="#screening"><span class="toc-num">05</span>省略と並列化</a></li>
+        <li><a href="#screening"><span class="toc-num">05</span>微分の上限・並列化</a></li>
         <li><a href="#scf"><span class="toc-num">06</span>SCF の勾配</a></li>
       </ol>
     </div>
@@ -317,11 +317,57 @@ max |gradient - finite difference| = 8.9e-10</code></pre>
         勾配を原子について足した値（並進不変性により 0）は 10<sup>−16</sup> 以下、数値微分との差は 10<sup>−9</sup> 程度で、中心差分の誤差と同じ大きさです。表示される値は環境によって異なります。
         同じ基底を与えた PySCF の微分積分（<code>int2e_ip1</code>）から作った勾配とも、表示した桁まで一致します。</p>
 
-      <h2 id="screening"><span class="sec-num">05</span>Schwarz の上限による省略と並列化</h2>
-      <p>大きな分子では、勾配への寄与が小さい 4 つ組を Schwarz の上限で省きます。微分の上限も使うので、<code class="libaoint-api">SchwarzBounds</code> は第 3 引数（上限を用意する微分次数）を 1 にして作ります。</p>
+      <h2 id="screening"><span class="sec-num">05</span>微分の上限による省略と並列化</h2>
+      <p>大きな分子では、勾配への寄与が小さい 4 つ組を省きます。Cauchy–Schwarz の不等式で上限を作る点は<a href="jk.html#screening">積分値の省略</a>と同じですが、
+        上限を取る量と判定のしかたが異なります。</p>
+      <div class="table-wrap">
+      <table class="compare-table">
+        <thead>
+          <tr><th scope="col"></th><th scope="col">積分値（<var>J</var>・<var>K</var>）</th><th scope="col">1 次微分（勾配）</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">上限の表</th>
+            <td><code><span class="libaoint-api">SchwarzBounds</span>(…, 0)</code>：シェルの組 (i, j) ごとの √(ij|ij)</td>
+            <td><code><span class="libaoint-api">SchwarzBounds</span>(…, 1)</code>：これに加えて、シェル i または j を軸 u で微分した組の上限 √(∂<sub>u</sub>i j|∂<sub>u</sub>i j)、√(i ∂<sub>u</sub>j|i ∂<sub>u</sub>j)</td>
+          </tr>
+          <tr>
+            <th scope="row">4 つ組の上限</th>
+            <td>√(ij|ij) · √(kl|kl)</td>
+            <td>微分する中心ごとに、微分した組の上限 × もう一方の組の √(kl|kl) または √(ij|ij)</td>
+          </tr>
+          <tr>
+            <th scope="row">判定の単位</th>
+            <td>4 つ組ごと</td>
+            <td>4 つ組の軸（x、y、z）ごと。原子のまとまりごとにも判定する</td>
+          </tr>
+          <tr>
+            <th scope="row">並進不変性</th>
+            <td>使わない</td>
+            <td>原子のまとまり g の上限 B<sub>g</sub> を min(B<sub>g</sub>, B<sub>合計</sub> − B<sub>g</sub>) とする。(AA|AA) は除く</td>
+          </tr>
+          <tr>
+            <th scope="row">密度行列</th>
+            <td>使わない（<code>cutoff</code> は積分の大きさだけで判定）</td>
+            <td>係数 ½Γ の上限 <code>factor</code> を掛けて判定する</td>
+          </tr>
+          <tr>
+            <th scope="row">使う関数</th>
+            <td><code>eri.<span class="libaoint-api">compute2</span>(…, cutoff)</code>、<code class="libaoint-api">significant_pairs_d0</code></td>
+            <td><code class="libaoint-api">Deriv1Screener</code>、<code class="libaoint-api">plan_deriv1_atoms</code>、<code class="libaoint-api">compute_deriv1_atoms</code></td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+      <p>積分値の上限を、微分の省略に流用することはできません。ガウス関数を中心座標で微分すると 2α(x − A<sub>x</sub>) が掛かるため、指数 α の大きい関数を含む 4 つ組では、微分のほうが積分値より大きくなります。
+        H₂O 6 分子（STO-3G）では、108,345 個の 4 つ組のうち 104,931 個で微分の上限が積分値の上限を上回りました。
+        また、積分値の上限が 10<sup>−10</sup> 未満の 39,292 個の 4 つ組のうち、502 個は原子核座標についての微分が 10<sup>−10</sup> 以上（最大 4.0 × 10<sup>−10</sup>）でした。
+        積分値の上限で省くと、これらの勾配への寄与を取りこぼします。</p>
+      <p>1 次微分では、次の 3 つを組み合わせます。微分の上限も使うので、<code class="libaoint-api">SchwarzBounds</code> は第 3 引数（上限を用意する微分次数）を 1 にして作ります。</p>
       <dl class="args">
         <dt><code><span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, factor)</code></dt>
-        <dd>重複しない 4 つ組のうち、微分の上限 × <code>factor</code> が <code>threshold</code> 以上になりうるものだけを列挙します。記憶領域はシェルの組の数に比例します。
+        <dd>重複しない 4 つ組のうち、微分の上限 × <code>factor</code> が <code>threshold</code> 以上になりうるものだけを列挙します。
+          積分値の上限と微分の上限のそれぞれで並べたシェルの組のリストから候補を絞り、軸ごとに判定します。記憶領域はシェルの組の数に比例します。
           <code>factor</code> には、積分の微分に掛かる係数 ½Γ の絶対値の上限を渡します。|Γ| ≤ 1.5 max|<var>D</var>|² なので、½Γ には 0.75 max|<var>D</var>|² を使います。</dd>
 
         <dt><code>screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row)</code></dt>

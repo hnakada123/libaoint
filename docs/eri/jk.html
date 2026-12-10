@@ -127,6 +127,8 @@
       <p>密度行列の大きさも判定に使うときは、<code>bounds.quartet_bound_d0(i, j, k, l)</code> で 4 つ組の上限を取り出し、関係する密度行列の要素の最大値を掛けて判定します。
         このときは、自分で省かなかった 4 つ組を <code>cutoff = 0</code> で計算します。</p>
       <p><code>precision</code> は原始ガウス関数の組を省く精度で、0 以外にすると積分値そのものに誤差が入ります。4 つ組を省く判定は <code>cutoff</code> で行い、<code>precision</code> は既定値 0 のまま使ってください。</p>
+      <p>ここで説明した上限は、積分値についてのものです。勾配に使う 1 次微分では、微分の上限と密度行列の大きさで判定する別の方法を使います。
+        積分値の上限が小さくても微分は小さいとは限らないので、積分値の判定を微分に流用しないでください（<a href="deriv1.html#screening">1 次微分のページ</a>）。</p>
 
       <h2 id="sample"><span class="sec-num">05</span>サンプルコード</h2>
       <p><a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、<var>J</var> と <var>K</var> を作って表示します。
