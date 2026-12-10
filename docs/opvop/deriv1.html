@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>(σ·p)V(σ·p) の積分の 1 次微分を勾配に足し込む | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#one-electron">相対論的な核ポテンシャル項</a></li>
+              <li aria-current="page">1 次微分</li>
+            </ol>
+          </nav>
+          <nav aria-label="相対論的な核ポテンシャル項のガイド">
+            <ol class="pager">
+              <li><a href="dirac.html" aria-label="微分次数 0：(σ·p)V(σ·p) の積分で相対論的な 1 電子ハミルトニアンを作る">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：(σ·p)V(σ·p) の積分の 1 次微分を勾配に足し込む" aria-current="page">1</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">相対論的な核ポテンシャル項 · 1 次微分</p>
+        <h1>(σ·p)V(σ·p) の積分の 1 次微分を勾配に足し込む</h1>
+        <p class="lead">4 成分の Dirac–Hartree–Fock 法や X2C 法の解析的勾配では、<a href="dirac.html">積分値のページ</a>の (σ·p)V(σ·p) の行列 <var>W</var> の、原子核座標についての 1 次微分が必要になります。
+          微分次数 1 の <code class="libaoint-api">Operator::opVop</code> は、<var>W</var> の 4 成分のそれぞれについて、2 つのシェルの中心と各電荷の位置についての微分を返します。
+          このページでは、微分を勾配に足し込む方法と、修正 Dirac 方程式のエネルギーの勾配の作り方を、H₂O / STO-3G と、原子核 2 個と電子 1 個の系の例で説明します。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">∂W<sup>c</sup><sub>μν</sub>/∂X（c = 0, x, y, z）</span>
+        <span class="math">W<sup>0</sup> = p·Vp、W<sup>k</sup> = (p × Vp)<sub>k</sub></span>
+        <p>X は原子核の座標です。X が動くと、その原子に載っている基底関数と、その原子核の電荷（V を作る電荷）の両方が動きます。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>微分のシェルセット</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>サンプルコード</a></li>
+        <li><a href="#relativistic"><span class="toc-num">04</span>相対論的な方法の勾配での使い方</a></li>
+        <li><a href="#time"><span class="toc-num">05</span>計算時間・並列化</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p>相対論的な方法のエネルギーのうち <var>W</var> を含む項は、成分ごとの係数の行列 M<sup>c</sup> を使って <var>f</var> = Σ<sub>c</sub> Σ<sub>μν</sub> M<sup>c</sup><sub>μν</sub> W<sup>c</sup><sub>μν</sub> と書けます。M<sup>c</sup> を固定すると、勾配は <var>W</var> の微分を同じ M<sup>c</sup> で縮約したものです。</p>
+      <p class="formula">∂<var>f</var>/∂X = Σ<sub>c</sub> Σ<sub>μν</sub> M<sup>c</sup><sub>μν</sub> ∂W<sup>c</sup><sub>μν</sub>/∂X</p>
+      <p>M<sup>c</sup> の作り方は方法によって違います（<a href="#relativistic">04 節</a>）。勾配は次の手順で計算します。</p>
+      <ol>
+        <li><code><span class="libaoint-api">Evaluator</span> pvp1(context, <span class="libaoint-api">Operator::opVop</span>, 1, 0.0, point_charges(atoms))</code> を作ります。第 3 引数が微分次数、第 5 引数は積分値と同じ点電荷の並びです。</li>
+        <li>j ≤ i のシェルの組ごとに <code class="libaoint-api">compute1</code> で微分を計算し、成分ごとに M<sup>c</sup> で縮約します。</li>
+        <li>微分した中心（2 つのシェルと各電荷）を原子に写し、勾配に足します（<a href="#layout">02 節</a>）。</li>
+        <li>重なり・運動エネルギー・核引力の微分も同じ方法で足します（<a href="../guide/gradient-hessian.html">ガイド 05</a>）。</li>
+      </ol>
+      <p>j ≤ i の組だけを回って i ≠ j の組を 2 倍するには、M<sup>0</sup> が対称、M<sup>x</sup>、M<sup>y</sup>、M<sup>z</sup> が反対称である必要があります。W<sup>0</sup> は対称、W<sup>k</sup> は反対称なので、M<sup>0</sup> の反対称な部分と M<sup>k</sup> の対称な部分は <var>f</var> に寄与しません。
+        そうでない M<sup>c</sup> は、先に (M<sup>0</sup> + M<sup>0T</sup>)/2、(M<sup>k</sup> − M<sup>kT</sup>)/2 に置き換えます。</p>
+
+      <h2 id="layout"><span class="sec-num">02</span>微分のシェルセット</h2>
+      <p>微分次数 1 の <code class="libaoint-api">Evaluator</code> の <code>ev.<span class="libaoint-api">compute1</span>(i, j, out, ws)</code> は、点電荷が N<sub>c</sub> 個のとき 4 × 3(2 + N<sub>c</sub>) 個のシェルセットを返します（H₂O の 3 個の原子核では 60 個）。
+        微分する座標に 3 × 中心 + 軸（x = 0、y = 1、z = 2）の番号 d を付けると、微分 d の成分 c（0〜3 が W<sup>0</sup>、W<sup>x</sup>、W<sup>y</sup>、W<sup>z</sup>）の μ 行 ν 列は次の位置にあります。</p>
+      <p class="formula">out[((d · 4 + c) · ni + μ) · nj + ν]</p>
+      <p>中心 0 はシェル i、中心 1 はシェル j、中心 2 + k は k 番目の点電荷です（ni、nj は各シェルの基底関数の数）。並びは<a href="../guide/gradient-hessian.html#layout">核引力の微分</a>の各シェルセットを 4 成分に増やしたもので、<a href="../derivatives.html">計算できる微分</a>の「微分 d の成分 m は d × 成分数 + m 番目」と同じです。</p>
+      <ul>
+        <li><strong>原子への写し方</strong>：シェルの中心の微分は電荷を固定した微分、電荷の微分はその電荷の位置だけを動かした微分です。原子核座標についての微分は、その原子に載っているシェルの分と、その原子核の電荷の分を足し合わせます（<a href="../guide/gradient-hessian.html#mapping">ガイド 05 の 03 節</a>）。</li>
+        <li><strong>並進不変性</strong>：2 つのシェルとすべての電荷を同じだけ動かしても積分は変わらないので、同じ軸・同じ成分について 2 + N<sub>c</sub> 個の中心の微分を足すと 0 になります。
+          重なり積分と違い、2 つのシェルが同じ原子に載っていても、ほかの原子の電荷があるので、その原子の座標についての微分は 0 ではありません。</li>
+        <li><strong>(i, j) と (j, i)</strong>：(j, i) のシェルセットは、(i, j) の中心 0 と 1 を入れ替えて転置したもので、成分 0 は同じ符号、成分 1〜3 は逆の符号です。M<sup>0</sup> が対称、M<sup>k</sup> が反対称なら、(j, i) の寄与は (i, j) と同じになります。</li>
+        <li><strong>有限核</strong>：<code class="libaoint-api">GaussianCharges</code> を渡したときも並びは同じで、中心 2 + k はガウス型の電荷 k の中心の微分です。ζ は固定したまま微分します。</li>
+        <li><strong>扱えるシェル</strong>：<span class="math">ℓ</span> ≤ 4 です。<span class="math">ℓ</span> = 5 のシェルを含む基底で微分次数 1 の <code class="libaoint-api">Evaluator</code> を作ると、<code class="libaoint-api">Engine::lmax_exceeded</code> を投げます。</li>
+        <li><strong>点電荷を渡さないとき</strong>：<code class="libaoint-api">nshellsets</code> は 24（電荷 0 個）になり、<code class="libaoint-api">compute1</code> が <code>std::logic_error</code> を投げます。
+          <code class="libaoint-api">compute_matrix</code> は微分次数 0 だけで使えるので、微分では <code class="libaoint-api">compute1</code> を使います。第 4 引数の <code>precision</code> は値に影響しません。</li>
+        <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_OPVOP</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 1, 0.0)</code> のように微分次数を 1 にして、<code class="libaoint-api">libaoint_evaluator_set_point_charges</code> で点電荷を渡します。
+          <code class="libaoint-api">libaoint_evaluator_compute1</code> の 60 個のシェルセットは C++ と同じ値で、<a href="#sample">03 節</a>のサンプルの H₂O の勾配を C で計算すると、表示したすべての桁が一致しました。点電荷を渡さないと <code class="libaoint-api">LIBAOINT_ERR_LOGIC</code> が返ります。</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">03</span>サンプルコード</h2>
+      <p>前半では、<a href="../guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）と固定した行列 D<sup>c</sup> を使い、<var>f</var> = Σ<sub>c</sub> Σ<sub>μν</sub> D<sup>c</sup><sub>μν</sub> W<sup>c</sup><sub>μν</sub> の勾配を作って、並進不変性と原子核座標の数値微分で確かめます。
+        D<sup>0</sup><sub>μν</sub> = 1 / (1 + μ + ν) は対称、D<sup>k</sup><sub>μν</sub> = (μ − ν) / ((1 + μ + ν)(1 + k))（k = 1, 2, 3）は反対称です。</p>
+      <p>後半では、原子核 2 個（原子番号 Z、距離 R = 2/Z）と電子 1 個の系で、スピンによらない修正 Dirac 方程式（<a href="dirac.html#x2c">積分値のページの 04 節</a>）の基底状態のエネルギー E と、その R についての微分を求めます。
+        Z = 1 は H₂⁺ で、基底の指数を Z² に比例させているので、Schrödinger 方程式では E/Z² と (dE/dR)/Z³ が Z によりません。次のコードを <code>opvop_deriv1.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>opvop_deriv1.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;numeric&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+const double c_light = 137.035999084;    // 光速（原子単位、CODATA 2018 の 1/α）
+
+// 1 電子積分の行列。成分が複数あるときは、nbf × nbf の行列が成分の順に続く
+std::vector&lt;double&gt; matrix(const <span class="libaoint-api">Evaluator</span>&amp; ev)
+{
+    const std::size_t nbf = ev.<span class="libaoint-api">bra_basis</span>().<span class="libaoint-api">nbf</span>();
+    std::vector&lt;double&gt; M(ev.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);
+    <span class="libaoint-api">Workspace</span> ws;
+    ev.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+    return M;
+}
+
+// 微分次数 1 の ev の 1 次微分を成分ごとの行列 M[c] で縮約し、f = Σ_c Σ_μν M[c]_μν O^c_μν の
+// 勾配を grad（3 × 原子数）に足す。M の数は演算子の成分の数（opVop は 4、ほかは 1）。
+// charge_atom[k] は k 番目の点電荷が載っている原子（点電荷のない積分では空）
+void add_gradient(const <span class="libaoint-api">Evaluator</span>&amp; ev, const std::vector&lt;std::vector&lt;double&gt;&gt;&amp; M,
+                  const std::vector&lt;int&gt;&amp; charge_atom, std::vector&lt;double&gt;&amp; grad)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), ncomp = M.size();
+    const std::size_t nderiv = ev.<span class="libaoint-api">nshellsets</span>() / ncomp;    // 3 × (2 + 点電荷の数)
+    std::vector&lt;double&gt; buf(ev.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            ev.<span class="libaoint-api">compute1</span>(i, j, buf.data(), ws);
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            // (j, i) の分。M[0] が対称、M[1..3] が反対称なら (i, j) と同じ値なので 2 倍する
+            const double deg = i == j ? 1.0 : 2.0;
+            for (std::size_t d = 0; d &lt; nderiv; ++d) {
+                // 微分 d = 3 × 中心 + 軸。中心 0 はシェル i、1 はシェル j、2 以降は点電荷
+                const std::size_t k = d / 3;
+                const int atom = k == 0 ? ctx.<span class="libaoint-api">shell_atom</span>(i)
+                               : k == 1 ? ctx.<span class="libaoint-api">shell_atom</span>(j)
+                                        : charge_atom[k - 2];
+                double sum = 0.0;
+                for (std::size_t c = 0; c &lt; ncomp; ++c) {
+                    const double* set = buf.data() + (d * ncomp + c) * ni * nj;  // 微分 d の成分 c
+                    for (std::size_t a = 0; a &lt; ni; ++a) {
+                        for (std::size_t b = 0; b &lt; nj; ++b) {
+                            sum += M[c][(oi + a) * nbf + oj + b] * set[a * nj + b];
+                        }
+                    }
+                }
+                grad[3 * static_cast&lt;std::size_t&gt;(atom) + d % 3] += deg * sum;
+            }
+        }
+    }
+}
+
+// 検算用：f = Σ_c Σ_μν D[c]_μν W^c_μν を compute_matrix で計算する
+double value(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;std::vector&lt;double&gt;&gt;&amp; D)
+{
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::vector&lt;double&gt; W = matrix(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::opVop</span>, 0, 0.0,
+                                                   point_charges(atoms)));
+    const std::size_t nn = ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>();
+    double f = 0.0;
+    for (std::size_t c = 0; c &lt; 4; ++c) {
+        for (std::size_t x = 0; x &lt; nn; ++x) {
+            f += D[c][x] * W[c * nn + x];
+        }
+    }
+    return f;
+}
+
+// 対称行列 a（n × n、行優先）を Jacobi 法で対角化する。固有値を返し、固有ベクトルを v の列に入れる
+std::vector&lt;double&gt; jacobi(std::vector&lt;double&gt; a, std::size_t n, std::vector&lt;double&gt;&amp; v)
+{
+    v.assign(n * n, 0.0);
+    for (std::size_t p = 0; p &lt; n; ++p) {
+        v[p * n + p] = 1.0;
+    }
+    for (int sweep = 0; sweep &lt; 100; ++sweep) {
+        double off = 0.0, total = 0.0;
+        for (std::size_t x = 0; x &lt; n * n; ++x) {
+            total += a[x] * a[x];
+            off += (x / n == x % n) ? 0.0 : a[x] * a[x];
+        }
+        if (off &lt;= 1e-32 * total) {
+            break;
+        }
+        for (std::size_t p = 0; p &lt; n; ++p) {
+            for (std::size_t q = p + 1; q &lt; n; ++q) {
+                if (a[p * n + q] == 0.0) {
+                    continue;
+                }
+                const double theta = (a[q * n + q] - a[p * n + p]) / (2.0 * a[p * n + q]);
+                const double t = (theta &gt;= 0.0 ? 1.0 : -1.0) /
+                                 (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
+                const double c = 1.0 / std::sqrt(t * t + 1.0), s = t * c;
+                for (std::size_t k = 0; k &lt; n; ++k) {        // 列 p と q を回す
+                    const double akp = a[k * n + p], akq = a[k * n + q];
+                    a[k * n + p] = c * akp - s * akq;
+                    a[k * n + q] = s * akp + c * akq;
+                    const double vkp = v[k * n + p], vkq = v[k * n + q];
+                    v[k * n + p] = c * vkp - s * vkq;
+                    v[k * n + q] = s * vkp + c * vkq;
+                }
+                for (std::size_t k = 0; k &lt; n; ++k) {        // 行 p と q を回す
+                    const double apk = a[p * n + k], aqk = a[q * n + k];
+                    a[p * n + k] = c * apk - s * aqk;
+                    a[q * n + k] = s * apk + c * aqk;
+                }
+            }
+        }
+    }
+    std::vector&lt;double&gt; e(n);
+    for (std::size_t p = 0; p &lt; n; ++p) {
+        e[p] = a[p * n + p];
+    }
+    return e;
+}
+
+// L（下三角）について L^-1 M を返す（n × n、行優先）
+std::vector&lt;double&gt; lower_solve(const std::vector&lt;double&gt;&amp; L, std::vector&lt;double&gt; M,
+                                std::size_t n)
+{
+    for (std::size_t i = 0; i &lt; n; ++i) {
+        for (std::size_t k = 0; k &lt; i; ++k) {
+            for (std::size_t j = 0; j &lt; n; ++j) {
+                M[i * n + j] -= L[i * n + k] * M[k * n + j];
+            }
+        }
+        for (std::size_t j = 0; j &lt; n; ++j) {
+            M[i * n + j] /= L[i * n + i];
+        }
+    }
+    return M;
+}
+
+// 一般化固有値問題 A c = E B c（B は正定値）の、小さい方から index 番目（0 から数える）の
+// 固有値を返し、c^T B c = 1 に規格化した固有ベクトルを c に入れる
+double eigenpair(const std::vector&lt;double&gt;&amp; A, const std::vector&lt;double&gt;&amp; B, std::size_t n,
+                 std::size_t index, std::vector&lt;double&gt;&amp; c)
+{
+    std::vector&lt;double&gt; L(n * n, 0.0);                       // B = L L^T
+    for (std::size_t i = 0; i &lt; n; ++i) {
+        for (std::size_t j = 0; j &lt;= i; ++j) {
+            double s = B[i * n + j];
+            for (std::size_t k = 0; k &lt; j; ++k) {
+                s -= L[i * n + k] * L[j * n + k];
+            }
+            L[i * n + j] = (i == j) ? std::sqrt(s) : s / L[j * n + j];
+        }
+    }
+    std::vector&lt;double&gt; X = lower_solve(L, A, n), Xt(n * n), v;
+    for (std::size_t i = 0; i &lt; n; ++i) {
+        for (std::size_t j = 0; j &lt; n; ++j) {
+            Xt[i * n + j] = X[j * n + i];                    // (L^-1 A)^T = A L^-T
+        }
+    }
+    const std::vector&lt;double&gt; e = jacobi(lower_solve(L, Xt, n), n, v);
+    std::vector&lt;std::size_t&gt; order(n);
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(),
+              [&amp;](std::size_t p, std::size_t q) { return e[p] &lt; e[q]; });
+    const std::size_t col = order[index];
+    c.assign(n, 0.0);
+    for (std::size_t i = n; i-- &gt; 0;) {                      // c = L^-T y（y は v の列 col）
+        double s = v[i * n + col];
+        for (std::size_t k = i + 1; k &lt; n; ++k) {
+            s -= L[k * n + i] * c[k];
+        }
+        c[i] = s / L[i * n + i];
+    }
+    return e[col];
+}
+
+// 原子核 2 個（原子番号 Z、距離 R = 2/Z）と電子 1 個の系。原子ごとに s 型関数 12 個
+// α = 0.05 Z² 3^k と p 型関数 4 個 α = 0.2 Z² 3^k の基底で、スピンによらない修正 Dirac
+// 方程式（dirac = true）または Schrödinger 方程式の基底状態のエネルギー E を求め、
+// grad が空でなければ dE/dR（原子 1 の z 座標についての微分）を入れる
+double one_electron_dimer(int Z, double R, bool dirac, std::vector&lt;double&gt;* grad)
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms{{Z, {0.0, 0.0, 0.0}}, {Z, {0.0, 0.0, R}}};
+    std::vector&lt;<span class="sample-input">HostShell</span>&gt; shells;
+    for (int a = 0; a &lt; 2; ++a) {
+        for (int k = 0; k &lt; 12; ++k) {
+            shells.push_back({a, 0, false, {0.05 * Z * Z * std::pow(3.0, k)}, {1.0}});
+        }
+        for (int k = 0; k &lt; 4; ++k) {
+            shells.push_back({a, 1, false, {0.2 * Z * Z * std::pow(3.0, k)}, {1.0}});
+        }
+    }
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, shells);
+    const std::size_t n = ctx.<span class="libaoint-api">nbf</span>(), m = dirac ? 2 * n : n;
+    const auto charges = point_charges(atoms);
+    const std::vector&lt;double&gt; S = matrix(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::overlap</span>));
+    const std::vector&lt;double&gt; T = matrix(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::kinetic</span>));
+    const std::vector&lt;double&gt; V = matrix(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, charges));
+    const std::vector&lt;double&gt; W = matrix(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::opVop</span>, 0, 0.0, charges));
+
+    // [ V  T         ] [c^L]     [ S  0     ] [c^L]
+    // [ T  W/4c² − T ] [c^S] = E [ 0  T/2c² ] [c^S]   （Schrödinger 方程式は (T + V) c = E S c）
+    const double c2 = c_light * c_light;
+    std::vector&lt;double&gt; A(m * m, 0.0), B(m * m, 0.0), c;
+    for (std::size_t x = 0; x &lt; n * n; ++x) {
+        const std::size_t i = x / n, j = x % n;
+        A[i * m + j] = dirac ? V[x] : T[x] + V[x];
+        B[i * m + j] = S[x];
+        if (dirac) {
+            A[i * m + n + j] = A[(n + i) * m + j] = T[x];
+            A[(n + i) * m + n + j] = W[x] / (4.0 * c2) - T[x];   // W の成分 0（p·Vp）
+            B[(n + i) * m + n + j] = T[x] / (2.0 * c2);
+        }
+    }
+    const double E = eigenpair(A, B, m, dirac ? n : 0, c);  // 小さい方の n 個は負エネルギーの状態
+    if (grad == nullptr) {
+        return E;
+    }
+
+    // dE/dX = c^T (∂A/∂X − E ∂B/∂X) c を、積分ごとの縮約の行列 M で書く
+    const double* cl = c.data();
+    const double* cs = c.data() + n;
+    std::vector&lt;double&gt; MS(n * n), MT(n * n), MV(n * n), MW(n * n, 0.0), zero(n * n, 0.0);
+    for (std::size_t x = 0; x &lt; n * n; ++x) {
+        const std::size_t i = x / n, j = x % n;
+        MS[x] = -E * cl[i] * cl[j];
+        MV[x] = cl[i] * cl[j];
+        MT[x] = cl[i] * cl[j];
+        if (dirac) {
+            MT[x] = cl[i] * cs[j] + cs[i] * cl[j] - cs[i] * cs[j] * (1.0 + E / (2.0 * c2));
+            MW[x] = cs[i] * cs[j] / (4.0 * c2);
+        }
+    }
+    const std::vector&lt;int&gt; charge_atom{0, 1};
+    std::vector&lt;double&gt; g(6, 0.0);
+    add_gradient(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::overlap</span>, 1), {MS}, {}, g);
+    add_gradient(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::kinetic</span>, 1), {MT}, {}, g);
+    add_gradient(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::nuclear</span>, 1, 0.0, charges), {MV}, charge_atom, g);
+    if (dirac) {                                             // 成分 1〜3 は使わない
+        add_gradient(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::opVop</span>, 1, 0.0, charges),
+                     {MW, zero, zero, zero}, charge_atom, g);
+    }
+    *grad = g;
+    return E;
+}
+
+int main()
+{
+    // 1. H2O / STO-3G：固定した行列 D^c で f = Σ_c Σ_μν D^c_μν W^c_μν の勾配を作る。
+    //    D^0 は対称 1 / (1 + μ + ν)、D^k（k = 1, 2, 3）は反対称 (μ − ν) / ((1 + μ + ν)(1 + k))
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const std::size_t nbf = 7, ncoord = 9;
+    std::vector&lt;std::vector&lt;double&gt;&gt; D(4, std::vector&lt;double&gt;(nbf * nbf));
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            const double r = 1.0 / static_cast&lt;double&gt;(1 + mu + nu);
+            D[0][mu * nbf + nu] = r;
+            for (std::size_t k = 1; k &lt; 4; ++k) {
+                D[k][mu * nbf + nu] = (static_cast&lt;double&gt;(mu) - static_cast&lt;double&gt;(nu)) * r /
+                                      static_cast&lt;double&gt;(1 + k);
+            }
+        }
+    }
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const <span class="libaoint-api">Evaluator</span> pvp1(context, <span class="libaoint-api">Operator::opVop</span>, 1, 0.0, point_charges(atoms));
+    std::vector&lt;double&gt; grad(ncoord, 0.0);
+    add_gradient(pvp1, D, {0, 1, 2}, grad);                  // 点電荷 k は原子 k の原子核
+
+    std::printf("f = %.10f\n\ngradient\n", value(atoms, D));
+    const char* names[3] = {"O ", "H1", "H2"};
+    for (std::size_t A = 0; A &lt; 3; ++A) {
+        std::printf("%s %15.10f %15.10f %15.10f\n", names[A],
+                    grad[3 * A], grad[3 * A + 1], grad[3 * A + 2]);
+    }
+    std::printf("sum of gradient over atoms: %.1e %.1e %.1e\n",
+                grad[0] + grad[3] + grad[6], grad[1] + grad[4] + grad[7],
+                grad[2] + grad[5] + grad[8]);
+    const double h = 1e-4;
+    double gerr = 0.0;
+    for (std::size_t k = 0; k &lt; ncoord; ++k) {               // 原子核座標を ±h ずらした中心差分
+        std::vector&lt;<span class="sample-input">HostAtom</span>&gt; plus = atoms, minus = atoms;
+        plus[k / 3].xyz[k % 3] += h;
+        minus[k / 3].xyz[k % 3] -= h;
+        const double fd = (value(plus, D) - value(minus, D)) / (2 * h);
+        gerr = std::max(gerr, std::fabs(fd - grad[k]));
+    }
+    std::printf("max |gradient - finite difference| = %.1e\n", gerr);
+
+    // 2. 原子核 2 個と電子 1 個の系の、修正 Dirac 方程式のエネルギーの勾配。
+    //    R = 2/Z なので、Schrödinger 方程式では E/Z² と (dE/dR)/Z³ が Z によらない
+    std::printf("\none-electron dimer, R = 2/Z: E/Z^2 and (dE/dR)/Z^3\n");
+    std::printf("%4s %13s %13s %13s %13s %10s\n", "Z", "E Schrodinger", "E Dirac",
+                "dE/dR Schr.", "dE/dR Dirac", "|grad-FD|");
+    for (int Z : {1, 20, 50, 80}) {
+        const double R = 2.0 / Z, z2 = Z * Z, z3 = z2 * Z;
+        std::vector&lt;double&gt; gs, gd;
+        const double es = one_electron_dimer(Z, R, false, &amp;gs);
+        const double ed = one_electron_dimer(Z, R, true, &amp;gd);
+        const double hz = 1e-4 / Z;
+        const double fd = (one_electron_dimer(Z, R + hz, true, nullptr) -
+                           one_electron_dimer(Z, R - hz, true, nullptr)) / (2 * hz);
+        std::printf("%4d %13.8f %13.8f %13.8f %13.8f %10.1e\n", Z, es / z2, ed / z2,
+                    gs[5] / z3, gd[5] / z3, std::fabs(gd[5] - fd) / z3);
+    }
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>add_gradient(ev, M, charge_atom, grad)</code></dt>
+        <dd>j ≤ i のシェルの組を回り、微分 d の成分 c のシェルセットを M[c] で縮約して、中心の原子の勾配に足します。M の数は成分の数で、opVop では 4、重なり・運動エネルギー・核引力では 1 です。中心 2 以降の点電荷は <code>charge_atom</code> で原子に写します。</dd>
+
+        <dt><code>value(atoms, D)</code></dt>
+        <dd>検算用に、原子の座標をずらした <var>f</var> を微分次数 0 の <code class="libaoint-api">compute_matrix</code> で計算します。座標を ±h ずらした中心差分を、解析的な勾配と比べます。</dd>
+
+        <dt><code>eigenpair(A, B, n, index, c)</code></dt>
+        <dd>一般化固有値問題 A c = E B c の、小さい方から index 番目の固有値と、c<sup>T</sup>Bc = 1 に規格化した固有ベクトルを返します。<a href="dirac.html#sample">積分値のページ</a>の Jacobi 法で固有ベクトルも求めるようにしたものです。</dd>
+
+        <dt><code>one_electron_dimer(Z, R, dirac, &amp;grad)</code></dt>
+        <dd>原子ごとに s 型関数 12 個と p 型関数 4 個の基底で、修正 Dirac 方程式（<code>dirac = true</code>）または Schrödinger 方程式を解きます。固有ベクトルの大成分 c<sup>L</sup> と小成分 c<sup>S</sup> から 4 つの積分の縮約の行列を作り（<a href="#relativistic">04 節</a>）、<code>add_gradient</code> で勾配を求めます。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>opvop_deriv1.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude opvop_deriv1.cpp build/libaoint.a -pthread -o opvop_deriv1
+./opvop_deriv1</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>f = -3298.4120002980
+
+gradient
+O     1.7153735894   -2.1831978393  -25.0322811299
+H1   -0.9655960660   18.0974435411   13.8942376909
+H2   -0.7497775234  -15.9142457018   11.1380434390
+sum of gradient over atoms: 2.1e-13 -1.4e-13 -1.1e-13
+max |gradient - finite difference| = 7.0e-08
+
+one-electron dimer, R = 2/Z: E/Z^2 and (dE/dR)/Z^3
+   Z E Schrodinger       E Dirac   dE/dR Schr.   dE/dR Dirac  |grad-FD|
+   1   -1.10236049   -1.10236780    0.25033283    0.25033659    2.0e-10
+  20   -1.10236049   -1.10530348    0.25033283    0.25183417    1.9e-10
+  50   -1.10236049   -1.12141519    0.25033283    0.25965848    2.8e-10
+  80   -1.10236049   -1.15523563    0.25033283    0.27382813    3.6e-10</code></pre>
+      <p>前半の <code>sum of gradient over atoms</code> は勾配を原子について足した値で 10<sup>−13</sup> 程度、<code>max |gradient - finite difference|</code> は数値微分との差で 7 × 10<sup>−8</sup>（中心差分の誤差）です。
+        D<sup>x</sup>、D<sup>y</sup>、D<sup>z</sup> は反対称なので、j ≤ i の組を 2 倍する足し方で正しい勾配になっています。</p>
+      <p>後半の表は、E/Z² と (dE/dR)/Z³ です。Schrödinger 方程式の列はどの Z でも同じで、H₂⁺ の R = 2 の電子のエネルギー −1.1026342（原子核間の反発を含まない）とは、基底が小さいため 3 × 10<sup>−4</sup> の差があります。
+        修正 Dirac 方程式では、Z = 80 でエネルギーが 4.8 % 低く、R についての微分が 9.4 % 大きくなります。<code>|grad-FD|</code> は、同じ基底で R を ±10<sup>−4</sup>/Z ずらしたエネルギーの中心差分との差を Z³ で割ったもので、どの Z でも 4 × 10<sup>−10</sup> 以下です。
+        この基底は点電荷の核の近くで収束していないので、基底を大きくすると Z = 80 の Dirac の列は表の値で 10<sup>−3</sup> 程度変わります。表示される値は環境によってわずかに異なります。</p>
+      <ul>
+        <li><strong>libint2 との比較</strong>：libint2（2.14.1）の微分次数 1 の <code>Operator::opVop</code> とは、シェルセットの数と並びが同じです。H₂O の STO-3G と cc-pVDZ では、すべての要素が、要素の大きさの目安 √|W<sup>0</sup><sub>μμ</sub> W<sup>0</sup><sub>νν</sub>| の 4 × 10<sup>−14</sup> 倍以下の差で一致しました。</li>
+        <li><strong>指数が大きいとき</strong>：AuH の x2c-SVPall では差が目安の 8 × 10<sup>−9</sup> 倍まで、HgH の dyall-v2z では 7 × 10<sup>−6</sup> 倍まで広がりました。差の大きい要素を 60 桁の精度で計算した値と比べると、ずれているのは libint2 のほうでした。
+          たとえば HgH の H の p 関数と、Hg の指数 7.7 × 10<sup>6</sup> の p 関数の組の W<sup>x</sup> を Hg 側のシェルの中心の z で微分した値は、60 桁の計算で −113.59380089137、libaoint で −113.59380089137、libint2 で −298.03 でした。
+          AuH でも、libint2 の相対的な差は最大 2 × 10<sup>−5</sup>、libaoint は 10<sup>−15</sup> 程度です。</li>
+        <li><strong>角運動量が高いとき</strong>：Cu、H、F の原子に <span class="math">ℓ</span> ≤ 4 のシェル（指数 0.1〜100）を無作為に置いた例でも、libint2 との差が最大 7 × 10<sup>−6</sup> になりました。
+          差の大きい要素の 1 つを 60 桁の精度で計算した値と比べると、相対的な差は libint2 が 9 × 10<sup>−6</sup>、libaoint が 1 × 10<sup>−14</sup> でした。</li>
+      </ul>
+
+      <h2 id="relativistic"><span class="sec-num">04</span>相対論的な方法の勾配での使い方</h2>
+      <p>修正 Dirac 方程式 A c = E B c（<a href="dirac.html#x2c">積分値のページの 04 節</a>）の固有値 E の X についての微分は、c<sup>T</sup>Bc = 1 に規格化した固有ベクトル c を使って次のように書けます。</p>
+      <p class="formula">dE/dX = c<sup>T</sup>(∂A/∂X − E ∂B/∂X)c</p>
+      <p>A と B のブロックに入る積分ごとにまとめると、4 つの積分の微分を次の行列で縮約することになります（c<sup>L</sup>、c<sup>S</sup> は大成分と小成分の係数）。</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">微分する積分</th><th scope="col">縮約する行列</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><var>S</var>（<code class="libaoint-api">overlap</code>）</th><td>−E c<sup>L</sup>c<sup>LT</sup></td></tr>
+          <tr><th scope="row"><var>T</var>（<code class="libaoint-api">kinetic</code>）</th><td>c<sup>L</sup>c<sup>ST</sup> + c<sup>S</sup>c<sup>LT</sup> − (1 + E/(2c²)) c<sup>S</sup>c<sup>ST</sup></td></tr>
+          <tr><th scope="row"><var>V</var>（<code class="libaoint-api">nuclear</code>）</th><td>c<sup>L</sup>c<sup>LT</sup></td></tr>
+          <tr><th scope="row">W<sup>0</sup>（<code class="libaoint-api">opVop</code> の成分 0）</th><td>c<sup>S</sup>c<sup>ST</sup>/(4c²)</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>この式は基底関数が原子と一緒に動く分も含むので、基底が完全でなくても、サンプルのように数値微分と一致します。<var>T</var> は A の 3 つのブロックと B の小成分のブロックに入るので、縮約の行列が 4 つの項の和になります。</p>
+      <ul>
+        <li><strong>多電子の方法</strong>：Dirac–Hartree–Fock 法の勾配の 1 電子の部分は、c<sup>L</sup>c<sup>LT</sup> などを密度行列の大成分・小成分のブロックに、E c c<sup>T</sup> をエネルギー重み付き密度行列のブロックに置き換えたものです。小成分を含む 2 電子積分の微分は別に必要です。</li>
+        <li><strong>スピンを含む密度行列</strong>：基底関数 μ、ν の α、β スピンの 2 × 2 のブロックを D<sub>μν</sub> とすると、tr(D<var>W</var>) = 2 Σ<sub>c</sub> Σ<sub>μν</sub> D<sup>c</sup><sub>μν</sub> W<sup>c</sup><sub>μν</sub> です。
+          ここで D<sup>0</sup><sub>μν</sub> = Re ½ tr D<sub>μν</sub>、D<sup>k</sup><sub>μν</sub> = Im ½ tr(σ<sub>k</sub> D<sub>μν</sub>) で、D がエルミートなら D<sup>0</sup> は対称、D<sup>k</sup> は反対称になります。勾配では 2D<sup>c</sup> を M<sup>c</sup> として、4 成分の微分を縮約します。</li>
+        <li><strong>スピンによらない近似</strong>：W<sup>0</sup> だけを使う方法でも、<code class="libaoint-api">compute1</code> は 4 成分のシェルセットをすべて返します。サンプルのように成分 1〜3 の M<sup>c</sup> を 0 にするか、縮約の中で成分 0 だけを使います。</li>
+        <li><strong>X2C 法</strong>：X2C 法の解析的勾配では、X と R の微分を修正 Dirac 方程式の解の応答から求めます。必要な積分の微分は、ここと同じ <var>S</var>、<var>T</var>、<var>V</var>、<var>W</var> の 4 つです。</li>
+        <li><strong>有限核</strong>：<var>V</var> と <var>W</var> の微分に同じ <code class="libaoint-api">GaussianCharges</code> を渡します。電荷の中心の微分は、その原子核の原子に足します。</li>
+      </ul>
+
+      <h2 id="time"><span class="sec-num">05</span>計算時間・並列化</h2>
+      <ul>
+        <li><strong>計算時間</strong>：H₂O 6 分子（cc-pVDZ、144 関数、電荷 18 個）で、j ≤ i の組の微分を計算して勾配に足す時間は 0.13 秒で、核引力の微分の約 7 倍でした。HgH の dyall-v2z（213 関数）では 0.041 秒で、核引力の約 8 倍です（5 回測った最小値。環境によって異なります）。
+          積分値の <code class="libaoint-api">compute_matrix</code>（すべての組）と比べると、2.8〜3.5 倍です。</li>
+        <li><strong>点電荷が多いとき</strong>：シェルセットの数は電荷の数 N<sub>c</sub> に比例して増えます。QM/MM の外部点電荷のように原子に属さない電荷の微分は、原子核座標の勾配には足さず、必要なら電荷が受ける力として別の配列に集めます。</li>
+        <li><strong>並列化</strong>：<code class="libaoint-api">Evaluator</code> は複数のスレッドで共有でき、スレッドごとに <code class="libaoint-api">Workspace</code> と勾配の配列を用意します。シェルの組をスレッドに分けて計算し、最後に勾配を足し合わせます。</li>
+        <li><strong>確かめ方</strong>：勾配を全原子について足すと 0 になること（並進不変性）と、座標をずらした中心差分との比較で、足し込みの誤りを見つけられます。
+          <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> では、<span class="math">ℓ</span> ≤ 4 の直交座標と球面調和関数のシェルの組で、1 次微分を有限差分・並進不変性・(i, j) と (j, i) の関係と比べ、ガウス型の電荷の中心の微分も有限差分で確かめています。</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="dirac.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">(σ·p)V(σ·p) の積分で相対論的な 1 電子ハミルトニアンを作る</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

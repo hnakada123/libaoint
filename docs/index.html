@@ -137,7 +137,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
                 <tr><th scope="row">グリッド点 G での静電ポテンシャル<span class="row-guides">ガイド：<a href="esp/potential.html">積分値</a> · <a href="esp/deriv1.html">1 次微分</a> · <a href="esp/deriv2.html">2 次微分</a></span></th><td class="math">⟨a | K(|r − R<sub>G</sub>|) | b⟩</td></tr>
                 <tr><th scope="row">直交座標の電気多極子<span class="row-guides">ガイド：<a href="multipole/moments.html">積分値</a> · <a href="multipole/deriv1.html">1 次微分</a> · <a href="multipole/deriv2.html">2 次微分</a></span></th><td class="math">⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩　(i + j + k ≤ 3)</td></tr>
                 <tr><th scope="row">球面電気多極子<span class="row-guides">ガイド：<a href="sphmultipole/moments.html">積分値</a> · <a href="sphmultipole/deriv1.html">1 次微分</a> · <a href="sphmultipole/deriv2.html">2 次微分</a></span></th><td class="math">⟨a | R<sub>ℓm</sub>(r) | b⟩　(0 ≤ ℓ ≤ 4)</td></tr>
-                <tr><th scope="row">相対論的な核ポテンシャル項（opVop）<span class="row-guides">ガイド：<a href="opvop/dirac.html">積分値</a></span></th><td class="math">⟨a | (σ·p) V (σ·p) | b⟩</td></tr>
+                <tr><th scope="row">相対論的な核ポテンシャル項（opVop）<span class="row-guides">ガイド：<a href="opvop/dirac.html">積分値</a> · <a href="opvop/deriv1.html">1 次微分</a></span></th><td class="math">⟨a | (σ·p) V (σ·p) | b⟩</td></tr>
               </tbody>
             </table>
           </div>
@@ -340,6 +340,14 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-label">一電子積分 · 相対論的な核ポテンシャル項 · 積分値</span>
             <span class="link-card-title">(σ·p)V(σ·p) の積分で相対論的な 1 電子ハミルトニアンを作る</span>
             <span class="link-card-desc">4 成分の並びと符号、修正 Dirac 方程式で水素様イオンの 1s のエネルギーを求める例、X2C 法の式、有限核モデル、C からの呼び出し。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="opvop/deriv1.html">
+            <span class="link-card-label">一電子積分 · 相対論的な核ポテンシャル項 · 1 次微分</span>
+            <span class="link-card-title">(σ·p)V(σ·p) の積分の 1 次微分を勾配に足し込む</span>
+            <span class="link-card-desc">4 成分の微分のシェルセットの並びと原子への写し方、修正 Dirac 方程式のエネルギーの勾配、スピンを含む密度行列との縮約、計算時間と並列化。</span>
             <span class="link-card-more">読む →</span>
           </a>
         </li>
