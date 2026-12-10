@@ -477,7 +477,7 @@ const std::vector&lt;double&gt; grad_b = screened_gradient(b1, nullptr, D, 0.0);
         <li><strong>計算時間</strong>：H₂O 3 分子（cc-pVDZ、シェル 36 個）の全 4 つ組の 1 次微分を勾配に足した時間は、1/r を 1 とすると、6 項の <code class="libaoint-api">cgtg</code> が 5.0 倍、21 項の <code class="libaoint-api">cgtg</code>（f<sub>12</sub><sup>2</sup>）が 15 倍、<code class="libaoint-api">cgtg_x_coulomb</code> が 3.9 倍、<code class="libaoint-api">delcgtg2</code> が 6.2 倍でした。
           <code class="libaoint-api">stg</code> と <code class="libaoint-api">stg_x_coulomb</code> は 2.2 倍でした（環境によって異なります）。</li>
         <li><strong>スレーター型をそのまま使う</strong>：f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ なら、f<sub>12</sub><sup>2</sup> と |∇<sub>1</sub>f<sub>12</sub>|<sup>2</sup> はどちらも <code class="libaoint-api">stg</code>（ζ = 2γ）の積分の定数倍です。
-          2 つの係数を 1/γ<sup>2</sup> 倍と 1 倍（B では 2 倍）して足し合わせた係数で、<code class="libaoint-api">stg</code> の微分を 1 回縮約すれば、21 項の <code class="libaoint-api">cgtg</code> と <code class="libaoint-api">delcgtg2</code> の 2 回分（上の例で 1/r の約 22 倍）が 2.2 倍で済み、当てはめの誤差もありません。</li>
+          2 つの係数を 1/γ<sup>2</sup> 倍と 1 倍（B では 2 倍）して足し合わせた係数で、<code class="libaoint-api">stg</code> の微分を 1 回縮約すれば、21 項の <code class="libaoint-api">cgtg</code> と <code class="libaoint-api">delcgtg2</code> の 2 回分（上の例で 1/r の約 22 倍）が 2.2 倍で済み、当てはめの誤差もありません。使い方は<a href="../stg/deriv1.html">スレーター型ジェミナルの 1 次微分のページ</a>で説明します。</li>
         <li><strong>確かめ方</strong>：勾配を全原子について足すと 0 になること（並進不変性）と、座標をずらした中心差分との比較で、足し込みの誤りを見つけられます。
           ジェミナルの勾配は、スレーター型の核の勾配と当てはめの誤差の大きさで一致することも確かめられます。</li>
       </ul>

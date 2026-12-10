@@ -41,6 +41,12 @@
               <li aria-current="page">積分値</li>
             </ol>
           </nav>
+          <nav aria-label="スレーター型ジェミナルのガイド">
+            <ol class="pager">
+              <li><a href="f12.html" aria-label="微分次数 0：スレーター型ジェミナル積分で F12 法の積分を当てはめなしに作る" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：スレーター型ジェミナル積分の 1 次微分を勾配に足し込む">1</a></li>
+            </ol>
+          </nav>
         </div>
         <p class="eyebrow">スレーター型ジェミナル · 積分値</p>
         <h1>スレーター型ジェミナル積分で F12 法の積分を当てはめなしに作る</h1>
@@ -100,7 +106,7 @@
         <li><strong>ζ を省かない</strong>：パラメータを省くと ζ = 0 になり、<code class="libaoint-api">stg</code> の積分は S<sub>ab</sub>S<sub>cd</sub>（S は重なり積分）になります。エラーにはならないので、ζ は必ず渡します。</li>
         <li><strong>湯川型との関係</strong>：exp(−ζr) = −∂/∂ζ [exp(−ζr)/r] なので、<code class="libaoint-api">stg</code> の積分は、<code class="libaoint-api">stg_x_coulomb</code> の積分を ζ で微分して符号を変えたものです。サンプルでは、これを中心差分で確かめます。</li>
         <li><strong>ζ を変える</strong>：<code>ev.<span class="libaoint-api">set_params</span>(zeta)</code> で変えられます。違う ζ に変えると、付けていた Schwarz の上限の表は外れます（<a href="#screening">03 節</a>）。</li>
-        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じ ζ で作れます。シェルセットの並びは<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じで、ガウス型ジェミナルの<a href="../geminal/deriv1.html#sample">1 次微分</a>・<a href="../geminal/deriv2.html#sample">2 次微分</a>のサンプルでも使っています。</li>
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も同じ ζ で作れます。シェルセットの並びは<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じです。1 次微分の使い方は<a href="deriv1.html">1 次微分のページ</a>で説明します。</li>
         <li><strong>3 中心・2 中心</strong>：<code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::stg</span>, 0, 0.0, zeta, <span class="libaoint-api">BraKet::xs_xx</span>)</code> のように最後の引数で形を指定すると、3 中心積分 (P|exp(−ζr<sub>12</sub>)|cd) と 2 中心積分（<code class="libaoint-api">BraKet::xs_xs</code>）も計算できます。</li>
         <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_STG</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> で作り、<code class="libaoint-api">libaoint_evaluator_set_omega</code><code>(ev, zeta)</code> で ζ を渡します。
           名前は ω ですが、演算子の数のパラメータを設定する関数なので、ζ もこれで渡します。<code class="libaoint-api">LIBAOINT_OP_STG_X_COULOMB</code> も同じです。積分の値は C++ と同じです。</li>
@@ -388,7 +394,7 @@ f12^2                0.39789919
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="../geminal/f12.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">ガウス型ジェミナル積分で F12 法の相関因子の積分を作る</span></a>
-        <a class="page-nav-next" href="../eri/deriv1.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">電子反発積分の 1 次微分を勾配に足し込む</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">スレーター型ジェミナル積分の 1 次微分を勾配に足し込む</span></a>
       </nav>
     </div>
   </main>
