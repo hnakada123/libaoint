@@ -351,6 +351,13 @@ var { font-size: 1.08em; }
 .toc-bar a.is-current { background: var(--teal-soft); color: var(--teal); font-weight: 500; }
 .toc-num { font-family: var(--font-mono); font-size: 0.8125rem; color: var(--teal); }
 .doc-single { max-width: 52rem; padding-block: 3.5rem 6rem; }
+/* 本文が 1 段組みのページ（body.doc-layout）：見出し帯と本文を同じ幅の列にして中央にそろえる */
+.doc-layout .page-head .wrap,
+.doc-layout main.wrap { max-width: calc(52rem + 4rem); }
+.doc-layout .def-card { flex-grow: 1; }
+/* 目次バーは本文の列より広いことがあるので、項目を中央に寄せる（収まらないときは左端から横スクロール） */
+.doc-layout .toc-bar li:first-child { margin-left: auto; }
+.doc-layout .toc-bar li:last-child { margin-right: auto; }
 /* 表が中心のページ（derivatives.html・uses.html）は、トップページの節の組み方を目次バーの下で使う */
 .ref-page .section { padding-top: 4.5rem; scroll-margin-top: 0.5rem; }
 .ref-page .section:last-of-type { padding-bottom: 0; }
