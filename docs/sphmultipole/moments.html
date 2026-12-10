@@ -45,6 +45,7 @@
             <ol class="pager">
               <li><a href="moments.html" aria-label="微分次数 0：球面電気多極子モーメントを計算する" aria-current="page">0</a></li>
               <li><a href="deriv1.html" aria-label="微分次数 1：球面電気多極子の 1 次微分を計算する">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：球面電気多極子の 2 次微分を計算する">2</a></li>
             </ol>
           </nav>
         </div>
@@ -370,7 +371,7 @@ max |Q_2m - Theta| = 8.9e-16</code></pre>
         <li><strong>分子間の静電相互作用</strong>：2 つの分子の電荷分布が重ならないとき、静電相互作用エネルギーは、両分子の多極子モーメントと分子間の距離・向きで展開できます。球面成分を使うと、<span class="math">ℓ</span> ごとに 2<span class="math">ℓ</span> + 1 成分で済みます。</li>
         <li><strong>分散多極子・力場のパラメータ</strong>：分子全体を 1 つの原点で展開すると収束が遅いので、Stone の分散多極子解析（DMA）などでは、電荷分布を原子などの点に分け、それぞれの点を原点にした多極子で表します。
           AMOEBA のような多極子を使う力場のパラメータは、こうした原子ごとの多極子をもとに作ります。原子を原点にした積分は、<code class="libaoint-api">set_params</code> で原点を変えて計算できます。</li>
-        <li><strong>多極子モーメントの核座標微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> で、6 × 25 個、21 × 25 個のシェルセットを計算できます。並びは直交座標の多極子と同じです。1 次微分の使い方は <a href="deriv1.html">1 次微分のページ</a>で、2 次微分の並びは<a href="../multipole/deriv2.html#sets">直交座標の 2 次微分</a>で説明します。</li>
+        <li><strong>多極子モーメントの核座標微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> で、6 × 25 個、21 × 25 個のシェルセットを計算できます。並びは直交座標の多極子と同じです。使い方は <a href="deriv1.html">1 次微分</a>と <a href="deriv2.html">2 次微分</a>のページで説明します。</li>
       </ul>
       <h2 id="c"><span class="sec-num">07</span>C からの呼び出し</h2>
       <p>C では、<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_SPHEMULTIPOLE</span>, …)</code> で <code class="libaoint-api">Evaluator</code> を作り、<code class="libaoint-api">libaoint_evaluator_set_origin</code> で原点を指定します。

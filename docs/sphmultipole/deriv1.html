@@ -45,6 +45,7 @@
             <ol class="pager">
               <li><a href="moments.html" aria-label="微分次数 0：球面電気多極子モーメントを計算する">0</a></li>
               <li><a href="deriv1.html" aria-label="微分次数 1：球面電気多極子の 1 次微分を計算する" aria-current="page">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：球面電気多極子の 2 次微分を計算する">2</a></li>
             </ol>
           </nav>
         </div>
@@ -142,7 +143,8 @@
       <p>相互作用エネルギーは Σ<sub><span class="math">ℓ</span>m</sub> c<sub><span class="math">ℓ</span>m</sub> q<sub><span class="math">ℓ</span>m</sub> です。一様な電場 F では c<sub>10</sub> = −F<sub>z</sub>、c<sub>11</sub> = 2F<sub>x</sub>、c<sub>1,−1</sub> = 2F<sub>y</sub> で、<a href="../multipole/deriv1.html#field">直交座標の 1 次微分のページ</a>の −F · μ になります。
         z 軸方向の電場勾配 G<sub>zz</sub> = ∂F<sub>z</sub>/∂z（G<sub>xx</sub> = G<sub>yy</sub> = −G<sub>zz</sub>/2）では φ = −G<sub>zz</sub> R<sub>20</sub> で、相互作用は −G<sub>zz</sub> q<sub>20</sub> = −½ G<sub>zz</sub> Θ<sub>zz</sub> です。</p>
       <p>このポテンシャルの中の SCF のエネルギーの原子核座標についての勾配は、<a href="../guide/gradient-hessian.html">ガイド 05</a> の項（<var>D</var> と <var>W</var> はポテンシャルの中の SCF の結果）に、次の項を足したものです。</p>
-      <p class="formula">Σ<sub><span class="math">ℓ</span>m</sub> c<sub><span class="math">ℓ</span>m</sub> ∂q<sub><span class="math">ℓ</span>m</sub>/∂R<sub>Aj</sub>　（<var>D</var> を固定した <a href="#moments">03 節</a>の微分）</p>
+      <p class="formula">Σ<sub><span class="math">ℓ</span>m</sub> c<sub><span class="math">ℓ</span>m</sub> ∂q<sub><span class="math">ℓ</span>m</sub>/∂R<sub>Aj</sub><br>
+        （<var>D</var> を固定した <a href="#moments">03 節</a>の微分）</p>
       <p>SCF のエネルギーは密度行列について停留しているので、CPHF は要りません。
         H₂O / STO-3G の RHF で c<sub>10</sub> = 0.003、c<sub>20</sub> = 0.01、c<sub>21</sub> = −0.004、c<sub>2,−2</sub> = 0.006 としたとき、PySCF の RHF の勾配にこの項を足した値は、エネルギーの数値微分と 2 × 10<sup>−9</sup> の差で一致しました。この項を除くと 4 × 10<sup>−3</sup> ずれます。</p>
       <h2 id="sample"><span class="sec-num">05</span>サンプルコード</h2>
@@ -411,7 +413,7 @@ max |analytic - finite difference| = 9.6e-09</code></pre>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="moments.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">球面電気多極子モーメントを計算する</span></a>
-        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+        <a class="page-nav-next" href="deriv2.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">球面電気多極子の 2 次微分を計算する</span></a>
       </nav>
     </div>
   </main>
