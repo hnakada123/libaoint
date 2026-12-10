@@ -536,7 +536,7 @@ const std::vector&lt;double&gt; hess_b = screened_hessian(b2, nullptr, D, 0.0);<
         <li><strong>計算時間</strong>：H₂O 3 分子（cc-pVDZ、シェル 36 個）の全 4 つ組の 2 次微分をヘシアンに足した時間は、1/r を 1 とすると、6 項の <code class="libaoint-api">cgtg</code> が約 2.8 倍、21 項の <code class="libaoint-api">cgtg</code>（f<sub>12</sub><sup>2</sup>）が約 9 倍、<code class="libaoint-api">cgtg_x_coulomb</code> が約 2.6 倍、<code class="libaoint-api">delcgtg2</code> が約 3.4 倍でした。
           <code class="libaoint-api">stg</code> と <code class="libaoint-api">stg_x_coulomb</code> は約 1.6 倍でした（3 回測った最小値。環境によって異なります）。</li>
         <li><strong>スレーター型をそのまま使う</strong>：1 次微分と同じく、f<sub>12</sub><sup>2</sup> と |∇<sub>1</sub>f<sub>12</sub>|<sup>2</sup> の 2 つの係数を 1/γ<sup>2</sup> 倍と 1 倍（B では 2 倍）して足し合わせた係数で、<code class="libaoint-api">stg</code>（ζ = 2γ）の 2 次微分を 1 回縮約すれば済みます。
-          上の例では、21 項の <code class="libaoint-api">cgtg</code> と <code class="libaoint-api">delcgtg2</code> の 2 回分（1/r の約 12 倍）が約 1.6 倍になり、当てはめの誤差もありません。</li>
+          上の例では、21 項の <code class="libaoint-api">cgtg</code> と <code class="libaoint-api">delcgtg2</code> の 2 回分（1/r の約 12 倍）が約 1.6 倍になり、当てはめの誤差もありません。使い方は<a href="../stg/deriv2.html">スレーター型ジェミナルの 2 次微分のページ</a>で説明します。</li>
         <li><strong>確かめ方</strong>：ヘシアンの対称性と並進不変性、勾配の数値微分との比較で、足し込みの誤りを見つけられます。
           ジェミナルのヘシアンは、スレーター型の核のヘシアンと当てはめの誤差の大きさで一致することも確かめられます。</li>
       </ul>

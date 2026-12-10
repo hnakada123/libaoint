@@ -163,7 +163,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
                 <tr><th scope="row">ガウス型ジェミナル<span class="row-guides">ガイド：<a href="geminal/f12.html">積分値</a> · <a href="geminal/deriv1.html">1 次微分</a> · <a href="geminal/deriv2.html">2 次微分</a></span></th><td class="math">(ab | g(r₁₂) | cd)</td></tr>
                 <tr><th scope="row">ガウス型ジェミナルとクーロン核の積<span class="row-guides">ガイド：<a href="geminal/f12.html">積分値</a> · <a href="geminal/deriv1.html">1 次微分</a> · <a href="geminal/deriv2.html">2 次微分</a></span></th><td class="math">(ab | g(r₁₂)/r₁₂ | cd)</td></tr>
                 <tr><th scope="row">ガウス型ジェミナルの勾配の二乗<span class="row-guides">ガイド：<a href="geminal/f12.html">積分値</a> · <a href="geminal/deriv1.html">1 次微分</a> · <a href="geminal/deriv2.html">2 次微分</a></span></th><td class="math">(ab | ‖∇₁g(r₁₂)‖² | cd)</td></tr>
-                <tr><th scope="row">スレーター型ジェミナル<span class="row-guides">ガイド：<a href="stg/f12.html">積分値</a> · <a href="stg/deriv1.html">1 次微分</a></span></th><td class="math">(ab | exp(−ζr₁₂) | cd)</td></tr>
+                <tr><th scope="row">スレーター型ジェミナル<span class="row-guides">ガイド：<a href="stg/f12.html">積分値</a> · <a href="stg/deriv1.html">1 次微分</a> · <a href="stg/deriv2.html">2 次微分</a></span></th><td class="math">(ab | exp(−ζr₁₂) | cd)</td></tr>
                 <tr><th scope="row">湯川ポテンシャル</th><td class="math">(ab | exp(−ζr₁₂)/r₁₂ | cd)</td></tr>
                 <tr><th scope="row">接触（デルタ関数）</th><td class="math">(ab | δ<sup>(3)</sup>(r₁ − r₂) | cd)</td></tr>
                 <tr><th scope="row">電子間距離</th><td class="math">(ab | r₁₂ | cd)</td></tr>
@@ -420,6 +420,14 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-label">二電子積分 · スレーター型ジェミナル · 1 次微分</span>
             <span class="link-card-title">スレーター型ジェミナル積分の 1 次微分を勾配に足し込む</span>
             <span class="link-card-desc">ζ を渡した微分の計算と ζ を省いたときの値、湯川型の勾配との関係、1 次微分の上限による省略と並列化、F12 法の勾配での係数のまとめ方と計算時間。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="stg/deriv2.html">
+            <span class="link-card-label">二電子積分 · スレーター型ジェミナル · 2 次微分</span>
+            <span class="link-card-title">スレーター型ジェミナル積分の 2 次微分をヘシアンに足し込む</span>
+            <span class="link-card-desc">ζ を渡した 2 次微分の計算、湯川型のヘシアンとの関係、2 次微分の上限による省略と並列化、F12 法のヘシアンでの係数のまとめ方と計算時間。</span>
             <span class="link-card-more">読む →</span>
           </a>
         </li>
