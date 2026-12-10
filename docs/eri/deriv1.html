@@ -94,6 +94,7 @@
       <p>8 重対称性を使うため、Γ は K の項を対称にした形 Γ<sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub> − ¼ (<var>D</var><sub>μλ</sub><var>D</var><sub>νσ</sub> + <var>D</var><sub>μσ</sub><var>D</var><sub>νλ</sub>) で計算します。
         (μν|λσ) = (μν|σλ) なので、和の値は変わりません。代表した 4 つ組の分は、積分値のページと同じ縮重度 deg を掛けて数えます。</p>
 
+      <p>微分の計算方法は、<a href="jk.html#algorithm">積分値のページの「計算アルゴリズム」</a>で説明します。</p>
       <h2 id="layout"><span class="sec-num">02</span>微分のシェルセット</h2>
       <p>微分次数 1 の <code class="libaoint-api">Evaluator</code> で <code>eri1.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0)</code> を呼ぶと、<code>eri1.<span class="libaoint-api">nshellsets</span>()</code> = 12 個のシェルセットが続けて書き込まれます。
         シェルセット 3c + axis は、中心 c（0〜3 がシェル i、j、k、l）の座標の axis 成分（0 = x、1 = y、2 = z）についての微分です。

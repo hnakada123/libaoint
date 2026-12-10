@@ -90,6 +90,7 @@
         <li>4 つ組ごとに 2 次微分のシェルセットを計算し、係数 ½Γ と縮重度 deg で縮約して、微分した 2 つの座標が属する原子の組の成分に足します。</li>
       </ol>
 
+      <p>微分の計算方法は、<a href="jk.html#algorithm">積分値のページの「計算アルゴリズム」</a>で説明します。</p>
       <h2 id="layout"><span class="sec-num">02</span>2 次微分のシェルセット</h2>
       <p>微分する座標は、4 つの中心（シェル i、j、k、l）の x、y、z の 12 個で、p = 3 × 中心 + 軸 と番号を付けます。
         微分次数 2 の <code class="libaoint-api">Evaluator</code> で <code>eri2.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0)</code> を呼ぶと、

@@ -93,6 +93,7 @@
         <li>原子核の項を足します。</li>
       </ol>
       <p>微分次数 1 のエンジンは積分値を返しません。φ(G) も要るときは、<a href="potential.html">積分値のページ</a>の微分次数 0 のエンジンを別に作ります。</p>
+      <p>微分の計算方法は、<a href="potential.html#algorithm">積分値のページの「計算アルゴリズム」</a>で説明します。</p>
       <h2 id="sets"><span class="sec-num">02</span>9 個の微分のシェルセット</h2>
       <p><code>engine.<span class="libaoint-api">compute</span>(s1, s2, grids, out)</code> は、微分 d、グリッド点 g の順にシェルセットを並べて <code>out</code> に書き込みます。
         シェル i の基底関数の数を n<sub>i</sub>、グリッド点の数を ngrids とすると、基底関数 μ = o<sub>i</sub> + a、ν = o<sub>j</sub> + b の微分は次の位置にあります。</p>

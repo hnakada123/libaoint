@@ -76,6 +76,7 @@
         <li><a href="#kernel"><span class="toc-num">05</span>核を変える</a></li>
         <li><a href="#parallel"><span class="toc-num">06</span>大きなグリッド・並列化</a></li>
         <li><a href="#c"><span class="toc-num">07</span>C からの呼び出し</a></li>
+        <li><a href="#algorithm"><span class="toc-num">08</span>計算アルゴリズム</a></li>
       </ol>
     </div>
   </nav>
@@ -346,6 +347,33 @@ for (int s = 0; s &lt; NSHELLS; ++s) {
       <p>STO-3G の H₂O では最大のシェルが p（3 個の基底関数）なので、出力用の配列はグリッド点の数 × 3 × 3 です。
         <code>basis_flat.c</code> の配列、5 個のグリッド点、<var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) を使うと、<a href="#sample">03 節</a>のサンプルコードと同じ φ(G) が表示した桁まで得られます。
         コンパイルでは、ガイド 03 と同じく <code>-lstdc++</code> と <code>-lm</code> をリンクします。</p>
+      <h2 id="algorithm"><span class="sec-num">08</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
+      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。<code class="libaoint-api">GridPotentialEngine</code> は、
+        <a href="../guide/matrices.html#algorithm">核引力積分</a>と同じ <strong>McMurchie–Davidson 法</strong>で計算します。
+        式は、グリッド点 G に電荷 −1 の点電荷を置いた核引力と同じです。そのため、電荷 1 の点電荷の核引力の行列とは符号が逆になります（<a href="#layout">02 節</a>）。
+        以下では、中心 A、B、指数 α、β の原始ガウス関数の対について、p = α + β、P = (αA + βB)/p、K<sub>AB</sub> = exp(−αβ|A − B|²/p) とします。</p>
+      <ol class="steps">
+        <li><div><strong>原始関数の対ごとの準備。</strong> P、K<sub>AB</sub>、前因子 2π/p と、Hermite 展開の係数 E<sup>ij</sup><sub>t</sub>（<a href="../guide/matrices.html#algorithm">ガイド 04</a> の漸化式）を求めます。
+          これらはグリッド点によらないので、グリッド点を 64 点ずつの塊に分け、塊ごとに 1 回だけ求めて、塊の中の全グリッド点で使い回します。</div></li>
+        <li><div><strong>グリッド点ごとの Hermite クーロン積分。</strong> グリッド点ごとに T = p|P − G|² とし、R<sup>(m)</sup><sub>000</sub> = (−2p)<sup>m</sup> F<sub>m</sub>(T) から、P − G を使う漸化式で R<sub>tuv</sub> を求めます。
+          漸化式の形はグリッド点によらないので、SIMD 命令でグリッド点を 8 点（微分では 4 点）ずつまとめて計算します。</div></li>
+        <li><div><strong>組み合わせる。</strong> グリッド点ごとに次の和を作り、原始関数の対について足し合わせます。
+          <p class="formula">⟨a | 1/|r − G| | b⟩ = (2π/p) K<sub>AB</sub> Σ<sub>tuv</sub> E<sup>x</sup><sub>t</sub> E<sup>y</sup><sub>u</sub> E<sup>z</sup><sub>v</sub> R<sub>tuv</sub></p>
+          縮約係数を掛け、塊ごとに実球面調和関数へ変換します。</div></li>
+        <li><div><strong>核を変える。</strong> v(r) = a/r + b erf(ωr)/r の核（<a href="#kernel">05 節</a>）では、θ² = ω²/(ω² + p) として、
+          R<sup>(m)</sup><sub>000</sub> = a(−2p)<sup>m</sup> F<sub>m</sub>(T) + b θ (−2pθ²)<sup>m</sup> F<sub>m</sub>(θ²T) とします。後の手順は同じです。</div></li>
+        <li><div><strong>微分を求める。</strong> グリッド点 G についての微分は、∂R<sub>tuv</sub>/∂G<sub>x</sub> = −R<sub>t+1,u,v</sub> のように R の添字を上げて求めます。
+          シェルの中心は、角運動量の小さい側を、ガウス関数の微分の関係 ∂g<sub>i</sub>/∂A<sub>x</sub> = 2α g<sub>i+1</sub> − i g<sub>i−1</sub>（g<sub>i</sub> = x<sub>A</sub><sup>i</sup> exp(−αx<sub>A</sub>²)）を E の表に当てはめて直接微分します。
+          もう一方の中心は、並進不変性 ∂/∂A + ∂/∂B + ∂/∂G = 0 から作ります。2 次微分も同じで、(G, G)、(直接微分する中心, G)、(直接微分する中心, 同じ中心) の組を直接計算し、残りを並進不変性から作ります。</div></li>
+      </ol>
+      <p>重なりの<a href="../overlap/basic.html">計算例 1</a> の 2 つの s 型関数（α = β = 1 bohr<sup>−2</sup>、距離 1 bohr）で、G を中点に置くと、P = G なので T = 0、F<sub>0</sub>(0) = 1 です。
+        規格化因子を掛けると、⟨a | 1/|r − G| | b⟩ = 2√(2/π) exp(−½) ≈ 0.9678828981 で、ガイド 04 の核引力の例と符号だけが違います。</p>
+      <p>実装は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/grid_potential_1e.cpp"><code>src/engine/grid_potential_1e.cpp</code></a> の <code>compute_grid_potential_cartesian</code> にあります。
+        R<sub>tuv</sub> の計算は核引力と共通で、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_internal.hpp"><code>src/engine/md_1e_internal.hpp</code></a> の <code>compute_r_integrals_simd</code> です。
+        公開 API の <code class="libaoint-api">GridPotentialEngine</code> は <a href="https://github.com/hnakada123/libaoint/blob/main/src/grid_potential.cpp"><code>src/grid_potential.cpp</code></a> にあります。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> の <code>test_grid_potential</code> では、64 点の塊と SIMD の端数をまたぐ 135 点で、電荷 −1 の点電荷の核引力と比べています。
+        erf と erfc の和が 1/r の積分になること、9 個の座標についての有限差分とも比べています。
+        4 倍精度の参照実装を使えるビルドでは、<code>test_quad_reference</code> でも比べます。</p>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="../guide/matrices.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">ガイド 04：積分を行列・テンソルで一括計算する</span></a>

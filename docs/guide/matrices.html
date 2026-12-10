@@ -70,6 +70,7 @@
         <li><a href="#block"><span class="toc-num">05</span>行列の一部・並列化</a></li>
         <li><a href="#df"><span class="toc-num">06</span>密度フィッティング</a></li>
         <li><a href="#others"><span class="toc-num">07</span>一括計算できない積分</a></li>
+        <li><a href="#algorithm"><span class="toc-num">08</span>計算アルゴリズム</a></li>
       </ol>
     </div>
   </nav>
@@ -216,6 +217,7 @@ H = T + V
  -1.749388 -3.741100  0.000000  2.030121 -1.644279 -1.608167 -5.076525</code></pre>
       <p><var>S</var> と <var>H</var> があれば、Fock 行列の初期推定を <var>F</var> = <var>H</var> として一般化固有値問題 <var>FC</var> = <var>SCε</var> を解き、SCF を始められます。
         分子が yz 平面にあるため、O 2p<sub>x</sub>（添字 2）の行と列は対角要素を除いて 0 です。</p>
+      <p>運動エネルギー積分と核引力積分の計算方法は、<a href="#algorithm">08 節</a>で説明します。</p>
 
       <h2 id="layout"><span class="sec-num">03</span>出力の並び</h2>
       <ul>
@@ -293,9 +295,71 @@ three.<span class="libaoint-api">compute3c_block</span>(0, aux.<span class="liba
           8 重対称性と Schwarz の上限（<code class="libaoint-api">SchwarzBounds</code>）を使う方法は、<a href="../eri/jk.html">電子反発積分のガイド</a>で説明します。</li>
         <li><strong>3 中心重なり ⟨ab|c⟩</strong>：<code class="libaoint-api">ThreeCenterOverlapEngine</code> に <code class="libaoint-api">Shell</code> を 3 個ずつ渡して計算します。
           全体の配列を組み立てる例は <a href="../overlap-3c/h2-tensor.html">H₂ の 3 中心重なりテンソル</a>にあります。</li>
-        <li><strong>グリッド点の静電ポテンシャル</strong>：<code class="libaoint-api">GridPotentialEngine</code> にシェルの組とグリッド点を渡して計算します。</li>
+        <li><strong>グリッド点の静電ポテンシャル</strong>：<code class="libaoint-api">GridPotentialEngine</code> にシェルの組とグリッド点を渡して計算します（<a href="../esp/potential.html">グリッド点の静電ポテンシャルのガイド</a>）。</li>
         <li><strong>1 電子積分などの微分</strong>：シェルの組ごとに計算し、密度行列などと縮約して足し込みます（<a href="gradient-hessian.html">ガイド 05</a>）。</li>
       </ul>
+      <h2 id="algorithm"><span class="sec-num">08</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
+      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。ここでは、コアハミルトニアンの運動エネルギー積分と核引力積分の計算方法を説明します。
+        どちらも<a href="../overlap.html#algorithm">重なり積分</a>と同じく、原始ガウス関数の対ごとに積分を求め、規格化因子を含む縮約係数を掛けて足し合わせます。
+        以下では、中心 A、B、指数 α、β の原始ガウス関数の対について、p = α + β、P = (αA + βB)/p、K<sub>AB</sub> = exp(−αβ|A − B|²/p) とします。</p>
+      <h3>運動エネルギー</h3>
+      <ol class="steps">
+        <li><div><strong>1 次元の重なりの表を作る。</strong> <a href="../overlap.html#algorithm">重なり積分</a>と同じ漸化式で、x 軸の係数 s<sub>ij</sub>（A 側の次数 i、B 側の次数 j）を求めます。
+          次の手順で使うので、j は 2 だけ大きいところまで求めます。</div></li>
+        <li><div><strong>2 階微分を次数の組み合わせで表す。</strong> B 側の関数 x<sub>B</sub><sup>j</sup> exp(−βx<sub>B</sub>²) を x で 2 回微分すると、次数 j + 2、j、j − 2 の関数の和になります。
+          そのため、x 軸の 2 階微分の積分 ⟨i | ∂²/∂x² | j⟩ は、同じ表の値から次の式で求まります。
+          <p class="formula">D<sub>ij</sub> = 4β² s<sub>i,j+2</sub> − 2β(2j + 1) s<sub>ij</sub> + j(j − 1) s<sub>i,j−2</sub></p></div></li>
+        <li><div><strong>3 軸を組み合わせる。</strong> ラプラシアンは 3 軸の 2 階微分の和なので、運動エネルギー積分は次の式になります。
+          <p class="formula">T = −½ (π/p)<sup>3/2</sup> K<sub>AB</sub><br>× (D<sup>x</sup> s<sup>y</sup> s<sup>z</sup> + s<sup>x</sup> D<sup>y</sup> s<sup>z</sup> + s<sup>x</sup> s<sup>y</sup> D<sup>z</sup>)</p>
+          縮約と実球面調和関数への変換は、重なり積分と同じです。</div></li>
+      </ol>
+      <p>s 型同士では T = (αβ/p)(3 − 2αβ|A − B|²/p) S です。重なりの<a href="../overlap/basic.html">計算例 1</a>（規格化した s 型関数、α = β = 1 bohr<sup>−2</sup>、距離 1 bohr）では、
+        αβ/p = ½、括弧の中が 2 なので、T = S = exp(−½) ≈ 0.6065306597 になります。</p>
+      <h3>核引力</h3>
+      <p>核引力積分は、<strong>McMurchie–Davidson 法</strong>で計算します。電荷 q、位置 C の点電荷について、次の手順で求めます。</p>
+      <ol class="steps">
+        <li><div><strong>ガウス関数の積を Hermite ガウス関数で展開する。</strong> x 軸では、2 つの関数の積を、中心 P の Hermite ガウス関数（exp(−p x<sub>P</sub>²) の t 階微分）の和で表します。
+          展開係数 E<sup>ij</sup><sub>t</sub> は、E<sup>00</sup><sub>0</sub> = 1 から次の漸化式で求めます。
+          <p class="formula">E<sup>i+1,j</sup><sub>t</sub> = (1/2p) E<sup>ij</sup><sub>t−1</sub> + (P<sub>x</sub> − A<sub>x</sub>) E<sup>ij</sup><sub>t</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub><br>
+          E<sup>i,j+1</sup><sub>t</sub> = (1/2p) E<sup>ij</sup><sub>t−1</sub> + (P<sub>x</sub> − B<sub>x</sub>) E<sup>ij</sup><sub>t</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub></p>
+          y 軸と z 軸も同様です。t = 0 の係数 E<sup>ij</sup><sub>0</sub> は、重なりの係数 s<sub>ij</sub> と同じです。</div></li>
+        <li><div><strong>Boys 関数から Hermite クーロン積分を作る。</strong> T = p|P − C|² とし、Boys 関数 F<sub>m</sub>(T) = ∫<sub>0</sub><sup>1</sup> u<sup>2m</sup> exp(−Tu²) du から
+          R<sup>(m)</sup><sub>000</sub> = (−2p)<sup>m</sup> F<sub>m</sub>(T) を作ります。次の漸化式で添字を上げ、m = 0 の R<sub>tuv</sub> = R<sup>(0)</sup><sub>tuv</sub> を求めます（u、v も同様）。
+          <p class="formula">R<sup>(m)</sup><sub>t+1,u,v</sub> = (P<sub>x</sub> − C<sub>x</sub>) R<sup>(m+1)</sup><sub>tuv</sub> + t R<sup>(m+1)</sup><sub>t−1,u,v</sub></p></div></li>
+        <li><div><strong>組み合わせる。</strong> 核引力積分は次の和です。
+          <p class="formula">V = −q (2π/p) K<sub>AB</sub> Σ<sub>tuv</sub> E<sup>x</sup><sub>t</sub> E<sup>y</sup><sub>u</sub> E<sup>z</sup><sub>v</sub> R<sub>tuv</sub></p>
+          原子核が複数あるときは、各電荷の −q R<sub>tuv</sub> を先に足し合わせてから E と縮約するので、縮約は電荷の数によらず 1 回で済みます。
+          R<sub>tuv</sub> の漸化式は電荷によらず同じ形なので、4 個または 8 個の電荷を SIMD 命令でまとめて計算します。</div></li>
+        <li><div><strong>有限ガウス核と距離分離の核。</strong> 指数 ζ のガウス核では、Boys 関数の引数と (−2p)<sup>m</sup> の p を pζ/(p + ζ) に置き換え、R<sup>(m)</sup><sub>000</sub> に √(ζ/(p + ζ)) を掛けます。
+          erf(ωr)/r の核（<code class="libaoint-api">Operator::erf_nuclear</code>）は、同じ式の ζ を ω² に置き換えたものです。erfc(ωr)/r の核は、1/r の項から erf(ωr)/r の項を引いて作ります。</div></li>
+        <li><div><strong>微分を求める。</strong> 中心 A についての微分には、x<sub>A</sub><sup>i</sup> exp(−αx<sub>A</sub>²) を g<sub>i</sub> と書いたときのガウス関数の微分の関係
+          ∂g<sub>i</sub>/∂A<sub>x</sub> = 2α g<sub>i+1</sub> − i g<sub>i−1</sub> を、E の表に当てはめます（B も同様）。
+          電荷の位置 C についての微分は、∂R<sub>tuv</sub>/∂C<sub>x</sub> = −R<sub>t+1,u,v</sub> から求まります。
+          2 つのシェルの中心のうち、角運動量の大きい側の微分は直接計算せず、並進不変性 ∂/∂A + ∂/∂B + Σ<sub>c</sub> ∂/∂C<sub>c</sub> = 0 から作ります。
+          運動エネルギーも、同じ関係を表 s<sub>ij</sub> と D<sub>ij</sub> に当てはめ、角運動量の小さい側だけを直接微分します。
+          2 次微分も同じ考え方です。異なる 2 つの電荷の位置についての 2 次微分は 0 なので、計算しません。</div></li>
+      </ol>
+      <p><strong>Boys 関数</strong>は、T の範囲によって計算方法を変えます。</p>
+      <ul>
+        <li><strong>T &lt; 40</strong>：幅 0.125 の 320 区間に分け、区間ごと・m（0〜15）ごとに 7 次の多項式で近似した表を使います。
+          表は、40 桁の精度で計算した値の Chebyshev 近似で、誤差は 3 × 10<sup>−18</sup> 以下です。</li>
+        <li><strong>40 ≤ T &lt; 72</strong>：F<sub>0</sub> = ½√(π/T) から、上向きの漸化式 F<sub>m+1</sub> = [(2m + 1) F<sub>m</sub> − e<sup>−T</sup>] / (2T) で求めます。</li>
+        <li><strong>T ≥ 72</strong>：e<sup>−T</sup> が倍精度で無視できるので、F<sub>m+1</sub> = (2m + 1) F<sub>m</sub> / (2T) で求めます。</li>
+      </ul>
+      <p>重なりの計算例 1 の 2 つの s 型関数の中点に電荷 1 の点電荷を置くと、P = C なので T = 0、F<sub>0</sub>(0) = 1 です。
+        規格化因子を掛けると、V = −2√(2/π) exp(−½) ≈ −0.9678828981 になります。
+        同じ位置に ζ = 1 bohr<sup>−2</sup> のガウス核を置くと、この値に √(ζ/(p + ζ)) = 1/√3 が掛かり、V ≈ −0.5588074517 です。</p>
+      <p>実装は次のファイルにあります。</p>
+      <ul>
+        <li><strong>運動エネルギー</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a> の <code>compute_kinetic</code>。1 次元の表と D<sub>ij</sub> は <code>eval_ovlp_kin_batch_dim</code>、微分の表は <code>build_1d_shell_deriv_from_table_dim</code> で作ります。</li>
+        <li><strong>核引力</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_nuclear.cpp"><code>src/engine/md_1e_nuclear.cpp</code></a> の <code>compute_nuclear_attraction_sum</code>（積分値）と、<code>compute_nuclear_deriv1_1pass</code>・<code>compute_nuclear_deriv2_1pass</code>（微分）。
+          E の漸化式は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_internal.hpp"><code>src/engine/md_1e_internal.hpp</code></a> の <code>compute_e_coefficients</code>、Boys 関数と R<sup>(m)</sup><sub>000</sub> は <code>compute_r_integrals_simd</code>、R の漸化式は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/hermite.hpp"><code>src/engine/hermite.hpp</code></a> の <code>eval_tetrahedral_hermite_r</code> です。</li>
+        <li><strong>Boys 関数</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/boys_eval.hpp"><code>src/engine/boys_eval.hpp</code></a>。T &lt; 40 の表は <code>tools/gen_chebyshev_boys_grid.py</code> で作った <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/generated/boys_grid_cheb_data.cpp"><code>src/engine/generated/boys_grid_cheb_data.cpp</code></a> です。</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_reference.cpp"><code>tests/test_reference.cpp</code></a> では、4 倍精度（<code>__float128</code>）で別に実装した McMurchie–Davidson 法と比べています。
+        運動エネルギーの参照実装は、別の式 ½⟨∇a | ∇b⟩ を使っています。核引力では、Boys 関数の計算方法が切り替わる T = 40、72 の前後でも比べています。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> では有限差分と並進不変性で微分を確かめ、<a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> ではガウス核を ω = √ζ の <code class="libaoint-api">Operator::erf_nuclear</code> と比べています。
+        libint2 がある環境では、<a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> で libint2 とも比べます。</p>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="basis-context.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">03：ホスト側のデータから BasisContext を作る</span></a>

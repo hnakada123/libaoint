@@ -75,6 +75,7 @@
         <li><a href="#sample"><span class="toc-num">05</span>サンプルコード</a></li>
         <li><a href="#scf"><span class="toc-num">06</span>SCF での使い方</a></li>
         <li><a href="#parallel"><span class="toc-num">07</span>大きな分子・並列化</a></li>
+        <li><a href="#algorithm"><span class="toc-num">08</span>計算アルゴリズム</a></li>
       </ol>
     </div>
   </nav>
@@ -401,6 +402,59 @@ K.assign(nbf * nbf, 0.0);
         <li>スレッドごとの <var>J</var>、<var>K</var> は 2 nbf<sup>2</sup> 個の要素を使います。基底関数が多く記憶領域が足りないときは、行のブロックごとに足し込むなどの工夫が要ります。</li>
       </ul>
       <p>サンプルコードの <code>add_jk_quartet</code> と組み合わせると、1・4・16 スレッドのどれでも、<a href="#sample">05 節</a>の <code>build_jk</code> と 10<sup>−15</sup> 程度の差で同じ <var>J</var>、<var>K</var> になります。</p>
+      <h2 id="algorithm"><span class="sec-num">08</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
+      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。<code class="libaoint-api">Operator::coulomb</code> の 4 中心積分は、シェルの 4 つ組ごとに、
+        <strong>PH+MD 法</strong>（Pople–Hehre の座標回転と McMurchie–Davidson 法）と <strong>Rys 求積法</strong>のうち速いほうで計算します。
+        以下では、bra の原始関数の対（中心 A、B、指数 α、β）に p = α + β、P = (αA + βB)/p、K<sub>AB</sub> = exp(−αβ|A − B|²/p)、
+        ket の対（中心 C、D、指数 γ、δ）に q = γ + δ、Q、K<sub>CD</sub> を同様に定め、ρ = pq/(p + q)、T = ρ|P − Q|² とします。</p>
+      <ol class="steps">
+        <li><div><strong>原始関数の対を作る。</strong> bra と ket のそれぞれで、原始関数の組ごとに p、P、K<sub>AB</sub> と縮約係数の積を求めます。
+          |c<sub>a</sub> c<sub>b</sub>| K<sub>AB</sub> が <code>precision</code>（<a href="#screening">04 節</a>、既定値 0）未満の対は計算しません。
+          対のデータはスレッドごとにキャッシュし、同じシェルの組が再び現れたときに使い回します。</div></li>
+        <li><div><strong>方法を選ぶ。</strong> 4 つのシェルがどれも d 以下で、角運動量の和 L が 6 以下なら PH+MD 法を使います。g 以上のシェルを含むときは Rys 求積法を使います。
+          その間（f シェルを含むときと、L が 7 以上のとき）は、角運動量の組、スクリーニング後に残った原始関数の対の数、4 つの中心が同一平面にあるかどうかから 2 つの方法の計算時間を見積もり、速いほうを選びます。
+          見積もりの定数はコンパイル時に決まっていて、実行時の設定では変わりません。</div></li>
+        <li><div><strong>PH+MD 法。</strong> まず、A と B を結ぶ直線を z 軸にし、y 軸を AB と CD の両方に垂直にとった座標系に回します（Ishimura–Nagase の方法）。
+          この座標系では P が z 軸上にあり、C と D の y 座標が等しいので、Hermite 展開の係数の多くが 0 になります。
+          次に、<a href="../guide/matrices.html#algorithm">核引力</a>と同じ Hermite 展開の係数 E を bra と ket で求め、R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T) から P − Q を使う漸化式で R を作って、次の和を計算します。
+          <p class="formula">(ab|cd) = 2π<sup>5/2</sup> / (pq√(p + q)) · K<sub>AB</sub> K<sub>CD</sub><br>× Σ<sub>tuv</sub> Σ<sub>τμν</sub> E<sup>ab</sup><sub>tuv</sub> (−1)<sup>τ+μ+ν</sup> E<sup>cd</sup><sub>τμν</sub> R<sub>t+τ, u+μ, v+ν</sub></p>
+          この和は、角運動量の組（s・p・d の L ≤ 8 と、f を含む L ≤ 7）ごとに、記号的に展開して共通部分をまとめたコードとして生成してあります。
+          実行時に評価する特殊関数は Boys 関数だけです。4 つの中心が同一平面にある場合の専用のコードもあります。
+          最後に、元の座標系への回転、規格化、実球面調和関数への変換を、シェルごとに 1 つの行列にまとめて掛けます。</div></li>
+        <li><div><strong>Rys 求積法。</strong> 1/r<sub>12</sub> を t についての積分で表すと、被積分関数は t<sup>2</sup> の多項式と exp(−Tt<sup>2</sup>) の積になります。
+          この積分を、N = ⌊L/2⌋ + 1 点の Gauss 求積（Rys 多項式の根 t<sub>α</sub>² と重み W<sub>α</sub>）で正確に計算します。
+          根と重みは、N = 1〜13 について T を 154 区間に分けた Chebyshev 近似の表から求め、表の範囲より大きい T では漸近式を使います。
+          根ごとに、x、y、z 軸の 2 次元積分 I<sub>x</sub>、I<sub>y</sub>、I<sub>z</sub> を漸化式で作り、(ab|cd) = Σ<sub>α</sub> I<sub>x</sub> I<sub>y</sub> I<sub>z</sub> とします。
+          元の座標系のまま計算する方法と、PH+MD 法と同じ回転を使う方法があり、これも計算時間の見積もりで選びます。
+          回転後は AB が z 軸上にあるので、bra の x、y 軸の因子は 2 つのシェルの次数の和だけで決まり、計算する成分が減ります。
+          出力がすべて実球面調和関数のときは、回転後の座標系で球面調和関数に直してから、Wigner の D 行列で元の座標系に回します。</div></li>
+        <li><div><strong>距離分離の核。</strong> erf(ωr)/r の核（<code class="libaoint-api">Operator::erf_coulomb</code>）では、θ² = ω²/(ω² + ρ) として、
+          Boys 関数 F<sub>m</sub>(T) を θ<sup>2m+1</sup> F<sub>m</sub>(θ²T) に置き換えます。erfc(ωr)/r の核は、1/r の項から erf(ωr)/r の項を引いて作ります。
+          どちらも PH+MD 法と Rys 求積法の両方で計算でき、Rys 求積法では θ²T での根と重みをもう 1 組使います。</div></li>
+        <li><div><strong>微分を求める。</strong> ガウス関数の微分の関係 ∂/∂A<sub>x</sub> g<sub>a</sub> = 2α g<sub>a+1x</sub> − a<sub>x</sub> g<sub>a−1x</sub> を使い、
+          角運動量を 1 上げたシェルと 1 下げたシェルの通常の積分から微分を組み立てます。上げたシェルと下げたシェルは軸によらないので、それぞれ 1 回だけ計算して x、y、z に振り分けます。
+          PH+MD 法には、上げた 4 つ組と下げた 4 つ組を Boys 関数を共有して 1 回で計算するコードがあります。
+          Rys 求積法では、次数を広げた 2 次元積分の表から微分を 1 回で作る方法も使います。
+          4 つの中心のうち 1 つ（多くの場合、角運動量が最も大きい中心）の微分は直接計算せず、並進不変性により残り 3 つの和の符号を反転して求めます。
+          2 次微分も同じ考え方で、同じ中心では角運動量を 2 上げた・そのまま・2 下げたシェル、異なる中心では上げ下げの 4 通りの組み合わせから作ります。</div></li>
+      </ol>
+      <p><a href="#screening">04 節</a>の <code class="libaoint-api">SchwarzBounds</code> は、自分自身との 4 つ組 (ab|ab) を省略なしで計算し、シェルセットの最大値の平方根を切り上げて保存したものです。
+        微分の上限も、上げ下げしたシェルの 4 つ組から同じように求めます。</p>
+      <p>重なりの<a href="../overlap/basic.html">計算例 1</a> の 2 つの s 型関数 a、b（α = β = 1 bohr<sup>−2</sup>、距離 1 bohr）で確かめます。
+        (aa|bb) では p = q = 2、ρ = 1、T = 1 なので、規格化因子を掛けた前因子は 2/√π、F<sub>0</sub>(1) = (√π/2) erf(1) で、(aa|bb) = erf(1) ≈ 0.8427007929 です。
+        これは、2 つの球対称な電荷分布の間のクーロンエネルギー erf(√ρ R)/R（R = 1 bohr）に一致します。
+        (ab|ab) では P = Q なので T = 0 で、(ab|ab) = (2/√π) e<sup>−1</sup> ≈ 0.4151074974 です。</p>
+      <p>実装は次のファイルにあります。</p>
+      <ul>
+        <li><strong>方法の選択</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>src/engine/eri_quartet.cpp</code></a> の <code>compute_quartet_with_ph_cache</code> と、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a> の <code>prefer_phmd_quartet_k</code>・<code>evaluate_rys_direct_cost_envelope</code>。</li>
+        <li><strong>PH+MD 法</strong>：座標回転は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a> の <code>compute_ph_rotation</code>、生成したコードは <code>src/engine/generated/md_d_kern_ph_*.cpp</code>・<code>md_f_kern_ph_*.cpp</code>（生成器は <code>tools/phmd_codegen</code>）、回転・規格化・球面調和関数への変換は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/axis_transform.cpp"><code>src/engine/axis_transform.cpp</code></a> の <code>apply_ph_transform_to_modes</code> です。</li>
+        <li><strong>Rys 求積法</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a>、根と重みは <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_quad.cpp"><code>src/engine/rys_quad.cpp</code></a>、Wigner の D 行列は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a> です。</li>
+        <li><strong>微分</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>src/engine/eri_deriv.cpp</code></a>、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a>、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/derivative_shift.cpp"><code>src/engine/derivative_shift.cpp</code></a>。並進不変性で省く中心は <code>choose_derivative_dropped_center</code> で選びます。</li>
+        <li><strong>Schwarz の上限</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz.cpp"><code>src/schwarz.cpp</code></a> と <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/schwarz_diag.cpp"><code>src/engine/schwarz_diag.cpp</code></a>。</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_reference.cpp"><code>tests/test_reference.cpp</code></a> では、4 倍精度（<code>__float128</code>）で別に実装した McMurchie–Davidson 法と、積分値と 1 次・2 次微分を比べています。中心がほぼ一直線に並ぶ場合の座標回転も確かめています。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> では有限差分、並進不変性、添字の入れ替えに対する対称性を、<a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_rys_quadrature.cpp"><code>tests/test_rys_quadrature.cpp</code></a> では根と重みが Σ<sub>α</sub> W<sub>α</sub> t<sub>α</sub><sup>2m</sup> = F<sub>m</sub>(T)（m ≤ 2N − 1）を満たすことを確かめます。
+        libint2 がある環境では、<a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> で、中心が重なる場合や一直線に並ぶ場合を含む 7 通りの配置について libint2 と比べます。</p>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="../guide/matrices.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">ガイド 04：積分を行列・テンソルで一括計算する</span></a>
