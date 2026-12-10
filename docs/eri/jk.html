@@ -55,6 +55,13 @@
           積分の全体を保存すると nbf<sup>4</sup> の記憶領域が要るので、シェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> で計算し、その場で <var>J</var> と <var>K</var> に足し込みます。
           このページでは、8 重対称性と Schwarz の上限を使って <var>J</var> と <var>K</var> を作る方法を、H₂O / STO-3G の例で説明します。</p>
       </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | cd) = ∬ a(r<sub>1</sub>) b(r<sub>1</sub>) (1/r<sub>12</sub>) c(r<sub>2</sub>) d(r<sub>2</sub>) d³r<sub>1</sub> d³r<sub>2</sub></span>
+        <span class="math"><var>J</var><sub>μν</sub> = Σ<sub>λσ</sub> (μν|λσ) <var>D</var><sub>λσ</sub>,　<var>K</var><sub>μν</sub> = Σ<sub>λσ</sub> (μλ|νσ) <var>D</var><sub>λσ</sub></span>
+        <p>電子 1 の分布 a(r<sub>1</sub>)b(r<sub>1</sub>) と電子 2 の分布 c(r<sub>2</sub>)d(r<sub>2</sub>) のクーロン反発の積分です（r<sub>12</sub> = |r<sub>1</sub> − r<sub>2</sub>|、化学者表記）。
+          密度行列 <var>D</var> と縮約した Coulomb 行列 <var>J</var> と交換行列 <var>K</var> は、閉殻の Hartree–Fock 法の Fock 行列 <var>F</var> = <var>H</var> + <var>J</var> − ½<var>K</var> に入ります。</p>
+      </aside>
     </div>
   </div>
 

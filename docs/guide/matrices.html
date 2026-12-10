@@ -117,6 +117,15 @@
         微分を勾配・ヘシアンに足し込む方法は <a href="gradient-hessian.html">ガイド 05</a> で説明します。</p>
 
       <h2 id="core-hamiltonian"><span class="sec-num">02</span>コアハミルトニアンを作る</h2>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math"><var>T</var><sub>μν</sub> = ⟨χ<sub>μ</sub> | −½∇² | χ<sub>ν</sub>⟩</span>
+        <span class="math"><var>V</var><sub>μν</sub> = ⟨χ<sub>μ</sub> | −Σ<sub>A</sub> Z<sub>A</sub> / |r − R<sub>A</sub>| | χ<sub>ν</sub>⟩</span>
+        <span class="math"><var>H</var> = <var>T</var> + <var>V</var></span>
+        <p><var>T</var> は運動エネルギー行列、<var>V</var> は原子核 A（電荷 Z<sub>A</sub>、座標 R<sub>A</sub>）による核引力行列で、和 <var>H</var> をコアハミルトニアンといいます。
+          有限ガウス核では、原子核の電荷を分布 Z<sub>A</sub>(ζ<sub>A</sub>/π)<sup>3/2</sup> exp(−ζ<sub>A</sub>|r − R<sub>A</sub>|²) とし、1/|r − R<sub>A</sub>| を erf(√ζ<sub>A</sub> |r − R<sub>A</sub>|)/|r − R<sub>A</sub>| に置き換えます。
+          libaoint では、<code class="libaoint-api">Operator::nuclear</code> の点電荷の代わりに <code class="libaoint-api">GaussianCharges</code>（電荷・座標・指数 ζ<sub>A</sub>、ζ<sub>A</sub> = 0 は点電荷）を渡します。</p>
+      </aside>
       <p><a href="basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、重なり行列 <var>S</var>、
         運動エネルギー行列 <var>T</var>、核引力行列 <var>V</var> を計算して、コアハミルトニアン <var>H</var> = <var>T</var> + <var>V</var> を作ります。
         次のコードを <code>core_hamiltonian.cpp</code> として保存します。</p>

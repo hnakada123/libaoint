@@ -322,6 +322,9 @@ var { font-size: 1.08em; }
 .def-card .eyebrow { margin: 0; font-size: 0.75rem; letter-spacing: 0.1em; color: var(--muted); }
 .def-card .math { display: block; margin-top: 0.375rem; font-size: 1.3125rem; line-height: 1.6; }
 .def-card p { margin: 0.625rem 0 0; font-size: 0.84375rem; line-height: 1.75; color: var(--muted); }
+/* 本文の中に置く定義の枠（ガイド 04 のコアハミルトニアンなど） */
+.prose .def-card { margin: 0 0 1.5rem; background: var(--surface); }
+.prose .def-card p { margin: 0.625rem 0 0; color: var(--muted); }
 
 /* ---------- 本文 ---------- */
 

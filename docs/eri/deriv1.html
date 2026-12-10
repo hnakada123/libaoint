@@ -55,6 +55,13 @@
           積分の微分も全体は保存せず、シェルの 4 つ組ごとに計算して、その場で勾配に足し込みます。
           このページでは、微分のシェルセットの並び、原子ごとにまとめて計算する関数、Schwarz の上限による省略と並列化を、H₂O / STO-3G の例で説明します。</p>
       </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | cd) = ∬ a(r<sub>1</sub>) b(r<sub>1</sub>) (1/r<sub>12</sub>) c(r<sub>2</sub>) d(r<sub>2</sub>) d³r<sub>1</sub> d³r<sub>2</sub></span>
+        <span class="math">∂(μν|λσ)/∂X</span>
+        <p>電子反発積分の、原子核座標 X についての 1 次微分です。基底関数は原子核とともに動くので、X の原子に載っている基底関数を含む積分だけが変わります。
+          係数 Γ で縮約して、エネルギー勾配の 2 電子項 ½ Σ Γ<sub>μνλσ</sub> ∂(μν|λσ)/∂X を作ります。</p>
+      </aside>
     </div>
   </div>
 
