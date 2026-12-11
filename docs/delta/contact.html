@@ -45,6 +45,7 @@
             <ol class="pager">
               <li><a href="contact.html" aria-label="微分次数 0：デルタ関数の積分で 2 電子の接触項を求める" aria-current="page">0</a></li>
               <li><a href="deriv1.html" aria-label="微分次数 1：デルタ関数の積分の 1 次微分を勾配に足し込む">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：デルタ関数の積分の 2 次微分をヘシアンに足し込む">2</a></li>
             </ol>
           </nav>
         </div>
@@ -97,7 +98,7 @@
           (P|δ|cd) は 3 中心の重なり積分 ∫ P c d dr、(P|δ|Q) は重なり積分 S<sub>PQ</sub> と同じ値です。3 中心の重なり積分は <a href="../overlap-3c.html"><code class="libaoint-api">ThreeCenterOverlapEngine</code></a> でも計算でき、<a href="#sample">04 節</a>のサンプルで一致を確かめます。</li>
         <li><strong>ほかの核の極限</strong>：積分が 1 になるように正規化したガウス関数 (γ/π)<sup>3/2</sup> exp(−γr<sup>2</sup>) は、γ が大きいと δ(r) に近づきます。<a href="../geminal/f12.html">ガウス型ジェミナル</a>（<code class="libaoint-api">Operator::cgtg</code>）に指数 γ、係数 (γ/π)<sup>3/2</sup> の 1 項を渡すと、<a href="#sample">04 節</a>のサンプルの ¼ tr(DJ) との相対的な差は、γ = 10<sup>3</sup>、10<sup>4</sup>、10<sup>5</sup> で 4.5 × 10<sup>−2</sup>、4.8 × 10<sup>−3</sup>、4.8 × 10<sup>−4</sup> と、1/γ に比例して小さくなりました。
           湯川型の核 exp(−ζr)/r に ζ<sup>2</sup>/(4π) を掛けたものも δ(r) に近づきます（<a href="../yukawa/jk.html#kernels">湯川ポテンシャルのページの 02 節</a>）。</li>
-        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も作れます。シェルセットの数（12 と 78）と並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じで、勾配・ヘシアンへの足し込み方も同じです（<a href="deriv1.html">1 次微分のページ</a>）。
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も作れます。シェルセットの数（12 と 78）と並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じで、勾配・ヘシアンへの足し込み方も同じです（<a href="deriv1.html">1 次微分</a>・<a href="deriv2.html">2 次微分</a>のページ）。
           H₂O の STO-3G と cc-pVDZ で libint2（2.14.1）の <code>Operator::delta</code> と比べると、1 次微分の差は 3 × 10<sup>−14</sup> 以下、2 次微分の差は 1.2 × 10<sup>−11</sup> 以下（値の最大は 1077）でした。</li>
         <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_DELTA</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> で作ります。パラメータを設定する関数を呼ぶ必要はありません。<a href="#sample">04 節</a>のサンプルの J を C で作ると、¼ tr(DJ) は表示したすべての桁が一致しました。</li>
       </ul>

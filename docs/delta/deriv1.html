@@ -45,6 +45,7 @@
             <ol class="pager">
               <li><a href="contact.html" aria-label="微分次数 0：デルタ関数の積分で 2 電子の接触項を求める">0</a></li>
               <li><a href="deriv1.html" aria-label="微分次数 1：デルタ関数の積分の 1 次微分を勾配に足し込む" aria-current="page">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：デルタ関数の積分の 2 次微分をヘシアンに足し込む">2</a></li>
             </ol>
           </nav>
         </div>
@@ -404,12 +405,12 @@ grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
         <li><strong>非制限（UHF）</strong>：⟨Σ δ(r<sub>ij</sub>)⟩ = tr(<var>D</var><sup>α</sup><var>J</var>[<var>D</var><sup>β</sup>]) なので、第 1 項は Σ <var>D</var><sup>α</sup><sub>μν</sub><var>D</var><sup>β</sup><sub>λσ</sub> ∂(μν|δ|λσ)/∂X です。
           <code>contract_gamma</code> の Γ を <var>D</var><sup>α</sup><sub>μν</sub><var>D</var><sup>β</sup><sub>λσ</sub> + <var>D</var><sup>β</sup><sub>μν</sub><var>D</var><sup>α</sup><sub>λσ</sub> に変えて ½Γ で縮約すると、この項になります（H₂O の STO-3G で 2 つの対称行列を使い、数値微分と 6 × 10<sup>−10</sup> の差で一致）。</li>
         <li><strong>計算時間</strong>：全 4 つ組の 1 次微分を勾配に足した時間は、同じ係数の 1/r<sub>12</sub> を 1 とすると、H₂O 3 分子の cc-pVDZ（シェル 36 個）で 1.4 倍、H₂O 6 分子の STO-3G で 2.4 倍でした（precision = 0、3 回測った最小値。環境によって異なります）。</li>
-        <li><strong>ヘシアン</strong>：2 次微分は、微分次数 2 の <code class="libaoint-api">Evaluator</code> で計算できます。シェルセットの数（78）と並びは<a href="../eri/deriv2.html#layout">電子反発積分の 2 次微分</a>と同じです。</li>
+        <li><strong>ヘシアン</strong>：2 次微分は、微分次数 2 の <code class="libaoint-api">Evaluator</code> で計算できます（<a href="deriv2.html">2 次微分のページ</a>）。</li>
       </ul>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="contact.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">デルタ関数の積分で 2 電子の接触項を求める</span></a>
-        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+        <a class="page-nav-next" href="deriv2.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">デルタ関数の積分の 2 次微分をヘシアンに足し込む</span></a>
       </nav>
     </div>
   </main>
