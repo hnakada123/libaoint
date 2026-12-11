@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>漸化式の生成時展開と多段 CSE コード生成 | libaoint</title>
+  <meta name="description" content="PH+MD コード生成器（tools/phmd_codegen）が McMurchie–Davidson の漸化式を生成時に厳密な整数係数多項式へ展開し尽くし、成分横断アキュムレータ CSE・Brayton–McMullen 矩形被覆・二部テンソルネットワーク TN-UV・2-Opt TSP + 厳密 DP 分割によって演算数を削減する仕組みと、(d_xx p_x|p_x s) の省略なし恒等変形を解説します。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="build.html">ビルド</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="parallelization.html">並列化</a></li>
+          <li><a href="api.html">API リファレンス</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li><a href="theory.html">理論と実装の解説</a></li>
+            <li aria-current="page">漸化式の生成時展開と多段 CSE コード生成</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · SYMBOLIC UNROLLING &amp; MULTI-STAGE CSE</p>
+        <h1>漸化式の生成時展開と多段 CSE コード生成</h1>
+        <p class="lead"><a href="phmd.html">PH+MD 法</a>の生成カーネルは、実行時に <span class="math">E</span> 係数や <span class="math">R<sub>tuv</sub></span> の漸化式を一度も回しません。コード生成時に漸化式を厳密な整数係数多項式へ展開し尽くし、成分横断アキュムレータ共有・Brayton–McMullen 矩形被覆 CSE・二部テンソルネットワーク縮約・TSP レジスタ親和分割で直線 C++ コードへ変換する仕組みと、<span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> の省略なし恒等変形を解説します。</p>
+      </div>
+      <aside class="def-card" aria-label="生成時展開の基本恒等式">
+        <p class="eyebrow">COMPILE-TIME POLYNOMIAL FORM</p>
+        <span class="math">(ab|cd)<sub>rot, i</sub> = Σ<sub>k</sub> h<sub>k</sub>(bra, F<sub>m</sub>) · K<sub>i,k</sub>(ket)</span>
+        <p>E と R の漸化式を分子に依らない記号多項式として展開し、内側の bra ループで全成分共有の部品 h に足し込み、外側の ket ループで ket 多項式 K と線形結合するだけで縮約を完結させます。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#expansion"><span class="toc-num">01</span>生成時展開と不変量</a></li>
+        <li><a href="#two-stage"><span class="toc-num">02</span>2 段分離と成分横断 CSE</a></li>
+        <li><a href="#walkthrough"><span class="toc-num">03</span>(d<sub>xx</sub>p<sub>x</sub>|p<sub>x</sub>s) 恒等変形</a></li>
+        <li><a href="#ir-opt"><span class="toc-num">04</span>型付き IR 多段最適化</a></li>
+        <li><a href="#metrics"><span class="toc-num">05</span>型別の演算削減効果</a></li>
+        <li><a href="#boundary"><span class="toc-num">06</span>直線コードの限界と Rys</a></li>
+        <li><a href="#implementation"><span class="toc-num">07</span>検証・実装と文献</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="expansion" aria-labelledby="expansion-title">
+      <h2 class="section-title" id="expansion-title"><span class="sec-num">01</span>漸化式を「生成時に」展開し尽くす設計思想と単項式不変量</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">漸化式 0 回</span><span class="acc-stat-label">実行時は E 表も R 表も構築せず、Boys 関数 F<sub>m</sub>(T)（または一般核モーメント）と直線積和のみで評価</span></li>
+        <li><span class="acc-stat-value">194× 集約</span><span class="acc-stat-label">(dd|dd) 全成分が参照する延べ 70,324 回の bra 積を 362 個の共有アキュムレータ h に集約</span></li>
+        <li><span class="acc-stat-value">17.4× 削減</span><span class="acc-stat-label">(dd|dd) の Stage-2 単項式 161,091 項を TN-UV 二部縮約と多段 BM-CSE で 9,271 乗算へ圧縮</span></li>
+        <li><span class="acc-stat-value">1 ビット不変</span><span class="acc-stat-label">近似を一切含まない厳密整数多項式の恒等変形（梯子順と倍精度丸め誤差内で完全一致）</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 実行時ループから「コンパイル前に確定した整数係数多項式」へ</h3>
+        <p><a href="mcmurchie-davidson.html">McMurchie–Davidson 法</a>の教科書的な実装では、原始ガウス対ごとに 1 次元 Hermite 係数 <span class="math">E<sup>ij</sup><sub>t</sub></span> と 3 次元補助積分 <span class="math">R<sup>(m)</sup><sub>tuv</sub></span> の配列を漸化式ループで埋め、最後に三重和で縮約します。さらに <a href="phmd.html#ph-rotation">Pople–Hehre（PH）座標回転</a>を行うと <span class="math">PA<sub>x</sub> = PA<sub>y</sub> = PB<sub>x</sub> = PB<sub>y</sub> = QC<sub>y</sub> = QD<sub>y</sub> = 0</span>（共面配置では加えて <span class="math">PQ<sub>y</sub> = 0</span>）が成立し、奇パリティの <span class="math">E</span> 係数が大量にゼロになります。</p>
+        <p>しかし、実行時に配列とループを残したままでは「ゼロになる要素をスキップする分岐」や「小さな固定長配列への読み書き」自体がオーバーヘッドになります。そこで libaoint のコード生成器 <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a>（<code>PolyCtx</code>）は、<strong>PH ゼロ条件を最初から代入した状態で <span class="math">E</span> と <span class="math">R</span> の漸化式を Python の任意精度整数上で最後まで記号展開</strong>します。消える枝は多項式の生成段階で完全に消滅し、回転座標系の各直交成分は次の閉形式の整数係数多項式になります。</p>
+        <p class="formula">(ab|cd)<sub>rot, idx</sub> = pref · Σ （整数係数 c）<br>　× (PA<sub>z</sub><sup>a</sup> PB<sub>z</sub><sup>b</sup> σ<sub>b</sub><sup>c<sub>b</sub></sup>) × (QC<sub>x</sub><sup>d</sup> QD<sub>x</sub><sup>e</sup> QC<sub>z</sub><sup>f</sup> QD<sub>z</sub><sup>g</sup> σ<sub>k</sub><sup>h</sup> PQ<sub>x</sub><sup>i</sup> PQ<sub>y</sub><sup>j′</sup>)<br>　× PQ<sub>z</sub><sup>j</sup> ρ<sup>m</sup> F<sub>m</sub>(T)</p>
+        <p>ここで <span class="math">σ<sub>b</sub> = 1/(2p)</span>、<span class="math">σ<sub>k</sub> = 1/(2q)</span>、<span class="math">pref = [2π<sup>5/2</sup> / (pq√(p + q))] K<sub>AB</sub> K<sub>CD</sub></span>（縮約係数込み）です。</p>
+
+        <h3>1.2 単項式不変量 deg(ρ) = m と PH 回転による変数担当の分離</h3>
+        <p>展開されたすべての単項式には、生成器が自動検証する 2 つの構造的性質があります。</p>
+        <ol>
+          <li><strong>単項式不変量（<span class="math">F<sub>m</sub></span> の唯一性と <span class="math">ρ<sup>m</sup></span> の対結合）</strong>：<span class="math">R</span> 漸化式の種 <span class="math">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T)</span> において <span class="math">ρ</span> と <span class="math">F<sub>m</sub></span> は必ず同じ次数 <span class="math">m</span> の対で生まれ、以降の漸化式 <span class="math">R<sup>(m)</sup><sub>t+1,u,v</sub> = PQ<sub>x</sub> R<sup>(m+1)</sup><sub>t,u,v</sub> + t R<sup>(m+1)</sup><sub>t−1,u,v</sub></span> は <span class="math">ρ</span> を一切掛け足しません。したがって<strong>展開後のどの単項式もちょうど 1 個の <span class="math">F<sub>m</sub>(T)</span> を含み、<span class="math">ρ</span> の指数は必ず <span class="math">m</span> に一致</strong>します（<code>algebra.py</code> の <code>decompose_monomial</code> が全単項式でこの不変量を強制検査し、違反があれば即座に生成を中断します）。</li>
+          <li><strong>PH 回転の隠れた貢献（<span class="math">PQ<sub>x</sub>, PQ<sub>y</sub></span> の ket 専用変数化）</strong>：回転しない一般座標系では <span class="math">PQ = P − Q</span> の 3 成分すべてが bra（<span class="math">P</span>）と ket（<span class="math">Q</span>）の両方の原始指数に依存します。ところが PH 座標系では bra の合成中心 <span class="math">P = (0, 0, P<sub>z</sub>)</span> が <span class="math">z</span> 軸上に拘束されるため、<strong><span class="math">PQ<sub>x</sub> = −Q<sub>x</sub></span> は ket の原始対だけで決まり、<span class="math">PQ<sub>y</sub></span> に至っては四重項全体で定数</strong>になります。bra と ket をまたぐ幾何変数が <span class="math">PQ<sub>z</sub></span> ただ 1 つに減ることが、次節の 2 段分離を可能にする決定的な鍵です。</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap section" id="two-stage" aria-labelledby="two-stage-title">
+      <h2 class="section-title" id="two-stage-title"><span class="sec-num">02</span>Stage-1 / Stage-2 分離と成分横断アキュムレータ CSE</h2>
+      <div class="prose acc-prose">
+        <h3>2.1 12 アトムの担当分離と 3 つ組キー <code>(m, j, bra)</code></h3>
+        <p>01 節の 12 個の幾何・指数アトムを「どのループで値が決まるか」で分類すると、次の 3 群にきれいに分かれます。</p>
+        <ul>
+          <li><strong>bra 専用（3 個）</strong>：<span class="math">PA<sub>z</sub>, PB<sub>z</sub>, σ<sub>b</sub></span> — bra 原始対ごとに決まる単項式 <span class="math">b = PA<sub>z</sub><sup>a</sup> PB<sub>z</sub><sup>b</sup> σ<sub>b</sub><sup>c<sub>b</sub></sup></span></li>
+          <li><strong>bra・ket 結合（3 個）</strong>：<span class="math">PQ<sub>z</sub>, ρ, T</span>（および <span class="math">F<sub>m</sub>(T)</span> と前因子 <span class="math">pref</span>） — 内側ループで <span class="math">s<sub>m,j</sub> = pref · (−2ρ)<sup>m</sup> F<sub>m</sub>(T) · PQ<sub>z</sub><sup>j</sup></span> を形成</li>
+          <li><strong>ket 専用（7 個）</strong>：<span class="math">QC<sub>x</sub>, QD<sub>x</sub>, QC<sub>z</sub>, QD<sub>z</sub>, σ<sub>k</sub>, PQ<sub>x</sub>, PQ<sub>y</sub></span> — <strong>内側の bra ループに対して完全に不変</strong></li>
+        </ul>
+        <p>そこでジェネレータ（<code>build_accumulator_table</code>）は、全出力成分の展開多項式を横断して<strong>3 つ組キー <span class="math">(m, j, b)</span>（Boys 次数 <span class="math">m</span>、<span class="math">PQ<sub>z</sub></span> のべき <span class="math">j</span>、bra 単項式 <span class="math">b</span>）</strong>が同じ単項式をすべて同じバケットに集め、1 個の共有アキュムレータ変数 <code>h[k]</code> を割り当てます。これが論文（Ishimura–Nagase, 2008）の擬似コードにはない、libaoint のコードジェネレータの中核となる<strong>成分横断共通部分式除去（cross-component CSE）</strong>です。</p>
+      </div>
+
+      <figure class="acc-figure" aria-label="Stage-1 と Stage-2 の二段階パイプライン図">
+        <svg viewBox="0 0 780 236" role="img" aria-label="外側 ket ループで ket 単項式 k を前計算し、内側 bra ループ（Stage 1）では Boys 関数評価と共有アキュムレータ h への積和のみを実行し、bra ループ終了後の Stage 2 で h と k の線形結合から代表成分を組み立て、最後に軸対称コピーを行う構造図" style="display:block;width:100%;height:auto">
+          <defs>
+            <marker id="cgArr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0e5e56"/></marker>
+          </defs>
+          <rect x="8" y="8" width="764" height="220" rx="8" fill="#f7faf9" stroke="#d3dcd8"/>
+          <text x="24" y="30" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#4a5a61" letter-spacing="0.06em">OUTER KET LOOP (K_ket PRIMITIVE PAIRS, 4-LANE SIMD BATCHED WHEN K_ket ≥ 4)</text>
+
+          <!-- Box 1: Ket hoisting -->
+          <rect x="24" y="46" width="166" height="128" rx="6" fill="#ffffff" stroke="#9ab0aa" stroke-width="1.4"/>
+          <text x="107" y="68" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#4a5a61">KET HOISTING</text>
+          <text x="107" y="90" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">ket 単項式 DAG</text>
+          <text x="107" y="112" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#2e3d44">k[0..N_k-1]</text>
+          <text x="107" y="133" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#4a5a61">σ_k, QC_xz, QD_xz,</text>
+          <text x="107" y="150" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#4a5a61">PQ_x, PQ_y を 1 回構築</text>
+
+          <line x1="190" y1="110" x2="216" y2="110" stroke="#0e5e56" stroke-width="1.6" marker-end="url(#cgArr)"/>
+
+          <!-- Box 2: Stage 1 (Inner Bra loop) -->
+          <rect x="220" y="46" width="218" height="128" rx="6" fill="#dff1ec" stroke="#0e5e56" stroke-width="1.7"/>
+          <text x="329" y="68" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#0a524a">STAGE 1 · INNER BRA LOOP (× K_bra)</text>
+          <text x="329" y="90" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12.5" font-weight="700" fill="#0a524a">共有アキュムレータ h 蓄積</text>
+          <text x="329" y="112" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#14232c">F_0..F_L → s_mj → h[k] += s_mj * b</text>
+          <text x="329" y="133" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#2e3d44">ket 多項式は一切登場しない</text>
+          <text x="329" y="150" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#0a524a">全代表成分で h[0..N_h-1] を共有</text>
+
+          <line x1="438" y1="110" x2="464" y2="110" stroke="#0e5e56" stroke-width="1.6" marker-end="url(#cgArr)"/>
+
+          <!-- Box 3: Stage 2 -->
+          <rect x="468" y="46" width="182" height="128" rx="6" fill="#e4edf9" stroke="#1b4f95" stroke-width="1.6"/>
+          <text x="559" y="68" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#17498a">STAGE 2 · ONCE PER KET</text>
+          <text x="559" y="90" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#17498a">代表成分の直線組み立て</text>
+          <text x="559" y="112" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#14232c">out += Σ U(h) * V(k)</text>
+          <text x="559" y="133" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#2e3d44">BM-CSE / TN-UV 縮約</text>
+          <text x="559" y="150" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#2e3d44">TSP + DP レジスタ分割</text>
+
+          <line x1="650" y1="110" x2="674" y2="110" stroke="#0e5e56" stroke-width="1.6" marker-end="url(#cgArr)"/>
+
+          <!-- Box 4: CYL copy -->
+          <rect x="678" y="46" width="80" height="128" rx="6" fill="#ffffff" stroke="#9ab0aa" stroke-width="1.4"/>
+          <text x="718" y="74" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10" font-weight="600" fill="#4a5a61">POST-LOOP</text>
+          <text x="718" y="98" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#14232c">軸対称</text>
+          <text x="718" y="116" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#14232c">一括転写</text>
+          <text x="718" y="142" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="9.5" fill="#4a5a61">O(1) copy</text>
+
+          <text x="24" y="204" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#3f5058">計算量の分離：内側ループ（<tspan font-family="'IBM Plex Mono', monospace">K_bra × K_ket</tspan> 回）は <tspan font-family="'IBM Plex Mono', monospace">N_h</tspan> 個の <tspan font-family="'IBM Plex Mono', monospace">h</tspan> 更新のみ。重たい成分組み立ては外側ループ（<tspan font-family="'IBM Plex Mono', monospace">K_ket</tspan> 回）へ括り出される。</text>
+        </svg>
+        <figcaption class="acc-figcaption">図 1　生成 PH+MD カーネルの 2 段パイプライン。縮約が深いシェル対ほど、内側ループから ket 側の仕事と成分別の枝分かれを追い出した効果が <span class="math">K<sub>bra</sub></span> 倍になって効きます。</figcaption>
+      </figure>
+
+      <div class="prose acc-prose">
+        <h3>2.2 生成コードの骨格と演算子差し替え</h3>
+        <p>最小級の生成カーネルである <span class="math">(ps|ps)</span>（<code>src/engine/generated/md_d_kern_ph_L2.cpp</code> の <code>eval_ket_simd_1010</code> / <code>stage2_eri_1010</code>）を見ると、実行時に起きていることの単純さがそのまま読み取れます。</p>
+        <div class="code-block">
+          <div class="code-head"><span>src/engine/generated/md_d_kern_ph_L2.cpp（(ps|ps) = 1010 の 4-ket SIMD 経路より抜粋）</span></div>
+          <pre><code>// 1. ket ループ先頭：ket 専用単項式 k[0..11] を 1 回だけ構築
+PhmdSimd k[12];
+k[0] = sigma_k;          k[1] = QCz;              k[2] = QCx;
+k[3] = k[0] * PQy;       k[4] = k[0] * PQx;       ...
+k[11] = k[4] * PQx;      // = sigma_k * PQx^2
+
+// 2. Stage 1（bra ループ）：特殊関数は boys_func_maybe_lr_phmd のみ、8 個の h に蓄積
+PhmdSimd h[8] = {};
+for (int ibra = 0; ibra &lt; n_bra_prim; ++ibra) {
+  ...
+  boys_func_maybe_lr_phmd(T, rho, 2, F, core);   // Coulomb / RSH / 一般二体核すべて共用
+  const double b0 = sigma_b, b1 = PAz;
+  const PhmdSimd s00 = pf * F[0], s10 = pf * rF[1], s11 = pf * rF[1] * PQz, ...;
+  h[0] += s00 * b1;   h[1] += s10 * b0;   ...   h[7] += s22 * b0;
+}
+
+// 3. Stage 2（bra ループ外）：h と k の線形結合だけで全 9 成分を出力
+out[0] -= h[5] * k[11] + h[1] * (k[0] - k[8]);
+...
+out[8] -= (h[1] + h[4] + h[7]) * k[0] - (h[0] + h[3]) * k[1];</code></pre>
+        </div>
+        <p>ここで <code>rF[m]</code> は <span class="math">(−2ρ)<sup>m</sup> F<sub>m</sub>(T)</span> です。また <code>boys_func_maybe_lr_phmd</code> は通常の Coulomb だけでなく、範囲分離 Coulomb（<code>erf_coulomb</code> / <code>erfc_coulomb</code> / <code>erfx_coulomb</code>）や一般等方二体核（湯川・Slater・ガウスジェミナル・接触・<span class="math">r<sub>12</sub></span>）の動径モーメントを同じ引数スロット <code>F[0..L]</code> に供給するため、<strong>焼き込まれた多項式コードを 1 文字も変えずに全二体演算子で同じ生成カーネルが動作</strong>します。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="walkthrough" aria-labelledby="walkthrough-title">
+      <h2 class="section-title" id="walkthrough-title"><span class="sec-num">03</span>省略なしの恒等変形：(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) の 8 項から実生成 C++ コードまで</h2>
+      <div class="prose acc-prose">
+        <p>生成カーネルに並ぶ <code>h[3]</code> や <code>hc[0] * kh[0]</code> が教科書の <span class="math">E × E × R</span> 漸化式とどう繋がっているのかを、<a href="mcmurchie-davidson.html#walkthrough">MD 法ページ 06 節</a>および <a href="phmd.html#walkthrough">PH+MD 法ページ 04 節</a>と同一の単一原始四重項 <span class="math">(dp|ps)</span> の第 0 成分 <strong><span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span></strong> を題材に、途中の式変形を 1 段も省略せずに追います。すべての数値はリポジトリ同梱の <a href="https://github.com/hnakada123/libaoint/blob/main/tools/doc_examples/dpps_reorder_check.py"><code>tools/doc_examples/dpps_reorder_check.py</code></a> と <a href="https://github.com/hnakada123/libaoint/blob/main/tools/doc_examples/dpps_generator_order.py"><code>dpps_generator_order.py</code></a> でそのまま再現できます。</p>
+
+        <h3>Step 1　出発点の 4 生存項と「種 = 1」規約</h3>
+        <p>この単一原始四重項の PH 回転後のパラメータは <span class="math">p = 2.9</span>（<span class="math">σ<sub>b</sub> = 1/(2p) = 0.17241379</span>）、<span class="math">q = 1.9</span>（<span class="math">σ<sub>k</sub> = 1/(2q) = 0.26315789</span>）、<span class="math">ρ = 1.14791667</span>、<span class="math">QC<sub>x</sub> = 0.42703224</span>、<span class="math">PQ<sub>x</sub> = +0.26060537</span>、<span class="math">T = 2.91355418</span>、前因子込みスケール <span class="math">scale = [2π<sup>5/2</sup>/(pq√(p+q))] K<sub>AB</sub> K<sub>CD</sub> = 0.17543401</span> です。</p>
+        <p><span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> は <span class="math">x</span> 軸にのみ角運動量（bra 側 <span class="math">l<sub>xa</sub> = 2, l<sub>xb</sub> = 1</span>、ket 側 <span class="math">l<sub>xc</sub> = 1, l<sub>xd</sub> = 0</span>）を持つため、<span class="math">y, z</span> の Hermite 添字はすべて 0 に固定されます。さらに PH 座標系では <span class="math">PA<sub>x</sub> = PB<sub>x</sub> = 0</span> のパリティ則により <span class="math">E<sup>21</sup><sub>0</sub> = E<sup>21</sup><sub>2</sub> = 0</span> が消え、種を 1 とする規約（<span class="math">K<sub>AB</sub> K<sub>CD</sub></span> を <code>scale</code> に括り出す規約）で生き残るのは <span class="math">t ∈ {1, 3}</span>, <span class="math">τ ∈ {0, 1}</span> の次の <strong>4 項の和 <span class="math">S</span></strong> です。</p>
+        <p class="formula">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)<sub>rot</sub> = scale × S<br>S = E<sup>21</sup><sub>1</sub> ( E<sup>10</sup><sub>0</sub> R<sub>100</sub> − E<sup>10</sup><sub>1</sub> R<sub>200</sub> ) + E<sup>21</sup><sub>3</sub> ( E<sup>10</sup><sub>0</sub> R<sub>300</sub> − E<sup>10</sup><sub>1</sub> R<sub>400</sub> )</p>
+
+        <h3>Step 2　E と R の梯子を「数値」ではなく「記号のまま」登る</h3>
+        <p>ここで数値を代入するのを我慢し、<span class="math">E</span> と <span class="math">R</span> の漸化式を記号のまま登ります。bra <span class="math">x</span> 方向は中央項（<span class="math">PA<sub>x</sub>, PB<sub>x</sub></span>）がゼロの 2 項漸化式 <span class="math">E<sup>i+1,j</sup><sub>t</sub> = σ<sub>b</sub> E<sup>ij</sup><sub>t−1</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub></span> なので、<span class="math">E<sup>10</sup><sub>1</sub> = σ<sub>b</sub></span> → <span class="math">E<sup>20</sup><sub>0</sub> = σ<sub>b</sub>, E<sup>20</sup><sub>2</sub> = σ<sub>b</sub><sup>2</sup></span> → <strong><span class="math">E<sup>21</sup><sub>1</sub> = 3σ<sub>b</sub><sup>2</sup></span></strong>、<strong><span class="math">E<sup>21</sup><sub>3</sub> = σ<sub>b</sub><sup>3</sup></span></strong> と単項式に潰れます。ket <span class="math">x</span> 方向も 1 段だけなので <strong><span class="math">E<sup>10</sup><sub>0</sub> = QC<sub>x</sub></span></strong>、<strong><span class="math">E<sup>10</sup><sub>1</sub> = σ<sub>k</sub></span></strong> です。同様に <span class="math">R<sub>100</sub>〜R<sub>400</sub></span> を種 <span class="math">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub></span> から記号展開すると表 1 が得られます。</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-1">表 1　E 係数と R<sub>t00</sub> の記号展開式および梯子数値との照合</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="EとRの記号展開式と数値照合">
+        <thead>
+          <tr><th scope="col">中間量</th><th scope="col">漸化式からの記号展開結果</th><th scope="col" class="num">式の評価値（種 = 1）</th><th scope="col">不変量の確認</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><span class="math">E<sup>21</sup><sub>1</sub></span> (bra)</th><td><span class="math">3 σ<sub>b</sub><sup>2</sup></span></td><td class="num">+0.08917955</td><td><span class="math">σ<sub>b</sub></span> のみ（bra 専用）</td></tr>
+          <tr><th scope="row"><span class="math">E<sup>21</sup><sub>3</sub></span> (bra)</th><td><span class="math">σ<sub>b</sub><sup>3</sup></span></td><td class="num">+0.00512526</td><td><span class="math">σ<sub>b</sub></span> のみ（bra 専用）</td></tr>
+          <tr><th scope="row"><span class="math">E<sup>10</sup><sub>0</sub>, E<sup>10</sup><sub>1</sub></span> (ket)</th><td><span class="math">QC<sub>x</sub>,　σ<sub>k</sub></span></td><td class="num">+0.42703224, +0.26315789</td><td>ket 専用</td></tr>
+          <tr><th scope="row"><span class="math">R<sub>100</sub></span></th><td><span class="math">−2 ρ PQ<sub>x</sub> F<sub>1</sub></span></td><td class="num">−0.04689463</td><td><span class="math">m = 1</span>：<span class="math">ρ<sup>1</sup> F<sub>1</sub></span></td></tr>
+          <tr><th scope="row"><span class="math">R<sub>200</sub></span></th><td><span class="math">4 ρ<sup>2</sup> PQ<sub>x</sub><sup>2</sup> F<sub>2</sub> − 2 ρ F<sub>1</sub></span></td><td class="num">−0.16883471</td><td><span class="math">m = 2, 1</span>：各項 <span class="math">ρ<sup>m</sup> F<sub>m</sub></span></td></tr>
+          <tr><th scope="row"><span class="math">R<sub>300</sub></span></th><td><span class="math">−8 ρ<sup>3</sup> PQ<sub>x</sub><sup>3</sup> F<sub>3</sub> + 12 ρ<sup>2</sup> PQ<sub>x</sub> F<sub>2</sub></span></td><td class="num">+0.12418863</td><td><span class="math">m = 3, 2</span>：各項 <span class="math">ρ<sup>m</sup> F<sub>m</sub></span></td></tr>
+          <tr><th scope="row"><span class="math">R<sub>400</sub></span></th><td><span class="math">16 ρ<sup>4</sup> PQ<sub>x</sub><sup>4</sup> F<sub>4</sub> − 48 ρ<sup>3</sup> PQ<sub>x</sub><sup>2</sup> F<sub>3</sub> + 12 ρ<sup>2</sup> F<sub>2</sub></span></td><td class="num">+0.40685642</td><td><span class="math">m = 4, 3, 2</span>：各項 <span class="math">ρ<sup>m</sup> F<sub>m</sub></span></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>Step 3　代入して分配法則で開く（8 個の単項式、E と R の消滅）</h3>
+        <p>表 1 の記号式を Step 1 の <span class="math">S</span> に代入して括弧をすべて開くと、中間テーブル <span class="math">E</span> と <span class="math">R</span> が完全に消え、表 2 の <strong>8 個の単項式</strong>になります。</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-2">表 2　展開して得られた 8 個の単項式と数値検算</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="展開された8個の単項式">
+        <thead>
+          <tr><th scope="col" class="num">#</th><th scope="col">由来 <span class="math">(t, τ)</span></th><th scope="col">単項式</th><th scope="col">3 つ組キー <span class="math">(m, j, bra)</span></th><th scope="col" class="num">数値</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">1</td><td><span class="math">(1, 0)</span></td><td><span class="math">−6 σ<sub>b</sub><sup>2</sup> QC<sub>x</sub> PQ<sub>x</sub> · ρ F<sub>1</sub></span></td><td><code>(m=1, j=0, σ_b^2)</code></td><td class="num">−1.7858669186e−03</td></tr>
+          <tr><td class="num">2</td><td><span class="math">(1, 1)</span></td><td><span class="math">+6 σ<sub>b</sub><sup>2</sup> σ<sub>k</sub> · ρ F<sub>1</sub></span></td><td><code>(m=1, j=0, σ_b^2)</code></td><td class="num">+4.2230025687e−03</td></tr>
+          <tr><td class="num">3</td><td><span class="math">(1, 1)</span></td><td><span class="math">−12 σ<sub>b</sub><sup>2</sup> σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup> · ρ<sup>2</sup> F<sub>2</sub></span></td><td><code>(m=2, j=0, σ_b^2)</code></td><td class="num">−2.6073849715e−04</td></tr>
+          <tr><td class="num">4</td><td><span class="math">(3, 0)</span></td><td><span class="math">+12 σ<sub>b</sub><sup>3</sup> QC<sub>x</sub> PQ<sub>x</sub> · ρ<sup>2</sup> F<sub>2</sub></span></td><td><code>(m=2, j=0, σ_b^3)</code></td><td class="num">+2.7992258873e−04</td></tr>
+          <tr><td class="num">5</td><td><span class="math">(3, 1)</span></td><td><span class="math">−12 σ<sub>b</sub><sup>3</sup> σ<sub>k</sub> · ρ<sup>2</sup> F<sub>2</sub></span></td><td><code>(m=2, j=0, σ_b^3)</code></td><td class="num">−6.6192715647e−04</td></tr>
+          <tr><td class="num">6</td><td><span class="math">(3, 0)</span></td><td><span class="math">−8 σ<sub>b</sub><sup>3</sup> QC<sub>x</sub> PQ<sub>x</sub><sup>3</sup> · ρ<sup>3</sup> F<sub>3</sub></span></td><td><code>(m=3, j=0, σ_b^3)</code></td><td class="num">−8.1169184284e−06</td></tr>
+          <tr><td class="num">7</td><td><span class="math">(3, 1)</span></td><td><span class="math">+48 σ<sub>b</sub><sup>3</sup> σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup> · ρ<sup>3</sup> F<sub>3</sub></span></td><td><code>(m=3, j=0, σ_b^3)</code></td><td class="num">+1.1516345485e−04</td></tr>
+          <tr><td class="num">8</td><td><span class="math">(3, 1)</span></td><td><span class="math">−16 σ<sub>b</sub><sup>3</sup> σ<sub>k</sub> PQ<sub>x</sub><sup>4</sup> · ρ<sup>4</sup> F<sub>4</sub></span></td><td><code>(m=4, j=0, σ_b^3)</code></td><td class="num">−1.9851083376e−06</td></tr>
+          <tr><th scope="row" colspan="4">8 単項式の合計 <span class="math">S</span>（梯子順の和との差 <span class="math">4.34 × 10<sup>−19</sup></span>）</th><td class="num"><strong>+1.8994540134e−03</strong></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>Step 4　3 つ組キーで括り出し、実生成カーネル <code>stage2_eri_2110</code> と 1 対 1 に対応付ける</h3>
+        <p>表 2 の右から 2 列目のキー <span class="math">(m, j, bra)</span> を見ると、8 個の単項式は <strong>5 種類のアキュムレータ</strong>に集約されます。実際の生成 C++ カーネル（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/generated/md_d_kern_ph_L4.cpp"><code>md_d_kern_ph_L4.cpp</code></a> の <code>eval_ket_simd_2110</code> / <code>stage2_eri_2110</code>）では、<code>h</code> の定義に前因子 <code>pf</code>（= <code>scale</code>）と <span class="math">R</span> の種の係数 <span class="math">(−2)<sup>m</sup></span> まで折り込んでいるため、ket 多項式側は <span class="math">(−2)<sup>m</sup></span> で割った整数係数になります。</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-3">表 3　5 グループへの括り出しと現行生成カーネル <code>md_d_kern_ph_L4.cpp</code> の変数対応</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="5本のアキュムレータと実C++コードの対応">
+        <thead>
+          <tr>
+            <th scope="col">単項式 #</th>
+            <th scope="col">素の <span class="math">h̃<sub>i</sub> = ρ<sup>m</sup> F<sub>m</sub> bra</span></th>
+            <th scope="col">素の ket 多項式</th>
+            <th scope="col">実カーネルの <code>h</code>（<span class="math">pf·(−2)<sup>m</sup></span> 込み）</th>
+            <th scope="col">実カーネルの ket 因子（<span class="math">÷ (−2)<sup>m</sup></span>）</th>
+            <th scope="col" class="num">scale 前の積</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num">#1, #2</td>
+            <td><span class="math">ρ F<sub>1</sub> σ<sub>b</sub><sup>2</sup></span></td>
+            <td><span class="math">6σ<sub>k</sub> − 6 QC<sub>x</sub> PQ<sub>x</sub></span></td>
+            <td><code>h[3] += s10 * b0</code></td>
+            <td><code>-3 * (k[0] - k[8]) = -3 * kh[0]</code></td>
+            <td class="num">+2.4371356502e−03</td>
+          </tr>
+          <tr>
+            <td class="num">#3</td>
+            <td><span class="math">ρ<sup>2</sup> F<sub>2</sub> σ<sub>b</sub><sup>2</sup></span></td>
+            <td><span class="math">−12 σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup></span></td>
+            <td><code>h[17] += s20 * b0</code></td>
+            <td><code>-3 * k[11]</code></td>
+            <td class="num">−2.6073849715e−04</td>
+          </tr>
+          <tr>
+            <td class="num">#4, #5</td>
+            <td><span class="math">ρ<sup>2</sup> F<sub>2</sub> σ<sub>b</sub><sup>3</sup></span></td>
+            <td><span class="math">−12σ<sub>k</sub> + 12 QC<sub>x</sub> PQ<sub>x</sub></span></td>
+            <td><code>h[18] += s20 * b1</code></td>
+            <td><code>-3 * (k[0] - k[8]) = -3 * kh[0]</code></td>
+            <td class="num">−3.8200456775e−04</td>
+          </tr>
+          <tr>
+            <td class="num">#6, #7</td>
+            <td><span class="math">ρ<sup>3</sup> F<sub>3</sub> σ<sub>b</sub><sup>3</sup></span></td>
+            <td><span class="math">48σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup> − 8 QC<sub>x</sub> PQ<sub>x</sub><sup>3</sup></span></td>
+            <td><code>h[34] += s30 * b1</code></td>
+            <td><code>-(6 * k[11] - k[29])</code></td>
+            <td class="num">+1.0704653642e−04</td>
+          </tr>
+          <tr>
+            <td class="num">#8</td>
+            <td><span class="math">ρ<sup>4</sup> F<sub>4</sub> σ<sub>b</sub><sup>3</sup></span></td>
+            <td><span class="math">−16 σ<sub>k</sub> PQ<sub>x</sub><sup>4</sup></span></td>
+            <td><code>h[46] += s40 * b1</code></td>
+            <td><code>-k[34]</code></td>
+            <td class="num">−1.9851083376e−06</td>
+          </tr>
+          <tr>
+            <th scope="row" colspan="5">合計 <span class="math">S = +1.8994540134 × 10<sup>−3</sup></span>　→　<span class="math">scale × S</span>（回転系での <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span>、梯子順と 16 桁一致）</th>
+            <td class="num"><strong>+3.332288276130e−04</strong></td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>ここで表 3 の 1 行目と 3 行目に注目すると、<code>h[3]</code> と <code>h[18]</code> に掛かる ket 因子がどちらもまったく同じ <code>-3 * kh[0]</code>（ただし <code>kh[0] = k[0] - k[8] = sigma_k - QCx * PQx</code>）になっています。さらに次節の Brayton–McMullen 2 リテラル矩形抽出が「<code>h[3] + h[18]</code> という和は他の 10 個以上の成分にも繰り返し現れる」ことを自動検出し、2 項キューブ <code>hc[0] = h[3] + h[18]</code> を定義します。その結果、実際にコミットされている <code>stage2_eri_2110</code> の第 0 成分のコードは次の 1 行になります。</p>
+        <div class="code-block">
+          <div class="code-head"><span>src/engine/generated/md_d_kern_ph_L4.cpp（stage2_eri_2110 の第 0 成分、実コードそのまま）</span></div>
+          <pre><code>// b0 = sigma_b^2, b1 = sigma_b^3
+// k[0] = sigma_k, k[8] = QCx*PQx, k[11] = sigma_k*PQx^2, k[29] = QCx*PQx^3, k[34] = sigma_k*PQx^4
+hc[0] = h[3] + h[18];
+kh[0] = k[0] - k[8];
+...
+out[CompactOut ? 0 : 0] -= 3.0 * (h[17] * k[11]) + h[46] * k[34]
+                         + 3.0 * (hc[0] * kh[0]) + h[34] * (6.0 * k[11] - k[29]);</code></pre>
+        </div>
+        <p>一見すると謎の添字に見える生成コードが、<strong>Step 1〜Step 4 の純粋な分配法則と括り出し（恒等変形）の最終結果そのもの</strong>であり、しかも <span class="math">(dp|ps)</span> 54 成分全体では延べ <strong>444 回</strong>の <code>h</code> 参照がわずか <strong>51 個</strong>の <code>h[0..50]</code> で賄われている（Stage 1 の仕事が <strong>8.7 分の 1</strong>、例えば <code>h[18]</code> 1 個だけで 54 成分中 30 成分に使い回される）ことが分かります。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="ir-opt" aria-labelledby="ir-opt-title">
+      <h2 class="section-title" id="ir-opt-title"><span class="sec-num">04</span>型付き IR 上の 4 段階コンパイラ最適化（<code>optimize.py</code>）</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">最小深さ DAG</span><span class="acc-stat-label">ket 単項式群の乗算木深さを最小化しスーパースカラ CPU の命令レベル並列性（ILP）を最大化</span></li>
+        <li><span class="acc-stat-value">BM 矩形 CSE</span><span class="acc-stat-label">論理合成由来の Brayton–McMullen 2 リテラル矩形被覆で多段の中間和・差を自動抽出</span></li>
+        <li><span class="acc-stat-value">TN-UV 縮約</span><span class="acc-stat-label">大型型の 4-ket SIMD で Stage 2 を二部テンソルネットワーク U(h)×V(k)→W に分解し乗算を半減</span></li>
+        <li><span class="acc-stat-value">2-Opt + DP</span><span class="acc-stat-label">ビットマスク距離 TSP と厳密 DP 親和分割で出力順を並べ替え AVX2 レジスタスピルを抑制</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <p><span class="math">(dd|dd)</span> や <span class="math">f</span> 殻を含む大型四重項では、Stage 1 の共有アキュムレータ化と <a href="cylindrical-symmetry.html">軸対称代表成分削減</a>を終えた後でも、Stage 2 の展開式が数万〜16 万項に達します。そこで <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/optimize.py"><code>tools/phmd_codegen/optimize.py</code></a> と <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_cxx.py"><code>emit_cxx.py</code></a> は、文字列置換や正規表現を一切使わない型付き中間表現（<code>tools/phmd_codegen/ir.py</code>）の上で、代表成分数 <span class="math">N<sub>rep</sub></span> に応じて次の 4 つのコンパイラ最適化パスを適用します。</p>
+
+        <h3>4.1 最小深さ ket 単項式 DAG と Estrin 平衡木（<code>build_ket_monomial_dag</code>）</h3>
+        <p>ket ループ先頭で前計算する単項式配列 <code>k[0..N_k-1]</code>（<code>(dd|dd)</code> では 1,133 個）を単純な 1 次元連鎖 <span class="math">k<sub>m</sub> = k<sub>m−1</sub> · x</span> で組むと、依存鎖が長くなって FMA パイプラインが遊んでしまいます。大規模型（<span class="math">N<sub>rep</sub> &gt; 200</span>）では各単項式 <span class="math">k<sub>t</sub></span> を既存の 2 つの低次単項式の積 <span class="math">k<sub>t<sub>1</sub></sub> · k<sub>t<sub>2</sub></sub></span> に分解する全分割を動的計画法で探索し、<strong>乗算木の深さ <span class="math">1 + max(depth(t<sub>1</sub>), depth(t<sub>2</sub>))</span> が最小になる DAG</strong> と平衡括弧付け（Estrin 木）を生成します。</p>
+
+        <h3>4.2 正規化バケット抽出と Brayton–McMullen 2 リテラル矩形被覆 CSE</h3>
+        <p><span class="math">N<sub>rep</sub> ≥ 16</span> のすべての型で、まず各代表成分の Stage-2 多項式から整数係数の最大公約数（GCD）と先頭符号を正規化した ket 線形形式 <span class="math">k<sub>norm</sub></span> でバケット化し、同じ <span class="math">k<sub>norm</sub></span> を持つ <code>h</code> 項を <span class="math">g · b<sub>norm</sub>(h) · k<sub>norm</sub>(k)</span> の積に因数分解します（<code>extract_raw_rep_buckets</code>）。</p>
+        <p>続いて、論理回路合成（SIS / ABC）の古典アルゴリズムである <strong>Brayton–McMullen の 2 リテラル・キューブ矩形抽出</strong>（Brayton &amp; McMullen, 1982；<code>brayton_mcmullen_extract</code>）を bra 側線形形式群と ket 側線形形式群の双方に最大 6 パス反復適用します。</p>
+        <ul>
+          <li>全線形形式の中に 2 変数部分式 <span class="math">g · (u<sub>1</sub> v<sub>1</sub> + u<sub>2</sub> v<sub>2</sub>)</span>（<span class="math">gcd(|u<sub>1</sub>|, |u<sub>2</sub>|) = 1, u<sub>1</sub> &gt; 0</span>）として 2 回以上出現する正規化ペア（2 リテラル・キューブ）を列挙し、抽出後の純演算削減数 <span class="math">net = gross − cube_cost ≥ 2</span> が最大のものから順に新しい中間変数（<code>hc</code>, <code>kc</code>）へ置き換えます。</li>
+          <li>抽出後、1 箇所からしか参照されない単項エイリアス（<code>hb[i] = ±hc[j]</code> など）を除去・再採番（<code>_prune_single_use_alias_cubes</code> とエイリアス転送）することで、余分な配列スロットやコピー命令をゼロにします。</li>
+        </ul>
+
+        <h3>4.3 大型 4-ket SIMD 用の二部テンソルネットワーク縮約（<code>TN-UV-Hybrid</code>）</h3>
+        <p>代表成分数が <span class="math">N<sub>rep</sub> ≤ 200</span> の小・中型カーネルでは <code>stage2_eri</code> テンプレートに 4 レーン SIMD 型 <code>PhmdSimd</code> を直接流しますが、<span class="math">N<sub>rep</sub> &gt; 200</span> の大型カーネル（<code>(dd|pp)</code>, <code>(fp|dp)</code>, <code>(dd|dd)</code> など）で同じことをすると SIMD レジスタと一時配列が肥大化します。そこで <code>n_ket_prim ≥ 4</code> の 4-ket SIMD 高速路には、Stage 2 を<strong>二部テンソルネットワーク（<code>build_tn_uv_hybrid_plan</code>）</strong>として因数分解した専用経路を生成します。</p>
+        <p class="formula">U<sub>p</sub> = Σ c<sub>p,a</sub> h<sub>a</sub>,　V<sub>q</sub> = Σ d<sub>q,b</sub> k<sub>b</sub>,　W<sub>e</sub> = U<sub>u(e)</sub> · V<sub>v(e)</sub><br>out<sub>rep</sub> += Σ<sub>e ∈ E(rep)</sub> α<sub>rep,e</sub> W<sub>e</sub></p>
+        <p>すなわち、(1) bra 線形形式 <span class="math">U</span>、(2) ket 線形形式 <span class="math">V</span>、(3) 複数成分で共有される二部グラフの辺積 <span class="math">W<sub>e</sub> = U<sub>u(e)</sub> V<sub>v(e)</sub></span>、(4) <span class="math">W<sub>e</sub></span> から各代表成分への線形結合、の 4 層に分け、<strong><span class="math">U</span>・<span class="math">V</span>・<span class="math">W</span> の 3 層すべてに独立に Brayton–McMullen 矩形 CSE（<code>uc</code>, <code>vc</code>, <code>wc</code>）を掛ける</strong>ことで、<code>(dd|dd)</code> の Stage-2 乗算数を 161,091 項から <strong>9,271 回の辺乗算</strong>へと 17.4 分の 1 に圧縮します。</p>
+
+        <h3>4.4 2-Opt TSP 出力順並べ替えと厳密 DP レジスタ親和分割</h3>
+        <p>最後に、出力文 <code>out[idx] += ...</code> をどの順番で並べるかが CPU のレジスタヒット率を左右します。連続する 2 つの出力文が同じ <code>hb[i]</code> や <code>kh[j]</code> を参照していれば、コンパイラはその値を YMM レジスタに載せたまま次の文へ進めるからです。</p>
+        <p><code>optimize.py</code> は各出力文が参照する中間変数の集合を整数ビットマスクとして抽出し、ハミング距離（レジスタ入れ替え数）を辺重みとする<strong>巡回セールスマン問題（TSP）をマルチスタート Greedy + 2-Opt 局所探索（<code>solve_tsp_greedy_2opt</code>）で解いて出力順を並べ替え</strong>ます（たとえば <code>stage2_eri_1111</code> の出力が成分 <code>0, 1, 2, ...</code> 順ではなく <code>80 → 8 → 44 → 40 → 4 → 36 → 0 ...</code> の順に並んでいるのはこの TSP ツアー順です）。さらに分割ブロック生成時には動的計画法（<code>partition_tour_dp_affinity</code>）で各ブロック内の生存変数和集合が最小になる切れ目を厳密に求め、巨大関数でのレジスタスピルとコンパイル時間爆発を同時に防ぎます。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="metrics" aria-labelledby="metrics-title">
+      <h2 class="section-title" id="metrics-title"><span class="sec-num">05</span>代表的な四重項における段階別の演算数削減効果</h2>
+      <div class="prose acc-prose">
+        <p>現行の <code>tools/phmd_codegen</code> が生成する実カーネルについて、全出力成分数から <a href="cylindrical-symmetry.html">軸対称削減</a>、Stage-1 の成分横断アキュムレータ集約、Stage-2 の Brayton–McMullen CSE、および <code>TN-UV-Hybrid</code> 二部縮約によって項数・乗算数が段階的にどこまで縮むかを表 4 に示します。</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-4">表 4　実生成器における段階別の成分数・アキュムレータ集約率・Stage-2 乗算数削減（一般 3D カーネル）</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="四重項別のPH+MDコード生成削減統計">
+        <thead>
+          <tr>
+            <th scope="col">四重項</th>
+            <th scope="col" class="num">L</th>
+            <th scope="col" class="num">成分 → 代表</th>
+            <th scope="col" class="num">延べ h 参照 → 共有 h</th>
+            <th scope="col" class="num">ket 単項式 k</th>
+            <th scope="col" class="num">Stage-2 生単項式</th>
+            <th scope="col" class="num">BM-CSE 後乗算</th>
+            <th scope="col">4-ket SIMD 方式（TN-UV 辺乗算数）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>(pp|ss)</code></th>
+            <td class="num">2</td>
+            <td class="num">9 → 8</td>
+            <td class="num">22 → <strong>10</strong> (2.2×)</td>
+            <td class="num">5</td>
+            <td class="num">21</td>
+            <td class="num">10 (2.1×)</td>
+            <td>直接 ket-SIMD</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(dp|ps)</code></th>
+            <td class="num">4</td>
+            <td class="num">54 → 45</td>
+            <td class="num">444 → <strong>51</strong> (8.7×)</td>
+            <td class="num">35</td>
+            <td class="num">434</td>
+            <td class="num">122 (3.6×)</td>
+            <td>直接 ket-SIMD（<code>hc=11, hb=20, kh=4</code>）</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(pp|pp)</code></th>
+            <td class="num">4</td>
+            <td class="num">81 → 72</td>
+            <td class="num">631 → <strong>43</strong> (14.7×)</td>
+            <td class="num">85</td>
+            <td class="num">786</td>
+            <td class="num">267 (2.9×)</td>
+            <td>直接 ket-SIMD（<code>hc=4, hb=24, kc=5, kh=18</code>）</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(dd|pp)</code></th>
+            <td class="num">6</td>
+            <td class="num">324 → 243</td>
+            <td class="num">7,977 → <strong>174</strong> (45.8×)</td>
+            <td class="num">187</td>
+            <td class="num">9,469</td>
+            <td class="num">1,419 (6.7×)</td>
+            <td>TN-UV：<strong>924 辺積</strong>（生単項式比 <strong>10.2×</strong>）</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(ff|ps)</code></th>
+            <td class="num">7</td>
+            <td class="num">300 → 192</td>
+            <td class="num">11,476 → <strong>308</strong> (37.3×)</td>
+            <td class="num">92</td>
+            <td class="num">9,886</td>
+            <td class="num">937 (10.6×)</td>
+            <td>直接 ket-SIMD（<span class="math">N<sub>rep</sub> = 192 ≤ 200</span>）</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(fp|dp)</code></th>
+            <td class="num">7</td>
+            <td class="num">540 → 432</td>
+            <td class="num">19,582 → <strong>231</strong> (84.8×)</td>
+            <td class="num">466</td>
+            <td class="num">32,885</td>
+            <td class="num">4,195 (7.8×)</td>
+            <td>TN-UV：<strong>2,690 辺積</strong>（生単項式比 <strong>12.2×</strong>）</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(dd|dd)</code></th>
+            <td class="num">8</td>
+            <td class="num">1,296 → 972</td>
+            <td class="num">70,324 → <strong>362</strong> (194×)</td>
+            <td class="num">1,133</td>
+            <td class="num">161,091</td>
+            <td class="num">15,108 (10.7×)</td>
+            <td>TN-UV：<strong>9,271 辺積</strong>（生単項式比 <strong>17.4×</strong>）</td>
+          </tr>
+        </tbody>
+      </table></div>
+      <p class="acc-figcaption">注：さらに 4 中心が共面（<span class="math">PQ<sub>y</sub> = 0</span>）の専用カーネル（<code>md_*_kern_ph_coplanar_*.cpp</code>）では鏡映奇パリティ成分が恒等的に消えるため、<code>(dd|dd)</code> の非ゼロ代表成分は <span class="math">972 → 496</span>、生 Stage-2 単項式は <span class="math">161,091 → 67,384</span> へと約半分からスタートします。また微分用の <code>raised+lowered</code> 60 ペアカーネル（<code>emit_pair.py</code>）では、<span class="math">|l+1⟩</span> と <span class="math">|l−1⟩</span> の 2 四重項の間でも ket 単項式 DAG と Stage-1 Boys 評価・アキュムレータを横断共有します。</p>
+    </section>
+
+    <section class="wrap section" id="boundary" aria-labelledby="boundary-title">
+      <h2 class="section-title" id="boundary-title"><span class="sec-num">06</span>なぜ高角運動量まで直線コードで押し切らないのか — Direct Rys への境界</h2>
+      <div class="prose acc-prose">
+        <p>これほど強力な多段 CSE があるにもかかわらず、libaoint が単体 PH+MD 生成カーネルを <strong>正準 40 型（<span class="math">s/p/d</span> の <span class="math">L ≤ 8</span> 全 21 型 ＋ <span class="math">f</span> を含む <span class="math">L ≤ 7</span> 全 19 型；微分ペアは <span class="math">L<sub>raised</sub> ≤ 8</span> の 60 組）</strong>に定め、それより高い角運動量を <a href="gauss-rys.html">Direct Rys 法</a>へ委ねているのには、コンパイル時と実行時の双方で一致する明確な理由があります。</p>
+        <ol>
+          <li><strong>直線コード方式では「演算数 ∝ C++ ソースコードサイズ」になる</strong>：ゼロ項の静的消去と定数畳み込みは、ループを展開し尽くした直線コードだからこそ得られます。しかし総角運動量 <span class="math">L</span> が上がると、(a) 出力成分数 <span class="math">∏ n<sub>cart</sub>(l)</span>、(b) 四面体 Hermite 空間 <span class="math">∼ L<sup>3</sup>/6</span>、(c) <span class="math">R<sub>tuv</sub></span> の単項式展開数が掛け算で増大します。たとえば <span class="math">(ff|ff)</span>（<span class="math">L = 12</span>、10,000 成分）を全展開すると共有 <code>h</code> だけでも 1,568 個、生成 C++ は約 6.7 万行（数十 MB）に膨れ上がり、C++ コンパイラの最適化パス（レジスタ割付・命令スケジューリング）が数 GB〜十数 GB のメモリを消費して現実的なビルド時間を超えます。</li>
+          <li><strong>実行時ループに戻すと PH+MD の速度優位自体が消える</strong>：生成サイズを抑えるために実行時に <span class="math">E</span>・<span class="math">R</span> の配列とループへ戻せば数百行でコンパイルできますが、静的ゼロ消去と成分横断 CSE の恩恵が失われるため、<span class="math">(dd|dd)</span> での同一条件比較でも全展開カーネルより約 7〜8 倍遅くなります。</li>
+          <li><strong>コンパイル限界の手前でちょうど Direct Rys との実行時クロスオーバーが訪れる</strong>：一方で <a href="gauss-rys.html">Gauss–Rys 求積法</a>は「<span class="math">N<sub>r</sub> = ⌊L/2⌋ + 1</span> 個の求積点で <span class="math">(x, y, z)</span> が完全に分離する」ため、<strong>一定の小さなコードサイズのまま</strong>高角運動量での演算成長が緩やかです。縮約四重項における PH+MD の Direct Rys に対する速度優位は <span class="math">L = 4</span> 付近（約 8 倍高速）をピークに <span class="math">L</span> とともに単調に縮小し、さらに実基底の <span class="math">f, g, h, i</span> 分極関数は低縮約（1 プリミティブ）が中心になるため、<span class="math">f</span> 帯の <span class="math">L = 7〜8</span> 付近で <a href="cylindrical-symmetry.html#rys-impl">PH-CYL Direct Rys + <span class="math">SO(3)</span> Wigner-<span class="math">D</span></a> と自然に逆転します。</li>
+        </ol>
+        <p>すなわち、<strong>「出現頻度が高く縮約も深い低〜中角運動量域は、コード行数を燃料にした直線生成 PH+MD カーネルで極限まで速くし、高角運動量域は行数一定の HRR フリー Direct Rys で高精度・高速に処理する」</strong>という分業（<a href="eri-dispatch.html">28×28 ディスパッチ表</a>参照）が、ビルド時間・バイナリサイズ・実行速度のすべてにおいて大域最適になっています。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">07</span>自動検証体制・実装ファイル対応と参考文献</h2>
+      <div class="prose acc-prose">
+        <h3>7.1 4 重の自動正当性検査</h3>
+        <p>数万行におよぶ生成多項式コードに 1 項の符号ミスも混入させないため、コード生成器とテストスイートには独立した 4 重の検査が組み込まれています。</p>
+        <ul>
+          <li><strong>単項式不変量検査（<code>decompose_monomial</code>）</strong>：生成中の全単項式について Boys 関数 <span class="math">F<sub>m</sub></span> がちょうど 1 個であり <span class="math">deg(ρ) = m</span> を満たすことを検査します。</li>
+          <li><strong>多項式再構成検査（<code>verify.py</code> の <code>verify_reconstruction</code>）</strong>：仕分け後の <code>(m, j, bra) × ket</code> テーブルから元の多項式を再合成し、全成分で展開直後の多項式と整数係数レベルで完全一致することを検証します。</li>
+          <li><strong>SymPy 独立記号展開照合（<code>verify.py</code> の <code>sympy_component</code>）</strong>：<code>PolyCtx</code> とは独立に数式処理ライブラリ SymPy で論文の漸化式を直接展開し、代表成分・軸対称非代表成分ともに厳密一致することを照合します。</li>
+          <li><strong>再生成一致検査と 4 倍精度 C++ 参照テスト</strong>：<code>python3 tools/regenerate.py --check</code> が同梱 C++ ファイルと生成器出力のバイト単位一致を検査し、さらに <code>tests/test_reference.cpp</code> が <code>__float128</code> 参照実装と全角運動量・共面／一般配置で数値照合します。</li>
+        </ul>
+      </div>
+
+      <div class="table-wrap"><table class="acc-table" aria-label="PH+MDコード生成器のファイル構成">
+        <thead>
+          <tr><th scope="col">ファイル</th><th scope="col">役割</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a></th><td>整数多項式環 <code>PolyCtx</code>、PH ゼロ織り込み済みの <span class="math">E</span>・<span class="math">R</span> 記号漸化式、単項式分解 <code>decompose_monomial</code>、成分横断アキュムレータ表 <code>build_accumulator_table</code>、軸対称代表マップ <code>build_cse_plan</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/ir.py"><code>tools/phmd_codegen/ir.py</code></a></th><td><code>VarRef</code>・<code>LinComb</code>・<code>KetDagOp</code>・<code>BmStage2SinglePlan</code>・<code>TnUvPlan</code> などの不変・型付き中間表現（IR）定義</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/optimize.py"><code>tools/phmd_codegen/optimize.py</code></a></th><td>最小深さ ket 単項式 DAG、Brayton–McMullen 2 リテラル矩形 CSE、エイリアス転送、二部テンソルネットワーク <code>build_tn_uv_hybrid_plan</code>、2-Opt TSP 並べ替えと厳密 DP 親和分割</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_cxx.py"><code>tools/phmd_codegen/emit_cxx.py</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_pair.py"><code>emit_pair.py</code></a></th><td>単体 40 型（一般 3D / 共面 <code>PQy == 0</code>）および微分 <code>raised+lowered</code> 60 ペアの 4 レーン SIMD / スカラー C++ カーネル出力</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/manifest.py"><code>tools/phmd_codegen/manifest.py</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/verify.py"><code>verify.py</code></a></th><td>生成対象マニフェスト・ディスパッチ <code>.inc</code> 生成と、多項式再構成検査・SymPy 独立展開照合</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/doc_examples/dpps_reorder_check.py"><code>tools/doc_examples/dpps_reorder_check.py</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/tools/doc_examples/dpps_generator_order.py"><code>dpps_generator_order.py</code></a></th><td>03 節の <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> 8 単項式 → 5 アキュムレータ恒等変形と全 54 成分一致・<code>444 → 51</code> 共有数を再現する検証スクリプト</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>参考文献</h3>
+        <ol>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+          <li>J. A. Pople, W. J. Hehre, <em>&ldquo;Computation of electron repulsion integrals involving contracted Gaussian basis functions&rdquo;</em>, J. Comput. Phys. <strong>27</strong>, 161–168 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90001-3">10.1016/0021-9991(78)90001-3</a>.</li>
+          <li>L. E. McMurchie, E. R. Davidson, <em>&ldquo;One- and two-electron integrals over Cartesian Gaussian functions&rdquo;</em>, J. Comput. Phys. <strong>26</strong>, 218–231 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90092-X">10.1016/0021-9991(78)90092-X</a>.</li>
+          <li>R. K. Brayton, C. McMullen, <em>&ldquo;The decomposition and factorization of Boolean expressions&rdquo;</em>, Proc. IEEE Int. Symp. Circuits Syst. (ISCAS), 49–54 (1982).</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="cylindrical-symmetry.html"><span class="page-nav-label">← 前の解説</span><span class="page-nav-title">Pople–Hehre 回転の軸対称性による独立成分削減</span></a>
+        <a class="page-nav-next" href="gauss-rys.html"><span class="page-nav-label">次の解説 →</span><span class="page-nav-title">Gauss–Rys 求積法による二電子積分と微分</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

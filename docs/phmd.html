@@ -242,6 +242,7 @@
           <li><strong>Greedy + 2-Opt TSP 並べ替えと厳密 DP 親和分割</strong>：参照する中間変数のビットマスク距離を重みとする巡回セールスマン問題（TSP）を 2-Opt で解き、さらに動的計画法（<code>partition_tour_dp_affinity</code>）で AVX2 の 16 本の YMM レジスタに収まるブロックへ分割してスピルを防ぎます。</li>
           <li><strong>二部テンソルネットワーク縮約（<code>TN-UV-Hybrid</code>）</strong>：ket 原始対が多い縮約四重項（<code>n_ket ≥ 4</code>）では、4 つの ket 対を <code>PhmdSimd</code>（4 レーン AVX2 / NEON）に束ねて Stage 1・Stage 2 をベクトル実行し、大規模型では bra 空間と ket 空間の二部テンソル縮約によってレジスタ圧と演算数を同時に抑えます。</li>
         </ul>
+        <p><span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> の 1 成分について <span class="math">E × E × R</span> の梯子から 8 単項式への展開・5 本のアキュムレータへの括り出し・実生成 C++ コードへの対応を省略なしで追った恒等変形と、上記 4 パスの型別削減統計の詳細は<a href="phmd-codegen.html">漸化式の生成時展開と多段 CSE コード生成</a>で解説しています。</p>
       </div>
     </section>
 
