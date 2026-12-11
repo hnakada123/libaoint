@@ -623,3 +623,60 @@ tbody th { font-weight: 400; }
   .facts li { padding: 1.25rem 1rem; }
   .page-nav .page-nav-next { text-align: left; }
 }
+
+/* ---------- 計算精度の検証（accuracy.html） ---------- */
+
+.acc-prose { max-width: 52rem; margin-top: 1.5rem; }
+.acc-prose > :last-child { margin-bottom: 0; }
+.acc-page .table-wrap { margin: 1.25rem 0 0; }
+.acc-page .integral-notes { max-width: 52rem; }
+.acc-caption { margin: 2.25rem 0 0; font-size: 1rem; line-height: 1.6; }
+.acc-table th, .acc-table td { padding: 0.5625rem 0.875rem; }
+.acc-table .num { text-align: right; white-space: nowrap; }
+.acc-table td.num { font-family: var(--font-mono); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.acc-table tbody th { white-space: nowrap; }
+.acc-table thead th { vertical-align: bottom; }
+.acc-table thead .acc-colgroup { border-bottom: 1px solid var(--line); border-left: 1px solid var(--line); text-align: center; }
+.acc-table .acc-group th { background: var(--paper); color: var(--text-sub); font-size: 0.8125rem; font-weight: 700; }
+.acc-table .acc-mono { font-family: var(--font-mono); font-size: 0.8125rem; white-space: nowrap; }
+.acc-table .acc-nw { white-space: nowrap; }
+.acc-table td.math { font-size: 1rem; }
+/* 列の多い表：左右の余白を詰める */
+.acc-compact th, .acc-compact td { padding-left: 0.625rem; padding-right: 0.625rem; }
+/* 数値の列が多い表は、狭い画面では潰さずに横スクロールさせる */
+.acc-wide { min-width: 60rem; }
+.acc-env tbody th { width: 11rem; }
+
+.acc-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr)); gap: 1rem; margin: 1.75rem 0 0; padding: 0; list-style: none; }
+.acc-stats li { padding: 1.25rem 1.375rem; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.acc-stat-value { display: block; font-family: var(--font-mono); font-size: 1.5rem; font-weight: 600; line-height: 1.4; color: var(--teal); white-space: nowrap; }
+.acc-stat-label { display: block; margin-top: 0.375rem; font-size: 0.84375rem; line-height: 1.7; color: var(--muted); }
+
+.acc-figure { margin: 2rem 0 0; padding: 1.375rem 1.5rem 1.25rem; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.acc-figure figcaption { max-width: 52rem; font-size: 0.90625rem; line-height: 1.8; color: var(--text-sub); }
+.acc-figure figcaption strong { color: var(--text); }
+.acc-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1.5rem; margin-top: 0.875rem; font-size: 0.84375rem; color: var(--text-sub); }
+.acc-key { display: inline-flex; align-items: center; gap: 0.5rem; }
+.acc-key svg { flex: none; width: 2.125rem; height: 0.75rem; overflow: visible; }
+.acc-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1.25rem 2.5rem; margin-top: 1rem; }
+.acc-panel { position: relative; min-width: 0; }
+.acc-panel svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
+.acc-panel svg:focus-visible { outline: 2px solid var(--teal); outline-offset: 4px; border-radius: 4px; }
+.acc-panel text { font-family: var(--font-sans); }
+.acc-ptitle { font-size: 13.5px; font-weight: 700; fill: var(--text); }
+.acc-tick, .acc-atitle { font-size: 11.5px; fill: var(--muted); }
+.acc-grid { stroke: var(--line-soft); stroke-width: 1; }
+.acc-axis { stroke: #9aa9a6; stroke-width: 1; }
+.acc-ref { stroke: #7d8c8a; stroke-width: 1; }
+.acc-reflabel { font-size: 11px; fill: var(--text-sub); }
+.acc-hair { stroke: var(--text-sub); stroke-width: 1; }
+.acc-tip { position: absolute; z-index: 5; padding: 0.5rem 0.75rem; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 18px rgba(15, 29, 36, 0.14); color: var(--text-sub); font-size: 0.8125rem; line-height: 1.7; white-space: nowrap; pointer-events: none; }
+.acc-tip-title { color: var(--muted); font-size: 0.75rem; }
+.acc-tip-row { display: flex; align-items: center; gap: 0.5rem; }
+.acc-tip-key { flex: none; width: 0.875rem; height: 2px; border-radius: 1px; }
+.acc-tip-row strong { color: var(--text); font-family: var(--font-mono); font-weight: 600; }
+
+.acc-details { margin-top: 1.25rem; }
+.acc-details summary { width: fit-content; padding: 0.5625rem 0.875rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--teal); font-size: 0.875rem; font-weight: 500; line-height: 1.6; cursor: pointer; }
+.acc-details summary:hover { border-color: var(--teal); }
+.acc-panels-single { grid-template-columns: minmax(0, 40rem); }

@@ -376,6 +376,32 @@ AddressSanitizer / UndefinedBehaviorSanitizer 付きでビルドし、`test_api`
 `test_reference --quick`・`test_vs_libint2` が通ることを確認している
 （生成カーネルは非計装）。動作確認は GCC 16.2 と Clang 23.1（x86-64, AVX2）。
 
+### 精度検証の報告書（`accuracy_q128`）
+
+実在の分子と基底関数（cc-pVDZ〜cc-pV6Z、aug-cc-pVQZ、def2-TZVP）からシェルの組を角運動量ごとに選び、
+libaoint の値を上と同じ 4 倍精度参照値と比べた報告書を [`docs/accuracy.html`](docs/accuracy.html) にまとめている
+（4 中心 ERI とその一次・二次微分、3 中心・2 中心、Coulomb 以外の 10 演算子、一電子積分。検証環境、コンパイルオプション、
+参照値の計算方法、`Engine` の既定の精度設定で落とされる積分の大きさを含む）。他の積分ライブラリは使わない。
+Coulomb 以外の核の 4 倍精度コア積分は `tests/reference_kernels.hpp` にある。
+
+```bash
+cmake --build build --target accuracy_q128      # -DLIBAOINT_BUILD_BENCHMARKS=ON、libquadmath が必要
+./build/benchmarks/accuracy_q128 --out docs/accuracy/results.jsonl
+python3 benchmarks/accuracy_report.py           # docs/accuracy.html を作り直す
+```
+
+報告書の 06 節は、高い角運動量で誤差が大きくなる原因の調査である（`benchmarks/accuracy_cause.cpp`）。
+原因は Direct Rys 経路の水平移送（対の一方の中心から他方の中心へ角運動量を移す引き算）の桁落ちで、
+同じ積分を一般 MD 経路で計算した値、Rys 求積の根と重みを 4 倍精度の値（`tests/reference_rys.hpp`）に
+リンク時に差し替えた値（`benchmarks/accuracy_rys_override.cpp`）、対の中の順序を入れ替えた値を比べている。
+要点は [`benchmarks/accuracy_cause.md`](benchmarks/accuracy_cause.md) にまとめてある。
+
+```bash
+cmake --build build --target accuracy_cause     # 静的ライブラリのビルドが必要
+./build/benchmarks/accuracy_cause --out docs/accuracy/cause.jsonl
+python3 benchmarks/accuracy_report.py
+```
+
 
 ## 性能
 
@@ -462,9 +488,10 @@ src/engine/                   積分エンジン（PH+MD, Direct Rys, Wigner-D, 
 src/engine/generated/         生成カーネル・ディスパッチ表・Boys 表・Yukawa 表・Rys 係数表（tools/ で再生成）
 tools/                        生成器（phmd_codegen/, Boys 表, Yukawa 表, Rys 係数表）・解説用スクリプト・単体テスト
 docs/                         公式ホームページ（index.html）・利用マニュアル・理論解説、旧解説（oldhtml/）、理論メモ、由来（PROVENANCE.md）
-tests/                        テスト（4 倍精度参照実装 reference_eri.hpp・reference_1e.hpp を含む）
+tests/                        テスト（4 倍精度参照実装 reference_eri.hpp・reference_1e.hpp・reference_kernels.hpp・reference_rys.hpp を含む）
 examples/                     使用例
-benchmarks/                   libint2・qcint との速度・精度比較（ベンチマーク報告書を含む）
+benchmarks/                   libint2・qcint との速度・精度比較（ベンチマーク報告書を含む）、
+                              4 倍精度参照値による精度検証（accuracy_q128・accuracy_cause、報告書は docs/accuracy.html）
 ```
 
 ## ライセンス

@@ -12,6 +12,11 @@
 // Cartesian component uses the coefficients of the x^l component); solid
 // harmonics are formed with libaoint's cart2pure-equivalent coefficients
 // passed in by the caller.
+//
+// Other isotropic two-body kernels g(r12) use the same scheme: only the core
+// integrals G_n(rho, T) that seed the R_tuv recursion change (for 1/r12 they
+// are the Boys function F_n(T)).  Engine takes them as an optional CoreFn;
+// reference_kernels.hpp has the __float128 ones.
 
 #pragma once
 
@@ -21,6 +26,7 @@
 
 #include <array>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <tuple>
 #include <utility>
@@ -86,6 +92,12 @@ inline void boys(int nmax, real T, std::vector<real>& F)
     }
 }
 
+// Core integrals of an isotropic two-body kernel g(r):
+//   int exp(-rho |r - R|^2) g(r) d^3r = (2 pi / rho) G_0(T),  T = rho R^2,
+//   G_n(T) = (-d/dT)^n G_0(T),
+// filled for n = 0..nmax.  For g = 1/r, G_n = F_n (the Boys function).
+using CoreFn = std::function<void(int nmax, real rho, real T, std::vector<real>& G)>;
+
 // 1D Hermite expansion coefficients E^{ij}_t for a primitive pair
 struct E1D {
     int imax = 0, jmax = 0;
@@ -140,12 +152,16 @@ struct RTensor {
     {
         return v[static_cast<std::size_t>((t * (L + 1) + u) * (L + 1) + w)];
     }
-    void build(int L_, real alpha, real X, real Y, real Z)
+    void build(int L_, real alpha, real X, real Y, real Z, const CoreFn* core = nullptr)
     {
         L = L_;
         const int D = L + 1;
         std::vector<real> F;
-        boys(L, alpha * (X * X + Y * Y + Z * Z), F);
+        if (core != nullptr && *core) {
+            (*core)(L, alpha, alpha * (X * X + Y * Y + Z * Z), F);
+        } else {
+            boys(L, alpha * (X * X + Y * Y + Z * Z), F);
+        }
         // R[n][t][u][w]
         std::vector<real> R(static_cast<std::size_t>(D * D * D * D), 0);
         auto idx = [D](int n, int t, int u, int w) {
@@ -213,11 +229,13 @@ inline std::vector<Term> differentiate(const std::vector<Term>& in, int axis)
     return out;
 }
 
-// Reference engine.  unit[pos] marks unit-shell positions.
+// Reference engine.  unit[pos] marks unit-shell positions.  `core` gives the
+// core integrals of the two-body kernel (empty: 1/r12).
 class Engine {
 public:
-    Engine(std::array<Shell, 4> shells, std::array<bool, 4> unit, int max_deriv)
-        : shells_(std::move(shells)), unit_(unit), max_deriv_(max_deriv)
+    Engine(std::array<Shell, 4> shells, std::array<bool, 4> unit, int max_deriv,
+           CoreFn core = {})
+        : shells_(std::move(shells)), unit_(unit), max_deriv_(max_deriv), core_(std::move(core))
     {
         for (int p = 0; p < 4; ++p) {
             if (unit_[static_cast<std::size_t>(p)]) {
@@ -308,7 +326,7 @@ private:
         int L = max_deriv_;
         for (const auto& s : shells_) L += s.l;
         RTensor R;
-        R.build(L, p * q / (p + q), PQ[0], PQ[1], PQ[2]);
+        R.build(L, p * q / (p + q), PQ[0], PQ[1], PQ[2], &core_);
         return rcache_.emplace(pidx, std::move(R)).first->second;
     }
 
@@ -347,6 +365,7 @@ private:
     std::array<Shell, 4> shells_;
     std::array<bool, 4> unit_;
     int max_deriv_ = 0;
+    CoreFn core_;
     std::map<std::pair<std::size_t, std::size_t>, PairE> ebra_, eket_;
     std::map<std::array<std::size_t, 4>, RTensor> rcache_;
 };
