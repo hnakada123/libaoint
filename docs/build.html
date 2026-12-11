@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ビルド方法とプログラムへのリンク | libaoint</title>
+  <meta name="description" content="libaoint のビルド・インストール手順と、自作プログラム（C++・C・Fortran・既存 libint2 コード）からリンクする方法の解説。CMake（find_package / add_subdirectory / FetchContent）、pkg-config・Makefile、コマンドライン直接指定、基底ファイル配置、トラブルシューティングまで網羅します。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="build.html" aria-current="page">ビルド</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="parallelization.html">並列化</a></li>
+          <li><a href="api.html">API リファレンス</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li aria-current="page">ビルド方法とプログラムへのリンク</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">SETUP &amp; INTEGRATION · BUILD &amp; LINKING</p>
+        <h1>ビルド方法とプログラムへのリンク</h1>
+        <p class="lead">libaoint は外部ライブラリへの依存を一切持たず、C++20 コンパイラと CMake だけで静的ライブラリ（<code>libaoint.a</code>）または共有ライブラリ（<code>libaoint.so</code>）としてビルドできます。さらに公開ヘッダーは C++17 互換（C ABI は C99 互換）に保たれているため、C++17 / C++20・C99・Fortran・既存の libint2 向けコードなど幅広いプログラムへ容易に組み込めます。このページでは、ビルド・インストールの手順と、各ビルドシステムからのリンク方法を解説します。</p>
+      </div>
+      <aside class="def-card" aria-label="ビルドとリンクの要約">
+        <p class="eyebrow">QUICK SUMMARY</p>
+        <span class="math"><code>libaoint::libaoint</code> · <code>-laoint -pthread</code></span>
+        <p><strong>ビルド要件</strong>：C++20 コンパイラ（GCC / Clang 等）、CMake 3.20 以降<br>
+          <strong>利用側の言語規格</strong>：C++17 以降 ／ C ABI は C99 ／ Fortran（<code>iso_c_binding</code>）<br>
+          <strong>外部依存</strong>：なし（標準スレッド <code>-pthread</code> と C++/数学ランタイムのみ）<br>
+          <strong>libint2 互換ターゲット</strong>：<code>libaoint::libint2_compat</code></p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#quickstart"><span class="toc-num">01</span>要件と最短ビルド</a></li>
+        <li><a href="#cmake-options"><span class="toc-num">02</span>CMake オプション</a></li>
+        <li><a href="#link-cmake"><span class="toc-num">03</span>CMake でリンク</a></li>
+        <li><a href="#link-cli"><span class="toc-num">04</span>pkg-config・CLI</a></li>
+        <li><a href="#link-c-fortran"><span class="toc-num">05</span>C・Fortran・他言語</a></li>
+        <li><a href="#smoke-test"><span class="toc-num">06</span>最小プログラムで確認</a></li>
+        <li><a href="#basis-path"><span class="toc-num">07</span>基底ファイルの配置</a></li>
+        <li><a href="#troubleshooting"><span class="toc-num">08</span>トラブルシューティング</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <!-- =================================================================== -->
+    <!-- 01 動作要件と最短ビルド・インストール                               -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="quickstart" aria-labelledby="quickstart-title">
+      <h2 class="section-title" id="quickstart-title"><span class="sec-num">01</span>動作要件と最短ビルド・インストール</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">0 外部依存</span><span class="acc-stat-label">Eigen・Boost・BLAS・GMP 等は一切不要。生成カーネルも同梱済みで Python 不要</span></li>
+        <li><span class="acc-stat-value">C++17 利用可</span><span class="acc-stat-label">本体のビルドは C++20、リンクする利用者側の C++ コードは C++17 以降でコンパイル可能</span></li>
+        <li><span class="acc-stat-value">-fPIC 既定</span><span class="acc-stat-label">静的ライブラリ <code>libaoint.a</code> も位置独立コードで生成され、共有ライブラリや拡張モジュールへ直結可</span></li>
+        <li><span class="acc-stat-value">3 系統で出力</span><span class="acc-stat-label"><code>libaointConfig.cmake</code>、<code>libaoint.pc</code>（pkg-config）、互換シムヘッダを一括インストール</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 必要なツールと任意のツール</h3>
+        <div class="table-wrap">
+          <table class="acc-table" aria-label="ビルドに必要なツールと任意のツール">
+            <thead>
+              <tr><th scope="col">ツール</th><th scope="col">必須 / 任意</th><th scope="col">用途と備考</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">C++20 / C コンパイラ</th>
+                <td class="acc-nw"><span class="pill pill-solid">必須</span></td>
+                <td>GCC（<code>g++</code> / <code>gcc</code>）または Clang（<code>clang++</code> / <code>clang</code>）。x86-64（AVX2 / AVX-512）および ARM64（NEON）・ポータブルスカラーに対応。</td>
+              </tr>
+              <tr>
+                <th scope="row">CMake 3.20 以降</th>
+                <td class="acc-nw"><span class="pill pill-solid">必須</span></td>
+                <td>設定・ビルド・テスト実行・<code>libaointConfig.cmake</code> / <code>libaoint.pc</code> の生成に使用します。</td>
+              </tr>
+              <tr>
+                <th scope="row">Ninja（<code>ninja-build</code>）</th>
+                <td class="acc-nw"><span class="pill">推奨</span></td>
+                <td><code>-G Ninja</code> を付けると多数の生成カーネル翻訳単位を効率よく並列コンパイルできます（未導入なら既定の Make でもビルド可能です）。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>libquadmath</code></th>
+                <td class="acc-nw"><span class="pill">任意</span></td>
+                <td>4 倍精度（<code>__float128</code>）参照実装との照合テスト <code>test_reference</code> および精度検証 <code>accuracy_q128</code> のビルド時のみ自動検出して使用します。</td>
+              </tr>
+              <tr>
+                <th scope="row">Python 3</th>
+                <td class="acc-nw"><span class="pill">任意</span></td>
+                <td>通常のビルドには不要です。Basis Set Exchange から <code>.g94</code> 基底ファイルを取得する <code>tools/fetch_basis.py</code>（要 <code>basis_set_exchange</code>）や、生成カーネルを再生成する <code>tools/regenerate.py</code>（要 <code>sympy</code>・<code>mpmath</code>）を使うときだけ利用します。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>1.2 設定・ビルド・テスト・インストールの基本手順</h3>
+        <p>リポジトリを取得し、構成（Configure）→ 並列ビルド → テスト確認 → 任意のプレフィックスへのインストールまでを次の 4 コマンドで行えます。</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — 標準の Release ビルドとインストール</span></div>
+          <pre><code># 1. 設定（既定で Release・静的ライブラリ libaoint.a・-march=native が選ばれる）
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+# 2. 並列ビルド（テストとサンプルを含む。ライブラリ本体だけなら --target libaoint を追加）
+cmake --build build -j
+
+# 3. テストスイートの実行（長時間の網羅 4 倍精度テスト reference_full を除いて約数十秒）
+ctest --test-dir build --output-on-failure -LE long
+
+# 4. インストール（例：ユーザー領域の ~/.local や /opt/libaoint。管理者権限不要）
+cmake --install build --prefix "$HOME/.local"</code></pre>
+        </div>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <p><strong>ビルド時間とメモリについて：</strong><code>src/engine/generated/</code> に事前展開された PH+MD 生成 SIMD カーネルと微分ペア同時計算カーネルが含まれるため、フルビルドの合計 CPU 時間は約 30 分です（16 コア並列で約 4〜7 分、生成される <code>libaoint.a</code> は約 29 MB）。ライブラリ本体だけを最速でビルドしたいときは、設定時に <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> を付けるか、<code>cmake --build build --target libaoint -j</code> を実行してください。</p>
+        </div>
+      </div>
+
+      <figure class="acc-figure" aria-label="インストールされるファイル構成とリンク方式の対応">
+        <svg viewBox="0 0 880 300" role="img" aria-label="左側に cmake --install で配置されるディレクトリ構造（include/libaoint.hpp、include/libaoint/*.h、include/libaoint/compat/libint2.hpp、lib/libaoint.a または .so、lib/cmake/libaoint/、lib/pkgconfig/libaoint.pc）、右側に利用者プログラムからの 4 つのリンク経路（CMake find_package、CMake add_subdirectory / FetchContent、pkg-config / Makefile、直接コンパイル c++ / cc / gfortran）を示す図。">
+          <!-- 左側：インストールツリー -->
+          <rect x="16" y="16" width="416" height="268" rx="10" fill="#0f1d24" stroke="#253740"/>
+          <text x="34" y="42" font-family="'IBM Plex Mono', monospace" font-size="11.5" font-weight="600" fill="#6fd1bf" letter-spacing="1">INSTALL TREE (&lt;prefix&gt;/)</text>
+
+          <text x="34" y="70" font-family="'IBM Plex Mono', monospace" font-size="12.5" fill="#e8efec">include/</text>
+          <text x="50" y="92" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#8ec5ff">├── libaoint.hpp</text>
+          <text x="235" y="92" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#9fb3b0">C++ 一括ヘッダー</text>
+          <text x="50" y="113" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#8ec5ff">├── libaoint/*.h, c_api.h</text>
+          <text x="235" y="113" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#9fb3b0">個別 C++ / C99 ABI</text>
+          <text x="50" y="134" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#f2a766">└── libaoint/compat/libint2.hpp</text>
+          <text x="275" y="134" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#9fb3b0">互換シム</text>
+
+          <text x="34" y="166" font-family="'IBM Plex Mono', monospace" font-size="12.5" fill="#e8efec">lib/ <tspan font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#9fb3b0">（環境により lib64/）</tspan></text>
+          <text x="50" y="188" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#6fd1bf">├── libaoint.a / libaoint.so</text>
+          <text x="262" y="188" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#9fb3b0">本体 (-laoint)</text>
+          <text x="50" y="209" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#c9d6d3">├── cmake/libaoint/*Config.cmake</text>
+          <text x="50" y="230" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#c9d6d3">└── pkgconfig/libaoint.pc</text>
+
+          <text x="34" y="262" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#9fb3b0">share/libaoint/basis/*.g94 <tspan font-family="'IBM Plex Sans JP', sans-serif" font-size="11">（既定データパス）</tspan></text>
+
+          <!-- 矢印 -->
+          <path d="M432 82 H468 M432 150 H468 M432 218 H468" stroke="#0e5e56" stroke-width="1.6"/>
+          <polygon points="472,82 464,77 464,87" fill="#0e5e56"/>
+          <polygon points="472,150 464,145 464,155" fill="#0e5e56"/>
+          <polygon points="472,218 464,213 464,223" fill="#0e5e56"/>
+
+          <!-- 右側：利用者のリンク方法 -->
+          <rect x="476" y="16" width="388" height="80" rx="9" fill="#ffffff" stroke="#0e5e56" stroke-width="1.8"/>
+          <text x="494" y="39" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#0e5e56">RECOMMENDED · CMake (03 節)</text>
+          <text x="494" y="60" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">find_package(libaoint) / add_subdirectory</text>
+          <text x="494" y="80" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#3f5058">libaoint::libaoint または libaoint::libint2_compat</text>
+
+          <rect x="476" y="110" width="388" height="80" rx="9" fill="#ffffff" stroke="#d3dcd8" stroke-width="1.5"/>
+          <text x="494" y="133" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#0e5e56">MAKEFILE / CLI · pkg-config &amp; Direct (04 節)</text>
+          <text x="494" y="154" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#14232c">pkg-config --cflags --libs --static libaoint</text>
+          <text x="494" y="174" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#3f5058">または未インストールの build/libaoint.a を直接指定</text>
+
+          <rect x="476" y="204" width="388" height="80" rx="9" fill="#ffffff" stroke="#d3dcd8" stroke-width="1.5"/>
+          <text x="494" y="227" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#0e5e56">MULTI-LANGUAGE · C99 / Fortran / FFI (05 節)</text>
+          <text x="494" y="248" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">#include &lt;libaoint/c_api.h&gt; / iso_c_binding</text>
+          <text x="494" y="268" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#3f5058">-laoint -lstdc++ -lm -pthread（共有 .so は Python ctypes 可）</text>
+        </svg>
+        <figcaption><strong>図 1-1　インストールされるファイル構成と 3 系統のリンク手段。</strong>出力ライブラリ名は Unix の慣例に合わせて <code>libaoint.a</code> / <code>libaoint.so</code>（リンカフラグは <code>-laoint</code>）になります。</figcaption>
+      </figure>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 02 CMake ビルドオプション一覧と用途別レシピ                         -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="cmake-options" aria-labelledby="cmake-options-title">
+      <h2 class="section-title" id="cmake-options-title"><span class="sec-num">02</span>CMake ビルドオプション一覧と用途別設定</h2>
+      <div class="prose acc-prose">
+        <p>libaoint を単独でビルドするとき（トップレベル）と、他の CMake プロジェクトから <code>add_subdirectory</code> / <code>FetchContent</code> で取り込むとき（サブプロジェクト）では、ホストプロジェクトを汚さないよう一部のオプションの既定値が自動的に切り替わります。</p>
+      </div>
+
+      <h3 class="acc-caption">表 2-1　CMake オプション一覧（<code>-Dオプション名=値</code> で指定）</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="CMake ビルドオプション一覧">
+          <thead>
+            <tr>
+              <th scope="col">オプション</th>
+              <th scope="col">既定（単独 / 同梱時）</th>
+              <th scope="col">意味と使い分け</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code>CMAKE_BUILD_TYPE</code></th>
+              <td class="acc-mono">Release / 親に従う</td>
+              <td>最適化レベル。実計算では必ず <code>Release</code> または <code>RelWithDebInfo</code>（GCC/Clang で <code>-O3</code> が有効）を指定します。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>BUILD_SHARED_LIBS</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td><code>OFF</code> で静的ライブラリ <code>libaoint.a</code>（<code>-fPIC</code> 付き）、<code>ON</code> で共有ライブラリ <code>libaoint.so</code>（内部カーネル記号は <code>-fvisibility=hidden</code> で非公開）を生成します。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_NATIVE</code></th>
+              <td class="acc-mono">ON / OFF</td>
+              <td><code>ON</code> のとき <code>-march=native</code> を付与し、ビルドマシンの AVX2+FMA / AVX-512F / NEON を最大限使います。異なる CPU 世代へバイナリを配布するときは <code>OFF</code> にします。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_DATADIR</code></th>
+              <td class="acc-mono">""（自動検出）</td>
+              <td><code class="libaoint-api">BasisSet</code> が <code>.g94</code> ファイルを探す既定ディレクトリ。空のときはシステムの <code>/usr/share/libint/*</code> を探し、無ければ <code>&lt;prefix&gt;/share/libaoint</code> を使います（実行時に環境変数で上書き可、<a href="#basis-path">07 節</a>）。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_AUTODETECT_LIBINT_DATADIR</code></th>
+              <td class="acc-mono">ON / ON</td>
+              <td><code>LIBAOINT_DATADIR</code> が空のときに <code>/usr/share/libint/*/basis</code> の自動検出を行うかどうか。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_BUILD_TESTS</code></th>
+              <td class="acc-mono">ON / OFF</td>
+              <td><code>tests/</code> 以下の単体テスト・精度検証テストをビルドし CTest に登録します。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_BUILD_EXAMPLES</code></th>
+              <td class="acc-mono">ON / OFF</td>
+              <td><code>examples/</code> 以下の使用例（一電子微分・二電子微分・libint2 ドロップイン例）をビルドします。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_BUILD_BENCHMARKS</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td><code>benchmarks/</code> の 4 倍精度検証（<code>accuracy_q128</code>）および libint2 速度比較をビルドします。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_ENABLE_HARDENING</code></th>
+              <td class="acc-mono">ON / ON</td>
+              <td>GCC/Clang で標準ライブラリ境界検査（<code>_GLIBCXX_ASSERTIONS</code>）、スタック保護、<code>_FORTIFY_SOURCE=3</code>、RELRO などのセキュリティ強化フラグを有効にします。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_ENABLE_WARNINGS</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td><code>-Wall -Wextra</code> の追加警告を有効にします（開発・CI 用）。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_SANITIZE_GENERATED</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td>ASan / UBSan（<code>-fsanitize=...</code>）有効時に巨大な生成カーネル TU にも計装を入れるかどうか（既定 <code>OFF</code> では生成カーネルのみ <code>-fno-sanitize=all</code> としてコンパイル時間を短縮）。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3>2.1 よく使うビルド設定レシピ</h3>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — 用途別の CMake 設定例</span></div>
+          <pre><code># (A) ライブラリ本体のみを共有ライブラリ（libaoint.so）として高速ビルド
+cmake -S . -B build-shared -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_SHARED_LIBS=ON \
+  -DLIBAOINT_BUILD_TESTS=OFF \
+  -DLIBAOINT_BUILD_EXAMPLES=OFF
+cmake --build build-shared -j
+
+# (B) ログインノードと計算ノードの CPU 世代が異なるスパコン・クラスタ環境向け（x86-64 AVX2+FMA 固定）
+cmake -S . -B build-cluster -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLIBAOINT_NATIVE=OFF \
+  -DCMAKE_CXX_FLAGS="-mavx2 -mfma"
+cmake --build build-cluster --target libaoint -j</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 03 CMake プロジェクトからのリンク方法（推奨）                       -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cmake" aria-labelledby="link-cmake-title">
+      <h2 class="section-title" id="link-cmake-title"><span class="sec-num">03</span>CMake プロジェクトからのリンク方法（推奨）</h2>
+      <div class="prose acc-prose">
+        <p>自分のプログラムが CMake を使っている場合、<code>target_link_libraries</code> に <code>libaoint::libaoint</code>（または互換シムの <code>libaoint::libint2_compat</code>）を指定するだけで、インクルードパス、ライブラリ本体、必須の <code>Threads::Threads</code>（<code>-pthread</code>）、および C++17 以上の言語規格要件がすべて自動的に伝播します。</p>
+
+        <h3>3.1 インストール済みの libaoint を <code>find_package</code> でリンクする</h3>
+        <p><code>cmake --install</code> でインストールした環境では、<code>find_package(libaoint CONFIG REQUIRED)</code> を使います。</p>
+        <div class="code-block">
+          <div class="code-head"><span>CMakeLists.txt — 自作 C++ プログラム（OpenMP 併用）からのリンク</span></div>
+          <pre><code>cmake_minimum_required(VERSION 3.20)
+project(my_scf LANGUAGES CXX)
+
+find_package(libaoint CONFIG REQUIRED)
+find_package(OpenMP)    # 呼び出し側で OpenMP 並列化を使う場合（任意）
+
+add_executable(my_scf src/main.cpp)
+target_link_libraries(my_scf PRIVATE libaoint::libaoint)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(my_scf PRIVATE OpenMP::OpenMP_CXX)
+endif()</code></pre>
+        </div>
+        <p>システム標準以外の場所（たとえば <code>$HOME/.local</code> や <code>/opt/libaoint</code>）にインストールした場合は、自分のプログラムを設定するときに <code>CMAKE_PREFIX_PATH</code> でそのパスを教えます。</p>
+        <pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/.local"
+cmake --build build -j</code></pre>
+
+        <h3>3.2 <code>add_subdirectory</code> または <code>FetchContent</code> でソースごと同梱する</h3>
+        <p>事前に libaoint をシステムへインストールせず、自分のリポジトリのサブディレクトリ（<code>git submodule</code> など）として置くか、CMake の <code>FetchContent</code> で自動取得して一緒にビルドすることもできます。エイリアスターゲット <code>libaoint::libaoint</code> がそのまま定義されるため、<code>target_link_libraries</code> の書き方は 3.1 節と完全に同じです。</p>
+        <div class="code-block">
+          <div class="code-head"><span>CMakeLists.txt — サブディレクトリまたは FetchContent での組み込み</span></div>
+          <pre><code>cmake_minimum_required(VERSION 3.20)
+project(my_qchem LANGUAGES CXX)
+
+# サブプロジェクト時の既定では LIBAOINT_NATIVE=OFF になるため、
+# ビルドマシン専用に AVX2/AVX-512 を自動有効化したい場合は取り込み前に ON にする
+set(LIBAOINT_NATIVE ON CACHE BOOL "" FORCE)
+
+# 方法 1：external/libaoint にソースツリーを置いている場合
+add_subdirectory(external/libaoint)
+
+# （方法 2：GitHub から自動取得する場合は上の add_subdirectory の代わりに以下を使う）
+# include(FetchContent)
+# FetchContent_Declare(
+#   libaoint
+#   GIT_REPOSITORY https://github.com/hnakada123/libaoint.git
+#   GIT_TAG        main
+# )
+# FetchContent_MakeAvailable(libaoint)
+
+add_executable(my_qchem src/main.cpp)
+target_link_libraries(my_qchem PRIVATE libaoint::libaoint)</code></pre>
+        </div>
+
+        <h3>3.3 既存の libint2 向けコードを無修正でリンクする（<code>libaoint::libint2_compat</code>）</h3>
+        <p><code>#include &lt;libint2.hpp&gt;</code> や <code>libint2::Engine</code>・<code>libint2::BasisSet</code> を使って書かれた既存のプログラムを移行するときは、リンク先を <code>libaoint::libint2_compat</code> に変えるだけです。互換シムディレクトリ（<code>include/libaoint/compat</code>）がシステムヘッダより先に検索されるため、同じマシンに本物の libint2 がインストールされていても確実に libaoint 側が使われます（対応範囲の詳細は <a href="api.html#compat">API リファレンス 12 節</a>）。</p>
+        <pre><code>add_executable(legacy_scf src/legacy_scf.cpp)
+target_link_libraries(legacy_scf PRIVATE libaoint::libint2_compat)</code></pre>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 04 pkg-config・Makefile・コマンドライン直接指定でのリンク            -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cli" aria-labelledby="link-cli-title">
+      <h2 class="section-title" id="link-cli-title"><span class="sec-num">04</span>pkg-config・Makefile・コマンドライン直接指定でのリンク</h2>
+      <div class="prose acc-prose">
+        <h3>4.1 <code>pkg-config</code> と Makefile でリンクする</h3>
+        <p>インストール先の <code>lib/pkgconfig/libaoint.pc</code>（ディストリビューションによっては <code>lib64/pkgconfig/libaoint.pc</code>）を使うと、Makefile や Autotools・Meson などからコンパイル・リンクフラグを自動取得できます。</p>
+        <ul>
+          <li><strong>静的ライブラリ（<code>libaoint.a</code>、既定）をリンクするとき</strong>：<code>--static</code> を付けて <code>pkg-config --cflags --libs --static libaoint</code> を呼びます（<code>Libs.private</code> に記載された <code>-pthread</code> が含まれます）。</li>
+          <li><strong>共有ライブラリ（<code>libaoint.so</code>）をリンクするとき</strong>：<code>pkg-config --cflags --libs libaoint</code> でリンクできます。</li>
+        </ul>
+        <div class="code-block">
+          <div class="code-head"><span>Makefile — pkg-config を使ったビルド例</span></div>
+          <pre><code># $HOME/.local にインストールした場合は環境変数 PKG_CONFIG_PATH を通す：
+#   export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig:$PKG_CONFIG_PATH"
+
+CXX      ?= c++
+CXXFLAGS ?= -std=c++20 -O3
+AOINT_CFLAGS := $(shell pkg-config --cflags libaoint)
+AOINT_LIBS   := $(shell pkg-config --libs --static libaoint)
+
+my_scf: main.cpp
+	$(CXX) $(CXXFLAGS) $(AOINT_CFLAGS) main.cpp $(AOINT_LIBS) -o $@</code></pre>
+        </div>
+
+        <h3>4.2 コンパイラをコマンドラインから直接呼んでリンクする</h3>
+        <p>小さな検証プログラムや単一ファイルのサンプルをコンパイルするときは、インストールしなくてもビルドツリー内の <code>include/</code> と <code>build/libaoint.a</code> を直接指定できます。</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — コマンドライン直接コンパイルの 4 パターン</span></div>
+          <pre><code># 1. 未インストールのビルドツリー（LIBAOINT=/path/to/libaoint）を直接リンクする
+c++ -std=c++20 -O3 -I"$LIBAOINT/include" main.cpp "$LIBAOINT/build/libaoint.a" -pthread -o main
+
+# 2. 既存の libint2 用コード（#include &lt;libint2.hpp&gt;）を互換シム経由で直接リンクする
+#    （compat ディレクトリを通常の include より前に置く）
+c++ -std=c++20 -O3 -I"$LIBAOINT/include/libaoint/compat" -I"$LIBAOINT/include" \
+  legacy.cpp "$LIBAOINT/build/libaoint.a" -pthread -o legacy
+
+# 3. インストール先（PREFIX=$HOME/.local）の静的ライブラリをリンクする
+c++ -std=c++20 -O3 -I"$PREFIX/include" main.cpp -L"$PREFIX/lib" -laoint -pthread -o main
+
+# 4. インストール先の共有ライブラリ（libaoint.so）を実行時パス（rpath）付きでリンクする
+c++ -std=c++20 -O3 -I"$PREFIX/include" main.cpp \
+  -L"$PREFIX/lib" -Wl,-rpath,"$PREFIX/lib" -laoint -pthread -o main</code></pre>
+        </div>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>静的ライブラリ指定時の引数の順序：</strong>Unix リンカ（<code>ld</code>）はコマンドラインの左から右へ未解決シンボルを解決するため、<strong>自分のソース／オブジェクトファイル（<code>main.cpp</code> や <code>main.o</code>）を必ず <code>libaoint.a</code>（または <code>-laoint</code>）より前（左側）に書いてください</strong>。逆に書くとシンボルが解決されずリンクエラーになります。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 05 C（C99 ABI）・Fortran・他言語 FFI からのリンク                   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-c-fortran" aria-labelledby="link-c-fortran-title">
+      <h2 class="section-title" id="link-c-fortran-title"><span class="sec-num">05</span>C（C99 ABI）・Fortran・他言語 FFI からのリンク</h2>
+      <div class="prose acc-prose">
+        <h3>5.1 C 言語（<code>&lt;libaoint/c_api.h&gt;</code>）からリンクする</h3>
+        <p>C のプログラムからは C99 互換の <code>#include &lt;libaoint/c_api.h&gt;</code> をインクルードします。libaoint の内部実装は C++ で書かれており、C++ 例外はすべて C ABI の境界内で捕捉されてエラーコード（<code>libaoint_status_t</code>）に変換されます。</p>
+        <p>静的ライブラリ <code>libaoint.a</code> を C コンパイラ（<code>cc</code> / <code>gcc</code> / <code>clang</code>）でリンクするときは、C++ 標準ライブラリ（GCC/Linux では <code>-lstdc++</code>、Clang/libc++ 環境では <code>-lc++</code>）、数学ライブラリ <code>-lm</code>、および <code>-pthread</code> を末尾に付けます。CMake では <code>project(... LANGUAGES C CXX)</code> のように <code>CXX</code> も有効にしておくと、CMake が自動的に C++ リンカドライバを選んで標準ライブラリを解決します。</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash / CMake — C99 プログラムのリンク方法</span></div>
+          <pre><code># コマンドライン（GCC / Linux で静的ライブラリをリンクする場合）
+cc -std=c99 -O3 -I"$LIBAOINT/include" app.c "$LIBAOINT/build/libaoint.a" -lstdc++ -lm -pthread -o app
+
+# CMakeLists.txt（LANGUAGES に C と CXX の両方を入れておくと -lstdc++ の手動指定が不要）
+#   project(my_c_app LANGUAGES C CXX)
+#   find_package(libaoint CONFIG REQUIRED)
+#   add_executable(my_c_app app.c)
+#   target_link_libraries(my_c_app PRIVATE libaoint::libaoint m)</code></pre>
+        </div>
+
+        <h3>5.2 Fortran（<code>iso_c_binding</code>）からリンクする</h3>
+        <p>Fortran 2003 以降の標準モジュール <code>iso_c_binding</code> を使うと、ラッパー C コードを書かずに Fortran から <code>libaoint_basis_create_flat</code>・<code>libaoint_evaluator_compute_matrix</code>・<code>libaoint_evaluator_compute2</code> などの C ABI 関数を直接呼び出せます（完全な Fortran モジュール定義とサンプルは<a href="guide/basis-context.html#fortran">組み込みガイド 03 の 06 節</a>にあります）。リンク時は C と同じく <code>-lstdc++ -lm -pthread</code> を添えるか、CMake で <code>LANGUAGES Fortran CXX</code> を指定します。</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash / CMake — Fortran プログラムのリンク方法</span></div>
+          <pre><code># コマンドライン（gfortran）
+gfortran -O3 app.f90 "$LIBAOINT/build/libaoint.a" -lstdc++ -lm -pthread -o app
+
+# CMakeLists.txt
+#   project(my_fortran_scf LANGUAGES Fortran CXX)
+#   find_package(libaoint CONFIG REQUIRED)
+#   add_executable(my_fortran_scf app.f90)
+#   target_link_libraries(my_fortran_scf PRIVATE libaoint::libaoint)</code></pre>
+        </div>
+
+        <h3>5.3 Python・Rust・Julia などの FFI / 拡張モジュールへの組み込み</h3>
+        <ul>
+          <li><strong>共有ライブラリ（<code>ctypes</code> / <code>cffi</code> / Julia <code>ccall</code> / Rust <code>libloading</code>）</strong>：<code>-DBUILD_SHARED_LIBS=ON</code> でビルドした <code>libaoint.so</code> は C99 ABI の全関数（<code>libaoint_*</code>）をフラットな C シンボルとして公開しており、Python の <code>ctypes.CDLL("libaoint.so")</code> などからそのままロードして呼び出せます。</li>
+          <li><strong>コンパイル型拡張モジュール（pybind11 / nanobind / Cython / Rust <code>cc</code> クレート）</strong>：既定ビルドの静的ライブラリ <code>libaoint.a</code> にも最初から <code>POSITION_INDEPENDENT_CODE ON</code>（<code>-fPIC</code>）が付いているため、再ビルドなしで Python の拡張共有オブジェクト（<code>.so</code>）の中に直接静的リンクして単一バイナリとして配布できます。</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 06 動作確認用の最小プログラム（外部ファイル不要）                   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="smoke-test" aria-labelledby="smoke-test-title">
+      <h2 class="section-title" id="smoke-test-title"><span class="sec-num">06</span>動作確認用の最小プログラム（外部ファイル不要）</h2>
+      <div class="prose acc-prose">
+        <p>ビルドとリンク設定が正しく機能しているかをすぐに確かめられる、外部の <code>.g94</code> 基底ファイルを一切使わない 25 行の最小 C++ プログラムです。距離 <span class="math">R = 1.4</span> bohr 離れた指数 <span class="math">α = 1.0</span> bohr<sup>−2</sup> の 2 つの 1s ガウス関数の重なり行列を計算します（解析解は <span class="math">S<sub>01</sub> = exp(−½ α R<sup>2</sup>) = e<sup>−0.98</sup> ≈ 0.3753110989</span>）。</p>
+        <div class="code-block">
+          <div class="code-head"><span>hello_aoint.cpp（C++17 / C++20 のどちらでもコンパイル可能）</span></div>
+          <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    libaoint::<span class="libaoint-api">initialize</span>();
+
+    // 距離 1.4 bohr 離れた 2 つの 1s ガウス関数（指数 α = 1.0 bohr^-2）
+    const std::vector&lt;libaoint::<span class="libaoint-api">Shell</span>&gt; shells = {
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>}},
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">1.4</span>}},
+    };
+    const libaoint::<span class="libaoint-api">BasisContext</span> ctx(shells);
+    const libaoint::<span class="libaoint-api">Evaluator</span> ovlp(ctx, libaoint::<span class="libaoint-api">Operator::overlap</span>);
+
+    libaoint::<span class="libaoint-api">Workspace</span> ws;
+    std::vector&lt;double&gt; S(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    ovlp.<span class="libaoint-api">compute_matrix</span>(S.data(), ws);
+
+    std::printf("libaoint %s\n", <span class="libaoint-api">LIBAOINT_VERSION</span>);
+    std::printf("S(0,0) = %.10f\n", S[0]);
+    std::printf("S(0,1) = %.10f\n", S[1]);
+
+    libaoint::<span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+
+        <pre><code># コンパイルと実行（libaoint リポジトリ直下で行う場合の例）
+c++ -std=c++17 -O2 -Iinclude hello_aoint.cpp build/libaoint.a -pthread -o hello_aoint
+./hello_aoint</code></pre>
+
+        <h3>期待される出力</h3>
+        <pre><code>libaoint 0.1.0
+S(0,0) = 1.0000000000
+S(0,1) = 0.3753110989</code></pre>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 07 基底関数データ（.g94）の配置と環境変数                           -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="basis-path" aria-labelledby="basis-path-title">
+      <h2 class="section-title" id="basis-path-title"><span class="sec-num">07</span>基底関数データ（.g94）の配置と環境変数</h2>
+      <div class="prose acc-prose">
+        <p>ホストプログラム自身が持つ指数・係数配列から <code class="libaoint-api">BasisContext</code> や <code class="libaoint-api">Shell</code> を直接作る場合（上の 06 節や <a href="guide/basis-context.html">組み込みガイド 03</a> の方法）は、<strong>実行環境に基底関数ファイルを置く必要はありません</strong>。</p>
+        <p>一方、<code><span class="libaoint-api">BasisSet</span>("cc-pvdz", atoms)</code> のように基底関数名を指定して Gaussian94 形式（<code>&lt;name&gt;.g94</code>）のライブラリファイルを読む場合は、次の優先順位でディレクトリが検索されます（各ディレクトリ直下に <code>basis/</code> サブディレクトリがあればその中を、無ければそのディレクトリ直下を探します）。</p>
+        <ol>
+          <li>実行時の環境変数 <code>LIBAOINT_DATA_PATH</code>（設定されていれば最優先）</li>
+          <li>実行時の環境変数 <code>LIBINT_DATA_PATH</code></li>
+          <li>ビルド時の CMake オプション <code>LIBAOINT_DATADIR</code> で埋め込まれた既定パス（システムに libint2 の基底データ <code>/usr/share/libint/*/basis</code> があれば設定時に自動検出し、無ければ <code>&lt;prefix&gt;/share/libaoint</code>）</li>
+        </ol>
+        <p>libaoint リポジトリ本体には <code>.g94</code> ファイル一式を同梱していないため、libint2 が入っていない環境で名前指定の <code class="libaoint-api">BasisSet</code> を使う場合は、付属スクリプト <code>tools/fetch_basis.py</code> で Basis Set Exchange から定番基底を一括生成して配置できます（書式や個別取得の詳細は <a href="guide/basis-data.html">組み込みガイド 02</a> を参照）。</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — 定番 .g94 基底ファイルの生成と配置</span></div>
+          <pre><code># 1. Basis Set Exchange の Python パッケージを導入して定番基底一式（STO-3G, 6-31G*, cc-pVXZ, def2 等）を生成
+python3 -m pip install basis_set_exchange
+python3 tools/fetch_basis.py --preset standard -o "$HOME/.local/share/libaoint/basis"
+
+# 2. インストール先と異なる場所に置いた場合は環境変数で指定
+export LIBAOINT_DATA_PATH="$HOME/.local/share/libaoint"</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 08 よくあるビルド・リンクエラーと対処法                             -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="troubleshooting" aria-labelledby="troubleshooting-title">
+      <h2 class="section-title" id="troubleshooting-title"><span class="sec-num">08</span>よくあるビルド・リンクエラーと対処法</h2>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="よくあるビルド・リンクエラーと対処法">
+          <thead>
+            <tr>
+              <th scope="col">症状・エラーメッセージ</th>
+              <th scope="col">原因</th>
+              <th scope="col">対処法</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code>undefined reference to `libaoint::…'</code></th>
+              <td>コマンドラインで <code>libaoint.a</code>（または <code>-laoint</code>）を <code>main.cpp</code> / <code>main.o</code> より前に置いている。</td>
+              <td><code>c++ ... main.cpp build/libaoint.a -pthread</code> のように、利用側のオブジェクト／ソースの<strong>後ろ（右側）</strong>にライブラリを並べます。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>undefined reference to `pthread_…'</code></th>
+              <td>標準スレッドライブラリのリンク指定が抜けている（<code>pkg-config</code> で <code>--static</code> を付け忘れた場合など）。</td>
+              <td>リンカ引数に <code>-pthread</code> を追加するか、CMake の <code>libaoint::libaoint</code> ターゲット／<code>pkg-config --libs --static libaoint</code> を使います。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>undefined reference to `std::…'</code> / <code>`__gxx_personality_v0'</code></th>
+              <td>C（<code>cc</code>）や Fortran（<code>gfortran</code>）で静的ライブラリ <code>libaoint.a</code> をリンクする際に C++ 標準ライブラリがリンクされていない。</td>
+              <td>末尾に <code>-lstdc++ -lm -pthread</code>（Clang/libc++ 環境では <code>-lc++ -lm -pthread</code>）を追加するか、CMake の <code>project(... LANGUAGES ... CXX)</code> に <code>CXX</code> を加えます。</td>
+            </tr>
+            <tr>
+              <th scope="row">実行時に <code>error while loading shared libraries: libaoint.so.0</code></th>
+              <td><code>BUILD_SHARED_LIBS=ON</code> で標準パス以外にインストールした共有ライブラリを実行時ローダが見つけられない。</td>
+              <td>リンク時に <code>-Wl,-rpath,/path/to/prefix/lib</code>（CMake なら <code>CMAKE_INSTALL_RPATH</code>）を設定するか、環境変数 <code>LD_LIBRARY_PATH</code> に追加します。</td>
+            </tr>
+            <tr>
+              <th scope="row">別の計算ノードで実行すると <code>Illegal instruction (SIGILL)</code></th>
+              <td>AVX-512 等を持つログインノード上で既定の <code>LIBAOINT_NATIVE=ON</code>（<code>-march=native</code>）でビルドし、古い命令セットの計算ノードで実行した。</td>
+              <td><code>-DLIBAOINT_NATIVE=OFF</code>（および共通世代に合わせた <code>-DCMAKE_CXX_FLAGS="-mavx2 -mfma"</code> 等）で再ビルドします。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>libaoint::BasisSet::data_path(): "…" is not a directory</code></th>
+              <td>名前指定の <code class="libaoint-api">BasisSet</code> を呼んだが、<code>.g94</code> 基底ディレクトリが存在しない。</td>
+              <td><a href="#basis-path">07 節</a>の手順で <code>.g94</code> ファイルを用意し、<code>LIBAOINT_DATA_PATH</code> を設定します（配列から <code class="libaoint-api">BasisContext</code> を作る場合は不要です）。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <nav class="page-nav" aria-label="関連ページ">
+        <a href="overlap.html"><span class="page-nav-label">← はじめに（ガイド 01）</span><span class="page-nav-title">重なり積分の計算と 5 つの計算例</span></a>
+        <a class="page-nav-next" href="guide/basis-context.html"><span class="page-nav-label">組み込みガイド 03 →</span><span class="page-nav-title">ホスト側のデータから BasisContext を作る</span></a>
+      </nav>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

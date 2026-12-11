@@ -24,7 +24,10 @@
         <ul class="nav-links">
           <li><a href="#integrals">計算できる積分</a></li>
           <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="build.html">ビルド</a></li>
           <li><a href="#guides">組み込みガイド</a></li>
+          <li><a href="parallelization.html">並列化</a></li>
+          <li><a href="api.html">API リファレンス</a></li>
           <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>GitHub</a></li>
         </ul>
@@ -40,7 +43,7 @@
           <p class="hero-lead">量子化学計算で使う重なり積分や電子反発積分などの一電子・二電子積分と、原子核座標に関する一次・二次微分を計算できます。外部ライブラリへの依存はなく、C++ と C から利用できます。</p>
           <div class="hero-actions">
             <a class="button button-primary" href="overlap.html">重なり積分から始める<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
-            <a class="button button-secondary" href="https://github.com/hnakada123/libaoint#readme">ビルド方法と使用例を読む（GitHub）</a>
+            <a class="button button-secondary" href="build.html">ビルド方法とリンク方法を見る</a>
           </div>
         </div>
 
@@ -91,7 +94,7 @@
           <span class="libaoint-api">libaoint の API</span>
           <span class="sample-input">入力データ</span>
         </div>
-        <p><a href="overlap.html">重なり積分ガイドで手順を見る →</a></p>
+        <p><a href="overlap.html">重なり積分ガイドで手順を見る →</a>　·　<a href="api.html">API リファレンスを見る →</a></p>
       </div>
       <div class="quick-code">
         <div class="code-block">
@@ -258,16 +261,24 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
     <section class="wrap section" id="guides" aria-labelledby="guides-title">
       <p class="eyebrow">GUIDES</p>
       <h2 class="section-title" id="guides-title">ドキュメント</h2>
-      <p class="section-intro">初めての方は 01 から読んでください。SCF プログラムなどに libaoint を組み込むときは、02 から 05 の組み込みガイドを順に読みます。
-        組み込みガイドはどの積分にも共通の手順です。積分ごとのガイドは、下の「積分ごとのガイド」か、<a href="#integrals">計算できる積分</a>の表の「ガイド」からたどれます。</p>
+      <p class="section-intro">初めての方は 01 から読んでください。ライブラリのビルド・インストールと自作コードからのリンク手順は <a href="build.html">ビルド方法とプログラムへのリンク</a> にまとめています。SCF プログラムなどに libaoint を組み込むときは、02 から 05 の組み込みガイドを順に読みます。
+        組み込みガイドはどの積分にも共通の手順で、マルチスレッドと SIMD の設計・実装パターンは <a href="parallelization.html">並列化・マルチスレッド対応</a> に、全クラス・関数・C ABI の仕様は <a href="api.html">API リファレンス</a> にまとめています。積分ごとのガイドは、下の「積分ごとのガイド」か、<a href="#integrals">計算できる積分</a>の表の「ガイド」からたどれます。</p>
 
-      <h3 class="guide-group">はじめに</h3>
+      <h3 class="guide-group">はじめに・ビルド</h3>
       <ul class="card-grid guide-cards guide-cards-pair">
         <li>
           <a class="link-card" href="overlap.html">
             <span class="link-card-label">01 · はじめに</span>
             <span class="link-card-title">重なり積分の計算</span>
             <span class="link-card-desc">ビルド、API の選び方、5 つの計算例、アルゴリズムまで。初めての方はここから読んでください。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="build.html">
+            <span class="link-card-label">導入 · ビルド / リンク</span>
+            <span class="link-card-title">ビルド方法とプログラムへのリンク</span>
+            <span class="link-card-desc">CMake オプション一覧、find_package・add_subdirectory・FetchContent、pkg-config・Makefile・CLI 直指定、C99 / Fortran / libint2 互換シムでのリンク、.g94 配置とトラブルシューティング。</span>
             <span class="link-card-more">読む →</span>
           </a>
         </li>
@@ -305,6 +316,26 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-title">微分を勾配・ヘシアンに足し込む</span>
             <span class="link-card-desc">微分のシェルセットを密度行列と縮約し、中心を原子に写して勾配とヘシアンを作る。SCF の 1 電子積分の項を数値微分で確かめる。</span>
             <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">並列化・API リファレンス</h3>
+      <ul class="card-grid guide-cards guide-cards-pair">
+        <li>
+          <a class="link-card" href="parallelization.html">
+            <span class="link-card-label">解説 · マルチスレッド / SIMD</span>
+            <span class="link-card-title">並列化・マルチスレッド対応</span>
+            <span class="link-card-desc">呼び出し側主導のスレッド並列とカーネル内 4/8 レーン SIMD の 2 階層設計、クラス別のスレッド安全性、OpenMP・std::thread・C ABI での並列実装例、EngineScratch と原始関数対キャッシュの分離機構。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="api.html">
+            <span class="link-card-label">リファレンス · C++ / C ABI / libint2 互換</span>
+            <span class="link-card-title">API リファレンス</span>
+            <span class="link-card-desc">公開ヘッダー一覧、BasisContext・Evaluator・Workspace・SchwarzBounds・四重項スクリーナ、Shell・BasisSet・Engine、拡張一電子エンジン、C99 互換 C ABI、libint2 互換シムの全仕様と検索。</span>
+            <span class="link-card-more">リファレンスを見る →</span>
           </a>
         </li>
       </ul>

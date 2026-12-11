@@ -1,0 +1,1099 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API リファレンス | libaoint</title>
+  <meta name="description" content="libaoint に実装されている C++20 API（BasisContext / Evaluator / Workspace / SchwarzBounds / Engine / 拡張エンジン / 補助ユーティリティ）、C99 互換 C ABI、および libint2 互換シムの全クラス・関数・型・定数のリファレンスです。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+  <style>
+    .api-intro { max-width: 54rem; margin: 1.25rem 0 0; color: var(--text-body); }
+    .api-intro p { margin: 0 0 0.875rem; }
+    .api-sub {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.5rem 0.875rem;
+      margin: 2.5rem 0 0.75rem;
+      font-size: 1.25rem;
+      line-height: 1.5;
+      scroll-margin-top: 4.5rem;
+    }
+    .api-hdr {
+      display: inline-block;
+      padding: 0.125rem 0.5625rem;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text-sub);
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      line-height: 1.6;
+    }
+    .api-desc {
+      max-width: 54rem;
+      margin: 0 0 1rem;
+      color: var(--text-sub);
+      font-size: 0.9375rem;
+      line-height: 1.85;
+    }
+    .api-table { min-width: 48rem; }
+    .api-table th[scope="row"],
+    .api-sig {
+      font-family: var(--font-mono);
+      font-size: 0.84375rem;
+      line-height: 1.65;
+      color: var(--text);
+    }
+    .api-sig code,
+    .api-table th[scope="row"] code {
+      padding: 0;
+      background: none;
+      font-size: inherit;
+    }
+    .api-col-sig { width: 42%; }
+    .api-col-sig-wide { width: 48%; }
+    .api-nw { white-space: nowrap; }
+    .api-badge-ext {
+      display: inline-block;
+      margin-left: 0.375rem;
+      padding: 0.0625rem 0.45rem;
+      border-radius: 999px;
+      background: #e8effa;
+      color: var(--api);
+      font-family: var(--font-sans);
+      font-size: 0.72rem;
+      font-weight: 500;
+      line-height: 1.5;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+    .api-badge-ts {
+      display: inline-block;
+      padding: 0.0625rem 0.5rem;
+      border-radius: 999px;
+      background: var(--teal-soft);
+      color: var(--teal);
+      font-family: var(--font-sans);
+      font-size: 0.75rem;
+      font-weight: 500;
+      line-height: 1.55;
+      white-space: nowrap;
+    }
+    .api-filter-box {
+      margin: 1.75rem 0 1.5rem;
+      padding: 1.125rem 1.25rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .api-filter-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .api-filter-input {
+      flex: 1 1 18rem;
+      min-height: 2.625rem;
+      padding: 0.375rem 0.875rem;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--paper);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 0.9375rem;
+    }
+    .api-filter-input:focus {
+      outline: 2px solid var(--teal);
+      outline-offset: 1px;
+      background: var(--surface);
+    }
+    .api-filter-clear {
+      min-height: 2.625rem;
+      padding: 0.375rem 0.875rem;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text-sub);
+      font-family: var(--font-sans);
+      font-size: 0.84375rem;
+      cursor: pointer;
+    }
+    .api-filter-clear:hover { border-color: var(--teal); color: var(--teal); }
+    .api-filter-cats {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+      margin-top: 0.75rem;
+    }
+    .api-cat-btn {
+      appearance: none;
+      padding: 0.32rem 0.75rem;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--paper);
+      color: var(--text-body);
+      font-family: var(--font-sans);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .api-cat-btn:hover { border-color: var(--teal); color: var(--text); }
+    .api-cat-btn[aria-pressed="true"] {
+      background: var(--teal);
+      border-color: var(--teal);
+      color: #ffffff;
+    }
+    .api-filter-status {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      color: var(--muted);
+    }
+    .api-hidden { display: none !important; }
+    .api-quick-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+      gap: 1rem;
+      margin: 1.5rem 0;
+    }
+    .api-layer-card {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      padding: 1.25rem 1.375rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .api-layer-card.is-primary {
+      border: 2px solid var(--teal);
+      padding: calc(1.25rem - 1px) calc(1.375rem - 1px);
+    }
+    .api-layer-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--teal);
+    }
+    .api-layer-card h3 { margin: 0; font-size: 1.0625rem; line-height: 1.55; }
+    .api-layer-card p { margin: 0; font-size: 0.875rem; line-height: 1.75; color: var(--muted); }
+    .api-layer-syms { margin-top: auto; padding-top: 0.5rem; font-size: 0.84375rem; line-height: 1.75; }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="api.html" aria-current="page">API リファレンス</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li aria-current="page">API リファレンス</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · PUBLIC API</p>
+        <h1>API リファレンス</h1>
+        <p class="lead">libaoint に実装されているすべての公開ヘッダー、クラス、構造体、列挙型、関数、定数マクロのリファレンスです。
+          C++20 の添字駆動 API（<code class="libaoint-api">BasisContext</code>・<code class="libaoint-api">Evaluator</code>・<code class="libaoint-api">SchwarzBounds</code>）、
+          libint2 互換のシェル駆動 API（<code class="libaoint-api">BasisSet</code>・<code class="libaoint-api">Engine</code>）、
+          拡張一電子エンジン、C99 互換の C ABI（<code>&lt;libaoint/c_api.h&gt;</code>）、および libint2 ドロップイン互換シムを網羅しています。</p>
+      </div>
+      <aside class="def-card" aria-label="基本仕様">
+        <p class="eyebrow">SPECIFICATION</p>
+        <span class="math"><code>namespace libaoint</code> · <code>libaoint_*</code></span>
+        <p><strong>バージョン</strong>：<code>0.1.0</code>（<code>LIBAOINT_VERSION</code>）<br>
+          <strong>規格</strong>：C++20（一部ヘッダは C++17 可）／C ABI は C99<br>
+          <strong>単位系</strong>：すべて原子単位系（座標は bohr、指数 ζ・α は bohr<sup>−2</sup>。<code>read_dotxyz</code> の入力のみ Å）</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#overview"><span class="toc-num">01</span>構成とヘッダー</a></li>
+        <li><a href="#lifecycle"><span class="toc-num">02</span>初期化・設定</a></li>
+        <li><a href="#basis"><span class="toc-num">03</span>原子・シェル・基底</a></li>
+        <li><a href="#operators"><span class="toc-num">04</span>演算子・パラメータ</a></li>
+        <li><a href="#context"><span class="toc-num">05</span>BasisContext</a></li>
+        <li><a href="#evaluator"><span class="toc-num">06</span>Evaluator・Workspace</a></li>
+        <li><a href="#schwarz"><span class="toc-num">07</span>Schwarz・スクリーナ</a></li>
+        <li><a href="#engine"><span class="toc-num">08</span>Engine</a></li>
+        <li><a href="#extensions"><span class="toc-num">09</span>拡張一電子</a></li>
+        <li><a href="#utilities"><span class="toc-num">10</span>補助ツール</a></li>
+        <li><a href="#c-api"><span class="toc-num">11</span>C ABI</a></li>
+        <li><a href="#compat"><span class="toc-num">12</span>libint2 互換シム</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page" id="api-main">
+
+    <!-- =================================================================== -->
+    <!-- 01 構成とヘッダー                                                   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="overview" aria-labelledby="overview-title">
+      <h2 class="section-title" id="overview-title"><span class="sec-num">01</span>API の構成と公開ヘッダー</h2>
+      <div class="api-intro">
+        <p>libaoint は用途に応じて 4 つのインターフェース層を提供しています。新規の量子化学コードへの組み込みや OpenMP 等による並列計算には
+          <strong>添字駆動 C++ API</strong>（<a href="#context">05 節</a>〜<a href="#schwarz">07 節</a>）を推奨します。
+          シェル数個の手軽な検証には <code class="libaoint-api">Engine</code>（<a href="#engine">08 節</a>）、C・Fortran・Python からの呼び出しには
+          <strong>C99 互換 C ABI</strong>（<a href="#c-api">11 節</a>）、既存の libint2 用コードの移行には<strong>互換シム</strong>（<a href="#compat">12 節</a>）を使います。</p>
+      </div>
+
+      <div class="api-quick-grid">
+        <div class="api-layer-card is-primary">
+          <div class="api-layer-head"><span>C++ 添字駆動 API</span><span class="pill pill-solid">推奨</span></div>
+          <h3>行列・テンソル・並列 SCF / 勾配 / ヘシアン</h3>
+          <p>検証済みの不変コンテキストとスレッド共有 <code>const Evaluator</code> により、呼び出し側配列へ直接出力。Schwarz 上界と 1 次・2 次微分スクリーナを統合。</p>
+          <div class="api-layer-syms">
+            <a href="#context"><code class="libaoint-api">BasisContext</code></a> ·
+            <a href="#evaluator"><code class="libaoint-api">Evaluator</code></a> ·
+            <a href="#evaluator"><code class="libaoint-api">Workspace</code></a> ·
+            <a href="#schwarz"><code class="libaoint-api">SchwarzBounds</code></a>
+          </div>
+        </div>
+        <div class="api-layer-card">
+          <div class="api-layer-head"><span>C++ シェル駆動 API</span><span class="pill">libint2 互換</span></div>
+          <h3>シェル単位の評価・既存コード互換</h3>
+          <p>libint2 と同じ引数・出力規約で <code class="libaoint-api">Shell</code> オブジェクトを渡してシェルセットのポインタ配列を受け取るインターフェース。</p>
+          <div class="api-layer-syms">
+            <a href="#basis"><code class="libaoint-api">Shell</code></a> ·
+            <a href="#basis"><code class="libaoint-api">BasisSet</code></a> ·
+            <a href="#engine"><code class="libaoint-api">Engine</code></a>
+          </div>
+        </div>
+        <div class="api-layer-card">
+          <div class="api-layer-head"><span>拡張一電子・補助</span><span class="pill">独自拡張</span></div>
+          <h3>グリッド静電ポテンシャル・3 中心重なり</h3>
+          <p>任意グリッド点での静電ポテンシャル（<code>int1e_grids</code> 相当）、3 中心 1 電子重なり（<code>int3c1e</code> 相当）、球面調和変換、微分置換マップ。</p>
+          <div class="api-layer-syms">
+            <a href="#extensions"><code class="libaoint-api">GridPotentialEngine</code></a> ·
+            <a href="#extensions"><code class="libaoint-api">ThreeCenterOverlapEngine</code></a> ·
+            <a href="#utilities"><code class="libaoint-api">solidharmonics</code></a>
+          </div>
+        </div>
+        <div class="api-layer-card">
+          <div class="api-layer-head"><span>C ABI / libint2 シム</span><span class="pill">C99 / 多言語</span></div>
+          <h3>C・Fortran 連携とドロップイン置換</h3>
+          <p>例外を外へ漏らさない C99 ABI（<code>libaoint_*</code>）と、<code>#include &lt;libint2.hpp&gt;</code> を無修正でビルドする互換シム。</p>
+          <div class="api-layer-syms">
+            <a href="#c-api"><code>&lt;libaoint/c_api.h&gt;</code></a> ·
+            <a href="#compat"><code>&lt;libint2.hpp&gt;</code></a>
+          </div>
+        </div>
+      </div>
+
+      <div class="api-filter-box" role="search" aria-label="API シンボル検索">
+        <div class="api-filter-top">
+          <input type="search" id="api-search" class="api-filter-input" placeholder="クラス名・関数名・定数名・キーワードで絞り込む（例: compute_matrix, SchwarzBounds, libaoint_basis, omega）" aria-label="API シンボルを検索">
+          <button type="button" id="api-clear" class="api-filter-clear">クリア</button>
+        </div>
+        <div class="api-filter-cats" role="group" aria-label="API カテゴリ絞り込み">
+          <button type="button" class="api-cat-btn" data-cat="all" aria-pressed="true">すべて</button>
+          <button type="button" class="api-cat-btn" data-cat="index-cpp" aria-pressed="false">添字駆動 C++</button>
+          <button type="button" class="api-cat-btn" data-cat="shell-cpp" aria-pressed="false">Engine・基底 C++</button>
+          <button type="button" class="api-cat-btn" data-cat="ext-cpp" aria-pressed="false">拡張・補助 C++</button>
+          <button type="button" class="api-cat-btn" data-cat="c-abi" aria-pressed="false">C ABI</button>
+          <button type="button" class="api-cat-btn" data-cat="compat" aria-pressed="false">libint2 互換</button>
+          <span id="api-count" class="api-filter-status" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <h3 class="api-sub" id="headers">公開ヘッダー一覧と CMake ターゲット</h3>
+      <p class="api-desc">CMake では <code>find_package(libaoint REQUIRED)</code> のあと、通常は <code>libaoint::libaoint</code> をリンクして
+        <code>#include &lt;libaoint.hpp&gt;</code> を使います。追加の補助ヘッダー（<code>deriv_map.h</code>、<code>tensor.h</code>）や
+        C ABI（<code>c_api.h</code>）は個別にインクルードします。</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="headers">
+          <thead>
+            <tr><th scope="col">ヘッダー</th><th scope="col" class="api-nw"><code>&lt;libaoint.hpp&gt;</code> 同梱</th><th scope="col">主な公開シンボルと参照節</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>&lt;libaoint.hpp&gt;</code></th><td class="api-nw">—（一括ヘッダー）</td><td>主要な C++ インターフェース一式をまとめてインクルードするアンブレラヘッダー</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><a href="#config-h"><code>&lt;libaoint/config.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>LIBAOINT_VERSION</code>、<code>LIBAOINT_MAX_AM*</code>、<code>max_am()</code>、<code>max_am_fitting()</code>（<a href="#lifecycle">02 節</a>）</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#configuration-h"><code>&lt;libaoint/configuration.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>configuration_accessor()</code>、<code>supports()</code>（<a href="#lifecycle">02 節</a>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><a href="#initialize-h"><code>&lt;libaoint/initialize.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>initialize()</code>、<code>finalize()</code>、<code>SHGShellOrdering</code>、<code>CartesianShellNormalization</code>（<a href="#lifecycle">02 節</a>）</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#atom-h"><code>&lt;libaoint/atom.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>Atom</code>、<code>constants::codata_*</code>、<code>read_dotxyz()</code>、<code>make_point_charges()</code>、<code>make_gaussian_charges()</code>（<a href="#basis">03 節</a>）</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#elements-h"><code>&lt;libaoint/chemistry/elements.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>chemistry::element</code>、<code>chemistry::get_element_info()</code>（<a href="#basis">03 節</a>）</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#shell-h"><code>&lt;libaoint/shell.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>Shell</code>、<code>Shell::Contraction</code>、<code>ncart()</code>、<code>npure()</code>、<code>math::*</code>（<a href="#basis">03 節</a>）</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#shellpair-h"><code>&lt;libaoint/shellpair.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>ScreeningMethod</code>、<code>default_screening_method()</code>、<code>ShellPair</code>（<a href="#basis">03 節</a>）</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#basis-h"><code>&lt;libaoint/basis.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>BasisSet</code>、<code>read_g94_basis_library()</code>、<code>nbf()</code>、<code>max_nprim()</code>、<code>max_l()</code>（<a href="#basis">03 節</a>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><a href="#braket-h"><code>&lt;libaoint/braket.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>Operator</code>、<code>BraKet</code>、<code>operator_traits&lt;Op&gt;</code>、<code>ContractedGaussianGeminal</code>、<code>GaussianCharge</code>（<a href="#operators">04 節</a>）</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><a href="#context"><code>&lt;libaoint/context.h&gt;</code></a></th><td class="api-nw">同梱</td><td>不変基底コンテキスト <code>BasisContext</code>、<code>BasisContext::from_flat()</code>（<a href="#context">05 節</a>）</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><a href="#evaluator"><code>&lt;libaoint/evaluator.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>Evaluator</code>、<code>Workspace</code>、<code>QuartetAtomPlan</code>、<code>QuartetAtomHessianPlan</code>（<a href="#evaluator">06 節</a>）</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><a href="#schwarz"><code>&lt;libaoint/schwarz.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>SchwarzBounds</code>、<code>Deriv1Screener</code>、<code>Deriv2Screener</code>（<a href="#schwarz">07 節</a>）</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#engine"><code>&lt;libaoint/engine.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>Engine</code>、<code>Engine::lmax_exceeded</code>、<code>Engine::bad_params</code>、<code>num_geometrical_derivatives()</code>（<a href="#engine">08 節</a>）</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><a href="#grid-potential-h"><code>&lt;libaoint/grid_potential.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>GridPotentialEngine</code>（任意グリッド点の静電ポテンシャル、0〜2 次微分）（<a href="#extensions">09 節</a>）</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><a href="#overlap-3c-h"><code>&lt;libaoint/overlap_3c.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>ThreeCenterOverlapEngine</code>（3 中心 1 電子重なり積分、0〜2 次微分）（<a href="#extensions">09 節</a>）</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><a href="#solidharmonics-h"><code>&lt;libaoint/solidharmonics.h&gt;</code></a></th><td class="api-nw">同梱</td><td><code>solidharmonics::SolidHarmonicsCoefficients</code>、直交座標→実球面調和変換関数群（<a href="#utilities">10 節</a>）</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><a href="#tensor-h"><code>&lt;libaoint/tensor.h&gt;</code></a></th><td class="api-nw">個別インクルード</td><td>多次元密配列 <code>Tensor&lt;T&gt;</code>（<a href="#utilities">10 節</a>）</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><a href="#deriv-map-h"><code>&lt;libaoint/deriv_map.h&gt;</code></a></th><td class="api-nw">個別インクルード</td><td>シェル置換時の微分添字対応表 <code>DerivMapGenerator</code>（<a href="#utilities">10 節</a>）</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><a href="#c-api"><code>&lt;libaoint/c_api.h&gt;</code></a></th><td class="api-nw">個別インクルード</td><td>C99 互換 C ABI（<code>libaoint_*</code> 関数群・不透明ハンドル・エラーステータス）（<a href="#c-api">11 節</a>）</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row"><a href="#compat"><code>&lt;libint2.hpp&gt;</code></a> ほか</th><td class="api-nw"><code>compat/</code> パス追加時</td><td><code>libaoint::libint2_compat</code> リンク時の libint2 ドロップイン互換シム（<a href="#compat">12 節</a>）</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="thread-safety">マルチスレッド安全性とメモリ所有権</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="thread-safety">
+          <thead>
+            <tr><th scope="col">クラス / ハンドル</th><th scope="col" class="api-nw">スレッド共有</th><th scope="col">並列実行と出力バッファの規約</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>BasisContext</code> / <code>SchwarzBounds</code> / <code>Deriv1Screener</code> / <code>Deriv2Screener</code></th><td><span class="api-badge-ts">不変・全スレッド共有可</span></td><td>構築後は完全に不変（内部は <code>std::shared_ptr&lt;const …&gt;</code>）。同期なしで任意のスレッドから同時参照できます。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>const Evaluator</code></th><td><span class="api-badge-ts">設定後・全スレッド共有可</span></td><td>並列ループに入る前に <code>set_params</code> 等を済ませ、各ワーカースレッド固有の <code>Workspace</code> と呼び出し側出力配列 <code>double* out</code> を渡して <code>compute*</code> を同時呼び出しできます。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>Workspace</code> / <code>Deriv1ScreenerScratch</code> / <code>Deriv2ScreenerScratch</code></th><td><span class="api-badge-ts">スレッド局所（1 スレッド 1 個）</span></td><td>計算中の作業メモリを再利用するため、ワーカースレッドごとに 1 インスタンス作成してループ内で使い回します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>Engine</code></th><td><span class="api-badge-ts">スレッドごとにコピー</span></td><td><code>compute()</code> が内部バッファ <code>storage_</code> と <code>targets_</code> を書き換えるため、1 個のインスタンスを複数スレッドで同時に呼べません。コピーコンストラクタでスレッドごとに複製して使います。</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>GridPotentialEngine</code> / <code>ThreeCenterOverlapEngine</code></th><td><span class="api-badge-ts"><code>out</code> 引数版のみ共有可</span></td><td>呼び出し側バッファ <code>double* out</code> を受け取る <code>const</code> オーバーロードは複数スレッドで共有可能。内部バッファを返す非 <code>const</code> 版はスレッドごとにインスタンスを分けます。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 02 初期化・設定・上限                                               -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="lifecycle" aria-labelledby="lifecycle-title">
+      <h2 class="section-title" id="lifecycle-title"><span class="sec-num">02</span>初期化・グローバル設定・角運動量上限</h2>
+
+      <h3 class="api-sub" id="config-h">バージョンと角運動量上限 <span class="api-hdr">&lt;libaoint/config.h&gt;</span></h3>
+      <p class="api-desc">サポートされる最大角運動量は微分次数が 1 上がるごとに 1 下がります（<span class="math">ℓ = 0, 1, 2, 3, 4, 5, 6, 7</span> はそれぞれ s, p, d, f, g, h, i, k 殻）。
+        3 中心・2 中心二電子積分の補助基底（フィッティング殻）と 3 中心 1 電子重なり積分は 1 つ上の角運動量まで対応します。
+        <code>Operator::opVop</code> のみ内部微分を含むため上限が 1 小さくなります（微分 0, 1, 2 で <span class="math">ℓ ≤ 5, 4, 3</span>）。</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="config-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig">マクロ / 関数</th><th scope="col" class="api-nw">値 / 戻り値</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAJOR_VERSION</code> / <code>LIBAOINT_MINOR_VERSION</code> / <code>LIBAOINT_MICRO_VERSION</code></th><td class="api-nw"><code>0</code> / <code>1</code> / <code>0</code></td><td>メジャー・マイナー・マイクロバージョン番号</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_VERSION</code></th><td class="api-nw"><code>"0.1.0"</code></td><td>バージョン文字列リテラル</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAX_DERIV_ORDER</code></th><td class="api-nw"><code>2</code></td><td>サポートする最大の幾何微分次数（0, 1, 2）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAX_AM</code> / <code>LIBAOINT_MAX_AM_DERIV1</code> / <code>LIBAOINT_MAX_AM_DERIV2</code></th><td class="api-nw"><code>6</code> / <code>5</code> / <code>4</code></td><td>通常軌道シェルの最大角運動量（微分 0: i 殻、微分 1: h 殻、微分 2: g 殻）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAX_AM_FITTING</code> / <code>LIBAOINT_MAX_AM_FITTING_DERIV1</code> / <code>LIBAOINT_MAX_AM_FITTING_DERIV2</code></th><td class="api-nw"><code>7</code> / <code>6</code> / <code>5</code></td><td>3 中心・2 中心積分のフィッティング殻（単独中心側）および 3 中心重なりの最大角運動量（微分 0: k 殻まで）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_CGSHELL_ORDERING</code> / <code>LIBAOINT_SHGSHELL_ORDERING</code><br><code>LIBAOINT_CGSHELL_ORDERING_STANDARD</code> / <code>LIBAOINT_SHGSHELL_ORDERING_STANDARD</code></th><td class="api-nw"><code>1</code> (Standard)</td><td>既定の直交座標成分順（CCA 順）および実球面調和関数順（<span class="math">m = −ℓ, …, +ℓ</span>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr int <span class="libaoint-api">max_am</span>(int deriv_order = 0)</code></th><td class="api-nw"><code>int</code></td><td><code>deriv_order</code>（0, 1, 2）に対する通常軌道シェルの最大角運動量（6, 5, 4。範囲外は −1）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr int <span class="libaoint-api">max_am_fitting</span>(int deriv_order = 0)</code></th><td class="api-nw"><code>int</code></td><td><code>deriv_order</code>（0, 1, 2）に対するフィッティング殻の最大角運動量（7, 6, 5。範囲外は −1）</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="initialize-h">ライフサイクルと基底成分順序 <span class="api-hdr">&lt;libaoint/initialize.h&gt;</span></h3>
+      <p class="api-desc">libaoint はグローバル初期化なしでも積分を計算できますが、libint2 との互換性およびスレッド局所キャッシュの明示的解放のために
+        <code class="libaoint-api">initialize</code> / <code class="libaoint-api">finalize</code> を備えています。
+        実球面調和関数の並び順を変更する場合は、最初のエンジンや <code class="libaoint-api">Evaluator</code> を作る前（シングルスレッド時）に
+        <code class="libaoint-api">set_solid_harmonics_ordering</code> を呼びます。</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="initialize-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">関数 / 列挙型</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>void <span class="libaoint-api">initialize</span>(bool verbose = false)</code></th><td>ライブラリを開始状態にします（すでに開始済みなら何もしません）。<code>verbose = true</code> のとき診断出力を有効化します。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>void <span class="libaoint-api">initialize</span>(std::ostream&amp; os)</code></th><td>診断出力先ストリームを <code>os</code> に設定して開始します（<code>finalize()</code> まで <code>os</code> の寿命を保つ必要があります）。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>bool <span class="libaoint-api">initialized</span>()</code></th><td>最後の <code>finalize()</code> 以降に <code>initialize()</code> が呼ばれていれば <code>true</code>。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>void <span class="libaoint-api">finalize</span>()</code></th><td>診断出力を停止し、<code>verbose_stream()</code> と <code>solid_harmonics_ordering()</code> を既定値に戻し、<strong>呼び出しスレッドの内部対キャッシュとスクラッチ領域を解放</strong>します。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>void <span class="libaoint-api">set_solid_harmonics_ordering</span>(SHGShellOrdering sho)</code></th><td>実球面調和関数の成分順序をグローバルに設定します。不正な値では <code>std::invalid_argument</code> を送出します。各エンジン・評価器は自身の構築時点の設定を保持します。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>SHGShellOrdering <span class="libaoint-api">solid_harmonics_ordering</span>()</code></th><td>現在選択されている実球面調和関数の並び順を返します（既定は <code>SHGShellOrdering_Standard</code>）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>std::ostream&amp; <span class="libaoint-api">verbose_stream</span>()</code> / <code>bool <span class="libaoint-api">verbose</span>()</code></th><td>診断出力ストリーム（既定 <code>std::clog</code>）と、診断出力が有効かどうかを返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>enum <span class="libaoint-api">SHGShellOrdering</span></code></th><td>
+              <code>SHGShellOrdering_Standard = 1</code>：<span class="math">m = −ℓ, −ℓ+1, …, +ℓ</span>（p 殻で <code>pure = true</code> なら y, z, x の順）<br>
+              <code>SHGShellOrdering_Gaussian = 2</code>：<span class="math">m = 0, +1, −1, +2, −2, …, +ℓ, −ℓ</span>（p 殻で z, x, y の順）<br>
+              <code>SHGShellOrdering_MOLDEN</code>：Gaussian 順と同じ
+            </td></tr>
+            <tr data-api-item data-cat="shell-cpp compat"><th scope="row"><code>enum <span class="libaoint-api">CGShellOrdering</span></code></th><td>直交座標ガウス関数の並び順識別子：<code>CGShellOrdering_Standard = 1</code>（CCA 順：<code>xx, xy, xz, yy, yz, zz, …</code>）、<code>CGShellOrdering_IntV3 = 2</code>、<code>CGShellOrdering_GAMESS = 3</code>、<code>CGShellOrdering_ORCA = 4</code>、<code>CGShellOrdering_BAGEL = 5</code>、<code>CGShellOrdering_MOLDEN</code>。libaoint の積分計算は常に Standard（CCA 順）で出力します（他の列挙子は互換シムの並べ替え表用）。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>enum class <span class="libaoint-api">CartesianShellNormalization</span></code></th><td>
+              直交座標シェル（<code>pure == false</code>）の成分規格化：<br>
+              <code>standard</code>（既定）：シェル内の全成分が <span class="math">x<sup>ℓ</sup></span> 成分を単位規格化する共通因子を共有<br>
+              <code>uniform</code>：混合成分（<code>xy</code> など）を含むすべての直交座標成分がそれぞれ自己重なり 1 に規格化される
+            </td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="configuration-h">ビルド構成の実行時問い合わせ <span class="api-hdr">&lt;libaoint/configuration.h&gt;</span></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="configuration-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">関数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="shell-cpp compat"><th scope="row"><code>std::string <span class="libaoint-api">configuration_accessor</span>()</code></th><td>計算可能な積分クラス名をセミコロン区切りで返します（libint2 互換の命名：<code>ss</code>、<code>onebody_ll_dN</code>、<code>eri_llll_dN</code>、<code>eri_llF_dN</code>、<code>eri_FF_dN</code>、<code>eri_ff_dN</code>）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp compat"><th scope="row"><code>bool <span class="libaoint-api">supports</span>(std::string component)</code></th><td>指定したコンポーネント名（例：<code>"eri_hhhh_d1"</code>、<code>"onebody_ii_d0"</code>）が <code>configuration_accessor()</code> に含まれるか判定します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 03 原子・シェル・基底関数                                           -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="basis" aria-labelledby="basis-title">
+      <h2 class="section-title" id="basis-title"><span class="sec-num">03</span>原子・ガウスシェル・基底関数セット</h2>
+
+      <h3 class="api-sub" id="atom-h">原子・物理定数・核電荷モデル <span class="api-hdr">&lt;libaoint/atom.h&gt;</span> <span class="api-hdr">&lt;libaoint/chemistry/elements.h&gt;</span></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="atom-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">型 / 関数 / 定数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>struct <span class="libaoint-api">Atom</span> { int atomic_number; double x, y, z; }</code></th><td>原子番号と原子核座標（<strong>bohr 単位</strong>）を持つ構造体。<code>==</code>・<code>!=</code> 比較演算子を提供。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>constants::<span class="libaoint-api">codata_2022</span></code> / <code>codata_2018</code> / <code>codata_2014</code> / <code>codata_2010</code></th><td>各 CODATA 推奨値のボーア半径定数構造体（静的メンバ <code>bohr_to_angstrom</code> と <code>angstrom_to_bohr</code>）。<code>libaoint::<span class="libaoint-api">angstrom_to_bohr</span></code> は libint2 と同じ CODATA 2018 値（<code>1 / 0.529177210903</code>）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>int <span class="libaoint-api">element_to_atomic_number</span>(const std::string&amp; symbol)</code></th><td>元素記号（大文字・小文字不問）を原子番号 1〜118 に変換します（未知の記号は 0）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>std::string <span class="libaoint-api">atomic_number_to_element</span>(int Z)</code></th><td>原子番号を元素記号（<code>"H"</code>〜<code>"Og"</code>）に変換します（範囲外は <code>"X"</code>）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>std::vector&lt;Atom&gt; <span class="libaoint-api">read_dotxyz</span>(std::istream&amp; is, double bohr_to_angstrom = codata_2018::bohr_to_angstrom)</code></th><td>XMol <code>.xyz</code> 形式ストリーム（Å 単位）を読み込み、座標を bohr に変換した <code>Atom</code> 配列を返します。構文エラー時は <code>std::logic_error</code>。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>std::tuple&lt;std::vector&lt;Atom&gt;, std::array&lt;std::array&lt;double, 3&gt;, 3&gt;&gt; <span class="libaoint-api">read_dotxyz_pbc</span>(std::istream&amp; is, double bohr_to_angstrom = …)</code></th><td>周期境界条件付き <code>.xyz</code>（原子行に加えて格子ベクトル行 <code>AA</code>, <code>BB</code>, <code>CC</code> を Å で記載）を読み込み、原子配列と 3 格子ベクトルをすべて bohr で返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>auto <span class="libaoint-api">make_point_charges</span>(const std::vector&lt;Atom&gt;&amp; atoms)</code></th><td><code>atoms</code> から点電荷配列 <code>std::vector&lt;std::pair&lt;double, std::array&lt;double, 3&gt;&gt;&gt;</code>（<code>(Z, {x, y, z})</code>）を生成します。<code>Operator::nuclear</code> 系や <code>opVop</code> の <code>set_params</code> にそのまま渡せます。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>struct <span class="libaoint-api">GaussianCharge</span> { double charge; std::array&lt;double, 3&gt; center; double zeta; }</code> <span class="api-badge-ext">独自拡張</span></th><td>有限ガウス核電荷分布 <span class="math">ρ<sub>c</sub>(r) = q (ζ/π)<sup>3/2</sup> exp(−ζ|r − C|²)</span>（<code>zeta == 0</code> は点電荷、<code>zeta &gt; 0</code>［bohr<sup>−2</sup>］は有限ガウス核）。<code>using <span class="libaoint-api">GaussianCharges</span> = std::vector&lt;GaussianCharge&gt;</code>（<code>&lt;libaoint/braket.h&gt;</code> で定義）。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>double <span class="libaoint-api">gaussian_nuclear_exponent_from_rms_radius</span>(double rms_radius_bohr)</code> <span class="api-badge-ext">独自拡張</span></th><td>核電荷の二乗平均平方根半径 <span class="math">R<sub>rms</sub></span>［bohr］からガウス核指数 <span class="math">ζ = 3 / (2 R<sub>rms</sub>²)</span>［bohr<sup>−2</sup>］を計算します。非正または非有限の値では <code>std::invalid_argument</code>。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>GaussianCharges <span class="libaoint-api">make_gaussian_charges</span>(const std::vector&lt;Atom&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; zetas)</code> <span class="api-badge-ext">独自拡張</span></th><td>原子配列と原子ごとのガウス核指数 <code>zetas</code>（0 = 点電荷、&gt; 0 = 有限核）から <code>GaussianCharges</code> を作ります。長さが不一致なら <code>std::invalid_argument</code>。</td></tr>
+            <tr data-api-item data-cat="shell-cpp" id="elements-h"><th scope="row"><code>const std::vector&lt;chemistry::element&gt;&amp; chemistry::<span class="libaoint-api">get_element_info</span>()</code></th><td><span class="math">Z = 1</span>（hydrogen）〜<span class="math">118</span>（oganesson）の元素表（<code>struct element { unsigned short Z; std::string name; std::string symbol; }</code>、添字は <code>Z - 1</code>）を返します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="shell-h">縮約ガウスシェルと数学テーブル <span class="api-hdr">&lt;libaoint/shell.h&gt;</span></h3>
+      <p class="api-desc"><code class="libaoint-api">Shell</code> は同じ中心 <code>O</code> と原始指数列 <code>alpha</code> を持つ縮約ガウスシェルを表します（積分エンジンに渡すシェルは単一縮約 <code>contr.size() == 1</code>）。
+        既定ではコンストラクタが原始関数の規格化定数を係数に取り込み、さらに縮約シェルの <span class="math">x<sup>ℓ</sup></span> 成分の自己重なりが 1 になるよう全体を再規格化します。</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="shell-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">メンバ / 関数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>struct <span class="libaoint-api">Shell::Contraction</span> { int l; bool pure; svector&lt;double&gt; coeff; }</code></th><td>角運動量 <code>l</code>、実球面調和フラグ <code>pure</code>（<code>false</code>: 直交座標、<code>true</code>: 実球面調和関数）、縮約係数配列 <code>coeff</code>。メンバ関数 <code>cartesian_size()</code>（<code>ncart(l)</code>）、<code>size()</code>（<code>pure ? npure(l) : ncart(l)</code>）を持ちます。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">Shell</span>(svector&lt;double&gt; alpha, svector&lt;Contraction&gt; contr, std::array&lt;double, 3&gt; O, bool embed_normalization_into_coefficients = true)</code></th><td>縮約シェルを構築します。データメンバとして <code>alpha</code>、<code>contr</code>、<code>O</code>（bohr）、<code>max_ln_coeff</code> を公開します。<code>embed_normalization_into_coefficients == false</code> のときは渡した <code>coeff</code> を未規格化原始基底への生係数としてそのまま保持します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>Shell&amp; <span class="libaoint-api">Shell::move</span>(std::array&lt;double, 3&gt; new_origin)</code></th><td>シェルの中心座標 <code>O</code> を <code>new_origin</code>（bohr）に移動します（非有限値なら <code>std::invalid_argument</code>）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">Shell::size</span>()</code> / <code>cartesian_size()</code> / <code>ncontr()</code> / <code>nprim()</code></th><td>シェルの基底関数数（<code>pure</code> 反映）、直交座標関数数、縮約数、原始ガウス関数数を返します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>static const Shell&amp; <span class="libaoint-api">Shell::unit</span>()</code></th><td>指数 0・係数 1 の s 型単位シェル（定数関数 1）。3 中心・2 中心積分の空スロットに渡します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>double <span class="libaoint-api">Shell::coeff_normalized</span>(std::size_t c, std::size_t p) const</code></th><td>内部係数から逆変換した、規格化済み原始ガウス関数 <code>p</code> に対する縮約 <code>c</code> の係数を返します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>static bool <span class="libaoint-api">Shell::do_enforce_unit_normalization</span>([bool flag])</code></th><td><code>Shell</code> コンストラクタで縮約全体の自己重なりを 1 に再規格化するかのグローバルフラグ（既定 <code>true</code>）を参照・設定します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>Shell <span class="libaoint-api">Shell::extract_primitive</span>(std::size_t p, bool unit_normalized = true) const</code></th><td><code>p</code> 番目の原始関数だけを取り出した単一原始シェルを返します（範囲外は <code>std::out_of_range</code>）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>static char <span class="libaoint-api">Shell::am_symbol</span>(std::size_t l)</code> / <code><span class="libaoint-api">am_symbol_to_l</span>(char c)</code></th><td>角運動量 <span class="math">0 ≤ ℓ ≤ 20</span> と記号 <code>"spdfghiklmnoqrtuvwxyz"[l]</code>（<code>j</code> を飛ばす規約）を相互変換します。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr std::size_t <span class="libaoint-api">ncart</span>(int l)</code> / <code><span class="libaoint-api">npure</span>(int l)</code></th><td>角運動量 <code>l</code> の直交座標成分数 <span class="math">(ℓ+1)(ℓ+2)/2</span> と実球面調和成分数 <span class="math">2ℓ+1</span>（<code>l &lt; 0</code> は 0）。<code>max_shell_am = 32</code>、<code>svector&lt;T&gt; = std::vector&lt;T&gt;</code>。</td></tr>
+            <tr data-api-item data-cat="shell-cpp compat"><th scope="row"><code>math::<span class="libaoint-api">fac_int</span>(k)</code> / <code>fac_real&lt;Real&gt;(k)</code> / <code>df_Kminus1_int(k)</code> / <code>df_Kminus1_real&lt;Real&gt;(k)</code> / <code>bc_int(i, j)</code> / <code>bc_real&lt;Real&gt;(i, j)</code></th><td>階乗 <span class="math">k!</span>、二重階乗 <span class="math">(k−1)!!</span>、二項係数 <span class="math">binom(i, j)</span> の <code>constexpr</code> 関数および定数配列（<code>fac</code>、<code>fac_ld</code>、<code>df_Kminus1</code>、<code>df_Kminus1_ld</code>）。範囲外では <code>std::out_of_range</code>。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="shellpair-h">原始シェル対データと推定スクリーニング <span class="api-hdr">&lt;libaoint/shellpair.h&gt;</span></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="shellpair-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">型 / 関数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>enum class <span class="libaoint-api">ScreeningMethod</span></code></th><td>
+              原始関数対・四重項の推定スクリーニング方式：<br>
+              <code>Original = 0x0001</code>（libint2 既定：<span class="math">ln(max|c₁| max|c₂|) − ρ|AB|²</span>。広がった関数で過小評価する場合あり）<br>
+              <code>Conservative = 0x0010</code>（前因子・多項式因子・原始対数を加味した安全側の推定）<br>
+              <code>Schwarz = 0x0100</code> / <code>SchwarzInf = 0x1000</code>（呼び出し側の評価関数による 2 ノルム / ∞ ノルム推定）<br>
+              <code>Invalid = 0x0000</code>（<code>Evaluator</code> ではヒューリスティック四重項スキップを無効化）
+            </td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>ScreeningMethod <span class="libaoint-api">default_screening_method</span>()</code> / <code>void <span class="libaoint-api">default_screening_method</span>(ScreeningMethod)</code></th><td>新規の <code>Engine</code> および <code>ShellPair</code> が既定で使う <code>ScreeningMethod</code>（初期値 <code>Original</code>）の取得・変更。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>struct <span class="libaoint-api">ShellPair</span></code> / <code>ShellPair::PrimPairData</code></th><td>libint2 互換の原始関数対コンテナ。<code>PrimPairData</code> はガウス積中心 <code>P[3]</code>、<code>K</code>、<code>one_over_gamma</code>、<code>nonsph_screen_fac</code>、<code>ln_scr</code>、<code>p1</code>、<code>p2</code> を保持。<code>init(s1, s2, ln_prec, method[, evaluator])</code>、<code>reset()</code>、<code>resize(max_nprim)</code> を提供し、<code>Engine::compute2</code> の事前スクリーニングに渡せます。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="basis-h">基底関数セットと <code>.g94</code> 読み込み <span class="api-hdr">&lt;libaoint/basis.h&gt;</span></h3>
+      <p class="api-desc"><code class="libaoint-api">BasisSet</code> は <code>std::vector&lt;Shell&gt;</code> を継承し、Gaussian94 形式（<code>&lt;name&gt;.g94</code>）の基底ライブラリ読み込み、一般縮約・SP 殻の単一縮約シェルへの分割、シェルから基底関数番号・原子番号への対応表を提供します。
+        検索ディレクトリは環境変数 <code>LIBAOINT_DATA_PATH</code> → <code>LIBINT_DATA_PATH</code> → ビルド時 <code>LIBAOINT_DATADIR</code> の順に解決されます。</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="basis-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">コンストラクタ / メンバ / 関数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">BasisSet</span>(std::string name, const std::vector&lt;Atom&gt;&amp; atoms, bool throw_if_no_match = false)</code></th><td><code>data_path()</code> 内の <code>&lt;name&gt;.g94</code>（大文字・小文字不問、<code>aug-cc-pVXZ</code> の自動合成、Pople 系基底の直交座標 d 規約に対応）から基底を構築します。<code>throw_if_no_match = true</code> のときファイル不在で <code>std::ios_base::failure</code>、未収録元素で <code>std::logic_error</code> を送出します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">BasisSet</span>(const std::vector&lt;Atom&gt;&amp; atoms, const std::vector&lt;std::vector&lt;Shell&gt;&gt;&amp; element_bases, std::string name = "", bool throw_if_no_match = false)</code></th><td>元素ごとの原点中心シェル配列 <code>element_bases[Z]</code> を各原子位置へ配置して基底を構築します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">BasisSet</span>(const std::vector&lt;Shell&gt;&amp; shells)</code> / <code>BasisSet(std::vector&lt;Shell&gt;&amp;&amp; shells)</code></th><td>明示的なシェル配列から基底を構築します（デフォルトコンストラクタ <code>BasisSet()</code> は未初期化状態で <code>nbf() == -1</code>）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>void <span class="libaoint-api">BasisSet::set_pure</span>(bool solid)</code></th><td>全シェルの実球面調和フラグ <code>pure</code> を一括変更し、<code>nbf()</code> と <code>shell2bf()</code> を再計算します（s, p 殻も含めフラグを設定）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>long <span class="libaoint-api">BasisSet::nbf</span>() const</code> / <code>std::size_t <span class="libaoint-api">max_nprim</span>() const</code> / <code>long <span class="libaoint-api">max_l</span>() const</code> / <code>const std::string&amp; <span class="libaoint-api">name</span>() const</code></th><td>全基底関数数、シェルあたりの最大原始関数数、最大角運動量、基底名を返します。フリー関数版 <code>libaoint::<span class="libaoint-api">nbf</span>(shells)</code>、<code><span class="libaoint-api">max_nprim</span>(shells)</code>、<code><span class="libaoint-api">max_l</span>(shells)</code> も任意のシェル範囲に使えます。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>const std::vector&lt;std::size_t&gt;&amp; <span class="libaoint-api">BasisSet::shell2bf</span>() const</code></th><td>各シェルの先頭基底関数添字 <code>shell2bf()[sh]</code> を返します（静的版 <code>BasisSet::compute_shell2bf(shells)</code> も提供）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">BasisSet::shell2atom</span>([atoms])</code> / <code><span class="libaoint-api">atom2shell</span>([atoms])</code></th><td>シェル→原子添字（一致なしは −1）と原子→シェル添字列を返します。引数なし版 <span class="api-badge-ext">独自拡張</span> は構築時の <code>atoms</code> に対する対応表を返し、静的版 <code>BasisSet::shell2atom(shells, atoms, throw_if_no_match)</code>・<code>atom2shell(atoms, shells)</code> も利用できます。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>static std::string <span class="libaoint-api">BasisSet::data_path</span>()</code> / <code><span class="libaoint-api">canonicalize_name</span>(name)</code></th><td><code>.g94</code> 検索ディレクトリ（存在しなければ <code>std::system_error</code>）と、小文字化・<code>/</code>→<code>I</code> 置換した基底ファイル名を返します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>static std::vector&lt;std::vector&lt;Shell&gt;&gt; <span class="libaoint-api">BasisSet::read_g94_basis_library</span>(std::string file_dot_g94, bool force_cartesian_d = false, bool throw_if_missing = true, std::string locale_name = "POSIX")</code></th><td>Gaussian94 形式ファイルを直接読み込み、元素番号 <code>Z</code>（0〜118）ごとの原点中心シェル配列を返します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 04 演算子・ブラケット・パラメータ                                   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="operators" aria-labelledby="operators-title">
+      <h2 class="section-title" id="operators-title"><span class="sec-num">04</span>演算子・ブラケットとパラメータ型 <span class="api-hdr">&lt;libaoint/braket.h&gt;</span></h2>
+      <p class="api-desc"><code class="libaoint-api">Operator</code> と <code class="libaoint-api">BraKet</code> は <code class="libaoint-api">Evaluator</code>・<code class="libaoint-api">Engine</code>・<code class="libaoint-api">SchwarzBounds</code> に共通の列挙型で、整数値は C ABI（<code>libaoint_operator_t</code>、<code>libaoint_braket_t</code>）および libint2 と一致します。
+        基本型エイリアスとして <code>value_type = double</code>、<code>scalar_type = double</code>、<code>any = std::any</code>、<code>ContractedGaussianGeminal = std::vector&lt;std::pair&lt;double, double&gt;&gt;</code>（<code>(指数, 係数)</code> の列）が定義されています。</p>
+
+      <h3 class="api-sub" id="operator-enum"><code>enum class Operator</code> 全一覧と <code>operator_traits&lt;Op&gt;</code></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="operator-enum">
+          <thead>
+            <tr>
+              <th scope="col">C++ <code>Operator::</code>（値 / C ABI）</th>
+              <th scope="col">核・演算子の定義</th>
+              <th scope="col" class="api-nw">成分数 <code>nopers</code></th>
+              <th scope="col">パラメータ型 <code>oper_params_type</code>（既定値）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>overlap</code> (0)<br><code>LIBAOINT_OP_OVERLAP</code></th><td>重なり <span class="math">⟨a | b⟩</span></td><td class="api-nw">1</td><td>なし（空構造体）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>kinetic</code> (1)<br><code>LIBAOINT_OP_KINETIC</code></th><td>運動エネルギー <span class="math">⟨a | −½∇² | b⟩</span></td><td class="api-nw">1</td><td>なし</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>nuclear</code> (2)<br><code>LIBAOINT_OP_NUCLEAR</code></th><td>核引力 <span class="math">⟨a | −Σ<sub>c</sub> q<sub>c</sub> / |r − C<sub>c</sub>| | b⟩</span>（有限ガウス核可）</td><td class="api-nw">1</td><td>点電荷列 <code>vector&lt;pair&lt;double, array&lt;double,3&gt;&gt;&gt;</code> または <code>GaussianCharges</code>（既定：空）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erf_nuclear</code> (3)<br><code>LIBAOINT_OP_ERF_NUCLEAR</code></th><td>長距離減衰核引力 <span class="math">−Σ<sub>c</sub> q<sub>c</sub> erf(ω|r − C<sub>c</sub>|)/|r − C<sub>c</sub>|</span></td><td class="api-nw">1</td><td><code>tuple&lt;double, charges_type&gt;</code>（<code>(ω, 電荷列)</code>、<code>GaussianCharges</code> も可。既定：<code>(0, {})</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erfc_nuclear</code> (4)<br><code>LIBAOINT_OP_ERFC_NUCLEAR</code></th><td>短距離減衰核引力 <span class="math">−Σ<sub>c</sub> q<sub>c</sub> erfc(ω|r − C<sub>c</sub>|)/|r − C<sub>c</sub>|</span></td><td class="api-nw">1</td><td><code>tuple&lt;double, charges_type&gt;</code>（<code>(ω, 電荷列)</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erfx_nuclear</code> (5)<br><code>LIBAOINT_OP_ERFX_NUCLEAR</code></th><td>混合減衰核引力 <span class="math">−Σ<sub>c</sub> q<sub>c</sub> (λ erf(ωs) + σ erfc(ωs))/s</span></td><td class="api-nw">1</td><td><code>tuple&lt;array&lt;double,3&gt;, charges_type&gt;</code>（<code>({ω, λ, σ}, 電荷列)</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>emultipole1</code> (6)<br><code>LIBAOINT_OP_EMULTIPOLE1</code></th><td>直交座標の重なり + 双極子 <span class="math">(1, x', y', z')</span>（<span class="math">r' = r − O</span>）</td><td class="api-nw">4</td><td>原点座標 <code>array&lt;double, 3&gt;</code>（既定：<code>{0, 0, 0}</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>emultipole2</code> (7)<br><code>LIBAOINT_OP_EMULTIPOLE2</code></th><td><code>emultipole1</code> + 四極子 6 成分（CCA 順 <code>xx..zz</code>）</td><td class="api-nw">10</td><td>原点座標 <code>array&lt;double, 3&gt;</code>（既定：<code>{0, 0, 0}</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>emultipole3</code> (8)<br><code>LIBAOINT_OP_EMULTIPOLE3</code></th><td><code>emultipole2</code> + 八極子 10 成分（CCA 順 <code>xxx..zzz</code>）</td><td class="api-nw">20</td><td>原点座標 <code>array&lt;double, 3&gt;</code>（既定：<code>{0, 0, 0}</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>sphemultipole</code> (9)<br><code>LIBAOINT_OP_SPHEMULTIPOLE</code></th><td>球面電気多極子 <span class="math">⟨a | R<sub>ℓm</sub>(r − O) | b⟩</span>（<span class="math">0 ≤ ℓ ≤ 4</span>）</td><td class="api-nw">25</td><td>原点座標 <code>array&lt;double, 3&gt;</code>（既定：<code>{0, 0, 0}</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>opVop</code> (10)<br><code>LIBAOINT_OP_OPVOP</code></th><td>相対論的核ポテンシャル <span class="math">⟨a | (σ·p) V (σ·p) | b⟩</span>（<span class="math">p·Vp</span> と <span class="math">p × Vp</span> 3 成分）</td><td class="api-nw">4</td><td><code>nuclear</code> と同じ点電荷列または <code>GaussianCharges</code>（<code>intrinsic_deriv_order = 2</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>delta</code> (11)<br><code>LIBAOINT_OP_DELTA</code></th><td>2 電子接触 <span class="math">(ab | δ<sup>(3)</sup>(r₁ − r₂) | cd)</span></td><td class="api-nw">1</td><td>なし</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>coulomb</code> / <code>r12_m1</code> (12)<br><code>LIBAOINT_OP_COULOMB</code></th><td>電子反発（クーロン） <span class="math">(ab | 1/r₁₂ | cd)</span></td><td class="api-nw">1</td><td>なし</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>cgtg</code> (13)<br><code>LIBAOINT_OP_CGTG</code></th><td>縮約ガウス型ジェミナル <span class="math">(ab | g(r₁₂) | cd)</span>、<span class="math">g(s) = Σ<sub>i</sub> c<sub>i</sub> e<sup>−γ<sub>i</sub>s²</sup></span></td><td class="api-nw">1</td><td><code>ContractedGaussianGeminal</code>（<code>(γ_i, c_i)</code> の列、既定：空）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>cgtg_x_coulomb</code> (14)<br><code>LIBAOINT_OP_CGTG_X_COULOMB</code></th><td>ガウス型ジェミナル×クーロン <span class="math">(ab | g(r₁₂)/r₁₂ | cd)</span></td><td class="api-nw">1</td><td><code>ContractedGaussianGeminal</code>（既定：空）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>delcgtg2</code> (15)<br><code>LIBAOINT_OP_DELCGTG2</code></th><td>ジェミナル勾配二乗 <span class="math">(ab | ‖∇₁g(r₁₂)‖² | cd)</span></td><td class="api-nw">1</td><td><code>ContractedGaussianGeminal</code>（既定：空＝積分値 0）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>r12</code> / <code>r12_1</code> (16)<br><code>LIBAOINT_OP_R12</code></th><td>電子間距離 <span class="math">(ab | r₁₂ | cd)</span></td><td class="api-nw">1</td><td>なし</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erf_coulomb</code> (17)<br><code>LIBAOINT_OP_ERF_COULOMB</code></th><td>長距離クーロン <span class="math">(ab | erf(ωr₁₂)/r₁₂ | cd)</span></td><td class="api-nw">1</td><td><code>double</code>（距離分離パラメータ <span class="math">ω</span>、任意の算術型可。既定：<code>0</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erfc_coulomb</code> (18)<br><code>LIBAOINT_OP_ERFC_COULOMB</code></th><td>短距離クーロン <span class="math">(ab | erfc(ωr₁₂)/r₁₂ | cd)</span></td><td class="api-nw">1</td><td><code>double</code>（<span class="math">ω</span>、既定：<code>0</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erfx_coulomb</code> (19)<br><code>LIBAOINT_OP_ERFX_COULOMB</code></th><td>混合距離分離 <span class="math">(ab | (λ erf(ωr₁₂) + σ erfc(ωr₁₂))/r₁₂ | cd)</span></td><td class="api-nw">1</td><td><code>array&lt;double, 3&gt;</code>（<code>{ω, λ, σ}</code>、既定：<code>{0, 0, 0}</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>stg</code> (20)<br><code>LIBAOINT_OP_STG</code></th><td>スレーター型ジェミナル <span class="math">(ab | exp(−ζr₁₂) | cd)</span></td><td class="api-nw">1</td><td><code>double</code>（指数 <span class="math">ζ</span>、既定：<code>0</code>）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>stg_x_coulomb</code> / <code>yukawa</code> (21)<br><code>LIBAOINT_OP_STG_X_COULOMB</code></th><td>湯川ポテンシャル <span class="math">(ab | exp(−ζr₁₂)/r₁₂ | cd)</span></td><td class="api-nw">1</td><td><code>double</code>（遮蔽指数 <span class="math">ζ</span>、既定：<code>0</code>）</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="api-desc">範囲定数として <code>Operator::invalid = -1</code>、<code>first_1body_oper = overlap</code>、<code>last_1body_oper = opVop</code>、<code>first_2body_oper = delta</code>、<code>last_2body_oper = stg_x_coulomb</code>、<code>first_oper</code>、<code>last_oper</code> も定義されています。</p>
+
+      <h3 class="api-sub" id="braket-h"><code>enum class BraKet</code> と特性関数</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="braket-h">
+          <thead>
+            <tr><th scope="col">C++ <code>BraKet::</code>（値 / C ABI）</th><th scope="col" class="api-nw"><code>rank</code></th><th scope="col">中心配置とシェルの渡し方</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>x_x</code> (0) · <code>LIBAOINT_BRAKET_X_X</code></th><td class="api-nw">2</td><td>一電子積分 <span class="math">⟨a | O | b⟩</span>（一電子演算子の既定）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>xx_xx</code> (1) · <code>LIBAOINT_BRAKET_XX_XX</code></th><td class="api-nw">4</td><td>4 中心二電子積分 <span class="math">(ab | W | cd)</span>（二電子演算子の既定）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>xs_xx</code> (2) · <code>LIBAOINT_BRAKET_XS_XX</code></th><td class="api-nw">3</td><td>3 中心二電子積分 <span class="math">(P | W | cd)</span>（bra2 が単位シェル。P は <span class="math">ℓ ≤ max_am_fitting</span> まで可）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>xx_xs</code> (3) · <code>LIBAOINT_BRAKET_XX_XS</code></th><td class="api-nw">3</td><td>3 中心二電子積分 <span class="math">(ab | W | Q)</span>（ket2 が単位シェル。Q は <span class="math">ℓ ≤ max_am_fitting</span> まで可）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>xs_xs</code> (4) · <code>LIBAOINT_BRAKET_XS_XS</code></th><td class="api-nw">2</td><td>2 中心二電子積分 <span class="math">(P | W | Q)</span>（bra2・ket2 が単位シェル。両シェルとも <span class="math">ℓ ≤ max_am_fitting</span> まで可）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>invalid</code> (−1) · <code>LIBAOINT_BRAKET_AUTO</code></th><td class="api-nw">—</td><td>コンストラクタ省略値（演算子の既定ブラケット <code>default_braket(oper)</code> を自動選択）</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr int <span class="libaoint-api">rank</span>(Operator oper)</code> / <code><span class="libaoint-api">rank</span>(BraKet bk)</code></th><td class="api-nw">1〜4</td><td>演算子の粒子数（1 または 2）、またはブラケットが取る実シェルの数（2, 3, 4）を返します（不正値は <code>std::logic_error</code>）。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr BraKet <span class="libaoint-api">default_braket</span>(Operator oper)</code> / <code>any <span class="libaoint-api">default_params</span>(const Operator&amp; oper)</code></th><td class="api-nw">—</td><td>演算子の既定ブラケット（<code>x_x</code> または <code>xx_xx</code>）と、実行時の既定パラメータ <code>std::any</code> を返します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 05 BasisContext                                                     -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="context" aria-labelledby="context-title">
+      <h2 class="section-title" id="context-title"><span class="sec-num">05</span>不変基底コンテキスト <code>BasisContext</code> <span class="api-hdr">&lt;libaoint/context.h&gt;</span></h2>
+      <p class="api-desc"><code class="libaoint-api">BasisContext</code> は、構築時に全シェルの値を検証し、基底関数オフセット表・シェルと原子の対応表・内部対キャッシュ用の衝突なし UID を事前計算して保持する不変（immutable）オブジェクトです。
+        1 回構築すればすべての <code class="libaoint-api">Evaluator</code> と <code class="libaoint-api">SchwarzBounds</code> で共有でき、コピーは参照カウントの更新のみで軽量です（実践例は<a href="guide/basis-context.html">ガイド 03</a>）。</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="context-title">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">コンストラクタ / ファクトリ / メンバ関数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">BasisContext</span>()</code></th><td>空のコンテキスト（<code>empty() == true</code>、<code>nshells() == 0</code>、<code>max_l() == -1</code>）を作ります。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>explicit <span class="libaoint-api">BasisContext</span>(const BasisSet&amp; basis)</code></th><td><code>BasisSet</code> から構築します。<code>basis.shell2atom()</code> があれば引き継ぎ、なければ全シェルの原子添字を <code>-1</code>（浮遊中心）とします。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">BasisContext</span>(const BasisSet&amp; basis, const std::vector&lt;Atom&gt;&amp; atoms)</code></th><td><code>BasisSet</code> から構築し、各シェルの中心座標を <code>atoms</code> と照合して原子添字を割り当てます。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">BasisContext</span>(const std::vector&lt;Shell&gt;&amp; shells, const int* shell2atom = nullptr, std::size_t shell2atom_len = 0)</code><br><code><span class="libaoint-api">BasisContext</span>(const std::vector&lt;Shell&gt;&amp; shells, const std::vector&lt;int&gt;&amp; shell2atom)</code></th><td><code>Shell</code> の配列と任意のシェル→原子添字配列（<code>std::vector&lt;long&gt;</code> 版もあり。負値は原子に属さない浮遊中心）から構築します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>static BasisContext <span class="libaoint-api">BasisContext::from_flat</span>(std::size_t nshells, const int* angular_momenta, const int* pure_flags, const std::size_t* nprims, const double* exponents, const double* coeffs, const double* origins_xyz, int embed_norm = 1, const int* shell2atom = nullptr)</code></th><td><code>Shell</code> を作らずに連続配列から直接構築します。<code>exponents</code>・<code>coeffs</code> は全シェルの原始関数を連結した長さ <span class="math">Σ nprims[sh]</span> の配列、<code>origins_xyz</code> は長さ <span class="math">3 × nshells</span>（bohr）。<code>embed_norm != 0</code> で <code>Shell</code> 既定と同じ規格化を行います。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">empty</span>() const noexcept</code> / <code>int <span class="libaoint-api">nshells</span>() const noexcept</code> / <code>std::size_t <span class="libaoint-api">nbf</span>() const noexcept</code></th><td>空判定、シェル総数、基底関数総数を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>int <span class="libaoint-api">max_l</span>() const noexcept</code> / <code>std::size_t <span class="libaoint-api">max_nprim</span>() const noexcept</code> / <code>std::size_t <span class="libaoint-api">max_shell_size</span>() const noexcept</code> / <code>int <span class="libaoint-api">natoms</span>() const noexcept</code></th><td>最大角運動量（空なら −1）、最大原始関数数、1 シェルの最大関数数、原子数（<code>shell2atom</code> の非負最大値 + 1、なければ 0）を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>int <span class="libaoint-api">shell_l</span>(int sh) const</code> / <code>bool <span class="libaoint-api">shell_pure</span>(int sh) const</code> / <code>std::size_t <span class="libaoint-api">shell_size</span>(int sh) const</code> / <code>std::size_t <span class="libaoint-api">shell_nprim</span>(int sh) const</code></th><td>シェル <code>sh</code>（<code>0 ≤ sh &lt; nshells()</code>）の角運動量、実球面調和フラグ、関数数、原始関数数を返します（範囲外は <code>std::out_of_range</code>）。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>std::size_t <span class="libaoint-api">shell_bf_offset</span>(int sh) const</code> / <code>std::size_t <span class="libaoint-api">shell_range_nbf</span>(int sh_begin, int sh_end) const</code></th><td>シェル <code>sh</code> の先頭基底関数オフセットと、半開区間 <code>[sh_begin, sh_end)</code> に含まれる基底関数の総数を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>int <span class="libaoint-api">shell_atom</span>(int sh) const</code> / <code>std::array&lt;double, 3&gt; <span class="libaoint-api">shell_origin</span>(int sh) const</code></th><td>シェル <code>sh</code> が属する原子添字（未割当は −1）と中心座標（bohr）を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>const Shell&amp; <span class="libaoint-api">shell</span>(int sh) const</code> / <code>const std::vector&lt;Shell&gt;&amp; <span class="libaoint-api">shells</span>() const noexcept</code> / <code><span class="libaoint-api">shell2bf</span>()</code> / <code><span class="libaoint-api">shell2atom</span>()</code></th><td>保持している <code>Shell</code> およびオフセット配列・原子対応配列への const 参照を返します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 06 Evaluator・Workspace                                             -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="evaluator" aria-labelledby="evaluator-title">
+      <h2 class="section-title" id="evaluator-title"><span class="sec-num">06</span>添字駆動評価器 <code>Evaluator</code> と <code>Workspace</code> <span class="api-hdr">&lt;libaoint/evaluator.h&gt;</span></h2>
+      <p class="api-desc"><code class="libaoint-api">Evaluator</code> は <code class="libaoint-api">BasisContext</code> 上の整数のシェル添字を受け取り、呼び出し側が確保した連続配列 <code>double* out</code> に結果を書き込みます。
+        構築・設定を終えた <code>const Evaluator</code> は内部状態を持たず、スレッドごとに 1 つ用意した <code class="libaoint-api">Workspace</code> を渡すことでロックなしに並列実行できます（<a href="guide/matrices.html">ガイド 04</a>・<a href="guide/gradient-hessian.html">ガイド 05</a>）。</p>
+
+      <div class="code-block">
+        <div class="code-head"><span>C++ · OpenMP による並列評価の基本形</span></div>
+        <pre><code>const libaoint::<span class="libaoint-api">BasisContext</span> ctx(<span class="sample-input">obs</span>, <span class="sample-input">atoms</span>);
+const libaoint::<span class="libaoint-api">SchwarzBounds</span> schwarz(ctx, libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">/*max_deriv_order=*/0</span>);
+libaoint::<span class="libaoint-api">Evaluator</span> eri(ctx, libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">/*deriv_order=*/0</span>, <span class="sample-input">/*precision=*/1e-12</span>);
+eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;schwarz);
+
+#pragma omp parallel
+{
+    libaoint::<span class="libaoint-api">Workspace</span> ws;  // スレッドごとに 1 回確保して再利用
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    #pragma omp for schedule(dynamic)
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            if (eri.<span class="libaoint-api">compute2</span>(i, j, i, j, buf.data(), ws)) {
+                // スクリーニングを通過した非ゼロ四重項のみ処理
+            }
+        }
+    }
+}</code></pre>
+      </div>
+
+      <h3 class="api-sub" id="evaluator-construct"><code>Workspace</code>・<code>Evaluator</code> の構築と設定</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="evaluator-construct">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">コンストラクタ / 設定・クエリメンバ</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Workspace</span>()</code> / <code>explicit <span class="libaoint-api">Workspace</span>(std::size_t reserve_doubles)</code></th><td>スレッド局所の作業メモリを構築します（引数付きは初期予約サイズを指定）。並列領域の先頭で各ワーカースレッドにつき 1 個作成します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Evaluator</span>(const BasisContext&amp; basis, Operator oper, int deriv_order = 0, double precision = 0.0, const Params&amp; params = {}, BraKet braket = BraKet::invalid)</code></th><td>単一基底の評価器を構築します。一電子積分（<code>x_x</code>）、4 中心二電子積分（<code>xx_xx</code>）、同一補助基底上の 2 中心 DF（<code>xs_xs</code>）などに使います。既定は <code>precision = 0.0</code>（スキップなし）。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Evaluator</span>(const BasisContext&amp; bra_basis, const BasisContext&amp; ket_basis, Operator oper, int deriv_order = 0, double precision = 0.0, const Params&amp; params = {}, BraKet braket = BraKet::invalid)</code></th><td>二重基底の評価器を構築します。3 中心 DF <code>xs_xx</code> <span class="math">(P|ij)</span> では <code>bra_basis = aux, ket_basis = obs</code>、<code>xx_xs</code> <span class="math">(ij|Q)</span> では <code>bra_basis = obs, ket_basis = aux</code>、異基底間の重なり <code>x_x</code> などに対応します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>Evaluator&amp; <span class="libaoint-api">set_params</span>(const Params&amp; params)</code></th><td>演算子パラメータ（<a href="#operator-enum">04 節の表</a>の型または <code>any</code>）を設定します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>Evaluator&amp; <span class="libaoint-api">set_precision</span>(double prec)</code> / <code>double <span class="libaoint-api">precision</span>() const noexcept</code></th><td>原始対および四重項スクリーニングの閾値を設定・取得します（<code>&lt;= 0</code> でスクリーニング無効）。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>Evaluator&amp; <span class="libaoint-api">set_schwarz_bounds</span>(const SchwarzBounds* bounds)</code> / <code>const SchwarzBounds* <span class="libaoint-api">schwarz_bounds</span>() const noexcept</code></th><td>事前計算した <code>SchwarzBounds</code> を紐付け、<code>compute2</code>・<code>compute3c</code>・<code>compute2c</code> で厳密な Cauchy–Schwarz 上界による棄却を行います（<code>nullptr</code> で解除）。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>Evaluator&amp; <span class="libaoint-api">set</span>(ScreeningMethod method)</code> / <code><span class="libaoint-api">screening_method</span>()</code><br><code>Evaluator&amp; <span class="libaoint-api">set</span>(CartesianShellNormalization norm)</code> / <code><span class="libaoint-api">cartesian_shell_normalization</span>()</code><br><code>Evaluator&amp; <span class="libaoint-api">prescale_by</span>(double scale)</code> / <code><span class="libaoint-api">prescaled_by</span>()</code></th><td><code>SchwarzBounds</code> 未設定時のフォールバック推定方式（<code>ScreeningMethod::Invalid</code> で推定スキップ無効）、直交座標規格化、出力全体への定数倍スケーリングを設定・取得します（<code>point_charges_type</code>・<code>gaussian_charges_type</code> 型エイリアスも公開）。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">oper</span>()</code> / <code><span class="libaoint-api">braket</span>()</code> / <code><span class="libaoint-api">deriv_order</span>()</code> / <code><span class="libaoint-api">bra_basis</span>()</code> / <code><span class="libaoint-api">ket_basis</span>()</code> / <code><span class="libaoint-api">solid_harmonics_ordering</span>()</code></th><td>評価器に設定されている演算子、ブラケット、微分次数、bra/ket の <code>BasisContext</code> 参照、実球面調和関数の並び順を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>std::size_t <span class="libaoint-api">nshellsets</span>() const</code> / <code>std::size_t <span class="libaoint-api">ncompact_shellsets</span>() const</code></th><td>1 回の評価が出力するシェルセット数を返します。<code>ncompact_shellsets()</code> は <code>nuclear</code> 系・<code>opVop</code> の 2 次微分で恒等的にゼロになる異電荷間ブロックを除いた個数 <span class="math">nopers × (21 + 24 M)</span> です。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>std::size_t <span class="libaoint-api">shellset_size</span>(s1, s2[, s3[, s4]]) const</code> / <code><span class="libaoint-api">max_shellset_size</span>()</code> / <code><span class="libaoint-api">max_buffer_size</span>()</code></th><td>指定シェル組の 1 シェルセットあたりの要素数、全シェル組での最大要素数、および <code>nshellsets() * max_shellset_size()</code>（安全な最大出力配列長）を返します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="evaluator-compute">シェル組評価と行列・ブロック一括評価（すべて <code>const</code> スレッド安全）</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="evaluator-compute">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">評価メンバ関数</th><th scope="col">出力配列レイアウトと動作</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>void <span class="libaoint-api">compute1</span>(int i, int j, double* out, Workspace&amp; ws) const</code></th><td>一電子積分（<code>BraKet::x_x</code>）を行優先 <code>[set][mu][nu]</code> 順（長さ <code>nshellsets() * shellset_size(i, j)</code> 以上）で <code>out</code> に書き込みます。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>void <span class="libaoint-api">compute1_compact</span>(int i, int j, double* out, Workspace&amp; ws) const</code></th><td>大量の外部点電荷 <span class="math">M</span> を持つ <code>nuclear</code> 系・<code>opVop</code> の 2 次微分で、<span class="math">O(M²)</span> のゼロブロックを省いた <code>ncompact_shellsets()</code> 個のシェルセットだけを連続出力します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute2</span>(int i, int j, int k, int l, double* out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>4 中心二電子積分（<code>BraKet::xx_xx</code>）を <code>[set][a][b][c][d]</code> 順で <code>out</code> に書き込みます。<code>cutoff &lt; 0</code> は <code>precision()</code> を使用、<code>cutoff == 0</code> はスキップ無効。スクリーニングで棄却された場合は <code>out</code> に触れず <code>false</code> を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute3c</span>(int s1, int s2, int s3, double* out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>3 中心二電子積分（<code>xs_xx</code> では <span class="math">(s₁|s₂s₃)</span>、<code>xx_xs</code> では <span class="math">(s₁s₂|s₃)</span>）を評価します。棄却時は <code>false</code>。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute2c</span>(int p, int q, double* out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>2 中心二電子積分（<code>BraKet::xs_xs</code>、<span class="math">(p|q)</span>）を評価します。棄却時は <code>false</code>。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>void <span class="libaoint-api">compute_matrix</span>(double* out, Workspace&amp; ws) const</code></th><td>微分 0 の一電子演算子（<code>x_x</code>）または 2 中心 DF（<code>xs_xs</code>）について、<code>nbf_bra × nbf_ket</code> 行列全体を一括計算します。複数成分演算子では <code>out[(m * nbf_bra + mu) * nbf_ket + nu]</code>。同一基底かつエルミート対称な演算子では上下三角の対称性を自動利用します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>void <span class="libaoint-api">compute_matrix_block</span>(int bra_sh_begin, int bra_sh_end, int ket_sh_begin, int ket_sh_end, double* out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>シェル半開区間 <code>[bra_sh_begin, bra_sh_end) × [ket_sh_begin, ket_sh_end)</code> に対応する部分行列（形状 <code>nopers × nbf_sub_bra × nbf_sub_ket</code>）を書き込みます。タイル分割並列化に最適で、棄却された 2 中心ブロックは 0 で埋められます。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>void <span class="libaoint-api">compute3c_block</span>(int s1_begin, int s1_end, int s2_begin, int s2_end, int s3_begin, int s3_end, double* out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>3 中心二電子評価器（<code>xs_xx</code> / <code>xx_xs</code>、微分 0〜2）で指定した 3 つのシェル半開区間の部分テンソル <code>out[((set * n1 + b1) * n2 + b2) * n3 + b3]</code> を一括充填します（微分 0 では軌道対の交換対称性を自動利用）。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="evaluator-deriv">原子グループ化・マスク付き 1 次／2 次微分評価</h3>
+      <p class="api-desc">同じ原子に載っているシェル中心をまとめ、並進不変性で最も計算コストの高い原子グループ 1 つを省略しつつ、<code>BOUND</code> 微分 Schwarz スクリーニングで不要な中心・座標軸の計算をカーネル内部から省く高速勾配・ヘシアン評価 API です。</p>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="evaluator-deriv">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">構造体 / メンバ関数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>struct <span class="libaoint-api">QuartetAtomPlan</span></code></th><td>4 中心 1 次微分の原子グループ計画。メンバ：<code>group_count</code>（0〜4、1 以下なら並進不変性より全微分 0）、<code>skipped_group</code>（並進不変性で省略するグループ番号）、<code>atom_of_group[4]</code>、<code>center_mask_of_group[4]</code>（4 ビットのシェルスロットマスク）、<code>axis_mask_of_group[4]</code>（3 ビット軸マスク <code>x=1, y=2, z=4</code>）、<code>active_axes</code>。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>QuartetAtomPlan <span class="libaoint-api">plan_deriv1_atoms</span>(int i, int j, int k, int l, std::uint8_t initial_axis_mask = 0x07u, const SchwarzBounds* bounds = nullptr, double threshold = 0.0, double density_factor = 1.0) const</code></th><td>四重項 <code>(i, j, k, l)</code> の 4 中心を原子番号でグループ化し、コストモデルで <code>skipped_group</code> を選びます。<code>bounds != nullptr &amp;&amp; threshold &gt; 0</code> のとき密度重み付き <code>BOUND</code> スクリーニングを適用し、<code>skipped_group</code> に累積する省略誤差も <code>threshold</code> 未満に保証します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute_deriv1_atoms</span>(int i, int j, int k, int l, const QuartetAtomPlan&amp; plan, double* const* group_out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td><code>plan</code> に従い、非省略グループ <code>g</code> の有効軸 <code>axis</code> について同一原子スロットの微分和を <code>group_out[3 * g + axis]</code>（<code>nullptr</code> ならスキップ）に書き込みます。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute_deriv1_masked</span>(int i, int j, int k, int l, unsigned eval_center_mask, const std::array&lt;double*, 12&gt;&amp; slot_out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>スロット単位で <code>eval_center_mask</code>（<code>0..0xF</code>）と非 null の <code>slot_out[3 * c + axis]</code> で指定した中心・軸の 1 次微分のみを評価します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>struct <span class="libaoint-api">QuartetAtomHessianPlan</span></code></th><td>4 中心 2 次微分（ヘシアン）の原子グループ計画。<code>group_count</code>、<code>skipped_group</code>、<code>atom_of_group[4]</code>、<code>center_mask_of_group[4]</code>、上三角ビットマスク <code>active_row_mask[12]</code>、<code>any_active</code>、および判定メソッド <code>is_block_active(int p, int q)</code> を持ちます。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>QuartetAtomHessianPlan <span class="libaoint-api">plan_deriv2_atoms</span>(int i, int j, int k, int l, const SchwarzBounds* bounds = nullptr, double threshold = 0.0, double density_factor = 1.0) const</code></th><td>2 次微分のコストモデルで省略原子グループを選び、<code>bounds</code> と <code>threshold</code> が与えられたときは上三角の原子ヘシアンブロックを累積誤差ガード付きでスクリーニングします。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute_deriv2_atoms</span>(int i, int j, int k, int l, const QuartetAtomHessianPlan&amp; plan, const std::array&lt;double*, 144&gt;&amp; group_out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td><code>plan.is_block_active(p, q)</code>（<code>0 ≤ p ≤ q &lt; 3 * plan.group_count</code>）かつ <code>group_out[p * 12 + q] != nullptr</code> の上三角ブロックに原子単位の 2 次微分和を出力します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute_deriv2_masked</span>(int i, int j, int k, int l, unsigned eval_center_mask, const std::array&lt;double*, 144&gt;&amp; slot_out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>スロット単位で <code>eval_center_mask</code> に含まれ <code>slot_out[p * 12 + q] != nullptr</code>（<code>0 ≤ p ≤ q &lt; 12</code>）である上三角 2 次微分ブロックのみを評価します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 07 Schwarz 上界とスクリーナ                                         -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="schwarz" aria-labelledby="schwarz-title">
+      <h2 class="section-title" id="schwarz-title"><span class="sec-num">07</span>Cauchy–Schwarz 上界と四重項スクリーナ <span class="api-hdr">&lt;libaoint/schwarz.h&gt;</span></h2>
+      <p class="api-desc"><code class="libaoint-api">SchwarzBounds</code>・<code class="libaoint-api">Deriv1Screener</code>・<code class="libaoint-api">Deriv2Screener</code> はいずれもメモリ使用量が厳密に <span class="math">O(N<sub>shell</sub>²)</span> に抑えられており（<span class="math">O(N<sub>shell</sub>⁴)</span> の候補表は作りません）、出力空間（実球面調和または直交座標）で折り返した対角自己積分から見逃しゼロの厳密な Cauchy–Schwarz 上界を与えます。</p>
+
+      <h3 class="api-sub" id="schwarz-bounds"><code>SchwarzBounds</code> と <code>ShellPairBoundEntry</code></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="schwarz-bounds">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">コンストラクタ / メンバ関数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>static bool <span class="libaoint-api">SchwarzBounds::supports_operator</span>(Operator oper, const any&amp; params = {})</code></th><td>指定した二電子演算子とパラメータが半正定値双線形核をなし、Cauchy–Schwarz 不等式が成り立つか判定します（<code>coulomb</code>、<code>erf_coulomb</code>、<code>erfc_coulomb</code>、同符号の <code>erfx_coulomb</code>・<code>cgtg</code>・<code>cgtg_x_coulomb</code>、<code>stg_x_coulomb</code>、<code>stg</code>、<code>delta</code> で <code>true</code>。<code>r12</code> などは <code>false</code>）。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">SchwarzBounds</span>(const BasisContext&amp; basis, Operator oper = Operator::coulomb, int max_deriv_order = 1, const Params&amp; params = {}, CartesianShellNormalization cart_norm = standard)</code></th><td>軌道基底 <code>basis</code> に対する対角自己積分上界表を構築します（<code>max_deriv_order</code> は 0, 1, 2）。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">SchwarzBounds</span>(const BasisContext&amp; basis, const BasisContext&amp; aux_basis, Operator oper = Operator::coulomb, int max_deriv_order = 0, const Params&amp; params = {}, CartesianShellNormalization cart_norm = standard)</code></th><td>軌道基底 <code>basis</code> に加え、3 中心・2 中心 DF 用の補助基底 <code>aux_basis</code> の 2 中心対角上界もあわせて構築します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">basis</span>()</code> / <code><span class="libaoint-api">aux_basis</span>()</code> / <code><span class="libaoint-api">oper</span>()</code> / <code><span class="libaoint-api">nshells</span>()</code> / <code><span class="libaoint-api">aux_nshells</span>()</code> / <code><span class="libaoint-api">max_deriv_order</span>()</code> / <code><span class="libaoint-api">has_deriv1</span>()</code> / <code><span class="libaoint-api">has_deriv2</span>()</code> / <code><span class="libaoint-api">has_aux</span>()</code> / <code><span class="libaoint-api">has_aux_deriv1</span>()</code> / <code><span class="libaoint-api">has_aux_deriv2</span>()</code> / <code><span class="libaoint-api">memory_bytes</span>()</code></th><td>構築済みテーブルの構成フラグ・シェル数・概算ヒープバイト数を返します。<code>pair_index(i, j)</code> は下三角添字 <span class="math">p(p+1)/2 + q</span>、<code>emax()</code>・<code>dmax()</code>・<code>hmax()</code> は全シェル対にわたる 0 次・1 次・2 次対角上界の最大値を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">eri_bound</span>(i, j)</code> / <code><span class="libaoint-api">schwarz_norm</span>(i, j)</code><br><code><span class="libaoint-api">aux_eri_bound</span>(P)</code> / <code><span class="libaoint-api">aux_schwarz_norm</span>(P)</code></th><td>0 次の対角自己積分最大値 <span class="math">E<sub>ij</sub> = max |(ij|ij)|</span>（補助基底は <span class="math">E<sub>P</sub> = max |(P|P)|</span>）とその平方根 <span class="math">√E</span> を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">quartet_bound_d0</span>(i, j, k, l)</code> / <code><span class="libaoint-api">triplet_bound_d0</span>(P, i, j)</code> / <code><span class="libaoint-api">aux_pair_bound_d0</span>(P, Q)</code></th><td>0 次の 4 中心 <span class="math">√(E<sub>ij</sub>E<sub>kl</sub>)</span>、3 中心 DF <span class="math">√(E<sub>P</sub>E<sub>ij</sub>)</span>、2 中心 DF <span class="math">√(E<sub>P</sub>E<sub>Q</sub>)</span> の Cauchy–Schwarz 上界を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>std::vector&lt;ShellPairBoundEntry&gt; <span class="libaoint-api">significant_pairs_d0</span>(double threshold) const</code></th><td><span class="math">√(E<sub>ij</sub> · emax) ≥ threshold</span> を満たす一意シェル対（<code>i ≥ j</code>）を <code>norm = schwarz_norm(i, j)</code> の降順にソートして返します（<code>struct ShellPairBoundEntry { int i, j; double norm; }</code>）。内側 ket ループの早期打切りに使います。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">deriv1_first_bound</span>(a, b, axis)</code> / <code><span class="libaoint-api">deriv1_first_norm</span>(a, b, axis)</code><br><code><span class="libaoint-api">deriv1_second_bound</span>(a, b, axis)</code> / <code><span class="libaoint-api">deriv1_second_norm</span>(a, b, axis)</code><br><code><span class="libaoint-api">deriv1_slot_bound</span>(i, j, k, l, slot, axis)</code> / <code><span class="libaoint-api">max_quartet_bound_d1</span>(i, j, k, l)</code></th><td>4 中心 1 次微分の対自己上界とその平方根、単一スロット・単一軸上界（<code>slot ∈ 0..3, axis ∈ 0..2</code>）、および全 12 成分の最大上界を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">deriv2_pair_bound</span>(a, b, p_local, q_local)</code> / <code><span class="libaoint-api">deriv2_pair_norm</span>(a, b, p_local, q_local)</code><br><code><span class="libaoint-api">deriv2_block_bound</span>(i, j, k, l, p, q)</code> / <code><span class="libaoint-api">max_quartet_bound_d2</span>(i, j, k, l)</code></th><td>4 中心 2 次微分の対自己上界（<code>0 ≤ p_local, q_local &lt; 6</code>）とその平方根、単一座標対ブロック上界（<code>0 ≤ p, q &lt; 12</code>）、および全 78 ブロックの最大上界を返します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">aux_deriv1_bound</span>(P, axis)</code> / <code><span class="libaoint-api">aux_deriv1_norm</span>(P, axis)</code> / <code><span class="libaoint-api">aux_deriv2_bound</span>(P, ax1, ax2)</code> / <code><span class="libaoint-api">aux_deriv2_norm</span>(P, ax1, ax2)</code><br><code><span class="libaoint-api">triplet_deriv1_slot_bound</span></code> / <code><span class="libaoint-api">max_triplet_bound_d1</span></code> / <code><span class="libaoint-api">triplet_deriv2_block_bound</span></code> / <code><span class="libaoint-api">max_triplet_bound_d2</span></code><br><code><span class="libaoint-api">aux_pair_deriv1_slot_bound</span></code> / <code><span class="libaoint-api">max_aux_pair_bound_d1</span></code> / <code><span class="libaoint-api">aux_pair_deriv2_block_bound</span></code> / <code><span class="libaoint-api">max_aux_pair_bound_d2</span></code></th><td>補助基底の 1 次・2 次対角上界（および平方根 <code>*_norm</code>）と、3 中心 DF <span class="math">(P|ij)</span>（9 / 45 ブロック）・2 中心 DF <span class="math">(P|Q)</span>（6 / 21 ブロック）の各スロット／ブロック別および最大 Cauchy–Schwarz 上界を返します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="deriv-screeners">1 次・2 次微分四重項スクリーナ <code>Deriv1Screener</code>・<code>Deriv2Screener</code></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="deriv-screeners">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">クラス / 構造体 / メソッド</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Deriv1Screener</span>(const SchwarzBounds&amp; bounds, double threshold, double max_density_factor = 1.0)</code></th><td><code>bounds.has_deriv1() == true</code> の上界表から、2 本の降順ソート済み対リストと並進不変 <code>BOUND</code> 判定を組み合わせて対称独立な四重項（<code>i ≥ j, k ≥ l, ij ≥ kl</code>）を列挙する 1 次微分スクリーナを構築します（単一原子四重項 <code>(AA|AA)</code> は自動除外）。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>struct <span class="libaoint-api">Deriv1QuartetCandidate</span> { int i, j, k, l; std::uint8_t axis_mask; }</code><br><code>class <span class="libaoint-api">Deriv1ScreenerScratch</span></code></th><td>通過した四重項添字と 3 ビット有効軸マスク（<code>x=1, y=2, z=4</code>）、およびスレッド局所作業領域（<code>reset()</code> メソッド付き）。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Deriv1Screener::num_bra_pairs</span>()</code> / <code><span class="libaoint-api">scan_bra_pair</span>(bra_pair_idx, scratch, out_row)</code> / <code><span class="libaoint-api">next_batch</span>(cursor, scratch, out, max_out)</code> / <code><span class="libaoint-api">for_each_candidate</span>(fn)</code></th><td>bra 対の総数 <span class="math">N<sub>sh</sub>(N<sub>sh</sub>+1)/2</span> の取得、1 行単位の並列走査（OpenMP <code>schedule(dynamic)</code> 向き）、チャンク単位のバッチ取得（完了時 0）、逐次コールバック走査を提供します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Deriv2Screener</span>(const SchwarzBounds&amp; bounds, double threshold, double max_density_factor = 1.0, bool skip_same_atom_quartets = false)</code></th><td><code>bounds.has_deriv2() == true</code> の上界表から、3 本の降順ソート済み対リスト（<span class="math">s₀, s₁, s₂</span>）で 2 次微分候補を早期打切り列挙します。<code>skip_same_atom_quartets = true</code> のとき原子和が消える <code>(AA|AA)</code> 四重項を除外します。</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>struct <span class="libaoint-api">Deriv2QuartetCandidate</span> { int i, j, k, l; double bound; }</code><br><code>class <span class="libaoint-api">Deriv2ScreenerScratch</span></code></th><td>通過した四重項添字と最大上界値 <code>bound</code>、およびスレッド局所作業領域。<code>Deriv1Screener</code> と同じく <code>num_bra_pairs()</code>、<code>scan_bra_pair(...)</code>、<code>next_batch(...)</code>、<code>for_each_candidate(fn)</code> を備えます。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 08 Engine                                                           -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="engine" aria-labelledby="engine-title">
+      <h2 class="section-title" id="engine-title"><span class="sec-num">08</span>シェル駆動エンジン <code>Engine</code> <span class="api-hdr">&lt;libaoint/engine.h&gt;</span></h2>
+      <p class="api-desc"><code>libint2::Engine</code> と同じインターフェースの積分エンジンです。<code>compute()</code> が返す <code>results()</code> はエンジン内部バッファを指す <code>nshellsets()</code> 個のポインタ配列で、同じエンジンに対する次の <code>compute</code> / <code>set</code> / <code>set_params</code> 呼び出しまたは破棄まで有効です。二電子積分で四重項がスクリーニングにより棄却されたときは <code>results()[0] == nullptr</code> となります。</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="engine-title">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">コンストラクタ / メンバ / 例外</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">Engine</span>(Operator oper, std::size_t max_nprim, int max_l, int deriv_order = 0, double precision = epsilon, Params params = {}, BraKet braket = BraKet::invalid, ScreeningMethod screening_method = default_screening_method())</code></th><td>積分エンジンを構築します（<code>max_nprim</code> は互換性のため受け取りますが上限はありません）。角運動量超過で <code>Engine::lmax_exceeded</code>、不正なパラメータ型で <code>Engine::bad_params</code>、不正なブラケットや微分次数で <code>std::invalid_argument</code> を送出します。デフォルト構築 <code>Engine()</code> は未初期化状態です。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>const target_ptr_vec&amp; <span class="libaoint-api">compute</span>(const Shell&amp; s1, const Shell&amp; s2[, s3[, s4]])</code></th><td>ブラケットに応じた 2, 3, 4 個のシェル（二電子ブラケットでは単位シェル位置に <code>Shell::unit()</code> を入れた 4 引数呼び出しも可）のシェルセットを計算し、<code>std::vector&lt;const double*&gt;</code>（<code>target_ptr_vec</code>）を返します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>const target_ptr_vec&amp; <span class="libaoint-api">compute1</span>(const Shell&amp; s1, const Shell&amp; s2)</code></th><td>一電子積分の専用評価メソッド。点電荷を持つ演算子の 2 次微分で異なる 2 電荷間のゼロブロックはすべて共通のゼロ配列を指します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>template &lt;Operator oper, BraKet braket, std::size_t deriv_order&gt;<br>const target_ptr_vec&amp; <span class="libaoint-api">compute2</span>(bra1, bra2, ket1, ket2, const ShellPair* spbra = nullptr, const ShellPair* spket = nullptr)</code></th><td>二電子積分の 4 引数評価メソッド（単位シェル位置には <code>Shell::unit()</code>）。任意の <code>ShellPair</code> を渡すとその推定値を四重項スクリーニングに利用します。ディスパッチ表 <code>compute2_ptrs()</code>（要素数 <code>nopers_2body * nbrakets_2body * nderivorders_2body</code>）も提供します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>const target_ptr_vec&amp; <span class="libaoint-api">results</span>() const</code> / <code>unsigned int <span class="libaoint-api">nshellsets</span>() const</code></th><td>直前の計算結果ポインタ配列と、1 回の計算で返るシェルセット総数（<code>Engine::max_ntargets = 78</code> は点電荷を持たない二電子積分の最大値）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>Engine&amp; <span class="libaoint-api">set</span>(Operator)</code> / <code><span class="libaoint-api">set</span>(BraKet)</code> / <code><span class="libaoint-api">set</span>(ScreeningMethod)</code> / <code><span class="libaoint-api">set</span>(CartesianShellNormalization)</code></th><td>演算子（変更時は既定ブラケットに自動リセット、パラメータ枠は保持）、ブラケット、スクリーニング方式、直交座標規格化を変更します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>Engine&amp; <span class="libaoint-api">set_params</span>(const Params&amp; params)</code> / <code><span class="libaoint-api">set_precision</span>(prec)</code> / <code><span class="libaoint-api">prescale_by</span>(sc)</code> / <code><span class="libaoint-api">set_max_nprim</span>(n)</code> / <code><span class="libaoint-api">set_max_l</span>(L)</code></th><td>演算子パラメータ（型不一致は次の <code>compute</code> で <code>bad_params</code>）、スクリーニング精度（<code>&lt;= 0</code> は 0）、出力スケーリング係数、最大原始数・最大角運動量（現在値より大きいときのみ拡大）を設定します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">oper</span>()</code> / <code><span class="libaoint-api">braket</span>()</code> / <code><span class="libaoint-api">operator_rank</span>()</code> / <code><span class="libaoint-api">braket_rank</span>()</code> / <code><span class="libaoint-api">deriv_order</span>()</code> / <code><span class="libaoint-api">max_l</span>()</code> / <code><span class="libaoint-api">max_nprim</span>()</code> / <code><span class="libaoint-api">precision</span>()</code> / <code><span class="libaoint-api">prescaled_by</span>()</code> / <code><span class="libaoint-api">screening_method</span>()</code> / <code><span class="libaoint-api">cartesian_shell_normalization</span>()</code> / <code><span class="libaoint-api">solid_harmonics_ordering</span>()</code> / <code><span class="libaoint-api">nopers</span>()</code> / <code><span class="libaoint-api">nparams</span>()</code> / <code><span class="libaoint-api">print_timers</span>([os])</code></th><td>エンジンの現在設定を取得します（<code>print_timers</code> は互換用の空関数。<code>Engine::point_charges_type</code>・<code>Engine::gaussian_charges_type</code>・<code>Engine::empty_pod</code> も公開）。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">omega</span>()</code> / <code><span class="libaoint-api">point_charges</span>()</code> / <code><span class="libaoint-api">charge_zetas</span>()</code> / <code><span class="libaoint-api">geminal</span>()</code> / <code><span class="libaoint-api">origin</span>()</code> <span class="api-badge-ext">独自拡張</span></th><td>パラメータ枠に格納されているスカラー値（<span class="math">ω</span> または <span class="math">ζ</span>）、点電荷配列、ガウス核指数配列、ジェミナル項、多極子原点を参照します。</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>class <span class="libaoint-api">Engine::lmax_exceeded</span></code> / <code><span class="libaoint-api">using_default_initialized</span></code> / <code><span class="libaoint-api">bad_params</span></code></th><td>例外クラス群。<code>lmax_exceeded</code>（<code>std::logic_error</code> 派生）は <code>task_name()</code>・<code>lmax_limit()</code>・<code>lmax_requested()</code> を持ち、<code>using_default_initialized</code>（<code>std::logic_error</code> 派生）は未初期化エンジンの <code>compute</code> で、<code>bad_params</code>（<code>std::bad_any_cast</code> 派生）はパラメータ型不一致で送出されます。</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr std::size_t <span class="libaoint-api">num_geometrical_derivatives</span>(std::size_t ncenter, std::size_t deriv_order)</code></th><td><code>ncenter</code> 個の中心座標（<span class="math">3 × ncenter</span> 成分）に関する <code>deriv_order</code> 次幾何微分の独立成分数 <span class="math">binom(3N + d − 1, d)</span> を返します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 09 拡張一電子エンジン                                               -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="extensions" aria-labelledby="extensions-title">
+      <h2 class="section-title" id="extensions-title"><span class="sec-num">09</span>拡張一電子エンジン（グリッド静電ポテンシャル・3 中心重なり）</h2>
+
+      <h3 class="api-sub" id="grid-potential-h">任意グリッド点の静電ポテンシャル <code>GridPotentialEngine</code> <span class="api-hdr">&lt;libaoint/grid_potential.h&gt;</span></h3>
+      <p class="api-desc">任意のグリッド点集合 <span class="math">{R<sub>g</sub>}</span> に対して正の単位試験電荷（+1）の静電ポテンシャル積分
+        <span class="math">⟨s₁ | v(|r − R<sub>g</sub>|) | s₂⟩</span>（<code>Operator::nuclear</code> とは符号が逆で電荷を掛けない値）とその 1 次・2 次微分を、シェル対の Hermite 展開を共有した 4 レーン SIMD バッチで一括計算します（<a href="esp/potential.html">ESP ガイド</a>）。</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="grid-potential-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">コンストラクタ / メンバ関数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>explicit <span class="libaoint-api">GridPotentialEngine</span>(int max_l, int deriv_order = 0)</code></th><td>最大角運動量 <code>max_l</code>（<span class="math">≤ max_am(deriv_order)</span>：6, 5, 4）と微分次数（0, 1, 2）を指定して構築します。既定の核は <span class="math">v(r) = 1/r</span>。</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code><span class="libaoint-api">set_coulomb</span>()</code> / <code><span class="libaoint-api">set_erf</span>(double omega)</code> / <code><span class="libaoint-api">set_erfc</span>(double omega)</code> / <code><span class="libaoint-api">set_erfx</span>(double omega, double lambda, double sigma)</code> / <code><span class="libaoint-api">set_attenuation</span>(double full_scale, double erf_scale, double omega)</code></th><td>ポテンシャル核 <span class="math">v(r)</span> を切り替えます。<code>set_attenuation</code> は直接の線形結合 <span class="math">full_scale / r + erf_scale · erf(ωr) / r</span> を設定します。</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code><span class="libaoint-api">set</span>(CartesianShellNormalization)</code> / <code><span class="libaoint-api">prescale_by</span>(double sc)</code> / <code><span class="libaoint-api">set_max_l</span>(std::size_t L)</code> / <code><span class="libaoint-api">nderiv_sets</span>()</code></th><td>直交座標規格化、スケーリング係数、最大角運動量を設定・取得します。<code>nderiv_sets()</code> は 1 グリッド点あたりの微分セット数（微分 0, 1, 2 で <strong>1, 9, 45</strong>。座標順は <span class="math">A<sub>x..z</sub>, B<sub>x..z</sub>, G<sub>x..z</sub></span>）を返します。</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>void <span class="libaoint-api">compute</span>(const Shell&amp; s1, const Shell&amp; s2, const std::array&lt;double, 3&gt;* grids, std::size_t ngrids, double* out) const</code></th><td>呼び出し側の配列 <code>out</code>（要素数 <code>nderiv_sets() * ngrids * s1.size() * s2.size()</code> 以上）に行優先 <code>out[(d * ngrids + g) * (n1 * n2) + i * n2 + j]</code> で書き込みます（<code>std::vector&lt;std::array&lt;double, 3&gt;&gt;</code> 版あり。<strong><code>const</code> スレッド安全</strong>）。</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>const std::vector&lt;double&gt;&amp; <span class="libaoint-api">compute</span>(const Shell&amp; s1, const Shell&amp; s2, const std::vector&lt;std::array&lt;double, 3&gt;&gt;&amp; grids)</code></th><td>エンジン内部バッファに書き込んで参照を返す簡易オーバーロード（ポインタ配列版 <code>(grids, ngrids)</code> もあり。非 <code>const</code> のためスレッド共有不可）。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="overlap-3c-h">3 中心 1 電子重なり積分 <code>ThreeCenterOverlapEngine</code> <span class="api-hdr">&lt;libaoint/overlap_3c.h&gt;</span></h3>
+      <p class="api-desc">3 つのガウスシェルの積の空間積分 <span class="math">⟨s₁ s₂ | s₃⟩ = ∫ φ₁(r) φ₂(r) φ₃(r) d³r</span> とその 1 次・2 次幾何微分を Obara–Saika 法で計算します（3 シェルすべて <span class="math">ℓ ≤ max_am_fitting(deriv_order)</span>：微分 0, 1, 2 で 7, 6, 5 まで対応。<a href="overlap-3c.html">3 中心重なりガイド</a>）。</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="overlap-3c-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">コンストラクタ / メンバ関数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>explicit <span class="libaoint-api">ThreeCenterOverlapEngine</span>(int max_l, int deriv_order = 0)</code></th><td>最大角運動量 <code>max_l</code>（<span class="math">≤ 7, 6, 5</span>）と微分次数（0, 1, 2）を指定して構築します。</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code><span class="libaoint-api">set</span>(CartesianShellNormalization)</code> / <code><span class="libaoint-api">prescale_by</span>(double sc)</code> / <code><span class="libaoint-api">set_max_l</span>(std::size_t L)</code> / <code><span class="libaoint-api">nderiv_sets</span>()</code></th><td>規格化・スケーリング・最大角運動量の設定と取得。<code>nderiv_sets()</code> は微分 0, 1, 2 で <strong>1, 9, 45</strong>（座標順は <span class="math">A<sub>x..z</sub>, B<sub>x..z</sub>, C<sub>x..z</sub></span>）を返します。</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>void <span class="libaoint-api">compute</span>(const Shell&amp; s1, const Shell&amp; s2, const Shell&amp; s3, double* out) const</code></th><td>呼び出し側の配列 <code>out</code>（要素数 <code>nderiv_sets() * n1 * n2 * n3</code> 以上）に行優先 <code>out[d * (n1 * n2 * n3) + (i * n2 + j) * n3 + k]</code> で書き込みます（<strong><code>const</code> スレッド安全</strong>）。</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>const std::vector&lt;const double*&gt;&amp; <span class="libaoint-api">compute</span>(const Shell&amp; s1, const Shell&amp; s2, const Shell&amp; s3)</code> / <code><span class="libaoint-api">results</span>() const</code></th><td><code>Engine::compute</code> と同様に、エンジン内部バッファ上の <code>nderiv_sets()</code> 個のシェルセット先頭ポインタ配列を返します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 10 補助ユーティリティ                                               -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="utilities" aria-labelledby="utilities-title">
+      <h2 class="section-title" id="utilities-title"><span class="sec-num">10</span>球面調和変換・テンソル・微分置換マップ</h2>
+
+      <h3 class="api-sub" id="solidharmonics-h">直交座標 → 実球面調和関数変換 <span class="api-hdr">&lt;libaoint/solidharmonics.h&gt;</span></h3>
+      <p class="api-desc"><code>namespace libaoint::solidharmonics</code> は、<span class="math">0 ≤ ℓ ≤ 8</span> までの直交座標ガウス基底（CCA 順、共通 <span class="math">x<sup>ℓ</sup></span> 規格化）から単位規格化された実球面調和ガウス基底（現在の <code>solid_harmonics_ordering()</code> に従う並び）への疎行列変換を提供します。</p>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="solidharmonics-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">クラス / 関数テンプレート</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="ext-cpp compat"><th scope="row"><code>class solidharmonics::<span class="libaoint-api">SolidHarmonicsCoefficients</span>&lt;Real&gt;</code></th><td><span class="math">(2ℓ+1) × ncart(ℓ)</span> 変換行列の圧縮行格納（CSR）表現。<code>instance(l)</code> で現在の並び順の共有インスタンスを参照し（<code>make_instance(l)</code> または <code>init(l)</code> で個別生成）、<code>nnz(r)</code>・<code>row_idx(r)</code>・<code>row_values(r)</code> で第 <code>r</code> 行の非ゼロ要素を走査します。静的関数 <code>coeff(l, m, lx, ly, lz)</code> で個別係数を取得できます。</td></tr>
+            <tr data-api-item data-cat="ext-cpp compat"><th scope="row"><code>solidharmonics::<span class="libaoint-api">transform_first</span>(l, n2, src, tgt)</code><br><code><span class="libaoint-api">transform_inner</span>(n1, l, n2, src, tgt)</code><br><code><span class="libaoint-api">transform_last</span>(n1, l, src, tgt)</code></th><td>行優先配列の先頭添字（<code>[ncart(l) × n2] → [(2l+1) × n2]</code>）、中間添字（<code>[n1 × ncart(l) × n2] → [n1 × (2l+1) × n2]</code>）、末尾添字（<code>[n1 × ncart(l)] → [n1 × (2l+1)]</code>）を実球面調和基底へ変換します。</td></tr>
+            <tr data-api-item data-cat="ext-cpp compat"><th scope="row"><code>solidharmonics::<span class="libaoint-api">transform_first2</span>(l1, l2, inner_dim, src, tgt)</code><br><code><span class="libaoint-api">tform_last2</span>(n1, l_row, l_col, src, tgt)</code></th><td>連続する先頭 2 添字または末尾 2 添字をまとめて実球面調和基底へ変換します（512 要素以下の中間バッファはスタック上で処理）。</td></tr>
+            <tr data-api-item data-cat="ext-cpp compat"><th scope="row"><code>solidharmonics::<span class="libaoint-api">tform_rows</span>(l_row, ncol, src, tgt)</code> / <code><span class="libaoint-api">tform_cols</span>(nrow, l_col, src, tgt)</code> / <code><span class="libaoint-api">tform</span>(l_row, l_col, src, tgt)</code> / <code><span class="libaoint-api">tform</span>(shell_row, shell_col, src, tgt)</code></th><td>2 次元行列の行のみ・列のみ・両添字を変換します。<code>Shell::Contraction</code> を渡すオーバーロードは <code>pure == true</code> の軸だけを変換し、両方直交座標ならそのままコピーします。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="tensor-h">多次元密配列と微分置換マップ <span class="api-hdr">&lt;libaoint/tensor.h&gt;</span> <span class="api-hdr">&lt;libaoint/deriv_map.h&gt;</span></h3>
+      <p class="api-desc">これら 2 つのヘッダーは <code>&lt;libaoint.hpp&gt;</code> には含まれないため、使用時に個別インクルードします。</p>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="tensor-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">クラス / メンバ</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="ext-cpp compat"><th scope="row"><code>template &lt;typename T&gt; struct <span class="libaoint-api">Tensor</span></code></th><td>任意次元数の行優先（末尾添字が最速変化）密配列。可変長整数引数コンストラクタ <code>Tensor(dims...)</code>、ポインタ取得 <code>data()</code>・<code>data(index...)</code>（部分配列の先頭アドレス取得も可）、境界検査付き要素アクセス <code>operator()(index...)</code>（const / 非 const 両対応）を備えます。</td></tr>
+            <tr data-api-item data-cat="ext-cpp compat" id="deriv-map-h"><th scope="row"><code>class <span class="libaoint-api">DerivMapGenerator</span></code></th><td>二電子積分のシェルを入れ替えたときに幾何微分シェルセット番号がどこへ移るかを表す <span class="math">2 × 2 × 2 × nderivs</span> の <code>Tensor&lt;std::size_t&gt;</code> を返します。<code>instance(deriv_order, braket)</code>（<code>deriv_order ∈ {1, 2}</code>、<code>braket ∈ {xx_xx, xs_xx}</code>）で取得し、<code>map(swap_braket, swap_bra, swap_ket, i)</code> が置換後の微分シェルセット添字を与えます（<code>braket_xx_xx()</code>、<code>braket_xs_xx()</code>、<code>initialize()</code> も提供）。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 11 C ABI                                                            -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="c-api" aria-labelledby="c-api-title">
+      <h2 class="section-title" id="c-api-title"><span class="sec-num">11</span>C99 互換 C ABI <span class="api-hdr">&lt;libaoint/c_api.h&gt;</span></h2>
+      <p class="api-desc">C99、Fortran（<code>iso_c_binding</code>）、Python（<code>ctypes</code> / <code>cffi</code>）、Rust などから呼び出せる純粋な C インターフェースです。
+        すべての関数は内部で C++ 例外を捕捉し、C の境界を越えて例外を送出しません。<code>int</code> を返す関数は <code>libaoint_status_t</code>（成功時 <code>LIBAOINT_OK = 0</code>）を返し、<code>*_create*</code> 系関数は失敗時に <code>NULL</code> を返します。失敗原因の文字列はスレッド局所の <code class="libaoint-api">libaoint_last_error()</code> で取得できます（C コンパイラで静的リンクする際は <code>-lstdc++ -lm -pthread</code> を指定します）。</p>
+
+      <h3 class="api-sub" id="c-types">ステータスコード・列挙型・構造体・ハンドル型</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="c-types">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">C の型名</th><th scope="col">定数値・メンバと注意事項</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_status_t</code></th><td><code>LIBAOINT_OK = 0</code>、<code>LIBAOINT_ERR_INVALID_ARG = 1</code>、<code>LIBAOINT_ERR_LMAX = 2</code>、<code>LIBAOINT_ERR_BAD_PARAMS = 3</code>、<code>LIBAOINT_ERR_LOGIC = 4</code>、<code>LIBAOINT_ERR_OVERFLOW = 5</code>、<code>LIBAOINT_ERR_OOM = 6</code>、<code>LIBAOINT_ERR_RUNTIME = 7</code></td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_operator_t</code> / <code>libaoint_braket_t</code></th><td>C++ の <code>Operator</code>（<code>LIBAOINT_OP_OVERLAP = 0</code> 〜 <code>LIBAOINT_OP_STG_X_COULOMB = 21</code>）および <code>BraKet</code>（<code>LIBAOINT_BRAKET_AUTO = -1</code>、<code>_X_X = 0</code> 〜 <code>_XS_XS = 4</code>）と同一の整数値（<a href="#operator-enum">04 節の表</a>参照）。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_cart_norm_t</code> / <code>libaoint_shg_ordering_t</code> / <code>libaoint_screening_method_t</code></th><td>
+              直交座標規格化：<code>LIBAOINT_CART_NORM_STANDARD = 0</code>、<code>LIBAOINT_CART_NORM_UNIFORM = 1</code><br>
+              実球面調和順序：<code>LIBAOINT_SHG_STANDARD = 0</code>、<code>LIBAOINT_SHG_GAUSSIAN = 1</code>（※ C++ の <code>SHGShellOrdering</code> の 1, 2 とは整数値が異なるため必ずこの定数を使います）<br>
+              推定スクリーニング：<code>LIBAOINT_SCREEN_INVALID = 0x0000</code>、<code>LIBAOINT_SCREEN_ORIGINAL = 0x0001</code>、<code>LIBAOINT_SCREEN_CONSERVATIVE = 0x0010</code>
+            </td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_shell_pair_bound_t</code><br><code>libaoint_quartet_atom_plan_t</code><br><code>libaoint_deriv1_candidate_t</code><br><code>libaoint_deriv2_candidate_t</code></th><td>それぞれ C++ の <code>ShellPairBoundEntry</code>（<code>i, j, norm</code>）、<code>QuartetAtomPlan</code>（<code>group_count, skipped_group, atom_of_group[4], center_mask_of_group[4], axis_mask_of_group[4], active_axes</code>）、<code>Deriv1QuartetCandidate</code>（<code>i, j, k, l, axis_mask</code>）、<code>Deriv2QuartetCandidate</code>（<code>i, j, k, l, bound</code>）と同じメモリ配置の C 構造体。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row">不透明ハンドル型（全 12 種）</th><td><code>libaoint_shell_t</code>、<code>libaoint_engine_t</code>、<code>libaoint_grid_engine_t</code>、<code>libaoint_overlap3c_engine_t</code>、<code>libaoint_basis_t</code>、<code>libaoint_workspace_t</code>、<code>libaoint_evaluator_t</code>、<code>libaoint_schwarz_t</code>、<code>libaoint_deriv1_screener_t</code>、<code>libaoint_deriv1_screener_scratch_t</code>、<code>libaoint_deriv2_screener_t</code>、<code>libaoint_deriv2_screener_scratch_t</code>（それぞれ対応する <code>*_destroy</code> に <code>NULL</code> を渡しても安全です）。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="c-lifecycle-shell">① ライフサイクル・エラー取得・シェル・Engine</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="c-lifecycle-shell">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">C 関数シグネチャ</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>void <span class="libaoint-api">libaoint_initialize</span>(void)</code> / <code>void <span class="libaoint-api">libaoint_finalize</span>(void)</code></th><td>ライブラリの開始と終了（呼び出しスレッドの内部キャッシュ・スクラッチ解放）。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>const char* <span class="libaoint-api">libaoint_version</span>(void)</code> / <code>int <span class="libaoint-api">libaoint_max_am</span>(int deriv_order)</code> / <code>int <span class="libaoint-api">libaoint_max_am_fitting</span>(int deriv_order)</code></th><td>バージョン文字列（<code>"0.1.0"</code>）と、微分次数ごとの通常シェル／フィッティングシェルの最大角運動量を返します。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>int <span class="libaoint-api">libaoint_set_solid_harmonics_ordering</span>(int ordering)</code> / <code>const char* <span class="libaoint-api">libaoint_last_error</span>(void)</code></th><td>実球面調和順序（<code>LIBAOINT_SHG_STANDARD</code> または <code>LIBAOINT_SHG_GAUSSIAN</code>）の設定と、直前の失敗メッセージ（スレッド局所、成功後は <code>""</code>）の取得。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_shell_t* <span class="libaoint-api">libaoint_shell_create</span>(int l, int pure, size_t nprim, const double* alpha, const double* coeff, const double origin[3], int embed_norm)</code><br><code>void <span class="libaoint-api">libaoint_shell_destroy</span>(libaoint_shell_t* shell)</code></th><td>単一縮約シェルの生成と破棄。<code>libaoint_shell_l(sh)</code>、<code>libaoint_shell_pure(sh)</code>、<code>libaoint_shell_size(sh)</code>、<code>libaoint_shell_nprim(sh)</code> で属性を取得します。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_engine_t* <span class="libaoint-api">libaoint_engine_create</span>(int oper, int braket, size_t max_nprim, int max_l, int deriv_order, double precision)</code><br><code>void <span class="libaoint-api">libaoint_engine_destroy</span>(libaoint_engine_t* eng)</code></th><td>汎用 <code>Engine</code> ハンドルの生成（<code>braket = LIBAOINT_BRAKET_AUTO</code> で自動選択）と破棄。<code>libaoint_engine_nshellsets(eng, &amp;nsets)</code> でシェルセット数を取得します。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_engine_set_precision</span>(eng, prec)</code> / <code><span class="libaoint-api">libaoint_engine_prescale_by</span>(eng, scale)</code> / <code><span class="libaoint-api">libaoint_engine_set_cartesian_norm</span>(eng, norm)</code></th><td><code>Engine</code> のスクリーニング精度、スケーリング係数、直交座標規格化を設定します。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_engine_set_omega</span>(eng, omega)</code><br><code><span class="libaoint-api">libaoint_engine_set_erfx</span>(eng, omega, lambda, sigma)</code><br><code><span class="libaoint-api">libaoint_engine_set_origin</span>(eng, origin)</code><br><code><span class="libaoint-api">libaoint_engine_set_point_charges</span>(eng, ncharges, charges, coords_xyz)</code><br><code><span class="libaoint-api">libaoint_engine_set_gaussian_charges</span>(eng, ncharges, charges, coords_xyz, zetas)</code><br><code><span class="libaoint-api">libaoint_engine_set_attenuated_charges</span>(eng, omega, ncharges, charges, coords_xyz, zetas)</code><br><code><span class="libaoint-api">libaoint_engine_set_erfx_charges</span>(eng, omega, lambda, sigma, ncharges, charges, coords_xyz, zetas)</code><br><code><span class="libaoint-api">libaoint_engine_set_geminal</span>(eng, nterms, exponents, coeffs)</code></th><td>演算子別のパラメータ設定関数群。<code>coords_xyz</code> は長さ <code>3 * ncharges</code> の連続配列（bohr）、減衰核引力の <code>zetas</code> は点電荷なら <code>NULL</code> を渡せます。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>int <span class="libaoint-api">libaoint_engine_compute1</span>(eng, s1, s2, const double* const** out_ptrs, size_t* out_nsets)</code><br><code>int <span class="libaoint-api">libaoint_engine_compute2</span>(eng, s1, s2, s3, s4, const double* const** out_ptrs, size_t* out_nsets)</code></th><td>一電子・二電子積分を計算し、エンジン内部のシェルセットポインタ配列を <code>*out_ptrs</code> に返します。3 中心・2 中心二電子積分の単位シェル位置には <code>NULL</code> を渡します（<code>xs_xx</code>: <code>(s1, NULL, s3, s4)</code>、<code>xs_xs</code>: <code>(s1, NULL, s3, NULL)</code>）。棄却された四重項では <code>(*out_ptrs)[0] == NULL</code>。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="c-extensions">② グリッド静電ポテンシャル・3 中心重なり（C ABI）</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="c-extensions">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">C 関数シグネチャ</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_grid_engine_t* <span class="libaoint-api">libaoint_grid_engine_create</span>(int max_l, int deriv_order)</code><br><code>void <span class="libaoint-api">libaoint_grid_engine_destroy</span>(libaoint_grid_engine_t* eng)</code><br><code>int <span class="libaoint-api">libaoint_grid_engine_set_attenuation</span>(eng, double full_scale, double erf_scale, double omega)</code><br><code>int <span class="libaoint-api">libaoint_grid_engine_prescale_by</span>(eng, double scale)</code><br><code>int <span class="libaoint-api">libaoint_grid_engine_set_cartesian_norm</span>(eng, int norm)</code><br><code>int <span class="libaoint-api">libaoint_grid_engine_nderiv_sets</span>(eng, size_t* out_nsets)</code></th><td><code>GridPotentialEngine</code> ハンドルの生成・破棄、距離分離核係数（<span class="math">full_scale/r + erf_scale·erf(ωr)/r</span>）・スケーリング・直交座標規格化の設定、および 1 グリッド点あたり微分セット数（1, 9, 45）の取得。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>int <span class="libaoint-api">libaoint_grid_engine_compute</span>(const libaoint_grid_engine_t* eng, const libaoint_shell_t* s1, const libaoint_shell_t* s2, size_t ngrids, const double* grids_xyz, double* out)</code></th><td><code>grids_xyz</code>（長さ <code>3 * ngrids</code>、bohr）上の静電ポテンシャル積分を <code>out</code> に一括出力します（複数スレッドで同じ <code>const eng</code> を共有可）。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_overlap3c_engine_t* <span class="libaoint-api">libaoint_overlap3c_engine_create</span>(int max_l, int deriv_order)</code><br><code>void <span class="libaoint-api">libaoint_overlap3c_engine_destroy</span>(libaoint_overlap3c_engine_t* eng)</code><br><code>int <span class="libaoint-api">libaoint_overlap3c_engine_prescale_by</span>(eng, double scale)</code><br><code>int <span class="libaoint-api">libaoint_overlap3c_engine_set_cartesian_norm</span>(eng, int norm)</code><br><code>int <span class="libaoint-api">libaoint_overlap3c_engine_nderiv_sets</span>(eng, size_t* out_nsets)</code><br><code>int <span class="libaoint-api">libaoint_overlap3c_engine_compute</span>(const libaoint_overlap3c_engine_t* eng, s1, s2, s3, double* out)</code></th><td><code>ThreeCenterOverlapEngine</code> ハンドルの生成・破棄、スケーリング・規格化設定、微分セット数（1, 9, 45）取得、および <code>out</code> への評価（<code>const eng</code> はスレッド共有可）。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="c-evaluator">③ BasisContext・Workspace・Evaluator・SchwarzBounds（C ABI）</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="c-evaluator">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">C 関数シグネチャ</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_basis_t* <span class="libaoint-api">libaoint_basis_create_flat</span>(size_t nshells, const int* angular_momenta, const int* pure_flags, const size_t* nprims, const double* exponents, const double* coeffs, const double* origins_xyz, int embed_norm, const int* shell2atom)</code><br><code>libaoint_basis_t* <span class="libaoint-api">libaoint_basis_create_from_shells</span>(size_t nshells, const libaoint_shell_t* const* shells, const int* shell2atom)</code><br><code>void <span class="libaoint-api">libaoint_basis_destroy</span>(libaoint_basis_t* basis)</code></th><td>不変基底コンテキストの生成と破棄（<code>shell2atom</code> は不要なら <code>NULL</code>）。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_basis_nshells</span>(basis)</code> / <code><span class="libaoint-api">libaoint_basis_nbf</span>(basis)</code> / <code><span class="libaoint-api">libaoint_basis_natoms</span>(basis)</code> / <code><span class="libaoint-api">libaoint_basis_max_l</span>(basis)</code> / <code><span class="libaoint-api">libaoint_basis_max_nprim</span>(basis)</code> / <code><span class="libaoint-api">libaoint_basis_max_shell_size</span>(basis)</code><br><code><span class="libaoint-api">libaoint_basis_shell_size</span>(basis, sh)</code> / <code><span class="libaoint-api">libaoint_basis_shell_bf_offset</span>(basis, sh)</code> / <code><span class="libaoint-api">libaoint_basis_shell_range_nbf</span>(basis, sh_begin, sh_end, &amp;out_nbf)</code> / <code><span class="libaoint-api">libaoint_basis_shell_atom</span>(basis, sh)</code></th><td>基底コンテキスト全体および個別シェル <code>sh</code>・シェル範囲 <code>[sh_begin, sh_end)</code> の寸法・オフセット・所属原子添字を取得します。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_workspace_t* <span class="libaoint-api">libaoint_workspace_create</span>(size_t reserve_doubles)</code><br><code>void <span class="libaoint-api">libaoint_workspace_destroy</span>(libaoint_workspace_t* ws)</code></th><td>スレッド局所 <code>Workspace</code> の生成（予約不要なら <code>0</code>）と破棄。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_evaluator_t* <span class="libaoint-api">libaoint_evaluator_create</span>(const libaoint_basis_t* bra_basis, const libaoint_basis_t* ket_basis, int oper, int braket, int deriv_order, double precision)</code><br><code>void <span class="libaoint-api">libaoint_evaluator_destroy</span>(libaoint_evaluator_t* ev)</code><br><code><span class="libaoint-api">libaoint_evaluator_nshellsets</span>(ev, &amp;nsets)</code> / <code><span class="libaoint-api">libaoint_evaluator_ncompact_shellsets</span>(ev, &amp;nsets)</code> / <code><span class="libaoint-api">libaoint_evaluator_max_buffer_size</span>(ev, &amp;size)</code></th><td>添字駆動 <code>Evaluator</code> の生成（単一基底では <code>ket_basis = NULL</code>）・破棄、および出力シェルセット数・最大バッファ長の取得。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_evaluator_set_precision</span>(ev, prec)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_screening_method</span>(ev, method)</code> / <code><span class="libaoint-api">libaoint_evaluator_prescale_by</span>(ev, scale)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_cartesian_norm</span>(ev, norm)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_schwarz_bounds</span>(ev, bounds)</code><br><code><span class="libaoint-api">libaoint_evaluator_set_omega</span>(ev, omega)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_erfx</span>(ev, omega, lambda, sigma)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_origin</span>(ev, origin)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_point_charges</span>(ev, ncharges, charges, coords_xyz)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_gaussian_charges</span>(ev, ncharges, charges, coords_xyz, zetas)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_attenuated_charges</span>(ev, omega, ncharges, charges, coords_xyz, zetas)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_erfx_charges</span>(ev, omega, lambda, sigma, ncharges, charges, coords_xyz, zetas)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_geminal</span>(ev, nterms, exponents, coeffs)</code></th><td><code>Evaluator</code> の精度・スクリーニング・規格化・Schwarz 上界表の紐付け、および演算子パラメータの設定（並列ループ開始前に呼び出します）。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_evaluator_compute1</span>(ev, i, j, out, ws)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute1_compact</span>(ev, i, j, out, ws)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute2</span>(ev, i, j, k, l, out, ws, cutoff, &amp;out_nonzero)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute3c</span>(ev, s1, s2, s3, out, ws, cutoff, &amp;out_nonzero)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute2c</span>(ev, p, q, out, ws, cutoff, &amp;out_nonzero)</code></th><td>シェル添字による評価。二電子系は計算されたとき <code>*out_nonzero = 1</code>、スクリーニング棄却されたとき <code>*out_nonzero = 0</code> を返します（戻り値自体は <code>LIBAOINT_OK</code>）。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_evaluator_compute_matrix</span>(ev, out, ws)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute_matrix_block</span>(ev, bra_begin, bra_end, ket_begin, ket_end, out, ws, cutoff)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute3c_block</span>(ev, s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end, out, ws, cutoff)</code></th><td>行列全体・部分行列ブロック・3 中心 DF 部分テンソルの一括評価。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_evaluator_plan_deriv1_atoms</span>(ev, i, j, k, l, initial_axis_mask, bounds, threshold, density_factor, &amp;out_plan)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute_deriv1_atoms</span>(ev, i, j, k, l, &amp;plan, group_out, ws, cutoff, &amp;out_nonzero)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute_deriv1_masked</span>(ev, i, j, k, l, eval_center_mask, slot_out, ws, cutoff, &amp;out_nonzero)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute_deriv2_masked</span>(ev, i, j, k, l, eval_center_mask, slot_out, ws, cutoff, &amp;out_nonzero)</code></th><td>原子グループ化 1 次微分およびスロットマスク付き 1 次・2 次微分評価（2 次微分の原子グループ計画 <code>plan_deriv2_atoms</code> / <code>compute_deriv2_atoms</code> は C++ <code>Evaluator</code> 専用で、C ABI では <code>compute_deriv2_masked</code> または <code>compute2</code> を使います）。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_schwarz_supports_operator</span>(oper)</code><br><code><span class="libaoint-api">libaoint_schwarz_create</span>(basis, aux_basis, oper, max_deriv_order, cart_norm)</code><br><code><span class="libaoint-api">libaoint_schwarz_create_omega</span>(…, omega, cart_norm)</code><br><code><span class="libaoint-api">libaoint_schwarz_create_erfx</span>(…, omega, lambda, sigma, cart_norm)</code><br><code><span class="libaoint-api">libaoint_schwarz_destroy</span>(bounds)</code> / <code><span class="libaoint-api">libaoint_schwarz_memory_bytes</span>(bounds)</code><br><code><span class="libaoint-api">libaoint_schwarz_significant_pairs_d0</span>(bounds, threshold, out_pairs, max_pairs, &amp;out_total_count)</code></th><td><code>SchwarzBounds</code> ハンドルの構築（補助基底なしなら <code>aux_basis = NULL</code>）・破棄・メモリ量取得、および閾値以上の降順ソート済みシェル対の取得（<code>out_pairs = NULL</code> で件数のみ問い合わせ可）。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_schwarz_eri_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_quartet_bound_d0</span></code> / <code><span class="libaoint-api">libaoint_schwarz_triplet_bound_d0</span></code> / <code><span class="libaoint-api">libaoint_schwarz_aux_pair_bound_d0</span></code><br><code><span class="libaoint-api">libaoint_schwarz_deriv1_first_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_deriv1_second_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_deriv1_slot_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_quartet_bound_d1</span></code><br><code><span class="libaoint-api">libaoint_schwarz_deriv2_pair_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_deriv2_block_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_quartet_bound_d2</span></code><br><code><span class="libaoint-api">libaoint_schwarz_aux_deriv1_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_aux_deriv2_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_triplet_deriv1_slot_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_triplet_bound_d1</span></code> / <code><span class="libaoint-api">libaoint_schwarz_triplet_deriv2_block_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_triplet_bound_d2</span></code> / <code><span class="libaoint-api">libaoint_schwarz_aux_pair_deriv1_slot_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_aux_pair_bound_d1</span></code> / <code><span class="libaoint-api">libaoint_schwarz_aux_pair_deriv2_block_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_aux_pair_bound_d2</span></code></th><td>4 中心・3 中心 DF・2 中心 DF の 0 次・1 次・2 次 Cauchy–Schwarz 上界クエリ全 21 関数。いずれも先頭引数に <code>bounds</code>、末尾引数に <code>double* out_val</code> を取り <code>libaoint_status_t</code> を返します。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_deriv1_screener_scratch_create</span>()</code> / <code><span class="libaoint-api">libaoint_deriv1_screener_scratch_destroy</span>(scratch)</code><br><code><span class="libaoint-api">libaoint_deriv1_screener_create</span>(bounds, threshold, max_density_factor)</code> / <code><span class="libaoint-api">libaoint_deriv1_screener_destroy</span>(screener)</code><br><code><span class="libaoint-api">libaoint_deriv1_screener_num_bra_pairs</span>(screener)</code> / <code><span class="libaoint-api">libaoint_deriv1_screener_next_batch</span>(screener, &amp;cursor, scratch, out, max_out, &amp;written)</code><br><code><span class="libaoint-api">libaoint_deriv2_screener_scratch_create</span>()</code> / <code><span class="libaoint-api">libaoint_deriv2_screener_scratch_destroy</span>(scratch)</code><br><code><span class="libaoint-api">libaoint_deriv2_screener_create</span>(bounds, threshold, max_density_factor, skip_same_atom)</code> / <code><span class="libaoint-api">libaoint_deriv2_screener_destroy</span>(screener)</code><br><code><span class="libaoint-api">libaoint_deriv2_screener_num_bra_pairs</span>(screener)</code> / <code><span class="libaoint-api">libaoint_deriv2_screener_next_batch</span>(screener, &amp;cursor, scratch, out, max_out, &amp;written)</code></th><td><span class="math">O(N<sub>sh</sub>²)</span> メモリの 1 次・2 次微分四重項スクリーナおよびスレッド局所スクラッチの生成・破棄とチャンク反復（<code>cursor = 0</code> で開始し <code>written == 0</code> で走査完了）。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 12 libint2 互換シム                                                 -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="compat" aria-labelledby="compat-title">
+      <h2 class="section-title" id="compat-title"><span class="sec-num">12</span>libint2 ドロップイン互換シム <span class="api-hdr">include/libaoint/compat</span></h2>
+      <p class="api-desc">CMake で <code>libaoint::libint2_compat</code> をリンクするか、コンパイラに <code>-Iinclude/libaoint/compat -Iinclude</code> を渡すと、<code>#include &lt;libint2.hpp&gt;</code> および <code>namespace libint2</code> 向けに書かれた既存の C++ コードをソース変更なしでビルドできます。libint2（LGPL-3.0）のコードは一切含まず、公開インターフェースを独自実装しています。</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="compat-title">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">互換ヘッダー / マクロ / 関数</th><th scope="col">内容と注意事項</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="compat"><th scope="row"><code>&lt;libint2.hpp&gt;</code> / <code>&lt;libint2/cxxapi.h&gt;</code> / <code>&lt;libint2/*.h&gt;</code></th><td><code>engine.h</code>、<code>shell.h</code>、<code>basis.h</code>、<code>atom.h</code>、<code>braket.h</code>、<code>initialize.h</code>、<code>config.h</code>、<code>solidharmonics.h</code>、<code>cgshellinfo.h</code>、<code>cgshell_ordering.h</code>、<code>shgshell_ordering.h</code>、<code>deriv_map.h</code>、<code>tensor.h</code>、<code>numeric.h</code>、<code>chemistry/elements.h</code>、<code>util/any.h</code>、<code>util/configuration.h</code>、<code>util/small_vector.h</code> を提供。<code>namespace libint2</code> は <code>using namespace ::libaoint;</code> でコア型を公開します。</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row"><code>LIBAOINT_LIBINT2_COMPAT</code> / <code>LIBINT_VERSION</code> / <code>LIBINT2_MAX_AM_*</code> / <code>LIBINT2_SUPPORT_*</code></th><td><code>LIBAOINT_LIBINT2_COMPAT = 1</code> でシム使用を判別できます。<code>LIBINT_VERSION</code> は準拠インターフェース版の <code>"2.13.1"</code>、<code>LIBINT2_MAX_AM_eri</code>（6）・<code>_eri1</code>（5）・<code>_eri2</code>（4）・<code>_3eri</code>（7）・<code>_opVop</code>（5）や <code>LIBINT2_DERIV_ONEBODY_ORDER</code>（2）・<code>LIBINT2_DERIV_ERI_ORDER</code>（2）などは libaoint の実際の能力を表します。</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row"><code>libint2::<span class="libaoint-api">CGShellOrderingGenerator</span>&lt;Ord, lmax&gt;</code> / <code><span class="libaoint-api">CGShellOrderingData</span>&lt;Ord, lmax&gt;</code> / <code><span class="libaoint-api">CGShellInfo</span>&lt;Data&gt;</code><br><code><span class="libaoint-api">INT_NCART</span></code> / <code><span class="libaoint-api">INT_NCART_DEC</span></code> / <code><span class="libaoint-api">INT_NCART_INC</span></code> / <code><span class="libaoint-api">INT_CARTINDEX</span></code> / <code><span class="libaoint-api">INT_CARTINDEX_MOLDEN</span></code><br><code>FOR_CART</code> / <code>END_FOR_CART</code> / <code>FOR_CART_MOLDEN</code> / <code>END_FOR_CART_MOLDEN</code></th><td><code>&lt;libint2/cgshellinfo.h&gt;</code>・<code>&lt;libint2/cgshell_ordering.h&gt;</code> で提供。Standard（CCA）・IntV3・GAMESS・ORCA・BAGEL・MOLDEN の直交座標成分順の索引変換（<code>cartindex</code> / <code>cartindex_to_ijk</code>）およびループマクロ。</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row"><code>libint2::<span class="libaoint-api">INT_SOLIDHARMINDEX</span></code> / <code><span class="libaoint-api">INT_SOLIDHARMINDEX_STANDARD</span></code> / <code><span class="libaoint-api">INT_SOLIDHARMINDEX_GAUSSIAN</span></code> / <code><span class="libaoint-api">INT_SOLIDHARMINDEX_MOLDEN</span></code><br><code>FOR_SOLIDHARM</code> / <code>FOR_SOLIDHARM_STANDARD</code> / <code>FOR_SOLIDHARM_GAUSSIAN</code> / <code>FOR_SOLIDHARM_MOLDEN</code> / <code>END_FOR_SOLIDHARM</code></th><td><code>&lt;libint2/shgshell_ordering.h&gt;</code> で提供される実球面調和関数の磁気量子数 <span class="math">m</span> とシェル内位置の変換関数およびループマクロ。</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row"><code>libint2::<span class="libaoint-api">libint_version</span>()</code> / <code><span class="libaoint-api">libint_version_string</span>()</code> / <code><span class="libaoint-api">libint_commit</span>()</code> / <code><span class="libaoint-api">libint_reference</span>()</code> / <code><span class="libaoint-api">libint_reference_doi</span>()</code> / <code><span class="libaoint-api">libint_bibtex</span>()</code></th><td><code>&lt;libint2/util/configuration.h&gt;</code> で提供されるバージョン・引用情報取得関数（引用文字列は libaoint を返し、<code>libint_commit</code>・<code>libint_reference_doi</code> は空文字列を返します）。</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row">非対応項目と移行時の注意</th><td>
+              ・Eigen 依存の周辺ツール（<code>diis.h</code>、<code>soad_fock.h</code>、<code>lcao/molden.h</code> 等）、低水準 C 構造体 <code>Libint_t</code>（代わりに <a href="#c-api"><code>&lt;libaoint/c_api.h&gt;</code></a> を使用）、低水準 G12 交換子クラスは含みません。<br>
+              ・<code>Operator::r12</code> は正確な <span class="math">(ab|r₁₂|cd)</span> を返します（libint2 2.13.1 は原始四重項ごとに <span class="math">ρ = pq/(p+q)</span> 倍した値を返す差異があります）。<br>
+              ・コア型は <code>::libaoint</code> で定義して <code>namespace libint2</code> に取り込んでいるため、利用側で <code>namespace libint2 { class Engine; }</code> のような前方宣言は行わず対応ヘッダーをインクルードしてください。
+            </td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="index.html"><span class="page-nav-label">← 戻る</span><span class="page-nav-title">トップページ</span></a>
+        <a class="page-nav-next" href="guide/basis-context.html"><span class="page-nav-label">組み込みガイド →</span><span class="page-nav-title">ホスト側のデータから BasisContext を作る</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+
+  <script>
+  (() => {
+    "use strict";
+    const input = document.getElementById("api-search");
+    const clearBtn = document.getElementById("api-clear");
+    const countEl = document.getElementById("api-count");
+    const catBtns = [...document.querySelectorAll(".api-cat-btn")];
+    const rows = [...document.querySelectorAll("tr[data-api-item]")];
+    const tables = [...document.querySelectorAll("#api-main .table-wrap")];
+    const sections = [...document.querySelectorAll("#api-main > section.section")];
+    if (!input || rows.length === 0) return;
+
+    let activeCat = "all";
+    const total = rows.length;
+
+    const applyFilter = () => {
+      const q = input.value.trim().toLowerCase();
+      let shown = 0;
+      for (const row of rows) {
+        const cats = (row.dataset.cat || "").split(/\s+/);
+        const catOk = activeCat === "all" || cats.includes(activeCat);
+        const textOk = !q || row.textContent.toLowerCase().includes(q);
+        const visible = catOk && textOk;
+        row.classList.toggle("api-hidden", !visible);
+        if (visible) shown += 1;
+      }
+      for (const tw of tables) {
+        const items = tw.querySelectorAll("tr[data-api-item]");
+        if (items.length === 0) continue;
+        const anyVisible = tw.querySelector("tr[data-api-item]:not(.api-hidden)") !== null;
+        tw.classList.toggle("api-hidden", !anyVisible);
+      }
+      for (const sec of sections) {
+        if (sec.id === "overview") continue;
+        const items = sec.querySelectorAll("tr[data-api-item]");
+        if (items.length === 0) continue;
+        const anyVisible = sec.querySelector("tr[data-api-item]:not(.api-hidden)") !== null;
+        sec.classList.toggle("api-hidden", !anyVisible);
+      }
+      countEl.textContent = (q || activeCat !== "all")
+        ? `${shown} / ${total} 項目を表示中`
+        : `全 ${total} 項目`;
+    };
+
+    input.addEventListener("input", applyFilter);
+    clearBtn.addEventListener("click", () => {
+      input.value = "";
+      activeCat = "all";
+      for (const b of catBtns) {
+        b.setAttribute("aria-pressed", b.dataset.cat === "all" ? "true" : "false");
+      }
+      applyFilter();
+      input.focus();
+    });
+    for (const btn of catBtns) {
+      btn.addEventListener("click", () => {
+        activeCat = btn.dataset.cat;
+        for (const b of catBtns) {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        }
+        applyFilter();
+      });
+    }
+    applyFilter();
+  })();
+  </script>
+</body>
+</html>
