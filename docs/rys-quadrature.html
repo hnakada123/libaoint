@@ -110,7 +110,7 @@
       </table></div>
 
       <div class="prose acc-prose">
-        <p>通常のクーロン積分（<code class="libaoint-api">Operator::coulomb</code>）における PH+MD 法と Rys 求積法の使い分けは<a href="eri/jk.html#algorithm">電子反発積分の計算アルゴリズム</a>、距離分離クーロン積分（<code class="libaoint-api">Operator::erf_coulomb</code> など）での根・重みのスケーリングは<a href="rscoulomb/jk.html#algorithm">距離分離クーロン積分の計算アルゴリズム</a>を参照してください。どちらの演算子でも、根と重みの算出自体は同じ <code>roots_weights</code> と係数表を共有します。</p>
+        <p>Gauss–Rys 求積法による 4 中心積分・微分の全体像は<a href="gauss-rys.html">Gauss–Rys 求積法による二電子積分と微分</a>、通常のクーロン積分（<code class="libaoint-api">Operator::coulomb</code>）における PH+MD 法と Rys 求積法の使い分けは<a href="eri/jk.html#algorithm">電子反発積分の計算アルゴリズム</a>、距離分離クーロン積分（<code class="libaoint-api">Operator::erf_coulomb</code> など）での根・重みのスケーリングは<a href="rscoulomb/jk.html#algorithm">距離分離クーロン積分の計算アルゴリズム</a>を参照してください。どの演算子でも、根と重みの算出自体は同じ <code>roots_weights</code> と係数表を共有します。</p>
         <div class="def-card">
           <p class="eyebrow">TWO-STAGE DESIGN</p>
           <p><strong>係数生成と実行時評価の分離</strong>：係数表を作る段階では、<code>tools/rys/</code> の 4 倍精度（<code>__float128</code>）計算で基準値と補間係数を求めます。積分計算の実行中は、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_quad.cpp"><code>src/engine/rys_quad.cpp</code></a> が倍精度の係数表と Hermite 漸近式だけを評価します。積分を 1 つ求めるたびに Cholesky 分解や Newton 法を実行する構成ではありません。</p>
@@ -2596,7 +2596,7 @@ ctest --test-dir build -R '^rys_quadrature_moments$' --output-on-failure</code><
 
     <div class="wrap">
       <nav class="page-nav" aria-label="前後のページ">
-        <a href="eri/jk.html#algorithm"><span class="page-nav-label">← 関連ガイド</span><span class="page-nav-title">電子反発積分の計算アルゴリズム</span></a>
+        <a href="gauss-rys.html"><span class="page-nav-label">← 前の解説</span><span class="page-nav-title">Gauss–Rys 求積法による二電子積分と微分</span></a>
         <a class="page-nav-next" href="accuracy.html"><span class="page-nav-label">報告書 →</span><span class="page-nav-title">計算精度の検証</span></a>
       </nav>
     </div>

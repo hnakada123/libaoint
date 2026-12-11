@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gauss–Rys 求積法による二電子積分と微分 | libaoint</title>
+  <meta name="description" content="Gauss–Rys 求積法（Dupuis–Rys–King 法）による二電子積分と原子核座標微分の理論と実装。クーロン核の積分変換から、HRR を使わない直接 4 中心 Obara–Saika 垂直漸化式、(dp|ps) の数値例、Pople–Hehre 座標回転と SO(3) Wigner-D 変換、1 パス微分、距離分離・ジェミナル・接触核への拡張まで解説します。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li aria-current="page">Gauss–Rys 求積法</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · GAUSS–RYS QUADRATURE</p>
+        <h1>Gauss–Rys 求積法による二電子積分と微分</h1>
+        <p class="lead">6 次元の二電子積分を 1 次元の重み付き多項式積分に帰着させ、<span class="math">N = ⌊L / 2⌋ + 1</span> 個の求積点ごとに <span class="math">x・y・z</span> 軸の 2 次元積分の積として厳密に評価する Gauss–Rys 求積法（Dupuis–Rys–King 法）の理論と、libaoint における直接 4 中心垂直漸化式・座標回転・1 パス微分・各種二電子核への拡張を解説します。</p>
+      </div>
+      <aside class="def-card" aria-label="因子化公式">
+        <p class="eyebrow">GAUSS–RYS FACTORIZATION</p>
+        <span class="math">(ab|cd) = Σ<sub>α</sub> W′<sub>α</sub> I<sub>x</sub><sup>(α)</sup> I<sub>y</sub><sup>(α)</sup> I<sub>z</sub><sup>(α)</sup></span>
+        <p>N = ⌊L / 2⌋ + 1 点の Gauss 求積により、6 次元の二電子積分を各軸の 2 次元積分 I<sub>x</sub>, I<sub>y</sub>, I<sub>z</sub> の積和として丸め誤差を除き厳密に計算します。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#principle"><span class="toc-num">01</span>基本原理</a></li>
+        <li><a href="#exactness"><span class="toc-num">02</span>厳密性</a></li>
+        <li><a href="#vrr"><span class="toc-num">03</span>4 中心 VRR</a></li>
+        <li><a href="#walkthrough"><span class="toc-num">04</span>(dp|ps) 例</a></li>
+        <li><a href="#backends"><span class="toc-num">05</span>座標回転と SIMD</a></li>
+        <li><a href="#derivatives"><span class="toc-num">06</span>1 パス微分</a></li>
+        <li><a href="#kernels"><span class="toc-num">07</span>他の二電子核</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>実装と文献</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="principle" aria-labelledby="principle-title">
+      <h2 class="section-title" id="principle-title"><span class="sec-num">01</span>基本原理と libaoint での役割</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">N = ⌊L/2⌋ + 1</span><span class="acc-stat-label">求積点数（総角運動量 L ≤ 24 に対し最大 13 点で t² の多項式を厳密積分）</span></li>
+        <li><span class="acc-stat-value">4 中心直接 VRR</span><span class="acc-stat-label">水平漸化式（HRR）の引き算を使わず [l<sub>d</sub>+1][l<sub>c</sub>+1][l<sub>b</sub>+1][l<sub>a</sub>+1] を直接構築</span></li>
+        <li><span class="acc-stat-value">2 系統の座標系</span><span class="acc-stat-label">元の座標系の Global Direct と Pople–Hehre 回転 + SO(3) Wigner-D を自動選択</span></li>
+        <li><span class="acc-stat-value">1 パス微分</span><span class="acc-stat-label">拡張 4 中心 VRR 表から 1 次・2 次微分を一括構築し、並進不変性で 1 中心を復元</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 クーロン演算子の積分変換から多項式求積へ</h3>
+        <p>「求積法」という名前ですが、Gauss–Rys 求積法（考案者 Dupuis・Rys・King の頭文字から DRK 法とも呼ばれます）は数値近似ではありません。クーロン相互作用 <span class="math">1 / r<sub>12</sub></span> をガウス関数の積分表示に書き換えると、空間 6 次元の積分が解析的に実行でき、残る 1 次元の被積分関数が<strong>厳密に多項式と指数重みの積</strong>になることを利用します。</p>
+        <ol class="steps">
+          <li><div><strong>クーロン核のガウス積分表示。</strong> 2 電子間距離 <span class="math">r<sub>12</sub> = |r<sub>1</sub> − r<sub>2</sub>|</span> に対し、Laplace 変換に対応する恒等式
+            <p class="formula">1 / r<sub>12</sub> = (2 / √π) ∫<sub>0</sub><sup>∞</sup> exp(−u<sup>2</sup> r<sub>12</sub><sup>2</sup>) du</p>
+            を代入します。これにより <span class="math">r<sub>12</sub><sup>2</sup> = (x<sub>1</sub> − x<sub>2</sub>)<sup>2</sup> + (y<sub>1</sub> − y<sub>2</sub>)<sup>2</sup> + (z<sub>1</sub> − z<sub>2</sub>)<sup>2</sup></span> が指数肩で <span class="math">x, y, z</span> の和に分かれます。</div></li>
+          <li><div><strong>ガウス積の定理と 3 軸への分離。</strong> bra 側の原始ガウス関数対（中心 <span class="math">A, B</span>、指数 <span class="math">α, β</span>）と ket 側の対（中心 <span class="math">C, D</span>、指数 <span class="math">γ, δ</span>）について
+            <p class="formula">p = α + β,　P = (αA + βB) / p,　K<sub>AB</sub> = exp(−αβ |A − B|<sup>2</sup> / p)<br>q = γ + δ,　Q = (γC + δD) / q,　K<sub>CD</sub> = exp(−γδ |C − D|<sup>2</sup> / q)</p>
+            と置くと、固定した <span class="math">u</span> のもとで空間 6 次元積分は <span class="math">x, y, z</span> 各軸の 2 電子 1 次元ガウス積分の積に分かれます。</div></li>
+          <li><div><strong>有界区間 [0, 1] への変数変換。</strong> 換算指数 <span class="math">ρ = pq / (p + q)</span> と <span class="math">T = ρ |P − Q|<sup>2</sup></span> を導入し、<span class="math">u ∈ [0, ∞)</span> を
+            <p class="formula">t<sup>2</sup> = u<sup>2</sup> / (ρ + u<sup>2</sup>),　du = √ρ / [ 2 (1 − t<sup>2</sup>)<sup>3/2</sup> ] dt</p>
+            によって <span class="math">t ∈ [0, 1]</span> に写します。空間積分から現れる <span class="math">(p + q)<sup>−3/2</sup> (1 − t<sup>2</sup>)<sup>3/2</sup></span> とヤコビアンが打ち消し合い、原始 4 つ組の積分は次の形にまとまります。
+            <p class="formula">(ab|cd) = pref · ∫<sub>0</sub><sup>1</sup> I<sub>x</sub>(t<sup>2</sup>) I<sub>y</sub>(t<sup>2</sup>) I<sub>z</sub>(t<sup>2</sup>) exp(−T t<sup>2</sup>) dt<br>pref = [ 2π<sup>5/2</sup> / (pq √(p + q)) ] K<sub>AB</sub> K<sub>CD</sub></p></div></li>
+          <li><div><strong>被積分関数が t<sup>2</sup> の多項式になること。</strong> 各軸 <span class="math">λ ∈ {x, y, z}</span> の因子 <span class="math">I<sub>λ</sub>(i, j, k, l; t<sup>2</sup>)</span>（4 中心の <span class="math">λ</span> 軸べきが <span class="math">i, j, k, l</span> の「2 次元積分」、<span class="math">I<sub>λ</sub>(0, 0, 0, 0; t<sup>2</sup>) = 1</span>）は、後述の漸化式から <span class="math">t<sup>2</sup></span> の高々 <span class="math">i + j + k + l</span> 次の多項式です。したがって 3 軸の積 <span class="math">P<sub>L</sub>(t<sup>2</sup>) = I<sub>x</sub> I<sub>y</sub> I<sub>z</sub></span> は、<span class="math">t<sup>2</sup></span> について次数 <span class="math">L = l<sub>a</sub> + l<sub>b</sub> + l<sub>c</sub> + l<sub>d</sub></span> 以下の多項式になります。</div></li>
+          <li><div><strong>Gauss–Rys 求積による厳密評価。</strong> 区間 <span class="math">[0, 1]</span> 上の重み関数 <span class="math">exp(−T t<sup>2</sup>)</span> に対する直交多項式（Rys 多項式）の <span class="math">N</span> 個の正根の二乗 <span class="math">t<sub>α</sub><sup>2</sup> ∈ (0, 1)</span> と重み <span class="math">W<sub>α</sub> &gt; 0</span> を使うと、<span class="math">t<sup>2</sup></span> の <span class="math">2N − 1</span> 次以下の多項式が厳密に積分されます。<span class="math">2N − 1 ≥ L</span> となる最小の点数
+            <p class="formula">N = ⌊L / 2⌋ + 1</p>
+            を選べば、6 次元積分は次の有限和と厳密に等しくなります。
+            <p class="formula">(ab|cd) = pref · Σ<sub>α=1</sub><sup>N</sup> W<sub>α</sub> I<sub>x</sub>(a<sub>x</sub>, b<sub>x</sub>, c<sub>x</sub>, d<sub>x</sub>; t<sub>α</sub><sup>2</sup>)<br>　× I<sub>y</sub>(a<sub>y</sub>, b<sub>y</sub>, c<sub>y</sub>, d<sub>y</sub>; t<sub>α</sub><sup>2</sup>) I<sub>z</sub>(a<sub>z</sub>, b<sub>z</sub>, c<sub>z</sub>, d<sub>z</sub>; t<sub>α</sub><sup>2</sup>)</p></div></li>
+        </ol>
+
+        <h3>1.2 PH+MD 法との役割分担</h3>
+        <p>重み関数 <span class="math">exp(−T t<sup>2</sup>)</span> がパラメータ <span class="math">T</span> に依存するため、求積点 <span class="math">t<sub>α</sub><sup>2</sup>(T)</span> と重み <span class="math">W<sub>α</sub>(T)</span> は原始対の組ごとに変わります（高速な算出法と 154 区間 Chebyshev 数表の詳細は<a href="rys-quadrature.html">Rys 多項式の根と重みの算出</a>を参照してください）。その代わり、いったん <span class="math">(t<sub>α</sub><sup>2</sup>, W<sub>α</sub>)</span> を得れば、どのような角運動量の組も同じコンパクトなループ構造で計算できます。</p>
+        <ul>
+          <li><strong>低い角運動量（すべて d 以下かつ <span class="math">L ≤ 6</span>）</strong>：記号展開した直線コードの PH+MD 法（Pople–Hehre 回転 + McMurchie–Davidson 法、<a href="eri/jk.html#algorithm">電子反発積分の計算アルゴリズム</a>）を使います。</li>
+          <li><strong>高い角運動量（g・h・i 型シェルを含む 4 つ組）</strong>：展開式が巨大になる生成コード方式ではなく、コード量が角運動量によらず一定で中間配列も小さい Gauss–Rys 求積法（Direct Rys）を使います。</li>
+          <li><strong>境界領域（f 型シェルを含む組や <span class="math">L ≥ 7</span> の組）</strong>：スクリーニング後に残った原始関数対の数 <span class="math">(K<sub>bra</sub>, K<sub>ket</sub>)</span> と 4 中心が同一平面にあるかどうかから、<code>prefer_phmd_quartet_k</code> と <code>evaluate_rys_direct_cost_envelope</code>（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a>）で実行時間を見積もり、速い経路を自動選択します。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="exactness" aria-labelledby="exactness-title">
+      <h2 class="section-title" id="exactness-title"><span class="sec-num">02</span>求積の厳密性と Boys 関数・(ss|ss) の関係</h2>
+      <div class="prose acc-prose">
+        <h3>2.1 Boys 関数を N 点に圧縮した表現</h3>
+        <p>単項式 <span class="math">p(t<sup>2</sup>) = (t<sup>2</sup>)<sup>m</sup></span> に求積公式を当てはめると、Boys 関数 <span class="math">F<sub>m</sub>(T)</span> と根・重みの関係が直ちに得られます。</p>
+        <p class="formula">F<sub>m</sub>(T) = ∫<sub>0</sub><sup>1</sup> t<sup>2m</sup> exp(−T t<sup>2</sup>) dt = Σ<sub>α=1</sub><sup>N</sup> W<sub>α</sub> (t<sub>α</sub><sup>2</sup>)<sup>m</sup>　(0 ≤ m ≤ 2N − 1)</p>
+        <p>特に <span class="math">m = 0</span> では <span class="math">Σ<sub>α=1</sub><sup>N</sup> W<sub>α</sub> = F<sub>0</sub>(T)</span> です。McMurchie–Davidson 法が <span class="math">F<sub>0</sub>(T), …, F<sub>L</sub>(T)</span> から 3 次元の Hermite クーロン積分表 <span class="math">R<sub>tuv</sub></span> を組むのに対し、Gauss–Rys 求積法は <span class="math">F<sub>0</sub>, …, F<sub>2N−1</sub></span> の情報を <span class="math">N</span> 組の <span class="math">(t<sub>α</sub><sup>2</sup>, W<sub>α</sub>)</span> にあらかじめ圧縮し、各点での <span class="math">x, y, z</span> 独立な漸化式に置き換えています。</p>
+        <p>4 節で扱う <span class="math">(dp|ps)</span> 四重項のパラメータ（<span class="math">L = 4 → N = 3</span>、<span class="math">T = 2.91355418179068</span>）で、現行の <code>roots_weights(3, T, t2, W)</code> が返す 3 点からモーメントを計算し、4 倍精度の Boys 関数と比較した結果を下に示します。</p>
+      </div>
+
+      <h3 class="acc-caption">表 2-1　N = 3 求積のモーメント再現（T = 2.91355418179068、2N − 1 = 5 次まで厳密）</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="N = 3 求積のモーメントと Boys 関数の比較">
+        <thead>
+          <tr><th scope="col" class="num">次数 m</th><th scope="col" class="num">Σ<sub>α=1</sub><sup>3</sup> W<sub>α</sub> (t<sub>α</sub><sup>2</sup>)<sup>m</sup></th><th scope="col" class="num">F<sub>m</sub>(T)（4 倍精度）</th><th scope="col" class="num">相対誤差</th><th scope="col">判定</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">0</td><td class="num">5.110049618773493e−01</td><td class="num">5.110049618773496e−01</td><td class="num">2.6e−17</td><td>厳密（m ≤ 5）</td></tr>
+          <tr><td class="num">1</td><td class="num">7.837892767579881e−02</td><td class="num">7.837892767579892e−02</td><td class="num">4.9e−17</td><td>厳密（m ≤ 5）</td></tr>
+          <tr><td class="num">2</td><td class="num">3.103671921884073e−02</td><td class="num">3.103671921884079e−02</td><td class="num">1.4e−16</td><td>厳密（m ≤ 5）</td></tr>
+          <tr><td class="num">3</td><td class="num">1.731581650955025e−02</td><td class="num">1.731581650955030e−02</td><td class="num">2.5e−16</td><td>厳密（m ≤ 5）</td></tr>
+          <tr><td class="num">4</td><td class="num">1.148567256720009e−02</td><td class="num">1.148567256720012e−02</td><td class="num">3.6e−16</td><td>厳密（m ≤ 5）</td></tr>
+          <tr><td class="num">5</td><td class="num">8.424177680036775e−03</td><td class="num">8.424177680036798e−03</td><td class="num">4.5e−16</td><td>厳密（m ≤ 5）</td></tr>
+          <tr><td class="num"><strong>6</strong></td><td class="num">6.502088908730406e−03</td><td class="num">6.587057455655570e−03</td><td class="num"><strong>1.3e−02</strong></td><td>対象外（m = 2N）</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p><span class="math">m ≤ 5</span> では倍精度の丸め誤差（<span class="math">10<sup>−17</sup>〜10<sup>−16</sup></span>）で一致し、<span class="math">m = 6</span> になった瞬間に約 <span class="math">1.3 %</span> の差が現れます。<span class="math">L = 4</span> の四重項で現れる多項式の次数は最大 4 なので、<span class="math">N = 3</span> 点で全成分が機械精度まで正確に求まります。</p>
+
+        <h3>2.2 最小の例：1 点求積としての (ss|ss)</h3>
+        <p>4 つすべてが s 型シェル（<span class="math">L = 0</span>）のときは <span class="math">N = 1</span> 点求積になり、<span class="math">I<sub>x</sub> = I<sub>y</sub> = I<sub>z</sub> = 1</span>、<span class="math">W<sub>1</sub> = F<sub>0</sub>(T)</span> から閉じた式 <span class="math">(ss|ss) = pref · W<sub>1</sub> = pref · F<sub>0</sub>(T)</span> にそのまま一致します。</p>
+        <p><a href="eri/jk.html#algorithm">電子反発積分のページ</a>と同じ規格化 s 型関数 <span class="math">a, b</span>（指数 <span class="math">1 bohr<sup>−2</sup></span>、中心間距離 <span class="math">1 bohr</span>）の <span class="math">(aa|bb)</span> では、<span class="math">p = q = 2</span>、<span class="math">ρ = 1</span>、<span class="math">T = 1</span>、規格化込みの前因子 <span class="math">pref = 2 / √π ≈ 1.128379167095513</span> に対し、<code>roots_weights(1, 1.0, &amp;t2, &amp;W)</code> は <span class="math">t<sub>1</sub><sup>2</sup> ≈ 0.253704101803684</span>、<span class="math">W<sub>1</sub> ≈ 0.746824132812427 = (√π / 2) erf(1)</span> を返し、<span class="math">(aa|bb) = pref · W<sub>1</sub> = erf(1) ≈ 0.842700792949715</span> が得られます。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="vrr" aria-labelledby="vrr-title">
+      <h2 class="section-title" id="vrr-title"><span class="sec-num">03</span>HRR を使わない直接 4 中心 Obara–Saika 垂直漸化式</h2>
+      <div class="prose acc-prose">
+        <h3>3.1 なぜ水平漸化式（HRR）を使わないのか</h3>
+        <p>Rys 求積の古典的な実装（Head-Gordon–Pople 流・Lindh–Ryu–Liu 流）では、まず片側の中心に角運動量を寄せた 2 添字の表 <span class="math">I(n, m)</span>（<span class="math">n ≤ l<sub>a</sub> + l<sub>b</sub></span>、<span class="math">m ≤ l<sub>c</sub> + l<sub>d</sub></span>）を垂直漸化式（VRR）で作り、そのあと水平漸化式（HRR）</p>
+        <p class="formula">I(i, j + 1, k, l) = I(i + 1, j, k, l) + (A<sub>λ</sub> − B<sub>λ</sub>) I(i, j, k, l)</p>
+        <p>を繰り返して中心 <span class="math">B, D</span> に角運動量を移します。しかし高角運動量（g・h・i 型）やその微分で <span class="math">j, l</span> が大きくなると、異符号の項や近い大きさの項を何段も足し引きするため、<span class="math">|A − B|<sup>j</sup></span> に伴う有効桁のキャンセル（桁落ち）が増幅します。</p>
+        <p>libaoint の Direct Rys エンジン（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_internal.hpp"><code>src/engine/rys_direct_internal.hpp</code></a> の <code>build_direct_rys_axis_simd_seeded</code>）は<strong>この HRR を一切使わず</strong>、指数重み付きの相対変位から 4 中心すべてに対する Obara–Saika 型の垂直漸化式を直接回し、必要な大きさ <span class="math">[l<sub>d</sub> + 1][l<sub>c</sub> + 1][l<sub>b</sub> + 1][l<sub>a</sub> + 1]</span> のコンパクト配列にそのまま書き込みます。これにより高い角運動量の積分・微分でも丸め誤差水準の精度を保ちます（実測精度は<a href="accuracy.html#cause">計算精度の検証 06 節</a>を参照）。</p>
+
+        <h3>3.2 漸化式の係数と原点非依存の相対変位</h3>
+        <p>原始対の前処理（<code>prepare_direct_pairs_in_frame</code>）では、絶対座標 <span class="math">P − A</span> の引き算による丸めを避けるため、中心間ベクトル <span class="math">A − B</span>、<span class="math">C − D</span> と指数比から相対変位を直接計算します。</p>
+        <p class="formula">P − A = −(β / p)(A − B),　P − B = +(α / p)(A − B)<br>Q − C = −(δ / q)(C − D),　Q − D = +(γ / q)(C − D)</p>
+        <p>求積点の根の二乗を <span class="math">x = t<sub>α</sub><sup>2</sup></span> とすると、軸によらない 3 つの 2 次係数 <span class="math">b<sub>00</sub>, b<sub>10</sub>, b′<sub>01</sub></span> と、軸 <span class="math">λ ∈ {x, y, z}</span> ごとの 4 つの 1 次係数 <span class="math">c<sub>A</sub>, c<sub>B</sub>, c<sub>C</sub>, c<sub>D</sub></span> はすべて <span class="math">x</span> の 1 次式になります。</p>
+        <p class="formula">b<sub>00</sub> = x / [ 2(p + q) ] = ρx / (2pq)<br>b<sub>10</sub> = [ 1 − (ρ / q)x ] / (2q),　b′<sub>01</sub> = [ 1 − (ρ / p)x ] / (2p)</p>
+        <p class="formula">c<sub>A</sub> = (P<sub>λ</sub> − A<sub>λ</sub>) − (ρ / p)(P<sub>λ</sub> − Q<sub>λ</sub>) x<br>c<sub>B</sub> = (P<sub>λ</sub> − B<sub>λ</sub>) − (ρ / p)(P<sub>λ</sub> − Q<sub>λ</sub>) x<br>c<sub>C</sub> = (Q<sub>λ</sub> − C<sub>λ</sub>) + (ρ / q)(P<sub>λ</sub> − Q<sub>λ</sub>) x<br>c<sub>D</sub> = (Q<sub>λ</sub> − D<sub>λ</sub>) + (ρ / q)(P<sub>λ</sub> − Q<sub>λ</sub>) x</p>
+        <p><span class="math">x → 0</span> では <span class="math">b<sub>00</sub> → 0</span>、<span class="math">c<sub>A</sub> → P<sub>λ</sub> − A<sub>λ</sub></span> などとなって bra と ket が分離した 1 電子重なり積分の Obara–Saika 漸化式に退化し、<span class="math">x</span> が大きい根ほど <span class="math">P − Q</span> 方向の引き寄せと bra–ket 結合項 <span class="math">b<sub>00</sub></span> が強く働きます。</p>
+
+        <h3>3.3 4 中心垂直漸化式の 4 ステップ</h3>
+        <p>配列 <code>I[l][k][j][i]</code>（添字は <span class="math">i ≤ l<sub>a</sub>, j ≤ l<sub>b</sub>, k ≤ l<sub>c</sub>, l ≤ l<sub>d</sub></span>、<span class="math">i</span> が最内連続添字）を、種 <span class="math">I(0, 0, 0, 0) = seed</span>（通常は 2 軸を <span class="math">1</span>、残り 1 軸に <span class="math">pref · W<sub>α</sub></span> を設定）から次の順に FMA（融合積和）で埋めます。範囲外の添字（負の次数）を含む項は 0 とみなします。</p>
+        <ol class="steps">
+          <li><div><strong>中心 D の次数 <span class="math">l</span> を上げる（<span class="math">i = j = k = 0</span>）。</strong>
+            <p class="formula">I(0, 0, 0, l + 1) = c<sub>D</sub> I(0, 0, 0, l) + l b<sub>10</sub> I(0, 0, 0, l − 1)</p></div></li>
+          <li><div><strong>中心 C の次数 <span class="math">k</span> を上げる（<span class="math">i = j = 0</span>）。</strong> 同じ電子 2 に属する <span class="math">D</span> との結合項 <span class="math">l b<sub>10</sub></span> が加わります。
+            <p class="formula">I(0, 0, k + 1, l) = c<sub>C</sub> I(0, 0, k, l) + k b<sub>10</sub> I(0, 0, k − 1, l)<br>　+ l b<sub>10</sub> I(0, 0, k, l − 1)</p></div></li>
+          <li><div><strong>中心 B の次数 <span class="math">j</span> を <span class="math">i = 0</span> で上げる。</strong> 電子 1 と電子 2 を結ぶ橋の項 <span class="math">k b<sub>00</sub></span>・<span class="math">l b<sub>00</sub></span> が入ります。
+            <p class="formula">I(0, j + 1, k, l) = c<sub>B</sub> I(0, j, k, l) + j b′<sub>01</sub> I(0, j − 1, k, l)<br>　+ k b<sub>00</sub> I(0, j, k − 1, l) + l b<sub>00</sub> I(0, j, k, l − 1)</p></div></li>
+          <li><div><strong>中心 A の次数 <span class="math">i</span> を最内ループで上げる（任意の <span class="math">j, k, l</span>）。</strong> 直前の 2 要素をレジスタに保持したまま連続アドレスへ順次書き込みます。
+            <p class="formula">I(i + 1, j, k, l) = c<sub>A</sub> I(i, j, k, l) + i b′<sub>01</sub> I(i − 1, j, k, l)<br>　+ j b′<sub>01</sub> I(i, j − 1, k, l)<br>　+ k b<sub>00</sub> I(i, j, k − 1, l) + l b<sub>00</sub> I(i, j, k, l − 1)</p></div></li>
+        </ol>
+        <p><strong>同一点対での自動縮退</strong>：軸方向で <span class="math">A<sub>λ</sub> = B<sub>λ</sub></span>（または <span class="math">l<sub>a</sub> = 0</span>）のときは <span class="math">c<sub>A</sub> = c<sub>B</sub></span> となり、値は和 <span class="math">i + j ∈ [0, l<sub>a</sub> + l<sub>b</sub>]</span> だけに依存するため、3 添字の専用漸化式 <code>build_direct_rys_axis_3idx_ket_vrr</code> に切り替わります。さらに <span class="math">C<sub>λ</sub> = D<sub>λ</sub></span>（または <span class="math">l<sub>c</sub> = 0</span>）も成り立つ軸では 2 添字の漸化式にまで縮退し、不要な反復を行いません。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="walkthrough" aria-labelledby="walkthrough-title">
+      <h2 class="section-title" id="walkthrough-title"><span class="sec-num">04</span>(dp|ps) 四重項の 4 中心 VRR 通し数値例</h2>
+      <div class="prose acc-prose">
+        <p><a href="rys-quadrature.html#n3-direct-example">Rys 多項式の根と重みの算出（2.5 節・7.3 節）</a>と共通の単一原始四重項 <span class="math">(dp|ps)</span>（非正規化：<span class="math">A = (0, 0, 0), α = 1.8, l<sub>a</sub> = 2</span>；<span class="math">B = (0.5, −0.3, 1.1), β = 1.1, l<sub>b</sub> = 1</span>；<span class="math">C = (1.4, 0.9, −0.4), γ = 1.2, l<sub>c</sub> = 1</span>；<span class="math">D = (2.1, −0.6, 0.7), δ = 0.7, l<sub>d</sub> = 0</span>）を使って、HRR なしで積分成分が組み立てられる過程を数値で確認します。</p>
+        <ul>
+          <li>対の量：<span class="math">p = 2.9</span>、<span class="math">q = 1.9</span>、<span class="math">ρ = pq / (p + q) = 5.51 / 4.8 ≈ 1.147916666666667</span></li>
+          <li>ガウス重なり因子と前因子：<span class="math">K<sub>AB</sub> ≈ 0.347053663176359</span>、<span class="math">K<sub>CD</sub> ≈ 0.174415344044015</span>、<span class="math">pref ≈ 0.175434006438916</span></li>
+          <li>求積パラメータと点数：<span class="math">T = ρ |P − Q|<sup>2</sup> ≈ 2.913554181790684</span>、<span class="math">L = 2 + 1 + 1 + 0 = 4 → N = 3</span></li>
+        </ul>
+        <p>第 1 求積点（<span class="math">t<sub>1</sub><sup>2</sup> = 0.03859170504865120</span>、<span class="math">W<sub>1</sub> = 0.3497883256697042</span>）における <span class="math">x</span> 軸の漸化式係数は</p>
+        <p class="formula">c<sub>A</sub> = 0.212083828580718,　c<sub>B</sub> = −0.287916171419282<br>c<sub>C</sub> = 0.223661524797852,　b′<sub>01</sub> = 0.169780020129582<br>b<sub>10</sub> = 0.257022152157835,　b<sub>00</sub> = 0.004019969275901</p>
+        <p>となり、<span class="math">l<sub>d</sub> = 0</span> なのでサイズ <span class="math">1 × 2 × 2 × 3 = 12</span> 要素の 4 中心 VRR 表 <span class="math">I<sub>x</sub><sup>(1)</sup>(i, j, k, 0)</span> が次のように直接求まります（従来の HRR 方式のように <span class="math">i = 3</span> の f 型補助段を作ってから引き算する必要はありません）。</p>
+      </div>
+
+      <h3 class="acc-caption">表 4-1　第 1 求積点（α = 1）での x 軸 4 中心 VRR 表 I<sub>x</sub><sup>(1)</sup>(i, j, k, 0)</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="第 1 求積点での x 軸 4 中心 VRR 表">
+        <thead>
+          <tr><th scope="col" class="num">ket k</th><th scope="col" class="num">bra j</th><th scope="col" class="num">i = 0</th><th scope="col" class="num">i = 1</th><th scope="col" class="num">i = 2</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">0</td><td class="num">0</td><td class="num">1.000000000000000e+00</td><td class="num">2.120838285807175e−01</td><td class="num">2.147595704750372e−01</td></tr>
+          <tr><td class="num">0</td><td class="num">1</td><td class="num">−2.879161714192824e−01</td><td class="num">1.087176561846784e−01</td><td class="num">1.018244006436381e−02</td></tr>
+          <tr><td class="num">1</td><td class="num">0</td><td class="num">2.236615247978522e−01</td><td class="num">5.145496176123075e−02</td><td class="num">4.973859394699856e−02</td></tr>
+          <tr><td class="num">1</td><td class="num">1</td><td class="num">−6.037580063769535e−02</td><td class="num">2.401111306638319e−02</td><td class="num">4.014830221194515e−03</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>たとえば成分 <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> は、<span class="math">x</span> 軸の指数が <span class="math">(i, j, k, l) = (2, 1, 1, 0)</span>、<span class="math">y, z</span> 軸の指数がすべて <span class="math">(0, 0, 0, 0)</span>（<span class="math">I<sub>y</sub> = I<sub>z</sub> = 1</span>）なので、3 つの求積点の <span class="math">I<sub>x</sub><sup>(α)</sup>(2, 1, 1, 0)</span> に重み <span class="math">W<sub>α</sub></span> を掛けて足し、前因子 <span class="math">pref</span> を 1 回掛けるだけで求まります。</p>
+      </div>
+
+      <h3 class="acc-caption">表 4-2　3 つの求積点の重み付き和による (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) の算出</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="(d_xx p_x | p_x s) の 3 点求積和">
+        <thead>
+          <tr><th scope="col" class="num">α</th><th scope="col" class="num">根 t<sub>α</sub><sup>2</sup></th><th scope="col" class="num">重み W<sub>α</sub></th><th scope="col" class="num">I<sub>x</sub><sup>(α)</sup>(2, 1, 1, 0)</th><th scope="col" class="num">pref · W<sub>α</sub> · I<sub>x</sub><sup>(α)</sup></th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">1</td><td class="num">0.03859170504865120</td><td class="num">0.3497883256697042</td><td class="num">4.014830221194515e−03</td><td class="num">2.463653780388598e−04</td></tr>
+          <tr><td class="num">2</td><td class="num">0.3343827654087171</td><td class="num">0.1378511751369834</td><td class="num">1.454998613194541e−02</td><td class="num">3.518677618684369e−04</td></tr>
+          <tr><td class="num">3</td><td class="num">0.8039619919391553</td><td class="num">0.02336546107066204</td><td class="num">−2.659560622157366e−02</td><td class="num">−1.090082512745456e−04</td></tr>
+          <tr><th scope="row" colspan="4">合計　(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</th><td class="num"><strong>4.892248886327511e−04</strong></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>独立な McMurchie–Davidson 法（<span class="math">E × R</span> 縮約）で全 <span class="math">6 × 3 × 3 × 1 = 54</span> 個の直交座標成分を計算して照合すると、最大絶対差 <span class="math">6.9 × 10<sup>−18</sup></span>、最大相対差 <span class="math">3.3 × 10<sup>−15</sup></span> で全成分が倍精度の丸め誤差の範囲で一致します。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="backends" aria-labelledby="backends-title">
+      <h2 class="section-title" id="backends-title"><span class="sec-num">05</span>2 つの座標系バックエンドと SIMD ベクトル化</h2>
+      <div class="prose acc-prose">
+        <p>積分値の Direct Rys バックエンド（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a>）は、元の座標系で直接計算する経路と、Pople–Hehre 座標回転で成分数を減らす経路の 2 つを備えており、四重項ごとに速い方を選びます。</p>
+
+        <h3>5.1 Global Direct Rys と 4 レーン ket SIMD</h3>
+        <p><code>contract_rys_cart_from_pairs_full_direct</code> は座標回転を行わず、元の座標系で 4 中心 VRR 表を組み立てます。</p>
+        <ul>
+          <li><strong>4 つの ket 原始対の SIMD 並列化</strong>：1 つの bra 原始対に対して 4 つの ket 原始対を 4 レーン倍精度 SIMD（AVX2 <code>Vec4d</code> / AArch64 NEON）に束ね、<span class="math">I<sub>x</sub>, I<sub>y</sub>, I<sub>z</sub></span> の 4 中心 VRR と根についての積和を 4 対同時に進めます。</li>
+          <li><strong>4 根バッチと前因子の折り込み</strong>：求積点を 4 点ずつのバッチにまとめ、<span class="math">I<sub>y</sub></span> の種 <span class="math">I<sub>y</sub>(0, 0, 0, 0)</span> にあらかじめ <span class="math">pref · W<sub>α</sub></span> を折り込むことで、3 軸の積和での余分な乗算と丸めを省きます。</li>
+          <li><strong>同一点対の代表成分縮約</strong>：<span class="math">A = B</span> または <span class="math">C = D</span> の対では、直交座標成分の組 <span class="math">(a, b)</span> のうち軸べきの和 <span class="math">a + b</span> が同じものがすべて同じ積分値を持つため、遅延初期化してキャッシュする <code>CompactDirectRysPlan</code> により代表成分 <span class="math">n<sub>cart</sub>(l<sub>a</sub> + l<sub>b</sub>)</span> 個だけを計算して展開します。</li>
+        </ul>
+
+        <h3>5.2 Pople–Hehre Cylindrical Direct Rys と SO(3) Wigner-D 回転</h3>
+        <p><code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code> は、PH+MD 法と同じ Ishimura–Nagase 流の Pople–Hehre 座標回転（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a>）を Gauss–Rys 求積に組み合わせます。</p>
+        <ul>
+          <li><strong>軸対称性による漸化式と代表成分の削減</strong>：<span class="math">A − B</span> を <span class="math">z</span> 軸にとり、<span class="math">y</span> 軸を <span class="math">A − B</span> と <span class="math">C − D</span> の両方に垂直にとると、回転後の座標系では <span class="math">A<sub>x</sub> = B<sub>x</sub> = 0</span>、<span class="math">A<sub>y</sub> = B<sub>y</sub> = 0</span>、かつ <span class="math">C<sub>y</sub> = D<sub>y</sub></span> になります。そのため bra の <span class="math">x, y</span> 軸因子は次数の和 <span class="math">(a<sub>x</sub> + b<sub>x</sub>, a<sub>y</sub> + b<sub>y</sub>)</span> だけで決まり、<span class="math">x</span> 軸は 3 添字 VRR、<span class="math">y</span> 軸は 2 添字 VRR に簡約されます。bra 対の独立な代表成分数は <span class="math">n<sub>cart</sub>(l<sub>a</sub>) n<sub>cart</sub>(l<sub>b</sub>)</span> から <span class="math">(l<sub>a</sub> + 1)(l<sub>b</sub> + 1)(l<sub>a</sub> + l<sub>b</sub> + 2) / 2</span> 個へ減ります（たとえば <span class="math">(ff)</span> 対で <span class="math">100 → 64</span>、<span class="math">(gg)</span> 対で <span class="math">225 → 125</span>、<span class="math">(ii)</span> 対で <span class="math">784 → 343</span>）。</li>
+          <li><strong>実球面調和出力での SO(3) Wigner-D 逆回転</strong>：4 シェルすべてが実球面調和関数の場合、巨大な 4 中心直交座標テンソルに戻してから回転するのではなく、回転座標系で疎な方位角変換によって直接 <span class="math">(2l<sub>a</sub> + 1)(2l<sub>b</sub> + 1)(2l<sub>c</sub> + 1)(2l<sub>d</sub> + 1)</span> 個の実球面調和成分へ射影し、各シェル <span class="math">(2l + 1) × (2l + 1)</span> の実 Wigner <span class="math">D</span> 行列（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a>）で元の座標系に回転戻しします。</li>
+          <li><strong>費用包絡線モデルでの選択</strong>：<code>evaluate_rys_direct_cost_envelope</code> が「回転・逆変換の固定費」と「原始対あたりの代表成分積和コスト」を、bra と ket を入れ替えた向きも含めて比較し、最も速い組み合わせを選びます。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="derivatives" aria-labelledby="derivatives-title">
+      <h2 class="section-title" id="derivatives-title"><span class="sec-num">06</span>1 パス Direct Rys 微分と省略中心の選択</h2>
+      <div class="prose acc-prose">
+        <h3>6.1 拡張 4 中心 VRR 表からの一括組み立て</h3>
+        <p>原始ガウス関数の中心座標微分は、同じ中心で角運動量を上下させたガウス関数の線形結合で表せます。</p>
+        <p class="formula">∂g<sub>a</sub> / ∂A<sub>λ</sub> = 2α g<sub>a+1λ</sub> − a<sub>λ</sub> g<sub>a−1λ</sub><br>∂<sup>2</sup>g<sub>a</sub> / ∂A<sub>λ</sub><sup>2</sup> = 4α<sup>2</sup> g<sub>a+2λ</sub> − 2α (2a<sub>λ</sub> + 1) g<sub>a</sub> + a<sub>λ</sub>(a<sub>λ</sub> − 1) g<sub>a−2λ</sub></p>
+        <p>1 パス Direct Rys 微分エンジン（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a> の <code>compute_rys_quartet_deriv1_direct</code>・<code>compute_rys_quartet_deriv2_direct</code>）は、上げ下げした四重項を別々に何度も評価する代わりに、求積点数 <span class="math">N = ⌊(L + d) / 2⌋ + 1</span>（微分次数 <span class="math">d ∈ {1, 2}</span>）の根ごとに、直接微分する中心の最大次数だけを <span class="math">l<sub>c,ext</sub> = l<sub>c</sub> + d</span> に広げた拡張 4 中心 VRR 表を <code>build_direct_rys_axis_simd_seeded</code> で 1 度だけ作り、同じ表から各中心・各軸の微分スライスを抽出して組み立てます。</p>
+        <p>高角運動量の 2 次微分のように直交座標の中間ブロックが大きくなる四重項（256 KiB = 32,768 <code>double</code> 超）では、L2 キャッシュに収まる <code>ab</code> タイル単位で ket 側の実球面調和変換を先行適用し、メインメモリへの帯域負荷を抑えています。</p>
+
+        <h3>6.2 並進不変性と省略中心の最適化</h3>
+        <p>二電子演算子が相対座標 <span class="math">r<sub>1</sub> − r<sub>2</sub></span> のみに依存するとき、4 中心すべてを同じだけ平行移動しても積分は変わらないため、各軸 <span class="math">λ</span> について</p>
+        <p class="formula">∂/∂A<sub>λ</sub> + ∂/∂B<sub>λ</sub> + ∂/∂C<sub>λ</sub> + ∂/∂D<sub>λ</sub> = 0</p>
+        <p>が成り立ちます。libaoint は 4 中心のうち 1 つを直接計算せず、残り 3 中心の和の符号反転で復元します（2 次微分でも省いた中心を含む行と列を並進不変性から復元します）。</p>
+        <p>省く中心を選ぶ <code>choose_derivative_dropped_center</code>（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a>）は、計算経路に合わせて評価基準を切り替えます。</p>
+        <ul>
+          <li><strong>1 パス Direct Rys 経路</strong>：拡張後の各中心の次数が <span class="math">l<sub>ext</sub> ≤ 6</span> に収まる候補の中から、<strong>拡張 4 中心 VRR 軸テーブルの体積</strong>（同一点対での 1 次元縮退を含む <span class="math">Π (l<sub>ext</sub> + 1)</span> と有効スライス数の和）が最小になる中心を省きます。積 <span class="math">Π (l<sub>ext</sub> + 1)</span> は元の角運動量が小さい中心を拡張するほど相対増加率が大きいため、たとえば <span class="math">(gg|dd)</span> の 2 次微分では d シェル、<span class="math">(hh|hs)</span> の 1 次微分では s シェルを省くことで表が最も小さくなります。体積が同点になる対称な組（<span class="math">(gg|gg)</span> など）では、微分スライスに大きな <span class="math">2α</span>・<span class="math">4α<sup>2</sup></span> が掛かるのを避けるため、最大指数が最も大きい（鋭い）シェルを省きます。</li>
+          <li><strong>PH+MD / シフト合成経路</strong>：主に角運動量が最も大きい中心を省き、同点なら相手シェルの角運動量と原始関数数で選びます。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="kernels" aria-labelledby="kernels-title">
+      <h2 class="section-title" id="kernels-title"><span class="sec-num">07</span>他の二電子演算子への拡張：根と重みの差し替え</h2>
+      <div class="prose acc-prose">
+        <p>3 節の 4 中心 VRR は「固定したガウスパラメータ <span class="math">x = t<sub>α</sub><sup>2</sup></span> に対する空間積分」だけを担っているため、<strong>4 中心 VRR の漸化式コードを 1 行も変えずに、渡す根 <span class="math">t<sub>α</sub><sup>2</sup></span> と重み <span class="math">W<sub>α</sub></span> の組（<code>fill_rys_rsh_roots</code>・<code>fill_rys_config_roots</code>）を差し替えるだけ</strong>で、クーロン以外の二電子演算子も同じエンジンで評価できます。</p>
+      </div>
+
+      <h3 class="acc-caption">表 7-1　Direct Rys が扱う二電子核の項と根・重みの変換規則</h3>
+      <div class="table-wrap"><table class="acc-table acc-wide" aria-label="二電子核ごとの Rys 根と重みの変換規則">
+        <thead>
+          <tr><th scope="col">核の項 <span class="math">W(r<sub>12</sub>)</span></th><th scope="col">対応する演算子</th><th scope="col" class="num">点数</th><th scope="col">実効根 <span class="math">t̃<sub>α</sub><sup>2</sup></span></th><th scope="col">前因子 pref に掛ける実効重み</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><span class="math">1 / r<sub>12</sub></span></th>
+            <td><code class="libaoint-api">coulomb</code></td>
+            <td class="num">N</td>
+            <td><span class="math">t<sub>α</sub><sup>2</sup>(T)</span></td>
+            <td><span class="math">W<sub>α</sub>(T)</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="math">erf(ωr<sub>12</sub>) / r<sub>12</sub></span></th>
+            <td><code class="libaoint-api">erf_coulomb</code>・<code class="libaoint-api">erfc_coulomb</code>・<code class="libaoint-api">erfx_coulomb</code></td>
+            <td class="num">N（混合は 2N）</td>
+            <td><span class="math">θ<sup>2</sup> t<sub>α</sub><sup>2</sup>(θ<sup>2</sup>T)</span><br>（<span class="math">θ<sup>2</sup> = ω<sup>2</sup> / (ω<sup>2</sup> + ρ)</span>）</td>
+            <td><span class="math">θ W<sub>α</sub>(θ<sup>2</sup>T)</span>（短距離・混合は <span class="math">1/r<sub>12</sub></span> の <span class="math">N</span> 点と結合）</td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="math">exp(−γr<sub>12</sub><sup>2</sup>)</span></th>
+            <td><code class="libaoint-api">cgtg</code>（1 次・2 次微分）</td>
+            <td class="num">1 / 項</td>
+            <td><span class="math">x = γ / (ρ + γ)</span></td>
+            <td><span class="math">(√π / 2) ρ (ρ + γ)<sup>−3/2</sup> exp(−xT)</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="math">δ(r<sub>12</sub>)</span></th>
+            <td><code class="libaoint-api">delta</code>（1 次・2 次微分）</td>
+            <td class="num">1</td>
+            <td><span class="math">1</span></td>
+            <td><span class="math">[ ρ / (2π) ] exp(−T)</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="math">exp(−γr<sub>12</sub><sup>2</sup>) / r<sub>12</sub></span></th>
+            <td><code class="libaoint-api">cgtg_x_coulomb</code>（1 次・2 次微分）</td>
+            <td class="num">N / 項</td>
+            <td><span class="math">x + y t<sub>α</sub><sup>2</sup>(yT)</span><br>（<span class="math">x = γ/(ρ+γ), y = ρ/(ρ+γ)</span>）</td>
+            <td><span class="math">y exp(−xT) W<sub>α</sub>(yT)</span></td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>各演算子の物理的背景と使い方は、<a href="rscoulomb/jk.html">距離分離クーロン積分</a>、<a href="geminal/f12.html">ガウス型ジェミナル積分</a>、<a href="delta/contact.html">デルタ関数（接触項）の積分</a>の各ガイドを参照してください。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>実装ファイル対応表と参考文献</h2>
+      <div class="prose acc-prose">
+        <p>libaoint における Gauss–Rys 求積エンジンの実装ファイルと主な関数は次のとおりです。</p>
+      </div>
+
+      <h3 class="acc-caption">表 8-1　Gauss–Rys 求積エンジンの実装ファイル</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Gauss–Rys 求積エンジンの実装ファイル">
+        <thead><tr><th scope="col">ファイル</th><th scope="col">主な関数・役割</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_internal.hpp"><code>src/engine/rys_direct_internal.hpp</code></a></th><td>HRR を使わない 4 中心・3 添字 Obara–Saika 垂直漸化式（<code>build_direct_rys_axis_simd_seeded</code>・<code>build_direct_rys_axis_3idx_ket_vrr</code>）、相対変位前処理（<code>prepare_direct_pairs_in_frame</code>）、二電子核ごとの根・重み展開（<code>fill_rys_rsh_roots</code>・<code>fill_rys_config_roots</code>）</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a></th><td>積分値の Global Direct Rys（<code>contract_rys_cart_from_pairs_full_direct</code>）、Pople–Hehre Cylindrical Direct Rys（<code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code>）、代表成分計画 <code>CompactDirectRysPlan</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a></th><td>拡張 4 中心 VRR 表からの 1 パス 1 次・2 次微分評価（<code>compute_rys_quartet_deriv1_direct</code>・<code>compute_rys_quartet_deriv2_direct</code>）と L2 タイル単位の早期球面変換</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_quad.cpp"><code>src/engine/rys_quad.cpp</code></a></th><td>求積点 <span class="math">t<sub>α</sub><sup>2</sup></span> と重み <span class="math">W<sub>α</sub></span> の高速評価 <code>roots_weights</code>（詳細は<a href="rys-quadrature.html">Rys 多項式の根と重みの算出</a>）</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a></th><td>PH-CYL Direct Rys で回転座標系の実球面調和テンソルを元の座標系へ戻す実 <span class="math">SO(3)</span> Wigner <span class="math">D</span> 変換</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a></th><td>PH+MD 法との振り分け（<code>prefer_phmd_quartet_k</code>）、Global / PH-CYL の費用包絡線比較（<code>evaluate_rys_direct_cost_envelope</code>）、微分で省略する中心の選択（<code>choose_derivative_dropped_center</code>）</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>src/engine/eri_quartet.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>eri_deriv.cpp</code></a></th><td>四重項の積分値・微分のトップレベル入口と並進不変性による省略中心の復元</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_reference.cpp"><code>tests/test_reference.cpp</code></a></th><td>独立な 4 倍精度（<code>__float128</code>）McMurchie–Davidson 参照実装との積分値・1 次微分・2 次微分の照合テスト</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>参考文献</h3>
+        <ol>
+          <li>M. Dupuis, J. Rys, H. F. King, <em>&ldquo;Evaluation of molecular integrals over Gaussian basis functions&rdquo;</em>, J. Chem. Phys. <strong>65</strong>, 111–116 (1976). DOI: <a href="https://doi.org/10.1063/1.432807">10.1063/1.432807</a>.</li>
+          <li>H. F. King, M. Dupuis, <em>&ldquo;Numerical integration using Rys polynomials&rdquo;</em>, J. Comput. Phys. <strong>21</strong>, 144–165 (1976). DOI: <a href="https://doi.org/10.1016/0021-9991(76)90008-5">10.1016/0021-9991(76)90008-5</a>.</li>
+          <li>J. Rys, M. Dupuis, H. F. King, <em>&ldquo;Computation of electron repulsion integrals using the Rys quadrature method&rdquo;</em>, J. Comput. Chem. <strong>4</strong>, 154–157 (1983). DOI: <a href="https://doi.org/10.1002/jcc.540040206">10.1002/jcc.540040206</a>.</li>
+          <li>S. Obara, A. Saika, <em>&ldquo;Efficient recursive computation of molecular integrals over Cartesian Gaussian functions&rdquo;</em>, J. Chem. Phys. <strong>84</strong>, 3963–3974 (1986). DOI: <a href="https://doi.org/10.1063/1.450106">10.1063/1.450106</a>.</li>
+          <li>D. Pinchon, P. E. Hoggan, <em>&ldquo;Rotation matrices for real spherical harmonics: general rotations of atomic orbitals in space-fixed axes&rdquo;</em>, J. Phys. A: Math. Theor. <strong>40</strong>, 1597–1610 (2007). DOI: <a href="https://doi.org/10.1088/1751-8113/40/7/011">10.1088/1751-8113/40/7/011</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="eri/jk.html#algorithm"><span class="page-nav-label">← 関連ガイド</span><span class="page-nav-title">電子反発積分の計算アルゴリズム</span></a>
+        <a class="page-nav-next" href="rys-quadrature.html"><span class="page-nav-label">次の解説 →</span><span class="page-nav-title">Rys 多項式の根と重みの算出</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
