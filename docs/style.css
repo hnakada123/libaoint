@@ -14,9 +14,9 @@
   --head-bg: #edf2ef;
   --chip-bg: #e6ece9;
   --text: #14232c;
-  --text-body: #2e3d44;
-  --text-sub: #3f5058;
-  --muted: #4a5a61;
+  --text-body: #1b2a32;
+  --text-sub: #25353d;
+  --muted: #33434b;
   --teal: #0e5e56;
   --teal-dark: #08403a;
   --teal-soft: #e3eeea;
@@ -32,6 +32,8 @@
   --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --font-math: "STIX Two Text", "Cambria Math", "STIX Two Math", "Times New Roman", serif;
   --wrap: 75rem;
+  /* 本文・補足・注記の太さ（Medium）。見出しは 700 */
+  --weight-body: 500;
 }
 
 /* ---------- 基本 ---------- */
@@ -44,6 +46,7 @@ body {
   color: var(--text);
   font-family: var(--font-sans);
   font-size: 1rem;
+  font-weight: var(--weight-body);
   line-height: 1.9;
 }
 a { color: var(--teal); text-underline-offset: 0.2em; }
@@ -53,6 +56,10 @@ a:hover { color: var(--teal-dark); }
 svg { max-width: 100%; }
 h1, h2, h3 { color: var(--text); font-weight: 700; }
 code, kbd, pre { font-family: var(--font-mono); }
+/* 本文の太さを引き継がず Regular のままにする部分：コード、数式、等幅のラベルと数値、図の中の文字、ダークヘッダー、目次バー */
+code, kbd, pre, .code-block, var, .math, .formula, svg, .eyebrow, .order-label, .link-card-label, .pager a, .acc-table td.num, .acc-table .acc-mono, .site-header, .toc-bar { font-weight: 400; }
+/* 見出しや強調など、太さを指定した文脈の中のコードと数式は、周りの太さに合わせる */
+:where(h1, h2, h3, h4, strong, b, caption, dt, thead th, .pill, .fact-value) :is(code, kbd, var, .math) { font-weight: inherit; }
 var, .math { font-family: var(--font-math); }
 var { font-size: 1.08em; }
 .math { font-style: normal; }
@@ -390,8 +397,9 @@ var { font-size: 1.08em; }
 .prose dd pre, .prose dd .code-block { margin-block: 0.75rem; }
 
 .prose .args { padding-bottom: 1.25rem; border-bottom: 1px solid var(--line); }
-.prose .args dt { font-weight: 400; }
+.prose .args dt { font-weight: var(--weight-body); }
 .prose .args dt code { padding: 0; background: none; font-size: 0.90625rem; }
+.prose .args dt :is(code, var, .math) { font-weight: 400; }
 .prose .args dd { font-size: 0.9375rem; line-height: 1.85; }
 @media (min-width: 48rem) {
   .prose .args { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); column-gap: 1.75rem; padding-bottom: 0; }
@@ -462,7 +470,7 @@ pre var { font-family: inherit; font-size: inherit; font-style: normal; color: v
 }
 
 .code-key { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin: 0 0 0.5rem; font-size: 0.84375rem; }
-.code-key span { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--text-sub); font-weight: 400; }
+.code-key span { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--text-sub); font-weight: var(--weight-body); }
 .code-key span::before { content: ""; flex: none; width: 0.75rem; height: 0.75rem; border-radius: 3px; }
 .code-key .libaoint-api::before { background: var(--api); }
 .code-key .sample-input::before { background: var(--input); }
@@ -474,7 +482,7 @@ table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
 caption { padding: 1.25rem 1.25rem 0.875rem; font-size: 1.1875rem; font-weight: 700; text-align: left; }
 th, td { padding: 0.8125rem 1.25rem; border-top: 1px solid var(--line-soft); line-height: 1.65; text-align: left; vertical-align: top; }
 thead th { border-top: 0; background: var(--head-bg); color: var(--text-sub); font-size: 0.8125rem; font-weight: 500; letter-spacing: 0.04em; }
-tbody th { font-weight: 400; }
+tbody th { font-weight: var(--weight-body); }
 
 /* ---------- 部品 ---------- */
 

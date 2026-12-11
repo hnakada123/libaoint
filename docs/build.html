@@ -180,17 +180,17 @@ cmake --install build --prefix "$HOME/.local"</code></pre>
           <rect x="476" y="16" width="388" height="80" rx="9" fill="#ffffff" stroke="#0e5e56" stroke-width="1.8"/>
           <text x="494" y="39" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#0e5e56">RECOMMENDED · CMake (03 節)</text>
           <text x="494" y="60" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">find_package(libaoint) / add_subdirectory</text>
-          <text x="494" y="80" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#3f5058">libaoint::libaoint または libaoint::libint2_compat</text>
+          <text x="494" y="80" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">libaoint::libaoint または libaoint::libint2_compat</text>
 
           <rect x="476" y="110" width="388" height="80" rx="9" fill="#ffffff" stroke="#d3dcd8" stroke-width="1.5"/>
           <text x="494" y="133" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#0e5e56">MAKEFILE / CLI · pkg-config &amp; Direct (04 節)</text>
           <text x="494" y="154" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#14232c">pkg-config --cflags --libs --static libaoint</text>
-          <text x="494" y="174" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#3f5058">または未インストールの build/libaoint.a を直接指定</text>
+          <text x="494" y="174" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">または未インストールの build/libaoint.a を直接指定</text>
 
           <rect x="476" y="204" width="388" height="80" rx="9" fill="#ffffff" stroke="#d3dcd8" stroke-width="1.5"/>
           <text x="494" y="227" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#0e5e56">MULTI-LANGUAGE · C99 / Fortran / FFI (05 節)</text>
           <text x="494" y="248" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">#include &lt;libaoint/c_api.h&gt; / iso_c_binding</text>
-          <text x="494" y="268" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#3f5058">-laoint -lstdc++ -lm -pthread（共有 .so は Python ctypes 可）</text>
+          <text x="494" y="268" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">-laoint -lstdc++ -lm -pthread（共有 .so は Python ctypes 可）</text>
         </svg>
         <figcaption><strong>図 1-1　インストールされるファイル構成と 3 系統のリンク手段。</strong>出力ライブラリ名は Unix の慣例に合わせて <code>libaoint.a</code> / <code>libaoint.so</code>（リンカフラグは <code>-laoint</code>）になります。</figcaption>
       </figure>

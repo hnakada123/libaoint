@@ -24,6 +24,7 @@
       margin: 0 0 0.5rem;
       font-family: var(--font-mono);
       font-size: 0.75rem;
+      font-weight: 400;
       letter-spacing: 0.08em;
       color: var(--muted);
     }
@@ -97,6 +98,7 @@
       margin-left: auto;
       font-family: var(--font-mono);
       font-size: 0.8rem;
+      font-weight: 400;
       color: var(--muted);
     }
     .dm-inspector {
@@ -256,7 +258,7 @@
             <marker id="dpTeal" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0e5e56"/></marker>
           </defs>
           <rect x="8" y="8" width="764" height="284" rx="8" fill="#f7faf9" stroke="#d3dcd8"/>
-          <text x="24" y="31" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#4a5a61" letter-spacing="0.07em">TOP-LEVEL DISPATCH IN compute_quartet_with_ph_cache (src/engine/eri_quartet.cpp)</text>
+          <text x="24" y="31" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#33434b" letter-spacing="0.07em">TOP-LEVEL DISPATCH IN compute_quartet_with_ph_cache (src/engine/eri_quartet.cpp)</text>
 
           <!-- Input node -->
           <rect x="24" y="54" width="136" height="54" rx="6" fill="#0f1d24"/>
@@ -267,22 +269,22 @@
           <line x1="160" y1="81" x2="188" y2="81" stroke="#4a5a61" stroke-width="1.5" marker-end="url(#dpArr)"/>
           <rect x="192" y="54" width="128" height="54" rx="6" fill="#ffffff" stroke="#9ab0aa" stroke-width="1.4"/>
           <text x="256" y="76" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#14232c">(P, 1 | Q, 1) ?</text>
-          <text x="256" y="95" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#4a5a61">2 中心 DF 判定</text>
+          <text x="256" y="95" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#33434b">2 中心 DF 判定</text>
 
           <line x1="256" y1="108" x2="256" y2="196" stroke="#4a5a61" stroke-width="1.4" marker-end="url(#dpArr)"/>
           <text x="266" y="132" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#0e5e56">Yes</text>
           <rect x="190" y="200" width="132" height="68" rx="6" fill="#eef3f1" stroke="#b9c8c3"/>
           <text x="256" y="223" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">2 中心 DF 専用 MD</text>
-          <text x="256" y="241" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#3f5058">df_2center.cpp</text>
-          <text x="256" y="257" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#4a5a61">四面体 Hermite 1 パス</text>
+          <text x="256" y="241" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#25353d">df_2center.cpp</text>
+          <text x="256" y="257" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#33434b">四面体 Hermite 1 パス</text>
 
           <!-- Gate 2: prefer_phmd_quartet_k -->
           <line x1="320" y1="81" x2="352" y2="81" stroke="#4a5a61" stroke-width="1.5" marker-end="url(#dpArr)"/>
-          <text x="333" y="74" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#4a5a61">No</text>
+          <text x="333" y="74" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#33434b">No</text>
           <rect x="356" y="50" width="166" height="62" rx="6" fill="#ffffff" stroke="#0e5e56" stroke-width="1.7"/>
           <text x="439" y="73" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#0e5e56">prefer_phmd_quartet_k</text>
-          <text x="439" y="91" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#2e3d44">正準 40 型 &amp; コスト包絡</text>
-          <text x="439" y="105" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#4a5a61">(Coulomb / RSH / 一般核)</text>
+          <text x="439" y="91" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#1b2a32">正準 40 型 &amp; コスト包絡</text>
+          <text x="439" y="105" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#33434b">(Coulomb / RSH / 一般核)</text>
 
           <line x1="439" y1="112" x2="439" y2="196" stroke="#0e5e56" stroke-width="1.7" marker-end="url(#dpTeal)"/>
           <text x="449" y="134" font-family="'IBM Plex Mono', monospace" font-size="10" font-weight="600" fill="#0e5e56">Yes</text>
@@ -293,11 +295,11 @@
 
           <!-- Gate 3: 3c DF / General MD / Direct Rys -->
           <line x1="522" y1="81" x2="554" y2="81" stroke="#4a5a61" stroke-width="1.5" marker-end="url(#dpArr)"/>
-          <text x="535" y="74" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#4a5a61">No</text>
+          <text x="535" y="74" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#33434b">No</text>
           <rect x="558" y="46" width="200" height="70" rx="6" fill="#ffffff" stroke="#1b4f95" stroke-width="1.6"/>
           <text x="658" y="67" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#1b4f95">evaluate_rys_direct_cost</text>
-          <text x="658" y="84" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#2e3d44">4 中心 Coulomb / RSH (l ≤ 6)</text>
-          <text x="658" y="102" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#4a5a61">※3c DF は専用 MD、一般核は一般 MD へ</text>
+          <text x="658" y="84" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#1b2a32">4 中心 Coulomb / RSH (l ≤ 6)</text>
+          <text x="658" y="102" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#33434b">※3c DF は専用 MD、一般核は一般 MD へ</text>
 
           <!-- Split to P and G -->
           <line x1="614" y1="116" x2="602" y2="196" stroke="#1b4f95" stroke-width="1.6" marker-end="url(#dpArr)"/>
