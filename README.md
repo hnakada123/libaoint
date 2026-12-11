@@ -207,7 +207,7 @@ PH+MD 生成カーネルと座標回転は、公開論文の数式・幾何学�
 [`docs/index.html`](docs/index.html) に利用ガイド・演算子別リファレンス・アルゴリズム解説・精度検証報告書があります（日本語・ブラウザで直接閲覧可能）。
 
 * **入門・組み込みガイド**：[重なり積分の計算](docs/overlap.html)、[基底関数データの作成と渡し方](docs/guide/basis-data.html)、[BasisContext と Evaluator / Workspace](docs/guide/basis-context.html)、[行列・テンソルの一括計算](docs/guide/matrices.html)、[勾配・Hessian への足し込み](docs/guide/gradient-hessian.html)
-* **二電子積分・理論解説**：[電子反発積分（Coulomb・交換行列とアルゴリズム概要）](docs/eri/jk.html)、[McMurchie–Davidson 法による分子積分と微分](docs/mcmurchie-davidson.html)、[PH+MD 法による二電子積分とコード生成](docs/phmd.html)、[Pople–Hehre 回転の軸対称性による独立成分削減](docs/cylindrical-symmetry.html)、[Gauss–Rys 求積法による二電子積分と微分](docs/gauss-rys.html)、[Rys 多項式の根と重みの算出（154 区間 Chebyshev 数表）](docs/rys-quadrature.html)
+* **二電子積分・理論解説**：[電子反発積分（Coulomb・交換行列とアルゴリズム概要）](docs/eri/jk.html)、[McMurchie–Davidson 法による分子積分と微分](docs/mcmurchie-davidson.html)、[PH+MD 法による二電子積分とコード生成](docs/phmd.html)、[Pople–Hehre 回転の軸対称性による独立成分削減](docs/cylindrical-symmetry.html)、[Gauss–Rys 求積法による二電子積分と微分](docs/gauss-rys.html)、[Rys 多項式の根と重みの算出（154 区間 Chebyshev 数表）](docs/rys-quadrature.html)、[二電子積分の経路選択と 28×28 ディスパッチ表](docs/eri-dispatch.html)
 * **微分・用途・精度検証**：[計算できる微分](docs/derivatives.html)、[積分と微分の用途](docs/uses.html)、[4 倍精度参照値による計算精度の検証](docs/accuracy.html)
 
 ## 生成コードの再生成
