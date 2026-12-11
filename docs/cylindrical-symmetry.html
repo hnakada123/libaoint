@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pople–Hehre 回転の軸対称性による独立成分削減 | libaoint</title>
+  <meta name="description" content="Pople–Hehre 座標回転後の軸対称性（cylindrical symmetry）によって二電子積分の直交座標成分に生じる代数的等価性の必要十分条件、独立クラス数と削減率の閉形式、x↔y 交換や 8-fold 対称性との違い、PH+MD コード生成器および PH-CYL Direct Rys + SO(3) Wigner-D での実装を解説します。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li aria-current="page">軸対称性による独立成分削減</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · CYLINDRICAL SYMMETRY REDUCTION</p>
+        <h1>Pople–Hehre 回転の軸対称性による独立成分削減</h1>
+        <p class="lead">Pople–Hehre 座標回転で bra の 2 中心 <span class="math">A, B</span> を <span class="math">z</span> 軸上（<span class="math">x = y = 0</span>）に載せたときに現れる軸対称性（cylindrical symmetry）から、直交座標成分が等価になる必要十分条件と削減率の閉形式を導出し、<a href="phmd.html">PH+MD 生成カーネル</a>と <a href="gauss-rys.html">PH-CYL Direct Rys（+ SO(3) Wigner-D 回転）</a>の双方における実装を解説します。</p>
+      </div>
+      <aside class="def-card" aria-label="軸対称性による削減率の閉形式">
+        <p class="eyebrow">CYLINDRICAL REDUCTION</p>
+        <span class="math">r(l<sub>a</sub>, l<sub>b</sub>) = l<sub>a</sub> l<sub>b</sub> / [ (l<sub>a</sub> + 2)(l<sub>b</sub> + 2) ]</span>
+        <p>回転座標系では bra の x・y べきを中心 A, B 間で自由に配り直せるため、独立な代表成分数は N<sub>cyl</sub> = (l<sub>a</sub> + 1)(l<sub>b</sub> + 1)(l<sub>a</sub> + l<sub>b</sub> + 2) / 2 個（対称対 l<sub>a</sub> = l<sub>b</sub> = L では (L + 1)<sup>3</sup> 個）に縮まります。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#origin"><span class="toc-num">01</span>幾何学的起源</a></li>
+        <li><a href="#theorem"><span class="toc-num">02</span>等価条件と定理</a></li>
+        <li><a href="#comparison"><span class="toc-num">03</span>他対称性との差</a></li>
+        <li><a href="#closed-form"><span class="toc-num">04</span>閉形式の導出</a></li>
+        <li><a href="#examples"><span class="toc-num">05</span>(pp)・(dp)・(dd) 例</a></li>
+        <li><a href="#phmd-impl"><span class="toc-num">06</span>PH+MD での実装</a></li>
+        <li><a href="#rys-impl"><span class="toc-num">07</span>Direct Rys + SO(3)</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>実装と文献</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="origin" aria-labelledby="origin-title">
+      <h2 class="section-title" id="origin-title"><span class="sec-num">01</span>幾何学的起源：z 軸上から見た A と B の一致</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">4 つの次数</span><span class="acc-stat-label">組 (S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>) の一致が任意の ket 成分に対する等価性の必要十分条件</span></li>
+        <li><span class="acc-stat-value">(L + 1)<sup>3</sup> 個</span><span class="acc-stat-label">対称 (L, L) 対の独立クラス数（dd 36→27、ff 100→64、gg 225→125、ii 784→343）</span></li>
+        <li><span class="acc-stat-value">[L/(L+2)]<sup>2</sup></span><span class="acc-stat-label">対称対の削減率 r(L)（dd 25.0%、ff 36.0%、gg 44.4%、hh 51.0%、ii 56.2%）</span></li>
+        <li><span class="acc-stat-value">2 経路で共用</span><span class="acc-stat-label">PH+MD 生成カーネルと PH-CYL Direct Rys（疎 CSR 射影 + Wigner-D）の両方で利用</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 横から見ると離れた 2 点、z 軸上から見ると同じ 1 点</h3>
+        <p>Pople–Hehre（PH）座標回転（<a href="phmd.html#ph-rotation">PH+MD 法 02 節</a>）では、四重項ごとに中心 <span class="math">A</span> を原点 <span class="math">(0, 0, 0)</span> に置き、<span class="math">A → B</span> 方向を新しい <span class="math">z</span> 軸にとります。したがって回転後の座標系では <span class="math">B = (0, 0, r<sub>AB</sub>)</span> となり、ガウス積の合成中心 <span class="math">P = (0, 0, P<sub>z</sub>)</span> も含めて bra 側の中心はすべて直線 <span class="math">x = y = 0</span> 上に並びます。</p>
+        <p>この配置を <strong><span class="math">z</span> 軸の真上から <span class="math">xy</span> 平面へ投影して見下ろす</strong>と、<span class="math">A</span> と <span class="math">B</span> はどちらも原点 <span class="math">(0, 0)</span> の同じ一点に重なります。そのため、原始ガウス関数の多項式因子 <span class="math">(x − A<sub>x</sub>)<sup>a<sub>x</sub></sup> (y − A<sub>y</sub>)<sup>a<sub>y</sub></sup> (z − A<sub>z</sub>)<sup>a<sub>z</sub></sup></span> と <span class="math">(x − B<sub>x</sub>)<sup>b<sub>x</sub></sup> (y − B<sub>y</sub>)<sup>b<sub>y</sub></sup> (z − B<sub>z</sub>)<sup>b<sub>z</sub></sup></span> を掛け合わせた瞬間、<span class="math">A<sub>x</sub> = B<sub>x</sub> = A<sub>y</sub> = B<sub>y</sub> = 0</span> によって <span class="math">x, y</span> 因子が次のように完全に融合します。</p>
+        <p class="formula">x<sup>a<sub>x</sub></sup> y<sup>a<sub>y</sub></sup> (z − A<sub>z</sub>)<sup>a<sub>z</sub></sup> · x<sup>b<sub>x</sub></sup> y<sup>b<sub>y</sub></sup> (z − B<sub>z</sub>)<sup>b<sub>z</sub></sup><br>　= x<sup>a<sub>x</sub> + b<sub>x</sub></sup> y<sup>a<sub>y</sub> + b<sub>y</sub></sup> (z − A<sub>z</sub>)<sup>a<sub>z</sub></sup> (z − B<sub>z</sub>)<sup>b<sub>z</sub></sup></p>
+      </div>
+
+      <figure class="acc-figure" aria-label="Pople–Hehre 座標系の側面図と z 軸上面図">
+        <svg viewBox="0 0 760 270" role="img" aria-label="左：xz 側面図では A=(0,0,0) と B=(0,0,r_AB) が z 軸方向に離れている。右：z 軸真上から見た xy 平面では A と B が原点 (0,0) の一点に重なり、x・y のべきは A と B のどちらに乗っても同じ関数になる。" style="display:block;width:100%;height:auto">
+          <defs>
+            <marker id="cylArr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#5c6f73"/></marker>
+            <marker id="cylTeal" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#16796e"/></marker>
+          </defs>
+          <!-- Panel 1: Side view (x-z) -->
+          <rect x="12" y="12" width="352" height="246" rx="8" fill="#f7faf9" stroke="#d7e2df"/>
+          <text x="28" y="36" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#5c6f73" letter-spacing="0.06em">SIDE VIEW (x–z PLANE): z は A と B を区別する</text>
+          <line x1="60" y1="215" x2="320" y2="215" stroke="#5c6f73" stroke-width="1.4" marker-end="url(#cylArr)"/>
+          <line x1="120" y1="238" x2="120" y2="56" stroke="#16796e" stroke-width="2" marker-end="url(#cylTeal)"/>
+          <text x="326" y="219" font-family="'STIX Two Text', serif" font-style="italic" font-size="16" fill="#5c6f73">x</text>
+          <text x="128" y="62" font-family="'STIX Two Text', serif" font-style="italic" font-size="16" fill="#16796e">z (AB 軸)</text>
+          <!-- Centers A, P, B on z axis, C, Q, D off z axis -->
+          <circle cx="120" cy="215" r="5.5" fill="#0f1d24"/>
+          <text x="72" y="206" font-family="'STIX Two Text', serif" font-size="14" fill="#0f1d24"><tspan font-style="italic">A</tspan> = (0, 0, 0)</text>
+          <circle cx="120" cy="152" r="4.5" fill="#16796e"/>
+          <text x="130" y="156" font-family="'STIX Two Text', serif" font-size="14" fill="#16796e"><tspan font-style="italic">P</tspan> (PA<tspan font-size="10" dy="3">z</tspan><tspan dy="-3"> ≠ PB</tspan><tspan font-size="10" dy="3">z</tspan><tspan dy="-3">)</tspan></text>
+          <circle cx="120" cy="88" r="5.5" fill="#0f1d24"/>
+          <text x="130" y="93" font-family="'STIX Two Text', serif" font-size="14" fill="#0f1d24"><tspan font-style="italic">B</tspan> = (0, 0, r<tspan font-size="10" dy="3">AB</tspan><tspan dy="-3">)</tspan></text>
+          <!-- Ket line CD -->
+          <line x1="215" y1="195" x2="305" y2="95" stroke="#c0702b" stroke-width="2.2" stroke-dasharray="5 3"/>
+          <circle cx="215" cy="195" r="4.5" fill="#c0702b"/><text x="223" y="200" font-family="'STIX Two Text', serif" font-style="italic" font-size="14" fill="#c0702b">C</text>
+          <circle cx="266" cy="138" r="4" fill="#c0702b"/><text x="275" y="143" font-family="'STIX Two Text', serif" font-style="italic" font-size="14" fill="#c0702b">Q</text>
+          <circle cx="305" cy="95" r="4.5" fill="#c0702b"/><text x="313" y="99" font-family="'STIX Two Text', serif" font-style="italic" font-size="14" fill="#c0702b">D</text>
+
+          <!-- Panel 2: Top view along z (x-y) -->
+          <rect x="396" y="12" width="352" height="246" rx="8" fill="#f7faf9" stroke="#d7e2df"/>
+          <text x="412" y="36" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#5c6f73" letter-spacing="0.06em">TOP VIEW (x–y PLANE): A・B は原点 (0, 0) に重なる</text>
+          <circle cx="572" cy="148" r="76" fill="none" stroke="#16796e" stroke-width="1.3" stroke-dasharray="4 5" opacity="0.55"/>
+          <!-- p_x lobes -->
+          <ellipse cx="532" cy="148" rx="34" ry="20" fill="#c0702b" fill-opacity="0.18" stroke="#c0702b" stroke-width="1.2"/>
+          <ellipse cx="612" cy="148" rx="34" ry="20" fill="#c0702b" fill-opacity="0.18" stroke="#c0702b" stroke-width="1.2"/>
+          <!-- p_y lobes -->
+          <ellipse cx="572" cy="108" rx="20" ry="34" fill="#16796e" fill-opacity="0.18" stroke="#16796e" stroke-width="1.2"/>
+          <ellipse cx="572" cy="188" rx="20" ry="34" fill="#16796e" fill-opacity="0.18" stroke="#16796e" stroke-width="1.2"/>
+          <line x1="456" y1="148" x2="692" y2="148" stroke="#5c6f73" stroke-width="1.4" marker-end="url(#cylArr)"/>
+          <line x1="572" y1="238" x2="572" y2="58" stroke="#5c6f73" stroke-width="1.4" marker-end="url(#cylArr)"/>
+          <text x="698" y="152" font-family="'STIX Two Text', serif" font-style="italic" font-size="16" fill="#5c6f73">x</text>
+          <text x="580" y="64" font-family="'STIX Two Text', serif" font-style="italic" font-size="16" fill="#5c6f73">y</text>
+          <circle cx="572" cy="148" r="6" fill="#0f1d24"/>
+          <circle cx="572" cy="148" r="2.2" fill="#ffffff"/>
+          <text x="583" y="138" font-family="'STIX Two Text', serif" font-weight="600" font-size="14" fill="#0f1d24">A, B, P = (0, 0)</text>
+          <text x="466" y="120" font-family="'STIX Two Text', serif" font-size="13" fill="#c0702b">x べき合計 S<tspan font-size="10" dy="3">x</tspan></text>
+          <text x="592" y="84" font-family="'STIX Two Text', serif" font-size="13" fill="#16796e">y べき合計 S<tspan font-size="10" dy="3">y</tspan></text>
+        </svg>
+        <figcaption><strong>図 1　PH 回転座標系における bra 対の軸対称性。</strong>側面（左）では <span class="math">A</span> と <span class="math">B</span> は <span class="math">z</span> 軸に沿って距離 <span class="math">r<sub>AB</sub></span> だけ離れているため <span class="math">z</span> べきは <span class="math">A</span> と <span class="math">B</span> で区別されます。一方、<span class="math">z</span> 軸真上から見た <span class="math">xy</span> 平面（右）では <span class="math">A, B, P</span> がすべて原点 <span class="math">(0, 0)</span> に重なるため、<span class="math">x</span> のべきと <span class="math">y</span> のべきが <span class="math">A, B</span> のどちらの原子から来たかは被積分関数から完全に消えます。</figcaption>
+      </figure>
+
+      <div class="prose acc-prose">
+        <h3>1.2 「べきのプール」による直感的理解</h3>
+        <p>上の積の式が示しているのは、<strong><span class="math">x</span> 方向と <span class="math">y</span> 方向については、中心 <span class="math">A</span> と <span class="math">B</span> の間でべきを自由に配り直しても原始ガウス積の空間関数そのものが同一になる</strong>という事実です。縮約基底でも指数対 <span class="math">(α, β)</span> ごとに同じ多項式因子 <span class="math">x<sup>a<sub>x</sub>+b<sub>x</sub></sup> y<sup>a<sub>y</sub>+b<sub>y</sub></sup></span> が掛かるため、縮約後の積分値も厳密に一致します。</p>
+        <p>たとえば <span class="math">(p<sub>x</sub><sup>A</sup> p<sub>y</sub><sup>B</sup> | cd)<sub>rot</sub></span> と <span class="math">(p<sub>y</sub><sup>A</sup> p<sub>x</sub><sup>B</sup> | cd)<sub>rot</sub></span> のべきを表に並べると、<span class="math">x</span> プール（合計 1）、<span class="math">y</span> プール（合計 1）、および各中心の <span class="math">z</span> べき（0 と 0）がすべて一致するため、ket <span class="math">|cd)</span> が何であっても同じ値になります（一方 <span class="math">(p<sub>x</sub><sup>A</sup> p<sub>z</sub><sup>B</sup>)</span> と <span class="math">(p<sub>z</sub><sup>A</sup> p<sub>x</sub><sup>B</sup>)</span> は <span class="math">z</span> べきの内訳が <span class="math">(0, 1)</span> と <span class="math">(1, 0)</span> で異なるため等価になりません）。</p>
+      </div>
+
+      <h3 class="acc-caption">表 1-1　「べきのプール」の一致・不一致の例</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="べきのプールによる等価判定の例">
+        <thead>
+          <tr><th scope="col">bra 成分組</th><th scope="col" class="num">A のべき (a<sub>x</sub>, a<sub>y</sub>, a<sub>z</sub>)</th><th scope="col" class="num">B のべき (b<sub>x</sub>, b<sub>y</sub>, b<sub>z</sub>)</th><th scope="col" class="num">x 合計 S<sub>x</sub></th><th scope="col" class="num">y 合計 S<sub>y</sub></th><th scope="col" class="num">個別 z (a<sub>z</sub>, b<sub>z</sub>)</th><th scope="col">判定</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">(p<sub>x</sub><sup>A</sup>, p<sub>y</sub><sup>B</sup>)</th><td class="num">(1, 0, 0)</td><td class="num">(0, 1, 0)</td><td class="num">1</td><td class="num">1</td><td class="num">(0, 0)</td><td>下の組と<strong>恒等的に等価</strong></td></tr>
+          <tr><th scope="row">(p<sub>y</sub><sup>A</sup>, p<sub>x</sub><sup>B</sup>)</th><td class="num">(0, 1, 0)</td><td class="num">(1, 0, 0)</td><td class="num">1</td><td class="num">1</td><td class="num">(0, 0)</td><td>上の組と<strong>恒等的に等価</strong></td></tr>
+          <tr><th scope="row">(d<sub>xx</sub><sup>A</sup>, p<sub>y</sub><sup>B</sup>)</th><td class="num">(2, 0, 0)</td><td class="num">(0, 1, 0)</td><td class="num">2</td><td class="num">1</td><td class="num">(0, 0)</td><td>(d<sub>xy</sub><sup>A</sup>, p<sub>x</sub><sup>B</sup>) と<strong>恒等的に等価</strong></td></tr>
+          <tr><th scope="row">(d<sub>xy</sub><sup>A</sup>, p<sub>x</sub><sup>B</sup>)</th><td class="num">(1, 1, 0)</td><td class="num">(1, 0, 0)</td><td class="num">2</td><td class="num">1</td><td class="num">(0, 0)</td><td>(d<sub>xx</sub><sup>A</sup>, p<sub>y</sub><sup>B</sup>) と<strong>恒等的に等価</strong></td></tr>
+          <tr><th scope="row">(p<sub>x</sub><sup>A</sup>, p<sub>z</sub><sup>B</sup>)</th><td class="num">(1, 0, 0)</td><td class="num">(0, 0, 1)</td><td class="num">1</td><td class="num">0</td><td class="num">(0, 1)</td><td>(p<sub>z</sub><sup>A</sup>, p<sub>x</sub><sup>B</sup>) は z が (1, 0) で非等価</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="theorem" aria-labelledby="theorem-title">
+      <h2 class="section-title" id="theorem-title"><span class="sec-num">02</span>次数の組による分類と等価性の必要十分条件</h2>
+      <div class="prose acc-prose">
+        <h3>2.1 McMurchie–Davidson 係数と Gauss–Rys 2D 積分の共通縮退</h3>
+        <p>この性質は、漸化式の側からも McMurchie–Davidson（MD）法と Gauss–Rys 求積法の双方でまったく同じ形として導かれます。</p>
+        <ul>
+          <li><strong>McMurchie–Davidson 法の 1 次元 <span class="math">E</span> 係数</strong>：<span class="math">PA<sub>λ</sub> = PB<sub>λ</sub> = 0</span>（<span class="math">λ ∈ {x, y}</span>）を代入すると、<span class="math">E<sup>a+1,b</sup><sub>t</sub> = σ<sub>b</sub> E<sup>a,b</sup><sub>t−1</sub> + (t + 1) E<sup>a,b</sup><sub>t+1</sub></span> と <span class="math">E<sup>a,b+1</sup><sub>t</sub></span> の漸化式が同一になり、<span class="math">a + b</span> に関する帰納法から <span class="math">E<sup>a,b</sup><sub>t</sub> = f(a + b, t, σ<sub>b</sub>)</span> と和 <span class="math">a + b</span> のみの関数になります。したがって 3 次元の bra 展開係数は
+            <p class="formula">E<sup>bra</sup><sub>tuv</sub> = f(S<sub>x</sub>, t, σ<sub>b</sub>) · f(S<sub>y</sub>, u, σ<sub>b</sub>) · g(l<sub>za</sub>, l<sub>zb</sub>, v, PA<sub>z</sub>, PB<sub>z</sub>, σ<sub>b</sub>)</p>
+            （ただし <span class="math">S<sub>x</sub> = l<sub>xa</sub> + l<sub>xb</sub></span>、<span class="math">S<sub>y</sub> = l<sub>ya</sub> + l<sub>yb</sub></span>）と分解されます。</li>
+          <li><strong>Gauss–Rys 求積法の 1 軸 2 次元積分</strong>：<a href="gauss-rys.html#vrr">4 中心垂直漸化式</a>において <span class="math">A<sub>λ</sub> = B<sub>λ</sub> = 0</span> のとき 1 次係数が <span class="math">c<sub>A</sub> = c<sub>B</sub> = −(ρ / p)(P<sub>λ</sub> − Q<sub>λ</sub>) t<sub>α</sub><sup>2</sup></span> と一致するため、<span class="math">x, y</span> 軸の因子はすべての求積点 <span class="math">t<sub>α</sub><sup>2</sup></span> で <span class="math">I<sub>λ</sub>(a, b, k, l; t<sub>α</sub><sup>2</sup>) = I<sub>λ</sub>(a + b, 0, k, l; t<sub>α</sub><sup>2</sup>)</span> に縮退します。</li>
+        </ul>
+
+        <h3>2.2 等価性の必要十分条件（定理）</h3>
+        <p>bra の成分組 <span class="math">(a, b)</span> に対して、<span class="math">x, y</span> 軸の合計次数と各中心の <span class="math">z</span> 次数を並べた 4 整数の組</p>
+        <p class="formula">s(a, b) = (S<sub>x</sub>,　S<sub>y</sub>,　l<sub>za</sub>,　l<sub>zb</sub>),　S<sub>x</sub> = l<sub>xa</sub> + l<sub>xb</sub>,　S<sub>y</sub> = l<sub>ya</sub> + l<sub>yb</sub></p>
+        <p>を対応させます。このとき、一般の PH 回転座標系において 2 つの bra 成分組 <span class="math">(a, b)</span> と <span class="math">(a′, b′)</span> の積分多項式が（任意の ket 成分組 <span class="math">(c, d)</span> に対して）恒等的に一致するための<strong>必要十分条件</strong>は、この次数の組が一致すること（<span class="math">s(a, b) = s(a′, b′)</span>）です。</p>
+        <ul>
+          <li><strong>十分性（<span class="math">s = s′ ⇒</span> 等価）</strong>：次数の組 <span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>)</span> が一致すれば <span class="math">E<sup>bra</sup><sub>tuv</sub></span> がすべての <span class="math">(t, u, v)</span> で関数として一致します。二電子積分はこれに ket 因子 <span class="math">(−1)<sup>τ+μ+ν</sup> E<sup>ket</sup><sub>τμν</sub></span> と <span class="math">R<sub>t+τ, u+μ, v+ν</sub></span> を掛けて和をとったものであり、後者 2 つは bra 成分に一切依存しません。ket 側や <span class="math">R</span> にいかなる対称性も要求しないため、<strong>削減率は ket の角運動量 <span class="math">(l<sub>c</sub>, l<sub>d</sub>)</span> や二体演算子の種類に依存しません</strong>。</li>
+          <li><strong>必要性（等価 <span class="math">⇒ s = s′</span>）</strong>：2 項漸化式 <span class="math">f(S, t, σ<sub>b</sub>)</span> は <span class="math">t ≤ S</span> かつ <span class="math">t ≡ S (mod 2)</span> を台とし、最高次 <span class="math">t = S</span> で非ゼロ係数 <span class="math">σ<sub>b</sub><sup>S</sup></span> を持つため、異なる <span class="math">S<sub>x</sub> ≠ S′<sub>x</sub></span>（または <span class="math">S<sub>y</sub> ≠ S′<sub>y</sub></span>）は線形独立です。また一般の異中心対では <span class="math">PA<sub>z</sub> ≠ PB<sub>z</sub></span> であるため <span class="math">g(l<sub>za</sub>, l<sub>zb</sub>, v)</span> も個別の <span class="math">(l<sub>za</sub>, l<sub>zb</sub>)</span> を分離します（同心対 <span class="math">A = B</span> の特別な場合のみ <span class="math">PA<sub>z</sub> = PB<sub>z</sub> = 0</span> となって <span class="math">z</span> 軸も <span class="math">S<sub>z</sub> = l<sub>za</sub> + l<sub>zb</sub></span> に融合し、代表数は単一シェルの <span class="math">n<sub>cart</sub>(l<sub>a</sub> + l<sub>b</sub>)</span> 個へさらに縮まります）。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="comparison" aria-labelledby="comparison-title">
+      <h2 class="section-title" id="comparison-title"><span class="sec-num">03</span>単純な x ↔ y 交換や 8-fold 置換対称性との違い</h2>
+      <div class="prose acc-prose">
+        <h3>3.1 なぜ「x と y の入れ替え」だけでは大半を取りこぼすのか</h3>
+        <p>図 1 の円を見ると「<span class="math">x</span> と <span class="math">y</span> を一斉に入れ替える 90° 回転 <span class="math">τ: (l<sub>xa</sub>, l<sub>ya</sub>, l<sub>xb</sub>, l<sub>yb</sub>) ↦ (l<sub>ya</sub>, l<sub>xa</sub>, l<sub>yb</sub>, l<sub>xb</sub>)</span> で移り合う組が等しい」と考えがちですが、これは誤り（かつ不十分）です。まず ket 中心 <span class="math">C, D</span> は <span class="math">z</span> 軸上にない（<span class="math">PQ<sub>x</sub> ≠ PQ<sub>y</sub></span>）ため、4 中心全体の <span class="math">x ↔ y</span> 回転は積分の対称操作ではありません。さらに bra 側だけに <span class="math">τ</span> を作用させると次数の組は <span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>) ↦ (S<sub>y</sub>, S<sub>x</sub>, l<sub>za</sub>, l<sub>zb</sub>)</span> に写るため、<strong><span class="math">τ</span> が等価ペアを与えるのは <span class="math">S<sub>x</sub> = S<sub>y</sub></span> の特殊ケースだけ</strong>に限られます。</p>
+        <ul>
+          <li><strong>取りこぼしの具体例</strong>：表 1-1 の <span class="math">(d<sub>xx</sub><sup>A</sup>, p<sub>y</sub><sup>B</sup>)</span> と <span class="math">(d<sub>xy</sub><sup>A</sup>, p<sub>x</sub><sup>B</sup>)</span> はどちらも <span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>) = (2, 1, 0, 0)</span>（<span class="math">S<sub>x</sub> = 2 ≠ S<sub>y</sub> = 1</span>）で厳密に等価ですが、<span class="math">x ↔ y</span> 入れ替えでは互いに移り合いません。</li>
+          <li><strong>捕捉数の大きな差</strong>：次節の表 4-1 に示すとおり、<span class="math">(d, d)</span> 対では次数の組による分類で <strong>9 成分</strong>減るのに対し <span class="math">x ↔ y</span> 交換だけでは <strong>2 成分</strong>しか減らず、<span class="math">(i, i)</span> 対では <strong>441 成分削減</strong>に対し <span class="math">x ↔ y</span> 交換だけではわずか <strong>28 成分</strong>（6% 強）しか拾えません。</li>
+        </ul>
+
+        <h3>3.2 古典的な 8-fold ERI 置換対称性との独立性</h3>
+        <p>通常の二電子積分の 8 重置換対称性 <span class="math">(ab|cd) = (ba|cd) = (ab|dc) = (cd|ab) = …</span> は、基底関数ラベル（中心と指数を含むシェル全体）の入れ替えであり、元のグローバル座標系で常に成り立ちます。しかし異なるシェル <span class="math">A ≠ B</span>（あるいは異なる指数 <span class="math">α ≠ β</span>）のあいだでは、グローバル座標系において <span class="math">(p<sub>x</sub><sup>A</sup> p<sub>y</sub><sup>B</sup> | cd)<sub>global</sub> ≠ (p<sub>y</sub><sup>A</sup> p<sub>x</sub><sup>B</sup> | cd)<sub>global</sub></span> です。</p>
+        <p>本ページの軸対称性は<strong>グローバル座標系では存在せず、PH 回転座標系の中間表現の段階でだけ現れる代数的等価性</strong>です。回転座標系で独立な代表成分だけを計算して展開（または直接球面調和射影）したあとに元の座標系へ逆回転することで、グローバル座標系の正しい非対称な値がそのまま復元されます。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="closed-form" aria-labelledby="closed-form-title">
+      <h2 class="section-title" id="closed-form-title"><span class="sec-num">04</span>独立クラス数と削減率の閉形式導出</h2>
+      <div class="prose acc-prose">
+        <h3>4.1 三角数の積と立方数による導出</h3>
+        <p>角運動量 <span class="math">(l<sub>a</sub>, l<sub>b</sub>)</span> の bra 対について、全直交座標ペア数 <span class="math">n<sub>cart</sub>(l<sub>a</sub>) n<sub>cart</sub>(l<sub>b</sub>)</span> から異なる次数の組 <span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>)</span> の個数 <span class="math">N<sub>cyl</sub>(l<sub>a</sub>, l<sub>b</sub>)</span> を数え上げます。</p>
+        <ol class="steps">
+          <li><div><strong>z べき (l<sub>za</sub>, l<sub>zb</sub>) を固定する。</strong> <span class="math">x, y</span> に割り振れる残りの次数を <span class="math">m<sub>a</sub> = l<sub>a</sub> − l<sub>za</sub></span>、<span class="math">m<sub>b</sub> = l<sub>b</sub> − l<sub>zb</sub></span> と置きます。この固定した <span class="math">(l<sub>za</sub>, l<sub>zb</sub>)</span> のもとで、元の成分組 <span class="math">(l<sub>xa</sub>, l<sub>ya</sub>; l<sub>xb</sub>, l<sub>yb</sub>)</span> は <span class="math">(m<sub>a</sub> + 1)(m<sub>b</sub> + 1)</span> 通りあります。</div></li>
+          <li><div><strong>異なる (S<sub>x</sub>, S<sub>y</sub>) の個数を数える。</strong> 合計 <span class="math">S<sub>x</sub> + S<sub>y</sub> = m<sub>a</sub> + m<sub>b</sub></span> は一定なので、異なる組 <span class="math">(S<sub>x</sub>, S<sub>y</sub>)</span> は <span class="math">S<sub>x</sub> ∈ {0, 1, …, m<sub>a</sub> + m<sub>b</sub>}</span> のちょうど <span class="math">(m<sub>a</sub> + m<sub>b</sub> + 1)</span> 通りです。したがって、この <span class="math">(l<sub>za</sub>, l<sub>zb</sub>)</span> で減る（重複する）成分数は
+            <p class="formula">(m<sub>a</sub> + 1)(m<sub>b</sub> + 1) − (m<sub>a</sub> + m<sub>b</sub> + 1) = m<sub>a</sub> m<sub>b</sub></p>
+            という単なる積になります。</div></li>
+          <li><div><strong>全 (l<sub>za</sub>, l<sub>zb</sub>) にわたって和をとる。</strong> <span class="math">m<sub>a</sub></span> が <span class="math">0</span> から <span class="math">l<sub>a</sub></span>、<span class="math">m<sub>b</sub></span> が <span class="math">0</span> から <span class="math">l<sub>b</sub></span> まで独立に動くため、総削減数は 2 つの三角数の積になります。
+            <p class="formula">ΔN(l<sub>a</sub>, l<sub>b</sub>) = [ Σ<sub>m<sub>a</sub>=0</sub><sup>l<sub>a</sub></sup> m<sub>a</sub> ] [ Σ<sub>m<sub>b</sub>=0</sub><sup>l<sub>b</sub></sup> m<sub>b</sub> ]<br>　= [ l<sub>a</sub>(l<sub>a</sub> + 1) / 2 ] · [ l<sub>b</sub>(l<sub>b</sub> + 1) / 2 ]</p></div></li>
+          <li><div><strong>独立クラス数と削減率を得る。</strong> 全組数 <span class="math">[(l<sub>a</sub> + 1)(l<sub>a</sub> + 2) / 2] · [(l<sub>b</sub> + 1)(l<sub>b</sub> + 2) / 2]</span> から <span class="math">ΔN(l<sub>a</sub>, l<sub>b</sub>)</span> を引き、また比をとることで閉形式が得られます。
+            <p class="formula">N<sub>cyl</sub>(l<sub>a</sub>, l<sub>b</sub>) = (l<sub>a</sub> + 1)(l<sub>b</sub> + 1)(l<sub>a</sub> + l<sub>b</sub> + 2) / 2<br>r(l<sub>a</sub>, l<sub>b</sub>) = ΔN / [ n<sub>cart</sub>(l<sub>a</sub>) n<sub>cart</sub>(l<sub>b</sub>) ]<br>　= l<sub>a</sub> l<sub>b</sub> / [ (l<sub>a</sub> + 2)(l<sub>b</sub> + 2) ]</p></div></li>
+        </ol>
+        <p>とくに対称な <span class="math">l<sub>a</sub> = l<sub>b</sub> = L</span> の対では、連続する三角数の二乗差 <span class="math">[(L + 1)(L + 2) / 2]<sup>2</sup> − [L(L + 1) / 2]<sup>2</sup> = (L + 1)<sup>3</sup></span> により、独立クラス数は<strong>ちょうど立方数 <span class="math">N<sub>cyl</sub>(L, L) = (L + 1)<sup>3</sup></span></strong>、削減率は <span class="math">r(L) = [L / (L + 2)]<sup>2</sup></span> となります（<span class="math">L → ∞</span> で <span class="math">100%</span> に漸近し、どちらか一方が <span class="math">s</span> 殻 <span class="math">l = 0</span> なら <span class="math">r = 0%</span> です）。<code>src/engine/eri_dispatch.cpp</code> の <code>cyl_class_count(la, lb)</code> はこの <span class="math">N<sub>cyl</sub>(l<sub>a</sub>, l<sub>b</sub>)</span> の式をそのまま実装しています。</p>
+      </div>
+
+      <h3 class="acc-caption">表 4-1　各 bra 対 (l<sub>a</sub>, l<sub>b</sub>) における独立クラス数・削減率・クラスサイズ内訳</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="角運動量対ごとの軸対称性による独立クラス数と削減率">
+        <thead>
+          <tr><th scope="col">bra 対</th><th scope="col" class="num">(l<sub>a</sub>, l<sub>b</sub>)</th><th scope="col" class="num">全成分数</th><th scope="col" class="num">独立クラス N<sub>cyl</sub></th><th scope="col" class="num">削減数 ΔN</th><th scope="col" class="num">削減率 r</th><th scope="col">クラスサイズ内訳</th><th scope="col" class="num">参考：x↔y 交換のみ</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">(p, s) / (d, s)</th><td class="num">(l, 0)</td><td class="num">n<sub>cart</sub>(l)</td><td class="num">n<sub>cart</sub>(l)</td><td class="num">0</td><td class="num">0.0%</td><td>すべて単独</td><td class="num">0</td></tr>
+          <tr><th scope="row">(p, p)</th><td class="num">(1, 1)</td><td class="num">9</td><td class="num">8 (= 2<sup>3</sup>)</td><td class="num">1</td><td class="num"><strong>11.1%</strong></td><td>単独 7、ペア 1</td><td class="num">1</td></tr>
+          <tr><th scope="row">(d, p)</th><td class="num">(2, 1)</td><td class="num">18</td><td class="num">15</td><td class="num">3</td><td class="num"><strong>16.7%</strong></td><td>単独 12、ペア 3</td><td class="num">1</td></tr>
+          <tr><th scope="row">(f, p)</th><td class="num">(3, 1)</td><td class="num">30</td><td class="num">24</td><td class="num">6</td><td class="num"><strong>20.0%</strong></td><td>単独 18、ペア 6</td><td class="num">2</td></tr>
+          <tr><th scope="row">(d, d)</th><td class="num">(2, 2)</td><td class="num">36</td><td class="num">27 (= 3<sup>3</sup>)</td><td class="num">9</td><td class="num"><strong>25.0%</strong></td><td>単独 19、ペア 7、3 重 1</td><td class="num">2</td></tr>
+          <tr><th scope="row">(f, d)</th><td class="num">(3, 2)</td><td class="num">60</td><td class="num">42</td><td class="num">18</td><td class="num"><strong>30.0%</strong></td><td>単独 27、ペア 12、3 重 3</td><td class="num">3</td></tr>
+          <tr><th scope="row">(f, f)</th><td class="num">(3, 3)</td><td class="num">100</td><td class="num">64 (= 4<sup>3</sup>)</td><td class="num">36</td><td class="num"><strong>36.0%</strong></td><td>単独 37、ペア 19、3 重 7、4 重 1</td><td class="num">6</td></tr>
+          <tr><th scope="row">(g, f)</th><td class="num">(4, 3)</td><td class="num">150</td><td class="num">90</td><td class="num">60</td><td class="num"><strong>40.0%</strong></td><td>単独 48、ペア 27、3 重 12、4 重 3</td><td class="num">7</td></tr>
+          <tr><th scope="row">(g, g)</th><td class="num">(4, 4)</td><td class="num">225</td><td class="num">125 (= 5<sup>3</sup>)</td><td class="num">100</td><td class="num"><strong>44.4%</strong></td><td>最大 5 重クラスまで（計 125）</td><td class="num">10</td></tr>
+          <tr><th scope="row">(h, h)</th><td class="num">(5, 5)</td><td class="num">441</td><td class="num">216 (= 6<sup>3</sup>)</td><td class="num">225</td><td class="num"><strong>51.0%</strong></td><td>最大 6 重クラスまで（計 216）</td><td class="num">19</td></tr>
+          <tr><th scope="row">(i, i)</th><td class="num">(6, 6)</td><td class="num">784</td><td class="num">343 (= 7<sup>3</sup>)</td><td class="num">441</td><td class="num"><strong>56.2%</strong></td><td>最大 7 重クラスまで（計 343）</td><td class="num">28</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="examples" aria-labelledby="examples-title">
+      <h2 class="section-title" id="examples-title"><span class="sec-num">05</span>具体例：(pp)・(dp)・(dd) の全等価クラス</h2>
+      <div class="prose acc-prose">
+        <h3>5.1 (pp) の 1 ペアと (dp) の 3 ペア</h3>
+        <ul>
+          <li><strong><span class="math">(p, p)</span> 対（<span class="math">9 → 8</span> クラス）</strong>：重複するのは <span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>) = (1, 1, 0, 0)</span> の <span class="math">(p<sub>x</sub>, p<sub>y</sub>) ≡ (p<sub>y</sub>, p<sub>x</sub>)</span> の 1 組です。</li>
+          <li><strong><span class="math">(d, p)</span> 対（<span class="math">18 → 15</span> クラス）</strong>：重複するのは ①<span class="math">(2, 1, 0, 0)</span> の <span class="math">(d<sub>xx</sub>, p<sub>y</sub>) ≡ (d<sub>xy</sub>, p<sub>x</sub>)</span>、②<span class="math">(1, 2, 0, 0)</span> の <span class="math">(d<sub>xy</sub>, p<sub>y</sub>) ≡ (d<sub>yy</sub>, p<sub>x</sub>)</span>、③<span class="math">(1, 1, 1, 0)</span> の <span class="math">(d<sub>xz</sub>, p<sub>y</sub>) ≡ (d<sub>yz</sub>, p<sub>x</sub>)</span> の 3 組です。ket に <span class="math">p</span>（3 成分）と <span class="math">s</span>（1 成分）を掛けた <a href="phmd.html#walkthrough"><span class="math">(dp|ps)</span> の数値例</a>では、<span class="math">3 × 3 = 9</span> 成分が減って <span class="math">54 → 45</span> 代表成分になります。</li>
+        </ul>
+
+        <h3>5.2 (dd) 対の 36 → 27 クラス（3 重等価クラスの出現）</h3>
+        <p><span class="math">(d, d)</span> 対（36 組）では単独 19 クラスに加え、表 5-1 に示す 7 個のペアと 1 個の<strong>サイズ 3 の三つ組</strong>（<span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>) = (2, 2, 0, 0)</span>：合計で <span class="math">x<sup>2</sup> y<sup>2</sup></span> を作る 3 通りの分け方 <span class="math">d<sub>xx</sub> d<sub>yy</sub></span>、<span class="math">d<sub>xy</sub> d<sub>xy</sub></span>、<span class="math">d<sub>yy</sub> d<sub>xx</sub></span>）が現れ、合計 <span class="math">7 × 1 + 1 × 2 = 9</span> 成分（<span class="math">25.0%</span>）が削減されます。</p>
+      </div>
+
+      <h3 class="acc-caption">表 5-1　(d, d) 対で縮退する全 8 個の非単独等価クラス（36 → 27 独立クラス）</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="(d, d) 対の非単独等価クラス一覧">
+        <thead>
+          <tr><th scope="col" class="num">次数の組 (S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>)</th><th scope="col" class="num">クラスサイズ</th><th scope="col">同一の積分値を持つ bra 直交座標成分組</th><th scope="col" class="num">削減数</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num"><strong>(2, 2, 0, 0)</strong></td><td class="num"><strong>3</strong></td><td><strong>(d<sub>xx</sub>, d<sub>yy</sub>),　(d<sub>xy</sub>, d<sub>xy</sub>),　(d<sub>yy</sub>, d<sub>xx</sub>)</strong></td><td class="num"><strong>2</strong></td></tr>
+          <tr><td class="num">(3, 1, 0, 0)</td><td class="num">2</td><td>(d<sub>xx</sub>, d<sub>xy</sub>),　(d<sub>xy</sub>, d<sub>xx</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(1, 3, 0, 0)</td><td class="num">2</td><td>(d<sub>xy</sub>, d<sub>yy</sub>),　(d<sub>yy</sub>, d<sub>xy</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(2, 1, 1, 0)</td><td class="num">2</td><td>(d<sub>xz</sub>, d<sub>xy</sub>),　(d<sub>yz</sub>, d<sub>xx</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(1, 2, 1, 0)</td><td class="num">2</td><td>(d<sub>xz</sub>, d<sub>yy</sub>),　(d<sub>yz</sub>, d<sub>xy</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(2, 1, 0, 1)</td><td class="num">2</td><td>(d<sub>xx</sub>, d<sub>yz</sub>),　(d<sub>xy</sub>, d<sub>xz</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(1, 2, 0, 1)</td><td class="num">2</td><td>(d<sub>xy</sub>, d<sub>yz</sub>),　(d<sub>yy</sub>, d<sub>xz</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(1, 1, 1, 1)</td><td class="num">2</td><td>(d<sub>xz</sub>, d<sub>yz</sub>),　(d<sub>yz</sub>, d<sub>xz</sub>)</td><td class="num">1</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="phmd-impl" aria-labelledby="phmd-impl-title">
+      <h2 class="section-title" id="phmd-impl-title"><span class="sec-num">06</span>PH+MD コード生成器での実装</h2>
+      <div class="prose acc-prose">
+        <h3>6.1 正規化多項式ハッシュによる機械的分類と ket ループ外コピー</h3>
+        <p><a href="phmd.html#codegen">PH+MD コード生成器</a>（<a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a> の <code>build_cse_plan</code>）は、理論式を手書きで場合分けするのではなく、各出力成分 <span class="math">idx</span> の展開済み多項式を辞書順に整列した正規化タプル <code>_canonical_signature(reduced_groups[idx])</code> でハッシュ分類し、同一ハッシュを持つクラスの最小添字を代表 <code>rep</code> とします。</p>
+        <ul>
+          <li><strong>すべての等価性と共面ゼロの同時捕捉</strong>：多項式そのものをキーにするため、一般 3D 配置では 2 節の次数の組による同値クラスを漏れなく一致させ、共面（<code>PQy == 0</code>）モードでは奇パリティの 0 成分の除外と残る偶パリティ成分間の軸対称同値化を単一の機構で同時に処理します（<code>tools/phmd_codegen/verify.py</code> が SymPy 展開との完全一致を全型で検証）。</li>
+          <li><strong>ket ループ外での 1 回コピー（<code>emit_cxx.py</code>・<code>emit_pair.py</code>）</strong>：Stage 2（ket 原始対ループ内）では代表成分 <code>rep_accums</code> のみを評価して <code>result_rotated[rep]</code> に累積し、<strong>すべての原始対ループが完了した直後に 1 回だけ</strong> <code>result_rotated[idx] = result_rotated[rep];</code> で非代表スロットを埋めます。単一 40 型・共面特化・微分用の raised + lowered 60 ペアのすべてでこの代表成分化が有効です。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="rys-impl" aria-labelledby="rys-impl-title">
+      <h2 class="section-title" id="rys-impl-title"><span class="sec-num">07</span>PH-CYL Direct Rys と疎 CSR + SO(3) Wigner-D 回転</h2>
+      <div class="prose acc-prose">
+        <h3>7.1 CompactDirectRysPlan による bra・ket 両側の動的縮約</h3>
+        <p>高角運動量（<span class="math">f, g, h, i</span> 殻）を担う <a href="gauss-rys.html#backends">Direct Rys バックエンド</a>（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a> の <code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code>）でも、まったく同じ次数の組 <span class="math">(a<sub>x</sub> + b<sub>x</sub>, a<sub>y</sub> + b<sub>y</sub>, a<sub>z</sub>, b<sub>z</sub>)</span> を分類キーとして代表成分表 <code>CompactDirectRysPlan</code>（L1 キャッシュ常駐の 2〜4 KiB）を遅延初期化して使い回します。</p>
+        <p>さらに実行時の幾何配置に応じて、一般配置の bra 軸対称縮約（<code>ab_reduce_xy = true</code>、代表数 <span class="math">N<sub>cyl</sub>(l<sub>a</sub>, l<sub>b</sub>)</span>）に加え、同心 bra（<span class="math">A = B</span>）では <span class="math">z</span> 軸も合わせた <span class="math">n<sub>cart</sub>(l<sub>a</sub> + l<sub>b</sub>)</span> 個への縮約、ket 側でも <span class="math">CD ∥ AB</span>（<span class="math">CD<sub>x</sub> = CD<sub>y</sub> = 0</span>）なら ket 軸対称縮約（代表数 <span class="math">N<sub>cyl</sub>(l<sub>c</sub>, l<sub>d</sub>)</span>）、同心 ket（<span class="math">C = D</span>）なら <span class="math">n<sub>cart</sub>(l<sub>c</sub> + l<sub>d</sub>)</span> 個への縮約を自動的に重ね掛けします。</p>
+
+        <h3>7.2 高角運動量での逆回転ボトルネックを解消する疎 CSR 射影 + Wigner-D</h3>
+        <p>表 4-1 のとおり軸対称性の削減率は高角運動量ほど大きくなります（<span class="math">(g, g)</span> で <span class="math">44.4%</span>、<span class="math">(i, i)</span> で <span class="math">56.2%</span>）。しかし実在基底の <span class="math">g, h, i</span> 分極関数は非縮約（1 原始関数）であることが多く、もし代表成分をいったん巨大な 4 中心直交座標テンソル（<span class="math">(gg|gg)</span> で <span class="math">15<sup>4</sup> = 50,625</span> 要素、<span class="math">(ii|ii)</span> で <span class="math">28<sup>4</sup> = 614,656</span> 要素）にコピー展開してから直交座標で逆回転すると、四重項あたり 1 回の逆回転コストが求積ループの節約分を上回ってしまいます。</p>
+        <p>libaoint の <code>finalize_cyl_via_so3_wigner</code> は、実球面調和出力（<code>pure</code> シェル）においてこの直交座標テンソルへの展開自体を廃止しています。</p>
+        <ol class="steps">
+          <li><div><strong>代表バッファから回転座標系の実球面調和空間への直接疎 CSR 射影（<code>BraCylTable</code>）。</strong> 各シェル対の実球面調和変換行列の積 <span class="math">C<sub>m<sub>a</sub>, i<sub>a</sub></sub> C<sub>m<sub>b</sub>, i<sub>b</sub></sub></span> を同じ代表クラスごとにあらかじめ足し上げた疎 CSR 表 <code>get_bra_cyl_table</code> を保持し、<span class="math">N<sub>cyl</sub></span> 個の代表値から直接 <span class="math">(2l<sub>a</sub> + 1)(2l<sub>b</sub> + 1)</span> 個の球面調和成分へ射影します。球面調和多項式の疎性と代表集約が重なるため、表 7-1 のように非ゼロ要素は密変換のわずか <strong>2〜6%</strong> に収まります。</div></li>
+          <li><div><strong><span class="math">(2l + 1)<sup>4</sup></span> 空間での実 SO(3) Wigner-D 逆回転。</strong> コンパクトな球面調和テンソル（<span class="math">(gg|gg)</span> で <span class="math">9<sup>4</sup> = 6,561</span> 要素、直交座標の <span class="math">1 / 7.7</span>；<span class="math">(ii|ii)</span> で <span class="math">13<sup>4</sup> = 28,561</span> 要素、直交座標の <span class="math">1 / 21.5</span>）の上で、Pinchon–Hoggan の <span class="math">J<sub>y</sub></span> 固有分解による <span class="math">(2l + 1) × (2l + 1)</span> 実 Wigner <span class="math">D</span> 行列（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a>）を各軸に掛けてグローバル座標系へ戻します。</div></li>
+        </ol>
+      </div>
+
+      <h3 class="acc-caption">表 7-1　対称 bra 対における CYL 代表 → 実球面調和 疎 CSR 射影表（BraCylTable）の規模</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="BraCylTable の疎 CSR 非ゼロ要素数">
+        <thead>
+          <tr><th scope="col">bra 対</th><th scope="col" class="num">直交座標組 n<sub>AB</sub></th><th scope="col" class="num">CYL 代表数 N<sub>cyl</sub></th><th scope="col" class="num">球面調和組 (2l+1)<sup>2</sup></th><th scope="col" class="num">密変換の積和数</th><th scope="col" class="num">BraCylTable 非ゼロ数</th><th scope="col" class="num">密変換比</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">(p, p)</th><td class="num">9</td><td class="num">8</td><td class="num">9</td><td class="num">81</td><td class="num">9</td><td class="num">11.1%</td></tr>
+          <tr><th scope="row">(d, d)</th><td class="num">36</td><td class="num">27</td><td class="num">25</td><td class="num">900</td><td class="num">58</td><td class="num">6.4%</td></tr>
+          <tr><th scope="row">(f, f)</th><td class="num">100</td><td class="num">64</td><td class="num">49</td><td class="num">4,900</td><td class="num">214</td><td class="num">4.4%</td></tr>
+          <tr><th scope="row">(g, g)</th><td class="num">225</td><td class="num">125</td><td class="num">81</td><td class="num">18,225</td><td class="num">615</td><td class="num">3.4%</td></tr>
+          <tr><th scope="row">(h, h)</th><td class="num">441</td><td class="num">216</td><td class="num">121</td><td class="num">53,361</td><td class="num">1,475</td><td class="num">2.8%</td></tr>
+          <tr><th scope="row">(i, i)</th><td class="num">784</td><td class="num">343</td><td class="num">169</td><td class="num">132,496</td><td class="num">3,108</td><td class="num"><strong>2.3%</strong></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>この疎射影＋Wigner-<span class="math">D</span> 経路により、非縮約の <span class="math">(gg|gg)</span> 四重項でも 1 求積点あたりの組立て対象が <span class="math">50,625 → 28,125</span> 代表へ減りつつ逆回転コストが最小化され、全 6,561 実球面調和成分が Global Direct Rys と最大絶対差 <span class="math">5.9 × 10<sup>−17</sup></span>（倍精度の丸め限界）で一致します。実行時は <code>evaluate_rys_direct_cost_envelope</code>（<code>eri_dispatch.cpp</code>）がプリミティブ対数と出力モードから Global Direct と PH-CYL Direct（bra/ket スワップを含む）の時間を比較し、有利な四重項でのみ自動選択します。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>実装ファイル対応表と参考文献</h2>
+      <h3 class="acc-caption">表 8-1　軸対称性による独立成分削減に関わる実装ファイル</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="軸対称性削減の実装ファイル">
+        <thead><tr><th scope="col">ファイル</th><th scope="col">主な関数・役割</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a></th><td>bra 対を <span class="math">z</span> 軸（<span class="math">x = y = 0</span>）に載せる Pople–Hehre 座標回転 <code>compute_ph_rotation</code> と正準順序化 <code>canonicalize_phmd</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a></th><td>多項式展開と正規化ハッシュ <code>_canonical_signature</code> による代表成分マップ <code>representative_of</code> の構築（<code>build_cse_plan</code>）</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_cxx.py"><code>tools/phmd_codegen/emit_cxx.py</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_pair.py"><code>emit_pair.py</code></a></th><td>代表成分のみの Stage-2 コード出力と、ket ループ外での非代表成分への一括コピー生成</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/verify.py"><code>tools/phmd_codegen/verify.py</code></a></th><td>全生成型の代表・非代表成分が SymPy の独立展開と厳密に一致することの自動検証</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a></th><td>独立クラス数の閉形式 <code>cyl_class_count(la, lb)</code> と、Global Direct vs PH-CYL Direct の費用包絡線選択 <code>evaluate_rys_direct_cost_envelope</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a></th><td>代表成分計画 <code>CompactDirectRysPlan</code>、疎 CSR 射影表 <code>get_bra_cyl_table</code>、および Wigner-<span class="math">D</span> 直結出力 <code>finalize_cyl_via_so3_wigner</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a></th><td>回転座標系の実球面調和テンソルを <span class="math">(2l + 1)<sup>4</sup></span> 空間で直接回転戻しする Pinchon–Hoggan 実 <span class="math">SO(3)</span> Wigner-<span class="math">D</span> 変換</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>参考文献</h3>
+        <ol>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+          <li>J. A. Pople, W. J. Hehre, <em>&ldquo;Computation of electron repulsion integrals involving contracted Gaussian basis functions&rdquo;</em>, J. Comput. Phys. <strong>27</strong>, 161–168 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90001-3">10.1016/0021-9991(78)90001-3</a>.</li>
+          <li>L. E. McMurchie, E. R. Davidson, <em>&ldquo;One- and two-electron integrals over Cartesian Gaussian functions&rdquo;</em>, J. Comput. Phys. <strong>26</strong>, 218–231 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90092-X">10.1016/0021-9991(78)90092-X</a>.</li>
+          <li>M. Dupuis, J. Rys, H. F. King, <em>&ldquo;Evaluation of molecular integrals over Gaussian basis functions&rdquo;</em>, J. Chem. Phys. <strong>65</strong>, 111–116 (1976). DOI: <a href="https://doi.org/10.1063/1.432807">10.1063/1.432807</a>.</li>
+          <li>D. Pinchon, P. E. Hoggan, <em>&ldquo;Rotation matrices for real spherical harmonics: general rotations of atomic orbitals in space-fixed axes&rdquo;</em>, J. Phys. A: Math. Theor. <strong>40</strong>, 1597–1610 (2007). DOI: <a href="https://doi.org/10.1088/1751-8113/40/7/011">10.1088/1751-8113/40/7/011</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="phmd.html"><span class="page-nav-label">← 前の解説</span><span class="page-nav-title">PH+MD 法による二電子積分とコード生成</span></a>
+        <a class="page-nav-next" href="gauss-rys.html"><span class="page-nav-label">次の解説 →</span><span class="page-nav-title">Gauss–Rys 求積法による二電子積分と微分</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

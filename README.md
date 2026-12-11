@@ -164,7 +164,7 @@ libint2 の実際の振る舞いです。シムが対応していない項目は
   TSP + 動的計画法によるレジスタ親和ブロック分割、および大型縮約殻 `n_ket ≥ 4` 向けの 4-ket SIMD 二部テンソルネットワーク縮約）で計算する。
   さらに PH 座標系の縮退方位角を `ik` へ整列させた上で `PQy == 0`（3 中心 DF の全四重項、平面分子の全四重項、および一般 3 次元分子でも
   1〜3 原子上に乗る約 6 割の四重項で成立）の鏡映対称性（$C_s$ パリティ選択則）により出力成分と Stage-2 項数を半減する特化カーネルへ自動分岐する。
-  球面調和出力の PH 逆回転および高角運動量（f, g, h, i）の PH-direct CYL では、疎方位角射影と Pinchon–Hoggan $SO(3)$ Wigner-$D$ 回転を
+  PH+MD（l ≤ 3）の逆回転・規格化・球面調和変換はシェル軸ごとの 1 パス融合行列（`axis_transform.cpp`）で実行し、高角運動量（f, g, h, i）の球面調和出力 PH-direct CYL Rys では、疎方位角射影と Pinchon–Hoggan $SO(3)$ Wigner-$D$ 回転（`wigner_so3.cpp`）を
   `(2l+1)⁴` 空間で直接実行し、非縮約の `(gg|gg)` などでも円筒対称性の利得を引き出す。それ以外はハイブリッド 4-ket / 4-root SIMD の
   global-frame Direct Rys 求積を使う。2 中心 DF（`xs_xs`）は球面調和関数の調和性
   （∇²S_lm = 0）を利用した単中心 Hermite MD 評価器で直接計算する。
@@ -207,7 +207,7 @@ PH+MD 生成カーネルと座標回転は、公開論文の数式・幾何学�
 [`docs/index.html`](docs/index.html) に利用ガイド・演算子別リファレンス・アルゴリズム解説・精度検証報告書があります（日本語・ブラウザで直接閲覧可能）。
 
 * **入門・組み込みガイド**：[重なり積分の計算](docs/overlap.html)、[基底関数データの作成と渡し方](docs/guide/basis-data.html)、[BasisContext と Evaluator / Workspace](docs/guide/basis-context.html)、[行列・テンソルの一括計算](docs/guide/matrices.html)、[勾配・Hessian への足し込み](docs/guide/gradient-hessian.html)
-* **二電子積分・理論解説**：[電子反発積分（Coulomb・交換行列とアルゴリズム概要）](docs/eri/jk.html)、[McMurchie–Davidson 法による分子積分と微分](docs/mcmurchie-davidson.html)、[PH+MD 法による二電子積分とコード生成](docs/phmd.html)、[Gauss–Rys 求積法による二電子積分と微分](docs/gauss-rys.html)、[Rys 多項式の根と重みの算出（154 区間 Chebyshev 数表）](docs/rys-quadrature.html)
+* **二電子積分・理論解説**：[電子反発積分（Coulomb・交換行列とアルゴリズム概要）](docs/eri/jk.html)、[McMurchie–Davidson 法による分子積分と微分](docs/mcmurchie-davidson.html)、[PH+MD 法による二電子積分とコード生成](docs/phmd.html)、[Pople–Hehre 回転の軸対称性による独立成分削減](docs/cylindrical-symmetry.html)、[Gauss–Rys 求積法による二電子積分と微分](docs/gauss-rys.html)、[Rys 多項式の根と重みの算出（154 区間 Chebyshev 数表）](docs/rys-quadrature.html)
 * **微分・用途・精度検証**：[計算できる微分](docs/derivatives.html)、[積分と微分の用途](docs/uses.html)、[4 倍精度参照値による計算精度の検証](docs/accuracy.html)
 
 ## 生成コードの再生成

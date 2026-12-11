@@ -427,7 +427,7 @@ K.assign(nbf * nbf, 0.0);
           根ごとに、x、y、z 軸の 2 次元積分 I<sub>x</sub>、I<sub>y</sub>、I<sub>z</sub> を漸化式で作り、(ab|cd) = Σ<sub>α</sub> I<sub>x</sub> I<sub>y</sub> I<sub>z</sub> とします。
           この漸化式では、片方の中心へ角運動量を移す水平漸化式（HRR）を使わず、指数比から直接求めた相対変位（P − A = (β/p)(B − A) など）による 4 中心の垂直漸化式（Obara–Saika 型）で必要な次数だけの小さな表を直接組み立てることで、高い角運動量での桁落ちを防いでいます。
           元の座標系のまま計算する方法と、PH+MD 法と同じ回転を使う方法があり、これも計算時間の見積もりで選びます。
-          回転後は AB が z 軸上にあるので、bra の x、y 軸の因子は 2 つのシェルの次数の和だけで決まり（中心が一致する組でも同様）、計算する成分が減ります。
+          回転後は AB が z 軸上にあるので、bra の x、y 軸の因子は 2 つのシェルの次数の和だけで決まり（中心が一致する組でも同様）、計算する成分が減ります（導出と削減率は<a href="../cylindrical-symmetry.html">Pople–Hehre 回転の軸対称性による独立成分削減</a>にあります）。
           出力がすべて実球面調和関数のときは、回転後の座標系で球面調和関数に直してから、Wigner の D 行列で元の座標系に回します。</div></li>
         <li><div><strong>距離分離の核。</strong> erf(ωr)/r の核（<code class="libaoint-api">Operator::erf_coulomb</code>）では、θ² = ω²/(ω² + ρ) として、
           Boys 関数 F<sub>m</sub>(T) を θ<sup>2m+1</sup> F<sub>m</sub>(θ²T) に置き換えます。erfc(ωr)/r の核は、1/r の項から erf(ωr)/r の項を引いて作ります。
