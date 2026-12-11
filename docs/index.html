@@ -166,7 +166,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
                 <tr><th scope="row">スレーター型ジェミナル<span class="row-guides">ガイド：<a href="stg/f12.html">積分値</a> · <a href="stg/deriv1.html">1 次微分</a> · <a href="stg/deriv2.html">2 次微分</a></span></th><td class="math">(ab | exp(−ζr₁₂) | cd)</td></tr>
                 <tr><th scope="row">湯川ポテンシャル<span class="row-guides">ガイド：<a href="yukawa/jk.html">積分値</a> · <a href="yukawa/deriv1.html">1 次微分</a> · <a href="yukawa/deriv2.html">2 次微分</a></span></th><td class="math">(ab | exp(−ζr₁₂)/r₁₂ | cd)</td></tr>
                 <tr><th scope="row">接触（デルタ関数）<span class="row-guides">ガイド：<a href="delta/contact.html">積分値</a> · <a href="delta/deriv1.html">1 次微分</a> · <a href="delta/deriv2.html">2 次微分</a></span></th><td class="math">(ab | δ<sup>(3)</sup>(r₁ − r₂) | cd)</td></tr>
-                <tr><th scope="row">電子間距離</th><td class="math">(ab | r₁₂ | cd)</td></tr>
+                <tr><th scope="row">電子間距離<span class="row-guides">ガイド：<a href="r12/jk.html">積分値</a></span></th><td class="math">(ab | r₁₂ | cd)</td></tr>
               </tbody>
             </table>
           </div>
@@ -500,6 +500,14 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-label">二電子積分 · 接触（デルタ関数） · 2 次微分</span>
             <span class="link-card-title">デルタ関数の積分の 2 次微分をヘシアンに足し込む</span>
             <span class="link-card-desc">2 次微分のシェルセットと (AA|AA) の扱い、2 次微分の上限による省略と並列化、接触項のヘシアンの 5 つの項と密度行列の変化の項の大きさ。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="r12/jk.html">
+            <span class="link-card-label">二電子積分 · 電子間距離 · 積分値</span>
+            <span class="link-card-title">電子間距離 r₁₂ の積分で ⟨r₁₂⟩ を求める</span>
+            <span class="link-card-desc">距離とともに大きくなる積分と J ≠ K、正定値でない核で Schwarz の上限が使えない理由、libint2 との値の違い、閉殻の密度行列からの ⟨Σ r<sub>ij</sub>⟩ と He の HF・FCI での ⟨r₁₂⟩。</span>
             <span class="link-card-more">読む →</span>
           </a>
         </li>
