@@ -41,6 +41,12 @@
               <li aria-current="page">積分値</li>
             </ol>
           </nav>
+          <nav aria-label="接触（デルタ関数）のガイド">
+            <ol class="pager">
+              <li><a href="contact.html" aria-label="微分次数 0：デルタ関数の積分で 2 電子の接触項を求める" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="微分次数 1：デルタ関数の積分の 1 次微分を勾配に足し込む">1</a></li>
+            </ol>
+          </nav>
         </div>
         <p class="eyebrow">接触（デルタ関数） · 積分値</p>
         <h1>デルタ関数の積分で 2 電子の接触項を求める</h1>
@@ -91,7 +97,7 @@
           (P|δ|cd) は 3 中心の重なり積分 ∫ P c d dr、(P|δ|Q) は重なり積分 S<sub>PQ</sub> と同じ値です。3 中心の重なり積分は <a href="../overlap-3c.html"><code class="libaoint-api">ThreeCenterOverlapEngine</code></a> でも計算でき、<a href="#sample">04 節</a>のサンプルで一致を確かめます。</li>
         <li><strong>ほかの核の極限</strong>：積分が 1 になるように正規化したガウス関数 (γ/π)<sup>3/2</sup> exp(−γr<sup>2</sup>) は、γ が大きいと δ(r) に近づきます。<a href="../geminal/f12.html">ガウス型ジェミナル</a>（<code class="libaoint-api">Operator::cgtg</code>）に指数 γ、係数 (γ/π)<sup>3/2</sup> の 1 項を渡すと、<a href="#sample">04 節</a>のサンプルの ¼ tr(DJ) との相対的な差は、γ = 10<sup>3</sup>、10<sup>4</sup>、10<sup>5</sup> で 4.5 × 10<sup>−2</sup>、4.8 × 10<sup>−3</sup>、4.8 × 10<sup>−4</sup> と、1/γ に比例して小さくなりました。
           湯川型の核 exp(−ζr)/r に ζ<sup>2</sup>/(4π) を掛けたものも δ(r) に近づきます（<a href="../yukawa/jk.html#kernels">湯川ポテンシャルのページの 02 節</a>）。</li>
-        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も作れます。シェルセットの数（12 と 78）と並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じで、勾配・ヘシアンへの足し込み方も同じです。
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も作れます。シェルセットの数（12 と 78）と並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じで、勾配・ヘシアンへの足し込み方も同じです（<a href="deriv1.html">1 次微分のページ</a>）。
           H₂O の STO-3G と cc-pVDZ で libint2（2.14.1）の <code>Operator::delta</code> と比べると、1 次微分の差は 3 × 10<sup>−14</sup> 以下、2 次微分の差は 1.2 × 10<sup>−11</sup> 以下（値の最大は 1077）でした。</li>
         <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_DELTA</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> で作ります。パラメータを設定する関数を呼ぶ必要はありません。<a href="#sample">04 節</a>のサンプルの J を C で作ると、¼ tr(DJ) は表示したすべての桁が一致しました。</li>
       </ul>
@@ -344,7 +350,7 @@ max |(P|delta|ls) - (P ls overlap)| = 2.2e-15</code></pre>
       <p class="formula">⟨Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>)⟩<br>　= ½ tr(DJ) − ¼ tr(DK)<br>　= ¼ tr(DJ) = ¼ ∫ ρ(r)<sup>2</sup> dr</p>
       <p>J、K は δ(r<sub>12</sub>) の積分から作った行列です。K = J なので、交換の項が ½ tr(DJ) の半分を打ち消します。打ち消されるのは同じスピンの電子対の寄与で、パウリの原理により同じスピンの 2 つの電子は同じ点に来ないため 0 になります。</p>
       <ul>
-        <li><strong>数値積分との比較</strong>：H₂O（cc-pVDZ、PySCF の RHF の密度行列）で ¼ tr(DJ) = 20.33909974 となり、PySCF の数値積分の格子（level 9）で求めた ¼ ∫ ρ<sup>2</sup> dr と 10 桁一致しました。</li>
+        <li><strong>数値積分との比較</strong>：H₂O（cc-pVDZ、PySCF の RHF をエネルギーの変化 10<sup>−13</sup> まで収束させた密度行列）で ¼ tr(DJ) = 20.33909926 となり、PySCF の数値積分の格子（level 9）で求めた ¼ ∫ ρ<sup>2</sup> dr と 10 桁一致しました。</li>
         <li><strong>−¾ の確認</strong>：PySCF の FCI の 2 電子密度行列（He の cc-pVDZ、cc-pVTZ）と H₂O の RHF で ⟨Σ s<sub>i</sub>·s<sub>j</sub> δ(r<sub>ij</sub>)⟩ を計算すると、⟨Σ δ(r<sub>ij</sub>)⟩ の −0.750000 倍でした。</li>
         <li><strong>非制限（UHF）</strong>：同じスピンの電子対の寄与は 0 なので、⟨Σ δ(r<sub>ij</sub>)⟩ = ∫ ρ<sup>α</sup>ρ<sup>β</sup> dr = tr(D<sup>α</sup>J[D<sup>β</sup>]) です。J[D<sup>β</sup>] は β スピンの密度行列から作った J です。H₂O<sup>+</sup>（cc-pVDZ、UHF）で、数値積分の値と 10 桁一致しました。</li>
       </ul>
@@ -395,7 +401,7 @@ max |(P|delta|ls) - (P ls overlap)| = 2.2e-15</code></pre>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="../yukawa/jk.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">湯川ポテンシャルの積分から遮蔽した交換行列を作る</span></a>
-        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">デルタ関数の積分の 1 次微分を勾配に足し込む</span></a>
       </nav>
     </div>
   </main>
