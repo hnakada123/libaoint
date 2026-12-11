@@ -45,6 +45,7 @@
             <ol class="pager">
               <li><a href="jk.html" aria-label="微分次数 0：電子間距離 r₁₂ の積分で ⟨r₁₂⟩ を求める" aria-current="page">0</a></li>
               <li><a href="deriv1.html" aria-label="微分次数 1：電子間距離 r₁₂ の積分の 1 次微分を勾配に足し込む">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：電子間距離 r₁₂ の積分の 2 次微分をヘシアンに足し込む">2</a></li>
             </ol>
           </nav>
         </div>
@@ -95,7 +96,7 @@
           たとえば指数 1 bohr<sup>−2</sup> の s 関数 a、b を 20 bohr 離すと、⟨r<sup>2</sup>⟩<sub>aa</sub> = ⟨r<sup>2</sup>⟩<sub>bb</sub> = 0.75 なので (aa|r<sub>12</sub>|bb) = 20 + 1.5/60 = 20.025 で、libaoint の値と 1.3 × 10<sup>−14</sup> の差で一致します。</li>
         <li><strong>正定値でない</strong>：1/r<sub>12</sub> や δ(r<sub>12</sub>) と違い、核 r<sub>12</sub> は正定値ではありません。対角の積分 (ab|r<sub>12</sub>|ab) が負になることもあり、Schwarz の上限は使えません（<a href="#screening">03 節</a>）。</li>
         <li><strong>3 中心・2 中心</strong>：<code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::r12</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{}, <span class="libaoint-api">BraKet::xs_xx</span>)</code> のように、パラメータの位置に <code class="libaoint-api">Engine::empty_pod</code>{} を置いて最後の引数で形を指定すると、3 中心積分 (P|r<sub>12</sub>|cd) と 2 中心積分（<code class="libaoint-api">BraKet::xs_xs</code>）も計算できます。</li>
-        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も作れます。シェルセットの数（12 と 78）と並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じで、勾配・ヘシアンへの足し込み方も同じです（<a href="deriv1.html">1 次微分のページ</a>）。
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も作れます。シェルセットの数（12 と 78）と並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じで、勾配・ヘシアンへの足し込み方も同じです（<a href="deriv1.html">1 次微分</a>・<a href="deriv2.html">2 次微分</a>のページ）。
           <a href="#sample">04 節</a>のサンプルの ½ tr(DJ) − ¼ tr(DK)（D は固定）の核座標微分を有限差分と比べると、1 次微分の差は 6.9 × 10<sup>−10</sup>（値の最大は 0.27）、2 次微分の差は 8.3 × 10<sup>−10</sup>（値の最大は 0.28）でした。</li>
         <li><strong>libint2 との違い</strong>：libint2（2.14.1）の <code>Operator::r12</code> は、原始関数の 4 つ組ごとに ρ = pq/(p + q) を掛けた値を返します（p、q は組 ab、cd の指数の和）。
           指数が 1 つの p 関数の (pp|pp) では、81 個の要素すべてで libint2 の値と libaoint の値の比が ρ = 1.0578 に 10<sup>−12</sup> の精度で一致しました。
@@ -333,7 +334,7 @@ computed quartets: 120
         <li><strong>離れた 2 つの分布</strong>：(O1s O1s|r<sub>12</sub>|H1s H1s) = 2.169 は O–H の距離 1.809 bohr より少し大きく、分布が重ならないとしたときの R + (⟨r<sup>2</sup>⟩<sub>O1s</sub> + ⟨r<sup>2</sup>⟩<sub>H1s</sub>)/(3R) = 2.177 に近い値です。
           対角の積分 0.286 と 1.764 の積の平方根 0.710 より大きく、Cauchy–Schwarz の不等式は成り立ちません。</li>
         <li><strong>負の対角の積分</strong>：O の 2s と 2p<sub>x</sub> の積は、x の正の側と負の側で符号が逆で、電荷の合計（重なり積分）が 0 の分布です。そのため (O2s O2p<sub>x</sub>|r<sub>12</sub>|O2s O2p<sub>x</sub>) は −0.251 と負になります。</li>
-        <li><strong>解析式との比較</strong>：指数が 1 つの s・p 関数で、4 中心積分 7 通り（中心が 20 bohr 離れたものを含む）と 3 中心・2 中心積分 5 通りずつを、<a href="#algorithm">06 節</a>の閉じた式を 40 桁で計算した値と比べると、相対的な差は 1.6 × 10<sup>−15</sup> 以下でした。</li>
+        <li><strong>解析式との比較</strong>：指数が 1 つの s・p 関数で、4 中心積分 7 通り（中心が 20 bohr 離れたものを含む）、3 中心積分 5 通り、2 中心積分 4 通りを、<a href="#algorithm">06 節</a>の閉じた式を 40 桁で計算した値と比べると、相対的な差は 1.6 × 10<sup>−15</sup> 以下でした。</li>
         <li><strong>ガウス型ジェミナルによる求積</strong>：r<sub>12</sub> = (1/√π) ∫<sub>0</sub><sup>∞</sup> (1 − exp(−x<sup>2</sup>r<sub>12</sub><sup>2</sup>)) / x<sup>2</sup> dx の関係を使い、<a href="../geminal/f12.html">ガウス型ジェミナル</a>（<code class="libaoint-api">Operator::cgtg</code>）の積分を 64 点の Gauss–Legendre 求積で足し合わせると、
           H₂O の cc-pVDZ（d 関数まで）で 2.9 × 10<sup>−12</sup>、cc-pVTZ（f 関数まで）で 5.2 × 10<sup>−12</sup> 以下の差で一致しました（値の最大は 4.2 と 4.4）。</li>
       </ul>

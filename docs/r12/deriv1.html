@@ -45,6 +45,7 @@
             <ol class="pager">
               <li><a href="jk.html" aria-label="微分次数 0：電子間距離 r₁₂ の積分で ⟨r₁₂⟩ を求める">0</a></li>
               <li><a href="deriv1.html" aria-label="微分次数 1：電子間距離 r₁₂ の積分の 1 次微分を勾配に足し込む" aria-current="page">1</a></li>
+              <li><a href="deriv2.html" aria-label="微分次数 2：電子間距離 r₁₂ の積分の 2 次微分をヘシアンに足し込む">2</a></li>
             </ol>
           </nav>
         </div>
@@ -355,7 +356,7 @@ max |gradient - finite difference| = 6.9e-10</code></pre>
       <p><var>f</var> の値は、<a href="jk.html#sample">積分値のページ</a>の出力の ⟨Σ r<sub>ij</sub>⟩ と同じです。12 個のシェルセットから作った勾配との差は丸め誤差の大きさです。
         勾配を原子について足した値は 10<sup>−16</sup> 程度、数値微分との差は 10<sup>−9</sup> 程度（中心差分の誤差）です。表示される値は環境によって異なります。</p>
       <ul>
-        <li><strong>解析式との比較</strong>：指数が 1 つの s・p 関数で、<a href="jk.html#algorithm">積分値のページの 06 節</a>の閉じた式を 40 桁で微分した値と比べると、4 中心積分 7 通り（中心が 20 bohr 離れたものを含む）と 3 中心・2 中心積分 5 通りずつのすべての微分で、相対的な差は 3.4 × 10<sup>−15</sup> 以下でした。</li>
+        <li><strong>解析式との比較</strong>：指数が 1 つの s・p 関数で、<a href="jk.html#algorithm">積分値のページの 06 節</a>の閉じた式を 40 桁で微分した値と比べると、4 中心積分 7 通り（中心が 20 bohr 離れたものを含む）、3 中心積分 5 通り、2 中心積分 4 通りのすべての微分で、相対的な差は 3.4 × 10<sup>−15</sup> 以下でした。</li>
         <li><strong>ガウス型ジェミナルによる求積</strong>：<a href="jk.html#sample">積分値のページ</a>と同じ求積を、微分次数 1 の <code class="libaoint-api">Operator::cgtg</code> の積分で行うと、H₂O の cc-pVDZ で 4.1 × 10<sup>−12</sup>（微分の最大は 4.4）、cc-pVTZ（f 関数まで）で 3.6 × 10<sup>−11</sup>（最大は 6.6）以下の差で一致しました。</li>
         <li><strong>libint2 との比較</strong>：libint2（2.14.1）の <code>Operator::r12</code> は原始関数の 4 つ組ごとに ρ を掛けた値を返します（<a href="jk.html#kernels">積分値のページの 02 節</a>）。すべてのシェルが同じ指数 α を 1 つだけ持つ場合は ρ が 1 つの値（4 中心で α、3 中心で 2α/3、2 中心で α/2）になるので、libint2 の値を ρ で割って比べました。
           H₂O の原子に s〜f 関数を置いた基底（α = 0.8、1.9）で、4 中心（12 個）・3 中心（9 個）・2 中心（6 個）のすべての微分のシェルセットの差は 5.8 × 10<sup>−14</sup> 以下でした（微分の絶対値の最大は 19）。</li>
@@ -417,12 +418,12 @@ grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
           この例では、応答の項のほうが積分の微分の項より大きくなります。</li>
         <li><strong>非制限（UHF）</strong>：⟨Σ r<sub>ij</sub>⟩ = ½ tr(<var>DJ</var>[<var>D</var>]) − ½ tr(<var>D</var><sup>α</sup><var>K</var>[<var>D</var><sup>α</sup>]) − ½ tr(<var>D</var><sup>β</sup><var>K</var>[<var>D</var><sup>β</sup>]) です（<var>D</var> = <var>D</var><sup>α</sup> + <var>D</var><sup>β</sup>、<var>J</var>[<var>X</var>] と <var>K</var>[<var>X</var>] は行列 <var>X</var> から作った <var>J</var>、<var>K</var>）。
           第 1 項は、<code>add_gradient</code> を <var>D</var> に係数 (1, 0)、<var>D</var><sup>α</sup> と <var>D</var><sup>β</sup> に係数 (0, 2) で 3 回呼んだ和です（H₂O の STO-3G で 2 つの対称行列を使い、数値微分と 6 × 10<sup>−9</sup> の差で一致）。</li>
-        <li><strong>ヘシアン</strong>：2 次微分は、微分次数 2 の <code class="libaoint-api">Evaluator</code>（78 個のシェルセット）で計算できます。並びは<a href="../eri/deriv2.html#layout">電子反発積分の 2 次微分</a>と同じです。</li>
+        <li><strong>ヘシアン</strong>：2 次微分は、微分次数 2 の <code class="libaoint-api">Evaluator</code>（78 個のシェルセット）で計算できます（<a href="deriv2.html">2 次微分のページ</a>）。</li>
       </ul>
 
       <nav class="page-nav" aria-label="前後のページ">
         <a href="jk.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">電子間距離 r₁₂ の積分で ⟨r₁₂⟩ を求める</span></a>
-        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+        <a class="page-nav-next" href="deriv2.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">電子間距離 r₁₂ の積分の 2 次微分をヘシアンに足し込む</span></a>
       </nav>
     </div>
   </main>
