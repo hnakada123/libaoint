@@ -207,54 +207,6 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-more">報告書を読む →</span>
           </a>
         </li>
-        <li>
-          <a class="link-card" href="mcmurchie-davidson.html">
-            <span class="link-card-label">解説 · 理論と実装</span>
-            <span class="link-card-title">McMurchie–Davidson 法による分子積分と微分</span>
-            <span class="link-card-desc">ガウス積の Hermite 展開係数 E、Boys 関数と四面体補助積分 R_tuv、一電子積分、一般二電子核の 3 段縮約、(dp|ps) 数値例、添字シフト 1 パス微分。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="phmd.html">
-            <span class="link-card-label">解説 · コード生成</span>
-            <span class="link-card-title">PH+MD 法による二電子積分とコード生成</span>
-            <span class="link-card-desc">Pople–Hehre 座標回転による項消去、円筒対称性と共面鏡映特化、(dp|ps) の数値比較、整数多項式展開と多段 CSE 生成カーネル、微分ペア同時計算。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="cylindrical-symmetry.html">
-            <span class="link-card-label">解説 · 対称性理論</span>
-            <span class="link-card-title">Pople–Hehre 回転の軸対称性による独立成分削減</span>
-            <span class="link-card-desc">回転座標系での直交座標成分の等価条件、独立クラス数と削減率の閉形式、PH+MD 生成カーネルと PH-CYL Direct Rys（疎 CSR 射影 + Wigner-D）での実装。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="gauss-rys.html">
-            <span class="link-card-label">解説 · 理論と実装</span>
-            <span class="link-card-title">Gauss–Rys 求積法による二電子積分と微分</span>
-            <span class="link-card-desc">6 次元積分の多項式求積への帰着、HRR を使わない直接 4 中心 Obara–Saika 垂直漸化式、(dp|ps) の数値例、座標回転、1 パス微分。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="rys-quadrature.html">
-            <span class="link-card-label">解説 · 数表</span>
-            <span class="link-card-title">Rys 多項式の根と重みの算出</span>
-            <span class="link-card-desc">4 倍精度の直接計算、Hermite 漸近式、154 区間の Chebyshev 補間と Clenshaw 評価、N = 1〜13 の閾値・次数表とモーメント検証。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="eri-dispatch.html">
-            <span class="link-card-label">解説 · ディスパッチ表</span>
-            <span class="link-card-title">二電子積分の経路選択と 28×28 ディスパッチ表</span>
-            <span class="link-card-desc">正準四重項 406 型に対する PH+MD 法・PH-CYL Direct Rys 法・Global Direct Rys 法の 6 条件切替表、コスト包絡モデル、微分の経路選択。</span>
-            <span class="link-card-more">表を見る →</span>
-          </a>
-        </li>
       </ul>
     </section>
 
@@ -262,7 +214,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <p class="eyebrow">GUIDES</p>
       <h2 class="section-title" id="guides-title">ドキュメント</h2>
       <p class="section-intro">初めての方は 01 から読んでください。ライブラリのビルド・インストールと自作コードからのリンク手順は <a href="build.html">ビルド方法とプログラムへのリンク</a> にまとめています。SCF プログラムなどに libaoint を組み込むときは、02 から 05 の組み込みガイドを順に読みます。
-        組み込みガイドはどの積分にも共通の手順で、マルチスレッドと SIMD の設計・実装パターンは <a href="parallelization.html">並列化・マルチスレッド対応</a> に、全クラス・関数・C ABI の仕様は <a href="api.html">API リファレンス</a> にまとめています。積分ごとのガイドは、下の「積分ごとのガイド」か、<a href="#integrals">計算できる積分</a>の表の「ガイド」からたどれます。</p>
+        組み込みガイドはどの積分にも共通の手順で、マルチスレッドと SIMD の設計・実装パターンは <a href="parallelization.html">並列化・マルチスレッド対応</a> に、全クラス・関数・C ABI の仕様は <a href="api.html">API リファレンス</a> にまとめています。積分ごとのガイドは、<a href="integral-guides.html">積分ごとのガイド</a>の一覧か、<a href="#integrals">計算できる積分</a>の表の「ガイド」からたどれます。計算方法の理論と実装は<a href="theory.html">理論と実装の解説</a>にまとめています。</p>
 
       <h3 class="guide-group">はじめに・ビルド</h3>
       <ul class="card-grid guide-cards guide-cards-pair">
@@ -340,278 +292,22 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
         </li>
       </ul>
 
-      <h3 class="guide-group">積分ごとのガイド</h3>
+      <h3 class="guide-group">積分ごとのガイド・理論と実装</h3>
       <ul class="card-grid guide-cards guide-cards-pair">
         <li>
-          <a class="link-card" href="overlap-3c.html">
-            <span class="link-card-label">一電子積分 · 3 中心重なり</span>
-            <span class="link-card-title">3 中心重なり積分の計算</span>
-            <span class="link-card-desc">5 つの計算例：s 型関数の積分値、H₂ の 3 中心重なりテンソル、原子核座標についての 1 次微分・2 次微分、C からの呼び出し。</span>
-            <span class="link-card-more">読む →</span>
+          <a class="link-card" href="integral-guides.html">
+            <span class="link-card-label">一覧 · 積分ごとのガイド</span>
+            <span class="link-card-title">積分ごとのガイド</span>
+            <span class="link-card-desc">3 中心重なり、静電ポテンシャル、電気多極子、opVop、電子反発、距離分離クーロン、ジェミナル、湯川ポテンシャル、接触、電子間距離の各積分について、積分値・1 次微分・2 次微分の計算例をまとめた 34 本のガイド。</span>
+            <span class="link-card-more">一覧を見る →</span>
           </a>
         </li>
         <li>
-          <a class="link-card" href="esp/potential.html">
-            <span class="link-card-label">一電子積分 · グリッド点の静電ポテンシャル</span>
-            <span class="link-card-title">グリッド点の静電ポテンシャルを計算する</span>
-            <span class="link-card-desc">シェルの組ごとに全グリッド点の積分をまとめて計算する出力の並びと符号、点電荷の行列との使い分け、距離分離の核、OpenMP での並列化、C からの呼び出し。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="esp/deriv1.html">
-            <span class="link-card-label">一電子積分 · グリッド点の静電ポテンシャル · 1 次微分</span>
-            <span class="link-card-title">グリッド点の静電ポテンシャルの 1 次微分を計算する</span>
-            <span class="link-card-desc">9 個の微分のシェルセットの並び、グリッド点での電場、原子核座標についての微分、点電荷のエネルギーの勾配との使い分け、並列化。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="esp/deriv2.html">
-            <span class="link-card-label">一電子積分 · グリッド点の静電ポテンシャル · 2 次微分</span>
-            <span class="link-card-title">グリッド点の静電ポテンシャルの 2 次微分を計算する</span>
-            <span class="link-card-desc">45 個のシェルセットの並び、原子核の位置での電場勾配（NQR）、点電荷との相互作用のヘシアン、点電荷が多いときの使い分け、並列化。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="multipole/moments.html">
-            <span class="link-card-label">一電子積分 · 直交座標の電気多極子</span>
-            <span class="link-card-title">直交座標の電気多極子モーメントを計算する</span>
-            <span class="link-card-desc">成分の並びと符号、密度行列からの双極子・四極子モーメント、原点の選び方、トレースを除いた四極子と単位、電場の摂動、C からの呼び出し。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="multipole/deriv1.html">
-            <span class="link-card-label">一電子積分 · 直交座標の電気多極子 · 1 次微分</span>
-            <span class="link-card-title">直交座標の電気多極子の 1 次微分を計算する</span>
-            <span class="link-card-desc">6 × 成分数のシェルセットの並び、原子極性テンソルの積分の項と応答の項、和の規則、電場の中のエネルギー勾配。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="multipole/deriv2.html">
-            <span class="link-card-label">一電子積分 · 直交座標の電気多極子 · 2 次微分</span>
-            <span class="link-card-title">直交座標の電気多極子の 2 次微分を計算する</span>
-            <span class="link-card-desc">21 × 成分数のシェルセットの並び、双極子モーメントの 2 次微分の積分の項と応答の項、和の規則、電場の中のヘシアン。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="sphmultipole/moments.html">
-            <span class="link-card-label">一電子積分 · 球面電気多極子 · 積分値</span>
-            <span class="link-card-title">球面電気多極子モーメントを計算する</span>
-            <span class="link-card-desc">25 成分の並びと Pérez-Jordá–Yang の規格化、密度行列からの多極子モーメント、Racah の規格化と直交座標の多極子への変換、原点の平行移動、C からの呼び出し。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="sphmultipole/deriv1.html">
-            <span class="link-card-label">一電子積分 · 球面電気多極子 · 1 次微分</span>
-            <span class="link-card-title">球面電気多極子の 1 次微分を計算する</span>
-            <span class="link-card-desc">150 個のシェルセットの並び、正則立体調和関数の微分の式、多極子モーメントの原子核座標微分と和の規則、外部ポテンシャルの中のエネルギー勾配。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="sphmultipole/deriv2.html">
-            <span class="link-card-label">一電子積分 · 球面電気多極子 · 2 次微分</span>
-            <span class="link-card-title">球面電気多極子の 2 次微分を計算する</span>
-            <span class="link-card-desc">525 個のシェルセットの並び、多極子モーメントの 2 次微分の積分の項と応答の項、和の規則とラプラス方程式、外部ポテンシャルの中のヘシアン。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="opvop/dirac.html">
-            <span class="link-card-label">一電子積分 · 相対論的な核ポテンシャル項 · 積分値</span>
-            <span class="link-card-title">(σ·p)V(σ·p) の積分で相対論的な 1 電子ハミルトニアンを作る</span>
-            <span class="link-card-desc">4 成分の並びと符号、修正 Dirac 方程式で水素様イオンの 1s のエネルギーを求める例、X2C 法の式、有限核モデル、C からの呼び出し。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="opvop/deriv1.html">
-            <span class="link-card-label">一電子積分 · 相対論的な核ポテンシャル項 · 1 次微分</span>
-            <span class="link-card-title">(σ·p)V(σ·p) の積分の 1 次微分を勾配に足し込む</span>
-            <span class="link-card-desc">4 成分の微分のシェルセットの並びと原子への写し方、修正 Dirac 方程式のエネルギーの勾配、スピンを含む密度行列との縮約、計算時間と並列化。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="opvop/deriv2.html">
-            <span class="link-card-label">一電子積分 · 相対論的な核ポテンシャル項 · 2 次微分</span>
-            <span class="link-card-title">(σ·p)V(σ·p) の積分の 2 次微分をヘシアンに足し込む</span>
-            <span class="link-card-desc">全部の並びと compact の並び、ヘシアンへの足し方、修正 Dirac 方程式のエネルギーの 2 次微分と負エネルギーの状態を含む応答の項、計算時間。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="eri/jk.html">
-            <span class="link-card-label">二電子積分 · 電子反発</span>
-            <span class="link-card-title">電子反発積分から Coulomb 行列・交換行列を作る</span>
-            <span class="link-card-desc">シェルの 4 つ組ごとの計算と出力の並び、8 重対称性、Schwarz の上限による省略、SCF での使い方、OpenMP での並列化。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="eri/deriv1.html">
-            <span class="link-card-label">二電子積分 · 電子反発 · 1 次微分</span>
-            <span class="link-card-title">電子反発積分の 1 次微分を勾配に足し込む</span>
-            <span class="link-card-desc">12 個の微分のシェルセット、原子ごとにまとめた計算と並進不変性、Schwarz の上限による省略と並列化、SCF の勾配。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="eri/deriv2.html">
-            <span class="link-card-label">二電子積分 · 電子反発 · 2 次微分</span>
-            <span class="link-card-title">電子反発積分の 2 次微分をヘシアンに足し込む</span>
-            <span class="link-card-desc">78 個のシェルセットの並び、原子ごとにまとめた計算と並進不変性による復元、2 次微分の上限による省略と並列化、SCF のヘシアン。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="rscoulomb/jk.html">
-            <span class="link-card-label">二電子積分 · 距離分離クーロン</span>
-            <span class="link-card-title">距離分離クーロン積分から長距離・短距離の交換行列を作る</span>
-            <span class="link-card-desc">erf・erfc・混合の 3 つの核とパラメータ (ω, λ, σ) の渡し方、Schwarz の上限の注意点、長距離・短距離の J と K、距離分離ハイブリッド汎関数のパラメータ。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="rscoulomb/deriv1.html">
-            <span class="link-card-label">二電子積分 · 距離分離クーロン · 1 次微分</span>
-            <span class="link-card-title">距離分離クーロン積分の 1 次微分を勾配に足し込む</span>
-            <span class="link-card-desc">クーロンの項と交換の項の係数 Γ の分け方、混合の核の微分の足し込み、核ごとの微分の上限による省略と並列化、距離分離ハイブリッド汎関数の勾配。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="rscoulomb/deriv2.html">
-            <span class="link-card-label">二電子積分 · 距離分離クーロン · 2 次微分</span>
-            <span class="link-card-title">距離分離クーロン積分の 2 次微分をヘシアンに足し込む</span>
-            <span class="link-card-desc">クーロンの項と交換の項に分けたヘシアンの足し込み、核ごとの 2 次微分の上限による省略と並列化、距離分離ハイブリッド汎関数のヘシアンと CPKS。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="geminal/f12.html">
-            <span class="link-card-label">二電子積分 · ガウス型ジェミナル · 積分値</span>
-            <span class="link-card-title">ガウス型ジェミナル積分で F12 法の相関因子の積分を作る</span>
-            <span class="link-card-desc">3 つの演算子とジェミナルの渡し方、Schwarz の上限が使える条件、スレーター型の相関因子の当てはめ、F12 法の中間体に入る積分。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="geminal/deriv1.html">
-            <span class="link-card-label">二電子積分 · ガウス型ジェミナル · 1 次微分</span>
-            <span class="link-card-title">ガウス型ジェミナル積分の 1 次微分を勾配に足し込む</span>
-            <span class="link-card-desc">3 つの演算子の微分の足し込み、上限の表が使える演算子と使えない演算子での省き方、F12 法の勾配の係数とスレーター型の核の使い方。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="geminal/deriv2.html">
-            <span class="link-card-label">二電子積分 · ガウス型ジェミナル · 2 次微分</span>
-            <span class="link-card-title">ガウス型ジェミナル積分の 2 次微分をヘシアンに足し込む</span>
-            <span class="link-card-desc">3 つの演算子の 2 次微分の足し込み、2 次微分の上限による省略と並列化、F12 法のヘシアンでの係数の作り方とスレーター型の核の使い方。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="stg/f12.html">
-            <span class="link-card-label">二電子積分 · スレーター型ジェミナル · 積分値</span>
-            <span class="link-card-title">スレーター型ジェミナル積分で F12 法の積分を当てはめなしに作る</span>
-            <span class="link-card-desc">パラメータ ζ の渡し方と ζ = 0 の意味、湯川型との関係、Schwarz の上限、F12 法の 4 つの積分の作り方と計算時間、補助関数の計算方法。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="stg/deriv1.html">
-            <span class="link-card-label">二電子積分 · スレーター型ジェミナル · 1 次微分</span>
-            <span class="link-card-title">スレーター型ジェミナル積分の 1 次微分を勾配に足し込む</span>
-            <span class="link-card-desc">ζ を渡した微分の計算と ζ を省いたときの値、湯川型の勾配との関係、1 次微分の上限による省略と並列化、F12 法の勾配での係数のまとめ方と計算時間。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="stg/deriv2.html">
-            <span class="link-card-label">二電子積分 · スレーター型ジェミナル · 2 次微分</span>
-            <span class="link-card-title">スレーター型ジェミナル積分の 2 次微分をヘシアンに足し込む</span>
-            <span class="link-card-desc">ζ を渡した 2 次微分の計算、湯川型のヘシアンとの関係、2 次微分の上限による省略と並列化、F12 法のヘシアンでの係数のまとめ方と計算時間。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="yukawa/jk.html">
-            <span class="link-card-label">二電子積分 · 湯川ポテンシャル · 積分値</span>
-            <span class="link-card-title">湯川ポテンシャルの積分から遮蔽した交換行列を作る</span>
-            <span class="link-card-desc">パラメータ ζ の渡し方と ζ の極限、Schwarz の上限、長距離の部分の作り方、CAMY-B3LYP など湯川型の距離分離ハイブリッド汎関数の交換行列、erfc の核との違い。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="yukawa/deriv1.html">
-            <span class="link-card-label">二電子積分 · 湯川ポテンシャル · 1 次微分</span>
-            <span class="link-card-title">湯川ポテンシャルの積分の 1 次微分を勾配に足し込む</span>
-            <span class="link-card-desc">1/r と湯川型の核への係数の分け方、ζ を省いたときの値、核ごとの微分の上限による省略と並列化、湯川型の距離分離ハイブリッド汎関数の勾配と計算時間。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="yukawa/deriv2.html">
-            <span class="link-card-label">二電子積分 · 湯川ポテンシャル · 2 次微分</span>
-            <span class="link-card-title">湯川ポテンシャルの積分の 2 次微分をヘシアンに足し込む</span>
-            <span class="link-card-desc">1/r と湯川型の 2 次微分のヘシアンへの足し込み、ζ を省いたときの値、核ごとの 2 次微分の上限による省略と並列化、湯川型の汎関数のヘシアンと計算時間。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="delta/contact.html">
-            <span class="link-card-label">二電子積分 · 接触（デルタ関数） · 積分値</span>
-            <span class="link-card-title">デルタ関数の積分で 2 電子の接触項を求める</span>
-            <span class="link-card-desc">4 中心の重なり積分としての性質と J = K、3 中心・2 中心積分と重なり積分の関係、Schwarz の上限、閉殻の密度行列からの ⟨δ(r₁₂)⟩ と Breit–Pauli 近似の 2 電子 Darwin 項・スピン–スピン接触項。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="delta/deriv1.html">
-            <span class="link-card-label">二電子積分 · 接触（デルタ関数） · 1 次微分</span>
-            <span class="link-card-title">デルタ関数の積分の 1 次微分を勾配に足し込む</span>
-            <span class="link-card-desc">¼ tr(DJ) の微分の係数のとり方、3 中心・2 中心の微分と重なり積分の微分の関係、1 次微分の上限による省略と並列化、接触項の勾配に入る密度行列の変化の項。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="delta/deriv2.html">
-            <span class="link-card-label">二電子積分 · 接触（デルタ関数） · 2 次微分</span>
-            <span class="link-card-title">デルタ関数の積分の 2 次微分をヘシアンに足し込む</span>
-            <span class="link-card-desc">2 次微分のシェルセットと (AA|AA) の扱い、2 次微分の上限による省略と並列化、接触項のヘシアンの 5 つの項と密度行列の変化の項の大きさ。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="r12/jk.html">
-            <span class="link-card-label">二電子積分 · 電子間距離 · 積分値</span>
-            <span class="link-card-title">電子間距離 r₁₂ の積分で ⟨r₁₂⟩ を求める</span>
-            <span class="link-card-desc">距離とともに大きくなる積分と J ≠ K、正定値でない核で Schwarz の上限が使えない理由、libint2 との値の違い、閉殻の密度行列からの ⟨Σ r<sub>ij</sub>⟩ と He の HF・FCI での ⟨r₁₂⟩。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="r12/deriv1.html">
-            <span class="link-card-label">二電子積分 · 電子間距離 · 1 次微分</span>
-            <span class="link-card-title">電子間距離 r₁₂ の積分の 1 次微分を勾配に足し込む</span>
-            <span class="link-card-desc">微分のシェルセットと並進不変性、Schwarz の上限を使わない OpenMP での並列化と計算時間、⟨Σ r<sub>ij</sub>⟩ の勾配で積分の微分の項より大きくなる密度行列の変化の項。</span>
-            <span class="link-card-more">読む →</span>
-          </a>
-        </li>
-        <li>
-          <a class="link-card" href="r12/deriv2.html">
-            <span class="link-card-label">二電子積分 · 電子間距離 · 2 次微分</span>
-            <span class="link-card-title">電子間距離 r₁₂ の積分の 2 次微分をヘシアンに足し込む</span>
-            <span class="link-card-desc">2 次微分のシェルセットと (AA|AA) の扱い、上限の表を使わない OpenMP での並列化と計算時間、⟨Σ r<sub>ij</sub>⟩ のヘシアンの 5 つの項と密度行列の変化の項の大きさ。</span>
-            <span class="link-card-more">読む →</span>
+          <a class="link-card" href="theory.html">
+            <span class="link-card-label">一覧 · 理論と実装</span>
+            <span class="link-card-title">理論と実装の解説</span>
+            <span class="link-card-desc">McMurchie–Davidson 法、PH+MD 法とコード生成、Pople–Hehre 回転の軸対称性、Gauss–Rys 求積法、Rys 多項式の根と重み、二電子積分の経路選択を説明する 6 本の解説。</span>
+            <span class="link-card-more">一覧を見る →</span>
           </a>
         </li>
       </ul>

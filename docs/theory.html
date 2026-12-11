@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>理論と実装の解説 | libaoint</title>
+  <meta name="description" content="libaoint が積分と微分を計算する方法について、理論の導出から生成コード・数表・経路選択の実装までを説明する解説の一覧です。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="build.html">ビルド</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="parallelization.html">並列化</a></li>
+          <li><a href="api.html">API リファレンス</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li aria-current="page">理論と実装の解説</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">THEORY · IMPLEMENTATION</p>
+        <h1>理論と実装の解説</h1>
+        <p class="lead">libaoint が積分と微分を計算する方法について、理論の導出から、生成コード・数表・経路選択の実装までを説明する解説の一覧です。
+          各解説の末尾から次の解説に進めるので、上から順に読めます。計算結果の誤差は<a href="accuracy.html">計算精度の検証</a>にまとめています。</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="ref-page">
+    <section class="wrap section" aria-label="解説の一覧">
+      <ul class="card-grid guide-cards guide-cards-pair">
+        <li>
+          <a class="link-card" href="mcmurchie-davidson.html">
+            <span class="link-card-label">解説 · 理論と実装</span>
+            <span class="link-card-title">McMurchie–Davidson 法による分子積分と微分</span>
+            <span class="link-card-desc">ガウス積の Hermite 展開係数 E、Boys 関数と四面体補助積分 R_tuv、一電子積分、一般二電子核の 3 段縮約、(dp|ps) 数値例、添字シフト 1 パス微分。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="phmd.html">
+            <span class="link-card-label">解説 · コード生成</span>
+            <span class="link-card-title">PH+MD 法による二電子積分とコード生成</span>
+            <span class="link-card-desc">Pople–Hehre 座標回転による項消去、円筒対称性と共面鏡映特化、(dp|ps) の数値比較、整数多項式展開と多段 CSE 生成カーネル、微分ペア同時計算。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="cylindrical-symmetry.html">
+            <span class="link-card-label">解説 · 対称性理論</span>
+            <span class="link-card-title">Pople–Hehre 回転の軸対称性による独立成分削減</span>
+            <span class="link-card-desc">回転座標系での直交座標成分の等価条件、独立クラス数と削減率の閉形式、PH+MD 生成カーネルと PH-CYL Direct Rys（疎 CSR 射影 + Wigner-D）での実装。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="gauss-rys.html">
+            <span class="link-card-label">解説 · 理論と実装</span>
+            <span class="link-card-title">Gauss–Rys 求積法による二電子積分と微分</span>
+            <span class="link-card-desc">6 次元積分の多項式求積への帰着、HRR を使わない直接 4 中心 Obara–Saika 垂直漸化式、(dp|ps) の数値例、座標回転、1 パス微分。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="rys-quadrature.html">
+            <span class="link-card-label">解説 · 数表</span>
+            <span class="link-card-title">Rys 多項式の根と重みの算出</span>
+            <span class="link-card-desc">4 倍精度の直接計算、Hermite 漸近式、154 区間の Chebyshev 補間と Clenshaw 評価、N = 1〜13 の閾値・次数表とモーメント検証。</span>
+            <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="eri-dispatch.html">
+            <span class="link-card-label">解説 · ディスパッチ表</span>
+            <span class="link-card-title">二電子積分の経路選択と 28×28 ディスパッチ表</span>
+            <span class="link-card-desc">正準四重項 406 型に対する PH+MD 法・PH-CYL Direct Rys 法・Global Direct Rys 法の 6 条件切替表、コスト包絡モデル、微分の経路選択。</span>
+            <span class="link-card-more">表を見る →</span>
+          </a>
+        </li>
+      </ul>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="integral-guides.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">積分ごとのガイド</span></a>
+        <a class="page-nav-next" href="mcmurchie-davidson.html"><span class="page-nav-label">最初の解説 →</span><span class="page-nav-title">McMurchie–Davidson 法による分子積分と微分</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
