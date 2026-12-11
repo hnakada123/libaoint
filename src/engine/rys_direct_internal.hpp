@@ -37,10 +37,10 @@ inline const Lxyz& cart_component(int l, int idx)
     return md_eri::cartesian_components(l)[static_cast<std::size_t>(idx)];
 }
 
-inline int direct_rys_axis_index(int lc, int mmax, int la,
+inline int direct_rys_axis_index(int lc, int lb, int la,
                                  int l, int k, int j, int i) noexcept
 {
-    return (((l * (lc + 1) + k) * (mmax + 1) + j) * (la + 1) + i);
+    return (((l * (lc + 1) + k) * (lb + 1) + j) * (la + 1) + i);
 }
 
 inline void hadd4_vec4_add(
@@ -95,127 +95,512 @@ inline Simd rys_fnmadd_exact(Simd a, Simd b, Simd c) noexcept
 #endif
 }
 
-template <bool ZeroXYZKL, bool ZeroXYZIJ>
-inline void build_direct_rys_axis_simd_seeded_impl(
-    int la, int lb, int lc, int ld,
+// 3-index HRR-free Obara-Saika VRR for (l in 0..ld, k in 0..lc, jsum in 0..mmax)
+// when bra centres coincide along the axis (AB == 0 or la == 0).  Used directly
+// for the PH-frame X axis (where AB_x == 0 always) and as the coincident-bra
+// specialization of `build_direct_rys_axis_simd_seeded`.
+inline void build_direct_rys_axis_3idx_ket_vrr(
+    int mmax, int lc, int ld,
     const Simd& seed,
-    const Simd& c00, const Simd& cp00,
+    const Simd& cC, const Simd& cD, const Simd& cB,
     const Simd& b10, const Simd& b00, const Simd& bp01,
-    double xyzkl, double xyzij,
-    Simd* __restrict__ buf) noexcept
+    double cd_coord,
+    Simd* __restrict__ out) noexcept
 {
-    const int mmax = la + lb;
-    const int nmax = lc + ld;
-    auto IDX = [&](int l, int k, int j, int i) noexcept {
-        return direct_rys_axis_index(lc, mmax, la, l, k, j, i);
-    };
+    constexpr int kMaxAxisL = kGeneralMaxL;
+    constexpr int kMaxAxisSum = 2 * kMaxAxisL;
 
-    const Simd v_xyzkl(ZeroXYZKL ? 0.0 : xyzkl);
-    const Simd v_xyzij(ZeroXYZIJ ? 0.0 : xyzij);
+    const int stride = mmax + 1;
+    const int s_l = (lc + 1) * stride;
 
-    buf[IDX(0, 0, 0, 0)] = seed;
-    if (nmax >= 1) {
-        buf[IDX(1, 0, 0, 0)] = c00 * seed;
-        for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, 0, 0, 0)] = rys_fmadd_exact(
-                c00, buf[IDX(l - 1, 0, 0, 0)],
-                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, 0, 0)]);
+    if (cd_coord == 0.0 || lc == 0) {
+        const int nmax = lc + ld;
+        Simd V[(kMaxAxisSum + 1) * (kMaxAxisSum + 1)];
+        Simd* __restrict__ target = (lc == 0) ? out : V;
+
+        Simd mb10[kMaxAxisSum + 1], mb00[kMaxAxisSum + 1], mbp01[kMaxAxisSum + 1];
+        mb10[0] = Simd(0.0);
+        mb00[0] = Simd(0.0);
+        for (int n = 1; n <= nmax; ++n) {
+            mb10[n] = mb10[n - 1] + b10;
+            mb00[n] = mb00[n - 1] + b00;
         }
-    }
+        mbp01[0] = Simd(0.0);
+        for (int m = 1; m <= mmax; ++m) mbp01[m] = mbp01[m - 1] + bp01;
 
-    if (mmax >= 1) {
-        buf[IDX(0, 0, 1, 0)] = cp00 * seed;
-        for (int j = 2; j <= mmax; ++j) {
-            buf[IDX(0, 0, j, 0)] = rys_fmadd_exact(
-                cp00, buf[IDX(0, 0, j - 1, 0)],
-                Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(0, 0, j - 2, 0)]);
-        }
-        if (nmax >= 1) {
-            buf[IDX(1, 0, 1, 0)] = rys_fmadd_exact(c00, buf[IDX(0, 0, 1, 0)], b00 * seed);
+        target[0] = seed;
+        if (mmax >= 1) {
+            Simd v_jm2 = seed;
+            Simd v_jm1 = cB * seed;
+            target[1] = v_jm1;
             for (int j = 2; j <= mmax; ++j) {
-                buf[IDX(1, 0, j, 0)] = rys_fmadd_exact(
-                    cp00, buf[IDX(1, 0, j - 1, 0)],
-                    rys_fmadd_exact(b00, buf[IDX(0, 0, j - 1, 0)],
-                                    Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(1, 0, j - 2, 0)]));
+                const Simd v = rys_fmadd_exact(cB, v_jm1, mbp01[j - 1] * v_jm2);
+                target[j] = v;
+                v_jm2 = v_jm1;
+                v_jm1 = v;
             }
         }
-    }
-
-    for (int j = 1; j <= mmax; ++j) {
-        for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, 0, j, 0)] = rys_fmadd_exact(
-                c00, buf[IDX(l - 1, 0, j, 0)],
-                rys_fmadd_exact(Simd(static_cast<double>(j)) * b00, buf[IDX(l - 1, 0, j - 1, 0)],
-                                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, j, 0)]));
+        for (int l = 1; l <= nmax; ++l) {
+            Simd* __restrict__ row = target + l * stride;
+            const Simd* __restrict__ row_lm1 = row - stride;
+            Simd v0 = cD * row_lm1[0];
+            if (l >= 2) {
+                v0 = rys_fmadd_exact(mb10[l - 1], (row - 2 * stride)[0], v0);
+            }
+            row[0] = v0;
+            if (mmax >= 1) {
+                const Simd fl_b00 = mb00[l];
+                Simd v_jm2 = v0;
+                Simd v_jm1 = rys_fmadd_exact(cB, v0, fl_b00 * row_lm1[0]);
+                row[1] = v_jm1;
+                for (int j = 2; j <= mmax; ++j) {
+                    Simd v = rys_fmadd_exact(cB, v_jm1, mbp01[j - 1] * v_jm2);
+                    v = rys_fmadd_exact(fl_b00, row_lm1[j - 1], v);
+                    row[j] = v;
+                    v_jm2 = v_jm1;
+                    v_jm1 = v;
+                }
+            }
         }
+        if (lc > 0) {
+            for (int l = 0; l <= ld; ++l) {
+                for (int k = 0; k <= lc; ++k) {
+                    const Simd* __restrict__ src = V + (l + k) * stride;
+                    Simd* __restrict__ dst = out + l * s_l + k * stride;
+                    for (int j = 0; j <= mmax; ++j) dst[j] = src[j];
+                }
+            }
+        }
+        return;
     }
 
-    for (int j = 0; j <= mmax; ++j) {
-        for (int k = 1; k <= lc; ++k) {
-            const int lmax = nmax - k;
-            if constexpr (ZeroXYZKL) {
-                for (int l = 0; l <= lmax; ++l) {
-                    buf[IDX(l, k, j, 0)] = buf[IDX(l + 1, k - 1, j, 0)];
+    const int max_kl = (lc > ld) ? lc : ld;
+    Simd mb10[kMaxAxisSum + 1], mb00[kMaxAxisSum + 1], mbp01[kMaxAxisSum + 1];
+    mb10[0] = Simd(0.0);
+    mb00[0] = Simd(0.0);
+    for (int n = 1; n <= max_kl; ++n) {
+        mb10[n] = mb10[n - 1] + b10;
+        mb00[n] = mb00[n - 1] + b00;
+    }
+    mbp01[0] = Simd(0.0);
+    for (int m = 1; m <= mmax; ++m) mbp01[m] = mbp01[m - 1] + bp01;
+
+    for (int l = 0; l <= ld; ++l) {
+        const Simd fl_b10 = mb10[l];
+        const Simd fl_b00 = mb00[l];
+        for (int k = 0; k <= lc; ++k) {
+            Simd* __restrict__ row = out + l * s_l + k * stride;
+            Simd v0;
+            if (k == 0) {
+                if (l == 0) {
+                    v0 = seed;
+                } else if (l == 1) {
+                    v0 = cD * (row - s_l)[0];
+                } else {
+                    v0 = rys_fmadd_exact(cD, (row - s_l)[0], mb10[l - 1] * (row - 2 * s_l)[0]);
                 }
             } else {
-                for (int l = 0; l <= lmax; ++l) {
-                    buf[IDX(l, k, j, 0)] = rys_fnmadd_exact(
-                        v_xyzkl, buf[IDX(l, k - 1, j, 0)], buf[IDX(l + 1, k - 1, j, 0)]);
-                }
+                v0 = cC * (row - stride)[0];
+                if (k >= 2) v0 = rys_fmadd_exact(mb10[k - 1], (row - 2 * stride)[0], v0);
+                if (l >= 1) v0 = rys_fmadd_exact(fl_b10, (row - s_l - stride)[0], v0);
             }
-        }
-    }
+            row[0] = v0;
+            if (mmax == 0) continue;
 
-    for (int i = 1; i <= la; ++i) {
-        for (int j = 0; j <= mmax - i; ++j) {
-            for (int k = 0; k <= lc; ++k) {
-                const int lmax = nmax - k;
-                if constexpr (ZeroXYZIJ) {
-                    for (int l = 0; l <= lmax; ++l) {
-                        buf[IDX(l, k, j, i)] = buf[IDX(l, k, j + 1, i - 1)];
-                    }
-                } else {
-                    for (int l = 0; l <= lmax; ++l) {
-                        buf[IDX(l, k, j, i)] = rys_fnmadd_exact(
-                            v_xyzij, buf[IDX(l, k, j, i - 1)], buf[IDX(l, k, j + 1, i - 1)]);
-                    }
+            Simd v_jm2 = v0;
+            Simd v_jm1 = cB * v0;
+            if (k == 0 && l == 0) {
+                row[1] = v_jm1;
+                for (int j = 2; j <= mmax; ++j) {
+                    const Simd v = rys_fmadd_exact(cB, v_jm1, mbp01[j - 1] * v_jm2);
+                    row[j] = v;
+                    v_jm2 = v_jm1;
+                    v_jm1 = v;
+                }
+            } else if (k == 0) {
+                const Simd* __restrict__ row_lm1 = row - s_l;
+                v_jm1 = rys_fmadd_exact(fl_b00, row_lm1[0], v_jm1);
+                row[1] = v_jm1;
+                for (int j = 2; j <= mmax; ++j) {
+                    Simd v = rys_fmadd_exact(cB, v_jm1, mbp01[j - 1] * v_jm2);
+                    v = rys_fmadd_exact(fl_b00, row_lm1[j - 1], v);
+                    row[j] = v;
+                    v_jm2 = v_jm1;
+                    v_jm1 = v;
+                }
+            } else if (l == 0) {
+                const Simd fk_b00 = mb00[k];
+                const Simd* __restrict__ row_km1 = row - stride;
+                v_jm1 = rys_fmadd_exact(fk_b00, row_km1[0], v_jm1);
+                row[1] = v_jm1;
+                for (int j = 2; j <= mmax; ++j) {
+                    Simd v = rys_fmadd_exact(cB, v_jm1, mbp01[j - 1] * v_jm2);
+                    v = rys_fmadd_exact(fk_b00, row_km1[j - 1], v);
+                    row[j] = v;
+                    v_jm2 = v_jm1;
+                    v_jm1 = v;
+                }
+            } else {
+                const Simd fk_b00 = mb00[k];
+                const Simd* __restrict__ row_km1 = row - stride;
+                const Simd* __restrict__ row_lm1 = row - s_l;
+                v_jm1 = rys_fmadd_exact(
+                    fk_b00, row_km1[0], rys_fmadd_exact(fl_b00, row_lm1[0], v_jm1));
+                row[1] = v_jm1;
+                for (int j = 2; j <= mmax; ++j) {
+                    Simd v = rys_fmadd_exact(cB, v_jm1, mbp01[j - 1] * v_jm2);
+                    v = rys_fmadd_exact(fk_b00, row_km1[j - 1], v);
+                    v = rys_fmadd_exact(fl_b00, row_lm1[j - 1], v);
+                    row[j] = v;
+                    v_jm2 = v_jm1;
+                    v_jm1 = v;
                 }
             }
         }
     }
 }
 
+// 4-center HRR-free Obara-Saika VRR building I(l, k, j, i) directly into the
+// compact [ld + 1][lc + 1][lb + 1][la + 1] layout without horizontal-transfer
+// subtraction.
 inline void build_direct_rys_axis_simd_seeded(
     int la, int lb, int lc, int ld,
     const Simd& seed,
-    const Simd& c00, const Simd& cp00,
+    const Simd& cC, const Simd& cD,
+    const Simd& cA, const Simd& cB,
     const Simd& b10, const Simd& b00, const Simd& bp01,
     double xyzkl, double xyzij,
     Simd* __restrict__ buf) noexcept
 {
-    const bool zero_xyzkl = (xyzkl == 0.0);
-    const bool zero_xyzij = (xyzij == 0.0);
-    if (zero_xyzkl) {
-        if (zero_xyzij) {
-            build_direct_rys_axis_simd_seeded_impl<true, true>(
-                la, lb, lc, ld, seed, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        } else {
-            build_direct_rys_axis_simd_seeded_impl<true, false>(
-                la, lb, lc, ld, seed, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
+    constexpr int kMaxAxisL = kGeneralMaxL;
+    constexpr int kMaxAxisSum = 2 * kMaxAxisL;
+
+    const int s_j = la + 1;
+    const int s_k = (lb + 1) * s_j;
+    const int s_l = (lc + 1) * s_k;
+    const bool zero_kl = (xyzkl == 0.0 || lc == 0);
+    const bool zero_ij = (xyzij == 0.0 || la == 0);
+
+    if (zero_ij) {
+        const int mmax = la + lb;
+        if (la == 0) {
+            build_direct_rys_axis_3idx_ket_vrr(
+                lb, lc, ld, seed, cC, cD, cB, b10, b00, bp01, xyzkl, buf);
+            return;
         }
-    } else {
-        if (zero_xyzij) {
-            build_direct_rys_axis_simd_seeded_impl<false, true>(
-                la, lb, lc, ld, seed, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
-        } else {
-            build_direct_rys_axis_simd_seeded_impl<false, false>(
-                la, lb, lc, ld, seed, c00, cp00, b10, b00, bp01, xyzkl, xyzij, buf);
+        Simd W[(kMaxAxisL + 1) * (kMaxAxisL + 1) * (kMaxAxisSum + 1)];
+        const int w_stride = mmax + 1;
+        build_direct_rys_axis_3idx_ket_vrr(
+            mmax, lc, ld, seed, cC, cD, cB, b10, b00, bp01, xyzkl, W);
+        for (int l = 0; l <= ld; ++l) {
+            for (int k = 0; k <= lc; ++k) {
+                const Simd* __restrict__ wrow = W + (l * (lc + 1) + k) * w_stride;
+                Simd* __restrict__ db = buf + l * s_l + k * s_k;
+                for (int j = 0; j <= lb; ++j) {
+                    Simd* __restrict__ drow = db + j * s_j;
+                    for (int i = 0; i <= la; ++i) {
+                        drow[i] = wrow[j + i];
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    if (zero_kl) {
+        const int nmax = lc + ld;
+        Simd W[(kMaxAxisSum + 1) * (kMaxAxisL + 1) * (kMaxAxisL + 1)];
+        Simd* __restrict__ target = (lc == 0) ? buf : W;
+        const int w_sl = s_k;
+
+        const int max_ab = (la > lb) ? la : lb;
+        Simd mb10[kMaxAxisSum + 1], mb00[kMaxAxisSum + 1], mbp01[kMaxAxisL + 1];
+        mb10[0] = Simd(0.0);
+        mb00[0] = Simd(0.0);
+        for (int n = 1; n <= nmax; ++n) {
+            mb10[n] = mb10[n - 1] + b10;
+            mb00[n] = mb00[n - 1] + b00;
+        }
+        mbp01[0] = Simd(0.0);
+        for (int m = 1; m <= max_ab; ++m) mbp01[m] = mbp01[m - 1] + bp01;
+
+        for (int l = 0; l <= nmax; ++l) {
+            Simd* __restrict__ blk = target + l * w_sl;
+            const Simd fl_b00 = mb00[l];
+
+            Simd v0;
+            if (l == 0) {
+                v0 = seed;
+            } else if (l == 1) {
+                v0 = cD * (blk - w_sl)[0];
+            } else {
+                v0 = rys_fmadd_exact(cD, (blk - w_sl)[0], mb10[l - 1] * (blk - 2 * w_sl)[0]);
+            }
+            blk[0] = v0;
+            {
+                Simd v_im2 = v0;
+                Simd v_im1 = (l == 0)
+                    ? (cA * v0)
+                    : rys_fmadd_exact(cA, v0, fl_b00 * (blk - w_sl)[0]);
+                blk[1] = v_im1;
+                if (l == 0) {
+                    for (int i = 2; i <= la; ++i) {
+                        const Simd v = rys_fmadd_exact(cA, v_im1, mbp01[i - 1] * v_im2);
+                        blk[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                } else {
+                    const Simd* __restrict__ lm1 = blk - w_sl;
+                    for (int i = 2; i <= la; ++i) {
+                        Simd v = rys_fmadd_exact(cA, v_im1, mbp01[i - 1] * v_im2);
+                        v = rys_fmadd_exact(fl_b00, lm1[i - 1], v);
+                        blk[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                }
+            }
+
+            for (int j = 1; j <= lb; ++j) {
+                Simd* __restrict__ row = blk + j * s_j;
+                const Simd* __restrict__ row_jm1 = row - s_j;
+                const Simd fj_bp01 = mbp01[j];
+                Simd vj0 = cB * row_jm1[0];
+                if (j >= 2) vj0 = rys_fmadd_exact(mbp01[j - 1], (row - 2 * s_j)[0], vj0);
+                if (l >= 1) vj0 = rys_fmadd_exact(fl_b00, (row_jm1 - w_sl)[0], vj0);
+                row[0] = vj0;
+
+                Simd v_im2 = vj0;
+                if (l == 0) {
+                    Simd v_im1 = rys_fmadd_exact(cA, vj0, fj_bp01 * row_jm1[0]);
+                    row[1] = v_im1;
+                    for (int i = 2; i <= la; ++i) {
+                        Simd v = rys_fmadd_exact(cA, v_im1, fj_bp01 * row_jm1[i - 1]);
+                        v = rys_fmadd_exact(mbp01[i - 1], v_im2, v);
+                        row[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                } else {
+                    const Simd* __restrict__ row_lm1 = row - w_sl;
+                    Simd v_im1 = rys_fmadd_exact(
+                        fl_b00, row_lm1[0], rys_fmadd_exact(cA, vj0, fj_bp01 * row_jm1[0]));
+                    row[1] = v_im1;
+                    for (int i = 2; i <= la; ++i) {
+                        Simd v = rys_fmadd_exact(cA, v_im1, fj_bp01 * row_jm1[i - 1]);
+                        v = rys_fmadd_exact(mbp01[i - 1], v_im2, v);
+                        v = rys_fmadd_exact(fl_b00, row_lm1[i - 1], v);
+                        row[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                }
+            }
+        }
+
+        if (lc > 0) {
+            for (int l = 0; l <= ld; ++l) {
+                for (int k = 0; k <= lc; ++k) {
+                    const Simd* __restrict__ src = W + (l + k) * w_sl;
+                    Simd* __restrict__ dst = buf + l * s_l + k * s_k;
+                    for (int idx = 0; idx < s_k; ++idx) dst[idx] = src[idx];
+                }
+            }
+        }
+        return;
+    }
+
+    const int max_ab = (la > lb) ? la : lb;
+    const int max_cd = (lc > ld) ? lc : ld;
+    Simd mb10[kMaxAxisL + 1], mb00[kMaxAxisL + 1], mbp01[kMaxAxisL + 1];
+    mb10[0] = Simd(0.0);
+    mb00[0] = Simd(0.0);
+    for (int n = 1; n <= max_cd; ++n) {
+        mb10[n] = mb10[n - 1] + b10;
+        mb00[n] = mb00[n - 1] + b00;
+    }
+    mbp01[0] = Simd(0.0);
+    for (int m = 1; m <= max_ab; ++m) mbp01[m] = mbp01[m - 1] + bp01;
+
+    for (int l = 0; l <= ld; ++l) {
+        const Simd fl_b10 = mb10[l];
+        const Simd fl_b00 = mb00[l];
+        for (int k = 0; k <= lc; ++k) {
+            Simd* __restrict__ blk = buf + l * s_l + k * s_k;
+            const Simd fk_b00 = mb00[k];
+
+            Simd v0;
+            if (k == 0) {
+                if (l == 0) {
+                    v0 = seed;
+                } else if (l == 1) {
+                    v0 = cD * (blk - s_l)[0];
+                } else {
+                    v0 = rys_fmadd_exact(cD, (blk - s_l)[0], mb10[l - 1] * (blk - 2 * s_l)[0]);
+                }
+            } else {
+                v0 = cC * (blk - s_k)[0];
+                if (k >= 2) v0 = rys_fmadd_exact(mb10[k - 1], (blk - 2 * s_k)[0], v0);
+                if (l >= 1) v0 = rys_fmadd_exact(fl_b10, (blk - s_l - s_k)[0], v0);
+            }
+            blk[0] = v0;
+
+            {
+                Simd v_im2 = v0;
+                Simd v_im1 = cA * v0;
+                if (k == 0 && l == 0) {
+                    blk[1] = v_im1;
+                    for (int i = 2; i <= la; ++i) {
+                        const Simd v = rys_fmadd_exact(cA, v_im1, mbp01[i - 1] * v_im2);
+                        blk[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                } else if (k == 0) {
+                    const Simd* __restrict__ lm1 = blk - s_l;
+                    v_im1 = rys_fmadd_exact(fl_b00, lm1[0], v_im1);
+                    blk[1] = v_im1;
+                    for (int i = 2; i <= la; ++i) {
+                        Simd v = rys_fmadd_exact(cA, v_im1, mbp01[i - 1] * v_im2);
+                        v = rys_fmadd_exact(fl_b00, lm1[i - 1], v);
+                        blk[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                } else if (l == 0) {
+                    const Simd* __restrict__ km1 = blk - s_k;
+                    v_im1 = rys_fmadd_exact(fk_b00, km1[0], v_im1);
+                    blk[1] = v_im1;
+                    for (int i = 2; i <= la; ++i) {
+                        Simd v = rys_fmadd_exact(cA, v_im1, mbp01[i - 1] * v_im2);
+                        v = rys_fmadd_exact(fk_b00, km1[i - 1], v);
+                        blk[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                } else {
+                    const Simd* __restrict__ km1 = blk - s_k;
+                    const Simd* __restrict__ lm1 = blk - s_l;
+                    v_im1 = rys_fmadd_exact(
+                        fk_b00, km1[0], rys_fmadd_exact(fl_b00, lm1[0], v_im1));
+                    blk[1] = v_im1;
+                    for (int i = 2; i <= la; ++i) {
+                        Simd v = rys_fmadd_exact(cA, v_im1, mbp01[i - 1] * v_im2);
+                        v = rys_fmadd_exact(fk_b00, km1[i - 1], v);
+                        v = rys_fmadd_exact(fl_b00, lm1[i - 1], v);
+                        blk[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                }
+            }
+
+            if (k == 0 && l == 0) {
+                for (int j = 1; j <= lb; ++j) {
+                    Simd* __restrict__ row = blk + j * s_j;
+                    const Simd* __restrict__ row_jm1 = row - s_j;
+                    const Simd fj_bp01 = mbp01[j];
+                    Simd vj0 = cB * row_jm1[0];
+                    if (j >= 2) vj0 = rys_fmadd_exact(mbp01[j - 1], (row - 2 * s_j)[0], vj0);
+                    row[0] = vj0;
+
+                    Simd v_im2 = vj0;
+                    Simd v_im1 = rys_fmadd_exact(cA, vj0, fj_bp01 * row_jm1[0]);
+                    row[1] = v_im1;
+                    for (int i = 2; i <= la; ++i) {
+                        Simd v = rys_fmadd_exact(cA, v_im1, fj_bp01 * row_jm1[i - 1]);
+                        v = rys_fmadd_exact(mbp01[i - 1], v_im2, v);
+                        row[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                }
+            } else if (k == 0) {
+                for (int j = 1; j <= lb; ++j) {
+                    Simd* __restrict__ row = blk + j * s_j;
+                    const Simd* __restrict__ row_jm1 = row - s_j;
+                    const Simd* __restrict__ row_lm1 = row - s_l;
+                    const Simd fj_bp01 = mbp01[j];
+                    Simd vj0 = cB * row_jm1[0];
+                    if (j >= 2) vj0 = rys_fmadd_exact(mbp01[j - 1], (row - 2 * s_j)[0], vj0);
+                    vj0 = rys_fmadd_exact(fl_b00, (row_jm1 - s_l)[0], vj0);
+                    row[0] = vj0;
+
+                    Simd v_im2 = vj0;
+                    Simd v_im1 = rys_fmadd_exact(
+                        fl_b00, row_lm1[0], rys_fmadd_exact(cA, vj0, fj_bp01 * row_jm1[0]));
+                    row[1] = v_im1;
+                    for (int i = 2; i <= la; ++i) {
+                        Simd v = rys_fmadd_exact(cA, v_im1, fj_bp01 * row_jm1[i - 1]);
+                        v = rys_fmadd_exact(mbp01[i - 1], v_im2, v);
+                        v = rys_fmadd_exact(fl_b00, row_lm1[i - 1], v);
+                        row[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                }
+            } else if (l == 0) {
+                for (int j = 1; j <= lb; ++j) {
+                    Simd* __restrict__ row = blk + j * s_j;
+                    const Simd* __restrict__ row_jm1 = row - s_j;
+                    const Simd* __restrict__ row_km1 = row - s_k;
+                    const Simd fj_bp01 = mbp01[j];
+                    Simd vj0 = cB * row_jm1[0];
+                    if (j >= 2) vj0 = rys_fmadd_exact(mbp01[j - 1], (row - 2 * s_j)[0], vj0);
+                    vj0 = rys_fmadd_exact(fk_b00, (row_jm1 - s_k)[0], vj0);
+                    row[0] = vj0;
+
+                    Simd v_im2 = vj0;
+                    Simd v_im1 = rys_fmadd_exact(
+                        fk_b00, row_km1[0], rys_fmadd_exact(cA, vj0, fj_bp01 * row_jm1[0]));
+                    row[1] = v_im1;
+                    for (int i = 2; i <= la; ++i) {
+                        Simd v = rys_fmadd_exact(cA, v_im1, fj_bp01 * row_jm1[i - 1]);
+                        v = rys_fmadd_exact(mbp01[i - 1], v_im2, v);
+                        v = rys_fmadd_exact(fk_b00, row_km1[i - 1], v);
+                        row[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                }
+            } else {
+                for (int j = 1; j <= lb; ++j) {
+                    Simd* __restrict__ row = blk + j * s_j;
+                    const Simd* __restrict__ row_jm1 = row - s_j;
+                    const Simd* __restrict__ row_km1 = row - s_k;
+                    const Simd* __restrict__ row_lm1 = row - s_l;
+                    const Simd fj_bp01 = mbp01[j];
+                    Simd vj0 = cB * row_jm1[0];
+                    if (j >= 2) vj0 = rys_fmadd_exact(mbp01[j - 1], (row - 2 * s_j)[0], vj0);
+                    vj0 = rys_fmadd_exact(fk_b00, (row_jm1 - s_k)[0], vj0);
+                    vj0 = rys_fmadd_exact(fl_b00, (row_jm1 - s_l)[0], vj0);
+                    row[0] = vj0;
+
+                    Simd v_im2 = vj0;
+                    Simd v_im1 = rys_fmadd_exact(
+                        fl_b00, row_lm1[0],
+                        rys_fmadd_exact(fk_b00, row_km1[0],
+                                        rys_fmadd_exact(cA, vj0, fj_bp01 * row_jm1[0])));
+                    row[1] = v_im1;
+                    for (int i = 2; i <= la; ++i) {
+                        Simd v = rys_fmadd_exact(cA, v_im1, fj_bp01 * row_jm1[i - 1]);
+                        v = rys_fmadd_exact(mbp01[i - 1], v_im2, v);
+                        v = rys_fmadd_exact(fk_b00, row_km1[i - 1], v);
+                        v = rys_fmadd_exact(fl_b00, row_lm1[i - 1], v);
+                        row[i] = v;
+                        v_im2 = v_im1;
+                        v_im1 = v;
+                    }
+                }
+            }
         }
     }
 }
 
 struct DirectRysPreparedPair {
     double center[3]{};
+    double minus_first[3]{};
     double minus_second[3]{};
     double zeta = 0.0;
     double half_inv = 0.0;
@@ -226,8 +611,6 @@ struct DirectRysPreparedPair {
 
 struct DirectRysFrame {
     double rotate_origin[3]{};
-    double bra_second[3]{};
-    double ket_second[3]{};
     double AB[3]{};
     double CD[3]{};
     bool rotate_points = false;
@@ -241,8 +624,6 @@ inline DirectRysFrame prepare_direct_frame_global(
     DirectRysFrame frame;
     for (int k = 0; k < 3; ++k) {
         frame.rotate_origin[k] = A[k];
-        frame.bra_second[k] = B[k];
-        frame.ket_second[k] = D[k];
         frame.AB[k] = A[k] - B[k];
         frame.CD[k] = C[k] - D[k];
     }
@@ -269,7 +650,7 @@ inline void prepare_direct_pairs_in_frame(
     const DirectRysFrame& frame,
     const RysPairWork* src_pairs,
     int n_src_pairs,
-    const double second[3],
+    const double first_minus_second[3],
     std::vector<DirectRysPreparedPair>& dst_pairs)
 {
     if (dst_pairs.size() < static_cast<std::size_t>(n_src_pairs)) {
@@ -278,9 +659,10 @@ inline void prepare_direct_pairs_in_frame(
     for (int ip = 0; ip < n_src_pairs; ++ip) {
         const auto& src = src_pairs[ip];
         auto& dst = dst_pairs[static_cast<std::size_t>(ip)];
+        const double inv_zeta = 1.0 / src.pair.zeta;
         dst.zeta = src.pair.zeta;
-        dst.half_inv = 0.5 / src.pair.zeta;
-        dst.pref = src.coef * src.pair.exp_scale / src.pair.zeta;
+        dst.half_inv = 0.5 * inv_zeta;
+        dst.pref = src.coef * src.pair.exp_scale * inv_zeta;
         dst.ex1 = src.ex1;
         dst.ex2 = src.ex2;
         if (frame.rotate_points) {
@@ -288,7 +670,12 @@ inline void prepare_direct_pairs_in_frame(
         } else {
             for (int k = 0; k < 3; ++k) dst.center[k] = src.pair.center[k];
         }
-        for (int k = 0; k < 3; ++k) dst.minus_second[k] = dst.center[k] - second[k];
+        const double w1 = src.ex1 * inv_zeta;
+        const double w2 = src.ex2 * inv_zeta;
+        for (int k = 0; k < 3; ++k) {
+            dst.minus_first[k] = -w2 * first_minus_second[k];
+            dst.minus_second[k] = w1 * first_minus_second[k];
+        }
     }
 }
 

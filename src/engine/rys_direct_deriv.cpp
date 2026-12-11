@@ -40,6 +40,8 @@ using detail::fill_rys_config_roots;
 using detail::hadd4_vec4_add;
 using detail::prepare_direct_frame_global;
 using detail::prepare_direct_pairs_in_frame;
+using detail::rys_fmadd_exact;
+using detail::rys_fnmadd_exact;
 
 // Maximum pre-sliced 1D buffer budget (512 KiB = L2 cache size) for fusing
 // multiple primitive-quartet groups into a single pass.
@@ -116,7 +118,6 @@ void build_rys_deriv_base_tables(
 
     const int la = l_arr[0], lb = l_arr[1], lc = l_arr[2], ld = l_arr[3];
     const int la_e = l_ext[0], lb_e = l_ext[1], lc_e = l_ext[2], ld_e = l_ext[3];
-    const int mmax_e = la_e + lb_e, nmax_e = lc_e + ld_e;
 
     tbl.na = ncart(la);
     tbl.nb = ncart(lb);
@@ -128,11 +129,11 @@ void build_rys_deriv_base_tables(
     tbl.nCD_1d = (lc + 1) * (ld + 1);
     tbl.n_cart = static_cast<std::size_t>(tbl.nAB) * tbl.nCD;
     tbl.ext_axis_size =
-        static_cast<std::size_t>(nmax_e + 1) * (lc_e + 1) * (mmax_e + 1) * (la_e + 1);
+        static_cast<std::size_t>(ld_e + 1) * (lc_e + 1) * (lb_e + 1) * (la_e + 1);
     tbl.ext_step[0] = 1;
     tbl.ext_step[1] = la_e + 1;
-    tbl.ext_step[2] = (mmax_e + 1) * (la_e + 1);
-    tbl.ext_step[3] = (lc_e + 1) * (mmax_e + 1) * (la_e + 1);
+    tbl.ext_step[2] = (lb_e + 1) * (la_e + 1);
+    tbl.ext_step[3] = (lc_e + 1) * (lb_e + 1) * (la_e + 1);
 
     tbl.n1d = tbl.nAB_1d * tbl.nCD_1d;
     for (int p1 = 0; p1 <= lb; ++p1) {
@@ -860,8 +861,8 @@ bool execute_rys_quartet_deriv_ordered(
     auto& scr = direct_rys_scratch();
     const int n_bra = static_cast<int>(bra_pairs.size());
     const int n_ket = static_cast<int>(ket_pairs.size());
-    prepare_direct_pairs_in_frame(frame, bra_pairs.data(), n_bra, frame.bra_second, scr.bra);
-    prepare_direct_pairs_in_frame(frame, ket_pairs.data(), n_ket, frame.ket_second, scr.ket);
+    prepare_direct_pairs_in_frame(frame, bra_pairs.data(), n_bra, frame.AB, scr.bra);
+    prepare_direct_pairs_in_frame(frame, ket_pairs.data(), n_ket, frame.CD, scr.ket);
 
     ensure_vec_size(scr.axis_x, tbl.ext_axis_size);
     ensure_vec_size(scr.axis_y, tbl.ext_axis_size);
@@ -895,9 +896,11 @@ bool execute_rys_quartet_deriv_ordered(
     auto build_and_extract_batches = [&](
         int nbatches, int b_base,
         const Simd& v_bp_half_inv,
+        const Simd& v_bp_m1x, const Simd& v_bp_m1y, const Simd& v_bp_m1z,
         const Simd& v_bp_m2x, const Simd& v_bp_m2y, const Simd& v_bp_m2z,
         const Simd& v_ex41h, const Simd& v_k_half_inv,
         const Simd& v_b10t, const Simd& v_bp01t,
+        const Simd& v_k_m1x, const Simd& v_k_m1y, const Simd& v_k_m1z,
         const Simd& v_k_m2x, const Simd& v_k_m2y, const Simd& v_k_m2z,
         const Simd& v_cx, const Simd& v_cy, const Simd& v_cz,
         const Simd& v_cpx, const Simd& v_cpy, const Simd& v_cpz,
@@ -907,20 +910,29 @@ bool execute_rys_quartet_deriv_ordered(
             Simd v_tr, v_seed;
             load_batch_tr_seed(b, v_tr, v_seed);
             const Simd v_b00 = v_ex41h * v_tr;
-            const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
-            const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
+            const Simd v_b10 = rys_fnmadd_exact(v_b10t, v_tr, v_k_half_inv);
+            const Simd v_bp01 = rys_fnmadd_exact(v_bp01t, v_tr, v_bp_half_inv);
 
             build_direct_rys_axis_simd_seeded(
                 la_e, lb_e, lc_e, ld_e, one,
-                v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                rys_fmadd_exact(v_cx, v_tr, v_k_m1x),
+                rys_fmadd_exact(v_cx, v_tr, v_k_m2x),
+                rys_fnmadd_exact(v_cpx, v_tr, v_bp_m1x),
+                rys_fnmadd_exact(v_cpx, v_tr, v_bp_m2x),
                 v_b10, v_b00, v_bp01, frame.CD[0], frame.AB[0], scr.axis_x.data());
             build_direct_rys_axis_simd_seeded(
                 la_e, lb_e, lc_e, ld_e, one,
-                v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                rys_fmadd_exact(v_cy, v_tr, v_k_m1y),
+                rys_fmadd_exact(v_cy, v_tr, v_k_m2y),
+                rys_fnmadd_exact(v_cpy, v_tr, v_bp_m1y),
+                rys_fnmadd_exact(v_cpy, v_tr, v_bp_m2y),
                 v_b10, v_b00, v_bp01, frame.CD[1], frame.AB[1], scr.axis_y.data());
             build_direct_rys_axis_simd_seeded(
                 la_e, lb_e, lc_e, ld_e, v_seed,
-                v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                rys_fmadd_exact(v_cz, v_tr, v_k_m1z),
+                rys_fmadd_exact(v_cz, v_tr, v_k_m2z),
+                rys_fnmadd_exact(v_cpz, v_tr, v_bp_m1z),
+                rys_fnmadd_exact(v_cpz, v_tr, v_bp_m2z),
                 v_b10, v_b00, v_bp01, frame.CD[2], frame.AB[2], scr.axis_z.data());
 
             plan.extract_batch_slices(tbl, ext_ptrs, slice_ptr, b_base + b, two_a);
@@ -929,6 +941,9 @@ bool execute_rys_quartet_deriv_ordered(
 
     auto build_group_4ket = [&](const DirectRysPreparedPair& bp,
                                 const Simd& v_bp_half_inv,
+                                const Simd& v_bp_m1x,
+                                const Simd& v_bp_m1y,
+                                const Simd& v_bp_m1z,
                                 const Simd& v_bp_m2x,
                                 const Simd& v_bp_m2y,
                                 const Simd& v_bp_m2z,
@@ -981,10 +996,15 @@ bool execute_rys_quartet_deriv_ordered(
 
         build_and_extract_batches(
             total_roots, b_base,
-            v_bp_half_inv, v_bp_m2x, v_bp_m2y, v_bp_m2z,
+            v_bp_half_inv,
+            v_bp_m1x, v_bp_m1y, v_bp_m1z,
+            v_bp_m2x, v_bp_m2y, v_bp_m2z,
             load_simd(ex41h_lane),
             make_simd4(k0.half_inv, k1.half_inv, k2.half_inv, k3.half_inv),
             load_simd(b10t_lane), load_simd(bp01t_lane),
+            make_simd4(k0.minus_first[0], k1.minus_first[0], k2.minus_first[0], k3.minus_first[0]),
+            make_simd4(k0.minus_first[1], k1.minus_first[1], k2.minus_first[1], k3.minus_first[1]),
+            make_simd4(k0.minus_first[2], k1.minus_first[2], k2.minus_first[2], k3.minus_first[2]),
             make_simd4(k0.minus_second[0], k1.minus_second[0], k2.minus_second[0], k3.minus_second[0]),
             make_simd4(k0.minus_second[1], k1.minus_second[1], k2.minus_second[1], k3.minus_second[1]),
             make_simd4(k0.minus_second[2], k1.minus_second[2], k2.minus_second[2], k3.minus_second[2]),
@@ -1002,6 +1022,9 @@ bool execute_rys_quartet_deriv_ordered(
 
     auto build_group_1ket = [&](const DirectRysPreparedPair& bp,
                                 const Simd& v_bp_half_inv,
+                                const Simd& v_bp_m1x,
+                                const Simd& v_bp_m1y,
+                                const Simd& v_bp_m1z,
                                 const Simd& v_bp_m2x,
                                 const Simd& v_bp_m2y,
                                 const Simd& v_bp_m2z,
@@ -1032,10 +1055,13 @@ bool execute_rys_quartet_deriv_ordered(
 
         build_and_extract_batches(
             nbatches, b_base,
-            v_bp_half_inv, v_bp_m2x, v_bp_m2y, v_bp_m2z,
+            v_bp_half_inv,
+            v_bp_m1x, v_bp_m1y, v_bp_m1z,
+            v_bp_m2x, v_bp_m2y, v_bp_m2z,
             Simd(0.5 * ex41), Simd(kp.half_inv),
             Simd(bp.zeta * kp.half_inv * ex41),
             Simd(kp.zeta * bp.half_inv * ex41),
+            Simd(kp.minus_first[0]), Simd(kp.minus_first[1]), Simd(kp.minus_first[2]),
             Simd(kp.minus_second[0]), Simd(kp.minus_second[1]), Simd(kp.minus_second[2]),
             Simd(bp.zeta * pqx * ex41), Simd(bp.zeta * pqy * ex41), Simd(bp.zeta * pqz * ex41),
             Simd(kp.zeta * pqx * ex41), Simd(kp.zeta * pqy * ex41), Simd(kp.zeta * pqz * ex41),
@@ -1057,15 +1083,22 @@ bool execute_rys_quartet_deriv_ordered(
         for (int ibp = 0; ibp < n_bra; ++ibp) {
             const auto& bp = scr.bra[static_cast<std::size_t>(ibp)];
             const Simd v_bp_half_inv(bp.half_inv);
+            const Simd v_bp_m1x(bp.minus_first[0]);
+            const Simd v_bp_m1y(bp.minus_first[1]);
+            const Simd v_bp_m1z(bp.minus_first[2]);
             const Simd v_bp_m2x(bp.minus_second[0]);
             const Simd v_bp_m2y(bp.minus_second[1]);
             const Simd v_bp_m2z(bp.minus_second[2]);
             int ikp = 0;
             for (; ikp + 4 <= n_ket; ikp += 4) {
-                b_cur += build_group_4ket(bp, v_bp_half_inv, v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, b_cur);
+                b_cur += build_group_4ket(
+                    bp, v_bp_half_inv, v_bp_m1x, v_bp_m1y, v_bp_m1z,
+                    v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, b_cur);
             }
             for (; ikp < n_ket; ++ikp) {
-                b_cur += build_group_1ket(bp, v_bp_half_inv, v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, b_cur);
+                b_cur += build_group_1ket(
+                    bp, v_bp_half_inv, v_bp_m1x, v_bp_m1y, v_bp_m1z,
+                    v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, b_cur);
             }
         }
 
@@ -1182,6 +1215,9 @@ bool execute_rys_quartet_deriv_ordered(
     for (int ibp = 0; ibp < n_bra; ++ibp) {
         const auto& bp = scr.bra[static_cast<std::size_t>(ibp)];
         const Simd v_bp_half_inv(bp.half_inv);
+        const Simd v_bp_m1x(bp.minus_first[0]);
+        const Simd v_bp_m1y(bp.minus_first[1]);
+        const Simd v_bp_m1z(bp.minus_first[2]);
         const Simd v_bp_m2x(bp.minus_second[0]);
         const Simd v_bp_m2y(bp.minus_second[1]);
         const Simd v_bp_m2z(bp.minus_second[2]);
@@ -1189,11 +1225,13 @@ bool execute_rys_quartet_deriv_ordered(
         int ikp = 0;
         for (; ikp + 4 <= n_ket; ikp += 4) {
             accumulate_group_rows(
-                build_group_4ket(bp, v_bp_half_inv, v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, 0));
+                build_group_4ket(bp, v_bp_half_inv, v_bp_m1x, v_bp_m1y, v_bp_m1z,
+                                 v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, 0));
         }
         for (; ikp < n_ket; ++ikp) {
             accumulate_group_rows(
-                build_group_1ket(bp, v_bp_half_inv, v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, 0));
+                build_group_1ket(bp, v_bp_half_inv, v_bp_m1x, v_bp_m1y, v_bp_m1z,
+                                 v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, 0));
         }
     }
 
@@ -1225,16 +1263,7 @@ bool should_swap_deriv_pair(
     const md_eri::Shell& s1, int l_ext1) noexcept
 {
     if (l_ext0 != l_ext1) return l_ext0 > l_ext1;
-    if (s0.l != s1.l) return s0.l > s1.l;
-    if (s0.center == s1.center) return false;
-    auto max_exp = [](const md_eri::Shell& s) noexcept {
-        double mx = 0.0;
-        for (const auto& p : s.primitives) {
-            if (p.exponent > mx) mx = p.exponent;
-        }
-        return mx;
-    };
-    return max_exp(s0) > max_exp(s1);
+    return s0.l > s1.l;
 }
 
 template <class Plan, std::size_t NOut>

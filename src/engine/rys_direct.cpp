@@ -53,6 +53,7 @@ namespace {
 using detail::DirectRysFrame;
 using detail::DirectRysPreparedPair;
 using detail::DirectRysScratch;
+using detail::build_direct_rys_axis_3idx_ket_vrr;
 using detail::build_direct_rys_axis_simd_seeded;
 using detail::cart_component;
 using detail::direct_rys_scratch;
@@ -61,6 +62,8 @@ using detail::fill_rys_rsh_roots;
 using detail::hadd4_vec4_add;
 using detail::prepare_direct_frame_global;
 using detail::prepare_direct_pairs_in_frame;
+using detail::rys_fmadd_exact;
+using detail::rys_fnmadd_exact;
 
 constexpr int kQuartetLBase = md_eri::kMaxAngularMomentum + 1;
 constexpr int kQuartetTypeCount =
@@ -194,7 +197,7 @@ CompactDirectRysPlan build_compact_direct_rys_plan(
         }
     }
 
-    const int ab_stride = (plan.mmax + 1) * (la + 1);
+    const int ab_stride = (lb + 1) * (la + 1);
     const int ph_stride = (plan.mmax + 1);
 
     plan.bra_x.resize(static_cast<std::size_t>(plan.nRepAB));
@@ -478,82 +481,6 @@ void finalize_cyl_via_so3_wigner(
         ph.rot, {la, lb, lc, ld}, modes, prescale, rot_pure.data(), global_acc);
 }
 
-// PH-frame X axis builder: AB_x == 0 always, so I(l,k,j,i) = I(l,k,j+i,0),
-// shrinking the table (la + 1)x and skipping the `i = 1..la` transfer loop.
-inline void build_direct_rys_axis_simd_ph_x(
-    int la, int lb, int lc, int ld,
-    const Simd& c00, const Simd& cp00,
-    const Simd& b10, const Simd& b00, const Simd& bp01,
-    double cd_x,
-    Simd* __restrict__ buf) noexcept
-{
-    const int mmax = la + lb;
-    const int nmax = lc + ld;
-    const int stride = mmax + 1;
-    auto IDX = [&](int l, int k, int j) noexcept {
-        return (l * (lc + 1) + k) * stride + j;
-    };
-
-    buf[IDX(0, 0, 0)] = Simd(1.0);
-    if (nmax >= 1) {
-        buf[IDX(1, 0, 0)] = c00;
-        for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, 0, 0)] =
-                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, 0)] +
-                c00 * buf[IDX(l - 1, 0, 0)];
-        }
-    }
-
-    if (mmax >= 1) {
-        buf[IDX(0, 0, 1)] = cp00;
-        for (int j = 2; j <= mmax; ++j) {
-            buf[IDX(0, 0, j)] =
-                Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(0, 0, j - 2)] +
-                cp00 * buf[IDX(0, 0, j - 1)];
-        }
-        if (nmax >= 1) {
-            buf[IDX(1, 0, 1)] = b00 + c00 * cp00;
-            for (int j = 2; j <= mmax; ++j) {
-                buf[IDX(1, 0, j)] =
-                    Simd(static_cast<double>(j - 1)) * bp01 * buf[IDX(1, 0, j - 2)] +
-                    b00 * buf[IDX(0, 0, j - 1)] +
-                    cp00 * buf[IDX(1, 0, j - 1)];
-            }
-        }
-    }
-
-    for (int j = 1; j <= mmax; ++j) {
-        for (int l = 2; l <= nmax; ++l) {
-            buf[IDX(l, 0, j)] =
-                Simd(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0, j)] +
-                Simd(static_cast<double>(j)) * b00 * buf[IDX(l - 1, 0, j - 1)] +
-                c00 * buf[IDX(l - 1, 0, j)];
-        }
-    }
-
-    if (cd_x == 0.0) {
-        for (int k = 1; k <= lc; ++k) {
-            const int lmax = nmax - k;
-            for (int l = 0; l <= lmax; ++l) {
-                for (int j = 0; j <= mmax; ++j) {
-                    buf[IDX(l, k, j)] = buf[IDX(l + 1, k - 1, j)];
-                }
-            }
-        }
-    } else {
-        const Simd v_cdx(cd_x);
-        for (int k = 1; k <= lc; ++k) {
-            const int lmax = nmax - k;
-            for (int l = 0; l <= lmax; ++l) {
-                for (int j = 0; j <= mmax; ++j) {
-                    buf[IDX(l, k, j)] =
-                        buf[IDX(l + 1, k - 1, j)] - v_cdx * buf[IDX(l, k - 1, j)];
-                }
-            }
-        }
-    }
-}
-
 // PH-frame Y axis builder: AB_y == CD_y == 0, absorbing `seed` = v_root_pref.
 inline void build_direct_rys_axis_simd_ph_y_seeded(
     int la, int lb, int lc, int ld,
@@ -616,12 +543,6 @@ inline DirectRysFrame prepare_direct_frame_ph(
         frame.rotate_origin[k] = A[k];
     }
     compute_ph_rotation(A, B, C, D, frame.ph);
-    frame.bra_second[0] = 0.0;
-    frame.bra_second[1] = 0.0;
-    frame.bra_second[2] = frame.ph.rij;
-    frame.ket_second[0] = frame.ph.xyzik[0] + frame.ph.xzkl[0];
-    frame.ket_second[1] = frame.ph.xyzik[1];
-    frame.ket_second[2] = frame.ph.xyzik[2] + frame.ph.xzkl[1];
     frame.AB[0] = 0.0;
     frame.AB[1] = 0.0;
     frame.AB[2] = -frame.ph.rij;
@@ -770,9 +691,9 @@ void accumulate_direct_compact_hybrid(
     if (!has_full && !has_lr) return;
     const int nroots = (la + lb + lc + ld) / 2 + 1;
     const std::size_t full_axis_size =
-        static_cast<std::size_t>(plan.nmax + 1) * (lc + 1) * (plan.mmax + 1) * (la + 1);
+        static_cast<std::size_t>(ld + 1) * (lc + 1) * (lb + 1) * (la + 1);
     const std::size_t ax_stride =
-        PhFrame ? static_cast<std::size_t>(plan.nmax + 1) * (lc + 1) * (plan.mmax + 1)
+        PhFrame ? static_cast<std::size_t>(ld + 1) * (lc + 1) * (plan.mmax + 1)
                 : full_axis_size;
     const std::size_t ay_stride =
         PhFrame ? static_cast<std::size_t>(plan.nmax + 1) * (plan.mmax + 1)
@@ -799,6 +720,9 @@ void accumulate_direct_compact_hybrid(
     for (int ibp = 0; ibp < n_bra_pairs; ++ibp) {
         const auto& bp = bra_pairs[ibp];
         const Simd v_bp_half_inv(bp.half_inv);
+        const Simd v_bp_m1x(bp.minus_first[0]);
+        const Simd v_bp_m1y(bp.minus_first[1]);
+        const Simd v_bp_m1z(bp.minus_first[2]);
         const Simd v_bp_m2x(bp.minus_second[0]);
         const Simd v_bp_m2y(bp.minus_second[1]);
         const Simd v_bp_m2z(bp.minus_second[2]);
@@ -809,6 +733,7 @@ void accumulate_direct_compact_hybrid(
             const Simd& v_k_half_inv,
             const Simd& v_b10t,
             const Simd& v_bp01t,
+            const Simd& v_k_m1x, const Simd& v_k_m1y, const Simd& v_k_m1z,
             const Simd& v_k_m2x, const Simd& v_k_m2y, const Simd& v_k_m2z,
             const Simd& v_cx, const Simd& v_cy, const Simd& v_cz,
             const Simd& v_cpx, const Simd& v_cpy, const Simd& v_cpz,
@@ -817,37 +742,52 @@ void accumulate_direct_compact_hybrid(
                 Simd v_tr, v_seed;
                 load_batch_tr_seed(b, v_tr, v_seed);
                 const Simd v_b00 = v_ex41h * v_tr;
-                const Simd v_b10 = v_k_half_inv - v_b10t * v_tr;
-                const Simd v_bp01 = v_bp_half_inv - v_bp01t * v_tr;
+                const Simd v_b10 = rys_fnmadd_exact(v_b10t, v_tr, v_k_half_inv);
+                const Simd v_bp01 = rys_fnmadd_exact(v_bp01t, v_tr, v_bp_half_inv);
 
                 Simd* ax_dst = scr.axis_x.data() + static_cast<std::size_t>(b) * ax_stride;
                 Simd* ay_dst = scr.axis_y.data() + static_cast<std::size_t>(b) * ay_stride;
                 Simd* az_dst = scr.axis_z.data() + static_cast<std::size_t>(b) * az_stride;
                 if constexpr (PhFrame) {
-                    build_direct_rys_axis_simd_ph_x(
-                        la, lb, lc, ld,
-                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                    build_direct_rys_axis_3idx_ket_vrr(
+                        plan.mmax, lc, ld, one,
+                        rys_fmadd_exact(v_cx, v_tr, v_k_m1x),
+                        rys_fmadd_exact(v_cx, v_tr, v_k_m2x),
+                        rys_fnmadd_exact(v_cpx, v_tr, v_bp_m2x),
                         v_b10, v_b00, v_bp01, CD[0], ax_dst);
                     build_direct_rys_axis_simd_ph_y_seeded(
                         la, lb, lc, ld, v_seed,
-                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                        rys_fmadd_exact(v_cy, v_tr, v_k_m2y),
+                        rys_fnmadd_exact(v_cpy, v_tr, v_bp_m2y),
                         v_b10, v_b00, v_bp01, ay_dst);
                     build_direct_rys_axis_simd_seeded(
                         la, lb, lc, ld, one,
-                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                        rys_fmadd_exact(v_cz, v_tr, v_k_m1z),
+                        rys_fmadd_exact(v_cz, v_tr, v_k_m2z),
+                        rys_fnmadd_exact(v_cpz, v_tr, v_bp_m1z),
+                        rys_fnmadd_exact(v_cpz, v_tr, v_bp_m2z),
                         v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
                 } else {
                     build_direct_rys_axis_simd_seeded(
                         la, lb, lc, ld, one,
-                        v_k_m2x + v_cx * v_tr, v_bp_m2x - v_cpx * v_tr,
+                        rys_fmadd_exact(v_cx, v_tr, v_k_m1x),
+                        rys_fmadd_exact(v_cx, v_tr, v_k_m2x),
+                        rys_fnmadd_exact(v_cpx, v_tr, v_bp_m1x),
+                        rys_fnmadd_exact(v_cpx, v_tr, v_bp_m2x),
                         v_b10, v_b00, v_bp01, CD[0], AB[0], ax_dst);
                     build_direct_rys_axis_simd_seeded(
                         la, lb, lc, ld, v_seed,
-                        v_k_m2y + v_cy * v_tr, v_bp_m2y - v_cpy * v_tr,
+                        rys_fmadd_exact(v_cy, v_tr, v_k_m1y),
+                        rys_fmadd_exact(v_cy, v_tr, v_k_m2y),
+                        rys_fnmadd_exact(v_cpy, v_tr, v_bp_m1y),
+                        rys_fnmadd_exact(v_cpy, v_tr, v_bp_m2y),
                         v_b10, v_b00, v_bp01, CD[1], AB[1], ay_dst);
                     build_direct_rys_axis_simd_seeded(
                         la, lb, lc, ld, one,
-                        v_k_m2z + v_cz * v_tr, v_bp_m2z - v_cpz * v_tr,
+                        rys_fmadd_exact(v_cz, v_tr, v_k_m1z),
+                        rys_fmadd_exact(v_cz, v_tr, v_k_m2z),
+                        rys_fnmadd_exact(v_cpz, v_tr, v_bp_m1z),
+                        rys_fnmadd_exact(v_cpz, v_tr, v_bp_m2z),
                         v_b10, v_b00, v_bp01, CD[2], AB[2], az_dst);
                 }
             }
@@ -868,6 +808,12 @@ void accumulate_direct_compact_hybrid(
 
             const Simd v_k_half_inv =
                 make_simd4(k0.half_inv, k1.half_inv, k2.half_inv, k3.half_inv);
+            const Simd v_k_m1x =
+                make_simd4(k0.minus_first[0], k1.minus_first[0], k2.minus_first[0], k3.minus_first[0]);
+            const Simd v_k_m1y =
+                make_simd4(k0.minus_first[1], k1.minus_first[1], k2.minus_first[1], k3.minus_first[1]);
+            const Simd v_k_m1z =
+                make_simd4(k0.minus_first[2], k1.minus_first[2], k2.minus_first[2], k3.minus_first[2]);
             const Simd v_k_m2x =
                 make_simd4(k0.minus_second[0], k1.minus_second[0], k2.minus_second[0], k3.minus_second[0]);
             const Simd v_k_m2y =
@@ -916,6 +862,7 @@ void accumulate_direct_compact_hybrid(
                            0.5 * ex41_lane[2], 0.5 * ex41_lane[3]),
                 v_k_half_inv,
                 load_simd(b10t_lane), load_simd(bp01t_lane),
+                v_k_m1x, v_k_m1y, v_k_m1z,
                 v_k_m2x, v_k_m2y, v_k_m2z,
                 load_simd(cx_lane), load_simd(cy_lane), load_simd(cz_lane),
                 load_simd(cpx_lane), load_simd(cpy_lane), load_simd(cpz_lane),
@@ -950,6 +897,7 @@ void accumulate_direct_compact_hybrid(
                 Simd(kp.half_inv),
                 Simd(bp.zeta * kp.half_inv * ex41),
                 Simd(kp.zeta * bp.half_inv * ex41),
+                Simd(kp.minus_first[0]), Simd(kp.minus_first[1]), Simd(kp.minus_first[2]),
                 Simd(kp.minus_second[0]), Simd(kp.minus_second[1]), Simd(kp.minus_second[2]),
                 Simd(bp.zeta * pqx * ex41), Simd(bp.zeta * pqy * ex41), Simd(bp.zeta * pqz * ex41),
                 Simd(kp.zeta * pqx * ex41), Simd(kp.zeta * pqy * ex41), Simd(kp.zeta * pqz * ex41),
@@ -1028,8 +976,8 @@ void contract_rys_cart_from_pairs_full_direct(
         la, lb, lc, ld, ab_zero, cd_zero ? 2 : 0, ab_zero, cd_zero);
 
     auto& scr = direct_rys_scratch();
-    prepare_direct_pairs_in_frame(frame, bra_pairs, n_bra_pairs, frame.bra_second, scr.bra);
-    prepare_direct_pairs_in_frame(frame, ket_pairs, n_ket_pairs, frame.ket_second, scr.ket);
+    prepare_direct_pairs_in_frame(frame, bra_pairs, n_bra_pairs, frame.AB, scr.bra);
+    prepare_direct_pairs_in_frame(frame, ket_pairs, n_ket_pairs, frame.CD, scr.ket);
 
     const bool reduced = (plan.nRepAB < plan.nAB || plan.nRepCD < plan.nCD);
     double* rep_target = acc;
@@ -1092,8 +1040,8 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
         la, lb, lc, ld, /*ab_reduce_xy=*/true, cd_reduce_mode, reduce_ab_z, reduce_cd_z);
 
     auto& scr = direct_rys_scratch();
-    prepare_direct_pairs_in_frame(frame, bra_pairs, n_bra_pairs, frame.bra_second, scr.bra);
-    prepare_direct_pairs_in_frame(frame, ket_pairs, n_ket_pairs, frame.ket_second, scr.ket);
+    prepare_direct_pairs_in_frame(frame, bra_pairs, n_bra_pairs, frame.AB, scr.bra);
+    prepare_direct_pairs_in_frame(frame, ket_pairs, n_ket_pairs, frame.CD, scr.ket);
 
     const std::size_t rep_sz = static_cast<std::size_t>(plan.nRepAB) * plan.nRepCD;
     if (scr.rep.size() < rep_sz) scr.rep.resize(rep_sz);

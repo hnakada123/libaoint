@@ -338,10 +338,15 @@ int choose_derivative_dropped_center(
         const std::array<double, 4> max_exp{
             shell_max_exp(*shells[0]), shell_max_exp(*shells[1]),
             shell_max_exp(*shells[2]), shell_max_exp(*shells[3])};
+        auto pair_axis_cost = [](int l0, int l1, bool same_center) noexcept {
+            const double full_2d = static_cast<double>((l0 + 1) * (l1 + 1));
+            if (!same_center) return full_2d;
+            const double sum_1d = static_cast<double>(l0 + l1 + 1);
+            return (l0 == 0 || l1 == 0) ? sum_1d : (0.35 * full_2d + 0.65 * sum_1d);
+        };
 
-        int best_excess_hrr = std::numeric_limits<int>::max();
         double best_cost = std::numeric_limits<double>::infinity();
-        double best_drop_exp = std::numeric_limits<double>::infinity();
+        double best_drop_exp = -1.0;
         for (int pos = 0; pos < 4; ++pos) {
             if ((center_mask & (1u << pos)) == 0) continue;
             const unsigned m = center_mask & ~(1u << pos);
@@ -356,35 +361,17 @@ int choose_derivative_dropped_center(
             const int max_e = std::max(std::max(le0, le1), std::max(le2, le3));
             if (max_e > kEngineMaxL) continue;
 
-            // Match compute_rys_quartet_deriv{1,2}_direct's pair-order canonicalization:
-            // each pair transfers the smaller extended angular momentum via HRR.
-            const int bra_small = std::min(le0, le1);
-            const int bra_large = std::max(le0, le1);
-            const int ket_small = std::min(le2, le3);
-            const int ket_large = std::max(le2, le3);
-
-            // Avoid pushing a non-coincident pair past 4 HRR stages when another
-            // drop candidate keeps it lower (e.g., dropping a d shell in (gg|dd) d2
-            // forces both g shells to l_ext=6 and magnifies AB^6 cancellation).
-            const int bra_hrr = same_ab ? 0 : bra_small;
-            const int ket_hrr = same_cd ? 0 : ket_small;
-            const int excess_hrr = std::max(0, std::max(bra_hrr, ket_hrr) - 4);
-
-            double cost = static_cast<double>(ket_small + ket_large + 1) * (ket_small + 1) *
-                          (bra_small + bra_large + 1) * (bra_small + 1);
+            // Compact HRR-free Direct Rys builds [ld_e+1][lc_e+1][lb_e+1][la_e+1]
+            // directly via 4-center VRR (collapsing to 1D sum along coincident pairs).
+            double cost = pair_axis_cost(le0, le1, same_ab) *
+                          pair_axis_cost(le2, le3, same_cd);
             for (int c = 0; c < 4; ++c) {
                 if (m & (1u << c)) cost += 0.35 * ncart(bl[c]);
             }
-            // On exact ties, drop the more diffuse shell so the tighter shell
-            // becomes the VRR origin (larger l_ext) and avoids HRR cancellation.
+            // On exact ties, drop the tighter shell to avoid scaling its active
+            // derivative slices by large 2*alpha / 4*alpha^2 factors.
             const double drop_exp = max_exp[static_cast<std::size_t>(pos)];
-            const bool better =
-                (excess_hrr < best_excess_hrr) ||
-                (excess_hrr == best_excess_hrr &&
-                 (cost < best_cost ||
-                  (cost == best_cost && drop_exp < best_drop_exp)));
-            if (better) {
-                best_excess_hrr = excess_hrr;
+            if (cost < best_cost || (cost == best_cost && drop_exp > best_drop_exp)) {
                 best_cost = cost;
                 best_drop_exp = drop_exp;
                 dropped = pos;
