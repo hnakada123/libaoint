@@ -1,6 +1,6 @@
 # Rys Quadrature T_MAX Table
 
-> 正式な解説（導出含む）: [Rys多項式の根と重みの算出](../../docs/oldhtml/rys_polynomials_implementation.html#hermite)
+> 正式な解説（導出含む）: [Rys多項式の根と重みの算出](../../docs/rys-quadrature.html#hermite)
 
 Hermite 多項式補間による Rys 求積法の根・重みが機械精度で計算できる最小
 自然数 T = T_MAX を N=1..13 について計算した結果。

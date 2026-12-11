@@ -126,5 +126,5 @@ cmake --build build --target test_rys_quadrature -j4
 ctest --test-dir build -R '^rys_quadrature_moments$' --output-on-failure
 ```
 
-[実装版HTML](../../docs/oldhtml/rys_polynomials_implementation.html)には、154区間の全次数表と
+[Rys 多項式の根と重みの算出](../../docs/rys-quadrature.html)には、154区間の全次数表と
 4倍精度のモーメント検査を再現するC++プログラムを掲載している。

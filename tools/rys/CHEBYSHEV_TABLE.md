@@ -1,6 +1,6 @@
 # Chebyshev Interpolation Degree P (Tables 6–16, extended to N = 1..13)
 
-> 正式な解説（導出含む）: [Rys多項式の根と重みの算出](../../docs/oldhtml/rys_polynomials_implementation.html#chebyshev)
+> 正式な解説（導出含む）: [Rys多項式の根と重みの算出](../../docs/rys-quadrature.html#chebyshev)
 
 内部ノート Tables 6–16 (各 N, α, T_MAX について Chebyshev 補間多項式の次数 P を
 小区間数 M の関数として与える表) を、機械精度 (DBL_EPSILON ≈ 2.220446×10⁻¹⁶)

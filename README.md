@@ -198,22 +198,17 @@ libint2 の実際の振る舞いです。シムが対応していない項目は
   核引力の一次・二次微分では次数 l_a + l_b + d までの R^{(c)}_tuv を 4 電荷バッチあたり 1 回だけ構築し、
   添字シフトで全電荷微分・シェル微分へ 1 パス縮約した上で並進不変性により復元する。
 
-### 由来
+### 参考文献・実装の根拠
 
-PH+MD カーネルは、論文だけを入力とする clean-room 手順で書かれています。各部分の由来と参考文献は
-[`docs/PROVENANCE.md`](docs/PROVENANCE.md) にまとめています。
+PH+MD 生成カーネルと座標回転は、公開論文の数式・幾何学的定義に基づく独自実装です（K. Ishimura, S. Nagase, *Theor. Chem. Acc.* **120**, 185–189 (2008), [DOI: 10.1007/s00214-007-0295-5](https://doi.org/10.1007/s00214-007-0295-5)；L. E. McMurchie, E. R. Davidson, *J. Comput. Phys.* **26**, 218–231 (1978)；J. A. Pople, W. J. Hehre, *J. Comput. Phys.* **27**, 161–168 (1978)）。Direct Rys 求積と根・重みの補間表は Dupuis–Rys–King（*J. Chem. Phys.* **65**, 111 (1976)；*J. Comput. Chem.* **4**, 154 (1983)）および Obara–Saika（*J. Chem. Phys.* **84**, 3963 (1986)）、実球面調和空間での $SO(3)$ Wigner-$D$ 回転は Pinchon–Hoggan（*J. Phys. A: Math. Theor.* **40**, 1597 (2007)）に基づきます。
 
 ## 解説ドキュメント
 
-[`docs/README.md`](docs/README.md)（および HTML 目次 [`docs/oldhtml/index.html`](docs/oldhtml/index.html)）にアルゴリズム解説・数値例・設計メモがあります（日本語・オフライン閲覧可能）。
+[`docs/index.html`](docs/index.html) に利用ガイド・演算子別リファレンス・アルゴリズム解説・精度検証報告書があります（日本語・ブラウザで直接閲覧可能）。
 
-* **アルゴリズム解説（HTML）**：[PH 回転 + McMurchie–Davidson 法](docs/oldhtml/phmd_method.html)、[Rys 求積法](docs/oldhtml/rys_method.html)、[一次・二次微分（shift-and-fold）](docs/oldhtml/eri_first_derivative.html)、[型別ディスパッチ表](docs/oldhtml/eri_dispatch_matrix.html)
-* **手計算例・Rys 数表（HTML）**：[(dp|ps) の計算例](docs/oldhtml/dpps_example.html)、[生成器の項の並べ替え](docs/oldhtml/generator_reorder_example.html)、Rys 多項式の根と重み（[入門](docs/oldhtml/rys_polynomials_beginner.html)・[実装と 154 区間数表](docs/oldhtml/rys_polynomials_implementation.html)）
-* **理論・設計メモ（Markdown）**：[円筒対称性による独立成分の削減](docs/theory/cylindrical_symmetry_reduction.md)、
-  [PH+MD の clean-room 論文ノート](docs/clean_room/phmd_paper_notes.md)、
-  [微分 ERI で効果がなかった方式](docs/dev/derivative_eri_deadends.md)
-
-HTML のページはブラウザで直接開いて読む形式です（[`docs/oldhtml/index.html`](docs/oldhtml/index.html) から各ページを辿れます）。
+* **入門・組み込みガイド**：[重なり積分の計算](docs/overlap.html)、[基底関数データの作成と渡し方](docs/guide/basis-data.html)、[BasisContext と Evaluator / Workspace](docs/guide/basis-context.html)、[行列・テンソルの一括計算](docs/guide/matrices.html)、[勾配・Hessian への足し込み](docs/guide/gradient-hessian.html)
+* **二電子積分・理論解説**：[電子反発積分（Coulomb・交換行列と PH+MD / Rys アルゴリズム）](docs/eri/jk.html)、[Gauss–Rys 求積法による二電子積分と微分](docs/gauss-rys.html)、[Rys 多項式の根と重みの算出（154 区間 Chebyshev 数表）](docs/rys-quadrature.html)
+* **微分・用途・精度検証**：[計算できる微分](docs/derivatives.html)、[積分と微分の用途](docs/uses.html)、[4 倍精度参照値による計算精度の検証](docs/accuracy.html)
 
 ## 生成コードの再生成
 
@@ -487,7 +482,7 @@ src/*.cpp                     公開 C++ / C99 API 層（規格化・並び・�
 src/engine/                   積分エンジン（PH+MD, Direct Rys, Wigner-D, 一電子積分, 3c1e 重なり, 一般二体核, 2 中心 DF）
 src/engine/generated/         生成カーネル・ディスパッチ表・Boys 表・Yukawa 表・Rys 係数表（tools/ で再生成）
 tools/                        生成器（phmd_codegen/, Boys 表, Yukawa 表, Rys 係数表）・解説用スクリプト・単体テスト
-docs/                         公式ホームページ（index.html）・利用マニュアル・理論解説、旧解説（oldhtml/）、理論メモ、由来（PROVENANCE.md）
+docs/                         公式ホームページ（index.html）・利用ガイド・演算子別解説・理論解説・精度検証報告書
 tests/                        テスト（4 倍精度参照実装 reference_eri.hpp・reference_1e.hpp・reference_kernels.hpp・reference_rys.hpp を含む）
 examples/                     使用例
 benchmarks/                   libint2・qcint との速度・精度比較（ベンチマーク報告書を含む）、

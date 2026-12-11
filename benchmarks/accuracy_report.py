@@ -1103,7 +1103,7 @@ def cause_section(c, res):
         <h3>3 つの計算経路</h3>
         <p>libaoint は 4 中心クーロン積分を、シェルの組ごとに次の 3 つの経路のどれかで計算します（<code>src/engine/eri_quartet.cpp</code>）。</p>
         {li(
-            "<strong>PH+MD：</strong>McMurchie–Davidson 法の式を展開して生成したカーネル。角運動量の低い組に使います。",
+            "<strong>PH+MD：</strong>Pople–Hehre の座標回転と McMurchie–Davidson 法を組み合わせた Ishimura–Nagase の方法（<em>Theor. Chem. Acc.</em> <strong>120</strong>, 185–189 (2008), DOI: <a href=\"https://doi.org/10.1007/s00214-007-0295-5\">10.1007/s00214-007-0295-5</a>）の式を記号展開して生成したカーネル。角運動量の低い組に使います。",
             "<strong>Direct Rys：</strong>Rys 求積。g 型以上を含む組はすべてこの経路で、f 型までの組は PH+MD と Direct Rys のうち計算費用の見積もりが小さい方で計算されます。",
             "<strong>一般 MD 経路：</strong>クーロン以外の演算子のための、McMurchie–Davidson 法の一般の実装。",
         )}

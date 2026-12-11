@@ -102,7 +102,7 @@
         <h3>1.2 PH+MD 法との役割分担</h3>
         <p>重み関数 <span class="math">exp(−T t<sup>2</sup>)</span> がパラメータ <span class="math">T</span> に依存するため、求積点 <span class="math">t<sub>α</sub><sup>2</sup>(T)</span> と重み <span class="math">W<sub>α</sub>(T)</span> は原始対の組ごとに変わります（高速な算出法と 154 区間 Chebyshev 数表の詳細は<a href="rys-quadrature.html">Rys 多項式の根と重みの算出</a>を参照してください）。その代わり、いったん <span class="math">(t<sub>α</sub><sup>2</sup>, W<sub>α</sub>)</span> を得れば、どのような角運動量の組も同じコンパクトなループ構造で計算できます。</p>
         <ul>
-          <li><strong>低い角運動量（すべて d 以下かつ <span class="math">L ≤ 6</span>）</strong>：記号展開した直線コードの PH+MD 法（Pople–Hehre 回転 + McMurchie–Davidson 法、<a href="eri/jk.html#algorithm">電子反発積分の計算アルゴリズム</a>）を使います。</li>
+          <li><strong>低い角運動量（すべて d 以下かつ <span class="math">L ≤ 6</span>）</strong>：Pople–Hehre 座標回転と McMurchie–Davidson 法を組み合わせた Ishimura–Nagase の方法（<em>Theor. Chem. Acc.</em> <strong>120</strong>, 185–189 (2008)）に基づく、記号展開した直線コードの PH+MD 法（<a href="eri/jk.html#algorithm">電子反発積分の計算アルゴリズム</a>）を使います。</li>
           <li><strong>高い角運動量（g・h・i 型シェルを含む 4 つ組）</strong>：展開式が巨大になる生成コード方式ではなく、コード量が角運動量によらず一定で中間配列も小さい Gauss–Rys 求積法（Direct Rys）を使います。</li>
           <li><strong>境界領域（f 型シェルを含む組や <span class="math">L ≥ 7</span> の組）</strong>：スクリーニング後に残った原始関数対の数 <span class="math">(K<sub>bra</sub>, K<sub>ket</sub>)</span> と 4 中心が同一平面にあるかどうかから、<code>prefer_phmd_quartet_k</code> と <code>evaluate_rys_direct_cost_envelope</code>（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a>）で実行時間を見積もり、速い経路を自動選択します。</li>
         </ul>
@@ -354,6 +354,7 @@
           <li>J. Rys, M. Dupuis, H. F. King, <em>&ldquo;Computation of electron repulsion integrals using the Rys quadrature method&rdquo;</em>, J. Comput. Chem. <strong>4</strong>, 154–157 (1983). DOI: <a href="https://doi.org/10.1002/jcc.540040206">10.1002/jcc.540040206</a>.</li>
           <li>S. Obara, A. Saika, <em>&ldquo;Efficient recursive computation of molecular integrals over Cartesian Gaussian functions&rdquo;</em>, J. Chem. Phys. <strong>84</strong>, 3963–3974 (1986). DOI: <a href="https://doi.org/10.1063/1.450106">10.1063/1.450106</a>.</li>
           <li>D. Pinchon, P. E. Hoggan, <em>&ldquo;Rotation matrices for real spherical harmonics: general rotations of atomic orbitals in space-fixed axes&rdquo;</em>, J. Phys. A: Math. Theor. <strong>40</strong>, 1597–1610 (2007). DOI: <a href="https://doi.org/10.1088/1751-8113/40/7/011">10.1088/1751-8113/40/7/011</a>.</li>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
         </ol>
       </div>
     </section>

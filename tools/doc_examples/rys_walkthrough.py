@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Rys quadrature ERI walkthrough — numeric companion to docs/oldhtml/rys_method.html.
+"""Rys quadrature ERI walkthrough — numeric companion to docs/gauss-rys.html.
 
 Follows libaoint's Rys engine (src/engine/rys_direct.cpp) step by step on
 the SAME primitive quartet as tools/doc_examples/dpps.py ((dp|ps), single primitives,

@@ -51,7 +51,7 @@ inline PhmdCoreParams make_phmd_core_params(const QuartetConfig& config) noexcep
 // and hence P (midpoint of I,J weighted by exponents) lies on the z-axis,
 // so PA_x = PA_y = PB_x = PB_y = 0; QC_y = QD_y = 0 (since K,L share a y).
 //
-// Clean-room implementation from the geometric definition (Ishimura & Nagase,
+// Independent implementation from the geometric definition (Ishimura & Nagase,
 // Theor Chem Acc 120:185, 2008). out.rot is stored as the global->rotated
 // matrix (its rows are the new x, y, z axes), so
 //   v_rotated[a] = sum_b out.rot[a][b] * v_global[b].

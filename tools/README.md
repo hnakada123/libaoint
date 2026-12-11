@@ -69,6 +69,6 @@ python3 tools/fetch_basis.py --list-presets
 | `regenerate.py` | 上の生成器をまとめて実行する入口 |
 | `requirements.txt` | Python 生成器・解説スクリプトの依存パッケージ一覧 |
 | `tests/` | コード生成器（`phmd_codegen/`・`codegen_common.py`・マニフェスト整合）および `fetch_basis.py` の単体テスト |
-| `doc_examples/` | 解説ページ（`docs/oldhtml/`）の数値例を再現するスクリプト：`dpps.py`（(dp\|ps) を通常の MD と PH 回転 MD で計算）、`dpps_reorder_check.py`、`dpps_generator_order.py`、`rys_walkthrough.py`。numpy・scipy が必要 |
+| `doc_examples/` | (dp\|ps) 四重項の数値例を再現・照合するスクリプト：`dpps.py`（通常の MD と PH 回転 MD の比較）、`dpps_reorder_check.py`、`dpps_generator_order.py`、`rys_walkthrough.py`。numpy・scipy が必要 |
 
-PH+MD 生成器の由来（clean-room 手順）は [`../docs/PROVENANCE.md`](../docs/PROVENANCE.md) を参照してください。
+PH+MD 生成器は K. Ishimura, S. Nagase, *Theor. Chem. Acc.* **120**, 185–189 (2008)（[DOI: 10.1007/s00214-007-0295-5](https://doi.org/10.1007/s00214-007-0295-5)）の漸化式（Eq. 13, 14, 16, 17）に基づく独自実装です（アルゴリズム概要は [`../docs/eri/jk.html`](../docs/eri/jk.html#algorithm) を参照）。

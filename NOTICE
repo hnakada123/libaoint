@@ -9,8 +9,7 @@ PH+MD integral kernels
 ============================================================================
 
 The Pople-Hehre + McMurchie-Davidson (PH+MD) kernels and their generator
-are a clean-room implementation of the published algorithm (see
-docs/PROVENANCE.md):
+are an independent implementation derived from the published equations in:
 
   K. Ishimura and S. Nagase, "A new algorithm of two-electron repulsion
   integral calculations: a combination of Pople-Hehre and McMurchie-Davidson
