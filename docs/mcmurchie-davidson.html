@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>McMurchie–Davidson 法による分子積分と微分 | libaoint</title>
+  <meta name="description" content="McMurchie–Davidson 法による一電子・二電子積分と原子核座標微分の理論と実装。2 中心ガウス積の Hermite ガウス展開 E、Boys 関数と四面体補助積分 R_tuv、一電子積分、3 段 sum-factorization と一般二電子核、(dp|ps) の数値例、Hermite 添字シフトによる 1 パス微分まで解説します。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li aria-current="page">McMurchie–Davidson 法</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · MCMURCHIE–DAVIDSON METHOD</p>
+        <h1>McMurchie–Davidson 法による分子積分と微分</h1>
+        <p class="lead">2 つの直交座標ガウス基底関数の積を合成中心 <span class="math">P</span> まわりの Hermite ガウス関数の線形結合へ展開し、角運動量を担う 1 次元展開係数 <span class="math">E<sub>t</sub><sup>ij</sup></span> と演算子を担う 3 次元補助積分 <span class="math">R<sub>tuv</sub></span> に分離する McMurchie–Davidson 法の理論と、libaoint における一電子積分・2/3 中心 DF・一般二電子核・1 パス微分の実装を解説します。</p>
+      </div>
+      <aside class="def-card" aria-label="Hermite 展開公式">
+        <p class="eyebrow">HERMITE GAUSSIAN EXPANSION</p>
+        <span class="math">Ω<sub>ij</sub>(x) = K<sub>AB,x</sub> Σ<sub>t=0</sub><sup>i+j</sup> E<sub>t</sub><sup>ij</sup> Λ<sub>t</sub>(x<sub>P</sub>, p)</span>
+        <p>中心 A, B のガウス積を合成中心 P の Hermite ガウス関数 Λ<sub>t</sub> = (∂/∂P<sub>x</sub>)<sup>t</sup> exp(−p x<sub>P</sub><sup>2</sup>) で展開し、多中心積分を中心間変位 P − Q の微分へと帰着させます。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#principle"><span class="toc-num">01</span>基本原理</a></li>
+        <li><a href="#hermite-e"><span class="toc-num">02</span>展開係数 E</a></li>
+        <li><a href="#hermite-r"><span class="toc-num">03</span>Boys 関数と R</a></li>
+        <li><a href="#one-electron"><span class="toc-num">04</span>一電子積分</a></li>
+        <li><a href="#two-electron"><span class="toc-num">05</span>二電子と 3 段縮約</a></li>
+        <li><a href="#walkthrough"><span class="toc-num">06</span>(dp|ps) 例</a></li>
+        <li><a href="#derivatives"><span class="toc-num">07</span>1 パス微分</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>実装と文献</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="principle" aria-labelledby="principle-title">
+      <h2 class="section-title" id="principle-title"><span class="sec-num">01</span>基本原理と libaoint での位置づけ</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">E<sup>ij</sup><sub>t</sub> × R<sub>tuv</sub></span><span class="acc-stat-label">対の角運動量（1 次元展開係数 E）と演算子核（3 次元 Hermite 積分 R）を分離</span></li>
+        <li><span class="acc-stat-value">(L+1)(L+2)(L+3)/6</span><span class="acc-stat-label">次数 t + u + v ≤ L のコンパクト四面体 Hermite 配列（<code>hermite.hpp</code>）</span></li>
+        <li><span class="acc-stat-value">320 区間 × 7 次</span><span class="acc-stat-label">Boys 関数 F<sub>m</sub>(T) の Chebyshev 数表（&lt; 0.03 ULP）と中間域厳密漸化式</span></li>
+        <li><span class="acc-stat-value">1e・DF・一般二体核</span><span class="acc-stat-label">一電子積分、2・3 中心 DF、一般二電子演算子、および PH+MD 法の共通基盤</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 なぜ Hermite ガウス関数で展開するのか</h3>
+        <p>中心 <span class="math">A</span> の原始直交座標ガウス関数と中心 <span class="math">B</span> の原始直交座標ガウス関数の積は、ガウス積の定理によって合成中心 <span class="math">P = (αA + βB) / p</span>（<span class="math">p = α + β</span>）のガウス関数に多項式 <span class="math">(x − A<sub>x</sub>)<sup>i</sup> (x − B<sub>x</sub>)<sup>j</sup></span> が掛かった形になります。このまま二項展開してクーロン積分に入れると、各べき乗ごとに異なる積分が現れます。</p>
+        <p>McMurchie と Davidson（1978）の着想は、多項式×ガウス関数を「中心座標 <span class="math">P<sub>x</sub></span> に関する微分」で表される <strong>Hermite ガウス関数</strong></p>
+        <p class="formula">Λ<sub>t</sub>(x<sub>P</sub>, p) = (∂ / ∂P<sub>x</sub>)<sup>t</sup> exp(−p (x − P<sub>x</sub>)<sup>2</sup>)</p>
+        <p>の線形結合に書き換えることです。微分 <span class="math">∂ / ∂P<sub>x</sub></span> は積分記号の外へ括り出せるため、どのような高角運動量のクーロン積分や一般二体積分も、まずは球対称な <span class="math">(ss)</span> 電荷分布どうしの基本積分（Boys 関数 <span class="math">F<sub>m</sub>(T)</span> や一般コア積分 <span class="math">G<sub>m</sub>(ρ, T)</span>）を求め、それに中心間変位 <span class="math">P − Q</span> の漸化式を掛けて作った補助積分 <span class="math">R<sub>tuv</sub></span> と展開係数 <span class="math">E<sup>ij</sup><sub>t</sub></span> を縮約するだけで統一的に計算できます。</p>
+
+        <h3>1.2 libaoint における 3 つの MD エンジンと他手法との連携</h3>
+        <p>libaoint では、McMurchie–Davidson 法を次の 3 つの層で使い分けています。</p>
+        <ul>
+          <li><strong>一電子積分エンジン（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>md_1e.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_nuclear.cpp"><code>md_1e_nuclear.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/grid_potential_1e.cpp"><code>grid_potential_1e.cpp</code></a>）</strong>：重なり・運動エネルギー・多極子・opVop は <span class="math">t = 0</span> 成分の 1 次元因数分解で、核引力とグリッド静電ポテンシャルは 4/8 電荷 SIMD の <span class="math">R<sub>tuv</sub></span> と 3 段 Hermite 縮約で評価します（4 節）。</li>
+          <li><strong>2・3 中心 DF と一般二電子エンジン（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/df_2center.cpp"><code>df_2center.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>md_general.cpp</code></a>）</strong>：密度フィッティング用の 2・3 中心積分、および生成カーネルの対象外となる高角運動量の非クーロン二体演算子（ガウス型ジェミナル・Slater・湯川・<span class="math">r<sub>12</sub></span>）を、四面体 Hermite 表と 3 段 sum-factorization で任意の角運動量（<span class="math">l ≤ 8</span>）まで評価します（5 節）。</li>
+          <li><strong>PH+MD 生成カーネル（詳細は<a href="phmd.html">PH+MD 法による二電子積分とコード生成</a>）</strong>：s・p・d の全 4 中心型（<span class="math">L ≤ 8</span>）と f 殻（<span class="math">L ≤ 7</span>）では、Pople–Hehre 座標回転で <span class="math">E</span> と <span class="math">R</span> のゼロ・定数パターンを作り出し、本ページの漸化式をコンパイル前に完全展開した 4 レーン SIMD 直線コードで評価します（クーロン積分の高角運動量域は<a href="gauss-rys.html">Gauss–Rys 求積法</a>が担います）。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="hermite-e" aria-labelledby="hermite-e-title">
+      <h2 class="section-title" id="hermite-e-title"><span class="sec-num">02</span>Hermite 展開係数 E<sup>ij</sup><sub>t</sub> と 1 次元重なり</h2>
+      <div class="prose acc-prose">
+        <h3>2.1 展開係数 E<sup>ij</sup><sub>t</sub> の 3 項漸化式</h3>
+        <p>1 つの軸（たとえば <span class="math">x</span> 軸）について、中心 <span class="math">A</span>（指数 <span class="math">α</span>、次数 <span class="math">i</span>）と中心 <span class="math">B</span>（指数 <span class="math">β</span>、次数 <span class="math">j</span>）の原始ガウス関数の積は、<span class="math">p = α + β</span>、<span class="math">P<sub>x</sub> = (αA<sub>x</sub> + βB<sub>x</sub>) / p</span>、<span class="math">K<sub>AB,x</sub> = exp(−αβ (A<sub>x</sub> − B<sub>x</sub>)<sup>2</sup> / p)</span> として次のように厳密に展開されます。</p>
+        <p class="formula">(x − A<sub>x</sub>)<sup>i</sup> exp(−α (x − A<sub>x</sub>)<sup>2</sup>) (x − B<sub>x</sub>)<sup>j</sup> exp(−β (x − B<sub>x</sub>)<sup>2</sup>)<br>　= K<sub>AB,x</sub> Σ<sub>t=0</sub><sup>i+j</sup> E<sup>ij</sup><sub>t</sub> Λ<sub>t</sub>(x<sub>P</sub>, p)</p>
+        <p>前因子 <span class="math">K<sub>AB</sub> = K<sub>AB,x</sub> K<sub>AB,y</sub> K<sub>AB,z</sub></span> を別に括り出す規約（<code>hermite.hpp</code> の <code>build_hermite_pair_expansion</code> および <code>md_1e_internal.hpp</code> の <code>compute_e_coefficients</code>）では、種は <span class="math">E<sup>00</sup><sub>0</sub> = 1</span>（範囲外の <span class="math">t &lt; 0</span> または <span class="math">t &gt; i + j</span> では <span class="math">E<sup>ij</sup><sub>t</sub> = 0</span>）となり、<span class="math">(x − A<sub>x</sub>) Λ<sub>t</sub> = [1 / (2p)] Λ<sub>t+1</sub> + (P<sub>x</sub> − A<sub>x</sub>) Λ<sub>t</sub> + t Λ<sub>t−1</sub></span> の恒等式から次の 3 項漸化式が得られます。</p>
+        <p class="formula">E<sup>i+1,j</sup><sub>t</sub> = [ 1 / (2p) ] E<sup>ij</sup><sub>t−1</sub> + (P<sub>x</sub> − A<sub>x</sub>) E<sup>ij</sup><sub>t</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub><br>E<sup>i,j+1</sup><sub>t</sub> = [ 1 / (2p) ] E<sup>ij</sup><sub>t−1</sub> + (P<sub>x</sub> − B<sub>x</sub>) E<sup>ij</sup><sub>t</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub></p>
+        <p>実装では絶対座標 <span class="math">P<sub>x</sub> − A<sub>x</sub></span> の引き算による丸め誤差を避けるため、相対変位 <span class="math">P<sub>x</sub> − A<sub>x</sub> = −(β / p)(A<sub>x</sub> − B<sub>x</sub>)</span>、<span class="math">P<sub>x</sub> − B<sub>x</sub> = +(α / p)(A<sub>x</sub> − B<sub>x</sub>)</span> から直接計算します。3 次元の展開係数は各軸の積 <span class="math">E<sup>ab</sup><sub>tuv</sub> = E<sup>a<sub>x</sub>b<sub>x</sub></sup><sub>t</sub> E<sup>a<sub>y</sub>b<sub>y</sub></sup><sub>u</sub> E<sup>a<sub>z</sub>b<sub>z</sub></sup><sub>v</sub></span> です。</p>
+
+        <h3>2.2 t = 0 成分と Obara–Saika 型 1 次元重なり漸化式</h3>
+        <p>Hermite ガウス関数を全空間 <span class="math">(−∞, ∞)</span> で積分すると、<span class="math">t ≥ 1</span> はすべて微分形の表面項となって消え、<span class="math">t = 0</span> だけが残ります。</p>
+        <p class="formula">∫<sub>−∞</sub><sup>∞</sup> Λ<sub>t</sub>(x<sub>P</sub>, p) dx = √(π / p) · δ<sub>t,0</sub></p>
+        <p>したがって規格化前の 1 次元重なり積分は <span class="math">S<sub>ij</sub> = √(π / p) K<sub>AB,x</sub> E<sup>ij</sup><sub>0</sub></span> に一致します。さらに <span class="math">E<sup>ij</sup><sub>1</sub> = [1 / (2p)] (i E<sup>i−1,j</sup><sub>0</sub> + j E<sup>i,j−1</sup><sub>0</sub>)</span> を <span class="math">t = 0</span> の漸化式へ代入して <span class="math">t ≥ 1</span> を消去すると、<span class="math">s<sub>ij</sub> = E<sup>ij</sup><sub>0</sub></span> だけで閉じた 2 添字漸化式（Obara–Saika の 1 次元重なり漸化式と同型）が得られます。</p>
+        <p class="formula">s<sub>00</sub> = 1<br>s<sub>i+1,j</sub> = (P<sub>x</sub> − A<sub>x</sub>) s<sub>ij</sub> + [ 1 / (2p) ] (i s<sub>i−1,j</sub> + j s<sub>i,j−1</sub>)<br>s<sub>i,j+1</sub> = (P<sub>x</sub> − B<sub>x</sub>) s<sub>ij</sub> + [ 1 / (2p) ] (i s<sub>i−1,j</sub> + j s<sub>i,j−1</sub>)</p>
+        <p><code>md_1e.cpp</code> の <code>compute_overlap_1d_dim_t</code> はこの閉じた漸化式を直接評価するため、クーロンポテンシャルを含まない一電子積分では <span class="math">t ≥ 1</span> の Hermite 表を作る必要がありません。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="hermite-r" aria-labelledby="hermite-r-title">
+      <h2 class="section-title" id="hermite-r-title"><span class="sec-num">03</span>Boys 関数と四面体 Hermite クーロン積分 R<sub>tuv</sub></h2>
+      <div class="prose acc-prose">
+        <h3>3.1 Boys 関数 F<sub>m</sub>(T) の 3 領域高精度評価</h3>
+        <p>クーロン相互作用の基本積分となる Boys 関数 <span class="math">F<sub>m</sub>(T) = ∫<sub>0</sub><sup>1</sup> t<sup>2m</sup> exp(−T t<sup>2</sup>) dt</span>（<span class="math">m ≤ 15</span>）は、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/boys_eval.hpp"><code>src/engine/boys_eval.hpp</code></a> において引数 <span class="math">T ≥ 0</span> の大きさに応じた 3 領域で評価します。</p>
+        <ul>
+          <li><strong>小・中領域（<span class="math">0 ≤ T &lt; 40</span>）</strong>：区間を幅 <span class="math">ΔT = 0.125</span> の 320 個の等間隔セルに分割し、各セル・各次数 <span class="math">m ∈ [0, 15]</span> ごとに多倍長計算（<code>tools/gen_chebyshev_boys_grid.py</code>）で経済化した 7 次多項式を Horner 法（4 レーン SIMD では 2×2 アンパック＋7 段 FMA、マイクロコード化された <code>vgatherdpd</code> を回避）で直接評価します。最大絶対誤差は <span class="math">2.53 × 10<sup>−18</sup></span>（<span class="math">0.03</span> ULP 未満）です。</li>
+          <li><strong>遷移領域（<span class="math">40 ≤ T &lt; 72</span>、高次 m を要する核引力・一般二体核）</strong>：<span class="math">T ≥ 40</span> では <span class="math">erf(√T) = 1</span> が倍精度で厳密に成立するため <span class="math">F<sub>0</sub>(T) = ½√(π / T)</span> ですが、高次（たとえば一電子積分の二次微分で <span class="math">m = 12</span>）では漸近式が落とす <span class="math">exp(−T)</span> 項が <span class="math">T = 40</span> で相対 <span class="math">1.14 × 10<sup>−7</sup></span> 残ります。そこで <code>boys_func_exact_midrange</code>（SIMD 版は <code>boys_exact_simd.hpp</code>）が
+            <p class="formula">F<sub>m+1</sub>(T) = [ (2m + 1) F<sub>m</sub>(T) − exp(−T) ] / (2T)</p>
+            を上向きに回します。<span class="math">(2m + 1) / (2T) &lt; 1</span> であるため、上向き漸化式でも桁落ちや誤差増幅は起きません。</li>
+          <li><strong>大 T 漸近領域（<span class="math">T ≥ 72</span>、または低次 ERI での <span class="math">T ≥ 40</span>）</strong>：<span class="math">exp(−T)</span> が倍精度の丸め限界未満となるため、<span class="math">F<sub>0</sub>(T) = ½√(π / T)</span> から無指数関数の漸近漸化式 <span class="math">F<sub>m+1</sub>(T) = (2m + 1) F<sub>m</sub>(T) / (2T)</span> で高速に立ち上げます。</li>
+        </ul>
+
+        <h3>3.2 コンパクト四面体配列による R<sup>(m)</sup><sub>tuv</sub> 漸化式</h3>
+        <p>補助積分 <span class="math">R<sup>(m)</sup><sub>tuv</sub>(ρ, P − Q)</span> は、種 <span class="math">R<sup>(m)</sup><sub>000</sub></span> から <span class="math">P − Q</span> の各成分を掛けて補助次数 <span class="math">m</span> を 1 つずつ消費しながら <span class="math">(t, u, v)</span> を上げていきます。</p>
+        <p class="formula">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T),　T = ρ |P − Q|<sup>2</sup><br>R<sup>(m)</sup><sub>t+1,u,v</sub> = (P<sub>x</sub> − Q<sub>x</sub>) R<sup>(m+1)</sup><sub>t,u,v</sub> + t R<sup>(m+1)</sup><sub>t−1,u,v</sub></p>
+        <p><span class="math">u, v</span> 軸も同型であり、最終的に必要なのは <span class="math">m = 0</span> の <span class="math">R<sub>tuv</sub> ≡ R<sup>(0)</sup><sub>tuv</sub></span>（<span class="math">t + u + v ≤ L</span>）です。<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/hermite.hpp"><code>src/engine/hermite.hpp</code></a> の <code>TetrahedralHermiteTables</code> は、立方体配列 <span class="math">(L + 1)<sup>3</sup></span> の約 6 分の 1 にあたる <span class="math">N<sub>H</sub>(L) = (L + 1)(L + 2)(L + 3) / 6</span> 要素だけのコンパクト四面体番号と親リンク（<code>lower1</code>, <code>lower2</code>, <code>axis</code>, <code>coef</code>）をコンパイル後初回に前計算しておき、<code>eval_tetrahedral_hermite_r</code> が 2 本のピンポンバッファを使って <span class="math">m = L → 0</span> へ順次更新します（<code>double</code>・4 レーン <code>Vec4d</code>・8 レーン <code>Vec8d</code> で同一のテンプレートコードを共有）。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="one-electron" aria-labelledby="one-electron-title">
+      <h2 class="section-title" id="one-electron-title"><span class="sec-num">04</span>一電子積分への適用：1D 因数分解と多電荷 SIMD</h2>
+      <div class="prose acc-prose">
+        <h3>4.1 1 次元テーブルで完結する積分（重なり・運動エネルギー・多極子・opVop）</h3>
+        <p>クーロン核を含まない一電子演算子は <span class="math">x, y, z</span> 軸に分離するため、2.2 節の 1 次元重なり表 <span class="math">s<sub>ij</sub></span>（必要なら次数を <span class="math">+1, +2</span> 広げた表）の組み合わせだけで計算できます（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/one_electron.cpp"><code>src/engine/one_electron.cpp</code></a>）。</p>
+        <ul>
+          <li><strong>重なり積分</strong>：<span class="math">⟨a | b⟩ = (π / p)<sup>3/2</sup> K<sub>AB</sub> s<sup>x</sup><sub>a<sub>x</sub>b<sub>x</sub></sub> s<sup>y</sup><sub>a<sub>y</sub>b<sub>y</sub></sub> s<sup>z</sup><sub>a<sub>z</sub>b<sub>z</sub></sub></span>（<a href="overlap.html#algorithm">重なり積分の計算アルゴリズム</a>）。</li>
+          <li><strong>運動エネルギー積分</strong>：右側の原始関数に <span class="math">−½ (d<sup>2</sup> / dx<sup>2</sup>)</span> を作用させた 1 次元因子 <span class="math">D<sup>x</sup><sub>ij</sub> = −2β<sup>2</sup> s<sup>x</sup><sub>i,j+2</sub> + β(2j + 1) s<sup>x</sup><sub>ij</sub> − ½ j(j − 1) s<sup>x</sup><sub>i,j−2</sub></span> を拡張表 <span class="math">s<sub>i, j+2</sub></span> から作り、<span class="math">(π / p)<sup>3/2</sup> K<sub>AB</sub> (D<sup>x</sup> s<sup>y</sup> s<sup>z</sup> + s<sup>x</sup> D<sup>y</sup> s<sup>z</sup> + s<sup>x</sup> s<sup>y</sup> D<sup>z</sup>)</span> として評価します。</li>
+          <li><strong>電気多極子と opVop</strong>：原点 <span class="math">O</span> まわりのモーメント <span class="math">⟨a | (x − O<sub>x</sub>)<sup>k</sup> | b⟩</span> は同じ 1 次元積分の二項シフトから計算し、球面多極子は Perez–Jordá–Yang の実正則固体調和漸化式で射影します。相対論的ポテンシャル項 <code>opVop</code> は運動量演算子による角運動量 <span class="math">l ± 1</span> シフトを核引力に組み合わせて評価します。</li>
+        </ul>
+
+        <h3>4.2 核引力・静電ポテンシャルと 3 段 Hermite sum-factorization</h3>
+        <p>位置 <span class="math">C<sub>c</sub></span>・電荷 <span class="math">Z<sub>c</sub></span> の原子核群からの核引力ポテンシャル（および任意グリッド点 <span class="math">R<sub>G</sub></span> での静電ポテンシャル）は、電子 2 側を指数 <span class="math">∞</span> の点電荷（換算指数 <span class="math">ρ → p</span>、<span class="math">T<sub>c</sub> = p |P − C<sub>c</sub>|<sup>2</sup></span>）とみなした McMurchie–Davidson 式で表されます（有限ガウス核 <span class="math">exp(−ζ r<sup>2</sup>)</span> や距離分離核 <span class="math">erf(ωr)/r</span> では <span class="math">p → pζ/(p + ζ)</span> または <span class="math">pω<sup>2</sup>/(p + ω<sup>2</sup>)</span> にスケーリングします；<a href="guide/matrices.html#algorithm">組み込みガイド 04</a>）。</p>
+        <p class="formula">⟨a | V | b⟩ = (2π / p) K<sub>AB</sub> Σ<sub>t+u+v ≤ l<sub>a</sub>+l<sub>b</sub></sub> E<sup>a<sub>x</sub>b<sub>x</sub></sup><sub>t</sub> E<sup>a<sub>y</sub>b<sub>y</sub></sup><sub>u</sub> E<sup>a<sub>z</sub>b<sub>z</sub></sup><sub>v</sub><br>　× [ Σ<sub>c</sub> (−Z<sub>c</sub>) R<sub>tuv</sub>(p, P − C<sub>c</sub>) ]</p>
+        <p><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_nuclear.cpp"><code>src/engine/md_1e_nuclear.cpp</code></a> では次の 2 段の高速化を行っています。</p>
+        <ol class="steps">
+          <li><div><strong>点電荷の SIMD バッチ化と R<sub>tuv</sub> の先行和。</strong> <span class="math">R<sub>tuv</sub></span> の漸化式構造は電荷位置によらないため、4 個（<code>Vec4d</code>）または 8 個（<code>Vec8d</code>）の原子核を SIMD レーンに並べて同時に <span class="math">R<sub>tuv</sub></span> を構築します。微分なしの積分では全原子核についての重み付き和 <span class="math">R<sup>sum</sup><sub>tuv</sub> = Σ<sub>c</sub> (−Z<sub>c</sub>) R<sub>tuv</sub>(p, P − C<sub>c</sub>)</span> を先に足し切るため、後段の <span class="math">E × R</span> 縮約は原子数によらず原始関数対あたり 1 回だけで済みます。</div></li>
+          <li><div><strong>3 段 Hermite sum-factorization（<span class="math">O(l<sup>7</sup>) → O(l<sup>5</sup>)</span>）。</strong> 全直交座標成分 <span class="math">(a, b)</span> ごとに 3 重和 <span class="math">Σ<sub>tuv</sub></span> をそのまま回すと高角運動量で演算量が急増するため、まず <span class="math">z</span> 軸で <span class="math">T<sub>1</sub>(a<sub>z</sub>, b<sub>z</sub>; t, u) = Σ<sub>v</sub> E<sup>a<sub>z</sub>b<sub>z</sub></sup><sub>v</sub> R<sub>tuv</sub></span>（<code>build_t1_z_table</code>）を作り、続けて <span class="math">y</span> 軸・<span class="math">x</span> 軸の順に段階縮約します。</div></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap section" id="two-electron" aria-labelledby="two-electron-title">
+      <h2 class="section-title" id="two-electron-title"><span class="sec-num">05</span>4 中心二電子積分・3 段縮約・一般二体核への拡張</h2>
+      <div class="prose acc-prose">
+        <h3>5.1 4 中心二電子積分の Hermite 展開式</h3>
+        <p>bra 対 <span class="math">(ab|</span>（合成中心 <span class="math">P</span>、指数和 <span class="math">p</span>）と ket 対 <span class="math">|cd)</span>（合成中心 <span class="math">Q</span>、指数和 <span class="math">q</span>）の双方を Hermite ガウス関数で展開します。ket 側の微分 <span class="math">∂ / ∂Q<sub>x</sub> = −∂ / ∂(P<sub>x</sub> − Q<sub>x</sub>)</span> は <span class="math">P − Q</span> に関する微分と符号が反転するため、ket 側の Hermite 次数 <span class="math">(τ, μ, ν)</span> には符号因子 <span class="math">(−1)<sup>τ+μ+ν</sup></span> が掛かります。</p>
+        <p class="formula">(ab | g(r<sub>12</sub>) | cd) = [ 2π<sup>5/2</sup> / (pq √(p + q)) ] K<sub>AB</sub> K<sub>CD</sub><br>　× Σ<sub>tuv</sub> E<sup>ab</sup><sub>tuv</sub> Σ<sub>τμν</sub> (−1)<sup>τ+μ+ν</sup> E<sup>cd</sup><sub>τμν</sub> R<sub>t+τ, u+μ, v+ν</sub></p>
+        <p>ここで <span class="math">R<sub>T,U,V</sub></span>（<span class="math">T + U + V ≤ L = l<sub>a</sub> + l<sub>b</sub> + l<sub>c</sub> + l<sub>d</sub></span>）は、等方的な二体演算子 <span class="math">g(r<sub>12</sub>)</span> のコア積分 <span class="math">G<sub>m</sub>(ρ, T) = (−∂ / ∂T)<sup>m</sup> G<sub>0</sub>(ρ, T)</span> に <span class="math">(−2ρ)<sup>m</sup></span> を掛けた種 <span class="math">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> G<sub>m</sub>(ρ, T)</span> から、3.2 節とまったく同じ四面体漸化式 <code>eval_tetrahedral_hermite_r</code> で構築されます（クーロン核 <span class="math">g(r) = 1/r</span> のとき <span class="math">G<sub>m</sub>(ρ, T) = F<sub>m</sub>(T)</span>）。</p>
+
+        <h3>5.2 一般二電子エンジンでの 3 段 sum-factorization と 4-ket SIMD</h3>
+        <p><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>src/engine/md_general.cpp</code></a> では、あらかじめ ket 原始対の展開係数に符号を織り込んだ <span class="math">Ẽ<sup>cd</sup><sub>τ</sub> = (−1)<sup>τ</sup> E<sup>cd</sup><sub>τ</sub></span>（<code>HermitePairExpansion::E_neg</code>）を前計算し、4 つの ket 原始対ごとに 4 レーン SIMD（<code>Vec4d</code>）でコア積分 <span class="math">G<sub>m</sub></span> と四面体 <span class="math">R<sub>T,U,V</sub></span> を評価したあと、次の 2 段階の 3 段 sum-factorization で縮約します。</p>
+        <ul>
+          <li><strong>ket 側の 3 段縮約（<code>contract_hermite_ket_3stage</code>）</strong>：各原始対組の <span class="math">R<sub>t+τ, u+μ, v+ν</sub></span> に対し、<span class="math">z<sub>ket</sub>(ν) → y<sub>ket</sub>(μ) → x<sub>ket</sub>(τ)</span> の順に 1 軸ずつ <span class="math">Ẽ<sup>cd</sup></span> を縮約し、bra 原始対ループの外側にある中間行列 <span class="math">Y[h<sub>bra</sub>, cd]</span>（サイズ <span class="math">N<sub>H</sub>(l<sub>a</sub> + l<sub>b</sub>) × n<sub>cd</sub></span>）へ累積します。</li>
+          <li><strong>bra 側の 3 段縮約</strong>：ket ループが完了した <span class="math">Y[h<sub>bra</sub>, cd]</span> に対し、同じ bra 原始対の <span class="math">E<sup>ab</sup><sub>t</sub>, E<sup>ab</sup><sub>u</sub>, E<sup>ab</sup><sub>v</sub></span> を <span class="math">x<sub>bra</sub>(t) → y<sub>bra</sub>(u) → z<sub>bra</sub>(v)</span> の順に掛けて最終的な <span class="math">(ab|cd)</span> ブロックへ足し込みます。これにより ket 原始対ループ内で bra の直交座標成分を展開する無駄が省かれます。</li>
+        </ul>
+
+        <h3>5.3 対応する一般二体核 G<sub>m</sub>(ρ, T) と 2・3 中心 DF 評価器</h3>
+        <p><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/two_body_core.cpp"><code>src/engine/two_body_core.cpp</code></a> は、9 種類の基本核項（<code>KernelKind</code>：<code>coulomb</code>、<code>erf_coulomb</code>、ガウス型ジェミナル <code>gaussian</code> / <code>gaussian_coulomb</code> / <code>r2_gaussian</code>、<code>delta</code>、<code>r12</code>、<code>yukawa</code>、<code>slater</code>）の線形結合に対してスカラー版と 4 レーン SIMD 版の <span class="math">G<sub>m</sub>(ρ, T)</span> を提供します（各核の <span class="math">G<sub>m</sub></span> の閉じた式は<a href="geminal/f12.html#algorithm">ジェミナル</a>・<a href="yukawa/jk.html#algorithm">湯川</a>・<a href="stg/f12.html#algorithm">Slater</a>・<a href="r12/jk.html#algorithm">電子間距離</a>の各ガイドを参照）。とくに湯川核・Slater 核では、同次射影境界値法（<span class="math">T ≤ 30</span>）と Thomas 三重対角法（大 <span class="math">T</span>／高次）により、下向き漸化式の除算や上向き漸化式の桁落ちを避けて全次数を安定に評価します。</p>
+        <p>また、補助基底を使う 2 中心積分 <span class="math">(P | W | Q)</span>（<code>BraKet::xs_xs</code>）では、片側の対に 2 中心のずれが存在しない（単中心、<span class="math">PA = 0</span>）ため、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/df_2center.cpp"><code>df_2center.cpp</code></a> の <code>SingleCenterHermiteShell</code> が実球面調和関数の調和性（<span class="math">∇<sup>2</sup> S<sub>lm</sub> = 0</span> により <span class="math">t + u + v &lt; l</span> の偶数次項がすべて消滅する性質）を取り込んだ疎 CSR スロット表で <span class="math">R<sub>tuv</sub></span> から直接出力空間へ縮約します。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="walkthrough" aria-labelledby="walkthrough-title">
+      <h2 class="section-title" id="walkthrough-title"><span class="sec-num">06</span>(dp|ps) 四重項の McMurchie–Davidson 通し数値例</h2>
+      <div class="prose acc-prose">
+        <p><a href="gauss-rys.html#walkthrough">Gauss–Rys 求積法（04 節）</a>および<a href="phmd.html#walkthrough">PH+MD 法（04 節）</a>とまったく同一の単一原始クーロン四重項 <span class="math">(dp|ps)</span>（非正規化：<span class="math">A = (0, 0, 0), α = 1.8, l<sub>a</sub> = 2</span>；<span class="math">B = (0.5, −0.3, 1.1), β = 1.1, l<sub>b</sub> = 1</span>；<span class="math">C = (1.4, 0.9, −0.4), γ = 1.2, l<sub>c</sub> = 1</span>；<span class="math">D = (2.1, −0.6, 0.7), δ = 0.7, l<sub>d</sub> = 0</span>）について、座標回転を行わない素の McMurchie–Davidson 法で先頭成分 <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> を計算します。</p>
+        <ul>
+          <li>共通骨格：<span class="math">p = 2.9</span>、<span class="math">q = 1.9</span>、<span class="math">ρ = 5.51 / 4.8 ≈ 1.147916666666667</span>、<span class="math">T = ρ |P − Q|<sup>2</sup> ≈ 2.913554181790684</span></li>
+          <li>前因子（<span class="math">K<sub>AB</sub> K<sub>CD</sub></span> 込み）：<span class="math">pref = [ 2π<sup>5/2</sup> / (pq √(p + q)) ] K<sub>AB</sub> K<sub>CD</sub> ≈ 0.175434006438916</span></li>
+          <li><span class="math">x</span> 軸の幾何量：<span class="math">P<sub>x</sub> − A<sub>x</sub> ≈ 0.189655172413793</span>、<span class="math">P<sub>x</sub> − B<sub>x</sub> ≈ −0.310344827586207</span>、<span class="math">1 / (2p) ≈ 0.172413793103448</span>；<span class="math">Q<sub>x</sub> − C<sub>x</sub> ≈ 0.257894736842105</span>、<span class="math">1 / (2q) ≈ 0.263157894736842</span>；<span class="math">P<sub>x</sub> − Q<sub>x</sub> ≈ −1.468239564428312</span></li>
+        </ul>
+        <p>成分 <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> では <span class="math">y, z</span> 軸のべきがすべて 0（<span class="math">E<sup>00</sup><sub>0</sub> = 1</span>）なので、<span class="math">u = v = μ = ν = 0</span> の項だけが生き残ります。まず <span class="math">F<sub>0</sub>(T), …, F<sub>4</sub>(T)</span> から種 <span class="math">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T)</span> を作り、3.2 節の漸化式で <span class="math">R<sub>t,0,0</sub></span>（<span class="math">0 ≤ t ≤ 4</span>）を求めます。</p>
+      </div>
+
+      <h3 class="acc-caption">表 6-1　Boys 関数、種 R<sup>(m)</sup><sub>000</sub>、および x 軸 Hermite 積分 R<sub>t,0,0</sub>（T = 2.913554181790684）</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Boys 関数と x 軸 Hermite クーロン積分 R_{t,0,0}">
+        <thead>
+          <tr><th scope="col" class="num">次数 m / t</th><th scope="col" class="num">F<sub>m</sub>(T)</th><th scope="col" class="num">種 R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T)</th><th scope="col" class="num">R<sub>t,0,0</sub> ≡ R<sup>(0)</sup><sub>t,0,0</sub></th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">0</td><td class="num">5.110049618773493e−01</td><td class="num">5.110049618773493e−01</td><td class="num">5.110049618773493e−01</td></tr>
+          <tr><td class="num">1</td><td class="num">7.837892767579879e−02</td><td class="num">−1.799449547890213e−01</td><td class="num">2.642023020405050e−01</td></tr>
+          <tr><td class="num">2</td><td class="num">3.103671921884073e−02</td><td class="num">1.635899130479039e−01</td><td class="num">1.727103061669874e−01</td></tr>
+          <tr><td class="num">3</td><td class="num">1.731581650955025e−02</td><td class="num">−2.095386041429325e−01</td><td class="num">−5.735182319884485e−02</td></tr>
+          <tr><td class="num">4</td><td class="num">1.148567256720009e−02</td><td class="num">3.190934281628267e−01</td><td class="num">−7.366005060576597e−01</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>次に 2.1 節の 3 項漸化式で求めた bra 側の <span class="math">E<sup>2,1</sup><sub>t</sub></span>（<span class="math">t = 0, 1, 2, 3</span>）と、ket 側の符号付き係数 <span class="math">(−1)<sup>τ</sup> E<sup>1,0</sup><sub>τ</sub></span>（<span class="math">τ = 0</span> で <span class="math">Q<sub>x</sub> − C<sub>x</sub> ≈ 0.257894736842105</span>、<span class="math">τ = 1</span> で <span class="math">−1 / (2q) ≈ −0.263157894736842</span>）を <span class="math">R<sub>t+τ,0,0</sub></span> と掛け合わせて全 8 項を足し上げます。</p>
+      </div>
+
+      <h3 class="acc-caption">表 6-2　E<sup>2,1</sup><sub>t</sub> × (−1)<sup>τ</sup> E<sup>1,0</sup><sub>τ</sub> × R<sub>t+τ,0,0</sub> の 8 項縮約による (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="(d_xx p_x | p_x s) の Hermite 8 項縮約">
+        <thead>
+          <tr><th scope="col" class="num">bra 次数 t</th><th scope="col" class="num">E<sup>2,1</sup><sub>t</sub></th><th scope="col" class="num">τ = 0 項（pref · E<sup>2,1</sup><sub>t</sub> E<sup>1,0</sup><sub>0</sub> R<sub>t,0,0</sub>）</th><th scope="col" class="num">τ = 1 項（−pref · E<sup>2,1</sup><sub>t</sub> E<sup>1,0</sup><sub>1</sub> R<sub>t+1,0,0</sub>）</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">0</td><td class="num">7.277871171429660e−04</td><td class="num">1.682618817585251e−05</td><td class="num">−8.877100691888255e−06</td></tr>
+          <tr><td class="num">1</td><td class="num">7.508507933904628e−02</td><td class="num">8.975248917847971e−04</td><td class="num">−5.986901087918154e−04</td></tr>
+          <tr><td class="num">2</td><td class="num">2.050104555332320e−03</td><td class="num">1.601955785982195e−05</td><td class="num">5.428169796321945e−06</td></tr>
+          <tr><td class="num">3</td><td class="num">5.125261388330803e−03</td><td class="num">−1.329901600098878e−05</td><td class="num">1.742923065006495e−04</td></tr>
+          <tr><th scope="row" colspan="3">全 8 項の合計　(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</th><td class="num"><strong>4.892248886327505e−04</strong></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>得られた値 <span class="math">4.892248886327505 × 10<sup>−4</sup></span> は、<a href="gauss-rys.html#walkthrough">Gauss–Rys 求積法（表 4-2）</a>の 3 点求積和 <span class="math">4.892248886327511 × 10<sup>−4</sup></span>、および C++ の一般 MD 評価器 <code>compute_quartet_general</code> の出力 <span class="math">4.892248886327514 × 10<sup>−4</sup></span> と倍精度の最終ビット（<span class="math">&lt; 10<sup>−18</sup></span>）まで一致します。</p>
+        <p>ただし座標回転をしない素の MD では、<span class="math">(dp|ps)</span> 全 54 成分について非ゼロの <span class="math">E<sub>bra</sub> × E<sub>ket</sub> × R</span> の積が合計 <strong>648 項</strong>現れます。<a href="phmd.html#walkthrough">PH+MD 法</a>では、座標回転によって <span class="math">E</span> のゼロ項を静的に消去することで、同じ四重項をより少ない項数と共有アキュムレータで評価します。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="derivatives" aria-labelledby="derivatives-title">
+      <h2 class="section-title" id="derivatives-title"><span class="sec-num">07</span>Hermite 表現での 1 パス原子核座標微分</h2>
+      <div class="prose acc-prose">
+        <h3>7.1 展開係数 E の微分と一般二体核の 1 パス一次微分</h3>
+        <p>原始ガウス関数の中心微分 <span class="math">∂g<sub>i</sub> / ∂A<sub>x</sub> = 2α g<sub>i+1</sub> − i g<sub>i−1</sub></span> をそのまま Hermite 展開に当てはめると、微分されたシェルの展開係数は、次数を 1 つ（二次微分では 2 つ）上まで伸ばした同じ <span class="math">E</span> 表の線形結合になります。</p>
+        <p class="formula">∂(K<sub>AB,x</sub> E<sup>ij</sup><sub>t</sub>) / ∂A<sub>x</sub> = K<sub>AB,x</sub> (2α E<sup>i+1,j</sup><sub>t</sub> − i E<sup>i−1,j</sup><sub>t</sub>)</p>
+        <p><code>md_general.cpp</code> の <code>compute_quartet_general_deriv1</code> はこの性質を使い、各原始四重項について次数 <span class="math">L + 1</span> までのコア積分 <span class="math">G<sub>m</sub></span> と四面体表 <span class="math">R<sub>tuv</sub></span> を <strong>1 回だけ</strong>構築し、前計算した微分係数表 <code>PairExpansionDeriv1</code> と縮約して全要求中心の勾配を 1 パスで求めます（並進不変性で最も高コストな 1 中心を省略して復元します）。</p>
+
+        <h3>7.2 点電荷微分・2 中心 DF 微分の Hermite 添字シフト</h3>
+        <p>さらに Hermite ガウス表現の強みが際立つのが、核引力の<strong>原子核（点電荷）位置 <span class="math">C<sub>c</sub></span> についての微分</strong>と、<strong>2 中心 DF 積分 <span class="math">(P | W | Q)</span> の中心微分</strong>です。<span class="math">R<sub>tuv</sub></span> 自身が <span class="math">P − C<sub>c</sub></span>（または <span class="math">P − Q</span>）に関する微分で定義されているため、中心微分は<strong>係数の乗算すら伴わない単なる添字の 1 シフト</strong>になります。</p>
+        <p class="formula">∂R<sub>tuv</sub>(p, P − C<sub>c</sub>) / ∂C<sub>c,x</sub> = −R<sub>t+1,u,v</sub>(p, P − C<sub>c</sub>)<br>∂<sup>2</sup>R<sub>tuv</sub>(p, P − C<sub>c</sub>) / ∂C<sub>c,x</sub> ∂C<sub>c,y</sub> = +R<sub>t+1,u+1,v</sub>(p, P − C<sub>c</sub>)</p>
+        <p><code>TetrahedralHermiteTables&lt;MaxOrder, true&gt;</code> は各四面体要素 <span class="math">(t, u, v)</span> から <span class="math">+e<sub>λ</sub></span>（3 方向）および <span class="math">+e<sub>λ</sub> + e<sub>μ</sub></span>（6 成分）へ進んだ先の四面体番号配列 <code>shift1</code>・<code>shift2</code> を保持しており、<code>compute_nuclear_deriv1_1pass</code>・<code>compute_nuclear_deriv2_1pass</code>（<code>md_1e_nuclear.cpp</code>）および <code>df_2center.cpp</code> は、次数 <span class="math">L + d</span>（<span class="math">d ∈ {1, 2}</span>）の <span class="math">R<sub>tuv</sub></span> を 1 回だけ評価したあと、添字テーブルを引くだけで全電荷・全中心の一次・二次微分を一括組み立てします（異なる 2 つの点電荷間の二次交差微分は恒等的に 0 のため計算せず、共有ゼロブロックを返します）。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>実装ファイル対応表と参考文献</h2>
+      <h3 class="acc-caption">表 8-1　libaoint における McMurchie–Davidson 系エンジンの実装ファイル</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="McMurchie–Davidson 系エンジンの実装ファイル">
+        <thead><tr><th scope="col">ファイル</th><th scope="col">主な関数・役割</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/hermite.hpp"><code>src/engine/hermite.hpp</code></a></th><td>コンパクト四面体 Hermite 漸化式表 <code>TetrahedralHermiteTables</code>、スカラー/SIMD 共通 <code>eval_tetrahedral_hermite_r</code>、原始対展開 <code>build_hermite_pair_expansion</code>、ket 3 段縮約 <code>contract_hermite_ket_3stage</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/boys_eval.hpp"><code>src/engine/boys_eval.hpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/boys_exact_simd.hpp"><code>boys_exact_simd.hpp</code></a></th><td>320 区間 7 次 Chebyshev 数表と中間域厳密上向き漸化式（<span class="math">40 ≤ T &lt; 72</span>）・漸近式によるスカラー / 4 レーン SIMD Boys 関数評価（表生成は <code>tools/gen_chebyshev_boys_grid.py</code>）</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/one_electron.cpp"><code>one_electron.cpp</code></a></th><td>1 次元因数分解による重なり・運動エネルギー（1 パス 0〜2 次微分）・直交／球面多極子・<code>opVop</code> の評価</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_nuclear.cpp"><code>src/engine/md_1e_nuclear.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/grid_potential_1e.cpp"><code>grid_potential_1e.cpp</code></a></th><td>4/8 電荷 SIMD バッチと 3 段 Hermite sum-factorization による核引力・有限ガウス核・任意グリッド静電ポテンシャルとその 1 パス 1 次・2 次微分</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/two_body_core.cpp"><code>src/engine/two_body_core.cpp</code></a></th><td>一般等方二体核 <code>TwoBodyKernel</code>（クーロン、erf、ガウス型ジェミナル、湯川、Slater、<span class="math">r<sub>12</sub></span>、<span class="math">δ</span>）のスカラー / 4 レーン SIMD コア積分 <span class="math">G<sub>m</sub>(ρ, T)</span></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>src/engine/md_general.cpp</code></a></th><td>一般二体核の 4 中心 McMurchie–Davidson 評価器 <code>compute_quartet_general</code> と 1 パス一次微分 <code>compute_quartet_general_deriv1</code>（<span class="math">l ≤ 8</span>）</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/df_2center.cpp"><code>src/engine/df_2center.cpp</code></a></th><td>実球面調和関数の調和性を利用した疎 CSR 単中心 Hermite 縮約による 2 中心 DF（0〜2 次微分）および 3 中心 DF 評価器</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_reference.cpp"><code>tests/test_reference.cpp</code></a></th><td>独立な 4 倍精度（<code>__float128</code>）McMurchie–Davidson 参照実装（<code>tests/reference_1e.hpp</code>・<code>reference_eri.hpp</code>・<code>reference_kernels.hpp</code>）との照合テスト</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>参考文献</h3>
+        <ol>
+          <li>L. E. McMurchie, E. R. Davidson, <em>&ldquo;One- and two-electron integrals over Cartesian Gaussian functions&rdquo;</em>, J. Comput. Phys. <strong>26</strong>, 218–231 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90092-X">10.1016/0021-9991(78)90092-X</a>.</li>
+          <li>S. Obara, A. Saika, <em>&ldquo;Efficient recursive computation of molecular integrals over Cartesian Gaussian functions&rdquo;</em>, J. Chem. Phys. <strong>84</strong>, 3963–3974 (1986). DOI: <a href="https://doi.org/10.1063/1.450106">10.1063/1.450106</a>.</li>
+          <li>J. M. Pérez-Jordá, W. Yang, <em>&ldquo;A concise redefinition of the solid spherical harmonics and its use in fast multipole methods&rdquo;</em>, J. Chem. Phys. <strong>104</strong>, 8003–8006 (1996). DOI: <a href="https://doi.org/10.1063/1.471517">10.1063/1.471517</a>.</li>
+          <li>T. Helgaker, P. Jørgensen, J. Olsen, <em>Molecular Electronic-Structure Theory</em>, John Wiley &amp; Sons, Chichester (2000), Chapter 9.</li>
+          <li>S. Ten-no, <em>&ldquo;Initiation of explicitly correlated Slater-type geminal theory&rdquo;</em>, Chem. Phys. Lett. <strong>398</strong>, 56–61 (2004). DOI: <a href="https://doi.org/10.1016/j.cplett.2004.09.041">10.1016/j.cplett.2004.09.041</a>.</li>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="guide/matrices.html#algorithm"><span class="page-nav-label">← 関連ガイド</span><span class="page-nav-title">一電子行列（運動エネルギー・核引力）の計算アルゴリズム</span></a>
+        <a class="page-nav-next" href="phmd.html"><span class="page-nav-label">次の解説 →</span><span class="page-nav-title">PH+MD 法による二電子積分とコード生成</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

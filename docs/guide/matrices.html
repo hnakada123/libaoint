@@ -318,7 +318,7 @@ three.<span class="libaoint-api">compute3c_block</span>(0, aux.<span class="liba
       <p>s 型同士では T = (αβ/p)(3 − 2αβ|A − B|²/p) S です。重なりの<a href="../overlap/basic.html">計算例 1</a>（規格化した s 型関数、α = β = 1 bohr<sup>−2</sup>、距離 1 bohr）では、
         αβ/p = ½、括弧の中が 2 なので、T = S = exp(−½) ≈ 0.6065306597 になります。</p>
       <h3>核引力</h3>
-      <p>核引力積分は、<strong>McMurchie–Davidson 法</strong>で計算します。電荷 q、位置 C の点電荷について、次の手順で求めます。</p>
+      <p>核引力積分は、<strong>McMurchie–Davidson 法</strong>で計算します（一電子・二電子を通じた導出と実装の全体像は<a href="../mcmurchie-davidson.html">McMurchie–Davidson 法による分子積分と微分</a>にあります）。電荷 q、位置 C の点電荷について、次の手順で求めます。</p>
       <ol class="steps">
         <li><div><strong>ガウス関数の積を Hermite ガウス関数で展開する。</strong> x 軸では、2 つの関数の積を、中心 P の Hermite ガウス関数（exp(−p x<sub>P</sub>²) の t 階微分）の和で表します。
           展開係数 E<sup>ij</sup><sub>t</sub> は、E<sup>00</sup><sub>0</sub> = 1 から次の漸化式で求めます。

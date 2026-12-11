@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PH+MD 法による二電子積分とコード生成 | libaoint</title>
+  <meta name="description" content="Pople–Hehre 座標回転と McMurchie–Davidson 法を組み合わせた PH+MD 法（Ishimura–Nagase, 2008）と、libaoint における円筒対称・共面パリティ削減、(dp|ps) の数値比較、厳密整数多項式展開と多段 CSE コード生成、微分ペアカーネル、一般二体核への拡張を解説します。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li aria-current="page">PH+MD 法</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · PH+MD GENERATED KERNELS</p>
+        <h1>PH+MD 法による二電子積分とコード生成</h1>
+        <p class="lead">四重項ごとの Pople–Hehre 座標回転で中心差ベクトルの大半を厳密にゼロまたは定数にし、<a href="mcmurchie-davidson.html">McMurchie–Davidson 法</a>の漸化式をコード生成時に整数係数多項式へ展開し尽くす PH+MD エンジン（Ishimura–Nagase, 2008 に基づく独自拡張）の理論・対称性削減・多段 CSE コード生成・実行パイプラインを解説します。</p>
+      </div>
+      <aside class="def-card" aria-label="PH 座標系のゼロ条件">
+        <p class="eyebrow">POPLE–HEHRE ROTATED FRAME</p>
+        <span class="math">PA<sub>x,y</sub> = PB<sub>x,y</sub> = QC<sub>y</sub> = QD<sub>y</sub> = 0</span>
+        <p>bra 軸 AB を新 z 軸、共通垂線 AB × CD を新 y 軸にとることで Hermite 展開の枝を静的に消去し、4 レーン SIMD の直線生成カーネルで評価します。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#principle"><span class="toc-num">01</span>基本原理</a></li>
+        <li><a href="#ph-rotation"><span class="toc-num">02</span>PH 座標回転</a></li>
+        <li><a href="#symmetries"><span class="toc-num">03</span>円筒対称と共面</a></li>
+        <li><a href="#walkthrough"><span class="toc-num">04</span>(dp|ps) 比較</a></li>
+        <li><a href="#codegen"><span class="toc-num">05</span>記号展開と CSE</a></li>
+        <li><a href="#extensions"><span class="toc-num">06</span>微分と一般二体核</a></li>
+        <li><a href="#pipeline"><span class="toc-num">07</span>逆回転とキャッシュ</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>実装と文献</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="principle" aria-labelledby="principle-title">
+      <h2 class="section-title" id="principle-title"><span class="sec-num">01</span>基本原理と守備範囲</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">40 単一型 × 2</span><span class="acc-stat-label">s〜d の全 21 型（L ≤ 8）＋ f 殻 19 型（L ≤ 7）、一般 3D 版と共面 PQ<sub>y</sub> = 0 特化版</span></li>
+        <li><span class="acc-stat-value">60 ペア × 2</span><span class="acc-stat-label">微分用 raised + lowered 同時計算カーネル（L<sub>raised</sub> ≤ 8、一般・共面とも 16 分割）</span></li>
+        <li><span class="acc-stat-value">実行時漸化式 0 回</span><span class="acc-stat-label">コード生成時に E・R 漸化式を多項式へ完全展開し、Boys / コア積分のみ実行時評価</span></li>
+        <li><span class="acc-stat-value">4 レーン SIMD</span><span class="acc-stat-label">Brayton–McMullen 多段 CSE・TSP 分割・二部テンソル縮約によるベクトル化</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 Pople–Hehre 回転と McMurchie–Davidson 法の組み合わせ</h3>
+        <p>縮約度 <span class="math">K</span> のガウス基底関数に対する 4 中心二電子積分では、原始四重項を走る最内ループ（<span class="math">O(K<sup>4</sup>)</span>）の演算数と、縮約後に走る外側ループの演算数の双方が計算時間を左右します。<a href="mcmurchie-davidson.html">素の McMurchie–Davidson 法</a>は漸化式の構造が単純な反面、一般座標系では <span class="math">x, y, z</span> 全方向で 3 項漸化式がフルに生き残るため、縮約が深いシェル対で項数が膨らみます。</p>
+        <p>Ishimura と Nagase（<em>Theor. Chem. Acc.</em> <strong>120</strong>, 185–189 (2008)）は、四重項ごとに直交座標系を回転させる <strong>Pople–Hehre（PH）軸回転</strong>を McMurchie–Davidson（MD）法の前後に挟むことで、以下を同時に達成できることを示しました。</p>
+        <ul>
+          <li><strong>Hermite 展開係数 <span class="math">E</span> の枝刈り</strong>：bra 側の <span class="math">x, y</span> 方向と ket 側の <span class="math">y</span> 方向で中心差が厳密に 0 になり、展開係数の約半分が奇パリティで消滅します。</li>
+          <li><strong><span class="math">PQ<sub>x</sub>, PQ<sub>y</sub></span> のループ不変化</strong>：bra の指数を変えても合成中心 <span class="math">P</span> は <span class="math">z</span> 軸上しか動かないため、<span class="math">PQ<sub>x</sub>, PQ<sub>y</sub></span> が内側の bra 原始対ループで定数になり、ループ外（Stage 2）へ括り出せます。</li>
+        </ul>
+        <p>libaoint はこの PH+MD の数式（同論文の Eq. 13, 14, 16, 17）を出発点とし、さらに<strong>実行時の漸化式テーブル自体を廃止してコンパイル前に整数係数多項式へ完全展開するコード生成器</strong>（<code>tools/phmd_codegen/</code>）、<strong>bra 円筒対称性と <span class="math">C<sub>s</sub></span> 共面鏡映パリティによる成分半減</strong>、<strong>微分ペア同時計算</strong>、および<strong>すべての等方二体演算子へのコア積分差し替え</strong>へと独自に拡張しています。</p>
+
+        <h3>1.2 Direct Rys 求積法との役割分担と費用包絡線ディスパッチ</h3>
+        <p>全項を書き下ろす直線生成カーネルは、ゼロ項の静的除去と定数畳み込みによって低〜中角運動量で圧倒的に高速ですが、総角運動量 <span class="math">L = l<sub>a</sub> + l<sub>b</sub> + l<sub>c</sub> + l<sub>d</sub></span> が上がると多項式の項数が組合せ的に増大し、同時に Hermite 逆変換の演算量が <a href="gauss-rys.html">Gauss–Rys 求積法（Direct Rys）</a>の <span class="math">x, y, z</span> 因子化コストに追い抜かれます。そこで <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a> の <code>prefer_phmd_quartet_k</code> は次のように経路を選びます。</p>
+        <ul>
+          <li><strong>すべて d 以下かつ <span class="math">L ≤ 6</span></strong>：無条件に PH+MD 生成カーネルを選択します。</li>
+          <li><strong>g・h・i 型シェルを含む組、または生成カーネル範囲外（f 殻で <span class="math">L ≥ 8</span>）</strong>：クーロン・距離分離クーロン核では <a href="gauss-rys.html">Direct Rys</a>、それ以外の一般二体核では <a href="mcmurchie-davidson.html#two-electron">一般 MD 経路（<code>md_general.cpp</code>）</a>を選択します。</li>
+          <li><strong>境界領域（s〜d の <span class="math">L ∈ {7, 8}</span>、および f 殻を含む <span class="math">L ≤ 7</span>）</strong>：スクリーニング後の有効原始関数対数 <span class="math">(K<sub>bra</sub>, K<sub>ket</sub>)</span> と 4 中心の共面性（共面なら PH+MD の推定コストを <span class="math">0.45</span> 倍に割引）から線形費用包絡線を評価し、Direct Rys（Global / PH-CYL）と PH+MD のうち速い方を自動選択します。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="ph-rotation" aria-labelledby="ph-rotation-title">
+      <h2 class="section-title" id="ph-rotation-title"><span class="sec-num">02</span>Pople–Hehre 座標回転と漸化式の縮退</h2>
+      <div class="prose acc-prose">
+        <h3>2.1 四重項ごとの右手直交座標系の構成</h3>
+        <p>入力四重項をまず <span class="math">l<sub>a</sub> ≥ l<sub>b</sub></span>、<span class="math">l<sub>c</sub> ≥ l<sub>d</sub></span>、<span class="math">l<sub>a</sub> + l<sub>b</sub> ≥ l<sub>c</sub> + l<sub>d</sub></span> の正準順（<code>canonicalize_phmd</code>）に並べ替え、角運動量の大きい対を bra <span class="math">(A, B)</span> に置きます。その上で <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a> の <code>compute_ph_rotation</code> が中心 <span class="math">A</span> を原点とする新しい右手直交基底 <span class="math">(e<sub>x</sub>, e<sub>y</sub>, e<sub>z</sub>)</span> を構成します。</p>
+        <p class="formula">e<sub>z</sub> = (B − A) / |B − A|<br>e<sub>y</sub> = [ e<sub>z</sub> × (D − C) ] / |e<sub>z</sub> × (D − C)|,　e<sub>x</sub> = e<sub>y</sub> × e<sub>z</sub></p>
+        <p><span class="math">A − B</span> と <span class="math">C − D</span> がほぼ平行で外積のノルムが小さい準共線配置では、<span class="math">1 / sin φ</span> による丸め誤差の増幅を防ぐため 1 段の Gram–Schmidt 再直交化を施して <span class="math">|e<sub>y</sub> · e<sub>z</sub>| ≤ O(ε<sub>mach</sub>)</span> を保証します。また、同心対（<span class="math">|B − A| = 0</span> や <span class="math">|D − C| = 0</span>）や平行対（<span class="math">e<sub>z</sub> ∥ (D − C)</span>）で <span class="math">z</span> 軸まわりの方位角が自由になる場合には、<span class="math">e<sub>y</sub> ∥ e<sub>z</sub> × (C − A)</span> に整列させることで <span class="math">C − A</span> を自動的に <span class="math">xz</span> 平面へ乗せ、次節の共面特化（<span class="math">PQ<sub>y</sub> = 0</span>）を最大限発火させます。</p>
+
+        <h3>2.2 ゼロになる成分と定数になる成分</h3>
+        <p>一般の 3 次元配置では、直線 <span class="math">AB</span>（<span class="math">z</span> 軸）と直線 <span class="math">CD</span> は<strong>ねじれの位置</strong>にあります。<span class="math">e<sub>y</sub></span> は両直線の共通垂線方向であるため、直線 <span class="math">CD</span> の<strong>向き</strong>には <span class="math">y</span> 成分がありません（<span class="math">C′<sub>y</sub> = D′<sub>y</sub></span>）が、<span class="math">CD</span> 自体は平面 <span class="math">y = C′<sub>y</sub></span> 上に浮いています。したがって回転後の幾何量は表 2-1 のように整理されます。</p>
+      </div>
+
+      <h3 class="acc-caption">表 2-1　Pople–Hehre 回転座標系における幾何量の値とアルゴリズム上の効果</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="PH 回転後の幾何量の性質">
+        <thead>
+          <tr><th scope="col">幾何量</th><th scope="col">回転後の値</th><th scope="col">漸化式・ループ構造への効果</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><span class="math">PA<sub>x</sub>, PA<sub>y</sub>, PB<sub>x</sub>, PB<sub>y</sub></span></th><td><strong>厳密に 0</strong></td><td>bra の <span class="math">A, B, P</span> がすべて <span class="math">z</span> 軸上に乗るため、<span class="math">x, y</span> 方向の <span class="math">E</span> 漸化式の中央項が消滅</td></tr>
+          <tr><th scope="row"><span class="math">QC<sub>y</sub>, QD<sub>y</sub></span></th><td><strong>厳密に 0</strong></td><td><span class="math">C′<sub>y</sub> = D′<sub>y</sub> = Q′<sub>y</sub></span> のため、ket の <span class="math">y</span> 方向の <span class="math">E</span> 漸化式でも中央項が消滅</td></tr>
+          <tr><th scope="row"><span class="math">PQ<sub>y</sub> = −Q′<sub>y</sub></span></th><td><strong>四重項全体で定数</strong></td><td>2 直線 <span class="math">AB, CD</span> の共通垂線の符号付き距離（共面なら 0）。原始指数に一切依存しない</td></tr>
+          <tr><th scope="row"><span class="math">PQ<sub>x</sub> = −Q′<sub>x</sub></span></th><td><strong>ket 対ごとに定数</strong></td><td><span class="math">P′<sub>x</sub> = 0</span> のため bra 指数に依存せず、内側の bra ループの外（ket 前処理）へ括り出せる</td></tr>
+          <tr><th scope="row"><span class="math">PA<sub>z</sub>, PB<sub>z</sub>, PQ<sub>z</sub></span></th><td>変動（一般値）</td><td><span class="math">z</span> 軸のみフル 3 項漸化式が残り、bra ループ内で <span class="math">PQ<sub>z</sub> = P′<sub>z</sub> − Q′<sub>z</sub></span> を評価</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>2.3 Hermite 展開係数 E の 2 項化と削減率</h3>
+        <p><a href="mcmurchie-davidson.html#hermite-e">McMurchie–Davidson 法の 3 項漸化式</a>において <span class="math">PA<sub>λ</sub> = PB<sub>λ</sub> = 0</span>（bra の <span class="math">λ ∈ {x, y}</span>、ket の <span class="math">λ = y</span>）を代入すると、次数 <span class="math">t</span> を変えない中央項が脱落して 2 項漸化式になります。</p>
+        <p class="formula">E<sup>i+1,j</sup><sub>t</sub> = [ 1 / (2p) ] E<sup>ij</sup><sub>t−1</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub>　(PA<sub>λ</sub> = PB<sub>λ</sub> = 0)</p>
+        <p>ここから 2 つの強い代数的帰結が同時に導かれます。</p>
+        <ol class="steps">
+          <li><div><strong>偶奇パリティによる半減。</strong> 残った 2 項はいずれも <span class="math">t</span> を <span class="math">±1</span> だけ動かすため、種 <span class="math">E<sup>00</sup><sub>0</sub> = 1</span> から到達できるのは <span class="math">(i + j − t)</span> が偶数の組に限られます。<span class="math">(i + j − t)</span> が奇数の係数は<strong>恒等的に 0</strong> です。</div></li>
+          <li><div><strong>中心 A・B 間の区別消滅。</strong> <span class="math">i</span> を上げる式と <span class="math">j</span> を上げる式が完全に同一になるため、<span class="math">E<sup>ij</sup><sub>t</sub></span> は個別の <span class="math">(i, j)</span> ではなく和 <span class="math">i + j</span> だけの関数になります（たとえば <span class="math">E<sup>2,0</sup><sub>t</sub> = E<sup>1,1</sup><sub>t</sub> = E<sup>0,2</sup><sub>t</sub></span>）。</div></li>
+        </ol>
+      </div>
+
+      <h3 class="acc-caption">表 2-2　bra 対の 1 軸（x または y 方向）における E<sup>ij</sup><sub>t</sub> の独立値の数</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="PH 回転前後の E 係数の独立値数">
+        <thead>
+          <tr><th scope="col">bra 対</th><th scope="col" class="num">全 (i, j, t) 組数</th><th scope="col" class="num">奇パリティで厳密 0</th><th scope="col" class="num">非ゼロ組数</th><th scope="col" class="num">独立な値の数（i + j 同一視）</th><th scope="col" class="num">削減倍率</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">(s, s)</th><td class="num">1</td><td class="num">0</td><td class="num">1</td><td class="num">1</td><td class="num">1.0×</td></tr>
+          <tr><th scope="row">(p, s)</th><td class="num">3</td><td class="num">1</td><td class="num">2</td><td class="num">2</td><td class="num">1.5×</td></tr>
+          <tr><th scope="row">(p, p)</th><td class="num">8</td><td class="num">3</td><td class="num">5</td><td class="num">4</td><td class="num">2.0×</td></tr>
+          <tr><th scope="row">(d, p)</th><td class="num">15</td><td class="num">6</td><td class="num">9</td><td class="num">6</td><td class="num">2.5×</td></tr>
+          <tr><th scope="row">(d, d)</th><td class="num">27</td><td class="num">11</td><td class="num">16</td><td class="num">9</td><td class="num">3.0×</td></tr>
+          <tr><th scope="row">(f, f)</th><td class="num">64</td><td class="num">28</td><td class="num">36</td><td class="num">16</td><td class="num">4.0×</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>対称な <span class="math">(l, l)</span> 対では全 <span class="math">(l + 1)<sup>3</sup></span> 組がちょうど <span class="math">(l + 1)<sup>2</sup></span> 個の独立値に縮み、<span class="math">x</span> 軸と <span class="math">y</span> 軸の双方で <span class="math">(l + 1)</span> 倍ずつ、2 軸の積で <span class="math">(l + 1)<sup>2</sup></span> 倍の削減が効きます。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="symmetries" aria-labelledby="symmetries-title">
+      <h2 class="section-title" id="symmetries-title"><span class="sec-num">03</span>円筒対称性と C<sub>s</sub> 共面鏡映特化による成分削減</h2>
+      <div class="prose acc-prose">
+        <h3>3.1 bra 軸対称性（cylindrical symmetry）の署名と閉形式</h3>
+        <p>前節の「<span class="math">x, y</span> 方向の <span class="math">E</span> 係数がべきの和 <span class="math">a<sub>x</sub> + b<sub>x</sub></span>、<span class="math">a<sub>y</sub> + b<sub>y</sub></span> だけで決まる」という性質を直交座標成分のレベルへ引き上げると、bra の 2 つの成分 <span class="math">(a<sub>x</sub>, a<sub>y</sub>, a<sub>z</sub>)</span> と <span class="math">(b<sub>x</sub>, b<sub>y</sub>, b<sub>z</sub>)</span> について次の 4 つ組の<strong>署名（signature）</strong></p>
+        <p class="formula">s(a, b) = (a<sub>x</sub> + b<sub>x</sub>,　a<sub>y</sub> + b<sub>y</sub>,　a<sub>z</sub>,　b<sub>z</sub>)</p>
+        <p>が一致する組は、<strong>どのような ket 成分・どのような二体演算子に対しても回転座標系で厳密に同じ積分値</strong>を持ちます。たとえば <span class="math">(p<sub>x</sub> p<sub>y</sub> | cd)<sub>rot</sub> = (p<sub>y</sub> p<sub>x</sub> | cd)<sub>rot</sub></span>（ともに署名 <span class="math">(1, 1, 0, 0)</span>）だけでなく、<span class="math">x ↔ y</span> 入れ替えでは移り合わない <span class="math">(d<sub>xx</sub> d<sub>yz</sub> | cd)<sub>rot</sub> = (d<sub>xy</sub> d<sub>xz</sub> | cd)<sub>rot</sub></span>（ともに署名 <span class="math">(2, 1, 0, 1)</span>）も恒等的に等しくなります。</p>
+        <p>署名の種類数（計算すべき独立な bra 代表成分数）と削減率 <span class="math">r(l<sub>a</sub>, l<sub>b</sub>)</span> は閉じた式で表されます。</p>
+        <p class="formula">N<sub>cyl</sub>(l<sub>a</sub>, l<sub>b</sub>) = (l<sub>a</sub> + 1)(l<sub>b</sub> + 1)(l<sub>a</sub> + l<sub>b</sub> + 2) / 2<br>r(l<sub>a</sub>, l<sub>b</sub>) = 1 − N<sub>cyl</sub> / [ n<sub>cart</sub>(l<sub>a</sub>) n<sub>cart</sub>(l<sub>b</sub>) ]<br>　= l<sub>a</sub> l<sub>b</sub> / [ (l<sub>a</sub> + 2)(l<sub>b</sub> + 2) ]</p>
+        <p><span class="math">pp</span> 対で <span class="math">1/9 = 11.1%</span>、<span class="math">dp</span> 対で <span class="math">16.7%</span>、<span class="math">dd</span> 対で <span class="math">25.0%</span>（<span class="math">36 → 27</span>）、<span class="math">fd</span> 対で <span class="math">30.0%</span>、<span class="math">ff</span> 対で <span class="math">36.0%</span>（<span class="math">100 → 64</span>）の出力成分が計算不要になり、生成カーネルは代表成分だけを評価して残りをコピー（または融合逆回転で統合）します。</p>
+
+        <h3>3.2 C<sub>s</sub> 共面（PQ<sub>y</sub> = 0）鏡映パリティ特化</h3>
+        <p>4 つの中心 <span class="math">A, B, C, D</span> が同一平面上にあるとき、共通垂線方向のずれ <span class="math">PQ<sub>y</sub></span> は<strong>厳密に 0</strong> になります。これは平面分子だけでなく、<strong>3 中心 DF 積分の全四重項</strong>、および<strong>一般の 3 次元分子でも 1〜3 個の原子上に乗る全四重項（実分子の全四重項の約 6 割）</strong>で常に成立します（<code>ph_frame.hpp</code> の <code>centers_are_coplanar</code>）。</p>
+        <p><span class="math">PQ<sub>y</sub> = 0</span> のとき、4 中心すべてが鏡映面 <span class="math">y = 0</span> 上に乗るため（<span class="math">C<sub>s</sub></span> 対称性）、4 シェルの <span class="math">y</span> べきの総和 <span class="math">a<sub>y</sub> + b<sub>y</sub> + c<sub>y</sub> + d<sub>y</sub></span> が<strong>奇数</strong>の成分は鏡映反対称となって<strong>恒等的に 0</strong> に消え、偶数の成分からも <span class="math">PQ<sub>y</sub></span> のべきを含む単項式がすべて脱落します。libaoint は全 40 単一型と全 60 微分ペアについて、一般 3D 版とは別に <code>PQy == 0</code> 専用の共面カーネル（<code>md_*_kern_ph_coplanar_*.cpp</code>）を生成し、実行時に <span class="math">|PQ<sub>y</sub>| ≤ 10<sup>−13</sup></span> で自動分岐します。</p>
+      </div>
+
+      <h3 class="acc-caption">表 3-1　代表的な四重項における成分数・共有アキュムレータ数・Stage-2 項数の削減（実生成器出力）</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="PH+MD 生成カーネルの成分数と項数の削減">
+        <thead>
+          <tr><th scope="col">四重項型</th><th scope="col" class="num">全成分数</th><th scope="col" class="num">一般 3D 代表成分</th><th scope="col" class="num">共有 h 数</th><th scope="col" class="num">一般 3D Stage-2 項数</th><th scope="col" class="num">共面 非ゼロ代表</th><th scope="col" class="num">共面 Stage-2 項数</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">(pp|ss) = (11|00)</th><td class="num">9</td><td class="num">8</td><td class="num">10</td><td class="num">21</td><td class="num">5</td><td class="num">15</td></tr>
+          <tr><th scope="row">(dp|ps) = (21|10)</th><td class="num">54</td><td class="num">45</td><td class="num">51</td><td class="num">434</td><td class="num">24</td><td class="num">244</td></tr>
+          <tr><th scope="row">(dd|pp) = (22|11)</th><td class="num">324</td><td class="num">243</td><td class="num">174</td><td class="num">9,469</td><td class="num">124</td><td class="num">4,518</td></tr>
+          <tr><th scope="row">(fp|dp) = (31|21)</th><td class="num">540</td><td class="num">432</td><td class="num">231</td><td class="num">32,885</td><td class="num">220</td><td class="num">14,526</td></tr>
+          <tr><th scope="row">(dd|dd) = (22|22)</th><td class="num">1,296</td><td class="num">972</td><td class="num">362</td><td class="num">161,091</td><td class="num">496</td><td class="num">67,384</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="walkthrough" aria-labelledby="walkthrough-title">
+      <h2 class="section-title" id="walkthrough-title"><span class="sec-num">04</span>(dp|ps) 四重項での回転なし MD と PH+MD の数値比較</h2>
+      <div class="prose acc-prose">
+        <p><a href="mcmurchie-davidson.html#walkthrough">McMurchie–Davidson 法（06 節）</a>および<a href="gauss-rys.html#walkthrough">Gauss–Rys 求積法（04 節）</a>と同じ単一原始四重項 <span class="math">(dp|ps)</span>（非正規化：<span class="math">A = (0, 0, 0), α = 1.8</span>；<span class="math">B = (0.5, −0.3, 1.1), β = 1.1</span>；<span class="math">C = (1.4, 0.9, −0.4), γ = 1.2</span>；<span class="math">D = (2.1, −0.6, 0.7), δ = 0.7</span>）を PH 回転座標系に変換し、何が消えてどう一致するかを数値で確かめます（再現スクリプト：<code>tools/doc_examples/dpps.py</code>・<code>dpps_generator_order.py</code>）。</p>
+        <p><code>compute_ph_rotation</code> が構成する直交回転行列 <span class="math">R</span> と、回転後の中心・相対変位は次のとおりです。</p>
+        <p class="formula">A′ = (0, 0, 0),　B′ = (0, 0, 1.244990),　P′ = (0, 0, 0.472238)<br>C′ = (−0.687638, 1.567511, −0.008032)<br>D′ = (0.471450, 1.567511, 1.606439)<br>Q′ = (−0.260605, 1.567511, 0.586773)</p>
+        <ul>
+          <li><strong>ゼロになった変位（18 成分中 8 成分）</strong>：<span class="math">PA′ = (0, 0, 0.472238)</span>、<span class="math">PB′ = (0, 0, −0.772752)</span>、<span class="math">QC′ = (0.427032, 0, 0.594805)</span>、<span class="math">QD′ = (−0.732055, 0, −1.019666)</span>。距離 <span class="math">|P′ − Q′|<sup>2</sup></span> は直交回転で不変なので、Boys 関数の引数 <span class="math">T = 2.913554181790684</span> と前因子 <span class="math">pref = 0.175434006438916</span> は元の座標系と完全に一致します。</li>
+          <li><strong>回転座標系での円筒対称ペアの一致</strong>：署名 <span class="math">(2, 1, 0, 0)</span> を共有する <span class="math">(d<sub>xx</sub> p<sub>y</sub> | p<sub>x</sub> s)<sub>rot</sub></span> と <span class="math">(d<sub>xy</sub> p<sub>x</sub> | p<sub>x</sub> s)<sub>rot</sub></span> はともに <span class="math">5.713086042063726 × 10<sup>−4</sup></span>、署名 <span class="math">(1, 1, 1, 0)</span> を共有する <span class="math">(d<sub>xz</sub> p<sub>y</sub> | p<sub>x</sub> s)<sub>rot</sub></span> と <span class="math">(d<sub>yz</sub> p<sub>x</sub> | p<sub>x</sub> s)<sub>rot</sub></span> はともに <span class="math">8.566871830085442 × 10<sup>−5</sup></span> と 16 桁すべて一致し、54 成分中 9 成分（<span class="math">16.7%</span>）が計算不要になります。</li>
+        </ul>
+      </div>
+
+      <h3 class="acc-caption">表 4-1　同じ (dp|ps) 四重項における回転なし MD・PH 回転 MD・生成カーネルの比較</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="(dp|ps) における回転なし MD と PH+MD の比較">
+        <thead>
+          <tr><th scope="col">比較項目</th><th scope="col" class="num">回転なし MD（元の座標系）</th><th scope="col" class="num">PH 回転 MD（漸化式評価）</th><th scope="col" class="num">PH+MD 生成カーネル</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">中心差ベクトルの厳密ゼロ成分</th><td class="num">0 / 12</td><td class="num">6 / 12</td><td class="num">6 / 12（コンパイル時に除去）</td></tr>
+          <tr><th scope="row">bra E 係数の独立値（x・y・z 計）</th><td class="num">15 + 15 + 15 = 45</td><td class="num">6 + 6 + 15 = 27</td><td class="num">0（多項式へ展開済み）</td></tr>
+          <tr><th scope="row">評価する出力成分数</th><td class="num">54</td><td class="num">54</td><td class="num">45 代表（共面時 24 代表）</td></tr>
+          <tr><th scope="row">縮約の総項数 / アキュムレータ数</th><td class="num">648 項</td><td class="num">250 項（2.59× 削減）</td><td class="num">共有 h 51 個 ＋ Stage-2 434 項</td></tr>
+          <tr><th scope="row">逆回転後の (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</th><td class="num">4.892248886327505e−04</td><td class="num">4.892248886327506e−04</td><td class="num"><strong>4.892248886327503e−04</strong></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>C++ エンジンの PH+MD 経路（<code>compute_quartet</code>）と一般 MD 経路（<code>compute_quartet_general</code>）の出力を全 54 成分にわたって突き合わせると、最大絶対差 <span class="math">3.47 × 10<sup>−18</sup></span>、最大相対差 <span class="math">2.22 × 10<sup>−15</sup></span> で一致します。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="codegen" aria-labelledby="codegen-title">
+      <h2 class="section-title" id="codegen-title"><span class="sec-num">05</span>厳密整数多項式展開と多段 CSE コード生成</h2>
+      <div class="prose acc-prose">
+        <h3>5.1 整数係数多項式への完全展開と単項式不変量</h3>
+        <p>コード生成器 <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a> は、PH ゼロ条件（<span class="math">PA<sub>x,y</sub> = PB<sub>x,y</sub> = QC<sub>y</sub> = QD<sub>y</sub> = 0</span>、共面版ではさらに <span class="math">PQ<sub>y</sub> = 0</span>）を最初から織り込んだ上で、<span class="math">E</span> と <span class="math">R</span> の漸化式を浮動小数点誤差のない<strong>厳密な整数係数多項式</strong>として展開し尽くします。展開後の各単項式は、12 個の幾何・指数アトムと Boys 関数 <span class="math">F<sub>m</sub>(T)</span> の積になります。</p>
+        <p class="formula">(ab|cd)<sub>rot, idx</sub> = pref · Σ （整数係数）<br>　× (PA<sub>z</sub><sup>a</sup> PB<sub>z</sub><sup>b</sup> σ<sub>b</sub><sup>c</sup>) × (QC<sub>x</sub><sup>d</sup> QD<sub>x</sub><sup>e</sup> QC<sub>z</sub><sup>f</sup> QD<sub>z</sub><sup>g</sup> σ<sub>k</sub><sup>h</sup> PQ<sub>x</sub><sup>i</sup> PQ<sub>y</sub><sup>j′</sup>)<br>　× PQ<sub>z</sub><sup>j</sup> ρ<sup>m</sup> F<sub>m</sub>(T)</p>
+        <p>ここで <span class="math">σ<sub>b</sub> = 1 / (2p)</span>、<span class="math">σ<sub>k</sub> = 1 / (2q)</span> です。<span class="math">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T)</span> の構造から、<strong>すべての単項式はちょうど 1 つの <span class="math">F<sub>m</sub>(T)</span> を持ち、<span class="math">ρ</span> の次数が必ず <span class="math">m</span> と一致する</strong>という代数的不変量が成り立ちます。生成器の <code>decompose_monomial</code> は全単項式でこの不変量を検査し、さらに <code>tools/phmd_codegen/verify.py</code> が多項式の再構成一致と SymPy による独立展開との完全一致を検証します。</p>
+
+        <h3>5.2 Stage-1 / Stage-2 分離と成分横断アキュムレータ CSE</h3>
+        <p>上の単項式を「内側の bra ループで変化する因子」と「外側の ket ループだけで決まる因子」に分離すると、全成分に共通する 2 段の直線パイプラインが得られます。</p>
+        <ol class="steps">
+          <li><div><strong>Stage 1（内側ループ：共有アキュムレータ h への蓄積）。</strong> 3 つ組 <span class="math">(m, j, bra 単項式)</span> をキーとして全出力代表成分を横断的にバケット分類し、同じキーを持つ項を 1 つのアキュムレータ変数 <code>h[k]</code> にまとめます。たとえば <span class="math">(dp|ps)</span> では全代表成分が延べ 444 回参照する bra 側の積が、わずか <strong>51 個</strong>の <code>h[0..50]</code> への加算に集約されます。</div></li>
+          <li><div><strong>Stage 2（外側ループ：ket 多項式との線形結合）。</strong> bra ループを抜けたあと、各代表成分を <code>h[k]</code> と ket 専用単項式の線形結合だけで組み立てます。たとえば 4 節の <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)<sub>rot</sub></span>（<span class="math">j = 0</span> のみ生存）は、次の 5 本のアキュムレータの線形結合だけで閉じています。
+            <p class="formula">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)<sub>rot</sub> = h<sub>(1,0,σ<sub>b</sub><sup>2</sup>)</sub> (6σ<sub>k</sub> − 6 QC<sub>x</sub> PQ<sub>x</sub>)<br>　+ h<sub>(2,0,σ<sub>b</sub><sup>2</sup>)</sub> (−12σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup>) + h<sub>(2,0,σ<sub>b</sub><sup>3</sup>)</sub> (−12σ<sub>k</sub> + 12 QC<sub>x</sub> PQ<sub>x</sub>)<br>　+ h<sub>(3,0,σ<sub>b</sub><sup>3</sup>)</sub> (48σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup> − 8 QC<sub>x</sub> PQ<sub>x</sub><sup>3</sup>) + h<sub>(4,0,σ<sub>b</sub><sup>3</sup>)</sub> (−16σ<sub>k</sub> PQ<sub>x</sub><sup>4</sup>)</p></div></li>
+        </ol>
+
+        <h3>5.3 多段矩形被覆 CSE・TSP レジスタ親和分割・TN-UV 縮約</h3>
+        <p><span class="math">(dd|dd)</span> や <span class="math">f</span> 殻を含む大型四重項では Stage-2 の式自体が数万項に達するため、<a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/optimize.py"><code>tools/phmd_codegen/optimize.py</code></a> が型付き中間表現（IR）上でさらに 4 段階のコンパイラ最適化を実行してから C++ コードを出力します。</p>
+        <ul>
+          <li><strong>最小深さ ket 単項式 DAG（<code>build_ket_monomial_dag</code>）</strong>：ket 単項式群を乗算木の深さが最小になる順序で前計算し、スーパースカラ CPU の命令レベル並列性（ILP）を引き出します。</li>
+          <li><strong>Brayton–McMullen 2 リテラル矩形被覆 CSE（<code>brayton_mcmullen_extract</code>）</strong>：複数成分に繰り返し現れる <code>h[a] ± h[b]</code> や ket 部分式を多段の中間変数として抽出し、恒等・符号エイリアスを畳み込みます。</li>
+          <li><strong>Greedy + 2-Opt TSP 並べ替えと厳密 DP 親和分割</strong>：参照する中間変数のビットマスク距離を重みとする巡回セールスマン問題（TSP）を 2-Opt で解き、さらに動的計画法（<code>partition_tour_dp_affinity</code>）で AVX2 の 16 本の YMM レジスタに収まるブロックへ分割してスピルを防ぎます。</li>
+          <li><strong>二部テンソルネットワーク縮約（<code>TN-UV-Hybrid</code>）</strong>：ket 原始対が多い縮約四重項（<code>n_ket ≥ 4</code>）では、4 つの ket 対を <code>PhmdSimd</code>（4 レーン AVX2 / NEON）に束ねて Stage 1・Stage 2 をベクトル実行し、大規模型では bra 空間と ket 空間の二部テンソル縮約によってレジスタ圧と演算数を同時に抑えます。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="extensions" aria-labelledby="extensions-title">
+      <h2 class="section-title" id="extensions-title"><span class="sec-num">06</span>微分ペア同時計算と一般二体核への拡張</h2>
+      <div class="prose acc-prose">
+        <h3>6.1 1 次・2 次微分用の raised + lowered 同時計算ペアカーネル</h3>
+        <p>PH+MD 対象域での原子核座標微分は、<span class="math">∂g<sub>a</sub> / ∂A<sub>λ</sub> = 2α g<sub>a+1λ</sub> − a<sub>λ</sub> g<sub>a−1λ</sub></span> によって角運動量を <span class="math">l + 1</span> に上げた四重項（raised）と <span class="math">l − 1</span> に下げた四重項（lowered）を計算して <span class="math">x, y, z</span> に畳み込む shift-and-fold 方式をとります（並進不変性で最も評価コストの大きい 1 中心を省略；<code>choose_derivative_dropped_center</code>）。</p>
+        <p>このとき同じ中心を上げ下げした 2 つの四重項は、<strong>まったく同じ PH 座標系・同じ原始関数対の指数・同じ Boys 関数 <span class="math">F<sub>0</sub>(T), …, F<sub>L+1</sub>(T)</span></strong> を共有しています。そこで <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_pair.py"><code>tools/phmd_codegen/emit_pair.py</code></a> は、<span class="math">L<sub>raised</sub> ≤ 8</span> の対称性重複排除済み<strong>全 60 ペア</strong>（一般 3D 版 16 シャード＋共面 <code>PQy == 0</code> 版 16 シャード）について、1 回の Boys 関数評価と共通 Stage-1 ループから raised と lowered の両出力ブロックを同時に書き出すペアカーネルを生成しています（二次微分の 2 段目のシフトや、4 つ組のシフト間で回転行列を再利用する <code>QuartetPhCache</code> とも連携します）。</p>
+
+        <h3>6.2 距離分離クーロンとすべての一般等方二体核へのコア積分差し替え</h3>
+        <p>5.1 節の多項式展開において、二体演算子 <span class="math">g(r<sub>12</sub>)</span> の種類に依存するのは Boys 関数 <span class="math">F<sub>m</sub>(T)</span> の位置に入るコア積分 <span class="math">G<sub>m</sub>(ρ, T)</span> だけであり、<span class="math">E</span> と <span class="math">R</span> の漸化式から決まる整数係数多項式は演算子に一切依存しません。</p>
+        <p>生成カーネルはすべて <code>PhRotation::core</code>（<code>PhmdCoreParams</code>）を受け取り、内部で <code>boys_func_maybe_lr_phmd</code>（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_eri_simd.hpp"><code>src/engine/md_eri_simd.hpp</code></a>）を呼び出します。これにより、<strong>同一の生成カーネル（共面特化や微分ペアカーネルを含む）を 1 行も変えることなく</strong>以下のすべての二電子演算子を 4 レーン SIMD で高速評価できます。</p>
+        <ul>
+          <li><strong>通常のクーロン核（<code>has_custom == false</code>）</strong>：<code>boys_func_vec4</code> を直接呼び出します。</li>
+          <li><strong>距離分離クーロン核（<code>erf_coulomb</code>・<code>erfc_coulomb</code>・<code>erfx_coulomb</code>）</strong>：<span class="math">θ<sup>2</sup> = ω<sup>2</sup> / (ω<sup>2</sup> + ρ)</span> と置いて <span class="math">c<sub>1</sub> F<sub>m</sub>(T) + c<sub>2</sub> θ<sup>2m+1</sup> F<sub>m</sub>(θ<sup>2</sup>T)</span> を 1 パスで合成し、<code>erfc</code> や混合核でも生成カーネルを 2 回呼ぶことなく 1 回の縮約で完了します。</li>
+          <li><strong>一般等方二体核（<code>core.kernel != nullptr</code>）</strong>：<code>kernel_core_integrals_phmd4</code>（<code>two_body_core.cpp</code>）を呼び出し、ガウス型ジェミナル（<code>cgtg</code> / <code>cgtg_x_coulomb</code> / <code>delcgtg2</code>）、Slater 型ジェミナル（<code>stg</code>）、湯川核（<code>stg_x_coulomb</code>）、接触核（<code>delta</code>）、電子間距離（<code>r12</code>）をすべて <span class="math">L ≤ 8</span>（f 殻 <span class="math">L ≤ 7</span>）で PH+MD 生成カーネルにより評価します。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="pipeline" aria-labelledby="pipeline-title">
+      <h2 class="section-title" id="pipeline-title"><span class="sec-num">07</span>逆回転・球面調和変換・GDSF キャッシュの実行フロー</h2>
+      <div class="prose acc-prose">
+        <p>1 つの四重項が <code>compute_quartet_phmd_d</code>（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>src/engine/eri_quartet.cpp</code></a>）に入ってから出力バッファに書き込まれるまでの実行パイプラインは次の 5 段階で構成されています。</p>
+        <ol class="steps">
+          <li><div><strong>正準順序化と対称型のプリミティブ数適応スワップ。</strong> <code>canonicalize_phmd</code> で角運動量を <span class="math">l<sub>a</sub> ≥ l<sub>b</sub>, l<sub>c</sub> ≥ l<sub>d</sub>, l<sub>a</sub> + l<sub>b</sub> ≥ l<sub>c</sub> + l<sub>d</sub></span> に揃えます。bra と ket の角運動量型が等しい対称四重項では、ket-SIMD が主力の小型カーネルなら原始対が多い側を ket に、大型カーネルなら bra に自動配置します。</div></li>
+          <li><div><strong>事前ハッシュ Shell UID と 8-way AVX2 GDSF 原始対キャッシュ。</strong> <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/pair_cache.cpp"><code>src/engine/pair_cache.cpp</code></a> の <code>phmd_pool</code> が、各原始対の <span class="math">(p, 1/p, β/p, c<sub>a</sub>c<sub>b</sub>K<sub>AB</sub>/p)</span> を格納した <code>PrimPairD</code> 配列（<code>|c<sub>a</sub>c<sub>b</sub>|K<sub>AB</sub> &lt; precision</code> の対は除外）を構築し、シェルの全単射事前ハッシュ UID をキーとする 8-way セットアソシアティブ AVX2 タグ探索＋GDSF（Greedy-Dual-Size-Frequency）スレッド局所キャッシュから除算なしで再利用します。</div></li>
+          <li><div><strong>PH 座標回転と共面ディスパッチ。</strong> <code>compute_ph_rotation</code>（または微分時の <code>QuartetPhCache</code>）で <code>PhRotation</code> を構築し、<code>dispatch_kernel_d_ph</code> が <span class="math">|PQ<sub>y</sub>| ≤ 10<sup>−13</sup></span> なら共面 <code>PQy == 0</code> カーネル、それ以外は一般 3D カーネルを呼び出して回転座標系での出力 <code>rotated</code> を得ます。</div></li>
+          <li><div><strong>融合逆回転・成分規格化・実球面調和射影。</strong> <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/axis_transform.cpp"><code>src/engine/axis_transform.cpp</code></a> の <code>apply_ph_transform_to_modes</code> が、各シェル軸について「元の座標系への逆回転 <span class="math">D(R<sup>T</sup>)</span>」「直交座標の成分規格化補正」「実球面調和関数への変換 <code>cart2pure</code>（pure 指定時）」をあらかじめ 1 枚の小さな変換行列に合成してから 4 軸へ順次適用します（全シェルが実球面調和関数の場合は、回転座標系で先に球面調和へ射影してから Pinchon–Hoggan 実 <span class="math">SO(3)</span> Wigner-<span class="math">D</span> 行列で回転戻しする経路も備えています）。</div></li>
+          <li><div><strong>入力シェル順への並べ戻し。</strong> 正準順序化でシェルの入れ替えを行っていた場合のみ <code>reorder_from_canonical_dims</code> で呼び出し側の <span class="math">(a, b, c, d)</span> 順へ転置して出力します（すでに正準順なら手順 4 が直接出力バッファへ書き込みます）。</div></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>実装ファイル対応表と参考文献</h2>
+      <h3 class="acc-caption">表 8-1　PH+MD エンジンおよびコード生成器のファイル構成</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="PH+MD エンジンとコード生成器の実装ファイル">
+        <thead><tr><th scope="col">ファイル</th><th scope="col">主な関数・役割</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a></th><td>PH 座標系構築 <code>compute_ph_rotation</code>（Gram–Schmidt 再直交化・縮退方位角整列）、共面判定 <code>centers_are_coplanar</code>、正準順序化 <code>canonicalize_phmd</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/pair_cache.cpp"><code>src/engine/pair_cache.cpp</code></a></th><td>原始対データ <code>PrimPairD</code> の構築 <code>build_phmd_pool</code> と、事前ハッシュ UID + 8-way AVX2 GDSF スレッド局所キャッシュ</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_eri_simd.hpp"><code>src/engine/md_eri_simd.hpp</code></a></th><td><code>PhRotation</code>・<code>PhmdCoreParams</code>、クーロン／距離分離／一般二体核ラッパ <code>boys_func_maybe_lr_phmd</code>、単一／共面／ペア自動生成ディスパッチの統合</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>src/engine/eri_quartet.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>eri_dispatch.cpp</code></a></th><td>PH+MD 単一ドライバ <code>compute_quartet_phmd_d</code>、微分ペアドライバ <code>compute_phmd_raised_lowered</code>、<code>QuartetPhCache</code>、Direct Rys との費用包絡線選択 <code>prefer_phmd_quartet_k</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/axis_transform.cpp"><code>src/engine/axis_transform.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>wigner_so3.cpp</code></a></th><td>逆回転・規格化・実球面調和変換の 1 パス融合変換 <code>apply_ph_transform_to_modes</code> と実 <span class="math">SO(3)</span> Wigner-<span class="math">D</span> 回転</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/generated/"><code>src/engine/generated/md_*_kern_ph_*.cpp</code></a></th><td>単一 40 型（一般 3D 14 TU + 共面 14 TU）および微分 60 ペア（一般 16 TU + 共面 16 TU）の生成 C++ カーネル群（<code>python3 tools/regenerate.py</code> で再生成）</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/"><code>tools/phmd_codegen/</code></a></th><td>コード生成器本体：<code>algebra.py</code>（整数多項式展開・Stage-1 CSE）、<code>optimize.py</code>（ket DAG・Brayton–McMullen CSE・TSP/DP 分割・TN-UV）、<code>emit_cxx.py</code>・<code>emit_pair.py</code>、<code>verify.py</code>（SymPy 照合）、<code>manifest.py</code></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>参考文献</h3>
+        <ol>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+          <li>J. A. Pople, W. J. Hehre, <em>&ldquo;Computation of electron repulsion integrals involving contracted Gaussian basis functions&rdquo;</em>, J. Comput. Phys. <strong>27</strong>, 161–168 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90001-3">10.1016/0021-9991(78)90001-3</a>.</li>
+          <li>L. E. McMurchie, E. R. Davidson, <em>&ldquo;One- and two-electron integrals over Cartesian Gaussian functions&rdquo;</em>, J. Comput. Phys. <strong>26</strong>, 218–231 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90092-X">10.1016/0021-9991(78)90092-X</a>.</li>
+          <li>R. K. Brayton, C. McMullen, <em>&ldquo;The decomposition and factorization of Boolean expressions&rdquo;</em>, Proc. IEEE Int. Symp. Circuits Syst. (ISCAS), 49–54 (1982).</li>
+          <li>D. Pinchon, P. E. Hoggan, <em>&ldquo;Rotation matrices for real spherical harmonics: general rotations of atomic orbitals in space-fixed axes&rdquo;</em>, J. Phys. A: Math. Theor. <strong>40</strong>, 1597–1610 (2007). DOI: <a href="https://doi.org/10.1088/1751-8113/40/7/011">10.1088/1751-8113/40/7/011</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="mcmurchie-davidson.html"><span class="page-nav-label">← 前の解説</span><span class="page-nav-title">McMurchie–Davidson 法による分子積分と微分</span></a>
+        <a class="page-nav-next" href="gauss-rys.html"><span class="page-nav-label">次の解説 →</span><span class="page-nav-title">Gauss–Rys 求積法による二電子積分と微分</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
