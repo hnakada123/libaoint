@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>デルタ関数の積分で 2 電子の接触項を求める | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">計算できる積分</a></li>
+          <li><a href="../overlap.html">はじめに</a></li>
+          <li><a href="../index.html#guides">組み込みガイド</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="パンくずリスト">
+            <ol>
+              <li><a href="../index.html">トップ</a></li>
+              <li><a href="../index.html#two-electron">接触（デルタ関数）</a></li>
+              <li aria-current="page">積分値</li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">接触（デルタ関数） · 積分値</p>
+        <h1>デルタ関数の積分で 2 電子の接触項を求める</h1>
+        <p class="lead">接触相互作用 δ(r<sub>12</sub>) は、2 つの電子が同じ点にあるときだけ働く相互作用です。その積分 (ab|δ|cd) は、4 つの関数の積を空間で積分したもの（4 中心の重なり積分）になります。Breit–Pauli 近似の相対論補正のうち 2 電子 Darwin 項とスピン–スピン接触項や、2 つの電子が同じ点に来る確率密度 ⟨δ(r<sub>12</sub>)⟩ の計算に使います。
+          このページでは、<code class="libaoint-api">Operator::delta</code> の積分の性質と Schwarz の上限、閉殻の密度行列から ⟨δ(r<sub>12</sub>)⟩ と 2 つの接触項を求める方法を、H₂O / STO-3G の例で説明します。</p>
+      </div>
+      <aside class="def-card" aria-label="定義">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | δ(r<sub>12</sub>) | cd)</span>
+        <span class="math">= ∫∫ a(r<sub>1</sub>) b(r<sub>1</sub>) δ(r<sub>1</sub> − r<sub>2</sub>) c(r<sub>2</sub>) d(r<sub>2</sub>) dr<sub>1</sub> dr<sub>2</sub></span>
+        <span class="math">= ∫ a(r) b(r) c(r) d(r) dr</span>
+        <p>電子反発積分の 1/r<sub>12</sub> を 3 次元のデルタ関数 δ(r<sub>1</sub> − r<sub>2</sub>) に置き換えた積分です（化学者表記）。r<sub>2</sub> の積分がすぐにでき、4 つの関数の積の 1 電子の積分になります。演算子にパラメータはありません。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>計算の流れ</a></li>
+        <li><a href="#kernels"><span class="toc-num">02</span>演算子の性質</a></li>
+        <li><a href="#screening"><span class="toc-num">03</span>Schwarz の上限</a></li>
+        <li><a href="#sample"><span class="toc-num">04</span>サンプルコード</a></li>
+        <li><a href="#breit"><span class="toc-num">05</span>Breit–Pauli 近似の接触項</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>計算アルゴリズム</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>計算の流れ</h2>
+      <p>シェルの 4 つ組の選び方と出力の並びは、<a href="../eri/jk.html">電子反発積分</a>と同じです。違うのは、<code class="libaoint-api">Evaluator</code> と Schwarz の上限の表を作るときの演算子だけで、パラメータは渡しません。</p>
+      <ol>
+        <li><code class="libaoint-api">BasisContext</code> を作ります（<a href="../guide/basis-context.html">ガイド 03</a>）。</li>
+        <li><code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::delta</span>, 0)</code> で Schwarz の上限の表を作ります（<a href="#screening">03 節</a>）。</li>
+        <li><code><span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::delta</span>)</code> を作り、<code class="libaoint-api">set_schwarz_bounds</code> で表を付けます。</li>
+        <li>重複しないシェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼び、J に足し込みます（<a href="../eri/jk.html#symmetry">電子反発積分のページの 03 節</a>）。</li>
+      </ol>
+      <p>積分は 4 つの関数の積の積分なので、4 つの添字をどう入れ替えても値は変わりません（電子反発積分の 8 通りに対して 24 通り）。とくに (μν|λσ) = (μλ|νσ) なので、同じ密度行列から作る交換行列 K は J と等しくなり、K を別に作る必要はありません。
+        H₂O の cc-pVDZ で、(μν|λσ) と (μλ|νσ) の差は 3 × 10<sup>−15</sup> 以下でした。4 つ組の積分を J に足し込む関数は、電子反発積分のページの <code>add_jk_quartet</code> と <code>build_jk</code> をそのまま使えます。</p>
+
+      <h2 id="kernels"><span class="sec-num">02</span>演算子の性質</h2>
+      <ul>
+        <li><strong>パラメータはない</strong>：<code class="libaoint-api">Operator::delta</code> はパラメータを使いません。第 5 引数に数を渡しても、<code class="libaoint-api">set_params</code> で設定しても、エラーにはならず、積分の値も変わりません。C の <code class="libaoint-api">libaoint_evaluator_set_omega</code> も同じです。</li>
+        <li><strong>4 中心の重なり積分</strong>：(ab|δ|cd) は ∫ abcd dr で、PySCF（libcint）の 4 中心の重なり積分 <code>int4c1e</code> と同じ量です（<a href="#sample">04 節</a>の比較）。</li>
+        <li><strong>3 中心・2 中心</strong>：<code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{}, <span class="libaoint-api">BraKet::xs_xx</span>)</code> のように、パラメータの位置に <code class="libaoint-api">Engine::empty_pod</code>{} を置いて最後の引数で形を指定すると、3 中心積分 (P|δ|cd) と 2 中心積分（<code class="libaoint-api">BraKet::xs_xs</code>）も計算できます。
+          (P|δ|cd) は 3 中心の重なり積分 ∫ P c d dr、(P|δ|Q) は重なり積分 S<sub>PQ</sub> と同じ値です。3 中心の重なり積分は <a href="../overlap-3c.html"><code class="libaoint-api">ThreeCenterOverlapEngine</code></a> でも計算でき、<a href="#sample">04 節</a>のサンプルで一致を確かめます。</li>
+        <li><strong>ほかの核の極限</strong>：積分が 1 になるように正規化したガウス関数 (γ/π)<sup>3/2</sup> exp(−γr<sup>2</sup>) は、γ が大きいと δ(r) に近づきます。<a href="../geminal/f12.html">ガウス型ジェミナル</a>（<code class="libaoint-api">Operator::cgtg</code>）に指数 γ、係数 (γ/π)<sup>3/2</sup> の 1 項を渡すと、<a href="#sample">04 節</a>のサンプルの ¼ tr(DJ) との相対的な差は、γ = 10<sup>3</sup>、10<sup>4</sup>、10<sup>5</sup> で 4.5 × 10<sup>−2</sup>、4.8 × 10<sup>−3</sup>、4.8 × 10<sup>−4</sup> と、1/γ に比例して小さくなりました。
+          湯川型の核 exp(−ζr)/r に ζ<sup>2</sup>/(4π) を掛けたものも δ(r) に近づきます（<a href="../yukawa/jk.html#kernels">湯川ポテンシャルのページの 02 節</a>）。</li>
+        <li><strong>微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> も作れます。シェルセットの数（12 と 78）と並びは、<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>・<a href="../eri/deriv2.html#layout">2 次微分</a>と同じで、勾配・ヘシアンへの足し込み方も同じです。
+          H₂O の STO-3G と cc-pVDZ で libint2（2.14.1）の <code>Operator::delta</code> と比べると、1 次微分の差は 3 × 10<sup>−14</sup> 以下、2 次微分の差は 1.2 × 10<sup>−11</sup> 以下（値の最大は 1077）でした。</li>
+        <li><strong>C からの呼び出し</strong>：<code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_DELTA</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> で作ります。パラメータを設定する関数を呼ぶ必要はありません。<a href="#sample">04 節</a>のサンプルの J を C で作ると、¼ tr(DJ) は表示したすべての桁が一致しました。</li>
+      </ul>
+
+      <h2 id="screening"><span class="sec-num">03</span>Schwarz の上限</h2>
+      <p>(ij|δ|kl) = ∫ φ<sub>i</sub>φ<sub>j</sub> · φ<sub>k</sub>φ<sub>l</sub> dr は 2 つの関数 φ<sub>i</sub>φ<sub>j</sub> と φ<sub>k</sub>φ<sub>l</sub> の内積なので、関数についての Cauchy–Schwarz の不等式から |(ij|δ|kl)| ≤ √(ij|δ|ij) · √(kl|δ|kl) が成り立ちます。電子反発積分と同じ形の Schwarz の上限が使えます。</p>
+      <ul>
+        <li><strong>同じ演算子で作る</strong>：<code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::delta</span>, 0)</code> のように、表は <code class="libaoint-api">Evaluator</code> と同じ演算子で作ります。1/r、湯川型、ガウス型ジェミナルの表を <code class="libaoint-api">set_schwarz_bounds</code> に渡すと <code>std::invalid_argument</code> を投げます。</li>
+        <li><strong>省略の効果</strong>：H₂O 6 分子（STO-3G、シェル 30 個、重複しない 4 つ組 108,345 個）で、cutoff = 10<sup>−12</sup>、10<sup>−10</sup>、10<sup>−8</sup> で残った 4 つ組は 75,563、63,860、47,539 個で、
+          省略しない J との差の最大値は 5.2 × 10<sup>−13</sup>、5.6 × 10<sup>−11</sup>、8.0 × 10<sup>−9</sup> でした（1/r では 79,760、69,053、55,718 個）。</li>
+        <li><strong>距離による減衰</strong>：δ の積分は、φ<sub>i</sub>φ<sub>j</sub> と φ<sub>k</sub>φ<sub>l</sub> の分布が重ならなければ、中心の距離 R について exp(−ρR<sup>2</sup>) のように急に 0 に近づきます。Schwarz の上限はこの減り方を使いません。
+          同じ H₂O 6 分子で、積分の絶対値の最大値が 10<sup>−12</sup> 以上の 4 つ組は 37,775 個で、cutoff = 10<sup>−12</sup> の Schwarz の上限で残る 75,563 個の半分です（1/r では 76,536 個と 79,760 個）。</li>
+        <li><strong>precision</strong>：<code class="libaoint-api">Evaluator</code> の第 4 引数 precision（<a href="../eri/jk.html#screening">電子反発積分のページの 04 節</a>）による原始関数の対の省略も使えます。precision = 10<sup>−14</sup> にすると、J と K を作る時間は H₂O 6 分子（STO-3G）で 4 割ほど、H₂O 3 分子（cc-pVDZ）で 3 割ほど短くなり、J の差は 2 × 10<sup>−15</sup> 以下でした。</li>
+        <li><strong>計算時間</strong>：全 4 つ組の積分から J と K を作った時間は、1/r を 1 とすると、H₂O 3 分子（cc-pVDZ、シェル 36 個）で 1.3 倍、H₂O 6 分子（STO-3G）で 1.4 倍でした（precision = 0、3 回測った最小値。環境によって異なります）。</li>
+        <li><strong>C の場合</strong>：<code><span class="libaoint-api">libaoint_schwarz_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_DELTA</span>, 0, <span class="libaoint-api">LIBAOINT_CART_NORM_STANDARD</span>)</code> で表を作り、<code class="libaoint-api">libaoint_evaluator_set_schwarz_bounds</code> で付けます。</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">04</span>サンプルコード</h2>
+      <p><a href="../guide/basis-context.html">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、δ(r<sub>12</sub>) の J を作ります。密度行列は電子反発積分のページと同じ D<sub>μν</sub> = 1 / (1 + μ + ν) です。
+        J を表示し、K と等しいことを確かめてから、閉殻の式 ¼ tr(DJ) と Breit–Pauli 近似の 2 つの接触項（<a href="#breit">05 節</a>）を計算します。最後に、2 中心・3 中心積分が重なり積分と同じになることを確かめます。次のコードを <code>delta_contact.cpp</code> として保存します。</p>
+      <div class="code-key" role="group" aria-label="コードの凡例">
+        <span class="libaoint-api">libaoint の API</span>
+        <span class="sample-input">ホスト側のデータ</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>delta_contact.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;numbers&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// add_jk_quartet と build_jk は、電子反発積分のページ（eri_jk.cpp）と同じ。
+// δ(r12) の積分も、出力の並びと 8 重対称性は 1/r と同じ
+// シェルの 4 つ組 (ij|kl) の積分 buf を、J と K に足し込む。
+//   J_μν = Σ_λσ (μν|λσ) D_λσ,   K_μν = Σ_λσ (μλ|νσ) D_λσ
+// (ij|kl) は 8 重対称性で重複しない 4 つ組（i ≥ j、k ≥ l、組 (i, j) ≥ 組 (k, l)）とする
+void add_jk_quartet(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l, const double* buf,
+                    const std::vector&lt;double&gt;&amp; D, std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    // この 4 つ組が代表する、並べ替えた 4 つ組の数（縮重度）
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    std::size_t idx = 0;    // buf の添字：((a·nj + b)·nk + c)·nl + d
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    // (mn|rs) の 8 通りの並べ替えを、それぞれ重み deg / 8 で足す
+                    const double v = deg / 8.0 * buf[idx];
+                    J[m * nbf + n] += 2.0 * v * D[r * nbf + s];
+                    J[n * nbf + m] += 2.0 * v * D[r * nbf + s];
+                    J[r * nbf + s] += 2.0 * v * D[m * nbf + n];
+                    J[s * nbf + r] += 2.0 * v * D[m * nbf + n];
+                    K[m * nbf + r] += v * D[n * nbf + s];
+                    K[r * nbf + m] += v * D[n * nbf + s];
+                    K[m * nbf + s] += v * D[n * nbf + r];
+                    K[s * nbf + m] += v * D[n * nbf + r];
+                    K[n * nbf + r] += v * D[m * nbf + s];
+                    K[r * nbf + n] += v * D[m * nbf + s];
+                    K[n * nbf + s] += v * D[m * nbf + r];
+                    K[s * nbf + n] += v * D[m * nbf + r];
+                }
+            }
+        }
+    }
+}
+
+// 対称な密度行列 D から J と K を作る。Schwarz の上限が cutoff 未満の 4 つ組は省く
+int build_jk(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D, double cutoff,
+             std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    J.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    K.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    int computed = 0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    if (eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, cutoff)) {
+                        add_jk_quartet(ctx, i, j, k, l, buf.data(), D, J, K);
+                        ++computed;
+                    }    // false のときは上限が cutoff 未満で、buf は書かれない
+                }
+            }
+        }
+    }
+    return computed;
+}
+
+void print_matrix(const char* name, const std::vector&lt;double&gt;&amp; M, std::size_t nbf)
+{
+    std::printf("%s\n", name);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            std::printf("%10.6f", M[m * nbf + n]);
+        }
+        std::printf("\n");
+    }
+}
+
+double max_diff(const std::vector&lt;double&gt;&amp; A, const std::vector&lt;double&gt;&amp; B)
+{
+    double d = 0.0;
+    for (std::size_t x = 0; x &lt; A.size(); ++x) {
+        d = std::max(d, std::fabs(A[x] - B[x]));
+    }
+    return d;
+}
+
+
+int main()
+{
+    const <span class="libaoint-api">BasisContext</span> context = make_context(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // 接触の核 δ(r12) にはパラメータがない。Schwarz の上限の表も同じ演算子で作る
+    const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::delta</span>, 0);
+    <span class="libaoint-api">Evaluator</span> delta(context, <span class="libaoint-api">Operator::delta</span>);
+    delta.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds);
+
+    // SCF では密度行列。ここでは固定した対称行列 D_μν = 1 / (1 + μ + ν) を使う
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    std::vector&lt;double&gt; J, K;
+    build_jk(delta, D, 1e-12, J, K);
+    print_matrix("J_delta", J, nbf);
+    // (μν|δ|λσ) は 4 つの関数の積の積分なので、どの添字を入れ替えても同じ値。K は J と等しい
+    std::printf("\nmax |J - K| = %.1e\n", max_diff(J, K));
+
+    // 閉殻の密度では ⟨Σ_{i&lt;j} δ(r_ij)⟩ = ¼ tr(DJ) = ¼ ∫ρ(r)² dr（同じスピンの電子対は 0）
+    double trDJ = 0.0;
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        trDJ += D[x] * J[x];
+    }
+    const double contact = 0.25 * trDJ;
+    // Breit–Pauli 近似の 2 電子の接触項（c は原子単位の光速、CODATA 2022）。
+    // 反対称な波動関数では δ(r_ij) s_i·s_j = −¾ δ(r_ij) なので、
+    // スピン-スピン接触項 −(8π/3c²) Σ s_i·s_j δ(r_ij) は +(2π/c²) Σ δ(r_ij) になる
+    const double c = 137.035999177;
+    const double pi = std::numbers::pi;
+    std::printf("&lt;sum delta(r_ij)&gt; = 1/4 tr(DJ) = %.10f\n", contact);
+    std::printf("two-electron Darwin  -pi/c^2 * &lt;...&gt; = %.6e\n", -pi / (c * c) * contact);
+    std::printf("spin-spin contact   2 pi/c^2 * &lt;...&gt; = %.6e\n", 2.0 * pi / (c * c) * contact);
+
+    // 検算 1：2 中心積分 (P|δ|Q) は重なり積分 S_PQ と同じ
+    const <span class="libaoint-api">Evaluator</span> delta2(context, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{},
+                           <span class="libaoint-api">BraKet::xs_xs</span>);
+    const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+    // 検算 2：3 中心積分 (P|δ|λσ) は 3 中心の重なり積分 ∫ P λ σ dr と同じ
+    const <span class="libaoint-api">Evaluator</span> delta3(context, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{},
+                           <span class="libaoint-api">BraKet::xs_xx</span>);
+    const <span class="libaoint-api">ThreeCenterOverlapEngine</span> overlap3(context.<span class="libaoint-api">max_l</span>());
+
+    std::vector&lt;double&gt; a(delta3.<span class="libaoint-api">max_buffer_size</span>()), b(a.size());
+    <span class="libaoint-api">Workspace</span> ws;
+    double diff2 = 0.0, diff3 = 0.0;
+    for (int p = 0; p &lt; context.<span class="libaoint-api">nshells</span>(); ++p) {
+        for (int q = 0; q &lt; context.<span class="libaoint-api">nshells</span>(); ++q) {
+            delta2.<span class="libaoint-api">compute2c</span>(p, q, a.data(), ws);
+            overlap.<span class="libaoint-api">compute1</span>(p, q, b.data(), ws);
+            for (std::size_t x = 0; x &lt; context.<span class="libaoint-api">shell_size</span>(p) * context.<span class="libaoint-api">shell_size</span>(q); ++x) {
+                diff2 = std::max(diff2, std::fabs(a[x] - b[x]));
+            }
+            for (int r = 0; r &lt; context.<span class="libaoint-api">nshells</span>(); ++r) {
+                delta3.<span class="libaoint-api">compute3c</span>(p, q, r, a.data(), ws);
+                overlap3.<span class="libaoint-api">compute</span>(context.<span class="libaoint-api">shell</span>(p), context.<span class="libaoint-api">shell</span>(q), context.<span class="libaoint-api">shell</span>(r), b.data());
+                const std::size_t n3 =
+                    context.<span class="libaoint-api">shell_size</span>(p) * context.<span class="libaoint-api">shell_size</span>(q) * context.<span class="libaoint-api">shell_size</span>(r);
+                for (std::size_t x = 0; x &lt; n3; ++x) {
+                    diff3 = std::max(diff3, std::fabs(a[x] - b[x]));
+                }
+            }
+        }
+    }
+    std::printf("\nmax |(P|delta|Q) - S_PQ| = %.1e\n", diff2);
+    std::printf("max |(P|delta|ls) - (P ls overlap)| = %.1e\n", diff3);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const SchwarzBounds bounds(context, Operator::delta, 0)</code></dt>
+        <dd>δ(r<sub>12</sub>) の Schwarz の上限の表を作ります。パラメータはありません。</dd>
+
+        <dt><code>Evaluator delta(context, Operator::delta)</code></dt>
+        <dd>δ(r<sub>12</sub>) の <code class="libaoint-api">Evaluator</code> を作ります。</dd>
+
+        <dt><code>const double contact = 0.25 * trDJ</code></dt>
+        <dd>閉殻の密度行列での ⟨Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>)⟩ です（<a href="#breit">05 節</a>）。D は α、β の両方のスピンの電子を含む密度行列です。</dd>
+
+        <dt><code>const Evaluator delta2(context, context, Operator::delta, 0, 0.0, Engine::empty_pod{}, BraKet::xs_xs)</code></dt>
+        <dd>2 中心積分 (P|δ|Q) の <code class="libaoint-api">Evaluator</code> です。ここでは比べるため、補助基底の代わりに同じ基底を使います。</dd>
+
+        <dt><code>const ThreeCenterOverlapEngine overlap3(context.max_l())</code></dt>
+        <dd>3 中心の重なり積分のエンジンです（<a href="../overlap-3c.html">3 中心重なりのページ</a>）。シェルは <code>context.<span class="libaoint-api">shell</span>(i)</code> で取り出して渡します。</dd>
+      </dl>
+      <h3>ビルドと実行</h3>
+      <p>リポジトリ直下に <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>delta_contact.cpp</code> を置いてコンパイルします。</p>
+      <pre><code>c++ -std=c++20 -Iinclude delta_contact.cpp build/libaoint.a -pthread -o delta_contact
+./delta_contact</code></pre>
+      <h3>計算結果</h3>
+      <pre><code>J_delta
+ 19.207727  1.357663  0.069603  0.053753  0.045739  0.336668  0.331961
+  1.357663  0.229043  0.063417  0.052897  0.049696  0.072161  0.056773
+  0.069603  0.063417  0.183863  0.014296  0.013929  0.018467  0.015142
+  0.053753  0.052897  0.014296  0.183886  0.013208  0.037337 -0.000979
+  0.045739  0.049696  0.013929  0.013208  0.182278  0.031899  0.022774
+  0.336668  0.072161  0.018467  0.037337  0.031899  0.049389  0.018295
+  0.331961  0.056773  0.015142 -0.000979  0.022774  0.018295  0.025438
+
+max |J - K| = 1.4e-14
+&lt;sum delta(r_ij)&gt; = 1/4 tr(DJ) = 5.2940162637
+two-electron Darwin  -pi/c^2 * &lt;...&gt; = -8.856575e-04
+spin-spin contact   2 pi/c^2 * &lt;...&gt; = 1.771315e-03
+
+max |(P|delta|Q) - S_PQ| = 3.3e-16
+max |(P|delta|ls) - (P ls overlap)| = 2.2e-15</code></pre>
+      <p>J の最も大きい要素は、O の 1s 関数どうしの 19.2 です。4 つの関数がすべて O の近くに集まった積分が大きくなるためです。J と K の差は丸め誤差の大きさで、K は J と等しくなります。
+        ¼ tr(DJ) の 5.2940162637 は、<a href="../yukawa/jk.html#sample">湯川ポテンシャルのページのサンプル</a>の最後の行（delta(r) の ¼ tr(DK)）と同じ値です。密度行列が仮のものなので、接触項の値に物理的な意味はありません（実際の分子の値は <a href="#breit">05 節</a>）。
+        2 中心・3 中心積分は、重なり積分・3 中心の重なり積分と丸め誤差の範囲で一致します。表示される値は環境によって異なります。</p>
+      <ul>
+        <li><strong>libint2 との比較</strong>：libint2（2.14.1）の <code>Operator::delta</code> とは、H₂O の STO-3G、cc-pVDZ、cc-pVTZ（f 関数まで）で、4 中心積分は 7 × 10<sup>−14</sup> 以下（値の最大は 19）、3 中心・2 中心積分は 3.1 × 10<sup>−15</sup> 以下の差で一致しました。</li>
+        <li><strong>PySCF との比較</strong>：PySCF（2.12.1）の <code>int4c1e</code> とは、H₂O の cc-pVDZ と He の cc-pVDZ〜cc-pV5Z（g 関数まで）で、5 × 10<sup>−15</sup> 以下の差で一致しました。</li>
+      </ul>
+
+      <h2 id="breit"><span class="sec-num">05</span>Breit–Pauli 近似の接触項</h2>
+      <p>Breit–Pauli 近似の相対論補正（原子単位、c は光速）には、δ(r<sub>ij</sub>) を含む 2 電子の項が 2 つあります。s<sub>i</sub> は電子 i のスピン演算子です。</p>
+      <p class="formula">H<sub>D2</sub> = −(π/c<sup>2</sup>) Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>)<br>H<sub>SSc</sub> = −(8π/3c<sup>2</sup>) Σ<sub>i&lt;j</sub> s<sub>i</sub>·s<sub>j</sub> δ(r<sub>ij</sub>)</p>
+      <p>H<sub>D2</sub> は 2 電子 Darwin 項、H<sub>SSc</sub> はスピン–スピン接触項です。δ(r<sub>ij</sub>) は 2 つの電子が同じ点にあるときだけ値を持ちます。反対称な波動関数で 2 つの電子の空間座標が一致できるのは、その電子対のスピンが一重項のときだけで、そのとき s<sub>i</sub>·s<sub>j</sub> = −¾ です。
+        したがって H<sub>SSc</sub> = +(2π/c<sup>2</sup>) Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>) となり、2 つの項の和は +(π/c<sup>2</sup>) Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>) です。どちらの項も、⟨Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>)⟩ が分かれば求まります。</p>
+      <p>閉殻の 1 つの Slater 行列式では、D を全電子の密度行列、ρ(r) を電子密度として、次のようになります。</p>
+      <p class="formula">⟨Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>)⟩<br>　= ½ tr(DJ) − ¼ tr(DK)<br>　= ¼ tr(DJ) = ¼ ∫ ρ(r)<sup>2</sup> dr</p>
+      <p>J、K は δ(r<sub>12</sub>) の積分から作った行列です。K = J なので、交換の項が ½ tr(DJ) の半分を打ち消します。打ち消されるのは同じスピンの電子対の寄与で、パウリの原理により同じスピンの 2 つの電子は同じ点に来ないため 0 になります。</p>
+      <ul>
+        <li><strong>数値積分との比較</strong>：H₂O（cc-pVDZ、PySCF の RHF の密度行列）で ¼ tr(DJ) = 20.33909974 となり、PySCF の数値積分の格子（level 9）で求めた ¼ ∫ ρ<sup>2</sup> dr と 10 桁一致しました。</li>
+        <li><strong>−¾ の確認</strong>：PySCF の FCI の 2 電子密度行列（He の cc-pVDZ、cc-pVTZ）と H₂O の RHF で ⟨Σ s<sub>i</sub>·s<sub>j</sub> δ(r<sub>ij</sub>)⟩ を計算すると、⟨Σ δ(r<sub>ij</sub>)⟩ の −0.750000 倍でした。</li>
+        <li><strong>非制限（UHF）</strong>：同じスピンの電子対の寄与は 0 なので、⟨Σ δ(r<sub>ij</sub>)⟩ = ∫ ρ<sup>α</sup>ρ<sup>β</sup> dr = tr(D<sup>α</sup>J[D<sup>β</sup>]) です。J[D<sup>β</sup>] は β スピンの密度行列から作った J です。H₂O<sup>+</sup>（cc-pVDZ、UHF）で、数値積分の値と 10 桁一致しました。</li>
+      </ul>
+      <p>He 原子の基底状態の ⟨δ(r<sub>12</sub>)⟩ を、PySCF（2.12.1）の HF と FCI の波動関数に libaoint の δ の積分を組み合わせて計算すると、次のようになります。</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">基底関数</th><th scope="col">HF</th><th scope="col">FCI</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">cc-pVDZ</th><td>0.1900</td><td>0.1474</td></tr>
+          <tr><th scope="row">cc-pVTZ</th><td>0.1906</td><td>0.1320</td></tr>
+          <tr><th scope="row">cc-pVQZ</th><td>0.1906</td><td>0.1246</td></tr>
+          <tr><th scope="row">cc-pV5Z</th><td>0.1906</td><td>0.1206</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>HF の値は 0.1906 に収束します。電子相関を入れると、電子どうしが避け合うため値は小さくなります。
+        ただし FCI の値は基底関数を大きくしても下がり方が遅く、s = r<sub>1</sub> + r<sub>2</sub>、t = r<sub>1</sub> − r<sub>2</sub>、u = r<sub>12</sub> の多項式を使う Hylleraas 型の変分関数（161 項、エネルギー −2.9037244 E<sub>h</sub>）で計算した 0.1064 より、cc-pV5Z でも 13 % 大きい値です。
+        ガウス型の基底関数の積では、r<sub>12</sub> = 0 での波動関数の尖り（電子間のカスプ）を表せないためです。0.1064 から求めた 2 つの接触項の和 +(π/c<sup>2</sup>)⟨δ(r<sub>12</sub>)⟩ は 1.78 × 10<sup>−5</sup> E<sub>h</sub>（3.9 cm<sup>−1</sup>）です。</p>
+
+      <h2 id="algorithm"><span class="sec-num">06</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
+      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。δ の積分は、角運動量に応じて 2 つの方法で計算します。
+        記号は<a href="../eri/jk.html#algorithm">電子反発積分のページ</a>と同じで、p、q は組 ab、cd の指数の和、P、Q はその中心、ρ = pq/(p + q)、T = ρ|P − Q|<sup>2</sup> です。</p>
+      <ol class="steps">
+        <li><div><strong>PH+MD 法。</strong> s・p・d のシェルなど生成したコードの範囲では、電子反発積分と同じ PH+MD 法の流れで計算し、Boys 関数 F<sub>n</sub>(T) を
+          <p class="formula">G<sub>n</sub>(T) = ρ e<sup>−T</sup> / (2π)</p>
+          に置き換えます。s 型の積分では、4 つのガウス関数の積の積分 (π/(p + q))<sup>3/2</sup> e<sup>−T</sup> を、電子反発積分の前因子 2π<sup>5/2</sup>/(pq√(p + q)) で割った値が ρe<sup>−T</sup>/(2π) です。
+          F<sub>n</sub>(T) は F<sub>0</sub>(T) に −d/dT を n 回掛けたものですが、e<sup>−T</sup> は −d/dT を掛けても変わらないので、G<sub>n</sub> はどの n でも同じ値になります。</div></li>
+        <li><div><strong>4 中心の重なり積分として計算。</strong> 生成したコードの範囲を超える角運動量では、ガウス関数の積の定理で 4 つの関数を指数 γ = p + q、中心 W = (pP + qQ)/γ の 1 つのガウス関数にまとめ、x、y、z の 1 次元の積分の積として計算します。
+          1 次元の積分は、W のまわりのモーメント M<sub>m</sub> = ((m − 1)/(2γ)) M<sub>m−2</sub> から、x − A = (x − W) + (W − A) の関係で多項式の次数を 1 つずつ上げて作ります。</div></li>
+        <li><div><strong>3 中心・2 中心と微分。</strong> 3 中心・2 中心積分も、密度フィッティング用の経路で同じ G<sub>n</sub> を使います。1 次・2 次微分では、G<sub>n</sub> が n によらないことを、Boys 関数の積分 ∫<sub>0</sub><sup>1</sup> t<sup>2n</sup> exp(−Tt<sup>2</sup>) dt の重みが t<sup>2</sup> = 1 の 1 点に集まったものとみなし、根が 1 つの Rys 求積で計算します。原始関数の対の組の数が多い 4 つ組（1 次微分で 256、2 次微分で 128 を超えるもの）は、PH+MD 法などで計算します。</div></li>
+      </ol>
+      <p>電子反発積分のページと同じ 2 つの s 型関数 a、b（指数 1 bohr<sup>−2</sup>、距離 1 bohr）で確かめます。</p>
+      <ul>
+        <li>(aa|δ|bb) では p = q = 2、ρ = 1、T = 1 で、値は e<sup>−1</sup>π<sup>−3/2</sup> ≈ 0.0660664101 です。(ab|δ|ab) も、24 通りの対称性から同じ値です。</li>
+        <li>(aa|δ|aa) = π<sup>−3/2</sup> ≈ 0.1795871221 です。libaoint の値はどれも 10<sup>−16</sup> 程度の差で一致します。</li>
+      </ul>
+      <p>実装は次のファイルにあります。</p>
+      <ul>
+        <li><strong>演算子から核の項へ</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine_params.cpp"><code>src/engine_params.cpp</code></a> の <code>populate_two_body_operator</code>。</li>
+        <li><strong>G<sub>n</sub></strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/two_body_core.cpp"><code>src/engine/two_body_core.cpp</code></a> の <code>kernel_core_integrals</code>。</li>
+        <li><strong>4 中心の重なり積分</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>src/engine/md_general.cpp</code></a> の <code>compute_quartet_delta_1d</code>。</li>
+        <li><strong>微分の Rys 求積</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_internal.hpp"><code>src/engine/rys_direct_internal.hpp</code></a>。</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> では積分値と 1 次微分を libint2 と比べ、<a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> では 1 次・2 次微分を有限差分と比べます。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_schwarz.cpp"><code>tests/test_schwarz.cpp</code></a> では Schwarz の上限を確かめます。</p>
+
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="../yukawa/jk.html"><span class="page-nav-label">← 前へ</span><span class="page-nav-title">湯川ポテンシャルの積分から遮蔽した交換行列を作る</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">次へ →</span><span class="page-nav-title">ガイド 05：微分を勾配・ヘシアンに足し込む</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

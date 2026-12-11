@@ -106,7 +106,7 @@
         <li><strong>ζ の型と範囲</strong>：ζ は double の数で、単位は bohr<sup>−1</sup> です。0 以上の有限の値でなければならず、負の値、NaN、無限大を渡すと、コンストラクタも <code class="libaoint-api">set_params</code> も <code>std::invalid_argument</code> を投げます。整数で渡しても double に直して使います。</li>
         <li><strong>ζ を省かない</strong>：パラメータを省くと ζ = 0 になり、1/r と同じ積分になります（H₂O の cc-pVDZ で、電子反発積分との差は 7 × 10<sup>−16</sup> 以下）。エラーにはならないので、ζ は必ず渡します。</li>
         <li><strong>ζ の極限</strong>：ζ が小さいときは exp(−ζr)/r = 1/r − ζ + ζ<sup>2</sup>r/2 − … なので、積分は (ab|cd) − ζ S<sub>ab</sub>S<sub>cd</sub> + (ζ<sup>2</sup>/2)(ab|r<sub>12</sub>|cd) に近づきます（S は重なり積分）。
-          ζ が大きいときは、核の積分 ∫ exp(−ζr)/r dr = 4π/ζ<sup>2</sup> が 1 点に集まり、積分は接触の核の (4π/ζ<sup>2</sup>)(ab|δ(r<sub>12</sub>)|cd) に近づきます。H₂O の STO-3G と cc-pVDZ では、相対的な差は ζ = 100 で 2 × 10<sup>−2</sup>、ζ = 1000 で 2 × 10<sup>−4</sup> と、1/ζ<sup>2</sup> に比例して小さくなります。</li>
+          ζ が大きいときは、核の積分 ∫ exp(−ζr)/r dr = 4π/ζ<sup>2</sup> が 1 点に集まり、積分は<a href="../delta/contact.html">接触の核</a>の (4π/ζ<sup>2</sup>)(ab|δ(r<sub>12</sub>)|cd) に近づきます。H₂O の STO-3G と cc-pVDZ では、相対的な差は ζ = 100 で 2 × 10<sup>−2</sup>、ζ = 1000 で 2 × 10<sup>−4</sup> と、1/ζ<sup>2</sup> に比例して小さくなります。</li>
         <li><strong>長距離の部分</strong>：(1 − exp(−ζr))/r は、r = 0 で有限の値 ζ をとり、r が大きいと 1/r に近づく長距離の核です。専用の演算子はないので、1/r と湯川型の積分の差（J、K なら差の行列）として作ります。</li>
         <li><strong>erfc の核との違い</strong>：<a href="../rscoulomb/jk.html">距離分離クーロン</a>の短距離の核 erfc(ωr)/r は、r が大きいと exp(−ω<sup>2</sup>r<sup>2</sup>) のように減り、湯川型の exp(−ζr) より速く 0 に近づきます。
           核の積分は湯川型が 4π/ζ<sup>2</sup>、erfc が π/ω<sup>2</sup> で、ζ = 2ω のときに等しくなります。同じ数値の ζ と ω は同じ遮蔽の強さではありません。</li>
