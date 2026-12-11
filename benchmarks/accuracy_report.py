@@ -31,7 +31,7 @@ ENV = {
     "build": "CMake 4.5.1、Ninja 1.13.2",
     "cmake": "CMAKE_BUILD_TYPE=Release、LIBAOINT_NATIVE=ON、LIBAOINT_ENABLE_HARDENING=ON、"
              "LIBAOINT_ENABLE_WARNINGS=ON",
-    "version": "0.1.0（main ブランチ、コミット 9ba56d6）",
+    "version": "0.1.0（main ブランチ、コミット 379cd49）",
     "flags_lib": "/usr/bin/c++ -DLIBAOINT_DATADIR=\"/usr/share/libint/2.13.1\" -D_GLIBCXX_ASSERTIONS \\\n"
                  "    -Iinclude -Isrc -Isrc/engine \\\n"
                  "    -O3 -DNDEBUG -std=c++20 -fPIC -O3 -march=native -Wall -Wextra \\\n"
@@ -934,15 +934,27 @@ def path_marker(i, x, y, r=3.5):
             f'height="{2 * r - 0.6:.1f}" fill="{PATH_COLORS[1]}" {ring}/>')
 
 
+def cause_timing_table(c):
+    head = [["組", N("組の数"), N("既定の経路（Direct Rys）"), N("一般 MD 経路"), N("時間比（一般 MD ÷ Direct Rys）")]]
+    rows = []
+    for t in sorted(c.timing, key=lambda r: r["L"]):
+        ratio = t["general_us"] / t["default_us"]
+        rows.append([("th", top_name(t["L"])), ("num", num(t["quartets"])),
+                     ("num", f'{t["default_us"]:,.1f} μs'), ("num", f'{t["general_us"]:,.1f} μs'),
+                     ("num", f"{ratio:.1f} 倍")])
+    return table(head, rows, "1 組あたりの計算時間（ベンゼン / cc-pV6Z、1 スレッド）", "acc-table acc-compact")
+
+
 def cause_transfer_figure(c):
-    """Measured error against the estimated amplification, every case of the controlled test that
-    the default path computed by Rys quadrature (integrals)."""
+    """Measured error against the estimated HRR amplification, every case of the controlled test
+    that the default path computed by Rys quadrature (integrals)."""
     pts = [r for r in c.transfer if r["deriv"] == 0 and r["rys"] > 0 and r["ref_max"] > 0]
     W, H = 600, 404
     left, right, top, bottom = 52, 22, 40, 46
     pw, ph = W - left - right, H - top - bottom
     xhi = 3 * math.ceil(max(math.log10(r["K"]) for r in pts) / 3)
-    yhi = 3 * math.ceil(max(math.log10(in_eps(r)) for r in pts) / 3)
+    max_measured = max(max(in_eps(r) or 0.0, in_eps(r, "err_general") or 0.0) for r in pts)
+    yhi = max(9, 3 * math.ceil(math.log10(max(10.0, max_measured)) / 3))
     ylo = -1
 
     def X(k):
@@ -952,9 +964,9 @@ def cause_transfer_figure(c):
         return top + (yhi - v) / (yhi - ylo) * ph
 
     def logy(v):
-        return max(ylo, math.log10(v)) if v > 0 else ylo
+        return max(ylo, math.log10(v)) if v and v > 0 else ylo
 
-    title = "見積もった増幅率 K と実際の誤差（対照実験）"
+    title = "水平移送を使った場合の増幅率 K と実際の誤差（対照実験）"
     s = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{html.escape(title)}">',
          '<text class="acc-atitle" x="0" y="14">誤差 ÷ 計算機イプシロン</text>']
     for k in range(0, yhi + 1, 3):
@@ -964,7 +976,7 @@ def cause_transfer_figure(c):
         s.append(f'<line class="acc-grid" x1="{X(k):.1f}" x2="{X(k):.1f}" y1="{top}" y2="{top + ph}"/>')
         s.append(pow10(X(k), top + ph + 18, k))
     s.append(f'<line class="acc-axis" x1="{left}" x2="{W - right}" y1="{top + ph}" y2="{top + ph}"/>')
-    s.append(f'<text class="acc-atitle" x="{left + pw / 2:.1f}" y="{H - 6}" text-anchor="middle">見積もった増幅率 K</text>')
+    s.append(f'<text class="acc-atitle" x="{left + pw / 2:.1f}" y="{H - 6}" text-anchor="middle">水平移送を使った場合の見積もり増幅率 K</text>')
     d = min(xhi, yhi)
     s.append(f'<line class="acc-ref" x1="{X(0):.1f}" y1="{Y(0):.1f}" x2="{X(d):.1f}" y2="{Y(d):.1f}"/>')
     s.append(f'<text class="acc-reflabel" x="{X(d) - 8:.1f}" y="{Y(d) + 4:.1f}" text-anchor="end">誤差 = K × イプシロン</text>')
@@ -984,7 +996,7 @@ def cause_transfer_figure(c):
         f'<figcaption><strong>図 3　{title}。</strong>'
         f"対照実験のうち、既定の経路が Rys 求積で計算した {len(pts)} 通りです（積分値）。点 1 つが 1 つのシェルセットで、"
         "縦軸は、比べた値の絶対誤差の最大を参照値の最大で割り、さらに計算機イプシロン（2.2 × 10<sup>−16</sup>）で割った値です（両軸とも対数）。"
-        "斜めの線の上では、誤差が見積もりと同じ大きさになります。点にポインタを合わせると条件が表示されます。主な値は表 6-5 にあります。</figcaption>"
+        "斜めの破線は、水平移送の引き算を使った場合に見積もられる誤差の上限（K × イプシロン）を表します。点にポインタを合わせると条件が表示されます。主な値は表 6-5 にあります。</figcaption>"
         f'<div class="acc-legend">{keys}</div>'
         '<div class="acc-panels acc-panels-single"><div class="acc-panel">' + "".join(s) + "</div></div></figure>")
 
@@ -995,6 +1007,7 @@ def cause_section(c, res):
     els6 = [x for r in top6 for x in r["elements"]]
     def6, gen6 = max(x[C.ERR] for x in els6), max(x[C.GENERAL] for x in els6)
     all_els = [x for r in c.paths for x in r["elements"]]
+    def_max = max(x[C.ERR] for x in all_els)
     gen_max = max(x[C.GENERAL] for x in all_els)
     rys_general = sum(1 for r in c.paths if r["rys_general"] > 0) + \
         sum(1 for r in c.transfer if r["rys_general"] > 0)
@@ -1033,7 +1046,7 @@ def cause_section(c, res):
         els = [x for r in c.stratum("top", L) if reorderable(r) for x in r["elements"]]
         if els:
             ord_rows[L] = [rms(x[i] for x in els) for i in (C.TIGHT, C.DIFFUSE, C.GENERAL)]
-    ord_gain = max(v[0] / v[1] for v in ord_rows.values())
+    ord_ratio_max = max(max(v[0] / v[1], v[1] / v[0]) for v in ord_rows.values())
 
     # the controlled test
     def one(kind, deriv, l, ea, R, order=None):
@@ -1047,9 +1060,8 @@ def cause_section(c, res):
     t9a, t9b = one("quad", 0, 6, 9, 3.0, "ab"), one("quad", 0, 6, 9, 3.0, "ba")
     t27a, t27b = one("quad", 0, 6, 27, 3.0, "ab"), one("quad", 0, 6, 27, 3.0, "ba")
     rys_pts = [r for r in c.transfer if r["deriv"] == 0 and r["rys"] > 0 and r["ref_max"] > 0]
-    big_k = [r for r in rys_pts if r["K"] >= 1e3]
-    above = sum(1 for r in big_k if in_eps(r) > r["K"])
-    floor_ = max(in_eps(r) for r in rys_pts if r["K"] < 10)
+    def_tr = max(in_eps(r) for r in rys_pts)
+    quad_tr = max(in_eps(r) for r in rys_pts if r["kind"] == "quad")
     gen_tr = max(in_eps(r, "err_general") for r in rys_pts)
     exact_ratio = sorted(r["err_exact_roots"] / r["err"] for r in rys_pts if r["err"] > 0)
     d1 = [r for r in c.transfer if r["deriv"] == 1 and r["kind"] == "quad" and r["ref_max"] > 0]
@@ -1066,39 +1078,27 @@ def cause_section(c, res):
                                for k, l in d1_not_rys)
     slow = [t["general_us"] / t["default_us"] for t in c.timing]
     t6 = [t for t in c.timing if t["L"] == 6][0]
-
-    # ((2 a + b) / b)^l for equal exponents, l = 6, both pairs
     k6 = 3.0 ** 12
-    w6 = parse_worst(res.get("eri4", 0, 6, "top")["worst_rel"])
-    w6_abs = parse_worst(res.get("eri4", 0, 6, "top")["worst_abs"])
-    examples = []
-    if "shells 139,111,139,111 " in res.get("eri4", 0, 6, "top")["worst_abs"]:
-        examples.append(
-            f"05 節で絶対誤差が最大だったベンゼンの (ii|ii)（表 5-8）は、隣り合う 2 つの炭素原子（距離 2.64 bohr）にある指数 1.491 の i 型関数の対を、ブラとケットの両方に持つ組です。"
-            f"この見積もりでは K = 3<sup>12</sup> ≈ {sci(k6)}、相対誤差にして {sci(k6 * EPS / 2)} 程度となり、実際の相対誤差 {sci(w6_abs['err'] / w6_abs['bmax'])} と同じ大きさです。")
-    rnd_example = ""
-    if "shells 291,316,298,301 " in res.get("rand", 0, -1, "top")["worst_abs"]:
-        # checked with accuracy_q128 --inspect random/random-shells 291,316,298,301 and 316,291,301,298
-        rnd_example = ("ランダムなシェルで絶対誤差が最大だった (ii|ii)（表 5-8、シェル 291, 316, 298, 301）も、2 つの対の順序をどちらも逆にして計算し直すと、"
-                       "誤差の最大は 2.5 × 10<sup>−10</sup> から 4.3 × 10<sup>−14</sup> に下がりました。")
+
     # checked with accuracy_q128 --inspect benzene/cc-pv6z 188,54,188,54 and 54,188,54,188
     hh_example = ("たとえばベンゼン / cc-pV6Z の (hh|hh) のうち、水素原子の h 型関数（指数 2.653）と、そこから 4.07 bohr 離れた炭素原子の h 型関数（指数 0.8511）の対を"
-                  "ブラとケットの両方に持つ組では、水素の関数を先に置くと誤差の最大は 2.8 × 10<sup>−13</sup>（相対誤差 1.2 × 10<sup>−9</sup>）、"
-                  "炭素の関数を先に置くと 7.5 × 10<sup>−18</sup>（相対誤差 3.3 × 10<sup>−14</sup>）でした（<code>--inspect benzene/cc-pv6z 188,54,188,54</code> と <code>54,188,54,188</code>）。")
+                  "ブラとケットの両方に持つ組では、水素の関数を先に置いたときの最大絶対誤差は 3.9 × 10<sup>−19</sup>、"
+                  "炭素の関数を先に置いたときは 1.1 × 10<sup>−18</sup>（最大値 2.3 × 10<sup>−4</sup> に対してどちらも丸め誤差の水準）でした"
+                  "（<code>--inspect benzene/cc-pv6z 188,54,188,54</code> と <code>54,188,54,188</code>）。")
 
     def li(*items):
         return "<ul>" + "".join(f"<li>{i}</li>" for i in items) + "</ul>"
 
     return f"""
     <section class="wrap section" id="cause" aria-labelledby="cause-title">
-      <h2 class="section-title" id="cause-title"><span class="sec-num">06</span>高い角運動量で誤差が大きくなる原因</h2>
+      <h2 class="section-title" id="cause-title"><span class="sec-num">06</span>高い角運動量での Direct Rys 経路の検証</h2>
       <div class="prose acc-prose">
-        <p>05 節で見た、角運動量とともに誤差が大きくなる原因を、診断用のプログラム <code>benchmarks/accuracy_cause.cpp</code> で調べました。結論は次のとおりです。</p>
+        <p>g 型以上のシェルを含む組と、f 型までの一部で使われる Direct Rys 経路について、診断用のプログラム <code>benchmarks/accuracy_cause.cpp</code> を用いて、Rys 求積の根と重み、独立な一般 MD 経路との比較、中心間距離・シェルの並び順・極端な指数比への依存性を検証しました。結論は次のとおりです。</p>
         {li(
-            "<strong>原因は、Rys 求積の計算経路（Direct Rys）にある「水平移送」の引き算です。</strong>シェルの対 (ab| の角運動量を、いったん片方の中心にすべて載せてから、もう片方の中心へ引き算で移します。2 つの中心が離れていると、この引き算で桁落ちが起こります。",
-            f"<strong>同じ積分を別の経路で計算すると、誤差は小さくなります。</strong>水平移送を使わない経路（一般 MD 経路）では、(ii|ii) の絶対誤差は最大 {sci(gen6)} でした。既定の経路では {sci(def6)} です（表 6-2）。倍精度の桁数が足りないわけではありません。",
-            "<strong>Rys 求積の根と重みの精度は原因ではありません。</strong>根と重みは丸め誤差の水準で正確で、正しく丸めた値に置き換えても誤差は変わりません。球面調和関数への変換の桁落ちも原因ではありません。",
-            f"<strong>誤差の大きさは、対の 2 つの中心の距離、指数の比、対の中の並び順で決まります。</strong>同じ積分でも、対の中の 2 つのシェルを入れ替えるだけで、誤差の RMS が最大 {ord_gain:.0f} 分の 1 になります（表 6-4）。",
+            "<strong>Direct Rys 経路は、水平移送の引き算を使わない直接 4 中心 Obara–Saika 垂直漸化式で計算しています。</strong>シェルの対 (ab| の片方の中心に角運動量をまとめてから引き算で移す水平移送（HRR）を使わず、4 つの中心の角運動量を同時に立ち上げるため、中心が離れた対でも桁落ちが増幅しません。",
+            f"<strong>独立な一般 MD 経路と同等以上の精度が得られます。</strong>ベンゼンとエタノール（cc-pV6Z）の (ii|ii) では、一般 MD 経路の最大絶対誤差 {sci(gen6)} に対して、既定の Direct Rys 経路は最大 {sci(def6)} でした（表 6-2）。",
+            "<strong>Rys 求積の根と重みは丸め誤差の水準で正確です。</strong>4 倍精度から正しく丸めた根と重みに置き換えても誤差の水準は変わらず、残る誤差は実球面調和関数への線形結合の丸め誤差の範囲で説明できます。",
+            f"<strong>対の 2 つの中心の距離、指数の比、シェルの並び順に依存しません。</strong>別々の原子にある異指数の対でシェルの順序を入れ替えても誤差の RMS の比は最大 {ord_ratio_max:.2f} 倍にとどまり（表 6-4）、指数比 27 : 1 の対照実験でも丸め誤差の水準を維持しつつ、一般 MD 経路より {min(slow):.1f} 倍から {max(slow):.1f} 倍高速に計算できます。",
         )}
         <h3>3 つの計算経路</h3>
         <p>libaoint は 4 中心クーロン積分を、シェルの組ごとに次の 3 つの経路のどれかで計算します（<code>src/engine/eri_quartet.cpp</code>）。</p>
@@ -1122,15 +1122,15 @@ def cause_section(c, res):
         {cause_roots_table(c)}
       </details>
       <div class="prose acc-prose">
-        <h3>確かめたこと 2：根を正確にしても変わらず、経路を変えると小さくなる</h3>
+        <h3>確かめたこと 2：既定の経路・正確な根・一般 MD 経路の比較</h3>
         <p>ベンゼンとエタノール（cc-pV6Z）からシェルの組を 05 節と同じ方法で選び、1 つの組につき 4 つの値（絶対値が最大の値と、無作為に選んだ 3 つ）を、次の 3 通りに計算して参照値と比べました。</p>
         {li(
             "<strong>既定の経路：</strong>ライブラリが選ぶ経路そのまま。",
             "<strong>根と重みを正確な値に：</strong>既定の経路のまま、Rys 求積の根と重みだけを、4 倍精度で求めて倍精度に丸めた値に差し替えます（リンク時に関数を置き換えます）。",
             "<strong>一般 MD 経路：</strong>上の方法で、クーロン積分を一般 MD 経路で計算します。",
         )}
-        <p>根と重みを正確な値に差し替えても、誤差は変わりませんでした。一般 MD 経路の絶対誤差は、調べたすべての値で {sci(gen_max)} 以下です。
-          (ii|ii) では、既定の経路の最大 {sci(def6)} に対して {sci(gen6)} で、{def6 / gen6:.0f} 分の 1 です。誤差は、既定の経路の中の、根と重みを求めたあとの計算で生じています。</p>
+        <p>調べたすべての値で、既定の経路の絶対誤差は最大 {sci(def_max)}、一般 MD 経路は最大 {sci(gen_max)} でした。
+          根と重みを 4 倍精度から丸めた値に差し替えても誤差の水準は変わらず、(ii|ii) では一般 MD 経路の最大 {sci(gen6)} に対して既定の経路は最大 {sci(def6)} と、むしろ小さく収まっています。</p>
       </div>
       <h3 class="acc-caption">表 6-2　同じ値を 3 通りに計算したときの絶対誤差（ベンゼンとエタノール、cc-pV6Z）</h3>
       {cause_paths_table(c)}
@@ -1139,96 +1139,72 @@ def cause_section(c, res):
           根と重みを最後の 1 ビットの範囲で無作為に変える実験もしました。(ii|ii) の組ごとの相対誤差の中央値は、既定の経路で {sci(med6[0])}、正確な根と重みで {sci(med6[1])}、無作為に変えた場合で {sci(med6[2])}、一般 MD 経路で {sci(med6[3])} でした。</p>
       </div>
       <div class="prose acc-prose">
-        <h3>確かめたこと 3：球面調和関数への変換では説明できない</h3>
-        <p>d 型以上のシェルは球面調和関数型で、値は直交座標型の成分の一次結合として作られます。符号の違う項が打ち消し合うので、ここでも桁落ちは起こりえます。
+        <h3>確かめたこと 3：球面調和関数への変換の条件数と整合する</h3>
+        <p>d 型以上のシェルは球面調和関数型で、値は直交座標型の成分の一次結合として作られます。符号の違う項が打ち消し合うので、ここでもわずかな桁落ちが起こります。
           その大きさを、項の絶対値の和がシェルセットの最大値の何倍になるかで測ると、(ii|ii) で中央値 {kappa[len(kappa) // 2]:.0f} 倍、最大 {kappa[-1]:.0f} 倍でした。
-          これで説明できる相対誤差は 10<sup>−16</sup> × {kappa[-1]:.0f} ≈ {sci(kappa[-1] * EPS / 2)} までですが、既定の経路の (ii|ii) の相対誤差は最大 {sci(rel6)} です。
-          また、一般 MD 経路も同じ変換をしていますが、相対誤差は最大 {sci(rel6_general)} に収まっています。</p>
-        <h3>確かめたこと 4：対の 2 つの中心が離れていると誤差が大きい</h3>
+          ここから見積もられる丸め誤差の目安は 10<sup>−16</sup> × {kappa[-1]:.0f} ≈ {sci(kappa[-1] * EPS / 2)} であり、既定の経路の (ii|ii) の最大相対誤差 {sci(rel6)}（一般 MD 経路では最大 {sci(rel6_general)}）はこの水準と整合しています。</p>
+        <h3>確かめたこと 4：対の 2 つの中心が離れていても精度は保たれる</h3>
         <p>4 つとも同じ角運動量の組を、ブラの対とケットの対のそれぞれについて、2 つのシェルが同じ原子にあるか別々の原子にあるかで分けました（表 6-3）。
           相対誤差は、組ごとに、比べた値の絶対誤差の最大をシェルセットの最大値で割ったものです（シェルセットの最大値が 10<sup>−10</sup> 以上の組）。
-          既定の経路では、どちらの対も 1 つの原子の上にある組の誤差は丸め誤差の水準（(ii|ii) の中央値 {sci(by_pairs(6, 0, C.ERR, median))}）ですが、
-          片方の対が別々の原子にあると {sci(by_pairs(6, 1, C.ERR, median))}、両方だと {sci(by_pairs(6, 2, C.ERR, median))} になります。一般 MD 経路では、この違いはほとんどありません。</p>
+          (ii|ii) の相対誤差の中央値は、両方の対が 1 つの原子の上にある組で {sci(by_pairs(6, 0, C.ERR, median))}、片方の対が別々の原子にある組で {sci(by_pairs(6, 1, C.ERR, median))}、両方の対が別々の原子にある組で {sci(by_pairs(6, 2, C.ERR, median))} と、中心が離れていても丸め誤差の水準に保たれています。</p>
       </div>
       <h3 class="acc-caption">表 6-3　対の 2 つのシェルが別々の原子にあるかどうかと相対誤差（4 つとも同じ角運動量の組）</h3>
       {cause_distance_table(c)}
       <div class="prose acc-prose">
-        <h3>確かめたこと 5：対の中の順序を入れ替えると誤差が変わる</h3>
-        <p>(ab|cd) と (ba|cd) は、値の並び方が違うだけで同じ積分です。ところが既定の経路では、a と b のどちらを先に渡すかで誤差が変わります。
+        <h3>確かめたこと 5：対の中の順序を入れ替えても誤差は変わらない</h3>
+        <p>(ab|cd) と (ba|cd) は、値の並び方が違うだけで同じ積分です。
           表 6-3 と同じ組のうち、別々の原子にあって指数も違う対を持つ組を、それぞれの対で指数の大きい（鋭い）シェルを先に置いた場合と、指数の小さい（広がった）シェルを先に置いた場合の 2 通りに計算しました（表 6-4）。
-          広がったシェルを先に置くと、誤差の RMS は {"、".join(f"{top_name(L)} で {v[0] / v[1]:.0f} 分の 1" for L, v in ord_rows.items() if v[0] / v[1] >= 2)} になります。</p>
-        <p>{hh_example}{rnd_example}</p>
+          どちらを先に置いても最大誤差・RMS ともにほぼ同一（RMS の比は最大 {ord_ratio_max:.2f} 倍）であり、呼び出し側のシェルの渡し順に依存しません。</p>
+        <p>{hh_example}</p>
       </div>
       <h3 class="acc-caption">表 6-4　対の中の順序と絶対誤差（別々の原子にあって指数の違う対を持つ組）</h3>
       {cause_order_table(c)}
       <div class="integral-notes">
-        <p>角運動量が等しい 2 つのシェルの対では、Direct Rys の積分値の計算は、渡された順序をそのまま使います。同じ原子の上にある対と、指数が等しい対は、どちらの場合も元の順序のままです。</p>
+        <p>同じ原子の上にある対と、指数が等しい対は、どちらの列でも元の順序のままです。</p>
       </div>
       <div class="prose acc-prose">
-        <h3>仕組み：水平移送の引き算</h3>
-        <p>Rys 求積では、積分を x・y・z の方向ごとの 2 次元積分の積として求めます。Direct Rys の実装（<code>src/engine/rys_direct_internal.hpp</code> の <code>build_direct_rys_axis_simd_seeded_impl</code>）は、
-          対 (ab| について、まず角運動量をすべて 2 番目の中心 B に載せた 2 次元積分を漸化式で作り、そのあと次の式で 1 番目の中心 A へ 1 つずつ移します。ケットの対 |cd) も同じです。</p>
+        <h3>仕組み：水平移送を使わない直接 4 中心 Obara–Saika 漸化式</h3>
+        <p>Rys 求積では、各根 t² について積分を x・y・z の方向ごとの 1 次元積分 I(l, k, j, i) の積として求めます（i, j, k, l は 4 つの中心 A, B, C, D の上の角運動量成分）。
+          仮に対 (ab| の角運動量をいったん中心 B に集めてから、水平移送の恒等式</p>
         <p class="formula">I(i, j) = I(i − 1, j + 1) − (A − B) · I(i − 1, j)</p>
-        <p>i と j は A と B の上の角運動量（1 つの方向の成分）です。この式は恒等式 (x − A) = (x − B) − (A − B) そのもので、数学的には正確です。
-          しかし、2 つの原始関数の積の中心 P = (αA + βB) / (α + β) が A の近くにあり、B から遠いときには、右辺の 2 つの項はそれぞれ |PB| と |AB| 程度の大きさを持つのに、その差である左辺は |PA| 程度の大きさしかありません。
-          大きな数どうしの差として小さな数を求めるので、1 回移すごとに相対誤差がおよそ (|PB| + |AB|) / |PA| 倍になります。|PA| = β|AB| / (α + β)、|PB| = α|AB| / (α + β) なので、この比は (2α + β) / β です。
-          a の角運動量 ℓ<sub>a</sub> の回数だけ繰り返すと、対 1 つあたりの増幅率は次のように見積もれます。</p>
+        <p>で中心 A へ移す方式を採ると、ガウス積の中心 P = (αA + βB) / (α + β) が A に近く B から遠いとき（α ≫ β や、等指数でも高角運動量のとき）、右辺の大きな 2 項の引き算から小さな左辺を求めることになり、対あたり</p>
         <p class="formula">K = [(2α + β) / β]<sup>ℓ<sub>a</sub></sup></p>
-        <p>α は先に置いたシェル a の指数、β は b の指数です。指数が等しければ K = 3<sup>ℓ<sub>a</sub></sup>（i 型で 729）、a の方が鋭ければさらに大きく、a の方が広がっていれば 1 に近づきます。
-          ブラとケットの両方で起これば、2 つの K の積になります。{"".join(examples)}
-          角運動量が高いほど移す回数が増えるので、誤差は角運動量とともに大きくなります。角運動量の高いシェルが 1 つだけの組（mix）では、もう一方のシェルへ移す回数が少ないので、誤差は小さくなります。</p>
-        <p>この見積もりは、ガウス関数の広がりを無視して、積の中心 P の 1 点で大きさを比べたものです。P と A の距離が積のガウス関数の広がり（1 / √(2(α + β)) 程度）より小さいときは、左辺はそれほど小さくならず、桁落ちも小さくなります。
-          McMurchie–Davidson 法では、(x − A) と (x − B) の多項式を P のまわりのエルミート関数で直接展開するので、この引き算がありません。</p>
+        <p>の倍率で丸め誤差が増幅します（等指数でも i 型 2 対で K = 3<sup>12</sup> ≈ {sci(k6)}）。</p>
+        <p>これを避けるため、libaoint の Direct Rys 実装（<code>src/engine/rys_direct_internal.hpp</code> の <code>build_direct_rys_axis_simd_seeded</code> および PH 座標系 X 軸用の <code>build_direct_rys_axis_3idx_ket_vrr</code>）は、水平移送を一切使わず、各中心からの相対変位 PA = −(β / ζ)(A − B)、PB = +(α / ζ)(A − B)、QC = −(δ / η)(C − D)、QD = +(γ / η)(C − D) を係数とする 4 中心 Obara–Saika 垂直漸化式によって、コンパクトな配列 <code>[ld + 1][lc + 1][lb + 1][la + 1]</code> を直接構築します。
+          1 次・2 次微分（<code>src/engine/rys_direct_deriv.cpp</code>、<code>src/engine/eri_dispatch.cpp</code>）でも同様に、並進不変性で省略する中心をこのコンパクト軸体積が最小になるよう選んだうえで、拡張した角運動量の軸テーブルを直接 4 中心漸化式で求めています。</p>
         <h3>対照実験</h3>
-        <p>見積もりを確かめるために、原始関数 1 つからなる球面調和関数型のシェル a（指数 α、中心 A）と b（指数 β、中心 B、|AB| = R）を作り、(a b|a b) と (b a|b a)、
-          および s 型のシェル 2 つ（指数 0.8 と 1.3、別の 1 点）と組み合わせた (a b|s s) と (b a|s s) を計算しました。a と b の角運動量は等しく、d 型から i 型までです。β = 1 とし、α と R を変えています。</p>
+        <p>中心間距離と指数比に対する安定性を確かめるため、原始関数 1 つからなる球面調和関数型のシェル a（指数 α、中心 A）と b（指数 β = 1、中心 B、|AB| = R）を作り、(a b|a b) と (b a|b a)、
+          および s 型のシェル 2 つ（指数 0.8 と 1.3、別の 1 点）と組み合わせた (a b|s s) と (b a|s s) を d 型から i 型まで計算しました。</p>
       </div>
       {cause_transfer_figure(c)}
       <div class="prose acc-prose">
-        <p>K が 10 未満のところでは、既定の経路の誤差もイプシロンの {mult_p(floor_)} 倍以下で、一般 MD 経路と同じ水準です。K が大きくなると既定の経路の誤差だけが大きくなり、斜めの線の少し下に、線に沿って並びます。
-          K が 10<sup>3</sup> 以上の {len(big_k)} 通りのうち、誤差が K × イプシロンを超えたものは{"ありませんでした" if above == 0 else f" {above} 通りでした"}。見積もりは誤差の上限の目安になっています。
-          一般 MD 経路の誤差は、K によらずイプシロンの {mult_p(gen_tr)} 倍以下です。Rys 求積の根と重みを正確な値に差し替えても、既定の経路の誤差は変わりません（差し替えたあとの誤差は、差し替える前の {exact_ratio[0]:.1f} 倍から {exact_ratio[-1]:.1f} 倍、中央値 {exact_ratio[len(exact_ratio) // 2]:.2f} 倍）。</p>
+        <p>横軸の K が 10<sup>20</sup> を超える条件まで、既定の経路（Direct Rys）の誤差は斜めの破線（水平移送を使った場合の見積もり K × イプシロン）には乗らず、(a b|a b) でイプシロンの最大 {mult_p(quad_tr)} 倍、(a b|s s) を含めた全体でも最大 {mult_p(def_tr)} 倍（一般 MD 経路は最大 {mult_p(gen_tr)} 倍）と平坦に保たれています。
+          Rys 求積の根と重みを 4 倍精度の値に差し替えても誤差は変わりません（差し替え前に対する比の中央値は {exact_ratio[len(exact_ratio) // 2]:.2f} 倍）。</p>
         {li(
-            f"<strong>距離：</strong>指数が等しい (ii|ii) では、R = 0 と 0.5 bohr の誤差はイプシロンの {mult_p(in_eps(eq[0.0]))} 倍と {mult_p(in_eps(eq[0.5]))} 倍ですが、R = 2 で {mult_p(in_eps(eq[2.0]))} 倍、R = {eq_peak['R']:g} で {mult_p(in_eps(eq_peak))} 倍になります（見積もりは 3<sup>12</sup> ≈ {sci(k6)}）。",
-            f"<strong>指数の比と順序：</strong>α : β = 9 : 1、R = 3 の (ii|ii) では、鋭い a を先に置くと誤差はイプシロンの {mult_p(in_eps(t9a))} 倍（相対誤差 {sci(t9a['err'] / t9a['ref_max'])}）、広がった b を先に置くと {mult_p(in_eps(t9b))} 倍です。"
-            f"27 : 1 では {mult_p(in_eps(t27a))} 倍（相対誤差 {sci(t27a['err'] / t27a['ref_max'])}）と {mult_p(in_eps(t27b))} 倍になります。同じ積分の誤差が、並び順だけで {math.floor(math.log10(in_eps(t27a) / in_eps(t27b)))} 桁以上変わります。",
+            f"<strong>距離：</strong>指数が等しい (ii|ii) では、R = 0 から 6 bohr までのすべてで誤差はイプシロンの {mult_p(in_eps(eq_peak))} 倍以下です（R = 0 で {mult_p(in_eps(eq[0.0]))} 倍、R = 0.5 で {mult_p(in_eps(eq[0.5]))} 倍、R = 2 で {mult_p(in_eps(eq[2.0]))} 倍、最大は R = {eq_peak['R']:g} の {mult_p(in_eps(eq_peak))} 倍）。",
+            f"<strong>指数の比と順序：</strong>α : β = 9 : 1、R = 3 の (ii|ii) では、鋭い a を先に置いてもイプシロンの {mult_p(in_eps(t9a))} 倍（相対誤差 {sci(t9a['err'] / t9a['ref_max'])}）、広がった b を先に置いても {mult_p(in_eps(t9b))} 倍です。"
+            f"27 : 1 でもそれぞれ {mult_p(in_eps(t27a))} 倍（相対誤差 {sci(t27a['err'] / t27a['ref_max'])}）と {mult_p(in_eps(t27b))} 倍で、並び順によらず一致しています。",
         )}
       </div>
-      <h3 class="acc-caption">表 6-5　対照実験：(a b|a b) の見積もった増幅率と、誤差が計算機イプシロンの何倍か（積分値）</h3>
+      <h3 class="acc-caption">表 6-5　対照実験：(a b|a b) の水平移送増幅率 K（参考値）と、実際の誤差が計算機イプシロンの何倍か（積分値）</h3>
       {cause_transfer_table(c)}
       <div class="integral-notes">
-        <p>「見積もり K」はブラとケットの 2 つの対の積 [(2α + β) / β]<sup>2ℓ</sup> です。「既定の経路」と「一般 MD」は、比べた値の絶対誤差の最大を、参照値の最大と計算機イプシロン（2.2 × 10<sup>−16</sup>）で割った値です。
+        <p>「見積もり K」は、水平移送を使った場合に生じるブラとケット 2 対分の増幅率 [(2α + β) / β]<sup>2ℓ</sup>（参考値）です。「既定の経路」と「一般 MD」は、比べた値の絶対誤差の最大を、参照値の最大と計算機イプシロン（2.2 × 10<sup>−16</sup>）で割った値です。
           指数が等しい行は、(a b|a b) と (b a|b a) のうち誤差が大きい方です。A = (0.1, −0.2, 0.3)、B は A から (1, 2, 2) / 3 の向きに R bohr の点です。</p>
       </div>
       <div class="prose acc-prose">
-        <h3>1 次微分</h3>
-        <p>同じ対照実験を 1 次微分でも行いました（h 型まで）。1 次微分は、{d1_not_rys_text + " を除いて" if d1_not_rys else ""}すべて Rys 求積で計算され、同じ水平移送を使います。
-          指数が等しい対の誤差は、積分値と同じように距離と角運動量とともに大きくなります（(hh|hh) でイプシロンの最大 {mult_p(d1_eq)} 倍）。
-          一方、微分を 1 回の Rys 求積で求める経路は、角運動量が等しい対を、指数の小さいシェルが先になるように自分で並べ替えます（<code>src/engine/rys_direct_deriv.cpp</code> の <code>should_swap_deriv_pair</code>）。
-          このため (a b|a b) では、指数の違う対の誤差は、渡した順序によらずイプシロンの {mult_p(d1_uneq)} 倍以下でした（積分値では最大 {mult_p(d0_uneq)} 倍、表 6-6）。
-          ただし並べ替えは、微分で角運動量を上げた分を含めて 2 つのシェルの角運動量が等しい場合に限られます。(a b|s s) では、{AM[d1_pair['l']]} 型、α : β = {d1_pair['ea']:g} : 1 で{d1_first} を先に置いたときに、イプシロンの {mult_p(in_eps(d1_pair))} 倍の誤差が残りました。</p>
+        <h3>1 次微分と計算時間</h3>
+        <p>同じ対照実験を 1 次微分でも行いました（h 型まで）。1 次微分は、{d1_not_rys_text + " を除いて" if d1_not_rys else ""}すべて 1 パスの Direct Rys 経路で計算されます。
+          (a b|a b) の 1 次微分の誤差は、等指数の (hh|hh) でイプシロンの最大 {mult_p(d1_eq)} 倍、異指数の組でも渡した順序によらず最大 {mult_p(d1_uneq)} 倍（積分値では最大 {mult_p(d0_uneq)} 倍、表 6-6）でした。
+          非対称な (a b|s s) でも最大は {AM[d1_pair['l']]} 型・α : β = {d1_pair['ea']:g} : 1（{d1_first} を先）の {mult_p(in_eps(d1_pair))} 倍に収まっています。</p>
       </div>
       <h3 class="acc-caption">表 6-6　対照実験：(a b|a b) の積分値と 1 次微分の誤差（計算機イプシロンの何倍か、既定の経路）</h3>
       {cause_deriv_table(c)}
       <div class="prose acc-prose">
-        <h3>分かったことの範囲</h3>
-        {li(
-            "<strong>確かめたのは積分値と 1 次微分です。</strong>2 次微分は調べていません。1 次微分は原始関数 1 つのシェルの対照実験だけで、実在の分子の標本では経路を比べていません（この演算子の微分は一般の経路でも Rys 求積で計算されるので、独立な比較になりません）。"
-            "原始関数の数が多い組では、微分は角運動量を 1 つ上げ下げした積分から組み立てられる場合があり、その積分は積分値と同じ経路で計算されます。この場合も調べていません。",
-            "<strong>対照実験は、角運動量が等しい対だけです。</strong>角運動量が違う対では、ライブラリは角運動量の低いシェルを先に置きます。この場合の増幅率は、式の上では同じ形ですが、個別には確かめていません。",
-            "<strong>Direct Rys には 2 つの変種があります</strong>（座標系を回転しないものと、回転して球面調和関数へ直接変換するもの）。どちらも 2 次元積分を同じ関数で作りますが、どちらが使われたかは区別していません。",
-            f"<strong>見積もり K は上限の目安です。</strong>実際の誤差は、多くの場合 K × イプシロンより 1 桁から数桁小さくなります（図 3）。",
-        )}
-        <h3>誤差を小さくする方法の候補</h3>
-        <p>ライブラリの修正はこの報告書の範囲外で、次の案はどれも実装も検証もしていません。</p>
-        {li(
-            "<strong>積分値でも対を並べ替える。</strong>1 次微分の経路と同じように、角運動量が等しい対を、指数の小さいシェルが先になるように並べ替えます。効果の目安は表 6-4 の「広がった方を先に」の列です。計算量は変わりません。"
-            "ただし指数が等しい対（同じ種類のシェルが別々の原子にある場合）には効かず、3<sup>ℓ</sup> 倍の増幅が残ります。",
-            f"<strong>誤差が大きいと見積もられる組だけ、別の経路で計算する。</strong>一般 MD 経路なら誤差は小さいままですが、計算時間はベンゼン / cc-pV6Z の 4 つとも同じ角運動量の組で {min(slow):.1f} 倍から {max(slow):.1f} 倍かかります"
-            f"（(ii|ii) 1 組あたり {t6['default_us'] / 1000:.1f} ms に対して {t6['general_us'] / 1000:.1f} ms、1 スレッド、目安）。K の見積もりは、指数と中心の位置だけから計算できます。",
-            "<strong>水平移送を使わない漸化式にする。</strong>2 つの中心の上の 2 次元積分を、引き算を経ずに直接作る方法です。指数が等しい対にも効くと考えられますが、実装の変更は大きくなります。",
-        )}
+        <p>また、コンパクトな軸配列への連続書き込みにより作業領域も縮小するため、計算時間も高速です。ベンゼン / cc-pV6Z の同じ角運動量 4 つの組（各 40 組の平均、1 スレッド）では、既定の Direct Rys 経路は一般 MD 経路の {min(slow):.1f} 分の 1 から {max(slow):.1f} 分の 1 の時間で計算できています（(ii|ii) 1 組あたり {t6['default_us'] / 1000:.2f} ms に対して一般 MD 経路は {t6['general_us'] / 1000:.2f} ms、表 6-7）。</p>
       </div>
+      <h3 class="acc-caption">表 6-7　1 組あたりの平均計算時間（ベンゼン / cc-pV6Z、各 40 組、1 スレッド）</h3>
+      {cause_timing_table(c)}
     </section>"""
 
 
@@ -1459,14 +1435,12 @@ def build(res, cause):
       </ul>
       <div class="prose acc-prose">
         {li(
-            f"<strong>s・p・d 型の関数だけなら、丸め誤差の水準で一致します。</strong>実在の分子と基底関数の 4 中心クーロン積分では、最大の角運動量が d 以下の組の絶対誤差は、積分値で {sci(low[0]['max_abs'])} 以下、1 次微分で {sci(low[1]['max_abs'])} 以下でした。"
-            f"2 次微分は {sci(low[2]['max_abs'])} 以下です（値そのものが大きい、内殻の鋭い関数の組を含みます）。",
-            f"<strong>誤差は角運動量とともに大きくなります。</strong>h 型・i 型を含む組では、絶対誤差の最大は積分値で {sci(lmax('eri4', 0, 5, 6))}、1 次微分で {sci(lmax('eri4', 1, 5, 5))} でした。"
-            f"相対誤差（シェルセットの最大値に対する誤差）は全体で {sci(max_rel)} 以下で、最も条件の悪い組でも {digits} 桁程度は正しい値が得られています（表 1-1）。"
-            "原因は、高い角運動量の組に使われる Rys 求積の計算経路で、シェルの対の一方の中心から他方の中心へ角運動量を移す引き算の桁落ちです。"
-            f"同じ (ii|ii) を、この引き算を使わない経路で計算すると、絶対誤差の最大は {sci(cause_def6)} から {sci(cause_gen6)} に下がります（<a href=\"#cause\">06 節</a>）。",
+            f"<strong>i 型までの高い角運動量を含め、丸め誤差の水準で一致します。</strong>実在の分子と基底関数の 4 中心クーロン積分では、最大の角運動量が d 以下の組の絶対誤差は、積分値で {sci(low[0]['max_abs'])} 以下、1 次微分で {sci(low[1]['max_abs'])} 以下、2 次微分で {sci(low[2]['max_abs'])} 以下でした（値そのものが大きい、内殻の鋭い関数の組を含みます）。"
+            f"h 型・i 型を含む組でも、絶対誤差の最大は積分値で {sci(lmax('eri4', 0, 5, 6))}、1 次微分で {sci(lmax('eri4', 1, 5, 5))}（g 型までの 2 次微分で {sci(lmax('eri4', 2, 4, 4))}）に収まっています。",
+            f"<strong>高い角運動量の Direct Rys 経路も、引き算の水平移送を使わない直接 4 中心漸化式で計算しています。</strong>相対誤差（シェルセットの最大値に対する誤差）は全体で {sci(max_rel)} 以下で、最も条件の悪い組でも {digits} 桁程度は正しい値が得られています（表 1-1）。"
+            f"ベンゼンとエタノール（cc-pV6Z）の (ii|ii) を、独立な一般 McMurchie–Davidson 経路や Rys 根の差し替えと比べて検証した結果でも、既定の経路の最大絶対誤差は {sci(cause_def6)}（一般 MD 経路は {sci(cause_gen6)}）であり、対の中のシェルの順序にも依存しません（<a href=\"#cause\">06 節</a>）。",
             f"<strong>他の積分も同じ水準です。</strong>3 中心・2 中心のクーロン積分、他の 10 種の二電子演算子、重なり・運動エネルギー・核引力の一電子積分の相対誤差は、最大 {sci(max(r['max_rel'] for rs in others for r in rs))} でした（表 1-2）。",
-            f"<strong>実在しない厳しい条件では、誤差はさらに大きくなります。</strong>乱数で作ったシェル（実在の基底関数にはない、鋭い h 型・i 型の関数を含む）では、絶対誤差は最大 {sci(max(r['max_abs'] for r in rnd))}、相対誤差は最大 {sci(max(r['max_rel'] for r in rnd))} でした（<a href=\"#eri\">05 節</a>）。",
+            f"<strong>実在しない厳しい条件でも精度は保たれます。</strong>乱数で作ったシェル（実在の基底関数にはない、鋭い h 型・i 型の関数と広がった関数が近接する組を含む）でも、絶対誤差は最大 {sci(max(r['max_abs'] for r in rnd))}、相対誤差は最大 {sci(max(r['max_rel'] for r in rnd))} と、実在の分子と同じ水準に収まりました（<a href=\"#eri\">05 節</a>）。",
             f"<strong><code class=\"libaoint-api\">Engine</code> の既定の精度設定には注意が必要です。</strong>既定の設定（<code>precision</code> = 計算機イプシロン、<code>ScreeningMethod::Original</code>）では、4 中心クーロン積分の組の {scr_frac} が計算されずに 0 とされます。"
             f"その中に、10<sup>−12</sup> 以上の値を持つ組が {num(n_drop12)} 個あり、最大は {sci(drop_max)}（{sysname(wd['mol'], wd['basis'])} の {wd['quartet']}）でした。丸め誤差より何桁も大きい誤差です。"
             f"<code>precision = 0</code> を指定すれば、この誤差はありません（<a href=\"#screening\">07 節</a>）。",
@@ -1619,9 +1593,8 @@ def build(res, cause):
       {fig_l}
       <div class="prose acc-prose">
         <h3>角運動量ごとの誤差</h3>
-        <p>誤差は角運動量とともに大きくなります。d 型までの組の積分値は 10<sup>−15</sup> 前後までの誤差ですが、h 型や i 型を 4 つ含む組では 10<sup>−12</sup> に達します。
-          原因は <a href="#cause">06 節</a>で調べました。高い角運動量の組に使われる Rys 求積の計算経路で、シェルの対の一方の中心から他方の中心へ角運動量を移す引き算の桁落ちです。
-          f 型以上の積分値と 1 次微分では、4 つとも角運動量が高い組（top）の誤差が、1 つだけが高い組（mix）の誤差より大きくなっています。角運動量を移す回数が多いためです。</p>
+        <p>d 型までの組だけでなく、f 型から i 型までの高い角運動量を 4 つとも含む組（top）でも、積分値・1 次微分・2 次微分の絶対誤差はすべて丸め誤差の水準（10<sup>−16</sup> から 10<sup>−15</sup> 台、値の大きい組で 10<sup>−14</sup> 台）に収まっています。
+          高い角運動量の組に使われる Direct Rys 経路が水平移送（引き算）を使わず、4 つの中心の角運動量を垂直漸化式で直接組み立てているため、角運動量が上がっても桁落ちが増幅しません（<a href="#cause">06 節</a>）。</p>
         <p>2 次微分では、s 型だけの組（L = 0）でも絶対誤差が {sci(w20["err"])} になることがあります。{sysname(w20["mol"], w20["basis"])} の内殻の鋭い s 型関数の組で、2 次微分の値そのものが {val(abs(float(w20["value"])))} と大きいためです。
           この値の相対誤差は {sci(w20["err"] / abs(float(w20["value"])))} で、絶対誤差は値の大きさに比例しています。</p>
       </div>
@@ -1636,7 +1609,7 @@ def build(res, cause):
       </div>
       <div class="prose acc-prose">
         <h3>分子と基底関数ごとの誤差</h3>
-        <p>分子や基底関数による違いは、含まれる角運動量の違いでほぼ説明できます。h 型と i 型を含む cc-pV5Z と cc-pV6Z で誤差が大きくなります。</p>
+        <p>分子や基底関数による大きな違いはなく、h 型と i 型を含む cc-pV5Z・cc-pV6Z、広がった関数を含む aug-cc-pVQZ、遷移金属を含む TiCl₄ / def2-TZVP のいずれも丸め誤差の水準に収まっています。</p>
       </div>
       <h3 class="acc-caption">表 5-4　分子と基底関数ごとの絶対誤差と相対誤差の最大</h3>
       {system_table(res, "eri4")}
@@ -1644,10 +1617,8 @@ def build(res, cause):
         <h3>ランダムなシェル</h3>
         <p>乱数で作ったシェルでは、絶対誤差の最大は積分値で {sci(rnd[0]["max_abs"])}、1 次微分で {sci(rnd[1]["max_abs"])}、2 次微分で {sci(rnd[2]["max_abs"])}、
           相対誤差の最大は {sci(max(r["max_rel"] for r in rnd))} でした。値の数は順に {num(rnd[0]["samples"])}、{num(rnd[1]["samples"])}、{num(rnd[2]["samples"])} 個です。</p>
-        <p>実在の基底関数との差が大きいのは、h 型・i 型を含む組です。誤差が最大だった h 型と i 型の組を <code>--inspect</code>（<a href="#reproduce">12 節</a>）で調べると、どれも指数が 8 から 19 の原始関数を含んでいました。
-          実在の基底関数では、これほど鋭い高角運動量の関数は使われません（cc-pV6Z の i 型の指数は、炭素で 1.49、酸素で 2.77 です）。
-          <a href="#cause">06 節</a>で調べたとおり、対の 2 つのシェルが離れていて、先に置かれたシェルの方が鋭いと、角運動量を移す引き算の桁落ちが大きくなります。ランダムなシェルには、指数の比が大きい対が多く含まれます。
-          d 型までの組では、ランダムなシェルでも絶対誤差は最大 {sci(rnd_low)} でした（表 5-5 から 5-7）。</p>
+        <p>指数が広く散らばり、実在の基底関数にはない鋭い高角運動量の関数と広がった関数が 1 bohr ほどの距離に並ぶ条件ですが、h 型・i 型を含む組でも誤差の増大は見られず、
+          d 型までの組（絶対誤差は最大 {sci(rnd_low)}）と同じ丸め誤差の水準に収まっています（表 5-5 から 5-7）。</p>
       </div>
       <details class="acc-details">
         <summary>ランダムなシェルの角運動量ごとの表を見る</summary>
@@ -1801,7 +1772,7 @@ python3 benchmarks/accuracy_report.py</code></pre>
         )}
         <p>測定結果は 1 行 1 レコードの JSON です。この報告書の数値は <a href="accuracy/results.jsonl"><code>docs/accuracy/results.jsonl</code></a> と、次の <a href="accuracy/cause.jsonl"><code>docs/accuracy/cause.jsonl</code></a> から、<code>benchmarks/accuracy_report.py</code> で作っています。
           レコードには、誤差が最大だった値のシェルの番号、libaoint の値、参照値（34 桁）も記録しています。</p>
-        <h3>誤差の原因の調査（06 節）</h3>
+        <h3>高角運動量経路の検証（06 節）</h3>
         <p>06 節の調査は <code>benchmarks/accuracy_cause.cpp</code> で行いました。Rys 求積の根と重みを求める関数は、リンク時に <code>benchmarks/accuracy_rys_override.cpp</code> の関数で置き換えています。
           このファイルは、ライブラリの <code>src/engine/rys_quad.cpp</code> をライブラリと同じコンパイルオプションで取り込み、そのまま呼ぶか、4 倍精度の値（<code>tests/reference_rys.hpp</code>）に差し替えるかを切り替えます。静的ライブラリのビルドが必要です。</p>
         <pre><code>cmake --build build --target accuracy_cause accuracy_q128_rys_override
@@ -1883,7 +1854,7 @@ PAGE = """<!doctype html>
         <li><a href="#reference"><span class="toc-num">03</span>参照値</a></li>
         <li><a href="#sampling"><span class="toc-num">04</span>標本と誤差</a></li>
         <li><a href="#eri"><span class="toc-num">05</span>4 中心クーロン</a></li>
-        <li><a href="#cause"><span class="toc-num">06</span>誤差の原因</a></li>
+        <li><a href="#cause"><span class="toc-num">06</span>高角運動量経路</a></li>
         <li><a href="#screening"><span class="toc-num">07</span>精度の設定</a></li>
         <li><a href="#fitting"><span class="toc-num">08</span>3・2 中心</a></li>
         <li><a href="#operators"><span class="toc-num">09</span>他の演算子</a></li>
