@@ -123,6 +123,15 @@ var { font-size: 1.08em; }
   border-radius: 6px;
   color: var(--on-ink);
 }
+/* X（旧 Twitter）への投稿ボタン（トップページ）。ロゴだけの正方形 */
+.nav-links .nav-share {
+  justify-content: center;
+  width: 2.75rem;
+  border: 1px solid var(--ink-line-strong);
+  border-radius: 6px;
+  color: var(--on-ink);
+}
+.nav-links .nav-share svg { flex: none; width: 1rem; height: 1rem; }
 /* 言語の切り替え（日本語版 ⇄ 英語版 en/）へのリンク */
 .nav-links .nav-lang {
   padding-inline: 0.75rem;
@@ -147,6 +156,8 @@ var { font-size: 1.08em; }
 /* ---------- トップページ ---------- */
 
 .site-header--hero .site-nav { padding-block: 1rem; border-bottom: 1px solid var(--ink-line); }
+/* 項目が多いので間隔を詰め、英語版でも広い画面では 1 行に収める */
+.site-header--hero .nav-links { column-gap: 1.25rem; }
 .hero {
   display: flex;
   flex-wrap: wrap;
