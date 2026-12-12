@@ -126,11 +126,12 @@
         </div>
 
         <h3>1.2 設定・ビルド・テスト・インストールの基本手順</h3>
-        <p>リポジトリを取得し、構成（Configure）→ 並列ビルド → テスト確認 → 任意のプレフィックスへのインストールまでを次の 4 コマンドで行えます。</p>
+        <p>リポジトリを取得し、構成（Configure）→ 並列ビルド → テスト確認 → 任意のプレフィックスへのインストールまでを次の 4 コマンドで行えます。インストール先は、最初の設定のときに <code>CMAKE_INSTALL_PREFIX</code> で指定します。</p>
         <div class="code-block">
           <div class="code-head"><span>Bash — 標準の Release ビルドとインストール</span></div>
           <pre><code># 1. 設定（既定で Release・静的ライブラリ libaoint.a・-march=native が選ばれる）
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+#    インストール先もここで指定する（例：ユーザー領域の ~/.local や /opt/libaoint。管理者権限不要）
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/.local"
 
 # 2. 並列ビルド（テストとサンプルを含む。ライブラリ本体だけなら --target libaoint を追加）
 cmake --build build -j
@@ -138,8 +139,13 @@ cmake --build build -j
 # 3. テストスイートの実行（長時間の網羅 4 倍精度テスト reference_full を除いて約数十秒）
 ctest --test-dir build --output-on-failure -LE long
 
-# 4. インストール（例：ユーザー領域の ~/.local や /opt/libaoint。管理者権限不要）
-cmake --install build --prefix "$HOME/.local"</code></pre>
+# 4. インストール（1. で指定した CMAKE_INSTALL_PREFIX に配置される）
+cmake --install build</code></pre>
+        </div>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>インストール先は設定時に決めます：</strong><code>libaoint.pc</code> の <code>prefix</code> と、基底関数ファイルの既定ディレクトリ <code>&lt;prefix&gt;/share/libaoint</code> は、設定時の <code>CMAKE_INSTALL_PREFIX</code> で決まります。<code>cmake --install build --prefix …</code> のようにインストール時に変えると、ファイルは指定した場所に置かれますが、<code>pkg-config</code> が返すパスと既定の基底ディレクトリは設定時の値（既定では <code>/usr/local</code>）のままになります。CMake の <code>find_package</code> は影響を受けません。インストール先を変えるときは、<code>CMAKE_INSTALL_PREFIX</code> を指定して設定し直してください。</p>
         </div>
 
         <div class="note">
