@@ -677,7 +677,7 @@
 
       <div class="prose acc-prose">
         <h3>6.1 3 段階の微分オーケストレーション（<code>eri_deriv.cpp</code>）</h3>
-        <p>原子核座標に関する 1 次微分（勾配 12 成分）および 2 次微分（Hessian 78 ブロック）でも、単体積分と同様に PH+MD と Direct Rys を組み合わせた 3 段構えの分岐を行います（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>src/engine/eri_deriv.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>eri_dispatch.cpp</code></a>）。</p>
+        <p>原子核座標に関する 1 次微分（勾配 12 成分）および 2 次微分（Hessian 78 ブロック）でも、単体積分と同様に PH+MD と Direct Rys を組み合わせた 3 段構えの分岐を行います（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>src/engine/eri_deriv.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>eri_dispatch.cpp</code></a>；規格化分配・疎 fold 表・60 組ペアカーネル・1 パス微分の数理と全体像は<a href="eri-derivatives.html">二電子積分の 1 次・2 次微分：shift-and-fold と 1 パス微分</a>で詳しく解説しています）。</p>
         <ol>
           <li><strong>並進不変性による省略中心の最適選択（<code>choose_derivative_dropped_center</code>）</strong>：全実中心の微分が要求された場合、<span class="math">∇<sub>A</sub> + ∇<sub>B</sub> + ∇<sub>C</sub> + ∇<sub>D</sub> = 0</span> を利用して 1 中心の計算を省略します。1 パス Direct Rys 微分に入る四重項では、シフト後の 4 中心コンパクト VRR の軸体積 <span class="math">∏ (l<sub>e</sub> + 1)</span>（同心対では 1D 和との加重体積）が最小となる中心を選び、完全同点のときは <span class="math">2α</span>・<span class="math">4α<sup>2</sup></span> のスケーリング増幅を避けるため最大軌道指数 <span class="math">α<sub>max</sub></span> が最も大きいタイトな殻を省略します。</li>
           <li><strong>1 パス SIMD Direct Rys 微分（<code>compute_rys_quartet_deriv1_direct</code> / <code>deriv2_direct</code>）</strong>：<a href="gauss-rys.html#derivatives">Gauss–Rys 求積ページ 06 節</a>で解説しているとおり、原始ガウス積数 <span class="math">K<sub>4</sub> = K<sub>a</sub> K<sub>b</sub> K<sub>c</sub> K<sub>d</sub></span> が閾値以下の高角運動量四重項（1 次微分では非共面 <span class="math">L ≥ 7, K<sub>4</sub> ≤ 8</span>、または非 PH+MD 中心を含み全中心一括 <span class="math">K<sub>4</sub> ≤ 64</span>／非 PH+MD 中心のみ <span class="math">K<sub>4</sub> ≤ 1024</span>；2 次微分では全非 PH+MD で <span class="math">K<sub>4</sub> ≤ 128</span>、混在で <span class="math">K<sub>4</sub> ≤ 16</span> または <span class="math">48</span>）では、シフト四重項の中間テンソルを作らず 1 パスの 1D VRR 微分スライスから直接出力します。</li>
@@ -738,7 +738,7 @@
     <div class="wrap">
       <nav class="page-nav" aria-label="前後のページ">
         <a href="rys-quadrature.html"><span class="page-nav-label">← 前の解説</span><span class="page-nav-title">Rys 多項式の根と重みの算出</span></a>
-        <a class="page-nav-next" href="accuracy.html"><span class="page-nav-label">検証レポート →</span><span class="page-nav-title">計算精度の検証</span></a>
+        <a class="page-nav-next" href="eri-derivatives.html"><span class="page-nav-label">次の解説 →</span><span class="page-nav-title">二電子積分の 1 次・2 次微分：shift-and-fold と 1 パス微分</span></a>
       </nav>
     </div>
 

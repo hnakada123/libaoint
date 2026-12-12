@@ -53,7 +53,7 @@
         <h1>電子反発積分の 1 次微分を勾配に足し込む</h1>
         <p class="lead">Hartree–Fock や DFT のエネルギー勾配の 2 電子項は、電子反発積分の原子核座標についての 1 次微分を、密度行列から作った係数 Γ で縮約したものです。
           積分の微分も全体は保存せず、シェルの 4 つ組ごとに計算して、その場で勾配に足し込みます。
-          このページでは、微分のシェルセットの並び、原子ごとにまとめて計算する関数、Schwarz の上限による省略と並列化を、H₂O / STO-3G の例で説明します。</p>
+          このページでは、微分のシェルセットの並び、原子ごとにまとめて計算する関数、Schwarz の上限による省略と並列化を、H₂O / STO-3G の例で説明します（内部の shift-and-fold・60 組同時ペアカーネル・1 パス Direct Rys 微分の理論と実装は<a href="../eri-derivatives.html">二電子積分の 1 次・2 次微分</a>を参照してください）。</p>
       </div>
       <aside class="def-card" aria-label="定義">
         <p class="eyebrow">DEFINITION</p>
@@ -328,7 +328,7 @@ max |gradient - finite difference| = 8.9e-10</code></pre>
 
       <h2 id="screening"><span class="sec-num">05</span>微分の上限による省略と並列化</h2>
       <p>大きな分子では、勾配への寄与が小さい 4 つ組を省きます。Cauchy–Schwarz の不等式で上限を作る点は<a href="jk.html#screening">積分値の省略</a>と同じですが、
-        上限を取る量と判定のしかたが異なります。</p>
+        上限を取る量と判定のしかたが異なります（全演算子との対応表、目標基底折り返し対角表、2 リスト早期打切り列挙と累積誤差予算の数理は<a href="../schwarz-screening.html">Cauchy–Schwarz 上界による積分と微分の厳密スクリーニング</a>を参照してください）。</p>
       <div class="table-wrap">
       <table class="compare-table">
         <thead>

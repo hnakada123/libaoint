@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>二電子積分の 1 次・2 次微分：shift-and-fold と 1 パス微分 | libaoint</title>
+  <meta name="description" content="原始ガウス関数の中心微分恒等式に基づく規格化分配と疎 fold 表、PH+MD のゼロ項消去を守る shift-and-fold と対称独立 60 組 raised+lowered ペアカーネル、1 パス SIMD Direct Rys 微分、2 中心 DF Hermite シフト、2 次微分 78 ブロック合成、並進不変性による 1 中心省略を解説します。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="build.html">ビルド</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="parallelization.html">並列化</a></li>
+          <li><a href="api.html">API リファレンス</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li><a href="theory.html">理論と実装の解説</a></li>
+            <li aria-current="page">二電子積分の 1 次・2 次微分</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · ANALYTICAL ERI DERIVATIVES</p>
+        <h1>二電子積分の 1 次・2 次微分：shift-and-fold と 1 パス微分</h1>
+        <p class="lead">原始ガウス関数の中心微分恒等式 <span class="math">∂g / ∂A<sub>x</sub> = 2α g<sub>+x</sub> − l<sub>x</sub> g<sub>−x</sub></span> を共通の数学的土台として、PH 回転のゼロ項消去と生成 SIMD カーネルを生かす <strong>shift-and-fold ＋ 60 組同時ペアカーネル</strong>、高角運動量・低縮約域で 4 次元中間テンソルを作らない <strong>1 パス SIMD Direct Rys 微分</strong>、2 中心 DF の <strong>Hermite 添字シフト</strong>、および <strong>並進不変性による 1 中心省略</strong> をどう組み合わせているかを解説します。</p>
+      </div>
+      <aside class="def-card" aria-label="ガウス中心微分恒等式">
+        <p class="eyebrow">GAUSSIAN DERIVATIVE IDENTITY</p>
+        <span class="math">∂g/∂A<sub>x</sub> = 2α g<sub>+x</sub> − l<sub>x</sub> g<sub>−x</sub></span>
+        <p>電子間演算子 W(r₁₂) は核座標を含まないため、核座標微分はすべて基底関数の角運動量 ±1 シフト（2 次微分は ±2, 0 と ±1×±1）の厳密な線形結合に帰着します。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#shift-identity"><span class="toc-num">01</span>中心微分と規格化分配</a></li>
+        <li><a href="#three-paths"><span class="toc-num">02</span>3 つの微分計算経路</a></li>
+        <li><a href="#shift-and-fold"><span class="toc-num">03</span>3軸共有と単一軸変換</a></li>
+        <li><a href="#pair-kernels"><span class="toc-num">04</span>PH+MD ペア 60 組</a></li>
+        <li><a href="#direct-rys-df"><span class="toc-num">05</span>1パス Rys と 2c DF</a></li>
+        <li><a href="#second-derivatives"><span class="toc-num">06</span>2 次微分 78 ブロック</a></li>
+        <li><a href="#translational-invariance"><span class="toc-num">07</span>並進不変と省略中心</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>実装と文献</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="shift-identity" aria-labelledby="shift-identity-title">
+      <h2 class="section-title" id="shift-identity-title"><span class="sec-num">01</span>ガウス関数の中心微分恒等式と規格化・fold 表の分離</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">12 / 78 出力</span><span class="acc-stat-label">4 中心の 1 次微分 12 個・2 次微分上三角 78 個（3c は 9/45、2c は 6/21）のシェルセットを一括生成</span></li>
+        <li><span class="acc-stat-value">ペア 60 組</span><span class="acc-stat-label">シフト後 l ≤ 3, L<sub>raised</sub> ≤ 8 の対称独立 60 組で l+1 と l−1 の 2 四重項を 1 パス同時生成</span></li>
+        <li><span class="acc-stat-value">1 パス Rys</span><span class="acc-stat-label">低〜中縮約の高角運動量四重項では 4D シフト ERI を作らず 1D VRR 微分スライスから直接縮約</span></li>
+        <li><span class="acc-stat-value">1 中心省略</span><span class="acc-stat-label">並進不変性 Σ∇<sub>X</sub> = 0 により最も高コストな 1 中心の評価を省き符号反転和で厳密復元</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 電子間演算子は核座標を含まず、微分はすべて基底関数の ±1 シフトになる</h3>
+        <p>一般の等方二体演算子 <span class="math">W(r<sub>12</sub>)</span>（クーロン <span class="math">1/r<sub>12</sub></span>、距離分離 <span class="math">erf(ωr<sub>12</sub>)/r<sub>12</sub></span>、ガウス・Slater 相関因子、湯川核、デルタ関数など全 9 種）は 2 電子間の距離 <span class="math">r<sub>12</sub> = |r<sub>1</sub> − r<sub>2</sub>|</span> のみに依存し、原子核座標 <span class="math">A, B, C, D</span> を直接は含みません。したがって四重項 <span class="math">(ab | W | cd)</span> の中心座標微分は、各シェル中心に載った基底関数の微分だけに作用します。</p>
+        <p>規格化前の原始直交ガウス関数 <span class="math">g<sub>l<sub>x</sub>l<sub>y</sub>l<sub>z</sub></sub>(r; A, α) = (x − A<sub>x</sub>)<sup>l<sub>x</sub></sup>(y − A<sub>y</sub>)<sup>l<sub>y</sub></sup>(z − A<sub>z</sub>)<sup>l<sub>z</sub></sup> e<sup>−α|r − A|<sup>2</sup></sup></span>（総角運動量 <span class="math">l = l<sub>x</sub> + l<sub>y</sub> + l<sub>z</sub></span>）を中心座標 <span class="math">A<sub>x</sub></span> で偏微分すると、指数部からは <span class="math">+2α(x − A<sub>x</sub>)</span>（角運動量を 1 上げる <strong>raise 項</strong>）、多項式部からは <span class="math">−l<sub>x</sub>(x − A<sub>x</sub>)<sup>l<sub>x</sub>−1</sup></span>（角運動量を 1 下げる <strong>lower 項</strong>）が現れます。</p>
+        <p class="formula">∂g<sub>l<sub>x</sub>l<sub>y</sub>l<sub>z</sub></sub> / ∂A<sub>x</sub> = 2α g<sub>(l<sub>x</sub>+1)l<sub>y</sub>l<sub>z</sub></sub> − l<sub>x</sub> g<sub>(l<sub>x</sub>−1)l<sub>y</sub>l<sub>z</sub></sub></p>
+        <p><span class="math">y, z</span> 軸についての微分も対応するべき指数が <span class="math">±1</span> ずれるだけです。これは一切の近似を含まない解析的恒等式であり、微分方向のべき指数が <span class="math">0</span> の成分（たとえば <span class="math">s</span> 殻や、<span class="math">p<sub>y</sub> = g<sub>010</sub></span> を <span class="math">A<sub>x</sub></span> で微分する場合）では第 2 項の lower 項は恒等的に消えます。</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-1">表 1　低角運動量ガウス関数に対する中心微分 <span class="math">∂ / ∂A<sub>x</sub></span> の展開例</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="ガウス関数の中心微分の具体例">
+        <thead>
+          <tr>
+            <th scope="col">元の成分</th>
+            <th scope="col">べき指数 <span class="math">(l<sub>x</sub>, l<sub>y</sub>, l<sub>z</sub>)</span></th>
+            <th scope="col"><span class="math">∂g / ∂A<sub>x</sub></span> の展開</th>
+            <th scope="col">現れる角運動量成分</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code>s</code></th><td><code>(0, 0, 0)</code></td><td><span class="math">2α g<sub>100</sub></span></td><td>raise の <code>p_x</code> のみ（<span class="math">l<sub>x</sub> = 0</span> のため lower なし）</td></tr>
+          <tr><th scope="row"><code>p_x</code></th><td><code>(1, 0, 0)</code></td><td><span class="math">2α g<sub>200</sub> − g<sub>000</sub></span></td><td>raise の <code>d_xx</code> と lower の <code>s</code></td></tr>
+          <tr><th scope="row"><code>p_y</code></th><td><code>(0, 1, 0)</code></td><td><span class="math">2α g<sub>110</sub></span></td><td>raise の <code>d_xy</code> のみ（<span class="math">l<sub>x</sub> = 0</span> のため lower なし）</td></tr>
+          <tr><th scope="row"><code>d_xx</code></th><td><code>(2, 0, 0)</code></td><td><span class="math">2α g<sub>300</sub> − 2 g<sub>100</sub></span></td><td>raise の <code>f_xxx</code> と lower の <code>p_x</code></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>1.2 縮約シェルの規格化分配：軸方向に依らないシフト殻と指数に依らない疎 fold 表</h3>
+        <p>実際の計算では複数の原始ガウス関数を縮約したシェルを扱います。libaoint の内部シェル <code>md_eri::Shell</code> は、軸成分 <span class="math">x<sup>l</sup></span> の規格化定数 <span class="math">N<sub>x<sup>l</sup></sub>(α, l) = (2α/π)<sup>3/4</sup>(4α)<sup>l/2</sup> / √(2l − 1)!!</span> を掛け込んだ原始係数 <span class="math">c<sup>eng</sup> = c<sup>raw</sup> N<sub>x<sup>l</sup></sub>(α, l)</span> を保持しており、一様規格化直交モード（<code>ShellAxisMode::uniform_cartesian</code>）では各成分 <span class="math">s = (l<sub>x</sub>, l<sub>y</sub>, l<sub>z</sub>)</span> に二重階乗積 <span class="math">df(s) = (2l<sub>x</sub>−1)!!(2l<sub>y</sub>−1)!!(2l<sub>z</sub>−1)!!</span> の補正 <span class="math">√[(2l−1)!! / df(s)]</span> が掛かります。</p>
+        <p><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/derivative_shift.cpp"><code>src/engine/derivative_shift.cpp</code></a> の <code>make_derivative_shifted_shell</code> と <code>build_shift_source</code> は、この規格化比を<strong>「原始ガウス係数に掛ける因子（軸方向に非依存）」</strong>と<strong>「シフト後の出力成分を拾う fold 係数（軌道指数 <span class="math">α</span> に非依存）」</strong>の 2 つに厳密に分離します。</p>
+        <p class="formula">c<sup>eng</sup><sub>+</sub> = c<sup>eng</sup> · 2α / √(2l + 1),　w<sup>(+)</sup><sub>s,u</sub> = √[df(s + e<sub>u</sub>) / df(s)]<br>c<sup>eng</sup><sub>−</sub> = c<sup>eng</sup> · ½√(2l − 1),　w<sup>(−)</sup><sub>s,u</sub> = −2l<sub>u</sub> √[df(s − e<sub>u</sub>) / df(s)]</p>
+        <p>両者の積に内部補正比 <span class="math">√[(2(l±1)−1)!! / (2l−1)!!] = (2l+1)<sup>+1/2</sup></span> または <span class="math">(2l−1)<sup>−1/2</sup></span> を掛けると、元の <span class="math">2α</span> と <span class="math">−l<sub>u</sub></span> が丸め誤差を除き正確に再現されます。この分解には次の 3 つの実装上の利点があります。</p>
+        <ul>
+          <li><strong>シフト殻の事前構築と原始対キャッシュ共有</strong>：<span class="math">c<sup>eng</sup><sub>±</sub></span> は微分方向 <span class="math">u ∈ {x, y, z}</span> にも成分 <span class="math">s</span> にも依存しないため、<code class="libaoint-api">BasisContext</code> は構築時に全シェルの <span class="math">l+1</span> 殻（<code>shifted_up</code>）と <span class="math">l−1</span> 殻（<code>shifted_dn</code>）を 1 回だけ事前生成して保持し、さらにシェルの一意 ID <code>uid</code> にシフト種別（<code>3 * uid + {1, 2}</code>）を符号化することでスレッド局所の原始関数対キャッシュをそのまま再利用します。</li>
+          <li><strong>静的な疎 fold 表（<code>DerivativeShiftMap</code>）</strong>：<span class="math">w<sup>(±)</sup><sub>s,u</sub></span> は指数 <span class="math">α</span> を一切含まないため、プロセス起動時に <span class="math">(l, u)</span> ごとの非ゼロ対応組 <code>(source_idx, target_idx, nz_scale)</code> だけを詰めた疎配列として一度だけ構築されます。</li>
+          <li><strong>2 次微分用の合成シフト殻と合成疎マップ</strong>：同一中心 2 階微分用に <code>order = 2</code> のシフト殻（<span class="math">l+2</span> は <span class="math">4α<sup>2</sup>/√[(2l+1)(2l+3)]</span>、<span class="math">l</span> は <span class="math">α</span>、<span class="math">l−2</span> は <span class="math">¼√[(2l−3)(2l−1)]</span>）および 2 段合成済みの疎マップ <code>ComposedSecondShiftMap</code> も同様に用意されています。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="three-paths" aria-labelledby="three-paths-title">
+      <h2 class="section-title" id="three-paths-title"><span class="sec-num">02</span>なぜ「shift-and-fold」と「1 パス微分専用コード」を併用するのか</h2>
+      <div class="prose acc-prose">
+        <p>基礎恒等式 <span class="math">∂g / ∂A<sub>x</sub> = 2α g<sub>+x</sub> − l<sub>x</sub> g<sub>−x</sub></span> はすべての経路に共通ですが、それを<strong>「角運動量をずらした 4 次元の通常 ERI に変換してから fold する（shift-and-fold）」</strong>のが速いか、それとも<strong>「積分エンジンの内部ループで 1 次元微分因子を直接縮約する（1 パス微分専用コード）」</strong>のが速いかは、座標系の性質と縮約次数によって明確に分かれます。現行のオーケストレータ（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>src/engine/eri_deriv.cpp</code></a> の <code>evaluate_quartet_deriv1_mask</code> / <code>deriv2_mask</code>）は図 1 の 3 経路を動的に使い分けます。</p>
+      </div>
+
+      <figure class="acc-figure" aria-label="二電子積分微分の3経路ディスパッチ図">
+        <svg viewBox="0 0 780 256" role="img" aria-label="1中心を並進不変性で省略したのち、① 2中心DFは単中心Hermite添字シフトで1パス評価、② 低〜中縮約の高角運動量・分離可能核は1パスSIMD Direct Rys微分で1D VRRから直接評価、③ 一般縮約とPH+MD領域は60組融合ペアカーネルまたは単体通常ERIディスパッチによるshift-and-foldと単一軸球面調和変換で評価し、最後に省略中心を符号反転和で復元する流れ図" style="display:block;width:100%;height:auto">
+          <defs>
+            <marker id="edArr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0e5e56"/></marker>
+          </defs>
+          <rect x="8" y="8" width="764" height="240" rx="8" fill="#f7faf9" stroke="#d3dcd8"/>
+          <text x="24" y="29" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#4a5a61" letter-spacing="0.06em">HYBRID ANALYTICAL ERI DERIVATIVE ARCHITECTURE (eri_deriv.cpp)</text>
+
+          <!-- Entry: Drop 1 center -->
+          <rect x="20" y="82" width="136" height="96" rx="6" fill="#ffffff" stroke="#0e5e56" stroke-width="1.5"/>
+          <text x="88" y="106" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#0a524a">省略中心の選択</text>
+          <text x="88" y="125" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="9.5" fill="#2e3d44">dropped_center</text>
+          <text x="88" y="143" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#4a5a61">4中心 → 3中心評価</text>
+          <text x="88" y="159" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#4a5a61">(3c→2, 2c→1中心)</text>
+
+          <!-- Arrows to 3 paths -->
+          <line x1="156" y1="104" x2="186" y2="66" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+          <line x1="156" y1="130" x2="186" y2="130" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+          <line x1="156" y1="156" x2="186" y2="198" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+
+          <!-- Path 1: 2c DF -->
+          <rect x="190" y="40" width="400" height="52" rx="6" fill="#ffffff" stroke="#7d8f95" stroke-width="1.3"/>
+          <text x="204" y="61" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#14232c">① 2 中心 DF 専用 1 パス Hermite シフト（df_2center.cpp）</text>
+          <text x="204" y="80" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#4a5a61">(P,1|Q,1)：殻シフト不要、R_{t+1,u,v} で 6 / 21 ブロック直接出力</text>
+
+          <!-- Path 2: 1-pass Direct Rys -->
+          <rect x="190" y="102" width="400" height="58" rx="6" fill="#e4edf9" stroke="#1b4f95" stroke-width="1.5"/>
+          <text x="204" y="122" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#17498a">② 1 パス Direct Rys 微分エンジン（rys_direct_deriv.cpp）</text>
+          <text x="204" y="139" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#1f3b5c">K₄ ≤ 閾値の高 L・分離可能核：4D シフト ERI を作らず 1 回で評価</text>
+          <text x="204" y="153" font-family="'IBM Plex Mono', monospace" font-size="9.6" fill="#17498a">D_u = 2α I_u(i+1) − i I_u(i−1) → L2 タイル直接縮約</text>
+
+          <!-- Path 3: Shift-and-fold -->
+          <rect x="190" y="170" width="400" height="64" rx="6" fill="#dff1ec" stroke="#0e5e56" stroke-width="1.6"/>
+          <text x="204" y="190" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#0a524a">③ shift-and-fold ＋ 60 組同時ペアカーネル（eri_deriv.cpp）</text>
+          <text x="204" y="207" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#1c3b36">一般縮約・PH+MD 域：対称独立 60 組ペアカーネルまたは通常 ERI</text>
+          <text x="204" y="223" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#1c3b36">→ 疎 fold 表で 3 軸一括合成 → 微分 1 軸のみ目標基底変換</text>
+
+          <!-- Arrows to TI recovery -->
+          <line x1="590" y1="66" x2="620" y2="104" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+          <line x1="590" y1="130" x2="620" y2="130" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+          <line x1="590" y1="198" x2="620" y2="156" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+
+          <!-- TI Recovery -->
+          <rect x="624" y="82" width="136" height="96" rx="6" fill="#ffffff" stroke="#0e5e56" stroke-width="1.5"/>
+          <text x="692" y="106" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#0a524a">並進不変復元</text>
+          <text x="692" y="126" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.2" fill="#14232c">∂_D = −Σ ∂_X</text>
+          <text x="692" y="144" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#4a5a61">12 / 78 出力完成</text>
+          <text x="692" y="160" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="9.5" fill="#4a5a61">(3c:9/45, 2c:6/21)</text>
+        </svg>
+        <figcaption class="acc-figcaption">図 1　二電子積分の核座標微分における 3 経路ハイブリッド構成。すべての経路が libint2 互換のシェルセット順序と目標基底（実球面調和 / 直交座標）で同一の解析微分値を返します。</figcaption>
+      </figure>
+
+      <div class="prose acc-prose">
+        <h3>2.1 PH+MD 領域で「回転座標での直接微分」ではなく shift-and-fold が速い理由</h3>
+        <p><a href="phmd.html">PH+MD 法</a>の最大の強みは、bra 軸 <span class="math">AB</span> を新 <span class="math">z</span> 軸、共通垂線を新 <span class="math">y</span> 軸にとる Pople–Hehre 座標回転によって <span class="math">PA<sub>x,y</sub> = PB<sub>x,y</sub> = QC<sub>y</sub> = QD<sub>y</sub> = 0</span> を作り出し、Hermite 展開係数 <span class="math">E</span> の大半の枝を静的にゼロ消去して直線 SIMD 生成カーネルに落とし込める点にあります。</p>
+        <p>しかし、一般に<strong>「ある配置で関数値が <span class="math">f(0) = 0</span> であっても、その導関数 <span class="math">f'(0)</span> が <span class="math">0</span> になるとは限らない」</strong>（例：<span class="math">f(x) = x</span> は <span class="math">x = 0</span> で <span class="math">0</span> だが <span class="math">f'(0) = 1</span>）という事実があります。原子核を空間固定軸に沿って微小変位させると PH 回転角そのものが変化するため、回転座標系で直接微分しようとすると、0 次積分では消えていた <span class="math">x, y</span> 変位の微分項や回転行列のヤコビアン項が一斉に復活し、PH 回転によるゼロ項消去がほぼ失われてしまいます。</p>
+        <p>これに対し <strong>shift-and-fold（経路 ③）</strong>では、角運動量を <span class="math">l ± 1</span> にずらした四重項はあくまで<strong>「核座標微分を含まない通常の二電子積分」</strong>です。したがってシフト後の各四重項に対して PH 回転のゼロ項消去、<a href="cylindrical-symmetry.html">円筒対称削減</a>、共面鏡映特化、<a href="phmd-codegen.html">多段 CSE 生成カーネル</a>のすべてが 100% そのまま効きます。</p>
+
+        <h3>2.2 高角運動量・低縮約域で「1 パス Direct Rys 微分」が速い理由</h3>
+        <p>一方、<span class="math">f, g, h</span> 殻を含む高角運動量域で Direct Rys 求積を使う場合、空間固定座標系の 1D VRR には PH 回転のゼロ項消去のような制約がありません。もし非縮約〜低縮約（原始積数 <span class="math">K<sub>4</sub> = K<sub>a</sub> K<sub>b</sub> K<sub>c</sub> K<sub>d</sub></span> が小さい）の高角運動量四重項を素朴に shift-and-fold で処理すると、1 次微分で最大 6 個、2 次微分では最大 <strong>21 個</strong>ものシフト四重項について毎回 Rys 根・重みと VRR をやり直し、巨大な 4 次元直交テンソルをメモリに書き出しては fold することになります。</p>
+        <p>そこで<strong>経路 ②（<code>rys_direct_deriv.cpp</code>）</strong>では、<span class="math">N = ⌊(L + d)/2⌋ + 1</span> 点の Rys 求積を<strong>四重項あたり 1 回だけ</strong>回し、各根の 1 次元 VRR 表（上限 <span class="math">l<sub>e</sub> = l + d</span>）の上で直接 <span class="math">D<sub>u</sub> = 2α I<sub>u</sub>(i+1) − i I<sub>u</sub>(i−1)</span> を組んで出力へ縮約します。これにより高角運動量・低縮約四重項の求積と VRR の重複計算が一掃されます。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="shift-and-fold" aria-labelledby="shift-and-fold-title">
+      <h2 class="section-title" id="shift-and-fold-title"><span class="sec-num">03</span>shift-and-fold の 3 軸共有と単一軸遅延球面調和変換</h2>
+      <div class="prose acc-prose">
+        <h3>3.1 raised 1 組 ＋ lowered 1 組から x・y・z の 3 方向を一括構築</h3>
+        <p>1.2 節で見たとおり、シフト殻 <span class="math">a<sup>+</sup></span>（角運動量 <span class="math">l + 1</span>）と <span class="math">a<sup>−</sup></span>（角運動量 <span class="math">l − 1</span>）の定義は微分方向 <span class="math">x, y, z</span> に依存せず、その 1 つのシェルセットの中に 3 方向すべての微分に必要な直交成分が揃っています。たとえば <span class="math">p</span> 殻（3 成分）を微分するとき、raised の <span class="math">d</span> 殻四重項（6 成分）を 1 回、lowered の <span class="math">s</span> 殻四重項（1 成分）を 1 回計算するだけで、表 2 のように <code>x, y, z</code> 全 3 方向の微分シェルセットが疎な線形結合（<code>accumulate_1center_sparse</code>）だけで得られます。</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-2">表 2　<code>p_x</code> 成分を中心 <span class="math">A</span> の 3 軸で微分するときの raised（<code>d</code> 殻）・lowered（<code>s</code> 殻）からの拾い出し</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="p_x成分の3軸微分におけるfold対応">
+        <thead>
+          <tr>
+            <th scope="col">求める微分軸</th>
+            <th scope="col">raised 四重項 <code>(db|cd)</code> から選ぶ成分</th>
+            <th scope="col">lowered 四重項 <code>(sb|cd)</code> から選ぶ成分</th>
+            <th scope="col">規格化前の対応式</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><span class="math">∂ / ∂A<sub>x</sub></span></th><td><code>(d_xx b | cd)</code></td><td><code>(s b | cd)</code></td><td><span class="math">2α (d<sub>xx</sub> b | cd) − (s b | cd)</span></td></tr>
+          <tr><th scope="row"><span class="math">∂ / ∂A<sub>y</sub></span></th><td><code>(d_xy b | cd)</code></td><td>なし（<code>nnz</code> に含まれない）</td><td><span class="math">2α (d<sub>xy</sub> b | cd)</span></td></tr>
+          <tr><th scope="row"><span class="math">∂ / ∂A<sub>z</sub></span></th><td><code>(d_xz b | cd)</code></td><td>なし（<code>nnz</code> に含まれない）</td><td><span class="math">2α (d<sub>xz</sub> b | cd)</span></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>3.2 微分しない 3 軸は先に目標基底へ縮約し、微分軸 1 軸だけを fold 後に変換する</h3>
+        <p>実球面調和基底（<code>pure = true</code>）では、各シェルの出力次元 <span class="math">2l + 1</span> は直交座標次元 <span class="math">(l+1)(l+2)/2</span> より小さくなります（たとえば <span class="math">g</span> 殻では <span class="math">9 &lt; 15</span>、<span class="math">h</span> 殻では <span class="math">11 &lt; 21</span>）。もし 4 軸すべてを直交座標のままシフト四重項として受け取って fold し、最後に 12 個（2 次微分では 78 個）のシェルセットそれぞれに 4 軸球面調和変換を掛け直すと、中間バッファも変換演算も大きく膨らみます。</p>
+        <p>そこで <code>eri_deriv.cpp</code> は、中心 <span class="math">c</span> を微分するとき、<code>sub_cfg.axis_modes[c] = ShellAxisMode::uniform_cartesian</code> と<strong>微分対象の中心 <span class="math">c</span> だけを一様直交座標に指定し、残りの非微分 3 中心はシフト四重項の評価器内部で最初から目標基底（実球面調和など）へ変換済みの状態で出力</strong>させます。そして中心 <span class="math">c</span> の疎 fold が完了した直後に <code>transform_uniform_cart_single_axis</code> で中心 <span class="math">c</span> の 1 軸だけを目標基底へ変換します（2 次微分の異中心 <span class="math">X &lt; Y</span> でも <span class="math">X, Y</span> の 2 軸のみ）。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="pair-kernels" aria-labelledby="pair-kernels-title">
+      <h2 class="section-title" id="pair-kernels-title"><span class="sec-num">04</span>PH+MD <code>raised+lowered</code> 同時生成ペアカーネル（対称独立 60 組）</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">対称独立 60</span><span class="acc-stat-label">シフト後 l ≤ 3, L<sub>raised</sub> ≤ 8 の全正準組から対称重複を除いた 60 ペアを事前コード生成</span></li>
+        <li><span class="acc-stat-value">L<sub>raised</sub> ≤ 8</span><span class="acc-stat-label">単体 f カーネル（L ≤ 7）より 1 段高い (ff|pp)+(pf|pp) 等の L=8 f ペア 13 組も網羅</span></li>
+        <li><span class="acc-stat-value">16 分割 × 2</span><span class="acc-stat-label">一般配置 16 ファイル＋共面特化（PQ<sub>y</sub> = 0）16 ファイルに分割して並列ビルドを高速化</span></li>
+        <li><span class="acc-stat-value">全二体核対応</span><span class="acc-stat-label">クーロンだけでなく距離分離 RSH や一般二体核（F12・湯川・デルタ）でも同じ 60 組を共用</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <p>ある中心 <span class="math">c</span>（<span class="math">l<sub>c</sub> ≥ 1</span>）を微分するときの raised 四重項 <span class="math">(… l<sub>c</sub>+1 …)</span> と lowered 四重項 <span class="math">(… l<sub>c</sub>−1 …)</span> は、残り 3 つのシェルが完全に同一であり、シフトした中心も同じ位置と軌道指数 <span class="math">{α<sub>p</sub>}</span> を持ちます（異なるのは原始係数に掛かる定数比のみ）。したがって両者を別々に呼ぶ代わりに 1 つの融合カーネルで同時に評価すれば、次の計算を完全に 1 回分に共有できます。</p>
+        <ul>
+          <li>Pople–Hehre 座標回転行列と <span class="math">l = 1, 2, 3</span> の逆回転基底行列（四重項内でさらに <code>QuartetPhCache</code> により中心横断キャッシュ）</li>
+          <li>4 レーン SIMD の Boys 関数 <span class="math">F<sub>m</sub>(T)</span>（または距離分離・一般二体演算子のスカラー動径モーメント <span class="math">G<sub>m</sub>(T)</span>）と Hermite 補助積分 <span class="math">R<sub>t,u,v</sub></span></li>
+          <li>微分していない反対側（bra を微分するなら ket 側、ket を微分するなら bra 側）の原始関数対プールと多項式データ</li>
+        </ul>
+        <p><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/manifest.py"><code>tools/phmd_codegen/manifest.py</code></a> の <code>build_pair_dedup_list()</code> は、シフト後の全殻が <span class="math">l ≤ 3</span> かつ総角運動量 <span class="math">L<sub>raised</sub> ≤ 8</span>（<code>kPhmdPairMaxLTotal = 8</code>）、微分スロットが <span class="math">l<sub>raised,slot</sub> ≥ 2</span>（すなわち元の <span class="math">l<sub>slot</sub> ≥ 1</span>）を満たす全組から、bra 内交換・ket 内交換・bra↔ket 交換の対称重複を除いた<strong>全 60 組</strong>を生成します（<code>compute_phmd_raised_lowered</code> から <code>dispatch_kernel_d_ph_pair</code> へディスパッチ）。1 次微分だけでなく、2 次微分の 2 段目シフトでも条件を満たすすべての組で自動的に使われます。</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-3">表 3　PH+MD <code>raised+lowered</code> 同時生成ペアカーネル（全 60 組）の <span class="math">L<sub>raised</sub></span> 別内訳</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="PH+MD同時生成ペアカーネル60組の内訳">
+        <thead>
+          <tr>
+            <th scope="col" class="num"><span class="math">L<sub>raised</sub></span></th>
+            <th scope="col" class="num">生成組数</th>
+            <th scope="col">元の微分対象四重項 → 生成される <code>(raised, lowered)</code> ペアの代表例</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row" class="num">2</th><td class="num">1 組</td><td><code>(ps|ss)</code> [slot 0] → <code>(ds|ss)</code> + <code>(ss|ss)</code></td></tr>
+          <tr><th scope="row" class="num">3</th><td class="num">3 組</td><td><code>(ds|ss)</code> → <code>(fs|ss)</code> + <code>(ps|ss)</code>、<code>(pp|ss)</code> → <code>(dp|ss)</code> + <code>(sp|ss)</code>、<code>(ps|ps)</code> → <code>(ds|ps)</code> + <code>(ss|ps)</code></td></tr>
+          <tr><th scope="row" class="num">4</th><td class="num">6 組</td><td><code>(dp|ss)</code> → <code>(fp|ss)</code> + <code>(pp|ss)</code>、<code>(pp|ps)</code> → <code>(dp|ps)</code> + <code>(sp|ps)</code> ほか</td></tr>
+          <tr><th scope="row" class="num">5</th><td class="num">10 組</td><td><code>(dp|ps)</code> [bra / ket]、<code>(dd|ss)</code> → <code>(fd|ss)</code> + <code>(pd|ss)</code>、<code>(pp|pp)</code> → <code>(dp|pp)</code> + <code>(sp|pp)</code> ほか</td></tr>
+          <tr><th scope="row" class="num">6</th><td class="num">13 組</td><td><code>(dp|pp)</code>、<code>(dd|ps)</code> [bra / ket]、<code>(fp|ps)</code> [slot 1] → <code>(fd|ps)</code> + <code>(fs|ps)</code> ほか</td></tr>
+          <tr><th scope="row" class="num">7</th><td class="num">14 組</td><td><code>(dd|pp)</code>、<code>(dd|ds)</code>、<code>(fd|ps)</code> → <code>(ff|ps)</code> + <code>(fp|ps)</code>、<code>(fp|dp)</code> ほか</td></tr>
+          <tr><th scope="row" class="num">8</th><td class="num">13 組</td><td><code>(dd|dp)</code> → <code>(dd|dd)</code> + <code>(dd|ds)</code>、<code>(fd|pp)</code> → <code>(ff|pp)</code> + <code>(fp|pp)</code>、<code>(fd|ds)</code> → <code>(ff|ds)</code> + <code>(fp|ds)</code> ほか</td></tr>
+        </tbody>
+      </table></div>
+      <p class="acc-figcaption">合計 <strong>60 組</strong>（<span class="math">s/p/d</span> のみ 18 組、<span class="math">f</span> を含む組 42 組）。注目点として、0 次単体 PH+MD の <span class="math">f</span> カーネルは <span class="math">L ≤ 7</span> までですが、微分ペアカーネルは <code>use_phmd_deriv_pair</code> により <span class="math">L<sub>raised</sub> = 8</span> の <span class="math">f</span> 含有ペアまで直接カバーします。ペア範囲を超える高角運動量のシフト四重項（例：<span class="math">f → g</span> シフト）は、通常の 0 次四重項として <a href="eri-dispatch.html">28×28 ディスパッチ表（PH+MD / PH-CYL Direct Rys / Global Direct Rys / 一般 MD）</a>へそのまま送られます。</p>
+    </section>
+
+    <section class="wrap section" id="direct-rys-df" aria-labelledby="direct-rys-df-title">
+      <h2 class="section-title" id="direct-rys-df-title"><span class="sec-num">05</span>1 パス SIMD Direct Rys 微分と 2 中心 DF Hermite 微分</h2>
+      <div class="prose acc-prose">
+        <h3>5.1 1 パス SIMD Direct Rys 微分エンジン（<code>rys_direct_deriv.cpp</code>）</h3>
+        <p><a href="gauss-rys.html#derivatives">Gauss–Rys 求積ページ 06 節</a>で導出したとおり、空間固定軸の Gauss–Rys 求積では各根 <span class="math">t<sub>α</sub><sup>2</sup></span> の被積分因子が <span class="math">I<sub>x</sub><sup>(α)</sup> I<sub>y</sub><sup>(α)</sup> I<sub>z</sub><sup>(α)</sup></span> に変数分離されているため、中心 <span class="math">A<sub>x</sub></span> での 1 次微分は <span class="math">x</span> 軸の 1 次元 VRR 配列から 1 次微分スライス <span class="math">D<sub>x</sub><sup>(A)</sup> = 2α I<sub>x</sub>(i<sub>a</sub>+1) − i<sub>a</sub> I<sub>x</sub>(i<sub>a</sub>−1)</span> を作り、<span class="math">y, z</span> 軸の無微分因子と <span class="math">Σ<sub>α</sub> W'<sub>α</sub> D<sub>x</sub><sup>(A)</sup> I<sub>y</sub> I<sub>z</sub></span> を組むだけで求まります（2 次微分も同様に、同一軸 2 階スライス <span class="math">S<sub>x</sub></span> または異軸 1 階スライス積 <span class="math">D<sub>x</sub> D<sub>y</sub> I<sub>z</sub></span> から 1 パスで得られます）。</p>
+        <p><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a> は、この 1 パス評価を表 4 の原始積数 <span class="math">K<sub>4</sub> = K<sub>a</sub> K<sub>b</sub> K<sub>c</sub> K<sub>d</sub></span> 閾値で適用し、さらに高角運動量でのキャッシュ溢れを防ぐ 2 段のメモリ制御を行っています。</p>
+        <ul>
+          <li><strong>512 KiB 事前スライス融合予算（<code>kMaxPreSliceBytes</code>）</strong>：L2 キャッシュ（512 KiB）に収まる範囲で複数の原始ガウス四重項グループの 1D スライスをまとめて構築し、縮約ループの SIMD 効率を高めます。</li>
+          <li><strong>256 KiB L2 直交タイリングと早期 ket 球面調和縮約（<code>kL2CartTileDoubles = 32,768</code>）</strong>：たとえば <code>(ff|ff)</code>〜<code>(gg|gg)</code> の 2 次微分では全直交ブロックを一度に持つと最大 18.2 MiB に達して L3 キャッシュすら溢れるため、256 KiB を超える四重項では bra 成分 <code>ab</code> をタイル分割し、L2 キャッシュ内で先に ket 側の直交→実球面調和変換を済ませてから蓄積します。</li>
+        </ul>
+      </div>
+
+      <h3 class="acc-caption" id="table-4">表 4　1 パス SIMD Direct Rys 微分（<code>eri_dispatch.hpp</code>）の分岐条件と <span class="math">K<sub>4</sub></span> 上限</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="1パスDirect Rys微分のK4閾値一覧">
+        <thead>
+          <tr>
+            <th scope="col">微分次数・対象四重項の分類</th>
+            <th scope="col" class="num">定数名と <span class="math">K<sub>4</sub></span> 上限</th>
+            <th scope="col">評価される中心マスクと動作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1 次微分：分離可能 1 根核（<code>cgtg</code>・<code>delta</code>）</th>
+            <td class="num"><code>SeparableK4Limit = 256</code></td>
+            <td>活動中心すべてを項あたり 1 根の 1 パス Direct Rys で一括評価</td>
+          </tr>
+          <tr>
+            <th scope="row">1 次微分：非共面・高角運動量（<span class="math">L ≥ 7</span>、クーロン / RSH）</th>
+            <td class="num"><code>HighLNonCoplanarK4Limit = 8</code></td>
+            <td>活動中心すべてを 1 パス Direct Rys で一括評価</td>
+          </tr>
+          <tr>
+            <th scope="row">1 次微分：非 PH+MD 中心を 1 つ以上含む四重項（全中心一括）</th>
+            <td class="num"><code>AllK4Limit = 64</code></td>
+            <td>PH+MD 対象中心も含め、全活動中心を 1 回の Rys ループで一括評価</td>
+          </tr>
+          <tr>
+            <th scope="row">1 次微分：非 PH+MD 中心のみ部分先行評価</th>
+            <td class="num"><code>NonPhmdK4Limit = 1024</code></td>
+            <td>高角運動量の非 PH+MD 中心だけを 1 パス Direct Rys で先に片付け、残る低 <span class="math">l</span> 中心を PH+MD ペアカーネル / shift-and-fold へ渡すハイブリッド分割</td>
+          </tr>
+          <tr>
+            <th scope="row">2 次微分：全中心組が非 PH+MD、または分離可能 1 根核</th>
+            <td class="num"><code>AllNonPhmd / Separable = 128</code></td>
+            <td>要求された全ヘシアンブロックを 1 パス Direct Rys で一括評価</td>
+          </tr>
+          <tr>
+            <th scope="row">2 次微分：PH+MD 組と非 PH+MD 組が混在する四重項</th>
+            <td class="num"><code>Mixed = 16</code>（<span class="math">l<sub>max</sub> ≤ 2</span>）<br><code>HighLMixed = 48</code>（<span class="math">l<sub>max</sub> ≥ 3</span>）</td>
+            <td>縮約が浅いときのみ 1 パス Direct Rys で一括評価し、深い縮約では PH+MD ペアカーネルを活かせる shift-and-fold へ送る</td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>5.2 2 中心 DF 積分の専用 1 パス Hermite 添字シフト（<code>df_2center.cpp</code>）</h3>
+        <p>密度フィッティングの 2 中心積分 <code>(P, 1 | W | Q, 1)</code>（<code>BraKet::xs_xs</code>）では、各補助シェルが単一中心なのでガウス積中心が核座標そのものに一致します。このためガウス殻を <span class="math">l ± 1</span> にシフトする代わりに、<a href="mcmurchie-davidson.html#derivatives">McMurchie–Davidson 法の Hermite クーロン微分公式</a></p>
+        <p class="formula">∂R<sub>t,u,v</sub> / ∂P<sub>x</sub> = R<sub>t+1,u,v</sub>,　　∂R<sub>t,u,v</sub> / ∂Q<sub>x</sub> = −R<sub>t+1,u,v</sub></p>
+        <p>を直接使う <code>compute_df_2center_blocks</code> に最優先で分岐します。軌道指数に依存しない単中心疎 Hermite スロット表（<code>SingleCenterHermiteShell</code>）と次数 <span class="math">l<sub>P</sub> + l<sub>Q</sub> + d</span> までの四面体 Hermite 補助積分を 1 回構築するだけで、補助殻 <span class="math">l ≤ 6</span>（1 次微分 6 ブロック）・<span class="math">l ≤ 5</span>（2 次微分 21 ブロック）を 1 パスで高速に出力します。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="second-derivatives" aria-labelledby="second-derivatives-title">
+      <h2 class="section-title" id="second-derivatives-title"><span class="sec-num">06</span>2 次微分（ヘシアン 78 / 45 / 21 シェルセット）の合成と出力配置</h2>
+      <div class="prose acc-prose">
+        <h3>6.1 同一中心 2 階微分での <code>raise→lower</code> / <code>lower→raise</code> 共有と最大 21 四重項</h3>
+        <p>shift-and-fold 経路で 2 次微分 <span class="math">∂<sup>2</sup>(ab|W|cd) / ∂X<sub>i</sub>∂Y<sub>j</sub></span>（<span class="math">X ≤ Y</span>）を計算するとき、1 つの原始ガウス関数に対する同一中心 2 階微分は 1.1 節のシフトを 2 回適用した形になります。</p>
+        <p class="formula">∂<sup>2</sup>g / ∂A<sub>x</sub><sup>2</sup> = 4α<sup>2</sup> g<sub>l<sub>x</sub>+2</sub> − 2α(2l<sub>x</sub> + 1) g<sub>l<sub>x</sub></sub> + l<sub>x</sub>(l<sub>x</sub> − 1) g<sub>l<sub>x</sub>−2</sub></p>
+        <p>ここで 1 回目に raise して 2 回目に lower した殻（係数 <span class="math">[2α/√(2l+1)] · [½√(2l+1)] = α</span>）と、1 回目に lower して 2 回目に raise した殻（係数 <span class="math">[½√(2l−1)] · [2α/√(2l−1)] = α</span>）は、<strong>角運動量 <span class="math">l</span> も各原始ガウスの係数 <span class="math">c<sup>eng</sup> · α</span> も完全に同一のシフト殻</strong>になります。そこで <code>evaluate_quartet_deriv2_mask</code> は次の手順で無駄な再計算を省きます。</p>
+        <ul>
+          <li><strong>同一中心 <span class="math">X = Y</span>（上三角 6 ブロック）</strong>：最初の <code>v1 = 0</code>（raise）ステップで <span class="math">l+2</span> と <span class="math">l</span> の 2 つを計算し（条件が合えば 60 組ペアカーネルで 1 パス同時計算）、得られた <span class="math">l</span> の結果を <code>dscr.mixed</code> に保存します。続く <code>v1 = 1</code>（lower）ステップでは <span class="math">l</span> の再計算をスキップして <code>dscr.mixed</code> をそのまま参照し、<span class="math">l−2</span>（<span class="math">l ≥ 2</span> のときのみ存在）だけを計算して合成済み疎マップ <code>composed_second_shift_map</code> で 6 ブロックへ振り分けます（シェルあたり最大 <strong>3 個</strong>の通常 ERI）。</li>
+          <li><strong>異中心 <span class="math">X &lt; Y</span>（全 9 ブロック）</strong>：<span class="math">X</span> の 1 次シフト殻 <span class="math">l<sub>X</sub> ± 1</span> と <span class="math">Y</span> の 1 次シフト殻 <span class="math">l<sub>Y</sub> ± 1</span> の組み合わせ（最大 <strong>4 個</strong>；<span class="math">Y</span> 側がペアカーネル対象なら 2 回分の融合呼び出し）を計算し、<code>accumulate_2center_cross_sparse</code> で <span class="math">3 × 3 = 9</span> ブロックすべてへ一度に fold します。</li>
+        </ul>
+        <p>次節の並進不変性で 4 中心のうち 1 中心を省いた残り 3 中心について数えると、shift-and-fold が評価する通常 ERI の個数は、1 次微分では最大 <span class="math">3 × 2 = 6</span> 個、2 次微分では同一中心最大 <span class="math">3 × 3 = 9</span> 個 ＋ 異中心最大 <span class="math">3 × 4 = 12</span> 個 ＝ <strong>1 四重項あたり最大 21 個</strong>になります。</p>
+
+        <h3>6.2 シェルセット出力順序（libint2 互換）と角運動量上限</h3>
+        <p>単位シェルを除く実中心数を <span class="math">N ∈ {4, 3, 2}</span> とすると、座標番号は <code>P = 3 * 中心番号 + 軸</code>（<span class="math">0 ≤ P &lt; 3N</span>）と並び、1 次微分は <span class="math">3N</span> 個、2 次微分は対称な上三角 <span class="math">P ≤ Q</span> を行優先に並べた <span class="math">3N(3N + 1)/2</span> 個（4 中心なら <span class="math">t = 12P − P(P−1)/2 + (Q − P)</span> の 78 個）のシェルセットを返します（詳細は<a href="derivatives.html">計算できる微分</a>を参照）。</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-5">表 5　ブラケット種別ごとの実中心数・返却シェルセット数・最大角運動量</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="ブラケット別の微分シェルセット数と角運動量上限">
+        <thead>
+          <tr>
+            <th scope="col">ブラケット（用途）</th>
+            <th scope="col" class="num">実中心数 <span class="math">N</span></th>
+            <th scope="col" class="num">1 次微分 (d1)</th>
+            <th scope="col" class="num">2 次微分 (d2)</th>
+            <th scope="col">公開 API の最大角運動量（d0 / d1 / d2）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>BraKet::xx_xx</code>（4 中心 <code>(ab|W|cd)</code>）</th>
+            <td class="num">4</td>
+            <td class="num">12 個</td>
+            <td class="num">78 個</td>
+            <td>全殻 <span class="math">l ≤ 6 / 5 / 4</span>（<span class="math">i / h / g</span> 殻まで）</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>xs_xx</code> / <code>xx_xs</code>（3 中心 DF）</th>
+            <td class="num">3</td>
+            <td class="num">9 個</td>
+            <td class="num">45 個</td>
+            <td>補助殻 <span class="math">l ≤ 7 / 6 / 5</span>、軌道殻 <span class="math">l ≤ 6 / 5 / 4</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>BraKet::xs_xs</code>（2 中心 DF）</th>
+            <td class="num">2</td>
+            <td class="num">6 個</td>
+            <td class="num">21 個</td>
+            <td>補助殻 <span class="math">l ≤ 7 / 6 / 5</span>（<span class="math">j / i / h</span> 殻まで）</td>
+          </tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="translational-invariance" aria-labelledby="ti-title">
+      <h2 class="section-title" id="ti-title"><span class="sec-num">07</span>並進不変性による 1 中心省略と省略中心の最適選択</h2>
+      <div class="prose acc-prose">
+        <h3>7.1 1 次微分・2 次微分の厳密な並進不変復元</h3>
+        <p>実中心全体を同じベクトルだけ平行移動しても相対配置は変わらず二電子積分の値は不変であるため、すべての軸 <span class="math">u ∈ {x, y, z}</span> について中心微分の総和は恒等的にゼロになります。</p>
+        <p class="formula">Σ<sub>X</sub> ∂(ab | W | cd) / ∂X<sub>u</sub> = 0　⟹　∂ / ∂D<sub>u</sub> = −Σ<sub>X ≠ D</sub> ∂ / ∂X<sub>u</sub></p>
+        <p>同様に 2 次微分でも、省略した中心を <span class="math">D</span> とすると、<code>fill_translational_invariance_deriv2</code> が次の 2 段階の符号反転和だけで <span class="math">D</span> を含む全ブロック（4 中心なら <span class="math">3×9 + 6 = 33</span> 個、全体の 42%）を新たな積分計算なしに復元します。</p>
+        <p class="formula">H(X<sub>i</sub>, D<sub>j</sub>) = −Σ<sub>Y ≠ D</sub> H(X<sub>i</sub>, Y<sub>j</sub>)　（X ≠ D）<br>H(D<sub>i</sub>, D<sub>j</sub>) = −Σ<sub>X ≠ D</sub> H(X<sub>i</sub>, D<sub>j</sub>)</p>
+
+        <h3>7.2 経路に応じた省略中心の選択規則（<code>choose_derivative_dropped_center</code>）</h3>
+        <p>どの 1 中心を省いても数学的には同じですが、計算時間と浮動小数点精度の両面で最適な中心は経路によって異なります。<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a> の <code>choose_derivative_dropped_center</code> は次の 2 段規則で省略中心を決定します。</p>
+        <ol>
+          <li><strong>1 パス Direct Rys 微分に入る四重項</strong>：残る 3 中心の角運動量を <span class="math">+d</span>（<span class="math">d ∈ {1, 2}</span>）だけ拡張した 4 中心コンパクト VRR 表 <span class="math">[l<sub>d,e</sub>+1][l<sub>c,e</sub>+1][l<sub>b,e</sub>+1][l<sub>a,e</sub>+1]</span> の軸体積コスト（同心対 <span class="math">A = B</span> や <span class="math">C = D</span> での 1D 和への縮退も反映）が<strong>最小になる中心</strong>を省略します。さらに<strong>軸体積が同点の中心が複数あるときは、最大軌道指数 <span class="math">α<sub>max</sub></span> が最も大きいタイトな中心を優先して省略</strong>し、大きな <span class="math">2α</span>・<span class="math">4α<sup>2</sup></span> 倍の微分スライス増幅による丸め誤差の拡大を抑えます（詳細は<a href="accuracy.html">計算精度の検証</a>を参照）。</li>
+          <li><strong>shift-and-fold に入る四重項</strong>：シフト後の <span class="math">l + 1</span>（2 次では <span class="math">l + 2</span>）が最も高価になる<strong>最大角運動量 <span class="math">l<sub>max</sub></span> の中心</strong>を省略します。<span class="math">l<sub>max</sub></span> が同点の中心が複数ある場合は、同じ対（bra または ket）の相手殻の <span class="math">l</span> が大きい側、および <span class="math">L<sub>raised</sub></span> 帯に応じた原始対数 <span class="math">K<sub>ab</sub>, K<sub>cd</sub></span> の重みスコアが最も重い中心を省きます。</li>
+        </ol>
+        <p>さらに高レベル API の <code>Evaluator::plan_deriv1_atoms</code> / <code>plan_deriv2_atoms</code>（<a href="eri/deriv1.html">1 次微分ガイド</a>・<a href="eri/deriv2.html">2 次微分ガイド</a>）では、同じ原子に載った複数のシェルを先に原子グループへ束ね（たとえば 2 原子分子なら全 4 殻が 2 グループに縮退し、片方の原子グループを丸ごと省略）、<a href="schwarz-screening.html#ti-budget">Cauchy–Schwarz スクリーニングの累積誤差予算管理</a>と連動して必要な軸・ブロックだけを評価します。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>実装ファイル対応と参考文献</h2>
+      <div class="table-wrap"><table class="acc-table" aria-label="二電子積分微分の実装ファイル一覧">
+        <thead>
+          <tr><th scope="col">ファイル</th><th scope="col">役割</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>src/engine/eri_deriv.cpp</code></a></th><td>1 次・2 次微分の統合オーケストレータ（<code>evaluate_quartet_deriv1_mask</code> / <code>deriv2_mask</code>）、並進不変復元、疎 fold 縮約（<code>accumulate_1center_sparse</code> / <code>accumulate_2center_cross_sparse</code>）、単一軸遅延変換</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/derivative_shift.hpp"><code>src/engine/derivative_shift.hpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/derivative_shift.cpp"><code>derivative_shift.cpp</code></a></th><td>規格化分配済みシフト殻生成 <code>make_derivative_shifted_shell</code>（<code>BasisContext</code> 事前シフト共有 <code>get_or_make_shifted_shell</code>）、静的な疎 fold 表 <code>DerivativeShiftMap</code> と 2 次合成表 <code>ComposedSecondShiftMap</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/manifest.py"><code>tools/phmd_codegen/manifest.py</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>eri_quartet.cpp</code></a></th><td>対称独立 60 組の PH+MD <code>raised+lowered</code> 同時生成ペアカーネル定義（<code>md_d_kern_ph_pairs_00..15.cpp</code> および共面版）と <code>compute_phmd_raised_lowered</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a></th><td>1 パス SIMD Direct Rys 1 次・2 次微分エンジン（<code>compute_rys_quartet_deriv1_direct</code> / <code>deriv2_direct</code>）、512 KiB スライス融合、256 KiB L2 タイリング＋早期 ket 実球面調和縮約</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/df_2center.cpp"><code>src/engine/df_2center.cpp</code></a></th><td>2 中心 DF <code>(P,1|Q,1)</code> 専用の単中心疎 Hermite スロット表と 1 パス添字シフト微分 <code>compute_df_2center_blocks</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.hpp"><code>src/engine/eri_dispatch.hpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>eri_dispatch.cpp</code></a></th><td>1 パス Direct Rys 微分の <span class="math">K<sub>4</sub></span> 閾値定数、ペアカーネル判定 <code>use_phmd_deriv_pair</code>、省略中心・省略原子グループ選択 <code>choose_derivative_dropped_center</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/evaluator_deriv.cpp"><code>src/evaluator_deriv.cpp</code></a></th><td>公開 API <code>Evaluator::plan_deriv1_atoms</code> / <code>compute_deriv1_atoms</code>、<code>plan_deriv2_atoms</code> / <code>compute_deriv2_atoms</code> と原子グループ単位の並進不変・Schwarz 連携</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>参考文献</h3>
+        <ol>
+          <li>P. Pulay, <em>&ldquo;Ab initio calculation of force constants and equilibrium geometries in polyatomic molecules. I. Theory&rdquo;</em>, Mol. Phys. <strong>17</strong>, 197–204 (1969). DOI: <a href="https://doi.org/10.1080/00268976900100941">10.1080/00268976900100941</a>.</li>
+          <li>M. Dupuis, H. F. King, <em>&ldquo;Molecular symmetry. II. Gradient of electronic energy with respect to nuclear coordinates&rdquo;</em>, J. Chem. Phys. <strong>68</strong>, 3998–4004 (1978). DOI: <a href="https://doi.org/10.1063/1.436313">10.1063/1.436313</a>.</li>
+          <li>J. A. Pople, R. Krishnan, H. B. Schlegel, J. S. Binkley, <em>&ldquo;Derivative studies in Hartree–Fock and Møller–Plesset theories&rdquo;</em>, Int. J. Quantum Chem. <strong>16</strong>(S13), 225–241 (1979). DOI: <a href="https://doi.org/10.1002/qua.560160825">10.1002/qua.560160825</a>.</li>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="eri-dispatch.html"><span class="page-nav-label">← 前の解説</span><span class="page-nav-title">二電子積分の経路選択と 28×28 ディスパッチ表</span></a>
+        <a class="page-nav-next" href="schwarz-screening.html"><span class="page-nav-label">次の解説 →</span><span class="page-nav-title">Cauchy–Schwarz 上界による積分と微分の厳密スクリーニング</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

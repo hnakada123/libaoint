@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cauchy–Schwarz 上界による積分と微分の厳密スクリーニング | libaoint</title>
+  <meta name="description" content="正定値二体核における Cauchy–Schwarz 不等式の成立条件、index.html「計算できる積分」全演算子・0〜2次微分・4c/3c/2c DF との対応表、目標基底折り返し対角自己積分、O(N_sh^2) メモリの複数ソートリスト早期打切り列挙、並進不変性と累積誤差予算管理を解説します。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+  <style>
+    .sc-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.14rem 0.48rem;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      line-height: 1.3;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .sc-ok   { background: #dff1ec; color: #0a524a; border-color: #b4dbd1; }
+    .sc-cond { background: #e4edf9; color: #17498a; border-color: #bcd0ec; }
+    .sc-no   { background: #f2f4f3; color: #5a6a70; border-color: #d6dfdc; }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="build.html">ビルド</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="parallelization.html">並列化</a></li>
+          <li><a href="api.html">API リファレンス</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li><a href="theory.html">理論と実装の解説</a></li>
+            <li aria-current="page">Cauchy–Schwarz 上界による厳密スクリーニング</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · CAUCHY–SCHWARZ SCREENING</p>
+        <h1>Cauchy–Schwarz 上界による積分と微分の厳密スクリーニング</h1>
+        <p class="lead">形式的に <span class="math">O(N<sub>sh</sub><sup>4</sup>)</span> 個存在する二電子積分およびその核座標 1 次・2 次微分から、閾値未満の寄与を<strong>偽省略（見落とし）ゼロ</strong>で厳密に捨て、必要な四重項・軸・ヘシアンブロックだけを <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> メモリで列挙・計算する数理とアルゴリズム、<a href="index.html#integrals">計算できる積分</a>の全演算子との対応を解説します。</p>
+      </div>
+      <aside class="def-card" aria-label="Cauchy–Schwarz 上界の基本式">
+        <p class="eyebrow">DEFINITE BILINEAR BOUND</p>
+        <span class="math">|(f|W|g)| ≤ √|(f|W|f)| √|(g|W|g)|</span>
+        <p>Fourier 空間で定符号の二体核 W は未微分の殻対積 f = μν にも核座標微分 f = ∂μ·ν, ∂²(μν) にも定符号双線形形式をなすため、対角自己積分の平方根の積が厳密な上界を与えます。</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#principle"><span class="toc-num">01</span>内積構造と上界の導出</a></li>
+        <li><a href="#coverage"><span class="toc-num">02</span>対応する積分と微分</a></li>
+        <li><a href="#why-deriv"><span class="toc-num">03</span>微分増幅と2層の省略</a></li>
+        <li><a href="#folded-diag"><span class="toc-num">04</span>目標基底折り返し表</a></li>
+        <li><a href="#enumerators"><span class="toc-num">05</span>ソートリスト早期打切</a></li>
+        <li><a href="#ti-budget"><span class="toc-num">06</span>並進不変と誤差予算</a></li>
+        <li><a href="#scaling"><span class="toc-num">07</span>実分子での削減効果</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>実装と文献</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="principle" aria-labelledby="principle-title">
+      <h2 class="section-title" id="principle-title"><span class="sec-num">01</span>正定値二体核の内積構造と 0〜2 次微分の上界</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">偽省略 0 件</span><span class="acc-stat-label">目標基底折り返し対角自己積分と IEEE-754 上向き丸めにより閾値超過の見落としを数学的に排除</span></li>
+        <li><span class="acc-stat-value">O(N<sub>sh</sub><sup>2</sup>) 記憶</span><span class="acc-stat-label">上界表も候補列挙器も O(N<sub>sh</sub><sup>4</sup>) 配列を一切確保せず殻対数に比例するメモリのみで動作</span></li>
+        <li><span class="acc-stat-value">7/9 二体核</span><span class="acc-stat-label">トップページの二電子積分 9 種のうち定符号内積をなす 7 種（4c / 3c DF / 2c DF）すべてに対応</span></li>
+        <li><span class="acc-stat-value">d0・d1・d2</span><span class="acc-stat-label">積分値・1 次微分（12 成分）・2 次微分（78 ブロック）のすべてに厳密な個別上界を構築</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 Bochner の定理と二体積分核の半正定値性</h3>
+        <p>実ガウス基底関数の対が作る電荷分布（またはその核座標微分）を <span class="math">f(r), g(r)</span> とし、並進不変な等方二体演算子 <span class="math">W(|r<sub>1</sub> − r<sub>2</sub>|)</span> に対する双線形形式を次式で書きます。</p>
+        <p class="formula">(f | W | g) = ∬ f(r<sub>1</sub>) W(|r<sub>1</sub> − r<sub>2</sub>|) g(r<sub>2</sub>) d<sup>3</sup>r<sub>1</sub> d<sup>3</sup>r<sub>2</sub><br>　= (2π)<sup>−3</sup> ∫ f̂(k)<sup>*</sup> Ŵ(k) ĝ(k) d<sup>3</sup>k</p>
+        <p>ここで <span class="math">f̂(k) = ∫ f(r) e<sup>−ik·r</sup> d<sup>3</sup>r</span> は 3 次元 Fourier 変換です。<span class="math">f</span> が実関数のとき <span class="math">|f̂(k)|<sup>2</sup> ≥ 0</span> なので、<strong>演算子の Fourier 変換 <span class="math">Ŵ(k)</span> がすべての波数 <span class="math">k</span> で非負（<span class="math">Ŵ(k) ≥ 0</span>、または全域で非正 <span class="math">Ŵ(k) ≤ 0</span>）であれば、<span class="math">(f | W | f)</span> は定符号となり、任意の <span class="math">f, g</span> に対して Cauchy–Schwarz 不等式が厳密に成り立ちます</strong>（Bochner の定理）。</p>
+        <p class="formula">|(f | W | g)| ≤ √|(f | W | f)| · √|(g | W | g)|</p>
+
+        <h3>1.2 積分値・1 次微分・2 次微分（および 3c / 2c DF）の上界式</h3>
+        <p>重要なのは、上の不等式が<strong>任意の二乗可積分な関数 <span class="math">f, g</span> に対して成り立つ</strong>という点です。したがって <span class="math">f, g</span> として未微分の殻対積 <span class="math">μ(r)ν(r)</span> だけでなく、核座標微分を作用させた <span class="math">(∂<sub>u</sub>μ)ν</span>、<span class="math">μ(∂<sub>u</sub>ν)</span>、<span class="math">∂<sub>p</sub>∂<sub>q</sub>(μν)</span>、さらには密度フィッティング（DF）の単一補助基底 <span class="math">P(r) = P(r)·1</span> を代入しても、同じ不等式が一切の近似なしに成立します（Häser &amp; Ahlrichs, 1989；Horn, Weiß, Häser, Ehrig &amp; Ahlrichs, 1991）。</p>
+        <p>シェル <span class="math">i, j</span> に属する基底関数 <span class="math">μ ∈ i, ν ∈ j</span> にわたる対角自己積分の平方根の最大値（シェル対ノルム）を</p>
+        <p class="formula">s<sub>0</sub>(i, j) = max<sub>μ∈i, ν∈j</sub> √|(μν | W | μν)|<br>D<sup>a</sup><sub>u</sub>(i, j) = max<sub>μ∈i, ν∈j</sub> √|(∂<sub>u</sub>μ ν | W | ∂<sub>u</sub>μ ν)|<br>D<sup>b</sup><sub>u</sub>(i, j) = max<sub>μ∈i, ν∈j</sub> √|(μ ∂<sub>u</sub>ν | W | μ ∂<sub>u</sub>ν)|<br>H<sub>p,q</sub>(i, j) = max<sub>μ∈i, ν∈j</sub> √|(∂<sub>p</sub>∂<sub>q</sub>(μν) | W | ∂<sub>p</sub>∂<sub>q</sub>(μν))|</p>
+        <p>と定めると、4 中心四重項 <span class="math">(ij | W | kl)</span> の 0 次・1 次（スロット別）・2 次（78 ブロック別：bra 内 2 階・bra–ket 交差 1 階ずつ・ket 内 2 階の 3 区分）のすべての要素は、それぞれ次の積で上から厳密に抑えられます。</p>
+        <p class="formula">|(ij | W | kl)|<sub>∞</sub> ≤ s<sub>0</sub>(i, j) · s<sub>0</sub>(k, l)<br>|∂<sub>A<sub>u</sub></sub>(ij | W | kl)|<sub>∞</sub> ≤ D<sup>a</sup><sub>u</sub>(i, j) · s<sub>0</sub>(k, l)　（B<sub>u</sub>, C<sub>u</sub>, D<sub>u</sub> も同様）<br>|∂<sub>p</sub>∂<sub>q</sub>(ij | W | kl)|<sub>∞</sub> ≤ H<sub>p,q</sub>(ij) s<sub>0</sub>(kl)　[p ≤ q &lt; 6]<br>　/ D<sub>p</sub>(ij) D<sub>q−6</sub>(kl)　[p &lt; 6 ≤ q]　/ s<sub>0</sub>(ij) H<sub>p−6,q−6</sub>(kl)　[6 ≤ p ≤ q]</p>
+        <p>さらに浮動小数点の丸めで上界が真値を 1 ULP でも下回ることがないよう、<code>src/schwarz.cpp</code> の <code>upper_sqrt(v)</code> は <code>s = std::sqrt(v)</code> 計算後に <code>s * s &lt; v</code> であれば <code>std::nextafter(s, +∞)</code> で 1 ULP 上向きに補正しています。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="coverage" aria-labelledby="coverage-title">
+      <h2 class="section-title" id="coverage-title"><span class="sec-num">02</span>トップページ「計算できる積分」との対応一覧</h2>
+      <div class="prose acc-prose">
+        <p><a href="index.html#integrals">トップページの「計算できる積分」</a>に掲げられている全演算子（二電子積分 9 種・一電子積分 8 種）と、ブラケット種別（4 中心・3 中心 DF・2 中心 DF）および微分次数（積分値・1 次微分・2 次微分）に対する Cauchy–Schwarz スクリーニング（<code class="libaoint-api">SchwarzBounds</code>）の対応関係を表 1〜表 3 にまとめます。実行時の対応可否は <code>SchwarzBounds::supports_operator(oper, params)</code> で照会できます。</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-1">表 1　二電子積分（<code>index.html#two-electron</code> 全 9 種）の Cauchy–Schwarz スクリーニング対応表</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="二電子積分9種のCauchy-Schwarzスクリーニング対応表">
+        <thead>
+          <tr>
+            <th scope="col">トップページの種類（<code>Operator</code>）</th>
+            <th scope="col">Fourier 核 <span class="math">Ŵ(k)</span> の符号</th>
+            <th scope="col" class="num">積分値 (d0)</th>
+            <th scope="col" class="num">1 次微分 (d1)</th>
+            <th scope="col" class="num">2 次微分 (d2)</th>
+            <th scope="col" class="num">4c / 3c / 2c</th>
+            <th scope="col">成立条件・非対応の数学的理由</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">電子反発（クーロン）<br><code>Operator::coulomb</code></th>
+            <td><span class="math">4π / k<sup>2</sup> &gt; 0</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">全対応</span></td>
+            <td>無条件で正定値</td>
+          </tr>
+          <tr>
+            <th scope="row">距離分離クーロン<br><code>erf_coulomb</code> / <code>erfc_coulomb</code><br><code>erfx_coulomb</code></th>
+            <td><span class="math">(4π/k<sup>2</sup>) e<sup>−k<sup>2</sup>/(4ω<sup>2</sup>)</sup> ≥ 0</span> ほか</td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span><br><span class="sc-badge sc-cond">条件付</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span><br><span class="sc-badge sc-cond">条件付</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span><br><span class="sc-badge sc-cond">条件付</span></td>
+            <td class="num"><span class="sc-badge sc-ok">全対応</span></td>
+            <td><code>erf</code>・<code>erfc</code> は無条件対応。混合 <code>erfx(ω, λ, σ)</code> は短距離極限と長距離極限が<strong>同符号</strong>のとき定符号となり対応</td>
+          </tr>
+          <tr>
+            <th scope="row">ガウス型ジェミナル<br><code>Operator::cgtg</code></th>
+            <td><span class="math">Σ c<sub>i</sub> (π/α<sub>i</sub>)<sup>3/2</sup> e<sup>−k<sup>2</sup>/(4α<sub>i</sub>)</sup></span></td>
+            <td class="num"><span class="sc-badge sc-cond">条件付</span></td>
+            <td class="num"><span class="sc-badge sc-cond">条件付</span></td>
+            <td class="num"><span class="sc-badge sc-cond">条件付</span></td>
+            <td class="num"><span class="sc-badge sc-ok">全対応</span></td>
+            <td>縮約ジェミナルの展開係数 <span class="math">{c<sub>i</sub>}</span> が<strong>すべて同符号</strong>（すべて <span class="math">≥ 0</span> またはすべて <span class="math">≤ 0</span>）のとき対応</td>
+          </tr>
+          <tr>
+            <th scope="row">ガウス型ジェミナル × クーロン<br><code>Operator::cgtg_x_coulomb</code></th>
+            <td>正定値核の畳み込み</td>
+            <td class="num"><span class="sc-badge sc-cond">条件付</span></td>
+            <td class="num"><span class="sc-badge sc-cond">条件付</span></td>
+            <td class="num"><span class="sc-badge sc-cond">条件付</span></td>
+            <td class="num"><span class="sc-badge sc-ok">全対応</span></td>
+            <td><code>cgtg</code> と同じく展開係数 <span class="math">{c<sub>i</sub>}</span> が<strong>すべて同符号</strong>のとき対応</td>
+          </tr>
+          <tr>
+            <th scope="row">ジェミナル勾配の二乗<br><code>Operator::delcgtg2</code></th>
+            <td>高波数 <span class="math">k &gt; √(12α)</span> で<strong>負</strong></td>
+            <td class="num"><span class="sc-badge sc-no">非対応</span></td>
+            <td class="num"><span class="sc-badge sc-no">非対応</span></td>
+            <td class="num"><span class="sc-badge sc-no">非対応</span></td>
+            <td class="num"><span class="sc-badge sc-no">—</span></td>
+            <td>実空間で <span class="math">‖∇g‖<sup>2</sup> ≥ 0</span> でも <span class="math">Ŵ(k) ∝ (3 − k<sup>2</sup>/4α)e<sup>−k<sup>2</sup>/8α</sup></span> が符号反転するため半正定値内積にならず不成立</td>
+          </tr>
+          <tr>
+            <th scope="row">スレーター型ジェミナル<br><code>Operator::stg</code></th>
+            <td><span class="math">8πζ / (ζ<sup>2</sup> + k<sup>2</sup>)<sup>2</sup> &gt; 0</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">全対応</span></td>
+            <td>無条件で正定値（<span class="math">ζ &gt; 0</span>）</td>
+          </tr>
+          <tr>
+            <th scope="row">湯川ポテンシャル<br><code>Operator::stg_x_coulomb</code></th>
+            <td><span class="math">4π / (ζ<sup>2</sup> + k<sup>2</sup>) &gt; 0</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">全対応</span></td>
+            <td>無条件で正定値（<span class="math">ζ ≥ 0</span>）</td>
+          </tr>
+          <tr>
+            <th scope="row">接触（デルタ関数）<br><code>Operator::delta</code></th>
+            <td><span class="math">Ŵ(k) = 1 &gt; 0</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">対応</span></td>
+            <td class="num"><span class="sc-badge sc-ok">全対応</span></td>
+            <td>重なり密度の <span class="math">L<sup>2</sup>(ℝ<sup>3</sup>)</span> 内積として無条件で正定値</td>
+          </tr>
+          <tr>
+            <th scope="row">電子間距離<br><code>Operator::r12</code></th>
+            <td><span class="math">−8π / k<sup>4</sup></span>（条件付き負定値）</td>
+            <td class="num"><span class="sc-badge sc-no">非対応</span></td>
+            <td class="num"><span class="sc-badge sc-no">非対応</span></td>
+            <td class="num"><span class="sc-badge sc-no">非対応</span></td>
+            <td class="num"><span class="sc-badge sc-no">—</span></td>
+            <td>遠方で増大する核であり、総電荷 0 の制約なしには定符号内積をなさず Cauchy–Schwarz が不成立</td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>「条件付」演算子の実行時判定と安全設計</h3>
+        <p><code class="libaoint-api">Evaluator</code> は内部で勝手に <code class="libaoint-api">SchwarzBounds</code> を自動生成したり、黙ってスクリーニングの有無を切り替えたりはしません。呼び出し側が <code class="libaoint-api">SchwarzBounds</code> を構築して <code>set_schwarz_bounds(&amp;bounds)</code>（または <code class="libaoint-api">Deriv1Screener</code> / <code class="libaoint-api">Deriv2Screener</code>）に渡したときだけスクリーニングが有効になり、未設定時は <code>cutoff</code> を渡しても無省略で全組を計算します。</p>
+        <ul>
+          <li><strong>条件の自動判別（<code>supports_operator</code>）</strong>：<code>SchwarzBounds::supports_operator(oper, params)</code> に演算子とパラメータを渡すと、内部の <code>is_psd_two_body_kernel</code> が <code>erfx_coulomb(ω, λ, σ)</code> の短・長距離極限の符号一致や <code>cgtg</code> / <code>cgtg_x_coulomb</code> の展開係数 <span class="math">{c<sub>i</sub>}</span> の符号混在を自動検査し、Cauchy–Schwarz 上界が厳密に成り立つときだけ <code>true</code> を返します。</li>
+          <li><strong>不成立時の誤省略防止（例外による拒否と自動解除）</strong>：条件を満たさないパラメータや非対応演算子（<code>delcgtg2</code>・<code>r12</code>）のまま <code class="libaoint-api">SchwarzBounds</code> コンストラクタを直接呼ぶと、成り立たない上界で積分を誤って捨てる事故を防ぐため <code>std::invalid_argument</code> を送出します（C ABI の <code>libaoint_schwarz_create*</code> では <code>NULL</code> を返します）。また、<code>set_schwarz_bounds</code> 済みの <code class="libaoint-api">Evaluator</code> に対して後から <code>set_params</code> で異なるパラメータを設定した場合は、自動的に <code class="libaoint-api">SchwarzBounds</code> の紐付けが解除され無省略評価へ戻ります。</li>
+        </ul>
+        <p>実行時にパラメータが変わる汎用ルーチンで「条件を満たすときだけ Schwarz スクリーニングを自動適用し、満たさないときは無省略で計算する」場合は、次のように <code>supports_operator</code> で分岐します。</p>
+        <pre><code>std::optional&lt;<span class="libaoint-api">SchwarzBounds</span>&gt; bounds;
+if (<span class="libaoint-api">SchwarzBounds</span>::<span class="libaoint-api">supports_operator</span>(oper, params)) {
+    bounds.emplace(ctx, oper, deriv_order, params);
+    ev.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;*bounds);    // 条件成立時のみ有効化（不成立時は未設定＝全組評価）
+}</code></pre>
+      </div>
+
+      <h3 class="acc-caption" id="table-2">表 2　ブラケット種別（4 中心・3 中心 DF・2 中心 DF）ごとの提供スクリーニング機能</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="4中心・3中心DF・2中心DF別のスクリーニングAPI対応">
+        <thead>
+          <tr>
+            <th scope="col">中心数・ブラケット</th>
+            <th scope="col">最大角運動量 (d0/d1/d2)</th>
+            <th scope="col"><code>SchwarzBounds</code> 上界 API</th>
+            <th scope="col"><code>Evaluator</code> 自動 <code>cutoff</code> 判定</th>
+            <th scope="col">劣二乗列挙・原子グループ計画</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">4 中心 <code>(ab | W | cd)</code><br><code>BraKet::xx_xx</code></th>
+            <td>全殻 <span class="math">l ≤ 6 / 5 / 4</span></td>
+            <td><code>quartet_bound_d0</code><br><code>deriv1_slot_bound</code> / <code>max_quartet_bound_d1</code><br><code>deriv2_block_bound</code> / <code>max_quartet_bound_d2</code></td>
+            <td><code>compute2(..., cutoff)</code><br><code>compute_deriv{1,2}_masked</code><br>（d0・d1・d2 全対応）</td>
+            <td>d0: <code>significant_pairs_d0</code><br>d1: <code>Deriv1Screener</code> + <code>plan_deriv1_atoms</code><br>d2: <code>Deriv2Screener</code> + <code>plan_deriv2_atoms</code></td>
+          </tr>
+          <tr>
+            <th scope="row">3 中心 DF <code>(P | W | cd)</code> 等<br><code>xs_xx</code> / <code>xx_xs</code></th>
+            <td>補助殻 <span class="math">l ≤ 7 / 6 / 5</span><br>軌道殻 <span class="math">l ≤ 6 / 5 / 4</span></td>
+            <td><code>triplet_bound_d0</code><br><code>triplet_deriv1_slot_bound</code> / <code>max_triplet_bound_d1</code><br><code>triplet_deriv2_block_bound</code> / <code>max_triplet_bound_d2</code></td>
+            <td><code>compute3c(..., cutoff)</code><br>（d0・d1・d2 全対応）</td>
+            <td><code>significant_pairs_d0</code> の降順軌道対と <code>aux_schwarz_norm(P)</code> 等で早期打切り</td>
+          </tr>
+          <tr>
+            <th scope="row">2 中心 DF <code>(P | W | Q)</code><br><code>BraKet::xs_xs</code></th>
+            <td>補助殻 <span class="math">l ≤ 7 / 6 / 5</span></td>
+            <td><code>aux_pair_bound_d0</code><br><code>aux_pair_deriv1_slot_bound</code> / <code>max_aux_pair_bound_d1</code><br><code>aux_pair_deriv2_block_bound</code> / <code>max_aux_pair_bound_d2</code></td>
+            <td><code>compute2c(..., cutoff)</code><br>（d0・d1・d2 全対応）</td>
+            <td>総対数が <span class="math">O(N<sub>aux</sub><sup>2</sup>)</span> のため <code>compute_matrix</code> または <code>compute2c</code> で直接評価</td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <h3 class="acc-caption" id="table-3">表 3　一電子積分（<code>index.html#one-electron</code> 全 8 種）における扱い</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="一電子積分8種におけるスクリーニングの扱い">
+        <thead>
+          <tr>
+            <th scope="col">一電子積分の種類</th>
+            <th scope="col" class="num"><code>SchwarzBounds</code></th>
+            <th scope="col">libaoint の設計方針と備考</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">重なり・運動エネルギー・直交電気多極子・球面電気多極子</th>
+            <td class="num"><span class="sc-badge sc-no">対象外（全対厳密評価）</span></td>
+            <td>殻対数が <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> 個と少なく、全対を計算しても数ミリ秒（二電子積分の <span class="math">10<sup>−3</sup></span> 以下）で完了するため、対角表を作るより直接評価する方が高速かつ打ち切り誤差ゼロになります。</td>
+          </tr>
+          <tr>
+            <th scope="row">核引力（点電荷・ガウス核）・グリッド点静電ポテンシャル・opVop</th>
+            <td class="num"><span class="sc-badge sc-no">対象外（全対厳密評価）</span></td>
+            <td>同様に殻対・原始対のスクリーニングは行いません。なお点電荷核引力と <code>opVop</code> の 2 次微分で異電荷間の恒等ゼロブロック（<span class="math">O(N<sub>chg</sub><sup>2</sup>)</span> 個）を省くには <code>Evaluator::compute1_compact</code> を使用します。</td>
+          </tr>
+          <tr>
+            <th scope="row">3 中心重なり <span class="math">⟨ab | c⟩</span><br>（<code>ThreeCenterOverlapEngine</code>）</th>
+            <td class="num"><span class="sc-badge sc-cond"><code>delta</code> 上界を流用可</span></td>
+            <td>エンジン単体は無選別評価ですが、<span class="math">|⟨ab|c⟩| ≤ ‖ab‖<sub>L<sup>2</sup></sub> ‖c‖<sub>L<sup>2</sup></sub> = √(ab|δ|ab) √⟨c|c⟩ = schwarz_norm<sub>delta</sub>(a, b)</span>（正規化基底で <span class="math">⟨c|c⟩ = 1</span>）が厳密に成り立つため、大規模系では <code>Operator::delta</code> の <code>SchwarzBounds</code> で殻対 <span class="math">(a, b)</span> を事前選別できます。</td>
+          </tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="why-deriv" aria-labelledby="why-deriv-title">
+      <h2 class="section-title" id="why-deriv-title"><span class="sec-num">03</span>なぜ微分専用の上界が不可欠か — 2α 増幅と 2 層のスクリーニング</h2>
+      <div class="prose acc-prose">
+        <h3>3.1 0 次の上界で微分を省くと「内殻・タイト軌道の勾配」を取りこぼす</h3>
+        <p>原始ガウス関数 <span class="math">φ(r) = (x − A<sub>x</sub>)<sup>l<sub>x</sub></sup> … e<sup>−α|r − A|<sup>2</sup></sup></span> を中心座標 <span class="math">A<sub>x</sub></span> で微分すると、指数を掛けた昇降シフト</p>
+        <p class="formula">∂φ / ∂A<sub>x</sub> = 2α φ<sub>l<sub>x</sub>+1</sub> − l<sub>x</sub> φ<sub>l<sub>x</sub>−1</sub></p>
+        <p>が現れます。内殻軌道やタイトな分極関数では軌道指数 <span class="math">α</span> が <span class="math">10<sup>1</sup>〜10<sup>4</sup> bohr<sup>−2</sup></span> に達するため、<strong>1 次微分は 0 次積分より <span class="math">O(2α)</span> 倍、2 次微分は <span class="math">O(4α<sup>2</sup>)</span> 倍に増幅</strong>されます。実際に水 6 分子クラスター（STO-3G、108,345 四重項）で調べると、全体の <strong>96.8%（104,931 四重項）で 1 次微分の上界が 0 次積分の上界を上回り</strong>、0 次上界が <span class="math">10<sup>−10</sup></span> 未満の四重項の中にも真の核座標微分が <span class="math">4.0 × 10<sup>−10</sup></span> に達するものが 502 個存在します。このため、勾配には 1 次微分専用の上界 <span class="math">D<sup>a</sup>, D<sup>b</sup></span>、ヘシアンには 2 次微分専用の上界 <span class="math">H</span> が不可欠です。</p>
+
+        <h3>3.2 「四重項の厳密 Cauchy–Schwarz 省略」と「原始対の precision 省略」の使い分け</h3>
+        <p>libaoint には粒度の異なる 2 層の省略機構がありますが、役割が明確に分かれています。</p>
+        <ul>
+          <li><strong>外側（シェル四重項・軸・ブロック単位）：<code>SchwarzBounds</code> + <code>cutoff</code> / <code>threshold</code></strong> — 縮約後の目標基底上で厳密な不等式上界を持つため、閾値 <span class="math">τ</span> 以上の要素を<strong>絶対に 1 個も落とさない数学的保証</strong>があります。</li>
+          <li><strong>内側（1 つの縮約四重項の中の原始ガウス対単位）：<code>precision</code></strong> — 各原始対の重なり前因子 <span class="math">|c<sub>a</sub> c<sub>b</sub>| K<sub>AB</sub> &lt; precision</span>（または <code>Engine</code> の経験的対数推定 <code>ScreeningMethod::Original</code> / <code>Conservative</code>）で微小な原始対を省きます。経験的な <code>Original</code> 推定は拡散関数（diffuse 基底）どうしの組で <span class="math">10<sup>−3</sup></span> オーダーの偽省略を起こし得るため、<strong><code>Evaluator</code> では <code>precision = 0</code>（四重項内は無省略）のまま外側の <code>SchwarzBounds</code>（<code>cutoff = 10<sup>−12</sup>〜10<sup>−10</sup></code>）で四重項を厳密に枝刈りする運用</strong>が精度と速度の両面で推奨されます。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="folded-diag" aria-labelledby="folded-diag-title">
+      <h2 class="section-title" id="folded-diag-title"><span class="sec-num">04</span>目標基底折り返し（Target-Basis Folded）による対角自己積分表</h2>
+      <div class="prose acc-prose">
+        <h3>4.1 球面調和変換の L<sub>1</sub> ノルム膨張を回避する直接折り返し（<code>schwarz_diag.cpp</code>）</h3>
+        <p>実球面調和基底（<code>pure = true</code>）で微分の Cauchy–Schwarz 上界を作るとき、素朴に「直交座標のシフト四重項の上界」に「直交→球面調和変換行列の行 <span class="math">L<sub>1</sub></span> ノルム」を掛けると、高角運動量（<span class="math">f, g, h</span> 殻）で変換係数の絶対値和が何倍にも膨らみ、本来捨てられるはずの四重項まで大量に生き残ってしまいます。</p>
+        <p>これを防ぐため、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/schwarz_diag.cpp"><code>src/engine/schwarz_diag.cpp</code></a> の <code>build_shell_deriv_basis</code>（1 次）と <code>build_shell_deriv2_basis</code>（2 次）は、あらかじめ各シェル軸について<strong>「目標基底（実球面調和または規格化直交座標）の変換係数 <span class="math">T<sub>μ,s</sub></span>」と「直交ガウスの微分シフト表（1 次は <span class="math">{l+1, l−1}</span>、2 次は <span class="math">{l+2, l, l−2}</span>）」を先に合成した疎な折り返し基底</strong>を作ります。</p>
+        <p class="formula">|∂<sub>u</sub> μ⟩ = Σ<sub>t ∈ nc(l+1)</sub> w<sup>(+)</sup><sub>μ,u,t</sub> |t; l+1⟩<br>　+ Σ<sub>t ∈ nc(l−1)</sub> w<sup>(−)</sup><sub>μ,u,t</sub> |t; l−1⟩</p>
+        <p>その上で、殻対 <span class="math">(i, j)</span> ごとにシフト殻対どうしの自己四重項（たとえば 1 次なら <span class="math">(l<sub>i</sub>+1, j | l<sub>i</sub>+1, j)</span>、<span class="math">(l<sub>i</sub>+1, j | l<sub>i</sub>−1, j)</span>、<span class="math">(l<sub>i</sub>−1, j | l<sub>i</sub>−1, j)</span> の 3 組）を計算して <span class="math">w<sup>(±)</sup></span> で正確に二次形式として折り返すことで、<strong>原始ガウス間の符号相殺も実球面調和の直交性もすべて反映された、誤差ゼロかつ限界までタイトな対角自己積分 <span class="math">(∂<sub>u</sub>μ ν | W | ∂<sub>u</sub>μ ν)</span></strong> を得ています（実分子 42 条件の監査で、省かれた全要素の最大値が <span class="math">≤ 0.995 τ</span> に収まることを確認済み）。</p>
+
+        <h3>4.2 表のメモリ量と事前構築コスト</h3>
+        <p>独立な殻対数を <span class="math">N<sub>pair</sub> = N<sub>sh</sub>(N<sub>sh</sub> + 1) / 2</span> とすると、<code>SchwarzBounds</code> が保持する倍精度浮動小数点数は 1 殻対あたり次の定数個だけです。</p>
+        <ul>
+          <li><strong><code>max_deriv_order = 0</code></strong>：<span class="math">s<sub>0</sub>(i, j)</span> の <strong>1 個</strong>（<span class="math">8 B / 対</span>）</li>
+          <li><strong><code>max_deriv_order = 1</code></strong>：上記 ＋ <span class="math">D<sup>a</sup><sub>x,y,z</sub>, D<sup>b</sup><sub>x,y,z</sub></span> と対最大値 <span class="math">s<sub>1</sub></span> の計 <strong>8 個</strong>（<span class="math">64 B / 対</span>）</li>
+          <li><strong><code>max_deriv_order = 2</code></strong>：上記 ＋ 6 局所座標の上三角 21 成分 <span class="math">H<sub>p,q</sub></span> と対最大値 <span class="math">s<sub>2</sub></span> の計 <strong>30 個</strong>（<span class="math">240 B / 対</span>）</li>
+        </ul>
+        <p>たとえば 102 殻・202 基底関数・1,380 万四重項を持つ <i>n</i>-オクタン（<code>C<sub>8</sub>H<sub>18</sub> / cc-pVDZ</code>、<span class="math">N<sub>pair</sub> = 5,253</span>）でも、2 次微分までの全テーブルがわずか <strong>約 1.2 MiB</strong> に収まり、構築時間も全四重項評価時間の <strong>0.07%〜0.4%</strong>（数 ms〜百数十 ms）で即座に償却されます。</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="enumerators" aria-labelledby="enumerators-title">
+      <h2 class="section-title" id="enumerators-title"><span class="sec-num">05</span>O(N<sub>sh</sub><sup>2</sup>) メモリの複数ソートリスト早期打切り列挙</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">2 段早期打切</span><span class="acc-stat-label">0 次積分：s<sub>0</sub> 降順リストで外ループ・内ループとも積が τ を下回った瞬間に break</span></li>
+        <li><span class="acc-stat-value">2 リスト走査</span><span class="acc-stat-label">1 次微分：s<sub>0</sub> 降順と D<sub>sum</sub> 降順の双線形積をエポックスタンプで O(1) 重複排除</span></li>
+        <li><span class="acc-stat-value">3 リスト走査</span><span class="acc-stat-label">2 次微分：(s<sub>2</sub>s<sub>0</sub>, s<sub>1</sub>s<sub>1</sub>, s<sub>0</sub>s<sub>2</sub>) の 3 分割を 3 本の降順リストで漏れなく列挙</span></li>
+        <li><span class="acc-stat-value">動的並列対応</span><span class="acc-stat-label">bra 対 1 行ずつ scan_bra_pair で生成するため OpenMP dynamic スケジューリングと直結</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <p>上界表が <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> で作れても、もし候補判定のために全 <span class="math">O(N<sub>sh</sub><sup>4</sup>)</span> 組のループを毎回すべて回していたら、大規模分子では判定ループ自体がボトルネックになります。libaoint の列挙器（<a href="https://github.com/hnakada123/libaoint/blob/main/src/quartet_screener.cpp"><code>src/quartet_screener.cpp</code></a>）は、微分次数に応じた本数の<strong>降順ソート済み殻対リスト</strong>と<strong>エポック番号配列による <span class="math">O(1)</span> 重複排除</strong>を組み合わせることで、閾値未満の領域に触れることなく生存四重項だけを劣二乗時間で取り出します。</p>
+      </div>
+
+      <figure class="acc-figure" aria-label="複数ソートリストとエポック重複排除による候補列挙図">
+        <svg viewBox="0 0 780 232" role="img" aria-label="固定した bra 対 ij に対し、降順ソートされた ket 対リストを先頭から走査して閾値を割った瞬間に break し、スレッド局所の epoch スタンプ配列 stamp[kl] == epoch で重複を O(1) 排除して生存候補のみを出力する図" style="display:block;width:100%;height:auto">
+          <defs>
+            <marker id="scArr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0e5e56"/></marker>
+          </defs>
+          <rect x="8" y="8" width="764" height="216" rx="8" fill="#f7faf9" stroke="#d3dcd8"/>
+          <text x="24" y="30" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#4a5a61" letter-spacing="0.06em">ROW-WISE EARLY-EXIT SCAN FOR FIXED BRA PAIR ij (Deriv1Screener / Deriv2Screener)</text>
+
+          <!-- Sorted List A -->
+          <rect x="24" y="48" width="236" height="62" rx="6" fill="#ffffff" stroke="#0e5e56" stroke-width="1.5"/>
+          <text x="36" y="68" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#0a524a">sorted_by_e (s0 降順)</text>
+          <rect x="36" y="78" width="118" height="20" rx="3" fill="#dff1ec"/><text x="95" y="92" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#0a524a">key ≥ cut_e (走査)</text>
+          <rect x="158" y="78" width="90" height="20" rx="3" fill="#eef2f0"/><text x="203" y="92" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#6d7d84">break (未訪問)</text>
+
+          <!-- Sorted List B -->
+          <rect x="24" y="124" width="236" height="62" rx="6" fill="#ffffff" stroke="#1b4f95" stroke-width="1.5"/>
+          <text x="36" y="144" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#17498a">sorted_by_d (D_sum 降順)</text>
+          <rect x="36" y="154" width="88" height="20" rx="3" fill="#e4edf9"/><text x="80" y="168" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#17498a">key ≥ cut_d</text>
+          <rect x="128" y="154" width="120" height="20" rx="3" fill="#eef2f0"/><text x="188" y="168" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#6d7d84">break (未訪問)</text>
+
+          <line x1="260" y1="80" x2="306" y2="106" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#scArr)"/>
+          <line x1="260" y1="154" x2="306" y2="128" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#scArr)"/>
+
+          <!-- Epoch dedup -->
+          <rect x="310" y="74" width="196" height="86" rx="6" fill="#ffffff" stroke="#9ab0aa" stroke-width="1.4"/>
+          <text x="408" y="97" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">エポック重複排除 O(1)</text>
+          <text x="408" y="117" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#2e3d44">stamp[kl] != ++epoch</text>
+          <text x="408" y="137" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#4a5a61">kl ≤ ij の対称ユニーク対のみ</text>
+          <text x="408" y="151" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#4a5a61">配列ゼロクリア不要</text>
+
+          <line x1="506" y1="117" x2="540" y2="117" stroke="#0e5e56" stroke-width="1.6" marker-end="url(#scArr)"/>
+
+          <!-- Exact Group Filter -->
+          <rect x="544" y="64" width="212" height="106" rx="6" fill="#dff1ec" stroke="#0e5e56" stroke-width="1.6"/>
+          <text x="650" y="88" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#0a524a">原子グループ厳密判定</text>
+          <text x="650" y="109" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#14232c">min(B_g, B_tot − B_g) · P ≥ τ</text>
+          <text x="650" y="130" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#2e3d44">(AA|AA) 除外 + x/y/z 軸マスク</text>
+          <text x="650" y="148" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#0a524a">→ Deriv1QuartetCandidate</text>
+
+          <text x="24" y="208" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#3f5058">2 次微分 <tspan font-family="'IBM Plex Mono', monospace">Deriv2Screener</tspan> では左側の降順リストが <tspan font-family="'IBM Plex Mono', monospace">(sorted_by_s0, sorted_by_s1, sorted_by_s2)</tspan> の 3 本に拡張される。</text>
+        </svg>
+        <figcaption class="acc-figcaption">図 1　<code>Deriv1Screener::scan_bra_pair</code> の動作。各スレッドは長さ <span class="math">N<sub>pair</sub></span> の <code>stamp</code> 配列を持つ <code>Deriv1ScreenerScratch</code> を再利用し、行ごとに <code>epoch</code> を 1 増やすだけで配列初期化なしに和集合を作ります。</figcaption>
+      </figure>
+
+      <div class="prose acc-prose">
+        <h3>5.1 0 次・1 次・2 次それぞれの早期打切り条件</h3>
+        <ol>
+          <li><strong>0 次積分（<code>significant_pairs_d0</code>）</strong>：<span class="math">s<sub>0</sub>(i, j) · √E<sub>max</sub> ≥ τ</span> を満たす殻対だけを <span class="math">s<sub>0</sub></span> の降順に並べて返します。呼び出し側の 2 重ループでは、固定した <span class="math">ij</span> に対して <span class="math">s<sub>0</sub>(i, j) · s<sub>0</sub>(k, l) &lt; τ</span> になった瞬間に内側の <code>kl</code> ループを <code>break</code> できます。</li>
+          <li><strong>1 次微分（<code>Deriv1Screener</code>：2 リスト双線形走査）</strong>：密度重み上限を <span class="math">P<sub>max</sub></span>（RHF 勾配の <span class="math">½Γ</span> では <span class="math">0.75 max|D|<sup>2</sup></span>）、各殻対の 1 次ノルム和を <span class="math">d<sub>sum</sub>(i, j) = max<sub>u</sub>(D<sup>a</sup><sub>u</sub>(i, j) + D<sup>b</sup><sub>u</sub>(i, j))</span> と置きます。次節の並進不変不等式から、どの原子グループの微分も <span class="math">½ [d<sub>sum</sub>(ij) s<sub>0</sub>(kl) + s<sub>0</sub>(ij) d<sub>sum</sub>(kl)]</span> を超えないため、少なくとも
+            <p class="formula">d<sub>sum</sub>(ij) · s<sub>0</sub>(kl) ≥ τ / (2 P<sub>max</sub>)　または<br>s<sub>0</sub>(ij) · d<sub>sum</sub>(kl) ≥ τ / (2 P<sub>max</sub>)</p>
+            の一方が成り立つ必要があります。したがって <code>sorted_by_e</code> を閾値 <span class="math">(τ / 2P<sub>max</sub>) / d<sub>sum</sub>(ij)</span> まで、<code>sorted_by_d</code> を閾値 <span class="math">(τ / 2P<sub>max</sub>) / s<sub>0</sub>(ij)</span> まで走査した和集合（<code>kl ≤ ij</code>）を取れば、<strong>見落としゼロを保ったまま 14 種類の中心一致クラス分け等の複雑な前処理なしに最小限の候補集合</strong>が得られます。</li>
+          <li><strong>2 次微分（<code>Deriv2Screener</code>：3 リスト双線形走査）</strong>：78 ブロックの最大上界 <span class="math">max(s<sub>2</sub>(ij) s<sub>0</sub>(kl), s<sub>1</sub>(ij) s<sub>1</sub>(kl), s<sub>0</sub>(ij) s<sub>2</sub>(kl)) · P<sub>max</sub> ≥ τ</span> は 3 項の最大値なので、<code>sorted_by_s0</code> を <span class="math">(τ / P<sub>max</sub>) / s<sub>2</sub>(ij)</span> まで、<code>sorted_by_s1</code> を <span class="math">(τ / P<sub>max</sub>) / s<sub>1</sub>(ij)</span> まで、<code>sorted_by_s2</code> を <span class="math">(τ / P<sub>max</sub>) / s<sub>0</sub>(ij)</span> まで（8 ULP の安全係数 <code>1 − 8ε</code> 付きで）走査した和集合で完全にカバーされます。</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap section" id="ti-budget" aria-labelledby="ti-budget-title">
+      <h2 class="section-title" id="ti-budget-title"><span class="sec-num">06</span>並進不変性による上界の引き締めと累積誤差予算管理</h2>
+      <div class="prose acc-prose">
+        <h3>6.1 原子グループ並進不変上界 <code>min(B_g, B_tot − B_g)</code></h3>
+        <p>4 つのシェルをそれらが属する原子ごとに束ねたグループを <span class="math">g ∈ {0, …, G − 1}</span>（<span class="math">1 ≤ G ≤ 4</span>）とし、ある軸 <span class="math">u</span> についてのグループ <span class="math">g</span> の微分 <span class="math">J<sub>g,u</sub> = Σ<sub>c ∈ g</sub> ∂<sub>c,u</sub>(ij|kl)</span> の単純三角不等式上界を <span class="math">B<sub>g,u</sub> = Σ<sub>c ∈ g</sub> B<sup>slot</sup><sub>c,u</sub></span>、全グループ和を <span class="math">B<sub>tot,u</sub> = Σ<sub>g</sub> B<sub>g,u</sub></span> とします。</p>
+        <p>並進不変性 <span class="math">Σ<sub>g=0</sub><sup>G−1</sup> J<sub>g,u</sub> = 0</span> により <span class="math">J<sub>g,u</sub> = −Σ<sub>h ≠ g</sub> J<sub>h,u</sub></span> が恒等的に成り立つため、<span class="math">|J<sub>g,u</sub>|</span> はそれ自身の上界 <span class="math">B<sub>g,u</sub></span> だけでなく、<strong>残りの全グループの上界の和 <span class="math">B<sub>tot,u</sub> − B<sub>g,u</sub></span> でも同時に抑えられます</strong>。</p>
+        <p class="formula">|J<sub>g,u</sub>| ≤ B<sup>tight</sup><sub>g,u</sub> = min( B<sub>g,u</sub>,　B<sub>tot,u</sub> − B<sub>g,u</sub> )</p>
+        <p>この式には 2 つの大きな効果があります。</p>
+        <ul>
+          <li><strong>単一原子四重項 <code>(AA|AA)</code> の自動消滅</strong>：<span class="math">G = 1</span> のとき <span class="math">B<sub>tot,u</sub> − B<sub>0,u</sub> = 0</span> となり、どれだけ内殻の急峻な指数 <span class="math">α</span> を持っていても <span class="math">B<sup>tight</sup><sub>0,u</sub> = 0</span> で即座に除外されます（2 次微分の核ヘシアンでも <code>skip_same_atom_quartets = true</code> および <code>plan_deriv2_atoms</code> で同様に除外）。</li>
+          <li><strong>非対称なタイト内殻＋拡散殻組の引き締め</strong>：たとえばグループ 0 に指数 <span class="math">α = 1000</span> の重い内殻があり <span class="math">B<sub>0,u</sub></span> だけが巨大でも、相手側のグループ 1 が遠方の広がった殻で <span class="math">B<sub>1,u</sub></span> が小さければ、<span class="math">min(B<sub>0,u</sub>, B<sub>1,u</sub>) = B<sub>1,u</sub></span> によって真の大きさどおりに引き締まります。</li>
+        </ul>
+
+        <h3>6.2 並進不変復元先（<code>skipped_group</code>）を守る累積誤差予算アルゴリズム</h3>
+        <p><a href="eri-derivatives.html#translational-invariance">二電子積分の 1 次・2 次微分ページ 07 節</a>のとおり、微分評価では最も計算コストの高い 1 つの原子グループ <span class="math">s = skipped_group</span> を計算せず、<span class="math">J<sub>s</sub> = −Σ<sub>g ≠ s</sub> J<sub>g</sub></span> で復元します。ここで注意すべき落とし穴があります。もし非省略グループ <span class="math">g<sub>1</sub>, g<sub>2</sub>, g<sub>3</sub></span>（<span class="math">≠ s</span>）のそれぞれを「個別の上界が <span class="math">0.6 τ</span> だから <span class="math">&lt; τ</span>」といって独立にゼロとみなして捨ててしまうと、復元される <span class="math">J<sub>s</sub></span> にはそれらの打ち切り誤差が足し合わさり、最大 <span class="math">1.8 τ &gt; τ</span> の誤差が混入してしまいます。</p>
+        <p>そこで <a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz_screening.cpp"><code>src/schwarz_screening.cpp</code></a> の <code>apply_deriv1_bound_screening</code> と <code>apply_deriv2_bound_screening</code> は、次の<strong>累積誤差予算（cumulative error-budget）規則</strong>を適用します。</p>
+        <ol>
+          <li><strong>1 次微分（軸ごと）</strong>：非省略グループ <span class="math">g ≠ s</span> を重み付き上界 <span class="math">P · B<sub>g,u</sub></span> の<strong>昇順（小さい順）</strong>に並べ、それまでに省いたグループの累積和 <code>omitted_sum</code> に対して <code>(omitted_sum + B_g) * P &lt; τ</code> を満たす間だけそのグループの軸ビットを落とします。これにより、省かれた全グループ自身の誤差も、復元先 <span class="math">s</span> に伝播する合計誤差も、ともに厳密に <span class="math">&lt; τ</span> に保たれます。</li>
+          <li><strong>2 次微分（上三角ブロック <code>(p, q)</code> ごと）</strong>：同様に <span class="math">P · B<sub>p,q</sub> &lt; τ</span> の候補ブロックを昇順に並べ、復元グループ <span class="math">s</span> の各行・列へ流入する累積誤差 <code>row_err[p][ax]</code> と、<span class="math">(s, s)</span> 対角ブロックへ流入する累積誤差 <code>ss_err[u][v]</code> のすべてが <span class="math">&lt; τ</span> に収まるブロックだけをビットマスク <code>active_row_mask</code> から外します。</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap section" id="scaling" aria-labelledby="scaling-title">
+      <h2 class="section-title" id="scaling-title"><span class="sec-num">07</span>実分子での四重項削減率と物理量誤差のスケーリング</h2>
+      <div class="prose acc-prose">
+        <p>空間的に広がった分子系（直鎖アルカン <code>C<sub>n</sub>H<sub>2n+2</sub> / cc-pVDZ</code> など）では、離れた殻対 <span class="math">(i, j)</span> のガウス積因子 <span class="math">K<sub>AB</sub> = e<sup>−μ|A−B|<sup>2</sup></sup></span> が距離の二乗で指数減衰するため、全四重項数が <span class="math">O(N<sup>4</sup>)</span> で増えても Cauchy–Schwarz 上界を通過する有効殻対数は漸近的に <span class="math">O(N)</span>、生存四重項数は <span class="math">O(N<sup>2</sup>)</span> へと圧縮されます。</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-4">表 4　実分子における Cauchy–Schwarz スクリーニングの挙動（<code>SchwarzBounds</code> 構築費・偽省略監査・縮約誤差）</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="実分子でのCauchy-Schwarzスクリーニング削減効果と精度">
+        <thead>
+          <tr>
+            <th scope="col">検証項目・分子系</th>
+            <th scope="col" class="num">全ユニーク四重項</th>
+            <th scope="col" class="num">上界表構築時間比</th>
+            <th scope="col" class="num">閾値超過の偽省略</th>
+            <th scope="col">実測の誤差・高速化の特徴</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">水 6 分子 <code>(H<sub>2</sub>O)<sub>6</sub> / STO-3G</code><br>（d1 勾配・d2 ヘシアン）</th>
+            <td class="num">108,345</td>
+            <td class="num">&lt; 1%</td>
+            <td class="num"><strong>0 件</strong></td>
+            <td><span class="math">τ = 10<sup>−12</sup> / 10<sup>−10</sup> / 10<sup>−8</sup></span> で勾配最大誤差 <span class="math">1.1×10<sup>−11</sup> / 1.1×10<sup>−9</sup> / 1.0×10<sup>−7</sup></span>、ヘシアン最大誤差 <span class="math">2.2×10<sup>−11</sup> / 3.4×10<sup>−9</sup> / 1.4×10<sup>−7</sup></span> と <span class="math">τ</span> に綺麗に比例</td>
+          </tr>
+          <tr>
+            <th scope="row">直鎖アルカン <code>C<sub>2</sub>H<sub>6</sub>〜C<sub>8</sub>H<sub>18</sub> / cc-pVDZ</code><br>（102 殻・202 関数まで）</th>
+            <td class="num">108,345 〜 13,799,631</td>
+            <td class="num">0.08% 〜 0.94%</td>
+            <td class="num"><strong>0 件</strong><br>（最大省略値 <span class="math">≤ 0.995τ</span>）</td>
+            <td><code>C<sub>8</sub>H<sub>18</sub></code>（d1, <span class="math">τ = 10<sup>−10</sup></span>）で双線形 + <code>BOUND</code> により大域定数膨張なしに 90 万個以上の追加四重項を厳密削減、表メモリ 1.18 MiB</td>
+          </tr>
+          <tr>
+            <th scope="row"><i>n</i>-デカン <code>C<sub>10</sub>H<sub>22</sub> / 6-31G</code><br>（32 原子・94 殻）</th>
+            <td class="num">9,970,345</td>
+            <td class="num">d0: 0.07%<br>d1: 0.08%<br>d2: 0.10%</td>
+            <td class="num"><strong>0 件</strong></td>
+            <td><code>SchwarzBounds</code> 構築費込みの 1 スレッド総時間で無選別評価に対し d0 最大約 12×、d1 約 3〜4×、d2 約 2〜3× の高速化</td>
+          </tr>
+        </tbody>
+      </table></div>
+      <p class="acc-figcaption">実用上の閾値 <span class="math">τ</span> の目安：多数の四重項の打ち切り誤差が密度行列との縮約でランダムウォーク的に蓄積するため、Fock 行列（<span class="math">J, K</span>）や SCF 勾配では目標精度より <strong>2 桁</strong>小さい値（例：<span class="math">10<sup>−9</sup></span> 精度なら <span class="math">τ = 10<sup>−11</sup>〜10<sup>−12</sup></span>）、核ヘシアンでは <strong>2〜3 桁</strong>小さい値を選ぶと安全です。ホストコードからの具体的な呼び出し例は <a href="eri/jk.html#screening">電子反発積分（04 節）</a>・<a href="eri/deriv1.html#screening">1 次微分（05 節）</a>・<a href="eri/deriv2.html#screening">2 次微分（05 節）</a>を参照してください。</p>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>実装ファイル対応と参考文献</h2>
+      <div class="table-wrap"><table class="acc-table" aria-label="Cauchy-Schwarzスクリーニングの実装ファイル一覧">
+        <thead>
+          <tr><th scope="col">ファイル</th><th scope="col">役割</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/schwarz.h"><code>include/libaoint/schwarz.h</code></a></th><td>公開 C++ インターフェース：<code>SchwarzBounds</code>（4c / 3c DF / 2c DF の d0〜d2 上界）、<code>Deriv1Screener</code>、<code>Deriv2Screener</code>、およびスレッド局所スクラッチ（C99 C ABI は <code>include/libaoint/c_api.h</code>）</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz.cpp"><code>src/schwarz.cpp</code></a></th><td>定符号二体核の判定 <code>is_psd_two_body_kernel</code>（<code>supports_operator</code>）、上向き 1 ULP 平方根 <code>upper_sqrt</code>、軌道基底・補助基底の d0〜d2 上界テーブル構築と <code>significant_pairs_d0</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/schwarz_diag.cpp"><code>src/engine/schwarz_diag.cpp</code></a></th><td>目標基底（実球面調和 / 直交座標）への微分シフト合成 <code>build_shell_deriv_basis</code>・<code>build_shell_deriv2_basis</code> と、折り返し対角自己四重項の厳密評価</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/quartet_screener.cpp"><code>src/quartet_screener.cpp</code></a></th><td><span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> メモリの 2 リスト（<code>Deriv1Screener</code>）・3 リスト（<code>Deriv2Screener</code>）降順早期打切り走査、エポックスタンプ重複排除、および原子グループ並進不変判定</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz_screening.cpp"><code>src/schwarz_screening.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/evaluator_deriv.cpp"><code>evaluator_deriv.cpp</code></a></th><td><code>Evaluator</code> の 4c/3c/2c 自動 <code>cutoff</code> 判定 <code>check_schwarz_cutoff_2body</code>、ならびに <code>plan_deriv1_atoms</code> / <code>plan_deriv2_atoms</code> における <code>skipped_group</code> 累積誤差予算管理</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>参考文献</h3>
+        <ol>
+          <li>M. Häser, R. Ahlrichs, <em>&ldquo;Improvements on the direct SCF method&rdquo;</em>, J. Comput. Chem. <strong>10</strong>, 104–111 (1989). DOI: <a href="https://doi.org/10.1002/jcc.540100111">10.1002/jcc.540100111</a>.</li>
+          <li>H. Horn, H. Weiß, M. Häser, M. Ehrig, R. Ahlrichs, <em>&ldquo;Prescreening of two-electron integral derivatives in SCF gradient and Hessian calculations&rdquo;</em>, J. Comput. Chem. <strong>12</strong>, 1058–1064 (1991). DOI: <a href="https://doi.org/10.1002/jcc.540120903">10.1002/jcc.540120903</a>.</li>
+          <li>J. L. Whitten, <em>&ldquo;Coulombic potential energy integrals and approximations&rdquo;</em>, J. Chem. Phys. <strong>58</strong>, 4496–4501 (1973). DOI: <a href="https://doi.org/10.1063/1.1679012">10.1063/1.1679012</a>.</li>
+          <li>D. S. Lambrecht, C. Ochsenfeld, <em>&ldquo;Multipole-based integral estimates for the rigorous description of distance dependence in two-electron integrals&rdquo;</em>, J. Chem. Phys. <strong>123</strong>, 184101 (2005). DOI: <a href="https://doi.org/10.1063/1.2079967">10.1063/1.2079967</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="前後のページ">
+        <a href="eri-derivatives.html"><span class="page-nav-label">← 前の解説</span><span class="page-nav-title">二電子積分の 1 次・2 次微分：shift-and-fold と 1 パス微分</span></a>
+        <a class="page-nav-next" href="accuracy.html"><span class="page-nav-label">検証レポート →</span><span class="page-nav-title">計算精度の検証</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

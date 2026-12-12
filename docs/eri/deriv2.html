@@ -53,7 +53,7 @@
         <h1>電子反発積分の 2 次微分をヘシアンに足し込む</h1>
         <p class="lead">振動数解析などに使うエネルギーのヘシアン（原子核座標についての 2 次微分）には、電子反発積分の 2 次微分を係数 Γ で縮約した項が入ります。
           4 つ組 1 つにつき 78 個のシェルセットがあるので、原子ごとにまとめて計算し、並進不変性で減らすことが効果的です。
-          このページでは、<a href="deriv1.html">1 次微分のページ</a>と同じ流れで、2 次微分のシェルセットの並び、原子ごとにまとめた計算、上限による省略と並列化を、H₂O / STO-3G の例で説明します。</p>
+          このページでは、<a href="deriv1.html">1 次微分のページ</a>と同じ流れで、2 次微分のシェルセットの並び、原子ごとにまとめた計算、上限による省略と並列化を、H₂O / STO-3G の例で説明します（2 次微分の合成理論と内部実装は<a href="../eri-derivatives.html#second-derivatives">二電子積分の 1 次・2 次微分（06 節）</a>を参照してください）。</p>
       </div>
       <aside class="def-card" aria-label="定義">
         <p class="eyebrow">DEFINITION</p>
@@ -390,7 +390,7 @@ max |Hessian - finite difference of gradient| = 1.5e-09</code></pre>
         同じ基底を与えた PySCF の微分積分（<code>int2e_ip1</code>）から作った勾配の数値微分とも、同じ精度で一致します。</p>
 
       <h2 id="screening"><span class="sec-num">05</span>2 次微分の上限による省略と並列化</h2>
-      <p>4 つ組を省く考え方は<a href="deriv1.html#screening">1 次微分</a>と同じで、積分値の上限は使えません。2 次微分では、上限の表と判定の単位がさらに変わります。</p>
+      <p>4 つ組を省く考え方は<a href="deriv1.html#screening">1 次微分</a>と同じで、積分値の上限は使えません。2 次微分では、上限の表と判定の単位がさらに変わります（3 リスト早期打切り走査や並進不変復元先を守る 2 次元累積誤差予算の詳細は<a href="../schwarz-screening.html">Cauchy–Schwarz 上界による積分と微分の厳密スクリーニング</a>を参照してください）。</p>
       <div class="table-wrap">
       <table class="compare-table">
         <thead>
