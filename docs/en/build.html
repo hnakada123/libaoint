@@ -101,7 +101,7 @@
               <tr>
                 <th scope="row">C++20 / C compiler</th>
                 <td class="acc-nw"><span class="pill pill-solid">Required</span></td>
-                <td>GCC (<code>g++</code> / <code>gcc</code>) or Clang (<code>clang++</code> / <code>clang</code>). Supports x86-64 (AVX2 / AVX-512), ARM64 (NEON), and portable scalar code.</td>
+                <td>GCC (<code>g++</code> / <code>gcc</code>), Clang (<code>clang++</code> / <code>clang</code>), or MSVC (<code>cl.exe</code>). Supports x86-64 (AVX2 / AVX-512), ARM64 (NEON), and portable scalar code.</td>
               </tr>
               <tr>
                 <th scope="row">CMake 3.20 or later</th>
@@ -147,6 +147,11 @@ cmake --install build</code></pre>
         <p><code>cmake --install</code> also installs <a href="../LICENSE.txt">LICENSE</a> and <a href="../NOTICE.txt">NOTICE</a>.
           They go to <code>CMAKE_INSTALL_DOCDIR</code> (normally <code>&lt;prefix&gt;/share/doc/libaoint</code>).
           When you redistribute the library, include a copy of the license and the applicable copyright and attribution notices in your distribution. See <a href="index.html#license">License</a> for details.</p>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>Building and using on Windows (MSVC):</strong> for step-by-step instructions on building and installing libaoint in Release mode with Visual Studio (<code>cl.exe</code>) and linking a minimal sample program via CMake or the command line, see <a href="build-msvc.html">Building and using libaoint on Windows (MSVC)</a>.</p>
+        </div>
 
         <div class="note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>

@@ -101,7 +101,7 @@
               <tr>
                 <th scope="row">C++20 / C コンパイラ</th>
                 <td class="acc-nw"><span class="pill pill-solid">必須</span></td>
-                <td>GCC（<code>g++</code> / <code>gcc</code>）または Clang（<code>clang++</code> / <code>clang</code>）。x86-64（AVX2 / AVX-512）および ARM64（NEON）・ポータブルスカラーに対応。</td>
+                <td>GCC（<code>g++</code> / <code>gcc</code>）、Clang（<code>clang++</code> / <code>clang</code>）、または MSVC（<code>cl.exe</code>）。x86-64（AVX2 / AVX-512）および ARM64（NEON）・ポータブルスカラーに対応。</td>
               </tr>
               <tr>
                 <th scope="row">CMake 3.20 以降</th>
@@ -147,6 +147,11 @@ cmake --install build</code></pre>
         <p><code>cmake --install</code> は <a href="LICENSE.txt">LICENSE</a> と <a href="NOTICE.txt">NOTICE</a> もインストールします。
           配置先は <code>CMAKE_INSTALL_DOCDIR</code>（通常は <code>&lt;prefix&gt;/share/doc/libaoint</code>）です。
           ライブラリを再配布する際は、ライセンスの写しと該当する著作権表示・帰属表示を配布物に含めてください。詳しくは<a href="index.html#license">ライセンス</a>を参照してください。</p>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>Windows（MSVC）でビルド・利用する場合：</strong>Visual Studio（<code>cl.exe</code>）での Release ビルド・インストールから、CMake またはコマンドラインで自作プログラムへリンクして実行するまでの具体的な手順と最小サンプルは、<a href="build-msvc.html">Windows（MSVC）でのビルドと使用例</a>を参照してください。</p>
+        </div>
 
         <div class="note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>

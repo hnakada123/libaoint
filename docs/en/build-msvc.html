@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Building and using libaoint on Windows (MSVC) | libaoint</title>
+  <meta name="description" content="Step-by-step guide and minimal C++ example for building and installing libaoint in Release mode on Windows with Visual Studio (MSVC), then linking and running it via CMake or cl.exe.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../build-msvc.html">
+  <link rel="alternate" hreflang="en" href="build-msvc.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="build.html" aria-current="page">Build</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="api.html">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../build-msvc.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="build.html">Building libaoint and linking it to your program</a></li>
+            <li aria-current="page">Windows (MSVC) build and example</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">SETUP &amp; INTEGRATION · WINDOWS / MSVC</p>
+        <h1>Building and using libaoint on Windows (MSVC)</h1>
+        <p class="lead">This page walks through a complete, minimal example on Windows: building and installing libaoint in Release mode with Visual Studio (MSVC <code>cl.exe</code>), then linking it from your own C++ program to compute overlap, kinetic energy, and electron repulsion integrals.</p>
+      </div>
+      <aside class="def-card" aria-label="Windows MSVC build summary">
+        <p class="eyebrow">QUICK SUMMARY</p>
+        <span class="math"><code>aoint.lib</code> · <code>libaoint::libaoint</code></span>
+        <p><strong>Toolchain</strong>: Visual Studio (Desktop development with C++, x64)<br>
+          <strong>Shell</strong>: x64 Native Tools Command Prompt for VS<br>
+          <strong>Default optimization</strong>: Release (<code>/O2 /Ob2 /arch:AVX2 /MD</code>)<br>
+          <strong>Client language standard</strong>: C++17 or later (<code>/std:c++17</code> / <code>/std:c++20</code>)</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#prereq"><span class="toc-num">01</span>Prerequisites</a></li>
+        <li><a href="#build-install"><span class="toc-num">02</span>Build and install</a></li>
+        <li><a href="#sample-code"><span class="toc-num">03</span>Sample program</a></li>
+        <li><a href="#link-cmake"><span class="toc-num">04</span>Linking with CMake</a></li>
+        <li><a href="#link-cl"><span class="toc-num">05</span>Direct linking with cl.exe</a></li>
+        <li><a href="#tips"><span class="toc-num">06</span>MSVC-specific notes</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <!-- =================================================================== -->
+    <!-- 01 Prerequisites                                                    -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="prereq" aria-labelledby="prereq-title">
+      <h2 class="section-title" id="prereq-title"><span class="sec-num">01</span>Prerequisites</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">Visual Studio</span><span class="acc-stat-label">The “Desktop development with C++” workload bundles <code>cl.exe</code>, CMake, and Ninja</span></li>
+        <li><span class="acc-stat-value">x64 required</span><span class="acc-stat-label">Use the 64-bit developer prompt (x64 Native Tools Command Prompt for VS)</span></li>
+        <li><span class="acc-stat-value">AVX2 by default</span><span class="acc-stat-label">With default <code>LIBAOINT_NATIVE=ON</code>, CMake enables <code>/arch:AVX2</code> for SIMD kernels</span></li>
+        <li><span class="acc-stat-value">aoint.lib</span><span class="acc-stat-label">Builds a static library <code>aoint.lib</code> by default—no extra DLL needed at run time</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <p>Install Visual Studio with the <strong>Desktop development with C++</strong> workload (including <em>C++ CMake tools for Windows</em>). No external math libraries or Python are required to build libaoint.</p>
+        <p>Open <strong>x64 Native Tools Command Prompt for VS</strong> (the <strong>x64</strong> prompt, not x86) from the Start menu and verify that the tools are available:</p>
+        <div class="code-block">
+          <div class="code-head"><span>Command Prompt (x64 Native Tools Command Prompt) — verify tools</span></div>
+          <pre><code>cl
+cmake --version
+ninja --version</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 02 Building and installing libaoint in Release mode                 -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="build-install" aria-labelledby="build-install-title">
+      <h2 class="section-title" id="build-install-title"><span class="sec-num">02</span>Building and installing libaoint in Release mode</h2>
+      <div class="prose acc-prose">
+        <p>Clone libaoint, build it in Release mode, run the test suite, and install it to a prefix such as <code>C:\libaoint</code>. Using the bundled <strong>Ninja</strong> generator gives efficient parallel compilation of the generated integral kernels.</p>
+
+        <h3>2.1 Using Ninja (recommended)</h3>
+        <div class="code-block">
+          <div class="code-head"><span>Command Prompt (x64 Native Tools Command Prompt) — build, test, and install</span></div>
+          <pre><code>git clone https://github.com/hnakada123/libaoint.git
+cd libaoint
+
+rem 1. Configure (Release, static library aoint.lib, /arch:AVX2)
+cmake -S . -B build-msvc -G Ninja ^
+  -DCMAKE_BUILD_TYPE=Release ^
+  -DCMAKE_C_COMPILER=cl ^
+  -DCMAKE_CXX_COMPILER=cl ^
+  -DCMAKE_INSTALL_PREFIX=C:\libaoint
+
+rem 2. Parallel build (add --target libaoint to build only the library)
+cmake --build build-msvc -j
+
+rem 3. Run the test suite (all 13 tests complete in a few seconds)
+ctest --test-dir build-msvc --output-on-failure -j
+
+rem 4. Install headers, aoint.lib, and CMake config files to C:\libaoint
+cmake --install build-msvc</code></pre>
+        </div>
+
+        <h3>2.2 Using the Visual Studio generator (MSBuild)</h3>
+        <p>If you prefer generating a Visual Studio solution (<code>.sln</code>), omit <code>-G Ninja</code>, pass <code>-A x64</code>, and specify <code>--config Release</code> (or <code>-C Release</code> for <code>ctest</code>) on each step:</p>
+        <div class="code-block">
+          <div class="code-head"><span>Command Prompt — Visual Studio generator (MSBuild)</span></div>
+          <pre><code>cmake -S . -B build-vs -A x64 -DCMAKE_INSTALL_PREFIX=C:\libaoint
+cmake --build build-vs --config Release --parallel
+ctest --test-dir build-vs -C Release --output-on-failure
+cmake --install build-vs --config Release</code></pre>
+        </div>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>Build time and <code>/arch:AVX2</code>:</strong> with the default <code>LIBAOINT_NATIVE=ON</code>, CMake passes <code>/arch:AVX2</code> on x64 MSVC, which both enables the 4-lane AVX2+FMA SIMD kernels and substantially reduces compile time for the generated kernels. Pass <code>-DLIBAOINT_NATIVE=OFF</code> only if you must target CPUs without AVX2. To skip tests and examples and build only the library, add <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code>.</p>
+        </div>
+
+        <p>After installation, <code>C:\libaoint</code> contains the following layout:</p>
+        <div class="code-block">
+          <div class="code-head"><span>Installed layout (C:\libaoint\)</span></div>
+          <pre><code>C:\libaoint\
+├── include\
+│   ├── libaoint.hpp                 # All-in-one C++ header
+│   └── libaoint\                    # Individual headers, c_api.h, compat\libint2.hpp
+├── lib\
+│   ├── aoint.lib                    # Static library
+│   └── cmake\libaoint\              # Config files for find_package(libaoint CONFIG)
+└── share\doc\libaoint\
+    ├── LICENSE                      # License copy for redistribution
+    └── NOTICE                       # Attribution notices</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 03 Sample program                                                   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="sample-code" aria-labelledby="sample-code-title">
+      <h2 class="section-title" id="sample-code-title"><span class="sec-num">03</span>Sample program (no external files needed)</h2>
+      <div class="prose acc-prose">
+        <p>Create a working directory (for example, <code>C:\work\hello_aoint</code>) and save the following C++ program as <code>hello_aoint.cpp</code> (UTF-8). It needs no external <code>.g94</code> basis file and computes one-electron matrices (overlap <span class="math">S</span> and kinetic energy <span class="math">T</span>) plus two-electron repulsion integrals <span class="math">(00|00)</span> and <span class="math">(00|11)</span> for two normalized 1s Gaussians with exponent <span class="math">α = 1.0</span> bohr<sup>−2</sup> separated by <span class="math">R = 1.4</span> bohr.</p>
+        <div class="code-key" role="group" aria-label="Code legend">
+          <span class="libaoint-api">libaoint API</span>
+          <span class="sample-input">Input data &amp; settings</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>hello_aoint.cpp (compiles as C++17 or C++20)</span></div>
+          <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    libaoint::<span class="libaoint-api">initialize</span>();
+
+    // Two 1s Gaussians (exponent alpha = 1.0 bohr^-2) separated by 1.4 bohr
+    const std::vector&lt;libaoint::<span class="libaoint-api">Shell</span>&gt; shells = {
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>}},
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">1.4</span>}},
+    };
+
+    // 1. Index-driven API (BasisContext + Evaluator) for overlap S and kinetic T
+    const libaoint::<span class="libaoint-api">BasisContext</span> ctx(shells);
+    const libaoint::<span class="libaoint-api">Evaluator</span> ovlp(ctx, libaoint::<span class="libaoint-api">Operator::overlap</span>);
+    const libaoint::<span class="libaoint-api">Evaluator</span> kin(ctx, libaoint::<span class="libaoint-api">Operator::kinetic</span>);
+
+    libaoint::<span class="libaoint-api">Workspace</span> ws;
+    std::vector&lt;double&gt; S(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; T(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    ovlp.<span class="libaoint-api">compute_matrix</span>(S.data(), ws);
+    kin.<span class="libaoint-api">compute_matrix</span>(T.data(), ws);
+
+    // 2. Shell-driven API (Engine) for two-electron repulsion integrals (00|00) and (00|11)
+    libaoint::<span class="libaoint-api">Engine</span> eri(libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">/*max_nprim=*/1</span>, <span class="sample-input">/*max_l=*/0</span>);
+    const double eri_0000 = eri.<span class="libaoint-api">compute</span>(shells[0], shells[0], shells[0], shells[0])[0][0];
+    const double eri_0011 = eri.<span class="libaoint-api">compute</span>(shells[0], shells[0], shells[1], shells[1])[0][0];
+
+    std::printf("libaoint %s\n", <span class="libaoint-api">LIBAOINT_VERSION</span>);
+    std::printf("S(0,0)  = %.10f\n", S[0]);
+    std::printf("S(0,1)  = %.10f\n", S[1]);
+    std::printf("T(0,0)  = %.10f\n", T[0]);
+    std::printf("T(0,1)  = %.10f\n", T[1]);
+    std::printf("(00|00) = %.10f\n", eri_0000);
+    std::printf("(00|11) = %.10f\n", eri_0011);
+
+    libaoint::<span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 04 Linking with CMake (recommended)                                 -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cmake" aria-labelledby="link-cmake-title">
+      <h2 class="section-title" id="link-cmake-title"><span class="sec-num">04</span>Linking with CMake (recommended)</h2>
+      <div class="prose acc-prose">
+        <p>Create the following <code>CMakeLists.txt</code> alongside <code>hello_aoint.cpp</code>. Linking <code>libaoint::libaoint</code> automatically propagates include paths, <code>aoint.lib</code>, and the C++17 language requirement.</p>
+        <div class="code-block">
+          <div class="code-head"><span>CMakeLists.txt</span></div>
+          <pre><code>cmake_minimum_required(VERSION 3.20)
+project(hello_aoint LANGUAGES CXX)
+
+find_package(libaoint CONFIG REQUIRED)
+
+add_executable(hello_aoint hello_aoint.cpp)
+target_link_libraries(hello_aoint PRIVATE libaoint::libaoint)
+if(MSVC)
+  target_compile_options(hello_aoint PRIVATE /utf-8)
+endif()</code></pre>
+        </div>
+
+        <p>Point <code>CMAKE_PREFIX_PATH</code> to the install prefix from Section 02 (<code>C:\libaoint</code>), then build and run:</p>
+        <div class="code-block">
+          <div class="code-head"><span>Command Prompt (x64 Native Tools Command Prompt) — build and run with Ninja</span></div>
+          <pre><code>cd C:\work\hello_aoint
+
+cmake -S . -B build -G Ninja ^
+  -DCMAKE_BUILD_TYPE=Release ^
+  -DCMAKE_CXX_COMPILER=cl ^
+  -DCMAKE_PREFIX_PATH=C:\libaoint
+cmake --build build
+build\hello_aoint.exe</code></pre>
+        </div>
+
+        <p>Or, with the Visual Studio generator:</p>
+        <div class="code-block">
+          <div class="code-head"><span>Command Prompt — build and run with the Visual Studio generator</span></div>
+          <pre><code>cmake -S . -B build-vs -A x64 -DCMAKE_PREFIX_PATH=C:\libaoint
+cmake --build build-vs --config Release
+build-vs\Release\hello_aoint.exe</code></pre>
+        </div>
+
+        <h3>Expected output and analytical check</h3>
+        <div class="code-block">
+          <div class="code-head"><span>Output</span></div>
+          <pre><code>libaoint 1.0.0
+S(0,0)  = 1.0000000000
+S(0,1)  = 0.3753110989
+T(0,0)  = 1.5000000000
+T(0,1)  = 0.1951617714
+(00|00) = 1.1283791671
+(00|11) = 0.6802036570</code></pre>
+        </div>
+
+        <div class="table-wrap">
+          <table class="acc-table" aria-label="Comparison with closed-form analytical values">
+            <thead>
+              <tr><th scope="col">Integral</th><th scope="col">Analytical formula (α = 1.0, R = 1.4)</th><th scope="col">Value</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row"><code>S(0,1)</code></th><td><span class="math">exp(−½ α R<sup>2</sup>) = e<sup>−0.98</sup></span></td><td class="acc-mono">0.3753110989</td></tr>
+              <tr><th scope="row"><code>T(0,0)</code></th><td><span class="math">3α / 2</span></td><td class="acc-mono">1.5000000000</td></tr>
+              <tr><th scope="row"><code>T(0,1)</code></th><td><span class="math">½ α (3 − α R<sup>2</sup>) S(0,1) = 0.52 e<sup>−0.98</sup></span></td><td class="acc-mono">0.1951617714</td></tr>
+              <tr><th scope="row"><code>(00|00)</code></th><td><span class="math">2 √(α / π)</span></td><td class="acc-mono">1.1283791671</td></tr>
+              <tr><th scope="row"><code>(00|11)</code></th><td><span class="math">erf(√α R) / R = erf(1.4) / 1.4</span></td><td class="acc-mono">0.6802036570</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 05 Direct linking from the command line with cl.exe                 -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cl" aria-labelledby="link-cl-title">
+      <h2 class="section-title" id="link-cl-title"><span class="sec-num">05</span>Direct linking from the command line with <code>cl.exe</code></h2>
+      <div class="prose acc-prose">
+        <p>For quick single-file tests without CMake, you can invoke <code>cl.exe</code> directly from the <code>x64 Native Tools Command Prompt</code>. Because a Release build of <code>aoint.lib</code> uses the dynamic CRT (<code>/MD</code>), pass <code>/MD</code> when compiling your source file as well.</p>
+        <div class="code-block">
+          <div class="code-head"><span>Command Prompt (x64 Native Tools Command Prompt) — direct cl.exe compilation</span></div>
+          <pre><code>rem 1. Link against an installed prefix (C:\libaoint)
+cl /nologo /std:c++17 /O2 /EHsc /MD /utf-8 ^
+  /IC:\libaoint\include hello_aoint.cpp C:\libaoint\lib\aoint.lib /Fe:hello_aoint.exe
+hello_aoint.exe
+
+rem 2. Link directly against an uninstalled build tree (e.g. C:\src\libaoint\build-msvc)
+cl /nologo /std:c++17 /O2 /EHsc /MD /utf-8 ^
+  /IC:\src\libaoint\include hello_aoint.cpp C:\src\libaoint\build-msvc\aoint.lib /Fe:hello_aoint.exe
+
+rem 3. Link existing libint2 code (#include &lt;libint2.hpp&gt;) via the compatibility shim
+cl /nologo /std:c++17 /O2 /EHsc /MD /utf-8 ^
+  /IC:\libaoint\include\libaoint\compat /IC:\libaoint\include ^
+  legacy_scf.cpp C:\libaoint\lib\aoint.lib /Fe:legacy_scf.exe</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 06 MSVC-specific notes and troubleshooting                          -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="tips" aria-labelledby="tips-title">
+      <h2 class="section-title" id="tips-title"><span class="sec-num">06</span>MSVC-specific notes and troubleshooting</h2>
+      <div class="prose acc-prose">
+        <div class="table-wrap">
+          <table class="acc-table" aria-label="Windows MSVC troubleshooting">
+            <thead>
+              <tr>
+                <th scope="col">Symptom / error</th>
+                <th scope="col">Cause</th>
+                <th scope="col">Fix</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>LNK2038: mismatch detected for 'RuntimeLibrary'</code></th>
+                <td>Linking a Release <code>aoint.lib</code> (<code>/MD</code>) into a Debug (<code>/MDd</code>) or static-CRT (<code>/MT</code>) executable.</td>
+                <td>Build your executable in <strong>Release</strong> (<code>/MD</code>) so both use the same CRT, or build a separate Debug copy of libaoint.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>LNK1112: module machine type 'x64' conflicts with target machine type 'x86'</code></th>
+                <td>Compiling in a 32-bit (x86) Developer Command Prompt.</td>
+                <td>Switch to <strong>x64 Native Tools Command Prompt for VS</strong>, or pass <code>-A x64</code> to the Visual Studio CMake generator.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>warning C4819</code> (character encoding warning)</th>
+                <td>Compiling UTF-8 source files without <code>/utf-8</code> on a non-UTF-8 Windows code page.</td>
+                <td>Add <code>/utf-8</code> to your compiler flags (libaoint itself sets <code>/utf-8</code> automatically in CMake).</td>
+              </tr>
+              <tr>
+                <th scope="row">Named <code class="libaoint-api">BasisSet</code> cannot find <code>.g94</code> files</th>
+                <td>Windows has no <code>/usr/share/libint</code>, so no default basis set directory is populated automatically.</td>
+                <td>Generate <code>.g94</code> files with <code>tools/fetch_basis.py</code> and set <code>LIBAOINT_DATA_PATH</code> (below). Not needed when constructing <code class="libaoint-api">BasisContext</code> from arrays.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Setting the basis set directory for named <code class="libaoint-api">BasisSet</code></h3>
+        <div class="code-block">
+          <div class="code-head"><span>Command Prompt / PowerShell — setting LIBAOINT_DATA_PATH</span></div>
+          <pre><code>rem Command Prompt (cmd.exe)
+set LIBAOINT_DATA_PATH=C:\libaoint\share\libaoint
+
+# PowerShell
+$env:LIBAOINT_DATA_PATH = "C:\libaoint\share\libaoint"</code></pre>
+        </div>
+      </div>
+
+      <nav class="page-nav" aria-label="Related pages">
+        <a href="build.html"><span class="page-nav-label">← General build guide</span><span class="page-nav-title">Building libaoint and linking it to your program</span></a>
+        <a class="page-nav-next" href="overlap.html"><span class="page-nav-label">Getting started (Guide 01) →</span><span class="page-nav-title">Computing overlap integrals, with five examples</span></a>
+      </nav>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

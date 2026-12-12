@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Windows（MSVC）でのビルドと使用例 | libaoint</title>
+  <meta name="description" content="Windows 環境で Visual Studio（MSVC）を使って libaoint を Release ビルド・インストールし、自作 C++ プログラムから CMake または cl.exe でリンクして実行する手順と最小サンプル。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="build-msvc.html">
+  <link rel="alternate" hreflang="en" href="en/build-msvc.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="build.html" aria-current="page">ビルド</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="parallelization.html">並列化</a></li>
+          <li><a href="api.html">API リファレンス</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="en/build-msvc.html" lang="en" hreflang="en">English</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li><a href="build.html">ビルド方法とプログラムへのリンク</a></li>
+            <li aria-current="page">Windows（MSVC）でのビルドと使用例</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">SETUP &amp; INTEGRATION · WINDOWS / MSVC</p>
+        <h1>Windows（MSVC）でのビルドと使用例</h1>
+        <p class="lead">Windows 上で Visual Studio の MSVC（<code>cl.exe</code>）を使って libaoint を Release ビルド・インストールし、自作の C++ プログラムからリンクして重なり積分・運動エネルギー積分・電子反発積分を計算するまでの手順を、最小のサンプルプロジェクトで解説します。</p>
+      </div>
+      <aside class="def-card" aria-label="Windows MSVC ビルドの要約">
+        <p class="eyebrow">QUICK SUMMARY</p>
+        <span class="math"><code>aoint.lib</code> · <code>libaoint::libaoint</code></span>
+        <p><strong>必要な環境</strong>：Visual Studio（C++ によるデスクトップ開発、x64）<br>
+          <strong>利用するシェル</strong>：x64 Native Tools Command Prompt for VS<br>
+          <strong>既定の最適化</strong>：Release（<code>/O2 /Ob2 /arch:AVX2 /MD</code>）<br>
+          <strong>利用側の言語規格</strong>：C++17 以降（<code>/std:c++17</code> / <code>/std:c++20</code>）</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#prereq"><span class="toc-num">01</span>準備するもの</a></li>
+        <li><a href="#build-install"><span class="toc-num">02</span>ビルドとインストール</a></li>
+        <li><a href="#sample-code"><span class="toc-num">03</span>サンプルコード</a></li>
+        <li><a href="#link-cmake"><span class="toc-num">04</span>CMake でリンク</a></li>
+        <li><a href="#link-cl"><span class="toc-num">05</span>cl.exe で直接リンク</a></li>
+        <li><a href="#tips"><span class="toc-num">06</span>MSVC 特有の注意点</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <!-- =================================================================== -->
+    <!-- 01 準備するもの                                                     -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="prereq" aria-labelledby="prereq-title">
+      <h2 class="section-title" id="prereq-title"><span class="sec-num">01</span>準備するもの</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">Visual Studio</span><span class="acc-stat-label">「C++ によるデスクトップ開発」ワークロードに <code>cl.exe</code>・CMake・Ninja がすべて同梱</span></li>
+        <li><span class="acc-stat-value">x64 必須</span><span class="acc-stat-label">64 ビット開発者コマンドプロンプト（x64 Native Tools Command Prompt）を使用</span></li>
+        <li><span class="acc-stat-value">AVX2 自動有効</span><span class="acc-stat-label">既定の <code>LIBAOINT_NATIVE=ON</code> で <code>/arch:AVX2</code> が付与され SIMD 経路を使用</span></li>
+        <li><span class="acc-stat-value">aoint.lib</span><span class="acc-stat-label">既定では静的ライブラリ <code>aoint.lib</code> として出力され、追加 DLL なしで実行可能</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <p>Visual Studio Installer で <strong>「C++ によるデスクトップ開発」</strong>（およびその中の <em>Windows 用 C++ CMake ツール</em>）を導入していれば、追加のライブラリや Python を入れずにそのままビルドできます。</p>
+        <p>スタートメニューから <strong>x64 Native Tools Command Prompt for VS</strong>（x86 ではなく <strong>x64</strong> 版）を開き、以下のコマンドでツールが使えることを確認します。</p>
+        <div class="code-block">
+          <div class="code-head"><span>コマンドプロンプト（x64 Native Tools Command Prompt）— ツールの確認</span></div>
+          <pre><code>cl
+cmake --version
+ninja --version</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 02 libaoint の Release ビルドとインストール                         -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="build-install" aria-labelledby="build-install-title">
+      <h2 class="section-title" id="build-install-title"><span class="sec-num">02</span>libaoint の Release ビルドとインストール</h2>
+      <div class="prose acc-prose">
+        <p>まず libaoint のリポジトリを取得し、Release 構成でビルドして任意のフォルダ（ここでは例として <code>C:\libaoint</code>）へインストールします。Visual Studio 同梱の <strong>Ninja</strong> を使うと並列コンパイルの効率がよく、手順も簡潔です。</p>
+
+        <h3>2.1 Ninja を使う手順（推奨）</h3>
+        <div class="code-block">
+          <div class="code-head"><span>コマンドプロンプト（x64 Native Tools Command Prompt）— ビルド・テスト・インストール</span></div>
+          <pre><code>git clone https://github.com/hnakada123/libaoint.git
+cd libaoint
+
+rem 1. 設定（Release・静的ライブラリ aoint.lib・/arch:AVX2）
+cmake -S . -B build-msvc -G Ninja ^
+  -DCMAKE_BUILD_TYPE=Release ^
+  -DCMAKE_C_COMPILER=cl ^
+  -DCMAKE_CXX_COMPILER=cl ^
+  -DCMAKE_INSTALL_PREFIX=C:\libaoint
+
+rem 2. 並列ビルド（ライブラリ本体だけなら --target libaoint を追加）
+cmake --build build-msvc -j
+
+rem 3. テストスイートの実行（全 13 テストが数秒で完了）
+ctest --test-dir build-msvc --output-on-failure -j
+
+rem 4. インストール（C:\libaoint にヘッダ・aoint.lib・CMake 設定を配置）
+cmake --install build-msvc</code></pre>
+        </div>
+
+        <h3>2.2 Visual Studio ジェネレータ（MSBuild）を使う手順</h3>
+        <p>Visual Studio のソリューション（<code>.sln</code>）を生成してビルドしたい場合は、<code>-G Ninja</code> の代わりに <code>-A x64</code> を指定し、ビルド・テスト・インストール時に <code>--config Release</code>（<code>ctest</code> では <code>-C Release</code>）を明示します。</p>
+        <div class="code-block">
+          <div class="code-head"><span>コマンドプロンプト — Visual Studio ジェネレータ（MSBuild）</span></div>
+          <pre><code>cmake -S . -B build-vs -A x64 -DCMAKE_INSTALL_PREFIX=C:\libaoint
+cmake --build build-vs --config Release --parallel
+ctest --test-dir build-vs -C Release --output-on-failure
+cmake --install build-vs --config Release</code></pre>
+        </div>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>ビルド時間と <code>/arch:AVX2</code> について：</strong>既定の <code>LIBAOINT_NATIVE=ON</code> では、x64 の MSVC で自動的に <code>/arch:AVX2</code> が有効になり、4 レーン SIMD（AVX2+FMA）で高速に実行できるだけでなく、生成カーネルのコンパイル時間も大幅に短縮されます。AVX2 非対応の古い CPU 向けに配布する場合のみ <code>-DLIBAOINT_NATIVE=OFF</code> を指定してください。ライブラリ本体だけをビルドしたい場合は <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> を付けます。</p>
+        </div>
+
+        <p>インストールが完了すると、<code>C:\libaoint</code> の下に次の構成でファイルが配置されます。</p>
+        <div class="code-block">
+          <div class="code-head"><span>インストール結果（C:\libaoint\）</span></div>
+          <pre><code>C:\libaoint\
+├── include\
+│   ├── libaoint.hpp                 # C++ 一括ヘッダー
+│   └── libaoint\                    # 個別ヘッダー・c_api.h・compat\libint2.hpp
+├── lib\
+│   ├── aoint.lib                    # 静的ライブラリ本体
+│   └── cmake\libaoint\              # find_package(libaoint CONFIG) 用設定
+└── share\doc\libaoint\
+    ├── LICENSE                      # 再配布時に同梱するライセンス
+    └── NOTICE                       # 帰属表示</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 03 サンプルプログラム                                               -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="sample-code" aria-labelledby="sample-code-title">
+      <h2 class="section-title" id="sample-code-title"><span class="sec-num">03</span>サンプルプログラム（外部ファイル不要）</h2>
+      <div class="prose acc-prose">
+        <p>新しい作業フォルダ（例：<code>C:\work\hello_aoint</code>）を作成し、次の C++ プログラムを <code>hello_aoint.cpp</code> として UTF-8 で保存します。外部の <code>.g94</code> 基底ファイルは不要で、距離 <span class="math">R = 1.4</span> bohr 離れた指数 <span class="math">α = 1.0</span> bohr<sup>−2</sup> の 2 つの 1s ガウス関数について、一電子積分（重なり行列 <span class="math">S</span>・運動エネルギー行列 <span class="math">T</span>）と二電子反発積分 <span class="math">(00|00)</span>・<span class="math">(00|11)</span> を計算します。</p>
+        <div class="code-key" role="group" aria-label="コードの凡例">
+          <span class="libaoint-api">libaoint の API</span>
+          <span class="sample-input">入力データ・設定値</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>hello_aoint.cpp（C++17 / C++20 のどちらでもコンパイル可能）</span></div>
+          <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    libaoint::<span class="libaoint-api">initialize</span>();
+
+    // 距離 1.4 bohr 離れた 2 つの 1s ガウス関数（指数 α = 1.0 bohr^-2）
+    const std::vector&lt;libaoint::<span class="libaoint-api">Shell</span>&gt; shells = {
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>}},
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">1.4</span>}},
+    };
+
+    // 1. 添字駆動 API（BasisContext + Evaluator）で重なり行列 S と運動エネルギー行列 T を一括計算
+    const libaoint::<span class="libaoint-api">BasisContext</span> ctx(shells);
+    const libaoint::<span class="libaoint-api">Evaluator</span> ovlp(ctx, libaoint::<span class="libaoint-api">Operator::overlap</span>);
+    const libaoint::<span class="libaoint-api">Evaluator</span> kin(ctx, libaoint::<span class="libaoint-api">Operator::kinetic</span>);
+
+    libaoint::<span class="libaoint-api">Workspace</span> ws;
+    std::vector&lt;double&gt; S(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; T(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    ovlp.<span class="libaoint-api">compute_matrix</span>(S.data(), ws);
+    kin.<span class="libaoint-api">compute_matrix</span>(T.data(), ws);
+
+    // 2. シェル駆動 API（Engine）で二電子反発積分 (00|00) と (00|11) を計算
+    libaoint::<span class="libaoint-api">Engine</span> eri(libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">/*max_nprim=*/1</span>, <span class="sample-input">/*max_l=*/0</span>);
+    const double eri_0000 = eri.<span class="libaoint-api">compute</span>(shells[0], shells[0], shells[0], shells[0])[0][0];
+    const double eri_0011 = eri.<span class="libaoint-api">compute</span>(shells[0], shells[0], shells[1], shells[1])[0][0];
+
+    std::printf("libaoint %s\n", <span class="libaoint-api">LIBAOINT_VERSION</span>);
+    std::printf("S(0,0)  = %.10f\n", S[0]);
+    std::printf("S(0,1)  = %.10f\n", S[1]);
+    std::printf("T(0,0)  = %.10f\n", T[0]);
+    std::printf("T(0,1)  = %.10f\n", T[1]);
+    std::printf("(00|00) = %.10f\n", eri_0000);
+    std::printf("(00|11) = %.10f\n", eri_0011);
+
+    libaoint::<span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 04 CMake でビルドしてリンクする（推奨）                             -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cmake" aria-labelledby="link-cmake-title">
+      <h2 class="section-title" id="link-cmake-title"><span class="sec-num">04</span>CMake でビルドしてリンクする（推奨）</h2>
+      <div class="prose acc-prose">
+        <p><code>hello_aoint.cpp</code> と同じフォルダに次の <code>CMakeLists.txt</code> を作成します。<code>libaoint::libaoint</code> をリンクするだけで、インクルードパス・<code>aoint.lib</code>・C++17 要件がすべて自動的に設定されます。</p>
+        <div class="code-block">
+          <div class="code-head"><span>CMakeLists.txt</span></div>
+          <pre><code>cmake_minimum_required(VERSION 3.20)
+project(hello_aoint LANGUAGES CXX)
+
+find_package(libaoint CONFIG REQUIRED)
+
+add_executable(hello_aoint hello_aoint.cpp)
+target_link_libraries(hello_aoint PRIVATE libaoint::libaoint)
+if(MSVC)
+  target_compile_options(hello_aoint PRIVATE /utf-8)
+endif()</code></pre>
+        </div>
+
+        <p><code>CMAKE_PREFIX_PATH</code> に 02 節のインストール先（<code>C:\libaoint</code>）を指定してビルド・実行します。</p>
+        <div class="code-block">
+          <div class="code-head"><span>コマンドプロンプト（x64 Native Tools Command Prompt）— Ninja でビルドして実行</span></div>
+          <pre><code>cd C:\work\hello_aoint
+
+cmake -S . -B build -G Ninja ^
+  -DCMAKE_BUILD_TYPE=Release ^
+  -DCMAKE_CXX_COMPILER=cl ^
+  -DCMAKE_PREFIX_PATH=C:\libaoint
+cmake --build build
+build\hello_aoint.exe</code></pre>
+        </div>
+
+        <p>Visual Studio ジェネレータを使う場合は次のように実行します。</p>
+        <div class="code-block">
+          <div class="code-head"><span>コマンドプロンプト — Visual Studio ジェネレータでビルドして実行</span></div>
+          <pre><code>cmake -S . -B build-vs -A x64 -DCMAKE_PREFIX_PATH=C:\libaoint
+cmake --build build-vs --config Release
+build-vs\Release\hello_aoint.exe</code></pre>
+        </div>
+
+        <h3>期待される出力と解析解との照合</h3>
+        <div class="code-block">
+          <div class="code-head"><span>実行結果</span></div>
+          <pre><code>libaoint 1.0.0
+S(0,0)  = 1.0000000000
+S(0,1)  = 0.3753110989
+T(0,0)  = 1.5000000000
+T(0,1)  = 0.1951617714
+(00|00) = 1.1283791671
+(00|11) = 0.6802036570</code></pre>
+        </div>
+
+        <div class="table-wrap">
+          <table class="acc-table" aria-label="出力値と解析解の対応">
+            <thead>
+              <tr><th scope="col">積分</th><th scope="col">解析式（α = 1.0, R = 1.4）</th><th scope="col">値</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row"><code>S(0,1)</code></th><td><span class="math">exp(−½ α R<sup>2</sup>) = e<sup>−0.98</sup></span></td><td class="acc-mono">0.3753110989</td></tr>
+              <tr><th scope="row"><code>T(0,0)</code></th><td><span class="math">3α / 2</span></td><td class="acc-mono">1.5000000000</td></tr>
+              <tr><th scope="row"><code>T(0,1)</code></th><td><span class="math">½ α (3 − α R<sup>2</sup>) S(0,1) = 0.52 e<sup>−0.98</sup></span></td><td class="acc-mono">0.1951617714</td></tr>
+              <tr><th scope="row"><code>(00|00)</code></th><td><span class="math">2 √(α / π)</span></td><td class="acc-mono">1.1283791671</td></tr>
+              <tr><th scope="row"><code>(00|11)</code></th><td><span class="math">erf(√α R) / R = erf(1.4) / 1.4</span></td><td class="acc-mono">0.6802036570</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 05 cl.exe コマンドラインから直接リンクする                          -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cl" aria-labelledby="link-cl-title">
+      <h2 class="section-title" id="link-cl-title"><span class="sec-num">05</span><code>cl.exe</code> コマンドラインから直接リンクする</h2>
+      <div class="prose acc-prose">
+        <p>CMake を使わず単一ファイルの検証プログラムを素早く試したい場合は、<code>x64 Native Tools Command Prompt</code> から <code>cl.exe</code> を直接呼び出せます。Release ビルドした <code>aoint.lib</code> は動的 CRT（<code>/MD</code>）でコンパイルされているため、呼び出し側にも <code>/MD</code> を指定します。</p>
+        <div class="code-block">
+          <div class="code-head"><span>コマンドプロンプト（x64 Native Tools Command Prompt）— cl.exe 直接コンパイル</span></div>
+          <pre><code>rem 1. インストール済み（C:\libaoint）の aoint.lib をリンクする
+cl /nologo /std:c++17 /O2 /EHsc /MD /utf-8 ^
+  /IC:\libaoint\include hello_aoint.cpp C:\libaoint\lib\aoint.lib /Fe:hello_aoint.exe
+hello_aoint.exe
+
+rem 2. 未インストールのビルドツリー（例：C:\src\libaoint\build-msvc）を直接リンクする
+cl /nologo /std:c++17 /O2 /EHsc /MD /utf-8 ^
+  /IC:\src\libaoint\include hello_aoint.cpp C:\src\libaoint\build-msvc\aoint.lib /Fe:hello_aoint.exe
+
+rem 3. 既存の libint2 向けコード（#include &lt;libint2.hpp&gt;）を互換シム経由でリンクする
+cl /nologo /std:c++17 /O2 /EHsc /MD /utf-8 ^
+  /IC:\libaoint\include\libaoint\compat /IC:\libaoint\include ^
+  legacy_scf.cpp C:\libaoint\lib\aoint.lib /Fe:legacy_scf.exe</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 06 Windows（MSVC）特有の注意点・トラブルシューティング              -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="tips" aria-labelledby="tips-title">
+      <h2 class="section-title" id="tips-title"><span class="sec-num">06</span>Windows（MSVC）特有の注意点・トラブルシューティング</h2>
+      <div class="prose acc-prose">
+        <div class="table-wrap">
+          <table class="acc-table" aria-label="Windows MSVC 特有のエラーと対処法">
+            <thead>
+              <tr>
+                <th scope="col">症状・エラー</th>
+                <th scope="col">原因</th>
+                <th scope="col">対処法</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>LNK2038: mismatch detected for 'RuntimeLibrary'</code></th>
+                <td>Release（<code>/MD</code>）でビルドした <code>aoint.lib</code> を、Debug（<code>/MDd</code>）または静的 CRT（<code>/MT</code>）のプログラムへリンクしようとした。</td>
+                <td>利用側も <strong>Release</strong>（<code>/MD</code>）でビルドして CRT を一致させます。Debug ビルドが必要な場合は libaoint も Debug で別途ビルドします。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>LNK1112: module machine type 'x64' conflicts with target machine type 'x86'</code></th>
+                <td>32 ビット用の Developer Command Prompt（x86）でコンパイルしている。</td>
+                <td><strong>x64 Native Tools Command Prompt for VS</strong> を開き直すか、VS ジェネレータで <code>-A x64</code> を指定します。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>warning C4819</code>（文字コード警告）</th>
+                <td>日本語版 Windows（CP932）で UTF-8 のコメント・文字列を含むソースを <code>/utf-8</code> なしでコンパイルした。</td>
+                <td>コンパイラオプションに <code>/utf-8</code> を追加します（libaoint 本体には CMake が自動付与します）。</td>
+              </tr>
+              <tr>
+                <th scope="row">名前指定の <code class="libaoint-api">BasisSet</code> で <code>.g94</code> が見つからない</th>
+                <td>Windows には <code>/usr/share/libint</code> がないため、既定ディレクトリに <code>.g94</code> ファイルが配置されていない。</td>
+                <td><code>tools/fetch_basis.py</code> で <code>.g94</code> ファイルを用意し、環境変数 <code>LIBAOINT_DATA_PATH</code> を設定します（下の例を参照）。配列から <code class="libaoint-api">BasisContext</code> を作る場合は不要です。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>名前指定の <code class="libaoint-api">BasisSet</code> を使うときの環境変数設定</h3>
+        <div class="code-block">
+          <div class="code-head"><span>コマンドプロンプト / PowerShell — LIBAOINT_DATA_PATH の設定</span></div>
+          <pre><code>rem コマンドプロンプト（cmd.exe）
+set LIBAOINT_DATA_PATH=C:\libaoint\share\libaoint
+
+# PowerShell
+$env:LIBAOINT_DATA_PATH = "C:\libaoint\share\libaoint"</code></pre>
+        </div>
+      </div>
+
+      <nav class="page-nav" aria-label="関連ページ">
+        <a href="build.html"><span class="page-nav-label">← ビルド総合ガイド</span><span class="page-nav-title">ビルド方法とプログラムへのリンク</span></a>
+        <a class="page-nav-next" href="overlap.html"><span class="page-nav-label">はじめに（ガイド 01）→</span><span class="page-nav-title">重なり積分の計算と 5 つの計算例</span></a>
+      </nav>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
