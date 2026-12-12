@@ -146,13 +146,14 @@ unsigned int Engine::nopers() const
     return detail::operator_components(oper_);
 }
 
-unsigned int Engine::nparams() const
+unsigned int Engine::num_parameter_sets() const
 {
     if (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop) {
         const std::size_t n = params_.point_charges().size();
         if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
             throw std::overflow_error(
-                "libaoint::Engine::nparams: point-charge count exceeds unsigned int limit");
+                "libaoint::Engine::num_parameter_sets: point-charge count exceeds unsigned int "
+                "limit");
         }
         return static_cast<unsigned int>(n);
     }

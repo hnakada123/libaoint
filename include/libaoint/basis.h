@@ -142,8 +142,9 @@ public:
     /// @throw std::system_error if there is no such directory
     static std::string data_path();
 
-    /// File-name form of a basis set name: lower case, '/' replaced by 'I'.
-    static std::string canonicalize_name(const std::string& name);
+    /// The name of the file of a basis set, without the ".g94": the name
+    /// of the basis set in lower case, with every '/' replaced by 'I'.
+    static std::string file_stem(const std::string& name);
 
     /// Reads a Gaussian94 basis set library file; result[Z] holds the
     /// shells of element Z (0 <= Z <= 118), centred at the origin.

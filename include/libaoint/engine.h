@@ -509,9 +509,9 @@ public:
     /// the shell sets of every geometrical derivative.
     unsigned int nopers() const;
 
-    /// Number of operator parameter sets, as in libint2: the number of
-    /// point charges for the operators that have them, 1 otherwise.
-    unsigned int nparams() const;
+    /// Number of parameter sets of the operator: the number of point
+    /// charges for the operators that take them, 1 for all the others.
+    unsigned int num_parameter_sets() const;
 
     /// libint2 prints profiling data here; libaoint has none.
     void print_timers() const {}

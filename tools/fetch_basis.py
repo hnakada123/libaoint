@@ -63,7 +63,7 @@ _SAFE_COMPONENT_RE = re.compile(r"^[A-Za-z0-9._*+(),-]+$")
 def basis_filename(name: str) -> str:
     """Return the libaoint-compatible .g94 filename for a basis set name.
 
-    Matches `libaoint::BasisSet::canonicalize_name` (lowercase, `/` -> `I`) and
+    Matches `libaoint::BasisSet::file_stem` (lowercase, `/` -> `I`) and
     maps `*` to `s` (e.g. `6-31G*` -> `6-31gs.g94`) so files stay portable across
     filesystems and shells while still being found by `BasisSet("6-31g*", ...)`.
     """

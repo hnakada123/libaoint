@@ -276,7 +276,7 @@ int main()
         using libaoint::Operator;
         const double pi = std::acos(-1.0);
         libaoint::Engine s0(Operator::overlap, 2, 2, 0);
-        expect(s0.braket() == libaoint::BraKet::x_x && s0.nshellsets() == 1 && s0.nparams() == 1,
+        expect(s0.braket() == libaoint::BraKet::x_x && s0.nshellsets() == 1 && s0.num_parameter_sets() == 1,
                "overlap: braket x_x, 1 shell set");
         expect(libaoint::Engine(Operator::kinetic, 2, 2, 1).nshellsets() == 6 &&
                    libaoint::Engine(Operator::kinetic, 2, 2, 2).nshellsets() == 21,
@@ -306,7 +306,7 @@ int main()
         expect(throws<std::logic_error>([&] { (void)v0.compute(s, s); }),
                "nuclear without point charges throws on compute");
         v0.set_params(libaoint::Engine::point_charges_type{charges[0]});
-        expect(v0.nparams() == 1 && v0.point_charges().size() == 1, "set_params(point charges)");
+        expect(v0.num_parameter_sets() == 1 && v0.point_charges().size() == 1, "set_params(point charges)");
         expect(std::abs(s0.compute(s, s)[0][0] - 1.0) < 1e-14 &&
                    std::abs(t0.compute(s, s)[0][0] - 1.5 * a) < 1e-14 &&
                    std::abs(v0.compute(s, s)[0][0] + 16.0 * std::sqrt(2 * a / pi)) < 1e-12,
@@ -351,7 +351,7 @@ int main()
         {
             libaoint::Engine v1(Operator::nuclear, 2, 3, 1, 1e-15, charges);
             libaoint::Engine v2(Operator::nuclear, 2, 3, 2, 1e-15, charges);
-            expect(v1.nparams() == 2 && v1.nshellsets() == 12 && v2.nshellsets() == 78,
+            expect(v1.num_parameter_sets() == 2 && v1.nshellsets() == 12 && v2.nshellsets() == 78,
                    "nuclear with 2 charges: deriv1 / deriv2 -> 12 / 78 shell sets");
             const std::size_t n = d.size() * f.size();
             const auto& r1 = v1.compute(d, f);
@@ -377,7 +377,7 @@ int main()
             std::vector<double> ref(v.compute(d, f)[0], v.compute(d, f)[0] + n);
             libaoint::Engine copy = v;
             const auto& rc = copy.compute(d, f);
-            bool same = copy.nparams() == 2;
+            bool same = copy.num_parameter_sets() == 2;
             for (std::size_t i = 0; i < n; ++i) same = same && rc[0][i] == ref[i];
             expect(same, "copied nuclear Engine keeps its charges");
             v.prescale_by(-2.0);

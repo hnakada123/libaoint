@@ -184,7 +184,7 @@ int gaussian_label_to_l(char label)
 
 }  // namespace
 
-std::string BasisSet::canonicalize_name(const std::string& name)
+std::string BasisSet::file_stem(const std::string& name)
 {
     std::string result = lower(name);
     std::replace(result.begin(), result.end(), '/', 'I');
@@ -375,7 +375,7 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
     : name_(std::move(name))
 {
     validate_basis_name_raw(name_);
-    const std::string canonical = canonicalize_name(name_);
+    const std::string canonical = file_stem(name_);
     const bool force_cartesian_d = pople_cartesian_d(canonical);
     const std::filesystem::path dir = data_path();
 
