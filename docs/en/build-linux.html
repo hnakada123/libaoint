@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Building and using libaoint on Linux (GCC / Clang) | libaoint</title>
+  <meta name="description" content="Step-by-step guide and minimal C++ example for building and installing libaoint in Release mode on Linux with GCC or Clang, then linking and running it via CMake, pkg-config, or g++ / clang++.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../build-linux.html">
+  <link rel="alternate" hreflang="en" href="build-linux.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="build.html" aria-current="page">Build</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="api.html">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../build-linux.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="build.html">Building libaoint and linking it to your program</a></li>
+            <li aria-current="page">Linux (GCC / Clang) build and example</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">SETUP &amp; INTEGRATION · LINUX / GCC &amp; CLANG</p>
+        <h1>Building and using libaoint on Linux (GCC / Clang)</h1>
+        <p class="lead">This page walks through a complete, minimal example on Linux: building and installing libaoint in Release mode with GCC (<code>g++</code>) or Clang (<code>clang++</code>), then linking it from your own C++ program to compute overlap, kinetic energy, and electron repulsion integrals.</p>
+      </div>
+      <aside class="def-card" aria-label="Linux build summary">
+        <p class="eyebrow">QUICK SUMMARY</p>
+        <span class="math"><code>libaoint.a</code> · <code>libaoint::libaoint</code></span>
+        <p><strong>Toolchain</strong>: GCC (<code>g++</code>) or Clang (<code>clang++</code>), CMake 3.20 or later<br>
+          <strong>Generator</strong>: Ninja (<code>ninja-build</code>; standard Make also works)<br>
+          <strong>Default optimization</strong>: Release (<code>-O3 -DNDEBUG -march=native -fPIC</code>)<br>
+          <strong>Client language standard</strong>: C++17 or later (<code>-std=c++17</code> / <code>-std=c++20</code>)</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#prereq"><span class="toc-num">01</span>Prerequisites</a></li>
+        <li><a href="#build-install"><span class="toc-num">02</span>Build and install</a></li>
+        <li><a href="#sample-code"><span class="toc-num">03</span>Sample program</a></li>
+        <li><a href="#link-cmake"><span class="toc-num">04</span>Linking with CMake</a></li>
+        <li><a href="#link-cli"><span class="toc-num">05</span>g++ / pkg-config linking</a></li>
+        <li><a href="#tips"><span class="toc-num">06</span>Linux-specific notes</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <!-- =================================================================== -->
+    <!-- 01 Prerequisites                                                    -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="prereq" aria-labelledby="prereq-title">
+      <h2 class="section-title" id="prereq-title"><span class="sec-num">01</span>Prerequisites</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">GCC / Clang</span><span class="acc-stat-label">Builds with any C++20-capable <code>g++</code> or <code>clang++</code>, CMake 3.20+, and Ninja (or Make)</span></li>
+        <li><span class="acc-stat-value">0 external deps</span><span class="acc-stat-label">No Eigen, Boost, BLAS, or Python needed; uses only standard POSIX threads (<code>-pthread</code>)</span></li>
+        <li><span class="acc-stat-value">-march=native</span><span class="acc-stat-label">Default <code>LIBAOINT_NATIVE=ON</code> enables AVX2+FMA / AVX-512F / ARM64 NEON SIMD kernels</span></li>
+        <li><span class="acc-stat-value">libaoint.a</span><span class="acc-stat-label">Produces a PIC static library <code>libaoint.a</code> by default (or <code>libaoint.so</code> if shared)</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <p>Install a C++20 compiler, CMake, and Ninja from your Linux distribution’s package manager. No external numerical libraries or Python packages are required to build libaoint (for Windows instructions, see <a href="build-msvc.html">Building and using libaoint on Windows (MSVC)</a>).</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — installing build tools on major Linux distributions</span></div>
+          <pre><code># Ubuntu / Debian
+sudo apt-get update &amp;&amp; sudo apt-get install -y build-essential cmake ninja-build git
+
+# Fedora / RHEL / AlmaLinux / Rocky Linux
+sudo dnf install -y gcc-c++ cmake ninja-build git
+
+# Arch Linux
+sudo pacman -S --needed base-devel cmake ninja git</code></pre>
+        </div>
+
+        <p>Open a terminal and verify that the compiler (GCC 11+ or Clang 14+), CMake (3.20+), and Ninja are available:</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — verify tool versions</span></div>
+          <pre><code>c++ --version
+cmake --version
+ninja --version</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 02 Building and installing libaoint in Release mode                 -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="build-install" aria-labelledby="build-install-title">
+      <h2 class="section-title" id="build-install-title"><span class="sec-num">02</span>Building and installing libaoint in Release mode</h2>
+      <div class="prose acc-prose">
+        <p>Clone libaoint, build it in Release mode, run the test suite, and install it to a user-writable prefix such as <code>$HOME/.local</code> (no <code>sudo</code> required). Passing <code>-G Ninja</code> gives efficient parallel compilation across the generated integral kernel translation units.</p>
+
+        <h3>2.1 Using Ninja and GCC (recommended)</h3>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — build, test, and install</span></div>
+          <pre><code>git clone https://github.com/hnakada123/libaoint.git
+cd libaoint
+
+# 1. Configure (Release, static library libaoint.a, -march=native)
+cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+
+# 2. Parallel build (add --target libaoint to build only the library)
+cmake --build build -j
+
+# 3. Run the test suite (excludes the long reference_full sweep; finishes in ~10-20s)
+ctest --test-dir build --output-on-failure -LE long -j
+
+# 4. Install headers, libaoint.a, CMake config files, and libaoint.pc to ~/.local
+cmake --install build</code></pre>
+        </div>
+
+        <h3>2.2 Using Clang or standard Make (Unix Makefiles)</h3>
+        <p>To compile with Clang, set <code>CMAKE_C_COMPILER</code> and <code>CMAKE_CXX_COMPILER</code> explicitly. If Ninja is not installed, simply omit <code>-G Ninja</code> to use CMake’s default <code>Unix Makefiles</code> generator:</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — building with Clang or standard Make</span></div>
+          <pre><code># Build with Clang (clang / clang++)
+cmake -S . -B build-clang -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build-clang -j
+ctest --test-dir build-clang --output-on-failure -LE long -j
+cmake --install build-clang
+
+# Build with standard Make when Ninja is unavailable (omit -G Ninja)
+cmake -S . -B build-make \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build-make -j
+cmake --install build-make</code></pre>
+        </div>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>Build time, parallelism, and <code>-march=native</code>:</strong> with the default <code>LIBAOINT_NATIVE=ON</code>, CMake passes <code>-march=native</code>, selecting AVX2+FMA / AVX-512F (x86-64) or NEON (ARM64) SIMD kernels tuned for the build host. Pass <code>-DLIBAOINT_NATIVE=OFF</code> (and e.g. <code>-DCMAKE_CXX_FLAGS="-mavx2 -mfma"</code>) only when distributing binaries to cluster nodes with older CPUs. To skip tests and examples and build only the library, add <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> (add <code>-DBUILD_SHARED_LIBS=ON</code> if you want <code>libaoint.so</code>). On machines with high core counts relative to RAM, cap parallelism with e.g. <code>cmake --build build -j 4</code>.</p>
+        </div>
+
+        <p>After installation, <code>$HOME/.local</code> contains the following layout:</p>
+        <div class="code-block">
+          <div class="code-head"><span>Installed layout (~/.local/)</span></div>
+          <pre><code>~/.local/
+├── include/
+│   ├── libaoint.hpp                 # All-in-one C++ header
+│   └── libaoint/                    # Individual headers, c_api.h, compat/libint2.hpp
+├── lib/                             # (or lib64/ on Fedora / RHEL-family systems)
+│   ├── libaoint.a                   # Static library (compiled with -fPIC)
+│   ├── cmake/libaoint/              # Config files for find_package(libaoint CONFIG)
+│   └── pkgconfig/libaoint.pc        # Metadata for pkg-config
+└── share/doc/libaoint/
+    ├── LICENSE                      # License copy for redistribution
+    └── NOTICE                       # Attribution notices</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 03 Sample program                                                   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="sample-code" aria-labelledby="sample-code-title">
+      <h2 class="section-title" id="sample-code-title"><span class="sec-num">03</span>Sample program (no external files needed)</h2>
+      <div class="prose acc-prose">
+        <p>Create a working directory (for example, <code>~/work/hello_aoint</code>) and save the following C++ program as <code>hello_aoint.cpp</code>. It needs no external <code>.g94</code> basis file and computes one-electron matrices (overlap <span class="math">S</span> and kinetic energy <span class="math">T</span>) plus two-electron repulsion integrals <span class="math">(00|00)</span> and <span class="math">(00|11)</span> for two normalized 1s Gaussians with exponent <span class="math">α = 1.0</span> bohr<sup>−2</sup> separated by <span class="math">R = 1.4</span> bohr.</p>
+        <div class="code-key" role="group" aria-label="Code legend">
+          <span class="libaoint-api">libaoint API</span>
+          <span class="sample-input">Input data &amp; settings</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>hello_aoint.cpp (compiles as C++17 or C++20)</span></div>
+          <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    libaoint::<span class="libaoint-api">initialize</span>();
+
+    // Two 1s Gaussians (exponent alpha = 1.0 bohr^-2) separated by 1.4 bohr
+    const std::vector&lt;libaoint::<span class="libaoint-api">Shell</span>&gt; shells = {
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>}},
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">1.4</span>}},
+    };
+
+    // 1. Index-driven API (BasisContext + Evaluator) for overlap S and kinetic T
+    const libaoint::<span class="libaoint-api">BasisContext</span> ctx(shells);
+    const libaoint::<span class="libaoint-api">Evaluator</span> ovlp(ctx, libaoint::<span class="libaoint-api">Operator::overlap</span>);
+    const libaoint::<span class="libaoint-api">Evaluator</span> kin(ctx, libaoint::<span class="libaoint-api">Operator::kinetic</span>);
+
+    libaoint::<span class="libaoint-api">Workspace</span> ws;
+    std::vector&lt;double&gt; S(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; T(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    ovlp.<span class="libaoint-api">compute_matrix</span>(S.data(), ws);
+    kin.<span class="libaoint-api">compute_matrix</span>(T.data(), ws);
+
+    // 2. Shell-driven API (Engine) for two-electron repulsion integrals (00|00) and (00|11)
+    libaoint::<span class="libaoint-api">Engine</span> eri(libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">/*max_nprim=*/1</span>, <span class="sample-input">/*max_l=*/0</span>);
+    const double eri_0000 = eri.<span class="libaoint-api">compute</span>(shells[0], shells[0], shells[0], shells[0])[0][0];
+    const double eri_0011 = eri.<span class="libaoint-api">compute</span>(shells[0], shells[0], shells[1], shells[1])[0][0];
+
+    std::printf("libaoint %s\n", <span class="libaoint-api">LIBAOINT_VERSION</span>);
+    std::printf("S(0,0)  = %.10f\n", S[0]);
+    std::printf("S(0,1)  = %.10f\n", S[1]);
+    std::printf("T(0,0)  = %.10f\n", T[0]);
+    std::printf("T(0,1)  = %.10f\n", T[1]);
+    std::printf("(00|00) = %.10f\n", eri_0000);
+    std::printf("(00|11) = %.10f\n", eri_0011);
+
+    libaoint::<span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 04 Linking with CMake (recommended)                                 -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cmake" aria-labelledby="link-cmake-title">
+      <h2 class="section-title" id="link-cmake-title"><span class="sec-num">04</span>Linking with CMake (recommended)</h2>
+      <div class="prose acc-prose">
+        <p>Create the following <code>CMakeLists.txt</code> alongside <code>hello_aoint.cpp</code>. Linking <code>libaoint::libaoint</code> automatically propagates include paths, <code>libaoint.a</code>, <code>Threads::Threads</code> (<code>-pthread</code>), and the C++17 language requirement.</p>
+        <div class="code-block">
+          <div class="code-head"><span>CMakeLists.txt</span></div>
+          <pre><code>cmake_minimum_required(VERSION 3.20)
+project(hello_aoint LANGUAGES CXX)
+
+find_package(libaoint CONFIG REQUIRED)
+
+add_executable(hello_aoint hello_aoint.cpp)
+target_link_libraries(hello_aoint PRIVATE libaoint::libaoint)</code></pre>
+        </div>
+
+        <p>Point <code>CMAKE_PREFIX_PATH</code> to the install prefix from Section 02 (<code>$HOME/.local</code>), then build and run (you can omit <code>CMAKE_PREFIX_PATH</code> if installed to a standard system path such as <code>/usr/local</code>):</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — build and run with CMake + Ninja</span></div>
+          <pre><code>cd ~/work/hello_aoint
+
+cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$HOME/.local"
+cmake --build build
+./build/hello_aoint</code></pre>
+        </div>
+
+        <h3>Expected output and analytical check</h3>
+        <div class="code-block">
+          <div class="code-head"><span>Output</span></div>
+          <pre><code>libaoint 1.0.0
+S(0,0)  = 1.0000000000
+S(0,1)  = 0.3753110989
+T(0,0)  = 1.5000000000
+T(0,1)  = 0.1951617714
+(00|00) = 1.1283791671
+(00|11) = 0.6802036570</code></pre>
+        </div>
+
+        <div class="table-wrap">
+          <table class="acc-table" aria-label="Comparison with closed-form analytical values">
+            <thead>
+              <tr><th scope="col">Integral</th><th scope="col">Analytical formula (α = 1.0, R = 1.4)</th><th scope="col">Value</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row"><code>S(0,1)</code></th><td><span class="math">exp(−½ α R<sup>2</sup>) = e<sup>−0.98</sup></span></td><td class="acc-mono">0.3753110989</td></tr>
+              <tr><th scope="row"><code>T(0,0)</code></th><td><span class="math">3α / 2</span></td><td class="acc-mono">1.5000000000</td></tr>
+              <tr><th scope="row"><code>T(0,1)</code></th><td><span class="math">½ α (3 − α R<sup>2</sup>) S(0,1) = 0.52 e<sup>−0.98</sup></span></td><td class="acc-mono">0.1951617714</td></tr>
+              <tr><th scope="row"><code>(00|00)</code></th><td><span class="math">2 √(α / π)</span></td><td class="acc-mono">1.1283791671</td></tr>
+              <tr><th scope="row"><code>(00|11)</code></th><td><span class="math">erf(√α R) / R = erf(1.4) / 1.4</span></td><td class="acc-mono">0.6802036570</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 05 Direct linking from the command line with g++ / pkg-config       -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cli" aria-labelledby="link-cli-title">
+      <h2 class="section-title" id="link-cli-title"><span class="sec-num">05</span>Direct linking with <code>g++</code> / <code>clang++</code> and <code>pkg-config</code></h2>
+      <div class="prose acc-prose">
+        <p>For quick single-file tests or Makefiles without CMake, invoke <code>g++</code> (or <code>clang++</code>) directly. Because the Unix linker (<code>ld</code>) resolves archive symbols left-to-right, <strong>place your source or object file (<code>hello_aoint.cpp</code>) before <code>-laoint</code> or <code>libaoint.a</code></strong>, and pass <code>-pthread</code> at the end.</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — direct compilation with g++ and pkg-config</span></div>
+          <pre><code># 1. Link against an installed prefix (~/.local; use -L"$HOME/.local/lib64" on lib64 systems)
+g++ -std=c++17 -O3 -I"$HOME/.local/include" \
+  hello_aoint.cpp -L"$HOME/.local/lib" -laoint -pthread -o hello_aoint
+./hello_aoint
+
+# 2. Query flags via pkg-config (automatically handles lib vs. lib64; pass --static for libaoint.a)
+export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+g++ -std=c++17 -O3 hello_aoint.cpp \
+  $(pkg-config --cflags --libs --static libaoint) -pthread -o hello_aoint
+
+# 3. Link directly against an uninstalled build tree (e.g. ~/libaoint/build)
+g++ -std=c++17 -O3 -I"$HOME/libaoint/include" \
+  hello_aoint.cpp "$HOME/libaoint/build/libaoint.a" -pthread -o hello_aoint
+
+# 4. Link existing libint2 code (#include &lt;libint2.hpp&gt;) via the compatibility shim
+g++ -std=c++17 -O3 \
+  -I"$HOME/.local/include/libaoint/compat" -I"$HOME/.local/include" \
+  legacy_scf.cpp -L"$HOME/.local/lib" -laoint -pthread -o legacy_scf</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 06 Linux-specific notes and troubleshooting                         -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="tips" aria-labelledby="tips-title">
+      <h2 class="section-title" id="tips-title"><span class="sec-num">06</span>Linux-specific notes and troubleshooting</h2>
+      <div class="prose acc-prose">
+        <div class="table-wrap">
+          <table class="acc-table" aria-label="Linux troubleshooting">
+            <thead>
+              <tr>
+                <th scope="col">Symptom / error</th>
+                <th scope="col">Cause</th>
+                <th scope="col">Fix</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>undefined reference to `libaoint::…'</code></th>
+                <td><code>-laoint</code> (or <code>libaoint.a</code>) appears before <code>hello_aoint.cpp</code> / <code>.o</code> on the command line.</td>
+                <td>Place the library <strong>after (to the right of)</strong> your source or object files: <code>g++ ... hello_aoint.cpp -L... -laoint -pthread</code>.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>undefined reference to `pthread_…'</code></th>
+                <td>Missing POSIX threads linker flag (for example, omitting <code>--static</code> with <code>pkg-config</code> on older glibc).</td>
+                <td>Append <code>-pthread</code> to your link command, or link via CMake’s <code>libaoint::libaoint</code> target.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>cannot find -laoint</code> (Fedora / RHEL)</th>
+                <td>On 64-bit RPM-based distributions, <code>GNUInstallDirs</code> installs libraries under <code>&lt;prefix&gt;/lib64</code>.</td>
+                <td>Pass <code>-L"$HOME/.local/lib64"</code>, or use CMake <code>find_package(libaoint)</code> / <code>pkg-config</code>, which record the exact directory.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>error while loading shared libraries: libaoint.so.1</code></th>
+                <td>Built with <code>BUILD_SHARED_LIBS=ON</code> into a non-system prefix not searched by the dynamic loader.</td>
+                <td>Link with <code>-Wl,-rpath,"$HOME/.local/lib"</code> or add the directory to <code>LD_LIBRARY_PATH</code> (not needed with the default static <code>libaoint.a</code>).</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Illegal instruction</code> (<code>SIGILL</code>) on another node</th>
+                <td>Built with default <code>LIBAOINT_NATIVE=ON</code> (<code>-march=native</code>) on an AVX-512 login node and run on an older compute node.</td>
+                <td>Rebuild with <code>-DLIBAOINT_NATIVE=OFF</code> (plus a baseline flag such as <code>-DCMAKE_CXX_FLAGS="-mavx2 -mfma"</code>).</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Killed signal terminated program cc1plus</code></th>
+                <td>Running an unbounded parallel build (<code>-j</code>) on a machine with limited RAM or no swap space triggered the OOM killer.</td>
+                <td>Limit parallel jobs (for example, <code>cmake --build build -j 4</code>) or pass <code>-DLIBAOINT_BUILD_TESTS=OFF</code> to build only the library.</td>
+              </tr>
+              <tr>
+                <th scope="row">Named <code class="libaoint-api">BasisSet</code> cannot find <code>.g94</code> files</th>
+                <td><code>/usr/share/libint/*/basis</code> is absent on the system and no <code>.g94</code> files exist in the default directory.</td>
+                <td>Generate <code>.g94</code> files with <code>tools/fetch_basis.py</code> and set <code>LIBAOINT_DATA_PATH</code> if needed (below). Not needed when constructing <code class="libaoint-api">BasisContext</code> from arrays.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Preparing basis set files and setting <code>LIBAOINT_DATA_PATH</code> for named <code class="libaoint-api">BasisSet</code></h3>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — generating .g94 basis files and setting LIBAOINT_DATA_PATH</span></div>
+          <pre><code># If system libint2 basis data (/usr/share/libint/*/basis) is not installed, generate standard basis sets
+python3 -m pip install basis_set_exchange
+python3 tools/fetch_basis.py --preset standard -o "$HOME/.local/share/libaoint/basis"
+
+# Export LIBAOINT_DATA_PATH if placed outside the configured &lt;prefix&gt;/share/libaoint
+export LIBAOINT_DATA_PATH="$HOME/.local/share/libaoint"</code></pre>
+        </div>
+      </div>
+
+      <nav class="page-nav" aria-label="Related pages">
+        <a href="build.html"><span class="page-nav-label">← General build guide</span><span class="page-nav-title">Building libaoint and linking it to your program</span></a>
+        <a class="page-nav-next" href="overlap.html"><span class="page-nav-label">Getting started (Guide 01) →</span><span class="page-nav-title">Computing overlap integrals, with five examples</span></a>
+      </nav>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
