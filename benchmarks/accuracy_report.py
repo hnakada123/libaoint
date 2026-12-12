@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Writes docs/accuracy.html, the accuracy report, from the JSON lines that
+"""Writes the accuracy report, docs/accuracy.html in Japanese and
+docs/en/accuracy.html in English, from the JSON lines that
 benchmarks/accuracy_q128 and benchmarks/accuracy_cause print.
 
     python3 benchmarks/accuracy_report.py [results.jsonl [accuracy.html [cause.jsonl]]]
 
 Defaults: docs/accuracy/results.jsonl, docs/accuracy.html and cause.jsonl next
-to the results file.  Every measured number of the report is read from these
-two files, except a few examples that were looked at with accuracy_q128
---inspect (marked "checked with" below).  The description of the
-machine and of the build (ENV below) is not: this script cannot know where
-the measurement ran, so edit ENV when the measurement is repeated elsewhere.
+to the results file.  The Japanese page is written to accuracy.html, the
+English page to the file of the same name in the subdirectory en next to it
+(docs/en/accuracy.html by default).
+
+Every measured number of the report is read from results.jsonl and
+cause.jsonl, except a few examples that were looked at with accuracy_q128
+--inspect (marked "checked with" below).  The description of the machine and
+of the build (ENV and ENV_TEXT below) is not: this script cannot know where
+the measurement ran, so edit ENV and ENV_TEXT when the measurement is repeated
+elsewhere.
+
+The text of the report exists in English and in Japanese.  LANG names the
+language of the page being built; T(en, ja) picks the text of an inline
+string, the module-level constants have one entry per language, and the long
+templates come in two versions with the same values, English first.  Keep the
+two versions in step when the text changes.
 """
 
 import html
@@ -21,17 +33,39 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# The machine and the build of the published run.
+# The language of the page being built, "en" or "ja"; main() sets it before
+# building each page.
+LANG = "en"
+
+
+def T(en, ja):
+    """The English or the Japanese text, whichever page is being built."""
+    return en if LANG == "en" else ja
+
+
+def cap(text):
+    """text with its first letter capitalized, for the start of a table cell"""
+    return text[:1].upper() + text[1:]
+
+
+def paren(text, note):
+    """text followed by a note in parentheses: 'text (note)' in English; in
+    Japanese the parentheses are full-width (U+FF08, U+FF09) and follow the
+    text without a space"""
+    return T(f"{text} ({note})", f"{text}（{note}）")
+
+
+def minutes(seconds):
+    """a duration in whole minutes as English prose: '10 minutes', '1 minute'"""
+    m = f"{seconds / 60:.0f}"
+    return f"{m} minute" if m == "1" else f"{m} minutes"
+
+
+# The machine and the build of the published run: the parts that read the
+# same in both languages, then the prose parts in each language.
 ENV = {
     "date": "2026-12-11",
-    "cpu": "AMD Ryzen 7 2700X（8 コア 16 スレッド、Zen+、AVX2・FMA 対応）",
     "memory": "31 GiB",
-    "os": "EndeavourOS（Arch Linux 系のローリングリリース）、Linux 7.3.7-arch1-1、glibc 2.44",
-    "compiler": "GCC 16.2.1 20260810（g++、libstdc++・libquadmath は同じ GCC のもの）",
-    "build": "CMake 4.5.1、Ninja 1.13.2",
-    "cmake": "CMAKE_BUILD_TYPE=Release、LIBAOINT_NATIVE=ON、LIBAOINT_ENABLE_HARDENING=ON、"
-             "LIBAOINT_ENABLE_WARNINGS=ON",
-    "version": "0.1.0（main ブランチ、コミット 379cd49）",
     "flags_lib": "/usr/bin/c++ -DLIBAOINT_DATADIR=\"/usr/share/libint/2.13.1\" -D_GLIBCXX_ASSERTIONS \\\n"
                  "    -Iinclude -Isrc -Isrc/engine \\\n"
                  "    -O3 -DNDEBUG -std=c++20 -fPIC -O3 -march=native -Wall -Wextra \\\n"
@@ -39,22 +73,58 @@ ENV = {
                  "    -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3",
     "flags_tool": "/usr/bin/c++ -Itests -Iinclude -O3 -DNDEBUG -std=gnu++20 \\\n"
                   "    benchmarks/accuracy_q128.cpp build/libaoint.a -lquadmath",
-    "basis": "Gaussian94 形式の基底関数ファイル（libint 2.13.1 のパッケージに付属するデータ、"
-             "/usr/share/libint/2.13.1/basis）",
+}
+ENV_TEXT = {
+    "en": {
+        "cpu": "AMD Ryzen 7 2700X (8 cores, 16 threads, Zen+, AVX2 and FMA support)",
+        "os": "EndeavourOS (a rolling release based on Arch Linux), Linux 7.3.7-arch1-1, glibc 2.44",
+        "compiler": "GCC 16.2.1 20260810 (g++; libstdc++ and libquadmath are from the same GCC)",
+        "build": "CMake 4.5.1, Ninja 1.13.2",
+        "cmake": "CMAKE_BUILD_TYPE=Release, LIBAOINT_NATIVE=ON, LIBAOINT_ENABLE_HARDENING=ON, "
+                 "LIBAOINT_ENABLE_WARNINGS=ON",
+        "version": "0.1.0 (main branch, commit 379cd49)",
+        "basis": "Basis set files in Gaussian94 format (the data shipped with the libint 2.13.1 package, "
+                 "/usr/share/libint/2.13.1/basis)",
+    },
+    "ja": {
+        "cpu": "AMD Ryzen 7 2700X（8 コア 16 スレッド、Zen+、AVX2・FMA 対応）",
+        "os": "EndeavourOS（Arch Linux 系のローリングリリース）、Linux 7.3.7-arch1-1、glibc 2.44",
+        "compiler": "GCC 16.2.1 20260810（g++、libstdc++・libquadmath は同じ GCC のもの）",
+        "build": "CMake 4.5.1、Ninja 1.13.2",
+        "cmake": "CMAKE_BUILD_TYPE=Release、LIBAOINT_NATIVE=ON、LIBAOINT_ENABLE_HARDENING=ON、"
+                 "LIBAOINT_ENABLE_WARNINGS=ON",
+        "version": "0.1.0（main ブランチ、コミット 379cd49）",
+        "basis": "Gaussian94 形式の基底関数ファイル（libint 2.13.1 のパッケージに付属するデータ、"
+                 "/usr/share/libint/2.13.1/basis）",
+    },
 }
 
 # Derivative order 0, 1, 2: one hue, light to dark (an ordinal ramp, checked
 # with the dataviz validator against the white chart surface).
 RAMP = ["#4fb3a2", "#16796e", "#08403a"]
-DERIV = ["積分値", "1 次微分", "2 次微分"]
+DERIV = {
+    "en": ["Integral values", "First derivatives", "Second derivatives"],
+    "ja": ["積分値", "1 次微分", "2 次微分"],
+}
 AM = "spdfghik"
 
+# The names of the molecules as written inside a sentence; table cells
+# capitalize them with cap().
 MOL = {
-    "water": "H₂O",
-    "benzene": "ベンゼン C₆H₆",
-    "ethanol": "エタノール C₂H₅OH",
-    "ticl4": "TiCl₄",
-    "random": "ランダムなシェル",
+    "en": {
+        "water": "H₂O",
+        "benzene": "benzene C₆H₆",
+        "ethanol": "ethanol C₂H₅OH",
+        "ticl4": "TiCl₄",
+        "random": "random shells",
+    },
+    "ja": {
+        "water": "H₂O",
+        "benzene": "ベンゼン C₆H₆",
+        "ethanol": "エタノール C₂H₅OH",
+        "ticl4": "TiCl₄",
+        "random": "ランダムなシェル",
+    },
 }
 BASIS = {
     "cc-pvdz": "cc-pVDZ", "cc-pvtz": "cc-pVTZ", "cc-pvqz": "cc-pVQZ", "cc-pv5z": "cc-pV5Z",
@@ -62,23 +132,60 @@ BASIS = {
     "cc-pvtz-jkfit": "cc-pVTZ-JKFIT", "cc-pv5z-jkfit": "cc-pV5Z-JKFIT",
     "def2-tzvp-jk": "def2-TZVP-JK", "random-shells": "—",
 }
+# The operators of the "ops" group: name and kernel g(r).
 OPS = [
-    ("erf_coulomb", "erf(ω<var>r</var>) / <var>r</var>", "ω = 0.4", "s<sup>n+1/2</sup> F<sub>n</sub>(sT)、s = ω² / (ρ + ω²)"),
-    ("erfc_coulomb", "erfc(ω<var>r</var>) / <var>r</var>", "ω = 0.4", "クーロンと erf の差"),
-    ("erfx_coulomb", "[λ erf(ω<var>r</var>) + σ erfc(ω<var>r</var>)] / <var>r</var>", "ω = 0.4、λ = 0.3、σ = 0.8", "クーロンと erf の一次結合"),
-    ("cgtg", "Σ c<sub>i</sub> exp(−γ<sub>i</sub><var>r</var>²)", "ジェミナル G", "閉じた式（指数関数）"),
-    ("cgtg_x_coulomb", "Σ c<sub>i</sub> exp(−γ<sub>i</sub><var>r</var>²) / <var>r</var>", "ジェミナル G", "Boys 関数の有限和"),
-    ("delcgtg2", "|∇ Σ c<sub>i</sub> exp(−γ<sub>i</sub><var>r</var>²)|²", "ジェミナル G", "閉じた式（ガウス核の γ 微分）"),
-    ("stg", "exp(−ζ<var>r</var>)", "ζ = 1.2", "(ζ / 2ρ)(J<sub>n−1</sub> − J<sub>n</sub>)、tanh-sinh 求積"),
-    ("stg_x_coulomb", "exp(−ζ<var>r</var>) / <var>r</var>", "ζ = 1.2", "J<sub>n</sub>、tanh-sinh 求積"),
-    ("delta", "δ³(<b>r</b>)", "—", "(ρ / 2π) e<sup>−T</sup>"),
-    ("r12", "<var>r</var>", "—", "Boys 関数の組み合わせ"),
+    ("erf_coulomb", "erf(ω<var>r</var>) / <var>r</var>"),
+    ("erfc_coulomb", "erfc(ω<var>r</var>) / <var>r</var>"),
+    ("erfx_coulomb", "[λ erf(ω<var>r</var>) + σ erfc(ω<var>r</var>)] / <var>r</var>"),
+    ("cgtg", "Σ c<sub>i</sub> exp(−γ<sub>i</sub><var>r</var>²)"),
+    ("cgtg_x_coulomb", "Σ c<sub>i</sub> exp(−γ<sub>i</sub><var>r</var>²) / <var>r</var>"),
+    ("delcgtg2", "|∇ Σ c<sub>i</sub> exp(−γ<sub>i</sub><var>r</var>²)|²"),
+    ("stg", "exp(−ζ<var>r</var>)"),
+    ("stg_x_coulomb", "exp(−ζ<var>r</var>) / <var>r</var>"),
+    ("delta", "δ³(<b>r</b>)"),
+    ("r12", "<var>r</var>"),
 ]
+# The parameters of each operator and the core integral G_n of the reference.
+OPS_TEXT = {
+    "en": {
+        "erf_coulomb": ("ω = 0.4", "s<sup>n+1/2</sup> F<sub>n</sub>(sT), s = ω² / (ρ + ω²)"),
+        "erfc_coulomb": ("ω = 0.4", "Difference of Coulomb and erf"),
+        "erfx_coulomb": ("ω = 0.4, λ = 0.3, σ = 0.8", "Linear combination of Coulomb and erf"),
+        "cgtg": ("Geminal G", "Closed form (exponential)"),
+        "cgtg_x_coulomb": ("Geminal G", "Finite sum of Boys functions"),
+        "delcgtg2": ("Geminal G", "Closed form (γ derivative of the Gaussian kernel)"),
+        "stg": ("ζ = 1.2", "(ζ / 2ρ)(J<sub>n−1</sub> − J<sub>n</sub>), tanh-sinh quadrature"),
+        "stg_x_coulomb": ("ζ = 1.2", "J<sub>n</sub>, tanh-sinh quadrature"),
+        "delta": ("—", "(ρ / 2π) e<sup>−T</sup>"),
+        "r12": ("—", "Combination of Boys functions"),
+    },
+    "ja": {
+        "erf_coulomb": ("ω = 0.4", "s<sup>n+1/2</sup> F<sub>n</sub>(sT)、s = ω² / (ρ + ω²)"),
+        "erfc_coulomb": ("ω = 0.4", "クーロンと erf の差"),
+        "erfx_coulomb": ("ω = 0.4、λ = 0.3、σ = 0.8", "クーロンと erf の一次結合"),
+        "cgtg": ("ジェミナル G", "閉じた式（指数関数）"),
+        "cgtg_x_coulomb": ("ジェミナル G", "Boys 関数の有限和"),
+        "delcgtg2": ("ジェミナル G", "閉じた式（ガウス核の γ 微分）"),
+        "stg": ("ζ = 1.2", "(ζ / 2ρ)(J<sub>n−1</sub> − J<sub>n</sub>)、tanh-sinh 求積"),
+        "stg_x_coulomb": ("ζ = 1.2", "J<sub>n</sub>、tanh-sinh 求積"),
+        "delta": ("—", "(ρ / 2π) e<sup>−T</sup>"),
+        "r12": ("—", "Boys 関数の組み合わせ"),
+    },
+}
 OPNAME = {
-    "coulomb": "クーロン 1 / <var>r</var>", "erf_coulomb": "erf_coulomb", "erfc_coulomb": "erfc_coulomb",
-    "erfx_coulomb": "erfx_coulomb", "cgtg": "cgtg", "cgtg_x_coulomb": "cgtg_x_coulomb",
-    "delcgtg2": "delcgtg2", "stg": "stg", "stg_x_coulomb": "stg_x_coulomb", "delta": "delta",
-    "r12": "r12", "overlap": "重なり", "kinetic": "運動エネルギー", "nuclear": "核引力（点電荷）",
+    "en": {
+        "coulomb": "Coulomb 1 / <var>r</var>", "erf_coulomb": "erf_coulomb", "erfc_coulomb": "erfc_coulomb",
+        "erfx_coulomb": "erfx_coulomb", "cgtg": "cgtg", "cgtg_x_coulomb": "cgtg_x_coulomb",
+        "delcgtg2": "delcgtg2", "stg": "stg", "stg_x_coulomb": "stg_x_coulomb", "delta": "delta",
+        "r12": "r12", "overlap": "Overlap", "kinetic": "Kinetic energy",
+        "nuclear": "Nuclear attraction (point charges)",
+    },
+    "ja": {
+        "coulomb": "クーロン 1 / <var>r</var>", "erf_coulomb": "erf_coulomb", "erfc_coulomb": "erfc_coulomb",
+        "erfx_coulomb": "erfx_coulomb", "cgtg": "cgtg", "cgtg_x_coulomb": "cgtg_x_coulomb",
+        "delcgtg2": "delcgtg2", "stg": "stg", "stg_x_coulomb": "stg_x_coulomb", "delta": "delta",
+        "r12": "r12", "overlap": "重なり", "kinetic": "運動エネルギー", "nuclear": "核引力（点電荷）",
+    },
 }
 
 
@@ -227,8 +334,8 @@ def share(a, b):
 
 def sysname(mol, basis):
     if mol == "random":
-        return MOL[mol]
-    return f"{MOL[mol]} / {BASIS.get(basis, basis)}"
+        return MOL[LANG][mol]
+    return f"{MOL[LANG][mol]} / {BASIS.get(basis, basis)}"
 
 
 def cell(c):
@@ -293,7 +400,7 @@ def marker(i, x, y):
 
 def legend():
     items = []
-    for i, name in enumerate(DERIV):
+    for i, name in enumerate(DERIV[LANG]):
         items.append(
             '<span class="acc-key"><svg viewBox="0 0 34 12" aria-hidden="true">'
             f'<line x1="1" y1="6" x2="33" y2="6" stroke="{RAMP[i]}" stroke-width="2" stroke-linecap="round"/>'
@@ -349,7 +456,7 @@ def panel(title, xs, xlabels, xtitle, ytitle, series, ylo, yhi, ylabel, tips, ti
                 s.append(marker(i, X(x), Y(y)))
     s.append("</svg>")
     tip = {"w": W, "top": top, "x": [round(X(x), 1) for x in xs], "title": tip_titles,
-           "rows": [{"name": DERIV[i], "color": RAMP[i], "v": tips[i]} for i in range(len(series))]}
+           "rows": [{"name": DERIV[LANG][i], "color": RAMP[i], "v": tips[i]} for i in range(len(series))]}
     return (f'<div class="acc-panel" data-tip="{html.escape(json.dumps(tip, ensure_ascii=False))}">'
             + "".join(s) + "</div>")
 
@@ -370,12 +477,14 @@ def ccdf_panels(panels):
             n = r["samples"]
             counts = [sum(r["hist"][k + 21:]) for k in ks]
             series.append([math.log10(c / n) if c else None for c in counts])
-            tips.append([f"{100.0 * c / n:.3g}%（{c:,} 個）" if c else "0" for c in counts])
+            tips.append([T(f"{100.0 * c / n:.3g}% ({c:,} values)", f"{100.0 * c / n:.3g}%（{c:,} 個）")
+                         if c else "0" for c in counts])
         out.append(panel(
-            title, ks, lambda x, y, i: pow10(x, y, ks[i]), "絶対誤差", "この誤差以上の値の割合", series,
+            title, ks, lambda x, y, i: pow10(x, y, ks[i]), T("Absolute error", "絶対誤差"),
+            T("Fraction of values with at least this error", "この誤差以上の値の割合"), series,
             ylo, 0,
             lambda x, y, k: f'<text class="acc-tick" x="{x:.1f}" y="{y:.1f}" text-anchor="end">{labels[k]}</text>',
-            tips, [f"誤差 ≥ 10{str(k).translate(SUP)}" for k in ks], label_every=2))
+            tips, [T("Error", "誤差") + f" ≥ 10{str(k).translate(SUP)}" for k in ks], label_every=2))
     return "".join(out)
 
 
@@ -394,15 +503,23 @@ def byl_panel(title, res, group, cls, ylo, yhi):
         tips.append(ts)
     return panel(
         title, Ls,
-        lambda x, y, i: f'<text class="acc-tick" x="{x:.1f}" y="{y:.1f}" text-anchor="middle">{i}（{AM[i]}）</text>',
-        "組の中で最大の角運動量 L", "最大絶対誤差", series, ylo, yhi,
-        lambda x, y, k: pow10(x, y, k, "end"), tips, [f"L = {L}（{AM[L]}）" for L in Ls],
-        refline=(math.log10(2.220446049250313e-16), "倍精度の計算機イプシロン 2.2×10⁻¹⁶"))
+        lambda x, y, i: f'<text class="acc-tick" x="{x:.1f}" y="{y:.1f}" text-anchor="middle">{paren(i, AM[i])}</text>',
+        T("Maximum angular momentum L in the tuple", "組の中で最大の角運動量 L"),
+        T("Maximum absolute error", "最大絶対誤差"), series, ylo, yhi,
+        lambda x, y, k: pow10(x, y, k, "end"), tips, [paren(f"L = {L}", AM[L]) for L in Ls],
+        refline=(math.log10(2.220446049250313e-16),
+                 T("Double-precision machine epsilon 2.2×10⁻¹⁶", "倍精度の計算機イプシロン 2.2×10⁻¹⁶")))
 
 
+# The script that adds the crosshair and the tooltips to the line charts;
+# @@COMMENT@@ is replaced by CHART_COMMENT in the language of the page.
+CHART_COMMENT = {
+    "en": "Crosshair and tooltips for the figures (all values also appear in the tables)",
+    "ja": "図のクロスヘアとツールチップ（値はすべて表にもあります）",
+}
 CHART_SCRIPT = r"""
   <script>
-  // 図のクロスヘアとツールチップ（値はすべて表にもあります）
+  // @@COMMENT@@
   (() => {
     "use strict";
     for (const panel of document.querySelectorAll(".acc-panel[data-tip]")) {
@@ -481,17 +598,22 @@ CHART_SCRIPT = r"""
 
 def byl_table(res, group, deriv, label):
     head = [
-        [("L", 'rowspan="2"'), ("最大の角運動量が L の組（mix）", 'colspan="6" class="acc-colgroup"'),
-         ("4 つとも角運動量 L の組（top）", 'colspan="5" class="acc-colgroup"')],
-        [N("組の数"), N("値の数"), N("絶対・最大"), N("99% 点"), N("RMS"), N("相対・最大"),
-         N("組の数"), N("値の数"), N("絶対・最大"), N("RMS"), N("相対・最大")],
+        [("L", 'rowspan="2"'),
+         (T("Tuples with maximum angular momentum L (mix)", "最大の角運動量が L の組（mix）"),
+          'colspan="6" class="acc-colgroup"'),
+         (T("Tuples with all four shells of angular momentum L (top)", "4 つとも角運動量 L の組（top）"),
+          'colspan="5" class="acc-colgroup"')],
+        [N(T("Tuples", "組の数")), N(T("Values", "値の数")), N(T("Abs. max", "絶対・最大")),
+         N(T("99th pct.", "99% 点")), N("RMS"), N(T("Rel. max", "相対・最大")),
+         N(T("Tuples", "組の数")), N(T("Values", "値の数")), N(T("Abs. max", "絶対・最大")), N("RMS"),
+         N(T("Rel. max", "相対・最大"))],
     ]
     rows = []
     for L in range(0, 7):
         m, t = res.get(group, deriv, L, "mix"), res.get(group, deriv, L, "top")
         if not m and not t:
             continue
-        row = [("th", f"{L}（{AM[L]}）")]
+        row = [("th", paren(L, AM[L]))]
         if m:
             row += [("num", num(m["tasks"])), ("num", num(m["samples"])), ("num", e(m["max_abs"])),
                     ("num", e(m["p99_abs"])), ("num", e(m["rms_abs"])), ("num", e(m["max_rel"]))]
@@ -504,7 +626,7 @@ def byl_table(res, group, deriv, label):
             row += [("num", "—")] * 5
         rows.append(row)
     m, t = res.get(group, deriv, -1, "mix"), res.get(group, deriv, -1, "top")
-    rows.append([("th", "全体"), ("num", num(m["tasks"])), ("num", num(m["samples"])),
+    rows.append([("th", T("All", "全体")), ("num", num(m["tasks"])), ("num", num(m["samples"])),
                  ("num", e(m["max_abs"])), ("num", e(m["p99_abs"])), ("num", e(m["rms_abs"])),
                  ("num", e(m["max_rel"])), ("num", num(t["tasks"])), ("num", num(t["samples"])),
                  ("num", e(t["max_abs"])), ("num", e(t["rms_abs"])), ("num", e(t["max_rel"]))])
@@ -512,66 +634,74 @@ def byl_table(res, group, deriv, label):
 
 
 def hist_table(res):
-    head = [[("絶対誤差", 'rowspan="2"'), ("実在の分子と基底関数", 'colspan="3" class="acc-colgroup"'),
-             ("ランダムなシェル", 'colspan="3" class="acc-colgroup"')],
-            [N(d) for d in DERIV] * 2]
+    head = [[(T("Absolute error", "絶対誤差"), 'rowspan="2"'),
+             (T("Real molecules and basis sets", "実在の分子と基底関数"), 'colspan="3" class="acc-colgroup"'),
+             (T("Random shells", "ランダムなシェル"), 'colspan="3" class="acc-colgroup"')],
+            [N(d) for d in DERIV[LANG]] * 2]
     recs = [res.both(g, d) for g in ("eri4", "rand") for d in range(3)]
     rows = []
     for b in range(15):
         if not any(r["hist"][b] for r in recs):
             continue
         if b == 0:
-            name = "10<sup>−20</sup> 未満"
+            name = T("Below 10<sup>−20</sup>", "10<sup>−20</sup> 未満")
         elif b == 14:
-            name = "10<sup>−7</sup> 以上"
+            name = T("10<sup>−7</sup> or more", "10<sup>−7</sup> 以上")
         else:
-            name = f"10<sup>−{21 - b}</sup> 以上 10<sup>−{20 - b}</sup> 未満"
+            name = T(f"10<sup>−{21 - b}</sup> to below 10<sup>−{20 - b}</sup>",
+                     f"10<sup>−{21 - b}</sup> 以上 10<sup>−{20 - b}</sup> 未満")
         rows.append([("th", name)] + [
-            ("num", f'{num(r["hist"][b])}（{share(r["hist"][b], r["samples"])}）'
+            ("num", paren(num(r["hist"][b]), share(r["hist"][b], r["samples"]))
              if r["hist"][b] else "0") for r in recs])
-    rows.append([("th", "合計")] + [("num", num(r["samples"])) for r in recs])
-    return table(head, rows, "4 中心クーロン積分の絶対誤差の分布", "acc-table acc-wide acc-compact")
+    rows.append([("th", T("Total", "合計"))] + [("num", num(r["samples"])) for r in recs])
+    return table(head, rows, T("Distribution of the absolute error of four-center Coulomb integrals",
+                               "4 中心クーロン積分の絶対誤差の分布"), "acc-table acc-wide acc-compact")
 
 
 def system_table(res, group):
-    head = [[("分子 / 基底関数", 'rowspan="2"'), ("積分値", 'colspan="3" class="acc-colgroup"'),
-             ("1 次微分", 'colspan="3" class="acc-colgroup"'),
-             ("2 次微分", 'colspan="3" class="acc-colgroup"')],
-            [N("値の数"), N("絶対・最大"), N("相対・最大")] * 3]
+    head = [[(T("Molecule / basis set", "分子 / 基底関数"), 'rowspan="2"')]
+            + [(d, 'colspan="3" class="acc-colgroup"') for d in DERIV[LANG]],
+            [N(T("Values", "値の数")), N(T("Abs. max", "絶対・最大")), N(T("Rel. max", "相対・最大"))] * 3]
     rows = []
     for mol, basis in res.systems(group):
-        row = [("th", sysname(mol, basis))]
+        row = [("th", cap(sysname(mol, basis)))]
         for d in range(3):
             r = res.both(group, d, mol=mol, basis=basis)
             row += [("num", num(r["samples"])), ("num", e(r["max_abs"])), ("num", e(r["max_rel"]))]
         rows.append(row)
-    return table(head, rows, "分子と基底関数ごとの誤差", "acc-table acc-wide")
+    return table(head, rows, T("Errors by molecule and basis set", "分子と基底関数ごとの誤差"), "acc-table acc-wide")
 
 
 def worst_table(res, groups):
-    head = [["微分", "分子 / 基底関数", "組", N("libaoint の値"), N("参照値（4 倍精度）"),
-             N("絶対誤差"), N("シェルセットの最大")]]
+    head = [[T("Derivatives", "微分"), T("Molecule / basis set", "分子 / 基底関数"), T("Tuple", "組"),
+             N(T("libaoint value", "libaoint の値")), N(T("Reference value (quadruple precision)", "参照値（4 倍精度）")),
+             N(T("Absolute error", "絶対誤差")), N(T("Shell set maximum", "シェルセットの最大"))]]
     rows = []
     for group, gname in groups:
-        for kind, kname in (("worst_abs", "絶対誤差が最大"), ("worst_rel", "相対誤差が最大")):
-            rows.append(("group", f"{gname}：{kname}の値", 7))
+        for kind, kname in (("worst_abs", T("values with the largest absolute error", "絶対誤差が最大")),
+                            ("worst_rel", T("values with the largest relative error", "相対誤差が最大"))):
+            rows.append(("group", T(f"{gname}: {kname}", f"{gname}：{kname}の値"), 7))
             for d in range(3):
                 w = parse_worst(res.both(group, d)[kind])
-                rows.append([("th", DERIV[d]), ("nw", sysname(w["mol"], w["basis"])),
+                rows.append([("th", DERIV[LANG][d]), ("nw", cap(sysname(w["mol"], w["basis"]))),
                              ("td", w["quartet"], 'class="acc-mono"'),
                              ("num", w["value"]), ("num", w["ref"][:26]), ("num", e(w["err"])),
                              ("num", e(w["bmax"]))])
-    return table(head, rows, "誤差が最大だった値", "acc-table acc-wide")
+    return table(head, rows, T("Values with the largest errors", "誤差が最大だった値"), "acc-table acc-wide")
 
 
 def screening_table(res):
-    head = [[("対象", 'rowspan="2"'), ("微分", 'rowspan="2"'), ("比べた組", 'rowspan="2" class="num"'),
-             ("既定の設定（Original）", 'colspan="4" class="acc-colgroup"'),
+    head = [[(T("Quantity", "対象"), 'rowspan="2"'), (T("Derivatives", "微分"), 'rowspan="2"'),
+             (T("Tuples compared", "比べた組"), 'rowspan="2" class="num"'),
+             (T("Default settings (Original)", "既定の設定（Original）"), 'colspan="4" class="acc-colgroup"'),
              ("Conservative", 'colspan="3" class="acc-colgroup"'),
              ("precision&nbsp;=&nbsp;0", 'class="acc-colgroup"')],
-            [N("0 とされた組"), N("うち値が<br>10<sup>−12</sup> 以上"), N("落とされた<br>値の最大"),
-             N("計算した組の<br>誤差の最大"),
-             N("0 とされた組"), N("落とされた<br>値の最大"), N("計算した組の<br>誤差の最大"), N("誤差の最大")]]
+            [N(T("Tuples treated as 0", "0 とされた組")),
+             N(T("Of which value<br>≥ 10<sup>−12</sup>", "うち値が<br>10<sup>−12</sup> 以上")),
+             N(T("Largest<br>dropped value", "落とされた<br>値の最大")),
+             N(T("Max error of<br>computed tuples", "計算した組の<br>誤差の最大")),
+             N(T("Tuples treated as 0", "0 とされた組")), N(T("Largest<br>dropped value", "落とされた<br>値の最大")),
+             N(T("Max error of<br>computed tuples", "計算した組の<br>誤差の最大")), N(T("Max error", "誤差の最大"))]]
     rows = []
 
     def add(name, recs_of):
@@ -579,75 +709,87 @@ def screening_table(res):
             r = recs_of(d)
             if not r:
                 continue
-            rows.append([("th", name), ("nw", DERIV[d]), ("num", num(r["tasks"])),
-                         ("num", f'{num(r["def_screened_tasks"])}（{pct(r["def_screened_tasks"], r["tasks"])}）'),
+            rows.append([("th", name), ("nw", DERIV[LANG][d]), ("num", num(r["tasks"])),
+                         ("num", paren(num(r["def_screened_tasks"]), pct(r["def_screened_tasks"], r["tasks"]))),
                          ("num", num(r["def_dropped_ge"][2])),
                          ("num", e(r["def_max_dropped"])), ("num", e(r["def_max_kept"])),
-                         ("num", f'{num(r["cons_screened_tasks"])}（{pct(r["cons_screened_tasks"], r["tasks"])}）'),
+                         ("num", paren(num(r["cons_screened_tasks"]), pct(r["cons_screened_tasks"], r["tasks"]))),
                          ("num", e(r["cons_max_dropped"])), ("num", e(r["cons_max_kept"])),
                          ("num", e(r["max_abs"]))])
 
-    add("4 中心（実在の分子）", lambda d: res.both("eri4", d))
-    add("4 中心（ランダム）", lambda d: res.both("rand", d))
-    add("3 中心 (P|cd)", lambda d: res.get("df", d, braket="xs_xx"))
-    add("2 中心 (P|Q)", lambda d: res.get("df", d, braket="xs_xs"))
-    add("他の演算子 10 種",
+    add(T("4-center (real molecules)", "4 中心（実在の分子）"), lambda d: res.both("eri4", d))
+    add(T("4-center (random)", "4 中心（ランダム）"), lambda d: res.both("rand", d))
+    add(T("3-center (P|cd)", "3 中心 (P|cd)"), lambda d: res.get("df", d, braket="xs_xx"))
+    add(T("2-center (P|Q)", "2 中心 (P|Q)"), lambda d: res.get("df", d, braket="xs_xs"))
+    add(T("10 other operators", "他の演算子 10 種"),
         lambda d: combine([res.get("ops", d, oper=o[0]) for o in OPS if res.get("ops", d, oper=o[0])]))
-    return table(head, rows, "精度の設定と 4 つ組のスクリーニング", "acc-table acc-wide acc-compact")
+    return table(head, rows, T("Precision settings and quartet screening", "精度の設定と 4 つ組のスクリーニング"),
+                 "acc-table acc-wide acc-compact")
 
 
 def screening_l_table(res):
     """default settings, real molecules: by the largest angular momentum"""
-    head = [[("L", 'rowspan="2"'), ("比べた組", 'rowspan="2" class="num"'),
-             ("0 とされた組", 'rowspan="2" class="num"'),
-             ("そのうち、比べた値の最大が次の大きさ以上だった組", 'colspan="4" class="acc-colgroup"'),
-             ("落とされた値の最大", 'rowspan="2" class="num"')],
+    head = [[("L", 'rowspan="2"'), (T("Tuples compared", "比べた組"), 'rowspan="2" class="num"'),
+             (T("Tuples treated as 0", "0 とされた組"), 'rowspan="2" class="num"'),
+             (T("Of these, tuples whose largest compared value was at least",
+                "そのうち、比べた値の最大が次の大きさ以上だった組"), 'colspan="4" class="acc-colgroup"'),
+             (T("Largest dropped value", "落とされた値の最大"), 'rowspan="2" class="num"')],
             [N("10<sup>−16</sup>"), N("10<sup>−14</sup>"), N("10<sup>−12</sup>"), N("10<sup>−10</sup>")]]
     rows = []
     for d in range(3):
-        rows.append(("group", DERIV[d], 8))
+        rows.append(("group", DERIV[LANG][d], 8))
         for L in range(0, 7):
             r = res.both("eri4", d, L)
             if not r:
                 continue
-            rows.append([("th", f"{L}（{AM[L]}）"), ("num", num(r["tasks"])),
-                         ("num", f'{num(r["def_screened_tasks"])}（{pct(r["def_screened_tasks"], r["tasks"])}）')]
+            rows.append([("th", paren(L, AM[L])), ("num", num(r["tasks"])),
+                         ("num", paren(num(r["def_screened_tasks"]), pct(r["def_screened_tasks"], r["tasks"])))]
                         + [("num", num(n)) for n in r["def_dropped_ge"]]
                         + [("num", e(r["def_max_dropped"]))])
-    return table(head, rows, "既定の設定で 0 とされた組（角運動量ごと）", "acc-table acc-wide")
+    return table(head, rows, T("Tuples treated as 0 with the default settings (by angular momentum)",
+                               "既定の設定で 0 とされた組（角運動量ごと）"), "acc-table acc-wide")
 
 
 def screening_system_table(res):
-    head = [["分子 / 基底関数", N("比べた組"), N("既定で 0 とされた組"), N("うち値が 10<sup>−12</sup> 以上"),
-             N("既定で落とされた値の最大"), N("Conservative で落とされた値の最大")]]
+    head = [[T("Molecule / basis set", "分子 / 基底関数"), N(T("Tuples compared", "比べた組")),
+             N(T("Treated as 0 by default", "既定で 0 とされた組")),
+             N(T("Of which value ≥ 10<sup>−12</sup>", "うち値が 10<sup>−12</sup> 以上")),
+             N(T("Largest value dropped by default", "既定で落とされた値の最大")),
+             N(T("Largest value dropped by Conservative", "Conservative で落とされた値の最大"))]]
     rows = []
     for mol, basis in res.systems("eri4"):
         r = combine([x for d in range(3) for c in ("mix", "top")
                      for x in [res.get("eri4", d, -1, c, mol=mol, basis=basis)] if x])
-        rows.append([("th", sysname(mol, basis)), ("num", num(r["tasks"])),
-                     ("num", f'{num(r["def_screened_tasks"])}（{pct(r["def_screened_tasks"], r["tasks"])}）'),
+        rows.append([("th", cap(sysname(mol, basis))), ("num", num(r["tasks"])),
+                     ("num", paren(num(r["def_screened_tasks"]), pct(r["def_screened_tasks"], r["tasks"]))),
                      ("num", num(r["def_dropped_ge"][2])), ("num", e(r["def_max_dropped"])),
                      ("num", e(r["cons_max_dropped"]))])
-    return table(head, rows, "分子と基底関数ごとの 4 つ組のスクリーニング", "acc-table acc-wide")
+    return table(head, rows, T("Quartet screening by molecule and basis set", "分子と基底関数ごとの 4 つ組のスクリーニング"),
+                 "acc-table acc-wide")
 
 
 def dropped_table(res):
-    head = [["微分", "分子 / 基底関数", "組", N("落とされた値（参照値）"), N("precision = 0 での libaoint の値")]]
+    head = [[T("Derivatives", "微分"), T("Molecule / basis set", "分子 / 基底関数"), T("Tuple", "組"),
+             N(T("Dropped value (reference value)", "落とされた値（参照値）")),
+             N(T("libaoint value with precision = 0", "precision = 0 での libaoint の値"))]]
     rows = []
     for d in range(3):
         w = parse_worst(res.both("eri4", d)["worst_dropped"])
-        rows.append([("th", DERIV[d]), ("nw", sysname(w["mol"], w["basis"])), ("td", w["quartet"], 'class="acc-mono"'),
+        rows.append([("th", DERIV[LANG][d]), ("nw", cap(sysname(w["mol"], w["basis"]))), ("td", w["quartet"], 'class="acc-mono"'),
                      ("num", w["ref"][:26]), ("num", w["value"])])
-    return table(head, rows, "既定の設定で落とされた値が最大だった組", "acc-table acc-wide")
+    return table(head, rows, T("Tuples with the largest values dropped by the default settings",
+                               "既定の設定で落とされた値が最大だった組"), "acc-table acc-wide")
 
 
 def range_table(res):
-    """4-centre Coulomb, real molecules: by groups of L"""
-    groups = [("s・p・d だけの組（L ≤ 2）", 0, 2), ("f を含む組（L = 3）", 3, 3),
-              ("g を含む組（L = 4）", 4, 4), ("h・i を含む組（L ≥ 5）", 5, 6)]
-    head = [[("組の中で最大の角運動量 L", 'rowspan="2"')] +
-            [(d, 'colspan="3" class="acc-colgroup"') for d in DERIV],
-            [N("値の数"), N("絶対・最大"), N("相対・最大")] * 3]
+    """4-center Coulomb, real molecules: by groups of L"""
+    groups = [(T("s, p and d only (L ≤ 2)", "s・p・d だけの組（L ≤ 2）"), 0, 2),
+              (T("Containing f (L = 3)", "f を含む組（L = 3）"), 3, 3),
+              (T("Containing g (L = 4)", "g を含む組（L = 4）"), 4, 4),
+              (T("Containing h or i (L ≥ 5)", "h・i を含む組（L ≥ 5）"), 5, 6)]
+    head = [[(T("Maximum angular momentum L in the tuple", "組の中で最大の角運動量 L"), 'rowspan="2"')] +
+            [(d, 'colspan="3" class="acc-colgroup"') for d in DERIV[LANG]],
+            [N(T("Values", "値の数")), N(T("Abs. max", "絶対・最大")), N(T("Rel. max", "相対・最大"))] * 3]
     rows = []
     for name, lo, hi in groups:
         row = [("th", name)]
@@ -657,18 +799,20 @@ def range_table(res):
             row += ([("num", num(r["samples"])), ("num", e(r["max_abs"])), ("num", e(r["max_rel"]))]
                     if r else [("num", "—")] * 3)
         rows.append(row)
-    row = [("th", "全体")]
+    row = [("th", T("All", "全体"))]
     for d in range(3):
         r = res.both("eri4", d)
         row += [("num", num(r["samples"])), ("num", e(r["max_abs"])), ("num", e(r["max_rel"]))]
     rows.append(row)
-    return table(head, rows, "4 中心クーロン積分の誤差（角運動量の範囲ごと）", "acc-table acc-wide")
+    return table(head, rows, T("Errors of four-center Coulomb integrals (by angular momentum range)",
+                               "4 中心クーロン積分の誤差（角運動量の範囲ごと）"), "acc-table acc-wide")
 
 
 def plain_table(rows_spec, label):
     """rows: (name, deriv text, record)"""
-    head = [["積分", "微分", N("組の数"), N("値の数"), N("値の最大"), N("絶対・最大"), N("99% 点"), N("RMS"),
-             N("相対・最大"), N("相対・99% 点")]]
+    head = [[T("Integral", "積分"), T("Derivatives", "微分"), N(T("Tuples", "組の数")), N(T("Values", "値の数")),
+             N(T("Largest value", "値の最大")), N(T("Abs. max", "絶対・最大")), N(T("99th pct.", "99% 点")), N("RMS"),
+             N(T("Rel. max", "相対・最大")), N(T("Rel. 99th pct.", "相対・99% 点"))]]
     rows = []
     for name, dname, r in rows_spec:
         if isinstance(name, tuple):
@@ -684,10 +828,10 @@ def plain_table(rows_spec, label):
 def generic_byl(res, group, kinds, label):
     """max absolute error by L: kinds = [(column name, kwargs)]"""
     head = [[("L", 'rowspan="2"')] + [(k[0], 'colspan="3" class="acc-colgroup"') for k in kinds],
-            [N(d) for d in DERIV] * len(kinds)]
+            [N(d) for d in DERIV[LANG]] * len(kinds)]
     rows = []
     for L in range(0, 8):
-        cells, any_ = [("th", f"{L}（{AM[L]}）")], False
+        cells, any_ = [("th", paren(L, AM[L]))], False
         for _, kw in kinds:
             for d in range(3):
                 r = res.get(group, d, L, **kw)
@@ -708,7 +852,10 @@ EPS = 2.220446049250313e-16
 # categories (dataviz validator, white chart surface), also told apart by the
 # shape of the mark
 PATH_COLORS = ["#b4541f", "#0b8a7a"]
-PATH_NAMES = ["既定の経路（Direct Rys）", "一般 MD 経路"]
+PATH_NAMES = {
+    "en": ["Default path (Direct Rys)", "General MD path"],
+    "ja": ["既定の経路（Direct Rys）", "一般 MD 経路"],
+}
 
 
 class Cause:
@@ -793,46 +940,54 @@ def top_name(L):
 
 
 def cause_roots_table(c):
-    head = [[("根の数 N", 'rowspan="2"'), ("T の数", 'rowspan="2" class="num"'),
-             ("根 t²", 'colspan="2" class="acc-colgroup"'), ("重み", 'colspan="2" class="acc-colgroup"')],
-            [N("相対誤差・最大"), N("RMS"), N("相対誤差・最大"), N("RMS")]]
+    head = [[(T("Number of roots N", "根の数 N"), 'rowspan="2"'),
+             (T("Number of T values", "T の数"), 'rowspan="2" class="num"'),
+             (T("Roots t²", "根 t²"), 'colspan="2" class="acc-colgroup"'),
+             (T("Weights", "重み"), 'colspan="2" class="acc-colgroup"')],
+            [N(T("Rel. error, max", "相対誤差・最大")), N("RMS"), N(T("Rel. error, max", "相対誤差・最大")), N("RMS")]]
     rows = [[("th", str(r["N"])), ("num", num(r["T_values"])), ("num", e(r["max_root"])),
              ("num", e(r["rms_root"])), ("num", e(r["max_weight"])), ("num", e(r["rms_weight"]))]
             for r in sorted(c.roots, key=lambda r: r["N"])]
-    return table(head, rows, "Rys 求積の根と重みの誤差", "acc-table")
+    return table(head, rows, T("Errors of the Rys quadrature roots and weights", "Rys 求積の根と重みの誤差"), "acc-table")
 
 
 def cause_paths_table(c):
-    head = [[("組", 'rowspan="2"'), ("組の数", 'rowspan="2" class="num"'),
-             ("うち Rys 求積", 'rowspan="2" class="num"'), ("値の数", 'rowspan="2" class="num"'),
-             ("既定の経路", 'colspan="2" class="acc-colgroup"'),
-             ("根と重みを正確な値に", 'colspan="2" class="acc-colgroup"'),
-             ("一般 MD 経路", 'colspan="2" class="acc-colgroup"')],
-            [N("最大"), N("RMS")] * 3]
+    head = [[(T("Tuple", "組"), 'rowspan="2"'), (T("Tuples", "組の数"), 'rowspan="2" class="num"'),
+             (T("Of which Rys", "うち Rys 求積"), 'rowspan="2" class="num"'),
+             (T("Values", "値の数"), 'rowspan="2" class="num"'),
+             (T("Default path", "既定の経路"), 'colspan="2" class="acc-colgroup"'),
+             (T("Exact roots and weights", "根と重みを正確な値に"), 'colspan="2" class="acc-colgroup"'),
+             (T("General MD path", "一般 MD 経路"), 'colspan="2" class="acc-colgroup"')],
+            [N(T("Max", "最大")), N("RMS")] * 3]
     rows = []
-    for cls, name in (("top", "4 つとも角運動量 L の組（top）"), ("mix", "最大の角運動量が L の組（mix）")):
+    for cls, name in (("top", T("Tuples with all four shells of angular momentum L (top)", "4 つとも角運動量 L の組（top）")),
+                      ("mix", T("Tuples with maximum angular momentum L (mix)", "最大の角運動量が L の組（mix）"))):
         rows.append(("group", name, 10))
         for L in range(2, 7):
             v = c.stratum(cls, L)
             if not v:
                 continue
             els = [x for r in v for x in r["elements"]]
-            row = [("th", top_name(L) if cls == "top" else f"L = {L}（{AM[L]}）"), ("num", num(len(v))),
+            row = [("th", top_name(L) if cls == "top" else paren(f"L = {L}", AM[L])), ("num", num(len(v))),
                    ("num", num(sum(1 for r in v if r["rys"] > 0))), ("num", num(len(els)))]
             for i in (Cause.ERR, Cause.EXACT, Cause.GENERAL):
                 row += [("num", e(max(x[i] for x in els))), ("num", e(rms(x[i] for x in els)))]
             rows.append(row)
-    return table(head, rows, "同じ値を 3 通りに計算したときの絶対誤差", "acc-table acc-wide acc-compact")
+    return table(head, rows, T("Absolute errors when the same values are computed in three ways",
+                               "同じ値を 3 通りに計算したときの絶対誤差"), "acc-table acc-wide acc-compact")
 
 
 BMAX_MIN = 1e-10  # relative errors are compared for shell sets at least this large
 
 
 def cause_distance_table(c):
-    head = [[("組", 'rowspan="2"'), ("別々の原子にある対", 'rowspan="2"'), ("組の数", 'rowspan="2" class="num"'),
-             ("既定の経路", 'colspan="2" class="acc-colgroup"'), ("一般 MD 経路", 'colspan="2" class="acc-colgroup"')],
-            [N("中央値"), N("最大")] * 2]
-    names = ["なし（両方の対が 1 つの原子の上）", "片方の対だけ", "両方の対"]
+    head = [[(T("Tuple", "組"), 'rowspan="2"'), (T("Pairs on different atoms", "別々の原子にある対"), 'rowspan="2"'),
+             (T("Tuples", "組の数"), 'rowspan="2" class="num"'),
+             (T("Default path", "既定の経路"), 'colspan="2" class="acc-colgroup"'),
+             (T("General MD path", "一般 MD 経路"), 'colspan="2" class="acc-colgroup"')],
+            [N(T("Median", "中央値")), N(T("Max", "最大"))] * 2]
+    names = T(["None (each pair on a single atom)", "One pair only", "Both pairs"],
+              ["なし（両方の対が 1 つの原子の上）", "片方の対だけ", "両方の対"])
     rows = []
     for L in range(2, 7):
         for ns in range(3):
@@ -845,15 +1000,17 @@ def cause_distance_table(c):
                 rel = [quartet_rel(r, i) for r in v]
                 row += [("num", e(median(rel))), ("num", e(max(rel)))]
             rows.append(row)
-    return table(head, rows, "対の 2 つの中心が離れているかどうかと相対誤差", "acc-table")
+    return table(head, rows, T("Relative error and whether the two centers of a pair are apart",
+                               "対の 2 つの中心が離れているかどうかと相対誤差"), "acc-table")
 
 
 def cause_order_table(c):
-    head = [[("組", 'rowspan="2"'), ("組の数", 'rowspan="2" class="num"'), ("値の数", 'rowspan="2" class="num"'),
-             ("鋭い方を先に", 'colspan="2" class="acc-colgroup"'),
-             ("広がった方を先に", 'colspan="2" class="acc-colgroup"'),
-             ("一般 MD 経路", 'colspan="2" class="acc-colgroup"')],
-            [N("最大"), N("RMS")] * 3]
+    head = [[(T("Tuple", "組"), 'rowspan="2"'), (T("Tuples", "組の数"), 'rowspan="2" class="num"'),
+             (T("Values", "値の数"), 'rowspan="2" class="num"'),
+             (T("Tight shell first", "鋭い方を先に"), 'colspan="2" class="acc-colgroup"'),
+             (T("Diffuse shell first", "広がった方を先に"), 'colspan="2" class="acc-colgroup"'),
+             (T("General MD path", "一般 MD 経路"), 'colspan="2" class="acc-colgroup"')],
+            [N(T("Max", "最大")), N("RMS")] * 3]
     rows = []
     for L in range(2, 7):
         v = [r for r in c.stratum("top", L) if reorderable(r)]
@@ -864,7 +1021,7 @@ def cause_order_table(c):
         for i in (Cause.TIGHT, Cause.DIFFUSE, Cause.GENERAL):
             row += [("num", e(max(x[i] for x in els))), ("num", e(rms(x[i] for x in els)))]
         rows.append(row)
-    return table(head, rows, "対の中の順序と絶対誤差", "acc-table acc-compact")
+    return table(head, rows, T("Order within a pair and absolute error", "対の中の順序と絶対誤差"), "acc-table acc-compact")
 
 
 TRANSFER_CASES = [(1, 0.0), (1, 0.5), (1, 1.0), (1, 2.0), (1, 3.0), (1, 4.0), (1, 6.0),
@@ -883,7 +1040,8 @@ def transfer_rows(c, kind, deriv, l):
             out.append((ea, R, "—", [max(recs, key=lambda r: r["err"])]))
         else:
             for r in recs:
-                out.append((ea, R, "鋭い方（a）" if r["order"] == "ab" else "広がった方（b）", [r]))
+                out.append((ea, R, paren(T("Tight", "鋭い方"), "a") if r["order"] == "ab"
+                            else paren(T("Diffuse", "広がった方"), "b"), [r]))
     return out
 
 
@@ -895,9 +1053,10 @@ def in_eps(r, key="err"):
 
 def cause_transfer_table(c):
     ls = [4, 5, 6]
-    head = [[("指数 a : b", 'rowspan="2"'), ("距離 R", 'rowspan="2" class="num"'), ("先に置くシェル", 'rowspan="2"')]
-            + [(f"ℓ = {l}（{AM[l]}）", 'colspan="3" class="acc-colgroup"') for l in ls],
-            [N("見積もり K"), N("既定の経路"), N("一般 MD")] * len(ls)]
+    head = [[(T("Exponents a : b", "指数 a : b"), 'rowspan="2"'), (T("Distance R", "距離 R"), 'rowspan="2" class="num"'),
+             (T("Shell placed first", "先に置くシェル"), 'rowspan="2"')]
+            + [(paren(f"ℓ = {l}", AM[l]), 'colspan="3" class="acc-colgroup"') for l in ls],
+            [N(T("Estimated K", "見積もり K")), N(T("Default path", "既定の経路")), N(T("General MD", "一般 MD"))] * len(ls)]
     per_l = [transfer_rows(c, "quad", 0, l) for l in ls]
     rows = []
     for k, (ea, R, first, _) in enumerate(per_l[0]):
@@ -906,24 +1065,27 @@ def cause_transfer_table(c):
             r = rows_l[k][3][0]
             row += [("num", e(r["K"])), ("num", mult(in_eps(r))), ("num", mult(in_eps(r, "err_general")))]
         rows.append(row)
-    return table(head, rows, "対照実験：見積もった増幅率と実際の誤差", "acc-table acc-wide acc-compact")
+    return table(head, rows, T("Control experiment: estimated amplification factor and actual error",
+                               "対照実験：見積もった増幅率と実際の誤差"), "acc-table acc-wide acc-compact")
 
 
 def cause_deriv_table(c):
     ls = [4, 5]
-    head = [[("指数 a : b", 'rowspan="2"'), ("距離 R", 'rowspan="2" class="num"'), ("先に置くシェル", 'rowspan="2"')]
-            + [(f"ℓ = {l}（{AM[l]}）", 'colspan="2" class="acc-colgroup"') for l in ls],
-            [N("積分値"), N("1 次微分")] * len(ls)]
+    head = [[(T("Exponents a : b", "指数 a : b"), 'rowspan="2"'), (T("Distance R", "距離 R"), 'rowspan="2" class="num"'),
+             (T("Shell placed first", "先に置くシェル"), 'rowspan="2"')]
+            + [(paren(f"ℓ = {l}", AM[l]), 'colspan="2" class="acc-colgroup"') for l in ls],
+            [N(DERIV[LANG][0]), N(DERIV[LANG][1])] * len(ls)]
     per_l = [(transfer_rows(c, "quad", 0, l), transfer_rows(c, "quad", 1, l)) for l in ls]
     rows = []
     for k, (ea, R, first, _) in enumerate(per_l[0][0]):
-        if R == 0:  # all four shells on one centre: the first derivatives vanish
+        if R == 0:  # all four shells on one center: the first derivatives vanish
             continue
         row = [("th", f"{ea:g} : 1"), ("num", f"{R:g}"), first]
         for d0, d1 in per_l:
             row += [("num", mult(in_eps(d0[k][3][0]))), ("num", mult(in_eps(d1[k][3][0])))]
         rows.append(row)
-    return table(head, rows, "対照実験：積分値と 1 次微分の誤差", "acc-table acc-compact")
+    return table(head, rows, T("Control experiment: errors of the integral values and first derivatives",
+                               "対照実験：積分値と 1 次微分の誤差"), "acc-table acc-compact")
 
 
 def path_marker(i, x, y, r=3.5):
@@ -935,14 +1097,16 @@ def path_marker(i, x, y, r=3.5):
 
 
 def cause_timing_table(c):
-    head = [["組", N("組の数"), N("既定の経路（Direct Rys）"), N("一般 MD 経路"), N("時間比（一般 MD ÷ Direct Rys）")]]
+    head = [[T("Tuple", "組"), N(T("Tuples", "組の数")), N(PATH_NAMES[LANG][0]), N(PATH_NAMES[LANG][1]),
+             N(T("Time ratio (general MD ÷ Direct Rys)", "時間比（一般 MD ÷ Direct Rys）"))]]
     rows = []
     for t in sorted(c.timing, key=lambda r: r["L"]):
         ratio = t["general_us"] / t["default_us"]
         rows.append([("th", top_name(t["L"])), ("num", num(t["quartets"])),
                      ("num", f'{t["default_us"]:,.1f} μs'), ("num", f'{t["general_us"]:,.1f} μs'),
-                     ("num", f"{ratio:.1f} 倍")])
-    return table(head, rows, "1 組あたりの計算時間（ベンゼン / cc-pV6Z、1 スレッド）", "acc-table acc-compact")
+                     ("num", T(f"{ratio:.1f}×", f"{ratio:.1f} 倍"))])
+    return table(head, rows, T("Computation time per tuple (benzene / cc-pV6Z, one thread)",
+                               "1 組あたりの計算時間（ベンゼン / cc-pV6Z、1 スレッド）"), "acc-table acc-compact")
 
 
 def cause_transfer_figure(c):
@@ -966,9 +1130,10 @@ def cause_transfer_figure(c):
     def logy(v):
         return max(ylo, math.log10(v)) if v and v > 0 else ylo
 
-    title = "水平移送を使った場合の増幅率 K と実際の誤差（対照実験）"
+    title = T("Amplification factor K if horizontal transfer were used, and the actual error (control experiment)",
+              "水平移送を使った場合の増幅率 K と実際の誤差（対照実験）")
     s = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{html.escape(title)}">',
-         '<text class="acc-atitle" x="0" y="14">誤差 ÷ 計算機イプシロン</text>']
+         f'<text class="acc-atitle" x="0" y="14">{T("Error ÷ machine epsilon", "誤差 ÷ 計算機イプシロン")}</text>']
     for k in range(0, yhi + 1, 3):
         s.append(f'<line class="acc-grid" x1="{left}" x2="{W - right}" y1="{Y(k):.1f}" y2="{Y(k):.1f}"/>')
         s.append(pow10(left - 8, Y(k) + 4, k, "end"))
@@ -976,27 +1141,44 @@ def cause_transfer_figure(c):
         s.append(f'<line class="acc-grid" x1="{X(k):.1f}" x2="{X(k):.1f}" y1="{top}" y2="{top + ph}"/>')
         s.append(pow10(X(k), top + ph + 18, k))
     s.append(f'<line class="acc-axis" x1="{left}" x2="{W - right}" y1="{top + ph}" y2="{top + ph}"/>')
-    s.append(f'<text class="acc-atitle" x="{left + pw / 2:.1f}" y="{H - 6}" text-anchor="middle">水平移送を使った場合の見積もり増幅率 K</text>')
+    s.append(f'<text class="acc-atitle" x="{left + pw / 2:.1f}" y="{H - 6}" text-anchor="middle">'
+             + T("Estimated amplification factor K if horizontal transfer were used",
+                 "水平移送を使った場合の見積もり増幅率 K") + "</text>")
     d = min(xhi, yhi)
     s.append(f'<line class="acc-ref" x1="{X(0):.1f}" y1="{Y(0):.1f}" x2="{X(d):.1f}" y2="{Y(d):.1f}"/>')
-    s.append(f'<text class="acc-reflabel" x="{X(d) - 8:.1f}" y="{Y(d) + 4:.1f}" text-anchor="end">誤差 = K × イプシロン</text>')
+    s.append(f'<text class="acc-reflabel" x="{X(d) - 8:.1f}" y="{Y(d) + 4:.1f}" text-anchor="end">'
+             + T("Error = K × epsilon", "誤差 = K × イプシロン") + "</text>")
     for i, key in ((1, "err_general"), (0, "err")):
         for r in pts:
             kind = {"pair": "({} {}|s s)", "quad": "({0} {1}|{0} {1})"}[r["kind"]].format(*r["order"])
-            tip = (f'{kind}、ℓ = {r["l"]}、指数 a : b = {r["ea"]:g} : {r["eb"]:g}、R = {r["R"]:g}　'
-                   f'{PATH_NAMES[i]}：見積もり K = {plain(r["K"])}、誤差 = イプシロンの {plain(in_eps(r, key))} 倍')
+            name = PATH_NAMES[LANG][i]
+            # the two parts are separated by an em space (English) or an
+            # ideographic space (Japanese)
+            tip = T(f'{kind}, ℓ = {r["l"]}, exponents a : b = {r["ea"]:g} : {r["eb"]:g}, R = {r["R"]:g}\u2003'
+                    f'{name[0].lower() + name[1:]}: estimated K = {plain(r["K"])}, '
+                    f'error = {plain(in_eps(r, key))} × epsilon',
+                    f'{kind}、ℓ = {r["l"]}、指数 a : b = {r["ea"]:g} : {r["eb"]:g}、R = {r["R"]:g}\u3000'
+                    f'{name}：見積もり K = {plain(r["K"])}、誤差 = イプシロンの {plain(in_eps(r, key))} 倍')
             s.append(f'<g><title>{html.escape(tip)}</title>'
                      f'{path_marker(i, X(math.log10(r["K"])), Y(logy(in_eps(r, key))))}</g>')
     s.append("</svg>")
     keys = "".join(
         '<span class="acc-key"><svg viewBox="0 0 12 12" aria-hidden="true" style="width:0.75rem">'
-        f'{path_marker(i, 6, 6, 4.5)}</svg>{name}</span>' for i, name in enumerate(PATH_NAMES))
-    return (
-        '<figure class="acc-figure">'
-        f'<figcaption><strong>図 3　{title}。</strong>'
+        f'{path_marker(i, 6, 6, 4.5)}</svg>{name}</span>' for i, name in enumerate(PATH_NAMES[LANG]))
+    caption = T(
+        f"<strong>Figure 3. {title}.</strong> "
+        f"These are the {len(pts)} cases of the control experiment that the default path computed by Rys quadrature (integral values). "
+        "Each point is one shell set; the vertical axis is the maximum absolute error of the values compared, divided by the largest reference value "
+        "and then by machine epsilon (2.2 × 10<sup>−16</sup>) (both axes are logarithmic). "
+        "The diagonal dashed line shows the upper bound on the error estimated for the case where the subtraction of horizontal transfer is used (K × epsilon). "
+        "Hover over a point to see its conditions. The main values are given in Table 6-5.",
+        f"<strong>図 3　{title}。</strong>"
         f"対照実験のうち、既定の経路が Rys 求積で計算した {len(pts)} 通りです（積分値）。点 1 つが 1 つのシェルセットで、"
         "縦軸は、比べた値の絶対誤差の最大を参照値の最大で割り、さらに計算機イプシロン（2.2 × 10<sup>−16</sup>）で割った値です（両軸とも対数）。"
-        "斜めの破線は、水平移送の引き算を使った場合に見積もられる誤差の上限（K × イプシロン）を表します。点にポインタを合わせると条件が表示されます。主な値は表 6-5 にあります。</figcaption>"
+        "斜めの破線は、水平移送の引き算を使った場合に見積もられる誤差の上限（K × イプシロン）を表します。点にポインタを合わせると条件が表示されます。主な値は表 6-5 にあります。")
+    return (
+        '<figure class="acc-figure">'
+        f'<figcaption>{caption}</figcaption>'
         f'<div class="acc-legend">{keys}</div>'
         '<div class="acc-panels acc-panels-single"><div class="acc-panel">' + "".join(s) + "</div></div></figure>")
 
@@ -1071,25 +1253,153 @@ def cause_section(c, res):
                   if r["deriv"] == 0 and r["kind"] == "quad" and r["ea"] != 1 and r["l"] <= 5)
     d1_pair = max((r for r in c.transfer if r["deriv"] == 1 and r["kind"] == "pair" and r["ea"] != 1
                    and r["ref_max"] > 0), key=in_eps)
-    d1_first = "鋭い a" if d1_pair["order"] == "ab" else "広がった b"
+    d1_first = (T("tight shell a", "鋭い a") if d1_pair["order"] == "ab"
+                else T("diffuse shell b", "広がった b"))
     d1_all = [r for r in c.transfer if r["deriv"] == 1]
     d1_not_rys = sorted({(r["kind"], r["l"]) for r in d1_all if r["rys"] == 0})
-    d1_not_rys_text = "、".join(("({0} {0}|s s)" if k == "pair" else "({0} {0}|{0} {0})").format(AM[l])
-                               for k, l in d1_not_rys)
+    d1_not_rys_text = T(", ", "、").join(("({0} {0}|s s)" if k == "pair" else "({0} {0}|{0} {0})").format(AM[l])
+                                         for k, l in d1_not_rys)
     slow = [t["general_us"] / t["default_us"] for t in c.timing]
     t6 = [t for t in c.timing if t["L"] == 6][0]
     k6 = 3.0 ** 12
 
     # checked with accuracy_q128 --inspect benzene/cc-pv6z 188,54,188,54 and 54,188,54,188
-    hh_example = ("たとえばベンゼン / cc-pV6Z の (hh|hh) のうち、水素原子の h 型関数（指数 2.653）と、そこから 4.07 bohr 離れた炭素原子の h 型関数（指数 0.8511）の対を"
-                  "ブラとケットの両方に持つ組では、水素の関数を先に置いたときの最大絶対誤差は 3.9 × 10<sup>−19</sup>、"
-                  "炭素の関数を先に置いたときは 1.1 × 10<sup>−18</sup>（最大値 2.3 × 10<sup>−4</sup> に対してどちらも丸め誤差の水準）でした"
-                  "（<code>--inspect benzene/cc-pv6z 188,54,188,54</code> と <code>54,188,54,188</code>）。")
+    hh_example = T(
+        "For example, among the (hh|hh) tuples of benzene / cc-pV6Z, take the one whose bra and ket are both the pair "
+        "of an h-type function on a hydrogen atom (exponent 2.653) and an h-type function on a carbon atom 4.07 bohr away "
+        "(exponent 0.8511): the maximum absolute error was 3.9 × 10<sup>−19</sup> with the hydrogen function placed first "
+        "and 1.1 × 10<sup>−18</sup> with the carbon function placed first (both at the level of rounding error relative to "
+        "the largest value, 2.3 × 10<sup>−4</sup>) "
+        "(<code>--inspect benzene/cc-pv6z 188,54,188,54</code> and <code>54,188,54,188</code>).",
+        "たとえばベンゼン / cc-pV6Z の (hh|hh) のうち、水素原子の h 型関数（指数 2.653）と、そこから 4.07 bohr 離れた炭素原子の h 型関数（指数 0.8511）の対を"
+        "ブラとケットの両方に持つ組では、水素の関数を先に置いたときの最大絶対誤差は 3.9 × 10<sup>−19</sup>、"
+        "炭素の関数を先に置いたときは 1.1 × 10<sup>−18</sup>（最大値 2.3 × 10<sup>−4</sup> に対してどちらも丸め誤差の水準）でした"
+        "（<code>--inspect benzene/cc-pv6z 188,54,188,54</code> と <code>54,188,54,188</code>）。")
 
     def li(*items):
         return "<ul>" + "".join(f"<li>{i}</li>" for i in items) + "</ul>"
 
-    return f"""
+    # the section in English, then in Japanese
+    return T(f"""
+    <section class="wrap section" id="cause" aria-labelledby="cause-title">
+      <h2 class="section-title" id="cause-title"><span class="sec-num">06</span>Verification of the Direct Rys path at high angular momentum</h2>
+      <div class="prose acc-prose">
+        <p>For the Direct Rys path, which is used for tuples containing shells of g type or higher and for some tuples up to f type, the diagnostic program <code>benchmarks/accuracy_cause.cpp</code> was used to examine the roots and weights of the Rys quadrature, the comparison with the independent general MD path, and the dependence on the distance between centers, the order of the shells, and extreme exponent ratios. The conclusions are as follows.</p>
+        {li(
+            "<strong>The Direct Rys path uses a direct four-center Obara–Saika vertical recurrence relation, without the subtraction of horizontal transfer.</strong> It does not use horizontal transfer (HRR), which first collects the angular momentum of a shell pair (ab| on one of its centers and then moves it by subtraction. "
+            "Instead it raises the angular momentum on all four centers simultaneously, so cancellation is not amplified even for pairs whose centers are far apart.",
+            f"<strong>The accuracy is equal to or better than that of the independent general MD path.</strong> For (ii|ii) of benzene and ethanol (cc-pV6Z), the maximum absolute error was {sci(gen6)} for the general MD path and {sci(def6)} for the default Direct Rys path (Table 6-2).",
+            "<strong>The roots and weights of the Rys quadrature are accurate to the level of rounding error.</strong> Replacing them with roots and weights correctly rounded from quadruple precision does not change the level of the error, and the remaining error can be explained within the rounding error of the linear combination into real spherical harmonics.",
+            f"<strong>The error does not depend on the distance between the two centers of a pair, on the exponent ratio, or on the order of the shells.</strong> Swapping the order of the shells in pairs with different exponents on different atoms changes the RMS error by a factor of at most {ord_ratio_max:.2f} (Table 6-4), and the path keeps to the level of rounding error even in the control experiment with an exponent ratio of 27 : 1, while computing {min(slow):.1f} to {max(slow):.1f} times faster than the general MD path.",
+        )}
+        <h3>Three computation paths</h3>
+        <p>libaoint computes four-center Coulomb integrals by one of the following three paths, chosen for each shell tuple (<code>src/engine/eri_quartet.cpp</code>).</p>
+        {li(
+            "<strong>PH+MD:</strong> Kernels generated by symbolically expanding the formulas of the Ishimura–Nagase method, which combines the Pople–Hehre coordinate rotation with the McMurchie–Davidson method "
+            "(<em>Theor. Chem. Acc.</em> <strong>120</strong>, 185–189 (2008), DOI: <a href=\"https://doi.org/10.1007/s00214-007-0295-5\">10.1007/s00214-007-0295-5</a>). "
+            "Used for tuples of low angular momentum.",
+            "<strong>Direct Rys:</strong> Rys quadrature. All tuples containing shells of g type or higher take this path; tuples up to f type are computed by whichever of PH+MD and Direct Rys has the smaller estimated cost.",
+            "<strong>General MD path:</strong> A general implementation of the McMurchie–Davidson method, intended for operators other than Coulomb.",
+        )}
+        <p>The general MD path can also compute Coulomb integrals: giving the operator <code>cgtg_x_coulomb</code> a single Gaussian with exponent 0 and coefficient 1 makes the kernel exp(−0·<var>r</var>²) / <var>r</var> = 1 / <var>r</var>.
+          This makes it possible to compute the same integral with two double-precision implementations whose recurrences are entirely different, and to compare them.
+          Which tuples were computed by Rys quadrature was determined from the number of calls to the function that finds the Rys quadrature roots. Of the {num(len(c.paths))} tuples examined, {num(n_rys)} were computed by Rys quadrature on the default path
+          (all {num(g_rys)} of the {num(len(g_all))} tuples containing shells of g type or higher, and {num(low_rys)} of the {num(len(low))} tuples up to f type), and {"none" if rys_general == 0 else num(rys_general)} on the general MD path.</p>
+        <h3>Check 1: the Rys quadrature roots and weights are accurate</h3>
+        <p>The Rys quadrature roots t² and weights were computed in quadruple precision (<code>tests/reference_rys.hpp</code>; by a method different from the library's interpolation tables, agreeing with the moments of the Boys function to {sci(c.roots_reference["max_moment_error"])} in relative terms) and compared with the library's values.
+          For each number of roots N = 1 to 13, {num(c.roots[0]["T_values"])} values of T were chosen, and {num(root_values)} roots and weights in total were compared; the relative error was at most {sci(root_max)} for the roots (RMS at most {sci(root_rms)})
+          and at most {sci(weight_max)} for the weights (RMS at most {sci(weight_rms)}). This is within a few times to a few tens of times the limit of what double precision can represent ({sci(EPS / 2)}).</p>
+      </div>
+      <details class="acc-details">
+        <summary>View the errors of the roots and weights by N as a table</summary>
+        <h3 class="acc-caption">Table 6-1. Errors of the Rys quadrature roots and weights (relative difference from the quadruple-precision values)</h3>
+        {cause_roots_table(c)}
+      </details>
+      <div class="prose acc-prose">
+        <h3>Check 2: comparison of the default path, exact roots, and the general MD path</h3>
+        <p>Shell tuples were selected from benzene and ethanol (cc-pV6Z) in the same way as in Section 05, and for each tuple four values (the value of largest magnitude and three chosen at random) were computed in the following three ways and compared with the reference values.</p>
+        {li(
+            "<strong>Default path:</strong> The path that the library selects, as is.",
+            "<strong>Exact roots and weights:</strong> The default path is kept, and only the roots and weights of the Rys quadrature are replaced with values computed in quadruple precision and rounded to double precision (the functions are replaced at link time).",
+            "<strong>General MD path:</strong> The Coulomb integrals are computed on the general MD path by the method described above.",
+        )}
+        <p>Over all the values examined, the absolute error was at most {sci(def_max)} for the default path and at most {sci(gen_max)} for the general MD path.
+          Replacing the roots and weights with values rounded from quadruple precision does not change the level of the error, and for (ii|ii), against a maximum of {sci(gen6)} for the general MD path, the default path is in fact smaller, at a maximum of {sci(def6)}.</p>
+      </div>
+      <h3 class="acc-caption">Table 6-2. Absolute errors when the same values are computed in three ways (benzene and ethanol, cc-pV6Z)</h3>
+      {cause_paths_table(c)}
+      <div class="integral-notes">
+        <p>“Of which Rys” is the number of tuples that the default path computed by Rys quadrature. The number of (ii|ii) tuples is small because each carbon and oxygen atom has only one i-type shell (hydrogen has none), which limits the tuples that can be selected.
+          An experiment that randomly changes the roots and weights within the last bit was also carried out. The median relative error per (ii|ii) tuple was {sci(med6[0])} for the default path, {sci(med6[1])} with exact roots and weights, {sci(med6[2])} with the random changes, and {sci(med6[3])} for the general MD path.</p>
+      </div>
+      <div class="prose acc-prose">
+        <h3>Check 3: the error is consistent with the condition number of the transformation to spherical harmonics</h3>
+        <p>Shells of d type and higher are spherical-harmonic shells, whose values are formed as linear combinations of Cartesian components. Terms of opposite sign offset each other, so a slight cancellation occurs here as well.
+          Measuring its size by how many times larger the sum of the absolute values of the terms is than the largest value in the shell set gives a median of {kappa[len(kappa) // 2]:.0f}× and a maximum of {kappa[-1]:.0f}× for (ii|ii).
+          The rounding error estimated from this is roughly 10<sup>−16</sup> × {kappa[-1]:.0f} ≈ {sci(kappa[-1] * EPS / 2)}, and the maximum relative error of the default path for (ii|ii), {sci(rel6)} (at most {sci(rel6_general)} for the general MD path), is consistent with this level.</p>
+        <h3>Check 4: accuracy is maintained even when the two centers of a pair are far apart</h3>
+        <p>Tuples in which all four shells have the same angular momentum were classified, for the bra pair and the ket pair separately, by whether the two shells are on the same atom or on different atoms (Table 6-3).
+          The relative error is, for each tuple, the maximum absolute error of the values compared divided by the largest value in the shell set (tuples whose shell set maximum is 10<sup>−10</sup> or more).
+          The median relative error for (ii|ii) is {sci(by_pairs(6, 0, C.ERR, median))} for tuples in which each pair is on a single atom, {sci(by_pairs(6, 1, C.ERR, median))} for tuples with one pair on different atoms, and {sci(by_pairs(6, 2, C.ERR, median))} for tuples with both pairs on different atoms, so it stays at the level of rounding error even when the centers are far apart.</p>
+      </div>
+      <h3 class="acc-caption">Table 6-3. Relative error and whether the two shells of a pair are on different atoms (tuples with all four shells of the same angular momentum)</h3>
+      {cause_distance_table(c)}
+      <div class="prose acc-prose">
+        <h3>Check 5: swapping the order within a pair does not change the error</h3>
+        <p>(ab|cd) and (ba|cd) are the same integrals; only the order of the values differs.
+          Of the same tuples as in Table 6-3, those having a pair on different atoms with different exponents were computed in two ways: with the shell of larger exponent (the tight one) placed first in each pair, and with the shell of smaller exponent (the diffuse one) placed first (Table 6-4).
+          Whichever is placed first, both the maximum error and the RMS are nearly identical (the RMS ratio is at most {ord_ratio_max:.2f}), so the error does not depend on the order in which the caller passes the shells.</p>
+        <p>{hh_example}</p>
+      </div>
+      <h3 class="acc-caption">Table 6-4. Order within a pair and absolute error (tuples having a pair on different atoms with different exponents)</h3>
+      {cause_order_table(c)}
+      <div class="integral-notes">
+        <p>Pairs on the same atom and pairs with equal exponents keep their original order in both columns.</p>
+      </div>
+      <div class="prose acc-prose">
+        <h3>Mechanism: a direct four-center Obara–Saika recurrence without horizontal transfer</h3>
+        <p>In Rys quadrature, for each root t² the integral is obtained as a product of one-dimensional integrals I(l, k, j, i) for the x, y and z directions (i, j, k, l are the angular momentum components on the four centers A, B, C, D).
+          If the angular momentum of the pair (ab| were instead first collected on center B and then moved to center A with the horizontal transfer identity</p>
+        <p class="formula">I(i, j) = I(i − 1, j + 1) − (A − B) · I(i − 1, j)</p>
+        <p>then, whenever the center of the Gaussian product, P = (αA + βB) / (α + β), is close to A and far from B (for α ≫ β, or at high angular momentum even with equal exponents), a small left-hand side would have to be obtained by subtracting two large terms on the right-hand side, and the rounding error would be amplified, per pair, by a factor of</p>
+        <p class="formula">K = [(2α + β) / β]<sup>ℓ<sub>a</sub></sup></p>
+        <p>(even with equal exponents, K = 3<sup>12</sup> ≈ {sci(k6)} for two i-type pairs).</p>
+        <p>To avoid this, libaoint's Direct Rys implementation (in <code>src/engine/rys_direct_internal.hpp</code>, <code>build_direct_rys_axis_simd_seeded</code> and, for the X axis of the PH frame, <code>build_direct_rys_axis_3idx_ket_vrr</code>) uses no horizontal transfer at all. It builds the compact array <code>[ld + 1][lc + 1][lb + 1][la + 1]</code> directly with a four-center Obara–Saika vertical recurrence relation whose coefficients are the displacements relative to each center, PA = −(β / ζ)(A − B), PB = +(α / ζ)(A − B), QC = −(δ / η)(C − D) and QD = +(γ / η)(C − D).
+          The first and second derivatives (<code>src/engine/rys_direct_deriv.cpp</code>, <code>src/engine/eri_dispatch.cpp</code>) work the same way: the center omitted by translational invariance is chosen so that the volume of this compact axis array is smallest, and the axis tables for the extended angular momenta are then obtained with the direct four-center recurrence.</p>
+        <h3>Control experiment</h3>
+        <p>To check the stability with respect to the distance between centers and the exponent ratio, spherical-harmonic shells a (exponent α, center A) and b (exponent β = 1, center B, |AB| = R), each consisting of a single primitive, were constructed, and (a b|a b) and (b a|b a),
+          as well as (a b|s s) and (b a|s s), which combine them with two s-type shells (exponents 0.8 and 1.3, at one other point), were computed from d type to i type.</p>
+      </div>
+      {cause_transfer_figure(c)}
+      <div class="prose acc-prose">
+        <p>Up to conditions where K on the horizontal axis exceeds 10<sup>20</sup>, the error of the default path (Direct Rys) does not follow the diagonal dashed line (the estimate K × epsilon for the case where horizontal transfer is used) but stays flat: at most {mult_p(quad_tr)} times epsilon for (a b|a b), and at most {mult_p(def_tr)} times overall, including (a b|s s) (at most {mult_p(gen_tr)} times for the general MD path).
+          Replacing the Rys quadrature roots and weights with the quadruple-precision values does not change the error (the median ratio to the error before the replacement is {exact_ratio[len(exact_ratio) // 2]:.2f}).</p>
+        {li(
+            f"<strong>Distance:</strong> For (ii|ii) with equal exponents, the error is at most {mult_p(in_eps(eq_peak))} times epsilon for every R from 0 to 6 bohr ({mult_p(in_eps(eq[0.0]))} times at R = 0, {mult_p(in_eps(eq[0.5]))} times at R = 0.5, {mult_p(in_eps(eq[2.0]))} times at R = 2, and the maximum, {mult_p(in_eps(eq_peak))} times, at R = {eq_peak['R']:g}).",
+            f"<strong>Exponent ratio and order:</strong> For (ii|ii) with α : β = 9 : 1 and R = 3, the error is {mult_p(in_eps(t9a))} times epsilon (relative error {sci(t9a['err'] / t9a['ref_max'])}) with the tight shell a placed first and {mult_p(in_eps(t9b))} times with the diffuse shell b placed first. "
+            f"At 27 : 1 the figures are {mult_p(in_eps(t27a))} times (relative error {sci(t27a['err'] / t27a['ref_max'])}) and {mult_p(in_eps(t27b))} times, respectively, so the values agree regardless of the order.",
+        )}
+      </div>
+      <h3 class="acc-caption">Table 6-5. Control experiment: the horizontal transfer amplification factor K of (a b|a b) (for reference) and the actual error as a multiple of machine epsilon (integral values)</h3>
+      {cause_transfer_table(c)}
+      <div class="integral-notes">
+        <p>“Estimated K” is the amplification factor [(2α + β) / β]<sup>2ℓ</sup> for the two pairs, bra and ket, that would arise if horizontal transfer were used (for reference). “Default path” and “General MD” are the maximum absolute error of the values compared, divided by the largest reference value and by machine epsilon (2.2 × 10<sup>−16</sup>).
+          Rows with equal exponents show the larger of the errors of (a b|a b) and (b a|b a). A = (0.1, −0.2, 0.3), and B is the point R bohr from A in the direction (1, 2, 2) / 3.</p>
+      </div>
+      <div class="prose acc-prose">
+        <h3>First derivatives and computation time</h3>
+        <p>The same control experiment was also carried out for first derivatives (up to h type). All first derivatives{" except " + d1_not_rys_text if d1_not_rys else ""} are computed on the one-pass Direct Rys path.
+          The error of the first derivatives of (a b|a b) was at most {mult_p(d1_eq)} times epsilon for (hh|hh) with equal exponents, and at most {mult_p(d1_uneq)} times for tuples with different exponents regardless of the order in which the shells are passed (at most {mult_p(d0_uneq)} times for integral values; Table 6-6).
+          Even for the asymmetric (a b|s s), the maximum stays at {mult_p(in_eps(d1_pair))} times, for {AM[d1_pair['l']]} type with α : β = {d1_pair['ea']:g} : 1 ({d1_first} first).</p>
+      </div>
+      <h3 class="acc-caption">Table 6-6. Control experiment: errors of the integral values and first derivatives of (a b|a b) (as multiples of machine epsilon, default path)</h3>
+      {cause_deriv_table(c)}
+      <div class="prose acc-prose">
+        <p>In addition, writing contiguously into the compact axis arrays also shrinks the working storage, so the computation is fast as well. For benzene / cc-pV6Z tuples of four shells with the same angular momentum (average over 40 tuples each, one thread), the default Direct Rys path takes between 1/{min(slow):.1f} and 1/{max(slow):.1f} of the time of the general MD path ({t6['default_us'] / 1000:.2f} ms per (ii|ii) tuple versus {t6['general_us'] / 1000:.2f} ms for the general MD path; Table 6-7).</p>
+      </div>
+      <h3 class="acc-caption">Table 6-7. Average computation time per tuple (benzene / cc-pV6Z, 40 tuples each, one thread)</h3>
+      {cause_timing_table(c)}
+    </section>""", f"""
     <section class="wrap section" id="cause" aria-labelledby="cause-title">
       <h2 class="section-title" id="cause-title"><span class="sec-num">06</span>高い角運動量での Direct Rys 経路の検証</h2>
       <div class="prose acc-prose">
@@ -1205,7 +1515,7 @@ def cause_section(c, res):
       </div>
       <h3 class="acc-caption">表 6-7　1 組あたりの平均計算時間（ベンゼン / cc-pV6Z、各 40 組、1 スレッド）</h3>
       {cause_timing_table(c)}
-    </section>"""
+    </section>""")
 
 
 # ---------------------------------------------------------------------------
@@ -1251,77 +1561,109 @@ def build(res, cause):
 
     def srow(name, recs):
         for d, r in enumerate(recs):
-            summary_rows.append([("th", name), ("nw", DERIV[d]), ("num", num(r["samples"])),
+            summary_rows.append([("th", name), ("nw", DERIV[LANG][d]), ("num", num(r["samples"])),
                                  ("num", val(r["max_value"])), ("num", e(r["max_abs"])),
                                  ("num", e(r["rms_abs"])), ("num", e(r["max_rel"]))])
 
-    summary_rows.append(("group", "二電子積分", 7))
-    srow("4 中心クーロン (ab|cd)、実在の分子", eri)
-    srow("4 中心クーロン (ab|cd)、ランダムなシェル", rnd)
-    srow("3 中心クーロン (P|cd)", df3)
-    srow("2 中心クーロン (P|Q)", df2)
-    srow("他の演算子 10 種 (ab|W|cd)", ops)
-    summary_rows.append(("group", "一電子積分", 7))
+    summary_rows.append(("group", T("Two-electron integrals", "二電子積分"), 7))
+    srow(T("4-center Coulomb (ab|cd), real molecules", "4 中心クーロン (ab|cd)、実在の分子"), eri)
+    srow(T("4-center Coulomb (ab|cd), random shells", "4 中心クーロン (ab|cd)、ランダムなシェル"), rnd)
+    srow(T("3-center Coulomb (P|cd)", "3 中心クーロン (P|cd)"), df3)
+    srow(T("2-center Coulomb (P|Q)", "2 中心クーロン (P|Q)"), df2)
+    srow(T("10 other operators (ab|W|cd)", "他の演算子 10 種 (ab|W|cd)"), ops)
+    summary_rows.append(("group", T("One-electron integrals", "一電子積分"), 7))
     for o in ("overlap", "kinetic", "nuclear"):
-        srow(OPNAME[o], one[o])
+        srow(OPNAME[LANG][o], one[o])
     summary = table(
-        [["積分", "微分", N("値の数"), N("値の最大"), N("絶対誤差・最大"), N("絶対誤差・RMS"),
-          N("相対誤差・最大")]],
-        summary_rows, "積分の種類ごとの誤差", "acc-table acc-wide",
-        "<p>「値の数」は比べた積分（微分）の数です。誤差は、スクリーニングを使わない設定（<code>precision = 0</code>）で libaoint が返した値と参照値の差の絶対値です。"
-        "「値の最大」は比べたシェルセットの中で絶対値が最大の値で、絶対誤差の大きさを読むための目安です（原子単位）。"
-        "相対誤差は、絶対誤差をその値が属するシェルセットの最大の絶対値で割ったもので、最大の絶対値が 10<sup>−6</sup> 以上のシェルセットだけで求めています（<a href=\"#sampling\">04 節</a>）。</p>")
+        [[T("Integral", "積分"), T("Derivatives", "微分"), N(T("Values", "値の数")), N(T("Largest value", "値の最大")),
+          N(T("Abs. error, max", "絶対誤差・最大")), N(T("Abs. error, RMS", "絶対誤差・RMS")),
+          N(T("Rel. error, max", "相対誤差・最大"))]],
+        summary_rows, T("Errors by type of integral", "積分の種類ごとの誤差"), "acc-table acc-wide",
+        T("<p>“Values” is the number of integrals (derivatives) compared. "
+          "The error is the absolute value of the difference between the value libaoint returned with screening turned off "
+          "(<code>precision = 0</code>) and the reference value. "
+          "“Largest value” is the value of largest magnitude among the shell sets compared, and serves as a guide for judging "
+          "the size of the absolute error (atomic units). "
+          "The relative error is the absolute error divided by the largest absolute value in the shell set the value belongs to, "
+          "and is evaluated only for shell sets whose largest absolute value is 10<sup>−6</sup> or more "
+          "(<a href=\"#sampling\">Section 04</a>).</p>",
+          "<p>「値の数」は比べた積分（微分）の数です。誤差は、スクリーニングを使わない設定（<code>precision = 0</code>）で libaoint が返した値と参照値の差の絶対値です。"
+          "「値の最大」は比べたシェルセットの中で絶対値が最大の値で、絶対誤差の大きさを読むための目安です（原子単位）。"
+          "相対誤差は、絶対誤差をその値が属するシェルセットの最大の絶対値で割ったもので、最大の絶対値が 10<sup>−6</sup> 以上のシェルセットだけで求めています（<a href=\"#sampling\">04 節</a>）。</p>"))
 
     # 02 environment ---------------------------------------------------------
+    env_text = ENV_TEXT[LANG]
     env_rows = [
-        [("th", "実施日"), ENV["date"]],
-        [("th", "CPU"), ENV["cpu"]],
-        [("th", "メモリ"), ENV["memory"]],
-        [("th", "OS"), ENV["os"]],
-        [("th", "コンパイラ"), ENV["compiler"]],
-        [("th", "ビルドツール"), ENV["build"]],
-        [("th", "CMake の設定"), ENV["cmake"]],
-        [("th", "libaoint"), ENV["version"] + "。ライブラリ本体（include/、src/）はこのコミットのままです"],
-        [("th", "基底関数"), ENV["basis"] + "。使うのはデータファイルだけで、libint のコードは呼びません"],
-        [("th", "並列実行"), f"std::thread で {threads} スレッド。スレッドごとにエンジンを作ります"],
-        [("th", "所要時間"), f"全体で {wall / 60:.0f} 分（経過時間）。そのうち参照値の計算が CPU 時間で合計 {ref_cpu / 3600:.1f} 時間"],
+        [("th", T("Date", "実施日")), ENV["date"]],
+        [("th", "CPU"), env_text["cpu"]],
+        [("th", T("Memory", "メモリ")), ENV["memory"]],
+        [("th", "OS"), env_text["os"]],
+        [("th", T("Compiler", "コンパイラ")), env_text["compiler"]],
+        [("th", T("Build tools", "ビルドツール")), env_text["build"]],
+        [("th", T("CMake settings", "CMake の設定")), env_text["cmake"]],
+        [("th", "libaoint"), env_text["version"] + T(". The library itself (include/, src/) is exactly as in this commit",
+                                                     "。ライブラリ本体（include/、src/）はこのコミットのままです")],
+        [("th", T("Basis set", "基底関数")), env_text["basis"] + T(". Only the data files are used; no libint code is called",
+                                                                "。使うのはデータファイルだけで、libint のコードは呼びません")],
+        [("th", T("Parallel execution", "並列実行")),
+         T(f"{threads} threads with std::thread. Each thread creates its own engine",
+           f"std::thread で {threads} スレッド。スレッドごとにエンジンを作ります")],
+        [("th", T("Run time", "所要時間")),
+         T(f"{minutes(wall)} in total (elapsed time), of which computing the reference values took "
+           f"{ref_cpu / 3600:.1f} hours of CPU time in total",
+           f"全体で {wall / 60:.0f} 分（経過時間）。そのうち参照値の計算が CPU 時間で合計 {ref_cpu / 3600:.1f} 時間")],
     ]
-    env = table([["項目", "内容"]], env_rows, "検証環境", "acc-table acc-env")
+    env = table([[T("Item", "項目"), T("Contents", "内容")]], env_rows, T("Test environment", "検証環境"),
+                "acc-table acc-env")
 
     # 03 self checks ---------------------------------------------------------
     sc = {c["check"]: c for c in res.self_checks if c["check"] != "normalization"}
     norm = [c for c in res.self_checks if c["check"] == "normalization"]
-    kernels = [("coulomb", "クーロン"), ("erf_coulomb", "erf クーロン"), ("gaussian", "ガウス"),
-               ("gaussian_coulomb", "ガウス × クーロン"), ("r2_gaussian", "<var>r</var>² × ガウス"),
-               ("r12", "<var>r</var>"), ("yukawa", "湯川"), ("slater", "スレーター")]
+    kernels = [("coulomb", T("Coulomb", "クーロン")), ("erf_coulomb", T("erf Coulomb", "erf クーロン")),
+               ("gaussian", T("Gaussian", "ガウス")), ("gaussian_coulomb", T("Gaussian × Coulomb", "ガウス × クーロン")),
+               ("r2_gaussian", T("<var>r</var>² × Gaussian", "<var>r</var>² × ガウス")),
+               ("r12", "<var>r</var>"), ("yukawa", T("Yukawa", "湯川")), ("slater", T("Slater", "スレーター"))]
     self_rows = [
-        [("th", "Boys 関数：級数と上向き漸化式の一致"), "T = 30 の前後で 2 つの計算方法を比べる（n ≤ 28）",
+        [("th", T("Boys function: agreement between the series and the upward recurrence",
+                  "Boys 関数：級数と上向き漸化式の一致")),
+         T("Compare the two methods around T = 30 (n ≤ 28)", "T = 30 の前後で 2 つの計算方法を比べる（n ≤ 28）"),
          ("num", e(sc["boys_series_vs_upward"]["max_rel"]))],
-        [("th", "J<sub>k</sub>(T, U)：漸化式を満たすこと"),
+        [("th", T("J<sub>k</sub>(T, U): satisfies the recurrence relation", "J<sub>k</sub>(T, U)：漸化式を満たすこと")),
          "2T J<sub>m</sub> = (2m − 1) J<sub>m−1</sub> + 2U J<sub>m−2</sub> − e<sup>−T</sup>", ("num", e(sc["tenno_recurrence"]["max_rel"]))],
-        [("th", "J<sub>0</sub>(T, U)：閉じた式との一致"), "erfc で書いた式と tanh-sinh 求積を比べる",
+        [("th", T("J<sub>0</sub>(T, U): agreement with the closed-form expression", "J<sub>0</sub>(T, U)：閉じた式との一致")),
+         T("Compare the expression written with erfc against tanh-sinh quadrature", "erfc で書いた式と tanh-sinh 求積を比べる"),
          ("num", e(sc["tenno_J0_closed_form"]["max_rel"]))],
     ]
     for key, name in kernels:
         c = sc["kernel_" + key]
-        self_rows.append([("th", f"核 {name}：G<sub>0</sub> と動径方向の求積の一致"),
-                          "定義の 3 次元積分を動径方向の 1 次元積分に直して tanh-sinh 求積する",
+        self_rows.append([("th", T(f"{name} kernel: agreement between G<sub>0</sub> and radial quadrature",
+                                   f"核 {name}：G<sub>0</sub> と動径方向の求積の一致")),
+                          T("Reduce the defining three-dimensional integral to a one-dimensional radial integral "
+                            "and evaluate it by tanh-sinh quadrature",
+                            "定義の 3 次元積分を動径方向の 1 次元積分に直して tanh-sinh 求積する"),
                           ("num", e(c["g0_vs_radial_quadrature"]))])
     fd = max(sc["kernel_" + k]["gn_vs_finite_difference"] for k, _ in kernels)
-    self_rows.append([("th", "すべての核：G<sub>n+1</sub> = −dG<sub>n</sub>/dT"),
-                      "6 次の中心差分と比べる（一致の程度は差分の打ち切り誤差で決まる）", ("num", "≤ " + e(fd))])
-    self_rows.append([("th", "二電子積分：(ab|cd) と (cd|ab) の一致"),
-                      f"本測定の組の 8 つに 1 つで、ブラとケットを入れ替えて参照値を計算し直す（{num(perm_n)} 個）",
+    self_rows.append([("th", T("All kernels: G<sub>n+1</sub> = −dG<sub>n</sub>/dT", "すべての核：G<sub>n+1</sub> = −dG<sub>n</sub>/dT")),
+                      T("Compare with a sixth-order central difference (the level of agreement is set by the "
+                        "truncation error of the difference)",
+                        "6 次の中心差分と比べる（一致の程度は差分の打ち切り誤差で決まる）"), ("num", "≤ " + e(fd))])
+    self_rows.append([("th", T("Two-electron integrals: agreement between (ab|cd) and (cd|ab)", "二電子積分：(ab|cd) と (cd|ab) の一致")),
+                      T(f"For one in eight of the tuples in the main measurement, recompute the reference value with "
+                        f"bra and ket swapped ({num(perm_n)} values)",
+                        f"本測定の組の 8 つに 1 つで、ブラとケットを入れ替えて参照値を計算し直す（{num(perm_n)} 個）"),
                       ("num", e(perm_max))])
-    self_rows.append([("th", "規格化：⟨シェル|シェル⟩ が単位行列"),
-                      f"全 {len(norm)} 種の基底関数の全シェル（球面調和関数型と s・p）の重なりを 4 倍精度で計算する",
+    self_rows.append([("th", T("Normalization: ⟨shell|shell⟩ is the identity matrix", "規格化：⟨シェル|シェル⟩ が単位行列")),
+                      T(f"Compute in quadruple precision the overlaps of all shells (spherical-harmonic shells and s and p "
+                        f"shells) of all {len(norm)} basis sets",
+                        f"全 {len(norm)} 種の基底関数の全シェル（球面調和関数型と s・p）の重なりを 4 倍精度で計算する"),
                       ("num", "≤ " + e(max(c["max_dev_from_unit_matrix"] for c in norm)))])
-    selfcheck = table([["確かめたこと", "方法", N("最大のずれ（相対）")]], self_rows,
-                      "参照値そのものの確認", "acc-table")
+    selfcheck = table([[T("Check", "確かめたこと"), T("Method", "方法"), N(T("Largest deviation (relative)", "最大のずれ（相対）"))]],
+                      self_rows, T("Checks of the reference values themselves", "参照値そのものの確認"), "acc-table")
 
     # 04 systems -------------------------------------------------------------
     used = {}
-    for group, gname in (("eri4", "4 中心"), ("df", "3・2 中心"), ("ops", "他の演算子"), ("one", "一電子")):
+    for group, gname in (("eri4", T("4-center", "4 中心")), ("df", T("3- and 2-center", "3・2 中心")),
+                         ("ops", T("other operators", "他の演算子")), ("one", T("one-electron", "一電子"))):
         for mol, basis in res.systems(group):
             used.setdefault((mol, basis), []).append(gname)
     aux = {("benzene", "cc-pvtz-jkfit"), ("ethanol", "cc-pv5z-jkfit"), ("ticl4", "def2-tzvp-jk")}
@@ -1331,12 +1673,15 @@ def build(res, cause):
             order.index(kv[0][0]) if kv[0][0] in order else 9, kv[1]["functions"])):
         if mol == "random":
             continue
-        role = "補助基底（3・2 中心）" if (mol, basis) in aux else "、".join(used.get((mol, basis), []))
-        sys_rows.append([("th", MOL[mol]), BASIS.get(basis, basis), ("num", num(b["atoms"])),
+        role = (T("Auxiliary basis (3- and 2-center)", "補助基底（3・2 中心）") if (mol, basis) in aux
+                else T(", ", "、").join(used.get((mol, basis), [])))
+        sys_rows.append([("th", cap(MOL[LANG][mol])), BASIS.get(basis, basis), ("num", num(b["atoms"])),
                          ("num", num(b["shells"])), ("num", num(b["functions"])),
-                         ("num", f'{b["max_l"]}（{AM[b["max_l"]]}）'), ("num", num(b["max_nprim"])), role])
-    systems = table([["分子", "基底関数", N("原子"), N("シェル"), N("基底関数の数"), N("最大の ℓ"),
-                      N("原始関数の最大数"), "使った測定"]], sys_rows, "測定に使った分子と基底関数",
+                         ("num", paren(b["max_l"], AM[b["max_l"]])), ("num", num(b["max_nprim"])), role])
+    systems = table([[T("Molecule", "分子"), T("Basis set", "基底関数"), N(T("Atoms", "原子")), N(T("Shells", "シェル")),
+                      N(T("Basis functions", "基底関数の数")), N(T("Maximum ℓ", "最大の ℓ")),
+                      N(T("Maximum number of primitives", "原始関数の最大数")), T("Used in", "使った測定")]], sys_rows,
+                    T("Molecules and basis sets used in the measurements", "測定に使った分子と基底関数"),
                     "acc-table acc-wide")
 
     # 05 figures -------------------------------------------------------------
@@ -1346,19 +1691,30 @@ def build(res, cause):
     hi = math.ceil(math.log10(max(r["max_abs"] for r in eri)))
     fig_dist = (
         '<figure class="acc-figure">'
-        '<figcaption><strong>図 1　4 中心クーロン積分の絶対誤差の分布。</strong>'
-        "横軸の値以上の誤差を持つ値の割合です（両軸とも対数）。右下へ早く落ちるほど誤差が小さいことを表します。"
-        "高い角運動量の組を多めに選んだ標本の分布であり、実際の計算に現れる頻度の分布ではありません。</figcaption>"
+        + T("<figcaption><strong>Figure 1. Distribution of the absolute error of four-center Coulomb integrals.</strong> "
+            "The curves show the fraction of values whose error is at least the value on the horizontal axis "
+            "(both axes are logarithmic). The faster a curve falls toward the lower right, the smaller the errors. "
+            "This is the distribution of a sample in which tuples of high angular momentum are over-represented, "
+            "not the distribution of the frequencies that occur in actual calculations.</figcaption>",
+            "<figcaption><strong>図 1　4 中心クーロン積分の絶対誤差の分布。</strong>"
+            "横軸の値以上の誤差を持つ値の割合です（両軸とも対数）。右下へ早く落ちるほど誤差が小さいことを表します。"
+            "高い角運動量の組を多めに選んだ標本の分布であり、実際の計算に現れる頻度の分布ではありません。</figcaption>")
         + legend() + '<div class="acc-panels">'
-        + ccdf_panels([("実在の分子と基底関数", eri), ("ランダムなシェル", rnd)])
+        + ccdf_panels([(T("Real molecules and basis sets", "実在の分子と基底関数"), eri),
+                       (T("Random shells", "ランダムなシェル"), rnd)])
         + "</div></figure>")
     fig_l = (
         '<figure class="acc-figure">'
-        '<figcaption><strong>図 2　角運動量と最大絶対誤差（実在の分子と基底関数）。</strong>'
-        "組の中で最大の角運動量 L ごとの、絶対誤差の最大値です（縦軸は対数）。値は表 5-1 から 5-3 と同じです。</figcaption>"
+        + T("<figcaption><strong>Figure 2. Angular momentum and maximum absolute error (real molecules and basis sets).</strong> "
+            "The maximum absolute error for each value of L, the maximum angular momentum in the tuple "
+            "(the vertical axis is logarithmic). The values are the same as in Tables 5-1 to 5-3.</figcaption>",
+            "<figcaption><strong>図 2　角運動量と最大絶対誤差（実在の分子と基底関数）。</strong>"
+            "組の中で最大の角運動量 L ごとの、絶対誤差の最大値です（縦軸は対数）。値は表 5-1 から 5-3 と同じです。</figcaption>")
         + legend() + '<div class="acc-panels">'
-        + byl_panel("最大の角運動量が L の組（mix）", res, "eri4", "mix", lo, hi)
-        + byl_panel("4 つとも角運動量 L の組（top）", res, "eri4", "top", lo, hi)
+        + byl_panel(T("Tuples with maximum angular momentum L (mix)", "最大の角運動量が L の組（mix）"),
+                    res, "eri4", "mix", lo, hi)
+        + byl_panel(T("Tuples with all four shells of angular momentum L (top)", "4 つとも角運動量 L の組（top）"),
+                    res, "eri4", "top", lo, hi)
         + "</div></figure>")
 
     ops_rows = []
@@ -1369,22 +1725,27 @@ def build(res, cause):
             row += [("num", num(r["samples"])), ("num", e(r["max_abs"])), ("num", e(r["max_rel"]))]
         ops_rows.append(row)
     ops_table = table(
-        [[("演算子", 'rowspan="2"'), ("積分値", 'colspan="3" class="acc-colgroup"'),
-          ("1 次微分", 'colspan="3" class="acc-colgroup"'), ("2 次微分", 'colspan="3" class="acc-colgroup"')],
-         [N("値の数"), N("絶対・最大"), N("相対・最大")] * 3], ops_rows, "他の二電子演算子の誤差", "acc-table acc-wide")
+        [[(T("Operator", "演算子"), 'rowspan="2"')] + [(d, 'colspan="3" class="acc-colgroup"') for d in DERIV[LANG]],
+         [N(T("Values", "値の数")), N(T("Abs. max", "絶対・最大")), N(T("Rel. max", "相対・最大"))] * 3], ops_rows,
+        T("Errors of the other two-electron operators", "他の二電子演算子の誤差"), "acc-table acc-wide")
     ops_def = table(
-        [["演算子", "核 g(<var>r</var>)", "パラメータ", "参照値のコア積分 G<sub>n</sub>"]],
-        [[("th", f"<code>{o[0]}</code>"), ("td", o[1], 'class="math"'), o[2], ("td", o[3], 'class="math"')]
-         for o in OPS], "測定した演算子とパラメータ", "acc-table",
-        "<p>ジェミナル G は (γ, c) = (0.25, 0.30)、(1.10, 0.35)、(4.50, 0.20) の 3 項です。"
-        "ρ = pq / (p + q)、T = ρ|PQ|²、J<sub>k</sub>(T, U) = ∫<sub>0</sub><sup>1</sup> t<sup>2k</sup> exp(−T t² + U(1 − 1/t²)) dt、U = ζ² / 4ρ。</p>")
+        [[T("Operator", "演算子"), T("Kernel g(<var>r</var>)", "核 g(<var>r</var>)"), T("Parameters", "パラメータ"),
+          T("Core integral G<sub>n</sub> of the reference", "参照値のコア積分 G<sub>n</sub>")]],
+        [[("th", f"<code>{o[0]}</code>"), ("td", o[1], 'class="math"'), OPS_TEXT[LANG][o[0]][0],
+          ("td", OPS_TEXT[LANG][o[0]][1], 'class="math"')]
+         for o in OPS], T("Operators measured and their parameters", "測定した演算子とパラメータ"), "acc-table",
+        T("<p>Geminal G consists of the three terms (γ, c) = (0.25, 0.30), (1.10, 0.35) and (4.50, 0.20). "
+          "ρ = pq / (p + q), T = ρ|PQ|², J<sub>k</sub>(T, U) = ∫<sub>0</sub><sup>1</sup> t<sup>2k</sup> exp(−T t² + U(1 − 1/t²)) dt, "
+          "U = ζ² / 4ρ.</p>",
+          "<p>ジェミナル G は (γ, c) = (0.25, 0.30)、(1.10, 0.35)、(4.50, 0.20) の 3 項です。"
+          "ρ = pq / (p + q)、T = ρ|PQ|²、J<sub>k</sub>(T, U) = ∫<sub>0</sub><sup>1</sup> t<sup>2k</sup> exp(−T t² + U(1 − 1/t²)) dt、U = ζ² / 4ρ。</p>"))
 
     one_rows = []
     for o in ("overlap", "kinetic", "nuclear"):
         for d in range(3):
-            one_rows.append((OPNAME[o], DERIV[d], one[o][d]))
-    df_rows = [("3 中心 (P|cd)", DERIV[d], df3[d]) for d in range(3)] + \
-              [("2 中心 (P|Q)", DERIV[d], df2[d]) for d in range(3)]
+            one_rows.append((OPNAME[LANG][o], DERIV[LANG][d], one[o][d]))
+    df_rows = [(T("3-center (P|cd)", "3 中心 (P|cd)"), DERIV[LANG][d], df3[d]) for d in range(3)] + \
+              [(T("2-center (P|Q)", "2 中心 (P|Q)"), DERIV[LANG][d], df2[d]) for d in range(3)]
 
     def li(*items):
         return "<ul>" + "".join(f"<li>{i}</li>" for i in items) + "</ul>"
@@ -1402,8 +1763,12 @@ def build(res, cause):
     example = ""
     if (wd["mol"], wd["basis"], wd["quartet"]) == ("benzene", "cc-pv6z", "(ii|ii)"):
         # checked with accuracy_q128 --inspect benzene/cc-pv6z 111,27,27,111
-        example = ("積分値で最大だった組は、ベンゼンの向かい合う 2 つの炭素原子（距離 5.28 bohr）にある i 型関数（指数 1.491）の対を、ブラとケットの両方に持つ (ii|ii) です。"
-                   f"Original の見積もりでは 0 とされますが、本当の値は {sci(wd['bmax'])} で、Conservative では正しく計算されます。")
+        example = T("The tuple with the largest dropped integral value is an (ii|ii) whose bra and ket are both the pair "
+                    "of i-type functions (exponent 1.491) on two opposite carbon atoms of benzene (5.28 bohr apart). "
+                    f"The Original estimate treats it as 0, but the true value is {sci(wd['bmax'])}, "
+                    "and Conservative computes it correctly.",
+                    "積分値で最大だった組は、ベンゼンの向かい合う 2 つの炭素原子（距離 5.28 bohr）にある i 型関数（指数 1.491）の対を、ブラとケットの両方に持つ (ii|ii) です。"
+                    f"Original の見積もりでは 0 とされますが、本当の値は {sci(wd['bmax'])} で、Conservative では正しく計算されます。")
     max_rel = max(r["max_rel"] for r in eri)
     digits = math.floor(-math.log10(max_rel))
     ref_dev = max([perm_max, sc["boys_series_vs_upward"]["max_rel"], sc["tenno_recurrence"]["max_rel"],
@@ -1419,8 +1784,41 @@ def build(res, cause):
     cause_els6 = [x for r in cause.stratum("top", 6) for x in r["elements"]]
     cause_def6 = max(x[Cause.ERR] for x in cause_els6)
     cause_gen6 = max(x[Cause.GENERAL] for x in cause_els6)
+    # the sections of the page, each in English, then in Japanese
     S = []
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="summary" aria-labelledby="summary-title">
+      <h2 class="section-title" id="summary-title"><span class="sec-num">01</span>Overview</h2>
+      <div class="prose acc-prose">
+        <p>Each integral and derivative that libaoint returns in double precision was compared, value by value, with a reference value computed independently in quadruple precision (<code>__float128</code>, about 34 decimal digits).
+          No comparison with other integral libraries is included. The comparison covers {num(total_samples)} values selected from {num(total_tasks)} shell tuples.</p>
+      </div>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">{sci(low[0]["max_abs"])}</span><span class="acc-stat-label">Maximum absolute error of four-center Coulomb integrals: tuples with only s-, p- and d-type shells (real molecules, integral values)</span></li>
+        <li><span class="acc-stat-value">{sci(eri[0]["max_abs"])}</span><span class="acc-stat-label">The same for all tuples up to i type ({num(eri[0]["samples"])} values)</span></li>
+        <li><span class="acc-stat-value">{sci(max(r["max_rel"] for r in eri))}</span><span class="acc-stat-label">Maximum relative error of four-center Coulomb integrals and derivatives (relative to the largest value in the shell set)</span></li>
+        <li><span class="acc-stat-value">{sci(perm_max)}</span><span class="acc-stat-label">Maximum discrepancy between reference values (relative difference from the calculation with bra and ket swapped)</span></li>
+      </ul>
+      <div class="prose acc-prose">
+        {li(
+            f"<strong>The values agree to the level of rounding error, including high angular momenta up to i type.</strong> For four-center Coulomb integrals with real molecules and basis sets, the absolute error of tuples whose maximum angular momentum is d or lower was at most {sci(low[0]['max_abs'])} for integral values, {sci(low[1]['max_abs'])} for first derivatives, and {sci(low[2]['max_abs'])} for second derivatives (this includes tuples of tight core functions, whose values are themselves large). "
+            f"Even for tuples containing h- or i-type shells, the maximum absolute error stays at {sci(lmax('eri4', 0, 5, 6))} for integral values and {sci(lmax('eri4', 1, 5, 5))} for first derivatives ({sci(lmax('eri4', 2, 4, 4))} for second derivatives up to g type).",
+            f"<strong>The Direct Rys path for high angular momenta also uses a direct four-center recurrence, without the subtractive horizontal transfer.</strong> The relative error (the error relative to the largest value in the shell set) is at most {sci(max_rel)} overall, so even the worst-conditioned tuple is correct to about {digits} digits (Table 1-1). "
+            f"When (ii|ii) of benzene and ethanol (cc-pV6Z) was checked against the independent general McMurchie–Davidson path and against substituted Rys roots, the maximum absolute error of the default path was likewise {sci(cause_def6)} ({sci(cause_gen6)} for the general MD path), and it does not depend on the order of the shells within a pair either (<a href=\"#cause\">Section 06</a>).",
+            f"<strong>The other integrals are at the same level.</strong> The relative error of the three-center and two-center Coulomb integrals, the 10 other two-electron operators, and the overlap, kinetic energy and nuclear attraction one-electron integrals was at most {sci(max(r['max_rel'] for rs in others for r in rs))} (Table 1-2).",
+            f"<strong>Accuracy is maintained even under harsh conditions that do not occur in practice.</strong> Even with randomly generated shells (including tuples, absent from real basis sets, in which tight h- and i-type functions lie close to diffuse functions), the absolute error was at most {sci(max(r['max_abs'] for r in rnd))} and the relative error at most {sci(max(r['max_rel'] for r in rnd))}, the same level as for real molecules (<a href=\"#eri\">Section 05</a>).",
+            f"<strong>The default precision setting of <code class=\"libaoint-api\">Engine</code> requires care.</strong> With the default settings (<code>precision</code> = machine epsilon, <code>ScreeningMethod::Original</code>), {scr_frac} of the four-center Coulomb integral tuples are not computed and are treated as 0. "
+            f"Among them, {num(n_drop12)} tuples have values of 10<sup>−12</sup> or more, the largest being {sci(drop_max)} ({wd['quartet']} of {sysname(wd['mol'], wd['basis'])}). "
+            "This error is many orders of magnitude larger than rounding error. Specifying <code>precision = 0</code> removes this error (<a href=\"#screening\">Section 07</a>).",
+            f"<strong>The reference values are accurate enough.</strong> The difference from reference values recomputed with bra and ket swapped was at most {sci(perm_max)} in relative terms. "
+            f"This is more than {margin} orders of magnitude smaller than double-precision rounding error (10<sup>−16</sup>), so all of the errors above come from libaoint's double-precision computation (<a href=\"#reference\">Section 03</a>).",
+        )}
+      </div>
+      <h3 class="acc-caption">Table 1-1. Errors of four-center Coulomb integrals (ab|cd) (real molecules and basis sets, <code>precision = 0</code>)</h3>
+      {range_table(res)}
+      <h3 class="acc-caption">Table 1-2. Errors by type of integral (<code>precision = 0</code>)</h3>
+      {summary}
+    </section>""", f"""
     <section class="wrap section" id="summary" aria-labelledby="summary-title">
       <h2 class="section-title" id="summary-title"><span class="sec-num">01</span>概要</h2>
       <div class="prose acc-prose">
@@ -1451,9 +1849,33 @@ def build(res, cause):
       {range_table(res)}
       <h3 class="acc-caption">表 1-2　積分の種類ごとの誤差（<code>precision = 0</code>）</h3>
       {summary}
-    </section>""")
+    </section>"""))
 
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="environment" aria-labelledby="environment-title">
+      <h2 class="section-title" id="environment-title"><span class="sec-num">02</span>Test environment</h2>
+      <div class="prose acc-prose">
+        <p>The measurements were made on a single PC, with libaoint compiled by the usual procedure (a Release build).</p>
+      </div>
+      {env}
+      <div class="prose acc-prose">
+        <h3>Compiler options for the library</h3>
+        <p>This is the compile command for the library sources (103 files), as recorded in <code>build/compile_commands.json</code>. The include paths have been rewritten as relative paths.</p>
+        <pre><code>{html.escape(ENV["flags_lib"])}</code></pre>
+        {li(
+            "On this CPU, <code>-march=native</code> resolves to <code>-march=znver1</code> and uses AVX2 and FMA instructions.",
+            "<code>-ffp-contract=fast</code> is enabled by default in GCC. A multiply-add a × b + c is fused into a single FMA instruction and rounded once.",
+            "<code>-ffast-math</code> and its components (such as <code>-fassociative-math</code> and <code>-ffinite-math-only</code>) are not used. "
+            "The order of floating-point operations follows the IEEE 754 rules.",
+            "<code>-O3</code> appears twice because the CMake default for Release and libaoint's own setting overlap.",
+        )}
+        <h3>Compiler options for the verification program</h3>
+        <p>The verification program <code>benchmarks/accuracy_q128.cpp</code> is built as the CMake target <code>accuracy_q128</code>. Because <code>__float128</code> is a GCC extension, GNU extensions are enabled.
+          Combining the compile and link steps that CMake runs into one gives the equivalent of the following command.</p>
+        <pre><code>{html.escape(ENV["flags_tool"])}</code></pre>
+        <p>Quadruple-precision arithmetic is carried out by the software implementations in libgcc and libquadmath, and is not affected by the CPU instruction set or the optimization options.</p>
+      </div>
+    </section>""", f"""
     <section class="wrap section" id="environment" aria-labelledby="environment-title">
       <h2 class="section-title" id="environment-title"><span class="sec-num">02</span>検証環境</h2>
       <div class="prose acc-prose">
@@ -1476,9 +1898,60 @@ def build(res, cause):
         <pre><code>{html.escape(ENV["flags_tool"])}</code></pre>
         <p>4 倍精度の演算は libgcc と libquadmath のソフトウェア実装で行われ、CPU の命令セットや最適化オプションには左右されません。</p>
       </div>
-    </section>""")
+    </section>"""))
 
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="reference" aria-labelledby="reference-title">
+      <h2 class="section-title" id="reference-title"><span class="sec-num">03</span>How the reference values are computed</h2>
+      <div class="prose acc-prose">
+        <h3>Method</h3>
+        <p>The reference values are computed with an implementation of the McMurchie–Davidson method written separately from the libaoint library itself
+          (<code>tests/reference_eri.hpp</code>, <code>tests/reference_1e.hpp</code>, <code>tests/reference_kernels.hpp</code>).
+          All arithmetic is done with GCC's <code>__float128</code> (IEEE 754 binary128, 113-bit significand, about 34 decimal digits) and libquadmath functions (<code>expq</code>, <code>erfq</code>, <code>sqrtq</code> and so on).
+          This is not arbitrary precision, but it carries 18 more digits than double precision (about 16 digits), which is enough to measure the error of double-precision results.</p>
+        <p>For each quartet of primitive Gaussians, the bra and ket products are expanded in Hermite Gaussians (expansion coefficients E) and combined with the Hermite integrals R<sub>tuv</sub>.</p>
+        <p class="formula">(ab|cd) = 2π<sup>5/2</sup> / (pq√(p + q)) · Σ<sub>tuv</sub> E<sup>ab</sup><sub>tuv</sub> Σ<sub>τνφ</sub> (−1)<sup>τ+ν+φ</sup> E<sup>cd</sup><sub>τνφ</sub> R<sub>t+τ, u+ν, v+φ</sub>(ρ, <b>PQ</b>)</p>
+        <p>Here p and q are the sums of the bra and ket exponents, ρ = pq / (p + q), and <b>PQ</b> is the vector connecting the centers of the two Gaussian products.
+          R<sub>tuv</sub> is obtained from a recurrence that starts from the Boys function F<sub>n</sub>(T) (T = ρ|PQ|²).
+          Contraction simply multiplies the values of the primitive quartets by the contraction coefficients and sums them, and spherical-harmonic shells are built as linear combinations of Cartesian components.
+          The coordinate rotation, Rys quadrature, generated kernels, SIMD and interpolation tables that libaoint itself uses are not used.</p>
+        <h3>Boys function</h3>
+        <p>F<sub>n</sub>(T) = ∫<sub>0</sub><sup>1</sup> t<sup>2n</sup> exp(−T t²) dt is evaluated by one of two methods, depending on the size of T.</p>
+        {li(
+            "T &lt; 30: the series with only positive terms, F<sub>n</sub>(T) = e<sup>−T</sup> Σ<sub>k≥0</sub> (2T)<sup>k</sup> / [(2n + 1)(2n + 3) ⋯ (2n + 2k + 1)], is summed until a term falls below 10<sup>−36</sup> times the sum. "
+            "There are no subtractions, so no cancellation occurs.",
+            "T ≥ 30: starting from F<sub>0</sub>(T) = ½ √(π / T) erf(√T), the upward recurrence F<sub>n+1</sub> = [(2n + 1) F<sub>n</sub> − e<sup>−T</sup>] / 2T is used.",
+        )}
+        <h3>Derivatives</h3>
+        <p>Derivatives with respect to nuclear coordinates are not obtained by numerical differentiation. They are built from integrals with the angular momentum raised by one and lowered by one, by applying the identity for the derivative of a Cartesian Gaussian with respect to its center once or twice.</p>
+        <p class="formula">∂g<sub>a</sub> / ∂A<sub>i</sub> = 2α g<sub>a+1<sub>i</sub></sub> − a<sub>i</sub> g<sub>a−1<sub>i</sub></sub></p>
+        <p>Each differentiated center is computed directly, without substitution by translational invariance. Derivatives with respect to the positions of the point charges (nuclear attraction integrals) are obtained by raising the indices of R<sub>tuv</sub>.</p>
+        <h3>Operators other than Coulomb</h3>
+        <p>Two-electron integrals with an isotropic kernel g(<var>r</var><sub>12</sub>) can be computed simply by replacing the Boys function in the formula above with the core integral G<sub>n</sub>(ρ, T) of each kernel.</p>
+        <p class="formula">∫ exp(−ρ|<b>r</b> − <b>R</b>|²) g(<var>r</var>) d³<var>r</var> = (2π / ρ) G<sub>0</sub>(T), G<sub>n</sub>(T) = (−d/dT)<sup>n</sup> G<sub>0</sub>(T), T = ρR²</p>
+        <p>Gaussian-type kernels have closed-form expressions, and kernels containing erf can be written with the Boys function. For Slater-type and Yukawa-type kernels, the integral J<sub>k</sub>(T, U) is computed by tanh-sinh quadrature (double-exponential numerical integration).
+          The step size is halved repeatedly to confirm that the value no longer changes to within 10<sup>−29</sup> in relative terms. The formulas for each operator are in the table in <a href="#operators">Section 09</a>.</p>
+        <h3>One-electron integrals</h3>
+        <p>Overlap and kinetic energy integrals are computed with the same Hermite expansion, and nuclear attraction integrals with R<sub>tuv</sub>. The kinetic energy is evaluated in the symmetric form T = ½⟨∇a|∇b⟩, a different formula from the one in the library itself.</p>
+        <h3>What is shared with libaoint</h3>
+        <p>The reference calculation takes the following three things from libaoint. An error in any of them would not be found by the comparison.</p>
+        {li(
+            "<strong>Shell data.</strong> Exponents, center coordinates, and normalized contraction coefficients (the double-precision values converted to quadruple precision as they are).",
+            "<strong>Transformation coefficients to spherical harmonics.</strong> The coefficients that build real spherical-harmonic components from Cartesian components.",
+            "<strong>Component order and normalization conventions.</strong> The same conventions as libint2.",
+        )}
+        <p>Of these, the normalization and the magnitudes of the transformation coefficients were checked in quadruple precision by confirming, for every shell, that the overlap integral of the shell with itself is the identity matrix (last row of the table below).
+          Whether the component order and the sign conventions are correct is outside the scope of this verification.</p>
+        <h3>Checks of the reference values themselves</h3>
+        <p>That the reference calculation is correct and sufficiently precise was confirmed without using libaoint's integral code.
+          In the checks that compare reference values with each other, the largest deviation is {sci(ref_dev)}, more than {margin} orders of magnitude smaller than double-precision rounding error (10<sup>−16</sup>).</p>
+      </div>
+      {selfcheck}
+      <div class="integral-notes">
+        <p>The comparison with central differences can confirm agreement only down to the truncation error of the difference (about 10<sup>−14</sup>). It serves as a check that the formulas for G<sub>n</sub> contain no mistakes.</p>
+        <p>The deviation in the normalization (about 10<sup>−15</sup>) is the rounding of the normalization factors that libaoint computes in double precision. The reference values use the same factors, so this rounding is not included in the errors from Section 05 onward.</p>
+      </div>
+    </section>""", f"""
     <section class="wrap section" id="reference" aria-labelledby="reference-title">
       <h2 class="section-title" id="reference-title"><span class="sec-num">03</span>参照値の計算方法</h2>
       <div class="prose acc-prose">
@@ -1528,9 +2001,59 @@ def build(res, cause):
         <p>中心差分との比較は、差分の打ち切り誤差（10<sup>−14</sup> 程度）までしか確かめられません。G<sub>n</sub> の式に誤りがないことの確認です。</p>
         <p>規格化のずれ（10<sup>−15</sup> 程度）は、libaoint が倍精度で求めた規格化係数の丸めです。参照値は同じ係数を使うので、この丸めは 05 節以降の誤差には含まれません。</p>
       </div>
-    </section>""")
+    </section>"""))
 
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="sampling" aria-labelledby="sampling-title">
+      <h2 class="section-title" id="sampling-title"><span class="sec-num">04</span>Sample selection and definition of the error</h2>
+      <div class="prose acc-prose">
+        <h3>Why the measurement uses samples</h3>
+        <p>Computing the quadruple-precision reference values is many orders of magnitude slower than libaoint's own computation (for a tuple of four i-type shells, a single value takes nearly one second).
+          Because all the integrals of a whole molecule cannot be compared, shell tuples are selected at random and compared.
+          The measurement centers on four-center two-electron integrals and their derivatives because they have the most computation paths and the largest total angular momentum, and are therefore the most prone to error.</p>
+        <h3>Molecules and basis sets</h3>
+        <p>The selection ranges from small basis sets to basis sets containing i-type functions (ℓ = 6), and includes ones with diffuse functions (aug-) and one containing a transition metal.
+          Benzene is a planar molecule, so tuples with all four centers in the same plane occur. Ethanol is in a conformation without symmetry (gauche) and is placed tilted with respect to the coordinate axes.
+          In these basis sets, shells of d type and higher are spherical-harmonic shells. Cartesian shells of d type and higher are measured with the random shells described below.</p>
+      </div>
+      {systems}
+      <div class="prose acc-prose">
+        <h3>How shell tuples are selected</h3>
+        <p>Selecting uniformly from the shells of a basis set would yield almost nothing but s- and p-type shells, so tuples are selected separately for each value of L, the maximum angular momentum in the tuple (stratification).</p>
+        {li(
+            "<strong>mix:</strong> One shell has angular momentum L; for each remaining shell, an angular momentum from 0 to L is chosen uniformly, and one shell of that angular momentum is selected.",
+            "<strong>top:</strong> Tuples in which every shell has angular momentum L. This guarantees that the tuples with the largest total angular momentum ((ii|ii) for i type) are included.",
+            "Half of the tuples are built only from the shells of one atom and of the atoms within 4.5 bohr of it (integrals with large values). "
+            "The other half is selected from the whole molecule.",
+            "No tuple is selected twice. The random seed is fixed, so the same options give the same sample regardless of the number of threads.",
+        )}
+        <p>For each selected tuple, the values to compare are chosen from the shell sets that libaoint returns. Integral values have a single shell set.
+          For derivatives, several shell sets are chosen at random from the shell sets for each set of differentiation coordinates (for four centers, 12 for first derivatives and 78 for second derivatives).
+          In each shell set, the element with the largest absolute value and a few randomly chosen elements are compared with the reference values.</p>
+        <h3>Definition of the error</h3>
+        {li(
+            "<strong>Absolute error</strong>: |libaoint value − reference value|, in atomic units.",
+            "<strong>Relative error</strong>: the absolute error divided by the largest absolute value in the shell set the value belongs to. "
+            "Dividing by the value of each element would give meaninglessly large numbers for elements that are nearly 0 by symmetry, so the magnitude of the shell set is used as the scale. "
+            "It is evaluated only for shell sets whose largest absolute value is 10<sup>−6</sup> or more.",
+            "<strong>99th percentile, RMS</strong>: the 99th percentile and the root mean square of the absolute errors of the samples in that row.",
+        )}
+        <h3>Engine settings</h3>
+        <p>All values were computed with the shell-level API <code class="libaoint-api">Engine</code>::<code class="libaoint-api">compute</code>. For two-electron integrals, the same tuples were computed with the following three settings. The errors in Sections 05, 08 and 09 are those of the first setting.</p>
+        {li(
+            "<code>precision = 0</code>: no screening. Only the numerical error of the kernels appears.",
+            "Default settings: <code>precision</code> = machine epsilon (2.2 × 10<sup>−16</sup>), <code>ScreeningMethod::Original</code>. "
+            "These are the settings used when the arguments are omitted.",
+            "<code>precision</code> = machine epsilon, <code>ScreeningMethod::Conservative</code>.",
+        )}
+        <p>One-electron integrals have no screening, so there is only one setting. <code class="libaoint-api">Evaluator</code>, which computes whole matrices at once, calls the same internal engine, but values obtained through <code class="libaoint-api">Evaluator</code> are not compared in this measurement.</p>
+        <h3>Random shells</h3>
+        <p>As a harsher condition than real basis sets, four-center Coulomb integrals were also measured with randomly generated shells.
+          Each shell has one to three primitives, exponents 10<sup>u</sup> (u uniformly random from −1.2 to 1.3), contraction coefficients uniformly random from 0.2 to 1, and a center uniformly random inside a cube with 3 bohr edges.
+          For each angular momentum from 0 to 6, 48 shells are generated; shells with ℓ ≥ 1 are made spherical-harmonic or Cartesian with probability 1/2 each.
+          Tight and diffuse functions of high angular momentum sit about 1 bohr apart, so the conditions are worse than in actual calculations.</p>
+      </div>
+    </section>""", f"""
     <section class="wrap section" id="sampling" aria-labelledby="sampling-title">
       <h2 class="section-title" id="sampling-title"><span class="sec-num">04</span>標本の選び方と誤差の定義</h2>
       <div class="prose acc-prose">
@@ -1576,9 +2099,66 @@ def build(res, cause):
           角運動量 0 から 6 までのそれぞれに 48 個のシェルを作り、ℓ ≥ 1 のシェルは球面調和関数型と直交座標型を確率 1/2 ずつで選んでいます。
           鋭い関数と広がった関数が高い角運動量で 1 bohr ほどの距離に並ぶので、実際の計算より条件は悪くなります。</p>
       </div>
-    </section>""")
+    </section>"""))
 
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="eri" aria-labelledby="eri-title">
+      <h2 class="section-title" id="eri-title"><span class="sec-num">05</span>Four-center Coulomb integrals (ab|cd)</h2>
+      <div class="prose acc-prose">
+        <p>For nine pairings of real molecules and basis sets, {num(eri[0]["samples"])} integral values, {num(eri[1]["samples"])} first derivatives and {num(eri[2]["samples"])} second derivatives were compared.
+          The supported angular momenta are ℓ ≤ 6 for integral values, ℓ ≤ 5 for first derivatives and ℓ ≤ 4 for second derivatives (<a href="derivatives.html">Supported derivatives</a>).</p>
+      </div>
+      {fig_dist}
+      <details class="acc-details">
+        <summary>View the values of Figure 1 as a table</summary>
+        {hist_table(res)}
+      </details>
+      {fig_l}
+      <div class="prose acc-prose">
+        <h3>Errors by angular momentum</h3>
+        <p>Not only for tuples up to d type but also for tuples in which all four shells have a high angular momentum from f to i type (top), the absolute errors of the integral values, first derivatives and second derivatives all stay at the level of rounding error (on the order of 10<sup>−16</sup> to 10<sup>−15</sup>, and of 10<sup>−14</sup> for tuples with large values).
+          Because the Direct Rys path used for tuples of high angular momentum does not use horizontal transfer (subtraction) and instead builds the angular momentum on the four centers directly with the vertical recurrence relation, cancellation is not amplified as the angular momentum increases (<a href="#cause">Section 06</a>).</p>
+        <p>For second derivatives, the absolute error can reach {sci(w20["err"])} even for tuples of s-type shells only (L = 0). This happens for a tuple of tight core s-type functions in {sysname(w20["mol"], w20["basis"])}, where the second derivative itself is as large as {val(abs(float(w20["value"])))}.
+          The relative error of this value is {sci(w20["err"] / abs(float(w20["value"])))}; the absolute error is proportional to the magnitude of the value.</p>
+      </div>
+      <h3 class="acc-caption">Table 5-1. Integral values (no derivatives)</h3>
+      {byl_table(res, "eri4", 0, "Errors of the integral values of four-center Coulomb integrals")}
+      <h3 class="acc-caption">Table 5-2. First derivatives</h3>
+      {byl_table(res, "eri4", 1, "Errors of the first derivatives of four-center Coulomb integrals")}
+      <h3 class="acc-caption">Table 5-3. Second derivatives</h3>
+      {byl_table(res, "eri4", 2, "Errors of the second derivatives of four-center Coulomb integrals")}
+      <div class="integral-notes">
+        <p>“Tuples” is the number of shell tuples compared, and “Values” is the number of integrals (derivatives) compared. “Abs. max”, “99th pct.” and “RMS” refer to the absolute error, and “Rel. max” is the maximum relative error.</p>
+      </div>
+      <div class="prose acc-prose">
+        <h3>Errors by molecule and basis set</h3>
+        <p>There is no large difference between molecules or basis sets: cc-pV5Z and cc-pV6Z, which contain h- and i-type functions, aug-cc-pVQZ, which contains diffuse functions, and TiCl₄ / def2-TZVP, which contains a transition metal, all stay at the level of rounding error.</p>
+      </div>
+      <h3 class="acc-caption">Table 5-4. Maximum absolute and relative errors by molecule and basis set</h3>
+      {system_table(res, "eri4")}
+      <div class="prose acc-prose">
+        <h3>Random shells</h3>
+        <p>With randomly generated shells, the maximum absolute error was {sci(rnd[0]["max_abs"])} for integral values, {sci(rnd[1]["max_abs"])} for first derivatives and {sci(rnd[2]["max_abs"])} for second derivatives,
+          and the maximum relative error was {sci(max(r["max_rel"] for r in rnd))}. The numbers of values are {num(rnd[0]["samples"])}, {num(rnd[1]["samples"])} and {num(rnd[2]["samples"])}, respectively.</p>
+        <p>Under these conditions the exponents are widely scattered, and tight functions of high angular momentum that do not occur in real basis sets sit about 1 bohr from diffuse functions. Even so, no growth of the error is seen for tuples containing h- or i-type shells,
+          and the errors stay at the same level of rounding error as for tuples up to d type (maximum absolute error {sci(rnd_low)}) (Tables 5-5 to 5-7).</p>
+      </div>
+      <details class="acc-details">
+        <summary>View the tables by angular momentum for random shells</summary>
+        <h3 class="acc-caption">Table 5-5. Random shells: integral values</h3>
+        {byl_table(res, "rand", 0, "Errors of the integral values for random shells")}
+        <h3 class="acc-caption">Table 5-6. Random shells: first derivatives</h3>
+        {byl_table(res, "rand", 1, "Errors of the first derivatives for random shells")}
+        <h3 class="acc-caption">Table 5-7. Random shells: second derivatives</h3>
+        {byl_table(res, "rand", 2, "Errors of the second derivatives for random shells")}
+      </details>
+      <div class="prose acc-prose">
+        <h3>Values with the largest errors</h3>
+        <p>These are the values with the largest absolute error and the largest relative error in each measurement. Tuples are written with angular momentum symbols; (hh|hh) denotes a tuple of four h-type shells.</p>
+      </div>
+      <h3 class="acc-caption">Table 5-8. Values with the largest errors</h3>
+      {worst_table(res, [("eri4", "Real molecules"), ("rand", "Random shells")])}
+    </section>""", f"""
     <section class="wrap section" id="eri" aria-labelledby="eri-title">
       <h2 class="section-title" id="eri-title"><span class="sec-num">05</span>4 中心クーロン積分 (ab|cd)</h2>
       <div class="prose acc-prose">
@@ -1635,11 +2215,61 @@ def build(res, cause):
       </div>
       <h3 class="acc-caption">表 5-8　誤差が最大だった値</h3>
       {worst_table(res, [("eri4", "実在の分子"), ("rand", "ランダムなシェル")])}
-    </section>""")
+    </section>"""))
 
     S.append(cause_section(cause, res))
 
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="screening" aria-labelledby="screening-title">
+      <h2 class="section-title" id="screening-title"><span class="sec-num">07</span>Precision settings and quartet screening</h2>
+      <div class="prose acc-prose">
+        <p>The errors up to this point are for the setting without screening (<code>precision = 0</code>). With the default settings of <code class="libaoint-api">Engine</code>, a separate error is added.</p>
+        <h3>Screening in Engine</h3>
+        <p>When <code class="libaoint-api">Engine</code> estimates that a shell tuple of a two-electron integral is negligibly small, it returns “no result” (<code>results()[0] == nullptr</code>) without computing it. The caller treats that shell set as 0.
+          It estimates the bra pair and the ket pair separately and drops the tuples for which the product falls short of <code>precision</code>. The default value of <code>precision</code> is machine epsilon (2.2 × 10<sup>−16</sup>). There are two ways of estimating a pair.</p>
+        {li(
+            "<strong><code>ScreeningMethod::Original</code> (default):</strong> The product of the largest contraction coefficient and exp(−μ|AB|²) (μ = αβ / (α + β)). "
+            "This is the same definition as the libint2 default.",
+            "<strong><code>ScreeningMethod::Conservative</code>:</strong> An estimate of the pair integral that also includes the prefactor, the polynomial part, and the number of primitive pairs.",
+        )}
+        <p>Separately from this, even within a tuple that is computed, primitive pairs for which |c<sub>a</sub> c<sub>b</sub>| exp(−μ|AB|²) is below <code>precision</code> are skipped. This test is common to both methods.</p>
+        <h3>Comparison of the three settings</h3>
+        <p>The same tuples were computed with the three settings. “Largest dropped value” is the largest absolute value of the true values (reference values) in the shell sets that were treated as 0, and it is the error as it stands. “Max error of computed tuples” is the maximum error of the tuples that were not treated as 0.</p>
+      </div>
+      <h3 class="acc-caption">Table 7-1. Tuples treated as 0 and errors, by setting</h3>
+      {screening_table(res)}
+      <div class="prose acc-prose">
+        {li(
+            f"<strong>With the default settings, non-negligible values are dropped.</strong> For the four-center Coulomb integrals of real molecules, {num(n_drop12)} of the tuples treated as 0 have values of 10<sup>−12</sup> or more, the largest being {sci(drop_max)}. "
+            f"This is many orders of magnitude larger than the error of the computed tuples (at most {sci(max(r['def_max_kept'] for r in eri))}), so the error with the default settings is determined by this screening.",
+            "<strong>The cause lies in the estimate.</strong> The Original estimate does not include the polynomial part r<sup>ℓ</sup> of the functions. "
+            "For pairs with high angular momentum and distant centers, the polynomial part becomes large midway between the two centers, so the estimate is far smaller than the true value. "
+            f"The dropped values grow with the angular momentum: they were at most {sci(drop_sp)} for tuples of s- and p-type shells only, and at most {sci(drop_hi)} for tuples containing h- or i-type shells (Table 7-2).",
+            f"<strong>With Conservative, the values lost are smaller.</strong> The values in the tuples treated as 0 were at most {sci(cons_drop_max)}. "
+            f"However, the maximum error of the computed tuples is {sci(cons_kept)}, larger than with <code>precision = 0</code> ({sci(max(r['max_abs'] for r in eri))}). "
+            "Tuples that Original would have dropped entirely are now computed, but within those tuples the primitive-pair test, which has the same weakness as above, takes effect. "
+            f"Examining the tuple with the largest error ({wc['quartet']} of {sysname(wc['mol'], wc['basis'])}) with <code>--inspect</code> shows that Conservative decides to compute it, yet all the returned values are 0, and the value {sci(wc['bmax'])} is lost outright.",
+            f"<strong>For random shells and two-center integrals, the dropped values remain small.</strong> The values dropped for random shells were at most {sci(rnd_drop)}. "
+            "This is presumably because the centers lie inside a cube with 3 bohr edges, so there are no distant pairs. "
+            "No tuple was treated as 0 for two-center integrals.",
+        )}
+        <p><strong>When you need accuracy down to the level of rounding error, pass <code>precision = 0</code> to <code class="libaoint-api">Engine</code>.</strong> Use the fifth constructor argument or <code>set_precision(0)</code>.
+          To skip the computation of small integrals, you can choose <code>ScreeningMethod::Conservative</code>. In this measurement, the error added by Conservative was at most {sci(max(cons_kept, cons_drop_max))}.
+          For <code class="libaoint-api">Evaluator</code>, which computes whole matrices at once, <code>precision</code> defaults to 0, and the decision to skip quartets is made with the Schwarz bound and <code>cutoff</code> (<a href="eri/jk.html#screening">the guide to the J and K matrices</a>).</p>
+      </div>
+      <h3 class="acc-caption">Table 7-2. Tuples treated as 0 with the default settings (four-center Coulomb of real molecules, by angular momentum)</h3>
+      {screening_l_table(res)}
+      <div class="integral-notes">
+        <p>The figures in parentheses under “Tuples treated as 0” are fractions of the tuples compared. The four columns to the right give the number of tuples treated as 0 whose compared values included a value of at least that magnitude (the 10<sup>−16</sup> column also includes the tuples of 10<sup>−14</sup> or more).</p>
+      </div>
+      <h3 class="acc-caption">Table 7-3. By molecule and basis set (four-center Coulomb, total over derivative orders 0 to 2)</h3>
+      {screening_system_table(res)}
+      <h3 class="acc-caption">Table 7-4. Tuples with the largest values dropped by the default settings</h3>
+      {dropped_table(res)}
+      <div class="integral-notes">
+        <p>{example}</p>
+      </div>
+    </section>""", f"""
     <section class="wrap section" id="screening" aria-labelledby="screening-title">
       <h2 class="section-title" id="screening-title"><span class="sec-num">07</span>精度の設定と 4 つ組のスクリーニング</h2>
       <div class="prose acc-prose">
@@ -1684,9 +2314,23 @@ def build(res, cause):
       <div class="integral-notes">
         <p>{example}</p>
       </div>
-    </section>""")
+    </section>"""))
 
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="fitting" aria-labelledby="fitting-title">
+      <h2 class="section-title" id="fitting-title"><span class="sec-num">08</span>Three-center and two-center Coulomb integrals</h2>
+      <div class="prose acc-prose">
+        <p>The three-center integrals (P|cd) and two-center integrals (P|Q) used in density fitting were measured for three pairings of an orbital basis and an auxiliary basis
+          (benzene with cc-pVTZ and cc-pVTZ-JKFIT, ethanol with cc-pV5Z and cc-pV5Z-JKFIT, and TiCl₄ with def2-TZVP and def2-TZVP-JK). P and Q are auxiliary basis shells and go up to ℓ = 6.</p>
+      </div>
+      <h3 class="acc-caption">Table 8-1. Errors of three-center and two-center Coulomb integrals</h3>
+      {plain_table(df_rows, "Errors of three-center and two-center Coulomb integrals")}
+      <h3 class="acc-caption">Table 8-2. Maximum absolute error by angular momentum</h3>
+      {generic_byl(res, "df", [("3-center (P|cd)", {"braket": "xs_xx"}), ("2-center (P|Q)", {"braket": "xs_xs"})], "Maximum absolute error of three-center and two-center Coulomb integrals by angular momentum")}
+      <div class="integral-notes">
+        <p>L is the maximum angular momentum in the tuple. Three-center derivatives are supported for orbital shells up to ℓ ≤ 5 (first) and ℓ ≤ 4 (second), and for auxiliary basis shells up to ℓ ≤ 6 and ℓ ≤ 5, respectively.</p>
+      </div>
+    </section>""", f"""
     <section class="wrap section" id="fitting" aria-labelledby="fitting-title">
       <h2 class="section-title" id="fitting-title"><span class="sec-num">08</span>3 中心・2 中心のクーロン積分</h2>
       <div class="prose acc-prose">
@@ -1700,9 +2344,22 @@ def build(res, cause):
       <div class="integral-notes">
         <p>L は組の中で最大の角運動量です。3 中心の微分は軌道のシェルが ℓ ≤ 5（1 次）、ℓ ≤ 4（2 次）、補助基底のシェルが ℓ ≤ 6、ℓ ≤ 5 まで使えます。</p>
       </div>
-    </section>""")
+    </section>"""))
 
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="operators" aria-labelledby="operators-title">
+      <h2 class="section-title" id="operators-title"><span class="sec-num">09</span>Other two-electron operators</h2>
+      <div class="prose acc-prose">
+        <p>The four-center integrals (ab|W|cd) of the 10 two-electron operators other than Coulomb were measured for ethanol with cc-pVTZ and H₂O with aug-cc-pVQZ. Tuples were selected with mix only, and the angular momentum goes up to g type.</p>
+      </div>
+      <h3 class="acc-caption">Table 9-1. Operators measured</h3>
+      {ops_def}
+      <h3 class="acc-caption">Table 9-2. Errors by operator</h3>
+      {ops_table}
+      <div class="integral-notes">
+        <p>“Values” is the number of integrals (derivatives) compared, “Abs. max” is the maximum absolute error, and “Rel. max” is the maximum relative error.</p>
+      </div>
+    </section>""", f"""
     <section class="wrap section" id="operators" aria-labelledby="operators-title">
       <h2 class="section-title" id="operators-title"><span class="sec-num">09</span>他の二電子演算子</h2>
       <div class="prose acc-prose">
@@ -1715,9 +2372,24 @@ def build(res, cause):
       <div class="integral-notes">
         <p>「値の数」は比べた積分（微分）の数、「絶対・最大」は絶対誤差の最大、「相対・最大」は相対誤差の最大です。</p>
       </div>
-    </section>""")
+    </section>"""))
 
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="one-electron" aria-labelledby="one-electron-title">
+      <h2 class="section-title" id="one-electron-title"><span class="sec-num">10</span>One-electron integrals</h2>
+      <div class="prose acc-prose">
+        <p>Overlap integrals, kinetic energy integrals and nuclear attraction integrals (the potential with all nuclei of the molecule as point charges) were measured for benzene with cc-pVTZ, ethanol with cc-pV6Z, H₂O with aug-cc-pVQZ and TiCl₄ with def2-TZVP.
+          The derivatives of the nuclear attraction integrals include derivatives with respect to the positions of the point charges as well as derivatives with respect to the shell centers.</p>
+      </div>
+      <h3 class="acc-caption">Table 10-1. Errors of one-electron integrals</h3>
+      {plain_table(one_rows, "Errors of one-electron integrals")}
+      <div class="prose acc-prose">
+        <p>For tight functions, the derivatives of the nuclear attraction and kinetic energy integrals are themselves large (the largest second-derivative value is {sci(one["kinetic"][2]["max_value"])} for kinetic energy and {sci(one["nuclear"][2]["max_value"])} for nuclear attraction).
+          The absolute error grows in proportion, but the relative error is at the same level as for the other integrals.</p>
+      </div>
+      <h3 class="acc-caption">Table 10-2. Maximum absolute error by angular momentum</h3>
+      {generic_byl(res, "one", [(OPNAME[LANG][o], {"oper": o, "braket": "x_x"}) for o in ("overlap", "kinetic", "nuclear")], "Maximum absolute error of one-electron integrals by angular momentum")}
+    </section>""", f"""
     <section class="wrap section" id="one-electron" aria-labelledby="one-electron-title">
       <h2 class="section-title" id="one-electron-title"><span class="sec-num">10</span>一電子積分</h2>
       <div class="prose acc-prose">
@@ -1731,10 +2403,30 @@ def build(res, cause):
           絶対誤差はそれに比例して大きくなりますが、相対誤差は他の積分と同じ水準です。</p>
       </div>
       <h3 class="acc-caption">表 10-2　角運動量ごとの最大絶対誤差</h3>
-      {generic_byl(res, "one", [(OPNAME[o], {"oper": o, "braket": "x_x"}) for o in ("overlap", "kinetic", "nuclear")], "一電子積分の角運動量ごとの最大絶対誤差")}
-    </section>""")
+      {generic_byl(res, "one", [(OPNAME[LANG][o], {"oper": o, "braket": "x_x"}) for o in ("overlap", "kinetic", "nuclear")], "一電子積分の角運動量ごとの最大絶対誤差")}
+    </section>"""))
 
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="limits" aria-labelledby="limits-title">
+      <h2 class="section-title" id="limits-title"><span class="sec-num">11</span>What was not measured, and caveats</h2>
+      <div class="prose acc-prose">
+        {li(
+            "<strong>The measurement is based on samples.</strong> A “max” in the tables is the maximum among the values compared, not an upper bound over all integrals. "
+            "A larger sample could reveal larger errors.",
+            "<strong>The sample is stratified.</strong> Tuples of high angular momentum are selected more often than their actual share. "
+            "The distributions in Figure 1 and the RMS values do not reflect the frequencies with which integrals occur in actual calculations.",
+            "<strong>Integrals not measured.</strong> Electric multipoles (Cartesian and spherical), the relativistic nuclear potential term (opVop), the electrostatic potential at grid points, three-center overlap, finite Gaussian nuclei, and the three-center and two-center integrals of operators other than Coulomb. "
+            "No quadruple-precision reference implementation exists for these yet.",
+            "<strong>APIs not measured.</strong> Values obtained through <code class=\"libaoint-api\">Evaluator</code> (<code>compute_matrix</code>, <code>compute2</code> and so on) and through the C and Fortran APIs. "
+            "The internal engine is shared, but this measurement goes only through <code class=\"libaoint-api\">Engine</code>::<code class=\"libaoint-api\">compute</code>. "
+            "Screening with the Schwarz bound is also out of scope.",
+            "<strong>The results are from a single environment.</strong> With a different compiler, different optimization options or a different CPU (FMA, SIMD width), the order of operations and the rounding change, and so do the trailing digits. "
+            "The order of magnitude of the error is unlikely to change, but this has not been checked.",
+            "<strong>The errors are those of individual integrals.</strong> The errors of quantities that sum integrals, such as the Fock matrix, the energy or the gradient, were not measured.",
+            "<strong>Shared inputs.</strong> The reference values also use libaoint's normalized contraction coefficients and transformation coefficients to spherical harmonics (<a href=\"#reference\">Section 03</a>).",
+        )}
+      </div>
+    </section>""", f"""
     <section class="wrap section" id="limits" aria-labelledby="limits-title">
       <h2 class="section-title" id="limits-title"><span class="sec-num">11</span>測定していない範囲と注意</h2>
       <div class="prose acc-prose">
@@ -1748,9 +2440,46 @@ def build(res, cause):
             "<strong>共有している入力。</strong>規格化した縮約係数と球面調和関数への変換係数は libaoint のものを参照値でも使っています（<a href=\"#reference\">03 節</a>）。",
         )}
       </div>
-    </section>""")
+    </section>"""))
 
-    S.append(f"""
+    S.append(T(f"""
+    <section class="wrap section" id="reproduce" aria-labelledby="reproduce-title">
+      <h2 class="section-title" id="reproduce-title"><span class="sec-num">12</span>How to reproduce</h2>
+      <div class="prose acc-prose">
+        <p>The verification program is <code>benchmarks/accuracy_q128.cpp</code>. It requires GCC (<code>__float128</code> and libquadmath) and needs no other integral library such as libint2.
+          Specify the location of the basis set files in the usual libaoint way (<code>LIBAOINT_DATADIR</code>; see <a href="guide/basis-data.html">Preparing and passing basis set data</a>).</p>
+        <pre><code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBAOINT_BUILD_BENCHMARKS=ON
+cmake --build build --target accuracy_q128
+
+# Measurements for this report (about {minutes(wall)} with 16 threads)
+./build/benchmarks/accuracy_q128 --out docs/accuracy/results.jsonl
+
+# Regenerate the HTML of the report
+python3 benchmarks/accuracy_report.py</code></pre>
+        {li(
+            "<code>--groups eri4,rand,df,ops,one,self</code>: selects the kinds of measurement (four-center Coulomb, random shells, three- and two-center, other operators, one-electron, checks of the reference values themselves).",
+            "<code>--scale 0.1</code>: multiplies the number of shell tuples by 0.1. Use it for a quick look.",
+            "<code>--threads N</code>: the number of threads. The sample is determined by the random seed and does not depend on the number of threads.",
+            "<code>--inspect molecule/basis i,j,k,l[,deriv]</code>: examines one tuple of Coulomb integrals in detail. "
+            "It prints the exponents and coefficients of the four shells, the errors with the three settings, and the largest returned value. "
+            "The shell numbers are those recorded in <code>worst_abs</code> and similar fields of the results file (for example, <code>--inspect benzene/cc-pv6z 139,111,139,111</code>).",
+        )}
+        <p>The measurement results are JSON with one record per line. The numbers in this report are generated by <code>benchmarks/accuracy_report.py</code> from <a href="../accuracy/results.jsonl"><code>docs/accuracy/results.jsonl</code></a> and from <a href="../accuracy/cause.jsonl"><code>docs/accuracy/cause.jsonl</code></a>, described next.
+          Each record also stores the shell numbers, the libaoint value and the reference value (34 digits) of the value with the largest error.</p>
+        <h3>Verification of the high angular momentum path (Section 06)</h3>
+        <p>The investigation in Section 06 was carried out with <code>benchmarks/accuracy_cause.cpp</code>. The functions that compute the Rys quadrature roots and weights are replaced at link time by the functions in <code>benchmarks/accuracy_rys_override.cpp</code>.
+          This file includes the library's <code>src/engine/rys_quad.cpp</code> with the same compiler options as the library and switches between calling it as is and substituting the quadruple-precision values (<code>tests/reference_rys.hpp</code>). A static library build is required.</p>
+        <pre><code>cmake --build build --target accuracy_cause accuracy_q128_rys_override
+
+# Measurements for Section 06 (about {minutes(cause.run["wall_seconds"])} with 16 threads)
+./build/benchmarks/accuracy_cause --out docs/accuracy/cause.jsonl
+
+# Check of the replacement mechanism itself: the next two outputs are identical except for the timing fields
+./build/benchmarks/accuracy_q128 --groups eri4 --scale 0.1 --out plain.jsonl
+./build/benchmarks/accuracy_q128_rys_override --groups eri4 --scale 0.1 --out override.jsonl</code></pre>
+        <p>In the last check, the error statistics of all 322 records agreed. The only thing that changes from run to run is which value is recorded as the “value with the largest error” when several tuples have the same error.</p>
+      </div>
+    </section>""", f"""
     <section class="wrap section" id="reproduce" aria-labelledby="reproduce-title">
       <h2 class="section-title" id="reproduce-title"><span class="sec-num">12</span>再現方法</h2>
       <div class="prose acc-prose">
@@ -1785,11 +2514,114 @@ python3 benchmarks/accuracy_report.py</code></pre>
 ./build/benchmarks/accuracy_q128_rys_override --groups eri4 --scale 0.1 --out override.jsonl</code></pre>
         <p>最後の確認では、322 個のレコードの誤差の統計がすべて一致しました。誤差が同じ値の組が複数あるときに、どれを「誤差が最大だった値」として記録するかだけが、実行のたびに変わります。</p>
       </div>
-    </section>""")
+    </section>"""))
     return "\n".join(S)
 
 
-PAGE = """<!doctype html>
+# The page around the report body (@@BODY@@) and the chart script (@@SCRIPT@@).
+PAGE = {
+    "en": """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accuracy verification | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../accuracy.html">
+  <link rel="alternate" hreflang="en" href="accuracy.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <!-- This page is generated by benchmarks/accuracy_report.py from docs/accuracy/results.jsonl and cause.jsonl.
+       Do not edit it directly; fix the script and regenerate the page. -->
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../accuracy.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li aria-current="page">Accuracy verification</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REPORT · ACCURACY</p>
+        <h1>Accuracy verification</h1>
+        <p class="lead">This report measures the errors of the integrals that libaoint returns, and of their first and second derivatives with respect to nuclear coordinates, against reference values computed independently in quadruple precision.
+          It centers on four-center two-electron integrals and also covers three-center and two-center integrals, operators other than Coulomb, and one-electron integrals.
+          This page also describes the test environment, the compiler options, how the reference values are computed, and how the samples are selected.</p>
+      </div>
+      <div class="def-card">
+        <p class="eyebrow">Definition of the error</p>
+        <span class="math">ε = | I<sub>libaoint</sub> − I<sub>ref</sub> |</span>
+        <p>I<sub>ref</sub> is the value computed by the McMurchie–Davidson method in <code>__float128</code> (quadruple precision, about 34 digits). All numbers are in atomic units.</p>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#summary"><span class="toc-num">01</span>Overview</a></li>
+        <li><a href="#environment"><span class="toc-num">02</span>Test environment</a></li>
+        <li><a href="#reference"><span class="toc-num">03</span>Reference values</a></li>
+        <li><a href="#sampling"><span class="toc-num">04</span>Samples and errors</a></li>
+        <li><a href="#eri"><span class="toc-num">05</span>4-center Coulomb</a></li>
+        <li><a href="#cause"><span class="toc-num">06</span>High angular momentum path</a></li>
+        <li><a href="#screening"><span class="toc-num">07</span>Precision settings</a></li>
+        <li><a href="#fitting"><span class="toc-num">08</span>3- and 2-center</a></li>
+        <li><a href="#operators"><span class="toc-num">09</span>Other operators</a></li>
+        <li><a href="#one-electron"><span class="toc-num">10</span>One-electron</a></li>
+        <li><a href="#limits"><span class="toc-num">11</span>Scope and caveats</a></li>
+        <li><a href="#reproduce"><span class="toc-num">12</span>How to reproduce</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+@@BODY@@
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="index.html"><span class="page-nav-label">← Back</span><span class="page-nav-title">Home page</span></a>
+        <a class="page-nav-next" href="derivatives.html"><span class="page-nav-label">Related →</span><span class="page-nav-title">Supported derivatives</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+@@SCRIPT@@
+</body>
+</html>
+""",
+    "ja": """<!doctype html>
 <html lang="ja">
 <head>
   <meta charset="utf-8">
@@ -1889,19 +2721,25 @@ PAGE = """<!doctype html>
 @@SCRIPT@@
 </body>
 </html>
-"""
+""",
+}
 
 
 def main():
+    global LANG
     src = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "docs" / "accuracy" / "results.jsonl"
     dst = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "docs" / "accuracy.html"
     cause_src = Path(sys.argv[3]) if len(sys.argv) > 3 else src.with_name("cause.jsonl")
     res = Results(src)
     cause = Cause(cause_src)
-    page = PAGE.replace("@@BODY@@", build(res, cause)).replace("@@SCRIPT@@", CHART_SCRIPT)
-    dst.write_text(page)
-    print(f"{dst}: {len(page):,} characters from {len(res.rec)} records and "
-          f"{len(cause.paths) + len(cause.transfer) + len(cause.roots)} records of the cause analysis")
+    # the English page goes to en/ next to the Japanese one, under the same name
+    for LANG, out in (("en", dst.parent / "en" / dst.name), ("ja", dst)):
+        page = (PAGE[LANG].replace("@@BODY@@", build(res, cause))
+                .replace("@@SCRIPT@@", CHART_SCRIPT.replace("@@COMMENT@@", CHART_COMMENT[LANG])))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(page)
+        print(f"{out}: {len(page):,} characters from {len(res.rec)} records and "
+              f"{len(cause.paths) + len(cause.transfer) + len(cause.roots)} records of the cause analysis")
 
 
 if __name__ == "__main__":

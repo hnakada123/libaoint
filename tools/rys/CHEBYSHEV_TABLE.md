@@ -1,62 +1,63 @@
 # Chebyshev Interpolation Degree P (N = 1..13)
 
-> 正式な解説（導出含む）: [Rys多項式の根と重みの算出](../../docs/rys-quadrature.html#chebyshev)
+> Official explanation (including derivations): [Computing the roots and weights of Rys polynomials](../../docs/en/rys-quadrature.html#chebyshev)
 
-各 N, α, T_MAX について、Chebyshev 補間多項式の次数 P を小区間数 M の関数として
-与える表を、機械精度 (DBL_EPSILON ≈ 2.220446×10⁻¹⁶) を閾値として N = 1..13 に
-ついて求めた結果。
+Tables giving, for each N, α and T_MAX, the degree P of the Chebyshev
+interpolation polynomial as a function of the number of subintervals M, computed
+for N = 1..13 with machine epsilon (DBL_EPSILON ≈ 2.220446×10⁻¹⁶) as the threshold.
 
-## アルゴリズム
+## Algorithm
 
-各 (N, α) について、`TMAX_TABLE.md` で求めた T_MAX 値を用いて区間 [0, T_MAX] を
-M 等分する。各小区間 i (i = 1..M) は
+For each (N, α), the interval [0, T_MAX] is divided into M equal parts, using the
+T_MAX value obtained in `TMAX_TABLE.md`. Each subinterval i (i = 1..M) is
 
 ```
 [A, B] = [T_MAX·(i-1)/M,  T_MAX·i/M]
 ```
 
-ここで、Chebyshev 多項式 T_{P+1}(Y) の P+1 個の零点
+Here, the P+1 zeros of the Chebyshev polynomial T_{P+1}(Y)
 
 ```
 Y_j = cos((2j-1)π / (2(P+1))),   j = 1..P+1
 ```
 
-を [-1, 1] → [A, B] にマッピングしたサンプル点
+are mapped from [-1, 1] to [A, B] to give the sample points
 
 ```
 T_j = ((B-A)·Y_j + (A+B)) / 2
 ```
 
-における関数値 g_α(T_j) (= u_α または W_α) から、Chebyshev 展開係数
+From the function values g_α(T_j) (= u_α or W_α) at these points, the Chebyshev expansion coefficients
 
 ```
 C_k = (2/(P+1)) Σ_{j=1}^{P+1} T_k(Y_j) · g_α(T_j)
 ```
 
-を求め、補間多項式
+are computed, and the interpolation polynomial
 
 ```
 g_α(T) = (1/2) C_0 + Σ_{k=1}^{P} C_k · T_k(Y(T))
 ```
 
-として用いる。実装では Clenshaw 漸化式で評価する。
+is used. The implementation evaluates it with the Clenshaw recurrence.
 
-各小区間 i において、その内部を K=200 等分した K+1 = 201 個の検証点 T で
-直接 Newton 法 (u-多項式の根と、そこから求めた W_α) による参照値と
-比較し、相対誤差が **u_α と W_α の双方** で DBL_EPSILON 以下になる
-最小の自然数 P を採用する。
+In each subinterval i, the interpolant is compared, at the K+1 = 201 check points T
+obtained by dividing the subinterval into K=200 equal parts, with reference values
+from the direct Newton method (the roots of the u-polynomial and the W_α obtained
+from them), and the smallest natural number P for which the relative error is at most
+DBL_EPSILON for **both u_α and W_α** is adopted.
 
-要求される P は α=1 ではなく i=1 (すなわち [0, T_MAX/M]
-の一番左端の小区間) で最大となる。これは u_α(T) が r_α² 近傍で急激に
-変化するため。本表は **i = 1** の最大 P を全 (N, α) について報告する。
+The required P is largest not at α=1 but at i=1 (that is, the leftmost
+subinterval, [0, T_MAX/M]). This is because u_α(T) changes rapidly near
+r_α². These tables report the maximum P at **i = 1** for all (N, α).
 
-全演算は IEEE 4 倍精度 (`__float128`, ~34 桁) で行うため、測定される
-残差は Chebyshev 補間の打ち切り誤差そのものである。
+All arithmetic is done in IEEE quadruple precision (`__float128`, ~34 digits), so the
+measured residual is the truncation error of the Chebyshev interpolation itself.
 
-## 各 (N, α) の P(M) 遷移表 (機械精度)
+## P(M) transition table for each (N, α) (machine epsilon)
 
-各エントリは run-length 形式 「M = 範囲: P = 値」 で P の遷移点を示す。
-M ∈ [10, 200] を 1 刻みでスイープした結果。
+Each entry shows the transition points of P in run-length form, "M = range: P = value".
+The results come from sweeping M ∈ [10, 200] in steps of 1.
 
 - **N=1, α=1, T_MAX=38** — M=10..11: P=17; M=12..14: P=15; M=15..18: P=14; M=19..23: P=13; M=24..29: P=12; M=30..40: P=11; M=41..60: P=10; M=61..97: P=9; M=98..173: P=8; M=174..200: P=7
 - **N=2, α=1, T_MAX=45** — M=10..11: P=16; M=12..13: P=15; M=14..17: P=14; M=18..22: P=13; M=23..29: P=12; M=30..41: P=11; M=42..60: P=10; M=61..95: P=9; M=96..166: P=8; M=167..200: P=7
@@ -150,7 +151,7 @@ M ∈ [10, 200] を 1 刻みでスイープした結果。
 - **N=13, α=12, T_MAX=108** — M=10: P=28; M=11: P=26; M=12: P=25; M=13: P=24; M=14..15: P=23; M=16: P=22; M=17..18: P=21; M=19..21: P=20; M=22..24: P=19; M=25..28: P=18; M=29..33: P=17; M=34..39: P=16; M=40..48: P=15; M=49..61: P=14; M=62..78: P=13; M=79..105: P=12; M=106..149: P=11; M=150..200: P=10
 - **N=13, α=13, T_MAX=108** — M=10: P=28; M=11: P=26; M=12: P=25; M=13..14: P=24; M=15: P=23; M=16..17: P=22; M=18..19: P=21; M=20..21: P=20; M=22..25: P=19; M=26..29: P=18; M=30..34: P=17; M=35..40: P=16; M=41..49: P=15; M=50..62: P=14; M=63..80: P=13; M=81..108: P=12; M=109..153: P=11; M=154..200: P=10
 
-## 主な M の値での P まとめ
+## Summary of P at selected values of M
 
 | N | α | T_MAX | M=10 | M=20 | M=50 | M=100 | M=150 | M=185 | M=200 |
 |---|---|------:|-----:|-----:|-----:|------:|------:|------:|------:|
@@ -246,9 +247,9 @@ M ∈ [10, 200] を 1 刻みでスイープした結果。
 | 13 | 12 | 108 | 28 | 20 | 14 | 12 | 10 | 10 | 10 |
 | 13 | 13 | 108 | 28 | 20 | 14 | 12 | 11 | 10 | 10 |
 
-## M = 185 における P の最大値 (N ごと)
+## Maximum P at M = 185 (by N)
 
-実装に直接使えるよう、N ごとの max P を抜粋する。
+The max P for each N is extracted here so that it can be used directly in the implementation.
 
 | N  | T_MAX(N=α=N) | max P (M=185) |
 |---:|-------------:|--------------:|
@@ -266,28 +267,28 @@ M ∈ [10, 200] を 1 刻みでスイープした結果。
 | 12 | 103          | 10 |
 | 13 | 108          | 10 |
 
-(機械精度の閾値と、機械精度版の T_MAX を組み合わせた値である。)
+(These values combine the machine-epsilon threshold with the machine-epsilon version of T_MAX.)
 
-## 再現方法
+## How to reproduce
 
 ```sh
 cd rys
-make rys_chebyshev               # ビルド (libquadmath を要する)
+make rys_chebyshev               # build (requires libquadmath)
 
-# (1) フル N=1..13、M=10..200 をスイープ
+# (1) Full sweep over N=1..13, M=10..200
 ./rys_chebyshev --Mlo=10 --Mhi=200 > chebyshev_table.txt
 
-# (2) 単一 (N, α) のスイープ (デバッグ・確認用)
+# (2) Sweep of a single (N, α) (for debugging and checking)
 ./rys_chebyshev --N=3 --a=1 --Mlo=100 --Mhi=200
 
-# (3) 閾値を 10^-15 に変えて N=3 α=1 をスイープ
+# (3) Sweep of N=3 α=1 with the threshold changed to 10^-15
 ./rys_chebyshev --N=3 --a=1 --Mlo=100 --Mhi=200 --tol=1e-15
 
-# (4) markdown 形式へ整形
+# (4) Format as markdown
 python3 format_chebyshev.py
 ```
 
-## 計算時間
+## Computation time
 
-N=1..13 全 91 (N, α) ペアを M=10..200 (191 通り) スイープしてフル計算で
-約 13 分 (`-O2` の `g++`、Linux)。1 ペアあたり 8〜9 秒。
+The full computation, sweeping all 91 (N, α) pairs for N=1..13 over M=10..200 (191 values),
+takes about 13 minutes (`g++` with `-O2`, Linux). Each pair takes 8–9 seconds.

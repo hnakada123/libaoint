@@ -21,14 +21,14 @@ T=rho*(PQ@PQ); F=[boys(m,T) for m in range(5)]
 KAB=exp(-aA*aB/p*((Ar-Br)@(Ar-Br))); KCD=exp(-aC*aD/q*((Cr-Dr)@(Cr-Dr)))
 pref=2*pi**2.5/(p*q*sqrt(p+q)); scale=pref*KAB*KCD
 
-print("=== STEP2: E を記号で（PH フレーム, 種=1 規約） ===")
+print("=== STEP2: E symbolically (PH frame, seed = 1 convention) ===")
 print(f"  sb = 1/(2p) = {sb:.8f}")
-print(f"  E21_1 = 3*sb^2 = {3*sb**2:.8f}   (B-3 の 0.08917955 と照合: K^x_AB=1 なので一致)")
-print(f"  E21_3 = sb^3   = {sb**3:.8f}   (B-3 の 0.00512526)")
+print(f"  E21_1 = 3*sb^2 = {3*sb**2:.8f}   (matches 0.08917955 in B-3, because K^x_AB=1)")
+print(f"  E21_3 = sb^3   = {sb**3:.8f}   (0.00512526 in B-3)")
 print(f"  ket: E10_0 = QCx = {QCx:.8f},  E10_1 = sk = {sk:.8f}")
-print(f"  (B-3 の ket 値は種 K^x_CD={exp(-aC*aD/q*((Cr-Dr)[0])**2):.6f} 込み: QCx*K = {QCx*exp(-aC*aD/q*((Cr-Dr)[0])**2):.8f})")
+print(f"  (the ket values in B-3 include the seed K^x_CD={exp(-aC*aD/q*((Cr-Dr)[0])**2):.6f}: QCx*K = {QCx*exp(-aC*aD/q*((Cr-Dr)[0])**2):.8f})")
 
-print("\n=== STEP3: R を記号で（rho^m F_m と PQx の式） ===")
+print("\n=== STEP3: R symbolically (in terms of rho^m F_m and PQx) ===")
 R100 = -2*rho*PQx*F[1]
 R200 = 4*rho**2*PQx**2*F[2] - 2*rho*F[1]
 R300 = -8*rho**3*PQx**3*F[3] + 12*rho**2*PQx*F[2]
@@ -38,7 +38,7 @@ print(f"  R200 = 4rho^2PQx^2*F2 - 2rho*F1              = {R200:+.8f}  (B-4: -0.1
 print(f"  R300 = -8rho^3PQx^3*F3 + 12rho^2PQx*F2       = {R300:+.8f}  (B-4: +0.12418863)")
 print(f"  R400 = 16rho^4PQx^4*F4 - 48rho^3PQx^2*F3 + 12rho^2*F2 = {R400:+.8f}  (B-4: +0.40685642)")
 
-print("\n=== STEP4: 4 生存項に代入して展開 -> 7 単項式 ===")
+print("\n=== STEP4: substitute into the 4 surviving terms and expand -> 7 monomials ===")
 monos = [
  ("-6 sb^2 QCx PQx * rhoF1",      -6*sb**2*QCx*PQx        * rho*F[1]),
  ("+6 sb^2 sk      * rhoF1",       6*sb**2*sk             * rho*F[1]),
@@ -51,12 +51,12 @@ monos = [
 ]
 tot=0
 for nm,v in monos: tot+=v; print(f"  {nm:36s} = {v:+.10e}")
-print(f"  8 単項式の和 = {tot:+.10e}")
+print(f"  sum of 8 monomials = {tot:+.10e}")
 # ladder check
 lad = 3*sb**2*(QCx*R100 - sk*R200) + sb**3*(QCx*R300 - sk*R400)
-print(f"  梯子順の和   = {lad:+.10e}   diff={abs(tot-lad):.2e}")
+print(f"  ladder-order sum   = {lad:+.10e}   diff={abs(tot-lad):.2e}")
 
-print("\n=== STEP5: (rho^m F_m, bra) でグルーピング -> 5 本の h x ket多項式 ===")
+print("\n=== STEP5: group by (rho^m F_m, bra) -> 5 products h x ket polynomial ===")
 hs = [
  ("h1 = rho F1 * sb^2",   rho*F[1]*sb**2,    "6 sk - 6 QCx PQx",      6*sk-6*QCx*PQx),
  ("h2 = rho^2 F2 * sb^2", rho**2*F[2]*sb**2, "-12 sk PQx^2",          -12*sk*PQx**2),
@@ -68,9 +68,9 @@ tot2=0
 for nm,h,knm,k in hs:
     tot2+=h*k
     print(f"  {nm:22s} = {h:+.8e}   x  ({knm}) = {k:+.8e}   -> {h*k:+.10e}")
-print(f"  5 本の和 = {tot2:+.10e}   diff vs 展開 = {abs(tot2-tot):.2e}")
+print(f"  sum of the 5 = {tot2:+.10e}   diff vs expansion = {abs(tot2-tot):.2e}")
 
-print(f"\n=== STEP6: スケールを掛けて B-5 と照合 ===")
+print(f"\n=== STEP6: multiply by the scale and compare with B-5 ===")
 print(f"  scale = pref*K_AB*K_CD = {pref:.8f} * {KAB:.8f} * {KCD:.8f} = {scale:.8f}")
-print(f"  scale * 和 = {scale*tot2:.12e}")
-print(f"  B-5 の値   = 3.332288276130e-04")
+print(f"  scale * sum  = {scale*tot2:.12e}")
+print(f"  value in B-5 = 3.332288276130e-04")

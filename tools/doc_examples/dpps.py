@@ -154,13 +154,13 @@ def main():
     lA, lB, lC, lD = 2, 1, 1, 0
 
     ref, meta = eri_block(A, B, C, D, aA, aB, aC, aD, lA, lB, lC, lD)
-    print("=== (dp|ps): 回転なし ===")
+    print("=== (dp|ps): no rotation ===")
     print("components:", ref.shape, "=", ref.size)
     print("sample (d_xx p_x | p_x s) =", ref[0, 0, 0, 0])
 
     Rm = ph_frame(A, B, C, D)
     Ar, Br, Cr, Dr = (Rm @ v for v in (A, B, C, D))
-    print("\n=== PH フレーム座標 ===")
+    print("\n=== PH frame coordinates ===")
     for nm, v in (("A", Ar), ("B", Br), ("C", Cr), ("D", Dr)):
         print(f"  {nm} = ({v[0]: .6f}, {v[1]: .6f}, {v[2]: .6f})")
     p_, q_ = aA + aB, aC + aD
@@ -176,28 +176,28 @@ def main():
     Ta, Tb, Tc, Td = (transmat(l, Rm) for l in (lA, lB, lC, lD))
     back = np.einsum('An,Bm,Ck,Dl,nmkl->ABCD', Ta, Tb, Tc, Td, rot)
     err = np.abs(back - ref).max()
-    print("\n=== 一致確認 ===")
+    print("\n=== Agreement check ===")
     print("max |rotated+back-rotated  -  direct| =", err)
     print("max |value| =", np.abs(ref).max(), " -> relative:", err / np.abs(ref).max())
 
-    print("\n=== E 係数の数え上げ (bra: d,p) ===")
+    print("\n=== Counting E coefficients (bra: d,p) ===")
     for d, nm in enumerate("xyz"):
         zero = (nm in "xy")
-        print(f"  {nm} 方向: 回転なし {count_E(lA,lB,False)}  ->  PH {count_E(lA,lB,zero)}   (PA_{nm}=PB_{nm}=0? {zero})")
-    print("\n=== E 係数の数え上げ (ket: p,s) ===")
+        print(f"  {nm} direction: no rotation {count_E(lA,lB,False)}  ->  PH {count_E(lA,lB,zero)}   (PA_{nm}=PB_{nm}=0? {zero})")
+    print("\n=== Counting E coefficients (ket: p,s) ===")
     for d, nm in enumerate("xyz"):
         zero = (nm == "y")
-        print(f"  {nm} 方向: 回転なし {count_E(lC,lD,False)}  ->  PH {count_E(lC,lD,zero)}   (QC_{nm}=QD_{nm}=0? {zero})")
+        print(f"  {nm} direction: no rotation {count_E(lC,lD,False)}  ->  PH {count_E(lC,lD,zero)}   (QC_{nm}=QD_{nm}=0? {zero})")
 
     # actual zero counts in the computed tables
     Eb_r = [Etab(lA, lB, p_, (Pr - Ar)[d], (Pr - Br)[d], 1.0) for d in range(3)]
     Eb_o = [Etab(lA, lB, p_, (meta[3] * 0 + (aA * A + aB * B) / p_ - A)[d], ((aA * A + aB * B) / p_ - B)[d], 1.0) for d in range(3)]
-    print("\n=== 実際に計算した表の非ゼロ数 (bra) ===")
+    print("\n=== Nonzeros in the tables actually computed (bra) ===")
     for d, nm in enumerate("xyz"):
         tri = [(i, j, t) for i in range(lA + 1) for j in range(lB + 1) for t in range(i + j + 1)]
         nz_o = sum(1 for i, j, t in tri if abs(Eb_o[d][i, j, t]) > 1e-13)
         nz_r = sum(1 for i, j, t in tri if abs(Eb_r[d][i, j, t]) > 1e-13)
-        print(f"  {nm}: 回転なし {nz_o}/{len(tri)} 非ゼロ  ->  PH {nz_r}/{len(tri)} 非ゼロ")
+        print(f"  {nm}: no rotation {nz_o}/{len(tri)} nonzero  ->  PH {nz_r}/{len(tri)} nonzero")
 
     # ================= term counting in the final contraction =================
     def count_terms(A,B,C,D,aA,aB,aC,aD,lA,lB,lC,lD,tag):
@@ -227,10 +227,10 @@ def main():
               f"bra E-products={len(ebnz):4d}  ket E-products={len(eknz):3d}")
         return terms,len(Rneed)
 
-    print("\n=== 最終縮約の項数（54 成分すべての合計）===")
-    t0,r0=count_terms(A,B,C,D,aA,aB,aC,aD,lA,lB,lC,lD,"回転なし")
-    t1,r1=count_terms(Ar,Br,Cr,Dr,aA,aB,aC,aD,lA,lB,lC,lD,"PH 回転後")
-    print(f"  -> 項数 {t0} -> {t1}  ({t0/t1:.2f}x 削減),  R 積分 {r0} -> {r1}")
+    print("\n=== Terms in the final contraction (total over all 54 components) ===")
+    t0,r0=count_terms(A,B,C,D,aA,aB,aC,aD,lA,lB,lC,lD,"no rotation")
+    t1,r1=count_terms(Ar,Br,Cr,Dr,aA,aB,aC,aD,lA,lB,lC,lD,"PH rotated")
+    print(f"  -> terms {t0} -> {t1}  ({t0/t1:.2f}x fewer),  R integrals {r0} -> {r1}")
 
 
 if __name__ == "__main__":

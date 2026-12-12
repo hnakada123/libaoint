@@ -1,79 +1,79 @@
-# 高い角運動量で 4 中心クーロン積分の誤差が大きくなる原因
+# Why the errors of four-center Coulomb integrals grow at high angular momentum
 
-libaoint の 4 中心クーロン積分 (ab|cd) は、角運動量が高い組ほど誤差が大きくなります（精度検証の報告書 [`docs/accuracy.html`](../docs/accuracy.html) の 05 節）。その原因を調べた結果をまとめます。図を含む詳しい版は同じ報告書の 06 節にあります。
+The four-center Coulomb integrals (ab|cd) of libaoint have larger errors for tuples of higher angular momentum (Section 05 of the accuracy verification report [`docs/en/accuracy.html`](../docs/en/accuracy.html)). This document summarizes the results of an investigation into the cause. A more detailed version with figures is in Section 06 of the same report.
 
-- 測定日：2026-12-11
-- 環境：AMD Ryzen 7 2700X、GCC 16.2.1、Release（`-O3 -march=native`）、libaoint 0.1.0（main、コミット 9ba56d6 の作業ツリー）
-- 測定プログラム：[`benchmarks/accuracy_cause.cpp`](accuracy_cause.cpp)
-- 測定結果：[`docs/accuracy/cause.jsonl`](../docs/accuracy/cause.jsonl)（この文書の数値はすべてこのファイルと `docs/accuracy/results.jsonl` のものです。`--inspect` で調べた例だけは、その旨を書いています）
+- Date of measurement: 2026-12-11
+- Environment: AMD Ryzen 7 2700X, GCC 16.2.1, Release (`-O3 -march=native`), libaoint 0.1.0 (main, working tree at commit 9ba56d6)
+- Measurement program: [`benchmarks/accuracy_cause.cpp`](accuracy_cause.cpp)
+- Measurement results: [`docs/accuracy/cause.jsonl`](../docs/accuracy/cause.jsonl) (all numbers in this document come from this file and `docs/accuracy/results.jsonl`; only the examples examined with `--inspect` are marked as such)
 
-誤差はすべて、4 倍精度（`__float128`）の McMurchie–Davidson 法で独立に計算した参照値（`tests/reference_eri.hpp`）との差です。スクリーニングは使っていません（`precision = 0`）。「計算機イプシロン」は 2.2 × 10⁻¹⁶ です。
-
----
-
-## 1. 結論
-
-- **原因は、Rys 求積の計算経路（Direct Rys）にある「水平移送」の引き算です。** シェルの対 (ab| の角運動量を、いったん片方の中心にすべて載せてから、もう片方の中心へ引き算で移します。2 つの中心が離れていると、この引き算で桁落ちが起こります。
-- **同じ積分を別の経路で計算すると、誤差は小さくなります。** 水平移送を使わない経路（一般 MD 経路）では、(ii|ii) の絶対誤差は最大 2.1 × 10⁻¹⁴ でした。既定の経路では 9.9 × 10⁻¹³ です。倍精度の桁数が足りないわけではありません。
-- **Rys 求積の根と重みの精度は原因ではありません。** 根と重みは丸め誤差の水準で正確で、正しく丸めた値に置き換えても誤差は変わりません。球面調和関数への変換の桁落ちも原因ではありません。
-- **誤差の大きさは、対の 2 つの中心の距離、指数の比、対の中の並び順で決まります。** 同じ積分でも、対の中の 2 つのシェルを入れ替えるだけで、誤差の RMS が最大 328 分の 1 になります。
-
-ライブラリ本体（`src/`、`include/`）は変更していません。修正は実装も検証もしていません（9 節に候補だけを書きます）。
+All errors are differences from reference values computed independently by the McMurchie–Davidson method in quadruple precision (`__float128`) (`tests/reference_eri.hpp`). No screening is used (`precision = 0`). "Machine epsilon" is 2.2 × 10⁻¹⁶.
 
 ---
 
-## 2. 調べた現象
+## 1. Conclusions
 
-実在の分子と基底関数 9 通りで測った、積分値の絶対誤差の最大です（報告書の表 5-1）。top は 4 つとも角運動量 L のシェルの組、mix は 1 つが L で残りが L 以下の組です。
+- **The cause is the subtraction in the "horizontal transfer" on the Rys quadrature computation path (Direct Rys).** The angular momentum of a shell pair (ab| is first placed entirely on one of its centers and then moved to the other center by subtraction. When the two centers are far apart, this subtraction causes cancellation.
+- **Computing the same integrals on a different path makes the errors smaller.** On a path that does not use horizontal transfer (the general MD path), the absolute error of (ii|ii) was at most 2.1 × 10⁻¹⁴. On the default path it is 9.9 × 10⁻¹³. The problem is not that double precision has too few digits.
+- **The accuracy of the Rys quadrature roots and weights is not the cause.** The roots and weights are accurate to the level of rounding error, and replacing them with correctly rounded values does not change the errors. Cancellation in the transformation to spherical harmonics is not the cause either.
+- **The size of the error is determined by the distance between the two centers of a pair, the exponent ratio, and the order within the pair.** Even for the same integrals, merely swapping the two shells within a pair reduces the RMS error to as little as 1/328.
+
+The library itself (`src/`, `include/`) was not changed. No fix has been implemented or verified (Section 9 lists only candidates).
+
+---
+
+## 2. The phenomenon investigated
+
+The table shows the maximum absolute error of integral values measured with nine pairings of real molecules and basis sets (Table 5-1 of the report). top denotes tuples in which all four shells have angular momentum L, and mix denotes tuples in which one shell has L and the rest have L or lower.
 
 | L | top | mix |
 |---|---:|---:|
-| 2（d） | 4.3e-15 | 8.0e-16 |
-| 3（f） | 2.1e-13 | 4.0e-15 |
-| 4（g） | 4.0e-13 | 1.5e-14 |
-| 5（h） | 1.7e-12 | 5.0e-13 |
-| 6（i） | 2.4e-12 | 2.9e-13 |
+| 2 (d) | 4.3e-15 | 8.0e-16 |
+| 3 (f) | 2.1e-13 | 4.0e-15 |
+| 4 (g) | 4.0e-13 | 1.5e-14 |
+| 5 (h) | 1.7e-12 | 5.0e-13 |
+| 6 (i) | 2.4e-12 | 2.9e-13 |
 
-誤差は L とともに大きくなり、top の方が mix より大きくなっています。最大は、ベンゼン / cc-pV6Z の (ii|ii) の 2.4 × 10⁻¹²（相対誤差 6.6 × 10⁻¹¹）です。
+The error grows with L and is larger for top than for mix. The maximum is 2.4 × 10⁻¹² (relative error 6.6 × 10⁻¹¹), for (ii|ii) of benzene / cc-pV6Z.
 
 ---
 
-## 3. 調査の方法
+## 3. Method of investigation
 
-### 3.1 3 つの計算経路
+### 3.1 Three computation paths
 
-libaoint は 4 中心クーロン積分を、シェルの組ごとに次のどれかで計算します（`src/engine/eri_quartet.cpp`）。
+libaoint computes four-center Coulomb integrals by one of the following paths, chosen for each shell tuple (`src/engine/eri_quartet.cpp`).
 
-| 経路 | 内容 | 使われる組 |
+| Path | Description | Tuples it is used for |
 |---|---|---|
-| PH+MD | McMurchie–Davidson 法の式を展開して生成したカーネル | 角運動量の低い組 |
-| Direct Rys | Rys 求積 | g 型以上を含む組はすべて。f 型までの組は、PH+MD と Direct Rys のうち計算費用の見積もりが小さい方 |
-| 一般 MD 経路 | McMurchie–Davidson 法の一般の実装 | クーロン以外の演算子 |
+| PH+MD | Kernels generated by expanding the formulas of the McMurchie–Davidson method | Tuples of low angular momentum |
+| Direct Rys | Rys quadrature | All tuples containing shells of g type or higher. For tuples up to f type, whichever of PH+MD and Direct Rys has the smaller estimated cost |
+| General MD path | A general implementation of the McMurchie–Davidson method | Operators other than Coulomb |
 
-一般 MD 経路でも、演算子 `cgtg_x_coulomb` に指数 0・係数 1 のガウス関数を 1 つ与えると、核は exp(−0·r²) / r = 1/r となり、クーロン積分を計算できます。これで、同じ積分を、漸化式がまったく違う 2 つの倍精度の実装で計算して比べられます。
+The general MD path can also compute Coulomb integrals: giving the operator `cgtg_x_coulomb` a single Gaussian with exponent 0 and coefficient 1 makes the kernel exp(−0·r²) / r = 1/r. This makes it possible to compute the same integrals with two double-precision implementations whose recurrences are entirely different, and to compare them.
 
-### 3.2 道具
+### 3.2 Tools
 
-- **4 倍精度の Rys 根と重み**（`tests/reference_rys.hpp`）：ライブラリの補間表とは別の方法（離散化 Stieltjes 法と二分法）で求めます。Boys 関数のモーメントと相対 3.9 × 10⁻³³ まで一致します。
-- **根と重みの差し替え**（`benchmarks/accuracy_rys_override.cpp`）：ライブラリの根を求める関数をリンク時に置き換えます。ライブラリの実装をそのまま呼ぶ、4 倍精度の値を倍精度に丸めて返す、最後の 1 ビットの範囲で無作為に変える、の 3 通りを切り替えます。呼ばれた回数も数えるので、ある組が Rys 求積で計算されたかどうかが分かります。
-- **差し替えそのものの確認**：ライブラリの実装をそのまま呼ぶ設定では、差し替えなしのライブラリと、322 個のレコードの誤差の統計がすべて一致しました。
+- **Quadruple-precision Rys roots and weights** (`tests/reference_rys.hpp`): computed by a method different from the library's interpolation tables (the discretized Stieltjes method and bisection). They agree with the moments of the Boys function to 3.9 × 10⁻³³ in relative terms.
+- **Replacing the roots and weights** (`benchmarks/accuracy_rys_override.cpp`): replaces the library's root-finding function at link time. It switches among three modes: calling the library's implementation as is, returning the quadruple-precision values rounded to double precision, and changing the values randomly within the last bit. It also counts the number of calls, which shows whether a given tuple was computed by Rys quadrature.
+- **Check of the replacement mechanism itself**: with the setting that calls the library's implementation as is, the error statistics of all 322 records agreed with those of the library without the replacement.
 
-### 3.3 標本
+### 3.3 Sample
 
-ベンゼンとエタノール（cc-pV6Z）から、報告書の 05 節と同じ方法でシェルの組を 2,361 個選び、1 つの組につき 4 つの値（絶対値が最大の値と、無作為に選んだ 3 つ）を比べました。
+From benzene and ethanol (cc-pV6Z), 2,361 shell tuples were selected in the same way as in Section 05 of the report, and for each tuple four values (the value of largest magnitude and three chosen at random) were compared.
 
-- 既定の経路では 2,279 組が Rys 求積で計算されました（g 型以上を含む 1,481 組はすべて、f 型までの 880 組は 798 組）。
-- 一般 MD 経路で Rys 求積が使われた組は、1 つもありませんでした。
+- On the default path, 2,279 tuples were computed by Rys quadrature (all of the 1,481 tuples containing shells of g type or higher, and 798 of the 880 tuples up to f type).
+- On the general MD path, not a single tuple was computed by Rys quadrature.
 
 ---
 
-## 4. 確かめたこと
+## 4. What was checked
 
-### 4.1 Rys 求積の根と重みは正確
+### 4.1 The Rys quadrature roots and weights are accurate
 
-根の数 N = 1 から 13 のそれぞれについて T を 3,000 通り選び、合わせて 273,000 個の根 t² と重みを 4 倍精度の値と比べました。相対誤差は、根で最大 5.8 × 10⁻¹⁶、重みで最大 3.9 × 10⁻¹⁵ です。
+For each number of roots N = 1 to 13, 3,000 values of T were chosen, and 273,000 roots t² and weights in total were compared with the quadruple-precision values. The relative error is at most 5.8 × 10⁻¹⁶ for the roots and at most 3.9 × 10⁻¹⁵ for the weights.
 
-| N | 根・最大 | 根・RMS | 重み・最大 | 重み・RMS |
+| N | Roots, max | Roots, RMS | Weights, max | Weights, RMS |
 |---|---:|---:|---:|---:|
 | 1 | 5.3e-16 | 1.1e-16 | 2.7e-16 | 7.7e-17 |
 | 2 | 4.9e-16 | 1.0e-16 | 3.5e-16 | 8.3e-17 |
@@ -89,65 +89,65 @@ libaoint は 4 中心クーロン積分を、シェルの組ごとに次のど�
 | 12 | 4.5e-16 | 9.7e-17 | 2.0e-15 | 1.8e-16 |
 | 13 | 4.8e-16 | 9.9e-17 | 3.9e-15 | 3.3e-16 |
 
-### 4.2 根を正確にしても変わらず、経路を変えると小さくなる
+### 4.2 Exact roots change nothing, and a different path makes the errors smaller
 
-同じ値を 3 通りに計算したときの絶対誤差です。「正確な根」は、既定の経路のまま、根と重みだけを 4 倍精度で求めて倍精度に丸めた値に差し替えたものです。
+The table shows the absolute errors when the same values are computed in three ways. "Exact roots" keeps the default path and replaces only the roots and weights with values computed in quadruple precision and rounded to double precision.
 
-| 組 | 組の数 | うち Rys | 値の数 | 既定・最大 | 既定・RMS | 正確な根・最大 | 正確な根・RMS | 一般 MD・最大 | 一般 MD・RMS |
+| Tuple | Tuples | Of which Rys | Values | Default, max | Default, RMS | Exact roots, max | Exact roots, RMS | General MD, max | General MD, RMS |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | (dd\|dd) | 320 | 320 | 1,277 | 3.0e-16 | 1.6e-17 | 2.7e-16 | 1.6e-17 | 2.9e-16 | 9.6e-18 |
 | (ff\|ff) | 320 | 320 | 1,280 | 3.1e-14 | 8.8e-16 | 3.1e-14 | 8.7e-16 | 2.8e-16 | 1.4e-17 |
 | (gg\|gg) | 320 | 320 | 1,280 | 1.3e-14 | 5.1e-16 | 1.3e-14 | 5.3e-16 | 2.5e-15 | 7.2e-17 |
 | (hh\|hh) | 240 | 240 | 960 | 1.0e-13 | 3.8e-15 | 1.1e-13 | 4.0e-15 | 3.4e-15 | 1.3e-16 |
 | (ii\|ii) | 201 | 201 | 804 | 9.9e-13 | 5.7e-14 | 2.3e-12 | 9.6e-14 | 2.1e-14 | 1.5e-15 |
-| mix、L = 3 | 240 | 158 | 949 | 7.8e-16 | 2.7e-17 | 7.7e-16 | 2.7e-17 | 7.6e-17 | 3.0e-18 |
-| mix、L = 4 | 240 | 240 | 957 | 3.5e-15 | 1.3e-16 | 5.6e-15 | 1.9e-16 | 5.7e-17 | 3.2e-18 |
-| mix、L = 5 | 240 | 240 | 959 | 1.2e-16 | 7.0e-18 | 1.2e-16 | 8.2e-18 | 2.1e-16 | 8.1e-18 |
-| mix、L = 6 | 240 | 240 | 959 | 5.7e-13 | 1.9e-14 | 7.2e-13 | 2.3e-14 | 1.5e-15 | 5.5e-17 |
+| mix, L = 3 | 240 | 158 | 949 | 7.8e-16 | 2.7e-17 | 7.7e-16 | 2.7e-17 | 7.6e-17 | 3.0e-18 |
+| mix, L = 4 | 240 | 240 | 957 | 3.5e-15 | 1.3e-16 | 5.6e-15 | 1.9e-16 | 5.7e-17 | 3.2e-18 |
+| mix, L = 5 | 240 | 240 | 959 | 1.2e-16 | 7.0e-18 | 1.2e-16 | 8.2e-18 | 2.1e-16 | 8.1e-18 |
+| mix, L = 6 | 240 | 240 | 959 | 5.7e-13 | 1.9e-14 | 7.2e-13 | 2.3e-14 | 1.5e-15 | 5.5e-17 |
 
-- 根と重みを正確な値に差し替えても、誤差は変わりません。
-- 一般 MD 経路の絶対誤差は、調べたすべての値で 2.1 × 10⁻¹⁴ 以下です。(ii|ii) では既定の経路の 47 分の 1 です。
-- 誤差は、既定の経路の中の、根と重みを求めたあとの計算で生じています。
+- Replacing the roots and weights with exact values does not change the errors.
+- The absolute error of the general MD path is at most 2.1 × 10⁻¹⁴ for all the values examined. For (ii|ii) it is 1/47 of that of the default path.
+- The errors arise in the part of the default path that comes after the roots and weights are obtained.
 
-根と重みを最後の 1 ビットの範囲で無作為に変える実験もしました。(ii|ii) の組ごとの相対誤差（比べた値の絶対誤差の最大 ÷ シェルセットの最大値）の中央値は、既定の経路で 4.6 × 10⁻¹³、正確な根と重みで 3.2 × 10⁻¹³、無作為に変えた場合で 4.3 × 10⁻¹³、一般 MD 経路で 3.5 × 10⁻¹⁵ でした。
+An experiment that randomly changes the roots and weights within the last bit was also carried out. The median relative error per (ii|ii) tuple (the maximum absolute error of the values compared ÷ the largest value in the shell set) was 4.6 × 10⁻¹³ for the default path, 3.2 × 10⁻¹³ with exact roots and weights, 4.3 × 10⁻¹³ with the random changes, and 3.5 × 10⁻¹⁵ for the general MD path.
 
-### 4.3 球面調和関数への変換では説明できない
+### 4.3 The transformation to spherical harmonics does not explain the errors
 
-d 型以上のシェルは球面調和関数型で、値は直交座標型の成分の一次結合として作られます。符号の違う項が打ち消し合うので、ここでも桁落ちは起こりえます。
+Shells of d type and higher are spherical-harmonic shells, whose values are formed as linear combinations of Cartesian components. Terms of opposite sign cancel each other, so cancellation can occur here as well.
 
-- 項の絶対値の和は、(ii|ii) でシェルセットの最大値の 39 倍（中央値）、最大 934 倍でした。これで説明できる相対誤差は 1.0 × 10⁻¹³ までです。
-- 既定の経路の (ii|ii) の相対誤差は、最大 5.9 × 10⁻¹⁰ です。
-- 一般 MD 経路も同じ変換をしていますが、相対誤差は最大 3.9 × 10⁻¹⁴ に収まっています。
+- For (ii|ii), the sum of the absolute values of the terms was 39 times the largest value in the shell set (median) and at most 934 times. The relative error this can explain is at most 1.0 × 10⁻¹³.
+- The relative error of (ii|ii) on the default path is up to 5.9 × 10⁻¹⁰.
+- The general MD path performs the same transformation, but its relative error stays at or below 3.9 × 10⁻¹⁴.
 
-### 4.4 対の 2 つの中心が離れていると誤差が大きい
+### 4.4 The errors are large when the two centers of a pair are far apart
 
-4 つとも同じ角運動量の組を、ブラの対とケットの対のそれぞれについて、2 つのシェルが別々の原子にあるかどうかで分けました。値は組ごとの相対誤差です（シェルセットの最大値が 10⁻¹⁰ 以上の組）。
+Tuples in which all four shells have the same angular momentum were classified, for the bra pair and the ket pair separately, by whether the two shells are on different atoms. The values are relative errors per tuple (tuples whose shell set maximum is 10⁻¹⁰ or more).
 
-| 組 | 別々の原子にある対 | 組の数 | 既定・中央値 | 既定・最大 | 一般 MD・中央値 | 一般 MD・最大 |
+| Tuple | Pairs on different atoms | Tuples | Default, median | Default, max | General MD, median | General MD, max |
 |---|---|---:|---:|---:|---:|---:|
-| (dd\|dd) | なし | 8 | 2.7e-16 | 6.6e-16 | 6.6e-16 | 1.8e-15 |
-| (dd\|dd) | 片方の対だけ | 65 | 2.4e-15 | 5.1e-14 | 9.5e-16 | 5.8e-15 |
-| (dd\|dd) | 両方の対 | 179 | 3.5e-15 | 1.4e-12 | 1.1e-15 | 1.0e-14 |
-| (ff\|ff) | なし | 14 | 4.3e-16 | 1.2e-15 | 5.5e-16 | 1.2e-15 |
-| (ff\|ff) | 片方の対だけ | 81 | 2.5e-15 | 1.6e-13 | 7.6e-16 | 4.4e-15 |
-| (ff\|ff) | 両方の対 | 157 | 7.2e-15 | 5.6e-11 | 1.2e-15 | 7.3e-15 |
-| (gg\|gg) | なし | 3 | 9.6e-16 | 1.7e-15 | 8.5e-16 | 2.5e-15 |
-| (gg\|gg) | 片方の対だけ | 78 | 2.2e-15 | 9.3e-13 | 1.5e-15 | 8.0e-15 |
-| (gg\|gg) | 両方の対 | 151 | 1.6e-14 | 1.7e-09 | 1.9e-15 | 1.8e-14 |
-| (hh\|hh) | なし | 5 | 1.6e-15 | 2.8e-15 | 7.5e-16 | 5.8e-15 |
-| (hh\|hh) | 片方の対だけ | 61 | 7.1e-15 | 4.4e-13 | 2.0e-15 | 8.9e-15 |
-| (hh\|hh) | 両方の対 | 121 | 1.4e-13 | 2.7e-09 | 2.7e-15 | 2.3e-14 |
-| (ii\|ii) | なし | 17 | 8.6e-16 | 4.6e-15 | 1.8e-14 | 3.9e-14 |
-| (ii\|ii) | 片方の対だけ | 78 | 9.5e-14 | 7.3e-13 | 3.3e-15 | 1.2e-14 |
-| (ii\|ii) | 両方の対 | 106 | 5.7e-12 | 5.9e-10 | 3.5e-15 | 2.1e-14 |
+| (dd\|dd) | None | 8 | 2.7e-16 | 6.6e-16 | 6.6e-16 | 1.8e-15 |
+| (dd\|dd) | One pair only | 65 | 2.4e-15 | 5.1e-14 | 9.5e-16 | 5.8e-15 |
+| (dd\|dd) | Both pairs | 179 | 3.5e-15 | 1.4e-12 | 1.1e-15 | 1.0e-14 |
+| (ff\|ff) | None | 14 | 4.3e-16 | 1.2e-15 | 5.5e-16 | 1.2e-15 |
+| (ff\|ff) | One pair only | 81 | 2.5e-15 | 1.6e-13 | 7.6e-16 | 4.4e-15 |
+| (ff\|ff) | Both pairs | 157 | 7.2e-15 | 5.6e-11 | 1.2e-15 | 7.3e-15 |
+| (gg\|gg) | None | 3 | 9.6e-16 | 1.7e-15 | 8.5e-16 | 2.5e-15 |
+| (gg\|gg) | One pair only | 78 | 2.2e-15 | 9.3e-13 | 1.5e-15 | 8.0e-15 |
+| (gg\|gg) | Both pairs | 151 | 1.6e-14 | 1.7e-09 | 1.9e-15 | 1.8e-14 |
+| (hh\|hh) | None | 5 | 1.6e-15 | 2.8e-15 | 7.5e-16 | 5.8e-15 |
+| (hh\|hh) | One pair only | 61 | 7.1e-15 | 4.4e-13 | 2.0e-15 | 8.9e-15 |
+| (hh\|hh) | Both pairs | 121 | 1.4e-13 | 2.7e-09 | 2.7e-15 | 2.3e-14 |
+| (ii\|ii) | None | 17 | 8.6e-16 | 4.6e-15 | 1.8e-14 | 3.9e-14 |
+| (ii\|ii) | One pair only | 78 | 9.5e-14 | 7.3e-13 | 3.3e-15 | 1.2e-14 |
+| (ii\|ii) | Both pairs | 106 | 5.7e-12 | 5.9e-10 | 3.5e-15 | 2.1e-14 |
 
-既定の経路では、どちらの対も 1 つの原子の上にある組の誤差は丸め誤差の水準です。対が別々の原子にあると誤差が大きくなり、その差は角運動量が高いほど開きます。中央値は、(dd|dd) では 2.7 × 10⁻¹⁶ から 3.5 × 10⁻¹⁵（両方の対が別々）、(ii|ii) では 8.6 × 10⁻¹⁶ から 9.5 × 10⁻¹⁴（片方の対が別々）、5.7 × 10⁻¹²（両方）になります。一般 MD 経路では、この違いはほとんどありません。
+On the default path, the error of tuples in which each pair is on a single atom is at the level of rounding error. When pairs are on different atoms the error grows, and the gap widens as the angular momentum increases. The median goes from 2.7 × 10⁻¹⁶ to 3.5 × 10⁻¹⁵ (both pairs on different atoms) for (dd|dd), and from 8.6 × 10⁻¹⁶ to 9.5 × 10⁻¹⁴ (one pair on different atoms) and 5.7 × 10⁻¹² (both) for (ii|ii). On the general MD path there is almost no such difference.
 
-### 4.5 対の中の順序を入れ替えると誤差が変わる
+### 4.5 Swapping the order within a pair changes the error
 
-(ab|cd) と (ba|cd) は、値の並び方が違うだけで同じ積分です。ところが既定の経路では、a と b のどちらを先に渡すかで誤差が変わります。4.4 節と同じ組のうち、別々の原子にあって指数も違う対を持つ組を、それぞれの対で指数の大きい（鋭い）シェルを先に置いた場合と、指数の小さい（広がった）シェルを先に置いた場合の 2 通りに計算しました。値は絶対誤差です。
+(ab|cd) and (ba|cd) are the same integrals; only the order of the values differs. On the default path, however, the error changes depending on which of a and b is passed first. Of the same tuples as in Section 4.4, those having a pair on different atoms with different exponents were computed in two ways: with the shell of larger exponent (the tight one) placed first in each pair, and with the shell of smaller exponent (the diffuse one) placed first. The values are absolute errors.
 
-| 組 | 組の数 | 値の数 | 鋭い方を先・最大 | 鋭い方を先・RMS | 広がった方を先・最大 | 広がった方を先・RMS | 一般 MD・最大 | 一般 MD・RMS | RMS の比 |
+| Tuple | Tuples | Values | Tight first, max | Tight first, RMS | Diffuse first, max | Diffuse first, RMS | General MD, max | General MD, RMS | RMS ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | (dd\|dd) | 302 | 1,205 | 6.4e-16 | 3.1e-17 | 1.5e-16 | 1.1e-17 | 7.7e-17 | 4.0e-18 | 3 |
 | (ff\|ff) | 295 | 1,180 | 1.7e-13 | 5.2e-15 | 3.1e-16 | 1.7e-17 | 8.3e-17 | 4.2e-18 | 297 |
@@ -155,54 +155,54 @@ d 型以上のシェルは球面調和関数型で、値は直交座標型の成
 | (hh\|hh) | 203 | 812 | 9.6e-13 | 3.7e-14 | 2.1e-14 | 7.4e-16 | 1.8e-16 | 1.4e-17 | 49 |
 | (ii\|ii) | 56 | 224 | 3.2e-12 | 2.4e-13 | 4.7e-15 | 7.4e-16 | 5.1e-16 | 5.9e-17 | 328 |
 
-「RMS の比」は、鋭い方を先に置いたときの RMS を、広がった方を先に置いたときの RMS で割った値です。角運動量が等しい 2 つのシェルの対では、Direct Rys の積分値の計算は、渡された順序をそのまま使います。
+"RMS ratio" is the RMS with the tight shell placed first divided by the RMS with the diffuse shell placed first. For a pair of two shells with equal angular momentum, the Direct Rys computation of integral values uses the order in which the shells were passed, as is.
 
-`accuracy_q128 --inspect` で調べた例を 2 つ挙げます。
+Here are two examples examined with `accuracy_q128 --inspect`.
 
-- ベンゼン / cc-pV6Z の (hh|hh)：水素原子の h 型関数（指数 2.653）と、そこから 4.07 bohr 離れた炭素原子の h 型関数（指数 0.8511）の対を、ブラとケットの両方に持つ組。水素の関数を先に置くと誤差の最大は 2.8 × 10⁻¹³（相対誤差 1.2 × 10⁻⁹）、炭素の関数を先に置くと 7.5 × 10⁻¹⁸（相対誤差 3.3 × 10⁻¹⁴）でした（シェル `188,54,188,54` と `54,188,54,188`）。
-- ランダムなシェルで絶対誤差が最大だった (ii|ii)（シェル `291,316,298,301`）：2 つの対の順序をどちらも逆にすると、誤差の最大は 2.5 × 10⁻¹⁰ から 4.3 × 10⁻¹⁴ に下がりました。
+- (hh|hh) of benzene / cc-pV6Z: a tuple whose bra and ket are both the pair of an h-type function on a hydrogen atom (exponent 2.653) and an h-type function on a carbon atom 4.07 bohr away from it (exponent 0.8511). With the hydrogen function placed first, the maximum error was 2.8 × 10⁻¹³ (relative error 1.2 × 10⁻⁹); with the carbon function placed first, it was 7.5 × 10⁻¹⁸ (relative error 3.3 × 10⁻¹⁴) (shells `188,54,188,54` and `54,188,54,188`).
+- The (ii|ii) tuple with the largest absolute error among the random shells (shells `291,316,298,301`): reversing the order of both pairs lowered the maximum error from 2.5 × 10⁻¹⁰ to 4.3 × 10⁻¹⁴.
 
 ---
 
-## 5. 仕組み：水平移送の引き算
+## 5. Mechanism: the subtraction in horizontal transfer
 
-Rys 求積では、積分を x・y・z の方向ごとの 2 次元積分の積として求めます。Direct Rys の実装（`src/engine/rys_direct_internal.hpp` の `build_direct_rys_axis_simd_seeded_impl`）は、対 (ab| について、まず角運動量をすべて 2 番目の中心 B に載せた 2 次元積分を漸化式で作り、そのあと次の式で 1 番目の中心 A へ 1 つずつ移します。ケットの対 |cd) も同じです。
+In Rys quadrature, the integral is obtained as a product of two-dimensional integrals for the x, y and z directions. For a pair (ab|, the Direct Rys implementation (`build_direct_rys_axis_simd_seeded_impl` in `src/engine/rys_direct_internal.hpp`) first builds, with a recurrence, the two-dimensional integrals with all of the angular momentum on the second center B, and then moves it to the first center A one unit at a time with the following formula. The same applies to the ket pair |cd).
 
 $$I(i, j) = I(i-1, j+1) - (A - B)\, I(i-1, j)$$
 
-i と j は A と B の上の角運動量（1 つの方向の成分）です。この式は恒等式 (x − A) = (x − B) − (A − B) そのもので、数学的には正確です。
+i and j are the angular momenta on A and B (the components in one direction). This formula is just the identity (x − A) = (x − B) − (A − B), and is mathematically exact.
 
-しかし、2 つの原始関数の積の中心 P = (αA + βB) / (α + β) が A の近くにあり、B から遠いときには、右辺の 2 つの項はそれぞれ |PB| と |AB| 程度の大きさを持つのに、その差である左辺は |PA| 程度の大きさしかありません。大きな数どうしの差として小さな数を求めるので、1 回移すごとに相対誤差がおよそ (|PB| + |AB|) / |PA| 倍になります。|PA| = β|AB| / (α + β)、|PB| = α|AB| / (α + β) なので、この比は (2α + β) / β です。a の角運動量 ℓ の回数だけ繰り返すと、対 1 つあたりの増幅率は次のように見積もれます。
+However, when the center of the product of the two primitives, P = (αA + βB) / (α + β), is close to A and far from B, the two terms on the right-hand side have magnitudes of about |PB| and |AB|, while the left-hand side, their difference, is only about |PA| in magnitude. Because a small number is obtained as the difference of large numbers, each transfer multiplies the relative error by roughly (|PB| + |AB|) / |PA|. Since |PA| = β|AB| / (α + β) and |PB| = α|AB| / (α + β), this ratio is (2α + β) / β. Repeating the transfer as many times as the angular momentum ℓ of a, the amplification factor per pair can be estimated as follows.
 
 $$K = \left[\frac{2\alpha + \beta}{\beta}\right]^{\ell}$$
 
-α は先に置いたシェル a の指数、β は b の指数、ℓ は a の角運動量です。
+α is the exponent of the shell a placed first, β is the exponent of b, and ℓ is the angular momentum of a.
 
-- 指数が等しければ K = 3<sup>ℓ</sup>（i 型で 729）です。
-- a の方が鋭ければさらに大きく、a の方が広がっていれば 1 に近づきます。
-- ブラとケットの両方で起これば、2 つの K の積になります。
+- With equal exponents, K = 3<sup>ℓ</sup> (729 for i type).
+- If a is the tighter shell, K is even larger; if a is the more diffuse shell, K approaches 1.
+- If this happens in both the bra and the ket, the factor is the product of the two K.
 
-2 節の最大誤差の組（ベンゼンの (ii|ii)）は、隣り合う 2 つの炭素原子（距離 2.64 bohr）にある指数 1.491 の i 型関数の対を、ブラとケットの両方に持ちます。見積もりは K = 3¹² ≈ 5.3 × 10⁵ です。1 回の丸めの相対誤差の上限（1.1 × 10⁻¹⁶、計算機イプシロンの半分）を掛けると 5.9 × 10⁻¹¹ で、実際の相対誤差 6.6 × 10⁻¹¹ と同じ大きさです。
+The tuple with the largest error in Section 2 ((ii|ii) of benzene) has, in both the bra and the ket, a pair of i-type functions with exponent 1.491 on two adjacent carbon atoms (2.64 bohr apart). The estimate is K = 3¹² ≈ 5.3 × 10⁵. Multiplying it by the upper bound on the relative error of a single rounding (1.1 × 10⁻¹⁶, half of machine epsilon) gives 5.9 × 10⁻¹¹, about the same size as the actual relative error, 6.6 × 10⁻¹¹.
 
-2 節の傾向も、この仕組みで説明できます。
+This mechanism also explains the trends in Section 2.
 
-- 角運動量が高いほど移す回数が増えるので、誤差は角運動量とともに大きくなります。
-- 角運動量の高いシェルが 1 つだけの組（mix）では、もう一方のシェルへ移す回数が少ないので、誤差は小さくなります。
+- The higher the angular momentum, the more transfers there are, so the error grows with the angular momentum.
+- In tuples with only one shell of high angular momentum (mix), there are fewer transfers to the other shell, so the error is smaller.
 
-この見積もりは、ガウス関数の広がりを無視して、積の中心 P の 1 点で大きさを比べたものです。P と A の距離が積のガウス関数の広がり（1 / √(2(α + β)) 程度）より小さいときは、左辺はそれほど小さくならず、桁落ちも小さくなります。McMurchie–Davidson 法では、(x − A) と (x − B) の多項式を P のまわりのエルミート関数で直接展開するので、この引き算がありません。
+This estimate ignores the spread of the Gaussians and compares magnitudes at the single point P, the center of the product. When the distance between P and A is smaller than the spread of the product Gaussian (about 1 / √(2(α + β))), the left-hand side does not become that small, and the cancellation is also smaller. The McMurchie–Davidson method expands the polynomials in (x − A) and (x − B) directly in Hermite functions about P, so it has no such subtraction.
 
 ---
 
-## 6. 対照実験
+## 6. Control experiment
 
-見積もりを確かめるために、原始関数 1 つからなる球面調和関数型のシェル a（指数 α、中心 A）と b（指数 β = 1、中心 B、|AB| = R）を作り、次の 4 通りを計算しました。a と b の角運動量は等しく、d 型から i 型までです。
+To check the estimate, spherical-harmonic shells a (exponent α, center A) and b (exponent β = 1, center B, |AB| = R), each consisting of a single primitive, were constructed, and the following four cases were computed. a and b have equal angular momentum, from d type to i type.
 
-- (ab|ab) と (ba|ba)
-- s 型のシェル 2 つ（指数 0.8 と 1.3、別の 1 点）と組み合わせた (ab|ss) と (ba|ss)
+- (ab|ab) and (ba|ba)
+- (ab|ss) and (ba|ss), which combine them with two s-type shells (exponents 0.8 and 1.3, at one other point)
 
-次の表は (ab|ab) の結果です。「K」はブラとケットの 2 つの対の積 [(2α + β) / β]<sup>2ℓ</sup>、「既定」と「一般 MD」は、比べた値の絶対誤差の最大を、参照値の最大と計算機イプシロンで割った値です。指数が等しい行は、(ab|ab) と (ba|ba) のうち誤差が大きい方です。
+The following table shows the results for (ab|ab). "K" is the product for the two pairs, bra and ket, [(2α + β) / β]<sup>2ℓ</sup>; "Default" and "General MD" are the maximum absolute error of the values compared, divided by the largest reference value and by machine epsilon. Rows with equal exponents show the larger of the errors of (ab|ab) and (ba|ba).
 
-| α : β | R | 先に置くシェル | g：K | g：既定 | g：一般 MD | h：K | h：既定 | h：一般 MD | i：K | i：既定 | i：一般 MD |
+| α : β | R | Shell placed first | g: K | g: Default | g: General MD | h: K | h: Default | h: General MD | i: K | i: Default | i: General MD |
 |---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 1 : 1 | 0 | — | 6.6e+03 | 1.8 | 2.1 | 5.9e+04 | 5.2 | 19 | 5.3e+05 | 28 | 105 |
 | 1 : 1 | 0.5 | — | 6.6e+03 | 2.5 | 4.4 | 5.9e+04 | 3.9 | 31 | 5.3e+05 | 9.0 | 78 |
@@ -211,31 +211,31 @@ $$K = \left[\frac{2\alpha + \beta}{\beta}\right]^{\ell}$$
 | 1 : 1 | 3 | — | 6.6e+03 | 269 | 5.3 | 5.9e+04 | 5.1e+03 | 8.9 | 5.3e+05 | 4.8e+04 | 12 |
 | 1 : 1 | 4 | — | 6.6e+03 | 205 | 15 | 5.9e+04 | 766 | 6.5 | 5.3e+05 | 2.3e+05 | 103 |
 | 1 : 1 | 6 | — | 6.6e+03 | 611 | 10 | 5.9e+04 | 6.5e+03 | 13 | 5.3e+05 | 1.7e+05 | 19 |
-| 3 : 1 | 3 | 鋭い方（a） | 5.8e+06 | 9.3e+04 | 15 | 2.8e+08 | 1.1e+06 | 27 | 1.4e+10 | 1.4e+08 | 60 |
-| 3 : 1 | 3 | 広がった方（b） | 6.0e+01 | 19 | 14 | 1.7e+02 | 59 | 13 | 4.6e+02 | 2.1e+03 | 82 |
-| 9 : 1 | 3 | 鋭い方（a） | 1.7e+10 | 2.8e+07 | 7.7 | 6.1e+12 | 3.1e+08 | 33 | 2.2e+15 | 7.4e+10 | 128 |
-| 9 : 1 | 3 | 広がった方（b） | 5.0e+00 | 8.4 | 11 | 7.4e+00 | 9.7 | 53 | 1.1e+01 | 35 | 38 |
-| 27 : 1 | 3 | 鋭い方（a） | 8.4e+13 | 6.1e+09 | 8.5 | 2.5e+17 | 2.4e+12 | 31 | 7.7e+20 | 8.4e+13 | 426 |
-| 27 : 1 | 3 | 広がった方（b） | 1.8e+00 | 9.1 | 6.4 | 2.0e+00 | 22 | 17 | 2.4e+00 | 63 | 116 |
+| 3 : 1 | 3 | Tight (a) | 5.8e+06 | 9.3e+04 | 15 | 2.8e+08 | 1.1e+06 | 27 | 1.4e+10 | 1.4e+08 | 60 |
+| 3 : 1 | 3 | Diffuse (b) | 6.0e+01 | 19 | 14 | 1.7e+02 | 59 | 13 | 4.6e+02 | 2.1e+03 | 82 |
+| 9 : 1 | 3 | Tight (a) | 1.7e+10 | 2.8e+07 | 7.7 | 6.1e+12 | 3.1e+08 | 33 | 2.2e+15 | 7.4e+10 | 128 |
+| 9 : 1 | 3 | Diffuse (b) | 5.0e+00 | 8.4 | 11 | 7.4e+00 | 9.7 | 53 | 1.1e+01 | 35 | 38 |
+| 27 : 1 | 3 | Tight (a) | 8.4e+13 | 6.1e+09 | 8.5 | 2.5e+17 | 2.4e+12 | 31 | 7.7e+20 | 8.4e+13 | 426 |
+| 27 : 1 | 3 | Diffuse (b) | 1.8e+00 | 9.1 | 6.4 | 2.0e+00 | 22 | 17 | 2.4e+00 | 63 | 116 |
 
-A = (0.1, −0.2, 0.3)、B は A から (1, 2, 2) / 3 の向きに R bohr の点です。
+A = (0.1, −0.2, 0.3), and B is the point R bohr from A in the direction (1, 2, 2) / 3.
 
-既定の経路が Rys 求積で計算した 160 通り（(ab|ss) を含む）について、次のことが分かりました。
+For the 160 cases that the default path computed by Rys quadrature (including (ab|ss)), the following was found.
 
-- **見積もりは上限の目安になっています。** K が 10³ 以上の 66 通りのうち、誤差が K × イプシロンを超えたものはありませんでした。実際の誤差は、多くの場合それより 1 桁から数桁小さくなります。
-- **K が小さければ、経路による違いはありません。** K が 10 未満のところでは、既定の経路の誤差もイプシロンの 908 倍以下です。
-- **一般 MD 経路は K によりません。** 誤差はイプシロンの 3.5 × 10³ 倍以下です。
-- **根と重みを正確な値に差し替えても変わりません。** 差し替えたあとの誤差は、差し替える前の 0.5 倍から 2.4 倍（中央値 1.00 倍）です。
-- **距離：** 指数が等しい (ii|ii) では、R = 0 と 0.5 bohr の誤差はイプシロンの 28 倍と 9.0 倍ですが、R = 2 で 1.6 × 10⁴ 倍、R = 4 で 2.3 × 10⁵ 倍になります。
-- **指数の比と順序：** α : β = 27 : 1、R = 3 の (ii|ii) では、鋭い a を先に置くと誤差はイプシロンの 8.4 × 10¹³ 倍（相対誤差 1.9 × 10⁻²）、広がった b を先に置くと 63 倍です。同じ積分の誤差が、並び順だけで 12 桁以上変わります。
+- **The estimate serves as a rough upper bound.** Of the 66 cases with K of 10³ or more, none had an error exceeding K × epsilon. The actual error is in most cases one to several orders of magnitude smaller.
+- **When K is small, the path makes no difference.** Where K is less than 10, the error of the default path is also at most 908 times epsilon.
+- **The general MD path does not depend on K.** Its error is at most 3.5 × 10³ times epsilon.
+- **Replacing the roots and weights with exact values changes nothing.** The error after the replacement is 0.5 to 2.4 times (median 1.00 times) the error before it.
+- **Distance:** For (ii|ii) with equal exponents, the error is 28 and 9.0 times epsilon at R = 0 and 0.5 bohr, but 1.6 × 10⁴ times at R = 2 and 2.3 × 10⁵ times at R = 4.
+- **Exponent ratio and order:** For (ii|ii) with α : β = 27 : 1 and R = 3, the error is 8.4 × 10¹³ times epsilon (relative error 1.9 × 10⁻²) with the tight shell a placed first, and 63 times with the diffuse shell b placed first. The error of the same integral changes by more than 12 orders of magnitude through the order alone.
 
 ---
 
-## 7. 1 次微分
+## 7. First derivatives
 
-同じ対照実験を 1 次微分でも行いました（h 型まで）。1 次微分は、(dd|ss) を除いてすべて Rys 求積で計算され、同じ水平移送を使います。次の表は (ab|ab) の、既定の経路の誤差がイプシロンの何倍かです。
+The same control experiment was also carried out for first derivatives (up to h type). All first derivatives except (dd|ss) are computed by Rys quadrature and use the same horizontal transfer. The following table gives the error of the default path for (ab|ab) as a multiple of epsilon.
 
-| α : β | R | 先に置くシェル | g：積分値 | g：1 次微分 | h：積分値 | h：1 次微分 |
+| α : β | R | Shell placed first | g: Integral values | g: First derivatives | h: Integral values | h: First derivatives |
 |---|---:|---|---:|---:|---:|---:|
 | 1 : 1 | 0.5 | — | 2.5 | 6.6 | 3.9 | 19 |
 | 1 : 1 | 1 | — | 17 | 14 | 117 | 13 |
@@ -243,40 +243,40 @@ A = (0.1, −0.2, 0.3)、B は A から (1, 2, 2) / 3 の向きに R bohr の点
 | 1 : 1 | 3 | — | 269 | 1.1e+03 | 5.1e+03 | 2.0e+04 |
 | 1 : 1 | 4 | — | 205 | 301 | 766 | 1.9e+03 |
 | 1 : 1 | 6 | — | 611 | 62 | 6.5e+03 | 272 |
-| 3 : 1 | 3 | 鋭い方（a） | 9.3e+04 | 62 | 1.1e+06 | 16 |
-| 3 : 1 | 3 | 広がった方（b） | 19 | 12 | 59 | 55 |
-| 9 : 1 | 3 | 鋭い方（a） | 2.8e+07 | 4.7 | 3.1e+08 | 45 |
-| 9 : 1 | 3 | 広がった方（b） | 8.4 | 35 | 9.7 | 45 |
-| 27 : 1 | 3 | 鋭い方（a） | 6.1e+09 | 25 | 2.4e+12 | 28 |
-| 27 : 1 | 3 | 広がった方（b） | 9.1 | 24 | 22 | 11 |
+| 3 : 1 | 3 | Tight (a) | 9.3e+04 | 62 | 1.1e+06 | 16 |
+| 3 : 1 | 3 | Diffuse (b) | 19 | 12 | 59 | 55 |
+| 9 : 1 | 3 | Tight (a) | 2.8e+07 | 4.7 | 3.1e+08 | 45 |
+| 9 : 1 | 3 | Diffuse (b) | 8.4 | 35 | 9.7 | 45 |
+| 27 : 1 | 3 | Tight (a) | 6.1e+09 | 25 | 2.4e+12 | 28 |
+| 27 : 1 | 3 | Diffuse (b) | 9.1 | 24 | 22 | 11 |
 
-- **指数が等しい対：** 誤差は、積分値と同じように距離と角運動量とともに大きくなります（(hh|hh) でイプシロンの最大 2.0 × 10⁴ 倍）。
-- **指数が違う対：** 微分を 1 回の Rys 求積で求める経路は、角運動量が等しい対を、指数の小さいシェルが先になるように自分で並べ替えます（`src/engine/rys_direct_deriv.cpp` の `should_swap_deriv_pair`）。このため (ab|ab) では、誤差は渡した順序によらずイプシロンの 73 倍以下でした。積分値の経路にはこの並べ替えがありません。
-- **並べ替えが効かない場合：** 並べ替えは、微分で角運動量を上げた分を含めて 2 つのシェルの角運動量が等しい場合に限られます。(ab|ss) では、f 型、α : β = 27 : 1 で鋭い a を先に置いたときに、イプシロンの 1.9 × 10⁴ 倍の誤差が残りました。
-
----
-
-## 8. 調べていないこと
-
-- **2 次微分**は調べていません。
-- **1 次微分**は、原始関数 1 つのシェルの対照実験だけです。実在の分子の標本では経路を比べていません（この演算子の微分は一般の経路でも Rys 求積で計算されるので、独立な比較になりません）。原始関数の数が多い組では、微分は角運動量を 1 つ上げ下げした積分から組み立てられる場合があり、その積分は積分値と同じ経路で計算されます。この場合も調べていません。
-- **角運動量が違う対**の対照実験はしていません。ライブラリは角運動量の低いシェルを先に置きます。この場合の増幅率は、式の上では同じ形ですが、個別には確かめていません。
-- **Direct Rys の 2 つの変種**（座標系を回転しないものと、回転して球面調和関数へ直接変換するもの）は区別していません。どちらも 2 次元積分を同じ関数で作ります。
-- **1 つの環境での結果**です。コンパイラや CPU が変わると、末尾の桁は変わります。
+- **Pairs with equal exponents:** As for integral values, the error grows with distance and angular momentum (up to 2.0 × 10⁴ times epsilon for (hh|hh)).
+- **Pairs with different exponents:** The path that obtains the derivatives with a single pass of Rys quadrature reorders pairs of equal angular momentum by itself so that the shell with the smaller exponent comes first (`should_swap_deriv_pair` in `src/engine/rys_direct_deriv.cpp`). For (ab|ab), therefore, the error was at most 73 times epsilon regardless of the order in which the shells were passed. The path for integral values has no such reordering.
+- **Cases where the reordering does not help:** The reordering applies only when the two shells have equal angular momentum, counting the angular momentum added by differentiation. For (ab|ss), an error of 1.9 × 10⁴ times epsilon remained for f type with α : β = 27 : 1 and the tight shell a placed first.
 
 ---
 
-## 9. 誤差を小さくする方法の候補
+## 8. What was not investigated
 
-次の案は、どれも実装も検証もしていません。
+- **Second derivatives** were not investigated.
+- **First derivatives** were examined only in the control experiment with single-primitive shells. The paths were not compared on the sample of real molecules (derivatives of this operator are computed by Rys quadrature even on the general path, so the comparison would not be independent). For tuples with many primitives, the derivatives may be assembled from integrals with the angular momentum raised or lowered by one, and those integrals are computed on the same path as integral values. This case was not investigated either.
+- No control experiment was carried out for **pairs with different angular momenta**. The library places the shell of lower angular momentum first. The amplification factor in this case has the same form in the formula, but it was not checked individually.
+- **The two variants of Direct Rys** (one that does not rotate the coordinate system, and one that rotates it and transforms directly to spherical harmonics) were not distinguished. Both build the two-dimensional integrals with the same function.
+- These are **results from a single environment**. With a different compiler or CPU, the trailing digits change.
 
-1. **積分値でも対を並べ替える。** 1 次微分の経路と同じように、角運動量が等しい対を、指数の小さいシェルが先になるように並べ替えます。効果の目安は 4.5 節の「広がった方を先」の列です。計算量は変わりません。ただし指数が等しい対（同じ種類のシェルが別々の原子にある場合）には効かず、3<sup>ℓ</sup> 倍の増幅が残ります。
-2. **誤差が大きいと見積もられる組だけ、別の経路で計算する。** 一般 MD 経路なら誤差は小さいままですが、計算時間は 3.2 倍から 5.9 倍かかります（下の表）。K の見積もりは、指数と中心の位置だけから計算できます。
-3. **水平移送を使わない漸化式にする。** 2 つの中心の上の 2 次元積分を、引き算を経ずに直接作る方法です。指数が等しい対にも効くと考えられますが、実装の変更は大きくなります。
+---
 
-1 組あたりの計算時間の中央値です（ベンゼン / cc-pV6Z、4 つとも同じ角運動量の組を 40 個、1 スレッド、目安）。
+## 9. Candidate ways to reduce the errors
 
-| 組 | 既定の経路（μs） | 一般 MD 経路（μs） | 比 |
+None of the following ideas has been implemented or verified.
+
+1. **Reorder the pairs for integral values too.** As on the first-derivative path, reorder pairs of equal angular momentum so that the shell with the smaller exponent comes first. The "Diffuse first" columns in Section 4.5 indicate the expected effect. The amount of computation does not change. However, this does not help pairs with equal exponents (shells of the same kind on different atoms), for which an amplification of 3<sup>ℓ</sup> remains.
+2. **Compute only the tuples with a large estimated error on a different path.** The general MD path keeps the errors small, but takes 3.2 to 5.9 times as long (table below). The estimate of K can be computed from the exponents and the positions of the centers alone.
+3. **Switch to a recurrence that does not use horizontal transfer.** This builds the two-dimensional integrals on the two centers directly, without going through the subtraction. It is expected to help pairs with equal exponents as well, but it requires larger changes to the implementation.
+
+Median computation time per tuple (benzene / cc-pV6Z, 40 tuples with all four shells of the same angular momentum, one thread, approximate).
+
+| Tuple | Default path (μs) | General MD path (μs) | Ratio |
 |---|---:|---:|---:|
 | (ff\|ff) | 40 | 127 | 3.2 |
 | (gg\|gg) | 208 | 659 | 3.2 |
@@ -285,36 +285,36 @@ A = (0.1, −0.2, 0.3)、B は A から (1, 2, 2) / 3 の向きに R bohr の点
 
 ---
 
-## 10. 再現方法
+## 10. How to reproduce
 
-GCC（`__float128` と libquadmath）と、静的ライブラリのビルドが必要です。
+GCC (`__float128` and libquadmath) and a static library build are required.
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBAOINT_BUILD_BENCHMARKS=ON
 cmake --build build --target accuracy_cause accuracy_q128 accuracy_q128_rys_override
 
-# この文書の測定（16 スレッドで約 1 分。結果はスレッド数によらない）
+# Measurements for this document (about 1 minute with 16 threads; the results do not depend on the number of threads)
 ./build/benchmarks/accuracy_cause --out docs/accuracy/cause.jsonl
 
-# 根の差し替えそのものの確認：次の 2 つの出力は、時間の項目のほかは同じになる
+# Check of the root replacement itself: the next two outputs are identical except for the timing fields
 ./build/benchmarks/accuracy_q128 --groups eri4 --scale 0.1 --out plain.jsonl
 ./build/benchmarks/accuracy_q128_rys_override --groups eri4 --scale 0.1 --out override.jsonl
 
-# 1 つの組を詳しく調べる（4.5 節の例）
+# Examine one tuple in detail (the example in Section 4.5)
 ./build/benchmarks/accuracy_q128 --inspect benzene/cc-pv6z 188,54,188,54
 ./build/benchmarks/accuracy_q128 --inspect benzene/cc-pv6z 54,188,54,188
 
-# 報告書の HTML を作り直す
+# Regenerate the HTML of the report
 python3 benchmarks/accuracy_report.py
 ```
 
-`accuracy_cause` の `--parts roots,paths,transfer,timing` で、測定の種類を選べます（4.1 節、4.2〜4.5 節、6・7 節、9 節の計算時間）。根の差し替えの確認では、誤差の統計はすべて一致します。誤差が同じ値の組が複数あるときに、どれを「誤差が最大だった値」として記録するかだけが、実行のたびに変わります。
+The `--parts roots,paths,transfer,timing` option of `accuracy_cause` selects the kinds of measurement (Section 4.1, Sections 4.2–4.5, Sections 6 and 7, and the computation times in Section 9). In the check of the root replacement, all error statistics agree. The only thing that changes from run to run is which value is recorded as the "value with the largest error" when several tuples have the same error.
 
-| ファイル | 内容 |
+| File | Contents |
 |---|---|
-| `benchmarks/accuracy_cause.cpp` | 原因を調べる測定プログラム |
-| `benchmarks/accuracy_rys_override.cpp` | Rys の根と重みをリンク時に差し替える |
-| `tests/reference_rys.hpp` | 4 倍精度の Rys 根と重み |
-| `tests/reference_eri.hpp` | 4 倍精度の参照値（McMurchie–Davidson 法） |
-| `docs/accuracy/cause.jsonl` | 測定結果（1 行 1 レコードの JSON） |
-| `benchmarks/accuracy_report.py` | 報告書 `docs/accuracy.html` を作る |
+| `benchmarks/accuracy_cause.cpp` | Measurement program for investigating the cause |
+| `benchmarks/accuracy_rys_override.cpp` | Replaces the Rys roots and weights at link time |
+| `tests/reference_rys.hpp` | Quadruple-precision Rys roots and weights |
+| `tests/reference_eri.hpp` | Quadruple-precision reference values (McMurchie–Davidson method) |
+| `docs/accuracy/cause.jsonl` | Measurement results (JSON with one record per line) |
+| `benchmarks/accuracy_report.py` | Generates the report: `docs/en/accuracy.html` (English) and `docs/accuracy.html` (Japanese) |

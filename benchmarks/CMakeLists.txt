@@ -14,7 +14,8 @@ if(LIBAOINT_HAVE_QUADMATH)
   # __float128 literals and libquadmath need the GNU dialect
   set_target_properties(accuracy_q128 PROPERTIES CXX_EXTENSIONS ON)
 
-  # Where the error comes from (docs/accuracy.html, section "誤差の原因").
+  # Where the error comes from (docs/en/accuracy.html, section 06, "Verification
+  # of the Direct Rys path at high angular momentum").
   # accuracy_rys_override replaces the library's Rys roots at link time: it
   # compiles the library's own rys_quad.cpp, with the library's options, next
   # to a quadruple-precision alternative.  It needs the static library (the

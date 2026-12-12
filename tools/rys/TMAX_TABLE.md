@@ -1,14 +1,15 @@
 # Rys Quadrature T_MAX Table
 
-> 正式な解説（導出含む）: [Rys多項式の根と重みの算出](../../docs/rys-quadrature.html#hermite)
+> Official explanation (including derivations): [Computing the roots and weights of Rys polynomials](../../docs/en/rys-quadrature.html#hermite)
 
-Hermite 多項式補間による Rys 求積法の根・重みが機械精度で計算できる最小
-自然数 T = T_MAX を N=1..13 について計算した結果。
+Results of computing, for N=1..13, the smallest natural number T = T_MAX at
+which the roots and weights of Rys quadrature can be computed to machine epsilon
+by the Hermite approximation.
 
-## アルゴリズム概要
+## Algorithm overview
 
-- **Hermite 近似:** T が十分大きいとき、Rys 多項式 R_N(t, T) は 2N 次
-  Hermite 多項式 H_{2N}(r) に漸近する。正根 r_α から:
+- **Hermite approximation:** When T is large enough, the Rys polynomial R_N(t, T)
+  asymptotically approaches the Hermite polynomial H_{2N}(r) of degree 2N. From the positive roots r_α:
 
   ```
   u_α     = r_α² / (T − r_α²)
@@ -17,27 +18,27 @@ Hermite 多項式補間による Rys 求積法の根・重みが機械精度で�
   w_α⁻¹  = Σ_{i=0}^{N−1} [2 / (√π·2^{2i}·(2i)!)]·H_{2i}(r_α)²
   ```
 
-- **直接 Newton 法 (参照値):** Boys 関数 F_m(T) = ∫₀¹ t^{2m}·exp(−T·t²)·dt
-  から (N+1)×(N+1) のモーメント行列 F_{kl} = F_{k+l}(T) を作り、Cholesky
-  分解 F = K†K, C = K⁻¹ により直交正規 Rys 多項式の係数 C_{kn} を得る。
-  これを u-多項式に変換して Newton 法で根を求め、Horner 形で W_α を
-  計算する。
+- **Direct Newton method (reference values):** From the Boys function F_m(T) = ∫₀¹ t^{2m}·exp(−T·t²)·dt,
+  the (N+1)×(N+1) moment matrix F_{kl} = F_{k+l}(T) is built, and the Cholesky
+  decomposition F = K†K, C = K⁻¹ gives the coefficients C_{kn} of the orthonormal Rys polynomials.
+  These are converted to the u-polynomial, whose roots are found by Newton's method, and W_α is
+  computed in Horner form.
 
-- **T_MAX の定義:** Hermite 近似と直接 Newton 法の u_α, t_α², W_α の
-  相対誤差がすべて機械精度 (DBL_EPSILON = 2^−52 ≈ 2.220446×10⁻¹⁶) 以下と
-  なる最小の自然数 T。
+- **Definition of T_MAX:** The smallest natural number T for which the relative errors in u_α, t_α² and W_α
+  between the Hermite approximation and the direct Newton method are all at most machine epsilon
+  (DBL_EPSILON = 2^−52 ≈ 2.220446×10⁻¹⁶).
 
-両方法とも IEEE 128 bit 4 倍精度 (`__float128`, ~34 桁) で計算している
-ため、測定される残差は漸近展開の打ち切り誤差そのものとなる。
+Both methods are computed in IEEE 128-bit quadruple precision (`__float128`, ~34 digits),
+so the measured residual is the truncation error of the asymptotic expansion itself.
 
-## 実装上のメモ
+## Implementation notes
 
-直交正規 Rys 多項式の値の二乗和 Σ R_k(t_α)² (Christoffel–Darboux kernel) は
-1/W_α に等しい。実装では Horner 形で kernel を計算し、その逆数を W_α とした。
+The sum of squares of the values of the orthonormal Rys polynomials, Σ R_k(t_α)² (Christoffel–Darboux kernel),
+equals 1/W_α. The implementation computes the kernel in Horner form and takes its reciprocal as W_α.
 
-## T_MAX の表 (機械精度: DBL_EPSILON = 2.220446×10⁻¹⁶)
+## T_MAX table (machine epsilon: DBL_EPSILON = 2.220446×10⁻¹⁶)
 
-N=1..13 全ての (N, α) に対する T_MAX。
+T_MAX for all (N, α) with N=1..13.
 
 | N \\ α | 1   | 2   | 3   | 4   | 5   | 6   | 7   | 8   | 9   | 10  | 11  | 12  | 13  |
 |-------:|----:|----:|----:|----:|----:|----:|----:|----:|----:|----:|----:|----:|----:|
@@ -55,9 +56,9 @@ N=1..13 全ての (N, α) に対する T_MAX。
 |  12    |  98 |  98 |  98 |  99 | 100 | 100 | 101 | 101 | 102 | 102 | 103 | 103 |     |
 |  13    | 103 | 103 | 103 | 104 | 104 | 105 | 106 | 106 | 107 | 107 | 107 | 108 | 108 |
 
-## 参考: 閾値 10⁻¹⁵ の場合
+## For reference: threshold 10⁻¹⁵
 
-同じ計算を閾値 10⁻¹⁵ に変えたもの。
+The same computation with the threshold changed to 10⁻¹⁵.
 
 | N \\ α | 1   | 2   | 3   | 4   | 5   | 6   | 7   | 8   | 9   | 10  | 11  | 12  | 13  |
 |-------:|----:|----:|----:|----:|----:|----:|----:|----:|----:|----:|----:|----:|----:|
@@ -75,15 +76,15 @@ N=1..13 全ての (N, α) に対する T_MAX。
 |  12    |  96 |  96 |  96 |  97 |  98 |  98 |  99 |  99 | 100 | 100 | 101 | 101 |     |
 |  13    | 101 | 101 | 101 | 102 | 102 | 103 | 104 | 104 | 105 | 105 | 105 | 106 | 106 |
 
-閾値を厳しくした (10⁻¹⁵ → 2.22×10⁻¹⁶) 分、T_MAX は一律 1~2 増加する。
+Because the threshold is tighter (10⁻¹⁵ → 2.22×10⁻¹⁶), T_MAX increases by 1–2 across the board.
 
-## 再現方法
+## How to reproduce
 
 ```sh
 cd rys
-make            # ビルド (g++ + libquadmath)
-./rys_tmax      # 機械精度版の T_MAX の表 (N=1..13)
-./rys_tmax --both    # 機械精度版 + 閾値 10^-15 版
-./rys_tmax --verbose # Hermite の根と重み (r_α², w_α) も出力して確認
-./rys_tmax --dump=N,alpha,Tlo,Thi  # T ごとの err_u, err_t2, err_W をダンプ
+make            # build (g++ + libquadmath)
+./rys_tmax      # T_MAX table, machine-epsilon version (N=1..13)
+./rys_tmax --both    # machine-epsilon version + threshold 10^-15 version
+./rys_tmax --verbose # also print the Hermite roots and weights (r_α², w_α) for checking
+./rys_tmax --dump=N,alpha,Tlo,Thi  # dump err_u, err_t2, err_W for each T
 ```

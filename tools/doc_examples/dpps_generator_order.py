@@ -65,21 +65,21 @@ for ia in range(na):
     gen[ia,ib,ic,id_]=scale*s
 
 err=np.abs(gen-rot).max()
-print('=== 一致検証: ジェネレータ順 vs 梯子順（dpps_example.html） ===')
-print(f'  max |diff| = {err:.3e}   (max|value| = {np.abs(rot).max():.3e}, 相対 {err/np.abs(rot).max():.1e})')
+print('=== Agreement check: generator order vs ladder order (dpps_example.html) ===')
+print(f'  max |diff| = {err:.3e}   (max|value| = {np.abs(rot).max():.3e}, relative {err/np.abs(rot).max():.1e})')
 print()
-print('=== 演算構造の比較 ===')
-print(f'  共有アキュムレータ h の個数（Stage 1 で 1 回ずつ）: {len(acc_keys)}')
+print('=== Comparison of the operation structure ===')
+print(f'  shared accumulators h (each computed once in Stage 1): {len(acc_keys)}')
 per_comp=[len(groups[i]) for i in range(54)]
-print(f'  成分あたりの h 参照数: min {min(per_comp)} / max {max(per_comp)} / 合計 {sum(per_comp)}')
-print(f'  もし h を共有しなければ: {sum(per_comp)} 回の (m,j,bra) 評価が必要 -> 共有で {len(acc_keys)} 回に')
-print(f'  ket 係数積の総数（Stage 2）: {n_products}')
+print(f'  h references per component: min {min(per_comp)} / max {max(per_comp)} / total {sum(per_comp)}')
+print(f'  without sharing h: {sum(per_comp)} (m,j,bra) evaluations would be needed -> {len(acc_keys)} with sharing')
+print(f'  total ket coefficient products (Stage 2): {n_products}')
 print()
-print('  ページ B-5 の数え方（E積×E積×R の項数）: 250')
-print('  ジェネレータの数え方: h', len(acc_keys), '個 + ket多項式の積', n_products, '個（さらに実カーネルは k 単項式を hoist して再利用）')
+print('  counting as in B-5 (number of E-product x E-product x R terms): 250')
+print('  counting as the generator does: h', len(acc_keys), '+ ket-polynomial products', n_products, '(the real kernels also hoist and reuse the k monomials)')
 # sample: component (d_xx p_x | p_x s) idx=0
 print()
-print('=== 成分 0 (d_xx p_x|p_x s) の Stage-2 内訳 ===')
+print('=== Stage-2 breakdown of component 0 (d_xx p_x|p_x s) ===')
 for acc_key,km in sorted(groups[0].items()):
     m,j,bt=acc_key
     terms=' + '.join(f'{cf}*{"*".join([n for n,pw in zip(("QCx","QDx","QCz","QDz","sk","PQx","PQy"),kt) for _ in range(pw)]) or "1"}' for kt,cf in sorted(km.items()))

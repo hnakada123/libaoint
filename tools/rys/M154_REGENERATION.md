@@ -1,67 +1,69 @@
-# Rys係数表の154区間への再生成
+# Regenerating the Rys coefficient tables with 154 subintervals
 
-確認日：2026-09-10。対象：`N=1..13`。
+Date checked: 2026-09-10. Scope: `N=1..13`.
 
-従来の185区間の設定を154区間へ変更し、全91組の根・重みについて
-係数表を再生成した。先頭区間の次数が同じであるという記録だけで判断せず、
-全14,014小区間で次数を再選定し、実行時の精度も確認した。
+The previous setting of 185 subintervals was changed to 154, and the
+coefficient tables were regenerated for the roots and weights of all 91 pairs.
+Rather than relying only on the recorded degrees of the first subinterval,
+the degrees were reselected in all 14,014 subintervals, and the runtime
+accuracy was also checked.
 
-## 154区間を選んだ理由
+## Why 154 subintervals were chosen
 
-必要次数の最大値を `P=10` 以下に抑えながら区間数を減らすため、`M=154` を採用した。
-既存の[解析記録](chebyshev_table.txt)では、整数 `M=10..200` を対象に、
-先頭小区間 `i=1` の根・重みの最小次数を調べている。
-`N=13` では、`M=153` の最後の根に `P=11` が必要である一方、
-`M=154` では13組すべてが `P=10` 以下になる。
-この調査範囲で、最大必要次数が初めて10となる最小の分割数が154だった。
-最大必要次数とは、各根・重みに必要な最小次数の最大値であり、
-すべての根に10次が必要という意味ではない。
+`M=154` was adopted to reduce the number of subintervals while keeping the maximum required degree at `P=10` or less.
+The existing [analysis record](chebyshev_table.txt) examines, for the integers `M=10..200`,
+the minimum degree of the roots and weights in the first subinterval `i=1`.
+For `N=13`, the last root needs `P=11` at `M=153`, whereas
+at `M=154` all 13 pairs are at `P=10` or less.
+Within this range, 154 was the smallest subdivision count at which the maximum required degree first becomes 10.
+The maximum required degree is the maximum of the minimum degrees required by each root and weight;
+it does not mean that every root needs degree 10.
 
-この先頭小区間の記録に基づいて154を選び、全14,014小区間を再生成した結果、
-全区間で `P<=10`、`N=13` の最大採用次数が10であることを確認した。
-さらに保存容量の削減と実行時の数値精度を確認し、現行実装へ反映した。
-容量や実行速度について、すべての分割数の中で最適と結論したものではない。
+154 was chosen on the basis of this first-subinterval record, and after all 14,014 subintervals were regenerated,
+it was confirmed that `P<=10` in every subinterval and that the maximum adopted degree for `N=13` is 10.
+The reduction in storage and the runtime numerical accuracy were also checked, and the change was applied to the current implementation.
+This does not conclude that 154 is optimal among all subdivision counts in terms of storage or execution speed.
 
-## 生成条件
+## Generation conditions
 
 ```sh
 make -C tools/rys rys_chebyshev
 tools/rys/rys_chebyshev --codegen=cpp --Nmax=13 --Msub=154 --K=200 \
     > src/engine/generated/rys_cheb_coeffs.cpp
-# あるいは: python3 tools/regenerate.py --rys
+# or: python3 tools/regenerate.py --rys
 ```
 
-- 演算：`__float128`。係数を出力する際に`double`へ丸める。
-- 相対誤差基準：`DBL_EPSILON = 2^-52`。
-- 検証点：各小区間の端点を含む201点。uとWの両方を検査する。
-- 次数探索：P=1〜60。各小区間で最初に合格した共通次数を採用する。
-- 全14,014小区間が成功。欠落した係数列、非有限値、参照格子の失敗はなかった。
-- Hermite定数としきい値は185区間版と一致する。
-- 全91組の先頭区間の次数は、既存の`chebyshev_table.txt`のM=154の記録と一致する。
+- Arithmetic: `__float128`. The coefficients are rounded to `double` when they are written out.
+- Relative-error criterion: `DBL_EPSILON = 2^-52`.
+- Check points: 201 points in each subinterval, endpoints included. Both u and W are checked.
+- Degree search: P=1–60. In each subinterval, the first common degree that passes is adopted.
+- All 14,014 subintervals succeeded. There were no missing coefficient sequences, no non-finite values, and no failures of the reference grid.
+- The Hermite constants and thresholds match those of the 185-subinterval version.
+- The degrees of the first subinterval for all 91 pairs match the M=154 record in the existing `chebyshev_table.txt`.
 
-生成ツールは`libaoint::engine::rys::cheb`名前空間のコードを出力する。
-参照値や次数選択の失敗時は非ゼロで終了するようにし、生成ファイルには
-N_MAXとM_SUBを照合する`static_assert`を付けた。
+The generation tool outputs code in the `libaoint::engine::rys::cheb` namespace.
+It was changed to exit with a nonzero status when the reference values or the degree selection fail, and a
+`static_assert` that checks N_MAX and M_SUB was added to the generated file.
 
-## 保存容量
+## Storage
 
-| 項目 | M=185 | M=154 |
+| Item | M=185 | M=154 |
 |---|---:|---:|
-| 小区間の総数 | 16,835 | 14,014 |
-| DAT_Uの係数数 | 123,231 | 106,364 |
-| DAT_Wの係数数 | 123,231 | 106,364 |
-| 2つの係数配列のバイト数 | 1,971,696 | 1,701,824 |
-| 係数・オフセット・固定定数の合計バイト数 | 2,246,152 | 1,931,144 |
-| 生成C++ソースのバイト数 | 6,893,441 | 5,935,872 |
+| Total number of subintervals | 16,835 | 14,014 |
+| Coefficients in DAT_U | 123,231 | 106,364 |
+| Coefficients in DAT_W | 123,231 | 106,364 |
+| Bytes in the two coefficient arrays | 1,971,696 | 1,701,824 |
+| Total bytes of coefficients, offsets, and fixed constants | 2,246,152 | 1,931,144 |
+| Bytes of the generated C++ source | 6,893,441 | 5,935,872 |
 
-配列要素の合計は**315,008バイト（14.02%）削減**した。
-計算はdouble=8バイト、int=4バイトを仮定する。スカラーの長さ情報、
-アラインメント、実行コードは含まない。速度比較やMの全探索は実施しておらず、
-154が容量・速度の最適値であるとは結論していない。
+The total of the array elements was **reduced by 315,008 bytes (14.02%)**.
+The calculation assumes double=8 bytes and int=4 bytes. It does not include scalar length information,
+alignment, or executable code. No speed comparison or exhaustive search over M was carried out, and
+it is not concluded that 154 is the optimal value for storage or speed.
 
-## Nごとの採用次数
+## Adopted degrees by N
 
-| N | 最小P | 最大P | uまたはWの係数数 |
+| N | Min P | Max P | Coefficients for u or W |
 |---:|---:|---:|---:|
 | 1 | 5 | 8 | 1,095 |
 | 2 | 5 | 8 | 2,198 |
@@ -77,48 +79,48 @@ N_MAXとM_SUBを照合する`static_assert`を付けた。
 | 12 | 5 | 10 | 14,352 |
 | 13 | 5 | 10 | 15,631 |
 
-N=13を含め、最大次数は10を維持した。全91組で先頭区間の次数が
-その根の全区間の最大値と一致したが、生成時は全区間を個別に判定した。
+The maximum degree stayed at 10, including for N=13. In all 91 pairs, the degree of the first subinterval
+equaled the maximum over all subintervals of that root, but at generation time every subinterval was judged individually.
 
-## 数値検査
+## Numerical checks
 
-### モーメントの再現
+### Moment reproduction
 
-`sum(W_alpha * (t_alpha^2)^m)`をBoys関数F_m(T)と比較した。
-mは0〜2N-1。各小区間の全境界、その直前・直後の倍精度数、各中点、
-T=0と10^-16〜10^6の追加点を検査した。重複Tを除き、境界0の直後の
-最小非正規化数は除外した。
+`sum(W_alpha * (t_alpha^2)^m)` was compared with the Boys function F_m(T),
+for m = 0–2N-1. The checked points were all boundaries of each subinterval, the double-precision numbers just before and after them, each midpoint,
+and additional points at T=0 and 10^-16–10^6. Duplicate values of T were removed, and the smallest
+subnormal number just after the boundary 0 was excluded.
 
-| 版 | 調べた(N,T)の数 | 最大相対モーメント誤差 |
+| Version | (N,T) points checked | Max relative moment error |
 |---|---:|---:|
 | M=185 | 38,389 | 7.482578e-15 |
 | M=154 | 31,996 | 7.138760e-15 |
 
-上記は4倍精度のBoys関数を参照し、返された倍精度の根・重みに対して
-検査用の和を4倍精度で評価した値である。Mが異なるため検査集合は異なる。
-全点で、根の二乗が(0,1)内で昇順、重みが正であることを確認した。
-有限個の点での検査であり、全入力の誤差上界を証明したものではない。
+These values use the quadruple-precision Boys function as the reference, with the check sums
+evaluated in quadruple precision from the returned double-precision roots and weights. Because M differs, the sets of checked points differ.
+At every point, it was confirmed that the squared roots lie in (0,1) in ascending order and that the weights are positive.
+This is a check at a finite number of points and does not prove an error bound for all inputs.
 
-常設の`rys_quadrature_moments`テストでは、生成ツールから独立した
-long doubleのBoys関数を参照する。許容相対誤差は5e-14であり、
-生成時のDBL_EPSILONとは区別する。
+The permanent `rys_quadrature_moments` test uses as its reference a long double Boys function
+independent of the generation tool. Its relative-error tolerance is 5e-14, which is kept distinct from
+the DBL_EPSILON used at generation time.
 
-### 二電子積分
+### Two-electron integrals
 
-同じ原始Gaussian殻について、(ss|ss)から(ii|ii)までの全
-871,140成分を185区間版と比較した。
-各ブロックの最大絶対値で規格化した最大差は
-1.405754e-15だった。
-(ii|ii)の614,656成分では、最大絶対差7.993606e-15、
-ブロック最大値に対する相対差6.161304e-16だった。
-両版で並進不変性とブラ・ケット交換対称性も確認した。
+For the same primitive Gaussian shells, all 871,140 components from (ss|ss) to (ii|ii)
+were compared with the 185-subinterval version.
+The maximum difference, normalized by the largest absolute value of each block, was
+1.405754e-15.
+For the 614,656 components of (ii|ii), the maximum absolute difference was 7.993606e-15, and
+the relative difference with respect to the block maximum was 6.161304e-16.
+Translational invariance and bra–ket exchange symmetry were also confirmed for both versions.
 
-原始殻は中心A=(0,0,0)、B=(0.5,0.1,0.2)、C=(0,0.4,0.3)、D=(0.2,0.1,0.7)、
-指数は順に1.2、0.9、1.1、0.8。4つの殻を同じ角運動量l=0..6とした。
-並進の検査では全中心を(0.3,0.6,0.9)だけ移動した。
-これはこの入力集合での比較であり、全分子のSCF計算を比較したものではない。
+The primitive shells have centers A=(0,0,0), B=(0.5,0.1,0.2), C=(0,0.4,0.3), D=(0.2,0.1,0.7)
+and exponents 1.2, 0.9, 1.1, 0.8, in that order. All four shells were given the same angular momentum, l=0..6.
+For the translation check, all centers were shifted by (0.3,0.6,0.9).
+This is a comparison on this set of inputs, not a comparison of SCF calculations on whole molecules.
 
-### 再現できる回帰テスト
+### Reproducible regression test
 
 ```sh
 cmake -S . -B build
@@ -126,5 +128,5 @@ cmake --build build --target test_rys_quadrature -j4
 ctest --test-dir build -R '^rys_quadrature_moments$' --output-on-failure
 ```
 
-[Rys 多項式の根と重みの算出](../../docs/rys-quadrature.html)には、154区間の全次数表と
-4倍精度のモーメント検査を再現するC++プログラムを掲載している。
+[Computing the roots and weights of Rys polynomials](../../docs/en/rys-quadrature.html) contains the full table of degrees for the 154 subintervals and
+a C++ program that reproduces the quadruple-precision moment check.
