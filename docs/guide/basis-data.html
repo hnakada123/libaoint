@@ -111,7 +111,9 @@ python3 tools/fetch_basis.py --elements <span class="sample-input">H,O</span> <s
         各原始関数の <code>指数 α［bohr<sup>−2</sup>］ 縮約係数</code> の行を並べます。
         <code>SP</code> 殻では s 係数と p 係数の 2 列を並べます（指数表記は <code>E</code>・Fortran の <code>D</code> の両方に対応）。
         以下は水分子（H と O）用の 6-31G* の完全な例です。
-        <pre><code class="sample-input">! 6-31G* for H and O (Basis Set Exchange)
+        <pre><code class="sample-input">! 6-31G* for H and O. Basis Set Exchange (https://www.basissetexchange.org/).
+! W. J. Hehre, R. Ditchfield and J. A. Pople, J. Chem. Phys. 56, 2257 (1972).
+! P. C. Hariharan and J. A. Pople, Theor. Chim. Acta 28, 213 (1973).
 ****
 H     0
 S   3   1.00
@@ -210,6 +212,7 @@ const <span class="libaoint-api">BasisSet</span> basis_from_file(<span class="sa
     <pre><code>using namespace <span class="libaoint-api">libaoint</span>;
 
 // 1. 元素ごとのシェル表を作り、原子座標 atoms に自動配置する
+//    水素の STO-3G（Basis Set Exchange の値。原論文：Hehre, Stewart, Pople, J. Chem. Phys. 51, 2657 (1969)）
 const <span class="libaoint-api">Shell</span> h_1s{
     <span class="sample-input">{3.42525091, 0.62391373, 0.16885540}</span>,                // 指数 α [bohr^-2]
     <span class="sample-input">{{0, false, {0.15432897, 0.53532814, 0.44463454}}}</span>,  // ℓ=0 (s), 直交座標, 縮約係数

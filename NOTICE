@@ -39,7 +39,61 @@ only to provide compatibility.
 Basis set data
 ============================================================================
 
-examples/example_common.hpp embeds the 6-31G* basis for H and O
-from the Basis Set Exchange (https://www.basissetexchange.org, MolSSI),
-licensed CC-BY-4.0.  Citation: B. P. Pritchard, D. Altarawy, B. Didier,
-T. D. Gibson, T. L. Windus, J. Chem. Inf. Model. 59, 4814 (2019).
+The examples and the documentation embed basis set data for H and O
+obtained from the Basis Set Exchange (https://www.basissetexchange.org,
+MolSSI / Virginia Tech):
+
+  examples/example_common.hpp         6-31G* for H and O
+  docs/h2-basis/*.g94                 STO-3G, 6-31G and cc-pVDZ for H
+  docs/guide/host_h2o.hpp,            STO-3G for H and O
+  docs/guide/basis-context.html,
+  docs/overlap/scf-integration.html
+  docs/guide/basis-data.html          6-31G* for H and O, STO-3G for H
+  docs/overlap/sto-3g.html            STO-3G for H
+  docs/overlap/6-31g-inline.html      6-31G for H
+
+Basis Set Exchange:
+
+  B. P. Pritchard, D. Altarawy, B. Didier, T. D. Gibson, T. L. Windus,
+  J. Chem. Inf. Model. 59, 4814 (2019).
+
+Original publications of the basis sets:
+
+  STO-3G    W. J. Hehre, R. F. Stewart, J. A. Pople,
+            J. Chem. Phys. 51, 2657 (1969).
+  6-31G     W. J. Hehre, R. Ditchfield, J. A. Pople,
+            J. Chem. Phys. 56, 2257 (1972).
+  6-31G*    polarization functions: P. C. Hariharan, J. A. Pople,
+            Theor. Chim. Acta 28, 213 (1973).
+  cc-pVDZ   T. H. Dunning, Jr., J. Chem. Phys. 90, 1007 (1989).
+
+============================================================================
+Documentation icon
+============================================================================
+
+The GitHub icon in the navigation bar of the documentation pages (docs/)
+is the "github" icon of Feather (https://feathericons.com,
+https://github.com/feathericons/feather), used under the MIT License:
+
+  The MIT License (MIT)
+
+  Copyright (c) 2013-2023 Cole Bemis
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to permit
+  persons to whom the Software is furnished to do so, subject to the
+  following conditions:
+
+  The above copyright notice and this permission notice shall be included
+  in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+  NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+  USE OR OTHER DEALINGS IN THE SOFTWARE.

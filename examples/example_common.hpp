@@ -15,9 +15,9 @@
 
 namespace example {
 
-// 6-31G* for H and O (Basis Set Exchange, CC-BY-4.0; Hehre, Ditchfield,
-// Pople, J. Chem. Phys. 56, 2257 (1972); Hariharan, Pople, Theor. Chim.
-// Acta 28, 213 (1973)).
+// 6-31G* for H and O, from the Basis Set Exchange
+// (https://www.basissetexchange.org); Hehre, Ditchfield, Pople, J. Chem.
+// Phys. 56, 2257 (1972); Hariharan, Pople, Theor. Chim. Acta 28, 213 (1973).
 inline const char* const kEmbedded631gs = R"(****
 H     0
 S   3   1.00

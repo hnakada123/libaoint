@@ -68,6 +68,7 @@
     <h2>STO-3G の入力とサンプルコード</h2>
     <p>核間距離を 1.4 bohr とし、各水素原子に 3 個の原始ガウス関数を縮約した 1s 基底関数を 1 個ずつ置きます。
       この例では指数と縮約係数をコードで直接渡すため、libaoint だけで実行できます。libint2 のインストールや基底ファイルの準備は不要です。
+      指数と縮約係数は <a href="https://www.basissetexchange.org/">Basis Set Exchange</a> の STO-3G の値です（原論文：W. J. Hehre, R. F. Stewart, J. A. Pople, <em>J. Chem. Phys.</em> <strong>51</strong>, 2657 (1969)）。
       次のコードを <code>h2_sto3g.cpp</code> として保存してください。
       <code><span class="libaoint-api">compute_matrix</span></code> はすべてのシェル対から 2 × 2 の重なり行列を組み立てます。</p>
     <div class="code-key" role="group" aria-label="コードの凡例">

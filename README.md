@@ -341,6 +341,10 @@ docs/                       ドキュメント（HTML）
 
 libaoint は [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) で公開しています。ライセンスの条件に従えば、商用・非商用を問わず、ソフトウェアの利用・改変・再配布は自由です。改変・利用にあたって作者への連絡は不要です。再配布の条件を含む条文は [LICENSE](LICENSE) に、著作権表示と第三者に由来する部分の説明は [NOTICE](NOTICE) にあります。
 
-本ソフトウェアは無保証で提供されます。いかなる場合においても、作者は本ソフトウェアの使用によって生じた損害について一切の責任を負いません。
+本ソフトウェアは無保証で提供されます。Apache License 2.0 の定める範囲で、作者は本ソフトウェアの使用によって生じた損害について責任を負いません。
 
-使用例（`examples/`）に埋め込んだ H と O の 6-31G\* 基底は [Basis Set Exchange](https://www.basissetexchange.org) のデータで、CC-BY-4.0 で提供されています。
+libaoint は Libint プロジェクトとは独立したプロジェクトで、Libint プロジェクトやその作者との提携・承認・後援の関係はありません。「libint2」の名前と `LIBINT` の接頭辞は、互換性のために、ヘッダー・名前空間・マクロの名前に使っています。libint2 の実装コードは写していません。
+
+使用例（`examples/`）とドキュメント（`docs/`）に載せた H と O の基底関数データ（STO-3G、6-31G、6-31G\*、cc-pVDZ）は、[Basis Set Exchange](https://www.basissetexchange.org) から取得したものです。Basis Set Exchange とそれぞれの基底関数の文献は [NOTICE](NOTICE) にあります。
+
+ドキュメント（`docs/`）のナビゲーションにある GitHub のアイコンは [Feather](https://feathericons.com) のもので、MIT License（Copyright (c) 2013-2023 Cole Bemis）で提供されています。許諾文は [NOTICE](NOTICE) にあります。

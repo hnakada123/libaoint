@@ -103,6 +103,8 @@ int main()
 
     // 1. ホスト側の座標（H2O, bohr）と基底関数データ（STO-3G）
     //    O の SP 殻は s 成分（l=0）と p 成分（l=1）の 2 シェルに分けて保持する
+    //    指数と係数は Basis Set Exchange（https://www.basissetexchange.org）の値
+    //    原論文：W. J. Hehre, R. F. Stewart, J. A. Pople, J. Chem. Phys. 51, 2657 (1969)
     const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; <span class="sample-input">atoms</span>{
         {8, {0.0,  0.0,    0.0}},     // 0: O
         {1, {0.0,  1.4305, 1.1072}},  // 1: H1
