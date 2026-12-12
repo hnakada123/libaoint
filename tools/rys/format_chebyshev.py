@@ -18,7 +18,7 @@ blocks = re.findall(
     txt,
 )
 
-print("# Tables 6+: Chebyshev-interpolation degree P (machine precision)\n")
+print("# Chebyshev-interpolation degree P (machine precision)\n")
 print("Each row gives the run-length transitions P(M) for the i=1 sub-interval ")
 print("(largest required P).  M is the number of sub-intervals dividing [0, T_MAX].")
 print()

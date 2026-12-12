@@ -2,11 +2,11 @@
 
 // rys_chebyshev.cpp
 //
-// Reproduce and extend the reference note's Tables 6..16 (Chebyshev-interpolation
-// degree P required to recover u_alpha and W_alpha to machine precision
-// over [0, T_MAX] divided into M sub-intervals).
+// Compute, for N = 1..13, the Chebyshev-interpolation degree P required to
+// recover u_alpha and W_alpha to machine precision over [0, T_MAX] divided
+// into M sub-intervals.
 //
-// Algorithm (sec. 4.2.2 of the reference note, eqs. 142..162):
+// Algorithm (derivation: docs/rys-quadrature.html):
 //
 //   For each natural M and sub-interval index i = 1..M, the sub-interval is
 //       [A, B] = [T_MAX (i-1)/M,  T_MAX i/M]
@@ -26,8 +26,8 @@
 //   (for very small T the Hermite-based initial guess fails because it
 //   would put u outside (0, infty)).
 //
-// As in the reference note, P decreases monotonically with M (smaller sub-intervals
-// allow lower-degree interpolation).  We report, per (N, alpha) pair, the
+// P decreases monotonically with M (smaller sub-intervals allow
+// lower-degree interpolation).  We report, per (N, alpha) pair, the
 // transition table P(M) -- compact run-length form -- using the i=1
 // sub-interval, which is always the worst case because that is where
 // f_alpha(T) varies most rapidly.
@@ -112,10 +112,10 @@ struct TruthOracle {
 };
 
 // ==========================================================================
-// Chebyshev interpolation utilities (eqs. 142..146, plus Clenshaw eval).
+// Chebyshev interpolation utilities (plus Clenshaw eval).
 // ==========================================================================
 // Chebyshev zeros Y_j = cos((2j-1)*pi / (2*(P+1))), j = 1..P+1.
-// Map to [A, B]: T_j = ((B-A) Y_j + (A+B)) / 2 (eq. 152).
+// Map to [A, B]: T_j = ((B-A) Y_j + (A+B)) / 2.
 inline quad cheb_node_Y(int j, int P) {
     return cosq(((quad)(2 * j - 1) * QPI) / (quad)(2 * (P + 1)));
 }
@@ -123,7 +123,7 @@ inline quad cheb_node_T(int j, int P, quad A, quad B) {
     return ((B - A) * cheb_node_Y(j, P) + (A + B)) * 0.5Q;
 }
 
-// Coefficients C_k = (2/(P+1)) sum_{j=1..P+1} T_k(Y_j) f(T_j)   (eq. 145)
+// Coefficients C_k = (2/(P+1)) sum_{j=1..P+1} T_k(Y_j) f(T_j)
 // using T_k(Y_j) = cos(k * (2j-1) pi / (2(P+1))).
 static void cheb_coeffs(int P, const vector<quad>& f_at_nodes, vector<quad>& C) {
     int n = P + 1;
@@ -139,7 +139,7 @@ static void cheb_coeffs(int P, const vector<quad>& f_at_nodes, vector<quad>& C) 
     }
 }
 
-// g(T) on [A,B] = (1/2) C_0 + sum_{k=1..P} C_k T_k(Y(T))      (eq. 142)
+// g(T) on [A,B] = (1/2) C_0 + sum_{k=1..P} C_k T_k(Y(T))
 // evaluated by Clenshaw recurrence in Y = (2T - A - B)/(B - A).
 static quad cheb_eval(const vector<quad>& C, int P, quad Y) {
     if (P == 0) return 0.5Q * C[0];
@@ -441,7 +441,7 @@ static void emit_cpp(int Nmax, int M_SUB, int K, quad tol) {
 }
 
 // ==========================================================================
-// CLI driver: compute Tables 6..16 (reference note) and extend to N = 1..13.
+// CLI driver: compute the P(M) tables for N = 1..13.
 // ==========================================================================
 int main(int argc, char** argv) {
     int Nmax = 13;

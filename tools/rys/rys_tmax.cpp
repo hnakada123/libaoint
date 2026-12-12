@@ -2,16 +2,14 @@
 
 // rys_tmax.cpp
 //
-// Compute T_MAX for Rys quadrature of order N = 1..13, reproducing and
-// extending Table 4 of the internal reference note "Rys Polynomials".
+// Compute T_MAX for Rys quadrature of order N = 1..13.
 //
-// Method (sec. 4.2.2 of the reference):
+// Method (derivation: docs/rys-quadrature.html):
 //   - For T >= T_MAX, R_N(t,T) tends to the 2N-th Hermite polynomial.
-//     Rys roots and weights from Hermite roots r_alpha follow eqs.
-//     (130), (124), (140), (141).
+//     Rys roots and weights follow from the Hermite roots r_alpha.
 //   - The reference values come from the direct Newton method on the
 //     u-polynomial derived from the Cholesky factorization of the moment
-//     matrix F_{kl}(T) = Boys F_{k+l}(T) (eqs. 119, 120, 122, 127).
+//     matrix F_{kl}(T) = Boys F_{k+l}(T).
 //
 // Both methods are evaluated in IEEE-quad (~34 digits) so the measurable
 // residual is the Hermite asymptotic truncation error itself.  T_MAX is
@@ -20,9 +18,9 @@
 
 #include "rys_quad_quadmath.hpp"
 
-// Print r_alpha^2 and w_alpha (Table 3 sanity check).
+// Print r_alpha^2 and w_alpha (sanity check).
 static void print_hermite_table(int Nmax) {
-    std::printf("\n# Reference values (Hermite roots r_alpha^2 and weights w_alpha, eq. 141):\n");
+    std::printf("\n# Reference values (Hermite roots r_alpha^2 and weights w_alpha):\n");
     std::printf("%3s %3s  %28s  %28s\n", "N", "a", "r_alpha^2", "w_alpha");
     char b1[64], b2[64];
     for (int N = 1; N <= Nmax; ++N) {
@@ -153,7 +151,7 @@ int main(int argc, char** argv) {
     };
 
     print_table(tol_user,
-        "Table 4: T_MAX at double-precision machine epsilon (DBL_EPSILON).",
+        "T_MAX at double-precision machine epsilon (DBL_EPSILON).",
         "Both methods evaluated in IEEE quadruple precision so that the\n"
         "#          residual equals the Hermite asymptotic truncation error;\n"
         "#          T_MAX is the smallest natural T at which the truncation\n"
@@ -161,9 +159,9 @@ int main(int argc, char** argv) {
 
     if (both) {
         print_table((quad)1e-15Q,
-            "Reference: T_MAX at the reference note's threshold (10^-15).",
-            "Same computation with threshold 10^-15, for direct comparison\n"
-            "#          with Table 4 (N = 1..6) in the reference note.");
+            "Reference: T_MAX at the looser threshold 10^-15.",
+            "Same computation with threshold 10^-15, to show how T_MAX\n"
+            "#          depends on the threshold.");
     }
     return 0;
 }

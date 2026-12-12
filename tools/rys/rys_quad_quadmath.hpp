@@ -121,7 +121,8 @@ inline void hermite_pos_roots_q(int N, vector<quad>& r) {
     }
 }
 
-// Hermite Rys weight w_alpha from eq. (141).
+// Hermite Rys weight w_alpha:
+//   1 / w_alpha = sum_{i=0..N-1} [2 / (sqrt(pi) 2^{2i} (2i)!)] H_{2i}(r_alpha)^2.
 inline quad hermite_rys_weight_q(int N, quad r) {
     int max_k = 2 * (N - 1);
     vector<quad> H(std::max(max_k + 1, 2), (quad)0);
@@ -178,7 +179,7 @@ inline void invert_upper_q(const vector<quad>& K, int n, vector<quad>& C) {
 
 // ==========================================================================
 // Direct Rys (orthonormal) polynomial state: Cmat upper triangular,
-// Ctil the coefficients of the N-th u-polynomial from eq. (122).
+// Ctil the coefficients of the N-th u-polynomial.
 // ==========================================================================
 struct RysDirectQ {
     int N = 0;
