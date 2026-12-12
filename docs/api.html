@@ -237,7 +237,7 @@
       <aside class="def-card" aria-label="基本仕様">
         <p class="eyebrow">SPECIFICATION</p>
         <span class="math"><code>namespace libaoint</code> · <code>libaoint_*</code></span>
-        <p><strong>バージョン</strong>：<code>0.1.0</code>（<code>LIBAOINT_VERSION</code>）<br>
+        <p><strong>バージョン</strong>：<code>1.0.0</code>（<code>LIBAOINT_VERSION</code>）<br>
           <strong>規格</strong>：C++20（一部ヘッダは C++17 可）／C ABI は C99<br>
           <strong>単位系</strong>：すべて原子単位系（座標は bohr、指数 ζ・α は bohr<sup>−2</sup>。<code>read_dotxyz</code> の入力のみ Å）</p>
       </aside>
@@ -406,8 +406,8 @@
             <tr><th scope="col" class="api-col-sig">マクロ / 関数</th><th scope="col" class="api-nw">値 / 戻り値</th><th scope="col">説明</th></tr>
           </thead>
           <tbody>
-            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAJOR_VERSION</code> / <code>LIBAOINT_MINOR_VERSION</code> / <code>LIBAOINT_MICRO_VERSION</code></th><td class="api-nw"><code>0</code> / <code>1</code> / <code>0</code></td><td>メジャー・マイナー・マイクロバージョン番号</td></tr>
-            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_VERSION</code></th><td class="api-nw"><code>"0.1.0"</code></td><td>バージョン文字列リテラル</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAJOR_VERSION</code> / <code>LIBAOINT_MINOR_VERSION</code> / <code>LIBAOINT_MICRO_VERSION</code></th><td class="api-nw"><code>1</code> / <code>0</code> / <code>0</code></td><td>メジャー・マイナー・マイクロバージョン番号</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_VERSION</code></th><td class="api-nw"><code>"1.0.0"</code></td><td>バージョン文字列リテラル</td></tr>
             <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAX_DERIV_ORDER</code></th><td class="api-nw"><code>2</code></td><td>サポートする最大の幾何微分次数（0, 1, 2）</td></tr>
             <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAX_AM</code> / <code>LIBAOINT_MAX_AM_DERIV1</code> / <code>LIBAOINT_MAX_AM_DERIV2</code></th><td class="api-nw"><code>6</code> / <code>5</code> / <code>4</code></td><td>通常軌道シェルの最大角運動量（微分 0: i 殻、微分 1: h 殻、微分 2: g 殻）</td></tr>
             <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAX_AM_FITTING</code> / <code>LIBAOINT_MAX_AM_FITTING_DERIV1</code> / <code>LIBAOINT_MAX_AM_FITTING_DERIV2</code></th><td class="api-nw"><code>7</code> / <code>6</code> / <code>5</code></td><td>3 中心・2 中心積分のフィッティング殻（単独中心側）および 3 中心重なりの最大角運動量（微分 0: k 殻まで）</td></tr>
@@ -941,7 +941,7 @@ eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;schwarz);
           </thead>
           <tbody>
             <tr data-api-item data-cat="c-abi"><th scope="row"><code>void <span class="libaoint-api">libaoint_initialize</span>(void)</code> / <code>void <span class="libaoint-api">libaoint_finalize</span>(void)</code></th><td>ライブラリの開始と終了（呼び出しスレッドの内部キャッシュ・スクラッチ解放）。</td></tr>
-            <tr data-api-item data-cat="c-abi"><th scope="row"><code>const char* <span class="libaoint-api">libaoint_version</span>(void)</code> / <code>int <span class="libaoint-api">libaoint_max_am</span>(int deriv_order)</code> / <code>int <span class="libaoint-api">libaoint_max_am_fitting</span>(int deriv_order)</code></th><td>バージョン文字列（<code>"0.1.0"</code>）と、微分次数ごとの通常シェル／フィッティングシェルの最大角運動量を返します。</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>const char* <span class="libaoint-api">libaoint_version</span>(void)</code> / <code>int <span class="libaoint-api">libaoint_max_am</span>(int deriv_order)</code> / <code>int <span class="libaoint-api">libaoint_max_am_fitting</span>(int deriv_order)</code></th><td>バージョン文字列（<code>"1.0.0"</code>）と、微分次数ごとの通常シェル／フィッティングシェルの最大角運動量を返します。</td></tr>
             <tr data-api-item data-cat="c-abi"><th scope="row"><code>int <span class="libaoint-api">libaoint_set_solid_harmonics_ordering</span>(int ordering)</code> / <code>const char* <span class="libaoint-api">libaoint_last_error</span>(void)</code></th><td>実球面調和順序（<code>LIBAOINT_SHG_STANDARD</code> または <code>LIBAOINT_SHG_GAUSSIAN</code>）の設定と、直前の失敗メッセージ（スレッド局所、成功後は <code>""</code>）の取得。</td></tr>
             <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_shell_t* <span class="libaoint-api">libaoint_shell_create</span>(int l, int pure, size_t nprim, const double* alpha, const double* coeff, const double origin[3], int embed_norm)</code><br><code>void <span class="libaoint-api">libaoint_shell_destroy</span>(libaoint_shell_t* shell)</code></th><td>単一縮約シェルの生成と破棄。<code>libaoint_shell_l(sh)</code>、<code>libaoint_shell_pure(sh)</code>、<code>libaoint_shell_size(sh)</code>、<code>libaoint_shell_nprim(sh)</code> で属性を取得します。</td></tr>
             <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_engine_t* <span class="libaoint-api">libaoint_engine_create</span>(int oper, int braket, size_t max_nprim, int max_l, int deriv_order, double precision)</code><br><code>void <span class="libaoint-api">libaoint_engine_destroy</span>(libaoint_engine_t* eng)</code></th><td>汎用 <code>Engine</code> ハンドルの生成（<code>braket = LIBAOINT_BRAKET_AUTO</code> で自動選択）と破棄。<code>libaoint_engine_nshellsets(eng, &amp;nsets)</code> でシェルセット数を取得します。</td></tr>

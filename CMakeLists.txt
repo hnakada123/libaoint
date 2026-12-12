@@ -3,6 +3,8 @@ cmake_minimum_required(VERSION 3.20)
 # Single source of truth for version: read from include/libaoint/config.h so
 # CMake, libaointConfigVersion.cmake, libaoint.pc, and C++ macros never drift.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/include/libaoint/config.h" _libaoint_config_h)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/libaoint/config.h")
 string(REGEX MATCH "#define[ \t]+LIBAOINT_MAJOR_VERSION[ \t]+([0-9]+)" _ "${_libaoint_config_h}")
 set(_libaoint_ver_major "${CMAKE_MATCH_1}")
 string(REGEX MATCH "#define[ \t]+LIBAOINT_MINOR_VERSION[ \t]+([0-9]+)" _ "${_libaoint_config_h}")
