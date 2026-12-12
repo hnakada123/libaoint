@@ -316,67 +316,19 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
     <section class="wrap section" id="acknowledgments" aria-labelledby="acknowledgments-title">
       <p class="eyebrow">ACKNOWLEDGMENTS</p>
       <h2 class="section-title" id="acknowledgments-title">謝辞</h2>
-      <p class="section-intro">libaoint は、分子積分の理論とアルゴリズムを築いてきた研究者の方々と、Libint プロジェクトの成果に多くを負っています。ここに記して感謝いたします。</p>
+      <p class="section-intro">libaoint は、分子積分の理論とアルゴリズムを築いてきた研究者の方々に感謝いたします。</p>
 
       <h3 class="guide-group">理論とアルゴリズム</h3>
-      <p class="section-intro">積分と微分の計算方法は、次の論文と書籍に発表された理論とアルゴリズムに基づいています。著者の方々に深く感謝いたします。それぞれの方法の説明と文献の題名は、<a href="theory.html">理論と実装の解説</a>の各ページにあります。</p>
-      <div class="table-wrap ack-table">
-        <table>
-          <thead>
-            <tr><th scope="col">理論・アルゴリズム</th><th scope="col">著者と文献</th></tr>
-          </thead>
-          <tbody>
-            <tr><th scope="row"><a href="mcmurchie-davidson.html">McMurchie–Davidson 法</a></th><td>L. E. McMurchie, E. R. Davidson, <a href="https://doi.org/10.1016/0021-9991(78)90092-X"><em>J. Comput. Phys.</em> <strong>26</strong>, 218–231 (1978)</a></td></tr>
-            <tr><th scope="row"><a href="cylindrical-symmetry.html">Pople–Hehre の座標回転</a></th><td>J. A. Pople, W. J. Hehre, <a href="https://doi.org/10.1016/0021-9991(78)90001-3"><em>J. Comput. Phys.</em> <strong>27</strong>, 161–168 (1978)</a></td></tr>
-            <tr><th scope="row"><a href="phmd.html">PH+MD 法</a></th><td>K. Ishimura, S. Nagase, <a href="https://doi.org/10.1007/s00214-007-0295-5"><em>Theor. Chem. Acc.</em> <strong>120</strong>, 185–189 (2008)</a></td></tr>
-            <tr><th scope="row"><a href="gauss-rys.html">Rys 求積法</a></th><td>
-              <ul class="ack-refs">
-                <li>M. Dupuis, J. Rys, H. F. King, <a href="https://doi.org/10.1063/1.432807"><em>J. Chem. Phys.</em> <strong>65</strong>, 111–116 (1976)</a></li>
-                <li>H. F. King, M. Dupuis, <a href="https://doi.org/10.1016/0021-9991(76)90008-5"><em>J. Comput. Phys.</em> <strong>21</strong>, 144–165 (1976)</a></li>
-                <li>J. Rys, M. Dupuis, H. F. King, <a href="https://doi.org/10.1002/jcc.540040206"><em>J. Comput. Chem.</em> <strong>4</strong>, 154–157 (1983)</a></li>
-              </ul>
-            </td></tr>
-            <tr><th scope="row">Obara–Saika の漸化式</th><td>S. Obara, A. Saika, <a href="https://doi.org/10.1063/1.450106"><em>J. Chem. Phys.</em> <strong>84</strong>, 3963–3974 (1986)</a></td></tr>
-            <tr><th scope="row">実球面調和関数の回転行列</th><td>D. Pinchon, P. E. Hoggan, <a href="https://doi.org/10.1088/1751-8113/40/7/011"><em>J. Phys. A: Math. Theor.</em> <strong>40</strong>, 1597–1610 (2007)</a></td></tr>
-            <tr><th scope="row">実正則固体調和関数の漸化式</th><td>J. M. Pérez-Jordá, W. Yang, <a href="https://doi.org/10.1063/1.471517"><em>J. Chem. Phys.</em> <strong>104</strong>, 8003–8006 (1996)</a></td></tr>
-            <tr><th scope="row">スレーター型ジェミナルと湯川ポテンシャルの積分</th><td>S. Ten-no, <a href="https://doi.org/10.1016/j.cplett.2004.09.041"><em>Chem. Phys. Lett.</em> <strong>398</strong>, 56–61 (2004)</a></td></tr>
-            <tr><th scope="row"><a href="eri-derivatives.html">積分の解析微分</a></th><td>
-              <ul class="ack-refs">
-                <li>P. Pulay, <a href="https://doi.org/10.1080/00268976900100941"><em>Mol. Phys.</em> <strong>17</strong>, 197–204 (1969)</a></li>
-                <li>M. Dupuis, H. F. King, <a href="https://doi.org/10.1063/1.436313"><em>J. Chem. Phys.</em> <strong>68</strong>, 3998–4004 (1978)</a></li>
-                <li>J. A. Pople, R. Krishnan, H. B. Schlegel, J. S. Binkley, <a href="https://doi.org/10.1002/qua.560160825"><em>Int. J. Quantum Chem.</em> <strong>16</strong>(S13), 225–241 (1979)</a></li>
-              </ul>
-            </td></tr>
-            <tr><th scope="row"><a href="schwarz-screening.html">二電子積分のスクリーニング</a></th><td>
-              <ul class="ack-refs">
-                <li>J. L. Whitten, <a href="https://doi.org/10.1063/1.1679012"><em>J. Chem. Phys.</em> <strong>58</strong>, 4496–4501 (1973)</a></li>
-                <li>M. Häser, R. Ahlrichs, <a href="https://doi.org/10.1002/jcc.540100111"><em>J. Comput. Chem.</em> <strong>10</strong>, 104–111 (1989)</a></li>
-                <li>H. Horn, H. Weiß, M. Häser, M. Ehrig, R. Ahlrichs, <a href="https://doi.org/10.1002/jcc.540120903"><em>J. Comput. Chem.</em> <strong>12</strong>, 1058–1064 (1991)</a></li>
-                <li>D. S. Lambrecht, C. Ochsenfeld, <a href="https://doi.org/10.1063/1.2079967"><em>J. Chem. Phys.</em> <strong>123</strong>, 184101 (2005)</a></li>
-              </ul>
-            </td></tr>
-            <tr><th scope="row"><a href="phmd-codegen.html">共通部分式の抽出によるコード生成</a></th><td>R. K. Brayton, C. McMullen, <em>Proc. IEEE Int. Symp. Circuits Syst. (ISCAS)</em>, 49–54 (1982)</td></tr>
-            <tr><th scope="row">分子積分の理論全般</th><td>T. Helgaker, P. Jørgensen, J. Olsen, <em>Molecular Electronic-Structure Theory</em>, John Wiley &amp; Sons (2000)</td></tr>
-          </tbody>
-        </table>
-      </div>
-
-      <h3 class="guide-group">Libint プロジェクト</h3>
-      <p class="section-intro"><code class="libaoint-api">Shell</code> / <code class="libaoint-api">BasisSet</code> / <code class="libaoint-api">Engine</code> の API と出力の規約は、<a href="https://github.com/evaleev/libint">Libint</a>（libint2）のインターフェースにならっています。互換インターフェースは libint2 の公開ヘッダーとドキュメントを参照して書きました。libint2 がインストールされている環境では、テストで libint2 の計算結果と要素ごとに比べ、値が一致することを確かめています。Libint を長年にわたって開発し、オープンソースとして公開している開発者・貢献者の方々に感謝いたします。</p>
-      <p class="section-intro">この謝辞は、Libint プロジェクトによる公認や支援を意味するものではありません。libaoint と Libint の関係は<a href="#license">ライセンス</a>の節に記載しています。</p>
+      <p class="section-intro">積分と微分の計算方法は、多くの論文と書籍に発表された理論とアルゴリズムに基づいています。もとになった理論・アルゴリズムと、その著者・文献の一覧は、<a href="theory.html#acknowledgments">理論と実装の解説の謝辞</a>にまとめています。</p>
     </section>
 
     <section class="wrap section" id="license" aria-labelledby="license-title">
       <p class="eyebrow">LICENSE</p>
       <h2 class="section-title" id="license-title">ライセンス</h2>
-      <p class="section-intro">libaoint は <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License 2.0</a> で公開しています（Copyright 2026 Hiroshi Nakada）。
+      <p class="section-intro">libaoint は <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License 2.0</a> で公開しています。
         ライセンスの条件に従えば、商用・非商用を問わず、ソフトウェアの利用・改変・再配布は自由です。改変・利用にあたって作者への連絡は不要です。
         再配布の条件を含む条文は <a href="https://github.com/hnakada123/libaoint/blob/main/LICENSE">LICENSE</a> に、著作権表示と第三者に由来する部分の説明は <a href="https://github.com/hnakada123/libaoint/blob/main/NOTICE">NOTICE</a> にあります。</p>
       <p class="section-intro">本ソフトウェアは無保証で提供されます。いかなる場合においても、作者は本ソフトウェアの使用によって生じた損害について一切の責任を負いません。</p>
-      <p class="section-intro">libint2（LGPL-3.0）と互換のインターフェースは、libint2 の公開ヘッダーとドキュメントを参照して書いています。クラス・関数・列挙子・マクロなど公開インターフェースの名前とシグネチャ、および出力の規約は、互換性のために libint2 と同じです。
-        実装は libaoint 独自のもので、libint2 の実装コードは写していません。libint2 はテストで結果を比べるときにだけ、任意で使います。</p>
-      <p class="section-intro">libaoint は独立したプロジェクトです。Libint プロジェクトおよびその作者との提携関係はなく、公認や支援も受けていません。
-        ヘッダー・名前空間・マクロの名前に「libint2」や <code>LIBINT</code> を使っているのは、互換性を提供するためです。</p>
       <p class="section-intro">使用例（<code>examples/</code>）に埋め込んだ H と O の 6-31G* 基底は <a href="https://www.basissetexchange.org">Basis Set Exchange</a> のデータで、CC-BY-4.0 で提供されています。</p>
     </section>
   </main>
