@@ -289,7 +289,7 @@ const libaoint::<span class="libaoint-api">Evaluator</span> nuc(
 const libaoint::<span class="libaoint-api">SchwarzBounds</span> df_bounds(obs, aux, libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">0</span>);
 libaoint::<span class="libaoint-api">Evaluator</span> eri3c(
     aux, obs, libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">0</span>, <span class="sample-input">1e-12</span>,
-    libaoint::<span class="libaoint-api">Engine::empty_pod</span>{}, libaoint::<span class="libaoint-api">BraKet::xs_xx</span>);
+    libaoint::<span class="libaoint-api">Engine::default_parameters</span>{}, libaoint::<span class="libaoint-api">BraKet::xs_xx</span>);
 eri3c.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;df_bounds);
 const libaoint::<span class="libaoint-api">Evaluator</span>&amp; c_eri3c = eri3c;    // 以降は const 参照として共有
 

@@ -272,13 +272,13 @@ overlap.<span class="libaoint-api">compute_matrix_block</span>(3, 5, 0, 3, block
       <p>密度フィッティング（RI）では、軌道基底とは別の補助基底を使います。補助基底の <code class="libaoint-api">BasisContext</code>（ここでは <code>aux</code>）も、
         <a href="basis-context.html">ガイド 03</a> と同じ方法で補助基底のデータから作ります。bra と ket に別の基底を渡し、<code class="libaoint-api">BraKet</code> で積分の形を指定します。</p>
       <pre><code>// 2 中心 (P|Q)：補助基底どうしの naux × naux 行列
-const <span class="libaoint-api">Evaluator</span> metric(aux, aux, <span class="libaoint-api">Operator::coulomb</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{}, <span class="libaoint-api">BraKet::xs_xs</span>);
+const <span class="libaoint-api">Evaluator</span> metric(aux, aux, <span class="libaoint-api">Operator::coulomb</span>, 0, 0.0, <span class="libaoint-api">Engine::default_parameters</span>{}, <span class="libaoint-api">BraKet::xs_xs</span>);
 const std::size_t naux = aux.<span class="libaoint-api">nbf</span>();
 std::vector&lt;double&gt; J(naux * naux);
 metric.<span class="libaoint-api">compute_matrix</span>(J.data(), ws);
 
 // 3 中心 (P|μν)：補助基底 P と軌道基底 μ、ν の naux × nbf × nbf の配列
-const <span class="libaoint-api">Evaluator</span> three(aux, context, <span class="libaoint-api">Operator::coulomb</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{}, <span class="libaoint-api">BraKet::xs_xx</span>);
+const <span class="libaoint-api">Evaluator</span> three(aux, context, <span class="libaoint-api">Operator::coulomb</span>, 0, 0.0, <span class="libaoint-api">Engine::default_parameters</span>{}, <span class="libaoint-api">BraKet::xs_xx</span>);
 std::vector&lt;double&gt; B(naux * nbf * nbf);
 three.<span class="libaoint-api">compute3c_block</span>(0, aux.<span class="libaoint-api">nshells</span>(), 0, context.<span class="libaoint-api">nshells</span>(), 0, context.<span class="libaoint-api">nshells</span>(),
                       B.data(), ws);

@@ -254,7 +254,7 @@ target_link_libraries(legacy_scf PRIVATE libaoint::libint2_compat)
 c++ -std=c++20 -O3 -Iinclude/libaoint/compat -Iinclude legacy.cpp build/libaoint.a -pthread -o legacy
 ```
 
-互換シムは libint2 2.13.1 の C++ インターフェースに従っています。libint2（LGPL-3.0）の公開ヘッダーとドキュメントを参照して書いた独自の実装で、libint2 の実装コードは写していません（詳しくは「[ライセンス](#ライセンス)」）。使用例は [`examples/libint2_dropin.cpp`](examples/libint2_dropin.cpp) にあります。
+互換シムは libint2 2.13.1 の C++ インターフェースに従っています。インターフェースは libint2（LGPL-3.0）のヘッダーとドキュメントを参照して合わせたもので、実装は libaoint が独自に書いています（詳しくは「[ライセンス](#ライセンス)」）。使用例は [`examples/libint2_dropin.cpp`](examples/libint2_dropin.cpp) にあります。
 
 ### 対応しているもの
 
@@ -343,7 +343,7 @@ libaoint は [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) �
 
 本ソフトウェアは無保証で提供されます。Apache License 2.0 の定める範囲で、作者は本ソフトウェアの使用によって生じた損害について責任を負いません。
 
-libaoint は Libint プロジェクトとは独立したプロジェクトで、Libint プロジェクトやその作者との提携・承認・後援の関係はありません。「libint2」の名前と `LIBINT` の接頭辞は、互換性のために、ヘッダー・名前空間・マクロの名前に使っています。libint2 の実装コードは写していません。
+libaoint は Libint プロジェクトとは独立したプロジェクトで、Libint プロジェクトやその作者との提携・承認・後援の関係はありません。「libint2」の名前と `LIBINT` の接頭辞は、互換性のために、ヘッダー・名前空間・マクロの名前に使っています。インターフェース（名前、シグネチャ、結果の規約）は libint2 のヘッダーとドキュメントを参照して合わせたもので、実装は libaoint が独自に書いています。
 
 使用例（`examples/`）とドキュメント（`docs/`）に載せた H と O の基底関数データ（STO-3G、6-31G、6-31G\*、cc-pVDZ）は、[Basis Set Exchange](https://www.basissetexchange.org) から取得したものです。Basis Set Exchange とそれぞれの基底関数の文献は [NOTICE](NOTICE) にあります。
 

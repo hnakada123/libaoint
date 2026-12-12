@@ -218,10 +218,12 @@ private:
 constexpr std::size_t num_geometrical_derivatives(std::size_t ncenter,
                                                   std::size_t deriv_order)
 {
-    return deriv_order == 0
-               ? 1
-               : num_geometrical_derivatives(ncenter, deriv_order - 1) *
-                     (3 * ncenter + deriv_order - 1) / deriv_order;
+    // one factor of the binomial at a time; every intermediate value is a
+    // binomial coefficient itself, so the divisions are exact
+    const std::size_t ncoords = 3 * ncenter;
+    std::size_t count = 1;
+    for (std::size_t k = 1; k <= deriv_order; ++k) count = count * (ncoords + k - 1) / k;
+    return count;
 }
 
 /// Numbers of two-body operators, two-body brakets and derivative orders:
@@ -251,8 +253,9 @@ public:
     static constexpr unsigned int max_ntargets = 78;
 
     /// The type of the constructor's `params` argument when none is given:
-    /// "the default parameters of the operator".
-    struct empty_pod {};
+    /// "the default parameters of the operator".  Pass default_parameters{}
+    /// to reach the arguments after `params`.
+    struct default_parameters {};
 
     /// Thrown when a shell's angular momentum exceeds what the engine was
     /// constructed for (max_l) or what libaoint supports.
@@ -334,7 +337,7 @@ public:
     /// @throw lmax_exceeded  max_l beyond libaoint's limit for this integral
     ///                    class and derivative order
     /// @throw bad_params  `params` of a type the operator cannot use
-    template <typename Params = empty_pod>
+    template <typename Params = default_parameters>
     Engine(Operator oper, std::size_t max_nprim, int max_l, int deriv_order = 0,
            scalar_type precision = std::numeric_limits<scalar_type>::epsilon(),
            Params params = Params{}, BraKet braket = BraKet::invalid,
@@ -342,8 +345,8 @@ public:
         : oper_(oper),
           braket_(braket),
           deriv_order_(deriv_order),
-          max_nprim_(max_nprim),
           max_l_(max_l),
+          max_nprim_(max_nprim),
           screening_method_(screening_method)
     {
         set_precision(precision);
@@ -526,19 +529,28 @@ private:
                                         const ShellPair* spbra,
                                         const ShellPair* spket);
 
+    // the integrals
     Operator oper_ = Operator::invalid;
     BraKet braket_ = BraKet::invalid;
+    detail::OperatorParamSlot params_;
     int deriv_order_ = 0;
-    std::size_t max_nprim_ = 0;
+
+    // the largest shells they are asked for
     int max_l_ = 0;
-    scalar_type precision_ = std::numeric_limits<scalar_type>::epsilon();
-    scalar_type ln_precision_ = -36.043653389117156;  // ln(DBL_EPSILON)
-    scalar_type prescale_ = 1;
+    std::size_t max_nprim_ = 0;
+
+    // accuracy: the screening threshold, its logarithm, and the factor the
+    // results are multiplied by
     ScreeningMethod screening_method_ = ScreeningMethod::Original;
+    scalar_type precision_ = std::numeric_limits<scalar_type>::epsilon();
+    scalar_type log_precision_ = -36.043653389117156;  // ln(DBL_EPSILON)
+    scalar_type prescale_ = 1;
+
+    // conventions of the basis functions
     CartesianShellNormalization cartesian_normalization_ = CartesianShellNormalization::standard;
     SHGShellOrdering solid_harmonics_ordering_ = SHGShellOrdering_Standard;
-    detail::OperatorParamSlot params_;
 
+    // the results of the last compute call and the pointers to its shell sets
     std::vector<value_type> storage_;
     target_ptr_vec targets_;
 };

@@ -16,6 +16,7 @@
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -103,31 +104,40 @@ void validate_basis_component(const std::string& component)
     }
 }
 
-// Gaussian's convention (see gaussian.com/basissets): the 3-21G, 4-31G and
-// 6-31G families (with or without polarization stars, but not 6-311G or the
-// 6-31G(d) spellings) use Cartesian d shells.
-bool gaussian_cartesian_d_convention(const std::string& name)
+// Whether the d shells of the basis set `canonical` are read as Cartesian (six
+// functions) rather than pure (five).  Cartesian d shells are the usual
+// convention for the Pople split-valence sets 3-21G, 4-31G and 6-31G, but not
+// for 6-311G.  A basis set read by name has to come out the same as with
+// libint2, so the rule is made to agree with libint2's:
+//   3-21...                        Cartesian
+//   4-31g...                       Cartesian
+//   6-31[+][+]g, ...g*, ...g**     Cartesian (a star may be spelled 's')
+//   6-311..., 6-31g(d,p), others   pure
+bool pople_cartesian_d(std::string_view canonical)
 {
-    if (name.rfind("3-21", 0) == 0 || name.rfind("4-31g", 0) == 0) return true;
-    if (name.rfind("6-31", 0) == 0 && name.size() > 4 && name[4] != '1') {
-        const auto g = name.find('g');
-        if (g == std::string::npos) return false;
-        if (g + 1 == name.size()) return true;
-        return name[g + 1] == '*' || name[g + 1] == 's';
-    }
-    return false;
+    const auto begins_with = [canonical](std::string_view prefix) {
+        return canonical.substr(0, prefix.size()) == prefix;
+    };
+    if (begins_with("3-21") || begins_with("4-31g")) return true;
+    if (!begins_with("6-31") || begins_with("6-311") || canonical.size() == 4) return false;
+    const auto g = canonical.find('g');
+    if (g == std::string_view::npos) return false;
+    const std::string_view polarization = canonical.substr(g + 1);
+    return polarization.empty() || polarization.front() == '*' || polarization.front() == 's';
 }
 
-// libint2 keeps the diffuse functions of the correlation-consistent sets in
-// separate files
-std::vector<std::string> name_components(const std::string& canonical)
+// The files that make up the basis set `canonical`.  A basis library in
+// libint2's layout stores the diffuse functions of aug-cc-pVXZ apart, in
+// augmentation-cc-pvxz.g94, to be read together with cc-pvxz.g94; the
+// aug-...-cabs sets are stored whole.
+std::vector<std::string> basis_file_stems(const std::string& canonical)
 {
-    if (canonical.rfind("aug-cc-pv", 0) == 0 &&
-        canonical.find("cabs") == std::string::npos) {
-        const std::string base = canonical.substr(4);
-        return {base, "augmentation-" + base};
-    }
-    return {canonical};
+    constexpr std::string_view aug = "aug-";
+    const bool stored_in_two_files = canonical.compare(0, 9, "aug-cc-pv") == 0 &&
+                                     canonical.find("cabs") == std::string::npos;
+    if (!stored_in_two_files) return {canonical};
+    const std::string without_aug = canonical.substr(aug.size());
+    return {without_aug, "augmentation-" + without_aug};
 }
 
 // Path of the file of one name component: the existing one of <name>.g94
@@ -337,7 +347,7 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
 
         auto& shells = by_element[static_cast<std::size_t>(Z)];
         auto add_shell = [&](int l, const std::vector<double>& coeff) {
-            const bool pure = force_cartesian_d ? (l > 2) : (l > 1);
+            const bool pure = l >= (force_cartesian_d ? 3 : 2);
             shells.emplace_back(svector<double>(exps.begin(), exps.end()),
                                 svector<Shell::Contraction>{Shell::Contraction{
                                     l, pure, svector<double>(coeff.begin(), coeff.end())}},
@@ -366,7 +376,7 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
 {
     validate_basis_name_raw(name_);
     const std::string canonical = canonicalize_name(name_);
-    const bool force_cartesian_d = gaussian_cartesian_d_convention(canonical);
+    const bool force_cartesian_d = pople_cartesian_d(canonical);
     const std::filesystem::path dir = data_path();
 
     // a file of the full name takes precedence over libint2's split into
@@ -375,7 +385,7 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
     {
         std::error_code ec;
         if (!std::filesystem::is_regular_file(basis_file(dir, canonical), ec)) {
-            names = name_components(canonical);
+            names = basis_file_stems(canonical);
         }
     }
     std::vector<std::vector<std::vector<Shell>>> components;
@@ -409,7 +419,7 @@ BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,
                                    std::to_string(atom.atomic_number) + ")");
         }
     }
-    init();
+    reindex();
 }
 
 BasisSet::BasisSet(const std::vector<Atom>& atoms,
@@ -439,17 +449,17 @@ BasisSet::BasisSet(const std::vector<Atom>& atoms,
             atom2shell_[a].push_back(sh_idx);
         }
     }
-    init();
+    reindex();
 }
 
 BasisSet::BasisSet(const base_type& shells) : base_type(shells)
 {
-    init();
+    reindex();
 }
 
 BasisSet::BasisSet(base_type&& shells) : base_type(std::move(shells))
 {
-    init();
+    reindex();
 }
 
 void BasisSet::set_pure(bool solid)
@@ -457,10 +467,10 @@ void BasisSet::set_pure(bool solid)
     for (auto& shell : *this) {
         for (auto& c : shell.contr) c.pure = solid;
     }
-    init();
+    reindex();
 }
 
-void BasisSet::init()
+void BasisSet::reindex()
 {
     nbf_ = static_cast<long>(nbf(*this));
     shell2bf_ = compute_shell2bf(*this);
@@ -521,14 +531,13 @@ int BasisSet::max_l(const std::vector<Shell>& shells) { return libaoint::max_l(s
 
 std::vector<std::size_t> BasisSet::compute_shell2bf(const std::vector<Shell>& shells)
 {
-    std::vector<std::size_t> result;
-    result.reserve(shells.size());
-    std::size_t n = 0;
-    for (const auto& s : shells) {
-        result.push_back(n);
-        n += s.size();
+    std::vector<std::size_t> first_function(shells.size());
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < shells.size(); ++i) {
+        first_function[i] = count;
+        count += shells[i].size();
     }
-    return result;
+    return first_function;
 }
 
 }  // namespace libaoint

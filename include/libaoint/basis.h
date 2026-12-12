@@ -168,7 +168,7 @@ public:
         std::string locale_name = "POSIX");
 
 private:
-    void init();
+    void reindex();
 
     std::string name_;
     long nbf_ = -1;

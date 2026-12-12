@@ -31,16 +31,16 @@ Engine::~Engine() = default;
 Engine::Engine(const Engine& other)
     : oper_(other.oper_),
       braket_(other.braket_),
+      params_(other.params_),
       deriv_order_(other.deriv_order_),
-      max_nprim_(other.max_nprim_),
       max_l_(other.max_l_),
-      precision_(other.precision_),
-      ln_precision_(other.ln_precision_),
-      prescale_(other.prescale_),
+      max_nprim_(other.max_nprim_),
       screening_method_(other.screening_method_),
+      precision_(other.precision_),
+      log_precision_(other.log_precision_),
+      prescale_(other.prescale_),
       cartesian_normalization_(other.cartesian_normalization_),
       solid_harmonics_ordering_(other.solid_harmonics_ordering_),
-      params_(other.params_),
       targets_(other.targets_.size(), nullptr)
 {
 }
@@ -56,7 +56,7 @@ Engine& Engine::operator=(const Engine& other)
         max_nprim_ = other.max_nprim_;
         max_l_ = other.max_l_;
         precision_ = other.precision_;
-        ln_precision_ = other.ln_precision_;
+        log_precision_ = other.log_precision_;
         prescale_ = other.prescale_;
         screening_method_ = other.screening_method_;
         cartesian_normalization_ = other.cartesian_normalization_;
@@ -214,8 +214,8 @@ Engine& Engine::set(CartesianShellNormalization norm)
 Engine& Engine::set_precision(scalar_type prec)
 {
     precision_ = (prec > 0 && std::isfinite(prec)) ? prec : 0;
-    ln_precision_ = precision_ > 0 ? std::log(precision_)
-                                   : std::numeric_limits<scalar_type>::lowest();
+    log_precision_ = precision_ > 0 ? std::log(precision_)
+                                    : std::numeric_limits<scalar_type>::lowest();
     return *this;
 }
 
@@ -446,7 +446,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     }
 
     if (precision_ > 0) {
-        const double ln_precision = ln_precision_;
+        const double ln_precision = log_precision_;
         const auto pair_est = [&](std::size_t p1, std::size_t p2) {
             const Shell& s1 = *in[p1];
             const Shell& s2 = *in[p2];

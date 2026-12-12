@@ -335,10 +335,10 @@ void test_two_body_and_df()
     for (int deriv = 0; deriv <= 1; ++deriv) {
         const int max_l_all = std::max(obs.max_l(), aux.max_l());
         libaoint::Engine eng_xs(libaoint::Operator::coulomb, obs.max_nprim(), max_l_all,
-                                deriv, 0.0, libaoint::Engine::empty_pod{},
+                                deriv, 0.0, libaoint::Engine::default_parameters{},
                                 libaoint::BraKet::xs_xx);
         libaoint::Evaluator ev_xs(aux, obs, libaoint::Operator::coulomb, deriv, 0.0,
-                                  libaoint::Engine::empty_pod{}, libaoint::BraKet::xs_xx);
+                                  libaoint::Engine::default_parameters{}, libaoint::BraKet::xs_xx);
         std::vector<double> buf(ev_xs.max_buffer_size());
 
         for (int p : {0, 3, 5}) {
@@ -361,10 +361,10 @@ void test_two_body_and_df()
 
         // 2-center DF (xs_xs)
         libaoint::Engine eng_2c(libaoint::Operator::coulomb, aux.max_nprim(), aux.max_l(),
-                                deriv, 0.0, libaoint::Engine::empty_pod{},
+                                deriv, 0.0, libaoint::Engine::default_parameters{},
                                 libaoint::BraKet::xs_xs);
         libaoint::Evaluator ev_2c(aux, libaoint::Operator::coulomb, deriv, 0.0,
-                                  libaoint::Engine::empty_pod{}, libaoint::BraKet::xs_xs);
+                                  libaoint::Engine::default_parameters{}, libaoint::BraKet::xs_xs);
         std::vector<double> buf2(ev_2c.max_buffer_size());
         for (int p = 0; p < aux.nshells(); ++p) {
             for (int q = 0; q <= p; ++q) {
@@ -966,7 +966,7 @@ void test_block_slices_screening_cache_and_64bit_uids()
 
         // Screened 2-centre DF compute_matrix_block zeroes screened-out blocks
         SchwarzBounds sb_df(obs, aux, Operator::coulomb, 0);
-        Evaluator ev_2c(aux, aux, Operator::coulomb, 0, 0.0, Engine::empty_pod{}, BraKet::xs_xs);
+        Evaluator ev_2c(aux, aux, Operator::coulomb, 0, 0.0, Engine::default_parameters{}, BraKet::xs_xs);
         ev_2c.set_schwarz_bounds(&sb_df);
         const std::size_t nb_a = aux.shell_range_nbf(1, 5);
         std::vector<double> blk_2c(nb_a * nb_a, 123.0);
@@ -982,9 +982,9 @@ void test_block_slices_screening_cache_and_64bit_uids()
             // Note: aux shell 5 has l = 5 (valid up to d2 fitting limit = 5);
             // obs shell 9 has l = 4 (valid up to d2 orbital limit = 4).
             Evaluator ev_xs(aux, obs, Operator::coulomb, deriv, 0.0,
-                            Engine::empty_pod{}, BraKet::xs_xx);
+                            Engine::default_parameters{}, BraKet::xs_xx);
             Evaluator ev_xx(obs, aux, Operator::coulomb, deriv, 0.0,
-                            Engine::empty_pod{}, BraKet::xx_xs);
+                            Engine::default_parameters{}, BraKet::xx_xs);
             const std::size_t nsets = ev_xs.nshellsets();
 
             // Partially overlapping orbital slices [1, 7) x [3, 10) + aux slice [1, 5)
@@ -1067,7 +1067,7 @@ void test_block_slices_screening_cache_and_64bit_uids()
 
         for (ScreeningMethod sm : {ScreeningMethod::Original, ScreeningMethod::Conservative}) {
             Engine eng(Operator::coulomb, wide_ctx.max_nprim(), wide_ctx.max_l(), 0,
-                       1.0e-10, Engine::empty_pod{}, BraKet::xx_xx, sm);
+                       1.0e-10, Engine::default_parameters{}, BraKet::xx_xx, sm);
             Evaluator ev(wide_ctx, Operator::coulomb, 0, 1.0e-10);
             ev.set(sm);
             std::vector<double> buf(ev.max_buffer_size());
@@ -1183,7 +1183,7 @@ void test_workspace_and_evaluator_value_lifecycle()
         [&] { ev_orig.set_schwarz_bounds(&sb_coul); },
         "set_schwarz_bounds rejects operator mismatch");
     libaoint::Evaluator ev_df(aux, obs, libaoint::Operator::coulomb, 0, 0.0,
-                              libaoint::Engine::empty_pod{}, libaoint::BraKet::xs_xx);
+                              libaoint::Engine::default_parameters{}, libaoint::BraKet::xs_xx);
     expect_throws<std::invalid_argument>(
         [&] { ev_df.set_schwarz_bounds(&sb_coul); },
         "set_schwarz_bounds rejects missing auxiliary basis on DF Evaluator");

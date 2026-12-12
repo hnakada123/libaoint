@@ -150,8 +150,8 @@ void OperatorParamSlot::store_any(const any& params)
     } else if (const auto* gem = any_cast<ContractedGaussianGeminal>(&params)) {
         set_geminal(*gem);
     } else if (params.has_value() &&
-               (params.type() == typeid(default_operator_traits::oper_params_type) ||
-                params.type() == typeid(Engine::empty_pod))) {
+               (params.type() == typeid(plain_operator_traits::oper_params_type) ||
+                params.type() == typeid(Engine::default_parameters))) {
         reset();
     } else {
         set_invalid();
@@ -457,8 +457,8 @@ ParamValidationStatus validate_operator_params(
         slot.point_charges().empty()) {
         return {ParamErrorKind::missing_charges,
                 std::string(caller) +
-                    ": this operator requires point charges, but none were given; "
-                    "forgot to call set_params()?"};
+                    ": no point charges are set for this operator; give them to the "
+                    "constructor or to set_params()"};
     }
     return {};
 }

@@ -45,8 +45,8 @@ class SolidHarmonicsCoefficients {
 public:
     typedef Real real_t;
 
-    SolidHarmonicsCoefficients() : l_(-1) {}
-    SolidHarmonicsCoefficients(unsigned char l) : l_(static_cast<int>(l)) { init(); }
+    SolidHarmonicsCoefficients() = default;
+    SolidHarmonicsCoefficients(unsigned char l) : l_(static_cast<int>(l)) { build(); }
     SolidHarmonicsCoefficients(const SolidHarmonicsCoefficients&) = default;
     SolidHarmonicsCoefficients(SolidHarmonicsCoefficients&&) = default;
     SolidHarmonicsCoefficients& operator=(const SolidHarmonicsCoefficients&) = default;
@@ -55,7 +55,7 @@ public:
     void init(unsigned char l)
     {
         l_ = static_cast<int>(l);
-        init();
+        build();
     }
 
     /// The shared, immutable coefficients of angular momentum l, in the
@@ -85,19 +85,19 @@ public:
     const Real* row_values(std::size_t r) const
     {
         check_row(r);
-        return values_.data() + row_offset_[r];
+        return nonzeros_.data() + row_begin_[r];
     }
     /// ... the Cartesian functions they multiply ...
     const unsigned int* row_idx(std::size_t r) const
     {
         check_row(r);
-        return colidx_.data() + row_offset_[r];
+        return columns_.data() + row_begin_[r];
     }
     /// ... and their number.
     unsigned int nnz(std::size_t r) const
     {
         check_row(r);
-        return row_offset_[r + 1] - row_offset_[r];
+        return row_begin_[r + 1] - row_begin_[r];
     }
 
     /// Coefficient of the Cartesian Gaussian x^lx y^ly z^lz in the real
@@ -123,7 +123,7 @@ private:
 
     void check_row(std::size_t r) const
     {
-        if (row_offset_.size() < 2 || r + 1 >= row_offset_.size()) {
+        if (row_begin_.size() < 2 || r + 1 >= row_begin_.size()) {
             throw std::out_of_range("libaoint::solidharmonics: row index out of range");
         }
     }
@@ -140,12 +140,14 @@ private:
         return v;
     }
 
-    std::vector<Real> values_;
-    std::vector<unsigned int> row_offset_;
-    std::vector<unsigned int> colidx_;
-    int l_;
+    // the transformation matrix, row by row: row r holds nonzeros_[k] in column
+    // columns_[k] for k in [row_begin_[r], row_begin_[r + 1])
+    int l_ = -1;  // -1: no coefficients yet
+    std::vector<unsigned int> row_begin_;
+    std::vector<unsigned int> columns_;
+    std::vector<Real> nonzeros_;
 
-    void init()
+    void build()
     {
         init_for_ordering(::libaoint::solid_harmonics_ordering() == SHGShellOrdering_Standard);
     }
@@ -159,11 +161,11 @@ private:
         const auto& C = ::libaoint::detail::cart2pure(l);
         const unsigned int nc = static_cast<unsigned int>((l + 1) * (l + 2) / 2);
         const unsigned int np = static_cast<unsigned int>(2 * l + 1);
-        values_.clear();
-        colidx_.clear();
-        row_offset_.assign(np + 1, 0);
+        nonzeros_.clear();
+        columns_.clear();
+        row_begin_.assign(np + 1, 0);
         for (unsigned int r = 0; r < np; ++r) {
-            row_offset_[r] = static_cast<unsigned int>(values_.size());
+            row_begin_[r] = static_cast<unsigned int>(nonzeros_.size());
             // the row of C that belongs to row r: m = 0, +1, -1, +2, -2, ...
             // in the Gaussian ordering
             const int m = standard ? static_cast<int>(r) - l
@@ -173,12 +175,12 @@ private:
             for (unsigned int c = 0; c < nc; ++c) {
                 const double v = C[source * nc + c];
                 if (v != 0.0) {
-                    values_.push_back(static_cast<Real>(v));
-                    colidx_.push_back(c);
+                    nonzeros_.push_back(static_cast<Real>(v));
+                    columns_.push_back(c);
                 }
             }
         }
-        row_offset_[np] = static_cast<unsigned int>(values_.size());
+        row_begin_[np] = static_cast<unsigned int>(nonzeros_.size());
     }
 };
 

@@ -66,33 +66,33 @@ double compute_conservative_pair_estimate_ab2(const Shell& s1, const Shell& s2, 
     double best = std::numeric_limits<double>::lowest();
 
     for (std::size_t p1 = 0; p1 < n1; ++p1) {
-        const double a1 = s1.alpha[p1];
+        const double exp1 = s1.alpha[p1];
         const double c1 = p1 < nln1 ? s1.max_ln_coeff[p1] : 0.0;
         for (std::size_t p2 = 0; p2 < n2; ++p2) {
-            const double a2 = s2.alpha[p2];
-            const double gamma = a1 + a2;
-            if (!(gamma > 0.0)) continue;
-            const double oogamma = 1.0 / gamma;
-            const double minus_rho_ab2 = -a1 * a2 * oogamma * AB2;
+            const double exp2 = s2.alpha[p2];
+            const double exp_sum = exp1 + exp2;
+            if (!(exp_sum > 0.0)) continue;
+            const double inv_exp_sum = 1.0 / exp_sum;
+            const double decay = -exp1 * exp2 * inv_exp_sum * AB2;
             const double c2 = p2 < nln2 ? s2.max_ln_coeff[p2] : 0.0;
 
             double max_pa = 0.0, max_pb = 0.0;
             if (AB2 != 0.0) {
                 for (int k = 0; k < 3; ++k) {
                     const double pk =
-                        (a1 * s1.O[static_cast<std::size_t>(k)] +
-                         a2 * s2.O[static_cast<std::size_t>(k)]) *
-                        oogamma;
+                        (exp1 * s1.O[static_cast<std::size_t>(k)] +
+                         exp2 * s2.O[static_cast<std::size_t>(k)]) *
+                        inv_exp_sum;
                     max_pa = std::max(max_pa, std::abs(pk - s1.O[static_cast<std::size_t>(k)]));
                     max_pb = std::max(max_pb, std::abs(pk - s2.O[static_cast<std::size_t>(k)]));
                 }
             }
             const double nonsph = std::max(
                 std::pow(max_pa, l1) * std::pow(max_pb, l2),
-                factorials * std::pow(oogamma, l1 + l2));
+                factorials * std::pow(inv_exp_sum, l1 + l2));
             const double ln_scr =
-                minus_rho_ab2 + c1 + c2 +
-                std::log(kPrefactor * oogamma) +
+                decay + c1 + c2 +
+                std::log(kPrefactor * inv_exp_sum) +
                 std::log(std::max(nonsph, 1.0)) +
                 ln_npair;
             if (!std::isnan(ln_scr)) {

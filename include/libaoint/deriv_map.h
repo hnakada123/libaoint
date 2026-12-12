@@ -53,15 +53,15 @@ public:
 
     /// @throw std::invalid_argument for another braket or a derivative order
     ///        outside 1..LIBAOINT_MAX_DERIV_ORDER
-    static const Tensor<std::size_t>& instance(int deriv_order_, BraKet braket_)
+    static const Tensor<std::size_t>& instance(int deriv_order, BraKet braket)
     {
-        if (deriv_order_ < 1 || deriv_order_ > LIBAOINT_MAX_DERIV_ORDER) {
+        if (deriv_order < 1 || deriv_order > LIBAOINT_MAX_DERIV_ORDER) {
             throw std::invalid_argument("libaoint::DerivMapGenerator: derivative order out of range");
         }
-        const auto order = static_cast<std::size_t>(deriv_order_ - 1);
-        switch (braket_) {
-        case BraKet::xx_xx: return braket_xx_xx()[order];
-        case BraKet::xs_xx: return braket_xs_xx()[order];
+        const auto slot = static_cast<std::size_t>(deriv_order - 1);
+        switch (braket) {
+        case BraKet::xx_xx: return braket_xx_xx()[slot];
+        case BraKet::xs_xx: return braket_xs_xx()[slot];
         default:
             throw std::invalid_argument(
                 "libaoint::DerivMapGenerator: there are maps for BraKet::xx_xx and xs_xx only");
@@ -73,50 +73,52 @@ private:
     {
         std::vector<Tensor<std::size_t>> maps;
         for (int d = 1; d <= LIBAOINT_MAX_DERIV_ORDER; ++d) {
-            maps.push_back(generate_deriv_index_map(static_cast<std::size_t>(d), braket));
+            maps.push_back(permutation_map(static_cast<std::size_t>(d), braket));
         }
         return maps;
     }
 
-    // number of multi-indices i1 <= ... <= ik over n coordinates
-    static std::size_t how_many_derivs(std::size_t k, std::size_t n)
+    // number of multi-indices i1 <= ... <= i_order over ncoords coordinates
+    static std::size_t count_multi_indices(std::size_t order, std::size_t ncoords)
     {
-        std::size_t result = 1;
-        for (std::size_t i = 0; i < k; ++i) result = result * (n + i) / (i + 1);
-        return result;
+        std::size_t count = 1;
+        for (std::size_t i = 0; i < order; ++i) count = count * (ncoords + i) / (i + 1);
+        return count;
     }
 
-    // all multi-indices i1 <= ... <= ik over n coordinates, in lexicographic order
-    static std::vector<std::vector<std::size_t>> generate_multi_index_lookup(std::size_t nparams,
-                                                                             std::size_t deriv_order)
+    // all multi-indices i1 <= ... <= i_order over ncoords coordinates, in
+    // lexicographic order
+    static std::vector<std::vector<std::size_t>> list_multi_indices(std::size_t ncoords,
+                                                                    std::size_t order)
     {
-        std::vector<std::vector<std::size_t>> result;
-        std::vector<std::size_t> index(deriv_order, 0);
+        std::vector<std::vector<std::size_t>> all;
+        std::vector<std::size_t> index(order, 0);
         while (true) {
-            result.push_back(index);
+            all.push_back(index);
             // next: raise the last index that can be raised, reset those after it
-            std::size_t pos = deriv_order;
-            while (pos > 0 && index[pos - 1] == nparams - 1) --pos;
+            std::size_t pos = order;
+            while (pos > 0 && index[pos - 1] == ncoords - 1) --pos;
             if (pos == 0) break;
             const std::size_t value = index[pos - 1] + 1;
-            for (std::size_t j = pos - 1; j < deriv_order; ++j) index[j] = value;
+            for (std::size_t j = pos - 1; j < order; ++j) index[j] = value;
         }
-        return result;
+        return all;
     }
 
-    static Tensor<std::size_t> generate_deriv_index_map(std::size_t deriv_order, BraKet braket_)
+    // the map of one derivative order and braket (see the top of the file)
+    static Tensor<std::size_t> permutation_map(std::size_t order, BraKet braket)
     {
-        const std::size_t ncentres = braket_ == BraKet::xx_xx ? 4 : 3;
+        const std::size_t ncentres = braket == BraKet::xx_xx ? 4 : 3;
         const std::size_t ncoords = 3 * ncentres;
-        const std::size_t nderivs = how_many_derivs(deriv_order, ncoords);
-        const auto lookup = generate_multi_index_lookup(ncoords, deriv_order);
+        const std::size_t nderivs = count_multi_indices(order, ncoords);
+        const auto multi_indices = list_multi_indices(ncoords, order);
         Tensor<std::size_t> map(2, 2, 2, nderivs);
         for (int swap_braket = 0; swap_braket < 2; ++swap_braket) {
             for (int swap_bra = 0; swap_bra < 2; ++swap_bra) {
                 for (int swap_ket = 0; swap_ket < 2; ++swap_ket) {
                     // where each centre goes
                     std::array<std::size_t, 4> to{0, 1, 2, 3};
-                    if (braket_ == BraKet::xx_xx) {
+                    if (braket == BraKet::xx_xx) {
                         for (std::size_t c = 0; c < 4; ++c) {
                             std::size_t target = c;
                             if (swap_braket) target = (target + 2) % 4;
@@ -129,15 +131,16 @@ private:
                         if (swap_ket) to = {0, 2, 1, 3};
                     }
                     for (std::size_t i = 0; i < nderivs; ++i) {
-                        std::vector<std::size_t> permuted(deriv_order);
-                        for (std::size_t j = 0; j < deriv_order; ++j) {
-                            const std::size_t coord = lookup[i][j];
+                        std::vector<std::size_t> permuted(order);
+                        for (std::size_t j = 0; j < order; ++j) {
+                            const std::size_t coord = multi_indices[i][j];
                             permuted[j] = 3 * to[coord / 3] + coord % 3;
                         }
                         std::sort(permuted.begin(), permuted.end());
-                        const auto found = std::lower_bound(lookup.begin(), lookup.end(), permuted);
+                        const auto found =
+                            std::lower_bound(multi_indices.begin(), multi_indices.end(), permuted);
                         *map.data(swap_braket, swap_bra, swap_ket, i) =
-                            static_cast<std::size_t>(found - lookup.begin());
+                            static_cast<std::size_t>(found - multi_indices.begin());
                     }
                 }
             }

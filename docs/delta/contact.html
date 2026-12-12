@@ -94,7 +94,7 @@
       <ul>
         <li><strong>パラメータはない</strong>：<code class="libaoint-api">Operator::delta</code> はパラメータを使いません。第 5 引数に数を渡しても、<code class="libaoint-api">set_params</code> で設定しても、エラーにはならず、積分の値も変わりません。C の <code class="libaoint-api">libaoint_evaluator_set_omega</code> も同じです。</li>
         <li><strong>4 中心の重なり積分</strong>：(ab|δ|cd) は ∫ abcd dr で、PySCF（libcint）の 4 中心の重なり積分 <code>int4c1e</code> と同じ量です（<a href="#sample">04 節</a>の比較）。</li>
-        <li><strong>3 中心・2 中心</strong>：<code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{}, <span class="libaoint-api">BraKet::xs_xx</span>)</code> のように、パラメータの位置に <code class="libaoint-api">Engine::empty_pod</code>{} を置いて最後の引数で形を指定すると、3 中心積分 (P|δ|cd) と 2 中心積分（<code class="libaoint-api">BraKet::xs_xs</code>）も計算できます。
+        <li><strong>3 中心・2 中心</strong>：<code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::default_parameters</span>{}, <span class="libaoint-api">BraKet::xs_xx</span>)</code> のように、パラメータの位置に <code class="libaoint-api">Engine::default_parameters</code>{} を置いて最後の引数で形を指定すると、3 中心積分 (P|δ|cd) と 2 中心積分（<code class="libaoint-api">BraKet::xs_xs</code>）も計算できます。
           (P|δ|cd) は 3 中心の重なり積分 ∫ P c d dr、(P|δ|Q) は重なり積分 S<sub>PQ</sub> と同じ値です。3 中心の重なり積分は <a href="../overlap-3c.html"><code class="libaoint-api">ThreeCenterOverlapEngine</code></a> でも計算でき、<a href="#sample">04 節</a>のサンプルで一致を確かめます。</li>
         <li><strong>ほかの核の極限</strong>：積分が 1 になるように正規化したガウス関数 (γ/π)<sup>3/2</sup> exp(−γr<sup>2</sup>) は、γ が大きいと δ(r) に近づきます。<a href="../geminal/f12.html">ガウス型ジェミナル</a>（<code class="libaoint-api">Operator::cgtg</code>）に指数 γ、係数 (γ/π)<sup>3/2</sup> の 1 項を渡すと、<a href="#sample">04 節</a>のサンプルの ¼ tr(DJ) との相対的な差は、γ = 10<sup>3</sup>、10<sup>4</sup>、10<sup>5</sup> で 4.5 × 10<sup>−2</sup>、4.8 × 10<sup>−3</sup>、4.8 × 10<sup>−4</sup> と、1/γ に比例して小さくなりました。
           湯川型の核 exp(−ζr)/r に ζ<sup>2</sup>/(4π) を掛けたものも δ(r) に近づきます（<a href="../yukawa/jk.html#kernels">湯川ポテンシャルのページの 02 節</a>）。</li>
@@ -264,11 +264,11 @@ int main()
     std::printf("spin-spin contact   2 pi/c^2 * &lt;...&gt; = %.6e\n", 2.0 * pi / (c * c) * contact);
 
     // 検算 1：2 中心積分 (P|δ|Q) は重なり積分 S_PQ と同じ
-    const <span class="libaoint-api">Evaluator</span> delta2(context, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{},
+    const <span class="libaoint-api">Evaluator</span> delta2(context, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::default_parameters</span>{},
                            <span class="libaoint-api">BraKet::xs_xs</span>);
     const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
     // 検算 2：3 中心積分 (P|δ|λσ) は 3 中心の重なり積分 ∫ P λ σ dr と同じ
-    const <span class="libaoint-api">Evaluator</span> delta3(context, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::empty_pod</span>{},
+    const <span class="libaoint-api">Evaluator</span> delta3(context, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::default_parameters</span>{},
                            <span class="libaoint-api">BraKet::xs_xx</span>);
     const <span class="libaoint-api">ThreeCenterOverlapEngine</span> overlap3(context.<span class="libaoint-api">max_l</span>());
 
@@ -307,7 +307,7 @@ int main()
         <dt><code>const double contact = 0.25 * trDJ</code></dt>
         <dd>閉殻の密度行列での ⟨Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>)⟩ です（<a href="#breit">05 節</a>）。D は α、β の両方のスピンの電子を含む密度行列です。</dd>
 
-        <dt><code>const Evaluator delta2(context, context, Operator::delta, 0, 0.0, Engine::empty_pod{}, BraKet::xs_xs)</code></dt>
+        <dt><code>const Evaluator delta2(context, context, Operator::delta, 0, 0.0, Engine::default_parameters{}, BraKet::xs_xs)</code></dt>
         <dd>2 中心積分 (P|δ|Q) の <code class="libaoint-api">Evaluator</code> です。ここでは比べるため、補助基底の代わりに同じ基底を使います。</dd>
 
         <dt><code>const ThreeCenterOverlapEngine overlap3(context.max_l())</code></dt>

@@ -15,7 +15,6 @@ namespace libaoint {
 
 template <typename T>
 struct Tensor {
-public:
     Tensor() = default;
     Tensor(const Tensor&) = default;
     Tensor(Tensor&&) = default;
@@ -24,11 +23,12 @@ public:
     ~Tensor() = default;
 
     /// A tensor of the given dimensions, its elements value-initialized.
-    template <typename... Dims,
-              std::enable_if_t<(sizeof...(Dims) > 0) && (std::is_integral_v<Dims> && ...), int> = 0>
-    Tensor(Dims... dims)
+    template <typename... Extents,
+              std::enable_if_t<(sizeof...(Extents) > 0) && (std::is_integral_v<Extents> && ...),
+                               int> = 0>
+    Tensor(Extents... extents)
     {
-        auto check_dim = [](auto d) -> std::size_t {
+        auto check_extent = [](auto d) -> std::size_t {
             if constexpr (std::is_signed_v<decltype(d)>) {
                 if (d < 0) {
                     throw std::invalid_argument("libaoint::Tensor: negative dimension");
@@ -36,62 +36,62 @@ public:
             }
             return static_cast<std::size_t>(d);
         };
-        dims_ = {check_dim(dims)...};
-        strides_.assign(dims_.size(), 1);
+        extents_ = {check_extent(extents)...};
+        weights_.assign(extents_.size(), 1);
         std::size_t size = 1;
-        for (std::size_t d = dims_.size(); d-- > 0;) {
-            strides_[d] = size;
-            if (dims_[d] != 0 && size > std::numeric_limits<std::size_t>::max() / dims_[d]) {
+        for (std::size_t d = extents_.size(); d-- > 0;) {
+            weights_[d] = size;
+            if (extents_[d] != 0 && size > std::numeric_limits<std::size_t>::max() / extents_[d]) {
                 throw std::overflow_error("libaoint::Tensor: total size overflow");
             }
-            size *= dims_[d];
+            size *= extents_[d];
         }
-        data_.assign(size, T());
+        elements_.assign(size, T());
     }
 
-    T* data() { return data_.data(); }
-    const T* data() const { return data_.data(); }
+    T* data() { return elements_.data(); }
+    const T* data() const { return elements_.data(); }
 
     /// Pointer to the element with the given indices; fewer indices than
     /// dimensions address the first element of a sub-array.
-    template <typename... MultiIndex>
-    T* data(MultiIndex... index)
+    template <typename... Indices>
+    T* data(Indices... index)
     {
-        return data_.data() + offset(index...);
+        return elements_.data() + offset(index...);
     }
-    template <typename... MultiIndex>
-    const T* data(MultiIndex... index) const
+    template <typename... Indices>
+    const T* data(Indices... index) const
     {
-        return data_.data() + offset(index...);
+        return elements_.data() + offset(index...);
     }
 
-    template <typename... MultiIndex>
-    T& operator()(MultiIndex... index)
+    template <typename... Indices>
+    T& operator()(Indices... index)
     {
         const std::size_t off = offset(index...);
-        if (off >= data_.size()) {
+        if (off >= elements_.size()) {
             throw std::out_of_range("libaoint::Tensor: invalid element access");
         }
-        return data_[off];
+        return elements_[off];
     }
-    template <typename... MultiIndex>
-    const T& operator()(MultiIndex... index) const
+    template <typename... Indices>
+    const T& operator()(Indices... index) const
     {
         const std::size_t off = offset(index...);
-        if (off >= data_.size()) {
+        if (off >= elements_.size()) {
             throw std::out_of_range("libaoint::Tensor: invalid element access");
         }
-        return data_[off];
+        return elements_[off];
     }
 
 private:
-    template <typename... MultiIndex>
-    std::size_t offset(MultiIndex... index) const
+    template <typename... Indices>
+    std::size_t offset(Indices... index) const
     {
-        if constexpr (sizeof...(MultiIndex) == 0) {
+        if constexpr (sizeof...(Indices) == 0) {
             return 0;
         } else {
-            if (sizeof...(MultiIndex) > strides_.size()) {
+            if (sizeof...(Indices) > weights_.size()) {
                 throw std::out_of_range("libaoint::Tensor: too many indices");
             }
             auto check_index = [](auto idx) -> std::size_t {
@@ -102,21 +102,21 @@ private:
                 }
                 return static_cast<std::size_t>(idx);
             };
-            const std::size_t indices[sizeof...(MultiIndex)] = {check_index(index)...};
+            const std::size_t indices[sizeof...(Indices)] = {check_index(index)...};
             std::size_t result = 0;
-            for (std::size_t d = 0; d < sizeof...(MultiIndex); ++d) {
-                if (indices[d] >= dims_[d]) {
+            for (std::size_t d = 0; d < sizeof...(Indices); ++d) {
+                if (indices[d] >= extents_[d]) {
                     throw std::out_of_range("libaoint::Tensor: index out of range");
                 }
-                result += indices[d] * strides_[d];
+                result += indices[d] * weights_[d];
             }
             return result;
         }
     }
 
-    std::vector<std::size_t> dims_;
-    std::vector<std::size_t> strides_;
-    std::vector<T> data_;
+    std::vector<T> elements_;
+    std::vector<std::size_t> extents_;  // size of every dimension
+    std::vector<std::size_t> weights_;  // what a step in every dimension adds to the offset
 };
 
 }  // namespace libaoint

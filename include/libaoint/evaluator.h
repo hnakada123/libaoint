@@ -129,7 +129,7 @@ public:
     /// Single-basis evaluator: all real shell slots index into `basis`.
     /// Suitable for 1-body (`x_x`), 4-centre 2-body (`xx_xx`), 2-centre DF on
     /// an auxiliary basis (`xs_xs`), or single-basis 3-centre (`xs_xx`/`xx_xs`).
-    template <typename Params = Engine::empty_pod>
+    template <typename Params = Engine::default_parameters>
     Evaluator(const BasisContext& basis,
               Operator oper,
               int deriv_order = 0,
@@ -149,7 +149,7 @@ public:
     ///   - `BraKet::xs_xs` (2-centre DF `(P|Q)`): `P` in `bra_basis`, `Q` in `ket_basis`.
     ///   - `BraKet::x_x`   (cross-basis 1-body `<i|O|j>`): `i` in `bra_basis`, `j` in `ket_basis`.
     ///   - `BraKet::xx_xx` (4-centre `(ij|kl)`): `i, j` in `bra_basis`, `k, l` in `ket_basis`.
-    template <typename Params = Engine::empty_pod>
+    template <typename Params = Engine::default_parameters>
     Evaluator(const BasisContext& bra_basis,
               const BasisContext& ket_basis,
               Operator oper,

@@ -108,7 +108,7 @@ struct ShellPair {
     ///   Original:      ln_scr = -rho |AB|^2 + ln|c1|max + ln|c2|max
     ///   Conservative:  ... + ln(sqrt(2) pi^(5/4) / gamma) + ln max(1, f)
     ///                      + ln(nprim1 nprim2)
-    /// with rho = a1 a2 / gamma, gamma = a1 + a2 and
+    /// with gamma = alpha1 + alpha2, rho = alpha1 alpha2 / gamma and
     ///   f = max( max_i|PA_i|^l1 max_i|PB_i|^l2, l1! l2! / gamma^(l1+l2) ).
     /// @throw std::invalid_argument for a Schwarz method (they need the
     ///        evaluator) or ScreeningMethod::Invalid
@@ -124,12 +124,12 @@ struct ShellPair {
         }
         const bool conservative = screening_method == ScreeningMethod::Conservative;
         build(s1, s2, static_cast<real_t>(ln_prec_), screening_method,
-              [&](std::size_t p1, std::size_t p2, real_t minus_rho_AB2, real_t oogamma,
+              [&](std::size_t p1, std::size_t p2, real_t decay, real_t inv_exp_sum,
                   const real_t* P, real_t& nonsph) {
-                  real_t ln_scr = minus_rho_AB2 + max_ln_coeff(s1, p1) + max_ln_coeff(s2, p2);
+                  real_t ln_scr = decay + max_ln_coeff(s1, p1) + max_ln_coeff(s2, p2);
                   if (conservative) {
-                      nonsph = polynomial_factor(s1, s2, P, oogamma);
-                      ln_scr += std::log(prefactor() * oogamma) +
+                      nonsph = polynomial_factor(s1, s2, P, inv_exp_sum);
+                      ln_scr += std::log(prefactor() * inv_exp_sum) +
                                 std::log(std::max(nonsph, real_t(1))) +
                                 std::log(static_cast<real_t>(s1.nprim() * s2.nprim()));
                   }
@@ -179,7 +179,7 @@ private:
     }
 
     static real_t polynomial_factor(const Shell& s1, const Shell& s2, const real_t* P,
-                                    real_t oogamma)
+                                    real_t inv_exp_sum)
     {
         int l1 = 0, l2 = 0;
         for (const auto& c : s1.contr) l1 = std::max(l1, c.l);
@@ -193,7 +193,7 @@ private:
         for (int k = 2; k <= l1; ++k) factorials *= k;
         for (int k = 2; k <= l2; ++k) factorials *= k;
         return std::max(std::pow(max_PA, l1) * std::pow(max_PB, l2),
-                        factorials * std::pow(oogamma, l1 + l2));
+                        factorials * std::pow(inv_exp_sum, l1 + l2));
     }
 
     template <typename Estimate>
@@ -205,23 +205,28 @@ private:
         screening_method_ = screening_method;
         for (int k = 0; k < 3; ++k) AB[k] = s1.O[k] - s2.O[k];
         const real_t AB2 = AB[0] * AB[0] + AB[1] * AB[1] + AB[2] * AB[2];
+        // two shells on one centre: the centre of every product is that centre
+        // itself, which the weighted mean below would only give to rounding
+        const bool one_centre = AB2 == 0;
         for (std::size_t p1 = 0; p1 < s1.alpha.size(); ++p1) {
             for (std::size_t p2 = 0; p2 < s2.alpha.size(); ++p2) {
-                const real_t a1 = s1.alpha[p1];
-                const real_t a2 = s2.alpha[p2];
-                const real_t gamma = a1 + a2;
-                if (!(gamma > real_t(0))) continue;
-                const real_t oogamma = real_t(1) / gamma;
-                const real_t minus_rho_AB2 = -a1 * a2 * oogamma * AB2;
+                const real_t exp1 = s1.alpha[p1];
+                const real_t exp2 = s2.alpha[p2];
+                const real_t exp_sum = exp1 + exp2;
+                if (!(exp_sum > real_t(0))) continue;
+                const real_t inv_exp_sum = real_t(1) / exp_sum;
+                // -rho |AB|^2, the exponent of the Gaussian product prefactor
+                const real_t decay = -exp1 * exp2 * inv_exp_sum * AB2;
                 PrimPairData d;
                 for (int k = 0; k < 3; ++k) {
-                    d.P[k] = AB2 == 0 ? s1.O[k] : (a1 * s1.O[k] + a2 * s2.O[k]) * oogamma;
+                    d.P[k] = one_centre ? s1.O[k]
+                                        : (exp1 * s1.O[k] + exp2 * s2.O[k]) * inv_exp_sum;
                 }
                 d.nonsph_screen_fac = 0;
-                d.ln_scr = estimate(p1, p2, minus_rho_AB2, oogamma, d.P, d.nonsph_screen_fac);
+                d.ln_scr = estimate(p1, p2, decay, inv_exp_sum, d.P, d.nonsph_screen_fac);
                 if (std::isnan(d.ln_scr) || d.ln_scr < ln_prec) continue;
-                d.K = prefactor() * std::exp(minus_rho_AB2) * oogamma;
-                d.one_over_gamma = oogamma;
+                d.K = prefactor() * std::exp(decay) * inv_exp_sum;
+                d.one_over_gamma = inv_exp_sum;
                 if (p1 > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
                     p2 > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
                     throw std::overflow_error("libaoint::ShellPair: primitive index exceeds int limit");

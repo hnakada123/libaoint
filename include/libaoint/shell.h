@@ -249,6 +249,6 @@ private:
     void renorm();
 };
 
-std::ostream& operator<<(std::ostream& os, const Shell& sh);
+std::ostream& operator<<(std::ostream& os, const Shell& shell);
 
 }  // namespace libaoint

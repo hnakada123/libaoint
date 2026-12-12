@@ -55,7 +55,7 @@ public:
 
     /// Builds bounds for `basis` (0th order if `max_deriv_order == 0`; up to
     /// 1st order if `max_deriv_order == 1`; up to 2nd order if `max_deriv_order == 2`).
-    template <typename Params = Engine::empty_pod>
+    template <typename Params = Engine::default_parameters>
     SchwarzBounds(const BasisContext& basis,
                   Operator oper = Operator::coulomb,
                   int max_deriv_order = 1,
@@ -67,7 +67,7 @@ public:
 
     /// Builds bounds for an orbital `basis` plus an auxiliary fitting `aux_basis`
     /// (adds 2-centre diagonal bounds `aux_eri_bound(P)` for 3-centre / 2-centre DF).
-    template <typename Params = Engine::empty_pod>
+    template <typename Params = Engine::default_parameters>
     SchwarzBounds(const BasisContext& basis,
                   const BasisContext& aux_basis,
                   Operator oper = Operator::coulomb,

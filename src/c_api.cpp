@@ -462,7 +462,7 @@ libaoint_engine_t* libaoint_engine_create(
         const auto op = static_cast<libaoint::Operator>(oper);
         const auto bk = static_cast<libaoint::BraKet>(braket);
         libaoint::Engine eng(op, max_nprim, max_l, deriv_order, precision,
-                             libaoint::Engine::empty_pod{}, bk);
+                             libaoint::Engine::default_parameters{}, bk);
         result = new libaoint_engine{std::move(eng)};
     });
     return status == LIBAOINT_OK ? result : nullptr;
@@ -940,7 +940,7 @@ libaoint_schwarz_t* libaoint_schwarz_create(
             basis->impl, aux,
             static_cast<libaoint::Operator>(oper),
             max_deriv_order,
-            libaoint::Engine::empty_pod{},
+            libaoint::Engine::default_parameters{},
             parse_cart_norm(cart_norm));
         result = new libaoint_schwarz{std::move(b)};
     });
@@ -1455,7 +1455,7 @@ libaoint_evaluator_t* libaoint_evaluator_create(
             static_cast<libaoint::Operator>(oper),
             deriv_order,
             precision,
-            libaoint::Engine::empty_pod{},
+            libaoint::Engine::default_parameters{},
             static_cast<libaoint::BraKet>(braket));
         result = new libaoint_evaluator{std::move(ev)};
     });

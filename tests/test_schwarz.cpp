@@ -356,7 +356,7 @@ void test_operators_and_df_bounds(libaoint_test::Stats& stats)
         };
     };
 
-    verify_op(Operator::coulomb, any{}, make_bundle(Operator::coulomb, Engine::empty_pod{}));
+    verify_op(Operator::coulomb, any{}, make_bundle(Operator::coulomb, Engine::default_parameters{}));
     verify_op(Operator::erf_coulomb, any(0.45), make_bundle(Operator::erf_coulomb, 0.45));
     verify_op(Operator::erfc_coulomb, any(0.45), make_bundle(Operator::erfc_coulomb, 0.45));
     const std::array<double, 3> cam_pos{{0.33, 0.65, 0.19}};
@@ -365,14 +365,14 @@ void test_operators_and_df_bounds(libaoint_test::Stats& stats)
     verify_op(Operator::erfx_coulomb, any(cam_neg), make_bundle(Operator::erfx_coulomb, cam_neg));
     verify_op(Operator::stg_x_coulomb, any(0.5), make_bundle(Operator::stg_x_coulomb, 0.5));
     verify_op(Operator::stg, any(0.7), make_bundle(Operator::stg, 0.7));
-    verify_op(Operator::delta, any{}, make_bundle(Operator::delta, Engine::empty_pod{}));
+    verify_op(Operator::delta, any{}, make_bundle(Operator::delta, Engine::default_parameters{}));
     const ContractedGaussianGeminal gem_pos{{0.4, 0.7}, {1.5, 0.3}};
     verify_op(Operator::cgtg, any(gem_pos), make_bundle(Operator::cgtg, gem_pos));
     verify_op(Operator::cgtg_x_coulomb, any(gem_pos), make_bundle(Operator::cgtg_x_coulomb, gem_pos));
 
     // Also verify uniform Cartesian normalization mode
     {
-        auto b_uni = make_bundle(Operator::coulomb, Engine::empty_pod{})(
+        auto b_uni = make_bundle(Operator::coulomb, Engine::default_parameters{})(
             CartesianShellNormalization::uniform);
         Workspace ws;
         std::vector<double> buf(b_uni.ev4_d0.max_buffer_size());
@@ -1488,12 +1488,12 @@ void test_memory_and_df_derivative_bounds(libaoint_test::Stats& stats)
     expect(bounds.has_aux_deriv1() && bounds.has_aux_deriv2(),
            "aux d1 and d2 bounds available for l <= 5");
 
-    Evaluator ev3_xs_d1(aux_ctx, ctx, Operator::coulomb, 1, 0.0, Engine::empty_pod{}, BraKet::xs_xx);
-    Evaluator ev3_xx_d1(ctx, aux_ctx, Operator::coulomb, 1, 0.0, Engine::empty_pod{}, BraKet::xx_xs);
-    Evaluator ev3_xs_d2(aux_ctx, ctx, Operator::coulomb, 2, 0.0, Engine::empty_pod{}, BraKet::xs_xx);
-    Evaluator ev3_xx_d2(ctx, aux_ctx, Operator::coulomb, 2, 0.0, Engine::empty_pod{}, BraKet::xx_xs);
-    Evaluator ev2_d1(aux_ctx, aux_ctx, Operator::coulomb, 1, 0.0, Engine::empty_pod{}, BraKet::xs_xs);
-    Evaluator ev2_d2(aux_ctx, aux_ctx, Operator::coulomb, 2, 0.0, Engine::empty_pod{}, BraKet::xs_xs);
+    Evaluator ev3_xs_d1(aux_ctx, ctx, Operator::coulomb, 1, 0.0, Engine::default_parameters{}, BraKet::xs_xx);
+    Evaluator ev3_xx_d1(ctx, aux_ctx, Operator::coulomb, 1, 0.0, Engine::default_parameters{}, BraKet::xx_xs);
+    Evaluator ev3_xs_d2(aux_ctx, ctx, Operator::coulomb, 2, 0.0, Engine::default_parameters{}, BraKet::xs_xx);
+    Evaluator ev3_xx_d2(ctx, aux_ctx, Operator::coulomb, 2, 0.0, Engine::default_parameters{}, BraKet::xx_xs);
+    Evaluator ev2_d1(aux_ctx, aux_ctx, Operator::coulomb, 1, 0.0, Engine::default_parameters{}, BraKet::xs_xs);
+    Evaluator ev2_d2(aux_ctx, aux_ctx, Operator::coulomb, 2, 0.0, Engine::default_parameters{}, BraKet::xs_xs);
 
     Workspace ws;
     std::vector<double> buf3_d1(ev3_xs_d1.max_buffer_size());

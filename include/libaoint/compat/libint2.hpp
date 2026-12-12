@@ -14,10 +14,11 @@
 // libint2-only compatibility helpers, while the LIBINT* / LIBINT2_*
 // configuration macros describe what libaoint computes.
 //
-// The interface is written with reference to libint2's public headers and
-// documentation: the names and signatures of the public interface are the
-// same as libint2's, as compatibility requires, while the implementation is
-// libaoint's own and copies no implementation code of libint2.
+// The interface is written with reference to libint2's headers and
+// documentation: the names and signatures of the interface, and the values
+// and conventions that code written for libint2 relies on, are the same as
+// libint2's, as compatibility requires.  The implementation was written
+// independently for libaoint.
 // tests/test_libint2_api.cpp checks it, and is built against the real
 // libint2 as well when one is installed.
 //

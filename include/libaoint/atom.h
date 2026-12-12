@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <iosfwd>
 #include <stdexcept>
 #include <string>
@@ -85,11 +86,10 @@ std::tuple<std::vector<Atom>, std::array<std::array<double, 3>, 3>> read_dotxyz_
 inline std::vector<std::pair<double, std::array<double, 3>>> make_point_charges(
     const std::vector<Atom>& atoms)
 {
-    std::vector<std::pair<double, std::array<double, 3>>> charges;
-    charges.reserve(atoms.size());
-    for (const auto& atom : atoms) {
-        charges.emplace_back(static_cast<double>(atom.atomic_number),
-                             std::array<double, 3>{{atom.x, atom.y, atom.z}});
+    std::vector<std::pair<double, std::array<double, 3>>> charges(atoms.size());
+    for (std::size_t i = 0; i < atoms.size(); ++i) {
+        charges[i].first = atoms[i].atomic_number;
+        charges[i].second = {atoms[i].x, atoms[i].y, atoms[i].z};
     }
     return charges;
 }

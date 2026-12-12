@@ -171,12 +171,14 @@ std::size_t Shell::size() const
 
 const Shell& Shell::unit()
 {
-    static const Shell unitshell{
+    // the constant function 1: one s primitive of exponent 0 and coefficient
+    // 1 at the origin, taken as it is (it cannot be normalized)
+    static const Shell constant_one{
         svector<real_t>{0.0},
         svector<Contraction>{Contraction{0, false, svector<real_t>{1.0}}},
         std::array<real_t, 3>{{0.0, 0.0, 0.0}},
         false};
-    return unitshell;
+    return constant_one;
 }
 
 Shell::real_t Shell::coeff_normalized(std::size_t c, std::size_t p) const
@@ -211,10 +213,11 @@ Shell Shell::extract_primitive(std::size_t p, bool unit_normalized) const
     if (p >= nprim()) {
         throw std::out_of_range("libaoint::Shell::extract_primitive: no such primitive");
     }
-    svector<Contraction> prim_contr;
-    prim_contr.reserve(contr.size());
-    for (const auto& c : contr) prim_contr.push_back(Contraction{c.l, c.pure, svector<real_t>{1.0}});
-    return Shell(svector<real_t>{alpha[p]}, std::move(prim_contr), O, unit_normalized);
+    // the contractions keep l and pure/Cartesian; each is left with the one
+    // primitive, of coefficient 1
+    svector<Contraction> single(contr.begin(), contr.end());
+    for (auto& c : single) c.coeff.assign(1, real_t(1));
+    return Shell(svector<real_t>(1, alpha[p]), std::move(single), O, unit_normalized);
 }
 
 namespace {
@@ -242,32 +245,33 @@ unsigned short Shell::am_symbol_to_l(char am_symbol)
         std::string("libaoint::Shell::am_symbol_to_l: invalid symbol ") + am_symbol);
 }
 
-std::ostream& operator<<(std::ostream& os, const Shell& sh)
+// One line with the centre and the contractions, then one line per
+// primitive with its exponent and its coefficient in every contraction:
+//   Shell at (x, y, z): s(cart) p(cart)
+//     exponent s-coefficient p-coefficient
+//     ...
+std::ostream& operator<<(std::ostream& os, const Shell& shell)
 {
-    os << "Shell:( O={" << sh.O[0] << "," << sh.O[1] << "," << sh.O[2] << "}\n";
-    os << "  ";
-    for (const auto& c : sh.contr) {
-        os << " ";
+    os << "Shell at (" << shell.O[0] << ", " << shell.O[1] << ", " << shell.O[2] << "):";
+    for (const auto& c : shell.contr) {
+        os << ' ';
         if (c.l >= 0 && static_cast<std::size_t>(c.l) < kNumAmSymbols) {
             os << Shell::am_symbol(static_cast<std::size_t>(c.l));
         } else {
             os << "l=" << c.l;
         }
-        os << "(" << (c.pure ? "pure" : "cart") << ")";
+        os << (c.pure ? "(pure)" : "(cart)");
     }
-    os << "\n";
-    for (std::size_t p = 0; p < sh.nprim(); ++p) {
-        os << "  " << sh.alpha[p];
-        for (const auto& c : sh.contr) {
+    for (std::size_t p = 0; p < shell.nprim(); ++p) {
+        os << "\n  " << shell.alpha[p];
+        for (const auto& c : shell.contr) {
             if (p < c.coeff.size()) {
-                os << " " << c.coeff[p];
+                os << ' ' << c.coeff[p];
             } else {
                 os << " <missing>";
             }
         }
-        os << "\n";
     }
-    os << ")";
     return os;
 }
 
