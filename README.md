@@ -329,6 +329,8 @@ docs/                       ドキュメント（HTML）
 
 ## ライセンス
 
-libaoint は [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) で公開しています（Copyright 2026 Hiroshi Nakada）。ライセンスの条件に従えば、商用・非商用を問わず、利用・改変・再配布ができます。再配布の条件を含む条文は [LICENSE](LICENSE) に、著作権表示と第三者に由来する部分の説明は [NOTICE](NOTICE) にあります。
+libaoint は [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) で公開しています（Copyright 2026 Hiroshi Nakada）。ライセンスの条件に従えば、商用・非商用を問わず、ソフトウェアの利用・改変・再配布は自由です。改変・利用にあたって作者への連絡は不要です。再配布の条件を含む条文は [LICENSE](LICENSE) に、著作権表示と第三者に由来する部分の説明は [NOTICE](NOTICE) にあります。
+
+本ソフトウェアは無保証で提供されます。いかなる場合においても、作者は本ソフトウェアの使用によって生じた損害について一切の責任を負いません。
 
 libint2（LGPL-3.0）のソースコードは含みません。公開インターフェースと出力の規約を独自に再実装しており、libint2 はテストとベンチマークで結果を比べるときにだけ、任意で使います。使用例（`examples/`）に埋め込んだ H と O の 6-31G\* 基底は [Basis Set Exchange](https://www.basissetexchange.org) のデータで、CC-BY-4.0 で提供されています。
