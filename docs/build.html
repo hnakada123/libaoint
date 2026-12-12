@@ -374,7 +374,7 @@ target_link_libraries(legacy_scf PRIVATE libaoint::libint2_compat)</code></pre>
         <h3>4.1 <code>pkg-config</code> と Makefile でリンクする</h3>
         <p>インストール先の <code>lib/pkgconfig/libaoint.pc</code>（ディストリビューションによっては <code>lib64/pkgconfig/libaoint.pc</code>）を使うと、Makefile や Autotools・Meson などからコンパイル・リンクフラグを自動取得できます。</p>
         <ul>
-          <li><strong>静的ライブラリ（<code>libaoint.a</code>、既定）をリンクするとき</strong>：<code>--static</code> を付けて <code>pkg-config --cflags --libs --static libaoint</code> を呼びます（<code>Libs.private</code> に記載された <code>-pthread</code> が含まれます）。</li>
+          <li><strong>静的ライブラリ（<code>libaoint.a</code>、既定）をリンクするとき</strong>：<code>--static</code> を付けて <code>pkg-config --cflags --libs --static libaoint</code> を呼びます。<code>--static</code> を付けると、<code>Libs.private</code> に記載されたフラグも返ります。<code>Libs.private</code> には、設定時に CMake が検出したスレッドライブラリのフラグ（<code>-lpthread</code> や <code>-pthread</code>）が入ります。glibc 2.34 以降のように、スレッドの機能が C ライブラリに含まれる環境では空になります。</li>
           <li><strong>共有ライブラリ（<code>libaoint.so</code>）をリンクするとき</strong>：<code>pkg-config --cflags --libs libaoint</code> でリンクできます。</li>
         </ul>
         <div class="code-block">
