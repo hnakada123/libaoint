@@ -1,5 +1,7 @@
 # libaoint
 
+![libaoint — ガウス型軌道の積分ライブラリ](docs/banner-ja.png)
+
 [![CI](https://github.com/hnakada123/libaoint/actions/workflows/ci.yml/badge.svg)](https://github.com/hnakada123/libaoint/actions/workflows/ci.yml)
 
 **ガウス型軌道の積分ライブラリ**
