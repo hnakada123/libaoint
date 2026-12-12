@@ -135,7 +135,7 @@ cmake --install build
 | `LIBAOINT_NATIVE` | `ON` | `-march=native` を付けます。別の世代の CPU で実行するバイナリを作るときは `OFF` にします。 |
 | `LIBAOINT_BUILD_TESTS` | `ON` | テストをビルドします。 |
 | `LIBAOINT_BUILD_EXAMPLES` | `ON` | 使用例をビルドします。 |
-| `LIBAOINT_BUILD_BENCHMARKS` | `OFF` | libint2 との速度比較と、4 倍精度の参照値による精度検証をビルドします（速度比較には libint2 が必要です）。 |
+| `LIBAOINT_BUILD_BENCHMARKS` | `OFF` | 4 倍精度の参照値による精度検証をビルドします（libquadmath が必要です）。 |
 | `LIBAOINT_DATADIR` | 自動検出 | 基底関数ファイル（.g94）を探す既定のディレクトリです。 |
 
 すべてのオプションと用途別の設定例は [ビルド方法とプログラムへのリンク](docs/build.html) にあります。
@@ -320,7 +320,7 @@ src/engine/                 積分エンジン
 src/engine/generated/       生成済みのカーネルと数表（tools/ で再生成）
 examples/                   使用例
 tests/                      テスト
-benchmarks/                 libint2 との比較ベンチマークと精度検証
+benchmarks/                 4 倍精度の参照値による精度検証
 tools/                      コード生成器、基底関数ファイルの取得スクリプト
 docs/                       ドキュメント（HTML）
 ```
@@ -333,4 +333,4 @@ libaoint は [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) �
 
 本ソフトウェアは無保証で提供されます。いかなる場合においても、作者は本ソフトウェアの使用によって生じた損害について一切の責任を負いません。
 
-libint2（LGPL-3.0）のソースコードは含みません。公開インターフェースと出力の規約を独自に再実装しており、libint2 はテストとベンチマークで結果を比べるときにだけ、任意で使います。使用例（`examples/`）に埋め込んだ H と O の 6-31G\* 基底は [Basis Set Exchange](https://www.basissetexchange.org) のデータで、CC-BY-4.0 で提供されています。
+libint2（LGPL-3.0）のソースコードは含みません。公開インターフェースと出力の規約を独自に再実装しており、libint2 はテストで結果を比べるときにだけ、任意で使います。使用例（`examples/`）に埋め込んだ H と O の 6-31G\* 基底は [Basis Set Exchange](https://www.basissetexchange.org) のデータで、CC-BY-4.0 で提供されています。

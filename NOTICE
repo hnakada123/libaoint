@@ -25,8 +25,7 @@ libint2 (https://github.com/evaleev/libint, LGPL-3.0) so that code written
 for libint2 can use libaoint.  No libint2 source code is included: the
 interface was re-implemented from its documented behaviour, and libint2 is
 used only (optionally) by the tests test_vs_libint2 and
-test_libint2_api_reference and by the benchmark, to compare results and
-behaviour.
+test_libint2_api_reference, to compare results and behaviour.
 
 ============================================================================
 Basis set data
