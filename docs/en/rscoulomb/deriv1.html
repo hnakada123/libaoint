@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accumulating first derivatives of range-separated Coulomb integrals into the gradient | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../rscoulomb/deriv1.html">
+  <link rel="alternate" hreflang="en" href="deriv1.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../rscoulomb/deriv1.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#two-electron">Range-separated Coulomb</a></li>
+              <li aria-current="page">First derivatives</li>
+            </ol>
+          </nav>
+          <nav aria-label="Range-separated Coulomb guides">
+            <ol class="pager">
+              <li><a href="jk.html" aria-label="Derivative order 0: Building long-range and short-range exchange matrices from range-separated Coulomb integrals">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Accumulating first derivatives of range-separated Coulomb integrals into the gradient" aria-current="page">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Accumulating second derivatives of range-separated Coulomb integrals into the Hessian">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Range-separated Coulomb · First derivatives</p>
+        <h1>Accumulating first derivatives of range-separated Coulomb integrals into the gradient</h1>
+        <p class="lead">In the energy gradient of range-separated hybrid functionals (CAM-B3LYP, ωB97X, HSE06, and others), the two-electron integrals of the exchange term become integrals over the long-range, short-range, or mixed kernel.
+          Their derivatives are computed with the same layout and the same functions as <a href="../eri/deriv1.html">the first derivatives of electron repulsion integrals</a>.
+          This page explains how to compute the Coulomb term with 1/r<sub>12</sub> and the exchange term with the mixed kernel and accumulate them into the gradient, and how to skip with per-kernel bounds, using H₂O / STO-3G as the example.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">∂(μν | erf(ωr<sub>12</sub>)/r<sub>12</sub> | λσ)/∂X, ∂(μν | erfc(ωr<sub>12</sub>)/r<sub>12</sub> | λσ)/∂X</span>
+        <span class="math">∂(μν | (λ erf(ωr<sub>12</sub>) + σ erfc(ωr<sub>12</sub>))/r<sub>12</sub> | λσ)/∂X</span>
+        <p>The first derivatives of the four-center integrals over the long-range, short-range, and mixed kernels with respect to a nuclear coordinate X. The kernel is a function of r<sub>12</sub> alone and does not depend on X, so only the integrals that contain a basis function on the atom of X change.
+          Contracting with the coefficient of the exchange term gives the two-electron term of the energy gradient of a range-separated hybrid functional.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>Derivative shell sets</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>Sample code</a></li>
+        <li><a href="#screening"><span class="toc-num">04</span>Derivative bounds and parallelization</a></li>
+        <li><a href="#scf"><span class="toc-num">05</span>Gradient of range-separated hybrid functionals</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>As in <a href="jk.html#dft">Section 05 of the integral-values page</a>, a range-separated hybrid functional replaces the exchange matrix with <var>K</var><sub>x</sub> = λ<var>K</var><sub>LR</sub> + σ<var>K</var><sub>SR</sub>.
+        The two-electron energy, split into the Coulomb term and the exchange term, can be written as follows.</p>
+      <p class="formula"><var>f</var> = ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var><sub>x</sub>)<br>
+         = ½ Σ<sub>μνλσ</sub> Γ<sup>J</sup><sub>μνλσ</sub> (μν|λσ)<br>
+          + ½ Σ<sub>μνλσ</sub> Γ<sup>K</sup><sub>μνλσ</sub> (μν|λσ)<sub>x</sub><br>
+        Γ<sup>J</sup><sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub><br>
+        Γ<sup>K</sup><sub>μνλσ</sub> = −¼ (<var>D</var><sub>μλ</sub><var>D</var><sub>νσ</sub> + <var>D</var><sub>μσ</sub><var>D</var><sub>νλ</sub>)</p>
+      <p>(μν|λσ) is the integral over 1/r<sub>12</sub>, and (μν|λσ)<sub>x</sub> is the integral over the mixed kernel (λ erf + σ erfc)/r<sub>12</sub>. Γ<sup>K</sup> is the exchange term in symmetrized form, so that the eightfold symmetry can be used.
+        Differentiating with respect to a nuclear coordinate X with <var>D</var> held fixed gives the derivatives of each integral contracted with the same coefficient.</p>
+      <p class="formula">∂<var>f</var>/∂X = ½ Σ Γ<sup>J</sup> ∂(μν|λσ)/∂X<br>
+           + ½ Σ Γ<sup>K</sup> ∂(μν|λσ)<sub>x</sub>/∂X</p>
+      <ol>
+        <li>Create <code><span class="libaoint-api">Evaluator</span> eri1(context, <span class="libaoint-api">Operator::coulomb</span>, 1)</code> and <code><span class="libaoint-api">Evaluator</span> mixed1(context, <span class="libaoint-api">Operator::erfx_coulomb</span>, 1, 0.0, cam)</code>. The third argument is the derivative order and the fifth is (ω, λ, σ).</li>
+        <li>Loop over the unique quartets with <code>eri1</code>, contract the derivatives with Γ<sup>J</sup>, and add them to the gradient.</li>
+        <li>Loop in the same way with <code>mixed1</code>, contract the derivatives with Γ<sup>K</sup>, and add them to the gradient.</li>
+      </ol>
+      <p>If λ = 0, as in HSE06, contracting the derivatives of <code class="libaoint-api">Operator::erfc_coulomb</code> with σΓ<sup>K</sup> gives the same result; if σ = 0, as in LC-ωPBE, so does contracting the derivatives of <code class="libaoint-api">Operator::erf_coulomb</code> with λΓ<sup>K</sup>.
+        Because the kernels differ, the Coulomb term and the exchange term are computed with separate <code class="libaoint-api">Evaluator</code> objects. Whether you merge the quartet loops into one or run them as two, the amount of computation is the same.</p>
+
+      <h2 id="layout"><span class="sec-num">02</span>Derivative shell sets</h2>
+      <p>The layout of the derivative shell sets is the same as for <a href="../eri/deriv1.html#layout">the first derivatives of electron repulsion integrals</a>, whatever the kernel. <code class="libaoint-api">compute2</code> returns 12 shell sets, and shell set 3c + axis is the derivative with respect to the axis component of the coordinates of center c (0–3 are shells i, j, k, l).</p>
+      <ul>
+        <li><strong>Group by atom</strong>: <code class="libaoint-api">plan_deriv1_atoms</code> and <code class="libaoint-api">compute_deriv1_atoms</code> also work with any of the three kernels (<a href="../eri/deriv1.html#atoms">Section 03 of the first-derivative page for electron repulsion integrals</a>).</li>
+        <li><strong>Translational invariance</strong>: The kernel is a function of r<sub>12</sub> alone, so moving all four centers by the same amount leaves the integral unchanged. The derivatives with respect to the four centers along the same axis sum to zero, and the derivatives of (AA|AA) quartets with respect to the nuclear coordinates are zero.</li>
+        <li><strong>Parameters</strong>: Pass the same parameters as for the integral values (ω, or (ω, λ, σ)) as the fifth argument of an <code class="libaoint-api">Evaluator</code> of derivative order 1 as well. As for <a href="jk.html#kernels">the integral values</a>, omitting them gives ω = 0.</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">03</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a>, the CAM-B3LYP parameters ω = 0.33 bohr<sup>−1</sup>, λ = 0.65, and σ = 0.19, and the same fixed symmetric matrix <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) as on <a href="jk.html#sample">the integral-values page</a>,
+        this sample computes the gradient of <var>f</var> = ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var><sub>x</sub>).
+        At the end it compares the result with two things: the gradient obtained by adding the exchange term split into the long-range (coefficient λ) and short-range (coefficient σ) kernels, and numerical differentiation. Save the following code as <code>rscoulomb_deriv1.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>rscoulomb_deriv1.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// Contract shell set p of quartet (ij|kl) (integral values or the derivative for one coordinate) with the coefficient
+// ½Γ_μνλσ. Also multiply by the degeneracy factor for the quartets it represents under the eightfold symmetry.
+//   Γ_μνλσ = cj D_μν D_λσ − ck ¼ (D_μλ D_νσ + D_μσ D_νλ)
+// cj is the coefficient of the Coulomb term and ck that of the exchange term
+double contract_gamma(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l,
+                      const std::vector&lt;double&gt;&amp; D, double cj, double ck, const double* p)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    double sum = 0.0;
+    std::size_t idx = 0;
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    const double gamma = cj * D[m * nbf + n] * D[r * nbf + s]
+                                       - ck * 0.25 * (D[m * nbf + r] * D[n * nbf + s]
+                                                    + D[m * nbf + s] * D[n * nbf + r]);
+                    sum += gamma * p[idx];
+                }
+            }
+        }
+    }
+    return 0.5 * deg * sum;
+}
+
+// Compute the first derivatives of quartet (ij|kl) grouped by atom, contract them with Γ for the coefficients (cj, ck),
+// and accumulate them into the gradient grad (3 × number of atoms). The omitted atom group is added by translational invariance
+void add_quartet_gradient(const <span class="libaoint-api">Evaluator</span>&amp; ev1, int i, int j, int k, int l,
+                          const <span class="libaoint-api">QuartetAtomPlan</span>&amp; plan, const std::vector&lt;double&gt;&amp; D,
+                          double cj, double ck, std::vector&lt;double&gt;&amp; buf, <span class="libaoint-api">Workspace</span>&amp; ws,
+                          std::vector&lt;double&gt;&amp; grad)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev1.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t size = ev1.<span class="libaoint-api">shellset_size</span>(i, j, k, l);
+    double* out[12] = {};
+    for (int g = 0; g &lt; plan.group_count; ++g) {
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            if (plan.axis_mask_of_group[g] &amp; (1u &lt;&lt; axis)) {
+                out[3 * g + axis] = buf.data() + (3 * g + axis) * size;
+            }
+        }
+    }
+    if (!ev1.<span class="libaoint-api">compute_deriv1_atoms</span>(i, j, k, l, plan, out, ws, 0.0)) {
+        return;    // for (AA|AA) every derivative is 0
+    }
+    double total[3] = {0.0, 0.0, 0.0};
+    for (int g = 0; g &lt; plan.group_count; ++g) {
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            if (out[3 * g + axis] != nullptr) {
+                const double v = contract_gamma(ctx, i, j, k, l, D, cj, ck, out[3 * g + axis]);
+                grad[3 * plan.atom_of_group[g] + axis] += v;
+                total[axis] += v;
+            }
+        }
+    }
+    if (plan.skipped_group &gt;= 0) {
+        const int atom = plan.atom_of_group[plan.skipped_group];
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            grad[3 * atom + axis] -= total[axis];
+        }
+    }
+}
+
+// For the kernel of the derivative-order-1 Evaluator ev1, add the gradient contracted with Γ for the coefficients (cj, ck) to grad
+void add_gradient(const <span class="libaoint-api">Evaluator</span>&amp; ev1, const std::vector&lt;double&gt;&amp; D, double cj, double ck,
+                  std::vector&lt;double&gt;&amp; grad)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev1.<span class="libaoint-api">bra_basis</span>();
+    std::vector&lt;double&gt; buf(ev1.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    const <span class="libaoint-api">QuartetAtomPlan</span> plan = ev1.<span class="libaoint-api">plan_deriv1_atoms</span>(i, j, k, l);
+                    add_quartet_gradient(ev1, i, j, k, l, plan, D, cj, ck, buf, ws, grad);
+                }
+            }
+        }
+    }
+}
+
+// For checking: compute f = ½ tr(DJ) − ¼ tr(D K_x) at the atomic coordinates atoms.
+// J is built from the integrals over 1/r, and K_x from those over the mixed kernel (λ erf + σ erfc)/r
+double value(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; D,
+             const std::array&lt;double, 3&gt;&amp; cam)
+{
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);
+    const <span class="libaoint-api">Evaluator</span> mixed(ctx, <span class="libaoint-api">Operator::erfx_coulomb</span>, 0, 0.0, cam);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    double f = 0.0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+                    f += contract_gamma(ctx, i, j, k, l, D, 1.0, 0.0, buf.data());
+                    mixed.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+                    f += contract_gamma(ctx, i, j, k, l, D, 0.0, 1.0, buf.data());
+                }
+            }
+        }
+    }
+    return f;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>(), ncoord = 3 * atoms.size();
+
+    // (ω, λ, σ) of CAM-B3LYP
+    const double omega = 0.33, lambda = 0.65, sigma = 0.19;
+    const std::array&lt;double, 3&gt; cam{omega, lambda, sigma};
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    // Add the Coulomb term with the derivative-order-1 Evaluator for 1/r, and the exchange term with the one for the mixed kernel
+    const <span class="libaoint-api">Evaluator</span> eri1(context, <span class="libaoint-api">Operator::coulomb</span>, 1);
+    const <span class="libaoint-api">Evaluator</span> mixed1(context, <span class="libaoint-api">Operator::erfx_coulomb</span>, 1, 0.0, cam);
+    std::vector&lt;double&gt; grad(ncoord, 0.0);
+    add_gradient(eri1, D, 1.0, 0.0, grad);
+    add_gradient(mixed1, D, 0.0, 1.0, grad);
+
+    std::printf("f = 1/2 tr(DJ) - 1/4 tr(D K_x) = %.10f\n\ngradient\n", value(atoms, D, cam));
+    const char* names[3] = {"O ", "H1", "H2"};
+    for (std::size_t A = 0; A &lt; atoms.size(); ++A) {
+        std::printf("%s %14.10f %14.10f %14.10f\n", names[A],
+                    grad[3 * A], grad[3 * A + 1], grad[3 * A + 2]);
+    }
+    std::printf("sum of gradient over atoms: %.1e %.1e %.1e\n",
+                grad[0] + grad[3] + grad[6], grad[1] + grad[4] + grad[7],
+                grad[2] + grad[5] + grad[8]);
+
+    // Check 1: splitting the exchange term into the long-range (coefficient λ) and short-range (coefficient σ) kernels and adding them gives the same result
+    const <span class="libaoint-api">Evaluator</span> lr1(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 1, 0.0, omega);
+    const <span class="libaoint-api">Evaluator</span> sr1(context, <span class="libaoint-api">Operator::erfc_coulomb</span>, 1, 0.0, omega);
+    std::vector&lt;double&gt; split(ncoord, 0.0);
+    add_gradient(eri1, D, 1.0, 0.0, split);
+    add_gradient(lr1, D, 0.0, lambda, split);
+    add_gradient(sr1, D, 0.0, sigma, split);
+    double err_split = 0.0;
+    for (std::size_t x = 0; x &lt; ncoord; ++x) {
+        err_split = std::max(err_split, std::fabs(split[x] - grad[x]));
+    }
+    std::printf("\nmax |gradient - (erf, erfc split)| = %.1e\n", err_split);
+
+    // Check 2: central difference of f with the nuclear coordinates shifted by ±h
+    const double h = 1e-4;
+    double err_fd = 0.0;
+    for (std::size_t x = 0; x &lt; ncoord; ++x) {
+        std::vector&lt;<span class="sample-input">HostAtom</span>&gt; plus = atoms, minus = atoms;
+        plus[x / 3].xyz[x % 3] += h;
+        minus[x / 3].xyz[x % 3] -= h;
+        const double fd = (value(plus, D, cam) - value(minus, D, cam)) / (2 * h);
+        err_fd = std::max(err_fd, std::fabs(fd - grad[x]));
+    }
+    std::printf("max |gradient - finite difference| = %.1e\n", err_fd);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>contract_gamma(ctx, i, j, k, l, D, cj, ck, p)</code></dt>
+        <dd>Contracts the quartet's shell set <code>p</code> with the coefficient ½Γ (Γ = cj Γ<sup>J</sup> + ck Γ<sup>K</sup>) and multiplies by the degeneracy factor.
+          (cj, ck) = (1, 0) is the Coulomb term and (0, 1) is the exchange term. With (1, 1) it is the same Γ as on <a href="../eri/deriv1.html#sample">the first-derivative page for electron repulsion integrals</a>.</dd>
+
+        <dt><code>add_quartet_gradient(ev1, i, j, k, l, plan, D, cj, ck, buf, ws, grad)</code></dt>
+        <dd>As on the first-derivative page for electron repulsion integrals, computes the per-atom derivatives according to <code>plan</code>, contracts them, and adds them to the gradient. The only difference is that you pass the coefficients (cj, ck).</dd>
+
+        <dt><code>add_gradient(ev1, D, cj, ck, grad)</code></dt>
+        <dd>Loops over the unique quartets, contracts the derivatives for the kernel of <code>ev1</code> with the coefficients (cj, ck), and adds them to the gradient. <code>main</code> adds 1/r with (1, 0) and the mixed kernel with (0, 1).</dd>
+
+        <dt><code>value(atoms, D, cam)</code></dt>
+        <dd>For checking, computes <var>f</var> with an <code class="libaoint-api">Evaluator</code> of derivative order 0. The central difference of <var>f</var> with the coordinates shifted by ±h is compared with the analytic gradient.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>rscoulomb_deriv1.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude rscoulomb_deriv1.cpp build/libaoint.a -pthread -o rscoulomb_deriv1
+./rscoulomb_deriv1</code></pre>
+      <h3>Results</h3>
+      <pre><code>f = 1/2 tr(DJ) - 1/4 tr(D K_x) = 5.0335326055
+
+gradient
+O   -0.1846157690   0.1080337729   0.4143787086
+H1   0.1047215724  -0.4520432977  -0.3039591406
+H2   0.0798941967   0.3440095248  -0.1104195680
+sum of gradient over atoms: 1.4e-17 0.0e+00 -2.6e-16
+
+max |gradient - (erf, erfc split)| = 2.8e-16
+max |gradient - finite difference| = 1.3e-09</code></pre>
+      <p>The value of <var>f</var> equals <code>1/2 tr(DJ)</code> (1/r) minus <code>1/4 tr(DK)</code> (mixed) in the output of the integral-values page.
+        The gradient summed over the atoms is about 10<sup>−16</sup>, the difference from the gradient split into long-range and short-range parts is about 10<sup>−16</sup>, and the difference from numerical differentiation is about 10<sup>−9</sup> (the error of the central difference). The printed values vary with the environment.
+        The gradient also agrees to within about 10<sup>−15</sup> with one built from PySCF's derivative integrals (<code>int2e_ip1</code>; <code>with_range_coulomb(ω)</code> for the long-range part) given the same basis set.</p>
+
+      <h2 id="screening"><span class="sec-num">04</span>Skipping with derivative bounds and parallelization</h2>
+      <p>For large molecules, as with <a href="../eri/deriv1.html#screening">the first derivatives of electron repulsion integrals</a>, use <code class="libaoint-api">Deriv1Screener</code> and <code class="libaoint-api">plan_deriv1_atoms</code> to skip the quartets and axes whose contribution to the gradient is small.
+        The difference is that you prepare a bound table and a coefficient bound <code>factor</code> for each kernel.</p>
+      <ul>
+        <li><strong>Bound table</strong>: Create it with the same kernel and parameters as the <code class="libaoint-api">Evaluator</code> and with the third argument (the derivative order up to which bounds are prepared) set to 1, as in <code><span class="libaoint-api">SchwarzBounds</span>(context, <span class="libaoint-api">Operator::erfx_coulomb</span>, 1, cam)</code>.
+          For the mixed kernel, no table can be built when λ and σ have opposite signs, so split it into the long-range and short-range kernels and use a table for each (<a href="jk.html#screening">Section 03 of the integral-values page</a>).</li>
+        <li><strong>Matching the table and the kernel</strong>: Passing <code class="libaoint-api">plan_deriv1_atoms</code> a table built with a kernel or parameters different from those of the <code class="libaoint-api">Evaluator</code> throws <code>std::invalid_argument</code>.
+          A <code class="libaoint-api">Deriv1Screener</code> is created from the table alone, so pass the same table to <code class="libaoint-api">plan_deriv1_atoms</code> as well to keep the combination consistent.</li>
+        <li><strong>Coefficient bound</strong>: ½|Γ<sup>J</sup>| ≤ ½ max|<var>D</var>|² and ½|Γ<sup>K</sup>| ≤ ¼ max|<var>D</var>|². When the terms are added with the coefficients (cj, ck), use <code>factor</code> = (½|cj| + ¼|ck|) max|<var>D</var>|².</li>
+      </ul>
+      <p>The following example computes the Coulomb term and the exchange term with OpenMP, skipping with the table of each kernel (compile with <span class="nowrap"><code>-fopenmp</code>)</span>. <code>add_quartet_gradient</code> is the function from the sample code.</p>
+      <pre><code>// For each kernel, pair the first-derivative bound table built with the same kernel and parameters with the coefficients (cj, ck)
+const <span class="libaoint-api">SchwarzBounds</span> bounds_j(context, <span class="libaoint-api">Operator::coulomb</span>, 1);
+const <span class="libaoint-api">SchwarzBounds</span> bounds_x(context, <span class="libaoint-api">Operator::erfx_coulomb</span>, 1, cam);
+struct Term {
+    const <span class="libaoint-api">Evaluator</span>* ev;
+    const <span class="libaoint-api">SchwarzBounds</span>* bounds;
+    double cj, ck;
+};
+const Term terms[2] = {{&amp;eri1, &amp;bounds_j, 1.0, 0.0}, {&amp;mixed1, &amp;bounds_x, 0.0, 1.0}};
+double dmax = 0.0;
+for (double x : D) {
+    dmax = std::max(dmax, std::fabs(x));
+}
+grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
+for (const Term&amp; t : terms) {
+    // Upper bound on the absolute value of the coefficient ½Γ: ½ max|D|² for the Coulomb term, ¼ max|D|² for the exchange term
+    const double factor = (0.5 * std::fabs(t.cj) + 0.25 * std::fabs(t.ck)) * dmax * dmax;
+    const <span class="libaoint-api">Deriv1Screener</span> screener(*t.bounds, threshold, factor);
+    #pragma omp parallel
+    {
+        <span class="libaoint-api">Workspace</span> ws;
+        std::vector&lt;double&gt; buf(t.ev-&gt;max_buffer_size());
+        std::vector&lt;double&gt; g(grad.size(), 0.0);      // per-thread gradient
+        <span class="libaoint-api">Deriv1ScreenerScratch</span> scratch;
+        std::vector&lt;<span class="libaoint-api">Deriv1QuartetCandidate</span>&gt; row;
+        #pragma omp for schedule(dynamic)
+        for (std::size_t ij = 0; ij &lt; screener.<span class="libaoint-api">num_bra_pairs</span>(); ++ij) {
+            screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row);
+            for (const <span class="libaoint-api">Deriv1QuartetCandidate</span>&amp; c : row) {
+                const <span class="libaoint-api">QuartetAtomPlan</span> plan = t.ev-&gt;plan_deriv1_atoms(
+                    c.i, c.j, c.k, c.l, c.axis_mask, t.bounds, threshold, factor);
+                add_quartet_gradient(*t.ev, c.i, c.j, c.k, c.l, plan, D, t.cj, t.ck,
+                                     buf, ws, g);
+            }
+        }
+        #pragma omp critical
+        for (std::size_t x = 0; x &lt; grad.size(); ++x) {
+            grad[x] += g[x];
+        }
+    }
+}</code></pre>
+      <p>For six H₂O molecules (STO-3G, 30 shells, 108,345 unique quartets), the gradient was compared with the one computed without skipping, using the CAM-B3LYP parameters.
+        With <code>threshold</code> = 10<sup>−12</sup>, 10<sup>−10</sup>, and 10<sup>−8</sup>, the number of quartets computed was 78,156, 66,570, and 51,700 for the Coulomb term and 74,129, 61,558, and 45,506 for the exchange term, and the maximum gradient difference was 3.0 × 10<sup>−11</sup>, 3.7 × 10<sup>−9</sup>, and 6.2 × 10<sup>−7</sup>.
+        Because the errors of the two terms add up, choose <code>threshold</code> about two orders of magnitude smaller than the gradient accuracy you need. With 1, 4, or 16 threads, the results are the same to within less than 10<sup>−13</sup>.</p>
+
+      <h2 id="scf"><span class="sec-num">05</span>Gradient of range-separated hybrid functionals</h2>
+      <p>The energy gradient of a closed-shell Kohn–Sham calculation is the sum of the one-electron integral terms from <a href="../guide/gradient-hessian.html">Guide 05</a>, the two-electron terms from this page, the exchange-correlation functional term, and the derivative of the nuclear repulsion energy <var>V</var><sub>nn</sub>.</p>
+      <p class="formula">d<var>E</var>/dX = Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂<var>h</var><sub>μν</sub>/∂X − Σ<sub>μν</sub> <var>W</var><sub>μν</sub> ∂<var>S</var><sub>μν</sub>/∂X<br>
+           + ½ Σ Γ<sup>J</sup> ∂(μν|λσ)/∂X<br>
+           + ½ Σ Γ<sup>K</sup> ∂(μν|λσ)<sub>x</sub>/∂X<br>
+           + ∂<var>E</var><sub>xc</sub>/∂X + ∂<var>V</var><sub>nn</sub>/∂X</p>
+      <p><var>D</var> is the converged SCF density matrix and <var>W</var> is the energy-weighted density matrix. ∂<var>E</var><sub>xc</sub>/∂X is the derivative of the exchange-correlation functional (including the remaining fraction of DFT exchange) and is computed on the numerical integration grid.
+        For H₂O at RKS/STO-3G, with the converged density matrices of CAM-B3LYP, ωB97X, HSE06, and LC-ωPBE, the two-electron terms built by the method of this page agreed with the two-electron terms of the PySCF RKS gradient to within about 3 × 10<sup>−15</sup>.</p>
+      <ul>
+        <li><strong>Splitting the kernels and computation time</strong>: Since λ<var>K</var><sub>LR</sub> + σ<var>K</var><sub>SR</sub> = σ<var>K</var> + (λ − σ)<var>K</var><sub>LR</sub>, contracting the 1/r derivatives with Γ<sup>J</sup> + σΓ<sup>K</sup> and the erf-kernel derivatives with (λ − σ)Γ<sup>K</sup> gives the same gradient.
+          The erfc and mixed kernels use two sets of Boys functions (roots and weights in Rys quadrature), so they take longer than the 1/r and erf kernels.
+          Relative to 1/r, the first derivatives of all quartets took 1.1 times as long for the erf kernel and 1.2–1.4 times as long for the erfc and mixed kernels (three H₂O molecules with cc-pVDZ and six H₂O molecules with STO-3G).
+          With this split, the total time for the two kernels was 5–15% shorter (this varies with the environment).</li>
+        <li><strong>Unrestricted (UKS)</strong>: Build Γ<sup>J</sup> from the total density matrix <var>D</var> = <var>D</var><sup>α</sup> + <var>D</var><sup>β</sup>, and change Γ<sup>K</sup> to −(<var>D</var><sup>α</sup><sub>μλ</sub><var>D</var><sup>α</sup><sub>νσ</sub> + <var>D</var><sup>β</sup><sub>μλ</sub><var>D</var><sup>β</sup><sub>νσ</sub>) symmetrized in the same way.</li>
+        <li><strong>Hessian</strong>: The first derivatives are also used for the right-hand side of the CPKS equations (the derivative of the Fock matrix). The Fock-matrix derivative of the exchange term is built by contracting the derivative shell sets with the density matrix. The two-electron term of the Hessian is explained on <a href="deriv2.html">the second-derivative page</a>.</li>
+        <li><strong>Verification</strong>: You can find errors in the accumulation by checking that the gradient summed over all atoms is zero (translational invariance) and by comparing with the central difference of the total energy at shifted coordinates.
+          The exchange term can also be compared with the result of adding it split into the long-range and short-range kernels instead of the mixed kernel.</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="jk.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Building long-range and short-range exchange matrices from range-separated Coulomb integrals</span></a>
+        <a class="page-nav-next" href="deriv2.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Accumulating second derivatives of range-separated Coulomb integrals into the Hessian</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

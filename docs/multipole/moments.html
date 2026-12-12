@@ -6,6 +6,8 @@
   <title>直交座標の電気多極子モーメントを計算する | libaoint</title>
   <meta name="theme-color" content="#0f1d24">
   <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="moments.html">
+  <link rel="alternate" hreflang="en" href="../en/multipole/moments.html">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
@@ -25,6 +27,7 @@
           <li><a href="../overlap.html">はじめに</a></li>
           <li><a href="../index.html#guides">組み込みガイド</a></li>
           <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../en/multipole/moments.html" lang="en" hreflang="en">English</a></li>
         </ul>
       </nav>
     </div>
@@ -98,7 +101,7 @@
       <p>1〜3 は分子と原点が決まったときに 1 回だけ行います。密度行列が変わったら、4 だけを繰り返します。
         成分 0 は重なり行列 <var>S</var> なので、同じ縮約で電子の数 Σ<sub>μν</sub> <var>D</var><sub>μν</sub> <var>S</var><sub>μν</sub> も得られます。</p>
       <h2 id="layout"><span class="sec-num">02</span>成分の並びと符号</h2>
-      <p><code>ev.<span class="libaoint-api">compute_matrix</code>(M.data(), ws)</code> は、<code>ev.<span class="libaoint-api">nshellsets</span>()</code> 個の成分の nbf × nbf 行列を続けて書き込みます。
+      <p><code>ev.<span class="libaoint-api">compute_matrix</span>(M.data(), ws)</code> は、<code>ev.<span class="libaoint-api">nshellsets</span>()</code> 個の成分の nbf × nbf 行列を続けて書き込みます。
         成分 c の μ 行 ν 列は、次の位置にあります。</p>
       <p class="formula">M[(c · nbf + μ) · nbf + ν]</p>
       <ul>

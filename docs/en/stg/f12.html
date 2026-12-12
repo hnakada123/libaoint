@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Building F12 integrals from Slater-type geminal integrals without fitting | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../stg/f12.html">
+  <link rel="alternate" hreflang="en" href="f12.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../stg/f12.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#two-electron">Slater-type geminal</a></li>
+              <li aria-current="page">Integral values</li>
+            </ol>
+          </nav>
+          <nav aria-label="Slater-type geminal guides">
+            <ol class="pager">
+              <li><a href="f12.html" aria-label="Derivative order 0: Building F12 integrals from Slater-type geminal integrals without fitting" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Accumulating first derivatives of Slater-type geminal integrals into the gradient">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Accumulating second derivatives of Slater-type geminal integrals into the Hessian">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Slater-type geminal · Integral values</p>
+        <h1>Building F12 integrals from Slater-type geminal integrals without fitting</h1>
+        <p class="lead">The correlation factor commonly used in F12 methods is the Slater-type f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ. A <a href="../geminal/f12.html">Gaussian-type geminal</a> approximates it by a sum of Gaussians, but libaoint can compute the four-center integrals of the kernel exp(−ζr<sub>12</sub>) directly.
+          This page explains how to pass the parameter ζ to <code class="libaoint-api">Operator::stg</code>, the Schwarz bound, and how to build the four integrals of F12 methods, using H₂O / STO-3G as an example.
+          It also touches on the Yukawa-type kernel exp(−ζr<sub>12</sub>)/r<sub>12</sub> (<code class="libaoint-api">Operator::stg_x_coulomb</code>), which is used together with it (for details, see <a href="../yukawa/jk.html">the Yukawa potential guide</a>).</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | exp(−ζr<sub>12</sub>) | cd)</span>
+        <span class="math">= ∫∫ a(r<sub>1</sub>) b(r<sub>1</sub>) exp(−ζ|r<sub>1</sub> − r<sub>2</sub>|) c(r<sub>2</sub>) d(r<sub>2</sub>) dr<sub>1</sub> dr<sub>2</sub></span>
+        <p>This is the electron repulsion integral with 1/r<sub>12</sub> replaced by an exponential function of the interelectronic distance r<sub>12</sub>, exp(−ζr<sub>12</sub>) (chemists' notation; ζ ≥ 0, in units of bohr<sup>−1</sup>). At ζ = 0 the kernel becomes 1 and the integral becomes the product of overlap integrals S<sub>ab</sub>S<sub>cd</sub>.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#kernels"><span class="toc-num">02</span>Operators and the parameter ζ</a></li>
+        <li><a href="#screening"><span class="toc-num">03</span>Schwarz bounds</a></li>
+        <li><a href="#sample"><span class="toc-num">04</span>Sample code</a></li>
+        <li><a href="#f12"><span class="toc-num">05</span>Use in F12 methods</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>Algorithm</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>The choice of shell quartets, the output order, and the eightfold symmetry are the same as for <a href="../eri/jk.html">electron repulsion integrals</a>. The only differences are the operator used to create the <code class="libaoint-api">Evaluator</code> and the ζ passed as its parameter.</p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>).</li>
+        <li>Create <code><span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::stg</span>, 0, 0.0, zeta)</code>. The fifth argument is ζ, a <code>double</code> (<a href="#kernels">Section 02</a>).</li>
+        <li>Attach the Schwarz bound table created with the same operator and ζ by calling <code class="libaoint-api">set_schwarz_bounds</code> (<a href="#screening">Section 03</a>).</li>
+        <li>Call <code class="libaoint-api">compute2</code> for each unique shell quartet and accumulate the integrals as your application requires.</li>
+      </ol>
+      <p>To accumulate the quartet integrals into <var>J</var> and <var>K</var>, the sample uses <code>add_jk_quartet</code> and <code>build_jk</code> from <a href="../eri/jk.html#sample">the electron repulsion integral page</a> unchanged.</p>
+
+      <h2 id="kernels"><span class="sec-num">02</span>Operators and the parameter ζ</h2>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Operator (<code class="libaoint-api">Operator::</code>)</th><th scope="col">Kernel (integral at ζ = 0)</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code class="libaoint-api">stg</code></th><td><span class="nowrap">exp(−ζr<sub>12</sub>)</span><br> (S<sub>ab</sub>S<sub>cd</sub>)</td></tr>
+          <tr><th scope="row"><code class="libaoint-api">stg_x_<wbr>coulomb</code></th><td><span class="nowrap">exp(−ζr<sub>12</sub>)/r<sub>12</sub></span><br>((ab|cd), the same as 1/r)</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <ul>
+        <li><strong>Type and range of ζ</strong>: ζ is a <code>double</code> in units of bohr<sup>−1</sup>. It must be a finite value of 0 or greater; passing a negative value, NaN, or infinity throws <code>std::invalid_argument</code>.
+          Passing a Gaussian-type geminal (<code class="libaoint-api">ContractedGaussianGeminal</code>) throws <code class="libaoint-api">Engine::bad_params</code>, which is derived from <code>std::bad_any_cast</code>.</li>
+        <li><strong>Do not omit ζ</strong>: If you omit the parameter, ζ = 0 and the <code class="libaoint-api">stg</code> integrals become S<sub>ab</sub>S<sub>cd</sub> (S is the overlap integral). No error is raised, so always pass ζ.</li>
+        <li><strong>Relation to the Yukawa-type kernel</strong>: Because exp(−ζr) = −∂/∂ζ [exp(−ζr)/r], the <code class="libaoint-api">stg</code> integrals are the derivatives of the <code class="libaoint-api">stg_x_coulomb</code> integrals with respect to ζ, with the sign reversed. The sample checks this with central differences.</li>
+        <li><strong>Changing ζ</strong>: You can change it with <code>ev.<span class="libaoint-api">set_params</span>(zeta)</code>. Changing to a different ζ detaches the Schwarz bound table that was attached (<a href="#screening">Section 03</a>).</li>
+        <li><strong>Derivatives</strong>: You can also create an <code class="libaoint-api">Evaluator</code> of derivative order 1 or 2 with the same ζ. The order of the shell sets is the same as for the <a href="../eri/deriv1.html#layout">first derivatives of electron repulsion integrals</a> and their <a href="../eri/deriv2.html#layout">second derivatives</a>. The <a href="deriv1.html">first-derivative</a> and <a href="deriv2.html">second-derivative</a> pages explain how to use them.</li>
+        <li><strong>Three-center and two-center</strong>: If you specify the form with the last argument, as in <code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::stg</span>, 0, 0.0, zeta, <span class="libaoint-api">BraKet::xs_xx</span>)</code>, you can also compute the three-center integrals (P|exp(−ζr<sub>12</sub>)|cd) and the two-center integrals (<code class="libaoint-api">BraKet::xs_xs</code>).</li>
+        <li><strong>Calling from C</strong>: Create the evaluator with <code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_STG</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> and pass ζ with <code class="libaoint-api">libaoint_evaluator_set_omega</code><code>(ev, zeta)</code>.
+          The name says ω, but this is the function that sets the numeric parameter of an operator, so ζ is also passed with it. The same applies to <code class="libaoint-api">LIBAOINT_OP_STG_X_COULOMB</code>. The integral values are the same as in C++.</li>
+      </ul>
+
+      <h2 id="screening"><span class="sec-num">03</span>Schwarz bounds</h2>
+      <p>The Fourier transform of the kernel exp(−ζr), 8πζ/(k<sup>2</sup> + ζ<sup>2</sup>)<sup>2</sup>, is positive, so for any ζ the same Cauchy–Schwarz inequality as for <a href="../eri/jk.html#screening">electron repulsion integrals</a>, |(ij|kl)| ≤ √(ij|ij) · √(kl|kl), holds. The same is true for exp(−ζr)/r (Fourier transform 4π/(k<sup>2</sup> + ζ<sup>2</sup>)).</p>
+      <ul>
+        <li><strong>Create it with the same operator and ζ</strong>: As in <code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::stg</span>, 0, zeta)</code>, create the table with the same operator and ζ as the <code class="libaoint-api">Evaluator</code>.
+          Passing a table for a different ζ to <code class="libaoint-api">set_schwarz_bounds</code> throws <code>std::invalid_argument</code>.</li>
+        <li><strong>Effect of screening</strong>: For six H₂O molecules (STO-3G, 30 shells, 108,345 unique quartets) with ζ = 1, the quartets kept at <code>cutoff</code> = 10<sup>−12</sup>, 10<sup>−10</sup>, and 10<sup>−8</sup> numbered 77,203, 65,632, and 50,763,
+          and the maximum difference from the <var>J</var> and <var>K</var> built without screening was 1.8 × 10<sup>−12</sup>, 2.6 × 10<sup>−10</sup>, and 3.0 × 10<sup>−8</sup> (79,760, 69,053, and 55,718 quartets for 1/r).</li>
+        <li><strong>Decay with distance</strong>: The exp(−ζr<sub>12</sub>) integrals fall off like exp(−ζR) in the distance R when the two pairs move apart. The Schwarz bound does not exploit this decay.
+          For the same six H₂O molecules, 68,382 quartets for ζ = 1 and 56,447 for ζ = 2 have a maximum absolute integral value of at least 10<sup>−12</sup>, whereas the Schwarz bound at <code>cutoff</code> = 10<sup>−12</sup> kept 77,203 and 75,095 quartets.</li>
+        <li><strong><code>precision</code></strong>: Skipping primitive pairs through the fourth argument of <code class="libaoint-api">Evaluator</code>, <code>precision</code> (<a href="../eri/jk.html#screening">Section 04 of the electron repulsion integral page</a>), also works. For the same six H₂O molecules with ζ = 1, <code>precision</code> = 10<sup>−14</sup> roughly halved the computation time, and <var>J</var> and <var>K</var> differed by 3 × 10<sup>−14</sup>.</li>
+        <li><strong>In C</strong>: Create the table with <code>libaoint_schwarz_create_omega(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_STG</span>, 0, zeta, <span class="libaoint-api">LIBAOINT_CART_NORM_STANDARD</span>)</code>, which takes ζ.
+          <code>libaoint_schwarz_create</code>, which does not take ζ, creates the table for ζ = 0, so attaching it with <code class="libaoint-api">libaoint_evaluator_set_schwarz_bounds</code> to an <code class="libaoint-api">Evaluator</code> on which ζ has been set returns <code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code>.</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">04</span>Sample code</h2>
+      <p>This sample uses <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a> and the same <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) as on <a href="../eri/jk.html#sample">the electron repulsion integral page</a> to evaluate ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>) for the kernel exp(−ζr<sub>12</sub>).
+        It compares the result with the central difference of the Yukawa-type integrals with respect to ζ and with the overlap-integral expression at ζ = 0, and finally builds the four integrals of F12 methods. Save the following code as <code>stg_f12.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>stg_f12.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// add_jk_quartet and build_jk are the same as on the electron repulsion integral page (eri_jk.cpp).
+// Even when the kernel changes, the output order and the eightfold symmetry are the same as for 1/r
+// Accumulate the integrals buf of the shell quartet (ij|kl) into J and K.
+//   J_μν = Σ_λσ (μν|λσ) D_λσ,   K_μν = Σ_λσ (μλ|νσ) D_λσ
+// (ij|kl) must be a unique quartet under the eightfold symmetry (i ≥ j, k ≥ l, pair (i, j) ≥ pair (k, l))
+void add_jk_quartet(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l, const double* buf,
+                    const std::vector&lt;double&gt;&amp; D, std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    // Number of permuted quartets that this quartet represents (degeneracy factor)
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    std::size_t idx = 0;    // index into buf: ((a·nj + b)·nk + c)·nl + d
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    // Add each of the eight permutations of (mn|rs) with weight deg / 8
+                    const double v = deg / 8.0 * buf[idx];
+                    J[m * nbf + n] += 2.0 * v * D[r * nbf + s];
+                    J[n * nbf + m] += 2.0 * v * D[r * nbf + s];
+                    J[r * nbf + s] += 2.0 * v * D[m * nbf + n];
+                    J[s * nbf + r] += 2.0 * v * D[m * nbf + n];
+                    K[m * nbf + r] += v * D[n * nbf + s];
+                    K[r * nbf + m] += v * D[n * nbf + s];
+                    K[m * nbf + s] += v * D[n * nbf + r];
+                    K[s * nbf + m] += v * D[n * nbf + r];
+                    K[n * nbf + r] += v * D[m * nbf + s];
+                    K[r * nbf + n] += v * D[m * nbf + s];
+                    K[n * nbf + s] += v * D[m * nbf + r];
+                    K[s * nbf + n] += v * D[m * nbf + r];
+                }
+            }
+        }
+    }
+}
+
+// Build J and K from a symmetric density matrix D. Quartets whose Schwarz bound is below cutoff are skipped
+int build_jk(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D, double cutoff,
+             std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    J.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    K.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    int computed = 0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    if (eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, cutoff)) {
+                        add_jk_quartet(ctx, i, j, k, l, buf.data(), D, J, K);
+                        ++computed;
+                    }    // when false, the bound is below cutoff and buf is not written
+                }
+            }
+        }
+    }
+    return computed;
+}
+
+// The value ½ tr(DJ) − ¼ tr(DK) of a two-electron operator W. If D is the density matrix of a closed-shell determinant,
+// this is the expectation value of W(r_12) summed over all electron pairs
+double pair_value(const <span class="libaoint-api">Evaluator</span>&amp; ev, const std::vector&lt;double&gt;&amp; D)
+{
+    std::vector&lt;double&gt; J, K;
+    build_jk(ev, D, 0.0, J, K);
+    double value = 0.0;
+    for (std::size_t x = 0; x &lt; D.size(); ++x) {
+        value += 0.5 * D[x] * J[x] - 0.25 * D[x] * K[x];
+    }
+    return value;
+}
+
+int main()
+{
+    const <span class="libaoint-api">BasisContext</span> context = make_context(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    // 1. Integrals of exp(−ζ r12). The parameter is ζ [bohr^-1], a double.
+    //    Check: because exp(−ζr) = −∂/∂ζ [exp(−ζr)/r], the value equals the central difference with respect to ζ
+    //    of the Yukawa-type (stg_x_coulomb) values, with the sign reversed
+    std::printf("1/2 tr(DJ) - 1/4 tr(DK) for exp(-zeta r12)\n");
+    std::printf("%6s %14s %18s %12s\n", "zeta", "stg", "-d/dzeta Yukawa", "difference");
+    const double h = 1e-4;
+    for (double zeta : {0.5, 1.0, 2.0}) {
+        const <span class="libaoint-api">Evaluator</span> slater(context, <span class="libaoint-api">Operator::stg</span>, 0, 0.0, zeta);
+        const <span class="libaoint-api">Evaluator</span> yukawa_p(context, <span class="libaoint-api">Operator::stg_x_coulomb</span>, 0, 0.0, zeta + h);
+        const <span class="libaoint-api">Evaluator</span> yukawa_m(context, <span class="libaoint-api">Operator::stg_x_coulomb</span>, 0, 0.0, zeta - h);
+        const double value = pair_value(slater, D);
+        const double fd = -(pair_value(yukawa_p, D) - pair_value(yukawa_m, D)) / (2 * h);
+        std::printf("%6.1f %14.8f %18.8f %12.1e\n", zeta, value, fd, value - fd);
+    }
+
+    // 2. At ζ = 0 the kernel becomes 1 and (μν|λσ) = S_μν S_λσ (S is the overlap integral).
+    //    An Evaluator created without the parameter also has ζ = 0
+    std::vector&lt;double&gt; S(nbf * nbf);
+    <span class="libaoint-api">Workspace</span> ws;
+    <span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::overlap</span>).<span class="libaoint-api">compute_matrix</span>(S.data(), ws);
+    double tr_ds = 0.0, tr_dsds = 0.0;
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            tr_ds += D[m * nbf + n] * S[n * nbf + m];
+            double ds_mn = 0.0, ds_nm = 0.0;    // (DS)_mn and (DS)_nm
+            for (std::size_t k = 0; k &lt; nbf; ++k) {
+                ds_mn += D[m * nbf + k] * S[k * nbf + n];
+                ds_nm += D[n * nbf + k] * S[k * nbf + m];
+            }
+            tr_dsds += ds_mn * ds_nm;
+        }
+    }
+    const double zero = pair_value(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::stg</span>), D);
+    const double overlap_form = 0.5 * tr_ds * tr_ds - 0.25 * tr_dsds;
+    std::printf("\nzeta omitted (= 0)              %14.8f\n", zero);
+    std::printf("1/2 (tr DS)^2 - 1/4 tr(DSDS)    %14.8f\n", overlap_form);
+    std::printf("difference                      %14.1e\n", zero - overlap_form);
+
+    // 3. The four integrals for the F12 correlation factor f12 = −exp(−γ r12)/γ (γ = 1 bohr^-1).
+    //    f12/r12 = −exp(−γr)/(γr), f12² = exp(−2γr)/γ², |∇1 f12|² = exp(−2γr)
+    const double gamma = 1.0;
+    const double e1 = pair_value(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::stg</span>, 0, 0.0, gamma), D);
+    const double y1 = pair_value(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::stg_x_coulomb</span>, 0, 0.0, gamma), D);
+    const double e2 = pair_value(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::stg</span>, 0, 0.0, 2.0 * gamma), D);
+    std::printf("\nF12 integrals, f12 = -exp(-gamma r12)/gamma, gamma = %.1f\n", gamma);
+    std::printf("%-16s %14.8f\n", "f12", -e1 / gamma);
+    std::printf("%-16s %14.8f\n", "f12/r12", -y1 / gamma);
+    std::printf("%-16s %14.8f\n", "f12^2", e2 / (gamma * gamma));
+    std::printf("%-16s %14.8f\n", "|grad_1 f12|^2", e2);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">Evaluator</span> slater(context, <span class="libaoint-api">Operator::stg</span>, 0, 0.0, zeta)</code></dt>
+        <dd>The <code class="libaoint-api">Evaluator</code> for the integrals of the kernel exp(−ζr<sub>12</sub>). The fifth argument, ζ, is a <code>double</code>.</dd>
+        <dt><code>-(pair_value(yukawa_p, D) - pair_value(yukawa_m, D)) / (2 * h)</code></dt>
+        <dd>Computes the values for the Yukawa-type kernel exp(−ζr<sub>12</sub>)/r<sub>12</sub> at ζ ± h and takes their central difference with the sign reversed. It should agree with the value for exp(−ζr<sub>12</sub>).</dd>
+        <dt><code><span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::stg</span>)</code></dt>
+        <dd>An <code class="libaoint-api">Evaluator</code> created without the parameter, so ζ = 0. Because (μν|λσ) = S<sub>μν</sub>S<sub>λσ</sub>, the value is ½ (tr <var>DS</var>)<sup>2</sup> − ¼ tr(<var>DSDS</var>).</dd>
+        <dt><code>-e1 / gamma</code> and the others</dt>
+        <dd>The four integrals for f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ. f<sub>12</sub><sup>2</sup> and |∇<sub>1</sub>f<sub>12</sub>|<sup>2</sup> are both built from <code>e2</code>, a single calculation with ζ = 2γ.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>stg_f12.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude stg_f12.cpp build/libaoint.a -pthread -o stg_f12
+./stg_f12</code></pre>
+      <h3>Results</h3>
+      <pre><code>1/2 tr(DJ) - 1/4 tr(DK) for exp(-zeta r12)
+  zeta            stg    -d/dzeta Yukawa   difference
+   0.5     1.18984642         1.18984642     -2.9e-09
+   1.0     0.76455258         0.76455258     -1.2e-09
+   2.0     0.39789919         0.39789919     -3.0e-10
+
+zeta omitted (= 0)                  2.08998048
+1/2 (tr DS)^2 - 1/4 tr(DSDS)        2.08998048
+difference                             4.4e-16
+
+F12 integrals, f12 = -exp(-gamma r12)/gamma, gamma = 1.0
+f12                 -0.76455258
+f12/r12             -1.91421532
+f12^2                0.39789919
+|grad_1 f12|^2       0.39789919</code></pre>
+      <p>The <code>difference</code> in the first table is about 10<sup>−9</sup>, which is the error of the central difference with h = 10<sup>−4</sup>. The value at ζ = 0 agrees with the overlap-integral expression to within about 10<sup>−16</sup>.
+        The last four lines have the same values as the <code>Slater form</code> column on <a href="../geminal/f12.html#sample">the Gaussian-type geminal page</a>. The printed values depend on the environment.</p>
+      <ul>
+        <li><strong>Comparison with libint2</strong>: Against the integrals of libint2 (2.13.1), all four-center, three-center, and two-center integrals of H₂O with STO-3G and cc-pVDZ differed by less than 10<sup>−12</sup> for ζ = 0.3–1.
+          The difference grows with ζ and reached a maximum of 1.3 × 10<sup>−10</sup> at ζ = 20. This is because libint2 switches to a calculation that approximates the Slater-type geminal by a sum of Gaussians where T or U (<a href="#algorithm">Section 06</a>) is large (it prints a warning when it does).</li>
+        <li><strong>Comparison with multiprecision numerical integration</strong>: When two-center and four-center integrals between s-type functions of cc-pVDZ were compared with 30-digit numerical integration (mpmath), the libaoint difference was at most 6 × 10<sup>−14</sup> for every ζ from 0.5 to 20 (the largest integral is 56), and the libint2 difference was 1.3 × 10<sup>−10</sup> at ζ = 20.</li>
+      </ul>
+
+      <h2 id="f12"><span class="sec-num">05</span>Use in F12 methods</h2>
+      <p>For the correlation factor f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ, the integrals that enter the intermediates of MP2-F12 and related methods are all constant multiples of <code class="libaoint-api">stg</code> and <code class="libaoint-api">stg_x_coulomb</code> integrals (physicists' notation ⟨ij|W|kl⟩ = (ik|W|jl)).</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Integral (intermediate)</th><th scope="col">Operator, ζ, and constant factor</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">⟨ij|f<sub>12</sub>|pq⟩<br>(RI terms of V, X, and B)</th><td><code class="libaoint-api">stg</code>, ζ = γ, −1/γ</td></tr>
+          <tr><th scope="row">⟨ij|f<sub>12</sub>/r<sub>12</sub>|kl⟩<br> (V)</th><td><code class="libaoint-api">stg_x_<wbr>coulomb</code>, ζ = γ, −1/γ</td></tr>
+          <tr><th scope="row">⟨ij|f<sub>12</sub><sup>2</sup>|kl⟩<br> (X)</th><td><code class="libaoint-api">stg</code>, ζ = 2γ, 1/γ<sup>2</sup></td></tr>
+          <tr><th scope="row"><span class="nowrap">⟨ij|[f<sub>12</sub>,</span> <span class="nowrap">[<var>T</var><sub>1</sub> + <var>T</var><sub>2</sub>,</span> <span class="nowrap">f<sub>12</sub>]]|kl⟩</span><br> (B)</th><td><code class="libaoint-api">stg</code>, ζ = 2γ, 2</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>The double commutator in B is 2|∇<sub>1</sub>f<sub>12</sub>|<sup>2</sup> (<a href="../geminal/f12.html#f12">Section 05 of the Gaussian-type geminal page</a>), and |∇<sub>1</sub>f<sub>12</sub>|<sup>2</sup> = exp(−2γr<sub>12</sub>).</p>
+      <ul>
+        <li><strong>X and B use the same integral</strong>: f<sub>12</sub><sup>2</sup> and |∇<sub>1</sub>f<sub>12</sub>|<sup>2</sup> are both constant multiples of exp(−2γr<sub>12</sub>). You can compute the ζ = 2γ integrals once and use them for both.</li>
+        <li><strong>Computation time</strong>: Relative to 1/r, building <var>J</var> and <var>K</var> from the integrals of all quartets for three H₂O molecules (cc-pVDZ, 36 shells) took 3.3–3.4 times as long with <code class="libaoint-api">stg</code> and 3.3 times as long with <code class="libaoint-api">stg_x_coulomb</code> (minimum of three measurements; the timings depend on the environment).
+          Building the four integrals in three runs, <code class="libaoint-api">stg</code> with ζ = γ and 2γ and <code class="libaoint-api">stg_x_coulomb</code>, takes about 10 times as long in total, about one third of the time for computing the four operators with a six-term Gaussian-type geminal (on <a href="../geminal/f12.html#f12">the Gaussian-type geminal page</a>: <code class="libaoint-api">cgtg</code> 3.3 times, <code class="libaoint-api">cgtg_x_coulomb</code> 6.1 times, the 21-term <code class="libaoint-api">cgtg</code> 9.8 times, and <code class="libaoint-api">delcgtg2</code> 10.6 times, about 30 times in total). There is no fitting error either.</li>
+        <li><strong>Changing γ</strong>: With a Gaussian-type geminal you redo the fit for each γ or transform the exponents and coefficients, whereas with the Slater-type geminal you only change ζ.</li>
+        <li><strong>Auxiliary basis</strong>: Integrals such as ⟨ij|f<sub>12</sub>|pq⟩ in the RI terms involve orbitals of the auxiliary basis (CABS). If you create a <code class="libaoint-api">BasisContext</code> that also includes the shells of the auxiliary basis, you can compute them with the same <code class="libaoint-api">Evaluator</code>.
+          Density fitting uses the three-center and two-center integrals (<a href="#kernels">Section 02</a>).</li>
+      </ul>
+
+      <h2 id="algorithm"><span class="sec-num">06</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>You can skip this section if you only want to use libaoint. The Slater-type integrals also follow the same McMurchie–Davidson procedure as <a href="../eri/jk.html#algorithm">electron repulsion integrals</a>; only the Boys function part changes.
+        The notation is the same as on the electron repulsion integral page: ρ = pq/(p + q) and T = ρ|P − Q|<sup>2</sup>.</p>
+      <ol class="steps">
+        <li><div><strong>Yukawa-type auxiliary function.</strong> With U = ζ<sup>2</sup>/(4ρ), the method uses Ten-no's auxiliary function
+          <p class="formula">G<sub>m</sub>(T, U)<br>
+             = ∫<sub>0</sub><sup>1</sup> t<sup>2m</sup> exp(−Tt<sup>2</sup><br>
+              + U(1 − 1/t<sup>2</sup>)) dt</p>
+          for m ≥ −1. At U = 0 it is the same as the Boys function F<sub>m</sub>(T). The integral of the Yukawa-type kernel exp(−ζr)/r is the 1/r expression with F<sub>m</sub>(T) replaced by G<sub>m</sub>(T, U).</div></li>
+        <li><div><strong>Conversion to the Slater type.</strong> From exp(−ζr) = −∂/∂ζ [exp(−ζr)/r] and ∂G<sub>m</sub>/∂U = G<sub>m</sub> − G<sub>m−1</sub>, for the Slater-type kernel F<sub>m</sub>(T) is replaced by
+          <p class="formula">(ζ/(2ρ)) [G<sub>m−1</sub>(T, U)<br>
+              − G<sub>m</sub>(T, U)]</p>
+          The recurrences and summations that follow are the same as for 1/r. At ζ = 0 the kernel is 1, so only the m = 0 value, (√π/2) ρ<sup>−1/2</sup>, remains.</div></li>
+        <li><div><strong>Computing G<sub>m</sub>.</strong> With a = √T and b = √U, G<sub>−1</sub> and G<sub>0</sub> are computed from the closed-form expressions
+          <p class="formula">G<sub>−1</sub> = (√π/(4b))<br>
+             × [e<sup>U−2ab</sup> erfc(b − a)<br>
+              + e<sup>U+2ab</sup> erfc(b + a)]<br>
+            G<sub>0</sub> = (√π/(4a))<br>
+             × [e<sup>U−2ab</sup> erfc(b − a)<br>
+              − e<sup>U+2ab</sup> erfc(b + a)]</p>
+          To prevent overflow, erfc is computed in a form multiplied by e<sup>x<sup>2</sup></sup>. Higher m use the recurrence relation
+          <p class="formula">G<sub>m+1</sub> = [(2m + 1) G<sub>m</sub><br>
+              + 2U G<sub>m−1</sub> − e<sup>−T</sup>]<br>
+              /(2T)</p>
+          Using it upward, however, suffers from cancellation in some ranges, so the method is chosen according to the magnitudes of T and U.
+          When T − U is large (at least the maximum m plus 12), the recurrence is used upward; for U − T ≤ 2.8, the recurrence is solved as a three-term system of linear equations (a boundary value problem).
+          For U − T &gt; 2.8, two values at m = K ≈ U − T are computed with 28-point Gauss–Legendre quadrature; lower m are then obtained with the downward recurrence and higher m from the boundary value problem.</div></li>
+        <li><div><strong>Choice of method.</strong> As with the <a href="../geminal/f12.html#algorithm">Gaussian-type geminal</a>, the integral values are computed with the PH+MD method within the range of the generated code, such as s, p, and d shells, and with the general McMurchie–Davidson method for angular momenta beyond it.</div></li>
+      </ol>
+      <p>We check the case ζ = 1 with the same two s-type functions a and b as on <a href="../eri/jk.html#algorithm">the electron repulsion integral page</a> (exponent 1 bohr<sup>−2</sup>, separated by 1 bohr).
+        For (aa|bb), ρ = 1, T = 1, and U = 1/4, and (aa|bb) = ¼ e<sup>−3/4</sup> erfc(−1/2) + ¾ e<sup>5/4</sup> erfc(3/2) ≈ 0.2682868189.
+        For (ab|ab), T = 0 and the factor K<sub>AB</sub>K<sub>CD</sub> = e<sup>−1</sup> applies, giving (ab|ab) = e<sup>−1</sup> [(3/2) e<sup>1/4</sup> erfc(1/2) − 1/√π] ≈ 0.1321959809. The libaoint values both agree with these to within about 10<sup>−16</sup>.</p>
+      <p>The implementation is in the following files.</p>
+      <ul>
+        <li><strong>From the operator to the kernel terms</strong>: <code>populate_two_body_operator</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine_params.cpp"><code>src/engine_params.cpp</code></a> (including the check of ζ).</li>
+        <li><strong>G<sub>m</sub> for the Yukawa-type and Slater-type kernels</strong>: <code>yukawa_core_integrals</code> and <code>add_slater_term</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/two_body_core.cpp"><code>src/engine/two_body_core.cpp</code></a>.</li>
+        <li><strong>General McMurchie–Davidson method</strong>: <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>src/engine/md_general.cpp</code></a>.</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_libint2_api_engine.cpp"><code>tests/test_libint2_api_engine.cpp</code></a> checks the closed-form expressions for the s-type integrals (ss|exp(−ζr<sub>12</sub>)|ss) and for the Yukawa-type kernel.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_api.cpp"><code>tests/test_api.cpp</code></a> checks that <code class="libaoint-api">stg</code> with ζ = 0 gives S<sub>ab</sub>S<sub>cd</sub> and that the Yukawa-type kernel with ζ = 0 agrees with 1/r (derivative orders 0–2).
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> compares the first and second derivatives with finite differences, and <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> compares the integral values and first derivatives with libint2.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../geminal/f12.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Building F12 correlation-factor integrals from Gaussian-type geminal integrals</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Accumulating first derivatives of Slater-type geminal integrals into the gradient</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

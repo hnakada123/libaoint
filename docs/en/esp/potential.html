@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Computing the electrostatic potential at grid points | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../esp/potential.html">
+  <link rel="alternate" hreflang="en" href="potential.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../esp/potential.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#one-electron">Electrostatic potential at grid points</a></li>
+              <li aria-current="page">Integral values</li>
+            </ol>
+          </nav>
+          <nav aria-label="Guides for the electrostatic potential at grid points">
+            <ol class="pager">
+              <li><a href="potential.html" aria-label="Derivative order 0: Computing the electrostatic potential at grid points" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Computing first derivatives of the electrostatic potential at grid points">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Computing second derivatives of the electrostatic potential at grid points">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Electrostatic potential at grid points · Integral values</p>
+        <h1>Computing the electrostatic potential at grid points</h1>
+        <p class="lead">The molecular electrostatic potential φ(G) is the potential that a positive unit charge placed at a point G in space experiences from the nuclei and electrons of the molecule.
+          It is used for plotting the electrostatic potential, fitting ESP charges (Merz–Kollman, CHELPG, RESP), and dielectric continuum models (PCM, COSMO).
+          The electronic part requires the integrals ⟨μ | 1/|r − G| | ν⟩ at each grid point.
+          This page uses H₂O / STO-3G as an example to show how to compute the integrals at all grid points together for each shell pair with <code class="libaoint-api">GridPotentialEngine</code> and contract them with the density matrix to build φ(G).</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨a | 1/|r − G| | b⟩ = ∫ a(r) b(r) / |r − G| d³r</span>
+        <span class="math">φ(G) = Σ<sub>A</sub> Z<sub>A</sub> / |R<sub>A</sub> − G| − Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | 1/|r − G| | ν⟩</span>
+        <p>This is the integral of the Coulomb potential that the charge distribution a(r)b(r) produces at the point G.
+          Adding the terms of the nuclei A (charge Z<sub>A</sub>, coordinates R<sub>A</sub>) to the electronic term contracted with the density matrix <var>D</var> (the electron charge is −1) gives the molecular electrostatic potential φ(G) at the point G (in atomic units).</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>Output order and sign</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>Sample code</a></li>
+        <li><a href="#charges"><span class="toc-num">04</span>Choosing between grid values and the point-charge matrix</a></li>
+        <li><a href="#kernel"><span class="toc-num">05</span>Changing the kernel</a></li>
+        <li><a href="#parallel"><span class="toc-num">06</span>Large grids and parallelization</a></li>
+        <li><a href="#c"><span class="toc-num">07</span>Calling from C</a></li>
+        <li><a href="#algorithm"><span class="toc-num">08</span>Algorithm</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>The electrostatic potential at a grid point G is built from the density matrix <var>D</var> with the following formula. Coordinates are in bohr and the potential is in atomic units.</p>
+      <p class="formula">φ(G) = Σ<sub>A</sub> Z<sub>A</sub> / |R<sub>A</sub> − G|<br>− Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | 1/|r − G| | ν⟩</p>
+      <p>The first term comes from the nuclei and the second from the electrons; the second carries a minus sign because the electron charge is −1.</p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>).</li>
+        <li>Create <code><span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>())</code>. The argument is the maximum angular momentum of the shells to be handled. The kernel is 1/r by default.</li>
+        <li>Store the grid point coordinates in a <code>std::vector&lt;std::array&lt;double, 3&gt;&gt;</code>.</li>
+        <li>For each shell pair (i, j), call <code>engine.<span class="libaoint-api">compute</span>(context.<span class="libaoint-api">shell</span>(i), context.<span class="libaoint-api">shell</span>(j), grids, out)</code>, contract the integrals at all grid points with the density matrix, and add them to the electronic term (<a href="#layout">Section 02</a>).</li>
+        <li>Add the nuclear term.</li>
+      </ol>
+      <p>Steps 1–3 are done only once, when the molecule and the grid are fixed. When the density matrix changes, repeat only steps 4 and 5.</p>
+      <p>The nuclear attraction <code class="libaoint-api">Evaluator</code> (<code class="libaoint-api">Operator::nuclear</code>) also gives the same integrals if you place a point charge with charge 1 at a grid point (<a href="#layout">Section 02</a>).
+        However, the matrix then has to be rebuilt for every grid point. <code class="libaoint-api">GridPotentialEngine</code> reuses the expansion of the Gaussian product of each shell pair for all grid points, so it is faster when there are many points.
+        In an example with H₂O / STO-3G and 13,824 points, it took about 1/10 of the time of using an <code class="libaoint-api">Evaluator</code> for each grid point.</p>
+      <h2 id="layout"><span class="sec-num">02</span>Output order and sign</h2>
+      <p><code>engine.<span class="libaoint-api">compute</span>(s1, s2, grids, out)</code> writes the integrals of the shell pair s1, s2 for all points in <code>grids</code> to <code>out</code>.
+        Let n<sub>i</sub> = <code>context.<span class="libaoint-api">shell_size</span>(i)</code> be the number of basis functions in shell i and o<sub>i</sub> = <code>context.<span class="libaoint-api">shell_bf_offset</span>(i)</code> the index of its first basis function.
+        The integral <span class="nowrap">⟨μ | 1/|r − G<sub>g</sub>| | ν⟩</span> of the basis functions μ = o<sub>i</sub> + a and ν = o<sub>j</sub> + b at grid point g is at the following position.</p>
+      <p class="formula">out[(g · n<sub>i</sub> + a) · n<sub>j</sub> + b]</p>
+      <p>The length of <code>out</code> is the number of grid points × n<sub>i</sub> × n<sub>j</sub>. The number of grid points × the square of <code>context.<span class="libaoint-api">max_shell_size</span>()</code> is enough for any shell pair.
+        <code>context.<span class="libaoint-api">shell</span>(i)</code> is a <code class="libaoint-api">Shell</code> held by the <code class="libaoint-api">BasisContext</code>, and its normalization and basis function order are the same as for <code class="libaoint-api">Evaluator</code>. The same holds for spherical-harmonic shells.</p>
+      <ul>
+        <li><strong>Sign</strong>: The values are the integrals <span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> for a positive unit charge placed at the point G, and they are positive for μ = ν.
+          The sign is opposite to that of the matrix <var>V</var><sub>μν</sub> = −<span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> built by passing a point charge with charge 1 at the point G to the nuclear attraction operator <code class="libaoint-api">Operator::nuclear</code>.
+          Therefore, when you build the electronic term of φ(G) from the nuclear attraction matrix, it is −Σ <var>D</var><sub>μν</sub> <span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> = +Σ <var>D</var><sub>μν</sub> <var>V</var><sub>μν</sub>.</li>
+        <li><strong>Symmetry</strong>: Because <span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> = <span class="nowrap">⟨ν | 1/|r − G| | μ⟩</span>, if the density matrix is symmetric you compute only the shell pairs with j ≤ i and double the pairs with i ≠ j. This roughly halves the number of shell pairs to compute.</li>
+        <li><strong>Engine-owned array</strong>: There is also <code>const std::vector&lt;double&gt;&amp; compute(s1, s2, grids)</code>, which returns the result. What it returns is an array owned by the engine, which the next call overwrites. It cannot be used on the same engine from multiple threads, so use the overload that takes <code>out</code> when you parallelize (<a href="#parallel">Section 06</a>).</li>
+      </ul>
+      <h2 id="sample"><span class="sec-num">03</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a>, this sample computes and prints φ(G) at five grid points.
+        For the density matrix, it uses the same fixed symmetric matrix <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) as <a href="../guide/gradient-hessian.html#sample">Guide 05</a>.
+        Finally, it builds the same values from nuclear attraction matrices with a point charge with charge 1 placed at each grid point and compares them. Save the following code as <code>esp_grid.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>esp_grid.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// Electrostatic potential at grid points
+//   φ(G) = Σ_A Z_A / |R_A − G| − Σ_μν D_μν ⟨μ| 1/|r − G| |ν⟩
+// The first term is from the nuclei, the second from the electrons. G is assumed not to coincide with a nuclear position
+std::vector&lt;double&gt; electrostatic_potential(const <span class="libaoint-api">GridPotentialEngine</span>&amp; engine,
+                                            const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                            const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                            const std::vector&lt;double&gt;&amp; D,
+                                            const std::vector&lt;std::array&lt;double, 3&gt;&gt;&amp; grids)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), ngrids = grids.size();
+    std::vector&lt;double&gt; phi(ngrids, 0.0);
+
+    // Nuclear term
+    for (std::size_t g = 0; g &lt; ngrids; ++g) {
+        for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+            const double dx = atom.xyz[0] - grids[g][0];
+            const double dy = atom.xyz[1] - grids[g][1];
+            const double dz = atom.xyz[2] - grids[g][2];
+            phi[g] += atom.Z / std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+
+    // Electronic term: for each shell pair, compute the integrals ⟨μ| 1/|r − G| |ν⟩ at all grid points together
+    std::vector&lt;double&gt; buf(ngrids * ctx.<span class="libaoint-api">max_shell_size</span>() * ctx.<span class="libaoint-api">max_shell_size</span>());
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            engine.<span class="libaoint-api">compute</span>(ctx.<span class="libaoint-api">shell</span>(i), ctx.<span class="libaoint-api">shell</span>(j), grids, buf.data());
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            const double deg = i == j ? 1.0 : 2.0;    // doubled for i ≠ j to include (j, i)
+            for (std::size_t g = 0; g &lt; ngrids; ++g) {
+                double sum = 0.0;
+                for (std::size_t a = 0; a &lt; ni; ++a) {
+                    for (std::size_t b = 0; b &lt; nj; ++b) {
+                        // Order of buf: grid point g, a-th function of shell i, b-th function of shell j
+                        sum += D[(oi + a) * nbf + oj + b] * buf[(g * ni + a) * nj + b];
+                    }
+                }
+                phi[g] -= deg * sum;
+            }
+        }
+    }
+    return phi;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    // Grid points [bohr]
+    const std::vector&lt;std::array&lt;double, 3&gt;&gt; grids = {
+        {0.0, 0.0, -2.0}, {0.0, 0.0, 3.0}, {2.0, 0.0, 0.0}, {0.0, 3.0, 2.0}, {1.0, 1.0, 1.0}};
+    // Integral engine: maximum angular momentum, derivative order 0, kernel 1/r (the defaults)
+    const <span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>());
+    const std::vector&lt;double&gt; phi = electrostatic_potential(engine, context, atoms, D, grids);
+
+    // Check: build the same values from the nuclear attraction matrix V_μν = −⟨μ| 1/|r − G| |ν⟩ with a point charge with charge 1 at G
+    std::printf("       x       y       z           phi\n");
+    <span class="libaoint-api">Workspace</span> ws;
+    double err = 0.0;
+    for (std::size_t g = 0; g &lt; grids.size(); ++g) {
+        const std::vector&lt;std::pair&lt;double, std::array&lt;double, 3&gt;&gt;&gt; unit_charge = {{1.0, grids[g]}};
+        std::vector&lt;double&gt; V(nbf * nbf);
+        <span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, unit_charge).<span class="libaoint-api">compute_matrix</span>(V.data(), ws);
+        double check = 0.0;
+        for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+            const double dx = atom.xyz[0] - grids[g][0];
+            const double dy = atom.xyz[1] - grids[g][1];
+            const double dz = atom.xyz[2] - grids[g][2];
+            check += atom.Z / std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+            check += D[k] * V[k];
+        }
+        err = std::max(err, std::fabs(phi[g] - check));
+        std::printf("%8.4f%8.4f%8.4f %14.10f\n", grids[g][0], grids[g][1], grids[g][2], phi[g]);
+    }
+    std::printf("\nmax |phi - phi from nuclear-attraction matrices| = %.1e\n", err);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>())</code></dt>
+        <dd>The first argument is the maximum angular momentum of the shells to compute. Passing a shell with a larger angular momentum throws an exception.
+          The second argument, the derivative order, defaults to 0, which computes only the integral values. With derivative order 0, shells up to ℓ ≤ 6 are supported.</dd>
+        <dt><code>electrostatic_potential(engine, ctx, atoms, D, grids)</code></dt>
+        <dd>Returns φ(G) at each grid point. It adds the nuclear term and then subtracts the electronic term for each shell pair with j ≤ i.
+          Grid points are assumed not to coincide with a nucleus. If one does, the nuclear term diverges.</dd>
+        <dt><code><span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, unit_charge)</code></dt>
+        <dd>For the check, builds the nuclear attraction matrix <var>V</var><sub>μν</sub> = −<span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> with a point charge with charge 1 placed at the grid point G.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>esp_grid.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude esp_grid.cpp build/libaoint.a -pthread -o esp_grid
+./esp_grid</code></pre>
+      <h3>Results</h3>
+      <pre><code>       x       y       z           phi
+  0.0000  0.0000 -2.0000   3.4379301284
+  0.0000  0.0000  3.0000   2.5587810808
+  2.0000  0.0000  0.0000   3.3604665696
+  0.0000  3.0000  2.0000   2.1818424208
+  1.0000  1.0000  1.0000   4.1115047467
+
+max |phi - phi from nuclear-attraction matrices| = 3.6e-15</code></pre>
+      <p>The two methods differ by about 10<sup>−15</sup>; the printed value varies with the environment.
+        The results also agree, to all digits shown, with φ(G) built from <code>int1e_grids</code> of PySCF (<code>cart=True</code>) given the same exponents, coefficients, and coordinates.</p>
+      <h2 id="charges"><span class="sec-num">04</span>Choosing between grid values and the point-charge matrix</h2>
+      <p>The grid-point integrals are used in two different ways, depending on what you contract over.</p>
+      <ul>
+        <li><strong>Values at grid points, φ(G)</strong>: Contract with the density matrix over the basis function indices μν to get a value at each grid point. This is the method of this page.
+          It is used for plotting the electrostatic potential, fitting ESP charges, and the molecular potential that determines the surface charges in PCM.
+          ESP charges are obtained by a least-squares fit of φ(G) at the grid points with the potential Σ<sub>A</sub> q<sub>A</sub> / |R<sub>A</sub> − G| of per-atom point charges q<sub>A</sub>.</li>
+        <li><strong>Matrix of the potential that point charges exert on the electrons</strong>: This is the matrix −Σ<sub>k</sub> q<sub>k</sub> <span class="nowrap">⟨μ | 1/|r − G<sub>k</sub>| | ν⟩</span> due to charges q<sub>k</sub> (at positions G<sub>k</sub>) such as the MM atomic charges in QM/MM electrostatic embedding or the surface charges in PCM. Add it to the Fock matrix.
+          You can build it by passing the list of point charges {q<sub>k</sub>, G<sub>k</sub>} to an <code class="libaoint-api">Evaluator</code> for <code class="libaoint-api">Operator::nuclear</code> and calling <code class="libaoint-api">compute_matrix</code> (<a href="../guide/matrices.html#core-hamiltonian">Guide 04</a>).</li>
+      </ul>
+      <p>The latter matrix can also be built by summing the <code class="libaoint-api">GridPotentialEngine</code> integrals over the grid points.
+        However, in an example with H₂O / STO-3G and 13,824 point charges, the <code class="libaoint-api">Evaluator</code> given the list of point charges was about twice as fast, and it does not need an output array proportional to the number of grid points.</p>
+      <h2 id="kernel"><span class="sec-num">05</span>Changing the kernel</h2>
+      <p>The default kernel is 1/r. The following functions change it to a range-separated kernel. Set it before calling <code class="libaoint-api">compute</code>.</p>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">set_coulomb</span>()</code></dt>
+        <dd>1/r (the default).</dd>
+        <dt><code><span class="libaoint-api">set_erf</span>(ω)</code></dt>
+        <dd>The long-range kernel erf(ωr)/r.</dd>
+        <dt><code><span class="libaoint-api">set_erfc</span>(ω)</code></dt>
+        <dd>The short-range kernel erfc(ωr)/r.</dd>
+        <dt><code><span class="libaoint-api">set_erfx</span>(ω, λ, σ)</code></dt>
+        <dd>A linear combination of the two, (λ erf(ωr) + σ erfc(ωr))/r.</dd>
+        <dt><code><span class="libaoint-api">set_attenuation</span>(a, b, ω)</code></dt>
+        <dd>a/r + b erf(ωr)/r.</dd>
+      </dl>
+      <pre><code><span class="libaoint-api">GridPotentialEngine</span> long_range(context.<span class="libaoint-api">max_l</span>());
+long_range.<span class="libaoint-api">set_erf</span>(0.4);    // v(r) = erf(0.4 r) / r</code></pre>
+      <p>When you change the kernel, use the same kernel for the nuclear term of φ(G) as well. For example, with <code><span class="libaoint-api">set_erf</span>(ω)</code> it is Z<sub>A</sub> erf(ω |R<sub>A</sub> − G|) / |R<sub>A</sub> − G|.
+        The integrals for <code><span class="libaoint-api">set_erf</span>(ω)</code> have the opposite sign and the same absolute value as the matrix for <code class="libaoint-api">Operator::erf_nuclear</code> (with ω and a point charge with charge 1 at the point G).</p>
+      <h2 id="parallel"><span class="sec-num">06</span>Large grids and parallelization</h2>
+      <p>The cost is proportional to the number of shell pairs × the number of grid points. <code class="libaoint-api">GridPotentialEngine</code> does not test for small integrals to skip, so it computes every shell pair.</p>
+      <p>The size of the output array is also proportional to the number of grid points: with one million points and a <code><span class="libaoint-api">max_shell_size</span>()</code> of 10 (Cartesian f), it is 800 MB.
+        Computing the grid points in chunks of a few hundred points keeps memory use down and lets you assign each chunk to a thread.</p>
+      <p>libaoint does not start threads internally. The <code class="libaoint-api">compute</code> overload that takes <code>out</code> is <code>const</code>, so all threads can share the same engine.
+        The following example calls <code>electrostatic_potential</code> from the sample code for each chunk of grid points and distributes the chunks with OpenMP (compile with <code>-fopenmp</code>).</p>
+      <pre><code>// Split the grid points into chunks of size chunk and assign each chunk to a thread
+const std::size_t chunk = 256;
+std::vector&lt;double&gt; phi(grids.size());
+#pragma omp parallel for schedule(dynamic)
+for (std::size_t start = 0; start &lt; grids.size(); start += chunk) {
+    const std::size_t end = std::min(start + chunk, grids.size());
+    const std::vector&lt;std::array&lt;double, 3&gt;&gt; part(grids.begin() + start, grids.begin() + end);
+    const std::vector&lt;double&gt; p = electrostatic_potential(engine, context, atoms, D, part);
+    std::copy(p.begin(), p.end(), phi.begin() + start);
+}</code></pre>
+      <ul>
+        <li>The value at each grid point is independent of the other points, so there is no need to sum per-thread results. Each thread writes only to its own chunk of <code>phi</code>.</li>
+        <li>The output array is created per chunk, so the memory needed is only chunk × the square of <code><span class="libaoint-api">max_shell_size</span>()</code> × the number of threads.</li>
+        <li>The <code class="libaoint-api">compute</code> overload that returns the result (the one that uses the engine-owned array) is not <code>const</code>, so do not use it on the same engine from multiple threads.</li>
+      </ul>
+      <p>On a grid of 24 × 24 × 24 = 13,824 points surrounding H₂O, runs with 1, 4, and 16 threads all give the same φ(G) as the unparallelized calculation.</p>
+      <h2 id="c"><span class="sec-num">07</span>Calling from C</h2>
+      <p>In C, create the engine with <code><span class="libaoint-api">libaoint_grid_engine_create</span>(max_l, deriv_order)</code> and call <code class="libaoint-api">libaoint_grid_engine_compute</code> for each shell pair.
+        Shells are passed as <code class="libaoint-api">libaoint_shell_t</code>, so create one per shell with <code class="libaoint-api">libaoint_shell_create</code> from the same flat arrays as <code>basis_flat.c</code> in <a href="../guide/basis-context.html">Guide 03</a>.
+        The last argument, 1, selects the same normalization as <code>embed_norm</code> = 1 in <code class="libaoint-api">libaoint_basis_create_flat</code> and gives the same values as <code class="libaoint-api">Evaluator</code>.</p>
+      <p><code>grids_xyz</code> is an array that holds the grid point coordinates in the order x<sub>0</sub>, y<sub>0</sub>, z<sub>0</sub>, x<sub>1</sub>, … (3 × ngrids values). The output order is the same as in C++.
+        In the following example, <code>phi[g]</code> already holds the nuclear term, and the electronic term is subtracted from it.</p>
+      <pre><code>/* Create a libaoint_shell_t for each shell (using the same arrays as libaoint_basis_create_flat) */
+<span class="libaoint-api">libaoint_shell_t</span>* shells[NSHELLS];
+size_t offset[NSHELLS], first_prim = 0, nbf = 0;
+for (int s = 0; s &lt; NSHELLS; ++s) {
+    shells[s] = <span class="libaoint-api">libaoint_shell_create</span>(l[s], pure[s], nprim[s], alpha + first_prim,
+                                      coeff + first_prim, origin + 3 * s, 1);
+    first_prim += nprim[s];
+    offset[s] = nbf;                        /* index of the first basis function of shell s */
+    nbf += <span class="libaoint-api">libaoint_shell_size</span>(shells[s]);
+}
+
+/* Maximum angular momentum 1 (p), derivative order 0. grids_xyz holds 3 × ngrids values: x0, y0, z0, x1, ... */
+<span class="libaoint-api">libaoint_grid_engine_t</span>* eng = <span class="libaoint-api">libaoint_grid_engine_create</span>(1, 0);
+double* buf = malloc(ngrids * 3 * 3 * sizeof(double));    /* ngrids × (largest shell size)² */
+for (int i = 0; i &lt; NSHELLS; ++i) {
+    for (int j = 0; j &lt;= i; ++j) {
+        if (<span class="libaoint-api">libaoint_grid_engine_compute</span>(eng, shells[i], shells[j], ngrids, grids_xyz, buf)
+            != <span class="libaoint-api">LIBAOINT_OK</span>) {
+            fprintf(stderr, "libaoint: %s\n", <span class="libaoint-api">libaoint_last_error</span>());
+            return 1;
+        }
+        const size_t ni = <span class="libaoint-api">libaoint_shell_size</span>(shells[i]), nj = <span class="libaoint-api">libaoint_shell_size</span>(shells[j]);
+        const double deg = i == j ? 1.0 : 2.0;
+        for (size_t g = 0; g &lt; ngrids; ++g) {
+            double sum = 0.0;
+            for (size_t a = 0; a &lt; ni; ++a) {
+                for (size_t b = 0; b &lt; nj; ++b) {
+                    sum += D[(offset[i] + a) * nbf + offset[j] + b] * buf[(g * ni + a) * nj + b];
+                }
+            }
+            phi[g] -= deg * sum;                /* phi[g] already holds the nuclear term */
+        }
+    }
+}
+free(buf);
+<span class="libaoint-api">libaoint_grid_engine_destroy</span>(eng);
+for (int s = 0; s &lt; NSHELLS; ++s) {
+    <span class="libaoint-api">libaoint_shell_destroy</span>(shells[s]);
+}</code></pre>
+      <p>For H₂O with STO-3G the largest shell is p (three basis functions), so the output array has the number of grid points × 3 × 3 elements.
+        With the arrays of <code>basis_flat.c</code>, the five grid points, and <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν), you get the same φ(G) as the sample code in <a href="#sample">Section 03</a>, to all digits shown.
+        When compiling, link <code>-lstdc++</code> and <code>-lm</code> as in Guide 03.</p>
+      <h2 id="algorithm"><span class="sec-num">08</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>You can skip this section if you only want to use libaoint. <code class="libaoint-api">GridPotentialEngine</code> computes the integrals with
+        the same <strong>McMurchie–Davidson method</strong> as the <a href="../guide/matrices.html#algorithm">nuclear attraction integrals</a>.
+        The formula is the same as for nuclear attraction with a point charge with charge −1 placed at the grid point G. The sign is therefore opposite to that of the nuclear attraction matrix for a point charge with charge 1 (<a href="#layout">Section 02</a>).
+        Below, for a pair of primitive Gaussians with centers A and B and exponents α and β, let p = α + β, P = (αA + βB)/p, and K<sub>AB</sub> = exp(−αβ|A − B|²/p).</p>
+      <ol class="steps">
+        <li><div><strong>Set up each primitive pair.</strong> Compute P, K<sub>AB</sub>, the prefactor 2π/p, and the Hermite expansion coefficients E<sup>ij</sup><sub>t</sub> (the recurrence in <a href="../guide/matrices.html#algorithm">Guide 04</a>).
+          These do not depend on the grid point, so the grid points are split into chunks of 64 points, and these quantities are computed only once per chunk and reused for all grid points in the chunk.</div></li>
+        <li><div><strong>Hermite Coulomb integrals at each grid point.</strong> For each grid point, set T = p|P − G|² and, starting from R<sup>(m)</sup><sub>000</sub> = (−2p)<sup>m</sup> F<sub>m</sub>(T), obtain R<sub>tuv</sub> with the recurrence that uses P − G.
+          The form of the recurrence does not depend on the grid point, so SIMD instructions process the grid points eight at a time (four at a time for derivatives).</div></li>
+        <li><div><strong>Combine.</strong> For each grid point, form the following sum and add it up over the primitive pairs.
+          <p class="formula">⟨a | 1/|r − G| | b⟩ = (2π/p) K<sub>AB</sub> Σ<sub>tuv</sub> E<sup>x</sup><sub>t</sub> E<sup>y</sup><sub>u</sub> E<sup>z</sup><sub>v</sub> R<sub>tuv</sub></p>
+          Multiply by the contraction coefficients and transform to real spherical harmonics chunk by chunk.</div></li>
+        <li><div><strong>Change the kernel.</strong> For the kernel v(r) = a/r + b erf(ωr)/r (<a href="#kernel">Section 05</a>), set θ² = ω²/(ω² + p) and use
+          R<sup>(m)</sup><sub>000</sub> = a(−2p)<sup>m</sup> F<sub>m</sub>(T) + b θ (−2pθ²)<sup>m</sup> F<sub>m</sub>(θ²T). The remaining steps are the same.</div></li>
+        <li><div><strong>Compute the derivatives.</strong> Derivatives with respect to the grid point G are obtained by raising an index of R, as in ∂R<sub>tuv</sub>/∂G<sub>x</sub> = −R<sub>t+1,u,v</sub>.
+          For the shell centers, the side with the smaller angular momentum is differentiated directly by applying the Gaussian derivative relation ∂g<sub>i</sub>/∂A<sub>x</sub> = 2α g<sub>i+1</sub> − i g<sub>i−1</sub> (g<sub>i</sub> = x<sub>A</sub><sup>i</sup> exp(−αx<sub>A</sub>²)) to the E table.
+          The other center is obtained from translational invariance, ∂/∂A + ∂/∂B + ∂/∂G = 0. Second derivatives work the same way: the pairs (G, G), (directly differentiated center, G), and (directly differentiated center, same center) are computed directly, and the rest are obtained from translational invariance.</div></li>
+      </ol>
+      <p>For the two s-type functions of the overlap <a href="../overlap/basic.html">Example 1</a> (α = β = 1 bohr<sup>−2</sup>, 1 bohr apart), placing G at the midpoint gives P = G, so T = 0 and F<sub>0</sub>(0) = 1.
+        Multiplying by the normalization factors gives ⟨a | 1/|r − G| | b⟩ = 2√(2/π) exp(−½) ≈ 0.9678828981, which differs from the nuclear attraction example in Guide 04 only in sign.</p>
+      <p>The implementation is in <code>compute_grid_potential_cartesian</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/grid_potential_1e.cpp"><code>src/engine/grid_potential_1e.cpp</code></a>.
+        The computation of R<sub>tuv</sub> is shared with nuclear attraction and is <code>compute_r_integrals_simd</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_internal.hpp"><code>src/engine/md_1e_internal.hpp</code></a>.
+        The public API <code class="libaoint-api">GridPotentialEngine</code> is in <a href="https://github.com/hnakada123/libaoint/blob/main/src/grid_potential.cpp"><code>src/grid_potential.cpp</code></a>.
+        <code>test_grid_potential</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> compares against nuclear attraction with a point charge with charge −1 at 135 points, which span the 64-point chunks and a SIMD remainder.
+        It also checks that the erf and erfc integrals sum to the 1/r integrals, and compares against finite differences with respect to the nine coordinates.
+        In builds where the quadruple-precision reference implementation is available, <code>test_quad_reference</code> compares as well.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../guide/matrices.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Guide 04: Computing integrals as whole matrices and tensors</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Computing first derivatives of the electrostatic potential at grid points</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

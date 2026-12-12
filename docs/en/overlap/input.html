@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Preparing nuclear coordinates and basis set data | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../overlap/input.html">
+  <link rel="alternate" hreflang="en" href="input.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html" aria-current="true">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../overlap/input.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+                <li><a href="../index.html">Home</a></li>
+                <li><a href="../overlap.html">Overlap integrals</a></li>
+              <li aria-current="page">Coordinates and basis set data</li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">INPUT DATA</p>
+        <h1>Preparing nuclear coordinates and basis set data</h1>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+    <div class="code-key" role="group" aria-label="Code legend">
+      <span class="libaoint-api">libaoint API</span>
+      <span class="sample-input">input data and settings</span>
+    </div>
+    <h2>Prepare the data in C++ containers</h2>
+    <dl>
+      <dt>Nuclear coordinates: <code>std::vector&lt;<span class="libaoint-api">libaoint::Atom</span>&gt;</code></dt>
+      <dd>Each atom is one element of the form <code class="sample-input">{atomic number, x, y, z}</code>. Coordinates are in bohr.
+        If the coordinates in your arrays are in Å, multiply each coordinate by <code><span class="libaoint-api">libaoint::angstrom_to_bohr</span></code> before storing it.</dd>
+      <dt>Shell exponents and contraction coefficients: one <code>std::vector&lt;double&gt;</code> each</dt>
+      <dd><code><span class="sample-input">exponents</span>[i]</code> (bohr<sup>−2</sup>) and <code><span class="sample-input">coefficients</span>[i]</code> refer to the same primitive.
+        The <a href="sto-3g.html">STO-3G example for H₂</a> creates one contracted 1s shell for hydrogen at the origin from the two arrays, each of length 3.</dd>
+      <dt>Shells for each element: <code>std::vector&lt;std::vector&lt;<span class="libaoint-api">libaoint::Shell</span>&gt;&gt;</code></dt>
+      <dd>The outer index is the atomic number Z, and the inner vector is the list of shells for that element. Make the outer length the largest Z plus 1, and
+        register the shells for each element you use. <code><span class="libaoint-api">BasisSet</span>(<span class="sample-input">atoms</span>, <span class="sample-input">shells_by_element</span>, <span class="sample-input">"STO-3G"</span>, <span class="sample-input">true</span>)</code>
+        copies the matching shells and places them at the coordinates of each atom. In this form of the call, <code class="sample-input">"STO-3G"</code> is the name of the basis set;
+        the exponents and coefficients are taken from the shells you pass. The trailing <code><span class="sample-input">true</span></code> makes it an error if the basis set of a required element has not been registered.</dd>
+    </dl>
+    <h2 id="xyz">XYZ file and basis set file</h2>
+    <p>The contents of <a href="../../h2.xyz" download>h2.xyz</a>, used in the <a href="6-31g-file.html">file input example</a>, are shown below. The first line is the number of atoms, the second line is a comment, and
+      each line after that gives an element symbol and the coordinates x, y, z (in Å). <code><span class="libaoint-api">read_dotxyz</span></code> converts the coordinates to bohr.</p>
+    <pre><code class="sample-input">2
+H2, coordinates in angstrom
+H  0.0  0.0  -0.3704240476321
+H  0.0  0.0   0.3704240476321</code></pre>
+    <p><code><span class="libaoint-api">BasisSet</span>(<span class="sample-input">basis_name</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>)</code> reads the shells of each element from the Gaussian94 file that corresponds to the given name
+      and places them at the atomic coordinates. With the trailing <code><span class="sample-input">true</span></code>,
+      an exception is thrown if the file or the definition of a required element is not found. The XYZ file is read from the current directory, and
+      the basis set file from the directory that <code>LIBAOINT_DATA_PATH</code> points to.
+      If that directory contains <code class="sample-input">basis/</code>, the basis set files under it are used.
+      If the environment variable is not set, <code>LIBINT_DATA_PATH</code> is used; if neither is set, the default directory chosen at build time is used.</p>
+
+    <h2>Switch basis sets at run time</h2>
+    <p>The three files in <code class="sample-input">docs/h2-basis/</code> in the repository contain basis set data for hydrogen. The program
+      <code>h2_basis_file</code> from the <a href="6-31g-file.html">file input example</a> takes the basis set name as its first argument. For example, the following command computes the same H₂ with cc-pVDZ.</p>
+    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./h2_basis_file <span class="sample-input">cc-pvdz</span></code></pre>
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">Basis set name argument</th><th scope="col">File name</th><th scope="col">Basis functions per hydrogen atom</th><th scope="col">Matrix S for H₂</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row"><code class="sample-input">sto-3g</code></th><td><a href="../../h2-basis/sto-3g.g94">sto-3g.g94</a></td><td>One s-type function</td><td>2 × 2</td></tr>
+        <tr><th scope="row"><code class="sample-input">6-31g</code> (default)</th><td><a href="../../h2-basis/6-31g.g94">6-31g.g94</a></td><td>Two s-type functions</td><td>4 × 4</td></tr>
+        <tr><th scope="row"><code class="sample-input">cc-pvdz</code></th><td><a href="../../h2-basis/cc-pvdz.g94">cc-pvdz.g94</a></td><td>Two s-type functions and three p-type components</td><td>10 × 10</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>These three files are for hydrogen only. To reproduce the matrices shown here, use the files above or
+      specify the <a href="../guide/basis-data.html#basis-versions">same data version and contraction settings</a>.</p>
+    <p>For molecules that contain other elements, you can generate the data with the bundled <code>tools/fetch_basis.py</code>
+      (which uses <code>basis_set_exchange</code>) or download them in Gaussian94 format from the Basis Set Exchange website.
+      For example, for cc-pVDZ on a water molecule, run <code>python3 tools/fetch_basis.py --elements H,O cc-pvdz</code> to create
+      <code class="sample-input">basis/cc-pvdz.g94</code>, and set <code>LIBAOINT_DATA_PATH=basis</code>.
+      For details, see <a href="../guide/basis-data.html">Preparing basis set data and passing it to libaoint</a>.
+      <a href="https://www.basissetexchange.org/">Get basis set data from the Basis Set Exchange</a></p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../guide/basis-data.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Preparing and passing basis set data</span></a>
+        <a class="page-nav-next" href="../overlap.html"><span class="page-nav-label">Contents →</span><span class="page-nav-title">Computing overlap integrals (contents)</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

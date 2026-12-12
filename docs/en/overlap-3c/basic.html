@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Three-center overlap integral of three s-type Gaussians | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../overlap-3c/basic.html">
+  <link rel="alternate" hreflang="en" href="basic.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../overlap-3c/basic.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../overlap-3c.html">Three-center overlap integrals</a></li>
+              <li aria-current="page">Example 1</li>
+            </ol>
+          </nav>
+          <nav aria-label="Examples">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="Example 1: Three-center overlap integral of three s-type Gaussians" aria-current="page">1</a></li>
+              <li><a href="h2-tensor.html" aria-label="Example 2: Computing the three-center overlap tensor of H₂">2</a></li>
+              <li><a href="deriv1.html" aria-label="Example 3: Computing first derivatives with respect to nuclear coordinates">3</a></li>
+              <li><a href="deriv2.html" aria-label="Example 4: Computing second derivatives with respect to nuclear coordinates">4</a></li>
+              <li><a href="c-api.html" aria-label="Example 5: Computing three-center overlap integrals from C">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 1 · API (A)</p>
+        <h1>Three-center overlap integral of three s-type Gaussians</h1>
+        <p class="lead">The three-center overlap integral of real basis functions a, b, and c is ⟨ab | c⟩ = ∫ a(r) b(r) c(r) d³r.
+          Here, two normalized s-type Gaussians a and b with exponent 1 bohr<sup>−2</sup> are placed 1 bohr apart on the x axis,
+          and a more diffuse s-type Gaussian c with exponent 0.5 bohr<sup>−2</sup> is placed at their midpoint.</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+
+    <h2>Input data</h2>
+    <p>In this example the basis functions are defined in the code. Each of the three shells is a single primitive Gaussian with angular momentum ℓ = <span class="sample-input">0</span> (s type)
+      contracted with the contraction coefficient <span class="sample-input">1.0</span>. a and b have the same shape and differ only in their centers; c differs in both its exponent and its center.</p>
+    <div class="input-grid">
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">Shells</th><th scope="col">Center coordinates (x, y, z) [bohr]</th><th scope="col">Exponent [bohr<sup>−2</sup>]</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">a</th><td class="sample-input">(0, 0, 0)</td><td class="sample-input">1.0</td></tr>
+        <tr><th scope="row">b</th><td class="sample-input">(1, 0, 0)</td><td class="sample-input">1.0</td></tr>
+        <tr><th scope="row">c</th><td class="sample-input">(0.5, 0, 0)</td><td class="sample-input">0.5</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <figure class="diagram">
+      <svg viewBox="0 0 380 190" role="img" aria-label="Identically shaped s-type Gaussians a and b placed at x = 0 and x = 1 bohr, and a more diffuse s-type Gaussian c placed at their midpoint, x = 0.5 bohr.">
+        <polyline points="20,147 28,146 37,145 46,143 54,141 62,139 71,136 80,133 88,129 96,125 105,120 114,115 122,111 130,106 139,101 148,97 156,93 164,89 173,87 182,86 190,85 198,86 207,87 216,89 224,93 232,97 241,101 250,106 258,111 266,115 275,120 284,125 292,129 300,133 309,136 318,139 326,141 334,143 343,145 352,146 360,147" fill="#0e5e56" fill-opacity="0.1" stroke="#0e5e56" stroke-width="2"/>
+        <polyline points="20,148 28,147 37,145 46,142 54,138 62,133 71,127 80,119 88,110 96,99 105,87 114,76 122,64 130,54 139,47 148,42 156,40 164,42 173,47 182,54 190,64 198,76 207,87 216,99 224,110 232,119 241,127 250,133 258,138 266,142 275,145 284,147 292,148 300,149 309,149 318,150 326,150 334,150 343,150 352,150 360,150" fill="none" stroke="#1b4f95" stroke-width="2"/>
+        <polyline points="20,150 28,150 37,150 46,150 54,150 62,150 71,149 80,149 88,148 96,147 105,145 114,142 122,138 130,133 139,127 148,119 156,110 164,99 173,87 182,76 190,64 198,54 207,47 216,42 224,40 232,42 241,47 250,54 258,64 266,76 275,87 284,99 292,110 300,119 309,127 318,133 326,138 334,142 343,145 352,147 360,148" fill="none" stroke="#a14a15" stroke-width="2" stroke-dasharray="6 3"/>
+        <path d="M20 150H360M156 150v6M190 150v6M224 150v6" stroke="#7a8a90" stroke-width="1"/>
+        <path d="M156 26H224M156 21v10M224 21v10" stroke="#14232c" stroke-width="1"/>
+        <g font-family="'STIX Two Text', 'Cambria Math', serif" font-size="16">
+          <text x="174" y="17" fill="#14232c" font-style="italic">R = 1</text>
+          <text x="88" y="70" fill="#1b4f95" font-style="italic">a</text>
+          <text x="284" y="70" fill="#a14a15" font-style="italic">b</text>
+          <text x="186" y="130" fill="#0e5e56" font-style="italic">c</text>
+          <text x="151" y="174" fill="#25353d">0</text>
+          <text x="180" y="174" fill="#25353d">0.5</text>
+          <text x="219" y="174" fill="#25353d">1</text>
+          <text x="318" y="174" fill="#25353d" font-style="italic">x / bohr</text>
+        </g>
+      </svg>
+    </figure>
+    </div>
+    <p>The product a(r) b(r) of the two Gaussians a and b is a Gaussian centered at the midpoint x = 0.5 bohr.
+      c is a function placed at that position that is more diffuse than a and b. This is the simplest picture of the situation in density fitting where an auxiliary basis function covers a product of orbital basis functions.</p>
+
+    <h2>Sample code</h2>
+    <p>Save the following code as <code>overlap3c.cpp</code>.</p>
+    <div class="code-key" role="group" aria-label="Code legend">
+      <span class="libaoint-api">libaoint API</span>
+      <span class="sample-input">input data and settings</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>overlap3c.cpp</span></div>
+    <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;cmath&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;numbers&gt;
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    <span class="libaoint-api">initialize</span>();
+
+    const <span class="libaoint-api">Shell::Contraction</span> <span class="sample-input">s{0, false, {1.0}}</span>;  // s-type, Cartesian, contraction coefficient 1
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">a{{1.0}, {s}, {0.0, 0.0, 0.0}}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">b{{1.0}, {s}, {1.0, 0.0, 0.0}}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">c{{0.5}, {s}, {0.5, 0.0, 0.0}}</span>;
+    <span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(<span class="sample-input">0</span>);
+
+    const double abc = engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)[0][0];
+    const double cab = engine.<span class="libaoint-api">compute</span>(<span class="sample-input">c</span>, <span class="sample-input">a</span>, <span class="sample-input">b</span>)[0][0];
+    const double exact = 8.0 / (5.0 * std::sqrt(5.0)) * std::pow(std::numbers::pi, -0.75) * std::exp(-0.5);
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(10)
+              &lt;&lt; "&lt;ab|c&gt; = " &lt;&lt; abc &lt;&lt; '\n'
+              &lt;&lt; "&lt;ca|b&gt; = " &lt;&lt; cab &lt;&lt; '\n'
+              &lt;&lt; "exact  = " &lt;&lt; exact &lt;&lt; '\n';
+
+    <span class="libaoint-api">finalize</span>();
+}</code></pre>
+    </div>
+    <h2>Arguments passed to libaoint</h2>
+    <dl class="args">
+      <dt><code><span class="libaoint-api">Shell::Contraction</span> <span class="sample-input">s{0, false, {1.0}}</span></code></dt>
+      <dd>The leading <code><span class="sample-input">0</span></code> is the angular momentum ℓ, and <code><span class="sample-input">false</span></code> is the
+        <code><span class="libaoint-api">pure</span></code> flag, here selecting the Cartesian type. The final <code><span class="sample-input">{1.0}</span></code> is the list of contraction coefficients;
+        pass one coefficient per primitive, in the same order as the exponents. All three shells use this same contraction.</dd>
+
+      <dt><code><span class="libaoint-api">Shell</span> <span class="sample-input">c{{0.5}, {s}, {0.5, 0.0, 0.0}}</span></code></dt>
+      <dd>The first argument is the list of exponents, the second is the list of contractions, and the third is the center.
+        c has a smaller exponent than a and b, so it is a more diffuse function. By default, <code><span class="libaoint-api">Shell</span></code> normalizes this s-type function.</dd>
+
+      <dt><code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(<span class="sample-input">0</span>)</code></dt>
+      <dd>Creates the engine for three-center overlap integrals. The first argument, <code><span class="sample-input">0</span></code>, is the maximum angular momentum among the shells used.
+        The omitted second argument (the derivative order) defaults to 0, so the engine computes the integral values themselves.
+        Unlike the two-center <code class="libaoint-api">Engine</code>, it does not take an operator or a maximum number of primitives.</dd>
+
+      <dt><code>engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)[0][0]</code></dt>
+      <dd>Computes ⟨ab | c⟩ for the three shells passed.
+        The first <code>[0]</code> selects the shell set; at derivative order 0 there is only one shell set. The second <code>[0]</code> reads its first element.
+        In this example each shell has one basis function, so the result has a single element.
+        For shells of p type and higher, the result is a row-major array of (number of components of a) × (number of components of b) × (number of components of c)
+        (<a href="../overlap-3c.html#conventions">Order of results</a>).
+        The array is overwritten by the next computation, so each value is copied into a <code>double</code>.</dd>
+
+      <dt><code>engine.<span class="libaoint-api">compute</span>(<span class="sample-input">c</span>, <span class="sample-input">a</span>, <span class="sample-input">b</span>)[0][0]</code></dt>
+      <dd>Computes ⟨ca | b⟩ by passing the same three shells in a different order. The value of the integral does not depend on the argument order.
+        For shells with more than one component, the order of the results changes with the argument order.</dd>
+
+      <dt><code><span class="libaoint-api">initialize</span>()</code> and <code><span class="libaoint-api">finalize</span>()</code></dt>
+      <dd>The libint2-compatible startup and shutdown calls. <code><span class="libaoint-api">finalize</span>()</code> resets settings such as diagnostic output and the ordering of spherical harmonics to their defaults and
+        releases the internal caches of the calling thread. libaoint's integral computation itself works without calling them.</dd>
+    </dl>
+
+    <h2 id="build">Build and run</h2>
+    <p>On Linux, place <code>overlap3c.cpp</code> in the root of the libaoint repository and
+      run the following commands in that directory. If you have already built the library, the first two lines are not needed.</p>
+    <pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+cmake --build build --target libaoint --parallel
+c++ -std=c++20 -Iinclude overlap3c.cpp build/libaoint.a -pthread -o overlap3c
+./overlap3c</code></pre>
+
+    <h2 id="result">Results</h2>
+    <pre><code>&lt;ab|c&gt; = 0.1839184656
+&lt;ca|b&gt; = 0.1839184656
+exact  = 0.1839184656</code></pre>
+    <p>⟨ca | b⟩, with the arguments permuted, has the same value. The last line is the value obtained from the following analytic formula.</p>
+    <ul>
+      <li>The sum of the three exponents is η = α + β + γ = 2.5, and the center of the product is G = (αA + βB + γC)/η = (0.5, 0, 0), which coincides with the center of c.</li>
+      <li>The exponential factor is exp[−(αβ|A − B|² + αγ|A − C|² + βγ|B − C|²)/η] = exp[−(1 + 0.125 + 0.125)/2.5] = exp(−½).</li>
+      <li>The product of the s-type normalization factors (2α/π)<sup>3/4</sup> is 2<sup>3/2</sup> π<sup>−9/4</sup>. Multiplying this by (π/η)<sup>3/2</sup> and the exponential factor gives
+        ⟨ab | c⟩ = 8/(5√5) · π<sup>−3/4</sup> · exp(−½).</li>
+    </ul>
+    <p>Three-center overlap values have units of bohr<sup>−3/2</sup>. There is no reference value fixed by normalization, like ⟨a | a⟩ = 1 for the two-center overlap.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../overlap-3c.html"><span class="page-nav-label">← Contents</span><span class="page-nav-title">Computing three-center overlap integrals (contents)</span></a>
+        <a class="page-nav-next" href="h2-tensor.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Example 2: Computing the three-center overlap tensor of H₂</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Creating a BasisContext from host-side data | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../guide/basis-context.html">
+  <link rel="alternate" hreflang="en" href="basis-context.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides" aria-current="true">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../guide/basis-context.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#guides">Embedding guides</a></li>
+              <li aria-current="page">03</li>
+            </ol>
+          </nav>
+          <nav aria-label="Embedding guides">
+            <ol class="pager">
+              <li><a href="basis-data.html" aria-label="02: Preparing and passing basis set data">02</a></li>
+              <li><a href="basis-context.html" aria-label="03: Creating a BasisContext from host-side data" aria-current="page">03</a></li>
+              <li><a href="matrices.html" aria-label="04: Computing integrals as whole matrices and tensors">04</a></li>
+              <li><a href="gradient-hessian.html" aria-label="05: Accumulating derivatives into gradients and Hessians">05</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">GUIDE 03 · Embedding</p>
+        <h1>Creating a BasisContext from host-side data</h1>
+        <p class="lead">A molecular orbital program such as an SCF code holds the nuclear coordinates and the basis set data in memory once it has read its input file.
+          This page explains how to create a libaoint <code class="libaoint-api">BasisContext</code> from that data,
+          for C++ structs, flat arrays, C, and Fortran in turn.
+          Once created, a <code class="libaoint-api">BasisContext</code> can be reused for computing every integral and its derivatives.</p>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#entry"><span class="toc-num">01</span>Choosing an entry point</a></li>
+        <li><a href="#from-shells"><span class="toc-num">02</span>From C++ structs</a></li>
+        <li><a href="#conventions"><span class="toc-num">03</span>Conventions for the data you pass</a></li>
+        <li><a href="#from-flat"><span class="toc-num">04</span>From flat arrays</a></li>
+        <li><a href="#c"><span class="toc-num">05</span>From C</a></li>
+        <li><a href="#fortran"><span class="toc-num">06</span>From Fortran</a></li>
+        <li><a href="#geometry"><span class="toc-num">07</span>When the coordinates change</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="entry"><span class="sec-num">01</span>Choosing an entry point</h2>
+      <p>A <code class="libaoint-api">BasisContext</code> is an immutable object that holds the ordered list of shells, the basis function indices of each shell, and the mapping from shells to atoms.
+        It validates the values of all shells and computes the indices when it is created, so later integral calls only need shell numbers.
+        Create it in one of the following ways, depending on how the host stores its data.</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Host-side data</th><th scope="col">API to use</th><th scope="col">Description</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">One struct per shell (C++)</th>
+            <td><code><span class="libaoint-api">BasisContext</span>(shells, shell2atom)</code></td>
+            <td>Pass an array of <code class="libaoint-api">Shell</code> objects and an array giving the index of the atom each shell belongs to (<a href="#from-shells">Section 02</a>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Contiguous arrays of angular momenta, exponents, coefficients, and coordinates (C++)</th>
+            <td><code><span class="libaoint-api">BasisContext::from_flat</span>(…)</code></td>
+            <td>Pass the arrays as they are, without creating <code class="libaoint-api">Shell</code> objects (<a href="#from-flat">Section 04</a>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Contiguous arrays (C, Fortran)</th>
+            <td><code><span class="libaoint-api">libaoint_basis_create_flat</span>(…)</code></td>
+            <td>A C function with the same arguments as <code>from_flat</code> (<a href="#c">Section 05</a> and <a href="#fortran">Section 06</a>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Basis set file (<code>.g94</code>) and coordinates</th>
+            <td><code><span class="libaoint-api">BasisContext</span>(basis)</code></td>
+            <td>Create a <code class="libaoint-api">BasisSet</code> from the file and pass it (<a href="basis-data.html">Guide 02: basis set data</a>)</td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h2 id="from-shells"><span class="sec-num">02</span>Creating from C++ structs</h2>
+      <p>As an example, suppose the host stores its data in structs like the following, <code class="sample-input">HostAtom</code> (atom) and <code class="sample-input">HostShell</code> (shell).
+        The header <code>host_h2o.hpp</code> collects the H₂O coordinates (bohr) and STO-3G basis set data, the function <code>make_context</code> that creates a <code class="libaoint-api">BasisContext</code>,
+        and the function <code>point_charges</code> that creates the point charges for nuclear attraction.
+        The samples in <a href="matrices.html">Guide 04</a> and <a href="gradient-hessian.html">Guide 05</a> use this header too.
+        <a href="host_h2o.hpp" download>Download host_h2o.hpp</a></p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>host_h2o.hpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+//
+// Example of the molecule and basis set data held by an SCF program (H2O / STO-3G), and
+// the function make_context that converts them into a libaoint BasisContext
+#pragma once
+
+#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+
+#include &lt;array&gt;
+#include &lt;utility&gt;
+#include &lt;vector&gt;
+
+struct <span class="sample-input">HostAtom</span> {
+    int Z;                        // atomic number (used for the point charges of nuclear attraction)
+    std::array&lt;double, 3&gt; xyz;    // nuclear coordinates [bohr]
+};
+
+struct <span class="sample-input">HostShell</span> {
+    int atom;                     // index of the atom the shell belongs to (0 .. atoms.size() - 1)
+    int l;                        // angular momentum (0 = s, 1 = p, 2 = d, ...)
+    bool pure;                    // false: Cartesian, true: real spherical harmonics
+    std::vector&lt;double&gt; alpha;    // primitive exponents [bohr^-2]
+    std::vector&lt;double&gt; coeff;    // contraction coefficients (may be left unnormalized)
+};
+
+// Nuclei of H2O (in the yz plane, bohr)
+inline std::vector&lt;<span class="sample-input">HostAtom</span>&gt; <span class="sample-input">h2o_atoms</span>()
+{
+    return {
+        {8, {0.0,  0.0,    0.0}},     // 0: O
+        {1, {0.0,  1.4305, 1.1072}},  // 1: H1
+        {1, {0.0, -1.4305, 1.1072}},  // 2: H2
+    };
+}
+
+// STO-3G basis set. The SP shell of O is stored as two shells: an s component (l = 0) and a p component (l = 1)
+// Exponents and coefficients are the STO-3G data, version 1, from Basis Set Exchange (https://www.basissetexchange.org)
+// Original paper: W. J. Hehre, R. F. Stewart, J. A. Pople, J. Chem. Phys. 51, 2657 (1969)
+inline std::vector&lt;<span class="sample-input">HostShell</span>&gt; <span class="sample-input">h2o_sto3g_shells</span>()
+{
+    const std::vector&lt;double&gt; o1s{130.7093214, 23.80886605, 6.443608313};
+    const std::vector&lt;double&gt; o2sp{5.033151319, 1.169596125, 0.3803889600};
+    const std::vector&lt;double&gt; h1s{3.425250914, 0.6239137298, 0.1688554040};
+    const std::vector&lt;double&gt; c1s{0.1543289673, 0.5353281423, 0.4446345422};
+    return {
+        {0, 0, false, o1s, c1s},                                                  // O 1s
+        {0, 0, false, o2sp, {-0.09996722919, 0.3995128261, 0.7001154689}},       // O 2s
+        {0, 1, false, o2sp, {0.1559162750, 0.6076837186, 0.3919573931}},         // O 2p
+        {1, 0, false, h1s, c1s},                                                  // H1 1s
+        {2, 0, false, h1s, c1s},                                                  // H2 1s
+    };
+}
+
+// Create a BasisContext from the host-side data. Each shell is centered on the atom it belongs to
+inline <span class="libaoint-api">libaoint::BasisContext</span> make_context(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                           const std::vector&lt;<span class="sample-input">HostShell</span>&gt;&amp; host_shells)
+{
+    std::vector&lt;<span class="libaoint-api">libaoint::Shell</span>&gt; shells;
+    std::vector&lt;int&gt; shell2atom;
+    shells.reserve(host_shells.size());
+    shell2atom.reserve(host_shells.size());
+    for (const <span class="sample-input">HostShell</span>&amp; hs : host_shells) {
+        shells.emplace_back(hs.alpha,
+                            std::vector&lt;<span class="libaoint-api">libaoint::Shell::Contraction</span>&gt;{{hs.l, hs.pure, hs.coeff}},
+                            atoms[hs.atom].xyz);
+        shell2atom.push_back(hs.atom);
+    }
+    return <span class="libaoint-api">libaoint::BasisContext</span>(shells, shell2atom);
+}
+
+// Point charges for nuclear attraction (atomic numbers and nuclear coordinates). The i-th charge is the i-th atom
+inline std::vector&lt;std::pair&lt;double, std::array&lt;double, 3&gt;&gt;&gt; point_charges(
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms)
+{
+    std::vector&lt;std::pair&lt;double, std::array&lt;double, 3&gt;&gt;&gt; charges;
+    for (const <span class="sample-input">HostAtom</span>&amp; a : atoms) {
+        charges.push_back({static_cast&lt;double&gt;(a.Z), a.xyz});
+    }
+    return charges;
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>shells.emplace_back(hs.alpha, {{hs.l, hs.pure, hs.coeff}}, atoms[hs.atom].xyz)</code></dt>
+        <dd>Creates one shell. The arguments are the array of primitive exponents, the contraction (angular momentum, <code>pure</code> flag, and contraction coefficients), and the coordinates of the center.
+          For the center, pass the coordinates of the atom the shell belongs to.</dd>
+
+        <dt><code>shell2atom.push_back(hs.atom)</code></dt>
+        <dd>Lists the index of the atom each shell belongs to, in the same order as the shells. It is used when accumulating derivatives into the gradient with respect to nuclear coordinates (<a href="gradient-hessian.html">Guide 05</a>).</dd>
+
+        <dt><code><span class="libaoint-api">BasisContext</span>(shells, shell2atom)</code></dt>
+        <dd>Assigns indices to the basis functions, starting from 0, in the order of the shells.</dd>
+
+        <dt><code>point_charges(atoms)</code></dt>
+        <dd>The array of point charges passed to the nuclear attraction integrals. Each element is a (charge, coordinates) pair, and the charge of a nucleus is its atomic number (<a href="matrices.html">Guide 04</a>).</dd>
+      </dl>
+
+      <p>The following program checks the correspondence between shells and basis functions in the resulting <code class="libaoint-api">BasisContext</code>. Save it as <code>basis_context.cpp</code>.</p>
+      <div class="code-block">
+        <div class="code-head"><span>basis_context.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;iostream&gt;
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const std::vector&lt;<span class="sample-input">HostShell</span>&gt; host_shells = <span class="sample-input">h2o_sto3g_shells</span>();
+
+    const <span class="libaoint-api">libaoint::BasisContext</span> context = make_context(atoms, host_shells);
+
+    std::cout &lt;&lt; "nshells = " &lt;&lt; context.<span class="libaoint-api">nshells</span>()
+              &lt;&lt; ", nbf = " &lt;&lt; context.<span class="libaoint-api">nbf</span>()
+              &lt;&lt; ", natoms = " &lt;&lt; context.<span class="libaoint-api">natoms</span>() &lt;&lt; '\n';
+    for (int sh = 0; sh &lt; context.<span class="libaoint-api">nshells</span>(); ++sh) {
+        const std::size_t first = context.<span class="libaoint-api">shell_bf_offset</span>(sh);
+        std::cout &lt;&lt; "shell " &lt;&lt; sh
+                  &lt;&lt; ": atom " &lt;&lt; context.<span class="libaoint-api">shell_atom</span>(sh)
+                  &lt;&lt; ", l = " &lt;&lt; context.<span class="libaoint-api">shell_l</span>(sh)
+                  &lt;&lt; ", functions " &lt;&lt; first &lt;&lt; " .. " &lt;&lt; first + context.<span class="libaoint-api">shell_size</span>(sh) - 1
+                  &lt;&lt; '\n';
+    }
+}</code></pre>
+      </div>
+      <h3>Build and run</h3>
+      <p>Put <code>host_h2o.hpp</code> and <code>basis_context.cpp</code> in the top directory of the repository
+        and link against the <code>build/libaoint.a</code> produced by the <a href="../overlap.html#build">build steps</a>.</p>
+      <pre><code>c++ -std=c++20 -Iinclude basis_context.cpp build/libaoint.a -pthread -o basis_context
+./basis_context</code></pre>
+      <h3>Results</h3>
+      <pre><code>nshells = 5, nbf = 7, natoms = 3
+shell 0: atom 0, l = 0, functions 0 .. 0
+shell 1: atom 0, l = 0, functions 1 .. 1
+shell 2: atom 0, l = 1, functions 2 .. 4
+shell 3: atom 1, l = 0, functions 5 .. 5
+shell 4: atom 2, l = 0, functions 6 .. 6</code></pre>
+      <p>Basis functions are indexed in shell order. The O 2p shell (shell 2) has three basis functions, 2, 3, and 4 (p<sub>x</sub>, p<sub>y</sub>, p<sub>z</sub>).
+        <code>natoms</code> is the largest value in <code>shell2atom</code> plus 1.</p>
+
+      <h2 id="conventions"><span class="sec-num">03</span>Conventions for the data you pass</h2>
+      <dl>
+        <dt>Coordinate units</dt>
+        <dd>Pass coordinates in <strong>bohr</strong>. If the host stores them in Å,
+          multiply by <code class="libaoint-api">libaoint::angstrom_to_bohr</code> (the CODATA 2018 value) before passing them.</dd>
+
+        <dt>Exponents and contraction coefficients</dt>
+        <dd>Exponents are positive values in <strong>bohr<sup>−2</sup></strong>. For contraction coefficients, you can pass the values found in the Basis Set Exchange or in basis set files
+          (coefficients for normalized primitives) as they are. By default, the normalization factors of the primitives are folded into the coefficients and the contraction as a whole is then renormalized
+          (fourth argument <code>true</code> of <code class="libaoint-api">Shell</code>; <code>embed_norm = 1</code> in <code>from_flat</code>).
+          To pass coefficients that already include the normalization factors, specify <code>false</code> or <code>0</code>, respectively.</dd>
+
+        <dt>Angular momentum and the <code>pure</code> flag</dt>
+        <dd>The angular momentum ℓ is 0 (s), 1 (p), 2 (d), and so on. If <code>pure</code> is false (0), the shell has (ℓ + 1)(ℓ + 2)/2 Cartesian basis functions;
+          if it is true (nonzero), it has 2ℓ + 1 real spherical harmonic basis functions.</dd>
+
+        <dt>One contraction per shell</dt>
+        <dd>A shell in which several contractions share one set of exponents, such as the SP shells of STO-3G or 6-31G, is passed as a separate shell for each contraction
+          (O 2s and O 2p in <code>host_h2o.hpp</code>). The same applies to generally contracted basis sets.</dd>
+
+        <dt>The atom each shell belongs to: <code>shell2atom</code></dt>
+        <dd>An array of length nshells holding the index of the atom each shell belongs to (0 to natoms − 1).
+          Use −1 for a center that does not belong to any atom (for example a function placed at a bond midpoint). You can omit the array if you only need integral values, but it is required when you use derivatives.</dd>
+
+        <dt>Order of basis functions</dt>
+        <dd>Basis functions are ordered by shell. The first index of shell sh is <code>context.<span class="libaoint-api">shell_bf_offset</span>(sh)</code>
+          and the number of functions is <code>context.<span class="libaoint-api">shell_size</span>(sh)</code> (the array for all shells is <code>context.<span class="libaoint-api">shell2bf</span>()</code>).
+          Within a shell, Cartesian components are in CCA order (xx, xy, xz, yy, yz, zz for a d shell), and real spherical harmonic components are in the order m = −ℓ, …, +ℓ by default.
+          You can change the real spherical harmonic order to m = 0, +1, −1, … (the Gaussian-style order) with <code class="libaoint-api">libaoint::set_solid_harmonics_ordering</code>
+          before creating an <code class="libaoint-api">Evaluator</code>. If the host's order differs from these, reorder the rows and columns of the results.</dd>
+      </dl>
+
+      <h2 id="from-flat"><span class="sec-num">04</span>Creating from flat arrays (C++)</h2>
+      <p>If the host holds contiguous arrays packed with the values of all shells, rather than one struct per shell,
+        pass the arrays as they are to <code class="libaoint-api">BasisContext::from_flat</code>.
+        The values are copied into the <code class="libaoint-api">BasisContext</code>, so you may free the arrays after it is created.</p>
+      <pre><code>const <span class="libaoint-api">BasisContext</span> context = <span class="libaoint-api">BasisContext::from_flat</span>(
+    nshells, l, pure, nprim, alpha, coeff, origin,
+    1,              // embed_norm: 1 = normalize the contraction coefficients (default)
+    shell2atom);    // atom indices; nullptr if not needed</code></pre>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Argument</th><th scope="col">Length</th><th scope="col">Contents</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code>nshells</code></th><td>—</td><td>Number of shells</td></tr>
+          <tr><th scope="row"><code>l</code></th><td>nshells</td><td>Angular momentum of each shell</td></tr>
+          <tr><th scope="row"><code>pure</code></th><td>nshells</td><td>0 = Cartesian, nonzero = real spherical harmonics</td></tr>
+          <tr><th scope="row"><code>nprim</code></th><td>nshells</td><td>Number of primitives in each shell (<code>std::size_t</code>)</td></tr>
+          <tr><th scope="row"><code>alpha</code></th><td>Σ nprim</td><td>Exponents packed in shell order [bohr<sup>−2</sup>]</td></tr>
+          <tr><th scope="row"><code>coeff</code></th><td>Σ nprim</td><td>Contraction coefficients packed in the same order as <code>alpha</code></td></tr>
+          <tr><th scope="row"><code>origin</code></th><td>3 × nshells</td><td>The x, y, z of each shell's center, in order [bohr]</td></tr>
+          <tr><th scope="row"><code>embed_norm</code></th><td>—</td><td>1 = normalize the contraction coefficients (default), 0 = use them as is</td></tr>
+          <tr><th scope="row"><code>shell2atom</code></th><td>nshells</td><td>Index of the atom each shell belongs to; <code>nullptr</code> if not needed</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h2 id="c"><span class="sec-num">05</span>Creating from C</h2>
+      <p><code>&lt;libaoint/c_api.h&gt;</code> collects the functions callable from C99.
+        The arguments of <code><span class="libaoint-api">libaoint_basis_create_flat</span></code> are in the same order as those of <code>from_flat</code>.
+        The following program creates a basis from flat arrays for H₂O / STO-3G and computes the whole overlap matrix. Save it as <code>basis_flat.c</code>.</p>
+      <div class="code-block">
+        <div class="code-head"><span>basis_flat.c</span></div>
+      <pre><code>/* SPDX-License-Identifier: Apache-2.0 */
+#include <span class="libaoint-api">&lt;libaoint/c_api.h&gt;</span>
+
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+int main(void)
+{
+    /* H2O / STO-3G held as flat arrays of 5 shells (coordinates in bohr) */
+    enum { NSHELLS = 5 };
+    const int l[NSHELLS] = {0, 0, 1, 0, 0};
+    const int pure[NSHELLS] = {0, 0, 0, 0, 0};
+    const size_t nprim[NSHELLS] = {3, 3, 3, 3, 3};
+    /* STO-3G, Basis Set Exchange, data version 1 (Hehre et al., 1969, DOI 10.1063/1.1672392) */
+    const double alpha[] = {
+        130.7093214, 23.80886605, 6.443608313,      /* O 1s */
+        5.033151319, 1.169596125, 0.3803889600,     /* O 2s */
+        5.033151319, 1.169596125, 0.3803889600,     /* O 2p */
+        3.425250914, 0.6239137298, 0.1688554040,    /* H1 1s */
+        3.425250914, 0.6239137298, 0.1688554040};   /* H2 1s */
+    const double coeff[] = {
+        0.1543289673, 0.5353281423, 0.4446345422,
+        -0.09996722919, 0.3995128261, 0.7001154689,
+        0.1559162750, 0.6076837186, 0.3919573931,
+        0.1543289673, 0.5353281423, 0.4446345422,
+        0.1543289673, 0.5353281423, 0.4446345422};
+    const double origin[3 * NSHELLS] = {
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0,
+        0.0, 1.4305, 1.1072,
+        0.0, -1.4305, 1.1072};
+    const int shell2atom[NSHELLS] = {0, 0, 0, 1, 2};
+
+    <span class="libaoint-api">libaoint_basis_t</span>* basis = <span class="libaoint-api">libaoint_basis_create_flat</span>(
+        NSHELLS, l, pure, nprim, alpha, coeff, origin, 1, shell2atom);
+    if (basis == NULL) {
+        fprintf(stderr, "libaoint: %s\n", <span class="libaoint-api">libaoint_last_error</span>());
+        return 1;
+    }
+
+    /* Compute the whole overlap matrix S (ket_basis = NULL means the same basis as bra) */
+    <span class="libaoint-api">libaoint_evaluator_t</span>* ev = <span class="libaoint-api">libaoint_evaluator_create</span>(
+        basis, NULL, <span class="libaoint-api">LIBAOINT_OP_OVERLAP</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0);
+    <span class="libaoint-api">libaoint_workspace_t</span>* ws = <span class="libaoint-api">libaoint_workspace_create</span>(0);
+    const size_t nbf = <span class="libaoint-api">libaoint_basis_nbf</span>(basis);
+    double* S = malloc(nbf * nbf * sizeof(double));
+    if (ev == NULL || ws == NULL || S == NULL
+        || <span class="libaoint-api">libaoint_evaluator_compute_matrix</span>(ev, S, ws) != <span class="libaoint-api">LIBAOINT_OK</span>) {
+        fprintf(stderr, "libaoint: %s\n", <span class="libaoint-api">libaoint_last_error</span>());
+        return 1;
+    }
+
+    for (size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (size_t nu = 0; nu &lt; nbf; ++nu) {
+            printf("%10.6f", S[mu * nbf + nu]);
+        }
+        printf("\n");
+    }
+
+    free(S);
+    <span class="libaoint-api">libaoint_workspace_destroy</span>(ws);
+    <span class="libaoint-api">libaoint_evaluator_destroy</span>(ev);
+    <span class="libaoint-api">libaoint_basis_destroy</span>(basis);
+    return 0;
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_OVERLAP</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code></dt>
+        <dd>The arguments are the bra basis, the ket basis (<code>NULL</code> means the same as bra), the integral type, the bra-ket form (<code>AUTO</code> chooses it from the integral type),
+          the derivative order, and the screening threshold (0 disables screening).</dd>
+
+        <dt><code><span class="libaoint-api">libaoint_evaluator_compute_matrix</span>(ev, S, ws)</code></dt>
+        <dd>Writes the overlap matrix in row-major order into the array <code>S</code> of length nbf × nbf. Returns <code>LIBAOINT_OK</code> (0) on success.</dd>
+
+        <dt><code><span class="libaoint-api">libaoint_last_error</span>()</code></dt>
+        <dd>Functions that create objects return <code>NULL</code> on failure, and the other functions return a nonzero status code. Use this function to get the reason for the failure.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>For a C program, also link the C++ standard library (<code>-lstdc++</code>) and the math library (<code>-lm</code>).</p>
+      <pre><code>cc -std=c99 -Iinclude basis_flat.c build/libaoint.a -lstdc++ -lm -pthread -o basis_flat
+./basis_flat</code></pre>
+      <h3>Results</h3>
+      <pre><code>  1.000000  0.236704  0.000000  0.000000  0.000000  0.053972  0.053972
+  0.236704  1.000000  0.000000  0.000000  0.000000  0.474778  0.474778
+  0.000000  0.000000  1.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  1.000000  0.000000  0.311130 -0.311130
+  0.000000  0.000000  0.000000  0.000000  1.000000  0.240813  0.240813
+  0.053972  0.474778  0.000000  0.311130  0.240813  1.000000  0.251690
+  0.053972  0.474778  0.000000 -0.311130  0.240813  0.251690  1.000000</code></pre>
+      <p>Because the molecule lies in the yz plane, O 2p<sub>x</sub> (index 2), which is perpendicular to the plane, does not overlap with the other basis functions, and those elements are 0.
+        The overlaps of O 2p<sub>y</sub> (index 3) with H1 and H2 have opposite signs, because H1 is on the +y side and H2 on the −y side.</p>
+
+      <h2 id="fortran"><span class="sec-num">06</span>Creating from Fortran</h2>
+      <p>From Fortran, call the same C functions through <code>iso_c_binding</code>.
+        The following program declares the interfaces of the functions it uses in the module <code>libaoint_c</code> and performs the same calculation as <a href="#c">Section 05</a>.
+        Save it as <code>basis_flat.f90</code>.</p>
+      <div class="code-block">
+        <div class="code-head"><span>basis_flat.f90</span></div>
+      <pre><code>! SPDX-License-Identifier: Apache-2.0
+module libaoint_c
+    use, intrinsic :: iso_c_binding
+    implicit none
+    integer(c_int), parameter :: <span class="libaoint-api">LIBAOINT_OP_OVERLAP</span> = 0, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span> = -1
+    interface
+        type(c_ptr) function <span class="libaoint-api">libaoint_basis_create_flat</span>(nshells, l, pure, nprim, alpha, coeff, &amp;
+                origin, embed_norm, shell2atom) bind(C)
+            import :: c_ptr, c_size_t, c_int, c_double
+            integer(c_size_t), value :: nshells
+            integer(c_int), intent(in) :: l(*), pure(*)
+            integer(c_size_t), intent(in) :: nprim(*)
+            real(c_double), intent(in) :: alpha(*), coeff(*), origin(*)
+            integer(c_int), value :: embed_norm
+            integer(c_int), intent(in) :: shell2atom(*)
+        end function
+        integer(c_size_t) function <span class="libaoint-api">libaoint_basis_nbf</span>(basis) bind(C)
+            import :: c_ptr, c_size_t
+            type(c_ptr), value :: basis
+        end function
+        type(c_ptr) function <span class="libaoint-api">libaoint_evaluator_create</span>(bra, ket, oper, braket, deriv_order, &amp;
+                precision) bind(C)
+            import :: c_ptr, c_int, c_double
+            type(c_ptr), value :: bra, ket
+            integer(c_int), value :: oper, braket, deriv_order
+            real(c_double), value :: precision
+        end function
+        type(c_ptr) function <span class="libaoint-api">libaoint_workspace_create</span>(reserve) bind(C)
+            import :: c_ptr, c_size_t
+            integer(c_size_t), value :: reserve
+        end function
+        integer(c_int) function <span class="libaoint-api">libaoint_evaluator_compute_matrix</span>(ev, out, ws) bind(C)
+            import :: c_ptr, c_int, c_double
+            type(c_ptr), value :: ev, ws
+            real(c_double), intent(out) :: out(*)
+        end function
+        subroutine <span class="libaoint-api">libaoint_workspace_destroy</span>(ws) bind(C)
+            import :: c_ptr
+            type(c_ptr), value :: ws
+        end subroutine
+        subroutine <span class="libaoint-api">libaoint_evaluator_destroy</span>(ev) bind(C)
+            import :: c_ptr
+            type(c_ptr), value :: ev
+        end subroutine
+        subroutine <span class="libaoint-api">libaoint_basis_destroy</span>(basis) bind(C)
+            import :: c_ptr
+            type(c_ptr), value :: basis
+        end subroutine
+    end interface
+end module
+
+program basis_flat
+    use libaoint_c
+    implicit none
+    integer(c_size_t), parameter :: nshells = 5
+    integer(c_int) :: l(5) = [0, 0, 1, 0, 0], pure(5) = 0
+    integer(c_size_t) :: nprim(5) = 3
+    ! Atom indices are 0-based, as in C
+    integer(c_int) :: shell2atom(5) = [0, 0, 0, 1, 2]
+    ! STO-3G, Basis Set Exchange, data version 1 (Hehre et al., 1969, DOI 10.1063/1.1672392)
+    real(c_double) :: alpha(15) = [130.7093214d0, 23.80886605d0, 6.443608313d0, &amp;
+        5.033151319d0, 1.169596125d0, 0.3803889600d0, 5.033151319d0, 1.169596125d0, &amp;
+        0.3803889600d0, 3.425250914d0, 0.6239137298d0, 0.1688554040d0, &amp;
+        3.425250914d0, 0.6239137298d0, 0.1688554040d0]
+    real(c_double) :: coeff(15) = [0.1543289673d0, 0.5353281423d0, 0.4446345422d0, &amp;
+        -0.09996722919d0, 0.3995128261d0, 0.7001154689d0, &amp;
+        0.1559162750d0, 0.6076837186d0, 0.3919573931d0, &amp;
+        0.1543289673d0, 0.5353281423d0, 0.4446345422d0, &amp;
+        0.1543289673d0, 0.5353281423d0, 0.4446345422d0]
+    ! origin(1:3, sh) is the center of shell sh [bohr]
+    real(c_double) :: origin(3, 5) = reshape([0d0, 0d0, 0d0, 0d0, 0d0, 0d0, 0d0, 0d0, 0d0, &amp;
+        0d0, 1.4305d0, 1.1072d0, 0d0, -1.4305d0, 1.1072d0], [3, 5])
+    real(c_double), allocatable :: s(:, :)
+    type(c_ptr) :: basis, ev, ws
+    integer(c_size_t) :: nbf
+    integer :: mu
+
+    basis = <span class="libaoint-api">libaoint_basis_create_flat</span>(nshells, l, pure, nprim, alpha, coeff, origin, 1, shell2atom)
+    nbf = <span class="libaoint-api">libaoint_basis_nbf</span>(basis)
+    ev = <span class="libaoint-api">libaoint_evaluator_create</span>(basis, c_null_ptr, <span class="libaoint-api">LIBAOINT_OP_OVERLAP</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, &amp;
+        0, 0d0)
+    ws = <span class="libaoint-api">libaoint_workspace_create</span>(0_c_size_t)
+    allocate(s(nbf, nbf))
+    if (<span class="libaoint-api">libaoint_evaluator_compute_matrix</span>(ev, s, ws) /= 0) stop 1
+
+    do mu = 1, int(nbf)
+        print '(7f10.6)', s(:, mu)
+    end do
+
+    call <span class="libaoint-api">libaoint_workspace_destroy</span>(ws)
+    call <span class="libaoint-api">libaoint_evaluator_destroy</span>(ev)
+    call <span class="libaoint-api">libaoint_basis_destroy</span>(basis)
+end program</code></pre>
+      </div>
+      <ul>
+        <li>Pass <code>size_t</code> arguments as <code>integer(c_size_t)</code> and <code>int</code> arguments as <code>integer(c_int)</code>.</li>
+        <li>Atom indices in <code>shell2atom</code> count from 0, as in C.</li>
+        <li><code>origin(3, nshells)</code> is column-major, so the x, y, z of each shell are contiguous and the layout is the same as that of the C array.</li>
+        <li>libaoint writes matrices in row-major order, so the Fortran array <code>s(nbf, nbf)</code> receives the transposed matrix.
+          For a symmetric matrix such as the overlap matrix this makes no difference. Transpose nonsymmetric matrices before use, for example when the bra and ket bases differ.</li>
+      </ul>
+      <h3>Build and run</h3>
+      <pre><code>gfortran basis_flat.f90 build/libaoint.a -lstdc++ -lm -pthread -o basis_flat_f
+./basis_flat_f</code></pre>
+      <p>The output is the same as that of the C program in <a href="#c">Section 05</a>.</p>
+
+      <h2 id="geometry"><span class="sec-num">07</span>When the nuclear coordinates change</h2>
+      <ul>
+        <li>A <code class="libaoint-api">BasisContext</code> cannot be modified after it is created. When the nuclear coordinates change, as in a geometry optimization or numerical differentiation,
+          create a new <code class="libaoint-api">BasisContext</code> with the new coordinates and create the <code class="libaoint-api">Evaluator</code> objects again as well.
+          The sample in <a href="gradient-hessian.html">Guide 05</a> calls <code>make_context</code> every time it displaces a coordinate for numerical differentiation.</li>
+        <li>While the coordinates stay the same (for example across SCF iterations), keep using the same <code class="libaoint-api">BasisContext</code> and <code class="libaoint-api">Evaluator</code>.</li>
+        <li>A <code>const</code> <code class="libaoint-api">BasisContext</code> and <code class="libaoint-api">Evaluator</code> can be used from several threads at the same time.
+          Give each thread its own <code class="libaoint-api">Workspace</code> (<a href="matrices.html#block">parallelization in Guide 04</a>).</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="basis-data.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">02: Preparing and passing basis set data</span></a>
+        <a class="page-nav-next" href="matrices.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">04: Computing integrals as whole matrices and tensors</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

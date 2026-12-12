@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Generation-time expansion of recurrences and multi-stage CSE code generation | libaoint</title>
+  <meta name="description" content="This note explains how the PH+MD code generator (tools/phmd_codegen) fully expands the McMurchie–Davidson recurrences into exact integer-coefficient polynomials at generation time and reduces the operation count with cross-component accumulator CSE, Brayton–McMullen rectangle covering, the bipartite tensor network TN-UV, and 2-Opt TSP + exact DP partitioning, and it walks through the identity transformation of (d_xx p_x|p_x s) with no steps omitted.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../phmd-codegen.html">
+  <link rel="alternate" hreflang="en" href="phmd-codegen.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="build.html">Build</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="api.html">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../phmd-codegen.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="theory.html">Theory and implementation notes</a></li>
+            <li aria-current="page">Generation-time expansion of recurrences and multi-stage CSE code generation</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · SYMBOLIC UNROLLING &amp; MULTI-STAGE CSE</p>
+        <h1>Generation-time expansion of recurrences and multi-stage CSE code generation</h1>
+        <p class="lead">The generated kernels of the <a href="phmd.html">PH+MD method</a> never run the recurrences for the <span class="math">E</span> coefficients or <span class="math">R<sub>tuv</sub></span> at run time. This note explains how the recurrences are fully expanded into exact integer-coefficient polynomials at code-generation time and converted into straight-line C++ code by cross-component accumulator sharing, Brayton–McMullen rectangle-covering CSE, bipartite tensor-network contraction, and TSP register-affinity partitioning, and it walks through the identity transformation of <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> with no steps omitted.</p>
+      </div>
+      <aside class="def-card" aria-label="Basic identity of the generation-time expansion">
+        <p class="eyebrow">COMPILE-TIME POLYNOMIAL FORM</p>
+        <span class="math">(ab|cd)<sub>rot, i</sub> = Σ<sub>k</sub> h<sub>k</sub>(bra, F<sub>m</sub>) · K<sub>i,k</sub>(ket)</span>
+        <p>The E and R recurrences are expanded as symbolic polynomials that do not depend on the molecule; the inner bra loop accumulates into the building blocks h shared by all components, and the outer ket loop completes the contraction just by forming linear combinations with the ket polynomials K.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#expansion"><span class="toc-num">01</span>Generation-time expansion and invariants</a></li>
+        <li><a href="#two-stage"><span class="toc-num">02</span>Two-stage separation and cross-component CSE</a></li>
+        <li><a href="#walkthrough"><span class="toc-num">03</span>(d<sub>xx</sub>p<sub>x</sub>|p<sub>x</sub>s) identity transformation</a></li>
+        <li><a href="#ir-opt"><span class="toc-num">04</span>Multi-stage optimization on the typed IR</a></li>
+        <li><a href="#metrics"><span class="toc-num">05</span>Operation savings by type</a></li>
+        <li><a href="#boundary"><span class="toc-num">06</span>Limits of straight-line code and Rys</a></li>
+        <li><a href="#implementation"><span class="toc-num">07</span>Verification, implementation, and references</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="expansion" aria-labelledby="expansion-title">
+      <h2 class="section-title" id="expansion-title"><span class="sec-num">01</span>The design philosophy of fully expanding the recurrences “at generation time” and the monomial invariant</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">0 recurrences</span><span class="acc-stat-label">No E table or R table is built at run time; evaluation uses only the Boys function F<sub>m</sub>(T) (or the moments of a general kernel) and straight-line sums of products</span></li>
+        <li><span class="acc-stat-value">194× consolidation</span><span class="acc-stat-label">The 70,324 bra products referenced in total by all (dd|dd) components are consolidated into 362 shared accumulators h</span></li>
+        <li><span class="acc-stat-value">17.4× reduction</span><span class="acc-stat-label">The 161,091 Stage-2 monomials of (dd|dd) are compressed to 9,271 multiplications by TN-UV bipartite contraction and multi-stage BM-CSE</span></li>
+        <li><span class="acc-stat-value">1-bit invariant</span><span class="acc-stat-label">An identity transformation of exact integer polynomials with no approximation whatsoever (agrees completely with the ladder order to within double-precision rounding error)</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 From run-time loops to “integer-coefficient polynomials fixed before compilation”</h3>
+        <p>A textbook implementation of the <a href="mcmurchie-davidson.html">McMurchie–Davidson method</a> fills arrays of the one-dimensional Hermite coefficients <span class="math">E<sup>ij</sup><sub>t</sub></span> and the three-dimensional auxiliary integrals <span class="math">R<sup>(m)</sup><sub>tuv</sub></span> with recurrence loops for each primitive Gaussian pair and finally contracts them with a triple sum. If a <a href="phmd.html#ph-rotation">Pople–Hehre (PH) coordinate rotation</a> is applied as well, <span class="math">PA<sub>x</sub> = PA<sub>y</sub> = PB<sub>x</sub> = PB<sub>y</sub> = QC<sub>y</sub> = QD<sub>y</sub> = 0</span> holds (plus <span class="math">PQ<sub>y</sub> = 0</span> in coplanar configurations), and a large number of odd-parity <span class="math">E</span> coefficients become zero.</p>
+        <p>However, as long as the arrays and loops remain at run time, the “branches that skip the elements that become zero” and the “reads and writes to small fixed-length arrays” are themselves overhead. libaoint's code generator <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a> (<code>PolyCtx</code>) therefore <strong>expands the <span class="math">E</span> and <span class="math">R</span> recurrences symbolically to the very end over Python's arbitrary-precision integers, with the PH zero conditions substituted from the start</strong>. The vanishing branches disappear completely while the polynomials are being generated, and each Cartesian component in the rotated frame becomes an integer-coefficient polynomial of the following closed form.</p>
+        <p class="formula">(ab|cd)<sub>rot, idx</sub> = pref · Σ (integer coefficient c)<br> × (PA<sub>z</sub><sup>a</sup> PB<sub>z</sub><sup>b</sup> σ<sub>b</sub><sup>c<sub>b</sub></sup>) × (QC<sub>x</sub><sup>d</sup> QD<sub>x</sub><sup>e</sup> QC<sub>z</sub><sup>f</sup> QD<sub>z</sub><sup>g</sup> σ<sub>k</sub><sup>h</sup> PQ<sub>x</sub><sup>i</sup> PQ<sub>y</sub><sup>j′</sup>)<br> × PQ<sub>z</sub><sup>j</sup> ρ<sup>m</sup> F<sub>m</sub>(T)</p>
+        <p>Here <span class="math">σ<sub>b</sub> = 1/(2p)</span>, <span class="math">σ<sub>k</sub> = 1/(2q)</span>, and <span class="math">pref = [2π<sup>5/2</sup> / (pq√(p + q))] K<sub>AB</sub> K<sub>CD</sub></span> (including the contraction coefficients).</p>
+
+        <h3>1.2 The monomial invariant deg(ρ) = m and the separation of variable ownership by the PH rotation</h3>
+        <p>Every expanded monomial has two structural properties that the generator verifies automatically.</p>
+        <ol>
+          <li><strong>Monomial invariant (uniqueness of <span class="math">F<sub>m</sub></span> and its pairing with <span class="math">ρ<sup>m</sup></span>)</strong>: in the seed of the <span class="math">R</span> recurrence, <span class="math">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T)</span>, <span class="math">ρ</span> and <span class="math">F<sub>m</sub></span> are always born as a pair of the same order <span class="math">m</span>, and the subsequent recurrence <span class="math">R<sup>(m)</sup><sub>t+1,u,v</sub> = PQ<sub>x</sub> R<sup>(m+1)</sup><sub>t,u,v</sub> + t R<sup>(m+1)</sup><sub>t−1,u,v</sub></span> never multiplies in any further <span class="math">ρ</span>. Consequently, <strong>every monomial after expansion contains exactly one <span class="math">F<sub>m</sub>(T)</span>, and the power of <span class="math">ρ</span> always equals <span class="math">m</span></strong> (<code>decompose_monomial</code> in <code>algebra.py</code> enforces this invariant on every monomial and aborts generation immediately on any violation).</li>
+          <li><strong>The hidden contribution of the PH rotation (making <span class="math">PQ<sub>x</sub>, PQ<sub>y</sub></span> ket-only variables)</strong>: in an unrotated general frame, all three components of <span class="math">PQ = P − Q</span> depend on the primitive exponents of both the bra (<span class="math">P</span>) and the ket (<span class="math">Q</span>). In the PH frame, however, the bra product center <span class="math">P = (0, 0, P<sub>z</sub>)</span> is constrained to the <span class="math">z</span> axis, so <strong><span class="math">PQ<sub>x</sub> = −Q<sub>x</sub></span> is determined by the ket primitive pair alone, and <span class="math">PQ<sub>y</sub></span> is even constant over the whole quartet</strong>. The fact that the geometric variables spanning the bra and the ket are reduced to <span class="math">PQ<sub>z</sub></span> alone is the decisive key that makes the two-stage separation of the next section possible.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap section" id="two-stage" aria-labelledby="two-stage-title">
+      <h2 class="section-title" id="two-stage-title"><span class="sec-num">02</span>Stage-1 / Stage-2 separation and cross-component accumulator CSE</h2>
+      <div class="prose acc-prose">
+        <h3>2.1 Separating the ownership of the 12 atoms and the triplet key <code>(m, j, bra)</code></h3>
+        <p>Classifying the 12 geometric and exponent atoms of Section 01 by “the loop in which their values are determined” splits them cleanly into the following three groups.</p>
+        <ul>
+          <li><strong>Bra only (three atoms)</strong>: <span class="math">PA<sub>z</sub>, PB<sub>z</sub>, σ<sub>b</sub></span> — the monomial <span class="math">b = PA<sub>z</sub><sup>a</sup> PB<sub>z</sub><sup>b</sup> σ<sub>b</sub><sup>c<sub>b</sub></sup></span> determined for each bra primitive pair</li>
+          <li><strong>Bra–ket coupled (three atoms)</strong>: <span class="math">PQ<sub>z</sub>, ρ, T</span> (plus <span class="math">F<sub>m</sub>(T)</span> and the prefactor <span class="math">pref</span>) — the inner loop forms <span class="math">s<sub>m,j</sub> = pref · (−2ρ)<sup>m</sup> F<sub>m</sub>(T) · PQ<sub>z</sub><sup>j</sup></span></li>
+          <li><strong>Ket only (seven atoms)</strong>: <span class="math">QC<sub>x</sub>, QD<sub>x</sub>, QC<sub>z</sub>, QD<sub>z</sub>, σ<sub>k</sub>, PQ<sub>x</sub>, PQ<sub>y</sub></span> — <strong>completely invariant with respect to the inner bra loop</strong></li>
+        </ul>
+        <p>The generator (<code>build_accumulator_table</code>) therefore looks across the expanded polynomials of all output components, collects every monomial with the same <strong>triplet key <span class="math">(m, j, b)</span> (Boys order <span class="math">m</span>, power <span class="math">j</span> of <span class="math">PQ<sub>z</sub></span>, bra monomial <span class="math">b</span>)</strong> into the same bucket, and assigns each bucket a single shared accumulator variable <code>h[k]</code>. This is the <strong>cross-component common subexpression elimination (cross-component CSE)</strong> at the core of libaoint's code generator; it does not appear in the pseudocode of the paper (Ishimura–Nagase, 2008).</p>
+      </div>
+
+      <figure class="acc-figure" aria-label="Diagram of the two-stage Stage-1 / Stage-2 pipeline">
+        <svg viewBox="0 0 780 236" role="img" aria-label="Structural diagram: the outer ket loop precomputes the ket monomials k; the inner bra loop (Stage 1) only evaluates the Boys function and accumulates sums of products into the shared accumulators h; after the bra loop ends, Stage 2 assembles the representative components from linear combinations of h and k; finally, the axial-symmetry copy is performed" style="display:block;width:100%;height:auto">
+          <defs>
+            <marker id="cgArr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0e5e56"/></marker>
+          </defs>
+          <rect x="8" y="8" width="764" height="220" rx="8" fill="#f7faf9" stroke="#d3dcd8"/>
+          <text x="24" y="30" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#4a5a61" letter-spacing="0.06em">OUTER KET LOOP (K_ket PRIMITIVE PAIRS, 4-LANE SIMD BATCHED WHEN K_ket ≥ 4)</text>
+
+          <!-- Box 1: Ket hoisting -->
+          <rect x="24" y="46" width="166" height="128" rx="6" fill="#ffffff" stroke="#9ab0aa" stroke-width="1.4"/>
+          <text x="107" y="68" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#4a5a61">KET HOISTING</text>
+          <text x="107" y="90" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">Ket monomial DAG</text>
+          <text x="107" y="112" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#2e3d44">k[0..N_k-1]</text>
+          <text x="107" y="133" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#4a5a61">σ_k, QC_xz, QD_xz,</text>
+          <text x="107" y="150" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#4a5a61">PQ_x, PQ_y built once</text>
+
+          <line x1="190" y1="110" x2="216" y2="110" stroke="#0e5e56" stroke-width="1.6" marker-end="url(#cgArr)"/>
+
+          <!-- Box 2: Stage 1 (Inner Bra loop) -->
+          <rect x="220" y="46" width="218" height="128" rx="6" fill="#dff1ec" stroke="#0e5e56" stroke-width="1.7"/>
+          <text x="329" y="68" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#0a524a">STAGE 1 · INNER BRA LOOP (× K_bra)</text>
+          <text x="329" y="90" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12.5" font-weight="700" fill="#0a524a">Accumulation into shared h</text>
+          <text x="329" y="112" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#14232c">F_0..F_L → s_mj → h[k] += s_mj * b</text>
+          <text x="329" y="133" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#2e3d44">No ket polynomials at all</text>
+          <text x="329" y="150" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#0a524a">All representatives share h[0..N_h-1]</text>
+
+          <line x1="438" y1="110" x2="464" y2="110" stroke="#0e5e56" stroke-width="1.6" marker-end="url(#cgArr)"/>
+
+          <!-- Box 3: Stage 2 -->
+          <rect x="468" y="46" width="182" height="128" rx="6" fill="#e4edf9" stroke="#1b4f95" stroke-width="1.6"/>
+          <text x="559" y="68" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#17498a">STAGE 2 · ONCE PER KET</text>
+          <text x="559" y="90" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#17498a">Assembly of representatives</text>
+          <text x="559" y="112" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#14232c">out += Σ U(h) * V(k)</text>
+          <text x="559" y="133" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#2e3d44">BM-CSE / TN-UV contraction</text>
+          <text x="559" y="150" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#2e3d44">TSP + DP register partitioning</text>
+
+          <line x1="650" y1="110" x2="674" y2="110" stroke="#0e5e56" stroke-width="1.6" marker-end="url(#cgArr)"/>
+
+          <!-- Box 4: CYL copy -->
+          <rect x="678" y="46" width="80" height="128" rx="6" fill="#ffffff" stroke="#9ab0aa" stroke-width="1.4"/>
+          <text x="718" y="74" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10" font-weight="600" fill="#4a5a61">POST-LOOP</text>
+          <text x="718" y="98" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#14232c">Symmetry</text>
+          <text x="718" y="116" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#14232c">bulk copy</text>
+          <text x="718" y="142" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="9.5" fill="#4a5a61">O(1) copy</text>
+
+          <text x="24" y="204" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#3f5058">Cost split: the inner loop (<tspan font-family="'IBM Plex Mono', monospace">K_bra × K_ket</tspan> times) only updates <tspan font-family="'IBM Plex Mono', monospace">N_h</tspan> values <tspan font-family="'IBM Plex Mono', monospace">h</tspan>; the heavy assembly moves to the outer loop (<tspan font-family="'IBM Plex Mono', monospace">K_ket</tspan> times).</text>
+        </svg>
+        <figcaption class="acc-figcaption">Figure 1. The two-stage pipeline of a generated PH+MD kernel. The more deeply contracted the shell pair, the more this pays off: the benefit of moving the ket-side work and the per-component branching out of the inner loop is multiplied by <span class="math">K<sub>bra</sub></span>.</figcaption>
+      </figure>
+
+      <div class="prose acc-prose">
+        <h3>2.2 Skeleton of the generated code and operator substitution</h3>
+        <p>One of the smallest generated kernels, <span class="math">(ps|ps)</span> (<code>eval_ket_simd_1010</code> / <code>stage2_eri_1010</code> in <code>src/engine/generated/md_d_kern_ph_L2.cpp</code>), shows plainly how simple the run-time work is.</p>
+        <div class="code-block">
+          <div class="code-head"><span>src/engine/generated/md_d_kern_ph_L2.cpp (excerpt from the 4-ket SIMD path for (ps|ps) = 1010)</span></div>
+          <pre><code>// 1. Top of the ket loop: build the ket-only monomials k[0..11] just once
+PhmdSimd k[12];
+k[0] = sigma_k;          k[1] = QCz;              k[2] = QCx;
+k[3] = k[0] * PQy;       k[4] = k[0] * PQx;       ...
+k[11] = k[4] * PQx;      // = sigma_k * PQx^2
+
+// 2. Stage 1 (bra loop): the only special function is boys_func_maybe_lr_phmd; accumulate into 8 h
+PhmdSimd h[8] = {};
+for (int ibra = 0; ibra &lt; n_bra_prim; ++ibra) {
+  ...
+  boys_func_maybe_lr_phmd(T, rho, 2, F, core);   // shared by Coulomb / RSH / all general two-body kernels
+  const double b0 = sigma_b, b1 = PAz;
+  const PhmdSimd s00 = pf * F[0], s10 = pf * rF[1], s11 = pf * rF[1] * PQz, ...;
+  h[0] += s00 * b1;   h[1] += s10 * b0;   ...   h[7] += s22 * b0;
+}
+
+// 3. Stage 2 (outside the bra loop): output all 9 components from linear combinations of h and k alone
+out[0] -= h[5] * k[11] + h[1] * (k[0] - k[8]);
+...
+out[8] -= (h[1] + h[4] + h[7]) * k[0] - (h[0] + h[3]) * k[1];</code></pre>
+        </div>
+        <p>Here <code>rF[m]</code> is <span class="math">(−2ρ)<sup>m</sup> F<sub>m</sub>(T)</span>. In addition, <code>boys_func_maybe_lr_phmd</code> supplies to the same argument slot <code>F[0..L]</code> the radial moments not only of the ordinary Coulomb kernel but also of range-separated Coulomb (<code>erf_coulomb</code> / <code>erfc_coulomb</code> / <code>erfx_coulomb</code>) and of general isotropic two-body kernels (Yukawa, Slater, Gaussian geminal, contact, <span class="math">r<sub>12</sub></span>), so <strong>the same generated kernel works for every two-body operator without changing a single character of the baked-in polynomial code</strong>.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="walkthrough" aria-labelledby="walkthrough-title">
+      <h2 class="section-title" id="walkthrough-title"><span class="sec-num">03</span>The identity transformation in full: from the eight terms of (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) to the actual generated C++ code</h2>
+      <div class="prose acc-prose">
+        <p>This section traces how expressions such as <code>h[3]</code> and <code>hc[0] * kh[0]</code> in the generated kernels connect to the textbook <span class="math">E × E × R</span> recurrences, without skipping a single step of the algebra. The example is component 0, <strong><span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span></strong>, of the same single primitive quartet <span class="math">(dp|ps)</span> as in <a href="mcmurchie-davidson.html#walkthrough">Section 06 of the MD method page</a> and <a href="phmd.html#walkthrough">Section 04 of the PH+MD method page</a>. All the numbers can be reproduced exactly with <a href="https://github.com/hnakada123/libaoint/blob/main/tools/doc_examples/dpps_reorder_check.py"><code>tools/doc_examples/dpps_reorder_check.py</code></a> and <a href="https://github.com/hnakada123/libaoint/blob/main/tools/doc_examples/dpps_generator_order.py"><code>dpps_generator_order.py</code></a>, which ship with the repository.</p>
+
+        <h3>Step 1: The four surviving terms as the starting point and the “seed = 1” convention</h3>
+        <p>After the PH rotation, the parameters of this single primitive quartet are <span class="math">p = 2.9</span> (<span class="math">σ<sub>b</sub> = 1/(2p) = 0.17241379</span>), <span class="math">q = 1.9</span> (<span class="math">σ<sub>k</sub> = 1/(2q) = 0.26315789</span>), <span class="math">ρ = 1.14791667</span>, <span class="math">QC<sub>x</sub> = 0.42703224</span>, <span class="math">PQ<sub>x</sub> = +0.26060537</span>, <span class="math">T = 2.91355418</span>, and the scale including the prefactor, <span class="math">scale = [2π<sup>5/2</sup>/(pq√(p+q))] K<sub>AB</sub> K<sub>CD</sub> = 0.17543401</span>.</p>
+        <p><span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> has angular momentum only along the <span class="math">x</span> axis (<span class="math">l<sub>xa</sub> = 2, l<sub>xb</sub> = 1</span> on the bra side, <span class="math">l<sub>xc</sub> = 1, l<sub>xd</sub> = 0</span> on the ket side), so the Hermite indices for <span class="math">y, z</span> are all fixed at 0. Moreover, in the PH frame the parity rule that follows from <span class="math">PA<sub>x</sub> = PB<sub>x</sub> = 0</span> makes <span class="math">E<sup>21</sup><sub>0</sub> = E<sup>21</sup><sub>2</sub> = 0</span> vanish, and under the convention that the seed is 1 (the convention of factoring <span class="math">K<sub>AB</sub> K<sub>CD</sub></span> out into <code>scale</code>), what survives is the following <strong>sum <span class="math">S</span> of four terms</strong> with <span class="math">t ∈ {1, 3}</span>, <span class="math">τ ∈ {0, 1}</span>.</p>
+        <p class="formula">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)<sub>rot</sub> = scale × S<br>S = E<sup>21</sup><sub>1</sub> ( E<sup>10</sup><sub>0</sub> R<sub>100</sub> − E<sup>10</sup><sub>1</sub> R<sub>200</sub> ) + E<sup>21</sup><sub>3</sub> ( E<sup>10</sup><sub>0</sub> R<sub>300</sub> − E<sup>10</sup><sub>1</sub> R<sub>400</sub> )</p>
+
+        <h3>Step 2: Climbing the E and R ladders “symbolically” rather than “numerically”</h3>
+        <p>Hold off on substituting numbers here and climb the <span class="math">E</span> and <span class="math">R</span> recurrences symbolically. In the bra <span class="math">x</span> direction the middle term (<span class="math">PA<sub>x</sub>, PB<sub>x</sub></span>) is zero and the recurrence is the two-term <span class="math">E<sup>i+1,j</sup><sub>t</sub> = σ<sub>b</sub> E<sup>ij</sup><sub>t−1</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub></span>, so the chain <span class="math">E<sup>10</sup><sub>1</sub> = σ<sub>b</sub></span> → <span class="math">E<sup>20</sup><sub>0</sub> = σ<sub>b</sub>, E<sup>20</sup><sub>2</sub> = σ<sub>b</sub><sup>2</sup></span> → <strong><span class="math">E<sup>21</sup><sub>1</sub> = 3σ<sub>b</sub><sup>2</sup></span></strong>, <strong><span class="math">E<sup>21</sup><sub>3</sub> = σ<sub>b</sub><sup>3</sup></span></strong> collapses to monomials. The ket <span class="math">x</span> direction also takes only one step, giving <strong><span class="math">E<sup>10</sup><sub>0</sub> = QC<sub>x</sub></span></strong> and <strong><span class="math">E<sup>10</sup><sub>1</sub> = σ<sub>k</sub></span></strong>. Likewise, expanding <span class="math">R<sub>100</sub>–R<sub>400</sub></span> symbolically from the seed <span class="math">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub></span> gives Table 1.</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-1">Table 1. Symbolic expansions of the E coefficients and R<sub>t00</sub>, checked against the ladder values</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="Symbolic expansions of E and R and their numerical check">
+        <thead>
+          <tr><th scope="col">Intermediate quantity</th><th scope="col">Symbolic expansion from the recurrence</th><th scope="col" class="num">Value of the expression (seed = 1)</th><th scope="col">Invariant check</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><span class="math">E<sup>21</sup><sub>1</sub></span> (bra)</th><td><span class="math">3 σ<sub>b</sub><sup>2</sup></span></td><td class="num">+0.08917955</td><td>Only <span class="math">σ<sub>b</sub></span> (bra-only)</td></tr>
+          <tr><th scope="row"><span class="math">E<sup>21</sup><sub>3</sub></span> (bra)</th><td><span class="math">σ<sub>b</sub><sup>3</sup></span></td><td class="num">+0.00512526</td><td>Only <span class="math">σ<sub>b</sub></span> (bra-only)</td></tr>
+          <tr><th scope="row"><span class="math">E<sup>10</sup><sub>0</sub>, E<sup>10</sup><sub>1</sub></span> (ket)</th><td><span class="math">QC<sub>x</sub>, σ<sub>k</sub></span></td><td class="num">+0.42703224, +0.26315789</td><td>Ket-only</td></tr>
+          <tr><th scope="row"><span class="math">R<sub>100</sub></span></th><td><span class="math">−2 ρ PQ<sub>x</sub> F<sub>1</sub></span></td><td class="num">−0.04689463</td><td><span class="math">m = 1</span>: <span class="math">ρ<sup>1</sup> F<sub>1</sub></span></td></tr>
+          <tr><th scope="row"><span class="math">R<sub>200</sub></span></th><td><span class="math">4 ρ<sup>2</sup> PQ<sub>x</sub><sup>2</sup> F<sub>2</sub> − 2 ρ F<sub>1</sub></span></td><td class="num">−0.16883471</td><td><span class="math">m = 2, 1</span>: each term <span class="math">ρ<sup>m</sup> F<sub>m</sub></span></td></tr>
+          <tr><th scope="row"><span class="math">R<sub>300</sub></span></th><td><span class="math">−8 ρ<sup>3</sup> PQ<sub>x</sub><sup>3</sup> F<sub>3</sub> + 12 ρ<sup>2</sup> PQ<sub>x</sub> F<sub>2</sub></span></td><td class="num">+0.12418863</td><td><span class="math">m = 3, 2</span>: each term <span class="math">ρ<sup>m</sup> F<sub>m</sub></span></td></tr>
+          <tr><th scope="row"><span class="math">R<sub>400</sub></span></th><td><span class="math">16 ρ<sup>4</sup> PQ<sub>x</sub><sup>4</sup> F<sub>4</sub> − 48 ρ<sup>3</sup> PQ<sub>x</sub><sup>2</sup> F<sub>3</sub> + 12 ρ<sup>2</sup> F<sub>2</sub></span></td><td class="num">+0.40685642</td><td><span class="math">m = 4, 3, 2</span>: each term <span class="math">ρ<sup>m</sup> F<sub>m</sub></span></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>Step 3: Substituting and expanding with the distributive law (eight monomials; E and R disappear)</h3>
+        <p>Substituting the symbolic expressions of Table 1 into <span class="math">S</span> from Step 1 and opening all the parentheses makes the intermediate tables <span class="math">E</span> and <span class="math">R</span> disappear completely, leaving the <strong>eight monomials</strong> of Table 2.</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-2">Table 2. The eight monomials obtained by expansion and their numerical check</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="The eight expanded monomials">
+        <thead>
+          <tr><th scope="col" class="num">#</th><th scope="col">Origin <span class="math">(t, τ)</span></th><th scope="col">Monomial</th><th scope="col">Triplet key <span class="math">(m, j, bra)</span></th><th scope="col" class="num">Value</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">1</td><td><span class="math">(1, 0)</span></td><td><span class="math">−6 σ<sub>b</sub><sup>2</sup> QC<sub>x</sub> PQ<sub>x</sub> · ρ F<sub>1</sub></span></td><td><code>(m=1, j=0, σ_b^2)</code></td><td class="num">−1.7858669186e−03</td></tr>
+          <tr><td class="num">2</td><td><span class="math">(1, 1)</span></td><td><span class="math">+6 σ<sub>b</sub><sup>2</sup> σ<sub>k</sub> · ρ F<sub>1</sub></span></td><td><code>(m=1, j=0, σ_b^2)</code></td><td class="num">+4.2230025687e−03</td></tr>
+          <tr><td class="num">3</td><td><span class="math">(1, 1)</span></td><td><span class="math">−12 σ<sub>b</sub><sup>2</sup> σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup> · ρ<sup>2</sup> F<sub>2</sub></span></td><td><code>(m=2, j=0, σ_b^2)</code></td><td class="num">−2.6073849715e−04</td></tr>
+          <tr><td class="num">4</td><td><span class="math">(3, 0)</span></td><td><span class="math">+12 σ<sub>b</sub><sup>3</sup> QC<sub>x</sub> PQ<sub>x</sub> · ρ<sup>2</sup> F<sub>2</sub></span></td><td><code>(m=2, j=0, σ_b^3)</code></td><td class="num">+2.7992258873e−04</td></tr>
+          <tr><td class="num">5</td><td><span class="math">(3, 1)</span></td><td><span class="math">−12 σ<sub>b</sub><sup>3</sup> σ<sub>k</sub> · ρ<sup>2</sup> F<sub>2</sub></span></td><td><code>(m=2, j=0, σ_b^3)</code></td><td class="num">−6.6192715647e−04</td></tr>
+          <tr><td class="num">6</td><td><span class="math">(3, 0)</span></td><td><span class="math">−8 σ<sub>b</sub><sup>3</sup> QC<sub>x</sub> PQ<sub>x</sub><sup>3</sup> · ρ<sup>3</sup> F<sub>3</sub></span></td><td><code>(m=3, j=0, σ_b^3)</code></td><td class="num">−8.1169184284e−06</td></tr>
+          <tr><td class="num">7</td><td><span class="math">(3, 1)</span></td><td><span class="math">+48 σ<sub>b</sub><sup>3</sup> σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup> · ρ<sup>3</sup> F<sub>3</sub></span></td><td><code>(m=3, j=0, σ_b^3)</code></td><td class="num">+1.1516345485e−04</td></tr>
+          <tr><td class="num">8</td><td><span class="math">(3, 1)</span></td><td><span class="math">−16 σ<sub>b</sub><sup>3</sup> σ<sub>k</sub> PQ<sub>x</sub><sup>4</sup> · ρ<sup>4</sup> F<sub>4</sub></span></td><td><code>(m=4, j=0, σ_b^3)</code></td><td class="num">−1.9851083376e−06</td></tr>
+          <tr><th scope="row" colspan="4">Sum <span class="math">S</span> of the eight monomials (difference from the sum in ladder order: <span class="math">4.34 × 10<sup>−19</sup></span>)</th><td class="num"><strong>+1.8994540134e−03</strong></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>Step 4: Factoring by triplet key and matching one-to-one with the actual generated kernel <code>stage2_eri_2110</code></h3>
+        <p>The keys <span class="math">(m, j, bra)</span> in the second column from the right of Table 2 show that the eight monomials collapse into <strong>five accumulators</strong>. In the actual generated C++ kernel (<code>eval_ket_simd_2110</code> / <code>stage2_eri_2110</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/generated/md_d_kern_ph_L4.cpp"><code>md_d_kern_ph_L4.cpp</code></a>), the definition of <code>h</code> folds in the prefactor <code>pf</code> (= <code>scale</code>) and even the coefficient <span class="math">(−2)<sup>m</sup></span> of the <span class="math">R</span> seed, so the ket polynomial side has integer coefficients divided by <span class="math">(−2)<sup>m</sup></span>.</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-3">Table 3. Factoring into five groups and the variable correspondence with the current generated kernel <code>md_d_kern_ph_L4.cpp</code></h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="Correspondence between the five accumulators and the actual C++ code">
+        <thead>
+          <tr>
+            <th scope="col">Monomial #</th>
+            <th scope="col">Raw <span class="math">h̃<sub>i</sub> = ρ<sup>m</sup> F<sub>m</sub> bra</span></th>
+            <th scope="col">Raw ket polynomial</th>
+            <th scope="col"><code>h</code> in the actual kernel (including <span class="math">pf·(−2)<sup>m</sup></span>)</th>
+            <th scope="col">Ket factor in the actual kernel (<span class="math">÷ (−2)<sup>m</sup></span>)</th>
+            <th scope="col" class="num">Product before scale</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num">#1, #2</td>
+            <td><span class="math">ρ F<sub>1</sub> σ<sub>b</sub><sup>2</sup></span></td>
+            <td><span class="math">6σ<sub>k</sub> − 6 QC<sub>x</sub> PQ<sub>x</sub></span></td>
+            <td><code>h[3] += s10 * b0</code></td>
+            <td><code>-3 * (k[0] - k[8]) = -3 * kh[0]</code></td>
+            <td class="num">+2.4371356502e−03</td>
+          </tr>
+          <tr>
+            <td class="num">#3</td>
+            <td><span class="math">ρ<sup>2</sup> F<sub>2</sub> σ<sub>b</sub><sup>2</sup></span></td>
+            <td><span class="math">−12 σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup></span></td>
+            <td><code>h[17] += s20 * b0</code></td>
+            <td><code>-3 * k[11]</code></td>
+            <td class="num">−2.6073849715e−04</td>
+          </tr>
+          <tr>
+            <td class="num">#4, #5</td>
+            <td><span class="math">ρ<sup>2</sup> F<sub>2</sub> σ<sub>b</sub><sup>3</sup></span></td>
+            <td><span class="math">−12σ<sub>k</sub> + 12 QC<sub>x</sub> PQ<sub>x</sub></span></td>
+            <td><code>h[18] += s20 * b1</code></td>
+            <td><code>-3 * (k[0] - k[8]) = -3 * kh[0]</code></td>
+            <td class="num">−3.8200456775e−04</td>
+          </tr>
+          <tr>
+            <td class="num">#6, #7</td>
+            <td><span class="math">ρ<sup>3</sup> F<sub>3</sub> σ<sub>b</sub><sup>3</sup></span></td>
+            <td><span class="math">48σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup> − 8 QC<sub>x</sub> PQ<sub>x</sub><sup>3</sup></span></td>
+            <td><code>h[34] += s30 * b1</code></td>
+            <td><code>-(6 * k[11] - k[29])</code></td>
+            <td class="num">+1.0704653642e−04</td>
+          </tr>
+          <tr>
+            <td class="num">#8</td>
+            <td><span class="math">ρ<sup>4</sup> F<sub>4</sub> σ<sub>b</sub><sup>3</sup></span></td>
+            <td><span class="math">−16 σ<sub>k</sub> PQ<sub>x</sub><sup>4</sup></span></td>
+            <td><code>h[46] += s40 * b1</code></td>
+            <td><code>-k[34]</code></td>
+            <td class="num">−1.9851083376e−06</td>
+          </tr>
+          <tr>
+            <th scope="row" colspan="5">Sum <span class="math">S = +1.8994540134 × 10<sup>−3</sup></span> → <span class="math">scale × S</span> (<span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> in the rotated frame; agrees with the ladder order to 16 digits)</th>
+            <td class="num"><strong>+3.332288276130e−04</strong></td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>Look at rows 1 and 3 of Table 3: the ket factors multiplying <code>h[3]</code> and <code>h[18]</code> are exactly the same, <code>-3 * kh[0]</code> (where <code>kh[0] = k[0] - k[8] = sigma_k - QCx * PQx</code>). Furthermore, the Brayton–McMullen two-literal rectangle extraction of the next section automatically detects that “the sum <code>h[3] + h[18]</code> also recurs in ten or more other components” and defines the two-term cube <code>hc[0] = h[3] + h[18]</code>. As a result, the code for component 0 of the committed <code>stage2_eri_2110</code> becomes the following single statement.</p>
+        <div class="code-block">
+          <div class="code-head"><span>src/engine/generated/md_d_kern_ph_L4.cpp (component 0 of stage2_eri_2110, verbatim from the actual code)</span></div>
+          <pre><code>// b0 = sigma_b^2, b1 = sigma_b^3
+// k[0] = sigma_k, k[8] = QCx*PQx, k[11] = sigma_k*PQx^2, k[29] = QCx*PQx^3, k[34] = sigma_k*PQx^4
+hc[0] = h[3] + h[18];
+kh[0] = k[0] - k[8];
+...
+out[CompactOut ? 0 : 0] -= 3.0 * (h[17] * k[11]) + h[46] * k[34]
+                         + 3.0 * (hc[0] * kh[0]) + h[34] * (6.0 * k[11] - k[29]);</code></pre>
+        </div>
+        <p>This shows that generated code whose indices look cryptic at first glance is <strong>exactly the end result of the pure distributive law and factoring (identity transformations) of Steps 1–4</strong>, and moreover that across all 54 components of <span class="math">(dp|ps)</span>, a total of <strong>444</strong> references to <code>h</code> are served by just <strong>51</strong> accumulators, <code>h[0..50]</code> (the Stage-1 work is cut to <strong>1/8.7</strong>; <code>h[18]</code> alone, for example, is reused in 30 of the 54 components).</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="ir-opt" aria-labelledby="ir-opt-title">
+      <h2 class="section-title" id="ir-opt-title"><span class="sec-num">04</span>Four-stage compiler optimization on a typed IR (<code>optimize.py</code>)</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">Minimum-depth DAG</span><span class="acc-stat-label">Minimizes the multiplication-tree depth of the ket monomials to maximize the instruction-level parallelism (ILP) of superscalar CPUs</span></li>
+        <li><span class="acc-stat-value">BM rectangle CSE</span><span class="acc-stat-label">Automatically extracts multi-level intermediate sums and differences with Brayton–McMullen two-literal rectangle covering, borrowed from logic synthesis</span></li>
+        <li><span class="acc-stat-value">TN-UV contraction</span><span class="acc-stat-label">For the 4-ket SIMD path of large types, decomposes Stage 2 into a bipartite tensor network U(h)×V(k)→W and halves the multiplications</span></li>
+        <li><span class="acc-stat-value">2-Opt + DP</span><span class="acc-stat-label">Reorders the output with bitmask-distance TSP and exact DP affinity partitioning to suppress AVX2 register spills</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <p>For large quartets such as <span class="math">(dd|dd)</span> and those containing <span class="math">f</span> shells, the expanded Stage-2 expressions reach tens of thousands to 160,000 terms even after the Stage-1 shared accumulators and the <a href="cylindrical-symmetry.html">axial-symmetry reduction to representative components</a>. <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/optimize.py"><code>tools/phmd_codegen/optimize.py</code></a> and <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_cxx.py"><code>emit_cxx.py</code></a> therefore apply the following four compiler optimization passes, depending on the number of representative components <span class="math">N<sub>rep</sub></span>, on a typed intermediate representation (<code>tools/phmd_codegen/ir.py</code>) that uses no string substitution or regular expressions at all.</p>
+
+        <h3>4.1 Minimum-depth ket monomial DAG and Estrin balanced trees (<code>build_ket_monomial_dag</code>)</h3>
+        <p>If the monomial array <code>k[0..N_k-1]</code> precomputed at the top of the ket loop (1,133 entries for <code>(dd|dd)</code>) were built as a simple one-dimensional chain <span class="math">k<sub>m</sub> = k<sub>m−1</sub> · x</span>, the dependency chains would grow long and the FMA pipelines would sit idle. For large types (<span class="math">N<sub>rep</sub> &gt; 200</span>), dynamic programming searches over all ways of splitting each monomial <span class="math">k<sub>t</sub></span> into a product <span class="math">k<sub>t<sub>1</sub></sub> · k<sub>t<sub>2</sub></sub></span> of two existing lower-degree monomials and generates <strong>the DAG that minimizes the multiplication-tree depth <span class="math">1 + max(depth(t<sub>1</sub>), depth(t<sub>2</sub>))</span></strong> together with a balanced parenthesization (Estrin tree).</p>
+
+        <h3>4.2 Normalized bucket extraction and Brayton–McMullen two-literal rectangle-covering CSE</h3>
+        <p>For every type with <span class="math">N<sub>rep</sub> ≥ 16</span>, the Stage-2 polynomial of each representative component is first bucketed by its ket linear form <span class="math">k<sub>norm</sub></span>, normalized for the greatest common divisor (GCD) of the integer coefficients and for the leading sign, and the <code>h</code> terms with the same <span class="math">k<sub>norm</sub></span> are factored into the product <span class="math">g · b<sub>norm</sub>(h) · k<sub>norm</sub>(k)</span> (<code>extract_raw_rep_buckets</code>).</p>
+        <p>Next, <strong>Brayton–McMullen two-literal cube rectangle extraction</strong> (Brayton &amp; McMullen, 1982; <code>brayton_mcmullen_extract</code>), a classic algorithm of logic circuit synthesis (SIS / ABC), is applied iteratively, for up to six passes, to both the bra-side and the ket-side groups of linear forms.</p>
+        <ul>
+          <li>Normalized pairs (two-literal cubes) that occur two or more times across all linear forms as two-variable subexpressions <span class="math">g · (u<sub>1</sub> v<sub>1</sub> + u<sub>2</sub> v<sub>2</sub>)</span> (<span class="math">gcd(|u<sub>1</sub>|, |u<sub>2</sub>|) = 1, u<sub>1</sub> &gt; 0</span>) are enumerated and replaced by new intermediate variables (<code>hc</code>, <code>kc</code>), starting with the one whose net operation savings after extraction, <span class="math">net = gross − cube_cost ≥ 2</span>, is largest.</li>
+          <li>After extraction, single-term aliases referenced from only one place (such as <code>hb[i] = ±hc[j]</code>) are removed and the variables renumbered (<code>_prune_single_use_alias_cubes</code> and alias forwarding), which eliminates redundant array slots and copy instructions entirely.</li>
+        </ul>
+
+        <h3>4.3 Bipartite tensor-network contraction for large 4-ket SIMD kernels (<code>TN-UV-Hybrid</code>)</h3>
+        <p>Small and medium kernels with <span class="math">N<sub>rep</sub> ≤ 200</span> representative components feed the four-lane SIMD type <code>PhmdSimd</code> directly through the <code>stage2_eri</code> template, but doing the same for large kernels with <span class="math">N<sub>rep</sub> &gt; 200</span> (such as <code>(dd|pp)</code>, <code>(fp|dp)</code>, and <code>(dd|dd)</code>) would bloat the SIMD register usage and the temporary arrays. For the 4-ket SIMD fast path with <code>n_ket_prim ≥ 4</code>, the generator therefore emits a dedicated path that factors Stage 2 as a <strong>bipartite tensor network (<code>build_tn_uv_hybrid_plan</code>)</strong>.</p>
+        <p class="formula">U<sub>p</sub> = Σ c<sub>p,a</sub> h<sub>a</sub>, V<sub>q</sub> = Σ d<sub>q,b</sub> k<sub>b</sub>, W<sub>e</sub> = U<sub>u(e)</sub> · V<sub>v(e)</sub><br>out<sub>rep</sub> += Σ<sub>e ∈ E(rep)</sub> α<sub>rep,e</sub> W<sub>e</sub></p>
+        <p>That is, the work is split into four layers—(1) the bra linear forms <span class="math">U</span>, (2) the ket linear forms <span class="math">V</span>, (3) the edge products of the bipartite graph shared by several components, <span class="math">W<sub>e</sub> = U<sub>u(e)</sub> V<sub>v(e)</sub></span>, and (4) the linear combinations from <span class="math">W<sub>e</sub></span> to each representative component—and <strong>Brayton–McMullen rectangle CSE (<code>uc</code>, <code>vc</code>, <code>wc</code>) is applied independently to all three layers <span class="math">U</span>, <span class="math">V</span>, and <span class="math">W</span></strong>. This compresses the Stage-2 multiplication count of <code>(dd|dd)</code> from 161,091 terms to <strong>9,271 edge multiplications</strong>, a factor of 17.4.</p>
+
+        <h3>4.4 2-Opt TSP reordering of the output and exact DP register-affinity partitioning</h3>
+        <p>Finally, the order in which the output statements <code>out[idx] += ...</code> are arranged governs the CPU's register hit rate: if two consecutive output statements reference the same <code>hb[i]</code> or <code>kh[j]</code>, the compiler can keep that value in a YMM register and move on to the next statement.</p>
+        <p><code>optimize.py</code> extracts the set of intermediate variables referenced by each output statement as an integer bitmask and <strong>reorders the output by solving a traveling salesman problem (TSP), with the Hamming distance (the number of register swaps) as the edge weight, by multi-start Greedy + 2-Opt local search (<code>solve_tsp_greedy_2opt</code>)</strong> (for example, the outputs of <code>stage2_eri_1111</code> appear in the order <code>80 → 8 → 44 → 40 → 4 → 36 → 0 ...</code> rather than in component order <code>0, 1, 2, ...</code> because this is the TSP tour order). Furthermore, when the split blocks are generated, dynamic programming (<code>partition_tour_dp_affinity</code>) finds the exact cut points that minimize the union of live variables within each block, preventing both register spills and an explosion of compile time in huge functions.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="metrics" aria-labelledby="metrics-title">
+      <h2 class="section-title" id="metrics-title"><span class="sec-num">05</span>Operation-count reduction by stage for representative quartets</h2>
+      <div class="prose acc-prose">
+        <p>Table 4 shows, for the actual kernels generated by the current <code>tools/phmd_codegen</code>, how far the term and multiplication counts shrink stage by stage, starting from the total number of output components and going through the <a href="cylindrical-symmetry.html">axial-symmetry reduction</a>, the Stage-1 cross-component accumulator consolidation, the Stage-2 Brayton–McMullen CSE, and the <code>TN-UV-Hybrid</code> bipartite contraction.</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-4">Table 4. Component counts, accumulator consolidation ratios, and Stage-2 multiplication reductions by stage in the actual generator (general 3D kernels)</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="PH+MD code generation reduction statistics by quartet">
+        <thead>
+          <tr>
+            <th scope="col">Quartet</th>
+            <th scope="col" class="num">L</th>
+            <th scope="col" class="num">Components → representatives</th>
+            <th scope="col" class="num">Total h references → shared h</th>
+            <th scope="col" class="num">Ket monomials k</th>
+            <th scope="col" class="num">Raw Stage-2 monomials</th>
+            <th scope="col" class="num">Multiplications after BM-CSE</th>
+            <th scope="col">4-ket SIMD scheme (TN-UV edge multiplications)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>(pp|ss)</code></th>
+            <td class="num">2</td>
+            <td class="num">9 → 8</td>
+            <td class="num">22 → <strong>10</strong> (2.2×)</td>
+            <td class="num">5</td>
+            <td class="num">21</td>
+            <td class="num">10 (2.1×)</td>
+            <td>Direct ket-SIMD</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(dp|ps)</code></th>
+            <td class="num">4</td>
+            <td class="num">54 → 45</td>
+            <td class="num">444 → <strong>51</strong> (8.7×)</td>
+            <td class="num">35</td>
+            <td class="num">434</td>
+            <td class="num">122 (3.6×)</td>
+            <td>Direct ket-SIMD (<code>hc=11, hb=20, kh=4</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(pp|pp)</code></th>
+            <td class="num">4</td>
+            <td class="num">81 → 72</td>
+            <td class="num">631 → <strong>43</strong> (14.7×)</td>
+            <td class="num">85</td>
+            <td class="num">786</td>
+            <td class="num">267 (2.9×)</td>
+            <td>Direct ket-SIMD (<code>hc=4, hb=24, kc=5, kh=18</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(dd|pp)</code></th>
+            <td class="num">6</td>
+            <td class="num">324 → 243</td>
+            <td class="num">7,977 → <strong>174</strong> (45.8×)</td>
+            <td class="num">187</td>
+            <td class="num">9,469</td>
+            <td class="num">1,419 (6.7×)</td>
+            <td>TN-UV: <strong>924 edge products</strong> (<strong>10.2×</strong> vs. raw monomials)</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(ff|ps)</code></th>
+            <td class="num">7</td>
+            <td class="num">300 → 192</td>
+            <td class="num">11,476 → <strong>308</strong> (37.3×)</td>
+            <td class="num">92</td>
+            <td class="num">9,886</td>
+            <td class="num">937 (10.6×)</td>
+            <td>Direct ket-SIMD (<span class="math">N<sub>rep</sub> = 192 ≤ 200</span>)</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(fp|dp)</code></th>
+            <td class="num">7</td>
+            <td class="num">540 → 432</td>
+            <td class="num">19,582 → <strong>231</strong> (84.8×)</td>
+            <td class="num">466</td>
+            <td class="num">32,885</td>
+            <td class="num">4,195 (7.8×)</td>
+            <td>TN-UV: <strong>2,690 edge products</strong> (<strong>12.2×</strong> vs. raw monomials)</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>(dd|dd)</code></th>
+            <td class="num">8</td>
+            <td class="num">1,296 → 972</td>
+            <td class="num">70,324 → <strong>362</strong> (194×)</td>
+            <td class="num">1,133</td>
+            <td class="num">161,091</td>
+            <td class="num">15,108 (10.7×)</td>
+            <td>TN-UV: <strong>9,271 edge products</strong> (<strong>17.4×</strong> vs. raw monomials)</td>
+          </tr>
+        </tbody>
+      </table></div>
+      <p class="acc-figcaption">Note: In the dedicated kernels for four coplanar centers (<span class="math">PQ<sub>y</sub> = 0</span>) (<code>md_*_kern_ph_coplanar_*.cpp</code>), the components with odd reflection parity vanish identically, so for <code>(dd|dd)</code> the starting point is roughly halved: <span class="math">972 → 496</span> nonzero representative components and <span class="math">161,091 → 67,384</span> raw Stage-2 monomials. In addition, the 60 <code>raised+lowered</code> pair kernels for derivatives (<code>emit_pair.py</code>) also share the ket monomial DAG, the Stage-1 Boys evaluation, and the accumulators across the two quartets <span class="math">|l+1⟩</span> and <span class="math">|l−1⟩</span>.</p>
+    </section>
+
+    <section class="wrap section" id="boundary" aria-labelledby="boundary-title">
+      <h2 class="section-title" id="boundary-title"><span class="sec-num">06</span>Why straight-line code is not pushed to high angular momentum — the boundary with Direct Rys</h2>
+      <div class="prose acc-prose">
+        <p>Despite such powerful multi-stage CSE, libaoint limits its single-quartet PH+MD generated kernels to <strong>the 40 canonical types (all 21 <span class="math">s/p/d</span> types with <span class="math">L ≤ 8</span> + all 19 types with <span class="math">f</span> and <span class="math">L ≤ 7</span>; for derivative pairs, the 60 pairs with <span class="math">L<sub>raised</sub> ≤ 8</span>)</strong> and leaves higher angular momenta to the <a href="gauss-rys.html">Direct Rys method</a>. There are clear reasons for this, and compile-time and run-time considerations point the same way.</p>
+        <ol>
+          <li><strong>With straight-line code, “operation count ∝ C++ source code size”</strong>: static elimination of zero terms and constant folding are possible precisely because the code is straight-line, with every loop fully unrolled. As the total angular momentum <span class="math">L</span> grows, however, (a) the number of output components <span class="math">∏ n<sub>cart</sub>(l)</span>, (b) the tetrahedral Hermite space <span class="math">∼ L<sup>3</sup>/6</span>, and (c) the number of monomials in the expansion of <span class="math">R<sub>tuv</sub></span> grow multiplicatively. For example, fully expanding <span class="math">(ff|ff)</span> (<span class="math">L = 12</span>, 10,000 components) would need 1,568 shared <code>h</code> alone, the generated C++ would swell to about 67,000 lines (tens of MB), and the C++ compiler's optimization passes (register allocation, instruction scheduling) would consume from several GB to well over 10 GB of memory and exceed any practical build time.</li>
+          <li><strong>Going back to run-time loops erases PH+MD's speed advantage itself</strong>: bringing back run-time <span class="math">E</span> and <span class="math">R</span> arrays and loops to keep the generated size down would let the code compile in a few hundred lines, but it would lose the benefits of static zero elimination and cross-component CSE, so even in a like-for-like comparison on <span class="math">(dd|dd)</span> it is about 7–8 times slower than the fully expanded kernel.</li>
+          <li><strong>The run-time crossover with Direct Rys arrives just short of the compilation limit</strong>: <a href="gauss-rys.html">Gauss–Rys quadrature</a>, on the other hand, “separates <span class="math">(x, y, z)</span> completely at <span class="math">N<sub>r</sub> = ⌊L/2⌋ + 1</span> quadrature points,” so its operation count grows slowly at high angular momentum <strong>while the code stays small and fixed in size</strong>. For contracted quartets, PH+MD's speed advantage over Direct Rys peaks around <span class="math">L = 4</span> (about 8 times faster) and shrinks monotonically with <span class="math">L</span>; moreover, the <span class="math">f, g, h, i</span> polarization functions of real basis sets are mostly lightly contracted (a single primitive), so the order naturally reverses in favor of <a href="cylindrical-symmetry.html#rys-impl">PH-CYL Direct Rys + <span class="math">SO(3)</span> Wigner-<span class="math">D</span></a> around <span class="math">L = 7–8</span> in the <span class="math">f</span>-shell range.</li>
+        </ol>
+        <p>In other words, the division of labor <strong>“make the low-to-medium angular momentum range, which occurs often and is deeply contracted, as fast as possible with straight-line generated PH+MD kernels fueled by lines of code, and handle the high angular momentum range accurately and quickly with HRR-free Direct Rys of constant code size”</strong> (see <a href="eri-dispatch.html">the 28×28 dispatch table</a>) is globally optimal in build time, binary size, and execution speed alike.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">07</span>Automated verification, implementation files, and references</h2>
+      <div class="prose acc-prose">
+        <h3>7.1 Four layers of automatic correctness checks</h3>
+        <p>To keep even a single sign error in a single term out of tens of thousands of lines of generated polynomial code, the code generator and the test suite include four independent layers of checks.</p>
+        <ul>
+          <li><strong>Monomial invariant check (<code>decompose_monomial</code>)</strong>: checks that every monomial being generated contains exactly one Boys function <span class="math">F<sub>m</sub></span> and satisfies <span class="math">deg(ρ) = m</span>.</li>
+          <li><strong>Polynomial reconstruction check (<code>verify_reconstruction</code> in <code>verify.py</code>)</strong>: re-synthesizes the original polynomials from the sorted <code>(m, j, bra) × ket</code> table and verifies, for every component, that they agree exactly with the polynomials right after expansion, down to the integer coefficients.</li>
+          <li><strong>Independent symbolic expansion cross-check with SymPy (<code>sympy_component</code> in <code>verify.py</code>)</strong>: expands the recurrences of the paper directly with the computer algebra library SymPy, independently of <code>PolyCtx</code>, and cross-checks that both the representative components and the axial-symmetry non-representative components agree exactly.</li>
+          <li><strong>Regeneration consistency check and quadruple-precision C++ reference tests</strong>: <code>python3 tools/regenerate.py --check</code> checks that the bundled C++ files match the generator output byte for byte, and <code>tests/test_reference.cpp</code> further compares the values numerically against a <code>__float128</code> reference implementation for all angular momenta in both coplanar and general configurations.</li>
+        </ul>
+      </div>
+
+      <div class="table-wrap"><table class="acc-table" aria-label="File layout of the PH+MD code generator">
+        <thead>
+          <tr><th scope="col">File</th><th scope="col">Role</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a></th><td>Integer polynomial ring <code>PolyCtx</code>, symbolic <span class="math">E</span> and <span class="math">R</span> recurrences with the PH zeros built in, monomial decomposition <code>decompose_monomial</code>, cross-component accumulator table <code>build_accumulator_table</code>, axial-symmetry representative map <code>build_cse_plan</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/ir.py"><code>tools/phmd_codegen/ir.py</code></a></th><td>Definitions of the immutable, typed intermediate representation (IR), such as <code>VarRef</code>, <code>LinComb</code>, <code>KetDagOp</code>, <code>BmStage2SinglePlan</code>, and <code>TnUvPlan</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/optimize.py"><code>tools/phmd_codegen/optimize.py</code></a></th><td>Minimum-depth ket monomial DAG, Brayton–McMullen two-literal rectangle CSE, alias forwarding, bipartite tensor network <code>build_tn_uv_hybrid_plan</code>, 2-Opt TSP reordering and exact DP affinity partitioning</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_cxx.py"><code>tools/phmd_codegen/emit_cxx.py</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_pair.py"><code>emit_pair.py</code></a></th><td>Output of the four-lane SIMD / scalar C++ kernels for the 40 single-quartet types (general 3D / coplanar <code>PQy == 0</code>) and the 60 derivative <code>raised+lowered</code> pairs</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/manifest.py"><code>tools/phmd_codegen/manifest.py</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/verify.py"><code>verify.py</code></a></th><td>Manifest of generation targets and generation of the dispatch <code>.inc</code> files, plus the polynomial reconstruction check and the independent SymPy expansion cross-check</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/doc_examples/dpps_reorder_check.py"><code>tools/doc_examples/dpps_reorder_check.py</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/tools/doc_examples/dpps_generator_order.py"><code>dpps_generator_order.py</code></a></th><td>Verification scripts that reproduce the identity transformation of Section 03 from eight monomials of <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> to five accumulators, the agreement of all 54 components, and the <code>444 → 51</code> sharing count</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>References</h3>
+        <ol>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+          <li>J. A. Pople, W. J. Hehre, <em>&ldquo;Computation of electron repulsion integrals involving contracted Gaussian basis functions&rdquo;</em>, J. Comput. Phys. <strong>27</strong>, 161–168 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90001-3">10.1016/0021-9991(78)90001-3</a>.</li>
+          <li>L. E. McMurchie, E. R. Davidson, <em>&ldquo;One- and two-electron integrals over Cartesian Gaussian functions&rdquo;</em>, J. Comput. Phys. <strong>26</strong>, 218–231 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90092-X">10.1016/0021-9991(78)90092-X</a>.</li>
+          <li>R. K. Brayton, C. McMullen, <em>&ldquo;The decomposition and factorization of Boolean expressions&rdquo;</em>, Proc. IEEE Int. Symp. Circuits Syst. (ISCAS), 49–54 (1982).</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="cylindrical-symmetry.html"><span class="page-nav-label">← Previous note</span><span class="page-nav-title">Reducing independent components with the axial symmetry of the Pople–Hehre rotation</span></a>
+        <a class="page-nav-next" href="gauss-rys.html"><span class="page-nav-label">Next note →</span><span class="page-nav-title">Two-electron integrals and derivatives by Gauss–Rys quadrature</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

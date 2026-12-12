@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accumulating first derivatives of Slater-type geminal integrals into the gradient | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../stg/deriv1.html">
+  <link rel="alternate" hreflang="en" href="deriv1.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../stg/deriv1.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#two-electron">Slater-type geminal</a></li>
+              <li aria-current="page">First derivatives</li>
+            </ol>
+          </nav>
+          <nav aria-label="Slater-type geminal guides">
+            <ol class="pager">
+              <li><a href="f12.html" aria-label="Derivative order 0: Building F12 integrals from Slater-type geminal integrals without fitting">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Accumulating first derivatives of Slater-type geminal integrals into the gradient" aria-current="page">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Accumulating second derivatives of Slater-type geminal integrals into the Hessian">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Slater-type geminal · First derivatives</p>
+        <h1>Accumulating first derivatives of Slater-type geminal integrals into the gradient</h1>
+        <p class="lead">Analytic gradients of F12 methods require the first derivatives, with respect to the nuclear coordinates, of two-electron integrals that contain the correlation factor f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ.
+          The derivatives of the kernels exp(−ζr<sub>12</sub>) (<code class="libaoint-api">Operator::stg</code>) and exp(−ζr<sub>12</sub>)/r<sub>12</sub> (<code class="libaoint-api">Operator::stg_x_coulomb</code>; see also <a href="../yukawa/deriv1.html">the first derivatives of the Yukawa potential</a>) are computed with the same layout and the same functions as <a href="../eri/deriv1.html">the first derivatives of electron repulsion integrals</a>.
+          This page explains how to accumulate the derivatives into the gradient, how to skip with Schwarz bounds, and how to combine the coefficients in F12 gradients, using H₂O / STO-3G as the example.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">∂(μν | exp(−ζr<sub>12</sub>) | λσ)/∂X</span>
+        <span class="math">∂(μν | exp(−ζr<sub>12</sub>)/r<sub>12</sub> | λσ)/∂X</span>
+        <p>The first derivatives of the four-center integrals over the two kernels with respect to a nuclear coordinate X. ζ does not depend on X, so only the integrals that contain a basis function on the atom of X change.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>Derivative shell sets</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>Sample code</a></li>
+        <li><a href="#screening"><span class="toc-num">04</span>Derivative bounds and parallelization</a></li>
+        <li><a href="#f12"><span class="toc-num">05</span>Use in F12 gradients</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>The quantity <var>f</var> = ½ Σ<sub>μνλσ</sub> Γ<sub>μνλσ</sub> (μν|W|λσ) is the two-electron integrals contracted with a four-index coefficient Γ; with Γ held fixed, its gradient is the integral derivatives contracted with the same Γ. W is a kernel such as exp(−ζr<sub>12</sub>).</p>
+      <p class="formula">∂<var>f</var>/∂X = ½ Σ<sub>μνλσ</sub> Γ<sub>μνλσ</sub> ∂(μν|W|λσ)/∂X</p>
+      <p>The sample on this page uses the same Γ as for <a href="../eri/deriv1.html#flow">the first derivatives of electron repulsion integrals</a>, Γ<sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub> − ¼ (<var>D</var><sub>μλ</sub><var>D</var><sub>νσ</sub> + <var>D</var><sub>μσ</sub><var>D</var><sub>νλ</sub>), and builds the gradient of <var>f</var> = ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>).
+        <a href="#f12">Section 05</a> explains how to combine the coefficients used in F12 methods.</p>
+      <ol>
+        <li>Create <code><span class="libaoint-api">Evaluator</span> ev1(context, <span class="libaoint-api">Operator::stg</span>, 1, 0.0, zeta)</code>. The third argument is the derivative order and the fifth is ζ.</li>
+        <li>For each unique quartet, compute the per-atom derivatives with <code class="libaoint-api">plan_deriv1_atoms</code> and <code class="libaoint-api">compute_deriv1_atoms</code>, contract them with Γ, and add them to the gradient.</li>
+        <li>For large molecules, skip the quartets and axes with small contributions using a first-derivative bound table built with the same operator and ζ (<a href="#screening">Section 04</a>).</li>
+      </ol>
+      <p>For the accumulation, use <code>contract_gamma</code>, <code>add_quartet_gradient</code>, and <code>gradient</code> from <a href="../geminal/deriv1.html#sample">the first-derivative page for Gaussian-type geminals</a> unchanged.</p>
+
+      <h2 id="layout"><span class="sec-num">02</span>Derivative shell sets</h2>
+      <p>The layout of the derivative shell sets is the same as for <a href="../eri/deriv1.html#layout">the first derivatives of electron repulsion integrals</a>. <code class="libaoint-api">compute2</code> returns 12 shell sets, and shell set 3c + axis is the derivative with respect to the axis component of the coordinates of center c (0–3 are shells i, j, k, l).</p>
+      <ul>
+        <li><strong>Group by atom</strong>: <code class="libaoint-api">plan_deriv1_atoms</code> and <code class="libaoint-api">compute_deriv1_atoms</code> also work with <code class="libaoint-api">stg</code> and <code class="libaoint-api">stg_x_coulomb</code> (<a href="../eri/deriv1.html#atoms">Section 03 of the first-derivative page for electron repulsion integrals</a>).</li>
+        <li><strong>Translational invariance</strong>: The kernel is a function of r<sub>12</sub> alone, so moving all four centers by the same amount leaves the integral unchanged. The derivatives with respect to the four centers along the same axis sum to zero, and the derivatives of (AA|AA) quartets with respect to the nuclear coordinates are zero.</li>
+        <li><strong>Do not omit ζ</strong>: Pass the same ζ as for the integral values as the fifth argument of an <code class="libaoint-api">Evaluator</code> of derivative order 1 as well. If you omit it, ζ = 0 and the kernel is 1, so the derivatives of the product of overlap integrals S<sub>μν</sub>S<sub>λσ</sub> are returned.
+          Unlike <a href="../geminal/deriv1.html#layout">Gaussian-type geminals</a>, whose derivatives become zero when the parameter is omitted, nonzero values come back, so the mistake is hard to notice.</li>
+        <li><strong>Three-center and two-center</strong>: The derivatives of the three-center integrals (P|exp(−ζr<sub>12</sub>)|cd) of <code class="libaoint-api">BraKet::xs_xx</code> return nine shell sets (three axes each for centers P, c, d, in that order), and those of the two-center integrals of <code class="libaoint-api">BraKet::xs_xs</code> return six. The order is the same as in libint2.</li>
+        <li><strong>Calling from C</strong>: Set the derivative order to 1, as in <code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_STG</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 1, 0.0)</code>, and pass ζ with <code class="libaoint-api">libaoint_evaluator_set_omega</code>.
+          The 12 shell sets of <code class="libaoint-api">libaoint_evaluator_compute2</code> have the same values as in C++.</li>
+        <li><strong>How the derivatives are computed</strong>: The derivative of a Gaussian with respect to a nuclear coordinate is rewritten as a sum of a function with the angular momentum raised by one and a function with it lowered by one, and each integral is computed by the same method as <a href="f12.html#algorithm">the integral values</a>. The derivative with respect to one of the four centers is obtained from the other three by translational invariance.</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">03</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a> and the fixed symmetric matrix <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν), this sample computes the gradient of <var>f</var> = ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>) for the kernel exp(−ζr<sub>12</sub>).
+        For each of ζ = 0.5, 1, and 2, it checks the result against three things: translational invariance, numerical differentiation with respect to the nuclear coordinates, and numerical differentiation of the Yukawa-type gradient with respect to ζ. Save the following code as <code>stg_deriv1.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>stg_deriv1.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// contract_gamma, add_quartet_gradient, and gradient are the same as on the first-derivative page for
+// Gaussian-type geminals (geminal_deriv1.cpp). The layout of the derivative shell sets is the same even when the kernel changes.
+//   Γ_μνλσ = D_μν D_λσ − ¼ (D_μλ D_νσ + D_μσ D_νλ)
+double contract_gamma(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l,
+                      const std::vector&lt;double&gt;&amp; D, const double* p)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    double sum = 0.0;
+    std::size_t idx = 0;
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    const double gamma = D[m * nbf + n] * D[r * nbf + s]
+                                       - 0.25 * (D[m * nbf + r] * D[n * nbf + s]
+                                               + D[m * nbf + s] * D[n * nbf + r]);
+                    sum += gamma * p[idx];
+                }
+            }
+        }
+    }
+    return 0.5 * deg * sum;
+}
+
+void add_quartet_gradient(const <span class="libaoint-api">Evaluator</span>&amp; ev1, int i, int j, int k, int l,
+                          const <span class="libaoint-api">QuartetAtomPlan</span>&amp; plan, const std::vector&lt;double&gt;&amp; D,
+                          std::vector&lt;double&gt;&amp; buf, <span class="libaoint-api">Workspace</span>&amp; ws, std::vector&lt;double&gt;&amp; grad)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev1.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t size = ev1.<span class="libaoint-api">shellset_size</span>(i, j, k, l);
+    double* out[12] = {};
+    for (int g = 0; g &lt; plan.group_count; ++g) {
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            if (plan.axis_mask_of_group[g] &amp; (1u &lt;&lt; axis)) {
+                out[3 * g + axis] = buf.data() + (3 * g + axis) * size;
+            }
+        }
+    }
+    if (!ev1.<span class="libaoint-api">compute_deriv1_atoms</span>(i, j, k, l, plan, out, ws, 0.0)) {
+        return;    // for (AA|AA) every derivative is 0
+    }
+    double total[3] = {0.0, 0.0, 0.0};
+    for (int g = 0; g &lt; plan.group_count; ++g) {
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            if (out[3 * g + axis] != nullptr) {
+                const double v = contract_gamma(ctx, i, j, k, l, D, out[3 * g + axis]);
+                grad[3 * plan.atom_of_group[g] + axis] += v;
+                total[axis] += v;
+            }
+        }
+    }
+    if (plan.skipped_group &gt;= 0) {
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            grad[3 * plan.atom_of_group[plan.skipped_group] + axis] -= total[axis];
+        }
+    }
+}
+
+// Gradient of f = ½ tr(DJ) − ¼ tr(DK) for the kernel of the derivative-order-1 Evaluator ev1 (D is fixed)
+std::vector&lt;double&gt; gradient(const <span class="libaoint-api">Evaluator</span>&amp; ev1, const std::vector&lt;double&gt;&amp; D)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev1.<span class="libaoint-api">bra_basis</span>();
+    std::vector&lt;double&gt; grad(3 * ctx.<span class="libaoint-api">natoms</span>(), 0.0);
+    std::vector&lt;double&gt; buf(ev1.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    const <span class="libaoint-api">QuartetAtomPlan</span> plan = ev1.<span class="libaoint-api">plan_deriv1_atoms</span>(i, j, k, l);
+                    add_quartet_gradient(ev1, i, j, k, l, plan, D, buf, ws, grad);
+                }
+            }
+        }
+    }
+    return grad;
+}
+
+// For checking: compute f for the kernel exp(−ζ r12) at the atomic coordinates atoms
+double value(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; D, double zeta)
+{
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const <span class="libaoint-api">Evaluator</span> ev(ctx, <span class="libaoint-api">Operator::stg</span>, 0, 0.0, zeta);
+    std::vector&lt;double&gt; buf(ev.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    double f = 0.0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    ev.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+                    f += contract_gamma(ctx, i, j, k, l, D, buf.data());
+                }
+            }
+        }
+    }
+    return f;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>(), ncoord = 3 * atoms.size();
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    // 1. Gradient for ζ = 1. Pass ζ as the fifth argument of the derivative-order-1 Evaluator too
+    const <span class="libaoint-api">Evaluator</span> slater1(context, <span class="libaoint-api">Operator::stg</span>, 1, 0.0, 1.0);
+    const std::vector&lt;double&gt; grad = gradient(slater1, D);
+    std::printf("gradient of 1/2 tr(DJ) - 1/4 tr(DK) for exp(-r12)\n");
+    const char* names[3] = {"O ", "H1", "H2"};
+    for (std::size_t A = 0; A &lt; atoms.size(); ++A) {
+        std::printf("%s %14.10f %14.10f %14.10f\n", names[A],
+                    grad[3 * A], grad[3 * A + 1], grad[3 * A + 2]);
+    }
+
+    // 2. Verify in three ways for each ζ
+    std::printf("\n%5s %18s %18s %18s\n", "zeta", "|sum over atoms|", "max |grad-FD|",
+                "max |grad-Yukawa|");
+    for (double zeta : {0.5, 1.0, 2.0}) {
+        const <span class="libaoint-api">Evaluator</span> ev1(context, <span class="libaoint-api">Operator::stg</span>, 1, 0.0, zeta);
+        const std::vector&lt;double&gt; g = gradient(ev1, D);
+
+        // Check 1: the gradient summed over the atoms is 0 (translational invariance)
+        double err_sum = 0.0;
+        for (int axis = 0; axis &lt; 3; ++axis) {
+            double sum = 0.0;
+            for (std::size_t A = 0; A &lt; atoms.size(); ++A) {
+                sum += g[3 * A + axis];
+            }
+            err_sum = std::max(err_sum, std::fabs(sum));
+        }
+
+        // Check 2: central difference of f with the nuclear coordinates shifted by ±h
+        const double h = 1e-4;
+        double err_fd = 0.0;
+        for (std::size_t x = 0; x &lt; ncoord; ++x) {
+            std::vector&lt;<span class="sample-input">HostAtom</span>&gt; plus = atoms, minus = atoms;
+            plus[x / 3].xyz[x % 3] += h;
+            minus[x / 3].xyz[x % 3] -= h;
+            const double fd = (value(plus, D, zeta) - value(minus, D, zeta)) / (2 * h);
+            err_fd = std::max(err_fd, std::fabs(fd - g[x]));
+        }
+
+        // Check 3: since exp(−ζ r) = −∂/∂ζ [exp(−ζ r)/r], the gradient equals the central difference of the Yukawa-type gradients
+        // at ζ ± h, with the sign reversed
+        const <span class="libaoint-api">Evaluator</span> yukawa_p(context, <span class="libaoint-api">Operator::stg_x_coulomb</span>, 1, 0.0, zeta + h);
+        const <span class="libaoint-api">Evaluator</span> yukawa_m(context, <span class="libaoint-api">Operator::stg_x_coulomb</span>, 1, 0.0, zeta - h);
+        const std::vector&lt;double&gt; gp = gradient(yukawa_p, D), gm = gradient(yukawa_m, D);
+        double err_y = 0.0;
+        for (std::size_t x = 0; x &lt; ncoord; ++x) {
+            err_y = std::max(err_y, std::fabs(g[x] + (gp[x] - gm[x]) / (2 * h)));
+        }
+        std::printf("%5.1f %18.1e %18.1e %18.1e\n", zeta, err_sum, err_fd, err_y);
+    }
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">Evaluator</span> ev1(context, <span class="libaoint-api">Operator::stg</span>, 1, 0.0, zeta)</code></dt>
+        <dd>The <code class="libaoint-api">Evaluator</code> of derivative order 1 for the kernel exp(−ζr<sub>12</sub>). The fifth argument, ζ, is a <code>double</code>.</dd>
+
+        <dt><code>gradient(ev1, D)</code></dt>
+        <dd>Loops over the unique quartets and returns the gradient of <var>f</var> for the kernel of <code>ev1</code>. It is the same function as on the first-derivative page for Gaussian-type geminals.</dd>
+
+        <dt><code>value(plus, D, zeta)</code></dt>
+        <dd>For checking, computes <var>f</var> at shifted atomic coordinates with an <code class="libaoint-api">Evaluator</code> of derivative order 0. The central difference with the coordinates shifted by ±h is compared with the analytic gradient.</dd>
+
+        <dt><code>g[x] + (gp[x] - gm[x]) / (2 * h)</code></dt>
+        <dd>Since exp(−ζr) = −∂/∂ζ [exp(−ζr)/r], the gradient for the kernel exp(−ζr<sub>12</sub>) is the negative of the derivative of the Yukawa-type (<code class="libaoint-api">stg_x_coulomb</code>) gradient with respect to ζ. It is compared with the central difference of the Yukawa-type gradients at ζ ± h.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>stg_deriv1.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude stg_deriv1.cpp build/libaoint.a -pthread -o stg_deriv1
+./stg_deriv1</code></pre>
+      <h3>Results</h3>
+      <pre><code>gradient of 1/2 tr(DJ) - 1/4 tr(DK) for exp(-r12)
+O   -0.0419095021   0.0251926070   0.0877080045
+H1   0.0236832742  -0.0994479262  -0.0664997728
+H2   0.0182262279   0.0742553192  -0.0212082317
+
+ zeta   |sum over atoms|      max |grad-FD|  max |grad-Yukawa|
+  0.5            2.8e-17            4.3e-10            3.0e-10
+  1.0            3.5e-17            2.9e-10            1.8e-10
+  2.0            1.4e-17            1.3e-10            5.6e-11</code></pre>
+      <p>The first three lines are the gradient for ζ = 1. Since f<sub>12</sub> = −exp(−r<sub>12</sub>), the values have the opposite sign to the f<sub>12</sub> gradient on <a href="../geminal/deriv1.html#sample">the first-derivative page for Gaussian-type geminals</a> and are otherwise the same to within the fitting error (about 10<sup>−4</sup>).
+        <code>|sum over atoms|</code> in the table is the gradient summed over the atoms, about 10<sup>−17</sup>, and <code>max |grad-FD|</code> and <code>max |grad-Yukawa|</code> are the differences from the two numerical derivatives, about 10<sup>−10</sup> (the error of the central difference). The printed values vary with the environment.</p>
+      <ul>
+        <li><strong>Comparison with libint2</strong>: Over all four-center (12), three-center (9), and two-center (6) shell sets of H₂O with STO-3G and cc-pVDZ, the results agreed with the derivative integrals of libint2 (2.13.1) to within less than 10<sup>−12</sup> for <code class="libaoint-api">stg</code> and <code class="libaoint-api">stg_x_coulomb</code> with ζ = 0.3–2.</li>
+        <li><strong>Large ζ</strong>: For <code class="libaoint-api">stg</code> with ζ = 20, the difference from libint2 grows to 1.3 × 10<sup>−10</sup> for the two-center integrals. Compared with a four-point central difference of the integral values with the shell centers shifted, the difference was at most 8 × 10<sup>−13</sup> for libaoint and 1.3 × 10<sup>−10</sup> for libint2.
+          As for <a href="f12.html#sample">the integral values</a>, this is because libint2 switches to a calculation that approximates the Slater type by a sum of Gaussians.</li>
+      </ul>
+
+      <h2 id="screening"><span class="sec-num">04</span>Skipping with derivative bounds and parallelization</h2>
+      <p>For large molecules, as with <a href="../eri/deriv1.html#screening">the first derivatives of electron repulsion integrals</a>, use <code class="libaoint-api">Deriv1Screener</code> and <code class="libaoint-api">plan_deriv1_atoms</code> to skip the quartets and axes whose contribution to the gradient is small.
+        As for <a href="f12.html#screening">the integral values</a>, a bound table can be built for <code class="libaoint-api">stg</code> and <code class="libaoint-api">stg_x_coulomb</code> at any ζ.</p>
+      <ul>
+        <li><strong>Bound table</strong>: Create it with the same operator and ζ as the <code class="libaoint-api">Evaluator</code> and with the third argument (the derivative order up to which bounds are prepared) set to 1, as in <code><span class="libaoint-api">SchwarzBounds</span>(context, <span class="libaoint-api">Operator::stg</span>, 1, zeta)</code>.
+          Creating a <code class="libaoint-api">Deriv1Screener</code> from a table of derivative order 0 throws <code>std::invalid_argument</code>.</li>
+        <li><strong>Matching the table and the operator</strong>: Passing <code class="libaoint-api">plan_deriv1_atoms</code> a table with a ζ different from that of the <code class="libaoint-api">Evaluator</code>, a table built without ζ, or a <code class="libaoint-api">stg_x_coulomb</code> table throws <code>std::invalid_argument</code>.
+          In C, <code class="libaoint-api">libaoint_evaluator_plan_deriv1_atoms</code> returns <code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code>. Create the table in C with <code>libaoint_schwarz_create_omega</code>, passing derivative order 1 and ζ.</li>
+      </ul>
+      <p>The following example skips quartets and axes with the bound table and computes the gradient with OpenMP (compile with <code>-fopenmp</code>). <code>add_quartet_gradient</code> is the function from the sample code.</p>
+      <pre><code>// Compute the gradient of the derivative-order-1 ev1 in parallel with OpenMP. For bounds, pass the first-derivative
+// bound table built with the same operator and ζ as ev1
+std::vector&lt;double&gt; screened_gradient(const <span class="libaoint-api">Evaluator</span>&amp; ev1, const <span class="libaoint-api">SchwarzBounds</span>&amp; bounds,
+                                      const std::vector&lt;double&gt;&amp; D, double threshold)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev1.<span class="libaoint-api">bra_basis</span>();
+    double dmax = 0.0;
+    for (double x : D) {
+        dmax = std::max(dmax, std::fabs(x));
+    }
+    const double factor = 0.75 * dmax * dmax;            // upper bound on the absolute value of the coefficient ½Γ
+    const <span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, factor);
+    std::vector&lt;double&gt; grad(3 * ctx.<span class="libaoint-api">natoms</span>(), 0.0);
+    #pragma omp parallel
+    {
+        <span class="libaoint-api">Workspace</span> ws;
+        std::vector&lt;double&gt; buf(ev1.<span class="libaoint-api">max_buffer_size</span>());
+        std::vector&lt;double&gt; g(grad.size(), 0.0);          // per-thread gradient
+        <span class="libaoint-api">Deriv1ScreenerScratch</span> scratch;
+        std::vector&lt;<span class="libaoint-api">Deriv1QuartetCandidate</span>&gt; row;
+        #pragma omp for schedule(dynamic)
+        for (std::size_t ij = 0; ij &lt; screener.<span class="libaoint-api">num_bra_pairs</span>(); ++ij) {
+            screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row);
+            for (const <span class="libaoint-api">Deriv1QuartetCandidate</span>&amp; c : row) {
+                const <span class="libaoint-api">QuartetAtomPlan</span> plan = ev1.<span class="libaoint-api">plan_deriv1_atoms</span>(
+                    c.i, c.j, c.k, c.l, c.axis_mask, &amp;bounds, threshold, factor);
+                add_quartet_gradient(ev1, c.i, c.j, c.k, c.l, plan, D, buf, ws, g);
+            }
+        }
+        #pragma omp critical
+        for (std::size_t x = 0; x &lt; grad.size(); ++x) {
+            grad[x] += g[x];
+        }
+    }
+    return grad;
+}
+
+// Usage: build a bound table up to derivative order 1 with the same operator and ζ as the Evaluator
+const double zeta = 1.0;
+const <span class="libaoint-api">Evaluator</span> ev1(context, <span class="libaoint-api">Operator::stg</span>, 1, 0.0, zeta);
+const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::stg</span>, 1, zeta);    // up to derivative order 1
+const std::vector&lt;double&gt; grad = screened_gradient(ev1, bounds, D, 1e-10);</code></pre>
+      <p>For six H₂O molecules (STO-3G, 30 shells, 108,345 unique quartets), the gradient was compared with the one computed without skipping. With the skipping threshold <code>threshold</code> = 10<sup>−12</sup> and 10<sup>−10</sup>, the number of quartets kept and the maximum gradient difference are as follows.</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Threshold</th><th scope="col">Quartets kept</th><th scope="col">Maximum gradient difference</th></tr>
+        </thead>
+        <tbody>
+          <tr><th colspan="3" scope="rowgroup"><strong>exp(−r<sub>12</sub>) (<code class="libaoint-api">stg</code>, ζ = 1)</strong></th></tr>
+          <tr><th scope="row">10<sup>−12</sup></th><td>76,052</td><td><span class="nowrap">5.4 × 10<sup>−12</sup></span></td></tr>
+          <tr><th scope="row">10<sup>−10</sup></th><td>63,818</td><td><span class="nowrap">6.6 × 10<sup>−10</sup></span></td></tr>
+        </tbody>
+        <tbody>
+          <tr><th colspan="3" scope="rowgroup"><strong>exp(−2r<sub>12</sub>) (<code class="libaoint-api">stg</code>, ζ = 2)</strong></th></tr>
+          <tr><th scope="row">10<sup>−12</sup></th><td>73,728</td><td><span class="nowrap">6.0 × 10<sup>−12</sup></span></td></tr>
+          <tr><th scope="row">10<sup>−10</sup></th><td>61,143</td><td><span class="nowrap">6.3 × 10<sup>−10</sup></span></td></tr>
+        </tbody>
+        <tbody>
+          <tr><th colspan="3" scope="rowgroup"><strong>exp(−r<sub>12</sub>)/r<sub>12</sub> (<code class="libaoint-api">stg_x_<wbr>coulomb</code>, ζ = 1)</strong></th></tr>
+          <tr><th scope="row">10<sup>−12</sup></th><td>76,905</td><td><span class="nowrap">5.1 × 10<sup>−12</sup></span></td></tr>
+          <tr><th scope="row">10<sup>−10</sup></th><td>65,068</td><td><span class="nowrap">6.8 × 10<sup>−10</sup></span></td></tr>
+        </tbody>
+        <tbody>
+          <tr><th colspan="3" scope="rowgroup"><strong>1/r<sub>12</sub> (for reference)</strong></th></tr>
+          <tr><th scope="row">10<sup>−12</sup></th><td>78,915</td><td><span class="nowrap">1.1 × 10<sup>−11</sup></span></td></tr>
+          <tr><th scope="row">10<sup>−10</sup></th><td>67,594</td><td><span class="nowrap">1.1 × 10<sup>−9</sup></span></td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>With <code>threshold</code> = 10<sup>−8</sup>, the quartets kept for <code class="libaoint-api">stg</code> (ζ = 0.5, 1, 2) and <code class="libaoint-api">stg_x_coulomb</code> numbered 44,207–50,317, and the maximum gradient difference was at most 1.1 × 10<sup>−7</sup>. The gradient difference is at most about 10 times <code>threshold</code>, the same trend as for the electron repulsion integrals.
+        With <code>precision</code> = 10<sup>−14</sup>, the computation time was roughly halved and the gradient difference was at most 6 × 10<sup>−14</sup>. With 1, 4, or 16 threads, the results are the same to within less than 10<sup>−14</sup>.</p>
+
+      <h2 id="f12"><span class="sec-num">05</span>Use in F12 gradients</h2>
+      <p>In analytic gradients of MP2-F12 and similar methods, the derivatives of the integrals that enter the intermediates of <a href="f12.html#f12">Section 05 of the integral-values page</a> are contracted with coefficients built from the F12 amplitudes and density matrices. For f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ, combining the coefficients of the individual intermediates as follows reduces the derivative computation to three passes.</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Operator whose derivatives are computed</th><th scope="col">Coefficient to contract with</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code class="libaoint-api">stg</code>, ζ = γ</th><td>−Γ<sub>f</sub>/γ (f<sub>12</sub> term)</td></tr>
+          <tr><th scope="row"><code class="libaoint-api">stg_x_<wbr>coulomb</code>, ζ = γ</th><td>−Γ<sub>V</sub>/γ (f<sub>12</sub>/r<sub>12</sub> term)</td></tr>
+          <tr><th scope="row"><code class="libaoint-api">stg</code>, ζ = 2γ</th><td>Γ<sub>X</sub>/γ<sup>2</sup> + 2Γ<sub>B</sub> (f<sub>12</sub><sup>2</sup> and double-commutator terms)</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>Γ<sub>f</sub>, Γ<sub>V</sub>, Γ<sub>X</sub>, and Γ<sub>B</sub> are the coefficients that multiply ⟨ij|f<sub>12</sub>|pq⟩, ⟨ij|f<sub>12</sub>/r<sub>12</sub>|kl⟩, ⟨ij|f<sub>12</sub><sup>2</sup>|kl⟩, and ⟨ij|[f<sub>12</sub>, [<var>T</var><sub>1</sub> + <var>T</var><sub>2</sub>, f<sub>12</sub>]]|kl⟩, respectively.
+        f<sub>12</sub><sup>2</sup> = exp(−2γr<sub>12</sub>)/γ<sup>2</sup> and the double commutator 2|∇<sub>1</sub>f<sub>12</sub>|<sup>2</sup> = 2 exp(−2γr<sub>12</sub>) are constant multiples of the same kernel, so their coefficients can be added together first and contracted just once.</p>
+      <ul>
+        <li><strong>Symmetrizing the coefficients</strong>: Coefficients built from amplitudes usually do not have the eightfold symmetry. When looping over only the unique quartets, use the coefficients averaged over the eight index permutations together with the degeneracy factor, as in <a href="../geminal/deriv1.html#f12">Section 05 of the first-derivative page for Gaussian-type geminals</a>.</li>
+        <li><strong>Computation time</strong>: For three H₂O molecules (cc-pVDZ, 36 shells), adding the first derivatives of all quartets to the gradient took, relative to 1/r, 2.2 times as long for <code class="libaoint-api">stg</code> (ζ = 1, 2) and 2.1 times as long for <code class="libaoint-api">stg_x_coulomb</code> (minimum of three runs; this varies with the environment).
+          The three passes above total about 6.4 times, about one fifth of the cost of computing the derivatives of the four operators with the six-term Gaussian-type geminal (about 30 times in total on <a href="../geminal/deriv1.html#f12">the first-derivative page for Gaussian-type geminals</a>). There is no fitting error either.</li>
+        <li><strong>Auxiliary basis</strong>: The functions of the auxiliary basis (CABS) also sit on atoms, so with a <code class="libaoint-api">BasisContext</code> that includes the auxiliary-basis shells you can add the derivatives to the gradient in the same way.
+          With density fitting, use the derivatives of the three-center and two-center integrals (<a href="#layout">Section 02</a>).</li>
+        <li><strong>Verification</strong>: You can find errors in the accumulation by checking that the gradient summed over all atoms is zero (translational invariance) and by comparing with the central difference at shifted coordinates.
+          The <code class="libaoint-api">stg</code> gradient can also be compared, as in the sample, with the numerical derivative of the <code class="libaoint-api">stg_x_coulomb</code> gradient with respect to ζ.</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="f12.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Building F12 integrals from Slater-type geminal integrals without fitting</span></a>
+        <a class="page-nav-next" href="deriv2.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Accumulating second derivatives of Slater-type geminal integrals into the Hessian</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

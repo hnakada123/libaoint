@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Building a relativistic one-electron Hamiltonian from (σ·p)V(σ·p) integrals | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../opvop/dirac.html">
+  <link rel="alternate" hreflang="en" href="dirac.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../opvop/dirac.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#one-electron">Relativistic nuclear potential term</a></li>
+              <li aria-current="page">Integral values</li>
+            </ol>
+          </nav>
+          <nav aria-label="Relativistic nuclear potential term guides">
+            <ol class="pager">
+              <li><a href="dirac.html" aria-label="Derivative order 0: Building a relativistic one-electron Hamiltonian from (σ·p)V(σ·p) integrals" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Accumulating first derivatives of (σ·p)V(σ·p) integrals into the gradient">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Accumulating second derivatives of (σ·p)V(σ·p) integrals into the Hessian">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Relativistic nuclear potential term · Integral values</p>
+        <h1>Building a relativistic one-electron Hamiltonian from (σ·p)V(σ·p) integrals</h1>
+        <p class="lead">Relativistic quantum-chemistry calculations such as the four-component Dirac equation and the X2C (exact two-component) method build the small-component basis with the momentum operator, so they need the matrix of (σ·p)V(σ·p), the nuclear potential V sandwiched between two σ·p operators.
+          libaoint's <code class="libaoint-api">Operator::opVop</code> returns the spin-free part p·Vp and the three components of the spin–orbit part p × Vp together as four matrices.
+          This page explains the order and signs of the components, how to build the matrices of the modified Dirac equation and the X2C method, and the finite-nucleus model, using H₂O / STO-3G and hydrogen-like ions as examples.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨a | (σ·p) V (σ·p) | b⟩ = ⟨a | p·Vp | b⟩ + i σ·⟨a | p × Vp | b⟩</span>
+        <span class="math">V(r) = −Σ<sub>C</sub> Z<sub>C</sub> / |r − C|</span>
+        <p>σ denotes the Pauli matrices, and p = −i∇ is the momentum operator. V is the potential of the same point charges (or finite Gaussian nuclei) as in the nuclear attraction integrals and includes the electron charge −1.
+          For real basis functions, ⟨a | p·Vp | b⟩ = ⟨∇a | V | ∇b⟩.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>Component order and signs</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>Sample code</a></li>
+        <li><a href="#x2c"><span class="toc-num">04</span>Modified Dirac equation and the X2C method</a></li>
+        <li><a href="#nucleus"><span class="toc-num">05</span>Finite-nucleus model</a></li>
+        <li><a href="#uses"><span class="toc-num">06</span>Other uses and timing</a></li>
+        <li><a href="#c"><span class="toc-num">07</span>Calling from C</a></li>
+        <li><a href="#algorithm"><span class="toc-num">08</span>Algorithm</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>The modified Dirac equation and the X2C method use four one-electron matrices: the overlap <var>S</var>, the kinetic energy <var>T</var>, the nuclear attraction <var>V</var>, and <var>W</var> = (σ·p)V(σ·p), the subject of this page. Compute <var>W</var> with the following steps.</p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>). For the X2C method, the matrices are often built in an uncontracted basis.</li>
+        <li>Create <code><span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::opVop</span>, 0, 0.0, point_charges(atoms))</code>. The fifth argument is the same list of point charges as for the nuclear attraction (<code class="libaoint-api">Operator::nuclear</code>).</li>
+        <li>Write the matrices of all four components in one call with <code class="libaoint-api">compute_matrix</code> (<a href="#layout">Section 02</a>).</li>
+        <li>Combine them with <var>S</var>, <var>T</var>, and <var>V</var> to build the matrices of the modified Dirac equation or the X2C method (<a href="#x2c">Section 04</a>).</li>
+      </ol>
+      <p><var>W</var> is a one-electron matrix that does not depend on the density matrix, so compute it only once, when the molecular geometry is fixed, and use it outside the SCF iterations.</p>
+
+      <h2 id="layout"><span class="sec-num">02</span>Component order and signs</h2>
+      <p><code>ev.<span class="libaoint-api">compute_matrix</span>(W.data(), ws)</code> writes the nbf × nbf matrices of the four components one after another. The element in row μ and column ν of component c is at the following position.</p>
+      <p class="formula">W[(c · nbf + μ) · nbf + ν]</p>
+      <p>With t<sub>ij</sub> = ⟨∂<sub>i</sub>μ | V | ∂<sub>j</sub>ν⟩ (∂<sub>i</sub> is the derivative with respect to the electron coordinate r<sub>i</sub>), the four components are as follows.</p>
+      <p class="formula">W<sup>0</sup> = t<sub>xx</sub> + t<sub>yy</sub> + t<sub>zz</sub> (c = 0)<br>
+        W<sup>x</sup> = t<sub>yz</sub> − t<sub>zy</sub> (c = 1)<br>
+        W<sup>y</sup> = t<sub>zx</sub> − t<sub>xz</sub> (c = 2)<br>
+        W<sup>z</sup> = t<sub>xy</sub> − t<sub>yx</sub> (c = 3)</p>
+      <p>W<sup>0</sup> is ⟨μ | p·Vp | ν⟩, and W<sup>k</sup> is the k component of p × Vp, ⟨μ | (p × Vp)<sub>k</sub> | ν⟩. With σ<sub>i</sub>σ<sub>j</sub> = δ<sub>ij</sub> + iε<sub>ijk</sub>σ<sub>k</sub>, the 2 × 2 matrix in spin space becomes the following.</p>
+      <p class="formula">⟨μ | (σ·p)V(σ·p) | ν⟩ = W<sup>0</sup><sub>μν</sub> 1<br>+ i (W<sup>x</sup><sub>μν</sub> σ<sub>x</sub> + W<sup>y</sup><sub>μν</sub> σ<sub>y</sub> + W<sup>z</sup><sub>μν</sub> σ<sub>z</sub>)</p>
+      <ul>
+        <li><strong>Signs and factors</strong>: As in the nuclear attraction integrals, V is the potential felt by an electron and includes the electron charge −1. The diagonal elements of W<sup>0</sup> are therefore negative (−3275 for O 1s in the sample of <a href="#sample">Section 03</a>).
+          Factors such as the 1/(4c²) of the modified Dirac equation are not included.</li>
+        <li><strong>Symmetry</strong>: W<sup>0</sup> is a symmetric matrix, and W<sup>x</sup>, W<sup>y</sup>, and W<sup>z</sup> are antisymmetric matrices, so iW<sup>k</sup> is Hermitian. <code class="libaoint-api">compute_matrix</code> does not use the symmetry and computes every element.</li>
+        <li><strong>Relation to the second derivatives of the nuclear attraction</strong>: For a Gaussian μ centered at A, ∂μ/∂r<sub>i</sub> = −∂μ/∂A<sub>i</sub>, so t<sub>ij</sub> equals the second derivative of the nuclear attraction integral V<sub>μν</sub> with the charges held fixed, ∂²V<sub>μν</sub>/∂A<sub>i</sub>∂B<sub>j</sub> (B is the center of ν). The sample code checks the four components with this relation.</li>
+        <li><strong>When no point charges are passed</strong>: An <code class="libaoint-api">Evaluator</code> created without point charges throws <code>std::logic_error</code> when it computes. If you pass a number such as ζ, it throws <code class="libaoint-api">Engine::bad_params</code> when it is created.
+          The fourth argument, <code>precision</code>, does not affect the values.</li>
+        <li><strong>Supported shells</strong>: Differentiation raises the angular momentum by one, so the usable shells are limited to <span class="math">ℓ</span> ≤ 5, one lower than for the other one-electron integrals (<span class="math">ℓ</span> ≤ 4 for first derivatives and <span class="math">ℓ</span> ≤ 3 for second derivatives).
+          Beyond this limit, <code class="libaoint-api">Engine::lmax_exceeded</code> is thrown. The order of the components is the same for Cartesian and spherical-harmonic shells.</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">03</span>Sample code</h2>
+      <p>With <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a>, the sample computes the four components of <var>W</var>, prints W<sup>0</sup> and W<sup>x</sup>, and checks the symmetry and the relation to the second derivatives of the nuclear attraction.
+        It then obtains the 1s energy of hydrogen-like ions (point-charge nucleus) from the Schrödinger equation and the modified Dirac equation (<a href="#x2c">Section 04</a>) in a basis of 36 s-type functions and compares it with the exact value of the Dirac equation, c²(√(1 − Z²/c²) − 1).
+        The generalized eigenvalue problems are solved by Cholesky decomposition and Jacobi diagonalization. Save the following code as <code>opvop_dirac.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>opvop_dirac.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+const double c_light = 137.035999084;    // speed of light (atomic units, 1/α from CODATA 2018)
+
+// One-electron integral matrix. With several components, the nbf × nbf matrices follow one another in component order
+std::vector&lt;double&gt; matrix(const <span class="libaoint-api">Evaluator</span>&amp; ev)
+{
+    const std::size_t nbf = ev.<span class="libaoint-api">bra_basis</span>().<span class="libaoint-api">nbf</span>();
+    std::vector&lt;double&gt; M(ev.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);
+    <span class="libaoint-api">Workspace</span> ws;
+    ev.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+    return M;
+}
+
+// Computes the eigenvalues of the symmetric matrix a (n × n, row-major) by Jacobi diagonalization and returns them in ascending order
+std::vector&lt;double&gt; eigenvalues(std::vector&lt;double&gt; a, std::size_t n)
+{
+    for (int sweep = 0; sweep &lt; 100; ++sweep) {
+        double off = 0.0, total = 0.0;
+        for (std::size_t p = 0; p &lt; n; ++p) {
+            for (std::size_t q = 0; q &lt; n; ++q) {
+                total += a[p * n + q] * a[p * n + q];
+                off += (p == q) ? 0.0 : a[p * n + q] * a[p * n + q];
+            }
+        }
+        if (off &lt;= 1e-32 * total) {
+            break;
+        }
+        for (std::size_t p = 0; p &lt; n; ++p) {
+            for (std::size_t q = p + 1; q &lt; n; ++q) {
+                if (a[p * n + q] == 0.0) {
+                    continue;
+                }
+                const double theta = (a[q * n + q] - a[p * n + p]) / (2.0 * a[p * n + q]);
+                const double t = (theta &gt;= 0.0 ? 1.0 : -1.0) /
+                                 (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
+                const double c = 1.0 / std::sqrt(t * t + 1.0), s = t * c;
+                for (std::size_t k = 0; k &lt; n; ++k) {        // rotate columns p and q
+                    const double akp = a[k * n + p], akq = a[k * n + q];
+                    a[k * n + p] = c * akp - s * akq;
+                    a[k * n + q] = s * akp + c * akq;
+                }
+                for (std::size_t k = 0; k &lt; n; ++k) {        // rotate rows p and q
+                    const double apk = a[p * n + k], aqk = a[q * n + k];
+                    a[p * n + k] = c * apk - s * aqk;
+                    a[q * n + k] = s * apk + c * aqk;
+                }
+            }
+        }
+    }
+    std::vector&lt;double&gt; e(n);
+    for (std::size_t p = 0; p &lt; n; ++p) {
+        e[p] = a[p * n + p];
+    }
+    std::sort(e.begin(), e.end());
+    return e;
+}
+
+// Returns L^-1 M for a lower-triangular L (n × n, row-major)
+std::vector&lt;double&gt; lower_solve(const std::vector&lt;double&gt;&amp; L, std::vector&lt;double&gt; M,
+                                std::size_t n)
+{
+    for (std::size_t i = 0; i &lt; n; ++i) {
+        for (std::size_t k = 0; k &lt; i; ++k) {
+            for (std::size_t j = 0; j &lt; n; ++j) {
+                M[i * n + j] -= L[i * n + k] * M[k * n + j];
+            }
+        }
+        for (std::size_t j = 0; j &lt; n; ++j) {
+            M[i * n + j] /= L[i * n + i];
+        }
+    }
+    return M;
+}
+
+// Eigenvalues of the generalized eigenvalue problem A c = E B c (B positive definite). With B = L L^T, diagonalizes L^-1 A L^-T
+std::vector&lt;double&gt; generalized_eigenvalues(const std::vector&lt;double&gt;&amp; A,
+                                            const std::vector&lt;double&gt;&amp; B, std::size_t n)
+{
+    std::vector&lt;double&gt; L(n * n, 0.0);
+    for (std::size_t i = 0; i &lt; n; ++i) {
+        for (std::size_t j = 0; j &lt;= i; ++j) {
+            double s = B[i * n + j];
+            for (std::size_t k = 0; k &lt; j; ++k) {
+                s -= L[i * n + k] * L[j * n + k];
+            }
+            L[i * n + j] = (i == j) ? std::sqrt(s) : s / L[j * n + j];
+        }
+    }
+    std::vector&lt;double&gt; X = lower_solve(L, A, n);           // L^-1 A
+    std::vector&lt;double&gt; Xt(n * n);
+    for (std::size_t i = 0; i &lt; n; ++i) {
+        for (std::size_t j = 0; j &lt; n; ++j) {
+            Xt[i * n + j] = X[j * n + i];                    // (L^-1 A)^T = A L^-T
+        }
+    }
+    return eigenvalues(lower_solve(L, Xt, n), n);
+}
+
+// Check: t_ij = &lt;∂_i μ | V | ∂_j ν&gt; equals the second derivative ∂²/∂A_i ∂B_j of the nuclear attraction integral, with the
+// charges held fixed, with respect to the center A of μ and the center B of ν. The first 21 shell sets of compute1_compact
+// for nuclear at derivative order 2 are the upper triangle of the Hessian with respect to (A_x, A_y, A_z, B_x, B_y, B_z)
+double max_diff_from_hessian(const <span class="libaoint-api">BasisContext</span>&amp; context, const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                             const std::vector&lt;double&gt;&amp; W)
+{
+    const <span class="libaoint-api">Evaluator</span> hess(context, <span class="libaoint-api">Operator::nuclear</span>, 2, 0.0, point_charges(atoms));
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+    std::vector&lt;double&gt; buf(hess.<span class="libaoint-api">ncompact_shellsets</span>() * hess.<span class="libaoint-api">max_shellset_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    double diff = 0.0;
+    for (int i = 0; i &lt; context.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt; context.<span class="libaoint-api">nshells</span>(); ++j) {
+            hess.<span class="libaoint-api">compute1_compact</span>(i, j, buf.data(), ws);
+            const std::size_t ni = context.<span class="libaoint-api">shell_size</span>(i), nj = context.<span class="libaoint-api">shell_size</span>(j);
+            for (std::size_t p = 0; p &lt; ni; ++p) {
+                for (std::size_t q = 0; q &lt; nj; ++q) {
+                    // ∂²/∂A_a ∂B_b is shell set (a, 3 + b) of the upper triangle
+                    auto t = [&amp;](int a, int b) {
+                        const int set = 5 * a - a * (a - 1) / 2 + 3 + b;
+                        return buf[set * ni * nj + p * nj + q];
+                    };
+                    const double w[4] = {t(0, 0) + t(1, 1) + t(2, 2), t(1, 2) - t(2, 1),
+                                         t(2, 0) - t(0, 2), t(0, 1) - t(1, 0)};
+                    const std::size_t mu = context.<span class="libaoint-api">shell_bf_offset</span>(i) + p;
+                    const std::size_t nu = context.<span class="libaoint-api">shell_bf_offset</span>(j) + q;
+                    for (std::size_t c = 0; c &lt; 4; ++c) {
+                        diff = std::max(diff, std::fabs(w[c] - W[(c * nbf + mu) * nbf + nu]));
+                    }
+                }
+            }
+        }
+    }
+    return diff;
+}
+
+// Computes the 1s energy of a hydrogen-like ion (atomic number Z, point-charge nucleus) from the Schrödinger equation and
+// the modified Dirac equation in the s-type basis α_k = 0.03 Z² 2^k (k = 0, 1, ..., 35)
+void hydrogen_like_1s(int Z, double&amp; e_schrodinger, double&amp; e_dirac)
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms{{Z, {0.0, 0.0, 0.0}}};
+    std::vector&lt;<span class="sample-input">HostShell</span>&gt; shells;
+    for (int k = 0; k &lt; 36; ++k) {
+        shells.push_back({0, 0, false, {0.03 * Z * Z * std::pow(2.0, k)}, {1.0}});
+    }
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, shells);
+    const std::size_t n = context.<span class="libaoint-api">nbf</span>();
+    const auto charges = point_charges(atoms);
+    const std::vector&lt;double&gt; S = matrix(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::overlap</span>));
+    const std::vector&lt;double&gt; T = matrix(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::kinetic</span>));
+    const std::vector&lt;double&gt; V = matrix(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, charges));
+    const std::vector&lt;double&gt; W = matrix(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::opVop</span>, 0, 0.0, charges));
+
+    // Schrödinger equation: (T + V) c = E S c
+    std::vector&lt;double&gt; H(n * n);
+    for (std::size_t x = 0; x &lt; n * n; ++x) {
+        H[x] = T[x] + V[x];
+    }
+    e_schrodinger = generalized_eigenvalues(H, S, n)[0];
+
+    // Modified Dirac equation (2n × 2n). Uses only p·Vp, component 0 of W. In a basis of s-type functions on a
+    // single center, components 1–3 (the spin–orbit terms) are 0, so this is the exact Dirac equation
+    const std::size_t m = 2 * n;
+    const double c2 = c_light * c_light;
+    std::vector&lt;double&gt; A(m * m, 0.0), B(m * m, 0.0);
+    for (std::size_t i = 0; i &lt; n; ++i) {
+        for (std::size_t j = 0; j &lt; n; ++j) {
+            const std::size_t x = i * n + j;
+            A[i * m + j] = V[x];                                      // [ V   T         ]
+            A[i * m + n + j] = T[x];                                  // [ T   W/4c² − T ]
+            A[(n + i) * m + j] = T[x];
+            A[(n + i) * m + n + j] = W[x] / (4.0 * c2) - T[x];
+            B[i * m + j] = S[x];                                      // [ S   0         ]
+            B[(n + i) * m + n + j] = T[x] / (2.0 * c2);               // [ 0   T/2c²     ]
+        }
+    }
+    e_dirac = generalized_eigenvalues(A, B, m)[n];    // the lowest n are negative-energy states
+}
+
+int main()
+{
+    // 1. The four components of (σ·p)V(σ·p) for H2O / STO-3G
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+    const <span class="libaoint-api">Evaluator</span> pvp(context, <span class="libaoint-api">Operator::opVop</span>, 0, 0.0, point_charges(atoms));
+    const std::vector&lt;double&gt; W = matrix(pvp);      // components 0–3: p·Vp and the x, y, z components of p × Vp
+
+    const char* names[2] = {"p.Vp (component 0)", "(p x Vp)_x (component 1)"};
+    for (std::size_t c = 0; c &lt; 2; ++c) {
+        std::printf("%s\n", names[c]);
+        for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+            for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+                std::printf("%11.4f", W[(c * nbf + mu) * nbf + nu]);
+            }
+            std::printf("\n");
+        }
+    }
+    double sym = 0.0, antisym = 0.0;
+    for (std::size_t c = 0; c &lt; 4; ++c) {
+        for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+            for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+                const double a = W[(c * nbf + mu) * nbf + nu], b = W[(c * nbf + nu) * nbf + mu];
+                if (c == 0) {
+                    sym = std::max(sym, std::fabs(a - b));
+                } else {
+                    antisym = std::max(antisym, std::fabs(a + b));
+                }
+            }
+        }
+    }
+    std::printf("max |W0 - W0^T|                = %.1e\n", sym);
+    std::printf("max |Wk + Wk^T| (k = x, y, z)  = %.1e\n", antisym);
+    std::printf("max |W - d2V/dA dB|            = %.1e\n",
+                max_diff_from_hessian(context, atoms, W));
+
+    // 2. 1s of hydrogen-like ions: the value in the basis and the exact value of the Dirac equation, c²(√(1 − Z²/c²) − 1)
+    std::printf("\nhydrogen-like ion, 1s energy (point nucleus, 36 s functions)\n");
+    std::printf("%4s %16s %16s %16s %10s\n", "Z", "Schrodinger", "Dirac", "Dirac exact",
+                "|diff|");
+    for (int Z : {1, 20, 50, 80}) {
+        double e_schrodinger = 0.0, e_dirac = 0.0;
+        hydrogen_like_1s(Z, e_schrodinger, e_dirac);
+        const double exact = c_light * c_light *
+                             (std::sqrt(1.0 - Z * Z / (c_light * c_light)) - 1.0);
+        std::printf("%4d %16.6f %16.6f %16.6f %10.1e\n", Z, e_schrodinger, e_dirac, exact,
+                    std::fabs(e_dirac - exact));
+    }
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">Evaluator</span> pvp(context, <span class="libaoint-api">Operator::opVop</span>, 0, 0.0, point_charges(atoms))</code></dt>
+        <dd>The <code class="libaoint-api">Evaluator</code> for (σ·p)V(σ·p). The fifth argument is the same list of point charges (atomic numbers and nuclear coordinates) as for the nuclear attraction.</dd>
+
+        <dt><code>matrix(pvp)</code></dt>
+        <dd>Returns a 4 × nbf × nbf array computed with <code class="libaoint-api">compute_matrix</code>. Component 0 is W<sup>0</sup>, and components 1–3 are W<sup>x</sup>, W<sup>y</sup>, and W<sup>z</sup>.</dd>
+
+        <dt><code>max_diff_from_hessian(context, atoms, W)</code></dt>
+        <dd>From <code class="libaoint-api">compute1_compact</code> of the nuclear attraction at derivative order 2, extracts t<sub>ij</sub> = ∂²V<sub>μν</sub>/∂A<sub>i</sub>∂B<sub>j</sub> for each shell pair, builds the four components, and returns the maximum difference from <var>W</var>.</dd>
+
+        <dt><code>hydrogen_like_1s(Z, e_schrodinger, e_dirac)</code></dt>
+        <dd>Builds <var>S</var>, <var>T</var>, <var>V</var>, and <var>W</var> and solves the n × n Schrödinger equation and the 2n × 2n modified Dirac equation. The lowest n eigenvalues of the modified Dirac equation are negative-energy states, so the n-th eigenvalue (counting from 0) is 1s.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>opvop_dirac.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude opvop_dirac.cpp build/libaoint.a -pthread -o opvop_dirac
+./opvop_dirac</code></pre>
+      <h3>Results</h3>
+      <pre><code>p.Vp (component 0)
+ -3275.3321    19.4630     0.0000     0.0000     0.0538     0.1645     0.1645
+    19.4630   -12.2328     0.0000     0.0000    -0.4296    -1.2126    -1.2126
+     0.0000     0.0000   -78.4085     0.0000     0.0000     0.0000     0.0000
+     0.0000     0.0000     0.0000   -78.6329     0.0000    -4.5163     4.5163
+     0.0538    -0.4296     0.0000     0.0000   -78.5429    -3.5455    -3.5455
+     0.1645    -1.2126     0.0000    -4.5163    -3.5455    -8.7105     0.2412
+     0.1645    -1.2126     0.0000     4.5163    -3.5455     0.2412    -8.7105
+(p x Vp)_x (component 1)
+     0.0000     0.0000     0.0000    -0.3749     0.0000    -0.0191     0.0191
+     0.0000     0.0000     0.0000    -0.2310     0.0000    -0.0551     0.0551
+     0.0000     0.0000     0.0000     0.0000     0.0000     0.0000     0.0000
+     0.3749     0.2310     0.0000     0.0000   -28.1719    -1.6258    -1.6258
+     0.0000     0.0000     0.0000    28.1719     0.0000     2.0947    -2.0947
+     0.0191     0.0551     0.0000     1.6258    -2.0947     0.0000    -0.4237
+    -0.0191    -0.0551     0.0000     1.6258     2.0947     0.4237     0.0000
+max |W0 - W0^T|                = 4.4e-16
+max |Wk + Wk^T| (k = x, y, z)  = 1.4e-14
+max |W - d2V/dA dB|            = 9.1e-13
+
+hydrogen-like ion, 1s energy (point nucleus, 36 s functions)
+   Z      Schrodinger            Dirac      Dirac exact     |diff|
+   1        -0.500000        -0.500007        -0.500007    2.7e-09
+  20      -199.999999      -201.076522      -201.076523    1.0e-06
+  50     -1249.999993     -1294.626144     -1294.626149    5.4e-06
+  80     -3199.999983     -3532.192072     -3532.192093    2.2e-05</code></pre>
+      <p>The first two matrices are W<sup>0</sup> and W<sup>x</sup>, with rows and columns in the order O 1s, O 2s, O 2p<sub>x</sub>, 2p<sub>y</sub>, 2p<sub>z</sub>, H1 1s, H2 1s. The molecule lies in the yz plane, so the elements of W<sup>0</sup> between O 2p<sub>x</sub> and the other functions are zero.
+        W<sup>x</sup> is large, −28.17, between O 2p<sub>y</sub> and 2p<sub>z</sub>; this is the spin–orbit interaction term due to the oxygen nucleus.
+        <code>max |W0 - W0^T|</code> and <code>max |Wk + Wk^T|</code> are the deviations from symmetry and antisymmetry, and <code>max |W - d2V/dA dB|</code> is the difference from the values built from the second derivatives of the nuclear attraction; all are 10<sup>−12</sup> or less.</p>
+      <p>In the table for hydrogen-like ions, the 1s energy from the modified Dirac equation agrees with the exact value to within 2.2 × 10<sup>−5</sup> even at Z = 80. At Z = 80, relativistic effects make the 1s energy 332 hartree lower than that of the Schrödinger equation.
+        With a point-charge nucleus the wavefunction diverges at the origin, so approaching the exact value requires functions with large exponents (up to 6.6 × 10<sup>12</sup> bohr<sup>−2</sup> here) (<a href="#nucleus">Section 05</a>). The printed values vary slightly with the environment.</p>
+      <ul>
+        <li><strong>Comparison with libint2</strong>: The order and signs of the components are the same as for <code>Operator::opVop</code> in libint2 (2.14.1). For H₂O with STO-3G and cc-pVDZ and for AuH with x2c-SVPall, every element of the four components agreed to within 4 × 10<sup>−15</sup> times √|W<sup>0</sup><sub>μμ</sub> W<sup>0</sup><sub>νν</sub>|, a measure of the element's magnitude.</li>
+        <li><strong>Very large exponents</strong>: For HgH with dyall-v2z (uncontracted, largest exponent 5.8 × 10<sup>7</sup>), the difference grew to 1.2 × 10<sup>−12</sup> times that measure.
+          When the element with the largest difference (a p function on H and a p function on Hg with exponent 7.7 × 10<sup>6</sup>) was compared with a value computed to 60-digit precision, the relative difference was 5 × 10<sup>−16</sup> for libaoint and 8 × 10<sup>−8</sup> for libint2.</li>
+      </ul>
+
+      <h2 id="x2c"><span class="sec-num">04</span>Modified Dirac equation and the X2C method</h2>
+      <p>In Dyall's modified Dirac equation, the small component of the four-component spinor is written as (σ·p)φ<sup>S</sup>/(2c), and the large component φ<sup>L</sup> and φ<sup>S</sup> are expanded in the same basis. The small-component basis then becomes σ·p χ<sub>μ</sub>, so restricted kinetic balance (RKB) is satisfied.
+        With the energy measured from the rest energy mc², the matrix equations are as follows (c is the speed of light).</p>
+      <p class="formula"><var>V</var> c<sup>L</sup> + <var>T</var> c<sup>S</sup> = E <var>S</var> c<sup>L</sup><br>
+        <var>T</var> c<sup>L</sup> + (<var>W</var>/(4c²) − <var>T</var>) c<sup>S</sup><br>= E <var>T</var> c<sup>S</sup>/(2c²)</p>
+      <ul>
+        <li><strong>Including spin</strong>: When the basis functions are ordered by α and β spin, <var>S</var>, <var>T</var>, and <var>V</var> hold the same matrix for both spins, and <var>W</var> takes the 2 × 2 form of <a href="#layout">Section 02</a>. The matrices are complex Hermitian.</li>
+        <li><strong>Spin-free approximation</strong>: If you drop W<sup>x</sup>, W<sup>y</sup>, and W<sup>z</sup> and use only W<sup>0</sup>, real matrices suffice. In a basis of s-type functions on a single center, W<sup>k</sup> is zero, so the 1s energy of the hydrogen-like ions in the sample is the value of the exact Dirac equation.</li>
+        <li><strong>Negative-energy states</strong>: Of the 2n eigenvalues, the lowest n are negative-energy (positron) states below −2c². The electronic states start at index n.</li>
+        <li><strong>Value of the speed of light</strong>: The sample uses the CODATA 2018 value c = 137.035999084. When comparing with other programs, use the same value of c.</li>
+      </ul>
+      <p>In the X2C (exact two-component) method, an n × n Hamiltonian for the large component alone is built from the matrices C<sup>L</sup> and C<sup>S</sup>, whose columns are the n electronic solutions of the modified Dirac equation.</p>
+      <p class="formula">X = C<sup>S</sup> (C<sup>L</sup>)<sup>−1</sup><br>
+        <var>S</var>′ = <var>S</var> + X<sup>T</sup><var>T</var>X/(2c²)<br>
+        R = <var>S</var><sup>−1/2</sup> (<var>S</var><sup>−1/2</sup> <var>S</var>′ <var>S</var><sup>−1/2</sup>)<sup>−1/2</sup> <var>S</var><sup>1/2</sup><br>
+        h<sup>X2C</sup> = R<sup>T</sup> (<var>V</var> + <var>T</var>X + X<sup>T</sup><var>T</var><br>+ X<sup>T</sup>(<var>W</var>/(4c²) − <var>T</var>)X) R</p>
+      <p>The eigenvalues of the generalized eigenvalue problem of h<sup>X2C</sup> and <var>S</var> are the same as the electronic eigenvalues of the modified Dirac equation. In a check with W<sup>0</sup> in the uncontracted cc-pVDZ basis of H₂O (40 functions), all 40 eigenvalues agreed to within 3 × 10<sup>−11</sup>.
+        In molecular calculations, h<sup>X2C</sup> is used in place of the nonrelativistic <var>T</var> + <var>V</var> (the spin-free one-electron X2C method). Two-component calculations that include the spin–orbit interaction also use W<sup>x</sup>, W<sup>y</sup>, and W<sup>z</sup>, and replace X<sup>T</sup> with the Hermitian conjugate.
+        The Douglas–Kroll–Hess method (DKH2 and so on) also builds the one-electron Hamiltonian from <var>S</var>, <var>T</var>, <var>V</var>, and W<sup>0</sup>.</p>
+
+      <h2 id="nucleus"><span class="sec-num">05</span>Finite-nucleus model</h2>
+      <p>Relativistic calculations on heavy elements often represent the nucleus as a Gaussian charge distribution. With a point-charge nucleus, the wavefunction of the Dirac equation diverges at the origin like r<sup>γ−1</sup> (γ = √(1 − Z²/c²)), which slows the convergence of the basis.
+        <code class="libaoint-api">Operator::nuclear</code> and <code class="libaoint-api">Operator::opVop</code> accept Gaussian charges, <code class="libaoint-api">GaussianCharges</code>, in place of point charges.</p>
+      <pre><code>// Gaussian nucleus: the charge distribution of atom a is Z (ζ/π)^(3/2) exp(−ζ |r − R_a|²), with ζ = 3 / (2 R_rms²).
+// rms_radius[a] is the root-mean-square radius of the nuclear charge of atom a [bohr] (provided by the host; 0 means a point charge)
+<span class="libaoint-api">GaussianCharges</span> nuclei;
+for (std::size_t a = 0; a &lt; atoms.size(); ++a) {
+    const double zeta = rms_radius[a] &gt; 0.0
+                            ? <span class="libaoint-api">gaussian_nuclear_exponent_from_rms_radius</span>(rms_radius[a])
+                            : 0.0;
+    nuclei.push_back({static_cast&lt;double&gt;(atoms[a].Z), atoms[a].xyz, zeta});
+}
+// Build V and W with the same nuclear model
+const <span class="libaoint-api">Evaluator</span> nuclear(context, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, nuclei);
+const <span class="libaoint-api">Evaluator</span> pvp(context, <span class="libaoint-api">Operator::opVop</span>, 0, 0.0, nuclei);</code></pre>
+      <ul>
+        <li><strong>Nuclear size</strong>: A formula often used for R<sub>rms</sub> is, for example, (0.836 A<sup>1/3</sup> + 0.570) fm, in terms of the mass number A (1 fm = 1.8897 × 10<sup>−5</sup> bohr).
+          For Hg with A = 202, R<sub>rms</sub> = 5.48 fm = 1.035 × 10<sup>−4</sup> bohr and ζ = 1.40 × 10<sup>8</sup> bohr<sup>−2</sup>.</li>
+        <li><strong>Same nuclear model</strong>: Build <var>V</var> and <var>W</var> with the same list of charges. A charge with ζ = 0 is a point charge, so you can also make only the light atoms point charges.
+          From an array of <code>libaoint::Atom</code>, you can also create the charges with <code><span class="libaoint-api">make_gaussian_charges</span>(atoms, zetas)</code>.</li>
+        <li><strong>Rate of convergence</strong>: For a nucleus with Z = 80 and ζ = 1.40 × 10<sup>8</sup>, a basis of the same form as in the sample gives a 1s energy of −3530.194148 with 20 functions (largest exponent 1.0 × 10<sup>8</sup>), and going up to 36 functions changes it by no more than 10<sup>−6</sup>.
+          With a point-charge nucleus, a difference of 2 × 10<sup>−5</sup> from the exact value remains even with 36 functions.</li>
+        <li><strong>Effect of the nuclear size</strong>: In this example, the nuclear size raises the 1s energy by 2.00 hartree (about 54 eV). This is about seven times the 0.29 hartree of the Schrödinger equation, because the electron density near the nucleus is larger in the relativistic case.</li>
+      </ul>
+
+      <h2 id="uses"><span class="sec-num">06</span>Other uses and timing</h2>
+      <ul>
+        <li><strong>Point charges other than nuclei</strong>: As with the nuclear attraction, you can add other charges, such as the partial charges of the MM atoms in QM/MM, to the list of charges. Pass the same charges for <var>V</var> and <var>W</var>.</li>
+        <li><strong>Derivatives with respect to nuclear coordinates</strong>: An <code class="libaoint-api">Evaluator</code> of derivative order 1 or 2 computes 4 × (6 + 3M) or 4 × (21 + 24M) (<code class="libaoint-api">compute1_compact</code>) shell sets, respectively (M is the number of charges).
+          The order is the same as for the nuclear attraction and includes the derivatives with respect to the charge positions (<a href="../derivatives.html">Supported derivatives</a>). They are used for the energy gradients of the X2C and DKH methods. The <a href="deriv1.html">first-derivative</a> and <a href="deriv2.html">second-derivative</a> guides explain how to use them.</li>
+        <li><strong>Timing</strong>: <code class="libaoint-api">compute_matrix</code> for six H₂O molecules (cc-pVDZ, 144 functions, 18 charges) took 0.036 s, about seven times as long as the nuclear attraction. For HgH with dyall-v2z (213 functions) it took 0.014 s, about 10 times as long as the nuclear attraction (this varies with the environment).
+          The reason is that the nuclear attraction integrals are computed for shells with raised and lowered angular momentum and that no symmetry is used.</li>
+        <li><strong>Parallelization</strong>: For a large basis, split the matrix into shell ranges and compute each range on its own thread with <code class="libaoint-api">compute_matrix_block</code> (<a href="../guide/matrices.html#block">Guide 04</a>).</li>
+      </ul>
+
+      <h2 id="c"><span class="sec-num">07</span>Calling from C</h2>
+      <p>In C, create the <code class="libaoint-api">Evaluator</code> with <code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_OPVOP</span>, …)</code> and pass the point charges with <code class="libaoint-api">libaoint_evaluator_set_point_charges</code>.
+        The order of the components written by <code class="libaoint-api">libaoint_evaluator_compute_matrix</code> is the same as in C++.</p>
+      <pre><code>/* basis is a basis set created with libaoint_basis_create_flat (the same as basis_flat.c in Guide 03) */
+/* Point charges of the nuclei: atomic numbers and nuclear coordinates (bohr). The i-th charge is that of the i-th atom */
+enum { NATOMS = 3 };
+const double charges[NATOMS] = {8.0, 1.0, 1.0};
+const double coords[3 * NATOMS] = {
+    0.0, 0.0, 0.0,
+    0.0, 1.4305, 1.1072,
+    0.0, -1.4305, 1.1072};
+
+<span class="libaoint-api">libaoint_evaluator_t</span>* pvp = <span class="libaoint-api">libaoint_evaluator_create</span>(
+    basis, NULL, <span class="libaoint-api">LIBAOINT_OP_OPVOP</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0);
+<span class="libaoint-api">libaoint_workspace_t</span>* ws = <span class="libaoint-api">libaoint_workspace_create</span>(0);
+const size_t nbf = <span class="libaoint-api">libaoint_basis_nbf</span>(basis);
+size_t ncomp = 0;                                          /* number of components (4) */
+double* W = NULL;
+if (pvp == NULL || ws == NULL
+    || <span class="libaoint-api">libaoint_evaluator_set_point_charges</span>(pvp, NATOMS, charges, coords) != <span class="libaoint-api">LIBAOINT_OK</span>
+    || <span class="libaoint-api">libaoint_evaluator_nshellsets</span>(pvp, &amp;ncomp) != <span class="libaoint-api">LIBAOINT_OK</span>
+    || (W = malloc(ncomp * nbf * nbf * sizeof(double))) == NULL
+    || <span class="libaoint-api">libaoint_evaluator_compute_matrix</span>(pvp, W, ws) != <span class="libaoint-api">LIBAOINT_OK</span>) {
+    fprintf(stderr, "libaoint: %s\n", <span class="libaoint-api">libaoint_last_error</span>());
+    return 1;
+}
+
+/* The element in row μ and column ν of component c is W[(c * nbf + μ) * nbf + ν]. Component 0 is p·Vp; 1–3 are the x, y, z components of p × Vp */
+printf("W0[0][0] = %.4f, Wx[3][4] = %.4f\n", W[0], W[(1 * nbf + 3) * nbf + 4]);
+
+free(W);
+<span class="libaoint-api">libaoint_workspace_destroy</span>(ws);
+<span class="libaoint-api">libaoint_evaluator_destroy</span>(pvp);</code></pre>
+      <p>With the basis of <code>basis_flat.c</code> from <a href="../guide/basis-context.html">Guide 03</a>, this prints <code>W0[0][0] = -3275.3321, Wx[3][4] = -28.1719</code>, the same values as the sample code in <a href="#sample">Section 03</a>. When compiling, link <code>-lstdc++</code> and <code>-lm</code> as in Guide 03.</p>
+      <ul>
+        <li><strong>When no point charges are passed</strong>: <code class="libaoint-api">libaoint_evaluator_compute_matrix</code> returns <code class="libaoint-api">LIBAOINT_ERR_LOGIC</code>, and <code class="libaoint-api">libaoint_last_error</code> gives the reason.</li>
+        <li><strong>Finite nucleus</strong>: Pass ζ for each atom (0 means a point charge) with <code><span class="libaoint-api">libaoint_evaluator_set_gaussian_charges</span>(pvp, NATOMS, charges, coords, zetas)</code>. The values are the same as with <code class="libaoint-api">GaussianCharges</code> in C++.</li>
+      </ul>
+
+      <h2 id="algorithm"><span class="sec-num">08</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>If you only use libaoint, you can skip this section. The opVop integrals are computed by rewriting the derivatives of the Gaussians as sums of Gaussians with raised and lowered angular momentum, which reduces them to <a href="../guide/matrices.html#algorithm">nuclear attraction integrals</a>.</p>
+      <ol class="steps">
+        <li><div><strong>Rewrite the derivatives.</strong> The derivative with respect to x of a Cartesian Gaussian centered at A, (x − A<sub>x</sub>)<sup>l</sup> exp(−α|r − A|²) (the y and z factors are omitted), is
+          l (x − A<sub>x</sub>)<sup>l−1</sup> exp(−α|r − A|²) − 2α (x − A<sub>x</sub>)<sup>l+1</sup> exp(−α|r − A|²). The derivative in any direction is the sum of a function with angular momentum one lower and a function with angular momentum one higher.</div></li>
+        <li><div><strong>Compute the nuclear attraction integrals.</strong> For each of shells a and b, build a shell with the angular momentum raised by one and a shell with it lowered by one (only the raised one if <span class="math">ℓ</span> = 0), and compute the nuclear attraction integrals for their combinations (up to four).</div></li>
+        <li><div><strong>Assemble the four components.</strong> Form the nine t<sub>ij</sub> with the coefficients of step 1 and assemble them into W<sup>0</sup> = Σ<sub>i</sub> t<sub>ii</sub> and the antisymmetric combinations W<sup>x</sup> = t<sub>yz</sub> − t<sub>zy</sub> and so on.</div></li>
+        <li><div><strong>Transform the basis functions.</strong> Contraction and the transformation to spherical-harmonic shells are the same as for the other one-electron integrals.</div></li>
+        <li><div><strong>Compute the derivatives.</strong> For first and second derivatives, the derivatives of the nuclear attraction integrals are computed for the shells with raised and lowered angular momentum, in place of the integrals of step 2. The upper limit on usable shells therefore drops by one with each derivative order.</div></li>
+      </ol>
+      <p>For an s-type function a with exponent α = 1 bohr<sup>−2</sup> and a charge Z = 1 placed at its center, ∇a = −2α(r − A) a gives W<sup>0</sup> = <span class="nowrap">⟨a | p·Vp | a⟩</span> = −2πZ(2α/π)<sup>3/2</sup> = −4√(2/π) ≈ −3.1915382432.
+        This is 2α times the nuclear attraction integral <span class="nowrap">⟨a | V | a⟩</span> = −2Z√(2α/π) ≈ −1.5957691216, and W<sup>x</sup>, W<sup>y</sup>, and W<sup>z</sup> are zero.</p>
+      <p>The implementation is in <code>compute_opvop</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/one_electron.cpp"><code>src/engine/one_electron.cpp</code></a>.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> compares all combinations with <span class="math">ℓ</span> ≤ 5 against libint2's <code>Operator::opVop</code>, using one to six randomly placed point charges.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_libint2_api_engine.cpp"><code>tests/test_libint2_api_engine.cpp</code></a> checks the value for the s-type function above and that component 0 is symmetric and components 1–3 are antisymmetric, and
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> checks the first and second derivatives by finite differences and translational invariance.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../guide/matrices.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Guide 04: Computing integrals as whole matrices and tensors</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Accumulating first derivatives of (σ·p)V(σ·p) integrals into the gradient</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

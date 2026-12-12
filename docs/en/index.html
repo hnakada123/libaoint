@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>libaoint | An integral library for Gaussian-type orbitals</title>
+  <meta name="description" content="libaoint is a library with no external dependencies that computes one- and two-electron integrals over Gaussian-type orbitals for quantum chemistry, together with their first and second derivatives.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../index.html">
+  <link rel="alternate" hreflang="en" href="index.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header site-header--hero">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="build.html">Build</a></li>
+          <li><a href="#guides">Embedding guides</a></li>
+          <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="api.html">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../index.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+
+      <div class="hero">
+        <div class="hero-text">
+          <p class="eyebrow">GAUSSIAN-TYPE ORBITAL INTEGRALS</p>
+          <div>
+            <h1>libaoint</h1>
+            <p class="hero-tagline">An integral library for Gaussian-type orbitals</p>
+          </div>
+          <p class="hero-lead">Computes one- and two-electron integrals for quantum chemistry, such as overlap and electron repulsion integrals, together with their first and second derivatives with respect to nuclear coordinates. It has no external dependencies and can be used from C++ and C.</p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="overlap.html">Start with overlap integrals<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+            <a class="button button-secondary" href="build.html">See how to build and link</a>
+          </div>
+        </div>
+
+        <figure class="hero-figure">
+          <div class="hero-figure-head"><span>FIG. GAUSSIAN PRODUCT THEOREM</span><span class="math">⟨a | b⟩ = ∫ a(r) b(r) d³r</span></div>
+          <svg viewBox="0 0 520 280" role="img" aria-label="A Gaussian a centered at A and a Gaussian b centered at B. Their product is a single Gaussian centered at a point P between A and B.">
+            <path d="M30 50H490M30 107H490M30 164H490" stroke="#253740" stroke-width="1"/>
+            <path d="M199 46V240M269 170V240M314 46V240" stroke="#3a5260" stroke-width="1" stroke-dasharray="3 4"/>
+            <polygon points="153,240 160,239 168,239 176,238 183,237 191,235 199,232 206,228 214,223 222,217 229,210 237,203 245,196 252,190 260,186 268,185 275,186 283,189 291,194 298,201 306,208 314,215 321,221 329,227 337,231 344,234 352,236 360,238 367,239 375,239 383,240" fill="#6fd1bf" fill-opacity="0.28" stroke="#6fd1bf" stroke-width="2.5"/>
+            <polyline points="30,238 39,236 48,234 56,231 65,228 74,222 83,216 92,207 101,197 109,184 118,170 127,153 136,136 145,119 153,101 162,85 171,71 180,60 189,53 198,50 206,52 215,58 224,68 233,81 242,97 250,114 259,132 268,149 277,166 286,180 295,193 303,204 312,214 321,221 330,226 339,231 347,234 356,236 365,237 374,238 383,239" fill="none" stroke="#8ec5ff" stroke-width="2"/>
+            <polyline points="153,240 161,239 169,239 177,238 185,236 193,234 201,231 209,226 217,219 225,211 233,199 241,186 249,169 257,151 265,131 273,111 281,92 290,75 298,61 306,53 314,50 322,53 330,61 338,75 346,92 354,111 362,131 370,151 378,169 386,186 394,199 402,211 410,219 418,226 426,231 434,234 442,236 451,238 459,239 467,239 475,240" fill="none" stroke="#f2a766" stroke-width="2"/>
+            <path d="M30 240H490" stroke="#9fb3b0" stroke-width="1.2"/>
+            <g font-family="'STIX Two Text', 'Cambria Math', serif" font-style="italic" font-size="19">
+              <text x="120" y="62" fill="#8ec5ff">a(x)</text>
+              <text x="352" y="62" fill="#f2a766">b(x)</text>
+              <text x="286" y="168" fill="#6fd1bf">a(x) b(x)</text>
+              <text x="193" y="266" fill="#c9d6d3">A</text>
+              <text x="263" y="266" fill="#6fd1bf">P</text>
+              <text x="308" y="266" fill="#c9d6d3">B</text>
+            </g>
+          </svg>
+          <figcaption>The product of two Gaussians is a single Gaussian centered at <span class="math">P = (αA + βB)/p</span>, where <span class="math">p = α + β</span>. Integral evaluation over Gaussian basis functions starts from this property.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="facts" aria-label="Features">
+      <div class="wrap">
+        <ul>
+          <li><span class="fact-value">0</span><span class="fact-label">external dependencies</span></li>
+          <li><span class="fact-value">C++ / C</span><span class="fact-label">C++20 interface and C99-compatible C ABI</span></li>
+          <li><span class="fact-value">Order 0–2</span><span class="fact-label">geometric derivatives with respect to nuclear coordinates</span></li>
+          <li><span class="fact-value"><var>ℓ</var> ≤ 6</span><span class="fact-label">maximum angular momentum (up to i functions without derivatives)</span></li>
+          <li><span class="fact-value">libint2</span><span class="fact-label">the same Shell / BasisSet / Engine API as libint2</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap quick" aria-labelledby="quick-title">
+      <div class="quick-text">
+        <p class="eyebrow">QUICK LOOK</p>
+        <h2 id="quick-title">Compute integrals<br>in a few lines of code</h2>
+        <p>Load a basis set, choose an operator to create an <code class="libaoint-api">Engine</code>, and call <code class="libaoint-api">compute</code> for a combination of shells.
+          To use code written for libint2, just add <code>include/libaoint/compat</code> to the include path; it works with <code>#include &lt;libint2.hpp&gt;</code> left unchanged (see the <a href="https://github.com/hnakada123/libaoint#readme">README</a> for the supported scope).</p>
+        <div class="code-key" role="group" aria-label="Code legend">
+          <span class="libaoint-api">libaoint API</span>
+          <span class="sample-input">input data</span>
+        </div>
+        <p><a href="overlap.html">See the steps in the overlap integral guide →</a> · <a href="api.html">See the API reference →</a></p>
+      </div>
+      <div class="quick-code">
+        <div class="code-block">
+          <div class="code-head"><span>C++</span></div>
+          <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+
+libaoint::<span class="libaoint-api">initialize</span>();
+libaoint::<span class="libaoint-api">BasisSet</span> obs(<span class="sample-input">"cc-pvdz"</span>, <span class="sample-input">atoms</span>);  // reads the same g94 library as libint2
+libaoint::<span class="libaoint-api">Engine</span> eri(libaoint::<span class="libaoint-api">Operator::coulomb</span>,
+                     obs.<span class="libaoint-api">max_nprim</span>(), obs.<span class="libaoint-api">max_l</span>(), <span class="sample-input">/*deriv_order=*/1</span>);
+const auto&amp; buf = eri.<span class="libaoint-api">compute</span>(obs[<span class="sample-input">s1</span>], obs[<span class="sample-input">s2</span>], obs[<span class="sample-input">s3</span>], obs[<span class="sample-input">s4</span>]);
+// buf[0..11] : (s1 s2|s3 s4) shell sets for d/dA_x, d/dA_y, ..., d/dD_z
+
+libaoint::<span class="libaoint-api">Engine</span> nuc(libaoint::<span class="libaoint-api">Operator::nuclear</span>, obs.<span class="libaoint-api">max_nprim</span>(), obs.<span class="libaoint-api">max_l</span>());
+nuc.<span class="libaoint-api">set_params</span>(libaoint::<span class="libaoint-api">make_point_charges</span>(<span class="sample-input">atoms</span>));  // pass point charges (the nuclei) for nuclear attraction
+const auto&amp; vbuf = nuc.<span class="libaoint-api">compute</span>(obs[<span class="sample-input">s1</span>], obs[<span class="sample-input">s2</span>]);  // vbuf[0] : (s1|V|s2)
+libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="integrals" aria-labelledby="integrals-title">
+      <p class="eyebrow">OPERATORS</p>
+      <h2 class="section-title" id="integrals-title">Supported integrals</h2>
+      <p class="section-intro">Below, a, b, c, and d are real Gaussian basis functions, and atomic units are used.
+        First and second derivatives with respect to nuclear coordinates are available for every integral (see <a href="derivatives.html">Supported derivatives</a>).
+        <a href="uses.html">Uses of integrals and derivatives</a> summarizes what the integrals and their derivatives are used for.
+        The “Guides” links in the tables lead to examples that compute the integral values and the derivatives.</p>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table>
+              <caption id="one-electron">One-electron integrals</caption>
+              <thead>
+                <tr><th scope="col">Type</th><th scope="col">Bracket notation</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Overlap<span class="row-guides">Guides: <a href="overlap.html">Integral values</a> · <a href="guide/gradient-hessian.html">First derivatives</a> · <a href="guide/gradient-hessian.html">Second derivatives</a></span></th><td class="math">⟨a | b⟩</td></tr>
+                <tr><th scope="row">Three-center overlap<span class="row-guides">Guides: <a href="overlap-3c.html">Integral values</a> · <a href="overlap-3c/deriv1.html">First derivatives</a> · <a href="overlap-3c/deriv2.html">Second derivatives</a></span></th><td class="math">⟨ab | c⟩ = ∫ a(r) b(r) c(r) d³r</td></tr>
+                <tr><th scope="row">Kinetic energy<span class="row-guides">Guides: <a href="guide/matrices.html#core-hamiltonian">Integral values</a> · <a href="guide/gradient-hessian.html">First derivatives</a> · <a href="guide/gradient-hessian.html">Second derivatives</a></span></th><td class="math">⟨a | −½∇² | b⟩</td></tr>
+                <tr><th scope="row">Nuclear attraction (point charges and finite Gaussian nuclei)<span class="row-guides">Guides: <a href="guide/matrices.html#core-hamiltonian">Integral values</a> · <a href="guide/gradient-hessian.html">First derivatives</a> · <a href="guide/gradient-hessian.html">Second derivatives</a></span></th><td class="math">⟨a | V | b⟩</td></tr>
+                <tr><th scope="row">Electrostatic potential at grid point G<span class="row-guides">Guides: <a href="esp/potential.html">Integral values</a> · <a href="esp/deriv1.html">First derivatives</a> · <a href="esp/deriv2.html">Second derivatives</a></span></th><td class="math">⟨a | K(|r − R<sub>G</sub>|) | b⟩</td></tr>
+                <tr><th scope="row">Cartesian electric multipoles<span class="row-guides">Guides: <a href="multipole/moments.html">Integral values</a> · <a href="multipole/deriv1.html">First derivatives</a> · <a href="multipole/deriv2.html">Second derivatives</a></span></th><td class="math">⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩ (i + j + k ≤ 3)</td></tr>
+                <tr><th scope="row">Spherical electric multipoles<span class="row-guides">Guides: <a href="sphmultipole/moments.html">Integral values</a> · <a href="sphmultipole/deriv1.html">First derivatives</a> · <a href="sphmultipole/deriv2.html">Second derivatives</a></span></th><td class="math">⟨a | R<sub>ℓm</sub>(r) | b⟩ (0 ≤ ℓ ≤ 4)</td></tr>
+                <tr><th scope="row">Relativistic nuclear potential term (opVop)<span class="row-guides">Guides: <a href="opvop/dirac.html">Integral values</a> · <a href="opvop/deriv1.html">First derivatives</a> · <a href="opvop/deriv2.html">Second derivatives</a></span></th><td class="math">⟨a | (σ·p) V (σ·p) | b⟩</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>The nuclear attraction of point charges is <span class="math">V(r) = −Σ<sub>A</sub> Z<sub>A</sub> K(|r − R<sub>A</sub>|)</span>.
+              For the nuclear attraction and grid-point integrals, you can use the Coulomb kernel <span class="math">K(s) = 1/s</span> as well as
+              the long-range kernel <span class="math">erf(ωs)/s</span>, the short-range kernel <span class="math">erfc(ωs)/s</span>, and a linear combination of the two.</p>
+            <p>Multipole coordinates are measured from the origin you specify, and <span class="math">R<sub>ℓm</sub></span> are the real regular solid harmonics.
+              In opVop, <span class="math">σ</span> denotes the Pauli matrices and <span class="math">p</span> the momentum operator.</p>
+          </div>
+        </div>
+
+        <div>
+          <div class="table-wrap">
+            <table>
+              <caption id="two-electron">Two-electron integrals</caption>
+              <thead>
+                <tr><th scope="col">Type</th><th scope="col">Bracket notation (chemists' notation)</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Electron repulsion (Coulomb)<span class="row-guides">Guides: <a href="eri/jk.html">Integral values</a> · <a href="eri/deriv1.html">First derivatives</a> · <a href="eri/deriv2.html">Second derivatives</a></span></th><td class="math">(ab | 1/r₁₂ | cd) = (ab | cd)</td></tr>
+                <tr><th scope="row">Range-separated Coulomb (long-range, short-range, and mixed)<span class="row-guides">Guides: <a href="rscoulomb/jk.html">Integral values</a> · <a href="rscoulomb/deriv1.html">First derivatives</a> · <a href="rscoulomb/deriv2.html">Second derivatives</a></span></th><td class="math">(ab | K(r₁₂) | cd)</td></tr>
+                <tr><th scope="row">Gaussian-type geminal<span class="row-guides">Guides: <a href="geminal/f12.html">Integral values</a> · <a href="geminal/deriv1.html">First derivatives</a> · <a href="geminal/deriv2.html">Second derivatives</a></span></th><td class="math">(ab | g(r₁₂) | cd)</td></tr>
+                <tr><th scope="row">Product of a Gaussian-type geminal and the Coulomb kernel<span class="row-guides">Guides: <a href="geminal/f12.html">Integral values</a> · <a href="geminal/deriv1.html">First derivatives</a> · <a href="geminal/deriv2.html">Second derivatives</a></span></th><td class="math">(ab | g(r₁₂)/r₁₂ | cd)</td></tr>
+                <tr><th scope="row">Squared gradient of a Gaussian-type geminal<span class="row-guides">Guides: <a href="geminal/f12.html">Integral values</a> · <a href="geminal/deriv1.html">First derivatives</a> · <a href="geminal/deriv2.html">Second derivatives</a></span></th><td class="math">(ab | ‖∇₁g(r₁₂)‖² | cd)</td></tr>
+                <tr><th scope="row">Slater-type geminal<span class="row-guides">Guides: <a href="stg/f12.html">Integral values</a> · <a href="stg/deriv1.html">First derivatives</a> · <a href="stg/deriv2.html">Second derivatives</a></span></th><td class="math">(ab | exp(−ζr₁₂) | cd)</td></tr>
+                <tr><th scope="row">Yukawa potential<span class="row-guides">Guides: <a href="yukawa/jk.html">Integral values</a> · <a href="yukawa/deriv1.html">First derivatives</a> · <a href="yukawa/deriv2.html">Second derivatives</a></span></th><td class="math">(ab | exp(−ζr₁₂)/r₁₂ | cd)</td></tr>
+                <tr><th scope="row">Contact (delta function)<span class="row-guides">Guides: <a href="delta/contact.html">Integral values</a> · <a href="delta/deriv1.html">First derivatives</a> · <a href="delta/deriv2.html">Second derivatives</a></span></th><td class="math">(ab | δ<sup>(3)</sup>(r₁ − r₂) | cd)</td></tr>
+                <tr><th scope="row">Interelectronic distance<span class="row-guides">Guides: <a href="r12/jk.html">Integral values</a> · <a href="r12/deriv1.html">First derivatives</a> · <a href="r12/deriv2.html">Second derivatives</a></span></th><td class="math">(ab | r₁₂ | cd)</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>The product ab is evaluated at the coordinates of electron 1 and the product cd at those of electron 2. <span class="math">r₁₂ = |r₁ − r₂|</span> is the interelectronic distance, and
+              <span class="math">g(s) = Σ<sub>i</sub> c<sub>i</sub> exp(−α<sub>i</sub>s²)</span> is a contracted Gaussian-type geminal.</p>
+            <p>In addition to the four-center integrals <span class="math">(ab | W | cd)</span> in the table, libaoint also computes
+              the three-center integrals <span class="math">(P | W | cd)</span> and <span class="math">(ab | W | Q)</span> and
+              the two-center integrals <span class="math">(P | W | Q)</span> with auxiliary basis functions P and Q. W stands for any of the two-electron operators in the table.</p>
+          </div>
+        </div>
+      </div>
+      <ul class="card-grid guide-cards">
+        <li>
+          <a class="link-card" href="derivatives.html">
+            <span class="link-card-label">Table · Derivatives and output</span>
+            <span class="link-card-title">Supported derivatives</span>
+            <span class="link-card-desc">The number and order of the shell sets returned by one computation and the maximum angular momentum available, for no derivatives, first derivatives, and second derivatives.</span>
+            <span class="link-card-more">View the table →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="uses.html">
+            <span class="link-card-label">Note · Uses</span>
+            <span class="link-card-title">Uses of integrals and derivatives</span>
+            <span class="link-card-desc">Integral values for energies and molecular properties, first derivatives for geometry optimization, and second derivatives for vibrational frequency analysis. The tables summarize how each type of integral is used.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="accuracy.html">
+            <span class="link-card-label">Report · Accuracy</span>
+            <span class="link-card-title">Accuracy verification</span>
+            <span class="link-card-desc">Errors of the integrals and their first and second derivatives relative to reference values computed independently in quadruple precision. The report focuses on four-center two-electron integrals and also describes the test environment, the compiler options, and how the reference values were computed.</span>
+            <span class="link-card-more">Read the report →</span>
+          </a>
+        </li>
+      </ul>
+    </section>
+
+    <section class="wrap section" id="guides" aria-labelledby="guides-title">
+      <p class="eyebrow">GUIDES</p>
+      <h2 class="section-title" id="guides-title">Documentation</h2>
+      <p class="section-intro">If you are new to libaoint, start with 01. <a href="build.html">Building libaoint and linking it to your program</a> covers building and installing the library and linking it from your own code. To embed libaoint in an SCF program or similar, read embedding guides 02 through 05 in order.
+        The embedding guides describe steps common to all integrals. <a href="parallelization.html">Parallelization and multithreading</a> covers the design and implementation patterns for multithreading and SIMD, and the <a href="api.html">API reference</a> gives the specifications of all classes, functions, and the C ABI. You can reach the guides for each integral from the <a href="integral-guides.html">Guides by integral</a> list or from the “Guides” links in the <a href="#integrals">Supported integrals</a> tables. <a href="theory.html">Theory and implementation notes</a> covers the theory and implementation of the computational methods.</p>
+
+      <h3 class="guide-group">Getting started and build</h3>
+      <ul class="card-grid guide-cards guide-cards-pair">
+        <li>
+          <a class="link-card" href="overlap.html">
+            <span class="link-card-label">01 · Getting started</span>
+            <span class="link-card-title">Computing overlap integrals</span>
+            <span class="link-card-desc">Covers everything from building the library and choosing an API to five examples and the algorithm. If you are new to libaoint, start here.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="build.html">
+            <span class="link-card-label">Setup · Build / Link</span>
+            <span class="link-card-title">Building libaoint and linking it to your program</span>
+            <span class="link-card-desc">List of CMake options; find_package, add_subdirectory, and FetchContent; pkg-config, Makefiles, and flags given directly on the command line; linking from C99, Fortran, and the libint2 compatibility shim; placing .g94 files and troubleshooting.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Embedding guides (common to all integrals)</h3>
+      <ul class="card-grid guide-cards guide-cards-pair">
+        <li>
+          <a class="link-card" href="guide/basis-data.html">
+            <span class="link-card-label">02 · Input data</span>
+            <span class="link-card-title">Preparing and passing basis set data</span>
+            <span class="link-card-desc">How to obtain .g94 files (tools/fetch_basis.py and Basis Set Exchange), their format, and how to pass a basis set as C++ arrays.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="guide/basis-context.html">
+            <span class="link-card-label">03 · BasisContext</span>
+            <span class="link-card-title">Creating a BasisContext from host-side data</span>
+            <span class="link-card-desc">How to create a BasisContext from the coordinates and basis set data held by an SCF program. Data conventions, flat arrays, and calling from C and Fortran.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="guide/matrices.html">
+            <span class="link-card-label">04 · Integral values</span>
+            <span class="link-card-title">Computing integrals as whole matrices and tensors</span>
+            <span class="link-card-desc">The overlap matrix and the core Hamiltonian, integrals with multiple components, computing part of a matrix and parallelization, and two- and three-center integrals for density fitting.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="guide/gradient-hessian.html">
+            <span class="link-card-label">05 · Derivatives</span>
+            <span class="link-card-title">Accumulating derivatives into gradients and Hessians</span>
+            <span class="link-card-desc">Contract the derivative shell sets with the density matrix and map centers to atoms to build the gradient and the Hessian. Check the one-electron integral terms of SCF by numerical differentiation.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Parallelization and API reference</h3>
+      <ul class="card-grid guide-cards guide-cards-pair">
+        <li>
+          <a class="link-card" href="parallelization.html">
+            <span class="link-card-label">Note · Multithreading / SIMD</span>
+            <span class="link-card-title">Parallelization and multithreading</span>
+            <span class="link-card-desc">The two-level design that combines caller-driven thread parallelism with 4/8-lane SIMD inside the kernels, thread safety by class, parallel implementation examples with OpenMP, std::thread, and the C ABI, and how EngineScratch and the primitive-pair cache are kept separate.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="api.html">
+            <span class="link-card-label">Reference · C++ / C ABI / libint2 compatibility</span>
+            <span class="link-card-title">API reference</span>
+            <span class="link-card-desc">List of public headers and, with search, the complete specifications of BasisContext, Evaluator, Workspace, SchwarzBounds, and the quartet screeners; Shell, BasisSet, and Engine; the extended one-electron engines; the C99-compatible C ABI; and the libint2 compatibility shim.</span>
+            <span class="link-card-more">View the reference →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Guides by integral / Theory and implementation</h3>
+      <ul class="card-grid guide-cards guide-cards-pair">
+        <li>
+          <a class="link-card" href="integral-guides.html">
+            <span class="link-card-label">List · Guides by integral</span>
+            <span class="link-card-title">Guides by integral</span>
+            <span class="link-card-desc">A collection of 34 guides with examples of computing integral values, first derivatives, and second derivatives of the three-center overlap, electrostatic potential, electric multipole, opVop, electron repulsion, range-separated Coulomb, geminal, Yukawa potential, contact, and interelectronic distance integrals.</span>
+            <span class="link-card-more">View the list →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="theory.html">
+            <span class="link-card-label">List · Theory and implementation</span>
+            <span class="link-card-title">Theory and implementation notes</span>
+            <span class="link-card-desc">Nine notes that explain the McMurchie–Davidson method, the PH+MD method, the axial symmetry of the Pople–Hehre rotation, generation-time expansion of recurrences and multi-stage CSE code generation, Gauss–Rys quadrature, the roots and weights of Rys polynomials, path selection for two-electron integrals, first and second derivatives of two-electron integrals, and rigorous screening with Cauchy–Schwarz upper bounds.</span>
+            <span class="link-card-more">View the list →</span>
+          </a>
+        </li>
+      </ul>
+    </section>
+
+    <section class="wrap section" id="acknowledgments" aria-labelledby="acknowledgments-title">
+      <p class="eyebrow">ACKNOWLEDGMENTS</p>
+      <h2 class="section-title" id="acknowledgments-title">Acknowledgments</h2>
+      <p class="section-intro">We are grateful to the researchers who have built the theory and algorithms of molecular integrals.</p>
+
+      <h3 class="guide-group">Theory and algorithms</h3>
+      <p class="section-intro">The papers and books on which the methods for computing the integrals and derivatives are based, and the software used to verify the results, are listed in the <a href="theory.html#acknowledgments">acknowledgments of Theory and implementation notes</a>.</p>
+    </section>
+
+    <section class="wrap section" id="license" aria-labelledby="license-title">
+      <p class="eyebrow">LICENSE</p>
+      <h2 class="section-title" id="license-title">License</h2>
+      <p class="section-intro">The libaoint software, and the explanatory text, figures, and sample code created by this project, are released under the <a href="../LICENSE.txt">Apache License 2.0</a> unless otherwise noted.
+        You may use, modify, and redistribute them for commercial or non-commercial purposes, provided you comply with the terms of the license. You do not need to contact the author to use or modify them.</p>
+      <p class="section-intro">When you redistribute the documentation set, also distribute the bundled <a href="../LICENSE.txt">full text of the license (LICENSE.txt)</a> and <a href="../NOTICE.txt">copyright notice and sources (NOTICE.txt)</a> with it.
+        In any file you modify, state clearly that you changed it. The detailed conditions for redistribution are in Section 4 of the license.</p>
+      <p class="section-intro">This software is provided without warranty. To the extent provided by the Apache License 2.0, the author is not liable for damages arising from the use of this software.</p>
+      <p class="section-intro">libaoint is a project independent of the Libint project, and it is not affiliated with, endorsed by, or sponsored by the Libint project or its authors.
+        The name “libint2” and the <code>LIBINT</code> prefix are used in the names of headers, namespaces, and macros for compatibility.
+        The interface (names, signatures, and result conventions) was made to match libint2 by referring to its headers and documentation; the implementation was written independently for libaoint.</p>
+      <p class="section-intro">The exponents and contraction coefficients of the H and O basis functions that appear in the examples and the documentation come from the <a href="https://www.basissetexchange.org/">Basis Set Exchange</a>.
+        This project does not grant a license of its own to third-party data. <a href="../NOTICE.txt">NOTICE.txt</a> lists where the data appear, the data versions, and the original papers, and the <a href="guide/basis-data.html#basis-file">basis set data guide</a> explains how to obtain the data.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

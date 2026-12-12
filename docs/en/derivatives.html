@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Supported derivatives | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../derivatives.html">
+  <link rel="alternate" hreflang="en" href="derivatives.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../derivatives.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li aria-current="page">Supported derivatives</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · DERIVATIVES</p>
+        <h1>Supported derivatives</h1>
+        <p class="lead">For every integral listed in <a href="index.html#integrals">Supported integrals</a>, libaoint computes first and second derivatives with respect to the nuclear coordinates (the shell centers).
+          Pass derivative order 1 or 2 to the engine constructor, and the shell sets for all the differentiated coordinates are returned together.
+          For each derivative order, this page lists the number and order of the shell sets returned by one computation and the maximum angular momentum available.</p>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#deriv0"><span class="toc-num">01</span>No derivatives</a></li>
+        <li><a href="#deriv1"><span class="toc-num">02</span>First derivatives</a></li>
+        <li><a href="#deriv2"><span class="toc-num">03</span>Second derivatives</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page">
+    <section class="wrap section" id="deriv0" aria-labelledby="deriv0-title">
+      <h2 class="section-title" id="deriv0-title"><span class="sec-num">01</span>No derivatives (integral values)</h2>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table class="limits-table" aria-labelledby="deriv0-title">
+              <thead>
+                <tr><th scope="col">Integral</th><th scope="col">Number of shell sets</th><th scope="col">Maximum angular momentum</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Overlap, kinetic energy</th><td>1</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">Three-center overlap</th><td>1</td><td>ℓ ≤ 7</td></tr>
+                <tr><th scope="row">Nuclear attraction (point charges and finite Gaussian nuclei)</th><td>1 (sum of the contributions of all charges)</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">Electrostatic potential at grid point G</th><td>1 per grid point</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">Cartesian electric multipoles</th><td>4, 10, or 20 (up to dipole, quadrupole, or octupole)</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">Spherical electric multipoles</th><td>25</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">Relativistic nuclear potential term (opVop)</th><td>4</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row">Two-electron, 4-center (ab | W | cd)</th><td>1</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row">Two-electron, 3-center (P | W | cd), (ab | W | Q)</th><td>1</td><td>ℓ ≤ 6 (ℓ ≤ 7 for P and Q)</td></tr>
+                <tr><th scope="row">Two-electron, 2-center (P | W | Q)</th><td>1</td><td>ℓ ≤ 7</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>A shell set is an array of the integral values for one combination of shells, laid out over all combinations of the functions in those shells.
+              In one computation, the engine returns the number of shell sets given in the table. W is any of the nine operators in the <a href="index.html#two-electron">table of two-electron integrals</a>;
+              the number of shell sets and the maximum angular momentum do not depend on the operator. P and Q are shells of the auxiliary basis.</p>
+            <p>Cartesian multipoles are returned up to the order you specify, in the sequence overlap (order 0), the three dipole components, the six quadrupole components, and the ten octupole components.
+              Spherical multipoles return the (2ℓ + 1) components of each order from 0 to 4, and opVop returns p·Vp and the three components of p × Vp.</p>
+            <p>The maximum angular momentum is a per-shell limit; ℓ = 0, 1, 2, 3, 4, 5, 6, 7 correspond to s, p, d, f, g, h, i, k functions, respectively.
+              For three-center overlap, all three shells can have ℓ ≤ 7.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="deriv1" aria-labelledby="deriv1-title">
+      <h2 class="section-title" id="deriv1-title"><span class="sec-num">02</span>First derivatives</h2>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table class="limits-table" aria-labelledby="deriv1-title">
+              <thead>
+                <tr><th scope="col">Integral</th><th scope="col">Differentiated coordinates</th><th scope="col">Number of shell sets</th><th scope="col">Maximum angular momentum</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row"><a href="guide/gradient-hessian.html">Overlap, kinetic energy</a> <span class="pill">With examples</span></th><td>A, B</td><td>6</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row"><a href="overlap-3c/deriv1.html">Three-center overlap</a> <span class="pill">With examples</span></th><td>A, B, C</td><td>9</td><td>ℓ ≤ 6</td></tr>
+                <tr><th scope="row"><a href="guide/gradient-hessian.html">Nuclear attraction (point charges and finite Gaussian nuclei)</a> <span class="pill">With examples</span></th><td>A, B, position of each charge</td><td>3(2 + M)</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row"><a href="esp/deriv1.html">Electrostatic potential at grid point G</a> <span class="pill">With examples</span></th><td>A, B, G</td><td>9 per grid point</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row">Electric multipoles (<a href="multipole/deriv1.html">Cartesian</a>, <a href="sphmultipole/deriv1.html">spherical</a>) <span class="pill">With examples</span></th><td>A, B</td><td>6 × number of components</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row"><a href="opvop/deriv1.html">Relativistic nuclear potential term (opVop)</a> <span class="pill">With examples</span></th><td>A, B, position of each charge</td><td>4 × 3(2 + M)</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row">Two-electron, 4-center (ab | W | cd) (<a href="eri/deriv1.html">electron repulsion</a>, <a href="rscoulomb/deriv1.html">range-separated</a>, <a href="geminal/deriv1.html">geminal</a>, <a href="stg/deriv1.html">Slater-type</a>, <a href="yukawa/deriv1.html">Yukawa</a>, <a href="delta/deriv1.html">contact</a>, <a href="r12/deriv1.html">interelectronic distance</a>) <span class="pill">With examples</span></th><td>A, B, C, D</td><td>12</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row">Two-electron, 3-center (P | W | cd), (ab | W | Q)</th><td>Centers of the three shells</td><td>9</td><td>ℓ ≤ 5 (ℓ ≤ 6 for P and Q)</td></tr>
+                <tr><th scope="row">Two-electron, 2-center (P | W | Q)</th><td>Centers of P and Q</td><td>6</td><td>ℓ ≤ 6</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>A, B, C, and D are the centers of the shells, G is a grid point, and M is the number of point charges (nuclei).
+              W is any of the nine operators in the <a href="index.html#two-electron">table of two-electron integrals</a>; the number of shell sets and the maximum angular momentum do not depend on the operator.
+              P and Q are shells of the auxiliary basis.</p>
+            <p>The shell sets are ordered by (center, axis), that is, ∂/∂A<sub>x</sub>, ∂/∂A<sub>y</sub>, ∂/∂A<sub>z</sub>, ∂/∂B<sub>x</sub>, ….
+              For operators with multiple components, component m of derivative d is at position d × (number of components) + m. The number of components is the <a href="#deriv0">number of shell sets</a> without derivatives.</p>
+            <p>Nuclear attraction and opVop also return derivatives with respect to the charge positions. To obtain the derivative with respect to a nuclear coordinate, the caller adds the contribution of the shells on that atom and
+              the contribution of the charge of that nucleus.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="deriv2" aria-labelledby="deriv2-title">
+      <h2 class="section-title" id="deriv2-title"><span class="sec-num">03</span>Second derivatives</h2>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table class="limits-table" aria-labelledby="deriv2-title">
+              <thead>
+                <tr><th scope="col">Integral</th><th scope="col">Differentiated coordinates</th><th scope="col">Number of shell sets</th><th scope="col">Maximum angular momentum</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row"><a href="guide/gradient-hessian.html">Overlap, kinetic energy</a> <span class="pill">With examples</span></th><td>A, B</td><td>21</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row"><a href="overlap-3c/deriv2.html">Three-center overlap</a> <span class="pill">With examples</span></th><td>A, B, C</td><td>45</td><td>ℓ ≤ 5</td></tr>
+                <tr><th scope="row"><a href="guide/gradient-hessian.html">Nuclear attraction (point charges and finite Gaussian nuclei)</a> <span class="pill">With examples</span></th><td>A, B, position of each charge</td><td>n(n + 1)/2 (n = 3(2 + M))</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row"><a href="esp/deriv2.html">Electrostatic potential at grid point G</a> <span class="pill">With examples</span></th><td>A, B, G</td><td>45 per grid point</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row">Electric multipoles (<a href="multipole/deriv2.html">Cartesian</a>, <a href="sphmultipole/deriv2.html">spherical</a>) <span class="pill">With examples</span></th><td>A, B</td><td>21 × number of components</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row"><a href="opvop/deriv2.html">Relativistic nuclear potential term (opVop)</a> <span class="pill">With examples</span></th><td>A, B, position of each charge</td><td>4 × n(n + 1)/2</td><td>ℓ ≤ 3</td></tr>
+                <tr><th scope="row">Two-electron, 4-center (ab | W | cd) (<a href="eri/deriv2.html">electron repulsion</a>, <a href="rscoulomb/deriv2.html">range-separated</a>, <a href="geminal/deriv2.html">geminal</a>, <a href="stg/deriv2.html">Slater-type</a>, <a href="yukawa/deriv2.html">Yukawa</a>, <a href="delta/deriv2.html">contact</a>, <a href="r12/deriv2.html">interelectronic distance</a>) <span class="pill">With examples</span></th><td>A, B, C, D</td><td>78</td><td>ℓ ≤ 4</td></tr>
+                <tr><th scope="row">Two-electron, 3-center (P | W | cd), (ab | W | Q)</th><td>Centers of the three shells</td><td>45</td><td>ℓ ≤ 4 (ℓ ≤ 5 for P and Q)</td></tr>
+                <tr><th scope="row">Two-electron, 2-center (P | W | Q)</th><td>Centers of P and Q</td><td>21</td><td>ℓ ≤ 5</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>Second derivatives are taken with respect to pairs (p, q) chosen from the n coordinates, which are numbered in the same order as for first derivatives (p ≤ q, including differentiating twice with respect to the same coordinate).
+              The shell sets are ordered row-major over the upper triangle, and the pair (p, q) is at position n·p − p(p − 1)/2 + (q − p).</p>
+            <p>For operators with point charges, the shell sets for the coordinates of two different charges are identically zero.</p>
+            <p>The maximum angular momentum decreases by one from the <a href="#deriv0">limit</a> without derivatives each time the derivative order is raised by one. For the algorithms used internally to compute the first and second derivatives of two-electron integrals (shift-and-fold, the 60 symmetry-unique pair kernels, one-pass SIMD Direct Rys derivatives, and omission by translational invariance), see <a href="eri-derivatives.html">First and second derivatives of two-electron integrals</a>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="index.html"><span class="page-nav-label">← Back</span><span class="page-nav-title">Home page</span></a>
+        <a class="page-nav-next" href="uses.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Uses of integrals and derivatives</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

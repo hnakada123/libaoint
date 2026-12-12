@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Computing first derivatives of the electrostatic potential at grid points | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../esp/deriv1.html">
+  <link rel="alternate" hreflang="en" href="deriv1.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../esp/deriv1.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#one-electron">Electrostatic potential at grid points</a></li>
+              <li aria-current="page">First derivatives</li>
+            </ol>
+          </nav>
+          <nav aria-label="Guides for the electrostatic potential at grid points">
+            <ol class="pager">
+              <li><a href="potential.html" aria-label="Derivative order 0: Computing the electrostatic potential at grid points">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Computing first derivatives of the electrostatic potential at grid points" aria-current="page">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Computing second derivatives of the electrostatic potential at grid points">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Electrostatic potential at grid points · First derivatives</p>
+        <h1>Computing first derivatives of the electrostatic potential at grid points</h1>
+        <p class="lead">Differentiating the grid-point integrals ⟨μ | 1/|r − G| | ν⟩ with respect to the coordinates of the two shell centers A and B and of the grid point G gives the electric field at the grid points and the derivatives of the electrostatic potential with respect to the nuclear coordinates.
+          The electric field is used for the induced dipoles of polarizable QM/MM embedding and for plotting the field. The derivatives with respect to the nuclear coordinates are used, for example, for PCM gradients, where the surface points move with the atoms.
+          Using the same H₂O / STO-3G example as <a href="potential.html">the integral-values page</a>, this page explains the order of the nine derivative shell sets and how to build the electric field and the derivatives.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨a | 1/|r − G| | b⟩ = ∫ a(r) b(r) / |r − G| d³r</span>
+        <span class="math">E(G) = −∇<sub>G</sub> φ(G), ∂φ(G)/∂R<sub>C</sub></span>
+        <p>These are the first derivatives of the grid-point integrals with respect to the coordinates of the shell centers A and B and the grid point G.
+          The derivatives with respect to G give the electric field E(G) at the grid point, and those with respect to A and B give the derivative of the electrostatic potential φ(G) with respect to the coordinates R<sub>C</sub> of nucleus C.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#sets"><span class="toc-num">02</span>The nine derivative shell sets</a></li>
+        <li><a href="#field"><span class="toc-num">03</span>Electric field at grid points</a></li>
+        <li><a href="#atoms"><span class="toc-num">04</span>Derivatives with respect to nuclear coordinates</a></li>
+        <li><a href="#sample"><span class="toc-num">05</span>Sample code</a></li>
+        <li><a href="#charges"><span class="toc-num">06</span>Gradient of the point-charge energy</a></li>
+        <li><a href="#parallel"><span class="toc-num">07</span>Large grids and parallelization</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>A derivative-order-1 engine returns, for each shell pair and each grid point, the derivatives with respect to nine coordinates (x, y, z of A, B, and G).
+        Contract them with the density matrix <var>D</var>, and add the G derivatives to the electric field and the A and B derivatives to the derivatives with respect to the nuclear coordinates.</p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>).</li>
+        <li>Create <code><span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>(), 1)</code>. The second argument, 1, is the derivative order.</li>
+        <li>Store the grid point coordinates in a <code>std::vector&lt;std::array&lt;double, 3&gt;&gt;</code>.</li>
+        <li>For each shell pair (i, j), call <code>engine.<span class="libaoint-api">compute</span>(context.<span class="libaoint-api">shell</span>(i), context.<span class="libaoint-api">shell</span>(j), grids, out)</code> and contract the nine shell sets with the density matrix.
+          Add the G derivatives to the electric field (<a href="#field">Section 03</a>) and the A and B derivatives to the atoms of shells i and j (<a href="#atoms">Section 04</a>).</li>
+        <li>Add the nuclear term.</li>
+      </ol>
+      <p>A derivative-order-1 engine does not return the integral values. If you also need φ(G), create a separate derivative-order-0 engine, as on <a href="potential.html">the integral-values page</a>.</p>
+      <p>The method used to compute the derivatives is described in <a href="potential.html#algorithm">“Algorithm” on the integral-values page</a>.</p>
+      <h2 id="sets"><span class="sec-num">02</span>The nine derivative shell sets</h2>
+      <p><code>engine.<span class="libaoint-api">compute</span>(s1, s2, grids, out)</code> writes the shell sets to <code>out</code>, ordered by derivative d and then by grid point g.
+        With n<sub>i</sub> the number of basis functions in shell i and ngrids the number of grid points, the derivative for the basis functions μ = o<sub>i</sub> + a and ν = o<sub>j</sub> + b is at the following position.</p>
+      <p class="formula">out[((d · ngrids + g) · n<sub>i</sub> + a) · n<sub>j</sub> + b]</p>
+      <p>d = 3 × center + axis, where the axes 0, 1, 2 are x, y, z.</p>
+      <dl class="args">
+        <dt>d = 0, 1, 2</dt>
+        <dd>x, y, z of center A (the center of shell s1).</dd>
+        <dt>d = 3, 4, 5</dt>
+        <dd>x, y, z of center B (the center of shell s2).</dd>
+        <dt>d = 6, 7, 8</dt>
+        <dd>x, y, z of the grid point G.</dd>
+      </dl>
+      <p><code>engine.<span class="libaoint-api">nderiv_sets</span>()</code> returns 9. The length of <code>out</code> is 9 × ngrids × n<sub>i</sub> × n<sub>j</sub>, nine times that for the integral values.
+        With derivative order 1, shells up to ℓ ≤ 5 are supported.</p>
+      <ul>
+        <li><strong>Translational invariance</strong>: The integral does not change when A, B, and G are moved by the same amount, so ∂/∂A + ∂/∂B + ∂/∂G = 0 for each axis.</li>
+        <li><strong>Sign</strong>: The shell sets are derivatives of the integral values <span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span> (positive unit charge).
+          The electronic term of φ(G) carries a minus sign, so subtract the contracted values when adding them to the derivatives of φ.</li>
+        <li><strong>Calling from C</strong>: Create a derivative-order-1 engine with <code><span class="libaoint-api">libaoint_grid_engine_create</span>(max_l, 1)</code>.
+          <code class="libaoint-api">libaoint_grid_engine_nderiv_sets</code> returns 9, and the output order of <code class="libaoint-api">libaoint_grid_engine_compute</code> is the same as in C++.
+          Use <a href="potential.html#c">the C example on the integral-values page</a> with the output array made nine times larger.</li>
+      </ul>
+      <h2 id="field"><span class="sec-num">03</span>Electric field at grid points</h2>
+      <p>The electric field at a grid point G is the negative of the derivative of the electrostatic potential with respect to G.</p>
+      <p class="formula">E(G) = −∇<sub>G</sub> φ(G)<br>= Σ<sub>A</sub> Z<sub>A</sub> (G − R<sub>A</sub>) / |G − R<sub>A</sub>|³<br>+ Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∇<sub>G</sub>⟨μ | 1/|r − G| | ν⟩</p>
+      <p>The electronic term is the shell sets d = 6, 7, 8 (x, y, z of G) contracted with the density matrix.
+        The minus sign of the electronic term of φ(G) and that of E = −∇φ cancel, so add the contracted values as they are.
+        As for the integral values, compute only the shell pairs with j ≤ i and double the pairs with i ≠ j.</p>
+      <p>The electric field is used to obtain the induced dipoles μ<sub>k</sub> = α<sub>k</sub> E(G<sub>k</sub>) of the MM atoms in polarizable QM/MM embedding and to plot the field around a molecule.
+        Grid points are assumed not to coincide with a nucleus. If one does, the nuclear term diverges.</p>
+      <h2 id="atoms"><span class="sec-num">04</span>Derivatives with respect to nuclear coordinates</h2>
+      <p>Moving the coordinates R<sub>C</sub> of nucleus C changes the nuclear term of C and the basis functions centered on C. The derivative of φ(G) with the density matrix held fixed is as follows.</p>
+      <p class="formula">∂φ(G)/∂R<sub>C</sub> = Z<sub>C</sub> (G − R<sub>C</sub>) / |G − R<sub>C</sub>|³<br>− Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂⟨μ | 1/|r − G| | ν⟩/∂R<sub>C</sub></p>
+      <p>For the electronic term, add the A shell sets (d = 0, 1, 2) of the shell pair (i, j) to the atom of shell i, <code>context.<span class="libaoint-api">shell_atom</span>(i)</code>, and the B shell sets (d = 3, 4, 5) to the atom of shell j.
+        If shells i and j are on the same atom, both go to that atom.</p>
+      <ul>
+        <li><strong>When the grid points are fixed in space</strong>: Do not add the G shell sets to any atom.
+          Moving the whole molecule by t is equivalent to moving the grid point by −t, so Σ<sub>C</sub> ∂φ(G)/∂R<sub>C</sub> = E(G) holds.</li>
+        <li><strong>When the grid points move with the atoms</strong>: When a grid point moves along with atom C, like a PCM surface point, also add ∂φ/∂G = −E(G) to that atom.</li>
+        <li><strong>Change of the density matrix</strong>: The derivatives here hold the density matrix fixed. The SCF density matrix changes with the nuclear coordinates.
+          Therefore, the derivative of φ(G) itself (for example, the coordinate derivatives of ESP charges) also requires the term with the derivative of the density matrix obtained from the CPHF equations, −Σ (∂<var>D</var><sub>μν</sub>/∂X) <span class="nowrap">⟨μ | 1/|r − G| | ν⟩</span>.
+          In the energy gradient (<a href="#charges">Section 06</a>), this term is absorbed into the term with the energy-weighted density matrix <var>W</var> of <a href="../guide/gradient-hessian.html">Guide 05</a>.</li>
+      </ul>
+      <h2 id="sample"><span class="sec-num">05</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a>, this sample computes and prints the electric field E(G) and ∂φ(G)/∂R<sub>C</sub> with the same five grid points and density matrix <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) as <a href="potential.html#sample">the integral-values page</a>.
+        Finally, it checks the results in two ways. One is that the sum of the derivatives over the atoms equals the electric field (<a href="#atoms">Section 04</a>). The other is numerical differentiation of φ(G) with the grid points and atoms displaced by ±h.
+        When an atom is displaced, the <code class="libaoint-api">BasisContext</code> is rebuilt with <code>make_context</code>, so the basis functions move with the atom. Save the following code as <code>esp_deriv1.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>esp_deriv1.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// Build the electric field at the grid points, E(G) = −∇_G φ(G), and the nuclear-coordinate derivatives of φ(G), ∂φ(G)/∂R_C.
+// The density matrix D is held fixed. The results are laid out as follows
+//   field[3 g + x]                 : x component of the electric field at grid point g
+//   dphi[(g × natoms + C) × 3 + x] : ∂φ(G_g) / ∂(x coordinate of atom C)
+void potential_derivatives(const <span class="libaoint-api">GridPotentialEngine</span>&amp; engine,    // derivative order 1
+                           const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                           const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                           const std::vector&lt;double&gt;&amp; D,
+                           const std::vector&lt;std::array&lt;double, 3&gt;&gt;&amp; grids,
+                           std::vector&lt;double&gt;&amp; field, std::vector&lt;double&gt;&amp; dphi)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), ngrids = grids.size(), natoms = atoms.size();
+    field.assign(3 * ngrids, 0.0);
+    dphi.assign(3 * natoms * ngrids, 0.0);
+
+    // Nuclear term: derivatives of φ = Σ_C Z_C / |R_C − G|
+    for (std::size_t g = 0; g &lt; ngrids; ++g) {
+        for (std::size_t C = 0; C &lt; natoms; ++C) {
+            double d[3], r2 = 0.0;
+            for (int x = 0; x &lt; 3; ++x) {
+                d[x] = grids[g][x] - atoms[C].xyz[x];    // G − R_C
+                r2 += d[x] * d[x];
+            }
+            const double s = atoms[C].Z / (r2 * std::sqrt(r2));
+            for (int x = 0; x &lt; 3; ++x) {
+                field[3 * g + x] += s * d[x];                // −∂φ/∂G
+                dphi[(g * natoms + C) * 3 + x] += s * d[x];  // ∂φ/∂R_C
+            }
+        }
+    }
+
+    // Electronic term: derivatives of φ = −Σ_μν D_μν ⟨μ| 1/|r − G| |ν⟩.
+    // For each shell pair, compute the nine derivatives (x, y, z of A, B, G) at all grid points together
+    const std::size_t nsets = engine.<span class="libaoint-api">nderiv_sets</span>();    // 9
+    std::vector&lt;double&gt; buf(nsets * ngrids * ctx.<span class="libaoint-api">max_shell_size</span>() * ctx.<span class="libaoint-api">max_shell_size</span>());
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            engine.<span class="libaoint-api">compute</span>(ctx.<span class="libaoint-api">shell</span>(i), ctx.<span class="libaoint-api">shell</span>(j), grids, buf.data());
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            const std::size_t atom_i = ctx.<span class="libaoint-api">shell_atom</span>(i), atom_j = ctx.<span class="libaoint-api">shell_atom</span>(j);
+            const double deg = i == j ? 1.0 : 2.0;    // doubled for i ≠ j to include (j, i)
+            for (std::size_t d = 0; d &lt; nsets; ++d) {
+                const std::size_t center = d / 3, x = d % 3;    // center 0: A, 1: B, 2: G
+                for (std::size_t g = 0; g &lt; ngrids; ++g) {
+                    const double* block = &amp;buf[(d * ngrids + g) * ni * nj];
+                    double sum = 0.0;
+                    for (std::size_t a = 0; a &lt; ni; ++a) {
+                        for (std::size_t b = 0; b &lt; nj; ++b) {
+                            sum += D[(oi + a) * nbf + oj + b] * block[a * nj + b];
+                        }
+                    }
+                    sum *= deg;
+                    if (center == 0) {
+                        dphi[(g * natoms + atom_i) * 3 + x] -= sum;    // A is the atom of shell i
+                    } else if (center == 1) {
+                        dphi[(g * natoms + atom_j) * 3 + x] -= sum;    // B is the atom of shell j
+                    } else {
+                        field[3 * g + x] += sum;                       // E = −∂φ/∂G
+                    }
+                }
+            }
+        }
+    }
+}
+
+// For the check: electrostatic potential φ(G) at the grid points (same calculation as on the integral-values page)
+std::vector&lt;double&gt; electrostatic_potential(const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                            const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                            const std::vector&lt;double&gt;&amp; D,
+                                            const std::vector&lt;std::array&lt;double, 3&gt;&gt;&amp; grids)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), ngrids = grids.size();
+    std::vector&lt;double&gt; phi(ngrids, 0.0);
+    for (std::size_t g = 0; g &lt; ngrids; ++g) {
+        for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+            const double dx = atom.xyz[0] - grids[g][0];
+            const double dy = atom.xyz[1] - grids[g][1];
+            const double dz = atom.xyz[2] - grids[g][2];
+            phi[g] += atom.Z / std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+    const <span class="libaoint-api">GridPotentialEngine</span> engine(ctx.<span class="libaoint-api">max_l</span>());
+    std::vector&lt;double&gt; buf(ngrids * ctx.<span class="libaoint-api">max_shell_size</span>() * ctx.<span class="libaoint-api">max_shell_size</span>());
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            engine.<span class="libaoint-api">compute</span>(ctx.<span class="libaoint-api">shell</span>(i), ctx.<span class="libaoint-api">shell</span>(j), grids, buf.data());
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            const double deg = i == j ? 1.0 : 2.0;
+            for (std::size_t g = 0; g &lt; ngrids; ++g) {
+                double sum = 0.0;
+                for (std::size_t a = 0; a &lt; ni; ++a) {
+                    for (std::size_t b = 0; b &lt; nj; ++b) {
+                        sum += D[(oi + a) * nbf + oj + b] * buf[(g * ni + a) * nj + b];
+                    }
+                }
+                phi[g] -= deg * sum;
+            }
+        }
+    }
+    return phi;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>(), natoms = atoms.size();
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    // Grid points [bohr] (the same five points as on the integral-values page)
+    const std::vector&lt;std::array&lt;double, 3&gt;&gt; grids = {
+        {0.0, 0.0, -2.0}, {0.0, 0.0, 3.0}, {2.0, 0.0, 0.0}, {0.0, 3.0, 2.0}, {1.0, 1.0, 1.0}};
+    const std::size_t ngrids = grids.size();
+
+    // Derivative-order-1 engine: returns nine derivatives per grid point
+    const <span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>(), 1);
+    std::vector&lt;double&gt; field, dphi;
+    potential_derivatives(engine, context, atoms, D, grids, field, dphi);
+
+    std::printf("electric field E(G) = -grad_G phi\n");
+    std::printf("       x       y       z            Ex            Ey            Ez\n");
+    for (std::size_t g = 0; g &lt; ngrids; ++g) {
+        std::printf("%8.4f%8.4f%8.4f %13.8f %13.8f %13.8f\n", grids[g][0], grids[g][1], grids[g][2],
+                    field[3 * g], field[3 * g + 1], field[3 * g + 2]);
+    }
+
+    const char* name[] = {"O ", "H1", "H2"};
+    std::printf("\nd phi(G) / d R_C (density matrix fixed)\n");
+    std::printf(" point atom       d/dx          d/dy          d/dz\n");
+    for (std::size_t g = 0; g &lt; ngrids; ++g) {
+        for (std::size_t C = 0; C &lt; natoms; ++C) {
+            const double* v = &amp;dphi[(g * natoms + C) * 3];
+            std::printf("%6zu %4s %13.8f %13.8f %13.8f\n", g, name[C], v[0], v[1], v[2]);
+        }
+    }
+
+    // Check 1: moving the whole molecule is the same as moving the grid point the opposite way, so Σ_C ∂φ/∂R_C = E(G)
+    double err_sum = 0.0;
+    for (std::size_t g = 0; g &lt; ngrids; ++g) {
+        for (int x = 0; x &lt; 3; ++x) {
+            double s = 0.0;
+            for (std::size_t C = 0; C &lt; natoms; ++C) {
+                s += dphi[(g * natoms + C) * 3 + x];
+            }
+            err_sum = std::max(err_sum, std::fabs(s - field[3 * g + x]));
+        }
+    }
+
+    // Check 2: numerical differentiation of φ with the grid points and atoms displaced by ±h (the basis functions move with the atoms)
+    const double h = 1e-4;
+    double err_fd = 0.0;
+    for (int x = 0; x &lt; 3; ++x) {
+        std::vector&lt;std::array&lt;double, 3&gt;&gt; gp = grids, gm = grids;
+        for (std::size_t g = 0; g &lt; ngrids; ++g) {
+            gp[g][x] += h;
+            gm[g][x] -= h;
+        }
+        const std::vector&lt;double&gt; pp = electrostatic_potential(context, atoms, D, gp);
+        const std::vector&lt;double&gt; pm = electrostatic_potential(context, atoms, D, gm);
+        for (std::size_t g = 0; g &lt; ngrids; ++g) {
+            err_fd = std::max(err_fd, std::fabs(-(pp[g] - pm[g]) / (2 * h) - field[3 * g + x]));
+        }
+        for (std::size_t C = 0; C &lt; natoms; ++C) {
+            std::vector&lt;<span class="sample-input">HostAtom</span>&gt; ap = atoms, am = atoms;
+            ap[C].xyz[x] += h;
+            am[C].xyz[x] -= h;
+            const std::vector&lt;double&gt; qp =
+                electrostatic_potential(make_context(ap, <span class="sample-input">h2o_sto3g_shells</span>()), ap, D, grids);
+            const std::vector&lt;double&gt; qm =
+                electrostatic_potential(make_context(am, <span class="sample-input">h2o_sto3g_shells</span>()), am, D, grids);
+            for (std::size_t g = 0; g &lt; ngrids; ++g) {
+                err_fd = std::max(err_fd, std::fabs((qp[g] - qm[g]) / (2 * h)
+                                                    - dphi[(g * natoms + C) * 3 + x]));
+            }
+        }
+    }
+    std::printf("\nmax |sum_C d phi/d R_C - E(G)| = %.1e\n", err_sum);
+    std::printf("max |analytic - finite difference| = %.1e\n", err_fd);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">GridPotentialEngine</span> engine(context.<span class="libaoint-api">max_l</span>(), 1)</code></dt>
+        <dd>Creates a derivative-order-1 engine. <code><span class="libaoint-api">nderiv_sets</span>()</code> returns 9.</dd>
+        <dt><code>potential_derivatives(engine, ctx, atoms, D, grids, field, dphi)</code></dt>
+        <dd>Builds the electric field <code>field</code> (3 × number of grid points) and <code>dphi</code> for ∂φ(G)/∂R<sub>C</sub> (3 × number of atoms × number of grid points).
+          It adds the nuclear term and then, for each shell pair with j ≤ i, contracts the nine shell sets and adds the electronic term.</dd>
+        <dt><code>electrostatic_potential(ctx, atoms, D, grids)</code></dt>
+        <dd>Computes φ(G) for the check. It is the same calculation as on <a href="potential.html#sample">the integral-values page</a> and is used for the numerical differentiation.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>esp_deriv1.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude esp_deriv1.cpp build/libaoint.a -pthread -o esp_deriv1
+./esp_deriv1</code></pre>
+      <h3>Results</h3>
+      <pre><code>electric field E(G) = -grad_G phi
+       x       y       z            Ex            Ey            Ez
+  0.0000  0.0000 -2.0000    0.03887709    0.03532967   -1.65241255
+  0.0000  0.0000  3.0000    0.02358780    0.02611930    0.83925777
+  2.0000  0.0000  0.0000    1.51668291    0.07113850   -0.02775459
+  0.0000  3.0000  2.0000    0.01403991    0.60929830    0.36848191
+  1.0000  1.0000  1.0000    1.70906598    0.79042684    0.89118875
+
+d phi(G) / d R_C (density matrix fixed)
+ point atom       d/dx          d/dy          d/dz
+     0   O     0.07629807    0.02178455   -1.56958329
+     0   H1   -0.01981111    0.03149287   -0.02077841
+     0   H2   -0.01760987   -0.01794775   -0.06205085
+     1   O     0.06033088    0.00950765    0.55896545
+     1   H1   -0.01945222   -0.01695342    0.15188539
+     1   H2   -0.01729086    0.03356507    0.12840693
+     2   O     1.41187456    0.05196201   -0.00438943
+     2   H1    0.04562099    0.02744655    0.00968052
+     2   H2    0.05918736   -0.00827006   -0.03304567
+     3   O     0.04445344    0.31618202    0.18319654
+     3   H1   -0.01850216    0.29634466    0.17211505
+     3   H2   -0.01191137   -0.00322838    0.01317033
+     4   O     1.06057736    0.93766286    0.87354577
+     4   H1    0.63138416   -0.16435001    0.00713037
+     4   H2    0.01710446    0.01711399    0.01051261
+
+max |sum_C d phi/d R_C - E(G)| = 4.4e-16
+max |analytic - finite difference| = 4.1e-09</code></pre>
+      <p>The sum of the derivatives over the atoms and the electric field differ by about 10<sup>−16</sup>. The analytic and numerical derivatives differ by about 10<sup>−9</sup>, which is the error of the numerical differentiation. The printed values vary with the environment.
+        The results also agree, to all digits shown, with E(G) and ∂φ(G)/∂R<sub>C</sub> built from <code>int1e_grids_ip</code> of PySCF (<code>cart=True</code>) given the same exponents, coefficients, and coordinates.</p>
+      <h2 id="charges"><span class="sec-num">06</span>Gradient of the point-charge energy</h2>
+      <p>In QM/MM electrostatic embedding, the electrostatic interaction energy between the MM atomic charges q<sub>k</sub> (at positions G<sub>k</sub>) and the molecule is E<sub>int</sub> = Σ<sub>k</sub> q<sub>k</sub> φ(G<sub>k</sub>).
+        Its gradient can be built from the quantities on this page as follows.</p>
+      <p class="formula">∂E<sub>int</sub>/∂R<sub>C</sub> = Σ<sub>k</sub> q<sub>k</sub> ∂φ(G<sub>k</sub>)/∂R<sub>C</sub><br>∂E<sub>int</sub>/∂G<sub>k</sub> = −q<sub>k</sub> E(G<sub>k</sub>)</p>
+      <p>The force on an MM charge is −∂E<sub>int</sub>/∂G<sub>k</sub> = q<sub>k</sub> E(G<sub>k</sub>). PCM surface charges have the same form.</p>
+      <p>However, if all you need is the sum weighted by the charges q<sub>k</sub>, the method of <a href="../guide/gradient-hessian.html">Guide 05</a> is simpler.
+        Pass the list of point charges {q<sub>k</sub>, G<sub>k</sub>} to an <code class="libaoint-api">Evaluator</code> for <code class="libaoint-api">Operator::nuclear</code>, compute the first derivatives, and add the shell sets for the charge positions (centers 2 and up) to each MM charge.
+        The two methods were compared for H₂O with STO-3G, cc-pVDZ, and cc-pVTZ and with 1,000 and 13,824 point charges. Both gave the same gradient to within 10<sup>−13</sup>, and the <code class="libaoint-api">Evaluator</code> was 1.3–2.5 times faster.</p>
+      <p>Use <code class="libaoint-api">GridPotentialEngine</code> when you need values at each grid point (the electric field E(G<sub>k</sub>) or the per-point ∂φ(G<sub>k</sub>)/∂R<sub>C</sub>).
+        Use an <code class="libaoint-api">Evaluator</code> given the point charges when you need only the charge-weighted sum.</p>
+      <h2 id="parallel"><span class="sec-num">07</span>Large grids and parallelization</h2>
+      <p>The output array for derivative order 1 is nine times that for the integral values: the number of grid points × 9 × the square of <code><span class="libaoint-api">max_shell_size</span>()</code>.
+        As on <a href="potential.html#parallel">the integral-values page</a>, compute the grid points in chunks.</p>
+      <p>Both the electric field and ∂φ(G)/∂R<sub>C</sub> are per-grid-point values, independent of the other points.
+        The following example calls <code>potential_derivatives</code> from the sample code for each chunk and copies the results to their positions (compile with <code>-fopenmp</code>).</p>
+      <pre><code>// Split the grid points into chunks of size chunk and assign each chunk to a thread
+const std::size_t chunk = 256, natoms = atoms.size();
+std::vector&lt;double&gt; field(3 * grids.size()), dphi(3 * natoms * grids.size());
+#pragma omp parallel for schedule(dynamic)
+for (std::size_t start = 0; start &lt; grids.size(); start += chunk) {
+    const std::size_t end = std::min(start + chunk, grids.size());
+    const std::vector&lt;std::array&lt;double, 3&gt;&gt; part(grids.begin() + start, grids.begin() + end);
+    std::vector&lt;double&gt; f, d;
+    potential_derivatives(engine, context, atoms, D, part, f, d);
+    std::copy(f.begin(), f.end(), field.begin() + 3 * start);
+    std::copy(d.begin(), d.end(), dphi.begin() + 3 * natoms * start);
+}</code></pre>
+      <p>On a grid of 13,824 points surrounding H₂O, runs with 1, 4, and 16 threads all give the same values as the unparallelized calculation.
+        When you add charge-weighted values to each atom as in <a href="#charges">Section 06</a>, accumulate into a per-thread gradient and sum the gradients at the end.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="potential.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Computing the electrostatic potential at grid points</span></a>
+        <a class="page-nav-next" href="deriv2.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Computing second derivatives of the electrostatic potential at grid points</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

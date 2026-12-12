@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Theory and implementation notes | libaoint</title>
+  <meta name="description" content="A list of notes that explain how libaoint computes integrals and derivatives, from the derivation of the theory to the implementation of the generated code, numerical tables, and path selection.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../theory.html">
+  <link rel="alternate" hreflang="en" href="theory.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="build.html">Build</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="api.html">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../theory.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li aria-current="page">Theory and implementation notes</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">THEORY · IMPLEMENTATION</p>
+        <h1>Theory and implementation notes</h1>
+        <p class="lead">This page lists the notes that explain how libaoint computes integrals and derivatives, from the derivation of the theory to the implementation of the generated code, numerical tables, and path selection.
+          Each note links to the next one at its end, so you can read them in order from the top. The errors of the computed results are summarized in <a href="accuracy.html">Accuracy verification</a>.</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="ref-page">
+    <section class="wrap section" aria-label="List of notes">
+      <ul class="card-grid guide-cards guide-cards-pair">
+        <li>
+          <a class="link-card" href="mcmurchie-davidson.html">
+            <span class="link-card-label">Note · Theory and implementation</span>
+            <span class="link-card-title">Molecular integrals and derivatives by the McMurchie–Davidson method</span>
+            <span class="link-card-desc">Hermite expansion coefficients E of Gaussian products, the Boys function and the tetrahedral auxiliary integrals R_tuv, one-electron integrals, three-stage contraction for general two-electron kernels, a (dp|ps) numerical example, and one-pass derivatives by index shifting.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="phmd.html">
+            <span class="link-card-label">Note · Code generation</span>
+            <span class="link-card-title">Two-electron integrals and code generation with the PH+MD method</span>
+            <span class="link-card-desc">Term elimination by the Pople–Hehre coordinate rotation, cylindrical symmetry and coplanar mirror specialization, a numerical comparison for (dp|ps), integer polynomial expansion and kernels generated with multi-stage CSE, and simultaneous computation of derivative pairs.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="cylindrical-symmetry.html">
+            <span class="link-card-label">Note · Symmetry theory</span>
+            <span class="link-card-title">Reducing independent components with the axial symmetry of the Pople–Hehre rotation</span>
+            <span class="link-card-desc">Equivalence conditions for Cartesian components in the rotated frame, closed forms for the number of independent classes and the reduction ratio, and the implementation in the generated PH+MD kernels and in PH-CYL Direct Rys (sparse CSR projection + Wigner-D).</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="phmd-codegen.html">
+            <span class="link-card-label">Note · Generation-time expansion and CSE</span>
+            <span class="link-card-title">Generation-time expansion of recurrences and multi-stage CSE code generation</span>
+            <span class="link-card-desc">Complete expansion of the E and R recurrences into polynomials with integer coefficients, accumulator sharing across components, the identity transformation of (d_xx p_x|p_x s) with no steps omitted, Brayton–McMullen CSE and TN-UV bipartite contraction, and TSP + DP partitioning.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="gauss-rys.html">
+            <span class="link-card-label">Note · Theory and implementation</span>
+            <span class="link-card-title">Two-electron integrals and derivatives by Gauss–Rys quadrature</span>
+            <span class="link-card-desc">Reduction of the six-dimensional integral to polynomial quadrature, the direct four-center Obara–Saika vertical recurrence relation without the HRR, a (dp|ps) numerical example, coordinate rotation, and one-pass derivatives.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="rys-quadrature.html">
+            <span class="link-card-label">Note · Numerical tables</span>
+            <span class="link-card-title">Computing the roots and weights of Rys polynomials</span>
+            <span class="link-card-desc">Direct computation in quadruple precision, the Hermite asymptotic formula, Chebyshev interpolation over 154 intervals with Clenshaw evaluation, and the threshold and degree tables for N = 1–13 with moment verification.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="eri-dispatch.html">
+            <span class="link-card-label">Note · Dispatch table</span>
+            <span class="link-card-title">Path selection for two-electron integrals and the 28×28 dispatch table</span>
+            <span class="link-card-desc">The six-condition switching table among the PH+MD, PH-CYL Direct Rys, and Global Direct Rys methods for the 406 canonical quartet types, the cost envelope model, and path selection for derivatives.</span>
+            <span class="link-card-more">View the table →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="eri-derivatives.html">
+            <span class="link-card-label">Note · Analytic derivatives</span>
+            <span class="link-card-title">First and second derivatives of two-electron integrals: shift-and-fold and one-pass derivatives</span>
+            <span class="link-card-desc">The derivative identity for Gaussian centers and the distribution of the normalization; shift-and-fold, which preserves the zero-term elimination of PH+MD, and the 60 symmetry-unique simultaneous pair kernels; one-pass SIMD Direct Rys derivatives; the 2c DF Hermite shift; and omission by translational invariance.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="schwarz-screening.html">
+            <span class="link-card-label">Note · Rigorous screening</span>
+            <span class="link-card-title">Rigorous screening of integrals and derivatives with Cauchy–Schwarz upper bounds</span>
+            <span class="link-card-desc">Bochner's theorem and the list of all supported operators, derivative orders 0–2, and 4c/3c/2c DF; the target-basis folded diagonal tables; enumeration with early termination over multiple sorted lists; and translational invariance and management of the cumulative error budget.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+    </section>
+
+    <section class="wrap section" id="acknowledgments" aria-labelledby="acknowledgments-title">
+      <p class="eyebrow">ACKNOWLEDGMENTS</p>
+      <h2 class="section-title" id="acknowledgments-title">Acknowledgments</h2>
+      <p class="section-intro">The methods for computing the integrals and derivatives are based on the theory and algorithms published in the following papers and books. We are deeply grateful to their authors. A description of each method and the titles of the references are given on the pages of the notes above. The libint2-compatible interface follows the public interface and output conventions of Libint (libint2). The implementation is libaoint's own.</p>
+      <div class="table-wrap ack-table">
+        <table>
+          <thead>
+            <tr><th scope="col">Theory, algorithm, or interface</th><th scope="col">Authors and references</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><a href="mcmurchie-davidson.html">McMurchie–Davidson method</a></th><td>L. E. McMurchie, E. R. Davidson, <a href="https://doi.org/10.1016/0021-9991(78)90092-X"><em>J. Comput. Phys.</em> <strong>26</strong>, 218–231 (1978)</a></td></tr>
+            <tr><th scope="row"><a href="cylindrical-symmetry.html">Pople–Hehre coordinate rotation</a></th><td>J. A. Pople, W. J. Hehre, <a href="https://doi.org/10.1016/0021-9991(78)90001-3"><em>J. Comput. Phys.</em> <strong>27</strong>, 161–168 (1978)</a></td></tr>
+            <tr><th scope="row"><a href="phmd.html">PH+MD method</a></th><td>K. Ishimura, S. Nagase, <a href="https://doi.org/10.1007/s00214-007-0295-5"><em>Theor. Chem. Acc.</em> <strong>120</strong>, 185–189 (2008)</a></td></tr>
+            <tr><th scope="row"><a href="gauss-rys.html">Rys quadrature</a></th><td>
+              <ul class="ack-refs">
+                <li>M. Dupuis, J. Rys, H. F. King, <a href="https://doi.org/10.1063/1.432807"><em>J. Chem. Phys.</em> <strong>65</strong>, 111–116 (1976)</a></li>
+                <li>H. F. King, M. Dupuis, <a href="https://doi.org/10.1016/0021-9991(76)90008-5"><em>J. Comput. Phys.</em> <strong>21</strong>, 144–165 (1976)</a></li>
+                <li>J. Rys, M. Dupuis, H. F. King, <a href="https://doi.org/10.1002/jcc.540040206"><em>J. Comput. Chem.</em> <strong>4</strong>, 154–157 (1983)</a></li>
+              </ul>
+            </td></tr>
+            <tr><th scope="row">Obara–Saika recurrence relations</th><td>S. Obara, A. Saika, <a href="https://doi.org/10.1063/1.450106"><em>J. Chem. Phys.</em> <strong>84</strong>, 3963–3974 (1986)</a></td></tr>
+            <tr><th scope="row">Rotation matrices for real spherical harmonics</th><td>D. Pinchon, P. E. Hoggan, <a href="https://doi.org/10.1088/1751-8113/40/7/011"><em>J. Phys. A: Math. Theor.</em> <strong>40</strong>, 1597–1610 (2007)</a></td></tr>
+            <tr><th scope="row">Recurrence relations for real regular solid harmonics</th><td>J. M. Pérez-Jordá, W. Yang, <a href="https://doi.org/10.1063/1.471517"><em>J. Chem. Phys.</em> <strong>104</strong>, 8003–8006 (1996)</a></td></tr>
+            <tr><th scope="row">Integrals of Slater-type geminals and the Yukawa potential</th><td>S. Ten-no, <a href="https://doi.org/10.1016/j.cplett.2004.09.041"><em>Chem. Phys. Lett.</em> <strong>398</strong>, 56–61 (2004)</a></td></tr>
+            <tr><th scope="row"><a href="eri-derivatives.html">Analytic derivatives of integrals</a></th><td>
+              <ul class="ack-refs">
+                <li>P. Pulay, <a href="https://doi.org/10.1080/00268976900100941"><em>Mol. Phys.</em> <strong>17</strong>, 197–204 (1969)</a></li>
+                <li>M. Dupuis, H. F. King, <a href="https://doi.org/10.1063/1.436313"><em>J. Chem. Phys.</em> <strong>68</strong>, 3998–4004 (1978)</a></li>
+                <li>J. A. Pople, R. Krishnan, H. B. Schlegel, J. S. Binkley, <a href="https://doi.org/10.1002/qua.560160825"><em>Int. J. Quantum Chem.</em> <strong>16</strong>(S13), 225–241 (1979)</a></li>
+              </ul>
+            </td></tr>
+            <tr><th scope="row"><a href="schwarz-screening.html">Screening of two-electron integrals</a></th><td>
+              <ul class="ack-refs">
+                <li>J. L. Whitten, <a href="https://doi.org/10.1063/1.1679012"><em>J. Chem. Phys.</em> <strong>58</strong>, 4496–4501 (1973)</a></li>
+                <li>M. Häser, R. Ahlrichs, <a href="https://doi.org/10.1002/jcc.540100111"><em>J. Comput. Chem.</em> <strong>10</strong>, 104–111 (1989)</a></li>
+                <li>H. Horn, H. Weiß, M. Häser, M. Ehrig, R. Ahlrichs, <a href="https://doi.org/10.1002/jcc.540120903"><em>J. Comput. Chem.</em> <strong>12</strong>, 1058–1064 (1991)</a></li>
+                <li>D. S. Lambrecht, C. Ochsenfeld, <a href="https://doi.org/10.1063/1.2079967"><em>J. Chem. Phys.</em> <strong>123</strong>, 184101 (2005)</a></li>
+              </ul>
+            </td></tr>
+            <tr><th scope="row"><a href="phmd-codegen.html">Code generation by common subexpression extraction</a></th><td>R. K. Brayton, C. McMullen, <em>Proc. IEEE Int. Symp. Circuits Syst. (ISCAS)</em>, 49–54 (1982)</td></tr>
+            <tr><th scope="row">General theory of molecular integrals</th><td>T. Helgaker, P. Jørgensen, J. Olsen, <em>Molecular Electronic-Structure Theory</em>, John Wiley &amp; Sons (2000)</td></tr>
+            <tr><th scope="row"><a href="api.html#compat">libint2-compatible interface</a></th><td>E. F. Valeev, <a href="https://github.com/evaleev/libint/tree/v2.13.1"><em>Libint: A library for the evaluation of molecular integrals of many-body operators over Gaussian functions</em>, Version 2.13.1</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="guide-group" id="verification">Software used to verify the results</h3>
+      <p class="section-intro">The guides compare integral values and derivatives with calculations by the following software. The quantities compared and the calculation conditions are given in each guide.</p>
+      <div class="table-wrap ack-table">
+        <table>
+          <thead>
+            <tr><th scope="col">Software and where it is used</th><th scope="col">Authors and references</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Libint (<a href="geminal/f12.html#sample">geminal integral values</a>, <a href="geminal/deriv2.html#sample">second derivatives</a>)</th>
+              <td>E. F. Valeev, <em>Libint</em>, Versions <a href="https://github.com/evaleev/libint/tree/v2.13.1">2.13.1</a>, <a href="https://github.com/evaleev/libint/tree/v2.14.1">2.14.1</a></td></tr>
+            <tr><th scope="row"><a href="https://pyscf.org/about.html#how-to-cite">PySCF</a> 2.12.1 (<a href="delta/contact.html#breit">contact term</a>, <a href="r12/jk.html#expect">expectation value of the interelectronic distance</a>)</th>
+              <td><ul class="ack-refs">
+                <li>Q. Sun et al., <a href="https://doi.org/10.1063/5.0006074"><em>J. Chem. Phys.</em> <strong>153</strong>, 024109 (2020)</a></li>
+                <li>Q. Sun et al., <a href="https://doi.org/10.1063/5.0337441"><em>J. Chem. Phys.</em> <strong>165</strong>, 102502 (2026)</a></li>
+              </ul></td></tr>
+            <tr><th scope="row">Libxc (<a href="rscoulomb/jk.html#dft">parameters of range-separated functionals</a>)</th>
+              <td>S. Lehtola, C. Steigemann, M. J. T. Oliveira, M. A. L. Marques, <a href="https://doi.org/10.1016/j.softx.2017.11.002"><em>SoftwareX</em> <strong>7</strong>, 1–5 (2018)</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="integral-guides.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Guides by integral</span></a>
+        <a class="page-nav-next" href="mcmurchie-davidson.html"><span class="page-nav-label">First note →</span><span class="page-nav-title">Molecular integrals and derivatives by the McMurchie–Davidson method</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

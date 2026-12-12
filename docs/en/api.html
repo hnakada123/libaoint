@@ -1,0 +1,1103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API reference | libaoint</title>
+  <meta name="description" content="Reference for all classes, functions, types, and constants of the C++20 API implemented in libaoint (BasisContext / Evaluator / Workspace / SchwarzBounds / Engine / extended engines / helper utilities), the C99-compatible C ABI, and the libint2 compatibility shim.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../api.html">
+  <link rel="alternate" hreflang="en" href="api.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+  <style>
+    .api-intro { margin: 1.25rem 0 0; color: var(--text-body); }
+    .api-intro p { margin: 0 0 0.875rem; }
+    .api-sub {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.5rem 0.875rem;
+      margin: 2.5rem 0 0.75rem;
+      font-size: 1.25rem;
+      line-height: 1.5;
+      scroll-margin-top: 4.5rem;
+    }
+    .api-hdr {
+      display: inline-block;
+      padding: 0.125rem 0.5625rem;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text-sub);
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      line-height: 1.6;
+    }
+    .api-desc {
+      margin: 0 0 1rem;
+      color: var(--text-sub);
+      font-size: 0.9375rem;
+      line-height: 1.85;
+    }
+    .api-table { min-width: 48rem; }
+    .api-table th[scope="row"],
+    .api-sig {
+      font-family: var(--font-mono);
+      font-size: 0.84375rem;
+      font-weight: 400;
+      line-height: 1.65;
+      color: var(--text);
+    }
+    .api-sig code,
+    .api-table th[scope="row"] code {
+      padding: 0;
+      background: none;
+      font-size: inherit;
+    }
+    .api-col-sig { width: 42%; }
+    .api-col-sig-wide { width: 48%; }
+    .api-nw { white-space: nowrap; }
+    .api-badge-ext {
+      display: inline-block;
+      margin-left: 0.375rem;
+      padding: 0.0625rem 0.45rem;
+      border-radius: 999px;
+      background: #e8effa;
+      color: var(--api);
+      font-family: var(--font-sans);
+      font-size: 0.72rem;
+      font-weight: 500;
+      line-height: 1.5;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+    .api-badge-ts {
+      display: inline-block;
+      padding: 0.0625rem 0.5rem;
+      border-radius: 999px;
+      background: var(--teal-soft);
+      color: var(--teal);
+      font-family: var(--font-sans);
+      font-size: 0.75rem;
+      font-weight: 500;
+      line-height: 1.55;
+      white-space: nowrap;
+    }
+    .api-badge-ts code { font-weight: inherit; }
+    .api-filter-box {
+      margin: 1.75rem 0 1.5rem;
+      padding: 1.125rem 1.25rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .api-filter-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .api-filter-input {
+      flex: 1 1 18rem;
+      min-height: 2.625rem;
+      padding: 0.375rem 0.875rem;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--paper);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 0.9375rem;
+    }
+    .api-filter-input:focus {
+      outline: 2px solid var(--teal);
+      outline-offset: 1px;
+      background: var(--surface);
+    }
+    .api-filter-clear {
+      min-height: 2.625rem;
+      padding: 0.375rem 0.875rem;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text-sub);
+      font-family: var(--font-sans);
+      font-size: 0.84375rem;
+      cursor: pointer;
+    }
+    .api-filter-clear:hover { border-color: var(--teal); color: var(--teal); }
+    .api-filter-cats {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+      margin-top: 0.75rem;
+    }
+    .api-cat-btn {
+      appearance: none;
+      padding: 0.32rem 0.75rem;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--paper);
+      color: var(--text-body);
+      font-family: var(--font-sans);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .api-cat-btn:hover { border-color: var(--teal); color: var(--text); }
+    .api-cat-btn[aria-pressed="true"] {
+      background: var(--teal);
+      border-color: var(--teal);
+      color: #ffffff;
+    }
+    .api-filter-status {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 400;
+      color: var(--muted);
+    }
+    .api-hidden { display: none !important; }
+    .api-quick-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+      gap: 1rem;
+      margin: 1.5rem 0;
+    }
+    .api-layer-card {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      padding: 1.25rem 1.375rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .api-layer-card.is-primary {
+      border: 2px solid var(--teal);
+      padding: calc(1.25rem - 1px) calc(1.375rem - 1px);
+    }
+    .api-layer-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--teal);
+    }
+    .api-layer-card h3 { margin: 0; font-size: 1.0625rem; line-height: 1.55; }
+    .api-layer-card p { margin: 0; font-size: 0.875rem; line-height: 1.75; color: var(--muted); }
+    .api-layer-syms { margin-top: auto; padding-top: 0.5rem; font-size: 0.84375rem; line-height: 1.75; }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="api.html" aria-current="page">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../api.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li aria-current="page">API reference</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · PUBLIC API</p>
+        <h1>API reference</h1>
+        <p class="lead">This page is the reference for every public header, class, struct, enumeration, function, and constant macro implemented in libaoint.
+          It covers the index-driven C++20 API (<code class="libaoint-api">BasisContext</code>, <code class="libaoint-api">Evaluator</code>, <code class="libaoint-api">SchwarzBounds</code>),
+          the libint2-compatible shell-driven API (<code class="libaoint-api">BasisSet</code>, <code class="libaoint-api">Engine</code>),
+          the extended one-electron engines, the C99-compatible C ABI (<code>&lt;libaoint/c_api.h&gt;</code>), and the drop-in libint2 compatibility shim.</p>
+      </div>
+      <aside class="def-card" aria-label="Basic specifications">
+        <p class="eyebrow">SPECIFICATION</p>
+        <span class="math"><code>namespace libaoint</code> · <code>libaoint_*</code></span>
+        <p><strong>Version</strong>: <code>0.1.0</code> (<code>LIBAOINT_VERSION</code>)<br>
+          <strong>Standard</strong>: C++20 (some headers also work with C++17); the C ABI is C99<br>
+          <strong>Units</strong>: atomic units throughout (coordinates in bohr, exponents ζ and α in bohr<sup>−2</sup>; only the input of <code>read_dotxyz</code> is in Å)</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#overview"><span class="toc-num">01</span>Structure and headers</a></li>
+        <li><a href="#lifecycle"><span class="toc-num">02</span>Initialization and settings</a></li>
+        <li><a href="#basis"><span class="toc-num">03</span>Atoms, shells, and basis sets</a></li>
+        <li><a href="#operators"><span class="toc-num">04</span>Operators and parameters</a></li>
+        <li><a href="#context"><span class="toc-num">05</span>BasisContext</a></li>
+        <li><a href="#evaluator"><span class="toc-num">06</span>Evaluator and Workspace</a></li>
+        <li><a href="#schwarz"><span class="toc-num">07</span>Schwarz and screeners</a></li>
+        <li><a href="#engine"><span class="toc-num">08</span>Engine</a></li>
+        <li><a href="#extensions"><span class="toc-num">09</span>Extended one-electron</a></li>
+        <li><a href="#utilities"><span class="toc-num">10</span>Utilities</a></li>
+        <li><a href="#c-api"><span class="toc-num">11</span>C ABI</a></li>
+        <li><a href="#compat"><span class="toc-num">12</span>libint2 compatibility shim</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page" id="api-main">
+
+    <!-- =================================================================== -->
+    <!-- 01 Structure and headers                                            -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="overview" aria-labelledby="overview-title">
+      <h2 class="section-title" id="overview-title"><span class="sec-num">01</span>API structure and public headers</h2>
+      <div class="api-intro">
+        <p>libaoint provides four interface layers for different uses. For embedding libaoint in a new quantum chemistry code, or for parallel computation with OpenMP and the like, we recommend
+          the <strong>index-driven C++ API</strong> (<a href="#context">Section 05</a> through <a href="#schwarz">Section 07</a>).
+          For quick checks with a handful of shells, use <code class="libaoint-api">Engine</code> (<a href="#engine">Section 08</a>); for calls from C, Fortran, or Python, use
+          the <strong>C99-compatible C ABI</strong> (<a href="#c-api">Section 11</a>); and for migrating existing libint2 code, use the <strong>compatibility shim</strong> (<a href="#compat">Section 12</a>).</p>
+      </div>
+
+      <div class="api-quick-grid">
+        <div class="api-layer-card is-primary">
+          <div class="api-layer-head"><span>C++ index-driven API</span><span class="pill pill-solid">Recommended</span></div>
+          <h3>Matrices, tensors, and parallel SCF / gradients / Hessians</h3>
+          <p>A validated, immutable context and a thread-shared <code>const Evaluator</code> write directly into the caller's arrays. Integrates Schwarz bounds and first- and second-derivative screeners.</p>
+          <div class="api-layer-syms">
+            <a href="#context"><code class="libaoint-api">BasisContext</code></a> ·
+            <a href="#evaluator"><code class="libaoint-api">Evaluator</code></a> ·
+            <a href="#evaluator"><code class="libaoint-api">Workspace</code></a> ·
+            <a href="#schwarz"><code class="libaoint-api">SchwarzBounds</code></a>
+          </div>
+        </div>
+        <div class="api-layer-card">
+          <div class="api-layer-head"><span>C++ shell-driven API</span><span class="pill">libint2-compatible</span></div>
+          <h3>Shell-by-shell evaluation and compatibility with existing code</h3>
+          <p>An interface that takes <code class="libaoint-api">Shell</code> objects and returns an array of pointers to shell sets, with the same argument and output conventions as libint2.</p>
+          <div class="api-layer-syms">
+            <a href="#basis"><code class="libaoint-api">Shell</code></a> ·
+            <a href="#basis"><code class="libaoint-api">BasisSet</code></a> ·
+            <a href="#engine"><code class="libaoint-api">Engine</code></a>
+          </div>
+        </div>
+        <div class="api-layer-card">
+          <div class="api-layer-head"><span>Extended one-electron and utilities</span><span class="pill">libaoint extension</span></div>
+          <h3>Electrostatic potential at grid points and three-center overlap</h3>
+          <p>Electrostatic potential at arbitrary grid points (equivalent to <code>int1e_grids</code>), three-center one-electron overlap (equivalent to <code>int3c1e</code>), spherical-harmonic transformation, and derivative permutation maps.</p>
+          <div class="api-layer-syms">
+            <a href="#extensions"><code class="libaoint-api">GridPotentialEngine</code></a> ·
+            <a href="#extensions"><code class="libaoint-api">ThreeCenterOverlapEngine</code></a> ·
+            <a href="#utilities"><code class="libaoint-api">solidharmonics</code></a>
+          </div>
+        </div>
+        <div class="api-layer-card">
+          <div class="api-layer-head"><span>C ABI / libint2 shim</span><span class="pill">C99 / multi-language</span></div>
+          <h3>C and Fortran interoperability and drop-in replacement</h3>
+          <p>A C99 ABI (<code>libaoint_*</code>) that never lets exceptions escape, and a compatibility shim that builds code written for <code>#include &lt;libint2.hpp&gt;</code> without modification.</p>
+          <div class="api-layer-syms">
+            <a href="#c-api"><code>&lt;libaoint/c_api.h&gt;</code></a> ·
+            <a href="#compat"><code>&lt;libint2.hpp&gt;</code></a>
+          </div>
+        </div>
+      </div>
+
+      <div class="api-filter-box" role="search" aria-label="API symbol search">
+        <div class="api-filter-top">
+          <input type="search" id="api-search" class="api-filter-input" placeholder="Filter by class name, function name, constant name, or keyword (e.g., compute_matrix, SchwarzBounds, libaoint_basis, omega)" aria-label="Search API symbols">
+          <button type="button" id="api-clear" class="api-filter-clear">Clear</button>
+        </div>
+        <div class="api-filter-cats" role="group" aria-label="Filter by API category">
+          <button type="button" class="api-cat-btn" data-cat="all" aria-pressed="true">All</button>
+          <button type="button" class="api-cat-btn" data-cat="index-cpp" aria-pressed="false">Index-driven C++</button>
+          <button type="button" class="api-cat-btn" data-cat="shell-cpp" aria-pressed="false">Engine and basis C++</button>
+          <button type="button" class="api-cat-btn" data-cat="ext-cpp" aria-pressed="false">Extensions and utilities C++</button>
+          <button type="button" class="api-cat-btn" data-cat="c-abi" aria-pressed="false">C ABI</button>
+          <button type="button" class="api-cat-btn" data-cat="compat" aria-pressed="false">libint2 compatibility</button>
+          <span id="api-count" class="api-filter-status" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <h3 class="api-sub" id="headers">Public headers and CMake targets</h3>
+      <p class="api-desc">With CMake, call <code>find_package(libaoint REQUIRED)</code>, then normally link <code>libaoint::libaoint</code> and
+        use <code>#include &lt;libaoint.hpp&gt;</code>. Include the additional helper headers (<code>deriv_map.h</code>, <code>tensor.h</code>) and
+        the C ABI (<code>c_api.h</code>) separately.</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="headers">
+          <thead>
+            <tr><th scope="col">Header</th><th scope="col" class="api-nw">In <code>&lt;libaoint.hpp&gt;</code></th><th scope="col">Main public symbols and section</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>&lt;libaoint.hpp&gt;</code></th><td class="api-nw">— (umbrella header)</td><td>Umbrella header that includes the whole set of main C++ interfaces at once</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><a href="#config-h"><code>&lt;libaoint/config.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>LIBAOINT_VERSION</code>, <code>LIBAOINT_MAX_AM*</code>, <code>max_am()</code>, <code>max_am_fitting()</code> (<a href="#lifecycle">Section 02</a>)</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#configuration-h"><code>&lt;libaoint/configuration.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>configuration_accessor()</code>, <code>supports()</code> (<a href="#lifecycle">Section 02</a>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><a href="#initialize-h"><code>&lt;libaoint/initialize.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>initialize()</code>, <code>finalize()</code>, <code>SHGShellOrdering</code>, <code>CartesianShellNormalization</code> (<a href="#lifecycle">Section 02</a>)</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#atom-h"><code>&lt;libaoint/atom.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>Atom</code>, <code>constants::codata_*</code>, <code>read_dotxyz()</code>, <code>make_point_charges()</code>, <code>make_gaussian_charges()</code> (<a href="#basis">Section 03</a>)</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#elements-h"><code>&lt;libaoint/chemistry/elements.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>chemistry::element</code>, <code>chemistry::get_element_info()</code> (<a href="#basis">Section 03</a>)</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#shell-h"><code>&lt;libaoint/shell.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>Shell</code>, <code>Shell::Contraction</code>, <code>ncart()</code>, <code>npure()</code>, <code>math::*</code> (<a href="#basis">Section 03</a>)</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#shellpair-h"><code>&lt;libaoint/shellpair.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>ScreeningMethod</code>, <code>default_screening_method()</code>, <code>ShellPair</code> (<a href="#basis">Section 03</a>)</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#basis-h"><code>&lt;libaoint/basis.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>BasisSet</code>, <code>read_g94_basis_library()</code>, <code>nbf()</code>, <code>max_nprim()</code>, <code>max_l()</code> (<a href="#basis">Section 03</a>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><a href="#braket-h"><code>&lt;libaoint/braket.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>Operator</code>, <code>BraKet</code>, <code>operator_traits&lt;Op&gt;</code>, <code>ContractedGaussianGeminal</code>, <code>GaussianCharge</code> (<a href="#operators">Section 04</a>)</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><a href="#context"><code>&lt;libaoint/context.h&gt;</code></a></th><td class="api-nw">Included</td><td>Immutable basis context <code>BasisContext</code>, <code>BasisContext::from_flat()</code> (<a href="#context">Section 05</a>)</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><a href="#evaluator"><code>&lt;libaoint/evaluator.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>Evaluator</code>, <code>Workspace</code>, <code>QuartetAtomPlan</code>, <code>QuartetAtomHessianPlan</code> (<a href="#evaluator">Section 06</a>)</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><a href="#schwarz"><code>&lt;libaoint/schwarz.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>SchwarzBounds</code>, <code>Deriv1Screener</code>, <code>Deriv2Screener</code> (<a href="#schwarz">Section 07</a>)</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><a href="#engine"><code>&lt;libaoint/engine.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>Engine</code>, <code>Engine::lmax_exceeded</code>, <code>Engine::bad_params</code>, <code>num_geometrical_derivatives()</code> (<a href="#engine">Section 08</a>)</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><a href="#grid-potential-h"><code>&lt;libaoint/grid_potential.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>GridPotentialEngine</code> (electrostatic potential at arbitrary grid points, derivative orders 0–2) (<a href="#extensions">Section 09</a>)</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><a href="#overlap-3c-h"><code>&lt;libaoint/overlap_3c.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>ThreeCenterOverlapEngine</code> (three-center one-electron overlap integrals, derivative orders 0–2) (<a href="#extensions">Section 09</a>)</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><a href="#solidharmonics-h"><code>&lt;libaoint/solidharmonics.h&gt;</code></a></th><td class="api-nw">Included</td><td><code>solidharmonics::SolidHarmonicsCoefficients</code>, Cartesian → real spherical harmonics transformation functions (<a href="#utilities">Section 10</a>)</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><a href="#tensor-h"><code>&lt;libaoint/tensor.h&gt;</code></a></th><td class="api-nw">Include separately</td><td>Dense multidimensional array <code>Tensor&lt;T&gt;</code> (<a href="#utilities">Section 10</a>)</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><a href="#deriv-map-h"><code>&lt;libaoint/deriv_map.h&gt;</code></a></th><td class="api-nw">Include separately</td><td>Derivative index map under shell permutation <code>DerivMapGenerator</code> (<a href="#utilities">Section 10</a>)</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><a href="#c-api"><code>&lt;libaoint/c_api.h&gt;</code></a></th><td class="api-nw">Include separately</td><td>C99-compatible C ABI (<code>libaoint_*</code> functions, opaque handles, error status) (<a href="#c-api">Section 11</a>)</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row"><a href="#compat"><code>&lt;libint2.hpp&gt;</code></a> and others</th><td class="api-nw">When the <code>compat/</code> path is added</td><td>Drop-in libint2 compatibility shim, available when you link <code>libaoint::libint2_compat</code> (<a href="#compat">Section 12</a>)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="thread-safety">Thread safety and memory ownership</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="thread-safety">
+          <thead>
+            <tr><th scope="col">Class / handle</th><th scope="col" class="api-nw">Thread sharing</th><th scope="col">Parallel execution and output buffer conventions</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>BasisContext</code> / <code>SchwarzBounds</code> / <code>Deriv1Screener</code> / <code>Deriv2Screener</code></th><td><span class="api-badge-ts">Immutable; shareable by all threads</span></td><td>Completely immutable after construction (internally a <code>std::shared_ptr&lt;const …&gt;</code>). Any thread can read it concurrently without synchronization.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>const Evaluator</code></th><td><span class="api-badge-ts">Shareable by all threads once configured</span></td><td>Finish <code>set_params</code> and other configuration before entering the parallel loop; the threads can then call <code>compute*</code> concurrently, each passing its own <code>Workspace</code> and a caller-side output array <code>double* out</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>Workspace</code> / <code>Deriv1ScreenerScratch</code> / <code>Deriv2ScreenerScratch</code></th><td><span class="api-badge-ts">Thread-local (one per thread)</span></td><td>To reuse the working memory needed during a computation, create one instance per worker thread and reuse it inside the loop.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>Engine</code></th><td><span class="api-badge-ts">Copy per thread</span></td><td>Because <code>compute()</code> overwrites the internal buffers <code>storage_</code> and <code>targets_</code>, a single instance cannot be called from several threads at the same time. Duplicate it for each thread with the copy constructor.</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>GridPotentialEngine</code> / <code>ThreeCenterOverlapEngine</code></th><td><span class="api-badge-ts">Shareable only through the <code>out</code>-argument overloads</span></td><td>The <code>const</code> overloads that take the caller's buffer <code>double* out</code> can be shared by multiple threads. For the non-<code>const</code> versions that return an internal buffer, use a separate instance per thread.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 02 Initialization, settings, and limits                             -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="lifecycle" aria-labelledby="lifecycle-title">
+      <h2 class="section-title" id="lifecycle-title"><span class="sec-num">02</span>Initialization, global settings, and angular momentum limits</h2>
+
+      <h3 class="api-sub" id="config-h">Version and angular momentum limits <span class="api-hdr">&lt;libaoint/config.h&gt;</span></h3>
+      <p class="api-desc">The maximum supported angular momentum drops by one each time the derivative order goes up by one (<span class="math">ℓ = 0, 1, 2, 3, 4, 5, 6, 7</span> are the s, p, d, f, g, h, i, and k shells, respectively).
+        The auxiliary basis (fitting shells) of three-center and two-center two-electron integrals, and the three-center one-electron overlap integrals, are supported up to an angular momentum one higher.
+        Only <code>Operator::opVop</code> has a limit that is one lower, because it involves intrinsic derivatives (<span class="math">ℓ ≤ 5, 4, 3</span> for derivative orders 0, 1, 2).</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="config-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig">Macro / function</th><th scope="col" class="api-nw">Value / return value</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAJOR_VERSION</code> / <code>LIBAOINT_MINOR_VERSION</code> / <code>LIBAOINT_MICRO_VERSION</code></th><td class="api-nw"><code>0</code> / <code>1</code> / <code>0</code></td><td>Major, minor, and micro version numbers</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_VERSION</code></th><td class="api-nw"><code>"0.1.0"</code></td><td>Version string literal</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAX_DERIV_ORDER</code></th><td class="api-nw"><code>2</code></td><td>Maximum supported geometric derivative order (0, 1, 2)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAX_AM</code> / <code>LIBAOINT_MAX_AM_DERIV1</code> / <code>LIBAOINT_MAX_AM_DERIV2</code></th><td class="api-nw"><code>6</code> / <code>5</code> / <code>4</code></td><td>Maximum angular momentum of regular orbital shells (derivative order 0: i shells; order 1: h shells; order 2: g shells)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_MAX_AM_FITTING</code> / <code>LIBAOINT_MAX_AM_FITTING_DERIV1</code> / <code>LIBAOINT_MAX_AM_FITTING_DERIV2</code></th><td class="api-nw"><code>7</code> / <code>6</code> / <code>5</code></td><td>Maximum angular momentum of the fitting shells (the single-center side) of three-center and two-center integrals, and of three-center overlap (derivative order 0: up to k shells)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>LIBAOINT_CGSHELL_ORDERING</code> / <code>LIBAOINT_SHGSHELL_ORDERING</code><br><code>LIBAOINT_CGSHELL_ORDERING_STANDARD</code> / <code>LIBAOINT_SHGSHELL_ORDERING_STANDARD</code></th><td class="api-nw"><code>1</code> (Standard)</td><td>Default Cartesian component order (CCA order) and real spherical harmonics order (<span class="math">m = −ℓ, …, +ℓ</span>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr int <span class="libaoint-api">max_am</span>(int deriv_order = 0)</code></th><td class="api-nw"><code>int</code></td><td>Maximum angular momentum of regular orbital shells for <code>deriv_order</code> = 0, 1, 2 (6, 5, 4; −1 if out of range)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr int <span class="libaoint-api">max_am_fitting</span>(int deriv_order = 0)</code></th><td class="api-nw"><code>int</code></td><td>Maximum angular momentum of fitting shells for <code>deriv_order</code> = 0, 1, 2 (7, 6, 5; −1 if out of range)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="initialize-h">Lifecycle and basis component ordering <span class="api-hdr">&lt;libaoint/initialize.h&gt;</span></h3>
+      <p class="api-desc">libaoint can compute integrals without any global initialization, but it provides
+        <code class="libaoint-api">initialize</code> / <code class="libaoint-api">finalize</code> for compatibility with libint2 and for explicitly releasing the thread-local caches.
+        To change the ordering of the real spherical harmonics, call
+        <code class="libaoint-api">set_solid_harmonics_ordering</code> before you create the first engine or <code class="libaoint-api">Evaluator</code> (while the program is still single-threaded).</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="initialize-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Function / enumeration</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>void <span class="libaoint-api">initialize</span>(bool verbose = false)</code></th><td>Starts the library (does nothing if it is already started). Enables diagnostic output when <code>verbose = true</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>void <span class="libaoint-api">initialize</span>(std::ostream&amp; os)</code></th><td>Starts the library with the diagnostic output stream set to <code>os</code> (<code>os</code> must stay alive until <code>finalize()</code>).</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>bool <span class="libaoint-api">initialized</span>()</code></th><td>Returns <code>true</code> if <code>initialize()</code> has been called since the last <code>finalize()</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>void <span class="libaoint-api">finalize</span>()</code></th><td>Stops diagnostic output, resets <code>verbose_stream()</code> and <code>solid_harmonics_ordering()</code> to their defaults, and <strong>releases the calling thread's internal pair cache and scratch space</strong>.</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>void <span class="libaoint-api">set_solid_harmonics_ordering</span>(SHGShellOrdering sho)</code></th><td>Sets the component ordering of the real spherical harmonics globally. Throws <code>std::invalid_argument</code> for an invalid value. Each engine and evaluator keeps the setting that was in effect when it was constructed.</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>SHGShellOrdering <span class="libaoint-api">solid_harmonics_ordering</span>()</code></th><td>Returns the currently selected ordering of the real spherical harmonics (default: <code>SHGShellOrdering_Standard</code>).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>std::ostream&amp; <span class="libaoint-api">verbose_stream</span>()</code> / <code>bool <span class="libaoint-api">verbose</span>()</code></th><td>Returns the diagnostic output stream (default <code>std::clog</code>) and whether diagnostic output is enabled.</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>enum <span class="libaoint-api">SHGShellOrdering</span></code></th><td>
+              <code>SHGShellOrdering_Standard = 1</code>: <span class="math">m = −ℓ, −ℓ+1, …, +ℓ</span> (for a p shell with <code>pure = true</code>, the order is y, z, x)<br>
+              <code>SHGShellOrdering_Gaussian = 2</code>: <span class="math">m = 0, +1, −1, +2, −2, …, +ℓ, −ℓ</span> (for a p shell, the order is z, x, y)<br>
+              <code>SHGShellOrdering_MOLDEN</code>: same as the Gaussian order
+            </td></tr>
+            <tr data-api-item data-cat="shell-cpp compat"><th scope="row"><code>enum <span class="libaoint-api">CGShellOrdering</span></code></th><td>Identifiers for the ordering of Cartesian Gaussians: <code>CGShellOrdering_Standard = 1</code> (CCA order: <code>xx, xy, xz, yy, yz, zz, …</code>), <code>CGShellOrdering_IntV3 = 2</code>, <code>CGShellOrdering_GAMESS = 3</code>, <code>CGShellOrdering_ORCA = 4</code>, <code>CGShellOrdering_BAGEL = 5</code>, <code>CGShellOrdering_MOLDEN</code>. libaoint always outputs its integrals in the Standard (CCA) order (the other enumerators are for the reordering tables of the compatibility shim).</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>enum class <span class="libaoint-api">CartesianShellNormalization</span></code></th><td>
+              Component normalization of Cartesian shells (<code>pure == false</code>):<br>
+              <code>standard</code> (default): all components of a shell share the common factor that normalizes the <span class="math">x<sup>ℓ</sup></span> component to unity<br>
+              <code>uniform</code>: every Cartesian component, including mixed components such as <code>xy</code>, is individually normalized to a self-overlap of 1
+            </td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="configuration-h">Querying the build configuration at run time <span class="api-hdr">&lt;libaoint/configuration.h&gt;</span></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="configuration-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Function</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="shell-cpp compat"><th scope="row"><code>std::string <span class="libaoint-api">configuration_accessor</span>()</code></th><td>Returns the names of the integral classes that can be computed, separated by semicolons (libint2-compatible naming: <code>ss</code>, <code>onebody_ll_dN</code>, <code>eri_llll_dN</code>, <code>eri_llF_dN</code>, <code>eri_FF_dN</code>, <code>eri_ff_dN</code>).</td></tr>
+            <tr data-api-item data-cat="shell-cpp compat"><th scope="row"><code>bool <span class="libaoint-api">supports</span>(std::string component)</code></th><td>Checks whether the given component name (e.g., <code>"eri_hhhh_d1"</code>, <code>"onebody_ii_d0"</code>) is included in <code>configuration_accessor()</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 03 Atoms, shells, and basis sets                                    -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="basis" aria-labelledby="basis-title">
+      <h2 class="section-title" id="basis-title"><span class="sec-num">03</span>Atoms, Gaussian shells, and basis sets</h2>
+
+      <h3 class="api-sub" id="atom-h">Atoms, physical constants, and nuclear charge models <span class="api-hdr">&lt;libaoint/atom.h&gt;</span> <span class="api-hdr">&lt;libaoint/chemistry/elements.h&gt;</span></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="atom-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Type / function / constant</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>struct <span class="libaoint-api">Atom</span> { int atomic_number; double x, y, z; }</code></th><td>Struct that holds an atomic number and nuclear coordinates (<strong>in bohr</strong>). Provides the <code>==</code> and <code>!=</code> comparison operators.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>constants::<span class="libaoint-api">codata_2022</span></code> / <code>codata_2018</code> / <code>codata_2014</code> / <code>codata_2010</code></th><td>Structs of Bohr radius constants for each set of CODATA recommended values (static members <code>bohr_to_angstrom</code> and <code>angstrom_to_bohr</code>). <code>libaoint::<span class="libaoint-api">angstrom_to_bohr</span></code> is the CODATA 2018 value, the same as in libint2 (<code>1 / 0.529177210903</code>).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>int <span class="libaoint-api">element_to_atomic_number</span>(const std::string&amp; symbol)</code></th><td>Converts an element symbol (case-insensitive) to an atomic number from 1 to 118 (0 for an unknown symbol).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>std::string <span class="libaoint-api">atomic_number_to_element</span>(int Z)</code></th><td>Converts an atomic number to an element symbol (<code>"H"</code> to <code>"Og"</code>; <code>"X"</code> if out of range).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>std::vector&lt;Atom&gt; <span class="libaoint-api">read_dotxyz</span>(std::istream&amp; is, double bohr_to_angstrom = codata_2018::bohr_to_angstrom)</code></th><td>Reads a stream in XMol <code>.xyz</code> format (in Å) and returns an array of <code>Atom</code> with the coordinates converted to bohr. Throws <code>std::logic_error</code> on a syntax error.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>std::tuple&lt;std::vector&lt;Atom&gt;, std::array&lt;std::array&lt;double, 3&gt;, 3&gt;&gt; <span class="libaoint-api">read_dotxyz_pbc</span>(std::istream&amp; is, double bohr_to_angstrom = …)</code></th><td>Reads an <code>.xyz</code> stream with periodic boundary conditions (the lattice vector lines <code>AA</code>, <code>BB</code>, <code>CC</code> are given in Å in addition to the atom lines) and returns the atom array and the three lattice vectors, all in bohr.</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>auto <span class="libaoint-api">make_point_charges</span>(const std::vector&lt;Atom&gt;&amp; atoms)</code></th><td>Creates a point-charge array <code>std::vector&lt;std::pair&lt;double, std::array&lt;double, 3&gt;&gt;&gt;</code> (<code>(Z, {x, y, z})</code>) from <code>atoms</code>. It can be passed as is to <code>set_params</code> for the <code>Operator::nuclear</code> family and <code>opVop</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>struct <span class="libaoint-api">GaussianCharge</span> { double charge; std::array&lt;double, 3&gt; center; double zeta; }</code> <span class="api-badge-ext">libaoint extension</span></th><td>Finite Gaussian nuclear charge distribution <span class="math">ρ<sub>c</sub>(r) = q (ζ/π)<sup>3/2</sup> exp(−ζ|r − C|²)</span> (<code>zeta == 0</code> is a point charge; <code>zeta &gt; 0</code> [bohr<sup>−2</sup>] is a finite Gaussian nucleus). <code>using <span class="libaoint-api">GaussianCharges</span> = std::vector&lt;GaussianCharge&gt;</code> (defined in <code>&lt;libaoint/braket.h&gt;</code>).</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>double <span class="libaoint-api">gaussian_nuclear_exponent_from_rms_radius</span>(double rms_radius_bohr)</code> <span class="api-badge-ext">libaoint extension</span></th><td>Computes the Gaussian nuclear exponent <span class="math">ζ = 3 / (2 R<sub>rms</sub>²)</span> [bohr<sup>−2</sup>] from the root-mean-square radius of the nuclear charge, <span class="math">R<sub>rms</sub></span> [bohr]. Throws <code>std::invalid_argument</code> for a nonpositive or non-finite value.</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>GaussianCharges <span class="libaoint-api">make_gaussian_charges</span>(const std::vector&lt;Atom&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; zetas)</code> <span class="api-badge-ext">libaoint extension</span></th><td>Creates <code>GaussianCharges</code> from an atom array and the per-atom Gaussian nuclear exponents <code>zetas</code> (0 = point charge, &gt; 0 = finite nucleus). Throws <code>std::invalid_argument</code> if the lengths differ.</td></tr>
+            <tr data-api-item data-cat="shell-cpp" id="elements-h"><th scope="row"><code>const std::vector&lt;chemistry::element&gt;&amp; chemistry::<span class="libaoint-api">get_element_info</span>()</code></th><td>Returns the table of elements from <span class="math">Z = 1</span> (hydrogen) to <span class="math">118</span> (oganesson) (<code>struct element { unsigned short Z; std::string name; std::string symbol; }</code>; the index is <code>Z - 1</code>).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="shell-h">Contracted Gaussian shells and math tables <span class="api-hdr">&lt;libaoint/shell.h&gt;</span></h3>
+      <p class="api-desc"><code class="libaoint-api">Shell</code> represents a contracted Gaussian shell with a common center <code>O</code> and a common list of primitive exponents <code>alpha</code> (a shell passed to an integral engine has a single contraction, <code>contr.size() == 1</code>).
+        By default, the constructor embeds the normalization constants of the primitives into the coefficients and then renormalizes the whole shell so that the self-overlap of the <span class="math">x<sup>ℓ</sup></span> component of the contracted shell is 1.</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="shell-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Member / function</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>struct <span class="libaoint-api">Shell::Contraction</span> { int l; bool pure; svector&lt;double&gt; coeff; }</code></th><td>Angular momentum <code>l</code>, real spherical harmonics flag <code>pure</code> (<code>false</code>: Cartesian, <code>true</code>: real spherical harmonics), and contraction coefficient array <code>coeff</code>. Has the member functions <code>cartesian_size()</code> (<code>ncart(l)</code>) and <code>size()</code> (<code>pure ? npure(l) : ncart(l)</code>).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">Shell</span>(svector&lt;double&gt; alpha, svector&lt;Contraction&gt; contr, std::array&lt;double, 3&gt; O, bool embed_normalization_into_coefficients = true)</code></th><td>Constructs a contracted shell. Exposes <code>alpha</code>, <code>contr</code>, <code>O</code> (bohr), and <code>max_ln_coeff</code> as data members. When <code>embed_normalization_into_coefficients == false</code>, the <code>coeff</code> you pass is kept as is, as raw coefficients with respect to the unnormalized primitive basis.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>Shell&amp; <span class="libaoint-api">Shell::move</span>(std::array&lt;double, 3&gt; new_origin)</code></th><td>Moves the shell center <code>O</code> to <code>new_origin</code> (bohr) (throws <code>std::invalid_argument</code> for a non-finite value).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">Shell::size</span>()</code> / <code>cartesian_size()</code> / <code>ncontr()</code> / <code>nprim()</code></th><td>Returns the number of basis functions of the shell (reflecting <code>pure</code>), the number of Cartesian functions, the number of contractions, and the number of primitive Gaussians.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>static const Shell&amp; <span class="libaoint-api">Shell::unit</span>()</code></th><td>Returns the s-type unit shell with exponent 0 and coefficient 1 (the constant function 1). Pass it in the empty slots of three-center and two-center integrals.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>double <span class="libaoint-api">Shell::coeff_normalized</span>(std::size_t c, std::size_t p) const</code></th><td>Returns the coefficient of contraction <code>c</code> with respect to the normalized primitive Gaussian <code>p</code>, converted back from the internal coefficients.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>static bool <span class="libaoint-api">Shell::do_enforce_unit_normalization</span>([bool flag])</code></th><td>Gets or sets the global flag (default <code>true</code>) that controls whether the <code>Shell</code> constructor renormalizes the whole contraction to a self-overlap of 1.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>Shell <span class="libaoint-api">Shell::extract_primitive</span>(std::size_t p, bool unit_normalized = true) const</code></th><td>Returns a single-primitive shell that contains only the <code>p</code>-th primitive (throws <code>std::out_of_range</code> if out of range).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>static char <span class="libaoint-api">Shell::am_symbol</span>(std::size_t l)</code> / <code><span class="libaoint-api">am_symbol_to_l</span>(char c)</code></th><td>Converts between an angular momentum <span class="math">0 ≤ ℓ ≤ 20</span> and its symbol <code>"spdfghiklmnoqrtuvwxyz"[l]</code> (the convention that skips <code>j</code>).</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr std::size_t <span class="libaoint-api">ncart</span>(int l)</code> / <code><span class="libaoint-api">npure</span>(int l)</code></th><td>Returns the number of Cartesian components <span class="math">(ℓ+1)(ℓ+2)/2</span> and the number of real spherical harmonics components <span class="math">2ℓ+1</span> for angular momentum <code>l</code> (0 for <code>l &lt; 0</code>). <code>max_shell_am = 32</code>, <code>svector&lt;T&gt; = std::vector&lt;T&gt;</code>.</td></tr>
+            <tr data-api-item data-cat="shell-cpp compat"><th scope="row"><code>math::<span class="libaoint-api">fac_int</span>(k)</code> / <code>fac_real&lt;Real&gt;(k)</code> / <code>df_Kminus1_int(k)</code> / <code>df_Kminus1_real&lt;Real&gt;(k)</code> / <code>bc_int(i, j)</code> / <code>bc_real&lt;Real&gt;(i, j)</code></th><td>The factorial <span class="math">k!</span>, the double factorial <span class="math">(k−1)!!</span>, and the binomial coefficient <span class="math">binom(i, j)</span> as <code>constexpr</code> functions, and constant arrays (<code>fac</code>, <code>fac_ld</code>, <code>df_Kminus1</code>, <code>df_Kminus1_ld</code>). Throws <code>std::out_of_range</code> if out of range.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="shellpair-h">Primitive shell-pair data and estimate-based screening <span class="api-hdr">&lt;libaoint/shellpair.h&gt;</span></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="shellpair-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Type / function</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>enum class <span class="libaoint-api">ScreeningMethod</span></code></th><td>
+              Estimate-based screening method for primitive pairs and quartets:<br>
+              <code>Original = 0x0001</code> (libint2 default: <span class="math">ln(max|c₁| max|c₂|) − ρ|AB|²</span>; may underestimate for diffuse functions)<br>
+              <code>Conservative = 0x0010</code> (a conservative estimate that takes into account the prefactor, the polynomial factor, and the number of primitive pairs)<br>
+              <code>Schwarz = 0x0100</code> / <code>SchwarzInf = 0x1000</code> (2-norm / ∞-norm estimate from a caller-supplied evaluator function)<br>
+              <code>Invalid = 0x0000</code> (in <code>Evaluator</code>, disables heuristic quartet skipping)
+            </td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>ScreeningMethod <span class="libaoint-api">default_screening_method</span>()</code> / <code>void <span class="libaoint-api">default_screening_method</span>(ScreeningMethod)</code></th><td>Gets or changes the <code>ScreeningMethod</code> that new <code>Engine</code> and <code>ShellPair</code> objects use by default (initial value <code>Original</code>).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>struct <span class="libaoint-api">ShellPair</span></code> / <code>ShellPair::PrimPairData</code></th><td>libint2-compatible container of primitive pairs. <code>PrimPairData</code> holds the Gaussian product center <code>P[3]</code>, <code>K</code>, <code>one_over_gamma</code>, <code>nonsph_screen_fac</code>, <code>ln_scr</code>, <code>p1</code>, and <code>p2</code>. Provides <code>init(s1, s2, ln_prec, method[, evaluator])</code>, <code>reset()</code>, and <code>resize(max_nprim)</code>, and can be passed to <code>Engine::compute2</code> for prescreening.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="basis-h">Basis sets and reading <code>.g94</code> files <span class="api-hdr">&lt;libaoint/basis.h&gt;</span></h3>
+      <p class="api-desc"><code class="libaoint-api">BasisSet</code> derives from <code>std::vector&lt;Shell&gt;</code> and provides reading of basis set libraries in Gaussian94 format (<code>&lt;name&gt;.g94</code>), splitting of generally contracted shells and SP shells into singly contracted shells, and maps from shells to basis function indices and atom indices.
+        The search directory is resolved in the order: environment variable <code>LIBAOINT_DATA_PATH</code> → <code>LIBINT_DATA_PATH</code> → build-time <code>LIBAOINT_DATADIR</code>.</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="basis-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Constructor / member / function</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">BasisSet</span>(std::string name, const std::vector&lt;Atom&gt;&amp; atoms, bool throw_if_no_match = false)</code></th><td>Constructs a basis set from <code>&lt;name&gt;.g94</code> in <code>data_path()</code> (case-insensitive; supports automatic composition of <code>aug-cc-pVXZ</code> and the Cartesian d convention of Pople basis sets). When <code>throw_if_no_match = true</code>, throws <code>std::ios_base::failure</code> if the file does not exist and <code>std::logic_error</code> for an element that the basis set does not contain.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">BasisSet</span>(const std::vector&lt;Atom&gt;&amp; atoms, const std::vector&lt;std::vector&lt;Shell&gt;&gt;&amp; element_bases, std::string name = "", bool throw_if_no_match = false)</code></th><td>Constructs a basis set by placing the per-element origin-centered shell arrays <code>element_bases[Z]</code> at each atom position.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">BasisSet</span>(const std::vector&lt;Shell&gt;&amp; shells)</code> / <code>BasisSet(std::vector&lt;Shell&gt;&amp;&amp; shells)</code></th><td>Constructs a basis set from an explicit shell array (the default constructor <code>BasisSet()</code> leaves it uninitialized, with <code>nbf() == -1</code>).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>void <span class="libaoint-api">BasisSet::set_pure</span>(bool solid)</code></th><td>Changes the real spherical harmonics flag <code>pure</code> of all shells at once and recomputes <code>nbf()</code> and <code>shell2bf()</code> (the flag is set for s and p shells as well).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>long <span class="libaoint-api">BasisSet::nbf</span>() const</code> / <code>std::size_t <span class="libaoint-api">max_nprim</span>() const</code> / <code>long <span class="libaoint-api">max_l</span>() const</code> / <code>const std::string&amp; <span class="libaoint-api">name</span>() const</code></th><td>Returns the total number of basis functions, the maximum number of primitives per shell, the maximum angular momentum, and the basis set name. The free-function versions <code>libaoint::<span class="libaoint-api">nbf</span>(shells)</code>, <code><span class="libaoint-api">max_nprim</span>(shells)</code>, and <code><span class="libaoint-api">max_l</span>(shells)</code> can also be used on any range of shells.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>const std::vector&lt;std::size_t&gt;&amp; <span class="libaoint-api">BasisSet::shell2bf</span>() const</code></th><td>Returns the index of the first basis function of each shell, <code>shell2bf()[sh]</code> (a static version, <code>BasisSet::compute_shell2bf(shells)</code>, is also provided).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">BasisSet::shell2atom</span>([atoms])</code> / <code><span class="libaoint-api">atom2shell</span>([atoms])</code></th><td>Returns the shell → atom indices (−1 if there is no match) and the atom → shell index lists. The no-argument versions <span class="api-badge-ext">libaoint extension</span> return the maps for the <code>atoms</code> given at construction; the static versions <code>BasisSet::shell2atom(shells, atoms, throw_if_no_match)</code> and <code>atom2shell(atoms, shells)</code> are also available.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>static std::string <span class="libaoint-api">BasisSet::data_path</span>()</code> / <code><span class="libaoint-api">file_stem</span>(name)</code></th><td>Returns the <code>.g94</code> search directory (throws <code>std::system_error</code> if it does not exist) and the basis set file name, lowercased and with <code>/</code> replaced by <code>I</code> (without the <code>.g94</code> extension).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>static std::vector&lt;std::vector&lt;Shell&gt;&gt; <span class="libaoint-api">BasisSet::read_g94_basis_library</span>(std::string file_dot_g94, bool force_cartesian_d = false, bool throw_if_missing = true, std::string locale_name = "POSIX")</code></th><td>Reads a Gaussian94-format file directly and returns the origin-centered shell arrays for each atomic number <code>Z</code> (0–118).</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 04 Operators, brakets, and parameters                               -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="operators" aria-labelledby="operators-title">
+      <h2 class="section-title" id="operators-title"><span class="sec-num">04</span>Operators, brakets, and parameter types <span class="api-hdr">&lt;libaoint/braket.h&gt;</span></h2>
+      <p class="api-desc"><code class="libaoint-api">Operator</code> and <code class="libaoint-api">BraKet</code> are enumerations shared by <code class="libaoint-api">Evaluator</code>, <code class="libaoint-api">Engine</code>, and <code class="libaoint-api">SchwarzBounds</code>; their integer values agree with those of the C ABI (<code>libaoint_operator_t</code>, <code>libaoint_braket_t</code>) and of libint2.
+        The basic type aliases <code>value_type = double</code>, <code>scalar_type = double</code>, <code>any = std::any</code>, and <code>ContractedGaussianGeminal = std::vector&lt;std::pair&lt;double, double&gt;&gt;</code> (a list of <code>(exponent, coefficient)</code> pairs) are defined.</p>
+
+      <h3 class="api-sub" id="operator-enum">Full list of <code>enum class Operator</code> and <code>operator_traits&lt;Op&gt;</code></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="operator-enum">
+          <thead>
+            <tr>
+              <th scope="col">C++ <code>Operator::</code> (value / C ABI)</th>
+              <th scope="col">Kernel / operator definition</th>
+              <th scope="col" class="api-nw">Number of components <code>nopers</code></th>
+              <th scope="col">Parameter type <code>oper_params_type</code> (default)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>overlap</code> (0)<br><code>LIBAOINT_OP_OVERLAP</code></th><td>Overlap <span class="math">⟨a | b⟩</span></td><td class="api-nw">1</td><td>None (empty struct)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>kinetic</code> (1)<br><code>LIBAOINT_OP_KINETIC</code></th><td>Kinetic energy <span class="math">⟨a | −½∇² | b⟩</span></td><td class="api-nw">1</td><td>None</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>nuclear</code> (2)<br><code>LIBAOINT_OP_NUCLEAR</code></th><td>Nuclear attraction <span class="math">⟨a | −Σ<sub>c</sub> q<sub>c</sub> / |r − C<sub>c</sub>| | b⟩</span> (finite Gaussian nuclei allowed)</td><td class="api-nw">1</td><td>Point-charge list <code>vector&lt;pair&lt;double, array&lt;double,3&gt;&gt;&gt;</code> or <code>GaussianCharges</code> (default: empty)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erf_nuclear</code> (3)<br><code>LIBAOINT_OP_ERF_NUCLEAR</code></th><td>Long-range attenuated nuclear attraction <span class="math">−Σ<sub>c</sub> q<sub>c</sub> erf(ω|r − C<sub>c</sub>|)/|r − C<sub>c</sub>|</span></td><td class="api-nw">1</td><td><code>tuple&lt;double, charges_type&gt;</code> (<code>(ω, charge list)</code>; <code>GaussianCharges</code> is also accepted; default: <code>(0, {})</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erfc_nuclear</code> (4)<br><code>LIBAOINT_OP_ERFC_NUCLEAR</code></th><td>Short-range attenuated nuclear attraction <span class="math">−Σ<sub>c</sub> q<sub>c</sub> erfc(ω|r − C<sub>c</sub>|)/|r − C<sub>c</sub>|</span></td><td class="api-nw">1</td><td><code>tuple&lt;double, charges_type&gt;</code> (<code>(ω, charge list)</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erfx_nuclear</code> (5)<br><code>LIBAOINT_OP_ERFX_NUCLEAR</code></th><td>Mixed attenuated nuclear attraction <span class="math">−Σ<sub>c</sub> q<sub>c</sub> (λ erf(ωs) + σ erfc(ωs))/s</span></td><td class="api-nw">1</td><td><code>tuple&lt;array&lt;double,3&gt;, charges_type&gt;</code> (<code>({ω, λ, σ}, charge list)</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>emultipole1</code> (6)<br><code>LIBAOINT_OP_EMULTIPOLE1</code></th><td>Cartesian overlap + dipole <span class="math">(1, x', y', z')</span> (<span class="math">r' = r − O</span>)</td><td class="api-nw">4</td><td>Origin coordinates <code>array&lt;double, 3&gt;</code> (default: <code>{0, 0, 0}</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>emultipole2</code> (7)<br><code>LIBAOINT_OP_EMULTIPOLE2</code></th><td><code>emultipole1</code> + 6 quadrupole components (CCA order <code>xx..zz</code>)</td><td class="api-nw">10</td><td>Origin coordinates <code>array&lt;double, 3&gt;</code> (default: <code>{0, 0, 0}</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>emultipole3</code> (8)<br><code>LIBAOINT_OP_EMULTIPOLE3</code></th><td><code>emultipole2</code> + 10 octupole components (CCA order <code>xxx..zzz</code>)</td><td class="api-nw">20</td><td>Origin coordinates <code>array&lt;double, 3&gt;</code> (default: <code>{0, 0, 0}</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>sphemultipole</code> (9)<br><code>LIBAOINT_OP_SPHEMULTIPOLE</code></th><td>Spherical electric multipole <span class="math">⟨a | R<sub>ℓm</sub>(r − O) | b⟩</span> (<span class="math">0 ≤ ℓ ≤ 4</span>)</td><td class="api-nw">25</td><td>Origin coordinates <code>array&lt;double, 3&gt;</code> (default: <code>{0, 0, 0}</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>opVop</code> (10)<br><code>LIBAOINT_OP_OPVOP</code></th><td>Relativistic nuclear potential <span class="math">⟨a | (σ·p) V (σ·p) | b⟩</span> (<span class="math">p·Vp</span> and the 3 components of <span class="math">p × Vp</span>)</td><td class="api-nw">4</td><td>The same point-charge list as <code>nuclear</code>, or <code>GaussianCharges</code> (<code>intrinsic_deriv_order = 2</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>delta</code> (11)<br><code>LIBAOINT_OP_DELTA</code></th><td>Two-electron contact <span class="math">(ab | δ<sup>(3)</sup>(r₁ − r₂) | cd)</span></td><td class="api-nw">1</td><td>None</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>coulomb</code> / <code>r12_m1</code> (12)<br><code>LIBAOINT_OP_COULOMB</code></th><td>Electron repulsion (Coulomb) <span class="math">(ab | 1/r₁₂ | cd)</span></td><td class="api-nw">1</td><td>None</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>cgtg</code> (13)<br><code>LIBAOINT_OP_CGTG</code></th><td>Contracted Gaussian-type geminal <span class="math">(ab | g(r₁₂) | cd)</span>, <span class="math">g(s) = Σ<sub>i</sub> c<sub>i</sub> e<sup>−γ<sub>i</sub>s²</sup></span></td><td class="api-nw">1</td><td><code>ContractedGaussianGeminal</code> (a list of <code>(γ_i, c_i)</code> pairs; default: empty)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>cgtg_x_coulomb</code> (14)<br><code>LIBAOINT_OP_CGTG_X_COULOMB</code></th><td>Gaussian-type geminal × Coulomb <span class="math">(ab | g(r₁₂)/r₁₂ | cd)</span></td><td class="api-nw">1</td><td><code>ContractedGaussianGeminal</code> (default: empty)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>delcgtg2</code> (15)<br><code>LIBAOINT_OP_DELCGTG2</code></th><td>Squared geminal gradient <span class="math">(ab | ‖∇₁g(r₁₂)‖² | cd)</span></td><td class="api-nw">1</td><td><code>ContractedGaussianGeminal</code> (default: empty = integral value 0)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>r12</code> / <code>r12_1</code> (16)<br><code>LIBAOINT_OP_R12</code></th><td>Interelectronic distance <span class="math">(ab | r₁₂ | cd)</span></td><td class="api-nw">1</td><td>None</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erf_coulomb</code> (17)<br><code>LIBAOINT_OP_ERF_COULOMB</code></th><td>Long-range Coulomb <span class="math">(ab | erf(ωr₁₂)/r₁₂ | cd)</span></td><td class="api-nw">1</td><td><code>double</code> (range-separation parameter <span class="math">ω</span>; any arithmetic type is accepted; default: <code>0</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erfc_coulomb</code> (18)<br><code>LIBAOINT_OP_ERFC_COULOMB</code></th><td>Short-range Coulomb <span class="math">(ab | erfc(ωr₁₂)/r₁₂ | cd)</span></td><td class="api-nw">1</td><td><code>double</code> (<span class="math">ω</span>; default: <code>0</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>erfx_coulomb</code> (19)<br><code>LIBAOINT_OP_ERFX_COULOMB</code></th><td>Mixed range-separated Coulomb <span class="math">(ab | (λ erf(ωr₁₂) + σ erfc(ωr₁₂))/r₁₂ | cd)</span></td><td class="api-nw">1</td><td><code>array&lt;double, 3&gt;</code> (<code>{ω, λ, σ}</code>; default: <code>{0, 0, 0}</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>stg</code> (20)<br><code>LIBAOINT_OP_STG</code></th><td>Slater-type geminal <span class="math">(ab | exp(−ζr₁₂) | cd)</span></td><td class="api-nw">1</td><td><code>double</code> (exponent <span class="math">ζ</span>; default: <code>0</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>stg_x_coulomb</code> / <code>yukawa</code> (21)<br><code>LIBAOINT_OP_STG_X_COULOMB</code></th><td>Yukawa potential <span class="math">(ab | exp(−ζr₁₂)/r₁₂ | cd)</span></td><td class="api-nw">1</td><td><code>double</code> (screening exponent <span class="math">ζ</span>; default: <code>0</code>)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="api-desc">The range constants <code>Operator::invalid = -1</code>, <code>first_1body_oper = overlap</code>, <code>last_1body_oper = opVop</code>, <code>first_2body_oper = delta</code>, <code>last_2body_oper = stg_x_coulomb</code>, <code>first_oper</code>, and <code>last_oper</code> are also defined.</p>
+
+      <h3 class="api-sub" id="braket-h"><code>enum class BraKet</code> and trait functions</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="braket-h">
+          <thead>
+            <tr><th scope="col">C++ <code>BraKet::</code> (value / C ABI)</th><th scope="col" class="api-nw"><code>rank</code></th><th scope="col">Center arrangement and how to pass shells</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>x_x</code> (0) · <code>LIBAOINT_BRAKET_X_X</code></th><td class="api-nw">2</td><td>One-electron integral <span class="math">⟨a | O | b⟩</span> (default for one-electron operators)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>xx_xx</code> (1) · <code>LIBAOINT_BRAKET_XX_XX</code></th><td class="api-nw">4</td><td>Four-center two-electron integral <span class="math">(ab | W | cd)</span> (default for two-electron operators)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>xs_xx</code> (2) · <code>LIBAOINT_BRAKET_XS_XX</code></th><td class="api-nw">3</td><td>Three-center two-electron integral <span class="math">(P | W | cd)</span> (bra2 is the unit shell; P is allowed up to <span class="math">ℓ ≤ max_am_fitting</span>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>xx_xs</code> (3) · <code>LIBAOINT_BRAKET_XX_XS</code></th><td class="api-nw">3</td><td>Three-center two-electron integral <span class="math">(ab | W | Q)</span> (ket2 is the unit shell; Q is allowed up to <span class="math">ℓ ≤ max_am_fitting</span>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>xs_xs</code> (4) · <code>LIBAOINT_BRAKET_XS_XS</code></th><td class="api-nw">2</td><td>Two-center two-electron integral <span class="math">(P | W | Q)</span> (bra2 and ket2 are unit shells; both shells are allowed up to <span class="math">ℓ ≤ max_am_fitting</span>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp c-abi"><th scope="row"><code>invalid</code> (−1) · <code>LIBAOINT_BRAKET_AUTO</code></th><td class="api-nw">—</td><td>Constructor default (automatically selects the operator's default braket, <code>default_braket(oper)</code>)</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr int <span class="libaoint-api">rank</span>(Operator oper)</code> / <code><span class="libaoint-api">rank</span>(BraKet bk)</code></th><td class="api-nw">1–4</td><td>Returns the number of particles of an operator (1 or 2), or the number of actual shells that a braket takes (2, 3, 4) (throws <code>std::logic_error</code> for an invalid value).</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr BraKet <span class="libaoint-api">default_braket</span>(Operator oper)</code> / <code>any <span class="libaoint-api">default_params</span>(const Operator&amp; oper)</code></th><td class="api-nw">—</td><td>Returns the default braket of an operator (<code>x_x</code> or <code>xx_xx</code>) and its default run-time parameters as a <code>std::any</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 05 BasisContext                                                     -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="context" aria-labelledby="context-title">
+      <h2 class="section-title" id="context-title"><span class="sec-num">05</span>Immutable basis context <code>BasisContext</code> <span class="api-hdr">&lt;libaoint/context.h&gt;</span></h2>
+      <p class="api-desc"><code class="libaoint-api">BasisContext</code> is an immutable object that validates the values of all shells at construction and precomputes and stores the basis function offset table, the maps between shells and atoms, and collision-free UIDs for the internal pair cache.
+        Once constructed, it can be shared by every <code class="libaoint-api">Evaluator</code> and <code class="libaoint-api">SchwarzBounds</code>, and a copy is cheap because it only updates a reference count (see <a href="guide/basis-context.html">Guide 03</a> for a worked example).</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="context-title">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Constructor / factory / member function</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">BasisContext</span>()</code></th><td>Creates an empty context (<code>empty() == true</code>, <code>nshells() == 0</code>, <code>max_l() == -1</code>).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>explicit <span class="libaoint-api">BasisContext</span>(const BasisSet&amp; basis)</code></th><td>Constructs a context from a <code>BasisSet</code>. Takes over <code>basis.shell2atom()</code> if it is available; otherwise sets the atom index of every shell to <code>-1</code> (floating center).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">BasisContext</span>(const BasisSet&amp; basis, const std::vector&lt;Atom&gt;&amp; atoms)</code></th><td>Constructs a context from a <code>BasisSet</code> and assigns atom indices by matching the center of each shell against <code>atoms</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">BasisContext</span>(const std::vector&lt;Shell&gt;&amp; shells, const int* shell2atom = nullptr, std::size_t shell2atom_len = 0)</code><br><code><span class="libaoint-api">BasisContext</span>(const std::vector&lt;Shell&gt;&amp; shells, const std::vector&lt;int&gt;&amp; shell2atom)</code></th><td>Constructs a context from an array of <code>Shell</code> and an optional shell → atom index array (a <code>std::vector&lt;long&gt;</code> version is also available; a negative value denotes a floating center that belongs to no atom).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>static BasisContext <span class="libaoint-api">BasisContext::from_flat</span>(std::size_t nshells, const int* angular_momenta, const int* pure_flags, const std::size_t* nprims, const double* exponents, const double* coeffs, const double* origins_xyz, int embed_norm = 1, const int* shell2atom = nullptr)</code></th><td>Constructs a context directly from contiguous arrays without creating <code>Shell</code> objects. <code>exponents</code> and <code>coeffs</code> are arrays of length <span class="math">Σ nprims[sh]</span> that concatenate the primitives of all shells; <code>origins_xyz</code> has length <span class="math">3 × nshells</span> (bohr). <code>embed_norm != 0</code> applies the same normalization as the <code>Shell</code> default.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">empty</span>() const noexcept</code> / <code>int <span class="libaoint-api">nshells</span>() const noexcept</code> / <code>std::size_t <span class="libaoint-api">nbf</span>() const noexcept</code></th><td>Returns whether the context is empty, the total number of shells, and the total number of basis functions.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>int <span class="libaoint-api">max_l</span>() const noexcept</code> / <code>std::size_t <span class="libaoint-api">max_nprim</span>() const noexcept</code> / <code>std::size_t <span class="libaoint-api">max_shell_size</span>() const noexcept</code> / <code>int <span class="libaoint-api">natoms</span>() const noexcept</code></th><td>Returns the maximum angular momentum (−1 if empty), the maximum number of primitives, the maximum number of functions in one shell, and the number of atoms (the largest non-negative value in <code>shell2atom</code> + 1, or 0 if there is none).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>int <span class="libaoint-api">shell_l</span>(int sh) const</code> / <code>bool <span class="libaoint-api">shell_pure</span>(int sh) const</code> / <code>std::size_t <span class="libaoint-api">shell_size</span>(int sh) const</code> / <code>std::size_t <span class="libaoint-api">shell_nprim</span>(int sh) const</code></th><td>Returns the angular momentum, the real spherical harmonics flag, the number of functions, and the number of primitives of shell <code>sh</code> (<code>0 ≤ sh &lt; nshells()</code>) (throws <code>std::out_of_range</code> if out of range).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>std::size_t <span class="libaoint-api">shell_bf_offset</span>(int sh) const</code> / <code>std::size_t <span class="libaoint-api">shell_range_nbf</span>(int sh_begin, int sh_end) const</code></th><td>Returns the offset of the first basis function of shell <code>sh</code>, and the total number of basis functions in the half-open range <code>[sh_begin, sh_end)</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>int <span class="libaoint-api">shell_atom</span>(int sh) const</code> / <code>std::array&lt;double, 3&gt; <span class="libaoint-api">shell_origin</span>(int sh) const</code></th><td>Returns the index of the atom that shell <code>sh</code> belongs to (−1 if unassigned) and its center coordinates (bohr).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>const Shell&amp; <span class="libaoint-api">shell</span>(int sh) const</code> / <code>const std::vector&lt;Shell&gt;&amp; <span class="libaoint-api">shells</span>() const noexcept</code> / <code><span class="libaoint-api">shell2bf</span>()</code> / <code><span class="libaoint-api">shell2atom</span>()</code></th><td>Returns const references to the stored <code>Shell</code> objects, the offset array, and the atom map array.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 06 Evaluator and Workspace                                          -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="evaluator" aria-labelledby="evaluator-title">
+      <h2 class="section-title" id="evaluator-title"><span class="sec-num">06</span>Index-driven evaluator <code>Evaluator</code> and <code>Workspace</code> <span class="api-hdr">&lt;libaoint/evaluator.h&gt;</span></h2>
+      <p class="api-desc"><code class="libaoint-api">Evaluator</code> takes integer shell indices into a <code class="libaoint-api">BasisContext</code> and writes the results into a contiguous array <code>double* out</code> allocated by the caller.
+        A <code>const Evaluator</code> that has been constructed and configured holds no internal state, so it runs in parallel without locks when you pass it a <code class="libaoint-api">Workspace</code> prepared once per thread (<a href="guide/matrices.html">Guide 04</a> and <a href="guide/gradient-hessian.html">Guide 05</a>).</p>
+
+      <div class="code-block">
+        <div class="code-head"><span>C++ · Basic pattern for parallel evaluation with OpenMP</span></div>
+        <pre><code>const libaoint::<span class="libaoint-api">BasisContext</span> ctx(<span class="sample-input">obs</span>, <span class="sample-input">atoms</span>);
+const libaoint::<span class="libaoint-api">SchwarzBounds</span> schwarz(ctx, libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">/*max_deriv_order=*/0</span>);
+libaoint::<span class="libaoint-api">Evaluator</span> eri(ctx, libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">/*deriv_order=*/0</span>, <span class="sample-input">/*precision=*/1e-12</span>);
+eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;schwarz);
+
+#pragma omp parallel
+{
+    libaoint::<span class="libaoint-api">Workspace</span> ws;  // allocate once per thread and reuse
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    #pragma omp for schedule(dynamic)
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            if (eri.<span class="libaoint-api">compute2</span>(i, j, i, j, buf.data(), ws)) {
+                // process only the nonzero quartets that pass screening
+            }
+        }
+    }
+}</code></pre>
+      </div>
+
+      <h3 class="api-sub" id="evaluator-construct">Constructing and configuring <code>Workspace</code> and <code>Evaluator</code></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="evaluator-construct">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Constructor / configuration and query members</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Workspace</span>()</code> / <code>explicit <span class="libaoint-api">Workspace</span>(std::size_t reserve_doubles)</code></th><td>Constructs thread-local working memory (the version with an argument specifies the initial reserved size). Create one for each worker thread at the start of the parallel region.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Evaluator</span>(const BasisContext&amp; basis, Operator oper, int deriv_order = 0, double precision = 0.0, const Params&amp; params = {}, BraKet braket = BraKet::invalid)</code></th><td>Constructs a single-basis evaluator. Use it for one-electron integrals (<code>x_x</code>), four-center two-electron integrals (<code>xx_xx</code>), two-center DF on a single auxiliary basis (<code>xs_xs</code>), and so on. The default is <code>precision = 0.0</code> (no skipping).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Evaluator</span>(const BasisContext&amp; bra_basis, const BasisContext&amp; ket_basis, Operator oper, int deriv_order = 0, double precision = 0.0, const Params&amp; params = {}, BraKet braket = BraKet::invalid)</code></th><td>Constructs a two-basis evaluator. Handles three-center DF <code>xs_xx</code> <span class="math">(P|ij)</span> with <code>bra_basis = aux, ket_basis = obs</code>, <code>xx_xs</code> <span class="math">(ij|Q)</span> with <code>bra_basis = obs, ket_basis = aux</code>, the overlap <code>x_x</code> between different basis sets, and so on.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>Evaluator&amp; <span class="libaoint-api">set_params</span>(const Params&amp; params)</code></th><td>Sets the operator parameters (a type from <a href="#operator-enum">the table in Section 04</a>, or <code>any</code>).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>Evaluator&amp; <span class="libaoint-api">set_precision</span>(double prec)</code> / <code>double <span class="libaoint-api">precision</span>() const noexcept</code></th><td>Sets or gets the threshold for primitive-pair and quartet screening (<code>&lt;= 0</code> disables screening).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>Evaluator&amp; <span class="libaoint-api">set_schwarz_bounds</span>(const SchwarzBounds* bounds)</code> / <code>const SchwarzBounds* <span class="libaoint-api">schwarz_bounds</span>() const noexcept</code></th><td>Attaches a precomputed <code>SchwarzBounds</code>, so that <code>compute2</code>, <code>compute3c</code>, and <code>compute2c</code> reject by the rigorous Cauchy–Schwarz upper bound (<code>nullptr</code> detaches it).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>Evaluator&amp; <span class="libaoint-api">set</span>(ScreeningMethod method)</code> / <code><span class="libaoint-api">screening_method</span>()</code><br><code>Evaluator&amp; <span class="libaoint-api">set</span>(CartesianShellNormalization norm)</code> / <code><span class="libaoint-api">cartesian_shell_normalization</span>()</code><br><code>Evaluator&amp; <span class="libaoint-api">prescale_by</span>(double scale)</code> / <code><span class="libaoint-api">prescaled_by</span>()</code></th><td>Sets or gets the fallback estimation method used when no <code>SchwarzBounds</code> is set (<code>ScreeningMethod::Invalid</code> disables estimate-based skipping), the Cartesian normalization, and the constant scaling factor applied to the whole output (the type aliases <code>point_charges_type</code> and <code>gaussian_charges_type</code> are also public).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">oper</span>()</code> / <code><span class="libaoint-api">braket</span>()</code> / <code><span class="libaoint-api">deriv_order</span>()</code> / <code><span class="libaoint-api">bra_basis</span>()</code> / <code><span class="libaoint-api">ket_basis</span>()</code> / <code><span class="libaoint-api">solid_harmonics_ordering</span>()</code></th><td>Returns the operator, the braket, the derivative order, references to the bra/ket <code>BasisContext</code>, and the ordering of the real spherical harmonics configured in the evaluator.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>std::size_t <span class="libaoint-api">nshellsets</span>() const</code> / <code>std::size_t <span class="libaoint-api">ncompact_shellsets</span>() const</code></th><td>Returns the number of shell sets that one evaluation outputs. <code>ncompact_shellsets()</code> is the count <span class="math">nopers × (21 + 24 M)</span> for second derivatives of the <code>nuclear</code> family and <code>opVop</code>, which excludes the identically zero blocks between different charges.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>std::size_t <span class="libaoint-api">shellset_size</span>(s1, s2[, s3[, s4]]) const</code> / <code><span class="libaoint-api">max_shellset_size</span>()</code> / <code><span class="libaoint-api">max_buffer_size</span>()</code></th><td>Returns the number of elements per shell set for the given shell combination, the maximum number of elements over all shell combinations, and <code>nshellsets() * max_shellset_size()</code> (a safe maximum length for the output array).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="evaluator-compute">Evaluating shell combinations, whole matrices, and blocks (all <code>const</code> and thread-safe)</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="evaluator-compute">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Evaluation member function</th><th scope="col">Output array layout and behavior</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>void <span class="libaoint-api">compute1</span>(int i, int j, double* out, Workspace&amp; ws) const</code></th><td>Writes one-electron integrals (<code>BraKet::x_x</code>) into <code>out</code> in row-major <code>[set][mu][nu]</code> order (length at least <code>nshellsets() * shellset_size(i, j)</code>).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>void <span class="libaoint-api">compute1_compact</span>(int i, int j, double* out, Workspace&amp; ws) const</code></th><td>For second derivatives of the <code>nuclear</code> family and <code>opVop</code> with a large number <span class="math">M</span> of external point charges, writes only the <code>ncompact_shellsets()</code> shell sets contiguously, leaving out the <span class="math">O(M²)</span> zero blocks.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute2</span>(int i, int j, int k, int l, double* out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>Writes four-center two-electron integrals (<code>BraKet::xx_xx</code>) into <code>out</code> in <code>[set][a][b][c][d]</code> order. <code>cutoff &lt; 0</code> uses <code>precision()</code>; <code>cutoff == 0</code> disables skipping. When the quartet is rejected by screening, returns <code>false</code> without touching <code>out</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute3c</span>(int s1, int s2, int s3, double* out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>Evaluates three-center two-electron integrals (<span class="math">(s₁|s₂s₃)</span> for <code>xs_xx</code>, <span class="math">(s₁s₂|s₃)</span> for <code>xx_xs</code>). Returns <code>false</code> when rejected.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute2c</span>(int p, int q, double* out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>Evaluates two-center two-electron integrals (<code>BraKet::xs_xs</code>, <span class="math">(p|q)</span>). Returns <code>false</code> when rejected.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>void <span class="libaoint-api">compute_matrix</span>(double* out, Workspace&amp; ws) const</code></th><td>Computes the whole <code>nbf_bra × nbf_ket</code> matrix at once for a one-electron operator (<code>x_x</code>) or two-center DF (<code>xs_xs</code>) at derivative order 0. For multi-component operators the layout is <code>out[(m * nbf_bra + mu) * nbf_ket + nu]</code>. For a Hermitian-symmetric operator on a single basis, the symmetry between the upper and lower triangles is exploited automatically.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>void <span class="libaoint-api">compute_matrix_block</span>(int bra_sh_begin, int bra_sh_end, int ket_sh_begin, int ket_sh_end, double* out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>Writes the submatrix (shape <code>nopers × nbf_sub_bra × nbf_sub_ket</code>) that corresponds to the half-open shell ranges <code>[bra_sh_begin, bra_sh_end) × [ket_sh_begin, ket_sh_end)</code>. Ideal for tiled parallelization; rejected two-center blocks are filled with zeros.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>void <span class="libaoint-api">compute3c_block</span>(int s1_begin, int s1_end, int s2_begin, int s2_end, int s3_begin, int s3_end, double* out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>With a three-center two-electron evaluator (<code>xs_xx</code> / <code>xx_xs</code>, derivative orders 0–2), fills the subtensor <code>out[((set * n1 + b1) * n2 + b2) * n3 + b3]</code> for the three given half-open shell ranges in one call (at derivative order 0, the exchange symmetry of the orbital pair is exploited automatically).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="evaluator-deriv">Atom-grouped and masked first- and second-derivative evaluation</h3>
+      <p class="api-desc">A fast gradient and Hessian evaluation API: it groups the shell centers that sit on the same atom, skips the one atom group that is most expensive to compute by translational invariance, and uses <code>BOUND</code> derivative Schwarz screening to skip the computation of unneeded centers and coordinate axes from inside the kernels.</p>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="evaluator-deriv">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Struct / member function</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>struct <span class="libaoint-api">QuartetAtomPlan</span></code></th><td>Atom-group plan for four-center first derivatives. Members: <code>group_count</code> (0–4; if 1 or less, all derivatives are zero by translational invariance), <code>skipped_group</code> (index of the group skipped by translational invariance), <code>atom_of_group[4]</code>, <code>center_mask_of_group[4]</code> (4-bit shell-slot mask), <code>axis_mask_of_group[4]</code> (3-bit axis mask, <code>x=1, y=2, z=4</code>), and <code>active_axes</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>QuartetAtomPlan <span class="libaoint-api">plan_deriv1_atoms</span>(int i, int j, int k, int l, std::uint8_t initial_axis_mask = 0x07u, const SchwarzBounds* bounds = nullptr, double threshold = 0.0, double density_factor = 1.0) const</code></th><td>Groups the four centers of the quartet <code>(i, j, k, l)</code> by atom index and chooses <code>skipped_group</code> with a cost model. When <code>bounds != nullptr &amp;&amp; threshold &gt; 0</code>, applies density-weighted <code>BOUND</code> screening and also guarantees that the error from skipped terms that accumulates in <code>skipped_group</code> stays below <code>threshold</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute_deriv1_atoms</span>(int i, int j, int k, int l, const QuartetAtomPlan&amp; plan, double* const* group_out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>Following <code>plan</code>, writes the sum of the derivatives over the slots on the same atom, for each active axis <code>axis</code> of each non-skipped group <code>g</code>, into <code>group_out[3 * g + axis]</code> (skipped if <code>nullptr</code>).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute_deriv1_masked</span>(int i, int j, int k, int l, unsigned eval_center_mask, const std::array&lt;double*, 12&gt;&amp; slot_out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>Slot by slot, evaluates only the first derivatives for the centers and axes selected by <code>eval_center_mask</code> (<code>0..0xF</code>) and by non-null <code>slot_out[3 * c + axis]</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>struct <span class="libaoint-api">QuartetAtomHessianPlan</span></code></th><td>Atom-group plan for four-center second derivatives (Hessian). Has <code>group_count</code>, <code>skipped_group</code>, <code>atom_of_group[4]</code>, <code>center_mask_of_group[4]</code>, the upper-triangle bit masks <code>active_row_mask[12]</code>, <code>any_active</code>, and the query method <code>is_block_active(int p, int q)</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>QuartetAtomHessianPlan <span class="libaoint-api">plan_deriv2_atoms</span>(int i, int j, int k, int l, const SchwarzBounds* bounds = nullptr, double threshold = 0.0, double density_factor = 1.0) const</code></th><td>Chooses the atom group to skip with a second-derivative cost model and, when <code>bounds</code> and <code>threshold</code> are given, screens the upper-triangle atomic Hessian blocks with a cumulative-error guard.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute_deriv2_atoms</span>(int i, int j, int k, int l, const QuartetAtomHessianPlan&amp; plan, const std::array&lt;double*, 144&gt;&amp; group_out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>Writes the per-atom sums of second derivatives into the upper-triangle blocks for which <code>plan.is_block_active(p, q)</code> holds (<code>0 ≤ p ≤ q &lt; 3 * plan.group_count</code>) and <code>group_out[p * 12 + q] != nullptr</code>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>bool <span class="libaoint-api">compute_deriv2_masked</span>(int i, int j, int k, int l, unsigned eval_center_mask, const std::array&lt;double*, 144&gt;&amp; slot_out, Workspace&amp; ws, double cutoff = -1.0) const</code></th><td>Slot by slot, evaluates only the upper-triangle second-derivative blocks that are included in <code>eval_center_mask</code> and have <code>slot_out[p * 12 + q] != nullptr</code> (<code>0 ≤ p ≤ q &lt; 12</code>).</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 07 Schwarz bounds and screeners                                     -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="schwarz" aria-labelledby="schwarz-title">
+      <h2 class="section-title" id="schwarz-title"><span class="sec-num">07</span>Cauchy–Schwarz upper bounds and quartet screeners <span class="api-hdr">&lt;libaoint/schwarz.h&gt;</span></h2>
+      <p class="api-desc"><code class="libaoint-api">SchwarzBounds</code>, <code class="libaoint-api">Deriv1Screener</code>, and <code class="libaoint-api">Deriv2Screener</code> all keep their memory use strictly within <span class="math">O(N<sub>shell</sub>²)</span> (they never build an <span class="math">O(N<sub>shell</sub>⁴)</span> candidate table), and they give rigorous Cauchy–Schwarz upper bounds that miss nothing, from diagonal self-integrals folded in the output space (real spherical harmonics or Cartesian).</p>
+
+      <h3 class="api-sub" id="schwarz-bounds"><code>SchwarzBounds</code> and <code>ShellPairBoundEntry</code></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="schwarz-bounds">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Constructor / member function</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>static bool <span class="libaoint-api">SchwarzBounds::supports_operator</span>(Operator oper, const any&amp; params = {})</code></th><td>Checks whether the given two-electron operator and parameters form a positive semidefinite bilinear kernel, so that the Cauchy–Schwarz inequality holds (<code>coulomb</code>, <code>erf_coulomb</code>, <code>erfc_coulomb</code>, same-sign <code>erfx_coulomb</code> / <code>cgtg</code> / <code>cgtg_x_coulomb</code>, <code>stg_x_coulomb</code>, <code>stg</code>, and <code>delta</code> give <code>true</code>; <code>r12</code> and others give <code>false</code>).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">SchwarzBounds</span>(const BasisContext&amp; basis, Operator oper = Operator::coulomb, int max_deriv_order = 1, const Params&amp; params = {}, CartesianShellNormalization cart_norm = standard)</code></th><td>Builds the table of diagonal self-integral bounds for the orbital basis <code>basis</code> (<code>max_deriv_order</code> is 0, 1, or 2).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">SchwarzBounds</span>(const BasisContext&amp; basis, const BasisContext&amp; aux_basis, Operator oper = Operator::coulomb, int max_deriv_order = 0, const Params&amp; params = {}, CartesianShellNormalization cart_norm = standard)</code></th><td>In addition to the orbital basis <code>basis</code>, also builds the two-center diagonal bounds of the auxiliary basis <code>aux_basis</code> for three-center and two-center DF.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">basis</span>()</code> / <code><span class="libaoint-api">aux_basis</span>()</code> / <code><span class="libaoint-api">oper</span>()</code> / <code><span class="libaoint-api">nshells</span>()</code> / <code><span class="libaoint-api">aux_nshells</span>()</code> / <code><span class="libaoint-api">max_deriv_order</span>()</code> / <code><span class="libaoint-api">has_deriv1</span>()</code> / <code><span class="libaoint-api">has_deriv2</span>()</code> / <code><span class="libaoint-api">has_aux</span>()</code> / <code><span class="libaoint-api">has_aux_deriv1</span>()</code> / <code><span class="libaoint-api">has_aux_deriv2</span>()</code> / <code><span class="libaoint-api">memory_bytes</span>()</code></th><td>Returns the configuration flags, the shell counts, and the approximate heap size in bytes of the constructed table. <code>pair_index(i, j)</code> returns the lower-triangle index <span class="math">p(p+1)/2 + q</span>, and <code>emax()</code>, <code>dmax()</code>, and <code>hmax()</code> return the maximum of the zeroth-, first-, and second-order diagonal bounds over all shell pairs.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">eri_bound</span>(i, j)</code> / <code><span class="libaoint-api">schwarz_norm</span>(i, j)</code><br><code><span class="libaoint-api">aux_eri_bound</span>(P)</code> / <code><span class="libaoint-api">aux_schwarz_norm</span>(P)</code></th><td>Returns the zeroth-order maximum diagonal self-integral <span class="math">E<sub>ij</sub> = max |(ij|ij)|</span> (<span class="math">E<sub>P</sub> = max |(P|P)|</span> for the auxiliary basis) and its square root <span class="math">√E</span>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">quartet_bound_d0</span>(i, j, k, l)</code> / <code><span class="libaoint-api">triplet_bound_d0</span>(P, i, j)</code> / <code><span class="libaoint-api">aux_pair_bound_d0</span>(P, Q)</code></th><td>Returns the zeroth-order Cauchy–Schwarz upper bounds: four-center <span class="math">√(E<sub>ij</sub>E<sub>kl</sub>)</span>, three-center DF <span class="math">√(E<sub>P</sub>E<sub>ij</sub>)</span>, and two-center DF <span class="math">√(E<sub>P</sub>E<sub>Q</sub>)</span>.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>std::vector&lt;ShellPairBoundEntry&gt; <span class="libaoint-api">significant_pairs_d0</span>(double threshold) const</code></th><td>Returns the unique shell pairs (<code>i ≥ j</code>) that satisfy <span class="math">√(E<sub>ij</sub> · emax) ≥ threshold</span>, sorted in descending order of <code>norm = schwarz_norm(i, j)</code> (<code>struct ShellPairBoundEntry { int i, j; double norm; }</code>). Use it to terminate the inner ket loop early.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">deriv1_first_bound</span>(a, b, axis)</code> / <code><span class="libaoint-api">deriv1_first_norm</span>(a, b, axis)</code><br><code><span class="libaoint-api">deriv1_second_bound</span>(a, b, axis)</code> / <code><span class="libaoint-api">deriv1_second_norm</span>(a, b, axis)</code><br><code><span class="libaoint-api">deriv1_slot_bound</span>(i, j, k, l, slot, axis)</code> / <code><span class="libaoint-api">max_quartet_bound_d1</span>(i, j, k, l)</code></th><td>Returns the pair self-bounds for four-center first derivatives and their square roots, the single-slot, single-axis bound (<code>slot ∈ 0..3, axis ∈ 0..2</code>), and the maximum bound over all 12 components.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">deriv2_pair_bound</span>(a, b, p_local, q_local)</code> / <code><span class="libaoint-api">deriv2_pair_norm</span>(a, b, p_local, q_local)</code><br><code><span class="libaoint-api">deriv2_block_bound</span>(i, j, k, l, p, q)</code> / <code><span class="libaoint-api">max_quartet_bound_d2</span>(i, j, k, l)</code></th><td>Returns the pair self-bounds for four-center second derivatives (<code>0 ≤ p_local, q_local &lt; 6</code>) and their square roots, the bound of a single coordinate-pair block (<code>0 ≤ p, q &lt; 12</code>), and the maximum bound over all 78 blocks.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">aux_deriv1_bound</span>(P, axis)</code> / <code><span class="libaoint-api">aux_deriv1_norm</span>(P, axis)</code> / <code><span class="libaoint-api">aux_deriv2_bound</span>(P, ax1, ax2)</code> / <code><span class="libaoint-api">aux_deriv2_norm</span>(P, ax1, ax2)</code><br><code><span class="libaoint-api">triplet_deriv1_slot_bound</span></code> / <code><span class="libaoint-api">max_triplet_bound_d1</span></code> / <code><span class="libaoint-api">triplet_deriv2_block_bound</span></code> / <code><span class="libaoint-api">max_triplet_bound_d2</span></code><br><code><span class="libaoint-api">aux_pair_deriv1_slot_bound</span></code> / <code><span class="libaoint-api">max_aux_pair_bound_d1</span></code> / <code><span class="libaoint-api">aux_pair_deriv2_block_bound</span></code> / <code><span class="libaoint-api">max_aux_pair_bound_d2</span></code></th><td>Returns the first- and second-order diagonal bounds of the auxiliary basis (and their square roots, <code>*_norm</code>), and the per-slot / per-block and maximum Cauchy–Schwarz upper bounds for three-center DF <span class="math">(P|ij)</span> (9 / 45 blocks) and two-center DF <span class="math">(P|Q)</span> (6 / 21 blocks).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="deriv-screeners">First- and second-derivative quartet screeners <code>Deriv1Screener</code> and <code>Deriv2Screener</code></h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="deriv-screeners">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Class / struct / method</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Deriv1Screener</span>(const SchwarzBounds&amp; bounds, double threshold, double max_density_factor = 1.0)</code></th><td>From a bound table with <code>bounds.has_deriv1() == true</code>, constructs a first-derivative screener that enumerates the symmetry-unique quartets (<code>i ≥ j, k ≥ l, ij ≥ kl</code>) by combining two pair lists sorted in descending order with the translationally invariant <code>BOUND</code> test (single-atom quartets <code>(AA|AA)</code> are excluded automatically).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>struct <span class="libaoint-api">Deriv1QuartetCandidate</span> { int i, j, k, l; std::uint8_t axis_mask; }</code><br><code>class <span class="libaoint-api">Deriv1ScreenerScratch</span></code></th><td>The indices of a quartet that passed and its 3-bit active-axis mask (<code>x=1, y=2, z=4</code>), and the thread-local scratch space (with a <code>reset()</code> method).</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Deriv1Screener::num_bra_pairs</span>()</code> / <code><span class="libaoint-api">scan_bra_pair</span>(bra_pair_idx, scratch, out_row)</code> / <code><span class="libaoint-api">next_batch</span>(cursor, scratch, out, max_out)</code> / <code><span class="libaoint-api">for_each_candidate</span>(fn)</code></th><td>Provides the total number of bra pairs <span class="math">N<sub>sh</sub>(N<sub>sh</sub>+1)/2</span>, a row-by-row scan for parallel use (suited to OpenMP <code>schedule(dynamic)</code>), batch retrieval in chunks (0 when finished), and a sequential callback scan.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code><span class="libaoint-api">Deriv2Screener</span>(const SchwarzBounds&amp; bounds, double threshold, double max_density_factor = 1.0, bool skip_same_atom_quartets = false)</code></th><td>From a bound table with <code>bounds.has_deriv2() == true</code>, enumerates the second-derivative candidates with early termination, using three pair lists sorted in descending order (<span class="math">s₀, s₁, s₂</span>). When <code>skip_same_atom_quartets = true</code>, excludes the <code>(AA|AA)</code> quartets, whose sum over atoms vanishes.</td></tr>
+            <tr data-api-item data-cat="index-cpp"><th scope="row"><code>struct <span class="libaoint-api">Deriv2QuartetCandidate</span> { int i, j, k, l; double bound; }</code><br><code>class <span class="libaoint-api">Deriv2ScreenerScratch</span></code></th><td>The indices of a quartet that passed and its maximum bound value <code>bound</code>, and the thread-local scratch space. Like <code>Deriv1Screener</code>, it provides <code>num_bra_pairs()</code>, <code>scan_bra_pair(...)</code>, <code>next_batch(...)</code>, and <code>for_each_candidate(fn)</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 08 Engine                                                           -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="engine" aria-labelledby="engine-title">
+      <h2 class="section-title" id="engine-title"><span class="sec-num">08</span>Shell-driven engine <code>Engine</code> <span class="api-hdr">&lt;libaoint/engine.h&gt;</span></h2>
+      <p class="api-desc">An integral engine with the same interface as <code>libint2::Engine</code>. The <code>results()</code> that <code>compute()</code> returns is an array of <code>nshellsets()</code> pointers into the engine's internal buffer; it stays valid until the next <code>compute</code> / <code>set</code> / <code>set_params</code> call on the same engine, or until the engine is destroyed. When the quartet of a two-electron integral is rejected by screening, <code>results()[0] == nullptr</code>.</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="engine-title">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Constructor / member / exception</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">Engine</span>(Operator oper, std::size_t max_nprim, int max_l, int deriv_order = 0, double precision = epsilon, Params params = {}, BraKet braket = BraKet::invalid, ScreeningMethod screening_method = default_screening_method())</code></th><td>Constructs an integral engine (<code>max_nprim</code> is accepted for compatibility, but there is no limit). Throws <code>Engine::lmax_exceeded</code> when the angular momentum limit is exceeded, <code>Engine::bad_params</code> for an invalid parameter type, and <code>std::invalid_argument</code> for an invalid braket or derivative order. A default-constructed <code>Engine()</code> is uninitialized.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>const target_ptr_vec&amp; <span class="libaoint-api">compute</span>(const Shell&amp; s1, const Shell&amp; s2[, s3[, s4]])</code></th><td>Computes the shell sets for two, three, or four shells, depending on the braket (for two-electron brakets, a four-argument call with <code>Shell::unit()</code> in the unit-shell positions is also allowed), and returns a <code>std::vector&lt;const double*&gt;</code> (<code>target_ptr_vec</code>).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>const target_ptr_vec&amp; <span class="libaoint-api">compute1</span>(const Shell&amp; s1, const Shell&amp; s2)</code></th><td>Dedicated evaluation method for one-electron integrals. For second derivatives of operators with point charges, the zero blocks between two different charges all point to one shared zero array.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>template &lt;Operator oper, BraKet braket, std::size_t deriv_order&gt;<br>const target_ptr_vec&amp; <span class="libaoint-api">compute2</span>(bra1, bra2, ket1, ket2, const ShellPair* spbra = nullptr, const ShellPair* spket = nullptr)</code></th><td>Four-argument evaluation method for two-electron integrals (pass <code>Shell::unit()</code> in the unit-shell positions). If you pass the optional <code>ShellPair</code> objects, their estimates are used for quartet screening. Also provides the dispatch table <code>compute2_ptrs()</code> (<code>nopers_2body * nbrakets_2body * nderivorders_2body</code> elements).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>const target_ptr_vec&amp; <span class="libaoint-api">results</span>() const</code> / <code>unsigned int <span class="libaoint-api">nshellsets</span>() const</code></th><td>Returns the pointer array of the most recent results, and the total number of shell sets returned by one computation (<code>Engine::max_ntargets = 78</code> is the maximum for two-electron integrals, which have no point charges).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>Engine&amp; <span class="libaoint-api">set</span>(Operator)</code> / <code><span class="libaoint-api">set</span>(BraKet)</code> / <code><span class="libaoint-api">set</span>(ScreeningMethod)</code> / <code><span class="libaoint-api">set</span>(CartesianShellNormalization)</code></th><td>Changes the operator (a change resets the braket to the default automatically and keeps the parameter slot), the braket, the screening method, and the Cartesian normalization.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>Engine&amp; <span class="libaoint-api">set_params</span>(const Params&amp; params)</code> / <code><span class="libaoint-api">set_precision</span>(prec)</code> / <code><span class="libaoint-api">prescale_by</span>(sc)</code> / <code><span class="libaoint-api">set_max_nprim</span>(n)</code> / <code><span class="libaoint-api">set_max_l</span>(L)</code></th><td>Sets the operator parameters (a type mismatch throws <code>bad_params</code> at the next <code>compute</code>), the screening precision (<code>&lt;= 0</code> becomes 0), the output scaling factor, and the maximum number of primitives and maximum angular momentum (enlarged only when the new value is larger than the current one).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">oper</span>()</code> / <code><span class="libaoint-api">braket</span>()</code> / <code><span class="libaoint-api">operator_rank</span>()</code> / <code><span class="libaoint-api">braket_rank</span>()</code> / <code><span class="libaoint-api">deriv_order</span>()</code> / <code><span class="libaoint-api">max_l</span>()</code> / <code><span class="libaoint-api">max_nprim</span>()</code> / <code><span class="libaoint-api">precision</span>()</code> / <code><span class="libaoint-api">prescaled_by</span>()</code> / <code><span class="libaoint-api">screening_method</span>()</code> / <code><span class="libaoint-api">cartesian_shell_normalization</span>()</code> / <code><span class="libaoint-api">solid_harmonics_ordering</span>()</code> / <code><span class="libaoint-api">nopers</span>()</code> / <code><span class="libaoint-api">num_parameter_sets</span>()</code> / <code><span class="libaoint-api">print_timers</span>([os])</code></th><td>Returns the current settings of the engine (<code>print_timers</code> is an empty function kept for compatibility; <code>Engine::point_charges_type</code>, <code>Engine::gaussian_charges_type</code>, and <code>Engine::default_parameters</code> are also public).</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code><span class="libaoint-api">omega</span>()</code> / <code><span class="libaoint-api">point_charges</span>()</code> / <code><span class="libaoint-api">charge_zetas</span>()</code> / <code><span class="libaoint-api">geminal</span>()</code> / <code><span class="libaoint-api">origin</span>()</code> <span class="api-badge-ext">libaoint extension</span></th><td>Returns the scalar value (<span class="math">ω</span> or <span class="math">ζ</span>), the point-charge array, the array of Gaussian nuclear exponents, the geminal terms, and the multipole origin stored in the parameter slot.</td></tr>
+            <tr data-api-item data-cat="shell-cpp"><th scope="row"><code>class <span class="libaoint-api">Engine::lmax_exceeded</span></code> / <code><span class="libaoint-api">using_default_initialized</span></code> / <code><span class="libaoint-api">bad_params</span></code></th><td>Exception classes. <code>lmax_exceeded</code> (derived from <code>std::logic_error</code>) has <code>task_name()</code>, <code>lmax_limit()</code>, and <code>lmax_requested()</code>; <code>using_default_initialized</code> (derived from <code>std::logic_error</code>) is thrown by <code>compute</code> on an uninitialized engine; and <code>bad_params</code> (derived from <code>std::bad_any_cast</code>) is thrown on a parameter type mismatch.</td></tr>
+            <tr data-api-item data-cat="index-cpp shell-cpp"><th scope="row"><code>constexpr std::size_t <span class="libaoint-api">num_geometrical_derivatives</span>(std::size_t ncenter, std::size_t deriv_order)</code></th><td>Returns the number of independent components <span class="math">binom(3N + d − 1, d)</span> of the geometric derivatives of order <code>deriv_order</code> with respect to the coordinates of <code>ncenter</code> centers (<span class="math">3 × ncenter</span> components).</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 09 Extended one-electron engines                                    -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="extensions" aria-labelledby="extensions-title">
+      <h2 class="section-title" id="extensions-title"><span class="sec-num">09</span>Extended one-electron engines (electrostatic potential at grid points and three-center overlap)</h2>
+
+      <h3 class="api-sub" id="grid-potential-h">Electrostatic potential at arbitrary grid points <code>GridPotentialEngine</code> <span class="api-hdr">&lt;libaoint/grid_potential.h&gt;</span></h3>
+      <p class="api-desc">For an arbitrary set of grid points <span class="math">{R<sub>g</sub>}</span>, this engine computes the electrostatic potential integrals of a positive unit test charge (+1),
+        <span class="math">⟨s₁ | v(|r − R<sub>g</sub>|) | s₂⟩</span> (opposite in sign to <code>Operator::nuclear</code> and not multiplied by a charge), and their first and second derivatives all at once, in four-lane SIMD batches that share the Hermite expansion of the shell pair (<a href="esp/potential.html">ESP guide</a>).</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="grid-potential-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Constructor / member function</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>explicit <span class="libaoint-api">GridPotentialEngine</span>(int max_l, int deriv_order = 0)</code></th><td>Constructs the engine with the maximum angular momentum <code>max_l</code> (<span class="math">≤ max_am(deriv_order)</span>: 6, 5, 4) and the derivative order (0, 1, 2). The default kernel is <span class="math">v(r) = 1/r</span>.</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code><span class="libaoint-api">set_coulomb</span>()</code> / <code><span class="libaoint-api">set_erf</span>(double omega)</code> / <code><span class="libaoint-api">set_erfc</span>(double omega)</code> / <code><span class="libaoint-api">set_erfx</span>(double omega, double lambda, double sigma)</code> / <code><span class="libaoint-api">set_attenuation</span>(double full_scale, double erf_scale, double omega)</code></th><td>Switches the potential kernel <span class="math">v(r)</span>. <code>set_attenuation</code> sets the linear combination <span class="math">full_scale / r + erf_scale · erf(ωr) / r</span> directly.</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code><span class="libaoint-api">set</span>(CartesianShellNormalization)</code> / <code><span class="libaoint-api">prescale_by</span>(double sc)</code> / <code><span class="libaoint-api">set_max_l</span>(std::size_t L)</code> / <code><span class="libaoint-api">nderiv_sets</span>()</code></th><td>Sets or gets the Cartesian normalization, the scaling factor, and the maximum angular momentum. <code>nderiv_sets()</code> returns the number of derivative sets per grid point (<strong>1, 9, 45</strong> for derivative orders 0, 1, 2; the coordinate order is <span class="math">A<sub>x..z</sub>, B<sub>x..z</sub>, G<sub>x..z</sub></span>).</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>void <span class="libaoint-api">compute</span>(const Shell&amp; s1, const Shell&amp; s2, const std::array&lt;double, 3&gt;* grids, std::size_t ngrids, double* out) const</code></th><td>Writes into the caller's array <code>out</code> (at least <code>nderiv_sets() * ngrids * s1.size() * s2.size()</code> elements) in row-major order, <code>out[(d * ngrids + g) * (n1 * n2) + i * n2 + j]</code> (a <code>std::vector&lt;std::array&lt;double, 3&gt;&gt;</code> version is also available; <strong><code>const</code> and thread-safe</strong>).</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>const std::vector&lt;double&gt;&amp; <span class="libaoint-api">compute</span>(const Shell&amp; s1, const Shell&amp; s2, const std::vector&lt;std::array&lt;double, 3&gt;&gt;&amp; grids)</code></th><td>Convenience overload that writes into the engine's internal buffer and returns a reference to it (a pointer-array version <code>(grids, ngrids)</code> is also available; it is non-<code>const</code> and therefore cannot be shared by threads).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="overlap-3c-h">Three-center one-electron overlap integrals <code>ThreeCenterOverlapEngine</code> <span class="api-hdr">&lt;libaoint/overlap_3c.h&gt;</span></h3>
+      <p class="api-desc">This engine computes the spatial integral of the product of three Gaussian shells, <span class="math">⟨s₁ s₂ | s₃⟩ = ∫ φ₁(r) φ₂(r) φ₃(r) d³r</span>, and its first and second geometric derivatives by the Obara–Saika method (all three shells are supported up to <span class="math">ℓ ≤ max_am_fitting(deriv_order)</span>: 7, 6, 5 for derivative orders 0, 1, 2; see the <a href="overlap-3c.html">three-center overlap guide</a>).</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="overlap-3c-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Constructor / member function</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>explicit <span class="libaoint-api">ThreeCenterOverlapEngine</span>(int max_l, int deriv_order = 0)</code></th><td>Constructs the engine with the maximum angular momentum <code>max_l</code> (<span class="math">≤ 7, 6, 5</span>) and the derivative order (0, 1, 2).</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code><span class="libaoint-api">set</span>(CartesianShellNormalization)</code> / <code><span class="libaoint-api">prescale_by</span>(double sc)</code> / <code><span class="libaoint-api">set_max_l</span>(std::size_t L)</code> / <code><span class="libaoint-api">nderiv_sets</span>()</code></th><td>Sets or gets the normalization, the scaling, and the maximum angular momentum. <code>nderiv_sets()</code> returns <strong>1, 9, 45</strong> for derivative orders 0, 1, 2 (the coordinate order is <span class="math">A<sub>x..z</sub>, B<sub>x..z</sub>, C<sub>x..z</sub></span>).</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>void <span class="libaoint-api">compute</span>(const Shell&amp; s1, const Shell&amp; s2, const Shell&amp; s3, double* out) const</code></th><td>Writes into the caller's array <code>out</code> (at least <code>nderiv_sets() * n1 * n2 * n3</code> elements) in row-major order, <code>out[d * (n1 * n2 * n3) + (i * n2 + j) * n3 + k]</code> (<strong><code>const</code> and thread-safe</strong>).</td></tr>
+            <tr data-api-item data-cat="ext-cpp"><th scope="row"><code>const std::vector&lt;const double*&gt;&amp; <span class="libaoint-api">compute</span>(const Shell&amp; s1, const Shell&amp; s2, const Shell&amp; s3)</code> / <code><span class="libaoint-api">results</span>() const</code></th><td>Like <code>Engine::compute</code>, returns an array of <code>nderiv_sets()</code> pointers to the start of each shell set in the engine's internal buffer.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 10 Utilities                                                        -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="utilities" aria-labelledby="utilities-title">
+      <h2 class="section-title" id="utilities-title"><span class="sec-num">10</span>Spherical-harmonic transformation, tensors, and derivative permutation maps</h2>
+
+      <h3 class="api-sub" id="solidharmonics-h">Cartesian → real spherical harmonics transformation <span class="api-hdr">&lt;libaoint/solidharmonics.h&gt;</span></h3>
+      <p class="api-desc"><code>namespace libaoint::solidharmonics</code> provides sparse-matrix transformations from a Cartesian Gaussian basis with <span class="math">0 ≤ ℓ ≤ 8</span> (CCA order, common <span class="math">x<sup>ℓ</sup></span> normalization) to a unit-normalized real spherical harmonics Gaussian basis (ordered according to the current <code>solid_harmonics_ordering()</code>).</p>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="solidharmonics-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Class / function template</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="ext-cpp compat"><th scope="row"><code>class solidharmonics::<span class="libaoint-api">SolidHarmonicsCoefficients</span>&lt;Real&gt;</code></th><td>Compressed sparse row (CSR) representation of the <span class="math">(2ℓ+1) × ncart(ℓ)</span> transformation matrix. <code>instance(l)</code> refers to the shared instance for the current ordering (<code>make_instance(l)</code> or <code>init(l)</code> creates a separate one), and <code>nnz(r)</code>, <code>row_idx(r)</code>, and <code>row_values(r)</code> traverse the nonzero elements of row <code>r</code>. The static function <code>coeff(l, m, lx, ly, lz)</code> returns an individual coefficient.</td></tr>
+            <tr data-api-item data-cat="ext-cpp compat"><th scope="row"><code>solidharmonics::<span class="libaoint-api">transform_first</span>(l, n2, src, tgt)</code><br><code><span class="libaoint-api">transform_inner</span>(n1, l, n2, src, tgt)</code><br><code><span class="libaoint-api">transform_last</span>(n1, l, src, tgt)</code></th><td>Transforms the first index (<code>[ncart(l) × n2] → [(2l+1) × n2]</code>), a middle index (<code>[n1 × ncart(l) × n2] → [n1 × (2l+1) × n2]</code>), or the last index (<code>[n1 × ncart(l)] → [n1 × (2l+1)]</code>) of a row-major array to the real spherical harmonics basis.</td></tr>
+            <tr data-api-item data-cat="ext-cpp compat"><th scope="row"><code>solidharmonics::<span class="libaoint-api">transform_first2</span>(l1, l2, inner_dim, src, tgt)</code><br><code><span class="libaoint-api">tform_last2</span>(n1, l_row, l_col, src, tgt)</code></th><td>Transforms the first two or the last two consecutive indices together to the real spherical harmonics basis (intermediate buffers of 512 elements or fewer are handled on the stack).</td></tr>
+            <tr data-api-item data-cat="ext-cpp compat"><th scope="row"><code>solidharmonics::<span class="libaoint-api">tform_rows</span>(l_row, ncol, src, tgt)</code> / <code><span class="libaoint-api">tform_cols</span>(nrow, l_col, src, tgt)</code> / <code><span class="libaoint-api">tform</span>(l_row, l_col, src, tgt)</code> / <code><span class="libaoint-api">tform</span>(shell_row, shell_col, src, tgt)</code></th><td>Transforms only the rows, only the columns, or both indices of a two-dimensional matrix. The overload that takes <code>Shell::Contraction</code> transforms only the axes with <code>pure == true</code> and simply copies the data when both are Cartesian.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="tensor-h">Dense multidimensional array and derivative permutation map <span class="api-hdr">&lt;libaoint/tensor.h&gt;</span> <span class="api-hdr">&lt;libaoint/deriv_map.h&gt;</span></h3>
+      <p class="api-desc">These two headers are not included in <code>&lt;libaoint.hpp&gt;</code>, so include them separately when you use them.</p>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="tensor-h">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Class / member</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="ext-cpp compat"><th scope="row"><code>template &lt;typename T&gt; struct <span class="libaoint-api">Tensor</span></code></th><td>Dense row-major array (the last index varies fastest) with an arbitrary number of dimensions. Provides a variadic integer-argument constructor <code>Tensor(dims...)</code>, pointer access through <code>data()</code> and <code>data(index...)</code> (which can also return the start address of a subarray), and bounds-checked element access through <code>operator()(index...)</code> (both const and non-const).</td></tr>
+            <tr data-api-item data-cat="ext-cpp compat" id="deriv-map-h"><th scope="row"><code>class <span class="libaoint-api">DerivMapGenerator</span></code></th><td>Returns a <span class="math">2 × 2 × 2 × nderivs</span> <code>Tensor&lt;std::size_t&gt;</code> that describes where each geometric-derivative shell set index moves when the shells of a two-electron integral are swapped. Obtain it with <code>instance(deriv_order, braket)</code> (<code>deriv_order ∈ {1, 2}</code>, <code>braket ∈ {xx_xx, xs_xx}</code>); <code>map(swap_braket, swap_bra, swap_ket, i)</code> gives the derivative shell set index after the permutation (<code>braket_xx_xx()</code>, <code>braket_xs_xx()</code>, and <code>initialize()</code> are also provided).</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 11 C ABI                                                            -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="c-api" aria-labelledby="c-api-title">
+      <h2 class="section-title" id="c-api-title"><span class="sec-num">11</span>C99-compatible C ABI <span class="api-hdr">&lt;libaoint/c_api.h&gt;</span></h2>
+      <p class="api-desc">A pure C interface that can be called from C99, Fortran (<code>iso_c_binding</code>), Python (<code>ctypes</code> / <code>cffi</code>), Rust, and other languages.
+        Every function catches C++ exceptions internally and never throws across the C boundary. Functions that return <code>int</code> return a <code>libaoint_status_t</code> (<code>LIBAOINT_OK = 0</code> on success), and the <code>*_create*</code> functions return <code>NULL</code> on failure. The string that describes the cause of a failure is available from the thread-local <code class="libaoint-api">libaoint_last_error()</code> (when you link statically with a C compiler, specify <code>-lstdc++ -lm -pthread</code>).</p>
+
+      <h3 class="api-sub" id="c-types">Status codes, enumerations, structs, and handle types</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="c-types">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">C type name</th><th scope="col">Constant values, members, and notes</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_status_t</code></th><td><code>LIBAOINT_OK = 0</code>, <code>LIBAOINT_ERR_INVALID_ARG = 1</code>, <code>LIBAOINT_ERR_LMAX = 2</code>, <code>LIBAOINT_ERR_BAD_PARAMS = 3</code>, <code>LIBAOINT_ERR_LOGIC = 4</code>, <code>LIBAOINT_ERR_OVERFLOW = 5</code>, <code>LIBAOINT_ERR_OOM = 6</code>, <code>LIBAOINT_ERR_RUNTIME = 7</code></td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_operator_t</code> / <code>libaoint_braket_t</code></th><td>The same integer values as the C++ <code>Operator</code> (<code>LIBAOINT_OP_OVERLAP = 0</code> through <code>LIBAOINT_OP_STG_X_COULOMB = 21</code>) and <code>BraKet</code> (<code>LIBAOINT_BRAKET_AUTO = -1</code>, <code>_X_X = 0</code> through <code>_XS_XS = 4</code>) (see <a href="#operator-enum">the table in Section 04</a>).</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_cart_norm_t</code> / <code>libaoint_shg_ordering_t</code> / <code>libaoint_screening_method_t</code></th><td>
+              Cartesian normalization: <code>LIBAOINT_CART_NORM_STANDARD = 0</code>, <code>LIBAOINT_CART_NORM_UNIFORM = 1</code><br>
+              Real spherical harmonics ordering: <code>LIBAOINT_SHG_STANDARD = 0</code>, <code>LIBAOINT_SHG_GAUSSIAN = 1</code> (note: the integer values differ from the 1, 2 of the C++ <code>SHGShellOrdering</code>, so always use these constants)<br>
+              Estimate-based screening: <code>LIBAOINT_SCREEN_INVALID = 0x0000</code>, <code>LIBAOINT_SCREEN_ORIGINAL = 0x0001</code>, <code>LIBAOINT_SCREEN_CONSERVATIVE = 0x0010</code>
+            </td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_shell_pair_bound_t</code><br><code>libaoint_quartet_atom_plan_t</code><br><code>libaoint_deriv1_candidate_t</code><br><code>libaoint_deriv2_candidate_t</code></th><td>C structs with the same memory layout as the C++ <code>ShellPairBoundEntry</code> (<code>i, j, norm</code>), <code>QuartetAtomPlan</code> (<code>group_count, skipped_group, atom_of_group[4], center_mask_of_group[4], axis_mask_of_group[4], active_axes</code>), <code>Deriv1QuartetCandidate</code> (<code>i, j, k, l, axis_mask</code>), and <code>Deriv2QuartetCandidate</code> (<code>i, j, k, l, bound</code>), respectively.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row">Opaque handle types (12 in all)</th><td><code>libaoint_shell_t</code>, <code>libaoint_engine_t</code>, <code>libaoint_grid_engine_t</code>, <code>libaoint_overlap3c_engine_t</code>, <code>libaoint_basis_t</code>, <code>libaoint_workspace_t</code>, <code>libaoint_evaluator_t</code>, <code>libaoint_schwarz_t</code>, <code>libaoint_deriv1_screener_t</code>, <code>libaoint_deriv1_screener_scratch_t</code>, <code>libaoint_deriv2_screener_t</code>, <code>libaoint_deriv2_screener_scratch_t</code> (for each of them, it is safe to pass <code>NULL</code> to the corresponding <code>*_destroy</code>).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="c-lifecycle-shell">① Lifecycle, error retrieval, shells, and Engine</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="c-lifecycle-shell">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">C function signature</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>void <span class="libaoint-api">libaoint_initialize</span>(void)</code> / <code>void <span class="libaoint-api">libaoint_finalize</span>(void)</code></th><td>Starts and finalizes the library (finalization releases the calling thread's internal cache and scratch space).</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>const char* <span class="libaoint-api">libaoint_version</span>(void)</code> / <code>int <span class="libaoint-api">libaoint_max_am</span>(int deriv_order)</code> / <code>int <span class="libaoint-api">libaoint_max_am_fitting</span>(int deriv_order)</code></th><td>Returns the version string (<code>"0.1.0"</code>) and the maximum angular momentum of regular shells / fitting shells for each derivative order.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>int <span class="libaoint-api">libaoint_set_solid_harmonics_ordering</span>(int ordering)</code> / <code>const char* <span class="libaoint-api">libaoint_last_error</span>(void)</code></th><td>Sets the real spherical harmonics ordering (<code>LIBAOINT_SHG_STANDARD</code> or <code>LIBAOINT_SHG_GAUSSIAN</code>), and returns the most recent failure message (thread-local; <code>""</code> after a success).</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_shell_t* <span class="libaoint-api">libaoint_shell_create</span>(int l, int pure, size_t nprim, const double* alpha, const double* coeff, const double origin[3], int embed_norm)</code><br><code>void <span class="libaoint-api">libaoint_shell_destroy</span>(libaoint_shell_t* shell)</code></th><td>Creates and destroys a singly contracted shell. <code>libaoint_shell_l(sh)</code>, <code>libaoint_shell_pure(sh)</code>, <code>libaoint_shell_size(sh)</code>, and <code>libaoint_shell_nprim(sh)</code> return its attributes.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_engine_t* <span class="libaoint-api">libaoint_engine_create</span>(int oper, int braket, size_t max_nprim, int max_l, int deriv_order, double precision)</code><br><code>void <span class="libaoint-api">libaoint_engine_destroy</span>(libaoint_engine_t* eng)</code></th><td>Creates a general-purpose <code>Engine</code> handle (<code>braket = LIBAOINT_BRAKET_AUTO</code> selects the braket automatically) and destroys it. <code>libaoint_engine_nshellsets(eng, &amp;nsets)</code> returns the number of shell sets.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_engine_set_precision</span>(eng, prec)</code> / <code><span class="libaoint-api">libaoint_engine_prescale_by</span>(eng, scale)</code> / <code><span class="libaoint-api">libaoint_engine_set_cartesian_norm</span>(eng, norm)</code></th><td>Sets the screening precision, the scaling factor, and the Cartesian normalization of the <code>Engine</code>.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_engine_set_omega</span>(eng, omega)</code><br><code><span class="libaoint-api">libaoint_engine_set_erfx</span>(eng, omega, lambda, sigma)</code><br><code><span class="libaoint-api">libaoint_engine_set_origin</span>(eng, origin)</code><br><code><span class="libaoint-api">libaoint_engine_set_point_charges</span>(eng, ncharges, charges, coords_xyz)</code><br><code><span class="libaoint-api">libaoint_engine_set_gaussian_charges</span>(eng, ncharges, charges, coords_xyz, zetas)</code><br><code><span class="libaoint-api">libaoint_engine_set_attenuated_charges</span>(eng, omega, ncharges, charges, coords_xyz, zetas)</code><br><code><span class="libaoint-api">libaoint_engine_set_erfx_charges</span>(eng, omega, lambda, sigma, ncharges, charges, coords_xyz, zetas)</code><br><code><span class="libaoint-api">libaoint_engine_set_geminal</span>(eng, nterms, exponents, coeffs)</code></th><td>Parameter-setting functions for each operator. <code>coords_xyz</code> is a contiguous array of length <code>3 * ncharges</code> (bohr); the <code>zetas</code> of attenuated nuclear attraction can be <code>NULL</code> for point charges.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>int <span class="libaoint-api">libaoint_engine_compute1</span>(eng, s1, s2, const double* const** out_ptrs, size_t* out_nsets)</code><br><code>int <span class="libaoint-api">libaoint_engine_compute2</span>(eng, s1, s2, s3, s4, const double* const** out_ptrs, size_t* out_nsets)</code></th><td>Computes one-electron and two-electron integrals and returns the engine's internal array of shell set pointers in <code>*out_ptrs</code>. Pass <code>NULL</code> in the unit-shell positions of three-center and two-center two-electron integrals (<code>xs_xx</code>: <code>(s1, NULL, s3, s4)</code>; <code>xs_xs</code>: <code>(s1, NULL, s3, NULL)</code>). For a rejected quartet, <code>(*out_ptrs)[0] == NULL</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="c-extensions">② Electrostatic potential at grid points and three-center overlap (C ABI)</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="c-extensions">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">C function signature</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_grid_engine_t* <span class="libaoint-api">libaoint_grid_engine_create</span>(int max_l, int deriv_order)</code><br><code>void <span class="libaoint-api">libaoint_grid_engine_destroy</span>(libaoint_grid_engine_t* eng)</code><br><code>int <span class="libaoint-api">libaoint_grid_engine_set_attenuation</span>(eng, double full_scale, double erf_scale, double omega)</code><br><code>int <span class="libaoint-api">libaoint_grid_engine_prescale_by</span>(eng, double scale)</code><br><code>int <span class="libaoint-api">libaoint_grid_engine_set_cartesian_norm</span>(eng, int norm)</code><br><code>int <span class="libaoint-api">libaoint_grid_engine_nderiv_sets</span>(eng, size_t* out_nsets)</code></th><td>Creates and destroys a <code>GridPotentialEngine</code> handle; sets the range-separated kernel coefficients (<span class="math">full_scale/r + erf_scale·erf(ωr)/r</span>), the scaling, and the Cartesian normalization; and returns the number of derivative sets per grid point (1, 9, 45).</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>int <span class="libaoint-api">libaoint_grid_engine_compute</span>(const libaoint_grid_engine_t* eng, const libaoint_shell_t* s1, const libaoint_shell_t* s2, size_t ngrids, const double* grids_xyz, double* out)</code></th><td>Writes the electrostatic potential integrals at <code>grids_xyz</code> (length <code>3 * ngrids</code>, bohr) into <code>out</code> in one call (multiple threads can share the same <code>const eng</code>).</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_overlap3c_engine_t* <span class="libaoint-api">libaoint_overlap3c_engine_create</span>(int max_l, int deriv_order)</code><br><code>void <span class="libaoint-api">libaoint_overlap3c_engine_destroy</span>(libaoint_overlap3c_engine_t* eng)</code><br><code>int <span class="libaoint-api">libaoint_overlap3c_engine_prescale_by</span>(eng, double scale)</code><br><code>int <span class="libaoint-api">libaoint_overlap3c_engine_set_cartesian_norm</span>(eng, int norm)</code><br><code>int <span class="libaoint-api">libaoint_overlap3c_engine_nderiv_sets</span>(eng, size_t* out_nsets)</code><br><code>int <span class="libaoint-api">libaoint_overlap3c_engine_compute</span>(const libaoint_overlap3c_engine_t* eng, s1, s2, s3, double* out)</code></th><td>Creates and destroys a <code>ThreeCenterOverlapEngine</code> handle, sets the scaling and the normalization, returns the number of derivative sets (1, 9, 45), and evaluates into <code>out</code> (a <code>const eng</code> can be shared by threads).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="api-sub" id="c-evaluator">③ BasisContext, Workspace, Evaluator, and SchwarzBounds (C ABI)</h3>
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="c-evaluator">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">C function signature</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_basis_t* <span class="libaoint-api">libaoint_basis_create_flat</span>(size_t nshells, const int* angular_momenta, const int* pure_flags, const size_t* nprims, const double* exponents, const double* coeffs, const double* origins_xyz, int embed_norm, const int* shell2atom)</code><br><code>libaoint_basis_t* <span class="libaoint-api">libaoint_basis_create_from_shells</span>(size_t nshells, const libaoint_shell_t* const* shells, const int* shell2atom)</code><br><code>void <span class="libaoint-api">libaoint_basis_destroy</span>(libaoint_basis_t* basis)</code></th><td>Creates and destroys an immutable basis context (<code>shell2atom</code> can be <code>NULL</code> if it is not needed).</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_basis_nshells</span>(basis)</code> / <code><span class="libaoint-api">libaoint_basis_nbf</span>(basis)</code> / <code><span class="libaoint-api">libaoint_basis_natoms</span>(basis)</code> / <code><span class="libaoint-api">libaoint_basis_max_l</span>(basis)</code> / <code><span class="libaoint-api">libaoint_basis_max_nprim</span>(basis)</code> / <code><span class="libaoint-api">libaoint_basis_max_shell_size</span>(basis)</code><br><code><span class="libaoint-api">libaoint_basis_shell_size</span>(basis, sh)</code> / <code><span class="libaoint-api">libaoint_basis_shell_bf_offset</span>(basis, sh)</code> / <code><span class="libaoint-api">libaoint_basis_shell_range_nbf</span>(basis, sh_begin, sh_end, &amp;out_nbf)</code> / <code><span class="libaoint-api">libaoint_basis_shell_atom</span>(basis, sh)</code></th><td>Returns the dimensions, offsets, and owning atom index for the whole basis context, for an individual shell <code>sh</code>, and for a shell range <code>[sh_begin, sh_end)</code>.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_workspace_t* <span class="libaoint-api">libaoint_workspace_create</span>(size_t reserve_doubles)</code><br><code>void <span class="libaoint-api">libaoint_workspace_destroy</span>(libaoint_workspace_t* ws)</code></th><td>Creates a thread-local <code>Workspace</code> (pass <code>0</code> if no reservation is needed) and destroys it.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code>libaoint_evaluator_t* <span class="libaoint-api">libaoint_evaluator_create</span>(const libaoint_basis_t* bra_basis, const libaoint_basis_t* ket_basis, int oper, int braket, int deriv_order, double precision)</code><br><code>void <span class="libaoint-api">libaoint_evaluator_destroy</span>(libaoint_evaluator_t* ev)</code><br><code><span class="libaoint-api">libaoint_evaluator_nshellsets</span>(ev, &amp;nsets)</code> / <code><span class="libaoint-api">libaoint_evaluator_ncompact_shellsets</span>(ev, &amp;nsets)</code> / <code><span class="libaoint-api">libaoint_evaluator_max_buffer_size</span>(ev, &amp;size)</code></th><td>Creates an index-driven <code>Evaluator</code> (<code>ket_basis = NULL</code> for a single basis), destroys it, and returns the number of output shell sets and the maximum buffer length.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_evaluator_set_precision</span>(ev, prec)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_screening_method</span>(ev, method)</code> / <code><span class="libaoint-api">libaoint_evaluator_prescale_by</span>(ev, scale)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_cartesian_norm</span>(ev, norm)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_schwarz_bounds</span>(ev, bounds)</code><br><code><span class="libaoint-api">libaoint_evaluator_set_omega</span>(ev, omega)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_erfx</span>(ev, omega, lambda, sigma)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_origin</span>(ev, origin)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_point_charges</span>(ev, ncharges, charges, coords_xyz)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_gaussian_charges</span>(ev, ncharges, charges, coords_xyz, zetas)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_attenuated_charges</span>(ev, omega, ncharges, charges, coords_xyz, zetas)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_erfx_charges</span>(ev, omega, lambda, sigma, ncharges, charges, coords_xyz, zetas)</code> / <code><span class="libaoint-api">libaoint_evaluator_set_geminal</span>(ev, nterms, exponents, coeffs)</code></th><td>Sets the precision, the screening, and the normalization of the <code>Evaluator</code>, attaches a Schwarz bound table, and sets the operator parameters (call these before the parallel loop starts).</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_evaluator_compute1</span>(ev, i, j, out, ws)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute1_compact</span>(ev, i, j, out, ws)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute2</span>(ev, i, j, k, l, out, ws, cutoff, &amp;out_nonzero)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute3c</span>(ev, s1, s2, s3, out, ws, cutoff, &amp;out_nonzero)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute2c</span>(ev, p, q, out, ws, cutoff, &amp;out_nonzero)</code></th><td>Evaluates by shell indices. The two-electron functions return <code>*out_nonzero = 1</code> when the integrals were computed and <code>*out_nonzero = 0</code> when they were rejected by screening (the return value itself is <code>LIBAOINT_OK</code>).</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_evaluator_compute_matrix</span>(ev, out, ws)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute_matrix_block</span>(ev, bra_begin, bra_end, ket_begin, ket_end, out, ws, cutoff)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute3c_block</span>(ev, s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end, out, ws, cutoff)</code></th><td>Evaluates a whole matrix, a submatrix block, or a three-center DF subtensor in one call.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_evaluator_plan_deriv1_atoms</span>(ev, i, j, k, l, initial_axis_mask, bounds, threshold, density_factor, &amp;out_plan)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute_deriv1_atoms</span>(ev, i, j, k, l, &amp;plan, group_out, ws, cutoff, &amp;out_nonzero)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute_deriv1_masked</span>(ev, i, j, k, l, eval_center_mask, slot_out, ws, cutoff, &amp;out_nonzero)</code><br><code><span class="libaoint-api">libaoint_evaluator_compute_deriv2_masked</span>(ev, i, j, k, l, eval_center_mask, slot_out, ws, cutoff, &amp;out_nonzero)</code></th><td>Atom-grouped first-derivative evaluation and slot-masked first- and second-derivative evaluation (the atom-group plan for second derivatives, <code>plan_deriv2_atoms</code> / <code>compute_deriv2_atoms</code>, is available only in the C++ <code>Evaluator</code>; in the C ABI, use <code>compute_deriv2_masked</code> or <code>compute2</code>).</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_schwarz_supports_operator</span>(oper)</code><br><code><span class="libaoint-api">libaoint_schwarz_create</span>(basis, aux_basis, oper, max_deriv_order, cart_norm)</code><br><code><span class="libaoint-api">libaoint_schwarz_create_omega</span>(…, omega, cart_norm)</code><br><code><span class="libaoint-api">libaoint_schwarz_create_erfx</span>(…, omega, lambda, sigma, cart_norm)</code><br><code><span class="libaoint-api">libaoint_schwarz_destroy</span>(bounds)</code> / <code><span class="libaoint-api">libaoint_schwarz_memory_bytes</span>(bounds)</code><br><code><span class="libaoint-api">libaoint_schwarz_significant_pairs_d0</span>(bounds, threshold, out_pairs, max_pairs, &amp;out_total_count)</code></th><td>Constructs a <code>SchwarzBounds</code> handle (<code>aux_basis = NULL</code> if there is no auxiliary basis), destroys it, returns its memory use, and returns the shell pairs at or above a threshold, sorted in descending order (<code>out_pairs = NULL</code> queries only the count).</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_schwarz_eri_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_quartet_bound_d0</span></code> / <code><span class="libaoint-api">libaoint_schwarz_triplet_bound_d0</span></code> / <code><span class="libaoint-api">libaoint_schwarz_aux_pair_bound_d0</span></code><br><code><span class="libaoint-api">libaoint_schwarz_deriv1_first_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_deriv1_second_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_deriv1_slot_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_quartet_bound_d1</span></code><br><code><span class="libaoint-api">libaoint_schwarz_deriv2_pair_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_deriv2_block_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_quartet_bound_d2</span></code><br><code><span class="libaoint-api">libaoint_schwarz_aux_deriv1_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_aux_deriv2_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_triplet_deriv1_slot_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_triplet_bound_d1</span></code> / <code><span class="libaoint-api">libaoint_schwarz_triplet_deriv2_block_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_triplet_bound_d2</span></code> / <code><span class="libaoint-api">libaoint_schwarz_aux_pair_deriv1_slot_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_aux_pair_bound_d1</span></code> / <code><span class="libaoint-api">libaoint_schwarz_aux_pair_deriv2_block_bound</span></code> / <code><span class="libaoint-api">libaoint_schwarz_max_aux_pair_bound_d2</span></code></th><td>All 21 query functions for the zeroth-, first-, and second-order Cauchy–Schwarz upper bounds of four-center, three-center DF, and two-center DF integrals. Each takes <code>bounds</code> as its first argument and <code>double* out_val</code> as its last argument, and returns a <code>libaoint_status_t</code>.</td></tr>
+            <tr data-api-item data-cat="c-abi"><th scope="row"><code><span class="libaoint-api">libaoint_deriv1_screener_scratch_create</span>()</code> / <code><span class="libaoint-api">libaoint_deriv1_screener_scratch_destroy</span>(scratch)</code><br><code><span class="libaoint-api">libaoint_deriv1_screener_create</span>(bounds, threshold, max_density_factor)</code> / <code><span class="libaoint-api">libaoint_deriv1_screener_destroy</span>(screener)</code><br><code><span class="libaoint-api">libaoint_deriv1_screener_num_bra_pairs</span>(screener)</code> / <code><span class="libaoint-api">libaoint_deriv1_screener_next_batch</span>(screener, &amp;cursor, scratch, out, max_out, &amp;written)</code><br><code><span class="libaoint-api">libaoint_deriv2_screener_scratch_create</span>()</code> / <code><span class="libaoint-api">libaoint_deriv2_screener_scratch_destroy</span>(scratch)</code><br><code><span class="libaoint-api">libaoint_deriv2_screener_create</span>(bounds, threshold, max_density_factor, skip_same_atom)</code> / <code><span class="libaoint-api">libaoint_deriv2_screener_destroy</span>(screener)</code><br><code><span class="libaoint-api">libaoint_deriv2_screener_num_bra_pairs</span>(screener)</code> / <code><span class="libaoint-api">libaoint_deriv2_screener_next_batch</span>(screener, &amp;cursor, scratch, out, max_out, &amp;written)</code></th><td>Creates and destroys the first- and second-derivative quartet screeners with <span class="math">O(N<sub>sh</sub>²)</span> memory and their thread-local scratch objects, and iterates in chunks (start with <code>cursor = 0</code>; the scan is complete when <code>written == 0</code>).</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 12 libint2 compatibility shim                                       -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="compat" aria-labelledby="compat-title">
+      <h2 class="section-title" id="compat-title"><span class="sec-num">12</span>Drop-in libint2 compatibility shim <span class="api-hdr">include/libaoint/compat</span></h2>
+      <p class="api-desc">If you link <code>libaoint::libint2_compat</code> with CMake, or pass <code>-Iinclude/libaoint/compat -Iinclude</code> to the compiler, existing C++ code written for <code>#include &lt;libint2.hpp&gt;</code> and <code>namespace libint2</code> builds without source changes. The interface follows libint2 (LGPL-3.0); the implementation is libaoint's own, written independently.</p>
+
+      <div class="table-wrap">
+        <table class="api-table" aria-labelledby="compat-title">
+          <thead>
+            <tr><th scope="col" class="api-col-sig-wide">Compatibility header / macro / function</th><th scope="col">Contents and notes</th></tr>
+          </thead>
+          <tbody>
+            <tr data-api-item data-cat="compat"><th scope="row"><code>&lt;libint2.hpp&gt;</code> / <code>&lt;libint2/cxxapi.h&gt;</code> / <code>&lt;libint2/*.h&gt;</code></th><td>Provides <code>engine.h</code>, <code>shell.h</code>, <code>basis.h</code>, <code>atom.h</code>, <code>braket.h</code>, <code>initialize.h</code>, <code>config.h</code>, <code>solidharmonics.h</code>, <code>cgshellinfo.h</code>, <code>cgshell_ordering.h</code>, <code>shgshell_ordering.h</code>, <code>deriv_map.h</code>, <code>tensor.h</code>, <code>numeric.h</code>, <code>chemistry/elements.h</code>, <code>util/any.h</code>, <code>util/configuration.h</code>, and <code>util/small_vector.h</code>. <code>namespace libint2</code> exposes the core types through <code>using namespace ::libaoint;</code>.</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row"><code>LIBAOINT_LIBINT2_COMPAT</code> / <code>LIBINT_VERSION</code> / <code>LIBINT2_MAX_AM_*</code> / <code>LIBINT2_SUPPORT_*</code></th><td><code>LIBAOINT_LIBINT2_COMPAT = 1</code> lets you detect that the shim is in use. <code>LIBINT_VERSION</code> is <code>"2.13.1"</code>, the interface version that the shim conforms to; <code>LIBINT2_MAX_AM_eri</code> (6), <code>_eri1</code> (5), <code>_eri2</code> (4), <code>_3eri</code> (7), <code>_opVop</code> (5), <code>LIBINT2_DERIV_ONEBODY_ORDER</code> (2), <code>LIBINT2_DERIV_ERI_ORDER</code> (2), and the like reflect the actual capabilities of libaoint.</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row"><code>libint2::<span class="libaoint-api">CGShellOrderingGenerator</span>&lt;Ord, lmax&gt;</code> / <code><span class="libaoint-api">CGShellOrderingData</span>&lt;Ord, lmax&gt;</code> / <code><span class="libaoint-api">CGShellInfo</span>&lt;Data&gt;</code><br><code><span class="libaoint-api">INT_NCART</span></code> / <code><span class="libaoint-api">INT_NCART_DEC</span></code> / <code><span class="libaoint-api">INT_NCART_INC</span></code> / <code><span class="libaoint-api">INT_CARTINDEX</span></code> / <code><span class="libaoint-api">INT_CARTINDEX_MOLDEN</span></code><br><code>FOR_CART</code> / <code>END_FOR_CART</code> / <code>FOR_CART_MOLDEN</code> / <code>END_FOR_CART_MOLDEN</code></th><td>Provided by <code>&lt;libint2/cgshellinfo.h&gt;</code> and <code>&lt;libint2/cgshell_ordering.h&gt;</code>. Index conversion (<code>cartindex</code> / <code>cartindex_to_ijk</code>) and loop macros for the Standard (CCA), IntV3, GAMESS, ORCA, BAGEL, and MOLDEN Cartesian component orders.</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row"><code>libint2::<span class="libaoint-api">INT_SOLIDHARMINDEX</span></code> / <code><span class="libaoint-api">INT_SOLIDHARMINDEX_STANDARD</span></code> / <code><span class="libaoint-api">INT_SOLIDHARMINDEX_GAUSSIAN</span></code> / <code><span class="libaoint-api">INT_SOLIDHARMINDEX_MOLDEN</span></code><br><code>FOR_SOLIDHARM</code> / <code>FOR_SOLIDHARM_STANDARD</code> / <code>FOR_SOLIDHARM_GAUSSIAN</code> / <code>FOR_SOLIDHARM_MOLDEN</code> / <code>END_FOR_SOLIDHARM</code></th><td>Conversion functions between the magnetic quantum number <span class="math">m</span> of the real spherical harmonics and the position within a shell, and loop macros, provided by <code>&lt;libint2/shgshell_ordering.h&gt;</code>.</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row"><code>libint2::<span class="libaoint-api">libint_version</span>()</code> / <code><span class="libaoint-api">libint_version_string</span>()</code> / <code><span class="libaoint-api">libint_commit</span>()</code> / <code><span class="libaoint-api">libint_reference</span>()</code> / <code><span class="libaoint-api">libint_reference_doi</span>()</code> / <code><span class="libaoint-api">libint_bibtex</span>()</code></th><td>Functions that return version and citation information, provided by <code>&lt;libint2/util/configuration.h&gt;</code> (the citation strings are those of libaoint, and <code>libint_commit</code> and <code>libint_reference_doi</code> return empty strings).</td></tr>
+            <tr data-api-item data-cat="compat"><th scope="row">Unsupported items and migration notes</th><td>
+              • Peripheral tools that depend on Eigen (<code>diis.h</code>, <code>soad_fock.h</code>, <code>lcao/molden.h</code>, etc.), the low-level C struct <code>Libint_t</code> (use <a href="#c-api"><code>&lt;libaoint/c_api.h&gt;</code></a> instead), and the low-level G12 commutator classes are not included.<br>
+              • <code>Operator::r12</code> returns the exact <span class="math">(ab|r₁₂|cd)</span> (libint2 2.13.1 differs: it returns the value multiplied by <span class="math">ρ = pq/(p+q)</span> for each primitive quartet).<br>
+              • The core types are defined in <code>::libaoint</code> and imported into <code>namespace libint2</code>, so do not write forward declarations such as <code>namespace libint2 { class Engine; }</code> in your code; include the corresponding header instead.
+            </td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="index.html"><span class="page-nav-label">← Back</span><span class="page-nav-title">Home page</span></a>
+        <a class="page-nav-next" href="guide/basis-context.html"><span class="page-nav-label">Embedding guides →</span><span class="page-nav-title">Creating a BasisContext from host-side data</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+
+  <script>
+  (() => {
+    "use strict";
+    const input = document.getElementById("api-search");
+    const clearBtn = document.getElementById("api-clear");
+    const countEl = document.getElementById("api-count");
+    const catBtns = [...document.querySelectorAll(".api-cat-btn")];
+    const rows = [...document.querySelectorAll("tr[data-api-item]")];
+    const tables = [...document.querySelectorAll("#api-main .table-wrap")];
+    const sections = [...document.querySelectorAll("#api-main > section.section")];
+    if (!input || rows.length === 0) return;
+
+    let activeCat = "all";
+    const total = rows.length;
+
+    const applyFilter = () => {
+      const q = input.value.trim().toLowerCase();
+      let shown = 0;
+      for (const row of rows) {
+        const cats = (row.dataset.cat || "").split(/\s+/);
+        const catOk = activeCat === "all" || cats.includes(activeCat);
+        const textOk = !q || row.textContent.toLowerCase().includes(q);
+        const visible = catOk && textOk;
+        row.classList.toggle("api-hidden", !visible);
+        if (visible) shown += 1;
+      }
+      for (const tw of tables) {
+        const items = tw.querySelectorAll("tr[data-api-item]");
+        if (items.length === 0) continue;
+        const anyVisible = tw.querySelector("tr[data-api-item]:not(.api-hidden)") !== null;
+        tw.classList.toggle("api-hidden", !anyVisible);
+      }
+      for (const sec of sections) {
+        if (sec.id === "overview") continue;
+        const items = sec.querySelectorAll("tr[data-api-item]");
+        if (items.length === 0) continue;
+        const anyVisible = sec.querySelector("tr[data-api-item]:not(.api-hidden)") !== null;
+        sec.classList.toggle("api-hidden", !anyVisible);
+      }
+      countEl.textContent = (q || activeCat !== "all")
+        ? `Showing ${shown} of ${total} items`
+        : `All ${total} items`;
+    };
+
+    input.addEventListener("input", applyFilter);
+    clearBtn.addEventListener("click", () => {
+      input.value = "";
+      activeCat = "all";
+      for (const b of catBtns) {
+        b.setAttribute("aria-pressed", b.dataset.cat === "all" ? "true" : "false");
+      }
+      applyFilter();
+      input.focus();
+    });
+    for (const btn of catBtns) {
+      btn.addEventListener("click", () => {
+        activeCat = btn.dataset.cat;
+        for (const b of catBtns) {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        }
+        applyFilter();
+      });
+    }
+    applyFilter();
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guides by integral | libaoint</title>
+  <meta name="description" content="A list of guides, organized by the types of integrals that libaoint can compute, with examples and usage notes for integral values, first derivatives, and second derivatives.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../integral-guides.html">
+  <link rel="alternate" hreflang="en" href="integral-guides.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="build.html">Build</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="api.html">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../integral-guides.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li aria-current="page">Guides by integral</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">GUIDES · BY INTEGRAL</p>
+        <h1>Guides by integral</h1>
+        <p class="lead">This page lists the guides for each type of integral in <a href="index.html#integrals">Supported integrals</a>, with examples and usage notes for integral values, first derivatives, and second derivatives.
+          Steps common to all integrals, such as passing basis set data, computing whole matrices, and accumulating into gradients and Hessians, are in the <a href="index.html#guides">embedding guides</a>.</p>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#one-electron"><span class="toc-num">01</span>One-electron integrals</a></li>
+        <li><a href="#two-electron"><span class="toc-num">02</span>Two-electron integrals</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page">
+    <section class="wrap section" id="one-electron" aria-labelledby="one-electron-title">
+      <h2 class="section-title" id="one-electron-title"><span class="sec-num">01</span>One-electron integrals</h2>
+      <p class="section-intro">For each type of integral, the guides are listed in the order integral values, first derivatives, second derivatives.
+        The overlap, kinetic energy, and nuclear attraction integrals are covered in <a href="overlap.html">Computing overlap integrals</a> and in embedding guides <a href="guide/matrices.html">04 Computing integrals as whole matrices and tensors</a> and <a href="guide/gradient-hessian.html">05 Accumulating derivatives into gradients and Hessians</a>.</p>
+
+      <h3 class="guide-group">Three-center overlap</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="overlap-3c.html">
+            <span class="link-card-label">One-electron integrals · Three-center overlap</span>
+            <span class="link-card-title">Computing three-center overlap integrals</span>
+            <span class="link-card-desc">Five examples: integral values for s-type functions, the three-center overlap tensor of H₂, first and second derivatives with respect to nuclear coordinates, and calling from C.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Electrostatic potential at grid points</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="esp/potential.html">
+            <span class="link-card-label">One-electron integrals · Electrostatic potential at grid points</span>
+            <span class="link-card-title">Computing the electrostatic potential at grid points</span>
+            <span class="link-card-desc">The order and sign of the output, in which the integrals for all grid points are computed together for each shell pair; when to use it and when to use the point-charge matrix; range-separated kernels; parallelization with OpenMP; and calling from C.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="esp/deriv1.html">
+            <span class="link-card-label">One-electron integrals · Electrostatic potential at grid points · First derivatives</span>
+            <span class="link-card-title">Computing first derivatives of the electrostatic potential at grid points</span>
+            <span class="link-card-desc">Order of the nine derivative shell sets, the electric field at grid points, derivatives with respect to nuclear coordinates, when to use this and when to use the gradient of the point-charge energy, and parallelization.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="esp/deriv2.html">
+            <span class="link-card-label">One-electron integrals · Electrostatic potential at grid points · Second derivatives</span>
+            <span class="link-card-title">Computing second derivatives of the electrostatic potential at grid points</span>
+            <span class="link-card-desc">Order of the 45 shell sets, the electric field gradient at the nuclear positions (NQR), the Hessian of the interaction with point charges, which approach to use when there are many point charges, and parallelization.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Cartesian electric multipoles</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="multipole/moments.html">
+            <span class="link-card-label">One-electron integrals · Cartesian electric multipoles</span>
+            <span class="link-card-title">Computing Cartesian electric multipole moments</span>
+            <span class="link-card-desc">Component order and signs, dipole and quadrupole moments from the density matrix, choosing the origin, the traceless quadrupole and units, electric field perturbations, and calling from C.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="multipole/deriv1.html">
+            <span class="link-card-label">One-electron integrals · Cartesian electric multipoles · First derivatives</span>
+            <span class="link-card-title">Computing first derivatives of Cartesian electric multipoles</span>
+            <span class="link-card-desc">Order of the 6 × (number of components) shell sets, the integral and response terms of the atomic polar tensor, sum rules, and the energy gradient in an electric field.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="multipole/deriv2.html">
+            <span class="link-card-label">One-electron integrals · Cartesian electric multipoles · Second derivatives</span>
+            <span class="link-card-title">Computing second derivatives of Cartesian electric multipoles</span>
+            <span class="link-card-desc">Order of the 21 × (number of components) shell sets, the integral and response terms of the second derivatives of the dipole moment, sum rules, and the Hessian in an electric field.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Spherical electric multipoles</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="sphmultipole/moments.html">
+            <span class="link-card-label">One-electron integrals · Spherical electric multipoles · Integral values</span>
+            <span class="link-card-title">Computing spherical electric multipole moments</span>
+            <span class="link-card-desc">Order of the 25 components and the Pérez-Jordá–Yang normalization, multipole moments from the density matrix, the Racah normalization and conversion to Cartesian multipoles, translation of the origin, and calling from C.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="sphmultipole/deriv1.html">
+            <span class="link-card-label">One-electron integrals · Spherical electric multipoles · First derivatives</span>
+            <span class="link-card-title">Computing first derivatives of spherical electric multipoles</span>
+            <span class="link-card-desc">Order of the 150 shell sets, derivative formulas for the regular solid harmonics, derivatives of the multipole moments with respect to nuclear coordinates and sum rules, and the energy gradient in an external potential.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="sphmultipole/deriv2.html">
+            <span class="link-card-label">One-electron integrals · Spherical electric multipoles · Second derivatives</span>
+            <span class="link-card-title">Computing second derivatives of spherical electric multipoles</span>
+            <span class="link-card-desc">Order of the 525 shell sets, the integral and response terms of the second derivatives of the multipole moments, sum rules and Laplace's equation, and the Hessian in an external potential.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Relativistic nuclear potential term (opVop)</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="opvop/dirac.html">
+            <span class="link-card-label">One-electron integrals · Relativistic nuclear potential term · Integral values</span>
+            <span class="link-card-title">Building a relativistic one-electron Hamiltonian from (σ·p)V(σ·p) integrals</span>
+            <span class="link-card-desc">Order and signs of the four components, an example that obtains the 1s energy of a hydrogen-like ion from the modified Dirac equation, the equations of the X2C method, the finite nucleus model, and calling from C.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="opvop/deriv1.html">
+            <span class="link-card-label">One-electron integrals · Relativistic nuclear potential term · First derivatives</span>
+            <span class="link-card-title">Accumulating first derivatives of (σ·p)V(σ·p) integrals into the gradient</span>
+            <span class="link-card-desc">Order of the derivative shell sets of the four components and how to map them to atoms, the gradient of the energy of the modified Dirac equation, contraction with density matrices that include spin, and timing and parallelization.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="opvop/deriv2.html">
+            <span class="link-card-label">One-electron integrals · Relativistic nuclear potential term · Second derivatives</span>
+            <span class="link-card-title">Accumulating second derivatives of (σ·p)V(σ·p) integrals into the Hessian</span>
+            <span class="link-card-desc">The full order and the compact order, how to add into the Hessian, the second derivative of the energy of the modified Dirac equation and the response term that includes negative-energy states, and timing.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+    </section>
+
+    <section class="wrap section" id="two-electron" aria-labelledby="two-electron-title">
+      <h2 class="section-title" id="two-electron-title"><span class="sec-num">02</span>Two-electron integrals</h2>
+      <p class="section-intro">For each operator, the guides are listed in the order integral values, first derivatives, second derivatives.</p>
+
+      <h3 class="guide-group">Electron repulsion (Coulomb)</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="eri/jk.html">
+            <span class="link-card-label">Two-electron integrals · Electron repulsion</span>
+            <span class="link-card-title">Building the Coulomb and exchange matrices from electron repulsion integrals</span>
+            <span class="link-card-desc">Computing one shell quartet at a time and the output order, the eightfold symmetry, skipping quartets with the Schwarz bound, use in SCF, and parallelization with OpenMP.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="eri/deriv1.html">
+            <span class="link-card-label">Two-electron integrals · Electron repulsion · First derivatives</span>
+            <span class="link-card-title">Accumulating first derivatives of electron repulsion integrals into the gradient</span>
+            <span class="link-card-desc">The 12 derivative shell sets, computing derivatives grouped by atom and translational invariance, skipping with the Schwarz bound and parallelization, and the SCF gradient.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="eri/deriv2.html">
+            <span class="link-card-label">Two-electron integrals · Electron repulsion · Second derivatives</span>
+            <span class="link-card-title">Accumulating second derivatives of electron repulsion integrals into the Hessian</span>
+            <span class="link-card-desc">Order of the 78 shell sets, computing derivatives grouped by atom and reconstruction by translational invariance, skipping with second-derivative bounds and parallelization, and the SCF Hessian.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Range-separated Coulomb (long-range, short-range, and mixed)</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="rscoulomb/jk.html">
+            <span class="link-card-label">Two-electron integrals · Range-separated Coulomb</span>
+            <span class="link-card-title">Building long-range and short-range exchange matrices from range-separated Coulomb integrals</span>
+            <span class="link-card-desc">The three kernels (erf, erfc, and mixed) and how to pass the parameters (ω, λ, σ), caveats for the Schwarz bound, long-range and short-range J and K, and the parameters of range-separated hybrid functionals.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="rscoulomb/deriv1.html">
+            <span class="link-card-label">Two-electron integrals · Range-separated Coulomb · First derivatives</span>
+            <span class="link-card-title">Accumulating first derivatives of range-separated Coulomb integrals into the gradient</span>
+            <span class="link-card-desc">Splitting the coefficient Γ into Coulomb and exchange terms, accumulating the derivatives of the mixed kernel, skipping with per-kernel derivative bounds and parallelization, and gradients of range-separated hybrid functionals.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="rscoulomb/deriv2.html">
+            <span class="link-card-label">Two-electron integrals · Range-separated Coulomb · Second derivatives</span>
+            <span class="link-card-title">Accumulating second derivatives of range-separated Coulomb integrals into the Hessian</span>
+            <span class="link-card-desc">Accumulating into the Hessian separately for the Coulomb and exchange terms, skipping with per-kernel second-derivative bounds and parallelization, and Hessians of range-separated hybrid functionals and CPKS.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Gaussian-type geminal</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="geminal/f12.html">
+            <span class="link-card-label">Two-electron integrals · Gaussian-type geminal · Integral values</span>
+            <span class="link-card-title">Building F12 correlation-factor integrals from Gaussian-type geminal integrals</span>
+            <span class="link-card-desc">The three operators and how to pass the geminal, the conditions under which the Schwarz bound can be used, fitting a Slater-type correlation factor, and the integrals that enter the F12 intermediates.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="geminal/deriv1.html">
+            <span class="link-card-label">Two-electron integrals · Gaussian-type geminal · First derivatives</span>
+            <span class="link-card-title">Accumulating first derivatives of Gaussian-type geminal integrals into the gradient</span>
+            <span class="link-card-desc">Accumulating the derivatives of the three operators, how to skip quartets for operators that have a bound table and for those that do not, and the coefficients of the F12 gradient and how to use the Slater-type kernels.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="geminal/deriv2.html">
+            <span class="link-card-label">Two-electron integrals · Gaussian-type geminal · Second derivatives</span>
+            <span class="link-card-title">Accumulating second derivatives of Gaussian-type geminal integrals into the Hessian</span>
+            <span class="link-card-desc">Accumulating the second derivatives of the three operators, skipping with second-derivative bounds and parallelization, and how to form the coefficients for the F12 Hessian and use the Slater-type kernels.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Slater-type geminal</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="stg/f12.html">
+            <span class="link-card-label">Two-electron integrals · Slater-type geminal · Integral values</span>
+            <span class="link-card-title">Building F12 integrals from Slater-type geminal integrals without fitting</span>
+            <span class="link-card-desc">How to pass the parameter ζ and what ζ = 0 means, the relation to the Yukawa-type kernel, the Schwarz bound, how to form the four integrals of F12 methods and their timing, and how the auxiliary functions are computed.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="stg/deriv1.html">
+            <span class="link-card-label">Two-electron integrals · Slater-type geminal · First derivatives</span>
+            <span class="link-card-title">Accumulating first derivatives of Slater-type geminal integrals into the gradient</span>
+            <span class="link-card-desc">Computing derivatives with ζ passed and the values obtained when ζ is omitted, the relation to the Yukawa-type gradient, skipping with first-derivative bounds and parallelization, and how to combine the coefficients for the F12 gradient and timing.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="stg/deriv2.html">
+            <span class="link-card-label">Two-electron integrals · Slater-type geminal · Second derivatives</span>
+            <span class="link-card-title">Accumulating second derivatives of Slater-type geminal integrals into the Hessian</span>
+            <span class="link-card-desc">Computing second derivatives with ζ passed, the relation to the Yukawa-type Hessian, skipping with second-derivative bounds and parallelization, and how to combine the coefficients for the F12 Hessian and timing.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Yukawa potential</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="yukawa/jk.html">
+            <span class="link-card-label">Two-electron integrals · Yukawa potential · Integral values</span>
+            <span class="link-card-title">Building a screened exchange matrix from Yukawa potential integrals</span>
+            <span class="link-card-desc">How to pass the parameter ζ and the limits of ζ, the Schwarz bound, how to form the long-range part, exchange matrices of Yukawa-type range-separated hybrid functionals such as CAMY-B3LYP, and differences from the erfc kernel.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="yukawa/deriv1.html">
+            <span class="link-card-label">Two-electron integrals · Yukawa potential · First derivatives</span>
+            <span class="link-card-title">Accumulating first derivatives of Yukawa potential integrals into the gradient</span>
+            <span class="link-card-desc">Splitting the coefficients between the 1/r and Yukawa-type kernels, the values obtained when ζ is omitted, skipping with per-kernel derivative bounds and parallelization, and gradients of Yukawa-type range-separated hybrid functionals and timing.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="yukawa/deriv2.html">
+            <span class="link-card-label">Two-electron integrals · Yukawa potential · Second derivatives</span>
+            <span class="link-card-title">Accumulating second derivatives of Yukawa potential integrals into the Hessian</span>
+            <span class="link-card-desc">Accumulating the 1/r and Yukawa-type second derivatives into the Hessian, the values obtained when ζ is omitted, skipping with per-kernel second-derivative bounds and parallelization, and Hessians of Yukawa-type functionals and timing.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Contact (delta function)</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="delta/contact.html">
+            <span class="link-card-label">Two-electron integrals · Contact (delta function) · Integral values</span>
+            <span class="link-card-title">Computing the two-electron contact term from delta-function integrals</span>
+            <span class="link-card-desc">Properties as a four-center overlap integral and J = K, the relation of the three-center and two-center integrals to overlap integrals, the Schwarz bound, and ⟨δ(r₁₂)⟩ from a closed-shell density matrix together with the two-electron Darwin term and the spin–spin contact term of the Breit–Pauli approximation.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="delta/deriv1.html">
+            <span class="link-card-label">Two-electron integrals · Contact (delta function) · First derivatives</span>
+            <span class="link-card-title">Accumulating first derivatives of delta-function integrals into the gradient</span>
+            <span class="link-card-desc">How to choose the coefficients for the derivative of ¼ tr(DJ), the relation of the three-center and two-center derivatives to the derivatives of overlap integrals, skipping with first-derivative bounds and parallelization, and the term from the change in the density matrix that enters the gradient of the contact term.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="delta/deriv2.html">
+            <span class="link-card-label">Two-electron integrals · Contact (delta function) · Second derivatives</span>
+            <span class="link-card-title">Accumulating second derivatives of delta-function integrals into the Hessian</span>
+            <span class="link-card-desc">Second-derivative shell sets and the handling of (AA|AA), skipping with second-derivative bounds and parallelization, and the five terms of the Hessian of the contact term and the size of the terms from the change in the density matrix.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+
+      <h3 class="guide-group">Interelectronic distance</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="r12/jk.html">
+            <span class="link-card-label">Two-electron integrals · Interelectronic distance · Integral values</span>
+            <span class="link-card-title">Computing ⟨r₁₂⟩ from integrals of the interelectronic distance r₁₂</span>
+            <span class="link-card-desc">Integrals that grow with distance and J ≠ K, why the Schwarz bound cannot be used for a kernel that is not positive definite, differences from the libint2 values, and ⟨Σ r<sub>ij</sub>⟩ from a closed-shell density matrix and ⟨r₁₂⟩ for He with HF and FCI.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="r12/deriv1.html">
+            <span class="link-card-label">Two-electron integrals · Interelectronic distance · First derivatives</span>
+            <span class="link-card-title">Accumulating first derivatives of interelectronic distance r₁₂ integrals into the gradient</span>
+            <span class="link-card-desc">Derivative shell sets and translational invariance, parallelization with OpenMP without the Schwarz bound and timing, and the term from the change in the density matrix, which is larger than the integral-derivative term in the gradient of ⟨Σ r<sub>ij</sub>⟩.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="r12/deriv2.html">
+            <span class="link-card-label">Two-electron integrals · Interelectronic distance · Second derivatives</span>
+            <span class="link-card-title">Accumulating second derivatives of interelectronic distance r₁₂ integrals into the Hessian</span>
+            <span class="link-card-desc">Second-derivative shell sets and the handling of (AA|AA), parallelization with OpenMP without a bound table and timing, and the five terms of the Hessian of ⟨Σ r<sub>ij</sub>⟩ and the size of the terms from the change in the density matrix.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+      </ul>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="index.html"><span class="page-nav-label">← Back</span><span class="page-nav-title">Home page</span></a>
+        <a class="page-nav-next" href="theory.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Theory and implementation notes</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

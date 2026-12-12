@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Example: H₂ with the 6-31G basis set given as arrays | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../overlap/6-31g-inline.html">
+  <link rel="alternate" hreflang="en" href="6-31g-inline.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html" aria-current="true">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../overlap/6-31g-inline.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+                <li><a href="../index.html">Home</a></li>
+                <li><a href="../overlap.html">Overlap integrals</a></li>
+              <li aria-current="page">Example 4</li>
+            </ol>
+          </nav>
+          <nav aria-label="Examples">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="Example 1: Overlap integral of two s-type Gaussians">1</a></li>
+              <li><a href="sto-3g.html" aria-label="Example 2: H₂ with the STO-3G basis set">2</a></li>
+              <li><a href="6-31g-file.html" aria-label="Example 3: H₂ with a 6-31G basis set file">3</a></li>
+              <li><a href="6-31g-inline.html" aria-label="Example 4: H₂ with the 6-31G basis set given as arrays" aria-current="page">4</a></li>
+              <li><a href="scf-integration.html" aria-label="Example 5: Computing the whole overlap matrix from an SCF program">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 4 · API (A)</p>
+        <h1>Example: H₂ with the 6-31G basis set given as arrays</h1>
+        <p class="lead">The 6-31G basis set for hydrogen consists of an s shell contracted from three primitives and an s shell with one primitive.
+      Defining the coordinates and both shells in C++ gives the same 4 × 4 matrix as the <a href="6-31g-file.html">example that uses a basis set file</a>.</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+    <h2>Sample code</h2>
+    <p>The exponents and contraction coefficients are those of 6-31G for hydrogen (data version 1) from the <a href="https://www.basissetexchange.org/">Basis Set Exchange</a>.
+      The original paper is <a href="https://doi.org/10.1063/1.1674902">R. Ditchfield, W. J. Hehre, J. A. Pople, <em>J. Chem. Phys.</em> <strong>54</strong>, 724 (1971)</a>.</p>
+    <div class="code-key" role="group" aria-label="Code legend">
+      <span class="libaoint-api">libaoint API</span>
+      <span class="sample-input">input data and settings</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>h2_631g_inline.cpp</span></div>
+    <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;cstddef&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    <span class="libaoint-api">initialize</span>();
+
+    const std::vector&lt;<span class="libaoint-api">Atom</span>&gt; <span class="sample-input">atoms</span>{
+        <span class="sample-input">{1, 0.0, 0.0, -0.7}, {1, 0.0, 0.0, 0.7}</span>
+    };
+    // H 6-31G, Basis Set Exchange, data version 1 (Ditchfield et al., 1971, DOI 10.1063/1.1674902)
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">inner_s</span>{
+        <span class="sample-input">{18.73113696, 2.825394365, 0.6401216923}</span>,
+        <span class="sample-input">{{0, false, {0.03349460434, 0.2347269535, 0.8137573261}}}</span>,
+        <span class="sample-input">{0.0, 0.0, 0.0}</span>
+    };
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">outer_s{{0.1612777588}, {{0, false, {1.0}}}, {0.0, 0.0, 0.0}}</span>;
+    std::vector&lt;std::vector&lt;<span class="libaoint-api">Shell</span>&gt;&gt; <span class="sample-input">shells_by_element</span>(<span class="sample-input">2</span>);  // the length is the largest Z + 1 (index 0 is unused)
+    <span class="sample-input">shells_by_element</span>[<span class="sample-input">1</span>] = {<span class="sample-input">inner_s</span>, <span class="sample-input">outer_s</span>};             // the atomic number of hydrogen is 1
+    const <span class="libaoint-api">BasisSet</span> <span class="sample-input">basis</span>(<span class="sample-input">atoms</span>, <span class="sample-input">shells_by_element</span>, <span class="sample-input">"6-31G"</span>, <span class="sample-input">true</span>);
+
+    const <span class="libaoint-api">BasisContext</span> context(<span class="sample-input">basis</span>);
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+    std::vector&lt;double&gt; S(nbf * nbf);
+    <span class="libaoint-api">Workspace</span> workspace;
+    const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+    overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);
+
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(8);
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            std::cout &lt;&lt; std::setw(12) &lt;&lt; S[mu * nbf + nu];
+        }
+        std::cout &lt;&lt; '\n';
+    }
+    <span class="libaoint-api">finalize</span>();
+}</code></pre>
+    </div>
+    <h2>Build and run</h2>
+    <p>Save this example as <code>h2_631g_inline.cpp</code> and run it from the repository root.
+      The coordinates and the basis set are contained in the executable. <a href="basic.html#build">How to build libaoint</a></p>
+    <pre><code>c++ -std=c++20 -Iinclude h2_631g_inline.cpp build/libaoint.a -pthread -o h2_631g_inline
+./h2_631g_inline</code></pre>
+    <h2>Results</h2>
+    <pre><code>  1.00000000  0.65829197  0.45453898  0.50876160
+  0.65829197  1.00000000  0.50876160  0.85380521
+  0.45453898  0.50876160  1.00000000  0.65829197
+  0.50876160  0.85380521  0.65829197  1.00000000</code></pre>
+    <p>This is the same matrix as in the <a href="6-31g-file.html">example that uses a basis set file</a>. The rows and columns are ordered as inner_s and outer_s of atom A, then
+      inner_s and outer_s of atom B.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="6-31g-file.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Example 3: H₂ with a 6-31G basis set file</span></a>
+        <a class="page-nav-next" href="scf-integration.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Example 5: Computing the whole overlap matrix from an SCF program</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

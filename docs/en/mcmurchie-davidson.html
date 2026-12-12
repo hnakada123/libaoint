@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Molecular integrals and derivatives by the McMurchie–Davidson method | libaoint</title>
+  <meta name="description" content="Theory and implementation of one- and two-electron integrals and their nuclear-coordinate derivatives by the McMurchie–Davidson method. Covers the Hermite Gaussian expansion E of a two-center Gaussian product, the Boys function and the tetrahedral auxiliary integrals R_tuv, one-electron integrals, three-stage sum-factorization and general two-electron kernels, a numerical example for (dp|ps), and one-pass derivatives by Hermite index shifts.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../mcmurchie-davidson.html">
+  <link rel="alternate" hreflang="en" href="mcmurchie-davidson.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../mcmurchie-davidson.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="theory.html">Theory and implementation notes</a></li>
+            <li aria-current="page">McMurchie–Davidson method</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · MCMURCHIE–DAVIDSON METHOD</p>
+        <h1>Molecular integrals and derivatives by the McMurchie–Davidson method</h1>
+        <p class="lead">This page explains the theory of the McMurchie–Davidson method, which expands the product of two Cartesian Gaussian basis functions into a linear combination of Hermite Gaussians about the product center <span class="math">P</span> and separates the integral into one-dimensional expansion coefficients <span class="math">E<sub>t</sub><sup>ij</sup></span>, which carry the angular momentum, and three-dimensional auxiliary integrals <span class="math">R<sub>tuv</sub></span>, which carry the operator, together with its implementation in libaoint for one-electron integrals, two-/three-center DF, general two-electron kernels and one-pass derivatives.</p>
+      </div>
+      <aside class="def-card" aria-label="Hermite expansion formula">
+        <p class="eyebrow">HERMITE GAUSSIAN EXPANSION</p>
+        <span class="math">Ω<sub>ij</sub>(x) = K<sub>AB,x</sub> Σ<sub>t=0</sub><sup>i+j</sup> E<sub>t</sub><sup>ij</sup> Λ<sub>t</sub>(x<sub>P</sub>, p)</span>
+        <p>The Gaussian product on centers A and B is expanded in the Hermite Gaussians Λ<sub>t</sub> = (∂/∂P<sub>x</sub>)<sup>t</sup> exp(−p x<sub>P</sub><sup>2</sup>) at the product center P, which reduces multicenter integrals to derivatives with respect to the intercenter displacement P − Q.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#principle"><span class="toc-num">01</span>Basic principle</a></li>
+        <li><a href="#hermite-e"><span class="toc-num">02</span>Expansion coefficients E</a></li>
+        <li><a href="#hermite-r"><span class="toc-num">03</span>Boys function and R</a></li>
+        <li><a href="#one-electron"><span class="toc-num">04</span>One-electron integrals</a></li>
+        <li><a href="#two-electron"><span class="toc-num">05</span>Two-electron and 3-stage contraction</a></li>
+        <li><a href="#walkthrough"><span class="toc-num">06</span>(dp|ps) example</a></li>
+        <li><a href="#derivatives"><span class="toc-num">07</span>One-pass derivatives</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>Implementation and references</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="principle" aria-labelledby="principle-title">
+      <h2 class="section-title" id="principle-title"><span class="sec-num">01</span>Basic principle and its place in libaoint</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">E<sup>ij</sup><sub>t</sub> × R<sub>tuv</sub></span><span class="acc-stat-label">Separates the angular momentum of the pair (1D expansion coefficients E) from the operator kernel (3D Hermite integrals R)</span></li>
+        <li><span class="acc-stat-value">Tetrahedral R<sub>tuv</sub></span><span class="acc-stat-label">Compact array of (L + 1)(L + 2)(L + 3) / 6 elements for orders t + u + v ≤ L (<code>hermite.hpp</code>)</span></li>
+        <li><span class="acc-stat-value">320 × degree 7</span><span class="acc-stat-label">Chebyshev table for the Boys function F<sub>m</sub>(T) (&lt; 0.03 ULP) and an exact mid-range recurrence</span></li>
+        <li><span class="acc-stat-value">Shared by three families</span><span class="acc-stat-label">Common foundation of the one-electron integrals, of two-/three-center DF and general two-electron operators, and of the PH+MD method</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 Why expand in Hermite Gaussians</h3>
+        <p>By the Gaussian product theorem, the product of a primitive Cartesian Gaussian on center <span class="math">A</span> and a primitive Cartesian Gaussian on center <span class="math">B</span> is a Gaussian at the product center <span class="math">P = (αA + βB) / p</span> (<span class="math">p = α + β</span>) multiplied by the polynomial <span class="math">(x − A<sub>x</sub>)<sup>i</sup> (x − B<sub>x</sub>)<sup>j</sup></span>. If this is expanded binomially as it stands and inserted into a Coulomb integral, a different integral appears for every power.</p>
+        <p>The idea of McMurchie and Davidson (1978) is to rewrite the polynomial × Gaussian as a linear combination of <strong>Hermite Gaussians</strong>, which are expressed as “derivatives with respect to the center coordinate <span class="math">P<sub>x</sub></span>”:</p>
+        <p class="formula">Λ<sub>t</sub>(x<sub>P</sub>, p) = (∂ / ∂P<sub>x</sub>)<sup>t</sup> exp(−p (x − P<sub>x</sub>)<sup>2</sup>)</p>
+        <p>Because the derivative <span class="math">∂ / ∂P<sub>x</sub></span> can be taken outside the integral sign, any Coulomb integral or general two-body integral, however high the angular momentum, can be computed in a unified way: first evaluate the basic integrals between spherically symmetric <span class="math">(ss)</span> charge distributions (the Boys function <span class="math">F<sub>m</sub>(T)</span> or the general core integrals <span class="math">G<sub>m</sub>(ρ, T)</span>), and then simply contract the auxiliary integrals <span class="math">R<sub>tuv</sub></span>, built from them with a recurrence in the intercenter displacement <span class="math">P − Q</span>, with the expansion coefficients <span class="math">E<sup>ij</sup><sub>t</sub></span>.</p>
+
+        <h3>1.2 The three MD engines in libaoint and how they work with the other methods</h3>
+        <p>libaoint uses the McMurchie–Davidson method in the following three layers.</p>
+        <ul>
+          <li><strong>One-electron integral engine (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>md_1e.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_nuclear.cpp"><code>md_1e_nuclear.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/grid_potential_1e.cpp"><code>grid_potential_1e.cpp</code></a>)</strong>: overlap, kinetic energy, multipoles and opVop are evaluated by a one-dimensional factorization of the <span class="math">t = 0</span> component; nuclear attraction and the electrostatic potential at grid points are evaluated with <span class="math">R<sub>tuv</sub></span> in 4- or 8-charge SIMD and a three-stage Hermite contraction (Section 4).</li>
+          <li><strong>Two-/three-center DF and general two-electron engine (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/df_2center.cpp"><code>df_2center.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>md_general.cpp</code></a>)</strong>: evaluates the two- and three-center integrals for density fitting, and the high-angular-momentum non-Coulomb two-body operators outside the scope of the generated kernels (Gaussian-type geminal, Slater, Yukawa, <span class="math">r<sub>12</sub></span>), up to arbitrary angular momentum (<span class="math">l ≤ 8</span>) with tetrahedral Hermite tables and three-stage sum-factorization (Section 5).</li>
+          <li><strong>Generated PH+MD kernels (see <a href="phmd.html">Two-electron integrals and code generation with the PH+MD method</a> for details)</strong>: for all four-center types of s, p and d (<span class="math">L ≤ 8</span>) and for f shells (<span class="math">L ≤ 7</span>), the Pople–Hehre coordinate rotation creates zero and constant patterns in <span class="math">E</span> and <span class="math">R</span>, and the integrals are evaluated with four-lane SIMD straight-line code in which the recurrences on this page are fully expanded before compilation (the high-angular-momentum range of the Coulomb integrals is handled by <a href="gauss-rys.html">Gauss–Rys quadrature</a>).</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="hermite-e" aria-labelledby="hermite-e-title">
+      <h2 class="section-title" id="hermite-e-title"><span class="sec-num">02</span>Hermite expansion coefficients E<sup>ij</sup><sub>t</sub> and the one-dimensional overlap</h2>
+      <div class="prose acc-prose">
+        <h3>2.1 Three-term recurrence for the expansion coefficients E<sup>ij</sup><sub>t</sub></h3>
+        <p>Along one axis (say the <span class="math">x</span> axis), the product of the primitive Gaussians on center <span class="math">A</span> (exponent <span class="math">α</span>, degree <span class="math">i</span>) and on center <span class="math">B</span> (exponent <span class="math">β</span>, degree <span class="math">j</span>) is expanded exactly as follows, with <span class="math">p = α + β</span>, <span class="math">P<sub>x</sub> = (αA<sub>x</sub> + βB<sub>x</sub>) / p</span> and <span class="math">K<sub>AB,x</sub> = exp(−αβ (A<sub>x</sub> − B<sub>x</sub>)<sup>2</sup> / p)</span>.</p>
+        <p class="formula">(x − A<sub>x</sub>)<sup>i</sup> exp(−α (x − A<sub>x</sub>)<sup>2</sup>) (x − B<sub>x</sub>)<sup>j</sup> exp(−β (x − B<sub>x</sub>)<sup>2</sup>)<br> = K<sub>AB,x</sub> Σ<sub>t=0</sub><sup>i+j</sup> E<sup>ij</sup><sub>t</sub> Λ<sub>t</sub>(x<sub>P</sub>, p)</p>
+        <p>Under the convention that factors out the prefactor <span class="math">K<sub>AB</sub> = K<sub>AB,x</sub> K<sub>AB,y</sub> K<sub>AB,z</sub></span> separately (<code>build_hermite_pair_expansion</code> in <code>hermite.hpp</code> and <code>compute_e_coefficients</code> in <code>md_1e_internal.hpp</code>), the seed is <span class="math">E<sup>00</sup><sub>0</sub> = 1</span> (outside the range, for <span class="math">t &lt; 0</span> or <span class="math">t &gt; i + j</span>, <span class="math">E<sup>ij</sup><sub>t</sub> = 0</span>), and the identity <span class="math">(x − A<sub>x</sub>) Λ<sub>t</sub> = [1 / (2p)] Λ<sub>t+1</sub> + (P<sub>x</sub> − A<sub>x</sub>) Λ<sub>t</sub> + t Λ<sub>t−1</sub></span> gives the following three-term recurrences.</p>
+        <p class="formula">E<sup>i+1,j</sup><sub>t</sub> = [ 1 / (2p) ] E<sup>ij</sup><sub>t−1</sub> + (P<sub>x</sub> − A<sub>x</sub>) E<sup>ij</sup><sub>t</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub><br>E<sup>i,j+1</sup><sub>t</sub> = [ 1 / (2p) ] E<sup>ij</sup><sub>t−1</sub> + (P<sub>x</sub> − B<sub>x</sub>) E<sup>ij</sup><sub>t</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub></p>
+        <p>To avoid the rounding error of subtracting absolute coordinates in <span class="math">P<sub>x</sub> − A<sub>x</sub></span>, the implementation computes these quantities directly from the relative displacements, <span class="math">P<sub>x</sub> − A<sub>x</sub> = −(β / p)(A<sub>x</sub> − B<sub>x</sub>)</span> and <span class="math">P<sub>x</sub> − B<sub>x</sub> = +(α / p)(A<sub>x</sub> − B<sub>x</sub>)</span>. The three-dimensional expansion coefficient is the product over the axes, <span class="math">E<sup>ab</sup><sub>tuv</sub> = E<sup>a<sub>x</sub>b<sub>x</sub></sup><sub>t</sub> E<sup>a<sub>y</sub>b<sub>y</sub></sup><sub>u</sub> E<sup>a<sub>z</sub>b<sub>z</sub></sup><sub>v</sub></span>.</p>
+
+        <h3>2.2 The t = 0 component and the Obara–Saika-type one-dimensional overlap recurrence</h3>
+        <p>When a Hermite Gaussian is integrated over all space <span class="math">(−∞, ∞)</span>, every term with <span class="math">t ≥ 1</span> becomes a surface term of a derivative and vanishes, leaving only <span class="math">t = 0</span>.</p>
+        <p class="formula">∫<sub>−∞</sub><sup>∞</sup> Λ<sub>t</sub>(x<sub>P</sub>, p) dx = √(π / p) · δ<sub>t,0</sub></p>
+        <p>The unnormalized one-dimensional overlap integral therefore equals <span class="math">S<sub>ij</sub> = √(π / p) K<sub>AB,x</sub> E<sup>ij</sup><sub>0</sub></span>. Furthermore, substituting <span class="math">E<sup>ij</sup><sub>1</sub> = [1 / (2p)] (i E<sup>i−1,j</sup><sub>0</sub> + j E<sup>i,j−1</sup><sub>0</sub>)</span> into the <span class="math">t = 0</span> recurrence to eliminate <span class="math">t ≥ 1</span> gives a two-index recurrence that closes in <span class="math">s<sub>ij</sub> = E<sup>ij</sup><sub>0</sub></span> alone (the same form as the Obara–Saika one-dimensional overlap recurrence).</p>
+        <p class="formula">s<sub>00</sub> = 1<br>s<sub>i+1,j</sub> = (P<sub>x</sub> − A<sub>x</sub>) s<sub>ij</sub> + [ 1 / (2p) ] (i s<sub>i−1,j</sub> + j s<sub>i,j−1</sub>)<br>s<sub>i,j+1</sub> = (P<sub>x</sub> − B<sub>x</sub>) s<sub>ij</sub> + [ 1 / (2p) ] (i s<sub>i−1,j</sub> + j s<sub>i,j−1</sub>)</p>
+        <p><code>compute_overlap_1d_dim_t</code> in <code>md_1e.cpp</code> evaluates this closed recurrence directly, so one-electron integrals that do not involve the Coulomb potential need no Hermite tables for <span class="math">t ≥ 1</span>.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="hermite-r" aria-labelledby="hermite-r-title">
+      <h2 class="section-title" id="hermite-r-title"><span class="sec-num">03</span>Boys function and tetrahedral Hermite Coulomb integrals R<sub>tuv</sub></h2>
+      <div class="prose acc-prose">
+        <h3>3.1 High-accuracy three-region evaluation of the Boys function F<sub>m</sub>(T)</h3>
+        <p>The Boys function <span class="math">F<sub>m</sub>(T) = ∫<sub>0</sub><sup>1</sup> t<sup>2m</sup> exp(−T t<sup>2</sup>) dt</span> (<span class="math">m ≤ 15</span>), the basic integral of the Coulomb interaction, is evaluated in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/boys_eval.hpp"><code>src/engine/boys_eval.hpp</code></a> in three regions according to the size of the argument <span class="math">T ≥ 0</span>.</p>
+        <ul>
+          <li><strong>Small-to-medium region (<span class="math">0 ≤ T &lt; 40</span>)</strong>: the interval is divided into 320 equally spaced cells of width <span class="math">ΔT = 0.125</span>, and for each cell and each order <span class="math">m ∈ [0, 15]</span> a degree-7 polynomial, economized in multiprecision arithmetic (<code>tools/gen_chebyshev_boys_grid.py</code>), is evaluated directly by Horner's method (in four-lane SIMD, a 2×2 unpack plus seven FMA stages, which avoids the microcoded <code>vgatherdpd</code>). The maximum absolute error is <span class="math">2.53 × 10<sup>−18</sup></span> (less than <span class="math">0.03</span> ULP).</li>
+          <li><strong>Transition region (<span class="math">40 ≤ T &lt; 72</span>; nuclear attraction and general two-body kernels, which need high orders m)</strong>: for <span class="math">T ≥ 40</span>, <span class="math">erf(√T) = 1</span> holds exactly in double precision, so <span class="math">F<sub>0</sub>(T) = ½√(π / T)</span>; at high orders, however (for example <span class="math">m = 12</span> in the second derivatives of one-electron integrals), the <span class="math">exp(−T)</span> term that the asymptotic formula drops still amounts to a relative <span class="math">1.14 × 10<sup>−7</sup></span> at <span class="math">T = 40</span>. <code>boys_func_exact_midrange</code> (the SIMD version is in <code>boys_exact_simd.hpp</code>) therefore runs the recurrence
+            <p class="formula">F<sub>m+1</sub>(T) = [ (2m + 1) F<sub>m</sub>(T) − exp(−T) ] / (2T)</p>
+            upward. Because <span class="math">(2m + 1) / (2T) &lt; 1</span>, even the upward recurrence causes neither cancellation nor error amplification.</li>
+          <li><strong>Large-T asymptotic region (<span class="math">T ≥ 72</span>, or <span class="math">T ≥ 40</span> for low-order ERIs)</strong>: <span class="math">exp(−T)</span> falls below the double-precision rounding limit, so the values are built up quickly from <span class="math">F<sub>0</sub>(T) = ½√(π / T)</span> with the exponential-free asymptotic recurrence <span class="math">F<sub>m+1</sub>(T) = (2m + 1) F<sub>m</sub>(T) / (2T)</span>.</li>
+        </ul>
+
+        <h3>3.2 The R<sup>(m)</sup><sub>tuv</sub> recurrence on a compact tetrahedral array</h3>
+        <p>The auxiliary integrals <span class="math">R<sup>(m)</sup><sub>tuv</sub>(ρ, P − Q)</span> are raised in <span class="math">(t, u, v)</span> starting from the seeds <span class="math">R<sup>(m)</sup><sub>000</sub></span>, multiplying by the components of <span class="math">P − Q</span> and consuming one auxiliary order <span class="math">m</span> at each step.</p>
+        <p class="formula">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T), T = ρ |P − Q|<sup>2</sup><br>R<sup>(m)</sup><sub>t+1,u,v</sub> = (P<sub>x</sub> − Q<sub>x</sub>) R<sup>(m+1)</sup><sub>t,u,v</sub> + t R<sup>(m+1)</sup><sub>t−1,u,v</sub></p>
+        <p>The <span class="math">u, v</span> axes have the same form, and what is finally needed is the <span class="math">m = 0</span> set <span class="math">R<sub>tuv</sub> ≡ R<sup>(0)</sup><sub>tuv</sub></span> (<span class="math">t + u + v ≤ L</span>). <code>TetrahedralHermiteTables</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/hermite.hpp"><code>src/engine/hermite.hpp</code></a> precomputes, on first use at run time, a compact tetrahedral numbering of only <span class="math">N<sub>H</sub>(L) = (L + 1)(L + 2)(L + 3) / 6</span> elements, about one sixth of the cubic array <span class="math">(L + 1)<sup>3</sup></span>, together with the parent links (<code>lower1</code>, <code>lower2</code>, <code>axis</code>, <code>coef</code>), and <code>eval_tetrahedral_hermite_r</code> updates the table step by step in the order <span class="math">m = L → 0</span> using two ping-pong buffers (the same template code is shared by <code>double</code>, four-lane <code>Vec4d</code> and eight-lane <code>Vec8d</code>).</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="one-electron" aria-labelledby="one-electron-title">
+      <h2 class="section-title" id="one-electron-title"><span class="sec-num">04</span>Application to one-electron integrals: 1D factorization and multi-charge SIMD</h2>
+      <div class="prose acc-prose">
+        <h3>4.1 Integrals that need only one-dimensional tables (overlap, kinetic energy, multipoles, opVop)</h3>
+        <p>One-electron operators that contain no Coulomb kernel separate along the <span class="math">x, y, z</span> axes, so they can be computed solely from combinations of the one-dimensional overlap tables <span class="math">s<sub>ij</sub></span> of Section 2.2, extended by <span class="math">+1, +2</span> in degree where needed (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/one_electron.cpp"><code>src/engine/one_electron.cpp</code></a>).</p>
+        <ul>
+          <li><strong>Overlap integral</strong>: <span class="math">⟨a | b⟩ = (π / p)<sup>3/2</sup> K<sub>AB</sub> s<sup>x</sup><sub>a<sub>x</sub>b<sub>x</sub></sub> s<sup>y</sup><sub>a<sub>y</sub>b<sub>y</sub></sub> s<sup>z</sup><sub>a<sub>z</sub>b<sub>z</sub></sub></span> (<a href="overlap.html#algorithm">overlap-integral algorithm</a>).</li>
+          <li><strong>Kinetic energy integral</strong>: the one-dimensional factor <span class="math">D<sup>x</sup><sub>ij</sub> = −2β<sup>2</sup> s<sup>x</sup><sub>i,j+2</sub> + β(2j + 1) s<sup>x</sup><sub>ij</sub> − ½ j(j − 1) s<sup>x</sup><sub>i,j−2</sub></span>, obtained by applying <span class="math">−½ (d<sup>2</sup> / dx<sup>2</sup>)</span> to the right-hand primitive, is built from the extended table <span class="math">s<sub>i, j+2</sub></span>, and the integral is evaluated as <span class="math">(π / p)<sup>3/2</sup> K<sub>AB</sub> (D<sup>x</sup> s<sup>y</sup> s<sup>z</sup> + s<sup>x</sup> D<sup>y</sup> s<sup>z</sup> + s<sup>x</sup> s<sup>y</sup> D<sup>z</sup>)</span>.</li>
+          <li><strong>Electric multipoles and opVop</strong>: the moments about the origin <span class="math">O</span>, <span class="math">⟨a | (x − O<sub>x</sub>)<sup>k</sup> | b⟩</span>, are computed from binomial shifts of the same one-dimensional integrals, and spherical multipoles are projected with the Perez–Jordá–Yang recurrence for real regular solid harmonics. The relativistic potential term <code>opVop</code> is evaluated by combining the angular-momentum shifts <span class="math">l ± 1</span> produced by the momentum operator with the nuclear attraction.</li>
+        </ul>
+
+        <h3>4.2 Nuclear attraction, electrostatic potential and three-stage Hermite sum-factorization</h3>
+        <p>The nuclear attraction potential of a set of nuclei at positions <span class="math">C<sub>c</sub></span> with charges <span class="math">Z<sub>c</sub></span> (and the electrostatic potential at an arbitrary grid point <span class="math">R<sub>G</sub></span>) is given by the McMurchie–Davidson formula in which the electron-2 side is treated as a point charge with exponent <span class="math">∞</span> (reduced exponent <span class="math">ρ → p</span>, <span class="math">T<sub>c</sub> = p |P − C<sub>c</sub>|<sup>2</sup></span>). (For a finite Gaussian nucleus <span class="math">exp(−ζ r<sup>2</sup>)</span> or the range-separated kernel <span class="math">erf(ωr)/r</span>, the exponent is scaled as <span class="math">p → pζ/(p + ζ)</span> or <span class="math">pω<sup>2</sup>/(p + ω<sup>2</sup>)</span>; <a href="guide/matrices.html#algorithm">Embedding guide 04</a>.)</p>
+        <p class="formula">⟨a | V | b⟩ = (2π / p) K<sub>AB</sub> Σ<sub>t+u+v ≤ l<sub>a</sub>+l<sub>b</sub></sub> E<sup>a<sub>x</sub>b<sub>x</sub></sup><sub>t</sub> E<sup>a<sub>y</sub>b<sub>y</sub></sup><sub>u</sub> E<sup>a<sub>z</sub>b<sub>z</sub></sup><sub>v</sub><br> × [ Σ<sub>c</sub> (−Z<sub>c</sub>) R<sub>tuv</sub>(p, P − C<sub>c</sub>) ]</p>
+        <p><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_nuclear.cpp"><code>src/engine/md_1e_nuclear.cpp</code></a> speeds this up in the following two steps.</p>
+        <ol class="steps">
+          <li><div><strong>SIMD batching of point charges and presummation of R<sub>tuv</sub>.</strong> The structure of the <span class="math">R<sub>tuv</sub></span> recurrence does not depend on the charge position, so four (<code>Vec4d</code>) or eight (<code>Vec8d</code>) nuclei are placed in the SIMD lanes and their <span class="math">R<sub>tuv</sub></span> are built simultaneously. For undifferentiated integrals, the weighted sum over all nuclei <span class="math">R<sup>sum</sup><sub>tuv</sub> = Σ<sub>c</sub> (−Z<sub>c</sub>) R<sub>tuv</sub>(p, P − C<sub>c</sub>)</span> is completed first, so the subsequent <span class="math">E × R</span> contraction is needed only once per primitive pair, regardless of the number of atoms.</div></li>
+          <li><div><strong>Three-stage Hermite sum-factorization (<span class="math">O(l<sup>7</sup>) → O(l<sup>5</sup>)</span>).</strong> Running the triple sum <span class="math">Σ<sub>tuv</sub></span> as it stands for every pair of Cartesian components <span class="math">(a, b)</span> makes the operation count grow rapidly at high angular momentum, so <span class="math">T<sub>1</sub>(a<sub>z</sub>, b<sub>z</sub>; t, u) = Σ<sub>v</sub> E<sup>a<sub>z</sub>b<sub>z</sub></sup><sub>v</sub> R<sub>tuv</sub></span> (<code>build_t1_z_table</code>) is first formed along the <span class="math">z</span> axis, and the contraction then proceeds in stages along the <span class="math">y</span> axis and then the <span class="math">x</span> axis.</div></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap section" id="two-electron" aria-labelledby="two-electron-title">
+      <h2 class="section-title" id="two-electron-title"><span class="sec-num">05</span>Four-center two-electron integrals, three-stage contraction and extension to general two-body kernels</h2>
+      <div class="prose acc-prose">
+        <h3>5.1 Hermite expansion of four-center two-electron integrals</h3>
+        <p>Both the bra pair <span class="math">(ab|</span> (product center <span class="math">P</span>, exponent sum <span class="math">p</span>) and the ket pair <span class="math">|cd)</span> (product center <span class="math">Q</span>, exponent sum <span class="math">q</span>) are expanded in Hermite Gaussians. The ket-side derivative <span class="math">∂ / ∂Q<sub>x</sub> = −∂ / ∂(P<sub>x</sub> − Q<sub>x</sub>)</span> has the opposite sign to the derivative with respect to <span class="math">P − Q</span>, so the ket-side Hermite orders <span class="math">(τ, μ, ν)</span> carry the sign factor <span class="math">(−1)<sup>τ+μ+ν</sup></span>.</p>
+        <p class="formula">(ab | g(r<sub>12</sub>) | cd) = [ 2π<sup>5/2</sup> / (pq √(p + q)) ] K<sub>AB</sub> K<sub>CD</sub><br> × Σ<sub>tuv</sub> E<sup>ab</sup><sub>tuv</sub> Σ<sub>τμν</sub> (−1)<sup>τ+μ+ν</sup> E<sup>cd</sup><sub>τμν</sub> R<sub>t+τ, u+μ, v+ν</sub></p>
+        <p>Here <span class="math">R<sub>T,U,V</sub></span> (<span class="math">T + U + V ≤ L = l<sub>a</sub> + l<sub>b</sub> + l<sub>c</sub> + l<sub>d</sub></span>) is built with exactly the same tetrahedral recurrence as in Section 3.2, <code>eval_tetrahedral_hermite_r</code>, from the seeds <span class="math">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> G<sub>m</sub>(ρ, T)</span>, which are the core integrals <span class="math">G<sub>m</sub>(ρ, T) = (−∂ / ∂T)<sup>m</sup> G<sub>0</sub>(ρ, T)</span> of the isotropic two-body operator <span class="math">g(r<sub>12</sub>)</span> multiplied by <span class="math">(−2ρ)<sup>m</sup></span> (for the Coulomb kernel <span class="math">g(r) = 1/r</span>, <span class="math">G<sub>m</sub>(ρ, T) = F<sub>m</sub>(T)</span>).</p>
+
+        <h3>5.2 Three-stage sum-factorization and 4-ket SIMD in the general two-electron engine</h3>
+        <p><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>src/engine/md_general.cpp</code></a> precomputes <span class="math">Ẽ<sup>cd</sup><sub>τ</sub> = (−1)<sup>τ</sup> E<sup>cd</sup><sub>τ</sub></span> (<code>HermitePairExpansion::E_neg</code>), the expansion coefficients of the ket primitive pairs with the sign folded in, evaluates the core integrals <span class="math">G<sub>m</sub></span> and the tetrahedral <span class="math">R<sub>T,U,V</sub></span> for four ket primitive pairs at a time in four-lane SIMD (<code>Vec4d</code>), and then contracts them with the following two phases of three-stage sum-factorization.</p>
+        <ul>
+          <li><strong>Three-stage contraction on the ket side (<code>contract_hermite_ket_3stage</code>)</strong>: for the <span class="math">R<sub>t+τ, u+μ, v+ν</sub></span> of each combination of primitive pairs, <span class="math">Ẽ<sup>cd</sup></span> is contracted one axis at a time in the order <span class="math">z<sub>ket</sub>(ν) → y<sub>ket</sub>(μ) → x<sub>ket</sub>(τ)</span>, and the result is accumulated into the intermediate matrix <span class="math">Y[h<sub>bra</sub>, cd]</span> (size <span class="math">N<sub>H</sub>(l<sub>a</sub> + l<sub>b</sub>) × n<sub>cd</sub></span>), which lies outside the bra primitive-pair loop.</li>
+          <li><strong>Three-stage contraction on the bra side</strong>: once the ket loop has completed, <span class="math">Y[h<sub>bra</sub>, cd]</span> is multiplied by <span class="math">E<sup>ab</sup><sub>t</sub>, E<sup>ab</sup><sub>u</sub>, E<sup>ab</sup><sub>v</sub></span> of the same bra primitive pair in the order <span class="math">x<sub>bra</sub>(t) → y<sub>bra</sub>(u) → z<sub>bra</sub>(v)</span> and accumulated into the final <span class="math">(ab|cd)</span> block. This removes the waste of expanding the bra Cartesian components inside the ket primitive-pair loop.</li>
+        </ul>
+
+        <h3>5.3 Supported general two-body kernels G<sub>m</sub>(ρ, T) and the two-/three-center DF evaluators</h3>
+        <p><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/two_body_core.cpp"><code>src/engine/two_body_core.cpp</code></a> provides scalar and four-lane SIMD versions of <span class="math">G<sub>m</sub>(ρ, T)</span> for linear combinations of nine basic kernel terms (<code>KernelKind</code>: <code>coulomb</code>, <code>erf_coulomb</code>, the Gaussian-type geminals <code>gaussian</code> / <code>gaussian_coulomb</code> / <code>r2_gaussian</code>, <code>delta</code>, <code>r12</code>, <code>yukawa</code>, <code>slater</code>). (For the closed-form expressions of <span class="math">G<sub>m</sub></span> for each kernel, see the <a href="geminal/f12.html#algorithm">geminal</a>, <a href="yukawa/jk.html#algorithm">Yukawa</a>, <a href="stg/f12.html#algorithm">Slater</a> and <a href="r12/jk.html#algorithm">interelectronic distance</a> guides.) For the Yukawa and Slater kernels in particular, a homogeneous-projective boundary-value method (<span class="math">T ≤ 30</span>) and the Thomas tridiagonal method (large <span class="math">T</span> / high orders) evaluate all orders stably, avoiding the divisions of the downward recurrence and the cancellation of the upward recurrence.</p>
+        <p>In addition, in the two-center integrals <span class="math">(P | W | Q)</span> that use the auxiliary basis (<code>BraKet::xs_xs</code>), the pair on either side has no offset between two centers (single center, <span class="math">PA = 0</span>), so <code>SingleCenterHermiteShell</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/df_2center.cpp"><code>df_2center.cpp</code></a> contracts directly from <span class="math">R<sub>tuv</sub></span> to the output space with a sparse CSR slot table that builds in the harmonicity of the real spherical harmonics (the property that, because <span class="math">∇<sup>2</sup> S<sub>lm</sub> = 0</span>, all even-order terms with <span class="math">t + u + v &lt; l</span> vanish).</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="walkthrough" aria-labelledby="walkthrough-title">
+      <h2 class="section-title" id="walkthrough-title"><span class="sec-num">06</span>Worked McMurchie–Davidson numerical example for the (dp|ps) quartet</h2>
+      <div class="prose acc-prose">
+        <p>For exactly the same single-primitive Coulomb quartet <span class="math">(dp|ps)</span> as in <a href="gauss-rys.html#walkthrough">Gauss–Rys quadrature (Section 04)</a> and <a href="phmd.html#walkthrough">the PH+MD method (Section 04)</a> (unnormalized: <span class="math">A = (0, 0, 0), α = 1.8, l<sub>a</sub> = 2</span>; <span class="math">B = (0.5, −0.3, 1.1), β = 1.1, l<sub>b</sub> = 1</span>; <span class="math">C = (1.4, 0.9, −0.4), γ = 1.2, l<sub>c</sub> = 1</span>; <span class="math">D = (2.1, −0.6, 0.7), δ = 0.7, l<sub>d</sub> = 0</span>), this section computes the leading component <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> with the plain McMurchie–Davidson method, without any coordinate rotation.</p>
+        <ul>
+          <li>Common skeleton: <span class="math">p = 2.9</span>, <span class="math">q = 1.9</span>, <span class="math">ρ = 5.51 / 4.8 ≈ 1.147916666666667</span>, <span class="math">T = ρ |P − Q|<sup>2</sup> ≈ 2.913554181790684</span></li>
+          <li>Prefactor (including <span class="math">K<sub>AB</sub> K<sub>CD</sub></span>): <span class="math">pref = [ 2π<sup>5/2</sup> / (pq √(p + q)) ] K<sub>AB</sub> K<sub>CD</sub> ≈ 0.175434006438916</span></li>
+          <li>Geometric quantities along the <span class="math">x</span> axis: <span class="math">P<sub>x</sub> − A<sub>x</sub> ≈ 0.189655172413793</span>, <span class="math">P<sub>x</sub> − B<sub>x</sub> ≈ −0.310344827586207</span>, <span class="math">1 / (2p) ≈ 0.172413793103448</span>; <span class="math">Q<sub>x</sub> − C<sub>x</sub> ≈ 0.257894736842105</span>, <span class="math">1 / (2q) ≈ 0.263157894736842</span>; <span class="math">P<sub>x</sub> − Q<sub>x</sub> ≈ −1.468239564428312</span></li>
+        </ul>
+        <p>For the component <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span>, all powers along the <span class="math">y, z</span> axes are 0 (<span class="math">E<sup>00</sup><sub>0</sub> = 1</span>), so only the terms with <span class="math">u = v = μ = ν = 0</span> survive. The seeds <span class="math">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T)</span> are first formed from <span class="math">F<sub>0</sub>(T), …, F<sub>4</sub>(T)</span>, and the recurrence of Section 3.2 then gives <span class="math">R<sub>t,0,0</sub></span> (<span class="math">0 ≤ t ≤ 4</span>).</p>
+      </div>
+
+      <h3 class="acc-caption">Table 6-1. Boys function, seeds R<sup>(m)</sup><sub>000</sub> and x-axis Hermite integrals R<sub>t,0,0</sub> (T = 2.913554181790684)</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Boys function and x-axis Hermite Coulomb integrals R_{t,0,0}">
+        <thead>
+          <tr><th scope="col" class="num">Order m / t</th><th scope="col" class="num">F<sub>m</sub>(T)</th><th scope="col" class="num">Seed R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T)</th><th scope="col" class="num">R<sub>t,0,0</sub> ≡ R<sup>(0)</sup><sub>t,0,0</sub></th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">0</td><td class="num">5.110049618773493e−01</td><td class="num">5.110049618773493e−01</td><td class="num">5.110049618773493e−01</td></tr>
+          <tr><td class="num">1</td><td class="num">7.837892767579879e−02</td><td class="num">−1.799449547890213e−01</td><td class="num">2.642023020405050e−01</td></tr>
+          <tr><td class="num">2</td><td class="num">3.103671921884073e−02</td><td class="num">1.635899130479039e−01</td><td class="num">1.727103061669874e−01</td></tr>
+          <tr><td class="num">3</td><td class="num">1.731581650955025e−02</td><td class="num">−2.095386041429325e−01</td><td class="num">−5.735182319884485e−02</td></tr>
+          <tr><td class="num">4</td><td class="num">1.148567256720009e−02</td><td class="num">3.190934281628267e−01</td><td class="num">−7.366005060576597e−01</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>Next, the bra-side <span class="math">E<sup>2,1</sup><sub>t</sub></span> (<span class="math">t = 0, 1, 2, 3</span>) obtained with the three-term recurrence of Section 2.1 and the signed ket-side coefficients <span class="math">(−1)<sup>τ</sup> E<sup>1,0</sup><sub>τ</sub></span> (<span class="math">Q<sub>x</sub> − C<sub>x</sub> ≈ 0.257894736842105</span> for <span class="math">τ = 0</span> and <span class="math">−1 / (2q) ≈ −0.263157894736842</span> for <span class="math">τ = 1</span>) are multiplied by <span class="math">R<sub>t+τ,0,0</sub></span>, and all eight terms are summed.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 6-2. (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) from the eight-term contraction E<sup>2,1</sup><sub>t</sub> × (−1)<sup>τ</sup> E<sup>1,0</sup><sub>τ</sub> × R<sub>t+τ,0,0</sub></h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Eight-term Hermite contraction for (d_xx p_x | p_x s)">
+        <thead>
+          <tr><th scope="col" class="num">Bra order t</th><th scope="col" class="num">E<sup>2,1</sup><sub>t</sub></th><th scope="col" class="num">τ = 0 term (pref · E<sup>2,1</sup><sub>t</sub> E<sup>1,0</sup><sub>0</sub> R<sub>t,0,0</sub>)</th><th scope="col" class="num">τ = 1 term (−pref · E<sup>2,1</sup><sub>t</sub> E<sup>1,0</sup><sub>1</sub> R<sub>t+1,0,0</sub>)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">0</td><td class="num">7.277871171429660e−04</td><td class="num">1.682618817585251e−05</td><td class="num">−8.877100691888255e−06</td></tr>
+          <tr><td class="num">1</td><td class="num">7.508507933904628e−02</td><td class="num">8.975248917847971e−04</td><td class="num">−5.986901087918154e−04</td></tr>
+          <tr><td class="num">2</td><td class="num">2.050104555332320e−03</td><td class="num">1.601955785982195e−05</td><td class="num">5.428169796321945e−06</td></tr>
+          <tr><td class="num">3</td><td class="num">5.125261388330803e−03</td><td class="num">−1.329901600098878e−05</td><td class="num">1.742923065006495e−04</td></tr>
+          <tr><th scope="row" colspan="3">Sum of all 8 terms (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</th><td class="num"><strong>4.892248886327505e−04</strong></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>The resulting value <span class="math">4.892248886327505 × 10<sup>−4</sup></span> agrees with the three-point quadrature sum <span class="math">4.892248886327511 × 10<sup>−4</sup></span> of <a href="gauss-rys.html#walkthrough">Gauss–Rys quadrature (Table 4-2)</a> and with the output <span class="math">4.892248886327514 × 10<sup>−4</sup></span> of the C++ general MD evaluator <code>compute_quartet_general</code> down to the last bits of double precision (<span class="math">&lt; 10<sup>−18</sup></span>).</p>
+        <p>With plain MD and no coordinate rotation, however, nonzero products <span class="math">E<sub>bra</sub> × E<sub>ket</sub> × R</span> appear in a total of <strong>648 terms</strong> over all 54 components of <span class="math">(dp|ps)</span>. The <a href="phmd.html#walkthrough">PH+MD method</a> statically eliminates the zero terms of <span class="math">E</span> through the coordinate rotation and thereby evaluates the same quartet with fewer terms and shared accumulators.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="derivatives" aria-labelledby="derivatives-title">
+      <h2 class="section-title" id="derivatives-title"><span class="sec-num">07</span>One-pass nuclear-coordinate derivatives in the Hermite representation</h2>
+      <div class="prose acc-prose">
+        <h3>7.1 Derivatives of the expansion coefficients E and one-pass first derivatives for general two-body kernels</h3>
+        <p>Applying the center derivative of a primitive Gaussian, <span class="math">∂g<sub>i</sub> / ∂A<sub>x</sub> = 2α g<sub>i+1</sub> − i g<sub>i−1</sub></span>, directly to the Hermite expansion shows that the expansion coefficients of a differentiated shell are linear combinations of the same <span class="math">E</span> table extended one degree higher (two for second derivatives).</p>
+        <p class="formula">∂(K<sub>AB,x</sub> E<sup>ij</sup><sub>t</sub>) / ∂A<sub>x</sub> = K<sub>AB,x</sub> (2α E<sup>i+1,j</sup><sub>t</sub> − i E<sup>i−1,j</sup><sub>t</sub>)</p>
+        <p><code>compute_quartet_general_deriv1</code> in <code>md_general.cpp</code> uses this property: for each primitive quartet it builds the core integrals <span class="math">G<sub>m</sub></span> and the tetrahedral table <span class="math">R<sub>tuv</sub></span> up to order <span class="math">L + 1</span> <strong>only once</strong>, contracts them with the precomputed derivative coefficient tables <code>PairExpansionDeriv1</code> and obtains the gradients on all requested centers in one pass (the most expensive center is dropped and recovered by translational invariance).</p>
+
+        <h3>7.2 Hermite index shifts for point-charge derivatives and two-center DF derivatives</h3>
+        <p>The strength of the Hermite Gaussian representation stands out even more in the <strong>derivatives of the nuclear attraction with respect to the nuclear (point-charge) positions <span class="math">C<sub>c</sub></span></strong> and in the <strong>center derivatives of the two-center DF integrals <span class="math">(P | W | Q)</span></strong>. Because <span class="math">R<sub>tuv</sub></span> is itself defined by derivatives with respect to <span class="math">P − C<sub>c</sub></span> (or <span class="math">P − Q</span>), a center derivative is <strong>nothing more than a shift of the index by one, without even a multiplication by a coefficient</strong>.</p>
+        <p class="formula">∂R<sub>tuv</sub>(p, P − C<sub>c</sub>) / ∂C<sub>c,x</sub> = −R<sub>t+1,u,v</sub>(p, P − C<sub>c</sub>)<br>∂<sup>2</sup>R<sub>tuv</sub>(p, P − C<sub>c</sub>) / ∂C<sub>c,x</sub> ∂C<sub>c,y</sub> = +R<sub>t+1,u+1,v</sub>(p, P − C<sub>c</sub>)</p>
+        <p><code>TetrahedralHermiteTables&lt;MaxOrder, true&gt;</code> holds the arrays <code>shift1</code> and <code>shift2</code> of the tetrahedral indices reached from each tetrahedral element <span class="math">(t, u, v)</span> by stepping <span class="math">+e<sub>λ</sub></span> (three directions) and <span class="math">+e<sub>λ</sub> + e<sub>μ</sub></span> (six components). <code>compute_nuclear_deriv1_1pass</code> and <code>compute_nuclear_deriv2_1pass</code> (<code>md_1e_nuclear.cpp</code>) and <code>df_2center.cpp</code> evaluate <span class="math">R<sub>tuv</sub></span> of order <span class="math">L + d</span> (<span class="math">d ∈ {1, 2}</span>) only once and then assemble the first and second derivatives for all charges and all centers in one go, simply by looking up the index tables (the second-order cross derivatives between two different point charges are identically 0, so they are not computed and a shared zero block is returned).</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>Implementation file map and references</h2>
+      <h3 class="acc-caption">Table 8-1. Implementation files of the McMurchie–Davidson engines in libaoint</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Implementation files of the McMurchie–Davidson engines">
+        <thead><tr><th scope="col">File</th><th scope="col">Main functions and roles</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/hermite.hpp"><code>src/engine/hermite.hpp</code></a></th><td>Compact tetrahedral Hermite recurrence tables <code>TetrahedralHermiteTables</code>, the shared scalar/SIMD <code>eval_tetrahedral_hermite_r</code>, the primitive-pair expansion <code>build_hermite_pair_expansion</code> and the 3-stage ket contraction <code>contract_hermite_ket_3stage</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/boys_eval.hpp"><code>src/engine/boys_eval.hpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/boys_exact_simd.hpp"><code>boys_exact_simd.hpp</code></a></th><td>Scalar / 4-lane SIMD evaluation of the Boys function with a 320-interval degree-7 Chebyshev table, the exact mid-range upward recurrence (<span class="math">40 ≤ T &lt; 72</span>) and the asymptotic formula (the table is generated by <code>tools/gen_chebyshev_boys_grid.py</code>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/one_electron.cpp"><code>one_electron.cpp</code></a></th><td>Evaluation of overlap, kinetic energy (one-pass derivatives of order 0–2), Cartesian/spherical multipoles and <code>opVop</code> by 1D factorization</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_nuclear.cpp"><code>src/engine/md_1e_nuclear.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/grid_potential_1e.cpp"><code>grid_potential_1e.cpp</code></a></th><td>Nuclear attraction, finite Gaussian nuclei and the electrostatic potential at arbitrary grid points, with their one-pass first and second derivatives, by 4/8-charge SIMD batches and 3-stage Hermite sum-factorization</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/two_body_core.cpp"><code>src/engine/two_body_core.cpp</code></a></th><td>Scalar / 4-lane SIMD core integrals <span class="math">G<sub>m</sub>(ρ, T)</span> of the general isotropic two-body kernel <code>TwoBodyKernel</code> (Coulomb, erf, Gaussian-type geminal, Yukawa, Slater, <span class="math">r<sub>12</sub></span>, <span class="math">δ</span>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>src/engine/md_general.cpp</code></a></th><td>4-center McMurchie–Davidson evaluator <code>compute_quartet_general</code> for general two-body kernels and its one-pass first derivative <code>compute_quartet_general_deriv1</code> (<span class="math">l ≤ 8</span>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/df_2center.cpp"><code>src/engine/df_2center.cpp</code></a></th><td>2-center DF (derivative orders 0–2) and 3-center DF evaluators based on a sparse CSR single-center Hermite contraction that exploits the harmonicity of the real spherical harmonics</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_reference.cpp"><code>tests/test_reference.cpp</code></a></th><td>Cross-check tests against an independent quadruple-precision (<code>__float128</code>) McMurchie–Davidson reference implementation (<code>tests/reference_1e.hpp</code>, <code>reference_eri.hpp</code>, <code>reference_kernels.hpp</code>)</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>References</h3>
+        <ol>
+          <li>L. E. McMurchie, E. R. Davidson, <em>&ldquo;One- and two-electron integrals over Cartesian Gaussian functions&rdquo;</em>, J. Comput. Phys. <strong>26</strong>, 218–231 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90092-X">10.1016/0021-9991(78)90092-X</a>.</li>
+          <li>S. Obara, A. Saika, <em>&ldquo;Efficient recursive computation of molecular integrals over Cartesian Gaussian functions&rdquo;</em>, J. Chem. Phys. <strong>84</strong>, 3963–3974 (1986). DOI: <a href="https://doi.org/10.1063/1.450106">10.1063/1.450106</a>.</li>
+          <li>J. M. Pérez-Jordá, W. Yang, <em>&ldquo;A concise redefinition of the solid spherical harmonics and its use in fast multipole methods&rdquo;</em>, J. Chem. Phys. <strong>104</strong>, 8003–8006 (1996). DOI: <a href="https://doi.org/10.1063/1.471517">10.1063/1.471517</a>.</li>
+          <li>T. Helgaker, P. Jørgensen, J. Olsen, <em>Molecular Electronic-Structure Theory</em>, John Wiley &amp; Sons, Chichester (2000), Chapter 9.</li>
+          <li>S. Ten-no, <em>&ldquo;Initiation of explicitly correlated Slater-type geminal theory&rdquo;</em>, Chem. Phys. Lett. <strong>398</strong>, 56–61 (2004). DOI: <a href="https://doi.org/10.1016/j.cplett.2004.09.041">10.1016/j.cplett.2004.09.041</a>.</li>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="guide/matrices.html#algorithm"><span class="page-nav-label">← Related guide</span><span class="page-nav-title">Algorithm for one-electron matrices (kinetic energy and nuclear attraction)</span></a>
+        <a class="page-nav-next" href="phmd.html"><span class="page-nav-label">Next note →</span><span class="page-nav-title">Two-electron integrals and code generation with the PH+MD method</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

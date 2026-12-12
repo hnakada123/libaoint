@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rigorous screening of integrals and derivatives with Cauchy–Schwarz upper bounds | libaoint</title>
+  <meta name="description" content="Explains the conditions under which the Cauchy–Schwarz inequality holds for positive-definite two-body kernels, the coverage tables for all operators in “Supported integrals” on index.html, derivative orders 0–2, and 4c/3c/2c DF, the target-basis folded diagonal self-integrals, the enumeration over multiple sorted lists with early termination in O(N_sh^2) memory, and translational invariance with cumulative error-budget management.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../schwarz-screening.html">
+  <link rel="alternate" hreflang="en" href="schwarz-screening.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+  <style>
+    .sc-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.14rem 0.48rem;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      line-height: 1.3;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .sc-ok   { background: #dff1ec; color: #0a524a; border-color: #b4dbd1; }
+    .sc-cond { background: #e4edf9; color: #17498a; border-color: #bcd0ec; }
+    .sc-no   { background: #f2f4f3; color: #5a6a70; border-color: #d6dfdc; }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="build.html">Build</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="api.html">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../schwarz-screening.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="theory.html">Theory and implementation notes</a></li>
+            <li aria-current="page">Rigorous screening with Cauchy–Schwarz upper bounds</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · CAUCHY–SCHWARZ SCREENING</p>
+        <h1>Rigorous screening of integrals and derivatives with Cauchy–Schwarz upper bounds</h1>
+        <p class="lead">This page explains the mathematics and algorithms for rigorously discarding, with <strong>zero false skips (nothing missed)</strong>, the contributions below a threshold from the formally <span class="math">O(N<sub>sh</sub><sup>4</sup>)</span> two-electron integrals and their first and second derivatives with respect to nuclear coordinates, and for enumerating and computing only the necessary quartets, axes, and Hessian blocks in <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> memory. It also explains how the screening covers every operator in <a href="index.html#integrals">Supported integrals</a>.</p>
+      </div>
+      <aside class="def-card" aria-label="Basic formula of the Cauchy–Schwarz upper bound">
+        <p class="eyebrow">DEFINITE BILINEAR BOUND</p>
+        <span class="math">|(f|W|g)| ≤ √|(f|W|f)| √|(g|W|g)|</span>
+        <p>A two-body kernel W that is sign-definite in Fourier space forms a sign-definite bilinear form both for undifferentiated shell-pair products f = μν and for nuclear-coordinate derivatives f = ∂μ·ν, ∂²(μν), so the product of the square roots of the diagonal self-integrals gives a rigorous upper bound.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#principle"><span class="toc-num">01</span>Inner-product structure and derivation of the bounds</a></li>
+        <li><a href="#coverage"><span class="toc-num">02</span>Covered integrals and derivatives</a></li>
+        <li><a href="#why-deriv"><span class="toc-num">03</span>Derivative amplification and two-layer skipping</a></li>
+        <li><a href="#folded-diag"><span class="toc-num">04</span>Target-basis folded tables</a></li>
+        <li><a href="#enumerators"><span class="toc-num">05</span>Sorted lists and early termination</a></li>
+        <li><a href="#ti-budget"><span class="toc-num">06</span>Translational invariance and error budget</a></li>
+        <li><a href="#scaling"><span class="toc-num">07</span>Reduction for real molecules</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>Implementation and references</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="principle" aria-labelledby="principle-title">
+      <h2 class="section-title" id="principle-title"><span class="sec-num">01</span>Inner-product structure of positive-definite two-body kernels and upper bounds for derivative orders 0–2</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">0 false skips</span><span class="acc-stat-label">Target-basis folded diagonal self-integrals and IEEE-754 upward rounding mathematically rule out missing anything above the threshold</span></li>
+        <li><span class="acc-stat-value">O(N<sub>sh</sub><sup>2</sup>) storage</span><span class="acc-stat-label">Neither the bound tables nor the candidate enumerators ever allocate an O(N<sub>sh</sub><sup>4</sup>) array; they run in memory proportional to the number of shell pairs only</span></li>
+        <li><span class="acc-stat-value">7/9 two-body kernels</span><span class="acc-stat-label">Supports all seven of the nine two-electron integrals on the home page that form a sign-definite inner product (4c / 3c DF / 2c DF)</span></li>
+        <li><span class="acc-stat-value">d0, d1, d2</span><span class="acc-stat-label">Builds rigorous individual upper bounds for all of the integral values, the first derivatives (12 components), and the second derivatives (78 blocks)</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 Bochner's theorem and positive semidefiniteness of two-body integral kernels</h3>
+        <p>Let <span class="math">f(r), g(r)</span> be charge distributions formed by pairs of real Gaussian basis functions (or their nuclear-coordinate derivatives), and write the bilinear form for a translationally invariant, isotropic two-body operator <span class="math">W(|r<sub>1</sub> − r<sub>2</sub>|)</span> as follows.</p>
+        <p class="formula">(f | W | g) = ∬ f(r<sub>1</sub>) W(|r<sub>1</sub> − r<sub>2</sub>|) g(r<sub>2</sub>) d<sup>3</sup>r<sub>1</sub> d<sup>3</sup>r<sub>2</sub><br> = (2π)<sup>−3</sup> ∫ f̂(k)<sup>*</sup> Ŵ(k) ĝ(k) d<sup>3</sup>k</p>
+        <p>Here <span class="math">f̂(k) = ∫ f(r) e<sup>−ik·r</sup> d<sup>3</sup>r</span> is the three-dimensional Fourier transform. Since <span class="math">|f̂(k)|<sup>2</sup> ≥ 0</span> when <span class="math">f</span> is a real function, <strong>if the Fourier transform of the operator, <span class="math">Ŵ(k)</span>, is nonnegative for every wave vector <span class="math">k</span> (<span class="math">Ŵ(k) ≥ 0</span>, or nonpositive everywhere, <span class="math">Ŵ(k) ≤ 0</span>), then <span class="math">(f | W | f)</span> is sign-definite, and the Cauchy–Schwarz inequality holds rigorously for any <span class="math">f, g</span></strong> (Bochner's theorem).</p>
+        <p class="formula">|(f | W | g)| ≤ √|(f | W | f)| · √|(g | W | g)|</p>
+
+        <h3>1.2 Bound formulas for integral values, first derivatives, and second derivatives (and 3c / 2c DF)</h3>
+        <p>The key point is that the inequality above <strong>holds for any square-integrable functions <span class="math">f, g</span></strong>. The same inequality therefore holds without any approximation when you substitute for <span class="math">f, g</span> not only the undifferentiated shell-pair products <span class="math">μ(r)ν(r)</span> but also the products acted on by nuclear-coordinate derivatives, <span class="math">(∂<sub>u</sub>μ)ν</span>, <span class="math">μ(∂<sub>u</sub>ν)</span>, and <span class="math">∂<sub>p</sub>∂<sub>q</sub>(μν)</span>, and even a single auxiliary basis function of density fitting (DF), <span class="math">P(r) = P(r)·1</span> (Häser &amp; Ahlrichs, 1989; Horn, Weiß, Häser, Ehrig &amp; Ahlrichs, 1991).</p>
+        <p>Define the maximum of the square roots of the diagonal self-integrals over the basis functions <span class="math">μ ∈ i, ν ∈ j</span> belonging to shells <span class="math">i, j</span> (the shell-pair norm) as follows.</p>
+        <p class="formula">s<sub>0</sub>(i, j) = max<sub>μ∈i, ν∈j</sub> √|(μν | W | μν)|<br>D<sup>a</sup><sub>u</sub>(i, j) = max<sub>μ∈i, ν∈j</sub> √|(∂<sub>u</sub>μ ν | W | ∂<sub>u</sub>μ ν)|<br>D<sup>b</sup><sub>u</sub>(i, j) = max<sub>μ∈i, ν∈j</sub> √|(μ ∂<sub>u</sub>ν | W | μ ∂<sub>u</sub>ν)|<br>H<sub>p,q</sub>(i, j) = max<sub>μ∈i, ν∈j</sub> √|(∂<sub>p</sub>∂<sub>q</sub>(μν) | W | ∂<sub>p</sub>∂<sub>q</sub>(μν))|</p>
+        <p>Then every element of a four-center quartet <span class="math">(ij | W | kl)</span>, at order 0, order 1 (per slot), and order 2 (per block of the 78, in three classes: second order within the bra, first order each across the bra and the ket, and second order within the ket), is rigorously bounded from above by the corresponding product below.</p>
+        <p class="formula">|(ij | W | kl)|<sub>∞</sub> ≤ s<sub>0</sub>(i, j) · s<sub>0</sub>(k, l)<br>|∂<sub>A<sub>u</sub></sub>(ij | W | kl)|<sub>∞</sub> ≤ D<sup>a</sup><sub>u</sub>(i, j) · s<sub>0</sub>(k, l) (likewise for B<sub>u</sub>, C<sub>u</sub>, D<sub>u</sub>)<br>|∂<sub>p</sub>∂<sub>q</sub>(ij | W | kl)|<sub>∞</sub> ≤ H<sub>p,q</sub>(ij) s<sub>0</sub>(kl) [p ≤ q &lt; 6]<br> / D<sub>p</sub>(ij) D<sub>q−6</sub>(kl) [p &lt; 6 ≤ q] / s<sub>0</sub>(ij) H<sub>p−6,q−6</sub>(kl) [6 ≤ p ≤ q]</p>
+        <p>Furthermore, so that floating-point rounding never lets a bound fall below the true value by even 1 ULP, <code>upper_sqrt(v)</code> in <code>src/schwarz.cpp</code> computes <code>s = std::sqrt(v)</code> and then, if <code>s * s &lt; v</code>, corrects it upward by 1 ULP with <code>std::nextafter(s, +∞)</code>.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="coverage" aria-labelledby="coverage-title">
+      <h2 class="section-title" id="coverage-title"><span class="sec-num">02</span>Coverage of the operators in “Supported integrals” on the home page</h2>
+      <div class="prose acc-prose">
+        <p>Tables 1–3 summarize the Cauchy–Schwarz screening (<code class="libaoint-api">SchwarzBounds</code>) support for every operator listed in <a href="index.html#integrals">“Supported integrals” on the home page</a> (nine two-electron integrals and eight one-electron integrals), by bracket type (four-center, three-center DF, two-center DF) and by derivative order (integral values, first derivatives, second derivatives). At run time, you can query whether an operator is supported with <code>SchwarzBounds::supports_operator(oper, params)</code>.</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-1">Table 1. Cauchy–Schwarz screening support for two-electron integrals (all nine in <code>index.html#two-electron</code>)</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="Cauchy-Schwarz screening support for the nine two-electron integrals">
+        <thead>
+          <tr>
+            <th scope="col">Type on the home page (<code>Operator</code>)</th>
+            <th scope="col">Sign of the Fourier kernel <span class="math">Ŵ(k)</span></th>
+            <th scope="col" class="num">Integral values (d0)</th>
+            <th scope="col" class="num">First derivatives (d1)</th>
+            <th scope="col" class="num">Second derivatives (d2)</th>
+            <th scope="col" class="num">4c / 3c / 2c</th>
+            <th scope="col">Conditions, or the mathematical reason it is not supported</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Electron repulsion (Coulomb)<br><code>Operator::coulomb</code></th>
+            <td><span class="math">4π / k<sup>2</sup> &gt; 0</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">All supported</span></td>
+            <td>Unconditionally positive definite</td>
+          </tr>
+          <tr>
+            <th scope="row">Range-separated Coulomb<br><code>erf_coulomb</code> / <code>erfc_coulomb</code><br><code>erfx_coulomb</code></th>
+            <td><span class="math">(4π/k<sup>2</sup>) e<sup>−k<sup>2</sup>/(4ω<sup>2</sup>)</sup> ≥ 0</span> and others</td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span><br><span class="sc-badge sc-cond">Conditional</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span><br><span class="sc-badge sc-cond">Conditional</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span><br><span class="sc-badge sc-cond">Conditional</span></td>
+            <td class="num"><span class="sc-badge sc-ok">All supported</span></td>
+            <td><code>erf</code> and <code>erfc</code> are supported unconditionally; the mixed <code>erfx(ω, λ, σ)</code> is sign-definite, and therefore supported, when its short-range and long-range limits have the <strong>same sign</strong></td>
+          </tr>
+          <tr>
+            <th scope="row">Gaussian-type geminal<br><code>Operator::cgtg</code></th>
+            <td><span class="math">Σ c<sub>i</sub> (π/α<sub>i</sub>)<sup>3/2</sup> e<sup>−k<sup>2</sup>/(4α<sub>i</sub>)</sup></span></td>
+            <td class="num"><span class="sc-badge sc-cond">Conditional</span></td>
+            <td class="num"><span class="sc-badge sc-cond">Conditional</span></td>
+            <td class="num"><span class="sc-badge sc-cond">Conditional</span></td>
+            <td class="num"><span class="sc-badge sc-ok">All supported</span></td>
+            <td>Supported when the expansion coefficients <span class="math">{c<sub>i</sub>}</span> of the contracted geminal <strong>all have the same sign</strong> (all <span class="math">≥ 0</span> or all <span class="math">≤ 0</span>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Gaussian-type geminal × Coulomb<br><code>Operator::cgtg_x_coulomb</code></th>
+            <td>Convolution of positive-definite kernels</td>
+            <td class="num"><span class="sc-badge sc-cond">Conditional</span></td>
+            <td class="num"><span class="sc-badge sc-cond">Conditional</span></td>
+            <td class="num"><span class="sc-badge sc-cond">Conditional</span></td>
+            <td class="num"><span class="sc-badge sc-ok">All supported</span></td>
+            <td>As with <code>cgtg</code>, supported when the expansion coefficients <span class="math">{c<sub>i</sub>}</span> <strong>all have the same sign</strong></td>
+          </tr>
+          <tr>
+            <th scope="row">Squared gradient of the geminal<br><code>Operator::delcgtg2</code></th>
+            <td><strong>Negative</strong> at high wave numbers <span class="math">k &gt; √(12α)</span></td>
+            <td class="num"><span class="sc-badge sc-no">Not supported</span></td>
+            <td class="num"><span class="sc-badge sc-no">Not supported</span></td>
+            <td class="num"><span class="sc-badge sc-no">Not supported</span></td>
+            <td class="num"><span class="sc-badge sc-no">—</span></td>
+            <td>Even though <span class="math">‖∇g‖<sup>2</sup> ≥ 0</span> in real space, <span class="math">Ŵ(k) ∝ (3 − k<sup>2</sup>/4α)e<sup>−k<sup>2</sup>/8α</sup></span> changes sign, so it does not form a positive-semidefinite inner product and the inequality fails</td>
+          </tr>
+          <tr>
+            <th scope="row">Slater-type geminal<br><code>Operator::stg</code></th>
+            <td><span class="math">8πζ / (ζ<sup>2</sup> + k<sup>2</sup>)<sup>2</sup> &gt; 0</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">All supported</span></td>
+            <td>Unconditionally positive definite (<span class="math">ζ &gt; 0</span>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Yukawa potential<br><code>Operator::stg_x_coulomb</code></th>
+            <td><span class="math">4π / (ζ<sup>2</sup> + k<sup>2</sup>) &gt; 0</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">All supported</span></td>
+            <td>Unconditionally positive definite (<span class="math">ζ ≥ 0</span>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Contact (delta function)<br><code>Operator::delta</code></th>
+            <td><span class="math">Ŵ(k) = 1 &gt; 0</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">Supported</span></td>
+            <td class="num"><span class="sc-badge sc-ok">All supported</span></td>
+            <td>Unconditionally positive definite as the <span class="math">L<sup>2</sup>(ℝ<sup>3</sup>)</span> inner product of overlap densities</td>
+          </tr>
+          <tr>
+            <th scope="row">Interelectronic distance<br><code>Operator::r12</code></th>
+            <td><span class="math">−8π / k<sup>4</sup></span> (conditionally negative definite)</td>
+            <td class="num"><span class="sc-badge sc-no">Not supported</span></td>
+            <td class="num"><span class="sc-badge sc-no">Not supported</span></td>
+            <td class="num"><span class="sc-badge sc-no">Not supported</span></td>
+            <td class="num"><span class="sc-badge sc-no">—</span></td>
+            <td>The kernel grows at long range and, without the constraint of zero total charge, does not form a sign-definite inner product, so Cauchy–Schwarz fails</td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>Run-time checks and safe design for “conditional” operators</h3>
+        <p><code class="libaoint-api">Evaluator</code> never generates a <code class="libaoint-api">SchwarzBounds</code> internally on its own initiative, and never silently switches screening on or off. Screening is enabled only when the caller builds a <code class="libaoint-api">SchwarzBounds</code> and passes it to <code>set_schwarz_bounds(&amp;bounds)</code> (or to <code class="libaoint-api">Deriv1Screener</code> / <code class="libaoint-api">Deriv2Screener</code>); when none is set, every combination is computed with nothing skipped, even if you pass a <code>cutoff</code>.</p>
+        <ul>
+          <li><strong>Automatic detection of the conditions (<code>supports_operator</code>)</strong>: When you pass an operator and its parameters to <code>SchwarzBounds::supports_operator(oper, params)</code>, the internal <code>is_psd_two_body_kernel</code> automatically checks, for example, whether the short- and long-range limits of <code>erfx_coulomb(ω, λ, σ)</code> have the same sign and whether the expansion coefficients <span class="math">{c<sub>i</sub>}</span> of <code>cgtg</code> / <code>cgtg_x_coulomb</code> have mixed signs, and returns <code>true</code> only when the Cauchy–Schwarz bound holds rigorously.</li>
+          <li><strong>Preventing false skips when the conditions fail (rejection by exception and automatic detachment)</strong>: If you call the <code class="libaoint-api">SchwarzBounds</code> constructor directly with parameters that do not meet the conditions or with an unsupported operator (<code>delcgtg2</code>, <code>r12</code>), it throws <code>std::invalid_argument</code>, so that integrals are never discarded by mistake on the strength of a bound that does not hold (<code>libaoint_schwarz_create*</code> in the C ABI returns <code>NULL</code>). Also, if you later set different parameters with <code>set_params</code> on an <code class="libaoint-api">Evaluator</code> to which <code>set_schwarz_bounds</code> has already been applied, the <code class="libaoint-api">SchwarzBounds</code> is detached automatically and the evaluator returns to evaluation without skipping.</li>
+        </ul>
+        <p>In a general-purpose routine whose parameters change at run time, if you want to “apply Schwarz screening automatically only when the conditions are met, and otherwise compute without skipping,” branch on <code>supports_operator</code> as follows.</p>
+        <pre><code>std::optional&lt;<span class="libaoint-api">SchwarzBounds</span>&gt; bounds;
+if (<span class="libaoint-api">SchwarzBounds</span>::<span class="libaoint-api">supports_operator</span>(oper, params)) {
+    bounds.emplace(ctx, oper, deriv_order, params);
+    ev.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;*bounds);    // enabled only when the condition holds (otherwise left unset = all quartets evaluated)
+}</code></pre>
+      </div>
+
+      <h3 class="acc-caption" id="table-2">Table 2. Screening features provided for each bracket type (four-center, three-center DF, two-center DF)</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="Screening API support for four-center, three-center DF, and two-center DF">
+        <thead>
+          <tr>
+            <th scope="col">Centers and bracket</th>
+            <th scope="col">Maximum angular momentum (d0/d1/d2)</th>
+            <th scope="col"><code>SchwarzBounds</code> bound API</th>
+            <th scope="col">Automatic <code>cutoff</code> test in <code>Evaluator</code></th>
+            <th scope="col">Sub-quadratic enumeration and atom-group plans</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">4-center <code>(ab | W | cd)</code><br><code>BraKet::xx_xx</code></th>
+            <td>All shells <span class="math">l ≤ 6 / 5 / 4</span></td>
+            <td><code>quartet_bound_d0</code><br><code>deriv1_slot_bound</code> / <code>max_quartet_bound_d1</code><br><code>deriv2_block_bound</code> / <code>max_quartet_bound_d2</code></td>
+            <td><code>compute2(..., cutoff)</code><br><code>compute_deriv{1,2}_masked</code><br>(all of d0, d1, d2)</td>
+            <td>d0: <code>significant_pairs_d0</code><br>d1: <code>Deriv1Screener</code> + <code>plan_deriv1_atoms</code><br>d2: <code>Deriv2Screener</code> + <code>plan_deriv2_atoms</code></td>
+          </tr>
+          <tr>
+            <th scope="row">3-center DF <code>(P | W | cd)</code>, etc.<br><code>xs_xx</code> / <code>xx_xs</code></th>
+            <td>Auxiliary shells <span class="math">l ≤ 7 / 6 / 5</span><br>Orbital shells <span class="math">l ≤ 6 / 5 / 4</span></td>
+            <td><code>triplet_bound_d0</code><br><code>triplet_deriv1_slot_bound</code> / <code>max_triplet_bound_d1</code><br><code>triplet_deriv2_block_bound</code> / <code>max_triplet_bound_d2</code></td>
+            <td><code>compute3c(..., cutoff)</code><br>(all of d0, d1, d2)</td>
+            <td>Early termination with the descending orbital pairs from <code>significant_pairs_d0</code> and with <code>aux_schwarz_norm(P)</code> and similar</td>
+          </tr>
+          <tr>
+            <th scope="row">2-center DF <code>(P | W | Q)</code><br><code>BraKet::xs_xs</code></th>
+            <td>Auxiliary shells <span class="math">l ≤ 7 / 6 / 5</span></td>
+            <td><code>aux_pair_bound_d0</code><br><code>aux_pair_deriv1_slot_bound</code> / <code>max_aux_pair_bound_d1</code><br><code>aux_pair_deriv2_block_bound</code> / <code>max_aux_pair_bound_d2</code></td>
+            <td><code>compute2c(..., cutoff)</code><br>(all of d0, d1, d2)</td>
+            <td>The total number of pairs is <span class="math">O(N<sub>aux</sub><sup>2</sup>)</span>, so evaluate them directly with <code>compute_matrix</code> or <code>compute2c</code></td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <h3 class="acc-caption" id="table-3">Table 3. Handling of one-electron integrals (all eight in <code>index.html#one-electron</code>)</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="How screening is handled for the eight one-electron integrals">
+        <thead>
+          <tr>
+            <th scope="col">One-electron integral</th>
+            <th scope="col" class="num"><code>SchwarzBounds</code></th>
+            <th scope="col">libaoint design policy and notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Overlap, kinetic energy, Cartesian electric multipoles, spherical electric multipoles</th>
+            <td class="num"><span class="sc-badge sc-no">Not applicable (all pairs evaluated exactly)</span></td>
+            <td>There are only <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> shell pairs, and computing all of them takes just a few milliseconds (no more than <span class="math">10<sup>−3</sup></span> of the two-electron integral time), so evaluating them directly is faster than building a diagonal table and leaves zero truncation error.</td>
+          </tr>
+          <tr>
+            <th scope="row">Nuclear attraction (point charges, Gaussian nuclei), electrostatic potential at grid points, opVop</th>
+            <td class="num"><span class="sc-badge sc-no">Not applicable (all pairs evaluated exactly)</span></td>
+            <td>Likewise, no screening of shell pairs or primitive pairs is performed. To skip the identically zero blocks between different charges (<span class="math">O(N<sub>chg</sub><sup>2</sup>)</span> of them) in the second derivatives of point-charge nuclear attraction and <code>opVop</code>, use <code>Evaluator::compute1_compact</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">Three-center overlap <span class="math">⟨ab | c⟩</span><br>(<code>ThreeCenterOverlapEngine</code>)</th>
+            <td class="num"><span class="sc-badge sc-cond">Can reuse the <code>delta</code> bounds</span></td>
+            <td>The engine itself evaluates everything without screening, but since <span class="math">|⟨ab|c⟩| ≤ ‖ab‖<sub>L<sup>2</sup></sub> ‖c‖<sub>L<sup>2</sup></sub> = √(ab|δ|ab) √⟨c|c⟩ = schwarz_norm<sub>delta</sub>(a, b)</span> holds rigorously (<span class="math">⟨c|c⟩ = 1</span> for normalized basis functions), for large systems you can prescreen the shell pairs <span class="math">(a, b)</span> with the <code>SchwarzBounds</code> of <code>Operator::delta</code>.</td>
+          </tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="why-deriv" aria-labelledby="why-deriv-title">
+      <h2 class="section-title" id="why-deriv-title"><span class="sec-num">03</span>Why dedicated derivative bounds are essential — 2α amplification and two-layer screening</h2>
+      <div class="prose acc-prose">
+        <h3>3.1 Skipping derivatives with the zeroth-order bound misses “gradients from core and tight orbitals”</h3>
+        <p>Differentiating a primitive Gaussian <span class="math">φ(r) = (x − A<sub>x</sub>)<sup>l<sub>x</sub></sup> … e<sup>−α|r − A|<sup>2</sup></sup></span> with respect to the center coordinate <span class="math">A<sub>x</sub></span> gives raising and lowering shifts multiplied by the exponent:</p>
+        <p class="formula">∂φ / ∂A<sub>x</sub> = 2α φ<sub>l<sub>x</sub>+1</sub> − l<sub>x</sub> φ<sub>l<sub>x</sub>−1</sub></p>
+        <p>For core orbitals and tight polarization functions, the orbital exponent <span class="math">α</span> reaches <span class="math">10<sup>1</sup>–10<sup>4</sup> bohr<sup>−2</sup></span>, so <strong>first derivatives are amplified by a factor of <span class="math">O(2α)</span> relative to the zeroth-order integrals, and second derivatives by a factor of <span class="math">O(4α<sup>2</sup>)</span></strong>. In fact, an examination of a cluster of six water molecules (STO-3G, 108,345 quartets) shows that <strong>for 96.8% of all quartets (104,931), the first-derivative bound exceeds the zeroth-order bound</strong>, and that even among the quartets whose zeroth-order bound is below <span class="math">10<sup>−10</sup></span>, there are 502 whose true nuclear-coordinate derivative reaches <span class="math">4.0 × 10<sup>−10</sup></span>. Gradients therefore require the dedicated first-derivative bounds <span class="math">D<sup>a</sup>, D<sup>b</sup></span>, and Hessians require the dedicated second-derivative bound <span class="math">H</span>.</p>
+
+        <h3>3.2 “Rigorous Cauchy–Schwarz skipping of quartets” versus “precision skipping of primitive pairs”</h3>
+        <p>libaoint has two layers of skipping mechanisms with different granularity, and their roles are clearly separated.</p>
+        <ul>
+          <li><strong>Outer layer (per shell quartet, axis, or block): <code>SchwarzBounds</code> + <code>cutoff</code> / <code>threshold</code></strong> — it has rigorous inequality bounds on the contracted target basis, so it comes with a <strong>mathematical guarantee that it never drops even a single element</strong> at or above the threshold <span class="math">τ</span>.</li>
+          <li><strong>Inner layer (per primitive Gaussian pair within one contracted quartet): <code>precision</code></strong> — it skips tiny primitive pairs using the overlap prefactor of each primitive pair, <span class="math">|c<sub>a</sub> c<sub>b</sub>| K<sub>AB</sub> &lt; precision</span> (or the empirical logarithmic estimate of <code>Engine</code>, <code>ScreeningMethod::Original</code> / <code>Conservative</code>). Because the empirical <code>Original</code> estimate can cause false skips on the order of <span class="math">10<sup>−3</sup></span> for pairs of diffuse functions (diffuse basis sets), the recommended practice, for both accuracy and speed, is <strong>to keep <code>precision = 0</code> (no skipping within a quartet) in <code>Evaluator</code> and prune quartets rigorously with the outer <code>SchwarzBounds</code> (<code>cutoff = 10<sup>−12</sup>–10<sup>−10</sup></code>)</strong>.</li>
+        </ul>
+
+        <h3>3.3 Division of roles with the shift-and-fold expansion: the individual shifted ERIs are never thinned out, and the composite derivative is tested at the entry point</h3>
+        <p>As described on <a href="eri-derivatives.html#screening-boundary">the page on first and second derivatives of two-electron integrals (Section 3.3)</a>, the first derivative of, for example, <code>(ds|W|ss)</code> is computed as a linear combination of two shifted ordinary integrals, <span class="math">2α(f<sub>+u</sub>s|W|ss) − l<sub>u</sub>(p<sub>−u</sub>s|W|ss)</span>. This raises two possible questions.</p>
+        <ol>
+          <li>Could a combination for which, in a symmetric geometry for example, <strong>the original integral value is <span class="math">(ds|W|ss) = 0</span> (<span class="math">f(0) = 0</span>) but the derivative is <span class="math">∂<sub>A<sub>u</sub></sub>(ds|W|ss) ≠ 0</span> (<span class="math">f'(0) ≠ 0</span>)</strong> be discarded by mistake?</li>
+          <li>Could the shifted <code>(fs|W|ss)</code> and <code>(ps|W|ss)</code> each be subjected to a separate Cauchy–Schwarz test, so that only one of them is discarded and the balance of the difference is broken?</li>
+        </ol>
+        <p>First, in libaoint <strong>the Cauchy–Schwarz threshold test is performed only at the entry point before the shift expansion (<code>Evaluator</code> or <code>Deriv{1,2}Screener</code>); once a quartet passes, the internal engine (<code>eri_deriv.cpp</code>) applies no screening at all to either <code>(fs|W|ss)</code> or <code>(ps|W|ss)</code> and evaluates both completely</strong>. Moreover, the first-derivative bound <span class="math">D<sup>a</sup><sub>u</sub>(d, s)</span> used at that entry point is itself defined not from the original <span class="math">d</span> but as the square root of <strong>the self-integral of the composite derivative <span class="math">∂<sub>u</sub>d = 2α f<sub>+u</sub> − l<sub>u</sub> p<sub>−u</sub></span> itself</strong> (the quantity obtained by folding <code>(fs|W|fs)</code>, the cross term <code>(fs|W|ps)</code>, and <code>(ps|W|ps)</code> into a quadratic form with <code>precision = 0</code>, as described in the next section):</p>
+        <p class="formula">(∂<sub>u</sub>d s | W | ∂<sub>u</sub>d s) = 4α<sup>2</sup> (f<sub>+u</sub>s | W | f<sub>+u</sub>s)<br> − 4α l<sub>u</sub> (f<sub>+u</sub>s | W | p<sub>−u</sub>s) + l<sub>u</sub><sup>2</sup> (p<sub>−u</sub>s | W | p<sub>−u</sub>s)</p>
+        <p>Therefore, even in a configuration where <span class="math">(ds|W|ss) = 0</span>, as long as the derivative <span class="math">((∂<sub>u</sub>d)s|W|ss)</span> is nonzero, <span class="math">D<sup>a</sup><sub>u</sub>(d, s) · s<sub>0</sub>(s, s) ≥ |∂<sub>A<sub>u</sub></sub>(ds|W|ss)| &gt; 0</span> holds rigorously, and neither a miss nor a partial drop can occur.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="folded-diag" aria-labelledby="folded-diag-title">
+      <h2 class="section-title" id="folded-diag-title"><span class="sec-num">04</span>Target-basis folded diagonal self-integral tables</h2>
+      <div class="prose acc-prose">
+        <h3>4.1 Direct folding that avoids the L<sub>1</sub>-norm inflation of the spherical harmonic transformation (<code>schwarz_diag.cpp</code>)</h3>
+        <p>When you build Cauchy–Schwarz bounds for derivatives in a real spherical harmonic basis (<code>pure = true</code>), naively multiplying “the bound on the Cartesian shifted quartet” by “the row <span class="math">L<sub>1</sub></span> norm of the Cartesian-to-spherical transformation matrix” inflates the sum of the absolute values of the transformation coefficients many times over at high angular momentum (<span class="math">f, g, h</span> shells), and a large number of quartets that should have been discarded survive.</p>
+        <p>To prevent this, <code>build_shell_deriv_basis</code> (first order) and <code>build_shell_deriv2_basis</code> (second order) in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/schwarz_diag.cpp"><code>src/engine/schwarz_diag.cpp</code></a> build in advance, for each shell and axis, <strong>a sparse folded basis that composes “the transformation coefficients <span class="math">T<sub>μ,s</sub></span> of the target basis (real spherical harmonics or normalized Cartesian)” with “the derivative shift tables of the Cartesian Gaussians (<span class="math">{l+1, l−1}</span> for first order, <span class="math">{l+2, l, l−2}</span> for second order)” ahead of time</strong>.</p>
+        <p class="formula">|∂<sub>u</sub> μ⟩ = Σ<sub>t ∈ nc(l+1)</sub> w<sup>(+)</sup><sub>μ,u,t</sub> |t; l+1⟩<br> + Σ<sub>t ∈ nc(l−1)</sub> w<sup>(−)</sup><sub>μ,u,t</sub> |t; l−1⟩</p>
+        <p>Then, for each shell pair <span class="math">(i, j)</span>, it computes the self-quartets between the shifted shell pairs (for first order, for example, the three quartets <span class="math">(l<sub>i</sub>+1, j | l<sub>i</sub>+1, j)</span>, <span class="math">(l<sub>i</sub>+1, j | l<sub>i</sub>−1, j)</span>, and <span class="math">(l<sub>i</sub>−1, j | l<sub>i</sub>−1, j)</span>) and folds them exactly into a quadratic form with <span class="math">w<sup>(±)</sup></span>. This yields <strong>diagonal self-integrals <span class="math">(∂<sub>u</sub>μ ν | W | ∂<sub>u</sub>μ ν)</span> that have zero error, are as tight as possible, and fully reflect both the sign cancellation between primitive Gaussians and the orthogonality of the real spherical harmonics</strong> (an audit of 42 cases on real molecules confirmed that the largest of all skipped elements stays within <span class="math">≤ 0.995 τ</span>).</p>
+
+        <h3>4.2 Table memory and up-front construction cost</h3>
+        <p>With the number of unique shell pairs written as <span class="math">N<sub>pair</sub> = N<sub>sh</sub>(N<sub>sh</sub> + 1) / 2</span>, <code>SchwarzBounds</code> stores only the following constant number of double-precision floating-point numbers per shell pair.</p>
+        <ul>
+          <li><strong><code>max_deriv_order = 0</code></strong>: <strong>one value</strong>, <span class="math">s<sub>0</sub>(i, j)</span> (<span class="math">8 B / pair</span>)</li>
+          <li><strong><code>max_deriv_order = 1</code></strong>: the above plus <span class="math">D<sup>a</sup><sub>x,y,z</sub>, D<sup>b</sup><sub>x,y,z</sub></span> and the pair maximum <span class="math">s<sub>1</sub></span>, <strong>eight values</strong> in total (<span class="math">64 B / pair</span>)</li>
+          <li><strong><code>max_deriv_order = 2</code></strong>: the above plus the 21 upper-triangle components <span class="math">H<sub>p,q</sub></span> over the six local coordinates and the pair maximum <span class="math">s<sub>2</sub></span>, <strong>30 values</strong> in total (<span class="math">240 B / pair</span>)</li>
+        </ul>
+        <p>Even for <i>n</i>-octane (<code>C<sub>8</sub>H<sub>18</sub> / cc-pVDZ</code>, <span class="math">N<sub>pair</sub> = 5,253</span>), with 102 shells, 202 basis functions, and 13.8 million quartets, all the tables up to second derivatives fit in just <strong>about 1.2 MiB</strong>, and the construction time, <strong>0.07%–0.4%</strong> of the time to evaluate all quartets (from a few ms to over 100 ms), is amortized immediately.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="enumerators" aria-labelledby="enumerators-title">
+      <h2 class="section-title" id="enumerators-title"><span class="sec-num">05</span>Enumeration with early termination over multiple sorted lists in O(N<sub>sh</sub><sup>2</sup>) memory</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">Two-level early exit</span><span class="acc-stat-label">Zeroth-order integrals: with the list in descending order of s<sub>0</sub>, both the outer and the inner loop break the moment the product falls below τ</span></li>
+        <li><span class="acc-stat-value">Two-list scan</span><span class="acc-stat-label">First derivatives: bilinear products over the s<sub>0</sub>-descending and D<sub>sum</sub>-descending lists, deduplicated in O(1) with epoch stamps</span></li>
+        <li><span class="acc-stat-value">Three-list scan</span><span class="acc-stat-label">Second derivatives: the three terms (s<sub>2</sub>s<sub>0</sub>, s<sub>1</sub>s<sub>1</sub>, s<sub>0</sub>s<sub>2</sub>) are enumerated with three descending lists, with nothing missed</span></li>
+        <li><span class="acc-stat-value">Dynamic parallelism</span><span class="acc-stat-label">scan_bra_pair generates candidates one bra-pair row at a time, so it maps directly onto OpenMP dynamic scheduling</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <p>Even if the bound tables can be built in <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span>, running a loop over all <span class="math">O(N<sub>sh</sub><sup>4</sup>)</span> combinations every time to test candidates would make the test loop itself the bottleneck for large molecules. libaoint's enumerators (<a href="https://github.com/hnakada123/libaoint/blob/main/src/quartet_screener.cpp"><code>src/quartet_screener.cpp</code></a>) combine <strong>shell-pair lists sorted in descending order</strong>, as many as the derivative order requires, with <strong><span class="math">O(1)</span> deduplication by an epoch-number array</strong>, and extract only the surviving quartets in sub-quadratic time without ever touching the region below the threshold.</p>
+      </div>
+
+      <figure class="acc-figure" aria-label="Diagram of candidate enumeration with multiple sorted lists and epoch deduplication">
+        <svg viewBox="0 0 780 232" role="img" aria-label="Diagram showing that, for a fixed bra pair ij, the ket-pair list sorted in descending order is scanned from the front and the scan breaks the moment the threshold is crossed, duplicates are removed in O(1) with the thread-local epoch stamp array (stamp[kl] == epoch), and only the surviving candidates are output" style="display:block;width:100%;height:auto">
+          <defs>
+            <marker id="scArr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0e5e56"/></marker>
+          </defs>
+          <rect x="8" y="8" width="764" height="216" rx="8" fill="#f7faf9" stroke="#d3dcd8"/>
+          <text x="24" y="30" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#4a5a61" letter-spacing="0.06em">ROW-WISE EARLY-EXIT SCAN FOR FIXED BRA PAIR ij (Deriv1Screener / Deriv2Screener)</text>
+
+          <!-- Sorted List A -->
+          <rect x="24" y="48" width="236" height="62" rx="6" fill="#ffffff" stroke="#0e5e56" stroke-width="1.5"/>
+          <text x="36" y="68" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#0a524a">sorted_by_e (s0 descending)</text>
+          <rect x="36" y="78" width="118" height="20" rx="3" fill="#dff1ec"/><text x="95" y="92" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#0a524a">key ≥ cut_e (scan)</text>
+          <rect x="158" y="78" width="90" height="20" rx="3" fill="#eef2f0"/><text x="203" y="92" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#6d7d84">break (unseen)</text>
+
+          <!-- Sorted List B -->
+          <rect x="24" y="124" width="236" height="62" rx="6" fill="#ffffff" stroke="#1b4f95" stroke-width="1.5"/>
+          <text x="36" y="144" font-family="'IBM Plex Mono', monospace" font-size="10.5" font-weight="600" fill="#17498a">sorted_by_d (D_sum descending)</text>
+          <rect x="36" y="154" width="88" height="20" rx="3" fill="#e4edf9"/><text x="80" y="168" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#17498a">key ≥ cut_d</text>
+          <rect x="128" y="154" width="120" height="20" rx="3" fill="#eef2f0"/><text x="188" y="168" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10" fill="#6d7d84">break (unseen)</text>
+
+          <line x1="260" y1="80" x2="306" y2="106" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#scArr)"/>
+          <line x1="260" y1="154" x2="306" y2="128" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#scArr)"/>
+
+          <!-- Epoch dedup -->
+          <rect x="310" y="74" width="196" height="86" rx="6" fill="#ffffff" stroke="#9ab0aa" stroke-width="1.4"/>
+          <text x="408" y="97" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">Epoch deduplication O(1)</text>
+          <text x="408" y="117" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#2e3d44">stamp[kl] != ++epoch</text>
+          <text x="408" y="137" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#4a5a61">Only symmetry-unique pairs with kl ≤ ij</text>
+          <text x="408" y="151" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#4a5a61">No zero-clearing of the array</text>
+
+          <line x1="506" y1="117" x2="540" y2="117" stroke="#0e5e56" stroke-width="1.6" marker-end="url(#scArr)"/>
+
+          <!-- Exact Group Filter -->
+          <rect x="544" y="64" width="212" height="106" rx="6" fill="#dff1ec" stroke="#0e5e56" stroke-width="1.6"/>
+          <text x="650" y="88" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#0a524a">Rigorous atom-group test</text>
+          <text x="650" y="109" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#14232c">min(B_g, B_tot − B_g) · P ≥ τ</text>
+          <text x="650" y="130" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10.5" fill="#2e3d44">(AA|AA) exclusion + x/y/z axis mask</text>
+          <text x="650" y="148" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.5" fill="#0a524a">→ Deriv1QuartetCandidate</text>
+
+          <text x="24" y="208" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#3f5058">For second derivatives, <tspan font-family="'IBM Plex Mono', monospace">Deriv2Screener</tspan> uses three descending lists: <tspan font-family="'IBM Plex Mono', monospace">(sorted_by_s0, sorted_by_s1, sorted_by_s2)</tspan>.</text>
+        </svg>
+        <figcaption class="acc-figcaption">Figure 1. How <code>Deriv1Screener::scan_bra_pair</code> works. Each thread reuses a <code>Deriv1ScreenerScratch</code> holding a <code>stamp</code> array of length <span class="math">N<sub>pair</sub></span>, and builds the union without initializing the array, simply by incrementing <code>epoch</code> by one for each row.</figcaption>
+      </figure>
+
+      <div class="prose acc-prose">
+        <h3>5.1 Early-termination conditions for orders 0, 1, and 2</h3>
+        <ol>
+          <li><strong>Zeroth-order integrals (<code>significant_pairs_d0</code>)</strong>: Returns only the shell pairs that satisfy <span class="math">s<sub>0</sub>(i, j) · √E<sub>max</sub> ≥ τ</span>, sorted in descending order of <span class="math">s<sub>0</sub></span>. In the caller's double loop, for a fixed <span class="math">ij</span>, you can <code>break</code> out of the inner <code>kl</code> loop as soon as <span class="math">s<sub>0</sub>(i, j) · s<sub>0</sub>(k, l) &lt; τ</span>.</li>
+          <li><strong>First derivatives (<code>Deriv1Screener</code>: two-list bilinear scan)</strong>: Let <span class="math">P<sub>max</sub></span> be the upper bound on the density weight (<span class="math">0.75 max|D|<sup>2</sup></span> for <span class="math">½Γ</span> in RHF gradients), and let the sum of the first-order norms of each shell pair be <span class="math">d<sub>sum</sub>(i, j) = max<sub>u</sub>(D<sup>a</sup><sub>u</sub>(i, j) + D<sup>b</sup><sub>u</sub>(i, j))</span>. By the translational-invariance inequality in the next section, the derivative of any atom group never exceeds <span class="math">½ [d<sub>sum</sub>(ij) s<sub>0</sub>(kl) + s<sub>0</sub>(ij) d<sub>sum</sub>(kl)]</span>, so at least one of
+            <p class="formula">d<sub>sum</sub>(ij) · s<sub>0</sub>(kl) ≥ τ / (2 P<sub>max</sub>) or<br>s<sub>0</sub>(ij) · d<sub>sum</sub>(kl) ≥ τ / (2 P<sub>max</sub>)</p>
+            must hold. Therefore, by taking the union (<code>kl ≤ ij</code>) of a scan of <code>sorted_by_e</code> down to the threshold <span class="math">(τ / 2P<sub>max</sub>) / d<sub>sum</sub>(ij)</span> and a scan of <code>sorted_by_d</code> down to the threshold <span class="math">(τ / 2P<sub>max</sub>) / s<sub>0</sub>(ij)</span>, you obtain <strong>a minimal candidate set with zero misses, without complex preprocessing such as sorting quartets into 14 center-coincidence classes</strong>.</li>
+          <li><strong>Second derivatives (<code>Deriv2Screener</code>: three-list bilinear scan)</strong>: The condition on the largest bound over the 78 blocks, <span class="math">max(s<sub>2</sub>(ij) s<sub>0</sub>(kl), s<sub>1</sub>(ij) s<sub>1</sub>(kl), s<sub>0</sub>(ij) s<sub>2</sub>(kl)) · P<sub>max</sub> ≥ τ</span>, involves the maximum of three terms, so it is fully covered by the union of scans of <code>sorted_by_s0</code> down to <span class="math">(τ / P<sub>max</sub>) / s<sub>2</sub>(ij)</span>, <code>sorted_by_s1</code> down to <span class="math">(τ / P<sub>max</sub>) / s<sub>1</sub>(ij)</span>, and <code>sorted_by_s2</code> down to <span class="math">(τ / P<sub>max</sub>) / s<sub>0</sub>(ij)</span> (with an 8-ULP safety factor, <code>1 − 8ε</code>).</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap section" id="ti-budget" aria-labelledby="ti-budget-title">
+      <h2 class="section-title" id="ti-budget-title"><span class="sec-num">06</span>Tightening bounds with translational invariance and managing the cumulative error budget</h2>
+      <div class="prose acc-prose">
+        <h3>6.1 The translationally invariant atom-group bound <code>min(B_g, B_tot − B_g)</code></h3>
+        <p>Let <span class="math">g ∈ {0, …, G − 1}</span> (<span class="math">1 ≤ G ≤ 4</span>) be the groups formed by bundling the four shells by the atom each belongs to. For an axis <span class="math">u</span>, let the simple triangle-inequality bound on the derivative of group <span class="math">g</span>, <span class="math">J<sub>g,u</sub> = Σ<sub>c ∈ g</sub> ∂<sub>c,u</sub>(ij|kl)</span>, be <span class="math">B<sub>g,u</sub> = Σ<sub>c ∈ g</sub> B<sup>slot</sup><sub>c,u</sub></span>, and let the sum over all groups be <span class="math">B<sub>tot,u</sub> = Σ<sub>g</sub> B<sub>g,u</sub></span>.</p>
+        <p>Because translational invariance, <span class="math">Σ<sub>g=0</sub><sup>G−1</sup> J<sub>g,u</sub> = 0</span>, makes <span class="math">J<sub>g,u</sub> = −Σ<sub>h ≠ g</sub> J<sub>h,u</sub></span> hold identically, <span class="math">|J<sub>g,u</sub>|</span> is bounded not only by its own bound <span class="math">B<sub>g,u</sub></span> but <strong>at the same time by the sum of the bounds of all the other groups, <span class="math">B<sub>tot,u</sub> − B<sub>g,u</sub></span></strong>.</p>
+        <p class="formula">|J<sub>g,u</sub>| ≤ B<sup>tight</sup><sub>g,u</sub> = min( B<sub>g,u</sub>, B<sub>tot,u</sub> − B<sub>g,u</sub> )</p>
+        <p>This formula has two major effects.</p>
+        <ul>
+          <li><strong>Single-atom quartets <code>(AA|AA)</code> vanish automatically</strong>: When <span class="math">G = 1</span>, <span class="math">B<sub>tot,u</sub> − B<sub>0,u</sub> = 0</span>, so no matter how steep the core exponent <span class="math">α</span> is, the quartet is excluded immediately with <span class="math">B<sup>tight</sup><sub>0,u</sub> = 0</span> (in the nuclear Hessian from second derivatives, <code>skip_same_atom_quartets = true</code> and <code>plan_deriv2_atoms</code> exclude these quartets in the same way).</li>
+          <li><strong>Tightening for asymmetric combinations of a tight core shell and a diffuse shell</strong>: For example, even if group 0 contains a heavy core shell with exponent <span class="math">α = 1000</span> and only <span class="math">B<sub>0,u</sub></span> is huge, if the partner group 1 is a distant, spread-out shell with a small <span class="math">B<sub>1,u</sub></span>, then <span class="math">min(B<sub>0,u</sub>, B<sub>1,u</sub>) = B<sub>1,u</sub></span> tightens the bound to the true magnitude.</li>
+        </ul>
+
+        <h3>6.2 The cumulative error budget algorithm that protects the group restored by translational invariance (<code>skipped_group</code>)</h3>
+        <p>As described in <a href="eri-derivatives.html#translational-invariance">Section 07 of the page on first and second derivatives of two-electron integrals</a>, derivative evaluation does not compute the single most expensive atom group, <span class="math">s = skipped_group</span>, and instead restores it as <span class="math">J<sub>s</sub> = −Σ<sub>g ≠ s</sub> J<sub>g</sub></span>. There is a pitfall to watch out for here. If each of the non-skipped groups <span class="math">g<sub>1</sub>, g<sub>2</sub>, g<sub>3</sub></span> (<span class="math">≠ s</span>) were independently treated as zero and discarded on the grounds that “its individual bound is <span class="math">0.6 τ</span>, so it is <span class="math">&lt; τ</span>,” their truncation errors would add up in the restored <span class="math">J<sub>s</sub></span>, introducing an error of up to <span class="math">1.8 τ &gt; τ</span>.</p>
+        <p>For this reason, <code>apply_deriv1_bound_screening</code> and <code>apply_deriv2_bound_screening</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz_screening.cpp"><code>src/schwarz_screening.cpp</code></a> apply the following <strong>cumulative error budget rules</strong>.</p>
+        <ol>
+          <li><strong>First derivatives (per axis)</strong>: The non-skipped groups <span class="math">g ≠ s</span> are sorted in <strong>ascending order (smallest first)</strong> of the weighted bound <span class="math">P · B<sub>g,u</sub></span>, and a group's axis bit is cleared only while <code>(omitted_sum + B_g) * P &lt; τ</code> holds, where <code>omitted_sum</code> is the cumulative sum over the groups skipped so far. This keeps both the error of each skipped group itself and the total error propagated to the restored group <span class="math">s</span> rigorously <span class="math">&lt; τ</span>.</li>
+          <li><strong>Second derivatives (per upper-triangle block <code>(p, q)</code>)</strong>: Likewise, the candidate blocks with <span class="math">P · B<sub>p,q</sub> &lt; τ</span> are sorted in ascending order, and only the blocks for which all of the cumulative errors flowing into each row and column of the restored group <span class="math">s</span> (<code>row_err[p][ax]</code>) and into the <span class="math">(s, s)</span> diagonal block (<code>ss_err[u][v]</code>) stay <span class="math">&lt; τ</span> are removed from the bitmask <code>active_row_mask</code>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap section" id="scaling" aria-labelledby="scaling-title">
+      <h2 class="section-title" id="scaling-title"><span class="sec-num">07</span>Quartet reduction in real molecules and scaling of errors in physical quantities</h2>
+      <div class="prose acc-prose">
+        <p>In spatially extended molecular systems (such as the linear alkanes <code>C<sub>n</sub>H<sub>2n+2</sub> / cc-pVDZ</code>), the Gaussian product factor <span class="math">K<sub>AB</sub> = e<sup>−μ|A−B|<sup>2</sup></sup></span> of a distant shell pair <span class="math">(i, j)</span> decays exponentially with the square of the distance, so even though the total number of quartets grows as <span class="math">O(N<sup>4</sup>)</span>, the number of significant shell pairs that pass the Cauchy–Schwarz bound is compressed asymptotically to <span class="math">O(N)</span>, and the number of surviving quartets to <span class="math">O(N<sup>2</sup>)</span>.</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-4">Table 4. Behavior of Cauchy–Schwarz screening in real molecules (<code>SchwarzBounds</code> construction cost, false-skip audit, contraction error)</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="Reduction and accuracy of Cauchy-Schwarz screening in real molecules">
+        <thead>
+          <tr>
+            <th scope="col">Test item and molecular system</th>
+            <th scope="col" class="num">Total unique quartets</th>
+            <th scope="col" class="num">Bound-table construction time ratio</th>
+            <th scope="col" class="num">False skips above the threshold</th>
+            <th scope="col">Measured errors and speedup</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Six water molecules <code>(H<sub>2</sub>O)<sub>6</sub> / STO-3G</code><br>(d1 gradient, d2 Hessian)</th>
+            <td class="num">108,345</td>
+            <td class="num">&lt; 1%</td>
+            <td class="num"><strong>0</strong></td>
+            <td>At <span class="math">τ = 10<sup>−12</sup> / 10<sup>−10</sup> / 10<sup>−8</sup></span>, the maximum gradient error is <span class="math">1.1×10<sup>−11</sup> / 1.1×10<sup>−9</sup> / 1.0×10<sup>−7</sup></span> and the maximum Hessian error is <span class="math">2.2×10<sup>−11</sup> / 3.4×10<sup>−9</sup> / 1.4×10<sup>−7</sup></span>, cleanly proportional to <span class="math">τ</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Linear alkanes <code>C<sub>2</sub>H<sub>6</sub>–C<sub>8</sub>H<sub>18</sub> / cc-pVDZ</code><br>(up to 102 shells, 202 functions)</th>
+            <td class="num">108,345 – 13,799,631</td>
+            <td class="num">0.08% – 0.94%</td>
+            <td class="num"><strong>0</strong><br>(largest skipped value <span class="math">≤ 0.995τ</span>)</td>
+            <td>For <code>C<sub>8</sub>H<sub>18</sub></code> (d1, <span class="math">τ = 10<sup>−10</sup></span>), the bilinear scan + <code>BOUND</code> rigorously eliminates over 900,000 additional quartets without inflating the bounds by a global constant; table memory 1.18 MiB</td>
+          </tr>
+          <tr>
+            <th scope="row"><i>n</i>-Decane <code>C<sub>10</sub>H<sub>22</sub> / 6-31G</code><br>(32 atoms, 94 shells)</th>
+            <td class="num">9,970,345</td>
+            <td class="num">d0: 0.07%<br>d1: 0.08%<br>d2: 0.10%</td>
+            <td class="num"><strong>0</strong></td>
+            <td>In single-thread total time including the <code>SchwarzBounds</code> construction cost, a speedup over evaluation without screening of up to about 12× for d0, about 3–4× for d1, and about 2–3× for d2</td>
+          </tr>
+        </tbody>
+      </table></div>
+      <p class="acc-figcaption">Guidelines for a practical threshold <span class="math">τ</span>: The truncation errors of many quartets accumulate like a random walk in the contraction with the density matrix, so it is safe to choose a value <strong>two orders of magnitude</strong> smaller than the target accuracy for the Fock matrix (<span class="math">J, K</span>) and SCF gradients (for example, <span class="math">τ = 10<sup>−11</sup>–10<sup>−12</sup></span> for an accuracy of <span class="math">10<sup>−9</sup></span>), and a value <strong>two to three orders of magnitude</strong> smaller for the nuclear Hessian. For concrete examples of calls from host code, see <a href="eri/jk.html#screening">Section 04 of the electron repulsion integral guide</a>, <a href="eri/deriv1.html#screening">Section 05 of the first-derivative guide</a>, and <a href="eri/deriv2.html#screening">Section 05 of the second-derivative guide</a>.</p>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>Implementation file map and references</h2>
+      <div class="table-wrap"><table class="acc-table" aria-label="List of Cauchy-Schwarz screening implementation files">
+        <thead>
+          <tr><th scope="col">File</th><th scope="col">Role</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/schwarz.h"><code>include/libaoint/schwarz.h</code></a></th><td>Public C++ interface: <code>SchwarzBounds</code> (d0–d2 bounds for 4c / 3c DF / 2c DF), <code>Deriv1Screener</code>, <code>Deriv2Screener</code>, and the thread-local scratch (the C99 C ABI is in <code>include/libaoint/c_api.h</code>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz.cpp"><code>src/schwarz.cpp</code></a></th><td>The sign-definite two-body kernel test <code>is_psd_two_body_kernel</code> (<code>supports_operator</code>), the upward-rounded 1-ULP square root <code>upper_sqrt</code>, construction of the d0–d2 bound tables for the orbital and auxiliary bases, and <code>significant_pairs_d0</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/schwarz_diag.cpp"><code>src/engine/schwarz_diag.cpp</code></a></th><td>Composition of the derivative shifts with the target basis (real spherical harmonics / Cartesian), <code>build_shell_deriv_basis</code> and <code>build_shell_deriv2_basis</code>, and exact evaluation of the folded diagonal self-quartets</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/quartet_screener.cpp"><code>src/quartet_screener.cpp</code></a></th><td>Two-list (<code>Deriv1Screener</code>) and three-list (<code>Deriv2Screener</code>) descending early-termination scans in <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> memory, epoch-stamp deduplication, and the translationally invariant atom-group test</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz_screening.cpp"><code>src/schwarz_screening.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/evaluator_deriv.cpp"><code>evaluator_deriv.cpp</code></a></th><td>The automatic 4c/3c/2c <code>cutoff</code> test of <code>Evaluator</code>, <code>check_schwarz_cutoff_2body</code>, and the cumulative error budget management for <code>skipped_group</code> in <code>plan_deriv1_atoms</code> / <code>plan_deriv2_atoms</code></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>References</h3>
+        <ol>
+          <li>M. Häser, R. Ahlrichs, <em>&ldquo;Improvements on the direct SCF method&rdquo;</em>, J. Comput. Chem. <strong>10</strong>, 104–111 (1989). DOI: <a href="https://doi.org/10.1002/jcc.540100111">10.1002/jcc.540100111</a>.</li>
+          <li>H. Horn, H. Weiß, M. Häser, M. Ehrig, R. Ahlrichs, <em>&ldquo;Prescreening of two-electron integral derivatives in SCF gradient and Hessian calculations&rdquo;</em>, J. Comput. Chem. <strong>12</strong>, 1058–1064 (1991). DOI: <a href="https://doi.org/10.1002/jcc.540120903">10.1002/jcc.540120903</a>.</li>
+          <li>J. L. Whitten, <em>&ldquo;Coulombic potential energy integrals and approximations&rdquo;</em>, J. Chem. Phys. <strong>58</strong>, 4496–4501 (1973). DOI: <a href="https://doi.org/10.1063/1.1679012">10.1063/1.1679012</a>.</li>
+          <li>D. S. Lambrecht, C. Ochsenfeld, <em>&ldquo;Multipole-based integral estimates for the rigorous description of distance dependence in two-electron integrals&rdquo;</em>, J. Chem. Phys. <strong>123</strong>, 184101 (2005). DOI: <a href="https://doi.org/10.1063/1.2079967">10.1063/1.2079967</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="eri-derivatives.html"><span class="page-nav-label">← Previous note</span><span class="page-nav-title">First and second derivatives of two-electron integrals: shift-and-fold and one-pass derivatives</span></a>
+        <a class="page-nav-next" href="accuracy.html"><span class="page-nav-label">Verification report →</span><span class="page-nav-title">Accuracy verification</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

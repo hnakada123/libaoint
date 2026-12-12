@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Example: computing three-center overlap integrals from C | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../overlap-3c/c-api.html">
+  <link rel="alternate" hreflang="en" href="c-api.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../overlap-3c/c-api.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../overlap-3c.html">Three-center overlap integrals</a></li>
+              <li aria-current="page">Example 5</li>
+            </ol>
+          </nav>
+          <nav aria-label="Examples">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="Example 1: Three-center overlap integral of three s-type Gaussians">1</a></li>
+              <li><a href="h2-tensor.html" aria-label="Example 2: Computing the three-center overlap tensor of H₂">2</a></li>
+              <li><a href="deriv1.html" aria-label="Example 3: Computing first derivatives with respect to nuclear coordinates">3</a></li>
+              <li><a href="deriv2.html" aria-label="Example 4: Computing second derivatives with respect to nuclear coordinates">4</a></li>
+              <li><a href="c-api.html" aria-label="Example 5: Computing three-center overlap integrals from C" aria-current="page">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 5 · API (B)</p>
+        <h1>Example: computing three-center overlap integrals from C</h1>
+        <p class="lead">With the C99-compatible C ABI (<code>&lt;libaoint/c_api.h&gt;</code>), you can also compute three-center overlap integrals from C, Fortran (<code>iso_c_binding</code>),
+          Python (<code>ctypes</code>), and other languages.
+          Here, a C program computes the integrals of a and b from Example 3 with a p-type shell c and checks the order of the components.</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+
+    <h2>Input data</h2>
+    <p>a and b are the same s-type shells as in Examples 1 and 3. c is a p-type shell with the same center and exponent as in Example 3, and it contains the three components p<sub>x</sub>, p<sub>y</sub>, and p<sub>z</sub>.</p>
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">Input</th><th scope="col">Shell a</th><th scope="col">Shell b</th><th scope="col">Shell c</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">Center coordinates (x, y, z) [bohr]</th><td class="sample-input">(0, 0, 0)</td><td class="sample-input">(1, 0, 0)</td><td class="sample-input">(0.25, 0.5, 0.5)</td></tr>
+        <tr><th scope="row">Exponent of the primitive Gaussian [bohr<sup>−2</sup>]</th><td class="sample-input">1.0</td><td class="sample-input">1.0</td><td class="sample-input">0.5</td></tr>
+        <tr><th scope="row">Contraction coefficient</th><td class="sample-input">1.0</td><td class="sample-input">1.0</td><td class="sample-input">1.0</td></tr>
+        <tr><th scope="row">Angular momentum ℓ</th><td class="sample-input">0 (s-type)</td><td class="sample-input">0 (s-type)</td><td class="sample-input">1 (p type, Cartesian)</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h2>Sample code</h2>
+    <p>Save the following code as <code>overlap3c_c.c</code>.</p>
+    <div class="code-key" role="group" aria-label="Code legend">
+      <span class="libaoint-api">libaoint API</span>
+      <span class="sample-input">input data and settings</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>overlap3c_c.c</span></div>
+    <pre><code>#include <span class="libaoint-api">&lt;libaoint/c_api.h&gt;</span>
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+int main(void)
+{
+    <span class="libaoint-api">libaoint_initialize</span>();
+
+    const double <span class="sample-input">alpha_ab = 1.0</span>, <span class="sample-input">alpha_c = 0.5</span>, <span class="sample-input">coeff = 1.0</span>;
+    const double <span class="sample-input">A[3] = {0.0, 0.0, 0.0}</span>;
+    const double <span class="sample-input">B[3] = {1.0, 0.0, 0.0}</span>;
+    const double <span class="sample-input">C[3] = {0.25, 0.5, 0.5}</span>;
+    /* l, pure, number of primitives, exponents, contraction coefficients, center, normalization (1 = same as the Shell default) */
+    <span class="libaoint-api">libaoint_shell_t</span>* a = <span class="libaoint-api">libaoint_shell_create</span>(<span class="sample-input">0</span>, <span class="sample-input">0</span>, <span class="sample-input">1</span>, &amp;<span class="sample-input">alpha_ab</span>, &amp;<span class="sample-input">coeff</span>, <span class="sample-input">A</span>, <span class="sample-input">1</span>);
+    <span class="libaoint-api">libaoint_shell_t</span>* b = <span class="libaoint-api">libaoint_shell_create</span>(<span class="sample-input">0</span>, <span class="sample-input">0</span>, <span class="sample-input">1</span>, &amp;<span class="sample-input">alpha_ab</span>, &amp;<span class="sample-input">coeff</span>, <span class="sample-input">B</span>, <span class="sample-input">1</span>);
+    <span class="libaoint-api">libaoint_shell_t</span>* c = <span class="libaoint-api">libaoint_shell_create</span>(<span class="sample-input">1</span>, <span class="sample-input">0</span>, <span class="sample-input">1</span>, &amp;<span class="sample-input">alpha_c</span>, &amp;<span class="sample-input">coeff</span>, <span class="sample-input">C</span>, <span class="sample-input">1</span>);  /* p type */
+    <span class="libaoint-api">libaoint_overlap3c_engine_t</span>* engine = <span class="libaoint-api">libaoint_overlap3c_engine_create</span>(<span class="sample-input">1</span>, <span class="sample-input">0</span>);  /* maximum l, derivative order */
+    if (!a || !b || !c || !engine) {
+        fprintf(stderr, "%s\n", <span class="libaoint-api">libaoint_last_error</span>());
+        return 1;
+    }
+
+    size_t nsets = 0;
+    <span class="libaoint-api">libaoint_overlap3c_engine_nderiv_sets</span>(engine, &amp;nsets);
+    const size_t na = <span class="libaoint-api">libaoint_shell_size</span>(a);
+    const size_t nb = <span class="libaoint-api">libaoint_shell_size</span>(b);
+    const size_t nc = <span class="libaoint-api">libaoint_shell_size</span>(c);
+    double* out = malloc(nsets * na * nb * nc * sizeof(double));
+    if (!out || <span class="libaoint-api">libaoint_overlap3c_engine_compute</span>(engine, a, b, c, out) != <span class="libaoint-api">LIBAOINT_OK</span>) {
+        fprintf(stderr, "%s\n", <span class="libaoint-api">libaoint_last_error</span>());
+        return 1;
+    }
+    /* out[d * (na * nb * nc) + (i * nb + j) * nc + k] */
+    const char* comp[3] = {"p_x", "p_y", "p_z"};
+    for (size_t k = 0; k &lt; nc; ++k) {
+        printf("&lt;ab|c&gt; %s = %13.10f\n", comp[k], out[(0 * nb + 0) * nc + k]);
+    }
+
+    free(out);
+    <span class="libaoint-api">libaoint_overlap3c_engine_destroy</span>(engine);
+    <span class="libaoint-api">libaoint_shell_destroy</span>(c);
+    <span class="libaoint-api">libaoint_shell_destroy</span>(b);
+    <span class="libaoint-api">libaoint_shell_destroy</span>(a);
+    <span class="libaoint-api">libaoint_finalize</span>();
+    return 0;
+}</code></pre>
+    </div>
+
+    <h2>Arguments passed to libaoint</h2>
+    <dl class="args">
+      <dt><code><span class="libaoint-api">libaoint_shell_create</span>(<span class="sample-input">l</span>, <span class="sample-input">pure</span>, <span class="sample-input">nprim</span>, <span class="sample-input">alpha</span>, <span class="sample-input">coeff</span>, <span class="sample-input">origin</span>, <span class="sample-input">embed_norm</span>)</code></dt>
+      <dd>Creates a handle to a contracted shell. The arguments are, in order, the angular momentum ℓ, the <code>pure</code> flag (0 = Cartesian, nonzero = real spherical harmonics),
+        the number of primitives, the array of exponents, the array of contraction coefficients, and the center coordinates (bohr). Passing <code><span class="sample-input">1</span></code> as the last argument
+        folds the normalization factors of the primitives into the contraction coefficients and normalizes the function, as the C++ <code class="libaoint-api">Shell</code> does by default.
+        Returns <code>NULL</code> on failure.</dd>
+
+      <dt><code><span class="libaoint-api">libaoint_overlap3c_engine_create</span>(<span class="sample-input">1</span>, <span class="sample-input">0</span>)</code></dt>
+      <dd>Corresponds to <code><span class="libaoint-api">ThreeCenterOverlapEngine</span>(max_l, deriv_order)</code> in C++.
+        The first argument is the maximum angular momentum of the shells used (here 1, from c), and the second is the derivative order. Returns <code>NULL</code> on failure.</dd>
+
+      <dt><code><span class="libaoint-api">libaoint_overlap3c_engine_nderiv_sets</span>(engine, &amp;nsets)</code> and <code><span class="libaoint-api">libaoint_shell_size</span>(c)</code></dt>
+      <dd>Gets the number of shell sets (1, 9, and 45 for derivative orders 0, 1, and 2) and the number of components of a shell. The length of the output array is their product, nsets × n<sub>a</sub> × n<sub>b</sub> × n<sub>c</sub>.
+        In this example it is 1 × 1 × 1 × 3 = 3.</dd>
+
+      <dt><code><span class="libaoint-api">libaoint_overlap3c_engine_compute</span>(engine, a, b, c, out)</code></dt>
+      <dd>Writes ⟨ab | c⟩ and its derivatives into the caller's array <code>out</code> in the layout
+        <code>out[d * (n<sub>a</sub> n<sub>b</sub> n<sub>c</sub>) + (i * n<sub>b</sub> + j) * n<sub>c</sub> + k]</code>
+        (the same as <code>compute(a, b, c, out)</code> in C++). Returns <code class="libaoint-api">LIBAOINT_OK</code> (0) on success.</dd>
+
+      <dt><code><span class="libaoint-api">libaoint_last_error</span>()</code></dt>
+      <dd>The error message of the most recent failed call. Messages are kept separately for each calling thread.</dd>
+
+      <dt><code><span class="libaoint-api">libaoint_overlap3c_engine_destroy</span></code> and <code><span class="libaoint-api">libaoint_shell_destroy</span></code></dt>
+      <dd>Releases the handles you created. There are also <code class="libaoint-api">libaoint_overlap3c_engine_prescale_by</code>, which multiplies all integrals by a factor, and
+        <code class="libaoint-api">libaoint_overlap3c_engine_set_cartesian_norm</code>, which selects the normalization of the Cartesian components.</dd>
+    </dl>
+
+    <h2 id="build">Build and run</h2>
+    <p>Place <code>overlap3c_c.c</code> in the repository root and link it against the
+      <code>build/libaoint.a</code> created by following the <a href="basic.html#build">build instructions</a>. libaoint is written in C++, so when you link with a C compiler,
+      also specify the C++ standard library (<code>-lstdc++</code>) and the math library (<code>-lm</code>).</p>
+    <pre><code>cc -std=c99 -Iinclude overlap3c_c.c build/libaoint.a -lstdc++ -lm -pthread -o overlap3c_c
+./overlap3c_c</code></pre>
+
+    <h2>Results</h2>
+    <pre><code>&lt;ab|c&gt; p_x =  0.0415388118
+&lt;ab|c&gt; p_y = -0.0830776237
+&lt;ab|c&gt; p_z = -0.0830776237</code></pre>
+    <p>a and b have one component each, so element k of the output array is the integral for component k of c (p<sub>x</sub>, p<sub>y</sub>, p<sub>z</sub>). The results can be verified as follows.</p>
+    <ul>
+      <li>With c replaced by an s-type function with the same center and exponent, the integral is ⟨ab | c⟩ = 0.1468618777 from Example 3.
+        For p type, the normalization factor is larger by a factor of √(4γ) = √2 and the integrand is multiplied by the components of (r − C), so
+        the integrals are √2 (G − C) × 0.1468618777.</li>
+      <li>As in Example 3, G = (0.45, 0.1, 0.1), so G − C = (0.2, −0.4, −0.4), and
+        the p<sub>x</sub> value is √2 × 0.2 × 0.1468618777 ≈ 0.0415388118.</li>
+      <li>a and b lie on the x axis and the y and z coordinates of C are equal, so the p<sub>y</sub> and p<sub>z</sub> values are the same.</li>
+    </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="deriv2.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Example 4: Computing second derivatives with respect to nuclear coordinates</span></a>
+        <a class="page-nav-next" href="../overlap-3c.html"><span class="page-nav-label">Contents →</span><span class="page-nav-title">Computing three-center overlap integrals (contents)</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

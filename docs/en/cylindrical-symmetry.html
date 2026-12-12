@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reducing independent components with the axial symmetry of the Pople–Hehre rotation | libaoint</title>
+  <meta name="description" content="This note explains the necessary and sufficient condition for the algebraic equivalences that the axial symmetry (cylindrical symmetry) after the Pople–Hehre coordinate rotation creates among the Cartesian components of two-electron integrals, closed forms for the number of independent classes and the reduction ratio, how this differs from the x↔y swap and the eightfold symmetry, and its implementation in the PH+MD code generator and in PH-CYL Direct Rys + SO(3) Wigner-D.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../cylindrical-symmetry.html">
+  <link rel="alternate" hreflang="en" href="cylindrical-symmetry.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../cylindrical-symmetry.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="theory.html">Theory and implementation notes</a></li>
+            <li aria-current="page">Reducing independent components by axial symmetry</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · CYLINDRICAL SYMMETRY REDUCTION</p>
+        <h1>Reducing independent components with the axial symmetry of the Pople–Hehre rotation</h1>
+        <p class="lead">Starting from the axial symmetry (cylindrical symmetry) that appears when the Pople–Hehre coordinate rotation places the two bra centers <span class="math">A, B</span> on the <span class="math">z</span> axis (<span class="math">x = y = 0</span>), this note derives the necessary and sufficient condition for Cartesian components to be equivalent and a closed form for the reduction ratio, and explains the implementation in both the <a href="phmd.html">PH+MD generated kernels</a> and <a href="gauss-rys.html">PH-CYL Direct Rys (+ SO(3) Wigner-D rotation)</a>.</p>
+      </div>
+      <aside class="def-card" aria-label="Closed form of the reduction ratio from axial symmetry">
+        <p class="eyebrow">CYLINDRICAL REDUCTION</p>
+        <span class="math">r(l<sub>a</sub>, l<sub>b</sub>) = l<sub>a</sub> l<sub>b</sub> / [ (l<sub>a</sub> + 2)(l<sub>b</sub> + 2) ]</span>
+        <p>In the rotated frame, the x and y powers of the bra can be redistributed freely between centers A and B, so the number of independent representative components shrinks to N<sub>cyl</sub> = (l<sub>a</sub> + 1)(l<sub>b</sub> + 1)(l<sub>a</sub> + l<sub>b</sub> + 2) / 2 (for a symmetric pair l<sub>a</sub> = l<sub>b</sub> = L, (L + 1)<sup>3</sup>).</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#origin"><span class="toc-num">01</span>Geometric origin</a></li>
+        <li><a href="#theorem"><span class="toc-num">02</span>Equivalence condition and theorem</a></li>
+        <li><a href="#comparison"><span class="toc-num">03</span>Differences from other symmetries</a></li>
+        <li><a href="#closed-form"><span class="toc-num">04</span>Derivation of the closed form</a></li>
+        <li><a href="#examples"><span class="toc-num">05</span>(pp), (dp), (dd) examples</a></li>
+        <li><a href="#phmd-impl"><span class="toc-num">06</span>Implementation in PH+MD</a></li>
+        <li><a href="#rys-impl"><span class="toc-num">07</span>Direct Rys + SO(3)</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>Implementation and references</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="origin" aria-labelledby="origin-title">
+      <h2 class="section-title" id="origin-title"><span class="sec-num">01</span>Geometric origin: A and B coincide when viewed down the z axis</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">Four degrees</span><span class="acc-stat-label">Agreement of the tuple (S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>) is the necessary and sufficient condition for equivalence with any ket component</span></li>
+        <li><span class="acc-stat-value">(L + 1)<sup>3</sup> classes</span><span class="acc-stat-label">Number of independent classes for a symmetric (L, L) pair (dd 36→27, ff 100→64, gg 225→125, ii 784→343)</span></li>
+        <li><span class="acc-stat-value">[L/(L+2)]<sup>2</sup></span><span class="acc-stat-label">Reduction ratio r(L) for symmetric pairs (dd 25.0%, ff 36.0%, gg 44.4%, hh 51.0%, ii 56.2%)</span></li>
+        <li><span class="acc-stat-value">Shared by two paths</span><span class="acc-stat-label">Used by both the PH+MD generated kernels and PH-CYL Direct Rys (sparse CSR projection + Wigner-D)</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 Two separate points seen from the side, a single point seen down the z axis</h3>
+        <p>In the Pople–Hehre (PH) coordinate rotation (<a href="phmd.html#ph-rotation">Section 02 of the PH+MD method page</a>), center <span class="math">A</span> is placed at the origin <span class="math">(0, 0, 0)</span> for each quartet, and the <span class="math">A → B</span> direction is taken as the new <span class="math">z</span> axis. In the rotated frame, therefore, <span class="math">B = (0, 0, r<sub>AB</sub>)</span>, and all the bra-side centers, including the product center of the Gaussian product, <span class="math">P = (0, 0, P<sub>z</sub>)</span>, lie on the line <span class="math">x = y = 0</span>.</p>
+        <p>Looking down on this configuration <strong>from directly above along the <span class="math">z</span> axis, projected onto the <span class="math">xy</span> plane</strong>, <span class="math">A</span> and <span class="math">B</span> both coincide at the same single point, the origin <span class="math">(0, 0)</span>. Consequently, the moment the polynomial factors of the primitive Gaussians, <span class="math">(x − A<sub>x</sub>)<sup>a<sub>x</sub></sup> (y − A<sub>y</sub>)<sup>a<sub>y</sub></sup> (z − A<sub>z</sub>)<sup>a<sub>z</sub></sup></span> and <span class="math">(x − B<sub>x</sub>)<sup>b<sub>x</sub></sup> (y − B<sub>y</sub>)<sup>b<sub>y</sub></sup> (z − B<sub>z</sub>)<sup>b<sub>z</sub></sup></span>, are multiplied together, <span class="math">A<sub>x</sub> = B<sub>x</sub> = A<sub>y</sub> = B<sub>y</sub> = 0</span> makes the <span class="math">x, y</span> factors merge completely as follows.</p>
+        <p class="formula">x<sup>a<sub>x</sub></sup> y<sup>a<sub>y</sub></sup> (z − A<sub>z</sub>)<sup>a<sub>z</sub></sup> · x<sup>b<sub>x</sub></sup> y<sup>b<sub>y</sub></sup> (z − B<sub>z</sub>)<sup>b<sub>z</sub></sup><br> = x<sup>a<sub>x</sub> + b<sub>x</sub></sup> y<sup>a<sub>y</sub> + b<sub>y</sub></sup> (z − A<sub>z</sub>)<sup>a<sub>z</sub></sup> (z − B<sub>z</sub>)<sup>b<sub>z</sub></sup></p>
+      </div>
+
+      <figure class="acc-figure" aria-label="Side view of the Pople–Hehre frame and top view down the z axis">
+        <svg viewBox="0 0 760 270" role="img" aria-label="Left: in the xz side view, A=(0,0,0) and B=(0,0,r_AB) are separated along the z axis. Right: in the xy plane seen from directly above the z axis, A and B overlap at a single point, the origin (0,0), and the x and y powers give the same function whether they sit on A or on B." style="display:block;width:100%;height:auto">
+          <defs>
+            <marker id="cylArr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#5c6f73"/></marker>
+            <marker id="cylTeal" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#16796e"/></marker>
+          </defs>
+          <!-- Panel 1: Side view (x-z) -->
+          <rect x="12" y="12" width="352" height="246" rx="8" fill="#f7faf9" stroke="#d7e2df"/>
+          <text x="28" y="36" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#5c6f73" letter-spacing="0.06em">SIDE VIEW (x–z PLANE): z SEPARATES A AND B</text>
+          <line x1="60" y1="215" x2="320" y2="215" stroke="#5c6f73" stroke-width="1.4" marker-end="url(#cylArr)"/>
+          <line x1="120" y1="238" x2="120" y2="56" stroke="#16796e" stroke-width="2" marker-end="url(#cylTeal)"/>
+          <text x="326" y="219" font-family="'STIX Two Text', serif" font-style="italic" font-size="16" fill="#5c6f73">x</text>
+          <text x="128" y="62" font-family="'STIX Two Text', serif" font-style="italic" font-size="16" fill="#16796e">z (AB axis)</text>
+          <!-- Centers A, P, B on z axis, C, Q, D off z axis -->
+          <circle cx="120" cy="215" r="5.5" fill="#0f1d24"/>
+          <text x="72" y="206" font-family="'STIX Two Text', serif" font-size="14" fill="#0f1d24"><tspan font-style="italic">A</tspan> = (0, 0, 0)</text>
+          <circle cx="120" cy="152" r="4.5" fill="#16796e"/>
+          <text x="130" y="156" font-family="'STIX Two Text', serif" font-size="14" fill="#16796e"><tspan font-style="italic">P</tspan> (PA<tspan font-size="10" dy="3">z</tspan><tspan dy="-3"> ≠ PB</tspan><tspan font-size="10" dy="3">z</tspan><tspan dy="-3">)</tspan></text>
+          <circle cx="120" cy="88" r="5.5" fill="#0f1d24"/>
+          <text x="130" y="93" font-family="'STIX Two Text', serif" font-size="14" fill="#0f1d24"><tspan font-style="italic">B</tspan> = (0, 0, r<tspan font-size="10" dy="3">AB</tspan><tspan dy="-3">)</tspan></text>
+          <!-- Ket line CD -->
+          <line x1="215" y1="195" x2="305" y2="95" stroke="#c0702b" stroke-width="2.2" stroke-dasharray="5 3"/>
+          <circle cx="215" cy="195" r="4.5" fill="#c0702b"/><text x="223" y="200" font-family="'STIX Two Text', serif" font-style="italic" font-size="14" fill="#c0702b">C</text>
+          <circle cx="266" cy="138" r="4" fill="#c0702b"/><text x="275" y="143" font-family="'STIX Two Text', serif" font-style="italic" font-size="14" fill="#c0702b">Q</text>
+          <circle cx="305" cy="95" r="4.5" fill="#c0702b"/><text x="313" y="99" font-family="'STIX Two Text', serif" font-style="italic" font-size="14" fill="#c0702b">D</text>
+
+          <!-- Panel 2: Top view along z (x-y) -->
+          <rect x="396" y="12" width="352" height="246" rx="8" fill="#f7faf9" stroke="#d7e2df"/>
+          <text x="412" y="36" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#5c6f73" letter-spacing="0.06em">TOP VIEW (x–y PLANE): A AND B BOTH AT (0, 0)</text>
+          <circle cx="572" cy="148" r="76" fill="none" stroke="#16796e" stroke-width="1.3" stroke-dasharray="4 5" opacity="0.55"/>
+          <!-- p_x lobes -->
+          <ellipse cx="532" cy="148" rx="34" ry="20" fill="#c0702b" fill-opacity="0.18" stroke="#c0702b" stroke-width="1.2"/>
+          <ellipse cx="612" cy="148" rx="34" ry="20" fill="#c0702b" fill-opacity="0.18" stroke="#c0702b" stroke-width="1.2"/>
+          <!-- p_y lobes -->
+          <ellipse cx="572" cy="108" rx="20" ry="34" fill="#16796e" fill-opacity="0.18" stroke="#16796e" stroke-width="1.2"/>
+          <ellipse cx="572" cy="188" rx="20" ry="34" fill="#16796e" fill-opacity="0.18" stroke="#16796e" stroke-width="1.2"/>
+          <line x1="456" y1="148" x2="692" y2="148" stroke="#5c6f73" stroke-width="1.4" marker-end="url(#cylArr)"/>
+          <line x1="572" y1="238" x2="572" y2="58" stroke="#5c6f73" stroke-width="1.4" marker-end="url(#cylArr)"/>
+          <text x="698" y="152" font-family="'STIX Two Text', serif" font-style="italic" font-size="16" fill="#5c6f73">x</text>
+          <text x="580" y="64" font-family="'STIX Two Text', serif" font-style="italic" font-size="16" fill="#5c6f73">y</text>
+          <circle cx="572" cy="148" r="6" fill="#0f1d24"/>
+          <circle cx="572" cy="148" r="2.2" fill="#ffffff"/>
+          <text x="583" y="138" font-family="'STIX Two Text', serif" font-weight="600" font-size="14" fill="#0f1d24">A, B, P = (0, 0)</text>
+          <text x="466" y="120" font-family="'STIX Two Text', serif" font-size="13" fill="#c0702b">Sum of x powers S<tspan font-size="10" dy="3">x</tspan></text>
+          <text x="592" y="84" font-family="'STIX Two Text', serif" font-size="13" fill="#16796e">Sum of y powers S<tspan font-size="10" dy="3">y</tspan></text>
+        </svg>
+        <figcaption><strong>Figure 1. Axial symmetry of the bra pair in the PH rotated frame.</strong> In the side view (left), <span class="math">A</span> and <span class="math">B</span> are separated by the distance <span class="math">r<sub>AB</sub></span> along the <span class="math">z</span> axis, so the <span class="math">z</span> powers on <span class="math">A</span> and <span class="math">B</span> are distinguished. In the <span class="math">xy</span> plane seen from directly above the <span class="math">z</span> axis (right), by contrast, <span class="math">A, B, P</span> all overlap at the origin <span class="math">(0, 0)</span>, so the integrand retains no trace at all of which atom, <span class="math">A, B</span>, the <span class="math">x</span> powers and the <span class="math">y</span> powers came from.</figcaption>
+      </figure>
+
+      <div class="prose acc-prose">
+        <h3>1.2 An intuitive picture: the “pool of powers”</h3>
+        <p>The product formula above shows that <strong>in the <span class="math">x</span> and <span class="math">y</span> directions, the spatial function of the primitive Gaussian product itself stays the same even if the powers are redistributed freely between centers <span class="math">A</span> and <span class="math">B</span></strong>. In a contracted basis as well, each exponent pair <span class="math">(α, β)</span> carries the same polynomial factor <span class="math">x<sup>a<sub>x</sub>+b<sub>x</sub></sup> y<sup>a<sub>y</sub>+b<sub>y</sub></sup></span>, so the integral values after contraction also agree exactly.</p>
+        <p>For example, if you tabulate the powers of <span class="math">(p<sub>x</sub><sup>A</sup> p<sub>y</sub><sup>B</sup> | cd)<sub>rot</sub></span> and <span class="math">(p<sub>y</sub><sup>A</sup> p<sub>x</sub><sup>B</sup> | cd)<sub>rot</sub></span>, the <span class="math">x</span> pool (total 1), the <span class="math">y</span> pool (total 1), and the <span class="math">z</span> powers of each center (0 and 0) all agree, so the two have the same value whatever the ket <span class="math">|cd)</span> is (whereas <span class="math">(p<sub>x</sub><sup>A</sup> p<sub>z</sub><sup>B</sup>)</span> and <span class="math">(p<sub>z</sub><sup>A</sup> p<sub>x</sub><sup>B</sup>)</span> are not equivalent, because their breakdowns of the <span class="math">z</span> powers, <span class="math">(0, 1)</span> and <span class="math">(1, 0)</span>, differ).</p>
+      </div>
+
+      <h3 class="acc-caption">Table 1-1. Examples where the “pools of powers” agree and disagree</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Examples of equivalence tests by pool of powers">
+        <thead>
+          <tr><th scope="col">Bra component pair</th><th scope="col" class="num">Powers on A (a<sub>x</sub>, a<sub>y</sub>, a<sub>z</sub>)</th><th scope="col" class="num">Powers on B (b<sub>x</sub>, b<sub>y</sub>, b<sub>z</sub>)</th><th scope="col" class="num">x total S<sub>x</sub></th><th scope="col" class="num">y total S<sub>y</sub></th><th scope="col" class="num">Individual z (a<sub>z</sub>, b<sub>z</sub>)</th><th scope="col">Verdict</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">(p<sub>x</sub><sup>A</sup>, p<sub>y</sub><sup>B</sup>)</th><td class="num">(1, 0, 0)</td><td class="num">(0, 1, 0)</td><td class="num">1</td><td class="num">1</td><td class="num">(0, 0)</td><td><strong>Identically equivalent</strong> to the pair below</td></tr>
+          <tr><th scope="row">(p<sub>y</sub><sup>A</sup>, p<sub>x</sub><sup>B</sup>)</th><td class="num">(0, 1, 0)</td><td class="num">(1, 0, 0)</td><td class="num">1</td><td class="num">1</td><td class="num">(0, 0)</td><td><strong>Identically equivalent</strong> to the pair above</td></tr>
+          <tr><th scope="row">(d<sub>xx</sub><sup>A</sup>, p<sub>y</sub><sup>B</sup>)</th><td class="num">(2, 0, 0)</td><td class="num">(0, 1, 0)</td><td class="num">2</td><td class="num">1</td><td class="num">(0, 0)</td><td><strong>Identically equivalent</strong> to (d<sub>xy</sub><sup>A</sup>, p<sub>x</sub><sup>B</sup>)</td></tr>
+          <tr><th scope="row">(d<sub>xy</sub><sup>A</sup>, p<sub>x</sub><sup>B</sup>)</th><td class="num">(1, 1, 0)</td><td class="num">(1, 0, 0)</td><td class="num">2</td><td class="num">1</td><td class="num">(0, 0)</td><td><strong>Identically equivalent</strong> to (d<sub>xx</sub><sup>A</sup>, p<sub>y</sub><sup>B</sup>)</td></tr>
+          <tr><th scope="row">(p<sub>x</sub><sup>A</sup>, p<sub>z</sub><sup>B</sup>)</th><td class="num">(1, 0, 0)</td><td class="num">(0, 0, 1)</td><td class="num">1</td><td class="num">0</td><td class="num">(0, 1)</td><td>Not equivalent to (p<sub>z</sub><sup>A</sup>, p<sub>x</sub><sup>B</sup>), whose z is (1, 0)</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="theorem" aria-labelledby="theorem-title">
+      <h2 class="section-title" id="theorem-title"><span class="sec-num">02</span>Classification by degree tuple and the necessary and sufficient condition for equivalence</h2>
+      <div class="prose acc-prose">
+        <h3>2.1 A collapse shared by the McMurchie–Davidson coefficients and the Gauss–Rys 2D integrals</h3>
+        <p>This property can also be derived from the recurrences, and it takes exactly the same form in both the McMurchie–Davidson (MD) method and Gauss–Rys quadrature.</p>
+        <ul>
+          <li><strong>One-dimensional <span class="math">E</span> coefficients of the McMurchie–Davidson method</strong>: substituting <span class="math">PA<sub>λ</sub> = PB<sub>λ</sub> = 0</span> (<span class="math">λ ∈ {x, y}</span>) makes the recurrence <span class="math">E<sup>a+1,b</sup><sub>t</sub> = σ<sub>b</sub> E<sup>a,b</sup><sub>t−1</sub> + (t + 1) E<sup>a,b</sup><sub>t+1</sub></span> identical to the one for <span class="math">E<sup>a,b+1</sup><sub>t</sub></span>, and induction on <span class="math">a + b</span> shows that <span class="math">E<sup>a,b</sup><sub>t</sub> = f(a + b, t, σ<sub>b</sub>)</span> is a function of the sum <span class="math">a + b</span> alone. The three-dimensional bra expansion coefficients therefore factor as
+            <p class="formula">E<sup>bra</sup><sub>tuv</sub> = f(S<sub>x</sub>, t, σ<sub>b</sub>) · f(S<sub>y</sub>, u, σ<sub>b</sub>) · g(l<sub>za</sub>, l<sub>zb</sub>, v, PA<sub>z</sub>, PB<sub>z</sub>, σ<sub>b</sub>)</p>
+            (where <span class="math">S<sub>x</sub> = l<sub>xa</sub> + l<sub>xb</sub></span> and <span class="math">S<sub>y</sub> = l<sub>ya</sub> + l<sub>yb</sub></span>).</li>
+          <li><strong>One-axis two-dimensional integrals of Gauss–Rys quadrature</strong>: in the <a href="gauss-rys.html#vrr">four-center vertical recurrence relation</a>, when <span class="math">A<sub>λ</sub> = B<sub>λ</sub> = 0</span> the first-order coefficients coincide, <span class="math">c<sub>A</sub> = c<sub>B</sub> = −(ρ / p)(P<sub>λ</sub> − Q<sub>λ</sub>) t<sub>α</sub><sup>2</sup></span>, so the <span class="math">x, y</span> axis factors collapse at every quadrature point <span class="math">t<sub>α</sub><sup>2</sup></span> to <span class="math">I<sub>λ</sub>(a, b, k, l; t<sub>α</sub><sup>2</sup>) = I<sub>λ</sub>(a + b, 0, k, l; t<sub>α</sub><sup>2</sup>)</span>.</li>
+        </ul>
+
+        <h3>2.2 Necessary and sufficient condition for equivalence (theorem)</h3>
+        <p>To each bra component pair <span class="math">(a, b)</span>, assign the tuple of four integers formed by the total degrees along the <span class="math">x, y</span> axes and the <span class="math">z</span> degree of each center:</p>
+        <p class="formula">s(a, b) = (S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>), S<sub>x</sub> = l<sub>xa</sub> + l<sub>xb</sub>, S<sub>y</sub> = l<sub>ya</sub> + l<sub>yb</sub></p>
+        <p>Then, in a general PH rotated frame, the <strong>necessary and sufficient condition</strong> for the integral polynomials of two bra component pairs <span class="math">(a, b)</span> and <span class="math">(a′, b′)</span> to agree identically (for any ket component pair <span class="math">(c, d)</span>) is that their degree tuples agree (<span class="math">s(a, b) = s(a′, b′)</span>).</p>
+        <ul>
+          <li><strong>Sufficiency (<span class="math">s = s′ ⇒</span> equivalent)</strong>: if the degree tuples <span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>)</span> agree, <span class="math">E<sup>bra</sup><sub>tuv</sub></span> agrees as a function for every <span class="math">(t, u, v)</span>. The two-electron integral is the sum of this multiplied by the ket factor <span class="math">(−1)<sup>τ+μ+ν</sup> E<sup>ket</sup><sub>τμν</sub></span> and by <span class="math">R<sub>t+τ, u+μ, v+ν</sub></span>, and the latter two do not depend on the bra components at all. Because no symmetry whatsoever is required of the ket side or of <span class="math">R</span>, <strong>the reduction ratio does not depend on the ket angular momenta <span class="math">(l<sub>c</sub>, l<sub>d</sub>)</span> or on the type of two-body operator</strong>.</li>
+          <li><strong>Necessity (equivalent <span class="math">⇒ s = s′</span>)</strong>: the function <span class="math">f(S, t, σ<sub>b</sub>)</span> of the two-term recurrence is supported on <span class="math">t ≤ S</span> with <span class="math">t ≡ S (mod 2)</span> and has the nonzero coefficient <span class="math">σ<sub>b</sub><sup>S</sup></span> at the highest order <span class="math">t = S</span>, so different values <span class="math">S<sub>x</sub> ≠ S′<sub>x</sub></span> (or <span class="math">S<sub>y</sub> ≠ S′<sub>y</sub></span>) are linearly independent. Also, for a general pair of distinct centers <span class="math">PA<sub>z</sub> ≠ PB<sub>z</sub></span>, so <span class="math">g(l<sub>za</sub>, l<sub>zb</sub>, v)</span> also separates the individual <span class="math">(l<sub>za</sub>, l<sub>zb</sub>)</span> (only in the special case of a concentric pair <span class="math">A = B</span> does <span class="math">PA<sub>z</sub> = PB<sub>z</sub> = 0</span> hold, so that the <span class="math">z</span> axis also merges into <span class="math">S<sub>z</sub> = l<sub>za</sub> + l<sub>zb</sub></span> and the number of representatives shrinks further to <span class="math">n<sub>cart</sub>(l<sub>a</sub> + l<sub>b</sub>)</span>, as for a single shell).</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="comparison" aria-labelledby="comparison-title">
+      <h2 class="section-title" id="comparison-title"><span class="sec-num">03</span>Differences from the simple x ↔ y swap and the eightfold permutational symmetry</h2>
+      <div class="prose acc-prose">
+        <h3>3.1 Why the “swap of x and y” alone misses most of the equivalences</h3>
+        <p>Looking at the circle in Figure 1, it is tempting to think that “pairs mapped onto each other by the 90° rotation that swaps <span class="math">x</span> and <span class="math">y</span> all at once, <span class="math">τ: (l<sub>xa</sub>, l<sub>ya</sub>, l<sub>xb</sub>, l<sub>yb</sub>) ↦ (l<sub>ya</sub>, l<sub>xa</sub>, l<sub>yb</sub>, l<sub>xb</sub>)</span>, are equal,” but this is wrong (and insufficient). First, the ket centers <span class="math">C, D</span> do not lie on the <span class="math">z</span> axis (<span class="math">PQ<sub>x</sub> ≠ PQ<sub>y</sub></span>), so an <span class="math">x ↔ y</span> rotation of all four centers is not a symmetry operation of the integral. Moreover, applying <span class="math">τ</span> to the bra side alone maps the degree tuple as <span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>) ↦ (S<sub>y</sub>, S<sub>x</sub>, l<sub>za</sub>, l<sub>zb</sub>)</span>, so <strong><span class="math">τ</span> yields equivalent pairs only in the special case <span class="math">S<sub>x</sub> = S<sub>y</sub></span></strong>.</p>
+        <ul>
+          <li><strong>A concrete example of what is missed</strong>: <span class="math">(d<sub>xx</sub><sup>A</sup>, p<sub>y</sub><sup>B</sup>)</span> and <span class="math">(d<sub>xy</sub><sup>A</sup>, p<sub>x</sub><sup>B</sup>)</span> in Table 1-1 both have <span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>) = (2, 1, 0, 0)</span> (<span class="math">S<sub>x</sub> = 2 ≠ S<sub>y</sub> = 1</span>) and are exactly equivalent, yet the <span class="math">x ↔ y</span> swap does not map one onto the other.</li>
+          <li><strong>A large gap in coverage</strong>: as Table 4-1 in the next section shows, for a <span class="math">(d, d)</span> pair the classification by degree tuple removes <strong>nine components</strong>, whereas the <span class="math">x ↔ y</span> swap alone removes only <strong>two components</strong>; for an <span class="math">(i, i)</span> pair, against a <strong>reduction of 441 components</strong>, the <span class="math">x ↔ y</span> swap alone catches a mere <strong>28 components</strong> (just over 6%).</li>
+        </ul>
+
+        <h3>3.2 Independence from the classical eightfold ERI permutational symmetry</h3>
+        <p>The usual eightfold permutational symmetry of two-electron integrals, <span class="math">(ab|cd) = (ba|cd) = (ab|dc) = (cd|ab) = …</span>, is a permutation of basis function labels (entire shells, including centers and exponents) and always holds in the original global frame. Between different shells <span class="math">A ≠ B</span> (or different exponents <span class="math">α ≠ β</span>), however, <span class="math">(p<sub>x</sub><sup>A</sup> p<sub>y</sub><sup>B</sup> | cd)<sub>global</sub> ≠ (p<sub>y</sub><sup>A</sup> p<sub>x</sub><sup>B</sup> | cd)<sub>global</sub></span> in the global frame.</p>
+        <p>The axial symmetry of this page is <strong>an algebraic equivalence that does not exist in the global frame and appears only at the stage of the intermediate representation in the PH rotated frame</strong>. Computing only the independent representative components in the rotated frame, expanding them (or projecting them directly onto spherical harmonics), and then rotating back to the original frame recovers the correct, asymmetric values of the global frame as they are.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="closed-form" aria-labelledby="closed-form-title">
+      <h2 class="section-title" id="closed-form-title"><span class="sec-num">04</span>Closed-form derivation of the number of independent classes and the reduction ratio</h2>
+      <div class="prose acc-prose">
+        <h3>4.1 Derivation via a product of triangular numbers and cubes</h3>
+        <p>For a bra pair with angular momenta <span class="math">(l<sub>a</sub>, l<sub>b</sub>)</span>, count the number <span class="math">N<sub>cyl</sub>(l<sub>a</sub>, l<sub>b</sub>)</span> of distinct degree tuples <span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>)</span> among all <span class="math">n<sub>cart</sub>(l<sub>a</sub>) n<sub>cart</sub>(l<sub>b</sub>)</span> Cartesian pairs.</p>
+        <ol class="steps">
+          <li><div><strong>Fix the z powers (l<sub>za</sub>, l<sub>zb</sub>).</strong> Let the remaining degrees that can be distributed to <span class="math">x, y</span> be <span class="math">m<sub>a</sub> = l<sub>a</sub> − l<sub>za</sub></span> and <span class="math">m<sub>b</sub> = l<sub>b</sub> − l<sub>zb</sub></span>. For this fixed <span class="math">(l<sub>za</sub>, l<sub>zb</sub>)</span>, there are <span class="math">(m<sub>a</sub> + 1)(m<sub>b</sub> + 1)</span> original component pairs <span class="math">(l<sub>xa</sub>, l<sub>ya</sub>; l<sub>xb</sub>, l<sub>yb</sub>)</span>.</div></li>
+          <li><div><strong>Count the distinct (S<sub>x</sub>, S<sub>y</sub>).</strong> The total <span class="math">S<sub>x</sub> + S<sub>y</sub> = m<sub>a</sub> + m<sub>b</sub></span> is fixed, so there are exactly <span class="math">(m<sub>a</sub> + m<sub>b</sub> + 1)</span> distinct pairs <span class="math">(S<sub>x</sub>, S<sub>y</sub>)</span>, one for each <span class="math">S<sub>x</sub> ∈ {0, 1, …, m<sub>a</sub> + m<sub>b</sub>}</span>. The number of components removed (duplicated) for this <span class="math">(l<sub>za</sub>, l<sub>zb</sub>)</span> is therefore
+            <p class="formula">(m<sub>a</sub> + 1)(m<sub>b</sub> + 1) − (m<sub>a</sub> + m<sub>b</sub> + 1) = m<sub>a</sub> m<sub>b</sub></p>
+            which is simply a product.</div></li>
+          <li><div><strong>Sum over all (l<sub>za</sub>, l<sub>zb</sub>).</strong> Since <span class="math">m<sub>a</sub></span> runs from <span class="math">0</span> to <span class="math">l<sub>a</sub></span> and <span class="math">m<sub>b</sub></span> from <span class="math">0</span> to <span class="math">l<sub>b</sub></span> independently, the total reduction is the product of two triangular numbers.
+            <p class="formula">ΔN(l<sub>a</sub>, l<sub>b</sub>) = [ Σ<sub>m<sub>a</sub>=0</sub><sup>l<sub>a</sub></sup> m<sub>a</sub> ] [ Σ<sub>m<sub>b</sub>=0</sub><sup>l<sub>b</sub></sup> m<sub>b</sub> ]<br> = [ l<sub>a</sub>(l<sub>a</sub> + 1) / 2 ] · [ l<sub>b</sub>(l<sub>b</sub> + 1) / 2 ]</p></div></li>
+          <li><div><strong>Obtain the number of independent classes and the reduction ratio.</strong> Subtracting <span class="math">ΔN(l<sub>a</sub>, l<sub>b</sub>)</span> from the total number of pairs <span class="math">[(l<sub>a</sub> + 1)(l<sub>a</sub> + 2) / 2] · [(l<sub>b</sub> + 1)(l<sub>b</sub> + 2) / 2]</span>, and taking the ratio, gives the closed forms.
+            <p class="formula">N<sub>cyl</sub>(l<sub>a</sub>, l<sub>b</sub>) = (l<sub>a</sub> + 1)(l<sub>b</sub> + 1)(l<sub>a</sub> + l<sub>b</sub> + 2) / 2<br>r(l<sub>a</sub>, l<sub>b</sub>) = ΔN / [ n<sub>cart</sub>(l<sub>a</sub>) n<sub>cart</sub>(l<sub>b</sub>) ]<br> = l<sub>a</sub> l<sub>b</sub> / [ (l<sub>a</sub> + 2)(l<sub>b</sub> + 2) ]</p></div></li>
+        </ol>
+        <p>In particular, for a symmetric pair <span class="math">l<sub>a</sub> = l<sub>b</sub> = L</span>, the difference of the squares of consecutive triangular numbers, <span class="math">[(L + 1)(L + 2) / 2]<sup>2</sup> − [L(L + 1) / 2]<sup>2</sup> = (L + 1)<sup>3</sup></span>, makes the number of independent classes <strong>exactly a cube, <span class="math">N<sub>cyl</sub>(L, L) = (L + 1)<sup>3</sup></span></strong>, and the reduction ratio <span class="math">r(L) = [L / (L + 2)]<sup>2</sup></span> (it approaches <span class="math">100%</span> as <span class="math">L → ∞</span>, and <span class="math">r = 0%</span> if either shell is an <span class="math">s</span> shell, <span class="math">l = 0</span>). <code>cyl_class_count(la, lb)</code> in <code>src/engine/eri_dispatch.cpp</code> implements this formula for <span class="math">N<sub>cyl</sub>(l<sub>a</sub>, l<sub>b</sub>)</span> directly.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 4-1. Number of independent classes, reduction ratio, and class-size breakdown for each bra pair (l<sub>a</sub>, l<sub>b</sub>)</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Number of independent classes and reduction ratio from axial symmetry for each angular momentum pair">
+        <thead>
+          <tr><th scope="col">Bra pair</th><th scope="col" class="num">(l<sub>a</sub>, l<sub>b</sub>)</th><th scope="col" class="num">Total components</th><th scope="col" class="num">Independent classes N<sub>cyl</sub></th><th scope="col" class="num">Reduction ΔN</th><th scope="col" class="num">Reduction ratio r</th><th scope="col">Class-size breakdown</th><th scope="col" class="num">For reference: x↔y swap only</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">(p, s) / (d, s)</th><td class="num">(l, 0)</td><td class="num">n<sub>cart</sub>(l)</td><td class="num">n<sub>cart</sub>(l)</td><td class="num">0</td><td class="num">0.0%</td><td>All singletons</td><td class="num">0</td></tr>
+          <tr><th scope="row">(p, p)</th><td class="num">(1, 1)</td><td class="num">9</td><td class="num">8 (= 2<sup>3</sup>)</td><td class="num">1</td><td class="num"><strong>11.1%</strong></td><td>7 singletons, 1 pair</td><td class="num">1</td></tr>
+          <tr><th scope="row">(d, p)</th><td class="num">(2, 1)</td><td class="num">18</td><td class="num">15</td><td class="num">3</td><td class="num"><strong>16.7%</strong></td><td>12 singletons, 3 pairs</td><td class="num">1</td></tr>
+          <tr><th scope="row">(f, p)</th><td class="num">(3, 1)</td><td class="num">30</td><td class="num">24</td><td class="num">6</td><td class="num"><strong>20.0%</strong></td><td>18 singletons, 6 pairs</td><td class="num">2</td></tr>
+          <tr><th scope="row">(d, d)</th><td class="num">(2, 2)</td><td class="num">36</td><td class="num">27 (= 3<sup>3</sup>)</td><td class="num">9</td><td class="num"><strong>25.0%</strong></td><td>19 singletons, 7 pairs, 1 triple</td><td class="num">2</td></tr>
+          <tr><th scope="row">(f, d)</th><td class="num">(3, 2)</td><td class="num">60</td><td class="num">42</td><td class="num">18</td><td class="num"><strong>30.0%</strong></td><td>27 singletons, 12 pairs, 3 triples</td><td class="num">3</td></tr>
+          <tr><th scope="row">(f, f)</th><td class="num">(3, 3)</td><td class="num">100</td><td class="num">64 (= 4<sup>3</sup>)</td><td class="num">36</td><td class="num"><strong>36.0%</strong></td><td>37 singletons, 19 pairs, 7 triples, 1 quadruple</td><td class="num">6</td></tr>
+          <tr><th scope="row">(g, f)</th><td class="num">(4, 3)</td><td class="num">150</td><td class="num">90</td><td class="num">60</td><td class="num"><strong>40.0%</strong></td><td>48 singletons, 27 pairs, 12 triples, 3 quadruples</td><td class="num">7</td></tr>
+          <tr><th scope="row">(g, g)</th><td class="num">(4, 4)</td><td class="num">225</td><td class="num">125 (= 5<sup>3</sup>)</td><td class="num">100</td><td class="num"><strong>44.4%</strong></td><td>Classes of up to size 5 (125 in total)</td><td class="num">10</td></tr>
+          <tr><th scope="row">(h, h)</th><td class="num">(5, 5)</td><td class="num">441</td><td class="num">216 (= 6<sup>3</sup>)</td><td class="num">225</td><td class="num"><strong>51.0%</strong></td><td>Classes of up to size 6 (216 in total)</td><td class="num">19</td></tr>
+          <tr><th scope="row">(i, i)</th><td class="num">(6, 6)</td><td class="num">784</td><td class="num">343 (= 7<sup>3</sup>)</td><td class="num">441</td><td class="num"><strong>56.2%</strong></td><td>Classes of up to size 7 (343 in total)</td><td class="num">28</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="examples" aria-labelledby="examples-title">
+      <h2 class="section-title" id="examples-title"><span class="sec-num">05</span>Concrete examples: all equivalence classes of (pp), (dp), and (dd)</h2>
+      <div class="prose acc-prose">
+        <h3>5.1 The one pair of (pp) and the three pairs of (dp)</h3>
+        <ul>
+          <li><strong><span class="math">(p, p)</span> pair (<span class="math">9 → 8</span> classes)</strong>: the only duplicate is the single pair <span class="math">(p<sub>x</sub>, p<sub>y</sub>) ≡ (p<sub>y</sub>, p<sub>x</sub>)</span> with <span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>) = (1, 1, 0, 0)</span>.</li>
+          <li><strong><span class="math">(d, p)</span> pair (<span class="math">18 → 15</span> classes)</strong>: the duplicates are the three pairs ① <span class="math">(d<sub>xx</sub>, p<sub>y</sub>) ≡ (d<sub>xy</sub>, p<sub>x</sub>)</span> with <span class="math">(2, 1, 0, 0)</span>, ② <span class="math">(d<sub>xy</sub>, p<sub>y</sub>) ≡ (d<sub>yy</sub>, p<sub>x</sub>)</span> with <span class="math">(1, 2, 0, 0)</span>, and ③ <span class="math">(d<sub>xz</sub>, p<sub>y</sub>) ≡ (d<sub>yz</sub>, p<sub>x</sub>)</span> with <span class="math">(1, 1, 1, 0)</span>. In the <a href="phmd.html#walkthrough">numerical example for <span class="math">(dp|ps)</span></a>, where the ket contributes <span class="math">p</span> (three components) and <span class="math">s</span> (one component), <span class="math">3 × 3 = 9</span> components drop out (<span class="math">54 → 45</span> representative components).</li>
+        </ul>
+
+        <h3>5.2 The 36 → 27 classes of the (dd) pair (a threefold equivalence class appears)</h3>
+        <p>For a <span class="math">(d, d)</span> pair (36 component pairs), in addition to 19 singleton classes there appear the seven pairs shown in Table 5-1 and one <strong>triple of size 3</strong> (<span class="math">(S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>) = (2, 2, 0, 0)</span>: the three splits that together produce <span class="math">x<sup>2</sup> y<sup>2</sup></span>, namely <span class="math">d<sub>xx</sub> d<sub>yy</sub></span>, <span class="math">d<sub>xy</sub> d<sub>xy</sub></span>, and <span class="math">d<sub>yy</sub> d<sub>xx</sub></span>), so a total of <span class="math">7 × 1 + 1 × 2 = 9</span> components (<span class="math">25.0%</span>) are removed.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 5-1. All eight non-singleton equivalence classes that collapse for a (d, d) pair (36 → 27 independent classes)</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="List of the non-singleton equivalence classes of the (d, d) pair">
+        <thead>
+          <tr><th scope="col" class="num">Degree tuple (S<sub>x</sub>, S<sub>y</sub>, l<sub>za</sub>, l<sub>zb</sub>)</th><th scope="col" class="num">Class size</th><th scope="col">Bra Cartesian component pairs with the same integral value</th><th scope="col" class="num">Reduction</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num"><strong>(2, 2, 0, 0)</strong></td><td class="num"><strong>3</strong></td><td><strong>(d<sub>xx</sub>, d<sub>yy</sub>), (d<sub>xy</sub>, d<sub>xy</sub>), (d<sub>yy</sub>, d<sub>xx</sub>)</strong></td><td class="num"><strong>2</strong></td></tr>
+          <tr><td class="num">(3, 1, 0, 0)</td><td class="num">2</td><td>(d<sub>xx</sub>, d<sub>xy</sub>), (d<sub>xy</sub>, d<sub>xx</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(1, 3, 0, 0)</td><td class="num">2</td><td>(d<sub>xy</sub>, d<sub>yy</sub>), (d<sub>yy</sub>, d<sub>xy</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(2, 1, 1, 0)</td><td class="num">2</td><td>(d<sub>xz</sub>, d<sub>xy</sub>), (d<sub>yz</sub>, d<sub>xx</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(1, 2, 1, 0)</td><td class="num">2</td><td>(d<sub>xz</sub>, d<sub>yy</sub>), (d<sub>yz</sub>, d<sub>xy</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(2, 1, 0, 1)</td><td class="num">2</td><td>(d<sub>xx</sub>, d<sub>yz</sub>), (d<sub>xy</sub>, d<sub>xz</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(1, 2, 0, 1)</td><td class="num">2</td><td>(d<sub>xy</sub>, d<sub>yz</sub>), (d<sub>yy</sub>, d<sub>xz</sub>)</td><td class="num">1</td></tr>
+          <tr><td class="num">(1, 1, 1, 1)</td><td class="num">2</td><td>(d<sub>xz</sub>, d<sub>yz</sub>), (d<sub>yz</sub>, d<sub>xz</sub>)</td><td class="num">1</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="phmd-impl" aria-labelledby="phmd-impl-title">
+      <h2 class="section-title" id="phmd-impl-title"><span class="sec-num">06</span>Implementation in the PH+MD code generator</h2>
+      <div class="prose acc-prose">
+        <h3>6.1 Mechanical classification by normalized polynomial hashing and copying outside the ket loop</h3>
+        <p>Rather than splitting the theoretical formulas into cases by hand, the <a href="phmd.html#codegen">PH+MD code generator</a> (<code>build_cse_plan</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a>) classifies each output component <span class="math">idx</span> by hashing a normalized tuple, <code>_canonical_signature(reduced_groups[idx])</code>, obtained by sorting its expanded polynomial in lexicographic order, and takes the smallest index in each class with the same hash as the representative <code>rep</code>.</p>
+        <ul>
+          <li><strong>Capturing all equivalences and coplanar zeros at once</strong>: because the polynomial itself is the key, in general 3D configurations it matches the equivalence classes of the degree tuples of Section 02 without omission, and in coplanar (<code>PQy == 0</code>) mode a single mechanism handles both the exclusion of the zero odd-parity components and the axial-symmetry identification among the remaining even-parity components at the same time (<code>tools/phmd_codegen/verify.py</code> verifies exact agreement with the SymPy expansion for every type).</li>
+          <li><strong>A single copy outside the ket loop (<code>emit_cxx.py</code>, <code>emit_pair.py</code>)</strong>: Stage 2 (inside the ket primitive-pair loop) evaluates only the representative components <code>rep_accums</code> and accumulates them into <code>result_rotated[rep]</code>, and <strong>only once, right after all the primitive-pair loops have finished</strong>, fills the non-representative slots with <code>result_rotated[idx] = result_rotated[rep];</code>. This reduction to representative components is active in all of the 40 single-quartet types, the coplanar specializations, and the 60 raised + lowered pairs for derivatives.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="rys-impl" aria-labelledby="rys-impl-title">
+      <h2 class="section-title" id="rys-impl-title"><span class="sec-num">07</span>PH-CYL Direct Rys and sparse CSR + SO(3) Wigner-D rotation</h2>
+      <div class="prose acc-prose">
+        <h3>7.1 Dynamic reduction on both the bra and ket sides with CompactDirectRysPlan</h3>
+        <p>The <a href="gauss-rys.html#backends">Direct Rys backend</a> (<code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a>), which handles high angular momentum (<span class="math">f, g, h, i</span> shells), also uses exactly the same degree tuple <span class="math">(a<sub>x</sub> + b<sub>x</sub>, a<sub>y</sub> + b<sub>y</sub>, a<sub>z</sub>, b<sub>z</sub>)</span> as its classification key, lazily initializing and reusing a table of representative components, <code>CompactDirectRysPlan</code> (2–4 KiB, resident in the L1 cache).</p>
+        <p>Furthermore, depending on the run-time geometry, it automatically stacks further reductions on top of the bra axial-symmetry reduction for general configurations (<code>ab_reduce_xy = true</code>, <span class="math">N<sub>cyl</sub>(l<sub>a</sub>, l<sub>b</sub>)</span> representatives): for a concentric bra (<span class="math">A = B</span>), a reduction to <span class="math">n<sub>cart</sub>(l<sub>a</sub> + l<sub>b</sub>)</span> that also merges the <span class="math">z</span> axis; on the ket side, a ket axial-symmetry reduction (<span class="math">N<sub>cyl</sub>(l<sub>c</sub>, l<sub>d</sub>)</span> representatives) if <span class="math">CD ∥ AB</span> (<span class="math">CD<sub>x</sub> = CD<sub>y</sub> = 0</span>); and for a concentric ket (<span class="math">C = D</span>), a reduction to <span class="math">n<sub>cart</sub>(l<sub>c</sub> + l<sub>d</sub>)</span>.</p>
+
+        <h3>7.2 Sparse CSR projection + Wigner-D to remove the back-rotation bottleneck at high angular momentum</h3>
+        <p>As Table 4-1 shows, the reduction ratio from axial symmetry grows with angular momentum (<span class="math">44.4%</span> for <span class="math">(g, g)</span>, <span class="math">56.2%</span> for <span class="math">(i, i)</span>). However, the <span class="math">g, h, i</span> polarization functions of real basis sets are often uncontracted (a single primitive), and if the representative components were first copied out into a huge four-center Cartesian tensor (<span class="math">15<sup>4</sup> = 50,625</span> elements for <span class="math">(gg|gg)</span>, <span class="math">28<sup>4</sup> = 614,656</span> elements for <span class="math">(ii|ii)</span>) and then back-rotated in Cartesian form, the cost of the one back-rotation per quartet would exceed the savings in the quadrature loop.</p>
+        <p>libaoint's <code>finalize_cyl_via_so3_wigner</code> does away with this expansion into a Cartesian tensor altogether for real spherical harmonic output (<code>pure</code> shells).</p>
+        <ol class="steps">
+          <li><div><strong>Direct sparse CSR projection from the representative buffer onto the real spherical harmonic space of the rotated frame (<code>BraCylTable</code>).</strong> A sparse CSR table, <code>get_bra_cyl_table</code>, holds the products <span class="math">C<sub>m<sub>a</sub>, i<sub>a</sub></sub> C<sub>m<sub>b</sub>, i<sub>b</sub></sub></span> of the real spherical harmonic transformation matrices of each shell pair, summed in advance over each representative class, and the <span class="math">N<sub>cyl</sub></span> representative values are projected directly onto the <span class="math">(2l<sub>a</sub> + 1)(2l<sub>b</sub> + 1)</span> spherical harmonic components. Because the sparsity of the spherical harmonic polynomials and the representative consolidation compound each other, the nonzero elements amount to only <strong>2–6%</strong> of the dense transformation, as Table 7-1 shows.</div></li>
+          <li><div><strong>Real SO(3) Wigner-D back-rotation in the <span class="math">(2l + 1)<sup>4</sup></span> space.</strong> On the compact spherical harmonic tensor (<span class="math">9<sup>4</sup> = 6,561</span> elements for <span class="math">(gg|gg)</span>, <span class="math">1 / 7.7</span> of the Cartesian size; <span class="math">13<sup>4</sup> = 28,561</span> elements for <span class="math">(ii|ii)</span>, <span class="math">1 / 21.5</span> of the Cartesian size), <span class="math">(2l + 1) × (2l + 1)</span> real Wigner <span class="math">D</span> matrices built from the Pinchon–Hoggan <span class="math">J<sub>y</sub></span> eigendecomposition (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a>) are applied along each axis to return to the global frame.</div></li>
+        </ol>
+      </div>
+
+      <h3 class="acc-caption">Table 7-1. Size of the sparse CSR projection table from CYL representatives to real spherical harmonics (BraCylTable) for symmetric bra pairs</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Nonzero element counts of the sparse CSR BraCylTable">
+        <thead>
+          <tr><th scope="col">Bra pair</th><th scope="col" class="num">Cartesian pairs n<sub>AB</sub></th><th scope="col" class="num">CYL representatives N<sub>cyl</sub></th><th scope="col" class="num">Spherical harmonic pairs (2l+1)<sup>2</sup></th><th scope="col" class="num">Multiply-adds of the dense transformation</th><th scope="col" class="num">BraCylTable nonzeros</th><th scope="col" class="num">Ratio to dense transformation</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">(p, p)</th><td class="num">9</td><td class="num">8</td><td class="num">9</td><td class="num">81</td><td class="num">9</td><td class="num">11.1%</td></tr>
+          <tr><th scope="row">(d, d)</th><td class="num">36</td><td class="num">27</td><td class="num">25</td><td class="num">900</td><td class="num">58</td><td class="num">6.4%</td></tr>
+          <tr><th scope="row">(f, f)</th><td class="num">100</td><td class="num">64</td><td class="num">49</td><td class="num">4,900</td><td class="num">214</td><td class="num">4.4%</td></tr>
+          <tr><th scope="row">(g, g)</th><td class="num">225</td><td class="num">125</td><td class="num">81</td><td class="num">18,225</td><td class="num">615</td><td class="num">3.4%</td></tr>
+          <tr><th scope="row">(h, h)</th><td class="num">441</td><td class="num">216</td><td class="num">121</td><td class="num">53,361</td><td class="num">1,475</td><td class="num">2.8%</td></tr>
+          <tr><th scope="row">(i, i)</th><td class="num">784</td><td class="num">343</td><td class="num">169</td><td class="num">132,496</td><td class="num">3,108</td><td class="num"><strong>2.3%</strong></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>With this sparse projection + Wigner-<span class="math">D</span> path, even for an uncontracted <span class="math">(gg|gg)</span> quartet the number of items to assemble per quadrature point is reduced to representatives (<span class="math">50,625 → 28,125</span>) while the back-rotation cost is minimized, and all 6,561 real spherical harmonic components agree with Global Direct Rys to within a maximum absolute difference of <span class="math">5.9 × 10<sup>−17</sup></span> (the rounding limit of double precision). At run time, <code>evaluate_rys_direct_cost_envelope</code> (<code>eri_dispatch.cpp</code>) compares the times of Global Direct and PH-CYL Direct (including bra/ket swaps) from the number of primitive pairs and the output mode, and selects PH-CYL Direct automatically only for the quartets where it is faster.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>Implementation file map and references</h2>
+      <h3 class="acc-caption">Table 8-1. Implementation files involved in reducing independent components by axial symmetry</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Implementation files for the axial-symmetry reduction">
+        <thead><tr><th scope="col">File</th><th scope="col">Main functions and roles</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a></th><td>Pople–Hehre coordinate rotation <code>compute_ph_rotation</code>, which places the bra pair on the <span class="math">z</span> axis (<span class="math">x = y = 0</span>), and canonical ordering <code>canonicalize_phmd</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a></th><td>Construction of the representative-component map <code>representative_of</code> from the polynomial expansion and the normalized hash <code>_canonical_signature</code> (<code>build_cse_plan</code>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_cxx.py"><code>tools/phmd_codegen/emit_cxx.py</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_pair.py"><code>emit_pair.py</code></a></th><td>Stage-2 code output for the representative components only, and generation of the bulk copy into the non-representative components outside the ket loop</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/verify.py"><code>tools/phmd_codegen/verify.py</code></a></th><td>Automatic verification that the representative and non-representative components of every generated type agree exactly with the independent SymPy expansion</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a></th><td>Closed form for the number of independent classes, <code>cyl_class_count(la, lb)</code>, and the cost-envelope selection between Global Direct and PH-CYL Direct, <code>evaluate_rys_direct_cost_envelope</code> (see <a href="eri-dispatch.html">the 28×28 dispatch table</a>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a></th><td>Representative-component plan <code>CompactDirectRysPlan</code>, sparse CSR projection table <code>get_bra_cyl_table</code>, and direct Wigner-<span class="math">D</span> output <code>finalize_cyl_via_so3_wigner</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a></th><td>Pinchon–Hoggan real <span class="math">SO(3)</span> Wigner-<span class="math">D</span> transformation that rotates the real spherical harmonic tensor of the rotated frame back directly in the <span class="math">(2l + 1)<sup>4</sup></span> space</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>References</h3>
+        <ol>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+          <li>J. A. Pople, W. J. Hehre, <em>&ldquo;Computation of electron repulsion integrals involving contracted Gaussian basis functions&rdquo;</em>, J. Comput. Phys. <strong>27</strong>, 161–168 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90001-3">10.1016/0021-9991(78)90001-3</a>.</li>
+          <li>L. E. McMurchie, E. R. Davidson, <em>&ldquo;One- and two-electron integrals over Cartesian Gaussian functions&rdquo;</em>, J. Comput. Phys. <strong>26</strong>, 218–231 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90092-X">10.1016/0021-9991(78)90092-X</a>.</li>
+          <li>M. Dupuis, J. Rys, H. F. King, <em>&ldquo;Evaluation of molecular integrals over Gaussian basis functions&rdquo;</em>, J. Chem. Phys. <strong>65</strong>, 111–116 (1976). DOI: <a href="https://doi.org/10.1063/1.432807">10.1063/1.432807</a>.</li>
+          <li>D. Pinchon, P. E. Hoggan, <em>&ldquo;Rotation matrices for real spherical harmonics: general rotations of atomic orbitals in space-fixed axes&rdquo;</em>, J. Phys. A: Math. Theor. <strong>40</strong>, 1597–1610 (2007). DOI: <a href="https://doi.org/10.1088/1751-8113/40/7/011">10.1088/1751-8113/40/7/011</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="phmd.html"><span class="page-nav-label">← Previous note</span><span class="page-nav-title">Two-electron integrals and code generation with the PH+MD method</span></a>
+        <a class="page-nav-next" href="phmd-codegen.html"><span class="page-nav-label">Next note →</span><span class="page-nav-title">Generation-time expansion of recurrences and multi-stage CSE code generation</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accumulating second derivatives of electron repulsion integrals into the Hessian | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../eri/deriv2.html">
+  <link rel="alternate" hreflang="en" href="deriv2.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../eri/deriv2.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#two-electron">Electron repulsion integrals</a></li>
+              <li aria-current="page">Second derivatives</li>
+            </ol>
+          </nav>
+          <nav aria-label="Electron repulsion integral guides">
+            <ol class="pager">
+              <li><a href="jk.html" aria-label="Derivative order 0: Building the Coulomb and exchange matrices from electron repulsion integrals">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Accumulating first derivatives of electron repulsion integrals into the gradient">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Accumulating second derivatives of electron repulsion integrals into the Hessian" aria-current="page">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Electron repulsion integrals · Second derivatives</p>
+        <h1>Accumulating second derivatives of electron repulsion integrals into the Hessian</h1>
+        <p class="lead">The energy Hessian (the second derivatives with respect to nuclear coordinates) used for vibrational frequency analysis and other purposes contains a term in which the second derivatives of electron repulsion integrals are contracted with a coefficient Γ.
+          Each quartet has 78 shell sets, so it pays to compute them grouped by atom and to reduce their number with translational invariance.
+          Following the same workflow as the <a href="deriv1.html">first-derivative page</a>, this page explains the order of the second-derivative shell sets, the computation grouped by atom, and skipping with bounds and parallelization, using H₂O / STO-3G as an example (for the theory of assembling the second derivatives and the internal implementation, see <a href="../eri-derivatives.html#second-derivatives">First and second derivatives of two-electron integrals (Section 06)</a>).</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | cd) = ∬ a(r<sub>1</sub>) b(r<sub>1</sub>) (1/r<sub>12</sub>) c(r<sub>2</sub>) d(r<sub>2</sub>) d³r<sub>1</sub> d³r<sub>2</sub></span>
+        <span class="math">∂²(μν|λσ)/∂X∂Y</span>
+        <p>Second derivatives of electron repulsion integrals with respect to the nuclear coordinates X and Y. Contracted with the coefficient Γ,
+          they give the two-electron term ½ Σ Γ<sub>μνλσ</sub> ∂²(μν|λσ)/∂X∂Y of the energy Hessian used for vibrational frequency analysis and other purposes.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>Second-derivative shell sets</a></li>
+        <li><a href="#atoms"><span class="toc-num">03</span>Grouping by atom</a></li>
+        <li><a href="#sample"><span class="toc-num">04</span>Sample code</a></li>
+        <li><a href="#screening"><span class="toc-num">05</span>Second-derivative bounds and parallelization</a></li>
+        <li><a href="#scf"><span class="toc-num">06</span>SCF Hessian</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>As on the <a href="deriv1.html#flow">first-derivative page</a>, the two-electron energy <var>f</var> = ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>) is differentiated twice, with respect to the nuclear coordinates X and Y, with <var>D</var> held fixed.</p>
+      <p class="formula">∂²<var>f</var>/∂X∂Y = ½ Σ<sub>μνλσ</sub> Γ<sub>μνλσ</sub> ∂²(μν|λσ)/∂X∂Y<br>Γ<sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub> − ¼ (<var>D</var><sub>μλ</sub><var>D</var><sub>νσ</sub> + <var>D</var><sub>μσ</sub><var>D</var><sub>νλ</sub>)</p>
+      <p>Γ is the same as on the first-derivative page: the form symmetrized so that the eightfold symmetry can be used. The procedure is as follows.</p>
+      <ol>
+        <li>Create <code><span class="libaoint-api">Evaluator</span> eri2(context, <span class="libaoint-api">Operator::coulomb</span>, 2)</code>. The third argument is the derivative order.</li>
+        <li>Loop over only the shell quartets that are unique under the eightfold symmetry (<a href="jk.html#symmetry">the integral-values page</a>).</li>
+        <li>For each quartet, compute the second-derivative shell sets, contract them with the coefficient ½Γ and the degeneracy factor deg, and add the result to the element for the pair of atoms to which the two differentiated coordinates belong.</li>
+      </ol>
+
+      <p>The method used to compute the derivatives is described in <a href="jk.html#algorithm">“Algorithm” on the integral-values page</a>.</p>
+      <h2 id="layout"><span class="sec-num">02</span>Second-derivative shell sets</h2>
+      <p>The coordinates to differentiate are the 12 x, y, z coordinates of the four centers (shells i, j, k, l), numbered p = 3 × center + axis.
+        On an <code class="libaoint-api">Evaluator</code> of derivative order 2, calling <code>eri2.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0)</code>
+        writes ∂²/∂p∂q for each pair (p, q) with p ≤ q, in row-major order over the upper triangle: <code>eri2.<span class="libaoint-api">nshellsets</span>()</code> = 12 × 13 / 2 = 78 shell sets in all. The shell set for the pair (p, q) has the following index.</p>
+      <p class="formula">12p − p(p − 1)/2 + (q − p)</p>
+      <p>The order within each shell set is the same as for the <a href="jk.html#layout">integral values</a>. An output array of size <code>eri2.<span class="libaoint-api">max_buffer_size</span>()</code> (78 × the size of the largest shell set) is sufficient.
+        Add the value for the pair (p, q) to both (P, Q) and (Q, P) of the Hessian (P and Q are the nuclear coordinates that p and q map to). The accumulation for one quartet looks like this (<code>contract_gamma</code> is the contraction with the coefficient ½Γ from the <a href="#sample">sample code</a>).</p>
+      <pre><code>eri2.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+const int shell[4] = {i, j, k, l};
+const std::size_t size = eri2.<span class="libaoint-api">shellset_size</span>(i, j, k, l);
+std::size_t set = 0;                       // counts the pairs (p, q), p ≤ q, in row-major order over the upper triangle
+for (int p = 0; p &lt; 12; ++p) {             // p = 3 × center + axis (centers in the order of shells i, j, k, l)
+    for (int q = p; q &lt; 12; ++q, ++set) {
+        const double v = contract_gamma(ctx, i, j, k, l, D, buf.data() + set * size);
+        const std::size_t P = 3 * ctx.<span class="libaoint-api">shell_atom</span>(shell[p / 3]) + p % 3;    // nuclear-coordinate index
+        const std::size_t Q = 3 * ctx.<span class="libaoint-api">shell_atom</span>(shell[q / 3]) + q % 3;
+        hess[P * ncoord + Q] += v;
+        if (p != q) {
+            hess[Q * ncoord + P] += v;
+        }
+    }
+}</code></pre>
+      <p>Even when p ≠ q, if the two centers sit on the same atom so that P = Q, applying the same rule adds the value twice to the diagonal element, which gives the correct value (this is the same rule as in <a href="../guide/gradient-hessian.html">Guide 05</a>).</p>
+
+      <h2 id="atoms"><span class="sec-num">03</span>Computing derivatives grouped by atom</h2>
+      <p>As with first derivatives, dividing the four centers into groups by the atom they sit on and omitting one group by translational invariance greatly reduces the number of shell sets to compute.
+        With n the number of atoms that appear in the quartet, there are 3(n − 1) coordinates to compute and 3(n − 1)(3n − 2)/2 pairs (p, q): 6, 21 and 45 for n = 2, 3 and 4 (78 when every center is differentiated).</p>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">QuartetAtomHessianPlan</span> plan = eri2.<span class="libaoint-api">plan_deriv2_atoms</span>(i, j, k, l)</code></dt>
+        <dd>Divides the four shells into groups by atom (<code>plan.group_count</code> groups) and chooses the group to omit, <code>plan.skipped_group</code>. <code>plan.atom_of_group[g]</code> is the atom of group g.
+          The coordinates are numbered by group as p = 3g + axis, and <code>plan.<span class="libaoint-api">is_block_active</span>(p, q)</code> tells you which pairs (p, q) (p ≤ q) to compute. Pairs that involve the omitted group are not computed.</dd>
+
+        <dt><code>eri2.<span class="libaoint-api">compute_deriv2_atoms</span>(i, j, k, l, plan, out, ws, 0.0)</code></dt>
+        <dd><code>out</code> is a 12 × 12 row-major table of pointers (<code>std::array&lt;double*, 144&gt;</code>). For each pair whose <code>out[12p + q]</code> is not <code>nullptr</code>,
+          it writes the second derivative with respect to the group coordinates p and q (the sum of the derivatives over the centers that belong to each group). It returns <code>false</code> when there is no pair to compute, as for (AA|AA).</dd>
+
+        <dt>The omitted group s</dt>
+        <dd>Store the contracted values in a symmetric matrix c[p][q] and fill in the rows and columns of s by translational invariance. In every column q, the rows of the same axis a sum to zero over all groups (Σ<sub>g</sub> c[3g + a][q] = 0), so
+          first set c[3s + a][q] = −Σ<sub>g≠s</sub> c[3g + a][q] for the columns that do not belong to s, then obtain the s–s pairs from the same formula.</dd>
+      </dl>
+      <p>For H₂O / STO-3G, the result agrees with the Hessian built from the 78 shell sets to about 10<sup>−14</sup>. For six H₂O molecules (STO-3G, 30 shells), the computation time was about 3/4 of that of the method that uses the 78 shell sets.</p>
+
+      <h2 id="sample"><span class="sec-num">04</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a> and the same <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) as on the <a href="deriv1.html#sample">first-derivative page</a>,
+        this sample computes the Hessian of <var>f</var> and compares it with the numerical derivative of the gradient. <code>contract_gamma</code> is the same function as on the first-derivative page. Save the following code as <code>eri_deriv2.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>eri_deriv2.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// Contract the shell set p of the quartet (ij|kl) (integral values or the derivative with respect to one coordinate)
+// with the coefficient ½Γ_μνλσ of the gradient formula. Also multiply by the degeneracy factor of the quartets represented under the eightfold symmetry.
+//   Γ_μνλσ = D_μν D_λσ − ¼ (D_μλ D_νσ + D_μσ D_νλ)
+double contract_gamma(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l,
+                      const std::vector&lt;double&gt;&amp; D, const double* p)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    double sum = 0.0;
+    std::size_t idx = 0;
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    const double gamma = D[m * nbf + n] * D[r * nbf + s]
+                                       - 0.25 * (D[m * nbf + r] * D[n * nbf + s]
+                                               + D[m * nbf + s] * D[n * nbf + r]);
+                    sum += gamma * p[idx];
+                }
+            }
+        }
+    }
+    return 0.5 * deg * sum;
+}
+
+// Compute the second derivatives of the quartet (ij|kl) grouped by atom and accumulate them into the Hessian hess (ncoord × ncoord)
+void add_quartet_hessian(const <span class="libaoint-api">Evaluator</span>&amp; eri2, int i, int j, int k, int l,
+                         const <span class="libaoint-api">QuartetAtomHessianPlan</span>&amp; plan, const std::vector&lt;double&gt;&amp; D,
+                         std::vector&lt;double&gt;&amp; buf, <span class="libaoint-api">Workspace</span>&amp; ws, std::vector&lt;double&gt;&amp; hess)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri2.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t ncoord = 3 * static_cast&lt;std::size_t&gt;(ctx.<span class="libaoint-api">natoms</span>());
+    const std::size_t size = eri2.<span class="libaoint-api">shellset_size</span>(i, j, k, l);
+    // Set the output location for each pair (p, q) to compute (p = 3 × group + axis, p ≤ q). The table is 12 × 12, row-major
+    std::array&lt;double*, 144&gt; out{};
+    std::size_t used = 0;
+    for (int p = 0; p &lt; 12; ++p) {
+        for (int q = p; q &lt; 12; ++q) {
+            if (plan.<span class="libaoint-api">is_block_active</span>(p, q)) {
+                out[p * 12 + q] = buf.data() + (used++) * size;
+            }
+        }
+    }
+    if (!eri2.<span class="libaoint-api">compute_deriv2_atoms</span>(i, j, k, l, plan, out, ws, 0.0)) {
+        return;    // for (AA|AA), all second derivatives with respect to nuclear coordinates are zero
+    }
+
+    // c[p][q]: contracted second derivative with respect to the group coordinates p and q (a symmetric matrix)
+    const int ng = plan.group_count, n = 3 * ng, s = plan.skipped_group;
+    double c[12][12] = {};
+    for (int p = 0; p &lt; n; ++p) {
+        for (int q = p; q &lt; n; ++q) {
+            if (out[p * 12 + q] != nullptr) {
+                c[p][q] = c[q][p] = contract_gamma(ctx, i, j, k, l, D, out[p * 12 + q]);
+            }
+        }
+    }
+    // Obtain the rows and columns of the omitted group s from translational invariance:
+    // in every column q, the rows of the same axis a sum to zero over all groups (Σ_g c[3g + a][q] = 0)
+    if (s &gt;= 0) {
+        for (int a = 0; a &lt; 3; ++a) {             // first obtain the rows of s for the columns that do not belong to s
+            for (int q = 0; q &lt; n; ++q) {
+                if (q / 3 != s) {
+                    double sum = 0.0;
+                    for (int g = 0; g &lt; ng; ++g) {
+                        if (g != s) {
+                            sum += c[3 * g + a][q];
+                        }
+                    }
+                    c[3 * s + a][q] = c[q][3 * s + a] = -sum;
+                }
+            }
+        }
+        for (int a = 0; a &lt; 3; ++a) {             // then obtain the s–s pairs from the columns of s
+            for (int b = 0; b &lt; 3; ++b) {
+                double sum = 0.0;
+                for (int g = 0; g &lt; ng; ++g) {
+                    if (g != s) {
+                        sum += c[3 * g + a][3 * s + b];
+                    }
+                }
+                c[3 * s + a][3 * s + b] = -sum;
+            }
+        }
+    }
+    // Map the group coordinates to the nuclear-coordinate indices 3 × atom + axis and add
+    for (int p = 0; p &lt; n; ++p) {
+        for (int q = 0; q &lt; n; ++q) {
+            const std::size_t P = 3 * static_cast&lt;std::size_t&gt;(plan.atom_of_group[p / 3]) + p % 3;
+            const std::size_t Q = 3 * static_cast&lt;std::size_t&gt;(plan.atom_of_group[q / 3]) + q % 3;
+            hess[P * ncoord + Q] += c[p][q];
+        }
+    }
+}
+
+// Hessian of f = ½ tr(DJ) − ¼ tr(DK) with respect to nuclear coordinates (D is fixed)
+std::vector&lt;double&gt; hessian(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; D)
+{
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const <span class="libaoint-api">Evaluator</span> eri2(ctx, <span class="libaoint-api">Operator::coulomb</span>, 2);    // derivative order 2
+    const std::size_t ncoord = 3 * atoms.size();
+    std::vector&lt;double&gt; hess(ncoord * ncoord, 0.0);
+    std::vector&lt;double&gt; buf(eri2.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    const <span class="libaoint-api">QuartetAtomHessianPlan</span> plan = eri2.<span class="libaoint-api">plan_deriv2_atoms</span>(i, j, k, l);
+                    add_quartet_hessian(eri2, i, j, k, l, plan, D, buf, ws, hess);
+                }
+            }
+        }
+    }
+    return hess;
+}
+
+// For checking: compute the gradient from the 12 first-derivative shell sets
+std::vector&lt;double&gt; gradient(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; D)
+{
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const <span class="libaoint-api">Evaluator</span> eri1(ctx, <span class="libaoint-api">Operator::coulomb</span>, 1);
+    std::vector&lt;double&gt; grad(3 * atoms.size(), 0.0);
+    std::vector&lt;double&gt; buf(eri1.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    eri1.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+                    const int shell[4] = {i, j, k, l};
+                    const std::size_t size = eri1.<span class="libaoint-api">shellset_size</span>(i, j, k, l);
+                    for (int p = 0; p &lt; 12; ++p) {
+                        grad[3 * ctx.<span class="libaoint-api">shell_atom</span>(shell[p / 3]) + p % 3]
+                            += contract_gamma(ctx, i, j, k, l, D, buf.data() + p * size);
+                    }
+                }
+            }
+        }
+    }
+    return grad;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const std::size_t nbf = 7, ncoord = 9;
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    const std::vector&lt;double&gt; hess = hessian(atoms, D);
+    std::printf("Hessian\n");
+    for (std::size_t r = 0; r &lt; ncoord; ++r) {
+        for (std::size_t c = 0; c &lt; ncoord; ++c) {
+            std::printf("%9.4f", hess[r * ncoord + c]);
+        }
+        std::printf("\n");
+    }
+
+    // Symmetry and translational invariance (in each row, the columns of the same axis sum to zero over all atoms)
+    double asym = 0.0, transl = 0.0;
+    for (std::size_t r = 0; r &lt; ncoord; ++r) {
+        for (std::size_t c = 0; c &lt; ncoord; ++c) {
+            asym = std::max(asym, std::fabs(hess[r * ncoord + c] - hess[c * ncoord + r]));
+        }
+        for (std::size_t axis = 0; axis &lt; 3; ++axis) {
+            double sum = 0.0;
+            for (std::size_t A = 0; A &lt; ncoord / 3; ++A) {
+                sum += hess[r * ncoord + 3 * A + axis];
+            }
+            transl = std::max(transl, std::fabs(sum));
+        }
+    }
+    std::printf("\nmax |H - H^T| = %.1e\n", asym);
+    std::printf("max |sum of a row over atoms| = %.1e\n", transl);
+
+    // Compare with the central difference of the gradients at nuclear coordinates displaced by ±h
+    const double h = 1e-4;
+    double err = 0.0;
+    for (std::size_t x = 0; x &lt; ncoord; ++x) {
+        std::vector&lt;<span class="sample-input">HostAtom</span>&gt; plus = atoms, minus = atoms;
+        plus[x / 3].xyz[x % 3] += h;
+        minus[x / 3].xyz[x % 3] -= h;
+        const std::vector&lt;double&gt; gp = gradient(plus, D), gm = gradient(minus, D);
+        for (std::size_t c = 0; c &lt; ncoord; ++c) {
+            err = std::max(err, std::fabs((gp[c] - gm[c]) / (2 * h) - hess[x * ncoord + c]));
+        }
+    }
+    std::printf("max |Hessian - finite difference of gradient| = %.1e\n", err);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>add_quartet_hessian(eri2, i, j, k, l, plan, D, buf, ws, hess)</code></dt>
+        <dd>Computes the per-atom second derivatives according to <code>plan</code>, contracts them and stores them in c[p][q]. It fills in the rows and columns of the omitted group by translational invariance, maps them to nuclear coordinates and adds them to the Hessian (<a href="#atoms">Section 03</a>).</dd>
+
+        <dt><code>hessian(atoms, D)</code></dt>
+        <dd>Loops over the unique quartets and calls <code>add_quartet_hessian</code> with the plan from <code class="libaoint-api">plan_deriv2_atoms</code>.</dd>
+
+        <dt><code>gradient(atoms, D)</code></dt>
+        <dd>For checking, computes the gradient from the 12 first-derivative shell sets (<a href="deriv1.html#layout">Section 02 of the first-derivative page</a>). The central difference of the gradients at coordinates displaced by ±h is compared with the Hessian.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>eri_deriv2.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude eri_deriv2.cpp build/libaoint.a -pthread -o eri_deriv2
+./eri_deriv2</code></pre>
+      <h3>Results</h3>
+      <pre><code>Hessian
+  -0.3329  -0.0137  -0.0986   0.2341   0.0778   0.0572   0.0988  -0.0641   0.0414
+  -0.0137   0.1625   0.0942   0.0697  -0.0213  -0.1935  -0.0559  -0.1412   0.0993
+  -0.0986   0.0942  -0.1746   0.0563  -0.2127   0.0889   0.0422   0.1185   0.0857
+   0.2341   0.0697   0.0563  -0.2466  -0.0738  -0.0554   0.0125   0.0041  -0.0009
+   0.0778  -0.0213  -0.2127  -0.0738   0.0646   0.2056  -0.0040  -0.0433   0.0071
+   0.0572  -0.1935   0.0889  -0.0554   0.2056  -0.1032  -0.0018  -0.0121   0.0143
+   0.0988  -0.0559   0.0422   0.0125  -0.0040  -0.0018  -0.1113   0.0599  -0.0405
+  -0.0641  -0.1412   0.1185   0.0041  -0.0433  -0.0121   0.0599   0.1845  -0.1065
+   0.0414   0.0993   0.0857  -0.0009   0.0071   0.0143  -0.0405  -0.1065  -0.0999
+
+max |H - H^T| = 1.4e-17
+max |sum of a row over atoms| = 9.5e-17
+max |Hessian - finite difference of gradient| = 1.5e-09</code></pre>
+      <p>The rows and columns are in the order x, y, z of O, H1 and H2. The Hessian is symmetric, and the sum of the columns of the same axis over all atoms in each row (zero by translational invariance) is about 10<sup>−16</sup>.
+        The difference from the numerical derivative of the gradient is about 10<sup>−9</sup>, the same size as the error of the central difference. The printed values vary with the environment.
+        The Hessian also agrees, to the same accuracy, with the numerical derivative of a gradient built from PySCF derivative integrals (<code>int2e_ip1</code>) for the same basis set.</p>
+
+      <h2 id="screening"><span class="sec-num">05</span>Skipping with second-derivative bounds and parallelization</h2>
+      <p>The idea behind skipping quartets is the same as for <a href="deriv1.html#screening">first derivatives</a>: the bounds on the integral values cannot be used. For second derivatives, the bound table and the unit on which the decision is made change further (for details of the three-list early-termination scan and the two-dimensional cumulative error budget that protects the translational-invariance reconstruction target, see <a href="../schwarz-screening.html">Rigorous screening of integrals and derivatives with Cauchy–Schwarz upper bounds</a>).</p>
+      <div class="table-wrap">
+      <table class="compare-table">
+        <thead>
+          <tr><th scope="col"></th><th scope="col">First derivatives (gradient)</th><th scope="col">Second derivatives (Hessian)</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Bound table</th>
+            <td><code><span class="libaoint-api">SchwarzBounds</span>(…, 1)</code>: bounds on the integral values and the first derivatives</td>
+            <td><code><span class="libaoint-api">SchwarzBounds</span>(…, 2)</code>: in addition, bounds on the twice-differentiated shell pairs</td>
+          </tr>
+          <tr>
+            <th scope="row">Quartet candidates</th>
+            <td><code class="libaoint-api">Deriv1Screener</code>: two lists sorted by the bounds on the integral values and on the first derivatives. A candidate carries a per-axis <code>axis_mask</code></td>
+            <td><code class="libaoint-api">Deriv2Screener</code>: three lists sorted by the bounds on the integral values, the first derivatives and the second derivatives. The decision uses the maximum of the three products obtained by distributing the two differentiations between bra and ket</td>
+          </tr>
+          <tr>
+            <th scope="row">Screening unit</th>
+            <td>Per axis and per atom group</td>
+            <td>Per pair (p, q) of atom-group coordinates</td>
+          </tr>
+          <tr>
+            <th scope="row">(AA|AA)</th>
+            <td>Excluded automatically</td>
+            <td>Excluded only when the fourth argument, <code>skip_same_atom_quartets</code>, is <code>true</code> (the default is <code>false</code>)</td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">Deriv2Screener</span> screener(bounds, threshold, factor, true)</code></dt>
+        <dd>Enumerates only the quartets whose second-derivative bound × <code>factor</code> can reach <code>threshold</code> or more. As with first derivatives, <code>factor</code> is the bound on ½Γ, 0.75 max|<var>D</var>|².
+          In a Hessian with respect to nuclear coordinates the contribution of (AA|AA) is zero, so set the fourth argument to <code>true</code> to exclude them.</dd>
+
+        <dt><code>screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row)</code></dt>
+        <dd>Returns the quartets kept in combination with the shell pair ij as a sequence of <code class="libaoint-api">Deriv2QuartetCandidate</code> (<code>i</code>, <code>j</code>, <code>k</code>, <code>l</code> and the bound <code>bound</code>).
+          It can be called from several threads at the same time if each thread has its own <code class="libaoint-api">Deriv2ScreenerScratch</code> and <code>row</code>.</dd>
+
+        <dt><code>eri2.<span class="libaoint-api">plan_deriv2_atoms</span>(i, j, k, l, &amp;bounds, threshold, factor)</code></dt>
+        <dd>Skips the pairs (p, q) whose bound × <code>factor</code> is below <code>threshold</code>. The bound is the sum, over the centers that belong to the groups, of “second-derivative bound of the bra pair × √(kl|kl)” when both differentiations act on the bra pair,
+          “√(ij|ij) × second-derivative bound of the ket pair” when both act on the ket pair, and “the product of the first-derivative bounds” when one acts on each.
+          Because the values of the omitted group are obtained from the sum of the remaining pairs, the pairs to skip are chosen so that this error also stays below threshold.</dd>
+      </dl>
+      <p>The following example computes the Hessian by dividing the shell-pair indices among threads with OpenMP (compile with <code>-fopenmp</code>). <code>add_quartet_hessian</code> is the function from the sample code.</p>
+      <pre><code>const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 2);    // build bounds up to second derivatives
+double dmax = 0.0;
+for (double x : D) {
+    dmax = std::max(dmax, std::fabs(x));
+}
+const double factor = 0.75 * dmax * dmax;              // bound on the absolute value of the coefficient ½Γ
+const <span class="libaoint-api">Deriv2Screener</span> screener(bounds, threshold, factor, true);    // true: exclude (AA|AA)
+hess.assign(ncoord * ncoord, 0.0);
+#pragma omp parallel
+{
+    <span class="libaoint-api">Workspace</span> ws;
+    std::vector&lt;double&gt; buf(eri2.<span class="libaoint-api">max_buffer_size</span>());
+    std::vector&lt;double&gt; h(hess.size(), 0.0);            // per-thread Hessian
+    <span class="libaoint-api">Deriv2ScreenerScratch</span> scratch;
+    std::vector&lt;<span class="libaoint-api">Deriv2QuartetCandidate</span>&gt; row;
+    #pragma omp for schedule(dynamic)
+    for (std::size_t ij = 0; ij &lt; screener.<span class="libaoint-api">num_bra_pairs</span>(); ++ij) {
+        screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row);        // quartets kept in combination with the pair ij
+        for (const <span class="libaoint-api">Deriv2QuartetCandidate</span>&amp; c : row) {
+            const <span class="libaoint-api">QuartetAtomHessianPlan</span> plan = eri2.<span class="libaoint-api">plan_deriv2_atoms</span>(
+                c.i, c.j, c.k, c.l, &amp;bounds, threshold, factor);
+            add_quartet_hessian(eri2, c.i, c.j, c.k, c.l, plan, D, buf, ws, h);
+        }
+    }
+    #pragma omp critical
+    for (std::size_t x = 0; x &lt; hess.size(); ++x) {
+        hess[x] += h[x];
+    }
+}</code></pre>
+      <p>For six H₂O molecules (STO-3G), with <code>threshold</code> = 10<sup>−12</sup>, 10<sup>−10</sup> and 10<sup>−8</sup>, the maximum difference from the Hessian computed without skipping was 2.2 × 10<sup>−11</sup>, 3.4 × 10<sup>−9</sup> and 1.4 × 10<sup>−7</sup>, respectively.
+        The error is about 15–35 times threshold, so choose <code>threshold</code> two to three orders of magnitude smaller than the accuracy you need in the Hessian. The result is the same with 1, 4 and 16 threads.</p>
+
+      <h2 id="scf"><span class="sec-num">06</span>SCF Hessian</h2>
+      <p>The Hessian of the SCF energy splits into terms in which second derivatives of integrals are contracted with density matrices and response terms of the molecular orbitals. For closed-shell Hartree–Fock (RHF), the integral second-derivative terms are the following sum.</p>
+      <p class="formula">Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂²<var>h</var><sub>μν</sub>/∂X∂Y − Σ<sub>μν</sub> <var>W</var><sub>μν</sub> ∂²<var>S</var><sub>μν</sub>/∂X∂Y<br> + ½ Σ<sub>μνλσ</sub> Γ<sub>μνλσ</sub> ∂²(μν|λσ)/∂X∂Y + ∂²<var>V</var><sub>nn</sub>/∂X∂Y</p>
+      <p>You can compute the one-electron integral terms with <a href="../guide/gradient-hessian.html">Guide 05</a> and the two-electron integral term with this page.</p>
+      <ul>
+        <li><strong>Response terms</strong>: The part that comes from the dependence of the density matrix on the coordinates is obtained by solving the coupled-perturbed Hartree–Fock (CPHF) equations. Their right-hand side needs the derivative of the Fock matrix with respect to each coordinate at fixed density matrix,
+          ∂<var>F</var><sub>μν</sub>/∂X = ∂<var>h</var><sub>μν</sub>/∂X + Σ<sub>λσ</sub> [∂(μν|λσ)/∂X − ½ ∂(μλ|νσ)/∂X] <var>D</var><sub>λσ</sub>.
+          It is what you get by building the <var>J</var> and <var>K</var> of the <a href="jk.html">integral-values page</a> from <a href="deriv1.html">first-derivative</a> integrals.</li>
+        <li><strong>UHF and DFT</strong>: Γ changes in the same way as on the <a href="deriv1.html#scf">first-derivative page</a>. For range-separated hybrid functionals, add the exchange term with the second derivatives of the long-range, short-range and mixed kernels (<a href="../rscoulomb/deriv2.html">second derivatives of range-separated Coulomb integrals</a>; for the Yukawa type, <a href="../yukawa/deriv2.html">second derivatives of Yukawa potential integrals</a>).</li>
+        <li><strong>Verification</strong>: The symmetry and translational invariance of the Hessian and a comparison with the numerical derivative of the gradient reveal mistakes in the accumulation.</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="deriv1.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Accumulating first derivatives of electron repulsion integrals into the gradient</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Guide 05: Accumulating derivatives into gradients and Hessians</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

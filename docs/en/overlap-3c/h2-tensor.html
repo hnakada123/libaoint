@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Example: computing the three-center overlap tensor of H₂ | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../overlap-3c/h2-tensor.html">
+  <link rel="alternate" hreflang="en" href="h2-tensor.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../overlap-3c/h2-tensor.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../overlap-3c.html">Three-center overlap integrals</a></li>
+              <li aria-current="page">Example 2</li>
+            </ol>
+          </nav>
+          <nav aria-label="Examples">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="Example 1: Three-center overlap integral of three s-type Gaussians">1</a></li>
+              <li><a href="h2-tensor.html" aria-label="Example 2: Computing the three-center overlap tensor of H₂" aria-current="page">2</a></li>
+              <li><a href="deriv1.html" aria-label="Example 3: Computing first derivatives with respect to nuclear coordinates">3</a></li>
+              <li><a href="deriv2.html" aria-label="Example 4: Computing second derivatives with respect to nuclear coordinates">4</a></li>
+              <li><a href="c-api.html" aria-label="Example 5: Computing three-center overlap integrals from C">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 2 · API (A)</p>
+        <h1>Example: computing the three-center overlap tensor of H₂</h1>
+        <p class="lead">Density fitting approximates products of orbital basis functions, χ<sub>μ</sub>(r) χ<sub>ν</sub>(r), by linear combinations of the auxiliary basis functions φ<sub>P</sub>.
+          With the overlap metric, what is needed is the three-index array <var>T</var><sub>μν,P</sub> = ⟨χ<sub>μ</sub>χ<sub>ν</sub> | φ<sub>P</sub>⟩.
+          This program reads the nuclear coordinates from <code class="sample-input">h2.xyz</code> and two basis sets from <code class="sample-input">sto-3g.g94</code> and
+          <code class="sample-input">cc-pvdz.g94</code>, then assembles and prints <var>T</var>.
+          Save the entire source below as <code>h2_overlap3c.cpp</code>, or download the file provided here.
+          <a href="h2_overlap3c.cpp" download>Download h2_overlap3c.cpp</a></p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+
+    <h2>Input data</h2>
+    <p>H₂ with an internuclear distance of 1.4 bohr is placed on the z axis, and both the orbital basis and the auxiliary basis are placed on each atom.</p>
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">Input</th><th scope="col">Contents</th><th scope="col">Basis functions</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">Nuclear coordinates</th><td><code class="sample-input">h2.xyz</code>: H<sub>A</sub> (0, 0, −0.7), H<sub>B</sub> (0, 0, 0.7) [bohr]</td><td>—</td></tr>
+        <tr><th scope="row">Orbital basis (μ, ν)</th><td><code class="sample-input">sto-3g</code>: one s-type function on each atom</td><td>nbf = 2</td></tr>
+        <tr><th scope="row">Auxiliary basis (P)</th><td><code class="sample-input">cc-pvdz</code>: two s-type functions and three p-type components on each atom</td><td>naux = 10</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="note">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#a14a15" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg>
+      <p>cc-pVDZ is really an orbital basis, not an auxiliary basis for density fitting. This example uses it as a stand-in so that it runs with the bundled files alone.
+        In a real calculation, prepare the <code>.g94</code> file of an auxiliary basis such as cc-pVDZ-RI as described in the <a href="../guide/basis-data.html">basis set data</a> guide, and
+        pass its basis set name to <code class="libaoint-api">BasisSet</code>.</p>
+    </div>
+    <p>The index P of the auxiliary basis functions follows the shell order of the <code class="libaoint-api">BasisSet</code> (the order of the atoms and, within each atom, the order in the <code>.g94</code> file).
+      The p-type shells of cc-pVDZ are Cartesian, so their components are in the order x, y, z.</p>
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">P</th><th scope="col">Atoms</th><th scope="col">Auxiliary basis function</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">0</th><td>H<sub>A</sub></td><td>s type (contraction of three primitives)</td></tr>
+        <tr><th scope="row">1</th><td>H<sub>A</sub></td><td>s type (exponent 0.122 bohr<sup>−2</sup>)</td></tr>
+        <tr><th scope="row">2, 3, 4</th><td>H<sub>A</sub></td><td>p<sub>x</sub>, p<sub>y</sub>, p<sub>z</sub> (exponent 0.727 bohr<sup>−2</sup>)</td></tr>
+        <tr><th scope="row">5, 6</th><td>H<sub>B</sub></td><td>Same s-type functions as P = 0, 1</td></tr>
+        <tr><th scope="row">7, 8, 9</th><td>H<sub>B</sub></td><td>Same p<sub>x</sub>, p<sub>y</sub>, p<sub>z</sub> as P = 2–4</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h2>Sample code</h2>
+    <p>The program creates a <code class="libaoint-api">BasisSet</code> for the orbital basis and another for the auxiliary basis, calls
+      <code class="libaoint-api">compute</code> for each shell triplet (s1, s2, s3), and copies the resulting shell set to the corresponding position in <var>T</var>.</p>
+    <div class="code-key" role="group" aria-label="Code legend">
+      <span class="libaoint-api">libaoint API</span>
+      <span class="sample-input">input data and settings</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>h2_overlap3c.cpp</span></div>
+    <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstddef&gt;
+#include &lt;exception&gt;
+#include &lt;fstream&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    std::ifstream <span class="sample-input">xyz</span>(<span class="sample-input">"h2.xyz"</span>);
+    if (!<span class="sample-input">xyz</span>) {
+        std::cerr &lt;&lt; "Cannot open h2.xyz in the current directory.\n";
+        return 1;
+    }
+
+    try {
+        <span class="libaoint-api">initialize</span>();
+        const std::vector&lt;<span class="libaoint-api">Atom</span>&gt; <span class="sample-input">atoms</span> = <span class="libaoint-api">read_dotxyz</span>(<span class="sample-input">xyz</span>);  // convert Å to bohr
+        const <span class="libaoint-api">BasisSet</span> obs(<span class="sample-input">"sto-3g"</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>);          // orbital basis (μ, ν)
+        const <span class="libaoint-api">BasisSet</span> aux(<span class="sample-input">"cc-pvdz"</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>);         // auxiliary basis (P)
+        const std::size_t nbf = obs.<span class="libaoint-api">nbf</span>();
+        const std::size_t naux = aux.<span class="libaoint-api">nbf</span>();
+        const auto&amp; obs_bf = obs.<span class="libaoint-api">shell2bf</span>();                // index of the first basis function of each shell
+        const auto&amp; aux_bf = aux.<span class="libaoint-api">shell2bf</span>();
+
+        <span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(static_cast&lt;int&gt;(std::max(obs.<span class="libaoint-api">max_l</span>(), aux.<span class="libaoint-api">max_l</span>())));
+        std::vector&lt;double&gt; T(nbf * nbf * naux);            // ⟨μν | P⟩ is T[(mu * nbf + nu) * naux + P]
+        for (std::size_t s1 = 0; s1 &lt; obs.size(); ++s1) {
+            for (std::size_t s2 = 0; s2 &lt; obs.size(); ++s2) {
+                for (std::size_t s3 = 0; s3 &lt; aux.size(); ++s3) {
+                    const double* buf = engine.<span class="libaoint-api">compute</span>(obs[s1], obs[s2], aux[s3])[0];
+                    const std::size_t n1 = obs[s1].<span class="libaoint-api">size</span>();
+                    const std::size_t n2 = obs[s2].<span class="libaoint-api">size</span>();
+                    const std::size_t n3 = aux[s3].<span class="libaoint-api">size</span>();
+                    for (std::size_t i = 0; i &lt; n1; ++i) {
+                        for (std::size_t j = 0; j &lt; n2; ++j) {
+                            for (std::size_t k = 0; k &lt; n3; ++k) {
+                                const std::size_t mu = obs_bf[s1] + i;
+                                const std::size_t nu = obs_bf[s2] + j;
+                                const std::size_t P = aux_bf[s3] + k;
+                                T[(mu * nbf + nu) * naux + P] = buf[(i * n2 + j) * n3 + k];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Values that vanish by symmetry contain rounding errors (about 1e-17), so they are printed as 0
+        auto show = [](double v) { return std::abs(v) &lt; 1e-12 ? 0.0 : v; };
+        std::cout &lt;&lt; "&lt;mu nu|P&gt;  nbf = " &lt;&lt; nbf &lt;&lt; ", naux = " &lt;&lt; naux &lt;&lt; '\n'
+                  &lt;&lt; "  P" &lt;&lt; std::setw(14) &lt;&lt; "(0,0)" &lt;&lt; std::setw(14) &lt;&lt; "(0,1)"
+                  &lt;&lt; std::setw(14) &lt;&lt; "(1,1)" &lt;&lt; '\n'
+                  &lt;&lt; std::fixed &lt;&lt; std::setprecision(8);
+        for (std::size_t P = 0; P &lt; naux; ++P) {
+            std::cout &lt;&lt; std::setw(3) &lt;&lt; P
+                      &lt;&lt; std::setw(14) &lt;&lt; show(T[(0 * nbf + 0) * naux + P])
+                      &lt;&lt; std::setw(14) &lt;&lt; show(T[(0 * nbf + 1) * naux + P])
+                      &lt;&lt; std::setw(14) &lt;&lt; show(T[(1 * nbf + 1) * naux + P]) &lt;&lt; '\n';
+        }
+        <span class="libaoint-api">finalize</span>();
+    } catch (const std::exception&amp; error) {
+        std::cerr &lt;&lt; error.what() &lt;&lt; '\n';
+        return 1;
+    }
+    return 0;
+}</code></pre>
+    </div>
+
+    <h2>Key points of the code</h2>
+    <dl class="args">
+      <dt><code><span class="libaoint-api">BasisSet</span> obs(<span class="sample-input">"sto-3g"</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>)</code> and <code><span class="libaoint-api">BasisSet</span> aux(<span class="sample-input">"cc-pvdz"</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>)</code></dt>
+      <dd>Places the orbital basis and the auxiliary basis separately on the same list of atoms. The basis set files are read from the directory that <code>LIBAOINT_DATA_PATH</code> points to.
+        With the trailing <code><span class="sample-input">true</span></code>, an exception is thrown if a file or the definition of a required element is not found
+        (<a href="../overlap/input.html#xyz">XYZ files and basis set files</a>).</dd>
+
+      <dt><code>obs.<span class="libaoint-api">shell2bf</span>()</code></dt>
+      <dd>The array of the index of the first basis function of each shell. Component i of a shell set has the basis function index <code>obs_bf[s1] + i</code>.</dd>
+
+      <dt><code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(std::max(obs.<span class="libaoint-api">max_l</span>(), aux.<span class="libaoint-api">max_l</span>()))</code></dt>
+      <dd>Creates the engine with the larger of the maximum angular momenta of the two basis sets (in this example 1, from the p type of the auxiliary basis).
+        <code class="libaoint-api">max_l</code> returns a <code>long</code>, so it is converted to <code>int</code> before being passed.</dd>
+
+      <dt><code>engine.<span class="libaoint-api">compute</span>(obs[s1], obs[s2], aux[s3])[0]</code></dt>
+      <dd>The shell set for orbital basis shells s1 and s2 and auxiliary basis shell s3.
+        The integral for components (i, j, k) is at <code>buf[(i * n2 + j) * n3 + k]</code> (<a href="../overlap-3c.html#conventions">Order of results</a>).
+        The array is overwritten by the next <code class="libaoint-api">compute</code>, so it is copied to <var>T</var> immediately, inside the loop.</dd>
+
+      <dt><code>T[(mu * nbf + nu) * naux + P]</code></dt>
+      <dd>Stores <var>T</var> as a row-major nbf² × naux matrix whose rows are the pairs (μ, ν) and whose columns are P.
+        In density fitting, it can be multiplied with matrices in the auxiliary basis in this form as is.</dd>
+    </dl>
+
+    <h2>Build and run</h2>
+    <p>Place <code>h2_overlap3c.cpp</code> in the repository root and link it against the
+      <code>build/libaoint.a</code> created by following the <a href="basic.html#build">build instructions</a>.</p>
+    <pre><code>c++ -std=c++20 -Iinclude h2_overlap3c.cpp build/libaoint.a -pthread -o h2_overlap3c</code></pre>
+    <p>To use the coordinate file and basis set files bundled with the repository, copy <code class="sample-input">h2.xyz</code> to the repository root and then run the program there as follows.</p>
+    <pre><code>cp docs/h2.xyz .
+LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./h2_overlap3c</code></pre>
+    <p>To provide the files yourself, place the following three in the directory where you run the program and run it with <code>LIBAOINT_DATA_PATH=<span class="sample-input">.</span> ./h2_overlap3c</code>.
+      <a href="../../h2.xyz" download>h2.xyz</a>,
+      <a href="../../h2-basis/sto-3g.g94" download>sto-3g.g94</a>,
+      <a href="../../h2-basis/cc-pvdz.g94" download>cc-pvdz.g94</a></p>
+
+    <h2 id="result">Results</h2>
+    <pre><code>&lt;mu nu|P&gt;  nbf = 2, naux = 10
+  P         (0,0)         (0,1)         (1,1)
+  0    0.24480854    0.11499709    0.10839179
+  1    0.11980488    0.07213346    0.09708179
+  2    0.00000000    0.00000000    0.00000000
+  3    0.00000000    0.00000000    0.00000000
+  4    0.00000000    0.06993919    0.14668598
+  5    0.10839179    0.11499709    0.24480854
+  6    0.09708179    0.07213346    0.11980488
+  7    0.00000000    0.00000000    0.00000000
+  8    0.00000000    0.00000000    0.00000000
+  9   -0.14668598   -0.06993919    0.00000000</code></pre>
+    <p>Column (0,0) holds the values for the product χ<sub>0</sub>χ<sub>0</sub> of the 1s function of H<sub>A</sub> with itself, (0,1) for the product of the 1s functions of H<sub>A</sub> and H<sub>B</sub>, and (1,1) for the product of the 1s function of H<sub>B</sub> with itself.
+      (1,0) has the same values as (0,1) and is not shown. The numbers confirm the following.</p>
+    <ul>
+      <li>Exchanging the two hydrogen atoms swaps (0,0) with (1,1) and P = 0, 1 with P = 5, 6.
+        The values for P = 0, 1 in column (0,0) therefore agree with those for P = 5, 6 in column (1,1).</li>
+      <li>p<sub>x</sub> and p<sub>y</sub> (P = 2, 3, 7, 8) are functions oriented perpendicular to the molecular axis, so all their values are 0.</li>
+      <li>p<sub>z</sub> changes sign between the H<sub>A</sub> side (P = 4) and the H<sub>B</sub> side (P = 9).
+        P = 4 in column (0,0) is 0 because χ<sub>0</sub>² is spherically symmetric about H<sub>A</sub>, so its product with the p<sub>z</sub> on the same center is an odd function.</li>
+    </ul>
+
+    <h2 id="fitting">Use in density fitting</h2>
+    <p>Overlap-metric density fitting approximates the product χ<sub>μ</sub>χ<sub>ν</sub> by Σ<sub>Q</sub> c<sub>Q</sub><sup>μν</sup> φ<sub>Q</sub> and
+      determines the coefficients so that the integral of the squared difference is minimized. This is equivalent to solving the following system of linear equations for each (μ, ν).</p>
+    <p class="formula">Σ<sub>Q</sub> <var>S</var><sub>PQ</sub> c<sub>Q</sub><sup>μν</sup> = <var>T</var><sub>μν,P</sub>  (<var>S</var><sub>PQ</sub> = ⟨φ<sub>P</sub> | φ<sub>Q</sub>⟩)</p>
+    <p>The overlap matrix of the auxiliary basis, <var>S</var><sub>PQ</sub>, can be computed by building a <code class="libaoint-api">BasisContext</code> from <code class="sample-input">aux</code> and calling <code class="libaoint-api">compute_matrix</code> on an
+      <code class="libaoint-api">Evaluator</code> (<code class="libaoint-api">Operator::overlap</code>)
+      (<a href="../overlap.html#api">API (A) in the overlap integral guide</a>). Solve the system of linear equations with the linear algebra library you use.</p>
+    <h3>Computing for large molecules</h3>
+    <ul>
+      <li>Because <var>T</var><sub>μν,P</sub> = <var>T</var><sub>νμ,P</sub>, computing only the shell pairs with s2 ≤ s1 and copying the results to the symmetric positions as well roughly halves the cost.</li>
+      <li>The size of <var>T</var> is proportional to nbf² × naux. If memory is insufficient, compute and use it in pieces, for example one s1 at a time.</li>
+      <li>To compute in parallel with threads, create one <code class="libaoint-api">ThreeCenterOverlapEngine</code> per thread.</li>
+    </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="basic.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Example 1: Three-center overlap integral of three s-type Gaussians</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Example 3: Computing first derivatives with respect to nuclear coordinates</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

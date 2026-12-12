@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>First and second derivatives of two-electron integrals: shift-and-fold and one-pass derivatives | libaoint</title>
+  <meta name="description" content="Covers the distribution of normalization and the sparse fold tables based on the center-derivative identity for primitive Gaussians; shift-and-fold, which preserves the zero-term elimination of PH+MD, and the 60 symmetry-unique raised+lowered pair kernels; one-pass SIMD Direct Rys derivatives; the two-center DF Hermite shift; assembly of the 78 second-derivative blocks; and omission of one center by translational invariance.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../eri-derivatives.html">
+  <link rel="alternate" hreflang="en" href="eri-derivatives.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="build.html">Build</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="api.html">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../eri-derivatives.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="theory.html">Theory and implementation notes</a></li>
+            <li aria-current="page">First and second derivatives of two-electron integrals</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · ANALYTICAL ERI DERIVATIVES</p>
+        <h1>First and second derivatives of two-electron integrals: shift-and-fold and one-pass derivatives</h1>
+        <p class="lead">Taking the center-derivative identity for primitive Gaussians, <span class="math">∂g / ∂A<sub>x</sub> = 2α g<sub>+x</sub> − l<sub>x</sub> g<sub>−x</sub></span>, as the common mathematical foundation, this page explains how libaoint combines <strong>shift-and-fold + the 60 simultaneous pair kernels</strong>, which exploit the zero-term elimination of the PH rotation and the generated SIMD kernels; <strong>one-pass SIMD Direct Rys derivatives</strong>, which avoid building four-dimensional intermediate tensors for high angular momentum and low contraction; the <strong>Hermite index shift</strong> for two-center DF; and <strong>omission of one center by translational invariance</strong>.</p>
+      </div>
+      <aside class="def-card" aria-label="Gaussian center-derivative identity">
+        <p class="eyebrow">GAUSSIAN DERIVATIVE IDENTITY</p>
+        <span class="math">∂g/∂A<sub>x</sub> = 2α g<sub>+x</sub> − l<sub>x</sub> g<sub>−x</sub></span>
+        <p>Because the interelectronic operator W(r₁₂) contains no nuclear coordinates, every nuclear-coordinate derivative reduces to an exact linear combination of ±1 shifts of the angular momentum of the basis functions (±2, 0, and ±1×±1 for second derivatives).</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#shift-identity"><span class="toc-num">01</span>Center derivatives and normalization</a></li>
+        <li><a href="#three-paths"><span class="toc-num">02</span>Three derivative paths</a></li>
+        <li><a href="#shift-and-fold"><span class="toc-num">03</span>Three-axis sharing, single-axis transform</a></li>
+        <li><a href="#pair-kernels"><span class="toc-num">04</span>60 PH+MD pairs</a></li>
+        <li><a href="#direct-rys-df"><span class="toc-num">05</span>One-pass Rys and 2c DF</a></li>
+        <li><a href="#second-derivatives"><span class="toc-num">06</span>78 second-derivative blocks</a></li>
+        <li><a href="#translational-invariance"><span class="toc-num">07</span>Translational invariance and dropped center</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>Implementation and references</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="shift-identity" aria-labelledby="shift-identity-title">
+      <h2 class="section-title" id="shift-identity-title"><span class="sec-num">01</span>The center-derivative identity for Gaussians and the separation of normalization and fold tables</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">12 / 78 outputs</span><span class="acc-stat-label">Generates all shell sets at once: 12 first derivatives and 78 upper-triangle second derivatives for four centers (9/45 for 3c, 6/21 for 2c)</span></li>
+        <li><span class="acc-stat-value">60 pairs</span><span class="acc-stat-label">The 60 symmetry-unique pairs with l ≤ 3 and L<sub>raised</sub> ≤ 8 after the shift generate the two quartets for l+1 and l−1 simultaneously in one pass</span></li>
+        <li><span class="acc-stat-value">One-pass Rys</span><span class="acc-stat-label">For high-angular-momentum quartets with low to medium contraction, contracts directly from 1D VRR derivative slices without building 4D shifted ERIs</span></li>
+        <li><span class="acc-stat-value">One-center omission</span><span class="acc-stat-label">Translational invariance, Σ∇<sub>X</sub> = 0, skips evaluating the most expensive center and recovers it exactly as a negated sum</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 The interelectronic operator contains no nuclear coordinates, so every derivative becomes a ±1 shift of a basis function</h3>
+        <p>A general isotropic two-body operator <span class="math">W(r<sub>12</sub>)</span> (nine kinds in all, including Coulomb <span class="math">1/r<sub>12</sub></span>, range-separated <span class="math">erf(ωr<sub>12</sub>)/r<sub>12</sub></span>, Gaussian and Slater correlation factors, the Yukawa kernel, and the delta function) depends only on the interelectronic distance <span class="math">r<sub>12</sub> = |r<sub>1</sub> − r<sub>2</sub>|</span> and does not contain the nuclear coordinates <span class="math">A, B, C, D</span> directly. The center-coordinate derivatives of a quartet <span class="math">(ab | W | cd)</span> therefore act only on the basis functions sitting on each shell center.</p>
+        <p>Differentiating the unnormalized primitive Cartesian Gaussian <span class="math">g<sub>l<sub>x</sub>l<sub>y</sub>l<sub>z</sub></sub>(r; A, α) = (x − A<sub>x</sub>)<sup>l<sub>x</sub></sup>(y − A<sub>y</sub>)<sup>l<sub>y</sub></sup>(z − A<sub>z</sub>)<sup>l<sub>z</sub></sup> e<sup>−α|r − A|<sup>2</sup></sup></span> (total angular momentum <span class="math">l = l<sub>x</sub> + l<sub>y</sub> + l<sub>z</sub></span>) with respect to the center coordinate <span class="math">A<sub>x</sub></span> produces <span class="math">+2α(x − A<sub>x</sub>)</span> from the exponential part (the <strong>raise term</strong>, which raises the angular momentum by one) and <span class="math">−l<sub>x</sub>(x − A<sub>x</sub>)<sup>l<sub>x</sub>−1</sup></span> from the polynomial part (the <strong>lower term</strong>, which lowers the angular momentum by one).</p>
+        <p class="formula">∂g<sub>l<sub>x</sub>l<sub>y</sub>l<sub>z</sub></sub> / ∂A<sub>x</sub> = 2α g<sub>(l<sub>x</sub>+1)l<sub>y</sub>l<sub>z</sub></sub> − l<sub>x</sub> g<sub>(l<sub>x</sub>−1)l<sub>y</sub>l<sub>z</sub></sub></p>
+        <p>Derivatives with respect to the <span class="math">y, z</span> axes likewise just shift the corresponding power by <span class="math">±1</span>. This is an analytic identity with no approximation whatsoever, and for components whose power along the derivative direction is <span class="math">0</span> (for example, an <span class="math">s</span> shell, or <span class="math">p<sub>y</sub> = g<sub>010</sub></span> differentiated with respect to <span class="math">A<sub>x</sub></span>), the second term, the lower term, vanishes identically.</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-1">Table 1. Examples of the expansion of the center derivative <span class="math">∂ / ∂A<sub>x</sub></span> for low-angular-momentum Gaussians</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="Concrete examples of center derivatives of Gaussians">
+        <thead>
+          <tr>
+            <th scope="col">Original component</th>
+            <th scope="col">Powers <span class="math">(l<sub>x</sub>, l<sub>y</sub>, l<sub>z</sub>)</span></th>
+            <th scope="col">Expansion of <span class="math">∂g / ∂A<sub>x</sub></span></th>
+            <th scope="col">Angular momentum components that appear</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code>s</code></th><td><code>(0, 0, 0)</code></td><td><span class="math">2α g<sub>100</sub></span></td><td>Raised <code>p_x</code> only (no lower term, since <span class="math">l<sub>x</sub> = 0</span>)</td></tr>
+          <tr><th scope="row"><code>p_x</code></th><td><code>(1, 0, 0)</code></td><td><span class="math">2α g<sub>200</sub> − g<sub>000</sub></span></td><td>Raised <code>d_xx</code> and lowered <code>s</code></td></tr>
+          <tr><th scope="row"><code>p_y</code></th><td><code>(0, 1, 0)</code></td><td><span class="math">2α g<sub>110</sub></span></td><td>Raised <code>d_xy</code> only (no lower term, since <span class="math">l<sub>x</sub> = 0</span>)</td></tr>
+          <tr><th scope="row"><code>d_xx</code></th><td><code>(2, 0, 0)</code></td><td><span class="math">2α g<sub>300</sub> − 2 g<sub>100</sub></span></td><td>Raised <code>f_xxx</code> and lowered <code>p_x</code></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>1.2 Distributing the normalization of contracted shells: direction-independent shifted shells and exponent-independent sparse fold tables</h3>
+        <p>Actual computations deal with shells that contract several primitive Gaussians. libaoint's internal shell <code>md_eri::Shell</code> holds the primitive coefficients <span class="math">c<sup>eng</sup> = c<sup>raw</sup> N<sub>x<sup>l</sup></sub>(α, l)</span>, which already include the normalization constant <span class="math">N<sub>x<sup>l</sup></sub>(α, l) = (2α/π)<sup>3/4</sup>(4α)<sup>l/2</sup> / √(2l − 1)!!</span> of the axial component <span class="math">x<sup>l</sup></span>, and in the uniformly normalized Cartesian mode (<code>ShellAxisMode::uniform_cartesian</code>) each component <span class="math">s = (l<sub>x</sub>, l<sub>y</sub>, l<sub>z</sub>)</span> is multiplied by the correction <span class="math">√[(2l−1)!! / df(s)]</span> involving the double-factorial product <span class="math">df(s) = (2l<sub>x</sub>−1)!!(2l<sub>y</sub>−1)!!(2l<sub>z</sub>−1)!!</span>.</p>
+        <p><code>make_derivative_shifted_shell</code> and <code>build_shift_source</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/derivative_shift.cpp"><code>src/engine/derivative_shift.cpp</code></a> split this normalization ratio exactly into two parts: <strong>“a factor that multiplies the primitive Gaussian coefficients (independent of the axis direction)”</strong> and <strong>“fold coefficients that pick up the output components after the shift (independent of the orbital exponent <span class="math">α</span>)”</strong>.</p>
+        <p class="formula">c<sup>eng</sup><sub>+</sub> = c<sup>eng</sup> · 2α / √(2l + 1), w<sup>(+)</sup><sub>s,u</sub> = √[df(s + e<sub>u</sub>) / df(s)]<br>c<sup>eng</sup><sub>−</sub> = c<sup>eng</sup> · ½√(2l − 1), w<sup>(−)</sup><sub>s,u</sub> = −2l<sub>u</sub> √[df(s − e<sub>u</sub>) / df(s)]</p>
+        <p>Multiplying the product of the two by the internal correction ratio <span class="math">√[(2(l±1)−1)!! / (2l−1)!!] = (2l+1)<sup>+1/2</sup></span> or <span class="math">(2l−1)<sup>−1/2</sup></span> reproduces the original <span class="math">2α</span> and <span class="math">−l<sub>u</sub></span> exactly, up to rounding error. This decomposition has the following three implementation advantages.</p>
+        <ul>
+          <li><strong>Prebuilt shifted shells and shared primitive-pair caches</strong>: because <span class="math">c<sup>eng</sup><sub>±</sub></span> depends neither on the derivative direction <span class="math">u ∈ {x, y, z}</span> nor on the component <span class="math">s</span>, <code class="libaoint-api">BasisContext</code> pregenerates the <span class="math">l+1</span> shells (<code>shifted_up</code>) and <span class="math">l−1</span> shells (<code>shifted_dn</code>) of all shells just once, at construction, and keeps them; by further encoding the shift kind into the unique shell ID <code>uid</code> (<code>3 * uid + {1, 2}</code>), it reuses the thread-local primitive-pair cache as is.</li>
+          <li><strong>Static sparse fold table (<code>DerivativeShiftMap</code>)</strong>: because <span class="math">w<sup>(±)</sup><sub>s,u</sub></span> contains no exponent <span class="math">α</span> at all, it is built once at process startup as a sparse array that packs, for each <span class="math">(l, u)</span>, only the nonzero correspondences <code>(source_idx, target_idx, nz_scale)</code>.</li>
+          <li><strong>Composite shifted shells and composed sparse maps for second derivatives</strong>: for second derivatives on the same center, shifted shells with <code>order = 2</code> (<span class="math">4α<sup>2</sup>/√[(2l+1)(2l+3)]</span> for <span class="math">l+2</span>, <span class="math">α</span> for <span class="math">l</span>, and <span class="math">¼√[(2l−3)(2l−1)]</span> for <span class="math">l−2</span>) and the two-stage composed sparse map <code>ComposedSecondShiftMap</code> are prepared in the same way.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="three-paths" aria-labelledby="three-paths-title">
+      <h2 class="section-title" id="three-paths-title"><span class="sec-num">02</span>Why shift-and-fold and dedicated one-pass derivative code are used together</h2>
+      <div class="prose acc-prose">
+        <p>The basic identity <span class="math">∂g / ∂A<sub>x</sub> = 2α g<sub>+x</sub> − l<sub>x</sub> g<sub>−x</sub></span> is common to all paths, but whether it is faster to <strong>“turn it into four-dimensional ordinary ERIs with shifted angular momentum and then fold (shift-and-fold)”</strong> or to <strong>“contract the one-dimensional derivative factors directly in the inner loop of the integral engine (dedicated one-pass derivative code)”</strong> depends clearly on the nature of the coordinate frame and on the degree of contraction. The current orchestrator (<code>evaluate_quartet_deriv1_mask</code> / <code>deriv2_mask</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>src/engine/eri_deriv.cpp</code></a>) switches dynamically among the three paths of Figure 1.</p>
+      </div>
+
+      <figure class="acc-figure" aria-label="Dispatch diagram of the three paths for derivatives of two-electron integrals">
+        <svg viewBox="0 0 780 256" role="img" aria-label="Flow diagram: after one center is omitted by translational invariance, ① two-center DF is evaluated in one pass with a single-center Hermite index shift, ② high-angular-momentum quartets with low to medium contraction and separable kernels are evaluated directly from the 1D VRR with one-pass SIMD Direct Rys derivatives, and ③ any contraction depth and the PH+MD range are evaluated by shift-and-fold, through the 60 fused pair kernels or the ordinary dispatch of single ERIs, with a single-axis spherical harmonic transformation; finally, the omitted center is recovered as a negated sum" style="display:block;width:100%;height:auto">
+          <defs>
+            <marker id="edArr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0e5e56"/></marker>
+          </defs>
+          <rect x="8" y="8" width="764" height="240" rx="8" fill="#f7faf9" stroke="#d3dcd8"/>
+          <text x="24" y="29" font-family="'IBM Plex Mono', monospace" font-size="11" fill="#4a5a61" letter-spacing="0.06em">HYBRID ANALYTICAL ERI DERIVATIVE ARCHITECTURE (eri_deriv.cpp)</text>
+
+          <!-- Entry: Drop 1 center -->
+          <rect x="20" y="82" width="136" height="96" rx="6" fill="#ffffff" stroke="#0e5e56" stroke-width="1.5"/>
+          <text x="88" y="106" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#0a524a">Pick dropped center</text>
+          <text x="88" y="125" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="9.5" fill="#2e3d44">dropped_center</text>
+          <text x="88" y="143" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#4a5a61">Evaluate 3 of 4 centers</text>
+          <text x="88" y="159" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#4a5a61">(3c→2, 2c→1 center)</text>
+
+          <!-- Arrows to 3 paths -->
+          <line x1="156" y1="104" x2="186" y2="66" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+          <line x1="156" y1="130" x2="186" y2="130" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+          <line x1="156" y1="156" x2="186" y2="198" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+
+          <!-- Path 1: 2c DF -->
+          <rect x="190" y="40" width="400" height="52" rx="6" fill="#ffffff" stroke="#7d8f95" stroke-width="1.3"/>
+          <text x="204" y="61" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#14232c">① One-pass Hermite shift for 2c DF (df_2center.cpp)</text>
+          <text x="204" y="80" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#4a5a61">(P,1|Q,1): no shell shift; R_{t+1,u,v} → 6 / 21 blocks directly</text>
+
+          <!-- Path 2: 1-pass Direct Rys -->
+          <rect x="190" y="102" width="400" height="58" rx="6" fill="#e4edf9" stroke="#1b4f95" stroke-width="1.5"/>
+          <text x="204" y="122" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#17498a">② One-pass Direct Rys derivatives (rys_direct_deriv.cpp)</text>
+          <text x="204" y="139" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#1f3b5c">K₄ ≤ limit, high L / separable kernel: one pass, no 4D shifted ERI</text>
+          <text x="204" y="153" font-family="'IBM Plex Mono', monospace" font-size="9.6" fill="#17498a">D_u = 2α I_u(i+1) − i I_u(i−1) → contract per L2 tile</text>
+
+          <!-- Path 3: Shift-and-fold -->
+          <rect x="190" y="170" width="400" height="64" rx="6" fill="#dff1ec" stroke="#0e5e56" stroke-width="1.6"/>
+          <text x="204" y="190" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#0a524a">③ shift-and-fold + 60 pair kernels (eri_deriv.cpp)</text>
+          <text x="204" y="207" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#1c3b36">Any contraction, PH+MD: 60 unique pair kernels or ordinary ERI</text>
+          <text x="204" y="223" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#1c3b36">→ all 3 axes via sparse fold table → target basis for 1 axis only</text>
+
+          <!-- Arrows to TI recovery -->
+          <line x1="590" y1="66" x2="620" y2="104" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+          <line x1="590" y1="130" x2="620" y2="130" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+          <line x1="590" y1="198" x2="620" y2="156" stroke="#0e5e56" stroke-width="1.5" marker-end="url(#edArr)"/>
+
+          <!-- TI Recovery -->
+          <rect x="624" y="82" width="136" height="96" rx="6" fill="#ffffff" stroke="#0e5e56" stroke-width="1.5"/>
+          <text x="692" y="106" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" font-weight="700" fill="#0a524a">Invariance recovery</text>
+          <text x="692" y="126" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="10.2" fill="#14232c">∂_D = −Σ ∂_X</text>
+          <text x="692" y="144" text-anchor="middle" font-family="'IBM Plex Sans JP', sans-serif" font-size="10" fill="#4a5a61">12 / 78 outputs done</text>
+          <text x="692" y="160" text-anchor="middle" font-family="'IBM Plex Mono', monospace" font-size="9.5" fill="#4a5a61">(3c:9/45, 2c:6/21)</text>
+        </svg>
+        <figcaption class="acc-figcaption">Figure 1. Three-path hybrid organization for nuclear-coordinate derivatives of two-electron integrals. All paths return identical analytic derivative values in the libint2-compatible shell-set order and in the target basis (real spherical harmonics / Cartesian).</figcaption>
+      </figure>
+
+      <div class="prose acc-prose">
+        <h3>2.1 Why shift-and-fold, rather than “direct differentiation in the rotated frame,” is faster in the PH+MD range</h3>
+        <p>The greatest strength of the <a href="phmd.html">PH+MD method</a> is that the Pople–Hehre coordinate rotation, which takes the bra axis <span class="math">AB</span> as the new <span class="math">z</span> axis and the common perpendicular as the new <span class="math">y</span> axis, produces <span class="math">PA<sub>x,y</sub> = PB<sub>x,y</sub> = QC<sub>y</sub> = QD<sub>y</sub> = 0</span>, so that most branches of the Hermite expansion coefficients <span class="math">E</span> are statically eliminated as zero and the computation reduces to straight-line generated SIMD kernels.</p>
+        <p>In general, however, <strong>“even if a function value is <span class="math">f(0) = 0</span> in some configuration, its derivative <span class="math">f'(0)</span> is not necessarily <span class="math">0</span>”</strong> (for example, <span class="math">f(x) = x</span> is <span class="math">0</span> at <span class="math">x = 0</span>, but <span class="math">f'(0) = 1</span>). Displacing a nucleus slightly along a space-fixed axis changes the PH rotation angle itself, so if you try to differentiate directly in the rotated frame, the derivative terms of the <span class="math">x, y</span> displacements that vanished in the undifferentiated integral, along with the Jacobian terms of the rotation matrix, all come back at once, and the zero-term elimination of the PH rotation is almost entirely lost.</p>
+        <p>In <strong>shift-and-fold (path ③)</strong>, by contrast, the quartets with the angular momentum shifted to <span class="math">l ± 1</span> are simply <strong>“ordinary two-electron integrals that involve no nuclear-coordinate derivatives”</strong>. The zero-term elimination of the PH rotation, the <a href="cylindrical-symmetry.html">cylindrical symmetry reduction</a>, the coplanar mirror specialization, and the <a href="phmd-codegen.html">kernels generated with multi-stage CSE</a> therefore all apply, 100% unchanged, to each shifted quartet.</p>
+
+        <h3>2.2 Why “one-pass Direct Rys derivatives” are faster for high angular momentum and low contraction</h3>
+        <p>On the other hand, when Direct Rys quadrature is used in the high-angular-momentum range that includes <span class="math">f, g, h</span> shells, the 1D VRR in the space-fixed frame has no constraint to preserve, such as the zero-term elimination of the PH rotation. If high-angular-momentum quartets with no or low contraction (a small primitive product count <span class="math">K<sub>4</sub> = K<sub>a</sub> K<sub>b</sub> K<sub>c</sub> K<sub>d</sub></span>) were processed naively with shift-and-fold, the Rys roots and weights and the VRR would be redone every time for up to six shifted quartets for first derivatives and as many as <strong>21</strong> for second derivatives, each time writing a huge four-dimensional Cartesian tensor to memory and then folding it.</p>
+        <p><strong>Path ② (<code>rys_direct_deriv.cpp</code>)</strong> therefore runs the <span class="math">N = ⌊(L + d)/2⌋ + 1</span>-point Rys quadrature <strong>only once per quartet</strong>, builds <span class="math">D<sub>u</sub> = 2α I<sub>u</sub>(i+1) − i I<sub>u</sub>(i−1)</span> directly on the one-dimensional VRR table of each root (upper limit <span class="math">l<sub>e</sub> = l + d</span>), and contracts it into the output. This eliminates the duplicated quadrature and VRR computations for high-angular-momentum, low-contraction quartets.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="shift-and-fold" aria-labelledby="shift-and-fold-title">
+      <h2 class="section-title" id="shift-and-fold-title"><span class="sec-num">03</span>Three-axis sharing in shift-and-fold and the deferred single-axis spherical harmonic transformation</h2>
+      <div class="prose acc-prose">
+        <h3>3.1 Building all three directions x, y, z at once from one raised and one lowered set</h3>
+        <p>As seen in Section 1.2, the definitions of the shifted shells <span class="math">a<sup>+</sup></span> (angular momentum <span class="math">l + 1</span>) and <span class="math">a<sup>−</sup></span> (angular momentum <span class="math">l − 1</span>) do not depend on the derivative direction <span class="math">x, y, z</span>, and a single such shell set contains all the Cartesian components needed for the derivatives in all three directions. For example, to differentiate a <span class="math">p</span> shell (three components), computing the raised <span class="math">d</span>-shell quartet (six components) once and the lowered <span class="math">s</span>-shell quartet (one component) once is enough to obtain the derivative shell sets for all three directions <code>x, y, z</code> by sparse linear combinations alone (<code>accumulate_1center_sparse</code>), as Table 2 shows.</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-2">Table 2. Picking components from the raised (<code>d</code> shell) and lowered (<code>s</code> shell) quartets to differentiate the <code>p_x</code> component along the three axes of center <span class="math">A</span></h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="Fold correspondence for the three-axis derivatives of the p_x component">
+        <thead>
+          <tr>
+            <th scope="col">Derivative axis</th>
+            <th scope="col">Component taken from the raised quartet <code>(db|cd)</code></th>
+            <th scope="col">Component taken from the lowered quartet <code>(sb|cd)</code></th>
+            <th scope="col">Correspondence before normalization</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><span class="math">∂ / ∂A<sub>x</sub></span></th><td><code>(d_xx b | cd)</code></td><td><code>(s b | cd)</code></td><td><span class="math">2α (d<sub>xx</sub> b | cd) − (s b | cd)</span></td></tr>
+          <tr><th scope="row"><span class="math">∂ / ∂A<sub>y</sub></span></th><td><code>(d_xy b | cd)</code></td><td>None (not in <code>nnz</code>)</td><td><span class="math">2α (d<sub>xy</sub> b | cd)</span></td></tr>
+          <tr><th scope="row"><span class="math">∂ / ∂A<sub>z</sub></span></th><td><code>(d_xz b | cd)</code></td><td>None (not in <code>nnz</code>)</td><td><span class="math">2α (d<sub>xz</sub> b | cd)</span></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>3.2 Contracting the three undifferentiated axes to the target basis first and transforming only the derivative axis after the fold</h3>
+        <p>With real spherical harmonics (<code>pure = true</code>), the output dimension <span class="math">2l + 1</span> of each shell is smaller than the Cartesian dimension <span class="math">(l+1)(l+2)/2</span> (for example, <span class="math">9 &lt; 15</span> for a <span class="math">g</span> shell and <span class="math">11 &lt; 21</span> for an <span class="math">h</span> shell). If all four axes were received as Cartesian shifted quartets and folded, and the four-axis spherical harmonic transformation were then reapplied to each of the 12 shell sets (78 for second derivatives), both the intermediate buffers and the transformation work would grow considerably.</p>
+        <p>When differentiating center <span class="math">c</span>, <code>eri_deriv.cpp</code> therefore sets <code>sub_cfg.axis_modes[c] = ShellAxisMode::uniform_cartesian</code>, <strong>requesting uniform Cartesian only for the differentiated center <span class="math">c</span>, and has the shifted-quartet evaluator output the remaining three undifferentiated centers already transformed to the target basis (real spherical harmonics or the like) from the start</strong>. Then, right after the sparse fold for center <span class="math">c</span> completes, <code>transform_uniform_cart_single_axis</code> transforms only the one axis of center <span class="math">c</span> to the target basis (for different centers <span class="math">X &lt; Y</span> in second derivatives, too, only the two axes <span class="math">X, Y</span>).</p>
+
+        <h3 id="screening-boundary">3.3 The boundary with Cauchy–Schwarz screening: no individual ordinary ERI after the shift is ever skipped</h3>
+        <p>For example, suppose the first derivative of <code>(ds|ss)</code> is computed as the linear combination <span class="math">2α(fs|ss) − l<sub>u</sub>(ps|ss)</span> of <code>(fs|ss)</code> and <code>(ps|ss)</code>. If Cauchy–Schwarz screening were applied separately when the shifted <code>(fs|ss)</code> and <code>(ps|ss)</code> are computed, so that only one of them is discarded as below threshold, or if a nonzero derivative (<span class="math">f'(0) ≠ 0</span>) were discarded just because the original undifferentiated integral is <span class="math">(ds|ss) = 0</span> (<span class="math">f(0) = 0</span>) in a symmetric configuration, the derivative value would be corrupted. libaoint rules out this problem mathematically in the following two ways (for details, see <a href="schwarz-screening.html#why-deriv">Rigorous screening with Cauchy–Schwarz upper bounds, Sections 03 and 04</a>).</p>
+        <ul>
+          <li><strong>No screening of the individual ordinary ERIs after the shift</strong>: the Cauchy–Schwarz threshold test is performed only at the <strong>entry point, before the shift expansion</strong> (<code>check_schwarz_cutoff_2body</code> of <code>Evaluator</code>, <code>Deriv1Screener</code> / <code>Deriv2Screener</code>, and <code>plan_deriv{1,2}_atoms</code>). Once a quartet has passed the entry point and entered <code>eri_deriv.cpp</code>, both the internal <code>(fs|ss)</code> and <code>(ps|ss)</code> are evaluated without skipping, so the balance of cancellation in the difference is never upset (the primitive-pair threshold within a quartet, <code>precision</code>, also defaults to <code>0</code>, which skips nothing, and even when <code>precision &gt; 0</code> is specified, the pair kernel <code>compute_phmd_raised_lowered</code> builds a common primitive-pair list from the maxima over both raised and lowered).</li>
+          <li><strong>The entry bound is built from the self-integral of “the composed derivative <span class="math">∂<sub>u</sub>d</span> itself,” not of “the original function <span class="math">d</span>”</strong>: the derivative <code>SchwarzBounds</code> does not use the original undifferentiated bound <span class="math">√(ds|ds)</span>; it holds <strong>the norm of the derivative itself, <span class="math">√((∂<sub>u</sub>d)s | (∂<sub>u</sub>d)s)</span></strong>, obtained by folding <code>(fs|fs)</code>, the cross term <code>(fs|ps)</code>, and <code>(ps|ps)</code>, computed with <code>precision = 0</code>, into a quadratic form. So even if the original integral is <span class="math">(ds|ss) = 0</span> by symmetry, as long as the derivative <span class="math">∂<sub>A<sub>u</sub></sub>(ds|ss) ≠ 0</span>, the bound is always positive and the quartet passes the entry point: nothing is ever missed.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="pair-kernels" aria-labelledby="pair-kernels-title">
+      <h2 class="section-title" id="pair-kernels-title"><span class="sec-num">04</span>PH+MD <code>raised+lowered</code> simultaneous pair kernels (60 symmetry-unique pairs)</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">60 unique</span><span class="acc-stat-label">60 pairs code-generated in advance from all canonical combinations with l ≤ 3 and L<sub>raised</sub> ≤ 8 after the shift, with symmetric duplicates removed</span></li>
+        <li><span class="acc-stat-value">L<sub>raised</sub> ≤ 8</span><span class="acc-stat-label">Also covers the 13 L=8 f pairs, such as (ff|pp)+(pf|pp), one level above the single f kernels (L ≤ 7)</span></li>
+        <li><span class="acc-stat-value">16 parts × 2</span><span class="acc-stat-label">Split into 16 general-configuration files + 16 coplanar-specialized (PQ<sub>y</sub> = 0) files to speed up parallel builds</span></li>
+        <li><span class="acc-stat-value">All two-body kernels</span><span class="acc-stat-label">The same 60 pairs are shared not only by Coulomb but also by range-separated RSH and general two-body kernels (F12, Yukawa, delta)</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <p>When a center <span class="math">c</span> (<span class="math">l<sub>c</sub> ≥ 1</span>) is differentiated, the raised quartet <span class="math">(… l<sub>c</sub>+1 …)</span> and the lowered quartet <span class="math">(… l<sub>c</sub>−1 …)</span> have exactly the same three remaining shells, and the shifted center also has the same position and orbital exponents <span class="math">{α<sub>p</sub>}</span> (only the constant ratio multiplying the primitive coefficients differs). Evaluating both simultaneously in one fused kernel, instead of calling them separately, therefore lets the following computations be done once and shared completely.</p>
+        <ul>
+          <li>The Pople–Hehre coordinate rotation matrix and the back-rotation basis matrices for <span class="math">l = 1, 2, 3</span> (further cached across centers within a quartet by <code>QuartetPhCache</code>)</li>
+          <li>The four-lane SIMD Boys function <span class="math">F<sub>m</sub>(T)</span> (or, for range-separated and general two-body operators, the scalar radial moments <span class="math">G<sub>m</sub>(T)</span>) and the Hermite auxiliary integrals <span class="math">R<sub>t,u,v</sub></span></li>
+          <li>The primitive-pair pool and polynomial data of the undifferentiated side (the ket side when the bra is differentiated, the bra side when the ket is differentiated)</li>
+        </ul>
+        <p><code>build_pair_dedup_list()</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/manifest.py"><code>tools/phmd_codegen/manifest.py</code></a> generates <strong>all 60 pairs</strong> by taking every combination in which all shells after the shift have <span class="math">l ≤ 3</span>, the total angular momentum is <span class="math">L<sub>raised</sub> ≤ 8</span> (<code>kPhmdPairMaxLTotal = 8</code>), and the differentiated slot has <span class="math">l<sub>raised,slot</sub> ≥ 2</span> (that is, the original <span class="math">l<sub>slot</sub> ≥ 1</span>), and removing the symmetric duplicates under intra-bra exchange, intra-ket exchange, and bra↔ket exchange (dispatched from <code>compute_phmd_raised_lowered</code> to <code>dispatch_kernel_d_ph_pair</code>). They are used automatically for every combination that meets the conditions, not only for first derivatives but also in the second shift stage of second derivatives.</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-3">Table 3. Breakdown by <span class="math">L<sub>raised</sub></span> of the PH+MD <code>raised+lowered</code> simultaneous pair kernels (all 60 pairs)</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="Breakdown of the 60 PH+MD simultaneous pair kernels">
+        <thead>
+          <tr>
+            <th scope="col" class="num"><span class="math">L<sub>raised</sub></span></th>
+            <th scope="col" class="num">Pairs generated</th>
+            <th scope="col">Representative examples: original quartet to differentiate → generated <code>(raised, lowered)</code> pair</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row" class="num">2</th><td class="num">1</td><td><code>(ps|ss)</code> [slot 0] → <code>(ds|ss)</code> + <code>(ss|ss)</code></td></tr>
+          <tr><th scope="row" class="num">3</th><td class="num">3</td><td><code>(ds|ss)</code> → <code>(fs|ss)</code> + <code>(ps|ss)</code>, <code>(pp|ss)</code> → <code>(dp|ss)</code> + <code>(sp|ss)</code>, <code>(ps|ps)</code> → <code>(ds|ps)</code> + <code>(ss|ps)</code></td></tr>
+          <tr><th scope="row" class="num">4</th><td class="num">6</td><td><code>(dp|ss)</code> → <code>(fp|ss)</code> + <code>(pp|ss)</code>, <code>(pp|ps)</code> → <code>(dp|ps)</code> + <code>(sp|ps)</code>, and others</td></tr>
+          <tr><th scope="row" class="num">5</th><td class="num">10</td><td><code>(dp|ps)</code> [bra / ket], <code>(dd|ss)</code> → <code>(fd|ss)</code> + <code>(pd|ss)</code>, <code>(pp|pp)</code> → <code>(dp|pp)</code> + <code>(sp|pp)</code>, and others</td></tr>
+          <tr><th scope="row" class="num">6</th><td class="num">13</td><td><code>(dp|pp)</code>, <code>(dd|ps)</code> [bra / ket], <code>(fp|ps)</code> [slot 1] → <code>(fd|ps)</code> + <code>(fs|ps)</code>, and others</td></tr>
+          <tr><th scope="row" class="num">7</th><td class="num">14</td><td><code>(dd|pp)</code>, <code>(dd|ds)</code>, <code>(fd|ps)</code> → <code>(ff|ps)</code> + <code>(fp|ps)</code>, <code>(fp|dp)</code>, and others</td></tr>
+          <tr><th scope="row" class="num">8</th><td class="num">13</td><td><code>(dd|dp)</code> → <code>(dd|dd)</code> + <code>(dd|ds)</code>, <code>(fd|pp)</code> → <code>(ff|pp)</code> + <code>(fp|pp)</code>, <code>(fd|ds)</code> → <code>(ff|ds)</code> + <code>(fp|ds)</code>, and others</td></tr>
+        </tbody>
+      </table></div>
+      <p class="acc-figcaption">The total is <strong>60 pairs</strong> (18 with only <span class="math">s/p/d</span>, 42 containing <span class="math">f</span>). Note that the undifferentiated single PH+MD <span class="math">f</span> kernels go only up to <span class="math">L ≤ 7</span>, whereas the derivative pair kernels, through <code>use_phmd_deriv_pair</code>, directly cover pairs containing <span class="math">f</span> up to <span class="math">L<sub>raised</sub> = 8</span>. Shifted quartets of higher angular momentum beyond the pair range (for example, an <span class="math">f → g</span> shift) are sent as is, as ordinary undifferentiated quartets, to the <a href="eri-dispatch.html">28×28 dispatch table (PH+MD / PH-CYL Direct Rys / Global Direct Rys / general MD)</a>.</p>
+    </section>
+
+    <section class="wrap section" id="direct-rys-df" aria-labelledby="direct-rys-df-title">
+      <h2 class="section-title" id="direct-rys-df-title"><span class="sec-num">05</span>One-pass SIMD Direct Rys derivatives and two-center DF Hermite derivatives</h2>
+      <div class="prose acc-prose">
+        <h3>5.1 The one-pass SIMD Direct Rys derivative engine (<code>rys_direct_deriv.cpp</code>)</h3>
+        <p>As derived in <a href="gauss-rys.html#derivatives">Section 06 of the Gauss–Rys quadrature page</a>, in Gauss–Rys quadrature on space-fixed axes the integrand factor for each root <span class="math">t<sub>α</sub><sup>2</sup></span> separates into <span class="math">I<sub>x</sub><sup>(α)</sup> I<sub>y</sub><sup>(α)</sup> I<sub>z</sub><sup>(α)</sup></span>, so the first derivative with respect to center <span class="math">A<sub>x</sub></span> is obtained simply by forming the first-derivative slice <span class="math">D<sub>x</sub><sup>(A)</sup> = 2α I<sub>x</sub>(i<sub>a</sub>+1) − i<sub>a</sub> I<sub>x</sub>(i<sub>a</sub>−1)</span> from the one-dimensional VRR array of the <span class="math">x</span> axis and assembling <span class="math">Σ<sub>α</sub> W'<sub>α</sub> D<sub>x</sub><sup>(A)</sup> I<sub>y</sub> I<sub>z</sub></span> with the undifferentiated factors of the <span class="math">y, z</span> axes (second derivatives are likewise obtained in one pass from the same-axis second-order slice <span class="math">S<sub>x</sub></span> or from the product of different-axis first-order slices <span class="math">D<sub>x</sub> D<sub>y</sub> I<sub>z</sub></span>).</p>
+        <p><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a> applies this one-pass evaluation subject to the thresholds on the primitive product count <span class="math">K<sub>4</sub> = K<sub>a</sub> K<sub>b</sub> K<sub>c</sub> K<sub>d</sub></span> in Table 4, and adds two levels of memory control that prevent cache overflow at high angular momentum.</p>
+        <ul>
+          <li><strong>512 KiB pre-slice fusion budget (<code>kMaxPreSliceBytes</code>)</strong>: builds the 1D slices of several primitive Gaussian quartet groups together, as far as they fit in the L2 cache (512 KiB), to raise the SIMD efficiency of the contraction loop.</li>
+          <li><strong>256 KiB L2 Cartesian tiling and early ket spherical harmonic contraction (<code>kL2CartTileDoubles = 32,768</code>)</strong>: for second derivatives of <code>(ff|ff)</code> through <code>(gg|gg)</code>, for example, holding the entire Cartesian block at once would take up to 18.2 MiB and overflow even the L3 cache, so for quartets above 256 KiB the bra components <code>ab</code> are split into tiles, and the ket-side Cartesian → real spherical harmonic transformation is completed within the L2 cache before accumulation.</li>
+        </ul>
+      </div>
+
+      <h3 class="acc-caption" id="table-4">Table 4. Branch conditions and <span class="math">K<sub>4</sub></span> limits for one-pass SIMD Direct Rys derivatives (<code>eri_dispatch.hpp</code>)</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="K4 thresholds for one-pass Direct Rys derivatives">
+        <thead>
+          <tr>
+            <th scope="col">Derivative order and quartet class</th>
+            <th scope="col" class="num">Constant name and <span class="math">K<sub>4</sub></span> limit</th>
+            <th scope="col">Evaluated center mask and behavior</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">First derivatives: separable one-root kernels (<code>cgtg</code>, <code>delta</code>)</th>
+            <td class="num"><code>SeparableK4Limit = 256</code></td>
+            <td>Evaluates all active centers at once with one-pass Direct Rys, one root per term</td>
+          </tr>
+          <tr>
+            <th scope="row">First derivatives: noncoplanar, high angular momentum (<span class="math">L ≥ 7</span>, Coulomb / RSH)</th>
+            <td class="num"><code>HighLNonCoplanarK4Limit = 8</code></td>
+            <td>Evaluates all active centers at once with one-pass Direct Rys</td>
+          </tr>
+          <tr>
+            <th scope="row">First derivatives: quartets with at least one non-PH+MD center (all centers at once)</th>
+            <td class="num"><code>AllK4Limit = 64</code></td>
+            <td>Evaluates all active centers, including the PH+MD-eligible ones, at once in a single Rys loop</td>
+          </tr>
+          <tr>
+            <th scope="row">First derivatives: partial early evaluation of the non-PH+MD centers only</th>
+            <td class="num"><code>NonPhmdK4Limit = 1024</code></td>
+            <td>Hybrid split: only the high-angular-momentum non-PH+MD centers are handled first with one-pass Direct Rys, and the remaining low-<span class="math">l</span> centers are passed to the PH+MD pair kernels / shift-and-fold</td>
+          </tr>
+          <tr>
+            <th scope="row">Second derivatives: all center pairs non-PH+MD, or separable one-root kernels</th>
+            <td class="num"><code>AllNonPhmd / Separable = 128</code></td>
+            <td>Evaluates all requested Hessian blocks at once with one-pass Direct Rys</td>
+          </tr>
+          <tr>
+            <th scope="row">Second derivatives: quartets that mix PH+MD and non-PH+MD center pairs</th>
+            <td class="num"><code>Mixed = 16</code> (<span class="math">l<sub>max</sub> ≤ 2</span>)<br><code>HighLMixed = 48</code> (<span class="math">l<sub>max</sub> ≥ 3</span>)</td>
+            <td>Evaluates everything at once with one-pass Direct Rys only when the contraction is shallow; with deep contraction, sends the quartet to shift-and-fold, which can use the PH+MD pair kernels</td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>5.2 Dedicated one-pass Hermite index shift for two-center DF integrals (<code>df_2center.cpp</code>)</h3>
+        <p>For the two-center integrals of density fitting, <code>(P, 1 | W | Q, 1)</code> (<code>BraKet::xs_xs</code>), each auxiliary shell has a single center, so the Gaussian product center coincides with the nuclear coordinates themselves. Instead of shifting the Gaussian shells to <span class="math">l ± 1</span>, the engine therefore uses the <a href="mcmurchie-davidson.html#derivatives">Hermite Coulomb derivative formula of the McMurchie–Davidson method</a></p>
+        <p class="formula">∂R<sub>t,u,v</sub> / ∂P<sub>x</sub> = R<sub>t+1,u,v</sub>,  ∂R<sub>t,u,v</sub> / ∂Q<sub>x</sub> = −R<sub>t+1,u,v</sub></p>
+        <p>directly: it branches with top priority to <code>compute_df_2center_blocks</code>. By building just once an exponent-independent single-center sparse Hermite slot table (<code>SingleCenterHermiteShell</code>) and the tetrahedral Hermite auxiliary integrals up to order <span class="math">l<sub>P</sub> + l<sub>Q</sub> + d</span>, it quickly outputs, in one pass, auxiliary shells up to <span class="math">l ≤ 6</span> (six blocks for first derivatives) and <span class="math">l ≤ 5</span> (21 blocks for second derivatives).</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="second-derivatives" aria-labelledby="second-derivatives-title">
+      <h2 class="section-title" id="second-derivatives-title"><span class="sec-num">06</span>Assembling second derivatives (Hessian: 78 / 45 / 21 shell sets) and the output layout</h2>
+      <div class="prose acc-prose">
+        <h3>6.1 Sharing <code>raise→lower</code> / <code>lower→raise</code> in same-center second derivatives, and at most 21 quartets</h3>
+        <p>When the shift-and-fold path computes the second derivative <span class="math">∂<sup>2</sup>(ab|W|cd) / ∂X<sub>i</sub>∂Y<sub>j</sub></span> (<span class="math">X ≤ Y</span>), the same-center second derivative of one primitive Gaussian takes the form of the shift of Section 1.1 applied twice.</p>
+        <p class="formula">∂<sup>2</sup>g / ∂A<sub>x</sub><sup>2</sup> = 4α<sup>2</sup> g<sub>l<sub>x</sub>+2</sub> − 2α(2l<sub>x</sub> + 1) g<sub>l<sub>x</sub></sub> + l<sub>x</sub>(l<sub>x</sub> − 1) g<sub>l<sub>x</sub>−2</sub></p>
+        <p>Here the shell raised first and then lowered (coefficient <span class="math">[2α/√(2l+1)] · [½√(2l+1)] = α</span>) and the shell lowered first and then raised (coefficient <span class="math">[½√(2l−1)] · [2α/√(2l−1)] = α</span>) are <strong>exactly the same shifted shell, with the same angular momentum <span class="math">l</span> and the same coefficient <span class="math">c<sup>eng</sup> · α</span> for each primitive Gaussian</strong>. <code>evaluate_quartet_deriv2_mask</code> therefore avoids redundant recomputation as follows.</p>
+        <ul>
+          <li><strong>Same center <span class="math">X = Y</span> (six upper-triangle blocks)</strong>: the first <code>v1 = 0</code> (raise) step computes the two shells <span class="math">l+2</span> and <span class="math">l</span> (simultaneously in one pass with the 60 pair kernels when the conditions are met) and saves the result for <span class="math">l</span> in <code>dscr.mixed</code>. The following <code>v1 = 1</code> (lower) step skips recomputing <span class="math">l</span>, refers directly to <code>dscr.mixed</code>, computes only <span class="math">l−2</span> (which exists only when <span class="math">l ≥ 2</span>), and distributes the results into the six blocks with the composed sparse map <code>composed_second_shift_map</code> (at most <strong>three</strong> ordinary ERIs per shell).</li>
+          <li><strong>Different centers <span class="math">X &lt; Y</span> (all nine blocks)</strong>: computes the combinations of the first-order shifted shells <span class="math">l<sub>X</sub> ± 1</span> of <span class="math">X</span> and <span class="math">l<sub>Y</sub> ± 1</span> of <span class="math">Y</span> (at most <strong>four</strong>; two fused calls if the <span class="math">Y</span> side is eligible for the pair kernels) and folds them into all <span class="math">3 × 3 = 9</span> blocks at once with <code>accumulate_2center_cross_sparse</code>.</li>
+        </ul>
+        <p>Counting over the three centers that remain after one of the four centers is omitted by the translational invariance of the next section, the number of ordinary ERIs that shift-and-fold evaluates is at most <span class="math">3 × 2 = 6</span> for first derivatives, and for second derivatives at most <span class="math">3 × 3 = 9</span> for the same center + at most <span class="math">3 × 4 = 12</span> for different centers = <strong>at most 21 per quartet</strong>.</p>
+
+        <h3>6.2 Shell-set output order (libint2-compatible) and angular momentum limits</h3>
+        <p>Let <span class="math">N ∈ {4, 3, 2}</span> be the number of real centers, excluding unit shells. The coordinate indices then run as <code>P = 3 * center_index + axis</code> (<span class="math">0 ≤ P &lt; 3N</span>), and the functions return <span class="math">3N</span> shell sets for first derivatives and, for second derivatives, <span class="math">3N(3N + 1)/2</span> shell sets covering the symmetric upper triangle <span class="math">P ≤ Q</span> in row-major order (78 for four centers, with <span class="math">t = 12P − P(P−1)/2 + (Q − P)</span>) (for details, see <a href="derivatives.html">Supported derivatives</a>).</p>
+      </div>
+
+      <h3 class="acc-caption" id="table-5">Table 5. Number of real centers, number of returned shell sets, and maximum angular momentum by bra-ket type</h3>
+      <div class="table-wrap"><table class="acc-table acc-compact" aria-label="Derivative shell-set counts and angular momentum limits by bra-ket type">
+        <thead>
+          <tr>
+            <th scope="col">Bra-ket (use)</th>
+            <th scope="col" class="num">Real centers <span class="math">N</span></th>
+            <th scope="col" class="num">First derivatives (d1)</th>
+            <th scope="col" class="num">Second derivatives (d2)</th>
+            <th scope="col">Maximum angular momentum in the public API (d0 / d1 / d2)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>BraKet::xx_xx</code> (four-center <code>(ab|W|cd)</code>)</th>
+            <td class="num">4</td>
+            <td class="num">12</td>
+            <td class="num">78</td>
+            <td>All shells <span class="math">l ≤ 6 / 5 / 4</span> (up to <span class="math">i / h / g</span> shells)</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>xs_xx</code> / <code>xx_xs</code> (three-center DF)</th>
+            <td class="num">3</td>
+            <td class="num">9</td>
+            <td class="num">45</td>
+            <td>Auxiliary shells <span class="math">l ≤ 7 / 6 / 5</span>, orbital shells <span class="math">l ≤ 6 / 5 / 4</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>BraKet::xs_xs</code> (two-center DF)</th>
+            <td class="num">2</td>
+            <td class="num">6</td>
+            <td class="num">21</td>
+            <td>Auxiliary shells <span class="math">l ≤ 7 / 6 / 5</span> (up to <span class="math">j / i / h</span> shells)</td>
+          </tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="translational-invariance" aria-labelledby="ti-title">
+      <h2 class="section-title" id="ti-title"><span class="sec-num">07</span>Omitting one center by translational invariance and choosing the dropped center optimally</h2>
+      <div class="prose acc-prose">
+        <h3>7.1 Exact recovery of first and second derivatives by translational invariance</h3>
+        <p>Translating all real centers by the same vector leaves their relative configuration, and hence the value of the two-electron integral, unchanged, so for every axis <span class="math">u ∈ {x, y, z}</span> the sum of the center derivatives vanishes identically.</p>
+        <p class="formula">Σ<sub>X</sub> ∂(ab | W | cd) / ∂X<sub>u</sub> = 0 ⟹ ∂ / ∂D<sub>u</sub> = −Σ<sub>X ≠ D</sub> ∂ / ∂X<sub>u</sub></p>
+        <p>Likewise for second derivatives, with <span class="math">D</span> as the dropped center, <code>fill_translational_invariance_deriv2</code> recovers all blocks involving <span class="math">D</span> (<span class="math">3×9 + 6 = 33</span> for four centers, 42% of the total) without any new integral computation, using only the following two-stage negated sums.</p>
+        <p class="formula">H(X<sub>i</sub>, D<sub>j</sub>) = −Σ<sub>Y ≠ D</sub> H(X<sub>i</sub>, Y<sub>j</sub>) (X ≠ D)<br>H(D<sub>i</sub>, D<sub>j</sub>) = −Σ<sub>X ≠ D</sub> H(X<sub>i</sub>, D<sub>j</sub>)</p>
+
+        <h3>7.2 Rules for choosing the dropped center according to the path (<code>choose_derivative_dropped_center</code>)</h3>
+        <p>Mathematically it makes no difference which center is dropped, but the best center in terms of both computation time and floating-point accuracy depends on the path. <code>choose_derivative_dropped_center</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a> determines the dropped center with the following two-part rule.</p>
+        <ol>
+          <li><strong>Quartets that go to one-pass Direct Rys derivatives</strong>: the engine drops the <strong>center that minimizes</strong> the axis-volume cost of the four-center compact VRR table <span class="math">[l<sub>d,e</sub>+1][l<sub>c,e</sub>+1][l<sub>b,e</sub>+1][l<sub>a,e</sub>+1]</span>, in which the angular momenta of the remaining three centers are extended by <span class="math">+d</span> (<span class="math">d ∈ {1, 2}</span>) (the cost also reflects the reduction to 1D sums for concentric pairs <span class="math">A = B</span> or <span class="math">C = D</span>). Furthermore, <strong>when several centers tie in axis volume, the tight center with the largest maximum orbital exponent <span class="math">α<sub>max</sub></span> is dropped preferentially</strong>, which limits the growth of rounding error caused by amplifying the derivative slices by large factors of <span class="math">2α</span> and <span class="math">4α<sup>2</sup></span> (for details, see <a href="accuracy.html">Accuracy verification</a>).</li>
+          <li><strong>Quartets that go to shift-and-fold</strong>: the engine drops <strong>the center with the largest angular momentum <span class="math">l<sub>max</sub></span></strong>, whose shifted <span class="math">l + 1</span> (<span class="math">l + 2</span> for second derivatives) is the most expensive. When several centers tie in <span class="math">l<sub>max</sub></span>, it drops the one whose partner shell in the same pair (bra or ket) has the larger <span class="math">l</span>, and then the center with the heaviest weighted score of the primitive-pair counts <span class="math">K<sub>ab</sub>, K<sub>cd</sub></span> for its <span class="math">L<sub>raised</sub></span> band.</li>
+        </ol>
+        <p>In addition, the high-level API <code>Evaluator::plan_deriv1_atoms</code> / <code>plan_deriv2_atoms</code> (<a href="eri/deriv1.html">first-derivative guide</a>, <a href="eri/deriv2.html">second-derivative guide</a>) first bundles the shells on the same atom into atom groups (for a diatomic molecule, for example, all four shells collapse into two groups and one atom group is dropped entirely) and, in coordination with <a href="schwarz-screening.html#ti-budget">the cumulative error budget management of Cauchy–Schwarz screening</a>, evaluates only the axes and blocks that are needed.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>Implementation file map and references</h2>
+      <div class="table-wrap"><table class="acc-table" aria-label="Implementation files for derivatives of two-electron integrals">
+        <thead>
+          <tr><th scope="col">File</th><th scope="col">Role</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>src/engine/eri_deriv.cpp</code></a></th><td>Unified orchestrator for first and second derivatives (<code>evaluate_quartet_deriv1_mask</code> / <code>deriv2_mask</code>), recovery by translational invariance, sparse fold contraction (<code>accumulate_1center_sparse</code> / <code>accumulate_2center_cross_sparse</code>), and deferred single-axis transformation</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/derivative_shift.hpp"><code>src/engine/derivative_shift.hpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/derivative_shift.cpp"><code>derivative_shift.cpp</code></a></th><td>Generation of shifted shells with the normalization distributed, <code>make_derivative_shifted_shell</code> (pre-shifted shells shared through <code>BasisContext</code>, <code>get_or_make_shifted_shell</code>), the static sparse fold table <code>DerivativeShiftMap</code>, and the composed second-derivative table <code>ComposedSecondShiftMap</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/manifest.py"><code>tools/phmd_codegen/manifest.py</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>eri_quartet.cpp</code></a></th><td>Definitions of the 60 symmetry-unique PH+MD <code>raised+lowered</code> simultaneous pair kernels (<code>md_d_kern_ph_pairs_00..15.cpp</code> and the coplanar versions) and <code>compute_phmd_raised_lowered</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a></th><td>One-pass SIMD Direct Rys engine for first and second derivatives (<code>compute_rys_quartet_deriv1_direct</code> / <code>deriv2_direct</code>), 512 KiB slice fusion, and 256 KiB L2 tiling + early ket real spherical harmonic contraction</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/df_2center.cpp"><code>src/engine/df_2center.cpp</code></a></th><td>Dedicated single-center sparse Hermite slot table for two-center DF <code>(P,1|Q,1)</code> and the one-pass index-shift derivative <code>compute_df_2center_blocks</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.hpp"><code>src/engine/eri_dispatch.hpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>eri_dispatch.cpp</code></a></th><td><span class="math">K<sub>4</sub></span> threshold constants for one-pass Direct Rys derivatives, the pair-kernel test <code>use_phmd_deriv_pair</code>, and selection of the dropped center and dropped atom group, <code>choose_derivative_dropped_center</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/evaluator_deriv.cpp"><code>src/evaluator_deriv.cpp</code></a></th><td>Public API <code>Evaluator::plan_deriv1_atoms</code> / <code>compute_deriv1_atoms</code>, <code>plan_deriv2_atoms</code> / <code>compute_deriv2_atoms</code>, and translational invariance and Schwarz coordination per atom group</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>References</h3>
+        <ol>
+          <li>P. Pulay, <em>&ldquo;Ab initio calculation of force constants and equilibrium geometries in polyatomic molecules. I. Theory&rdquo;</em>, Mol. Phys. <strong>17</strong>, 197–204 (1969). DOI: <a href="https://doi.org/10.1080/00268976900100941">10.1080/00268976900100941</a>.</li>
+          <li>M. Dupuis, H. F. King, <em>&ldquo;Molecular symmetry. II. Gradient of electronic energy with respect to nuclear coordinates&rdquo;</em>, J. Chem. Phys. <strong>68</strong>, 3998–4004 (1978). DOI: <a href="https://doi.org/10.1063/1.436313">10.1063/1.436313</a>.</li>
+          <li>J. A. Pople, R. Krishnan, H. B. Schlegel, J. S. Binkley, <em>&ldquo;Derivative studies in Hartree–Fock and Møller–Plesset theories&rdquo;</em>, Int. J. Quantum Chem. <strong>16</strong>(S13), 225–241 (1979). DOI: <a href="https://doi.org/10.1002/qua.560160825">10.1002/qua.560160825</a>.</li>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="eri-dispatch.html"><span class="page-nav-label">← Previous note</span><span class="page-nav-title">Path selection for two-electron integrals and the 28×28 dispatch table</span></a>
+        <a class="page-nav-next" href="schwarz-screening.html"><span class="page-nav-label">Next note →</span><span class="page-nav-title">Rigorous screening of integrals and derivatives with Cauchy–Schwarz upper bounds</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

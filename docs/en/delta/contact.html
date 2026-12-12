@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Computing the two-electron contact term from delta-function integrals | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../delta/contact.html">
+  <link rel="alternate" hreflang="en" href="contact.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../delta/contact.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#two-electron">Contact (delta function)</a></li>
+              <li aria-current="page">Integral values</li>
+            </ol>
+          </nav>
+          <nav aria-label="Contact (delta function) guides">
+            <ol class="pager">
+              <li><a href="contact.html" aria-label="Derivative order 0: Computing the two-electron contact term from delta-function integrals" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Accumulating first derivatives of delta-function integrals into the gradient">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Accumulating second derivatives of delta-function integrals into the Hessian">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Contact (delta function) · Integral values</p>
+        <h1>Computing the two-electron contact term from delta-function integrals</h1>
+        <p class="lead">The contact interaction δ(r<sub>12</sub>) acts only when two electrons are at the same point. Its integral (ab|δ|cd) is the integral over space of the product of four functions (a four-center overlap integral). It is used to compute the two-electron Darwin term and the spin–spin contact term among the relativistic corrections of the Breit–Pauli approximation, and the probability density ⟨δ(r<sub>12</sub>)⟩ of finding two electrons at the same point.
+          This page describes the properties of the <code class="libaoint-api">Operator::delta</code> integrals, the Schwarz bound, and how to obtain ⟨δ(r<sub>12</sub>)⟩ and the two contact terms from a closed-shell density matrix, using H₂O / STO-3G as an example.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | δ(r<sub>12</sub>) | cd)</span>
+        <span class="math">= ∫∫ a(r<sub>1</sub>) b(r<sub>1</sub>) δ(r<sub>1</sub> − r<sub>2</sub>) c(r<sub>2</sub>) d(r<sub>2</sub>) dr<sub>1</sub> dr<sub>2</sub></span>
+        <span class="math">= ∫ a(r) b(r) c(r) d(r) dr</span>
+        <p>This is the electron repulsion integral with 1/r<sub>12</sub> replaced by the three-dimensional delta function δ(r<sub>1</sub> − r<sub>2</sub>) (chemists' notation). The integration over r<sub>2</sub> can be done immediately, leaving a one-electron integral of the product of four functions. The operator has no parameters.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#kernels"><span class="toc-num">02</span>Properties of the operator</a></li>
+        <li><a href="#screening"><span class="toc-num">03</span>Schwarz bounds</a></li>
+        <li><a href="#sample"><span class="toc-num">04</span>Sample code</a></li>
+        <li><a href="#breit"><span class="toc-num">05</span>Contact terms in the Breit–Pauli approximation</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>Algorithm</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>The choice of shell quartets and the output order are the same as for <a href="../eri/jk.html">electron repulsion integrals</a>. The only difference is the operator used to create the <code class="libaoint-api">Evaluator</code> and the Schwarz bound table; no parameters are passed.</p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>).</li>
+        <li>Create the Schwarz bound table with <code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::delta</span>, 0)</code> (<a href="#screening">Section 03</a>).</li>
+        <li>Create <code><span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::delta</span>)</code> and attach the table with <code class="libaoint-api">set_schwarz_bounds</code>.</li>
+        <li>Call <code class="libaoint-api">compute2</code> for each unique shell quartet and accumulate the integrals into J (<a href="../eri/jk.html#symmetry">Section 03 of the electron repulsion integral page</a>).</li>
+      </ol>
+      <p>Because the integral is the integral of a product of four functions, its value does not change under any permutation of the four indices (24 permutations, compared with 8 for electron repulsion integrals). In particular, (μν|λσ) = (μλ|νσ), so the exchange matrix K built from the same density matrix equals J, and you do not need to build K separately.
+        For H₂O with cc-pVDZ, the difference between (μν|λσ) and (μλ|νσ) was at most 3 × 10<sup>−15</sup>. To accumulate the quartet integrals into J, you can use <code>add_jk_quartet</code> and <code>build_jk</code> from the electron repulsion integral page unchanged.</p>
+
+      <h2 id="kernels"><span class="sec-num">02</span>Properties of the operator</h2>
+      <ul>
+        <li><strong>No parameters</strong>: <code class="libaoint-api">Operator::delta</code> uses no parameters. Passing a number as the fifth argument or setting one with <code class="libaoint-api">set_params</code> raises no error and does not change the integral values. The same holds for <code class="libaoint-api">libaoint_evaluator_set_omega</code> in C.</li>
+        <li><strong>Four-center overlap integral</strong>: (ab|δ|cd) is ∫ abcd dr, the same quantity as PySCF's (libcint's) four-center overlap integral <code>int4c1e</code> (see the comparison in <a href="#sample">Section 04</a>).</li>
+        <li><strong>Three-center and two-center</strong>: As in <code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::default_parameters</span>{}, <span class="libaoint-api">BraKet::xs_xx</span>)</code>, if you put <code class="libaoint-api">Engine::default_parameters</code>{} in the parameter position and specify the form with the last argument, you can also compute the three-center integrals (P|δ|cd) and the two-center integrals (<code class="libaoint-api">BraKet::xs_xs</code>).
+          (P|δ|cd) has the same value as the three-center overlap integral ∫ P c d dr, and (P|δ|Q) the same value as the overlap integral S<sub>PQ</sub>. Three-center overlap integrals can also be computed with <a href="../overlap-3c.html"><code class="libaoint-api">ThreeCenterOverlapEngine</code></a>, and the sample in <a href="#sample">Section 04</a> checks that the two agree.</li>
+        <li><strong>Limit of other kernels</strong>: A Gaussian normalized so that its integral is 1, (γ/π)<sup>3/2</sup> exp(−γr<sup>2</sup>), approaches δ(r) as γ becomes large. When the <a href="../geminal/f12.html">Gaussian-type geminal</a> (<code class="libaoint-api">Operator::cgtg</code>) is given a single term with exponent γ and coefficient (γ/π)<sup>3/2</sup>, the relative difference from the ¼ tr(DJ) of the sample in <a href="#sample">Section 04</a> for γ = 10<sup>3</sup>, 10<sup>4</sup>, and 10<sup>5</sup> was 4.5 × 10<sup>−2</sup>, 4.8 × 10<sup>−3</sup>, and 4.8 × 10<sup>−4</sup>, decreasing in proportion to 1/γ.
+          The Yukawa-type kernel exp(−ζr)/r multiplied by ζ<sup>2</sup>/(4π) also approaches δ(r) (<a href="../yukawa/jk.html#kernels">Section 02 of the Yukawa potential page</a>).</li>
+        <li><strong>Derivatives</strong>: You can also create an <code class="libaoint-api">Evaluator</code> of derivative order 1 or 2. The number of shell sets (12 and 78) and their order are the same as for the <a href="../eri/deriv1.html#layout">first derivatives of electron repulsion integrals</a> and their <a href="../eri/deriv2.html#layout">second derivatives</a>, and so is the way they are accumulated into the gradient and the Hessian (see the <a href="deriv1.html">first-derivative</a> and <a href="deriv2.html">second-derivative</a> pages).
+          Compared with <code>Operator::delta</code> of libint2 (2.14.1) for H₂O with STO-3G and cc-pVDZ, the first derivatives differed by at most 3 × 10<sup>−14</sup> and the second derivatives by at most 1.2 × 10<sup>−11</sup> (the largest value is 1077).</li>
+        <li><strong>Calling from C</strong>: Create the evaluator with <code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_DELTA</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code>. You do not need to call a function that sets parameters. When the J of the sample in <a href="#sample">Section 04</a> was built from C, ¼ tr(DJ) agreed in every printed digit.</li>
+      </ul>
+
+      <h2 id="screening"><span class="sec-num">03</span>Schwarz bounds</h2>
+      <p>(ij|δ|kl) = ∫ φ<sub>i</sub>φ<sub>j</sub> · φ<sub>k</sub>φ<sub>l</sub> dr is the inner product of the two functions φ<sub>i</sub>φ<sub>j</sub> and φ<sub>k</sub>φ<sub>l</sub>, so the Cauchy–Schwarz inequality for functions gives |(ij|δ|kl)| ≤ √(ij|δ|ij) · √(kl|δ|kl). A Schwarz bound of the same form as for electron repulsion integrals can be used.</p>
+      <ul>
+        <li><strong>Create it with the same operator</strong>: As in <code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::delta</span>, 0)</code>, create the table with the same operator as the <code class="libaoint-api">Evaluator</code>. Passing a table for 1/r, the Yukawa-type kernel, or a Gaussian-type geminal to <code class="libaoint-api">set_schwarz_bounds</code> throws <code>std::invalid_argument</code>.</li>
+        <li><strong>Effect of screening</strong>: For six H₂O molecules (STO-3G, 30 shells, 108,345 unique quartets), the quartets kept at cutoff = 10<sup>−12</sup>, 10<sup>−10</sup>, and 10<sup>−8</sup> numbered 75,563, 63,860, and 47,539,
+          and the maximum difference from the J built without screening was 5.2 × 10<sup>−13</sup>, 5.6 × 10<sup>−11</sup>, and 8.0 × 10<sup>−9</sup> (79,760, 69,053, and 55,718 quartets for 1/r).</li>
+        <li><strong>Decay with distance</strong>: When the distributions φ<sub>i</sub>φ<sub>j</sub> and φ<sub>k</sub>φ<sub>l</sub> do not overlap, the δ integral falls rapidly to 0, like exp(−ρR<sup>2</sup>) in the distance R between their centers. The Schwarz bound does not exploit this decay.
+          For the same six H₂O molecules, 37,775 quartets have a maximum absolute integral value of at least 10<sup>−12</sup>, half of the 75,563 kept by the Schwarz bound at cutoff = 10<sup>−12</sup> (76,536 and 79,760 for 1/r).</li>
+        <li><strong>precision</strong>: Skipping primitive pairs through the fourth argument of <code class="libaoint-api">Evaluator</code>, precision (<a href="../eri/jk.html#screening">Section 04 of the electron repulsion integral page</a>), also works. With precision = 10<sup>−14</sup>, the time to build J and K was about 40% shorter for six H₂O molecules (STO-3G) and about 30% shorter for three H₂O molecules (cc-pVDZ), and J differed by at most 2 × 10<sup>−15</sup>.</li>
+        <li><strong>Computation time</strong>: Relative to 1/r, building J and K from the integrals of all quartets took 1.3 times as long for three H₂O molecules (cc-pVDZ, 36 shells) and 1.4 times as long for six H₂O molecules (STO-3G) (precision = 0, minimum of three measurements; the timings depend on the environment).</li>
+        <li><strong>In C</strong>: Create the table with <code><span class="libaoint-api">libaoint_schwarz_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_DELTA</span>, 0, <span class="libaoint-api">LIBAOINT_CART_NORM_STANDARD</span>)</code> and attach it with <code class="libaoint-api">libaoint_evaluator_set_schwarz_bounds</code>.</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">04</span>Sample code</h2>
+      <p>This sample uses <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html">Guide 03</a> to build the J of δ(r<sub>12</sub>). The density matrix is D<sub>μν</sub> = 1 / (1 + μ + ν), the same as on the electron repulsion integral page.
+        It prints J, checks that K equals it, and then computes the closed-shell expression ¼ tr(DJ) and the two contact terms of the Breit–Pauli approximation (<a href="#breit">Section 05</a>). Finally, it checks that the two-center and three-center integrals are the same as the overlap integrals. Save the following code as <code>delta_contact.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>delta_contact.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;numbers&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// add_jk_quartet and build_jk are the same as on the electron repulsion integral page (eri_jk.cpp).
+// For the δ(r12) integrals too, the output order and the eightfold symmetry are the same as for 1/r
+// Accumulate the integrals buf of the shell quartet (ij|kl) into J and K.
+//   J_μν = Σ_λσ (μν|λσ) D_λσ,   K_μν = Σ_λσ (μλ|νσ) D_λσ
+// (ij|kl) must be a unique quartet under the eightfold symmetry (i ≥ j, k ≥ l, pair (i, j) ≥ pair (k, l))
+void add_jk_quartet(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l, const double* buf,
+                    const std::vector&lt;double&gt;&amp; D, std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    // Number of permuted quartets that this quartet represents (degeneracy factor)
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    std::size_t idx = 0;    // index into buf: ((a·nj + b)·nk + c)·nl + d
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    // Add each of the eight permutations of (mn|rs) with weight deg / 8
+                    const double v = deg / 8.0 * buf[idx];
+                    J[m * nbf + n] += 2.0 * v * D[r * nbf + s];
+                    J[n * nbf + m] += 2.0 * v * D[r * nbf + s];
+                    J[r * nbf + s] += 2.0 * v * D[m * nbf + n];
+                    J[s * nbf + r] += 2.0 * v * D[m * nbf + n];
+                    K[m * nbf + r] += v * D[n * nbf + s];
+                    K[r * nbf + m] += v * D[n * nbf + s];
+                    K[m * nbf + s] += v * D[n * nbf + r];
+                    K[s * nbf + m] += v * D[n * nbf + r];
+                    K[n * nbf + r] += v * D[m * nbf + s];
+                    K[r * nbf + n] += v * D[m * nbf + s];
+                    K[n * nbf + s] += v * D[m * nbf + r];
+                    K[s * nbf + n] += v * D[m * nbf + r];
+                }
+            }
+        }
+    }
+}
+
+// Build J and K from a symmetric density matrix D. Quartets whose Schwarz bound is below cutoff are skipped
+int build_jk(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D, double cutoff,
+             std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    J.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    K.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    int computed = 0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    if (eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, cutoff)) {
+                        add_jk_quartet(ctx, i, j, k, l, buf.data(), D, J, K);
+                        ++computed;
+                    }    // when false, the bound is below cutoff and buf is not written
+                }
+            }
+        }
+    }
+    return computed;
+}
+
+void print_matrix(const char* name, const std::vector&lt;double&gt;&amp; M, std::size_t nbf)
+{
+    std::printf("%s\n", name);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            std::printf("%10.6f", M[m * nbf + n]);
+        }
+        std::printf("\n");
+    }
+}
+
+double max_diff(const std::vector&lt;double&gt;&amp; A, const std::vector&lt;double&gt;&amp; B)
+{
+    double d = 0.0;
+    for (std::size_t x = 0; x &lt; A.size(); ++x) {
+        d = std::max(d, std::fabs(A[x] - B[x]));
+    }
+    return d;
+}
+
+
+int main()
+{
+    const <span class="libaoint-api">BasisContext</span> context = make_context(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // The contact kernel δ(r12) has no parameters. The Schwarz bound table is also created with the same operator
+    const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::delta</span>, 0);
+    <span class="libaoint-api">Evaluator</span> delta(context, <span class="libaoint-api">Operator::delta</span>);
+    delta.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds);
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    std::vector&lt;double&gt; J, K;
+    build_jk(delta, D, 1e-12, J, K);
+    print_matrix("J_delta", J, nbf);
+    // (μν|δ|λσ) is the integral of a product of four functions, so it has the same value under any permutation of the indices. K equals J
+    std::printf("\nmax |J - K| = %.1e\n", max_diff(J, K));
+
+    // For a closed-shell density, ⟨Σ_{i&lt;j} δ(r_ij)⟩ = ¼ tr(DJ) = ¼ ∫ρ(r)² dr (same-spin electron pairs contribute 0)
+    double trDJ = 0.0;
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        trDJ += D[x] * J[x];
+    }
+    const double contact = 0.25 * trDJ;
+    // Two-electron contact terms of the Breit–Pauli approximation (c is the speed of light in atomic units, CODATA 2022).
+    // For an antisymmetric wave function, δ(r_ij) s_i·s_j = −¾ δ(r_ij), so
+    // the spin-spin contact term −(8π/3c²) Σ s_i·s_j δ(r_ij) becomes +(2π/c²) Σ δ(r_ij)
+    const double c = 137.035999177;
+    const double pi = std::numbers::pi;
+    std::printf("&lt;sum delta(r_ij)&gt; = 1/4 tr(DJ) = %.10f\n", contact);
+    std::printf("two-electron Darwin  -pi/c^2 * &lt;...&gt; = %.6e\n", -pi / (c * c) * contact);
+    std::printf("spin-spin contact   2 pi/c^2 * &lt;...&gt; = %.6e\n", 2.0 * pi / (c * c) * contact);
+
+    // Check 1: the two-center integral (P|δ|Q) is the same as the overlap integral S_PQ
+    const <span class="libaoint-api">Evaluator</span> delta2(context, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::default_parameters</span>{},
+                           <span class="libaoint-api">BraKet::xs_xs</span>);
+    const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+    // Check 2: the three-center integral (P|δ|λσ) is the same as the three-center overlap integral ∫ P λ σ dr
+    const <span class="libaoint-api">Evaluator</span> delta3(context, context, <span class="libaoint-api">Operator::delta</span>, 0, 0.0, <span class="libaoint-api">Engine::default_parameters</span>{},
+                           <span class="libaoint-api">BraKet::xs_xx</span>);
+    const <span class="libaoint-api">ThreeCenterOverlapEngine</span> overlap3(context.<span class="libaoint-api">max_l</span>());
+
+    std::vector&lt;double&gt; a(delta3.<span class="libaoint-api">max_buffer_size</span>()), b(a.size());
+    <span class="libaoint-api">Workspace</span> ws;
+    double diff2 = 0.0, diff3 = 0.0;
+    for (int p = 0; p &lt; context.<span class="libaoint-api">nshells</span>(); ++p) {
+        for (int q = 0; q &lt; context.<span class="libaoint-api">nshells</span>(); ++q) {
+            delta2.<span class="libaoint-api">compute2c</span>(p, q, a.data(), ws);
+            overlap.<span class="libaoint-api">compute1</span>(p, q, b.data(), ws);
+            for (std::size_t x = 0; x &lt; context.<span class="libaoint-api">shell_size</span>(p) * context.<span class="libaoint-api">shell_size</span>(q); ++x) {
+                diff2 = std::max(diff2, std::fabs(a[x] - b[x]));
+            }
+            for (int r = 0; r &lt; context.<span class="libaoint-api">nshells</span>(); ++r) {
+                delta3.<span class="libaoint-api">compute3c</span>(p, q, r, a.data(), ws);
+                overlap3.<span class="libaoint-api">compute</span>(context.<span class="libaoint-api">shell</span>(p), context.<span class="libaoint-api">shell</span>(q), context.<span class="libaoint-api">shell</span>(r), b.data());
+                const std::size_t n3 =
+                    context.<span class="libaoint-api">shell_size</span>(p) * context.<span class="libaoint-api">shell_size</span>(q) * context.<span class="libaoint-api">shell_size</span>(r);
+                for (std::size_t x = 0; x &lt; n3; ++x) {
+                    diff3 = std::max(diff3, std::fabs(a[x] - b[x]));
+                }
+            }
+        }
+    }
+    std::printf("\nmax |(P|delta|Q) - S_PQ| = %.1e\n", diff2);
+    std::printf("max |(P|delta|ls) - (P ls overlap)| = %.1e\n", diff3);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const SchwarzBounds bounds(context, Operator::delta, 0)</code></dt>
+        <dd>Creates the Schwarz bound table for δ(r<sub>12</sub>). There are no parameters.</dd>
+
+        <dt><code>Evaluator delta(context, Operator::delta)</code></dt>
+        <dd>Creates the <code class="libaoint-api">Evaluator</code> for δ(r<sub>12</sub>).</dd>
+
+        <dt><code>const double contact = 0.25 * trDJ</code></dt>
+        <dd>⟨Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>)⟩ for a closed-shell density matrix (<a href="#breit">Section 05</a>). D is the density matrix that includes the electrons of both α and β spin.</dd>
+
+        <dt><code>const Evaluator delta2(context, context, Operator::delta, 0, 0.0, Engine::default_parameters{}, BraKet::xs_xs)</code></dt>
+        <dd>The <code class="libaoint-api">Evaluator</code> for the two-center integrals (P|δ|Q). For the comparison, the same basis set is used here in place of an auxiliary basis.</dd>
+
+        <dt><code>const ThreeCenterOverlapEngine overlap3(context.max_l())</code></dt>
+        <dd>The engine for three-center overlap integrals (<a href="../overlap-3c.html">the three-center overlap page</a>). Shells are retrieved with <code>context.<span class="libaoint-api">shell</span>(i)</code> and passed to it.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>delta_contact.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude delta_contact.cpp build/libaoint.a -pthread -o delta_contact
+./delta_contact</code></pre>
+      <h3>Results</h3>
+      <pre><code>J_delta
+ 19.207727  1.357663  0.069603  0.053753  0.045739  0.336668  0.331961
+  1.357663  0.229043  0.063417  0.052897  0.049696  0.072161  0.056773
+  0.069603  0.063417  0.183863  0.014296  0.013929  0.018467  0.015142
+  0.053753  0.052897  0.014296  0.183886  0.013208  0.037337 -0.000979
+  0.045739  0.049696  0.013929  0.013208  0.182278  0.031899  0.022774
+  0.336668  0.072161  0.018467  0.037337  0.031899  0.049389  0.018295
+  0.331961  0.056773  0.015142 -0.000979  0.022774  0.018295  0.025438
+
+max |J - K| = 1.4e-14
+&lt;sum delta(r_ij)&gt; = 1/4 tr(DJ) = 5.2940162637
+two-electron Darwin  -pi/c^2 * &lt;...&gt; = -8.856575e-04
+spin-spin contact   2 pi/c^2 * &lt;...&gt; = 1.771315e-03
+
+max |(P|delta|Q) - S_PQ| = 3.3e-16
+max |(P|delta|ls) - (P ls overlap)| = 2.2e-15</code></pre>
+      <p>The largest element of J is the O 1s–1s element, 19.2. This is because integrals in which all four functions are concentrated near O are large. The difference between J and K is at the level of rounding error, so K equals J.
+        The value 5.2940162637 of ¼ tr(DJ) is the same as the last line (¼ tr(DK) for delta(r)) of <a href="../yukawa/jk.html#sample">the sample on the Yukawa potential page</a>. Because the density matrix is artificial, the values of the contact terms have no physical meaning (for the values of a real molecule, see <a href="#breit">Section 05</a>).
+        The two-center and three-center integrals agree with the overlap integrals and the three-center overlap integrals to within rounding error. The printed values depend on the environment.</p>
+      <ul>
+        <li><strong>Comparison with libint2</strong>: Against <code>Operator::delta</code> of libint2 (2.14.1), for H₂O with STO-3G, cc-pVDZ, and cc-pVTZ (up to f functions), the four-center integrals agreed to within 7 × 10<sup>−14</sup> (the largest value is 19) and the three-center and two-center integrals to within 3.1 × 10<sup>−15</sup>.</li>
+        <li><strong>Comparison with PySCF</strong>: Against <code>int4c1e</code> of PySCF (2.12.1), for H₂O with cc-pVDZ and He with cc-pVDZ through cc-pV5Z (up to g functions), the integrals agreed to within 5 × 10<sup>−15</sup>.</li>
+      </ul>
+
+      <h2 id="breit"><span class="sec-num">05</span>Contact terms in the Breit–Pauli approximation</h2>
+      <p>The relativistic corrections of the Breit–Pauli approximation (in atomic units; c is the speed of light) include two two-electron terms that contain δ(r<sub>ij</sub>). Here s<sub>i</sub> is the spin operator of electron i.</p>
+      <p class="formula">H<sub>D2</sub> = −(π/c<sup>2</sup>) Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>)<br>H<sub>SSc</sub> = −(8π/3c<sup>2</sup>) Σ<sub>i&lt;j</sub> s<sub>i</sub>·s<sub>j</sub> δ(r<sub>ij</sub>)</p>
+      <p>H<sub>D2</sub> is the two-electron Darwin term and H<sub>SSc</sub> is the spin–spin contact term. δ(r<sub>ij</sub>) is nonzero only when the two electrons are at the same point. In an antisymmetric wave function, the spatial coordinates of two electrons can coincide only when the spin of that electron pair is a singlet, and then s<sub>i</sub>·s<sub>j</sub> = −¾.
+        Therefore H<sub>SSc</sub> = +(2π/c<sup>2</sup>) Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>), and the sum of the two terms is +(π/c<sup>2</sup>) Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>). Both terms follow once ⟨Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>)⟩ is known.</p>
+      <p>For a single closed-shell Slater determinant, with D the density matrix of all electrons and ρ(r) the electron density, the expectation value is as follows.</p>
+      <p class="formula">⟨Σ<sub>i&lt;j</sub> δ(r<sub>ij</sub>)⟩<br> = ½ tr(DJ) − ¼ tr(DK)<br> = ¼ tr(DJ) = ¼ ∫ ρ(r)<sup>2</sup> dr</p>
+      <p>J and K are the matrices built from the δ(r<sub>12</sub>) integrals. Because K = J, the exchange term cancels half of ½ tr(DJ). What cancels is the contribution of same-spin electron pairs, which is 0 because, by the Pauli principle, two electrons of the same spin cannot be at the same point.</p>
+      <ul>
+        <li><strong>Comparison with numerical integration</strong>: For H₂O (cc-pVDZ, with the density matrix of a PySCF RHF calculation converged to an energy change of 10<sup>−13</sup>), ¼ tr(DJ) = 20.33909926, which agreed to 10 digits with ¼ ∫ ρ<sup>2</sup> dr evaluated on PySCF's numerical integration grid (level 9).</li>
+        <li><strong>Checking the −¾</strong>: Computing ⟨Σ s<sub>i</sub>·s<sub>j</sub> δ(r<sub>ij</sub>)⟩ from PySCF's FCI two-electron density matrix (He with cc-pVDZ and cc-pVTZ) and from RHF for H₂O gave −0.750000 times ⟨Σ δ(r<sub>ij</sub>)⟩.</li>
+        <li><strong>Unrestricted (UHF)</strong>: Because same-spin electron pairs contribute 0, ⟨Σ δ(r<sub>ij</sub>)⟩ = ∫ ρ<sup>α</sup>ρ<sup>β</sup> dr = tr(D<sup>α</sup>J[D<sup>β</sup>]), where J[D<sup>β</sup>] is the J built from the β-spin density matrix. For H₂O<sup>+</sup> (cc-pVDZ, UHF), this agreed with the numerically integrated value to 10 digits.</li>
+      </ul>
+      <p>Computing ⟨δ(r<sub>12</sub>)⟩ for the ground state of the He atom by combining the HF and FCI wave functions of PySCF (2.12.1) with libaoint's δ integrals gives the following values.</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Basis set</th><th scope="col">HF</th><th scope="col">FCI</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">cc-pVDZ</th><td>0.1900</td><td>0.1474</td></tr>
+          <tr><th scope="row">cc-pVTZ</th><td>0.1906</td><td>0.1320</td></tr>
+          <tr><th scope="row">cc-pVQZ</th><td>0.1906</td><td>0.1246</td></tr>
+          <tr><th scope="row">cc-pV5Z</th><td>0.1906</td><td>0.1206</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>The HF value converges to 0.1906. Including electron correlation lowers the value because the electrons avoid each other.
+        The FCI value, however, decreases only slowly as the basis set grows: even with cc-pV5Z it is 13% larger than the 0.1064 computed with a Hylleraas-type variational function that uses polynomials in s = r<sub>1</sub> + r<sub>2</sub>, t = r<sub>1</sub> − r<sub>2</sub>, and u = r<sub>12</sub> (161 terms, energy −2.9037244 E<sub>h</sub>).
+        This is because products of Gaussian basis functions cannot represent the kink of the wave function at r<sub>12</sub> = 0 (the electron–electron cusp). The sum of the two contact terms obtained from 0.1064, +(π/c<sup>2</sup>)⟨δ(r<sub>12</sub>)⟩, is 1.78 × 10<sup>−5</sup> E<sub>h</sub> (3.9 cm<sup>−1</sup>).</p>
+
+      <h2 id="algorithm"><span class="sec-num">06</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>You can skip this section if you only want to use libaoint. The δ integrals are computed by one of two methods, depending on the angular momentum.
+        The notation is the same as on <a href="../eri/jk.html#algorithm">the electron repulsion integral page</a>: p and q are the sums of the exponents of the pairs ab and cd, P and Q are their centers, ρ = pq/(p + q), and T = ρ|P − Q|<sup>2</sup>.</p>
+      <ol class="steps">
+        <li><div><strong>PH+MD method.</strong> Within the range of the generated code, such as s, p, and d shells, the integrals follow the same PH+MD procedure as electron repulsion integrals, with the Boys function F<sub>n</sub>(T) replaced by
+          <p class="formula">G<sub>n</sub>(T) = ρ e<sup>−T</sup> / (2π)</p>
+          For s-type integrals, the integral of the product of four Gaussians, (π/(p + q))<sup>3/2</sup> e<sup>−T</sup>, divided by the prefactor of the electron repulsion integral, 2π<sup>5/2</sup>/(pq√(p + q)), is ρe<sup>−T</sup>/(2π).
+          F<sub>n</sub>(T) is F<sub>0</sub>(T) with −d/dT applied n times, but e<sup>−T</sup> is unchanged by −d/dT, so G<sub>n</sub> has the same value for every n.</div></li>
+        <li><div><strong>Computing as a four-center overlap integral.</strong> For angular momenta beyond the range of the generated code, the Gaussian product theorem combines the four functions into a single Gaussian with exponent γ = p + q and center W = (pP + qQ)/γ, and the integral is computed as a product of one-dimensional integrals in x, y, and z.
+          The one-dimensional integrals are built from the moments about W, M<sub>m</sub> = ((m − 1)/(2γ)) M<sub>m−2</sub>, by raising the degree of the polynomial one at a time with the relation x − A = (x − W) + (W − A).</div></li>
+        <li><div><strong>Three-center, two-center, and derivatives.</strong> The three-center and two-center integrals also use the same G<sub>n</sub>, on the density-fitting path. For first and second derivatives, the fact that G<sub>n</sub> does not depend on n is treated as the weight of the Boys function integral ∫<sub>0</sub><sup>1</sup> t<sup>2n</sup> exp(−Tt<sup>2</sup>) dt being concentrated at the single point t<sup>2</sup> = 1, and the derivatives are computed by Rys quadrature with one root. Quartets with many combinations of primitive pairs (more than 256 for first derivatives, more than 128 for second derivatives) are computed with the PH+MD method or another method.</div></li>
+      </ol>
+      <p>We check this with the same two s-type functions a and b as on the electron repulsion integral page (exponent 1 bohr<sup>−2</sup>, separated by 1 bohr).</p>
+      <ul>
+        <li>For (aa|δ|bb), p = q = 2, ρ = 1, and T = 1, and the value is e<sup>−1</sup>π<sup>−3/2</sup> ≈ 0.0660664101. By the 24-fold symmetry, (ab|δ|ab) has the same value.</li>
+        <li>(aa|δ|aa) = π<sup>−3/2</sup> ≈ 0.1795871221. The libaoint values all agree with these to within about 10<sup>−16</sup>.</li>
+      </ul>
+      <p>The implementation is in the following files.</p>
+      <ul>
+        <li><strong>From the operator to the kernel terms</strong>: <code>populate_two_body_operator</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine_params.cpp"><code>src/engine_params.cpp</code></a>.</li>
+        <li><strong>G<sub>n</sub></strong>: <code>kernel_core_integrals</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/two_body_core.cpp"><code>src/engine/two_body_core.cpp</code></a>.</li>
+        <li><strong>Four-center overlap integral</strong>: <code>compute_quartet_delta_1d</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>src/engine/md_general.cpp</code></a>.</li>
+        <li><strong>Rys quadrature for derivatives</strong>: <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_internal.hpp"><code>src/engine/rys_direct_internal.hpp</code></a>.</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> compares the integral values and first derivatives with libint2, and <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> compares the first and second derivatives with finite differences.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_schwarz.cpp"><code>tests/test_schwarz.cpp</code></a> checks the Schwarz bound.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../yukawa/jk.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Building a screened exchange matrix from Yukawa potential integrals</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Accumulating first derivatives of delta-function integrals into the gradient</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

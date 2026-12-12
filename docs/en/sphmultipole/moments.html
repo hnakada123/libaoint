@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Computing spherical electric multipole moments | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../sphmultipole/moments.html">
+  <link rel="alternate" hreflang="en" href="moments.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../sphmultipole/moments.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#one-electron">Spherical electric multipoles</a></li>
+              <li aria-current="page">Integral values</li>
+            </ol>
+          </nav>
+          <nav aria-label="Spherical electric multipole guides">
+            <ol class="pager">
+              <li><a href="moments.html" aria-label="Derivative order 0: Computing spherical electric multipole moments" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Computing first derivatives of spherical electric multipoles">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Computing second derivatives of spherical electric multipoles">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Spherical electric multipole · Integral values</p>
+        <h1>Computing spherical electric multipole moments</h1>
+        <p class="lead">Spherical electric multipole moments characterize a charge distribution in terms of the real regular solid harmonics R<sub><span class="math">ℓ</span>m</sub>.
+          A multipole of order <span class="math">ℓ</span> is represented by 2<span class="math">ℓ</span> + 1 independent components, fewer than the (<span class="math">ℓ</span> + 1)(<span class="math">ℓ</span> + 2)/2 Cartesian components, and no trace has to be removed.
+          In libaoint, <code class="libaoint-api">Operator::sphemultipole</code> returns the integrals of all 25 components from <span class="math">ℓ</span> = 0 (charge) to <span class="math">ℓ</span> = 4 (hexadecapole) at once.
+          Using the same H₂O / STO-3G example as <a href="../multipole/moments.html">the Cartesian electric multipole page</a>, this page explains the component order and normalization, how to build spherical multipole moments from a density matrix, and the conversion to the widely used Racah normalization.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨a | R<sub>ℓm</sub>(r − O) | b⟩ (0 ≤ ℓ ≤ 4, −ℓ ≤ m ≤ ℓ)</span>
+        <span class="math">q<sub>ℓm</sub> = Σ<sub>A</sub> Z<sub>A</sub> R<sub>ℓm</sub>(R<sub>A</sub> − O) − Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | R<sub>ℓm</sub>(r − O) | ν⟩</span>
+        <p>R<sub><var>ℓ</var>m</sub> are the real regular solid harmonics in the normalization of Pérez-Jordá and Yang (1996) (R<sub><var>ℓ</var>0</sub> = r<sup><var>ℓ</var></sup> P<sub><var>ℓ</var></sub>(cos θ) / <var>ℓ</var>!). Coordinates are measured from the origin O.
+          The electronic term contracted with the density matrix <var>D</var> (the electron charge is −1), plus the terms of the nuclei A (charge Z<sub>A</sub>, position R<sub>A</sub>), gives the spherical multipole moments q<sub><var>ℓ</var>m</sub> about the origin O (in atomic units).</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>Component order and normalization</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>Sample code</a></li>
+        <li><a href="#racah"><span class="toc-num">04</span>Racah normalization and Cartesian multipoles</a></li>
+        <li><a href="#origin"><span class="toc-num">05</span>Moving the origin</a></li>
+        <li><a href="#uses"><span class="toc-num">06</span>Other uses</a></li>
+        <li><a href="#c"><span class="toc-num">07</span>Calling from C</a></li>
+        <li><a href="#algorithm"><span class="toc-num">08</span>Algorithm</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>The spherical multipole moments q<sub><span class="math">ℓ</span>m</sub> about the origin O are built from the density matrix <var>D</var> with the following formula. Coordinates are in bohr and moments are in atomic units (e a<sub>0</sub><sup><span class="math">ℓ</span></sup>).</p>
+      <p class="formula">q<sub><span class="math">ℓ</span>m</sub> = Σ<sub>A</sub> Z<sub>A</sub> R<sub><span class="math">ℓ</span>m</sub>(R<sub>A</sub> − O)<br>− Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | R<sub><span class="math">ℓ</span>m</sub>(r − O) | ν⟩</p>
+      <p>The first term is the nuclear contribution and the second is the electronic contribution, which carries a minus sign because the electron charge is −1. R<sub><span class="math">ℓ</span>m</sub> is a polynomial in x, y, and z (<a href="#layout">Section 02</a>), so the nuclear term is computed on the host side.</p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>).</li>
+        <li>Choose the origin O and create <code><span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::sphemultipole</span>, 0, 0.0, origin)</code>. The fifth argument is the origin.</li>
+        <li>Write the matrices of all 25 components at once with <code class="libaoint-api">compute_matrix</code> (<a href="#layout">Section 02</a>).</li>
+        <li>Contract each component with <var>D</var> to form the electronic term, and subtract it from the nuclear term.</li>
+      </ol>
+      <p>Steps 1–3 are done only once, when the molecule and the origin are fixed. When the density matrix changes, repeat only step 4.
+        Component 0 has R<sub>00</sub> = 1 and is the overlap matrix <var>S</var>, so q<sub>00</sub> is the total charge.</p>
+      <h2 id="layout"><span class="sec-num">02</span>Component order and normalization</h2>
+      <p><code>ev.<span class="libaoint-api">compute_matrix</span>(M.data(), ws)</code> writes the nbf × nbf matrices of the 25 components one after another. For <span class="math">ℓ</span> = 0–4 and m = −<span class="math">ℓ</span> to <span class="math">ℓ</span>, row μ, column ν of component c = <span class="math">ℓ</span>² + <span class="math">ℓ</span> + m is at the following position.</p>
+      <p class="formula">M[(c · nbf + μ) · nbf + ν]</p>
+      <p>With x, y, and z the components of r − O, the R<sub><span class="math">ℓ</span>m</sub> for <span class="math">ℓ</span> ≤ 3 are as follows.</p>
+      <ul>
+        <li><span class="math">ℓ</span> = 0 (c = 0): R<sub>00</sub> = 1</li>
+        <li><span class="math">ℓ</span> = 1 (c = 1–3): R<sub>1,−1</sub> = −y/2, R<sub>10</sub> = z, R<sub>11</sub> = −x/2</li>
+        <li><span class="math">ℓ</span> = 2 (c = 4–8): R<sub>2,−2</sub> = xy/4, R<sub>2,−1</sub> = −yz/2, R<sub>20</sub> = (2z² − x² − y²)/4, R<sub>21</sub> = −xz/2, R<sub>22</sub> = (x² − y²)/8</li>
+        <li><span class="math">ℓ</span> = 3 (c = 9–15): R<sub>3,−3</sub> = −y(3x² − y²)/48, R<sub>3,−2</sub> = xyz/4, R<sub>3,−1</sub> = −y(4z² − x² − y²)/16, R<sub>30</sub> = z(2z² − 3x² − 3y²)/12, R<sub>31</sub> = −x(4z² − x² − y²)/16, R<sub>32</sub> = z(x² − y²)/8, R<sub>33</sub> = −x(x² − 3y²)/48</li>
+        <li><span class="math">ℓ</span> = 4 (c = 16–24): R<sub>40</sub> = (8z⁴ − 24z²(x² + y²) + 3(x² + y²)²)/192, and so on. Generate them with the recurrence below.</li>
+      </ul>
+      <p>In general, with the associated Legendre functions P<sub><span class="math">ℓ</span></sub><sup>m</sup> defined without the Condon–Shortley phase, they can be written as follows for m ≥ 0. Components with m &gt; 0 are of the cos mφ type, and those with m &lt; 0 are of the sin |m|φ type.</p>
+      <p class="formula">R<sub><span class="math">ℓ</span>m</sub> = (−1)<sup>m</sup> r<sup><span class="math">ℓ</span></sup> P<sub><span class="math">ℓ</span></sub><sup>m</sup>(cos θ) cos mφ / (<span class="math">ℓ</span> + m)!<br>
+        R<sub><span class="math">ℓ</span>,−m</sub> = (−1)<sup>m</sup> r<sup><span class="math">ℓ</span></sup> P<sub><span class="math">ℓ</span></sub><sup>m</sup>(cos θ) sin mφ / (<span class="math">ℓ</span> + m)!</p>
+      <p>On the host side, it is easiest to combine them into the complex numbers W<sub><span class="math">ℓ</span>m</sub> = R<sub><span class="math">ℓ</span>m</sub> + i R<sub><span class="math">ℓ</span>,−m</sub> (m ≥ 0) and use the following recurrence (<code>solid_harmonics</code> in the sample code of <a href="#sample">Section 03</a>). R<sub><span class="math">ℓ</span>,−m</sub> is the imaginary part of W<sub><span class="math">ℓ</span>m</sub>.</p>
+      <p class="formula">W<sub>00</sub> = 1<br>W<sub><span class="math">ℓ</span>+1,<span class="math">ℓ</span>+1</sub> = −(x + i y) W<sub><span class="math">ℓ</span><span class="math">ℓ</span></sub> / (2<span class="math">ℓ</span> + 2)<br>
+        W<sub><span class="math">ℓ</span>+1,m</sub> = ((2<span class="math">ℓ</span> + 1) z W<sub><span class="math">ℓ</span>m</sub> − r² W<sub><span class="math">ℓ</span>−1,m</sub>)<br>/ ((<span class="math">ℓ</span> + m + 1)(<span class="math">ℓ</span> − m + 1))</p>
+      <ul>
+        <li><strong>Signs</strong>: The values are the integrals of R<sub><span class="math">ℓ</span>m</sub>(r − O) themselves and do not include the electron charge −1. Components with odd m carry the minus sign from (−1)<sup>m</sup>, so that, for example, q<sub>11</sub> = −μ<sub>x</sub>/2.</li>
+        <li><strong>Normalization</strong>: Even within the same <span class="math">ℓ</span>, the coefficient differs from component to component (for example, R<sub>21</sub> = −xz/2 and R<sub>22</sub> = (x² − y²)/8). To compare with values from other programs or the literature, convert to the Racah normalization (<a href="#racah">Section 04</a>).</li>
+        <li><strong>Number of components</strong>: <code class="libaoint-api">Operator::sphemultipole</code> always returns the 25 components for <span class="math">ℓ</span> = 0–4. Even when you need only <span class="math">ℓ</span> ≤ 2, allocate space for 25 components and contract only the components you use.
+          The Cartesian multipoles go only up to the octupole (<code class="libaoint-api">Operator::emultipole3</code>), so use this operator to compute the hexadecapole (<span class="math">ℓ</span> = 4).</li>
+        <li><strong>Supported shells</strong>: Every component is a symmetric matrix. At derivative order 0, shells up to <span class="math">ℓ</span> ≤ 6 can be used, and the component order is the same for spherical-harmonic shells.
+          To compute only part of the matrix, use <code class="libaoint-api">compute_matrix_block</code> from <a href="../guide/matrices.html#block">Guide 04</a>.</li>
+      </ul>
+      <h2 id="sample"><span class="sec-num">03</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a>, this sample prints the 25 spherical multipole moments q<sub><span class="math">ℓ</span>m</sub> about the origin (0, 0, 0) and the Racah-normalized Q<sub><span class="math">ℓ</span>m</sub> (<a href="#racah">Section 04</a>).
+        For the density matrix, it uses the same fixed symmetric matrix <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) as <a href="../multipole/moments.html#sample">the Cartesian electric multipole page</a>.
+        Finally, it checks that the Q<sub><span class="math">ℓ</span>m</sub> for <span class="math">ℓ</span> = 1, 2 agree with the dipole and quadrupole moments built from <code class="libaoint-api">Operator::emultipole2</code>. Save the following code as <code>sphmultipole_moments.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>sphmultipole_moments.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;complex&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// Return the real regular solid harmonics R_ℓm(x, y, z) (ℓ ≤ 4), each stored at position c = ℓ² + ℓ + m.
+// Build the complex R_ℓm (m ≥ 0) by recurrence; take the real part for m ≥ 0 and the imaginary part of R_ℓ|m| for m &lt; 0:
+//   R_00 = 1,  R_ℓ+1,ℓ+1 = −(x + i y) R_ℓℓ / (2ℓ + 2),
+//   R_ℓ+1,m = ((2ℓ + 1) z R_ℓm − r² R_ℓ−1,m) / ((ℓ + m + 1)(ℓ − m + 1))
+std::array&lt;double, 25&gt; solid_harmonics(double x, double y, double z)
+{
+    std::complex&lt;double&gt; R[5][5] = {};
+    const double r2 = x * x + y * y + z * z;
+    R[0][0] = 1.0;
+    for (int l = 0; l &lt; 4; ++l) {
+        R[l + 1][l + 1] = -std::complex&lt;double&gt;(x, y) * R[l][l] / (2.0 * l + 2.0);
+        for (int m = 0; m &lt;= l; ++m) {
+            const std::complex&lt;double&gt; lower = m &lt;= l - 1 ? R[l - 1][m] : 0.0;    // R_ℓ−1,m
+            R[l + 1][m] = ((2.0 * l + 1.0) * z * R[l][m] - r2 * lower) /
+                          ((l + m + 1.0) * (l - m + 1.0));
+        }
+    }
+    std::array&lt;double, 25&gt; out{};
+    for (int l = 0; l &lt;= 4; ++l) {
+        for (int m = -l; m &lt;= l; ++m) {
+            out[l * l + l + m] = m &gt;= 0 ? R[l][m].real() : R[l][-m].imag();
+        }
+    }
+    return out;
+}
+
+// Spherical multipole moments q_ℓm about the origin O (component c = ℓ² + ℓ + m, atomic units)
+std::array&lt;double, 25&gt; spherical_moments(const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                         const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                         const std::vector&lt;double&gt;&amp; D,
+                                         const std::array&lt;double, 3&gt;&amp; origin)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+
+    // Component c is ⟨μ| R_ℓm(r − O) |ν⟩ (ℓ = 0–4, m = −ℓ to ℓ)
+    const <span class="libaoint-api">Evaluator</span> spherical(ctx, <span class="libaoint-api">Operator::sphemultipole</span>, 0, 0.0, origin);
+    std::vector&lt;double&gt; M(spherical.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);    // 25 × nbf × nbf
+    <span class="libaoint-api">Workspace</span> ws;
+    spherical.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+
+    std::array&lt;double, 25&gt; q{};
+    // Nuclear term: a point charge Z_A located at R_A − O
+    for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+        const std::array&lt;double, 25&gt; R = solid_harmonics(
+            atom.xyz[0] - origin[0], atom.xyz[1] - origin[1], atom.xyz[2] - origin[2]);
+        for (int c = 0; c &lt; 25; ++c) {
+            q[c] += atom.Z * R[c];
+        }
+    }
+    // Electronic term: the electron charge is −1
+    for (int c = 0; c &lt; 25; ++c) {
+        const double* Mc = M.data() + c * nbf * nbf;    // matrix of component c
+        double sum = 0.0;
+        for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+            sum += D[k] * Mc[k];
+        }
+        q[c] -= sum;
+    }
+    return q;
+}
+
+// Conversion factor to the Racah-normalized Q_ℓm: (−1)^m √((2 − δ_m0)(ℓ + |m|)! (ℓ − |m|)!)
+double racah_factor(int l, int m)
+{
+    const int am = std::abs(m);
+    const double f = std::tgamma(l + am + 1.0) * std::tgamma(l - am + 1.0);
+    return (am % 2 == 0 ? 1.0 : -1.0) * std::sqrt((m == 0 ? 1.0 : 2.0) * f);
+}
+
+// For the check: Cartesian first and second moments (the same calculation as on the integral-values page).
+// The return value holds the 10 components 1, x, y, z, xx, xy, xz, yy, yz, zz
+std::array&lt;double, 10&gt; cartesian_moments(const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                         const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                         const std::vector&lt;double&gt;&amp; D,
+                                         const std::array&lt;double, 3&gt;&amp; origin)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const <span class="libaoint-api">Evaluator</span> quadrupole(ctx, <span class="libaoint-api">Operator::emultipole2</span>, 0, 0.0, origin);
+    std::vector&lt;double&gt; M(quadrupole.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);    // 10 × nbf × nbf
+    <span class="libaoint-api">Workspace</span> ws;
+    quadrupole.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+
+    std::array&lt;double, 10&gt; m{};
+    for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+        const double x = atom.xyz[0] - origin[0];
+        const double y = atom.xyz[1] - origin[1];
+        const double z = atom.xyz[2] - origin[2];
+        const std::array&lt;double, 10&gt; r{1.0, x, y, z, x * x, x * y, x * z, y * y, y * z, z * z};
+        for (int c = 0; c &lt; 10; ++c) {
+            m[c] += atom.Z * r[c];
+        }
+    }
+    for (int c = 0; c &lt; 10; ++c) {
+        for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+            m[c] -= D[k] * M[c * nbf * nbf + k];
+        }
+    }
+    return m;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t k = 0; k &lt; nbf; ++k) {
+            D[m * nbf + k] = 1.0 / static_cast&lt;double&gt;(1 + m + k);
+        }
+    }
+
+    const std::array&lt;double, 3&gt; origin{0.0, 0.0, 0.0};
+    const std::array&lt;double, 25&gt; q = spherical_moments(context, atoms, D, origin);
+
+    std::printf("spherical multipole moments about O = (0, 0, 0)\n");
+    std::printf(" l   m          q_lm   Q_lm (Racah)\n");
+    std::array&lt;double, 25&gt; Q{};
+    for (int l = 0; l &lt;= 4; ++l) {
+        for (int m = -l; m &lt;= l; ++m) {
+            const int c = l * l + l + m;
+            Q[c] = racah_factor(l, m) * q[c];
+            std::printf("%2d  %2d  %12.8f  %12.8f\n", l, m, q[c], Q[c]);
+        }
+    }
+
+    // Check: the Racah-normalized ℓ = 1, 2 moments can be expressed with the dipole μ and the traceless quadrupole Θ
+    const std::array&lt;double, 10&gt; mc = cartesian_moments(context, atoms, D, origin);
+    const double tr = mc[4] + mc[7] + mc[9];
+    const double txx = 1.5 * mc[4] - 0.5 * tr, tyy = 1.5 * mc[7] - 0.5 * tr;
+    const double tzz = 1.5 * mc[9] - 0.5 * tr;
+    const double txy = 1.5 * mc[5], txz = 1.5 * mc[6], tyz = 1.5 * mc[8];
+    const double s = 1.0 / std::sqrt(3.0);
+    // Q_1,−1 = μ_y, Q_10 = μ_z, Q_11 = μ_x
+    const std::array&lt;double, 3&gt; mu{mc[2], mc[3], mc[1]};
+    // Q_2,−2 = 2Θ_xy/√3, Q_2,−1 = 2Θ_yz/√3, Q_20 = Θ_zz, Q_21 = 2Θ_xz/√3, Q_22 = (Θ_xx − Θ_yy)/√3
+    const std::array&lt;double, 5&gt; theta{2 * s * txy, 2 * s * tyz, tzz, 2 * s * txz,
+                                      s * (txx - tyy)};
+    double err_mu = 0.0, err_theta = 0.0;
+    for (int k = 0; k &lt; 3; ++k) {
+        err_mu = std::max(err_mu, std::fabs(Q[1 + k] - mu[k]));
+    }
+    for (int k = 0; k &lt; 5; ++k) {
+        err_theta = std::max(err_theta, std::fabs(Q[4 + k] - theta[k]));
+    }
+    std::printf("\nmax |Q_1m - mu|    = %.1e\n", err_mu);
+    std::printf("max |Q_2m - Theta| = %.1e\n", err_theta);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const <span class="libaoint-api">Evaluator</span> spherical(ctx, <span class="libaoint-api">Operator::sphemultipole</span>, 0, 0.0, origin)</code></dt>
+        <dd>The third argument is the derivative order, the fourth is the screening threshold (0 disables screening), and the fifth is the multipole origin O (bohr). It computes the 25 components for <span class="math">ℓ</span> = 0–4.</dd>
+        <dt><code>solid_harmonics(x, y, z)</code></dt>
+        <dd>Generates the 25 values of R<sub><span class="math">ℓ</span>m</sub>(x, y, z) used for the nuclear term with the recurrence of <a href="#layout">Section 02</a>.</dd>
+        <dt><code>spherical_moments(ctx, atoms, D, origin)</code></dt>
+        <dd>Returns the q<sub><span class="math">ℓ</span>m</sub> about the origin O. It adds the nuclear terms and then subtracts the electronic term for each component.</dd>
+        <dt><code>racah_factor(l, m)</code></dt>
+        <dd>The factor that converts q<sub><span class="math">ℓ</span>m</sub> to the Racah-normalized Q<sub><span class="math">ℓ</span>m</sub> (<a href="#racah">Section 04</a>).</dd>
+        <dt><code>cartesian_moments(ctx, atoms, D, origin)</code></dt>
+        <dd>Computes the Cartesian first and second moments for the check. It is the same calculation as on <a href="../multipole/moments.html#sample">the Cartesian electric multipole page</a>.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>sphmultipole_moments.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude sphmultipole_moments.cpp build/libaoint.a -pthread -o sphmultipole_moments
+./sphmultipole_moments</code></pre>
+      <h3>Results</h3>
+      <pre><code>spherical multipole moments about O = (0, 0, 0)
+ l   m          q_lm   Q_lm (Racah)
+ 0   0    7.37959678    7.37959678
+ 1  -1    0.26310793   -0.52621586
+ 1   0    1.46204079    1.46204079
+ 1   1    0.24926568   -0.49853136
+ 2  -2   -0.02575256   -0.17841897
+ 2  -1    0.10109424   -0.35020073
+ 2   0    0.13328266    0.26656532
+ 2   1    0.06862587   -0.23772699
+ 2   2   -0.44988260   -3.11687808
+ 3  -3   -0.00443268    0.16820842
+ 3  -2   -0.00046109   -0.00714317
+ 3  -1    0.00832213   -0.08153987
+ 3   0   -0.61329658   -3.67977949
+ 3   1    0.00353514   -0.03463717
+ 3   2   -0.49896298   -7.72990124
+ 3   3   -0.00253184    0.09607656
+ 4  -4    0.00001758    0.00499178
+ 4  -3   -0.00317293    0.31855957
+ 4  -2   -0.00009121   -0.00489491
+ 4  -1   -0.00378754    0.14372719
+ 4   0   -0.33183951   -7.96414824
+ 4   1   -0.00027928    0.01059786
+ 4   2   -0.20052858  -10.76149289
+ 4   3   -0.00138777    0.13933123
+ 4   4    0.01960036    5.56595103
+
+max |Q_1m - mu|    = 4.4e-16
+max |Q_2m - Theta| = 8.9e-16</code></pre>
+      <p>q<sub>00</sub> = 7.38 is the same as the total charge q on <a href="../multipole/moments.html#sample">the Cartesian electric multipole page</a>. q<sub>10</sub> is μ<sub>z</sub>, q<sub>11</sub> and q<sub>1,−1</sub> are −μ<sub>x</sub>/2 and −μ<sub>y</sub>/2, and the Racah-normalized Q<sub>20</sub> is Θ<sub>zz</sub> = 0.26656532 from the same page.
+        The last two lines show that the Racah-normalized <span class="math">ℓ</span> = 1, 2 moments agree with μ and Θ to about 10<sup>−15</sup>.
+        All 25 q<sub><span class="math">ℓ</span>m</sub> agree, to the digits shown, with the values built from the PySCF (<code>cart=True</code>) integrals <code>int1e_r</code> through <code>int1e_rrrr</code> for the same exponents, coefficients, and coordinates.</p>
+      <h2 id="racah"><span class="sec-num">04</span>Racah normalization and Cartesian multipoles</h2>
+      <p>In the literature on intermolecular interactions (such as Stone's textbook <i>The Theory of Intermolecular Forces</i>) and in distributed multipole analysis, multipole moments are usually expressed with Racah-normalized regular solid harmonics.
+        In the Racah normalization, R<sub>10</sub> = z, R<sub>11c</sub> = x, R<sub>21c</sub> = √3 xz, and R<sub>22c</sub> = (√3/2)(x² − y²), and the relation to q<sub><span class="math">ℓ</span>m</sub> is as follows.</p>
+      <p class="formula">Q<sub><span class="math">ℓ</span>m</sub> = (−1)<sup>m</sup> q<sub><span class="math">ℓ</span>m</sub><br>× √((2 − δ<sub>m0</sub>)(<span class="math">ℓ</span> + |m|)! (<span class="math">ℓ</span> − |m|)!)</p>
+      <p>Q<sub><span class="math">ℓ</span>m</sub> (m &gt; 0) corresponds to Q<sub><span class="math">ℓ</span>mc</sub> in Stone's notation, and Q<sub><span class="math">ℓ</span>,−m</sub> to Q<sub><span class="math">ℓ</span>ms</sub>. The <span class="math">ℓ</span> = 1, 2 moments can be expressed with the dipole moment μ and Buckingham's traceless quadrupole moment Θ (<a href="../multipole/moments.html#quadrupole">Section 05 of the Cartesian electric multipole page</a>).</p>
+      <ul>
+        <li><span class="math">ℓ</span> = 1: Q<sub>10</sub> = μ<sub>z</sub>, Q<sub>11</sub> = μ<sub>x</sub>, Q<sub>1,−1</sub> = μ<sub>y</sub></li>
+        <li><span class="math">ℓ</span> = 2: Q<sub>20</sub> = Θ<sub>zz</sub>, Q<sub>21</sub> = (2/√3) Θ<sub>xz</sub>, Q<sub>2,−1</sub> = (2/√3) Θ<sub>yz</sub>, Q<sub>22</sub> = (Θ<sub>xx</sub> − Θ<sub>yy</sub>)/√3, Q<sub>2,−2</sub> = (2/√3) Θ<sub>xy</sub></li>
+      </ul>
+      <p>For <span class="math">ℓ</span> = 3, 4, Q<sub>30</sub> and Q<sub>40</sub> are the same as the traceless octupole Ω<sub>zzz</sub> and hexadecapole Φ<sub>zzzz</sub> in Buckingham's definition.
+        The unit is e a<sub>0</sub><sup><span class="math">ℓ</span></sup>, and the conversion to SI units for <span class="math">ℓ</span> = 1, 2 is the same as on <a href="../multipole/moments.html#quadrupole">the Cartesian page</a>.</p>
+      <h2 id="origin"><span class="sec-num">05</span>Moving the origin</h2>
+      <p>The moments after moving the origin from O to <span class="math">O′</span> can be built from the moments of the same and lower orders at the original origin, without recomputing the integrals.
+        As with W in <a href="#layout">Section 02</a>, define M<sub><span class="math">ℓ</span>m</sub> = q<sub><span class="math">ℓ</span>m</sub> + i q<sub><span class="math">ℓ</span>,−m</sub> (m ≥ 0) and M<sub><span class="math">ℓ</span>,−m</sub> = (−1)<sup>m</sup> M<sub><span class="math">ℓ</span>m</sub>* (and likewise for W<sub><span class="math">ℓ</span>,−m</sub>); the result is the following formula.</p>
+      <p class="formula">M<sub><span class="math">ℓ</span>m</sub>(O′) = Σ<sub>j=0</sub><sup><span class="math">ℓ</span></sup> Σ<sub>k</sub> M<sub>jk</sub>(O) W<sub><span class="math">ℓ</span>−j, m−k</sub>(O − O′)</p>
+      <p>The sum over k runs over the range satisfying |k| ≤ j and |m − k| ≤ <span class="math">ℓ</span> − j. In the normalization of Pérez-Jordá and Yang, this translation formula has no extra coefficients, which is why this normalization is widely used in the fast multipole method.
+        When the q<sub><span class="math">ℓ</span>m</sub> at the origins (0, 0, 0) and (0.3, −0.2, 0.5) are computed with libaoint using the <var>D</var> of the sample code, this formula holds to about 10<sup>−15</sup> for all components with <span class="math">ℓ</span> ≤ 4.</p>
+      <ul>
+        <li><strong>Neutral molecules</strong>: If the total charge is zero, the lowest-order nonzero moment (the dipole for a polar molecule) does not depend on the origin. Higher orders depend on the origin, so report them together with the origin.</li>
+        <li><strong>Recomputing with a different origin</strong>: change the origin with <code>ev.<span class="libaoint-api">set_params</span>(origin)</code> and then call <code class="libaoint-api">compute_matrix</code> to obtain the integrals for the new origin.
+          The values are the same as when the <code class="libaoint-api">Evaluator</code> is created anew. Change settings before sharing the <code class="libaoint-api">Evaluator</code> among multiple threads.</li>
+      </ul>
+      <h2 id="uses"><span class="sec-num">06</span>Other uses</h2>
+      <ul>
+        <li><strong>Intermolecular electrostatic interactions</strong>: When the charge distributions of two molecules do not overlap, the electrostatic interaction energy can be expanded in the multipole moments of both molecules and the distance and relative orientation between them. With spherical components, each <span class="math">ℓ</span> needs only 2<span class="math">ℓ</span> + 1 components.</li>
+        <li><strong>Distributed multipoles and force-field parameters</strong>: Expanding a whole molecule about a single origin converges slowly, so methods such as Stone's distributed multipole analysis (DMA) divide the charge distribution among sites such as atoms and represent it by multipoles with each site as the origin.
+          The parameters of multipole-based force fields such as AMOEBA are derived from such per-atom multipoles. Integrals with an atom as the origin can be computed by changing the origin with <code class="libaoint-api">set_params</code>.</li>
+        <li><strong>Nuclear-coordinate derivatives of multipole moments</strong>: An <code class="libaoint-api">Evaluator</code> of derivative order 1 or 2 computes 6 × 25 or 21 × 25 shell sets, respectively. The order is the same as for the Cartesian multipoles. The <a href="deriv1.html">first-derivative</a> and <a href="deriv2.html">second-derivative</a> pages explain how to use them.</li>
+      </ul>
+      <h2 id="c"><span class="sec-num">07</span>Calling from C</h2>
+      <p>In C, create an <code class="libaoint-api">Evaluator</code> with <code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_SPHEMULTIPOLE</span>, …)</code> and set the origin with <code class="libaoint-api">libaoint_evaluator_set_origin</code>.
+        If you do not set the origin, it is (0, 0, 0). The order of the components written by <code class="libaoint-api">libaoint_evaluator_compute_matrix</code> is the same as in C++. The following example computes q<sub>20</sub>.</p>
+      <pre><code>/* basis is a basis set created with libaoint_basis_create_flat (the same as basis_flat.c in Guide 03) */
+/* Spherical multipole integrals: the 25 components for ℓ = 0–4. Set the origin O with libaoint_evaluator_set_origin */
+const double sph_origin[3] = {0.0, 0.0, 0.0};
+<span class="libaoint-api">libaoint_evaluator_t</span>* sph = <span class="libaoint-api">libaoint_evaluator_create</span>(
+    basis, NULL, <span class="libaoint-api">LIBAOINT_OP_SPHEMULTIPOLE</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0);
+<span class="libaoint-api">libaoint_workspace_t</span>* ws = <span class="libaoint-api">libaoint_workspace_create</span>(0);
+const size_t nbf = <span class="libaoint-api">libaoint_basis_nbf</span>(basis);
+size_t ncomp = 0;                                          /* number of components (25) */
+double* M = NULL;
+if (sph == NULL || ws == NULL
+    || <span class="libaoint-api">libaoint_evaluator_set_origin</span>(sph, sph_origin) != <span class="libaoint-api">LIBAOINT_OK</span>
+    || <span class="libaoint-api">libaoint_evaluator_nshellsets</span>(sph, &amp;ncomp) != <span class="libaoint-api">LIBAOINT_OK</span>
+    || (M = malloc(ncomp * nbf * nbf * sizeof(double))) == NULL
+    || <span class="libaoint-api">libaoint_evaluator_compute_matrix</span>(sph, M, ws) != <span class="libaoint-api">LIBAOINT_OK</span>) {
+    fprintf(stderr, "libaoint: %s\n", <span class="libaoint-api">libaoint_last_error</span>());
+    return 1;
+}
+
+/* q_20: component c = ℓ² + ℓ + m = 6, R_20 = (2z² − x² − y²) / 4 */
+/* Z[a] and R[3a..3a+2] are the atomic number and coordinates of atom a; D is the nbf × nbf density matrix */
+double q20 = 0.0;
+for (int a = 0; a &lt; NATOMS; ++a) {
+    const double x = R[3 * a] - sph_origin[0];
+    const double y = R[3 * a + 1] - sph_origin[1];
+    const double z = R[3 * a + 2] - sph_origin[2];
+    q20 += Z[a] * (2.0 * z * z - x * x - y * y) / 4.0;
+}
+const double* M20 = M + 6 * nbf * nbf;                     /* matrix of component 6 */
+for (size_t i = 0; i &lt; nbf * nbf; ++i) {
+    q20 -= D[i] * M20[i];
+}
+
+free(M);
+<span class="libaoint-api">libaoint_workspace_destroy</span>(ws);
+<span class="libaoint-api">libaoint_evaluator_destroy</span>(sph);</code></pre>
+      <p>With the basis set of <code>basis_flat.c</code> from <a href="../guide/basis-context.html">Guide 03</a> and <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν), you get q<sub>20</sub> = 0.13328266, the same as the sample code of <a href="#sample">Section 03</a>.
+        When compiling, link <code>-lstdc++</code> and <code>-lm</code>, as in Guide 03.</p>
+      <h2 id="algorithm"><span class="sec-num">08</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>If you only want to use libaoint, you can skip this section. The spherical multipole integrals are built by computing the Cartesian multipole integrals up to fourth order and summing them with the polynomial coefficients of R<sub><span class="math">ℓ</span>m</sub>.</p>
+      <ol class="steps">
+        <li><div><strong>Compute the Cartesian moments.</strong> The <a href="../multipole/moments.html#algorithm">algorithm for the Cartesian electric multipoles</a> gives the integrals of the 1 + 3 + 6 + 10 + 15 = 35 components of orders 0–4. The one-dimensional table is built only once per primitive pair.</div></li>
+        <li><div><strong>Transform to spherical components.</strong> Each R<sub><span class="math">ℓ</span>m</sub> is a sum of Cartesian monomials, so the 25 components are formed as linear combinations of the 35 components. There are 56 nonzero coefficients in total (28 for the nine <span class="math">ℓ</span> = 4 components).
+          The coefficients are obtained by bringing the coefficients that transform basis functions to real spherical harmonics to the Racah normalization and multiplying by (−1)<sup>m</sup> / √((2 − δ<sub>m0</sub>)(<span class="math">ℓ</span> + |m|)! (<span class="math">ℓ</span> − |m|)!) (the inverse of the relation in <a href="#racah">Section 04</a>).</div></li>
+        <li><div><strong>Transform the basis functions.</strong> Contraction and the transformation to spherical-harmonic shells are the same as for the other one-electron integrals.</div></li>
+        <li><div><strong>Compute the derivatives.</strong> The derivatives of the Cartesian multipoles (<a href="../multipole/moments.html#algorithm">step 4 of the same section</a>) are computed for the 35 components, and each derivative is transformed to the 25 components with the same coefficients.</div></li>
+      </ol>
+      <p>Take the same two s-type functions a and b as in <a href="../multipole/moments.html#algorithm">the Cartesian electric multipole example</a> (α = β = 1 bohr<sup>−2</sup>, a at the origin, b at 1 bohr on the x axis) and place the origin O at A.
+        Because S = exp(−½), P<sub>x</sub> = ½, <span class="nowrap">⟨a | x² | b⟩</span> = S/2, and <span class="nowrap">⟨a | y² | b⟩</span> = <span class="nowrap">⟨a | z² | b⟩</span> = S/4,
+        we get <span class="nowrap">⟨a | R<sub>11</sub> | b⟩</span> = −P<sub>x</sub> S/2 ≈ −0.1516326649, <span class="nowrap">⟨a | R<sub>20</sub> | b⟩</span> = −S/16 ≈ −0.0379081662, and <span class="nowrap">⟨a | R<sub>22</sub> | b⟩</span> = S/32 ≈ 0.0189540831.</p>
+      <p>The implementation is in <code>spherical_multipole_terms</code> (the transformation coefficients) in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/one_electron.cpp"><code>src/engine/one_electron.cpp</code></a>.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> compares against <code>Operator::sphemultipole</code> of libint2 for all combinations with <span class="math">ℓ</span> ≤ 5, using random origins with each coordinate in the range −3 to 3 bohr.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_libint2_api_engine.cpp"><code>tests/test_libint2_api_engine.cpp</code></a> compares the values of R<sub>00</sub>, R<sub>1m</sub> (three components), and R<sub>20</sub> for s-type functions with analytic formulas,
+        and <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> compares the first and second derivatives with finite differences.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../guide/matrices.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Guide 04: Computing integrals as whole matrices and tensors</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Computing first derivatives of spherical electric multipoles</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

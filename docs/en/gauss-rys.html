@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Two-electron integrals and derivatives by Gauss–Rys quadrature | libaoint</title>
+  <meta name="description" content="Theory and implementation of two-electron integrals and their nuclear-coordinate derivatives by Gauss–Rys quadrature (the Dupuis–Rys–King method). Covers the integral transform of the Coulomb kernel, the direct four-center Obara–Saika vertical recurrence without the HRR, a numerical (dp|ps) example, the Pople–Hehre coordinate rotation and the SO(3) Wigner-D transformation, one-pass derivatives, and the extension to range-separated, geminal, and contact kernels.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../gauss-rys.html">
+  <link rel="alternate" hreflang="en" href="gauss-rys.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../gauss-rys.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="theory.html">Theory and implementation notes</a></li>
+            <li aria-current="page">Gauss–Rys quadrature</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · GAUSS–RYS QUADRATURE</p>
+        <h1>Two-electron integrals and derivatives by Gauss–Rys quadrature</h1>
+        <p class="lead">This page explains the theory of Gauss–Rys quadrature (the Dupuis–Rys–King method), which reduces the six-dimensional two-electron integral to a one-dimensional weighted polynomial integral and evaluates it exactly, at each of <span class="math">N = ⌊L / 2⌋ + 1</span> quadrature points, as a product of 2D integrals along the <span class="math">x, y, z</span> axes, together with libaoint's direct four-center vertical recurrence, coordinate rotation, one-pass derivatives, and extension to various two-electron kernels.</p>
+      </div>
+      <aside class="def-card" aria-label="Factorization formula">
+        <p class="eyebrow">GAUSS–RYS FACTORIZATION</p>
+        <span class="math">(ab|cd) = Σ<sub>α</sub> W′<sub>α</sub> I<sub>x</sub><sup>(α)</sup> I<sub>y</sub><sup>(α)</sup> I<sub>z</sub><sup>(α)</sup></span>
+        <p>Gauss quadrature with N = ⌊L / 2⌋ + 1 points computes the six-dimensional two-electron integral, exactly up to rounding error, as a sum of products of the per-axis 2D integrals I<sub>x</sub>, I<sub>y</sub>, I<sub>z</sub>.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#principle"><span class="toc-num">01</span>Basic principle</a></li>
+        <li><a href="#exactness"><span class="toc-num">02</span>Exactness</a></li>
+        <li><a href="#vrr"><span class="toc-num">03</span>4-center VRR</a></li>
+        <li><a href="#walkthrough"><span class="toc-num">04</span>(dp|ps) example</a></li>
+        <li><a href="#backends"><span class="toc-num">05</span>Coordinate rotation and SIMD</a></li>
+        <li><a href="#derivatives"><span class="toc-num">06</span>One-pass derivatives</a></li>
+        <li><a href="#kernels"><span class="toc-num">07</span>Other two-electron kernels</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>Implementation and references</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="principle" aria-labelledby="principle-title">
+      <h2 class="section-title" id="principle-title"><span class="sec-num">01</span>Basic principle and role in libaoint</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">N = ⌊L/2⌋ + 1</span><span class="acc-stat-label">Number of quadrature points (for total angular momentum L ≤ 24, at most 13 points integrate polynomials in t² exactly)</span></li>
+        <li><span class="acc-stat-value">Direct 4-center VRR</span><span class="acc-stat-label">Builds [l<sub>d</sub>+1][l<sub>c</sub>+1][l<sub>b</sub>+1][l<sub>a</sub>+1] directly, without the subtractions of the horizontal recurrence relation (HRR)</span></li>
+        <li><span class="acc-stat-value">Two coordinate frames</span><span class="acc-stat-label">Automatically selects between Global Direct in the original frame and Pople–Hehre rotation + SO(3) Wigner-D</span></li>
+        <li><span class="acc-stat-value">One-pass derivatives</span><span class="acc-stat-label">Builds first and second derivatives all at once from an extended four-center VRR table and recovers one center by translational invariance</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 From the integral transform of the Coulomb operator to polynomial quadrature</h3>
+        <p>Despite the name “quadrature,” Gauss–Rys quadrature (also called the DRK method, after the initials of its inventors Dupuis, Rys, and King) is not a numerical approximation. It exploits the fact that, once the Coulomb interaction <span class="math">1 / r<sub>12</sub></span> is rewritten as an integral representation over Gaussians, the six-dimensional spatial integral can be carried out analytically and the remaining one-dimensional integrand is <strong>exactly the product of a polynomial and an exponential weight</strong>.</p>
+        <ol class="steps">
+          <li><div><strong>Gaussian integral representation of the Coulomb kernel.</strong> For the interelectronic distance <span class="math">r<sub>12</sub> = |r<sub>1</sub> − r<sub>2</sub>|</span>, substitute the following identity, which corresponds to a Laplace transform:
+            <p class="formula">1 / r<sub>12</sub> = (2 / √π) ∫<sub>0</sub><sup>∞</sup> exp(−u<sup>2</sup> r<sub>12</sub><sup>2</sup>) du</p>
+            As a result, <span class="math">r<sub>12</sub><sup>2</sup> = (x<sub>1</sub> − x<sub>2</sub>)<sup>2</sup> + (y<sub>1</sub> − y<sub>2</sub>)<sup>2</sup> + (z<sub>1</sub> − z<sub>2</sub>)<sup>2</sup></span> in the exponent separates into a sum over <span class="math">x, y, z</span>.</div></li>
+          <li><div><strong>Gaussian product theorem and separation into three axes.</strong> For the bra primitive Gaussian pair (centers <span class="math">A, B</span>, exponents <span class="math">α, β</span>) and the ket pair (centers <span class="math">C, D</span>, exponents <span class="math">γ, δ</span>), define
+            <p class="formula">p = α + β, P = (αA + βB) / p, K<sub>AB</sub> = exp(−αβ |A − B|<sup>2</sup> / p)<br>q = γ + δ, Q = (γC + δD) / q, K<sub>CD</sub> = exp(−γδ |C − D|<sup>2</sup> / q)</p>
+            Then, for a fixed <span class="math">u</span>, the six-dimensional spatial integral separates into a product of two-electron one-dimensional Gaussian integrals along each of the <span class="math">x, y, z</span> axes.</div></li>
+          <li><div><strong>Change of variable to the bounded interval [0, 1].</strong> Introduce the reduced exponent <span class="math">ρ = pq / (p + q)</span> and <span class="math">T = ρ |P − Q|<sup>2</sup></span>, and map <span class="math">u ∈ [0, ∞)</span> by
+            <p class="formula">t<sup>2</sup> = u<sup>2</sup> / (ρ + u<sup>2</sup>), du = √ρ / [ 2 (1 − t<sup>2</sup>)<sup>3/2</sup> ] dt</p>
+            onto <span class="math">t ∈ [0, 1]</span>. The factor <span class="math">(p + q)<sup>−3/2</sup> (1 − t<sup>2</sup>)<sup>3/2</sup></span> that arises from the spatial integration and the Jacobian cancel each other, and the integral over a primitive quartet takes the following form.
+            <p class="formula">(ab|cd) = pref · ∫<sub>0</sub><sup>1</sup> I<sub>x</sub>(t<sup>2</sup>) I<sub>y</sub>(t<sup>2</sup>) I<sub>z</sub>(t<sup>2</sup>) exp(−T t<sup>2</sup>) dt<br>pref = [ 2π<sup>5/2</sup> / (pq √(p + q)) ] K<sub>AB</sub> K<sub>CD</sub></p></div></li>
+          <li><div><strong>The integrand is a polynomial in t<sup>2</sup>.</strong> The factor <span class="math">I<sub>λ</sub>(i, j, k, l; t<sup>2</sup>)</span> for each axis <span class="math">λ ∈ {x, y, z}</span> (the “2D integral” whose powers along the <span class="math">λ</span> axis on the four centers are <span class="math">i, j, k, l</span>, with <span class="math">I<sub>λ</sub>(0, 0, 0, 0; t<sup>2</sup>) = 1</span>) is, by the recurrence relations described below, a polynomial in <span class="math">t<sup>2</sup></span> of degree at most <span class="math">i + j + k + l</span>. The product over the three axes, <span class="math">P<sub>L</sub>(t<sup>2</sup>) = I<sub>x</sub> I<sub>y</sub> I<sub>z</sub></span>, is therefore a polynomial in <span class="math">t<sup>2</sup></span> of degree at most <span class="math">L = l<sub>a</sub> + l<sub>b</sub> + l<sub>c</sub> + l<sub>d</sub></span>.</div></li>
+          <li><div><strong>Exact evaluation by Gauss–Rys quadrature.</strong> Take the polynomial that is orthogonal with respect to the weight function <span class="math">exp(−T t<sup>2</sup>)</span> on the interval <span class="math">[0, 1]</span> (the Rys polynomial). With the squares <span class="math">t<sub>α</sub><sup>2</sup> ∈ (0, 1)</span> of its <span class="math">N</span> positive roots and the weights <span class="math">W<sub>α</sub> &gt; 0</span>, any polynomial in <span class="math">t<sup>2</sup></span> of degree <span class="math">2N − 1</span> or less is integrated exactly. Choosing the smallest number of points that satisfies <span class="math">2N − 1 ≥ L</span>,
+            <p class="formula">N = ⌊L / 2⌋ + 1</p>
+            makes the six-dimensional integral exactly equal to the following finite sum.
+            <p class="formula">(ab|cd) = pref · Σ<sub>α=1</sub><sup>N</sup> W<sub>α</sub> I<sub>x</sub>(a<sub>x</sub>, b<sub>x</sub>, c<sub>x</sub>, d<sub>x</sub>; t<sub>α</sub><sup>2</sup>)<br> × I<sub>y</sub>(a<sub>y</sub>, b<sub>y</sub>, c<sub>y</sub>, d<sub>y</sub>; t<sub>α</sub><sup>2</sup>) I<sub>z</sub>(a<sub>z</sub>, b<sub>z</sub>, c<sub>z</sub>, d<sub>z</sub>; t<sub>α</sub><sup>2</sup>)</p></div></li>
+        </ol>
+
+        <h3>1.2 Division of roles with the PH+MD method</h3>
+        <p>Because the weight function <span class="math">exp(−T t<sup>2</sup>)</span> depends on the parameter <span class="math">T</span>, the quadrature points <span class="math">t<sub>α</sub><sup>2</sup>(T)</span> and the weights <span class="math">W<sub>α</sub>(T)</span> change for every combination of primitive pairs (for the fast way to compute them and the details of the 154-interval Chebyshev tables, see <a href="rys-quadrature.html">Computing the roots and weights of Rys polynomials</a>). In return, once <span class="math">(t<sub>α</sub><sup>2</sup>, W<sub>α</sub>)</span> are available, any combination of angular momenta can be computed with the same compact loop structure.</p>
+        <ul>
+          <li><strong>Low angular momentum (all shells d or lower and <span class="math">L ≤ 6</span>)</strong>: libaoint uses the <a href="phmd.html">PH+MD method</a> (<a href="eri/jk.html#algorithm">algorithm for electron repulsion integrals</a>), symbolically expanded straight-line code based on the method of Ishimura and Nagase (<em>Theor. Chem. Acc.</em> <strong>120</strong>, 185–189 (2008)), which combines the Pople–Hehre coordinate rotation with the <a href="mcmurchie-davidson.html">McMurchie–Davidson method</a>.</li>
+          <li><strong>High angular momentum (quartets containing g-, h-, or i-type shells)</strong>: instead of the generated-code approach, whose expanded expressions become enormous, libaoint uses Gauss–Rys quadrature (Direct Rys), whose code size is constant regardless of angular momentum and whose intermediate arrays are small.</li>
+          <li><strong>Boundary region (quartets containing f-type shells or with <span class="math">L ≥ 7</span>)</strong>: from the numbers of primitive pairs that survive screening, <span class="math">(K<sub>bra</sub>, K<sub>ket</sub>)</span>, and from whether the four centers are coplanar, <code>prefer_phmd_quartet_k</code> and <code>evaluate_rys_direct_cost_envelope</code> (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a>) estimate the run time and automatically select the faster path.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="exactness" aria-labelledby="exactness-title">
+      <h2 class="section-title" id="exactness-title"><span class="sec-num">02</span>Exactness of the quadrature and its relation to the Boys function and (ss|ss)</h2>
+      <div class="prose acc-prose">
+        <h3>2.1 The Boys function compressed into N points</h3>
+        <p>Applying the quadrature formula to the monomial <span class="math">p(t<sup>2</sup>) = (t<sup>2</sup>)<sup>m</sup></span> immediately gives the relation between the Boys function <span class="math">F<sub>m</sub>(T)</span> and the roots and weights.</p>
+        <p class="formula">F<sub>m</sub>(T) = ∫<sub>0</sub><sup>1</sup> t<sup>2m</sup> exp(−T t<sup>2</sup>) dt = Σ<sub>α=1</sub><sup>N</sup> W<sub>α</sub> (t<sub>α</sub><sup>2</sup>)<sup>m</sup> (0 ≤ m ≤ 2N − 1)</p>
+        <p>In particular, for <span class="math">m = 0</span> we have <span class="math">Σ<sub>α=1</sub><sup>N</sup> W<sub>α</sub> = F<sub>0</sub>(T)</span>. Whereas the McMurchie–Davidson method builds the three-dimensional table of Hermite Coulomb integrals <span class="math">R<sub>tuv</sub></span> from <span class="math">F<sub>0</sub>(T), …, F<sub>L</sub>(T)</span>, Gauss–Rys quadrature compresses the information in <span class="math">F<sub>0</sub>, …, F<sub>2N−1</sub></span> in advance into <span class="math">N</span> pairs <span class="math">(t<sub>α</sub><sup>2</sup>, W<sub>α</sub>)</span> and replaces it with recurrence relations at each point that are independent in <span class="math">x, y, z</span>.</p>
+        <p>For the parameters of the <span class="math">(dp|ps)</span> quartet treated in Section 4 (<span class="math">L = 4 → N = 3</span>, <span class="math">T = 2.91355418179068</span>), the table below shows the moments computed from the three points returned by the current <code>roots_weights(3, T, t2, W)</code> and compares them with the quadruple-precision Boys function.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 2-1. Moment reproduction by the N = 3 quadrature (T = 2.91355418179068; exact up to degree 2N − 1 = 5)</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Comparison of the moments of the N = 3 quadrature with the Boys function">
+        <thead>
+          <tr><th scope="col" class="num">Degree m</th><th scope="col" class="num">Σ<sub>α=1</sub><sup>3</sup> W<sub>α</sub> (t<sub>α</sub><sup>2</sup>)<sup>m</sup></th><th scope="col" class="num">F<sub>m</sub>(T) (quadruple precision)</th><th scope="col" class="num">Relative error</th><th scope="col">Verdict</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">0</td><td class="num">5.110049618773493e−01</td><td class="num">5.110049618773496e−01</td><td class="num">2.6e−17</td><td>Exact (m ≤ 5)</td></tr>
+          <tr><td class="num">1</td><td class="num">7.837892767579881e−02</td><td class="num">7.837892767579892e−02</td><td class="num">4.9e−17</td><td>Exact (m ≤ 5)</td></tr>
+          <tr><td class="num">2</td><td class="num">3.103671921884073e−02</td><td class="num">3.103671921884079e−02</td><td class="num">1.4e−16</td><td>Exact (m ≤ 5)</td></tr>
+          <tr><td class="num">3</td><td class="num">1.731581650955025e−02</td><td class="num">1.731581650955030e−02</td><td class="num">2.5e−16</td><td>Exact (m ≤ 5)</td></tr>
+          <tr><td class="num">4</td><td class="num">1.148567256720009e−02</td><td class="num">1.148567256720012e−02</td><td class="num">3.6e−16</td><td>Exact (m ≤ 5)</td></tr>
+          <tr><td class="num">5</td><td class="num">8.424177680036775e−03</td><td class="num">8.424177680036798e−03</td><td class="num">4.5e−16</td><td>Exact (m ≤ 5)</td></tr>
+          <tr><td class="num"><strong>6</strong></td><td class="num">6.502088908730406e−03</td><td class="num">6.587057455655570e−03</td><td class="num"><strong>1.3e−02</strong></td><td>Not covered (m = 2N)</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>For <span class="math">m ≤ 5</span> the values agree to within double-precision rounding error (<span class="math">10<sup>−17</sup>–10<sup>−16</sup></span>), and a difference of about <span class="math">1.3 %</span> appears the moment <span class="math">m = 6</span> is reached. Because the polynomials that occur in an <span class="math">L = 4</span> quartet have degree at most 4, <span class="math">N = 3</span> points give all components accurately to machine precision.</p>
+
+        <h3>2.2 The smallest example: (ss|ss) as a one-point quadrature</h3>
+        <p>When all four shells are s-type (<span class="math">L = 0</span>), the quadrature has <span class="math">N = 1</span> point, and with <span class="math">I<sub>x</sub> = I<sub>y</sub> = I<sub>z</sub> = 1</span> and <span class="math">W<sub>1</sub> = F<sub>0</sub>(T)</span> it coincides directly with the closed-form expression <span class="math">(ss|ss) = pref · W<sub>1</sub> = pref · F<sub>0</sub>(T)</span>.</p>
+        <p>For <span class="math">(aa|bb)</span> with the same normalized s-type functions <span class="math">a, b</span> as on <a href="eri/jk.html#algorithm">the electron repulsion integral page</a> (exponent <span class="math">1 bohr<sup>−2</sup></span>, distance between centers <span class="math">1 bohr</span>), <span class="math">p = q = 2</span>, <span class="math">ρ = 1</span>, <span class="math">T = 1</span>, and the prefactor including normalization is <span class="math">pref = 2 / √π ≈ 1.128379167095513</span>; <code>roots_weights(1, 1.0, &amp;t2, &amp;W)</code> returns <span class="math">t<sub>1</sub><sup>2</sup> ≈ 0.253704101803684</span> and <span class="math">W<sub>1</sub> ≈ 0.746824132812427 = (√π / 2) erf(1)</span>, which gives <span class="math">(aa|bb) = pref · W<sub>1</sub> = erf(1) ≈ 0.842700792949715</span>.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="vrr" aria-labelledby="vrr-title">
+      <h2 class="section-title" id="vrr-title"><span class="sec-num">03</span>Direct four-center Obara–Saika vertical recurrence without the HRR</h2>
+      <div class="prose acc-prose">
+        <h3>3.1 Why the horizontal recurrence relation (HRR) is not used</h3>
+        <p>Classical implementations of Rys quadrature (in the style of Head-Gordon–Pople or Lindh–Ryu–Liu) first use the vertical recurrence relation (VRR) to build a two-index table <span class="math">I(n, m)</span> (<span class="math">n ≤ l<sub>a</sub> + l<sub>b</sub></span>, <span class="math">m ≤ l<sub>c</sub> + l<sub>d</sub></span>) in which the angular momentum is gathered on one center of each side, and then apply the horizontal recurrence relation (HRR)</p>
+        <p class="formula">I(i, j + 1, k, l) = I(i + 1, j, k, l) + (A<sub>λ</sub> − B<sub>λ</sub>) I(i, j, k, l)</p>
+        <p>repeatedly to move angular momentum to centers <span class="math">B, D</span>. However, when <span class="math">j, l</span> become large for high angular momentum (g-, h-, i-type) or its derivatives, terms of opposite sign and terms of similar magnitude are added and subtracted over many stages, which amplifies the cancellation of significant digits (loss of significance) that comes with <span class="math">|A − B|<sup>j</sup></span>.</p>
+        <p>libaoint's Direct Rys engine (<code>build_direct_rys_axis_simd_seeded</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_internal.hpp"><code>src/engine/rys_direct_internal.hpp</code></a>) <strong>does not use this HRR at all</strong>: it runs Obara–Saika-type vertical recurrences for all four centers directly from exponent-weighted relative displacements and writes the results straight into a compact array of exactly the required size <span class="math">[l<sub>d</sub> + 1][l<sub>c</sub> + 1][l<sub>b</sub> + 1][l<sub>a</sub> + 1]</span>. This keeps the accuracy at the rounding-error level even for integrals and derivatives of high angular momentum (for the measured accuracy, see <a href="accuracy.html#cause">Accuracy verification, Section 06</a>).</p>
+
+        <h3>3.2 Recurrence coefficients and origin-independent relative displacements</h3>
+        <p>The primitive-pair preprocessing (<code>prepare_direct_pairs_in_frame</code>) computes the relative displacements directly from the intercenter vectors <span class="math">A − B</span> and <span class="math">C − D</span> and the exponent ratios, to avoid the rounding caused by subtracting absolute coordinates as in <span class="math">P − A</span>.</p>
+        <p class="formula">P − A = −(β / p)(A − B), P − B = +(α / p)(A − B)<br>Q − C = −(δ / q)(C − D), Q − D = +(γ / q)(C − D)</p>
+        <p>With <span class="math">x = t<sub>α</sub><sup>2</sup></span> denoting the squared root of a quadrature point, the three axis-independent second-order coefficients <span class="math">b<sub>00</sub>, b<sub>10</sub>, b′<sub>01</sub></span> and the four first-order coefficients <span class="math">c<sub>A</sub>, c<sub>B</sub>, c<sub>C</sub>, c<sub>D</sub></span> for each axis <span class="math">λ ∈ {x, y, z}</span> are all linear in <span class="math">x</span>.</p>
+        <p class="formula">b<sub>00</sub> = x / [ 2(p + q) ] = ρx / (2pq)<br>b<sub>10</sub> = [ 1 − (ρ / q)x ] / (2q), b′<sub>01</sub> = [ 1 − (ρ / p)x ] / (2p)</p>
+        <p class="formula">c<sub>A</sub> = (P<sub>λ</sub> − A<sub>λ</sub>) − (ρ / p)(P<sub>λ</sub> − Q<sub>λ</sub>) x<br>c<sub>B</sub> = (P<sub>λ</sub> − B<sub>λ</sub>) − (ρ / p)(P<sub>λ</sub> − Q<sub>λ</sub>) x<br>c<sub>C</sub> = (Q<sub>λ</sub> − C<sub>λ</sub>) + (ρ / q)(P<sub>λ</sub> − Q<sub>λ</sub>) x<br>c<sub>D</sub> = (Q<sub>λ</sub> − D<sub>λ</sub>) + (ρ / q)(P<sub>λ</sub> − Q<sub>λ</sub>) x</p>
+        <p>As <span class="math">x → 0</span>, <span class="math">b<sub>00</sub> → 0</span>, <span class="math">c<sub>A</sub> → P<sub>λ</sub> − A<sub>λ</sub></span>, and so on, so the relations degenerate into the Obara–Saika recurrences for one-electron overlap integrals with bra and ket decoupled; the larger <span class="math">x</span> is for a root, the more strongly the pull along the <span class="math">P − Q</span> direction and the bra–ket coupling term <span class="math">b<sub>00</sub></span> act.</p>
+
+        <h3>3.3 The four steps of the four-center vertical recurrence</h3>
+        <p>The array <code>I[l][k][j][i]</code> (indices <span class="math">i ≤ l<sub>a</sub>, j ≤ l<sub>b</sub>, k ≤ l<sub>c</sub>, l ≤ l<sub>d</sub></span>, with <span class="math">i</span> the innermost, contiguous index) is filled with FMA (fused multiply-add) in the following order, starting from the seed <span class="math">I(0, 0, 0, 0) = seed</span> (normally <span class="math">1</span> on two axes and <span class="math">pref · W<sub>α</sub></span> on the remaining axis). Terms that contain an out-of-range index (a negative degree) are taken to be 0.</p>
+        <ol class="steps">
+          <li><div><strong>Raise the degree <span class="math">l</span> on center D (<span class="math">i = j = k = 0</span>).</strong>
+            <p class="formula">I(0, 0, 0, l + 1) = c<sub>D</sub> I(0, 0, 0, l) + l b<sub>10</sub> I(0, 0, 0, l − 1)</p></div></li>
+          <li><div><strong>Raise the degree <span class="math">k</span> on center C (<span class="math">i = j = 0</span>).</strong> The coupling term <span class="math">l b<sub>10</sub></span> with <span class="math">D</span>, which belongs to the same electron 2, is added.
+            <p class="formula">I(0, 0, k + 1, l) = c<sub>C</sub> I(0, 0, k, l) + k b<sub>10</sub> I(0, 0, k − 1, l)<br> + l b<sub>10</sub> I(0, 0, k, l − 1)</p></div></li>
+          <li><div><strong>Raise the degree <span class="math">j</span> on center B with <span class="math">i = 0</span>.</strong> The bridge terms <span class="math">k b<sub>00</sub></span> and <span class="math">l b<sub>00</sub></span>, which connect electron 1 and electron 2, come in.
+            <p class="formula">I(0, j + 1, k, l) = c<sub>B</sub> I(0, j, k, l) + j b′<sub>01</sub> I(0, j − 1, k, l)<br> + k b<sub>00</sub> I(0, j, k − 1, l) + l b<sub>00</sub> I(0, j, k, l − 1)</p></div></li>
+          <li><div><strong>Raise the degree <span class="math">i</span> on center A in the innermost loop (for any <span class="math">j, k, l</span>).</strong> The values are written sequentially to contiguous addresses while the two preceding elements are kept in registers.
+            <p class="formula">I(i + 1, j, k, l) = c<sub>A</sub> I(i, j, k, l) + i b′<sub>01</sub> I(i − 1, j, k, l)<br> + j b′<sub>01</sub> I(i, j − 1, k, l)<br> + k b<sub>00</sub> I(i, j, k − 1, l) + l b<sub>00</sub> I(i, j, k, l − 1)</p></div></li>
+        </ol>
+        <p><strong>Automatic reduction for coincident-center pairs</strong>: when <span class="math">A<sub>λ</sub> = B<sub>λ</sub></span> along an axis (or <span class="math">l<sub>a</sub> = 0</span>), <span class="math">c<sub>A</sub> = c<sub>B</sub></span> and the values depend only on the sum <span class="math">i + j ∈ [0, l<sub>a</sub> + l<sub>b</sub>]</span>, so the engine switches to the dedicated three-index recurrence <code>build_direct_rys_axis_3idx_ket_vrr</code>. On an axis where <span class="math">C<sub>λ</sub> = D<sub>λ</sub></span> (or <span class="math">l<sub>c</sub> = 0</span>) also holds, it reduces further to a two-index recurrence and performs no unnecessary iterations.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="walkthrough" aria-labelledby="walkthrough-title">
+      <h2 class="section-title" id="walkthrough-title"><span class="sec-num">04</span>End-to-end numerical example of the four-center VRR for a (dp|ps) quartet</h2>
+      <div class="prose acc-prose">
+        <p>Using the same single primitive quartet <span class="math">(dp|ps)</span> as in <a href="rys-quadrature.html#n3-direct-example">Computing the roots and weights of Rys polynomials (Sections 2.5 and 7.3)</a> (unnormalized: <span class="math">A = (0, 0, 0), α = 1.8, l<sub>a</sub> = 2</span>; <span class="math">B = (0.5, −0.3, 1.1), β = 1.1, l<sub>b</sub> = 1</span>; <span class="math">C = (1.4, 0.9, −0.4), γ = 1.2, l<sub>c</sub> = 1</span>; <span class="math">D = (2.1, −0.6, 0.7), δ = 0.7, l<sub>d</sub> = 0</span>), this section follows numerically how the integral components are assembled without the HRR.</p>
+        <ul>
+          <li>Pair quantities: <span class="math">p = 2.9</span>, <span class="math">q = 1.9</span>, <span class="math">ρ = pq / (p + q) = 5.51 / 4.8 ≈ 1.147916666666667</span></li>
+          <li>Gaussian overlap factors and prefactor: <span class="math">K<sub>AB</sub> ≈ 0.347053663176359</span>, <span class="math">K<sub>CD</sub> ≈ 0.174415344044015</span>, <span class="math">pref ≈ 0.175434006438916</span></li>
+          <li>Quadrature parameter and number of points: <span class="math">T = ρ |P − Q|<sup>2</sup> ≈ 2.913554181790684</span>, <span class="math">L = 2 + 1 + 1 + 0 = 4 → N = 3</span></li>
+        </ul>
+        <p>At the first quadrature point (<span class="math">t<sub>1</sub><sup>2</sup> = 0.03859170504865120</span>, <span class="math">W<sub>1</sub> = 0.3497883256697042</span>), the recurrence coefficients for the <span class="math">x</span> axis are</p>
+        <p class="formula">c<sub>A</sub> = 0.212083828580718, c<sub>B</sub> = −0.287916171419282<br>c<sub>C</sub> = 0.223661524797852, b′<sub>01</sub> = 0.169780020129582<br>b<sub>10</sub> = 0.257022152157835, b<sub>00</sub> = 0.004019969275901</p>
+        <p>Since <span class="math">l<sub>d</sub> = 0</span>, the four-center VRR table <span class="math">I<sub>x</sub><sup>(1)</sup>(i, j, k, 0)</span>, of size <span class="math">1 × 2 × 2 × 3 = 12</span> elements, is obtained directly as follows (unlike the conventional HRR approach, there is no need to build an f-type auxiliary stage with <span class="math">i = 3</span> and then subtract).</p>
+      </div>
+
+      <h3 class="acc-caption">Table 4-1. Four-center VRR table I<sub>x</sub><sup>(1)</sup>(i, j, k, 0) for the x axis at the first quadrature point (α = 1)</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Four-center VRR table for the x axis at the first quadrature point">
+        <thead>
+          <tr><th scope="col" class="num">ket k</th><th scope="col" class="num">bra j</th><th scope="col" class="num">i = 0</th><th scope="col" class="num">i = 1</th><th scope="col" class="num">i = 2</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">0</td><td class="num">0</td><td class="num">1.000000000000000e+00</td><td class="num">2.120838285807175e−01</td><td class="num">2.147595704750372e−01</td></tr>
+          <tr><td class="num">0</td><td class="num">1</td><td class="num">−2.879161714192824e−01</td><td class="num">1.087176561846784e−01</td><td class="num">1.018244006436381e−02</td></tr>
+          <tr><td class="num">1</td><td class="num">0</td><td class="num">2.236615247978522e−01</td><td class="num">5.145496176123075e−02</td><td class="num">4.973859394699856e−02</td></tr>
+          <tr><td class="num">1</td><td class="num">1</td><td class="num">−6.037580063769535e−02</td><td class="num">2.401111306638319e−02</td><td class="num">4.014830221194515e−03</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>For example, the component <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span> has the powers <span class="math">(i, j, k, l) = (2, 1, 1, 0)</span> along the <span class="math">x</span> axis and <span class="math">(0, 0, 0, 0)</span> for all powers along the <span class="math">y, z</span> axes (<span class="math">I<sub>y</sub> = I<sub>z</sub> = 1</span>), so it is obtained simply by multiplying <span class="math">I<sub>x</sub><sup>(α)</sup>(2, 1, 1, 0)</span> at the three quadrature points by the weights <span class="math">W<sub>α</sub></span>, summing, and multiplying once by the prefactor <span class="math">pref</span>.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 4-2. Computing (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) as a weighted sum over the three quadrature points</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Three-point quadrature sum for (d_xx p_x | p_x s)">
+        <thead>
+          <tr><th scope="col" class="num">α</th><th scope="col" class="num">Root t<sub>α</sub><sup>2</sup></th><th scope="col" class="num">Weight W<sub>α</sub></th><th scope="col" class="num">I<sub>x</sub><sup>(α)</sup>(2, 1, 1, 0)</th><th scope="col" class="num">pref · W<sub>α</sub> · I<sub>x</sub><sup>(α)</sup></th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="num">1</td><td class="num">0.03859170504865120</td><td class="num">0.3497883256697042</td><td class="num">4.014830221194515e−03</td><td class="num">2.463653780388598e−04</td></tr>
+          <tr><td class="num">2</td><td class="num">0.3343827654087171</td><td class="num">0.1378511751369834</td><td class="num">1.454998613194541e−02</td><td class="num">3.518677618684369e−04</td></tr>
+          <tr><td class="num">3</td><td class="num">0.8039619919391553</td><td class="num">0.02336546107066204</td><td class="num">−2.659560622157366e−02</td><td class="num">−1.090082512745456e−04</td></tr>
+          <tr><th scope="row" colspan="4">Total (d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</th><td class="num"><strong>4.892248886327511e−04</strong></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>A cross-check that computes all <span class="math">6 × 3 × 3 × 1 = 54</span> Cartesian components with an independent McMurchie–Davidson implementation (<span class="math">E × R</span> contraction) gives a maximum absolute difference of <span class="math">6.9 × 10<sup>−18</sup></span> and a maximum relative difference of <span class="math">3.3 × 10<sup>−15</sup></span>: all components agree to within double-precision rounding error.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="backends" aria-labelledby="backends-title">
+      <h2 class="section-title" id="backends-title"><span class="sec-num">05</span>Two coordinate-frame backends and SIMD vectorization</h2>
+      <div class="prose acc-prose">
+        <p>The Direct Rys backend for integral values (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a>) provides two paths, one that computes directly in the original frame and one that reduces the number of components with the Pople–Hehre coordinate rotation, and selects the faster one for each quartet.</p>
+
+        <h3>5.1 Global Direct Rys and four-lane ket SIMD</h3>
+        <p><code>contract_rys_cart_from_pairs_full_direct</code> performs no coordinate rotation and assembles the four-center VRR tables in the original frame.</p>
+        <ul>
+          <li><strong>SIMD parallelization over four ket primitive pairs</strong>: for one bra primitive pair, four ket primitive pairs are packed into four-lane double-precision SIMD (AVX2 <code>Vec4d</code> / AArch64 NEON), and the four-center VRR for <span class="math">I<sub>x</sub>, I<sub>y</sub>, I<sub>z</sub></span> and the sum of products over the roots proceed for the four pairs simultaneously.</li>
+          <li><strong>Four-root batches and folding in the prefactor</strong>: the quadrature points are grouped into batches of four, and <span class="math">pref · W<sub>α</sub></span> is folded in advance into the <span class="math">I<sub>y</sub></span> seed <span class="math">I<sub>y</sub>(0, 0, 0, 0)</span>, which saves an extra multiplication and rounding in the sum of products over the three axes.</li>
+          <li><strong>Representative-component contraction for coincident-center pairs</strong>: for a pair with <span class="math">A = B</span> or <span class="math">C = D</span>, all Cartesian component pairs <span class="math">(a, b)</span> with the same sum of axis powers <span class="math">a + b</span> have the same integral value, so the lazily initialized and cached <code>CompactDirectRysPlan</code> computes only the <span class="math">n<sub>cart</sub>(l<sub>a</sub> + l<sub>b</sub>)</span> representative components and expands them.</li>
+        </ul>
+
+        <h3>5.2 Pople–Hehre Cylindrical Direct Rys and SO(3) Wigner-D rotation</h3>
+        <p><code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code> combines Gauss–Rys quadrature with the same Ishimura–Nagase-style Pople–Hehre coordinate rotation (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a>) as the PH+MD method.</p>
+        <ul>
+          <li><strong>Reducing the recurrences and representative components by axial symmetry</strong>: taking <span class="math">A − B</span> as the <span class="math">z</span> axis and choosing the <span class="math">y</span> axis perpendicular to both <span class="math">A − B</span> and <span class="math">C − D</span> gives <span class="math">A<sub>x</sub> = B<sub>x</sub> = 0</span>, <span class="math">A<sub>y</sub> = B<sub>y</sub> = 0</span>, and <span class="math">C<sub>y</sub> = D<sub>y</sub></span> in the rotated frame. The bra factors for the <span class="math">x, y</span> axes are therefore determined by the degree sums <span class="math">(a<sub>x</sub> + b<sub>x</sub>, a<sub>y</sub> + b<sub>y</sub>)</span> alone, and the recurrence simplifies to a three-index VRR for the <span class="math">x</span> axis and a two-index VRR for the <span class="math">y</span> axis. The number of independent representative components of the bra pair drops from <span class="math">n<sub>cart</sub>(l<sub>a</sub>) n<sub>cart</sub>(l<sub>b</sub>)</span> to <span class="math">(l<sub>a</sub> + 1)(l<sub>b</sub> + 1)(l<sub>a</sub> + l<sub>b</sub> + 2) / 2</span> (for example, <span class="math">100 → 64</span> for an <span class="math">(ff)</span> pair, <span class="math">225 → 125</span> for a <span class="math">(gg)</span> pair, and <span class="math">784 → 343</span> for an <span class="math">(ii)</span> pair; for the derivation and the details of the sparse CSR projection table <code>BraCylTable</code>, see <a href="cylindrical-symmetry.html">Reducing independent components with the axial symmetry of the Pople–Hehre rotation</a>).</li>
+          <li><strong>SO(3) Wigner-D back-rotation for real spherical harmonic output</strong>: when all four shells are real spherical harmonics, the engine does not go back to the huge four-center Cartesian tensor and then rotate it; instead it projects directly onto the <span class="math">(2l<sub>a</sub> + 1)(2l<sub>b</sub> + 1)(2l<sub>c</sub> + 1)(2l<sub>d</sub> + 1)</span> real spherical harmonic components in the rotated frame by a sparse azimuthal transformation, and rotates back to the original frame with the real Wigner <span class="math">D</span> matrices, <span class="math">(2l + 1) × (2l + 1)</span> for each shell (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a>).</li>
+          <li><strong>Selection by a cost-envelope model</strong>: <code>evaluate_rys_direct_cost_envelope</code> compares the “fixed cost of the rotation and back-transformation” with the “cost per primitive pair of the sum of products over representative components,” including the orientation with bra and ket swapped, and selects the fastest combination (for how all 406 types are assigned and for the cost formulas, see <a href="eri-dispatch.html">Path selection for two-electron integrals and the 28×28 dispatch table</a>).</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="derivatives" aria-labelledby="derivatives-title">
+      <h2 class="section-title" id="derivatives-title"><span class="sec-num">06</span>One-pass Direct Rys derivatives and the choice of the dropped center</h2>
+      <div class="prose acc-prose">
+        <h3>6.1 Assembling everything at once from an extended four-center VRR table</h3>
+        <p>The derivative of a primitive Gaussian with respect to its center coordinates can be written as a linear combination of Gaussians on the same center with the angular momentum raised and lowered.</p>
+        <p class="formula">∂g<sub>a</sub> / ∂A<sub>λ</sub> = 2α g<sub>a+1λ</sub> − a<sub>λ</sub> g<sub>a−1λ</sub><br>∂<sup>2</sup>g<sub>a</sub> / ∂A<sub>λ</sub><sup>2</sup> = 4α<sup>2</sup> g<sub>a+2λ</sub> − 2α (2a<sub>λ</sub> + 1) g<sub>a</sub> + a<sub>λ</sub>(a<sub>λ</sub> − 1) g<sub>a−2λ</sub></p>
+        <p>Instead of evaluating the raised and lowered quartets separately many times over, the one-pass Direct Rys derivative engine (<code>compute_rys_quartet_deriv1_direct</code> and <code>compute_rys_quartet_deriv2_direct</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a>) builds, just once for each root of a quadrature with <span class="math">N = ⌊(L + d) / 2⌋ + 1</span> points (derivative order <span class="math">d ∈ {1, 2}</span>), an extended four-center VRR table with <code>build_direct_rys_axis_simd_seeded</code> in which only the maximum degree of the directly differentiated centers is widened to <span class="math">l<sub>c,ext</sub> = l<sub>c</sub> + d</span>; it then extracts the derivative slices for each center and each axis from that same table and assembles them.</p>
+        <p>For quartets whose Cartesian intermediate block becomes large, such as second derivatives at high angular momentum (more than 256 KiB = 32,768 <code>double</code> values), the ket-side real spherical harmonic transformation is applied early, one <code>ab</code> tile that fits in the L2 cache at a time, to limit the bandwidth load on main memory.</p>
+
+        <h3>6.2 Translational invariance and optimizing the dropped center</h3>
+        <p>When the two-electron operator depends only on the relative coordinate <span class="math">r<sub>1</sub> − r<sub>2</sub></span>, translating all four centers by the same amount leaves the integral unchanged, so the following holds for each axis <span class="math">λ</span>:</p>
+        <p class="formula">∂/∂A<sub>λ</sub> + ∂/∂B<sub>λ</sub> + ∂/∂C<sub>λ</sub> + ∂/∂D<sub>λ</sub> = 0</p>
+        <p>libaoint does not compute one of the four centers directly; it recovers it as the negated sum over the remaining three centers (for second derivatives as well, the rows and columns that involve the dropped center are recovered from translational invariance).</p>
+        <p><code>choose_derivative_dropped_center</code> (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a>), which chooses the center to drop, switches its criterion according to the computation path.</p>
+        <ul>
+          <li><strong>One-pass Direct Rys path</strong>: among the candidates for which the degree of every center after extension stays within <span class="math">l<sub>ext</sub> ≤ 6</span>, the engine drops the center that minimizes the <strong>volume of the extended four-center VRR axis tables</strong> (the sum of <span class="math">Π (l<sub>ext</sub> + 1)</span>, which includes the one-dimensional reduction for coincident-center pairs, and the number of active slices). Because the relative growth of the product <span class="math">Π (l<sub>ext</sub> + 1)</span> is larger when a center with a small original angular momentum is extended, the table is smallest when, for example, a d shell is dropped for the second derivatives of <span class="math">(gg|dd)</span> and the s shell for the first derivatives of <span class="math">(hh|hs)</span>. For symmetric quartets in which the volumes tie (such as <span class="math">(gg|gg)</span>), the shell with the largest maximum exponent (the tightest one) is dropped, to avoid multiplying the derivative slices by large factors of <span class="math">2α</span> and <span class="math">4α<sup>2</sup></span>.</li>
+          <li><strong>PH+MD / shift-composition path</strong>: the center with the largest angular momentum is dropped as a rule; ties are broken by the angular momentum of the partner shell and the number of primitives.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="kernels" aria-labelledby="kernels-title">
+      <h2 class="section-title" id="kernels-title"><span class="sec-num">07</span>Extension to other two-electron operators: swapping the roots and weights</h2>
+      <div class="prose acc-prose">
+        <p>Because the four-center VRR of Section 3 is responsible only for “the spatial integral for a fixed Gaussian parameter <span class="math">x = t<sub>α</sub><sup>2</sup></span>,” two-electron operators other than Coulomb can be evaluated with the same engine <strong>simply by swapping the set of roots <span class="math">t<sub>α</sub><sup>2</sup></span> and weights <span class="math">W<sub>α</sub></span> that is passed in (<code>fill_rys_rsh_roots</code>, <code>fill_rys_config_roots</code>), without changing a single line of the four-center VRR recurrence code</strong>.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 7-1. Two-electron kernel terms handled by Direct Rys and the transformation rules for the roots and weights</h3>
+      <div class="table-wrap"><table class="acc-table acc-wide" aria-label="Transformation rules for the Rys roots and weights by two-electron kernel">
+        <thead>
+          <tr><th scope="col">Kernel term <span class="math">W(r<sub>12</sub>)</span></th><th scope="col">Corresponding operators</th><th scope="col" class="num">Number of points</th><th scope="col">Effective root <span class="math">t̃<sub>α</sub><sup>2</sup></span></th><th scope="col">Effective weight multiplying the prefactor pref</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><span class="math">1 / r<sub>12</sub></span></th>
+            <td><code class="libaoint-api">coulomb</code></td>
+            <td class="num">N</td>
+            <td><span class="math">t<sub>α</sub><sup>2</sup>(T)</span></td>
+            <td><span class="math">W<sub>α</sub>(T)</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="math">erf(ωr<sub>12</sub>) / r<sub>12</sub></span></th>
+            <td><code class="libaoint-api">erf_coulomb</code>, <code class="libaoint-api">erfc_coulomb</code>, <code class="libaoint-api">erfx_coulomb</code></td>
+            <td class="num">N (2N for mixed)</td>
+            <td><span class="math">θ<sup>2</sup> t<sub>α</sub><sup>2</sup>(θ<sup>2</sup>T)</span><br> (<span class="math">θ<sup>2</sup> = ω<sup>2</sup> / (ω<sup>2</sup> + ρ)</span>)</td>
+            <td><span class="math">θ W<sub>α</sub>(θ<sup>2</sup>T)</span> (for short-range and mixed, combined with the <span class="math">N</span> points of <span class="math">1/r<sub>12</sub></span>)</td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="math">exp(−γr<sub>12</sub><sup>2</sup>)</span></th>
+            <td><code class="libaoint-api">cgtg</code> (first and second derivatives)</td>
+            <td class="num">1 per term</td>
+            <td><span class="math">x = γ / (ρ + γ)</span></td>
+            <td><span class="math">(√π / 2) ρ (ρ + γ)<sup>−3/2</sup> exp(−xT)</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="math">δ(r<sub>12</sub>)</span></th>
+            <td><code class="libaoint-api">delta</code> (first and second derivatives)</td>
+            <td class="num">1</td>
+            <td><span class="math">1</span></td>
+            <td><span class="math">[ ρ / (2π) ] exp(−T)</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="math">exp(−γr<sub>12</sub><sup>2</sup>) / r<sub>12</sub></span></th>
+            <td><code class="libaoint-api">cgtg_x_coulomb</code> (first and second derivatives)</td>
+            <td class="num">N per term</td>
+            <td><span class="math">x + y t<sub>α</sub><sup>2</sup>(yT)</span><br> (<span class="math">x = γ/(ρ+γ), y = ρ/(ρ+γ)</span>)</td>
+            <td><span class="math">y exp(−xT) W<sub>α</sub>(yT)</span></td>
+          </tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>For the physical background and usage of each operator, see the guides for <a href="rscoulomb/jk.html">range-separated Coulomb integrals</a>, <a href="geminal/f12.html">Gaussian-type geminal integrals</a>, and <a href="delta/contact.html">delta-function (contact term) integrals</a>.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>Implementation file map and references</h2>
+      <div class="prose acc-prose">
+        <p>The implementation files and main functions of the Gauss–Rys quadrature engine in libaoint are as follows.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 8-1. Implementation files of the Gauss–Rys quadrature engine</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Implementation files of the Gauss–Rys quadrature engine">
+        <thead><tr><th scope="col">File</th><th scope="col">Main functions and roles</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_internal.hpp"><code>src/engine/rys_direct_internal.hpp</code></a></th><td>Four-center and three-index Obara–Saika vertical recurrences without the HRR (<code>build_direct_rys_axis_simd_seeded</code>, <code>build_direct_rys_axis_3idx_ket_vrr</code>), relative-displacement preprocessing (<code>prepare_direct_pairs_in_frame</code>), and expansion of the roots and weights for each two-electron kernel (<code>fill_rys_rsh_roots</code>, <code>fill_rys_config_roots</code>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a></th><td>Global Direct Rys for integral values (<code>contract_rys_cart_from_pairs_full_direct</code>), Pople–Hehre Cylindrical Direct Rys (<code>contract_rys_cart_from_pairs_full_direct_ph_cyl</code>), and the representative-component plan <code>CompactDirectRysPlan</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a></th><td>One-pass evaluation of first and second derivatives from the extended four-center VRR table (<code>compute_rys_quartet_deriv1_direct</code>, <code>compute_rys_quartet_deriv2_direct</code>) and early spherical transformation per L2 tile</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_quad.cpp"><code>src/engine/rys_quad.cpp</code></a></th><td><code>roots_weights</code>, the fast evaluation of the quadrature points <span class="math">t<sub>α</sub><sup>2</sup></span> and weights <span class="math">W<sub>α</sub></span> (for details, see <a href="rys-quadrature.html">Computing the roots and weights of Rys polynomials</a>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a></th><td>Real <span class="math">SO(3)</span> Wigner <span class="math">D</span> transformation that brings the real spherical harmonic tensor in the rotated frame back to the original frame in PH-CYL Direct Rys</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a></th><td>Dispatch between Direct Rys and the PH+MD method (<code>prefer_phmd_quartet_k</code>), cost-envelope comparison of Global and PH-CYL (<code>evaluate_rys_direct_cost_envelope</code>), and choice of the center dropped in derivatives (<code>choose_derivative_dropped_center</code>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>src/engine/eri_quartet.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>eri_deriv.cpp</code></a></th><td>Top-level entry points for the integral values and derivatives of a quartet, and recovery of the dropped center by translational invariance</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_reference.cpp"><code>tests/test_reference.cpp</code></a></th><td>Tests that check integral values, first derivatives, and second derivatives against an independent quadruple-precision (<code>__float128</code>) McMurchie–Davidson reference implementation</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>References</h3>
+        <ol>
+          <li>M. Dupuis, J. Rys, H. F. King, <em>&ldquo;Evaluation of molecular integrals over Gaussian basis functions&rdquo;</em>, J. Chem. Phys. <strong>65</strong>, 111–116 (1976). DOI: <a href="https://doi.org/10.1063/1.432807">10.1063/1.432807</a>.</li>
+          <li>H. F. King, M. Dupuis, <em>&ldquo;Numerical integration using Rys polynomials&rdquo;</em>, J. Comput. Phys. <strong>21</strong>, 144–165 (1976). DOI: <a href="https://doi.org/10.1016/0021-9991(76)90008-5">10.1016/0021-9991(76)90008-5</a>.</li>
+          <li>J. Rys, M. Dupuis, H. F. King, <em>&ldquo;Computation of electron repulsion integrals using the Rys quadrature method&rdquo;</em>, J. Comput. Chem. <strong>4</strong>, 154–157 (1983). DOI: <a href="https://doi.org/10.1002/jcc.540040206">10.1002/jcc.540040206</a>.</li>
+          <li>S. Obara, A. Saika, <em>&ldquo;Efficient recursive computation of molecular integrals over Cartesian Gaussian functions&rdquo;</em>, J. Chem. Phys. <strong>84</strong>, 3963–3974 (1986). DOI: <a href="https://doi.org/10.1063/1.450106">10.1063/1.450106</a>.</li>
+          <li>D. Pinchon, P. E. Hoggan, <em>&ldquo;Rotation matrices for real spherical harmonics: general rotations of atomic orbitals in space-fixed axes&rdquo;</em>, J. Phys. A: Math. Theor. <strong>40</strong>, 1597–1610 (2007). DOI: <a href="https://doi.org/10.1088/1751-8113/40/7/011">10.1088/1751-8113/40/7/011</a>.</li>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="phmd-codegen.html"><span class="page-nav-label">← Previous note</span><span class="page-nav-title">Generation-time expansion of recurrences and multi-stage CSE code generation</span></a>
+        <a class="page-nav-next" href="rys-quadrature.html"><span class="page-nav-label">Next note →</span><span class="page-nav-title">Computing the roots and weights of Rys polynomials</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

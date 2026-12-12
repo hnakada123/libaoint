@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Computing Cartesian electric multipole moments | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../multipole/moments.html">
+  <link rel="alternate" hreflang="en" href="moments.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../multipole/moments.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#one-electron">Cartesian electric multipoles</a></li>
+              <li aria-current="page">Integral values</li>
+            </ol>
+          </nav>
+          <nav aria-label="Guides for Cartesian electric multipoles">
+            <ol class="pager">
+              <li><a href="moments.html" aria-label="Derivative order 0: Computing Cartesian electric multipole moments" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Computing first derivatives of Cartesian electric multipoles">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Computing second derivatives of Cartesian electric multipoles">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Cartesian electric multipoles · Integral values</p>
+        <h1>Computing Cartesian electric multipole moments</h1>
+        <p class="lead">The electric multipole moments of a molecule (dipole, quadrupole, octupole) characterize the charge distribution of its nuclei and electrons by powers of the position r measured from the origin.
+          The dipole moment expresses the polarity of the molecule and is used to compute infrared absorption intensities, the response to an electric field, and intermolecular electrostatic interactions.
+          The electronic part requires the integrals ⟨μ | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | ν⟩ for each pair of basis functions.
+          This page uses H₂O / STO-3G as an example to show how to compute the matrices of the 10 components together with an <code class="libaoint-api">Evaluator</code> for <code class="libaoint-api">Operator::emultipole2</code> and contract them with the density matrix to build the dipole and quadrupole moments.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩ = ∫ a(r) (x − O<sub>x</sub>)<sup>i</sup> (y − O<sub>y</sub>)<sup>j</sup> (z − O<sub>z</sub>)<sup>k</sup> b(r) d³r</span>
+        <span class="math">μ = Σ<sub>A</sub> Z<sub>A</sub> (R<sub>A</sub> − O) − Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | r − O | ν⟩</span>
+        <p>Coordinates are measured from the origin O. The components with i + j + k = 1 are the dipole integrals, those with 2 the quadrupole integrals, and those with 3 the octupole integrals.
+          Adding the terms of the nuclei A (charge Z<sub>A</sub>, coordinates R<sub>A</sub>) to the electronic term contracted with the density matrix <var>D</var> (the electron charge is −1) gives the molecular dipole moment μ about the origin O (in atomic units).</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>Component order and signs</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>Sample code</a></li>
+        <li><a href="#origin"><span class="toc-num">04</span>Choosing the origin</a></li>
+        <li><a href="#quadrupole"><span class="toc-num">05</span>Quadrupole and octupole moments and units</a></li>
+        <li><a href="#uses"><span class="toc-num">06</span>Electric field perturbations and other uses</a></li>
+        <li><a href="#c"><span class="toc-num">07</span>Calling from C</a></li>
+        <li><a href="#algorithm"><span class="toc-num">08</span>Algorithm</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>The dipole moment μ and the second moment Q about the origin O are built from the density matrix <var>D</var> with the following formulas. Coordinates are in bohr and the moments are in atomic units.</p>
+      <p class="formula">μ<sub>x</sub> = Σ<sub>A</sub> Z<sub>A</sub> (X<sub>A</sub> − O<sub>x</sub>) − Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | x − O<sub>x</sub> | ν⟩<br>
+        Q<sub>xy</sub> = Σ<sub>A</sub> Z<sub>A</sub> (X<sub>A</sub> − O<sub>x</sub>)(Y<sub>A</sub> − O<sub>y</sub>)<br>− Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ⟨μ | (x − O<sub>x</sub>)(y − O<sub>y</sub>) | ν⟩</p>
+      <p>The first term comes from the nuclei and the second from the electrons; the second carries a minus sign because the electron charge is −1. The other components have the same form. The quadrupole moment is built from Q (<a href="#quadrupole">Section 05</a>).</p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>).</li>
+        <li>Choose the origin O and create <code><span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::emultipole2</span>, 0, 0.0, origin)</code>. The fifth argument is the origin.
+          Use <code class="libaoint-api">Operator::emultipole1</code> if you need only the dipole, or <code class="libaoint-api">Operator::emultipole3</code> if you need up to the octupole.</li>
+        <li>Write the matrices of all components together with <code class="libaoint-api">compute_matrix</code> (<a href="#layout">Section 02</a>).</li>
+        <li>Contract each component with <var>D</var> to form the electronic term, and subtract it from the nuclear term.</li>
+      </ol>
+      <p>Steps 1–3 are done only once, when the molecule and the origin are fixed. When the density matrix changes, repeat only step 4.
+        Component 0 is the overlap matrix <var>S</var>, so the same contraction also gives the number of electrons Σ<sub>μν</sub> <var>D</var><sub>μν</sub> <var>S</var><sub>μν</sub>.</p>
+      <h2 id="layout"><span class="sec-num">02</span>Component order and signs</h2>
+      <p><code>ev.<span class="libaoint-api">compute_matrix</span>(M.data(), ws)</code> writes the nbf × nbf matrices of the <code>ev.<span class="libaoint-api">nshellsets</span>()</code> components one after another.
+        Row μ, column ν of component c is at the following position.</p>
+      <p class="formula">M[(c · nbf + μ) · nbf + ν]</p>
+      <ul>
+        <li><code class="libaoint-api">Operator::emultipole1</code> (4 components): 0: 1 (overlap); 1–3: x, y, z</li>
+        <li><code class="libaoint-api">Operator::emultipole2</code> (10 components): the 4 components above; 4–9: xx, xy, xz, yy, yz, zz</li>
+        <li><code class="libaoint-api">Operator::emultipole3</code> (20 components): the 10 components above; 10–19: xxx, xxy, xxz, xyy, xyz, xzz, yyy, yyz, yzz, zzz</li>
+      </ul>
+      <p>xy stands for (x − O<sub>x</sub>)(y − O<sub>y</sub>). Within a given multipole order, the components are in the same order as the components of a Cartesian Gaussian.</p>
+      <ul>
+        <li><strong>Sign</strong>: The values are the plain integrals of (x − O<sub>x</sub>) and so on; they do not include the electron charge −1.
+          For example, ⟨μ | x − O<sub>x</sub> | μ⟩ is the x coordinate of the centroid of the function μ minus O<sub>x</sub>. Build the electronic term by subtracting the values contracted with <var>D</var>.</li>
+        <li><strong>Second-order components</strong>: The second-order components are the plain second moments; the trace is not removed. They also include the spread of the Gaussians, so ⟨μ | (x − O<sub>x</sub>)² | μ⟩ is positive.</li>
+        <li><strong>Symmetry</strong>: Every component is a symmetric matrix, ⟨μ | x | ν⟩ = ⟨ν | x | μ⟩. <code class="libaoint-api">compute_matrix</code> computes only half and copies it to the rest.</li>
+        <li><strong>Supported shells</strong>: With derivative order 0, shells up to ℓ ≤ 6 are supported. The order is the same for spherical-harmonic shells.
+          To compute only part of the matrix, use <code class="libaoint-api">compute_matrix_block</code> from <a href="../guide/matrices.html#block">Guide 04</a>. The component order is the same.</li>
+      </ul>
+      <h2 id="sample"><span class="sec-num">03</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a>, this sample computes and prints the total charge, dipole moment, and quadrupole moment about two origins.
+        For the density matrix, it uses the same fixed symmetric matrix <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) as <a href="../guide/gradient-hessian.html#sample">Guide 05</a>.
+        Origin 1 is the coordinate origin (the oxygen nucleus), and origin 2 is the center of nuclear charge Σ<sub>A</sub> Z<sub>A</sub> R<sub>A</sub> / Σ<sub>A</sub> Z<sub>A</sub>.
+        Finally, it confirms that the dipole moments at the two origins satisfy the relation in <a href="#origin">Section 04</a>. Save the following code as <code>multipole_moments.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>multipole_moments.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// Charge, dipole, and second moments about the origin O (atomic units)
+struct Moments {
+    double charge;                    // total charge q
+    std::array&lt;double, 3&gt; dipole;     // dipole moment μ (x, y, z)
+    std::array&lt;double, 6&gt; second;     // second moment Q (xx, xy, xz, yy, yz, zz)
+};
+
+// Subtract the electronic term Σ_μν D_μν ⟨μ| (x − O_x)^i (y − O_y)^j (z − O_z)^k |ν⟩ from the nuclear term
+Moments multipole_moments(const <span class="libaoint-api">BasisContext</span>&amp; ctx, const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                          const std::vector&lt;double&gt;&amp; D, const std::array&lt;double, 3&gt;&amp; origin)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+
+    // Component 0 = overlap, 1–3 = x, y, z, 4–9 = xx, xy, xz, yy, yz, zz (all measured from the origin O)
+    const <span class="libaoint-api">Evaluator</span> quadrupole(ctx, <span class="libaoint-api">Operator::emultipole2</span>, 0, 0.0, origin);
+    std::vector&lt;double&gt; M(quadrupole.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);    // 10 × nbf × nbf
+    <span class="libaoint-api">Workspace</span> ws;
+    quadrupole.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+
+    std::array&lt;double, 10&gt; m{};
+    // Nuclear term: a point charge Z_A located at R_A − O
+    for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+        const double x = atom.xyz[0] - origin[0];
+        const double y = atom.xyz[1] - origin[1];
+        const double z = atom.xyz[2] - origin[2];
+        const std::array&lt;double, 10&gt; r{1.0, x, y, z, x * x, x * y, x * z, y * y, y * z, z * z};
+        for (int c = 0; c &lt; 10; ++c) {
+            m[c] += atom.Z * r[c];
+        }
+    }
+    // Electronic term: the electron charge is −1
+    for (int c = 0; c &lt; 10; ++c) {
+        const double* Mc = M.data() + c * nbf * nbf;    // matrix of component c
+        double sum = 0.0;
+        for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+            sum += D[k] * Mc[k];
+        }
+        m[c] -= sum;
+    }
+    return {m[0], {m[1], m[2], m[3]}, {m[4], m[5], m[6], m[7], m[8], m[9]}};
+}
+
+void print_moments(const char* label, const std::array&lt;double, 3&gt;&amp; origin, const Moments&amp; mo)
+{
+    // Traceless quadrupole moment Θ_ab = (3 Q_ab − δ_ab tr Q) / 2
+    const double trace = mo.second[0] + mo.second[3] + mo.second[5];
+    std::printf("%s O = (%.4f, %.4f, %.4f)\n", label, origin[0], origin[1], origin[2]);
+    std::printf("  q                = %13.8f\n", mo.charge);
+    std::printf("  mu    x, y, z    = %13.8f %13.8f %13.8f\n", mo.dipole[0], mo.dipole[1],
+                mo.dipole[2]);
+    std::printf("  Theta xx, yy, zz = %13.8f %13.8f %13.8f\n", 1.5 * mo.second[0] - 0.5 * trace,
+                1.5 * mo.second[3] - 0.5 * trace, 1.5 * mo.second[5] - 0.5 * trace);
+    std::printf("  Theta xy, xz, yz = %13.8f %13.8f %13.8f\n", 1.5 * mo.second[1],
+                1.5 * mo.second[2], 1.5 * mo.second[4]);
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    // Origin 1: the coordinate origin (the oxygen nucleus). Origin 2: the center of nuclear charge
+    const std::array&lt;double, 3&gt; o1{0.0, 0.0, 0.0};
+    std::array&lt;double, 3&gt; o2{0.0, 0.0, 0.0};
+    double ztot = 0.0;
+    for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+        for (int k = 0; k &lt; 3; ++k) {
+            o2[k] += atom.Z * atom.xyz[k];
+        }
+        ztot += atom.Z;
+    }
+    for (int k = 0; k &lt; 3; ++k) {
+        o2[k] /= ztot;
+    }
+
+    const Moments m1 = multipole_moments(context, atoms, D, o1);
+    const Moments m2 = multipole_moments(context, atoms, D, o2);
+    print_moments("origin 1:", o1, m1);
+    print_moments("origin 2:", o2, m2);
+
+    // Check: moving the origin by d = O2 − O1 changes μ by −q d
+    double err = 0.0;
+    for (int k = 0; k &lt; 3; ++k) {
+        const double expected = m1.dipole[k] - m1.charge * (o2[k] - o1[k]);
+        err = std::fmax(err, std::fabs(m2.dipole[k] - expected));
+    }
+    std::printf("\nmax |mu(O2) - (mu(O1) - q (O2 - O1))| = %.1e\n", err);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const <span class="libaoint-api">Evaluator</span> quadrupole(ctx, <span class="libaoint-api">Operator::emultipole2</span>, 0, 0.0, origin)</code></dt>
+        <dd>The third argument is the derivative order, the fourth is the screening threshold (0 disables it), and the fifth is the multipole origin O (in bohr).
+          It computes the 10 components: overlap, dipole, and second moments.</dd>
+        <dt><code>multipole_moments(ctx, atoms, D, origin)</code></dt>
+        <dd>Returns the total charge q, the dipole moment μ, and the second moment Q about the origin O. It adds the nuclear term and then subtracts the electronic term for each component.
+          q, built from component 0 (overlap), is the sum of the atomic numbers minus the number of electrons.</dd>
+        <dt><code>print_moments(label, origin, mo)</code></dt>
+        <dd>Prints q, μ, and the traceless quadrupole moment obtained from Q, Θ<sub>ab</sub> = (3 Q<sub>ab</sub> − δ<sub>ab</sub> tr Q) / 2 (<a href="#quadrupole">Section 05</a>).</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>multipole_moments.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude multipole_moments.cpp build/libaoint.a -pthread -o multipole_moments
+./multipole_moments</code></pre>
+      <h3>Results</h3>
+      <pre><code>origin 1: O = (0.0000, 0.0000, 0.0000)
+  q                =    7.37959678
+  mu    x, y, z    =   -0.49853136   -0.52621586    1.46204079
+  Theta xx, yy, zz =   -2.83257826    2.56601294    0.26656532
+  Theta xy, xz, yz =   -0.15451536   -0.20587761   -0.30328273
+origin 2: O = (0.0000, 0.0000, 0.2214)
+  q                =    7.37959678
+  mu    x, y, z    =   -0.49853136   -0.52621586   -0.17209712
+  Theta xx, yy, zz =   -2.68975569    2.70883550   -0.01907981
+  Theta xy, xz, yz =   -0.15451536   -0.04028543   -0.12849487
+
+max |mu(O2) - (mu(O1) - q (O2 - O1))| = 1.7e-16</code></pre>
+      <p>The fixed <var>D</var> is not an SCF density matrix, so the number of electrons Σ <var>D</var><sub>μν</sub> <var>S</var><sub>μν</sub> is 2.62 rather than 10, and the total charge q is 7.38.
+        Because the total charge is not 0, moving the origin changes the z component of the dipole moment. The last line shows that the change agrees with the formula in <a href="#origin">Section 04</a>.
+        The printed values agree, to all digits shown, with values built from <code>int1e_r</code> and <code>int1e_rr</code> of PySCF (<code>cart=True</code>) given the same exponents, coefficients, and coordinates.</p>
+      <p>With an SCF density matrix, q = 0 for a neutral molecule. Passing the RHF/STO-3G density matrix computed with PySCF to <code>multipole_moments</code> gives
+        q = 0 and μ = (0, 0, 0.6789567557) a.u. (1.73 D) at either origin, in agreement with <code>dip_moment</code> of PySCF.
+        The molecule lies in the yz plane and is symmetric about the z axis, so μ has only a z component.</p>
+      <h2 id="origin"><span class="sec-num">04</span>Choosing the origin</h2>
+      <p>Moving the origin from O to O + d changes the moments as follows. The left-hand sides are the values about the origin O + d, and q, μ, and Q on the right-hand sides are the values about the origin O.</p>
+      <p class="formula">μ′ = μ − q d<br>
+        Q′<sub>ab</sub> = Q<sub>ab</sub> − d<sub>a</sub> μ<sub>b</sub> − d<sub>b</sub> μ<sub>a</sub> + q d<sub>a</sub> d<sub>b</sub></p>
+      <ul>
+        <li>For a <strong>neutral molecule</strong> (q = 0), the dipole moment does not depend on the origin. The quadrupole moment depends on the origin unless the dipole moment is 0.</li>
+        <li><strong>Stating the origin</strong>: State the origin when you report the dipole moment of an ion or the quadrupole moment of a polar molecule. Commonly used origins are the center of mass and the center of nuclear charge, which is origin 2 in the sample code.</li>
+        <li><strong>Shifting the origin of the integrals</strong>: You can build the integrals for another origin from component 0 (overlap) without recomputing them.
+          For example, <span class="nowrap">⟨μ | x − O<sub>x</sub> − d<sub>x</sub> | ν⟩</span> = <span class="nowrap">⟨μ | x − O<sub>x</sub> | ν⟩</span> − d<sub>x</sub> <var>S</var><sub>μν</sub>.</li>
+        <li><strong>Recomputing with a different origin</strong>: change the origin with <code>ev.<span class="libaoint-api">set_params</span>(origin)</code> and then call <code class="libaoint-api">compute_matrix</code> to obtain the integrals for the new origin.
+          The values are the same as when the <code class="libaoint-api">Evaluator</code> is created anew. Change settings before sharing the <code class="libaoint-api">Evaluator</code> among multiple threads.</li>
+      </ul>
+      <h2 id="quadrupole"><span class="sec-num">05</span>Quadrupole and octupole moments and units</h2>
+      <p>Q, built from the second-order components of <code class="libaoint-api">Operator::emultipole2</code>, is the second moment with the trace not removed.
+        For the quadrupole moment, it is common to use the traceless Buckingham definition.</p>
+      <p class="formula">Θ<sub>ab</sub> = ½ Σ<sub>i</sub> q<sub>i</sub> (3 r<sub>ia</sub> r<sub>ib</sub> − r<sub>i</sub>² δ<sub>ab</sub>) = (3 Q<sub>ab</sub> − δ<sub>ab</sub> tr Q) / 2</p>
+      <ul>
+        <li>Θ has zero trace and five independent components. For a highly symmetric molecule such as H₂O, only the diagonal components along the principal axes remain.</li>
+        <li>Some programs print Q<sub>ab</sub> − δ<sub>ab</sub> tr Q / 3 (2/3 of Θ) as the “traceless quadrupole moment.” When you compare with other programs, check the definition and the origin.</li>
+        <li>The sum of the diagonal components of the electronic term, Σ<sub>μν</sub> <var>D</var><sub>μν</sub> <span class="nowrap">⟨μ | r² | ν⟩</span> (the sum of the xx, yy, and zz components), gives ⟨r²⟩, a measure of the extent of the electron cloud.</li>
+        <li>For the octupole moment, build the nuclear and electronic terms from the third-order components (10–19) of <code class="libaoint-api">Operator::emultipole3</code> in the same form as for second order. How the traces are removed differs from program to program.</li>
+        <li>If you need moments up to the hexadecapole (fourth order), or spherical components that need no trace removal (2ℓ + 1 components at order ℓ), use the <a href="../sphmultipole/moments.html">spherical electric multipoles</a>.</li>
+      </ul>
+      <p>To convert from atomic units, multiply by the following values.</p>
+      <ul>
+        <li>Dipole moment: 1 a.u. = e a<sub>0</sub> = 2.5417 D = 8.4784 × 10<sup>−30</sup> C m</li>
+        <li>Quadrupole moment: 1 a.u. = e a<sub>0</sub>² = 1.3450 D Å = 4.4866 × 10<sup>−40</sup> C m²</li>
+      </ul>
+      <h2 id="uses"><span class="sec-num">06</span>Electric field perturbations and other uses</h2>
+      <ul>
+        <li><strong>Uniform electric field (finite-field method)</strong>: The potential energy of an electron in an electric field F is +F · r, so add <span class="nowrap">Σ<sub>k</sub> F<sub>k</sub> ⟨μ | r<sub>k</sub> − O<sub>k</sub> | ν⟩</span> to the core Hamiltonian and −Σ<sub>A</sub> Z<sub>A</sub> F · (R<sub>A</sub> − O) to the nuclear repulsion energy.
+          Expanding the energy as E(F) = E(0) − μ · F − ½ F · α F − … gives the dipole moment and the polarizability from derivatives with respect to the field.
+          For RHF on H₂O / STO-3G, the central difference −[E(F) − E(−F)] / (2F) with F<sub>z</sub> = ±10<sup>−4</sup> a.u. agrees with μ<sub>z</sub> of Section 03 to seven digits.</li>
+        <li><strong>Transition dipole moments</strong>: Transform the integrals with the molecular orbital coefficients C, <span class="nowrap">⟨i | r | a⟩</span> = Σ<sub>μν</sub> C<sub>μi</sub> C<sub>νa</sub> <span class="nowrap">⟨μ | r | ν⟩</span>, and use the result.
+          The oscillator strength of excited state n is f = (2/3) ΔE |⟨0 | Σ<sub>i</sub> r<sub>i</sub> | n⟩|² (the sum runs over the electrons i). The ground and excited states are orthogonal, so the transition dipole moment does not depend on the origin.</li>
+        <li><strong>Foster–Boys orbital localization</strong>: From <span class="nowrap">⟨i | r | j⟩</span> between occupied orbitals (three components), find the orbital rotation that maximizes Σ<sub>i</sub> |⟨i | r | i⟩|².</li>
+        <li><strong>Nuclear-coordinate derivatives of the dipole moment</strong>: The integral term of the atomic polar tensor, which is used for infrared absorption intensities, can be computed with <code class="libaoint-api">Operator::emultipole1</code> at derivative order 1 (<a href="deriv1.html">the first-derivative page</a>).</li>
+      </ul>
+      <h2 id="c"><span class="sec-num">07</span>Calling from C</h2>
+      <p>In C, create the <code class="libaoint-api">Evaluator</code> with <code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_EMULTIPOLE1</span>, …)</code> and set the origin with <code class="libaoint-api">libaoint_evaluator_set_origin</code>.
+        If you do not set the origin, it is (0, 0, 0). <code class="libaoint-api">libaoint_evaluator_nshellsets</code> gives the number of components.
+        The component order written by <code class="libaoint-api">libaoint_evaluator_compute_matrix</code> is the same as in C++. For quadrupoles and octupoles, use <code class="libaoint-api">LIBAOINT_OP_EMULTIPOLE2</code> and <code class="libaoint-api">LIBAOINT_OP_EMULTIPOLE3</code>.</p>
+      <pre><code>/* basis is a basis set created with libaoint_basis_create_flat (the same as basis_flat.c in Guide 03) */
+/* Dipole integrals: four components (overlap, x, y, z). The origin O is set with libaoint_evaluator_set_origin */
+const double dip_origin[3] = {0.0, 0.0, 0.0};
+<span class="libaoint-api">libaoint_evaluator_t</span>* dip = <span class="libaoint-api">libaoint_evaluator_create</span>(
+    basis, NULL, <span class="libaoint-api">LIBAOINT_OP_EMULTIPOLE1</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0);
+<span class="libaoint-api">libaoint_workspace_t</span>* ws = <span class="libaoint-api">libaoint_workspace_create</span>(0);
+const size_t nbf = <span class="libaoint-api">libaoint_basis_nbf</span>(basis);
+size_t ncomp = 0;                                          /* number of components (4 here) */
+double* M = NULL;
+if (dip == NULL || ws == NULL
+    || <span class="libaoint-api">libaoint_evaluator_set_origin</span>(dip, dip_origin) != <span class="libaoint-api">LIBAOINT_OK</span>
+    || <span class="libaoint-api">libaoint_evaluator_nshellsets</span>(dip, &amp;ncomp) != <span class="libaoint-api">LIBAOINT_OK</span>
+    || (M = malloc(ncomp * nbf * nbf * sizeof(double))) == NULL
+    || <span class="libaoint-api">libaoint_evaluator_compute_matrix</span>(dip, M, ws) != <span class="libaoint-api">LIBAOINT_OK</span>) {
+    fprintf(stderr, "libaoint: %s\n", <span class="libaoint-api">libaoint_last_error</span>());
+    return 1;
+}
+
+/* Dipole moment: subtract the electronic term Σ D_μν ⟨μ| r − O |ν⟩ from the nuclear term */
+/* Z[a] and R[3a..3a+2] are the atomic number and coordinates of atom a; D is the nbf × nbf density matrix */
+double mu[3] = {0.0, 0.0, 0.0};
+for (int k = 0; k &lt; 3; ++k) {
+    for (int a = 0; a &lt; NATOMS; ++a) {
+        mu[k] += Z[a] * (R[3 * a + k] - dip_origin[k]);
+    }
+    const double* Mk = M + (k + 1) * nbf * nbf;           /* component k + 1 (x, y, z) */
+    for (size_t i = 0; i &lt; nbf * nbf; ++i) {
+        mu[k] -= D[i] * Mk[i];
+    }
+}
+
+free(M);
+<span class="libaoint-api">libaoint_workspace_destroy</span>(ws);
+<span class="libaoint-api">libaoint_evaluator_destroy</span>(dip);</code></pre>
+      <p>With the basis set of <code>basis_flat.c</code> from <a href="../guide/basis-context.html">Guide 03</a> and <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν), you get the same μ as for origin 1 of the sample code in <a href="#sample">Section 03</a>, to all digits shown.
+        When compiling, link <code>-lstdc++</code> and <code>-lm</code> as in Guide 03.</p>
+      <h2 id="algorithm"><span class="sec-num">08</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>You can skip this section if you only want to use libaoint. The Cartesian multipole integrals are computed by extending the one-dimensional tables of the <a href="../overlap.html#algorithm">overlap integrals</a>.
+        Below, for a pair of primitive Gaussians with centers A and B and exponents α and β, let p = α + β, P = (αA + βB)/p, and K<sub>AB</sub> = exp(−αβ|A − B|²/p).</p>
+      <ol class="steps">
+        <li><div><strong>Build the one-dimensional overlap table.</strong> With the same recurrence as for the overlap integrals, compute the x-axis coefficients s<sub>ij</sub> (degree i on the A side, degree j on the B side).
+          If the multipole order goes up to n, compute j up to a value larger by n.</div></li>
+        <li><div><strong>Add the powers measured from the origin.</strong> Because x − O<sub>x</sub> = (x − B<sub>x</sub>) + (B<sub>x</sub> − O<sub>x</sub>), multiplying once by x − O<sub>x</sub> gives the sum of a term with the B-side degree raised by one and a term multiplied by (B<sub>x</sub> − O<sub>x</sub>).
+          Therefore, the one-dimensional coefficients M<sup>(k)</sup><sub>ij</sub> of <span class="nowrap">⟨i | (x − O<sub>x</sub>)<sup>k</sup> | j⟩</span> follow from M<sup>(0)</sup><sub>ij</sub> = s<sub>ij</sub> by the following recurrence.
+          <p class="formula">M<sup>(k)</sup><sub>ij</sub> = M<sup>(k−1)</sup><sub>i,j+1</sub> + (B<sub>x</sub> − O<sub>x</sub>) M<sup>(k−1)</sup><sub>ij</sub></p></div></li>
+        <li><div><strong>Combine the three axes.</strong> Each component is the product of the coefficients of the three axes.
+          <p class="formula">⟨a | x<sup>k<sub>x</sub></sup>y<sup>k<sub>y</sub></sup>z<sup>k<sub>z</sub></sup> | b⟩ = (π/p)<sup>3/2</sup> K<sub>AB</sub> M<sup>(k<sub>x</sub>)</sup><sub>x</sub> M<sup>(k<sub>y</sub>)</sup><sub>y</sub> M<sup>(k<sub>z</sub>)</sup><sub>z</sub></p>
+          All components are built from the same tables, so even with 10 or 20 components the tables are built only once per primitive pair. The contraction and the transformation to real spherical harmonics are the same as for the overlap integrals.</div></li>
+        <li><div><strong>Compute the derivatives.</strong> The operator (x − O<sub>x</sub>)<sup>k</sup> does not depend on the centers A and B, so the derivatives act only on the basis functions.
+          Writing x<sub>A</sub><sup>i</sup> exp(−αx<sub>A</sub>²) as g<sub>i</sub>, the Gaussian derivative relation ∂g<sub>i</sub>/∂A<sub>x</sub> = 2α g<sub>i+1</sub> − i g<sub>i−1</sub> is used to assemble the first derivatives from the multipole integrals of the shells with the angular momentum raised by one and lowered by one.
+          Second derivatives are built, for the same center, from the shells with the angular momentum raised by two, unchanged, and lowered by two, and, for different centers, from the four combinations of raising and lowering.
+          Because of the origin O, ∂/∂A + ∂/∂B = 0 does not hold (what holds is ∂/∂A + ∂/∂B + ∂/∂O = 0), so the derivatives with respect to both A and B are computed directly.</div></li>
+      </ol>
+      <p>Take the two s-type functions a and b of the overlap <a href="../overlap/basic.html">Example 1</a> (α = β = 1 bohr<sup>−2</sup>; a at the origin, b at 1 bohr on the x axis) and place the origin O at A.
+        Since P<sub>x</sub> = ½ and the overlap is S = exp(−½), <span class="nowrap">⟨a | x | b⟩</span> = P<sub>x</sub> S ≈ 0.3032653299.
+        At second order, <span class="nowrap">⟨a | x² | b⟩</span> = (P<sub>x</sub>² + 1/(2p)) S ≈ 0.3032653299 and <span class="nowrap">⟨a | z² | b⟩</span> = S/(2p) ≈ 0.1516326649; the 1/(2p) term comes from the spread of the Gaussian product.</p>
+      <p>The implementation is in <code>compute_multipoles</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a>.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> compares against libint2 for all combinations with ℓ ≤ 5, using a random origin with each coordinate between −3 and 3 bohr.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_evaluator.cpp"><code>tests/test_evaluator.cpp</code></a> confirms that the <code class="libaoint-api">Evaluator</code> gives the same values as the per-shell-pair <code class="libaoint-api">Engine</code> calculation and that <code class="libaoint-api">compute_matrix_block</code> gives the same values as <code class="libaoint-api">compute_matrix</code>.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> compares the first and second derivatives against finite differences and confirms the symmetry under exchange of the two shells.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../guide/matrices.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Guide 04: Computing integrals as whole matrices and tensors</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Computing first derivatives of Cartesian electric multipoles</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

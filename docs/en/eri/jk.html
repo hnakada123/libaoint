@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Building the Coulomb and exchange matrices from electron repulsion integrals | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../eri/jk.html">
+  <link rel="alternate" hreflang="en" href="jk.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../eri/jk.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#two-electron">Electron repulsion integrals</a></li>
+              <li aria-current="page">Integral values</li>
+            </ol>
+          </nav>
+          <nav aria-label="Electron repulsion integral guides">
+            <ol class="pager">
+              <li><a href="jk.html" aria-label="Derivative order 0: Building the Coulomb and exchange matrices from electron repulsion integrals" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Accumulating first derivatives of electron repulsion integrals into the gradient">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Accumulating second derivatives of electron repulsion integrals into the Hessian">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Electron repulsion integrals · Integral values</p>
+        <h1>Building the Coulomb and exchange matrices from electron repulsion integrals</h1>
+        <p class="lead">The Fock matrix in SCF requires the Coulomb matrix <var>J</var> and the exchange matrix <var>K</var>, which are the four-center electron repulsion integrals (μν|λσ) contracted with the density matrix.
+          Storing the full set of integrals would take nbf<sup>4</sup> storage, so you compute them one shell quartet at a time with <code class="libaoint-api">compute2</code> and accumulate them into <var>J</var> and <var>K</var> on the spot.
+          This page explains how to build <var>J</var> and <var>K</var> using eightfold symmetry and Schwarz bounds, with H₂O / STO-3G as the example.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | cd) = ∬ a(r<sub>1</sub>) b(r<sub>1</sub>) (1/r<sub>12</sub>) c(r<sub>2</sub>) d(r<sub>2</sub>) d³r<sub>1</sub> d³r<sub>2</sub></span>
+        <span class="math"><var>J</var><sub>μν</sub> = Σ<sub>λσ</sub> (μν|λσ) <var>D</var><sub>λσ</sub>, <var>K</var><sub>μν</sub> = Σ<sub>λσ</sub> (μλ|νσ) <var>D</var><sub>λσ</sub></span>
+        <p>The integral of the Coulomb repulsion between the distribution a(r<sub>1</sub>)b(r<sub>1</sub>) of electron 1 and the distribution c(r<sub>2</sub>)d(r<sub>2</sub>) of electron 2 (r<sub>12</sub> = |r<sub>1</sub> − r<sub>2</sub>|, chemists' notation).
+          Contracted with the density matrix <var>D</var>, it gives the Coulomb matrix <var>J</var> and the exchange matrix <var>K</var>, which enter the Fock matrix <var>F</var> = <var>H</var> + <var>J</var> − ½<var>K</var> of closed-shell Hartree–Fock theory.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>Quartets and output order</a></li>
+        <li><a href="#symmetry"><span class="toc-num">03</span>Eightfold symmetry</a></li>
+        <li><a href="#screening"><span class="toc-num">04</span>Schwarz bounds</a></li>
+        <li><a href="#sample"><span class="toc-num">05</span>Sample code</a></li>
+        <li><a href="#scf"><span class="toc-num">06</span>Use in SCF</a></li>
+        <li><a href="#parallel"><span class="toc-num">07</span>Large molecules and parallelization</a></li>
+        <li><a href="#algorithm"><span class="toc-num">08</span>Algorithm</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>From a symmetric density matrix <var>D</var>, the Coulomb and exchange matrices are built with the following formulas. The integrals are in chemists' notation: in (μν|λσ), μν refers to the coordinates of electron 1 and λσ to those of electron 2.</p>
+      <p class="formula"><var>J</var><sub>μν</sub> = Σ<sub>λσ</sub> (μν|λσ) <var>D</var><sub>λσ</sub><br><var>K</var><sub>μν</sub> = Σ<sub>λσ</sub> (μλ|νσ) <var>D</var><sub>λσ</sub></p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>).</li>
+        <li>Create <code><span class="libaoint-api">Evaluator</span> eri(context, <span class="libaoint-api">Operator::coulomb</span>)</code>. Because the operator is a two-electron operator, this gives four-center (<code class="libaoint-api">BraKet::xx_xx</code>) integrals.</li>
+        <li>Build the Schwarz bound table with <code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 0)</code> and attach it to the <code class="libaoint-api">Evaluator</code> with <code class="libaoint-api">set_schwarz_bounds</code> (<a href="#screening">Section 04</a>).</li>
+        <li>Prepare a <code class="libaoint-api">Workspace</code> and an output array of length <code>eri.<span class="libaoint-api">max_buffer_size</span>()</code>.</li>
+        <li>Call <code class="libaoint-api">compute2</code> for each unique shell quartet and accumulate the resulting integrals into <var>J</var> and <var>K</var> (<a href="#symmetry">Section 03</a>).</li>
+      </ol>
+      <p>Do steps 1–4 only once, when the molecular coordinates are fixed. Only step 5 is repeated in each SCF iteration.</p>
+
+      <h2 id="layout"><span class="sec-num">02</span>Shell quartets and output order</h2>
+      <p><code>eri.<span class="libaoint-api">compute2</span>(i, j, k, l, out, ws, cutoff)</code> writes the integrals (ij|kl) of the quartet of shells i, j, k, l into <code>out</code>.
+        With n<sub>i</sub> = <code>context.<span class="libaoint-api">shell_size</span>(i)</code> the number of basis functions in shell i and o<sub>i</sub> = <code>context.<span class="libaoint-api">shell_bf_offset</span>(i)</code> the index of its first basis function,
+        the integral (μν|λσ) over the basis functions μ = o<sub>i</sub> + a, ν = o<sub>j</sub> + b, λ = o<sub>k</sub> + c, σ = o<sub>l</sub> + d is at the following position.</p>
+      <p class="formula">out[((a · n<sub>j</sub> + b) · n<sub>k</sub> + c) · n<sub>l</sub> + d]</p>
+      <p>An <code>out</code> of length <code>eri.<span class="libaoint-api">max_buffer_size</span>()</code> is large enough for any quartet. For H₂O with STO-3G, this is 3<sup>4</sup> = 81, the size of a quartet in which all four shells are p shells.
+        The return value is <code>true</code> when the integrals were computed and <code>false</code> when the quartet was skipped by the <a href="#screening">Schwarz bound</a>. When it is <code>false</code>, nothing is written to <code>out</code>, so the values of the previous quartet remain there.</p>
+
+      <h2 id="symmetry"><span class="sec-num">03</span>Reducing the work with eightfold symmetry</h2>
+      <p>For real basis functions, the electron repulsion integrals are unchanged under the following permutations of the indices.</p>
+      <p class="formula">(μν|λσ) = (νμ|λσ) = (μν|σλ) = (νμ|σλ)<br>= (λσ|μν) = (σλ|μν) = (λσ|νμ) = (σλ|νμ)</p>
+      <p>So you compute only the shell quartets that satisfy i ≥ j, k ≥ l, and pair (i, j) ≥ pair (k, l). Pairs are ordered so that (i, j) ≥ (k, l) when k &lt; i, or when k = i and l ≤ j.
+        This reduces the quartets to compute to about 1/8: for H₂O with five shells, 120 of the 625 in all. The quadruple loop can be written as follows.</p>
+      <pre><code>for (int i = 0; i &lt; nshells; ++i)
+    for (int j = 0; j &lt;= i; ++j)
+        for (int k = 0; k &lt;= i; ++k)
+            for (int l = 0; l &lt;= (k == i ? j : k); ++l)
+                // Compute (ij|kl) and accumulate it into J and K</code></pre>
+      <p>A computed quartet (ij|kl) also stands for the other quartets obtained from it by permutation. The number of quartets it represents (the degeneracy factor) is</p>
+      <p class="formula">deg = (i ≠ j ? 2 : 1) × (k ≠ l ? 2 : 1) × ((i, j) ≠ (k, l) ? 2 : 1)</p>
+      <p>When accumulating, treat each element (μν|λσ) of the shell set as each of its eight permutations and add it into <var>J</var> and <var>K</var> with weight deg / 8.
+        When the same shell appears twice, as in i = j, both (μν|λσ) and (νμ|λσ) are in the same shell set, but with this weight every integral is counted exactly once.
+        <code>add_jk_quartet</code> in the sample code performs this accumulation.</p>
+
+      <h2 id="screening"><span class="sec-num">04</span>Skipping quartets with Schwarz bounds</h2>
+      <p>Electron repulsion integrals have an upper bound given by the Cauchy–Schwarz inequality.</p>
+      <p class="formula">|(ij|kl)| ≤ √(ij|ij) · √(kl|kl)</p>
+      <p><code class="libaoint-api">SchwarzBounds</code> is a table that holds, for each shell pair (i, j), the precomputed maximum of √(μν|μν). Its storage is proportional to the number of shell pairs, not to nbf<sup>4</sup>.
+        Once it is attached to an <code class="libaoint-api">Evaluator</code> with <code class="libaoint-api">set_schwarz_bounds</code>, <code class="libaoint-api">compute2</code> does not compute a quartet whose bound is below <code>cutoff</code> and returns <code>false</code> instead.</p>
+      <dl class="args">
+        <dt><code>cutoff &gt; 0</code></dt>
+        <dd>Skips quartets whose bound is below this value.</dd>
+        <dt><code>cutoff == 0</code></dt>
+        <dd>Skips no quartets.</dd>
+        <dt><code>cutoff &lt; 0</code> (default −1)</dt>
+        <dd>Uses the <code>precision</code> of the <code class="libaoint-api">Evaluator</code> (the fourth constructor argument, default 0). With the default, nothing is skipped, so pass <code>cutoff</code> explicitly as an argument.</dd>
+      </dl>
+      <p>The skipped integrals are smaller than <code>cutoff</code> in absolute value, so the error in <var>J</var> and <var>K</var> is bounded by the sum of the products of the skipped integrals and the density matrix elements. Choose <code>cutoff</code> well below the accuracy you need (for example 10<sup>−12</sup>).
+        For a small molecule such as H₂O / STO-3G, no quartet has a bound below 10<sup>−12</sup>, and all of them are computed. As the molecule grows, the bounds of pairs on distant atoms become small and the fraction of quartets that can be skipped increases.</p>
+      <p>To include the magnitude of the density matrix in the test, get the bound of the quartet with <code>bounds.quartet_bound_d0(i, j, k, l)</code> and multiply it by the largest of the relevant density matrix elements before testing.
+        In that case, compute the quartets you did not skip yourself with <code>cutoff = 0</code>.</p>
+      <p><code>precision</code> is the accuracy used for skipping pairs of primitive Gaussians; a nonzero value introduces an error into the integral values themselves. Use <code>cutoff</code> to decide which quartets to skip, and leave <code>precision</code> at its default of 0.</p>
+      <p>The bounds described here are for the integral values. For the first derivatives used in gradients, a different method is used, which tests with derivative bounds and the magnitude of the density matrix.
+        A small bound on the integral values does not imply that the derivatives are small, so do not reuse the integral-value test for derivatives (see <a href="deriv1.html#screening">the first-derivative page</a>; the list of supported operators, including the other two-body operators and three-center and two-center DF, and the details of the mathematics and implementation are in <a href="../schwarz-screening.html">Rigorous screening of integrals and derivatives with Cauchy–Schwarz upper bounds</a>).</p>
+
+      <h2 id="sample"><span class="sec-num">05</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a>, this sample builds and prints <var>J</var> and <var>K</var>.
+        In SCF, <var>D</var> is built from the molecular orbitals, but here the same fixed symmetric matrix as in <a href="../guide/gradient-hessian.html#sample">Guide 05</a>, <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν), is used.
+        Finally, the result is compared with the <var>J</var> and <var>K</var> built from all 625 quartets, using neither symmetry nor skipping. Save the following code as <code>eri_jk.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>eri_jk.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// Accumulate the integrals buf of the shell quartet (ij|kl) into J and K.
+//   J_μν = Σ_λσ (μν|λσ) D_λσ,   K_μν = Σ_λσ (μλ|νσ) D_λσ
+// (ij|kl) must be a unique quartet under the eightfold symmetry (i ≥ j, k ≥ l, pair (i, j) ≥ pair (k, l))
+void add_jk_quartet(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l, const double* buf,
+                    const std::vector&lt;double&gt;&amp; D, std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    // Number of permuted quartets that this quartet represents (degeneracy factor)
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    std::size_t idx = 0;    // index into buf: ((a·nj + b)·nk + c)·nl + d
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    // Add each of the eight permutations of (mn|rs) with weight deg / 8
+                    const double v = deg / 8.0 * buf[idx];
+                    J[m * nbf + n] += 2.0 * v * D[r * nbf + s];
+                    J[n * nbf + m] += 2.0 * v * D[r * nbf + s];
+                    J[r * nbf + s] += 2.0 * v * D[m * nbf + n];
+                    J[s * nbf + r] += 2.0 * v * D[m * nbf + n];
+                    K[m * nbf + r] += v * D[n * nbf + s];
+                    K[r * nbf + m] += v * D[n * nbf + s];
+                    K[m * nbf + s] += v * D[n * nbf + r];
+                    K[s * nbf + m] += v * D[n * nbf + r];
+                    K[n * nbf + r] += v * D[m * nbf + s];
+                    K[r * nbf + n] += v * D[m * nbf + s];
+                    K[n * nbf + s] += v * D[m * nbf + r];
+                    K[s * nbf + n] += v * D[m * nbf + r];
+                }
+            }
+        }
+    }
+}
+
+// Build J and K from a symmetric density matrix D. Quartets whose Schwarz bound is below cutoff are skipped
+int build_jk(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D, double cutoff,
+             std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    J.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    K.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    int computed = 0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    if (eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, cutoff)) {
+                        add_jk_quartet(ctx, i, j, k, l, buf.data(), D, J, K);
+                        ++computed;
+                    }    // when false, the bound is below cutoff and buf is not written
+                }
+            }
+        }
+    }
+    return computed;
+}
+
+// For checking: build J and K from all quartets, using neither symmetry nor screening
+void build_jk_naive(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D,
+                    std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    J.assign(nbf * nbf, 0.0);
+    K.assign(nbf * nbf, 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    const int nsh = ctx.<span class="libaoint-api">nshells</span>();
+    for (int i = 0; i &lt; nsh; ++i) for (int j = 0; j &lt; nsh; ++j)
+    for (int k = 0; k &lt; nsh; ++k) for (int l = 0; l &lt; nsh; ++l) {
+        eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, 0.0);
+        std::size_t idx = 0;
+        for (std::size_t a = 0; a &lt; ctx.<span class="libaoint-api">shell_size</span>(i); ++a)
+        for (std::size_t b = 0; b &lt; ctx.<span class="libaoint-api">shell_size</span>(j); ++b)
+        for (std::size_t c = 0; c &lt; ctx.<span class="libaoint-api">shell_size</span>(k); ++c)
+        for (std::size_t d = 0; d &lt; ctx.<span class="libaoint-api">shell_size</span>(l); ++d, ++idx) {
+            const std::size_t m = ctx.<span class="libaoint-api">shell_bf_offset</span>(i) + a, n = ctx.<span class="libaoint-api">shell_bf_offset</span>(j) + b;
+            const std::size_t r = ctx.<span class="libaoint-api">shell_bf_offset</span>(k) + c, s = ctx.<span class="libaoint-api">shell_bf_offset</span>(l) + d;
+            J[m * nbf + n] += buf[idx] * D[r * nbf + s];
+            K[m * nbf + r] += buf[idx] * D[n * nbf + s];
+        }
+    }
+}
+
+void print_matrix(const char* name, const std::vector&lt;double&gt;&amp; M, std::size_t nbf)
+{
+    std::printf("%s\n", name);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            std::printf("%10.6f", M[m * nbf + n]);
+        }
+        std::printf("\n");
+    }
+}
+
+int main()
+{
+    const <span class="libaoint-api">BasisContext</span> context = make_context(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // Attach the table of Schwarz bounds sqrt((ij|ij)) to the electron repulsion integral Evaluator
+    const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 0);
+    <span class="libaoint-api">Evaluator</span> eri(context, <span class="libaoint-api">Operator::coulomb</span>);
+    eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds);
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    std::vector&lt;double&gt; J, K;
+    const int computed = build_jk(eri, D, 1e-12, J, K);
+    print_matrix("J", J, nbf);
+    print_matrix("K", K, nbf);
+
+    double ej = 0.0, ek = 0.0;
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        ej += 0.5 * D[x] * J[x];
+        ek += 0.25 * D[x] * K[x];
+    }
+    std::printf("1/2 tr(DJ) = %.10f\n1/4 tr(DK) = %.10f\n", ej, ek);
+
+    std::vector&lt;double&gt; J0, K0;
+    build_jk_naive(eri, D, J0, K0);
+    double dj = 0.0, dk = 0.0;
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        dj = std::max(dj, std::fabs(J[x] - J0[x]));
+        dk = std::max(dk, std::fabs(K[x] - K0[x]));
+    }
+    const int n = context.<span class="libaoint-api">nshells</span>(), npair = n * (n + 1) / 2;
+    std::printf("shell quartets: %d in all, %d unique, %d computed\n",
+                n * n * n * n, npair * (npair + 1) / 2, computed);
+    std::printf("max |J - J(all quartets)| = %.1e\nmax |K - K(all quartets)| = %.1e\n", dj, dk);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 0)</code></dt>
+        <dd>Builds the Schwarz bound table. The third argument is the maximum derivative order for which bounds are prepared. Pass 0 if you need only the integral values.</dd>
+
+        <dt><code>eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds)</code></dt>
+        <dd>Attaches the bound table to the <code class="libaoint-api">Evaluator</code>. Set it before calling <code class="libaoint-api">compute2</code>.</dd>
+
+        <dt><code>add_jk_quartet(ctx, i, j, k, l, buf, D, J, K)</code></dt>
+        <dd>Accumulates the integrals of one quartet into <var>J</var> and <var>K</var> (<a href="#symmetry">Section 03</a>). It uses the symmetry of <var>D</var> to combine the contributions of (μν|λσ) and (μν|σλ) into one term with a factor of 2.</dd>
+
+        <dt><code>build_jk(eri, D, cutoff, J, K)</code></dt>
+        <dd>Loops over the unique quartets and accumulates only those for which <code class="libaoint-api">compute2</code> returned <code>true</code>. The return value is the number of quartets computed.</dd>
+
+        <dt><code>build_jk_naive(eri, D, J, K)</code></dt>
+        <dd>For checking, computes all quartets (i, j, k, l) with <code>cutoff = 0</code> and adds them exactly as in the defining formulas.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Put <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>eri_jk.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude eri_jk.cpp build/libaoint.a -pthread -o eri_jk
+./eri_jk</code></pre>
+      <h3>Results</h3>
+      <pre><code>J
+  6.916090  1.194099  0.039932  0.033164  0.031466  0.278375  0.274747
+  1.194099  2.402334  0.142582  0.128815  0.138666  0.981800  0.914322
+  0.039932  0.142582  2.393898  0.016058  0.016750  0.050194  0.044232
+  0.033164  0.128815  0.016058  2.403122  0.017578  0.618864 -0.490955
+  0.031466  0.138666  0.016750  0.017578  2.400028  0.493874  0.455876
+  0.278375  0.981800  0.050194  0.618864  0.493874  1.512344  0.408309
+  0.274747  0.914322  0.044232 -0.490955  0.455876  0.408309  1.325771
+K
+  5.709150  1.655847  0.469862  0.365598  0.359434  0.692227  0.536735
+  1.655847  1.044199  0.437397  0.368209  0.393218  0.629340  0.423098
+  0.469862  0.437397  0.357283  0.141534  0.155122  0.253607  0.182810
+  0.365598  0.368209  0.141534  0.339251  0.141916  0.308502  0.104663
+  0.359434  0.393218  0.155122  0.141916  0.366785  0.315542  0.217841
+  0.692227  0.629340  0.253607  0.308502  0.315542  0.542625  0.280093
+  0.536735  0.423098  0.182810  0.104663  0.217841  0.280093  0.252638
+1/2 tr(DJ) = 5.7351794822
+1/4 tr(DK) = 2.5547356307
+shell quartets: 625 in all, 120 unique, 120 computed
+max |J - J(all quartets)| = 1.8e-15
+max |K - K(all quartets)| = 2.7e-15</code></pre>
+      <p>There are 120 unique quartets, about 1/8 of the 625 in all. The <var>J</var> and <var>K</var> built with symmetry and skipping differ from those built from all quartets by about 10<sup>−15</sup>; the printed values vary with the environment.
+        They also agree, to the digits shown, with the <var>J</var> and <var>K</var> from PySCF (<code>cart=True</code>) given the same exponents, coefficients, and coordinates.</p>
+
+      <h2 id="scf"><span class="sec-num">06</span>Use in SCF</h2>
+      <p>In closed-shell Hartree–Fock (RHF), you build the total density matrix <var>D</var> = 2 <var>C</var><sub>occ</sub> <var>C</var><sub>occ</sub><sup>T</sup> from the occupied orbital coefficients <var>C</var><sub>occ</sub>,
+        and then form the Fock matrix and the electronic energy from the <var>J</var> and <var>K</var> obtained with <code>build_jk</code> and the core Hamiltonian <var>H</var> of <a href="../guide/matrices.html#core-hamiltonian">Guide 04</a>.</p>
+      <p class="formula"><var>F</var> = <var>H</var> + <var>J</var> − ½<var>K</var><br><var>E</var><sub>elec</sub> = ½ tr[<var>D</var>(<var>H</var> + <var>F</var>)] = tr(<var>DH</var>) + ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>)</p>
+      <p>The <code>1/2 tr(DJ)</code> and <code>1/4 tr(DK)</code> in the sample output are the two-electron terms of this formula. The total energy is this energy plus the nuclear repulsion energy.</p>
+      <ul>
+        <li><strong>Unrestricted Hartree–Fock (UHF)</strong>: build <var>J</var> from the total density matrix <var>D</var><sup>α</sup> + <var>D</var><sup>β</sup>, and <var>K</var><sup>α</sup> and <var>K</var><sup>β</sup> from the density matrix of each spin.
+          The Fock matrix is <var>F</var><sup>α</sup> = <var>H</var> + <var>J</var> − <var>K</var><sup>α</sup>. If you split <code>add_jk_quartet</code> into a <var>J</var> part and a <var>K</var> part, a single loop over the quartets builds all three matrices.</li>
+        <li><strong>DFT with hybrid functionals</strong>: multiply <var>K</var> by the fraction of exact exchange and add it to the Fock matrix. For long-range-corrected (range-separated) functionals,
+          create a separate <code class="libaoint-api">Evaluator</code> for <code class="libaoint-api">Operator::erf_coulomb</code> and build the long-range part of <var>K</var> in the same way (<a href="../rscoulomb/jk.html">the range-separated Coulomb page</a>).</li>
+        <li><strong>Work per iteration</strong>: the <code class="libaoint-api">Evaluator</code> and the <code class="libaoint-api">SchwarzBounds</code> are determined by the molecular coordinates, so they are not rebuilt during the SCF. Only <var>D</var> changes from one iteration to the next.</li>
+      </ul>
+
+      <h2 id="parallel"><span class="sec-num">07</span>Large molecules and parallelization</h2>
+      <p>The quadruple loop of <a href="#symmetry">Section 03</a> checks the bound even for the quartets it skips, so the number of loop iterations is proportional to the fourth power of the number of shells.
+        <code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff)</code> returns a list of shell pairs (i ≥ j) sorted in decreasing order of the bound √(ij|ij) (the <code>i</code>, <code>j</code>, and <code>norm</code> of <code class="libaoint-api">ShellPairBoundEntry</code>).
+        If, for each pair (i, j), you go through the partner pairs in this order and leave the loop as soon as the product of the <code>norm</code> values falls below <code>cutoff</code>, the number of bound checks also drops to about the number of surviving quartets.</p>
+      <p>libaoint does not start threads internally. As in <a href="../guide/matrices.html#block">Guide 04</a>, share a <code>const</code> <code class="libaoint-api">Evaluator</code> among all threads and give each thread its own <code class="libaoint-api">Workspace</code> and output array.
+        Every thread writes to <var>J</var> and <var>K</var>, so accumulate into per-thread <var>J</var> and <var>K</var> and sum them at the end.
+        The following example splits the outer loop over the pair list with OpenMP (compile with <code>-fopenmp</code>).</p>
+      <pre><code>// List of shell pairs (i ≥ j) sorted in decreasing order of the Schwarz bound sqrt((ij|ij))
+const std::vector&lt;<span class="libaoint-api">ShellPairBoundEntry</span>&gt; pairs = bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff);
+J.assign(nbf * nbf, 0.0);
+K.assign(nbf * nbf, 0.0);
+#pragma omp parallel
+{
+    <span class="libaoint-api">Workspace</span> ws;                                        // one per thread
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    std::vector&lt;double&gt; Jt(nbf * nbf, 0.0), Kt(nbf * nbf, 0.0);    // per-thread J and K
+    #pragma omp for schedule(dynamic)
+    for (std::size_t a = 0; a &lt; pairs.size(); ++a) {
+        const <span class="libaoint-api">ShellPairBoundEntry</span>&amp; ij = pairs[a];
+        const int ij_index = ij.i * (ij.i + 1) / 2 + ij.j;
+        for (const <span class="libaoint-api">ShellPairBoundEntry</span>&amp; kl : pairs) {
+            if (ij.norm * kl.norm &lt; cutoff) break;            // later pairs have even smaller bounds
+            if (kl.i * (kl.i + 1) / 2 + kl.j &gt; ij_index) continue;    // only pair (k, l) ≤ pair (i, j)
+            eri.<span class="libaoint-api">compute2</span>(ij.i, ij.j, kl.i, kl.j, buf.data(), ws, 0.0);
+            add_jk_quartet(context, ij.i, ij.j, kl.i, kl.j, buf.data(), D, Jt, Kt);
+        }
+    }
+    #pragma omp critical
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        J[x] += Jt[x];
+        K[x] += Kt[x];
+    }
+}</code></pre>
+      <ul>
+        <li>Pairs nearer the head of the list have more partner pairs, so the workload is uneven; distribute it with <code>schedule(dynamic)</code>.</li>
+        <li>The list has already decided what to skip, so pass <code>cutoff = 0</code> to <code class="libaoint-api">compute2</code>.</li>
+        <li>The per-thread <var>J</var> and <var>K</var> use 2 nbf<sup>2</sup> elements. When there are so many basis functions that memory runs short, you need a workaround such as accumulating one block of rows at a time.</li>
+      </ul>
+      <p>Combined with <code>add_jk_quartet</code> from the sample code, this gives the same <var>J</var> and <var>K</var> as <code>build_jk</code> of <a href="#sample">Section 05</a>, to within about 10<sup>−15</sup>, with 1, 4, or 16 threads.</p>
+      <h2 id="algorithm"><span class="sec-num">08</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>If you only want to use libaoint, you can skip this section. For each shell quartet, the four-center integrals of <code class="libaoint-api">Operator::coulomb</code> are computed by the faster of
+        the <strong>PH+MD method</strong> (the Ishimura–Nagase method, which combines the Pople–Hehre coordinate rotation with the McMurchie–Davidson method; K. Ishimura, S. Nagase, <em>Theor. Chem. Acc.</em> <strong>120</strong>, 185–189 (2008), DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>) and <strong>Rys quadrature</strong>.
+        Below, for a bra primitive pair (centers A, B; exponents α, β) we define p = α + β, P = (αA + βB)/p, and K<sub>AB</sub> = exp(−αβ|A − B|²/p),
+        and for a ket pair (centers C, D; exponents γ, δ) q = γ + δ, Q, and K<sub>CD</sub> in the same way, with ρ = pq/(p + q) and T = ρ|P − Q|².</p>
+      <ol class="steps">
+        <li><div><strong>Build the primitive pairs.</strong> For the bra and the ket separately, p, P, K<sub>AB</sub>, and the product of the contraction coefficients are computed for each pair of primitives.
+          Pairs with |c<sub>a</sub> c<sub>b</sub>| K<sub>AB</sub> below <code>precision</code> (<a href="#screening">Section 04</a>, default 0) are not computed.
+          The pair data are cached per thread and reused when the same shell pair appears again.</div></li>
+        <li><div><strong>Choose the method.</strong> If all four shells are d or lower and the total angular momentum L is 6 or less, the PH+MD method is used. If the quartet contains a shell of g or higher, Rys quadrature is used.
+          In between (when the quartet contains an f shell, and when L is 7 or more), the computation times of the two methods are estimated from the combination of angular momenta, the number of primitive pairs that remain after screening, and whether the four centers are coplanar, and the faster method is chosen.
+          The constants in the estimate are fixed at compile time and are not changed by run-time settings (the details of the 28×28 dispatch table of all 406 types and of the cost envelope formula are in <a href="../eri-dispatch.html">Path selection for two-electron integrals and the 28×28 dispatch table</a>).</div></li>
+        <li><div><strong>PH+MD method.</strong> First, the quartet is rotated into a frame in which the line through A and B is the z axis and the y axis is perpendicular to both AB and CD (the full derivation, numerical examples, and details of the code generation are in <a href="../phmd.html">Two-electron integrals and code generation with the PH+MD method</a>; the underlying Hermite expansion is in <a href="../mcmurchie-davidson.html">Molecular integrals and derivatives by the McMurchie–Davidson method</a>).
+          In this frame P lies on the z axis and C and D have the same y coordinate, so many of the Hermite expansion coefficients vanish.
+          Next, the Hermite expansion coefficients E, the same as for <a href="../guide/matrices.html#algorithm">nuclear attraction</a>, are computed for the bra and the ket, R is built from R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T) by the recurrence in P − Q, and the following sum is evaluated.
+          <p class="formula">(ab|cd) = 2π<sup>5/2</sup> / (pq√(p + q)) · K<sub>AB</sub> K<sub>CD</sub><br>× Σ<sub>tuv</sub> Σ<sub>τμν</sub> E<sup>ab</sup><sub>tuv</sub> (−1)<sup>τ+μ+ν</sup> E<sup>cd</sup><sub>τμν</sub> R<sub>t+τ, u+μ, v+ν</sub></p>
+          For each combination of angular momenta (s, p, d with L ≤ 8, and combinations containing f with L ≤ 7), this sum has been generated as code in which it is expanded symbolically and the common subexpressions are factored out (the details of the identity transformations and multi-stage CSE are in <a href="../phmd-codegen.html">Generation-time expansion of recurrences and multi-stage CSE code generation</a>).
+          The Boys function is the only special function evaluated at run time. There is also dedicated code for the case in which the four centers are coplanar.
+          Finally, the rotation back to the original frame, the normalization, and the transformation to real spherical harmonics are combined into one matrix per shell and applied.</div></li>
+        <li><div><strong>Rys quadrature.</strong> When 1/r<sub>12</sub> is written as an integral over t, the integrand becomes the product of a polynomial in t<sup>2</sup> and exp(−Tt<sup>2</sup>).
+          This integral is evaluated exactly by Gauss quadrature with N = ⌊L/2⌋ + 1 points (the roots t<sub>α</sub>² of the Rys polynomials and the weights W<sub>α</sub>) (the full derivation and numerical examples are in <a href="../gauss-rys.html">Two-electron integrals and derivatives by Gauss–Rys quadrature</a>).
+          The roots and weights are obtained from tables of Chebyshev approximations that divide T into 154 intervals for N = 1–13, and an asymptotic formula is used for T beyond the range of the tables (the derivation and the numerical tables are in <a href="../rys-quadrature.html">Computing the roots and weights of Rys polynomials</a>).
+          For each root, the two-dimensional integrals I<sub>x</sub>, I<sub>y</sub>, I<sub>z</sub> for the x, y, and z axes are built by recurrence, and (ab|cd) = Σ<sub>α</sub> I<sub>x</sub> I<sub>y</sub> I<sub>z</sub>.
+          This recurrence does not use the horizontal recurrence relation (HRR), which transfers angular momentum to one of the centers; instead, a four-center vertical recurrence relation (of Obara–Saika type) with relative displacements obtained directly from the exponent ratios (such as P − A = (β/p)(B − A)) directly assembles a small table of only the orders needed, which prevents cancellation at high angular momentum.
+          One variant computes in the original frame and another uses the same rotation as the PH+MD method; this choice, too, is made from the estimated computation time.
+          After the rotation AB lies on the z axis, so the bra factors for the x and y axes depend only on the sum of the orders of the two shells (the same holds for pairs with coincident centers), which reduces the number of components to compute (the derivation and the reduction ratios are in <a href="../cylindrical-symmetry.html">Reducing independent components with the axial symmetry of the Pople–Hehre rotation</a>).
+          When all outputs are real spherical harmonics, the integrals are converted to spherical harmonics in the rotated frame and then rotated back to the original frame with Wigner D matrices.</div></li>
+        <li><div><strong>Range-separated kernels.</strong> For the erf(ωr)/r kernel (<code class="libaoint-api">Operator::erf_coulomb</code>), with θ² = ω²/(ω² + ρ),
+          the Boys function F<sub>m</sub>(T) is replaced by θ<sup>2m+1</sup> F<sub>m</sub>(θ²T). The erfc(ωr)/r kernel is formed by subtracting the erf(ωr)/r term from the 1/r term.
+          Both can be computed with either the PH+MD method or Rys quadrature; Rys quadrature uses one more set of roots and weights, at θ²T.</div></li>
+        <li><div><strong>Compute the derivatives.</strong> Using the derivative relation for Gaussians, ∂/∂A<sub>x</sub> g<sub>a</sub> = 2α g<sub>a+1x</sub> − a<sub>x</sub> g<sub>a−1x</sub>,
+          the derivatives are assembled from ordinary integrals over shells with the angular momentum raised by one and lowered by one. The raised and lowered shells do not depend on the axis, so each is computed only once and distributed to x, y, and z.
+          The PH+MD method has code that computes the raised quartet and the lowered quartet in one pass, sharing the Boys function.
+          With Rys quadrature, another method is also used: the same HRR-free four-center vertical recurrence builds a table of two-dimensional integrals extended in order, and the derivatives are obtained together in one pass.
+          The derivative with respect to one of the four centers is not computed directly; by translational invariance it is obtained by reversing the sign of the sum of the other three.
+          The center to skip is chosen as follows: on paths such as PH+MD, mainly the center with the highest angular momentum; in one-pass Rys quadrature, the center that minimizes the size of the extended table of two-dimensional integrals (taking the reduction for same-point pairs into account) (on a tie, the center with the larger maximum exponent is skipped).
+          Second derivatives follow the same idea: for the same center they are built from shells with the angular momentum raised by two, unchanged, and lowered by two, and for different centers from the four combinations of raising and lowering (the details of normalization distribution, the 60 simultaneous pair kernels, one-pass Direct Rys derivatives, and recovery by translational invariance are in <a href="../eri-derivatives.html">First and second derivatives of two-electron integrals: shift-and-fold and one-pass derivatives</a>).</div></li>
+      </ol>
+      <p>The <code class="libaoint-api">SchwarzBounds</code> of <a href="#screening">Section 04</a> is obtained by computing the quartets of each pair with itself, (ab|ab), without any skipping and storing the square root of the largest value in each shell set, rounded up.
+        The derivative bounds are obtained in the same way from quartets of raised and lowered shells (the details of the target-basis folded diagonal tables and the sorted-list early-termination enumeration are in <a href="../schwarz-screening.html">Rigorous screening of integrals and derivatives with Cauchy–Schwarz upper bounds</a>).</p>
+      <p>As a check, take the two s-type functions a and b of the overlap <a href="../overlap/basic.html">Example 1</a> (α = β = 1 bohr<sup>−2</sup>, 1 bohr apart).
+        For (aa|bb), p = q = 2, ρ = 1, and T = 1, so the prefactor including the normalization factors is 2/√π and F<sub>0</sub>(1) = (√π/2) erf(1), giving (aa|bb) = erf(1) ≈ 0.8427007929.
+        This agrees with the Coulomb energy erf(√ρ R)/R (R = 1 bohr) between two spherically symmetric charge distributions.
+        For (ab|ab), P = Q and hence T = 0, so (ab|ab) = (2/√π) e<sup>−1</sup> ≈ 0.4151074974.</p>
+      <p>The implementation is in the following files.</p>
+      <ul>
+        <li><strong>Method selection</strong>: <code>compute_quartet_with_ph_cache</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>src/engine/eri_quartet.cpp</code></a>, and <code>prefer_phmd_quartet_k</code> and <code>evaluate_rys_direct_cost_envelope</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a>.</li>
+        <li><strong>PH+MD method</strong>: the coordinate rotation is <code>compute_ph_rotation</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a>; the generated code is <code>src/engine/generated/md_d_kern_ph_*.cpp</code> and <code>md_f_kern_ph_*.cpp</code> (the generator is <code>tools/phmd_codegen</code>); the rotation, normalization, and transformation to spherical harmonics are <code>apply_ph_transform_to_modes</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/axis_transform.cpp"><code>src/engine/axis_transform.cpp</code></a>.</li>
+        <li><strong>Rys quadrature</strong>: <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a>; the four-center vertical recurrence is <code>build_direct_rys_axis_simd_seeded</code> and <code>build_direct_rys_axis_3idx_ket_vrr</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_internal.hpp"><code>src/engine/rys_direct_internal.hpp</code></a>; the roots and weights are in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_quad.cpp"><code>src/engine/rys_quad.cpp</code></a>; the Wigner D matrices are in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a>.</li>
+        <li><strong>Derivatives</strong>: <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>src/engine/eri_deriv.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a>, and <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/derivative_shift.cpp"><code>src/engine/derivative_shift.cpp</code></a>. The center skipped by translational invariance is chosen by <code>choose_derivative_dropped_center</code>.</li>
+        <li><strong>Schwarz bounds</strong>: <a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz.cpp"><code>src/schwarz.cpp</code></a> and <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/schwarz_diag.cpp"><code>src/engine/schwarz_diag.cpp</code></a>.</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_reference.cpp"><code>tests/test_reference.cpp</code></a> compares the integral values and the first and second derivatives with a separate McMurchie–Davidson implementation in quadruple precision (<code>__float128</code>). It also checks the coordinate rotation when the centers are nearly collinear.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> checks finite differences, translational invariance, and the symmetry under index permutations, and <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_rys_quadrature.cpp"><code>tests/test_rys_quadrature.cpp</code></a> checks that the roots and weights satisfy Σ<sub>α</sub> W<sub>α</sub> t<sub>α</sub><sup>2m</sup> = F<sub>m</sub>(T) (m ≤ 2N − 1).
+        Where libint2 is available, <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> compares against libint2 for seven geometries, including ones in which centers coincide or are collinear.
+        A summary of the errors against quadruple-precision reference values for each angular momentum and derivative order is in <a href="../accuracy.html">Accuracy verification</a>.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../guide/matrices.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Guide 04: Computing integrals as whole matrices and tensors</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Accumulating first derivatives of electron repulsion integrals into the gradient</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

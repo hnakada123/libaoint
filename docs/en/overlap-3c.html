@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Computing three-center overlap integrals | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../overlap-3c.html">
+  <link rel="alternate" hreflang="en" href="overlap-3c.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../overlap-3c.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="index.html#one-electron">One-electron integrals</a></li>
+            <li aria-current="page">Three-center overlap</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">GUIDE · One-electron integrals</p>
+        <h1>Computing three-center overlap integrals</h1>
+        <p class="lead">This page gives an overview of how to compute integrals of products of three basis functions (three-center overlap integrals) with libaoint, together with examples organized by purpose.
+          If you are new to libaoint, read the sections in order, starting from 1. Topics shared with the two-center <a href="overlap.html">overlap integral guide</a> are covered by links to that guide.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨ab | c⟩ = ∫ a(r) b(r) c(r) d³r</span>
+        <span class="math"><var>T</var><sub>μν,P</sub> = ⟨χ<sub>μ</sub>χ<sub>ν</sub> | φ<sub>P</sub>⟩</span>
+        <p>The integral of the product of real basis functions a, b, and c. It is used as a three-index array <var>T</var>, for example in density fitting (with the overlap metric),
+          which expands products of basis functions χ<sub>μ</sub>χ<sub>ν</sub> in an auxiliary basis φ<sub>P</sub>. Permuting the three functions does not change the value.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#build"><span class="toc-num">01</span>Build the library</a></li>
+        <li><a href="#api"><span class="toc-num">02</span>Choose an API</a></li>
+        <li><a href="#examples"><span class="toc-num">03</span>Examples</a></li>
+        <li><a href="#conventions"><span class="toc-num">04</span>Common conventions</a></li>
+        <li><a href="#basis-data"><span class="toc-num">05</span>Input data and basis sets</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>Algorithm</a></li>
+        <li><a href="#next"><span class="toc-num">07</span>Next steps</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="build"><span class="sec-num">01</span>Build the library</h2>
+      <p>You need a C++20-capable compiler and CMake. No external libraries are used.
+        On Linux, running the following commands in the root of the libaoint repository produces the static library <code>build/libaoint.a</code>.
+        If you have already built it for the overlap integral guide, you can use the same library as is.</p>
+      <pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+cmake --build build --target libaoint --parallel</code></pre>
+      <div class="note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#a14a15" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <p>The build takes several minutes or more. It took about 4 minutes on a 16-core machine. The total CPU time is about 30 minutes, so it takes longer with fewer cores.</p>
+      </div>
+      <p>Compile the C++ example programs in the repository root with a command of the following form.
+        For the command to use when calling from C, see <a href="overlap-3c/c-api.html#build">Example 5</a>.</p>
+      <pre><code>c++ -std=c++20 -Iinclude <var>program</var>.cpp build/libaoint.a -pthread -o <var>program</var></code></pre>
+
+      <h2 id="api"><span class="sec-num">02</span>Choose an API</h2>
+      <p>Three-center overlap integrals are computed with a dedicated engine, <code class="libaoint-api">ThreeCenterOverlapEngine</code>.
+        It is a libaoint-specific extension that libint2 does not have, and it corresponds to <code>int3c1e</code> in PySCF.
+        <code class="libaoint-api">BasisContext</code>, <code class="libaoint-api">Evaluator</code>, and <code class="libaoint-api">compute_matrix</code>, which are used for the overlap matrix,
+        do not support three-center overlaps. To get the integrals for a whole molecule, call <code class="libaoint-api">compute</code> for each shell triplet and assemble the results (<a href="overlap-3c/h2-tensor.html">Example 2</a>).
+        Use one of the following two, depending on the calling language.</p>
+      <div class="choice-grid">
+        <section class="choice is-recommended" aria-labelledby="choice-a">
+          <div class="choice-head"><span>(A)</span><span class="pill pill-solid">Recommended</span></div>
+          <h3 id="choice-a">Computing from C++</h3>
+          <p class="choice-api"><code class="libaoint-api">ThreeCenterOverlapEngine</code> and <code class="libaoint-api">compute</code></p>
+          <p>Gives the integrals for every combination of components of shells a, b, and c, together with their first and second derivatives with respect to nuclear coordinates.</p>
+        </section>
+        <section class="choice" aria-labelledby="choice-b">
+          <div class="choice-head"><span>(B)</span></div>
+          <h3 id="choice-b">Computing from C, Fortran, or Python</h3>
+          <p class="choice-api"><code class="libaoint-api">libaoint_overlap3c_engine_create</code> and <code class="libaoint-api">libaoint_overlap3c_engine_compute</code></p>
+          <p>Writes the integrals, in the same order as (A), into an array allocated by the caller.</p>
+        </section>
+      </div>
+      <p>The core of (A) is as follows. For <code class="sample-input">a</code>, <code class="sample-input">b</code>, and <code class="sample-input">c</code>, pass
+        <code class="libaoint-api">Shell</code> objects. Shells taken from a <code class="libaoint-api">BasisSet</code> also work. See the <a href="#examples">examples</a> for how to create them.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">input data</span>
+      </div>
+      <pre><code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(<span class="sample-input">max_l</span>);                // maximum angular momentum of the shells used
+const auto&amp; buf = engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>);        // shell set of ⟨ab | c⟩
+const std::size_t nb = <span class="sample-input">b</span>.<span class="libaoint-api">size</span>(), nc = <span class="sample-input">c</span>.<span class="libaoint-api">size</span>();      // numbers of components of b and c
+const double value = buf[0][(i * nb + j) * nc + k];   // component i of a, j of b, and k of c</code></pre>
+
+      <h2 id="examples"><span class="sec-num">03</span>Examples</h2>
+      <p>Every example is a complete program with nothing omitted, and sample output is included. Only Example 2 also uses the bundled XYZ file and basis set files.
+        If you are new to libaoint, use Example 1 to learn the workflow and the meaning of the arguments, and then move on to the example closest to your purpose.</p>
+      <ol class="example-list">
+        <li>
+          <a class="example-card is-first" href="overlap-3c/basic.html">
+            <span class="example-num" aria-hidden="true">1</span>
+            <span class="example-body">
+              <span class="example-title">Three-center overlap integral of three s-type Gaussians</span>
+              <span class="example-when">Run something first and learn what the arguments mean</span>
+              <span class="example-how">Define three shells in code, compute with (A), and compare with the value from the analytic formula</span>
+            </span>
+            <span class="pill">Start here</span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap-3c/h2-tensor.html">
+            <span class="example-num" aria-hidden="true">2</span>
+            <span class="example-body">
+              <span class="example-title">Example: computing the three-center overlap tensor of H₂</span>
+              <span class="example-when">You want to build the three-index array <var>T</var> from the orbital basis and auxiliary basis of a molecule</span>
+              <span class="example-how">Create two <code class="libaoint-api">BasisSet</code> objects from an XYZ file and basis set files (<code>.g94</code>), loop over shell triplets, and compute with (A)</span>
+            </span>
+            <span class="pill pill-input">Bundled files</span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap-3c/deriv1.html">
+            <span class="example-num" aria-hidden="true">3</span>
+            <span class="example-body">
+              <span class="example-title">Example: computing first derivatives with respect to nuclear coordinates</span>
+              <span class="example-when">You want the derivatives used for geometry optimization and for computing the forces on atoms</span>
+              <span class="example-how">Compute the nine derivatives at once with derivative order 1 and compare with central-difference values</span>
+            </span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap-3c/deriv2.html">
+            <span class="example-num" aria-hidden="true">4</span>
+            <span class="example-body">
+              <span class="example-title">Example: computing second derivatives with respect to nuclear coordinates</span>
+              <span class="example-when">You want the second derivatives (Hessian) used for normal-mode analysis and similar tasks</span>
+              <span class="example-how">Compute the 45 derivatives with derivative order 2, rearrange them into a 9 × 9 symmetric matrix, and compare with central differences of the first derivatives</span>
+            </span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap-3c/c-api.html">
+            <span class="example-num" aria-hidden="true">5</span>
+            <span class="example-body">
+              <span class="example-title">Example: computing three-center overlap integrals from C</span>
+              <span class="example-when">You want to use libaoint from a C, Fortran, or Python program</span>
+              <span class="example-how">Create shell and engine handles through the C ABI and compute integrals that include a p-type shell with (B)</span>
+            </span>
+          </a>
+        </li>
+      </ol>
+
+      <h2 id="conventions"><span class="sec-num">04</span>Conventions common to all examples</h2>
+      <h3>Terminology</h3>
+      <p>Primitive Gaussian, contraction, shell, and the <code class="libaoint-api">pure</code> flag have the same meanings as for overlap integrals (<a href="overlap.html#conventions">Terminology in the overlap integral guide</a>).
+        This guide uses the following additional terms.</p>
+      <dl class="terms">
+        <div>
+          <dt>Shell set</dt>
+          <dd>The set of integrals over all combinations of the components of three shells a, b, and c.
+            One call to <code class="libaoint-api">compute</code> gives one shell set without derivatives, and as many shell sets as there are coordinates with derivatives.</dd>
+        </div>
+        <div>
+          <dt>Orbital basis and auxiliary basis</dt>
+          <dd>In density fitting, the orbital basis χ<sub>μ</sub> represents the molecular orbitals, and its products χ<sub>μ</sub>χ<sub>ν</sub> are expanded in a separately prepared auxiliary basis φ<sub>P</sub>.
+            libaoint does not distinguish between the two, so any shell can be passed as a, b, or c.</dd>
+        </div>
+      </dl>
+      <h3>Units</h3>
+      <ul>
+        <li>Pass coordinates in <strong>bohr</strong> and exponents α in <strong>bohr<sup>−2</sup></strong>. Coordinates in Å are handled <a href="overlap.html#conventions">the same way as for overlap integrals</a>.</li>
+        <li>You can pass the contraction coefficients exactly as they appear in the basis set data. <code class="libaoint-api">Shell</code> normalizes them by default.</li>
+        <li>The integral of a product of three normalized functions has units of bohr<sup>−3/2</sup>.
+          Unlike the two-center ⟨a | a⟩ = 1, a value such as ⟨aa | a⟩ is not 1.</li>
+      </ul>
+      <h3>Order of results</h3>
+      <ul>
+        <li><code>engine.<span class="libaoint-api">compute</span>(a, b, c)</code> returns an array of pointers to shell sets.
+          <code>[d]</code> is the d-th shell set, and each shell set is a row-major array of size n<sub>a</sub> × n<sub>b</sub> × n<sub>c</sub>
+          (n<sub>a</sub> = <code>a.<span class="libaoint-api">size</span>()</code> and so on are the numbers of components of the shells).
+          The integral for component i of a, j of b, and k of c is <code>[d][(i * n<sub>b</sub> + j) * n<sub>c</sub> + k]</code>.</li>
+        <li>The returned arrays are owned by the engine and are overwritten by the next call to <code class="libaoint-api">compute</code> on the same engine. Copy the values if you need to keep them.</li>
+        <li>There is also <code>engine.<span class="libaoint-api">compute</span>(a, b, c, out)</code>, which writes directly into the caller's array.
+          The layout is <code>out[d * (n<sub>a</sub> n<sub>b</sub> n<sub>c</sub>) + (i * n<sub>b</sub> + j) * n<sub>c</sub> + k]</code>, and
+          <code>out</code> must have a length of at least <code>engine.<span class="libaoint-api">nderiv_sets</span>()</code> × n<sub>a</sub> n<sub>b</sub> n<sub>c</sub>.</li>
+        <li>The order of components within a shell is the same as for overlap integrals: CCA order for Cartesian shells and, by default, m = −ℓ, …, +ℓ for real spherical harmonic shells.</li>
+        <li>Permuting the arguments leaves the values unchanged and changes only the layout. For example, with <code>compute(c, a, b)</code> the same integral as above is stored at
+          <code>[0][(k * n<sub>a</sub> + i) * n<sub>b</sub> + j]</code>.</li>
+      </ul>
+      <h3>Order of derivatives</h3>
+      <ul>
+        <li>Setting the second constructor argument (the derivative order) to 0, 1, or 2 gives 1, 9, or 45 shell sets (<code class="libaoint-api">nderiv_sets</code>), respectively.</li>
+        <li>For first derivatives, shell set d = 3 × center + axis is the derivative with respect to the coordinate (x = 0, y = 1, z = 2) of the center (A = 0, B = 1, C = 2).
+          The order is ∂/∂A<sub>x</sub>, ∂/∂A<sub>y</sub>, ∂/∂A<sub>z</sub>, ∂/∂B<sub>x</sub>, …, ∂/∂C<sub>z</sub>. A, B, and C are the centers of the shells passed as the first, second, and third arguments, respectively
+          (<a href="overlap-3c/deriv1.html">Example 3</a>).</li>
+        <li>For second derivatives, the nine coordinates are numbered 0–8 in the order above, and the upper triangle of the pairs (p, q) (p ≤ q) is stored in row-major order.
+          The shell set index is d = 9p − p(p − 1)/2 + (q − p).
+          For example, (A<sub>x</sub>, A<sub>x</sub>) is 0, (A<sub>x</sub>, C<sub>z</sub>) is 8, (A<sub>y</sub>, A<sub>y</sub>) is 9, and (C<sub>z</sub>, C<sub>z</sub>) is 44
+          (<a href="overlap-3c/deriv2.html">Example 4</a>).</li>
+        <li>Translating the three centers by the same amount does not change the integral, so ∂/∂A + ∂/∂B + ∂/∂C = 0 holds for each axis (translational invariance).</li>
+      </ul>
+      <h3>Angular momentum limits and other settings</h3>
+      <ul>
+        <li>The maximum supported angular momentum is ℓ = 7, 6, and 5 for derivative orders 0, 1, and 2, respectively. Passing a larger value as the first constructor argument
+          throws an <code class="libaoint-api">Engine::lmax_exceeded</code> exception. The same happens when a shell whose ℓ exceeds the value given to the constructor is passed to
+          <code class="libaoint-api">compute</code>. You can raise the limit later with <code class="libaoint-api">set_max_l</code>.</li>
+        <li>With <code>engine.<span class="libaoint-api">prescale_by</span>(x)</code>, all integrals are returned multiplied by the factor x.</li>
+        <li>By default (<code class="libaoint-api">CartesianShellNormalization::standard</code>), the components of Cartesian shells of d type and higher
+          are all multiplied by the factor that normalizes the x<sup>ℓ</sup> component (the same as libint2).
+          To normalize each component individually, call <code>engine.<span class="libaoint-api">set</span>(<span class="libaoint-api">CartesianShellNormalization::uniform</span>)</code>.</li>
+      </ul>
+
+      <h2 id="basis-data"><span class="sec-num">05</span>Preparing input data and basis sets</h2>
+      <p>Shells and <code class="libaoint-api">BasisSet</code> objects are created in the same way as for overlap integrals. An auxiliary basis can likewise be provided as a <code>.g94</code> file and
+        read with <code class="libaoint-api">BasisSet</code>. libaoint does not ship the basis set data itself;
+        the repository includes only sample basis sets for hydrogen (STO-3G, 6-31G, and cc-pVDZ).
+        To use other elements or basis sets, see the following pages.</p>
+      <ul class="card-grid">
+        <li>
+          <a class="link-card" href="guide/basis-data.html">
+            <span class="link-card-title">Preparing basis set data and passing it to libaoint →</span>
+            <span class="link-card-desc">How to obtain <code>.g94</code> files (<code>tools/fetch_basis.py</code> and Basis Set Exchange), their format, where to put them, and how to pass a basis set as C++ arrays</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="overlap/input.html">
+            <span class="link-card-title">Preparing nuclear coordinates and basis set data →</span>
+            <span class="link-card-desc">How to provide coordinates as C++ arrays, the XYZ file format, and how to switch between the bundled sample basis sets for H₂</span>
+          </a>
+        </li>
+      </ul>
+
+      <h2 id="algorithm"><span class="sec-num">06</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>If you only want to use libaoint, you can skip this section.
+        <code class="libaoint-api">ThreeCenterOverlapEngine</code> computes three-center overlap integrals
+        with <strong>Obara–Saika-type</strong> one-dimensional recurrence relations.
+        The following considers a triplet of primitive Gaussians with centers A, B, and C and exponents α, β, and γ.</p>
+      <ol class="steps">
+        <li><div><strong>Compute the s-type integral.</strong> Applying the Gaussian product theorem twice turns the product of three Gaussians
+          into a single Gaussian centered at G = (αA + βB + γC)/η (η = α + β + γ).
+          The unnormalized s-type three-center overlap is given by the following formula.
+          <p class="formula">S<sub>sss</sub> = (π/η)<sup>3/2</sup> exp[−(αβ|A − B|² + αγ|A − C|² + βγ|B − C|²)/η]</p>
+          The implementation first finds the center P = (αA + βB)/p (p = α + β) of the product of a and b, and then combines P and C to obtain G.
+          The intermediate exponential factor exp(−αβ|A − B|²/p) does not depend on the primitive of c, so it is computed only once for each pair of primitives of a and b.</div></li>
+        <li><div><strong>Extend to p and d types.</strong> The three-center overlap also factorizes into a product over the three axes x, y, and z.
+          For the x axis, the coefficients s<sub>ijk</sub>, where i, j, and k are the powers of x on the A, B, and C sides, are obtained in turn from s<sub>000</sub> = 1 with the following recurrence relations.
+          <p class="formula">s<sub>i+1,j,k</sub> = (G<sub>x</sub> − A<sub>x</sub>) s<sub>ijk</sub> + (1/2η)(i s<sub>i−1,j,k</sub> + j s<sub>i,j−1,k</sub> + k s<sub>i,j,k−1</sub>)<br>
+            s<sub>i,j+1,k</sub> = (G<sub>x</sub> − B<sub>x</sub>) s<sub>ijk</sub> + (1/2η)(i s<sub>i−1,j,k</sub> + j s<sub>i,j−1,k</sub> + k s<sub>i,j,k−1</sub>)<br>
+            s<sub>i,j,k+1</sub> = (G<sub>x</sub> − C<sub>x</sub>) s<sub>ijk</sub> + (1/2η)(i s<sub>i−1,j,k</sub> + j s<sub>i,j−1,k</sub> + k s<sub>i,j,k−1</sub>)</p>
+          The y and z axes are treated in the same way. Multiplying S<sub>sss</sub> by the product of the coefficients for the three axes gives the integral for each component.
+          For example, if a and b are s type and c is p<sub>x</sub> type, then s<sub>001</sub> = G<sub>x</sub> − C<sub>x</sub>, so
+          the unnormalized integral is (G<sub>x</sub> − C<sub>x</sub>) S<sub>sss</sub>.</div></li>
+        <li><div><strong>Build the integrals over contracted functions.</strong> The integral for each primitive triplet is multiplied by the three contraction coefficients, which include the normalization factors, and the results are summed.
+          For real spherical harmonic shells, the integrals over the Cartesian components are transformed by linear combination.</div></li>
+        <li><div><strong>Compute the derivatives.</strong> The derivative with respect to the center coordinate A<sub>x</sub> is obtained from the coefficients of the same table as
+          2α s<sub>i+1,j,k</sub> − i s<sub>i−1,j,k</sub> (and likewise for B and C).
+          By translational invariance, the derivative for the center with the highest angular momentum among the three is obtained by negating the sum of the derivatives for the other two centers.
+          For second derivatives as well, 21 of the 45 shell sets are computed directly and the remaining 24 are assembled from translational invariance.</div></li>
+      </ol>
+      <p>Example 1 places normalized s-type primitives a and b (α = β = 1 bohr<sup>−2</sup>) at x = 0 and 1 bohr, and
+        c (γ = 0.5 bohr<sup>−2</sup>) at their midpoint. In this case G coincides with the center of c, and the exponential factor is exp(−½).
+        Multiplying by the normalization factors gives ⟨ab | c⟩ = 8/(5√5) · π<sup>−3/4</sup> · exp(−½) ≈ 0.1839184656 (<a href="overlap-3c/basic.html#result">derivation</a>).</p>
+      <p>The implementation is in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/overlap_3c.cpp"><code>src/engine/overlap_3c.cpp</code></a>.
+        The recurrence relations above are in <code>compute_overlap_3c_1d</code>, and the loops over primitives and the derivatives are in <code>compute_overlap_3c_cartesian</code>.
+        The public API, <code class="libaoint-api">ThreeCenterOverlapEngine</code>, is in
+        <a href="https://github.com/hnakada123/libaoint/blob/main/src/overlap_3c.cpp"><code>src/overlap_3c.cpp</code></a>.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> checks the results against
+        analytic formulas, reduction to two-center overlaps, symmetry under permutation of the arguments, finite differences, translational invariance, and a quadruple-precision reference implementation.</p>
+
+      <h2 id="next"><span class="sec-num">07</span>Next steps</h2>
+      <ul>
+        <li>The overlap matrix of the auxiliary basis, <var>S</var><sub>PQ</sub> = ⟨φ<sub>P</sub> | φ<sub>Q</sub>⟩, can be computed
+          from the <code class="libaoint-api">BasisSet</code> of the auxiliary basis by the method of the <a href="overlap.html">overlap integral guide</a>.
+          In overlap-metric density fitting, the expansion coefficients are obtained from this <var>S</var> and <var>T</var> (<a href="overlap-3c/h2-tensor.html#fitting">Example 2</a>).</li>
+        <li>Three-center integrals over a two-electron operator, such as the three-center electron repulsion integral (P | 1/r₁₂ | μν), can be computed with <code class="libaoint-api">Engine</code> (<a href="index.html#two-electron">list of two-electron integrals</a>).</li>
+        <li>The other integrals that libaoint can compute are listed on the <a href="index.html#integrals">home page</a>.</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="index.html"><span class="page-nav-label">← Back</span><span class="page-nav-title">Home page</span></a>
+        <a class="page-nav-next" href="overlap-3c/basic.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Example 1: Three s-type Gaussians</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

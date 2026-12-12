@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Example: computing second derivatives with respect to nuclear coordinates | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../overlap-3c/deriv2.html">
+  <link rel="alternate" hreflang="en" href="deriv2.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../overlap-3c/deriv2.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../overlap-3c.html">Three-center overlap integrals</a></li>
+              <li aria-current="page">Example 4</li>
+            </ol>
+          </nav>
+          <nav aria-label="Examples">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="Example 1: Three-center overlap integral of three s-type Gaussians">1</a></li>
+              <li><a href="h2-tensor.html" aria-label="Example 2: Computing the three-center overlap tensor of H₂">2</a></li>
+              <li><a href="deriv1.html" aria-label="Example 3: Computing first derivatives with respect to nuclear coordinates">3</a></li>
+              <li><a href="deriv2.html" aria-label="Example 4: Computing second derivatives with respect to nuclear coordinates" aria-current="page">4</a></li>
+              <li><a href="c-api.html" aria-label="Example 5: Computing three-center overlap integrals from C">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 4 · API (A)</p>
+        <h1>Example: computing second derivatives with respect to nuclear coordinates</h1>
+        <p class="lead">Passing derivative order 2 as the second argument of <code class="libaoint-api">ThreeCenterOverlapEngine</code>
+          computes, all 45 at once, the second derivatives with respect to pairs chosen from the nine coordinates A<sub>x</sub>, A<sub>y</sub>, …, C<sub>z</sub>.
+          They are used, for example, to compute the second derivatives of the energy (the Hessian) needed for normal-mode analysis.
+          Here they are computed for the same shells as in <a href="deriv1.html">Example 3</a>, rearranged into a 9 × 9 symmetric matrix, and printed.</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+
+    <h2>Input data</h2>
+    <p>The same as in Example 3: a and b are the same as in Example 1, and only the center of c is changed.</p>
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">Input</th><th scope="col">Shell a</th><th scope="col">Shell b</th><th scope="col">Shell c</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">Center coordinates (x, y, z) [bohr]</th><td class="sample-input">A = (0, 0, 0)</td><td class="sample-input">B = (1, 0, 0)</td><td class="sample-input">C = (0.25, 0.5, 0.5)</td></tr>
+        <tr><th scope="row">Exponent of the primitive Gaussian [bohr<sup>−2</sup>]</th><td class="sample-input">1.0</td><td class="sample-input">1.0</td><td class="sample-input">0.5</td></tr>
+        <tr><th scope="row">Contraction coefficient</th><td class="sample-input">1.0</td><td class="sample-input">1.0</td><td class="sample-input">1.0</td></tr>
+        <tr><th scope="row">Angular momentum ℓ</th><td class="sample-input">0 (s-type)</td><td class="sample-input">0 (s-type)</td><td class="sample-input">0 (s-type)</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h2 id="layout">Order of the 45 shell sets</h2>
+    <p>Number the nine coordinates as A<sub>x</sub> = 0, A<sub>y</sub> = 1, A<sub>z</sub> = 2, B<sub>x</sub> = 3, …, C<sub>z</sub> = 8.
+      The second derivative ∂²/∂x<sub>p</sub>∂x<sub>q</sub> is unchanged when p and q are swapped, so libaoint returns only the pairs with p ≤ q, in the order obtained by traversing the upper triangle in row-major order.
+      The shell set index of the pair (p, q) is given by the following formula. For a pair with q &lt; p, swap p and q to read it.</p>
+    <p class="formula">d = 9p − p(p − 1)/2 + (q − p)  (0 ≤ p ≤ q ≤ 8)</p>
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">p</th><th scope="col">First coordinate</th><th scope="col">Index d for q = p, p + 1, …, 8</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">0</th><td>A<sub>x</sub></td><td>0–8 ((A<sub>x</sub>, A<sub>x</sub>) is 0, (A<sub>x</sub>, C<sub>z</sub>) is 8)</td></tr>
+        <tr><th scope="row">1</th><td>A<sub>y</sub></td><td>9–16</td></tr>
+        <tr><th scope="row">2</th><td>A<sub>z</sub></td><td>17–23</td></tr>
+        <tr><th scope="row">3</th><td>B<sub>x</sub></td><td>24–29</td></tr>
+        <tr><th scope="row">4</th><td>B<sub>y</sub></td><td>30–34</td></tr>
+        <tr><th scope="row">5</th><td>B<sub>z</sub></td><td>35–38</td></tr>
+        <tr><th scope="row">6</th><td>C<sub>x</sub></td><td>39–41</td></tr>
+        <tr><th scope="row">7</th><td>C<sub>y</sub></td><td>42–43</td></tr>
+        <tr><th scope="row">8</th><td>C<sub>z</sub></td><td>44 ((C<sub>z</sub>, C<sub>z</sub>))</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h2>Sample code</h2>
+    <p>Save the following code as <code>overlap3c_deriv2.cpp</code>. After rearranging the 45 second derivatives into the 9 × 9 symmetric matrix <code>H</code> and printing it,
+      the program compares the value obtained by differentiating the first derivative ∂/∂B<sub>x</sub> by central differences in the A<sub>x</sub> direction with ∂²/∂A<sub>x</sub>∂B<sub>x</sub>.</p>
+    <div class="code-key" role="group" aria-label="Code legend">
+      <span class="libaoint-api">libaoint API</span>
+      <span class="sample-input">input data and settings</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>overlap3c_deriv2.cpp</span></div>
+    <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    <span class="libaoint-api">initialize</span>();
+
+    const <span class="libaoint-api">Shell::Contraction</span> <span class="sample-input">s{0, false, {1.0}}</span>;  // s-type, Cartesian, contraction coefficient 1
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">a{{1.0}, {s}, {0.0, 0.0, 0.0}}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">b{{1.0}, {s}, {1.0, 0.0, 0.0}}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">c{{0.5}, {s}, {0.25, 0.5, 0.5}}</span>;
+    <span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(<span class="sample-input">0</span>, <span class="sample-input">2</span>);         // maximum angular momentum 0, derivative order 2
+
+    const auto&amp; d2 = engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>);      // 45 sets: upper triangle of the coordinate pairs (p, q) (p &lt;= q)
+    double H[9][9];                                // expand into a 9 x 9 symmetric matrix
+    for (int p = 0; p &lt; 9; ++p) {
+        for (int q = p; q &lt; 9; ++q) {
+            H[p][q] = H[q][p] = d2[9 * p - p * (p - 1) / 2 + (q - p)][0];
+        }
+    }
+
+    const char* names[9] = {"Ax", "Ay", "Az", "Bx", "By", "Bz", "Cx", "Cy", "Cz"};
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(5) &lt;&lt; "  ";
+    for (int q = 0; q &lt; 9; ++q) {
+        std::cout &lt;&lt; std::setw(9) &lt;&lt; names[q];
+    }
+    std::cout &lt;&lt; '\n';
+    for (int p = 0; p &lt; 9; ++p) {
+        std::cout &lt;&lt; names[p];
+        for (int q = 0; q &lt; 9; ++q) {
+            std::cout &lt;&lt; std::setw(9) &lt;&lt; H[p][q];
+        }
+        std::cout &lt;&lt; '\n';
+    }
+
+    // Compute d2/dA_x dB_x by central differences from d/dB_x with the center of a shifted by ±h in the x direction, and compare
+    <span class="libaoint-api">ThreeCenterOverlapEngine</span> engine1(<span class="sample-input">0</span>, <span class="sample-input">1</span>);        // engine of derivative order 1
+    const double <span class="sample-input">h = 1e-4</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">a_plus{{1.0}, {s}, {+h, 0.0, 0.0}}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">a_minus{{1.0}, {s}, {-h, 0.0, 0.0}}</span>;
+    const double plus = engine1.<span class="libaoint-api">compute</span>(<span class="sample-input">a_plus</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)[3][0];   // [3] is d/dB_x
+    const double minus = engine1.<span class="libaoint-api">compute</span>(<span class="sample-input">a_minus</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)[3][0];
+    std::cout &lt;&lt; std::setprecision(10)
+              &lt;&lt; "d2/dA_x dB_x (analytic) = " &lt;&lt; H[0][3] &lt;&lt; '\n'
+              &lt;&lt; "d2/dA_x dB_x (central)  = " &lt;&lt; (plus - minus) / (2.0 * h) &lt;&lt; '\n';
+
+    <span class="libaoint-api">finalize</span>();
+}</code></pre>
+    </div>
+
+    <h2>Arguments passed to libaoint</h2>
+    <dl class="args">
+      <dt><code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine(<span class="sample-input">0</span>, <span class="sample-input">2</span>)</code></dt>
+      <dd>The first argument is the maximum angular momentum of the shells used, and the second is the derivative order. Derivative order 2 gives 45 shell sets.
+        The maximum angular momentum supported at derivative order 2 is ℓ = 5 (6 for first derivatives, 7 without derivatives).
+        Exceeding it throws an <code class="libaoint-api">Engine::lmax_exceeded</code> exception.</dd>
+
+      <dt><code>engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)</code></dt>
+      <dd>Returns an array of pointers to the 45 shell sets. <code>d2[9 * p - p * (p - 1) / 2 + (q - p)]</code> is
+        the shell set for ∂²/∂x<sub>p</sub>∂x<sub>q</sub> (p ≤ q) (<a href="#layout">order</a>).
+        A, B, and C are the centers of the shells passed as the first, second, and third arguments, so changing the argument order also changes the order of the derivatives.
+        The layout within each shell set is the same as without derivatives: component (i, j, k) is <code>[(i * n<sub>b</sub> + j) * n<sub>c</sub> + k]</code>.
+        In this example every shell has one component, so only <code>[0]</code> is read.</dd>
+
+      <dt><code>H[p][q] = H[q][p] = d2[…][0]</code></dt>
+      <dd>Writes the upper-triangle values to the symmetric positions as well to form the 9 × 9 matrix.
+        The array <code>d2</code> is overwritten by the next call to <code class="libaoint-api">compute</code> on the same engine, so copy the values you need in this way.</dd>
+
+      <dt><code><span class="libaoint-api">ThreeCenterOverlapEngine</span> engine1(<span class="sample-input">0</span>, <span class="sample-input">1</span>)</code> and <code>engine1.<span class="libaoint-api">compute</span>(<span class="sample-input">a_plus</span>, <span class="sample-input">b</span>, <span class="sample-input">c</span>)[3]</code></dt>
+      <dd>An engine of derivative order 1 for the check. Shell set <code>[3]</code> is ∂/∂B<sub>x</sub> (<a href="deriv1.html">Example 3</a>).
+        With the center of a shifted by ±<code class="sample-input">h</code> in the x direction, the difference of the two ∂/∂B<sub>x</sub> values divided by 2h approximates ∂²/∂A<sub>x</sub>∂B<sub>x</sub>.</dd>
+    </dl>
+
+    <h2>Build and run</h2>
+    <p>Place <code>overlap3c_deriv2.cpp</code> in the repository root and link it against the
+      <code>build/libaoint.a</code> created by following the <a href="basic.html#build">build instructions</a>.</p>
+    <pre><code>c++ -std=c++20 -Iinclude overlap3c_deriv2.cpp build/libaoint.a -pthread \
+    -o overlap3c_deriv2
+./overlap3c_deriv2</code></pre>
+
+    <h2 id="result">Results</h2>
+    <pre><code>         Ax       Ay       Az       Bx       By       Bz       Cx       Cy       Cz
+Ax -0.05728  0.02644  0.02644 -0.02790  0.02644  0.02644  0.08518 -0.05287 -0.05287
+Ay  0.02644 -0.17036  0.00587 -0.03231  0.12336  0.00587  0.00587  0.04700 -0.01175
+Az  0.02644  0.00587 -0.17036 -0.03231  0.00587  0.12336  0.00587 -0.01175  0.04700
+Bx -0.02790 -0.03231 -0.03231  0.00147 -0.03231 -0.03231  0.02644  0.06462  0.06462
+By  0.02644  0.12336  0.00587 -0.03231 -0.17036  0.00587  0.00587  0.04700 -0.01175
+Bz  0.02644  0.00587  0.12336 -0.03231  0.00587 -0.17036  0.00587 -0.01175  0.04700
+Cx  0.08518  0.00587  0.00587  0.02644  0.00587  0.00587 -0.11162 -0.01175 -0.01175
+Cy -0.05287  0.04700 -0.01175  0.06462  0.04700 -0.01175 -0.01175 -0.09399  0.02350
+Cz -0.05287 -0.01175  0.04700  0.06462 -0.01175  0.04700 -0.01175  0.02350 -0.09399
+d2/dA_x dB_x (analytic) = -0.0279037568
+d2/dA_x dB_x (central)  = -0.0279037563</code></pre>
+    <p>Row p, column q is ∂²⟨ab | c⟩/∂x<sub>p</sub>∂x<sub>q</sub>. The results can be verified as follows.</p>
+    <ul>
+      <li>For s-type functions, the second derivative with respect to component i of the coordinates of center X and component j of the coordinates of center Y (X and Y are each one of A, B, and C, with exponents ξ<sub>X</sub> and ξ<sub>Y</sub>) is given by the following formula.
+        δ<sub>XY</sub> is 1 if X and Y are the same center, δ<sub>ij</sub> is 1 if the axes are the same, and both are 0 otherwise.
+        <p class="formula">∂²⟨ab | c⟩/∂X<sub>i</sub>∂Y<sub>j</sub> = [2ξ<sub>X</sub>(ξ<sub>Y</sub>/η − δ<sub>XY</sub>) δ<sub>ij</sub> + 4ξ<sub>X</sub>ξ<sub>Y</sub>(G<sub>i</sub> − X<sub>i</sub>)(G<sub>j</sub> − Y<sub>j</sub>)] ⟨ab | c⟩</p>
+        In this arrangement η = 2.5, G = (0.45, 0.1, 0.1), and ⟨ab | c⟩ = 0.1468618777 (Example 3).
+        For example, ∂²/∂A<sub>x</sub>∂B<sub>x</sub> is [2 × 1 × (1/2.5) + 4 × 0.45 × (−0.55)] × 0.1468618777 = −0.19 × 0.1468618777 ≈ −0.0279037568.</li>
+      <li>The matrix is symmetric (row p, column q equals row q, column p).</li>
+      <li>In each row, the values for the three centers along the same axis sum to 0 (translational invariance). For example, in the A<sub>x</sub> row, the A<sub>x</sub>, B<sub>x</sub>, and C<sub>x</sub> columns give
+        −0.05728 − 0.02790 + 0.08518 = 0. libaoint uses this property to compute 21 of the 45 directly and assemble the remaining 24.</li>
+      <li>The central-difference value of the first derivative agrees with the analytic second derivative to eight significant digits. The difference is the error of the central difference (proportional to h²).</li>
+    </ul>
+
+    <h2>Accumulating into nuclear-coordinate second derivatives</h2>
+    <p>In a molecular calculation, when the shell at center X belongs to atom I and the shell at center Y belongs to atom J (obtained with <code class="libaoint-api">shell2atom</code> of <code class="libaoint-api">BasisSet</code>),
+      accumulate ∂²/∂X<sub>i</sub>∂Y<sub>j</sub> into the nuclear-coordinate second derivative ∂²/∂R<sub>I,i</sub>∂R<sub>J,j</sub>.
+      Add the contributions for all nine combinations of X and Y taken from A, B, and C (including X = Y). When I = J even though X ≠ Y, accumulate into the same position.
+      <a href="../guide/gradient-hessian.html">Embedding guide 05</a> explains how to contract the second derivatives with a matrix and accumulate them into the Hessian for a whole molecule.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="deriv1.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Example 3: Computing first derivatives with respect to nuclear coordinates</span></a>
+        <a class="page-nav-next" href="c-api.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Example 5: Computing three-center overlap integrals from C</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

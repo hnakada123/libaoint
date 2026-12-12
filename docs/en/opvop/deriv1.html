@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accumulating first derivatives of (σ·p)V(σ·p) integrals into the gradient | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../opvop/deriv1.html">
+  <link rel="alternate" hreflang="en" href="deriv1.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../opvop/deriv1.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#one-electron">Relativistic nuclear potential term</a></li>
+              <li aria-current="page">First derivatives</li>
+            </ol>
+          </nav>
+          <nav aria-label="Relativistic nuclear potential term guides">
+            <ol class="pager">
+              <li><a href="dirac.html" aria-label="Derivative order 0: Building a relativistic one-electron Hamiltonian from (σ·p)V(σ·p) integrals">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Accumulating first derivatives of (σ·p)V(σ·p) integrals into the gradient" aria-current="page">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Accumulating second derivatives of (σ·p)V(σ·p) integrals into the Hessian">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Relativistic nuclear potential term · First derivatives</p>
+        <h1>Accumulating first derivatives of (σ·p)V(σ·p) integrals into the gradient</h1>
+        <p class="lead">Analytic gradients of the four-component Dirac–Hartree–Fock method and the X2C method need the first derivatives, with respect to nuclear coordinates, of the (σ·p)V(σ·p) matrix <var>W</var> from <a href="dirac.html">the integral-values page</a>.
+          At derivative order 1, <code class="libaoint-api">Operator::opVop</code> returns, for each of the four components of <var>W</var>, the derivatives with respect to the centers of the two shells and the position of each charge.
+          This page explains how to accumulate the derivatives into the gradient and how to build the gradient of the energy of the modified Dirac equation, using H₂O / STO-3G and a system of two nuclei and one electron as examples.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">∂W<sup>c</sup><sub>μν</sub>/∂X (c = 0, x, y, z)</span>
+        <span class="math">W<sup>0</sup> = p·Vp, W<sup>k</sup> = (p × Vp)<sub>k</sub></span>
+        <p>X is a nuclear coordinate. When X moves, both the basis functions centered on that atom and the charge of that nucleus (the charge that generates V) move.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>Derivative shell sets</a></li>
+        <li><a href="#sample"><span class="toc-num">03</span>Sample code</a></li>
+        <li><a href="#relativistic"><span class="toc-num">04</span>Use in gradients of relativistic methods</a></li>
+        <li><a href="#time"><span class="toc-num">05</span>Timing and parallelization</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>The terms of the energy of a relativistic method that contain <var>W</var> can be written, with a coefficient matrix M<sup>c</sup> for each component, as <var>f</var> = Σ<sub>c</sub> Σ<sub>μν</sub> M<sup>c</sup><sub>μν</sub> W<sup>c</sup><sub>μν</sub>. With M<sup>c</sup> held fixed, the gradient is the derivative of <var>W</var> contracted with the same M<sup>c</sup>.</p>
+      <p class="formula">∂<var>f</var>/∂X = Σ<sub>c</sub> Σ<sub>μν</sub> M<sup>c</sup><sub>μν</sub> ∂W<sup>c</sup><sub>μν</sub>/∂X</p>
+      <p>How M<sup>c</sup> is built depends on the method (<a href="#relativistic">Section 04</a>). Compute the gradient with the following steps.</p>
+      <ol>
+        <li>Create <code><span class="libaoint-api">Evaluator</span> pvp1(context, <span class="libaoint-api">Operator::opVop</span>, 1, 0.0, point_charges(atoms))</code>. The third argument is the derivative order, and the fifth argument is the same list of point charges as for the integral values.</li>
+        <li>For each shell pair with j ≤ i, compute the derivatives with <code class="libaoint-api">compute1</code> and contract them with M<sup>c</sup> component by component.</li>
+        <li>Map the differentiated centers (the two shells and each charge) to atoms and add the result to the gradient (<a href="#layout">Section 02</a>).</li>
+        <li>Add the derivatives of the overlap, kinetic energy, and nuclear attraction in the same way (<a href="../guide/gradient-hessian.html">Guide 05</a>).</li>
+      </ol>
+      <p>Looping over only the pairs with j ≤ i and doubling the pairs with i ≠ j requires M<sup>0</sup> to be symmetric and M<sup>x</sup>, M<sup>y</sup>, and M<sup>z</sup> to be antisymmetric. Because W<sup>0</sup> is symmetric and W<sup>k</sup> is antisymmetric, the antisymmetric part of M<sup>0</sup> and the symmetric part of M<sup>k</sup> do not contribute to <var>f</var>.
+        If M<sup>c</sup> does not have this form, first replace it with (M<sup>0</sup> + M<sup>0T</sup>)/2 and (M<sup>k</sup> − M<sup>kT</sup>)/2.</p>
+
+      <h2 id="layout"><span class="sec-num">02</span>Derivative shell sets</h2>
+      <p>For an <code class="libaoint-api">Evaluator</code> of derivative order 1, <code>ev.<span class="libaoint-api">compute1</span>(i, j, out, ws)</code> returns, with N<sub>c</sub> point charges, 4 × 3(2 + N<sub>c</sub>) shell sets (60 for the three nuclei of H₂O).
+        If the differentiated coordinates are numbered d = 3 × center + axis (x = 0, y = 1, z = 2), the element in row μ and column ν of component c (0–3 are W<sup>0</sup>, W<sup>x</sup>, W<sup>y</sup>, W<sup>z</sup>) of derivative d is at the following position.</p>
+      <p class="formula">out[((d · 4 + c) · ni + μ) · nj + ν]</p>
+      <p>Center 0 is shell i, center 1 is shell j, and center 2 + k is the k-th point charge (ni and nj are the numbers of basis functions in the two shells). The order is that of the <a href="../guide/gradient-hessian.html#layout">nuclear attraction derivatives</a> with each shell set expanded into four components, and it matches “component m of derivative d is at position d × (number of components) + m” in <a href="../derivatives.html">Supported derivatives</a>.</p>
+      <ul>
+        <li><strong>Mapping to atoms</strong>: The derivative with respect to a shell center is taken with the charges held fixed, and the derivative with respect to a charge moves only the position of that charge. The derivative with respect to a nuclear coordinate is the sum of the contributions from the shells centered on that atom and from the charge of that nucleus (<a href="../guide/gradient-hessian.html#mapping">Section 03 of Guide 05</a>).</li>
+        <li><strong>Translational invariance</strong>: Moving the two shells and all the charges by the same amount does not change the integral, so the derivatives with respect to the 2 + N<sub>c</sub> centers, for the same axis and the same component, sum to zero.
+          Unlike the overlap integral, the derivative with respect to an atom's coordinates is not zero even when both shells are on that atom, because of the charges on the other atoms.</li>
+        <li><strong>(i, j) and (j, i)</strong>: The shell sets of (j, i) are those of (i, j) with centers 0 and 1 swapped and transposed, with the same sign for component 0 and the opposite sign for components 1–3. If M<sup>0</sup> is symmetric and M<sup>k</sup> is antisymmetric, the contribution of (j, i) equals that of (i, j).</li>
+        <li><strong>Finite nucleus</strong>: The order is the same when you pass <code class="libaoint-api">GaussianCharges</code>; center 2 + k is the derivative with respect to the center of Gaussian charge k. ζ is held fixed in the differentiation.</li>
+        <li><strong>Supported shells</strong>: <span class="math">ℓ</span> ≤ 4. Creating an <code class="libaoint-api">Evaluator</code> of derivative order 1 for a basis that contains a shell with <span class="math">ℓ</span> = 5 throws <code class="libaoint-api">Engine::lmax_exceeded</code>.</li>
+        <li><strong>When no point charges are passed</strong>: <code class="libaoint-api">nshellsets</code> is 24 (zero charges), and <code class="libaoint-api">compute1</code> throws <code>std::logic_error</code>.
+          <code class="libaoint-api">compute_matrix</code> works only at derivative order 0, so use <code class="libaoint-api">compute1</code> for derivatives. The fourth argument, <code>precision</code>, does not affect the values.</li>
+        <li><strong>Calling from C</strong>: Set the derivative order to 1, as in <code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_OPVOP</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 1, 0.0)</code>, and pass the point charges with <code class="libaoint-api">libaoint_evaluator_set_point_charges</code>.
+          The 60 shell sets of <code class="libaoint-api">libaoint_evaluator_compute1</code> have the same values as in C++, and when the H₂O gradient of the sample in <a href="#sample">Section 03</a> was computed in C, all printed digits agreed. Without point charges, <code class="libaoint-api">LIBAOINT_ERR_LOGIC</code> is returned.</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">03</span>Sample code</h2>
+      <p>The first half uses <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a> and fixed matrices D<sup>c</sup> to build the gradient of <var>f</var> = Σ<sub>c</sub> Σ<sub>μν</sub> D<sup>c</sup><sub>μν</sub> W<sup>c</sup><sub>μν</sub>, and checks it with translational invariance and numerical differentiation with respect to the nuclear coordinates.
+        D<sup>0</sup><sub>μν</sub> = 1 / (1 + μ + ν) is symmetric, and D<sup>k</sup><sub>μν</sub> = (μ − ν) / ((1 + μ + ν)(1 + k)) (k = 1, 2, 3) is antisymmetric.</p>
+      <p>The second half takes a system of two nuclei (atomic number Z, distance R = 2/Z) and one electron and computes the ground-state energy E of the spin-free modified Dirac equation (<a href="dirac.html#x2c">Section 04 of the integral-values page</a>) and its derivative with respect to R.
+        Z = 1 is H₂⁺, and because the basis exponents are proportional to Z², E/Z² and (dE/dR)/Z³ do not depend on Z for the Schrödinger equation. Save the following code as <code>opvop_deriv1.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>opvop_deriv1.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;numeric&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+const double c_light = 137.035999084;    // speed of light (atomic units, 1/α from CODATA 2018)
+
+// One-electron integral matrix. With several components, the nbf × nbf matrices follow one another in component order
+std::vector&lt;double&gt; matrix(const <span class="libaoint-api">Evaluator</span>&amp; ev)
+{
+    const std::size_t nbf = ev.<span class="libaoint-api">bra_basis</span>().<span class="libaoint-api">nbf</span>();
+    std::vector&lt;double&gt; M(ev.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);
+    <span class="libaoint-api">Workspace</span> ws;
+    ev.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+    return M;
+}
+
+// Contracts the first derivatives of ev (derivative order 1) with the per-component matrices M[c] and adds the gradient of
+// f = Σ_c Σ_μν M[c]_μν O^c_μν to grad (3 × number of atoms). M holds one matrix per operator component (4 for opVop, 1 for the others).
+// charge_atom[k] is the atom that carries the k-th point charge (empty for integrals without point charges)
+void add_gradient(const <span class="libaoint-api">Evaluator</span>&amp; ev, const std::vector&lt;std::vector&lt;double&gt;&gt;&amp; M,
+                  const std::vector&lt;int&gt;&amp; charge_atom, std::vector&lt;double&gt;&amp; grad)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), ncomp = M.size();
+    const std::size_t nderiv = ev.<span class="libaoint-api">nshellsets</span>() / ncomp;    // 3 × (2 + number of point charges)
+    std::vector&lt;double&gt; buf(ev.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            ev.<span class="libaoint-api">compute1</span>(i, j, buf.data(), ws);
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            // Contribution of (j, i). If M[0] is symmetric and M[1..3] are antisymmetric, it equals that of (i, j), so double it
+            const double deg = i == j ? 1.0 : 2.0;
+            for (std::size_t d = 0; d &lt; nderiv; ++d) {
+                // Derivative d = 3 × center + axis. Center 0 is shell i, 1 is shell j, and 2 onward are the point charges
+                const std::size_t k = d / 3;
+                const int atom = k == 0 ? ctx.<span class="libaoint-api">shell_atom</span>(i)
+                               : k == 1 ? ctx.<span class="libaoint-api">shell_atom</span>(j)
+                                        : charge_atom[k - 2];
+                double sum = 0.0;
+                for (std::size_t c = 0; c &lt; ncomp; ++c) {
+                    const double* set = buf.data() + (d * ncomp + c) * ni * nj;  // component c of derivative d
+                    for (std::size_t a = 0; a &lt; ni; ++a) {
+                        for (std::size_t b = 0; b &lt; nj; ++b) {
+                            sum += M[c][(oi + a) * nbf + oj + b] * set[a * nj + b];
+                        }
+                    }
+                }
+                grad[3 * static_cast&lt;std::size_t&gt;(atom) + d % 3] += deg * sum;
+            }
+        }
+    }
+}
+
+// For checking: computes f = Σ_c Σ_μν D[c]_μν W^c_μν with compute_matrix
+double value(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;std::vector&lt;double&gt;&gt;&amp; D)
+{
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::vector&lt;double&gt; W = matrix(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::opVop</span>, 0, 0.0,
+                                                   point_charges(atoms)));
+    const std::size_t nn = ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>();
+    double f = 0.0;
+    for (std::size_t c = 0; c &lt; 4; ++c) {
+        for (std::size_t x = 0; x &lt; nn; ++x) {
+            f += D[c][x] * W[c * nn + x];
+        }
+    }
+    return f;
+}
+
+// Diagonalizes the symmetric matrix a (n × n, row-major) by the Jacobi method. Returns the eigenvalues and stores the eigenvectors in the columns of v
+std::vector&lt;double&gt; jacobi(std::vector&lt;double&gt; a, std::size_t n, std::vector&lt;double&gt;&amp; v)
+{
+    v.assign(n * n, 0.0);
+    for (std::size_t p = 0; p &lt; n; ++p) {
+        v[p * n + p] = 1.0;
+    }
+    for (int sweep = 0; sweep &lt; 100; ++sweep) {
+        double off = 0.0, total = 0.0;
+        for (std::size_t x = 0; x &lt; n * n; ++x) {
+            total += a[x] * a[x];
+            off += (x / n == x % n) ? 0.0 : a[x] * a[x];
+        }
+        if (off &lt;= 1e-32 * total) {
+            break;
+        }
+        for (std::size_t p = 0; p &lt; n; ++p) {
+            for (std::size_t q = p + 1; q &lt; n; ++q) {
+                if (a[p * n + q] == 0.0) {
+                    continue;
+                }
+                const double theta = (a[q * n + q] - a[p * n + p]) / (2.0 * a[p * n + q]);
+                const double t = (theta &gt;= 0.0 ? 1.0 : -1.0) /
+                                 (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
+                const double c = 1.0 / std::sqrt(t * t + 1.0), s = t * c;
+                for (std::size_t k = 0; k &lt; n; ++k) {        // rotate columns p and q
+                    const double akp = a[k * n + p], akq = a[k * n + q];
+                    a[k * n + p] = c * akp - s * akq;
+                    a[k * n + q] = s * akp + c * akq;
+                    const double vkp = v[k * n + p], vkq = v[k * n + q];
+                    v[k * n + p] = c * vkp - s * vkq;
+                    v[k * n + q] = s * vkp + c * vkq;
+                }
+                for (std::size_t k = 0; k &lt; n; ++k) {        // rotate rows p and q
+                    const double apk = a[p * n + k], aqk = a[q * n + k];
+                    a[p * n + k] = c * apk - s * aqk;
+                    a[q * n + k] = s * apk + c * aqk;
+                }
+            }
+        }
+    }
+    std::vector&lt;double&gt; e(n);
+    for (std::size_t p = 0; p &lt; n; ++p) {
+        e[p] = a[p * n + p];
+    }
+    return e;
+}
+
+// Returns L^-1 M for a lower-triangular L (n × n, row-major)
+std::vector&lt;double&gt; lower_solve(const std::vector&lt;double&gt;&amp; L, std::vector&lt;double&gt; M,
+                                std::size_t n)
+{
+    for (std::size_t i = 0; i &lt; n; ++i) {
+        for (std::size_t k = 0; k &lt; i; ++k) {
+            for (std::size_t j = 0; j &lt; n; ++j) {
+                M[i * n + j] -= L[i * n + k] * M[k * n + j];
+            }
+        }
+        for (std::size_t j = 0; j &lt; n; ++j) {
+            M[i * n + j] /= L[i * n + i];
+        }
+    }
+    return M;
+}
+
+// Returns the index-th eigenvalue from the lowest (counting from 0) of the generalized eigenvalue problem A c = E B c
+// (B positive definite) and stores the eigenvector, normalized to c^T B c = 1, in c
+double eigenpair(const std::vector&lt;double&gt;&amp; A, const std::vector&lt;double&gt;&amp; B, std::size_t n,
+                 std::size_t index, std::vector&lt;double&gt;&amp; c)
+{
+    std::vector&lt;double&gt; L(n * n, 0.0);                       // B = L L^T
+    for (std::size_t i = 0; i &lt; n; ++i) {
+        for (std::size_t j = 0; j &lt;= i; ++j) {
+            double s = B[i * n + j];
+            for (std::size_t k = 0; k &lt; j; ++k) {
+                s -= L[i * n + k] * L[j * n + k];
+            }
+            L[i * n + j] = (i == j) ? std::sqrt(s) : s / L[j * n + j];
+        }
+    }
+    std::vector&lt;double&gt; X = lower_solve(L, A, n), Xt(n * n), v;
+    for (std::size_t i = 0; i &lt; n; ++i) {
+        for (std::size_t j = 0; j &lt; n; ++j) {
+            Xt[i * n + j] = X[j * n + i];                    // (L^-1 A)^T = A L^-T
+        }
+    }
+    const std::vector&lt;double&gt; e = jacobi(lower_solve(L, Xt, n), n, v);
+    std::vector&lt;std::size_t&gt; order(n);
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(),
+              [&amp;](std::size_t p, std::size_t q) { return e[p] &lt; e[q]; });
+    const std::size_t col = order[index];
+    c.assign(n, 0.0);
+    for (std::size_t i = n; i-- &gt; 0;) {                      // c = L^-T y (y is column col of v)
+        double s = v[i * n + col];
+        for (std::size_t k = i + 1; k &lt; n; ++k) {
+            s -= L[k * n + i] * c[k];
+        }
+        c[i] = s / L[i * n + i];
+    }
+    return e[col];
+}
+
+// System of two nuclei (atomic number Z, distance R = 2/Z) and one electron. In a basis of 12 s-type functions
+// α = 0.05 Z² 3^k and 4 p-type functions α = 0.2 Z² 3^k per atom, computes the ground-state energy E of the spin-free
+// modified Dirac equation (dirac = true) or of the Schrödinger equation and,
+// if grad is not null, stores dE/dR (the derivative with respect to the z coordinate of atom 1) in it
+double one_electron_dimer(int Z, double R, bool dirac, std::vector&lt;double&gt;* grad)
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms{{Z, {0.0, 0.0, 0.0}}, {Z, {0.0, 0.0, R}}};
+    std::vector&lt;<span class="sample-input">HostShell</span>&gt; shells;
+    for (int a = 0; a &lt; 2; ++a) {
+        for (int k = 0; k &lt; 12; ++k) {
+            shells.push_back({a, 0, false, {0.05 * Z * Z * std::pow(3.0, k)}, {1.0}});
+        }
+        for (int k = 0; k &lt; 4; ++k) {
+            shells.push_back({a, 1, false, {0.2 * Z * Z * std::pow(3.0, k)}, {1.0}});
+        }
+    }
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, shells);
+    const std::size_t n = ctx.<span class="libaoint-api">nbf</span>(), m = dirac ? 2 * n : n;
+    const auto charges = point_charges(atoms);
+    const std::vector&lt;double&gt; S = matrix(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::overlap</span>));
+    const std::vector&lt;double&gt; T = matrix(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::kinetic</span>));
+    const std::vector&lt;double&gt; V = matrix(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, charges));
+    const std::vector&lt;double&gt; W = matrix(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::opVop</span>, 0, 0.0, charges));
+
+    // [ V  T         ] [c^L]     [ S  0     ] [c^L]
+    // [ T  W/4c² − T ] [c^S] = E [ 0  T/2c² ] [c^S]   (the Schrödinger equation is (T + V) c = E S c)
+    const double c2 = c_light * c_light;
+    std::vector&lt;double&gt; A(m * m, 0.0), B(m * m, 0.0), c;
+    for (std::size_t x = 0; x &lt; n * n; ++x) {
+        const std::size_t i = x / n, j = x % n;
+        A[i * m + j] = dirac ? V[x] : T[x] + V[x];
+        B[i * m + j] = S[x];
+        if (dirac) {
+            A[i * m + n + j] = A[(n + i) * m + j] = T[x];
+            A[(n + i) * m + n + j] = W[x] / (4.0 * c2) - T[x];   // component 0 of W (p·Vp)
+            B[(n + i) * m + n + j] = T[x] / (2.0 * c2);
+        }
+    }
+    const double E = eigenpair(A, B, m, dirac ? n : 0, c);  // the lowest n are negative-energy states
+    if (grad == nullptr) {
+        return E;
+    }
+
+    // Writes dE/dX = c^T (∂A/∂X − E ∂B/∂X) c in terms of a contraction matrix M for each integral
+    const double* cl = c.data();
+    const double* cs = c.data() + n;
+    std::vector&lt;double&gt; MS(n * n), MT(n * n), MV(n * n), MW(n * n, 0.0), zero(n * n, 0.0);
+    for (std::size_t x = 0; x &lt; n * n; ++x) {
+        const std::size_t i = x / n, j = x % n;
+        MS[x] = -E * cl[i] * cl[j];
+        MV[x] = cl[i] * cl[j];
+        MT[x] = cl[i] * cl[j];
+        if (dirac) {
+            MT[x] = cl[i] * cs[j] + cs[i] * cl[j] - cs[i] * cs[j] * (1.0 + E / (2.0 * c2));
+            MW[x] = cs[i] * cs[j] / (4.0 * c2);
+        }
+    }
+    const std::vector&lt;int&gt; charge_atom{0, 1};
+    std::vector&lt;double&gt; g(6, 0.0);
+    add_gradient(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::overlap</span>, 1), {MS}, {}, g);
+    add_gradient(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::kinetic</span>, 1), {MT}, {}, g);
+    add_gradient(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::nuclear</span>, 1, 0.0, charges), {MV}, charge_atom, g);
+    if (dirac) {                                             // components 1–3 are not used
+        add_gradient(<span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::opVop</span>, 1, 0.0, charges),
+                     {MW, zero, zero, zero}, charge_atom, g);
+    }
+    *grad = g;
+    return E;
+}
+
+int main()
+{
+    // 1. H2O / STO-3G: builds the gradient of f = Σ_c Σ_μν D^c_μν W^c_μν with fixed matrices D^c.
+    //    D^0 is symmetric, 1 / (1 + μ + ν); D^k (k = 1, 2, 3) is antisymmetric, (μ − ν) / ((1 + μ + ν)(1 + k))
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const std::size_t nbf = 7, ncoord = 9;
+    std::vector&lt;std::vector&lt;double&gt;&gt; D(4, std::vector&lt;double&gt;(nbf * nbf));
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            const double r = 1.0 / static_cast&lt;double&gt;(1 + mu + nu);
+            D[0][mu * nbf + nu] = r;
+            for (std::size_t k = 1; k &lt; 4; ++k) {
+                D[k][mu * nbf + nu] = (static_cast&lt;double&gt;(mu) - static_cast&lt;double&gt;(nu)) * r /
+                                      static_cast&lt;double&gt;(1 + k);
+            }
+        }
+    }
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const <span class="libaoint-api">Evaluator</span> pvp1(context, <span class="libaoint-api">Operator::opVop</span>, 1, 0.0, point_charges(atoms));
+    std::vector&lt;double&gt; grad(ncoord, 0.0);
+    add_gradient(pvp1, D, {0, 1, 2}, grad);                  // point charge k is the nucleus of atom k
+
+    std::printf("f = %.10f\n\ngradient\n", value(atoms, D));
+    const char* names[3] = {"O ", "H1", "H2"};
+    for (std::size_t A = 0; A &lt; 3; ++A) {
+        std::printf("%s %15.10f %15.10f %15.10f\n", names[A],
+                    grad[3 * A], grad[3 * A + 1], grad[3 * A + 2]);
+    }
+    std::printf("sum of gradient over atoms: %.1e %.1e %.1e\n",
+                grad[0] + grad[3] + grad[6], grad[1] + grad[4] + grad[7],
+                grad[2] + grad[5] + grad[8]);
+    const double h = 1e-4;
+    double gerr = 0.0;
+    for (std::size_t k = 0; k &lt; ncoord; ++k) {               // central difference with the nuclear coordinates shifted by ±h
+        std::vector&lt;<span class="sample-input">HostAtom</span>&gt; plus = atoms, minus = atoms;
+        plus[k / 3].xyz[k % 3] += h;
+        minus[k / 3].xyz[k % 3] -= h;
+        const double fd = (value(plus, D) - value(minus, D)) / (2 * h);
+        gerr = std::max(gerr, std::fabs(fd - grad[k]));
+    }
+    std::printf("max |gradient - finite difference| = %.1e\n", gerr);
+
+    // 2. Gradient of the energy of the modified Dirac equation for the system of two nuclei and one electron.
+    //    Because R = 2/Z, E/Z² and (dE/dR)/Z³ do not depend on Z for the Schrödinger equation
+    std::printf("\none-electron dimer, R = 2/Z: E/Z^2 and (dE/dR)/Z^3\n");
+    std::printf("%4s %13s %13s %13s %13s %10s\n", "Z", "E Schrodinger", "E Dirac",
+                "dE/dR Schr.", "dE/dR Dirac", "|grad-FD|");
+    for (int Z : {1, 20, 50, 80}) {
+        const double R = 2.0 / Z, z2 = Z * Z, z3 = z2 * Z;
+        std::vector&lt;double&gt; gs, gd;
+        const double es = one_electron_dimer(Z, R, false, &amp;gs);
+        const double ed = one_electron_dimer(Z, R, true, &amp;gd);
+        const double hz = 1e-4 / Z;
+        const double fd = (one_electron_dimer(Z, R + hz, true, nullptr) -
+                           one_electron_dimer(Z, R - hz, true, nullptr)) / (2 * hz);
+        std::printf("%4d %13.8f %13.8f %13.8f %13.8f %10.1e\n", Z, es / z2, ed / z2,
+                    gs[5] / z3, gd[5] / z3, std::fabs(gd[5] - fd) / z3);
+    }
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>add_gradient(ev, M, charge_atom, grad)</code></dt>
+        <dd>Loops over the shell pairs with j ≤ i, contracts the shell set of component c of derivative d with M[c], and adds it to the gradient of the atom of that center. The number of matrices in M is the number of components: 4 for opVop and 1 for the overlap, kinetic energy, and nuclear attraction. The point charges, centers 2 onward, are mapped to atoms with <code>charge_atom</code>.</dd>
+
+        <dt><code>value(atoms, D)</code></dt>
+        <dd>For checking, computes <var>f</var> at shifted atomic coordinates with <code class="libaoint-api">compute_matrix</code> at derivative order 0. The central difference with the coordinates shifted by ±h is compared with the analytic gradient.</dd>
+
+        <dt><code>eigenpair(A, B, n, index, c)</code></dt>
+        <dd>Returns the index-th eigenvalue from the lowest of the generalized eigenvalue problem A c = E B c, together with the eigenvector normalized to c<sup>T</sup>Bc = 1. It is the Jacobi diagonalization of <a href="dirac.html#sample">the integral-values page</a>, extended to compute the eigenvectors as well.</dd>
+
+        <dt><code>one_electron_dimer(Z, R, dirac, &amp;grad)</code></dt>
+        <dd>Solves the modified Dirac equation (<code>dirac = true</code>) or the Schrödinger equation in a basis of 12 s-type functions and four p-type functions per atom. It builds the contraction matrices for the four integrals from the large component c<sup>L</sup> and the small component c<sup>S</sup> of the eigenvector (<a href="#relativistic">Section 04</a>) and computes the gradient with <code>add_gradient</code>.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>opvop_deriv1.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude opvop_deriv1.cpp build/libaoint.a -pthread -o opvop_deriv1
+./opvop_deriv1</code></pre>
+      <h3>Results</h3>
+      <pre><code>f = -3298.4120002980
+
+gradient
+O     1.7153735894   -2.1831978393  -25.0322811299
+H1   -0.9655960660   18.0974435411   13.8942376909
+H2   -0.7497775234  -15.9142457018   11.1380434390
+sum of gradient over atoms: 2.1e-13 -1.4e-13 -1.1e-13
+max |gradient - finite difference| = 7.0e-08
+
+one-electron dimer, R = 2/Z: E/Z^2 and (dE/dR)/Z^3
+   Z E Schrodinger       E Dirac   dE/dR Schr.   dE/dR Dirac  |grad-FD|
+   1   -1.10236049   -1.10236780    0.25033283    0.25033659    2.0e-10
+  20   -1.10236049   -1.10530348    0.25033283    0.25183417    1.9e-10
+  50   -1.10236049   -1.12141519    0.25033283    0.25965848    2.8e-10
+  80   -1.10236049   -1.15523563    0.25033283    0.27382813    3.6e-10</code></pre>
+      <p>In the first half, <code>sum of gradient over atoms</code> is the gradient summed over the atoms, about 10<sup>−13</sup>, and <code>max |gradient - finite difference|</code> is the difference from numerical differentiation, 7 × 10<sup>−8</sup> (the error of the central difference).
+        D<sup>x</sup>, D<sup>y</sup>, and D<sup>z</sup> are antisymmetric, so the accumulation scheme that doubles the pairs with j ≤ i gives the correct gradient.</p>
+      <p>The table in the second half lists E/Z² and (dE/dR)/Z³. The Schrödinger columns are the same for every Z; the energy differs by 3 × 10<sup>−4</sup> from the electronic energy of H₂⁺ at R = 2, −1.1026342 (not including the internuclear repulsion), because the basis is small.
+        With the modified Dirac equation, at Z = 80 the energy is 4.8% lower and the derivative with respect to R is 9.4% larger. <code>|grad-FD|</code> is the difference from the central difference of the energies with R shifted by ±10<sup>−4</sup>/Z in the same basis, divided by Z³; it is 4 × 10<sup>−10</sup> or less for every Z.
+        This basis is not converged near the point-charge nuclei, so enlarging the basis changes the Dirac columns of the Z = 80 row by about 10<sup>−3</sup> in the values of the table. The printed values vary slightly with the environment.</p>
+      <ul>
+        <li><strong>Comparison with libint2</strong>: The number and order of the shell sets are the same as for <code>Operator::opVop</code> at derivative order 1 in libint2 (2.14.1). For H₂O with STO-3G and cc-pVDZ, every element agreed to within 4 × 10<sup>−14</sup> times √|W<sup>0</sup><sub>μμ</sub> W<sup>0</sup><sub>νν</sub>|, a measure of the element's magnitude.</li>
+        <li><strong>Large exponents</strong>: The difference grew to 8 × 10<sup>−9</sup> times that measure for AuH with x2c-SVPall and to 7 × 10<sup>−6</sup> times for HgH with dyall-v2z. When the elements with large differences were compared with values computed to 60-digit precision, it was libint2 that deviated.
+          For example, for the pair of a p function on H and a p function on Hg with exponent 7.7 × 10<sup>6</sup> in HgH, the derivative of W<sup>x</sup> with respect to z of the center of the Hg-side shell was −113.59380089137 in the 60-digit calculation, −113.59380089137 with libaoint, and −298.03 with libint2.
+          For AuH as well, the relative difference of libint2 is at most 2 × 10<sup>−5</sup>, while that of libaoint is about 10<sup>−15</sup>.</li>
+        <li><strong>High angular momentum</strong>: In an example with shells of <span class="math">ℓ</span> ≤ 4 (exponents 0.1–100) placed at random on Cu, H, and F atoms, the difference from libint2 also reached a maximum of 7 × 10<sup>−6</sup>.
+          When one of the elements with a large difference was compared with a value computed to 60-digit precision, the relative difference was 9 × 10<sup>−6</sup> for libint2 and 1 × 10<sup>−14</sup> for libaoint.</li>
+      </ul>
+
+      <h2 id="relativistic"><span class="sec-num">04</span>Use in gradients of relativistic methods</h2>
+      <p>The derivative with respect to X of an eigenvalue E of the modified Dirac equation A c = E B c (<a href="dirac.html#x2c">Section 04 of the integral-values page</a>) can be written as follows, using the eigenvector c normalized to c<sup>T</sup>Bc = 1.</p>
+      <p class="formula">dE/dX = c<sup>T</sup>(∂A/∂X − E ∂B/∂X)c</p>
+      <p>Collecting the terms by the integrals that enter the blocks of A and B, the derivatives of the four integrals are contracted with the following matrices (c<sup>L</sup> and c<sup>S</sup> are the large- and small-component coefficients).</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Differentiated integral</th><th scope="col">Contraction matrix</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><var>S</var> (<code class="libaoint-api">overlap</code>)</th><td>−E c<sup>L</sup>c<sup>LT</sup></td></tr>
+          <tr><th scope="row"><var>T</var> (<code class="libaoint-api">kinetic</code>)</th><td>c<sup>L</sup>c<sup>ST</sup> + c<sup>S</sup>c<sup>LT</sup> − (1 + E/(2c²)) c<sup>S</sup>c<sup>ST</sup></td></tr>
+          <tr><th scope="row"><var>V</var> (<code class="libaoint-api">nuclear</code>)</th><td>c<sup>L</sup>c<sup>LT</sup></td></tr>
+          <tr><th scope="row">W<sup>0</sup> (component 0 of <code class="libaoint-api">opVop</code>)</th><td>c<sup>S</sup>c<sup>ST</sup>/(4c²)</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>This expression also includes the contribution from the basis functions moving with the atoms, so it agrees with numerical differentiation, as in the sample, even when the basis is not complete. <var>T</var> enters three blocks of A and the small-component block of B, so its contraction matrix is a sum of four terms.</p>
+      <ul>
+        <li><strong>Many-electron methods</strong>: The one-electron part of the Dirac–Hartree–Fock gradient is obtained by replacing c<sup>L</sup>c<sup>LT</sup> and the like with the large- and small-component blocks of the density matrix, and E c c<sup>T</sup> with the blocks of the energy-weighted density matrix. The derivatives of the two-electron integrals that involve the small component are needed separately.</li>
+        <li><strong>Density matrix including spin</strong>: If D<sub>μν</sub> denotes the 2 × 2 block over α and β spin for basis functions μ and ν, then tr(D<var>W</var>) = 2 Σ<sub>c</sub> Σ<sub>μν</sub> D<sup>c</sup><sub>μν</sub> W<sup>c</sup><sub>μν</sub>.
+          Here D<sup>0</sup><sub>μν</sub> = Re ½ tr D<sub>μν</sub> and D<sup>k</sup><sub>μν</sub> = Im ½ tr(σ<sub>k</sub> D<sub>μν</sub>); if D is Hermitian, D<sup>0</sup> is symmetric and D<sup>k</sup> is antisymmetric. For the gradient, use 2D<sup>c</sup> as M<sup>c</sup> and contract the derivatives of the four components.</li>
+        <li><strong>Spin-free approximation</strong>: Even in a method that uses only W<sup>0</sup>, <code class="libaoint-api">compute1</code> returns the shell sets of all four components. Either set M<sup>c</sup> to zero for components 1–3, as in the sample, or use only component 0 in the contraction.</li>
+        <li><strong>X2C method</strong>: In the analytic gradient of the X2C method, the derivatives of X and R are obtained from the response of the solutions of the modified Dirac equation. The integral derivatives needed are those of the same four matrices as here: <var>S</var>, <var>T</var>, <var>V</var>, and <var>W</var>.</li>
+        <li><strong>Finite nucleus</strong>: Pass the same <code class="libaoint-api">GaussianCharges</code> for the derivatives of <var>V</var> and <var>W</var>. Add the derivative with respect to the center of a charge to the atom of that nucleus.</li>
+      </ul>
+
+      <h2 id="time"><span class="sec-num">05</span>Timing and parallelization</h2>
+      <ul>
+        <li><strong>Timing</strong>: For six H₂O molecules (cc-pVDZ, 144 functions, 18 charges), computing the derivatives for the pairs with j ≤ i and adding them to the gradient took 0.13 s, about seven times as long as the nuclear attraction derivatives. For HgH with dyall-v2z (213 functions) it took 0.041 s, about eight times as long as the nuclear attraction (the minimum of five runs; this varies with the environment).
+          Compared with <code class="libaoint-api">compute_matrix</code> for the integral values (all pairs), this is 2.8–3.5 times as long.</li>
+        <li><strong>Many point charges</strong>: The number of shell sets grows in proportion to the number of charges N<sub>c</sub>. Derivatives with respect to charges that do not belong to an atom, such as the external point charges of QM/MM, are not added to the nuclear-coordinate gradient; if needed, collect them in a separate array as the forces on the charges.</li>
+        <li><strong>Parallelization</strong>: An <code class="libaoint-api">Evaluator</code> can be shared among threads; give each thread its own <code class="libaoint-api">Workspace</code> and gradient array. Distribute the shell pairs among the threads and sum the gradients at the end.</li>
+        <li><strong>How to check</strong>: You can find accumulation errors by checking that the gradient summed over all atoms is zero (translational invariance) and by comparing with central differences of shifted coordinates.
+          <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> compares the first derivatives with finite differences, translational invariance, and the relation between (i, j) and (j, i) for pairs of Cartesian and spherical-harmonic shells with <span class="math">ℓ</span> ≤ 4, and also checks the derivatives with respect to the centers of Gaussian charges by finite differences.</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="dirac.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Building a relativistic one-electron Hamiltonian from (σ·p)V(σ·p) integrals</span></a>
+        <a class="page-nav-next" href="deriv2.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Accumulating second derivatives of (σ·p)V(σ·p) integrals into the Hessian</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

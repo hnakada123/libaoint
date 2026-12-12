@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Computing integrals as whole matrices and tensors | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../guide/matrices.html">
+  <link rel="alternate" hreflang="en" href="matrices.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides" aria-current="true">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../guide/matrices.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#guides">Embedding guides</a></li>
+              <li aria-current="page">04</li>
+            </ol>
+          </nav>
+          <nav aria-label="Embedding guides">
+            <ol class="pager">
+              <li><a href="basis-data.html" aria-label="02: Preparing and passing basis set data">02</a></li>
+              <li><a href="basis-context.html" aria-label="03: Creating a BasisContext from host-side data">03</a></li>
+              <li><a href="matrices.html" aria-label="04: Computing integrals as whole matrices and tensors" aria-current="page">04</a></li>
+              <li><a href="gradient-hessian.html" aria-label="05: Accumulating derivatives into gradients and Hessians">05</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">GUIDE 04 · Embedding</p>
+        <h1>Computing integrals as whole matrices and tensors</h1>
+        <p class="lead">Once you have a <code class="libaoint-api">BasisContext</code>, create an <code class="libaoint-api">Evaluator</code> for each integral type
+          and write the integrals over all combinations of basis functions, in a single call, into an array provided by the caller.
+          Using the overlap matrix and the core Hamiltonian, the starting point of an SCF calculation, as examples, this page explains the output layout, integrals with multiple components,
+          computing part of a matrix and parallelization, and the two-center and three-center integrals of density fitting.</p>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#core-hamiltonian"><span class="toc-num">02</span>Core Hamiltonian</a></li>
+        <li><a href="#layout"><span class="toc-num">03</span>Output layout</a></li>
+        <li><a href="#multipole"><span class="toc-num">04</span>Integrals with multiple components</a></li>
+        <li><a href="#block"><span class="toc-num">05</span>Partial matrices and parallelization</a></li>
+        <li><a href="#df"><span class="toc-num">06</span>Density fitting</a></li>
+        <li><a href="#others"><span class="toc-num">07</span>Integrals without a whole-array function</a></li>
+        <li><a href="#algorithm"><span class="toc-num">08</span>Algorithm</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="basis-context.html">Guide 03</a>).</li>
+        <li>Create an <code class="libaoint-api">Evaluator</code> for each integral type. Parameters such as the point charges for nuclear attraction or the multipole origin are also passed at this point.</li>
+        <li>Prepare a <code class="libaoint-api">Workspace</code>, the scratch space for the computation.</li>
+        <li>Call <code class="libaoint-api">compute_matrix</code> or a similar function to write the results into the caller's array.</li>
+      </ol>
+      <p>The function to use for computing a whole array depends on the integral type, as follows.</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Integral</th><th scope="col">Functions used</th><th scope="col">Output</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">One-electron integrals (overlap, kinetic energy, nuclear attraction, multipoles, opVop, etc.)</th>
+            <td><code class="libaoint-api">compute_matrix</code></td>
+            <td>One nbf × nbf matrix per component</td>
+          </tr>
+          <tr>
+            <th scope="row">Two-center two-electron integrals (P|Q)</th>
+            <td><code class="libaoint-api">compute_matrix</code> (<code class="libaoint-api">BraKet::xs_xs</code>)</td>
+            <td>An naux × naux matrix</td>
+          </tr>
+          <tr>
+            <th scope="row">Three-center two-electron integrals (P|μν)</th>
+            <td><code class="libaoint-api">compute3c_block</code> (<code class="libaoint-api">BraKet::xs_xx</code>)</td>
+            <td>An naux × nbf × nbf array</td>
+          </tr>
+          <tr>
+            <th scope="row">Four-center two-electron integrals (μν|λσ), three-center overlap, electrostatic potential at grid points</th>
+            <td colspan="2">No whole-array function (<a href="#others">Section 07</a>)</td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+      <p>nbf is the number of basis functions in the orbital basis and naux the number in the auxiliary basis. <code class="libaoint-api">compute_matrix</code> and <code class="libaoint-api">compute_matrix_block</code> handle integral values only (derivative order 0).
+        <code class="libaoint-api">compute3c_block</code> also works with an <code class="libaoint-api">Evaluator</code> of derivative order 1 or 2, in which case it writes the arrays for the derivative shell sets one after another.
+        <a href="gradient-hessian.html">Guide 05</a> explains how to accumulate derivatives into gradients and Hessians.</p>
+
+      <h2 id="core-hamiltonian"><span class="sec-num">02</span>Building the core Hamiltonian</h2>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math"><var>T</var><sub>μν</sub> = ⟨χ<sub>μ</sub> | −½∇² | χ<sub>ν</sub>⟩</span>
+        <span class="math"><var>V</var><sub>μν</sub> = ⟨χ<sub>μ</sub> | −Σ<sub>A</sub> Z<sub>A</sub> / |r − R<sub>A</sub>| | χ<sub>ν</sub>⟩</span>
+        <span class="math"><var>H</var> = <var>T</var> + <var>V</var></span>
+        <p><var>T</var> is the kinetic energy matrix and <var>V</var> is the nuclear attraction matrix due to the nuclei A (charge Z<sub>A</sub>, coordinates R<sub>A</sub>); their sum <var>H</var> is called the core Hamiltonian.
+          For a finite Gaussian nucleus, the nuclear charge is taken as the distribution Z<sub>A</sub>(ζ<sub>A</sub>/π)<sup>3/2</sup> exp(−ζ<sub>A</sub>|r − R<sub>A</sub>|²), and 1/|r − R<sub>A</sub>| is replaced by erf(√ζ<sub>A</sub> |r − R<sub>A</sub>|)/|r − R<sub>A</sub>|.
+          In libaoint, pass <code class="libaoint-api">GaussianCharges</code> (charge, coordinates, and exponent ζ<sub>A</sub>; ζ<sub>A</sub> = 0 means a point charge) instead of the point charges of <code class="libaoint-api">Operator::nuclear</code>.</p>
+      </aside>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="basis-context.html#from-shells">Guide 03</a>, compute the overlap matrix <var>S</var>,
+        the kinetic energy matrix <var>T</var>, and the nuclear attraction matrix <var>V</var>, and build the core Hamiltonian <var>H</var> = <var>T</var> + <var>V</var>.
+        Save the following code as <code>core_hamiltonian.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>core_hamiltonian.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+void print_matrix(const char* name, const std::vector&lt;double&gt;&amp; m, std::size_t nbf)
+{
+    std::printf("%s\n", name);
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            std::printf("%10.6f", m[mu * nbf + nu]);
+        }
+        std::printf("\n");
+    }
+}
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // Create an Evaluator for each integral type; pass the nuclear point charges for nuclear attraction
+    const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+    const <span class="libaoint-api">Evaluator</span> kinetic(context, <span class="libaoint-api">Operator::kinetic</span>);
+    const <span class="libaoint-api">Evaluator</span> nuclear(context, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, point_charges(atoms));
+
+    // Compute the whole nbf x nbf matrices in row-major order
+    std::vector&lt;double&gt; S(nbf * nbf), T(nbf * nbf), V(nbf * nbf), H(nbf * nbf);
+    <span class="libaoint-api">Workspace</span> ws;
+    overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), ws);
+    kinetic.<span class="libaoint-api">compute_matrix</span>(T.data(), ws);
+    nuclear.<span class="libaoint-api">compute_matrix</span>(V.data(), ws);
+    for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+        H[k] = T[k] + V[k];    // core Hamiltonian
+    }
+
+    print_matrix("S", S, nbf);
+    print_matrix("H = T + V", H, nbf);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const <span class="libaoint-api">Evaluator</span> kinetic(context, <span class="libaoint-api">Operator::kinetic</span>)</code></dt>
+        <dd>Selects the integral to compute. If you omit the third and later arguments, the derivative order is 0 (integral values) and no screening is used.</dd>
+
+        <dt><code>nuclear(context, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, point_charges(atoms))</code></dt>
+        <dd>The third argument is the derivative order, the fourth is the screening threshold (0 disables screening), and the fifth is the integral's parameters; for nuclear attraction, this is the array of point charges (charge, coordinates).
+          Use the atomic numbers as the nuclear charges.</dd>
+
+        <dt><code><span class="libaoint-api">Workspace</span> ws</code></dt>
+        <dd>The scratch space for the computation. Within a single thread, one workspace can be shared among several <code class="libaoint-api">Evaluator</code> objects.</dd>
+
+        <dt><code>kinetic.<span class="libaoint-api">compute_matrix</span>(T.data(), ws)</code></dt>
+        <dd>Writes the whole matrix in row-major order into an array of length nbf × nbf. For a symmetric matrix, only half is computed and then copied to the other half.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Put <code>host_h2o.hpp</code> and <code>core_hamiltonian.cpp</code> in the top directory of the repository and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude core_hamiltonian.cpp build/libaoint.a -pthread -o core_hamiltonian
+./core_hamiltonian</code></pre>
+      <h3>Results</h3>
+      <pre><code>S
+  1.000000  0.236704  0.000000  0.000000  0.000000  0.053972  0.053972
+  0.236704  1.000000  0.000000  0.000000  0.000000  0.474778  0.474778
+  0.000000  0.000000  1.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  1.000000  0.000000  0.311130 -0.311130
+  0.000000  0.000000  0.000000  0.000000  1.000000  0.240813  0.240813
+  0.053972  0.474778  0.000000  0.311130  0.240813  1.000000  0.251690
+  0.053972  0.474778  0.000000 -0.311130  0.240813  0.251690  1.000000
+H = T + V
+-32.720882 -7.612796  0.000000  0.000000 -0.019001 -1.749388 -1.749388
+ -7.612796 -9.334781  0.000000  0.000000 -0.223507 -3.741100 -3.741100
+  0.000000  0.000000 -7.457625  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000 -7.613940  0.000000 -2.030121  2.030121
+ -0.019001 -0.223507  0.000000  0.000000 -7.551269 -1.644279 -1.644279
+ -1.749388 -3.741100  0.000000 -2.030121 -1.644279 -5.076525 -1.608167
+ -1.749388 -3.741100  0.000000  2.030121 -1.644279 -1.608167 -5.076525</code></pre>
+      <p>With <var>S</var> and <var>H</var>, you can start the SCF: take <var>F</var> = <var>H</var> as the initial guess for the Fock matrix and solve the generalized eigenvalue problem <var>FC</var> = <var>SCε</var>.
+        Because the molecule lies in the yz plane, the row and column of O 2p<sub>x</sub> (index 2) are 0 except for the diagonal element.</p>
+      <p><a href="#algorithm">Section 08</a> explains how the kinetic energy and nuclear attraction integrals are computed.</p>
+
+      <h2 id="layout"><span class="sec-num">03</span>Output layout</h2>
+      <ul>
+        <li>Matrices are written in row-major order: the element in row μ and column ν is <code>M[mu * nbf + nu]</code>.
+          A symmetric matrix can be passed as is to column-major matrix libraries such as LAPACK.</li>
+        <li>The basis function indices and the order of components within a shell follow the <a href="basis-context.html#conventions">conventions in Guide 03</a>.</li>
+        <li>For integrals with multiple components, the matrices for the components m follow one another, so the element is <code>M[(m * nbf + mu) * nbf + nu]</code> (<a href="#multipole">Section 04</a>).
+          The number of components is <code>ev.<span class="libaoint-api">nshellsets</span>()</code>.</li>
+        <li>With <code><span class="libaoint-api">Evaluator</span>(bra, ket, op)</code>, which uses different bases for bra and ket, the matrix is nbf<sub>bra</sub> × nbf<sub>ket</sub>.</li>
+      </ul>
+
+      <h2 id="multipole"><span class="sec-num">04</span>Integrals with multiple components</h2>
+      <p>For integrals with multiple components, such as Cartesian electric multipoles or opVop, <code class="libaoint-api">compute_matrix</code> writes the matrices of all components one after another.
+        The following example computes the dipole moment integrals (<code>context</code>, <code>nbf</code>, and <code>ws</code> are the same as in <a href="#core-hamiltonian">Section 02</a>).</p>
+      <pre><code>// Dipole integrals: four components, overlap, x, y, z. The multipole origin is (0, 0, 0)
+const std::array&lt;double, 3&gt; origin{0.0, 0.0, 0.0};
+const <span class="libaoint-api">Evaluator</span> dipole(context, <span class="libaoint-api">Operator::emultipole1</span>, 0, 0.0, origin);
+std::vector&lt;double&gt; dip(dipole.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);    // 4 × nbf × nbf
+dipole.<span class="libaoint-api">compute_matrix</span>(dip.data(), ws);
+// Row μ, column ν of component m (0 = overlap, 1 = x, 2 = y, 3 = z) is dip[(m * nbf + mu) * nbf + nu]</code></pre>
+      <p><code class="libaoint-api">Operator::emultipole2</code> adds the six quadrupole components for a total of 10, and <code class="libaoint-api">Operator::emultipole3</code> adds the 10 octupole components for a total of 20.
+        The number and order of components for each integral are listed in the “No derivatives” table in <a href="../derivatives.html">Supported derivatives</a>.
+        The <a href="../multipole/moments.html">guide to Cartesian electric multipoles</a> explains how to build dipole and quadrupole moments from the density matrix and how to choose the origin.
+        The <a href="../opvop/dirac.html">guide to the relativistic nuclear potential term</a> explains the order of the four opVop components and how to use them.</p>
+
+      <h2 id="block"><span class="sec-num">05</span>Computing part of a matrix and parallelization</h2>
+      <p><code class="libaoint-api">compute_matrix_block</code> computes only the submatrix for the shell ranges [bra_begin, bra_end) × [ket_begin, ket_end).
+        Get the number of basis functions in a range with <code class="libaoint-api">shell_range_nbf</code>.</p>
+      <pre><code>// Compute only the part with rows from shells 3–4 (the 1s of H1 and H2) and columns from shells 0–2 (O)
+const std::size_t nrow = context.<span class="libaoint-api">shell_range_nbf</span>(3, 5);    // 2
+const std::size_t ncol = context.<span class="libaoint-api">shell_range_nbf</span>(0, 3);    // 5
+std::vector&lt;double&gt; block(nrow * ncol);
+overlap.<span class="libaoint-api">compute_matrix_block</span>(3, 5, 0, 3, block.data(), ws);
+// block[r * ncol + c] equals S[(5 + r) * nbf + c]</code></pre>
+      <p>libaoint does not start threads internally. To assemble a matrix in parallel for a large molecule, split the shell ranges on the caller side.
+        A <code>const</code> <code class="libaoint-api">Evaluator</code> can be used from several threads at the same time, so only the <code class="libaoint-api">Workspace</code> needs to be per thread.
+        The following example uses OpenMP and computes the rows shell by shell (compile with <code>-fopenmp</code>).</p>
+      <pre><code>#pragma omp parallel
+{
+    <span class="libaoint-api">Workspace</span> ws;    // one Workspace per thread
+    #pragma omp for schedule(dynamic)
+    for (int i = 0; i &lt; context.<span class="libaoint-api">nshells</span>(); ++i) {
+        // The rows of shell i (all columns) are contiguous in S, starting at row shell_bf_offset(i)
+        overlap.<span class="libaoint-api">compute_matrix_block</span>(i, i + 1, 0, context.<span class="libaoint-api">nshells</span>(),
+                                     S.data() + context.<span class="libaoint-api">shell_bf_offset</span>(i) * nbf, ws);
+    }
+}</code></pre>
+      <p>When the rows are split this way, each thread computes every column of its rows, so the work is roughly twice that of <code class="libaoint-api">compute_matrix</code>, which exploits symmetry.
+        One-electron integrals take little time compared with the SCF as a whole, so this approach is good enough in most cases.</p>
+
+      <h2 id="df"><span class="sec-num">06</span>Density-fitting integrals</h2>
+      <p>Density fitting (RI) uses an auxiliary basis separate from the orbital basis. Create the <code class="libaoint-api">BasisContext</code> for the auxiliary basis (<code>aux</code> here)
+        from the auxiliary basis data in the same way as in <a href="basis-context.html">Guide 03</a>. Pass different bases for bra and ket, and specify the form of the integral with <code class="libaoint-api">BraKet</code>.</p>
+      <pre><code>// Two-center (P|Q): the naux × naux matrix between auxiliary basis functions
+const <span class="libaoint-api">Evaluator</span> metric(aux, aux, <span class="libaoint-api">Operator::coulomb</span>, 0, 0.0, <span class="libaoint-api">Engine::default_parameters</span>{}, <span class="libaoint-api">BraKet::xs_xs</span>);
+const std::size_t naux = aux.<span class="libaoint-api">nbf</span>();
+std::vector&lt;double&gt; J(naux * naux);
+metric.<span class="libaoint-api">compute_matrix</span>(J.data(), ws);
+
+// Three-center (P|μν): the naux × nbf × nbf array for auxiliary basis P and orbital basis μ, ν
+const <span class="libaoint-api">Evaluator</span> three(aux, context, <span class="libaoint-api">Operator::coulomb</span>, 0, 0.0, <span class="libaoint-api">Engine::default_parameters</span>{}, <span class="libaoint-api">BraKet::xs_xx</span>);
+std::vector&lt;double&gt; B(naux * nbf * nbf);
+three.<span class="libaoint-api">compute3c_block</span>(0, aux.<span class="libaoint-api">nshells</span>(), 0, context.<span class="libaoint-api">nshells</span>(), 0, context.<span class="libaoint-api">nshells</span>(),
+                      B.data(), ws);
+// (P|μν) is B[(P * nbf + mu) * nbf + nu]</code></pre>
+      <ul>
+        <li><code class="libaoint-api">BraKet::xs_xs</code> is the two-center (P|Q) form and <code class="libaoint-api">BraKet::xs_xx</code> the three-center (P|μν) form.
+          In <code><span class="libaoint-api">Evaluator</span>(aux, context, …)</code>, the first argument is the basis for P and the second is the basis for μ and ν.</li>
+        <li>The arguments of <code class="libaoint-api">compute3c_block</code> are the shell ranges for P, μ, and ν. By calling it on split ranges, you avoid holding the whole array at once.</li>
+        <li>For range-separated Coulomb (<code class="libaoint-api">Operator::erf_coulomb</code> and the like), pass ω as the parameter in the sixth argument.</li>
+      </ul>
+
+      <h2 id="others"><span class="sec-num">07</span>Integrals with no whole-array function</h2>
+      <ul>
+        <li><strong>Four-center two-electron integrals (μν|λσ)</strong>: storing all of them would take nbf<sup>4</sup> storage.
+          Call <code class="libaoint-api">compute2</code> for each shell quartet and accumulate the values into the Coulomb and exchange matrices on the fly.
+          The <a href="../eri/jk.html">guide to electron repulsion integrals</a> explains how to use the eightfold symmetry and the Schwarz bounds (<code class="libaoint-api">SchwarzBounds</code>).</li>
+        <li><strong>Three-center overlap ⟨ab|c⟩</strong>: pass three <code class="libaoint-api">Shell</code> objects at a time to <code class="libaoint-api">ThreeCenterOverlapEngine</code>.
+          For an example that assembles the whole array, see <a href="../overlap-3c/h2-tensor.html">the three-center overlap tensor of H₂</a>.</li>
+        <li><strong>Electrostatic potential at grid points</strong>: pass a shell pair and the grid points to <code class="libaoint-api">GridPotentialEngine</code> (<a href="../esp/potential.html">guide to the electrostatic potential at grid points</a>).</li>
+        <li><strong>Derivatives of one-electron and other integrals</strong>: compute them one shell pair at a time, contract them with the density matrix or a similar matrix, and accumulate the results (<a href="gradient-hessian.html">Guide 05</a>).</li>
+      </ul>
+      <h2 id="algorithm"><span class="sec-num">08</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>If you only want to use libaoint, you can skip this section. It explains how the kinetic energy and nuclear attraction integrals of the core Hamiltonian are computed.
+        Both work like the <a href="../overlap.html#algorithm">overlap integral</a>: the integral is evaluated for each pair of primitive Gaussians, multiplied by the contraction coefficients (which include the normalization factors), and summed.
+        Below, for a pair of primitive Gaussians with centers A and B and exponents α and β, let p = α + β, P = (αA + βB)/p, and K<sub>AB</sub> = exp(−αβ|A − B|²/p).</p>
+      <h3>Kinetic energy</h3>
+      <ol class="steps">
+        <li><div><strong>Build the table of one-dimensional overlaps.</strong> Using the same recurrence as for the <a href="../overlap.html#algorithm">overlap integral</a>, compute the x-axis coefficients s<sub>ij</sub> (degree i on the A side, degree j on the B side).
+          Because the next step needs them, compute j up to two higher.</div></li>
+        <li><div><strong>Express the second derivative as a combination of degrees.</strong> Differentiating the B-side function x<sub>B</sub><sup>j</sup> exp(−βx<sub>B</sub>²) twice with respect to x gives a sum of functions of degree j + 2, j, and j − 2.
+          The x-axis integral of the second derivative, ⟨i | ∂²/∂x² | j⟩, therefore follows from values in the same table by the formula below.
+          <p class="formula">D<sub>ij</sub> = 4β² s<sub>i,j+2</sub> − 2β(2j + 1) s<sub>ij</sub> + j(j − 1) s<sub>i,j−2</sub></p></div></li>
+        <li><div><strong>Combine the three axes.</strong> The Laplacian is the sum of the second derivatives along the three axes, so the kinetic energy integral is given by the formula below.
+          <p class="formula">T = −½ (π/p)<sup>3/2</sup> K<sub>AB</sub><br>× (D<sup>x</sup> s<sup>y</sup> s<sup>z</sup> + s<sup>x</sup> D<sup>y</sup> s<sup>z</sup> + s<sup>x</sup> s<sup>y</sup> D<sup>z</sup>)</p>
+          Contraction and the transformation to real spherical harmonics are the same as for the overlap integral.</div></li>
+      </ol>
+      <p>For two s-type functions, T = (αβ/p)(3 − 2αβ|A − B|²/p) S. In <a href="../overlap/basic.html">Example 1</a> for the overlap (normalized s-type functions, α = β = 1 bohr<sup>−2</sup>, distance 1 bohr),
+        αβ/p = ½ and the expression in parentheses is 2, so T = S = exp(−½) ≈ 0.6065306597.</p>
+      <h3>Nuclear attraction</h3>
+      <p>Nuclear attraction integrals are computed with the <strong>McMurchie–Davidson method</strong> (for the full picture of the derivation and implementation across one- and two-electron integrals, see <a href="../mcmurchie-davidson.html">Molecular integrals and derivatives by the McMurchie–Davidson method</a>). For a point charge q at position C, the steps are as follows.</p>
+      <ol class="steps">
+        <li><div><strong>Expand the product of Gaussians in Hermite Gaussians.</strong> Along the x axis, the product of the two functions is written as a sum of Hermite Gaussians centered at P (the t-th derivatives of exp(−p x<sub>P</sub>²)).
+          The expansion coefficients E<sup>ij</sup><sub>t</sub> are obtained from E<sup>00</sup><sub>0</sub> = 1 with the following recurrences.
+          <p class="formula">E<sup>i+1,j</sup><sub>t</sub> = (1/2p) E<sup>ij</sup><sub>t−1</sub> + (P<sub>x</sub> − A<sub>x</sub>) E<sup>ij</sup><sub>t</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub><br>
+          E<sup>i,j+1</sup><sub>t</sub> = (1/2p) E<sup>ij</sup><sub>t−1</sub> + (P<sub>x</sub> − B<sub>x</sub>) E<sup>ij</sup><sub>t</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub></p>
+          The y and z axes are handled in the same way. The t = 0 coefficient E<sup>ij</sup><sub>0</sub> is the same as the overlap coefficient s<sub>ij</sub>.</div></li>
+        <li><div><strong>Build the Hermite Coulomb integrals from the Boys function.</strong> Let T = p|P − C|², and from the Boys function F<sub>m</sub>(T) = ∫<sub>0</sub><sup>1</sup> u<sup>2m</sup> exp(−Tu²) du
+          form R<sup>(m)</sup><sub>000</sub> = (−2p)<sup>m</sup> F<sub>m</sub>(T). Raise the indices with the following recurrence to obtain R<sub>tuv</sub> = R<sup>(0)</sup><sub>tuv</sub> at m = 0 (and likewise for u and v).
+          <p class="formula">R<sup>(m)</sup><sub>t+1,u,v</sub> = (P<sub>x</sub> − C<sub>x</sub>) R<sup>(m+1)</sup><sub>tuv</sub> + t R<sup>(m+1)</sup><sub>t−1,u,v</sub></p></div></li>
+        <li><div><strong>Combine.</strong> The nuclear attraction integral is the following sum.
+          <p class="formula">V = −q (2π/p) K<sub>AB</sub> Σ<sub>tuv</sub> E<sup>x</sup><sub>t</sub> E<sup>y</sup><sub>u</sub> E<sup>z</sup><sub>v</sub> R<sub>tuv</sub></p>
+          When there are several nuclei, the −q R<sub>tuv</sub> of all charges are summed first and then contracted with E, so only one contraction is needed regardless of the number of charges.
+          The recurrence for R<sub>tuv</sub> has the same form for every charge, so four or eight charges are computed together with SIMD instructions.</div></li>
+        <li><div><strong>Finite Gaussian nuclei and range-separated kernels.</strong> For a Gaussian nucleus with exponent ζ, replace p by pζ/(p + ζ) in the argument of the Boys function and in (−2p)<sup>m</sup>, and multiply R<sup>(m)</sup><sub>000</sub> by √(ζ/(p + ζ)).
+          The erf(ωr)/r kernel (<code class="libaoint-api">Operator::erf_nuclear</code>) is the same expression with ζ replaced by ω². The erfc(ωr)/r kernel is formed by subtracting the erf(ωr)/r term from the 1/r term.</div></li>
+        <li><div><strong>Compute the derivatives.</strong> For derivatives with respect to center A, write x<sub>A</sub><sup>i</sup> exp(−αx<sub>A</sub>²) as g<sub>i</sub> and apply the Gaussian derivative relation
+          ∂g<sub>i</sub>/∂A<sub>x</sub> = 2α g<sub>i+1</sub> − i g<sub>i−1</sub> to the table of E (and likewise for B).
+          Derivatives with respect to the charge position C follow from ∂R<sub>tuv</sub>/∂C<sub>x</sub> = −R<sub>t+1,u,v</sub>.
+          Of the two shell centers, the derivative for the one with the higher angular momentum is not computed directly but obtained from translational invariance, ∂/∂A + ∂/∂B + Σ<sub>c</sub> ∂/∂C<sub>c</sub> = 0.
+          For the kinetic energy too, the same relation is applied to the tables s<sub>ij</sub> and D<sub>ij</sub>, and only the side with the lower angular momentum is differentiated directly.
+          Second derivatives follow the same idea. The second derivative with respect to the positions of two different charges is 0, so it is not computed.</div></li>
+      </ol>
+      <p>The <strong>Boys function</strong> is evaluated by a different method depending on the range of T.</p>
+      <ul>
+        <li><strong>T &lt; 40</strong>: the range is divided into 320 intervals of width 0.125, and a table is used that approximates the function by a degree-7 polynomial for each interval and each m (0–15).
+          The table is a Chebyshev approximation of values computed to 40 digits of precision, with an error of at most 3 × 10<sup>−18</sup>.</li>
+        <li><strong>40 ≤ T &lt; 72</strong>: starting from F<sub>0</sub> = ½√(π/T), the upward recurrence F<sub>m+1</sub> = [(2m + 1) F<sub>m</sub> − e<sup>−T</sup>] / (2T) is used.</li>
+        <li><strong>T ≥ 72</strong>: e<sup>−T</sup> is negligible in double precision, so F<sub>m+1</sub> = (2m + 1) F<sub>m</sub> / (2T) is used.</li>
+      </ul>
+      <p>If a point charge of 1 is placed at the midpoint of the two s-type functions of overlap Example 1, then P = C, so T = 0 and F<sub>0</sub>(0) = 1.
+        Multiplying by the normalization factors gives V = −2√(2/π) exp(−½) ≈ −0.9678828981.
+        If a Gaussian nucleus with ζ = 1 bohr<sup>−2</sup> is placed at the same position, this value is multiplied by √(ζ/(p + ζ)) = 1/√3, giving V ≈ −0.5588074517.</p>
+      <p>The implementation is in the following files.</p>
+      <ul>
+        <li><strong>Kinetic energy</strong>: <code>compute_kinetic</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a>. The one-dimensional tables and D<sub>ij</sub> are built by <code>eval_ovlp_kin_batch_dim</code>, and the derivative tables by <code>build_1d_shell_deriv_from_table_dim</code>.</li>
+        <li><strong>Nuclear attraction</strong>: <code>compute_nuclear_attraction_sum</code> (integral values) and <code>compute_nuclear_deriv1_1pass</code> / <code>compute_nuclear_deriv2_1pass</code> (derivatives) in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_nuclear.cpp"><code>src/engine/md_1e_nuclear.cpp</code></a>.
+          The E recurrence is <code>compute_e_coefficients</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_internal.hpp"><code>src/engine/md_1e_internal.hpp</code></a>, the Boys function and R<sup>(m)</sup><sub>000</sub> are in <code>compute_r_integrals_simd</code>, and the R recurrence is <code>eval_tetrahedral_hermite_r</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/hermite.hpp"><code>src/engine/hermite.hpp</code></a>.</li>
+        <li><strong>Boys function</strong>: <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/boys_eval.hpp"><code>src/engine/boys_eval.hpp</code></a>. The table for T &lt; 40 is <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/generated/boys_grid_cheb_data.cpp"><code>src/engine/generated/boys_grid_cheb_data.cpp</code></a>, generated by <code>tools/gen_chebyshev_boys_grid.py</code>.</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_reference.cpp"><code>tests/test_reference.cpp</code></a> compares the results against a separate McMurchie–Davidson implementation in quadruple precision (<code>__float128</code>).
+        The reference implementation of the kinetic energy uses a different formula, ½⟨∇a | ∇b⟩. For nuclear attraction, the comparison also covers the neighborhoods of T = 40 and 72, where the Boys function evaluation method switches.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> checks the derivatives by finite differences and translational invariance, and <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> compares the Gaussian nucleus against <code class="libaoint-api">Operator::erf_nuclear</code> with ω = √ζ.
+        Where libint2 is available, <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> also compares against libint2.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="basis-context.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">03: Creating a BasisContext from host-side data</span></a>
+        <a class="page-nav-next" href="gradient-hessian.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">05: Accumulating derivatives into gradients and Hessians</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

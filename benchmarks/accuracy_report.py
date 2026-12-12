@@ -1797,6 +1797,8 @@ PAGE = """<!doctype html>
   <title>計算精度の検証 | libaoint</title>
   <meta name="theme-color" content="#0f1d24">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="accuracy.html">
+  <link rel="alternate" hreflang="en" href="en/accuracy.html">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
@@ -1818,6 +1820,7 @@ PAGE = """<!doctype html>
           <li><a href="overlap.html">はじめに</a></li>
           <li><a href="index.html#guides">組み込みガイド</a></li>
           <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="en/accuracy.html" lang="en" hreflang="en">English</a></li>
         </ul>
       </nav>
     </div>

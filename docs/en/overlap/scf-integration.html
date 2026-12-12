@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Computing the whole overlap matrix from an SCF program | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../overlap/scf-integration.html">
+  <link rel="alternate" hreflang="en" href="scf-integration.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html" aria-current="true">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../overlap/scf-integration.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+                <li><a href="../index.html">Home</a></li>
+                <li><a href="../overlap.html">Overlap integrals</a></li>
+              <li aria-current="page">Example 5</li>
+            </ol>
+          </nav>
+          <nav aria-label="Examples">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="Example 1: Overlap integral of two s-type Gaussians">1</a></li>
+              <li><a href="sto-3g.html" aria-label="Example 2: H₂ with the STO-3G basis set">2</a></li>
+              <li><a href="6-31g-file.html" aria-label="Example 3: H₂ with a 6-31G basis set file">3</a></li>
+              <li><a href="6-31g-inline.html" aria-label="Example 4: H₂ with the 6-31G basis set given as arrays">4</a></li>
+              <li><a href="scf-integration.html" aria-label="Example 5: Computing the whole overlap matrix from an SCF program" aria-current="page">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 5 · API (A)</p>
+        <h1>Computing the whole overlap matrix from an SCF program</h1>
+        <p class="lead">When a molecular orbital program (an SCF code, for example) already holds the nuclear coordinates and the basis set data in memory,
+      create a <code class="libaoint-api">BasisContext</code> directly, without going through a <code>.g94</code> file or a <code class="libaoint-api">BasisSet</code>, and
+      compute the whole overlap matrix <var>S</var> with <code class="libaoint-api">Evaluator::compute_matrix</code>.
+      This example is the minimal program that does so. The <a href="../index.html#guides">embedding guides</a> cover the full embedding procedure, including other integrals and derivatives.</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+
+    <h2>Sample code</h2>
+    <p>Assuming that host-side structs (<code>HostAtom</code> and <code>HostShell</code>) hold the coordinates of H₂O (in bohr) and the STO-3G basis set,
+      the example creates a <code class="libaoint-api">BasisContext</code> and computes the whole 7 × 7 overlap matrix.
+      Save the following code as <code>scf_overlap.cpp</code>.</p>
+    <div class="code-key" role="group" aria-label="Code legend">
+      <span class="libaoint-api">libaoint API</span>
+      <span class="sample-input">host-side data and settings</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>scf_overlap.cpp</span></div>
+    <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+
+#include &lt;array&gt;
+#include &lt;cstddef&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;vector&gt;
+
+// Example of the data structures for molecular coordinates and basis set data held by an SCF program
+struct <span class="sample-input">HostAtom</span> {
+    int Z;                        // atomic number
+    std::array&lt;double, 3&gt; xyz;    // nuclear coordinates [bohr]
+};
+
+struct <span class="sample-input">HostShell</span> {
+    int atom;                     // index of the atom the shell belongs to (0 .. atoms.size()-1)
+    int l;                        // angular momentum (0=s, 1=p, 2=d, ...)
+    bool pure;                    // false: Cartesian, true: real spherical harmonics
+    std::vector&lt;double&gt; alpha;    // primitive exponents [bohr^-2]
+    std::vector&lt;double&gt; coeff;    // contraction coefficients (may be left unnormalized)
+};
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+
+    // 1. Host-side coordinates (H2O, bohr) and basis set data (STO-3G)
+    //    The SP shell of O is stored as two shells: an s component (l=0) and a p component (l=1)
+    //    Exponents and coefficients are the STO-3G data, version 1, from Basis Set Exchange (https://www.basissetexchange.org)
+    //    Original paper: W. J. Hehre, R. F. Stewart, J. A. Pople, J. Chem. Phys. 51, 2657 (1969)
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; <span class="sample-input">atoms</span>{
+        {8, {0.0,  0.0,    0.0}},     // 0: O
+        {1, {0.0,  1.4305, 1.1072}},  // 1: H1
+        {1, {0.0, -1.4305, 1.1072}},  // 2: H2
+    };
+    const std::vector&lt;<span class="sample-input">HostShell</span>&gt; <span class="sample-input">host_shells</span>{
+        // O 1s
+        {0, 0, false, {130.7093214, 23.80886605, 6.443608313}, {0.1543289673, 0.5353281423, 0.4446345422}},
+        // O 2s (s component of the STO-3G SP shell)
+        {0, 0, false, {5.033151319, 1.169596125, 0.3803889600}, {-0.09996722919, 0.3995128261, 0.7001154689}},
+        // O 2p (p component of the STO-3G SP shell)
+        {0, 1, false, {5.033151319, 1.169596125, 0.3803889600}, {0.1559162750, 0.6076837186, 0.3919573931}},
+        // H1 1s
+        {1, 0, false, {3.425250914, 0.6239137298, 0.1688554040}, {0.1543289673, 0.5353281423, 0.4446345422}},
+        // H2 1s
+        {2, 0, false, {3.425250914, 0.6239137298, 0.1688554040}, {0.1543289673, 0.5353281423, 0.4446345422}},
+    };
+
+    // 2. Construct the immutable libaoint context, BasisContext, only once
+    std::vector&lt;<span class="libaoint-api">Shell</span>&gt; shells;
+    std::vector&lt;int&gt; shell2atom;
+    shells.reserve(<span class="sample-input">host_shells</span>.size());
+    shell2atom.reserve(<span class="sample-input">host_shells</span>.size());
+    for (const auto&amp; hs : <span class="sample-input">host_shells</span>) {
+        shells.emplace_back(
+            hs.alpha,
+            std::vector&lt;<span class="libaoint-api">Shell::Contraction</span>&gt;{{hs.l, hs.pure, hs.coeff}},
+            <span class="sample-input">atoms</span>[hs.atom].xyz);
+        shell2atom.push_back(hs.atom);
+    }
+    const <span class="libaoint-api">BasisContext</span> context(shells, shell2atom);
+
+    // 3. Compute the whole overlap matrix S (nbf x nbf, row-major)
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+    std::vector&lt;double&gt; S(nbf * nbf);
+    const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+    <span class="libaoint-api">Workspace</span> workspace;
+    overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);
+
+    // 4. Check the mapping from shells to basis function indices and the overlap matrix
+    std::cout &lt;&lt; "nshells = " &lt;&lt; context.<span class="libaoint-api">nshells</span>() &lt;&lt; ", nbf = " &lt;&lt; nbf &lt;&lt; '\n';
+    for (int sh = 0; sh &lt; context.<span class="libaoint-api">nshells</span>(); ++sh) {
+        std::cout &lt;&lt; "shell " &lt;&lt; sh
+                  &lt;&lt; ": atom=" &lt;&lt; context.<span class="libaoint-api">shell_atom</span>(sh)
+                  &lt;&lt; " l=" &lt;&lt; context.<span class="libaoint-api">shell_l</span>(sh)
+                  &lt;&lt; " bf=[" &lt;&lt; context.<span class="libaoint-api">shell_bf_offset</span>(sh)
+                  &lt;&lt; ", " &lt;&lt; context.<span class="libaoint-api">shell_bf_offset</span>(sh) + context.<span class="libaoint-api">shell_size</span>(sh) &lt;&lt; ")\n";
+    }
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(6);
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            std::cout &lt;&lt; std::setw(10) &lt;&lt; S[mu * nbf + nu];
+        }
+        std::cout &lt;&lt; '\n';
+    }
+    return 0;
+}</code></pre>
+    </div>
+
+    <dl class="args">
+      <dt><code>const <span class="libaoint-api">BasisContext</span> context(shells, shell2atom)</code></dt>
+      <dd>Convert the host-side shells to <code class="libaoint-api">Shell</code> objects, line them up, and pass them together with <code>shell2atom</code>, the index of the atom each shell belongs to.
+        Conventions such as the units of the coordinates and the normalization of the contraction coefficients are described in <a href="../guide/basis-context.html#conventions">Embedding guide 03</a>.</dd>
+
+      <dt><code><span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>)</code></dt>
+      <dd>The <code class="libaoint-api">Evaluator</code> for overlap integrals. By changing the <code class="libaoint-api">Operator</code>, you can also compute the kinetic energy and nuclear attraction matrices with the same <code>context</code>
+        (<a href="../guide/matrices.html">Embedding guide 04</a>).</dd>
+
+      <dt><code>overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace)</code></dt>
+      <dd>Writes into an array of length nbf × nbf in row-major order: the value in row μ, column ν goes to <code>S[mu * nbf + nu]</code>.</dd>
+    </dl>
+
+    <h2>Build and run</h2>
+    <p>After building <code>build/libaoint.a</code> in the repository root by following the <a href="basic.html#build">build steps</a>,
+      compile and run the program as follows (no basis set file or environment variable is needed).</p>
+    <pre><code>c++ -std=c++20 -Iinclude scf_overlap.cpp build/libaoint.a -pthread -o scf_overlap
+./scf_overlap</code></pre>
+
+    <h2>Results</h2>
+    <pre><code>nshells = 5, nbf = 7
+shell 0: atom=0 l=0 bf=[0, 1)
+shell 1: atom=0 l=0 bf=[1, 2)
+shell 2: atom=0 l=1 bf=[2, 5)
+shell 3: atom=1 l=0 bf=[5, 6)
+shell 4: atom=2 l=0 bf=[6, 7)
+  1.000000  0.236704  0.000000  0.000000  0.000000  0.053972  0.053972
+  0.236704  1.000000  0.000000  0.000000  0.000000  0.474778  0.474778
+  0.000000  0.000000  1.000000  0.000000  0.000000  0.000000  0.000000
+  0.000000  0.000000  0.000000  1.000000  0.000000  0.311130 -0.311130
+  0.000000  0.000000  0.000000  0.000000  1.000000  0.240813  0.240813
+  0.053972  0.474778  0.000000  0.311130  0.240813  1.000000  0.251690
+  0.053972  0.474778  0.000000 -0.311130  0.240813  0.251690  1.000000</code></pre>
+    <p>Because the molecule lies in the yz plane, O 2p<sub>x</sub> (index 2), which points out of the plane, is orthogonal to the other orbitals and its overlaps are 0, while
+      O 2p<sub>y</sub> (index 3) has overlaps of opposite sign (±0.311130) with H1 (+y) and H2 (−y).</p>
+
+    <h2 id="next">Next steps</h2>
+    <p>To embed libaoint in your own program, continue with the following pages of the embedding guides.</p>
+    <ul class="card-grid">
+      <li>
+        <a class="link-card" href="../guide/basis-context.html">
+          <span class="link-card-title">03: Creating a BasisContext from host-side data →</span>
+          <span class="link-card-desc">Data conventions (units, normalization, component order), how to create a BasisContext from flat arrays, and how to call libaoint from C and Fortran</span>
+        </a>
+      </li>
+      <li>
+        <a class="link-card" href="../guide/matrices.html">
+          <span class="link-card-title">04: Computing integrals as whole matrices and tensors →</span>
+          <span class="link-card-desc">The core Hamiltonian, integrals with multiple components, computing part of a matrix and parallelization, and integrals for density fitting</span>
+        </a>
+      </li>
+      <li>
+        <a class="link-card" href="../guide/gradient-hessian.html">
+          <span class="link-card-title">05: Accumulating derivatives into gradients and Hessians →</span>
+          <span class="link-card-desc">Order of the derivative shell sets, the mapping from centers to atoms, and the one-electron integral terms of the SCF gradient and Hessian</span>
+        </a>
+      </li>
+    </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="6-31g-inline.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Example 4: H₂ with the 6-31G basis set given as arrays</span></a>
+        <a class="page-nav-next" href="../guide/basis-context.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Embedding guide 03: Creating a BasisContext from host-side data</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

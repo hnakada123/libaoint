@@ -123,6 +123,13 @@ var { font-size: 1.08em; }
   border-radius: 6px;
   color: var(--on-ink);
 }
+/* 言語の切り替え（日本語版 ⇄ 英語版 en/）へのリンク */
+.nav-links .nav-lang {
+  padding-inline: 0.75rem;
+  border: 1px solid var(--ink-line-strong);
+  border-radius: 6px;
+  color: var(--on-ink);
+}
 
 .site-footer { border-top: 1px solid var(--line); background: var(--surface); }
 .site-footer .wrap {
@@ -695,3 +702,9 @@ tbody th { font-weight: var(--weight-body); }
 .acc-details summary { width: fit-content; padding: 0.5625rem 0.875rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--teal); font-size: 0.875rem; font-weight: 500; line-height: 1.6; cursor: pointer; }
 .acc-details summary:hover { border-color: var(--teal); }
 .acc-panels-single { grid-template-columns: minmax(0, 40rem); }
+
+/* ---------- 英語版（html lang="en"、en/ 以下のページ） ---------- */
+/* 英語のラベルは長いので、カード上部のラベルとバッジが 1 行に収まらないときはバッジを次の行に送る */
+html:lang(en) :is(.choice-head, .api-layer-head) { flex-wrap: wrap; }
+/* 数値カードの見出しが英語で長くなったときは折り返す */
+html:lang(en) .acc-stat-value { white-space: normal; }

@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accumulating derivatives into gradients and Hessians | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../guide/gradient-hessian.html">
+  <link rel="alternate" hreflang="en" href="gradient-hessian.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides" aria-current="true">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../guide/gradient-hessian.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#guides">Embedding guides</a></li>
+              <li aria-current="page">05</li>
+            </ol>
+          </nav>
+          <nav aria-label="Embedding guides">
+            <ol class="pager">
+              <li><a href="basis-data.html" aria-label="02: Preparing and passing basis set data">02</a></li>
+              <li><a href="basis-context.html" aria-label="03: Creating a BasisContext from host-side data">03</a></li>
+              <li><a href="matrices.html" aria-label="04: Computing integrals as whole matrices and tensors">04</a></li>
+              <li><a href="gradient-hessian.html" aria-label="05: Accumulating derivatives into gradients and Hessians" aria-current="page">05</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">GUIDE 05 · Embedding</p>
+        <h1>Accumulating derivatives into gradients and Hessians</h1>
+        <p class="lead">Geometry optimization needs the first derivatives of the energy with respect to the nuclear coordinates (the gradient), and vibrational frequency analysis needs the second derivatives (the Hessian).
+          libaoint returns integral derivatives for each shell pair, as derivatives with respect to the coordinates of the centers that appear in the integral (shell centers and point-charge positions).
+          This page explains how to contract them with the density matrix and accumulate them into the gradient and Hessian with respect to nuclear coordinates, using the one-electron integral terms of the SCF gradient as an example.</p>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#idea"><span class="toc-num">01</span>Basic idea</a></li>
+        <li><a href="#layout"><span class="toc-num">02</span>Shell set order</a></li>
+        <li><a href="#mapping"><span class="toc-num">03</span>Mapping centers to atoms</a></li>
+        <li><a href="#sample"><span class="toc-num">04</span>Sample code</a></li>
+        <li><a href="#check"><span class="toc-num">05</span>Checking the results</a></li>
+        <li><a href="#others"><span class="toc-num">06</span>Other integrals</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="idea"><span class="sec-num">01</span>Basic idea</h2>
+      <p>In the derivative of the SCF energy with respect to a nuclear coordinate R<sub>A,i</sub> (the i = x, y, z coordinate of atom A), the terms that involve one-electron integrals have the following form.
+        <var>D</var> is the density matrix, <var>W</var> is the energy-weighted density matrix, and <var>h</var> = <var>T</var> + <var>V</var> is the core Hamiltonian.</p>
+      <p class="formula">Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂<var>h</var><sub>μν</sub>/∂R<sub>A,i</sub> − Σ<sub>μν</sub> <var>W</var><sub>μν</sub> ∂<var>S</var><sub>μν</sub>/∂R<sub>A,i</sub></p>
+      <p>Every term is a contraction of the derivative of an integral <var>O</var> with a matrix <var>M</var>, Σ<sub>μν</sub> <var>M</var><sub>μν</sub> ∂<var>O</var><sub>μν</sub>/∂R.
+        The Hessian terms that involve second derivatives of integrals are contractions of the same form, with <var>D</var> and <var>W</var> held fixed
+        (the terms that come from the derivatives of <var>D</var> and <var>W</var> themselves are obtained separately from the response equations).</p>
+      <p>What libaoint returns are derivatives with respect to the coordinates of each center that appears in the integral. Moving atom A moves the shells on A and the nuclear charge of A together,
+        so the derivative with respect to a nuclear coordinate is the sum of the derivatives with respect to the centers that belong to A.</p>
+      <p class="formula">∂<var>O</var>/∂R<sub>A,i</sub> = Σ<sub>centers X belonging to atom A</sub> ∂<var>O</var>/∂X<sub>i</sub></p>
+      <p>The accumulation repeats the following three steps for each shell pair.</p>
+      <ol>
+        <li>Compute the derivative shell sets of the shell pair with an <code class="libaoint-api">Evaluator</code> of derivative order 1 or 2.</li>
+        <li>Contract each shell set with the matrix <var>M</var>, reducing the derivative with respect to a center coordinate to a single number.</li>
+        <li>Map the centers to atoms and add the numbers to the corresponding elements of the gradient and Hessian with respect to nuclear coordinates.</li>
+      </ol>
+
+      <h2 id="layout"><span class="sec-num">02</span>Order of the derivative shell sets</h2>
+      <p>For an <code class="libaoint-api">Evaluator</code> created with derivative order 1 or 2, <code>ev.<span class="libaoint-api">compute1</span>(i, j, out, ws)</code>
+        writes <code>ev.<span class="libaoint-api">nshellsets</span>()</code> shell sets for the pair of shells i and j into <code>out</code>, one after another.
+        Component (a, b) of shell set s is <code>out[(s * n<sub>i</sub> + a) * n<sub>j</sub> + b]</code> (n<sub>i</sub> and n<sub>j</sub> are the numbers of basis functions in the two shells).</p>
+      <p>Number the coordinates to be differentiated, in center order, as p = 3 × center + axis (x = 0, y = 1, z = 2). With n the number of coordinates, the shell sets are ordered as follows.</p>
+      <ul>
+        <li><strong>First derivatives</strong>: shell set p is ∂/∂x<sub>p</sub>. There are n shell sets.</li>
+        <li><strong>Second derivatives</strong>: only the pairs (p, q) with p ≤ q are stored, in the order of a row-major traversal of the upper triangle.
+          The shell set for the pair (p, q) is at position n·p − p(p − 1)/2 + (q − p), and there are n(n + 1)/2 shell sets.</li>
+      </ul>
+      <div class="table-wrap">
+      <table class="sets-table">
+        <thead>
+          <tr><th scope="col">Integral</th><th scope="col">Order of centers (number of coordinates n)</th><th scope="col">First derivatives</th><th scope="col">Second derivatives</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Overlap, kinetic energy</th><td>Shell i, shell j (n = 6)</td><td>6</td><td>21</td></tr>
+          <tr><th scope="row">Nuclear attraction (N<sub>c</sub> point charges)</th><td>Shell i, shell j, charge 0, …, charge N<sub>c</sub> − 1 (n = 3(2 + N<sub>c</sub>))</td><td>n</td><td>n(n + 1)/2</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>The numbers of shell sets and the orders of centers for the other integrals are summarized in <a href="../derivatives.html">Supported derivatives</a>.
+        For second derivatives of nuclear attraction, the shell sets for the coordinates of two different charges are 0. When there are many charges, you can also use <code class="libaoint-api">compute1_compact</code>,
+        which leaves them out and returns 21 + 24N<sub>c</sub> shell sets
+        (see <a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/evaluator.h"><code>include/libaoint/evaluator.h</code></a> for the order).</p>
+
+      <h2 id="mapping"><span class="sec-num">03</span>Mapping centers to atoms</h2>
+      <dl>
+        <dt>Shell centers (centers 0 and 1)</dt>
+        <dd>The atoms that shells i and j belong to are <code>context.<span class="libaoint-api">shell_atom</span>(i)</code> and <code>context.<span class="libaoint-api">shell_atom</span>(j)</code>.
+          These return the <code>shell2atom</code> values you passed when creating the <code class="libaoint-api">BasisContext</code> (<a href="basis-context.html#conventions">Guide 03</a>).</dd>
+
+        <dt>Point charges (centers 2 and up)</dt>
+        <dd>The k-th point charge is the k-th element of the point-charge array passed to the <code class="libaoint-api">Evaluator</code>. The caller knows which atom's nucleus each charge is,
+          so prepare that mapping as a table, <code>charge_atom</code>. If the charges are listed in atom order, charge k is atom k.
+          If you forget to add the point-charge derivatives, the nuclear attraction derivatives are wrong (the translational invariance check in <a href="#check">Section 05</a> reveals this).</dd>
+
+        <dt>Centers that do not belong to an atom</dt>
+        <dd>Shells whose <code>shell_atom</code> is −1 (for example functions placed at a bond midpoint) and the external point charges of QM/MM are not added to the gradient with respect to nuclear coordinates.
+          If you need the forces on the external point charges, collect them in a separate array.</dd>
+
+        <dt>Shell pairs (i, j) and (j, i)</dt>
+        <dd>For one-electron integrals, compute only the pairs with j ≤ i. If <var>M</var> is symmetric, the contribution of (j, i) equals that of (i, j), so multiply the pairs with i ≠ j by 2.</dd>
+
+        <dt>Symmetric elements of the Hessian</dt>
+        <dd>Add the value for a pair (p, q) with p ≠ q to both (P, Q) and (Q, P) of the Hessian (P and Q are the nuclear coordinates that p and q map to).
+          When shells i and j sit on the same atom and P = Q, applying the same rule adds the value twice to the diagonal element, which gives the correct result.</dd>
+      </dl>
+
+      <h2 id="sample"><span class="sec-num">04</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="basis-context.html#from-shells">Guide 03</a>, this sample computes the gradient and Hessian of
+        f = Σ<sub>μν</sub> <var>D</var><sub>μν</sub>(<var>T</var><sub>μν</sub> + <var>V</var><sub>μν</sub>) − Σ<sub>μν</sub> <var>W</var><sub>μν</sub> <var>S</var><sub>μν</sub>
+        and compares them with numerical differentiation. In an SCF program, <var>D</var> and <var>W</var> are built from the SCF results, but fixed symmetric matrices are used here.
+        The function <code>accumulate</code> is the part that accumulates the derivatives of the one-electron integrals. Save the following code as <code>scf_1e_derivatives.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>scf_1e_derivatives.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// Contract the derivatives of a one-electron integral O with the matrix M and accumulate them into
+// the gradient grad (3 × number of atoms) and the Hessian hess of f = Σ_μν M_μν O_μν with respect to nuclear coordinates.
+// charge_atom[k] is the atom that carries the k-th point charge (empty for integrals without point charges)
+void accumulate(const <span class="libaoint-api">Evaluator</span>&amp; ev, const std::vector&lt;double&gt;&amp; M,
+                const std::vector&lt;int&gt;&amp; charge_atom,
+                std::vector&lt;double&gt;&amp; grad, std::vector&lt;double&gt;&amp; hess)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const std::size_t ncoord = grad.size();
+    const int n = 3 * (2 + static_cast&lt;int&gt;(charge_atom.size()));  // number of coordinates to differentiate
+    const std::size_t nsets = ev.<span class="libaoint-api">nshellsets</span>();
+    std::vector&lt;double&gt; buf(ev.<span class="libaoint-api">max_buffer_size</span>());
+    std::vector&lt;double&gt; dot(nsets);
+    <span class="libaoint-api">Workspace</span> ws;
+
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            ev.<span class="libaoint-api">compute1</span>(i, j, buf.data(), ws);
+
+            // Contract each shell set with M; double it for i ≠ j to include the (j, i) contribution
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            const double deg = i == j ? 1.0 : 2.0;
+            for (std::size_t s = 0; s &lt; nsets; ++s) {
+                double sum = 0.0;
+                for (std::size_t a = 0; a &lt; ni; ++a) {
+                    for (std::size_t b = 0; b &lt; nj; ++b) {
+                        sum += M[(oi + a) * nbf + oj + b] * buf[(s * ni + a) * nj + b];
+                    }
+                }
+                dot[s] = deg * sum;
+            }
+
+            // Map the differentiated coordinate p = 3 × center + axis to the nuclear coordinate index 3 × atom + axis.
+            // Center 0 is shell i, center 1 is shell j, and centers 2 and up are point charges
+            auto coord = [&amp;](int p) {
+                const int c = p / 3;
+                const int atom = c == 0 ? ctx.<span class="libaoint-api">shell_atom</span>(i)
+                               : c == 1 ? ctx.<span class="libaoint-api">shell_atom</span>(j)
+                                        : charge_atom[c - 2];
+                return 3 * static_cast&lt;std::size_t&gt;(atom) + p % 3;
+            };
+            if (ev.<span class="libaoint-api">deriv_order</span>() == 1) {
+                for (int p = 0; p &lt; n; ++p) {
+                    grad[coord(p)] += dot[p];
+                }
+            } else {
+                std::size_t s = 0;    // counts the pairs (p, q), p ≤ q, row-major over the upper triangle
+                for (int p = 0; p &lt; n; ++p) {
+                    for (int q = p; q &lt; n; ++q, ++s) {
+                        hess[coord(p) * ncoord + coord(q)] += dot[s];
+                        if (p != q) {
+                            hess[coord(q) * ncoord + coord(p)] += dot[s];
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Gradient (order = 1) or Hessian (order = 2) of f = Σ D_μν (T_μν + V_μν) − Σ W_μν S_μν
+void derivatives(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; D,
+                 const std::vector&lt;double&gt;&amp; W, int order,
+                 std::vector&lt;double&gt;&amp; grad, std::vector&lt;double&gt;&amp; hess)
+{
+    const std::size_t ncoord = 3 * atoms.size();
+    grad.assign(ncoord, 0.0);
+    hess.assign(ncoord * ncoord, 0.0);
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::vector&lt;int&gt; charge_atom{0, 1, 2};   // point charge k is the nucleus of atom k
+    std::vector&lt;double&gt; minus_W(W.size());
+    for (std::size_t k = 0; k &lt; W.size(); ++k) {
+        minus_W[k] = -W[k];
+    }
+
+    const <span class="libaoint-api">Evaluator</span> overlap(ctx, <span class="libaoint-api">Operator::overlap</span>, order);
+    const <span class="libaoint-api">Evaluator</span> kinetic(ctx, <span class="libaoint-api">Operator::kinetic</span>, order);
+    const <span class="libaoint-api">Evaluator</span> nuclear(ctx, <span class="libaoint-api">Operator::nuclear</span>, order, 0.0, point_charges(atoms));
+    accumulate(overlap, minus_W, {}, grad, hess);
+    accumulate(kinetic, D, {}, grad, hess);
+    accumulate(nuclear, D, charge_atom, grad, hess);
+}
+
+// For checking: compute f itself with compute_matrix
+double value(const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms, const std::vector&lt;double&gt;&amp; D,
+             const std::vector&lt;double&gt;&amp; W)
+{
+    const <span class="libaoint-api">BasisContext</span> ctx = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    std::vector&lt;double&gt; S(nbf * nbf), T(nbf * nbf), V(nbf * nbf);
+    <span class="libaoint-api">Workspace</span> ws;
+    <span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::overlap</span>).<span class="libaoint-api">compute_matrix</span>(S.data(), ws);
+    <span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::kinetic</span>).<span class="libaoint-api">compute_matrix</span>(T.data(), ws);
+    <span class="libaoint-api">Evaluator</span>(ctx, <span class="libaoint-api">Operator::nuclear</span>, 0, 0.0, point_charges(atoms)).<span class="libaoint-api">compute_matrix</span>(V.data(), ws);
+    double f = 0.0;
+    for (std::size_t k = 0; k &lt; nbf * nbf; ++k) {
+        f += D[k] * (T[k] + V[k]) - W[k] * S[k];
+    }
+    return f;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const std::size_t nbf = 7, ncoord = 9;
+
+    // In an SCF program these are the density matrix D and the energy-weighted density matrix W.
+    // Here we use the fixed symmetric matrices D_μν = 1 / (1 + μ + ν) and W_μν = 1 / (2 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf), W(nbf * nbf);
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            D[mu * nbf + nu] = 1.0 / static_cast&lt;double&gt;(1 + mu + nu);
+            W[mu * nbf + nu] = 1.0 / static_cast&lt;double&gt;(2 + mu + nu);
+        }
+    }
+
+    std::vector&lt;double&gt; grad, hess, unused;
+    derivatives(atoms, D, W, 1, grad, unused);
+    derivatives(atoms, D, W, 2, unused, hess);
+
+    std::printf("f = %.10f\n\ngradient\n", value(atoms, D, W));
+    const char* names[3] = {"O ", "H1", "H2"};
+    for (std::size_t A = 0; A &lt; 3; ++A) {
+        std::printf("%s %14.10f %14.10f %14.10f\n", names[A],
+                    grad[3 * A], grad[3 * A + 1], grad[3 * A + 2]);
+    }
+    std::printf("sum of gradient over atoms: %.1e %.1e %.1e\n\nHessian\n",
+                grad[0] + grad[3] + grad[6], grad[1] + grad[4] + grad[7],
+                grad[2] + grad[5] + grad[8]);
+    for (std::size_t r = 0; r &lt; ncoord; ++r) {
+        for (std::size_t c = 0; c &lt; ncoord; ++c) {
+            std::printf("%9.4f", hess[r * ncoord + c]);
+        }
+        std::printf("\n");
+    }
+
+    // Compare with central differences obtained by shifting the nuclear coordinates by ±h
+    const double h = 1e-4;
+    double gerr = 0.0, herr = 0.0;
+    for (std::size_t k = 0; k &lt; ncoord; ++k) {
+        std::vector&lt;<span class="sample-input">HostAtom</span>&gt; plus = atoms, minus = atoms;
+        plus[k / 3].xyz[k % 3] += h;
+        minus[k / 3].xyz[k % 3] -= h;
+        const double fd = (value(plus, D, W) - value(minus, D, W)) / (2 * h);
+        gerr = std::max(gerr, std::fabs(fd - grad[k]));
+
+        std::vector&lt;double&gt; gp, gm;
+        derivatives(plus, D, W, 1, gp, unused);
+        derivatives(minus, D, W, 1, gm, unused);
+        for (std::size_t c = 0; c &lt; ncoord; ++c) {
+            herr = std::max(herr, std::fabs((gp[c] - gm[c]) / (2 * h) - hess[k * ncoord + c]));
+        }
+    }
+    std::printf("\nmax |gradient - finite difference| = %.1e\n", gerr);
+    std::printf("max |Hessian - finite difference of gradient| = %.1e\n", herr);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code><span class="libaoint-api">Evaluator</span> kinetic(ctx, <span class="libaoint-api">Operator::kinetic</span>, order)</code></dt>
+        <dd>The third argument is the derivative order: 1 returns first-derivative shell sets and 2 returns second-derivative shell sets.</dd>
+
+        <dt><code>ev.<span class="libaoint-api">compute1</span>(i, j, buf.data(), ws)</code></dt>
+        <dd>Writes all derivative shell sets for the pair of shells i and j into <code>buf</code>.
+          A length of <code>ev.<span class="libaoint-api">max_buffer_size</span>()</code> (number of shell sets × size of the largest shell set) is sufficient for <code>buf</code>.</dd>
+
+        <dt><code>dot[s] = deg * sum</code></dt>
+        <dd>The contraction of shell set s with the matrix <var>M</var>. For i ≠ j it is doubled to include the (j, i) contribution.</dd>
+
+        <dt><code>coord(p)</code></dt>
+        <dd>Maps the number p of a differentiated coordinate to the nuclear coordinate number 3 × atom + axis. The atom is determined by <code class="libaoint-api">shell_atom</code> for centers 0 and 1 and by <code>charge_atom</code> for centers 2 and up.</dd>
+
+        <dt><code>accumulate(overlap, minus_W, {}, grad, hess)</code></dt>
+        <dd>The overlap term is contracted with −<var>W</var>. Overlap and kinetic energy have no point charges, so <code>charge_atom</code> is empty.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Put <code>host_h2o.hpp</code> and <code>scf_1e_derivatives.cpp</code> in the top directory of the repository and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude scf_1e_derivatives.cpp build/libaoint.a -pthread -o scf_1e_derivatives
+./scf_1e_derivatives</code></pre>
+      <h3>Results</h3>
+      <pre><code>f = -53.6613554913
+
+gradient
+O    0.9296588230  -0.5327884401  -2.9779357371
+H1  -0.5051689033   2.9002499975   1.9844979791
+H2  -0.4244899196  -2.3674615575   0.9934377580
+sum of gradient over atoms: 3.0e-15 4.4e-16 -1.4e-15
+
+Hessian
+   3.3236   0.0829   0.6860  -2.1348  -0.5146  -0.3849  -1.1888   0.4317  -0.3011
+   0.0829  -2.0235  -0.7323  -0.4858   0.6535   2.1245   0.4029   1.3700  -1.3922
+   0.6860  -0.7323   1.0307  -0.3849   2.2373  -0.5014  -0.3011  -1.5050  -0.5293
+  -2.1348  -0.4858  -0.3849   2.2286   0.5002   0.3799  -0.0937  -0.0144   0.0050
+  -0.5146   0.6535   2.2373   0.5002  -0.9380  -2.1888   0.0144   0.2844  -0.0485
+  -0.3849   2.1245  -0.5014   0.3799  -2.1888   0.6129   0.0050   0.0643  -0.1115
+  -1.1888   0.4029  -0.3011  -0.0937   0.0144   0.0050   1.2825  -0.4173   0.2961
+   0.4317   1.3700  -1.5050  -0.0144   0.2844   0.0643  -0.4173  -1.6544   1.4407
+  -0.3011  -1.3922  -0.5293   0.0050  -0.0485  -0.1115   0.2961   1.4407   0.6408
+
+max |gradient - finite difference| = 8.1e-09
+max |Hessian - finite difference of gradient| = 1.5e-08</code></pre>
+
+      <h2 id="check"><span class="sec-num">05</span>Checking the results</h2>
+      <p>Mistakes in the accumulation (mixing up the mapping between centers and atoms, forgetting to add the point-charge derivatives, forgetting the factor of 2 for i ≠ j, and so on) can be found with the following three checks.</p>
+      <ul>
+        <li><strong>Translational invariance</strong>: f does not change when all atoms are moved by the same amount, so each component of the gradient sums to 0 over the atoms.
+          The <code>sum of gradient over atoms</code> in the output is on the order of 10<sup>−15</sup>, and the values displayed vary with the environment.
+          For the Hessian too, in each row the columns for the same axis sum to 0 over all atoms. If you forget to add the point-charge derivatives of nuclear attraction, this sum deviates far from 0.</li>
+        <li><strong>Symmetry of the Hessian</strong>: the Hessian is a symmetric matrix.</li>
+        <li><strong>Numerical differentiation</strong>: displace a coordinate by ±h (h = 10<sup>−4</sup> bohr), recreate the <code class="libaoint-api">BasisContext</code>,
+          and compare the central difference of f with the gradient and the central difference of the gradient with the Hessian. The differences are on the order of 10<sup>−8</sup>, the same size as the error of the central difference (proportional to h²).</li>
+      </ul>
+      <p>The molecule lies in the yz plane, yet the x components of the gradient are not 0. This is because the <var>D</var> and <var>W</var> used here couple O 2p<sub>x</sub> to the other basis functions,
+        so f changes under the reflection x → −x. With a density matrix obtained from an SCF calculation, these elements vanish by symmetry and the x components of the gradient are 0 as well.</p>
+
+      <h2 id="others"><span class="sec-num">06</span>Other integrals</h2>
+      <p>For every integral the procedure is the same: know the order of the shell sets → contract → map the centers to atoms and add. What differs is the number of centers and what you contract with.</p>
+      <ul>
+        <li><strong>Integrals with multiple components</strong> (multipoles, opVop): the shell set for component m of derivative d is at position d × (number of components) + m.
+          What you contract with (a component of the electric field, for example) changes from component to component. The <a href="../opvop/deriv1.html">first-derivative guide for the relativistic nuclear potential term</a> covers the contraction of the four opVop components and how to build the gradient of the energy of the modified Dirac equation, and the <a href="../opvop/deriv2.html">second-derivative guide</a> covers the Hessian.</li>
+        <li><strong>Three-center overlap</strong>: <code class="libaoint-api">ThreeCenterOverlapEngine</code> returns derivatives with respect to the three shell centers A, B, and C.
+          The order and how to accumulate are shown in the <a href="../overlap-3c/deriv1.html">first-derivative example</a> and the <a href="../overlap-3c/deriv2.html">second-derivative example</a>.</li>
+        <li><strong>Two-electron integrals</strong>: the four-center (μν|λσ) integrals return derivatives with respect to 12 coordinates (four shell centers), the three-center integrals nine, and the two-center integrals six.
+          Map them to the atoms the shells belong to and contract with the two-particle density matrix (or, in density fitting, the corresponding coefficients). There are also
+          <code class="libaoint-api">compute_deriv1_atoms</code> and <code class="libaoint-api">compute_deriv2_atoms</code>, which return derivatives already collected per atom.
+          The <a href="../eri/deriv1.html">first-derivative</a> and <a href="../eri/deriv2.html">second-derivative</a> guides explain how to accumulate the derivatives of the electron repulsion integrals into the SCF gradient and Hessian.</li>
+        <li><strong>Electrostatic potential at grid points</strong>: add the A and B derivatives to the atoms of the shells. A grid point G is not an atom, so add the derivative with respect to G to an atom only in cases such as PCM, where the surface points move together with the atoms.
+          The <a href="../esp/deriv1.html">first-derivative guide</a> shows how to build the electric field and the derivatives with respect to nuclear coordinates, and the <a href="../esp/deriv2.html">second-derivative guide</a> shows how to build the electric field gradient and a Hessian that includes point charges.</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="matrices.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">04: Computing integrals as whole matrices and tensors</span></a>
+        <a class="page-nav-next" href="../derivatives.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Supported derivatives (number and order of shell sets)</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

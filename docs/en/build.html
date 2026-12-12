@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Building libaoint and linking it to your program | libaoint</title>
+  <meta name="description" content="How to build and install libaoint and link it from your own program (C++, C, Fortran, or existing libint2 code). Covers CMake (find_package / add_subdirectory / FetchContent), pkg-config and Makefiles, direct command-line invocation, basis set file placement, and troubleshooting.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../build.html">
+  <link rel="alternate" hreflang="en" href="build.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="build.html" aria-current="page">Build</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="api.html">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../build.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li aria-current="page">Building libaoint and linking it to your program</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">SETUP &amp; INTEGRATION · BUILD &amp; LINKING</p>
+        <h1>Building libaoint and linking it to your program</h1>
+        <p class="lead">libaoint has no external library dependencies: a C++20 compiler and CMake are all you need to build it as a static library (<code>libaoint.a</code>) or a shared library (<code>libaoint.so</code>). The public headers are kept C++17-compatible (the C ABI is C99-compatible), so you can easily embed libaoint in a wide range of programs: C++17/C++20, C99, Fortran, or existing code written for libint2. This page explains how to build and install the library and how to link it from each build system.</p>
+      </div>
+      <aside class="def-card" aria-label="Build and link summary">
+        <p class="eyebrow">QUICK SUMMARY</p>
+        <span class="math"><code>libaoint::libaoint</code> · <code>-laoint -pthread</code></span>
+        <p><strong>Build requirements</strong>: a C++20 compiler (GCC, Clang, etc.) and CMake 3.20 or later<br>
+          <strong>Language standard for client code</strong>: C++17 or later / C99 for the C ABI / Fortran (<code>iso_c_binding</code>)<br>
+          <strong>External dependencies</strong>: none (only standard threads, <code>-pthread</code>, and the C++ and math runtimes)<br>
+          <strong>libint2-compatible target</strong>: <code>libaoint::libint2_compat</code></p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#quickstart"><span class="toc-num">01</span>Requirements and quick build</a></li>
+        <li><a href="#cmake-options"><span class="toc-num">02</span>CMake options</a></li>
+        <li><a href="#link-cmake"><span class="toc-num">03</span>Linking with CMake</a></li>
+        <li><a href="#link-cli"><span class="toc-num">04</span>pkg-config and CLI</a></li>
+        <li><a href="#link-c-fortran"><span class="toc-num">05</span>C, Fortran, and other languages</a></li>
+        <li><a href="#smoke-test"><span class="toc-num">06</span>Checking with a minimal program</a></li>
+        <li><a href="#basis-path"><span class="toc-num">07</span>Placing basis set files</a></li>
+        <li><a href="#troubleshooting"><span class="toc-num">08</span>Troubleshooting</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <!-- =================================================================== -->
+    <!-- 01 Requirements and the quickest build and install                  -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="quickstart" aria-labelledby="quickstart-title">
+      <h2 class="section-title" id="quickstart-title"><span class="sec-num">01</span>Requirements and a quick build and install</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">0 external dependencies</span><span class="acc-stat-label">No Eigen, Boost, BLAS, GMP, or similar libraries required; the generated kernels are bundled, so Python is not needed either</span></li>
+        <li><span class="acc-stat-value">Usable from C++17</span><span class="acc-stat-label">The library itself builds as C++20; client C++ code that links to it compiles as C++17 or later</span></li>
+        <li><span class="acc-stat-value">-fPIC by default</span><span class="acc-stat-label">The static library <code>libaoint.a</code> is also built as position-independent code, so it links directly into shared libraries and extension modules</span></li>
+        <li><span class="acc-stat-value">3 link interfaces</span><span class="acc-stat-label"><code>libaointConfig.cmake</code>, <code>libaoint.pc</code> (pkg-config), and the compatibility shim headers are all installed together</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 Required and optional tools</h3>
+        <div class="table-wrap">
+          <table class="acc-table" aria-label="Tools required for the build and optional tools">
+            <thead>
+              <tr><th scope="col">Tool</th><th scope="col">Required / optional</th><th scope="col">Use and notes</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">C++20 / C compiler</th>
+                <td class="acc-nw"><span class="pill pill-solid">Required</span></td>
+                <td>GCC (<code>g++</code> / <code>gcc</code>) or Clang (<code>clang++</code> / <code>clang</code>). Supports x86-64 (AVX2 / AVX-512), ARM64 (NEON), and portable scalar code.</td>
+              </tr>
+              <tr>
+                <th scope="row">CMake 3.20 or later</th>
+                <td class="acc-nw"><span class="pill pill-solid">Required</span></td>
+                <td>Used to configure, build, run the tests, and generate <code>libaointConfig.cmake</code> / <code>libaoint.pc</code>.</td>
+              </tr>
+              <tr>
+                <th scope="row">Ninja (<code>ninja-build</code>)</th>
+                <td class="acc-nw"><span class="pill">Recommended</span></td>
+                <td>With <code>-G Ninja</code>, the many translation units of generated kernels compile efficiently in parallel (if Ninja is not installed, the default Make generator also works).</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>libquadmath</code></th>
+                <td class="acc-nw"><span class="pill">Optional</span></td>
+                <td>Detected automatically and used only when building the cross-check test against the quadruple-precision (<code>__float128</code>) reference implementation, <code>test_reference</code>, and the accuracy verification program <code>accuracy_q128</code>.</td>
+              </tr>
+              <tr>
+                <th scope="row">Python 3</th>
+                <td class="acc-nw"><span class="pill">Optional</span></td>
+                <td>Not needed for a normal build. Used only when you run <code>tools/fetch_basis.py</code> (requires <code>basis_set_exchange</code>), which fetches <code>.g94</code> basis set files from the Basis Set Exchange, or <code>tools/regenerate.py</code> (requires <code>sympy</code> and <code>mpmath</code>), which regenerates the generated kernels.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>1.2 Basic steps: configure, build, test, and install</h3>
+        <p>Once you have the repository, the following four commands cover everything: configure → parallel build → run the tests → install to a prefix of your choice. Specify the install location with <code>CMAKE_INSTALL_PREFIX</code> when you first configure.</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — standard Release build and install</span></div>
+          <pre><code># 1. Configure (defaults: Release, static library libaoint.a, -march=native)
+#    Set the install location here as well (e.g. ~/.local in your home directory, or /opt/libaoint; no administrator privileges needed)
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+
+# 2. Build in parallel (includes the tests and examples; add --target libaoint to build only the library itself)
+cmake --build build -j
+
+# 3. Run the test suite (a few tens of seconds, excluding the long-running exhaustive quadruple-precision test reference_full)
+ctest --test-dir build --output-on-failure -LE long
+
+# 4. Install (into the CMAKE_INSTALL_PREFIX given in step 1)
+cmake --install build</code></pre>
+        </div>
+        <p><code>cmake --install</code> also installs <a href="../LICENSE.txt">LICENSE</a> and <a href="../NOTICE.txt">NOTICE</a>.
+          They go to <code>CMAKE_INSTALL_DOCDIR</code> (normally <code>&lt;prefix&gt;/share/doc/libaoint</code>).
+          When you redistribute the library, include a copy of the license and the applicable copyright and attribution notices in your distribution. See <a href="index.html#license">License</a> for details.</p>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>The install location is fixed at configure time:</strong> the <code>prefix</code> in <code>libaoint.pc</code> and the default basis set file directory <code>&lt;prefix&gt;/share/libaoint</code> are both determined by <code>CMAKE_INSTALL_PREFIX</code> at configure time. If you change the prefix at install time, as in <code>cmake --install build --prefix …</code>, the files are placed where you ask, but the paths that <code>pkg-config</code> returns and the default basis set directory keep their configure-time values (<code>/usr/local</code> by default). CMake's <code>find_package</code> is not affected. To change the install location, reconfigure with <code>CMAKE_INSTALL_PREFIX</code>.</p>
+        </div>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <p><strong>Build time and memory:</strong> <code>src/engine/generated/</code> contains the pre-expanded PH+MD generated SIMD kernels and the simultaneous derivative-pair kernels, so a full build takes about 30 minutes of total CPU time (about 4–7 minutes on 16 cores; the resulting <code>libaoint.a</code> is about 29 MB). To build only the library itself as fast as possible, add <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> when you configure, or run <code>cmake --build build --target libaoint -j</code>.</p>
+        </div>
+      </div>
+
+      <figure class="acc-figure" aria-label="Installed file layout and the corresponding link methods">
+        <svg viewBox="0 0 880 300" role="img" aria-label="Diagram showing, on the left, the directory structure installed by cmake --install (include/libaoint.hpp, include/libaoint/*.h, include/libaoint/compat/libint2.hpp, lib/libaoint.a or .so, lib/cmake/libaoint/, lib/pkgconfig/libaoint.pc, and LICENSE and NOTICE in share/doc/libaoint/) and, on the right, the four link routes from a user program (CMake find_package, CMake add_subdirectory / FetchContent, pkg-config / Makefile, and direct compilation with c++ / cc / gfortran).">
+          <!-- Left: install tree -->
+          <rect x="16" y="16" width="416" height="268" rx="10" fill="#0f1d24" stroke="#253740"/>
+          <text x="34" y="42" font-family="'IBM Plex Mono', monospace" font-size="11.5" font-weight="600" fill="#6fd1bf" letter-spacing="1">INSTALL TREE (&lt;prefix&gt;/)</text>
+
+          <text x="34" y="70" font-family="'IBM Plex Mono', monospace" font-size="12.5" fill="#e8efec">include/</text>
+          <text x="50" y="92" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#8ec5ff">├── libaoint.hpp</text>
+          <text x="235" y="92" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#9fb3b0">C++ umbrella header</text>
+          <text x="50" y="113" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#8ec5ff">├── libaoint/*.h, c_api.h</text>
+          <text x="235" y="113" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#9fb3b0">Individual C++ / C99 ABI</text>
+          <text x="50" y="134" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#f2a766">└── libaoint/compat/libint2.hpp</text>
+          <text x="275" y="134" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#9fb3b0">Compatibility shim</text>
+
+          <text x="34" y="166" font-family="'IBM Plex Mono', monospace" font-size="12.5" fill="#e8efec">lib/ <tspan font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#9fb3b0">(lib64/ on some systems)</tspan></text>
+          <text x="50" y="188" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#6fd1bf">├── libaoint.a / libaoint.so</text>
+          <text x="262" y="188" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#9fb3b0">Library (-laoint)</text>
+          <text x="50" y="209" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#c9d6d3">├── cmake/libaoint/*Config.cmake</text>
+          <text x="50" y="230" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#c9d6d3">└── pkgconfig/libaoint.pc</text>
+
+          <text x="34" y="262" font-family="'IBM Plex Mono', monospace" font-size="12" fill="#e8efec">share/doc/libaoint/ <tspan fill="#c9d6d3">LICENSE, NOTICE</tspan></text>
+
+          <!-- Arrow -->
+          <path d="M432 82 H468 M432 150 H468 M432 218 H468" stroke="#0e5e56" stroke-width="1.6"/>
+          <polygon points="472,82 464,77 464,87" fill="#0e5e56"/>
+          <polygon points="472,150 464,145 464,155" fill="#0e5e56"/>
+          <polygon points="472,218 464,213 464,223" fill="#0e5e56"/>
+
+          <!-- Right: how users link -->
+          <rect x="476" y="16" width="388" height="80" rx="9" fill="#ffffff" stroke="#0e5e56" stroke-width="1.8"/>
+          <text x="494" y="39" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#0e5e56">RECOMMENDED · CMake (Section 03)</text>
+          <text x="494" y="60" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">find_package(libaoint) / add_subdirectory</text>
+          <text x="494" y="80" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">libaoint::libaoint or libaoint::libint2_compat</text>
+
+          <rect x="476" y="110" width="388" height="80" rx="9" fill="#ffffff" stroke="#d3dcd8" stroke-width="1.5"/>
+          <text x="494" y="133" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#0e5e56">MAKEFILE / CLI · pkg-config &amp; Direct (Section 04)</text>
+          <text x="494" y="154" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#14232c">pkg-config --cflags --libs --static libaoint</text>
+          <text x="494" y="174" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">or pass the uninstalled build/libaoint.a directly</text>
+
+          <rect x="476" y="204" width="388" height="80" rx="9" fill="#ffffff" stroke="#d3dcd8" stroke-width="1.5"/>
+          <text x="494" y="227" font-family="'IBM Plex Mono', monospace" font-size="11" font-weight="600" fill="#0e5e56">MULTI-LANGUAGE · C99 / Fortran / FFI (Section 05)</text>
+          <text x="494" y="248" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">#include &lt;libaoint/c_api.h&gt; / iso_c_binding</text>
+          <text x="494" y="268" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">-laoint -lstdc++ -lm -pthread (shared .so: Python ctypes OK)</text>
+        </svg>
+        <figcaption><strong>Figure 1-1. Installed file layout and the three ways to link.</strong> Following Unix convention, the output library is named <code>libaoint.a</code> / <code>libaoint.so</code> (the linker flag is <code>-laoint</code>).</figcaption>
+      </figure>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 02 CMake build options and recipes by use case                      -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="cmake-options" aria-labelledby="cmake-options-title">
+      <h2 class="section-title" id="cmake-options-title"><span class="sec-num">02</span>CMake build options and settings by use case</h2>
+      <div class="prose acc-prose">
+        <p>The defaults of some options switch automatically depending on whether libaoint is built on its own (top level) or pulled into another CMake project with <code>add_subdirectory</code> / <code>FetchContent</code> (subproject), so that it does not pollute the host project.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 2-1. CMake options (set with <code>-DOPTION=value</code>)</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="CMake build options">
+          <thead>
+            <tr>
+              <th scope="col">Option</th>
+              <th scope="col">Default (standalone / subproject)</th>
+              <th scope="col">Meaning and usage</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code>CMAKE_BUILD_TYPE</code></th>
+              <td class="acc-mono">Release / follows parent</td>
+              <td>Optimization level. For production calculations, always specify <code>Release</code> or <code>RelWithDebInfo</code> (<code>-O3</code> is enabled with GCC/Clang).</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>BUILD_SHARED_LIBS</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td><code>OFF</code> builds the static library <code>libaoint.a</code> (with <code>-fPIC</code>); <code>ON</code> builds the shared library <code>libaoint.so</code> (internal kernel symbols are hidden with <code>-fvisibility=hidden</code>).</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_NATIVE</code></th>
+              <td class="acc-mono">ON / OFF</td>
+              <td>When <code>ON</code>, adds <code>-march=native</code> and makes full use of the build machine's AVX2+FMA / AVX-512F / NEON. Set it to <code>OFF</code> when you distribute binaries to machines of a different CPU generation.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_DATADIR</code></th>
+              <td class="acc-mono">"" (auto-detect)</td>
+              <td>Default directory in which <code class="libaoint-api">BasisSet</code> looks for <code>.g94</code> files. When empty, the system's <code>/usr/share/libint/*</code> is searched, and if nothing is found there, <code>&lt;prefix&gt;/share/libaoint</code> is used (can be overridden at run time with environment variables; see <a href="#basis-path">Section 07</a>).</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_AUTODETECT_LIBINT_DATADIR</code></th>
+              <td class="acc-mono">ON / ON</td>
+              <td>Whether to auto-detect <code>/usr/share/libint/*/basis</code> when <code>LIBAOINT_DATADIR</code> is empty.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_BUILD_TESTS</code></th>
+              <td class="acc-mono">ON / OFF</td>
+              <td>Builds the unit tests and accuracy verification tests under <code>tests/</code> and registers them with CTest.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_BUILD_EXAMPLES</code></th>
+              <td class="acc-mono">ON / OFF</td>
+              <td>Builds the usage examples under <code>examples/</code> (one-electron derivatives, two-electron derivatives, and the libint2 drop-in example).</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_BUILD_BENCHMARKS</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td>Builds the quadruple-precision verification (<code>accuracy_q128</code>) in <code>benchmarks/</code>.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_ENABLE_HARDENING</code></th>
+              <td class="acc-mono">ON / ON</td>
+              <td>Enables security hardening flags with GCC/Clang, such as standard-library bounds checking (<code>_GLIBCXX_ASSERTIONS</code>), stack protection, <code>_FORTIFY_SOURCE=3</code>, and RELRO.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_ENABLE_WARNINGS</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td>Enables the additional <code>-Wall -Wextra</code> warnings (for development and CI).</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_SANITIZE_GENERATED</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td>Whether to instrument the huge generated-kernel TUs as well when ASan / UBSan (<code>-fsanitize=...</code>) is enabled (with the default <code>OFF</code>, only the generated kernels are compiled with <code>-fno-sanitize=all</code>, which shortens compile time).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3>2.1 Common build configuration recipes</h3>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — CMake configuration examples by use case</span></div>
+          <pre><code># (A) Quick build of only the library itself, as a shared library (libaoint.so)
+cmake -S . -B build-shared -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_SHARED_LIBS=ON \
+  -DLIBAOINT_BUILD_TESTS=OFF \
+  -DLIBAOINT_BUILD_EXAMPLES=OFF
+cmake --build build-shared -j
+
+# (B) For supercomputers and clusters whose login and compute nodes have different CPU generations (pinned to x86-64 AVX2+FMA)
+cmake -S . -B build-cluster -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLIBAOINT_NATIVE=OFF \
+  -DCMAKE_CXX_FLAGS="-mavx2 -mfma"
+cmake --build build-cluster --target libaoint -j</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 03 Linking from a CMake project (recommended)                       -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cmake" aria-labelledby="link-cmake-title">
+      <h2 class="section-title" id="link-cmake-title"><span class="sec-num">03</span>Linking from a CMake project (recommended)</h2>
+      <div class="prose acc-prose">
+        <p>If your program uses CMake, just pass <code>libaoint::libaoint</code> (or the compatibility shim target <code>libaoint::libint2_compat</code>) to <code>target_link_libraries</code>; the include path, the library itself, the required <code>Threads::Threads</code> (<code>-pthread</code>), and the C++17-or-later language standard requirement all propagate automatically.</p>
+
+        <h3>3.1 Linking an installed libaoint with <code>find_package</code></h3>
+        <p>If you installed libaoint with <code>cmake --install</code>, use <code>find_package(libaoint CONFIG REQUIRED)</code>.</p>
+        <div class="code-block">
+          <div class="code-head"><span>CMakeLists.txt — linking from your own C++ program (with OpenMP)</span></div>
+          <pre><code>cmake_minimum_required(VERSION 3.20)
+project(my_scf LANGUAGES CXX)
+
+find_package(libaoint CONFIG REQUIRED)
+find_package(OpenMP)    # if the caller uses OpenMP parallelization (optional)
+
+add_executable(my_scf src/main.cpp)
+target_link_libraries(my_scf PRIVATE libaoint::libaoint)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(my_scf PRIVATE OpenMP::OpenMP_CXX)
+endif()</code></pre>
+        </div>
+        <p>If you installed to a non-standard location (for example <code>$HOME/.local</code> or <code>/opt/libaoint</code>), tell CMake that path with <code>CMAKE_PREFIX_PATH</code> when you configure your own program.</p>
+        <pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/.local"
+cmake --build build -j</code></pre>
+
+        <h3>3.2 Bundling the source with <code>add_subdirectory</code> or <code>FetchContent</code></h3>
+        <p>Instead of installing libaoint on the system beforehand, you can place it in a subdirectory of your own repository (as a <code>git submodule</code>, for example) or let CMake's <code>FetchContent</code> download it automatically, and build it together with your project. The alias target <code>libaoint::libaoint</code> is defined in the same way, so the <code>target_link_libraries</code> call is exactly the same as in Section 3.1.</p>
+        <div class="code-block">
+          <div class="code-head"><span>CMakeLists.txt — embedding via a subdirectory or FetchContent</span></div>
+          <pre><code>cmake_minimum_required(VERSION 3.20)
+project(my_qchem LANGUAGES CXX)
+
+# LIBAOINT_NATIVE defaults to OFF when libaoint is a subproject, so set it to ON before
+# pulling it in if you want AVX2/AVX-512 enabled automatically for the build machine only
+set(LIBAOINT_NATIVE ON CACHE BOOL "" FORCE)
+
+# Method 1: the source tree is in external/libaoint
+add_subdirectory(external/libaoint)
+
+# (Method 2: to fetch it automatically from GitHub, use the following instead of the add_subdirectory above)
+# include(FetchContent)
+# FetchContent_Declare(
+#   libaoint
+#   GIT_REPOSITORY https://github.com/hnakada123/libaoint.git
+#   GIT_TAG        main
+# )
+# FetchContent_MakeAvailable(libaoint)
+
+add_executable(my_qchem src/main.cpp)
+target_link_libraries(my_qchem PRIVATE libaoint::libaoint)</code></pre>
+        </div>
+
+        <h3>3.3 Linking existing libint2 code without modification (<code>libaoint::libint2_compat</code>)</h3>
+        <p>To migrate an existing program written with <code>#include &lt;libint2.hpp&gt;</code>, <code>libint2::Engine</code>, and <code>libint2::BasisSet</code>, just change the link target to <code>libaoint::libint2_compat</code>. The compatibility shim directory (<code>include/libaoint/compat</code>) is searched before the system headers, so libaoint is always the one used even if the real libint2 is installed on the same machine (for details of what is supported, see <a href="api.html#compat">Section 12 of the API reference</a>).</p>
+        <pre><code>add_executable(legacy_scf src/legacy_scf.cpp)
+target_link_libraries(legacy_scf PRIVATE libaoint::libint2_compat)</code></pre>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 04 Linking with pkg-config, a Makefile, or directly on the command line -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cli" aria-labelledby="link-cli-title">
+      <h2 class="section-title" id="link-cli-title"><span class="sec-num">04</span>Linking with pkg-config, a Makefile, or directly on the command line</h2>
+      <div class="prose acc-prose">
+        <h3>4.1 Linking with <code>pkg-config</code> and a Makefile</h3>
+        <p>With the installed <code>lib/pkgconfig/libaoint.pc</code> (<code>lib64/pkgconfig/libaoint.pc</code> on some distributions), a Makefile, Autotools, Meson, and similar tools can obtain the compile and link flags automatically.</p>
+        <ul>
+          <li><strong>Linking the static library (<code>libaoint.a</code>, the default)</strong>: add <code>--static</code> and call <code>pkg-config --cflags --libs --static libaoint</code>. With <code>--static</code>, the flags listed in <code>Libs.private</code> are returned as well. <code>Libs.private</code> holds the thread library flag that CMake detected at configure time (<code>-lpthread</code> or <code>-pthread</code>). It is empty on systems where threading is part of the C library, such as glibc 2.34 and later.</li>
+          <li><strong>Linking the shared library (<code>libaoint.so</code>)</strong>: link with <code>pkg-config --cflags --libs libaoint</code>.</li>
+        </ul>
+        <div class="code-block">
+          <div class="code-head"><span>Makefile — build example using pkg-config</span></div>
+          <pre><code># If you installed to $HOME/.local, set the PKG_CONFIG_PATH environment variable:
+#   export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$HOME/.local/lib64/pkgconfig:$PKG_CONFIG_PATH"
+
+CXX      ?= c++
+CXXFLAGS ?= -std=c++20 -O3
+AOINT_CFLAGS := $(shell pkg-config --cflags libaoint)
+AOINT_LIBS   := $(shell pkg-config --libs --static libaoint)
+
+my_scf: main.cpp
+	$(CXX) $(CXXFLAGS) $(AOINT_CFLAGS) main.cpp $(AOINT_LIBS) -o $@</code></pre>
+        </div>
+
+        <h3>4.2 Linking by invoking the compiler directly on the command line</h3>
+        <p>To compile a small test program or a single-file sample, you can point directly at <code>include/</code> and <code>build/libaoint.a</code> in the build tree, without installing.</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — four patterns for compiling directly on the command line</span></div>
+          <pre><code># 1. Link directly against an uninstalled build tree (LIBAOINT=/path/to/libaoint)
+c++ -std=c++20 -O3 -I"$LIBAOINT/include" main.cpp "$LIBAOINT/build/libaoint.a" -pthread -o main
+
+# 2. Link existing libint2 code (#include &lt;libint2.hpp&gt;) directly through the compatibility shim
+#    (put the compat directory before the regular include directory)
+c++ -std=c++20 -O3 -I"$LIBAOINT/include/libaoint/compat" -I"$LIBAOINT/include" \
+  legacy.cpp "$LIBAOINT/build/libaoint.a" -pthread -o legacy
+
+# 3. Link the static library in the install location (PREFIX=$HOME/.local)
+c++ -std=c++20 -O3 -I"$PREFIX/include" main.cpp -L"$PREFIX/lib" -laoint -pthread -o main
+
+# 4. Link the shared library (libaoint.so) in the install location with a run-time search path (rpath)
+c++ -std=c++20 -O3 -I"$PREFIX/include" main.cpp \
+  -L"$PREFIX/lib" -Wl,-rpath,"$PREFIX/lib" -laoint -pthread -o main</code></pre>
+        </div>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>Argument order with a static library:</strong> the Unix linker (<code>ld</code>) resolves undefined symbols from left to right along the command line, so <strong>always write your own source or object files (<code>main.cpp</code> or <code>main.o</code>) before (to the left of) <code>libaoint.a</code> (or <code>-laoint</code>)</strong>. In the reverse order, the symbols are not resolved and the link fails.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 05 Linking from C (C99 ABI), Fortran, and FFIs of other languages   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-c-fortran" aria-labelledby="link-c-fortran-title">
+      <h2 class="section-title" id="link-c-fortran-title"><span class="sec-num">05</span>Linking from C (C99 ABI), Fortran, and other languages via FFI</h2>
+      <div class="prose acc-prose">
+        <h3>5.1 Linking from C (<code>&lt;libaoint/c_api.h&gt;</code>)</h3>
+        <p>From a C program, include the C99-compatible header with <code>#include &lt;libaoint/c_api.h&gt;</code>. libaoint is implemented internally in C++; all C++ exceptions are caught inside the C ABI boundary and converted to error codes (<code>libaoint_status_t</code>).</p>
+        <p>When you link the static library <code>libaoint.a</code> with a C compiler (<code>cc</code> / <code>gcc</code> / <code>clang</code>), append the C++ standard library (<code>-lstdc++</code> with GCC on Linux, <code>-lc++</code> in Clang/libc++ environments), the math library <code>-lm</code>, and <code>-pthread</code> at the end. With CMake, enable <code>CXX</code> as well, as in <code>project(... LANGUAGES C CXX)</code>, and CMake automatically selects the C++ linker driver and resolves the standard library.</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash / CMake — linking a C99 program</span></div>
+          <pre><code># Command line (linking the static library with GCC on Linux)
+cc -std=c99 -O3 -I"$LIBAOINT/include" app.c "$LIBAOINT/build/libaoint.a" -lstdc++ -lm -pthread -o app
+
+# CMakeLists.txt (list both C and CXX in LANGUAGES and you do not need to add -lstdc++ by hand)
+#   project(my_c_app LANGUAGES C CXX)
+#   find_package(libaoint CONFIG REQUIRED)
+#   add_executable(my_c_app app.c)
+#   target_link_libraries(my_c_app PRIVATE libaoint::libaoint m)</code></pre>
+        </div>
+
+        <h3>5.2 Linking from Fortran (<code>iso_c_binding</code>)</h3>
+        <p>With <code>iso_c_binding</code>, a standard module since Fortran 2003, you can call C ABI functions such as <code>libaoint_basis_create_flat</code>, <code>libaoint_evaluator_compute_matrix</code>, and <code>libaoint_evaluator_compute2</code> directly from Fortran without writing any C wrapper code (a complete Fortran module definition and sample are in <a href="guide/basis-context.html#fortran">Section 06 of Embedding Guide 03</a>). At link time, add <code>-lstdc++ -lm -pthread</code> as for C, or specify <code>LANGUAGES Fortran CXX</code> in CMake.</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash / CMake — linking a Fortran program</span></div>
+          <pre><code># Command line (gfortran)
+gfortran -O3 app.f90 "$LIBAOINT/build/libaoint.a" -lstdc++ -lm -pthread -o app
+
+# CMakeLists.txt
+#   project(my_fortran_scf LANGUAGES Fortran CXX)
+#   find_package(libaoint CONFIG REQUIRED)
+#   add_executable(my_fortran_scf app.f90)
+#   target_link_libraries(my_fortran_scf PRIVATE libaoint::libaoint)</code></pre>
+        </div>
+
+        <h3>5.3 Embedding via FFI or in extension modules for Python, Rust, Julia, and other languages</h3>
+        <ul>
+          <li><strong>Shared library (<code>ctypes</code> / <code>cffi</code> / Julia <code>ccall</code> / Rust <code>libloading</code>)</strong>: a <code>libaoint.so</code> built with <code>-DBUILD_SHARED_LIBS=ON</code> exports every function of the C99 ABI (<code>libaoint_*</code>) as a flat C symbol, so you can load and call it as is from, for example, Python's <code>ctypes.CDLL("libaoint.so")</code>.</li>
+          <li><strong>Compiled extension modules (pybind11 / nanobind / Cython / the Rust <code>cc</code> crate)</strong>: the static library <code>libaoint.a</code> from the default build already has <code>POSITION_INDEPENDENT_CODE ON</code> (<code>-fPIC</code>), so you can link it statically straight into a Python extension shared object (<code>.so</code>) without rebuilding and distribute the result as a single binary.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 06 Minimal program for checking the installation (no external files) -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="smoke-test" aria-labelledby="smoke-test-title">
+      <h2 class="section-title" id="smoke-test-title"><span class="sec-num">06</span>A minimal program to check your setup (no external files needed)</h2>
+      <div class="prose acc-prose">
+        <p>This is a minimal 25-line C++ program that uses no external <code>.g94</code> basis set files and lets you check right away that your build and link settings work. It computes the overlap matrix of two 1s Gaussians with exponent <span class="math">α = 1.0</span> bohr<sup>−2</sup> separated by <span class="math">R = 1.4</span> bohr (the analytic result is <span class="math">S<sub>01</sub> = exp(−½ α R<sup>2</sup>) = e<sup>−0.98</sup> ≈ 0.3753110989</span>).</p>
+        <div class="code-block">
+          <div class="code-head"><span>hello_aoint.cpp (compiles as either C++17 or C++20)</span></div>
+          <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    libaoint::<span class="libaoint-api">initialize</span>();
+
+    // Two 1s Gaussians 1.4 bohr apart (exponent α = 1.0 bohr^-2)
+    const std::vector&lt;libaoint::<span class="libaoint-api">Shell</span>&gt; shells = {
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>}},
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">1.4</span>}},
+    };
+    const libaoint::<span class="libaoint-api">BasisContext</span> ctx(shells);
+    const libaoint::<span class="libaoint-api">Evaluator</span> ovlp(ctx, libaoint::<span class="libaoint-api">Operator::overlap</span>);
+
+    libaoint::<span class="libaoint-api">Workspace</span> ws;
+    std::vector&lt;double&gt; S(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    ovlp.<span class="libaoint-api">compute_matrix</span>(S.data(), ws);
+
+    std::printf("libaoint %s\n", <span class="libaoint-api">LIBAOINT_VERSION</span>);
+    std::printf("S(0,0) = %.10f\n", S[0]);
+    std::printf("S(0,1) = %.10f\n", S[1]);
+
+    libaoint::<span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+
+        <pre><code># Compile and run (example for running from the top directory of the libaoint repository)
+c++ -std=c++17 -O2 -Iinclude hello_aoint.cpp build/libaoint.a -pthread -o hello_aoint
+./hello_aoint</code></pre>
+
+        <h3>Expected output</h3>
+        <pre><code>libaoint 0.1.0
+S(0,0) = 1.0000000000
+S(0,1) = 0.3753110989</code></pre>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 07 Placing basis set data (.g94) and environment variables          -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="basis-path" aria-labelledby="basis-path-title">
+      <h2 class="section-title" id="basis-path-title"><span class="sec-num">07</span>Placement of basis set data (.g94) and environment variables</h2>
+      <div class="prose acc-prose">
+        <p>If you create a <code class="libaoint-api">BasisContext</code> or <code class="libaoint-api">Shell</code> objects directly from exponent and coefficient arrays held by the host program itself (the approach of Section 06 above and of <a href="guide/basis-context.html">Embedding Guide 03</a>), <strong>you do not need any basis set files in the run-time environment</strong>.</p>
+        <p>If, on the other hand, you specify a basis set by name, as in <code><span class="libaoint-api">BasisSet</span>("cc-pvdz", atoms)</code>, and read a library file in Gaussian94 format (<code>&lt;name&gt;.g94</code>), the directories are searched in the following order of priority (in each directory, the <code>basis/</code> subdirectory is searched if it exists; otherwise the directory itself is searched).</p>
+        <ol>
+          <li>The run-time environment variable <code>LIBAOINT_DATA_PATH</code> (highest priority if set)</li>
+          <li>The run-time environment variable <code>LIBINT_DATA_PATH</code></li>
+          <li>The default path embedded at build time by the CMake option <code>LIBAOINT_DATADIR</code> (if the system has libint2's basis set data in <code>/usr/share/libint/*/basis</code>, it is detected automatically at configure time; otherwise <code>&lt;prefix&gt;/share/libaoint</code>)</li>
+        </ol>
+        <p>The libaoint repository itself does not ship a set of <code>.g94</code> files. To use <code class="libaoint-api">BasisSet</code> by name on a system without libint2, you can generate the standard basis sets from the Basis Set Exchange in one go with the bundled script <code>tools/fetch_basis.py</code> and put them in place (see <a href="guide/basis-data.html">Embedding Guide 02</a> for the file format and for fetching individual basis sets).</p>
+        <div class="code-block">
+          <div class="code-head"><span>Bash — generating and placing the standard .g94 basis set files</span></div>
+          <pre><code># 1. Install the Basis Set Exchange Python package and generate the standard basis sets (STO-3G, 6-31G*, cc-pVXZ, def2, etc.)
+python3 -m pip install basis_set_exchange
+python3 tools/fetch_basis.py --preset standard -o "$HOME/.local/share/libaoint/basis"
+
+# 2. If you put them somewhere other than the install location, point to them with the environment variable
+export LIBAOINT_DATA_PATH="$HOME/.local/share/libaoint"</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 08 Common build and link errors and how to fix them                 -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="troubleshooting" aria-labelledby="troubleshooting-title">
+      <h2 class="section-title" id="troubleshooting-title"><span class="sec-num">08</span>Common build and link errors and how to fix them</h2>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Common build and link errors and how to fix them">
+          <thead>
+            <tr>
+              <th scope="col">Symptom / error message</th>
+              <th scope="col">Cause</th>
+              <th scope="col">Fix</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code>undefined reference to `libaoint::…'</code></th>
+              <td><code>libaoint.a</code> (or <code>-laoint</code>) comes before <code>main.cpp</code> / <code>main.o</code> on the command line.</td>
+              <td>List the library <strong>after (to the right of)</strong> your own object or source files, as in <code>c++ ... main.cpp build/libaoint.a -pthread</code>.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>undefined reference to `pthread_…'</code></th>
+              <td>The standard thread library is missing from the link line (for example, <code>--static</code> was left off the <code>pkg-config</code> call).</td>
+              <td>Add <code>-pthread</code> to the linker arguments, or use the CMake target <code>libaoint::libaoint</code> or <code>pkg-config --libs --static libaoint</code>.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>undefined reference to `std::…'</code> / <code>`__gxx_personality_v0'</code></th>
+              <td>The C++ standard library is not linked when the static library <code>libaoint.a</code> is linked from C (<code>cc</code>) or Fortran (<code>gfortran</code>).</td>
+              <td>Append <code>-lstdc++ -lm -pthread</code> (<code>-lc++ -lm -pthread</code> in Clang/libc++ environments), or add <code>CXX</code> to the CMake <code>project(... LANGUAGES ... CXX)</code> call.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>error while loading shared libraries: libaoint.so.0</code> at run time</th>
+              <td>The run-time loader cannot find a shared library that was built with <code>BUILD_SHARED_LIBS=ON</code> and installed outside the standard paths.</td>
+              <td>Set <code>-Wl,-rpath,/path/to/prefix/lib</code> at link time (<code>CMAKE_INSTALL_RPATH</code> with CMake), or add the directory to the <code>LD_LIBRARY_PATH</code> environment variable.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>Illegal instruction (SIGILL)</code> when run on a different compute node</th>
+              <td>The library was built with the default <code>LIBAOINT_NATIVE=ON</code> (<code>-march=native</code>) on a login node that has AVX-512 or similar, and run on a compute node with an older instruction set.</td>
+              <td>Rebuild with <code>-DLIBAOINT_NATIVE=OFF</code> (and flags matched to the common CPU generation, such as <code>-DCMAKE_CXX_FLAGS="-mavx2 -mfma"</code>).</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>libaoint::BasisSet::data_path(): "…" is not a directory</code></th>
+              <td><code class="libaoint-api">BasisSet</code> was called with a basis set name, but the <code>.g94</code> basis set directory does not exist.</td>
+              <td>Prepare the <code>.g94</code> files as described in <a href="#basis-path">Section 07</a> and set <code>LIBAOINT_DATA_PATH</code> (not needed if you create the <code class="libaoint-api">BasisContext</code> from arrays).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <nav class="page-nav" aria-label="Related pages">
+        <a href="overlap.html"><span class="page-nav-label">← Getting started (Guide 01)</span><span class="page-nav-title">Computing overlap integrals, with five examples</span></a>
+        <a class="page-nav-next" href="guide/basis-context.html"><span class="page-nav-label">Embedding Guide 03 →</span><span class="page-nav-title">Creating a BasisContext from host-side data</span></a>
+      </nav>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

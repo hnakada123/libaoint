@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Example: H₂ with a 6-31G basis set file | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../overlap/6-31g-file.html">
+  <link rel="alternate" hreflang="en" href="6-31g-file.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html" aria-current="true">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../overlap/6-31g-file.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+                <li><a href="../index.html">Home</a></li>
+                <li><a href="../overlap.html">Overlap integrals</a></li>
+              <li aria-current="page">Example 3</li>
+            </ol>
+          </nav>
+          <nav aria-label="Examples">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="Example 1: Overlap integral of two s-type Gaussians">1</a></li>
+              <li><a href="sto-3g.html" aria-label="Example 2: H₂ with the STO-3G basis set">2</a></li>
+              <li><a href="6-31g-file.html" aria-label="Example 3: H₂ with a 6-31G basis set file" aria-current="page">3</a></li>
+              <li><a href="6-31g-inline.html" aria-label="Example 4: H₂ with the 6-31G basis set given as arrays">4</a></li>
+              <li><a href="scf-integration.html" aria-label="Example 5: Computing the whole overlap matrix from an SCF program">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 3 · API (A)</p>
+        <h1>Example: H₂ with a 6-31G basis set file</h1>
+        <p class="lead">This program reads the nuclear coordinates from <code class="sample-input">h2.xyz</code> and the hydrogen basis set from <code class="sample-input">6-31g.g94</code>, and
+      prints the overlap matrix. Without an argument, it uses 6-31G. Save the complete source below as
+      <code>h2_basis_file.cpp</code>, or download the file.
+      <a href="../h2_basis_file.cpp" download>Download h2_basis_file.cpp</a></p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+    <div class="code-key" role="group" aria-label="Code legend">
+      <span class="libaoint-api">libaoint API</span>
+      <span class="sample-input">input data and settings</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>h2_basis_file.cpp</span></div>
+    <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+
+#include &lt;cstddef&gt;
+#include &lt;exception&gt;
+#include &lt;fstream&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main(int argc, char* argv[])
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    if (argc &gt; 2) {
+        std::cerr &lt;&lt; "Usage: h2_basis_file [basis-name]\n";
+        return 1;
+    }
+    const std::string <span class="sample-input">basis_name</span> = argc == 2 ? <span class="sample-input">argv[1]</span> : <span class="sample-input">"6-31g"</span>;
+    std::ifstream <span class="sample-input">xyz</span>(<span class="sample-input">"h2.xyz"</span>);
+    if (!<span class="sample-input">xyz</span>) {
+        std::cerr &lt;&lt; "Cannot open h2.xyz in the current directory.\n";
+        return 1;
+    }
+
+    try {
+        const std::vector&lt;<span class="libaoint-api">Atom</span>&gt; <span class="sample-input">atoms</span> = <span class="libaoint-api">read_dotxyz</span>(<span class="sample-input">xyz</span>);  // convert Å to bohr
+        const <span class="libaoint-api">BasisSet</span> <span class="sample-input">basis</span>(<span class="sample-input">basis_name</span>, <span class="sample-input">atoms</span>, <span class="sample-input">true</span>);     // place the basis set on each atom
+        const <span class="libaoint-api">BasisContext</span> context(<span class="sample-input">basis</span>);
+        const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+        std::vector&lt;double&gt; S(nbf * nbf);
+        <span class="libaoint-api">Workspace</span> workspace;
+        const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+        overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);
+
+        std::cout &lt;&lt; <span class="sample-input">basis_name</span> &lt;&lt; "  S (" &lt;&lt; nbf &lt;&lt; " x " &lt;&lt; nbf &lt;&lt; ")\n";
+        std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(8);
+        for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+            for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+                std::cout &lt;&lt; std::setw(12) &lt;&lt; S[mu * nbf + nu];
+            }
+            std::cout &lt;&lt; '\n';
+        }
+    } catch (const std::exception&amp; error) {
+        std::cerr &lt;&lt; error.what() &lt;&lt; '\n';
+        return 1;
+    }
+    return 0;
+}</code></pre>
+    </div>
+
+    <h2>Build and run</h2>
+    <p>Put <code>h2_basis_file.cpp</code> and <code class="sample-input">h2.xyz</code> in the repository root and
+      link against the <code>build/<span class="libaoint-api">libaoint</span>.<span class="sample-input">a</span></code> created by the <a href="basic.html#build">build steps</a>. The coordinate file contains H₂ with an internuclear distance of 1.4 bohr.
+      <a href="../../h2.xyz" download>Download h2.xyz</a></p>
+    <pre><code>c++ -std=c++20 -Iinclude h2_basis_file.cpp build/libaoint.a -pthread -o h2_basis_file</code></pre>
+    <p>If you also put <code class="sample-input">6-31g.g94</code> in the same directory, run the following command there.
+      <code>.</code> is the directory in which you run the command.
+      <a href="../../h2-basis/6-31g.g94" download>Download 6-31g.g94 for hydrogen</a></p>
+    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">.</span> ./h2_basis_file</code></pre>
+    <p>To use the basis set file bundled with the repository as is, run the following in the repository root.</p>
+    <pre><code>LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./h2_basis_file</code></pre>
+    <h2>Results</h2>
+    <p>With either file layout, the rows and columns are ordered as the two s-type functions of atom A followed by the two s-type functions of atom B.</p>
+    <pre><code>6-31g  S (4 x 4)
+  1.00000000  0.65829197  0.45453898  0.50876160
+  0.65829197  1.00000000  0.50876160  0.85380521
+  0.45453898  0.50876160  1.00000000  0.65829197
+  0.50876160  0.85380521  0.65829197  1.00000000</code></pre>
+    <p>For example, <code>S[1]</code> is the overlap of the two functions on the same atom A (0.65829197), and
+      <code>S[2]</code> is the overlap between the first functions of A and B (0.45453898).
+      The molecular orbital coefficients in this basis set are obtained by solving <var>FC = SCε</var> with the 4 × 4 matrices F and S.</p>
+    <p><a href="input.html#xyz">XYZ format and switching basis sets</a></p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="sto-3g.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Example 2: H₂ with the STO-3G basis set</span></a>
+        <a class="page-nav-next" href="6-31g-inline.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Example 4: H₂ with the 6-31G basis set given as arrays</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

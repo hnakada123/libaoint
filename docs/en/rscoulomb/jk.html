@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Building long-range and short-range exchange matrices from range-separated Coulomb integrals | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../rscoulomb/jk.html">
+  <link rel="alternate" hreflang="en" href="jk.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../rscoulomb/jk.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#two-electron">Range-separated Coulomb</a></li>
+              <li aria-current="page">Integral values</li>
+            </ol>
+          </nav>
+          <nav aria-label="Range-separated Coulomb guides">
+            <ol class="pager">
+              <li><a href="jk.html" aria-label="Derivative order 0: Building long-range and short-range exchange matrices from range-separated Coulomb integrals" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Accumulating first derivatives of range-separated Coulomb integrals into the gradient">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Accumulating second derivatives of range-separated Coulomb integrals into the Hessian">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Range-separated Coulomb · Integral values</p>
+        <h1>Building long-range and short-range exchange matrices from range-separated Coulomb integrals</h1>
+        <p class="lead">Range-separated hybrid functionals (CAM-B3LYP, ωB97X, HSE06, and others) split the interelectronic Coulomb interaction 1/r<sub>12</sub> into a long-range part and a short-range part with the error function and mix in Hartree–Fock exchange with a different fraction for each.
+          libaoint computes the four-center integrals of three kernels, the long-range erf(ωr<sub>12</sub>)/r<sub>12</sub>, the short-range erfc(ωr<sub>12</sub>)/r<sub>12</sub>, and their linear combination, with the same <code class="libaoint-api">compute2</code> as for <a href="../eri/jk.html">electron repulsion integrals</a>.
+          This page explains how to pass the kernel and its parameters and what to watch for with Schwarz bounds, and builds the long-range and short-range exchange matrices for the H₂O / STO-3G example.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | erf(ωr<sub>12</sub>)/r<sub>12</sub> | cd), (ab | erfc(ωr<sub>12</sub>)/r<sub>12</sub> | cd)</span>
+        <span class="math">(ab | (λ erf(ωr<sub>12</sub>) + σ erfc(ωr<sub>12</sub>))/r<sub>12</sub> | cd)</span>
+        <p>The integrals obtained by replacing 1/r<sub>12</sub> in the electron repulsion integral with the long-range kernel erf(ωr<sub>12</sub>)/r<sub>12</sub>, the short-range kernel erfc(ωr<sub>12</sub>)/r<sub>12</sub>, or their linear combination (chemists' notation).
+          Because erf + erfc = 1, the sum of the long-range and short-range integrals is the electron repulsion integral. ω [bohr<sup>−1</sup>] is the range-separation parameter that divides the two parts; the kernel crosses over from short range to long range at a distance of about 1/ω.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#kernels"><span class="toc-num">02</span>Three kernels and their parameters</a></li>
+        <li><a href="#screening"><span class="toc-num">03</span>Schwarz bounds</a></li>
+        <li><a href="#sample"><span class="toc-num">04</span>Sample code</a></li>
+        <li><a href="#dft"><span class="toc-num">05</span>Range-separated hybrid functionals</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>Algorithm</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>The choice of shell quartets, the output order, and the eightfold symmetry are the same as for <a href="../eri/jk.html">electron repulsion integrals</a>. The kernel is a function of r<sub>12</sub> only, so the symmetry under index permutations also holds unchanged.
+        The only differences are the operator and the parameters used when creating the <code class="libaoint-api">Evaluator</code> and the Schwarz bound table.</p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>).</li>
+        <li>Choose the operator and its parameters (<a href="#kernels">Section 02</a>): <code class="libaoint-api">Operator::erf_coulomb</code> and ω for long-range, <code class="libaoint-api">Operator::erfc_coulomb</code> and ω for short-range, and <code class="libaoint-api">Operator::erfx_coulomb</code> and (ω, λ, σ) for mixed.</li>
+        <li>Build the Schwarz bound table for the same operator and parameters with <code><span class="libaoint-api">SchwarzBounds</span> bounds(context, op, 0, params)</code> (<a href="#screening">Section 03</a>).</li>
+        <li>Create <code><span class="libaoint-api">Evaluator</span> ev(context, op, 0, 0.0, params)</code> and attach the table with <code class="libaoint-api">set_schwarz_bounds</code>. The fifth argument is the parameter.</li>
+        <li>Call <code class="libaoint-api">compute2</code> for each unique shell quartet and accumulate into <var>J</var> and <var>K</var> (<a href="../eri/jk.html#symmetry">Section 03 of the electron repulsion integral page</a>).</li>
+      </ol>
+      <p>To accumulate the quartet integrals into <var>J</var> and <var>K</var>, you can use <code>add_jk_quartet</code> and <code>build_jk</code> from <a href="../eri/jk.html#sample">the electron repulsion integral page</a> unchanged.</p>
+
+      <h2 id="kernels"><span class="sec-num">02</span>Three kernels and their parameters</h2>
+      <p>With the error function erf and the complementary error function erfc = 1 − erf, 1/r is split as follows.</p>
+      <p class="formula">1/r = erf(ωr)/r + erfc(ωr)/r</p>
+      <p>erf(ωr)/r is the long-range kernel: it takes the finite value 2ω/√π at r = 0 and approaches 1/r at large r.
+        erfc(ωr)/r is the short-range kernel: it diverges like 1/r at r = 0 and goes rapidly to 0 at large r. Its ratio to 1/r, erfc(ωr), is 0.005 at ωr = 2 and 2 × 10<sup>−5</sup> at ωr = 3.</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Operator</th><th scope="col">Kernel</th><th scope="col">Parameter (fifth argument)</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code class="libaoint-api">Operator::erf_coulomb</code></th>
+            <td><span class="nowrap">erf(ωr<sub>12</sub>)/r<sub>12</sub></span> (long-range)</td>
+            <td>ω as a <code>double</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="libaoint-api">Operator::erfc_coulomb</code></th>
+            <td><span class="nowrap">erfc(ωr<sub>12</sub>)/r<sub>12</sub></span> (short-range)</td>
+            <td>ω as a <code>double</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code class="libaoint-api">Operator::erfx_coulomb</code></th>
+            <td><span class="nowrap">(λ erf(ωr<sub>12</sub>)</span> <span class="nowrap">+ σ erfc(ωr<sub>12</sub>))/r<sub>12</sub></span> (mixed)</td>
+            <td><code>std::array&lt;double, 3&gt;{ω, λ, σ}</code></td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+      <ul>
+        <li><strong>Order of the mixed parameters</strong>: the array is in the order (ω, λ, σ), where λ is the long-range (erf) coefficient and σ the short-range (erfc) coefficient.
+          (ω, 1, 0) gives the same integrals as <code class="libaoint-api">erf_coulomb</code>, (ω, 0, 1) the same as <code class="libaoint-api">erfc_coulomb</code>, and (ω, 1, 1) the same as 1/r.</li>
+        <li><strong>Do not omit ω</strong>: if you omit the parameter, ω = 0; all <code class="libaoint-api">erf_coulomb</code> integrals are then 0, and <code class="libaoint-api">erfc_coulomb</code> gives the same values as 1/r. With the <code class="libaoint-api">erfx_coulomb</code> default (0, 0, 0), all integrals are 0 as well.
+          None of these raises an error, so always pass ω.</li>
+        <li><strong>Limits of ω</strong>: as ω → ∞, the erf kernel approaches 1/r and the erfc kernel approaches 0.
+          For small ω, erf(ωr)/r is nearly the constant 2ω/√π, and the long-range integrals approach (2ω/√π) S<sub>ab</sub> S<sub>cd</sub> (S is the overlap integral).</li>
+        <li><strong>Changing ω</strong>: you can change it with <code>ev.<span class="libaoint-api">set_params</span>(omega)</code> (an array for the mixed kernel). Doing so detaches the Schwarz bound table that was attached (<a href="#screening">Section 03</a>).</li>
+        <li><strong>Derivatives</strong>: an <code class="libaoint-api">Evaluator</code> of derivative order 1 or 2 can be created with the same parameters. The order of the shell sets is the same as for the <a href="../eri/deriv1.html#layout">first derivatives of electron repulsion integrals</a> and their <a href="../eri/deriv2.html">second derivatives</a>. How to accumulate them into the gradient and the Hessian is explained on the <a href="deriv1.html">first-derivative</a> and <a href="deriv2.html">second-derivative</a> pages.</li>
+        <li><strong>Calling from C</strong>: the last argument of <code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_ERF_COULOMB</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> is precision, so set ω after creation with <code>libaoint_evaluator_set_omega(ev, omega)</code>.
+          For the mixed kernel, create the evaluator with <code class="libaoint-api">LIBAOINT_OP_ERFX_COULOMB</code> and set the parameters with <code>libaoint_evaluator_set_erfx(ev, omega, lambda, sigma)</code>.</li>
+      </ul>
+
+      <h2 id="screening"><span class="sec-num">03</span>Schwarz bounds</h2>
+      <p>The erf and erfc kernels are positive definite (their Fourier transforms are positive), so the same Cauchy–Schwarz inequality as for <a href="../eri/jk.html#screening">electron repulsion integrals</a>, |(ij|kl)| ≤ √(ij|ij) · √(kl|kl), holds.
+        The Fourier transform of the mixed kernel is (4π/k²)[σ + (λ − σ) exp(−k²/4ω²)], which is proportional to λ at k = 0 and to σ as k → ∞. The inequality therefore holds only when λ and σ have the same sign (either may be 0).</p>
+      <ul>
+        <li><strong>Build it with the same operator and parameters</strong>: as in <code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 0, omega)</code>, build the table with the same operator and parameters as the <code class="libaoint-api">Evaluator</code>.
+          Passing a table with a different operator or different parameters to <code class="libaoint-api">set_schwarz_bounds</code> throws <code>std::invalid_argument</code>. You cannot reuse the 1/r table either.</li>
+        <li><strong>Mixed kernel with λ and σ of opposite sign</strong>: the <code class="libaoint-api">SchwarzBounds</code> constructor throws <code>std::invalid_argument</code>. You can check beforehand with <code class="libaoint-api">SchwarzBounds::supports_operator</code>.
+          In this case, attach the respective tables to erf and erfc <code class="libaoint-api">Evaluator</code> objects, build <var>K</var><sub>LR</sub> and <var>K</var><sub>SR</sub>, and combine them as λ<var>K</var><sub>LR</sub> + σ<var>K</var><sub>SR</sub>.</li>
+        <li><strong>When you change the parameters</strong>: changing the parameters with <code class="libaoint-api">set_params</code> detaches the table that was attached. After that, <code class="libaoint-api">compute2</code> computes every quartet without skipping any, even if you pass <code>cutoff</code> (the values remain correct). Build a table with the new parameters and attach it again.</li>
+        <li><strong>In C</strong>: build the table with <code>libaoint_schwarz_create_omega(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_ERF_COULOMB</span>, 0, omega, <span class="libaoint-api">LIBAOINT_CART_NORM_STANDARD</span>)</code>, or with <code class="libaoint-api">libaoint_schwarz_create_erfx</code> for the mixed kernel. For λ and σ of opposite sign, NULL is returned.
+          Call <code class="libaoint-api">libaoint_evaluator_set_schwarz_bounds</code> after setting ω. If you call it first, the table does not match the <code class="libaoint-api">Evaluator</code>, which still has ω = 0, and <code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code> is returned.</li>
+        <li><strong>Decay with distance</strong>: the bound √(ij|ij) · √(kl|kl) is a product of the self-integrals of the two pairs and does not involve the distance between the pairs. With a short-range kernel the integrals between distant pairs decrease rapidly, but this decay is not used in the test.</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">04</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a>, this sample builds <var>J</var> and <var>K</var> for four kernels, 1/r, long-range, short-range, and mixed, with the CAM-B3LYP parameters ω = 0.33 bohr<sup>−1</sup>, λ = 0.65, and σ = 0.19.
+        The density matrix is the same as on <a href="../eri/jk.html#sample">the electron repulsion integral page</a>, <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν).
+        It prints the long-range and short-range <var>K</var> and lists the two-electron energy terms of the four kernels. Finally, it checks the results against erf + erfc = 1 and the formula for the mixed kernel. Save the following code as <code>rscoulomb_jk.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>rscoulomb_jk.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// add_jk_quartet and build_jk are the same as on the electron repulsion integral page (eri_jk.cpp).
+// Even when the kernel changes, the output order and the eightfold symmetry are the same as for 1/r
+// Accumulate the integrals buf of the shell quartet (ij|kl) into J and K.
+//   J_μν = Σ_λσ (μν|λσ) D_λσ,   K_μν = Σ_λσ (μλ|νσ) D_λσ
+// (ij|kl) must be a unique quartet under the eightfold symmetry (i ≥ j, k ≥ l, pair (i, j) ≥ pair (k, l))
+void add_jk_quartet(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l, const double* buf,
+                    const std::vector&lt;double&gt;&amp; D, std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    // Number of permuted quartets that this quartet represents (degeneracy factor)
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    std::size_t idx = 0;    // index into buf: ((a·nj + b)·nk + c)·nl + d
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    // Add each of the eight permutations of (mn|rs) with weight deg / 8
+                    const double v = deg / 8.0 * buf[idx];
+                    J[m * nbf + n] += 2.0 * v * D[r * nbf + s];
+                    J[n * nbf + m] += 2.0 * v * D[r * nbf + s];
+                    J[r * nbf + s] += 2.0 * v * D[m * nbf + n];
+                    J[s * nbf + r] += 2.0 * v * D[m * nbf + n];
+                    K[m * nbf + r] += v * D[n * nbf + s];
+                    K[r * nbf + m] += v * D[n * nbf + s];
+                    K[m * nbf + s] += v * D[n * nbf + r];
+                    K[s * nbf + m] += v * D[n * nbf + r];
+                    K[n * nbf + r] += v * D[m * nbf + s];
+                    K[r * nbf + n] += v * D[m * nbf + s];
+                    K[n * nbf + s] += v * D[m * nbf + r];
+                    K[s * nbf + n] += v * D[m * nbf + r];
+                }
+            }
+        }
+    }
+}
+
+// Build J and K from a symmetric density matrix D. Quartets whose Schwarz bound is below cutoff are skipped
+int build_jk(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D, double cutoff,
+             std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    J.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    K.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    int computed = 0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    if (eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, cutoff)) {
+                        add_jk_quartet(ctx, i, j, k, l, buf.data(), D, J, K);
+                        ++computed;
+                    }    // when false, the bound is below cutoff and buf is not written
+                }
+            }
+        }
+    }
+    return computed;
+}
+
+void print_matrix(const char* name, const std::vector&lt;double&gt;&amp; M, std::size_t nbf)
+{
+    std::printf("%s\n", name);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            std::printf("%10.6f", M[m * nbf + n]);
+        }
+        std::printf("\n");
+    }
+}
+
+double max_diff(const std::vector&lt;double&gt;&amp; A, const std::vector&lt;double&gt;&amp; B)
+{
+    double d = 0.0;
+    for (std::size_t x = 0; x &lt; A.size(); ++x) {
+        d = std::max(d, std::fabs(A[x] - B[x]));
+    }
+    return d;
+}
+
+int main()
+{
+    const <span class="libaoint-api">BasisContext</span> context = make_context(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // CAM-B3LYP range-separation parameter ω [bohr^-1] and the long-range and short-range HF exchange fractions λ, σ
+    const double omega = 0.33, lambda = 0.65, sigma = 0.19;
+    const std::array&lt;double, 3&gt; cam{omega, lambda, sigma};    // (ω, λ, σ) for erfx_coulomb
+
+    // For each kernel, attach a Schwarz bound table built with the same kernel and the same parameters
+    const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 0);
+    <span class="libaoint-api">Evaluator</span> eri(context, <span class="libaoint-api">Operator::coulomb</span>);                            // 1/r
+    eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds);
+
+    const <span class="libaoint-api">SchwarzBounds</span> bounds_lr(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 0, omega);
+    <span class="libaoint-api">Evaluator</span> lr(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 0, 0.0, omega);          // erf(ωr)/r
+    lr.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds_lr);
+
+    const <span class="libaoint-api">SchwarzBounds</span> bounds_sr(context, <span class="libaoint-api">Operator::erfc_coulomb</span>, 0, omega);
+    <span class="libaoint-api">Evaluator</span> sr(context, <span class="libaoint-api">Operator::erfc_coulomb</span>, 0, 0.0, omega);         // erfc(ωr)/r
+    sr.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds_sr);
+
+    const <span class="libaoint-api">SchwarzBounds</span> bounds_x(context, <span class="libaoint-api">Operator::erfx_coulomb</span>, 0, cam);
+    <span class="libaoint-api">Evaluator</span> mixed(context, <span class="libaoint-api">Operator::erfx_coulomb</span>, 0, 0.0, cam);   // (λ erf + σ erfc)/r
+    mixed.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds_x);
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    std::vector&lt;double&gt; J, K, J_lr, K_lr, J_sr, K_sr, J_x, K_x;
+    build_jk(eri, D, 1e-12, J, K);
+    build_jk(lr, D, 1e-12, J_lr, K_lr);
+    build_jk(sr, D, 1e-12, J_sr, K_sr);
+    build_jk(mixed, D, 1e-12, J_x, K_x);
+    print_matrix("K_LR (erf)", K_lr, nbf);
+    print_matrix("K_SR (erfc)", K_sr, nbf);
+
+    std::printf("\nomega = %.2f, lambda = %.2f, sigma = %.2f\n", omega, lambda, sigma);
+    std::printf("%-24s %14s %13s\n", "kernel", "1/2 tr(DJ)", "1/4 tr(DK)");
+    const char* names[] = {"1/r", "erf(wr)/r  long range", "erfc(wr)/r short range",
+                           "mixed (lambda, sigma)"};
+    const std::vector&lt;double&gt;* Js[] = {&amp;J, &amp;J_lr, &amp;J_sr, &amp;J_x};
+    const std::vector&lt;double&gt;* Ks[] = {&amp;K, &amp;K_lr, &amp;K_sr, &amp;K_x};
+    for (int t = 0; t &lt; 4; ++t) {
+        double ej = 0.0, ek = 0.0;
+        for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+            ej += 0.5 * D[x] * (*Js[t])[x];
+            ek += 0.25 * D[x] * (*Ks[t])[x];
+        }
+        std::printf("%-24s %14.10f %13.10f\n", names[t], ej, ek);
+    }
+
+    // Check: erf + erfc = 1, so J_LR + J_SR = J and K_LR + K_SR = K.
+    // The mixed kernel is λ erf + σ erfc, so K_x = λ K_LR + σ K_SR
+    std::vector&lt;double&gt; J_sum(nbf * nbf), K_sum(nbf * nbf), K_comb(nbf * nbf);
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        J_sum[x] = J_lr[x] + J_sr[x];
+        K_sum[x] = K_lr[x] + K_sr[x];
+        K_comb[x] = lambda * K_lr[x] + sigma * K_sr[x];
+    }
+    std::printf("\nmax |J_LR + J_SR - J| = %.1e\n", max_diff(J_sum, J));
+    std::printf("max |K_LR + K_SR - K| = %.1e\n", max_diff(K_sum, K));
+    std::printf("max |K_x - (lambda K_LR + sigma K_SR)| = %.1e\n", max_diff(K_x, K_comb));
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const <span class="libaoint-api">SchwarzBounds</span> bounds_lr(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 0, omega)</code></dt>
+        <dd>Builds the Schwarz bound table for the long-range kernel. The parameter in the fourth argument must have the same value as for the <code class="libaoint-api">Evaluator</code>.</dd>
+        <dt><code><span class="libaoint-api">Evaluator</span> lr(context, <span class="libaoint-api">Operator::erf_coulomb</span>, 0, 0.0, omega)</code></dt>
+        <dd>Creates the <code class="libaoint-api">Evaluator</code> for the long-range kernel. The fifth argument is ω. The short-range one is created in the same way with <code class="libaoint-api">Operator::erfc_coulomb</code>.</dd>
+        <dt><code>const std::array&lt;double, 3&gt; cam{omega, lambda, sigma}</code></dt>
+        <dd>The parameters (ω, λ, σ) of the mixed kernel <code class="libaoint-api">Operator::erfx_coulomb</code>. Pass them to both the table and the <code class="libaoint-api">Evaluator</code>.</dd>
+        <dt><code>build_jk(ev, D, cutoff, J, K)</code></dt>
+        <dd>The same function as on <a href="../eri/jk.html#sample">the electron repulsion integral page</a>. It works regardless of the kernel of the <code class="libaoint-api">Evaluator</code>.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Put <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>rscoulomb_jk.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude rscoulomb_jk.cpp build/libaoint.a -pthread -o rscoulomb_jk
+./rscoulomb_jk</code></pre>
+      <h3>Results</h3>
+      <pre><code>K_LR (erf)
+  0.480533  0.372494  0.143381  0.112298  0.120032  0.252757  0.181025
+  0.372494  0.352989  0.152321  0.127685  0.145429  0.274336  0.189281
+  0.143381  0.152321  0.074335  0.057733  0.066634  0.121217  0.084626
+  0.112298  0.127685  0.057733  0.059653  0.060031  0.113762  0.067599
+  0.120032  0.145429  0.066634  0.060031  0.081310  0.130906  0.091360
+  0.252757  0.274336  0.121217  0.113762  0.130906  0.238257  0.153991
+  0.181025  0.189281  0.084626  0.067599  0.091360  0.153991  0.114969
+K_SR (erfc)
+  5.228617  1.283353  0.326481  0.253300  0.239402  0.439470  0.355710
+  1.283353  0.691210  0.285076  0.240524  0.247790  0.355004  0.233817
+  0.326481  0.285076  0.282948  0.083801  0.088488  0.132390  0.098185
+  0.253300  0.240524  0.083801  0.279598  0.081885  0.194740  0.037065
+  0.239402  0.247790  0.088488  0.081885  0.285474  0.184636  0.126481
+  0.439470  0.355004  0.132390  0.194740  0.184636  0.304368  0.126102
+  0.355710  0.233817  0.098185  0.037065  0.126481  0.126102  0.137669
+
+omega = 0.33, lambda = 0.65, sigma = 0.19
+kernel                       1/2 tr(DJ)    1/4 tr(DK)
+1/r                        5.7351794822  2.5547356307
+erf(wr)/r  long range      1.1928799452  0.4701024062
+erfc(wr)/r short range     4.5422995370  2.0846332244
+mixed (lambda, sigma)      1.6384088764  0.7016468767
+
+max |J_LR + J_SR - J| = 2.7e-15
+max |K_LR + K_SR - K| = 5.6e-16
+max |K_x - (lambda K_LR + sigma K_SR)| = 2.2e-16</code></pre>
+      <p>The 1/r row has the same values as on the electron repulsion integral page. The sum of the long-range and short-range results agrees with 1/r, and the mixed <var>K</var> agrees with 0.65 <var>K</var><sub>LR</sub> + 0.19 <var>K</var><sub>SR</sub>, to within about 10<sup>−15</sup>. The printed values vary with the environment.
+        For the diagonal element of the compact O 1s, 5.23 of the 5.71 in <var>K</var> comes from the short-range kernel.
+        The results also agree, to within about 10<sup>−14</sup>, with the <var>J</var> and <var>K</var> built in PySCF (<code>cart=True</code>) from the same exponents, coefficients, and coordinates with <code>mol.with_range_coulomb(ω)</code> (long-range) and <code>with_range_coulomb(−ω)</code> (short-range).</p>
+
+      <h2 id="dft"><span class="sec-num">05</span>Range-separated hybrid functionals</h2>
+      <p>In a closed-shell Kohn–Sham calculation with a range-separated hybrid functional, the exchange matrix in the Fock matrix is replaced by a linear combination of the long-range and short-range <var>K</var>. <var>J</var> remains that of 1/r.</p>
+      <p class="formula"><var>K</var><sub>x</sub> = λ <var>K</var><sub>LR</sub> + σ <var>K</var><sub>SR</sub><br>
+        <var>F</var> = <var>H</var> + <var>J</var> − ½ <var>K</var><sub>x</sub> + <var>V</var><sub>xc</sub><br>
+        <var>E</var><sub>x</sub><sup>HF</sup> = −¼ tr(<var>D</var><var>K</var><sub>x</sub>)</p>
+      <p><var>V</var><sub>xc</sub> is the DFT exchange–correlation potential, which includes the remaining fraction of DFT exchange. <var>K</var><sub>x</sub> can be built with a single <code class="libaoint-api">Evaluator</code> for the mixed kernel.
+        Combining them as σ<var>K</var> + (λ − σ)<var>K</var><sub>LR</sub>, from the 1/r and long-range <var>K</var>, gives the same matrix. The parameters of the main functionals are as follows (λ is the long-range and σ the short-range fraction of HF exchange).</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Functional</th><th scope="col">ω [bohr<sup>−1</sup>]</th><th scope="col">λ</th><th scope="col">σ</th><th scope="col">Operator used</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">CAM-B3LYP</th><td>0.33</td><td>0.65</td><td>0.19</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">ωB97X</th><td>0.3</td><td>1</td><td>0.157706</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">ωB97X-D</th><td>0.2</td><td>1</td><td>0.222036</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">ωB97X-V</th><td>0.3</td><td>1</td><td>0.167</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">ωB97M-V</th><td>0.3</td><td>1</td><td>0.15</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">LRC-ωPBEh</th><td>0.2</td><td>1</td><td>0.2</td><td><code class="libaoint-api">erfx_coulomb</code></td></tr>
+          <tr><th scope="row">LC-ωPBE</th><td>0.4</td><td>1</td><td>0</td><td><code class="libaoint-api">erf_coulomb</code></td></tr>
+          <tr><th scope="row">HSE06</th><td>0.11</td><td>0</td><td>0.25</td><td><code class="libaoint-api">erfc_coulomb</code> (multiply <var>K</var> by 0.25)</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>The values are the libxc definitions; the (omega, alpha, hyb) returned by <code>rsh_and_hybrid_coeff</code> in PySCF (2.12.1) correspond to (ω, λ, σ). Even for functionals of the same name, some programs use versions with a different ω or other parameters.
+        The PySCF exchange matrix for CAM-B3LYP, hyb·<var>K</var> + (alpha − hyb)·<var>K</var><sub>LR</sub>, agrees with the <var>K</var><sub>x</sub> of the sample to within about 10<sup>−15</sup>.</p>
+      <ul>
+        <li><strong>Unrestricted (UKS)</strong>: build <var>K</var><sub>x</sub><sup>α</sup> and <var>K</var><sub>x</sub><sup>β</sup> from the density matrix of each spin, and set <var>F</var><sup>α</sup> = <var>H</var> + <var>J</var> − <var>K</var><sub>x</sub><sup>α</sup> + <var>V</var><sub>xc</sub><sup>α</sup>.</li>
+        <li><strong>Range-separated methods</strong>: methods that treat the short range with DFT and the long range with a wave-function method (MP2, coupled cluster, and so on) use the erf kernel for all two-electron integrals of the long-range part. The transformation to molecular orbitals can be done in the same way as for the 1/r integrals.</li>
+        <li><strong>Energy gradient</strong>: the derivative of the exchange term uses the first derivatives of the mixed kernel (or of the long-range and short-range kernels). The order of the shell sets and the way to accumulate them are the same as for the <a href="../eri/deriv1.html">first derivatives of electron repulsion integrals</a>; the exchange term merely carries the coefficients λ and σ (<a href="deriv1.html">the first-derivative page</a>).</li>
+      </ul>
+
+      <h2 id="algorithm"><span class="sec-num">06</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>If you only want to use libaoint, you can skip this section. The integrals of the range-separated kernels are computed with the same PH+MD method and Rys quadrature as <a href="../eri/jk.html#algorithm">electron repulsion integrals</a>; only the Boys-function part changes.
+        The notation is the same as on the electron repulsion integral page: ρ = pq/(p + q) and T = ρ|P − Q|².</p>
+      <ol class="steps">
+        <li><div><strong>Boys function for the erf kernel.</strong> erf(ωr)/r = (2/√π) ∫<sub>0</sub><sup>ω</sup> exp(−u²r²) du, and 1/r is this integral with the upper limit set to ∞.
+          Following the derivation of the four-center integral with this expression, ρ becomes ρθ² (θ² = ω²/(ω² + ρ)) and the prefactor is multiplied by θ. The Boys function in R<sup>(m)</sup><sub>000</sub> is therefore replaced as follows.
+          <p class="formula">F<sub>m</sub>(T) → θ<sup>2m+1</sup> F<sub>m</sub>(θ²T)</p></div></li>
+        <li><div><strong>Combine the three kernels.</strong> The erfc kernel is rewritten as 1/r − erf and the mixed kernel as σ/r + (λ − σ) erf/r, that is, as sums of a 1/r term and an erf term.
+          With the coefficients written as (c<sub>1</sub>, c<sub>2</sub>), erf is (0, 1), erfc is (1, −1), and mixed is (σ, λ − σ). In the PH+MD method the Boys function is replaced by
+          <p class="formula">c<sub>1</sub> F<sub>m</sub>(T) + c<sub>2</sub> θ<sup>2m+1</sup> F<sub>m</sub>(θ²T)</p>
+          and the recurrences and sums that follow are done in a single pass, just as for 1/r. In Rys quadrature, the N points given by the roots and weights at T (with the weights multiplied by c<sub>1</sub>) are combined with the N points obtained from the roots at θ²T multiplied by θ² and the weights multiplied by c<sub>2</sub>θ, giving a 2N-point quadrature. For the erf kernel alone, N points suffice.</div></li>
+        <li><div><strong>Special values of ω.</strong> For ω = 0 the erf term is dropped, and for ω = ∞ the erf term is added to the 1/r term. Terms whose coefficient becomes 0 are not computed.</div></li>
+      </ol>
+      <p>As a check, take the same two s-type functions a and b as on <a href="../eri/jk.html#algorithm">the electron repulsion integral page</a> (α = β = 1 bohr<sup>−2</sup>, 1 bohr apart) with ω = 1 bohr<sup>−1</sup>.
+        For (aa|bb), ρ = 1 and hence θ = 1/√2, so the long-range integral is erf(1/√2) ≈ 0.6826894921 and the short-range integral is erf(1) − erf(1/√2) ≈ 0.1600113008.
+        The long-range value is the 1/r value erf(√ρ R)/R (R = 1 bohr) with ρ changed to ρθ² = 1/2; it corresponds to the Coulomb energy when one of the charge distributions is further broadened by a Gaussian distribution with exponent ω².
+        For (ab|ab), T = 0, so the long-range integral is <span class="nowrap">(2/√π) e<sup>−1</sup> θ</span> ≈ 0.2935253263 and the short-range integral is <span class="nowrap">(2/√π) e<sup>−1</sup> (1 − θ)</span> ≈ 0.1215821711.</p>
+      <p>The implementation is in the following files.</p>
+      <ul>
+        <li><strong>From parameters to coefficients</strong>: <code>populate_two_body_operator</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine_params.cpp"><code>src/engine_params.cpp</code></a>; the special values of ω are handled by <code>normalize_rsh_scales</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/engine_types.hpp"><code>src/engine/engine_types.hpp</code></a>.</li>
+        <li><strong>Boys function in the PH+MD method</strong>: <code>boys_func_maybe_lr</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_eri_simd.hpp"><code>src/engine/md_eri_simd.hpp</code></a>.</li>
+        <li><strong>Roots and weights for Rys quadrature</strong>: <code>fill_rys_rsh_roots</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_internal.hpp"><code>src/engine/rys_direct_internal.hpp</code></a>.</li>
+        <li><strong>Deciding whether the Schwarz bound can be used</strong>: <code>is_psd_two_body_kernel</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz.cpp"><code>src/schwarz.cpp</code></a>.</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> compares the integral values of the erf and erfc kernels (<span class="math">ℓ</span> ≤ 3, ω = 0.4) and the first derivatives of the erf kernel (<span class="math">ℓ</span> ≤ 2, ω = 0.7) with libint2.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_libint2_api_engine.cpp"><code>tests/test_libint2_api_engine.cpp</code></a> checks the closed-form expressions for s-type functions and the default ω = 0, and <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_api.cpp"><code>tests/test_api.cpp</code></a> checks erf + erfc = 1/r.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_schwarz.cpp"><code>tests/test_schwarz.cpp</code></a> checks the bounds of the mixed kernel and that λ and σ of opposite sign are rejected.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../eri/jk.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Building the Coulomb and exchange matrices from electron repulsion integrals</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Accumulating first derivatives of range-separated Coulomb integrals into the gradient</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

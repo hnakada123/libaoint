@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Two-electron integrals and code generation with the PH+MD method | libaoint</title>
+  <meta name="description" content="This note explains the PH+MD method (Ishimura–Nagase, 2008), which combines the Pople–Hehre coordinate rotation with the McMurchie–Davidson method, together with libaoint's cylindrical-symmetry and coplanar-parity reductions, a numerical comparison for (dp|ps), exact integer polynomial expansion and multi-stage CSE code generation, derivative pair kernels, and the extension to general two-body kernels.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../phmd.html">
+  <link rel="alternate" hreflang="en" href="phmd.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../phmd.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="theory.html">Theory and implementation notes</a></li>
+            <li aria-current="page">PH+MD method</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · PH+MD GENERATED KERNELS</p>
+        <h1>Two-electron integrals and code generation with the PH+MD method</h1>
+        <p class="lead">This note explains the theory, symmetry reductions, multi-stage CSE code generation, and execution pipeline of the PH+MD engine (libaoint's own extension based on Ishimura–Nagase, 2008), which uses a per-quartet Pople–Hehre coordinate rotation to make most components of the center-difference vectors exactly zero or constant and fully expands the recurrences of the <a href="mcmurchie-davidson.html">McMurchie–Davidson method</a> into integer-coefficient polynomials at code-generation time.</p>
+      </div>
+      <aside class="def-card" aria-label="Zero conditions in the PH frame">
+        <p class="eyebrow">POPLE–HEHRE ROTATED FRAME</p>
+        <span class="math">PA<sub>x,y</sub> = PB<sub>x,y</sub> = QC<sub>y</sub> = QD<sub>y</sub> = 0</span>
+        <p>Taking the bra axis AB as the new z axis and the common perpendicular AB × CD as the new y axis statically eliminates branches of the Hermite expansion, and the integrals are evaluated with four-lane SIMD straight-line generated kernels.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#principle"><span class="toc-num">01</span>Basic principle</a></li>
+        <li><a href="#ph-rotation"><span class="toc-num">02</span>PH coordinate rotation</a></li>
+        <li><a href="#symmetries"><span class="toc-num">03</span>Cylindrical symmetry and coplanarity</a></li>
+        <li><a href="#walkthrough"><span class="toc-num">04</span>(dp|ps) comparison</a></li>
+        <li><a href="#codegen"><span class="toc-num">05</span>Symbolic expansion and CSE</a></li>
+        <li><a href="#extensions"><span class="toc-num">06</span>Derivatives and general two-body kernels</a></li>
+        <li><a href="#pipeline"><span class="toc-num">07</span>Back-rotation and caching</a></li>
+        <li><a href="#implementation"><span class="toc-num">08</span>Implementation and references</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <section class="wrap section" id="principle" aria-labelledby="principle-title">
+      <h2 class="section-title" id="principle-title"><span class="sec-num">01</span>Basic principle and scope</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">40 types × 2</span><span class="acc-stat-label">All 21 s–d types (L ≤ 8) + 19 types with f shells (L ≤ 7), each in a general 3D version and a version specialized for the coplanar case PQ<sub>y</sub> = 0</span></li>
+        <li><span class="acc-stat-value">60 pairs × 2</span><span class="acc-stat-label">Kernels that compute the raised + lowered quartets together for derivatives (L<sub>raised</sub> ≤ 8; 16 shards each for general and coplanar)</span></li>
+        <li><span class="acc-stat-value">0 recurrences</span><span class="acc-stat-label">The E and R recurrences are fully expanded into polynomials at code-generation time; at run time only the Boys function / core integrals are evaluated</span></li>
+        <li><span class="acc-stat-value">4-lane SIMD</span><span class="acc-stat-label">Vectorization through Brayton–McMullen multi-stage CSE, TSP partitioning, and bipartite tensor contraction</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 Combining the Pople–Hehre rotation with the McMurchie–Davidson method</h3>
+        <p>For four-center two-electron integrals over Gaussian basis functions with contraction degree <span class="math">K</span>, the computation time is governed both by the operation count of the innermost loop over primitive quartets (<span class="math">O(K<sup>4</sup>)</span>) and by that of the outer loops that run after contraction. The <a href="mcmurchie-davidson.html">plain McMurchie–Davidson method</a> has a simple recurrence structure, but in a general coordinate frame the full three-term recurrences survive in all of the <span class="math">x, y, z</span> directions, so the number of terms balloons for deeply contracted shell pairs.</p>
+        <p>Ishimura and Nagase (<em>Theor. Chem. Acc.</em> <strong>120</strong>, 185–189 (2008)) showed that wrapping the McMurchie–Davidson (MD) method in a <strong>Pople–Hehre (PH) axis rotation</strong>, which rotates the Cartesian frame for each quartet, achieves the following at the same time.</p>
+        <ul>
+          <li><strong>Pruning of the Hermite expansion coefficients <span class="math">E</span></strong>: the center differences become exactly 0 in the <span class="math">x, y</span> directions on the bra side and in the <span class="math">y</span> direction on the ket side, and about half of the expansion coefficients vanish by odd parity.</li>
+          <li><strong>Loop invariance of <span class="math">PQ<sub>x</sub>, PQ<sub>y</sub></span></strong>: changing the bra exponents moves the product center <span class="math">P</span> only along the <span class="math">z</span> axis, so <span class="math">PQ<sub>x</sub>, PQ<sub>y</sub></span> are constant in the inner loop over bra primitive pairs and can be hoisted out of the loop (into Stage 2).</li>
+        </ul>
+        <p>libaoint starts from these PH+MD formulas (Eqs. 13, 14, 16, and 17 of that paper) and extends them on its own with <strong>a code generator that does away with run-time recurrence tables altogether and fully expands the recurrences into integer-coefficient polynomials before compilation</strong> (<code>tools/phmd_codegen/</code>), <strong>halving of the components through bra cylindrical symmetry and <span class="math">C<sub>s</sub></span> coplanar reflection parity</strong>, <strong>simultaneous computation of derivative pairs</strong>, and <strong>core-integral substitution for every isotropic two-body operator</strong>.</p>
+
+        <h3>1.2 Division of roles with Direct Rys quadrature and cost-envelope dispatch</h3>
+        <p>Straight-line generated kernels, which write out every term, are overwhelmingly fast at low to medium angular momentum thanks to static removal of zero terms and constant folding. As the total angular momentum <span class="math">L = l<sub>a</sub> + l<sub>b</sub> + l<sub>c</sub> + l<sub>d</sub></span> grows, however, the number of polynomial terms increases combinatorially, and at the same time the operation count of the inverse Hermite transformation comes to exceed the <span class="math">x, y, z</span> factorization cost of <a href="gauss-rys.html">Gauss–Rys quadrature (Direct Rys)</a>. <code>prefer_phmd_quartet_k</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a> therefore selects the path as follows.</p>
+        <ul>
+          <li><strong>All shells d or lower and <span class="math">L ≤ 6</span></strong>: the PH+MD generated kernel is selected unconditionally.</li>
+          <li><strong>Quartets containing g, h, or i shells, or outside the range of the generated kernels (f shells with <span class="math">L ≥ 8</span>)</strong>: <a href="gauss-rys.html">Direct Rys</a> is selected for the Coulomb and range-separated Coulomb kernels, and the <a href="mcmurchie-davidson.html#two-electron">general MD path (<code>md_general.cpp</code>)</a> for the other, general two-body kernels.</li>
+          <li><strong>Boundary region (s–d with <span class="math">L ∈ {7, 8}</span>, and <span class="math">L ≤ 7</span> with f shells)</strong>: a linear cost envelope is evaluated from the effective numbers of primitive pairs after screening, <span class="math">(K<sub>bra</sub>, K<sub>ket</sub>)</span>, and from the coplanarity of the four centers (if they are coplanar, the estimated PH+MD cost is discounted by a factor of <span class="math">0.45</span>), and the faster of Direct Rys (Global / PH-CYL) and PH+MD is selected automatically.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="ph-rotation" aria-labelledby="ph-rotation-title">
+      <h2 class="section-title" id="ph-rotation-title"><span class="sec-num">02</span>Pople–Hehre coordinate rotation and the collapse of the recurrences</h2>
+      <div class="prose acc-prose">
+        <h3>2.1 Constructing a right-handed orthonormal frame for each quartet</h3>
+        <p>The input quartet is first reordered into the canonical order <span class="math">l<sub>a</sub> ≥ l<sub>b</sub></span>, <span class="math">l<sub>c</sub> ≥ l<sub>d</sub></span>, <span class="math">l<sub>a</sub> + l<sub>b</sub> ≥ l<sub>c</sub> + l<sub>d</sub></span> (<code>canonicalize_phmd</code>), which places the pair with the larger angular momentum in the bra <span class="math">(A, B)</span>. Then <code>compute_ph_rotation</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a> constructs a new right-handed orthonormal basis <span class="math">(e<sub>x</sub>, e<sub>y</sub>, e<sub>z</sub>)</span> with center <span class="math">A</span> as the origin.</p>
+        <p class="formula">e<sub>z</sub> = (B − A) / |B − A|<br>e<sub>y</sub> = [ e<sub>z</sub> × (D − C) ] / |e<sub>z</sub> × (D − C)|, e<sub>x</sub> = e<sub>y</sub> × e<sub>z</sub></p>
+        <p>In near-collinear configurations, where <span class="math">A − B</span> and <span class="math">C − D</span> are almost parallel and the norm of their cross product is small, one step of Gram–Schmidt reorthogonalization is applied to prevent the amplification of rounding errors by <span class="math">1 / sin φ</span>, which guarantees <span class="math">|e<sub>y</sub> · e<sub>z</sub>| ≤ O(ε<sub>mach</sub>)</span>. When the azimuthal angle about the <span class="math">z</span> axis is free, as for concentric pairs (<span class="math">|B − A| = 0</span> or <span class="math">|D − C| = 0</span>) and parallel pairs (<span class="math">e<sub>z</sub> ∥ (D − C)</span>), the frame is aligned so that <span class="math">e<sub>y</sub> ∥ e<sub>z</sub> × (C − A)</span>, which automatically places <span class="math">C − A</span> in the <span class="math">xz</span> plane and triggers the coplanar specialization of the next section (<span class="math">PQ<sub>y</sub> = 0</span>) as often as possible.</p>
+
+        <h3>2.2 Components that become zero and components that become constant</h3>
+        <p>In a general three-dimensional configuration, the line <span class="math">AB</span> (the <span class="math">z</span> axis) and the line <span class="math">CD</span> are <strong>skew</strong>. Because <span class="math">e<sub>y</sub></span> points along the common perpendicular of the two lines, the <strong>direction</strong> of the line <span class="math">CD</span> has no <span class="math">y</span> component (<span class="math">C′<sub>y</sub> = D′<sub>y</sub></span>), but <span class="math">CD</span> itself floats in the plane <span class="math">y = C′<sub>y</sub></span>. The geometric quantities after rotation can therefore be summarized as in Table 2-1.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 2-1. Values of the geometric quantities in the Pople–Hehre rotated frame and their effect on the algorithm</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Properties of the geometric quantities after the PH rotation">
+        <thead>
+          <tr><th scope="col">Geometric quantity</th><th scope="col">Value after rotation</th><th scope="col">Effect on the recurrences and loop structure</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><span class="math">PA<sub>x</sub>, PA<sub>y</sub>, PB<sub>x</sub>, PB<sub>y</sub></span></th><td><strong>Exactly 0</strong></td><td>The bra centers <span class="math">A, B, P</span> all lie on the <span class="math">z</span> axis, so the middle term of the <span class="math">E</span> recurrence vanishes in the <span class="math">x, y</span> directions</td></tr>
+          <tr><th scope="row"><span class="math">QC<sub>y</sub>, QD<sub>y</sub></span></th><td><strong>Exactly 0</strong></td><td>Because <span class="math">C′<sub>y</sub> = D′<sub>y</sub> = Q′<sub>y</sub></span>, the middle term also vanishes in the ket <span class="math">E</span> recurrence in the <span class="math">y</span> direction</td></tr>
+          <tr><th scope="row"><span class="math">PQ<sub>y</sub> = −Q′<sub>y</sub></span></th><td><strong>Constant over the whole quartet</strong></td><td>Signed distance along the common perpendicular of the two lines <span class="math">AB, CD</span> (0 if coplanar); does not depend on the primitive exponents at all</td></tr>
+          <tr><th scope="row"><span class="math">PQ<sub>x</sub> = −Q′<sub>x</sub></span></th><td><strong>Constant for each ket pair</strong></td><td>Because <span class="math">P′<sub>x</sub> = 0</span>, it does not depend on the bra exponents and can be hoisted out of the inner bra loop (into the ket preprocessing)</td></tr>
+          <tr><th scope="row"><span class="math">PA<sub>z</sub>, PB<sub>z</sub>, PQ<sub>z</sub></span></th><td>Varies (general value)</td><td>Only the <span class="math">z</span> axis keeps the full three-term recurrence; <span class="math">PQ<sub>z</sub> = P′<sub>z</sub> − Q′<sub>z</sub></span> is evaluated inside the bra loop</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>2.3 Two-term recurrence for the Hermite expansion coefficients E and the reduction factor</h3>
+        <p>Substituting <span class="math">PA<sub>λ</sub> = PB<sub>λ</sub> = 0</span> (<span class="math">λ ∈ {x, y}</span> for the bra, <span class="math">λ = y</span> for the ket) into the <a href="mcmurchie-davidson.html#hermite-e">three-term recurrence of the McMurchie–Davidson method</a> drops the middle term, the one that leaves the order <span class="math">t</span> unchanged, and gives a two-term recurrence.</p>
+        <p class="formula">E<sup>i+1,j</sup><sub>t</sub> = [ 1 / (2p) ] E<sup>ij</sup><sub>t−1</sub> + (t + 1) E<sup>ij</sup><sub>t+1</sub> (PA<sub>λ</sub> = PB<sub>λ</sub> = 0)</p>
+        <p>Two strong algebraic consequences follow from this at once.</p>
+        <ol class="steps">
+          <li><div><strong>Halving by even/odd parity.</strong> Both remaining terms shift <span class="math">t</span> by <span class="math">±1</span>, so only the combinations with even <span class="math">(i + j − t)</span> can be reached from the seed <span class="math">E<sup>00</sup><sub>0</sub> = 1</span>. Coefficients with odd <span class="math">(i + j − t)</span> are <strong>identically 0</strong>.</div></li>
+          <li><div><strong>Loss of the distinction between centers A and B.</strong> The recurrence that raises <span class="math">i</span> and the one that raises <span class="math">j</span> become exactly the same, so <span class="math">E<sup>ij</sup><sub>t</sub></span> is a function of the sum <span class="math">i + j</span> alone rather than of the individual <span class="math">(i, j)</span> (for example, <span class="math">E<sup>2,0</sup><sub>t</sub> = E<sup>1,1</sup><sub>t</sub> = E<sup>0,2</sup><sub>t</sub></span>).</div></li>
+        </ol>
+      </div>
+
+      <h3 class="acc-caption">Table 2-2. Number of independent values of E<sup>ij</sup><sub>t</sub> along one axis (the x or y direction) of a bra pair</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Number of independent values of the E coefficients before and after the PH rotation">
+        <thead>
+          <tr><th scope="col">Bra pair</th><th scope="col" class="num">All (i, j, t) combinations</th><th scope="col" class="num">Exactly 0 by odd parity</th><th scope="col" class="num">Nonzero combinations</th><th scope="col" class="num">Independent values (identifying equal i + j)</th><th scope="col" class="num">Reduction factor</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">(s, s)</th><td class="num">1</td><td class="num">0</td><td class="num">1</td><td class="num">1</td><td class="num">1.0×</td></tr>
+          <tr><th scope="row">(p, s)</th><td class="num">3</td><td class="num">1</td><td class="num">2</td><td class="num">2</td><td class="num">1.5×</td></tr>
+          <tr><th scope="row">(p, p)</th><td class="num">8</td><td class="num">3</td><td class="num">5</td><td class="num">4</td><td class="num">2.0×</td></tr>
+          <tr><th scope="row">(d, p)</th><td class="num">15</td><td class="num">6</td><td class="num">9</td><td class="num">6</td><td class="num">2.5×</td></tr>
+          <tr><th scope="row">(d, d)</th><td class="num">27</td><td class="num">11</td><td class="num">16</td><td class="num">9</td><td class="num">3.0×</td></tr>
+          <tr><th scope="row">(f, f)</th><td class="num">64</td><td class="num">28</td><td class="num">36</td><td class="num">16</td><td class="num">4.0×</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>For a symmetric <span class="math">(l, l)</span> pair, all <span class="math">(l + 1)<sup>3</sup></span> combinations shrink to exactly <span class="math">(l + 1)<sup>2</sup></span> independent values, a reduction by a factor of <span class="math">(l + 1)</span> on each of the <span class="math">x</span> and <span class="math">y</span> axes and by a factor of <span class="math">(l + 1)<sup>2</sup></span> for the product of the two axes.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="symmetries" aria-labelledby="symmetries-title">
+      <h2 class="section-title" id="symmetries-title"><span class="sec-num">03</span>Component reduction by cylindrical symmetry and the C<sub>s</sub> coplanar reflection specialization</h2>
+      <div class="prose acc-prose">
+        <h3>3.1 Reduction to representative components by bra axial symmetry (cylindrical symmetry) and its closed form</h3>
+        <p>The previous section showed that the <span class="math">E</span> coefficients in the <span class="math">x, y</span> directions are determined solely by the sums of powers <span class="math">a<sub>x</sub> + b<sub>x</sub></span> and <span class="math">a<sub>y</sub> + b<sub>y</sub></span>. To lift this property to the level of Cartesian components, consider for two bra components <span class="math">(a<sub>x</sub>, a<sub>y</sub>, a<sub>z</sub>)</span> and <span class="math">(b<sub>x</sub>, b<sub>y</sub>, b<sub>z</sub>)</span> the following <strong>degree tuple</strong> of four integers:</p>
+        <p class="formula">s(a, b) = (a<sub>x</sub> + b<sub>x</sub>, a<sub>y</sub> + b<sub>y</sub>, a<sub>z</sub>, b<sub>z</sub>)</p>
+        <p>Component pairs whose tuples agree have <strong>exactly the same integral value in the rotated frame for any ket component and any two-body operator</strong>. For example, not only does <span class="math">(p<sub>x</sub> p<sub>y</sub> | cd)<sub>rot</sub> = (p<sub>y</sub> p<sub>x</sub> | cd)<sub>rot</sub></span> hold (both have <span class="math">(1, 1, 0, 0)</span>), but <span class="math">(d<sub>xx</sub> d<sub>yz</sub> | cd)<sub>rot</sub> = (d<sub>xy</sub> d<sub>xz</sub> | cd)<sub>rot</sub></span> (both have <span class="math">(2, 1, 0, 1)</span>), a pair that the <span class="math">x ↔ y</span> swap does not map onto each other, also holds identically.</p>
+        <p>The number of distinct degree tuples (the number of independent bra representative components that must be computed) and the reduction ratio <span class="math">r(l<sub>a</sub>, l<sub>b</sub>)</span> have closed-form expressions.</p>
+        <p class="formula">N<sub>cyl</sub>(l<sub>a</sub>, l<sub>b</sub>) = (l<sub>a</sub> + 1)(l<sub>b</sub> + 1)(l<sub>a</sub> + l<sub>b</sub> + 2) / 2<br>r(l<sub>a</sub>, l<sub>b</sub>) = 1 − N<sub>cyl</sub> / [ n<sub>cart</sub>(l<sub>a</sub>) n<sub>cart</sub>(l<sub>b</sub>) ]<br> = l<sub>a</sub> l<sub>b</sub> / [ (l<sub>a</sub> + 2)(l<sub>b</sub> + 2) ]</p>
+        <p>The output components that no longer need to be computed amount to <span class="math">1/9 = 11.1%</span> for a <span class="math">pp</span> pair, <span class="math">16.7%</span> for a <span class="math">dp</span> pair, <span class="math">25.0%</span> (<span class="math">36 → 27</span>) for a <span class="math">dd</span> pair, <span class="math">30.0%</span> for an <span class="math">fd</span> pair, and <span class="math">36.0%</span> (<span class="math">100 → 64</span>) for an <span class="math">ff</span> pair; the generated kernels evaluate only the representative components and copy the rest (or merge them in the fused back-rotation). For the geometric illustration, the derivation of the necessary and sufficient condition and of the closed form, and the breakdown of all equivalence classes, see <a href="cylindrical-symmetry.html">Reducing independent components with the axial symmetry of the Pople–Hehre rotation</a>.</p>
+
+        <h3>3.2 Reflection-parity specialization for the C<sub>s</sub> coplanar case (PQ<sub>y</sub> = 0)</h3>
+        <p>When the four centers <span class="math">A, B, C, D</span> lie in a single plane, the offset along the common perpendicular, <span class="math">PQ<sub>y</sub></span>, is <strong>exactly 0</strong>. This always holds not only for planar molecules but also for <strong>every quartet of three-center DF integrals</strong> and, even in a general three-dimensional molecule, for <strong>every quartet that sits on one to three atoms (about 60% of all quartets in real molecules)</strong> (<code>centers_are_coplanar</code> in <code>ph_frame.hpp</code>).</p>
+        <p>When <span class="math">PQ<sub>y</sub> = 0</span>, all four centers lie in the mirror plane <span class="math">y = 0</span> (<span class="math">C<sub>s</sub></span> symmetry), so components whose total <span class="math">y</span> power over the four shells, <span class="math">a<sub>y</sub> + b<sub>y</sub> + c<sub>y</sub> + d<sub>y</sub></span>, is <strong>odd</strong> are antisymmetric under the reflection and are therefore <strong>identically 0</strong>, and every monomial containing a power of <span class="math">PQ<sub>y</sub></span> also drops out of the even components. For all 40 single-quartet types and all 60 derivative pairs, libaoint generates, separately from the general 3D versions, coplanar kernels dedicated to <code>PQy == 0</code> (<code>md_*_kern_ph_coplanar_*.cpp</code>) and branches to them automatically at run time when <span class="math">|PQ<sub>y</sub>| ≤ 10<sup>−13</sup></span>.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 3-1. Reduction in the numbers of components, shared accumulators, and Stage-2 terms for representative quartets (actual generator output)</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Reduction in the numbers of components and terms in the PH+MD generated kernels">
+        <thead>
+          <tr><th scope="col">Quartet type</th><th scope="col" class="num">Total components</th><th scope="col" class="num">General 3D representatives</th><th scope="col" class="num">Shared h count</th><th scope="col" class="num">General 3D Stage-2 terms</th><th scope="col" class="num">Coplanar nonzero representatives</th><th scope="col" class="num">Coplanar Stage-2 terms</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">(pp|ss) = (11|00)</th><td class="num">9</td><td class="num">8</td><td class="num">10</td><td class="num">21</td><td class="num">5</td><td class="num">15</td></tr>
+          <tr><th scope="row">(dp|ps) = (21|10)</th><td class="num">54</td><td class="num">45</td><td class="num">51</td><td class="num">434</td><td class="num">24</td><td class="num">244</td></tr>
+          <tr><th scope="row">(dd|pp) = (22|11)</th><td class="num">324</td><td class="num">243</td><td class="num">174</td><td class="num">9,469</td><td class="num">124</td><td class="num">4,518</td></tr>
+          <tr><th scope="row">(fp|dp) = (31|21)</th><td class="num">540</td><td class="num">432</td><td class="num">231</td><td class="num">32,885</td><td class="num">220</td><td class="num">14,526</td></tr>
+          <tr><th scope="row">(dd|dd) = (22|22)</th><td class="num">1,296</td><td class="num">972</td><td class="num">362</td><td class="num">161,091</td><td class="num">496</td><td class="num">67,384</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="wrap section" id="walkthrough" aria-labelledby="walkthrough-title">
+      <h2 class="section-title" id="walkthrough-title"><span class="sec-num">04</span>Numerical comparison of unrotated MD and PH+MD for a (dp|ps) quartet</h2>
+      <div class="prose acc-prose">
+        <p>This section takes the same single primitive quartet <span class="math">(dp|ps)</span> as the <a href="mcmurchie-davidson.html#walkthrough">McMurchie–Davidson method (Section 06)</a> and <a href="gauss-rys.html#walkthrough">Gauss–Rys quadrature (Section 04)</a> pages (unnormalized: <span class="math">A = (0, 0, 0), α = 1.8</span>; <span class="math">B = (0.5, −0.3, 1.1), β = 1.1</span>; <span class="math">C = (1.4, 0.9, −0.4), γ = 1.2</span>; <span class="math">D = (2.1, −0.6, 0.7), δ = 0.7</span>), transforms it into the PH rotated frame, and checks numerically what vanishes and how the values agree (reproduction scripts: <code>tools/doc_examples/dpps.py</code> and <code>dpps_generator_order.py</code>).</p>
+        <p>The orthogonal rotation matrix <span class="math">R</span> constructed by <code>compute_ph_rotation</code> and the centers and relative displacements after rotation are as follows.</p>
+        <p class="formula">A′ = (0, 0, 0), B′ = (0, 0, 1.244990), P′ = (0, 0, 0.472238)<br>C′ = (−0.687638, 1.567511, −0.008032)<br>D′ = (0.471450, 1.567511, 1.606439)<br>Q′ = (−0.260605, 1.567511, 0.586773)</p>
+        <ul>
+          <li><strong>Displacements that became zero (8 of 18 components)</strong>: <span class="math">PA′ = (0, 0, 0.472238)</span>, <span class="math">PB′ = (0, 0, −0.772752)</span>, <span class="math">QC′ = (0.427032, 0, 0.594805)</span>, <span class="math">QD′ = (−0.732055, 0, −1.019666)</span>. The distance <span class="math">|P′ − Q′|<sup>2</sup></span> is invariant under an orthogonal rotation, so the Boys function argument <span class="math">T = 2.913554181790684</span> and the prefactor <span class="math">pref = 0.175434006438916</span> agree exactly with those in the original frame.</li>
+          <li><strong>Agreement of cylindrically symmetric pairs in the rotated frame</strong>: <span class="math">(d<sub>xx</sub> p<sub>y</sub> | p<sub>x</sub> s)<sub>rot</sub></span> and <span class="math">(d<sub>xy</sub> p<sub>x</sub> | p<sub>x</sub> s)<sub>rot</sub></span>, which share the degree tuple <span class="math">(2, 1, 0, 0)</span>, are both <span class="math">5.713086042063726 × 10<sup>−4</sup></span>, and <span class="math">(d<sub>xz</sub> p<sub>y</sub> | p<sub>x</sub> s)<sub>rot</sub></span> and <span class="math">(d<sub>yz</sub> p<sub>x</sub> | p<sub>x</sub> s)<sub>rot</sub></span>, which share <span class="math">(1, 1, 1, 0)</span>, are both <span class="math">8.566871830085442 × 10<sup>−5</sup></span>; they agree in all 16 digits, and nine of the 54 components (<span class="math">16.7%</span>) no longer need to be computed.</li>
+        </ul>
+      </div>
+
+      <h3 class="acc-caption">Table 4-1. Comparison of unrotated MD, PH-rotated MD, and the generated kernel for the same (dp|ps) quartet</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Comparison of unrotated MD and PH+MD for (dp|ps)">
+        <thead>
+          <tr><th scope="col">Item compared</th><th scope="col" class="num">Unrotated MD (original frame)</th><th scope="col" class="num">PH-rotated MD (recurrence evaluation)</th><th scope="col" class="num">PH+MD generated kernel</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Exactly zero components of the center-difference vectors</th><td class="num">0 / 12</td><td class="num">6 / 12</td><td class="num">6 / 12 (removed at compile time)</td></tr>
+          <tr><th scope="row">Independent values of the bra E coefficients (x, y, z total)</th><td class="num">15 + 15 + 15 = 45</td><td class="num">6 + 6 + 15 = 27</td><td class="num">0 (already expanded into polynomials)</td></tr>
+          <tr><th scope="row">Output components evaluated</th><td class="num">54</td><td class="num">54</td><td class="num">45 representatives (24 when coplanar)</td></tr>
+          <tr><th scope="row">Total contraction terms / accumulators</th><td class="num">648 terms</td><td class="num">250 terms (2.59× reduction)</td><td class="num">51 shared h + 434 Stage-2 terms</td></tr>
+          <tr><th scope="row">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s) after back-rotation</th><td class="num">4.892248886327505e−04</td><td class="num">4.892248886327506e−04</td><td class="num"><strong>4.892248886327503e−04</strong></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <p>Comparing the outputs of the C++ engine's PH+MD path (<code>compute_quartet</code>) and general MD path (<code>compute_quartet_general</code>) over all 54 components, they agree with a maximum absolute difference of <span class="math">3.47 × 10<sup>−18</sup></span> and a maximum relative difference of <span class="math">2.22 × 10<sup>−15</sup></span>.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="codegen" aria-labelledby="codegen-title">
+      <h2 class="section-title" id="codegen-title"><span class="sec-num">05</span>Exact integer polynomial expansion and multi-stage CSE code generation</h2>
+      <div class="prose acc-prose">
+        <h3>5.1 Full expansion into integer-coefficient polynomials and the monomial invariant</h3>
+        <p>The code generator <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/algebra.py"><code>tools/phmd_codegen/algebra.py</code></a> builds in the PH zero conditions (<span class="math">PA<sub>x,y</sub> = PB<sub>x,y</sub> = QC<sub>y</sub> = QD<sub>y</sub> = 0</span>, plus <span class="math">PQ<sub>y</sub> = 0</span> in the coplanar version) from the start and then fully expands the <span class="math">E</span> and <span class="math">R</span> recurrences as <strong>exact integer-coefficient polynomials</strong> free of floating-point error. Each monomial after expansion is a product of the 12 geometric and exponent atoms and a Boys function <span class="math">F<sub>m</sub>(T)</span>.</p>
+        <p class="formula">(ab|cd)<sub>rot, idx</sub> = pref · Σ (integer coefficient)<br> × (PA<sub>z</sub><sup>a</sup> PB<sub>z</sub><sup>b</sup> σ<sub>b</sub><sup>c</sup>) × (QC<sub>x</sub><sup>d</sup> QD<sub>x</sub><sup>e</sup> QC<sub>z</sub><sup>f</sup> QD<sub>z</sub><sup>g</sup> σ<sub>k</sub><sup>h</sup> PQ<sub>x</sub><sup>i</sup> PQ<sub>y</sub><sup>j′</sup>)<br> × PQ<sub>z</sub><sup>j</sup> ρ<sup>m</sup> F<sub>m</sub>(T)</p>
+        <p>Here <span class="math">σ<sub>b</sub> = 1 / (2p)</span> and <span class="math">σ<sub>k</sub> = 1 / (2q)</span>. From the structure of <span class="math">R<sup>(m)</sup><sub>000</sub> = (−2ρ)<sup>m</sup> F<sub>m</sub>(T)</span>, an algebraic invariant holds: <strong>every monomial contains exactly one <span class="math">F<sub>m</sub>(T)</span>, and the degree of <span class="math">ρ</span> always equals <span class="math">m</span></strong>. The generator's <code>decompose_monomial</code> checks this invariant for every monomial, and <code>tools/phmd_codegen/verify.py</code> further verifies that the polynomials are reconstructed exactly and that they agree exactly with an independent expansion by SymPy.</p>
+
+        <h3>5.2 Stage-1 / Stage-2 separation and cross-component accumulator CSE</h3>
+        <p>Separating the monomials above into “factors that change in the inner bra loop” and “factors determined by the outer ket loop alone” yields a two-stage straight-line pipeline common to all components.</p>
+        <ol class="steps">
+          <li><div><strong>Stage 1 (inner loop: accumulation into the shared accumulators h).</strong> Terms are bucketed across all output representative components with the triplet <span class="math">(m, j, bra monomial)</span> as the key, and terms with the same key are merged into a single accumulator variable <code>h[k]</code>. For <span class="math">(dp|ps)</span>, for example, the bra-side products that all representative components reference 444 times in total are consolidated into additions to just <strong>51</strong> accumulators, <code>h[0..50]</code>.</div></li>
+          <li><div><strong>Stage 2 (outer loop: linear combination with ket polynomials).</strong> After the bra loop exits, each representative component is assembled solely from linear combinations of <code>h[k]</code> and ket-only monomials. For example, <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)<sub>rot</sub></span> of Section 04 (only <span class="math">j = 0</span> survives) is closed by a linear combination of just the following five accumulators.
+            <p class="formula">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)<sub>rot</sub> = h<sub>(1,0,σ<sub>b</sub><sup>2</sup>)</sub> (6σ<sub>k</sub> − 6 QC<sub>x</sub> PQ<sub>x</sub>)<br> + h<sub>(2,0,σ<sub>b</sub><sup>2</sup>)</sub> (−12σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup>) + h<sub>(2,0,σ<sub>b</sub><sup>3</sup>)</sub> (−12σ<sub>k</sub> + 12 QC<sub>x</sub> PQ<sub>x</sub>)<br> + h<sub>(3,0,σ<sub>b</sub><sup>3</sup>)</sub> (48σ<sub>k</sub> PQ<sub>x</sub><sup>2</sup> − 8 QC<sub>x</sub> PQ<sub>x</sub><sup>3</sup>) + h<sub>(4,0,σ<sub>b</sub><sup>3</sup>)</sub> (−16σ<sub>k</sub> PQ<sub>x</sub><sup>4</sup>)</p></div></li>
+        </ol>
+
+        <h3>5.3 Multi-stage rectangle-covering CSE, TSP register-affinity partitioning, and TN-UV contraction</h3>
+        <p>For large quartets such as <span class="math">(dd|dd)</span> and those containing <span class="math">f</span> shells, the Stage-2 expressions themselves reach tens of thousands of terms, so <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/optimize.py"><code>tools/phmd_codegen/optimize.py</code></a> runs four further compiler optimization passes on a typed intermediate representation (IR) before emitting the C++ code.</p>
+        <ul>
+          <li><strong>Minimum-depth ket monomial DAG (<code>build_ket_monomial_dag</code>)</strong>: the ket monomials are precomputed in an order that minimizes the depth of the multiplication tree, which draws out the instruction-level parallelism (ILP) of superscalar CPUs.</li>
+          <li><strong>Brayton–McMullen two-literal rectangle-covering CSE (<code>brayton_mcmullen_extract</code>)</strong>: <code>h[a] ± h[b]</code> and ket subexpressions that recur in several components are extracted as multi-level intermediate variables, and identity and sign aliases are folded away.</li>
+          <li><strong>Greedy + 2-Opt TSP reordering and exact DP affinity partitioning</strong>: a traveling salesman problem (TSP) weighted by the bitmask distance between the intermediate variables referenced is solved with 2-Opt, and dynamic programming (<code>partition_tour_dp_affinity</code>) then splits the tour into blocks that fit in the 16 YMM registers of AVX2, which prevents spills.</li>
+          <li><strong>Bipartite tensor-network contraction (<code>TN-UV-Hybrid</code>)</strong>: for contracted quartets with many ket primitive pairs (<code>n_ket ≥ 4</code>), four ket pairs are bundled into a <code>PhmdSimd</code> (four-lane AVX2 / NEON) and Stage 1 and Stage 2 run vectorized; for large types, a bipartite tensor contraction between the bra space and the ket space keeps both register pressure and the operation count down.</li>
+        </ul>
+        <p><a href="phmd-codegen.html">Generation-time expansion of recurrences and multi-stage CSE code generation</a> explains in detail the identity transformation for the single component <span class="math">(d<sub>xx</sub> p<sub>x</sub> | p<sub>x</sub> s)</span>, followed without omission from the <span class="math">E × E × R</span> ladder through the expansion into eight monomials and the factoring into five accumulators to the correspondence with the actual generated C++ code, as well as the per-type reduction statistics of the four passes above.</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="extensions" aria-labelledby="extensions-title">
+      <h2 class="section-title" id="extensions-title"><span class="sec-num">06</span>Simultaneous derivative-pair computation and extension to general two-body kernels</h2>
+      <div class="prose acc-prose">
+        <h3>6.1 Pair kernels that compute the raised + lowered quartets together for first and second derivatives</h3>
+        <p>Nuclear-coordinate derivatives in the PH+MD range use the shift-and-fold scheme: by <span class="math">∂g<sub>a</sub> / ∂A<sub>λ</sub> = 2α g<sub>a+1λ</sub> − a<sub>λ</sub> g<sub>a−1λ</sub></span>, the quartet with the angular momentum raised to <span class="math">l + 1</span> (raised) and the quartet with it lowered to <span class="math">l − 1</span> (lowered) are computed and folded into <span class="math">x, y, z</span> (translational invariance is used to skip the one center that is most expensive to evaluate; <code>choose_derivative_dropped_center</code>).</p>
+        <p>The two quartets obtained by raising and lowering the same center share <strong>exactly the same PH frame, the same primitive-pair exponents, and the same Boys functions <span class="math">F<sub>0</sub>(T), …, F<sub>L+1</sub>(T)</span></strong>. For <strong>all 60 pairs</strong> with <span class="math">L<sub>raised</sub> ≤ 8</span> after symmetry deduplication (16 shards for the general 3D version + 16 shards for the coplanar <code>PQy == 0</code> version), <a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/emit_pair.py"><code>tools/phmd_codegen/emit_pair.py</code></a> therefore generates pair kernels that write out both the raised and the lowered output blocks at once from a single Boys function evaluation and a common Stage-1 loop (they also work together with the second-stage shifts of second derivatives and with <code>QuartetPhCache</code>, which reuses the rotation matrix across the shifts of a quartet).</p>
+
+        <h3>6.2 Core-integral substitution for range-separated Coulomb and all general isotropic two-body kernels</h3>
+        <p>In the polynomial expansion of Section 5.1, the only thing that depends on the type of two-body operator <span class="math">g(r<sub>12</sub>)</span> is the core integral <span class="math">G<sub>m</sub>(ρ, T)</span> that takes the place of the Boys function <span class="math">F<sub>m</sub>(T)</span>; the integer-coefficient polynomials determined by the <span class="math">E</span> and <span class="math">R</span> recurrences do not depend on the operator at all.</p>
+        <p>Every generated kernel receives <code>PhRotation::core</code> (<code>PhmdCoreParams</code>) and internally calls <code>boys_func_maybe_lr_phmd</code> (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_eri_simd.hpp"><code>src/engine/md_eri_simd.hpp</code></a>). As a result, all of the following two-electron operators can be evaluated quickly with four-lane SIMD <strong>without changing a single line of the same generated kernels (including the coplanar specializations and the derivative pair kernels)</strong>.</p>
+        <ul>
+          <li><strong>Ordinary Coulomb kernel (<code>has_custom == false</code>)</strong>: calls <code>boys_func_vec4</code> directly.</li>
+          <li><strong>Range-separated Coulomb kernels (<code>erf_coulomb</code>, <code>erfc_coulomb</code>, <code>erfx_coulomb</code>)</strong>: with <span class="math">θ<sup>2</sup> = ω<sup>2</sup> / (ω<sup>2</sup> + ρ)</span>, <span class="math">c<sub>1</sub> F<sub>m</sub>(T) + c<sub>2</sub> θ<sup>2m+1</sup> F<sub>m</sub>(θ<sup>2</sup>T)</span> is formed in one pass, so even <code>erfc</code> and mixed kernels finish in a single contraction without calling the generated kernel twice.</li>
+          <li><strong>General isotropic two-body kernels (<code>core.kernel != nullptr</code>)</strong>: calls <code>kernel_core_integrals_phmd4</code> (<code>two_body_core.cpp</code>) and evaluates the Gaussian-type geminal (<code>cgtg</code> / <code>cgtg_x_coulomb</code> / <code>delcgtg2</code>), Slater-type geminal (<code>stg</code>), Yukawa kernel (<code>stg_x_coulomb</code>), contact kernel (<code>delta</code>), and interelectronic distance (<code>r12</code>) all with the PH+MD generated kernels for <span class="math">L ≤ 8</span> (<span class="math">L ≤ 7</span> with f shells).</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap section" id="pipeline" aria-labelledby="pipeline-title">
+      <h2 class="section-title" id="pipeline-title"><span class="sec-num">07</span>Execution flow of the back-rotation, spherical harmonic transformation, and GDSF cache</h2>
+      <div class="prose acc-prose">
+        <p>The execution pipeline from the point where a quartet enters <code>compute_quartet_phmd_d</code> (<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>src/engine/eri_quartet.cpp</code></a>) until it is written to the output buffer consists of the following five stages.</p>
+        <ol class="steps">
+          <li><div><strong>Canonical ordering and primitive-count-adaptive swap for symmetric types.</strong> <code>canonicalize_phmd</code> arranges the angular momenta so that <span class="math">l<sub>a</sub> ≥ l<sub>b</sub>, l<sub>c</sub> ≥ l<sub>d</sub>, l<sub>a</sub> + l<sub>b</sub> ≥ l<sub>c</sub> + l<sub>d</sub></span>. For symmetric quartets, whose bra and ket have the same angular momentum type, the side with more primitive pairs is automatically placed in the ket for small kernels, which rely mainly on ket-SIMD, and in the bra for large kernels.</div></li>
+          <li><div><strong>Pre-hashed shell UIDs and an 8-way AVX2 GDSF primitive-pair cache.</strong> <code>phmd_pool</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/pair_cache.cpp"><code>src/engine/pair_cache.cpp</code></a> builds an array of <code>PrimPairD</code> that stores <span class="math">(p, 1/p, β/p, c<sub>a</sub>c<sub>b</sub>K<sub>AB</sub>/p)</span> for each primitive pair (pairs with <code>|c<sub>a</sub>c<sub>b</sub>|K<sub>AB</sub> &lt; precision</code> are excluded) and reuses it, without any division, from a thread-local GDSF (Greedy-Dual-Size-Frequency) cache with an 8-way set-associative AVX2 tag search, keyed by the bijective pre-hashed UIDs of the shells.</div></li>
+          <li><div><strong>PH coordinate rotation and coplanar dispatch.</strong> <code>compute_ph_rotation</code> (or <code>QuartetPhCache</code> for derivatives) builds a <code>PhRotation</code>, and <code>dispatch_kernel_d_ph</code> calls the coplanar <code>PQy == 0</code> kernel if <span class="math">|PQ<sub>y</sub>| ≤ 10<sup>−13</sup></span> and the general 3D kernel otherwise, producing the output <code>rotated</code> in the rotated frame.</div></li>
+          <li><div><strong>Fused back-rotation, component normalization, and real spherical harmonic projection.</strong> For each shell axis, <code>apply_ph_transform_to_modes</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/axis_transform.cpp"><code>src/engine/axis_transform.cpp</code></a> (<code>apply_ph_transform_precomputed</code> when the derivative cache is used) first composes “the back-rotation to the original frame, <span class="math">D<sub>cart</sub>(R<sup>T</sup>)</span>,” “the component normalization correction for Cartesian functions,” and “the transformation to real spherical harmonics, <code>cart2pure</code> (when pure is requested)” into one small transformation matrix (<span class="math">5 × 6</span> for a <span class="math">d</span> shell, <span class="math">7 × 10</span> for an <span class="math">f</span> shell) and then applies it to the four axes in turn in a single pass. Within the scope of PH+MD (<span class="math">l ≤ 3</span>), the Cartesian array <code>rotated</code> is already in the L1 cache, so this one-pass fused transformation runs faster than the Wigner-<span class="math">D</span> scheme, which splits projection and rotation into two passes (used by PH-CYL Direct Rys at high angular momentum; see <a href="cylindrical-symmetry.html#rys-impl">Section 07 of the axial-symmetry page</a>).</div></li>
+          <li><div><strong>Reordering back to the input shell order.</strong> Only when canonical ordering swapped shells does <code>reorder_from_canonical_dims</code> transpose the result into the caller's <span class="math">(a, b, c, d)</span> order for output (if the quartet is already in canonical order, step 4 writes directly to the output buffer).</div></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap section" id="implementation" aria-labelledby="implementation-title">
+      <h2 class="section-title" id="implementation-title"><span class="sec-num">08</span>Implementation file map and references</h2>
+      <h3 class="acc-caption">Table 8-1. File layout of the PH+MD engine and code generator</h3>
+      <div class="table-wrap"><table class="acc-table" aria-label="Implementation files of the PH+MD engine and code generator">
+        <thead><tr><th scope="col">File</th><th scope="col">Main functions and roles</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a></th><td>PH frame construction <code>compute_ph_rotation</code> (Gram–Schmidt reorthogonalization, alignment of the degenerate azimuth), coplanarity test <code>centers_are_coplanar</code>, canonical ordering <code>canonicalize_phmd</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/pair_cache.cpp"><code>src/engine/pair_cache.cpp</code></a></th><td>Construction of the primitive-pair data <code>PrimPairD</code> by <code>build_phmd_pool</code>, and the pre-hashed UID + 8-way AVX2 GDSF thread-local cache</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_eri_simd.hpp"><code>src/engine/md_eri_simd.hpp</code></a></th><td><code>PhRotation</code> and <code>PhmdCoreParams</code>, the Coulomb / range-separated / general two-body kernel wrapper <code>boys_func_maybe_lr_phmd</code>, and integration of the auto-generated single / coplanar / pair dispatch</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>src/engine/eri_quartet.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>eri_dispatch.cpp</code></a></th><td>PH+MD single-quartet driver <code>compute_quartet_phmd_d</code>, derivative pair driver <code>compute_phmd_raised_lowered</code>, <code>QuartetPhCache</code>, and the cost-envelope selection against Direct Rys <code>prefer_phmd_quartet_k</code> (see <a href="eri-dispatch.html">the 28×28 dispatch table</a>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/axis_transform.cpp"><code>src/engine/axis_transform.cpp</code></a></th><td>One-pass fused transformation <code>apply_ph_transform_to_modes</code> and <code>apply_ph_transform_precomputed</code>, which precomposes the back-rotation, component normalization, and real spherical harmonic transformation into one matrix per shell and applies it to the four axes</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/generated/"><code>src/engine/generated/md_*_kern_ph_*.cpp</code></a></th><td>Generated C++ kernels for the 40 single-quartet types (14 general 3D TUs + 14 coplanar TUs) and the 60 derivative pairs (16 general TUs + 16 coplanar TUs) (regenerate with <code>python3 tools/regenerate.py</code>)</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/phmd_codegen/"><code>tools/phmd_codegen/</code></a></th><td>The code generator itself: <code>algebra.py</code> (integer polynomial expansion, Stage-1 CSE), <code>optimize.py</code> (ket DAG, Brayton–McMullen CSE, TSP/DP partitioning, TN-UV), <code>emit_cxx.py</code> and <code>emit_pair.py</code>, <code>verify.py</code> (SymPy cross-check), <code>manifest.py</code></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="prose acc-prose">
+        <h3>References</h3>
+        <ol>
+          <li>K. Ishimura, S. Nagase, <em>&ldquo;A new algorithm of two-electron repulsion integral calculations: a combination of Pople–Hehre and McMurchie–Davidson methods&rdquo;</em>, Theor. Chem. Acc. <strong>120</strong>, 185–189 (2008). DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>.</li>
+          <li>J. A. Pople, W. J. Hehre, <em>&ldquo;Computation of electron repulsion integrals involving contracted Gaussian basis functions&rdquo;</em>, J. Comput. Phys. <strong>27</strong>, 161–168 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90001-3">10.1016/0021-9991(78)90001-3</a>.</li>
+          <li>L. E. McMurchie, E. R. Davidson, <em>&ldquo;One- and two-electron integrals over Cartesian Gaussian functions&rdquo;</em>, J. Comput. Phys. <strong>26</strong>, 218–231 (1978). DOI: <a href="https://doi.org/10.1016/0021-9991(78)90092-X">10.1016/0021-9991(78)90092-X</a>.</li>
+          <li>R. K. Brayton, C. McMullen, <em>&ldquo;The decomposition and factorization of Boolean expressions&rdquo;</em>, Proc. IEEE Int. Symp. Circuits Syst. (ISCAS), 49–54 (1982).</li>
+        </ol>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="mcmurchie-davidson.html"><span class="page-nav-label">← Previous note</span><span class="page-nav-title">Molecular integrals and derivatives by the McMurchie–Davidson method</span></a>
+        <a class="page-nav-next" href="cylindrical-symmetry.html"><span class="page-nav-label">Next note →</span><span class="page-nav-title">Reducing independent components with the axial symmetry of the Pople–Hehre rotation</span></a>
+      </nav>
+    </div>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -2,6 +2,11 @@
 (() => {
   "use strict";
 
+  // ボタンの文言はページの言語（html の lang 属性）に合わせる
+  const labels = document.documentElement.lang === "en"
+    ? { copy: "Copy", copied: "Copied", failed: "Copy failed" }
+    : { copy: "コピー", copied: "コピーしました", failed: "コピーできませんでした" };
+
   const copyText = async (text) => {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(text);
@@ -32,18 +37,18 @@
     const button = document.createElement("button");
     button.type = "button";
     button.className = "code-copy";
-    button.textContent = "コピー";
+    button.textContent = labels.copy;
     button.setAttribute("aria-live", "polite");
     let timer = 0;
     button.addEventListener("click", async () => {
       try {
         await copyText(pre.textContent);
-        button.textContent = "コピーしました";
+        button.textContent = labels.copied;
       } catch {
-        button.textContent = "コピーできませんでした";
+        button.textContent = labels.failed;
       }
       clearTimeout(timer);
-      timer = setTimeout(() => { button.textContent = "コピー"; }, 2000);
+      timer = setTimeout(() => { button.textContent = labels.copy; }, 2000);
     });
     const head = block.querySelector(":scope > .code-head");
     (head ?? block).append(button);

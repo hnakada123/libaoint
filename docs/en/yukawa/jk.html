@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Building a screened exchange matrix from Yukawa potential integrals | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../yukawa/jk.html">
+  <link rel="alternate" hreflang="en" href="jk.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../yukawa/jk.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#two-electron">Yukawa potential</a></li>
+              <li aria-current="page">Integral values</li>
+            </ol>
+          </nav>
+          <nav aria-label="Yukawa potential guides">
+            <ol class="pager">
+              <li><a href="jk.html" aria-label="Derivative order 0: Building a screened exchange matrix from Yukawa potential integrals" aria-current="page">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Accumulating first derivatives of Yukawa potential integrals into the gradient">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Accumulating second derivatives of Yukawa potential integrals into the Hessian">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Yukawa potential · Integral values</p>
+        <h1>Building a screened exchange matrix from Yukawa potential integrals</h1>
+        <p class="lead">The Yukawa potential exp(−ζr)/r is the Coulomb interaction 1/r attenuated (screened) exponentially beyond a distance of about 1/ζ. It is used for the exchange matrices of Yukawa-type range-separated hybrid functionals (CAMY-B3LYP, LCY-PBE, and others) and for the intermediates of F12 methods.
+          This page explains how to pass the parameter ζ to <code class="libaoint-api">Operator::yukawa</code>, the Schwarz bounds, how to form the long-range part, and how to build the exchange matrix of a Yukawa-type range-separated functional, with H₂O / STO-3G as the example.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">(ab | exp(−ζr<sub>12</sub>)/r<sub>12</sub> | cd)</span>
+        <span class="math">= ∫∫ a(r<sub>1</sub>) b(r<sub>1</sub>) exp(−ζ|r<sub>1</sub> − r<sub>2</sub>|) / |r<sub>1</sub> − r<sub>2</sub>| c(r<sub>2</sub>) d(r<sub>2</sub>) dr<sub>1</sub> dr<sub>2</sub></span>
+        <p>The integral obtained by multiplying 1/r<sub>12</sub> in the electron repulsion integral by the factor exp(−ζr<sub>12</sub>) (chemists' notation; ζ ≥ 0 is in units of bohr<sup>−1</sup>). For ζ = 0 it is the same as the electron repulsion integral.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#kernels"><span class="toc-num">02</span>Operators and the parameter ζ</a></li>
+        <li><a href="#screening"><span class="toc-num">03</span>Schwarz bounds</a></li>
+        <li><a href="#sample"><span class="toc-num">04</span>Sample code</a></li>
+        <li><a href="#dft"><span class="toc-num">05</span>Yukawa-type range-separated functionals</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>Algorithm</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>The choice of shell quartets, the output order, and the eightfold symmetry are the same as for <a href="../eri/jk.html">electron repulsion integrals</a>. The only differences are the operator used when creating the <code class="libaoint-api">Evaluator</code> and the Schwarz bound table, and the ζ passed as the parameter.</p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>).</li>
+        <li>Build the Schwarz bound table for the same ζ with <code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::yukawa</span>, 0, zeta)</code> (<a href="#screening">Section 03</a>).</li>
+        <li>Create <code><span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::yukawa</span>, 0, 0.0, zeta)</code> and attach the table with <code class="libaoint-api">set_schwarz_bounds</code>. The fifth argument is ζ as a double (<a href="#kernels">Section 02</a>).</li>
+        <li>Call <code class="libaoint-api">compute2</code> for each unique shell quartet and accumulate into J and K (<a href="../eri/jk.html#symmetry">Section 03 of the electron repulsion integral page</a>).</li>
+      </ol>
+      <p>To accumulate the quartet integrals into J and K, you can use <code>add_jk_quartet</code> and <code>build_jk</code> from the electron repulsion integral page unchanged.</p>
+
+      <h2 id="kernels"><span class="sec-num">02</span>Operators and the parameter ζ</h2>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Operator (<code class="libaoint-api">Operator::</code>)</th><th scope="col">Kernel (when ζ = 0)</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code class="libaoint-api">yukawa</code></th><td>exp(−ζr<sub>12</sub>)/r<sub>12</sub> (1/r<sub>12</sub>)</td></tr>
+          <tr><th scope="row"><code class="libaoint-api">stg</code></th><td>exp(−ζr<sub>12</sub>) (1)</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <ul>
+        <li><strong>Two names</strong>: <code class="libaoint-api">Operator::yukawa</code> is an alias of <code class="libaoint-api">Operator::stg_x_coulomb</code>; they are the same operator. <a href="../stg/f12.html">The Slater-type geminal page</a> writes it as <code class="libaoint-api">stg_x_coulomb</code>.
+          With either name, pass ζ as a double in the fifth argument. The <code class="libaoint-api">stg</code> row of the table is the Slater-type kernel, listed alongside to show how the two are related.</li>
+        <li><strong>Type and range of ζ</strong>: ζ is a double, in units of bohr<sup>−1</sup>. It must be a finite value of 0 or greater; if you pass a negative value, NaN, or infinity, both the constructor and <code class="libaoint-api">set_params</code> throw <code>std::invalid_argument</code>. If you pass an integer, it is converted to double.</li>
+        <li><strong>Do not omit ζ</strong>: if you omit the parameter, ζ = 0 and the integrals are the same as for 1/r (for H₂O with cc-pVDZ, the difference from the electron repulsion integrals is at most 7 × 10<sup>−16</sup>). No error is raised, so always pass ζ.</li>
+        <li><strong>Limits of ζ</strong>: for small ζ, exp(−ζr)/r = 1/r − ζ + ζ<sup>2</sup>r/2 − …, so the integrals approach (ab|cd) − ζ S<sub>ab</sub>S<sub>cd</sub> + (ζ<sup>2</sup>/2)(ab|r<sub>12</sub>|cd) (S is the overlap integral).
+          For large ζ, the integral of the kernel, ∫ exp(−ζr)/r dr = 4π/ζ<sup>2</sup>, concentrates at a single point, and the integrals approach the <a href="../delta/contact.html">contact-kernel</a> value (4π/ζ<sup>2</sup>)(ab|δ(r<sub>12</sub>)|cd). For H₂O with STO-3G and cc-pVDZ, the relative difference is 2 × 10<sup>−2</sup> at ζ = 100 and 2 × 10<sup>−4</sup> at ζ = 1000, decreasing in proportion to 1/ζ<sup>2</sup>.</li>
+        <li><strong>Long-range part</strong>: (1 − exp(−ζr))/r is a long-range kernel that takes the finite value ζ at r = 0 and approaches 1/r at large r. There is no dedicated operator for it, so form it as the difference between the 1/r and Yukawa-type integrals (for J and K, as the difference of the matrices).</li>
+        <li><strong>Difference from the erfc kernel</strong>: the short-range kernel erfc(ωr)/r of <a href="../rscoulomb/jk.html">range-separated Coulomb</a> decays like exp(−ω<sup>2</sup>r<sup>2</sup>) at large r and goes to 0 faster than the Yukawa-type exp(−ζr).
+          The integral of the kernel is 4π/ζ<sup>2</sup> for the Yukawa type and π/ω<sup>2</sup> for erfc; the two are equal when ζ = 2ω. The same numerical value of ζ and ω does not mean the same screening strength.</li>
+        <li><strong>Relation to the Slater type</strong>: because <span class="math">exp(−ζr) = −∂/∂ζ [exp(−ζr)/r]</span>, the integrals of <code class="libaoint-api">Operator::stg</code> are the Yukawa-type integrals differentiated with respect to ζ, with the sign changed (<a href="../stg/f12.html#kernels">Section 02 of the Slater-type geminal page</a>).</li>
+        <li><strong>Changing ζ</strong>: you can change it with <code>ev.<span class="libaoint-api">set_params</span>(zeta)</code>. Changing to a different ζ detaches the Schwarz bound table that was attached (<a href="#screening">Section 03</a>). Passing the same ζ does not detach it.</li>
+        <li><strong>Three-center and two-center</strong>: if you specify the form in the last argument, as in <code><span class="libaoint-api">Evaluator</span>(aux, context, <span class="libaoint-api">Operator::yukawa</span>, 0, 0.0, zeta, <span class="libaoint-api">BraKet::xs_xx</span>)</code>, you can also compute the three-center integrals (P|exp(−ζr<sub>12</sub>)/r<sub>12</sub>|cd) and the two-center integrals (<code class="libaoint-api">BraKet::xs_xs</code>).</li>
+        <li><strong>Derivatives</strong>: an <code class="libaoint-api">Evaluator</code> of derivative order 1 or 2 can be created with the same ζ. The number of shell sets (12 and 78) and their order are the same as for the <a href="../eri/deriv1.html#layout">first derivatives of electron repulsion integrals</a> and their <a href="../eri/deriv2.html#layout">second derivatives</a>. How to accumulate them into the gradient and the Hessian is explained on the <a href="deriv1.html">first-derivative</a> and <a href="deriv2.html">second-derivative</a> pages.</li>
+        <li><strong>Calling from C</strong>: create the evaluator with <code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_STG_X_COULOMB</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 0, 0.0)</code> and pass ζ with <code><span class="libaoint-api">libaoint_evaluator_set_omega</span>(ev, zeta)</code>.
+          The name says ω, but the function sets the operator's scalar parameter, so ζ is passed with it as well. A negative ζ returns <code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code>. When the Yukawa-type J and K of the sample in <a href="#sample">Section 04</a> were built from C, all the digits shown agreed.</li>
+      </ul>
+
+      <h2 id="screening"><span class="sec-num">03</span>Schwarz bounds</h2>
+      <p>The Fourier transform of the kernel exp(−ζr)/r, 4π/(k<sup>2</sup> + ζ<sup>2</sup>), is positive, so for any ζ the same Cauchy–Schwarz inequality as for electron repulsion integrals, |(ij|kl)| ≤ √(ij|ij) · √(kl|kl), holds.</p>
+      <ul>
+        <li><strong>Build it with the same operator and ζ</strong>: as in <code><span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::yukawa</span>, 0, zeta)</code>, build the table with the same operator and ζ as the <code class="libaoint-api">Evaluator</code>.
+          Passing a table for a different ζ, a 1/r table, or a <code class="libaoint-api">stg</code> table to <code class="libaoint-api">set_schwarz_bounds</code> throws <code>std::invalid_argument</code>.</li>
+        <li><strong>Effect of skipping</strong>: for six H₂O molecules (STO-3G, 30 shells, 108,345 unique quartets) with ζ = 0.34, the quartets remaining at cutoff = 10<sup>−12</sup>, 10<sup>−10</sup>, and 10<sup>−8</sup> numbered 79,175, 68,125, and 54,338,
+          and the maximum differences from the J and K computed without skipping were 8.5 × 10<sup>−13</sup>, 1.3 × 10<sup>−10</sup>, and 9.5 × 10<sup>−9</sup> (for 1/r: 79,760, 69,053, and 55,718 quartets).</li>
+        <li><strong>Decay with distance</strong>: when the two pairs are far apart, Yukawa-type integrals decrease like exp(−ζR)/R with the distance R. The Schwarz bound does not use this decay.
+          For the same six H₂O molecules, the quartets whose largest integral is at least 10<sup>−12</sup> in absolute value number 72,530 for ζ = 0.34 and 52,927 for ζ = 2, whereas the quartets remaining under the Schwarz bound with cutoff = 10<sup>−12</sup> numbered 79,175 and 76,381.</li>
+        <li><strong>precision</strong>: skipping primitive pairs with precision, the fourth argument of the <code class="libaoint-api">Evaluator</code> (<a href="../eri/jk.html#screening">Section 04 of the electron repulsion integral page</a>), is also available. For the same six H₂O molecules with ζ = 0.34, precision = 10<sup>−14</sup> roughly halved the computation time, and the difference in J and K was 3 × 10<sup>−14</sup>.</li>
+        <li><strong>Combined exchange matrix</strong>: K<sub>x</sub> = α K + β K<sub>Y</sub> of <a href="#dft">Section 05</a> is built from two <code class="libaoint-api">Evaluator</code> objects, one for 1/r and one Yukawa-type, so attach to each a table for the same kernel.</li>
+        <li><strong>In C</strong>: build the table by passing ζ to <code><span class="libaoint-api">libaoint_schwarz_create_omega</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_STG_X_COULOMB</span>, 0, zeta, <span class="libaoint-api">LIBAOINT_CART_NORM_STANDARD</span>)</code>, and call <code class="libaoint-api">libaoint_evaluator_set_schwarz_bounds</code> after <code class="libaoint-api">libaoint_evaluator_set_omega</code>.
+          If you attach the table before setting ζ, it does not match the <code class="libaoint-api">Evaluator</code>, which still has ζ = 0, and <code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code> is returned. The same happens with a table from <code class="libaoint-api">libaoint_schwarz_create</code>, which takes no ζ (ζ = 0).</li>
+      </ul>
+
+      <h2 id="sample"><span class="sec-num">04</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html">Guide 03</a>, this sample builds the 1/r and Yukawa-type J and K with the CAMY-B3LYP parameters ζ = 0.34 bohr<sup>−1</sup>, α = 0.65, and β = −0.46.
+        The density matrix is the same as on the electron repulsion integral page, D<sub>μν</sub> = 1 / (1 + μ + ν).
+        It prints the Yukawa-type K and lists the two-electron energy terms of the long-range part and of the CAMY-B3LYP exchange kernel. Finally, it checks the values when ζ is omitted and when ζ is large. Save the following code as <code>yukawa_jk.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>yukawa_jk.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;numbers&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// add_jk_quartet and build_jk are the same as on the electron repulsion integral page (eri_jk.cpp).
+// Even when the kernel changes, the output order and the eightfold symmetry are the same as for 1/r
+// Accumulate the integrals buf of the shell quartet (ij|kl) into J and K.
+//   J_μν = Σ_λσ (μν|λσ) D_λσ,   K_μν = Σ_λσ (μλ|νσ) D_λσ
+// (ij|kl) must be a unique quartet under the eightfold symmetry (i ≥ j, k ≥ l, pair (i, j) ≥ pair (k, l))
+void add_jk_quartet(const <span class="libaoint-api">BasisContext</span>&amp; ctx, int i, int j, int k, int l, const double* buf,
+                    const std::vector&lt;double&gt;&amp; D, std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    // Number of permuted quartets that this quartet represents (degeneracy factor)
+    const double deg = (i == j ? 1.0 : 2.0) * (k == l ? 1.0 : 2.0)
+                     * (i == k &amp;&amp; j == l ? 1.0 : 2.0);
+    const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+    const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+    const std::size_t ok = ctx.<span class="libaoint-api">shell_bf_offset</span>(k), nk = ctx.<span class="libaoint-api">shell_size</span>(k);
+    const std::size_t ol = ctx.<span class="libaoint-api">shell_bf_offset</span>(l), nl = ctx.<span class="libaoint-api">shell_size</span>(l);
+    std::size_t idx = 0;    // index into buf: ((a·nj + b)·nk + c)·nl + d
+    for (std::size_t a = 0; a &lt; ni; ++a) {
+        for (std::size_t b = 0; b &lt; nj; ++b) {
+            for (std::size_t c = 0; c &lt; nk; ++c) {
+                for (std::size_t d = 0; d &lt; nl; ++d, ++idx) {
+                    const std::size_t m = oi + a, n = oj + b, r = ok + c, s = ol + d;
+                    // Add each of the eight permutations of (mn|rs) with weight deg / 8
+                    const double v = deg / 8.0 * buf[idx];
+                    J[m * nbf + n] += 2.0 * v * D[r * nbf + s];
+                    J[n * nbf + m] += 2.0 * v * D[r * nbf + s];
+                    J[r * nbf + s] += 2.0 * v * D[m * nbf + n];
+                    J[s * nbf + r] += 2.0 * v * D[m * nbf + n];
+                    K[m * nbf + r] += v * D[n * nbf + s];
+                    K[r * nbf + m] += v * D[n * nbf + s];
+                    K[m * nbf + s] += v * D[n * nbf + r];
+                    K[s * nbf + m] += v * D[n * nbf + r];
+                    K[n * nbf + r] += v * D[m * nbf + s];
+                    K[r * nbf + n] += v * D[m * nbf + s];
+                    K[n * nbf + s] += v * D[m * nbf + r];
+                    K[s * nbf + n] += v * D[m * nbf + r];
+                }
+            }
+        }
+    }
+}
+
+// Build J and K from a symmetric density matrix D. Quartets whose Schwarz bound is below cutoff are skipped
+int build_jk(const <span class="libaoint-api">Evaluator</span>&amp; eri, const std::vector&lt;double&gt;&amp; D, double cutoff,
+             std::vector&lt;double&gt;&amp; J, std::vector&lt;double&gt;&amp; K)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = eri.<span class="libaoint-api">bra_basis</span>();
+    J.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    K.assign(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; buf(eri.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    int computed = 0;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            for (int k = 0; k &lt;= i; ++k) {
+                for (int l = 0; l &lt;= (k == i ? j : k); ++l) {
+                    if (eri.<span class="libaoint-api">compute2</span>(i, j, k, l, buf.data(), ws, cutoff)) {
+                        add_jk_quartet(ctx, i, j, k, l, buf.data(), D, J, K);
+                        ++computed;
+                    }    // when false, the bound is below cutoff and buf is not written
+                }
+            }
+        }
+    }
+    return computed;
+}
+
+void print_matrix(const char* name, const std::vector&lt;double&gt;&amp; M, std::size_t nbf)
+{
+    std::printf("%s\n", name);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            std::printf("%10.6f", M[m * nbf + n]);
+        }
+        std::printf("\n");
+    }
+}
+
+double max_diff(const std::vector&lt;double&gt;&amp; A, const std::vector&lt;double&gt;&amp; B)
+{
+    double d = 0.0;
+    for (std::size_t x = 0; x &lt; A.size(); ++x) {
+        d = std::max(d, std::fabs(A[x] - B[x]));
+    }
+    return d;
+}
+
+// Print the two-electron energy terms ½ tr(DJ) and ¼ tr(DK) of one kernel on one line
+void print_energies(const char* name, const std::vector&lt;double&gt;&amp; D, const std::vector&lt;double&gt;&amp; J,
+                    const std::vector&lt;double&gt;&amp; K)
+{
+    double ej = 0.0, ek = 0.0;
+    for (std::size_t x = 0; x &lt; D.size(); ++x) {
+        ej += 0.5 * D[x] * J[x];
+        ek += 0.25 * D[x] * K[x];
+    }
+    std::printf("%-30s %14.10f %13.10f\n", name, ej, ek);
+}
+
+int main()
+{
+    const <span class="libaoint-api">BasisContext</span> context = make_context(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+
+    // Parameters of CAMY-B3LYP (hyb_gga_xc_camy_b3lyp in libxc).
+    // The Yukawa screening parameter ζ [bohr^-1] and the coefficients α, β of the exchange matrix K_x = α K + β K_Y
+    const double zeta = 0.34, alpha = 0.65, beta = -0.46;
+
+    // For each kernel, attach a Schwarz bound table built with the same kernel and the same parameters
+    const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 0);
+    <span class="libaoint-api">Evaluator</span> eri(context, <span class="libaoint-api">Operator::coulomb</span>);                       // 1/r
+    eri.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds);
+
+    const <span class="libaoint-api">SchwarzBounds</span> bounds_y(context, <span class="libaoint-api">Operator::yukawa</span>, 0, zeta);
+    <span class="libaoint-api">Evaluator</span> yukawa(context, <span class="libaoint-api">Operator::yukawa</span>, 0, 0.0, zeta);      // exp(−ζr)/r
+    yukawa.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds_y);
+
+    // For comparison, the short-range kernel replaced by the error-function kernel erfc(ωr)/r (ω = ζ)
+    const <span class="libaoint-api">SchwarzBounds</span> bounds_c(context, <span class="libaoint-api">Operator::erfc_coulomb</span>, 0, zeta);
+    <span class="libaoint-api">Evaluator</span> erfc(context, <span class="libaoint-api">Operator::erfc_coulomb</span>, 0, 0.0, zeta);
+    erfc.<span class="libaoint-api">set_schwarz_bounds</span>(&amp;bounds_c);
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t n = 0; n &lt; nbf; ++n) {
+            D[m * nbf + n] = 1.0 / static_cast&lt;double&gt;(1 + m + n);
+        }
+    }
+
+    std::vector&lt;double&gt; J, K, J_y, K_y, J_c, K_c;
+    build_jk(eri, D, 1e-12, J, K);
+    build_jk(yukawa, D, 1e-12, J_y, K_y);
+    build_jk(erfc, D, 1e-12, J_c, K_c);
+    print_matrix("K_Y (exp(-zeta r)/r)", K_y, nbf);
+
+    // The long-range part (1 − exp(−ζr))/r is the difference from 1/r.
+    // The CAMY-B3LYP exchange kernel is α/r + β exp(−ζr)/r
+    std::vector&lt;double&gt; J_lr(nbf * nbf), K_lr(nbf * nbf), J_x(nbf * nbf), K_x(nbf * nbf);
+    std::vector&lt;double&gt; J_xc(nbf * nbf), K_xc(nbf * nbf);
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        J_lr[x] = J[x] - J_y[x];
+        K_lr[x] = K[x] - K_y[x];
+        J_x[x] = alpha * J[x] + beta * J_y[x];
+        K_x[x] = alpha * K[x] + beta * K_y[x];
+        J_xc[x] = alpha * J[x] + beta * J_c[x];
+        K_xc[x] = alpha * K[x] + beta * K_c[x];
+    }
+
+    std::printf("\nzeta = %.2f, alpha = %.2f, beta = %.2f\n", zeta, alpha, beta);
+    std::printf("%-30s %14s %13s\n", "kernel", "1/2 tr(DJ)", "1/4 tr(DK)");
+    print_energies("1/r", D, J, K);
+    print_energies("exp(-zr)/r      short range", D, J_y, K_y);
+    print_energies("(1-exp(-zr))/r  long range", D, J_lr, K_lr);
+    print_energies("alpha/r + beta exp(-zr)/r", D, J_x, K_x);
+    print_energies("alpha/r + beta erfc(zr)/r", D, J_xc, K_xc);
+
+    // Check 1: omitting ζ gives ζ = 0 and the same integrals as 1/r
+    std::vector&lt;double&gt; J0, K0;
+    build_jk(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::yukawa</span>), D, 0.0, J0, K0);
+    std::printf("\nzeta omitted: max |J - J(1/r)| = %.1e, max |K - K(1/r)| = %.1e\n",
+                max_diff(J0, J), max_diff(K0, K));
+
+    // Check 2: for large ζ, exp(−ζr)/r approaches (4π/ζ²) δ(r)
+    const double zeta_big = 1000.0, scale = zeta_big * zeta_big / (4.0 * std::numbers::pi);
+    std::vector&lt;double&gt; J_b, K_b, J_d, K_d;
+    build_jk(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::yukawa</span>, 0, 0.0, zeta_big), D, 0.0, J_b, K_b);
+    build_jk(<span class="libaoint-api">Evaluator</span>(context, <span class="libaoint-api">Operator::delta</span>), D, 0.0, J_d, K_d);
+    for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+        K_b[x] *= scale;
+        J_b[x] *= scale;
+    }
+    std::printf("zeta = %.0f, scaled by zeta^2/(4 pi):\n", zeta_big);
+    print_energies("exp(-zr)/r", D, J_b, K_b);
+    print_energies("delta(r)", D, J_d, K_d);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const SchwarzBounds bounds_y(context, Operator::yukawa, 0, zeta)</code></dt>
+        <dd>Builds the Schwarz bound table for the Yukawa-type kernel. The ζ in the fourth argument must have the same value as for the <code class="libaoint-api">Evaluator</code>.</dd>
+
+        <dt><code>Evaluator yukawa(context, Operator::yukawa, 0, 0.0, zeta)</code></dt>
+        <dd>Creates the <code class="libaoint-api">Evaluator</code> for the Yukawa-type kernel. The fifth argument is ζ as a double.</dd>
+
+        <dt><code>K_x[x] = alpha * K[x] + beta * K_y[x]</code></dt>
+        <dd>The exchange matrix of the CAMY-B3LYP exchange kernel α/r + β exp(−ζr)/r. The kernel is 1/r scaled by a fraction of α + β = 0.19 at r = 0 and of α = 0.65 at large r.</dd>
+
+        <dt><code>Evaluator erfc(context, Operator::erfc_coulomb, 0, 0.0, zeta)</code></dt>
+        <dd>For comparison, replaces the short-range kernel with erfc(ζr)/r while keeping the same coefficients (<a href="#dft">Section 05</a>).</dd>
+
+        <dt><code>Evaluator(context, Operator::yukawa)</code></dt>
+        <dd>An <code class="libaoint-api">Evaluator</code> with the parameter omitted, which gives ζ = 0. It should produce the same J and K as 1/r.</dd>
+
+        <dt><code>Evaluator(context, Operator::delta)</code></dt>
+        <dd>The <code class="libaoint-api">Evaluator</code> for the contact kernel δ(r<sub>12</sub>). Its values are compared with the Yukawa-type values at ζ = 1000 multiplied by ζ<sup>2</sup>/(4π).</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Put <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>yukawa_jk.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude yukawa_jk.cpp build/libaoint.a -pthread -o yukawa_jk
+./yukawa_jk</code></pre>
+      <h3>Results</h3>
+      <pre><code>K_Y (exp(-zeta r)/r)
+  5.291157  1.352500  0.354645  0.275411  0.263712  0.493380  0.393816
+  1.352500  0.763616  0.316421  0.266761  0.278214  0.414759  0.275159
+  0.354645  0.316421  0.295835  0.096195  0.102961  0.159220  0.116778
+  0.275411  0.266761  0.096195  0.288972  0.094867  0.218597  0.052553
+  0.263712  0.278214  0.102961  0.094867  0.300007  0.212776  0.146242
+  0.493380  0.414759  0.159220  0.218597  0.212776  0.356215  0.160506
+  0.393816  0.275159  0.116778  0.052553  0.146242  0.160506  0.162826
+
+zeta = 0.34, alpha = 0.65, beta = -0.46
+kernel                             1/2 tr(DJ)    1/4 tr(DK)
+1/r                              5.7351794822  2.5547356307
+exp(-zr)/r      short range      4.7688423811  2.1710921592
+(1-exp(-zr))/r  long range       0.9663371011  0.3836434715
+alpha/r + beta exp(-zr)/r        1.5341991681  0.6618757667
+alpha/r + beta erfc(zr)/r        1.6529301405  0.7074571829
+
+zeta omitted: max |J - J(1/r)| = 0.0e+00, max |K - K(1/r)| = 0.0e+00
+zeta = 1000, scaled by zeta^2/(4 pi):
+exp(-zr)/r                      10.5859858053  5.2929905459
+delta(r)                        10.5880325275  5.2940162637</code></pre>
+      <p>The 1/r row has the same values as on the electron repulsion integral page. Of the 1/r exchange term 2.555, 2.171 (85%) comes from the short-range part exp(−ζr)/r. The last row replaces the short-range kernel with erfc(ζr)/r; its ¼ tr(DK) is about 7% larger than in the Yukawa-type row.
+        The J and K from the <code class="libaoint-api">Evaluator</code> with ζ omitted are the same as for 1/r; the difference was 0. The Yukawa-type values at ζ = 1000 multiplied by ζ<sup>2</sup>/(4π) agree with the contact-kernel values to a relative difference of about 2 × 10<sup>−4</sup>. The printed values vary with the environment.</p>
+      <ul>
+        <li><strong>Comparison with libint2</strong>: against <code>Operator::yukawa</code> of libint2 (2.14.1), all four-center integrals agreed to within 4 × 10<sup>−14</sup> for H₂O with STO-3G and cc-pVDZ at ζ = 0.34–20.
+          The differences in the three-center and two-center integrals grow with ζ; at ζ = 20 they were 2.8 × 10<sup>−13</sup> for three-center and 1.9 × 10<sup>−12</sup> for two-center (6 × 10<sup>−11</sup> times the value).</li>
+        <li><strong>Comparison with multiprecision numerical integration</strong>: when the elements with the largest differences among the three-center and two-center integrals at ζ = 5 and 20 (all between s-type functions) were computed by 40-digit numerical integration (mpmath) using the Fourier transform of the kernel, libaoint agreed to a relative difference of about 10<sup>−16</sup>; the differences were errors in libint2.</li>
+      </ul>
+
+      <h2 id="dft"><span class="sec-num">05</span>Yukawa-type range-separated hybrid functionals</h2>
+      <p>Yukawa-type range-separated hybrid functionals (the CAMY and LCY types) use the exchange kernel α/r + β exp(−ζr)/r instead of the erf and erfc kernels of the <a href="../rscoulomb/jk.html#dft">CAM type</a>. The Fock matrix of a closed-shell Kohn–Sham calculation is as follows.</p>
+      <p class="formula">K<sub>x</sub> = α K + β K<sub>Y</sub><br>F = H + J − ½ K<sub>x</sub> + V<sub>xc</sub><br>E<sub>x</sub><sup>HF</sup> = −¼ tr(DK<sub>x</sub>)</p>
+      <p>K<sub>Y</sub> is the Yukawa-type exchange matrix and V<sub>xc</sub> is the DFT exchange–correlation potential. J remains that of 1/r. The fraction of HF exchange is α + β at r = 0 and α at large r. The parameters of the Yukawa-type functionals in libxc are as follows (ζ is in units of bohr<sup>−1</sup>).</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Functional</th><th scope="col">ζ</th><th scope="col">α</th><th scope="col">β</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">CAMY-B3LYP</th><td>0.34</td><td>0.65</td><td>−0.46</td></tr>
+          <tr><th scope="row">CAMY-BLYP</th><td>0.44</td><td>1.0</td><td>−0.8</td></tr>
+          <tr><th scope="row">LCY-BLYP</th><td>0.75</td><td>1.0</td><td>−1.0</td></tr>
+          <tr><th scope="row">LCY-PBE</th><td>0.75</td><td>1.0</td><td>−1.0</td></tr>
+          <tr><th scope="row">CAMY-PBEh</th><td>0.7</td><td>0.2</td><td>0.8</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>The values are the (ω, α, β) returned by <code>xc_hyb_cam_coef</code> in libxc (7.0.0); the ω of libxc is the ζ used here. The libxc names are hyb_gga_xc_ followed by the name in lowercase (for example, hyb_gga_xc_camy_b3lyp), and they carry the flag <code>XC_FLAGS_HYB_CAMY</code>, which indicates Yukawa-type range separation. The short-range (r = 0) fraction of HF exchange, α + β, is 0.19 for CAMY-B3LYP, 0.2 for CAMY-BLYP, 0 for the LCY type, and 1 for CAMY-PBEh.</p>
+      <ul>
+        <li><strong>Do not confuse it with the CAM type</strong>: the α and β of CAMY-B3LYP are the same as those of CAM-B3LYP, but ζ = 0.34 is a different quantity from the ω of erfc (<a href="#kernels">Section 02</a>). As the last row of the sample shows, using the erfc kernel with the same coefficients changes the exchange term by about 7%.</li>
+        <li><strong>Handling in PySCF</strong>: PySCF (2.12.1) accepts names such as CAMY_B3LYP and reads (ω, α, β) from libxc, but it builds the long-range part of the exchange matrix with the error-function kernel erf(ωr)/r. The HF exchange part then has the same kernel as the last row of the sample (α/r + β erfc(ζr)/r), not the Yukawa-type one.</li>
+        <li><strong>Unrestricted (UKS)</strong>: build K<sub>x</sub><sup>α</sup> and K<sub>x</sub><sup>β</sup> from the density matrix of each spin, and set F<sup>α</sup> = H + J − K<sub>x</sub><sup>α</sup> + V<sub>xc</sub><sup>α</sup>.</li>
+        <li><strong>Computation time</strong>: for three H₂O molecules (cc-pVDZ, 36 shells), the time to build J and K from the integrals of all quartets, relative to 1/r taken as 1, was 3.3 for the Yukawa-type kernel at ζ = 0.34 and 0.75, 4.3 at ζ = 5, and 1.35 for the erfc kernel (ω = 0.34) (minimum of three measurements; this varies with the environment).</li>
+        <li><strong>F12 methods</strong>: for the correlation factor f<sub>12</sub> = −exp(−γr<sub>12</sub>)/γ, the V intermediate ⟨ij|f<sub>12</sub>/r<sub>12</sub>|kl⟩ is −1/γ times the Yukawa-type integral with ζ = γ (<a href="../stg/f12.html#f12">Section 05 of the Slater-type geminal page</a>).</li>
+        <li><strong>Energy gradient</strong>: the derivative of the exchange term uses the first derivatives of the 1/r and Yukawa-type integrals. The order of the shell sets and the way to accumulate them are the same as for the <a href="../eri/deriv1.html">first derivatives of electron repulsion integrals</a>; the exchange term merely carries the coefficients α and β (<a href="deriv1.html">the first-derivative page</a>).</li>
+      </ul>
+
+      <h2 id="algorithm"><span class="sec-num">06</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>If you only want to use libaoint, you can skip this section. Yukawa-type integrals are computed along the same McMurchie–Davidson scheme as <a href="../eri/jk.html#algorithm">electron repulsion integrals</a>; only the Boys-function part changes.
+        The notation is the same as on the electron repulsion integral page: ρ = pq/(p + q) and T = ρ|P − Q|<sup>2</sup>.</p>
+      <ol class="steps">
+        <li><div><strong>Yukawa-type auxiliary function.</strong> With U = ζ<sup>2</sup>/(4ρ), the method uses Ten-no's auxiliary function
+          <p class="formula">G<sub>m</sub>(T, U)<br>
+             = ∫<sub>0</sub><sup>1</sup> t<sup>2m</sup> exp(−Tt<sup>2</sup><br>
+              + U(1 − 1/t<sup>2</sup>)) dt</p>
+          and replaces the Boys function F<sub>m</sub>(T) in the 1/r formulas with G<sub>m</sub>(T, U). The recurrences and sums that follow are the same as for 1/r.
+          When the closed-form expression and when the recurrence is used for G<sub>m</sub> is explained in <a href="../stg/f12.html#algorithm">Section 06 of the Slater-type geminal page</a>.</div></li>
+        <li><div><strong>Handling ζ = 0.</strong> At U = 0, G<sub>m</sub> is the same as F<sub>m</sub>. For a ζ at which U becomes 0, the kernel is replaced by 1/r for the computation.</div></li>
+        <li><div><strong>Choosing the method.</strong> As for the Slater type, the integral values are computed with the PH+MD method within the range of the generated code, such as s, p, and d shells, and with the general McMurchie–Davidson method for angular momenta beyond that range.</div></li>
+      </ol>
+      <p>As a check, take the same two s-type functions a and b as on the electron repulsion integral page (exponent 1 bohr<sup>−2</sup>, 1 bohr apart) with ζ = 1.</p>
+      <ul>
+        <li>For (aa|bb), ρ = 1, T = 1, and U = 1/4, and (aa|bb) = ½ [e<sup>−3/4</sup> erfc(−1/2) − e<sup>5/4</sup> erfc(3/2)] ≈ 0.2999643112. This is 36% of the ζ = 0 (1/r) value erf(1) ≈ 0.8427.</li>
+        <li>For (ab|ab), T = 0 and there is a factor K<sub>AB</sub>K<sub>CD</sub> = e<sup>−1</sup>, so (ab|ab) = e<sup>−1</sup> [2/√π − e<sup>1/4</sup> erfc(1/2)] ≈ 0.1886076777. The libaoint values agree with both to within about 10<sup>−16</sup>.</li>
+      </ul>
+      <p>The implementation is in the following files.</p>
+      <ul>
+        <li><strong>From the operator to the kernel terms</strong>: <code>populate_two_body_operator</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine_params.cpp"><code>src/engine_params.cpp</code></a> (including the check of ζ).</li>
+        <li><strong>Yukawa-type G<sub>m</sub></strong>: <code>yukawa_core_integrals</code> in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/two_body_core.cpp"><code>src/engine/two_body_core.cpp</code></a>.</li>
+        <li><strong>General McMurchie–Davidson method</strong>: <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_general.cpp"><code>src/engine/md_general.cpp</code></a>.</li>
+      </ul>
+      <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_libint2_api_engine.cpp"><code>tests/test_libint2_api_engine.cpp</code></a> compares the Yukawa-type integrals of s-type functions with the closed-form expressions.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_api.cpp"><code>tests/test_api.cpp</code></a> checks that the Yukawa-type integrals with ζ = 0 agree with 1/r (derivative orders 0–2) and that two-center integrals over auxiliary-basis shells with ℓ = 7 can be computed.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> compares the integral values and first derivatives with libint2, and <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_derivatives.cpp"><code>tests/test_derivatives.cpp</code></a> compares the first and second derivatives with finite differences.
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_schwarz.cpp"><code>tests/test_schwarz.cpp</code></a> checks the Schwarz bounds.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../stg/f12.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Building F12 integrals from Slater-type geminal integrals without fitting</span></a>
+        <a class="page-nav-next" href="deriv1.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Accumulating first derivatives of Yukawa potential integrals into the gradient</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

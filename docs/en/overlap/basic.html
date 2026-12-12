@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Overlap integral of two s-type Gaussians | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../overlap/basic.html">
+  <link rel="alternate" hreflang="en" href="basic.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html" aria-current="true">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../overlap/basic.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+                <li><a href="../index.html">Home</a></li>
+                <li><a href="../overlap.html">Overlap integrals</a></li>
+              <li aria-current="page">Example 1</li>
+            </ol>
+          </nav>
+          <nav aria-label="Examples">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="Example 1: Overlap integral of two s-type Gaussians" aria-current="page">1</a></li>
+              <li><a href="sto-3g.html" aria-label="Example 2: H₂ with the STO-3G basis set">2</a></li>
+              <li><a href="6-31g-file.html" aria-label="Example 3: H₂ with a 6-31G basis set file">3</a></li>
+              <li><a href="6-31g-inline.html" aria-label="Example 4: H₂ with the 6-31G basis set given as arrays">4</a></li>
+              <li><a href="scf-integration.html" aria-label="Example 5: Computing the whole overlap matrix from an SCF program">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 1 · API (B)</p>
+        <h1>Overlap integral of two s-type Gaussians</h1>
+        <p class="lead">The overlap integral of real basis functions a and b is ⟨a | b⟩ = ∫ a(r) b(r) d³r.
+      Here, two normalized s-type Gaussians, both with exponent 1 bohr<sup>−2</sup>,
+      are placed 1 bohr apart on the x axis.</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+
+    <h2>Input data</h2>
+    <p>This example defines the basis functions in the code. The functions a and b have the same shape and differ only in their center coordinates.</p>
+    <div class="input-grid">
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">Input</th><th scope="col">Shell a</th><th scope="col">Shell b</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">Center coordinates (x, y, z) [bohr]</th><td class="sample-input">(0, 0, 0)</td><td class="sample-input">(1, 0, 0)</td></tr>
+        <tr><th scope="row">Primitive Gaussian exponent α [bohr<sup>−2</sup>]</th><td class="sample-input">1.0</td><td class="sample-input">1.0</td></tr>
+        <tr><th scope="row">Contraction coefficient</th><td class="sample-input">1.0</td><td class="sample-input">1.0</td></tr>
+        <tr><th scope="row">Angular momentum ℓ</th><td class="sample-input">0 (s-type)</td><td class="sample-input">0 (s-type)</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <figure class="diagram">
+      <svg viewBox="0 0 380 190" role="img" aria-label="Two s-type Gaussians a and b of the same shape placed at x = 0 and x = 1 bohr. The distance R between the centers is 1 bohr.">
+        <polyline points="20,148 28,147 37,145 46,142 54,138 62,133 71,127 80,119 88,110 96,99 105,87 114,76 122,64 130,54 139,47 148,42 156,40 164,42 173,47 182,54 190,64 198,76 207,87 215,99 224,110 232,119 241,127 250,133 258,138 266,142 275,145 284,147 292,148 300,149 309,149 318,150 326,150 334,150 343,150 352,150 360,150" fill="none" stroke="#1b4f95" stroke-width="2"/>
+        <polyline points="20,150 28,150 37,150 46,150 54,150 62,150 71,149 80,149 88,148 96,147 105,145 114,142 122,138 130,133 139,127 148,119 156,110 164,99 173,87 182,76 190,64 198,54 207,47 215,42 224,40 232,42 241,47 250,54 258,64 266,76 275,87 284,99 292,110 300,119 309,127 318,133 326,138 334,142 343,145 352,147 360,148" fill="none" stroke="#a14a15" stroke-width="2" stroke-dasharray="6 3"/>
+        <path d="M20 150H360M156 150v6M224 150v6" stroke="#7a8a90" stroke-width="1"/>
+        <path d="M156 26H224M156 21v10M224 21v10" stroke="#14232c" stroke-width="1"/>
+        <g font-family="'STIX Two Text', 'Cambria Math', serif" font-size="16">
+          <text x="174" y="17" fill="#14232c" font-style="italic">R = 1</text>
+          <text x="88" y="70" fill="#1b4f95" font-style="italic">a</text>
+          <text x="284" y="70" fill="#a14a15" font-style="italic">b</text>
+          <text x="151" y="174" fill="#25353d">0</text>
+          <text x="219" y="174" fill="#25353d">1</text>
+          <text x="318" y="174" fill="#25353d" font-style="italic">x / bohr</text>
+        </g>
+      </svg>
+    </figure>
+    </div>
+    <p>The exponent α determines the spatial extent of the Gaussian exp(−α|r − R|²), and the center R determines its position.
+      The contraction coefficients specify the weights with which the normalized primitive Gaussians are summed.</p>
+
+    <h2>Sample code</h2>
+    <p>Save the following code as <code>overlap.cpp</code>.</p>
+    <div class="code-key" role="group" aria-label="Code legend">
+      <span class="libaoint-api">libaoint API</span>
+      <span class="sample-input">input data and settings</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>overlap.cpp</span></div>
+    <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    <span class="libaoint-api">initialize</span>();
+
+    const <span class="libaoint-api">Shell::Contraction</span> <span class="sample-input">s{0, false, {1.0}}</span>;  // s-type, Cartesian, contraction coefficient 1
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">a{{1.0}, {s}, {0.0, 0.0, 0.0}}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">b{{1.0}, {s}, {1.0, 0.0, 0.0}}</span>;
+    <span class="libaoint-api">Engine</span> engine(<span class="libaoint-api">Operator::overlap</span>, <span class="sample-input">1, 0</span>);
+
+    const double saa = engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">a</span>)[0][0];
+    const double sab = engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>)[0][0];
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(10)
+              &lt;&lt; "S_aa = " &lt;&lt; saa &lt;&lt; '\n'
+              &lt;&lt; "S_ab = " &lt;&lt; sab &lt;&lt; '\n';
+
+    <span class="libaoint-api">finalize</span>();
+}</code></pre>
+    </div>
+    <h2>Arguments passed to libaoint</h2>
+    <dl class="args">
+      <dt><code><span class="libaoint-api">Shell::Contraction</span> <span class="sample-input">s{0, false, {1.0}}</span></code></dt>
+      <dd>The leading <code><span class="sample-input">0</span></code> is the angular momentum ℓ, and <code><span class="sample-input">false</span></code> is the
+        <code><span class="libaoint-api">pure</span></code> flag, which here selects Cartesian functions. The final <code><span class="sample-input">{1.0}</span></code> is the list of contraction coefficients:
+        pass one coefficient per primitive, in the same order as the exponents.</dd>
+
+      <dt><code><span class="libaoint-api">Shell</span> <span class="sample-input">b{{1.0}, {s}, {1.0, 0.0, 0.0}}</span></code></dt>
+      <dd>The first argument is the list of exponents, the second is the list of contractions, and the third is the center.
+        Shells a and b use the same contraction <code><span class="sample-input">s</span></code>. To change the distance between the centers,
+        change the x coordinate in the third argument of b. By default, <code><span class="libaoint-api">Shell</span></code> normalizes this s-type function.</dd>
+
+      <dt><code><span class="libaoint-api">Engine</span> engine(<span class="libaoint-api">Operator::overlap</span>, <span class="sample-input">1, 0</span>)</code></dt>
+      <dd><code><span class="libaoint-api">Operator::overlap</span></code> selects the overlap integral. The second argument, <code><span class="sample-input">1</span></code>, is
+        the largest number of primitives in any shell you use, and the third argument, <code><span class="sample-input">0</span></code>, is the maximum angular momentum.
+        The omitted fourth argument (the derivative order) defaults to 0, so the engine computes the integral values themselves.</dd>
+
+      <dt><code>engine.<span class="libaoint-api">compute</span>(<span class="sample-input">a</span>, <span class="sample-input">b</span>)[0][0]</code></dt>
+      <dd>The first argument is the bra shell and the second is the ket shell.
+        <code>(<span class="sample-input">a</span>, <span class="sample-input">a</span>)</code> computes ⟨a | a⟩, and <code>(<span class="sample-input">a</span>, <span class="sample-input">b</span>)</code> computes ⟨a | b⟩.
+        The first <code>[0]</code> selects the result buffer of the overlap integral, and the second <code>[0]</code> reads its first element.
+        In this example each shell has one basis function, so the result has one element.
+        For shells of p type or higher, the result is a row-major array of (number of components of a) × (number of components of b) elements
+        (see <a href="../overlap.html#conventions">“Order of results”</a>).
+        Because the buffer is reused by the next computation, the example copies each value into a <code>double</code>.</dd>
+
+      <dt><code><span class="libaoint-api">initialize</span>()</code> and <code><span class="libaoint-api">finalize</span>()</code></dt>
+      <dd>These are the libint2-compatible startup and shutdown calls. <code><span class="libaoint-api">finalize</span>()</code> resets settings such as diagnostic output and the ordering of spherical harmonics to their defaults and
+        frees the internal caches of the calling thread (scratch space and the like). libaoint's integral computation itself works without calling them.</dd>
+    </dl>
+
+    <h2 id="build">Build and run</h2>
+    <p>On Linux, put <code>overlap.cpp</code> in the root of the libaoint repository and
+      run the following commands in the same directory.</p>
+    <pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+cmake --build build --target libaoint --parallel
+c++ -std=c++20 -Iinclude overlap.cpp build/libaoint.a -pthread -o overlap
+./overlap</code></pre>
+
+    <h2>Results</h2>
+    <pre><code>S_aa = 1.0000000000
+S_ab = 0.6065306597</code></pre>
+    <p>The overlap of a normalized function with itself is 1. For two s-type Gaussians with the same exponent α
+      separated by a distance R, the overlap is exp(−αR²/2). In this example, ⟨a | b⟩ is exp(−½).</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="../overlap.html"><span class="page-nav-label">← Contents</span><span class="page-nav-title">Computing overlap integrals (contents)</span></a>
+        <a class="page-nav-next" href="sto-3g.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Example 2: H₂ with the STO-3G basis set</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

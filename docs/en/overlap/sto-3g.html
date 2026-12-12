@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Example: H₂ with the STO-3G basis set | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../overlap/sto-3g.html">
+  <link rel="alternate" hreflang="en" href="sto-3g.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html" aria-current="true">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../overlap/sto-3g.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+                <li><a href="../index.html">Home</a></li>
+                <li><a href="../overlap.html">Overlap integrals</a></li>
+              <li aria-current="page">Example 2</li>
+            </ol>
+          </nav>
+          <nav aria-label="Examples">
+            <ol class="pager">
+              <li><a href="basic.html" aria-label="Example 1: Overlap integral of two s-type Gaussians">1</a></li>
+              <li><a href="sto-3g.html" aria-label="Example 2: H₂ with the STO-3G basis set" aria-current="page">2</a></li>
+              <li><a href="6-31g-file.html" aria-label="Example 3: H₂ with a 6-31G basis set file">3</a></li>
+              <li><a href="6-31g-inline.html" aria-label="Example 4: H₂ with the 6-31G basis set given as arrays">4</a></li>
+              <li><a href="scf-integration.html" aria-label="Example 5: Computing the whole overlap matrix from an SCF program">5</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">EXAMPLE 2 · API (A)</p>
+        <h1>Example: H₂ with the STO-3G basis set</h1>
+        <p class="lead">In the Hartree–Fock method and Kohn–Sham density functional theory, molecular orbitals are expressed as linear combinations of the atomic-orbital basis functions χ<sub>μ</sub>.
+      The overlap matrix consists of the integrals <var>S</var><sub>μν</sub> = ⟨χ<sub>μ</sub> | χ<sub>ν</sub>⟩ over each pair of basis functions.
+      As long as the nuclear coordinates and the basis set are fixed, you can compute it once before the SCF iterations and use it in the generalized eigenvalue problem
+      <var>FC = SCε</var> of every iteration. <var>F</var> is the Fock or Kohn–Sham matrix,
+      each column of <var>C</var> holds the orbital coefficients, and <var>ε</var> is the diagonal matrix of orbital energies.</p>
+      </div>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+
+    <h2>STO-3G input and sample code</h2>
+    <p>The internuclear distance is 1.4 bohr, and each hydrogen atom carries one 1s basis function contracted from three primitive Gaussians.
+      This example passes the exponents and contraction coefficients directly in code, so it runs with libaoint alone. You do not need to install libint2 or prepare a basis set file.
+      The exponents and contraction coefficients are the STO-3G values (data version 0) from the <a href="https://www.basissetexchange.org/">Basis Set Exchange</a> (original paper: W. J. Hehre, R. F. Stewart, J. A. Pople, <em>J. Chem. Phys.</em> <strong>51</strong>, 2657 (1969)).
+      Save the following code as <code>h2_sto3g.cpp</code>.
+      <code><span class="libaoint-api">compute_matrix</span></code> assembles the 2 × 2 overlap matrix from all shell pairs.</p>
+    <div class="code-key" role="group" aria-label="Code legend">
+      <span class="libaoint-api">libaoint API</span>
+      <span class="sample-input">input data and settings</span>
+    </div>
+    <div class="code-block">
+      <div class="code-head"><span>h2_sto3g.cpp</span></div>
+    <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;cmath&gt;
+#include &lt;cstddef&gt;
+#include &lt;iomanip&gt;
+#include &lt;iostream&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    using namespace <span class="libaoint-api">libaoint</span>;
+    <span class="libaoint-api">initialize</span>();
+
+    const std::vector&lt;<span class="libaoint-api">Atom</span>&gt; <span class="sample-input">atoms</span>{
+        <span class="sample-input">{1, 0.0, 0.0, -0.7}</span>,  // H_A
+        <span class="sample-input">{1, 0.0, 0.0,  0.7}</span>   // H_B
+    };
+    // H STO-3G, Basis Set Exchange, data version 0 (Hehre et al., 1969, DOI 10.1063/1.1672392)
+    const std::vector&lt;double&gt; <span class="sample-input">exponents{3.42525091, 0.62391373, 0.16885540}</span>;
+    const std::vector&lt;double&gt; <span class="sample-input">coefficients{0.15432897, 0.53532814, 0.44463454}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">hydrogen_1s{exponents, {{0, false, coefficients}}, {0.0, 0.0, 0.0}}</span>;
+
+    std::vector&lt;std::vector&lt;<span class="libaoint-api">Shell</span>&gt;&gt; <span class="sample-input">shells_by_element</span>(<span class="sample-input">2</span>);  // the length is the largest Z + 1 (index 0 is unused)
+    <span class="sample-input">shells_by_element</span>[<span class="sample-input">1</span>].push_back(<span class="sample-input">hydrogen_1s</span>);  // the atomic number of hydrogen is 1
+    const <span class="libaoint-api">BasisSet</span> <span class="sample-input">basis</span>(<span class="sample-input">atoms</span>, <span class="sample-input">shells_by_element</span>, <span class="sample-input">"STO-3G"</span>, <span class="sample-input">true</span>);
+
+    const <span class="libaoint-api">BasisContext</span> context(<span class="sample-input">basis</span>);
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();
+    std::vector&lt;double&gt; S(nbf * nbf);
+    const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);
+    <span class="libaoint-api">Workspace</span> workspace;
+    overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);
+
+    std::cout &lt;&lt; std::fixed &lt;&lt; std::setprecision(8);
+    for (std::size_t mu = 0; mu &lt; nbf; ++mu) {
+        for (std::size_t nu = 0; nu &lt; nbf; ++nu) {
+            std::cout &lt;&lt; std::setw(12) &lt;&lt; S[mu * nbf + nu];
+        }
+        std::cout &lt;&lt; '\n';
+    }
+
+    // Normalize the symmetric bonding orbital of H₂, ψ = c (χ_A + χ_B).
+    const double s_ab = S[1];  // row 0, column 1
+    const double c = 1.0 / std::sqrt(2.0 * (1.0 + s_ab));
+    std::cout &lt;&lt; "c_A = c_B = " &lt;&lt; c &lt;&lt; '\n';
+    <span class="libaoint-api">finalize</span>();
+}</code></pre>
+    </div>
+    <h2>Build and run</h2>
+    <p>Build <code>build/<span class="libaoint-api">libaoint</span>.<span class="sample-input">a</span></code> in the repository root, then compile and run the sample.
+      <a href="basic.html#build">How to build libaoint</a></p>
+    <pre><code>c++ -std=c++20 -Iinclude h2_sto3g.cpp build/libaoint.a -pthread -o h2_sto3g
+./h2_sto3g</code></pre>
+    <h2>Results</h2>
+    <pre><code>  1.00000000  0.65931821
+  0.65931821  1.00000000
+c_A = c_B = 0.54893404</code></pre>
+    <p>The rows and columns follow the order of the basis functions, which is χ<sub>A</sub>, χ<sub>B</sub> in this example.
+      <code>S[mu * nbf + nu]</code> reads the element in row μ, column ν. The normalization condition for real orbitals is
+      <var>C</var><sup>T</sup><var>SC = I</var>. In the bonding orbital of H₂ the two coefficients are equal by symmetry, and
+      solving ⟨ψ | ψ⟩ = c²(2 + 2S<sub>AB</sub>) = 1 gives the coefficient in the output.
+      The <code><span class="libaoint-api">initialize</span>()</code> and <code><span class="libaoint-api">finalize</span>()</code> calls at the beginning and end are
+      the libint2-compatible startup and shutdown calls (they initialize the settings and free the thread-local caches); when you use libaoint on its own, you can omit them.</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="basic.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Example 1: Overlap integral of two s-type Gaussians</span></a>
+        <a class="page-nav-next" href="6-31g-file.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Example 3: H₂ with a 6-31G basis set file</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -73,6 +73,10 @@ with the basis_set_exchange Python package 0.12.
   cc-pVDZ, H, equivalent to version 1 with optimize_general=True
     docs/h2-basis/cc-pvdz.g94
 
+Each documentation page and header listed above has an English
+translation under docs/en/ at the same relative path (for example
+docs/en/guide/host_h2o.hpp), which contains the same data.
+
 Basis Set Exchange:
 
   B. P. Pritchard, D. Altarawy, B. Didier, T. D. Gibson, T. L. Windus,

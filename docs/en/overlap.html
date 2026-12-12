@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Computing overlap integrals | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../overlap.html">
+  <link rel="alternate" hreflang="en" href="overlap.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html" aria-current="page">Getting started</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../overlap.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="index.html#one-electron">One-electron integrals</a></li>
+            <li aria-current="page">Overlap</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">GUIDE · One-electron integrals</p>
+        <h1>Computing overlap integrals</h1>
+        <p class="lead">This page gives an overview of the steps for computing overlap integrals with libaoint and presents examples organized by purpose.
+          If you are new to libaoint, read in order, starting from 1.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">⟨a | b⟩ = ∫ a(r) b(r) d³r</span>
+        <span class="math"><var>S</var><sub>μν</sub> = ⟨χ<sub>μ</sub> | χ<sub>ν</sub>⟩</span>
+        <p>The overlap integrals of real basis functions a and b, collected for all pairs of the molecule's basis functions χ<sub>μ</sub>, form the matrix
+          <var>S</var>, called the overlap matrix, which is used in the generalized eigenvalue problem <var>FC = SCε</var> of the Hartree–Fock method and density functional theory.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#build"><span class="toc-num">01</span>Build the library</a></li>
+        <li><a href="#api"><span class="toc-num">02</span>Choose an API</a></li>
+        <li><a href="#examples"><span class="toc-num">03</span>Examples</a></li>
+        <li><a href="#conventions"><span class="toc-num">04</span>Common conventions</a></li>
+        <li><a href="#basis-data"><span class="toc-num">05</span>Input data and basis sets</a></li>
+        <li><a href="#algorithm"><span class="toc-num">06</span>Algorithm</a></li>
+        <li><a href="#next"><span class="toc-num">07</span>Next steps</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="build"><span class="sec-num">01</span>Build the library</h2>
+      <p>You need a C++20 compiler and CMake. No external libraries are used.
+        On Linux, running the following commands in the root of the libaoint repository builds the static library <code>build/libaoint.a</code>.</p>
+      <pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+cmake --build build --target libaoint --parallel</code></pre>
+      <div class="note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#a14a15" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <p>The build takes several minutes or more. It took about 4 minutes on a 16-core machine. The total CPU time is about 30 minutes, so it takes longer with fewer cores.</p>
+      </div>
+      <p>The program of each example is also compiled in the repository root, with a command of the following form.
+        For details, see <a href="overlap/basic.html#build">“Build and run” in Example 1</a>.</p>
+      <pre><code>c++ -std=c++20 -Iinclude <var>program</var>.cpp build/libaoint.a -pthread -o <var>program</var></code></pre>
+
+      <h2 id="api"><span class="sec-num">02</span>Choose an API</h2>
+      <p>libaoint offers two ways to compute overlap integrals. To build the overlap matrix of a molecule, you normally use (A).</p>
+      <div class="choice-grid">
+        <section class="choice is-recommended" aria-labelledby="choice-a">
+          <div class="choice-head"><span>(A)</span><span class="pill pill-solid">Recommended</span></div>
+          <h3 id="choice-a">Build the overlap matrix <var>S</var> of a molecule</h3>
+          <p class="choice-api"><code class="libaoint-api">BasisContext</code>, <code class="libaoint-api">Evaluator</code>, <code class="libaoint-api">compute_matrix</code></p>
+          <p>You get the whole nbf × nbf matrix (nbf is the total number of basis functions).</p>
+        </section>
+        <section class="choice" aria-labelledby="choice-b">
+          <div class="choice-head"><span>(B)</span></div>
+          <h3 id="choice-b">Examine only the integrals between two shells</h3>
+          <p class="choice-api"><code class="libaoint-api">Engine</code>, <code class="libaoint-api">compute</code></p>
+          <p>You get the integral for each pair of components of shells a and b.</p>
+        </section>
+      </div>
+      <p>The core of (A) is shown below. For <code class="sample-input">basis</code>, pass
+        a <code class="libaoint-api">BasisSet</code> created from a basis set file or from arrays. See <a href="#examples">“Examples”</a> for how to create one.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">input data</span>
+      </div>
+      <pre><code>const <span class="libaoint-api">BasisContext</span> context(<span class="sample-input">basis</span>);                     // collects the basis function information (create it only once)
+const std::size_t nbf = context.<span class="libaoint-api">nbf</span>();                 // total number of basis functions
+std::vector&lt;double&gt; S(nbf * nbf);                      // array that receives the result
+const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="libaoint-api">Operator::overlap</span>);   // select the overlap integral
+<span class="libaoint-api">Workspace</span> workspace;                                   // work area for the computation
+overlap.<span class="libaoint-api">compute_matrix</span>(S.data(), workspace);           // the value in row μ, column ν is S[mu * nbf + nu]</code></pre>
+
+      <h2 id="examples"><span class="sec-num">03</span>Examples</h2>
+      <p>Every example is a complete program with nothing omitted, and its output is shown as well. Only Example 3 also uses the bundled XYZ file and basis set file.
+        If you are new to libaoint, use Example 1 to see the workflow and what the arguments mean, then go on to the example closest to your purpose.</p>
+      <ol class="example-list">
+        <li>
+          <a class="example-card is-first" href="overlap/basic.html">
+            <span class="example-num" aria-hidden="true">1</span>
+            <span class="example-body">
+              <span class="example-title">Overlap integral of two s-type Gaussians</span>
+              <span class="example-when">Run something first and learn what the arguments mean</span>
+              <span class="example-how">Define two shells in code and compute with (B)</span>
+            </span>
+            <span class="pill">Start here</span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap/sto-3g.html">
+            <span class="example-num" aria-hidden="true">2</span>
+            <span class="example-body">
+              <span class="example-title">Example: H₂ with the STO-3G basis set</span>
+              <span class="example-when">Build the overlap matrix of a molecule</span>
+              <span class="example-how">Write the coordinates and basis set values in code, create a <code class="libaoint-api">BasisSet</code>, and compute with (A)</span>
+            </span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap/6-31g-file.html">
+            <span class="example-num" aria-hidden="true">3</span>
+            <span class="example-body">
+              <span class="example-title">Example: H₂ with a 6-31G basis set file</span>
+              <span class="example-when">Read the coordinates and the basis set from files</span>
+              <span class="example-how">Read the XYZ file with <code class="libaoint-api">read_dotxyz</code> and the basis set file (<code>.g94</code>) with <code class="libaoint-api">BasisSet</code>, and compute with (A)</span>
+            </span>
+            <span class="pill pill-input">Bundled files</span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap/6-31g-inline.html">
+            <span class="example-num" aria-hidden="true">4</span>
+            <span class="example-body">
+              <span class="example-title">Example: H₂ with the 6-31G basis set given as arrays</span>
+              <span class="example-when">Do the same calculation as Example 3 without files</span>
+              <span class="example-how">Write the same basis set values as in Example 3 in code and compute with (A)</span>
+            </span>
+          </a>
+        </li>
+        <li>
+          <a class="example-card" href="overlap/scf-integration.html">
+            <span class="example-num" aria-hidden="true">5</span>
+            <span class="example-body">
+              <span class="example-title">Computing the whole overlap matrix from an SCF program</span>
+              <span class="example-when">Embed libaoint in your own SCF program (H₂O / STO-3G)</span>
+              <span class="example-how">Create a <code class="libaoint-api">BasisContext</code> directly from in-memory coordinates and basis set data and compute with (A). Continue with the embedding guides</span>
+            </span>
+          </a>
+        </li>
+      </ol>
+
+      <h2 id="conventions"><span class="sec-num">04</span>Conventions common to all examples</h2>
+      <h3>Terminology</h3>
+      <dl class="terms">
+        <div>
+          <dt>Primitive Gaussian</dt>
+          <dd>The function <span class="math">(x − R<sub>x</sub>)<sup>i</sup> (y − R<sub>y</sub>)<sup>j</sup> (z − R<sub>z</sub>)<sup>k</sup> exp(−α|r − R|²)</span> with center R and exponent α.
+            ℓ = i + j + k is called the angular momentum, and functions with ℓ = 0, 1, and 2 are called s-type, p-type, and d-type, respectively.</dd>
+        </div>
+        <div>
+          <dt>Contraction and contraction coefficients</dt>
+          <dd>Contraction means summing several primitive Gaussians that share the same center and ℓ, with fixed weights, to form one basis function.
+            These weights are the contraction coefficients.</dd>
+        </div>
+        <div>
+          <dt>Shell (<code class="libaoint-api">Shell</code>)</dt>
+          <dd>A group of basis functions that share the same center, exponents, contraction coefficients, and ℓ. For example, a p-type shell contains
+            the three basis functions p<sub>x</sub>, p<sub>y</sub>, and p<sub>z</sub>. libaoint computes integrals one combination of shells at a time.</dd>
+        </div>
+        <div>
+          <dt>Cartesian and real spherical harmonics (the <code class="libaoint-api">pure</code> flag)</dt>
+          <dd>The choice of the basis functions that a shell contains. A Cartesian shell (<code>pure = false</code>) has (ℓ + 1)(ℓ + 2)/2 basis functions, and
+            a real spherical harmonic shell (<code>pure = true</code>) has 2ℓ + 1. For a d-type shell, that is six and five, respectively.</dd>
+        </div>
+      </dl>
+      <h3>Units</h3>
+      <ul>
+        <li>Pass coordinates (shell centers and nuclear positions) in <strong>bohr</strong> and exponents α in <strong>bohr<sup>−2</sup></strong> (atomic units).</li>
+        <li>Multiply coordinates in Å by <code class="libaoint-api">libaoint::angstrom_to_bohr</code> before passing them.
+          When you read an XYZ file with <code class="libaoint-api">read_dotxyz</code>, the coordinates are converted from Å to bohr automatically.</li>
+        <li>You can pass the contraction coefficients exactly as they appear in the basis set data. <code class="libaoint-api">Shell</code> normalizes them by default.</li>
+      </ul>
+      <h3>Order of results</h3>
+      <ul>
+        <li><code class="libaoint-api">compute_matrix</code> writes into an array of length nbf × nbf in row-major order.
+          The value in row μ, column ν is <code>S[mu * nbf + nu]</code>. Because <var>S</var> is symmetric, passing it to a column-major matrix library gives the same matrix.</li>
+        <li>Basis functions are ordered by shell. With a <code class="libaoint-api">BasisSet</code>, the shells of each atom follow one another in atom order.
+          You can get the index of the first basis function of each shell with <code>context.<span class="libaoint-api">shell_bf_offset</span>(sh)</code>.</li>
+        <li>Within a shell, Cartesian components are in CCA order (xx, xy, xz, yy, yz, zz for a d-type shell), and
+          real spherical harmonic components are in the order m = −ℓ, …, +ℓ by default.</li>
+        <li><code>engine.<span class="libaoint-api">compute</span>(a, b)[0]</code> is a row-major array of (number of components of a) × (number of components of b) elements.
+          The integral of component i of a and component j of b is <code>[0][i * b.<span class="libaoint-api">size</span>() + j]</code>.</li>
+      </ul>
+
+      <h2 id="basis-data"><span class="sec-num">05</span>Preparing input data and basis sets</h2>
+      <p>libaoint has no built-in basis set data. The repository includes only sample basis sets for hydrogen.
+        To use other elements or basis sets, see the following pages.</p>
+      <ul class="card-grid">
+        <li>
+          <a class="link-card" href="guide/basis-data.html">
+            <span class="link-card-title">Preparing basis set data and passing it to libaoint →</span>
+            <span class="link-card-desc">How to obtain <code>.g94</code> files (<code>tools/fetch_basis.py</code> and Basis Set Exchange), their format, where to put them, and how to pass a basis set as C++ arrays</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="overlap/input.html">
+            <span class="link-card-title">Preparing nuclear coordinates and basis set data →</span>
+            <span class="link-card-desc">How to prepare coordinates as C++ arrays, the XYZ file format, and how to switch among the bundled sample basis sets for H₂ (STO-3G, 6-31G, cc-pVDZ)</span>
+          </a>
+        </li>
+      </ul>
+
+      <h2 id="algorithm"><span class="sec-num">06</span>Algorithm (for readers who want to know how it works)</h2>
+      <p>If you only want to use libaoint, you can skip this section.
+        <code class="libaoint-api">Operator::overlap</code> computes two-center overlap integrals
+        with one-dimensional recurrence relations based on the <strong>McMurchie–Davidson method</strong>.
+        Below, consider a pair of primitive Gaussians with centers A and B and exponents α and β.</p>
+      <ol class="steps">
+        <li><div><strong>Compute the s-type integral.</strong> By the Gaussian product theorem, the product of two Gaussians is
+          a single Gaussian centered at P = (αA + βB)/p, where p = α + β.
+          With R = |A − B|, the overlap of two s-type functions before normalization is
+          S<sub>ss</sub> = (π/p)<sup>3/2</sup> exp(−αβR²/p).</div></li>
+        <li><div><strong>Extend to p-type and d-type functions.</strong> The overlap integral factorizes into a product over the three axes x, y, and z.
+          For the x axis, let i be the power of x on the A side and j the power on the B side; the coefficients s<sub>ij</sub> are obtained one after another, starting from s<sub>00</sub> = 1, with the following recurrence relations.
+          <p class="formula">s<sub>i+1,j</sub> = (P<sub>x</sub> − A<sub>x</sub>) s<sub>ij</sub> + (1/2p)(i s<sub>i−1,j</sub> + j s<sub>i,j−1</sub>)<br>
+            s<sub>i,j+1</sub> = (P<sub>x</sub> − B<sub>x</sub>) s<sub>ij</sub> + (1/2p)(i s<sub>i−1,j</sub> + j s<sub>i,j−1</sub>)</p>
+          The y and z axes are handled in the same way. Multiplying S<sub>ss</sub> by the product of the coefficients for the three axes gives the integral for each component.
+          For example, if the A side is p<sub>x</sub>-type and the B side is s-type, then s<sub>10</sub> = P<sub>x</sub> − A<sub>x</sub>, so
+          the integral before normalization is (P<sub>x</sub> − A<sub>x</sub>) S<sub>ss</sub>.</div></li>
+        <li><div><strong>Form the integrals over contracted basis functions.</strong> Multiply the integral of each primitive pair by the contraction coefficients of both sides, which include the normalization factors, and sum the results.
+          For real spherical harmonic shells, the integrals over the Cartesian components are transformed by taking linear combinations. The results are the elements of the overlap matrix.</div></li>
+      </ol>
+      <p>Example 1 uses one normalized s-type primitive on each side. For α = β = 1 bohr<sup>−2</sup>,
+        the product of the normalization factors of both sides and (π/p)<sup>3/2</sup> is exactly 1.
+        Therefore, for R = 1 bohr, ⟨a | b⟩ = exp(−αβR²/p) = exp(−½) ≈ 0.6065306597.</p>
+      <p>The implementation is in <code>compute_overlap_1d_dim_t</code> (the recurrence relations above)
+        in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e.cpp"><code>src/engine/md_1e.cpp</code></a>.
+        P − A, P − B, 1/2p, and exp(−αβR²/p) are prepared in
+        <code>for_each_primitive_pair</code>
+        in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_internal.hpp"><code>src/engine/md_1e_internal.hpp</code></a>.</p>
+
+      <h2 id="next"><span class="sec-num">07</span>Next steps</h2>
+      <ul>
+        <li>To embed libaoint in your own SCF program, continue with the <a href="index.html#guides">embedding guides</a>.
+          They explain how to create a <code class="libaoint-api">BasisContext</code> from host-side data (including from C and Fortran; <a href="guide/basis-context.html">03</a>),
+          how to compute whole matrices such as the kinetic energy and nuclear attraction matrices (<a href="guide/matrices.html">04</a>),
+          and how to accumulate derivatives into gradients and Hessians (<a href="guide/gradient-hessian.html">05</a>).</li>
+        <li>The <a href="overlap-3c.html">three-center overlap integral guide</a> shows how to compute the integral ⟨ab | c⟩ of a product of three basis functions.</li>
+        <li>The other integrals that libaoint can compute are listed on the <a href="index.html#integrals">home page</a>.</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="index.html"><span class="page-nav-label">← Back</span><span class="page-nav-title">Home page</span></a>
+        <a class="page-nav-next" href="overlap/basic.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Example 1: Two s-type Gaussians</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

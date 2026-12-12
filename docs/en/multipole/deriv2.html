@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Computing second derivatives of Cartesian electric multipoles | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../../multipole/deriv2.html">
+  <link rel="alternate" hreflang="en" href="deriv2.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <script src="../../site.js" defer></script>
+</head>
+<body class="doc-layout">
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="../index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="../index.html#integrals">Supported integrals</a></li>
+          <li><a href="../overlap.html">Getting started</a></li>
+          <li><a href="../index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../../multipole/deriv2.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <div class="page-head-top">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol>
+              <li><a href="../index.html">Home</a></li>
+              <li><a href="../index.html#one-electron">Cartesian electric multipoles</a></li>
+              <li aria-current="page">Second derivatives</li>
+            </ol>
+          </nav>
+          <nav aria-label="Guides for Cartesian electric multipoles">
+            <ol class="pager">
+              <li><a href="moments.html" aria-label="Derivative order 0: Computing Cartesian electric multipole moments">0</a></li>
+              <li><a href="deriv1.html" aria-label="Derivative order 1: Computing first derivatives of Cartesian electric multipoles">1</a></li>
+              <li><a href="deriv2.html" aria-label="Derivative order 2: Computing second derivatives of Cartesian electric multipoles" aria-current="page">2</a></li>
+            </ol>
+          </nav>
+        </div>
+        <p class="eyebrow">Cartesian electric multipoles · Second derivatives</p>
+        <h1>Computing second derivatives of Cartesian electric multipoles</h1>
+        <p class="lead">Differentiating the multipole integrals twice with respect to the coordinates of the two shell centers A and B gives the second derivatives of the dipole moment with respect to the nuclear coordinates and the energy Hessian in a uniform electric field.
+          The second derivatives of the dipole moment describe the electrical anharmonicity that contributes to the intensities of overtone and combination bands in infrared spectra.
+          Using the same H₂O / STO-3G example as <a href="deriv1.html">the first-derivative page</a>, this page explains the order of the second-derivative shell sets and how to build the integral term of the second derivatives of the dipole moment.</p>
+      </div>
+      <aside class="def-card" aria-label="Definition">
+        <p class="eyebrow">DEFINITION</p>
+        <span class="math">∂²⟨a | x<sup>i</sup>y<sup>j</sup>z<sup>k</sup> | b⟩/∂X ∂Y (X and Y are coordinates of A and B)</span>
+        <span class="math">∂²μ<sub>k</sub>/∂R<sub>P</sub> ∂R<sub>Q</sub></span>
+        <p>These are the second derivatives of the multipole integrals with respect to the coordinates of the shell centers A and B. The origin O is fixed in space and is not differentiated.
+          The second derivatives of the dipole components give the integral term of the second derivative of component k of the dipole moment μ with respect to the nuclear coordinates R<sub>P</sub> and R<sub>Q</sub>.</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#flow"><span class="toc-num">01</span>Workflow</a></li>
+        <li><a href="#sets"><span class="toc-num">02</span>The 84 shell sets</a></li>
+        <li><a href="#dipole"><span class="toc-num">03</span>Second derivatives of the dipole moment</a></li>
+        <li><a href="#field"><span class="toc-num">04</span>Hessian in an electric field</a></li>
+        <li><a href="#sample"><span class="toc-num">05</span>Sample code</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div class="prose doc-single">
+      <h2 id="flow"><span class="sec-num">01</span>Workflow</h2>
+      <p>A derivative-order-2 <code class="libaoint-api">Evaluator</code> returns, for each shell pair, the second derivatives of all components for each of the 21 pairs chosen from the six coordinates (x, y, z of A and B).
+        Contract them with the density matrix <var>D</var> and add them to the elements for the pair of atoms that the two coordinates belong to.</p>
+      <ol>
+        <li>Create a <code class="libaoint-api">BasisContext</code> (<a href="../guide/basis-context.html">Guide 03</a>).</li>
+        <li>Create <code><span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::emultipole1</span>, 2, 0.0, origin)</code>. The third argument, 2, is the derivative order, and the fifth is the origin.</li>
+        <li>For each shell pair (i, j) (j ≤ i), call <code>ev.<span class="libaoint-api">compute1</span>(i, j, buf, ws)</code> to compute the second-derivative shell sets (<a href="#sets">Section 02</a>).</li>
+        <li>Contract the shell sets of the x, y, and z components with the density matrix, map the coordinate pair (p, q) to the pair of nuclear coordinates (P, Q), and add them to the elements (P, Q) and (Q, P) (<a href="#dipole">Section 03</a>).</li>
+      </ol>
+      <p>The nuclear term of the dipole moment, Σ<sub>A</sub> Z<sub>A</sub> (R<sub>A</sub> − O), is linear in the coordinates, so its second derivatives are 0.
+        The mapping of coordinate pairs is the same as for the overlap and kinetic energy Hessians in <a href="../guide/gradient-hessian.html">Guide 05</a>.
+        A derivative-order-2 <code class="libaoint-api">Evaluator</code> returns neither the integral values nor the first derivatives. If you need them as well, create separate <code class="libaoint-api">Evaluator</code> objects with derivative orders 0 and 1.</p>
+      <p>The method used to compute the derivatives is described in <a href="moments.html#algorithm">“Algorithm” on the integral-values page</a>.</p>
+      <h2 id="sets"><span class="sec-num">02</span>The 84 shell sets</h2>
+      <p>The six coordinates are numbered p = 3 × center + axis (center 0: A, 1: B; axis 0, 1, 2: x, y, z), and the pairs (p, q), p ≤ q, are ordered row-major over the upper triangle. The pairs (p, q) are numbered as follows.</p>
+      <p class="formula">t = 6p − p(p − 1)/2 + (q − p)</p>
+      <p>t = 0 is (A<sub>x</sub>, A<sub>x</sub>), t = 5 is (A<sub>x</sub>, B<sub>z</sub>), and t = 20 is (B<sub>z</sub>, B<sub>z</sub>).
+        <code>ev.<span class="libaoint-api">compute1</span>(i, j, out, ws)</code> orders the shell sets by pair t and then by component c. With n<sub>c</sub> the number of components, the second derivative for the basis functions μ = o<sub>i</sub> + a and ν = o<sub>j</sub> + b is at the following position.</p>
+      <p class="formula">out[((t · n<sub>c</sub> + c) · n<sub>i</sub> + a) · n<sub>j</sub> + b]</p>
+      <p>The order of the components c is the same as in <a href="moments.html#layout">Section 02 of the integral-values page</a>: for <code class="libaoint-api">Operator::emultipole1</code>, 0 is the overlap and 1–3 are x, y, z.
+        <code>ev.<span class="libaoint-api">nshellsets</span>()</code> returns 21 × n<sub>c</sub>: 84, 210, and 420 for <code class="libaoint-api">Operator::emultipole1</code>, <code class="libaoint-api">emultipole2</code>, and <code class="libaoint-api">emultipole3</code>.
+        With derivative order 2, shells up to ℓ ≤ 4 are supported.</p>
+      <ul>
+        <li><strong>Origin and translational invariance</strong>: As for the <a href="deriv1.html#sets">first derivatives</a>, ∂/∂A + ∂/∂B is not 0 and can be expressed with the derivatives of the components one order lower.
+          For any coordinate x<sub>p</sub>, (∂/∂A<sub>x</sub> + ∂/∂B<sub>x</sub>) ∂<span class="nowrap">⟨μ | x − O<sub>x</sub> | ν⟩</span>/∂x<sub>p</sub> = ∂<var>S</var><sub>μν</sub>/∂x<sub>p</sub>,
+          and with the axis changed to y or z, as in (∂/∂A<sub>y</sub> + ∂/∂B<sub>y</sub>), it is 0.</li>
+        <li><strong>Component 0</strong>: The shell sets of component 0 (overlap) have the same values as the second derivatives for <code class="libaoint-api">Operator::overlap</code>.</li>
+        <li><strong>Sign</strong>: The shell sets are second derivatives of the integrals <span class="nowrap">⟨μ | x − O<sub>x</sub> | ν⟩</span> and so on, which do not include the electron charge. The electronic term of μ carries a minus sign, so subtract the contracted values.</li>
+        <li><strong>Calling from C</strong>: Create a derivative-order-2 <code class="libaoint-api">Evaluator</code> with <code><span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_EMULTIPOLE1</span>, <span class="libaoint-api">LIBAOINT_BRAKET_AUTO</span>, 2, 0.0)</code> and set the origin with <code class="libaoint-api">libaoint_evaluator_set_origin</code>.
+          The output order of <code class="libaoint-api">libaoint_evaluator_compute1</code> is the same as in C++.</li>
+      </ul>
+      <h2 id="dipole"><span class="sec-num">03</span>Second derivatives of the dipole moment</h2>
+      <p>The second derivative of the dipole moment with respect to the nuclear coordinates, with the density matrix held fixed (the integral term), is as follows. The nuclear term is 0.</p>
+      <p class="formula">H<sup>int</sup><sub>k,PQ</sub> = −Σ<sub>μν</sub> <var>D</var><sub>μν</sub><br>× ∂²⟨μ | r<sub>k</sub> − O<sub>k</sub> | ν⟩/∂R<sub>P</sub> ∂R<sub>Q</sub></p>
+      <p>Contract the shell set of component 1 + k for the pair t = (p, q) of the shell pair (i, j), and map coordinate p to the coordinate P of the atom of shell i if it belongs to A (p = 0, 1, 2) or of the atom of shell j if it belongs to B (p = 3, 4, 5). Map q to Q in the same way, and add to both (P, Q) and (Q, P).
+        If shells i and j are on the same atom, the (A<sub>x</sub>, B<sub>x</sub>) pair goes into the same element (P, P) twice, because moving the atom moves A and B together.</p>
+      <ul>
+        <li><strong>Response term</strong>: The SCF density matrix changes with the nuclear coordinates, so the SCF second derivatives also require the terms with the first and second derivatives of the density matrix.
+          This term is not small. For RHF/STO-3G H₂O, the second derivative of μ<sub>z</sub> with respect to the z coordinate of the O atom is 0.106 from the integral term and −0.560 including the response term (the second difference of the SCF dipole moment).
+          In practice, a common approach is to compute the atomic polar tensor including the response term (<a href="deriv1.html#apt">the first-derivative page</a>) at geometries with displaced atoms and differentiate numerically. It can also be built from Hessians in an electric field (<a href="#field">Section 04</a>).</li>
+        <li><strong>Sum rule</strong>: For the SCF values, the total charge q does not change, so Σ<sub>B</sub> ∂²μ<sub>k</sub>/∂R<sub>Ai</sub> ∂R<sub>Bj</sub> = ∂(q δ<sub>jk</sub>)/∂R<sub>Ai</sub> = 0.
+          For the integral term with the density matrix held fixed, q = Σ<sub>A</sub> Z<sub>A</sub> − Σ<sub>μν</sub> <var>D</var><sub>μν</sub> <var>S</var><sub>μν</sub> changes with the nuclear coordinates, so this sum is −δ<sub>jk</sub> Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂<var>S</var><sub>μν</sub>/∂R<sub>Ai</sub>. Summing over A as well gives 0.</li>
+        <li><strong>Origin</strong>: The SCF values do not depend on the origin. The integral term with the density matrix held fixed changes by d<sub>k</sub> ∂²(Σ <var>D</var><sub>μν</sub> <var>S</var><sub>μν</sub>)/∂R<sub>P</sub> ∂R<sub>Q</sub> when the origin is moved by d.</li>
+        <li><strong>Normal modes</strong>: With l<sub>P,n</sub> the eigenvectors of the mass-weighted Hessian and m<sub>P</sub> the mass of the atom that coordinate P belongs to,
+          ∂²μ<sub>k</sub>/∂Q<sub>m</sub> ∂Q<sub>n</sub> = Σ<sub>P,Q</sub> H<sub>k,PQ</sub> l<sub>P,m</sub> l<sub>Q,n</sub> / √(m<sub>P</sub> m<sub>Q</sub>).
+          It is used, together with the atomic polar tensor and the third and fourth derivatives of the energy (mechanical anharmonicity), when computing the intensities of overtone and combination bands with second-order perturbation theory (VPT2).</li>
+      </ul>
+      <h2 id="field"><span class="sec-num">04</span>Hessian in an electric field</h2>
+      <p>In an SCF calculation in a uniform electric field F, the one-electron Hamiltonian becomes h + Σ<sub>k</sub> F<sub>k</sub> ⟨r<sub>k</sub> − O<sub>k</sub>⟩ (<a href="deriv1.html#field">Section 04 of the first-derivative page</a>).
+        In the energy Hessian, the following term is added to the term with the second derivatives of h (<var>D</var> is the density matrix of the SCF in the field).</p>
+      <p class="formula">Σ<sub>k</sub> F<sub>k</sub> Σ<sub>μν</sub> <var>D</var><sub>μν</sub> ∂²⟨μ | r<sub>k</sub> − O<sub>k</sub> | ν⟩/∂R<sub>P</sub> ∂R<sub>Q</sub><br>= −Σ<sub>k</sub> F<sub>k</sub> H<sup>int</sup><sub>k,PQ</sub></p>
+      <p>The nuclear term −Σ<sub>A</sub> Z<sub>A</sub> F · (R<sub>A</sub> − O) is linear in the coordinates, so it does not contribute to the Hessian.
+        When the density-matrix response is obtained from the CPHF equations, F<sub>k</sub> ∂⟨r<sub>k</sub> − O<sub>k</sub>⟩/∂R<sub>P</sub> (the integrals of <a href="deriv1.html">the first-derivative page</a>) is also added to the first derivatives of h.</p>
+      <p>Differentiating this Hessian H<sub>PQ</sub>(F) with respect to the field gives the second derivatives of the SCF dipole moment, including the response term.</p>
+      <p class="formula">∂²μ<sub>k</sub>/∂R<sub>P</sub> ∂R<sub>Q</sub> = −∂H<sub>PQ</sub>/∂F<sub>k</sub></p>
+      <p>They can be built from the difference of two Hessian calculations with the field set to ±F<sub>k</sub>.</p>
+      <h2 id="sample"><span class="sec-num">05</span>Sample code</h2>
+      <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="../guide/basis-context.html#from-shells">Guide 03</a>, this sample computes the integral term of the second derivatives of the dipole moment with the same density matrix <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) as <a href="deriv1.html#sample">the first-derivative page</a> and the origin (0, 0, 0), and prints the 9 × 9 matrix for μ<sub>z</sub>.
+        Finally, it checks the results in two ways. One is that the sum over all pairs of atoms is 0 (<a href="#dipole">Section 03</a>). The other is the second difference of μ with the atoms displaced by ±h.
+        Save the following code as <code>multipole_deriv2.cpp</code>.</p>
+      <div class="code-key" role="group" aria-label="Code legend">
+        <span class="libaoint-api">libaoint API</span>
+        <span class="sample-input">host-side data</span>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span>multipole_deriv2.cpp</span></div>
+      <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+// Integral term of the second derivatives of the dipole moment with respect to the nuclear coordinates (density matrix D held fixed).
+// The n = 3 × (number of atoms) coordinates are indexed P = 3 × atom + axis, and
+//   H[(k × n + P) × n + Q] = ∂²μ_k / ∂R_P ∂R_Q = −Σ_μν D_μν ∂²⟨μ| r_k − O_k |ν⟩ / ∂R_P ∂R_Q
+// The nuclear term Σ_A Z_A (R_A − O) is linear in the coordinates, so its second derivatives are 0.
+// ev is an Evaluator for Operator::emultipole1 with derivative order 2
+std::vector&lt;double&gt; dipole_hessians(const <span class="libaoint-api">Evaluator</span>&amp; ev, std::size_t natoms,
+                                    const std::vector&lt;double&gt;&amp; D)
+{
+    const <span class="libaoint-api">BasisContext</span>&amp; ctx = ev.<span class="libaoint-api">bra_basis</span>();
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>(), n = 3 * natoms;
+    std::vector&lt;double&gt; H(3 * n * n, 0.0);
+
+    // Shell set s = t × ncomp + c is, for the coordinate pair t = (p, q) (p ≤ q, upper triangle in row-major order),
+    // component c (0 = overlap, 1–3 = x, y, z). p = 3 × center + axis; center 0 is shell i, 1 is shell j
+    const std::size_t ncomp = ev.<span class="libaoint-api">nshellsets</span>() / 21;    // 4
+    std::vector&lt;double&gt; buf(ev.<span class="libaoint-api">max_buffer_size</span>());
+    <span class="libaoint-api">Workspace</span> ws;
+    for (int i = 0; i &lt; ctx.<span class="libaoint-api">nshells</span>(); ++i) {
+        for (int j = 0; j &lt;= i; ++j) {
+            ev.<span class="libaoint-api">compute1</span>(i, j, buf.data(), ws);
+            const std::size_t oi = ctx.<span class="libaoint-api">shell_bf_offset</span>(i), ni = ctx.<span class="libaoint-api">shell_size</span>(i);
+            const std::size_t oj = ctx.<span class="libaoint-api">shell_bf_offset</span>(j), nj = ctx.<span class="libaoint-api">shell_size</span>(j);
+            const double deg = i == j ? 1.0 : 2.0;    // doubled for i ≠ j to include (j, i)
+            // Map coordinate p to the nuclear-coordinate index 3 × atom + axis
+            auto coord = [&amp;](std::size_t p) {
+                const std::size_t atom = p &lt; 3 ? ctx.<span class="libaoint-api">shell_atom</span>(i) : ctx.<span class="libaoint-api">shell_atom</span>(j);
+                return 3 * atom + p % 3;
+            };
+            std::size_t t = 0;
+            for (std::size_t p = 0; p &lt; 6; ++p) {
+                for (std::size_t q = p; q &lt; 6; ++q, ++t) {
+                    const std::size_t P = coord(p), Q = coord(q);
+                    for (std::size_t k = 0; k &lt; 3; ++k) {
+                        const double* block = &amp;buf[(t * ncomp + 1 + k) * ni * nj];    // component 1 + k
+                        double sum = 0.0;
+                        for (std::size_t a = 0; a &lt; ni; ++a) {
+                            for (std::size_t b = 0; b &lt; nj; ++b) {
+                                sum += D[(oi + a) * nbf + oj + b] * block[a * nj + b];
+                            }
+                        }
+                        const double v = -deg * sum;    // the electron charge is −1
+                        H[(k * n + P) * n + Q] += v;
+                        if (p != q) {
+                            H[(k * n + Q) * n + P] += v;    // also add to the (q, p) element
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return H;
+}
+
+// For the check: total charge q and dipole moment μ (same calculation as on the integral-values page). Returns {q, μx, μy, μz}
+std::array&lt;double, 4&gt; charge_and_dipole(const <span class="libaoint-api">BasisContext</span>&amp; ctx,
+                                        const std::vector&lt;<span class="sample-input">HostAtom</span>&gt;&amp; atoms,
+                                        const std::vector&lt;double&gt;&amp; D,
+                                        const std::array&lt;double, 3&gt;&amp; origin)
+{
+    const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+    const <span class="libaoint-api">Evaluator</span> dipole(ctx, <span class="libaoint-api">Operator::emultipole1</span>, 0, 0.0, origin);
+    std::vector&lt;double&gt; M(dipole.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);    // 4 × nbf × nbf
+    <span class="libaoint-api">Workspace</span> ws;
+    dipole.<span class="libaoint-api">compute_matrix</span>(M.data(), ws);
+
+    std::array&lt;double, 4&gt; m{};
+    for (const <span class="sample-input">HostAtom</span>&amp; atom : atoms) {
+        m[0] += atom.Z;
+        for (int k = 0; k &lt; 3; ++k) {
+            m[1 + k] += atom.Z * (atom.xyz[k] - origin[k]);
+        }
+    }
+    for (int c = 0; c &lt; 4; ++c) {
+        for (std::size_t x = 0; x &lt; nbf * nbf; ++x) {
+            m[c] -= D[x] * M[c * nbf * nbf + x];
+        }
+    }
+    return m;
+}
+
+int main()
+{
+    const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+    const <span class="libaoint-api">BasisContext</span> context = make_context(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+    const std::size_t nbf = context.<span class="libaoint-api">nbf</span>(), natoms = atoms.size(), n = 3 * natoms;
+
+    // In SCF this is the density matrix. Here we use the fixed symmetric matrix D_μν = 1 / (1 + μ + ν)
+    std::vector&lt;double&gt; D(nbf * nbf);
+    for (std::size_t m = 0; m &lt; nbf; ++m) {
+        for (std::size_t k = 0; k &lt; nbf; ++k) {
+            D[m * nbf + k] = 1.0 / static_cast&lt;double&gt;(1 + m + k);
+        }
+    }
+
+    // Derivative-order-2 Evaluator: returns 21 × 4 = 84 shell sets per shell pair
+    const std::array&lt;double, 3&gt; origin{0.0, 0.0, 0.0};
+    const <span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::emultipole1</span>, 2, 0.0, origin);
+    const std::vector&lt;double&gt; H = dipole_hessians(ev, natoms, D);
+
+    // Print the second derivatives of μ_z (9 × 9). Rows and columns are the nuclear coordinates R_P and R_Q
+    const char* name[] = {"O ", "H1", "H2"};
+    const char axis[] = {'x', 'y', 'z'};
+    std::printf("d2 mu_z / d R_P d R_Q (density matrix fixed)\n     ");
+    for (std::size_t Q = 0; Q &lt; n; ++Q) {
+        std::printf("    %s %c", name[Q / 3], axis[Q % 3]);
+    }
+    std::printf("\n");
+    for (std::size_t P = 0; P &lt; n; ++P) {
+        std::printf("%s %c ", name[P / 3], axis[P % 3]);
+        for (std::size_t Q = 0; Q &lt; n; ++Q) {
+            std::printf("%9.5f", H[(2 * n + P) * n + Q]);
+        }
+        std::printf("\n");
+    }
+
+    // Check 1: moving the whole molecule changes μ only by q × displacement (q stays the same when moved), so
+    // Σ_A Σ_B ∂²μ_k / ∂R_Ai ∂R_Bj = 0
+    double err_sum = 0.0;
+    for (std::size_t k = 0; k &lt; 3; ++k) {
+        for (std::size_t a = 0; a &lt; 3; ++a) {
+            for (std::size_t b = 0; b &lt; 3; ++b) {
+                double sum = 0.0;
+                for (std::size_t A = 0; A &lt; natoms; ++A) {
+                    for (std::size_t B = 0; B &lt; natoms; ++B) {
+                        sum += H[(k * n + 3 * A + a) * n + 3 * B + b];
+                    }
+                }
+                err_sum = std::max(err_sum, std::fabs(sum));
+            }
+        }
+    }
+    std::printf("\nmax |sum_A sum_B d2 mu_k / d R_Ai d R_Bj| = %.1e\n", err_sum);
+
+    // Check 2: second difference of μ with coordinates P and Q displaced by ±h. For P = Q it is a difference with displacements of 2h
+    const double h = 1.0e-3;
+    auto dipole_at = [&amp;](std::size_t P, double sp, std::size_t Q, double sq) {
+        std::vector&lt;<span class="sample-input">HostAtom</span>&gt; moved = atoms;
+        moved[P / 3].xyz[P % 3] += sp * h;
+        moved[Q / 3].xyz[Q % 3] += sq * h;
+        const <span class="libaoint-api">BasisContext</span> ctx = make_context(moved, <span class="sample-input">h2o_sto3g_shells</span>());
+        return charge_and_dipole(ctx, moved, D, origin);
+    };
+    double err_fd = 0.0;
+    for (std::size_t P = 0; P &lt; n; ++P) {
+        for (std::size_t Q = P; Q &lt; n; ++Q) {
+            const auto pp = dipole_at(P, +1, Q, +1), pm = dipole_at(P, +1, Q, -1);
+            const auto mp = dipole_at(P, -1, Q, +1), mm = dipole_at(P, -1, Q, -1);
+            for (std::size_t k = 0; k &lt; 3; ++k) {
+                const double fd = (pp[1 + k] - pm[1 + k] - mp[1 + k] + mm[1 + k]) / (4.0 * h * h);
+                err_fd = std::max(err_fd, std::fabs(H[(k * n + P) * n + Q] - fd));
+            }
+        }
+    }
+    std::printf("max |analytic - finite difference| = %.1e\n", err_fd);
+}</code></pre>
+      </div>
+      <dl class="args">
+        <dt><code>const <span class="libaoint-api">Evaluator</span> ev(context, <span class="libaoint-api">Operator::emultipole1</span>, 2, 0.0, origin)</code></dt>
+        <dd>Creates a derivative-order-2 <code class="libaoint-api">Evaluator</code>. <code><span class="libaoint-api">nshellsets</span>()</code> returns 21 × 4 = 84.</dd>
+        <dt><code>dipole_hessians(ev, natoms, D)</code></dt>
+        <dd>Returns the integral term H of the second derivatives of the dipole moment (3 components × n × n, with n = 3 × number of atoms). For each shell pair with j ≤ i, it contracts and subtracts the 63 shell sets of the x, y, and z components for the 21 coordinate pairs. The nuclear term is 0, so the atomic coordinates are not used.</dd>
+        <dt><code>charge_and_dipole(ctx, atoms, D, origin)</code></dt>
+        <dd>Computes the total charge q and μ for the check. It is the same function as on <a href="deriv1.html#sample">the first-derivative page</a> and is used for the second difference.</dd>
+      </dl>
+      <h3>Build and run</h3>
+      <p>Place <a href="../guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>multipole_deriv2.cpp</code> in the repository root and compile.</p>
+      <pre><code>c++ -std=c++20 -Iinclude multipole_deriv2.cpp build/libaoint.a -pthread -o multipole_deriv2
+./multipole_deriv2</code></pre>
+      <h3>Results</h3>
+      <pre><code>d2 mu_z / d R_P d R_Q (density matrix fixed)
+         O  x    O  y    O  z    H1 x    H1 y    H1 z    H2 x    H2 y    H2 z
+O  x   0.13189  0.00254  0.09110 -0.08885 -0.02282  0.00615 -0.04304  0.02028  0.00546
+O  y   0.00254 -0.02811 -0.03794 -0.02282 -0.01156 -0.00477  0.02028  0.03967  0.01264
+O  z   0.09110 -0.03794 -0.05125 -0.04823  0.13789 -0.03288 -0.04287 -0.09995 -0.03412
+H1 x  -0.08885 -0.02282 -0.04823  0.10120  0.02282 -0.00615 -0.01235  0.00000  0.00000
+H1 y  -0.02282 -0.01156  0.13789  0.02282 -0.01001  0.02072  0.00000  0.02157  0.01595
+H1 z   0.00615 -0.00477 -0.03288 -0.00615  0.02072  0.14955  0.00000 -0.01595 -0.01235
+H2 x  -0.04304  0.02028 -0.04287 -0.01235  0.00000  0.00000  0.05539 -0.02028 -0.00546
+H2 y   0.02028  0.03967 -0.09995  0.00000  0.02157 -0.01595 -0.02028 -0.06124 -0.02859
+H2 z   0.00546  0.01264 -0.03412  0.00000  0.01595 -0.01235 -0.00546 -0.02859  0.06040
+
+max |sum_A sum_B d2 mu_k / d R_Ai d R_Bj| = 1.9e-15
+max |analytic - finite difference| = 1.7e-07</code></pre>
+      <p>The rows and columns are the nuclear coordinates R<sub>P</sub> and R<sub>Q</sub>, and the matrix is symmetric. The sum over all pairs of atoms is 0 to within about 10<sup>−15</sup>.
+        The analytic derivatives and the second differences differ by about 10<sup>−7</sup>, which is the error of the second difference with h = 10<sup>−3</sup>. The printed values vary with the environment.
+        The results also agree, to all digits shown, with second differences built by displacing the atoms with <code>int1e_r</code> of PySCF (<code>cart=True</code>) given the same exponents, coefficients, and coordinates.</p>
+      <p>Quadrupole second derivatives can be built in the same way. For a derivative-order-2 <code class="libaoint-api">Evaluator</code> for <code class="libaoint-api">Operator::emultipole2</code>, n<sub>c</sub> = 10; contract the shell sets of components 4–9.
+        Unlike the dipole, the quadrupole nuclear terms such as Z<sub>A</sub> (X<sub>A</sub> − O<sub>x</sub>)² are quadratic in the coordinates, so also add their second derivatives (for example, 2 Z<sub>A</sub> for ∂²/∂X<sub>A</sub>²).</p>
+
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="deriv1.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Computing first derivatives of Cartesian electric multipoles</span></a>
+        <a class="page-nav-next" href="../guide/gradient-hessian.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Guide 05: Accumulating derivatives into gradients and Hessians</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Uses of integrals and derivatives | libaoint</title>
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../uses.html">
+  <link rel="alternate" hreflang="en" href="uses.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../uses.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li aria-current="page">Uses of integrals and derivatives</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">REFERENCE · APPLICATIONS</p>
+        <h1>Uses of integrals and derivatives</h1>
+        <p class="lead">In quantum chemistry calculations, integral values give energies and molecular properties, first derivatives give the forces on atoms, and second derivatives give molecular vibrations.
+          libaoint computes only the integrals and their derivatives; the calling program solves the SCF and response equations.
+          For the definitions of the integrals, see <a href="index.html#integrals">Supported integrals</a>; for the order of the derivative output, see <a href="derivatives.html">Supported derivatives</a>.</p>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#orders"><span class="toc-num">01</span>Derivative orders and their uses</a></li>
+        <li><a href="#one-electron"><span class="toc-num">02</span>One-electron integrals</a></li>
+        <li><a href="#two-electron"><span class="toc-num">03</span>Two-electron integrals</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page">
+    <section class="wrap section" id="orders" aria-labelledby="orders-title">
+      <h2 class="section-title" id="orders-title"><span class="sec-num">01</span>Derivative orders and their uses</h2>
+
+      <ol class="order-cards">
+        <li>
+          <span class="order-label">Order 0 · Integral values</span>
+          <h3>Energies and molecular properties</h3>
+          <p>The integrals are assembled into matrices such as the Fock matrix, and SCF (Hartree–Fock, DFT) and electron correlation calculations then give the energy and the molecular orbitals.
+            Multipole and electrostatic potential integrals give properties such as the dipole moment.</p>
+          <p class="order-uses">Molecular orbital calculations, electron correlation calculations, molecular properties, electronic spectra</p>
+        </li>
+        <li>
+          <span class="order-label">Order 1 · Gradient</span>
+          <h3>Energy gradient (forces on atoms)</h3>
+          <p>The first derivative <span class="math">∂E/∂X</span> of the energy with respect to a nuclear coordinate X; the force on an atom is <span class="math">−∂E/∂X</span>.
+            For variational methods such as Hartree–Fock and DFT, derivatives of the molecular orbitals are not needed: the gradient is obtained simply by contracting the first derivatives of the integrals with the density matrix.</p>
+          <p class="order-uses">Geometry optimization, transition-state searches, reaction paths (IRC), ab initio molecular dynamics</p>
+        </li>
+        <li>
+          <span class="order-label">Order 2 · Hessian</span>
+          <h3>Hessian (force constants)</h3>
+          <p>The second derivative <span class="math">∂²E/∂X∂Y</span> of the energy. In addition to the second derivatives of the integrals, it requires the change in the molecular orbitals, obtained by solving response equations (CPHF, CPKS) that have the first derivatives of the integrals on the right-hand side.</p>
+          <p class="order-uses">Vibrational frequency analysis, zero-point energy and thermodynamic quantities, characterizing stationary points (minimum or transition state)</p>
+        </li>
+      </ol>
+
+      <div class="uses-formula">
+        <p>For example, the first derivative of each integral enters the Hartree–Fock energy gradient as one term, as follows (Σ denotes a sum over basis function indices).</p>
+        <p class="formula">∂E/∂X = Σ P<sub>μν</sub> ∂h<sub>μν</sub>/∂X + ½ Σ Γ<sub>μνλσ</sub> ∂(μν|λσ)/∂X − Σ W<sub>μν</sub> ∂S<sub>μν</sub>/∂X + ∂V<sub>NN</sub>/∂X</p>
+        <p><span class="math">h = T + V</span> is the sum of the kinetic energy and the nuclear attraction (the core Hamiltonian), P is the density matrix, Γ is the two-electron density matrix,
+          W is the density matrix weighted by the orbital energies (the energy-weighted density matrix), and <span class="math">V<sub>NN</sub></span> is the nuclear repulsion.
+          The overlap term is one of the terms that appear because the basis functions move with the nuclei (the Pulay forces).</p>
+      </div>
+    </section>
+
+    <section class="wrap section" id="one-electron" aria-labelledby="one-electron-title">
+      <h2 class="section-title" id="one-electron-title"><span class="sec-num">02</span>Uses of one-electron integrals</h2>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table class="uses-table" aria-labelledby="one-electron-title">
+              <thead>
+                <tr><th scope="col">Integral</th><th scope="col">Integral values</th><th scope="col">First derivatives</th><th scope="col">Second derivatives</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><a href="overlap.html">Overlap</a></th>
+                  <td>The metric of the Roothaan–Hall equations <span class="math">FC = SCε</span> solved in molecular orbital (SCF) calculations. Orthogonalization of the basis (<span class="math">S<sup>−1/2</sup></span>) and removal of linear dependencies, Mulliken population analysis, and projection of molecular orbitals obtained in another basis set (SCF initial guess).</td>
+                  <td>The <span class="math">−Σ W ∂S/∂X</span> term of the gradient.</td>
+                  <td>The <span class="math">−Σ W ∂²S/∂X∂Y</span> term of the Hessian.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="overlap-3c.html">Three-center overlap</a></th>
+                  <td>Density fitting in the overlap metric (expanding the orbital product ab in an auxiliary basis c). Matrix elements of an exchange–correlation potential expanded in an auxiliary basis (XC fitting in DFT).</td>
+                  <td>Energy gradients of calculations that use these approximations.</td>
+                  <td>Hessians of the same calculations.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="guide/matrices.html#core-hamiltonian">Kinetic energy</a></th>
+                  <td>The kinetic energy part of the core Hamiltonian h, needed in every SCF and electron correlation calculation. The expectation value of the kinetic energy lets you check the virial ratio <span class="math">−V/T</span>.</td>
+                  <td>The <span class="math">Σ P ∂T/∂X</span> term of the gradient.</td>
+                  <td>The <span class="math">Σ P ∂²T/∂X∂Y</span> term of the Hessian.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="guide/matrices.html#core-hamiltonian">Nuclear attraction (point charges and finite Gaussian nuclei)</a></th>
+                  <td>The electron–nucleus attraction in the core Hamiltonian. Finite Gaussian nuclei are used to account for the size of the nucleus in relativistic calculations on heavy elements. Passing point charges other than nuclei gives the electrostatic embedding of QM/MM (the potential that the partial charges of the MM atoms exert on the electrons).</td>
+                  <td>The <span class="math">Σ P ∂V/∂X</span> term of the gradient. The derivative with respect to a charge position is the Hellmann–Feynman force; in QM/MM it is the force on an MM atom.</td>
+                  <td>The electron–nucleus term of the Hessian. Vibrational analysis in QM/MM that includes the MM atoms.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="esp/potential.html">Electrostatic potential at grid point G</a></th>
+                  <td>Plotting the molecular electrostatic potential (MEP), fitting ESP charges (Merz–Kollman, CHELPG, RESP), and the potential that surface charges exert on the electrons in dielectric continuum models (PCM, COSMO).</td>
+                  <td>The derivative with respect to G is the integral of the electric field at point G, used in embedding schemes that account for polarization (induced dipoles). The derivatives with respect to A, B, and G are used for PCM energy gradients, where the surface points move with the atoms.</td>
+                  <td>Differentiating twice with respect to G gives the electric field gradient integrals; their values at the nuclear positions (the traceless part) yield nuclear quadrupole coupling constants (NQR, Mössbauer spectroscopy). PCM Hessians.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="multipole/moments.html">Cartesian electric multipoles</a></th>
+                  <td>Dipole, quadrupole, and octupole moments. Perturbation by an external electric field (the finite-field method, response calculations of polarizabilities), oscillator strengths obtained from transition dipole moments (UV-Vis absorption), and Foster–Boys orbital localization.</td>
+                  <td>The integral term of the derivatives of the dipole moment with respect to nuclear coordinates (the atomic polar tensor), used to compute infrared absorption intensities. Energy gradients in an external electric field.</td>
+                  <td>The integral term of the second derivatives of the dipole moment (electrical anharmonicity). Infrared intensities in anharmonic vibrational calculations (VPT2).</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="sphmultipole/moments.html">Spherical electric multipoles</a></th>
+                  <td>Multipole moments up to the hexadecapole, expressed in real spherical harmonics. Intermolecular electrostatic interactions by distributed multipole analysis (DMA), and parameterization of force fields that use multipoles (such as AMOEBA).</td>
+                  <td colspan="2">Derivatives of the multipole moments with respect to nuclear coordinates (the change of the multipoles with molecular vibrations).</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="opvop/dirac.html">Relativistic nuclear potential term (opVop)</a></th>
+                  <td>Matrices for building the one-electron relativistic Hamiltonian in X2C (the exact two-component method) and the Douglas–Kroll–Hess method. p·Vp is the spin-free scalar relativistic term and p × Vp is the spin–orbit coupling term; they are used in calculations on molecules that contain heavy elements.</td>
+                  <td>Energy gradients with the X2C and DKH Hamiltonians (geometry optimization of heavy-element compounds).</td>
+                  <td>Hessians with the same Hamiltonians (vibrational frequencies of heavy-element compounds).</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>The long-range kernel <span class="math">erf(ωs)/s</span> is the potential of a charge spread into a Gaussian distribution. Using this kernel for nuclear attraction smears the MM charges of QM/MM into Gaussian distributions and avoids overpolarization of the electrons.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="two-electron" aria-labelledby="two-electron-title">
+      <h2 class="section-title" id="two-electron-title"><span class="sec-num">03</span>Uses of two-electron integrals</h2>
+
+      <div class="integral-tables">
+        <div>
+          <div class="table-wrap">
+            <table class="uses-table" aria-labelledby="two-electron-title">
+              <thead>
+                <tr><th scope="col">Integral</th><th scope="col">Integral values</th><th scope="col">First derivatives</th><th scope="col">Second derivatives</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row"><a href="eri/jk.html">Electron repulsion (Coulomb)</a></th>
+                  <td>The Coulomb matrix J and exchange matrix K of Hartree–Fock and DFT. Transformed to molecular orbital integrals, they are used in electron correlation calculations such as MP2, coupled cluster, CI, and CASSCF. The three-center and two-center integrals are used for density fitting in the Coulomb metric (RI-J, RI-K, RI-MP2, and so on).</td>
+                  <td>The two-electron term <span class="math">½ Σ Γ ∂(μν|λσ)/∂X</span> of the gradient (Hartree–Fock, DFT, and electron correlation methods). With density fitting, it is replaced by derivatives of the three-center and two-center integrals.</td>
+                  <td>The two-electron term of the Hessian. The first derivatives are also used for the right-hand side of the CPHF equations (the derivative of the Fock matrix).</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="rscoulomb/jk.html">Range-separated Coulomb (long-range, short-range, and mixed)</a></th>
+                  <td>Long-range HF exchange (erf) in long-range-corrected functionals (LC-ωPBE, the ωB97X family), short-range HF exchange (erfc) in screened hybrid functionals (HSE06), and CAM-B3LYP, which combines the two linearly (mixed). Range-separated methods that treat the short range with DFT and the long range with wave function methods.</td>
+                  <td>Energy gradients of range-separated hybrid functionals.</td>
+                  <td>Hessians of the same functionals (vibrational frequency calculations).</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="geminal/f12.html">Gaussian-type geminal</a></th>
+                  <td>The F12 integrals of explicitly correlated methods (MP2-F12, CCSD(T)-F12) when the correlation factor <span class="math">f₁₂</span> is approximated by a linear combination of Gaussians. Because <span class="math">f₁₂²</span> is also a Gaussian-type geminal, they are used for the X intermediate as well.</td>
+                  <td rowspan="3">Energy gradients of F12 methods (geometry optimization with explicitly correlated methods).</td>
+                  <td rowspan="3">Hessians of F12 methods.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="geminal/f12.html">Product of a Gaussian-type geminal and the Coulomb kernel</a></th>
+                  <td>The <span class="math">f₁₂/r₁₂</span> integrals that enter the V intermediate of F12 methods.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="geminal/f12.html">Squared gradient of a Gaussian-type geminal</a></th>
+                  <td>The integrals of the double commutator <span class="math">[f₁₂, [T̂₁, f₁₂]] = ‖∇₁f₁₂‖²</span> that enter the B intermediate of F12 methods.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="stg/f12.html">Slater-type geminal</a></th>
+                  <td>The integrals needed when the F12 correlation factor <span class="math">f₁₂ = exp(−ζr₁₂)</span> is used as is, without expanding it in Gaussians.</td>
+                  <td>Energy gradients of F12 methods.</td>
+                  <td>Hessians of F12 methods.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="yukawa/jk.html">Yukawa potential</a></th>
+                  <td>The V intermediate (<span class="math">f₁₂/r₁₂</span>) of F12 methods with a Slater-type correlation factor. Range-separated functionals that use a Yukawa-screened Coulomb interaction.</td>
+                  <td>Energy gradients of these methods.</td>
+                  <td>Hessians of the same methods.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="delta/contact.html">Contact (delta function)</a></th>
+                  <td>Relativistic corrections in the Breit–Pauli approximation (the two-electron Darwin term and the contact term of the spin–spin interaction), and evaluation of <span class="math">⟨δ(r₁₂)⟩</span>, the probability density of finding two electrons at the same point.</td>
+                  <td colspan="2">Derivatives of these quantities with respect to nuclear coordinates.</td>
+                </tr>
+                <tr>
+                  <th scope="row"><a href="r12/jk.html">Interelectronic distance</a></th>
+                  <td>R12 methods, which use linear <span class="math">r₁₂</span> as the correlation factor (the predecessors of F12 methods). Analysis of electron correlation through the expectation value <span class="math">⟨r₁₂⟩</span> of the interelectronic distance.</td>
+                  <td colspan="2">Energy gradients and Hessians of R12 methods, and derivatives of <span class="math">⟨r₁₂⟩</span> with respect to nuclear coordinates.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="integral-notes">
+            <p>F12 methods include in the wave function a correlation factor that depends on the interelectronic distance <span class="math">r₁₂</span>, which speeds up the convergence of the electron correlation energy with respect to the basis set.
+              The three kinds of Gaussian-type geminal integrals are used together in F12 calculations in which the correlation factor is expanded in Gaussians.</p>
+            <p>The three-center integrals <span class="math">(P | W | cd)</span> and the two-center integrals <span class="math">(P | W | Q)</span> are used when density fitting factorizes the four-center integrals as
+              <span class="math">(ab | cd) ≈ Σ<sub>PQ</sub> (ab | P) [J<sup>−1</sup>]<sub>PQ</sub> (Q | cd)</span> (<span class="math">J<sub>PQ</sub> = (P | Q)</span>).
+              Because the four-center integrals are not stored, SCF and MP2 calculations on large molecules run faster.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <nav class="page-nav" aria-label="Previous and next pages">
+        <a href="derivatives.html"><span class="page-nav-label">← Previous</span><span class="page-nav-title">Supported derivatives</span></a>
+        <a class="page-nav-next" href="overlap.html"><span class="page-nav-label">Next →</span><span class="page-nav-title">Computing overlap integrals</span></a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
