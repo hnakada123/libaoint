@@ -329,7 +329,7 @@ tools/                      コード生成器、基底関数ファイルの取�
 docs/                       ドキュメント（HTML、英語版は docs/en/）
 ```
 
-`src/engine/generated/` のファイルは生成器の出力です。手で編集せず、[`tools/README.md`](tools/README.md) の手順で再生成してください。
+`src/engine/generated/` のファイルは生成器の出力です。手で編集せず、[`tools/README.ja.md`](tools/README.ja.md) の手順で再生成してください。
 
 ## 謝辞
 

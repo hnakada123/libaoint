@@ -48,7 +48,7 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
 | `generated/md_d_kern_ph_pairs_*.cpp`, `md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_pair_dispatch.inc` | raised/lowered 同時計算カーネル 60 種（一般配置 + `PQy == 0` 共面特化、各 16 分割） |
 
 `generated/` のファイルはすべて `tools/` の生成器で作ったもので、
-`python3 tools/regenerate.py` で再生成できます（[`tools/README.md`](../../tools/README.md)）。
+`python3 tools/regenerate.py` で再生成できます（[`tools/README.ja.md`](../../tools/README.ja.md)）。
 
 ## 設計上の要点
 
