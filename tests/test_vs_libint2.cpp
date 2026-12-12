@@ -858,22 +858,26 @@ int main()
 #endif
     }
 
-    run_3center(rng, 4, 5, 0, libint2::BraKet::xs_xx, libaoint::BraKet::xs_xx, c3x0);
+    run_3center(rng, std::min(LIBINT2_MAX_AM_3eri, 4), std::min(LIBINT2_MAX_AM_3eri, 5), 0,
+                libint2::BraKet::xs_xx, libaoint::BraKet::xs_xx, c3x0);
     c3x0.report("3-centre xs_xx deriv0");
-    run_3center(rng, 4, 4, 1, libint2::BraKet::xs_xx, libaoint::BraKet::xs_xx, c3x1);
+    run_3center(rng, std::min(LIBINT2_MAX_AM_3eri1, 4), std::min(LIBINT2_MAX_AM_3eri1, 4), 1,
+                libint2::BraKet::xs_xx, libaoint::BraKet::xs_xx, c3x1);
     c3x1.report("3-centre xs_xx deriv1");
     // (libint2 does not implement BraKet::xx_xs; libaoint's xx_xs is checked
     // against xs_xx in test_api.)
-    run_2center(rng, 6, 0, c2x0);
-    c2x0.report("2-centre xs_xs deriv0 (l<=6)");
-    run_2center(rng, 5, 1, c2x1);
-    c2x1.report("2-centre xs_xs deriv1 (l<=5)");
+    const int lmax_2c0 = std::min(LIBINT2_MAX_AM_2eri, 6);
+    run_2center(rng, lmax_2c0, 0, c2x0);
+    c2x0.report(("2-centre xs_xs deriv0 (l<=" + std::to_string(lmax_2c0) + ")").c_str());
+    const int lmax_2c1 = std::min(LIBINT2_MAX_AM_2eri1, 5);
+    run_2center(rng, lmax_2c1, 1, c2x1);
+    c2x1.report(("2-centre xs_xs deriv1 (l<=" + std::to_string(lmax_2c1) + ")").c_str());
 
     // fitting shells one unit beyond the limit of the other shells
-    run_3center(rng, 3, std::min(LIBINT2_MAX_AM_3eri, 7), 0, libint2::BraKet::xs_xx,
-                libaoint::BraKet::xs_xx, khi);
-    run_3center(rng, 2, std::min(LIBINT2_MAX_AM_3eri1, 6), 1, libint2::BraKet::xs_xx,
-                libaoint::BraKet::xs_xx, khi);
+    run_3center(rng, std::min(LIBINT2_MAX_AM_3eri, 3), std::min(LIBINT2_MAX_AM_3eri, 7), 0,
+                libint2::BraKet::xs_xx, libaoint::BraKet::xs_xx, khi);
+    run_3center(rng, std::min(LIBINT2_MAX_AM_3eri1, 2), std::min(LIBINT2_MAX_AM_3eri1, 6), 1,
+                libint2::BraKet::xs_xx, libaoint::BraKet::xs_xx, khi);
     run_2center(rng, std::min(LIBINT2_MAX_AM_2eri, 7), 0, khi);
     run_2center(rng, std::min(LIBINT2_MAX_AM_2eri1, 6), 1, khi);
     khi.report("3- and 2-centre, fitting l<=7 (deriv1: 6)");
