@@ -111,38 +111,51 @@ python3 tools/fetch_basis.py --elements <span class="sample-input">H,O</span> <s
         各原始関数の <code>指数 α［bohr<sup>−2</sup>］ 縮約係数</code> の行を並べます。
         <code>SP</code> 殻では s 係数と p 係数の 2 列を並べます（指数表記は <code>E</code>・Fortran の <code>D</code> の両方に対応）。
         以下は水分子（H と O）用の 6-31G* の完全な例です。
-        <pre><code class="sample-input">! 6-31G* for H and O. Basis Set Exchange (https://www.basissetexchange.org/).
-! W. J. Hehre, R. Ditchfield and J. A. Pople, J. Chem. Phys. 56, 2257 (1972).
-! P. C. Hariharan and J. A. Pople, Theor. Chim. Acta 28, 213 (1973).
+        <pre><code class="sample-input">! 6-31G* for H and O. Basis Set Exchange, data version 1 (https://www.basissetexchange.org/).
+! H   R. Ditchfield, W. J. Hehre and J. A. Pople, J. Chem. Phys. 54, 724 (1971).
+! O   W. J. Hehre, R. Ditchfield and J. A. Pople, J. Chem. Phys. 56, 2257 (1972).
+! O   P. C. Hariharan and J. A. Pople, Theor. Chim. Acta 28, 213 (1973).
 ****
-H     0
-S   3   1.00
-     18.7311370              0.03349460
-      2.8253937              0.23472695
-      0.6401217              0.81375733
-S   1   1.00
-      0.1612778              1.0000000
+H 0
+S 3 1.00
+     18.73113696   0.03349460434
+     2.825394365    0.2347269535
+    0.6401216923    0.8137573261
+S 1 1.00
+    0.1612777588       1.0000000
 ****
-O     0
-S   6   1.00
-   5484.6717000              0.0018311
-    825.2349500              0.0139501
-    188.0469600              0.0684451
-     52.9645000              0.2327143
-     16.8975700              0.4701930
-      5.7996353              0.3585209
-SP   3   1.00
-     15.5396160             -0.1107775              0.0708743
-      3.5999336             -0.1480263              0.3397528
-      1.0137618              1.1307670              0.7271586
-SP   1   1.00
-      0.2700058              1.0000000              1.0000000
-D   1   1.00
-      0.8000000              1.0000000
+O 0
+S 6 1.00
+     5484.671660  0.001831074430
+     825.2349460   0.01395017220
+     188.0469580   0.06844507810
+     52.96450000    0.2327143360
+     16.89757040    0.4701928980
+     5.799635340    0.3585208530
+SP 3 1.00
+     15.53961625   -0.1107775495   0.07087426823
+     3.599933586   -0.1480262627    0.3397528391
+     1.013761750     1.130767015    0.7271585773
+SP 1 1.00
+    0.2700058226     1.000000000     1.000000000
+D 1 1.00
+    0.8000000000       1.0000000
 ****</code></pre>
         殻ラベルは Gaussian の規約（<code>S, P, D, F, G, H, I, J, K, …</code>）に従い、<code>SP</code> 殻は読み込み時に自動で s 殻と p 殻に分割されます。
         なお、手元の環境に libint2 がインストール済みであれば、その <code>share/libint/&lt;version&gt;/basis/</code> 下の <code>.g94</code> ファイルをそのまま流用できます。</dd>
     </dl>
+    <h4 id="basis-versions">計算例と同じ基底データを取得する</h4>
+    <p>同じ基底名でも、データの版や縮約の設定によって、指数・係数やシェルの構成が異なることがあります。
+      <a href="../overlap/input.html#xyz">H₂ の計算例</a>に付属する 3 ファイルの数値は、次の条件で再現できます。
+      <code>version</code> は基底ごとのデータの版です。ここでは Python パッケージ <code>basis_set_exchange</code> 0.12 で確認しています。</p>
+    <pre><code>import basis_set_exchange as bse
+
+print(bse.get_basis("STO-3G", elements=[1], version=0, fmt="gaussian94"))
+print(bse.get_basis("6-31G", elements=[1], version=1, fmt="gaussian94"))
+print(bse.get_basis("cc-pVDZ", elements=[1], version=1, fmt="gaussian94", optimize_general=True))</code></pre>
+    <p>水素の 6-31G と上の 6-31G* には、<a href="https://github.com/MolSSI-BSE/basis_set_exchange/blob/master/basis_set_exchange/data/pople/bse_v0/31G-H-BSE.0.element.json">旧版の水素データに関する注記</a>を踏まえ、データ版 1 を使っています。
+      cc-pVDZ は一般縮約を最適化し、最初の s シェルを 3 個の原始関数で表しています。
+      掲載した基底ごとの原論文は <a href="../NOTICE.txt">NOTICE.txt</a> を参照してください。</p>
     <div class="note">
       <svg viewBox="0 0 24 24" fill="none" stroke="#a14a15" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 10v4M12 17h.01"/></svg>
       <p><strong>注意（ECP を含む基底）</strong>：libaoint は全電子積分ライブラリであり、
@@ -212,7 +225,7 @@ const <span class="libaoint-api">BasisSet</span> basis_from_file(<span class="sa
     <pre><code>using namespace <span class="libaoint-api">libaoint</span>;
 
 // 1. 元素ごとのシェル表を作り、原子座標 atoms に自動配置する
-//    水素の STO-3G（Basis Set Exchange の値。原論文：Hehre, Stewart, Pople, J. Chem. Phys. 51, 2657 (1969)）
+//    水素の STO-3G（Basis Set Exchange のデータ版 0。原論文：Hehre, Stewart, Pople, J. Chem. Phys. 51, 2657 (1969)）
 const <span class="libaoint-api">Shell</span> h_1s{
     <span class="sample-input">{3.42525091, 0.62391373, 0.16885540}</span>,                // 指数 α [bohr^-2]
     <span class="sample-input">{{0, false, {0.15432897, 0.53532814, 0.44463454}}}</span>,  // ℓ=0 (s), 直交座標, 縮約係数
@@ -256,6 +269,7 @@ const <span class="libaoint-api">Evaluator</span> overlap(context, <span class="
   <footer class="site-footer">
     <div class="wrap">
       <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
       <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
     </div>
   </footer>

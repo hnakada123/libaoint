@@ -28,8 +28,7 @@
           <li><a href="index.html#guides">組み込みガイド</a></li>
           <li><a href="parallelization.html">並列化</a></li>
           <li><a href="api.html">API リファレンス</a></li>
-          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>GitHub</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
         </ul>
       </nav>
     </div>
@@ -171,7 +170,28 @@
             </td></tr>
             <tr><th scope="row"><a href="phmd-codegen.html">共通部分式の抽出によるコード生成</a></th><td>R. K. Brayton, C. McMullen, <em>Proc. IEEE Int. Symp. Circuits Syst. (ISCAS)</em>, 49–54 (1982)</td></tr>
             <tr><th scope="row">分子積分の理論全般</th><td>T. Helgaker, P. Jørgensen, J. Olsen, <em>Molecular Electronic-Structure Theory</em>, John Wiley &amp; Sons (2000)</td></tr>
-            <tr><th scope="row"><a href="api.html#compat">libint2 互換インターフェース</a></th><td>E. F. Valeev, <a href="http://libint.valeyev.net/"><em>Libint: A library for the evaluation of molecular integrals of many-body operators over Gaussian functions</em>, Version 2.13.1</a></td></tr>
+            <tr><th scope="row"><a href="api.html#compat">libint2 互換インターフェース</a></th><td>E. F. Valeev, <a href="https://github.com/evaleev/libint/tree/v2.13.1"><em>Libint: A library for the evaluation of molecular integrals of many-body operators over Gaussian functions</em>, Version 2.13.1</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="guide-group" id="verification">計算結果の検証に使用したソフトウェア</h3>
+      <p class="section-intro">各ガイドでは、積分値や微分を以下のソフトウェアによる計算と比較しています。比較した量や計算条件は各ガイドに記載しています。</p>
+      <div class="table-wrap ack-table">
+        <table>
+          <thead>
+            <tr><th scope="col">ソフトウェアと使用例</th><th scope="col">著者と文献</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Libint（<a href="geminal/f12.html#sample">ジェミナルの積分値</a>・<a href="geminal/deriv2.html#sample">2 次微分</a>）</th>
+              <td>E. F. Valeev, <em>Libint</em>, Versions <a href="https://github.com/evaleev/libint/tree/v2.13.1">2.13.1</a>, <a href="https://github.com/evaleev/libint/tree/v2.14.1">2.14.1</a></td></tr>
+            <tr><th scope="row"><a href="https://pyscf.org/about.html#how-to-cite">PySCF</a> 2.12.1（<a href="delta/contact.html#breit">接触項</a>・<a href="r12/jk.html#expect">電子間距離の期待値</a>）</th>
+              <td><ul class="ack-refs">
+                <li>Q. Sun et al., <a href="https://doi.org/10.1063/5.0006074"><em>J. Chem. Phys.</em> <strong>153</strong>, 024109 (2020)</a></li>
+                <li>Q. Sun et al., <a href="https://doi.org/10.1063/5.0337441"><em>J. Chem. Phys.</em> <strong>165</strong>, 102502 (2026)</a></li>
+              </ul></td></tr>
+            <tr><th scope="row">Libxc（<a href="rscoulomb/jk.html#dft">距離分離型汎関数のパラメータ</a>）</th>
+              <td>S. Lehtola, C. Steigemann, M. J. T. Oliveira, M. A. L. Marques, <a href="https://doi.org/10.1016/j.softx.2017.11.002"><em>SoftwareX</em> <strong>7</strong>, 1–5 (2018)</a></td></tr>
           </tbody>
         </table>
       </div>
@@ -188,6 +208,7 @@
   <footer class="site-footer">
     <div class="wrap">
       <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
       <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
     </div>
   </footer>

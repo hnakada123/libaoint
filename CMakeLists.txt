@@ -258,6 +258,7 @@ install(TARGETS libaoint libaoint_libint2_compat EXPORT libaointTargets
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES include/libaoint.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY include/libaoint DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES LICENSE NOTICE DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(EXPORT libaointTargets NAMESPACE libaoint::
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libaoint)
 include(CMakePackageConfigHelpers)

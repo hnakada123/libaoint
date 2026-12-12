@@ -103,7 +103,7 @@ int main()
 
     // 1. ホスト側の座標（H2O, bohr）と基底関数データ（STO-3G）
     //    O の SP 殻は s 成分（l=0）と p 成分（l=1）の 2 シェルに分けて保持する
-    //    指数と係数は Basis Set Exchange（https://www.basissetexchange.org）の値
+    //    指数と係数は Basis Set Exchange（https://www.basissetexchange.org）の STO-3G データ版 1 の値
     //    原論文：W. J. Hehre, R. F. Stewart, J. A. Pople, J. Chem. Phys. 51, 2657 (1969)
     const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; <span class="sample-input">atoms</span>{
         {8, {0.0,  0.0,    0.0}},     // 0: O
@@ -233,6 +233,7 @@ shell 4: atom=2 l=0 bf=[6, 7)
   <footer class="site-footer">
     <div class="wrap">
       <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
       <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
     </div>
   </footer>

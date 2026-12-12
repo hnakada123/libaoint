@@ -98,7 +98,9 @@ H  0.0  0.0   0.3704240476321</code></pre>
       </tbody>
     </table>
     </div>
-    <p>添付ファイルの収録元素は水素です。他の元素を含む分子のデータは、付属の <code>tools/fetch_basis.py</code>
+    <p>この 3 ファイルは水素専用です。掲載した行列を再現するときは、上のファイルを使うか、
+      <a href="../guide/basis-data.html#basis-versions">同じデータ版と縮約条件</a>を指定してください。</p>
+    <p>他の元素を含む分子のデータは、付属の <code>tools/fetch_basis.py</code>
       （<code>basis_set_exchange</code> 利用）で生成するか、Basis Set Exchange の Web サイトから Gaussian94 形式で取得できます。
       たとえば水分子の cc-pVDZ なら <code>python3 tools/fetch_basis.py --elements H,O cc-pvdz</code> で
       <code class="sample-input">basis/cc-pvdz.g94</code> を作成し、<code>LIBAOINT_DATA_PATH=basis</code> を指定します。
@@ -115,6 +117,7 @@ H  0.0  0.0   0.3704240476321</code></pre>
   <footer class="site-footer">
     <div class="wrap">
       <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
       <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
     </div>
   </footer>

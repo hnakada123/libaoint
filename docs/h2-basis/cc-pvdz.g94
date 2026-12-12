@@ -1,4 +1,5 @@
 ! cc-pVDZ, hydrogen only. Basis Set Exchange (https://www.basissetexchange.org/).
+! Values match BSE data version 1 with optimize_general=True.
 ! T. H. Dunning, Jr., J. Chem. Phys. 90, 1007 (1989).
 ****
 H 0

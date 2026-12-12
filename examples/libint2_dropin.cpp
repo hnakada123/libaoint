@@ -14,6 +14,7 @@ int main()
 
     // two shells of a hypothetical molecule (exponents/coefficients of
     // normalized primitives; the constructor normalizes the contraction)
+    // H STO-3G values match Basis Set Exchange data version 0 (Hehre et al., 1969, DOI 10.1063/1.1672392).
     libint2::Shell s{{3.42525091, 0.62391373, 0.16885540},
                      {{0, false, {0.15432897, 0.53532814, 0.44463454}}},
                      {{0.0, 0.0, 0.0}}};

@@ -62,7 +62,8 @@
   <main class="wrap">
     <div class="prose doc-single">
     <h2>サンプルコード</h2>
-    <p>指数と縮約係数は <a href="https://www.basissetexchange.org/">Basis Set Exchange</a> の 6-31G の値です（原論文：W. J. Hehre, R. Ditchfield, J. A. Pople, <em>J. Chem. Phys.</em> <strong>56</strong>, 2257 (1972)）。</p>
+    <p>指数と縮約係数は <a href="https://www.basissetexchange.org/">Basis Set Exchange</a> の水素用 6-31G（データ版 1）を使います。
+      原論文は <a href="https://doi.org/10.1063/1.1674902">R. Ditchfield, W. J. Hehre, J. A. Pople, <em>J. Chem. Phys.</em> <strong>54</strong>, 724 (1971)</a> です。</p>
     <div class="code-key" role="group" aria-label="コードの凡例">
       <span class="libaoint-api">libaoint の API</span>
       <span class="sample-input">入力データ・設定値</span>
@@ -83,12 +84,13 @@ int main()
     const std::vector&lt;<span class="libaoint-api">Atom</span>&gt; <span class="sample-input">atoms</span>{
         <span class="sample-input">{1, 0.0, 0.0, -0.7}, {1, 0.0, 0.0, 0.7}</span>
     };
+    // H 6-31G, Basis Set Exchange, data version 1 (Ditchfield et al., 1971, DOI 10.1063/1.1674902)
     const <span class="libaoint-api">Shell</span> <span class="sample-input">inner_s</span>{
-        <span class="sample-input">{18.7311370, 2.8253937, 0.6401217}</span>,
-        <span class="sample-input">{{0, false, {0.03349460, 0.23472695, 0.81375733}}}</span>,
+        <span class="sample-input">{18.73113696, 2.825394365, 0.6401216923}</span>,
+        <span class="sample-input">{{0, false, {0.03349460434, 0.2347269535, 0.8137573261}}}</span>,
         <span class="sample-input">{0.0, 0.0, 0.0}</span>
     };
-    const <span class="libaoint-api">Shell</span> <span class="sample-input">outer_s{{0.1612778}, {{0, false, {1.0}}}, {0.0, 0.0, 0.0}}</span>;
+    const <span class="libaoint-api">Shell</span> <span class="sample-input">outer_s{{0.1612777588}, {{0, false, {1.0}}}, {0.0, 0.0, 0.0}}</span>;
     std::vector&lt;std::vector&lt;<span class="libaoint-api">Shell</span>&gt;&gt; <span class="sample-input">shells_by_element</span>(<span class="sample-input">2</span>);  // 長さは最大の Z + 1（添字 0 は未使用）
     <span class="sample-input">shells_by_element</span>[<span class="sample-input">1</span>] = {<span class="sample-input">inner_s</span>, <span class="sample-input">outer_s</span>};             // 水素の原子番号は 1
     const <span class="libaoint-api">BasisSet</span> <span class="sample-input">basis</span>(<span class="sample-input">atoms</span>, <span class="sample-input">shells_by_element</span>, <span class="sample-input">"6-31G"</span>, <span class="sample-input">true</span>);
@@ -116,10 +118,10 @@ int main()
     <pre><code>c++ -std=c++20 -Iinclude h2_631g_inline.cpp build/libaoint.a -pthread -o h2_631g_inline
 ./h2_631g_inline</code></pre>
     <h2>計算結果</h2>
-    <pre><code>  1.00000000  0.65829205  0.45453899  0.50876163
-  0.65829205  1.00000000  0.50876163  0.85380517
-  0.45453899  0.50876163  1.00000000  0.65829205
-  0.50876163  0.85380517  0.65829205  1.00000000</code></pre>
+    <pre><code>  1.00000000  0.65829197  0.45453898  0.50876160
+  0.65829197  1.00000000  0.50876160  0.85380521
+  0.45453898  0.50876160  1.00000000  0.65829197
+  0.50876160  0.85380521  0.65829197  1.00000000</code></pre>
     <p><a href="6-31g-file.html">基底ファイルを使う例</a>と同じ行列です。行と列は、原子 A の inner_s、outer_s、
       原子 B の inner_s、outer_s の順に並びます。</p>
 
@@ -133,6 +135,7 @@ int main()
   <footer class="site-footer">
     <div class="wrap">
       <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
       <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
     </div>
   </footer>

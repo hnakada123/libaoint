@@ -34,7 +34,7 @@ inline std::vector<HostAtom> h2o_atoms()
 }
 
 // STO-3G 基底。O の SP 殻は s 成分（l = 0）と p 成分（l = 1）の 2 シェルに分けて持つ
-// 指数と係数は Basis Set Exchange（https://www.basissetexchange.org）の値
+// 指数と係数は Basis Set Exchange（https://www.basissetexchange.org）の STO-3G データ版 1 の値
 // 原論文：W. J. Hehre, R. F. Stewart, J. A. Pople, J. Chem. Phys. 51, 2657 (1969)
 inline std::vector<HostShell> h2o_sto3g_shells()
 {

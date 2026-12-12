@@ -125,7 +125,7 @@ ctest --test-dir build --output-on-failure -LE long
 cmake --install build
 ```
 
-インストール先は、設定のときに `CMAKE_INSTALL_PREFIX` で指定します。pkg-config 用の `libaoint.pc` には、このときのパスが書き込まれます。
+インストール先は、設定のときに `CMAKE_INSTALL_PREFIX` で指定します。pkg-config 用の `libaoint.pc` には、このときのパスが書き込まれます。`LICENSE` と `NOTICE` は `CMAKE_INSTALL_DOCDIR`（通常は `<prefix>/share/doc/libaoint`）にインストールされます。
 
 生成済みの積分カーネルが大きいため、すべてをビルドすると 16 並列で 4〜7 分ほどかかります。ライブラリ本体だけなら `cmake --build build --target libaoint -j` でビルドできます。
 
@@ -230,7 +230,7 @@ cc -std=c99 -O3 -I"$PREFIX/include" app.c -L"$PREFIX/lib" -laoint -lstdc++ -lm -
 2. 環境変数 `LIBINT_DATA_PATH`
 3. ビルド時に `LIBAOINT_DATADIR` で決まるディレクトリ（libint2 の基底データが `/usr/share/libint` にあればそれを使い、なければ `<prefix>/share/libaoint`）
 
-libaoint は基底関数ファイルを同梱していません。libint2 が入っていない環境では、`tools/fetch_basis.py` を使って [Basis Set Exchange](https://www.basissetexchange.org) から取得できます。
+ライブラリのインストールには基底関数ファイルを含めていません。水素分子の計算例には [水素用の基底ファイル](docs/h2-basis/) が付属します。ほかの元素や基底が必要な場合は、`tools/fetch_basis.py` を使って [Basis Set Exchange](https://www.basissetexchange.org) から取得できます。
 
 ```bash
 python3 -m pip install basis_set_exchange
@@ -335,16 +335,16 @@ docs/                       ドキュメント（HTML）
 
 ### 理論とアルゴリズム
 
-積分と微分の計算方法は、多くの論文と書籍に発表された理論とアルゴリズムに基づいています。もとになった理論・アルゴリズムと、その著者・文献の一覧は、[理論と実装の解説の謝辞](docs/theory.html#acknowledgments) にまとめています。
+積分と微分の計算方法のもとになった論文・書籍は、[理論と実装の解説の謝辞](docs/theory.html#acknowledgments) にまとめています。各ガイドの計算例で用いた [Libint、PySCF、Libxc の文献](docs/theory.html#verification) も掲載しています。
 
 ## ライセンス
 
-libaoint は [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) で公開しています。ライセンスの条件に従えば、商用・非商用を問わず、ソフトウェアの利用・改変・再配布は自由です。改変・利用にあたって作者への連絡は不要です。再配布の条件を含む条文は [LICENSE](LICENSE) に、著作権表示と第三者に由来する部分の説明は [NOTICE](NOTICE) にあります。
+libaoint のソフトウェアと、本プロジェクトが作成した解説文・図・サンプルコードは、別記のない限り [Apache License 2.0](LICENSE) で公開しています。ライセンスの条件に従えば、商用・非商用を問わず利用・改変・再配布できます。利用や改変にあたって作者への連絡は不要です。
+
+再配布の条件は [LICENSE](LICENSE) の第 4 条に、著作権表示と第三者に由来する部分の説明は [NOTICE](NOTICE) にあります。ドキュメント一式を単独で配布するときは、同梱の [LICENSE.txt](docs/LICENSE.txt) と [NOTICE.txt](docs/NOTICE.txt) も一緒に配布してください。
 
 本ソフトウェアは無保証で提供されます。Apache License 2.0 の定める範囲で、作者は本ソフトウェアの使用によって生じた損害について責任を負いません。
 
 libaoint は Libint プロジェクトとは独立したプロジェクトで、Libint プロジェクトやその作者との提携・承認・後援の関係はありません。「libint2」の名前と `LIBINT` の接頭辞は、互換性のために、ヘッダー・名前空間・マクロの名前に使っています。インターフェース（名前、シグネチャ、結果の規約）は libint2 のヘッダーとドキュメントを参照して合わせたもので、実装は libaoint が独自に書いています。
 
-使用例（`examples/`）とドキュメント（`docs/`）に載せた H と O の基底関数データ（STO-3G、6-31G、6-31G\*、cc-pVDZ）は、[Basis Set Exchange](https://www.basissetexchange.org) から取得したものです。Basis Set Exchange とそれぞれの基底関数の文献は [NOTICE](NOTICE) にあります。
-
-ドキュメント（`docs/`）のナビゲーションにある GitHub のアイコンは [Feather](https://feathericons.com) のもので、MIT License（Copyright (c) 2013-2023 Cole Bemis）で提供されています。許諾文は [NOTICE](NOTICE) にあります。
+使用例とドキュメントに掲載した H と O の基底関数の指数・縮約係数は [Basis Set Exchange](https://www.basissetexchange.org/) に由来します。本プロジェクトは第三者のデータに独自のライセンスを付与していません。掲載箇所とデータの版、原論文は [NOTICE](NOTICE) にまとめています。

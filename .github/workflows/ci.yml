@@ -19,6 +19,10 @@ jobs:
       - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
         with:
           python-version: "3.12"
+      - name: Check standalone documentation notices
+        run: |
+          cmp LICENSE docs/LICENSE.txt
+          cmp NOTICE docs/NOTICE.txt
       - name: Install generator dependencies (hash-verified)
         run: python3 -m pip install --require-hashes --no-deps -r tools/requirements-codegen.lock
       - name: Run PH+MD codegen unit tests
@@ -69,6 +73,8 @@ jobs:
           CXX: ${{ matrix.cxx }}
         run: |
           cmake --install build --prefix "${RUNNER_TEMP}/libaoint-install"
+          cmp LICENSE "${RUNNER_TEMP}/libaoint-install/share/doc/libaoint/LICENSE"
+          cmp NOTICE "${RUNNER_TEMP}/libaoint-install/share/doc/libaoint/NOTICE"
           mkdir -p "${RUNNER_TEMP}/consumer"
           cat > "${RUNNER_TEMP}/consumer/CMakeLists.txt" <<'EOF'
           cmake_minimum_required(VERSION 3.20)

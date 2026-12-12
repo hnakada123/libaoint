@@ -68,7 +68,7 @@
     <h2>STO-3G の入力とサンプルコード</h2>
     <p>核間距離を 1.4 bohr とし、各水素原子に 3 個の原始ガウス関数を縮約した 1s 基底関数を 1 個ずつ置きます。
       この例では指数と縮約係数をコードで直接渡すため、libaoint だけで実行できます。libint2 のインストールや基底ファイルの準備は不要です。
-      指数と縮約係数は <a href="https://www.basissetexchange.org/">Basis Set Exchange</a> の STO-3G の値です（原論文：W. J. Hehre, R. F. Stewart, J. A. Pople, <em>J. Chem. Phys.</em> <strong>51</strong>, 2657 (1969)）。
+      指数と縮約係数は <a href="https://www.basissetexchange.org/">Basis Set Exchange</a> の STO-3G（データ版 0）の値です（原論文：W. J. Hehre, R. F. Stewart, J. A. Pople, <em>J. Chem. Phys.</em> <strong>51</strong>, 2657 (1969)）。
       次のコードを <code>h2_sto3g.cpp</code> として保存してください。
       <code><span class="libaoint-api">compute_matrix</span></code> はすべてのシェル対から 2 × 2 の重なり行列を組み立てます。</p>
     <div class="code-key" role="group" aria-label="コードの凡例">
@@ -93,6 +93,7 @@ int main()
         <span class="sample-input">{1, 0.0, 0.0, -0.7}</span>,  // H_A
         <span class="sample-input">{1, 0.0, 0.0,  0.7}</span>   // H_B
     };
+    // H STO-3G, Basis Set Exchange, data version 0 (Hehre et al., 1969, DOI 10.1063/1.1672392)
     const std::vector&lt;double&gt; <span class="sample-input">exponents{3.42525091, 0.62391373, 0.16885540}</span>;
     const std::vector&lt;double&gt; <span class="sample-input">coefficients{0.15432897, 0.53532814, 0.44463454}</span>;
     const <span class="libaoint-api">Shell</span> <span class="sample-input">hydrogen_1s{exponents, {{0, false, coefficients}}, {0.0, 0.0, 0.0}}</span>;
@@ -149,6 +150,7 @@ c_A = c_B = 0.54893404</code></pre>
   <footer class="site-footer">
     <div class="wrap">
       <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
       <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
     </div>
   </footer>

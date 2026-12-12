@@ -158,7 +158,7 @@ inline std::vector&lt;<span class="sample-input">HostAtom</span>&gt; <span class
 }
 
 // STO-3G 基底。O の SP 殻は s 成分（l = 0）と p 成分（l = 1）の 2 シェルに分けて持つ
-// 指数と係数は Basis Set Exchange（https://www.basissetexchange.org）の値
+// 指数と係数は Basis Set Exchange（https://www.basissetexchange.org）の STO-3G データ版 1 の値
 // 原論文：W. J. Hehre, R. F. Stewart, J. A. Pople, J. Chem. Phys. 51, 2657 (1969)
 inline std::vector&lt;<span class="sample-input">HostShell</span>&gt; <span class="sample-input">h2o_sto3g_shells</span>()
 {
@@ -339,6 +339,7 @@ int main(void)
     const int l[NSHELLS] = {0, 0, 1, 0, 0};
     const int pure[NSHELLS] = {0, 0, 0, 0, 0};
     const size_t nprim[NSHELLS] = {3, 3, 3, 3, 3};
+    /* STO-3G, Basis Set Exchange, data version 1 (Hehre et al., 1969, DOI 10.1063/1.1672392) */
     const double alpha[] = {
         130.7093214, 23.80886605, 6.443608313,      /* O 1s */
         5.033151319, 1.169596125, 0.3803889600,     /* O 2s */
@@ -483,6 +484,7 @@ program basis_flat
     integer(c_size_t) :: nprim(5) = 3
     ! 原子の添字は C と同じく 0 始まり
     integer(c_int) :: shell2atom(5) = [0, 0, 0, 1, 2]
+    ! STO-3G, Basis Set Exchange, data version 1 (Hehre et al., 1969, DOI 10.1063/1.1672392)
     real(c_double) :: alpha(15) = [130.7093214d0, 23.80886605d0, 6.443608313d0, &amp;
         5.033151319d0, 1.169596125d0, 0.3803889600d0, 5.033151319d0, 1.169596125d0, &amp;
         0.3803889600d0, 3.425250914d0, 0.6239137298d0, 0.1688554040d0, &amp;
@@ -549,6 +551,7 @@ end program</code></pre>
   <footer class="site-footer">
     <div class="wrap">
       <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="../index.html#license">Apache License 2.0</a></span>
       <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
     </div>
   </footer>

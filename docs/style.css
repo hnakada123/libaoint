@@ -123,7 +123,6 @@ var { font-size: 1.08em; }
   border-radius: 6px;
   color: var(--on-ink);
 }
-.nav-links .nav-github svg { width: 1rem; height: 1rem; }
 
 .site-footer { border-top: 1px solid var(--line); background: var(--surface); }
 .site-footer .wrap {

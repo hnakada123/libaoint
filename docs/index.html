@@ -28,8 +28,7 @@
           <li><a href="#guides">組み込みガイド</a></li>
           <li><a href="parallelization.html">並列化</a></li>
           <li><a href="api.html">API リファレンス</a></li>
-          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>GitHub</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
         </ul>
       </nav>
 
@@ -319,22 +318,22 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <p class="section-intro">分子積分の理論とアルゴリズムを築いてきた研究者の方々に感謝いたします。</p>
 
       <h3 class="guide-group">理論とアルゴリズム</h3>
-      <p class="section-intro">積分と微分の計算方法は、多くの論文と書籍に発表された理論とアルゴリズムに基づいています。もとになった理論・アルゴリズムと、その著者・文献の一覧は、<a href="theory.html#acknowledgments">理論と実装の解説の謝辞</a>にまとめています。</p>
+      <p class="section-intro">積分と微分の計算方法のもとになった論文・書籍と、計算結果の検証に使用したソフトウェアを<a href="theory.html#acknowledgments">理論と実装の解説の謝辞</a>にまとめています。</p>
     </section>
 
     <section class="wrap section" id="license" aria-labelledby="license-title">
       <p class="eyebrow">LICENSE</p>
       <h2 class="section-title" id="license-title">ライセンス</h2>
-      <p class="section-intro">libaoint は <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License 2.0</a> で公開しています。
-        ライセンスの条件に従えば、商用・非商用を問わず、ソフトウェアの利用・改変・再配布は自由です。改変・利用にあたって作者への連絡は不要です。
-        再配布の条件を含む条文は <a href="https://github.com/hnakada123/libaoint/blob/main/LICENSE">LICENSE</a> に、著作権表示と第三者に由来する部分の説明は <a href="https://github.com/hnakada123/libaoint/blob/main/NOTICE">NOTICE</a> にあります。</p>
+      <p class="section-intro">libaoint のソフトウェアと、本プロジェクトが作成した解説文・図・サンプルコードは、別記のない限り <a href="LICENSE.txt">Apache License 2.0</a> で公開しています。
+        ライセンスの条件に従えば、商用・非商用を問わず利用・改変・再配布できます。利用や改変にあたって作者への連絡は不要です。</p>
+      <p class="section-intro">ドキュメント一式を再配布するときは、同梱の<a href="LICENSE.txt">ライセンス全文（LICENSE.txt）</a>と<a href="NOTICE.txt">著作権表示・出典（NOTICE.txt）</a>も一緒に配布してください。
+        改変したファイルには変更した旨を明記してください。再配布の詳しい条件はライセンス第 4 条にあります。</p>
       <p class="section-intro">本ソフトウェアは無保証で提供されます。Apache License 2.0 の定める範囲で、作者は本ソフトウェアの使用によって生じた損害について責任を負いません。</p>
       <p class="section-intro">libaoint は Libint プロジェクトとは独立したプロジェクトで、Libint プロジェクトやその作者との提携・承認・後援の関係はありません。
         「libint2」の名前と <code>LIBINT</code> の接頭辞は、互換性のために、ヘッダー・名前空間・マクロの名前に使っています。
         インターフェース（名前、シグネチャ、結果の規約）は libint2 のヘッダーとドキュメントを参照して合わせたもので、実装は libaoint が独自に書いています。</p>
-      <p class="section-intro">使用例（<code>examples/</code>）とドキュメント（<code>docs/</code>）に載せた H と O の基底関数データ（STO-3G、6-31G、6-31G*、cc-pVDZ）は、<a href="https://www.basissetexchange.org">Basis Set Exchange</a> から取得したものです。
-        Basis Set Exchange とそれぞれの基底関数の文献は <a href="https://github.com/hnakada123/libaoint/blob/main/NOTICE">NOTICE</a> にあります。</p>
-      <p class="section-intro">ドキュメントのナビゲーションにある GitHub のアイコンは <a href="https://feathericons.com">Feather</a> のもので、MIT License（Copyright (c) 2013-2023 Cole Bemis）で提供されています。許諾文は <a href="https://github.com/hnakada123/libaoint/blob/main/NOTICE">NOTICE</a> にあります。</p>
+      <p class="section-intro">使用例とドキュメントに掲載した H と O の基底関数の指数・縮約係数は <a href="https://www.basissetexchange.org/">Basis Set Exchange</a> に由来します。
+        本プロジェクトは第三者のデータに独自のライセンスを付与していません。掲載箇所とデータの版、原論文は <a href="NOTICE.txt">NOTICE.txt</a> に、取得方法は<a href="guide/basis-data.html#basis-file">基底関数データのガイド</a>にまとめています。</p>
     </section>
   </main>
 

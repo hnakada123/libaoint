@@ -1,8 +1,8 @@
 libaoint
 Copyright 2026 Hiroshi Nakada
 
-This product is licensed under the Apache License, Version 2.0 (see the
-LICENSE file).
+The libaoint software and its original documentation, figures and sample
+code are licensed under the Apache License, Version 2.0 (see LICENSE).
 
 ============================================================================
 PH+MD integral kernels
@@ -28,9 +28,10 @@ libint2's implementation.  What libaoint takes from them is the interface:
 the names and signatures of the classes, functions, enumerators and macros,
 and the values and conventions that code written for libint2 relies on.
 These are the same as libint2's, as compatibility requires.  The
-implementation was written independently for libaoint.  libint2 is used
-only (optionally) by the tests test_vs_libint2 and
-test_libint2_api_reference, to compare results and behaviour.
+implementation was written independently for libaoint.  The optional tests
+test_vs_libint2 and test_libint2_api_reference compare results and
+behaviour with libint2.  The documentation also reports comparisons
+with Libint 2.13.1 and 2.14.1 (E. F. Valeev).
 
 libaoint is an independent project.  It is not affiliated with, endorsed
 by, or sponsored by the Libint project or its authors.  The name "libint2"
@@ -41,61 +42,62 @@ only to provide compatibility.
 Basis set data
 ============================================================================
 
-The examples and the documentation embed basis set data for H and O
-obtained from the Basis Set Exchange (https://www.basissetexchange.org,
-MolSSI / Virginia Tech):
+The examples and the documentation use numerical exponents and
+contraction coefficients for H and O from the Basis Set Exchange
+(BSE, https://www.basissetexchange.org, MolSSI / Virginia Tech).
+These references identify the sources of the data.  libaoint does
+not grant a separate license to third-party data.
 
-  examples/example_common.hpp         6-31G* for H and O
-  docs/h2-basis/*.g94                 STO-3G, 6-31G and cc-pVDZ for H
-  docs/guide/host_h2o.hpp,            STO-3G for H and O
-  docs/guide/basis-context.html,
-  docs/overlap/scf-integration.html
-  docs/guide/basis-data.html          6-31G* for H and O, STO-3G for H
-  docs/overlap/sto-3g.html            STO-3G for H
-  docs/overlap/6-31g-inline.html      6-31G for H
+The version numbers below are BSE basis set revisions, as checked
+with the basis_set_exchange Python package 0.12.
+
+  6-31G, H, version 1
+    docs/h2-basis/6-31g.g94
+    docs/overlap/6-31g-inline.html
+
+  6-31G*, H and O, version 1
+    docs/guide/basis-data.html
+    examples/example_common.hpp
+
+  STO-3G, H, version 0
+    docs/h2-basis/sto-3g.g94
+    docs/guide/basis-data.html
+    docs/overlap/sto-3g.html
+    examples/libint2_dropin.cpp
+
+  STO-3G, H and O, version 1
+    docs/guide/host_h2o.hpp
+    docs/guide/basis-context.html
+    docs/overlap/scf-integration.html
+
+  cc-pVDZ, H, equivalent to version 1 with optimize_general=True
+    docs/h2-basis/cc-pvdz.g94
 
 Basis Set Exchange:
 
   B. P. Pritchard, D. Altarawy, B. Didier, T. D. Gibson, T. L. Windus,
-  J. Chem. Inf. Model. 59, 4814 (2019).
+  J. Chem. Inf. Model. 59, 4814-4820 (2019), DOI: 10.1021/acs.jcim.9b00725.
+
+Earlier EMSL/PNNL Basis Set Exchange (version 0 data):
+
+  D. Feller, J. Comput. Chem. 17, 1571-1586 (1996).
+  K. L. Schuchardt et al., J. Chem. Inf. Model. 47, 1045-1052 (2007),
+  DOI: 10.1021/ci600510j.
 
 Original publications of the basis sets:
 
-  STO-3G    W. J. Hehre, R. F. Stewart, J. A. Pople,
-            J. Chem. Phys. 51, 2657 (1969).
-  6-31G     W. J. Hehre, R. Ditchfield, J. A. Pople,
-            J. Chem. Phys. 56, 2257 (1972).
-  6-31G*    polarization functions: P. C. Hariharan, J. A. Pople,
-            Theor. Chim. Acta 28, 213 (1973).
-  cc-pVDZ   T. H. Dunning, Jr., J. Chem. Phys. 90, 1007 (1989).
-
-============================================================================
-Documentation icon
-============================================================================
-
-The GitHub icon in the navigation bar of the documentation pages (docs/)
-is the "github" icon of Feather (https://feathericons.com,
-https://github.com/feathericons/feather), used under the MIT License:
-
-  The MIT License (MIT)
-
-  Copyright (c) 2013-2023 Cole Bemis
-
-  Permission is hereby granted, free of charge, to any person obtaining a
-  copy of this software and associated documentation files (the
-  "Software"), to deal in the Software without restriction, including
-  without limitation the rights to use, copy, modify, merge, publish,
-  distribute, sublicense, and/or sell copies of the Software, and to permit
-  persons to whom the Software is furnished to do so, subject to the
-  following conditions:
-
-  The above copyright notice and this permission notice shall be included
-  in all copies or substantial portions of the Software.
-
-  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
-  NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
-  USE OR OTHER DEALINGS IN THE SOFTWARE.
+  STO-3G (H, O)
+    W. J. Hehre, R. F. Stewart, J. A. Pople,
+    J. Chem. Phys. 51, 2657 (1969), DOI: 10.1063/1.1672392.
+  6-31G and 6-31G* (H)
+    R. Ditchfield, W. J. Hehre, J. A. Pople,
+    J. Chem. Phys. 54, 724 (1971), DOI: 10.1063/1.1674902.
+  6-31G* (O, 6-31G basis)
+    W. J. Hehre, R. Ditchfield, J. A. Pople,
+    J. Chem. Phys. 56, 2257 (1972), DOI: 10.1063/1.1677527.
+  6-31G* (O, polarization functions)
+    P. C. Hariharan, J. A. Pople,
+    Theor. Chim. Acta 28, 213 (1973), DOI: 10.1007/BF00533485.
+  cc-pVDZ (H)
+    T. H. Dunning, Jr., J. Chem. Phys. 90, 1007 (1989),
+    DOI: 10.1063/1.456153.
