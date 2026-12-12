@@ -242,6 +242,11 @@ var { font-size: 1.08em; }
 .integral-notes { margin-top: 1rem; font-size: 0.875rem; line-height: 1.85; color: var(--muted); }
 .integral-notes p { margin: 0 0 0.5rem; }
 .integral-notes .math { font-size: 1rem; color: var(--text); }
+/* 謝辞の文献表：導入文との間をあけ、見出し列が広がりすぎないようにする */
+.table-wrap.ack-table { margin: 1.5rem 0 0; }
+.ack-table tbody th { width: 34%; }
+.ack-refs { margin: 0; padding: 0; list-style: none; }
+.ack-refs li + li { margin-top: 0.375rem; }
 /* シェルセットの数と最大角運動量の表は、狭い画面では潰さずに横スクロールさせる */
 .limits-table { min-width: 40rem; }
 /* 微分のシェルセットの数の表：積分名と数は折り返さない */
