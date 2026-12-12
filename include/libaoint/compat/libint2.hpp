@@ -14,9 +14,12 @@
 // libint2-only compatibility helpers, while the LIBINT* / LIBINT2_*
 // configuration macros describe what libaoint computes.
 //
-// The interface is re-implemented from libint2's documented behaviour; no
-// libint2 code is included.  tests/test_libint2_api.cpp checks it, and is
-// built against the real libint2 as well when one is installed.
+// The interface is written with reference to libint2's public headers and
+// documentation: the names and signatures of the public interface are the
+// same as libint2's, as compatibility requires, while the implementation is
+// libaoint's own and copies no implementation code of libint2.
+// tests/test_libint2_api.cpp checks it, and is built against the real
+// libint2 as well when one is installed.
 //
 // What the shim does not cover:
 //   * peripheral non-integral utilities of libint2 (diis.h, soad_fock.h,

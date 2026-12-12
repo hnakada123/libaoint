@@ -22,10 +22,18 @@ libint2 interface
 
 libaoint reproduces the public C++ interface and the result conventions of
 libint2 (https://github.com/evaleev/libint, LGPL-3.0) so that code written
-for libint2 can use libaoint.  No libint2 source code is included: the
-interface was re-implemented from its documented behaviour, and libint2 is
+for libint2 can use libaoint.  The interface was written with reference to
+libint2's public headers and documentation.  The names and signatures of
+the public interface (classes, functions, enumerators and macros) are the
+same as libint2's, as compatibility requires.  The implementation is
+libaoint's own: no implementation code of libint2 is copied.  libint2 is
 used only (optionally) by the tests test_vs_libint2 and
 test_libint2_api_reference, to compare results and behaviour.
+
+libaoint is an independent project.  It is not affiliated with, endorsed
+by, or sponsored by the Libint project or its authors.  The name "libint2"
+and the LIBINT prefix appear in the names of headers, namespaces and macros
+only to provide compatibility.
 
 ============================================================================
 Basis set data

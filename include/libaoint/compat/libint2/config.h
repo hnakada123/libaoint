@@ -4,7 +4,9 @@
 // and <libint2.h>, with libaoint's values, and namespace libint2 importing
 // ::libaoint.
 //
-// Written from libint2's documented interface; contains no libint2 code.
+// Written with reference to libint2's public headers and documentation: the
+// macro names are libint2's, as compatibility requires; no implementation
+// code of libint2 is copied.
 
 #pragma once
 

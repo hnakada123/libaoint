@@ -252,7 +252,7 @@ target_link_libraries(legacy_scf PRIVATE libaoint::libint2_compat)
 c++ -std=c++20 -O3 -Iinclude/libaoint/compat -Iinclude legacy.cpp build/libaoint.a -pthread -o legacy
 ```
 
-互換シムは libint2 2.13.1 の C++ インターフェースに従っています。libint2（LGPL-3.0）のコードは含まず、公開インターフェースを独自に実装しています。使用例は [`examples/libint2_dropin.cpp`](examples/libint2_dropin.cpp) にあります。
+互換シムは libint2 2.13.1 の C++ インターフェースに従っています。libint2（LGPL-3.0）の公開ヘッダーとドキュメントを参照して書いた独自の実装で、libint2 の実装コードは写していません（詳しくは「[ライセンス](#ライセンス)」）。使用例は [`examples/libint2_dropin.cpp`](examples/libint2_dropin.cpp) にあります。
 
 ### 対応しているもの
 
@@ -333,4 +333,8 @@ libaoint は [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) �
 
 本ソフトウェアは無保証で提供されます。いかなる場合においても、作者は本ソフトウェアの使用によって生じた損害について一切の責任を負いません。
 
-libint2（LGPL-3.0）のソースコードは含みません。公開インターフェースと出力の規約を独自に再実装しており、libint2 はテストで結果を比べるときにだけ、任意で使います。使用例（`examples/`）に埋め込んだ H と O の 6-31G\* 基底は [Basis Set Exchange](https://www.basissetexchange.org) のデータで、CC-BY-4.0 で提供されています。
+libint2（LGPL-3.0）と互換のインターフェースは、libint2 の公開ヘッダーとドキュメントを参照して書いています。クラス・関数・列挙子・マクロなど公開インターフェースの名前とシグネチャ、および出力の規約は、互換性のために libint2 と同じです。実装は libaoint 独自のもので、libint2 の実装コードは写していません。libint2 はテストで結果を比べるときにだけ、任意で使います。
+
+libaoint は独立したプロジェクトです。Libint プロジェクトおよびその作者との提携関係はなく、公認や支援も受けていません。ヘッダー・名前空間・マクロの名前に「libint2」や `LIBINT` を使っているのは、互換性を提供するためです。
+
+使用例（`examples/`）に埋め込んだ H と O の 6-31G\* 基底は [Basis Set Exchange](https://www.basissetexchange.org) のデータで、CC-BY-4.0 で提供されています。

@@ -7,8 +7,10 @@
 //
 // libaoint itself computes in the standard (CCA) order only; the other orders
 // are tables for client code that reorders by itself, e.g. to write Molden
-// files.  Written from the conventions of the programs concerned and from
-// libint2's documented interface; contains no libint2 code.
+// files.  Written from the conventions of the programs concerned and with
+// reference to libint2's public headers and documentation: the names and
+// signatures are libint2's, as compatibility requires; no implementation
+// code of libint2 is copied.
 
 #pragma once
 
