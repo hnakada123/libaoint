@@ -316,6 +316,16 @@ if (<span class="libaoint-api">SchwarzBounds</span>::<span class="libaoint-api">
           <li><strong>外側（シェル四重項・軸・ブロック単位）：<code>SchwarzBounds</code> + <code>cutoff</code> / <code>threshold</code></strong> — 縮約後の目標基底上で厳密な不等式上界を持つため、閾値 <span class="math">τ</span> 以上の要素を<strong>絶対に 1 個も落とさない数学的保証</strong>があります。</li>
           <li><strong>内側（1 つの縮約四重項の中の原始ガウス対単位）：<code>precision</code></strong> — 各原始対の重なり前因子 <span class="math">|c<sub>a</sub> c<sub>b</sub>| K<sub>AB</sub> &lt; precision</span>（または <code>Engine</code> の経験的対数推定 <code>ScreeningMethod::Original</code> / <code>Conservative</code>）で微小な原始対を省きます。経験的な <code>Original</code> 推定は拡散関数（diffuse 基底）どうしの組で <span class="math">10<sup>−3</sup></span> オーダーの偽省略を起こし得るため、<strong><code>Evaluator</code> では <code>precision = 0</code>（四重項内は無省略）のまま外側の <code>SchwarzBounds</code>（<code>cutoff = 10<sup>−12</sup>〜10<sup>−10</sup></code>）で四重項を厳密に枝刈りする運用</strong>が精度と速度の両面で推奨されます。</li>
         </ul>
+
+        <h3>3.3 shift-and-fold 展開との役割分担：シフト後の個々の通常 ERI は間引かず、合成導関数で入口判定する</h3>
+        <p><a href="eri-derivatives.html#screening-boundary">二電子積分の 1 次・2 次微分ページ（3.3 節）</a>のとおり、たとえば <code>(ds|W|ss)</code> の 1 次微分はシフトした 2 つの通常積分の線形結合 <span class="math">2α(f<sub>+u</sub>s|W|ss) − l<sub>u</sub>(p<sub>−u</sub>s|W|ss)</span> として計算されます。ここで次の 2 つの疑問が生じ得ます。</p>
+        <ol>
+          <li>対称な幾何配置などで<strong>元の積分値が <span class="math">(ds|W|ss) = 0</span>（<span class="math">f(0) = 0</span>）だが導関数は <span class="math">∂<sub>A<sub>u</sub></sub>(ds|W|ss) ≠ 0</span>（<span class="math">f'(0) ≠ 0</span>）</strong>となる組が誤って捨てられないか？</li>
+          <li>シフト後の <code>(fs|W|ss)</code> と <code>(ps|W|ss)</code> に個別に Cauchy–Schwarz 判定がかかり、片方だけ捨てられて差分のバランスが壊れないか？</li>
+        </ol>
+        <p>libaoint では、まず<strong>Cauchy–Schwarz の閾値判定はシフト展開に入る前の入口（<code>Evaluator</code> や <code>Deriv{1,2}Screener</code>）でのみ実行し、通過した後の内部エンジン（<code>eri_deriv.cpp</code>）では <code>(fs|W|ss)</code> にも <code>(ps|W|ss)</code> にも一切スクリーニングをかけず両方とも完全に評価</strong>します。さらにその入口で使う 1 次微分上界 <span class="math">D<sup>a</sup><sub>u</sub>(d, s)</span> 自体も、元の <span class="math">d</span> ではなく<strong>合成済みの導関数 <span class="math">∂<sub>u</sub>d = 2α f<sub>+u</sub> − l<sub>u</sub> p<sub>−u</sub></span> そのものの自己積分</strong>（次節のとおり <code>(fs|W|fs)</code>・交差項 <code>(fs|W|ps)</code>・<code>(ps|W|ps)</code> を <code>precision = 0</code> で二次形式に折り返した量）</p>
+        <p class="formula">(∂<sub>u</sub>d s | W | ∂<sub>u</sub>d s) = 4α<sup>2</sup> (f<sub>+u</sub>s | W | f<sub>+u</sub>s)<br>　− 4α l<sub>u</sub> (f<sub>+u</sub>s | W | p<sub>−u</sub>s) + l<sub>u</sub><sup>2</sup> (p<sub>−u</sub>s | W | p<sub>−u</sub>s)</p>
+        <p>の平方根として定義されています。したがって <span class="math">(ds|W|ss) = 0</span> の配置であっても、導関数 <span class="math">((∂<sub>u</sub>d)s|W|ss)</span> が非ゼロである限り <span class="math">D<sup>a</sup><sub>u</sub>(d, s) · s<sub>0</sub>(s, s) ≥ |∂<sub>A<sub>u</sub></sub>(ds|W|ss)| &gt; 0</span> が厳密に成り立ち、取りこぼしも部分脱落も起こりません。</p>
       </div>
     </section>
 
