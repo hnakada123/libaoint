@@ -329,6 +329,35 @@ docs/                       ドキュメント（HTML）
 
 `src/engine/generated/` のファイルは生成器の出力です。手で編集せず、[`tools/README.md`](tools/README.md) の手順で再生成してください。
 
+## 謝辞
+
+libaoint は、分子積分の理論とアルゴリズムを築いてきた研究者の方々と、Libint プロジェクトの成果に多くを負っています。ここに記して感謝いたします。
+
+### 理論とアルゴリズム
+
+積分と微分の計算方法は、次の論文と書籍に発表された理論とアルゴリズムに基づいています。著者の方々に深く感謝いたします。それぞれの方法の説明と文献の題名は、[理論と実装の解説](docs/theory.html) の各ページにあります。
+
+| 理論・アルゴリズム | 著者と文献 |
+|---|---|
+| [McMurchie–Davidson 法](docs/mcmurchie-davidson.html) | L. E. McMurchie, E. R. Davidson, [*J. Comput. Phys.* **26**, 218–231 (1978)](https://doi.org/10.1016/0021-9991(78)90092-X) |
+| [Pople–Hehre の座標回転](docs/cylindrical-symmetry.html) | J. A. Pople, W. J. Hehre, [*J. Comput. Phys.* **27**, 161–168 (1978)](https://doi.org/10.1016/0021-9991(78)90001-3) |
+| [PH+MD 法](docs/phmd.html) | K. Ishimura, S. Nagase, [*Theor. Chem. Acc.* **120**, 185–189 (2008)](https://doi.org/10.1007/s00214-007-0295-5) |
+| [Rys 求積法](docs/gauss-rys.html) | M. Dupuis, J. Rys, H. F. King, [*J. Chem. Phys.* **65**, 111–116 (1976)](https://doi.org/10.1063/1.432807)<br>H. F. King, M. Dupuis, [*J. Comput. Phys.* **21**, 144–165 (1976)](https://doi.org/10.1016/0021-9991(76)90008-5)<br>J. Rys, M. Dupuis, H. F. King, [*J. Comput. Chem.* **4**, 154–157 (1983)](https://doi.org/10.1002/jcc.540040206) |
+| Obara–Saika の漸化式 | S. Obara, A. Saika, [*J. Chem. Phys.* **84**, 3963–3974 (1986)](https://doi.org/10.1063/1.450106) |
+| 実球面調和関数の回転行列 | D. Pinchon, P. E. Hoggan, [*J. Phys. A: Math. Theor.* **40**, 1597–1610 (2007)](https://doi.org/10.1088/1751-8113/40/7/011) |
+| 実正則固体調和関数の漸化式 | J. M. Pérez-Jordá, W. Yang, [*J. Chem. Phys.* **104**, 8003–8006 (1996)](https://doi.org/10.1063/1.471517) |
+| スレーター型ジェミナルと湯川ポテンシャルの積分 | S. Ten-no, [*Chem. Phys. Lett.* **398**, 56–61 (2004)](https://doi.org/10.1016/j.cplett.2004.09.041) |
+| [積分の解析微分](docs/eri-derivatives.html) | P. Pulay, [*Mol. Phys.* **17**, 197–204 (1969)](https://doi.org/10.1080/00268976900100941)<br>M. Dupuis, H. F. King, [*J. Chem. Phys.* **68**, 3998–4004 (1978)](https://doi.org/10.1063/1.436313)<br>J. A. Pople, R. Krishnan, H. B. Schlegel, J. S. Binkley, [*Int. J. Quantum Chem.* **16**(S13), 225–241 (1979)](https://doi.org/10.1002/qua.560160825) |
+| [二電子積分のスクリーニング](docs/schwarz-screening.html) | J. L. Whitten, [*J. Chem. Phys.* **58**, 4496–4501 (1973)](https://doi.org/10.1063/1.1679012)<br>M. Häser, R. Ahlrichs, [*J. Comput. Chem.* **10**, 104–111 (1989)](https://doi.org/10.1002/jcc.540100111)<br>H. Horn, H. Weiß, M. Häser, M. Ehrig, R. Ahlrichs, [*J. Comput. Chem.* **12**, 1058–1064 (1991)](https://doi.org/10.1002/jcc.540120903)<br>D. S. Lambrecht, C. Ochsenfeld, [*J. Chem. Phys.* **123**, 184101 (2005)](https://doi.org/10.1063/1.2079967) |
+| [共通部分式の抽出によるコード生成](docs/phmd-codegen.html) | R. K. Brayton, C. McMullen, *Proc. IEEE Int. Symp. Circuits Syst. (ISCAS)*, 49–54 (1982) |
+| 分子積分の理論全般 | T. Helgaker, P. Jørgensen, J. Olsen, *Molecular Electronic-Structure Theory*, John Wiley & Sons (2000) |
+
+### Libint プロジェクト
+
+`Shell` / `BasisSet` / `Engine` の API と出力の規約は、[Libint](https://github.com/evaleev/libint)（libint2）のインターフェースにならっています。互換インターフェースは libint2 の公開ヘッダーとドキュメントを参照して書きました。libint2 がインストールされている環境では、テストで libint2 の計算結果と要素ごとに比べ、値が一致することを確かめています。Libint を長年にわたって開発し、オープンソースとして公開している開発者・貢献者の方々に感謝いたします。
+
+この謝辞は、Libint プロジェクトによる公認や支援を意味するものではありません。libaoint と Libint の関係は「[ライセンス](#ライセンス)」に記載しています。
+
 ## ライセンス
 
 libaoint は [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) で公開しています（Copyright 2026 Hiroshi Nakada）。ライセンスの条件に従えば、商用・非商用を問わず、ソフトウェアの利用・改変・再配布は自由です。改変・利用にあたって作者への連絡は不要です。再配布の条件を含む条文は [LICENSE](LICENSE) に、著作権表示と第三者に由来する部分の説明は [NOTICE](NOTICE) にあります。
