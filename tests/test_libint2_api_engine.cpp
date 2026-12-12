@@ -747,14 +747,18 @@ void check_shell_conventions()
         using libint2::CGShellOrderingData;
         std::string f;
         int i, j, k;
+#if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
         FOR_CART_MOLDEN(i, j, k, 3)
             f += std::string(static_cast<std::size_t>(i), 'x') +
                  std::string(static_cast<std::size_t>(j), 'y') +
                  std::string(static_cast<std::size_t>(k), 'z') + " ";
         END_FOR_CART_MOLDEN
+#if defined(__GNUC__)
 #pragma GCC diagnostic pop
+#endif
         expect(f == "xxx yyy zzz xyy xxy xxz xzz yzz yyz xyz " &&
                    libint2::INT_CARTINDEX_MOLDEN(3, 1, 2) == 3 &&
                    libint2::INT_CARTINDEX_MOLDEN(2, 1, 1) == 3 &&

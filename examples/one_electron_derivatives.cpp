@@ -171,7 +171,7 @@ int main(int argc, char** argv)
     sys.basis = example::make_basis(name, sys.atoms);
     const long nbf = sys.basis.nbf();
     const std::size_t natom = sys.atoms.size();
-    std::printf("libaoint %s: %zu atoms, basis %s: %zu shells, %ld functions, max l %zu\n",
+    std::printf("libaoint %s: %zu atoms, basis %s: %zu shells, %ld functions, max l %ld\n",
                 LIBAOINT_VERSION, natom, name.c_str(), sys.basis.size(), nbf, sys.basis.max_l());
     std::printf("nuclear derivative shell sets per shell pair: %u (first), %u (second)\n",
                 make_engine(libaoint::Operator::nuclear, sys, 1).nshellsets(),

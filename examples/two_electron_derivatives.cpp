@@ -154,7 +154,7 @@ int main(int argc, char** argv)
     sys.basis = make_basis(name, sys.atoms);
     const auto& bs = sys.basis;
     const long nbf = bs.nbf();
-    std::printf("libaoint %s: %zu atoms, basis %s: %zu shells, %ld functions, max l %zu\n",
+    std::printf("libaoint %s: %zu atoms, basis %s: %zu shells, %ld functions, max l %ld\n",
                 LIBAOINT_VERSION, sys.atoms.size(), name.c_str(), bs.size(), nbf, bs.max_l());
 
     // a fixed, symmetric "density" D = C C^T (random C, 5 columns)
