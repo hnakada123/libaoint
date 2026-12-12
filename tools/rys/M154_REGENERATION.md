@@ -128,5 +128,7 @@ cmake --build build --target test_rys_quadrature -j4
 ctest --test-dir build -R '^rys_quadrature_moments$' --output-on-failure
 ```
 
-[Computing the roots and weights of Rys polynomials](../../docs/en/rys-quadrature.html) contains the full table of degrees for the 154 subintervals and
-a C++ program that reproduces the quadruple-precision moment check.
+[Computing the roots and weights of Rys polynomials](../../docs/en/rys-quadrature.html) contains the full table of degrees for the 154 subintervals
+([Table 6](../../docs/en/rys-quadrature.html#table-6)) and describes the moment check of the `rys_quadrature_moments` test
+([Section 08](../../docs/en/rys-quadrature.html#validation)). It does not include the program used for the quadruple-precision
+moment check above.
