@@ -1,99 +1,107 @@
-# src/engine — 積分エンジン
+# src/engine — integral engines
 
-libaoint の内部エンジンです。4 つのシェルの二電子積分（Coulomb 型と、ジェミナル・
-Slater・湯川・δ・r₁₂ などの一般の核）と、2 つのシェルの一電子積分（重なり・運動エネルギー・
-Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およびそれらの原子核座標での一次・二次微分を
-計算します。カーネル本体は内部規約（成分ごとに規格化した Cartesian）で計算しつつ、
-回転戻し・規格化・実球面調和関数変換・prescale・並進不変性による 1 中心復元までを
-エンジン層内で完結させ、呼び出し側（`src/engine.cpp`・`src/engine_params.{hpp,cpp}`・
-`src/engine_bridge.{hpp,cpp}`・`src/shell_screening_cache.{hpp,cpp}`）は公開 API 変換・
-スクリーニング・結果ポインタ配列の組み立てのみを担います。すべての記号は `libaoint::engine`
-名前空間にあり、上位の公開ヘッダ（`include/libaoint/`）への依存はありません。
+English | [日本語](README.ja.md)
 
-## ファイル
+This directory holds the internal engines of libaoint. They compute two-electron integrals
+over four shells (Coulomb-type integrals and general kernels such as geminals, Slater, Yukawa,
+δ, and r₁₂), one-electron integrals over two shells (overlap, kinetic energy, Cartesian and
+spherical multipoles, the potential of point charges, and opVop), and their first and second
+derivatives with respect to the nuclear coordinates. The kernels compute in the internal
+convention (per-component normalized Cartesian functions), and the engine layer itself
+completes the back-rotation, normalization, transformation to real spherical harmonics,
+prescaling, and the recovery of one center by translational invariance. The callers
+(`src/engine.cpp`, `src/engine_params.{hpp,cpp}`, `src/engine_bridge.{hpp,cpp}`, and
+`src/shell_screening_cache.{hpp,cpp}`) only convert to and from the public API, screen, and
+assemble the arrays of result pointers. All symbols are in the `libaoint::engine` namespace,
+and nothing here depends on the public headers above it (`include/libaoint/`).
 
-| ファイル | 内容 |
+## Files
+
+| File | Contents |
 |---|---|
-| `engine_types.hpp` | エンジン共有の軽量リーフ型（`kEngineMaxL`, `kGeneralMaxL`, `ShellAxisMode`, `QuartetConfig`, 次元補助関数） |
-| `math_tables.hpp` | 共通の `constexpr` 組合せ・定数・ハッシュ・回転判定・固調和行列宣言（`kPi`, `kTwoPi52`, `ncart`, `tri_index`, `odd_double_factorial(_d)`, `standard_to_gaussian_row`, `double_bits`, `hash_mix`, `rotation_is_identity`, `cartesian_component_corrections`, `cart2pure_standard`） |
-| `simd.hpp` | 統一 4 レーン SIMD 型 `Vec4d`（x86 AVX/FMA・ARM64 NEON・スカラー自動フォールバック）、`hsum` / `hsum4` / 水平加算ヘルパ、IEEE 倍精度 Chebyshev `fast_exp_scalar` / `vec4_exp` |
-| `simd512.hpp` | 8 レーン SIMD 型 `Vec8d`（AVX-512F / `2 x Vec4d` フォールバック）、`vec8_exp`、`boys_func_vec8` / `boys_func_exact_vec8`、スカラー/`Vec4d`/`Vec8d` 共通算術オーバロード |
-| `boys_eval.hpp`, `boys_exact_simd.hpp` | スカラー・中間域厳密漸化式（40 ≤ T < 72）・4 レーン SIMD Boys 関数評価（`boys_func_vec4` / `boys_func_exact_vec4`）および RSH 減衰 Coulomb シード構築 `eval_rsh_boys_scaled_vec4` |
-| `engine_scratch.{hpp,cpp}` | 全エンジン層スクラッチバッファ・原始関数対キャッシュを統合管理する `EngineScratch` と `Workspace` 束縛スコープ `ScratchScope`（`Workspace` 破棄および `finalize()` による完全解放対応） |
-| `two_body_core.{hpp,cpp}`, `generated/fast_yukawa_tables.inc` | 一般二体核型 `TwoBodyKernel` とコア積分 G_n(ρ, T)（Boys、erf、Gaussian ジェミナル、δ、r₁₂、湯川、Slater）。単一スカラー・4 レーン `Vec4d` 実装、射影 BVP（T ≤ 30）＋ Thomas 三重対角 BVP（大 T／高次） |
-| `hermite.hpp` | 3D 四面体 Hermite 漸化式テーブル・スカラー/SIMD 共通 `R_tuv` 評価・原始関数対 E 展開・3 段 ket sum-factorization（`md_1e`・`df_2center`・`md_general` 共有） |
-| `md_eri.hpp`, `md_eri_helpers.cpp` | シェルの型（`is_unit_shell`・事前ハッシュ UID メタデータを含む）、Cartesian 成分表、成分規格化係数 `cartesian_component_corrections`、実球面調和変換行列 `cart2pure_standard` |
-| `md_eri_simd.hpp` | 生成カーネルの共通型・`PhRotation::core` 経由の明示的コア積分パラメータ・TN-UV 用スレッド局所スクラッチ・単一／共面／ペア自動生成ディスパッチ `.inc` の取り込み |
-| `ph_frame.hpp` | Pople–Hehre（PH）座標系回転（縮退方位角整列を含む）、共面判定、正準順序化、テンソル並べ替え |
-| `pair_cache.{hpp,cpp}` | 事前ハッシュ `Shell` UID + 8-way AVX2 GDSF 原始関数対キャッシュ（PH+MD 用と Rys 用、アリーナ満杯時の安全な世代リセット対応） |
-| `axis_transform.{hpp,cpp}` | 融合 4 軸／2 軸回転戻し・規格化・Cartesian↔球面調和変換（疎射影 `project_axis_sparse_cart2pure` を含む）と専用スレッド局所作業バッファ |
-| `wigner_so3.{hpp,cpp}` | Pinchon–Hoggan 実 $SO(3)$ Wigner-$D$ 回転（Direct Rys から独立した純粋な表現論レイヤ） |
-| `rys_direct.{hpp,cpp}`, `rys_direct_internal.hpp` | 無微分 Direct Rys バックエンド（Global Direct / PH-CYL Direct）、遅延初期化 2D 計画キャッシュ、疎方位角 CYL→球面調和展開（最終回転は `wigner_so3` へ委譲） |
-| `rys_direct_deriv.cpp` | Direct Rys の 1 パス SIMD 一次・二次微分評価器 |
-| `df_2center.{hpp,cpp}` | 2 中心 DF 積分（`BraKet::xs_xs`, deriv_order = 0..2）および 3 中心 DF 積分（`BraKet::xs_xx` / `xx_xs`, deriv_order = 0）の専用 McMurchie–Davidson Hermite 評価器 |
-| `md_general.{hpp,cpp}` | 一般経路：任意の二体核 g(r₁₂) の McMurchie–Davidson 四重項（l ≤ 8）および δ 核 1D 因子分解経路 |
-| `eri_dispatch.{hpp,cpp}` | ERI 経路選択ヒューリスティクスと費用包絡線モデル（PH+MD vs Global Direct Rys vs PH-CYL Direct Rys、1 パス Direct Rys 微分閾値、並進不変性で省略する中心の選択 `choose_derivative_dropped_center`） |
-| `eri_quartet.{hpp,cpp}`, `eri_quartet_internal.hpp` | 四重項 ERI の入口 `compute_quartet`、PH+MD 単一／raised+lowered ペアドライバ、Rys ドライバ、`phmd_tn_scratch()` 定義 |
-| `eri_deriv.cpp` | 四重項一次・二次微分オーケストレータ（`compute_quartet_deriv{1,2}`）：並進不変性による中心省略・復元、2 中心 DF、1 パス Direct Rys、shift-and-fold |
-| `schwarz_diag.{hpp,cpp}` | Cauchy–Schwarz 上界用の対角自己四重項（無微分・一次微分・同一殻／異殻二次微分）の厳密最大値評価器（シフト殻と `ShellAxisMode` 変換行列の二次形式縮約をエンジン層内に隠蔽） |
-| `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 テンプレート特化 Chebyshev 補間表と Hermite 漸近式）および Rys プリミティブ対型 |
-| `derivative_shift.{hpp,cpp}` | 微分用にずらしたシェル（$x^l$ 規格化規約）の生成と成分対応表・係数 |
-| `md_1e.hpp`, `md_1e_internal.hpp`, `md_1e.cpp` | 一電子積分の 1D 因数分解カーネル（重なり・運動エネルギーの d0〜d2 と Cartesian 多極子）および共通 Hermite 展開・SIMD $R_{tuv}$ 評価ヘルパ |
-| `md_1e_nuclear.cpp` | 点電荷／原子別ガウス核の（erf 減衰つき）引力ポテンシャルおよび 3 段 Hermite sum-factorization による 1 パス一次・二次微分カーネル |
-| `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ（`compute_one_body_pair`）：重なり・運動エネルギー・Cartesian／球面多極子（Perez–Jordá–Yang）・点電荷／ガウス核・opVop（0〜2 次微分）、`ShellAxisMode` 基底変換・prescale |
-| `grid_potential_1e.{hpp,cpp}` | 任意グリッド点静電ポテンシャルエンジン（`compute_grid_potential_pair`、d0〜d2、AVX2/8 レーンバッチ Hermite 縮約、`ShellAxisMode` 基底変換・prescale） |
-| `overlap_3c.{hpp,cpp}` | 3 中心 1 電子重なり積分エンジン（`compute_overlap_3c`、d0〜d2、Obara–Saika 3 中心 1D 漸化式 + 1 パス並進不変性、`l ≤ 7/6/5`、`ShellAxisMode` 基底変換・prescale） |
-| `generated/boys_grid_cheb_data.cpp` | Boys 関数の補間表（単一 TU、`tools/gen_chebyshev_boys_grid.py` で生成） |
-| `generated/md_d_kern_ph_*.cpp`, `md_f_kern_ph_*.cpp`, `phmd_{single,coplanar}_dispatch.inc`, `generated_sources.cmake` | PH+MD 生成カーネル（s・p・d の全型 L ≤ 8 と f 殻 L ≤ 7、および `PQy == 0` 共面鏡映パリティ特化版）と自動生成ディスパッチ・CMake マニフェスト |
-| `generated/md_d_kern_ph_pairs_*.cpp`, `md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_pair_dispatch.inc` | raised/lowered 同時計算カーネル 60 種（一般配置 + `PQy == 0` 共面特化、各 16 分割） |
+| `engine_types.hpp` | Lightweight leaf types shared by the engines (`kEngineMaxL`, `kGeneralMaxL`, `ShellAxisMode`, `QuartetConfig`, and dimension helpers) |
+| `math_tables.hpp` | Shared `constexpr` combinatorics, constants, hashing, the rotation identity check, and declarations of the solid-harmonic matrices (`kPi`, `kTwoPi52`, `ncart`, `tri_index`, `odd_double_factorial(_d)`, `standard_to_gaussian_row`, `double_bits`, `hash_mix`, `rotation_is_identity`, `cartesian_component_corrections`, `cart2pure_standard`) |
+| `simd.hpp` | The unified 4-lane SIMD type `Vec4d` (x86 AVX/FMA, ARM64 NEON, and an automatic scalar fallback), `hsum` / `hsum4` / horizontal-add helpers, and the IEEE double-precision Chebyshev `fast_exp_scalar` / `vec4_exp` |
+| `simd512.hpp` | The 8-lane SIMD type `Vec8d` (AVX-512F, or a `2 x Vec4d` fallback), `vec8_exp`, `boys_func_vec8` / `boys_func_exact_vec8`, and arithmetic overloads shared by scalar, `Vec4d`, and `Vec8d` |
+| `boys_eval.hpp`, `boys_exact_simd.hpp` | Scalar, exact mid-range recurrence (40 ≤ T < 72), and 4-lane SIMD evaluation of the Boys function (`boys_func_vec4` / `boys_func_exact_vec4`), and `eval_rsh_boys_scaled_vec4`, which builds the attenuated Coulomb seeds for RSH |
+| `engine_scratch.{hpp,cpp}` | `EngineScratch`, which manages all the scratch buffers and primitive-pair caches of the engine layer together, and `ScratchScope`, the scope that binds them to a `Workspace` (fully released when the `Workspace` is destroyed and by `finalize()`) |
+| `two_body_core.{hpp,cpp}`, `generated/fast_yukawa_tables.inc` | The general two-body kernel type `TwoBodyKernel` and the core integrals G_n(ρ, T) (Boys, erf, Gaussian geminal, δ, r₁₂, Yukawa, Slater). Scalar and 4-lane `Vec4d` implementations, with a projective BVP solver (T ≤ 30) and Thomas tridiagonal BVP elimination (large T or high orders) |
+| `hermite.hpp` | 3D tetrahedral Hermite recurrence tables, `R_tuv` evaluation shared by scalar and SIMD code, the E-coefficient expansion of primitive pairs, and three-stage ket sum-factorization (shared by `md_1e`, `df_2center`, and `md_general`) |
+| `md_eri.hpp`, `md_eri_helpers.cpp` | Shell types (including `is_unit_shell` and the prehashed UID metadata), Cartesian component tables, the component normalization factors `cartesian_component_corrections`, and the real spherical harmonic transformation matrices `cart2pure_standard` |
+| `md_eri_simd.hpp` | Common types of the generated kernels, explicit core-integral parameters passed through `PhRotation::core`, thread-local scratch for TN-UV, and inclusion of the generated single, coplanar, and pair dispatch `.inc` files |
+| `ph_frame.hpp` | Pople–Hehre (PH) coordinate rotation (including alignment of the azimuth in degenerate cases), the coplanarity test, canonical ordering, and tensor reordering |
+| `pair_cache.{hpp,cpp}` | Primitive-pair caches with prehashed `Shell` UIDs and 8-way AVX2 GDSF lookup (one for PH+MD and one for Rys, with a safe generation reset when the arena is full) |
+| `axis_transform.{hpp,cpp}` | Fused 4-axis / 2-axis back-rotation, normalization, and Cartesian↔spherical harmonic transformation (including the sparse projection `project_axis_sparse_cart2pure`), with dedicated thread-local work buffers |
+| `wigner_so3.{hpp,cpp}` | Pinchon–Hoggan real $SO(3)$ Wigner-$D$ rotation (a pure representation-theory layer independent of Direct Rys) |
+| `rys_direct.{hpp,cpp}`, `rys_direct_internal.hpp` | The Direct Rys backend without derivatives (Global Direct / PH-CYL Direct), a lazily initialized 2D plan cache, and the sparse azimuthal CYL→spherical harmonic expansion (the final rotation is delegated to `wigner_so3`) |
+| `rys_direct_deriv.cpp` | One-pass SIMD evaluator of first and second derivatives for Direct Rys |
+| `df_2center.{hpp,cpp}` | Dedicated McMurchie–Davidson Hermite evaluators for two-center DF integrals (`BraKet::xs_xs`, deriv_order = 0..2) and three-center DF integrals (`BraKet::xs_xx` / `xx_xs`, deriv_order = 0) |
+| `md_general.{hpp,cpp}` | The general path: McMurchie–Davidson quartets for an arbitrary two-body kernel g(r₁₂) (l ≤ 8), and the 1D-factorized path for the δ kernel |
+| `eri_dispatch.{hpp,cpp}` | Path-selection heuristics for ERIs and the cost envelope model (PH+MD vs. Global Direct Rys vs. PH-CYL Direct Rys, the thresholds for one-pass Direct Rys derivatives, and `choose_derivative_dropped_center`, which chooses the center to omit by translational invariance) |
+| `eri_quartet.{hpp,cpp}`, `eri_quartet_internal.hpp` | `compute_quartet`, the entry point for quartet ERIs, the PH+MD single-quartet and raised+lowered pair drivers, the Rys drivers, and the definition of `phmd_tn_scratch()` |
+| `eri_deriv.cpp` | Orchestrator of first and second derivatives of quartets (`compute_quartet_deriv{1,2}`): omission and recovery of a center by translational invariance, two-center DF, one-pass Direct Rys, and shift-and-fold |
+| `schwarz_diag.{hpp,cpp}` | Evaluator of the exact maxima of the diagonal self-quartets used for Cauchy–Schwarz bounds (no derivatives, first derivatives, and second derivatives on the same shell or on different shells). It keeps the shifted shells and the quadratic-form contraction with the `ShellAxisMode` transformation matrices inside the engine layer |
+| `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Roots and weights of the Rys polynomials (Chebyshev interpolation tables specialized by template for N = 1..13, and the Hermite asymptotic formula), and the Rys primitive-pair type |
+| `derivative_shift.{hpp,cpp}` | Construction of the shells shifted for derivatives (with the $x^l$ normalization convention), and their component maps and coefficients |
+| `md_1e.hpp`, `md_1e_internal.hpp`, `md_1e.cpp` | 1D-factorized kernels for one-electron integrals (overlap and kinetic energy for d0–d2, and Cartesian multipoles), and helpers for the shared Hermite expansion and the SIMD $R_{tuv}$ evaluation |
+| `md_1e_nuclear.cpp` | Attraction potential of point charges and per-atom Gaussian nuclei (optionally erf-attenuated), and one-pass first- and second-derivative kernels with three-stage Hermite sum-factorization |
+| `one_electron.{hpp,cpp}` | Shell-pair driver for one-electron integrals (`compute_one_body_pair`): overlap, kinetic energy, Cartesian and spherical multipoles (Perez–Jordá–Yang), point charges and Gaussian nuclei, and opVop (derivative orders 0–2), with the `ShellAxisMode` basis transformation and prescaling |
+| `grid_potential_1e.{hpp,cpp}` | Engine for the electrostatic potential at arbitrary grid points (`compute_grid_potential_pair`, d0–d2, batched AVX2 / 8-lane Hermite contraction, `ShellAxisMode` basis transformation and prescaling) |
+| `overlap_3c.{hpp,cpp}` | Engine for three-center one-electron overlap integrals (`compute_overlap_3c`, d0–d2, the three-center 1D Obara–Saika recurrence with one-pass translational invariance, `l ≤ 7/6/5`, `ShellAxisMode` basis transformation and prescaling) |
+| `generated/boys_grid_cheb_data.cpp` | Interpolation tables of the Boys function (a single translation unit, generated by `tools/gen_chebyshev_boys_grid.py`) |
+| `generated/md_d_kern_ph_*.cpp`, `md_f_kern_ph_*.cpp`, `phmd_{single,coplanar}_dispatch.inc`, `generated_sources.cmake` | Generated PH+MD kernels (all s, p, and d types with L ≤ 8 and f shells with L ≤ 7, plus versions specialized by coplanar mirror parity for `PQy == 0`), the generated dispatch, and the CMake manifest |
+| `generated/md_d_kern_ph_pairs_*.cpp`, `md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_pair_dispatch.inc` | 60 kernels that compute the raised and lowered quartets together (general geometry plus the coplanar `PQy == 0` specialization, each split into 16 parts) |
 
-`generated/` のファイルはすべて `tools/` の生成器で作ったもので、
-`python3 tools/regenerate.py` で再生成できます（[`tools/README.ja.md`](../../tools/README.ja.md)）。
+All the files in `generated/` were produced by the generators in `tools/`, and
+`python3 tools/regenerate.py` regenerates them (see [`tools/README.md`](../../tools/README.md)).
 
-## 設計上の要点
+## Design notes
 
-* **環境変数を読まない**：振り分けの経験則はすべてコンパイル時に固定している。
-* **原始関数対のスクリーニング**：係数を見ない固定閾値（μ|AB|² > 30 など）は、高角運動量の
-  締まった原始関数で最大 1e-10 程度の絶対誤差を生む。そこで libint2 と同じく、Engine の
-  `precision` に基づく判定 |c_a c_b| exp(−μ|AB|²) < precision で対を捨てる。
-  四重項全体を捨てる判定（bra 対と ket 対の推定値の和が ln precision に届かなければ結果は null）は
-  API 層（`src/engine.cpp`・`src/shell_screening_cache.{hpp,cpp}`）で libint2 の定義どおりに行う。
-* **単位殻**（3・2 中心積分用の指数 0 の s 関数）を扱えるよう、指数 0 の原始関数の規格化定数を 1 とする。
-* **PH+MD と Rys の振り分け**（`eri_dispatch.{hpp,cpp}`）：角運動量だけでなく、スクリーニング後の実効プリミティブ対数 `(K_bra, K_ket)` と共面性に対する線形費用包絡線（回転固定費 vs プリミティブ対限界費用）で比較優位な経路を選ぶ（詳細は [`docs/phmd.html`](../../docs/phmd.html)・[`docs/cylindrical-symmetry.html`](../../docs/cylindrical-symmetry.html)・[`docs/gauss-rys.html`](../../docs/gauss-rys.html)・[`docs/eri/jk.html`](../../docs/eri/jk.html#algorithm)）。球面調和出力の高角運動量殻（f〜i）では Pinchon–Hoggan $SO(3)$ Wigner-$D$ 回転と疎方位角射影を組み合わせた PH-direct CYL も利用する。
-* **微分**（`eri_deriv.cpp`・`rys_direct_deriv.cpp`）：一次・二次微分のドライバは、四重項の全中心・全軸を一度に求める。ずらした殻は軸に
-  依存しないので、ずらした通常 ERI は 1 回だけ計算して x・y・z へ fold する。同一中心の二次微分では
-  raised→lowered と lowered→raised の四重項を共有する。fold の成分対応表と係数は (l, 軸) だけで
-  決まるので一度だけ作ってキャッシュし、ずらした殻（$x^l$ 規格化係数を変換、l ± 1）は四重項ごとに 1 回だけ作る。
-* **原始関数対データのキャッシュ**（`pair_cache.{hpp,cpp}`）：libint2 型の `Engine` はシェル番号を受け取らないので、
-  `shell_screening_cache` で全フィールドから一意な事前ハッシュ `Shell` UID を付与（in-place 書き換えも検知）し、
-  8-way セットアソシアティブ AVX2 タグ探索と GDSF（Greedy-Dual-Size-Frequency）スラブ再利用置換を備えた
-  スレッド局所キャッシュ（PH+MD 用と Rys 用）で高速参照する。
-* **raised/lowered 同時計算カーネル**：同じ中心の raised と lowered の四重項が同じ正準順序・PH 座標系を
-  共有し、`L_raised ≤ 8` の対称性重複排除済み生成カーネル（一般配置 60 種 + `PQy == 0` 共面特化 60 種）が
-  あるとき、2 つを 1 パスで計算する（Boys 関数と相手側対の計算を共有）。一次微分と、二次微分の 2 回目の
-  ずらし（X≠Y と同一中心）の両方で使う。カーネルは 2 つの原始関数対の並びが同一であることを要求するので、
-  この場合だけスクリーニングを raised・lowered の両方の大きさの最大値で判定する。
-* **並進不変性**（`eri_deriv.cpp`・`eri_dispatch.cpp`）：すべての非単位中心が要求されているとき、
-  角運動量・縮約プリミティブ数・Direct Rys 拡張軸サイズ・ペアカーネル有無から見積もった機会費用が
-  最大の中心を `choose_derivative_dropped_center` で自動的に省き、他の中心の和の符号反転で復元する。
+* **No environment variables are read**: All the dispatch heuristics are fixed at compile time.
+* **Screening of primitive pairs**: A fixed threshold that ignores the coefficients (such as
+  μ|AB|² > 30) produces absolute errors of up to about 1e-10 for tight primitives with high
+  angular momentum. Instead, as in libint2, a pair is dropped by the test
+  |c_a c_b| exp(−μ|AB|²) < precision, based on the `precision` of the Engine.
+  The test that drops a whole quartet (the result is null when the sum of the estimates for the
+  bra pair and the ket pair does not reach ln precision) is done in the API layer
+  (`src/engine.cpp` and `src/shell_screening_cache.{hpp,cpp}`), following libint2's definition.
+* **Unit shells** (s functions with exponent 0, used for three- and two-center integrals) are
+  supported by setting the normalization constant of a primitive with exponent 0 to 1.
+* **Choosing between PH+MD and Rys** (`eri_dispatch.{hpp,cpp}`): The path with the comparative advantage is chosen not only by the angular momenta but also by a linear cost envelope (fixed cost of the rotation vs. marginal cost per primitive pair) over the effective numbers of primitive pairs after screening, `(K_bra, K_ket)`, and over coplanarity (for details, see [`docs/en/phmd.html`](../../docs/en/phmd.html), [`docs/en/cylindrical-symmetry.html`](../../docs/en/cylindrical-symmetry.html), [`docs/en/gauss-rys.html`](../../docs/en/gauss-rys.html), and [`docs/en/eri/jk.html`](../../docs/en/eri/jk.html#algorithm)). For shells with high angular momentum (f–i) and spherical harmonic output, PH-direct CYL, which combines the Pinchon–Hoggan $SO(3)$ Wigner-$D$ rotation with sparse azimuthal projection, is also used.
+* **Derivatives** (`eri_deriv.cpp` and `rys_direct_deriv.cpp`): The first- and second-derivative drivers compute all centers and all axes of a quartet at once. Because the shifted shells do not
+  depend on the axis, each shifted ordinary ERI is computed only once and folded into x, y, and z. For second derivatives on the same center,
+  the raised→lowered and lowered→raised quartets are shared. The component maps and coefficients of the fold depend only on (l, axis),
+  so they are built once and cached, and the shifted shells (with converted $x^l$ normalization factors, l ± 1) are built only once per quartet.
+* **Cache of primitive-pair data** (`pair_cache.{hpp,cpp}`): Because a libint2-style `Engine` does not receive shell indices,
+  `shell_screening_cache` assigns each `Shell` a unique prehashed UID computed from all its fields (which also detects in-place modification), and the data is
+  looked up quickly in thread-local caches (one for PH+MD and one for Rys) with an 8-way set-associative AVX2 tag search and
+  GDSF (Greedy-Dual-Size-Frequency) replacement with slab reuse.
+* **Kernels that compute raised and lowered quartets together**: When the raised and lowered quartets of the same center share the same canonical order and PH frame,
+  and a symmetry-deduplicated generated kernel with `L_raised ≤ 8` exists (60 for general geometry plus 60 specialized for the coplanar case `PQy == 0`),
+  the two are computed in one pass (sharing the Boys function and the work on the other pair). This is used both for first derivatives and for
+  the second shift of second derivatives (X ≠ Y and the same center). Because the kernels require the two lists of primitive pairs to be identical,
+  only in this case is screening decided by the maximum of the raised and lowered magnitudes.
+* **Translational invariance** (`eri_deriv.cpp` and `eri_dispatch.cpp`): When all the non-unit centers are requested,
+  `choose_derivative_dropped_center` automatically omits the center with the largest opportunity cost, estimated from the angular momentum, the number of contracted primitives,
+  the extended-axis size of Direct Rys, and whether a pair kernel exists, and recovers it as the negated sum of the other centers.
 
-## 一電子積分
+## One-electron integrals
 
-* **カーネル**（`md_1e.cpp`）：原始関数対ごとに、重なり・運動エネルギー・Cartesian 多極子は共通の一次元重なり漸化式
-  `compute_overlap_1d`（s[i][j] = E^{ij}_0）から、点電荷の引力は Hermite 展開係数 E^{ij}_t と
-  Hermite Coulomb 積分 R_tuv（Boys 関数からの漸化式）から求める。スクリーニングはしない。
-* **点電荷は SIMD のレーンに 1 個ずつ**載せる。R_tuv の漸化式の形は電荷によらないので、
-  4 個の電荷を 1 回の漸化式で処理できる。積分そのもの（微分次数 0）では R_tuv を全電荷について
-  足してから基底関数と縮約するので、縮約は電荷の数によらず 1 回で済む。一次・二次微分は
-  `compute_nuclear_deriv{1,2}_1pass` が 1 回の Boys + Hermite $R$ 評価を共有しつつ 1 パスで計算する。
-* **Boys 関数**は二電子積分と同じ補間表を使う。表の外（T ≥ 40）で使う漸近式は e^{−T} に比例する項を
-  落としており、一電子積分で必要な次数（m ≤ 12）ではこの項が T ≈ 66 まで倍精度に効く
-  （T = 40、m = 12 で相対 10⁻⁷）ので、40 ≤ T < 72 では e^{−T} を含む上向き漸化式を使う。
-* **ドライバ・微分**（`one_electron.cpp`）：重なり・運動エネルギーの一次・二次微分は `md_1e.cpp` の直接 1 パス微分（並進不変性により l の小さい方の中心のみ微分）を呼び出し、多極子（Cartesian／球面）および opVop については `derivative_shift.hpp` の疎シフト表を用いた shift-and-fold を行い、球面多極子射影（Perez–Jordá–Yang）および出力 `ShellAxisMode`・`prescale` 変換まで完結させる。
-  * 点電荷の引力：1 パス Hermite 微分により、シェル中心と全点電荷の微分をまとめて計算する。
-    異なる 2 つの電荷についての二次微分は恒等的に 0 なので保持せず、API 層で共有ゼロブロックに割り当てる。
-* 出力のシェルセットの並び（`one_electron.hpp`）は、一次微分までは libint2 と同じ
-  （A, B, 電荷 0, 電荷 1, … の順に各 3 成分）。二次微分は (A, B) の 21 個に電荷ごとの 24 個が続く形で、
-  libint2 の上三角の並びへの対応付けは API 層が行う。
+* **Kernels** (`md_1e.cpp`): For each primitive pair, the overlap, kinetic energy, and Cartesian multipoles are computed from the shared one-dimensional
+  overlap recurrence `compute_overlap_1d` (s[i][j] = E^{ij}_0), and the attraction of point charges from the Hermite expansion coefficients E^{ij}_t and
+  the Hermite Coulomb integrals R_tuv (a recurrence from the Boys function). No screening is done.
+* **One point charge per SIMD lane**: Because the form of the R_tuv recurrence does not depend on the charge,
+  four charges are processed by one run of the recurrence. For the integrals themselves (derivative order 0), R_tuv is summed over all charges
+  before the contraction with the basis functions, so a single contraction suffices regardless of the number of charges. First and second derivatives are
+  computed in one pass by `compute_nuclear_deriv{1,2}_1pass`, which share a single Boys + Hermite $R$ evaluation.
+* **The Boys function** uses the same interpolation tables as the two-electron integrals. The asymptotic formula used outside the tables (T ≥ 40) drops
+  the terms proportional to e^{−T}, and at the orders needed for one-electron integrals (m ≤ 12) these terms matter in double precision up to T ≈ 66
+  (a relative 10⁻⁷ at T = 40, m = 12), so the upward recurrence including e^{−T} is used for 40 ≤ T < 72.
+* **Drivers and derivatives** (`one_electron.cpp`): First and second derivatives of the overlap and kinetic energy call the direct one-pass derivatives of `md_1e.cpp` (by translational invariance, only the center with the smaller l is differentiated). Multipoles (Cartesian and spherical) and opVop use shift-and-fold with the sparse shift tables of `derivative_shift.hpp`, and the driver also completes the spherical multipole projection (Perez–Jordá–Yang) and the output `ShellAxisMode` and `prescale` transformations.
+  * Attraction of point charges: one-pass Hermite derivatives compute the derivatives with respect to the shell centers and all point charges together.
+    Second derivatives with respect to two different charges are identically zero, so they are not stored; the API layer maps them to a shared zero block.
+* The order of the output shell sets (`one_electron.hpp`) is the same as in libint2 up to first derivatives
+  (three components each, in the order A, B, charge 0, charge 1, …). For second derivatives, the 21 shell sets for (A, B) are followed by 24 per charge,
+  and the API layer maps them to libint2's upper-triangular order.
 
-対象外：RI／DF の行列演算、一般縮約・SP まとめ殻、Fock／密度行列との縮約。
+Out of scope: matrix operations for RI/DF, general contraction and combined SP shells, and contraction with Fock or density matrices.
