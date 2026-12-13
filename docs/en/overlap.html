@@ -86,6 +86,7 @@ cmake --build build --target libaoint --parallel</code></pre>
       <p>The program of each example is also compiled in the repository root, with a command of the following form.
         For details, see <a href="overlap/basic.html#build">“Build and run” in Example 1</a>.</p>
       <pre><code>c++ -std=c++20 -Iinclude <var>program</var>.cpp build/libaoint.a -pthread -o <var>program</var></code></pre>
+      <p>For full installation steps and platform-specific instructions—including macOS and Windows—see the platform walkthroughs (<a href="build-linux.html">Linux (GCC / Clang &amp; WSL2)</a>, <a href="build-macos.html">macOS (Apple Clang)</a>, <a href="build-msvc.html">Windows (MSVC)</a>) and the <a href="build.html">shared build and linking reference</a>.</p>
 
       <h2 id="api"><span class="sec-num">02</span>Choose an API</h2>
       <p>libaoint offers two ways to compute overlap integrals. To build the overlap matrix of a molecule, you normally use (A).</p>

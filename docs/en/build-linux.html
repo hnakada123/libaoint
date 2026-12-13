@@ -49,7 +49,15 @@
         </nav>
         <p class="eyebrow">SETUP &amp; INTEGRATION · LINUX / GCC &amp; CLANG</p>
         <h1>Building and using libaoint on Linux (GCC / Clang)</h1>
-        <p class="lead">This page walks through a complete, minimal example on Linux: building and installing libaoint in Release mode with GCC (<code>g++</code>) or Clang (<code>clang++</code>), then linking it from your own C++ program to compute overlap, kinetic energy, and electron repulsion integrals.</p>
+        <p class="lead">This page walks through a complete, minimal example on Linux (and Windows WSL2): building and installing libaoint in Release mode with GCC (<code>g++</code>) or Clang (<code>clang++</code>), then linking it from your own C++ program to compute overlap, kinetic energy, and electron repulsion integrals.</p>
+        <nav aria-label="Switch build guide">
+          <ul class="pager pager-tabs">
+            <li><a href="build.html">Shared reference</a></li>
+            <li><a href="build-linux.html" aria-current="page">Linux (GCC / Clang)</a></li>
+            <li><a href="build-macos.html">macOS (Apple Clang)</a></li>
+            <li><a href="build-msvc.html">Windows (MSVC)</a></li>
+          </ul>
+        </nav>
       </div>
       <aside class="def-card" aria-label="Linux build summary">
         <p class="eyebrow">QUICK SUMMARY</p>
@@ -400,6 +408,14 @@ python3 tools/fetch_basis.py --preset standard -o "$HOME/.local/share/libaoint/b
 # Export LIBAOINT_DATA_PATH if placed outside the configured &lt;prefix&gt;/share/libaoint
 export LIBAOINT_DATA_PATH="$HOME/.local/share/libaoint"</code></pre>
         </div>
+
+        <h3>Next steps: integrating into larger projects</h3>
+        <ul>
+          <li>Source-bundled builds without pre-installing (<code>add_subdirectory</code> / <code>FetchContent</code>), OpenMP, Makefiles, and the <code>libint2</code> compatibility shim → <a href="build.html#link-cmake">Shared reference Section 02</a></li>
+          <li>Full CMake option table and cluster builds across CPU generations (<code>-DLIBAOINT_NATIVE=OFF</code>) → <a href="build.html#cmake-options">Shared reference Section 03</a></li>
+          <li>Linking from C (C99 ABI), Fortran (<code>iso_c_binding</code>), and Python → <a href="build.html#link-c-fortran">Shared reference Section 04</a></li>
+          <li>Basis set file (<code>.g94</code>) search order and redistribution notices → <a href="build.html#basis-path">Shared reference Section 05</a></li>
+        </ul>
       </div>
 
       <nav class="page-nav" aria-label="Related pages">

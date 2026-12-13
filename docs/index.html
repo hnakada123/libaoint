@@ -229,7 +229,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
     <section class="wrap section" id="guides" aria-labelledby="guides-title">
       <p class="eyebrow">GUIDES</p>
       <h2 class="section-title" id="guides-title">ドキュメント</h2>
-      <p class="section-intro">初めての方は 01 から読んでください。ライブラリのビルド・インストールと自作コードからのリンク手順は <a href="build.html">ビルド方法とプログラムへのリンク</a> にまとめています。SCF プログラムなどに libaoint を組み込むときは、02 から 05 の組み込みガイドを順に読みます。
+      <p class="section-intro">初めての方は 01 から読んでください。ライブラリのビルド・インストールと動作確認は <a href="build-linux.html">Linux</a>・<a href="build-macos.html">macOS</a>・<a href="build-msvc.html">Windows（MSVC）</a> の環境別ガイドを、CMake オプションや他言語連携など共通の組み込みリファレンスは <a href="build.html">ビルド方法とプログラムへのリンク</a> を参照してください。SCF プログラムなどに libaoint を組み込むときは、02 から 05 の組み込みガイドを順に読みます。
         組み込みガイドはどの積分にも共通の手順で、マルチスレッドと SIMD の設計・実装パターンは <a href="parallelization.html">並列化・マルチスレッド対応</a> に、全クラス・関数・C ABI の仕様は <a href="api.html">API リファレンス</a> にまとめています。積分ごとのガイドは、<a href="integral-guides.html">積分ごとのガイド</a>の一覧か、<a href="#integrals">計算できる積分</a>の表の「ガイド」からたどれます。計算方法の理論と実装は<a href="theory.html">理論と実装の解説</a>にまとめています。</p>
 
       <h3 class="guide-group">はじめに・ビルド</h3>
@@ -244,10 +244,36 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
         </li>
         <li>
           <a class="link-card" href="build.html">
-            <span class="link-card-label">導入 · ビルド / リンク</span>
+            <span class="link-card-label">導入 · ビルド総合 / 共通リファレンス</span>
             <span class="link-card-title">ビルド方法とプログラムへのリンク</span>
-            <span class="link-card-desc">CMake オプション一覧、find_package・add_subdirectory・FetchContent、pkg-config・Makefile・CLI 直指定、C99 / Fortran / libint2 互換シムでのリンク、.g94 配置とトラブルシューティング。</span>
+            <span class="link-card-desc">環境別ガイドの比較、find_package・add_subdirectory・FetchContent、CMake オプション一覧、Makefile・pkg-config、C99 / Fortran / Python 連携、libint2 互換シム、.g94 配置仕様。</span>
             <span class="link-card-more">読む →</span>
+          </a>
+        </li>
+      </ul>
+      <ul class="card-grid guide-cards guide-cards-trio">
+        <li>
+          <a class="link-card" href="build-linux.html">
+            <span class="link-card-label">環境別ビルド · Linux / WSL2</span>
+            <span class="link-card-title">Linux（GCC / Clang）でのビルドと使用例</span>
+            <span class="link-card-desc">ツール導入から Release ビルド・インストール、最小サンプル（S・T・ERI）と CMake・g++・pkg-config でのリンク手順まで。</span>
+            <span class="link-card-more">Linux ガイドを見る →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="build-macos.html">
+            <span class="link-card-label">環境別ビルド · macOS</span>
+            <span class="link-card-title">macOS（Apple Clang）でのビルドと使用例</span>
+            <span class="link-card-desc">Xcode CLT と Homebrew の導入、Apple Silicon（NEON）/ Intel（AVX2）向けビルド、最小サンプルと CMake・clang++ でのリンク手順。</span>
+            <span class="link-card-more">macOS ガイドを見る →</span>
+          </a>
+        </li>
+        <li>
+          <a class="link-card" href="build-msvc.html">
+            <span class="link-card-label">環境別ビルド · Windows</span>
+            <span class="link-card-title">Windows（MSVC）でのビルドと使用例</span>
+            <span class="link-card-desc">Visual Studio x64 環境での Ninja / MSBuild ビルド、aoint.lib のリンク手順、/MD・/utf-8 の注意点と WSL2 案内。</span>
+            <span class="link-card-more">Windows ガイドを見る →</span>
           </a>
         </li>
       </ul>

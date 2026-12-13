@@ -50,6 +50,14 @@
         <p class="eyebrow">SETUP &amp; INTEGRATION · MACOS / APPLE CLANG</p>
         <h1>Building and using libaoint on macOS (Apple Clang)</h1>
         <p class="lead">This page walks through a complete, minimal example on macOS (Apple Silicon and Intel): building and installing libaoint in Release mode with Apple Clang (<code>clang++</code>) from Xcode Command Line Tools, then linking it from your own C++ program to compute overlap, kinetic energy, and electron repulsion integrals.</p>
+        <nav aria-label="Switch build guide">
+          <ul class="pager pager-tabs">
+            <li><a href="build.html">Shared reference</a></li>
+            <li><a href="build-linux.html">Linux (GCC / Clang)</a></li>
+            <li><a href="build-macos.html" aria-current="page">macOS (Apple Clang)</a></li>
+            <li><a href="build-msvc.html">Windows (MSVC)</a></li>
+          </ul>
+        </nav>
       </div>
       <aside class="def-card" aria-label="macOS build summary">
         <p class="eyebrow">QUICK SUMMARY</p>
@@ -398,6 +406,14 @@ export LIBAOINT_DATA_PATH="$HOME/.local/share/libaoint"
 # If Homebrew's libint formula is installed, you can also reuse its bundled basis directory
 # export LIBAOINT_DATA_PATH="$(brew --prefix libint)/share/libint/2.14.1"</code></pre>
         </div>
+
+        <h3>Next steps: integrating into larger projects</h3>
+        <ul>
+          <li>Source-bundled builds without pre-installing (<code>add_subdirectory</code> / <code>FetchContent</code>), OpenMP, Makefiles, and the <code>libint2</code> compatibility shim → <a href="build.html#link-cmake">Shared reference Section 02</a></li>
+          <li>Full CMake option table and build recipes → <a href="build.html#cmake-options">Shared reference Section 03</a></li>
+          <li>Linking from C (C99 ABI), Fortran (<code>iso_c_binding</code>), and Python → <a href="build.html#link-c-fortran">Shared reference Section 04</a></li>
+          <li>Basis set file (<code>.g94</code>) search order and redistribution notices → <a href="build.html#basis-path">Shared reference Section 05</a></li>
+        </ul>
       </div>
 
       <nav class="page-nav" aria-label="Related pages">

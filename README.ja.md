@@ -114,7 +114,14 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
 
 ## ビルドとインストール
 
-必要なものは C++20 コンパイラ（GCC または Clang）と CMake 3.20 以降です。ビルドには Ninja を勧めます（なければ `-G Ninja` を外してください）。
+必要なものは C++20 コンパイラ（GCC・Clang・Apple Clang・MSVC）と CMake 3.20 以降です。ビルドには Ninja を勧めます（なければ `-G Ninja` を外してください）。
+
+環境別の詳しいビルド・インストール手順と最小サンプル（CMake・コマンドライン直接リンク・OS 固有のトラブルシューティング）は、以下のガイドを参照してください。
+
+- **[Linux（GCC / Clang）でのビルドと使用例](docs/build-linux.html)**（Windows の WSL2 環境もこちら）
+- **[macOS（Apple Clang）でのビルドと使用例](docs/build-macos.html)**（Apple Silicon / Intel）
+- **[Windows（MSVC）でのビルドと使用例](docs/build-msvc.html)**（Visual Studio x64）
+- **[ビルド方法とプログラムへのリンク（共通リファレンス）](docs/build.html)**（CMake オプション一覧、`FetchContent`、C99・Fortran・Python 連携）
 
 ```bash
 # 設定（既定で Release、静的ライブラリ libaoint.a、-march=native）
@@ -135,8 +142,8 @@ cmake --install build
 
 | オプション | 既定 | 内容 |
 |---|---|---|
-| `BUILD_SHARED_LIBS` | `OFF` | `ON` で共有ライブラリ `libaoint.so` を作ります。`OFF` では静的ライブラリ `libaoint.a`（`-fPIC` 付き）を作ります。 |
-| `LIBAOINT_NATIVE` | `ON` | `-march=native` を付けます。別の世代の CPU で実行するバイナリを作るときは `OFF` にします。 |
+| `BUILD_SHARED_LIBS` | `OFF` | `ON` で共有ライブラリ（Linux: `libaoint.so`、macOS: `libaoint.dylib`）を作ります。`OFF` では静的ライブラリ（Unix: `-fPIC` 付き `libaoint.a`、Windows MSVC: `aoint.lib`）を作ります（MSVC は既定の `OFF` を推奨）。 |
+| `LIBAOINT_NATIVE` | `ON` | GCC/Clang では `-march=native`、x64 MSVC では `/arch:AVX2` を付けます。別の世代の CPU で実行するバイナリを作るときは `OFF` にします。 |
 | `LIBAOINT_BUILD_TESTS` | `ON` | テストをビルドします。 |
 | `LIBAOINT_BUILD_EXAMPLES` | `ON` | 使用例をビルドします。 |
 | `LIBAOINT_BUILD_BENCHMARKS` | `OFF` | 4 倍精度の参照値による精度検証をビルドします（libquadmath が必要です）。 |
@@ -294,7 +301,10 @@ PH+MD 法のカーネルは、K. Ishimura, S. Nagase, *Theor. Chem. Acc.* **120*
 | ページ | 内容 |
 |---|---|
 | [重なり積分の計算](docs/overlap.html) | はじめに読むガイド。ビルド、API の選び方、5 つの計算例、アルゴリズム。 |
-| [ビルド方法とプログラムへのリンク](docs/build.html) | CMake オプション、`find_package`・`add_subdirectory`・`FetchContent`、pkg-config、C99・Fortran・libint2 互換シムでのリンク、トラブルシューティング。 |
+| [ビルド方法とプログラムへのリンク](docs/build.html) | 環境別ガイドの入口と比較、`find_package`・`add_subdirectory`・`FetchContent`、CMake オプション一覧、Makefile・pkg-config、C99・Fortran・Python・libint2 互換シムでのリンク、.g94 配置仕様。 |
+| ├ [Linux（GCC / Clang）でのビルドと使用例](docs/build-linux.html) | Linux（および WSL2）でのツール導入、Release ビルド・インストール、最小サンプルと CMake・`g++`・`pkg-config` リンク手順、トラブルシューティング。 |
+| ├ [macOS（Apple Clang）でのビルドと使用例](docs/build-macos.html) | macOS（Apple Silicon / Intel）での Xcode CLT・Homebrew 導入、Release ビルド・インストール、最小サンプルと CMake・`clang++` リンク手順、トラブルシューティング。 |
+| └ [Windows（MSVC）でのビルドと使用例](docs/build-msvc.html) | Windows（Visual Studio x64）での Ninja / MSBuild ビルド、`aoint.lib` の CMake・`cl.exe` リンク手順、CRT（`/MD`）・`/utf-8` の注意点と WSL2 案内。 |
 | [基底関数データの作成と渡し方](docs/guide/basis-data.html) | .g94 ファイルの入手と書式、C++ の配列で渡す方法。 |
 | [ホスト側のデータから BasisContext を作る](docs/guide/basis-context.html) | SCF プログラムが持つ座標と基底データから作る方法。C・Fortran からの呼び出し。 |
 | [積分を行列・テンソルで一括計算する](docs/guide/matrices.html) | 重なり行列とコアハミルトニアン、行列の一部の計算と並列化、密度フィッティングの 2・3 中心積分。 |

@@ -50,6 +50,14 @@
         <p class="eyebrow">SETUP &amp; INTEGRATION · WINDOWS / MSVC</p>
         <h1>Windows（MSVC）でのビルドと使用例</h1>
         <p class="lead">Windows 上で Visual Studio の MSVC（<code>cl.exe</code>）を使って libaoint を Release ビルド・インストールし、自作の C++ プログラムからリンクして重なり積分・運動エネルギー積分・電子反発積分を計算するまでの手順を、最小のサンプルプロジェクトで解説します。</p>
+        <nav aria-label="ビルドガイドの切り替え">
+          <ul class="pager pager-tabs">
+            <li><a href="build.html">共通リファレンス</a></li>
+            <li><a href="build-linux.html">Linux（GCC / Clang）</a></li>
+            <li><a href="build-macos.html">macOS（Apple Clang）</a></li>
+            <li><a href="build-msvc.html" aria-current="page">Windows（MSVC）</a></li>
+          </ul>
+        </nav>
       </div>
       <aside class="def-card" aria-label="Windows MSVC ビルドの要約">
         <p class="eyebrow">QUICK SUMMARY</p>
@@ -90,6 +98,11 @@
       </ul>
 
       <div class="prose acc-prose">
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>WSL2（Windows Subsystem for Linux）をお使いの場合：</strong>WSL2 上の Ubuntu 等で GCC / Clang を使って開発する場合は、Linux と完全に同じ手順でビルド・リンクできます。<a href="build-linux.html">Linux（GCC / Clang）でのビルドと使用例</a> を参照してください。</p>
+        </div>
+
         <p>Visual Studio Installer で <strong>「C++ によるデスクトップ開発」</strong>（およびその中の <em>Windows 用 C++ CMake ツール</em>）を導入していれば、追加のライブラリや Python を入れずにそのままビルドできます（Linux 環境での手順は <a href="build-linux.html">Linux（GCC / Clang）でのビルドと使用例</a>、macOS 環境での手順は <a href="build-macos.html">macOS（Apple Clang）でのビルドと使用例</a>を参照してください）。</p>
         <p>スタートメニューから <strong>x64 Native Tools Command Prompt for VS</strong>（x86 ではなく <strong>x64</strong> 版）を開き、以下のコマンドでツールが使えることを確認します。</p>
         <div class="code-block">
@@ -144,7 +157,7 @@ cmake --install build-vs --config Release</code></pre>
 
         <div class="note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
-          <p><strong>ビルド時間と <code>/arch:AVX2</code> について：</strong>既定の <code>LIBAOINT_NATIVE=ON</code> では、x64 の MSVC で自動的に <code>/arch:AVX2</code> が有効になり、4 レーン SIMD（AVX2+FMA）で高速に実行できるだけでなく、生成カーネルのコンパイル時間も大幅に短縮されます。AVX2 非対応の古い CPU 向けに配布する場合のみ <code>-DLIBAOINT_NATIVE=OFF</code> を指定してください。ライブラリ本体だけをビルドしたい場合は <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> を付けます。</p>
+          <p><strong>ビルド時間・<code>/arch:AVX2</code>・静的ライブラリについて：</strong>既定の <code>LIBAOINT_NATIVE=ON</code> では、x64 の MSVC で自動的に <code>/arch:AVX2</code> が有効になり、4 レーン SIMD（AVX2+FMA）で高速に実行できるだけでなく、生成カーネルのコンパイル時間も大幅に短縮されます。AVX2 非対応の古い CPU 向けに配布する場合のみ <code>-DLIBAOINT_NATIVE=OFF</code> を指定してください。ライブラリ本体だけをビルドしたい場合は <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> を付けます。なお、MSVC では公開ヘッダーに DLL エクスポート属性を設けない設計のため、既定の静的ライブラリ（<code>BUILD_SHARED_LIBS=OFF</code>、<code>aoint.lib</code>）のまま利用してください。</p>
         </div>
 
         <p>インストールが完了すると、<code>C:\libaoint</code> の下に次の構成でファイルが配置されます。</p>
@@ -359,15 +372,28 @@ cl /nologo /std:c++17 /O2 /EHsc /MD /utf-8 ^
           </table>
         </div>
 
-        <h3>名前指定の <code class="libaoint-api">BasisSet</code> を使うときの環境変数設定</h3>
+        <h3>名前指定の <code class="libaoint-api">BasisSet</code> を使うときの基底データ準備と環境変数設定</h3>
         <div class="code-block">
-          <div class="code-head"><span>コマンドプロンプト / PowerShell — LIBAOINT_DATA_PATH の設定</span></div>
-          <pre><code>rem コマンドプロンプト（cmd.exe）
+          <div class="code-head"><span>コマンドプロンプト / PowerShell — .g94 基底ファイルの生成と LIBAOINT_DATA_PATH の設定</span></div>
+          <pre><code>rem 1. 定番基底一式を C:\libaoint\share\libaoint\basis に生成する例（要 Python 3）
+py -m pip install basis_set_exchange
+py tools\fetch_basis.py --preset standard -o C:\libaoint\share\libaoint\basis
+
+rem 2. 設定時の &lt;prefix&gt;\share\libaoint と異なる場所に置いた場合は環境変数で指定
+rem コマンドプロンプト（cmd.exe）
 set LIBAOINT_DATA_PATH=C:\libaoint\share\libaoint
 
 # PowerShell
 $env:LIBAOINT_DATA_PATH = "C:\libaoint\share\libaoint"</code></pre>
         </div>
+
+        <h3>次のステップ：本格的なプロジェクトへの組み込み</h3>
+        <ul>
+          <li>インストール不要のソース同梱（<code>add_subdirectory</code> / <code>FetchContent</code>）、OpenMP 併用、<code>libint2</code> 互換シム → <a href="build.html#link-cmake">共通リファレンス 02 節</a></li>
+          <li>CMake オプション全一覧と用途別ビルド設定 → <a href="build.html#cmake-options">共通リファレンス 03 節</a></li>
+          <li>C（C99 ABI）・Fortran・Python 拡張モジュールからの利用 → <a href="build.html#link-c-fortran">共通リファレンス 04 節</a></li>
+          <li>基底関数ファイル（<code>.g94</code>）の検索優先順位と再配布時のライセンス同梱 → <a href="build.html#basis-path">共通リファレンス 05 節</a></li>
+        </ul>
       </div>
 
       <nav class="page-nav" aria-label="関連ページ">

@@ -294,6 +294,7 @@ var { font-size: 1.08em; }
 .uses-table td .math { font-size: 1rem; color: var(--text); }
 
 .card-grid.guide-cards { margin-top: 2.25rem; gap: 1.5rem; }
+.card-grid.guide-cards + .card-grid.guide-cards { margin-top: 1.5rem; }
 .guide-cards .link-card { gap: 0.75rem; padding: 1.75rem; }
 .guide-cards .link-card-title { font-size: 1.25rem; color: var(--text); }
 .guide-group { margin: 3rem 0 0; font-size: 1.125rem; line-height: 1.5; }
@@ -343,6 +344,9 @@ var { font-size: 1.08em; }
 }
 .pager a:hover { border-color: var(--teal); color: var(--teal); }
 .pager a[aria-current] { background: var(--teal); border-color: var(--teal); color: #ffffff; }
+/* ビルドガイド上部の環境切り替えタブ */
+.pager-tabs { gap: 0.5rem; margin-top: 1.25rem; }
+.pager-tabs a { width: auto; height: auto; min-height: 2.5rem; padding: 0.375rem 0.875rem; font-family: var(--font-sans); font-size: 0.875rem; font-weight: 500; }
 
 .def-card {
   flex: 0 1 24rem;

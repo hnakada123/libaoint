@@ -49,7 +49,15 @@
         </nav>
         <p class="eyebrow">SETUP &amp; INTEGRATION · LINUX / GCC &amp; CLANG</p>
         <h1>Linux（GCC / Clang）でのビルドと使用例</h1>
-        <p class="lead">Linux 上で GCC（<code>g++</code>）または Clang（<code>clang++</code>）を使って libaoint を Release ビルド・インストールし、自作の C++ プログラムからリンクして重なり積分・運動エネルギー積分・電子反発積分を計算するまでの手順を、最小のサンプルプロジェクトで解説します。</p>
+        <p class="lead">Linux 上（および Windows の WSL2 上）で GCC（<code>g++</code>）または Clang（<code>clang++</code>）を使って libaoint を Release ビルド・インストールし、自作の C++ プログラムからリンクして重なり積分・運動エネルギー積分・電子反発積分を計算するまでの手順を、最小のサンプルプロジェクトで解説します。</p>
+        <nav aria-label="ビルドガイドの切り替え">
+          <ul class="pager pager-tabs">
+            <li><a href="build.html">共通リファレンス</a></li>
+            <li><a href="build-linux.html" aria-current="page">Linux（GCC / Clang）</a></li>
+            <li><a href="build-macos.html">macOS（Apple Clang）</a></li>
+            <li><a href="build-msvc.html">Windows（MSVC）</a></li>
+          </ul>
+        </nav>
       </div>
       <aside class="def-card" aria-label="Linux ビルドの要約">
         <p class="eyebrow">QUICK SUMMARY</p>
@@ -400,6 +408,14 @@ python3 tools/fetch_basis.py --preset standard -o "$HOME/.local/share/libaoint/b
 # 設定時の &lt;prefix&gt;/share/libaoint と異なる場所に置いた場合は環境変数で指定
 export LIBAOINT_DATA_PATH="$HOME/.local/share/libaoint"</code></pre>
         </div>
+
+        <h3>次のステップ：本格的なプロジェクトへの組み込み</h3>
+        <ul>
+          <li>インストール不要のソース同梱（<code>add_subdirectory</code> / <code>FetchContent</code>）、OpenMP 併用、Makefile、<code>libint2</code> 互換シム → <a href="build.html#link-cmake">共通リファレンス 02 節</a></li>
+          <li>CMake オプション全一覧とクラスタ向け CPU 世代固定ビルド（<code>-DLIBAOINT_NATIVE=OFF</code>） → <a href="build.html#cmake-options">共通リファレンス 03 節</a></li>
+          <li>C（C99 ABI）・Fortran（<code>iso_c_binding</code>）・Python からの利用 → <a href="build.html#link-c-fortran">共通リファレンス 04 節</a></li>
+          <li>基底関数ファイル（<code>.g94</code>）の検索優先順位と再配布時のライセンス同梱 → <a href="build.html#basis-path">共通リファレンス 05 節</a></li>
+        </ul>
       </div>
 
       <nav class="page-nav" aria-label="関連ページ">

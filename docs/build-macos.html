@@ -50,6 +50,14 @@
         <p class="eyebrow">SETUP &amp; INTEGRATION · MACOS / APPLE CLANG</p>
         <h1>macOS（Apple Clang）でのビルドと使用例</h1>
         <p class="lead">macOS（Apple Silicon / Intel）上で Xcode Command Line Tools の Apple Clang（<code>clang++</code>）を使って libaoint を Release ビルド・インストールし、自作の C++ プログラムからリンクして重なり積分・運動エネルギー積分・電子反発積分を計算するまでの手順を、最小のサンプルプロジェクトで解説します。</p>
+        <nav aria-label="ビルドガイドの切り替え">
+          <ul class="pager pager-tabs">
+            <li><a href="build.html">共通リファレンス</a></li>
+            <li><a href="build-linux.html">Linux（GCC / Clang）</a></li>
+            <li><a href="build-macos.html" aria-current="page">macOS（Apple Clang）</a></li>
+            <li><a href="build-msvc.html">Windows（MSVC）</a></li>
+          </ul>
+        </nav>
       </div>
       <aside class="def-card" aria-label="macOS ビルドの要約">
         <p class="eyebrow">QUICK SUMMARY</p>
@@ -398,6 +406,14 @@ export LIBAOINT_DATA_PATH="$HOME/.local/share/libaoint"
 # Homebrew の libint を導入済みの場合は、同梱の基底ディレクトリをそのまま指定可能
 # export LIBAOINT_DATA_PATH="$(brew --prefix libint)/share/libint/2.14.1"</code></pre>
         </div>
+
+        <h3>次のステップ：本格的なプロジェクトへの組み込み</h3>
+        <ul>
+          <li>インストール不要のソース同梱（<code>add_subdirectory</code> / <code>FetchContent</code>）、OpenMP 併用、Makefile、<code>libint2</code> 互換シム → <a href="build.html#link-cmake">共通リファレンス 02 節</a></li>
+          <li>CMake オプション全一覧と用途別ビルド設定 → <a href="build.html#cmake-options">共通リファレンス 03 節</a></li>
+          <li>C（C99 ABI）・Fortran（<code>iso_c_binding</code>）・Python からの利用 → <a href="build.html#link-c-fortran">共通リファレンス 04 節</a></li>
+          <li>基底関数ファイル（<code>.g94</code>）の検索優先順位と再配布時のライセンス同梱 → <a href="build.html#basis-path">共通リファレンス 05 節</a></li>
+        </ul>
       </div>
 
       <nav class="page-nav" aria-label="関連ページ">

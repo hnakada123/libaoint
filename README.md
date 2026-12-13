@@ -114,7 +114,14 @@ Including `<libaoint.hpp>` makes the main C++ interfaces available at once.
 
 ## Building and installing
 
-You need a C++20 compiler (GCC or Clang) and CMake 3.20 or later. Ninja is recommended for building (if you do not have it, remove `-G Ninja`).
+You need a C++20 compiler (GCC, Clang, Apple Clang, or MSVC) and CMake 3.20 or later. Ninja is recommended for building (if you do not have it, remove `-G Ninja`).
+
+For complete platform-specific walkthroughs—including tool setup, Release build and install, a self-contained minimal sample, CMake / command-line linking, and OS-specific troubleshooting—see:
+
+- **[Building and using libaoint on Linux (GCC / Clang)](docs/en/build-linux.html)** (also applies to Windows WSL2)
+- **[Building and using libaoint on macOS (Apple Clang)](docs/en/build-macos.html)** (Apple Silicon / Intel)
+- **[Building and using libaoint on Windows (MSVC)](docs/en/build-msvc.html)** (Visual Studio x64)
+- **[Building libaoint and linking it to your program (shared reference)](docs/en/build.html)** (CMake options, `FetchContent`, C99 / Fortran / Python linking)
 
 ```bash
 # Configure (defaults: Release, static library libaoint.a, -march=native)
@@ -135,8 +142,8 @@ The main CMake options are listed below. The defaults apply when libaoint is bui
 
 | Option | Default | Description |
 |---|---|---|
-| `BUILD_SHARED_LIBS` | `OFF` | `ON` builds the shared library `libaoint.so`. `OFF` builds the static library `libaoint.a` (with `-fPIC`). |
-| `LIBAOINT_NATIVE` | `ON` | Adds `-march=native`. Set it to `OFF` to build binaries that run on a different CPU generation. |
+| `BUILD_SHARED_LIBS` | `OFF` | `ON` builds a shared library (`libaoint.so` on Linux, `libaoint.dylib` on macOS). `OFF` builds a static library (`libaoint.a` with `-fPIC` on Unix, `aoint.lib` on MSVC; keep `OFF` on MSVC). |
+| `LIBAOINT_NATIVE` | `ON` | Adds `-march=native` on GCC/Clang and `/arch:AVX2` on x64 MSVC. Set it to `OFF` to build binaries that run on a different CPU generation. |
 | `LIBAOINT_BUILD_TESTS` | `ON` | Builds the tests. |
 | `LIBAOINT_BUILD_EXAMPLES` | `ON` | Builds the examples. |
 | `LIBAOINT_BUILD_BENCHMARKS` | `OFF` | Builds the accuracy verification against quadruple-precision reference values (requires libquadmath). |
@@ -294,7 +301,10 @@ The documentation is a set of HTML pages, in English under `docs/en/` and in Jap
 | Page | Contents |
 |---|---|
 | [Computing overlap integrals](docs/en/overlap.html) | The guide to read first: building, choosing an API, five examples, and the algorithm. |
-| [Building libaoint and linking it to your program](docs/en/build.html) | CMake options, `find_package` / `add_subdirectory` / `FetchContent`, pkg-config, linking from C99 and Fortran and with the libint2 compatibility shim, and troubleshooting. |
+| [Building libaoint and linking it to your program](docs/en/build.html) | Platform guide entry point and comparison, `find_package` / `add_subdirectory` / `FetchContent`, CMake option table, Makefiles and pkg-config, C99 / Fortran / Python and libint2 compatibility shim linking, and .g94 search rules. |
+| ├ [Linux (GCC / Clang) build and example](docs/en/build-linux.html) | Step-by-step Linux (and WSL2) tool setup, Release build and install, minimal sample, CMake / `g++` / `pkg-config` linking, and troubleshooting. |
+| ├ [macOS (Apple Clang) build and example](docs/en/build-macos.html) | Step-by-step macOS (Apple Silicon / Intel) Xcode CLT & Homebrew setup, Release build and install, minimal sample, CMake / `clang++` linking, and troubleshooting. |
+| └ [Windows (MSVC) build and example](docs/en/build-msvc.html) | Step-by-step Windows (Visual Studio x64) Ninja / MSBuild setup, linking `aoint.lib` with CMake or `cl.exe`, CRT (`/MD`) / `/utf-8` notes, and WSL2 guidance. |
 | [Preparing basis set data and passing it to libaoint](docs/en/guide/basis-data.html) | Getting .g94 files and their format, and passing the data as C++ arrays. |
 | [Creating a BasisContext from host-side data](docs/en/guide/basis-context.html) | Creating it from the coordinates and basis set data held by an SCF program, and calling from C and Fortran. |
 | [Computing integrals as whole matrices and tensors](docs/en/guide/matrices.html) | The overlap matrix and core Hamiltonian, computing part of a matrix and parallelization, and two- and three-center integrals for density fitting. |

@@ -86,6 +86,7 @@ cmake --build build --target libaoint --parallel</code></pre>
       <p>各計算例のプログラムも、リポジトリ直下で次の形のコマンドでコンパイルします。
         詳しくは<a href="overlap/basic.html#build">計算例 1 のビルドと実行</a>を参照してください。</p>
       <pre><code>c++ -std=c++20 -Iinclude <var>プログラム名</var>.cpp build/libaoint.a -pthread -o <var>プログラム名</var></code></pre>
+      <p>インストール手順や macOS・Windows を含む環境別の詳しいビルド・リンク方法は、環境別ガイド（<a href="build-linux.html">Linux（GCC / Clang・WSL2）</a>・<a href="build-macos.html">macOS（Apple Clang）</a>・<a href="build-msvc.html">Windows（MSVC）</a>）および <a href="build.html">ビルド方法とプログラムへのリンク（共通リファレンス）</a> を参照してください。</p>
 
       <h2 id="api"><span class="sec-num">02</span>使う API を選ぶ</h2>
       <p>libaoint には、重なり積分を計算する方法が 2 つあります。分子の重なり行列を作るときは、通常 (A) を使います。</p>
