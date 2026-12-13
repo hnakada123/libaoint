@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>macOS（Apple Clang）でのビルドと使用例 | libaoint</title>
+  <meta name="description" content="macOS 環境（Apple Silicon / Intel）で Apple Clang を使って libaoint を Release ビルド・インストールし、自作 C++ プログラムから CMake・pkg-config・clang++ でリンクして実行する手順と最小サンプル。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="build-macos.html">
+  <link rel="alternate" hreflang="en" href="en/build-macos.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="build.html" aria-current="page">ビルド</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="parallelization.html">並列化</a></li>
+          <li><a href="api.html">API リファレンス</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="en/build-macos.html" lang="en" hreflang="en">English</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li><a href="build.html">ビルド方法とプログラムへのリンク</a></li>
+            <li aria-current="page">macOS（Apple Clang）でのビルドと使用例</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">SETUP &amp; INTEGRATION · MACOS / APPLE CLANG</p>
+        <h1>macOS（Apple Clang）でのビルドと使用例</h1>
+        <p class="lead">macOS（Apple Silicon / Intel）上で Xcode Command Line Tools の Apple Clang（<code>clang++</code>）を使って libaoint を Release ビルド・インストールし、自作の C++ プログラムからリンクして重なり積分・運動エネルギー積分・電子反発積分を計算するまでの手順を、最小のサンプルプロジェクトで解説します。</p>
+      </div>
+      <aside class="def-card" aria-label="macOS ビルドの要約">
+        <p class="eyebrow">QUICK SUMMARY</p>
+        <span class="math"><code>libaoint.a</code> · <code>libaoint::libaoint</code></span>
+        <p><strong>必要な環境</strong>：Xcode Command Line Tools（<code>clang++</code>）、CMake 3.20 以降<br>
+          <strong>推奨ジェネレータ</strong>：Ninja（<code>brew install cmake ninja</code>、Make も可）<br>
+          <strong>既定の最適化</strong>：Release（<code>-O3 -DNDEBUG -march=native -fPIC</code>）<br>
+          <strong>利用側の言語規格</strong>：C++17 以降（<code>-std=c++17</code> / <code>-std=c++20</code>）</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#prereq"><span class="toc-num">01</span>準備するもの</a></li>
+        <li><a href="#build-install"><span class="toc-num">02</span>ビルドとインストール</a></li>
+        <li><a href="#sample-code"><span class="toc-num">03</span>サンプルコード</a></li>
+        <li><a href="#link-cmake"><span class="toc-num">04</span>CMake でリンク</a></li>
+        <li><a href="#link-cli"><span class="toc-num">05</span>clang++ / pkg-config でリンク</a></li>
+        <li><a href="#tips"><span class="toc-num">06</span>macOS 特有の注意点</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <!-- =================================================================== -->
+    <!-- 01 準備するもの                                                     -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="prereq" aria-labelledby="prereq-title">
+      <h2 class="section-title" id="prereq-title"><span class="sec-num">01</span>準備するもの</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">Apple Clang</span><span class="acc-stat-label">Xcode Command Line Tools の <code>clang++</code> と Homebrew の CMake・Ninja だけでビルド可能</span></li>
+        <li><span class="acc-stat-value">0 外部依存</span><span class="acc-stat-label">Eigen・Boost・BLAS・Python 等は不要。標準の <code>libc++</code> と POSIX スレッドのみで動作</span></li>
+        <li><span class="acc-stat-value">NEON / AVX2</span><span class="acc-stat-label">既定の <code>LIBAOINT_NATIVE=ON</code> で Apple Silicon の ARM64 NEON や Intel Mac の AVX2+FMA を自動有効化</span></li>
+        <li><span class="acc-stat-value">libaoint.a</span><span class="acc-stat-label">既定では <code>-fPIC</code> 付き静的ライブラリ <code>libaoint.a</code> を出力（<code>.dylib</code> 共有ライブラリも選択可）</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <p>Xcode Command Line Tools と <a href="https://brew.sh/">Homebrew</a> で CMake・Ninja を導入していれば、外部の数値計算ライブラリや Python を入れずにそのままビルドできます（Linux 環境での手順は <a href="build-linux.html">Linux（GCC / Clang）でのビルドと使用例</a>、Windows 環境での手順は <a href="build-msvc.html">Windows（MSVC）でのビルドと使用例</a>を参照してください）。</p>
+        <div class="code-block">
+          <div class="code-head"><span>zsh — Xcode Command Line Tools と Homebrew ツールの導入</span></div>
+          <pre><code># 1. Xcode Command Line Tools（clang++, git, make 等を含む）を導入
+xcode-select --install
+
+# 2. Homebrew で CMake と Ninja（任意で pkg-config 用の pkgconf）を導入
+brew install cmake ninja pkgconf</code></pre>
+        </div>
+
+        <p>ターミナルを開き、以下のコマンドでコンパイラ（Apple Clang）、CMake（3.20 以降）、Ninja が使えることを確認します。</p>
+        <div class="code-block">
+          <div class="code-head"><span>zsh — ツールのバージョン確認</span></div>
+          <pre><code>clang++ --version
+cmake --version
+ninja --version</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 02 libaoint の Release ビルドとインストール                         -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="build-install" aria-labelledby="build-install-title">
+      <h2 class="section-title" id="build-install-title"><span class="sec-num">02</span>libaoint の Release ビルドとインストール</h2>
+      <div class="prose acc-prose">
+        <p>まず libaoint のリポジトリを取得し、Release 構成でビルドして任意のディレクトリ（ここでは管理者権限 <code>sudo</code> が不要なユーザー領域 <code>$HOME/.local</code>）へインストールします。<strong>Ninja</strong>（<code>-G Ninja</code>）を使うと、多数の生成カーネル翻訳単位を効率よく並列コンパイルできます。</p>
+
+        <h3>2.1 Ninja と Apple Clang を使う手順（推奨）</h3>
+        <div class="code-block">
+          <div class="code-head"><span>zsh — ビルド・テスト・インストール</span></div>
+          <pre><code>git clone https://github.com/hnakada123/libaoint.git
+cd libaoint
+
+# 1. 設定（Release・静的ライブラリ libaoint.a・-march=native）
+cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+
+# 2. 並列ビルド（ライブラリ本体だけなら --target libaoint を追加）
+cmake --build build -j
+
+# 3. テストスイートの実行（長時間テスト reference_full を除き数秒で完了）
+ctest --test-dir build --output-on-failure -LE long
+
+# 4. インストール（~/.local にヘッダ・libaoint.a・CMake 設定・libaoint.pc を配置）
+cmake --install build</code></pre>
+        </div>
+
+        <h3>2.2 Ninja がない場合（Unix Makefiles）／Xcode ジェネレータを使う場合</h3>
+        <p>Ninja を導入せずに Xcode Command Line Tools 同梱の Make だけでビルドしたい場合は <code>-G Ninja</code> を外します。フル版の Xcode を導入済みで Xcode プロジェクト（<code>.xcodeproj</code>）を使いたい場合は <code>-G Xcode</code> を指定し、各ステップで <code>--config Release</code>（<code>ctest</code> では <code>-C Release</code>）を明示します。</p>
+        <div class="code-block">
+          <div class="code-head"><span>zsh — 標準 Make または Xcode ジェネレータでのビルド</span></div>
+          <pre><code># Ninja がない環境で標準の Make を使う場合（-G Ninja を省略）
+cmake -S . -B build-make \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build-make -j
+ctest --test-dir build-make --output-on-failure -LE long
+cmake --install build-make
+
+# Xcode プロジェクトを生成してビルドする場合（フル版 Xcode が必要）
+cmake -S . -B build-xcode -G Xcode \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build-xcode --config Release -j
+ctest --test-dir build-xcode -C Release --output-on-failure -LE long
+cmake --install build-xcode --config Release</code></pre>
+        </div>
+
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>ビルド時間と <code>-march=native</code> について：</strong>Apple Silicon（M シリーズ 10 コア環境など）ではフルビルドが 1〜2 分程度で完了します（生成される <code>libaoint.a</code> は約 20 MB）。既定の <code>LIBAOINT_NATIVE=ON</code> では <code>-march=native</code> が有効になり、Apple Silicon の ARM64 NEON や Intel Mac の AVX2+FMA に最適化された SIMD カーネルが選ばれます。別の世代の Mac へバイナリを配布する場合のみ <code>-DLIBAOINT_NATIVE=OFF</code> を指定してください。ライブラリ本体だけをビルドしたい場合は <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> を付けます（共有ライブラリ <code>libaoint.dylib</code> を作る場合は <code>-DBUILD_SHARED_LIBS=ON</code>）。</p>
+        </div>
+
+        <p>インストールが完了すると、<code>$HOME/.local</code> の下に次の構成でファイルが配置されます。</p>
+        <div class="code-block">
+          <div class="code-head"><span>インストール結果（~/.local/）</span></div>
+          <pre><code>~/.local/
+├── include/
+│   ├── libaoint.hpp                 # C++ 一括ヘッダー
+│   └── libaoint/                    # 個別ヘッダー・c_api.h・compat/libint2.hpp
+├── lib/
+│   ├── libaoint.a                   # 静的ライブラリ本体（-fPIC 付き）
+│   ├── cmake/libaoint/              # find_package(libaoint CONFIG) 用設定
+│   └── pkgconfig/libaoint.pc        # pkg-config 用メタデータ
+└── share/doc/libaoint/
+    ├── LICENSE                      # 再配布時に同梱するライセンス
+    └── NOTICE                       # 帰属表示</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 03 サンプルプログラム                                               -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="sample-code" aria-labelledby="sample-code-title">
+      <h2 class="section-title" id="sample-code-title"><span class="sec-num">03</span>サンプルプログラム（外部ファイル不要）</h2>
+      <div class="prose acc-prose">
+        <p>新しい作業ディレクトリ（例：<code>~/work/hello_aoint</code>）を作成し、次の C++ プログラムを <code>hello_aoint.cpp</code> として保存します。外部の <code>.g94</code> 基底ファイルは不要で、距離 <span class="math">R = 1.4</span> bohr 離れた指数 <span class="math">α = 1.0</span> bohr<sup>−2</sup> の 2 つの 1s ガウス関数について、一電子積分（重なり行列 <span class="math">S</span>・運動エネルギー行列 <span class="math">T</span>）と二電子反発積分 <span class="math">(00|00)</span>・<span class="math">(00|11)</span> を計算します。</p>
+        <div class="code-key" role="group" aria-label="コードの凡例">
+          <span class="libaoint-api">libaoint の API</span>
+          <span class="sample-input">入力データ・設定値</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>hello_aoint.cpp（C++17 / C++20 のどちらでもコンパイル可能）</span></div>
+          <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+int main()
+{
+    libaoint::<span class="libaoint-api">initialize</span>();
+
+    // 距離 1.4 bohr 離れた 2 つの 1s ガウス関数（指数 α = 1.0 bohr^-2）
+    const std::vector&lt;libaoint::<span class="libaoint-api">Shell</span>&gt; shells = {
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>}},
+        libaoint::<span class="libaoint-api">Shell</span>{{<span class="sample-input">1.0</span>}, {{<span class="sample-input">0</span>, <span class="sample-input">false</span>, {<span class="sample-input">1.0</span>}}}, {<span class="sample-input">0.0</span>, <span class="sample-input">0.0</span>, <span class="sample-input">1.4</span>}},
+    };
+
+    // 1. 添字駆動 API（BasisContext + Evaluator）で重なり行列 S と運動エネルギー行列 T を一括計算
+    const libaoint::<span class="libaoint-api">BasisContext</span> ctx(shells);
+    const libaoint::<span class="libaoint-api">Evaluator</span> ovlp(ctx, libaoint::<span class="libaoint-api">Operator::overlap</span>);
+    const libaoint::<span class="libaoint-api">Evaluator</span> kin(ctx, libaoint::<span class="libaoint-api">Operator::kinetic</span>);
+
+    libaoint::<span class="libaoint-api">Workspace</span> ws;
+    std::vector&lt;double&gt; S(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    std::vector&lt;double&gt; T(ctx.<span class="libaoint-api">nbf</span>() * ctx.<span class="libaoint-api">nbf</span>(), 0.0);
+    ovlp.<span class="libaoint-api">compute_matrix</span>(S.data(), ws);
+    kin.<span class="libaoint-api">compute_matrix</span>(T.data(), ws);
+
+    // 2. シェル駆動 API（Engine）で二電子反発積分 (00|00) と (00|11) を計算
+    libaoint::<span class="libaoint-api">Engine</span> eri(libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">/*max_nprim=*/1</span>, <span class="sample-input">/*max_l=*/0</span>);
+    const double eri_0000 = eri.<span class="libaoint-api">compute</span>(shells[0], shells[0], shells[0], shells[0])[0][0];
+    const double eri_0011 = eri.<span class="libaoint-api">compute</span>(shells[0], shells[0], shells[1], shells[1])[0][0];
+
+    std::printf("libaoint %s\n", <span class="libaoint-api">LIBAOINT_VERSION</span>);
+    std::printf("S(0,0)  = %.10f\n", S[0]);
+    std::printf("S(0,1)  = %.10f\n", S[1]);
+    std::printf("T(0,0)  = %.10f\n", T[0]);
+    std::printf("T(0,1)  = %.10f\n", T[1]);
+    std::printf("(00|00) = %.10f\n", eri_0000);
+    std::printf("(00|11) = %.10f\n", eri_0011);
+
+    libaoint::<span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 04 CMake でビルドしてリンクする（推奨）                             -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cmake" aria-labelledby="link-cmake-title">
+      <h2 class="section-title" id="link-cmake-title"><span class="sec-num">04</span>CMake でビルドしてリンクする（推奨）</h2>
+      <div class="prose acc-prose">
+        <p><code>hello_aoint.cpp</code> と同じディレクトリに次の <code>CMakeLists.txt</code> を作成します。<code>libaoint::libaoint</code> をリンクするだけで、インクルードパス・<code>libaoint.a</code>・スレッド設定・C++17 要件がすべて自動的に設定されます。</p>
+        <div class="code-block">
+          <div class="code-head"><span>CMakeLists.txt</span></div>
+          <pre><code>cmake_minimum_required(VERSION 3.20)
+project(hello_aoint LANGUAGES CXX)
+
+find_package(libaoint CONFIG REQUIRED)
+
+add_executable(hello_aoint hello_aoint.cpp)
+target_link_libraries(hello_aoint PRIVATE libaoint::libaoint)</code></pre>
+        </div>
+
+        <p><code>CMAKE_PREFIX_PATH</code> に 02 節のインストール先（<code>$HOME/.local</code>）を指定してビルド・実行します（<code>/usr/local</code> や Homebrew プレフィックスなど標準検索パスへインストールした場合は <code>CMAKE_PREFIX_PATH</code> を省略できます）。</p>
+        <div class="code-block">
+          <div class="code-head"><span>zsh — CMake + Ninja でビルドして実行</span></div>
+          <pre><code>cd ~/work/hello_aoint
+
+cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$HOME/.local"
+cmake --build build
+./build/hello_aoint</code></pre>
+        </div>
+
+        <h3>期待される出力と解析解との照合</h3>
+        <div class="code-block">
+          <div class="code-head"><span>実行結果</span></div>
+          <pre><code>libaoint 1.0.0
+S(0,0)  = 1.0000000000
+S(0,1)  = 0.3753110989
+T(0,0)  = 1.5000000000
+T(0,1)  = 0.1951617714
+(00|00) = 1.1283791671
+(00|11) = 0.6802036570</code></pre>
+        </div>
+
+        <div class="table-wrap">
+          <table class="acc-table" aria-label="出力値と解析解の対応">
+            <thead>
+              <tr><th scope="col">積分</th><th scope="col">解析式（α = 1.0, R = 1.4）</th><th scope="col">値</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row"><code>S(0,1)</code></th><td><span class="math">exp(−½ α R<sup>2</sup>) = e<sup>−0.98</sup></span></td><td class="acc-mono">0.3753110989</td></tr>
+              <tr><th scope="row"><code>T(0,0)</code></th><td><span class="math">3α / 2</span></td><td class="acc-mono">1.5000000000</td></tr>
+              <tr><th scope="row"><code>T(0,1)</code></th><td><span class="math">½ α (3 − α R<sup>2</sup>) S(0,1) = 0.52 e<sup>−0.98</sup></span></td><td class="acc-mono">0.1951617714</td></tr>
+              <tr><th scope="row"><code>(00|00)</code></th><td><span class="math">2 √(α / π)</span></td><td class="acc-mono">1.1283791671</td></tr>
+              <tr><th scope="row"><code>(00|11)</code></th><td><span class="math">erf(√α R) / R = erf(1.4) / 1.4</span></td><td class="acc-mono">0.6802036570</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 05 clang++ コマンドライン・pkg-config で直接リンクする              -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="link-cli" aria-labelledby="link-cli-title">
+      <h2 class="section-title" id="link-cli-title"><span class="sec-num">05</span><code>clang++</code>・<code>pkg-config</code> で直接リンクする</h2>
+      <div class="prose acc-prose">
+        <p>CMakeLists.txt を書かずに単一ファイルの検証プログラムや Makefile から素早く試したい場合は、<code>clang++</code>（または <code>c++</code>）を直接呼び出せます。可搬性のため、ソースファイル（<code>hello_aoint.cpp</code>）の後ろに <code>-laoint</code> や <code>libaoint.a</code>、末尾に <code>-pthread</code> を並べます。</p>
+        <div class="code-block">
+          <div class="code-head"><span>zsh — clang++ / pkg-config での直接コンパイル</span></div>
+          <pre><code># 1. インストール済み（~/.local）の libaoint.a を直接リンクする
+clang++ -std=c++17 -O3 -I"$HOME/.local/include" \
+  hello_aoint.cpp -L"$HOME/.local/lib" -laoint -pthread -o hello_aoint
+./hello_aoint
+
+# 2. pkg-config（brew install pkgconf）でフラグを自動取得してリンクする
+export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+clang++ -std=c++17 -O3 hello_aoint.cpp \
+  $(pkg-config --cflags --libs --static libaoint) -pthread -o hello_aoint
+
+# 3. 未インストールのビルドツリー（例：~/libaoint/build）を直接リンクする
+clang++ -std=c++17 -O3 -I"$HOME/libaoint/include" \
+  hello_aoint.cpp "$HOME/libaoint/build/libaoint.a" -pthread -o hello_aoint
+
+# 4. 既存の libint2 向けコード（#include &lt;libint2.hpp&gt;）を互換シム経由でリンクする
+clang++ -std=c++17 -O3 \
+  -I"$HOME/.local/include/libaoint/compat" -I"$HOME/.local/include" \
+  legacy_scf.cpp -L"$HOME/.local/lib" -laoint -pthread -o legacy_scf</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 06 macOS 特有の注意点・トラブルシューティング                       -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="tips" aria-labelledby="tips-title">
+      <h2 class="section-title" id="tips-title"><span class="sec-num">06</span>macOS 特有の注意点・トラブルシューティング</h2>
+      <div class="prose acc-prose">
+        <div class="table-wrap">
+          <table class="acc-table" aria-label="macOS 特有のエラーと対処法">
+            <thead>
+              <tr>
+                <th scope="col">症状・エラー</th>
+                <th scope="col">原因</th>
+                <th scope="col">対処法</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">ビルド中に <code>argument unused during compilation: '-fstack-clash-protection'</code></th>
+                <td>既定の <code>LIBAOINT_ENABLE_HARDENING=ON</code> で付与されるフラグを、Apple Clang が macOS 上で未使用として警告している。</td>
+                <td>無害な警告であり生成物に影響はありません。警告を消したい場合のみ設定時に <code>-DLIBAOINT_ENABLE_HARDENING=OFF</code> を指定します。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>xcrun: error: invalid active developer path</code> や <code>cmake: command not found</code></th>
+                <td>Xcode Command Line Tools が未導入（または macOS 更新後に未再設定）、あるいは Homebrew のパス（Apple Silicon では <code>/opt/homebrew/bin</code>）が <code>PATH</code> に含まれていない。</td>
+                <td><code>xcode-select --install</code> を実行し、Apple Silicon では <code>eval "$(/opt/homebrew/bin/brew shellenv)"</code> を <code>~/.zprofile</code> に追加します。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Undefined symbols</code>（<code>std::__1::</code> と <code>std::__cxx11::</code> の不一致）</th>
+                <td>Apple Clang（<code>libc++</code>）でビルドした <code>libaoint.a</code> を Homebrew の GNU GCC（<code>g++-14</code> 等の <code>libstdc++</code>）からリンクした（またはその逆）。</td>
+                <td>libaoint 本体と利用側プログラムで同じコンパイラ系統（通常は Apple Clang の <code>clang++</code> / <code>c++</code>）を統一して使います（macOS 標準の <code>/usr/bin/g++</code> は Apple Clang の別名です）。</td>
+              </tr>
+              <tr>
+                <th scope="row">実行時に <code>dyld: Library not loaded: @rpath/libaoint.1.dylib</code></th>
+                <td><code>BUILD_SHARED_LIBS=ON</code> で標準パス以外に共有ライブラリ（<code>.dylib</code>）をインストールし、動的ローダが見つけられない。</td>
+                <td>リンク時に <code>-Wl,-rpath,"$HOME/.local/lib"</code> を付けるか、<code>DYLD_LIBRARY_PATH</code> に追加します（既定の静的ライブラリ <code>libaoint.a</code> では不要です）。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>ignoring file … built for macOS-x86_64</code> / アーキテクチャ不一致</th>
+                <td>Apple Silicon（<code>arm64</code>）と Rosetta 2（<code>x86_64</code>）のターミナルやツールチェーンを混在させてビルドした。</td>
+                <td><code>uname -m</code> で現在のアーキテクチャを確認し、libaoint 本体と利用側を同じアーキテクチャ（Apple Silicon ではネイティブの <code>arm64</code>）で統一してビルドします。</td>
+              </tr>
+              <tr>
+                <th scope="row">別の Mac へコピーした実行ファイルで <code>Illegal instruction</code></th>
+                <td>既定の <code>LIBAOINT_NATIVE=ON</code>（<code>-march=native</code>）で新世代 CPU 向けに最適化されたバイナリを、旧世代 CPU の Mac で実行した。</td>
+                <td><code>-DLIBAOINT_NATIVE=OFF</code>（必要に応じて <code>-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0</code> 等も併用）で再ビルドします。</td>
+              </tr>
+              <tr>
+                <th scope="row">名前指定の <code class="libaoint-api">BasisSet</code> で <code>.g94</code> が見つからない</th>
+                <td>macOS には Linux の <code>/usr/share/libint</code> がなく、既定ディレクトリにも <code>.g94</code> ファイルが配置されていない。</td>
+                <td><code>tools/fetch_basis.py</code> で <code>.g94</code> ファイルを用意し、必要に応じて <code>LIBAOINT_DATA_PATH</code> を設定します（下の例を参照）。配列から <code class="libaoint-api">BasisContext</code> を作る場合は不要です。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>名前指定の <code class="libaoint-api">BasisSet</code> を使うときの基底データ準備と環境変数</h3>
+        <div class="code-block">
+          <div class="code-head"><span>zsh — .g94 基底ファイルの生成と LIBAOINT_DATA_PATH の設定</span></div>
+          <pre><code># 定番基底一式を ~/.local/share/libaoint/basis に生成する例
+python3 -m pip install basis_set_exchange
+python3 tools/fetch_basis.py --preset standard -o "$HOME/.local/share/libaoint/basis"
+
+# 設定時の &lt;prefix&gt;/share/libaoint と異なる場所に置いた場合は環境変数で指定
+export LIBAOINT_DATA_PATH="$HOME/.local/share/libaoint"
+
+# Homebrew の libint を導入済みの場合は、同梱の基底ディレクトリをそのまま指定可能
+# export LIBAOINT_DATA_PATH="$(brew --prefix libint)/share/libint/2.14.1"</code></pre>
+        </div>
+      </div>
+
+      <nav class="page-nav" aria-label="関連ページ">
+        <a href="build.html"><span class="page-nav-label">← ビルド総合ガイド</span><span class="page-nav-title">ビルド方法とプログラムへのリンク</span></a>
+        <a class="page-nav-next" href="overlap.html"><span class="page-nav-label">はじめに（ガイド 01）→</span><span class="page-nav-title">重なり積分の計算と 5 つの計算例</span></a>
+      </nav>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>
