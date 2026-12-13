@@ -88,6 +88,7 @@
           </div>
           <div class="integral-notes">
             <p>A shell set is an array of the integral values for one combination of shells, laid out over all combinations of the functions in those shells.
+              Shell arguments have no angular-momentum ordering restriction and are returned in row-major order in the sequence passed; within each shell, Cartesian components are always in CCA standard order and real spherical harmonics follow m = −ℓ, …, +ℓ by default (switchable to Gaussian order with <a href="api.html#initialize-h"><code>set_solid_harmonics_ordering()</code></a>).
               In one computation, the engine returns the number of shell sets given in the table. W is any of the nine operators in the <a href="index.html#two-electron">table of two-electron integrals</a>;
               the number of shell sets and the maximum angular momentum do not depend on the operator. P and Q are shells of the auxiliary basis.</p>
             <p>Cartesian multipoles are returned up to the order you specify, in the sequence overlap (order 0), the three dipole components, the six quadrupole components, and the ten octupole components.

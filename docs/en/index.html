@@ -136,6 +136,8 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <p class="eyebrow">OPERATORS</p>
       <h2 class="section-title" id="integrals-title">Supported integrals</h2>
       <p class="section-intro">Below, a, b, c, and d are real Gaussian basis functions, and atomic units are used.
+        Within each shell, Cartesian functions (6D, 10F, etc.) are always in CCA standard order (xx, xy, xz, yy, yz, zz for d shells), and real spherical harmonics (5D, 7F, etc.) follow m = −ℓ, …, +ℓ by default (switchable to Gaussian order with <code class="libaoint-api">set_solid_harmonics_ordering</code>).
+        Shell arguments to two-electron and other integrals have no angular-momentum ordering restriction and are output in the order passed (see the <a href="api.html#initialize-h">API reference</a> and <a href="guide/basis-context.html#conventions">embedding guide</a>).
         First and second derivatives with respect to nuclear coordinates are available for every integral (see <a href="derivatives.html">Supported derivatives</a>).
         <a href="uses.html">Uses of integrals and derivatives</a> summarizes what the integrals and their derivatives are used for.
         The “Guides” links in the tables lead to examples that compute the integral values and the derivatives.</p>

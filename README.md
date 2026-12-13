@@ -280,6 +280,7 @@ The macro `LIBAOINT_LIBINT2_COMPAT` tells you that the compatibility shim is in 
 - **The C interface of `<libint2.h>`**: `Libint_t`, `libint2_build_*`, and the Fortran and Python interfaces that use them. From C, use `<libaoint/c_api.h>`.
 - **Low-level G12 classes**: geminal integrals and their commutators. Macros such as `LIBINT_INCLUDE_G12` are not defined. The geminal operators of `Engine` (`cgtg` and others) are available.
 - **Generally contracted shells**: Split shells with `contr.size() > 1` into shells with one contraction each before passing them. `BasisSet` splits them when it reads a file, as libint2 does.
+- **Non-standard Cartesian Gaussian ordering builds (`LIBINT2_CARTGAUSS_ORDERING`)**: Cartesian Gaussian output is fixed to CCA standard order; build-time switching to intv3 / GAMESS / ORCA / BAGEL order is not supported (use `CGShellInfo` from `<libint2/cgshellinfo.h>` to reorder into other conventions; real spherical harmonics can be switched at run time to Gaussian / MOLDEN order with `set_solid_harmonics_ordering()`). Because the high-level APIs accept shells in any order, no `LIBINT2_SHELL_SET`-style angular-momentum ordering restriction applies to callers.
 - **Forward declarations inside `namespace libint2`**: The classes are defined in `::libaoint` and brought into `namespace libint2`, so a forward declaration such as `namespace libint2 { class Engine; }` does not work. Include the corresponding header instead.
 
 ### Differences from libint2

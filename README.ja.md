@@ -280,6 +280,7 @@ c++ -std=c++20 -O3 -Iinclude/libaoint/compat -Iinclude legacy.cpp build/libaoint
 - **`<libint2.h>` の C インターフェース**：`Libint_t`、`libint2_build_*` と、それを使う Fortran・Python のインターフェース。C から使うときは `<libaoint/c_api.h>` を使ってください。
 - **低水準の G12 クラス**：ジェミナル積分とその交換子。`LIBINT_INCLUDE_G12` などのマクロは定義していません。`Engine` のジェミナル演算子（`cgtg` など）は使えます。
 - **一般縮約のシェル**：`contr.size() > 1` のシェルは、1 縮約ずつのシェルに分けて渡してください。`BasisSet` は libint2 と同じく、分けて読み込みます。
+- **非標準の直交座標成分順ビルド（`LIBINT2_CARTGAUSS_ORDERING`）**：直交座標ガウス関数の出力は CCA 標準順固定で、intv3 / GAMESS / ORCA / BAGEL 順へのビルド時切り替えには対応していません（他規約への並べ替えには `<libint2/cgshellinfo.h>` の `CGShellInfo` を使えます。実球面調和関数は実行時に `set_solid_harmonics_ordering()` で Gaussian / MOLDEN 順へ切り替え可能です）。なお、高水準 API は任意のシェル順を受け付けるため、`LIBINT2_SHELL_SET` のような角運動量の順序制約は呼び出し側にはありません。
 - **`namespace libint2` の中での前方宣言**：クラスは `::libaoint` で定義して `namespace libint2` に取り込んでいるため、`namespace libint2 { class Engine; }` のような前方宣言はできません。対応するヘッダーをインクルードしてください。
 
 ### libint2 との違い

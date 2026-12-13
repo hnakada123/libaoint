@@ -136,6 +136,8 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <p class="eyebrow">OPERATORS</p>
       <h2 class="section-title" id="integrals-title">計算できる積分</h2>
       <p class="section-intro">以下では a、b、c、d を実数のガウス型基底関数とし、原子単位系で表します。
+        シェル内の成分順は、直交座標型（6D・10F など）が CCA 標準順（d 型で xx, xy, xz, yy, yz, zz）固定、実球面調和関数型（5D・7F など）が既定で m = −ℓ, …, +ℓ（<code class="libaoint-api">set_solid_harmonics_ordering</code> で Gaussian 順に変更可）です。
+        二電子積分などのシェル引数には角運動量の順序制約はなく、渡した順で出力されます（<a href="api.html#initialize-h">API リファレンス</a>・<a href="guide/basis-context.html#conventions">組み込みガイド</a>）。
         どの積分も、原子核座標についての 1 次・2 次微分を計算できます（<a href="derivatives.html">計算できる微分</a>）。
         積分と微分がそれぞれ何に使われるかは、<a href="uses.html">積分と微分の用途</a>にまとめています。
         表の「ガイド」から、積分値と微分を計算する例に進めます。</p>
