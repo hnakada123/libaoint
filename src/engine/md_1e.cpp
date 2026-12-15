@@ -35,6 +35,8 @@ constexpr int kMaxPairCartSize =
 struct OvlpKinScratch {
     std::array<std::array<Simd, kMaxPairCartSize>, 6> pair_acc_simd;
     std::array<std::array<Vec8d, kMaxPairCartSize>, 6> pair_acc_simd8;
+    std::vector<Simd> mult_acc_simd;
+    std::vector<Vec8d> mult_acc_simd8;
 };
 
 OvlpKinScratch& ovlp_kin_scratch()
@@ -590,6 +592,210 @@ void compute_kinetic_deriv2(const Shell& a, const Shell& b, double* out)
     compute_ovlp_kin_unified<true, 2>(a, b, out);
 }
 
+struct MultipoleTriple1e {
+    unsigned char kx, ky, kz;
+};
+
+constexpr std::array<MultipoleTriple1e, 35> kMultipoleTriples1e = [] {
+    std::array<MultipoleTriple1e, 35> arr{};
+    int m = 0;
+    for (int n = 0; n <= kMaxMultipoleOrder; ++n) {
+        for (int kx = n; kx >= 0; --kx) {
+            for (int ky = n - kx; ky >= 0; --ky) {
+                arr[static_cast<std::size_t>(m++)] = {
+                    static_cast<unsigned char>(kx),
+                    static_cast<unsigned char>(ky),
+                    static_cast<unsigned char>(n - kx - ky),
+                };
+            }
+        }
+    }
+    return arr;
+}();
+
+template <int MaxDim, bool Overwrite, class Val>
+inline void eval_multipoles_batch_dim(
+    int la, int lb, int na, int nb, int order, int nmom,
+    Val pref, Val sigma,
+    const Val pa[3], const Val pb[3],
+    const double bo[3],
+    Val* __restrict__ dst_base,
+    std::size_t dst_stride) noexcept
+{
+    using Table = Val[MaxDim + 1][MaxDim + kMaxMultipoleOrder + 1];
+    Table mom[3][kMaxMultipoleOrder + 1];
+    const int la_eff = (MaxDim == 0) ? 0 : la;
+    const int jmax = ((MaxDim == 0) ? 0 : lb) + order;
+
+    for (int axis = 0; axis < 3; ++axis) {
+        compute_overlap_1d_dim_t(la_eff, jmax, sigma, pa[axis], pb[axis], mom[axis][0]);
+        const Val vbo(bo[axis]);
+        for (int n = 1; n <= order; ++n) {
+            const int jlim = jmax - n;
+            for (int i = 0; i <= la_eff; ++i) {
+                for (int j = 0; j <= jlim; ++j) {
+                    mom[axis][n][i][j] = mom[axis][n - 1][i][j + 1] + vbo * mom[axis][n - 1][i][j];
+                }
+            }
+        }
+    }
+
+    if constexpr (MaxDim == 0) {
+        for (int m = 0; m < nmom; ++m) {
+            const auto mt = kMultipoleTriples1e[static_cast<std::size_t>(m)];
+            const Val val = pref * (mom[0][mt.kx][0][0] * mom[1][mt.ky][0][0] * mom[2][mt.kz][0][0]);
+            if constexpr (Overwrite) {
+                dst_base[static_cast<std::size_t>(m) * dst_stride] = val;
+            } else {
+                dst_base[static_cast<std::size_t>(m) * dst_stride] += val;
+            }
+        }
+        return;
+    }
+
+    const CartTriple1e* __restrict__ comps_a = kCartComps1e.comps[la];
+    const CartTriple1e* __restrict__ comps_b = kCartComps1e.comps[lb];
+
+    for (int m = 0; m < nmom; ++m) {
+        const auto mt = kMultipoleTriples1e[static_cast<std::size_t>(m)];
+        const Table& mx = mom[0][mt.kx];
+        const Table& my = mom[1][mt.ky];
+        const Table& mz = mom[2][mt.kz];
+        Val* __restrict__ dst = dst_base + static_cast<std::size_t>(m) * dst_stride;
+        for (int ia = 0; ia < na; ++ia) {
+            const auto ca = comps_a[ia];
+            const Val* __restrict__ mxa = mx[ca.lx];
+            const Val* __restrict__ mya = my[ca.ly];
+            const Val* __restrict__ mza = mz[ca.lz];
+            Val* __restrict__ row = dst + static_cast<std::size_t>(ia) * nb;
+            for (int ib = 0; ib < nb; ++ib) {
+                const auto cb = comps_b[ib];
+                const Val val = pref * (mxa[cb.lx] * mya[cb.ly] * mza[cb.lz]);
+                if constexpr (Overwrite) {
+                    row[ib] = val;
+                } else {
+                    row[ib] += val;
+                }
+            }
+        }
+    }
+}
+
+template <int MaxDim>
+void compute_multipoles_impl(
+    int la, int lb, int na, int nb, std::size_t block,
+    int order, int nmom,
+    int npairs,
+    const double* __restrict__ alpha_raw,
+    const double* __restrict__ beta_raw,
+    const double* __restrict__ cacb_raw,
+    const double ab[3], double ab2,
+    const double bo[3],
+    double* out, std::size_t stride)
+{
+    if (npairs == 1) {
+        const double va = alpha_raw[0];
+        const double vb = beta_raw[0];
+        const double inv_z = 1.0 / (va + vb);
+        const double scale =
+            (ab2 == 0.0) ? cacb_raw[0] : (cacb_raw[0] * fast_exp_scalar(-va * vb * inv_z * ab2));
+        if (scale == 0.0) {
+            for (int m = 0; m < nmom; ++m) {
+                std::fill_n(out + static_cast<std::size_t>(m) * stride, block, 0.0);
+            }
+            return;
+        }
+        const double x = kPi * inv_z;
+        const double pref = (x * std::sqrt(x)) * scale;
+        const double sigma = 0.5 * inv_z;
+        const double wa = -vb * inv_z;
+        const double wb = va * inv_z;
+        const double pa[3] = {wa * ab[0], wa * ab[1], wa * ab[2]};
+        const double pb[3] = {wb * ab[0], wb * ab[1], wb * ab[2]};
+        eval_multipoles_batch_dim<MaxDim, /*Overwrite=*/true, double>(
+            la, lb, na, nb, order, nmom, pref, sigma, pa, pb, bo, out, stride);
+        return;
+    }
+
+    auto run_chunk = [&]<class Val>(
+                         Val va, Val vb, Val vc, Val* __restrict__ acc_buf) noexcept {
+        const Val inv_z = Val(1.0) / (va + vb);
+        const Val scale = (ab2 == 0.0) ? vc : (vc * simd_exp((va * vb) * inv_z * Val(-ab2)));
+        const Val x = Val(kPi) * inv_z;
+        const Val pref = (x * simd_sqrt(x)) * scale;
+        const Val sigma = Val(0.5) * inv_z;
+        const Val wa = -vb * inv_z;
+        const Val wb = va * inv_z;
+        const Val pa[3] = {wa * Val(ab[0]), wa * Val(ab[1]), wa * Val(ab[2])};
+        const Val pb[3] = {wb * Val(ab[0]), wb * Val(ab[1]), wb * Val(ab[2])};
+        eval_multipoles_batch_dim<MaxDim, /*Overwrite=*/false, Val>(
+            la, lb, na, nb, order, nmom, pref, sigma, pa, pb, bo, acc_buf, block);
+    };
+
+    const std::size_t total_acc = static_cast<std::size_t>(nmom) * block;
+    constexpr std::size_t kStackCap = (MaxDim <= 1) ? (35u * 9u) : 1u;
+    alignas(64) Simd stack_acc4[kStackCap];
+    alignas(64) Vec8d stack_acc8[kStackCap];
+    Simd* acc4 = stack_acc4;
+    Vec8d* acc8 = stack_acc8;
+    if (!(MaxDim <= 1 && total_acc <= kStackCap)) {
+        OvlpKinScratch& scr = ovlp_kin_scratch();
+        if (scr.mult_acc_simd.size() < total_acc) scr.mult_acc_simd.resize(total_acc);
+        acc4 = scr.mult_acc_simd.data();
+        if (npairs >= 8) {
+            if (scr.mult_acc_simd8.size() < total_acc) scr.mult_acc_simd8.resize(total_acc);
+            acc8 = scr.mult_acc_simd8.data();
+        }
+    }
+
+    for (std::size_t k = 0; k < total_acc; ++k) acc4[k] = Simd(0.0);
+
+    int p0 = 0;
+    if (npairs >= 8) {
+        for (std::size_t k = 0; k < total_acc; ++k) acc8[k] = Vec8d(0.0);
+        for (; p0 + 8 <= npairs; p0 += 8) {
+            run_chunk(
+                Vec8d::loadu(alpha_raw + p0),
+                Vec8d::loadu(beta_raw + p0),
+                Vec8d::loadu(cacb_raw + p0),
+                acc8);
+        }
+        for (std::size_t k = 0; k < total_acc; ++k) {
+            acc4[k] += acc8[k].lo() + acc8[k].hi();
+        }
+    }
+
+    for (; p0 + 4 <= npairs; p0 += 4) {
+        run_chunk(
+            Vec4d::loadu(alpha_raw + p0),
+            Vec4d::loadu(beta_raw + p0),
+            Vec4d::loadu(cacb_raw + p0),
+            acc4);
+    }
+
+    const int rem = npairs - p0;
+    if (rem > 0) {
+        alignas(32) double a_tail[4], b_tail[4], c_tail[4];
+        for (int l = 0; l < 4; ++l) {
+            const int src_i = p0 + (l < rem ? l : 0);
+            a_tail[l] = alpha_raw[src_i];
+            b_tail[l] = beta_raw[src_i];
+            c_tail[l] = (l < rem) ? cacb_raw[src_i] : 0.0;
+        }
+        run_chunk(Vec4d::load(a_tail), Vec4d::load(b_tail), Vec4d::load(c_tail), acc4);
+    }
+
+    for (int m = 0; m < nmom; ++m) {
+        double* __restrict__ dst = out + static_cast<std::size_t>(m) * stride;
+        const Simd* __restrict__ src = acc4 + static_cast<std::size_t>(m) * block;
+        std::size_t k = 0;
+        for (; k + 4 <= block; k += 4) {
+            hsum4(src[k + 0], src[k + 1], src[k + 2], src[k + 3]).storeu(dst + k);
+        }
+        for (; k < block; ++k) dst[k] = hsum(src[k]);
+    }
+}
+
 void compute_multipoles(
     const Shell& a,
     const Shell& b,
@@ -608,61 +814,80 @@ void compute_multipoles(
     const int nb = ncart(b.l);
     const std::size_t block = static_cast<std::size_t>(na) * nb;
     const int nmom = num_multipoles(order);
-    const auto& comps_a = md_eri::cartesian_components(a.l);
-    const auto& comps_b = md_eri::cartesian_components(b.l);
 
-    for (int m = 0; m < nmom; ++m) {
-        double* dst = out + static_cast<std::size_t>(m) * stride;
-        std::fill(dst, dst + block, 0.0);
+    const std::size_t nprim_a = a.primitives.size();
+    const std::size_t nprim_b = b.primitives.size();
+    const std::size_t max_pairs = nprim_a * nprim_b;
+
+    alignas(64) double alpha_stk[64];
+    alignas(64) double beta_stk[64];
+    alignas(64) double cacb_stk[64];
+    std::vector<double> heap_raw;
+    double* alpha_raw = alpha_stk;
+    double* beta_raw = beta_stk;
+    double* cacb_raw = cacb_stk;
+    if (max_pairs > 64) [[unlikely]] {
+        heap_raw.resize(3 * max_pairs);
+        alpha_raw = heap_raw.data();
+        beta_raw = alpha_raw + max_pairs;
+        cacb_raw = beta_raw + max_pairs;
     }
 
-    constexpr int kMaxJm = kMaxAngularMomentum + kMaxMultipoleOrder;  // 10
-    using Table = double[kMaxAngularMomentum + 1][kMaxJm + 1];
-
-    for_each_primitive_pair(a, b, [&](const PrimitivePair& pair) {
-        const double x = kPi / pair.zeta;
-        const double prefactor = x * std::sqrt(x) * pair.scale;
-
-        Table mom[3][kMaxMultipoleOrder + 1];
-        for (int axis = 0; axis < 3; ++axis) {
-            const auto xs = static_cast<std::size_t>(axis);
-            const int jmax = b.l + order;
-            compute_overlap_1d(a.l, jmax, pair.sigma, pair.pa[xs], pair.pb[xs], mom[axis][0]);
-            const double bo = b.center[xs] - origin[xs];
-            for (int n = 1; n <= order; ++n) {
-                for (int i = 0; i <= a.l; ++i) {
-                    for (int j = 0; j <= jmax - n; ++j) {
-                        mom[axis][n][i][j] =
-                            mom[axis][n - 1][i][j + 1] + bo * mom[axis][n - 1][i][j];
-                    }
-                }
-            }
+    int npairs = 0;
+    for (std::size_t ipa = 0; ipa < nprim_a; ++ipa) {
+        const double ca = a.primitives[ipa].coefficient;
+        if (ca == 0.0) continue;
+        const double alpha = a.primitives[ipa].exponent;
+        for (std::size_t ipb = 0; ipb < nprim_b; ++ipb) {
+            const double cb = b.primitives[ipb].coefficient;
+            if (cb == 0.0) continue;
+            alpha_raw[npairs] = alpha;
+            beta_raw[npairs] = b.primitives[ipb].exponent;
+            cacb_raw[npairs] = ca * cb;
+            ++npairs;
         }
+    }
 
-        int m = 0;
-        for (int n = 0; n <= order; ++n) {
-            for (int kx = n; kx >= 0; --kx) {
-                for (int ky = n - kx; ky >= 0; --ky, ++m) {
-                    const int kz = n - kx - ky;
-                    const Table& mx = mom[0][kx];
-                    const Table& my = mom[1][ky];
-                    const Table& mz = mom[2][kz];
-                    double* dst = out + static_cast<std::size_t>(m) * stride;
-                    for (int ia = 0; ia < na; ++ia) {
-                        const auto& ca = comps_a[static_cast<std::size_t>(ia)];
-                        const double* mxa = mx[ca.lx];
-                        const double* mya = my[ca.ly];
-                        const double* mza = mz[ca.lz];
-                        double* row = dst + static_cast<std::size_t>(ia) * nb;
-                        for (int ib = 0; ib < nb; ++ib) {
-                            const auto& cb = comps_b[static_cast<std::size_t>(ib)];
-                            row[ib] += prefactor * mxa[cb.lx] * mya[cb.ly] * mza[cb.lz];
-                        }
-                    }
-                }
-            }
+    if (npairs == 0) {
+        for (int m = 0; m < nmom; ++m) {
+            std::fill_n(out + static_cast<std::size_t>(m) * stride, block, 0.0);
         }
-    });
+        return;
+    }
+
+    const double ab[3] = {
+        a.center[0] - b.center[0],
+        a.center[1] - b.center[1],
+        a.center[2] - b.center[2],
+    };
+    const double ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    const double bo[3] = {
+        b.center[0] - origin[0],
+        b.center[1] - origin[1],
+        b.center[2] - origin[2],
+    };
+
+    if (a.l == 0 && b.l == 0) {
+        compute_multipoles_impl<0>(
+            0, 0, 1, 1, 1, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2, bo, out,
+            stride);
+        return;
+    }
+    if (a.l <= 1 && b.l <= 1) {
+        compute_multipoles_impl<1>(
+            a.l, b.l, na, nb, block, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2,
+            bo, out, stride);
+        return;
+    }
+    if (a.l <= 2 && b.l <= 2) {
+        compute_multipoles_impl<2>(
+            a.l, b.l, na, nb, block, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2,
+            bo, out, stride);
+    } else {
+        compute_multipoles_impl<kMaxAngularMomentum>(
+            a.l, b.l, na, nb, block, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2,
+            bo, out, stride);
+    }
 
     for (int m = 0; m < nmom; ++m) {
         apply_component_normalization(a.l, b.l, out + static_cast<std::size_t>(m) * stride);

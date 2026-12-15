@@ -85,24 +85,33 @@ void ThreeCenterOverlapEngine::compute(const Shell& s1, const Shell& s2, const S
     std::array<engine::ShellAxisMode, 3> axis_modes{};
     for (std::size_t p = 0; p < 3; ++p) {
         const Shell& s = *in[p];
-        detail::validate_and_convert_shell(
-            s, 0ULL,
+        detail::validate_public_shell(
+            s,
             /*require_positive_exponents=*/true,
             /*require_nonempty=*/false,
-            "libaoint::ThreeCenterOverlapEngine",
-            cache.shells[p]);
-        const int l = cache.shells[p].l;
+            "libaoint::ThreeCenterOverlapEngine");
+        const auto& c = s.contr[0];
+        const int l = c.l;
         if (l > max_l_) {
             throw Engine::lmax_exceeded("overlap_3c", static_cast<std::size_t>(max_l_ + 1),
                                         static_cast<std::size_t>(l));
         }
-        axis_modes[p] = detail::to_shell_axis_mode(l, s.contr[0].pure, convention);
+        auto& dst_sh = cache.shells[p];
+        dst_sh.l = l;
+        dst_sh.center = s.O;
+        const std::size_t nprim = s.alpha.size();
+        dst_sh.primitives.resize(nprim);
+        for (std::size_t k = 0; k < nprim; ++k) {
+            dst_sh.primitives[k].exponent = s.alpha[k];
+            dst_sh.primitives[k].coefficient = c.coeff[k];
+        }
+        axis_modes[p] = detail::to_shell_axis_mode(l, c.pure, convention);
     }
 
     engine::Overlap3cParams params;
     params.axis_modes = axis_modes;
     params.prescale = prescale_;
-    engine::compute_overlap_3c(
+    engine::compute_overlap_3c_validated(
         deriv_order_, cache.shells[0], cache.shells[1], cache.shells[2], params, out);
 }
 

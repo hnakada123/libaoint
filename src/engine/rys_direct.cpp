@@ -65,7 +65,7 @@ using detail::prepare_direct_pairs_in_frame;
 using detail::rys_fmadd_exact;
 using detail::rys_fnmadd_exact;
 
-constexpr int kQuartetLBase = md_eri::kMaxAngularMomentum + 1;
+constexpr int kQuartetLBase = kGeneralMaxL + 1;
 constexpr int kQuartetTypeCount =
     kQuartetLBase * kQuartetLBase * kQuartetLBase * kQuartetLBase;
 
@@ -344,12 +344,72 @@ const BraCylTable& get_bra_cyl_table(int la, int lb, bool reduce_ab_z)
     return cache[idx];
 }
 
+const BraCylTable& get_ket_cyl_table(int lc, int ld, int cd_reduce_mode, bool reduce_cd_z)
+{
+    constexpr int kLBase = kMaxPureSo3L + 1;
+    constexpr int kModes = 2;  // cd_reduce_mode in {1, 2}
+    constexpr int kCount = 2 * kModes * kLBase * kLBase;
+    static std::array<BraCylTable, kCount> cache{};
+    static std::array<std::once_flag, kCount> once{};
+    const int m_idx = (cd_reduce_mode >= 2) ? 1 : 0;
+    const std::size_t idx = static_cast<std::size_t>(
+        (((reduce_cd_z ? 1 : 0) * kModes + m_idx) * kLBase + lc) * kLBase + ld);
+    std::call_once(once[idx], [&] {
+        BraCylTable tbl;
+        const CompactDirectRysPlan& plan = get_compact_direct_rys_plan(
+            0, 0, lc, ld, /*ab_reduce_xy=*/true,
+            (cd_reduce_mode >= 2) ? 2 : 1, false, reduce_cd_z);
+        const int nc = ncart(lc), nd = ncart(ld);
+        const int np_c = 2 * lc + 1, np_d = 2 * ld + 1;
+        const int np_cd = np_c * np_d;
+        const int nRep = plan.nRepCD;
+        tbl.row_ptr.assign(static_cast<std::size_t>(np_cd + 1), 0);
+
+        static const double kOne = 1.0;
+        const auto& ftab = fused_transform_tables();
+        const double* Cc =
+            (lc == 0) ? &kOne : ftab.dense_std[static_cast<std::size_t>(lc)].data();
+        const double* Cd =
+            (ld == 0) ? &kOne : ftab.dense_std[static_cast<std::size_t>(ld)].data();
+
+        std::vector<double> row_acc(static_cast<std::size_t>(nRep), 0.0);
+        for (int mc = 0; mc < np_c; ++mc) {
+            for (int md = 0; md < np_d; ++md) {
+                const int pcd = mc * np_d + md;
+                std::fill(row_acc.begin(), row_acc.end(), 0.0);
+                for (int ic = 0; ic < nc; ++ic) {
+                    const double cc = Cc[static_cast<std::size_t>(mc * nc + ic)];
+                    if (cc == 0.0) continue;
+                    for (int id = 0; id < nd; ++id) {
+                        const double cd = Cd[static_cast<std::size_t>(md * nd + id)];
+                        if (cd == 0.0) continue;
+                        const int rep = plan.rep_of_cd[static_cast<std::size_t>(ic * nd + id)];
+                        row_acc[static_cast<std::size_t>(rep)] += cc * cd;
+                    }
+                }
+                for (int r = 0; r < nRep; ++r) {
+                    const double v = row_acc[static_cast<std::size_t>(r)];
+                    if (std::abs(v) > 1.0e-15) {
+                        tbl.entries.push_back({r, v});
+                    }
+                }
+                tbl.row_ptr[static_cast<std::size_t>(pcd + 1)] =
+                    static_cast<int>(tbl.entries.size());
+            }
+        }
+        cache[idx] = std::move(tbl);
+    });
+    return cache[idx];
+}
+
 // Project PH-CYL representative buffer directly into rotated solid harmonics
 // and finish with Pinchon-Hoggan SO(3) Wigner-D rotation into the global frame.
 void finalize_cyl_via_so3_wigner(
     const PhRotation& ph,
     const CompactDirectRysPlan& plan,
     bool reduce_ab_z,
+    int cd_reduce_mode,
+    bool reduce_cd_z,
     const std::array<ShellAxisMode, 4>& modes,
     double prescale,
     const double* __restrict__ rep_buf,
@@ -396,23 +456,48 @@ void finalize_cyl_via_so3_wigner(
         }
     } else {
         ensure_d(k2, static_cast<std::size_t>(nRepAB) * np_cd);
-        double cd_cart[28 * 28];
-        double cd_tmp[28 * 13];
-        for (int rab = 0; rab < nRepAB; ++rab) {
-            const double* srow = rep_buf + static_cast<std::size_t>(rab) * nRepCD;
-            for (int cd = 0; cd < nCD; ++cd) {
-                cd_cart[cd] = srow[plan.rep_of_cd[static_cast<std::size_t>(cd)]];
+        const BraCylTable& ktab = get_ket_cyl_table(lc, ld, cd_reduce_mode, reduce_cd_z);
+        const auto& sp_ket = ktab.entries;
+        const auto& krptr = ktab.row_ptr;
+        int rab = 0;
+        for (; rab + 4 <= nRepAB; rab += 4) {
+            const double* __restrict__ s0 = rep_buf + static_cast<std::size_t>(rab + 0) * nRepCD;
+            const double* __restrict__ s1 = rep_buf + static_cast<std::size_t>(rab + 1) * nRepCD;
+            const double* __restrict__ s2 = rep_buf + static_cast<std::size_t>(rab + 2) * nRepCD;
+            const double* __restrict__ s3 = rep_buf + static_cast<std::size_t>(rab + 3) * nRepCD;
+            double* __restrict__ d0 = k2.data() + static_cast<std::size_t>(rab + 0) * np_cd;
+            double* __restrict__ d1 = k2.data() + static_cast<std::size_t>(rab + 1) * np_cd;
+            double* __restrict__ d2 = k2.data() + static_cast<std::size_t>(rab + 2) * np_cd;
+            double* __restrict__ d3 = k2.data() + static_cast<std::size_t>(rab + 3) * np_cd;
+            for (int pcd = 0; pcd < np_cd; ++pcd) {
+                const int b0 = krptr[static_cast<std::size_t>(pcd)];
+                const int b1 = krptr[static_cast<std::size_t>(pcd + 1)];
+                Vec4d acc(0.0);
+                for (int b = b0; b < b1; ++b) {
+                    const auto& e = sp_ket[static_cast<std::size_t>(b)];
+                    const int r = e.rep_ab;
+                    acc = vec4_fmadd(Vec4d(e.coef), Vec4d::make(s0[r], s1[r], s2[r], s3[r]), acc);
+                }
+                alignas(32) double v[4];
+                acc.store(v);
+                d0[pcd] = v[0];
+                d1[pcd] = v[1];
+                d2[pcd] = v[2];
+                d3[pcd] = v[3];
             }
-            double* drow = k2.data() + static_cast<std::size_t>(rab) * np_cd;
-            if (lc == 0 && ld == 0) {
-                drow[0] = cd_cart[0];
-            } else if (ld == 0) {
-                project_axis_sparse_cart2pure(lc, cd_cart, drow, 1, 1);
-            } else if (lc == 0) {
-                project_axis_sparse_cart2pure(ld, cd_cart, drow, 1, 1);
-            } else {
-                project_axis_sparse_cart2pure(ld, cd_cart, cd_tmp, nc_c, 1);
-                project_axis_sparse_cart2pure(lc, cd_tmp, drow, 1, np_d);
+        }
+        for (; rab < nRepAB; ++rab) {
+            const double* __restrict__ srow = rep_buf + static_cast<std::size_t>(rab) * nRepCD;
+            double* __restrict__ drow = k2.data() + static_cast<std::size_t>(rab) * np_cd;
+            for (int pcd = 0; pcd < np_cd; ++pcd) {
+                const int b0 = krptr[static_cast<std::size_t>(pcd)];
+                const int b1 = krptr[static_cast<std::size_t>(pcd + 1)];
+                double acc = 0.0;
+                for (int b = b0; b < b1; ++b) {
+                    const auto& e = sp_ket[static_cast<std::size_t>(b)];
+                    acc += e.coef * srow[e.rep_ab];
+                }
+                drow[pcd] = acc;
             }
         }
         ket_ptr = k2.data();
@@ -954,8 +1039,9 @@ void contract_rys_cart_from_pairs_full_direct(
     double full_scale, double erf_scale, double omega,
     double* __restrict__ acc)
 {
-    if (la < 0 || la > kEngineMaxL || lb < 0 || lb > kEngineMaxL ||
-        lc < 0 || lc > kEngineMaxL || ld < 0 || ld > kEngineMaxL) {
+    if (la < 0 || la > kGeneralMaxL || lb < 0 || lb > kGeneralMaxL ||
+        lc < 0 || lc > kGeneralMaxL || ld < 0 || ld > kGeneralMaxL ||
+        ((la + lb + lc + ld) / 2 + 1) > rys::N_RYS_MAX) {
         throw std::length_error("libaoint: Direct Rys angular momentum out of supported range");
     }
     const int na = ncart(la), nb = ncart(lb), nc = ncart(lc), nd = ncart(ld);
@@ -1013,8 +1099,9 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
     double full_scale, double erf_scale, double omega,
     double* __restrict__ global_acc)
 {
-    if (la < 0 || la > kEngineMaxL || lb < 0 || lb > kEngineMaxL ||
-        lc < 0 || lc > kEngineMaxL || ld < 0 || ld > kEngineMaxL) {
+    if (la < 0 || la > kGeneralMaxL || lb < 0 || lb > kGeneralMaxL ||
+        lc < 0 || lc > kGeneralMaxL || ld < 0 || ld > kGeneralMaxL ||
+        ((la + lb + lc + ld) / 2 + 1) > rys::N_RYS_MAX) {
         throw std::length_error("libaoint: Direct Rys angular momentum out of supported range");
     }
     const int na = ncart(la), nb = ncart(lb), nc = ncart(lc), nd = ncart(ld);
@@ -1054,7 +1141,8 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
 
     if (modes_all_pure_so3(la, lb, lc, ld, modes)) {
         finalize_cyl_via_so3_wigner(
-            frame.ph, plan, reduce_ab_z, modes, prescale, scr.rep.data(), scr, global_acc);
+            frame.ph, plan, reduce_ab_z, cd_reduce_mode, reduce_cd_z,
+            modes, prescale, scr.rep.data(), scr, global_acc);
         return;
     }
 

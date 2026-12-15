@@ -422,14 +422,14 @@ bool compute_phmd_raised_lowered(
     const int s0 = on_bra ? 0 : 2;
     const int o0 = on_bra ? 2 : 0;
     const auto at = [&](int k) { return static_cast<std::size_t>(c.pos[static_cast<std::size_t>(k)]); };
-    const auto pool_r = phmd_pool(*sr[at(s0)], *sr[at(s0 + 1)],
-                                  sl[at(s0)], sl[at(s0 + 1)],
-                                  config.precision);
-    const auto pool_l = phmd_pool(*sl[at(s0)], *sl[at(s0 + 1)],
-                                  sr[at(s0)], sr[at(s0 + 1)],
-                                  config.precision);
-    const auto pool_o = phmd_pool(*base[at(o0)], *base[at(o0 + 1)], nullptr, nullptr,
-                                  config.precision);
+    auto pool_r = phmd_pool(*sr[at(s0)], *sr[at(s0 + 1)],
+                            sl[at(s0)], sl[at(s0 + 1)],
+                            config.precision);
+    auto pool_l = phmd_pool(*sl[at(s0)], *sl[at(s0 + 1)],
+                            sr[at(s0)], sr[at(s0 + 1)],
+                            config.precision);
+    auto pool_o = phmd_pool(*base[at(o0)], *base[at(o0 + 1)], nullptr, nullptr,
+                            config.precision);
     if (pool_r.size() != pool_l.size()) return false;
     if (pool_r.empty() || pool_o.empty()) {
         std::size_t sz_r = 1, sz_l = 1;
@@ -560,13 +560,25 @@ void compute_quartet_with_ph_cache(
         compute_quartet_phmd_d(config, a, b, c, d, out, ph_cache);
         return;
     }
+    const int lsum = a.l + b.l + c.l + d.l;
+    const int qmax = std::max(std::max(a.l, b.l), std::max(c.l, d.l));
+    const bool can_rys =
+        (config.kernel == nullptr) && (qmax <= kGeneralMaxL) && ((lsum / 2 + 1) <= rys::N_RYS_MAX);
     if (!is_unit_shell(a) && is_unit_shell(b) && !is_unit_shell(c) && !is_unit_shell(d)) {
+        if (can_rys && (c.l + d.l) >= 1) {
+            compute_quartet_rys(config, a, b, c, d, out);
+            return;
+        }
         compute_df_3center(
             config, a, config.axis_modes[0], c, config.axis_modes[2], d, config.axis_modes[3],
             /*p_on_bra=*/true, out);
         return;
     }
     if (!is_unit_shell(a) && !is_unit_shell(b) && !is_unit_shell(c) && is_unit_shell(d)) {
+        if (can_rys && (a.l + b.l) >= 1) {
+            compute_quartet_rys(config, a, b, c, d, out);
+            return;
+        }
         compute_df_3center(
             config, c, config.axis_modes[2], a, config.axis_modes[0], b, config.axis_modes[1],
             /*p_on_bra=*/false, out);
@@ -576,7 +588,7 @@ void compute_quartet_with_ph_cache(
         compute_quartet_general_with_modes(*config.kernel, config, a, b, c, d, out);
         return;
     }
-    if (std::max(std::max(a.l, b.l), std::max(c.l, d.l)) > kEngineMaxL) {
+    if (!can_rys) {
         auto& coulomb_kernel = eri_quartet_scratch().coulomb_kernel;
         coulomb_kernel.terms.clear();
         if (config.full_scale != 0.0) {

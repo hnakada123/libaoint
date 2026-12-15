@@ -80,6 +80,8 @@ struct RysDerivScratch {
     std::vector<double> cart_acc;
     std::vector<double> batch_out;
     std::vector<double> ord_buf;
+    std::vector<int> n_ket_of_bra;
+    std::vector<double> ket_suffix_max;
 };
 
 RysDerivScratch& rys_deriv_scratch()
@@ -869,13 +871,85 @@ bool execute_rys_quartet_deriv_ordered(
     ensure_vec_size(scr.axis_z, tbl.ext_axis_size);
 
     const int root_batches = (total_roots + 3) / 4;
-    const int n_ket_vec4 = n_ket / 4;
-    const int n_ket_rem = n_ket % 4;
-    const int n_groups = n_bra * (n_ket_vec4 + n_ket_rem);
-    const int batches_per_bra = n_ket_vec4 * total_roots + n_ket_rem * root_batches;
-    const int total_all_batches = n_bra * batches_per_bra;
+    ensure_vec_size(dscr.n_ket_of_bra, static_cast<std::size_t>(n_bra));
+    int n_groups = 0;
+    int total_all_batches = 0;
+    bool any_ket_vec4 = false;
+
+    if (config.precision > 0.0 && (n_bra > 1 || n_ket > 1)) {
+        const double tol = config.precision * (1.0 - 1.0e-12);
+        const bool b0_act = (la_e > la);
+        const bool b1_act = (lb_e > lb);
+        const bool k0_act = (lc_e > lc);
+        const bool k1_act = (ld_e > ld);
+        const double b_floor = static_cast<double>(std::max(1, std::max(la, lb)));
+        const double k_floor = static_cast<double>(std::max(1, std::max(lc, ld)));
+        const double ab_len = std::sqrt(frame.AB[0] * frame.AB[0] + frame.AB[1] * frame.AB[1] +
+                                        frame.AB[2] * frame.AB[2]);
+        const double cd_len = std::sqrt(frame.CD[0] * frame.CD[0] + frame.CD[1] * frame.CD[1] +
+                                        frame.CD[2] * frame.CD[2]);
+        const int lb_ext_sum = la_e + lb_e;
+        const int lk_ext_sum = lc_e + ld_e;
+
+        auto pair_dmag = [](const DirectRysPreparedPair& p,
+                            bool a0, bool a1, double flr,
+                            int l_ext_sum, double d_len) noexcept {
+            const double inv_z = 2.0 * p.half_inv;
+            double mag = 5.914967172795613 * std::abs(p.pref) * std::sqrt(std::sqrt(inv_z));
+            if (l_ext_sum > 0) {
+                const double step = std::max(1.0, d_len) * std::max(1.0, 6.0 * inv_z);
+                for (int k = 0; k < l_ext_sum; ++k) mag *= step;
+            }
+            if (!a0 && !a1) return mag;
+            double f = flr;
+            if (a0) f = std::max(f, 2.0 * p.ex1);
+            if (a1) f = std::max(f, 2.0 * p.ex2);
+            return mag * ((Plan::kDerivOrder == 1) ? f : (f * f));
+        };
+
+        ensure_vec_size(dscr.ket_suffix_max, static_cast<std::size_t>(n_ket));
+        double cur_max = 0.0;
+        for (int ik = n_ket - 1; ik >= 0; --ik) {
+            cur_max = std::max(cur_max, pair_dmag(scr.ket[static_cast<std::size_t>(ik)],
+                                                  k0_act, k1_act, k_floor, lk_ext_sum, cd_len));
+            dscr.ket_suffix_max[static_cast<std::size_t>(ik)] = cur_max;
+        }
+        for (int ib = 0; ib < n_bra; ++ib) {
+            const double bm = pair_dmag(
+                scr.bra[static_cast<std::size_t>(ib)], b0_act, b1_act, b_floor, lb_ext_sum, ab_len);
+            int nk_cur = 0;
+            if (bm * dscr.ket_suffix_max[0] >= tol) {
+                nk_cur = n_ket;
+                while (nk_cur > 0 &&
+                       !(bm * dscr.ket_suffix_max[static_cast<std::size_t>(nk_cur - 1)] >= tol)) {
+                    --nk_cur;
+                }
+            }
+            dscr.n_ket_of_bra[static_cast<std::size_t>(ib)] = nk_cur;
+            const int kv4 = nk_cur / 4;
+            const int krem = nk_cur % 4;
+            if (kv4 > 0) any_ket_vec4 = true;
+            n_groups += kv4 + krem;
+            total_all_batches += kv4 * total_roots + krem * root_batches;
+        }
+        if (total_all_batches == 0) {
+            for (int b = 0; b < nblocks; ++b) {
+                std::fill(plan.block_out_ptrs[b], plan.block_out_ptrs[b] + out_size, 0.0);
+            }
+            return true;
+        }
+    } else {
+        const int kv4 = n_ket / 4;
+        const int krem = n_ket % 4;
+        any_ket_vec4 = (kv4 > 0);
+        n_groups = n_bra * (kv4 + krem);
+        total_all_batches = n_bra * (kv4 * total_roots + krem * root_batches);
+        for (int ib = 0; ib < n_bra; ++ib) {
+            dscr.n_ket_of_bra[static_cast<std::size_t>(ib)] = n_ket;
+        }
+    }
     const int max_group_batches =
-        (n_ket_vec4 > 0) ? std::max(total_roots, root_batches) : root_batches;
+        any_ket_vec4 ? std::max(total_roots, root_batches) : root_batches;
 
     const std::size_t bytes_per_batch =
         static_cast<std::size_t>(3 * n_kinds) * n1d * sizeof(Simd);
@@ -1081,6 +1155,8 @@ bool execute_rys_quartet_deriv_ordered(
     if (single_pass) {
         int b_cur = 0;
         for (int ibp = 0; ibp < n_bra; ++ibp) {
+            const int nk_cur = dscr.n_ket_of_bra[static_cast<std::size_t>(ibp)];
+            if (nk_cur == 0) continue;
             const auto& bp = scr.bra[static_cast<std::size_t>(ibp)];
             const Simd v_bp_half_inv(bp.half_inv);
             const Simd v_bp_m1x(bp.minus_first[0]);
@@ -1090,12 +1166,12 @@ bool execute_rys_quartet_deriv_ordered(
             const Simd v_bp_m2y(bp.minus_second[1]);
             const Simd v_bp_m2z(bp.minus_second[2]);
             int ikp = 0;
-            for (; ikp + 4 <= n_ket; ikp += 4) {
+            for (; ikp + 4 <= nk_cur; ikp += 4) {
                 b_cur += build_group_4ket(
                     bp, v_bp_half_inv, v_bp_m1x, v_bp_m1y, v_bp_m1z,
                     v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, b_cur);
             }
-            for (; ikp < n_ket; ++ikp) {
+            for (; ikp < nk_cur; ++ikp) {
                 b_cur += build_group_1ket(
                     bp, v_bp_half_inv, v_bp_m1x, v_bp_m1y, v_bp_m1z,
                     v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, b_cur);
@@ -1213,6 +1289,8 @@ bool execute_rys_quartet_deriv_ordered(
     };
 
     for (int ibp = 0; ibp < n_bra; ++ibp) {
+        const int nk_cur = dscr.n_ket_of_bra[static_cast<std::size_t>(ibp)];
+        if (nk_cur == 0) continue;
         const auto& bp = scr.bra[static_cast<std::size_t>(ibp)];
         const Simd v_bp_half_inv(bp.half_inv);
         const Simd v_bp_m1x(bp.minus_first[0]);
@@ -1223,12 +1301,12 @@ bool execute_rys_quartet_deriv_ordered(
         const Simd v_bp_m2z(bp.minus_second[2]);
 
         int ikp = 0;
-        for (; ikp + 4 <= n_ket; ikp += 4) {
+        for (; ikp + 4 <= nk_cur; ikp += 4) {
             accumulate_group_rows(
                 build_group_4ket(bp, v_bp_half_inv, v_bp_m1x, v_bp_m1y, v_bp_m1z,
                                  v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, 0));
         }
-        for (; ikp < n_ket; ++ikp) {
+        for (; ikp < nk_cur; ++ikp) {
             accumulate_group_rows(
                 build_group_1ket(bp, v_bp_half_inv, v_bp_m1x, v_bp_m1y, v_bp_m1z,
                                  v_bp_m2x, v_bp_m2y, v_bp_m2z, ikp, 0));

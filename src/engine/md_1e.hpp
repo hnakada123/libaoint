@@ -108,4 +108,16 @@ void compute_nuclear_deriv2_1pass(
     const Attenuation& v,
     double* out);
 
+// 1-pass p.Vp and p x Vp (4 components per derivative set) for deriv_order = 0, 1, 2,
+// evaluating Boys functions and 3D Hermite R_tuv once per primitive pair instead of
+// up to 4 times across shifted shell pairs.
+void compute_opvop_1pass(
+    int deriv_order,
+    const Shell& a,
+    const Shell& b,
+    const PointCharge* charges,
+    std::size_t ncharges,
+    const Attenuation& v,
+    double* out);
+
 }  // namespace libaoint::engine::md_1e

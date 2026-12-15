@@ -36,12 +36,12 @@ Cartesian／球面多極子・点電荷のポテンシャル・opVop）、およ
 | `md_general.{hpp,cpp}` | 一般経路：任意の二体核 g(r₁₂) の McMurchie–Davidson 四重項（l ≤ 8）および δ 核 1D 因子分解経路 |
 | `eri_dispatch.{hpp,cpp}` | ERI 経路選択ヒューリスティクスと費用包絡線モデル（PH+MD vs Global Direct Rys vs PH-CYL Direct Rys、1 パス Direct Rys 微分閾値、並進不変性で省略する中心の選択 `choose_derivative_dropped_center`） |
 | `eri_quartet.{hpp,cpp}`, `eri_quartet_internal.hpp` | 四重項 ERI の入口 `compute_quartet`、PH+MD 単一／raised+lowered ペアドライバ、Rys ドライバ、`phmd_tn_scratch()` 定義 |
-| `eri_deriv.cpp` | 四重項一次・二次微分オーケストレータ（`compute_quartet_deriv{1,2}`）：並進不変性による中心省略・復元、2 中心 DF、1 パス Direct Rys、shift-and-fold |
+| `eri_deriv.cpp`, `eri_hermite_ss_deriv.hpp` | 四重項一次・二次微分オーケストレータ（`compute_quartet_deriv{1,2}`）：並進不変性による中心省略・復元、2 中心 DF、1 パス AVX2 Hermite `(a,b\|s,s)` / `(s,s\|c,d)` 微分、1 パス Direct Rys、shift-and-fold |
 | `schwarz_diag.{hpp,cpp}` | Cauchy–Schwarz 上界用の対角自己四重項（無微分・一次微分・同一殻／異殻二次微分）の厳密最大値評価器（シフト殻と `ShellAxisMode` 変換行列の二次形式縮約をエンジン層内に隠蔽） |
 | `rys_quad.{hpp,cpp}`, `rys_cheb_coeffs.hpp`, `generated/rys_cheb_coeffs.cpp` | Rys 多項式の根と重み（N = 1..13 テンプレート特化 Chebyshev 補間表と Hermite 漸近式）および Rys プリミティブ対型 |
 | `derivative_shift.{hpp,cpp}` | 微分用にずらしたシェル（$x^l$ 規格化規約）の生成と成分対応表・係数 |
 | `md_1e.hpp`, `md_1e_internal.hpp`, `md_1e.cpp` | 一電子積分の 1D 因数分解カーネル（重なり・運動エネルギーの d0〜d2 と Cartesian 多極子）および共通 Hermite 展開・SIMD $R_{tuv}$ 評価ヘルパ |
-| `md_1e_nuclear.cpp` | 点電荷／原子別ガウス核の（erf 減衰つき）引力ポテンシャルおよび 3 段 Hermite sum-factorization による 1 パス一次・二次微分カーネル |
+| `md_1e_nuclear.cpp` | 点電荷／原子別ガウス核の（erf 減衰つき）引力ポテンシャル、1 パス `opVop`（d0〜d2）、および 3 段 Hermite sum-factorization による 1 パス一次・二次微分カーネル |
 | `one_electron.{hpp,cpp}` | 一電子積分のシェル対ドライバ（`compute_one_body_pair`）：重なり・運動エネルギー・Cartesian／球面多極子（Perez–Jordá–Yang）・点電荷／ガウス核・opVop（0〜2 次微分）、`ShellAxisMode` 基底変換・prescale |
 | `grid_potential_1e.{hpp,cpp}` | 任意グリッド点静電ポテンシャルエンジン（`compute_grid_potential_pair`、d0〜d2、AVX2/8 レーンバッチ Hermite 縮約、`ShellAxisMode` 基底変換・prescale） |
 | `overlap_3c.{hpp,cpp}` | 3 中心 1 電子重なり積分エンジン（`compute_overlap_3c`、d0〜d2、Obara–Saika 3 中心 1D 漸化式 + 1 パス並進不変性、`l ≤ 7/6/5`、`ShellAxisMode` 基底変換・prescale） |

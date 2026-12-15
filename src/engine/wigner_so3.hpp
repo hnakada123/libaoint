@@ -12,7 +12,7 @@
 
 namespace libaoint::engine {
 
-inline constexpr int kMaxPureSo3L = md_eri::kMaxAngularMomentum;
+inline constexpr int kMaxPureSo3L = kGeneralMaxL;
 
 inline bool modes_all_pure_so3(
     int la, int lb, int lc, int ld,

@@ -318,15 +318,16 @@ bool Evaluator::compute_deriv1_atoms(
 {
     (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
-    if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 1) {
+    if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 1) [[unlikely]] {
         throw std::logic_error(
             "libaoint::Evaluator::compute_deriv1_atoms: requires BraKet::xx_xx and deriv_order == 1");
     }
+    impl_->ensure_ready_for_compute();
     validate_atom_group_plan(
         plan.group_count, plan.skipped_group, plan.center_mask_of_group,
         "libaoint::Evaluator::compute_deriv1_atoms");
     if (plan.group_count <= 1 || plan.active_axes == 0) return false;
-    if (group_out == nullptr) {
+    if (group_out == nullptr) [[unlikely]] {
         throw std::invalid_argument(
             "libaoint::Evaluator::compute_deriv1_atoms: null group_out pointer array");
     }
@@ -336,17 +337,19 @@ bool Evaluator::compute_deriv1_atoms(
     check_quartet_shell_indices(
         b_impl, k_impl, i, j, k, l, "libaoint::Evaluator::compute_deriv1_atoms");
 
+    const auto si = static_cast<std::size_t>(i);
+    const auto sj = static_cast<std::size_t>(j);
+    const auto sk = static_cast<std::size_t>(k);
+    const auto sl = static_cast<std::size_t>(l);
     const std::size_t out_size =
-        b_impl.shell_sizes[static_cast<std::size_t>(i)] *
-        b_impl.shell_sizes[static_cast<std::size_t>(j)] *
-        k_impl.shell_sizes[static_cast<std::size_t>(k)] *
-        k_impl.shell_sizes[static_cast<std::size_t>(l)];
+        b_impl.shell_sizes[si] * b_impl.shell_sizes[sj] *
+        k_impl.shell_sizes[sk] * k_impl.shell_sizes[sl];
 
     struct ExtraAdd {
         double* dst;
         std::size_t scratch_block;
     };
-    std::array<ExtraAdd, 9> extra_adds{};
+    ExtraAdd extra_adds[9];
     std::size_t nextra = 0;
 
     unsigned eval_center_mask = 0;
@@ -385,11 +388,14 @@ bool Evaluator::compute_deriv1_atoms(
     }
 
     if (eval_center_mask == 0) return false;
+    if (!impl_->pass_2body_screening(i, j, k, l, cutoff)) return false;
 
     auto& scratch = ws.impl().scratch;
-    const std::size_t scratch_needed =
-        detail::checked_mul(nextra, out_size, "libaoint::Evaluator::compute_deriv1_atoms");
-    if (scratch.size() < scratch_needed) scratch.resize(scratch_needed);
+    if (nextra > 0) {
+        const std::size_t scratch_needed =
+            detail::checked_mul(nextra, out_size, "libaoint::Evaluator::compute_deriv1_atoms");
+        if (scratch.size() < scratch_needed) scratch.resize(scratch_needed);
+    }
 
     std::array<double*, 12> slot_ptrs{};
     std::size_t extra_idx = 0;
@@ -411,7 +417,7 @@ bool Evaluator::compute_deriv1_atoms(
             rest &= (rest - 1u);
             for (int ax = 0; ax < 3; ++ax) {
                 if ((g_axes & (1u << ax)) == 0) continue;
-                if (extra_idx >= extra_adds.size()) {
+                if (extra_idx >= 9u) [[unlikely]] {
                     throw std::invalid_argument(
                         "libaoint::Evaluator::compute_deriv1_atoms: invalid overlapping atom plan");
                 }
@@ -426,10 +432,70 @@ bool Evaluator::compute_deriv1_atoms(
         }
     }
 
-    if (!compute_deriv1_masked(i, j, k, l, eval_center_mask, slot_ptrs, ws, cutoff)) {
-        return false;
+    if (impl_->zero_two_body) [[unlikely]] {
+        for (double* p : slot_ptrs) {
+            if (p != nullptr) std::fill_n(p, out_size, 0.0);
+        }
+    } else {
+        const engine::QuartetConfig cfg = impl_->make_quartet_config({
+            impl_->bra_modes[si],
+            impl_->bra_modes[sj],
+            impl_->ket_modes[sk],
+            impl_->ket_modes[sl],
+        });
+        const std::array<const engine::md_eri::Shell*, 4> kshells{
+            &b_impl.engine_shells[si],
+            &b_impl.engine_shells[sj],
+            &k_impl.engine_shells[sk],
+            &k_impl.engine_shells[sl],
+        };
+        if (eval_center_mask == 0xFu) {
+            bool uniform_axes = true;
+            std::uint8_t ax_mask = 0;
+            for (int ax = 0; ax < 3; ++ax) {
+                int non_null = 0;
+                for (int c = 0; c < 4; ++c) {
+                    if (slot_ptrs[static_cast<std::size_t>(3 * c + ax)] != nullptr) ++non_null;
+                }
+                if (non_null == 4) {
+                    ax_mask |= static_cast<std::uint8_t>(1u << ax);
+                } else if (non_null != 0) {
+                    uniform_axes = false;
+                }
+            }
+            if (uniform_axes && ax_mask != 0 && ax_mask != 0x07u) {
+                const int dropped =
+                    engine::choose_derivative_dropped_center(cfg, kshells, 1, 0xFu);
+                if (dropped >= 0) {
+                    engine::compute_quartet_deriv1(
+                        cfg, kshells, 0xFu & ~(1u << dropped), slot_ptrs);
+                    int act_c[3]{};
+                    int nact_c = 0;
+                    for (int c = 0; c < 4; ++c) {
+                        if (c != dropped) act_c[nact_c++] = c;
+                    }
+                    for (int ax = 0; ax < 3; ++ax) {
+                        if ((ax_mask & (1u << ax)) == 0) continue;
+                        double* __restrict__ dst =
+                            slot_ptrs[static_cast<std::size_t>(3 * dropped + ax)];
+                        const double* __restrict__ s0 =
+                            slot_ptrs[static_cast<std::size_t>(3 * act_c[0] + ax)];
+                        const double* __restrict__ s1 =
+                            slot_ptrs[static_cast<std::size_t>(3 * act_c[1] + ax)];
+                        const double* __restrict__ s2 =
+                            slot_ptrs[static_cast<std::size_t>(3 * act_c[2] + ax)];
+                        for (std::size_t m = 0; m < out_size; ++m) {
+                            dst[m] = -(s0[m] + s1[m] + s2[m]);
+                        }
+                    }
+                    goto finish_d1_extras;
+                }
+            }
+        }
+        engine::compute_quartet_deriv1(cfg, kshells, eval_center_mask, slot_ptrs);
     }
 
+finish_d1_extras:
     for (std::size_t e = 0; e < extra_idx; ++e) {
         double* __restrict__ dst = extra_adds[e].dst;
         const double* __restrict__ src = scratch.data() + extra_adds[e].scratch_block * out_size;
@@ -592,10 +658,11 @@ bool Evaluator::compute_deriv2_atoms(
 {
     (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
-    if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 2) {
+    if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 2) [[unlikely]] {
         throw std::logic_error(
             "libaoint::Evaluator::compute_deriv2_atoms: requires BraKet::xx_xx and deriv_order == 2");
     }
+    impl_->ensure_ready_for_compute();
     validate_atom_group_plan(
         plan.group_count, plan.skipped_group, plan.center_mask_of_group,
         "libaoint::Evaluator::compute_deriv2_atoms");
@@ -606,18 +673,20 @@ bool Evaluator::compute_deriv2_atoms(
     check_quartet_shell_indices(
         b_impl, k_impl, i, j, k, l, "libaoint::Evaluator::compute_deriv2_atoms");
 
+    const auto si = static_cast<std::size_t>(i);
+    const auto sj = static_cast<std::size_t>(j);
+    const auto sk = static_cast<std::size_t>(k);
+    const auto sl = static_cast<std::size_t>(l);
     const std::size_t out_size =
-        b_impl.shell_sizes[static_cast<std::size_t>(i)] *
-        b_impl.shell_sizes[static_cast<std::size_t>(j)] *
-        k_impl.shell_sizes[static_cast<std::size_t>(k)] *
-        k_impl.shell_sizes[static_cast<std::size_t>(l)];
+        b_impl.shell_sizes[si] * b_impl.shell_sizes[sj] *
+        k_impl.shell_sizes[sk] * k_impl.shell_sizes[sl];
 
     struct ExtraHessianAdd {
         double* dst;
         std::size_t scratch_block;
         double weight;
     };
-    std::array<ExtraHessianAdd, 78> extra_adds{};
+    ExtraHessianAdd extra_adds[78];
     std::size_t nextra = 0;
 
     struct PendingExtra {
@@ -625,7 +694,7 @@ bool Evaluator::compute_deriv2_atoms(
         double* dst;
         double weight;
     };
-    std::array<PendingExtra, 78> pending{};
+    PendingExtra pending[78];
 
     std::array<double*, 144> slot_ptrs{};
     unsigned eval_center_mask = 0u;
@@ -664,7 +733,7 @@ bool Evaluator::compute_deriv2_atoms(
                     primary_bound = true;
                     any_target = true;
                 } else {
-                    if (nextra >= pending.size()) {
+                    if (nextra >= 78u) [[unlikely]] {
                         throw std::invalid_argument(
                             "libaoint::Evaluator::compute_deriv2_atoms: invalid overlapping atom plan");
                     }
@@ -704,6 +773,7 @@ bool Evaluator::compute_deriv2_atoms(
     }
 
     if (!any_target || eval_center_mask == 0u) return false;
+    if (!impl_->pass_2body_screening(i, j, k, l, cutoff)) return false;
 
     auto& scratch = ws.impl().scratch;
     if (nextra > 0) {
@@ -717,8 +787,24 @@ bool Evaluator::compute_deriv2_atoms(
         }
     }
 
-    if (!compute_deriv2_masked(i, j, k, l, eval_center_mask, slot_ptrs, ws, cutoff)) {
-        return false;
+    if (impl_->zero_two_body) [[unlikely]] {
+        for (double* ptr : slot_ptrs) {
+            if (ptr != nullptr) std::fill_n(ptr, out_size, 0.0);
+        }
+    } else {
+        const engine::QuartetConfig cfg = impl_->make_quartet_config({
+            impl_->bra_modes[si],
+            impl_->bra_modes[sj],
+            impl_->ket_modes[sk],
+            impl_->ket_modes[sl],
+        });
+        const std::array<const engine::md_eri::Shell*, 4> kshells{
+            &b_impl.engine_shells[si],
+            &b_impl.engine_shells[sj],
+            &k_impl.engine_shells[sk],
+            &k_impl.engine_shells[sl],
+        };
+        engine::compute_quartet_deriv2(cfg, kshells, eval_center_mask & 0xFu, slot_ptrs);
     }
 
     for (std::size_t e = 0; e < nextra; ++e) {

@@ -72,7 +72,7 @@ inline void boys_func_scalar(double T, int max_m, double* F) noexcept
 inline void boys_func_exact_midrange(double T, int max_m, double* F) noexcept
 {
     const double inv2T = 0.5 / T;
-    const double exp_mT = std::exp(-T);
+    const double exp_mT = fast_exp_scalar(-T);
     F[0] = 0.5 * std::sqrt(kPi / T);
     for (int m = 0; m < max_m; ++m) {
         F[m + 1] = ((2 * m + 1) * F[m] - exp_mT) * inv2T;

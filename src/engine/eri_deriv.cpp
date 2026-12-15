@@ -14,12 +14,14 @@
 #include "df_2center.hpp"
 #include "engine_scratch.hpp"
 #include "eri_dispatch.hpp"
+#include "eri_hermite_ss_deriv.hpp"
 #include "md_general.hpp"
 #include "ph_frame.hpp"
 #include "rys_direct.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <stdexcept>
@@ -40,6 +42,7 @@ struct EriDerivScratch {
     std::array<std::array<md_eri::Shell, 2>, 4> first_shell_buf;
     std::array<md_eri::Shell, 2> second_shell_buf;
     detail::QuartetPhCache ph_cache;
+    detail::SsSideDerivScratch ss_side;
 };
 
 EriDerivScratch& eri_deriv_scratch()
@@ -364,11 +367,18 @@ void evaluate_quartet_deriv1_mask(
     const bool can_direct_rys =
         rys_config_total_roots(config, (base_lsum + 1) / 2 + 1, invalid_unit_pair) >= 0;
 
-    if (is_1root_per_term_rys_kernel(config.kernel) && can_direct_rys) {
+    if (can_direct_rys && config.kernel != nullptr &&
+        config.kernel->terms.size() == 1u && is_1root_per_term_rys_kernel(config.kernel)) {
         if (compute_rys_quartet_deriv1_direct(
                 config, shells, remaining_mask, kDirectRysDeriv1SeparableK4Limit, out)) {
             return;
         }
+    }
+
+    auto& dscr = eri_deriv_scratch();
+    if (detail::try_compute_hermite_ss_side_deriv1(
+            config, shells, remaining_mask, out, dscr.ss_side)) {
+        return;
     }
 
     if (can_direct_rys && config.kernel == nullptr) {
@@ -404,8 +414,11 @@ void evaluate_quartet_deriv1_mask(
     }
     if (non_phmd_mask != 0) {
         if (can_direct_rys) {
+            const std::size_t all_lim = is_1root_per_term_rys_kernel(config.kernel)
+                                            ? kDirectRysDeriv1NonPhmdK4Limit
+                                            : kDirectRysDeriv1AllK4Limit;
             if (compute_rys_quartet_deriv1_direct(
-                    config, shells, remaining_mask, kDirectRysDeriv1AllK4Limit, out)) {
+                    config, shells, remaining_mask, all_lim, out)) {
                 return;
             }
             if (compute_rys_quartet_deriv1_direct(
@@ -421,7 +434,6 @@ void evaluate_quartet_deriv1_mask(
         }
     }
 
-    auto& dscr = eri_deriv_scratch();
     detail::QuartetPhCache& ph_cache = dscr.ph_cache;
     ph_cache.count = 0;
 
@@ -589,13 +601,21 @@ void evaluate_quartet_deriv2_mask(
         (is_unit_shell(*shells[2]) && is_unit_shell(*shells[3]));
     const bool can_direct_rys =
         rys_config_total_roots(config, (base_lsum + 2) / 2 + 1, invalid_unit_pair) >= 0;
-    if (can_direct_rys) {
-        if (is_1root_per_term_rys_kernel(config.kernel)) {
-            if (compute_rys_quartet_deriv2_direct(
-                    config, shells, eval_mask, kDirectRysDeriv2SeparableK4Limit, out)) {
-                return;
-            }
+    if (can_direct_rys && config.kernel != nullptr &&
+        config.kernel->terms.size() == 1u && is_1root_per_term_rys_kernel(config.kernel)) {
+        if (compute_rys_quartet_deriv2_direct(
+                config, shells, eval_mask, kDirectRysDeriv2SeparableK4Limit, out)) {
+            return;
         }
+    }
+
+    auto& dscr = eri_deriv_scratch();
+    if (detail::try_compute_hermite_ss_side_deriv2(
+            config, shells, eval_mask, out, dscr.ss_side)) {
+        return;
+    }
+
+    if (can_direct_rys) {
         bool any_non_phmd = false;
         bool all_non_phmd = true;
         for (int X = 0; X < 4; ++X) {
@@ -619,11 +639,15 @@ void evaluate_quartet_deriv2_mask(
             }
         }
         if (any_non_phmd) {
+            const bool sep_kern = is_1root_per_term_rys_kernel(config.kernel);
             const std::size_t mixed_limit =
-                (max_base_l >= 3) ? kDirectRysDeriv2HighLMixedK4Limit
-                                  : kDirectRysDeriv2MixedK4Limit;
+                sep_kern ? kDirectRysDeriv1NonPhmdK4Limit
+                         : ((max_base_l >= 3) ? kDirectRysDeriv2HighLMixedK4Limit
+                                              : kDirectRysDeriv2MixedK4Limit);
             const std::size_t k4_limit =
-                all_non_phmd ? kDirectRysDeriv2AllNonPhmdK4Limit : mixed_limit;
+                all_non_phmd ? (sep_kern ? kDirectRysDeriv1NonPhmdK4Limit
+                                         : kDirectRysDeriv2AllNonPhmdK4Limit)
+                             : mixed_limit;
             if (compute_rys_quartet_deriv2_direct(
                     config, shells, eval_mask, k4_limit, out)) {
                 return;
@@ -631,7 +655,6 @@ void evaluate_quartet_deriv2_mask(
         }
     }
 
-    auto& dscr = eri_deriv_scratch();
     detail::QuartetPhCache& ph_cache = dscr.ph_cache;
     ph_cache.count = 0;
 

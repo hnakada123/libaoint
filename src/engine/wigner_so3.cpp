@@ -250,7 +250,8 @@ inline void build_wigner_d_pinchon_hoggan(const ZyzTrig& z, int l, double* D_out
     const int np = 2 * l + 1;
     const auto& tab = ph_wigner_tables();
 
-    double T1[13 * 13];
+    constexpr int kMaxPureDim = 2 * kMaxPureSo3L + 1;
+    double T1[kMaxPureDim * kMaxPureDim];
     std::memcpy(T1, tab.J_dense[static_cast<std::size_t>(l)].data(),
                 static_cast<std::size_t>(np * np) * sizeof(double));
     apply_rz_left_so3(l, np, z.cb, z.sb, T1);
@@ -301,8 +302,9 @@ void rotate_pure_quartet_so3(
     const ZyzTrig z = is_id ? ZyzTrig{1.0, 0.0, 1.0, 0.0, 1.0, 0.0}
                             : extract_zyz_from_rot(rot);
 
-    alignas(32) double d_mats[4][13 * 13];
-    alignas(32) double d_std_tmp[13 * 13];
+    constexpr int kMaxPureDim = 2 * kMaxPureSo3L + 1;
+    alignas(32) double d_mats[4][kMaxPureDim * kMaxPureDim];
+    alignas(32) double d_std_tmp[kMaxPureDim * kMaxPureDim];
     std::array<FusedAxisStep, 4> steps{};
 
     for (int k = 0; k < 4; ++k) {

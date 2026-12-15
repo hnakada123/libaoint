@@ -8,6 +8,7 @@
 #include "engine_scratch.hpp"
 #include "hermite.hpp"
 #include "math_tables.hpp"
+#include "pair_cache.hpp"
 #include "simd.hpp"
 #include "two_body_core.hpp"
 
@@ -46,6 +47,7 @@ struct SingleCenterHermiteShell {
     struct TuvSlot {
         unsigned char t, u, v;
         unsigned char sp_idx;
+        unsigned int h_off;
     };
     std::vector<TuvSlot> tuv_slots;
     // CSR row -> slot contractions (bra and ket share identical sparsity)
@@ -141,11 +143,15 @@ const SingleCenterHermiteShell& single_center_hermite_shell(int l, ShellAxisMode
                                 if (sl < 0) {
                                     sl = static_cast<int>(sh.tuv_slots.size());
                                     slot_of_tuv[t][u][v] = sl;
+                                    const unsigned int hoff =
+                                        static_cast<unsigned int>(
+                                            (t * (kMaxDfL + 1) + u) * (kMaxDfL + 1) + v);
                                     sh.tuv_slots.push_back({
                                         static_cast<unsigned char>(t),
                                         static_cast<unsigned char>(u),
                                         static_cast<unsigned char>(v),
-                                        sp});
+                                        sp,
+                                        hoff});
                                 }
                                 const double ksign = (((t + u + v) & 1) != 0) ? -1.0 : 1.0;
                                 sh.col_slot.push_back(static_cast<unsigned short>(sl));
@@ -262,9 +268,492 @@ inline const double* build_df2c_hermite_scalar(
     return eval_tetrahedral_hermite_r(L, H, G, PQ, r_a, r_b);
 }
 
-}  // namespace
+inline double pow_half_inv(double coef, double inv, int min_sp) noexcept
+{
+    double pref = coef * inv;
+    const double h = 0.5 * inv;
+    switch (min_sp) {
+    case 0: return pref;
+    case 1: return pref * h;
+    case 2: { const double h2 = h * h; return pref * h2; }
+    case 3: { const double h2 = h * h; return pref * (h2 * h); }
+    case 4: { const double h2 = h * h; return pref * (h2 * h2); }
+    default:
+        for (int k = 0; k < min_sp; ++k) pref *= h;
+        return pref;
+    }
+}
 
-void compute_df_2center_blocks(
+// Lean-stack (< 14 KiB) fast path for uncontracted 1x1 harmonic DF 2-centre
+// d0 integrals (`nblocks == 1`, `L <= kBoysMaxM`, `single_sp == true`).
+bool try_df2c_uncontracted_d0_fast(
+    const QuartetConfig& config,
+    const md_eri::Shell& P,
+    const md_eri::Shell& Q,
+    const Df2cShiftBlock& blk)
+{
+    if (config.kernel != nullptr || P.primitives.size() != 1u || Q.primitives.size() != 1u) {
+        return false;
+    }
+    const int L = P.l + Q.l + blk.dt + blk.du + blk.dv;
+    if (L < 0 || L > kBoysMaxM) return false;
+
+    const auto& pa = P.primitives[0];
+    const auto& qb = Q.primitives[0];
+    if (!(pa.exponent > 0.0) || !(qb.exponent > 0.0)) return false;
+
+    // Ultra-fast (s | s) d0 closed form without table lookups.
+    if (L == 0 && P.l == 0 && Q.l == 0) {
+        if (blk.dst == nullptr) return true;
+        if (std::abs(pa.coefficient) < config.precision ||
+            std::abs(qb.coefficient) < config.precision ||
+            blk.scale == 0.0) {
+            blk.dst[0] = 0.0;
+            return true;
+        }
+        double full_scale = config.full_scale;
+        double erf_scale = config.erf_scale;
+        double omega = config.omega;
+        const bool plain_coul = (erf_scale == 0.0 && full_scale == 1.0);
+        const double omega2 = plain_coul ? 0.0 : normalize_rsh_scales(full_scale, erf_scale, omega);
+        const bool has_full = (full_scale != 0.0);
+        const bool has_lr = (erf_scale != 0.0 && omega2 > 0.0);
+        if (!has_full && !has_lr) {
+            blk.dst[0] = 0.0;
+            return true;
+        }
+        const double invP = (P.single_prim_inv_exp > 0.0) ? P.single_prim_inv_exp : (1.0 / pa.exponent);
+        const double invQ = (Q.single_prim_inv_exp > 0.0) ? Q.single_prim_inv_exp : (1.0 / qb.exponent);
+        const double inv_ze = 1.0 / (pa.exponent + qb.exponent);
+        const double rho = (pa.exponent * qb.exponent) * inv_ze;
+        const double dx = P.center[0] - Q.center[0];
+        const double dy = P.center[1] - Q.center[1];
+        const double dz = P.center[2] - Q.center[2];
+        const double T = rho * (dx * dx + dy * dy + dz * dz);
+        double f0 = 0.0;
+        double f_tmp = 0.0;
+        if (has_full) {
+            eval_boys_df(T, 0, &f_tmp);
+            f0 += full_scale * f_tmp;
+        }
+        if (has_lr) {
+            const double theta2 = omega2 / (omega2 + rho);
+            eval_boys_df(theta2 * T, 0, &f_tmp);
+            f0 += (erf_scale * std::sqrt(theta2)) * f_tmp;
+        }
+        const double pref =
+            kTwoPi52 * (pa.coefficient * invP) * (qb.coefficient * invQ) * std::sqrt(inv_ze);
+        blk.dst[0] = blk.scale * pref * f0;
+        return true;
+    }
+
+    const auto& shP = single_center_hermite_shell(P.l, config.axis_modes[0]);
+    const auto& shQ = single_center_hermite_shell(Q.l, config.axis_modes[2]);
+    if (shP.num_sp != 1 || shQ.num_sp != 1) return false;
+    const int nSlotP = static_cast<int>(shP.tuv_slots.size());
+    const int nSlotQ = static_cast<int>(shQ.tuv_slots.size());
+    const int dimP = shP.dim_out;
+    const int dimQ = shQ.dim_out;
+    if (nSlotP > 48 || nSlotQ > 48 || dimQ > 20) return false;
+
+    if (blk.dst == nullptr) return true;
+    const std::size_t out_size = static_cast<std::size_t>(dimP) * dimQ;
+    if (std::abs(pa.coefficient) < config.precision ||
+        std::abs(qb.coefficient) < config.precision ||
+        blk.scale == 0.0) {
+        std::fill_n(blk.dst, out_size, 0.0);
+        return true;
+    }
+
+    double full_scale = config.full_scale;
+    double erf_scale = config.erf_scale;
+    double omega = config.omega;
+    const bool plain_coul = (erf_scale == 0.0 && full_scale == 1.0);
+    const double omega2 = plain_coul ? 0.0 : normalize_rsh_scales(full_scale, erf_scale, omega);
+    const bool has_full = (full_scale != 0.0);
+    const bool has_lr = (erf_scale != 0.0 && omega2 > 0.0);
+    if (!has_full && !has_lr) {
+        std::fill_n(blk.dst, out_size, 0.0);
+        return true;
+    }
+
+    const double invP = (P.single_prim_inv_exp > 0.0) ? P.single_prim_inv_exp : (1.0 / pa.exponent);
+    const double invQ = (Q.single_prim_inv_exp > 0.0) ? Q.single_prim_inv_exp : (1.0 / qb.exponent);
+    const double prefP = pow_half_inv(pa.coefficient, invP, shP.min_sp);
+    const double prefQ = pow_half_inv(qb.coefficient, invQ, shQ.min_sp);
+    const double inv_ze = 1.0 / (pa.exponent + qb.exponent);
+    const double rho = (pa.exponent * qb.exponent) * inv_ze;
+    const double PQ[3] = {
+        P.center[0] - Q.center[0],
+        P.center[1] - Q.center[1],
+        P.center[2] - Q.center[2],
+    };
+    const double T = rho * (PQ[0] * PQ[0] + PQ[1] * PQ[1] + PQ[2] * PQ[2]);
+    const double base_pref = kTwoPi52 * prefP * prefQ * std::sqrt(inv_ze);
+
+    double G[kBoysMaxM + 1];
+    if (plain_coul) [[likely]] {
+        eval_boys_df(T, L, G);
+    } else {
+        for (int m = 0; m <= L; ++m) G[m] = 0.0;
+        double F_tmp[kBoysMaxM + 1];
+        if (has_full) {
+            eval_boys_df(T, L, F_tmp);
+            for (int m = 0; m <= L; ++m) G[m] += full_scale * F_tmp[m];
+        }
+        if (has_lr) {
+            const double theta2 = omega2 / (omega2 + rho);
+            eval_boys_df(theta2 * T, L, F_tmp);
+            double s = erf_scale * std::sqrt(theta2);
+            for (int m = 0; m <= L; ++m) {
+                G[m] += s * F_tmp[m];
+                s *= theta2;
+            }
+        }
+    }
+    double fac = base_pref;
+    const double neg2r = -2.0 * rho;
+    for (int m = 0; m <= L; ++m) {
+        G[m] *= fac;
+        fac *= neg2r;
+    }
+
+    const auto& H = df2c_hermite_tables();
+    double r_a[kMaxDfSimdHermite];
+    double r_b[kMaxDfSimdHermite];
+    const double* __restrict__ R = build_df2c_hermite_scalar(L, G, PQ, H, r_a, r_b);
+
+    const int* __restrict__ p_rptr = shP.row_ptr.data();
+    const unsigned short* __restrict__ p_slot = shP.col_slot.data();
+    const double* __restrict__ p_bcoef = shP.bra_coef.data();
+    const int* __restrict__ q_rptr = shQ.row_ptr.data();
+    const unsigned short* __restrict__ q_slot = shQ.col_slot.data();
+    const double* __restrict__ q_kcoef = shQ.ket_coef.data();
+    const auto* __restrict__ p_slots = shP.tuv_slots.data();
+    const auto* __restrict__ q_slots = shQ.tuv_slots.data();
+    const short* __restrict__ H_flat = &H.index[blk.dt][blk.du][blk.dv];
+
+    double mid_buf[48 * 20];
+    Vec4d ket_v4[48];
+    double ket_s[48];
+
+    int sp = 0;
+    for (; sp + 4 <= nSlotP; sp += 4) {
+        const short* __restrict__ h0 = H_flat + p_slots[sp + 0].h_off;
+        const short* __restrict__ h1 = H_flat + p_slots[sp + 1].h_off;
+        const short* __restrict__ h2 = H_flat + p_slots[sp + 2].h_off;
+        const short* __restrict__ h3 = H_flat + p_slots[sp + 3].h_off;
+        for (int sq = 0; sq < nSlotQ; ++sq) {
+            const unsigned int qoff = q_slots[sq].h_off;
+            ket_v4[sq] = Vec4d::make(R[h0[qoff]], R[h1[qoff]], R[h2[qoff]], R[h3[qoff]]);
+        }
+        double* __restrict__ m0 = mid_buf + static_cast<std::size_t>(sp + 0) * dimQ;
+        double* __restrict__ m1 = mid_buf + static_cast<std::size_t>(sp + 1) * dimQ;
+        double* __restrict__ m2 = mid_buf + static_cast<std::size_t>(sp + 2) * dimQ;
+        double* __restrict__ m3 = mid_buf + static_cast<std::size_t>(sp + 3) * dimQ;
+        for (int rq = 0; rq < dimQ; ++rq) {
+            const int kb = q_rptr[rq];
+            const int ke = q_rptr[rq + 1];
+            Vec4d acc(0.0);
+            for (int k = kb; k < ke; ++k) {
+                acc = vec4_fmadd(Vec4d(q_kcoef[k]), ket_v4[q_slot[k]], acc);
+            }
+            alignas(32) double lanes[4];
+            acc.store(lanes);
+            m0[rq] = lanes[0];
+            m1[rq] = lanes[1];
+            m2[rq] = lanes[2];
+            m3[rq] = lanes[3];
+        }
+    }
+    for (; sp < nSlotP; ++sp) {
+        const short* __restrict__ h0 = H_flat + p_slots[sp].h_off;
+        for (int sq = 0; sq < nSlotQ; ++sq) {
+            ket_s[sq] = R[h0[q_slots[sq].h_off]];
+        }
+        double* __restrict__ mrow = mid_buf + static_cast<std::size_t>(sp) * dimQ;
+        for (int rq = 0; rq < dimQ; ++rq) {
+            double acc = 0.0;
+            const int ke = q_rptr[rq + 1];
+            for (int k = q_rptr[rq]; k < ke; ++k) {
+                acc += q_kcoef[k] * ket_s[q_slot[k]];
+            }
+            mrow[rq] = acc;
+        }
+    }
+
+    double* __restrict__ dst = blk.dst;
+    const double bscale = blk.scale;
+    for (int rp = 0; rp < dimP; ++rp) {
+        double* __restrict__ drow = dst + static_cast<std::size_t>(rp) * dimQ;
+        const int kb = p_rptr[rp];
+        const int ke = p_rptr[rp + 1];
+        if (kb == ke) {
+            for (int rq = 0; rq < dimQ; ++rq) drow[rq] = 0.0;
+            continue;
+        }
+        const double c0 = bscale * p_bcoef[kb];
+        const double* __restrict__ m0 = mid_buf + static_cast<std::size_t>(p_slot[kb]) * dimQ;
+        int rq = 0;
+        if (dimQ >= 4) {
+            const Vec4d vc0(c0);
+            for (; rq + 4 <= dimQ; rq += 4) {
+                Vec4d acc = vc0 * Vec4d::loadu(m0 + rq);
+                for (int k = kb + 1; k < ke; ++k) {
+                    const Vec4d vck(bscale * p_bcoef[k]);
+                    const double* __restrict__ mk =
+                        mid_buf + static_cast<std::size_t>(p_slot[k]) * dimQ;
+                    acc = vec4_fmadd(vck, Vec4d::loadu(mk + rq), acc);
+                }
+                acc.storeu(drow + rq);
+            }
+        }
+        for (; rq < dimQ; ++rq) {
+            double acc = c0 * m0[rq];
+            for (int k = kb + 1; k < ke; ++k) {
+                acc += (bscale * p_bcoef[k]) *
+                       mid_buf[static_cast<std::size_t>(p_slot[k]) * dimQ + rq];
+            }
+            drow[rq] = acc;
+        }
+    }
+    return true;
+}
+
+// Lean-stack (< 22 KiB) fast path for uncontracted 1x1 harmonic DF 2-centre
+// d1/d2 blocks (`nblocks >= 2`, `L <= kBoysMaxM`, `single_sp == true`).
+bool try_df2c_uncontracted_multi_fast(
+    const QuartetConfig& config,
+    const md_eri::Shell& P,
+    const md_eri::Shell& Q,
+    int deriv_order,
+    const Df2cShiftBlock* blocks,
+    int nblocks)
+{
+    if (nblocks < 2 || nblocks > 24 || config.kernel != nullptr ||
+        P.primitives.size() != 1u || Q.primitives.size() != 1u) {
+        return false;
+    }
+    const int L = P.l + Q.l + deriv_order;
+    if (L < 0 || L > kBoysMaxM) return false;
+
+    for (int b = 1; b < nblocks; ++b) {
+        if (blocks[b].dst == nullptr) continue;
+        for (int b0 = 0; b0 < b; ++b0) {
+            if (blocks[b0].dst == blocks[b].dst) return false;
+        }
+    }
+
+    const auto& pa = P.primitives[0];
+    const auto& qb = Q.primitives[0];
+    if (!(pa.exponent > 0.0) || !(qb.exponent > 0.0)) return false;
+
+    const auto& shP = single_center_hermite_shell(P.l, config.axis_modes[0]);
+    const auto& shQ = single_center_hermite_shell(Q.l, config.axis_modes[2]);
+    if (shP.num_sp != 1 || shQ.num_sp != 1) return false;
+    const int nSlotP = static_cast<int>(shP.tuv_slots.size());
+    const int nSlotQ = static_cast<int>(shQ.tuv_slots.size());
+    const int dimP = shP.dim_out;
+    const int dimQ = shQ.dim_out;
+    const std::size_t mid_sz = static_cast<std::size_t>(nSlotP) * dimQ;
+    if (nSlotP > 48 || nSlotQ > 48 || mid_sz > 640u) return false;
+
+    const std::size_t out_size = static_cast<std::size_t>(dimP) * dimQ;
+    if (std::abs(pa.coefficient) < config.precision ||
+        std::abs(qb.coefficient) < config.precision) {
+        for (int b = 0; b < nblocks; ++b) {
+            if (blocks[b].dst != nullptr) std::fill_n(blocks[b].dst, out_size, 0.0);
+        }
+        return true;
+    }
+
+    double full_scale = config.full_scale;
+    double erf_scale = config.erf_scale;
+    double omega = config.omega;
+    const bool plain_coul = (erf_scale == 0.0 && full_scale == 1.0);
+    const double omega2 = plain_coul ? 0.0 : normalize_rsh_scales(full_scale, erf_scale, omega);
+    const bool has_full = (full_scale != 0.0);
+    const bool has_lr = (erf_scale != 0.0 && omega2 > 0.0);
+    if (!has_full && !has_lr) {
+        for (int b = 0; b < nblocks; ++b) {
+            if (blocks[b].dst != nullptr) std::fill_n(blocks[b].dst, out_size, 0.0);
+        }
+        return true;
+    }
+
+    int uniq_idx[24]{};
+    int n_uniq = 0;
+    int dup_blk[24]{};
+    int dup_src[24]{};
+    int n_dup = 0;
+    for (int b = 0; b < nblocks; ++b) {
+        const auto& blk = blocks[b];
+        if (blk.dst == nullptr) continue;
+        if (blk.scale == 0.0) {
+            std::fill_n(blk.dst, out_size, 0.0);
+            continue;
+        }
+        int found = -1;
+        for (int u = 0; u < n_uniq; ++u) {
+            const auto& ub = blocks[uniq_idx[u]];
+            if (ub.dt == blk.dt && ub.du == blk.du && ub.dv == blk.dv) {
+                found = uniq_idx[u];
+                break;
+            }
+        }
+        if (found >= 0) {
+            dup_blk[n_dup] = b;
+            dup_src[n_dup] = found;
+            ++n_dup;
+        } else {
+            uniq_idx[n_uniq++] = b;
+        }
+    }
+    if (n_uniq == 0) return true;
+    if (n_uniq == 1) {
+        if (!try_df2c_uncontracted_d0_fast(config, P, Q, blocks[uniq_idx[0]])) return false;
+        for (int d = 0; d < n_dup; ++d) {
+            const auto& blk = blocks[dup_blk[d]];
+            const auto& ref = blocks[dup_src[d]];
+            const double ratio = blk.scale / ref.scale;
+            for (std::size_t k = 0; k < out_size; ++k) blk.dst[k] = ratio * ref.dst[k];
+        }
+        return true;
+    }
+
+    const double invP = (P.single_prim_inv_exp > 0.0) ? P.single_prim_inv_exp : (1.0 / pa.exponent);
+    const double invQ = (Q.single_prim_inv_exp > 0.0) ? Q.single_prim_inv_exp : (1.0 / qb.exponent);
+    const double prefP = pow_half_inv(pa.coefficient, invP, shP.min_sp);
+    const double prefQ = pow_half_inv(qb.coefficient, invQ, shQ.min_sp);
+    const double inv_ze = 1.0 / (pa.exponent + qb.exponent);
+    const double rho = (pa.exponent * qb.exponent) * inv_ze;
+    const double PQ[3] = {
+        P.center[0] - Q.center[0],
+        P.center[1] - Q.center[1],
+        P.center[2] - Q.center[2],
+    };
+    const double T = rho * (PQ[0] * PQ[0] + PQ[1] * PQ[1] + PQ[2] * PQ[2]);
+    const double base_pref = kTwoPi52 * prefP * prefQ * std::sqrt(inv_ze);
+
+    double G[kBoysMaxM + 1];
+    if (plain_coul) [[likely]] {
+        eval_boys_df(T, L, G);
+    } else {
+        for (int m = 0; m <= L; ++m) G[m] = 0.0;
+        double F_tmp[kBoysMaxM + 1];
+        if (has_full) {
+            eval_boys_df(T, L, F_tmp);
+            for (int m = 0; m <= L; ++m) G[m] += full_scale * F_tmp[m];
+        }
+        if (has_lr) {
+            const double theta2 = omega2 / (omega2 + rho);
+            eval_boys_df(theta2 * T, L, F_tmp);
+            double s = erf_scale * std::sqrt(theta2);
+            for (int m = 0; m <= L; ++m) {
+                G[m] += s * F_tmp[m];
+                s *= theta2;
+            }
+        }
+    }
+    double fac = base_pref;
+    const double neg2r = -2.0 * rho;
+    for (int m = 0; m <= L; ++m) {
+        G[m] *= fac;
+        fac *= neg2r;
+    }
+
+    const auto& H = df2c_hermite_tables();
+    double r_a[kMaxDfSimdHermite];
+    double r_b[kMaxDfSimdHermite];
+    const double* __restrict__ R = build_df2c_hermite_scalar(L, G, PQ, H, r_a, r_b);
+
+    const int* __restrict__ p_rptr = shP.row_ptr.data();
+    const unsigned short* __restrict__ p_slot = shP.col_slot.data();
+    const double* __restrict__ p_bcoef = shP.bra_coef.data();
+    const int* __restrict__ q_rptr = shQ.row_ptr.data();
+    const unsigned short* __restrict__ q_slot = shQ.col_slot.data();
+    const double* __restrict__ q_kcoef = shQ.ket_coef.data();
+    const auto* __restrict__ p_slots = shP.tuv_slots.data();
+    const auto* __restrict__ q_slots = shQ.tuv_slots.data();
+
+    Vec4d mid_v[640];
+    Vec4d ket_v[48];
+
+    for (int u0 = 0; u0 < n_uniq; u0 += 4) {
+        const int clen = std::min(4, n_uniq - u0);
+        const Df2cShiftBlock* cb[4];
+        alignas(32) double sc_arr[4]{};
+        const short* h_blk[4];
+        for (int l = 0; l < 4; ++l) {
+            const int bi = uniq_idx[u0 + (l < clen ? l : 0)];
+            cb[l] = &blocks[bi];
+            sc_arr[l] = (l < clen) ? cb[l]->scale : 0.0;
+            h_blk[l] = &H.index[cb[l]->dt][cb[l]->du][cb[l]->dv];
+        }
+        const Vec4d scale_v = Vec4d::load(sc_arr);
+
+        for (int sp = 0; sp < nSlotP; ++sp) {
+            const unsigned int poff = p_slots[sp].h_off;
+            const short* __restrict__ hp0 = h_blk[0] + poff;
+            const short* __restrict__ hp1 = h_blk[1] + poff;
+            const short* __restrict__ hp2 = h_blk[2] + poff;
+            const short* __restrict__ hp3 = h_blk[3] + poff;
+            for (int sq = 0; sq < nSlotQ; ++sq) {
+                const unsigned int qoff = q_slots[sq].h_off;
+                ket_v[sq] = Vec4d::make(R[hp0[qoff]], R[hp1[qoff]], R[hp2[qoff]], R[hp3[qoff]]);
+            }
+            Vec4d* __restrict__ mrow = mid_v + static_cast<std::size_t>(sp) * dimQ;
+            for (int rq = 0; rq < dimQ; ++rq) {
+                Vec4d acc(0.0);
+                const int ke = q_rptr[rq + 1];
+                for (int k = q_rptr[rq]; k < ke; ++k) {
+                    acc = vec4_fmadd(Vec4d(q_kcoef[k]), ket_v[q_slot[k]], acc);
+                }
+                mrow[rq] = acc;
+            }
+        }
+
+        for (int rp = 0; rp < dimP; ++rp) {
+            const int kb = p_rptr[rp];
+            const int ke = p_rptr[rp + 1];
+            const std::size_t roff = static_cast<std::size_t>(rp) * dimQ;
+            if (kb == ke) {
+                for (int l = 0; l < clen; ++l) std::fill_n(cb[l]->dst + roff, dimQ, 0.0);
+                continue;
+            }
+            for (int rq = 0; rq < dimQ; ++rq) {
+                Vec4d acc = Vec4d(p_bcoef[kb]) * mid_v[static_cast<std::size_t>(p_slot[kb]) * dimQ + rq];
+                for (int k = kb + 1; k < ke; ++k) {
+                    acc = vec4_fmadd(Vec4d(p_bcoef[k]),
+                                     mid_v[static_cast<std::size_t>(p_slot[k]) * dimQ + rq], acc);
+                }
+                alignas(32) double vals[4];
+                (acc * scale_v).store(vals);
+                for (int l = 0; l < clen; ++l) {
+                    cb[l]->dst[roff + static_cast<std::size_t>(rq)] = vals[l];
+                }
+            }
+        }
+    }
+
+    for (int d = 0; d < n_dup; ++d) {
+        const auto& blk = blocks[dup_blk[d]];
+        const auto& ref = blocks[dup_src[d]];
+        double* __restrict__ dst = blk.dst;
+        const double* __restrict__ src = ref.dst;
+        const double ratio = blk.scale / ref.scale;
+        if (ratio == 1.0) {
+            std::memcpy(dst, src, out_size * sizeof(double));
+        } else if (ratio == -1.0) {
+            for (std::size_t k = 0; k < out_size; ++k) dst[k] = -src[k];
+        } else {
+            for (std::size_t k = 0; k < out_size; ++k) dst[k] = ratio * src[k];
+        }
+    }
+    return true;
+}
+
+PHMD_NOINLINE void compute_df_2center_blocks_general(
     const QuartetConfig& config,
     const md_eri::Shell& P,
     const md_eri::Shell& Q,
@@ -843,6 +1332,39 @@ void compute_df_2center_blocks(
     }
 }
 
+}  // namespace
+
+void compute_df_2center_blocks(
+    const QuartetConfig& config,
+    const md_eri::Shell& P,
+    const md_eri::Shell& Q,
+    int deriv_order,
+    const Df2cShiftBlock* blocks,
+    int nblocks)
+{
+    if (nblocks <= 0) return;
+    if (P.l >= 0 && P.l <= kGeneralMaxL && Q.l >= 0 && Q.l <= kGeneralMaxL && deriv_order >= 0)
+        [[likely]] {
+        if (nblocks == 1 && deriv_order == (blocks[0].dt + blocks[0].du + blocks[0].dv)) {
+            if (try_df2c_uncontracted_d0_fast(config, P, Q, blocks[0])) return;
+        } else if (nblocks >= 2) {
+            bool shifts_bounded = true;
+            for (int b = 0; b < nblocks; ++b) {
+                if (blocks[b].dt < 0 || blocks[b].du < 0 || blocks[b].dv < 0 ||
+                    blocks[b].dt + blocks[b].du + blocks[b].dv > deriv_order) {
+                    shifts_bounded = false;
+                    break;
+                }
+            }
+            if (shifts_bounded &&
+                try_df2c_uncontracted_multi_fast(config, P, Q, deriv_order, blocks, nblocks)) {
+                return;
+            }
+        }
+    }
+    compute_df_2center_blocks_general(config, P, Q, deriv_order, blocks, nblocks);
+}
+
 namespace {
 
 struct Df3cScratch {
@@ -928,6 +1450,107 @@ void compute_df_3center(
     }
 
     Df3cScratch& scr = df3c_scratch();
+    const auto& H = df2c_hermite_tables();
+    const int nh_P = num_tetrahedral_hermite(lP);
+    const int nh_tot = num_tetrahedral_hermite(L);
+
+    // Fast path for (P | s, s): reuses cached Rys primitive pairs for (s_i, s_j)
+    // and accumulates Vec4d Hermite integrals directly without E-table building
+    // or 3-stage ket contraction.
+    if (li == 0 && lj == 0 && L <= kBoysMaxM) {
+        rys_pool_cache().begin();
+        const std::span<const RysPairWork> kpairs = rys_pool(s_i, s_j, config.precision);
+        if (kpairs.empty()) {
+            std::fill_n(out, out_size, 0.0);
+            return;
+        }
+        const double P0 = P.center[0], P1 = P.center[1], P2 = P.center[2];
+        Vec4d r_va[kMaxDfSimdHermite];
+        Vec4d r_vb[kMaxDfSimdHermite];
+        Vec4d y_acc_v[kMaxDfSimdHermite];
+        double y_slots_ss[kMaxDfSlots]{};
+
+        for (int ip = 0; ip < nP; ++ip) {
+            const auto& pp = p_list[ip];
+            const double p_exp = pp.exp;
+            const double p_pref = pp.pref_sp0;
+            for (int h = 0; h < nh_P; ++h) y_acc_v[h] = Vec4d(0.0);
+
+            for (std::size_t ik0 = 0; ik0 < kpairs.size(); ik0 += 4) {
+                const int nvalid = static_cast<int>(std::min<std::size_t>(4, kpairs.size() - ik0));
+                alignas(32) double rho_arr[4];
+                alignas(32) double T_arr[4];
+                alignas(32) double scale_arr[4];
+                alignas(32) double pq_arr[3][4];
+
+                for (int lane = 0; lane < 4; ++lane) {
+                    const auto& kp = kpairs[ik0 + static_cast<std::size_t>(lane < nvalid ? lane : 0)];
+                    const double q = kp.pair.zeta;
+                    const double inv_pq = 1.0 / (p_exp + q);
+                    const double rho = p_exp * q * inv_pq;
+                    const double dx = P0 - kp.pair.center[0];
+                    const double dy = P1 - kp.pair.center[1];
+                    const double dz = P2 - kp.pair.center[2];
+                    rho_arr[lane] = rho;
+                    T_arr[lane] = rho * (dx * dx + dy * dy + dz * dz);
+                    pq_arr[0][lane] = dx;
+                    pq_arr[1][lane] = dy;
+                    pq_arr[2][lane] = dz;
+                    scale_arr[lane] =
+                        (lane < nvalid)
+                            ? (kTwoPi52 * p_pref * (kp.coef * kp.pair.exp_scale / q) *
+                               std::sqrt(inv_pq))
+                            : 0.0;
+                }
+
+                const Vec4d rho_v = Vec4d::load(rho_arr);
+                const Vec4d T_v = Vec4d::load(T_arr);
+                const Vec4d pref_v = Vec4d::load(scale_arr);
+                Vec4d G_v[kBoysMaxM + 1];
+                if (has_kernel) {
+                    const Vec4d neg2r_v = Vec4d(-2.0) * rho_v;
+                    kernel_core_integrals_phmd4(*config.kernel, rho_v, T_v, L, G_v);
+                    Vec4d fac = pref_v;
+                    for (int m = 0; m <= L; ++m) {
+                        G_v[m] *= fac;
+                        fac *= neg2r_v;
+                    }
+                } else {
+                    eval_rsh_boys_scaled_vec4(
+                        L, rho_v, T_v, pref_v,
+                        has_full, full_scale, has_lr, erf_scale, omega2, G_v);
+                }
+                const Vec4d pq_v[3] = {
+                    Vec4d::load(pq_arr[0]),
+                    Vec4d::load(pq_arr[1]),
+                    Vec4d::load(pq_arr[2]),
+                };
+                Vec4d* cur_v = eval_tetrahedral_hermite_r(L, H, G_v, pq_v, r_va, r_vb);
+                for (int h = 0; h < nh_P; ++h) y_acc_v[h] += cur_v[h];
+            }
+
+            double y_h[kMaxDfSimdHermite];
+            for (int h = 0; h < nh_P; ++h) y_h[h] = hsum(y_acc_v[h]);
+            for (int sp = 0; sp < nSlotP; ++sp) {
+                const auto& tp = shP.tuv_slots[static_cast<std::size_t>(sp)];
+                y_slots_ss[sp] += pp.rel_pow[tp.sp_idx] * y_h[H.index[tp.t][tp.u][tp.v]];
+            }
+        }
+
+        const int* __restrict__ p_rptr = shP.row_ptr.data();
+        const unsigned short* __restrict__ p_slot = shP.col_slot.data();
+        const double* __restrict__ p_bcoef = shP.bra_coef.data();
+        for (int rp = 0; rp < dimP; ++rp) {
+            double acc = 0.0;
+            const int ke = p_rptr[rp + 1];
+            for (int k = p_rptr[rp]; k < ke; ++k) {
+                acc += p_bcoef[k] * y_slots_ss[p_slot[k]];
+            }
+            out[rp] = config.prescale * acc;
+        }
+        return;
+    }
+
     build_hermite_pair_expansion(
         s_i, s_j, config.precision,
         /*keep_unsigned_e=*/false, /*reject_zero_exp_sum=*/false, scr.ket);
@@ -935,10 +1558,6 @@ void compute_df_3center(
         std::fill_n(out, out_size, 0.0);
         return;
     }
-
-    const auto& H = df2c_hermite_tables();
-    const int nh_P = num_tetrahedral_hermite(lP);
-    const int nh_tot = num_tetrahedral_hermite(L);
     const std::size_t n_ij_cart =
         static_cast<std::size_t>(ncart(li)) * static_cast<std::size_t>(ncart(lj));
 

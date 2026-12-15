@@ -53,4 +53,14 @@ void compute_overlap_3c(
     const Overlap3cParams& params,
     double* out);
 
+// Same as `compute_overlap_3c` when `deriv_order` and shell angular momenta /
+// primitive finiteness & positivity have already been validated by the caller.
+void compute_overlap_3c_validated(
+    int deriv_order,
+    const md_eri::Shell& a,
+    const md_eri::Shell& b,
+    const md_eri::Shell& c,
+    const Overlap3cParams& params,
+    double* out);
+
 }  // namespace libaoint::engine

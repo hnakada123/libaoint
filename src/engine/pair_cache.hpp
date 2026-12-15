@@ -521,9 +521,54 @@ inline std::span<const PrimPairD> phmd_pool(
 }
 
 PrimitivePairCache<RysPairWork>& rys_pool_cache();
-std::span<const RysPairWork> rys_pool(
+std::span<const RysPairWork> rys_pool_cached(
     const md_eri::Shell& s1, const md_eri::Shell& s2,
     double precision);
+
+inline std::span<const RysPairWork> rys_pool(
+    const md_eri::Shell& s1, const md_eri::Shell& s2,
+    double precision)
+{
+    if (s1.primitives.size() == 1u && s2.primitives.size() == 1u) {
+        const auto& pa = s1.primitives[0];
+        const auto& pb = s2.primitives[0];
+        const double dx = s1.center[0] - s2.center[0];
+        const double dy = s1.center[1] - s2.center[1];
+        const double dz = s1.center[2] - s2.center[2];
+        const double ab2 = dx * dx + dy * dy + dz * dz;
+        const double c_prod = pa.coefficient * pb.coefficient;
+        const double zeta = pa.exponent + pb.exponent;
+        if (!(zeta > 0.0)) return {};
+        if (ab2 == 0.0) {
+            if (!(std::abs(c_prod) >= precision)) return {};
+            RysPairWork* w = rys_pool_cache().alloc_tiny_pair();
+            w->coef = c_prod;
+            w->ex1 = pa.exponent;
+            w->ex2 = pb.exponent;
+            w->pair.zeta = zeta;
+            w->pair.exp_scale = 1.0;
+            w->pair.center[0] = s1.center[0];
+            w->pair.center[1] = s1.center[1];
+            w->pair.center[2] = s1.center[2];
+            return {w, 1u};
+        }
+        const double inv_z = 1.0 / zeta;
+        const double ea = pa.exponent * pb.exponent * inv_z * ab2;
+        const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
+        if (!(std::abs(c_prod) * exp_ab >= precision)) return {};
+        RysPairWork* w = rys_pool_cache().alloc_tiny_pair();
+        w->coef = c_prod;
+        w->ex1 = pa.exponent;
+        w->ex2 = pb.exponent;
+        w->pair.zeta = zeta;
+        w->pair.exp_scale = exp_ab;
+        w->pair.center[0] = (pa.exponent * s1.center[0] + pb.exponent * s2.center[0]) * inv_z;
+        w->pair.center[1] = (pa.exponent * s1.center[1] + pb.exponent * s2.center[1]) * inv_z;
+        w->pair.center[2] = (pa.exponent * s1.center[2] + pb.exponent * s2.center[2]) * inv_z;
+        return {w, 1u};
+    }
+    return rys_pool_cached(s1, s2, precision);
+}
 
 void clear_thread_pair_caches() noexcept;
 

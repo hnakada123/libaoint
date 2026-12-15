@@ -18,7 +18,7 @@ inline bool use_ph_direct_rys(int la, int lb, int lc, int ld) noexcept
 {
     const int lmax = std::max(std::max(la, lb), std::max(lc, ld));
     const int lsum = la + lb + lc + ld;
-    return lmax <= md_eri::kMaxAngularMomentum && (lmax >= 3 || lsum >= 6);
+    return lmax <= kGeneralMaxL && (lsum / 2 + 1) <= rys::N_RYS_MAX && (lmax >= 3 || lsum >= 6);
 }
 
 // Returns true when `kernel` consists purely of 1-root-per-term separable
