@@ -1189,6 +1189,448 @@ void test_workspace_and_evaluator_value_lifecycle()
         "set_schwarz_bounds rejects missing auxiliary basis on DF Evaluator");
 }
 
+void test_compute3c_batch_and_direct_contractions()
+{
+    using namespace libaoint;
+    libaoint_test::Stats stats;
+    const auto mol = make_test_molecule();
+
+    // Build an orbital basis (up to f so d2 is valid for all shells) + a realistic DF
+    // auxiliary basis with runs of 5 same-(atom, l, mode) 1-primitive fitting shells
+    // (exercising 4-lane + tail `compute_df_3center_aux_batch_d0`) mixed with contracted
+    // and Cartesian fitting shells.
+    std::vector<Shell> obs_shells;
+    std::vector<int> obs_atoms;
+    for (std::size_t idx = 0; idx < mol.shells.size(); ++idx) {
+        if (mol.shells[idx].contr[0].l <= 3) {
+            obs_shells.push_back(mol.shells[idx]);
+            obs_atoms.push_back(mol.shell2atom[idx]);
+        }
+    }
+    // Add a 3-primitive s and p shell so ket pairs have 3*3 = 9 >= 8 primitive pairs (Vec8d Rys!)
+    {
+        const auto& a1 = mol.atoms[1];
+        obs_shells.emplace_back(
+            svector<double>{12.0, 2.5, 0.55},
+            svector<Shell::Contraction>{{1, true, svector<double>{0.2, 0.5, 0.45}}},
+            std::array<double, 3>{{a1.x, a1.y, a1.z}});
+        obs_atoms.push_back(1);
+    }
+    const BasisContext obs(obs_shells, obs_atoms);
+
+    std::vector<Shell> df_shells;
+    std::vector<int> df_atoms;
+    auto push_df = [&](int atom, int l, bool pure, std::initializer_list<double> a,
+                       std::initializer_list<double> c) {
+        const auto& at = mol.atoms[static_cast<std::size_t>(atom)];
+        df_shells.emplace_back(
+            svector<double>(a),
+            svector<Shell::Contraction>{{l, pure, svector<double>(c)}},
+            std::array<double, 3>{{at.x, at.y, at.z}});
+        df_atoms.push_back(atom);
+    };
+    // Run of 5 pure-d single-prim fitting shells on atom 0 + run of 4 pure-g single-prim fitting shells
+    for (double alpha : {3.6, 1.8, 0.9, 0.45, 0.22}) push_df(0, 2, true, {alpha}, {1.0});
+    for (double alpha : {2.4, 1.2, 0.6, 0.3}) push_df(0, 4, true, {alpha}, {1.0});
+    // Contracted s + Cartesian d + run of 3 pure-f single-prim fitting shells on atom 1
+    push_df(1, 0, false, {5.0, 1.2}, {0.4, 0.7});
+    push_df(1, 2, false, {1.1}, {1.0});
+    for (double alpha : {2.2, 1.0, 0.48}) push_df(1, 3, true, {alpha}, {1.0});
+    // Distant fitting shell on a far point for Schwarz screening verification
+    df_shells.emplace_back(
+        svector<double>{2.0},
+        svector<Shell::Contraction>{{1, true, svector<double>{1.0}}},
+        std::array<double, 3>{{45.0, 0.0, 0.0}});
+    df_atoms.push_back(2);
+    const BasisContext aux(df_shells, df_atoms);
+
+    const SchwarzBounds sb_df(obs, aux, Operator::coulomb, 2);
+    Workspace ws;
+
+    // 1. `Evaluator::compute3c_batch`: d0, d1, d2, xs_xx & xx_xs, coulomb & erf_coulomb, screening
+    for (int d : {0, 1, 2}) {
+        for (bool is_erf : {false, true}) {
+            if (is_erf && d == 2) continue;
+            Evaluator ev_xs = is_erf
+                ? Evaluator(aux, obs, Operator::erf_coulomb, d, 0.0, 0.45, BraKet::xs_xx)
+                : Evaluator(aux, obs, Operator::coulomb, d, 0.0, Engine::default_parameters{}, BraKet::xs_xx);
+            Evaluator ev_xx = is_erf
+                ? Evaluator(obs, aux, Operator::erf_coulomb, d, 0.0, 0.45, BraKet::xx_xs)
+                : Evaluator(obs, aux, Operator::coulomb, d, 0.0, Engine::default_parameters{}, BraKet::xx_xs);
+            ev_xs.prescale_by(1.15);
+            ev_xx.prescale_by(1.15);
+            if (!is_erf) {
+                ev_xs.set_schwarz_bounds(&sb_df);
+                ev_xx.set_schwarz_bounds(&sb_df);
+            }
+
+            std::size_t tot_elems = 0;
+            for (int p = 0; p < aux.nshells(); ++p) {
+                tot_elems += ev_xs.nshellsets() * aux.shell_size(p) *
+                             obs.max_shell_size() * obs.max_shell_size();
+            }
+            std::vector<double> batch_xs(tot_elems, 0.0), batch_xx(tot_elems, 0.0);
+            std::vector<double> single_buf(ev_xs.max_buffer_size(), 0.0);
+            std::vector<std::uint8_t> flags_xs(static_cast<std::size_t>(aux.nshells()), 0);
+            std::vector<std::uint8_t> flags_xx(static_cast<std::size_t>(aux.nshells()), 0);
+
+            for (double cut : {0.0, is_erf ? 0.0 : 1.0e-7}) {
+                for (int i = 0; i < obs.nshells(); i += 3) {
+                    for (int j = 0; j <= i; j += 2) {
+                        std::fill(batch_xs.begin(), batch_xs.end(), -99.0);
+                        std::fill(batch_xx.begin(), batch_xx.end(), -99.0);
+                        const std::size_t n_xs = ev_xs.compute3c_batch(
+                            0, aux.nshells(), i, j, batch_xs.data(), ws, cut, flags_xs.data());
+                        const std::size_t n_xx = ev_xx.compute3c_batch(
+                            0, aux.nshells(), i, j, batch_xx.data(), ws, cut, flags_xx.data());
+
+                        std::size_t exp_nz_xs = 0, exp_nz_xx = 0;
+                        std::size_t off = 0;
+                        const std::size_t nsets = ev_xs.nshellsets();
+                        for (int p = 0; p < aux.nshells(); ++p) {
+                            const std::size_t tsz = ev_xs.shellset_size(p, i, j);
+                            const std::size_t chunk = nsets * tsz;
+
+                            const bool ok_xs = ev_xs.compute3c(p, i, j, single_buf.data(), ws, cut);
+                            expect((flags_xs[static_cast<std::size_t>(p)] != 0) == ok_xs,
+                                   "compute3c_batch xs_xx nonzero flag matches compute3c");
+                            if (ok_xs) {
+                                ++exp_nz_xs;
+                                for (std::size_t m = 0; m < chunk; ++m) {
+                                    stats.check(batch_xs[off + m], single_buf[m], 1e-13, 1e-13,
+                                                "compute3c_batch xs_xx matches compute3c");
+                                }
+                            } else {
+                                for (std::size_t m = 0; m < chunk; ++m) {
+                                    expect(batch_xs[off + m] == 0.0,
+                                           "compute3c_batch xs_xx zeroes screened shell");
+                                }
+                            }
+
+                            const bool ok_xx = ev_xx.compute3c(i, j, p, single_buf.data(), ws, cut);
+                            expect((flags_xx[static_cast<std::size_t>(p)] != 0) == ok_xx,
+                                   "compute3c_batch xx_xs nonzero flag matches compute3c");
+                            if (ok_xx) {
+                                ++exp_nz_xx;
+                                for (std::size_t m = 0; m < chunk; ++m) {
+                                    stats.check(batch_xx[off + m], single_buf[m], 1e-13, 1e-13,
+                                                "compute3c_batch xx_xs matches compute3c");
+                                }
+                            } else {
+                                for (std::size_t m = 0; m < chunk; ++m) {
+                                    expect(batch_xx[off + m] == 0.0,
+                                           "compute3c_batch xx_xs zeroes screened shell");
+                                }
+                            }
+                            off += chunk;
+                        }
+                        expect(n_xs == exp_nz_xs && n_xx == exp_nz_xx,
+                               "compute3c_batch return count matches");
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Direct density-matrix contractions: `contract_fock`, `contract_2body_deriv1`, `contract_2body_deriv2`
+    const std::size_t nbf = obs.nbf();
+    const int natoms = obs.natoms();
+    const std::size_t ncoord = 3u * static_cast<std::size_t>(natoms);
+
+    std::vector<double> D_sym(nbf * nbf, 0.0);
+    std::vector<double> D_gen(nbf * nbf, 0.0);
+    for (std::size_t p = 0; p < nbf; ++p) {
+        for (std::size_t q = 0; q < nbf; ++q) {
+            const double sym_val =
+                0.18 * std::cos(0.41 * static_cast<double>(p + 1) + 0.29 * static_cast<double>(q + 1)) *
+                std::cos(0.29 * static_cast<double>(p + 1) + 0.41 * static_cast<double>(q + 1));
+            // Make D_sym strictly symmetric and D_gen distinctly non-symmetric
+            const double s_pq =
+                0.15 * std::cos(0.33 * static_cast<double>((p + 1) * (q + 1))) +
+                ((p == q) ? 0.35 : 0.0);
+            D_sym[p * nbf + q] = s_pq;
+            D_gen[p * nbf + q] = sym_val + 0.07 * std::sin(0.53 * static_cast<double>(p) -
+                                                           0.19 * static_cast<double>(q));
+        }
+    }
+    for (std::size_t p = 0; p < nbf; ++p) {
+        for (std::size_t q = p + 1; q < nbf; ++q) {
+            const double avg = 0.5 * (D_sym[p * nbf + q] + D_sym[q * nbf + p]);
+            D_sym[p * nbf + q] = avg;
+            D_sym[q * nbf + p] = avg;
+        }
+    }
+
+    const SchwarzBounds sb_obs(obs, Operator::coulomb, 2);
+    const ShellBlockNorms dn_sym = compute_shell_block_norms(obs, D_sym.data());
+    const ShellBlockNorms dn_gen = compute_shell_block_norms(obs, D_gen.data());
+
+    // Brute-force full 4-index reference for J, K, E_2e, dE_2e/dR, d^2E_2e/dR^2
+    Evaluator ev0_ref(obs, Operator::coulomb, 0, 0.0);
+    Evaluator ev1_ref(obs, Operator::coulomb, 1, 0.0);
+    Evaluator ev2_ref(obs, Operator::coulomb, 2, 0.0);
+    ev0_ref.prescale_by(0.85);
+    ev1_ref.prescale_by(0.85);
+    ev2_ref.prescale_by(0.85);
+
+    for (bool use_sym : {true, false}) {
+        const std::vector<double>& D = use_sym ? D_sym : D_gen;
+        const ShellBlockNorms& dn = use_sym ? dn_sym : dn_gen;
+
+        std::vector<double> J_ref(nbf * nbf, 0.0), K_ref(nbf * nbf, 0.0);
+        std::vector<double> buf0(ev0_ref.max_buffer_size(), 0.0);
+        for (int i = 0; i < obs.nshells(); ++i) {
+            const std::size_t oi = obs.shell_bf_offset(i), ni = obs.shell_size(i);
+            for (int j = 0; j < obs.nshells(); ++j) {
+                const std::size_t oj = obs.shell_bf_offset(j), nj = obs.shell_size(j);
+                for (int k = 0; k < obs.nshells(); ++k) {
+                    const std::size_t ok = obs.shell_bf_offset(k), nk = obs.shell_size(k);
+                    for (int l = 0; l < obs.nshells(); ++l) {
+                        const std::size_t ol = obs.shell_bf_offset(l), nl = obs.shell_size(l);
+                        expect(ev0_ref.compute2(i, j, k, l, buf0.data(), ws, 0.0), "ref d0");
+                        std::size_t m = 0;
+                        for (std::size_t a = 0; a < ni; ++a) {
+                            const std::size_t mu = oi + a;
+                            for (std::size_t b = 0; b < nj; ++b) {
+                                const std::size_t nu = oj + b;
+                                for (std::size_t c = 0; c < nk; ++c) {
+                                    const std::size_t kap = ok + c;
+                                    for (std::size_t d = 0; d < nl; ++d, ++m) {
+                                        const std::size_t lam = ol + d;
+                                        const double g = buf0[m];
+                                        J_ref[mu * nbf + nu] += g * D[kap * nbf + lam];
+                                        K_ref[mu * nbf + kap] += g * D[nu * nbf + lam];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Test unscreened, Schwarz-screened, J-only, K-only, and precomputed dnorms
+        Evaluator ev0_scr(obs, Operator::coulomb, 0, 0.0);
+        ev0_scr.prescale_by(0.85);
+        ev0_scr.set_schwarz_bounds(&sb_obs);
+
+        std::vector<double> J_got(nbf * nbf, -1.0), K_got(nbf * nbf, -1.0);
+        ev0_ref.contract_fock(D.data(), J_got.data(), K_got.data(), ws, 0.0);
+        for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
+            stats.check(J_got[idx], J_ref[idx], 1e-13, 1e-13, "contract_fock exact J");
+            stats.check(K_got[idx], K_ref[idx], 1e-13, 1e-13, "contract_fock exact K");
+        }
+
+        std::vector<double> J_scr(nbf * nbf, -1.0), K_scr(nbf * nbf, -1.0);
+        ev0_scr.contract_fock(D.data(), J_scr.data(), K_scr.data(), ws, 1.0e-12, &dn);
+        for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
+            stats.check(J_scr[idx], J_ref[idx], 5e-11, 5e-11, "contract_fock DSchwarz J");
+            stats.check(K_scr[idx], K_ref[idx], 5e-11, 5e-11, "contract_fock DSchwarz K");
+        }
+
+        std::vector<double> J_only(nbf * nbf, -1.0), K_only(nbf * nbf, -1.0);
+        ev0_scr.contract_fock(D.data(), J_only.data(), nullptr, ws, 1.0e-12, &dn);
+        ev0_scr.contract_fock(D.data(), nullptr, K_only.data(), ws, 1.0e-12, &dn);
+        for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
+            stats.check(J_only[idx], J_ref[idx], 5e-11, 5e-11, "contract_fock J-only");
+            stats.check(K_only[idx], K_ref[idx], 5e-11, 5e-11, "contract_fock K-only");
+        }
+
+        // Brute-force 4-index gradient & Hessian for (j_scale = 1.0, k_scale = 0.4)
+        constexpr double j_sc = 1.0;
+        constexpr double k_sc = 0.4;
+        std::vector<double> grad_ref(ncoord, 0.0);
+        std::vector<double> hess_ref(ncoord * ncoord, 0.0);
+        std::vector<double> buf1(ev1_ref.max_buffer_size(), 0.0);
+        std::vector<double> buf2(ev2_ref.max_buffer_size(), 0.0);
+
+        auto tri12 = [](int p, int q) -> std::size_t {
+            if (p > q) std::swap(p, q);
+            return static_cast<std::size_t>(p * (23 - p) / 2 + q);
+        };
+
+        for (int i = 0; i < obs.nshells(); ++i) {
+            const std::size_t oi = obs.shell_bf_offset(i), ni = obs.shell_size(i);
+            const int ai = obs.shell_atom(i);
+            for (int j = 0; j < obs.nshells(); ++j) {
+                const std::size_t oj = obs.shell_bf_offset(j), nj = obs.shell_size(j);
+                const int aj = obs.shell_atom(j);
+                for (int k = 0; k < obs.nshells(); ++k) {
+                    const std::size_t ok = obs.shell_bf_offset(k), nk = obs.shell_size(k);
+                    const int ak = obs.shell_atom(k);
+                    for (int l = 0; l < obs.nshells(); ++l) {
+                        const std::size_t ol = obs.shell_bf_offset(l), nl = obs.shell_size(l);
+                        const int al = obs.shell_atom(l);
+                        const int at4[4] = {ai, aj, ak, al};
+                        const std::size_t nq = ni * nj * nk * nl;
+
+                        expect(ev1_ref.compute2(i, j, k, l, buf1.data(), ws, 0.0), "ref d1");
+                        expect(ev2_ref.compute2(i, j, k, l, buf2.data(), ws, 0.0), "ref d2");
+
+                        std::vector<double> wq(nq, 0.0);
+                        std::size_t m = 0;
+                        for (std::size_t a = 0; a < ni; ++a) {
+                            const std::size_t mu = oi + a;
+                            for (std::size_t b = 0; b < nj; ++b) {
+                                const std::size_t nu = oj + b;
+                                for (std::size_t c = 0; c < nk; ++c) {
+                                    const std::size_t kap = ok + c;
+                                    for (std::size_t d = 0; d < nl; ++d, ++m) {
+                                        const std::size_t lam = ol + d;
+                                        wq[m] = 0.5 * (j_sc * D[mu * nbf + nu] * D[kap * nbf + lam] -
+                                                       k_sc * D[mu * nbf + kap] * D[nu * nbf + lam]);
+                                    }
+                                }
+                            }
+                        }
+
+                        for (int c1 = 0; c1 < 12; ++c1) {
+                            const std::size_t g1 = static_cast<std::size_t>(3 * at4[c1 / 3] + (c1 % 3));
+                            const double* b1 = buf1.data() + static_cast<std::size_t>(c1) * nq;
+                            double s1 = 0.0;
+                            for (std::size_t idx = 0; idx < nq; ++idx) s1 += wq[idx] * b1[idx];
+                            grad_ref[g1] += s1;
+
+                            for (int c2 = 0; c2 < 12; ++c2) {
+                                const std::size_t g2 = static_cast<std::size_t>(3 * at4[c2 / 3] + (c2 % 3));
+                                const double* b2 = buf2.data() + tri12(c1, c2) * nq;
+                                double s2 = 0.0;
+                                for (std::size_t idx = 0; idx < nq; ++idx) s2 += wq[idx] * b2[idx];
+                                hess_ref[g1 * ncoord + g2] += s2;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Evaluator ev1_scr(obs, Operator::coulomb, 1, 0.0);
+        Evaluator ev2_scr(obs, Operator::coulomb, 2, 0.0);
+        ev1_scr.prescale_by(0.85);
+        ev2_scr.prescale_by(0.85);
+        ev1_scr.set_schwarz_bounds(&sb_obs);
+        ev2_scr.set_schwarz_bounds(&sb_obs);
+
+        std::vector<double> grad_got(ncoord, -1.0), grad_scr(ncoord, -1.0);
+        ev1_ref.contract_2body_deriv1(D.data(), grad_got.data(), ws, j_sc, k_sc, 0.0);
+        ev1_scr.contract_2body_deriv1(D.data(), grad_scr.data(), ws, j_sc, k_sc, 1.0e-11, &dn);
+
+        for (std::size_t idx = 0; idx < ncoord; ++idx) {
+            stats.check(grad_got[idx], grad_ref[idx], 1e-12, 1e-12, "contract_2body_deriv1 exact");
+            stats.check(grad_scr[idx], grad_ref[idx], 5e-10, 5e-10, "contract_2body_deriv1 DSchwarz");
+        }
+        for (int ax = 0; ax < 3; ++ax) {
+            double ti_sum = 0.0;
+            for (int at = 0; at < natoms; ++at) ti_sum += grad_scr[static_cast<std::size_t>(3 * at + ax)];
+            stats.check(ti_sum, 0.0, 1e-13, 1e-13, "contract_2body_deriv1 translational invariance");
+        }
+
+        std::vector<double> hess_got(ncoord * ncoord, -1.0), hess_scr(ncoord * ncoord, -1.0);
+        ev2_ref.contract_2body_deriv2(D.data(), hess_got.data(), ws, j_sc, k_sc, 0.0);
+        ev2_scr.contract_2body_deriv2(D.data(), hess_scr.data(), ws, j_sc, k_sc, 1.0e-10, &dn);
+
+        for (std::size_t p = 0; p < ncoord; ++p) {
+            for (std::size_t q = 0; q < ncoord; ++q) {
+                stats.check(hess_got[p * ncoord + q], hess_ref[p * ncoord + q],
+                            1e-11, 1e-11, "contract_2body_deriv2 exact");
+                stats.check(hess_scr[p * ncoord + q], hess_ref[p * ncoord + q],
+                            5e-9, 5e-9, "contract_2body_deriv2 DSchwarz");
+                stats.check(hess_scr[p * ncoord + q], hess_scr[q * ncoord + p],
+                            1e-13, 1e-13, "contract_2body_deriv2 symmetry");
+            }
+            for (int ax = 0; ax < 3; ++ax) {
+                double row_ti = 0.0;
+                for (int at = 0; at < natoms; ++at) {
+                    row_ti += hess_scr[p * ncoord + static_cast<std::size_t>(3 * at + ax)];
+                }
+                stats.check(row_ti, 0.0, 1e-12, 1e-12, "contract_2body_deriv2 translational invariance");
+            }
+        }
+    }
+
+    // 3. Central finite-difference verification of E_2e(D) -> contract_2body_deriv1 -> contract_2body_deriv2
+    {
+        constexpr double h = 1.0e-3;
+        constexpr double j_sc = 1.0;
+        constexpr double k_sc = 0.5;
+
+        auto make_shifted_ctx = [&](int coord, double delta) {
+            const int target_atom = coord / 3;
+            const int ax = coord % 3;
+            std::vector<Shell> sh = obs_shells;
+            for (std::size_t s = 0; s < sh.size(); ++s) {
+                if (obs_atoms[s] == target_atom) {
+                    auto pos = sh[s].O;
+                    pos[static_cast<std::size_t>(ax)] += delta;
+                    sh[s].move(pos);
+                }
+            }
+            return BasisContext(sh, obs_atoms);
+        };
+
+        auto eval_e2e = [&](const BasisContext& c) {
+            Evaluator ev(c, Operator::coulomb, 0, 0.0);
+            ev.prescale_by(0.85);
+            std::vector<double> Jm(nbf * nbf, 0.0), Km(nbf * nbf, 0.0);
+            ev.contract_fock(D_gen.data(), Jm.data(), Km.data(), ws, 0.0);
+            double e = 0.0;
+            for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
+                e += 0.5 * D_gen[idx] * (j_sc * Jm[idx] - k_sc * Km[idx]);
+            }
+            return e;
+        };
+
+        auto eval_g2e = [&](const BasisContext& c) {
+            Evaluator ev(c, Operator::coulomb, 1, 0.0);
+            ev.prescale_by(0.85);
+            std::vector<double> g(ncoord, 0.0);
+            ev.contract_2body_deriv1(D_gen.data(), g.data(), ws, j_sc, k_sc, 0.0);
+            return g;
+        };
+
+        const auto g0 = eval_g2e(obs);
+        std::vector<double> h0(ncoord * ncoord, 0.0);
+        ev2_ref.contract_2body_deriv2(D_gen.data(), h0.data(), ws, j_sc, k_sc, 0.0);
+
+        for (int c = 0; c < static_cast<int>(ncoord); ++c) {
+            const double ep1 = eval_e2e(make_shifted_ctx(c, +h));
+            const double em1 = eval_e2e(make_shifted_ctx(c, -h));
+            const double ep2 = eval_e2e(make_shifted_ctx(c, +2.0 * h));
+            const double em2 = eval_e2e(make_shifted_ctx(c, -2.0 * h));
+            const double fd_g = (-ep2 + 8.0 * ep1 - 8.0 * em1 + em2) / (12.0 * h);
+            stats.check(g0[static_cast<std::size_t>(c)], fd_g, 1e-8, 1e-8,
+                        "contract_2body_deriv1 matches 4th-order FD of E_2e(D)");
+
+            const auto gp1 = eval_g2e(make_shifted_ctx(c, +h));
+            const auto gm1 = eval_g2e(make_shifted_ctx(c, -h));
+            const auto gp2 = eval_g2e(make_shifted_ctx(c, +2.0 * h));
+            const auto gm2 = eval_g2e(make_shifted_ctx(c, -2.0 * h));
+            for (std::size_t r = 0; r < ncoord; ++r) {
+                const double fd_h =
+                    (-gp2[r] + 8.0 * gp1[r] - 8.0 * gm1[r] + gm2[r]) / (12.0 * h);
+                stats.check(h0[r * ncoord + static_cast<std::size_t>(c)], fd_h, 5e-8, 5e-8,
+                            "contract_2body_deriv2 matches 4th-order FD of contract_2body_deriv1");
+            }
+        }
+    }
+
+    // 4. Argument validation checks
+    {
+        ShellBlockNorms bad_dn;
+        bad_dn.nshells = 1;
+        std::vector<double> dummy(nbf * nbf, 0.0);
+        expect_throws<std::invalid_argument>(
+            [&] { ev0_ref.contract_fock(D_sym.data(), dummy.data(), nullptr, ws, 0.0, &bad_dn); },
+            "contract_fock rejects mismatched ShellBlockNorms");
+        expect_throws<std::logic_error>(
+            [&] { ev1_ref.contract_fock(D_sym.data(), dummy.data(), nullptr, ws, 0.0); },
+            "contract_fock rejects deriv_order != 0");
+    }
+
+    stats.report("Round 2: compute3c_batch & direct Fock / gradient / Hessian contractions");
+    expect(stats.failed == 0, "compute3c_batch & direct contractions");
+}
+
 }  // namespace
 
 int main()
@@ -1201,6 +1643,7 @@ int main()
     test_multithreaded_shared_evaluator();
     test_block_slices_screening_cache_and_64bit_uids();
     test_workspace_and_evaluator_value_lifecycle();
+    test_compute3c_batch_and_direct_contractions();
     libaoint::finalize();
     return g_failures == 0 ? 0 : 1;
 }

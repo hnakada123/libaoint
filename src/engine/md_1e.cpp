@@ -146,7 +146,7 @@ inline void build_1d_shell_deriv_from_table_dim(
 template <bool IsKinetic, int DerivOrder, int MaxDim, class Val>
 inline void eval_ovlp_kin_batch_dim(
     int la, int lb, int na, int nb, int X,
-    Val pref, Val sigma, Val alpha_X, Val beta,
+    Val pref, Val sigma, Val alpha, Val beta,
     const Val pa[3], const Val pb[3],
     Val* const dst_sets[]) noexcept
 {
@@ -183,12 +183,20 @@ inline void eval_ovlp_kin_batch_dim(
         }
     }
 
-    constexpr int kMaxSRow = MaxDim + DerivOrder;
-    constexpr int kMaxSCol = MaxDim + DerivOrder + (IsKinetic ? 2 : 0);
+    const Val alpha_X = (X == 0) ? alpha : beta;
+    const Val two_a = Val(2.0) * alpha;
+    const Val two_b = Val(2.0) * beta;
+    const Val four_ab = two_a * two_b;
+    const Val mu = (alpha * beta) * (Val(2.0) * sigma);
+
+    constexpr int kKinExtra = IsKinetic ? 1 : 0;
+    constexpr int kMaxSRow = MaxDim + DerivOrder + kKinExtra;
+    constexpr int kMaxSCol = MaxDim + DerivOrder + kKinExtra;
 
     const int imax = la + (X == 0 ? DerivOrder : 0);
     const int jmax_d = lb + (X == 1 ? DerivOrder : 0);
-    const int jmax_s = jmax_d + (IsKinetic ? 2 : 0);
+    const int imax_s = imax + kKinExtra;
+    const int jmax_s = jmax_d + kKinExtra;
 
     using Table = Val[MaxDim + 1][MaxDim + 1];
     Table S0[3];
@@ -198,27 +206,40 @@ inline void eval_ovlp_kin_batch_dim(
     std::conditional_t<(IsKinetic && DerivOrder >= 1), Table, Unused1eTable> D1[3];
     std::conditional_t<(IsKinetic && DerivOrder >= 2), Table, Unused1eTable> D2[3];
 
-    const Val two_b = Val(2.0) * beta;
-    const Val four_b2 = two_b * two_b;
-
     for (int ax = 0; ax < 3; ++ax) {
         Val s[kMaxSRow + 1][kMaxSCol + 1];
-        compute_overlap_1d_dim_t(imax, jmax_s, sigma, pa[ax], pb[ax], s);
+        compute_overlap_1d_dim_t(imax_s, jmax_s, sigma, pa[ax], pb[ax], s);
         build_1d_shell_deriv_from_table_dim<Val, DerivOrder, MaxDim>(
             la, lb, X, alpha_X, s, S0[ax], S1[ax], S2[ax]);
 
+        const Val g = (X == 0) ? (two_a * pa[ax]) : (two_b * pb[ax]);
+        const Val g2 = g * g;
+        if constexpr (DerivOrder >= 2) {
+            S2[ax][0][0] = g2 - Val(2.0) * mu;
+        }
+
         if constexpr (IsKinetic) {
-            Val d_raw[kMaxSRow + 1][MaxDim + DerivOrder + 1];
+            Val d_raw[MaxDim + DerivOrder + 1][MaxDim + DerivOrder + 1];
             for (int i = 0; i <= imax; ++i) {
                 for (int j = 0; j <= jmax_d; ++j) {
-                    Val dv = four_b2 * s[i][j + 2] -
-                             two_b * Val(static_cast<double>(2 * j + 1)) * s[i][j];
-                    if (j >= 2) dv += Val(static_cast<double>(j * (j - 1))) * s[i][j - 2];
+                    Val dv = four_ab * s[i + 1][j + 1];
+                    if (i > 0) dv -= two_b * Val(static_cast<double>(i)) * s[i - 1][j + 1];
+                    if (j > 0) dv -= two_a * Val(static_cast<double>(j)) * s[i + 1][j - 1];
+                    if (i > 0 && j > 0) {
+                        dv += Val(static_cast<double>(i * j)) * s[i - 1][j - 1];
+                    }
                     d_raw[i][j] = dv;
                 }
             }
             build_1d_shell_deriv_from_table_dim<Val, DerivOrder, MaxDim>(
                 la, lb, X, alpha_X, d_raw, D0[ax], D1[ax], D2[ax]);
+            D0[ax][0][0] = Val(2.0) * mu - g2;
+            if constexpr (DerivOrder >= 1) {
+                D1[ax][0][0] = g * (Val(6.0) * mu - g2);
+            }
+            if constexpr (DerivOrder >= 2) {
+                D2[ax][0][0] = (Val(12.0) * mu - g2) * g2 - Val(12.0) * (mu * mu);
+            }
         }
     }
 
@@ -294,7 +315,7 @@ void compute_ovlp_kin_impl(
     double* (&primary_dst)[(DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6)])
 {
     constexpr int kPrimarySets = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6);
-    constexpr double kKinScale = IsKinetic ? -0.5 : 1.0;
+    constexpr double kKinScale = IsKinetic ? 0.5 : 1.0;
 
     auto eval_pair_chunk = [&]<class Val>(
                                Val va, Val vb, Val vc, Val* const dst[]) noexcept {
@@ -306,14 +327,71 @@ void compute_ovlp_kin_impl(
         const Val x = Val(kPi) * inv_z;
         const Val pref = Val(kKinScale) * (x * simd_sqrt(x)) * scale;
         const Val sigma = Val(0.5) * inv_z;
-        const Val ax_v = (X == 0) ? va : vb;
         const Val wa = -vb * inv_z;
         const Val wb = va * inv_z;
         const Val pa_v[3] = {wa * Val(ab[0]), wa * Val(ab[1]), wa * Val(ab[2])};
         const Val pb_v[3] = {wb * Val(ab[0]), wb * Val(ab[1]), wb * Val(ab[2])};
         eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, Val>(
-            a.l, b.l, na, nb, X, pref, sigma, ax_v, vb, pa_v, pb_v, dst);
+            a.l, b.l, na, nb, X, pref, sigma, va, vb, pa_v, pb_v, dst);
     };
+
+    // Ultra-fast cancellation-free closed-form (s|s) overlap/kinetic d0 path.
+    if constexpr (DerivOrder == 0 && MaxDim <= 2) {
+        if (a.l == 0 && b.l == 0) {
+            Vec4d acc4(0.0);
+            int p0 = 0;
+            const Vec8d v8_pi(kPi);
+            const Vec8d v8_ab2(ab2);
+            const Vec8d v8_nab2(-ab2);
+            for (; p0 + 8 <= npairs; p0 += 8) {
+                const Vec8d va = Vec8d::loadu(alpha_raw + p0);
+                const Vec8d vb = Vec8d::loadu(beta_raw + p0);
+                const Vec8d vc = Vec8d::loadu(cacb_raw + p0);
+                const Vec8d inv_z = Vec8d(1.0) / (va + vb);
+                const Vec8d mu = (va * vb) * inv_z;
+                const Vec8d scale = (ab2 == 0.0) ? vc : (vc * vec8_exp(mu * v8_nab2));
+                const Vec8d x = v8_pi * inv_z;
+                Vec8d val = x * vec8_sqrt(x) * scale;
+                if constexpr (IsKinetic) {
+                    val = val * mu * (Vec8d(3.0) - Vec8d(2.0) * mu * v8_ab2);
+                }
+                acc4 += val.lo() + val.hi();
+            }
+            const Vec4d v4_pi(kPi);
+            const Vec4d v4_ab2(ab2);
+            const Vec4d v4_nab2(-ab2);
+            for (; p0 + 4 <= npairs; p0 += 4) {
+                const Vec4d va = Vec4d::loadu(alpha_raw + p0);
+                const Vec4d vb = Vec4d::loadu(beta_raw + p0);
+                const Vec4d vc = Vec4d::loadu(cacb_raw + p0);
+                const Vec4d inv_z = Vec4d(1.0) / (va + vb);
+                const Vec4d mu = (va * vb) * inv_z;
+                const Vec4d scale = (ab2 == 0.0) ? vc : (vc * vec4_exp(mu * v4_nab2));
+                const Vec4d x = v4_pi * inv_z;
+                Vec4d val = x * vec4_sqrt(x) * scale;
+                if constexpr (IsKinetic) {
+                    val = val * mu * (Vec4d(3.0) - Vec4d(2.0) * mu * v4_ab2);
+                }
+                acc4 += val;
+            }
+            double sum = hsum(acc4);
+            for (; p0 < npairs; ++p0) {
+                const double alpha = alpha_raw[p0];
+                const double beta = beta_raw[p0];
+                const double inv_z = 1.0 / (alpha + beta);
+                const double mu = alpha * beta * inv_z;
+                const double exp_ab = (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-mu * ab2);
+                const double x = kPi * inv_z;
+                double val = x * std::sqrt(x) * (cacb_raw[p0] * exp_ab);
+                if constexpr (IsKinetic) {
+                    val *= mu * (3.0 - 2.0 * mu * ab2);
+                }
+                sum += val;
+            }
+            primary_dst[0][0] = sum;
+            return;
+        }
+    }
 
     auto eval_scalar_one = [&](int idx) noexcept {
         eval_pair_chunk(alpha_raw[idx], beta_raw[idx], cacb_raw[idx], primary_dst);
@@ -325,49 +403,6 @@ void compute_ovlp_kin_impl(
         }
         eval_scalar_one(0);
         return;
-    }
-
-    // Ultra-fast closed-form (s|s) overlap d0 path without Scratch TLS lookup.
-    if constexpr (!IsKinetic && DerivOrder == 0 && MaxDim <= 2) {
-        if (a.l == 0 && b.l == 0) {
-            Vec4d acc4(0.0);
-            int p0 = 0;
-            const Vec8d v8_pi(kPi);
-            const Vec8d v8_nab2(-ab2);
-            for (; p0 + 8 <= npairs; p0 += 8) {
-                const Vec8d va = Vec8d::loadu(alpha_raw + p0);
-                const Vec8d vb = Vec8d::loadu(beta_raw + p0);
-                const Vec8d vc = Vec8d::loadu(cacb_raw + p0);
-                const Vec8d inv_z = Vec8d(1.0) / (va + vb);
-                const Vec8d scale = (ab2 == 0.0) ? vc : (vc * vec8_exp((va * vb) * inv_z * v8_nab2));
-                const Vec8d x = v8_pi * inv_z;
-                const Vec8d pref = x * vec8_sqrt(x) * scale;
-                acc4 += pref.lo() + pref.hi();
-            }
-            const Vec4d v4_pi(kPi);
-            const Vec4d v4_nab2(-ab2);
-            for (; p0 + 4 <= npairs; p0 += 4) {
-                const Vec4d va = Vec4d::loadu(alpha_raw + p0);
-                const Vec4d vb = Vec4d::loadu(beta_raw + p0);
-                const Vec4d vc = Vec4d::loadu(cacb_raw + p0);
-                const Vec4d inv_z = Vec4d(1.0) / (va + vb);
-                const Vec4d scale = (ab2 == 0.0) ? vc : (vc * vec4_exp((va * vb) * inv_z * v4_nab2));
-                const Vec4d x = v4_pi * inv_z;
-                acc4 += x * vec4_sqrt(x) * scale;
-            }
-            double sum = hsum(acc4);
-            for (; p0 < npairs; ++p0) {
-                const double alpha = alpha_raw[p0];
-                const double beta = beta_raw[p0];
-                const double inv_z = 1.0 / (alpha + beta);
-                const double exp_ab =
-                    (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-alpha * beta * inv_z * ab2);
-                const double x = kPi * inv_z;
-                sum += x * std::sqrt(x) * (cacb_raw[p0] * exp_ab);
-            }
-            primary_dst[0][0] = sum;
-            return;
-        }
     }
 
     constexpr std::size_t kStackAccCap = (MaxDim <= 2) ? 36u : 1u;
@@ -448,7 +483,7 @@ void compute_ovlp_kin_impl(
 }
 
 template <bool IsKinetic, int DerivOrder>
-void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out)
+void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out, bool apply_norm = true)
 {
     validate_shell(a);
     validate_shell(b);
@@ -462,7 +497,12 @@ void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out)
     const int na = ncart(a.l);
     const int nb = ncart(b.l);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
-    const int X = (a.l <= b.l) ? 0 : 1;
+    int X = (a.l <= b.l) ? 0 : 1;
+    if constexpr (DerivOrder > 0) {
+        if (a.l == b.l && a.center != b.center) {
+            X = (detail::shell_max_exponent(a) <= detail::shell_max_exponent(b)) ? 0 : 1;
+        }
+    }
 
     constexpr int kPrimarySets = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6);
     double* primary_dst[kPrimarySets];
@@ -533,8 +573,10 @@ void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out)
             a, b, na, nb, set, X, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2, primary_dst);
     }
 
-    for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
-        apply_component_normalization(a.l, b.l, primary_dst[b_idx]);
+    if (apply_norm) {
+        for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
+            apply_component_normalization(a.l, b.l, primary_dst[b_idx]);
+        }
     }
 
     if constexpr (DerivOrder == 1) {
@@ -562,34 +604,34 @@ void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out)
 
 }  // namespace
 
-void compute_overlap(const Shell& a, const Shell& b, double* out)
+void compute_overlap(const Shell& a, const Shell& b, double* out, bool apply_norm)
 {
-    compute_ovlp_kin_unified<false, 0>(a, b, out);
+    compute_ovlp_kin_unified<false, 0>(a, b, out, apply_norm);
 }
 
-void compute_overlap_deriv1(const Shell& a, const Shell& b, double* out)
+void compute_overlap_deriv1(const Shell& a, const Shell& b, double* out, bool apply_norm)
 {
-    compute_ovlp_kin_unified<false, 1>(a, b, out);
+    compute_ovlp_kin_unified<false, 1>(a, b, out, apply_norm);
 }
 
-void compute_overlap_deriv2(const Shell& a, const Shell& b, double* out)
+void compute_overlap_deriv2(const Shell& a, const Shell& b, double* out, bool apply_norm)
 {
-    compute_ovlp_kin_unified<false, 2>(a, b, out);
+    compute_ovlp_kin_unified<false, 2>(a, b, out, apply_norm);
 }
 
-void compute_kinetic(const Shell& a, const Shell& b, double* out)
+void compute_kinetic(const Shell& a, const Shell& b, double* out, bool apply_norm)
 {
-    compute_ovlp_kin_unified<true, 0>(a, b, out);
+    compute_ovlp_kin_unified<true, 0>(a, b, out, apply_norm);
 }
 
-void compute_kinetic_deriv1(const Shell& a, const Shell& b, double* out)
+void compute_kinetic_deriv1(const Shell& a, const Shell& b, double* out, bool apply_norm)
 {
-    compute_ovlp_kin_unified<true, 1>(a, b, out);
+    compute_ovlp_kin_unified<true, 1>(a, b, out, apply_norm);
 }
 
-void compute_kinetic_deriv2(const Shell& a, const Shell& b, double* out)
+void compute_kinetic_deriv2(const Shell& a, const Shell& b, double* out, bool apply_norm)
 {
-    compute_ovlp_kin_unified<true, 2>(a, b, out);
+    compute_ovlp_kin_unified<true, 2>(a, b, out, apply_norm);
 }
 
 struct MultipoleTriple1e {

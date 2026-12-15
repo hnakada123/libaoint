@@ -65,11 +65,18 @@ inline void fill_ss_pairs_from_phmd(
     std::vector<SsPrimPair>& out)
 {
     out.clear();
+    const bool u1 = is_unit_shell(s1);
+    const bool u2 = is_unit_shell(s2);
+    if (u1 && u2) return;
     double phmd_prec = 0.0;
     if (precision > 0.0) {
         double em1 = 0.0, em2 = 0.0;
-        for (const auto& p : s1.primitives) em1 = std::max(em1, p.exponent);
-        for (const auto& p : s2.primitives) em2 = std::max(em2, p.exponent);
+        if (!u1) {
+            for (const auto& p : s1.primitives) em1 = std::max(em1, p.exponent);
+        }
+        if (!u2) {
+            for (const auto& p : s2.primitives) em2 = std::max(em2, p.exponent);
+        }
         const double emax = std::max(em1, em2);
         const int l_sum = s1.l + s2.l;
         const double amp =
@@ -78,6 +85,28 @@ inline void fill_ss_pairs_from_phmd(
                 : std::max(1.0, 4.0 * emax * emax + 2.0 * emax +
                                     static_cast<double>(l_sum * l_sum + 1));
         phmd_prec = precision / amp;
+    }
+    if (u1 || u2) {
+        const md_eri::Shell& rs = u1 ? s2 : s1;
+        out.reserve(rs.primitives.size());
+        const bool single = (rs.primitives.size() == 1u && rs.single_prim_inv_exp > 0.0);
+        for (const auto& pr : rs.primitives) {
+            if (!(pr.exponent > 0.0) || !(std::abs(pr.coefficient) >= phmd_prec)) continue;
+            const double inv_z = single ? rs.single_prim_inv_exp : (1.0 / pr.exponent);
+            SsPrimPair dst;
+            dst.alpha = u1 ? 0.0 : pr.exponent;
+            dst.beta = u1 ? pr.exponent : 0.0;
+            dst.zeta = pr.exponent;
+            dst.inv_zeta = inv_z;
+            dst.w1 = u1 ? 0.0 : 1.0;
+            dst.two_mu = 0.0;
+            dst.scale_over_zeta = pr.coefficient * inv_z;
+            dst.P[0] = rs.center[0];
+            dst.P[1] = rs.center[1];
+            dst.P[2] = rs.center[2];
+            out.push_back(dst);
+        }
+        return;
     }
     const auto pool = phmd_pool(s1, s2, nullptr, nullptr, phmd_prec);
     if (pool.empty()) return;
@@ -213,9 +242,12 @@ inline bool try_compute_hermite_ss_side_deriv1(
     SsSideDerivScratch& scr)
 {
     if (eval_mask == 0) return true;
-    for (int c = 0; c < 4; ++c) {
-        if (is_unit_shell(*shells[static_cast<std::size_t>(c)])) return false;
-    }
+    const bool bra_has_unit = is_unit_shell(*shells[0]) || is_unit_shell(*shells[1]);
+    const bool ket_has_unit = is_unit_shell(*shells[2]) || is_unit_shell(*shells[3]);
+    const int n_units =
+        (is_unit_shell(*shells[0]) ? 1 : 0) + (is_unit_shell(*shells[1]) ? 1 : 0) +
+        (is_unit_shell(*shells[2]) ? 1 : 0) + (is_unit_shell(*shells[3]) ? 1 : 0);
+    if (n_units >= 2) return false;
     const bool ket_ss = (shells[2]->l == 0 && shells[3]->l == 0);
     const bool bra_ss = (shells[0]->l == 0 && shells[1]->l == 0);
     if (!ket_ss && !bra_ss) return false;
@@ -223,7 +255,10 @@ inline bool try_compute_hermite_ss_side_deriv1(
     const std::size_t k01 = shells[0]->primitives.size() * shells[1]->primitives.size();
     const std::size_t k23 = shells[2]->primitives.size() * shells[3]->primitives.size();
 
-    const bool swap_sides = ket_ss ? (bra_ss && k01 > k23) : true;
+    const bool swap_sides =
+        ket_ss ? (bra_ss && (ket_has_unit ? (!bra_has_unit || k01 > k23)
+                                          : (!bra_has_unit && k01 > k23)))
+               : true;
     const int orig[4] = {
         swap_sides ? 2 : 0,
         swap_sides ? 3 : 1,
@@ -235,11 +270,17 @@ inline bool try_compute_hermite_ss_side_deriv1(
     const md_eri::Shell& C = *shells[static_cast<std::size_t>(orig[2])];
     const md_eri::Shell& D = *shells[static_cast<std::size_t>(orig[3])];
 
+    const bool ab_has_unit = is_unit_shell(A) || is_unit_shell(B);
+    const bool cd_has_unit = is_unit_shell(C) || is_unit_shell(D);
     const int la = A.l, lb = B.l;
     const int lab = la + lb;
     if (lab > 4) return false;
     if (config.kernel == nullptr) {
-        if (lab != 0 || k01 < 4u || k23 < 4u) return false;
+        if (n_units == 1) {
+            if (lab != 0) return false;
+        } else {
+            if (lab != 0 || k01 < 4u || k23 < 4u) return false;
+        }
     }
 
     double* dst_ptrs[4][3]{};
@@ -299,17 +340,17 @@ inline bool try_compute_hermite_ss_side_deriv1(
 
     const PhmdCoreParams core = make_phmd_core_params(config);
     const double AB[3] = {
-        A.center[0] - B.center[0],
-        A.center[1] - B.center[1],
-        A.center[2] - B.center[2],
+        ab_has_unit ? 0.0 : (A.center[0] - B.center[0]),
+        ab_has_unit ? 0.0 : (A.center[1] - B.center[1]),
+        ab_has_unit ? 0.0 : (A.center[2] - B.center[2]),
     };
     const double CD[3] = {
-        C.center[0] - D.center[0],
-        C.center[1] - D.center[1],
-        C.center[2] - D.center[2],
+        cd_has_unit ? 0.0 : (C.center[0] - D.center[0]),
+        cd_has_unit ? 0.0 : (C.center[1] - D.center[1]),
+        cd_has_unit ? 0.0 : (C.center[2] - D.center[2]),
     };
-    const bool same_AB = (AB[0] == 0.0 && AB[1] == 0.0 && AB[2] == 0.0);
-    const bool same_CD = (CD[0] == 0.0 && CD[1] == 0.0 && CD[2] == 0.0);
+    const bool same_AB = ab_has_unit || (AB[0] == 0.0 && AB[1] == 0.0 && AB[2] == 0.0);
+    const bool same_CD = cd_has_unit || (CD[0] == 0.0 && CD[1] == 0.0 && CD[2] == 0.0);
     const bool need_ket = need_c[2] || need_c[3];
 
     // Ultra-fast register-resident (s, s | s, s) d1 specialization.
@@ -627,9 +668,12 @@ inline bool try_compute_hermite_ss_side_deriv2(
     SsSideDerivScratch& scr)
 {
     if (eval_mask == 0) return true;
-    for (int c = 0; c < 4; ++c) {
-        if (is_unit_shell(*shells[static_cast<std::size_t>(c)])) return false;
-    }
+    const bool bra_has_unit = is_unit_shell(*shells[0]) || is_unit_shell(*shells[1]);
+    const bool ket_has_unit = is_unit_shell(*shells[2]) || is_unit_shell(*shells[3]);
+    const int n_units =
+        (is_unit_shell(*shells[0]) ? 1 : 0) + (is_unit_shell(*shells[1]) ? 1 : 0) +
+        (is_unit_shell(*shells[2]) ? 1 : 0) + (is_unit_shell(*shells[3]) ? 1 : 0);
+    if (n_units >= 2) return false;
     const bool ket_ss = (shells[2]->l == 0 && shells[3]->l == 0);
     const bool bra_ss = (shells[0]->l == 0 && shells[1]->l == 0);
     if (!ket_ss && !bra_ss) return false;
@@ -637,7 +681,10 @@ inline bool try_compute_hermite_ss_side_deriv2(
     const std::size_t k01 = shells[0]->primitives.size() * shells[1]->primitives.size();
     const std::size_t k23 = shells[2]->primitives.size() * shells[3]->primitives.size();
 
-    const bool swap_sides = ket_ss ? (bra_ss && k01 > k23) : true;
+    const bool swap_sides =
+        ket_ss ? (bra_ss && (ket_has_unit ? (!bra_has_unit || k01 > k23)
+                                          : (!bra_has_unit && k01 > k23)))
+               : true;
     const int orig[4] = {
         swap_sides ? 2 : 0,
         swap_sides ? 3 : 1,
@@ -649,11 +696,17 @@ inline bool try_compute_hermite_ss_side_deriv2(
     const md_eri::Shell& C = *shells[static_cast<std::size_t>(orig[2])];
     const md_eri::Shell& D = *shells[static_cast<std::size_t>(orig[3])];
 
+    const bool ab_has_unit = is_unit_shell(A) || is_unit_shell(B);
+    const bool cd_has_unit = is_unit_shell(C) || is_unit_shell(D);
     const int la = A.l, lb = B.l;
     const int lab = la + lb;
     if (lab > 4) return false;
     if (config.kernel == nullptr) {
-        if (lab != 0 || k01 < 4u || k23 < 4u) return false;
+        if (n_units == 1) {
+            if (lab != 0) return false;
+        } else {
+            if (lab != 0 || k01 < 4u || k23 < 4u) return false;
+        }
     }
 
     bool need_pair[4][4]{};
@@ -724,11 +777,11 @@ inline bool try_compute_hermite_ss_side_deriv2(
 
     const PhmdCoreParams core = make_phmd_core_params(config);
     const double CD[3] = {
-        C.center[0] - D.center[0],
-        C.center[1] - D.center[1],
-        C.center[2] - D.center[2],
+        cd_has_unit ? 0.0 : (C.center[0] - D.center[0]),
+        cd_has_unit ? 0.0 : (C.center[1] - D.center[1]),
+        cd_has_unit ? 0.0 : (C.center[2] - D.center[2]),
     };
-    const bool same_CD = (CD[0] == 0.0 && CD[1] == 0.0 && CD[2] == 0.0);
+    const bool same_CD = cd_has_unit || (CD[0] == 0.0 && CD[1] == 0.0 && CD[2] == 0.0);
 
     const bool any_bra_bra = need_pair[0][0] || need_pair[0][1] || need_pair[1][1];
     const bool any_bra_C = need_pair[0][2] || need_pair[1][2];
@@ -758,9 +811,9 @@ inline bool try_compute_hermite_ss_side_deriv2(
     // Fast path for (s, s | s, s) d2: closed-form 10-element Hermite R_tuv, no E_raw!
     if (lab == 0) {
         const double AB[3] = {
-            A.center[0] - B.center[0],
-            A.center[1] - B.center[1],
-            A.center[2] - B.center[2],
+            ab_has_unit ? 0.0 : (A.center[0] - B.center[0]),
+            ab_has_unit ? 0.0 : (A.center[1] - B.center[1]),
+            ab_has_unit ? 0.0 : (A.center[2] - B.center[2]),
         };
         Vec4d S0_v[10]{}, Sw_v[10]{}, Sw2_v[10]{}, Smu_v[4]{}, Smuw_v[4]{}, Smu2_v0(0.0);
         double S0[10]{}, Sw[10]{}, Sw2[10]{}, Smu[4]{}, Smuw[4]{}, Smu2_0 = 0.0;

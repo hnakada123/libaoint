@@ -73,6 +73,7 @@ RysDirectCostChoice evaluate_rys_direct_cost_envelope(
     RysDirectCostChoice res{false, glob_swap, glob_swap ? c_glob_sw : c_glob_no};
     const double c_glob = res.best_cost_ns;
     if (!use_ph_direct_rys(la, lb, lc, ld)) return res;
+    if (k_bra == 1 && k_ket == 1 && lmax <= 2 && !same_ab && !same_cd) return res;
 
     const int rep_ab_no = same_ab ? ncart(la + lb) : cyl_class_count(la, lb);
     const int rep_cd_no = same_cd ? ncart(lc + ld)
@@ -84,7 +85,16 @@ RysDirectCostChoice evaluate_rys_direct_cost_envelope(
                                   : (same_cd ? cyl_class_count(la, lb) : nAB);
     const int t_ph_sw = rep_ab_sw * rep_cd_sw;
 
-    if (std::min(t_ph_no, t_ph_sw) >= t_glob) return res;
+    const bool coplanar_ph =
+        same_ab || same_cd ||
+        centers_are_coplanar({A[0], A[1], A[2]}, {B[0], B[1], B[2]},
+                             {C[0], C[1], C[2]}, {D[0], D[1], D[2]});
+    const double parity_fac = coplanar_ph ? 0.52 : 1.0;
+    const double t_ph_no_eff = parity_fac * static_cast<double>(t_ph_no);
+    const double t_ph_sw_eff = parity_fac * static_cast<double>(t_ph_sw);
+    const double t_glob_d = static_cast<double>(t_glob);
+
+    if (std::min(t_ph_no_eff, t_ph_sw_eff) >= t_glob_d) return res;
 
     double rot_no = 0.0;
     double rot_sw = 0.0;
@@ -103,17 +113,17 @@ RysDirectCostChoice evaluate_rys_direct_cost_envelope(
 
     const double c_ph_no =
         rot_no +
-        (115.0 + 0.52 * static_cast<double>(nroots_tot) * static_cast<double>(t_ph_no)) *
+        (115.0 + 0.52 * static_cast<double>(nroots_tot) * t_ph_no_eff) *
             rys_ket_simd_pairs(k_bra, k_ket);
     const double c_ph_sw =
         rot_sw +
-        (115.0 + 0.52 * static_cast<double>(nroots_tot) * static_cast<double>(t_ph_sw)) *
+        (115.0 + 0.52 * static_cast<double>(nroots_tot) * t_ph_sw_eff) *
             rys_ket_simd_pairs(k_ket, k_bra);
 
-    if (c_ph_sw < c_ph_no && c_ph_sw < c_glob && t_ph_sw < t_glob) {
+    if (c_ph_sw < c_ph_no && c_ph_sw < c_glob && t_ph_sw_eff < t_glob_d) {
         return {true, true, c_ph_sw};
     }
-    if (c_ph_no < c_glob && t_ph_no < t_glob) {
+    if (c_ph_no < c_glob && t_ph_no_eff < t_glob_d) {
         return {true, false, c_ph_no};
     }
     return res;
@@ -170,7 +180,14 @@ bool prefer_phmd_quartet_k(
 {
     if ((a.l | b.l | c.l | d.l) < 0) return false;
     const int qmax = std::max(std::max(a.l, b.l), std::max(c.l, d.l));
+    const int qmin = std::min(std::min(a.l, b.l), std::min(c.l, d.l));
     const int lsum = a.l + b.l + c.l + d.l;
+    if (config.kernel == nullptr && qmax <= 2 && qmin >= 1 &&
+        a.primitives.size() == 1 && b.primitives.size() == 1 &&
+        c.primitives.size() == 1 && d.primitives.size() == 1 &&
+        !centers_are_coplanar(a.center, b.center, c.center, d.center)) {
+        return false;
+    }
     if (qmax <= 2 && lsum <= 6) [[likely]] return true;
 
     const std::array<int, 4> l{a.l, b.l, c.l, d.l};
@@ -315,26 +332,41 @@ int choose_derivative_dropped_center(
     int dropped = -1;
     const bool coulomb_auto = (config.kernel == nullptr);
     const int ltot_phmd_max = kPhmdPairMaxLTotal;
+    const int n_real_centers =
+        (!is_unit_shell(*shells[0]) ? 1 : 0) + (!is_unit_shell(*shells[1]) ? 1 : 0) +
+        (!is_unit_shell(*shells[2]) ? 1 : 0) + (!is_unit_shell(*shells[3]) ? 1 : 0);
+    const bool is_3c = (n_real_centers == 3);
+    const bool non_ss_both = (bl[0] + bl[1] >= 1) && (bl[2] + bl[3] >= 1);
+    const bool uncontracted_noncoplanar_4c =
+        !is_3c && k4 == 1u && non_ss_both &&
+        !centers_are_coplanar(shells[0]->center, shells[1]->center,
+                              shells[2]->center, shells[3]->center);
     const bool direct_rys_1pass =
         coulomb_auto && (ncenter == 3 || ncenter == 4) &&
-        ((deriv_order == 1 && k4 <= kDirectRysDeriv1AllK4Limit &&
+        (uncontracted_noncoplanar_4c ||
+         (is_3c && ((deriv_order == 1 && k4 <= kDirectRysDeriv13cK4Limit) ||
+                    (deriv_order == 2 && k4 <= kDirectRysDeriv23cK4Limit))) ||
+         (deriv_order == 1 && k4 <= kDirectRysDeriv1AllK4Limit &&
           (max_act_l >= 4 || (max_act_l == 3 && lsum >= 7))) ||
          (deriv_order == 2 && k4 <= kDirectRysDeriv2AllNonPhmdK4Limit &&
           (max_act_l >= 4 || lsum + 2 > ltot_phmd_max)));
 
+    auto shell_max_exp = [](const md_eri::Shell& s) noexcept {
+        double mx = 0.0;
+        for (const auto& p : s.primitives) {
+            if (p.exponent > mx) mx = p.exponent;
+        }
+        return mx;
+    };
+
     if (direct_rys_1pass) {
         const int d_shift = deriv_order;
         const bool same_ab =
+            is_unit_shell(*shells[0]) || is_unit_shell(*shells[1]) ||
             same_center3(shells[0]->center.data(), shells[1]->center.data());
         const bool same_cd =
+            is_unit_shell(*shells[2]) || is_unit_shell(*shells[3]) ||
             same_center3(shells[2]->center.data(), shells[3]->center.data());
-        auto shell_max_exp = [](const md_eri::Shell& s) noexcept {
-            double mx = 0.0;
-            for (const auto& p : s.primitives) {
-                if (p.exponent > mx) mx = p.exponent;
-            }
-            return mx;
-        };
         const std::array<double, 4> max_exp{
             shell_max_exp(*shells[0]), shell_max_exp(*shells[1]),
             shell_max_exp(*shells[2]), shell_max_exp(*shells[3])};
@@ -345,12 +377,13 @@ int choose_derivative_dropped_center(
             return (l0 == 0 || l1 == 0) ? sum_1d : (0.35 * full_2d + 0.65 * sum_1d);
         };
 
+        const int max_allowed_ext = is_3c ? kGeneralMaxL : kEngineMaxL;
         double best_cost = std::numeric_limits<double>::infinity();
         double best_drop_exp = -1.0;
         for (int pos = 0; pos < 4; ++pos) {
             if ((center_mask & (1u << pos)) == 0) continue;
             const unsigned m = center_mask & ~(1u << pos);
-            if (deriv_order == 1 && max_act_l == 3 && lsum + 1 <= ltot_phmd_max &&
+            if (!is_3c && deriv_order == 1 && max_act_l == 3 && lsum + 1 <= ltot_phmd_max &&
                 (m & f_or_higher_mask) == 0u) {
                 continue;
             }
@@ -359,7 +392,7 @@ int choose_derivative_dropped_center(
             const int le2 = bl[2] + ((m & 4u) ? d_shift : 0);
             const int le3 = bl[3] + ((m & 8u) ? d_shift : 0);
             const int max_e = std::max(std::max(le0, le1), std::max(le2, le3));
-            if (max_e > kEngineMaxL) continue;
+            if (max_e > max_allowed_ext) continue;
 
             // Compact HRR-free Direct Rys builds [ld_e+1][lc_e+1][lb_e+1][la_e+1]
             // directly via 4-center VRR (collapsing to 1D sum along coincident pairs).
@@ -384,6 +417,7 @@ int choose_derivative_dropped_center(
             dropped = first_max_pos;
         } else {
             std::int64_t best_score = std::numeric_limits<std::int64_t>::min();
+            double best_drop_exp = -1.0;
             const int L_raised = lsum + deriv_order;
             for (int pos = 0; pos < 4; ++pos) {
                 if ((center_mask & (1u << pos)) == 0 || bl[pos] != max_act_l) continue;
@@ -398,8 +432,10 @@ int choose_derivative_dropped_center(
                 } else {
                     score += 8LL * np[pos] + side_k;
                 }
-                if (score > best_score) {
+                const double drop_exp = shell_max_exp(*shells[static_cast<std::size_t>(pos)]);
+                if (score > best_score || (score == best_score && drop_exp > best_drop_exp)) {
                     best_score = score;
+                    best_drop_exp = drop_exp;
                     dropped = pos;
                 }
             }

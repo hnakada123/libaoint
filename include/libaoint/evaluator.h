@@ -32,6 +32,7 @@
 namespace libaoint {
 
 class SchwarzBounds;
+struct ShellBlockNorms;
 
 /// Atomic-group decomposition and translational-invariance plan for the 1st
 /// nuclear derivatives of a shell quartet (or 3c / 2c integral).
@@ -255,6 +256,29 @@ public:
     bool compute3c(int s1, int s2, int s3,
                    double* out, Workspace& ws, double cutoff = -1.0) const;
 
+    /// Evaluates a contiguous auxiliary-shell range `[aux_begin, aux_end)` against
+    /// a fixed orbital shell pair `(s_obs1, s_obs2)` on a 3-centre 2-body
+    /// `Evaluator` (`BraKet::xs_xx` or `BraKet::xx_xs`, `deriv_order()` in `0..2`).
+    ///
+    ///   - `BraKet::xs_xx`: `P` in `[aux_begin, aux_end)` indexes `bra_basis()`,
+    ///     `s_obs1, s_obs2` index `ket_basis()`, writing `(P | s_obs1 s_obs2)`.
+    ///   - `BraKet::xx_xs`: `s_obs1, s_obs2` index `bra_basis()`,
+    ///     `P` in `[aux_begin, aux_end)` indexes `ket_basis()`, writing `(s_obs1 s_obs2 | P)`.
+    ///
+    /// Shell sets for `P = aux_begin .. aux_end - 1` are written contiguously into
+    /// `out`, where each auxiliary shell `P` occupies `nshellsets() * shellset_size`
+    /// elements (screened-out auxiliary shells are zero-filled in `out`).
+    /// If `nonzero_flags != nullptr`, sets `nonzero_flags[P - aux_begin]` to `1` if
+    /// evaluated or `0` if screened out.  Returns the number of auxiliary shells
+    /// in `[aux_begin, aux_end)` that passed screening.
+    std::size_t compute3c_batch(
+        int aux_begin, int aux_end,
+        int s_obs1, int s_obs2,
+        double* out,
+        Workspace& ws,
+        double cutoff = -1.0,
+        std::uint8_t* nonzero_flags = nullptr) const;
+
     /// Evaluates 2-centre 2-body shell sets (`BraKet::xs_xs`, `(p | q)`).
     bool compute2c(int p, int q,
                    double* out, Workspace& ws, double cutoff = -1.0) const;
@@ -394,6 +418,64 @@ public:
         double* out,
         Workspace& ws,
         double cutoff = -1.0) const;
+
+    // -----------------------------------------------------------------------
+    // Direct in-engine density-matrix contraction drivers (Fock / Grad / Hess)
+    // -----------------------------------------------------------------------
+
+    /// Contracts 4-centre 2-body integrals (`BraKet::xx_xx`, `deriv_order() == 0`,
+    /// matching `bra_basis()` and `ket_basis()`) directly with an `nbf x nbf`
+    /// row-major density matrix `D` into Coulomb matrix
+    ///   `J[mu, nu] = sum_{kappa,lambda} (mu nu | kappa lambda) D[kappa, lambda]`
+    /// and/or Exchange matrix
+    ///   `K[mu, nu] = sum_{kappa,lambda} (mu kappa | nu lambda) D[kappa, lambda]`,
+    /// exploiting 8-fold quartet permutation symmetry and density-weighted
+    /// Schwarz screening (`cutoff < 0` uses `precision()`, `cutoff == 0` disables
+    /// skipping).  Either `J` or `K` may be `nullptr`; non-null output buffers
+    /// are zero-initialized and written in full `nbf x nbf` row-major order.
+    void contract_fock(
+        const double* D,
+        double* J,
+        double* K,
+        Workspace& ws,
+        double cutoff = -1.0,
+        const ShellBlockNorms* dnorms = nullptr) const;
+
+    /// Contracts 1st nuclear derivatives of 4-centre 2-body integrals
+    /// (`BraKet::xx_xx`, `deriv_order() == 1`, matching `bra_basis()` and `ket_basis()`)
+    /// directly with an `nbf x nbf` row-major density matrix `D` into `grad_out`
+    /// (`3 * bra_basis().natoms()` elements, `[atom * 3 + axis]`, zero-initialized
+    /// by this call), evaluating the nuclear gradient of
+    ///   `E_2e(D) = 0.5 * sum_{mu,nu} D[mu,nu] * (j_scale * J[mu,nu](D) - k_scale * K[mu,nu](D))`
+    /// at fixed `D`.  Exploits 8-fold symmetry, `plan_deriv1_atoms` translational
+    /// invariance (recovering `skipped_group` in scalar `grad_out`), and
+    /// density-weighted Schwarz / `BOUND` screening.
+    void contract_2body_deriv1(
+        const double* D,
+        double* grad_out,
+        Workspace& ws,
+        double j_scale = 1.0,
+        double k_scale = 0.0,
+        double cutoff = -1.0,
+        const ShellBlockNorms* dnorms = nullptr) const;
+
+    /// Contracts 2nd nuclear derivatives of 4-centre 2-body integrals
+    /// (`BraKet::xx_xx`, `deriv_order() == 2`, matching `bra_basis()` and `ket_basis()`)
+    /// directly with an `nbf x nbf` row-major density matrix `D` into symmetric
+    /// row-major `hess_out` (`(3 * natoms) x (3 * natoms)`, zero-initialized by
+    /// this call), evaluating the nuclear Hessian of
+    ///   `E_2e(D) = 0.5 * sum_{mu,nu} D[mu,nu] * (j_scale * J[mu,nu](D) - k_scale * K[mu,nu](D))`
+    /// at fixed `D`.  Exploits 8-fold symmetry, `plan_deriv2_atoms` translational
+    /// invariance (recovering `skipped_group` blocks in scalar `hess_out`), and
+    /// density-weighted Schwarz / `BOUND` screening.
+    void contract_2body_deriv2(
+        const double* D,
+        double* hess_out,
+        Workspace& ws,
+        double j_scale = 1.0,
+        double k_scale = 0.0,
+        double cutoff = -1.0,
+        const ShellBlockNorms* dnorms = nullptr) const;
 
     struct Impl;
 

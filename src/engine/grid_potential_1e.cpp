@@ -24,13 +24,11 @@ namespace libaoint::engine {
 namespace {
 
 using md_1e::Attenuation;
-using md_1e::PointCharge;
 using md_1e::detail::HermiteTables;
 using md_1e::detail::PrimitivePair;
 using md_1e::detail::apply_component_normalization;
 using md_1e::detail::build_1d_shell_deriv_e;
 using md_1e::detail::compute_e_coefficients;
-using md_1e::detail::compute_r_integrals_simd;
 using md_1e::detail::for_each_primitive_pair;
 using md_1e::detail::hermite_tables;
 using md_1e::detail::kMaxAngularMomentum;
@@ -110,13 +108,343 @@ inline void build_grid_t1_z(
                     const short* __restrict__ idx_v = H.index[t][u] + r_vshift;
                     Value acc = Value(ez[0]) * R[idx_v[0]];
                     for (int v = 1; v <= vmax; ++v) {
-                        acc += Value(ez[v]) * R[idx_v[v]];
+                        acc = simd_fmadd(Value(ez[v]), R[idx_v[v]], acc);
                     }
                     dst_u[u] = acc;
                 }
             }
         }
     }
+}
+
+template <class Value>
+inline void build_grid_t1_z_d1(
+    int la, int lb,
+    int stride_i, int stride_j,
+    int u_stride,
+    const double* __restrict__ ez_table,
+    const double* __restrict__ dez_table,
+    const Value* __restrict__ R,
+    const HermiteTables& H,
+    Value* __restrict__ T1_0,
+    Value* __restrict__ T1_1,
+    Value* __restrict__ T1_2) noexcept
+{
+    const int jz_stride = lb + 1;
+    const int tu_stride = u_stride * u_stride;
+    for (int iz = 0; iz <= la; ++iz) {
+        for (int jz = 0; jz <= lb; ++jz) {
+            const int off_ij = iz * stride_i + jz * stride_j;
+            const double* __restrict__ ez = ez_table + off_ij;
+            const double* __restrict__ dez = dez_table + off_ij;
+            const int vmax = iz + jz;
+            const int l_xy = (la - iz) + (lb - jz);
+            const std::size_t base_tu =
+                static_cast<std::size_t>(iz * jz_stride + jz) * tu_stride;
+            Value* __restrict__ dst0_tu = T1_0 + base_tu;
+            Value* __restrict__ dst1_tu = T1_1 + base_tu;
+            Value* __restrict__ dst2_tu = T1_2 + base_tu;
+
+            for (int t = 0; t <= l_xy; ++t) {
+                Value* __restrict__ d0 = dst0_tu + t * u_stride;
+                Value* __restrict__ d1 = dst1_tu + t * u_stride;
+                Value* __restrict__ d2 = dst2_tu + t * u_stride;
+                const int u_lim = l_xy - t;
+                for (int u = 0; u <= u_lim; ++u) {
+                    const short* __restrict__ idx_v = H.index[t][u];
+                    Value rv_curr = R[idx_v[0]];
+                    Value rv_next = R[idx_v[1]];
+                    const Value ez0(ez[0]);
+                    Value acc0 = ez0 * rv_curr;
+                    Value acc1 = ez0 * rv_next;
+                    Value acc2 = simd_fmadd(Value(dez[1]), rv_next, Value(dez[0]) * rv_curr);
+                    for (int v = 1; v <= vmax; ++v) {
+                        rv_curr = rv_next;
+                        rv_next = R[idx_v[v + 1]];
+                        const Value ezv(ez[v]);
+                        acc0 = simd_fmadd(ezv, rv_curr, acc0);
+                        acc1 = simd_fmadd(ezv, rv_next, acc1);
+                        acc2 = simd_fmadd(Value(dez[v + 1]), rv_next, acc2);
+                    }
+                    d0[u] = acc0;
+                    d1[u] = acc1;
+                    d2[u] = acc2;
+                }
+                const int u_hi = u_lim + 1;
+                const short* __restrict__ idx_hi = H.index[t][u_hi];
+                Value acc0 = Value(ez[0]) * R[idx_hi[0]];
+                for (int v = 1; v <= vmax; ++v) {
+                    acc0 = simd_fmadd(Value(ez[v]), R[idx_hi[v]], acc0);
+                }
+                d0[u_hi] = acc0;
+            }
+            {
+                const int t_hi = l_xy + 1;
+                const short* __restrict__ idx_hi = H.index[t_hi][0];
+                Value acc0 = Value(ez[0]) * R[idx_hi[0]];
+                for (int v = 1; v <= vmax; ++v) {
+                    acc0 = simd_fmadd(Value(ez[v]), R[idx_hi[v]], acc0);
+                }
+                (dst0_tu + t_hi * u_stride)[0] = acc0;
+            }
+        }
+    }
+}
+
+template <class Value>
+inline void build_grid_t1_z_d2(
+    int la, int lb,
+    int stride_i, int stride_j,
+    int u_stride,
+    const double* __restrict__ ez_table,
+    const double* __restrict__ dez_table,
+    const double* __restrict__ de2z_table,
+    const Value* __restrict__ R,
+    const HermiteTables& H,
+    Value* __restrict__ T1_0,
+    Value* __restrict__ T1_1,
+    Value* __restrict__ T1_2,
+    Value* __restrict__ T1_3,
+    Value* __restrict__ T1_4,
+    Value* __restrict__ T1_5) noexcept
+{
+    const int jz_stride = lb + 1;
+    const int tu_stride = u_stride * u_stride;
+    for (int iz = 0; iz <= la; ++iz) {
+        for (int jz = 0; jz <= lb; ++jz) {
+            const int off_ij = iz * stride_i + jz * stride_j;
+            const double* __restrict__ ez = ez_table + off_ij;
+            const double* __restrict__ dez = dez_table + off_ij;
+            const double* __restrict__ de2z = de2z_table + off_ij;
+            const int vmax = iz + jz;
+            const int l_xy = (la - iz) + (lb - jz);
+            const std::size_t base_tu =
+                static_cast<std::size_t>(iz * jz_stride + jz) * tu_stride;
+            Value* __restrict__ dst0_tu = T1_0 + base_tu;
+            Value* __restrict__ dst1_tu = T1_1 + base_tu;
+            Value* __restrict__ dst2_tu = T1_2 + base_tu;
+            Value* __restrict__ dst3_tu = T1_3 + base_tu;
+            Value* __restrict__ dst4_tu = T1_4 + base_tu;
+            Value* __restrict__ dst5_tu = T1_5 + base_tu;
+
+            for (int t = 0; t <= l_xy; ++t) {
+                Value* __restrict__ d0 = dst0_tu + t * u_stride;
+                Value* __restrict__ d1 = dst1_tu + t * u_stride;
+                Value* __restrict__ d2 = dst2_tu + t * u_stride;
+                Value* __restrict__ d3 = dst3_tu + t * u_stride;
+                Value* __restrict__ d4 = dst4_tu + t * u_stride;
+                Value* __restrict__ d5 = dst5_tu + t * u_stride;
+                const int u_lim = l_xy - t;
+                for (int u = 0; u <= u_lim; ++u) {
+                    const short* __restrict__ idx_v = H.index[t][u];
+                    Value rv[kMaxLTotal + 1];
+                    for (int v = 0; v <= vmax + 2; ++v) rv[v] = R[idx_v[v]];
+
+                    const Value ez0(ez[0]);
+                    Value acc0 = ez0 * rv[0];
+                    Value acc1 = ez0 * rv[1];
+                    Value acc2 = ez0 * rv[2];
+                    for (int v = 1; v <= vmax; ++v) {
+                        const Value ezv(ez[v]);
+                        acc0 = simd_fmadd(ezv, rv[v], acc0);
+                        acc1 = simd_fmadd(ezv, rv[v + 1], acc1);
+                        acc2 = simd_fmadd(ezv, rv[v + 2], acc2);
+                    }
+
+                    const Value dez0(dez[0]);
+                    Value acc3 = dez0 * rv[0];
+                    Value acc4 = dez0 * rv[1];
+                    for (int v = 1; v <= vmax + 1; ++v) {
+                        const Value dezv(dez[v]);
+                        acc3 = simd_fmadd(dezv, rv[v], acc3);
+                        acc4 = simd_fmadd(dezv, rv[v + 1], acc4);
+                    }
+
+                    Value acc5 = Value(de2z[0]) * rv[0];
+                    for (int v = 1; v <= vmax + 2; ++v) {
+                        acc5 = simd_fmadd(Value(de2z[v]), rv[v], acc5);
+                    }
+
+                    d0[u] = acc0;
+                    d1[u] = acc1;
+                    d2[u] = acc2;
+                    d3[u] = acc3;
+                    d4[u] = acc4;
+                    d5[u] = acc5;
+                }
+                {
+                    const int u1 = u_lim + 1;
+                    const short* __restrict__ idx_1 = H.index[t][u1];
+                    Value rv_curr = R[idx_1[0]];
+                    Value rv_next = R[idx_1[1]];
+                    const Value ez0(ez[0]);
+                    Value acc0 = ez0 * rv_curr;
+                    Value acc1 = ez0 * rv_next;
+                    Value acc3 = simd_fmadd(Value(dez[1]), rv_next, Value(dez[0]) * rv_curr);
+                    for (int v = 1; v <= vmax; ++v) {
+                        rv_curr = rv_next;
+                        rv_next = R[idx_1[v + 1]];
+                        const Value ezv(ez[v]);
+                        acc0 = simd_fmadd(ezv, rv_curr, acc0);
+                        acc1 = simd_fmadd(ezv, rv_next, acc1);
+                        acc3 = simd_fmadd(Value(dez[v + 1]), rv_next, acc3);
+                    }
+                    d0[u1] = acc0;
+                    d1[u1] = acc1;
+                    d3[u1] = acc3;
+                }
+                {
+                    const int u2 = u_lim + 2;
+                    const short* __restrict__ idx_2 = H.index[t][u2];
+                    Value acc0 = Value(ez[0]) * R[idx_2[0]];
+                    for (int v = 1; v <= vmax; ++v) {
+                        acc0 = simd_fmadd(Value(ez[v]), R[idx_2[v]], acc0);
+                    }
+                    d0[u2] = acc0;
+                }
+            }
+            {
+                const int t1 = l_xy + 1;
+                Value* __restrict__ d0 = dst0_tu + t1 * u_stride;
+                Value* __restrict__ d1 = dst1_tu + t1 * u_stride;
+                Value* __restrict__ d3 = dst3_tu + t1 * u_stride;
+                {
+                    const short* __restrict__ idx_1 = H.index[t1][0];
+                    Value rv_curr = R[idx_1[0]];
+                    Value rv_next = R[idx_1[1]];
+                    const Value ez0(ez[0]);
+                    Value acc0 = ez0 * rv_curr;
+                    Value acc1 = ez0 * rv_next;
+                    Value acc3 = simd_fmadd(Value(dez[1]), rv_next, Value(dez[0]) * rv_curr);
+                    for (int v = 1; v <= vmax; ++v) {
+                        rv_curr = rv_next;
+                        rv_next = R[idx_1[v + 1]];
+                        const Value ezv(ez[v]);
+                        acc0 = simd_fmadd(ezv, rv_curr, acc0);
+                        acc1 = simd_fmadd(ezv, rv_next, acc1);
+                        acc3 = simd_fmadd(Value(dez[v + 1]), rv_next, acc3);
+                    }
+                    d0[0] = acc0;
+                    d1[0] = acc1;
+                    d3[0] = acc3;
+                }
+                {
+                    const short* __restrict__ idx_2 = H.index[t1][1];
+                    Value acc0 = Value(ez[0]) * R[idx_2[0]];
+                    for (int v = 1; v <= vmax; ++v) {
+                        acc0 = simd_fmadd(Value(ez[v]), R[idx_2[v]], acc0);
+                    }
+                    d0[1] = acc0;
+                }
+            }
+            {
+                const int t2 = l_xy + 2;
+                const short* __restrict__ idx_2 = H.index[t2][0];
+                Value acc0 = Value(ez[0]) * R[idx_2[0]];
+                for (int v = 1; v <= vmax; ++v) {
+                    acc0 = simd_fmadd(Value(ez[v]), R[idx_2[v]], acc0);
+                }
+                (dst0_tu + t2 * u_stride)[0] = acc0;
+            }
+        }
+    }
+}
+
+inline bool all_grid_lanes_ge(const Vec4d& tv, double thresh) noexcept
+{
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
+    return _mm256_movemask_pd(_mm256_cmp_pd(tv.raw(), _mm256_set1_pd(thresh), _CMP_GE_OQ)) == 0xF;
+#else
+    alignas(32) double tmp[4];
+    tv.store(tmp);
+    return tmp[0] >= thresh && tmp[1] >= thresh && tmp[2] >= thresh && tmp[3] >= thresh;
+#endif
+}
+
+inline bool all_grid_lanes_ge(const Vec8d& tv, double thresh) noexcept
+{
+#if defined(LIBAOINT_SIMD_AVX512)
+    return _mm512_cmp_pd_mask(tv.raw(), _mm512_set1_pd(thresh), _CMP_GE_OQ) == 0xFF;
+#else
+    return all_grid_lanes_ge(tv.lo(), thresh) && all_grid_lanes_ge(tv.hi(), thresh);
+#endif
+}
+
+// Specialized SIMD Hermite Coulomb R^0_tuv evaluator for pure point-grid batches
+// (charge = -1, zeta_grid = 0) with preloaded SIMD grid coordinates and direct
+// all-lane far-field asymptotic Boys recurrence when T >= 40 + 3 * L.
+template <class Vec>
+inline const Vec* compute_grid_r_integrals_simd(
+    int L, double zeta,
+    const std::array<double, 3>& P,
+    const Vec& gx_v, const Vec& gy_v, const Vec& gz_v,
+    const Vec& valid_mask_v, bool full_batch,
+    bool with_full, double v_full,
+    bool has_global_erf, double v_erf, double inv_omega2,
+    double asymp_t_min,
+    const HermiteTables& H,
+    Vec* __restrict__ r_buf_a,
+    Vec* __restrict__ r_buf_b) noexcept
+{
+    const Vec pcv[3] = {Vec(P[0]) - gx_v, Vec(P[1]) - gy_v, Vec(P[2]) - gz_v};
+    const Vec d2_v = simd_fmadd(pcv[0], pcv[0], simd_fmadd(pcv[1], pcv[1], pcv[2] * pcv[2]));
+    const Vec Tv = Vec(zeta) * d2_v;
+
+    const double theta2 = has_global_erf ? (1.0 / (1.0 + zeta * inv_omega2)) : 0.0;
+    const bool with_erf = has_global_erf && (theta2 > 0.0);
+
+    Vec r000_v[kMaxLTotal + 1];
+    Vec Fv[kBoysMaxM + 1];
+
+    if (with_full) {
+        const Vec fac0 = full_batch ? Vec(v_full) : (valid_mask_v * Vec(v_full));
+        if (all_grid_lanes_ge(Tv, asymp_t_min)) {
+            const Vec invT = Vec(1.0) / Tv;
+            const Vec neg_z_invT = Vec(-zeta) * invT;
+            Vec rm = fac0 * (Vec(0.5) * simd_sqrt(Vec(kPi) * invT));
+            r000_v[0] = rm;
+            for (int m = 0; m < L; ++m) {
+                rm = (rm * Vec(static_cast<double>(2 * m + 1))) * neg_z_invT;
+                r000_v[m + 1] = rm;
+            }
+        } else {
+            boys_func_exact_simd(Tv, L, Fv);
+            Vec factor = fac0;
+            const Vec neg2z(-2.0 * zeta);
+            for (int m = 0; m <= L; ++m) {
+                r000_v[m] = factor * Fv[m];
+                factor *= neg2z;
+            }
+        }
+    } else {
+        for (int m = 0; m <= L; ++m) r000_v[m] = Vec(0.0);
+    }
+
+    if (with_erf) {
+        const Vec Te_v = Vec(theta2) * Tv;
+        const double erf_s = v_erf * std::sqrt(theta2);
+        const Vec fac0 = full_batch ? Vec(erf_s) : (valid_mask_v * Vec(erf_s));
+        if (all_grid_lanes_ge(Te_v, asymp_t_min)) {
+            const Vec invTe = Vec(1.0) / Te_v;
+            const Vec neg_ze_invTe = Vec(-zeta * theta2) * invTe;
+            Vec rm = fac0 * (Vec(0.5) * simd_sqrt(Vec(kPi) * invTe));
+            r000_v[0] += rm;
+            for (int m = 0; m < L; ++m) {
+                rm = (rm * Vec(static_cast<double>(2 * m + 1))) * neg_ze_invTe;
+                r000_v[m + 1] += rm;
+            }
+        } else {
+            boys_func_exact_simd(Te_v, L, Fv);
+            Vec factor = fac0;
+            const Vec neg2z(-2.0 * zeta * theta2);
+            for (int m = 0; m <= L; ++m) {
+                r000_v[m] = simd_fmadd(factor, Fv[m], r000_v[m]);
+                factor *= neg2z;
+            }
+        }
+    }
+
+    return eval_tetrahedral_hermite_r(L, H, r000_v, pcv, r_buf_a, r_buf_b);
 }
 
 template <class Value>
@@ -151,6 +479,17 @@ namespace {
 // sets (`1` for d0, `6` for d1: [dg0..2, dX0..2], `21` for d2: [gg0..5, xg0..8,
 // xx0..5]) into `active_out[(a_idx * ngrids + g) * set + elem]`, plus returns
 // `X = (a.l <= b.l ? 0 : 1)` via `out_X`.
+inline int choose_grid_deriv_center(
+    const md_eri::Shell& a, const md_eri::Shell& b, int deriv_order) noexcept
+{
+    if (a.l < b.l) return 0;
+    if (a.l > b.l) return 1;
+    if (deriv_order > 0 && a.center != b.center) {
+        return (md_1e::detail::shell_max_exponent(a) <= md_1e::detail::shell_max_exponent(b)) ? 0 : 1;
+    }
+    return 0;
+}
+
 void compute_grid_potential_active_cartesian(
     const md_eri::Shell& a,
     const md_eri::Shell& b,
@@ -185,7 +524,7 @@ void compute_grid_potential_active_cartesian(
 
     const int la = a.l;
     const int lb = b.l;
-    const int X = (la <= lb) ? 0 : 1;
+    const int X = choose_grid_deriv_center(a, b, deriv_order);
     out_X = X;
     if (ngrids == 0) return;
 
@@ -229,10 +568,12 @@ void compute_grid_potential_active_cartesian(
                 imax, jmax, pair.sigma, pair.pa[axs], pair.pb[axs], scr.e_tmp.data());
             std::copy_n(scr.e_tmp.data(), e_base_sz, scr.e_pool.data() + base + axs * e_base_sz);
             if (deriv_order >= 1) {
+                const double two_mu = 4.0 * pair.alpha * pair.beta * pair.sigma;
                 build_1d_shell_deriv_e(
                     la, lb, X, deriv_order, alpha_X, stride_i, stride_j,
                     scr.e_tmp.data(), scr.de1_tmp.data(),
-                    deriv_order >= 2 ? scr.de2_tmp.data() : nullptr);
+                    deriv_order >= 2 ? scr.de2_tmp.data() : nullptr,
+                    two_mu);
                 std::copy_n(
                     scr.de1_tmp.data(), e_base_sz, scr.de1_pool.data() + base + axs * e_base_sz);
                 if (deriv_order >= 2) {
@@ -261,7 +602,7 @@ void compute_grid_potential_active_cartesian(
     const std::size_t t1_sz =
         static_cast<std::size_t>(la + 1) * (lb + 1) * static_cast<std::size_t>(tu_stride);
     const int n_t1 = (deriv_order == 0) ? 1 : (deriv_order == 1 ? 3 : 6);
-    const bool use_vec8 = (deriv_order == 0 || (la == 0 && lb == 0));
+    const bool use_vec8 = true;
 
     if (use_vec8 && ngrids >= 8) {
         if (la > 0 || lb > 0) {
@@ -288,22 +629,40 @@ void compute_grid_potential_active_cartesian(
     const double* const shape_a = need_corr ? cartesian_component_corrections(la) : nullptr;
     const double* const shape_b = need_corr ? cartesian_component_corrections(lb) : nullptr;
 
+    const bool has_global_erf = (v.erf != 0.0 && v.omega != 0.0);
+    const double inv_omega2 = has_global_erf ? (1.0 / (v.omega * v.omega)) : 0.0;
+    const bool with_full = (v.full != 0.0);
+    const double asymp_t_min = 40.0 + 3.0 * static_cast<double>(L_ext);
+
     auto eval_batch = [&]<class Val, int Lanes>(
                           std::size_t g0, int nvalid,
                           std::array<std::vector<Val>, 6>& t1_arr,
                           Val* __restrict__ acc_buf,
                           Val* __restrict__ ra_buf,
                           Val* __restrict__ rb_buf) {
-        PointCharge batch[Lanes];
-        for (int lane = 0; lane < nvalid; ++lane) {
-            batch[lane] = {-1.0, grids[g0 + static_cast<std::size_t>(lane)], 0.0};
+        alignas(64) double gx_arr[Lanes], gy_arr[Lanes], gz_arr[Lanes], mask_arr[Lanes];
+        for (int lane = 0; lane < Lanes; ++lane) {
+            const auto& gp = grids[g0 + static_cast<std::size_t>(lane < nvalid ? lane : 0)];
+            gx_arr[lane] = gp[0];
+            gy_arr[lane] = gp[1];
+            gz_arr[lane] = gp[2];
+            mask_arr[lane] = (lane < nvalid) ? 1.0 : 0.0;
         }
+        const Val gx_v = Val::load(gx_arr);
+        const Val gy_v = Val::load(gy_arr);
+        const Val gz_v = Val::load(gz_arr);
+        const Val valid_mask_v = Val::load(mask_arr);
+        const bool full_batch = (nvalid == Lanes);
+
         for (std::size_t k = 0; k < n_active * set; ++k) acc_buf[k] = Val(0.0);
 
         if (la == 0 && lb == 0) {
             for (std::size_t p = 0; p < npairs; ++p) {
-                const Val* R = compute_r_integrals_simd<Val>(
-                    L_ext, scr.pair_zeta[p], scr.pair_center[p], batch, nvalid, v, ra_buf, rb_buf);
+                const Val* R = compute_grid_r_integrals_simd<Val>(
+                    L_ext, scr.pair_zeta[p], scr.pair_center[p],
+                    gx_v, gy_v, gz_v, valid_mask_v, full_batch,
+                    with_full, v.full, has_global_erf, v.erf, inv_omega2,
+                    asymp_t_min, H, ra_buf, rb_buf);
                 const double pref = scr.pair_pref[p];
                 const Val pref_v(pref);
                 if (deriv_order == 0) {
@@ -362,8 +721,11 @@ void compute_grid_potential_active_cartesian(
             Val* const T1_5 = (deriv_order >= 2) ? t1_arr[5].data() : nullptr;
 
             for (std::size_t p = 0; p < npairs; ++p) {
-                const Val* R = compute_r_integrals_simd<Val>(
-                    L_ext, scr.pair_zeta[p], scr.pair_center[p], batch, nvalid, v, ra_buf, rb_buf);
+                const Val* R = compute_grid_r_integrals_simd<Val>(
+                    L_ext, scr.pair_zeta[p], scr.pair_center[p],
+                    gx_v, gy_v, gz_v, valid_mask_v, full_batch,
+                    with_full, v.full, has_global_erf, v.erf, inv_omega2,
+                    asymp_t_min, H, ra_buf, rb_buf);
 
                 const double pref = scr.pair_pref[p];
                 const Val pref_v(pref);
@@ -405,12 +767,8 @@ void compute_grid_potential_active_cartesian(
                     const double* const dey = dex + e_base_sz;
                     const double* const dez = dey + e_base_sz;
 
-                    build_grid_t1_z<Val>(
-                        la, lb, 0, 0, 1, stride_i, stride_j, u_stride, ez, R, H, T1_0);
-                    build_grid_t1_z<Val>(
-                        la, lb, 0, 1, 0, stride_i, stride_j, u_stride, ez, R, H, T1_1);
-                    build_grid_t1_z<Val>(
-                        la, lb, 1, 0, 0, stride_i, stride_j, u_stride, dez, R, H, T1_2);
+                    build_grid_t1_z_d1<Val>(
+                        la, lb, stride_i, stride_j, u_stride, ez, dez, R, H, T1_0, T1_1, T1_2);
 
                     Val* const acc_dg0 = acc_buf + 0 * set;
                     Val* const acc_dg1 = acc_buf + 1 * set;
@@ -492,18 +850,9 @@ void compute_grid_potential_active_cartesian(
                     const double* const de2y = de2x + e_base_sz;
                     const double* const de2z = de2y + e_base_sz;
 
-                    build_grid_t1_z<Val>(
-                        la, lb, 0, 0, 2, stride_i, stride_j, u_stride, ez, R, H, T1_0);
-                    build_grid_t1_z<Val>(
-                        la, lb, 0, 1, 1, stride_i, stride_j, u_stride, ez, R, H, T1_1);
-                    build_grid_t1_z<Val>(
-                        la, lb, 0, 2, 0, stride_i, stride_j, u_stride, ez, R, H, T1_2);
-                    build_grid_t1_z<Val>(
-                        la, lb, 1, 0, 1, stride_i, stride_j, u_stride, dez, R, H, T1_3);
-                    build_grid_t1_z<Val>(
-                        la, lb, 1, 1, 0, stride_i, stride_j, u_stride, dez, R, H, T1_4);
-                    build_grid_t1_z<Val>(
-                        la, lb, 2, 0, 0, stride_i, stride_j, u_stride, de2z, R, H, T1_5);
+                    build_grid_t1_z_d2<Val>(
+                        la, lb, stride_i, stride_j, u_stride, ez, dez, de2z, R, H,
+                        T1_0, T1_1, T1_2, T1_3, T1_4, T1_5);
 
                     for (int ia = 0; ia < na; ++ia) {
                         const auto& ca = comps_a[static_cast<std::size_t>(ia)];
@@ -796,7 +1145,7 @@ void compute_grid_potential_pair(
         (b.l == 1 && params.axis_modes[1] == ShellAxisMode::xl_cartesian);
     const bool direct_out = a_id && b_id && params.prescale == 1.0;
 
-    const int X_dir = (a.l <= b.l) ? 0 : 1;
+    const int X_dir = choose_grid_deriv_center(a, b, deriv_order);
     std::size_t active_map[21];
     build_grid_active_set_map(deriv_order, X_dir, active_map);
 

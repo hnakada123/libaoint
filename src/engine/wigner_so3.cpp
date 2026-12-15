@@ -4,6 +4,7 @@
 
 #include "axis_transform.hpp"
 #include "math_tables.hpp"
+#include "simd.hpp"
 
 #include <algorithm>
 #include <array>
@@ -263,26 +264,34 @@ inline void build_wigner_d_pinchon_hoggan(const ZyzTrig& z, int l, double* D_out
     const double* Je = tab.J_even[static_cast<std::size_t>(l)].data();
     const double* Jo = tab.J_odd[static_cast<std::size_t>(l)].data();
 
-    for (int i = 0; i < ne; ++i) {
-        double* drow = D_out + ev[static_cast<std::size_t>(i)] * np;
-        std::memset(drow, 0, static_cast<std::size_t>(np) * sizeof(double));
-        for (int k = 0; k < ne; ++k) {
-            const double jval = Je[k * ne + i];
-            if (jval == 0.0) continue;
-            const double* srow = T1 + ev[static_cast<std::size_t>(k)] * np;
-            for (int col = 0; col < np; ++col) drow[col] += jval * srow[col];
+    auto mul_subblock = [&](const std::vector<int>& idx_vec, int nsub, const double* Jsub) noexcept {
+        for (int i = 0; i < nsub; ++i) {
+            double* __restrict__ drow = D_out + idx_vec[static_cast<std::size_t>(i)] * np;
+            int col = 0;
+            for (; col + 4 <= np; col += 4) {
+                Vec4d acc(0.0);
+                for (int k = 0; k < nsub; ++k) {
+                    const double jval = Jsub[k * nsub + i];
+                    if (jval == 0.0) continue;
+                    const double* __restrict__ srow =
+                        T1 + idx_vec[static_cast<std::size_t>(k)] * np + col;
+                    acc = vec4_fmadd(Vec4d(jval), Vec4d::loadu(srow), acc);
+                }
+                acc.storeu(drow + col);
+            }
+            for (; col < np; ++col) {
+                double acc = 0.0;
+                for (int k = 0; k < nsub; ++k) {
+                    const double jval = Jsub[k * nsub + i];
+                    if (jval == 0.0) continue;
+                    acc += jval * T1[idx_vec[static_cast<std::size_t>(k)] * np + col];
+                }
+                drow[col] = acc;
+            }
         }
-    }
-    for (int i = 0; i < no; ++i) {
-        double* drow = D_out + od[static_cast<std::size_t>(i)] * np;
-        std::memset(drow, 0, static_cast<std::size_t>(np) * sizeof(double));
-        for (int k = 0; k < no; ++k) {
-            const double jval = Jo[k * no + i];
-            if (jval == 0.0) continue;
-            const double* srow = T1 + od[static_cast<std::size_t>(k)] * np;
-            for (int col = 0; col < np; ++col) drow[col] += jval * srow[col];
-        }
-    }
+    };
+    mul_subblock(ev, ne, Je);
+    mul_subblock(od, no, Jo);
 
     apply_rz_left_so3(l, np, z.ca, z.sa, D_out);
     apply_rz_right_so3(l, np, z.cg, z.sg, D_out);
@@ -298,6 +307,19 @@ void rotate_pure_quartet_so3(
     const double* __restrict__ rot_pure,
     double* __restrict__ global_acc)
 {
+    rotate_pure_quartet_so3_batch(rot, l_arr, modes, 1, prescale, rot_pure, global_acc);
+}
+
+void rotate_pure_quartet_so3_batch(
+    const double rot[3][3],
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    int batch_count,
+    double prescale,
+    const double* __restrict__ rot_pure,
+    double* __restrict__ global_acc)
+{
+    if (batch_count <= 0) return;
     const bool is_id = rotation_is_identity(rot);
     const ZyzTrig z = is_id ? ZyzTrig{1.0, 0.0, 1.0, 0.0, 1.0, 0.0}
                             : extract_zyz_from_rot(rot);
@@ -344,7 +366,7 @@ void rotate_pure_quartet_so3(
         st.ptr = dst_m;
     }
 
-    execute_4axis_steps(steps, prescale, rot_pure, global_acc);
+    execute_4axis_steps_batch(steps, batch_count, prescale, rot_pure, global_acc);
 }
 
 }  // namespace libaoint::engine

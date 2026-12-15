@@ -125,11 +125,16 @@ const AllComposedSecondShiftTables& composed_second_shift_table_storage()
         AllComposedSecondShiftTables out{};
         const auto& base = derivative_shift_table_storage();
         for (int l = 0; l < md_eri::kMaxShellL - 1; ++l) {
+            const auto& comps0 = md_eri::cartesian_components(l);
             const int nc = ncart(l);
             for (int v1 = 0; v1 < 2; ++v1) {
                 const int l1 = l + (v1 == 0 ? 1 : -1);
                 if (l1 < 0 || l1 >= md_eri::kMaxShellL) continue;
+                const auto& comps1 = md_eri::cartesian_components(l1);
                 for (int v2 = 0; v2 < 2; ++v2) {
+                    const int l2 = l1 + (v2 == 0 ? 1 : -1);
+                    if (l2 < 0 || l2 >= md_eri::kMaxShellL) continue;
+                    const auto& comps2 = md_eri::cartesian_components(l2);
                     for (int i = 0; i < 3; ++i) {
                         const auto& m1 =
                             (v1 == 0) ? base[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)].raised
@@ -149,12 +154,21 @@ const AllComposedSecondShiftTables& composed_second_shift_table_storage()
                                 if (t1 < 0) continue;
                                 const int t2 = m2.shifted_by_source[static_cast<std::size_t>(t1)];
                                 if (t2 < 0) continue;
+                                const auto& c0 = comps0[static_cast<std::size_t>(a)];
+                                const auto& c1 = comps1[static_cast<std::size_t>(t1)];
+                                const auto& c2 = comps2[static_cast<std::size_t>(t2)];
+                                const int p1 = (v1 == 0) ? 1 : (-2 * component_power(c0, i));
+                                const int p2 = (v2 == 0) ? 1 : (-2 * component_power(c1, j));
+                                const int df0 = component_df_product(c0);
+                                const int df2 = component_df_product(c2);
+                                const double ratio_sqrt =
+                                    (df2 == df0) ? 1.0
+                                                 : std::sqrt(static_cast<double>(df2) /
+                                                             static_cast<double>(df0));
                                 const auto k = static_cast<std::size_t>(dst.nnz++);
                                 dst.source_idx[k] = a;
                                 dst.target_idx[k] = t2;
-                                dst.nz_scale[k] =
-                                    m1.scale_by_source[static_cast<std::size_t>(a)] *
-                                    m2.scale_by_source[static_cast<std::size_t>(t1)];
+                                dst.nz_scale[k] = static_cast<double>(p1 * p2) * ratio_sqrt;
                             }
                         }
                     }

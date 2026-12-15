@@ -34,6 +34,68 @@ struct ShellPairBoundEntry {
     double norm = 0.0;  ///< sqrt(E_{ij}) = max_{mu in i, nu in j} sqrt(|(mu nu | mu nu)|)
 };
 
+/// Precomputed shell-pair block norms of an `nbf x nbf` density matrix `D`:
+///   - `pair_max[i*nshells + j] = max_{mu in i, nu in j} max(|D[mu,nu]|, |D[nu,mu]|)`
+///   - `pair_l1[i*nshells + j]  = sum_{mu in i, nu in j} max(|D[mu,nu]|, |D[nu,mu]|)`
+/// Used for density-weighted Cauchy-Schwarz (DSchwarz) screening in Fock builds
+/// and contracted 1st/2nd-derivative two-electron evaluations.
+struct ShellBlockNorms {
+    int nshells = 0;
+    std::size_t nbf = 0;
+    std::vector<double> pair_max;
+    std::vector<double> pair_l1;
+    std::vector<double> row_max;
+    std::vector<double> row_l1_max;
+    double global_max = 0.0;
+    double global_l1_max = 0.0;
+
+    /// Permutation-invariant 8-fold quartet multiplicity in `{1, 2, 4, 8}`.
+    static double canonical_multiplicity(int i, int j, int k, int l) noexcept;
+
+    /// Strict upper bound on a canonical quartet's density weight into any matrix
+    /// element of `J` (`want_j`) and/or `K` (`want_k`).
+    double fock_quartet_factor(int i, int j, int k, int l,
+                               bool want_j = true,
+                               bool want_k = true) const noexcept;
+
+    /// Upper bound on `fock_quartet_factor(i, j, k, l)` over all ket pairs `(k, l)`.
+    double fock_bra_bound(int i, int j,
+                          bool want_j = true,
+                          bool want_k = true) const noexcept;
+
+    /// Element-max quartet density factor using `pair_max`.
+    double max_quartet_factor(int i, int j, int k, int l,
+                              double j_scale = 1.0,
+                              double k_scale = 1.0) const noexcept;
+
+    /// Upper bound on `max_quartet_factor(i, j, k, l)` over all ket pairs `(k, l)`.
+    double max_bra_bound(int i, int j,
+                         double j_scale = 1.0,
+                         double k_scale = 1.0) const noexcept;
+
+    /// Global upper bound on `max_quartet_factor` over all quartets `(i, j, k, l)`.
+    double global_max_quartet_factor(double j_scale = 1.0,
+                                     double k_scale = 1.0) const noexcept;
+
+    /// Strict L1 weight bound `>= sum |W_{mu,nu,kap,lam}|` on a canonical quartet's
+    /// contraction weight in `E_2e(D) = 0.5 * Tr[D * (j_scale * J(D) - k_scale * K(D))]`.
+    double energy_quartet_factor(int i, int j, int k, int l,
+                                 double j_scale = 1.0,
+                                 double k_scale = 0.5) const noexcept;
+
+    /// Upper bound on `energy_quartet_factor(i, j, k, l)` over all ket pairs `(k, l)`.
+    double energy_bra_bound(int i, int j,
+                            double j_scale = 1.0,
+                            double k_scale = 0.5) const noexcept;
+
+    /// Global upper bound on `energy_quartet_factor` over all quartets `(i, j, k, l)`.
+    double global_energy_factor(double j_scale = 1.0,
+                                double k_scale = 0.5) const noexcept;
+};
+
+/// Computes `ShellBlockNorms` for an `nbf x nbf` row-major density matrix `D` on `basis`.
+ShellBlockNorms compute_shell_block_norms(const BasisContext& basis, const double* D);
+
 /// Precomputed Cauchy-Schwarz self-integral bounds for a two-body operator:
 ///   - `E_{ij}      = max_{mu in i, nu in j} |(mu nu | mu nu)|` (0th order),
 ///   - `D^a_{ij,u}  = max_{mu in i, nu in j} |(d_u mu  nu | d_u mu  nu)|` (1st order, slot 0),
@@ -182,6 +244,16 @@ public:
     /// sorted in descending order of `norm = schwarz_norm(i, j)` for early-exit ket loops.
     std::vector<ShellPairBoundEntry> significant_pairs_d0(double threshold) const;
 
+    /// Returns unique shell pairs `i >= j` whose maximum density-weighted Fock contribution
+    /// `schwarz_norm(i, j) * sqrt(emax()) * prescale * dnorms.fock_bra_bound(i, j, want_j, want_k)`
+    /// is `>= threshold`, sorted in descending order of `norm = schwarz_norm(i, j)`.
+    std::vector<ShellPairBoundEntry> significant_pairs_d0(
+        double threshold,
+        const ShellBlockNorms& dnorms,
+        bool want_j = true,
+        bool want_k = true,
+        double prescale = 1.0) const;
+
     struct Impl;
     const Impl& impl() const noexcept { return *impl_; }
 
@@ -248,6 +320,25 @@ public:
     Deriv1Screener(const SchwarzBounds& bounds,
                    double threshold,
                    double max_density_factor = 1.0);
+
+    /// Density-weighted (DSchwarz) 1st-derivative quartet screener using per-shell-block
+    /// density norms `dnorms`.
+    /// @param bounds        precomputed `SchwarzBounds` with `has_deriv1() == true`
+    /// @param threshold     omission cutoff `tau > 0`
+    /// @param dnorms        precomputed `ShellBlockNorms` for `bounds.basis()`
+    /// @param j_scale       Coulomb contraction weight (default 1.0)
+    /// @param k_scale       Exchange contraction weight (default 0.5)
+    /// @param use_l1_norms  when true (default), weights each quartet by `energy_quartet_factor`
+    ///                      (strict L1 bound for contracted gradients); when false, uses
+    ///                      element-max `max_quartet_factor`
+    /// @param prescale      additional global scalar factor `>= 0` (default 1.0)
+    Deriv1Screener(const SchwarzBounds& bounds,
+                   double threshold,
+                   const ShellBlockNorms& dnorms,
+                   double j_scale = 1.0,
+                   double k_scale = 0.5,
+                   bool use_l1_norms = true,
+                   double prescale = 1.0);
 
     Deriv1Screener(const Deriv1Screener&) = default;
     Deriv1Screener(Deriv1Screener&&) noexcept;
@@ -344,6 +435,17 @@ public:
                    double threshold,
                    double max_density_factor = 1.0,
                    bool skip_same_atom_quartets = false);
+
+    /// Density-weighted (DSchwarz) 2nd-derivative quartet screener using per-shell-block
+    /// density norms `dnorms`.
+    Deriv2Screener(const SchwarzBounds& bounds,
+                   double threshold,
+                   const ShellBlockNorms& dnorms,
+                   double j_scale = 1.0,
+                   double k_scale = 0.5,
+                   bool skip_same_atom_quartets = false,
+                   bool use_l1_norms = true,
+                   double prescale = 1.0);
 
     Deriv2Screener(const Deriv2Screener&) = default;
     Deriv2Screener(Deriv2Screener&&) noexcept;

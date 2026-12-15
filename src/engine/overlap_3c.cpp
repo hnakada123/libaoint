@@ -215,6 +215,36 @@ inline void compute_overlap_3c_1d_flat(
     }
 }
 
+// 2D Obara-Saika table s[i*(jmax+1) + j] when kmax == 0 (3rd shell is s).
+template <class Val>
+inline void compute_overlap_2c_1d_flat(
+    int imax, int jmax,
+    const Val& seed,
+    const Val& sigma,
+    const Val& ga,
+    const Val& gb,
+    Val* __restrict__ s) noexcept
+{
+    const int sj = jmax + 1;
+    s[0] = seed;
+    for (int i = 0; i < imax; ++i) {
+        Val v = ga * s[i * sj];
+        if (i > 0) v += (sigma * Val(static_cast<double>(i))) * s[(i - 1) * sj];
+        s[(i + 1) * sj] = v;
+    }
+    for (int i = 0; i <= imax; ++i) {
+        Val* cur = s + i * sj;
+        const Val* prev = cur - sj;
+        const Val fi = sigma * Val(static_cast<double>(i));
+        for (int j = 0; j < jmax; ++j) {
+            Val v = gb * cur[j];
+            if (i > 0) v += fi * prev[j];
+            if (j > 0) v += (sigma * Val(static_cast<double>(j))) * cur[j - 1];
+            cur[j + 1] = v;
+        }
+    }
+}
+
 inline double d1_center_flat(
     const double* __restrict__ s, int si, int sj,
     int ctr, double two_a, int i, int j, int k) noexcept
@@ -302,12 +332,27 @@ inline void neg_sum_blocks(
 // Register-only closed-form fast path for (s | s | s) d0, d1, d2.
 void compute_overlap_3c_sss(
     int deriv_order,
-    const md_eri::Shell& a,
-    const md_eri::Shell& b,
-    const md_eri::Shell& c,
+    const md_eri::Shell& a_in,
+    const md_eri::Shell& b_in,
+    const md_eri::Shell& c_in,
     double prescale,
     double* out) noexcept
 {
+    const md_eri::Shell* pa = &a_in;
+    const md_eri::Shell* pb = &b_in;
+    const md_eri::Shell* pc = &c_in;
+    if (deriv_order == 0) {
+        if (pa->primitives.size() > pc->primitives.size() &&
+            pa->primitives.size() >= pb->primitives.size()) {
+            std::swap(pa, pc);
+        } else if (pb->primitives.size() > pc->primitives.size()) {
+            std::swap(pb, pc);
+        }
+    }
+    const md_eri::Shell& a = *pa;
+    const md_eri::Shell& b = *pb;
+    const md_eri::Shell& c = *pc;
+
     const double abx = a.center[0] - b.center[0];
     const double aby = a.center[1] - b.center[1];
     const double abz = a.center[2] - b.center[2];
@@ -327,7 +372,10 @@ void compute_overlap_3c_sss(
     double* amp_b = nullptr;
     double* amp_c = nullptr;
     double max_amp_c_scaled = 0.0;
-    if (!all_colocated) {
+    bool amps_ready = false;
+    auto ensure_amps = [&]() noexcept {
+        if (amps_ready) return;
+        amps_ready = true;
         const std::size_t tot = ka + kb + kc;
         double* base = stack_amp;
         if (tot > 64) {
@@ -349,7 +397,7 @@ void compute_overlap_3c_sss(
             max_c = std::max(max_c, amp_c[i]);
         }
         max_amp_c_scaled = max_c * static_cast<double>(kc) * 6.2;
-    }
+    };
 
     if (deriv_order == 0) {
         double gamma_arr[64], cc_arr[64];
@@ -382,6 +430,7 @@ void compute_overlap_3c_sss(
                 const double kab = exp_ab * ca * cb;
                 if (kab == 0.0) continue;
                 if (!all_colocated && arg_ab > 36.0) {
+                    ensure_amps();
                     if (std::abs(kab) * max_amp_c_scaled * (inv_p * std::sqrt(inv_p)) < 1.0e-19) {
                         continue;
                     }
@@ -466,6 +515,7 @@ void compute_overlap_3c_sss(
                 const double inv_p = 1.0 / p;
                 const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
                 if (!all_colocated && arg_ab > 40.0) {
+                    ensure_amps();
                     const double bnd = amp_a[ia] * amp_b[ib] * max_amp_c_scaled *
                                        (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_ab);
                     if (bnd < 1.0e-19) continue;
@@ -515,6 +565,7 @@ void compute_overlap_3c_sss(
                     const double inv_eta = 1.0 / (p + gamma);
                     const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
                     if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
+                        ensure_amps();
                         const double bnd = amp_a[ia] * amp_b[ib] * amp_c[ic] * 6.2 *
                                            (inv_eta * std::sqrt(inv_eta)) *
                                            fast_exp_scalar(-0.9375 * (arg_ab + arg_pc));
@@ -551,7 +602,27 @@ void compute_overlap_3c_sss(
     }
 
     // deriv_order == 2 on (s|s|s): X = 0 (A), Y = 1 (B), Z = 2 (C).
+    double gamma_arr[64], cc_arr[64];
+    std::vector<double> heap_c;
+    double *g_ptr = gamma_arr, *c_ptr = cc_arr;
+    if (kc > 64) {
+        heap_c.resize(2 * kc);
+        g_ptr = heap_c.data();
+        c_ptr = g_ptr + kc;
+    }
+    for (std::size_t ic = 0; ic < kc; ++ic) {
+        g_ptr[ic] = c.primitives[ic].exponent;
+        c_ptr[ic] = c.primitives[ic].coefficient;
+    }
+
     double hxx[6]{}, hyy[6]{}, hxy[9]{};
+    Vec4d vhxx[6], vhyy[6], vhxy[9];
+    for (int k = 0; k < 6; ++k) {
+        vhxx[k] = Vec4d(0.0);
+        vhyy[k] = Vec4d(0.0);
+    }
+    for (int k = 0; k < 9; ++k) vhxy[k] = Vec4d(0.0);
+
     for (std::size_t ia = 0; ia < ka; ++ia) {
         const double alpha = a.primitives[ia].exponent;
         const double ca = a.primitives[ia].coefficient;
@@ -566,6 +637,7 @@ void compute_overlap_3c_sss(
             const double inv_p = 1.0 / p;
             const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
             if (!all_colocated && arg_ab > 40.0) {
+                ensure_amps();
                 const double bnd = amp_a[ia] * amp_b[ib] * max_amp_c_scaled *
                                    (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_ab);
                 if (bnd < 1.0e-19) continue;
@@ -582,13 +654,70 @@ void compute_overlap_3c_sss(
             const double pcz = pPz * inv_p - c.center[2];
             const double pc2 = pcx * pcx + pcy * pcy + pcz * pcz;
 
-            for (std::size_t ic = 0; ic < kc; ++ic) {
-                const double gamma = c.primitives[ic].exponent;
-                const double cc = c.primitives[ic].coefficient;
+            std::size_t ic = 0;
+            if (kc >= 4) {
+                const Vec4d vp(p), vkab(kab), vpi(kPi), v_neg_ppc2(-p * pc2);
+                const Vec4d vpPx(pPx), vpPy(pPy), vpPz(pPz);
+                const Vec4d vc0(c.center[0]), vc1(c.center[1]), vc2(c.center[2]);
+                const Vec4d va0(a.center[0]), va1(a.center[1]), va2(a.center[2]);
+                const Vec4d vb0(b.center[0]), vb1(b.center[1]), vb2(b.center[2]);
+                const Vec4d valpha(alpha), vbeta(beta), v2a(two_a), v2b(two_b), v2ab(two_a * beta);
+                for (; ic + 4 <= kc; ic += 4) {
+                    const Vec4d vg = Vec4d::loadu(g_ptr + ic);
+                    const Vec4d vc = Vec4d::loadu(c_ptr + ic);
+                    const Vec4d inv_eta = Vec4d(1.0) / (vp + vg);
+                    const Vec4d exp_pc = (pc2 == 0.0) ? Vec4d(1.0) : vec4_exp(v_neg_ppc2 * vg * inv_eta);
+                    const Vec4d pi_eta = vpi * inv_eta;
+                    const Vec4d pref = pi_eta * vec4_sqrt(pi_eta) * (vkab * vc * exp_pc);
+                    const Vec4d Gx = (vpPx + vg * vc0) * inv_eta;
+                    const Vec4d Gy = (vpPy + vg * vc1) * inv_eta;
+                    const Vec4d Gz = (vpPz + vg * vc2) * inv_eta;
+
+                    const Vec4d gx0 = v2a * (Gx - va0);
+                    const Vec4d gx1 = v2a * (Gy - va1);
+                    const Vec4d gx2 = v2a * (Gz - va2);
+                    const Vec4d gy0 = v2b * (Gx - vb0);
+                    const Vec4d gy1 = v2b * (Gy - vb1);
+                    const Vec4d gy2 = v2b * (Gz - vb2);
+
+                    const Vec4d c_xx = v2a * (valpha * inv_eta - Vec4d(1.0));
+                    const Vec4d c_yy = v2b * (vbeta * inv_eta - Vec4d(1.0));
+                    const Vec4d c_xy = v2ab * inv_eta;
+
+                    vhxx[0] += pref * (gx0 * gx0 + c_xx);
+                    vhxx[1] += pref * (gx0 * gx1);
+                    vhxx[2] += pref * (gx0 * gx2);
+                    vhxx[3] += pref * (gx1 * gx1 + c_xx);
+                    vhxx[4] += pref * (gx1 * gx2);
+                    vhxx[5] += pref * (gx2 * gx2 + c_xx);
+
+                    vhyy[0] += pref * (gy0 * gy0 + c_yy);
+                    vhyy[1] += pref * (gy0 * gy1);
+                    vhyy[2] += pref * (gy0 * gy2);
+                    vhyy[3] += pref * (gy1 * gy1 + c_yy);
+                    vhyy[4] += pref * (gy1 * gy2);
+                    vhyy[5] += pref * (gy2 * gy2 + c_yy);
+
+                    vhxy[0] += pref * (gx0 * gy0 + c_xy);
+                    vhxy[1] += pref * (gx0 * gy1);
+                    vhxy[2] += pref * (gx0 * gy2);
+                    vhxy[3] += pref * (gy0 * gx1);
+                    vhxy[4] += pref * (gx1 * gy1 + c_xy);
+                    vhxy[5] += pref * (gx1 * gy2);
+                    vhxy[6] += pref * (gy0 * gx2);
+                    vhxy[7] += pref * (gy1 * gx2);
+                    vhxy[8] += pref * (gx2 * gy2 + c_xy);
+                }
+            }
+
+            for (; ic < kc; ++ic) {
+                const double gamma = g_ptr[ic];
+                const double cc = c_ptr[ic];
                 if (cc == 0.0) continue;
                 const double inv_eta = 1.0 / (p + gamma);
                 const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
                 if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
+                    ensure_amps();
                     const double bnd = amp_a[ia] * amp_b[ib] * amp_c[ic] * 6.2 *
                                        (inv_eta * std::sqrt(inv_eta)) *
                                        fast_exp_scalar(-0.9375 * (arg_ab + arg_pc));
@@ -641,6 +770,11 @@ void compute_overlap_3c_sss(
             }
         }
     }
+    for (int k = 0; k < 6; ++k) {
+        hxx[k] += hsum(vhxx[k]);
+        hyy[k] += hsum(vhyy[k]);
+    }
+    for (int k = 0; k < 9; ++k) hxy[k] += hsum(vhxy[k]);
 
     auto hslot = [&](int P, int Q) -> double& {
         if (P > Q) std::swap(P, Q);
@@ -670,6 +804,270 @@ void compute_overlap_3c_sss(
     }
 }
 
+// Specialized 2D Obara-Saika + Vec4d c-primitive evaluator for <u | v | s> (s.l == 0, lu <= 4, lv <= 4).
+PHMD_NOINLINE bool compute_overlap_3c_uvs_xl_d0(
+    const md_eri::Shell& u,
+    const md_eri::Shell& v,
+    const md_eri::Shell& s_sh,
+    std::size_t block,
+    double* __restrict__ dst)
+{
+    const int lu = u.l;
+    const int lv = v.l;
+    const int n1d = (lu + 1) * (lv + 1);
+
+    const double uvx = u.center[0] - v.center[0];
+    const double uvy = u.center[1] - v.center[1];
+    const double uvz = u.center[2] - v.center[2];
+    const double uv2 = uvx * uvx + uvy * uvy + uvz * uvz;
+    const double vsx = v.center[0] - s_sh.center[0];
+    const double vsy = v.center[1] - s_sh.center[1];
+    const double vsz = v.center[2] - s_sh.center[2];
+    const bool all_colocated = (uv2 == 0.0) && (vsx * vsx + vsy * vsy + vsz * vsz == 0.0);
+
+    const std::size_t ku = u.primitives.size();
+    const std::size_t kv = v.primitives.size();
+    const std::size_t ks = s_sh.primitives.size();
+    if (ku == 0 || kv == 0 || ks == 0) return false;
+
+    alignas(32) double stack_gs[68];
+    alignas(32) double stack_cs[68];
+    std::vector<double> heap_s;
+    double* g_ptr = stack_gs;
+    double* c_ptr = stack_cs;
+    const std::size_t ks_alloc = (ks + 3u) & ~std::size_t(3u);
+    if (ks_alloc > 64u) {
+        heap_s.resize(2 * ks_alloc);
+        g_ptr = heap_s.data();
+        c_ptr = g_ptr + ks_alloc;
+    }
+    std::size_t ks_nz = 0;
+    for (std::size_t ic = 0; ic < ks; ++ic) {
+        const double cc = s_sh.primitives[ic].coefficient;
+        if (cc == 0.0) continue;
+        g_ptr[ks_nz] = s_sh.primitives[ic].exponent;
+        c_ptr[ks_nz] = cc;
+        ++ks_nz;
+    }
+    if (ks_nz == 0) return false;
+    const std::size_t ks_pad = (ks_nz + 3u) & ~std::size_t(3u);
+    for (std::size_t ic = ks_nz; ic < ks_pad; ++ic) {
+        g_ptr[ic] = g_ptr[0];
+        c_ptr[ic] = 0.0;
+    }
+
+    double stack_amp[64];
+    std::vector<double> heap_amp;
+    double *amp_u = nullptr, *amp_v = nullptr;
+    double max_amp_s_scaled = 0.0;
+    bool amps_ready = false;
+    auto ensure_amps = [&]() noexcept {
+        if (amps_ready) return;
+        amps_ready = true;
+        const std::size_t tot = ku + kv;
+        double* base = stack_amp;
+        if (tot > 64) {
+            heap_amp.resize(tot);
+            base = heap_amp.data();
+        }
+        amp_u = base;
+        amp_v = base + ku;
+        for (std::size_t i = 0; i < ku; ++i) {
+            amp_u[i] = prim_amp_bound(u.primitives[i].coefficient, u.primitives[i].exponent, lu, 0);
+        }
+        for (std::size_t i = 0; i < kv; ++i) {
+            amp_v[i] = prim_amp_bound(v.primitives[i].coefficient, v.primitives[i].exponent, lv, 0);
+        }
+        double max_s = 0.0;
+        for (std::size_t i = 0; i < ks_nz; ++i) max_s = std::max(max_s, std::abs(c_ptr[i]));
+        max_amp_s_scaled = max_s * static_cast<double>(ks_nz) * 6.2;
+    };
+
+    std::vector<TripletAxisIdx> fallback_idx;
+    const TripletAxisIdx* idx_map = build_or_get_triplet_idx(lu, lv, 0, fallback_idx);
+
+    if (ks_nz >= 2 && lu <= 4 && lv <= 4) {
+        // Vec4d vectorization across 4 s-primitives simultaneously (block <= 15*15 = 225).
+        Vec4d vacc[225];
+        bool any_prim = false;
+        const Vec4d vpi(kPi);
+        const Vec4d one(1.0);
+        const Vec4d vs0(s_sh.center[0]), vs1(s_sh.center[1]), vs2(s_sh.center[2]);
+        const Vec4d vu0(u.center[0]), vu1(u.center[1]), vu2(u.center[2]);
+        const Vec4d vv0(v.center[0]), vv1(v.center[1]), vv2(v.center[2]);
+
+        for (std::size_t iu = 0; iu < ku; ++iu) {
+            const double alpha = u.primitives[iu].exponent;
+            const double cu = u.primitives[iu].coefficient;
+            if (cu == 0.0) continue;
+            for (std::size_t iv = 0; iv < kv; ++iv) {
+                const double beta = v.primitives[iv].exponent;
+                const double cv = v.primitives[iv].coefficient;
+                if (cv == 0.0) continue;
+                const double p = alpha + beta;
+                const double inv_p = 1.0 / p;
+                const double arg_uv = (uv2 == 0.0) ? 0.0 : (alpha * beta * inv_p * uv2);
+                if (!all_colocated && arg_uv > 40.0) {
+                    ensure_amps();
+                    const double bnd = amp_u[iu] * amp_v[iv] * max_amp_s_scaled *
+                                       (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_uv);
+                    if (bnd < 1.0e-19) continue;
+                }
+                const double exp_uv = (uv2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_uv);
+                const double kuv = exp_uv * cu * cv;
+                if (kuv == 0.0) continue;
+
+                const double pPx = alpha * u.center[0] + beta * v.center[0];
+                const double pPy = alpha * u.center[1] + beta * v.center[1];
+                const double pPz = alpha * u.center[2] + beta * v.center[2];
+                const double psx = pPx * inv_p - s_sh.center[0];
+                const double psy = pPy * inv_p - s_sh.center[1];
+                const double psz = pPz * inv_p - s_sh.center[2];
+                const double ps2 = psx * psx + psy * psy + psz * psz;
+
+                const Vec4d vp(p), vkuv(kuv), v_neg_pps2(-p * ps2);
+                const Vec4d vpPx(pPx), vpPy(pPy), vpPz(pPz);
+
+                for (std::size_t ic = 0; ic < ks_pad; ic += 4) {
+                    const Vec4d vg = Vec4d::loadu(g_ptr + ic);
+                    const Vec4d vc = Vec4d::loadu(c_ptr + ic);
+                    const Vec4d inv_eta = one / (vp + vg);
+                    const Vec4d exp_ps = (ps2 == 0.0) ? one : vec4_exp(v_neg_pps2 * vg * inv_eta);
+                    const Vec4d pi_eta = vpi * inv_eta;
+                    const Vec4d pref = pi_eta * vec4_sqrt(pi_eta) * (vkuv * vc * exp_ps);
+                    const Vec4d sigma = Vec4d(0.5) * inv_eta;
+
+                    const Vec4d Gx = (vpPx + vg * vs0) * inv_eta;
+                    const Vec4d Gy = (vpPy + vg * vs1) * inv_eta;
+                    const Vec4d Gz = (vpPz + vg * vs2) * inv_eta;
+
+                    Vec4d sx[25], sy[25], sz[25];
+                    compute_overlap_2c_1d_flat(lu, lv, pref, sigma, Gx - vu0, Gx - vv0, sx);
+                    compute_overlap_2c_1d_flat(lu, lv, one,  sigma, Gy - vu1, Gy - vv1, sy);
+                    compute_overlap_2c_1d_flat(lu, lv, one,  sigma, Gz - vu2, Gz - vv2, sz);
+
+                    if (!any_prim) {
+                        for (std::size_t e = 0; e < block; ++e) {
+                            const auto& m = idx_map[e];
+                            vacc[e] = sx[m.ix] * sy[m.iy] * sz[m.iz];
+                        }
+                        any_prim = true;
+                    } else {
+                        for (std::size_t e = 0; e < block; ++e) {
+                            const auto& m = idx_map[e];
+                            vacc[e] = vec4_fmadd(sx[m.ix] * sy[m.iy], sz[m.iz], vacc[e]);
+                        }
+                    }
+                }
+            }
+        }
+        if (!any_prim) return false;
+        for (std::size_t e = 0; e < block; ++e) dst[e] = hsum(vacc[e]);
+        return true;
+    }
+
+    // Scalar 2D Obara-Saika fast path (ks_nz == 1 or lu/lv > 4).
+    double s2d[3][64];
+    bool first_prim = true;
+    for (std::size_t iu = 0; iu < ku; ++iu) {
+        const double alpha = u.primitives[iu].exponent;
+        const double cu = u.primitives[iu].coefficient;
+        if (cu == 0.0) continue;
+        for (std::size_t iv = 0; iv < kv; ++iv) {
+            const double beta = v.primitives[iv].exponent;
+            const double cv = v.primitives[iv].coefficient;
+            if (cv == 0.0) continue;
+            const double p = alpha + beta;
+            const double inv_p = 1.0 / p;
+            const double arg_uv = (uv2 == 0.0) ? 0.0 : (alpha * beta * inv_p * uv2);
+            if (!all_colocated && arg_uv > 40.0) {
+                ensure_amps();
+                const double bnd = amp_u[iu] * amp_v[iv] * max_amp_s_scaled *
+                                   (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_uv);
+                if (bnd < 1.0e-19) continue;
+            }
+            const double exp_uv = (uv2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_uv);
+            const double kuv = exp_uv * cu * cv;
+            if (kuv == 0.0) continue;
+
+            const double pPx = alpha * u.center[0] + beta * v.center[0];
+            const double pPy = alpha * u.center[1] + beta * v.center[1];
+            const double pPz = alpha * u.center[2] + beta * v.center[2];
+            const double psx = pPx * inv_p - s_sh.center[0];
+            const double psy = pPy * inv_p - s_sh.center[1];
+            const double psz = pPz * inv_p - s_sh.center[2];
+            const double ps2 = psx * psx + psy * psy + psz * psz;
+
+            for (std::size_t ic = 0; ic < ks_nz; ++ic) {
+                const double gamma = g_ptr[ic];
+                const double cc = c_ptr[ic];
+                const double inv_eta = 1.0 / (p + gamma);
+                const double arg_ps = (ps2 == 0.0) ? 0.0 : (p * gamma * inv_eta * ps2);
+                if (!all_colocated && (arg_uv + arg_ps) > 40.0) {
+                    ensure_amps();
+                    const double bnd = amp_u[iu] * amp_v[iv] * std::abs(cc) * 6.2 *
+                                       (inv_eta * std::sqrt(inv_eta)) *
+                                       fast_exp_scalar(-0.9375 * (arg_uv + arg_ps));
+                    if (bnd < 1.0e-19) continue;
+                }
+                const double exp_ps = (ps2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_ps);
+                const double kuvs = kuv * cc * exp_ps;
+                if (kuvs == 0.0) continue;
+
+                const double pi_over_eta = kPi * inv_eta;
+                const double pref = pi_over_eta * std::sqrt(pi_over_eta) * kuvs;
+                const double sigma = 0.5 * inv_eta;
+                const double G0 = (pPx + gamma * s_sh.center[0]) * inv_eta;
+                const double G1 = (pPy + gamma * s_sh.center[1]) * inv_eta;
+                const double G2 = (pPz + gamma * s_sh.center[2]) * inv_eta;
+
+                compute_overlap_2c_1d_flat(lu, lv, pref, sigma, G0 - u.center[0], G0 - v.center[0], s2d[0]);
+                compute_overlap_2c_1d_flat(lu, lv, 1.0,  sigma, G1 - u.center[1], G1 - v.center[1], s2d[1]);
+                compute_overlap_2c_1d_flat(lu, lv, 1.0,  sigma, G2 - u.center[2], G2 - v.center[2], s2d[2]);
+                (void)n1d;
+
+                const double* __restrict__ s0 = s2d[0];
+                const double* __restrict__ s1 = s2d[1];
+                const double* __restrict__ s2 = s2d[2];
+                std::size_t e = 0;
+                if (first_prim) {
+                    for (; e + 4 <= block; e += 4) {
+                        const auto& m0 = idx_map[e + 0];
+                        const auto& m1 = idx_map[e + 1];
+                        const auto& m2 = idx_map[e + 2];
+                        const auto& m3 = idx_map[e + 3];
+                        const Vec4d sx = Vec4d::make(s0[m0.ix], s0[m1.ix], s0[m2.ix], s0[m3.ix]);
+                        const Vec4d sy = Vec4d::make(s1[m0.iy], s1[m1.iy], s1[m2.iy], s1[m3.iy]);
+                        const Vec4d sz = Vec4d::make(s2[m0.iz], s2[m1.iz], s2[m2.iz], s2[m3.iz]);
+                        (sx * sy * sz).storeu(dst + e);
+                    }
+                    for (; e < block; ++e) {
+                        const auto& m = idx_map[e];
+                        dst[e] = s0[m.ix] * s1[m.iy] * s2[m.iz];
+                    }
+                    first_prim = false;
+                } else {
+                    for (; e + 4 <= block; e += 4) {
+                        const auto& m0 = idx_map[e + 0];
+                        const auto& m1 = idx_map[e + 1];
+                        const auto& m2 = idx_map[e + 2];
+                        const auto& m3 = idx_map[e + 3];
+                        const Vec4d sx = Vec4d::make(s0[m0.ix], s0[m1.ix], s0[m2.ix], s0[m3.ix]);
+                        const Vec4d sy = Vec4d::make(s1[m0.iy], s1[m1.iy], s1[m2.iy], s1[m3.iy]);
+                        const Vec4d sz = Vec4d::make(s2[m0.iz], s2[m1.iz], s2[m2.iz], s2[m3.iz]);
+                        (Vec4d::loadu(dst + e) + sx * sy * sz).storeu(dst + e);
+                    }
+                    for (; e < block; ++e) {
+                        const auto& m = idx_map[e];
+                        dst[e] += s0[m.ix] * s1[m.iy] * s2[m.iz];
+                    }
+                }
+            }
+        }
+    }
+    return !first_prim;
+}
+
 // Evaluates ONLY the active derivative sets (1 for d0, 6 for d1, 21 for d2)
 // in global x^l-normalized Cartesian space into `active_dst` [n_active * cart_block].
 // Returns false if zero primitive triplets survived screening (caller fills `out` with 0).
@@ -681,6 +1079,26 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d0(
     double* __restrict__ dst)
 {
     const int la = a.l, lb = b.l, lc = c.l;
+    if (la == 0 || lb == 0 || lc == 0) {
+        if (la > 0 && lb == 0 && lc == 0) {
+            return (c.primitives.size() >= b.primitives.size())
+                       ? compute_overlap_3c_uvs_xl_d0(a, b, c, block, dst)
+                       : compute_overlap_3c_uvs_xl_d0(a, c, b, block, dst);
+        }
+        if (la == 0 && lb > 0 && lc == 0) {
+            return (c.primitives.size() >= a.primitives.size())
+                       ? compute_overlap_3c_uvs_xl_d0(b, a, c, block, dst)
+                       : compute_overlap_3c_uvs_xl_d0(b, c, a, block, dst);
+        }
+        if (la == 0 && lb == 0 && lc > 0) {
+            return (b.primitives.size() >= a.primitives.size())
+                       ? compute_overlap_3c_uvs_xl_d0(c, a, b, block, dst)
+                       : compute_overlap_3c_uvs_xl_d0(c, b, a, block, dst);
+        }
+        if (lc == 0) return compute_overlap_3c_uvs_xl_d0(a, b, c, block, dst);
+        if (la == 0) return compute_overlap_3c_uvs_xl_d0(b, c, a, block, dst);
+        return compute_overlap_3c_uvs_xl_d0(a, c, b, block, dst);
+    }
     const int dj = lc + 1;
     const int di = (lb + 1) * dj;
     const int n1d = (la + 1) * di;
@@ -702,7 +1120,10 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d0(
     std::vector<double> heap_amp;
     double *amp_a = nullptr, *amp_b = nullptr, *amp_c = nullptr;
     double max_amp_c_scaled = 0.0;
-    if (!all_colocated) {
+    bool amps_ready = false;
+    auto ensure_amps = [&]() noexcept {
+        if (amps_ready) return;
+        amps_ready = true;
         const std::size_t tot = ka + kb + kc;
         double* base = stack_amp;
         if (tot > 64) {
@@ -724,7 +1145,7 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d0(
             max_c = std::max(max_c, amp_c[i]);
         }
         max_amp_c_scaled = max_c * static_cast<double>(kc) * 6.2;
-    }
+    };
 
     std::vector<TripletAxisIdx> fallback_idx;
     const TripletAxisIdx* idx_map = nullptr;
@@ -744,6 +1165,7 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d0(
             const double inv_p = 1.0 / p;
             const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
             if (!all_colocated && arg_ab > 40.0) {
+                ensure_amps();
                 const double bnd = amp_a[ia] * amp_b[ib] * max_amp_c_scaled *
                                    (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_ab);
                 if (bnd < 1.0e-19) continue;
@@ -767,6 +1189,7 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d0(
                 const double inv_eta = 1.0 / (p + gamma);
                 const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
                 if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
+                    ensure_amps();
                     const double bnd = amp_a[ia] * amp_b[ib] * amp_c[ic] * 6.2 *
                                        (inv_eta * std::sqrt(inv_eta)) *
                                        fast_exp_scalar(-0.9375 * (arg_ab + arg_pc));
@@ -938,7 +1361,10 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d1(
     std::vector<double> heap_amp;
     double *amp_a = nullptr, *amp_b = nullptr, *amp_c = nullptr;
     double max_amp_c_scaled = 0.0;
-    if (!all_colocated) {
+    bool amps_ready = false;
+    auto ensure_amps = [&]() noexcept {
+        if (amps_ready) return;
+        amps_ready = true;
         const std::size_t tot = ka + kb + kc;
         double* base = stack_amp;
         if (tot > 64) {
@@ -960,7 +1386,7 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d1(
             max_c = std::max(max_c, amp_c[i]);
         }
         max_amp_c_scaled = max_c * static_cast<double>(kc) * 6.2;
-    }
+    };
 
     std::vector<TripletAxisIdx> fallback_idx;
     const TripletAxisIdx* idx_map = nullptr;
@@ -988,6 +1414,7 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d1(
             const double inv_p = 1.0 / p;
             const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
             if (!all_colocated && arg_ab > 40.0) {
+                ensure_amps();
                 const double bnd = amp_a[ia] * amp_b[ib] * max_amp_c_scaled *
                                    (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_ab);
                 if (bnd < 1.0e-19) continue;
@@ -1011,6 +1438,7 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d1(
                 const double inv_eta = 1.0 / (p + gamma);
                 const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
                 if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
+                    ensure_amps();
                     const double bnd = amp_a[ia] * amp_b[ib] * amp_c[ic] * 6.2 *
                                        (inv_eta * std::sqrt(inv_eta)) *
                                        fast_exp_scalar(-0.9375 * (arg_ab + arg_pc));
@@ -1173,7 +1601,10 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d2(
     std::vector<double> heap_amp;
     double *amp_a = nullptr, *amp_b = nullptr, *amp_c = nullptr;
     double max_amp_c_scaled = 0.0;
-    if (!all_colocated) {
+    bool amps_ready = false;
+    auto ensure_amps = [&]() noexcept {
+        if (amps_ready) return;
+        amps_ready = true;
         const std::size_t tot = ka + kb + kc;
         double* base = stack_amp;
         if (tot > 64) {
@@ -1195,7 +1626,7 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d2(
             max_c = std::max(max_c, amp_c[i]);
         }
         max_amp_c_scaled = max_c * static_cast<double>(kc) * 6.2;
-    }
+    };
 
     std::vector<TripletAxisIdx> fallback_idx;
     const TripletAxisIdx* idx_map = nullptr;
@@ -1218,6 +1649,7 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d2(
             const double inv_p = 1.0 / p;
             const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
             if (!all_colocated && arg_ab > 40.0) {
+                ensure_amps();
                 const double bnd = amp_a[ia] * amp_b[ib] * max_amp_c_scaled *
                                    (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_ab);
                 if (bnd < 1.0e-19) continue;
@@ -1241,6 +1673,7 @@ PHMD_NOINLINE bool compute_overlap_3c_active_xl_d2(
                 const double inv_eta = 1.0 / (p + gamma);
                 const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
                 if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
+                    ensure_amps();
                     const double bnd = amp_a[ia] * amp_b[ib] * amp_c[ic] * 6.2 *
                                        (inv_eta * std::sqrt(inv_eta)) *
                                        fast_exp_scalar(-0.9375 * (arg_ab + arg_pc));

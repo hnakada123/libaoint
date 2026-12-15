@@ -8,6 +8,8 @@
 #include "schwarz_internal.hpp"
 #include "shell_screening_cache.hpp"
 
+#include "engine/rys_direct.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -754,6 +756,243 @@ bool Evaluator::compute3c(
         cfg, impl_->deriv_order, impl_->zero_two_body, kshells,
         center_of_pos, center_mask, 3, nshellsets(), out_size, out);
     return true;
+}
+
+std::size_t Evaluator::compute3c_batch(
+    int aux_begin, int aux_end,
+    int s_obs1, int s_obs2,
+    double* out,
+    Workspace& ws,
+    double cutoff,
+    std::uint8_t* nonzero_flags) const
+{
+    (void)require_evaluator_impl(impl_);
+    const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
+    if (impl_->braket != BraKet::xs_xx && impl_->braket != BraKet::xx_xs) {
+        throw std::logic_error(
+            "libaoint::Evaluator::compute3c_batch: requires BraKet::xs_xx or BraKet::xx_xs");
+    }
+    impl_->ensure_ready_for_compute();
+
+    const bool p_on_bra = (impl_->braket == BraKet::xs_xx);
+    const auto& aux_impl = p_on_bra ? impl_->bra_basis.impl() : impl_->ket_basis.impl();
+    const auto& obs_impl = p_on_bra ? impl_->ket_basis.impl() : impl_->bra_basis.impl();
+    const auto& aux_modes = p_on_bra ? impl_->bra_modes : impl_->ket_modes;
+    const auto& obs_modes = p_on_bra ? impl_->ket_modes : impl_->bra_modes;
+
+    const auto n_aux_total = aux_impl.engine_shells.size();
+    const auto n_obs_total = obs_impl.engine_shells.size();
+    if (aux_begin < 0 || aux_end < aux_begin ||
+        static_cast<std::size_t>(aux_end) > n_aux_total ||
+        s_obs1 < 0 || static_cast<std::size_t>(s_obs1) >= n_obs_total ||
+        s_obs2 < 0 || static_cast<std::size_t>(s_obs2) >= n_obs_total) {
+        throw std::out_of_range("libaoint::Evaluator::compute3c_batch: shell index out of range");
+    }
+    const int count = aux_end - aux_begin;
+    if (count == 0) return 0u;
+    if (out == nullptr) {
+        throw std::invalid_argument("libaoint::Evaluator::compute3c_batch: null output buffer");
+    }
+
+    const auto i_obs1 = static_cast<std::size_t>(s_obs1);
+    const auto i_obs2 = static_cast<std::size_t>(s_obs2);
+    const std::size_t obs_pair_sz =
+        obs_impl.shell_sizes[i_obs1] * obs_impl.shell_sizes[i_obs2];
+    const std::size_t nsets = nshellsets();
+    const std::size_t obs_set_stride =
+        detail::checked_mul(nsets, obs_pair_sz, "libaoint::Evaluator::compute3c_batch");
+
+    constexpr int kStackCap = 128;
+    std::array<std::uint8_t, kStackCap> stack_pass{};
+    std::array<std::size_t, kStackCap + 1> stack_offs{};
+    std::vector<std::uint8_t> heap_pass;
+    std::vector<std::size_t> heap_offs;
+    std::uint8_t* pass_flags = stack_pass.data();
+    std::size_t* out_offs = stack_offs.data();
+    if (count > kStackCap) {
+        heap_pass.resize(static_cast<std::size_t>(count));
+        heap_offs.resize(static_cast<std::size_t>(count) + 1u);
+        pass_flags = heap_pass.data();
+        out_offs = heap_offs.data();
+    }
+
+    out_offs[0] = 0u;
+    for (int p = 0; p < count; ++p) {
+        const auto iP = static_cast<std::size_t>(aux_begin + p);
+        const std::size_t sh_elems =
+            detail::checked_mul(aux_impl.shell_sizes[iP], obs_set_stride,
+                                "libaoint::Evaluator::compute3c_batch");
+        if (out_offs[p] > std::numeric_limits<std::size_t>::max() - sh_elems) {
+            throw std::overflow_error("libaoint::Evaluator::compute3c_batch: buffer size overflow");
+        }
+        out_offs[p + 1] = out_offs[p] + sh_elems;
+    }
+    const std::size_t total_elems = out_offs[count];
+
+    const double eff_cutoff = (cutoff >= 0.0) ? cutoff : impl_->precision;
+    if (!(eff_cutoff > 0.0)) {
+        std::fill_n(pass_flags, count, static_cast<std::uint8_t>(1u));
+    } else if (const SchwarzBounds* sb = impl_->schwarz_bounds(); sb != nullptr) {
+        const double abs_ps = std::abs(impl_->prescale);
+        for (int p = 0; p < count; ++p) {
+            const int sP = aux_begin + p;
+            const bool ok = p_on_bra
+                ? detail::check_schwarz_cutoff_2body(
+                      sb, BraKet::xs_xx, impl_->deriv_order, sP, -1, s_obs1, s_obs2,
+                      eff_cutoff, abs_ps)
+                : detail::check_schwarz_cutoff_2body(
+                      sb, BraKet::xx_xs, impl_->deriv_order, s_obs1, s_obs2, sP, -1,
+                      eff_cutoff, abs_ps);
+            pass_flags[p] = ok ? 1u : 0u;
+        }
+    } else if (impl_->screening_method == ScreeningMethod::Invalid) {
+        std::fill_n(pass_flags, count, static_cast<std::uint8_t>(1u));
+    } else {
+        const double ln_cut = (cutoff >= 0.0) ? std::log(eff_cutoff) : impl_->ln_precision;
+        detail::EngineThreadCache& cache = detail::engine_thread_cache();
+        const double obs_est = cache.estimate_pair_screening(
+            obs_impl.shells[i_obs1],
+            obs_impl.shells[i_obs2],
+            false, false,
+            impl_->screening_method,
+            obs_impl.engine_shells[i_obs1].uid,
+            obs_impl.engine_shells[i_obs2].uid);
+        if (obs_est < ln_cut) {
+            std::fill_n(out, total_elems, 0.0);
+            if (nonzero_flags != nullptr) {
+                std::fill_n(nonzero_flags, count, static_cast<std::uint8_t>(0u));
+            }
+            return 0u;
+        }
+        for (int p = 0; p < count; ++p) {
+            const auto iP = static_cast<std::size_t>(aux_begin + p);
+            const double aux_est = cache.estimate_pair_screening(
+                aux_impl.shells[iP],
+                Shell::unit(),
+                false, true,
+                impl_->screening_method,
+                aux_impl.engine_shells[iP].uid,
+                0ULL);
+            pass_flags[p] =
+                detail::pass_pair_ln_screening(aux_est, obs_est, ln_cut) ? 1u : 0u;
+        }
+    }
+
+    const bool can_simd_batch =
+        (impl_->deriv_order == 0 &&
+         !impl_->zero_two_body &&
+         !impl_->use_general_two_body_kernel &&
+         nsets == 1u);
+
+    std::size_t n_evaluated = 0u;
+    for (int p = 0; p < count; ) {
+        const auto iP = static_cast<std::size_t>(aux_begin + p);
+        double* cur_out = out + out_offs[p];
+        const std::size_t cur_elems = out_offs[p + 1] - out_offs[p];
+
+        if (!pass_flags[p]) {
+            std::fill_n(cur_out, cur_elems, 0.0);
+            if (nonzero_flags != nullptr) nonzero_flags[p] = 0u;
+            ++p;
+            continue;
+        }
+
+        const auto& sh0 = aux_impl.engine_shells[iP];
+        const engine::ShellAxisMode mode0 = aux_modes[iP];
+
+        if (can_simd_batch && sh0.primitives.size() == 1u) {
+            std::array<const engine::md_eri::Shell*, 4> batch_shells{
+                &sh0, nullptr, nullptr, nullptr};
+            std::array<double*, 4> batch_outs{cur_out, nullptr, nullptr, nullptr};
+            int n_batch = 1;
+            int scan = p + 1;
+            while (scan < count && n_batch < 4) {
+                const auto i_scan = static_cast<std::size_t>(aux_begin + scan);
+                const auto& sh_s = aux_impl.engine_shells[i_scan];
+                if (sh_s.l != sh0.l ||
+                    aux_modes[i_scan] != mode0 ||
+                    sh_s.primitives.size() != 1u ||
+                    sh_s.center != sh0.center) {
+                    break;
+                }
+                if (!pass_flags[scan]) {
+                    std::fill_n(out + out_offs[scan], out_offs[scan + 1] - out_offs[scan], 0.0);
+                    if (nonzero_flags != nullptr) nonzero_flags[scan] = 0u;
+                    ++scan;
+                    continue;
+                }
+                batch_shells[static_cast<std::size_t>(n_batch)] = &sh_s;
+                batch_outs[static_cast<std::size_t>(n_batch)] = out + out_offs[scan];
+                ++n_batch;
+                ++scan;
+            }
+            if (n_batch >= 2) {
+                const engine::QuartetConfig cfg = impl_->make_quartet_config({
+                    engine::ShellAxisMode::uniform_cartesian,
+                    mode0,
+                    obs_modes[i_obs1],
+                    obs_modes[i_obs2],
+                });
+                if (engine::compute_df_3center_aux_batch_d0(
+                        cfg, batch_shells.data(), n_batch, mode0,
+                        obs_impl.engine_shells[i_obs1], obs_modes[i_obs1],
+                        obs_impl.engine_shells[i_obs2], obs_modes[i_obs2],
+                        p_on_bra, batch_outs.data())) {
+                    if (nonzero_flags != nullptr) {
+                        nonzero_flags[p] = 1u;
+                        for (int r = p + 1; r < scan; ++r) {
+                            if (pass_flags[r]) nonzero_flags[r] = 1u;
+                        }
+                    }
+                    n_evaluated += static_cast<std::size_t>(n_batch);
+                    p = scan;
+                    continue;
+                }
+            }
+        }
+
+        if (nonzero_flags != nullptr) nonzero_flags[p] = 1u;
+        ++n_evaluated;
+
+        std::array<engine::ShellAxisMode, 4> axis_modes{};
+        std::array<const engine::md_eri::Shell*, 4> kshells{};
+        std::array<int, 4> center_of_pos{-1, -1, -1, -1};
+        unsigned center_mask = 0u;
+        const std::size_t out_size = aux_impl.shell_sizes[iP] * obs_pair_sz;
+
+        if (p_on_bra) {
+            auto& u = ws.impl().unit_shells[0];
+            u.center = sh0.center;
+            kshells = {&sh0, &u, &obs_impl.engine_shells[i_obs1], &obs_impl.engine_shells[i_obs2]};
+            axis_modes = {
+                mode0,
+                engine::ShellAxisMode::uniform_cartesian,
+                obs_modes[i_obs1],
+                obs_modes[i_obs2],
+            };
+            center_of_pos = {0, -1, 1, 2};
+            center_mask = 0b1101u;
+        } else {
+            auto& u = ws.impl().unit_shells[1];
+            u.center = sh0.center;
+            kshells = {&obs_impl.engine_shells[i_obs1], &obs_impl.engine_shells[i_obs2], &sh0, &u};
+            axis_modes = {
+                obs_modes[i_obs1],
+                obs_modes[i_obs2],
+                mode0,
+                engine::ShellAxisMode::uniform_cartesian,
+            };
+            center_of_pos = {0, 1, 2, -1};
+            center_mask = 0b0111u;
+        }
+
+        const engine::QuartetConfig cfg = impl_->make_quartet_config(axis_modes);
+        detail::evaluate_two_body_full(
+            cfg, impl_->deriv_order, impl_->zero_two_body, kshells,
+            center_of_pos, center_mask, 3, nsets, out_size, cur_out);
+        ++p;
+    }
+    return n_evaluated;
 }
 
 bool Evaluator::compute2c(

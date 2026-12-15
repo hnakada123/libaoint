@@ -80,6 +80,8 @@ struct RysDerivScratch {
     std::vector<double> cart_acc;
     std::vector<double> batch_out;
     std::vector<double> ord_buf;
+    std::vector<RysPairWork> unit_bra_heap;
+    std::vector<RysPairWork> unit_ket_heap;
     std::vector<int> n_ket_of_bra;
     std::vector<double> ket_suffix_max;
 };
@@ -414,7 +416,7 @@ void transform_full_cart_blocks_to_ptrs(
     double* const* block_out_ptrs,
     std::vector<double>& batch_out)
 {
-    if (nblocks > 1 && out_size <= 256u) {
+    if (nblocks > 1 && out_size <= 1024u) {
         ensure_vec_size(batch_out, static_cast<std::size_t>(nblocks) * out_size);
         apply_global_xl_transform_batch_to_modes(
             l_arr, axis_modes, nblocks, prescale, cart_acc, batch_out.data());
@@ -521,6 +523,44 @@ struct RysDeriv1Plan {
                     const int p = pw[idx];
                     const Simd up = v_two_a * ie[e + step];
                     d1[idx] = (p > 0) ? (up - Simd(static_cast<double>(p)) * ie[e - step]) : up;
+                }
+            }
+        }
+    }
+
+    template <class SlicePtrFn>
+    void extract_batch_slices_vec8(
+        const RysDerivBaseTables& tbl,
+        const Vec8d* const ext_ptrs[3],
+        SlicePtrFn&& slice_ptr,
+        int b_slot0,
+        const Vec8d two_a[4]) const noexcept
+    {
+        const int n1d = tbl.n1d;
+        for (int ax = 0; ax < 3; ++ax) {
+            const Vec8d* __restrict__ ie = ext_ptrs[ax];
+            Simd* __restrict__ bs0 = slice_ptr(ax, 0, b_slot0);
+            Simd* __restrict__ bs1 = slice_ptr(ax, 0, b_slot0 + 1);
+            for (int idx = 0; idx < n1d; ++idx) {
+                const Vec8d v = ie[tbl.ext_of_base[idx]];
+                bs0[idx] = v.lo();
+                bs1[idx] = v.hi();
+            }
+            for (int ai = 0; ai < nact; ++ai) {
+                const int c = act_centers[ai];
+                const int step = tbl.ext_step[c];
+                const Vec8d v_two_a = two_a[c];
+                const unsigned char* __restrict__ pw = tbl.pow_of_base[c];
+                Simd* __restrict__ d1_0 = slice_ptr(ax, 1 + ai, b_slot0);
+                Simd* __restrict__ d1_1 = slice_ptr(ax, 1 + ai, b_slot0 + 1);
+                for (int idx = 0; idx < n1d; ++idx) {
+                    const int e = tbl.ext_of_base[idx];
+                    const int p = pw[idx];
+                    const Vec8d up = v_two_a * ie[e + step];
+                    const Vec8d v =
+                        (p > 0) ? (up - Vec8d(static_cast<double>(p)) * ie[e - step]) : up;
+                    d1_0[idx] = v.lo();
+                    d1_1[idx] = v.hi();
                 }
             }
         }
@@ -740,6 +780,87 @@ struct RysDeriv2Plan {
     }
 
     template <class SlicePtrFn>
+    void extract_batch_slices_vec8(
+        const RysDerivBaseTables& tbl,
+        const Vec8d* const ext_ptrs[3],
+        SlicePtrFn&& slice_ptr,
+        int b_slot0,
+        const Vec8d two_a[4]) const noexcept
+    {
+        const int n1d = tbl.n1d;
+        for (int ax = 0; ax < 3; ++ax) {
+            const Vec8d* __restrict__ ie = ext_ptrs[ax];
+            Simd* __restrict__ bs0 = slice_ptr(ax, 0, b_slot0);
+            Simd* __restrict__ bs1 = slice_ptr(ax, 0, b_slot0 + 1);
+            for (int idx = 0; idx < n1d; ++idx) {
+                const Vec8d v = ie[tbl.ext_of_base[idx]];
+                bs0[idx] = v.lo();
+                bs1[idx] = v.hi();
+            }
+            for (int ai = 0; ai < nact; ++ai) {
+                const int c = act_centers[ai];
+                const int step = tbl.ext_step[c];
+                const Vec8d v_two_a = two_a[c];
+                const Vec8d v_four_a2 = v_two_a * v_two_a;
+                const unsigned char* __restrict__ pw = tbl.pow_of_base[c];
+                Simd* __restrict__ d1_0 = slice_ptr(ax, kind_d1_base + ai, b_slot0);
+                Simd* __restrict__ d1_1 = slice_ptr(ax, kind_d1_base + ai, b_slot0 + 1);
+                Simd* __restrict__ d2_0 = slice_ptr(ax, kind_d2_same_base + ai, b_slot0);
+                Simd* __restrict__ d2_1 = slice_ptr(ax, kind_d2_same_base + ai, b_slot0 + 1);
+                for (int idx = 0; idx < n1d; ++idx) {
+                    const int e = tbl.ext_of_base[idx];
+                    const int p = pw[idx];
+                    const Vec8d up1 = v_two_a * ie[e + step];
+                    const Vec8d v1 =
+                        (p > 0) ? (up1 - Vec8d(static_cast<double>(p)) * ie[e - step]) : up1;
+                    d1_0[idx] = v1.lo();
+                    d1_1[idx] = v1.hi();
+                    Vec8d v2 = v_four_a2 * ie[e + 2 * step] -
+                               (v_two_a * Vec8d(static_cast<double>(2 * p + 1))) * ie[e];
+                    if (p >= 2) {
+                        v2 += Vec8d(static_cast<double>(p * (p - 1))) * ie[e - 2 * step];
+                    }
+                    d2_0[idx] = v2.lo();
+                    d2_1[idx] = v2.hi();
+                }
+            }
+            int ps = 0;
+            for (int ai = 0; ai < nact; ++ai) {
+                for (int aj = ai + 1; aj < nact; ++aj, ++ps) {
+                    const int cX = act_centers[ai];
+                    const int cY = act_centers[aj];
+                    const int sX = tbl.ext_step[cX];
+                    const int sY = tbl.ext_step[cY];
+                    const Vec8d v_two_aX = two_a[cX];
+                    const Vec8d v_two_aY = two_a[cY];
+                    const Vec8d v_four_aXY = v_two_aX * v_two_aY;
+                    const unsigned char* __restrict__ pwX = tbl.pow_of_base[cX];
+                    const unsigned char* __restrict__ pwY = tbl.pow_of_base[cY];
+                    Simd* __restrict__ d2p_0 = slice_ptr(ax, kind_d2_pair_base + ps, b_slot0);
+                    Simd* __restrict__ d2p_1 = slice_ptr(ax, kind_d2_pair_base + ps, b_slot0 + 1);
+                    for (int idx = 0; idx < n1d; ++idx) {
+                        const int e = tbl.ext_of_base[idx];
+                        const int pX = pwX[idx];
+                        const int pY = pwY[idx];
+                        Vec8d v = v_four_aXY * ie[e + sX + sY];
+                        if (pY > 0) {
+                            v -= (v_two_aX * Vec8d(static_cast<double>(pY))) * ie[e + sX - sY];
+                        }
+                        if (pX > 0) {
+                            v -= (v_two_aY * Vec8d(static_cast<double>(pX))) * ie[e - sX + sY];
+                        }
+                        if (pX > 0 && pY > 0) {
+                            v += Vec8d(static_cast<double>(pX * pY)) * ie[e - sX - sY];
+                        }
+                        d2p_0[idx] = v.lo();
+                        d2p_1[idx] = v.hi();
+                    }
+                }
+            }
+        }
+    }
+
+    template <class SlicePtrFn>
     void contract_ab_row(
         const RysDerivBaseTables& tbl,
         SlicePtrFn&& slice_ptr,
@@ -857,9 +978,15 @@ bool execute_rys_quartet_deriv_ordered(
     const int nAB = tbl.nAB, nCD = tbl.nCD, n1d = tbl.n1d;
     const std::size_t n_cart = tbl.n_cart;
 
+    const bool u0 = is_unit_shell(*shells[0]);
+    const bool u1 = is_unit_shell(*shells[1]);
+    const bool u2 = is_unit_shell(*shells[2]);
+    const bool u3 = is_unit_shell(*shells[3]);
     const DirectRysFrame frame = prepare_direct_frame_global(
-        shells[0]->center.data(), shells[1]->center.data(),
-        shells[2]->center.data(), shells[3]->center.data());
+        (u0 ? shells[1] : shells[0])->center.data(),
+        (u1 ? shells[0] : shells[1])->center.data(),
+        (u2 ? shells[3] : shells[2])->center.data(),
+        (u3 ? shells[2] : shells[3])->center.data());
     auto& scr = direct_rys_scratch();
     const int n_bra = static_cast<int>(bra_pairs.size());
     const int n_ket = static_cast<int>(ket_pairs.size());
@@ -874,6 +1001,7 @@ bool execute_rys_quartet_deriv_ordered(
     ensure_vec_size(dscr.n_ket_of_bra, static_cast<std::size_t>(n_bra));
     int n_groups = 0;
     int total_all_batches = 0;
+    bool any_ket_vec8 = false;
     bool any_ket_vec4 = false;
 
     if (config.precision > 0.0 && (n_bra > 1 || n_ket > 1)) {
@@ -926,11 +1054,13 @@ bool execute_rys_quartet_deriv_ordered(
                 }
             }
             dscr.n_ket_of_bra[static_cast<std::size_t>(ib)] = nk_cur;
-            const int kv4 = nk_cur / 4;
+            const int kv8 = nk_cur / 8;
+            const int kv4_rem = (nk_cur % 8) / 4;
             const int krem = nk_cur % 4;
-            if (kv4 > 0) any_ket_vec4 = true;
-            n_groups += kv4 + krem;
-            total_all_batches += kv4 * total_roots + krem * root_batches;
+            if (kv8 > 0) any_ket_vec8 = true;
+            if (nk_cur >= 4) any_ket_vec4 = true;
+            n_groups += kv8 + kv4_rem + krem;
+            total_all_batches += (2 * kv8 + kv4_rem) * total_roots + krem * root_batches;
         }
         if (total_all_batches == 0) {
             for (int b = 0; b < nblocks; ++b) {
@@ -939,17 +1069,25 @@ bool execute_rys_quartet_deriv_ordered(
             return true;
         }
     } else {
-        const int kv4 = n_ket / 4;
+        const int kv8 = n_ket / 8;
+        const int kv4_rem = (n_ket % 8) / 4;
         const int krem = n_ket % 4;
-        any_ket_vec4 = (kv4 > 0);
-        n_groups = n_bra * (kv4 + krem);
-        total_all_batches = n_bra * (kv4 * total_roots + krem * root_batches);
+        any_ket_vec8 = (kv8 > 0);
+        any_ket_vec4 = (n_ket >= 4);
+        n_groups = n_bra * (kv8 + kv4_rem + krem);
+        total_all_batches = n_bra * ((2 * kv8 + kv4_rem) * total_roots + krem * root_batches);
         for (int ib = 0; ib < n_bra; ++ib) {
             dscr.n_ket_of_bra[static_cast<std::size_t>(ib)] = n_ket;
         }
     }
+    if (any_ket_vec8) {
+        ensure_vec_size(scr.axis_x8, tbl.ext_axis_size);
+        ensure_vec_size(scr.axis_y8, tbl.ext_axis_size);
+        ensure_vec_size(scr.axis_z8, tbl.ext_axis_size);
+    }
     const int max_group_batches =
-        any_ket_vec4 ? std::max(total_roots, root_batches) : root_batches;
+        any_ket_vec8 ? std::max(2 * total_roots, root_batches)
+                     : (any_ket_vec4 ? std::max(total_roots, root_batches) : root_batches);
 
     const std::size_t bytes_per_batch =
         static_cast<std::size_t>(3 * n_kinds) * n1d * sizeof(Simd);
@@ -966,6 +1104,7 @@ bool execute_rys_quartet_deriv_ordered(
 
     const Simd one(1.0);
     const Simd* ext_ptrs[3] = {scr.axis_x.data(), scr.axis_y.data(), scr.axis_z.data()};
+    const Vec8d* ext_ptrs8[3] = {scr.axis_x8.data(), scr.axis_y8.data(), scr.axis_z8.data()};
 
     auto build_and_extract_batches = [&](
         int nbatches, int b_base,
@@ -1011,6 +1150,122 @@ bool execute_rys_quartet_deriv_ordered(
 
             plan.extract_batch_slices(tbl, ext_ptrs, slice_ptr, b_base + b, two_a);
         }
+    };
+
+    auto build_group_8ket = [&](const DirectRysPreparedPair& bp,
+                                int ikp0,
+                                int b_base) noexcept -> int {
+        alignas(64) double t2_lane[8][2 * rys::N_RYS_MAX];
+        alignas(64) double prefW_lane[8][2 * rys::N_RYS_MAX];
+        alignas(64) double ex41h_lane[8], k_hinv_lane[8], b10t_lane[8], bp01t_lane[8];
+        alignas(64) double km1x_lane[8], km1y_lane[8], km1z_lane[8];
+        alignas(64) double km2x_lane[8], km2y_lane[8], km2z_lane[8];
+        alignas(64) double cx_lane[8], cy_lane[8], cz_lane[8];
+        alignas(64) double cpx_lane[8], cpy_lane[8], cpz_lane[8];
+        alignas(64) double k_two_ex1[8], k_two_ex2[8];
+
+        for (int lane = 0; lane < 8; ++lane) {
+            const auto& kp = scr.ket[static_cast<std::size_t>(ikp0 + lane)];
+            const double pqx = bp.center[0] - kp.center[0];
+            const double pqy = bp.center[1] - kp.center[1];
+            const double pqz = bp.center[2] - kp.center[2];
+            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
+            const double rho = bp.zeta * kp.zeta * ex41;
+            const double base_pref = kTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
+            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
+
+            fill_rys_config_roots(
+                nroots, T, rho, base_pref,
+                config,
+                t2_lane[lane], prefW_lane[lane]);
+
+            ex41h_lane[lane] = 0.5 * ex41;
+            k_hinv_lane[lane] = kp.half_inv;
+            b10t_lane[lane] = bp.zeta * kp.half_inv * ex41;
+            bp01t_lane[lane] = kp.zeta * bp.half_inv * ex41;
+            km1x_lane[lane] = kp.minus_first[0];
+            km1y_lane[lane] = kp.minus_first[1];
+            km1z_lane[lane] = kp.minus_first[2];
+            km2x_lane[lane] = kp.minus_second[0];
+            km2y_lane[lane] = kp.minus_second[1];
+            km2z_lane[lane] = kp.minus_second[2];
+            cx_lane[lane] = bp.zeta * pqx * ex41;
+            cy_lane[lane] = bp.zeta * pqy * ex41;
+            cz_lane[lane] = bp.zeta * pqz * ex41;
+            cpx_lane[lane] = kp.zeta * pqx * ex41;
+            cpy_lane[lane] = kp.zeta * pqy * ex41;
+            cpz_lane[lane] = kp.zeta * pqz * ex41;
+            k_two_ex1[lane] = 2.0 * kp.ex1;
+            k_two_ex2[lane] = 2.0 * kp.ex2;
+        }
+
+        const Vec8d one8(1.0);
+        const Vec8d v_bp_half_inv8(bp.half_inv);
+        const Vec8d v_bp_m1x8(bp.minus_first[0]);
+        const Vec8d v_bp_m1y8(bp.minus_first[1]);
+        const Vec8d v_bp_m1z8(bp.minus_first[2]);
+        const Vec8d v_bp_m2x8(bp.minus_second[0]);
+        const Vec8d v_bp_m2y8(bp.minus_second[1]);
+        const Vec8d v_bp_m2z8(bp.minus_second[2]);
+        const Vec8d v_ex41h = Vec8d::load(ex41h_lane);
+        const Vec8d v_k_half_inv = Vec8d::load(k_hinv_lane);
+        const Vec8d v_b10t = Vec8d::load(b10t_lane);
+        const Vec8d v_bp01t = Vec8d::load(bp01t_lane);
+        const Vec8d v_k_m1x = Vec8d::load(km1x_lane);
+        const Vec8d v_k_m1y = Vec8d::load(km1y_lane);
+        const Vec8d v_k_m1z = Vec8d::load(km1z_lane);
+        const Vec8d v_k_m2x = Vec8d::load(km2x_lane);
+        const Vec8d v_k_m2y = Vec8d::load(km2y_lane);
+        const Vec8d v_k_m2z = Vec8d::load(km2z_lane);
+        const Vec8d v_cx = Vec8d::load(cx_lane);
+        const Vec8d v_cy = Vec8d::load(cy_lane);
+        const Vec8d v_cz = Vec8d::load(cz_lane);
+        const Vec8d v_cpx = Vec8d::load(cpx_lane);
+        const Vec8d v_cpy = Vec8d::load(cpy_lane);
+        const Vec8d v_cpz = Vec8d::load(cpz_lane);
+        const Vec8d two_a8[4] = {
+            Vec8d(2.0 * bp.ex1),
+            Vec8d(2.0 * bp.ex2),
+            Vec8d::load(k_two_ex1),
+            Vec8d::load(k_two_ex2),
+        };
+
+        for (int b = 0; b < total_roots; ++b) {
+            const Vec8d v_tr = Vec8d::make(
+                t2_lane[0][b], t2_lane[1][b], t2_lane[2][b], t2_lane[3][b],
+                t2_lane[4][b], t2_lane[5][b], t2_lane[6][b], t2_lane[7][b]);
+            const Vec8d v_seed = Vec8d::make(
+                prefW_lane[0][b], prefW_lane[1][b], prefW_lane[2][b], prefW_lane[3][b],
+                prefW_lane[4][b], prefW_lane[5][b], prefW_lane[6][b], prefW_lane[7][b]);
+            const Vec8d v_b00 = v_ex41h * v_tr;
+            const Vec8d v_b10 = rys_fnmadd_exact(v_b10t, v_tr, v_k_half_inv);
+            const Vec8d v_bp01 = rys_fnmadd_exact(v_bp01t, v_tr, v_bp_half_inv8);
+
+            build_direct_rys_axis_simd_seeded(
+                la_e, lb_e, lc_e, ld_e, one8,
+                rys_fmadd_exact(v_cx, v_tr, v_k_m1x),
+                rys_fmadd_exact(v_cx, v_tr, v_k_m2x),
+                rys_fnmadd_exact(v_cpx, v_tr, v_bp_m1x8),
+                rys_fnmadd_exact(v_cpx, v_tr, v_bp_m2x8),
+                v_b10, v_b00, v_bp01, frame.CD[0], frame.AB[0], scr.axis_x8.data());
+            build_direct_rys_axis_simd_seeded(
+                la_e, lb_e, lc_e, ld_e, one8,
+                rys_fmadd_exact(v_cy, v_tr, v_k_m1y),
+                rys_fmadd_exact(v_cy, v_tr, v_k_m2y),
+                rys_fnmadd_exact(v_cpy, v_tr, v_bp_m1y8),
+                rys_fnmadd_exact(v_cpy, v_tr, v_bp_m2y8),
+                v_b10, v_b00, v_bp01, frame.CD[1], frame.AB[1], scr.axis_y8.data());
+            build_direct_rys_axis_simd_seeded(
+                la_e, lb_e, lc_e, ld_e, v_seed,
+                rys_fmadd_exact(v_cz, v_tr, v_k_m1z),
+                rys_fmadd_exact(v_cz, v_tr, v_k_m2z),
+                rys_fnmadd_exact(v_cpz, v_tr, v_bp_m1z8),
+                rys_fnmadd_exact(v_cpz, v_tr, v_bp_m2z8),
+                v_b10, v_b00, v_bp01, frame.CD[2], frame.AB[2], scr.axis_z8.data());
+
+            plan.extract_batch_slices_vec8(tbl, ext_ptrs8, slice_ptr, b_base + 2 * b, two_a8);
+        }
+        return 2 * total_roots;
     };
 
     auto build_group_4ket = [&](const DirectRysPreparedPair& bp,
@@ -1166,6 +1421,9 @@ bool execute_rys_quartet_deriv_ordered(
             const Simd v_bp_m2y(bp.minus_second[1]);
             const Simd v_bp_m2z(bp.minus_second[2]);
             int ikp = 0;
+            for (; ikp + 8 <= nk_cur; ikp += 8) {
+                b_cur += build_group_8ket(bp, ikp, b_cur);
+            }
             for (; ikp + 4 <= nk_cur; ikp += 4) {
                 b_cur += build_group_4ket(
                     bp, v_bp_half_inv, v_bp_m1x, v_bp_m1y, v_bp_m1z,
@@ -1301,6 +1559,9 @@ bool execute_rys_quartet_deriv_ordered(
         const Simd v_bp_m2z(bp.minus_second[2]);
 
         int ikp = 0;
+        for (; ikp + 8 <= nk_cur; ikp += 8) {
+            accumulate_group_rows(build_group_8ket(bp, ikp, 0));
+        }
         for (; ikp + 4 <= nk_cur; ikp += 4) {
             accumulate_group_rows(
                 build_group_4ket(bp, v_bp_half_inv, v_bp_m1x, v_bp_m1y, v_bp_m1z,
@@ -1340,8 +1601,12 @@ bool should_swap_deriv_pair(
     const md_eri::Shell& s0, int l_ext0,
     const md_eri::Shell& s1, int l_ext1) noexcept
 {
-    if (l_ext0 != l_ext1) return l_ext0 > l_ext1;
-    return s0.l > s1.l;
+    // Only swap when s1 has output dimension 1 (s or unit shell), which hits
+    // the la_e == 0 / lc_e == 0 3-index VRR specialization at ZERO 4D memory
+    // permutation cost (`mem_swap == false`).
+    if (l_ext1 == 0 && l_ext0 > 0) return true;
+    if (s1.l == 0 && s0.l > 0) return l_ext0 > l_ext1;
+    return false;
 }
 
 template <class Plan, std::size_t NOut>
@@ -1369,22 +1634,36 @@ bool compute_rys_quartet_deriv_direct_impl(
         shells[static_cast<std::size_t>(pos[2])],
         shells[static_cast<std::size_t>(pos[3])],
     };
+    auto& dscr = rys_deriv_scratch();
     rys_pool_cache().begin();
-    auto bra_pairs = rys_pool(*ord_shells[0], *ord_shells[1], config.precision);
-    auto ket_pairs = rys_pool(*ord_shells[2], *ord_shells[3], config.precision);
+    RysPairWork unit_bra_stk[32];
+    RysPairWork unit_ket_stk[32];
+    auto bra_pairs = detail::get_or_build_rys_pairs_fast(
+        *ord_shells[0], *ord_shells[1], config.precision,
+        unit_bra_stk, 32u, dscr.unit_bra_heap);
+    auto ket_pairs = detail::get_or_build_rys_pairs_fast(
+        *ord_shells[2], *ord_shells[3], config.precision,
+        unit_ket_stk, 32u, dscr.unit_ket_heap);
     const std::size_t nb_p = bra_pairs.size();
     const std::size_t nk_p = ket_pairs.size();
     if (nb_p * nk_p > k4_limit) return false;
 
-    const bool already_perm = swap_ab || swap_cd;
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+    const bool mem_swap_ab = swap_ab && (out_dims[0] > 1 && out_dims[1] > 1);
+    const bool mem_swap_cd = swap_cd && (out_dims[2] > 1 && out_dims[3] > 1);
+    const bool already_mem_perm = mem_swap_ab || mem_swap_cd;
+    const bool bk_changes_mem =
+        (out_dims[0] * out_dims[1] > 1) && (out_dims[2] * out_dims[3] > 1);
     const bool swap_bk =
         (nb_p > 0 && nk_p > 0) &&
-        (already_perm
+        (already_mem_perm
              ? ((nb_p / 4 > nk_p / 4) ||
                 (nb_p == nk_p &&
                  ncart(ord_shells[0]->l) * ncart(ord_shells[1]->l) >
                      ncart(ord_shells[2]->l) * ncart(ord_shells[3]->l)))
-             : ((nk_p < 4 && nb_p >= 4) || (nb_p / 4 >= nk_p / 4 + 2)));
+             : (!bk_changes_mem
+                    ? ((nk_p < 4 && nb_p >= 4) || (nb_p / 4 > nk_p / 4))
+                    : ((nk_p < 4 && nb_p >= 4) || (nb_p / 4 >= nk_p / 4 + 2))));
     if (swap_bk) {
         std::swap(pos[0], pos[2]);
         std::swap(pos[1], pos[3]);
@@ -1393,7 +1672,7 @@ bool compute_rys_quartet_deriv_direct_impl(
         std::swap(bra_pairs, ket_pairs);
     }
 
-    if (!already_perm && !swap_bk) {
+    if (!swap_ab && !swap_cd && !swap_bk) {
         return compute_rys_quartet_deriv_direct_ordered<Plan>(
             config, shells, eval_mask, bra_pairs, ket_pairs, out);
     }
@@ -1408,7 +1687,43 @@ bool compute_rys_quartet_deriv_direct_impl(
             config.axis_modes[static_cast<std::size_t>(p)];
         if ((eval_mask & (1u << p)) != 0) ord_mask |= (1u << k);
     }
-    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+
+    const bool need_mem_reorder = already_mem_perm || (swap_bk && bk_changes_mem);
+    if (!need_mem_reorder) {
+        std::array<double*, NOut> ord_out{};
+        if constexpr (Plan::kDerivOrder == 1) {
+            for (int k = 0; k < 4; ++k) {
+                if ((ord_mask & (1u << k)) == 0) continue;
+                const int p = pos[static_cast<std::size_t>(k)];
+                for (int ax = 0; ax < 3; ++ax) {
+                    ord_out[static_cast<std::size_t>(3 * k + ax)] =
+                        out[static_cast<std::size_t>(3 * p + ax)];
+                }
+            }
+        } else {
+            for (int X = 0; X < 4; ++X) {
+                if ((eval_mask & (1u << X)) == 0) continue;
+                for (int Y = X; Y < 4; ++Y) {
+                    if ((eval_mask & (1u << Y)) == 0) continue;
+                    const bool same = (X == Y);
+                    for (int i = 0; i < 3; ++i) {
+                        for (int j = same ? i : 0; j < 3; ++j) {
+                            double* dst =
+                                out[static_cast<std::size_t>((3 * X + i) * 12 + (3 * Y + j))];
+                            if (dst == nullptr) continue;
+                            int po = 3 * slot_of_in[X] + i;
+                            int qo = 3 * slot_of_in[Y] + j;
+                            if (po > qo) std::swap(po, qo);
+                            ord_out[static_cast<std::size_t>(po * 12 + qo)] = dst;
+                        }
+                    }
+                }
+            }
+        }
+        return compute_rys_quartet_deriv_direct_ordered<Plan>(
+            ord_cfg, ord_shells, ord_mask, bra_pairs, ket_pairs, ord_out);
+    }
+
     const auto ord_dims = quartet_output_dims(ord_shells, ord_cfg.axis_modes);
     const std::size_t out_size = dims_size(out_dims);
 
@@ -1418,7 +1733,7 @@ bool compute_rys_quartet_deriv_direct_impl(
     };
     MapPair maps[Plan::kMaxBlocks]{};
     int nmaps = 0;
-    auto& ord_buf = rys_deriv_scratch().ord_buf;
+    auto& ord_buf = dscr.ord_buf;
     ensure_vec_size(ord_buf, static_cast<std::size_t>(Plan::kMaxBlocks) * out_size);
     std::array<double*, NOut> ord_out{};
 

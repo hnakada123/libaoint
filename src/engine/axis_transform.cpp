@@ -1115,6 +1115,16 @@ void execute_4axis_steps(
     execute_4axis_steps_impl(steps_in, 1, prescale, src, dst);
 }
 
+void execute_4axis_steps_batch(
+    const std::array<FusedAxisStep, 4>& steps_in,
+    int batch_count,
+    double prescale,
+    const double* src,
+    double* dst)
+{
+    execute_4axis_steps_impl(steps_in, batch_count, prescale, src, dst);
+}
+
 void apply_global_xl_transform_to_modes(
     const std::array<int, 4>& l_arr,
     const std::array<ShellAxisMode, 4>& modes,
@@ -1206,14 +1216,27 @@ void apply_ph_transform_to_modes(
     const double* rotated,
     double* dst)
 {
+    apply_ph_transform_batch_to_modes(rot, l_arr, modes, 1, prescale, rotated, dst);
+}
+
+void apply_ph_transform_batch_to_modes(
+    const double rot[3][3],
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    int batch_count,
+    double prescale,
+    const double* rotated,
+    double* dst)
+{
+    if (batch_count <= 0) return;
     if (rotation_is_identity(rot)) {
-        apply_global_xl_transform_to_modes(l_arr, modes, prescale, rotated, dst);
+        apply_global_xl_transform_batch_to_modes(l_arr, modes, batch_count, prescale, rotated, dst);
         return;
     }
 
     const int max_l = std::max(std::max(l_arr[0], l_arr[1]), std::max(l_arr[2], l_arr[3]));
     if (max_l <= 0) {
-        dst[0] = prescale * rotated[0];
+        for (int b = 0; b < batch_count; ++b) dst[b] = prescale * rotated[b];
         return;
     }
 
@@ -1227,7 +1250,7 @@ void apply_ph_transform_to_modes(
         double* m_ptrs[4] = {mat_buf3[0], mat_buf3[1], mat_buf3[2], mat_buf3[3]};
         build_d_raw_matrices_ptrs(rot, max_l, need_1, need_2, d_ptrs);
         build_ph_axis_steps(d_ptrs, m_ptrs, l_arr, modes, steps);
-        execute_4axis_steps(steps, prescale, rotated, dst);
+        execute_4axis_steps_impl(steps, batch_count, prescale, rotated, dst);
         return;
     }
 
@@ -1237,7 +1260,7 @@ void apply_ph_transform_to_modes(
     double* m_ptrs[4] = {hw.mat_buf_hi[0], hw.mat_buf_hi[1], hw.mat_buf_hi[2], hw.mat_buf_hi[3]};
     build_d_raw_matrices_ptrs(rot, max_l, /*need_1=*/true, /*need_2=*/true, d_ptrs);
     build_ph_axis_steps(d_ptrs, m_ptrs, l_arr, modes, steps);
-    execute_4axis_steps(steps, prescale, rotated, dst);
+    execute_4axis_steps_impl(steps, batch_count, prescale, rotated, dst);
 }
 
 void convert_uniform_cart_quartet_to_modes(

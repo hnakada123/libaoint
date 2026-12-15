@@ -2,6 +2,7 @@
 
 #include "libaoint/overlap_3c.h"
 
+#include "context_internal.hpp"
 #include "engine_bridge.hpp"
 #include "engine_params.hpp"
 #include "shell_screening_cache.hpp"
@@ -113,6 +114,69 @@ void ThreeCenterOverlapEngine::compute(const Shell& s1, const Shell& s2, const S
     params.prescale = prescale_;
     engine::compute_overlap_3c_validated(
         deriv_order_, cache.shells[0], cache.shells[1], cache.shells[2], params, out);
+}
+
+void ThreeCenterOverlapEngine::compute(
+    const BasisContext& ctx, int i, int j, int k, double* out) const
+{
+    compute(ctx, i, ctx, j, ctx, k, out);
+}
+
+void ThreeCenterOverlapEngine::compute(
+    const BasisContext& ctx1, int i,
+    const BasisContext& ctx2, int j,
+    const BasisContext& ctx3, int k,
+    double* out) const
+{
+    if (!std::isfinite(prescale_)) {
+        throw std::invalid_argument(
+            "libaoint::ThreeCenterOverlapEngine: prescale must be finite");
+    }
+    if (out == nullptr) {
+        throw std::invalid_argument(
+            "libaoint::ThreeCenterOverlapEngine: output pointer must not be null");
+    }
+
+    const auto& c1 = ctx1.impl();
+    const auto& c2 = ctx2.impl();
+    const auto& c3 = ctx3.impl();
+    if (i < 0 || static_cast<std::size_t>(i) >= c1.engine_shells.size() ||
+        j < 0 || static_cast<std::size_t>(j) >= c2.engine_shells.size() ||
+        k < 0 || static_cast<std::size_t>(k) >= c3.engine_shells.size()) {
+        throw std::out_of_range(
+            "libaoint::ThreeCenterOverlapEngine::compute: shell index out of range");
+    }
+
+    const auto i1 = static_cast<std::size_t>(i);
+    const auto i2 = static_cast<std::size_t>(j);
+    const auto i3 = static_cast<std::size_t>(k);
+    const auto& sh1 = c1.engine_shells[i1];
+    const auto& sh2 = c2.engine_shells[i2];
+    const auto& sh3 = c3.engine_shells[i3];
+    if (sh1.l > max_l_) {
+        throw Engine::lmax_exceeded("overlap_3c", static_cast<std::size_t>(max_l_ + 1),
+                                    static_cast<std::size_t>(sh1.l));
+    }
+    if (sh2.l > max_l_) {
+        throw Engine::lmax_exceeded("overlap_3c", static_cast<std::size_t>(max_l_ + 1),
+                                    static_cast<std::size_t>(sh2.l));
+    }
+    if (sh3.l > max_l_) {
+        throw Engine::lmax_exceeded("overlap_3c", static_cast<std::size_t>(max_l_ + 1),
+                                    static_cast<std::size_t>(sh3.l));
+    }
+
+    const detail::ShellConvention convention{
+        cartesian_normalization_ == CartesianShellNormalization::uniform,
+        solid_harmonics_ordering_ != SHGShellOrdering_Standard};
+    engine::Overlap3cParams params;
+    params.axis_modes = {
+        detail::to_shell_axis_mode(sh1.l, c1.shells[i1].contr[0].pure, convention),
+        detail::to_shell_axis_mode(sh2.l, c2.shells[i2].contr[0].pure, convention),
+        detail::to_shell_axis_mode(sh3.l, c3.shells[i3].contr[0].pure, convention),
+    };
+    params.prescale = prescale_;
+    engine::compute_overlap_3c_validated(deriv_order_, sh1, sh2, sh3, params, out);
 }
 
 const std::vector<const double*>& ThreeCenterOverlapEngine::compute(

@@ -66,4 +66,19 @@ bool compute_rys_quartet_deriv2_direct(
     std::size_t k4_limit,
     const std::array<double*, 144>& out);
 
+// SIMD-batched 3-centre DF `d0` evaluator for `n_aux` (`2..4`) single-primitive
+// auxiliary shells sharing the same angular momentum `lP`, `mode_P`, and center,
+// evaluated jointly against orbital pair `(s_obs1, s_obs2)`.
+bool compute_df_3center_aux_batch_d0(
+    const QuartetConfig& config,
+    const md_eri::Shell* const* aux_shells,
+    int n_aux,
+    ShellAxisMode mode_P,
+    const md_eri::Shell& s_obs1,
+    ShellAxisMode mode_obs1,
+    const md_eri::Shell& s_obs2,
+    ShellAxisMode mode_obs2,
+    bool p_on_bra,
+    double* const* out_ptrs);
+
 }  // namespace libaoint::engine

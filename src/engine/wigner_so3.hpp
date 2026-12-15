@@ -43,4 +43,13 @@ void rotate_pure_quartet_so3(
     const double* __restrict__ rot_pure,
     double* __restrict__ global_acc);
 
+void rotate_pure_quartet_so3_batch(
+    const double rot[3][3],
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    int batch_count,
+    double prescale,
+    const double* __restrict__ rot_pure,
+    double* __restrict__ global_acc);
+
 }  // namespace libaoint::engine

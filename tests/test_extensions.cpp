@@ -793,6 +793,108 @@ void test_overlap_3c()
                "ThreeCenterOverlapEngine enforces lmax 7/6/5");
     }
 
+    // Direct BasisContext-indexed ThreeCenterOverlapEngine::compute overloads
+    // (d0/d1/d2, pure & Cartesian, high-K s-shell Vec4d fast path, lazy distant screening)
+    {
+        std::vector<libaoint::Shell> ctx_shells{
+            libaoint::Shell({18.0, 5.2, 1.5, 0.45, 0.14},
+                            {{0, false, {0.1, 0.25, 0.35, 0.25, 0.15}}},
+                            {0.0, 0.0, 0.0}),
+            libaoint::Shell({2.2, 0.65}, {{1, false, {0.45, 0.68}}}, {1.1, -0.4, 0.2}),
+            libaoint::Shell({1.15, 0.38}, {{2, true, {0.5, 0.6}}}, {-0.7, 0.9, -0.3}),
+            libaoint::Shell({0.85}, {{3, true, {1.0}}}, {0.3, 1.2, 0.7}),
+            libaoint::Shell({2.5}, {{0, false, {1.0}}}, {38.0, 0.0, 0.0}),
+        };
+        const libaoint::BasisContext ctx_a(ctx_shells);
+        const libaoint::BasisContext ctx_b(std::vector<libaoint::Shell>{ctx_shells[2], ctx_shells[0]});
+
+        double max_ctx_diff = 0.0;
+        for (int d = 0; d <= 2; ++d) {
+            libaoint::ThreeCenterOverlapEngine eng_ctx(3, d);
+            eng_ctx.prescale_by(1.25);
+            const std::size_t nsets = eng_ctx.nderiv_sets();
+            std::vector<double> out_ctx(nsets * 7 * 7 * 7, -1.0);
+
+            for (int i = 0; i < ctx_a.nshells(); ++i) {
+                for (int j = 0; j <= i; ++j) {
+                    for (int k = 0; k <= j; ++k) {
+                        const std::size_t blk =
+                            ctx_a.shell_size(i) * ctx_a.shell_size(j) * ctx_a.shell_size(k);
+                        eng_ctx.compute(ctx_a, i, j, k, out_ctx.data());
+                        const auto ref_sets = libaoint_test::copy_sets(
+                            eng_ctx.compute(ctx_a.shell(i), ctx_a.shell(j), ctx_a.shell(k)), blk);
+                        for (std::size_t s = 0; s < nsets; ++s) {
+                            for (std::size_t m = 0; m < blk; ++m) {
+                                max_ctx_diff = std::max(
+                                    max_ctx_diff,
+                                    std::abs(out_ctx[s * blk + m] - ref_sets[s][m]));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3-context overload
+            const std::size_t blk3 = ctx_a.shell_size(1) * ctx_b.shell_size(0) * ctx_b.shell_size(1);
+            eng_ctx.compute(ctx_a, 1, ctx_b, 0, ctx_b, 1, out_ctx.data());
+            const auto ref3 = libaoint_test::copy_sets(
+                eng_ctx.compute(ctx_a.shell(1), ctx_b.shell(0), ctx_b.shell(1)), blk3);
+            for (std::size_t s = 0; s < nsets; ++s) {
+                for (std::size_t m = 0; m < blk3; ++m) {
+                    max_ctx_diff = std::max(
+                        max_ctx_diff, std::abs(out_ctx[s * blk3 + m] - ref3[s][m]));
+                }
+            }
+
+            expect(throws<std::out_of_range>([&] {
+                       eng_ctx.compute(ctx_a, -1, 0, 0, out_ctx.data());
+                   }) && throws<std::out_of_range>([&] {
+                       eng_ctx.compute(ctx_a, 0, ctx_a.nshells(), 0, out_ctx.data());
+                   }),
+                   "ThreeCenterOverlapEngine::compute(ctx,...) validates shell indices");
+        }
+        expect(max_ctx_diff < 1e-14,
+               "ThreeCenterOverlapEngine::compute(BasisContext,...) exact match across d0/d1/d2");
+    }
+
+    // GridPotentialEngine Vec8d d1/d2 + far-field asymptotic Boys (T >= 40 + 3*L_ext) check
+    {
+        const libaoint::Shell sa({2.4, 0.7}, {{2, true, {0.45, 0.65}}}, {0.0, 0.0, 0.0});
+        const libaoint::Shell sb({1.8, 0.55}, {{1, false, {0.5, 0.6}}}, {0.9, -0.3, 0.2});
+        std::vector<std::array<double, 3>> grids;
+        // 8 far-field points (all lanes T > 60 -> triggers all-lane asymptotic shortcut)
+        for (int g = 0; g < 8; ++g) {
+            grids.push_back({18.0 + 1.5 * g, -12.0 - 0.5 * g, 9.0 + 0.3 * g});
+        }
+        // 11 mixed near + far points (19 total -> tests 2x Vec8 + 1x Vec4_tail/scalar)
+        for (int g = 0; g < 11; ++g) {
+            const double r = (g % 2 == 0) ? (0.3 * g - 0.8) : (22.0 + g);
+            grids.push_back({r, 0.25 * g, -0.4 * g});
+        }
+
+        double max_grid_pt_diff = 0.0;
+        const std::size_t blk = sa.size() * sb.size();
+        for (int d = 0; d <= 2; ++d) {
+            libaoint::GridPotentialEngine ge(2, d);
+            const auto& batch_buf = ge.compute(sa, sb, grids);
+            const std::size_t nsets = ge.nderiv_sets();
+            for (std::size_t g = 0; g < grids.size(); ++g) {
+                std::vector<std::pair<double, std::array<double, 3>>> pc{{-1.0, grids[g]}};
+                libaoint::Engine ne(libaoint::Operator::nuclear, 2, 2, d, 0.0, pc);
+                const auto& nres = ne.compute(sa, sb);
+                for (std::size_t s = 0; s < nsets; ++s) {
+                    for (std::size_t m = 0; m < blk; ++m) {
+                        const double got = batch_buf[(s * grids.size() + g) * blk + m];
+                        max_grid_pt_diff = std::max(
+                            max_grid_pt_diff, std::abs(got - nres[s][m]));
+                    }
+                }
+            }
+        }
+        expect(max_grid_pt_diff < 1e-14,
+               "GridPotentialEngine Vec8d + asymptotic far-field matches exact nuclear engine");
+    }
+
     std::printf("3c1e overlap: analytic=%.2e perm=%.2e fd1=%.2e ti1=%.2e fd2=%.2e ti2=%.2e\n",
                 max_analytic, max_perm, max_fd1, max_ti1, max_fd2, max_ti2);
     expect(max_analytic < 1e-10 && max_perm < 1e-13 && max_fd1 < 1e-8 && max_ti1 < 1e-12 &&

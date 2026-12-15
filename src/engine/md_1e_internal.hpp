@@ -117,12 +117,23 @@ inline void validate_nuclear_deriv(
     }
 }
 
+inline double shell_max_exponent(const Shell& s) noexcept
+{
+    double mx = 0.0;
+    for (const auto& p : s.primitives) {
+        if (p.exponent > mx) mx = p.exponent;
+    }
+    return mx;
+}
+
 struct PrimitivePair {
-    double zeta = 0.0;   // alpha + beta
-    double alpha = 0.0;  // exponent of the left primitive
-    double beta = 0.0;   // exponent of the right primitive
-    double sigma = 0.0;  // 1 / (2 zeta)
-    double scale = 0.0;  // exp(-mu |AB|^2) c_a N_a c_b N_b (shell-common N)
+    double zeta = 0.0;    // alpha + beta
+    double alpha = 0.0;   // exponent of the left primitive
+    double beta = 0.0;    // exponent of the right primitive
+    double sigma = 0.0;   // 1 / (2 zeta)
+    double scale = 0.0;   // exp(-mu |AB|^2) c_a N_a c_b N_b (shell-common N)
+    double wa_pos = 0.0;  // alpha / zeta
+    double wb_pos = 0.0;  // beta / zeta
     std::array<double, 3> center{};  // P = (alpha A + beta B) / zeta
     std::array<double, 3> pa{};      // P - A
     std::array<double, 3> pb{};      // P - B
@@ -161,14 +172,16 @@ inline void for_each_primitive_pair(const Shell& a, const Shell& b, Body&& body)
             pair.beta = beta;
             pair.sigma = 0.5 * inv_zeta;
             pair.scale = scale;
-            const double wa = -beta * inv_zeta;
-            const double wb = alpha * inv_zeta;
+            const double wb_pos = beta * inv_zeta;
+            const double wa_pos = alpha * inv_zeta;
+            pair.wa_pos = wa_pos;
+            pair.wb_pos = wb_pos;
             for (int axis = 0; axis < 3; ++axis) {
                 const auto x = static_cast<std::size_t>(axis);
                 pair.center[x] =
                     (alpha * a.center[x] + beta * b.center[x]) * inv_zeta;
-                pair.pa[x] = wa * ab[x];
-                pair.pb[x] = wb * ab[x];
+                pair.pa[x] = -wb_pos * ab[x];
+                pair.pb[x] = wa_pos * ab[x];
             }
             body(pair);
         }
@@ -217,7 +230,8 @@ inline void compute_e_coefficients(
 inline void build_1d_shell_deriv_e(
     int la, int lb, int X, int max_order, double alpha_X,
     int stride_i, int stride_j,
-    const double* E, double* dE1, double* dE2)
+    const double* E, double* dE1, double* dE2,
+    double two_mu)
 {
     const double two_a = 2.0 * alpha_X;
     const double four_a2 = 4.0 * alpha_X * alpha_X;
@@ -270,6 +284,9 @@ inline void build_1d_shell_deriv_e(
             }
         }
     }
+    if (max_order >= 2 && dE2 != nullptr) {
+        dE2[0] = dE1[0] * dE1[0] - two_mu;
+    }
 }
 
 // Hermite Coulomb integrals R^0_tuv (t + u + v <= L) of one primitive pair
@@ -277,8 +294,10 @@ inline void build_1d_shell_deriv_e(
 // by minus its charge.
 template <class Vec>
 inline const Vec* compute_r_integrals_simd(
-    int L, double zeta,
-    const std::array<double, 3>& P,
+    int L,
+    const PrimitivePair& pair,
+    const std::array<double, 3>& A,
+    const std::array<double, 3>& B,
     const PointCharge* charges,
     int nvalid,
     const Attenuation& v,
@@ -287,6 +306,9 @@ inline const Vec* compute_r_integrals_simd(
 {
     constexpr int kW = static_cast<int>(Vec::size());
     const HermiteTables& H = hermite_tables();
+    const double zeta = pair.zeta;
+    const double wa = pair.wa_pos;
+    const double wb = pair.wb_pos;
 
     const bool has_global_erf = (v.erf != 0.0 && v.omega != 0.0);
     const double inv_omega2 = has_global_erf ? (1.0 / (v.omega * v.omega)) : 0.0;
@@ -312,9 +334,9 @@ inline const Vec* compute_r_integrals_simd(
 
     for (int lane = 0; lane < kW; ++lane) {
         const PointCharge& c = charges[lane < nvalid ? lane : 0];
-        const double x = P[0] - c.center[0];
-        const double y = P[1] - c.center[1];
-        const double z = P[2] - c.center[2];
+        const double x = wa * (A[0] - c.center[0]) + wb * (B[0] - c.center[0]);
+        const double y = wa * (A[1] - c.center[1]) + wb * (B[1] - c.center[1]);
+        const double z = wa * (A[2] - c.center[2]) + wb * (B[2] - c.center[2]);
         pc[0][lane] = x;
         pc[1][lane] = y;
         pc[2][lane] = z;

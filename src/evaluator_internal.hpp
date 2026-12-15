@@ -27,6 +27,7 @@ namespace libaoint {
 
 struct Workspace::Impl {
     std::vector<double> scratch;
+    std::vector<double> contract_scratch;
     std::array<engine::md_eri::Shell, 2> unit_shells;
     engine::EngineScratch engine_scratch;
 
@@ -35,6 +36,7 @@ struct Workspace::Impl {
     Impl(const Impl& other)
     {
         scratch.reserve(other.scratch.capacity());
+        contract_scratch.reserve(other.contract_scratch.capacity());
         init_unit_shells();
     }
 
@@ -43,6 +45,8 @@ struct Workspace::Impl {
         if (this != &other) {
             scratch.clear();
             scratch.reserve(other.scratch.capacity());
+            contract_scratch.clear();
+            contract_scratch.reserve(other.contract_scratch.capacity());
             engine_scratch.release();
             init_unit_shells();
         }

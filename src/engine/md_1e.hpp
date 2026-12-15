@@ -54,14 +54,14 @@ inline constexpr int num_multipoles(int order)
 }
 
 // Overlap integrals S_ab = <a|b> and 1-pass analytical geometrical derivatives.
-void compute_overlap(const Shell& a, const Shell& b, double* out);
-void compute_overlap_deriv1(const Shell& a, const Shell& b, double* out);
-void compute_overlap_deriv2(const Shell& a, const Shell& b, double* out);
+void compute_overlap(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
+void compute_overlap_deriv1(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
+void compute_overlap_deriv2(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
 
 // Kinetic-energy integrals T_ab = <a| -1/2 nabla^2 |b> and 1-pass analytical derivatives.
-void compute_kinetic(const Shell& a, const Shell& b, double* out);
-void compute_kinetic_deriv1(const Shell& a, const Shell& b, double* out);
-void compute_kinetic_deriv2(const Shell& a, const Shell& b, double* out);
+void compute_kinetic(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
+void compute_kinetic_deriv1(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
+void compute_kinetic_deriv2(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
 
 // Cartesian multipole moments about `origin`,
 //   M_ab = <a| (x - O_x)^i (y - O_y)^j (z - O_z)^k |b>,   i + j + k <= order,

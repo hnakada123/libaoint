@@ -103,6 +103,13 @@ void execute_4axis_steps(
     const double* src,
     double* dst);
 
+void execute_4axis_steps_batch(
+    const std::array<FusedAxisStep, 4>& steps_in,
+    int batch_count,
+    double prescale,
+    const double* src,
+    double* dst);
+
 void apply_global_xl_transform_to_modes(
     const std::array<int, 4>& l_arr,
     const std::array<ShellAxisMode, 4>& modes,
@@ -133,6 +140,15 @@ void apply_ph_transform_to_modes(
     const double rot[3][3],
     const std::array<int, 4>& l_arr,
     const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
+    const double* rotated,
+    double* dst);
+
+void apply_ph_transform_batch_to_modes(
+    const double rot[3][3],
+    const std::array<int, 4>& l_arr,
+    const std::array<ShellAxisMode, 4>& modes,
+    int batch_count,
     double prescale,
     const double* rotated,
     double* dst);

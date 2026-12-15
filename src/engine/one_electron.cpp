@@ -419,7 +419,8 @@ void compute_cartesian_pair_raw(
     const md_eri::Shell& a,
     const md_eri::Shell& b,
     const OneBodyParams& params,
-    double* out)
+    double* out,
+    bool apply_ovlp_kin_norm = true)
 {
     if (oper == OneBodyOperator::nuclear) {
         const PointCharge* charges = params.charges;
@@ -468,9 +469,9 @@ void compute_cartesian_pair_raw(
     switch (deriv_order) {
     case 0:
         if (oper == OneBodyOperator::overlap) {
-            md_1e::compute_overlap(a, b, out);
+            md_1e::compute_overlap(a, b, out, apply_ovlp_kin_norm);
         } else {
-            md_1e::compute_kinetic(a, b, out);
+            md_1e::compute_kinetic(a, b, out, apply_ovlp_kin_norm);
         }
         break;
     case 1:
@@ -478,9 +479,9 @@ void compute_cartesian_pair_raw(
         require_valid_shell_l(b.l);
         require_shiftable(std::min(a.l, b.l), 1);
         if (oper == OneBodyOperator::overlap) {
-            md_1e::compute_overlap_deriv1(a, b, out);
+            md_1e::compute_overlap_deriv1(a, b, out, apply_ovlp_kin_norm);
         } else {
-            md_1e::compute_kinetic_deriv1(a, b, out);
+            md_1e::compute_kinetic_deriv1(a, b, out, apply_ovlp_kin_norm);
         }
         break;
     default:
@@ -488,9 +489,9 @@ void compute_cartesian_pair_raw(
         require_valid_shell_l(b.l);
         require_shiftable(std::min(a.l, b.l), 2);
         if (oper == OneBodyOperator::overlap) {
-            md_1e::compute_overlap_deriv2(a, b, out);
+            md_1e::compute_overlap_deriv2(a, b, out, apply_ovlp_kin_norm);
         } else {
-            md_1e::compute_kinetic_deriv2(a, b, out);
+            md_1e::compute_kinetic_deriv2(a, b, out, apply_ovlp_kin_norm);
         }
         break;
     }
@@ -704,13 +705,21 @@ void compute_one_body_pair(
         scr.cart.resize(total_cart);
         cart_ptr = scr.cart.data();
     }
-    compute_cartesian_pair_raw(oper, deriv_order, a, b, params, cart_ptr);
+    const bool is_ovlp_kin =
+        (oper == OneBodyOperator::overlap || oper == OneBodyOperator::kinetic);
+    compute_cartesian_pair_raw(oper, deriv_order, a, b, params, cart_ptr, !is_ovlp_kin);
     constexpr std::size_t kBatchLimit = 32768;
     for (std::size_t t0 = 0; t0 < nsets; t0 += kBatchLimit) {
         const int batch = static_cast<int>(std::min(kBatchLimit, nsets - t0));
-        transform_uniform_cart_pair_batch_to_modes(
-            a.l, b.l, params.axis_modes[0], params.axis_modes[1], batch, params.prescale,
-            cart_ptr + t0 * cart_size, out + t0 * out_size);
+        if (is_ovlp_kin) {
+            apply_global_xl_pair_batch_to_modes(
+                a.l, b.l, params.axis_modes[0], params.axis_modes[1], batch, 1, params.prescale,
+                cart_ptr + t0 * cart_size, out + t0 * out_size);
+        } else {
+            transform_uniform_cart_pair_batch_to_modes(
+                a.l, b.l, params.axis_modes[0], params.axis_modes[1], batch, params.prescale,
+                cart_ptr + t0 * cart_size, out + t0 * out_size);
+        }
     }
 }
 

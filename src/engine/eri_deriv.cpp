@@ -381,11 +381,18 @@ void evaluate_quartet_deriv1_mask(
         return;
     }
 
+    const bool is_3c = (std::popcount(real_center_mask(shells)) == 3);
     if (can_direct_rys && config.kernel == nullptr) {
+        if (is_3c &&
+            compute_rys_quartet_deriv1_direct(
+                config, shells, remaining_mask, kDirectRysDeriv13cK4Limit, out)) {
+            return;
+        }
         const std::size_t k4_bound =
             shells[0]->primitives.size() * shells[1]->primitives.size() *
             shells[2]->primitives.size() * shells[3]->primitives.size();
-        if (base_lsum >= 7 && k4_bound <= kDirectRysDeriv1HighLNonCoplanarK4Limit &&
+        if ((k4_bound == 1u ||
+             (base_lsum >= 7 && k4_bound <= kDirectRysDeriv1HighLNonCoplanarK4Limit)) &&
             !centers_are_coplanar(shells[0]->center, shells[1]->center,
                                   shells[2]->center, shells[3]->center)) {
             if (compute_rys_quartet_deriv1_direct(
@@ -615,7 +622,25 @@ void evaluate_quartet_deriv2_mask(
         return;
     }
 
+    const bool is_3c = (std::popcount(real_center_mask(shells)) == 3);
     if (can_direct_rys) {
+        if (config.kernel == nullptr) {
+            if (is_3c &&
+                compute_rys_quartet_deriv2_direct(
+                    config, shells, eval_mask, kDirectRysDeriv23cK4Limit, out)) {
+                return;
+            }
+            const std::size_t k4_bound =
+                shells[0]->primitives.size() * shells[1]->primitives.size() *
+                shells[2]->primitives.size() * shells[3]->primitives.size();
+            if (!is_3c && k4_bound == 1u &&
+                !centers_are_coplanar(shells[0]->center, shells[1]->center,
+                                      shells[2]->center, shells[3]->center)) {
+                if (compute_rys_quartet_deriv2_direct(config, shells, eval_mask, 1u, out)) {
+                    return;
+                }
+            }
+        }
         bool any_non_phmd = false;
         bool all_non_phmd = true;
         for (int X = 0; X < 4; ++X) {

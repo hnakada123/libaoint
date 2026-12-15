@@ -1640,19 +1640,225 @@ void test_memory_and_df_derivative_bounds(libaoint_test::Stats& stats)
            "Evaluator 2c d2 keeps when cutoff < max_aux_pair_bound_d2");
 }
 
+// ---------------------------------------------------------------------------
+// 7. `ShellBlockNorms` & density-weighted DSchwarz screening (`significant_pairs_d0`,
+//    `Deriv1Screener`, `Deriv2Screener`) zero-false-omission audit.
+// ---------------------------------------------------------------------------
+void test_dschwarz_shell_block_norms(libaoint_test::Stats& stats)
+{
+    using namespace libaoint;
+
+    // 6-atom chain with localized active density on atoms 0..2 and decayed tail on 3..5
+    std::vector<Shell> shells;
+    std::vector<int> s2a;
+    auto add_sh = [&](int atom, int l, bool pure, double x,
+                      std::initializer_list<double> a,
+                      std::initializer_list<double> c) {
+        shells.emplace_back(
+            svector<double>(a),
+            svector<Shell::Contraction>{{l, pure, svector<double>(c)}},
+            std::array<double, 3>{{x, 0.25 * (atom % 2), -0.15 * (atom % 3)}});
+        s2a.push_back(atom);
+    };
+    for (int at = 0; at < 6; ++at) {
+        const double x = 3.2 * static_cast<double>(at);
+        add_sh(at, 0, false, x, {8.0, 0.9}, {0.35, 0.75});
+        add_sh(at, (at % 2 == 0) ? 1 : 2, true, x, {1.1}, {1.0});
+    }
+
+    const BasisContext ctx(shells, s2a);
+    const SchwarzBounds bounds(ctx, Operator::coulomb, 2);
+    const int nsh = ctx.nshells();
+    const std::size_t nbf = ctx.nbf();
+
+    // Localized non-symmetric density matrix: active on atoms 0..2, exponentially decayed on 3,
+    // identically zero on atoms 4..5!
+    std::vector<double> D(nbf * nbf, 0.0);
+    std::vector<int> bf_atom(nbf, 0);
+    for (int s = 0; s < nsh; ++s) {
+        for (std::size_t k = 0; k < ctx.shell_size(s); ++k) {
+            bf_atom[ctx.shell_bf_offset(s) + k] = ctx.shell_atom(s);
+        }
+    }
+    for (std::size_t p = 0; p < nbf; ++p) {
+        if (bf_atom[p] >= 4) continue;
+        const double wp = (bf_atom[p] == 3) ? 1.0e-4 : 1.0;
+        for (std::size_t q = 0; q < nbf; ++q) {
+            if (bf_atom[q] >= 4) continue;
+            const double wq = (bf_atom[q] == 3) ? 1.0e-4 : 1.0;
+            const double dist = static_cast<double>(std::abs(bf_atom[p] - bf_atom[q]));
+            D[p * nbf + q] = wp * wq * 0.35 * std::exp(-0.9 * dist) *
+                             (1.0 + 0.12 * std::sin(static_cast<double>(3 * p + q)));
+        }
+    }
+
+    const ShellBlockNorms dn = compute_shell_block_norms(ctx, D.data());
+    expect(dn.nshells == nsh && dn.nbf == nbf, "ShellBlockNorms dimensions");
+    expect(dn.global_max > 0.0 && dn.global_l1_max >= dn.global_max, "ShellBlockNorms global norms");
+
+    // Verify all bra-bound & global-bound inequalities hold across every quartet
+    constexpr double j_sc = 1.0;
+    constexpr double k_sc = 0.5;
+    for (int i = 0; i < nsh; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            const double fb_jk = dn.fock_bra_bound(i, j, true, true);
+            const double fb_k  = dn.fock_bra_bound(i, j, false, true);
+            const double mb    = dn.max_bra_bound(i, j, j_sc, k_sc);
+            const double eb    = dn.energy_bra_bound(i, j, j_sc, k_sc);
+            expect(mb <= dn.global_max_quartet_factor(j_sc, k_sc) * (1.0 + 1e-14),
+                   "max_bra_bound <= global_max_quartet_factor");
+            expect(eb <= dn.global_energy_factor(j_sc, k_sc) * (1.0 + 1e-14),
+                   "energy_bra_bound <= global_energy_factor");
+
+            // Inactive atoms 4..5 have zero K-only fock_bra_bound and zero energy_bra_bound!
+            if (ctx.shell_atom(i) >= 4 && ctx.shell_atom(j) >= 4) {
+                expect(fb_k == 0.0 && eb == 0.0 && mb == 0.0,
+                       "ShellBlockNorms zeroes inactive localized shell pairs");
+            }
+
+            for (int k = 0; k <= i; ++k) {
+                const int lmax = (k == i) ? j : k;
+                for (int l = 0; l <= lmax; ++l) {
+                    expect(dn.fock_quartet_factor(i, j, k, l, true, true) <= fb_jk * (1.0 + 1e-14),
+                           "fock_quartet_factor(J+K) <= fock_bra_bound");
+                    expect(dn.fock_quartet_factor(i, j, k, l, false, true) <= fb_k * (1.0 + 1e-14),
+                           "fock_quartet_factor(K) <= fock_bra_bound");
+                    expect(dn.max_quartet_factor(i, j, k, l, j_sc, k_sc) <= mb * (1.0 + 1e-14),
+                           "max_quartet_factor <= max_bra_bound");
+                    expect(dn.energy_quartet_factor(i, j, k, l, j_sc, k_sc) <= eb * (1.0 + 1e-14),
+                           "energy_quartet_factor <= energy_bra_bound");
+                }
+            }
+        }
+    }
+
+    // DSchwarz `significant_pairs_d0` K-only omits all inactive pairs while keeping all active ones
+    {
+        const auto all_sig = bounds.significant_pairs_d0(1.0e-10);
+        const auto k_sig = bounds.significant_pairs_d0(1.0e-10, dn, false, true, 1.0);
+        expect(k_sig.size() < all_sig.size(),
+               "DSchwarz significant_pairs_d0(K-only) prunes zero-density shell pairs");
+    }
+
+    // Exhaustive zero-false-omission audit for DSchwarz `Deriv1Screener` and `Deriv2Screener`
+    const std::size_t npair =
+        static_cast<std::size_t>(nsh) * static_cast<std::size_t>(nsh + 1) / 2;
+    const std::size_t n_unique_q = npair * (npair + 1) / 2;
+    auto pair_idx = [](int i, int j) -> std::size_t {
+        if (i < j) std::swap(i, j);
+        return static_cast<std::size_t>(i) * static_cast<std::size_t>(i + 1) / 2 +
+               static_cast<std::size_t>(j);
+    };
+    auto q_tri_idx = [](std::size_t ij, std::size_t kl) -> std::size_t {
+        return ij * (ij + 1) / 2 + kl;
+    };
+
+    Evaluator eval_d1(ctx, Operator::coulomb, 1, 0.0);
+    Evaluator eval_d2(ctx, Operator::coulomb, 2, 0.0);
+
+    for (double tau : {1.0e-4, 1.0e-7, 1.0e-10}) {
+        // Compare candidate count of DSchwarz vs uniform max_p Deriv1Screener
+        Deriv1Screener scr1_uni(bounds, tau, dn.global_energy_factor(j_sc, k_sc));
+        Deriv1Screener scr1_ds(bounds, tau, dn, j_sc, k_sc, /*use_l1_norms=*/true, 1.0);
+        std::vector<std::uint8_t> mask_ds(n_unique_q, 0u);
+        std::size_t cnt1_uni = 0, cnt1_ds = 0;
+        scr1_uni.for_each_candidate([&](const Deriv1QuartetCandidate&) { ++cnt1_uni; });
+        scr1_ds.for_each_candidate([&](const Deriv1QuartetCandidate& c) {
+            ++cnt1_ds;
+            mask_ds[q_tri_idx(pair_idx(c.i, c.j), pair_idx(c.k, c.l))] = c.axis_mask;
+        });
+        expect(cnt1_ds < cnt1_uni, "DSchwarz Deriv1Screener reduces candidate count on localized D");
+
+        // Verify zero false omissions against exact per-quartet `plan_deriv1_atoms` with `pf`
+        for (int i = 0; i < nsh; ++i) {
+            for (int j = 0; j <= i; ++j) {
+                for (int k = 0; k <= i; ++k) {
+                    const int lmax = (k == i) ? j : k;
+                    for (int l = 0; l <= lmax; ++l) {
+                        const double pf = dn.energy_quartet_factor(i, j, k, l, j_sc, k_sc);
+                        const QuartetAtomPlan exact_pl =
+                            eval_d1.plan_deriv1_atoms(i, j, k, l, 0x07u, &bounds, tau, pf);
+                        const std::uint8_t got_m =
+                            mask_ds[q_tri_idx(pair_idx(i, j), pair_idx(k, l))];
+                        expect(got_m == exact_pl.active_axes,
+                               "DSchwarz Deriv1Screener exact active_axes match (zero false omissions)");
+                    }
+                }
+            }
+        }
+
+        // Same exhaustive zero-false-omission check for DSchwarz `Deriv2Screener`
+        Deriv2Screener scr2_uni(bounds, tau, dn.global_energy_factor(j_sc, k_sc), true);
+        Deriv2Screener scr2_ds(bounds, tau, dn, j_sc, k_sc,
+                               /*skip_same_atom_quartets=*/true, /*use_l1_norms=*/true, 1.0);
+        std::vector<std::uint8_t> kept2_ds(n_unique_q, 0u);
+        std::size_t cnt2_uni = 0, cnt2_ds = 0;
+        scr2_uni.for_each_candidate([&](const Deriv2QuartetCandidate&) { ++cnt2_uni; });
+        scr2_ds.for_each_candidate([&](const Deriv2QuartetCandidate& c) {
+            ++cnt2_ds;
+            kept2_ds[q_tri_idx(pair_idx(c.i, c.j), pair_idx(c.k, c.l))] = 1u;
+        });
+        expect(cnt2_ds < cnt2_uni, "DSchwarz Deriv2Screener reduces candidate count on localized D");
+
+        for (int i = 0; i < nsh; ++i) {
+            for (int j = 0; j <= i; ++j) {
+                for (int k = 0; k <= i; ++k) {
+                    const int lmax = (k == i) ? j : k;
+                    for (int l = 0; l <= lmax; ++l) {
+                        const bool same_at =
+                            (ctx.shell_atom(i) == ctx.shell_atom(j) &&
+                             ctx.shell_atom(i) == ctx.shell_atom(k) &&
+                             ctx.shell_atom(i) == ctx.shell_atom(l));
+                        const double pf = dn.energy_quartet_factor(i, j, k, l, j_sc, k_sc);
+                        const bool should_keep =
+                            !same_at && (bounds.max_quartet_bound_d2(i, j, k, l) * pf >= tau);
+                        const bool did_keep =
+                            (kept2_ds[q_tri_idx(pair_idx(i, j), pair_idx(k, l))] != 0u);
+                        expect(did_keep == should_keep,
+                               "DSchwarz Deriv2Screener exact keep/skip match (zero false omissions)");
+                    }
+                }
+            }
+        }
+    }
+
+    // End-to-end check on localized D: `contract_2body_deriv1` and `contract_2body_deriv2`
+    Workspace ws;
+    Evaluator ev1_ds(ctx, Operator::coulomb, 1, 0.0);
+    Evaluator ev2_ds(ctx, Operator::coulomb, 2, 0.0);
+    ev1_ds.set_schwarz_bounds(&bounds);
+    ev2_ds.set_schwarz_bounds(&bounds);
+
+    const std::size_t ncoord = 3u * static_cast<std::size_t>(ctx.natoms());
+    std::vector<double> g_ref(ncoord, 0.0), g_ds(ncoord, 0.0);
+    std::vector<double> h_ref(ncoord * ncoord, 0.0), h_ds(ncoord * ncoord, 0.0);
+    eval_d1.contract_2body_deriv1(D.data(), g_ref.data(), ws, j_sc, k_sc, 0.0);
+    ev1_ds.contract_2body_deriv1(D.data(), g_ds.data(), ws, j_sc, k_sc, 1.0e-11, &dn);
+    eval_d2.contract_2body_deriv2(D.data(), h_ref.data(), ws, j_sc, k_sc, 0.0);
+    ev2_ds.contract_2body_deriv2(D.data(), h_ds.data(), ws, j_sc, k_sc, 1.0e-10, &dn);
+
+    for (std::size_t idx = 0; idx < ncoord; ++idx) {
+        stats.check(g_ds[idx], g_ref[idx], 1e-9, 1e-9, "localized DSchwarz 2e gradient");
+    }
+    for (std::size_t idx = 0; idx < ncoord * ncoord; ++idx) {
+        stats.check(h_ds[idx], h_ref[idx], 5e-9, 5e-9, "localized DSchwarz 2e Hessian");
+    }
+}
+
 }  // namespace
 
 int main()
 {
     libaoint::initialize();
 
-    libaoint_test::Stats s_self, s_ops, s_diff, s_audit, s_d2, s_df_mem;
+    libaoint_test::Stats s_self, s_ops, s_diff, s_audit, s_d2, s_df_mem, s_dschwarz;
     test_exact_self_integral_bounds(s_self);
     test_operators_and_df_bounds(s_ops);
     test_diffuse_audit_case(s_diff);
     test_zero_false_omissions_and_scf_gradient(s_audit);
     test_deriv2_bounds_and_screener(s_d2);
     test_memory_and_df_derivative_bounds(s_df_mem);
+    test_dschwarz_shell_block_norms(s_dschwarz);
 
     s_self.report("Phase 2: exact E / D^a / D^b & l=5 bounds");
     s_ops.report("Phase 2: PSD operators & 4c/3c/2c DF bounds");
@@ -1660,12 +1866,13 @@ int main()
     s_audit.report("Phase 2: zero-omission audit & 2e RHF gradient");
     s_d2.report("Phase 2+: exact d2 H bounds, 78-block guarantee & Deriv2Screener");
     s_df_mem.report("Phase 2+: tiered memory & 3c/2c DF d1/d2 Schwarz bounds");
+    s_dschwarz.report("Round 2: ShellBlockNorms & density-weighted DSchwarz screeners");
 
     libaoint::finalize();
 
     const long long total_fail =
         static_cast<long long>(g_failures) +
         s_self.failed + s_ops.failed + s_diff.failed + s_audit.failed + s_d2.failed +
-        s_df_mem.failed;
+        s_df_mem.failed + s_dschwarz.failed;
     return (total_fail == 0) ? 0 : 1;
 }

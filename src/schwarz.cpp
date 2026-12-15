@@ -786,6 +786,201 @@ double SchwarzBounds::emax() const noexcept { return impl_->emax; }
 double SchwarzBounds::dmax() const noexcept { return impl_->dmax; }
 double SchwarzBounds::hmax() const noexcept { return impl_->hmax; }
 
+double ShellBlockNorms::canonical_multiplicity(int i, int j, int k, int l) noexcept
+{
+    const int p1 = std::max(i, j);
+    const int q1 = std::min(i, j);
+    const int p2 = std::max(k, l);
+    const int q2 = std::min(k, l);
+    return ((p1 == q1) ? 1.0 : 2.0) *
+           ((p2 == q2) ? 1.0 : 2.0) *
+           ((p1 == p2 && q1 == q2) ? 1.0 : 2.0);
+}
+
+double ShellBlockNorms::fock_quartet_factor(
+    int i, int j, int k, int l,
+    bool want_j,
+    bool want_k) const noexcept
+{
+    if (i < 0 || i >= nshells || j < 0 || j >= nshells ||
+        k < 0 || k >= nshells || l < 0 || l >= nshells) {
+        return 0.0;
+    }
+    const auto n = static_cast<std::size_t>(nshells);
+    if (pair_l1.size() < n * n) return 0.0;
+    const auto si = static_cast<std::size_t>(i);
+    const auto sj = static_cast<std::size_t>(j);
+    const auto sk = static_cast<std::size_t>(k);
+    const auto sl = static_cast<std::size_t>(l);
+    const double j_fac =
+        want_j ? std::max(pair_l1[si * n + sj], pair_l1[sk * n + sl]) : 0.0;
+    const double k_fac =
+        want_k ? std::max({pair_l1[si * n + sk], pair_l1[si * n + sl],
+                           pair_l1[sj * n + sk], pair_l1[sj * n + sl]})
+               : 0.0;
+    return 4.0 * std::max(j_fac, k_fac);
+}
+
+double ShellBlockNorms::fock_bra_bound(
+    int i, int j,
+    bool want_j,
+    bool want_k) const noexcept
+{
+    if (i < 0 || i >= nshells || j < 0 || j >= nshells) return 0.0;
+    const auto n = static_cast<std::size_t>(nshells);
+    if (row_l1_max.size() < n) return 0.0;
+    const auto si = static_cast<std::size_t>(i);
+    const auto sj = static_cast<std::size_t>(j);
+    const double j_bnd = want_j ? global_l1_max : 0.0;
+    const double k_bnd = want_k ? std::max(row_l1_max[si], row_l1_max[sj]) : 0.0;
+    return 4.0 * std::max(j_bnd, k_bnd);
+}
+
+double ShellBlockNorms::max_quartet_factor(
+    int i, int j, int k, int l,
+    double j_scale,
+    double k_scale) const noexcept
+{
+    if (i < 0 || i >= nshells || j < 0 || j >= nshells ||
+        k < 0 || k >= nshells || l < 0 || l >= nshells) {
+        return 0.0;
+    }
+    const auto n = static_cast<std::size_t>(nshells);
+    if (pair_max.size() < n * n) return 0.0;
+    const auto si = static_cast<std::size_t>(i);
+    const auto sj = static_cast<std::size_t>(j);
+    const auto sk = static_cast<std::size_t>(k);
+    const auto sl = static_cast<std::size_t>(l);
+    const double mult = canonical_multiplicity(i, j, k, l);
+    return 0.5 * mult *
+           (std::abs(j_scale) * pair_max[si * n + sj] * pair_max[sk * n + sl] +
+            0.5 * std::abs(k_scale) * (pair_max[si * n + sk] * pair_max[sj * n + sl] +
+                                       pair_max[si * n + sl] * pair_max[sj * n + sk]));
+}
+
+double ShellBlockNorms::max_bra_bound(
+    int i, int j,
+    double j_scale,
+    double k_scale) const noexcept
+{
+    if (i < 0 || i >= nshells || j < 0 || j >= nshells) return 0.0;
+    const auto n = static_cast<std::size_t>(nshells);
+    if (pair_max.size() < n * n || row_max.size() < n) return 0.0;
+    const auto si = static_cast<std::size_t>(i);
+    const auto sj = static_cast<std::size_t>(j);
+    return 4.0 * (std::abs(j_scale) * pair_max[si * n + sj] * global_max +
+                  std::abs(k_scale) * row_max[si] * row_max[sj]);
+}
+
+double ShellBlockNorms::global_max_quartet_factor(
+    double j_scale,
+    double k_scale) const noexcept
+{
+    return 4.0 * (std::abs(j_scale) + std::abs(k_scale)) * global_max * global_max;
+}
+
+double ShellBlockNorms::energy_quartet_factor(
+    int i, int j, int k, int l,
+    double j_scale,
+    double k_scale) const noexcept
+{
+    if (i < 0 || i >= nshells || j < 0 || j >= nshells ||
+        k < 0 || k >= nshells || l < 0 || l >= nshells) {
+        return 0.0;
+    }
+    const auto n = static_cast<std::size_t>(nshells);
+    if (pair_l1.size() < n * n) return 0.0;
+    const auto si = static_cast<std::size_t>(i);
+    const auto sj = static_cast<std::size_t>(j);
+    const auto sk = static_cast<std::size_t>(k);
+    const auto sl = static_cast<std::size_t>(l);
+    const double mult = canonical_multiplicity(i, j, k, l);
+    return 0.5 * mult *
+           (std::abs(j_scale) * pair_l1[si * n + sj] * pair_l1[sk * n + sl] +
+            0.5 * std::abs(k_scale) * (pair_l1[si * n + sk] * pair_l1[sj * n + sl] +
+                                       pair_l1[si * n + sl] * pair_l1[sj * n + sk]));
+}
+
+double ShellBlockNorms::energy_bra_bound(
+    int i, int j,
+    double j_scale,
+    double k_scale) const noexcept
+{
+    if (i < 0 || i >= nshells || j < 0 || j >= nshells) return 0.0;
+    const auto n = static_cast<std::size_t>(nshells);
+    if (pair_l1.size() < n * n || row_l1_max.size() < n) return 0.0;
+    const auto si = static_cast<std::size_t>(i);
+    const auto sj = static_cast<std::size_t>(j);
+    return 4.0 * (std::abs(j_scale) * pair_l1[si * n + sj] * global_l1_max +
+                  std::abs(k_scale) * row_l1_max[si] * row_l1_max[sj]);
+}
+
+double ShellBlockNorms::global_energy_factor(
+    double j_scale,
+    double k_scale) const noexcept
+{
+    return 4.0 * (std::abs(j_scale) + std::abs(k_scale)) * global_l1_max * global_l1_max;
+}
+
+ShellBlockNorms compute_shell_block_norms(const BasisContext& basis, const double* D)
+{
+    const auto& ctx = basis.impl();
+    const auto n = ctx.engine_shells.size();
+    const std::size_t nbf = ctx.nbf;
+    if (nbf > 0 && D == nullptr) {
+        throw std::invalid_argument(
+            "libaoint::compute_shell_block_norms: null density matrix");
+    }
+
+    ShellBlockNorms out;
+    out.nshells = static_cast<int>(n);
+    out.nbf = nbf;
+    out.pair_max.assign(n * n, 0.0);
+    out.pair_l1.assign(n * n, 0.0);
+    out.row_max.assign(n, 0.0);
+    out.row_l1_max.assign(n, 0.0);
+    if (n == 0 || nbf == 0) return out;
+
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t off_i = ctx.shell2bf[i];
+        const std::size_t ni = ctx.shell_sizes[i];
+        for (std::size_t j = 0; j <= i; ++j) {
+            const std::size_t off_j = ctx.shell2bf[j];
+            const std::size_t nj = ctx.shell_sizes[j];
+            double pmax = 0.0;
+            double pl1 = 0.0;
+            for (std::size_t a = 0; a < ni; ++a) {
+                const std::size_t mu = off_i + a;
+                for (std::size_t b = 0; b < nj; ++b) {
+                    const std::size_t nu = off_j + b;
+                    const double v =
+                        std::max(std::abs(D[mu * nbf + nu]), std::abs(D[nu * nbf + mu]));
+                    pmax = std::max(pmax, v);
+                    pl1 += v;
+                }
+            }
+            out.pair_max[i * n + j] = pmax;
+            out.pair_max[j * n + i] = pmax;
+            out.pair_l1[i * n + j] = pl1;
+            out.pair_l1[j * n + i] = pl1;
+        }
+    }
+
+    for (std::size_t i = 0; i < n; ++i) {
+        double rmax = 0.0;
+        double rl1 = 0.0;
+        for (std::size_t j = 0; j < n; ++j) {
+            rmax = std::max(rmax, out.pair_max[i * n + j]);
+            rl1 = std::max(rl1, out.pair_l1[i * n + j]);
+        }
+        out.row_max[i] = rmax;
+        out.row_l1_max[i] = rl1;
+        out.global_max = std::max(out.global_max, rmax);
+        out.global_l1_max = std::max(out.global_l1_max, rl1);
+    }
+    return out;
+}
+
 std::vector<ShellPairBoundEntry> SchwarzBounds::significant_pairs_d0(double threshold) const
 {
     const int nsh = nshells();
@@ -799,6 +994,49 @@ std::vector<ShellPairBoundEntry> SchwarzBounds::significant_pairs_d0(double thre
         for (int j = 0; j <= i; ++j) {
             const double sn = impl_->pairs_sqrt_d0[impl_->tri_index(i, j)];
             if (eff_thresh <= 0.0 || sn * max_norm >= eff_thresh) {
+                out.push_back({i, j, sn});
+            }
+        }
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const ShellPairBoundEntry& a, const ShellPairBoundEntry& b) {
+                         return a.norm > b.norm;
+                     });
+    return out;
+}
+
+std::vector<ShellPairBoundEntry> SchwarzBounds::significant_pairs_d0(
+    double threshold,
+    const ShellBlockNorms& dnorms,
+    bool want_j,
+    bool want_k,
+    double prescale) const
+{
+    const int nsh = nshells();
+    const auto n = static_cast<std::size_t>(nsh);
+    if (dnorms.nshells != nsh ||
+        dnorms.pair_l1.size() != n * n ||
+        dnorms.row_l1_max.size() != n) {
+        throw std::invalid_argument(
+            "libaoint::SchwarzBounds::significant_pairs_d0: ShellBlockNorms dimension mismatch");
+    }
+    if (!std::isfinite(prescale) || prescale < 0.0) {
+        throw std::invalid_argument(
+            "libaoint::SchwarzBounds::significant_pairs_d0: prescale must be finite and >= 0");
+    }
+
+    std::vector<ShellPairBoundEntry> out;
+    if (nsh == 0 || (!want_j && !want_k) || !(prescale > 0.0)) return out;
+    const double eff_thresh = (threshold > 0.0) ? threshold : 0.0;
+    const double max_norm = impl_->sqrt_emax;
+    if (eff_thresh > 0.0 && !(max_norm > 0.0)) return out;
+
+    for (int i = 0; i < nsh; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            const double bra_d = dnorms.fock_bra_bound(i, j, want_j, want_k);
+            if (!(bra_d > 0.0)) continue;
+            const double sn = impl_->pairs_sqrt_d0[impl_->tri_index(i, j)];
+            if (eff_thresh <= 0.0 || sn * max_norm * prescale * bra_d >= eff_thresh) {
                 out.push_back({i, j, sn});
             }
         }

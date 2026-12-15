@@ -9,6 +9,7 @@
 #pragma once
 
 #include "libaoint/config.h"
+#include "libaoint/context.h"
 #include "libaoint/initialize.h"
 #include "libaoint/shell.h"
 
@@ -50,6 +51,14 @@ public:
     /// Row-major layout:
     ///   out[d * (n1 * n2 * n3) + (i * n2 + j) * n3 + k]
     void compute(const Shell& s1, const Shell& s2, const Shell& s3, double* out) const;
+
+    /// Fast index-based overloads operating directly on pre-validated
+    /// `BasisContext` shells without per-call `Shell` validation or copying.
+    void compute(const BasisContext& ctx, int i, int j, int k, double* out) const;
+    void compute(const BasisContext& ctx1, int i,
+                 const BasisContext& ctx2, int j,
+                 const BasisContext& ctx3, int k,
+                 double* out) const;
 
     /// Convenience overload returning an engine-owned vector of shell-set
     /// pointers (matching libaoint::Engine::compute() semantics).

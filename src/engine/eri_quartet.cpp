@@ -224,55 +224,6 @@ void compute_quartet_phmd_d(
 // Direct Rys quartet driver (Global Direct vs PH-CYL + SO(3)).
 // ---------------------------------------------------------------------------
 
-// Returns true when the result was written in (cd|ab) order.
-bool contract_rys_cart_from_quartet(
-    int la, int lb, int lc, int ld,
-    const double A[3], const double B[3],
-    const double C[3], const double D[3],
-    const RysPairWork* bra_pairs, int n_bra_pairs,
-    const RysPairWork* ket_pairs, int n_ket_pairs,
-    const std::array<ShellAxisMode, 4>& modes,
-    double prescale,
-    double full_scale, double erf_scale, double omega,
-    double* acc)
-{
-    const int n_op_passes =
-        ((full_scale != 0.0) ? 1 : 0) + ((erf_scale != 0.0 && omega > 0.0) ? 1 : 0);
-    const auto ph_sel = evaluate_rys_direct_cost_envelope(
-        la, lb, lc, ld, A, B, C, D, n_bra_pairs, n_ket_pairs, modes, std::max(1, n_op_passes));
-    if (ph_sel.use_ph_cyl) {
-        if (ph_sel.swap_braket) {
-            const std::array<ShellAxisMode, 4> swapped_modes{
-                modes[2], modes[3], modes[0], modes[1]};
-            contract_rys_cart_from_pairs_full_direct_ph_cyl(
-                lc, ld, la, lb, C, D, A, B,
-                ket_pairs, n_ket_pairs, bra_pairs, n_bra_pairs,
-                swapped_modes, prescale, full_scale, erf_scale, omega, acc);
-            return true;
-        }
-        contract_rys_cart_from_pairs_full_direct_ph_cyl(
-            la, lb, lc, ld, A, B, C, D,
-            bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs,
-            modes, prescale, full_scale, erf_scale, omega, acc);
-        return false;
-    }
-
-    if (ph_sel.swap_braket) {
-        const std::array<ShellAxisMode, 4> swapped_modes{
-            modes[2], modes[3], modes[0], modes[1]};
-        contract_rys_cart_from_pairs_full_direct(
-            lc, ld, la, lb, C, D, A, B,
-            ket_pairs, n_ket_pairs, bra_pairs, n_bra_pairs,
-            swapped_modes, prescale, full_scale, erf_scale, omega, acc);
-        return true;
-    }
-    contract_rys_cart_from_pairs_full_direct(
-        la, lb, lc, ld, A, B, C, D,
-        bra_pairs, n_bra_pairs, ket_pairs, n_ket_pairs,
-        modes, prescale, full_scale, erf_scale, omega, acc);
-    return false;
-}
-
 void compute_quartet_rys(
     const QuartetConfig& config,
     const md_eri::Shell& a,
@@ -281,8 +232,8 @@ void compute_quartet_rys(
     const md_eri::Shell& d,
     double* out)
 {
-    const bool swap_ab = a.l > b.l;
-    const bool swap_cd = c.l > d.l;
+    const bool swap_ab = (b.l == 0 && a.l > 0);
+    const bool swap_cd = (d.l == 0 && c.l > 0);
     const md_eri::Shell& s1 = swap_ab ? b : a;
     const md_eri::Shell& s2 = swap_ab ? a : b;
     const md_eri::Shell& s3 = swap_cd ? d : c;
@@ -295,8 +246,6 @@ void compute_quartet_rys(
         swap_cd ? config.axis_modes[3] : config.axis_modes[2],
         swap_cd ? config.axis_modes[2] : config.axis_modes[3],
     };
-    const std::size_t n_cart =
-        static_cast<std::size_t>(ncart(l1)) * ncart(l2) * ncart(l3) * ncart(l4);
     const std::array<int, 4> dims_in{
         axis_output_dim(a.l, config.axis_modes[0]),
         axis_output_dim(b.l, config.axis_modes[1]),
@@ -313,26 +262,78 @@ void compute_quartet_rys(
         return;
     }
 
-    auto& acc = eri_quartet_scratch().rys_acc;
-    if (acc.size() < n_cart) acc.resize(n_cart);
+    const double* pA = (is_unit_shell(s1) ? s2 : s1).center.data();
+    const double* pB = (is_unit_shell(s2) ? s1 : s2).center.data();
+    const double* pC = (is_unit_shell(s3) ? s4 : s3).center.data();
+    const double* pD = (is_unit_shell(s4) ? s3 : s4).center.data();
 
-    const bool swap_braket = contract_rys_cart_from_quartet(
-        l1, l2, l3, l4,
-        s1.center.data(), s2.center.data(), s3.center.data(), s4.center.data(),
-        bra_pairs.data(), static_cast<int>(bra_pairs.size()),
-        ket_pairs.data(), static_cast<int>(ket_pairs.size()),
-        m_ord, config.prescale,
-        config.full_scale, config.erf_scale, config.omega,
-        acc.data());
+    const int n_bra_p = static_cast<int>(bra_pairs.size());
+    const int n_ket_p = static_cast<int>(ket_pairs.size());
+    const int n_op_passes =
+        ((config.full_scale != 0.0) ? 1 : 0) +
+        ((config.erf_scale != 0.0 && config.omega > 0.0) ? 1 : 0);
+    const auto ph_sel = evaluate_rys_direct_cost_envelope(
+        l1, l2, l3, l4, pA, pB, pC, pD, n_bra_p, n_ket_p, m_ord, std::max(1, n_op_passes));
+
+    const bool mem_swap_ab = swap_ab && (dims_in[0] > 1 && dims_in[1] > 1);
+    const bool mem_swap_cd = swap_cd && (dims_in[2] > 1 && dims_in[3] > 1);
+    const bool bk_changes_mem =
+        (dims_in[0] * dims_in[1] > 1) && (dims_in[2] * dims_in[3] > 1);
+    const bool need_mem_reorder =
+        mem_swap_ab || mem_swap_cd || (ph_sel.swap_braket && bk_changes_mem);
+
+    double* target = out;
+    if (need_mem_reorder) {
+        auto& acc = eri_quartet_scratch().rys_acc;
+        if (acc.size() < n_out) acc.resize(n_out);
+        target = acc.data();
+    }
+
+    if (ph_sel.use_ph_cyl) {
+        if (ph_sel.swap_braket) {
+            const std::array<ShellAxisMode, 4> swapped_modes{
+                m_ord[2], m_ord[3], m_ord[0], m_ord[1]};
+            contract_rys_cart_from_pairs_full_direct_ph_cyl(
+                l3, l4, l1, l2, pC, pD, pA, pB,
+                ket_pairs.data(), n_ket_p, bra_pairs.data(), n_bra_p,
+                swapped_modes, config.prescale,
+                config.full_scale, config.erf_scale, config.omega, target);
+        } else {
+            contract_rys_cart_from_pairs_full_direct_ph_cyl(
+                l1, l2, l3, l4, pA, pB, pC, pD,
+                bra_pairs.data(), n_bra_p, ket_pairs.data(), n_ket_p,
+                m_ord, config.prescale,
+                config.full_scale, config.erf_scale, config.omega, target);
+        }
+    } else {
+        if (ph_sel.swap_braket) {
+            const std::array<ShellAxisMode, 4> swapped_modes{
+                m_ord[2], m_ord[3], m_ord[0], m_ord[1]};
+            contract_rys_cart_from_pairs_full_direct(
+                l3, l4, l1, l2, pC, pD, pA, pB,
+                ket_pairs.data(), n_ket_p, bra_pairs.data(), n_bra_p,
+                swapped_modes, config.prescale,
+                config.full_scale, config.erf_scale, config.omega, target);
+        } else {
+            contract_rys_cart_from_pairs_full_direct(
+                l1, l2, l3, l4, pA, pB, pC, pD,
+                bra_pairs.data(), n_bra_p, ket_pairs.data(), n_ket_p,
+                m_ord, config.prescale,
+                config.full_scale, config.erf_scale, config.omega, target);
+        }
+    }
+
+    if (!need_mem_reorder) return;
 
     const int n1_out = axis_output_dim(l1, m_ord[0]);
     const int n2_out = axis_output_dim(l2, m_ord[1]);
     const int n3_out = axis_output_dim(l3, m_ord[2]);
     const int n4_out = axis_output_dim(l4, m_ord[3]);
     const std::array<int, 4> dims_can =
-        swap_braket ? std::array<int, 4>{n3_out, n4_out, n1_out, n2_out}
-                    : std::array<int, 4>{n1_out, n2_out, n3_out, n4_out};
-    reorder_from_canonical_dims(swap_ab, swap_cd, swap_braket, dims_in, dims_can, acc.data(), out);
+        ph_sel.swap_braket ? std::array<int, 4>{n3_out, n4_out, n1_out, n2_out}
+                           : std::array<int, 4>{n1_out, n2_out, n3_out, n4_out};
+    reorder_from_canonical_dims(
+        swap_ab, swap_cd, ph_sel.swap_braket, dims_in, dims_can, target, out);
 }
 
 void compute_quartet_general_with_modes(
