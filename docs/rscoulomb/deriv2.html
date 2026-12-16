@@ -94,7 +94,8 @@
         <li><code>eri2</code> で重複しない 4 つ組を回り、2 次微分を Γ<sup>J</sup> で縮約してヘシアンに足します。</li>
         <li><code>mixed2</code> で同じように回り、2 次微分を Γ<sup>K</sup> で縮約してヘシアンに足します。</li>
       </ol>
-      <p>1 次微分と同じく、λ = 0 なら <code class="libaoint-api">Operator::erfc_coulomb</code> の 2 次微分を σΓ<sup>K</sup> で、σ = 0 なら <code class="libaoint-api">Operator::erf_coulomb</code> の 2 次微分を λΓ<sup>K</sup> で縮約しても同じです。</p>
+      <p>1 次微分と同じく、λ = 0 なら <code class="libaoint-api">Operator::erfc_coulomb</code> の 2 次微分を σΓ<sup>K</sup> で、σ = 0 なら <code class="libaoint-api">Operator::erf_coulomb</code> の 2 次微分を λΓ<sup>K</sup> で縮約しても同じです。
+        1 スレッドで一括縮約するなら <code class="libaoint-api">Evaluator::contract_2body_deriv2</code>（定義式 ½ tr(<var>D</var>(<code>j_scale</code>·<var>J</var> − <code>k_scale</code>·<var>K</var>)) のヘシアン）も使えます。<code>eri2.<span class="libaoint-api">contract_2body_deriv2</span>(D.data(), hess_j.data(), ws, 1.0, 0.0, cutoff, &amp;dnorms)</code> で ½ tr(<var>DJ</var>) の項を、<code>mixed2.<span class="libaoint-api">contract_2body_deriv2</span>(D.data(), hess_x.data(), ws, 0.0, 0.5, cutoff, &amp;dnorms)</code> で閉殻の −¼ tr(<var>DK</var><sub>x</sub>) の項（−½ tr(<var>DK</var><sub>x</sub>) なら <code>k_scale = 1.0</code>）を求め、<code>contract_2body_deriv2</code> は出力先を 0 で初期化するので 2 つの配列を足し合わせます。</p>
 
       <h2 id="layout"><span class="sec-num">02</span>2 次微分のシェルセット</h2>
       <p>2 次微分のシェルセットの並びは、核によらず<a href="../eri/deriv2.html#layout">電子反発積分の 2 次微分</a>と同じです。<code class="libaoint-api">compute2</code> は、4 つの中心の 12 個の座標の組 (p, q)（p ≤ q）ごとに 78 個のシェルセットを返します。</p>
@@ -403,7 +404,7 @@ max |Hessian - finite difference of gradient| = 2.3e-09</code></pre>
           混合の核で λ と σ が異符号のときは表を作れないので、長距離と短距離の核に分けて、それぞれの表を使います。</li>
         <li><strong>表の微分次数</strong>：<code class="libaoint-api">Deriv2Screener</code> は、微分次数 1 までの表を渡すと例外を投げます。<code class="libaoint-api">plan_deriv2_atoms</code> は例外を投げませんが、組 (p, q) ごとの省略をしません。</li>
         <li><strong>表と核の組み合わせ</strong>：<code class="libaoint-api">plan_deriv2_atoms</code> に、<code class="libaoint-api">Evaluator</code> と違う核やパラメータで作った表を渡すと、<code>std::invalid_argument</code> を投げます。<code class="libaoint-api">Deriv2Screener</code> に渡した表を、そのまま <code class="libaoint-api">plan_deriv2_atoms</code> にも渡します。</li>
-        <li><strong>係数の上限</strong>：1 次微分と同じく <code>factor</code> = (½|cj| + ¼|ck|) max|<var>D</var>|² です。第 4 引数を <code>true</code> にして (AA|AA) を除きます。</li>
+        <li><strong>係数の上限と密度重み付きスクリーニング（DSchwarz）</strong>：全体の最大値で見積もるときは 1 次微分と同じく <code>factor</code> = (½|cj| + ¼|ck|) max|<var>D</var>|² とし、第 4 引数を <code>true</code> にして (AA|AA) を除きます。<code><span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data())</code> を使えば、シェルブロックごとの L1 ノルムを使う密度重み付きコンストラクタ <code><span class="libaoint-api">Deriv2Screener</span>(*t.bounds, threshold, dnorms, j_scale, k_scale, true)</code> と <code>dnorms.<span class="libaoint-api">energy_quartet_factor</span>(c.i, c.j, c.k, c.l, j_scale, k_scale)</code>（½ tr(<var>DJ</var>) は <code>(1.0, 0.0)</code>、閉殻の −¼ tr(<var>DK</var><sub>x</sub>) は <code>(0.0, 0.5)</code>）でより細かく省けます（<a href="../eri/deriv2.html#screening">電子反発積分の 2 次微分の 05 節</a>）。</li>
       </ul>
       <p>次の例は、クーロンの項と交換の項を、それぞれの核の表で省きながら OpenMP で計算します（コンパイル時に <span class="nowrap"><code>-fopenmp</code> を付けます）</span>。<code>add_quartet_hessian</code> はサンプルコードの関数です。</p>
       <pre><code>// 核ごとに、同じ核とパラメータで作った 2 次微分の上限の表と、係数 (cj, ck) を組にする

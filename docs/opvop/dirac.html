@@ -469,7 +469,7 @@ const <span class="libaoint-api">Evaluator</span> pvp(context, <span class="liba
         <li><strong>原子核座標についての微分</strong>：微分次数 1、2 の <code class="libaoint-api">Evaluator</code> で、4 × (6 + 3M) 個、4 × (21 + 24M) 個（<code class="libaoint-api">compute1_compact</code>）のシェルセットを計算できます（M は電荷の数）。
           並びは核引力と同じで、電荷の位置についての微分も含みます（<a href="../derivatives.html">計算できる微分</a>）。X2C 法や DKH 法のエネルギー勾配に使います。使い方は<a href="deriv1.html">1 次微分</a>・<a href="deriv2.html">2 次微分</a>のガイドで説明します。</li>
         <li><strong>計算時間</strong>：H₂O 6 分子（cc-pVDZ、144 関数、電荷 18 個）の <code class="libaoint-api">compute_matrix</code> は 0.036 秒で、核引力の約 7 倍でした。HgH の dyall-v2z（213 関数）では 0.014 秒で、核引力の約 10 倍です（環境によって異なります）。
-          角運動量を上げ下げしたシェルで核引力の積分を求め、対称性も使わないためです。</li>
+          運動量演算子の分だけ Hermite 積分の次数が <span class="math">ℓ<sub>a</sub> + ℓ<sub>b</sub> + 2</span> まで増え、4 つの成分（W<sup>0</sup> は対称、W<sup>x</sup>〜W<sup>z</sup> は反対称で全体の転置対称性がない）をまとめて縮約するためです（1 パス実装により従来の 4 回呼び出しより高速化されています）。</li>
         <li><strong>並列化</strong>：大きな基底では、行列をシェルの範囲に分けて <code class="libaoint-api">compute_matrix_block</code> でスレッドごとに計算します（<a href="../guide/matrices.html#block">ガイド 04</a>）。</li>
       </ul>
 
@@ -513,18 +513,17 @@ free(W);
       </ul>
 
       <h2 id="algorithm"><span class="sec-num">08</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
-      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。opVop の積分は、ガウス関数の微分を角運動量を上げ下げしたガウス関数の和に書き直し、<a href="../guide/matrices.html#algorithm">核引力の積分</a>に帰着させて計算します。</p>
+      <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。opVop の積分は、角運動量を上げ下げした核引力積分を複数回呼び出すのではなく、共有した 3 次元 Hermite クーロン積分 R<sub>tuv</sub>（<a href="../guide/matrices.html#algorithm">核引力の積分</a>）から 1 パスで 4 成分と微分をまとめて計算します。</p>
       <ol class="steps">
-        <li><div><strong>微分を書き直す。</strong> 中心 A の直交座標のガウス関数 (x − A<sub>x</sub>)<sup>l</sup> exp(−α|r − A|²)（y、z の因子は省略）の x についての微分は、
-          l (x − A<sub>x</sub>)<sup>l−1</sup> exp(−α|r − A|²) − 2α (x − A<sub>x</sub>)<sup>l+1</sup> exp(−α|r − A|²) です。どの方向の微分も、角運動量が 1 つ低い関数と 1 つ高い関数の和になります。</div></li>
-        <li><div><strong>核引力の積分を求める。</strong> シェル a、b のそれぞれについて、角運動量を 1 つ上げたシェルと下げたシェル（<span class="math">ℓ</span> = 0 なら上げたものだけ）を作り、その組み合わせ（最大 4 通り）で核引力の積分を求めます。</div></li>
-        <li><div><strong>4 成分にまとめる。</strong> 手順 1 の係数で 9 通りの t<sub>ij</sub> を作り、W<sup>0</sup> = Σ<sub>i</sub> t<sub>ii</sub> と、反対称の組み合わせ W<sup>x</sup> = t<sub>yz</sub> − t<sub>zy</sub> などにまとめます。</div></li>
-        <li><div><strong>基底関数を変換する。</strong> 縮約と、球面調和関数のシェルへの変換は、ほかの 1 電子積分と同じです。</div></li>
-        <li><div><strong>微分を求める。</strong> 1 次・2 次微分では、手順 2 の核引力の積分の代わりにその微分を、角運動量を上げ下げしたシェルについて求めます。そのため、使えるシェルの上限が微分次数ごとに 1 つずつ下がります。</div></li>
+        <li><div><strong>1 次元の Hermite 微分テーブルを作る。</strong> <code>build_opvop_1d_axis</code> で、各軸の Hermite 展開係数 E<sup>i<sub>a</sub>,i<sub>b</sub></sup><sub>t</sub> から空間微分の 4 通り（無微分、ブラ微分 2α E<sup>i<sub>a</sub>+1,i<sub>b</sub></sup><sub>t</sub> − i<sub>a</sub> E<sup>i<sub>a</sub>−1,i<sub>b</sub></sup><sub>t</sub>、ケット微分 2β E<sup>i<sub>a</sub>,i<sub>b</sub>+1</sup><sub>t</sub> − i<sub>b</sub> E<sup>i<sub>a</sub>,i<sub>b</sub>−1</sup><sub>t</sub>、両側微分。両側微分の (0, 0) は桁落ちしない 2μ − g<sub>X</sub>²）のテーブル <code>OpVop1dSet</code> を次数 <span class="math">ℓ<sub>a</sub> + ℓ<sub>b</sub> + 2 + deriv_order</span> まで作ります。微分時は角運動量の小さい方のシェル中心 X だけの中心微分テーブル <code>op_df1</code>、<code>op_df2</code> も同時に用意します。</div></li>
+        <li><div><strong>3 次元 Hermite クーロン積分 R<sub>tuv</sub> を 1 回だけ求める。</strong> 原始関数の組ごとに、電荷を 8 個ずつ（<code>Vec8d</code>）および端数 4 個（<code>Vec4d</code>）の SIMD バッチにまとめ、3 次元の R<sub>tuv</sub> を 1 回だけ計算します（0 次およびシェル中心微分では先に全電荷の和をとります。微分なしの (s | opVop | s) には閉じた式の高速経路があります）。</div></li>
+        <li><div><strong>3 段の和の因数分解で 4 成分にまとめる。</strong> z 方向の縮約（<code>build_opvop_t1z_4</code>）に続いて y・x 方向を縮約（<code>contract_opvop_4comp</code>）し、9 通りの t<sub>ij</sub> からスカラー成分 W<sup>0</sup> = Σ<sub>i</sub> t<sub>ii</sub> と反対称のベクトル成分 W<sup>x</sup> = t<sub>yz</sub> − t<sub>zy</sub>、W<sup>y</sup>、W<sup>z</sup> を同時に組み立てます。</div></li>
+        <li><div><strong>並進不変性と同一点電荷の解析式で微分を求める。</strong> 1 次・2 次微分では、電荷ごとの微分を SIMD バッチのまま縮約し、もう一方のシェル中心 Y = 1 − X の微分は並進不変性から復元します（使えるシェルの上限は <span class="math">ℓ ≤ 5 − deriv_order</span>）。2 次微分で s 型関数どうしと点電荷が同一点（A = B = C<sub>k</sub>）にある場合は、Poisson 方程式により電荷の 2 次微分 CC = 0 となる解析的な閉じた式を使い、大きな Hermite 項どうしの桁落ちを避けます。</div></li>
+        <li><div><strong>基底関数を変換する。</strong> 直交座標の規格化と球面調和関数シェルへの変換（s・p シェル組のスタック上での軸並べ替え、または <code>transform_uniform_cart_pair_batch_to_modes</code>）は、ほかの 1 電子積分と同じです。</div></li>
       </ol>
       <p>指数 α = 1 bohr<sup>−2</sup> の s 型関数 a と、その中心に置いた電荷 Z = 1 では、∇a = −2α(r − A) a から W<sup>0</sup> = <span class="nowrap">⟨a | p·Vp | a⟩</span> = −2πZ(2α/π)<sup>3/2</sup> = −4√(2/π) ≈ −3.1915382432 です。
         核引力の積分 <span class="nowrap">⟨a | V | a⟩</span> = −2Z√(2α/π) ≈ −1.5957691216 の 2α 倍で、W<sup>x</sup>、W<sup>y</sup>、W<sup>z</sup> は 0 です。</p>
-      <p>実装は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/one_electron.cpp"><code>src/engine/one_electron.cpp</code></a> の <code>compute_opvop</code> にあります。
+      <p>実装は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_nuclear.cpp"><code>src/engine/md_1e_nuclear.cpp</code></a> の <code>compute_opvop_1pass</code>（<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/one_electron.cpp"><code>src/engine/one_electron.cpp</code></a> の <code>compute_opvop</code> から呼び出し）にあります。
         <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_vs_libint2.cpp"><code>tests/test_vs_libint2.cpp</code></a> では、<span class="math">ℓ</span> ≤ 5 のすべての組み合わせについて、無作為に置いた 1〜6 個の点電荷で libint2 の <code>Operator::opVop</code> と比べています。
         <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_libint2_api_engine.cpp"><code>tests/test_libint2_api_engine.cpp</code></a> では、上の s 型関数の値と、成分 0 が対称・成分 1〜3 が反対称であることを確かめ、
         <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> では、1 次・2 次微分を有限差分と並進不変性で確かめています。</p>

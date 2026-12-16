@@ -173,7 +173,7 @@
           <!-- Bottom row: in-kernel SIMD data parallelism -->
           <rect x="16" y="332" width="848" height="64" rx="10" fill="#0f1d24" stroke="#253740"/>
           <text x="34" y="355" font-family="'IBM Plex Mono', monospace" font-size="11.5" font-weight="600" fill="#6fd1bf" letter-spacing="1">TIER 2 · INTRA-KERNEL SIMD (vector units within each thread: Vec4d / Vec8d)</text>
-          <text x="34" y="378" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" fill="#e8efec">PH+MD 4-ket SIMD kernels · Direct Rys hybrid 4-ket / 4-root SIMD · Yukawa/Slater 4-lane projective BVP · nuclear attraction/ESP 4/8-charge SIMD</text>
+          <text x="34" y="378" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" fill="#e8efec">PH+MD 4-ket SIMD kernels · Direct Rys hybrid 8/4-ket / 4-root SIMD · Yukawa/Slater 4-lane projective BVP · 1e/ESP 4/8-lane SIMD</text>
         </svg>
         <figcaption><strong>Figure 1-1. The two-tier parallel model and data separation in libaoint.</strong> The immutable data and the configured <code>const Evaluator</code> in the top tier are referenced by all threads without synchronization. Each worker thread in the middle tier has its own <code>Workspace</code> (which holds a 20-slot work area and a GDSF primitive-pair cache) and its own output arrays, so it can drive the SIMD kernels in the bottom tier without false sharing of cache lines or mutex contention.</figcaption>
       </figure>
@@ -215,14 +215,14 @@ c++ -std=c++20 -O3 -Iinclude app_threads.cpp build/libaoint.a -pthread -o app_th
               <td>Construction validates all shells and fixes the basis-function offsets, the shifted shells for derivatives, and collision-free 64-bit UIDs (internally a <code>std::shared_ptr&lt;const …&gt;</code>). Any thread can read it concurrently without synchronization, and copying it by value is cheap (only a reference count).</td>
             </tr>
             <tr>
-              <th scope="row"><code class="libaoint-api">SchwarzBounds</code><br><code class="libaoint-api">Deriv1Screener</code><br><code class="libaoint-api">Deriv2Screener</code></th>
+              <th scope="row"><code class="libaoint-api">SchwarzBounds</code><br><code class="libaoint-api">ShellBlockNorms</code><br><code class="libaoint-api">Deriv1Screener</code><br><code class="libaoint-api">Deriv2Screener</code></th>
               <td class="acc-nw"><span class="pill pill-solid">Immutable, shared by all threads</span></td>
               <td>Completely read-only after construction (internally a <code>std::shared_ptr&lt;const …&gt;</code>; storage is <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span>). All worker threads can query bounds and call <code>scan_bra_pair</code> concurrently without locks.</td>
             </tr>
             <tr>
               <th scope="row"><code>const</code> <code class="libaoint-api">Evaluator</code><br><code>const libaoint_evaluator_t*</code></th>
               <td class="acc-nw"><span class="pill pill-solid">Shared by all threads once configured</span></td>
-              <td>Finish all configuration, such as <code>set_params</code>, <code>set_precision</code>, <code>set_schwarz_bounds</code>, and <code>prescale_by</code>, before entering the parallel loop. Once configured, <code>compute*</code> and <code>plan_deriv*_atoms</code> are all <code>const</code> and never modify internal state, so they can safely run concurrently when each thread passes its own <code class="libaoint-api">Workspace</code> and output array.</td>
+              <td>Finish all configuration, such as <code>set_params</code>, <code>set_precision</code>, <code>set_schwarz_bounds</code>, and <code>prescale_by</code>, before entering the parallel loop. Once configured, <code>compute*</code>, <code>compute3c_batch</code>, <code>plan_deriv*_atoms</code>, <code>contract_fock</code>, and <code>contract_2body_deriv{1,2}</code> are all <code>const</code> and never modify internal state, so they can safely run concurrently when each thread passes its own <code class="libaoint-api">Workspace</code> and output arrays.</td>
             </tr>
             <tr>
               <th scope="row"><code class="libaoint-api">Workspace</code><br><code>libaoint_workspace_t</code></th>
@@ -273,7 +273,7 @@ c++ -std=c++20 -O3 -Iinclude app_threads.cpp build/libaoint.a -pthread -o app_th
         <p>For new code and for parallel implementations of SCF, DF, gradients, and Hessians, we recommend the combination of <code class="libaoint-api">BasisContext</code> + <code>const</code> <code class="libaoint-api">Evaluator</code> + a thread-local <code class="libaoint-api">Workspace</code>. Unlike <code class="libaoint-api">Engine</code>, it does not have to validate each shell or do a hash lookup on every call, and because it writes directly into arrays allocated by the caller, no extra copies are made.</p>
 
         <h3>3.1 Block-partitioned parallelization of one-electron integral matrices and the three-center DF tensor</h3>
-        <p>If you use <code class="libaoint-api">compute_matrix_block</code> for the overlap, kinetic energy, and nuclear attraction matrices and for the two-center DF metric matrix <span class="math">(P | Q)</span>, and <code class="libaoint-api">compute3c_block</code> for the three-center DF tensor <span class="math">(P | μν)</span>, each shell range writes to a completely separate region of memory, so you can parallelize <strong>with no locks and no reduction over per-thread temporary matrices at all</strong>.</p>
+        <p>If you use <code class="libaoint-api">compute_matrix_block</code> for the overlap, kinetic energy, and nuclear attraction matrices and for the two-center DF metric matrix <span class="math">(P | Q)</span>, and <code class="libaoint-api">compute3c_block</code> (or <code class="libaoint-api">compute3c_batch</code> when parallelizing over orbital pairs <code>(μ, ν)</code>) for the three-center DF tensor <span class="math">(P | μν)</span>, each shell range writes to a completely separate region of memory, so you can parallelize <strong>with no locks and no reduction over per-thread temporary matrices at all</strong>.</p>
         <div class="code-block">
           <div class="code-head"><span>C++ / OpenMP — lock-free parallel build of one-electron matrices and the three-center DF tensor</span></div>
           <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
@@ -326,7 +326,7 @@ std::vector&lt;double&gt; B(naux * nbf * nbf, 0.0);
         </div>
 
         <h3>3.2 Parallel construction of the Fock matrix (J and K) from four-center two-electron integrals</h3>
-        <p>For the four-center ERIs <span class="math">(μν | λσ)</span>, parallelization combines the eightfold permutational symmetry with early termination based on the Cauchy–Schwarz upper bound <span class="math">√(ij|ij) · √(kl|kl)</span>. With the shell-pair list sorted in descending order that <code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff)</code> returns, you can visit only the significant quartets without running the full quadruple loop, and you can distribute the outer <code>bra</code>-pair loop across the threads with <code>schedule(dynamic)</code> (for complete working code, see <a href="eri/jk.html#parallel">Section 07 of the electron repulsion integral guide</a>).</p>
+        <p>For the four-center ERIs <span class="math">(μν | λσ)</span>, parallelization combines the eightfold permutational symmetry with early termination based on the Cauchy–Schwarz upper bound <span class="math">√(ij|ij) · √(kl|kl)</span> (for single-thread or per-task whole-matrix contraction, <code>eri.<span class="libaoint-api">contract_fock</span>(D, J, K, ws, cutoff, &amp;dnorms)</code> is also built in). With the shell-pair list sorted in descending order that <code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff)</code> returns (or its density-weighted <code>DSchwarz</code> overload <code>significant_pairs_d0(cutoff, dnorms)</code> with <code><span class="libaoint-api">compute_shell_block_norms</span>(obs, D)</code>), you can visit only the significant quartets without running the full quadruple loop, and you can distribute the outer <code>bra</code>-pair loop across the threads with <code>schedule(dynamic)</code> (for complete working code, see <a href="eri/jk.html#parallel">Section 07 of the electron repulsion integral guide</a>).</p>
         <div class="code-block">
           <div class="code-head"><span>C++ / OpenMP — parallel J and K build with a descending shell-pair list and early termination</span></div>
           <pre><code>const libaoint::<span class="libaoint-api">SchwarzBounds</span> bounds(obs, libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">0</span>);
@@ -414,7 +414,7 @@ std::vector&lt;double&gt; grad(3 * static_cast&lt;std::size_t&gt;(obs.<span clas
     }
 }</code></pre>
         </div>
-        <p>Second derivatives (the Hessian) have exactly the same structure: you can parallelize them simply by substituting <code class="libaoint-api">SchwarzBounds</code>(..., 2), <code class="libaoint-api">Deriv2Screener</code>(bounds, threshold, factor, /*skip_same_atom_quartets=*/true), <code class="libaoint-api">Deriv2ScreenerScratch</code>, <code class="libaoint-api">plan_deriv2_atoms</code>, and <code class="libaoint-api">compute_deriv2_atoms</code> (for complete code including the contraction formulas, see the <a href="eri/deriv1.html#screening">first-derivative guide</a> and the <a href="eri/deriv2.html#screening">second-derivative guide</a>).</p>
+        <p>Second derivatives (the Hessian) have exactly the same structure: you can parallelize them simply by substituting <code class="libaoint-api">SchwarzBounds</code>(..., 2), <code class="libaoint-api">Deriv2Screener</code>(bounds, threshold, factor, /*skip_same_atom_quartets=*/true), <code class="libaoint-api">Deriv2ScreenerScratch</code>, <code class="libaoint-api">plan_deriv2_atoms</code>, and <code class="libaoint-api">compute_deriv2_atoms</code>. Passing a precomputed <code class="libaoint-api">ShellBlockNorms</code> <code>dnorms</code> to <code>Deriv{1,2}Screener</code> instead of a scalar <code>factor</code> enables per-shell-block density-weighted (<code>DSchwarz</code>) pruning, and <code>eri1.<span class="libaoint-api">contract_2body_deriv1</span></code> / <code>eri2.<span class="libaoint-api">contract_2body_deriv2</span></code> provide single-thread or per-task whole contractions (for complete code, see the <a href="eri/deriv1.html#screening">first-derivative guide</a> and the <a href="eri/deriv2.html#screening">second-derivative guide</a>).</p>
 
         <h3>4.3 Choosing between <code>scan_bra_pair</code> and <code>next_batch</code></h3>
         <ul>
@@ -511,7 +511,7 @@ proto.<span class="libaoint-api">set_precision</span>(<span class="sample-input"
         <h3>5.3 Extended one-electron engines (<code>GridPotentialEngine</code> and <code>ThreeCenterOverlapEngine</code>)</h3>
         <p><code class="libaoint-api">GridPotentialEngine</code>, for the electrostatic potential at arbitrary grid points, and <code class="libaoint-api">ThreeCenterOverlapEngine</code>, for three-center overlaps, each have two kinds of <code>compute</code> overloads.</p>
         <ul>
-          <li><code>void <span class="libaoint-api">compute</span>(…, double* out) const</code>: A <code>const</code> method that writes directly into the caller's array <code>out</code>. <strong>A single engine instance can be shared by all threads</strong>. For the electrostatic potential at grid points in particular, if you split tens of thousands to millions of grid points into chunks of about 256 points and distribute them among the threads, each thread needs only a few KB to a few tens of KB of working memory and can write directly into its chunk of the result array with no reduction (<a href="esp/potential.html#parallel">Section 06 of the guide to the electrostatic potential at grid points</a>).</li>
+          <li><code>void <span class="libaoint-api">compute</span>(…, double* out) const</code> (including the <code>BasisContext</code> index-based overloads <code>compute(ctx, i, j, k, out)</code> on <code>ThreeCenterOverlapEngine</code>): A <code>const</code> method that writes directly into the caller's array <code>out</code>. <strong>A single engine instance can be shared by all threads</strong>. For the electrostatic potential at grid points in particular, if you split tens of thousands to millions of grid points into chunks of about 256 points and distribute them among the threads, each thread needs only a few KB to a few tens of KB of working memory and can write directly into its chunk of the result array with no reduction (<a href="esp/potential.html#parallel">Section 06 of the guide to the electrostatic potential at grid points</a>).</li>
           <li>The non-<code>const</code> <code><span class="libaoint-api">compute</span>(…)</code>, which returns a reference to an internal buffer: It overwrites the engine's internal <code>storage_</code>, so if you use it, give each thread its own instance, as with <code class="libaoint-api">Engine</code>.</li>
         </ul>
 
@@ -607,9 +607,9 @@ size_t max_buf = 0;
               <td>Packs four ket primitive pairs into the four lanes and performs the Boys function (avoiding the high-latency <code>vgatherdpd</code> by evaluating the degree-7 Chebyshev coefficients of four intervals with a 2×2 unpack transpose plus a seven-stage FMA Horner scheme) and the Stage-1 contraction in one pass. For contracted shells with <code>n_ket ≥ 4</code>, performs a 4-ket SIMD bipartite tensor-network contraction.</td>
             </tr>
             <tr>
-              <th scope="row">Direct Rys quadrature<br>(<code>rys_direct.cpp</code>, <code>rys_direct_deriv.cpp</code>)</th>
-              <td class="acc-mono">Vec4d (4-lane)</td>
-              <td>A hybrid scheme that switches dynamically, according to the number of quadrature points <span class="math">N<sub>roots</sub></span> and the effective number of ket primitive pairs <span class="math">K<sub>ket</sub></span>, between <strong>4-ket SIMD</strong> (deeply contracted, low to medium angular momentum) and <strong>4-root SIMD</strong> (uncontracted, high angular momentum; when <span class="math">N<sub>roots</sub> ≥ 4</span>, the 2D VRRs of four quadrature roots advance together).</td>
+              <th scope="row">Direct Rys quadrature and 1-pass Hermite<br>(<code>rys_direct*.cpp</code>, <code>eri_hermite_ss_deriv.hpp</code>)</th>
+              <td class="acc-mono">Vec4d / Vec8d<br>(4 / 8-lane)</td>
+              <td>A hybrid scheme that switches dynamically, according to the number of quadrature points <span class="math">N<sub>roots</sub></span> and the effective number of ket primitive pairs <span class="math">K<sub>ket</sub></span>, among <strong>8-ket SIMD</strong> (<span class="math">K<sub>ket</sub> ≥ 8</span>), <strong>4-ket SIMD</strong> (deeply contracted, low to medium angular momentum), and <strong>4-root SIMD</strong> (when <span class="math">N<sub>roots</sub> ≥ 4</span>, the 2D VRRs of four quadrature roots advance together; <code>(ab|ss)</code> 1-pass Hermite derivatives and uncontracted 2c DF are also SIMD-vectorized).</td>
             </tr>
             <tr>
               <th scope="row">Yukawa and Slater two-body core integrals<br>(<code>two_body_core.cpp</code>)</th>
@@ -617,9 +617,9 @@ size_t max_buf = 0;
               <td>Evaluates <span class="math">G<sub>m</sub>(T, U)</span> for four primitive quartets simultaneously in four lanes, using backward elimination in homogeneous projective coordinates with no division inside the loop (<span class="math">T ≤ 30</span>) and the Thomas tridiagonal algorithm.</td>
             </tr>
             <tr>
-              <th scope="row">One-electron nuclear attraction and electrostatic potential at grid points<br>(<code>md_1e_nuclear.cpp</code>, <code>grid_potential_1e.cpp</code>)</th>
+              <th scope="row">One-electron integrals and electrostatic potential at grid points<br>(<code>md_1e*.cpp</code>, <code>grid_potential_1e.cpp</code>)</th>
               <td class="acc-mono">Vec4d / Vec8d<br>(4 / 8-lane)</td>
-              <td>Exploits the fact that the recurrence structure of <span class="math">R<sub>tuv</sub></span> does not depend on the charge position: loads point charges (or grid points) into the SIMD lanes four or eight at a time and evaluates the Boys function and the tetrahedral Hermite recurrence together. For zeroth-order nuclear attraction, sums <span class="math">R<sub>tuv</sub></span> over all charges first and then contracts with the basis functions only once.</td>
+              <td>For nuclear attraction, 1-pass <code>opVop</code>, and grid electrostatic potentials (all derivative orders d0–d2), point charges or grid points are packed eight or four at a time into SIMD lanes to evaluate the Boys function and Hermite recurrences together. Overlap, kinetic energy, and electric multipoles (<code>md_1e.cpp</code>) also pack primitive pairs into 8-lane and 4-lane batches.</td>
             </tr>
             <tr>
               <th scope="row">Primitive-pair cache lookup<br>(<code>pair_cache.hpp</code>)</th>
@@ -635,6 +635,7 @@ size_t max_buf = 0;
         <ul>
           <li><strong>Optimizing for the machine at hand (default: <code>-DLIBAOINT_NATIVE=ON</code>)</strong>: In a top-level build, <code>-march=native</code> is enabled by default, and the AVX2 + FMA (or AVX-512F / ARM64 NEON) instruction set of the build machine is used automatically.</li>
           <li><strong>Building for clusters with mixed CPU generations or for package distribution (<code>-DLIBAOINT_NATIVE=OFF</code>)</strong>: If the login nodes and the compute nodes have different CPU generations, specify <code>-DLIBAOINT_NATIVE=OFF</code> and, if necessary, state a common baseline explicitly (for example, <code>-DCMAKE_CXX_FLAGS="-mavx2 -mfma"</code> for the AVX2 + FMA of x86-64-v3).</li>
+          <li><strong>Explicitly enabling AVX-512 (8-lane <code>Vec8d</code>) on x86-64 (<code>-DLIBAOINT_ENABLE_AVX512=ON</code>)</strong>: Passes <code>-mavx512f -mavx512dq -mavx512vl</code> on GCC/Clang and <code>/arch:AVX512</code> on MSVC x64 (instead of the default <code>/arch:AVX2</code>), activating native 512-bit <code>__m512d</code> kernels on Windows or on homogeneous AVX-512 cluster nodes built without <code>-march=native</code>.</li>
         </ul>
       </div>
     </section>
@@ -671,11 +672,11 @@ size_t max_buf = 0;
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/evaluator.h"><code>include/libaoint/evaluator.h</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/evaluator_matrix.cpp"><code>src/evaluator_matrix.cpp</code></a></th>
-              <td>The thread-shared <code>const</code> <code class="libaoint-api">Evaluator</code>, the thread-local <code class="libaoint-api">Workspace</code>, and block-partitioned evaluation (<code>compute_matrix_block</code>, <code>compute3c_block</code>)</td>
+              <td>The thread-shared <code>const</code> <code class="libaoint-api">Evaluator</code>, the thread-local <code class="libaoint-api">Workspace</code>, block and batch evaluation (<code>compute_matrix_block</code>, <code>compute3c_block</code>, <code>compute3c_batch</code>), and direct contraction drivers (<code>contract_fock</code>, <code>contract_2body_deriv{1,2}</code>)</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/schwarz.h"><code>include/libaoint/schwarz.h</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/quartet_screener.cpp"><code>src/quartet_screener.cpp</code></a></th>
-              <td>The immutable, <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span>-memory <code class="libaoint-api">SchwarzBounds</code>, <code class="libaoint-api">Deriv1Screener</code>, and <code class="libaoint-api">Deriv2Screener</code>, and the thread-local row-scan scratch</td>
+              <td>The immutable, <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span>-memory <code class="libaoint-api">SchwarzBounds</code>, <code class="libaoint-api">ShellBlockNorms</code> (<code>compute_shell_block_norms</code>), <code class="libaoint-api">Deriv1Screener</code>, and <code class="libaoint-api">Deriv2Screener</code>, and the thread-local row-scan scratch</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/engine_scratch.hpp"><code>src/engine/engine_scratch.hpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/pair_cache.hpp"><code>pair_cache.hpp</code></a></th>

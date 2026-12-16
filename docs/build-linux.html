@@ -174,7 +174,7 @@ cmake --install build-make</code></pre>
 
         <div class="note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
-          <p><strong>ビルド時間・並列数と <code>-march=native</code> について：</strong>既定の <code>LIBAOINT_NATIVE=ON</code> では <code>-march=native</code> が有効になり、ビルドマシンの AVX2+FMA / AVX-512F（x86-64）や NEON（ARM64）を使った高速な SIMD カーネルが選ばれます。異なる CPU 世代の計算ノードへバイナリを配布する場合のみ <code>-DLIBAOINT_NATIVE=OFF</code>（x86-64 AVX2 共通なら <code>-DCMAKE_CXX_FLAGS="-mavx2 -mfma"</code> など）を指定してください。ライブラリ本体だけを素早くビルドしたい場合は <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> を付けます（共有ライブラリ <code>libaoint.so</code> を作る場合は <code>-DBUILD_SHARED_LIBS=ON</code>）。メモリ容量に対して CPU コア数が多い環境では <code>cmake --build build -j 4</code> のように並列数を絞ると安全です。</p>
+          <p><strong>ビルド時間・並列数と <code>-march=native</code> について：</strong>既定の <code>LIBAOINT_NATIVE=ON</code> では <code>-march=native</code> が有効になり、ビルドマシンの AVX2+FMA / AVX-512F（x86-64）や NEON（ARM64）を使った高速な SIMD カーネルが選ばれます。異なる CPU 世代の計算ノードへバイナリを配布する場合のみ <code>-DLIBAOINT_NATIVE=OFF</code>（x86-64 AVX2 共通なら <code>-DCMAKE_CXX_FLAGS="-mavx2 -mfma"</code>、AVX-512 対応ノードなら <code>-DLIBAOINT_ENABLE_AVX512=ON</code> など）を指定してください。ライブラリ本体だけを素早くビルドしたい場合は <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> を付けます（共有ライブラリ <code>libaoint.so</code> を作る場合は <code>-DBUILD_SHARED_LIBS=ON</code>）。メモリ容量に対して CPU コア数が多い環境では <code>cmake --build build -j 4</code> のように並列数を絞ると安全です。</p>
         </div>
 
         <p>インストールが完了すると、<code>$HOME/.local</code> の下に次の構成でファイルが配置されます。</p>

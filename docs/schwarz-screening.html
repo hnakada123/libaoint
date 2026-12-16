@@ -255,14 +255,14 @@ if (<span class="libaoint-api">SchwarzBounds</span>::<span class="libaoint-api">
             <th scope="row">4 中心 <code>(ab | W | cd)</code><br><code>BraKet::xx_xx</code></th>
             <td>全殻 <span class="math">l ≤ 6 / 5 / 4</span></td>
             <td><code>quartet_bound_d0</code><br><code>deriv1_slot_bound</code> / <code>max_quartet_bound_d1</code><br><code>deriv2_block_bound</code> / <code>max_quartet_bound_d2</code></td>
-            <td><code>compute2(..., cutoff)</code><br><code>compute_deriv{1,2}_masked</code><br>（d0・d1・d2 全対応）</td>
-            <td>d0: <code>significant_pairs_d0</code><br>d1: <code>Deriv1Screener</code> + <code>plan_deriv1_atoms</code><br>d2: <code>Deriv2Screener</code> + <code>plan_deriv2_atoms</code></td>
+            <td><code>compute2(..., cutoff)</code><br><code>compute_deriv{1,2}_{atoms,masked}</code><br><code>contract_fock</code> / <code>contract_2body_deriv{1,2}</code></td>
+            <td>d0: <code>significant_pairs_d0</code>（+ <code>ShellBlockNorms</code>）<br>d1: <code>Deriv1Screener</code> + <code>plan_deriv1_atoms</code><br>d2: <code>Deriv2Screener</code> + <code>plan_deriv2_atoms</code></td>
           </tr>
           <tr>
             <th scope="row">3 中心 DF <code>(P | W | cd)</code> 等<br><code>xs_xx</code> / <code>xx_xs</code></th>
             <td>補助殻 <span class="math">l ≤ 7 / 6 / 5</span><br>軌道殻 <span class="math">l ≤ 6 / 5 / 4</span></td>
             <td><code>triplet_bound_d0</code><br><code>triplet_deriv1_slot_bound</code> / <code>max_triplet_bound_d1</code><br><code>triplet_deriv2_block_bound</code> / <code>max_triplet_bound_d2</code></td>
-            <td><code>compute3c(..., cutoff)</code><br>（d0・d1・d2 全対応）</td>
+            <td><code>compute3c(..., cutoff)</code><br><code>compute3c_batch</code> / <code>compute3c_block</code></td>
             <td><code>significant_pairs_d0</code> の降順軌道対と <code>aux_schwarz_norm(P)</code> 等で早期打切り</td>
           </tr>
           <tr>
@@ -417,6 +417,8 @@ if (<span class="libaoint-api">SchwarzBounds</span>::<span class="libaoint-api">
             の一方が成り立つ必要があります。したがって <code>sorted_by_e</code> を閾値 <span class="math">(τ / 2P<sub>max</sub>) / d<sub>sum</sub>(ij)</span> まで、<code>sorted_by_d</code> を閾値 <span class="math">(τ / 2P<sub>max</sub>) / s<sub>0</sub>(ij)</span> まで走査した和集合（<code>kl ≤ ij</code>）を取れば、<strong>見落としゼロを保ったまま 14 種類の中心一致クラス分け等の複雑な前処理なしに最小限の候補集合</strong>が得られます。</li>
           <li><strong>2 次微分（<code>Deriv2Screener</code>：3 リスト双線形走査）</strong>：78 ブロックの最大上界 <span class="math">max(s<sub>2</sub>(ij) s<sub>0</sub>(kl), s<sub>1</sub>(ij) s<sub>1</sub>(kl), s<sub>0</sub>(ij) s<sub>2</sub>(kl)) · P<sub>max</sub> ≥ τ</span> は 3 項の最大値なので、<code>sorted_by_s0</code> を <span class="math">(τ / P<sub>max</sub>) / s<sub>2</sub>(ij)</span> まで、<code>sorted_by_s1</code> を <span class="math">(τ / P<sub>max</sub>) / s<sub>1</sub>(ij)</span> まで、<code>sorted_by_s2</code> を <span class="math">(τ / P<sub>max</sub>) / s<sub>0</sub>(ij)</span> まで（8 ULP の安全係数 <code>1 − 8ε</code> 付きで）走査した和集合で完全にカバーされます。</li>
         </ol>
+        <h3>5.2 シェルブロック密度重み付きスクリーニング（DSchwarz：<code>ShellBlockNorms</code>）</h3>
+        <p>大域スカラー上限 <span class="math">P<sub>max</sub></span> の代わりに <code>compute_shell_block_norms(basis, D)</code> でシェル対ごとの最大値 <code>pair_max</code> と <span class="math">L<sub>1</sub></span> 和 <code>pair_l1</code>（および行最大値 <code>row_max</code> / <code>row_l1_max</code>）を持つ <code>ShellBlockNorms</code> を渡すと、局所化した密度行列の疎性を直接反映できます。0 次では <code>significant_pairs_d0(threshold, dnorms, want_j, want_k, prescale)</code> が <code>fock_bra_bound</code>（クーロン <span class="math">J</span>・交換 <span class="math">K</span> それぞれの 8 重対称重み上界）で殻対を絞り込み、1 次・2 次では <code>Deriv1Screener(bounds, threshold, dnorms, j_scale, k_scale, ...)</code> と <code>Deriv2Screener(bounds, threshold, dnorms, j_scale, k_scale, skip_same_atom, ...)</code>（および <code>Evaluator::contract_fock</code> / <code>contract_2body_deriv{1,2}</code>）が厳密な <span class="math">L<sub>1</sub></span> エネルギー重み上界 <code>energy_bra_bound</code>・<code>energy_quartet_factor</code> を用いて見落としゼロのまま遠距離四重項を大幅に削減します。</p>
       </div>
     </section>
 
@@ -440,6 +442,8 @@ if (<span class="libaoint-api">SchwarzBounds</span>::<span class="libaoint-api">
           <li><strong>1 次微分（軸ごと）</strong>：非省略グループ <span class="math">g ≠ s</span> を重み付き上界 <span class="math">P · B<sub>g,u</sub></span> の<strong>昇順（小さい順）</strong>に並べ、それまでに省いたグループの累積和 <code>omitted_sum</code> に対して <code>(omitted_sum + B_g) * P &lt; τ</code> を満たす間だけそのグループの軸ビットを落とします。これにより、省かれた全グループ自身の誤差も、復元先 <span class="math">s</span> に伝播する合計誤差も、ともに厳密に <span class="math">&lt; τ</span> に保たれます。</li>
           <li><strong>2 次微分（上三角ブロック <code>(p, q)</code> ごと）</strong>：同様に <span class="math">P · B<sub>p,q</sub> &lt; τ</span> の候補ブロックを昇順に並べ、復元グループ <span class="math">s</span> の各行・列へ流入する累積誤差 <code>row_err[p][ax]</code> と、<span class="math">(s, s)</span> 対角ブロックへ流入する累積誤差 <code>ss_err[u][v]</code> のすべてが <span class="math">&lt; τ</span> に収まるブロックだけをビットマスク <code>active_row_mask</code> から外します。</li>
         </ol>
+        <h3>5.2 シェルブロック密度重み付きスクリーニング（DSchwarz：<code>ShellBlockNorms</code>）</h3>
+        <p>大域スカラー上限 <span class="math">P<sub>max</sub></span> の代わりに <code>compute_shell_block_norms(basis, D)</code> でシェル対ごとの最大値 <code>pair_max</code> と <span class="math">L<sub>1</sub></span> 和 <code>pair_l1</code>（および行最大値 <code>row_max</code> / <code>row_l1_max</code>）を持つ <code>ShellBlockNorms</code> を渡すと、局所化した密度行列の疎性を直接反映できます。0 次では <code>significant_pairs_d0(threshold, dnorms, want_j, want_k, prescale)</code> が <code>fock_bra_bound</code>（クーロン <span class="math">J</span>・交換 <span class="math">K</span> それぞれの 8 重対称重み上界）で殻対を絞り込み、1 次・2 次では <code>Deriv1Screener(bounds, threshold, dnorms, j_scale, k_scale, ...)</code> と <code>Deriv2Screener(bounds, threshold, dnorms, j_scale, k_scale, skip_same_atom, ...)</code>（および <code>Evaluator::contract_fock</code> / <code>contract_2body_deriv{1,2}</code>）が厳密な <span class="math">L<sub>1</sub></span> エネルギー重み上界 <code>energy_bra_bound</code>・<code>energy_quartet_factor</code> を用いて見落としゼロのまま遠距離四重項を大幅に削減します。</p>
       </div>
     </section>
 
@@ -494,11 +498,11 @@ if (<span class="libaoint-api">SchwarzBounds</span>::<span class="libaoint-api">
           <tr><th scope="col">ファイル</th><th scope="col">役割</th></tr>
         </thead>
         <tbody>
-          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/schwarz.h"><code>include/libaoint/schwarz.h</code></a></th><td>公開 C++ インターフェース：<code>SchwarzBounds</code>（4c / 3c DF / 2c DF の d0〜d2 上界）、<code>Deriv1Screener</code>、<code>Deriv2Screener</code>、およびスレッド局所スクラッチ（C99 C ABI は <code>include/libaoint/c_api.h</code>）</td></tr>
-          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz.cpp"><code>src/schwarz.cpp</code></a></th><td>定符号二体核の判定 <code>is_psd_two_body_kernel</code>（<code>supports_operator</code>）、上向き 1 ULP 平方根 <code>upper_sqrt</code>、軌道基底・補助基底の d0〜d2 上界テーブル構築と <code>significant_pairs_d0</code></td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/schwarz.h"><code>include/libaoint/schwarz.h</code></a></th><td>公開 C++ インターフェース：<code>SchwarzBounds</code>（4c / 3c DF / 2c DF の d0〜d2 上界）、<code>ShellBlockNorms</code> / <code>compute_shell_block_norms</code>、<code>Deriv1Screener</code>、<code>Deriv2Screener</code>、およびスレッド局所スクラッチ（C99 C ABI は <code>include/libaoint/c_api.h</code>）</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz.cpp"><code>src/schwarz.cpp</code></a></th><td>定符号二体核の判定 <code>is_psd_two_body_kernel</code>（<code>supports_operator</code>）、上向き 1 ULP 平方根 <code>upper_sqrt</code>、軌道基底・補助基底の d0〜d2 上界テーブル構築、<code>ShellBlockNorms</code> 計算、および <code>significant_pairs_d0</code>（無重み／<code>DSchwarz</code>）</td></tr>
           <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/schwarz_diag.cpp"><code>src/engine/schwarz_diag.cpp</code></a></th><td>目標基底（実球面調和 / 直交座標）への微分シフト合成 <code>build_shell_deriv_basis</code>・<code>build_shell_deriv2_basis</code> と、折り返し対角自己四重項の厳密評価</td></tr>
-          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/quartet_screener.cpp"><code>src/quartet_screener.cpp</code></a></th><td><span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> メモリの 2 リスト（<code>Deriv1Screener</code>）・3 リスト（<code>Deriv2Screener</code>）降順早期打切り走査、エポックスタンプ重複排除、および原子グループ並進不変判定</td></tr>
-          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz_screening.cpp"><code>src/schwarz_screening.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/evaluator_deriv.cpp"><code>evaluator_deriv.cpp</code></a></th><td><code>Evaluator</code> の 4c/3c/2c 自動 <code>cutoff</code> 判定 <code>check_schwarz_cutoff_2body</code>、ならびに <code>plan_deriv1_atoms</code> / <code>plan_deriv2_atoms</code> における <code>skipped_group</code> 累積誤差予算管理</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/quartet_screener.cpp"><code>src/quartet_screener.cpp</code></a></th><td><span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> メモリの 2 リスト（<code>Deriv1Screener</code>）・3 リスト（<code>Deriv2Screener</code>）降順早期打切り走査（大域係数および <code>ShellBlockNorms</code> <code>DSchwarz</code> 対応）、エポックスタンプ重複排除、および原子グループ並進不変判定</td></tr>
+          <tr><th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz_screening.cpp"><code>src/schwarz_screening.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/evaluator_deriv.cpp"><code>evaluator_deriv.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/evaluator_matrix.cpp"><code>evaluator_matrix.cpp</code></a></th><td><code>Evaluator</code> の 4c/3c/2c 自動 <code>cutoff</code> 判定 <code>check_schwarz_cutoff_2body</code>、<code>plan_deriv{1,2}_atoms</code> の <code>skipped_group</code> 累積誤差予算管理、および <code>contract_fock</code> / <code>contract_2body_deriv{1,2}</code> / <code>compute3c_batch</code> での直接縮約・バッチ評価</td></tr>
         </tbody>
       </table></div>
 
@@ -510,6 +514,8 @@ if (<span class="libaoint-api">SchwarzBounds</span>::<span class="libaoint-api">
           <li>J. L. Whitten, <em>&ldquo;Coulombic potential energy integrals and approximations&rdquo;</em>, J. Chem. Phys. <strong>58</strong>, 4496–4501 (1973). DOI: <a href="https://doi.org/10.1063/1.1679012">10.1063/1.1679012</a>.</li>
           <li>D. S. Lambrecht, C. Ochsenfeld, <em>&ldquo;Multipole-based integral estimates for the rigorous description of distance dependence in two-electron integrals&rdquo;</em>, J. Chem. Phys. <strong>123</strong>, 184101 (2005). DOI: <a href="https://doi.org/10.1063/1.2079967">10.1063/1.2079967</a>.</li>
         </ol>
+        <h3>5.2 シェルブロック密度重み付きスクリーニング（DSchwarz：<code>ShellBlockNorms</code>）</h3>
+        <p>大域スカラー上限 <span class="math">P<sub>max</sub></span> の代わりに <code>compute_shell_block_norms(basis, D)</code> でシェル対ごとの最大値 <code>pair_max</code> と <span class="math">L<sub>1</sub></span> 和 <code>pair_l1</code>（および行最大値 <code>row_max</code> / <code>row_l1_max</code>）を持つ <code>ShellBlockNorms</code> を渡すと、局所化した密度行列の疎性を直接反映できます。0 次では <code>significant_pairs_d0(threshold, dnorms, want_j, want_k, prescale)</code> が <code>fock_bra_bound</code>（クーロン <span class="math">J</span>・交換 <span class="math">K</span> それぞれの 8 重対称重み上界）で殻対を絞り込み、1 次・2 次では <code>Deriv1Screener(bounds, threshold, dnorms, j_scale, k_scale, ...)</code> と <code>Deriv2Screener(bounds, threshold, dnorms, j_scale, k_scale, skip_same_atom, ...)</code>（および <code>Evaluator::contract_fock</code> / <code>contract_2body_deriv{1,2}</code>）が厳密な <span class="math">L<sub>1</sub></span> エネルギー重み上界 <code>energy_bra_bound</code>・<code>energy_quartet_factor</code> を用いて見落としゼロのまま遠距離四重項を大幅に削減します。</p>
       </div>
     </section>
 

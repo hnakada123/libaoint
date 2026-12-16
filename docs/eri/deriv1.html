@@ -55,8 +55,8 @@
         <p class="eyebrow">電子反発積分 · 1 次微分</p>
         <h1>電子反発積分の 1 次微分を勾配に足し込む</h1>
         <p class="lead">Hartree–Fock や DFT のエネルギー勾配の 2 電子項は、電子反発積分の原子核座標についての 1 次微分を、密度行列から作った係数 Γ で縮約したものです。
-          積分の微分も全体は保存せず、シェルの 4 つ組ごとに計算して、その場で勾配に足し込みます。
-          このページでは、微分のシェルセットの並び、原子ごとにまとめて計算する関数、Schwarz の上限による省略と並列化を、H₂O / STO-3G の例で説明します（内部の shift-and-fold・60 組同時ペアカーネル・1 パス Direct Rys 微分の理論と実装は<a href="../eri-derivatives.html">二電子積分の 1 次・2 次微分</a>を参照してください）。</p>
+          積分の微分も全体は保存せず、1 回の呼び出しで勾配へ直接縮約する <code class="libaoint-api">contract_2body_deriv1</code> を使うか、シェルの 4 つ組ごとに計算してその場で勾配に足し込みます。
+          このページでは、微分のシェルセットの並び、原子ごとにまとめて計算する関数、密度重み付き Schwarz の上限による省略と並列化を、H₂O / STO-3G の例で説明します（内部の shift-and-fold・60 組同時ペアカーネル・1 パス Direct Rys 微分の理論と実装は<a href="../eri-derivatives.html">二電子積分の 1 次・2 次微分</a>を参照してください）。</p>
       </div>
       <aside class="def-card" aria-label="定義">
         <p class="eyebrow">DEFINITION</p>
@@ -96,6 +96,10 @@
       </ol>
       <p>8 重対称性を使うため、Γ は K の項を対称にした形 Γ<sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub> − ¼ (<var>D</var><sub>μλ</sub><var>D</var><sub>νσ</sub> + <var>D</var><sub>μσ</sub><var>D</var><sub>νλ</sub>) で計算します。
         (μν|λσ) = (μν|σλ) なので、和の値は変わりません。代表した 4 つ組の分は、積分値のページと同じ縮重度 deg を掛けて数えます。</p>
+      <p>1 個の密度行列 <var>D</var> に対して <var>E</var><sub>2e</sub>(<var>D</var>) = ½ Σ<sub>μν</sub> <var>D</var><sub>μν</sub> [<code>j_scale</code> · <var>J</var><sub>μν</sub>(<var>D</var>) − <code>k_scale</code> · <var>K</var><sub>μν</sub>(<var>D</var>)] の原子核勾配をシングルスレッドで求めるときは、8 重対称性・並進不変性・密度重み付き Schwarz（DSchwarz）スクリーニングまで 1 回の呼び出しで行う <code class="libaoint-api">contract_2body_deriv1</code> が使えます。閉殻 RHF の ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>) では <code>j_scale = 1.0</code>、<code>k_scale = 0.5</code> を渡します（<code>k_scale</code> の既定値は 0.0 です）。</p>
+      <pre><code>const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
+eri1.<span class="libaoint-api">contract_2body_deriv1</span>(D.data(), grad.data(), ws, 1.0, 0.5, threshold, &amp;dnorms);</code></pre>
+      <p>UHF のように複数の密度行列を同時に縮約するときや、OpenMP で並列ループを組むときは、以下の節で説明する <code class="libaoint-api">plan_deriv1_atoms</code> と <code class="libaoint-api">compute_deriv1_atoms</code> を使います。</p>
 
       <p>微分の計算方法は、<a href="jk.html#algorithm">積分値のページの「計算アルゴリズム」</a>で説明します。</p>
       <h2 id="layout"><span class="sec-num">02</span>微分のシェルセット</h2>
@@ -360,13 +364,13 @@ max |gradient - finite difference| = 8.9e-10</code></pre>
           </tr>
           <tr>
             <th scope="row">密度行列</th>
-            <td>使わない（<code>cutoff</code> は積分の大きさだけで判定）</td>
-            <td>係数 ½Γ の上限 <code>factor</code> を掛けて判定する</td>
+            <td><code class="libaoint-api">compute2</code> は積分の大きさだけで判定。<code class="libaoint-api">contract_fock</code> と <code><span class="libaoint-api">significant_pairs_d0</span>(cutoff, dnorms, …)</code> は <code class="libaoint-api">ShellBlockNorms</code> でシェルブロックごとに判定</td>
+            <td><code class="libaoint-api">ShellBlockNorms</code> による 4 つ組ごとの L1 重み上限（DSchwarz）、または係数 ½Γ の全体上限 <code>factor</code> を掛けて判定する</td>
           </tr>
           <tr>
             <th scope="row">使う関数</th>
-            <td><code>eri.<span class="libaoint-api">compute2</span>(…, cutoff)</code>、<code class="libaoint-api">significant_pairs_d0</code></td>
-            <td><code class="libaoint-api">Deriv1Screener</code>、<code class="libaoint-api">plan_deriv1_atoms</code>、<code class="libaoint-api">compute_deriv1_atoms</code></td>
+            <td><code class="libaoint-api">contract_fock</code>、<code>eri.<span class="libaoint-api">compute2</span>(…, cutoff)</code>、<code class="libaoint-api">significant_pairs_d0</code>、<code class="libaoint-api">ShellBlockNorms</code></td>
+            <td><code class="libaoint-api">contract_2body_deriv1</code>、<code class="libaoint-api">Deriv1Screener</code>、<code class="libaoint-api">plan_deriv1_atoms</code>、<code class="libaoint-api">compute_deriv1_atoms</code>、<code class="libaoint-api">ShellBlockNorms</code></td>
           </tr>
         </tbody>
       </table>
@@ -377,27 +381,23 @@ max |gradient - finite difference| = 8.9e-10</code></pre>
         積分値の上限で省くと、これらの勾配への寄与を取りこぼします。</p>
       <p>1 次微分では、次の 3 つを組み合わせます。微分の上限も使うので、<code class="libaoint-api">SchwarzBounds</code> は第 3 引数（上限を用意する微分次数）を 1 にして作ります。</p>
       <dl class="args">
-        <dt><code><span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, factor)</code></dt>
-        <dd>重複しない 4 つ組のうち、微分の上限 × <code>factor</code> が <code>threshold</code> 以上になりうるものだけを列挙します。
+        <dt><code><span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, dnorms, 1.0, 0.5)</code>（または <code><span class="libaoint-api">Deriv1Screener</span>(bounds, threshold, factor)</code>）</dt>
+        <dd>重複しない 4 つ組のうち、密度重み付き微分上限が <code>threshold</code> 以上になりうるものだけを列挙します。
           積分値の上限と微分の上限のそれぞれで並べたシェルの組のリストから候補を絞り、軸ごとに判定します。記憶領域はシェルの組の数に比例します。
-          <code>factor</code> には、積分の微分に掛かる係数 ½Γ の絶対値の上限を渡します。|Γ| ≤ 1.5 max|<var>D</var>|² なので、½Γ には 0.75 max|<var>D</var>|² を使います。</dd>
+          <code><span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data())</code> を渡す DSchwarz コンストラクタ（閉殻 RHF では <code>j_scale = 1.0, k_scale = 0.5</code>）を使うと、シェルブロックごとの厳密な L1 縮約重み <code>dnorms.<span class="libaoint-api">energy_quartet_factor</span>(i, j, k, l, 1.0, 0.5)</code> でタイトに選別できます。UHF などで単一のスカラー上限 <code>factor</code>（閉殻では 0.75 max|<var>D</var>|²）を渡すコンストラクタも使えます。</dd>
 
         <dt><code>screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row)</code></dt>
         <dd>シェルの組の番号 ij（0 〜 <code>num_bra_pairs()</code> − 1）と組み合わせて残る 4 つ組を、<code class="libaoint-api">Deriv1QuartetCandidate</code>（<code>i</code>、<code>j</code>、<code>k</code>、<code>l</code>、<code>axis_mask</code>）の列として <code>row</code> に入れます。
           スレッドごとに <code class="libaoint-api">Deriv1ScreenerScratch</code> と <code>row</code> を用意すれば、複数のスレッドから同時に呼べます。</dd>
 
-        <dt><code>eri1.<span class="libaoint-api">plan_deriv1_atoms</span>(i, j, k, l, axis_mask, &amp;bounds, threshold, factor)</code></dt>
-        <dd>候補の軸から始めて、原子のまとまりごとの上限でさらに軸を省きます。返す <code class="libaoint-api">QuartetAtomPlan</code> は 03 節と同じように使えます。</dd>
+        <dt><code>eri1.<span class="libaoint-api">plan_deriv1_atoms</span>(i, j, k, l, axis_mask, &amp;bounds, threshold, qfactor)</code></dt>
+        <dd>候補の軸から始めて、原子のまとまりごとの上限でさらに軸を省きます。<code>qfactor</code> には <code>dnorms.<span class="libaoint-api">energy_quartet_factor</span>(i, j, k, l, 1.0, 0.5)</code>（またはスカラー上限 <code>factor</code>）を渡します。返す <code class="libaoint-api">QuartetAtomPlan</code> は 03 節と同じように使えます。</dd>
       </dl>
-      <p>次の例は、シェルの組の番号を OpenMP で分けて勾配を計算します（コンパイル時に <code>-fopenmp</code> を付けます）。
+      <p>次の例は、<code class="libaoint-api">ShellBlockNorms</code> による DSchwarz スクリーナと OpenMP でシェルの組の番号を分けて勾配を計算します（コンパイル時に <code>-fopenmp</code> を付けます）。
         <code class="libaoint-api">Evaluator</code> は共有し、<code class="libaoint-api">Workspace</code>、出力用の配列、勾配はスレッドごとに用意して最後に合計します。<code>add_quartet_gradient</code> はサンプルコードの関数です。</p>
       <pre><code>const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 1);    // 1 次微分の上限も作る
-double dmax = 0.0;
-for (double x : D) {
-    dmax = std::max(dmax, std::fabs(x));
-}
-const double factor = 0.75 * dmax * dmax;            // 係数 ½Γ の絶対値の上限
-const <span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, factor);
+const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
+const <span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, dnorms, 1.0, 0.5);
 grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
 #pragma omp parallel
 {
@@ -410,8 +410,9 @@ grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
     for (std::size_t ij = 0; ij &lt; screener.<span class="libaoint-api">num_bra_pairs</span>(); ++ij) {
         screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row);      // 組 ij と組み合わせて残る 4 つ組
         for (const <span class="libaoint-api">Deriv1QuartetCandidate</span>&amp; c : row) {
+            const double qfac = dnorms.<span class="libaoint-api">energy_quartet_factor</span>(c.i, c.j, c.k, c.l, 1.0, 0.5);
             const <span class="libaoint-api">QuartetAtomPlan</span> plan = eri1.<span class="libaoint-api">plan_deriv1_atoms</span>(
-                c.i, c.j, c.k, c.l, c.axis_mask, &amp;bounds, threshold, factor);
+                c.i, c.j, c.k, c.l, c.axis_mask, &amp;bounds, threshold, qfac);
             add_quartet_gradient(eri1, c.i, c.j, c.k, c.l, plan, D, buf, ws, g);
         }
     }

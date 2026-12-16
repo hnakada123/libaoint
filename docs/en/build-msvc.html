@@ -93,7 +93,7 @@
       <ul class="acc-stats">
         <li><span class="acc-stat-value">Visual Studio</span><span class="acc-stat-label">The “Desktop development with C++” workload bundles <code>cl.exe</code>, CMake, and Ninja</span></li>
         <li><span class="acc-stat-value">x64 required</span><span class="acc-stat-label">Use the 64-bit developer prompt (x64 Native Tools Command Prompt for VS)</span></li>
-        <li><span class="acc-stat-value">AVX2 by default</span><span class="acc-stat-label">With default <code>LIBAOINT_NATIVE=ON</code>, CMake enables <code>/arch:AVX2</code> for SIMD kernels</span></li>
+        <li><span class="acc-stat-value">AVX2 / AVX-512</span><span class="acc-stat-label">Enables <code>/arch:AVX2</code> by default, or <code>/arch:AVX512</code> with <code>LIBAOINT_ENABLE_AVX512=ON</code></span></li>
         <li><span class="acc-stat-value">aoint.lib</span><span class="acc-stat-label">Builds a static library <code>aoint.lib</code> by default—no extra DLL needed at run time</span></li>
       </ul>
 
@@ -157,7 +157,7 @@ cmake --install build-vs --config Release</code></pre>
 
         <div class="note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
-          <p><strong>Build time, <code>/arch:AVX2</code>, and static linking:</strong> with the default <code>LIBAOINT_NATIVE=ON</code>, CMake passes <code>/arch:AVX2</code> on x64 MSVC, which both enables the 4-lane AVX2+FMA SIMD kernels and substantially reduces compile time for the generated kernels. Pass <code>-DLIBAOINT_NATIVE=OFF</code> only if you must target CPUs without AVX2. To skip tests and examples and build only the library, add <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code>. Note that MSVC builds are designed to use the default static library (<code>BUILD_SHARED_LIBS=OFF</code>, <code>aoint.lib</code>), as public headers do not declare DLL export attributes.</p>
+          <p><strong>Build time, <code>/arch:AVX2</code> / <code>/arch:AVX512</code>, and static linking:</strong> with the default <code>LIBAOINT_NATIVE=ON</code>, CMake passes <code>/arch:AVX2</code> on x64 MSVC, which both enables the 4-lane AVX2+FMA SIMD kernels and substantially reduces compile time for the generated kernels (on AVX-512-capable x64 Windows hosts, adding <code>-DLIBAOINT_ENABLE_AVX512=ON</code> passes <code>/arch:AVX512</code> to activate native 8-lane <code>Vec8d</code> kernels). Pass <code>-DLIBAOINT_NATIVE=OFF</code> only if you must target CPUs without AVX2. To skip tests and examples and build only the library, add <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code>. Note that MSVC builds are designed to use the default static library (<code>BUILD_SHARED_LIBS=OFF</code>, <code>aoint.lib</code>), as public headers do not declare DLL export attributes.</p>
         </div>
 
         <p>After installation, <code>C:\libaoint</code> contains the following layout:</p>

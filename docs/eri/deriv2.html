@@ -55,8 +55,8 @@
         <p class="eyebrow">電子反発積分 · 2 次微分</p>
         <h1>電子反発積分の 2 次微分をヘシアンに足し込む</h1>
         <p class="lead">振動数解析などに使うエネルギーのヘシアン（原子核座標についての 2 次微分）には、電子反発積分の 2 次微分を係数 Γ で縮約した項が入ります。
-          4 つ組 1 つにつき 78 個のシェルセットがあるので、原子ごとにまとめて計算し、並進不変性で減らすことが効果的です。
-          このページでは、<a href="deriv1.html">1 次微分のページ</a>と同じ流れで、2 次微分のシェルセットの並び、原子ごとにまとめた計算、上限による省略と並列化を、H₂O / STO-3G の例で説明します（2 次微分の合成理論と内部実装は<a href="../eri-derivatives.html#second-derivatives">二電子積分の 1 次・2 次微分（06 節）</a>を参照してください）。</p>
+          4 つ組 1 つにつき 78 個のシェルセットがあるので、1 回の呼び出しでヘシアンへ直接縮約する <code class="libaoint-api">contract_2body_deriv2</code> を使うか、原子ごとにまとめて並進不変性で減らしながら足し込むことが効果的です。
+          このページでは、<a href="deriv1.html">1 次微分のページ</a>と同じ流れで、2 次微分のシェルセットの並び、原子ごとにまとめた計算、密度重み付き上限による省略と並列化を、H₂O / STO-3G の例で説明します（2 次微分の合成理論と内部実装は<a href="../eri-derivatives.html#second-derivatives">二電子積分の 1 次・2 次微分（06 節）</a>を参照してください）。</p>
       </div>
       <aside class="def-card" aria-label="定義">
         <p class="eyebrow">DEFINITION</p>
@@ -92,6 +92,10 @@
         <li>8 重対称性で重複しないシェルの 4 つ組だけを回ります（<a href="jk.html#symmetry">積分値のページ</a>）。</li>
         <li>4 つ組ごとに 2 次微分のシェルセットを計算し、係数 ½Γ と縮重度 deg で縮約して、微分した 2 つの座標が属する原子の組の成分に足します。</li>
       </ol>
+      <p>1 個の密度行列 <var>D</var> に対して <var>E</var><sub>2e</sub>(<var>D</var>) = ½ Σ<sub>μν</sub> <var>D</var><sub>μν</sub> [<code>j_scale</code> · <var>J</var><sub>μν</sub>(<var>D</var>) − <code>k_scale</code> · <var>K</var><sub>μν</sub>(<var>D</var>)] の原子核ヘシアンをシングルスレッドで求めるときは、8 重対称性・並進不変性・密度重み付き Schwarz（DSchwarz）スクリーニングを内部でまとめて行う <code class="libaoint-api">contract_2body_deriv2</code> が使えます。閉殻 RHF の ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>) では <code>j_scale = 1.0</code>、<code>k_scale = 0.5</code> を渡します。</p>
+      <pre><code>const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
+eri2.<span class="libaoint-api">contract_2body_deriv2</span>(D.data(), hess.data(), ws, 1.0, 0.5, threshold, &amp;dnorms);</code></pre>
+      <p>UHF などの複数密度行列との同時縮約や OpenMP 並列ループでは、以下の節の <code class="libaoint-api">plan_deriv2_atoms</code> と <code class="libaoint-api">compute_deriv2_atoms</code> を使います。</p>
 
       <p>微分の計算方法は、<a href="jk.html#algorithm">積分値のページの「計算アルゴリズム」</a>で説明します。</p>
       <h2 id="layout"><span class="sec-num">02</span>2 次微分のシェルセット</h2>
@@ -418,33 +422,29 @@ max |Hessian - finite difference of gradient| = 1.5e-09</code></pre>
           <tr>
             <th scope="row">(AA|AA)</th>
             <td>自動的に除く</td>
-            <td>第 4 引数 <code>skip_same_atom_quartets</code> を <code>true</code> にしたときだけ除く（既定値は <code>false</code>）</td>
+            <td><code>skip_same_atom_quartets</code> 引数（スカラー上限版の第 4 引数、DSchwarz 版の第 6 引数）を <code>true</code> にしたときだけ除く（既定値は <code>false</code>）</td>
           </tr>
         </tbody>
       </table>
       </div>
       <dl class="args">
-        <dt><code><span class="libaoint-api">Deriv2Screener</span> screener(bounds, threshold, factor, true)</code></dt>
-        <dd>2 次微分の上限 × <code>factor</code> が <code>threshold</code> 以上になりうる 4 つ組だけを列挙します。<code>factor</code> は 1 次微分と同じく ½Γ の上限 0.75 max|<var>D</var>|² です。
-          原子核座標についてのヘシアンでは (AA|AA) の寄与は 0 なので、第 4 引数を <code>true</code> にして除きます。</dd>
+        <dt><code><span class="libaoint-api">Deriv2Screener</span> screener(bounds, threshold, dnorms, 1.0, 0.5, true)</code>（または <code><span class="libaoint-api">Deriv2Screener</span>(bounds, threshold, factor, true)</code>）</dt>
+        <dd>密度重み付き 2 次微分上限が <code>threshold</code> 以上になりうる 4 つ組だけを列挙します。<code><span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data())</code> を渡す DSchwarz コンストラクタ（閉殻 RHF では <code>j_scale = 1.0, k_scale = 0.5</code>）は、シェルブロックごとの L1 縮約重み <code>dnorms.<span class="libaoint-api">energy_quartet_factor</span>(i, j, k, l, 1.0, 0.5)</code> で選別します（UHF などではスカラー上限 <code>factor</code> 版も使えます）。
+          原子核座標についてのヘシアンでは (AA|AA) の寄与は 0 なので、<code>skip_same_atom_quartets</code> を <code>true</code> にして除きます。</dd>
 
         <dt><code>screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row)</code></dt>
         <dd>シェルの組 ij と組み合わせて残る 4 つ組を、<code class="libaoint-api">Deriv2QuartetCandidate</code>（<code>i</code>、<code>j</code>、<code>k</code>、<code>l</code>、上限 <code>bound</code>）の列として返します。
           スレッドごとに <code class="libaoint-api">Deriv2ScreenerScratch</code> と <code>row</code> を用意すれば、複数のスレッドから同時に呼べます。</dd>
 
-        <dt><code>eri2.<span class="libaoint-api">plan_deriv2_atoms</span>(i, j, k, l, &amp;bounds, threshold, factor)</code></dt>
-        <dd>組 (p, q) ごとの上限 × <code>factor</code> が <code>threshold</code> 未満の組を省きます。2 回の微分がどちらも bra の組なら「bra の組の 2 次微分の上限 × √(kl|kl)」、
+        <dt><code>eri2.<span class="libaoint-api">plan_deriv2_atoms</span>(i, j, k, l, &amp;bounds, threshold, qfactor)</code></dt>
+        <dd>組 (p, q) ごとの上限 × <code>qfactor</code>（<code>dnorms.<span class="libaoint-api">energy_quartet_factor</span>(i, j, k, l, 1.0, 0.5)</code> またはスカラー <code>factor</code>）が <code>threshold</code> 未満の組を省きます。2 回の微分がどちらも bra の組なら「bra の組の 2 次微分の上限 × √(kl|kl)」、
           どちらも ket の組なら「√(ij|ij) × ket の組の 2 次微分の上限」、1 回ずつなら「1 次微分の上限の積」を、まとまりに属する中心について足したものが上限です。
           省いたまとまりの値は残りの組の和から求めるので、その誤差も threshold 未満に収まるように省く組を選びます。</dd>
       </dl>
-      <p>次の例は、シェルの組の番号を OpenMP で分けてヘシアンを計算します（コンパイル時に <code>-fopenmp</code> を付けます）。<code>add_quartet_hessian</code> はサンプルコードの関数です。</p>
+      <p>次の例は、<code class="libaoint-api">ShellBlockNorms</code> による DSchwarz スクリーナと OpenMP でシェルの組の番号を分けてヘシアンを計算します（コンパイル時に <code>-fopenmp</code> を付けます）。<code>add_quartet_hessian</code> はサンプルコードの関数です。</p>
       <pre><code>const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 2);    // 2 次微分の上限まで作る
-double dmax = 0.0;
-for (double x : D) {
-    dmax = std::max(dmax, std::fabs(x));
-}
-const double factor = 0.75 * dmax * dmax;              // 係数 ½Γ の絶対値の上限
-const <span class="libaoint-api">Deriv2Screener</span> screener(bounds, threshold, factor, true);    // true：(AA|AA) を除く
+const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
+const <span class="libaoint-api">Deriv2Screener</span> screener(bounds, threshold, dnorms, 1.0, 0.5, /*skip_same_atom_quartets=*/true);
 hess.assign(ncoord * ncoord, 0.0);
 #pragma omp parallel
 {
@@ -457,8 +457,9 @@ hess.assign(ncoord * ncoord, 0.0);
     for (std::size_t ij = 0; ij &lt; screener.<span class="libaoint-api">num_bra_pairs</span>(); ++ij) {
         screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row);        // 組 ij と組み合わせて残る 4 つ組
         for (const <span class="libaoint-api">Deriv2QuartetCandidate</span>&amp; c : row) {
+            const double qfac = dnorms.<span class="libaoint-api">energy_quartet_factor</span>(c.i, c.j, c.k, c.l, 1.0, 0.5);
             const <span class="libaoint-api">QuartetAtomHessianPlan</span> plan = eri2.<span class="libaoint-api">plan_deriv2_atoms</span>(
-                c.i, c.j, c.k, c.l, &amp;bounds, threshold, factor);
+                c.i, c.j, c.k, c.l, &amp;bounds, threshold, qfac);
             add_quartet_hessian(eri2, c.i, c.j, c.k, c.l, plan, D, buf, ws, h);
         }
     }

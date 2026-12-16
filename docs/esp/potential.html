@@ -356,25 +356,23 @@ for (int s = 0; s &lt; NSHELLS; ++s) {
         式は、グリッド点 G に電荷 −1 の点電荷を置いた核引力と同じです。そのため、電荷 1 の点電荷の核引力の行列とは符号が逆になります（<a href="#layout">02 節</a>）。
         以下では、中心 A、B、指数 α、β の原始ガウス関数の対について、p = α + β、P = (αA + βB)/p、K<sub>AB</sub> = exp(−αβ|A − B|²/p) とします。</p>
       <ol class="steps">
-        <li><div><strong>原始関数の対ごとの準備。</strong> P、K<sub>AB</sub>、前因子 2π/p と、Hermite 展開の係数 E<sup>ij</sup><sub>t</sub>（<a href="../guide/matrices.html#algorithm">ガイド 04</a> の漸化式）を求めます。
-          これらはグリッド点によらないので、グリッド点を 64 点ずつの塊に分け、塊ごとに 1 回だけ求めて、塊の中の全グリッド点で使い回します。</div></li>
-        <li><div><strong>グリッド点ごとの Hermite クーロン積分。</strong> グリッド点ごとに T = p|P − G|² とし、R<sup>(m)</sup><sub>000</sub> = (−2p)<sup>m</sup> F<sub>m</sub>(T) から、P − G を使う漸化式で R<sub>tuv</sub> を求めます。
-          漸化式の形はグリッド点によらないので、SIMD 命令でグリッド点を 8 点（微分では 4 点）ずつまとめて計算します。</div></li>
-        <li><div><strong>組み合わせる。</strong> グリッド点ごとに次の和を作り、原始関数の対について足し合わせます。
+        <li><div><strong>原始関数の対ごとの準備。</strong> P、K<sub>AB</sub>、縮約係数込みの前因子 (2π/p) K<sub>AB</sub> c<sub>a</sub>c<sub>b</sub> と、Hermite 展開の係数 E<sup>ij</sup><sub>t</sub>（<a href="../guide/matrices.html#algorithm">ガイド 04</a> の漸化式。微分時は角運動量の小さい中心 X の微分テーブル <code>build_1d_shell_deriv_e</code> も）を求めます。
+          直交座標（または s・p シェル）でそのまま出力できる <code>direct_out</code> のときは全グリッド点を一括で直接 <code>out</code> に書き込み、球面調和関数や軸変換が要るときはグリッド点を 128 点ずつの塊に分けて塊ごとに変換します。原始関数の対の表は塊の中の全グリッド点で使い回します。</div></li>
+        <li><div><strong>グリッド点ごとの Hermite クーロン積分。</strong> グリッド点ごとに T = p|P − G|² とし、R<sup>(m)</sup><sub>000</sub> = (−2p)<sup>m</sup> F<sub>m</sub>(T)（全レーンが遠方 T ≥ 40 + 3L<sub>ext</sub> のときは Boys 関数の漸近展開）から、P − G を使う漸化式で R<sub>tuv</sub> を求めます。
+          漸化式の形はグリッド点によらないので、微分次数 0・1・2 のすべてで SIMD 命令によりグリッド点を 8 点（<code>Vec8d</code>）ずつ、端数を 4 点（<code>Vec4d</code>）ずつまとめて計算します。</div></li>
+        <li><div><strong>3 段の和の因数分解で組み合わせる。</strong> z 方向を先に縮約（<code>build_grid_t1_z</code> / <code>build_grid_t1_z_d1</code> / <code>build_grid_t1_z_d2</code>。(s | s) の組にはレジスタだけで完結する高速経路があります）してから y・x 方向を縮約し、グリッド点ごとに次の和を原始関数の対について足し合わせます。
           <p class="formula">⟨a | 1/|r − G| | b⟩ = (2π/p) K<sub>AB</sub> Σ<sub>tuv</sub> E<sup>x</sup><sub>t</sub> E<sup>y</sup><sub>u</sub> E<sup>z</sup><sub>v</sub> R<sub>tuv</sub></p>
-          縮約係数を掛け、塊ごとに実球面調和関数へ変換します。</div></li>
+          球面調和関数のシェルでは、128 点の塊ごとに <code>transform_uniform_cart_pair_batch_to_modes</code> で実球面調和関数へ変換します。</div></li>
         <li><div><strong>核を変える。</strong> v(r) = a/r + b erf(ωr)/r の核（<a href="#kernel">05 節</a>）では、θ² = ω²/(ω² + p) として、
           R<sup>(m)</sup><sub>000</sub> = a(−2p)<sup>m</sup> F<sub>m</sub>(T) + b θ (−2pθ²)<sup>m</sup> F<sub>m</sub>(θ²T) とします。後の手順は同じです。</div></li>
-        <li><div><strong>微分を求める。</strong> グリッド点 G についての微分は、∂R<sub>tuv</sub>/∂G<sub>x</sub> = −R<sub>t+1,u,v</sub> のように R の添字を上げて求めます。
-          シェルの中心は、角運動量の小さい側を、ガウス関数の微分の関係 ∂g<sub>i</sub>/∂A<sub>x</sub> = 2α g<sub>i+1</sub> − i g<sub>i−1</sub>（g<sub>i</sub> = x<sub>A</sub><sup>i</sup> exp(−αx<sub>A</sub>²)）を E の表に当てはめて直接微分します。
-          もう一方の中心は、並進不変性 ∂/∂A + ∂/∂B + ∂/∂G = 0 から作ります。2 次微分も同じで、(G, G)、(直接微分する中心, G)、(直接微分する中心, 同じ中心) の組を直接計算し、残りを並進不変性から作ります。</div></li>
+        <li><div><strong>独立な微分セットと並進不変性で微分を求める。</strong> グリッド点 G についての微分は、∂R<sub>tuv</sub>/∂G<sub>x</sub> = −R<sub>t+1,u,v</sub> のように R の添字を上げて求め、シェルの中心は角運動量の小さい側 X を E の表で直接微分します。
+          直交座標の段階では並進不変性で独立なアクティブ微分セット（0 次は 1 個、1 次は 6 個、2 次は (G, G)・(X, G)・(X, X) の 21 個）だけを 3 段の和の因数分解で計算し、出力空間（必要なら球面調和関数への変換後）で <code>fill_grid_translational_invariance</code> により残りのセット（1 次で 3 個、2 次で 24 個）を並進不変性 ∂/∂A + ∂/∂B + ∂/∂G = 0 から復元します。</div></li>
       </ol>
       <p>重なりの<a href="../overlap/basic.html">計算例 1</a> の 2 つの s 型関数（α = β = 1 bohr<sup>−2</sup>、距離 1 bohr）で、G を中点に置くと、P = G なので T = 0、F<sub>0</sub>(0) = 1 です。
         規格化因子を掛けると、⟨a | 1/|r − G| | b⟩ = 2√(2/π) exp(−½) ≈ 0.9678828981 で、ガイド 04 の核引力の例と符号だけが違います。</p>
-      <p>実装は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/grid_potential_1e.cpp"><code>src/engine/grid_potential_1e.cpp</code></a> の <code>compute_grid_potential_cartesian</code> にあります。
-        R<sub>tuv</sub> の計算は核引力と共通で、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_internal.hpp"><code>src/engine/md_1e_internal.hpp</code></a> の <code>compute_r_integrals_simd</code> です。
+      <p>実装は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/grid_potential_1e.cpp"><code>src/engine/grid_potential_1e.cpp</code></a> の <code>compute_grid_potential_pair</code> と <code>compute_grid_potential_active_cartesian</code>（R<sub>tuv</sub> の SIMD 評価は同ファイルの <code>compute_grid_r_integrals_simd</code>）にあり、Hermite 係数などの補助ルーチンは核引力と共通の <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/md_1e_internal.hpp"><code>src/engine/md_1e_internal.hpp</code></a> を使います。
         公開 API の <code class="libaoint-api">GridPotentialEngine</code> は <a href="https://github.com/hnakada123/libaoint/blob/main/src/grid_potential.cpp"><code>src/grid_potential.cpp</code></a> にあります。
-        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> の <code>test_grid_potential</code> では、64 点の塊と SIMD の端数をまたぐ 135 点で、電荷 −1 の点電荷の核引力と比べています。
+        <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> の <code>test_grid_potential</code> では、128 点の塊と 8 レーン / 4 レーン SIMD の端数をまたぐ 135 点で、電荷 −1 の点電荷の核引力と比べています。
         erf と erfc の和が 1/r の積分になること、9 個の座標についての有限差分とも比べています。
         4 倍精度の参照実装を使えるビルドでは、<code>test_quad_reference</code> でも比べます。</p>
 

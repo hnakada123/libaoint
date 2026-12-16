@@ -117,7 +117,7 @@
         <li><strong>バッファの大きさ</strong>：<code class="libaoint-api">max_buffer_size</code> は <code class="libaoint-api">compute1</code> の大きさです。<code class="libaoint-api">compute1_compact</code> には、<code class="libaoint-api">ncompact_shellsets</code>() × <code class="libaoint-api">max_shellset_size</code>() の配列で足ります。
           電荷が 18 個のとき、シェルセットの数は <code class="libaoint-api">compute1</code> の 7320 個に対して <code class="libaoint-api">compute1_compact</code> は 1812 個です。</li>
         <li><strong>並進不変性</strong>：2 つのシェルとすべての電荷を同じだけ動かしても積分は変わらないので、どの座標 q についても、同じ軸の 2 + N<sub>c</sub> 個の中心の <span class="math">∂²/∂(中心)∂q</span> を足すと 0 になります。</li>
-        <li><strong>中心に置いた電荷</strong>：シェル i、j と電荷が同じ点にあるとき、s 型関数どうしの組では、電荷の位置を含む 2 次微分が 0 になります。
+        <li><strong>中心に置いた電荷</strong>：シェル i、j と点電荷が同じ点（A = B = C<sub>k</sub>）にあるとき、s 型関数どうしの組では、電荷の位置を含む 2 次微分のうち電荷どうしのブロック CC が 0 になります（内部の <code>compute_opvop_1pass</code> はこの同一点電荷を桁落ちのない解析的な閉じた式で評価します）。
           指数の大きな関数では、座標をずらした中心差分に h² に比例する誤差が大きく残るので、確かめるときは 0 との差ではなく、組の中の大きな値との比で比べます。</li>
         <li><strong>(i, j) と (j, i)</strong>：(j, i) のシェルセットは、(i, j) の中心 0 と 1 を入れ替えて転置したもので、成分 0 は同じ符号、成分 1〜3 は逆の符号です。</li>
         <li><strong>有限核</strong>：<code class="libaoint-api">GaussianCharges</code> を渡したときも並びは同じです。ζ は固定したまま、ガウス型の電荷の中心について微分します。</li>
@@ -609,8 +609,8 @@ one-electron dimer, R = 2/Z: (dE/dR)/Z^3 and (d2E/dR2)/Z^4
   20   0.25033283   0.25183417   -0.14798590   -0.15048427    2.1e-10
   50   0.25033283   0.25965848   -0.14798590   -0.16376867    2.7e-10
   80   0.25033283   0.27382813   -0.14798590   -0.18922055    3.9e-10</code></pre>
-      <p>前半の 9 × 9 の行列が <var>f</var> のヘシアンで、行と列は O、H1、H2 の x、y、z の順です。<code>max |sum of Hessian over atoms|</code> は並進不変性からのずれで 2 × 10<sup>−10</sup>、<code>max |Hessian - finite difference of grad|</code> は勾配の中心差分との差で 1.3 × 10<sup>−7</sup> です。
-        個々のシェルセットには 10<sup>5</sup> を超える値があり、足し合わせると打ち消し合うので、並進不変性からのずれは 1 次微分より大きくなります。</p>
+      <p>前半の 9 × 9 の行列が <var>f</var> のヘシアンで、行と列は O、H1、H2 の x、y、z の順です。<code>max |sum of Hessian over atoms|</code> は並進不変性からのずれ（記録時の実行例では 2 × 10<sup>−10</sup>）、<code>max |Hessian - finite difference of grad|</code> は勾配の中心差分との差で 1.3 × 10<sup>−7</sup> です。
+        個々のシェルセットには 10<sup>5</sup> を超える値があり足し合わせると打ち消し合いますが、現在の 1 パス実装（<code>compute_opvop_1pass</code>、<a href="dirac.html#algorithm">積分値のページの 08 節</a>）では同一点電荷 A = B = C<sub>k</sub> の桁落ちしない解析式と並進不変性による復元を使うため、並進不変性からのずれは 10<sup>−14</sup>〜10<sup>−13</sup> 程度まで小さくなります。</p>
       <p>後半の表は (dE/dR)/Z³ と (d²E/dR²)/Z⁴ です。Schrödinger 方程式の列はどの Z でも同じで、H₂⁺ の R = 2 での電子のエネルギー（原子核間の反発を含まない）の 2 次微分です。
         修正 Dirac 方程式では、Z = 80 で 2 次微分の大きさが 28 % 大きくなります。<code>|hess-FD|</code> は、R を ±10<sup>−4</sup>/Z ずらした解析的な 1 次微分の中心差分との差を Z⁴ で割ったもので、どの Z でも 4 × 10<sup>−10</sup> 以下です。
         1 次微分のページと同じく、基底を大きくすると Z = 80 の Dirac の列は表の値で 10<sup>−3</sup> 程度変わります。表示される値は環境によってわずかに異なります。</p>

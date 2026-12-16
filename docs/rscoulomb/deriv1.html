@@ -100,7 +100,8 @@
         <li><code>mixed1</code> で同じように回り、微分を Γ<sup>K</sup> で縮約して勾配に足します。</li>
       </ol>
       <p>HSE06 のように λ = 0 なら <code class="libaoint-api">Operator::erfc_coulomb</code> の微分を σΓ<sup>K</sup> で、LC-ωPBE のように σ = 0 なら <code class="libaoint-api">Operator::erf_coulomb</code> の微分を λΓ<sup>K</sup> で縮約しても同じです。
-        核が違うので、クーロンの項と交換の項は別の <code class="libaoint-api">Evaluator</code> で計算します。4 つ組のループを 1 つにまとめても 2 回に分けても、計算量は変わりません。</p>
+        核が違うので、クーロンの項と交換の項は別の <code class="libaoint-api">Evaluator</code> で計算します。4 つ組のループを 1 つにまとめても 2 回に分けても、計算量は変わりません。
+        なお、1 スレッドで一括縮約するなら <code class="libaoint-api">Evaluator::contract_2body_deriv1</code>（定義式 ½ tr(<var>D</var>(<code>j_scale</code>·<var>J</var> − <code>k_scale</code>·<var>K</var>)) の勾配）も使えます。<code>eri1.<span class="libaoint-api">contract_2body_deriv1</span>(D.data(), grad_j.data(), ws, 1.0, 0.0, cutoff, &amp;dnorms)</code> で ½ tr(<var>DJ</var>) の項を、<code>mixed1.<span class="libaoint-api">contract_2body_deriv1</span>(D.data(), grad_x.data(), ws, 0.0, 0.5, cutoff, &amp;dnorms)</code> で閉殻の −¼ tr(<var>DK</var><sub>x</sub>) の項（−½ tr(<var>DK</var><sub>x</sub>) なら <code>k_scale = 1.0</code>）を求め、<code>contract_2body_deriv1</code> は出力先を 0 で初期化するので 2 つの配列を最後に足し合わせます。</p>
 
       <h2 id="layout"><span class="sec-num">02</span>微分のシェルセット</h2>
       <p>微分のシェルセットの並びは、核によらず<a href="../eri/deriv1.html#layout">電子反発積分の 1 次微分</a>と同じです。<code class="libaoint-api">compute2</code> は 12 個のシェルセットを返し、シェルセット 3c + axis が中心 c（0〜3 がシェル i、j、k、l）の座標の axis 成分についての微分です。</p>
@@ -348,7 +349,7 @@ max |gradient - finite difference| = 1.3e-09</code></pre>
           混合の核で λ と σ が異符号のときは表を作れないので、長距離と短距離の核に分けて、それぞれの表を使います（<a href="jk.html#screening">積分値のページの 03 節</a>）。</li>
         <li><strong>表と核の組み合わせ</strong>：<code class="libaoint-api">plan_deriv1_atoms</code> に、<code class="libaoint-api">Evaluator</code> と違う核やパラメータで作った表を渡すと、<code>std::invalid_argument</code> を投げます。
           <code class="libaoint-api">Deriv1Screener</code> は表だけから作るので、同じ表を <code class="libaoint-api">plan_deriv1_atoms</code> にも渡して組み合わせを揃えます。</li>
-        <li><strong>係数の上限</strong>：½|Γ<sup>J</sup>| ≤ ½ max|<var>D</var>|²、½|Γ<sup>K</sup>| ≤ ¼ max|<var>D</var>|² です。係数 (cj, ck) を掛けて足すときは、<code>factor</code> = (½|cj| + ¼|ck|) max|<var>D</var>|² を使います。</li>
+        <li><strong>係数の上限と密度重み付きスクリーニング（DSchwarz）</strong>：½|Γ<sup>J</sup>| ≤ ½ max|<var>D</var>|²、½|Γ<sup>K</sup>| ≤ ¼ max|<var>D</var>|² なので、全体の最大値だけで見積もるときは <code>factor</code> = (½|cj| + ¼|ck|) max|<var>D</var>|² を使います。さらに <code><span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data())</code> を作れば、シェルブロックごとの L1 ノルムを使う密度重み付きコンストラクタ <code><span class="libaoint-api">Deriv1Screener</span>(*t.bounds, threshold, dnorms, j_scale, k_scale)</code> と <code>dnorms.<span class="libaoint-api">energy_quartet_factor</span>(c.i, c.j, c.k, c.l, j_scale, k_scale)</code>（½ tr(<var>DJ</var>) は <code>(1.0, 0.0)</code>、閉殻の −¼ tr(<var>DK</var><sub>x</sub>) は <code>(0.0, 0.5)</code>）でより細かく省けます（<a href="../eri/deriv1.html#screening">電子反発積分の 1 次微分の 05 節</a>）。</li>
       </ul>
       <p>次の例は、クーロンの項と交換の項を、それぞれの核の表で省きながら OpenMP で計算します（コンパイル時に <span class="nowrap"><code>-fopenmp</code> を付けます）</span>。<code>add_quartet_gradient</code> はサンプルコードの関数です。</p>
       <pre><code>// 核ごとに、同じ核とパラメータで作った 1 次微分の上限の表と、係数 (cj, ck) を組にする

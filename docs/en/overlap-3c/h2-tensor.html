@@ -260,7 +260,7 @@ LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./h2_overlap3
     <ul>
       <li>Because <var>T</var><sub>μν,P</sub> = <var>T</var><sub>νμ,P</sub>, computing only the shell pairs with s2 ≤ s1 and copying the results to the symmetric positions as well roughly halves the cost.</li>
       <li>The size of <var>T</var> is proportional to nbf² × naux. If memory is insufficient, compute and use it in pieces, for example one s1 at a time.</li>
-      <li>To compute in parallel with threads, create one <code class="libaoint-api">ThreeCenterOverlapEngine</code> per thread.</li>
+      <li>When computing in parallel across threads, create one <code class="libaoint-api">ThreeCenterOverlapEngine</code> per thread if you call the internal-buffer overload <code>compute(a, b, c)</code>. If you instead call the <code>const</code> caller-buffer overloads (<code>compute(a, b, c, out)</code>, <code>compute(ctx, i, j, k, out)</code>, or <code>compute(obs_ctx, s1, obs_ctx, s2, aux_ctx, s3, out)</code>), a single <code>const <span class="libaoint-api">ThreeCenterOverlapEngine</span></code> can be shared across all threads with only the output buffer <code>out</code> allocated per thread.</li>
     </ul>
 
       <nav class="page-nav" aria-label="Previous and next pages">

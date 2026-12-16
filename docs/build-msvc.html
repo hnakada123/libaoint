@@ -93,7 +93,7 @@
       <ul class="acc-stats">
         <li><span class="acc-stat-value">Visual Studio</span><span class="acc-stat-label">「C++ によるデスクトップ開発」ワークロードに <code>cl.exe</code>・CMake・Ninja がすべて同梱</span></li>
         <li><span class="acc-stat-value">x64 必須</span><span class="acc-stat-label">64 ビット開発者コマンドプロンプト（x64 Native Tools Command Prompt）を使用</span></li>
-        <li><span class="acc-stat-value">AVX2 自動有効</span><span class="acc-stat-label">既定の <code>LIBAOINT_NATIVE=ON</code> で <code>/arch:AVX2</code> が付与され SIMD 経路を使用</span></li>
+        <li><span class="acc-stat-value">AVX2 / AVX-512</span><span class="acc-stat-label">既定で <code>/arch:AVX2</code>、<code>LIBAOINT_ENABLE_AVX512=ON</code> で <code>/arch:AVX512</code> を付与</span></li>
         <li><span class="acc-stat-value">aoint.lib</span><span class="acc-stat-label">既定では静的ライブラリ <code>aoint.lib</code> として出力され、追加 DLL なしで実行可能</span></li>
       </ul>
 
@@ -157,7 +157,7 @@ cmake --install build-vs --config Release</code></pre>
 
         <div class="note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
-          <p><strong>ビルド時間・<code>/arch:AVX2</code>・静的ライブラリについて：</strong>既定の <code>LIBAOINT_NATIVE=ON</code> では、x64 の MSVC で自動的に <code>/arch:AVX2</code> が有効になり、4 レーン SIMD（AVX2+FMA）で高速に実行できるだけでなく、生成カーネルのコンパイル時間も大幅に短縮されます。AVX2 非対応の古い CPU 向けに配布する場合のみ <code>-DLIBAOINT_NATIVE=OFF</code> を指定してください。ライブラリ本体だけをビルドしたい場合は <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> を付けます。なお、MSVC では公開ヘッダーに DLL エクスポート属性を設けない設計のため、既定の静的ライブラリ（<code>BUILD_SHARED_LIBS=OFF</code>、<code>aoint.lib</code>）のまま利用してください。</p>
+          <p><strong>ビルド時間・<code>/arch:AVX2</code> / <code>/arch:AVX512</code>・静的ライブラリについて：</strong>既定の <code>LIBAOINT_NATIVE=ON</code> では、x64 の MSVC で自動的に <code>/arch:AVX2</code> が有効になり、4 レーン SIMD（AVX2+FMA）で高速に実行できるだけでなく、生成カーネルのコンパイル時間も大幅に短縮されます（AVX-512 対応の x64 Windows マシン向けにネイティブ 8 レーン <code>Vec8d</code> を有効化する場合は <code>-DLIBAOINT_ENABLE_AVX512=ON</code> を追加すると <code>/arch:AVX512</code> が付与されます）。AVX2 非対応の古い CPU 向けに配布する場合のみ <code>-DLIBAOINT_NATIVE=OFF</code> を指定してください。ライブラリ本体だけをビルドしたい場合は <code>-DLIBAOINT_BUILD_TESTS=OFF -DLIBAOINT_BUILD_EXAMPLES=OFF</code> を付けます。なお、MSVC では公開ヘッダーに DLL エクスポート属性を設けない設計のため、既定の静的ライブラリ（<code>BUILD_SHARED_LIBS=OFF</code>、<code>aoint.lib</code>）のまま利用してください。</p>
         </div>
 
         <p>インストールが完了すると、<code>C:\libaoint</code> の下に次の構成でファイルが配置されます。</p>

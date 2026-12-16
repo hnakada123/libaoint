@@ -511,7 +511,7 @@ one-electron dimer, R = 2/Z: E/Z^2 and (dE/dR)/Z^3
       <h2 id="time"><span class="sec-num">05</span>計算時間・並列化</h2>
       <ul>
         <li><strong>計算時間</strong>：H₂O 6 分子（cc-pVDZ、144 関数、電荷 18 個）で、j ≤ i の組の微分を計算して勾配に足す時間は 0.13 秒で、核引力の微分の約 7 倍でした。HgH の dyall-v2z（213 関数）では 0.041 秒で、核引力の約 8 倍です（5 回測った最小値。環境によって異なります）。
-          積分値の <code class="libaoint-api">compute_matrix</code>（すべての組）と比べると、2.8〜3.5 倍です。</li>
+          積分値の <code class="libaoint-api">compute_matrix</code>（すべての組）と比べると、2.8〜3.5 倍です。内部の <code>compute_opvop_1pass</code> では 8 レーン / 4 レーン SIMD の電荷バッチで共有した Hermite 積分 R<sub>tuv</sub> から 4 成分と微分を 1 パスで縮約し、片方のシェル中心微分を並進不変性で復元しています（<a href="dirac.html#algorithm">積分値のページの 08 節</a>）。</li>
         <li><strong>点電荷が多いとき</strong>：シェルセットの数は電荷の数 N<sub>c</sub> に比例して増えます。QM/MM の外部点電荷のように原子に属さない電荷の微分は、原子核座標の勾配には足さず、必要なら電荷が受ける力として別の配列に集めます。</li>
         <li><strong>並列化</strong>：<code class="libaoint-api">Evaluator</code> は複数のスレッドで共有でき、スレッドごとに <code class="libaoint-api">Workspace</code> と勾配の配列を用意します。シェルの組をスレッドに分けて計算し、最後に勾配を足し合わせます。</li>
         <li><strong>確かめ方</strong>：勾配を全原子について足すと 0 になること（並進不変性）と、座標をずらした中心差分との比較で、足し込みの誤りを見つけられます。

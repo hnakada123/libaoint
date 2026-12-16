@@ -260,7 +260,7 @@ LIBAOINT_DATA_PATH=<span class="sample-input">docs/h2-basis</span> ./h2_overlap3
     <ul>
       <li><var>T</var><sub>μν,P</sub> = <var>T</var><sub>νμ,P</sub> なので、s2 ≤ s1 のシェルの組だけを計算して対称な位置にもコピーすれば、計算量はおよそ半分になります。</li>
       <li><var>T</var> の大きさは nbf² × naux に比例します。メモリが足りない場合は、s1 ごとなど一部ずつ計算して使います。</li>
-      <li>スレッドで並列に計算する場合は、スレッドごとに <code class="libaoint-api">ThreeCenterOverlapEngine</code> を 1 個ずつ作ります。</li>
+      <li>スレッドで並列に計算するとき、エンジン内部のバッファを返す <code>compute(a, b, c)</code> を使う場合は、スレッドごとに <code class="libaoint-api">ThreeCenterOverlapEngine</code> を 1 個ずつ作ります。一方、呼び出し側の配列 <code>out</code> に書き込む <code>const</code> メンバのオーバーロード（<code>compute(a, b, c, out)</code>、<code>compute(ctx, i, j, k, out)</code>、<code>compute(obs_ctx, s1, obs_ctx, s2, aux_ctx, s3, out)</code>）を使えば、<code>const <span class="libaoint-api">ThreeCenterOverlapEngine</span></code> を 1 個だけ作って全スレッドで共有し、出力配列 <code>out</code> だけをスレッドごとに用意できます。</li>
     </ul>
 
       <nav class="page-nav" aria-label="前後のページ">

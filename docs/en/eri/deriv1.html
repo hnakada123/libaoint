@@ -55,8 +55,8 @@
         <p class="eyebrow">Electron repulsion integrals · First derivatives</p>
         <h1>Accumulating first derivatives of electron repulsion integrals into the gradient</h1>
         <p class="lead">The two-electron term of a Hartree–Fock or DFT energy gradient is obtained by contracting the first derivatives of the electron repulsion integrals with respect to the nuclear coordinates with a coefficient Γ built from the density matrix.
-          Like the integrals themselves, the derivatives are never stored as a whole: you compute them one shell quartet at a time and accumulate them into the gradient on the spot.
-          This page explains the layout of the derivative shell sets, the functions that compute derivatives grouped by atom, and skipping with Schwarz bounds and parallelization, using H₂O / STO-3G as the example (for the theory and implementation of the internal shift-and-fold scheme, the 60 simultaneous pair kernels, and the one-pass Direct Rys derivatives, see <a href="../eri-derivatives.html">First and second derivatives of two-electron integrals</a>).</p>
+          Like the integrals themselves, the derivatives are never stored as a whole: you either contract them directly into the gradient in one call with <code class="libaoint-api">contract_2body_deriv1</code> or compute them one shell quartet at a time and accumulate them on the spot.
+          This page explains the layout of the derivative shell sets, the functions that compute derivatives grouped by atom, and skipping with density-weighted Schwarz bounds and parallelization, using H₂O / STO-3G as the example (for the theory and implementation of the internal shift-and-fold scheme, the 60 simultaneous pair kernels, and the one-pass Direct Rys derivatives, see <a href="../eri-derivatives.html">First and second derivatives of two-electron integrals</a>).</p>
       </div>
       <aside class="def-card" aria-label="Definition">
         <p class="eyebrow">DEFINITION</p>
@@ -96,6 +96,10 @@
       </ol>
       <p>To use the eightfold symmetry, Γ is computed in the form with the K term symmetrized, Γ<sub>μνλσ</sub> = <var>D</var><sub>μν</sub><var>D</var><sub>λσ</sub> − ¼ (<var>D</var><sub>μλ</sub><var>D</var><sub>νσ</sub> + <var>D</var><sub>μσ</sub><var>D</var><sub>νλ</sub>).
         Because (μν|λσ) = (μν|σλ), the value of the sum does not change. The quartets that each representative quartet stands for are counted by multiplying by the same degeneracy factor deg as on the integral-values page.</p>
+      <p>To evaluate the nuclear gradient of <var>E</var><sub>2e</sub>(<var>D</var>) = ½ Σ<sub>μν</sub> <var>D</var><sub>μν</sub> [<code>j_scale</code> · <var>J</var><sub>μν</sub>(<var>D</var>) − <code>k_scale</code> · <var>K</var><sub>μν</sub>(<var>D</var>)] for a single density matrix <var>D</var> on one thread, <code class="libaoint-api">contract_2body_deriv1</code> performs the entire contraction (including eightfold symmetry, translational invariance, and density-weighted Schwarz screening) in one call. For closed-shell RHF ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>), pass <code>j_scale = 1.0</code> and <code>k_scale = 0.5</code> (the default of <code>k_scale</code> is 0.0).</p>
+      <pre><code>const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
+eri1.<span class="libaoint-api">contract_2body_deriv1</span>(D.data(), grad.data(), ws, 1.0, 0.5, threshold, &amp;dnorms);</code></pre>
+      <p>When contracting against multiple density matrices (such as UHF) or running caller-managed OpenMP loops, use <code class="libaoint-api">plan_deriv1_atoms</code> and <code class="libaoint-api">compute_deriv1_atoms</code> as described in the sections below.</p>
 
       <p>The method used to compute the derivatives is described in <a href="jk.html#algorithm">“Algorithm” on the integral-values page</a>.</p>
       <h2 id="layout"><span class="sec-num">02</span>Derivative shell sets</h2>
@@ -360,13 +364,13 @@ max |gradient - finite difference| = 8.9e-10</code></pre>
           </tr>
           <tr>
             <th scope="row">Density matrix</th>
-            <td>Not used (<code>cutoff</code> tests only the magnitude of the integrals)</td>
-            <td>Tested after multiplying by <code>factor</code>, the bound on the coefficient ½Γ</td>
+            <td><code class="libaoint-api">compute2</code> tests the integral bound alone; <code class="libaoint-api">contract_fock</code> and <code><span class="libaoint-api">significant_pairs_d0</span>(cutoff, dnorms, …)</code> weight by per-shell-block <code class="libaoint-api">ShellBlockNorms</code></td>
+            <td>Tested with per-quartet L1 contraction weights from <code class="libaoint-api">ShellBlockNorms</code> (DSchwarz), or a global scalar bound <code>factor</code> on ½Γ</td>
           </tr>
           <tr>
             <th scope="row">Functions used</th>
-            <td><code>eri.<span class="libaoint-api">compute2</span>(…, cutoff)</code>, <code class="libaoint-api">significant_pairs_d0</code></td>
-            <td><code class="libaoint-api">Deriv1Screener</code>, <code class="libaoint-api">plan_deriv1_atoms</code>, <code class="libaoint-api">compute_deriv1_atoms</code></td>
+            <td><code class="libaoint-api">contract_fock</code>, <code>eri.<span class="libaoint-api">compute2</span>(…, cutoff)</code>, <code class="libaoint-api">significant_pairs_d0</code>, <code class="libaoint-api">ShellBlockNorms</code></td>
+            <td><code class="libaoint-api">contract_2body_deriv1</code>, <code class="libaoint-api">Deriv1Screener</code>, <code class="libaoint-api">plan_deriv1_atoms</code>, <code class="libaoint-api">compute_deriv1_atoms</code>, <code class="libaoint-api">ShellBlockNorms</code></td>
           </tr>
         </tbody>
       </table>
@@ -377,27 +381,23 @@ max |gradient - finite difference| = 8.9e-10</code></pre>
         Skipping by the integral-value bound would lose their contributions to the gradient.</p>
       <p>For first derivatives, combine the following three. Because the derivative bounds are also needed, create <code class="libaoint-api">SchwarzBounds</code> with the third argument (the derivative order up to which bounds are prepared) set to 1.</p>
       <dl class="args">
-        <dt><code><span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, factor)</code></dt>
-        <dd>Enumerates only those unique quartets for which the derivative bound × <code>factor</code> can reach <code>threshold</code> or more.
+        <dt><code><span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, dnorms, 1.0, 0.5)</code> (or <code><span class="libaoint-api">Deriv1Screener</span>(bounds, threshold, factor)</code>)</dt>
+        <dd>Enumerates only those unique quartets whose density-weighted derivative bound can reach <code>threshold</code> or more.
           It narrows down the candidates from lists of shell pairs sorted by the integral-value bound and by the derivative bound, and tests each axis. Memory use is proportional to the number of shell pairs.
-          For <code>factor</code>, pass an upper bound on the absolute value of the coefficient ½Γ that multiplies the integral derivatives. Since |Γ| ≤ 1.5 max|<var>D</var>|², use 0.75 max|<var>D</var>|² for ½Γ.</dd>
+          Passing <code><span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data())</code> (with <code>j_scale = 1.0, k_scale = 0.5</code> for closed-shell RHF) weights each quartet tightly by its L1 contraction bound <code>dnorms.<span class="libaoint-api">energy_quartet_factor</span>(i, j, k, l, 1.0, 0.5)</code> (DSchwarz). A constructor taking a single global scalar bound <code>factor</code> (0.75 max|<var>D</var>|² for closed-shell RHF) is also available for multi-density contractions such as UHF.</dd>
 
         <dt><code>screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row)</code></dt>
         <dd>Puts the quartets that are kept in combination with shell-pair index ij (0 to <code>num_bra_pairs()</code> − 1) into <code>row</code> as a sequence of <code class="libaoint-api">Deriv1QuartetCandidate</code> (<code>i</code>, <code>j</code>, <code>k</code>, <code>l</code>, <code>axis_mask</code>).
           With a <code class="libaoint-api">Deriv1ScreenerScratch</code> and a <code>row</code> per thread, it can be called from several threads at the same time.</dd>
 
-        <dt><code>eri1.<span class="libaoint-api">plan_deriv1_atoms</span>(i, j, k, l, axis_mask, &amp;bounds, threshold, factor)</code></dt>
-        <dd>Starting from the candidate's axes, it skips further axes using the bounds per atom group. The returned <code class="libaoint-api">QuartetAtomPlan</code> is used in the same way as in Section 03.</dd>
+        <dt><code>eri1.<span class="libaoint-api">plan_deriv1_atoms</span>(i, j, k, l, axis_mask, &amp;bounds, threshold, qfactor)</code></dt>
+        <dd>Starting from the candidate's axes, it skips further axes using the bounds per atom group, weighted by <code>qfactor</code> (<code>dnorms.<span class="libaoint-api">energy_quartet_factor</span>(i, j, k, l, 1.0, 0.5)</code> or scalar <code>factor</code>). The returned <code class="libaoint-api">QuartetAtomPlan</code> is used in the same way as in Section 03.</dd>
       </dl>
-      <p>The following example computes the gradient by distributing the shell-pair indices with OpenMP (compile with <code>-fopenmp</code>).
+      <p>The following example computes the gradient by distributing the shell-pair indices across threads with OpenMP and the <code class="libaoint-api">ShellBlockNorms</code> DSchwarz screener (compile with <code>-fopenmp</code>).
         The <code class="libaoint-api">Evaluator</code> is shared; the <code class="libaoint-api">Workspace</code>, the output array, and the gradient are per thread, and the gradients are summed at the end. <code>add_quartet_gradient</code> is the function from the sample code.</p>
       <pre><code>const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 1);    // also build the first-derivative bounds
-double dmax = 0.0;
-for (double x : D) {
-    dmax = std::max(dmax, std::fabs(x));
-}
-const double factor = 0.75 * dmax * dmax;            // upper bound on the absolute value of the coefficient ½Γ
-const <span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, factor);
+const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
+const <span class="libaoint-api">Deriv1Screener</span> screener(bounds, threshold, dnorms, 1.0, 0.5);
 grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
 #pragma omp parallel
 {
@@ -410,8 +410,9 @@ grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
     for (std::size_t ij = 0; ij &lt; screener.<span class="libaoint-api">num_bra_pairs</span>(); ++ij) {
         screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row);      // quartets kept in combination with pair ij
         for (const <span class="libaoint-api">Deriv1QuartetCandidate</span>&amp; c : row) {
+            const double qfac = dnorms.<span class="libaoint-api">energy_quartet_factor</span>(c.i, c.j, c.k, c.l, 1.0, 0.5);
             const <span class="libaoint-api">QuartetAtomPlan</span> plan = eri1.<span class="libaoint-api">plan_deriv1_atoms</span>(
-                c.i, c.j, c.k, c.l, c.axis_mask, &amp;bounds, threshold, factor);
+                c.i, c.j, c.k, c.l, c.axis_mask, &amp;bounds, threshold, qfac);
             add_quartet_gradient(eri1, c.i, c.j, c.k, c.l, plan, D, buf, ws, g);
         }
     }

@@ -438,11 +438,9 @@ max |Hessian - finite difference of E_int| = 2.6e-08</code></pre>
       <p>原子核の位置での電場勾配は、PySCF（<code>cart=True</code>）の <code>int1e_grids_ip</code> から作った電場を数値微分した値と、相対誤差 10<sup>−6</sup> 以内で一致します。
         トレースは、PySCF で求めた原子核の位置での電子密度の 4π 倍と、表示した桁まで一致します。O の値が大きいのは、O の 1s 軌道の密度が原子核の位置で大きいためです。</p>
       <h2 id="charges"><span class="sec-num">06</span>点電荷が多いときのヘシアン</h2>
-      <p><a href="deriv1.html#charges">1 次微分</a>では、点電荷で重みを付けた和は、<code class="libaoint-api">Operator::nuclear</code> の <code class="libaoint-api">Evaluator</code> で計算するほうが速くなりました。2 次微分では逆になります。</p>
-      <p><code class="libaoint-api">Operator::nuclear</code> の <code class="libaoint-api">Evaluator</code> に M 個の点電荷を渡すと、微分する座標は n = 3(2 + M) 個になり、2 次微分のシェルセットはその組の数 n(n + 1)/2 個になります（<a href="../guide/gradient-hessian.html">ガイド 05</a>）。
-        異なる点電荷どうしの組の 2 次微分は 0 ですが、シェルセットとしては返されます。<code class="libaoint-api">GridPotentialEngine</code> は点ごとに 45 個なので、点の数に比例します。</p>
-      <p>H₂O / STO-3G、点電荷 1,000 個で比べると、<code class="libaoint-api">Evaluator</code> のシェルセットは 4,519,521 個、出力用の配列は 325 MB になりました。
-        計算時間は 0.48 秒で、<code class="libaoint-api">GridPotentialEngine</code>（0.025 秒、出力用の配列 3.2 MB）の 19 倍です。点電荷が多いヘシアンには <code class="libaoint-api">GridPotentialEngine</code> を使います。</p>
+      <p><a href="deriv1.html#charges">1 次微分</a>では、点電荷で重みを付けた和は、<code class="libaoint-api">Operator::nuclear</code> の <code class="libaoint-api">Evaluator</code> で計算するほうが速くなりました。2 次微分では、呼び出す関数と欲しい量によって使い分けます。</p>
+      <p><code class="libaoint-api">Operator::nuclear</code> の <code class="libaoint-api">Evaluator</code> に M 個の点電荷を渡すと、微分する座標は n = 3(2 + M) 個になります。<code class="libaoint-api">Evaluator::compute1</code> は全座標の組 n(n + 1)/2 個を返すため、異なる点電荷どうしの 0 になる組も含まれます。一方、<code class="libaoint-api">Evaluator::compute1_compact</code> は異なる点電荷どうしの 0 ブロックを省き、21 + 24M 個だけを返します（<a href="../guide/gradient-hessian.html">ガイド 05</a>）。<code class="libaoint-api">GridPotentialEngine</code> は点ごとに 45 個なので、こちらも点の数に比例します。</p>
+      <p>H₂O / STO-3G、点電荷 M = 1,000 個で比べると、<code class="libaoint-api">Evaluator::compute1</code> のシェルセットは 4,519,521 個（出力用の配列 325 MB、0.48 秒）に膨らむのに対し、<code class="libaoint-api">Evaluator::compute1_compact</code> では 21 + 24M = 24,021 個に抑えられます。<code class="libaoint-api">GridPotentialEngine</code> は 45M = 45,000 個（出力用の配列 3.2 MB、0.025 秒）で、グリッド点ごとの 2 次微分行列や電場勾配が要るとき、あるいは点を小さな塊に分けて省メモリで処理したいときに適しています。</p>
       <p>相互作用 E<sub>int</sub> = Σ<sub>k</sub> q<sub>k</sub> φ(G<sub>k</sub>) のヘシアンの各ブロックは、点ごとの行列から次のように作れます。</p>
       <p class="formula">∂²E<sub>int</sub>/∂R<sub>C</sub>∂R<sub>D</sub> = Σ<sub>k</sub> q<sub>k</sub> ∂²φ(G<sub>k</sub>)/∂R<sub>C</sub>∂R<sub>D</sub><br>∂²E<sub>int</sub>/∂R<sub>C</sub>∂G<sub>k</sub> = q<sub>k</sub> ∂²φ(G<sub>k</sub>)/∂R<sub>C</sub>∂G<sub>k</sub><br>∂²E<sub>int</sub>/∂G<sub>k</sub>∂G<sub>k</sub> = q<sub>k</sub> V(G<sub>k</sub>)</p>
       <p>異なる電荷どうしのブロック ∂²E<sub>int</sub>/∂G<sub>k</sub>∂G<sub>l</sub>（k ≠ l）は 0 です。MM の電荷どうしのクーロン相互作用は、MM 側で計算します。

@@ -55,8 +55,8 @@
         <p class="eyebrow">電子反発積分 · 積分値</p>
         <h1>電子反発積分から Coulomb 行列・交換行列を作る</h1>
         <p class="lead">SCF の Fock 行列には、4 中心の電子反発積分 (μν|λσ) を密度行列と縮約した Coulomb 行列 <var>J</var> と交換行列 <var>K</var> が必要です。
-          積分の全体を保存すると nbf<sup>4</sup> の記憶領域が要るので、シェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> で計算し、その場で <var>J</var> と <var>K</var> に足し込みます。
-          このページでは、8 重対称性と Schwarz の上限を使って <var>J</var> と <var>K</var> を作る方法を、H₂O / STO-3G の例で説明します。</p>
+          積分の全体を保存すると nbf<sup>4</sup> の記憶領域が要るので、1 回の呼び出しで <var>J</var> と <var>K</var> を直接組み立てる <code class="libaoint-api">contract_fock</code> を使うか、シェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> で計算してその場で足し込みます。
+          このページでは、<code class="libaoint-api">contract_fock</code> と 4 つ組ごとの足し込みの両方について、8 重対称性と密度重み付き Schwarz の上限を使って <var>J</var> と <var>K</var> を作る方法を、H₂O / STO-3G の例で説明します。</p>
       </div>
       <aside class="def-card" aria-label="定義">
         <p class="eyebrow">DEFINITION</p>
@@ -96,6 +96,10 @@
         <li>重複しないシェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼び、得られた積分を <var>J</var> と <var>K</var> に足し込みます（<a href="#symmetry">03 節</a>）。</li>
       </ol>
       <p>1〜4 は分子の座標が決まったときに 1 回だけ行います。SCF の反復ごとに繰り返すのは 5 だけです。</p>
+      <p>1 個の密度行列 <var>D</var> からシングルスレッドで <var>J</var> と <var>K</var> を作るときは、手順 5 のループと足し込み（8 重対称性と密度重み付き Schwarz スクリーニングを含む）を 1 回の呼び出しでまとめて行う <code class="libaoint-api">contract_fock</code> がそのまま使えます（<code>J</code> と <code>K</code> はどちらか一方を <code>nullptr</code> にすることもできます）。</p>
+      <pre><code>const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
+eri.<span class="libaoint-api">contract_fock</span>(D.data(), J.data(), K.data(), ws, cutoff, &amp;dnorms);</code></pre>
+      <p>第 6 引数を省略（<code>nullptr</code>）すると内部で <code class="libaoint-api">ShellBlockNorms</code> を計算しますが、あらかじめ作っておけば同じ反復内の別の演算子（距離分離交換など）でも使い回せます。一方、UHF のように複数の密度行列を 1 回の 4 つ組ループで同時に縮約するときや、OpenMP で並列ループを組むときは、<code class="libaoint-api">compute2</code> で 4 つ組ごとに足し込みます。以下の節ではその仕組みと書き方を順に説明します。</p>
 
       <h2 id="layout"><span class="sec-num">02</span>シェルの 4 つ組と出力の並び</h2>
       <p><code>eri.<span class="libaoint-api">compute2</span>(i, j, k, l, out, ws, cutoff)</code> は、シェル i、j、k、l の 4 つ組の積分 (ij|kl) を <code>out</code> に書き込みます。
@@ -136,8 +140,8 @@
       </dl>
       <p>省いた積分の絶対値は <code>cutoff</code> 未満なので、<var>J</var> と <var>K</var> の誤差は、省いた積分と密度行列の要素の積の和で抑えられます。<code>cutoff</code> は求める精度より十分小さく選びます（たとえば 10<sup>−12</sup>）。
         H₂O / STO-3G のような小さな分子では、上限が 10<sup>−12</sup> を下回る 4 つ組はなく、すべて計算されます。分子が大きくなると、離れた原子の組の上限が小さくなり、省ける 4 つ組の割合が増えます。</p>
-      <p>密度行列の大きさも判定に使うときは、<code>bounds.quartet_bound_d0(i, j, k, l)</code> で 4 つ組の上限を取り出し、関係する密度行列の要素の最大値を掛けて判定します。
-        このときは、自分で省かなかった 4 つ組を <code>cutoff = 0</code> で計算します。</p>
+      <p>密度行列の大きさも判定に使う密度重み付き Schwarz スクリーニング（DSchwarz）には、シェルブロックごとの最大値ノルム（<code>pair_max</code>、<code>row_max</code>、<code>global_max</code>）と L1 ノルム（<code>pair_l1</code>、<code>row_l1_max</code>、<code>global_l1_max</code>）を前計算する <code><span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data())</code> が用意されています。
+        <code class="libaoint-api">contract_fock</code> はこの <code>dnorms</code> の <code>fock_bra_bound</code> と <code>fock_quartet_factor</code> を使って <var>J</var>・<var>K</var> の各要素への寄与の上限で厳密に選別します。呼び出し側のループでも、<code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff, dnorms, want_j, want_k)</code> と <code>dnorms.<span class="libaoint-api">fock_quartet_factor</span>(i, j, k, l, want_j, want_k)</code> を組み合わせることで同じ DSchwarz 選別を行えます（このとき生き残った 4 つ組は <code>cutoff = 0</code> で <code class="libaoint-api">compute2</code> に渡します）。</p>
       <p><code>precision</code> は原始ガウス関数の組を省く精度で、0 以外にすると積分値そのものに誤差が入ります。4 つ組を省く判定は <code>cutoff</code> で行い、<code>precision</code> は既定値 0 のまま使ってください。</p>
       <p>ここで説明した上限は、積分値についてのものです。勾配に使う 1 次微分では、微分の上限と密度行列の大きさで判定する別の方法を使います。
         積分値の上限が小さくても微分は小さいとは限らないので、積分値の判定を微分に流用しないでください（<a href="deriv1.html#screening">1 次微分のページ</a>。他の二体演算子や 3 中心・2 中心 DF を含む対応演算子の一覧と数理・実装の詳細は<a href="../schwarz-screening.html">Cauchy–Schwarz 上界による積分と微分の厳密スクリーニング</a>にあります）。</p>
@@ -368,13 +372,15 @@ max |K - K(all quartets)| = 2.7e-15</code></pre>
 
       <h2 id="parallel"><span class="sec-num">07</span>大きな分子・並列化</h2>
       <p><a href="#symmetry">03 節</a>の 4 重ループは、省く 4 つ組についても上限を調べるので、ループの回数はシェルの数の 4 乗に比例します。
-        <code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff)</code> は、上限 √(ij|ij) が大きい順に並べたシェルの組 (i ≥ j) のリスト（<code class="libaoint-api">ShellPairBoundEntry</code> の <code>i</code>、<code>j</code>、<code>norm</code>）を返します。
-        組 (i, j) ごとに相手の組をこの順に調べ、<code>norm</code> の積が <code>cutoff</code> を下回った時点でループを抜ければ、上限を調べる回数も、残る 4 つ組の数程度に減ります。</p>
+        <code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff)</code> は、上限 √(ij|ij) が大きい順に並べたシェルの組 (i ≥ j) のリスト（<code class="libaoint-api">ShellPairBoundEntry</code> の <code>i</code>、<code>j</code>、<code>norm</code>）を返します。さらに <code><span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data())</code> を渡すオーバーロード <code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff, dnorms, true, true)</code> を使うと、密度行列のシェルブロックノルムも掛けた Fock 寄与の上限（DSchwarz）で組のリストをあらかじめ絞り込めます。
+        組 (i, j) ごとに相手の組を <code>norm</code> の降順に調べ、上限の積が閾値を下回った時点でループを抜ければ、上限を調べる回数も、残る 4 つ組の数程度に減ります。</p>
       <p>libaoint は内部でスレッドを起動しません。<a href="../guide/matrices.html#block">ガイド 04</a> と同じく、<code>const</code> の <code class="libaoint-api">Evaluator</code> を全スレッドで共有し、<code class="libaoint-api">Workspace</code> と出力用の配列はスレッドごとに用意します。
         <var>J</var> と <var>K</var> はどのスレッドからも書き込まれるので、スレッドごとの <var>J</var>、<var>K</var> に足し込み、最後に合計します。
-        次の例は、組のリストの外側のループを OpenMP で分けたものです（コンパイル時に <code>-fopenmp</code> を付けます）。</p>
-      <pre><code>// Schwarz の上限 sqrt((ij|ij)) が大きい順に並んだシェルの組 (i ≥ j) のリスト
-const std::vector&lt;<span class="libaoint-api">ShellPairBoundEntry</span>&gt; pairs = bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff);
+        次の例は、密度重み付き組リストの外側のループを OpenMP で分けたものです（コンパイル時に <code>-fopenmp</code> を付けます）。</p>
+      <pre><code>// 密度行列のシェルブロックノルムと、sqrt((ij|ij)) 降順の有効シェル対リスト（DSchwarz）
+const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
+const std::vector&lt;<span class="libaoint-api">ShellPairBoundEntry</span>&gt; pairs =
+    bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff, dnorms, /*want_j=*/true, /*want_k=*/true);
 J.assign(nbf * nbf, 0.0);
 K.assign(nbf * nbf, 0.0);
 #pragma omp parallel
@@ -385,10 +391,15 @@ K.assign(nbf * nbf, 0.0);
     #pragma omp for schedule(dynamic)
     for (std::size_t a = 0; a &lt; pairs.size(); ++a) {
         const <span class="libaoint-api">ShellPairBoundEntry</span>&amp; ij = pairs[a];
+        const double bra_d = dnorms.<span class="libaoint-api">fock_bra_bound</span>(ij.i, ij.j, true, true);
+        if (!(bra_d &gt; 0.0)) continue;
         const int ij_index = ij.i * (ij.i + 1) / 2 + ij.j;
         for (const <span class="libaoint-api">ShellPairBoundEntry</span>&amp; kl : pairs) {
-            if (ij.norm * kl.norm &lt; cutoff) break;            // 以降の組は上限がさらに小さい
+            if (ij.norm * kl.norm * bra_d &lt; cutoff) break;      // 以降の組は上限がさらに小さい
             if (kl.i * (kl.i + 1) / 2 + kl.j &gt; ij_index) continue;    // 組 (k, l) ≤ 組 (i, j) だけ
+            if (ij.norm * kl.norm * dnorms.<span class="libaoint-api">fock_quartet_factor</span>(ij.i, ij.j, kl.i, kl.j, true, true) &lt; cutoff) {
+                continue;
+            }
             eri.<span class="libaoint-api">compute2</span>(ij.i, ij.j, kl.i, kl.j, buf.data(), ws, 0.0);
             add_jk_quartet(context, ij.i, ij.j, kl.i, kl.j, buf.data(), D, Jt, Kt);
         }
@@ -414,7 +425,7 @@ K.assign(nbf * nbf, 0.0);
         <li><div><strong>原始関数の対を作る。</strong> bra と ket のそれぞれで、原始関数の組ごとに p、P、K<sub>AB</sub> と縮約係数の積を求めます。
           |c<sub>a</sub> c<sub>b</sub>| K<sub>AB</sub> が <code>precision</code>（<a href="#screening">04 節</a>、既定値 0）未満の対は計算しません。
           対のデータはスレッドごとにキャッシュし、同じシェルの組が再び現れたときに使い回します。</div></li>
-        <li><div><strong>方法を選ぶ。</strong> 4 つのシェルがどれも d 以下で、角運動量の和 L が 6 以下なら PH+MD 法を使います。g 以上のシェルを含むときは Rys 求積法を使います。
+        <li><div><strong>方法を選ぶ。</strong> 4 つのシェルがどれも d 以下で、角運動量の和 L が 6 以下なら原則として PH+MD 法を使います（ただし、4 中心すべてが非縮約 <code>(1,1,1,1)</code> かつ非同一平面で 1 ≤ ℓ<sub>min</sub> ≤ ℓ<sub>max</sub> ≤ 2 の標準クーロン 4 つ組では、座標回転の固定コストを避けるため Direct Rys 求積法を選びます）。g 以上のシェルを含むときは Rys 求積法を使います。
           その間（f シェルを含むときと、L が 7 以上のとき）は、角運動量の組、スクリーニング後に残った原始関数の対の数、4 つの中心が同一平面にあるかどうかから 2 つの方法の計算時間を見積もり、速いほうを選びます。
           見積もりの定数はコンパイル時に決まっていて、実行時の設定では変わりません（28×28 の全 406 型ディスパッチ表とコスト包絡式の詳細は<a href="../eri-dispatch.html">二電子積分の経路選択と 28×28 ディスパッチ表</a>にあります）。</div></li>
         <li><div><strong>PH+MD 法。</strong> まず、A と B を結ぶ直線を z 軸にし、y 軸を AB と CD の両方に垂直にとった座標系に回します（全体の導出・数値例・コード生成の詳細は<a href="../phmd.html">PH+MD 法による二電子積分とコード生成</a>、基礎となる Hermite 展開は<a href="../mcmurchie-davidson.html">McMurchie–Davidson 法による分子積分と微分</a>にあります）。
@@ -437,7 +448,7 @@ K.assign(nbf * nbf, 0.0);
           どちらも PH+MD 法と Rys 求積法の両方で計算でき、Rys 求積法では θ²T での根と重みをもう 1 組使います。</div></li>
         <li><div><strong>微分を求める。</strong> ガウス関数の微分の関係 ∂/∂A<sub>x</sub> g<sub>a</sub> = 2α g<sub>a+1x</sub> − a<sub>x</sub> g<sub>a−1x</sub> を使い、
           角運動量を 1 上げたシェルと 1 下げたシェルの通常の積分から微分を組み立てます。上げたシェルと下げたシェルは軸によらないので、それぞれ 1 回だけ計算して x、y、z に振り分けます。
-          PH+MD 法には、上げた 4 つ組と下げた 4 つ組を Boys 関数を共有して 1 回で計算するコードがあります。
+          PH+MD 法には、上げた 4 つ組と下げた 4 つ組を Boys 関数を共有して 1 回で計算するコードがあります。また、少なくとも一方の側が s シェル同士の <code>(ab|ss)</code> または <code>(ss|cd)</code> の縮約 4 つ組では、4 レーン SIMD の 1 パス Hermite 微分カーネルで Boys 関数などの基底積分を原始 4 つ組あたり 1 回だけ評価して微分を直接組み立てます。
           Rys 求積法では、同じ HRR を使わない 4 中心の垂直漸化式で次数を広げた 2 次元積分の表を作り、微分を 1 回でまとめて求める方法も使います。
           4 つの中心のうち 1 つの微分は直接計算せず、並進不変性により残り 3 つの和の符号を反転して求めます。
           省く中心は、PH+MD 法などの経路では主に角運動量が最も大きい中心、1 パスの Rys 求積法では拡張後の 2 次元積分の表の大きさ（同一点の組の縮約を考慮）が最小になる中心を選びます（同点なら最大指数が大きい中心を省きます）。
@@ -454,7 +465,7 @@ K.assign(nbf * nbf, 0.0);
         <li><strong>方法の選択</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_quartet.cpp"><code>src/engine/eri_quartet.cpp</code></a> の <code>compute_quartet_with_ph_cache</code> と、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_dispatch.cpp"><code>src/engine/eri_dispatch.cpp</code></a> の <code>prefer_phmd_quartet_k</code>・<code>evaluate_rys_direct_cost_envelope</code>。</li>
         <li><strong>PH+MD 法</strong>：座標回転は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/ph_frame.hpp"><code>src/engine/ph_frame.hpp</code></a> の <code>compute_ph_rotation</code>、生成したコードは <code>src/engine/generated/md_d_kern_ph_*.cpp</code>・<code>md_f_kern_ph_*.cpp</code>（生成器は <code>tools/phmd_codegen</code>）、回転・規格化・球面調和関数への変換は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/axis_transform.cpp"><code>src/engine/axis_transform.cpp</code></a> の <code>apply_ph_transform_to_modes</code> です。</li>
         <li><strong>Rys 求積法</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct.cpp"><code>src/engine/rys_direct.cpp</code></a>、4 中心の垂直漸化式は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_internal.hpp"><code>src/engine/rys_direct_internal.hpp</code></a> の <code>build_direct_rys_axis_simd_seeded</code>・<code>build_direct_rys_axis_3idx_ket_vrr</code>、根と重みは <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_quad.cpp"><code>src/engine/rys_quad.cpp</code></a>、Wigner の D 行列は <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/wigner_so3.cpp"><code>src/engine/wigner_so3.cpp</code></a> です。</li>
-        <li><strong>微分</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>src/engine/eri_deriv.cpp</code></a>、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a>、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/derivative_shift.cpp"><code>src/engine/derivative_shift.cpp</code></a>。並進不変性で省く中心は <code>choose_derivative_dropped_center</code> で選びます。</li>
+        <li><strong>微分</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_deriv.cpp"><code>src/engine/eri_deriv.cpp</code></a>、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/eri_hermite_ss_deriv.hpp"><code>src/engine/eri_hermite_ss_deriv.hpp</code></a>（<code>(ab|ss)</code> の 1 パス Hermite 微分）、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/rys_direct_deriv.cpp"><code>src/engine/rys_direct_deriv.cpp</code></a>、<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/derivative_shift.cpp"><code>src/engine/derivative_shift.cpp</code></a>。並進不変性で省く中心は <code>choose_derivative_dropped_center</code> で選びます。</li>
         <li><strong>Schwarz の上限</strong>：<a href="https://github.com/hnakada123/libaoint/blob/main/src/schwarz.cpp"><code>src/schwarz.cpp</code></a> と <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/schwarz_diag.cpp"><code>src/engine/schwarz_diag.cpp</code></a>。</li>
       </ul>
       <p><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_reference.cpp"><code>tests/test_reference.cpp</code></a> では、4 倍精度（<code>__float128</code>）で別に実装した McMurchie–Davidson 法と、積分値と 1 次・2 次微分を比べています。中心がほぼ一直線に並ぶ場合の座標回転も確かめています。

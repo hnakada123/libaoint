@@ -204,7 +204,7 @@
           <a class="link-card" href="eri/jk.html">
             <span class="link-card-label">Two-electron integrals · Electron repulsion</span>
             <span class="link-card-title">Building the Coulomb and exchange matrices from electron repulsion integrals</span>
-            <span class="link-card-desc">Computing one shell quartet at a time and the output order, the eightfold symmetry, skipping quartets with the Schwarz bound, use in SCF, and parallelization with OpenMP.</span>
+            <span class="link-card-desc">Single-call J and K construction with <code>contract_fock</code> and quartet-by-quartet evaluation, the eightfold symmetry, density-weighted Schwarz screening (<code>ShellBlockNorms</code>), use in SCF, and parallelization with OpenMP.</span>
             <span class="link-card-more">Read →</span>
           </a>
         </li>
@@ -212,7 +212,7 @@
           <a class="link-card" href="eri/deriv1.html">
             <span class="link-card-label">Two-electron integrals · Electron repulsion · First derivatives</span>
             <span class="link-card-title">Accumulating first derivatives of electron repulsion integrals into the gradient</span>
-            <span class="link-card-desc">The 12 derivative shell sets, computing derivatives grouped by atom and translational invariance, skipping with the Schwarz bound and parallelization, and the SCF gradient.</span>
+            <span class="link-card-desc">Single-call contraction with <code>contract_2body_deriv1</code>, the 12 derivative shell sets, atom-grouped evaluation and translational invariance, density-weighted Schwarz screening and parallelization, and the SCF gradient.</span>
             <span class="link-card-more">Read →</span>
           </a>
         </li>
@@ -220,7 +220,7 @@
           <a class="link-card" href="eri/deriv2.html">
             <span class="link-card-label">Two-electron integrals · Electron repulsion · Second derivatives</span>
             <span class="link-card-title">Accumulating second derivatives of electron repulsion integrals into the Hessian</span>
-            <span class="link-card-desc">Order of the 78 shell sets, computing derivatives grouped by atom and reconstruction by translational invariance, skipping with second-derivative bounds and parallelization, and the SCF Hessian.</span>
+            <span class="link-card-desc">Single-call contraction with <code>contract_2body_deriv2</code>, order of the 78 shell sets, atom-grouped evaluation and reconstruction by translational invariance, density-weighted second-derivative screening and parallelization, and the SCF Hessian.</span>
             <span class="link-card-more">Read →</span>
           </a>
         </li>

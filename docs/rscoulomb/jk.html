@@ -55,7 +55,7 @@
         <p class="eyebrow">距離分離クーロン · 積分値</p>
         <h1>距離分離クーロン積分から長距離・短距離の交換行列を作る</h1>
         <p class="lead">距離分離ハイブリッド汎関数（CAM-B3LYP、ωB97X、HSE06 など）では、電子間のクーロン相互作用 1/r<sub>12</sub> を誤差関数で長距離部分と短距離部分に分け、それぞれ別の割合で Hartree–Fock 交換を混ぜます。
-          libaoint は、長距離の erf(ωr<sub>12</sub>)/r<sub>12</sub>、短距離の erfc(ωr<sub>12</sub>)/r<sub>12</sub>、その線形結合の 3 つの核の 4 中心積分を、<a href="../eri/jk.html">電子反発積分</a>と同じ <code class="libaoint-api">compute2</code> で計算します。
+          libaoint は、長距離の erf(ωr<sub>12</sub>)/r<sub>12</sub>、短距離の erfc(ωr<sub>12</sub>)/r<sub>12</sub>、その線形結合の 3 つの核の 4 中心積分を、<a href="../eri/jk.html">電子反発積分</a>と同じ <code class="libaoint-api">contract_fock</code> や <code class="libaoint-api">compute2</code> で計算します。
           このページでは、核とパラメータの渡し方と Schwarz の上限の注意点を説明し、H₂O / STO-3G の例で長距離・短距離の交換行列を作ります。</p>
       </div>
       <aside class="def-card" aria-label="定義">
@@ -93,7 +93,7 @@
         <li><code><span class="libaoint-api">Evaluator</span> ev(context, op, 0, 0.0, params)</code> を作り、<code class="libaoint-api">set_schwarz_bounds</code> で表を付けます。第 5 引数がパラメータです。</li>
         <li>重複しないシェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼び、<var>J</var> と <var>K</var> に足し込みます（<a href="../eri/jk.html#symmetry">電子反発積分のページの 03 節</a>）。</li>
       </ol>
-      <p>4 つ組の積分を <var>J</var> と <var>K</var> に足し込む関数は、<a href="../eri/jk.html#sample">電子反発積分のページ</a>の <code>add_jk_quartet</code> と <code>build_jk</code> をそのまま使えます。</p>
+      <p>4 つ組の積分を <var>J</var> と <var>K</var> に足し込む関数は、<a href="../eri/jk.html#sample">電子反発積分のページ</a>の <code>add_jk_quartet</code> と <code>build_jk</code> をそのまま使えます。また、1 スレッドで交換行列 <var>K</var><sub>x</sub> だけを一括で作るなら、<code>J</code> に <code>nullptr</code> を渡して <code>mixed.<span class="libaoint-api">contract_fock</span>(D.data(), nullptr, K_x.data(), ws, cutoff, &amp;dnorms)</code> を 1 回呼ぶだけで計算できます（<var>J</var> と <var>K</var> の両方を渡すこともできます）。</p>
 
       <h2 id="kernels"><span class="sec-num">02</span>3 つの核とパラメータ</h2>
       <p>誤差関数 erf と相補誤差関数 erfc = 1 − erf で、1/r を次のように分けます。</p>
@@ -148,6 +148,7 @@
         <li><strong>パラメータを変えたとき</strong>：<code class="libaoint-api">set_params</code> でパラメータを変えると、付けていた表は外れます。外れたあとの <code class="libaoint-api">compute2</code> は、<code>cutoff</code> を渡しても 4 つ組を省かずに計算します（値は正しいままです）。新しいパラメータで表を作り、付け直します。</li>
         <li><strong>C の場合</strong>：表は <code>libaoint_schwarz_create_omega(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_ERF_COULOMB</span>, 0, omega, <span class="libaoint-api">LIBAOINT_CART_NORM_STANDARD</span>)</code>、混合は <code class="libaoint-api">libaoint_schwarz_create_erfx</code> で作ります。異符号の λ、σ では NULL が返ります。
           <code class="libaoint-api">libaoint_evaluator_set_schwarz_bounds</code> は ω を設定したあとに呼びます。先に呼ぶと、ω = 0 の <code class="libaoint-api">Evaluator</code> と表が合わず、<code class="libaoint-api">LIBAOINT_ERR_INVALID_ARG</code> が返ります。</li>
+        <li><strong>密度重み付きスクリーニング（DSchwarz）</strong>：<code><span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data())</code> を <code class="libaoint-api">contract_fock</code> の第 6 引数に渡すと、シェルブロックごとの密度ノルムを使った密度重み付きスクリーニングが働きます。自前の OpenMP ループで交換行列だけを作るときも、<code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff, dnorms, false, true)</code>（<code>want_j = false, want_k = true</code>）と <code>dnorms.<span class="libaoint-api">fock_quartet_factor</span>(i, j, k, l, false, true)</code> で不要な 4 つ組をさらに省けます（<a href="../eri/jk.html#screening">電子反発積分のページの 04 節</a>）。</li>
         <li><strong>距離による減衰</strong>：上限 √(ij|ij) · √(kl|kl) は 2 つの組の自己積分の積で、組の間の距離を含みません。短距離の核では離れた組の積分が速く小さくなりますが、この減り方は判定に使われません。</li>
       </ul>
 

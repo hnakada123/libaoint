@@ -173,7 +173,7 @@
           <!-- 下段：カーネル内 SIMD データ並列 -->
           <rect x="16" y="332" width="848" height="64" rx="10" fill="#0f1d24" stroke="#253740"/>
           <text x="34" y="355" font-family="'IBM Plex Mono', monospace" font-size="11.5" font-weight="600" fill="#6fd1bf" letter-spacing="1">TIER 2 · INTRA-KERNEL SIMD（各スレッド内のベクトル演算器：Vec4d / Vec8d）</text>
-          <text x="34" y="378" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" fill="#e8efec">PH+MD 4-ket SIMD カーネル　·　Direct Rys ハイブリッド 4-ket / 4-root SIMD　·　湯川/Slater 4 レーン射影 BVP　·　核引力・ESP 4/8 電荷 SIMD</text>
+          <text x="34" y="378" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" fill="#e8efec">PH+MD 4-ket SIMD カーネル　·　Direct Rys ハイブリッド 8/4-ket / 4-root SIMD　·　湯川/Slater 4 レーン射影 BVP　·　1e・ESP 4/8 レーン SIMD</text>
         </svg>
         <figcaption><strong>図 1-1　libaoint の 2 階層並列モデルとデータ分離。</strong>上段の不変データと設定済み <code>const Evaluator</code> は全スレッドから同期なしで参照されます。中段の各ワーカースレッドは独立した <code>Workspace</code>（内部に 20 スロットの作業領域と GDSF 原始関数対キャッシュを保持）および出力配列を持つため、キャッシュラインの偽共有（False Sharing）やミューテックス競合を起こさずに下段の SIMD カーネルを駆動できます。</figcaption>
       </figure>
@@ -215,14 +215,14 @@ c++ -std=c++20 -O3 -Iinclude app_threads.cpp build/libaoint.a -pthread -o app_th
               <td>構築時に全シェルの検証、基底関数オフセット、微分用シフト殻、衝突のない 64 ビット UID を確定します（内部は <code>std::shared_ptr&lt;const …&gt;</code>）。同期なしで任意のスレッドから同時参照でき、値のコピーも軽量（参照カウントのみ）です。</td>
             </tr>
             <tr>
-              <th scope="row"><code class="libaoint-api">SchwarzBounds</code><br><code class="libaoint-api">Deriv1Screener</code><br><code class="libaoint-api">Deriv2Screener</code></th>
+              <th scope="row"><code class="libaoint-api">SchwarzBounds</code><br><code class="libaoint-api">ShellBlockNorms</code><br><code class="libaoint-api">Deriv1Screener</code><br><code class="libaoint-api">Deriv2Screener</code></th>
               <td class="acc-nw"><span class="pill pill-solid">不変・全スレッド共有</span></td>
               <td>構築後は完全に読み取り専用（内部は <code>std::shared_ptr&lt;const …&gt;</code>、記憶領域は <span class="math">O(N<sub>sh</sub><sup>2</sup>)</span>）。全ワーカースレッドからロックなしで同時に上界照会や <code>scan_bra_pair</code> を呼べます。</td>
             </tr>
             <tr>
               <th scope="row"><code>const</code> <code class="libaoint-api">Evaluator</code><br><code>const libaoint_evaluator_t*</code></th>
               <td class="acc-nw"><span class="pill pill-solid">設定後・全スレッド共有</span></td>
-              <td>並列ループに入る前に <code>set_params</code>・<code>set_precision</code>・<code>set_schwarz_bounds</code>・<code>prescale_by</code> などの設定を済ませます。設定後の <code>compute*</code>・<code>plan_deriv*_atoms</code> はすべて <code>const</code> で内部状態を一切変更せず、スレッドごとの <code class="libaoint-api">Workspace</code> と出力配列を渡して安全に同時実行できます。</td>
+              <td>並列ループに入る前に <code>set_params</code>・<code>set_precision</code>・<code>set_schwarz_bounds</code>・<code>prescale_by</code> などの設定を済ませます。設定後の <code>compute*</code>・<code>compute3c_batch</code>・<code>plan_deriv*_atoms</code>・<code>contract_fock</code>・<code>contract_2body_deriv{1,2}</code> はすべて <code>const</code> で内部状態を一切変更せず、スレッドごとの <code class="libaoint-api">Workspace</code> と出力配列を渡して安全に同時実行できます。</td>
             </tr>
             <tr>
               <th scope="row"><code class="libaoint-api">Workspace</code><br><code>libaoint_workspace_t</code></th>
@@ -273,7 +273,7 @@ c++ -std=c++20 -O3 -Iinclude app_threads.cpp build/libaoint.a -pthread -o app_th
         <p>新規コードや SCF・DF・勾配・ヘシアンの並列実装には、<code class="libaoint-api">BasisContext</code> + <code>const</code> <code class="libaoint-api">Evaluator</code> + スレッド局所 <code class="libaoint-api">Workspace</code> の組み合わせを推奨します。<code class="libaoint-api">Engine</code> のようにシェルごとの検証やハッシュ探索を毎回行う必要がなく、呼び出し側が確保した配列へ直接書き込むため余分なコピーも発生しません。</p>
 
         <h3>3.1 一電子積分行列と 3 中心 DF テンソルのブロック分割並列化</h3>
-        <p>重なり行列・運動エネルギー行列・核引力行列や 2 中心 DF 計量行列 <span class="math">(P | Q)</span> では <code class="libaoint-api">compute_matrix_block</code> を、3 中心 DF テンソル <span class="math">(P | μν)</span> では <code class="libaoint-api">compute3c_block</code> を使うと、シェルの範囲ごとに書き込み先のメモリ領域が完全に分離されるため、<strong>ロックもスレッド別の一時行列へのリダクションも一切不要</strong>で並列化できます。</p>
+        <p>重なり行列・運動エネルギー行列・核引力行列や 2 中心 DF 計量行列 <span class="math">(P | Q)</span> では <code class="libaoint-api">compute_matrix_block</code> を、3 中心 DF テンソル <span class="math">(P | μν)</span> では <code class="libaoint-api">compute3c_block</code>（または軌道対 <code>(μ, ν)</code> で並列ループを回す場合は連続補助シェル一括評価 <code class="libaoint-api">compute3c_batch</code>）を使うと、シェルの範囲ごとに書き込み先のメモリ領域が完全に分離されるため、<strong>ロックもスレッド別の一時行列へのリダクションも一切不要</strong>で並列化できます。</p>
         <div class="code-block">
           <div class="code-head"><span>C++ / OpenMP — 1 電子行列と 3 中心 DF テンソルのロックフリー並列構築</span></div>
           <pre><code>#include <span class="libaoint-api">&lt;libaoint.hpp&gt;</span>
@@ -326,7 +326,7 @@ std::vector&lt;double&gt; B(naux * nbf * nbf, 0.0);
         </div>
 
         <h3>3.2 4 中心二電子積分からの Fock 行列（J・K）並列構築</h3>
-        <p>4 中心 ERI <span class="math">(μν | λσ)</span> では、8 重置換対称性と Cauchy–Schwarz 上界 <span class="math">√(ij|ij) · √(kl|kl)</span> による早期打切りを組み合わせて並列化します。<code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff)</code> が返す降順ソート済みシェル対リストを使うと、4 重ループ全体を回すことなく有意な四重項だけを走査でき、外側の <code>bra</code> ペアループを <code>schedule(dynamic)</code> で各スレッドへ分散できます（完全な動作コードは<a href="eri/jk.html#parallel">電子反発積分ガイドの 07 節</a>を参照）。</p>
+        <p>4 中心 ERI <span class="math">(μν | λσ)</span> では、8 重置換対称性と Cauchy–Schwarz 上界 <span class="math">√(ij|ij) · √(kl|kl)</span> による早期打切りを組み合わせて並列化します（1 スレッドまたは独立タスク単位の一括縮約には <code>eri.<span class="libaoint-api">contract_fock</span>(D, J, K, ws, cutoff, &amp;dnorms)</code> も利用できます）。<code>bounds.<span class="libaoint-api">significant_pairs_d0</span>(cutoff)</code>（または <code><span class="libaoint-api">compute_shell_block_norms</span>(obs, D)</code> を渡した密度重み付き <code>DSchwarz</code> オーバーロード <code>significant_pairs_d0(cutoff, dnorms)</code>）が返す降順ソート済みシェル対リストを使うと、4 重ループ全体を回すことなく有意な四重項だけを走査でき、外側の <code>bra</code> ペアループを <code>schedule(dynamic)</code> で各スレッドへ分散できます（完全な動作コードは<a href="eri/jk.html#parallel">電子反発積分ガイドの 07 節</a>を参照）。</p>
         <div class="code-block">
           <div class="code-head"><span>C++ / OpenMP — 降順シェル対リストと早期打切りによる J・K 並列構築</span></div>
           <pre><code>const libaoint::<span class="libaoint-api">SchwarzBounds</span> bounds(obs, libaoint::<span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">0</span>);
@@ -414,7 +414,7 @@ std::vector&lt;double&gt; grad(3 * static_cast&lt;std::size_t&gt;(obs.<span clas
     }
 }</code></pre>
         </div>
-        <p>2 次微分（ヘシアン）もまったく同じ構造で、<code class="libaoint-api">SchwarzBounds</code>(..., 2)、<code class="libaoint-api">Deriv2Screener</code>(bounds, threshold, factor, /*skip_same_atom_quartets=*/true)、<code class="libaoint-api">Deriv2ScreenerScratch</code>、<code class="libaoint-api">plan_deriv2_atoms</code>、<code class="libaoint-api">compute_deriv2_atoms</code> に置き換えるだけで並列化できます（縮約式を含む完全なコードは <a href="eri/deriv1.html#screening">1 次微分ガイド</a>・<a href="eri/deriv2.html#screening">2 次微分ガイド</a>を参照）。</p>
+        <p>2 次微分（ヘシアン）もまったく同じ構造で、<code class="libaoint-api">SchwarzBounds</code>(..., 2)、<code class="libaoint-api">Deriv2Screener</code>(bounds, threshold, factor, /*skip_same_atom_quartets=*/true)、<code class="libaoint-api">Deriv2ScreenerScratch</code>、<code class="libaoint-api">plan_deriv2_atoms</code>、<code class="libaoint-api">compute_deriv2_atoms</code> に置き換えるだけで並列化できます。また、スカラー <code>factor</code> の代わりに事前計算した <code class="libaoint-api">ShellBlockNorms</code> <code>dnorms</code> を <code>Deriv{1,2}Screener</code> に渡すとシェルブロック単位の密度重み付き（<code>DSchwarz</code>）枝刈りが有効になり、1 スレッドまたはタスク単位の一括縮約には <code>eri1.<span class="libaoint-api">contract_2body_deriv1</span></code> / <code>eri2.<span class="libaoint-api">contract_2body_deriv2</span></code> も利用できます（完全なコードは <a href="eri/deriv1.html#screening">1 次微分ガイド</a>・<a href="eri/deriv2.html#screening">2 次微分ガイド</a>を参照）。</p>
 
         <h3>4.3 <code>scan_bra_pair</code> と <code>next_batch</code> の使い分け</h3>
         <ul>
@@ -511,7 +511,7 @@ proto.<span class="libaoint-api">set_precision</span>(<span class="sample-input"
         <h3>5.3 拡張一電子エンジン（<code>GridPotentialEngine</code>・<code>ThreeCenterOverlapEngine</code>）</h3>
         <p>任意グリッド点の静電ポテンシャル <code class="libaoint-api">GridPotentialEngine</code> と 3 中心重なり <code class="libaoint-api">ThreeCenterOverlapEngine</code> は、どちらも 2 種類の <code>compute</code> オーバーロードを持っています。</p>
         <ul>
-          <li><code>void <span class="libaoint-api">compute</span>(…, double* out) const</code>：呼び出し側の配列 <code>out</code> に直接書き込む <code>const</code> メソッドです。<strong>1 つのエンジンインスタンスを全スレッドで共有</strong>できます。特にグリッド静電ポテンシャルでは、数万〜数百万個のグリッド点を 256 点程度のチャンクに分割して各スレッドに割り振ると、スレッドごとの作業メモリを数 KB〜数十 KB に抑えつつ、リダクションなしで結果配列の各チャンクへ直接書き込めます（<a href="esp/potential.html#parallel">グリッド静電ポテンシャルガイドの 06 節</a>）。</li>
+          <li><code>void <span class="libaoint-api">compute</span>(…, double* out) const</code>（<code>ThreeCenterOverlapEngine</code> の <code>BasisContext</code> 添字指定版 <code>compute(ctx, i, j, k, out)</code> を含む）：呼び出し側の配列 <code>out</code> に直接書き込む <code>const</code> メソッドです。<strong>1 つのエンジンインスタンスを全スレッドで共有</strong>できます。特にグリッド静電ポテンシャルでは、数万〜数百万個のグリッド点を 256 点程度のチャンクに分割して各スレッドに割り振ると、スレッドごとの作業メモリを数 KB〜数十 KB に抑えつつ、リダクションなしで結果配列の各チャンクへ直接書き込めます（<a href="esp/potential.html#parallel">グリッド静電ポテンシャルガイドの 06 節</a>）。</li>
           <li>内部バッファへの参照を返す非 <code>const</code> の <code><span class="libaoint-api">compute</span>(…)</code>：エンジン内部の <code>storage_</code> を書き換えるため、これを使う場合は <code class="libaoint-api">Engine</code> と同様にスレッドごとにインスタンスを分けてください。</li>
         </ul>
 
@@ -607,9 +607,9 @@ size_t max_buf = 0;
               <td>4 個の ket 原始関数対を 4 レーンにパックし、Boys 関数（レイテンシの大きい <code>vgatherdpd</code> を避け、4 区間の 7 次 Chebyshev 係数を 2×2 アンパック転置＋7 段 FMA Horner 法で評価）と Stage-1 縮約を一括実行。<code>n_ket ≥ 4</code> の縮約殻では 4-ket SIMD 二部テンソルネットワーク縮約を実行。</td>
             </tr>
             <tr>
-              <th scope="row">Direct Rys 求積<br>（<code>rys_direct.cpp</code>・<code>rys_direct_deriv.cpp</code>）</th>
-              <td class="acc-mono">Vec4d (4-lane)</td>
-              <td>求積点数 <span class="math">N<sub>roots</sub></span> と実効 ket 原始対数 <span class="math">K<sub>ket</sub></span> に応じて、<strong>4-ket SIMD</strong>（縮約の深い低〜中角運動量）と <strong>4-root SIMD</strong>（非縮約・高角運動量で <span class="math">N<sub>roots</sub> ≥ 4</span> のとき 4 求積根の 2D VRR を同時進行）を動的に切り替えるハイブリッド方式。</td>
+              <th scope="row">Direct Rys 求積・1 パス Hermite<br>（<code>rys_direct*.cpp</code>・<code>eri_hermite_ss_deriv.hpp</code>）</th>
+              <td class="acc-mono">Vec4d / Vec8d<br>(4 / 8-lane)</td>
+              <td>求積点数 <span class="math">N<sub>roots</sub></span> と実効 ket 原始対数 <span class="math">K<sub>ket</sub></span> に応じて、<strong>8-ket SIMD</strong>（<span class="math">K<sub>ket</sub> ≥ 8</span>）・<strong>4-ket SIMD</strong>（縮約の深い低〜中角運動量）と <strong>4-root SIMD</strong>（<span class="math">N<sub>roots</sub> ≥ 4</span> のとき 4 求積根の 2D VRR を同時進行）を動的に切り替えるハイブリッド方式（<code>(ab|ss)</code> 1 パス Hermite 微分および非縮約 2c DF も SIMD 化）。</td>
             </tr>
             <tr>
               <th scope="row">湯川・Slater 二体コア積分<br>（<code>two_body_core.cpp</code>）</th>
@@ -617,9 +617,9 @@ size_t max_buf = 0;
               <td>4 つの原始四重項の <span class="math">G<sub>m</sub>(T, U)</span> を、同次射影座標によるループ内無除算の後退消去（<span class="math">T ≤ 30</span>）および Thomas 三重対角法で 4 レーン同時評価。</td>
             </tr>
             <tr>
-              <th scope="row">一電子核引力・グリッド静電ポテンシャル<br>（<code>md_1e_nuclear.cpp</code>・<code>grid_potential_1e.cpp</code>）</th>
+              <th scope="row">一電子積分・グリッド静電ポテンシャル<br>（<code>md_1e*.cpp</code>・<code>grid_potential_1e.cpp</code>）</th>
               <td class="acc-mono">Vec4d / Vec8d<br>(4 / 8-lane)</td>
-              <td><span class="math">R<sub>tuv</sub></span> の漸化式構造が電荷位置によらないことを利用し、点電荷（またはグリッド点）を 4 個または 8 個ずつ SIMD レーンに載せて Boys 関数と四面体 Hermite 漸化式を一括評価。0 次核引力では全電荷の <span class="math">R<sub>tuv</sub></span> を足し上げてから基底関数との縮約を 1 回だけ実行。</td>
+              <td>核引力・1 パス <code>opVop</code>・グリッド静電ポテンシャル（d0〜d2 全次数）では点電荷またはグリッド点を 8 個／4 個ずつ SIMD レーンに載せて Boys 関数と Hermite 漸化式を一括評価。重なり・運動エネルギー・電気多極子（<code>md_1e.cpp</code>）でも原始関数対を 8 レーン／4 レーンに束ねて評価。</td>
             </tr>
             <tr>
               <th scope="row">原始関数対キャッシュ探索<br>（<code>pair_cache.hpp</code>）</th>
@@ -635,6 +635,7 @@ size_t max_buf = 0;
         <ul>
           <li><strong>手元の計算機向けに最速化する（既定：<code>-DLIBAOINT_NATIVE=ON</code>）</strong>：トップレベルビルドでは既定で <code>-march=native</code> が有効になり、ビルドマシンの AVX2 + FMA（または AVX-512F / ARM64 NEON）命令セットが自動的に使われます。</li>
           <li><strong>異なる世代の CPU が混在するクラスタやパッケージ配布用にビルドする（<code>-DLIBAOINT_NATIVE=OFF</code>）</strong>：ログインノードと計算ノードで CPU 世代が異なる場合は <code>-DLIBAOINT_NATIVE=OFF</code> を指定し、必要に応じて共通ベースライン（たとえば x86-64-v3 の AVX2 + FMA なら <code>-DCMAKE_CXX_FLAGS="-mavx2 -mfma"</code>）を明示します。</li>
+          <li><strong>x86-64 で明示的に AVX-512（8 レーン <code>Vec8d</code>）を有効化する（<code>-DLIBAOINT_ENABLE_AVX512=ON</code>）</strong>：GCC / Clang では <code>-mavx512f -mavx512dq -mavx512vl</code>、MSVC x64 では <code>/arch:AVX512</code>（既定の <code>/arch:AVX2</code> の代わり）を付与し、<code>-march=native</code> を使わないクラスタビルドや Windows 環境でもネイティブ 512-bit <code>__m512d</code> カーネルを有効化できます。</li>
         </ul>
       </div>
     </section>
@@ -671,11 +672,11 @@ size_t max_buf = 0;
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/evaluator.h"><code>include/libaoint/evaluator.h</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/evaluator_matrix.cpp"><code>src/evaluator_matrix.cpp</code></a></th>
-              <td>スレッド共有 <code>const</code> <code class="libaoint-api">Evaluator</code>、スレッド局所 <code class="libaoint-api">Workspace</code>、およびブロック分割評価（<code>compute_matrix_block</code>・<code>compute3c_block</code>）</td>
+              <td>スレッド共有 <code>const</code> <code class="libaoint-api">Evaluator</code>、スレッド局所 <code class="libaoint-api">Workspace</code>、ブロック／バッチ評価（<code>compute_matrix_block</code>・<code>compute3c_block</code>・<code>compute3c_batch</code>）、および直接縮約ドライバ（<code>contract_fock</code>・<code>contract_2body_deriv{1,2}</code>）</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/schwarz.h"><code>include/libaoint/schwarz.h</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/quartet_screener.cpp"><code>src/quartet_screener.cpp</code></a></th>
-              <td><span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> メモリの不変 <code class="libaoint-api">SchwarzBounds</code>・<code class="libaoint-api">Deriv1Screener</code>・<code class="libaoint-api">Deriv2Screener</code> とスレッド局所行走査スクラッチ</td>
+              <td><span class="math">O(N<sub>sh</sub><sup>2</sup>)</span> メモリの不変 <code class="libaoint-api">SchwarzBounds</code>・<code class="libaoint-api">ShellBlockNorms</code>（<code>compute_shell_block_norms</code>）・<code class="libaoint-api">Deriv1Screener</code>・<code class="libaoint-api">Deriv2Screener</code> とスレッド局所行走査スクラッチ</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/engine_scratch.hpp"><code>src/engine/engine_scratch.hpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/pair_cache.hpp"><code>pair_cache.hpp</code></a></th>

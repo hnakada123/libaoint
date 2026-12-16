@@ -159,7 +159,7 @@
                 <td>Visual Studio MSVC x64（<code>cl.exe</code>）</td>
                 <td class="acc-mono">aoint.lib（/MD）</td>
                 <td>非推奨（静的 <code>aoint.lib</code> を使用）</td>
-                <td><code>/arch:AVX2</code>（x64 環境）</td>
+                <td><code>/arch:AVX2</code>（x64；<code>LIBAOINT_ENABLE_AVX512=ON</code> で <code>/arch:AVX512</code>）</td>
               </tr>
             </tbody>
           </table>
@@ -393,7 +393,12 @@ my_scf: main.cpp
             <tr>
               <th scope="row"><code>LIBAOINT_NATIVE</code></th>
               <td class="acc-mono">ON / OFF</td>
-              <td><code>ON</code> のとき、GCC / Clang では <code>-march=native</code>（AVX2+FMA / AVX-512F / ARM64 NEON）、x64 MSVC では <code>/arch:AVX2</code> を付与します。異なる CPU 世代へバイナリを配布するときは <code>OFF</code> にします。</td>
+              <td><code>ON</code> のとき、GCC / Clang では <code>-march=native</code>（AVX2+FMA / AVX-512F / ARM64 NEON）、x64 MSVC では <code>/arch:AVX2</code>（<code>LIBAOINT_ENABLE_AVX512=ON</code> のときは <code>/arch:AVX512</code>）を付与します。異なる CPU 世代へバイナリを配布するときは <code>OFF</code> にします。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_ENABLE_AVX512</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td><code>ON</code> のとき、x86-64 環境の GCC / Clang で <code>-mavx512f -mavx512dq -mavx512vl</code>、MSVC x64 で <code>/arch:AVX512</code> を付与し、ネイティブ 8 レーン <code>Vec8d</code>（<code>__m512d</code>）SIMD カーネルを明示的に有効化します。</td>
             </tr>
             <tr>
               <th scope="row"><code>LIBAOINT_DATADIR</code></th>
@@ -418,7 +423,7 @@ my_scf: main.cpp
             <tr>
               <th scope="row"><code>LIBAOINT_BUILD_BENCHMARKS</code></th>
               <td class="acc-mono">OFF / OFF</td>
-              <td><code>benchmarks/</code> の 4 倍精度検証（<code>accuracy_q128</code>）をビルドします（要 <code>libquadmath</code>）。</td>
+              <td><code>benchmarks/</code> の 4 倍精度検証（<code>accuracy_q128</code>、および静的ビルド時の <code>accuracy_cause</code>・<code>accuracy_q128_rys_override</code>）をビルドします（要 <code>libquadmath</code>）。</td>
             </tr>
             <tr>
               <th scope="row"><code>LIBAOINT_ENABLE_HARDENING</code></th>
@@ -458,7 +463,8 @@ cmake -S . -B build-shared -G Ninja \
   -DLIBAOINT_BUILD_EXAMPLES=OFF
 cmake --build build-shared -j
 
-# (C) ログインノードと計算ノードの CPU 世代が異なるスパコン・クラスタ環境向け（x86-64 AVX2+FMA 固定）
+# (C) ログインノードと計算ノードの CPU 世代が異なるスパコン・クラスタ環境向け
+#     （x86-64 AVX2+FMA 固定；AVX-512 対応ノードなら -DLIBAOINT_ENABLE_AVX512=ON を指定）
 cmake -S . -B build-cluster -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DLIBAOINT_NATIVE=OFF \

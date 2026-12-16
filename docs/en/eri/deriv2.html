@@ -55,8 +55,8 @@
         <p class="eyebrow">Electron repulsion integrals · Second derivatives</p>
         <h1>Accumulating second derivatives of electron repulsion integrals into the Hessian</h1>
         <p class="lead">The energy Hessian (the second derivatives with respect to nuclear coordinates) used for vibrational frequency analysis and other purposes contains a term in which the second derivatives of electron repulsion integrals are contracted with a coefficient Γ.
-          Each quartet has 78 shell sets, so it pays to compute them grouped by atom and to reduce their number with translational invariance.
-          Following the same workflow as the <a href="deriv1.html">first-derivative page</a>, this page explains the order of the second-derivative shell sets, the computation grouped by atom, and skipping with bounds and parallelization, using H₂O / STO-3G as an example (for the theory of assembling the second derivatives and the internal implementation, see <a href="../eri-derivatives.html#second-derivatives">First and second derivatives of two-electron integrals (Section 06)</a>).</p>
+          Each quartet has 78 shell sets, so it pays either to contract directly into the Hessian in one call with <code class="libaoint-api">contract_2body_deriv2</code> or to compute them grouped by atom and reduce their number with translational invariance.
+          Following the same workflow as the <a href="deriv1.html">first-derivative page</a>, this page explains the order of the second-derivative shell sets, the computation grouped by atom, and skipping with density-weighted bounds and parallelization, using H₂O / STO-3G as an example (for the theory of assembling the second derivatives and the internal implementation, see <a href="../eri-derivatives.html#second-derivatives">First and second derivatives of two-electron integrals (Section 06)</a>).</p>
       </div>
       <aside class="def-card" aria-label="Definition">
         <p class="eyebrow">DEFINITION</p>
@@ -92,6 +92,10 @@
         <li>Loop over only the shell quartets that are unique under the eightfold symmetry (<a href="jk.html#symmetry">the integral-values page</a>).</li>
         <li>For each quartet, compute the second-derivative shell sets, contract them with the coefficient ½Γ and the degeneracy factor deg, and add the result to the element for the pair of atoms to which the two differentiated coordinates belong.</li>
       </ol>
+      <p>To evaluate the nuclear Hessian of <var>E</var><sub>2e</sub>(<var>D</var>) = ½ Σ<sub>μν</sub> <var>D</var><sub>μν</sub> [<code>j_scale</code> · <var>J</var><sub>μν</sub>(<var>D</var>) − <code>k_scale</code> · <var>K</var><sub>μν</sub>(<var>D</var>)] for a single density matrix <var>D</var> on one thread, <code class="libaoint-api">contract_2body_deriv2</code> performs the entire contraction (including eightfold symmetry, translational invariance, and density-weighted Schwarz screening) in one call. For closed-shell RHF ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>), pass <code>j_scale = 1.0</code> and <code>k_scale = 0.5</code>.</p>
+      <pre><code>const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
+eri2.<span class="libaoint-api">contract_2body_deriv2</span>(D.data(), hess.data(), ws, 1.0, 0.5, threshold, &amp;dnorms);</code></pre>
+      <p>When contracting against multiple density matrices (such as UHF) or running caller-managed OpenMP loops, use <code class="libaoint-api">plan_deriv2_atoms</code> and <code class="libaoint-api">compute_deriv2_atoms</code> as described below.</p>
 
       <p>The method used to compute the derivatives is described in <a href="jk.html#algorithm">“Algorithm” on the integral-values page</a>.</p>
       <h2 id="layout"><span class="sec-num">02</span>Second-derivative shell sets</h2>
@@ -418,33 +422,29 @@ max |Hessian - finite difference of gradient| = 1.5e-09</code></pre>
           <tr>
             <th scope="row">(AA|AA)</th>
             <td>Excluded automatically</td>
-            <td>Excluded only when the fourth argument, <code>skip_same_atom_quartets</code>, is <code>true</code> (the default is <code>false</code>)</td>
+            <td>Excluded only when <code>skip_same_atom_quartets</code> (the fourth argument of the scalar-bound constructor, or sixth argument of the DSchwarz constructor) is <code>true</code> (the default is <code>false</code>)</td>
           </tr>
         </tbody>
       </table>
       </div>
       <dl class="args">
-        <dt><code><span class="libaoint-api">Deriv2Screener</span> screener(bounds, threshold, factor, true)</code></dt>
-        <dd>Enumerates only the quartets whose second-derivative bound × <code>factor</code> can reach <code>threshold</code> or more. As with first derivatives, <code>factor</code> is the bound on ½Γ, 0.75 max|<var>D</var>|².
-          In a Hessian with respect to nuclear coordinates the contribution of (AA|AA) is zero, so set the fourth argument to <code>true</code> to exclude them.</dd>
+        <dt><code><span class="libaoint-api">Deriv2Screener</span> screener(bounds, threshold, dnorms, 1.0, 0.5, true)</code> (or <code><span class="libaoint-api">Deriv2Screener</span>(bounds, threshold, factor, true)</code>)</dt>
+        <dd>Enumerates only the quartets whose density-weighted second-derivative bound can reach <code>threshold</code> or more. Passing <code><span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data())</code> (with <code>j_scale = 1.0, k_scale = 0.5</code> for closed-shell RHF) weights each quartet tightly by its L1 contraction bound <code>dnorms.<span class="libaoint-api">energy_quartet_factor</span>(i, j, k, l, 1.0, 0.5)</code> (DSchwarz); the global scalar-bound <code>factor</code> constructor is also available for multi-density cases such as UHF.
+          In a Hessian with respect to nuclear coordinates the contribution of (AA|AA) is zero, so set <code>skip_same_atom_quartets</code> to <code>true</code> to exclude them.</dd>
 
         <dt><code>screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row)</code></dt>
         <dd>Returns the quartets kept in combination with the shell pair ij as a sequence of <code class="libaoint-api">Deriv2QuartetCandidate</code> (<code>i</code>, <code>j</code>, <code>k</code>, <code>l</code> and the bound <code>bound</code>).
           It can be called from several threads at the same time if each thread has its own <code class="libaoint-api">Deriv2ScreenerScratch</code> and <code>row</code>.</dd>
 
-        <dt><code>eri2.<span class="libaoint-api">plan_deriv2_atoms</span>(i, j, k, l, &amp;bounds, threshold, factor)</code></dt>
-        <dd>Skips the pairs (p, q) whose bound × <code>factor</code> is below <code>threshold</code>. The bound is the sum, over the centers that belong to the groups, of “second-derivative bound of the bra pair × √(kl|kl)” when both differentiations act on the bra pair,
+        <dt><code>eri2.<span class="libaoint-api">plan_deriv2_atoms</span>(i, j, k, l, &amp;bounds, threshold, qfactor)</code></dt>
+        <dd>Skips the pairs (p, q) whose bound × <code>qfactor</code> (<code>dnorms.<span class="libaoint-api">energy_quartet_factor</span>(i, j, k, l, 1.0, 0.5)</code> or scalar <code>factor</code>) is below <code>threshold</code>. The bound is the sum, over the centers that belong to the groups, of “second-derivative bound of the bra pair × √(kl|kl)” when both differentiations act on the bra pair,
           “√(ij|ij) × second-derivative bound of the ket pair” when both act on the ket pair, and “the product of the first-derivative bounds” when one acts on each.
           Because the values of the omitted group are obtained from the sum of the remaining pairs, the pairs to skip are chosen so that this error also stays below threshold.</dd>
       </dl>
-      <p>The following example computes the Hessian by dividing the shell-pair indices among threads with OpenMP (compile with <code>-fopenmp</code>). <code>add_quartet_hessian</code> is the function from the sample code.</p>
+      <p>The following example computes the Hessian by dividing the shell-pair indices among threads with OpenMP and the <code class="libaoint-api">ShellBlockNorms</code> DSchwarz screener (compile with <code>-fopenmp</code>). <code>add_quartet_hessian</code> is the function from the sample code.</p>
       <pre><code>const <span class="libaoint-api">SchwarzBounds</span> bounds(context, <span class="libaoint-api">Operator::coulomb</span>, 2);    // build bounds up to second derivatives
-double dmax = 0.0;
-for (double x : D) {
-    dmax = std::max(dmax, std::fabs(x));
-}
-const double factor = 0.75 * dmax * dmax;              // bound on the absolute value of the coefficient ½Γ
-const <span class="libaoint-api">Deriv2Screener</span> screener(bounds, threshold, factor, true);    // true: exclude (AA|AA)
+const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
+const <span class="libaoint-api">Deriv2Screener</span> screener(bounds, threshold, dnorms, 1.0, 0.5, /*skip_same_atom_quartets=*/true);
 hess.assign(ncoord * ncoord, 0.0);
 #pragma omp parallel
 {
@@ -457,8 +457,9 @@ hess.assign(ncoord * ncoord, 0.0);
     for (std::size_t ij = 0; ij &lt; screener.<span class="libaoint-api">num_bra_pairs</span>(); ++ij) {
         screener.<span class="libaoint-api">scan_bra_pair</span>(ij, scratch, row);        // quartets kept in combination with the pair ij
         for (const <span class="libaoint-api">Deriv2QuartetCandidate</span>&amp; c : row) {
+            const double qfac = dnorms.<span class="libaoint-api">energy_quartet_factor</span>(c.i, c.j, c.k, c.l, 1.0, 0.5);
             const <span class="libaoint-api">QuartetAtomHessianPlan</span> plan = eri2.<span class="libaoint-api">plan_deriv2_atoms</span>(
-                c.i, c.j, c.k, c.l, &amp;bounds, threshold, factor);
+                c.i, c.j, c.k, c.l, &amp;bounds, threshold, qfac);
             add_quartet_hessian(eri2, c.i, c.j, c.k, c.l, plan, D, buf, ws, h);
         }
     }

@@ -91,8 +91,9 @@ cmake --build build --target libaoint --parallel</code></pre>
       <h2 id="api"><span class="sec-num">02</span>Choose an API</h2>
       <p>Three-center overlap integrals are computed with a dedicated engine, <code class="libaoint-api">ThreeCenterOverlapEngine</code>.
         It is a libaoint-specific extension that libint2 does not have, and it corresponds to <code>int3c1e</code> in PySCF.
-        <code class="libaoint-api">BasisContext</code>, <code class="libaoint-api">Evaluator</code>, and <code class="libaoint-api">compute_matrix</code>, which are used for the overlap matrix,
-        do not support three-center overlaps. To get the integrals for a whole molecule, call <code class="libaoint-api">compute</code> for each shell triplet and assemble the results (<a href="overlap-3c/h2-tensor.html">Example 2</a>).
+        <code class="libaoint-api">Evaluator</code> and <code class="libaoint-api">compute_matrix</code> do not compute three-center overlaps, whereas
+        <code class="libaoint-api">ThreeCenterOverlapEngine::compute</code> provides fast index-based overloads taking pre-validated <code class="libaoint-api">BasisContext</code> objects as well as <code class="libaoint-api">Shell</code> objects.
+        To get the integrals for a whole molecule, call <code class="libaoint-api">compute</code> for each shell triplet and assemble the results (<a href="overlap-3c/h2-tensor.html">Example 2</a>).
         Use one of the following two, depending on the calling language.</p>
       <div class="choice-grid">
         <section class="choice is-recommended" aria-labelledby="choice-a">
@@ -108,8 +109,9 @@ cmake --build build --target libaoint --parallel</code></pre>
           <p>Writes the integrals, in the same order as (A), into an array allocated by the caller.</p>
         </section>
       </div>
-      <p>The core of (A) is as follows. For <code class="sample-input">a</code>, <code class="sample-input">b</code>, and <code class="sample-input">c</code>, pass
-        <code class="libaoint-api">Shell</code> objects. Shells taken from a <code class="libaoint-api">BasisSet</code> also work. See the <a href="#examples">examples</a> for how to create them.</p>
+      <p>The core of (A) is as follows. For <code class="sample-input">a</code>, <code class="sample-input">b</code>, and <code class="sample-input">c</code>, you can pass
+        <code class="libaoint-api">Shell</code> objects (including shells from a <code class="libaoint-api">BasisSet</code>), or pass <code class="libaoint-api">BasisContext</code> objects and shell indices into a caller-owned buffer <code>out</code> via
+        <code>engine.<span class="libaoint-api">compute</span>(ctx, i, j, k, out)</code> or <code>engine.<span class="libaoint-api">compute</span>(ctx1, i, ctx2, j, ctx3, k, out)</code>. See the <a href="#examples">examples</a> for how to create them.</p>
       <div class="code-key" role="group" aria-label="Code legend">
         <span class="libaoint-api">libaoint API</span>
         <span class="sample-input">input data</span>
@@ -207,7 +209,7 @@ const double value = buf[0][(i * nb + j) * nc + k];   // component i of a, j of 
           (n<sub>a</sub> = <code>a.<span class="libaoint-api">size</span>()</code> and so on are the numbers of components of the shells).
           The integral for component i of a, j of b, and k of c is <code>[d][(i * n<sub>b</sub> + j) * n<sub>c</sub> + k]</code>.</li>
         <li>The returned arrays are owned by the engine and are overwritten by the next call to <code class="libaoint-api">compute</code> on the same engine. Copy the values if you need to keep them.</li>
-        <li>There is also <code>engine.<span class="libaoint-api">compute</span>(a, b, c, out)</code>, which writes directly into the caller's array.
+        <li>There are also <code>const</code> member overloads that write directly into the caller's array: <code>engine.<span class="libaoint-api">compute</span>(a, b, c, out)</code>, <code>engine.<span class="libaoint-api">compute</span>(ctx, i, j, k, out)</code>, and <code>engine.<span class="libaoint-api">compute</span>(ctx1, i, ctx2, j, ctx3, k, out)</code> (the <code class="libaoint-api">BasisContext</code> overloads avoid per-call shell validation and copying).
           The layout is <code>out[d * (n<sub>a</sub> n<sub>b</sub> n<sub>c</sub>) + (i * n<sub>b</sub> + j) * n<sub>c</sub> + k]</code>, and
           <code>out</code> must have a length of at least <code>engine.<span class="libaoint-api">nderiv_sets</span>()</code> × n<sub>a</sub> n<sub>b</sub> n<sub>c</sub>.</li>
         <li>The order of components within a shell is the same as for overlap integrals: CCA order for Cartesian shells and, by default, m = −ℓ, …, +ℓ for real spherical harmonic shells.</li>
@@ -288,7 +290,7 @@ const double value = buf[0][(i * nb + j) * nc + k];   // component i of a, j of 
         c (γ = 0.5 bohr<sup>−2</sup>) at their midpoint. In this case G coincides with the center of c, and the exponential factor is exp(−½).
         Multiplying by the normalization factors gives ⟨ab | c⟩ = 8/(5√5) · π<sup>−3/4</sup> · exp(−½) ≈ 0.1839184656 (<a href="overlap-3c/basic.html#result">derivation</a>).</p>
       <p>The implementation is in <a href="https://github.com/hnakada123/libaoint/blob/main/src/engine/overlap_3c.cpp"><code>src/engine/overlap_3c.cpp</code></a>.
-        The recurrence relations above are in <code>compute_overlap_3c_1d</code>, and the loops over primitives and the derivatives are in <code>compute_overlap_3c_cartesian</code>.
+        <code>compute_overlap_3c</code> (or <code>compute_overlap_3c_validated</code> for pre-validated shells) dispatches across the one-dimensional recurrence <code>compute_overlap_3c_1d_flat</code>, the closed-form <code>(s|s|s)</code> kernel <code>compute_overlap_3c_sss</code>, the SIMD s-shell path <code>compute_overlap_3c_uvs_xl_d0</code>, and the general evaluators <code>compute_overlap_3c_active_xl_d0</code>, <code>compute_overlap_3c_active_xl_d1</code>, and <code>compute_overlap_3c_active_xl_d2</code> (which transform only the 1, 6, or 21 active translational-invariance sets into the target spherical or Cartesian basis before reconstructing the remaining omitted sets in the output space).
         The public API, <code class="libaoint-api">ThreeCenterOverlapEngine</code>, is in
         <a href="https://github.com/hnakada123/libaoint/blob/main/src/overlap_3c.cpp"><code>src/overlap_3c.cpp</code></a>.
         <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_extensions.cpp"><code>tests/test_extensions.cpp</code></a> checks the results against
@@ -299,7 +301,7 @@ const double value = buf[0][(i * nb + j) * nc + k];   // component i of a, j of 
         <li>The overlap matrix of the auxiliary basis, <var>S</var><sub>PQ</sub> = ⟨φ<sub>P</sub> | φ<sub>Q</sub>⟩, can be computed
           from the <code class="libaoint-api">BasisSet</code> of the auxiliary basis by the method of the <a href="overlap.html">overlap integral guide</a>.
           In overlap-metric density fitting, the expansion coefficients are obtained from this <var>S</var> and <var>T</var> (<a href="overlap-3c/h2-tensor.html#fitting">Example 2</a>).</li>
-        <li>Three-center integrals over a two-electron operator, such as the three-center electron repulsion integral (P | 1/r₁₂ | μν), can be computed with <code class="libaoint-api">Engine</code> (<a href="index.html#two-electron">list of two-electron integrals</a>).</li>
+        <li>Three-center integrals over a two-electron operator, such as the three-center electron repulsion integral (P | 1/r₁₂ | μν), can be computed with <code class="libaoint-api">Evaluator</code> (<code class="libaoint-api">compute3c</code>, <code class="libaoint-api">compute3c_batch</code>, <code class="libaoint-api">compute3c_block</code>) as well as <code class="libaoint-api">Engine</code> (<a href="index.html#two-electron">list of two-electron integrals</a>).</li>
         <li>The other integrals that libaoint can compute are listed on the <a href="index.html#integrals">home page</a>.</li>
       </ul>
 

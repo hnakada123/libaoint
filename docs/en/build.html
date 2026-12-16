@@ -159,7 +159,7 @@
                 <td>Visual Studio MSVC x64 (<code>cl.exe</code>)</td>
                 <td class="acc-mono">aoint.lib (/MD)</td>
                 <td>Not recommended (use static <code>aoint.lib</code>)</td>
-                <td><code>/arch:AVX2</code> (x64)</td>
+                <td><code>/arch:AVX2</code> (x64; <code>/arch:AVX512</code> with <code>LIBAOINT_ENABLE_AVX512=ON</code>)</td>
               </tr>
             </tbody>
           </table>
@@ -393,7 +393,12 @@ my_scf: main.cpp
             <tr>
               <th scope="row"><code>LIBAOINT_NATIVE</code></th>
               <td class="acc-mono">ON / OFF</td>
-              <td>When <code>ON</code>, enables <code>-march=native</code> on GCC / Clang (AVX2+FMA / AVX-512F / ARM64 NEON) and <code>/arch:AVX2</code> on x64 MSVC. Set to <code>OFF</code> when distributing binaries to machines of a different CPU generation.</td>
+              <td>When <code>ON</code>, enables <code>-march=native</code> on GCC / Clang (AVX2+FMA / AVX-512F / ARM64 NEON) and <code>/arch:AVX2</code> on x64 MSVC (or <code>/arch:AVX512</code> when <code>LIBAOINT_ENABLE_AVX512=ON</code>). Set to <code>OFF</code> when distributing binaries to machines of a different CPU generation.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_ENABLE_AVX512</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td>When <code>ON</code> on x86-64, passes <code>-mavx512f -mavx512dq -mavx512vl</code> on GCC / Clang and <code>/arch:AVX512</code> on MSVC x64, explicitly activating native 8-lane <code>Vec8d</code> (<code>__m512d</code>) SIMD kernels.</td>
             </tr>
             <tr>
               <th scope="row"><code>LIBAOINT_DATADIR</code></th>
@@ -418,7 +423,7 @@ my_scf: main.cpp
             <tr>
               <th scope="row"><code>LIBAOINT_BUILD_BENCHMARKS</code></th>
               <td class="acc-mono">OFF / OFF</td>
-              <td>Builds the quadruple-precision verification (<code>accuracy_q128</code>) in <code>benchmarks/</code> (requires <code>libquadmath</code>).</td>
+              <td>Builds the quadruple-precision verification targets (<code>accuracy_q128</code>, plus <code>accuracy_cause</code> and <code>accuracy_q128_rys_override</code> in static builds) in <code>benchmarks/</code> (requires <code>libquadmath</code>).</td>
             </tr>
             <tr>
               <th scope="row"><code>LIBAOINT_ENABLE_HARDENING</code></th>
@@ -458,7 +463,8 @@ cmake -S . -B build-shared -G Ninja \
   -DLIBAOINT_BUILD_EXAMPLES=OFF
 cmake --build build-shared -j
 
-# (C) Supercomputers / clusters where login and compute nodes have different CPU generations (x86-64 AVX2+FMA)
+# (C) Supercomputers / clusters where login and compute nodes have different CPU generations
+#     (x86-64 AVX2+FMA; pass -DLIBAOINT_ENABLE_AVX512=ON for AVX-512 compute nodes)
 cmake -S . -B build-cluster -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DLIBAOINT_NATIVE=OFF \
