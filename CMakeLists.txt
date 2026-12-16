@@ -83,6 +83,9 @@ message(STATUS "libaoint: default basis data path = ${LIBAOINT_DATADIR_EFFECTIVE
 # Probe compiler / linker capabilities once
 # --------------------------------------------------------------------------
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    check_cxx_compiler_flag(-fno-slp-vectorize LIBAOINT_HAVE_NO_SLP_VECTORIZE)
+  endif()
   if(LIBAOINT_NATIVE)
     check_cxx_compiler_flag(-march=native LIBAOINT_HAVE_MARCH_NATIVE)
   endif()
@@ -198,6 +201,12 @@ set_target_properties(libaoint_generated_obj PROPERTIES
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   # Large auto-generated PH+MD kernel shards are expensive under LTO / debug info.
   target_compile_options(libaoint_generated_obj PRIVATE -fno-lto -g0)
+  if(LIBAOINT_HAVE_NO_SLP_VECTORIZE)
+    # Generated PH+MD kernels are already explicitly vectorized via PhmdSimd,
+    # and LLVM's SLP vectorizer miscompiles or crashes on horizontal reductions
+    # over the portable scalar Vec4d fallback (`LIBAOINT_NATIVE=OFF`).
+    target_compile_options(libaoint_generated_obj PRIVATE -fno-slp-vectorize)
+  endif()
   string(TOUPPER "${CMAKE_BUILD_TYPE}" _libaoint_cfg_upper)
   set(_libaoint_active_cxx_flags "${CMAKE_CXX_FLAGS}")
   if(_libaoint_cfg_upper AND DEFINED CMAKE_CXX_FLAGS_${_libaoint_cfg_upper})
