@@ -2,7 +2,7 @@
 //
 // `Evaluator` quartet screening hooks and translational-invariance error-budget
 // selection over `SchwarzBounds` (`check_schwarz_cutoff_2body`,
-// `apply_deriv1_bound_screening`, `apply_deriv2_bound_screening`).
+// `apply_deriv1_bound_screening_2body`, `apply_deriv2_bound_screening`).
 
 #include "schwarz_internal.hpp"
 
@@ -12,6 +12,57 @@
 #include <cstdint>
 
 namespace libaoint::detail {
+
+namespace {
+
+bool resolve_2body_sides(
+    const SchwarzBounds& bounds,
+    BraKet braket,
+    int s0, int s1, int s2, int s3,
+    SchwarzBounds::Impl::SideView& bra_out,
+    SchwarzBounds::Impl::SideView& ket_out) noexcept
+{
+    const auto& b = bounds.impl();
+    const int nsh = bounds.nshells();
+    const int naux = bounds.aux_nshells();
+    const auto valid_main = [nsh](int s) noexcept { return s >= 0 && s < nsh; };
+    const auto valid_aux = [naux](int s) noexcept { return s >= 0 && s < naux; };
+
+    switch (braket) {
+    case BraKet::xx_xx:
+        if (!valid_main(s0) || !valid_main(s1) || !valid_main(s2) || !valid_main(s3)) {
+            return false;
+        }
+        bra_out = b.pair_side_unchecked(s0, s1);
+        ket_out = b.pair_side_unchecked(s2, s3);
+        return true;
+    case BraKet::xs_xx:
+        if (!bounds.has_aux() || !valid_aux(s0) || !valid_main(s2) || !valid_main(s3)) {
+            return false;
+        }
+        bra_out = b.aux_side_unchecked(s0);
+        ket_out = b.pair_side_unchecked(s2, s3);
+        return true;
+    case BraKet::xx_xs:
+        if (!bounds.has_aux() || !valid_main(s0) || !valid_main(s1) || !valid_aux(s2)) {
+            return false;
+        }
+        bra_out = b.pair_side_unchecked(s0, s1);
+        ket_out = b.aux_side_unchecked(s2);
+        return true;
+    case BraKet::xs_xs:
+        if (!bounds.has_aux() || !valid_aux(s0) || !valid_aux(s2)) {
+            return false;
+        }
+        bra_out = b.aux_side_unchecked(s0);
+        ket_out = b.aux_side_unchecked(s2);
+        return true;
+    default:
+        return false;
+    }
+}
+
+}  // namespace
 
 bool check_schwarz_cutoff_2body(
     const SchwarzBounds* bounds,
@@ -23,108 +74,38 @@ bool check_schwarz_cutoff_2body(
 {
     if (bounds == nullptr || !(cutoff > 0.0)) return true;
     if (!(abs_prescale > 0.0)) return false;
-    const auto& b = bounds->impl();
-    const int nsh = bounds->nshells();
-    const int naux = bounds->aux_nshells();
-    auto valid_main = [nsh](int s) noexcept { return s >= 0 && s < nsh; };
-    auto valid_aux = [naux](int s) noexcept { return s >= 0 && s < naux; };
 
-    auto eval_4c = [&](int i, int j, int k, int l) noexcept {
-        if (!valid_main(i) || !valid_main(j) || !valid_main(k) || !valid_main(l)) return true;
-        const std::size_t ij = b.tri_index(i, j);
-        const std::size_t kl = b.tri_index(k, l);
-        if (deriv_order == 0) {
-            return (b.pairs_sqrt_d0[ij] * b.pairs_sqrt_d0[kl]) * abs_prescale >= cutoff;
-        }
-        if (deriv_order == 1 && bounds->has_deriv1()) {
-            const double bnd = std::max(
-                b.pair_max_sqrt_d1[ij] * b.pairs_sqrt_d0[kl],
-                b.pairs_sqrt_d0[ij] * b.pair_max_sqrt_d1[kl]);
-            return bnd * abs_prescale >= cutoff;
-        }
-        if (deriv_order == 2 && bounds->has_deriv2()) {
-            const double bnd = std::max({
-                b.pair_max_sqrt_d2[ij] * b.pairs_sqrt_d0[kl],
-                b.pair_max_sqrt_d1[ij] * b.pair_max_sqrt_d1[kl],
-                b.pairs_sqrt_d0[ij] * b.pair_max_sqrt_d2[kl],
-            });
-            return bnd * abs_prescale >= cutoff;
-        }
+    SchwarzBounds::Impl::SideView bra, ket;
+    if (!resolve_2body_sides(*bounds, braket, s0, s1, s2, s3, bra, ket)) {
         return true;
-    };
-
-    auto eval_3c = [&](int p_aux, int i, int j) noexcept {
-        if (!bounds->has_aux() || !valid_aux(p_aux) || !valid_main(i) || !valid_main(j)) {
-            return true;
-        }
-        const auto sp = static_cast<std::size_t>(p_aux);
-        const std::size_t ij = b.tri_index(i, j);
-        if (deriv_order == 0) {
-            return (b.aux_sqrt_d0[sp] * b.pairs_sqrt_d0[ij]) * abs_prescale >= cutoff;
-        }
-        if (deriv_order == 1 && bounds->has_deriv1() && bounds->has_aux_deriv1()) {
-            const double bnd = std::max(
-                b.aux_max_sqrt_d1[sp] * b.pairs_sqrt_d0[ij],
-                b.aux_sqrt_d0[sp] * b.pair_max_sqrt_d1[ij]);
-            return bnd * abs_prescale >= cutoff;
-        }
-        if (deriv_order == 2 && bounds->has_deriv2() && bounds->has_aux_deriv2()) {
-            const double bnd = std::max({
-                b.aux_max_sqrt_d2[sp] * b.pairs_sqrt_d0[ij],
-                b.aux_max_sqrt_d1[sp] * b.pair_max_sqrt_d1[ij],
-                b.aux_sqrt_d0[sp] * b.pair_max_sqrt_d2[ij],
-            });
-            return bnd * abs_prescale >= cutoff;
-        }
-        return true;
-    };
-
-    auto eval_2c = [&](int p_aux, int q_aux) noexcept {
-        if (!bounds->has_aux() || !valid_aux(p_aux) || !valid_aux(q_aux)) return true;
-        const auto sp = static_cast<std::size_t>(p_aux);
-        const auto sq = static_cast<std::size_t>(q_aux);
-        if (deriv_order == 0) {
-            return (b.aux_sqrt_d0[sp] * b.aux_sqrt_d0[sq]) * abs_prescale >= cutoff;
-        }
-        if (deriv_order == 1 && bounds->has_aux_deriv1()) {
-            const double bnd = std::max(
-                b.aux_max_sqrt_d1[sp] * b.aux_sqrt_d0[sq],
-                b.aux_sqrt_d0[sp] * b.aux_max_sqrt_d1[sq]);
-            return bnd * abs_prescale >= cutoff;
-        }
-        if (deriv_order == 2 && bounds->has_aux_deriv2()) {
-            const double bnd = std::max({
-                b.aux_max_sqrt_d2[sp] * b.aux_sqrt_d0[sq],
-                b.aux_max_sqrt_d1[sp] * b.aux_max_sqrt_d1[sq],
-                b.aux_sqrt_d0[sp] * b.aux_max_sqrt_d2[sq],
-            });
-            return bnd * abs_prescale >= cutoff;
-        }
-        return true;
-    };
-
-    switch (braket) {
-    case BraKet::xx_xx: return eval_4c(s0, s1, s2, s3);
-    case BraKet::xs_xx: return eval_3c(s0, s2, s3);
-    case BraKet::xx_xs: return eval_3c(s2, s0, s1);
-    case BraKet::xs_xs: return eval_2c(s0, s2);
-    default:            return true;
     }
+    if (deriv_order == 0) {
+        return SchwarzBounds::Impl::bilinear_d0(bra, ket) * abs_prescale >= cutoff;
+    }
+    if (deriv_order == 1 && bra.has_d1 && ket.has_d1) {
+        return SchwarzBounds::Impl::bilinear_max_d1(bra, ket) * abs_prescale >= cutoff;
+    }
+    if (deriv_order == 2 && bra.has_d2 && ket.has_d2) {
+        return SchwarzBounds::Impl::bilinear_max_d2(bra, ket) * abs_prescale >= cutoff;
+    }
+    return true;
 }
 
-void apply_deriv1_bound_screening(
+void apply_deriv1_bound_screening_2body(
     const SchwarzBounds& bounds,
+    BraKet braket,
     int i, int j, int k, int l,
     double threshold,
     double density_factor,
     QuartetAtomPlan& plan) noexcept
 {
-    if (!bounds.has_deriv1() || plan.group_count <= 1 || plan.group_count > 4 ||
+    if (plan.group_count <= 1 || plan.group_count > 4 ||
         plan.active_axes == 0 || !(threshold > 0.0)) {
         return;
     }
-    const int nsh = bounds.nshells();
-    if (i < 0 || i >= nsh || j < 0 || j >= nsh || k < 0 || k >= nsh || l < 0 || l >= nsh) {
+    SchwarzBounds::Impl::SideView bra, ket;
+    if (!resolve_2body_sides(bounds, braket, i, j, k, l, bra, ket) ||
+        !bra.has_d1 || !ket.has_d1) {
         return;
     }
     if (!(density_factor > 0.0)) {
@@ -133,21 +114,20 @@ void apply_deriv1_bound_screening(
         return;
     }
 
-    const auto& b_impl = bounds.impl();
-    const double s_ij = b_impl.pairs_sqrt_d0[b_impl.tri_index(i, j)];
-    const double s_kl = b_impl.pairs_sqrt_d0[b_impl.tri_index(k, l)];
-
     std::uint8_t new_active = 0u;
     for (int ax = 0; ax < 3; ++ax) {
         const auto axis_bit = static_cast<std::uint8_t>(1u << ax);
         if ((plan.active_axes & axis_bit) == 0u) continue;
 
-        const std::array<double, 4> slot_b{
-            b_impl.first_norm_unchecked(i, j, ax) * s_kl,
-            b_impl.second_norm_unchecked(i, j, ax) * s_kl,
-            s_ij * b_impl.first_norm_unchecked(k, l, ax),
-            s_ij * b_impl.second_norm_unchecked(k, l, ax),
-        };
+        std::array<double, 4> slot_b{{0.0, 0.0, 0.0, 0.0}};
+        slot_b[0] = bra.s1_local(ax) * ket.s0;
+        if (bra.nslots == 2) {
+            slot_b[1] = bra.s1_local(3 + ax) * ket.s0;
+        }
+        slot_b[2] = bra.s0 * ket.s1_local(ax);
+        if (ket.nslots == 2) {
+            slot_b[3] = bra.s0 * ket.s1_local(3 + ax);
+        }
 
         std::array<double, 4> group_b{{0.0, 0.0, 0.0, 0.0}};
         double total_b = 0.0;
@@ -238,21 +218,8 @@ void apply_deriv2_bound_screening(
     }
 
     const auto& b_impl = bounds.impl();
-    const double s_ij = b_impl.pairs_sqrt_d0[b_impl.tri_index(i, j)];
-    const double s_kl = b_impl.pairs_sqrt_d0[b_impl.tri_index(k, l)];
-    auto block_bound_unchecked = [&](int P, int Q) noexcept -> double {
-        if (P > Q) std::swap(P, Q);
-        const bool p_bra = (P < 6);
-        const bool q_bra = (Q < 6);
-        if (p_bra && q_bra) {
-            return b_impl.deriv2_pair_norm_unchecked(i, j, P, Q) * s_kl;
-        }
-        if (!p_bra && !q_bra) {
-            return s_ij * b_impl.deriv2_pair_norm_unchecked(k, l, P - 6, Q - 6);
-        }
-        return b_impl.deriv1_local_norm_unchecked(i, j, P) *
-               b_impl.deriv1_local_norm_unchecked(k, l, Q - 6);
-    };
+    const auto bra = b_impl.pair_side_unchecked(i, j);
+    const auto ket = b_impl.pair_side_unchecked(k, l);
 
     struct CandBlock {
         int p;
@@ -284,7 +251,8 @@ void apply_deriv2_bound_screening(
                 if ((cm1 & (1u << c1)) == 0u) continue;
                 for (int c2 = 0; c2 < 4; ++c2) {
                     if ((cm2 & (1u << c2)) == 0u) continue;
-                    b_sum += block_bound_unchecked(3 * c1 + ax1, 3 * c2 + ax2);
+                    b_sum += SchwarzBounds::Impl::bilinear_block_d2(
+                        bra, ket, 3 * c1 + ax1, 3 * c2 + ax2);
                 }
             }
             const double wb = b_sum * density_factor;

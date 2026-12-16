@@ -31,7 +31,6 @@ double target_axis_elem(
     int mu,
     int s) noexcept
 {
-    const int nc = ncart(l);
     if (l <= 0 || mode == ShellAxisMode::uniform_cartesian ||
         (l == 1 && mode == ShellAxisMode::xl_cartesian)) {
         return (mu == s) ? 1.0 : 0.0;
@@ -41,11 +40,9 @@ double target_axis_elem(
                          : 0.0;
     }
     if (mode == ShellAxisMode::pure_standard) {
-        return ftab.dense_std_over_corr[static_cast<std::size_t>(l)]
-                                       [static_cast<std::size_t>(mu * nc + s)];
+        return ftab.csr_std_over_corr[static_cast<std::size_t>(l)].at(mu, s);
     }
-    return ftab.dense_gauss_over_corr[static_cast<std::size_t>(l)]
-                                     [static_cast<std::size_t>(mu * nc + s)];
+    return ftab.csr_gauss_over_corr[static_cast<std::size_t>(l)].at(mu, s);
 }
 
 }  // namespace

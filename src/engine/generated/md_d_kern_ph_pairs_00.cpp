@@ -12,30 +12,83 @@
 namespace libaoint::engine {
 
 // Batched (20|00) + (00|00) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_2000_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+static inline void stage1_bra_step_pair_2000_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    out1[CompactOut ? 0 : 0] += (h1[0] + h1[2]) + h1[5] * k[4];
-    out1[CompactOut ? 1 : 1] += h1[5] * k[3];
-    out1[CompactOut ? 2 : 2] += (h1[3] + h1[6]) * k[1];
-    out1[CompactOut ? 3 : 3] += (h1[0] + h1[2]) + h1[5] * k[2];
-    out1[CompactOut ? 4 : 4] += (h1[3] + h1[6]) * k[0];
-    out1[CompactOut ? 5 : 5] += (h1[0] + h1[1] + h1[2] + 2.0 * h1[4] + h1[7]);
-    out2[CompactOut ? 0 : 0] += h2[0];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[3];
+    boys_func_maybe_lr_t<Real>(T, rho, 2, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[3];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+    }
+    Real pqzp[3];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = PAz*sigma_b;
+    const BraVal b3 = PAz*PAz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s1_00 = pf_1 * F[0];
+    h[0] += s0_00 * b0;
+    h[1] += s0_00 * b3;
+    h[2] += s0_10 * b1;
+    h[3] += s0_10 * b2;
+    h[4] += s0_11 * b2;
+    h[5] += s0_20 * b1;
+    h[6] += s0_21 * b1;
+    h[7] += s0_22 * b1;
+    h[8] += s1_00;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_2000_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    out_0[CompactOut ? 0 : 0] += (h[0] + h[2]) + h[5] * k[4];
+    out_0[CompactOut ? 1 : 1] += h[5] * k[3];
+    out_0[CompactOut ? 2 : 2] += (h[3] + h[6]) * k[1];
+    out_0[CompactOut ? 3 : 3] += (h[0] + h[2]) + h[5] * k[2];
+    out_0[CompactOut ? 4 : 4] += (h[3] + h[6]) * k[0];
+    out_0[CompactOut ? 5 : 5] += (h[0] + h[1] + h[2] + 2.0 * h[4] + h[7]);
+    out_1[CompactOut ? 0 : 0] += h[8];
 }
 
 static inline void eval_ket_simd_pair_2000_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd w        = kp.exj_over_zeta;
@@ -46,124 +99,30 @@ static inline void eval_ket_simd_pair_2000_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[5];
     k[0] = PQy;
     k[1] = PQx;
     k[2] = k[0] * PQy;
     k[3] = k[0] * PQx;
     k[4] = k[1] * PQx;
-    PhmdSimd h1[8] = {};
-    PhmdSimd h2[1] = {};
+    PhmdSimd h[9] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[3];
-      boys_func_maybe_lr_phmd(T, rho, 2, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[3];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-      }
-      PhmdSimd pqzp[3];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = PAz*sigma_b;
-      const double b3 = PAz*PAz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      h1[0] += s1_00 * b0;
-      h1[1] += s1_00 * b3;
-      h1[2] += s1_10 * b1;
-      h1[3] += s1_10 * b2;
-      h1[4] += s1_11 * b2;
-      h1[5] += s1_20 * b1;
-      h1[6] += s1_21 * b1;
-      h1[7] += s1_22 * b1;
-      h2[0] += s2_00;
+      stage1_bra_step_pair_2000_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_2000_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-static inline void eval_bra_simd_pair_2000_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[3];
-    boys_func_maybe_lr_phmd(T, rho, 2, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[3];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-    }
-    PhmdSimd pqzp[3];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = PAz*sigma_b;
-    const PhmdSimd b3 = PAz*PAz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    vh1[0] += s1_00 * b0;
-    vh1[1] += s1_00 * b3;
-    vh1[2] += s1_10 * b1;
-    vh1[3] += s1_10 * b2;
-    vh1[4] += s1_11 * b2;
-    vh1[5] += s1_20 * b1;
-    vh1[6] += s1_21 * b1;
-    vh1[7] += s1_22 * b1;
-    vh2[0] += s2_00;
+    stage2_eri_pair_2000_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2000_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 6; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 1; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 6; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 1; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -176,20 +135,20 @@ void compute_eri_pair_2000_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[6] = {};
-      PhmdSimd v_out2[1] = {};
+      PhmdSimd v_out_0[6] = {};
+      PhmdSimd v_out_1[1] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2000_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      hsum_phmd_to_scalar_add(v_out1, 6, nullptr, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 1, nullptr, result_rotated_2);
+      hsum_phmd_to_scalar_add(v_out_0, 6, nullptr, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 1, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
@@ -198,128 +157,156 @@ void compute_eri_pair_2000_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[5];
       k[0] = PQy;
       k[1] = PQx;
       k[2] = k[0] * PQy;
       k[3] = k[0] * PQx;
       k[4] = k[1] * PQx;
-      double h1[8] = {};
-      double h2[1] = {};
+      double h[9] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[8] = {};
-        PhmdSimd vh2[1] = {};
+        PhmdSimd vh[9] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2000_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2000_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 8, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 1, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 9, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[3];
-        boys_func_maybe_lr(T, rho, 2, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[3];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-        }
-        double pqzp[3];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = PAz*sigma_b;
-        const double b3 = PAz*PAz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s2_00 = pf_2 * F[0];
-        h1[0] += s1_00 * b0;
-        h1[1] += s1_00 * b3;
-        h1[2] += s1_10 * b1;
-        h1[3] += s1_10 * b2;
-        h1[4] += s1_11 * b2;
-        h1[5] += s1_20 * b1;
-        h1[6] += s1_21 * b1;
-        h1[7] += s1_22 * b1;
-        h2[0] += s2_00;
+        stage1_bra_step_pair_2000_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_2000_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2000_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 }
 
 // Batched (20|10) + (00|10) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_2010_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+static inline void stage1_bra_step_pair_2010_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hb1[7];
-    hb1[0] = h1[0] + h1[1] + h1[3] + 2.0 * h1[7] + h1[13];
-    hb1[1] = h1[0] + h1[3];
-    hb1[2] = h1[2] + h1[5] + h1[9] + 2.0 * h1[12] + h1[17];
-    hb1[3] = h1[4] + h1[11];
-    hb1[4] = h1[6] + h1[11];
-    hb1[5] = h1[9] + h1[12] + h1[17];
-    hb1[6] = h1[10] + h1[16];
-    out1[CompactOut ? 0 : 0] -= h1[2] * k[4] + h1[15] * k[21] - hb1[1] * k[2] + h1[9] * (3.0 * k[4] - k[17]);
-    out1[CompactOut ? 1 : 1] -= (h1[2] + h1[9]) * k[3] + h1[15] * k[20];
-    out1[CompactOut ? 2 : 2] -= hb1[4] * k[0] + h1[16] * k[11] - hb1[1] * k[1] - h1[9] * k[14];
-    out1[CompactOut ? 3 : 3] -= h1[15] * k[20] + h1[9] * (k[3] - k[16]);
-    out1[CompactOut ? 4 : 4] -= h1[9] * k[4] + h1[15] * k[19];
-    out1[CompactOut ? 5 : 5] -= h1[16] * k[10] - h1[9] * k[13];
-    out1[CompactOut ? 6 : 6] -= hb1[6] * k[11] + hb1[3] * (k[0] - k[8]);
-    out1[CompactOut ? 7 : 7] -= hb1[6] * k[10];
-    out1[CompactOut ? 8 : 8] -= hb1[5] * k[4] - hb1[3] * k[6];
-    out1[CompactOut ? 9 : 9] -= h1[2] * k[4] + h1[15] * k[19] - hb1[1] * k[2] + h1[9] * (k[4] - k[15]);
-    out1[CompactOut ? 10 : 10] -= (h1[2] + 3.0 * h1[9]) * k[3] + h1[15] * k[18];
-    out1[CompactOut ? 11 : 11] -= hb1[4] * k[0] + h1[16] * k[9] - hb1[1] * k[1] - h1[9] * k[12];
-    out1[CompactOut ? 12 : 12] -= hb1[6] * k[10] - hb1[3] * k[7];
-    out1[CompactOut ? 13 : 13] -= hb1[3] * k[0] + hb1[6] * k[9];
-    out1[CompactOut ? 14 : 14] -= hb1[5] * k[3] - hb1[3] * k[5];
-    out1[CompactOut ? 15 : 15] -= hb1[2] * k[4] - hb1[0] * k[2];
-    out1[CompactOut ? 16 : 16] -= hb1[2] * k[3];
-    out1[CompactOut ? 17 : 17] -= (2.0 * h1[4] + h1[6] + h1[8] + 3.0 * h1[11] + 2.0 * h1[14] + h1[18]) * k[0] - hb1[0] * k[1];
-    out2[CompactOut ? 0 : 0] -= h2[1] * k[4] - h2[0] * k[2];
-    out2[CompactOut ? 1 : 1] -= h2[1] * k[3];
-    out2[CompactOut ? 2 : 2] -= h2[2] * k[0] - h2[0] * k[1];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[4];
+    boys_func_maybe_lr_t<Real>(T, rho, 3, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[4];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+    }
+    Real pqzp[4];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = PAz*sigma_b;
+    const BraVal b3 = PAz*PAz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    h[0] += s0_00 * b0;
+    h[1] += s0_00 * b3;
+    h[2] += s0_10 * b0;
+    h[3] += s0_10 * b1;
+    h[4] += s0_10 * b2;
+    h[5] += s0_10 * b3;
+    h[6] += s0_11 * b0;
+    h[7] += s0_11 * b2;
+    h[8] += s0_11 * b3;
+    h[9] += s0_20 * b1;
+    h[10] += s0_20 * b2;
+    h[11] += s0_21 * b1;
+    h[12] += s0_21 * b2;
+    h[13] += s0_22 * b1;
+    h[14] += s0_22 * b2;
+    h[15] += s0_30 * b1;
+    h[16] += s0_31 * b1;
+    h[17] += s0_32 * b1;
+    h[18] += s0_33 * b1;
+    h[19] += s1_00;
+    h[20] += s1_10;
+    h[21] += s1_11;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_2010_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hb[7];
+    hb[0] = h[0] + h[1] + h[3] + 2.0 * h[7] + h[13];
+    hb[1] = h[0] + h[3];
+    hb[2] = h[2] + h[5] + h[9] + 2.0 * h[12] + h[17];
+    hb[3] = h[4] + h[11];
+    hb[4] = h[6] + h[11];
+    hb[5] = h[9] + h[12] + h[17];
+    hb[6] = h[10] + h[16];
+    out_0[CompactOut ? 0 : 0] -= h[2] * k[4] + h[15] * k[21] - hb[1] * k[2] + h[9] * (3.0 * k[4] - k[17]);
+    out_0[CompactOut ? 1 : 1] -= (h[2] + h[9]) * k[3] + h[15] * k[20];
+    out_0[CompactOut ? 2 : 2] -= hb[4] * k[0] + h[16] * k[11] - hb[1] * k[1] - h[9] * k[14];
+    out_0[CompactOut ? 3 : 3] -= h[15] * k[20] + h[9] * (k[3] - k[16]);
+    out_0[CompactOut ? 4 : 4] -= h[9] * k[4] + h[15] * k[19];
+    out_0[CompactOut ? 5 : 5] -= h[16] * k[10] - h[9] * k[13];
+    out_0[CompactOut ? 6 : 6] -= hb[6] * k[11] + hb[3] * (k[0] - k[8]);
+    out_0[CompactOut ? 7 : 7] -= hb[6] * k[10];
+    out_0[CompactOut ? 8 : 8] -= hb[5] * k[4] - hb[3] * k[6];
+    out_0[CompactOut ? 9 : 9] -= h[2] * k[4] + h[15] * k[19] - hb[1] * k[2] + h[9] * (k[4] - k[15]);
+    out_0[CompactOut ? 10 : 10] -= (h[2] + 3.0 * h[9]) * k[3] + h[15] * k[18];
+    out_0[CompactOut ? 11 : 11] -= hb[4] * k[0] + h[16] * k[9] - hb[1] * k[1] - h[9] * k[12];
+    out_0[CompactOut ? 12 : 12] -= hb[6] * k[10] - hb[3] * k[7];
+    out_0[CompactOut ? 13 : 13] -= hb[3] * k[0] + hb[6] * k[9];
+    out_0[CompactOut ? 14 : 14] -= hb[5] * k[3] - hb[3] * k[5];
+    out_0[CompactOut ? 15 : 15] -= hb[2] * k[4] - hb[0] * k[2];
+    out_0[CompactOut ? 16 : 16] -= hb[2] * k[3];
+    out_0[CompactOut ? 17 : 17] -= (2.0 * h[4] + h[6] + h[8] + 3.0 * h[11] + 2.0 * h[14] + h[18]) * k[0] - hb[0] * k[1];
+    out_1[CompactOut ? 0 : 0] -= h[20] * k[4] - h[19] * k[2];
+    out_1[CompactOut ? 1 : 1] -= h[20] * k[3];
+    out_1[CompactOut ? 2 : 2] -= h[21] * k[0] - h[19] * k[1];
 }
 
 static inline void eval_ket_simd_pair_2010_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd inv_eta  = kp.inv_zeta;
@@ -332,7 +319,7 @@ static inline void eval_ket_simd_pair_2010_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[22];
     k[0] = sigma_k;
     k[1] = QCz;
@@ -356,159 +343,23 @@ static inline void eval_ket_simd_pair_2010_s0(
     k[19] = k[9] * PQx;
     k[20] = k[10] * PQx;
     k[21] = k[11] * PQx;
-    PhmdSimd h1[19] = {};
-    PhmdSimd h2[3] = {};
+    PhmdSimd h[22] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[4];
-      boys_func_maybe_lr_phmd(T, rho, 3, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[4];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-      }
-      PhmdSimd pqzp[4];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = PAz*sigma_b;
-      const double b3 = PAz*PAz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      h1[0] += s1_00 * b0;
-      h1[1] += s1_00 * b3;
-      h1[2] += s1_10 * b0;
-      h1[3] += s1_10 * b1;
-      h1[4] += s1_10 * b2;
-      h1[5] += s1_10 * b3;
-      h1[6] += s1_11 * b0;
-      h1[7] += s1_11 * b2;
-      h1[8] += s1_11 * b3;
-      h1[9] += s1_20 * b1;
-      h1[10] += s1_20 * b2;
-      h1[11] += s1_21 * b1;
-      h1[12] += s1_21 * b2;
-      h1[13] += s1_22 * b1;
-      h1[14] += s1_22 * b2;
-      h1[15] += s1_30 * b1;
-      h1[16] += s1_31 * b1;
-      h1[17] += s1_32 * b1;
-      h1[18] += s1_33 * b1;
-      h2[0] += s2_00;
-      h2[1] += s2_10;
-      h2[2] += s2_11;
+      stage1_bra_step_pair_2010_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_2010_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-static inline void eval_bra_simd_pair_2010_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[4];
-    boys_func_maybe_lr_phmd(T, rho, 3, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[4];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-    }
-    PhmdSimd pqzp[4];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = PAz*sigma_b;
-    const PhmdSimd b3 = PAz*PAz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    vh1[0] += s1_00 * b0;
-    vh1[1] += s1_00 * b3;
-    vh1[2] += s1_10 * b0;
-    vh1[3] += s1_10 * b1;
-    vh1[4] += s1_10 * b2;
-    vh1[5] += s1_10 * b3;
-    vh1[6] += s1_11 * b0;
-    vh1[7] += s1_11 * b2;
-    vh1[8] += s1_11 * b3;
-    vh1[9] += s1_20 * b1;
-    vh1[10] += s1_20 * b2;
-    vh1[11] += s1_21 * b1;
-    vh1[12] += s1_21 * b2;
-    vh1[13] += s1_22 * b1;
-    vh1[14] += s1_22 * b2;
-    vh1[15] += s1_30 * b1;
-    vh1[16] += s1_31 * b1;
-    vh1[17] += s1_32 * b1;
-    vh1[18] += s1_33 * b1;
-    vh2[0] += s2_00;
-    vh2[1] += s2_10;
-    vh2[2] += s2_11;
+    stage2_eri_pair_2010_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2010_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 18; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 3; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 18; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 3; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -521,20 +372,20 @@ void compute_eri_pair_2010_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[18] = {};
-      PhmdSimd v_out2[3] = {};
+      PhmdSimd v_out_0[18] = {};
+      PhmdSimd v_out_1[3] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2010_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      hsum_phmd_to_scalar_add(v_out1, 18, nullptr, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 3, nullptr, result_rotated_2);
+      hsum_phmd_to_scalar_add(v_out_0, 18, nullptr, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 3, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
@@ -545,7 +396,7 @@ void compute_eri_pair_2010_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[22];
       k[0] = sigma_k;
       k[1] = QCz;
@@ -569,142 +420,161 @@ void compute_eri_pair_2010_s0_ph(
       k[19] = k[9] * PQx;
       k[20] = k[10] * PQx;
       k[21] = k[11] * PQx;
-      double h1[19] = {};
-      double h2[3] = {};
+      double h[22] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[19] = {};
-        PhmdSimd vh2[3] = {};
+        PhmdSimd vh[22] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2010_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2010_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 19, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 3, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 22, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[4];
-        boys_func_maybe_lr(T, rho, 3, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[4];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-        }
-        double pqzp[4];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = PAz*sigma_b;
-        const double b3 = PAz*PAz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        h1[0] += s1_00 * b0;
-        h1[1] += s1_00 * b3;
-        h1[2] += s1_10 * b0;
-        h1[3] += s1_10 * b1;
-        h1[4] += s1_10 * b2;
-        h1[5] += s1_10 * b3;
-        h1[6] += s1_11 * b0;
-        h1[7] += s1_11 * b2;
-        h1[8] += s1_11 * b3;
-        h1[9] += s1_20 * b1;
-        h1[10] += s1_20 * b2;
-        h1[11] += s1_21 * b1;
-        h1[12] += s1_21 * b2;
-        h1[13] += s1_22 * b1;
-        h1[14] += s1_22 * b2;
-        h1[15] += s1_30 * b1;
-        h1[16] += s1_31 * b1;
-        h1[17] += s1_32 * b1;
-        h1[18] += s1_33 * b1;
-        h2[0] += s2_00;
-        h2[1] += s2_10;
-        h2[2] += s2_11;
+        stage1_bra_step_pair_2010_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_2010_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2010_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 }
 
 // Batched (21|00) + (01|00) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_2100_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+static inline void stage1_bra_step_pair_2100_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[3];
-    hc1[0] = h1[8] + h1[14];
-    hc1[1] = h1[3] + h1[11];
-    hc1[2] = h1[1] + h1[5];
-    Real hb1[6];
-    hb1[0] = h1[0] + h1[4] + hc1[0];
-    hb1[1] = hc1[0] + hc1[2];
-    hb1[2] = h1[6] + h1[15] + h1[16] + h1[21] + hc1[1];
-    hb1[3] = h1[7] + 2.0 * h1[16] + h1[21] + hc1[1];
-    hb1[4] = h1[12] + h1[20];
-    hb1[5] = h1[13] + h1[20];
-    out1[CompactOut ? 0 : 0] += 3.0 * (hc1[1] * k[1]) + h1[19] * k[8];
-    out1[CompactOut ? 1 : 1] += hc1[1] * k[0] + h1[19] * k[7];
-    out1[CompactOut ? 2 : 2] += hb1[0] + hb1[4] * k[4];
-    out1[CompactOut ? 3 : 4] += hc1[1] * k[1] + h1[19] * k[6];
-    out1[CompactOut ? 4 : 5] += hb1[4] * k[3];
-    out1[CompactOut ? 5 : 6] += hb1[1] + hb1[5] * k[4];
-    out1[CompactOut ? 6 : 7] += hb1[5] * k[3];
-    out1[CompactOut ? 7 : 8] += hb1[2] * k[1];
-    out1[CompactOut ? 8 : 10] += 3.0 * (hc1[1] * k[0]) + h1[19] * k[5];
-    out1[CompactOut ? 9 : 11] += hb1[0] + hb1[4] * k[2];
-    out1[CompactOut ? 10 : 13] += hb1[1] + hb1[5] * k[2];
-    out1[CompactOut ? 11 : 14] += hb1[2] * k[0];
-    out1[CompactOut ? 12 : 15] += hb1[3] * k[1];
-    out1[CompactOut ? 13 : 16] += hb1[3] * k[0];
-    out1[CompactOut ? 14 : 17] += (h1[0] + h1[2] + h1[4] + 2.0 * h1[9] + h1[10] + h1[17] + 2.0 * h1[18] + h1[22] + 3.0 * hc1[0] + 2.0 * hc1[2]);
-    out2[CompactOut ? 0 : 0] += h2[1] * k[1];
-    out2[CompactOut ? 1 : 1] += h2[1] * k[0];
-    out2[CompactOut ? 2 : 2] += (h2[0] + h2[2]);
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[4];
+    boys_func_maybe_lr_t<Real>(T, rho, 3, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[4];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+    }
+    Real pqzp[4];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = PBz;
+    const BraVal b4 = PBz*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b;
+    const BraVal b6 = PAz*sigma_b;
+    const BraVal b7 = PAz*sigma_b*sigma_b;
+    const BraVal b8 = PAz*PBz*sigma_b;
+    const BraVal b9 = PAz*PAz*sigma_b;
+    const BraVal b10 = PAz*PAz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    h[0] += s0_00 * b4;
+    h[1] += s0_00 * b6;
+    h[2] += s0_00 * b10;
+    h[3] += s0_10 * b1;
+    h[4] += s0_10 * b5;
+    h[5] += s0_10 * b7;
+    h[6] += s0_10 * b8;
+    h[7] += s0_10 * b9;
+    h[8] += s0_11 * b1;
+    h[9] += s0_11 * b8;
+    h[10] += s0_11 * b9;
+    h[11] += s0_20 * b2;
+    h[12] += s0_20 * b5;
+    h[13] += s0_20 * b7;
+    h[14] += s0_21 * b2;
+    h[15] += s0_21 * b5;
+    h[16] += s0_21 * b7;
+    h[17] += s0_22 * b5;
+    h[18] += s0_22 * b7;
+    h[19] += s0_30 * b2;
+    h[20] += s0_31 * b2;
+    h[21] += s0_32 * b2;
+    h[22] += s0_33 * b2;
+    h[23] += s1_00 * b3;
+    h[24] += s1_10 * b0;
+    h[25] += s1_11 * b0;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_2100_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[3];
+    hc[0] = h[8] + h[14];
+    hc[1] = h[3] + h[11];
+    hc[2] = h[1] + h[5];
+    Real hb[6];
+    hb[0] = h[0] + h[4] + hc[0];
+    hb[1] = hc[0] + hc[2];
+    hb[2] = h[6] + h[15] + h[16] + h[21] + hc[1];
+    hb[3] = h[7] + 2.0 * h[16] + h[21] + hc[1];
+    hb[4] = h[12] + h[20];
+    hb[5] = h[13] + h[20];
+    out_0[CompactOut ? 0 : 0] += 3.0 * (hc[1] * k[1]) + h[19] * k[8];
+    out_0[CompactOut ? 1 : 1] += hc[1] * k[0] + h[19] * k[7];
+    out_0[CompactOut ? 2 : 2] += hb[0] + hb[4] * k[4];
+    out_0[CompactOut ? 3 : 4] += hc[1] * k[1] + h[19] * k[6];
+    out_0[CompactOut ? 4 : 5] += hb[4] * k[3];
+    out_0[CompactOut ? 5 : 6] += hb[1] + hb[5] * k[4];
+    out_0[CompactOut ? 6 : 7] += hb[5] * k[3];
+    out_0[CompactOut ? 7 : 8] += hb[2] * k[1];
+    out_0[CompactOut ? 8 : 10] += 3.0 * (hc[1] * k[0]) + h[19] * k[5];
+    out_0[CompactOut ? 9 : 11] += hb[0] + hb[4] * k[2];
+    out_0[CompactOut ? 10 : 13] += hb[1] + hb[5] * k[2];
+    out_0[CompactOut ? 11 : 14] += hb[2] * k[0];
+    out_0[CompactOut ? 12 : 15] += hb[3] * k[1];
+    out_0[CompactOut ? 13 : 16] += hb[3] * k[0];
+    out_0[CompactOut ? 14 : 17] += (h[0] + h[2] + h[4] + 2.0 * h[9] + h[10] + h[17] + 2.0 * h[18] + h[22] + 3.0 * hc[0] + 2.0 * hc[2]);
+    out_1[CompactOut ? 0 : 0] += h[24] * k[1];
+    out_1[CompactOut ? 1 : 1] += h[24] * k[0];
+    out_1[CompactOut ? 2 : 2] += (h[23] + h[25]);
 }
 
 static inline void eval_ket_simd_pair_2100_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd w        = kp.exj_over_zeta;
@@ -715,7 +585,7 @@ static inline void eval_ket_simd_pair_2100_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[9];
     k[0] = PQy;
     k[1] = PQx;
@@ -726,183 +596,23 @@ static inline void eval_ket_simd_pair_2100_s0(
     k[6] = k[2] * PQx;
     k[7] = k[3] * PQx;
     k[8] = k[4] * PQx;
-    PhmdSimd h1[23] = {};
-    PhmdSimd h2[3] = {};
+    PhmdSimd h[26] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const double PBz      = PAz - rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[4];
-      boys_func_maybe_lr_phmd(T, rho, 3, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[4];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-      }
-      PhmdSimd pqzp[4];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = sigma_b*sigma_b*sigma_b;
-      const double b3 = PBz;
-      const double b4 = PBz*sigma_b;
-      const double b5 = PBz*sigma_b*sigma_b;
-      const double b6 = PAz*sigma_b;
-      const double b7 = PAz*sigma_b*sigma_b;
-      const double b8 = PAz*PBz*sigma_b;
-      const double b9 = PAz*PAz*sigma_b;
-      const double b10 = PAz*PAz*PBz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      h1[0] += s1_00 * b4;
-      h1[1] += s1_00 * b6;
-      h1[2] += s1_00 * b10;
-      h1[3] += s1_10 * b1;
-      h1[4] += s1_10 * b5;
-      h1[5] += s1_10 * b7;
-      h1[6] += s1_10 * b8;
-      h1[7] += s1_10 * b9;
-      h1[8] += s1_11 * b1;
-      h1[9] += s1_11 * b8;
-      h1[10] += s1_11 * b9;
-      h1[11] += s1_20 * b2;
-      h1[12] += s1_20 * b5;
-      h1[13] += s1_20 * b7;
-      h1[14] += s1_21 * b2;
-      h1[15] += s1_21 * b5;
-      h1[16] += s1_21 * b7;
-      h1[17] += s1_22 * b5;
-      h1[18] += s1_22 * b7;
-      h1[19] += s1_30 * b2;
-      h1[20] += s1_31 * b2;
-      h1[21] += s1_32 * b2;
-      h1[22] += s1_33 * b2;
-      h2[0] += s2_00 * b3;
-      h2[1] += s2_10 * b0;
-      h2[2] += s2_11 * b0;
+      stage1_bra_step_pair_2100_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_2100_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-static inline void eval_bra_simd_pair_2100_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd PBz      = PAz - rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[4];
-    boys_func_maybe_lr_phmd(T, rho, 3, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[4];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-    }
-    PhmdSimd pqzp[4];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b3 = PBz;
-    const PhmdSimd b4 = PBz*sigma_b;
-    const PhmdSimd b5 = PBz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PAz*sigma_b;
-    const PhmdSimd b7 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b8 = PAz*PBz*sigma_b;
-    const PhmdSimd b9 = PAz*PAz*sigma_b;
-    const PhmdSimd b10 = PAz*PAz*PBz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    vh1[0] += s1_00 * b4;
-    vh1[1] += s1_00 * b6;
-    vh1[2] += s1_00 * b10;
-    vh1[3] += s1_10 * b1;
-    vh1[4] += s1_10 * b5;
-    vh1[5] += s1_10 * b7;
-    vh1[6] += s1_10 * b8;
-    vh1[7] += s1_10 * b9;
-    vh1[8] += s1_11 * b1;
-    vh1[9] += s1_11 * b8;
-    vh1[10] += s1_11 * b9;
-    vh1[11] += s1_20 * b2;
-    vh1[12] += s1_20 * b5;
-    vh1[13] += s1_20 * b7;
-    vh1[14] += s1_21 * b2;
-    vh1[15] += s1_21 * b5;
-    vh1[16] += s1_21 * b7;
-    vh1[17] += s1_22 * b5;
-    vh1[18] += s1_22 * b7;
-    vh1[19] += s1_30 * b2;
-    vh1[20] += s1_31 * b2;
-    vh1[21] += s1_32 * b2;
-    vh1[22] += s1_33 * b2;
-    vh2[0] += s2_00 * b3;
-    vh2[1] += s2_10 * b0;
-    vh2[2] += s2_11 * b0;
+    stage2_eri_pair_2100_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2100_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 18; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 3; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 18; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 3; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -915,21 +625,21 @@ void compute_eri_pair_2100_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[15] = {};
-      PhmdSimd v_out2[3] = {};
+      PhmdSimd v_out_0[15] = {};
+      PhmdSimd v_out_1[3] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2100_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      static constexpr int kRepMap1[15] = {0, 1, 2, 4, 5, 6, 7, 8, 10, 11, 13, 14, 15, 16, 17};
-      hsum_phmd_to_scalar_add(v_out1, 15, kRepMap1, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 3, nullptr, result_rotated_2);
+      static constexpr int kRepMap_0[15] = {0, 1, 2, 4, 5, 6, 7, 8, 10, 11, 13, 14, 15, 16, 17};
+      hsum_phmd_to_scalar_add(v_out_0, 15, kRepMap_0, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 3, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
@@ -938,7 +648,7 @@ void compute_eri_pair_2100_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[9];
       k[0] = PQy;
       k[1] = PQx;
@@ -949,142 +659,138 @@ void compute_eri_pair_2100_s0_ph(
       k[6] = k[2] * PQx;
       k[7] = k[3] * PQx;
       k[8] = k[4] * PQx;
-      double h1[23] = {};
-      double h2[3] = {};
+      double h[26] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[23] = {};
-        PhmdSimd vh2[3] = {};
+        PhmdSimd vh[26] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2100_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2100_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 23, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 3, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 26, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[4];
-        boys_func_maybe_lr(T, rho, 3, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[4];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-        }
-        double pqzp[4];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = sigma_b*sigma_b*sigma_b;
-        const double b3 = PBz;
-        const double b4 = PBz*sigma_b;
-        const double b5 = PBz*sigma_b*sigma_b;
-        const double b6 = PAz*sigma_b;
-        const double b7 = PAz*sigma_b*sigma_b;
-        const double b8 = PAz*PBz*sigma_b;
-        const double b9 = PAz*PAz*sigma_b;
-        const double b10 = PAz*PAz*PBz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        h1[0] += s1_00 * b4;
-        h1[1] += s1_00 * b6;
-        h1[2] += s1_00 * b10;
-        h1[3] += s1_10 * b1;
-        h1[4] += s1_10 * b5;
-        h1[5] += s1_10 * b7;
-        h1[6] += s1_10 * b8;
-        h1[7] += s1_10 * b9;
-        h1[8] += s1_11 * b1;
-        h1[9] += s1_11 * b8;
-        h1[10] += s1_11 * b9;
-        h1[11] += s1_20 * b2;
-        h1[12] += s1_20 * b5;
-        h1[13] += s1_20 * b7;
-        h1[14] += s1_21 * b2;
-        h1[15] += s1_21 * b5;
-        h1[16] += s1_21 * b7;
-        h1[17] += s1_22 * b5;
-        h1[18] += s1_22 * b7;
-        h1[19] += s1_30 * b2;
-        h1[20] += s1_31 * b2;
-        h1[21] += s1_32 * b2;
-        h1[22] += s1_33 * b2;
-        h2[0] += s2_00 * b3;
-        h2[1] += s2_10 * b0;
-        h2[2] += s2_11 * b0;
+        stage1_bra_step_pair_2100_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_2100_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2100_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 
-    result_rotated_1[3] = result_rotated_1[1];
-    result_rotated_1[9] = result_rotated_1[4];
-    result_rotated_1[12] = result_rotated_1[7];
+    out_0[3] = out_0[1];
+    out_0[9] = out_0[4];
+    out_0[12] = out_0[7];
 }
 
 // Batched (30|00) + (10|00) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_3000_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+static inline void stage1_bra_step_pair_3000_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    out1[CompactOut ? 0 : 0] += 3.0 * ((h1[2] + h1[7]) * k[1]) + h1[12] * k[8];
-    out1[CompactOut ? 1 : 1] += (h1[2] + h1[7]) * k[0] + h1[12] * k[7];
-    out1[CompactOut ? 2 : 2] += (h1[0] + h1[3] + h1[5] + h1[9]) + (h1[8] + h1[13]) * k[4];
-    out1[CompactOut ? 3 : 3] += (h1[2] + h1[7]) * k[1] + h1[12] * k[6];
-    out1[CompactOut ? 4 : 4] += (h1[8] + h1[13]) * k[3];
-    out1[CompactOut ? 5 : 5] += (h1[2] + h1[4] + h1[7] + 2.0 * h1[10] + h1[14]) * k[1];
-    out1[CompactOut ? 6 : 6] += 3.0 * ((h1[2] + h1[7]) * k[0]) + h1[12] * k[5];
-    out1[CompactOut ? 7 : 7] += (h1[0] + h1[3] + h1[5] + h1[9]) + (h1[8] + h1[13]) * k[2];
-    out1[CompactOut ? 8 : 8] += (h1[2] + h1[4] + h1[7] + 2.0 * h1[10] + h1[14]) * k[0];
-    out1[CompactOut ? 9 : 9] += (3.0 * h1[0] + h1[1] + 3.0 * h1[3] + 3.0 * h1[5] + 3.0 * h1[6] + 3.0 * h1[9] + 3.0 * h1[11] + h1[15]);
-    out2[CompactOut ? 0 : 0] += h2[1] * k[1];
-    out2[CompactOut ? 1 : 1] += h2[1] * k[0];
-    out2[CompactOut ? 2 : 2] += (h2[0] + h2[2]);
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[4];
+    boys_func_maybe_lr_t<Real>(T, rho, 3, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[4];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+    }
+    Real pqzp[4];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = PAz;
+    const BraVal b4 = PAz*sigma_b;
+    const BraVal b5 = PAz*sigma_b*sigma_b;
+    const BraVal b6 = PAz*PAz*sigma_b;
+    const BraVal b7 = PAz*PAz*PAz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    h[0] += s0_00 * b4;
+    h[1] += s0_00 * b7;
+    h[2] += s0_10 * b1;
+    h[3] += s0_10 * b5;
+    h[4] += s0_10 * b6;
+    h[5] += s0_11 * b1;
+    h[6] += s0_11 * b6;
+    h[7] += s0_20 * b2;
+    h[8] += s0_20 * b5;
+    h[9] += s0_21 * b2;
+    h[10] += s0_21 * b5;
+    h[11] += s0_22 * b5;
+    h[12] += s0_30 * b2;
+    h[13] += s0_31 * b2;
+    h[14] += s0_32 * b2;
+    h[15] += s0_33 * b2;
+    h[16] += s1_00 * b3;
+    h[17] += s1_10 * b0;
+    h[18] += s1_11 * b0;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_3000_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    out_0[CompactOut ? 0 : 0] += 3.0 * ((h[2] + h[7]) * k[1]) + h[12] * k[8];
+    out_0[CompactOut ? 1 : 1] += (h[2] + h[7]) * k[0] + h[12] * k[7];
+    out_0[CompactOut ? 2 : 2] += (h[0] + h[3] + h[5] + h[9]) + (h[8] + h[13]) * k[4];
+    out_0[CompactOut ? 3 : 3] += (h[2] + h[7]) * k[1] + h[12] * k[6];
+    out_0[CompactOut ? 4 : 4] += (h[8] + h[13]) * k[3];
+    out_0[CompactOut ? 5 : 5] += (h[2] + h[4] + h[7] + 2.0 * h[10] + h[14]) * k[1];
+    out_0[CompactOut ? 6 : 6] += 3.0 * ((h[2] + h[7]) * k[0]) + h[12] * k[5];
+    out_0[CompactOut ? 7 : 7] += (h[0] + h[3] + h[5] + h[9]) + (h[8] + h[13]) * k[2];
+    out_0[CompactOut ? 8 : 8] += (h[2] + h[4] + h[7] + 2.0 * h[10] + h[14]) * k[0];
+    out_0[CompactOut ? 9 : 9] += (3.0 * h[0] + h[1] + 3.0 * h[3] + 3.0 * h[5] + 3.0 * h[6] + 3.0 * h[9] + 3.0 * h[11] + h[15]);
+    out_1[CompactOut ? 0 : 0] += h[17] * k[1];
+    out_1[CompactOut ? 1 : 1] += h[17] * k[0];
+    out_1[CompactOut ? 2 : 2] += (h[16] + h[18]);
 }
 
 static inline void eval_ket_simd_pair_3000_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd w        = kp.exj_over_zeta;
@@ -1095,7 +801,7 @@ static inline void eval_ket_simd_pair_3000_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[9];
     k[0] = PQy;
     k[1] = PQx;
@@ -1106,161 +812,23 @@ static inline void eval_ket_simd_pair_3000_s0(
     k[6] = k[2] * PQx;
     k[7] = k[3] * PQx;
     k[8] = k[4] * PQx;
-    PhmdSimd h1[16] = {};
-    PhmdSimd h2[3] = {};
+    PhmdSimd h[19] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[4];
-      boys_func_maybe_lr_phmd(T, rho, 3, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[4];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-      }
-      PhmdSimd pqzp[4];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = sigma_b*sigma_b*sigma_b;
-      const double b3 = PAz;
-      const double b4 = PAz*sigma_b;
-      const double b5 = PAz*sigma_b*sigma_b;
-      const double b6 = PAz*PAz*sigma_b;
-      const double b7 = PAz*PAz*PAz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      h1[0] += s1_00 * b4;
-      h1[1] += s1_00 * b7;
-      h1[2] += s1_10 * b1;
-      h1[3] += s1_10 * b5;
-      h1[4] += s1_10 * b6;
-      h1[5] += s1_11 * b1;
-      h1[6] += s1_11 * b6;
-      h1[7] += s1_20 * b2;
-      h1[8] += s1_20 * b5;
-      h1[9] += s1_21 * b2;
-      h1[10] += s1_21 * b5;
-      h1[11] += s1_22 * b5;
-      h1[12] += s1_30 * b2;
-      h1[13] += s1_31 * b2;
-      h1[14] += s1_32 * b2;
-      h1[15] += s1_33 * b2;
-      h2[0] += s2_00 * b3;
-      h2[1] += s2_10 * b0;
-      h2[2] += s2_11 * b0;
+      stage1_bra_step_pair_3000_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_3000_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-static inline void eval_bra_simd_pair_3000_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[4];
-    boys_func_maybe_lr_phmd(T, rho, 3, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[4];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-    }
-    PhmdSimd pqzp[4];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b3 = PAz;
-    const PhmdSimd b4 = PAz*sigma_b;
-    const PhmdSimd b5 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PAz*PAz*sigma_b;
-    const PhmdSimd b7 = PAz*PAz*PAz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    vh1[0] += s1_00 * b4;
-    vh1[1] += s1_00 * b7;
-    vh1[2] += s1_10 * b1;
-    vh1[3] += s1_10 * b5;
-    vh1[4] += s1_10 * b6;
-    vh1[5] += s1_11 * b1;
-    vh1[6] += s1_11 * b6;
-    vh1[7] += s1_20 * b2;
-    vh1[8] += s1_20 * b5;
-    vh1[9] += s1_21 * b2;
-    vh1[10] += s1_21 * b5;
-    vh1[11] += s1_22 * b5;
-    vh1[12] += s1_30 * b2;
-    vh1[13] += s1_31 * b2;
-    vh1[14] += s1_32 * b2;
-    vh1[15] += s1_33 * b2;
-    vh2[0] += s2_00 * b3;
-    vh2[1] += s2_10 * b0;
-    vh2[2] += s2_11 * b0;
+    stage2_eri_pair_3000_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_3000_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 10; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 3; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 10; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 3; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -1273,20 +841,20 @@ void compute_eri_pair_3000_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[10] = {};
-      PhmdSimd v_out2[3] = {};
+      PhmdSimd v_out_0[10] = {};
+      PhmdSimd v_out_1[3] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_3000_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      hsum_phmd_to_scalar_add(v_out1, 10, nullptr, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 3, nullptr, result_rotated_2);
+      hsum_phmd_to_scalar_add(v_out_0, 10, nullptr, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 3, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
@@ -1295,7 +863,7 @@ void compute_eri_pair_3000_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[9];
       k[0] = PQy;
       k[1] = PQx;
@@ -1306,127 +874,161 @@ void compute_eri_pair_3000_s0_ph(
       k[6] = k[2] * PQx;
       k[7] = k[3] * PQx;
       k[8] = k[4] * PQx;
-      double h1[16] = {};
-      double h2[3] = {};
+      double h[19] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[16] = {};
-        PhmdSimd vh2[3] = {};
+        PhmdSimd vh[19] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_3000_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_3000_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 16, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 3, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 19, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[4];
-        boys_func_maybe_lr(T, rho, 3, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[4];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-        }
-        double pqzp[4];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = sigma_b*sigma_b*sigma_b;
-        const double b3 = PAz;
-        const double b4 = PAz*sigma_b;
-        const double b5 = PAz*sigma_b*sigma_b;
-        const double b6 = PAz*PAz*sigma_b;
-        const double b7 = PAz*PAz*PAz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        h1[0] += s1_00 * b4;
-        h1[1] += s1_00 * b7;
-        h1[2] += s1_10 * b1;
-        h1[3] += s1_10 * b5;
-        h1[4] += s1_10 * b6;
-        h1[5] += s1_11 * b1;
-        h1[6] += s1_11 * b6;
-        h1[7] += s1_20 * b2;
-        h1[8] += s1_20 * b5;
-        h1[9] += s1_21 * b2;
-        h1[10] += s1_21 * b5;
-        h1[11] += s1_22 * b5;
-        h1[12] += s1_30 * b2;
-        h1[13] += s1_31 * b2;
-        h1[14] += s1_32 * b2;
-        h1[15] += s1_33 * b2;
-        h2[0] += s2_00 * b3;
-        h2[1] += s2_10 * b0;
-        h2[2] += s2_11 * b0;
+        stage1_bra_step_pair_3000_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_3000_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_3000_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 }
 
 // Batched (20|11) + (00|11) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_2011_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+static inline void stage1_bra_step_pair_2011_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[5];
-    hc1[0] = h1[21] + h1[31];
-    hc1[1] = h1[2] + 3.0 * h1[10];
-    hc1[2] = h1[11] + h1[26];
-    hc1[3] = h1[13] + 3.0 * h1[23];
-    hc1[4] = h1[15] + h1[25];
-    Real hb1[16];
-    hb1[0] = h1[0] + h1[1] + h1[3] + 2.0 * h1[7] + h1[18];
-    hb1[1] = h1[0] + h1[3];
-    hb1[2] = h1[2] + h1[5] + h1[10] + 2.0 * h1[15] + h1[25];
-    hb1[3] = h1[2] + h1[10];
-    hb1[4] = h1[2] + h1[17] + h1[25];
-    hb1[5] = h1[4] + h1[14];
-    hb1[6] = 2.0 * h1[4] + h1[6] + h1[8] + 3.0 * h1[14] + 2.0 * h1[19] + h1[27];
-    hb1[7] = h1[6] + h1[14];
-    hb1[8] = h1[9] + h1[12] + 2.0 * h1[24] + hc1[0];
-    hb1[9] = h1[10] + hc1[4];
-    hb1[10] = h1[11] + h1[23];
-    hb1[11] = 3.0 * h1[23] + h1[32] + hc1[2];
-    hb1[12] = h1[16] + h1[32] + 2.0 * hc1[2] + hc1[3];
-    hb1[13] = h1[13] + h1[23];
-    hb1[14] = h1[24] + hc1[0];
-    hb1[15] = h1[22] + h1[30];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[5];
+    boys_func_maybe_lr_t<Real>(T, rho, 4, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[5];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    Real pqzp[5];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = PAz*sigma_b;
+    const BraVal b3 = PAz*PAz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    h[0] += s0_00 * b0;
+    h[1] += s0_00 * b3;
+    h[2] += s0_10 * b0;
+    h[3] += s0_10 * b1;
+    h[4] += s0_10 * b2;
+    h[5] += s0_10 * b3;
+    h[6] += s0_11 * b0;
+    h[7] += s0_11 * b2;
+    h[8] += s0_11 * b3;
+    h[9] += s0_20 * b0;
+    h[10] += s0_20 * b1;
+    h[11] += s0_20 * b2;
+    h[12] += s0_20 * b3;
+    h[13] += s0_21 * b0;
+    h[14] += s0_21 * b1;
+    h[15] += s0_21 * b2;
+    h[16] += s0_21 * b3;
+    h[17] += s0_22 * b0;
+    h[18] += s0_22 * b1;
+    h[19] += s0_22 * b2;
+    h[20] += s0_22 * b3;
+    h[21] += s0_30 * b1;
+    h[22] += s0_30 * b2;
+    h[23] += s0_31 * b1;
+    h[24] += s0_31 * b2;
+    h[25] += s0_32 * b1;
+    h[26] += s0_32 * b2;
+    h[27] += s0_33 * b1;
+    h[28] += s0_33 * b2;
+    h[29] += s0_40 * b1;
+    h[30] += s0_41 * b1;
+    h[31] += s0_42 * b1;
+    h[32] += s0_43 * b1;
+    h[33] += s0_44 * b1;
+    h[34] += s1_00;
+    h[35] += s1_10;
+    h[36] += s1_11;
+    h[37] += s1_20;
+    h[38] += s1_21;
+    h[39] += s1_22;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_2011_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[5];
+    hc[0] = h[21] + h[31];
+    hc[1] = h[2] + 3.0 * h[10];
+    hc[2] = h[11] + h[26];
+    hc[3] = h[13] + 3.0 * h[23];
+    hc[4] = h[15] + h[25];
+    Real hb[16];
+    hb[0] = h[0] + h[1] + h[3] + 2.0 * h[7] + h[18];
+    hb[1] = h[0] + h[3];
+    hb[2] = h[2] + h[5] + h[10] + 2.0 * h[15] + h[25];
+    hb[3] = h[2] + h[10];
+    hb[4] = h[2] + h[17] + h[25];
+    hb[5] = h[4] + h[14];
+    hb[6] = 2.0 * h[4] + h[6] + h[8] + 3.0 * h[14] + 2.0 * h[19] + h[27];
+    hb[7] = h[6] + h[14];
+    hb[8] = h[9] + h[12] + 2.0 * h[24] + hc[0];
+    hb[9] = h[10] + hc[4];
+    hb[10] = h[11] + h[23];
+    hb[11] = 3.0 * h[23] + h[32] + hc[2];
+    hb[12] = h[16] + h[32] + 2.0 * hc[2] + hc[3];
+    hb[13] = h[13] + h[23];
+    hb[14] = h[24] + hc[0];
+    hb[15] = h[22] + h[30];
     Real kc[5];
     kc[0] = k[3] - k[24];
     kc[1] = k[33] + k[35];
@@ -1442,79 +1044,79 @@ static inline void stage2_pair_2011_s0(
     kh[5] = k[15] - k[52];
     kh[6] = k[16] - k[45];
     kh[7] = k[16] - k[51];
-    out1[CompactOut ? 0 : 0] += h1[9] * k[35] + h1[29] * k[84] + hb1[1] * kh[1] - h1[2] * kc[4] + h1[21] * (6.0 * k[35] - k[75] - k[79]) + h1[10] * (k[14] + k[59] - 3.0 * kc[4]);
-    out1[CompactOut ? 1 : 1] += h1[9] * k[34] + h1[29] * k[83] - hb1[3] * k[27] + h1[21] * (3.0 * k[34] - k[78]);
-    out1[CompactOut ? 2 : 2] += h1[13] * k[16] + h1[30] * k[63] - h1[2] * k[18] - h1[21] * k[67] - hb1[7] * k[9] + hb1[1] * k[10] + h1[23] * (3.0 * k[16] - k[53]) - h1[10] * (3.0 * k[18] - k[56]);
-    out1[CompactOut ? 3 : 3] += h1[9] * k[34] + h1[29] * k[83] - hb1[3] * k[23] + h1[21] * kc[3];
-    out1[CompactOut ? 4 : 4] += hb1[1] * k[0] + h1[2] * k[3] + h1[9] * k[33] + h1[29] * k[82] + h1[10] * (k[3] + k[14]) + h1[21] * kc[1];
-    out1[CompactOut ? 5 : 5] += hb1[13] * k[15] + h1[30] * k[62] - hb1[3] * k[17] - h1[21] * k[66];
-    out1[CompactOut ? 6 : 6] += h1[13] * k[16] + h1[30] * k[63] - h1[2] * k[20] - h1[21] * k[71] - hb1[7] * k[7] + hb1[1] * k[8] + h1[23] * kc[2] - h1[10] * (3.0 * k[20] - k[50]);
-    out1[CompactOut ? 7 : 7] += hb1[13] * k[15] + h1[30] * k[62] - hb1[3] * k[19] - h1[21] * k[70];
-    out1[CompactOut ? 8 : 8] += hb1[4] * k[3] + hc1[0] * k[35] + hb1[1] * kh[0] - hb1[7] * kh[3] - h1[23] * (k[38] + k[41]) + h1[10] * (k[3] + k[14] + k[44]);
-    out1[CompactOut ? 9 : 9] += h1[29] * k[83] - h1[21] * (k[78] - kc[3]) + h1[10] * (k[13] - k[23] - k[27] + k[58]);
-    out1[CompactOut ? 10 : 10] += h1[29] * k[82] + h1[10] * kh[2] - h1[21] * (k[77] - kc[1]);
-    out1[CompactOut ? 11 : 11] += h1[30] * k[62] - h1[21] * k[66] + h1[23] * kh[5] - h1[10] * (k[17] - k[55]);
-    out1[CompactOut ? 12 : 12] += h1[29] * k[82] + h1[10] * kc[0] - h1[21] * (k[73] - kc[1]);
-    out1[CompactOut ? 13 : 13] += h1[10] * k[13] + 3.0 * (h1[21] * k[34]) + h1[29] * k[81];
-    out1[CompactOut ? 14 : 14] += h1[23] * k[16] + h1[30] * k[61] - h1[10] * k[18] - h1[21] * k[65];
-    out1[CompactOut ? 15 : 15] += h1[30] * k[62] - h1[21] * k[70] + h1[23] * kh[4] - h1[10] * (k[19] - k[49]);
-    out1[CompactOut ? 16 : 16] += h1[23] * k[16] + h1[30] * k[61] - h1[10] * k[20] - h1[21] * k[69];
-    out1[CompactOut ? 17 : 17] += hc1[0] * k[34] + h1[10] * (k[13] + k[43]) - h1[23] * (k[37] + k[40]);
-    out1[CompactOut ? 18 : 18] += hb1[15] * k[63] - hb1[10] * (k[53] - kc[2]) + hb1[5] * (k[2] - k[7] - k[9] + k[32]);
-    out1[CompactOut ? 19 : 19] += hb1[15] * k[62] + hb1[10] * kh[5];
-    out1[CompactOut ? 20 : 20] += hb1[14] * k[35] - hb1[10] * k[38] + hb1[9] * kh[2] - hb1[5] * (k[4] - k[30]);
-    out1[CompactOut ? 21 : 21] += hb1[15] * k[62] + hb1[10] * kh[4];
-    out1[CompactOut ? 22 : 22] += hb1[5] * k[2] + hb1[10] * k[16] + hb1[15] * k[61];
-    out1[CompactOut ? 23 : 23] += hb1[14] * k[34] - hb1[10] * k[37];
-    out1[CompactOut ? 24 : 24] += hb1[14] * k[35] - hb1[10] * k[41] + hb1[9] * kc[0] - hb1[5] * (k[5] - k[26]);
-    out1[CompactOut ? 25 : 25] += hb1[14] * k[34] - hb1[10] * k[40];
-    out1[CompactOut ? 26 : 26] += hb1[11] * k[16] + hb1[5] * (k[2] + k[22]) - hb1[9] * (k[18] + k[20]);
-    out1[CompactOut ? 27 : 27] += h1[9] * k[35] + h1[29] * k[82] + hb1[1] * kh[1] - h1[2] * kc[4] - h1[21] * (k[73] + k[77] - kc[1]) + h1[10] * (k[12] + k[57] - kc[4]);
-    out1[CompactOut ? 28 : 28] += h1[9] * k[34] + h1[29] * k[81] - hc1[1] * k[27] + h1[21] * (3.0 * k[34] - k[76]);
-    out1[CompactOut ? 29 : 29] += h1[13] * k[16] + h1[30] * k[61] - h1[2] * k[18] - h1[21] * k[65] - hb1[7] * k[9] + hb1[1] * k[10] + h1[23] * kh[7] - h1[10] * (k[18] - k[54]);
-    out1[CompactOut ? 30 : 30] += h1[9] * k[34] + h1[29] * k[81] - hc1[1] * k[23] + h1[21] * (3.0 * k[34] - k[72]);
-    out1[CompactOut ? 31 : 31] += hb1[1] * k[0] + h1[2] * k[3] + (h1[9] + 6.0 * h1[21]) * k[33] + h1[29] * k[80] + h1[10] * (3.0 * k[3] + k[12]);
-    out1[CompactOut ? 32 : 32] += hc1[3] * k[15] + h1[30] * k[60] - hc1[1] * k[17] - h1[21] * k[64];
-    out1[CompactOut ? 33 : 33] += h1[13] * k[16] + h1[30] * k[61] - h1[2] * k[20] - h1[21] * k[69] - hb1[7] * k[7] + hb1[1] * k[8] + h1[23] * kh[6] - h1[10] * (k[20] - k[48]);
-    out1[CompactOut ? 34 : 34] += hc1[3] * k[15] + h1[30] * k[60] - hc1[1] * k[19] - h1[21] * k[68];
-    out1[CompactOut ? 35 : 35] += hb1[4] * k[3] + hc1[0] * k[33] + hb1[1] * kh[0] - hb1[7] * kh[3] - h1[23] * (k[36] + k[39]) + h1[10] * (k[3] + k[12] + k[42]);
-    out1[CompactOut ? 36 : 36] += hb1[15] * k[62] + hb1[5] * (k[1] + k[31]) + hb1[10] * (k[15] - k[46] - k[52]);
-    out1[CompactOut ? 37 : 37] += hb1[15] * k[61] - hb1[5] * k[9] + hb1[10] * kh[7];
-    out1[CompactOut ? 38 : 38] += hb1[14] * k[34] - hb1[10] * k[37] - hb1[9] * k[27] + hb1[5] * k[29];
-    out1[CompactOut ? 39 : 39] += hb1[15] * k[61] - hb1[5] * k[7] + hb1[10] * kh[6];
-    out1[CompactOut ? 40 : 40] += hb1[5] * k[1] + 3.0 * (hb1[10] * k[15]) + hb1[15] * k[60];
-    out1[CompactOut ? 41 : 41] += hb1[9] * k[3] + hb1[14] * k[33] - hb1[5] * k[4] - hb1[10] * k[36];
-    out1[CompactOut ? 42 : 42] += hb1[14] * k[34] - hb1[10] * k[40] - hb1[9] * k[23] + hb1[5] * k[25];
-    out1[CompactOut ? 43 : 43] += hb1[9] * k[3] + hb1[14] * k[33] - hb1[5] * k[5] - hb1[10] * k[39];
-    out1[CompactOut ? 44 : 44] += hb1[11] * k[15] + hb1[5] * (k[1] + k[21]) - hb1[9] * (k[17] + k[19]);
-    out1[CompactOut ? 45 : 45] += hb1[8] * k[35] + hb1[0] * kh[1] - hb1[2] * kc[4];
-    out1[CompactOut ? 46 : 46] += hb1[8] * k[34] - hb1[2] * k[27];
-    out1[CompactOut ? 47 : 47] += hb1[12] * k[16] - hb1[2] * k[18] - hb1[6] * k[9] + hb1[0] * k[10];
-    out1[CompactOut ? 48 : 48] += hb1[8] * k[34] - hb1[2] * k[23];
-    out1[CompactOut ? 49 : 49] += hb1[0] * k[0] + hb1[2] * k[3] + hb1[8] * k[33];
-    out1[CompactOut ? 50 : 50] += hb1[12] * k[15] - hb1[2] * k[17];
-    out1[CompactOut ? 51 : 51] += hb1[12] * k[16] - hb1[2] * k[20] - hb1[6] * k[7] + hb1[0] * k[8];
-    out1[CompactOut ? 52 : 52] += hb1[12] * k[15] - hb1[2] * k[19];
-    out1[CompactOut ? 53 : 53] += (h1[5] + h1[17] + h1[20] + 2.0 * h1[28] + h1[33] + hc1[1] + 6.0 * hc1[4]) * k[3] + hb1[0] * kh[0] - hb1[6] * kh[3];
-    out2[CompactOut ? 0 : 0] += h2[3] * k[35] + h2[0] * kh[1] - h2[1] * kc[4];
-    out2[CompactOut ? 1 : 1] += h2[3] * k[34] - h2[1] * k[27];
-    out2[CompactOut ? 2 : 2] += h2[4] * k[16] - h2[1] * k[18] - h2[2] * k[9] + h2[0] * k[10];
-    out2[CompactOut ? 3 : 3] += h2[3] * k[34] - h2[1] * k[23];
-    out2[CompactOut ? 4 : 4] += h2[0] * k[0] + h2[1] * k[3] + h2[3] * k[33];
-    out2[CompactOut ? 5 : 5] += h2[4] * k[15] - h2[1] * k[17];
-    out2[CompactOut ? 6 : 6] += h2[4] * k[16] - h2[1] * k[20] - h2[2] * k[7] + h2[0] * k[8];
-    out2[CompactOut ? 7 : 7] += h2[4] * k[15] - h2[1] * k[19];
-    out2[CompactOut ? 8 : 8] += (h2[1] + h2[5]) * k[3] + h2[0] * kh[0] - h2[2] * kh[3];
+    out_0[CompactOut ? 0 : 0] += h[9] * k[35] + h[29] * k[84] + hb[1] * kh[1] - h[2] * kc[4] + h[21] * (6.0 * k[35] - k[75] - k[79]) + h[10] * (k[14] + k[59] - 3.0 * kc[4]);
+    out_0[CompactOut ? 1 : 1] += h[9] * k[34] + h[29] * k[83] - hb[3] * k[27] + h[21] * (3.0 * k[34] - k[78]);
+    out_0[CompactOut ? 2 : 2] += h[13] * k[16] + h[30] * k[63] - h[2] * k[18] - h[21] * k[67] - hb[7] * k[9] + hb[1] * k[10] + h[23] * (3.0 * k[16] - k[53]) - h[10] * (3.0 * k[18] - k[56]);
+    out_0[CompactOut ? 3 : 3] += h[9] * k[34] + h[29] * k[83] - hb[3] * k[23] + h[21] * kc[3];
+    out_0[CompactOut ? 4 : 4] += hb[1] * k[0] + h[2] * k[3] + h[9] * k[33] + h[29] * k[82] + h[10] * (k[3] + k[14]) + h[21] * kc[1];
+    out_0[CompactOut ? 5 : 5] += hb[13] * k[15] + h[30] * k[62] - hb[3] * k[17] - h[21] * k[66];
+    out_0[CompactOut ? 6 : 6] += h[13] * k[16] + h[30] * k[63] - h[2] * k[20] - h[21] * k[71] - hb[7] * k[7] + hb[1] * k[8] + h[23] * kc[2] - h[10] * (3.0 * k[20] - k[50]);
+    out_0[CompactOut ? 7 : 7] += hb[13] * k[15] + h[30] * k[62] - hb[3] * k[19] - h[21] * k[70];
+    out_0[CompactOut ? 8 : 8] += hb[4] * k[3] + hc[0] * k[35] + hb[1] * kh[0] - hb[7] * kh[3] - h[23] * (k[38] + k[41]) + h[10] * (k[3] + k[14] + k[44]);
+    out_0[CompactOut ? 9 : 9] += h[29] * k[83] - h[21] * (k[78] - kc[3]) + h[10] * (k[13] - k[23] - k[27] + k[58]);
+    out_0[CompactOut ? 10 : 10] += h[29] * k[82] + h[10] * kh[2] - h[21] * (k[77] - kc[1]);
+    out_0[CompactOut ? 11 : 11] += h[30] * k[62] - h[21] * k[66] + h[23] * kh[5] - h[10] * (k[17] - k[55]);
+    out_0[CompactOut ? 12 : 12] += h[29] * k[82] + h[10] * kc[0] - h[21] * (k[73] - kc[1]);
+    out_0[CompactOut ? 13 : 13] += h[10] * k[13] + 3.0 * (h[21] * k[34]) + h[29] * k[81];
+    out_0[CompactOut ? 14 : 14] += h[23] * k[16] + h[30] * k[61] - h[10] * k[18] - h[21] * k[65];
+    out_0[CompactOut ? 15 : 15] += h[30] * k[62] - h[21] * k[70] + h[23] * kh[4] - h[10] * (k[19] - k[49]);
+    out_0[CompactOut ? 16 : 16] += h[23] * k[16] + h[30] * k[61] - h[10] * k[20] - h[21] * k[69];
+    out_0[CompactOut ? 17 : 17] += hc[0] * k[34] + h[10] * (k[13] + k[43]) - h[23] * (k[37] + k[40]);
+    out_0[CompactOut ? 18 : 18] += hb[15] * k[63] - hb[10] * (k[53] - kc[2]) + hb[5] * (k[2] - k[7] - k[9] + k[32]);
+    out_0[CompactOut ? 19 : 19] += hb[15] * k[62] + hb[10] * kh[5];
+    out_0[CompactOut ? 20 : 20] += hb[14] * k[35] - hb[10] * k[38] + hb[9] * kh[2] - hb[5] * (k[4] - k[30]);
+    out_0[CompactOut ? 21 : 21] += hb[15] * k[62] + hb[10] * kh[4];
+    out_0[CompactOut ? 22 : 22] += hb[5] * k[2] + hb[10] * k[16] + hb[15] * k[61];
+    out_0[CompactOut ? 23 : 23] += hb[14] * k[34] - hb[10] * k[37];
+    out_0[CompactOut ? 24 : 24] += hb[14] * k[35] - hb[10] * k[41] + hb[9] * kc[0] - hb[5] * (k[5] - k[26]);
+    out_0[CompactOut ? 25 : 25] += hb[14] * k[34] - hb[10] * k[40];
+    out_0[CompactOut ? 26 : 26] += hb[11] * k[16] + hb[5] * (k[2] + k[22]) - hb[9] * (k[18] + k[20]);
+    out_0[CompactOut ? 27 : 27] += h[9] * k[35] + h[29] * k[82] + hb[1] * kh[1] - h[2] * kc[4] - h[21] * (k[73] + k[77] - kc[1]) + h[10] * (k[12] + k[57] - kc[4]);
+    out_0[CompactOut ? 28 : 28] += h[9] * k[34] + h[29] * k[81] - hc[1] * k[27] + h[21] * (3.0 * k[34] - k[76]);
+    out_0[CompactOut ? 29 : 29] += h[13] * k[16] + h[30] * k[61] - h[2] * k[18] - h[21] * k[65] - hb[7] * k[9] + hb[1] * k[10] + h[23] * kh[7] - h[10] * (k[18] - k[54]);
+    out_0[CompactOut ? 30 : 30] += h[9] * k[34] + h[29] * k[81] - hc[1] * k[23] + h[21] * (3.0 * k[34] - k[72]);
+    out_0[CompactOut ? 31 : 31] += hb[1] * k[0] + h[2] * k[3] + (h[9] + 6.0 * h[21]) * k[33] + h[29] * k[80] + h[10] * (3.0 * k[3] + k[12]);
+    out_0[CompactOut ? 32 : 32] += hc[3] * k[15] + h[30] * k[60] - hc[1] * k[17] - h[21] * k[64];
+    out_0[CompactOut ? 33 : 33] += h[13] * k[16] + h[30] * k[61] - h[2] * k[20] - h[21] * k[69] - hb[7] * k[7] + hb[1] * k[8] + h[23] * kh[6] - h[10] * (k[20] - k[48]);
+    out_0[CompactOut ? 34 : 34] += hc[3] * k[15] + h[30] * k[60] - hc[1] * k[19] - h[21] * k[68];
+    out_0[CompactOut ? 35 : 35] += hb[4] * k[3] + hc[0] * k[33] + hb[1] * kh[0] - hb[7] * kh[3] - h[23] * (k[36] + k[39]) + h[10] * (k[3] + k[12] + k[42]);
+    out_0[CompactOut ? 36 : 36] += hb[15] * k[62] + hb[5] * (k[1] + k[31]) + hb[10] * (k[15] - k[46] - k[52]);
+    out_0[CompactOut ? 37 : 37] += hb[15] * k[61] - hb[5] * k[9] + hb[10] * kh[7];
+    out_0[CompactOut ? 38 : 38] += hb[14] * k[34] - hb[10] * k[37] - hb[9] * k[27] + hb[5] * k[29];
+    out_0[CompactOut ? 39 : 39] += hb[15] * k[61] - hb[5] * k[7] + hb[10] * kh[6];
+    out_0[CompactOut ? 40 : 40] += hb[5] * k[1] + 3.0 * (hb[10] * k[15]) + hb[15] * k[60];
+    out_0[CompactOut ? 41 : 41] += hb[9] * k[3] + hb[14] * k[33] - hb[5] * k[4] - hb[10] * k[36];
+    out_0[CompactOut ? 42 : 42] += hb[14] * k[34] - hb[10] * k[40] - hb[9] * k[23] + hb[5] * k[25];
+    out_0[CompactOut ? 43 : 43] += hb[9] * k[3] + hb[14] * k[33] - hb[5] * k[5] - hb[10] * k[39];
+    out_0[CompactOut ? 44 : 44] += hb[11] * k[15] + hb[5] * (k[1] + k[21]) - hb[9] * (k[17] + k[19]);
+    out_0[CompactOut ? 45 : 45] += hb[8] * k[35] + hb[0] * kh[1] - hb[2] * kc[4];
+    out_0[CompactOut ? 46 : 46] += hb[8] * k[34] - hb[2] * k[27];
+    out_0[CompactOut ? 47 : 47] += hb[12] * k[16] - hb[2] * k[18] - hb[6] * k[9] + hb[0] * k[10];
+    out_0[CompactOut ? 48 : 48] += hb[8] * k[34] - hb[2] * k[23];
+    out_0[CompactOut ? 49 : 49] += hb[0] * k[0] + hb[2] * k[3] + hb[8] * k[33];
+    out_0[CompactOut ? 50 : 50] += hb[12] * k[15] - hb[2] * k[17];
+    out_0[CompactOut ? 51 : 51] += hb[12] * k[16] - hb[2] * k[20] - hb[6] * k[7] + hb[0] * k[8];
+    out_0[CompactOut ? 52 : 52] += hb[12] * k[15] - hb[2] * k[19];
+    out_0[CompactOut ? 53 : 53] += (h[5] + h[17] + h[20] + 2.0 * h[28] + h[33] + hc[1] + 6.0 * hc[4]) * k[3] + hb[0] * kh[0] - hb[6] * kh[3];
+    out_1[CompactOut ? 0 : 0] += h[37] * k[35] + h[34] * kh[1] - h[35] * kc[4];
+    out_1[CompactOut ? 1 : 1] += h[37] * k[34] - h[35] * k[27];
+    out_1[CompactOut ? 2 : 2] += h[38] * k[16] - h[35] * k[18] - h[36] * k[9] + h[34] * k[10];
+    out_1[CompactOut ? 3 : 3] += h[37] * k[34] - h[35] * k[23];
+    out_1[CompactOut ? 4 : 4] += h[34] * k[0] + h[35] * k[3] + h[37] * k[33];
+    out_1[CompactOut ? 5 : 5] += h[38] * k[15] - h[35] * k[17];
+    out_1[CompactOut ? 6 : 6] += h[38] * k[16] - h[35] * k[20] - h[36] * k[7] + h[34] * k[8];
+    out_1[CompactOut ? 7 : 7] += h[38] * k[15] - h[35] * k[19];
+    out_1[CompactOut ? 8 : 8] += (h[35] + h[39]) * k[3] + h[34] * kh[0] - h[36] * kh[3];
 }
 
 static inline void eval_ket_simd_pair_2011_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd inv_eta  = kp.inv_zeta;
@@ -1529,7 +1131,7 @@ static inline void eval_ket_simd_pair_2011_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[85];
     k[0] = sigma_k;
     k[1] = k[0] * PQy;
@@ -1616,215 +1218,23 @@ static inline void eval_ket_simd_pair_2011_s0(
     k[82] = k[61] * PQx;
     k[83] = k[62] * PQx;
     k[84] = k[63] * PQx;
-    PhmdSimd h1[34] = {};
-    PhmdSimd h2[6] = {};
+    PhmdSimd h[40] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[5];
-      boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[5];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-      }
-      PhmdSimd pqzp[5];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = PAz*sigma_b;
-      const double b3 = PAz*PAz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      h1[0] += s1_00 * b0;
-      h1[1] += s1_00 * b3;
-      h1[2] += s1_10 * b0;
-      h1[3] += s1_10 * b1;
-      h1[4] += s1_10 * b2;
-      h1[5] += s1_10 * b3;
-      h1[6] += s1_11 * b0;
-      h1[7] += s1_11 * b2;
-      h1[8] += s1_11 * b3;
-      h1[9] += s1_20 * b0;
-      h1[10] += s1_20 * b1;
-      h1[11] += s1_20 * b2;
-      h1[12] += s1_20 * b3;
-      h1[13] += s1_21 * b0;
-      h1[14] += s1_21 * b1;
-      h1[15] += s1_21 * b2;
-      h1[16] += s1_21 * b3;
-      h1[17] += s1_22 * b0;
-      h1[18] += s1_22 * b1;
-      h1[19] += s1_22 * b2;
-      h1[20] += s1_22 * b3;
-      h1[21] += s1_30 * b1;
-      h1[22] += s1_30 * b2;
-      h1[23] += s1_31 * b1;
-      h1[24] += s1_31 * b2;
-      h1[25] += s1_32 * b1;
-      h1[26] += s1_32 * b2;
-      h1[27] += s1_33 * b1;
-      h1[28] += s1_33 * b2;
-      h1[29] += s1_40 * b1;
-      h1[30] += s1_41 * b1;
-      h1[31] += s1_42 * b1;
-      h1[32] += s1_43 * b1;
-      h1[33] += s1_44 * b1;
-      h2[0] += s2_00;
-      h2[1] += s2_10;
-      h2[2] += s2_11;
-      h2[3] += s2_20;
-      h2[4] += s2_21;
-      h2[5] += s2_22;
+      stage1_bra_step_pair_2011_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_2011_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-static inline void eval_bra_simd_pair_2011_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[5];
-    boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[5];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-    }
-    PhmdSimd pqzp[5];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = PAz*sigma_b;
-    const PhmdSimd b3 = PAz*PAz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    vh1[0] += s1_00 * b0;
-    vh1[1] += s1_00 * b3;
-    vh1[2] += s1_10 * b0;
-    vh1[3] += s1_10 * b1;
-    vh1[4] += s1_10 * b2;
-    vh1[5] += s1_10 * b3;
-    vh1[6] += s1_11 * b0;
-    vh1[7] += s1_11 * b2;
-    vh1[8] += s1_11 * b3;
-    vh1[9] += s1_20 * b0;
-    vh1[10] += s1_20 * b1;
-    vh1[11] += s1_20 * b2;
-    vh1[12] += s1_20 * b3;
-    vh1[13] += s1_21 * b0;
-    vh1[14] += s1_21 * b1;
-    vh1[15] += s1_21 * b2;
-    vh1[16] += s1_21 * b3;
-    vh1[17] += s1_22 * b0;
-    vh1[18] += s1_22 * b1;
-    vh1[19] += s1_22 * b2;
-    vh1[20] += s1_22 * b3;
-    vh1[21] += s1_30 * b1;
-    vh1[22] += s1_30 * b2;
-    vh1[23] += s1_31 * b1;
-    vh1[24] += s1_31 * b2;
-    vh1[25] += s1_32 * b1;
-    vh1[26] += s1_32 * b2;
-    vh1[27] += s1_33 * b1;
-    vh1[28] += s1_33 * b2;
-    vh1[29] += s1_40 * b1;
-    vh1[30] += s1_41 * b1;
-    vh1[31] += s1_42 * b1;
-    vh1[32] += s1_43 * b1;
-    vh1[33] += s1_44 * b1;
-    vh2[0] += s2_00;
-    vh2[1] += s2_10;
-    vh2[2] += s2_11;
-    vh2[3] += s2_20;
-    vh2[4] += s2_21;
-    vh2[5] += s2_22;
+    stage2_eri_pair_2011_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2011_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 54; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 9; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 54; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 9; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -1837,20 +1247,20 @@ void compute_eri_pair_2011_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[54] = {};
-      PhmdSimd v_out2[9] = {};
+      PhmdSimd v_out_0[54] = {};
+      PhmdSimd v_out_1[9] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2011_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      hsum_phmd_to_scalar_add(v_out1, 54, nullptr, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 9, nullptr, result_rotated_2);
+      hsum_phmd_to_scalar_add(v_out_0, 54, nullptr, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 9, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
@@ -1863,7 +1273,7 @@ void compute_eri_pair_2011_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[85];
       k[0] = sigma_k;
       k[1] = k[0] * PQy;
@@ -1950,153 +1360,160 @@ void compute_eri_pair_2011_s0_ph(
       k[82] = k[61] * PQx;
       k[83] = k[62] * PQx;
       k[84] = k[63] * PQx;
-      double h1[34] = {};
-      double h2[6] = {};
+      double h[40] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[34] = {};
-        PhmdSimd vh2[6] = {};
+        PhmdSimd vh[40] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2011_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2011_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 34, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 6, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 40, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[5];
-        boys_func_maybe_lr(T, rho, 4, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[5];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-        }
-        double pqzp[5];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = PAz*sigma_b;
-        const double b3 = PAz*PAz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        h1[0] += s1_00 * b0;
-        h1[1] += s1_00 * b3;
-        h1[2] += s1_10 * b0;
-        h1[3] += s1_10 * b1;
-        h1[4] += s1_10 * b2;
-        h1[5] += s1_10 * b3;
-        h1[6] += s1_11 * b0;
-        h1[7] += s1_11 * b2;
-        h1[8] += s1_11 * b3;
-        h1[9] += s1_20 * b0;
-        h1[10] += s1_20 * b1;
-        h1[11] += s1_20 * b2;
-        h1[12] += s1_20 * b3;
-        h1[13] += s1_21 * b0;
-        h1[14] += s1_21 * b1;
-        h1[15] += s1_21 * b2;
-        h1[16] += s1_21 * b3;
-        h1[17] += s1_22 * b0;
-        h1[18] += s1_22 * b1;
-        h1[19] += s1_22 * b2;
-        h1[20] += s1_22 * b3;
-        h1[21] += s1_30 * b1;
-        h1[22] += s1_30 * b2;
-        h1[23] += s1_31 * b1;
-        h1[24] += s1_31 * b2;
-        h1[25] += s1_32 * b1;
-        h1[26] += s1_32 * b2;
-        h1[27] += s1_33 * b1;
-        h1[28] += s1_33 * b2;
-        h1[29] += s1_40 * b1;
-        h1[30] += s1_41 * b1;
-        h1[31] += s1_42 * b1;
-        h1[32] += s1_43 * b1;
-        h1[33] += s1_44 * b1;
-        h2[0] += s2_00;
-        h2[1] += s2_10;
-        h2[2] += s2_11;
-        h2[3] += s2_20;
-        h2[4] += s2_21;
-        h2[5] += s2_22;
+        stage1_bra_step_pair_2011_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_2011_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2011_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 }
 
 // Batched (20|20) + (00|20) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_2020_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+static inline void stage1_bra_step_pair_2020_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[5];
-    hc1[0] = h1[21] + h1[31];
-    hc1[1] = h1[2] + 3.0 * h1[10];
-    hc1[2] = h1[11] + h1[26];
-    hc1[3] = h1[13] + 3.0 * h1[23];
-    hc1[4] = h1[15] + h1[25];
-    Real hb1[15];
-    hb1[0] = h1[0] + h1[1] + h1[3] + 2.0 * h1[7] + h1[18];
-    hb1[1] = h1[0] + h1[3];
-    hb1[2] = h1[2] + h1[5] + h1[10] + 2.0 * h1[15] + h1[25];
-    hb1[3] = h1[2] + h1[10];
-    hb1[4] = h1[2] + h1[17] + h1[25];
-    hb1[5] = h1[4] + h1[14];
-    hb1[6] = 2.0 * h1[4] + h1[6] + h1[8] + 3.0 * h1[14] + 2.0 * h1[19] + h1[27];
-    hb1[7] = h1[6] + h1[14];
-    hb1[8] = h1[9] + h1[12] + 2.0 * h1[24] + hc1[0];
-    hb1[9] = h1[10] + hc1[4];
-    hb1[10] = h1[11] + h1[23];
-    hb1[11] = 3.0 * h1[23] + h1[32] + hc1[2];
-    hb1[12] = h1[16] + h1[32] + 2.0 * hc1[2] + hc1[3];
-    hb1[13] = h1[24] + hc1[0];
-    hb1[14] = h1[22] + h1[30];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[5];
+    boys_func_maybe_lr_t<Real>(T, rho, 4, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[5];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    Real pqzp[5];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = PAz*sigma_b;
+    const BraVal b3 = PAz*PAz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    h[0] += s0_00 * b0;
+    h[1] += s0_00 * b3;
+    h[2] += s0_10 * b0;
+    h[3] += s0_10 * b1;
+    h[4] += s0_10 * b2;
+    h[5] += s0_10 * b3;
+    h[6] += s0_11 * b0;
+    h[7] += s0_11 * b2;
+    h[8] += s0_11 * b3;
+    h[9] += s0_20 * b0;
+    h[10] += s0_20 * b1;
+    h[11] += s0_20 * b2;
+    h[12] += s0_20 * b3;
+    h[13] += s0_21 * b0;
+    h[14] += s0_21 * b1;
+    h[15] += s0_21 * b2;
+    h[16] += s0_21 * b3;
+    h[17] += s0_22 * b0;
+    h[18] += s0_22 * b1;
+    h[19] += s0_22 * b2;
+    h[20] += s0_22 * b3;
+    h[21] += s0_30 * b1;
+    h[22] += s0_30 * b2;
+    h[23] += s0_31 * b1;
+    h[24] += s0_31 * b2;
+    h[25] += s0_32 * b1;
+    h[26] += s0_32 * b2;
+    h[27] += s0_33 * b1;
+    h[28] += s0_33 * b2;
+    h[29] += s0_40 * b1;
+    h[30] += s0_41 * b1;
+    h[31] += s0_42 * b1;
+    h[32] += s0_43 * b1;
+    h[33] += s0_44 * b1;
+    h[34] += s1_00;
+    h[35] += s1_10;
+    h[36] += s1_11;
+    h[37] += s1_20;
+    h[38] += s1_21;
+    h[39] += s1_22;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_2020_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[5];
+    hc[0] = h[21] + h[31];
+    hc[1] = h[2] + 3.0 * h[10];
+    hc[2] = h[11] + h[26];
+    hc[3] = h[13] + 3.0 * h[23];
+    hc[4] = h[15] + h[25];
+    Real hb[15];
+    hb[0] = h[0] + h[1] + h[3] + 2.0 * h[7] + h[18];
+    hb[1] = h[0] + h[3];
+    hb[2] = h[2] + h[5] + h[10] + 2.0 * h[15] + h[25];
+    hb[3] = h[2] + h[10];
+    hb[4] = h[2] + h[17] + h[25];
+    hb[5] = h[4] + h[14];
+    hb[6] = 2.0 * h[4] + h[6] + h[8] + 3.0 * h[14] + 2.0 * h[19] + h[27];
+    hb[7] = h[6] + h[14];
+    hb[8] = h[9] + h[12] + 2.0 * h[24] + hc[0];
+    hb[9] = h[10] + hc[4];
+    hb[10] = h[11] + h[23];
+    hb[11] = 3.0 * h[23] + h[32] + hc[2];
+    hb[12] = h[16] + h[32] + 2.0 * hc[2] + hc[3];
+    hb[13] = h[24] + hc[0];
+    hb[14] = h[22] + h[30];
     Real kc[2];
     kc[0] = k[3] - 2.0 * k[19];
     kc[1] = k[24] + k[26];
@@ -2106,58 +1523,58 @@ static inline void stage2_pair_2020_s0(
     kh[2] = k[3] - k[19];
     kh[3] = k[12] - k[34];
     kh[4] = k[13] - k[33];
-    out1[CompactOut ? 0 : 0] += h1[9] * k[26] + h1[29] * k[58] + hb1[1] * kh[1] + h1[2] * kc[0] + 2.0 * (h1[21] * (3.0 * k[26] - k[53])) + h1[10] * (k[11] + k[41] + 3.0 * kc[0]);
-    out1[CompactOut ? 1 : 1] += h1[9] * k[25] + h1[29] * k[57] - hb1[3] * k[18] + h1[21] * (3.0 * k[25] - k[52]);
-    out1[CompactOut ? 2 : 2] += h1[13] * k[13] + h1[30] * k[45] - h1[2] * k[15] - h1[21] * k[49] - hb1[7] * k[6] + hb1[1] * k[7] + h1[23] * (3.0 * k[13] - k[35]) - h1[10] * (3.0 * k[15] - k[38]);
-    out1[CompactOut ? 3 : 3] += hb1[1] * k[0] + h1[2] * k[3] + h1[9] * k[24] + h1[29] * k[56] + h1[10] * (k[3] + k[11]) + h1[21] * kc[1];
-    out1[CompactOut ? 4 : 4] += (h1[13] + h1[23]) * k[12] + h1[30] * k[44] - hb1[3] * k[14] - h1[21] * k[48];
-    out1[CompactOut ? 5 : 5] += hb1[4] * k[3] + hc1[0] * k[26] - 2.0 * (hb1[7] * k[4]) - 2.0 * (h1[23] * k[29]) + hb1[1] * kh[0] + h1[10] * (k[3] + k[11] + k[32]);
-    out1[CompactOut ? 6 : 6] += h1[29] * k[57] + h1[21] * (3.0 * k[25] - 2.0 * k[52]) + h1[10] * (k[10] - 2.0 * k[18] + k[40]);
-    out1[CompactOut ? 7 : 7] += h1[29] * k[56] + h1[10] * kh[2] - h1[21] * (k[51] - kc[1]);
-    out1[CompactOut ? 8 : 8] += h1[30] * k[44] - h1[21] * k[48] + h1[23] * kh[3] - h1[10] * (k[14] - k[37]);
-    out1[CompactOut ? 9 : 9] += h1[10] * k[10] + 3.0 * (h1[21] * k[25]) + h1[29] * k[55];
-    out1[CompactOut ? 10 : 10] += h1[23] * k[13] + h1[30] * k[43] - h1[10] * k[15] - h1[21] * k[47];
-    out1[CompactOut ? 11 : 11] += hc1[0] * k[25] - 2.0 * (h1[23] * k[28]) + h1[10] * (k[10] + k[31]);
-    out1[CompactOut ? 12 : 12] += hb1[14] * k[45] + hb1[10] * (3.0 * k[13] - 2.0 * k[35]) + hb1[5] * (k[2] - 2.0 * k[6] + k[23]);
-    out1[CompactOut ? 13 : 13] += hb1[14] * k[44] + hb1[10] * kh[3];
-    out1[CompactOut ? 14 : 14] += hb1[13] * k[26] - hb1[10] * k[29] + hb1[9] * kh[2] - hb1[5] * (k[4] - k[21]);
-    out1[CompactOut ? 15 : 15] += hb1[5] * k[2] + hb1[10] * k[13] + hb1[14] * k[43];
-    out1[CompactOut ? 16 : 16] += hb1[13] * k[25] - hb1[10] * k[28];
-    out1[CompactOut ? 17 : 17] += hb1[11] * k[13] - 2.0 * (hb1[9] * k[15]) + hb1[5] * (k[2] + k[17]);
-    out1[CompactOut ? 18 : 18] += h1[9] * k[26] + h1[29] * k[56] + hb1[1] * kh[1] + h1[2] * kc[0] - h1[21] * (2.0 * k[51] - kc[1]) + h1[10] * (k[9] + k[39] + kc[0]);
-    out1[CompactOut ? 19 : 19] += h1[9] * k[25] + h1[29] * k[55] - hc1[1] * k[18] + h1[21] * (3.0 * k[25] - k[50]);
-    out1[CompactOut ? 20 : 20] += h1[13] * k[13] + h1[30] * k[43] - h1[2] * k[15] - h1[21] * k[47] - hb1[7] * k[6] + hb1[1] * k[7] + h1[23] * kh[4] - h1[10] * (k[15] - k[36]);
-    out1[CompactOut ? 21 : 21] += hb1[1] * k[0] + h1[2] * k[3] + (h1[9] + 6.0 * h1[21]) * k[24] + h1[29] * k[54] + h1[10] * (3.0 * k[3] + k[9]);
-    out1[CompactOut ? 22 : 22] += hc1[3] * k[12] + h1[30] * k[42] - hc1[1] * k[14] - h1[21] * k[46];
-    out1[CompactOut ? 23 : 23] += hb1[4] * k[3] + hc1[0] * k[24] - 2.0 * (hb1[7] * k[4]) - 2.0 * (h1[23] * k[27]) + hb1[1] * kh[0] + h1[10] * (k[3] + k[9] + k[30]);
-    out1[CompactOut ? 24 : 24] += hb1[14] * k[44] + hb1[5] * (k[1] + k[22]) + hb1[10] * (k[12] - 2.0 * k[34]);
-    out1[CompactOut ? 25 : 25] += hb1[14] * k[43] - hb1[5] * k[6] + hb1[10] * kh[4];
-    out1[CompactOut ? 26 : 26] += hb1[13] * k[25] - hb1[10] * k[28] - hb1[9] * k[18] + hb1[5] * k[20];
-    out1[CompactOut ? 27 : 27] += hb1[5] * k[1] + 3.0 * (hb1[10] * k[12]) + hb1[14] * k[42];
-    out1[CompactOut ? 28 : 28] += hb1[9] * k[3] + hb1[13] * k[24] - hb1[5] * k[4] - hb1[10] * k[27];
-    out1[CompactOut ? 29 : 29] += hb1[11] * k[12] - 2.0 * (hb1[9] * k[14]) + hb1[5] * (k[1] + k[16]);
-    out1[CompactOut ? 30 : 30] += hb1[8] * k[26] + hb1[0] * kh[1] + hb1[2] * kc[0];
-    out1[CompactOut ? 31 : 31] += hb1[8] * k[25] - hb1[2] * k[18];
-    out1[CompactOut ? 32 : 32] += hb1[12] * k[13] - hb1[2] * k[15] - hb1[6] * k[6] + hb1[0] * k[7];
-    out1[CompactOut ? 33 : 33] += hb1[0] * k[0] + hb1[2] * k[3] + hb1[8] * k[24];
-    out1[CompactOut ? 34 : 34] += hb1[12] * k[12] - hb1[2] * k[14];
-    out1[CompactOut ? 35 : 35] += (h1[5] + h1[17] + h1[20] + 2.0 * h1[28] + h1[33] + hc1[1] + 6.0 * hc1[4]) * k[3] - 2.0 * (hb1[6] * k[4]) + hb1[0] * kh[0];
-    out2[CompactOut ? 0 : 0] += h2[3] * k[26] + h2[0] * kh[1] + h2[1] * kc[0];
-    out2[CompactOut ? 1 : 1] += h2[3] * k[25] - h2[1] * k[18];
-    out2[CompactOut ? 2 : 2] += h2[4] * k[13] - h2[1] * k[15] - h2[2] * k[6] + h2[0] * k[7];
-    out2[CompactOut ? 3 : 3] += h2[0] * k[0] + h2[1] * k[3] + h2[3] * k[24];
-    out2[CompactOut ? 4 : 4] += h2[4] * k[12] - h2[1] * k[14];
-    out2[CompactOut ? 5 : 5] += (h2[1] + h2[5]) * k[3] - 2.0 * (h2[2] * k[4]) + h2[0] * kh[0];
+    out_0[CompactOut ? 0 : 0] += h[9] * k[26] + h[29] * k[58] + hb[1] * kh[1] + h[2] * kc[0] + 2.0 * (h[21] * (3.0 * k[26] - k[53])) + h[10] * (k[11] + k[41] + 3.0 * kc[0]);
+    out_0[CompactOut ? 1 : 1] += h[9] * k[25] + h[29] * k[57] - hb[3] * k[18] + h[21] * (3.0 * k[25] - k[52]);
+    out_0[CompactOut ? 2 : 2] += h[13] * k[13] + h[30] * k[45] - h[2] * k[15] - h[21] * k[49] - hb[7] * k[6] + hb[1] * k[7] + h[23] * (3.0 * k[13] - k[35]) - h[10] * (3.0 * k[15] - k[38]);
+    out_0[CompactOut ? 3 : 3] += hb[1] * k[0] + h[2] * k[3] + h[9] * k[24] + h[29] * k[56] + h[10] * (k[3] + k[11]) + h[21] * kc[1];
+    out_0[CompactOut ? 4 : 4] += (h[13] + h[23]) * k[12] + h[30] * k[44] - hb[3] * k[14] - h[21] * k[48];
+    out_0[CompactOut ? 5 : 5] += hb[4] * k[3] + hc[0] * k[26] - 2.0 * (hb[7] * k[4]) - 2.0 * (h[23] * k[29]) + hb[1] * kh[0] + h[10] * (k[3] + k[11] + k[32]);
+    out_0[CompactOut ? 6 : 6] += h[29] * k[57] + h[21] * (3.0 * k[25] - 2.0 * k[52]) + h[10] * (k[10] - 2.0 * k[18] + k[40]);
+    out_0[CompactOut ? 7 : 7] += h[29] * k[56] + h[10] * kh[2] - h[21] * (k[51] - kc[1]);
+    out_0[CompactOut ? 8 : 8] += h[30] * k[44] - h[21] * k[48] + h[23] * kh[3] - h[10] * (k[14] - k[37]);
+    out_0[CompactOut ? 9 : 9] += h[10] * k[10] + 3.0 * (h[21] * k[25]) + h[29] * k[55];
+    out_0[CompactOut ? 10 : 10] += h[23] * k[13] + h[30] * k[43] - h[10] * k[15] - h[21] * k[47];
+    out_0[CompactOut ? 11 : 11] += hc[0] * k[25] - 2.0 * (h[23] * k[28]) + h[10] * (k[10] + k[31]);
+    out_0[CompactOut ? 12 : 12] += hb[14] * k[45] + hb[10] * (3.0 * k[13] - 2.0 * k[35]) + hb[5] * (k[2] - 2.0 * k[6] + k[23]);
+    out_0[CompactOut ? 13 : 13] += hb[14] * k[44] + hb[10] * kh[3];
+    out_0[CompactOut ? 14 : 14] += hb[13] * k[26] - hb[10] * k[29] + hb[9] * kh[2] - hb[5] * (k[4] - k[21]);
+    out_0[CompactOut ? 15 : 15] += hb[5] * k[2] + hb[10] * k[13] + hb[14] * k[43];
+    out_0[CompactOut ? 16 : 16] += hb[13] * k[25] - hb[10] * k[28];
+    out_0[CompactOut ? 17 : 17] += hb[11] * k[13] - 2.0 * (hb[9] * k[15]) + hb[5] * (k[2] + k[17]);
+    out_0[CompactOut ? 18 : 18] += h[9] * k[26] + h[29] * k[56] + hb[1] * kh[1] + h[2] * kc[0] - h[21] * (2.0 * k[51] - kc[1]) + h[10] * (k[9] + k[39] + kc[0]);
+    out_0[CompactOut ? 19 : 19] += h[9] * k[25] + h[29] * k[55] - hc[1] * k[18] + h[21] * (3.0 * k[25] - k[50]);
+    out_0[CompactOut ? 20 : 20] += h[13] * k[13] + h[30] * k[43] - h[2] * k[15] - h[21] * k[47] - hb[7] * k[6] + hb[1] * k[7] + h[23] * kh[4] - h[10] * (k[15] - k[36]);
+    out_0[CompactOut ? 21 : 21] += hb[1] * k[0] + h[2] * k[3] + (h[9] + 6.0 * h[21]) * k[24] + h[29] * k[54] + h[10] * (3.0 * k[3] + k[9]);
+    out_0[CompactOut ? 22 : 22] += hc[3] * k[12] + h[30] * k[42] - hc[1] * k[14] - h[21] * k[46];
+    out_0[CompactOut ? 23 : 23] += hb[4] * k[3] + hc[0] * k[24] - 2.0 * (hb[7] * k[4]) - 2.0 * (h[23] * k[27]) + hb[1] * kh[0] + h[10] * (k[3] + k[9] + k[30]);
+    out_0[CompactOut ? 24 : 24] += hb[14] * k[44] + hb[5] * (k[1] + k[22]) + hb[10] * (k[12] - 2.0 * k[34]);
+    out_0[CompactOut ? 25 : 25] += hb[14] * k[43] - hb[5] * k[6] + hb[10] * kh[4];
+    out_0[CompactOut ? 26 : 26] += hb[13] * k[25] - hb[10] * k[28] - hb[9] * k[18] + hb[5] * k[20];
+    out_0[CompactOut ? 27 : 27] += hb[5] * k[1] + 3.0 * (hb[10] * k[12]) + hb[14] * k[42];
+    out_0[CompactOut ? 28 : 28] += hb[9] * k[3] + hb[13] * k[24] - hb[5] * k[4] - hb[10] * k[27];
+    out_0[CompactOut ? 29 : 29] += hb[11] * k[12] - 2.0 * (hb[9] * k[14]) + hb[5] * (k[1] + k[16]);
+    out_0[CompactOut ? 30 : 30] += hb[8] * k[26] + hb[0] * kh[1] + hb[2] * kc[0];
+    out_0[CompactOut ? 31 : 31] += hb[8] * k[25] - hb[2] * k[18];
+    out_0[CompactOut ? 32 : 32] += hb[12] * k[13] - hb[2] * k[15] - hb[6] * k[6] + hb[0] * k[7];
+    out_0[CompactOut ? 33 : 33] += hb[0] * k[0] + hb[2] * k[3] + hb[8] * k[24];
+    out_0[CompactOut ? 34 : 34] += hb[12] * k[12] - hb[2] * k[14];
+    out_0[CompactOut ? 35 : 35] += (h[5] + h[17] + h[20] + 2.0 * h[28] + h[33] + hc[1] + 6.0 * hc[4]) * k[3] - 2.0 * (hb[6] * k[4]) + hb[0] * kh[0];
+    out_1[CompactOut ? 0 : 0] += h[37] * k[26] + h[34] * kh[1] + h[35] * kc[0];
+    out_1[CompactOut ? 1 : 1] += h[37] * k[25] - h[35] * k[18];
+    out_1[CompactOut ? 2 : 2] += h[38] * k[13] - h[35] * k[15] - h[36] * k[6] + h[34] * k[7];
+    out_1[CompactOut ? 3 : 3] += h[34] * k[0] + h[35] * k[3] + h[37] * k[24];
+    out_1[CompactOut ? 4 : 4] += h[38] * k[12] - h[35] * k[14];
+    out_1[CompactOut ? 5 : 5] += (h[35] + h[39]) * k[3] - 2.0 * (h[36] * k[4]) + h[34] * kh[0];
 }
 
 static inline void eval_ket_simd_pair_2020_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd inv_eta  = kp.inv_zeta;
@@ -2170,7 +1587,7 @@ static inline void eval_ket_simd_pair_2020_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[59];
     k[0] = sigma_k;
     k[1] = k[0] * PQy;
@@ -2231,215 +1648,23 @@ static inline void eval_ket_simd_pair_2020_s0(
     k[56] = k[43] * PQx;
     k[57] = k[44] * PQx;
     k[58] = k[45] * PQx;
-    PhmdSimd h1[34] = {};
-    PhmdSimd h2[6] = {};
+    PhmdSimd h[40] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[5];
-      boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[5];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-      }
-      PhmdSimd pqzp[5];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = PAz*sigma_b;
-      const double b3 = PAz*PAz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      h1[0] += s1_00 * b0;
-      h1[1] += s1_00 * b3;
-      h1[2] += s1_10 * b0;
-      h1[3] += s1_10 * b1;
-      h1[4] += s1_10 * b2;
-      h1[5] += s1_10 * b3;
-      h1[6] += s1_11 * b0;
-      h1[7] += s1_11 * b2;
-      h1[8] += s1_11 * b3;
-      h1[9] += s1_20 * b0;
-      h1[10] += s1_20 * b1;
-      h1[11] += s1_20 * b2;
-      h1[12] += s1_20 * b3;
-      h1[13] += s1_21 * b0;
-      h1[14] += s1_21 * b1;
-      h1[15] += s1_21 * b2;
-      h1[16] += s1_21 * b3;
-      h1[17] += s1_22 * b0;
-      h1[18] += s1_22 * b1;
-      h1[19] += s1_22 * b2;
-      h1[20] += s1_22 * b3;
-      h1[21] += s1_30 * b1;
-      h1[22] += s1_30 * b2;
-      h1[23] += s1_31 * b1;
-      h1[24] += s1_31 * b2;
-      h1[25] += s1_32 * b1;
-      h1[26] += s1_32 * b2;
-      h1[27] += s1_33 * b1;
-      h1[28] += s1_33 * b2;
-      h1[29] += s1_40 * b1;
-      h1[30] += s1_41 * b1;
-      h1[31] += s1_42 * b1;
-      h1[32] += s1_43 * b1;
-      h1[33] += s1_44 * b1;
-      h2[0] += s2_00;
-      h2[1] += s2_10;
-      h2[2] += s2_11;
-      h2[3] += s2_20;
-      h2[4] += s2_21;
-      h2[5] += s2_22;
+      stage1_bra_step_pair_2020_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_2020_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-static inline void eval_bra_simd_pair_2020_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[5];
-    boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[5];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-    }
-    PhmdSimd pqzp[5];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = PAz*sigma_b;
-    const PhmdSimd b3 = PAz*PAz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    vh1[0] += s1_00 * b0;
-    vh1[1] += s1_00 * b3;
-    vh1[2] += s1_10 * b0;
-    vh1[3] += s1_10 * b1;
-    vh1[4] += s1_10 * b2;
-    vh1[5] += s1_10 * b3;
-    vh1[6] += s1_11 * b0;
-    vh1[7] += s1_11 * b2;
-    vh1[8] += s1_11 * b3;
-    vh1[9] += s1_20 * b0;
-    vh1[10] += s1_20 * b1;
-    vh1[11] += s1_20 * b2;
-    vh1[12] += s1_20 * b3;
-    vh1[13] += s1_21 * b0;
-    vh1[14] += s1_21 * b1;
-    vh1[15] += s1_21 * b2;
-    vh1[16] += s1_21 * b3;
-    vh1[17] += s1_22 * b0;
-    vh1[18] += s1_22 * b1;
-    vh1[19] += s1_22 * b2;
-    vh1[20] += s1_22 * b3;
-    vh1[21] += s1_30 * b1;
-    vh1[22] += s1_30 * b2;
-    vh1[23] += s1_31 * b1;
-    vh1[24] += s1_31 * b2;
-    vh1[25] += s1_32 * b1;
-    vh1[26] += s1_32 * b2;
-    vh1[27] += s1_33 * b1;
-    vh1[28] += s1_33 * b2;
-    vh1[29] += s1_40 * b1;
-    vh1[30] += s1_41 * b1;
-    vh1[31] += s1_42 * b1;
-    vh1[32] += s1_43 * b1;
-    vh1[33] += s1_44 * b1;
-    vh2[0] += s2_00;
-    vh2[1] += s2_10;
-    vh2[2] += s2_11;
-    vh2[3] += s2_20;
-    vh2[4] += s2_21;
-    vh2[5] += s2_22;
+    stage2_eri_pair_2020_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2020_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 36; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 6; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 36; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 6; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -2452,20 +1677,20 @@ void compute_eri_pair_2020_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[36] = {};
-      PhmdSimd v_out2[6] = {};
+      PhmdSimd v_out_0[36] = {};
+      PhmdSimd v_out_1[6] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2020_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      hsum_phmd_to_scalar_add(v_out1, 36, nullptr, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 6, nullptr, result_rotated_2);
+      hsum_phmd_to_scalar_add(v_out_0, 36, nullptr, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 6, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
@@ -2476,7 +1701,7 @@ void compute_eri_pair_2020_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[59];
       k[0] = sigma_k;
       k[1] = k[0] * PQy;
@@ -2537,236 +1762,269 @@ void compute_eri_pair_2020_s0_ph(
       k[56] = k[43] * PQx;
       k[57] = k[44] * PQx;
       k[58] = k[45] * PQx;
-      double h1[34] = {};
-      double h2[6] = {};
+      double h[40] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[34] = {};
-        PhmdSimd vh2[6] = {};
+        PhmdSimd vh[40] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2020_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2020_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 34, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 6, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 40, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[5];
-        boys_func_maybe_lr(T, rho, 4, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[5];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-        }
-        double pqzp[5];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = PAz*sigma_b;
-        const double b3 = PAz*PAz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        h1[0] += s1_00 * b0;
-        h1[1] += s1_00 * b3;
-        h1[2] += s1_10 * b0;
-        h1[3] += s1_10 * b1;
-        h1[4] += s1_10 * b2;
-        h1[5] += s1_10 * b3;
-        h1[6] += s1_11 * b0;
-        h1[7] += s1_11 * b2;
-        h1[8] += s1_11 * b3;
-        h1[9] += s1_20 * b0;
-        h1[10] += s1_20 * b1;
-        h1[11] += s1_20 * b2;
-        h1[12] += s1_20 * b3;
-        h1[13] += s1_21 * b0;
-        h1[14] += s1_21 * b1;
-        h1[15] += s1_21 * b2;
-        h1[16] += s1_21 * b3;
-        h1[17] += s1_22 * b0;
-        h1[18] += s1_22 * b1;
-        h1[19] += s1_22 * b2;
-        h1[20] += s1_22 * b3;
-        h1[21] += s1_30 * b1;
-        h1[22] += s1_30 * b2;
-        h1[23] += s1_31 * b1;
-        h1[24] += s1_31 * b2;
-        h1[25] += s1_32 * b1;
-        h1[26] += s1_32 * b2;
-        h1[27] += s1_33 * b1;
-        h1[28] += s1_33 * b2;
-        h1[29] += s1_40 * b1;
-        h1[30] += s1_41 * b1;
-        h1[31] += s1_42 * b1;
-        h1[32] += s1_43 * b1;
-        h1[33] += s1_44 * b1;
-        h2[0] += s2_00;
-        h2[1] += s2_10;
-        h2[2] += s2_11;
-        h2[3] += s2_20;
-        h2[4] += s2_21;
-        h2[5] += s2_22;
+        stage1_bra_step_pair_2020_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_2020_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2020_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 }
 
 // Batched (21|10) + (01|10) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_2110_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+static inline void stage1_bra_step_pair_2110_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[11];
-    hc1[0] = h1[3] + h1[18];
-    hc1[1] = h1[23] + 3.0 * h1[37];
-    hc1[2] = h1[23] + h1[37];
-    hc1[3] = h1[20] + h1[42];
-    hc1[4] = h1[34] + h1[48];
-    hc1[5] = h1[11] + h1[24];
-    hc1[6] = h1[26] + h1[40];
-    hc1[7] = h1[1] + h1[7];
-    hc1[8] = h1[25] + h1[29];
-    hc1[9] = h1[27] + hc1[3];
-    hc1[10] = hc1[0] + hc1[8];
-    Real hb1[20];
-    hb1[0] = h1[0] + h1[2] + h1[5] + 2.0 * h1[14] + h1[15] + h1[30] + 2.0 * h1[31] + h1[43] + 3.0 * hc1[5] + 2.0 * hc1[7];
-    hb1[1] = h1[0] + h1[5] + hc1[5];
-    hb1[2] = hc1[5] + hc1[7];
-    hb1[3] = h1[8] + h1[25] + hc1[0] + hc1[6];
-    hb1[4] = h1[9] + 2.0 * h1[26] + h1[40] + hc1[0];
-    hb1[5] = h1[12] + h1[40] + hc1[10];
-    hb1[6] = h1[13] + h1[29] + hc1[0] + hc1[6];
-    hb1[7] = h1[4] + 2.0 * h1[6] + h1[10] + h1[19] + h1[28] + h1[41] + h1[49] + 3.0 * hc1[2] + 2.0 * hc1[9];
-    hb1[8] = h1[4] + h1[23];
-    hb1[9] = h1[6] + h1[23];
-    hb1[10] = h1[17] + h1[21] + h1[38] + h1[39] + hc1[4];
-    hb1[11] = h1[17] + h1[22] + 2.0 * h1[39] + hc1[4];
-    hb1[12] = h1[19] + h1[41] + h1[49] + hc1[1] + hc1[9];
-    hb1[13] = h1[19] + h1[37];
-    hb1[14] = h1[20] + h1[37];
-    hb1[15] = h1[28] + h1[49] + hc1[1] + 2.0 * hc1[3];
-    hb1[16] = h1[38] + hc1[4];
-    hb1[17] = h1[39] + hc1[4];
-    hb1[18] = h1[35] + h1[47];
-    hb1[19] = h1[36] + h1[47];
-    Real hb2[2];
-    hb2[0] = h2[0] + h2[3];
-    hb2[1] = h2[2] + h2[6];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[5];
+    boys_func_maybe_lr_t<Real>(T, rho, 4, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[5];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    Real pqzp[5];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = PBz;
+    const BraVal b4 = PBz*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b;
+    const BraVal b6 = PAz*sigma_b;
+    const BraVal b7 = PAz*sigma_b*sigma_b;
+    const BraVal b8 = PAz*PBz*sigma_b;
+    const BraVal b9 = PAz*PAz*sigma_b;
+    const BraVal b10 = PAz*PAz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    h[0] += s0_00 * b4;
+    h[1] += s0_00 * b6;
+    h[2] += s0_00 * b10;
+    h[3] += s0_10 * b1;
+    h[4] += s0_10 * b4;
+    h[5] += s0_10 * b5;
+    h[6] += s0_10 * b6;
+    h[7] += s0_10 * b7;
+    h[8] += s0_10 * b8;
+    h[9] += s0_10 * b9;
+    h[10] += s0_10 * b10;
+    h[11] += s0_11 * b1;
+    h[12] += s0_11 * b4;
+    h[13] += s0_11 * b6;
+    h[14] += s0_11 * b8;
+    h[15] += s0_11 * b9;
+    h[16] += s0_11 * b10;
+    h[17] += s0_20 * b1;
+    h[18] += s0_20 * b2;
+    h[19] += s0_20 * b5;
+    h[20] += s0_20 * b7;
+    h[21] += s0_20 * b8;
+    h[22] += s0_20 * b9;
+    h[23] += s0_21 * b1;
+    h[24] += s0_21 * b2;
+    h[25] += s0_21 * b5;
+    h[26] += s0_21 * b7;
+    h[27] += s0_21 * b8;
+    h[28] += s0_21 * b9;
+    h[29] += s0_22 * b1;
+    h[30] += s0_22 * b5;
+    h[31] += s0_22 * b7;
+    h[32] += s0_22 * b8;
+    h[33] += s0_22 * b9;
+    h[34] += s0_30 * b2;
+    h[35] += s0_30 * b5;
+    h[36] += s0_30 * b7;
+    h[37] += s0_31 * b2;
+    h[38] += s0_31 * b5;
+    h[39] += s0_31 * b7;
+    h[40] += s0_32 * b2;
+    h[41] += s0_32 * b5;
+    h[42] += s0_32 * b7;
+    h[43] += s0_33 * b2;
+    h[44] += s0_33 * b5;
+    h[45] += s0_33 * b7;
+    h[46] += s0_40 * b2;
+    h[47] += s0_41 * b2;
+    h[48] += s0_42 * b2;
+    h[49] += s0_43 * b2;
+    h[50] += s0_44 * b2;
+    h[51] += s1_00 * b3;
+    h[52] += s1_10 * b0;
+    h[53] += s1_10 * b3;
+    h[54] += s1_11 * b0;
+    h[55] += s1_11 * b3;
+    h[56] += s1_20 * b0;
+    h[57] += s1_21 * b0;
+    h[58] += s1_22 * b0;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_2110_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[11];
+    hc[0] = h[3] + h[18];
+    hc[1] = h[23] + 3.0 * h[37];
+    hc[2] = h[23] + h[37];
+    hc[3] = h[20] + h[42];
+    hc[4] = h[34] + h[48];
+    hc[5] = h[11] + h[24];
+    hc[6] = h[26] + h[40];
+    hc[7] = h[1] + h[7];
+    hc[8] = h[25] + h[29];
+    hc[9] = h[27] + hc[3];
+    hc[10] = hc[0] + hc[8];
+    Real hb[22];
+    hb[0] = h[0] + h[2] + h[5] + 2.0 * h[14] + h[15] + h[30] + 2.0 * h[31] + h[43] + 3.0 * hc[5] + 2.0 * hc[7];
+    hb[1] = h[0] + h[5] + hc[5];
+    hb[2] = hc[5] + hc[7];
+    hb[3] = h[8] + h[25] + hc[0] + hc[6];
+    hb[4] = h[9] + 2.0 * h[26] + h[40] + hc[0];
+    hb[5] = h[12] + h[40] + hc[10];
+    hb[6] = h[13] + h[29] + hc[0] + hc[6];
+    hb[7] = h[4] + 2.0 * h[6] + h[10] + h[19] + h[28] + h[41] + h[49] + 3.0 * hc[2] + 2.0 * hc[9];
+    hb[8] = h[4] + h[23];
+    hb[9] = h[6] + h[23];
+    hb[10] = h[17] + h[21] + h[38] + h[39] + hc[4];
+    hb[11] = h[17] + h[22] + 2.0 * h[39] + hc[4];
+    hb[12] = h[19] + h[41] + h[49] + hc[1] + hc[9];
+    hb[13] = h[19] + h[37];
+    hb[14] = h[20] + h[37];
+    hb[15] = h[28] + h[49] + hc[1] + 2.0 * hc[3];
+    hb[16] = h[38] + hc[4];
+    hb[17] = h[39] + hc[4];
+    hb[18] = h[35] + h[47];
+    hb[19] = h[36] + h[47];
+    hb[20] = h[51] + h[54];
+    hb[21] = h[53] + h[57];
     Real kh[4];
     kh[0] = k[0] - k[8];
     kh[1] = k[3] - k[16];
     kh[2] = k[4] - k[15];
     kh[3] = 3.0 * k[4] - k[17];
-    out1[CompactOut ? 0 : 0] -= 3.0 * (h1[17] * k[11]) + h1[46] * k[34] + 3.0 * (hc1[0] * kh[0]) + h1[34] * (6.0 * k[11] - k[29]);
-    out1[CompactOut ? 1 : 1] -= 3.0 * ((h1[17] + h1[34]) * k[10]) + h1[46] * k[33];
-    out1[CompactOut ? 2 : 2] -= 3.0 * (hc1[2] * k[4]) + h1[47] * k[21] - 3.0 * (hc1[0] * k[6]) - h1[34] * k[25];
-    out1[CompactOut ? 3 : 3] -= h1[17] * k[10] + h1[46] * k[33] - hc1[0] * k[7] + h1[34] * (3.0 * k[10] - k[28]);
-    out1[CompactOut ? 4 : 4] -= hc1[0] * k[0] + h1[17] * k[9] + h1[46] * k[32] + h1[34] * (k[9] + k[11]);
-    out1[CompactOut ? 5 : 5] -= hc1[2] * k[3] + h1[47] * k[20] - hc1[0] * k[5] - h1[34] * k[24];
-    out1[CompactOut ? 6 : 6] -= hb1[8] * k[4] + hb1[18] * k[21] - hb1[1] * k[2] + hb1[13] * kh[3];
-    out1[CompactOut ? 7 : 7] -= (h1[4] + h1[19] + hc1[2]) * k[3] + hb1[18] * k[20];
-    out1[CompactOut ? 8 : 8] -= hb1[5] * k[0] + hb1[16] * k[11] - hb1[1] * k[1] - hb1[13] * k[14];
-    out1[CompactOut ? 9 : 12] -= h1[17] * k[11] + h1[46] * k[32] + hc1[0] * kh[0] + h1[34] * (k[9] + k[11] - k[27]);
-    out1[CompactOut ? 10 : 13] -= (h1[17] + 3.0 * h1[34]) * k[10] + h1[46] * k[31];
-    out1[CompactOut ? 11 : 14] -= hc1[2] * k[4] + h1[47] * k[19] - hc1[0] * k[6] - h1[34] * k[23];
-    out1[CompactOut ? 12 : 15] -= hb1[18] * k[20] + hb1[13] * kh[1];
-    out1[CompactOut ? 13 : 16] -= hb1[13] * k[4] + hb1[18] * k[19];
-    out1[CompactOut ? 14 : 17] -= hb1[16] * k[10] - hb1[13] * k[13];
-    out1[CompactOut ? 15 : 18] -= hb1[9] * k[4] + hb1[19] * k[21] - hb1[2] * k[2] + hb1[14] * kh[3];
-    out1[CompactOut ? 16 : 19] -= (h1[6] + h1[20] + hc1[2]) * k[3] + hb1[19] * k[20];
-    out1[CompactOut ? 17 : 20] -= hb1[6] * k[0] + hb1[17] * k[11] - hb1[2] * k[1] - hb1[14] * k[14];
-    out1[CompactOut ? 18 : 21] -= hb1[19] * k[20] + hb1[14] * kh[1];
-    out1[CompactOut ? 19 : 22] -= hb1[14] * k[4] + hb1[19] * k[19];
-    out1[CompactOut ? 20 : 23] -= hb1[17] * k[10] - hb1[14] * k[13];
-    out1[CompactOut ? 21 : 24] -= hb1[10] * k[11] + hb1[3] * kh[0];
-    out1[CompactOut ? 22 : 25] -= hb1[10] * k[10];
-    out1[CompactOut ? 23 : 26] -= hb1[12] * k[4] - hb1[3] * k[6];
-    out1[CompactOut ? 24 : 30] -= 3.0 * (h1[17] * k[10]) + h1[46] * k[31] - 3.0 * (hc1[0] * k[7]) + h1[34] * (3.0 * k[10] - k[26]);
-    out1[CompactOut ? 25 : 31] -= 3.0 * (hc1[0] * k[0]) + 3.0 * ((h1[17] + 2.0 * h1[34]) * k[9]) + h1[46] * k[30];
-    out1[CompactOut ? 26 : 32] -= 3.0 * (hc1[2] * k[3]) + h1[47] * k[18] - 3.0 * (hc1[0] * k[5]) - h1[34] * k[22];
-    out1[CompactOut ? 27 : 33] -= hb1[8] * k[4] + hb1[18] * k[19] - hb1[1] * k[2] + hb1[13] * kh[2];
-    out1[CompactOut ? 28 : 34] -= (h1[4] + 3.0 * h1[19] + hc1[1]) * k[3] + hb1[18] * k[18];
-    out1[CompactOut ? 29 : 35] -= hb1[5] * k[0] + hb1[16] * k[9] - hb1[1] * k[1] - hb1[13] * k[12];
-    out1[CompactOut ? 30 : 39] -= hb1[9] * k[4] + hb1[19] * k[19] - hb1[2] * k[2] + hb1[14] * kh[2];
-    out1[CompactOut ? 31 : 40] -= (h1[6] + 3.0 * h1[20] + hc1[1]) * k[3] + hb1[19] * k[18];
-    out1[CompactOut ? 32 : 41] -= hb1[6] * k[0] + hb1[17] * k[9] - hb1[2] * k[1] - hb1[14] * k[12];
-    out1[CompactOut ? 33 : 42] -= hb1[10] * k[10] - hb1[3] * k[7];
-    out1[CompactOut ? 34 : 43] -= hb1[3] * k[0] + hb1[10] * k[9];
-    out1[CompactOut ? 35 : 44] -= hb1[12] * k[3] - hb1[3] * k[5];
-    out1[CompactOut ? 36 : 45] -= hb1[11] * k[11] + hb1[4] * kh[0];
-    out1[CompactOut ? 37 : 46] -= hb1[11] * k[10];
-    out1[CompactOut ? 38 : 47] -= hb1[15] * k[4] - hb1[4] * k[6];
-    out1[CompactOut ? 39 : 48] -= hb1[11] * k[10] - hb1[4] * k[7];
-    out1[CompactOut ? 40 : 49] -= hb1[4] * k[0] + hb1[11] * k[9];
-    out1[CompactOut ? 41 : 50] -= hb1[15] * k[3] - hb1[4] * k[5];
-    out1[CompactOut ? 42 : 51] -= hb1[7] * k[4] - hb1[0] * k[2];
-    out1[CompactOut ? 43 : 52] -= hb1[7] * k[3];
-    out1[CompactOut ? 44 : 53] -= (2.0 * h1[8] + h1[9] + h1[12] + 2.0 * h1[13] + h1[16] + 2.0 * h1[32] + h1[33] + h1[44] + 2.0 * h1[45] + h1[50] + 6.0 * hc1[6] + 3.0 * hc1[10]) * k[0] - hb1[0] * k[1];
-    out2[CompactOut ? 0 : 0] -= h2[5] * k[11] + h2[1] * kh[0];
-    out2[CompactOut ? 1 : 1] -= h2[5] * k[10];
-    out2[CompactOut ? 2 : 2] -= h2[6] * k[4] - h2[1] * k[6];
-    out2[CompactOut ? 3 : 3] -= h2[5] * k[10] - h2[1] * k[7];
-    out2[CompactOut ? 4 : 4] -= h2[1] * k[0] + h2[5] * k[9];
-    out2[CompactOut ? 5 : 5] -= h2[6] * k[3] - h2[1] * k[5];
-    out2[CompactOut ? 6 : 6] -= hb2[1] * k[4] - hb2[0] * k[2];
-    out2[CompactOut ? 7 : 7] -= hb2[1] * k[3];
-    out2[CompactOut ? 8 : 8] -= (h2[1] + h2[4] + h2[7]) * k[0] - hb2[0] * k[1];
+    out_0[CompactOut ? 0 : 0] -= 3.0 * (h[17] * k[11]) + h[46] * k[34] + 3.0 * (hc[0] * kh[0]) + h[34] * (6.0 * k[11] - k[29]);
+    out_0[CompactOut ? 1 : 1] -= 3.0 * ((h[17] + h[34]) * k[10]) + h[46] * k[33];
+    out_0[CompactOut ? 2 : 2] -= 3.0 * (hc[2] * k[4]) + h[47] * k[21] - 3.0 * (hc[0] * k[6]) - h[34] * k[25];
+    out_0[CompactOut ? 3 : 3] -= h[17] * k[10] + h[46] * k[33] - hc[0] * k[7] + h[34] * (3.0 * k[10] - k[28]);
+    out_0[CompactOut ? 4 : 4] -= hc[0] * k[0] + h[17] * k[9] + h[46] * k[32] + h[34] * (k[9] + k[11]);
+    out_0[CompactOut ? 5 : 5] -= hc[2] * k[3] + h[47] * k[20] - hc[0] * k[5] - h[34] * k[24];
+    out_0[CompactOut ? 6 : 6] -= hb[8] * k[4] + hb[18] * k[21] - hb[1] * k[2] + hb[13] * kh[3];
+    out_0[CompactOut ? 7 : 7] -= (h[4] + h[19] + hc[2]) * k[3] + hb[18] * k[20];
+    out_0[CompactOut ? 8 : 8] -= hb[5] * k[0] + hb[16] * k[11] - hb[1] * k[1] - hb[13] * k[14];
+    out_0[CompactOut ? 9 : 12] -= h[17] * k[11] + h[46] * k[32] + hc[0] * kh[0] + h[34] * (k[9] + k[11] - k[27]);
+    out_0[CompactOut ? 10 : 13] -= (h[17] + 3.0 * h[34]) * k[10] + h[46] * k[31];
+    out_0[CompactOut ? 11 : 14] -= hc[2] * k[4] + h[47] * k[19] - hc[0] * k[6] - h[34] * k[23];
+    out_0[CompactOut ? 12 : 15] -= hb[18] * k[20] + hb[13] * kh[1];
+    out_0[CompactOut ? 13 : 16] -= hb[13] * k[4] + hb[18] * k[19];
+    out_0[CompactOut ? 14 : 17] -= hb[16] * k[10] - hb[13] * k[13];
+    out_0[CompactOut ? 15 : 18] -= hb[9] * k[4] + hb[19] * k[21] - hb[2] * k[2] + hb[14] * kh[3];
+    out_0[CompactOut ? 16 : 19] -= (h[6] + h[20] + hc[2]) * k[3] + hb[19] * k[20];
+    out_0[CompactOut ? 17 : 20] -= hb[6] * k[0] + hb[17] * k[11] - hb[2] * k[1] - hb[14] * k[14];
+    out_0[CompactOut ? 18 : 21] -= hb[19] * k[20] + hb[14] * kh[1];
+    out_0[CompactOut ? 19 : 22] -= hb[14] * k[4] + hb[19] * k[19];
+    out_0[CompactOut ? 20 : 23] -= hb[17] * k[10] - hb[14] * k[13];
+    out_0[CompactOut ? 21 : 24] -= hb[10] * k[11] + hb[3] * kh[0];
+    out_0[CompactOut ? 22 : 25] -= hb[10] * k[10];
+    out_0[CompactOut ? 23 : 26] -= hb[12] * k[4] - hb[3] * k[6];
+    out_0[CompactOut ? 24 : 30] -= 3.0 * (h[17] * k[10]) + h[46] * k[31] - 3.0 * (hc[0] * k[7]) + h[34] * (3.0 * k[10] - k[26]);
+    out_0[CompactOut ? 25 : 31] -= 3.0 * (hc[0] * k[0]) + 3.0 * ((h[17] + 2.0 * h[34]) * k[9]) + h[46] * k[30];
+    out_0[CompactOut ? 26 : 32] -= 3.0 * (hc[2] * k[3]) + h[47] * k[18] - 3.0 * (hc[0] * k[5]) - h[34] * k[22];
+    out_0[CompactOut ? 27 : 33] -= hb[8] * k[4] + hb[18] * k[19] - hb[1] * k[2] + hb[13] * kh[2];
+    out_0[CompactOut ? 28 : 34] -= (h[4] + 3.0 * h[19] + hc[1]) * k[3] + hb[18] * k[18];
+    out_0[CompactOut ? 29 : 35] -= hb[5] * k[0] + hb[16] * k[9] - hb[1] * k[1] - hb[13] * k[12];
+    out_0[CompactOut ? 30 : 39] -= hb[9] * k[4] + hb[19] * k[19] - hb[2] * k[2] + hb[14] * kh[2];
+    out_0[CompactOut ? 31 : 40] -= (h[6] + 3.0 * h[20] + hc[1]) * k[3] + hb[19] * k[18];
+    out_0[CompactOut ? 32 : 41] -= hb[6] * k[0] + hb[17] * k[9] - hb[2] * k[1] - hb[14] * k[12];
+    out_0[CompactOut ? 33 : 42] -= hb[10] * k[10] - hb[3] * k[7];
+    out_0[CompactOut ? 34 : 43] -= hb[3] * k[0] + hb[10] * k[9];
+    out_0[CompactOut ? 35 : 44] -= hb[12] * k[3] - hb[3] * k[5];
+    out_0[CompactOut ? 36 : 45] -= hb[11] * k[11] + hb[4] * kh[0];
+    out_0[CompactOut ? 37 : 46] -= hb[11] * k[10];
+    out_0[CompactOut ? 38 : 47] -= hb[15] * k[4] - hb[4] * k[6];
+    out_0[CompactOut ? 39 : 48] -= hb[11] * k[10] - hb[4] * k[7];
+    out_0[CompactOut ? 40 : 49] -= hb[4] * k[0] + hb[11] * k[9];
+    out_0[CompactOut ? 41 : 50] -= hb[15] * k[3] - hb[4] * k[5];
+    out_0[CompactOut ? 42 : 51] -= hb[7] * k[4] - hb[0] * k[2];
+    out_0[CompactOut ? 43 : 52] -= hb[7] * k[3];
+    out_0[CompactOut ? 44 : 53] -= (2.0 * h[8] + h[9] + h[12] + 2.0 * h[13] + h[16] + 2.0 * h[32] + h[33] + h[44] + 2.0 * h[45] + h[50] + 6.0 * hc[6] + 3.0 * hc[10]) * k[0] - hb[0] * k[1];
+    out_1[CompactOut ? 0 : 0] -= h[56] * k[11] + h[52] * kh[0];
+    out_1[CompactOut ? 1 : 1] -= h[56] * k[10];
+    out_1[CompactOut ? 2 : 2] -= h[57] * k[4] - h[52] * k[6];
+    out_1[CompactOut ? 3 : 3] -= h[56] * k[10] - h[52] * k[7];
+    out_1[CompactOut ? 4 : 4] -= h[52] * k[0] + h[56] * k[9];
+    out_1[CompactOut ? 5 : 5] -= h[57] * k[3] - h[52] * k[5];
+    out_1[CompactOut ? 6 : 6] -= hb[21] * k[4] - hb[20] * k[2];
+    out_1[CompactOut ? 7 : 7] -= hb[21] * k[3];
+    out_1[CompactOut ? 8 : 8] -= (h[52] + h[55] + h[58]) * k[0] - hb[20] * k[1];
 }
 
 static inline void eval_ket_simd_pair_2110_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd inv_eta  = kp.inv_zeta;
@@ -2779,7 +2037,7 @@ static inline void eval_ket_simd_pair_2110_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[35];
     k[0] = sigma_k;
     k[1] = QCz;
@@ -2816,269 +2074,23 @@ static inline void eval_ket_simd_pair_2110_s0(
     k[32] = k[19] * PQx;
     k[33] = k[20] * PQx;
     k[34] = k[21] * PQx;
-    PhmdSimd h1[51] = {};
-    PhmdSimd h2[8] = {};
+    PhmdSimd h[59] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const double PBz      = PAz - rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[5];
-      boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[5];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-      }
-      PhmdSimd pqzp[5];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = sigma_b*sigma_b*sigma_b;
-      const double b3 = PBz;
-      const double b4 = PBz*sigma_b;
-      const double b5 = PBz*sigma_b*sigma_b;
-      const double b6 = PAz*sigma_b;
-      const double b7 = PAz*sigma_b*sigma_b;
-      const double b8 = PAz*PBz*sigma_b;
-      const double b9 = PAz*PAz*sigma_b;
-      const double b10 = PAz*PAz*PBz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      h1[0] += s1_00 * b4;
-      h1[1] += s1_00 * b6;
-      h1[2] += s1_00 * b10;
-      h1[3] += s1_10 * b1;
-      h1[4] += s1_10 * b4;
-      h1[5] += s1_10 * b5;
-      h1[6] += s1_10 * b6;
-      h1[7] += s1_10 * b7;
-      h1[8] += s1_10 * b8;
-      h1[9] += s1_10 * b9;
-      h1[10] += s1_10 * b10;
-      h1[11] += s1_11 * b1;
-      h1[12] += s1_11 * b4;
-      h1[13] += s1_11 * b6;
-      h1[14] += s1_11 * b8;
-      h1[15] += s1_11 * b9;
-      h1[16] += s1_11 * b10;
-      h1[17] += s1_20 * b1;
-      h1[18] += s1_20 * b2;
-      h1[19] += s1_20 * b5;
-      h1[20] += s1_20 * b7;
-      h1[21] += s1_20 * b8;
-      h1[22] += s1_20 * b9;
-      h1[23] += s1_21 * b1;
-      h1[24] += s1_21 * b2;
-      h1[25] += s1_21 * b5;
-      h1[26] += s1_21 * b7;
-      h1[27] += s1_21 * b8;
-      h1[28] += s1_21 * b9;
-      h1[29] += s1_22 * b1;
-      h1[30] += s1_22 * b5;
-      h1[31] += s1_22 * b7;
-      h1[32] += s1_22 * b8;
-      h1[33] += s1_22 * b9;
-      h1[34] += s1_30 * b2;
-      h1[35] += s1_30 * b5;
-      h1[36] += s1_30 * b7;
-      h1[37] += s1_31 * b2;
-      h1[38] += s1_31 * b5;
-      h1[39] += s1_31 * b7;
-      h1[40] += s1_32 * b2;
-      h1[41] += s1_32 * b5;
-      h1[42] += s1_32 * b7;
-      h1[43] += s1_33 * b2;
-      h1[44] += s1_33 * b5;
-      h1[45] += s1_33 * b7;
-      h1[46] += s1_40 * b2;
-      h1[47] += s1_41 * b2;
-      h1[48] += s1_42 * b2;
-      h1[49] += s1_43 * b2;
-      h1[50] += s1_44 * b2;
-      h2[0] += s2_00 * b3;
-      h2[1] += s2_10 * b0;
-      h2[2] += s2_10 * b3;
-      h2[3] += s2_11 * b0;
-      h2[4] += s2_11 * b3;
-      h2[5] += s2_20 * b0;
-      h2[6] += s2_21 * b0;
-      h2[7] += s2_22 * b0;
+      stage1_bra_step_pair_2110_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_2110_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-static inline void eval_bra_simd_pair_2110_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd PBz      = PAz - rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[5];
-    boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[5];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-    }
-    PhmdSimd pqzp[5];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b3 = PBz;
-    const PhmdSimd b4 = PBz*sigma_b;
-    const PhmdSimd b5 = PBz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PAz*sigma_b;
-    const PhmdSimd b7 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b8 = PAz*PBz*sigma_b;
-    const PhmdSimd b9 = PAz*PAz*sigma_b;
-    const PhmdSimd b10 = PAz*PAz*PBz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    vh1[0] += s1_00 * b4;
-    vh1[1] += s1_00 * b6;
-    vh1[2] += s1_00 * b10;
-    vh1[3] += s1_10 * b1;
-    vh1[4] += s1_10 * b4;
-    vh1[5] += s1_10 * b5;
-    vh1[6] += s1_10 * b6;
-    vh1[7] += s1_10 * b7;
-    vh1[8] += s1_10 * b8;
-    vh1[9] += s1_10 * b9;
-    vh1[10] += s1_10 * b10;
-    vh1[11] += s1_11 * b1;
-    vh1[12] += s1_11 * b4;
-    vh1[13] += s1_11 * b6;
-    vh1[14] += s1_11 * b8;
-    vh1[15] += s1_11 * b9;
-    vh1[16] += s1_11 * b10;
-    vh1[17] += s1_20 * b1;
-    vh1[18] += s1_20 * b2;
-    vh1[19] += s1_20 * b5;
-    vh1[20] += s1_20 * b7;
-    vh1[21] += s1_20 * b8;
-    vh1[22] += s1_20 * b9;
-    vh1[23] += s1_21 * b1;
-    vh1[24] += s1_21 * b2;
-    vh1[25] += s1_21 * b5;
-    vh1[26] += s1_21 * b7;
-    vh1[27] += s1_21 * b8;
-    vh1[28] += s1_21 * b9;
-    vh1[29] += s1_22 * b1;
-    vh1[30] += s1_22 * b5;
-    vh1[31] += s1_22 * b7;
-    vh1[32] += s1_22 * b8;
-    vh1[33] += s1_22 * b9;
-    vh1[34] += s1_30 * b2;
-    vh1[35] += s1_30 * b5;
-    vh1[36] += s1_30 * b7;
-    vh1[37] += s1_31 * b2;
-    vh1[38] += s1_31 * b5;
-    vh1[39] += s1_31 * b7;
-    vh1[40] += s1_32 * b2;
-    vh1[41] += s1_32 * b5;
-    vh1[42] += s1_32 * b7;
-    vh1[43] += s1_33 * b2;
-    vh1[44] += s1_33 * b5;
-    vh1[45] += s1_33 * b7;
-    vh1[46] += s1_40 * b2;
-    vh1[47] += s1_41 * b2;
-    vh1[48] += s1_42 * b2;
-    vh1[49] += s1_43 * b2;
-    vh1[50] += s1_44 * b2;
-    vh2[0] += s2_00 * b3;
-    vh2[1] += s2_10 * b0;
-    vh2[2] += s2_10 * b3;
-    vh2[3] += s2_11 * b0;
-    vh2[4] += s2_11 * b3;
-    vh2[5] += s2_20 * b0;
-    vh2[6] += s2_21 * b0;
-    vh2[7] += s2_22 * b0;
+    stage2_eri_pair_2110_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2110_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 54; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 9; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 54; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 9; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -3091,21 +2103,21 @@ void compute_eri_pair_2110_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[45] = {};
-      PhmdSimd v_out2[9] = {};
+      PhmdSimd v_out_0[45] = {};
+      PhmdSimd v_out_1[9] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2110_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      static constexpr int kRepMap1[45] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34, 35, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53};
-      hsum_phmd_to_scalar_add(v_out1, 45, kRepMap1, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 9, nullptr, result_rotated_2);
+      static constexpr int kRepMap_0[45] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34, 35, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53};
+      hsum_phmd_to_scalar_add(v_out_0, 45, kRepMap_0, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 9, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
@@ -3116,7 +2128,7 @@ void compute_eri_pair_2110_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[35];
       k[0] = sigma_k;
       k[1] = QCz;
@@ -3153,244 +2165,257 @@ void compute_eri_pair_2110_s0_ph(
       k[32] = k[19] * PQx;
       k[33] = k[20] * PQx;
       k[34] = k[21] * PQx;
-      double h1[51] = {};
-      double h2[8] = {};
+      double h[59] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[51] = {};
-        PhmdSimd vh2[8] = {};
+        PhmdSimd vh[59] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2110_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2110_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 51, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 8, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 59, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[5];
-        boys_func_maybe_lr(T, rho, 4, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[5];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-        }
-        double pqzp[5];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = sigma_b*sigma_b*sigma_b;
-        const double b3 = PBz;
-        const double b4 = PBz*sigma_b;
-        const double b5 = PBz*sigma_b*sigma_b;
-        const double b6 = PAz*sigma_b;
-        const double b7 = PAz*sigma_b*sigma_b;
-        const double b8 = PAz*PBz*sigma_b;
-        const double b9 = PAz*PAz*sigma_b;
-        const double b10 = PAz*PAz*PBz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        h1[0] += s1_00 * b4;
-        h1[1] += s1_00 * b6;
-        h1[2] += s1_00 * b10;
-        h1[3] += s1_10 * b1;
-        h1[4] += s1_10 * b4;
-        h1[5] += s1_10 * b5;
-        h1[6] += s1_10 * b6;
-        h1[7] += s1_10 * b7;
-        h1[8] += s1_10 * b8;
-        h1[9] += s1_10 * b9;
-        h1[10] += s1_10 * b10;
-        h1[11] += s1_11 * b1;
-        h1[12] += s1_11 * b4;
-        h1[13] += s1_11 * b6;
-        h1[14] += s1_11 * b8;
-        h1[15] += s1_11 * b9;
-        h1[16] += s1_11 * b10;
-        h1[17] += s1_20 * b1;
-        h1[18] += s1_20 * b2;
-        h1[19] += s1_20 * b5;
-        h1[20] += s1_20 * b7;
-        h1[21] += s1_20 * b8;
-        h1[22] += s1_20 * b9;
-        h1[23] += s1_21 * b1;
-        h1[24] += s1_21 * b2;
-        h1[25] += s1_21 * b5;
-        h1[26] += s1_21 * b7;
-        h1[27] += s1_21 * b8;
-        h1[28] += s1_21 * b9;
-        h1[29] += s1_22 * b1;
-        h1[30] += s1_22 * b5;
-        h1[31] += s1_22 * b7;
-        h1[32] += s1_22 * b8;
-        h1[33] += s1_22 * b9;
-        h1[34] += s1_30 * b2;
-        h1[35] += s1_30 * b5;
-        h1[36] += s1_30 * b7;
-        h1[37] += s1_31 * b2;
-        h1[38] += s1_31 * b5;
-        h1[39] += s1_31 * b7;
-        h1[40] += s1_32 * b2;
-        h1[41] += s1_32 * b5;
-        h1[42] += s1_32 * b7;
-        h1[43] += s1_33 * b2;
-        h1[44] += s1_33 * b5;
-        h1[45] += s1_33 * b7;
-        h1[46] += s1_40 * b2;
-        h1[47] += s1_41 * b2;
-        h1[48] += s1_42 * b2;
-        h1[49] += s1_43 * b2;
-        h1[50] += s1_44 * b2;
-        h2[0] += s2_00 * b3;
-        h2[1] += s2_10 * b0;
-        h2[2] += s2_10 * b3;
-        h2[3] += s2_11 * b0;
-        h2[4] += s2_11 * b3;
-        h2[5] += s2_20 * b0;
-        h2[6] += s2_21 * b0;
-        h2[7] += s2_22 * b0;
+        stage1_bra_step_pair_2110_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_2110_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2110_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 
-    result_rotated_1[9] = result_rotated_1[3];
-    result_rotated_1[10] = result_rotated_1[4];
-    result_rotated_1[11] = result_rotated_1[5];
-    result_rotated_1[27] = result_rotated_1[12];
-    result_rotated_1[28] = result_rotated_1[13];
-    result_rotated_1[29] = result_rotated_1[14];
-    result_rotated_1[36] = result_rotated_1[21];
-    result_rotated_1[37] = result_rotated_1[22];
-    result_rotated_1[38] = result_rotated_1[23];
+    out_0[9] = out_0[3];
+    out_0[10] = out_0[4];
+    out_0[11] = out_0[5];
+    out_0[27] = out_0[12];
+    out_0[28] = out_0[13];
+    out_0[29] = out_0[14];
+    out_0[36] = out_0[21];
+    out_0[37] = out_0[22];
+    out_0[38] = out_0[23];
 }
 
 // Batched (22|00) + (02|00) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_2200_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+static inline void stage1_bra_step_pair_2200_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[15];
-    hc1[0] = h1[0] + 2.0 * h1[5];
-    hc1[1] = h1[24] + h1[37];
-    hc1[2] = h1[17] + h1[34];
-    hc1[3] = h1[6] + h1[19];
-    hc1[4] = h1[8] + h1[21];
-    hc1[5] = h1[18] + h1[30];
-    hc1[6] = h1[13] + h1[25];
-    hc1[7] = h1[14] + h1[27];
-    hc1[8] = 2.0 * h1[28] + h1[48];
-    hc1[9] = h1[40] + hc1[0];
-    hc1[10] = h1[47] + hc1[2];
-    hc1[11] = h1[41] + hc1[3];
-    hc1[12] = h1[42] + hc1[4];
-    hc1[13] = 3.0 * hc1[1] + hc1[8];
-    hc1[14] = hc1[5] + hc1[9];
-    Real hb1[13];
-    hb1[0] = h1[1] + h1[7] + 2.0 * hc1[6] + hc1[14];
-    hb1[1] = h1[2] + h1[9] + hc1[6] + hc1[7] + hc1[14];
-    hb1[2] = h1[3] + h1[11] + 2.0 * hc1[7] + hc1[14];
-    hb1[3] = h1[18] + hc1[0];
-    hb1[4] = h1[12] + h1[29] + hc1[11] + 2.0 * hc1[12] + hc1[13];
-    hb1[5] = hc1[1] + hc1[3];
-    hb1[6] = h1[10] + h1[26] + 2.0 * hc1[11] + hc1[12] + hc1[13];
-    hb1[7] = hc1[1] + hc1[4];
-    hb1[8] = h1[20] + 2.0 * h1[38] + hc1[10];
-    hb1[9] = h1[22] + h1[38] + h1[39] + hc1[10];
-    hb1[10] = h1[23] + 2.0 * h1[39] + hc1[10];
-    hb1[11] = h1[35] + h1[46];
-    hb1[12] = h1[36] + h1[46];
-    Real hb2[2];
-    hb2[0] = h2[0] + h2[2];
-    hb2[1] = h2[3] + h2[6];
-    out1[CompactOut ? 0 : 0] += 3.0 * hb1[3] + 6.0 * (hc1[2] * k[4]) + h1[45] * k[13];
-    out1[CompactOut ? 1 : 1] += 3.0 * (hc1[2] * k[3]) + h1[45] * k[12];
-    out1[CompactOut ? 2 : 2] += 3.0 * (hb1[5] * k[1]) + hb1[11] * k[8];
-    out1[CompactOut ? 3 : 3] += hb1[3] + h1[45] * k[11] + hc1[2] * (k[2] + k[4]);
-    out1[CompactOut ? 4 : 4] += hb1[5] * k[0] + hb1[11] * k[7];
-    out1[CompactOut ? 5 : 5] += hb1[0] + hb1[8] * k[4];
-    out1[CompactOut ? 6 : 9] += 3.0 * (hc1[2] * k[3]) + h1[45] * k[10];
-    out1[CompactOut ? 7 : 10] += hb1[5] * k[1] + hb1[11] * k[6];
-    out1[CompactOut ? 8 : 11] += hb1[8] * k[3];
-    out1[CompactOut ? 9 : 12] += 3.0 * (hb1[7] * k[1]) + hb1[12] * k[8];
-    out1[CompactOut ? 10 : 13] += hb1[7] * k[0] + hb1[12] * k[7];
-    out1[CompactOut ? 11 : 14] += hb1[1] + hb1[9] * k[4];
-    out1[CompactOut ? 12 : 15] += hb1[7] * k[1] + hb1[12] * k[6];
-    out1[CompactOut ? 13 : 16] += hb1[9] * k[3];
-    out1[CompactOut ? 14 : 17] += hb1[6] * k[1];
-    out1[CompactOut ? 15 : 21] += 3.0 * hb1[3] + 6.0 * (hc1[2] * k[2]) + h1[45] * k[9];
-    out1[CompactOut ? 16 : 22] += 3.0 * (hb1[5] * k[0]) + hb1[11] * k[5];
-    out1[CompactOut ? 17 : 23] += hb1[0] + hb1[8] * k[2];
-    out1[CompactOut ? 18 : 27] += 3.0 * (hb1[7] * k[0]) + hb1[12] * k[5];
-    out1[CompactOut ? 19 : 28] += hb1[1] + hb1[9] * k[2];
-    out1[CompactOut ? 20 : 29] += hb1[6] * k[0];
-    out1[CompactOut ? 21 : 30] += hb1[2] + hb1[10] * k[4];
-    out1[CompactOut ? 22 : 31] += hb1[10] * k[3];
-    out1[CompactOut ? 23 : 32] += hb1[4] * k[1];
-    out1[CompactOut ? 24 : 33] += hb1[2] + hb1[10] * k[2];
-    out1[CompactOut ? 25 : 34] += hb1[4] * k[0];
-    out1[CompactOut ? 26 : 35] += (3.0 * h1[0] + h1[1] + 4.0 * h1[2] + h1[3] + h1[4] + 6.0 * h1[5] + h1[7] + 4.0 * h1[9] + h1[11] + 6.0 * h1[13] + 6.0 * h1[14] + 2.0 * h1[15] + 2.0 * h1[16] + 3.0 * h1[18] + 6.0 * h1[25] + 6.0 * h1[27] + 6.0 * h1[30] + h1[31] + 4.0 * h1[32] + h1[33] + 6.0 * h1[40] + 2.0 * h1[43] + 2.0 * h1[44] + h1[49]);
-    out2[CompactOut ? 0 : 0] += hb2[0] + h2[5] * k[4];
-    out2[CompactOut ? 1 : 1] += h2[5] * k[3];
-    out2[CompactOut ? 2 : 2] += hb2[1] * k[1];
-    out2[CompactOut ? 3 : 3] += hb2[0] + h2[5] * k[2];
-    out2[CompactOut ? 4 : 4] += hb2[1] * k[0];
-    out2[CompactOut ? 5 : 5] += (h2[0] + h2[1] + h2[2] + 2.0 * h2[4] + h2[7]);
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[5];
+    boys_func_maybe_lr_t<Real>(T, rho, 4, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[5];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    Real pqzp[5];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b4 = PBz*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b;
+    const BraVal b6 = PBz*sigma_b*sigma_b*sigma_b;
+    const BraVal b7 = PBz*PBz;
+    const BraVal b8 = PBz*PBz*sigma_b;
+    const BraVal b9 = PBz*PBz*sigma_b*sigma_b;
+    const BraVal b10 = PAz*sigma_b*sigma_b;
+    const BraVal b11 = PAz*sigma_b*sigma_b*sigma_b;
+    const BraVal b12 = PAz*PBz*sigma_b;
+    const BraVal b13 = PAz*PBz*sigma_b*sigma_b;
+    const BraVal b14 = PAz*PBz*PBz*sigma_b;
+    const BraVal b15 = PAz*PAz*sigma_b;
+    const BraVal b16 = PAz*PAz*sigma_b*sigma_b;
+    const BraVal b17 = PAz*PAz*PBz*sigma_b;
+    const BraVal b18 = PAz*PAz*PBz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    h[0] += s0_00 * b1;
+    h[1] += s0_00 * b8;
+    h[2] += s0_00 * b12;
+    h[3] += s0_00 * b15;
+    h[4] += s0_00 * b18;
+    h[5] += s0_10 * b2;
+    h[6] += s0_10 * b5;
+    h[7] += s0_10 * b9;
+    h[8] += s0_10 * b10;
+    h[9] += s0_10 * b13;
+    h[10] += s0_10 * b14;
+    h[11] += s0_10 * b16;
+    h[12] += s0_10 * b17;
+    h[13] += s0_11 * b5;
+    h[14] += s0_11 * b10;
+    h[15] += s0_11 * b14;
+    h[16] += s0_11 * b17;
+    h[17] += s0_20 * b2;
+    h[18] += s0_20 * b3;
+    h[19] += s0_20 * b6;
+    h[20] += s0_20 * b9;
+    h[21] += s0_20 * b11;
+    h[22] += s0_20 * b13;
+    h[23] += s0_20 * b16;
+    h[24] += s0_21 * b2;
+    h[25] += s0_21 * b6;
+    h[26] += s0_21 * b9;
+    h[27] += s0_21 * b11;
+    h[28] += s0_21 * b13;
+    h[29] += s0_21 * b16;
+    h[30] += s0_22 * b2;
+    h[31] += s0_22 * b9;
+    h[32] += s0_22 * b13;
+    h[33] += s0_22 * b16;
+    h[34] += s0_30 * b3;
+    h[35] += s0_30 * b6;
+    h[36] += s0_30 * b11;
+    h[37] += s0_31 * b3;
+    h[38] += s0_31 * b6;
+    h[39] += s0_31 * b11;
+    h[40] += s0_32 * b3;
+    h[41] += s0_32 * b6;
+    h[42] += s0_32 * b11;
+    h[43] += s0_33 * b6;
+    h[44] += s0_33 * b11;
+    h[45] += s0_40 * b3;
+    h[46] += s0_41 * b3;
+    h[47] += s0_42 * b3;
+    h[48] += s0_43 * b3;
+    h[49] += s0_44 * b3;
+    h[50] += s1_00 * b0;
+    h[51] += s1_00 * b7;
+    h[52] += s1_10 * b1;
+    h[53] += s1_10 * b4;
+    h[54] += s1_11 * b4;
+    h[55] += s1_20 * b1;
+    h[56] += s1_21 * b1;
+    h[57] += s1_22 * b1;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_2200_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[15];
+    hc[0] = h[0] + 2.0 * h[5];
+    hc[1] = h[24] + h[37];
+    hc[2] = h[17] + h[34];
+    hc[3] = h[6] + h[19];
+    hc[4] = h[8] + h[21];
+    hc[5] = h[18] + h[30];
+    hc[6] = h[13] + h[25];
+    hc[7] = h[14] + h[27];
+    hc[8] = 2.0 * h[28] + h[48];
+    hc[9] = h[40] + hc[0];
+    hc[10] = h[47] + hc[2];
+    hc[11] = h[41] + hc[3];
+    hc[12] = h[42] + hc[4];
+    hc[13] = 3.0 * hc[1] + hc[8];
+    hc[14] = hc[5] + hc[9];
+    Real hb[15];
+    hb[0] = h[1] + h[7] + 2.0 * hc[6] + hc[14];
+    hb[1] = h[2] + h[9] + hc[6] + hc[7] + hc[14];
+    hb[2] = h[3] + h[11] + 2.0 * hc[7] + hc[14];
+    hb[3] = h[18] + hc[0];
+    hb[4] = h[12] + h[29] + hc[11] + 2.0 * hc[12] + hc[13];
+    hb[5] = hc[1] + hc[3];
+    hb[6] = h[10] + h[26] + 2.0 * hc[11] + hc[12] + hc[13];
+    hb[7] = hc[1] + hc[4];
+    hb[8] = h[20] + 2.0 * h[38] + hc[10];
+    hb[9] = h[22] + h[38] + h[39] + hc[10];
+    hb[10] = h[23] + 2.0 * h[39] + hc[10];
+    hb[11] = h[35] + h[46];
+    hb[12] = h[36] + h[46];
+    hb[13] = h[50] + h[52];
+    hb[14] = h[53] + h[56];
+    out_0[CompactOut ? 0 : 0] += 3.0 * hb[3] + 6.0 * (hc[2] * k[4]) + h[45] * k[13];
+    out_0[CompactOut ? 1 : 1] += 3.0 * (hc[2] * k[3]) + h[45] * k[12];
+    out_0[CompactOut ? 2 : 2] += 3.0 * (hb[5] * k[1]) + hb[11] * k[8];
+    out_0[CompactOut ? 3 : 3] += hb[3] + h[45] * k[11] + hc[2] * (k[2] + k[4]);
+    out_0[CompactOut ? 4 : 4] += hb[5] * k[0] + hb[11] * k[7];
+    out_0[CompactOut ? 5 : 5] += hb[0] + hb[8] * k[4];
+    out_0[CompactOut ? 6 : 9] += 3.0 * (hc[2] * k[3]) + h[45] * k[10];
+    out_0[CompactOut ? 7 : 10] += hb[5] * k[1] + hb[11] * k[6];
+    out_0[CompactOut ? 8 : 11] += hb[8] * k[3];
+    out_0[CompactOut ? 9 : 12] += 3.0 * (hb[7] * k[1]) + hb[12] * k[8];
+    out_0[CompactOut ? 10 : 13] += hb[7] * k[0] + hb[12] * k[7];
+    out_0[CompactOut ? 11 : 14] += hb[1] + hb[9] * k[4];
+    out_0[CompactOut ? 12 : 15] += hb[7] * k[1] + hb[12] * k[6];
+    out_0[CompactOut ? 13 : 16] += hb[9] * k[3];
+    out_0[CompactOut ? 14 : 17] += hb[6] * k[1];
+    out_0[CompactOut ? 15 : 21] += 3.0 * hb[3] + 6.0 * (hc[2] * k[2]) + h[45] * k[9];
+    out_0[CompactOut ? 16 : 22] += 3.0 * (hb[5] * k[0]) + hb[11] * k[5];
+    out_0[CompactOut ? 17 : 23] += hb[0] + hb[8] * k[2];
+    out_0[CompactOut ? 18 : 27] += 3.0 * (hb[7] * k[0]) + hb[12] * k[5];
+    out_0[CompactOut ? 19 : 28] += hb[1] + hb[9] * k[2];
+    out_0[CompactOut ? 20 : 29] += hb[6] * k[0];
+    out_0[CompactOut ? 21 : 30] += hb[2] + hb[10] * k[4];
+    out_0[CompactOut ? 22 : 31] += hb[10] * k[3];
+    out_0[CompactOut ? 23 : 32] += hb[4] * k[1];
+    out_0[CompactOut ? 24 : 33] += hb[2] + hb[10] * k[2];
+    out_0[CompactOut ? 25 : 34] += hb[4] * k[0];
+    out_0[CompactOut ? 26 : 35] += (3.0 * h[0] + h[1] + 4.0 * h[2] + h[3] + h[4] + 6.0 * h[5] + h[7] + 4.0 * h[9] + h[11] + 6.0 * h[13] + 6.0 * h[14] + 2.0 * h[15] + 2.0 * h[16] + 3.0 * h[18] + 6.0 * h[25] + 6.0 * h[27] + 6.0 * h[30] + h[31] + 4.0 * h[32] + h[33] + 6.0 * h[40] + 2.0 * h[43] + 2.0 * h[44] + h[49]);
+    out_1[CompactOut ? 0 : 0] += hb[13] + h[55] * k[4];
+    out_1[CompactOut ? 1 : 1] += h[55] * k[3];
+    out_1[CompactOut ? 2 : 2] += hb[14] * k[1];
+    out_1[CompactOut ? 3 : 3] += hb[13] + h[55] * k[2];
+    out_1[CompactOut ? 4 : 4] += hb[14] * k[0];
+    out_1[CompactOut ? 5 : 5] += (h[50] + h[51] + h[52] + 2.0 * h[54] + h[57]);
 }
 
 static inline void eval_ket_simd_pair_2200_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd w        = kp.exj_over_zeta;
@@ -3401,7 +2426,7 @@ static inline void eval_ket_simd_pair_2200_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[14];
     k[0] = PQy;
     k[1] = PQx;
@@ -3417,283 +2442,23 @@ static inline void eval_ket_simd_pair_2200_s0(
     k[11] = k[6] * PQx;
     k[12] = k[7] * PQx;
     k[13] = k[8] * PQx;
-    PhmdSimd h1[50] = {};
-    PhmdSimd h2[8] = {};
+    PhmdSimd h[58] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const double PBz      = PAz - rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[5];
-      boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[5];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-      }
-      PhmdSimd pqzp[5];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = sigma_b*sigma_b*sigma_b;
-      const double b3 = sigma_b*sigma_b*sigma_b*sigma_b;
-      const double b4 = PBz*sigma_b;
-      const double b5 = PBz*sigma_b*sigma_b;
-      const double b6 = PBz*sigma_b*sigma_b*sigma_b;
-      const double b7 = PBz*PBz;
-      const double b8 = PBz*PBz*sigma_b;
-      const double b9 = PBz*PBz*sigma_b*sigma_b;
-      const double b10 = PAz*sigma_b*sigma_b;
-      const double b11 = PAz*sigma_b*sigma_b*sigma_b;
-      const double b12 = PAz*PBz*sigma_b;
-      const double b13 = PAz*PBz*sigma_b*sigma_b;
-      const double b14 = PAz*PBz*PBz*sigma_b;
-      const double b15 = PAz*PAz*sigma_b;
-      const double b16 = PAz*PAz*sigma_b*sigma_b;
-      const double b17 = PAz*PAz*PBz*sigma_b;
-      const double b18 = PAz*PAz*PBz*PBz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      h1[0] += s1_00 * b1;
-      h1[1] += s1_00 * b8;
-      h1[2] += s1_00 * b12;
-      h1[3] += s1_00 * b15;
-      h1[4] += s1_00 * b18;
-      h1[5] += s1_10 * b2;
-      h1[6] += s1_10 * b5;
-      h1[7] += s1_10 * b9;
-      h1[8] += s1_10 * b10;
-      h1[9] += s1_10 * b13;
-      h1[10] += s1_10 * b14;
-      h1[11] += s1_10 * b16;
-      h1[12] += s1_10 * b17;
-      h1[13] += s1_11 * b5;
-      h1[14] += s1_11 * b10;
-      h1[15] += s1_11 * b14;
-      h1[16] += s1_11 * b17;
-      h1[17] += s1_20 * b2;
-      h1[18] += s1_20 * b3;
-      h1[19] += s1_20 * b6;
-      h1[20] += s1_20 * b9;
-      h1[21] += s1_20 * b11;
-      h1[22] += s1_20 * b13;
-      h1[23] += s1_20 * b16;
-      h1[24] += s1_21 * b2;
-      h1[25] += s1_21 * b6;
-      h1[26] += s1_21 * b9;
-      h1[27] += s1_21 * b11;
-      h1[28] += s1_21 * b13;
-      h1[29] += s1_21 * b16;
-      h1[30] += s1_22 * b2;
-      h1[31] += s1_22 * b9;
-      h1[32] += s1_22 * b13;
-      h1[33] += s1_22 * b16;
-      h1[34] += s1_30 * b3;
-      h1[35] += s1_30 * b6;
-      h1[36] += s1_30 * b11;
-      h1[37] += s1_31 * b3;
-      h1[38] += s1_31 * b6;
-      h1[39] += s1_31 * b11;
-      h1[40] += s1_32 * b3;
-      h1[41] += s1_32 * b6;
-      h1[42] += s1_32 * b11;
-      h1[43] += s1_33 * b6;
-      h1[44] += s1_33 * b11;
-      h1[45] += s1_40 * b3;
-      h1[46] += s1_41 * b3;
-      h1[47] += s1_42 * b3;
-      h1[48] += s1_43 * b3;
-      h1[49] += s1_44 * b3;
-      h2[0] += s2_00 * b0;
-      h2[1] += s2_00 * b7;
-      h2[2] += s2_10 * b1;
-      h2[3] += s2_10 * b4;
-      h2[4] += s2_11 * b4;
-      h2[5] += s2_20 * b1;
-      h2[6] += s2_21 * b1;
-      h2[7] += s2_22 * b1;
+      stage1_bra_step_pair_2200_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_2200_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-static inline void eval_bra_simd_pair_2200_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd PBz      = PAz - rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[5];
-    boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[5];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-    }
-    PhmdSimd pqzp[5];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b3 = sigma_b*sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b4 = PBz*sigma_b;
-    const PhmdSimd b5 = PBz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PBz*sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b7 = PBz*PBz;
-    const PhmdSimd b8 = PBz*PBz*sigma_b;
-    const PhmdSimd b9 = PBz*PBz*sigma_b*sigma_b;
-    const PhmdSimd b10 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b11 = PAz*sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b12 = PAz*PBz*sigma_b;
-    const PhmdSimd b13 = PAz*PBz*sigma_b*sigma_b;
-    const PhmdSimd b14 = PAz*PBz*PBz*sigma_b;
-    const PhmdSimd b15 = PAz*PAz*sigma_b;
-    const PhmdSimd b16 = PAz*PAz*sigma_b*sigma_b;
-    const PhmdSimd b17 = PAz*PAz*PBz*sigma_b;
-    const PhmdSimd b18 = PAz*PAz*PBz*PBz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    vh1[0] += s1_00 * b1;
-    vh1[1] += s1_00 * b8;
-    vh1[2] += s1_00 * b12;
-    vh1[3] += s1_00 * b15;
-    vh1[4] += s1_00 * b18;
-    vh1[5] += s1_10 * b2;
-    vh1[6] += s1_10 * b5;
-    vh1[7] += s1_10 * b9;
-    vh1[8] += s1_10 * b10;
-    vh1[9] += s1_10 * b13;
-    vh1[10] += s1_10 * b14;
-    vh1[11] += s1_10 * b16;
-    vh1[12] += s1_10 * b17;
-    vh1[13] += s1_11 * b5;
-    vh1[14] += s1_11 * b10;
-    vh1[15] += s1_11 * b14;
-    vh1[16] += s1_11 * b17;
-    vh1[17] += s1_20 * b2;
-    vh1[18] += s1_20 * b3;
-    vh1[19] += s1_20 * b6;
-    vh1[20] += s1_20 * b9;
-    vh1[21] += s1_20 * b11;
-    vh1[22] += s1_20 * b13;
-    vh1[23] += s1_20 * b16;
-    vh1[24] += s1_21 * b2;
-    vh1[25] += s1_21 * b6;
-    vh1[26] += s1_21 * b9;
-    vh1[27] += s1_21 * b11;
-    vh1[28] += s1_21 * b13;
-    vh1[29] += s1_21 * b16;
-    vh1[30] += s1_22 * b2;
-    vh1[31] += s1_22 * b9;
-    vh1[32] += s1_22 * b13;
-    vh1[33] += s1_22 * b16;
-    vh1[34] += s1_30 * b3;
-    vh1[35] += s1_30 * b6;
-    vh1[36] += s1_30 * b11;
-    vh1[37] += s1_31 * b3;
-    vh1[38] += s1_31 * b6;
-    vh1[39] += s1_31 * b11;
-    vh1[40] += s1_32 * b3;
-    vh1[41] += s1_32 * b6;
-    vh1[42] += s1_32 * b11;
-    vh1[43] += s1_33 * b6;
-    vh1[44] += s1_33 * b11;
-    vh1[45] += s1_40 * b3;
-    vh1[46] += s1_41 * b3;
-    vh1[47] += s1_42 * b3;
-    vh1[48] += s1_43 * b3;
-    vh1[49] += s1_44 * b3;
-    vh2[0] += s2_00 * b0;
-    vh2[1] += s2_00 * b7;
-    vh2[2] += s2_10 * b1;
-    vh2[3] += s2_10 * b4;
-    vh2[4] += s2_11 * b4;
-    vh2[5] += s2_20 * b1;
-    vh2[6] += s2_21 * b1;
-    vh2[7] += s2_22 * b1;
+    stage2_eri_pair_2200_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2200_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 36; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 6; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 36; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 6; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -3706,21 +2471,21 @@ void compute_eri_pair_2200_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[27] = {};
-      PhmdSimd v_out2[6] = {};
+      PhmdSimd v_out_0[27] = {};
+      PhmdSimd v_out_1[6] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2200_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      static constexpr int kRepMap1[27] = {0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 22, 23, 27, 28, 29, 30, 31, 32, 33, 34, 35};
-      hsum_phmd_to_scalar_add(v_out1, 27, kRepMap1, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 6, nullptr, result_rotated_2);
+      static constexpr int kRepMap_0[27] = {0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 22, 23, 27, 28, 29, 30, 31, 32, 33, 34, 35};
+      hsum_phmd_to_scalar_add(v_out_0, 27, kRepMap_0, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 6, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
@@ -3729,7 +2494,7 @@ void compute_eri_pair_2200_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[14];
       k[0] = PQy;
       k[1] = PQx;
@@ -3745,249 +2510,228 @@ void compute_eri_pair_2200_s0_ph(
       k[11] = k[6] * PQx;
       k[12] = k[7] * PQx;
       k[13] = k[8] * PQx;
-      double h1[50] = {};
-      double h2[8] = {};
+      double h[58] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[50] = {};
-        PhmdSimd vh2[8] = {};
+        PhmdSimd vh[58] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2200_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2200_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 50, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 8, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 58, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[5];
-        boys_func_maybe_lr(T, rho, 4, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[5];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-        }
-        double pqzp[5];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = sigma_b*sigma_b*sigma_b;
-        const double b3 = sigma_b*sigma_b*sigma_b*sigma_b;
-        const double b4 = PBz*sigma_b;
-        const double b5 = PBz*sigma_b*sigma_b;
-        const double b6 = PBz*sigma_b*sigma_b*sigma_b;
-        const double b7 = PBz*PBz;
-        const double b8 = PBz*PBz*sigma_b;
-        const double b9 = PBz*PBz*sigma_b*sigma_b;
-        const double b10 = PAz*sigma_b*sigma_b;
-        const double b11 = PAz*sigma_b*sigma_b*sigma_b;
-        const double b12 = PAz*PBz*sigma_b;
-        const double b13 = PAz*PBz*sigma_b*sigma_b;
-        const double b14 = PAz*PBz*PBz*sigma_b;
-        const double b15 = PAz*PAz*sigma_b;
-        const double b16 = PAz*PAz*sigma_b*sigma_b;
-        const double b17 = PAz*PAz*PBz*sigma_b;
-        const double b18 = PAz*PAz*PBz*PBz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        h1[0] += s1_00 * b1;
-        h1[1] += s1_00 * b8;
-        h1[2] += s1_00 * b12;
-        h1[3] += s1_00 * b15;
-        h1[4] += s1_00 * b18;
-        h1[5] += s1_10 * b2;
-        h1[6] += s1_10 * b5;
-        h1[7] += s1_10 * b9;
-        h1[8] += s1_10 * b10;
-        h1[9] += s1_10 * b13;
-        h1[10] += s1_10 * b14;
-        h1[11] += s1_10 * b16;
-        h1[12] += s1_10 * b17;
-        h1[13] += s1_11 * b5;
-        h1[14] += s1_11 * b10;
-        h1[15] += s1_11 * b14;
-        h1[16] += s1_11 * b17;
-        h1[17] += s1_20 * b2;
-        h1[18] += s1_20 * b3;
-        h1[19] += s1_20 * b6;
-        h1[20] += s1_20 * b9;
-        h1[21] += s1_20 * b11;
-        h1[22] += s1_20 * b13;
-        h1[23] += s1_20 * b16;
-        h1[24] += s1_21 * b2;
-        h1[25] += s1_21 * b6;
-        h1[26] += s1_21 * b9;
-        h1[27] += s1_21 * b11;
-        h1[28] += s1_21 * b13;
-        h1[29] += s1_21 * b16;
-        h1[30] += s1_22 * b2;
-        h1[31] += s1_22 * b9;
-        h1[32] += s1_22 * b13;
-        h1[33] += s1_22 * b16;
-        h1[34] += s1_30 * b3;
-        h1[35] += s1_30 * b6;
-        h1[36] += s1_30 * b11;
-        h1[37] += s1_31 * b3;
-        h1[38] += s1_31 * b6;
-        h1[39] += s1_31 * b11;
-        h1[40] += s1_32 * b3;
-        h1[41] += s1_32 * b6;
-        h1[42] += s1_32 * b11;
-        h1[43] += s1_33 * b6;
-        h1[44] += s1_33 * b11;
-        h1[45] += s1_40 * b3;
-        h1[46] += s1_41 * b3;
-        h1[47] += s1_42 * b3;
-        h1[48] += s1_43 * b3;
-        h1[49] += s1_44 * b3;
-        h2[0] += s2_00 * b0;
-        h2[1] += s2_00 * b7;
-        h2[2] += s2_10 * b1;
-        h2[3] += s2_10 * b4;
-        h2[4] += s2_11 * b4;
-        h2[5] += s2_20 * b1;
-        h2[6] += s2_21 * b1;
-        h2[7] += s2_22 * b1;
+        stage1_bra_step_pair_2200_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_2200_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2200_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 
-    result_rotated_1[6] = result_rotated_1[1];
-    result_rotated_1[7] = result_rotated_1[3];
-    result_rotated_1[8] = result_rotated_1[4];
-    result_rotated_1[18] = result_rotated_1[3];
-    result_rotated_1[19] = result_rotated_1[9];
-    result_rotated_1[20] = result_rotated_1[10];
-    result_rotated_1[24] = result_rotated_1[13];
-    result_rotated_1[25] = result_rotated_1[15];
-    result_rotated_1[26] = result_rotated_1[16];
+    out_0[6] = out_0[1];
+    out_0[7] = out_0[3];
+    out_0[8] = out_0[4];
+    out_0[18] = out_0[3];
+    out_0[19] = out_0[9];
+    out_0[20] = out_0[10];
+    out_0[24] = out_0[13];
+    out_0[25] = out_0[15];
+    out_0[26] = out_0[16];
 }
 
 // Batched (30|10) + (10|10) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_3010_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+static inline void stage1_bra_step_pair_3010_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[9];
-    hc1[0] = h1[13] + h1[24];
-    hc1[1] = h1[2] + h1[12];
-    hc1[2] = h1[3] + h1[15];
-    hc1[3] = h1[0] + h1[4];
-    hc1[4] = h1[7] + h1[16];
-    hc1[5] = h1[8] + h1[19];
-    hc1[6] = h1[5] + hc1[1];
-    hc1[7] = hc1[0] + hc1[2];
-    hc1[8] = hc1[3] + hc1[4];
-    Real hb1[9];
-    hb1[0] = h1[1] + 3.0 * h1[9] + 3.0 * h1[20] + h1[28] + 3.0 * hc1[8];
-    hb1[1] = 2.0 * h1[17] + h1[26] + hc1[6];
-    hb1[2] = h1[17] + h1[26] + hc1[1] + hc1[5];
-    hb1[3] = h1[6] + 3.0 * h1[18] + 3.0 * h1[27] + h1[33] + 3.0 * hc1[7];
-    hb1[4] = h1[11] + h1[14] + h1[22] + 2.0 * h1[25] + h1[32];
-    hb1[5] = 2.0 * h1[13] + h1[15] + h1[18] + 3.0 * h1[24] + 2.0 * h1[27] + h1[33];
-    hb1[6] = h1[15] + h1[24];
-    hb1[7] = h1[22] + h1[25] + h1[32];
-    hb1[8] = h1[23] + h1[31];
-    Real hb2[2];
-    hb2[0] = h2[0] + h2[3];
-    hb2[1] = h2[2] + h2[6];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[5];
+    boys_func_maybe_lr_t<Real>(T, rho, 4, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[5];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    Real pqzp[5];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = PAz;
+    const BraVal b4 = PAz*sigma_b;
+    const BraVal b5 = PAz*sigma_b*sigma_b;
+    const BraVal b6 = PAz*PAz*sigma_b;
+    const BraVal b7 = PAz*PAz*PAz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    h[0] += s0_00 * b4;
+    h[1] += s0_00 * b7;
+    h[2] += s0_10 * b1;
+    h[3] += s0_10 * b4;
+    h[4] += s0_10 * b5;
+    h[5] += s0_10 * b6;
+    h[6] += s0_10 * b7;
+    h[7] += s0_11 * b1;
+    h[8] += s0_11 * b4;
+    h[9] += s0_11 * b6;
+    h[10] += s0_11 * b7;
+    h[11] += s0_20 * b1;
+    h[12] += s0_20 * b2;
+    h[13] += s0_20 * b5;
+    h[14] += s0_20 * b6;
+    h[15] += s0_21 * b1;
+    h[16] += s0_21 * b2;
+    h[17] += s0_21 * b5;
+    h[18] += s0_21 * b6;
+    h[19] += s0_22 * b1;
+    h[20] += s0_22 * b5;
+    h[21] += s0_22 * b6;
+    h[22] += s0_30 * b2;
+    h[23] += s0_30 * b5;
+    h[24] += s0_31 * b2;
+    h[25] += s0_31 * b5;
+    h[26] += s0_32 * b2;
+    h[27] += s0_32 * b5;
+    h[28] += s0_33 * b2;
+    h[29] += s0_33 * b5;
+    h[30] += s0_40 * b2;
+    h[31] += s0_41 * b2;
+    h[32] += s0_42 * b2;
+    h[33] += s0_43 * b2;
+    h[34] += s0_44 * b2;
+    h[35] += s1_00 * b3;
+    h[36] += s1_10 * b0;
+    h[37] += s1_10 * b3;
+    h[38] += s1_11 * b0;
+    h[39] += s1_11 * b3;
+    h[40] += s1_20 * b0;
+    h[41] += s1_21 * b0;
+    h[42] += s1_22 * b0;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_3010_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[9];
+    hc[0] = h[13] + h[24];
+    hc[1] = h[2] + h[12];
+    hc[2] = h[3] + h[15];
+    hc[3] = h[0] + h[4];
+    hc[4] = h[7] + h[16];
+    hc[5] = h[8] + h[19];
+    hc[6] = h[5] + hc[1];
+    hc[7] = hc[0] + hc[2];
+    hc[8] = hc[3] + hc[4];
+    Real hb[11];
+    hb[0] = h[1] + 3.0 * h[9] + 3.0 * h[20] + h[28] + 3.0 * hc[8];
+    hb[1] = 2.0 * h[17] + h[26] + hc[6];
+    hb[2] = h[17] + h[26] + hc[1] + hc[5];
+    hb[3] = h[6] + 3.0 * h[18] + 3.0 * h[27] + h[33] + 3.0 * hc[7];
+    hb[4] = h[11] + h[14] + h[22] + 2.0 * h[25] + h[32];
+    hb[5] = 2.0 * h[13] + h[15] + h[18] + 3.0 * h[24] + 2.0 * h[27] + h[33];
+    hb[6] = h[15] + h[24];
+    hb[7] = h[22] + h[25] + h[32];
+    hb[8] = h[23] + h[31];
+    hb[9] = h[35] + h[38];
+    hb[10] = h[37] + h[41];
     Real kh[1];
     kh[0] = k[0] - k[8];
-    out1[CompactOut ? 0 : 0] -= 3.0 * (h1[11] * k[11]) + h1[30] * k[34] + 3.0 * (hc1[1] * kh[0]) + h1[22] * (6.0 * k[11] - k[29]);
-    out1[CompactOut ? 1 : 1] -= 3.0 * ((h1[11] + h1[22]) * k[10]) + h1[30] * k[33];
-    out1[CompactOut ? 2 : 2] -= 3.0 * (hb1[6] * k[4]) + h1[31] * k[21] - 3.0 * (hc1[1] * k[6]) - h1[22] * k[25];
-    out1[CompactOut ? 3 : 3] -= h1[11] * k[10] + h1[30] * k[33] - hc1[1] * k[7] + h1[22] * (3.0 * k[10] - k[28]);
-    out1[CompactOut ? 4 : 4] -= hc1[1] * k[0] + h1[11] * k[9] + h1[30] * k[32] + h1[22] * (k[9] + k[11]);
-    out1[CompactOut ? 5 : 5] -= hb1[6] * k[3] + h1[31] * k[20] - hc1[1] * k[5] - h1[22] * k[24];
-    out1[CompactOut ? 6 : 6] -= hc1[2] * k[4] + hb1[8] * k[21] - hc1[8] * k[2] + hc1[0] * (3.0 * k[4] - k[17]);
-    out1[CompactOut ? 7 : 7] -= hc1[7] * k[3] + hb1[8] * k[20];
-    out1[CompactOut ? 8 : 8] -= hb1[2] * k[0] + hb1[7] * k[11] - hc1[8] * k[1] - hc1[0] * k[14];
-    out1[CompactOut ? 9 : 9] -= h1[11] * k[11] + h1[30] * k[32] + hc1[1] * kh[0] + h1[22] * (k[9] + k[11] - k[27]);
-    out1[CompactOut ? 10 : 10] -= (h1[11] + 3.0 * h1[22]) * k[10] + h1[30] * k[31];
-    out1[CompactOut ? 11 : 11] -= hb1[6] * k[4] + h1[31] * k[19] - hc1[1] * k[6] - h1[22] * k[23];
-    out1[CompactOut ? 12 : 12] -= hb1[8] * k[20] + hc1[0] * (k[3] - k[16]);
-    out1[CompactOut ? 13 : 13] -= hc1[0] * k[4] + hb1[8] * k[19];
-    out1[CompactOut ? 14 : 14] -= hb1[7] * k[10] - hc1[0] * k[13];
-    out1[CompactOut ? 15 : 15] -= hb1[4] * k[11] + hb1[1] * kh[0];
-    out1[CompactOut ? 16 : 16] -= hb1[4] * k[10];
-    out1[CompactOut ? 17 : 17] -= hb1[5] * k[4] - hb1[1] * k[6];
-    out1[CompactOut ? 18 : 18] -= 3.0 * (h1[11] * k[10]) + h1[30] * k[31] - 3.0 * (hc1[1] * k[7]) + h1[22] * (3.0 * k[10] - k[26]);
-    out1[CompactOut ? 19 : 19] -= 3.0 * (hc1[1] * k[0]) + 3.0 * ((h1[11] + 2.0 * h1[22]) * k[9]) + h1[30] * k[30];
-    out1[CompactOut ? 20 : 20] -= 3.0 * (hb1[6] * k[3]) + h1[31] * k[18] - 3.0 * (hc1[1] * k[5]) - h1[22] * k[22];
-    out1[CompactOut ? 21 : 21] -= hc1[2] * k[4] + hb1[8] * k[19] - hc1[8] * k[2] + hc1[0] * (k[4] - k[15]);
-    out1[CompactOut ? 22 : 22] -= (3.0 * hc1[0] + hc1[2]) * k[3] + hb1[8] * k[18];
-    out1[CompactOut ? 23 : 23] -= hb1[2] * k[0] + hb1[7] * k[9] - hc1[8] * k[1] - hc1[0] * k[12];
-    out1[CompactOut ? 24 : 24] -= hb1[4] * k[10] - hb1[1] * k[7];
-    out1[CompactOut ? 25 : 25] -= hb1[1] * k[0] + hb1[4] * k[9];
-    out1[CompactOut ? 26 : 26] -= hb1[5] * k[3] - hb1[1] * k[5];
-    out1[CompactOut ? 27 : 27] -= hb1[3] * k[4] - hb1[0] * k[2];
-    out1[CompactOut ? 28 : 28] -= hb1[3] * k[3];
-    out1[CompactOut ? 29 : 29] -= (h1[10] + 9.0 * h1[17] + 3.0 * h1[21] + 6.0 * h1[26] + 3.0 * h1[29] + h1[34] + 3.0 * hc1[5] + 3.0 * hc1[6]) * k[0] - hb1[0] * k[1];
-    out2[CompactOut ? 0 : 0] -= h2[5] * k[11] + h2[1] * kh[0];
-    out2[CompactOut ? 1 : 1] -= h2[5] * k[10];
-    out2[CompactOut ? 2 : 2] -= h2[6] * k[4] - h2[1] * k[6];
-    out2[CompactOut ? 3 : 3] -= h2[5] * k[10] - h2[1] * k[7];
-    out2[CompactOut ? 4 : 4] -= h2[1] * k[0] + h2[5] * k[9];
-    out2[CompactOut ? 5 : 5] -= h2[6] * k[3] - h2[1] * k[5];
-    out2[CompactOut ? 6 : 6] -= hb2[1] * k[4] - hb2[0] * k[2];
-    out2[CompactOut ? 7 : 7] -= hb2[1] * k[3];
-    out2[CompactOut ? 8 : 8] -= (h2[1] + h2[4] + h2[7]) * k[0] - hb2[0] * k[1];
+    out_0[CompactOut ? 0 : 0] -= 3.0 * (h[11] * k[11]) + h[30] * k[34] + 3.0 * (hc[1] * kh[0]) + h[22] * (6.0 * k[11] - k[29]);
+    out_0[CompactOut ? 1 : 1] -= 3.0 * ((h[11] + h[22]) * k[10]) + h[30] * k[33];
+    out_0[CompactOut ? 2 : 2] -= 3.0 * (hb[6] * k[4]) + h[31] * k[21] - 3.0 * (hc[1] * k[6]) - h[22] * k[25];
+    out_0[CompactOut ? 3 : 3] -= h[11] * k[10] + h[30] * k[33] - hc[1] * k[7] + h[22] * (3.0 * k[10] - k[28]);
+    out_0[CompactOut ? 4 : 4] -= hc[1] * k[0] + h[11] * k[9] + h[30] * k[32] + h[22] * (k[9] + k[11]);
+    out_0[CompactOut ? 5 : 5] -= hb[6] * k[3] + h[31] * k[20] - hc[1] * k[5] - h[22] * k[24];
+    out_0[CompactOut ? 6 : 6] -= hc[2] * k[4] + hb[8] * k[21] - hc[8] * k[2] + hc[0] * (3.0 * k[4] - k[17]);
+    out_0[CompactOut ? 7 : 7] -= hc[7] * k[3] + hb[8] * k[20];
+    out_0[CompactOut ? 8 : 8] -= hb[2] * k[0] + hb[7] * k[11] - hc[8] * k[1] - hc[0] * k[14];
+    out_0[CompactOut ? 9 : 9] -= h[11] * k[11] + h[30] * k[32] + hc[1] * kh[0] + h[22] * (k[9] + k[11] - k[27]);
+    out_0[CompactOut ? 10 : 10] -= (h[11] + 3.0 * h[22]) * k[10] + h[30] * k[31];
+    out_0[CompactOut ? 11 : 11] -= hb[6] * k[4] + h[31] * k[19] - hc[1] * k[6] - h[22] * k[23];
+    out_0[CompactOut ? 12 : 12] -= hb[8] * k[20] + hc[0] * (k[3] - k[16]);
+    out_0[CompactOut ? 13 : 13] -= hc[0] * k[4] + hb[8] * k[19];
+    out_0[CompactOut ? 14 : 14] -= hb[7] * k[10] - hc[0] * k[13];
+    out_0[CompactOut ? 15 : 15] -= hb[4] * k[11] + hb[1] * kh[0];
+    out_0[CompactOut ? 16 : 16] -= hb[4] * k[10];
+    out_0[CompactOut ? 17 : 17] -= hb[5] * k[4] - hb[1] * k[6];
+    out_0[CompactOut ? 18 : 18] -= 3.0 * (h[11] * k[10]) + h[30] * k[31] - 3.0 * (hc[1] * k[7]) + h[22] * (3.0 * k[10] - k[26]);
+    out_0[CompactOut ? 19 : 19] -= 3.0 * (hc[1] * k[0]) + 3.0 * ((h[11] + 2.0 * h[22]) * k[9]) + h[30] * k[30];
+    out_0[CompactOut ? 20 : 20] -= 3.0 * (hb[6] * k[3]) + h[31] * k[18] - 3.0 * (hc[1] * k[5]) - h[22] * k[22];
+    out_0[CompactOut ? 21 : 21] -= hc[2] * k[4] + hb[8] * k[19] - hc[8] * k[2] + hc[0] * (k[4] - k[15]);
+    out_0[CompactOut ? 22 : 22] -= (3.0 * hc[0] + hc[2]) * k[3] + hb[8] * k[18];
+    out_0[CompactOut ? 23 : 23] -= hb[2] * k[0] + hb[7] * k[9] - hc[8] * k[1] - hc[0] * k[12];
+    out_0[CompactOut ? 24 : 24] -= hb[4] * k[10] - hb[1] * k[7];
+    out_0[CompactOut ? 25 : 25] -= hb[1] * k[0] + hb[4] * k[9];
+    out_0[CompactOut ? 26 : 26] -= hb[5] * k[3] - hb[1] * k[5];
+    out_0[CompactOut ? 27 : 27] -= hb[3] * k[4] - hb[0] * k[2];
+    out_0[CompactOut ? 28 : 28] -= hb[3] * k[3];
+    out_0[CompactOut ? 29 : 29] -= (h[10] + 9.0 * h[17] + 3.0 * h[21] + 6.0 * h[26] + 3.0 * h[29] + h[34] + 3.0 * hc[5] + 3.0 * hc[6]) * k[0] - hb[0] * k[1];
+    out_1[CompactOut ? 0 : 0] -= h[40] * k[11] + h[36] * kh[0];
+    out_1[CompactOut ? 1 : 1] -= h[40] * k[10];
+    out_1[CompactOut ? 2 : 2] -= h[41] * k[4] - h[36] * k[6];
+    out_1[CompactOut ? 3 : 3] -= h[40] * k[10] - h[36] * k[7];
+    out_1[CompactOut ? 4 : 4] -= h[36] * k[0] + h[40] * k[9];
+    out_1[CompactOut ? 5 : 5] -= h[41] * k[3] - h[36] * k[5];
+    out_1[CompactOut ? 6 : 6] -= hb[10] * k[4] - hb[9] * k[2];
+    out_1[CompactOut ? 7 : 7] -= hb[10] * k[3];
+    out_1[CompactOut ? 8 : 8] -= (h[36] + h[39] + h[42]) * k[0] - hb[9] * k[1];
 }
 
 static inline void eval_ket_simd_pair_3010_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd inv_eta  = kp.inv_zeta;
@@ -4000,7 +2744,7 @@ static inline void eval_ket_simd_pair_3010_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[35];
     k[0] = sigma_k;
     k[1] = QCz;
@@ -4037,229 +2781,23 @@ static inline void eval_ket_simd_pair_3010_s0(
     k[32] = k[19] * PQx;
     k[33] = k[20] * PQx;
     k[34] = k[21] * PQx;
-    PhmdSimd h1[35] = {};
-    PhmdSimd h2[8] = {};
+    PhmdSimd h[43] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[5];
-      boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[5];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-      }
-      PhmdSimd pqzp[5];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = sigma_b*sigma_b*sigma_b;
-      const double b3 = PAz;
-      const double b4 = PAz*sigma_b;
-      const double b5 = PAz*sigma_b*sigma_b;
-      const double b6 = PAz*PAz*sigma_b;
-      const double b7 = PAz*PAz*PAz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      h1[0] += s1_00 * b4;
-      h1[1] += s1_00 * b7;
-      h1[2] += s1_10 * b1;
-      h1[3] += s1_10 * b4;
-      h1[4] += s1_10 * b5;
-      h1[5] += s1_10 * b6;
-      h1[6] += s1_10 * b7;
-      h1[7] += s1_11 * b1;
-      h1[8] += s1_11 * b4;
-      h1[9] += s1_11 * b6;
-      h1[10] += s1_11 * b7;
-      h1[11] += s1_20 * b1;
-      h1[12] += s1_20 * b2;
-      h1[13] += s1_20 * b5;
-      h1[14] += s1_20 * b6;
-      h1[15] += s1_21 * b1;
-      h1[16] += s1_21 * b2;
-      h1[17] += s1_21 * b5;
-      h1[18] += s1_21 * b6;
-      h1[19] += s1_22 * b1;
-      h1[20] += s1_22 * b5;
-      h1[21] += s1_22 * b6;
-      h1[22] += s1_30 * b2;
-      h1[23] += s1_30 * b5;
-      h1[24] += s1_31 * b2;
-      h1[25] += s1_31 * b5;
-      h1[26] += s1_32 * b2;
-      h1[27] += s1_32 * b5;
-      h1[28] += s1_33 * b2;
-      h1[29] += s1_33 * b5;
-      h1[30] += s1_40 * b2;
-      h1[31] += s1_41 * b2;
-      h1[32] += s1_42 * b2;
-      h1[33] += s1_43 * b2;
-      h1[34] += s1_44 * b2;
-      h2[0] += s2_00 * b3;
-      h2[1] += s2_10 * b0;
-      h2[2] += s2_10 * b3;
-      h2[3] += s2_11 * b0;
-      h2[4] += s2_11 * b3;
-      h2[5] += s2_20 * b0;
-      h2[6] += s2_21 * b0;
-      h2[7] += s2_22 * b0;
+      stage1_bra_step_pair_3010_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_3010_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-static inline void eval_bra_simd_pair_3010_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[5];
-    boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[5];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-    }
-    PhmdSimd pqzp[5];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b3 = PAz;
-    const PhmdSimd b4 = PAz*sigma_b;
-    const PhmdSimd b5 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PAz*PAz*sigma_b;
-    const PhmdSimd b7 = PAz*PAz*PAz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    vh1[0] += s1_00 * b4;
-    vh1[1] += s1_00 * b7;
-    vh1[2] += s1_10 * b1;
-    vh1[3] += s1_10 * b4;
-    vh1[4] += s1_10 * b5;
-    vh1[5] += s1_10 * b6;
-    vh1[6] += s1_10 * b7;
-    vh1[7] += s1_11 * b1;
-    vh1[8] += s1_11 * b4;
-    vh1[9] += s1_11 * b6;
-    vh1[10] += s1_11 * b7;
-    vh1[11] += s1_20 * b1;
-    vh1[12] += s1_20 * b2;
-    vh1[13] += s1_20 * b5;
-    vh1[14] += s1_20 * b6;
-    vh1[15] += s1_21 * b1;
-    vh1[16] += s1_21 * b2;
-    vh1[17] += s1_21 * b5;
-    vh1[18] += s1_21 * b6;
-    vh1[19] += s1_22 * b1;
-    vh1[20] += s1_22 * b5;
-    vh1[21] += s1_22 * b6;
-    vh1[22] += s1_30 * b2;
-    vh1[23] += s1_30 * b5;
-    vh1[24] += s1_31 * b2;
-    vh1[25] += s1_31 * b5;
-    vh1[26] += s1_32 * b2;
-    vh1[27] += s1_32 * b5;
-    vh1[28] += s1_33 * b2;
-    vh1[29] += s1_33 * b5;
-    vh1[30] += s1_40 * b2;
-    vh1[31] += s1_41 * b2;
-    vh1[32] += s1_42 * b2;
-    vh1[33] += s1_43 * b2;
-    vh1[34] += s1_44 * b2;
-    vh2[0] += s2_00 * b3;
-    vh2[1] += s2_10 * b0;
-    vh2[2] += s2_10 * b3;
-    vh2[3] += s2_11 * b0;
-    vh2[4] += s2_11 * b3;
-    vh2[5] += s2_20 * b0;
-    vh2[6] += s2_21 * b0;
-    vh2[7] += s2_22 * b0;
+    stage2_eri_pair_3010_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_3010_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 30; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 9; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 30; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 9; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -4272,20 +2810,20 @@ void compute_eri_pair_3010_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[30] = {};
-      PhmdSimd v_out2[9] = {};
+      PhmdSimd v_out_0[30] = {};
+      PhmdSimd v_out_1[9] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_3010_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      hsum_phmd_to_scalar_add(v_out1, 30, nullptr, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 9, nullptr, result_rotated_2);
+      hsum_phmd_to_scalar_add(v_out_0, 30, nullptr, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 9, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
@@ -4296,7 +2834,7 @@ void compute_eri_pair_3010_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[35];
       k[0] = sigma_k;
       k[1] = QCz;
@@ -4333,204 +2871,233 @@ void compute_eri_pair_3010_s0_ph(
       k[32] = k[19] * PQx;
       k[33] = k[20] * PQx;
       k[34] = k[21] * PQx;
-      double h1[35] = {};
-      double h2[8] = {};
+      double h[43] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[35] = {};
-        PhmdSimd vh2[8] = {};
+        PhmdSimd vh[43] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_3010_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_3010_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 35, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 8, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 43, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[5];
-        boys_func_maybe_lr(T, rho, 4, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[5];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-        }
-        double pqzp[5];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = sigma_b*sigma_b*sigma_b;
-        const double b3 = PAz;
-        const double b4 = PAz*sigma_b;
-        const double b5 = PAz*sigma_b*sigma_b;
-        const double b6 = PAz*PAz*sigma_b;
-        const double b7 = PAz*PAz*PAz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        h1[0] += s1_00 * b4;
-        h1[1] += s1_00 * b7;
-        h1[2] += s1_10 * b1;
-        h1[3] += s1_10 * b4;
-        h1[4] += s1_10 * b5;
-        h1[5] += s1_10 * b6;
-        h1[6] += s1_10 * b7;
-        h1[7] += s1_11 * b1;
-        h1[8] += s1_11 * b4;
-        h1[9] += s1_11 * b6;
-        h1[10] += s1_11 * b7;
-        h1[11] += s1_20 * b1;
-        h1[12] += s1_20 * b2;
-        h1[13] += s1_20 * b5;
-        h1[14] += s1_20 * b6;
-        h1[15] += s1_21 * b1;
-        h1[16] += s1_21 * b2;
-        h1[17] += s1_21 * b5;
-        h1[18] += s1_21 * b6;
-        h1[19] += s1_22 * b1;
-        h1[20] += s1_22 * b5;
-        h1[21] += s1_22 * b6;
-        h1[22] += s1_30 * b2;
-        h1[23] += s1_30 * b5;
-        h1[24] += s1_31 * b2;
-        h1[25] += s1_31 * b5;
-        h1[26] += s1_32 * b2;
-        h1[27] += s1_32 * b5;
-        h1[28] += s1_33 * b2;
-        h1[29] += s1_33 * b5;
-        h1[30] += s1_40 * b2;
-        h1[31] += s1_41 * b2;
-        h1[32] += s1_42 * b2;
-        h1[33] += s1_43 * b2;
-        h1[34] += s1_44 * b2;
-        h2[0] += s2_00 * b3;
-        h2[1] += s2_10 * b0;
-        h2[2] += s2_10 * b3;
-        h2[3] += s2_11 * b0;
-        h2[4] += s2_11 * b3;
-        h2[5] += s2_20 * b0;
-        h2[6] += s2_21 * b0;
-        h2[7] += s2_22 * b0;
+        stage1_bra_step_pair_3010_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_3010_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_3010_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 }
 
 // Batched (31|00) + (11|00) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_3100_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+static inline void stage1_bra_step_pair_3100_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[8];
-    hc1[0] = h1[21] + h1[32];
-    hc1[1] = h1[0] + 2.0 * h1[4];
-    hc1[2] = h1[6] + h1[18];
-    hc1[3] = h1[15] + h1[29];
-    hc1[4] = h1[12] + h1[23];
-    hc1[5] = h1[37] + hc1[2];
-    hc1[6] = h1[16] + hc1[1];
-    hc1[7] = h1[43] + 3.0 * hc1[0];
-    Real hb1[10];
-    hb1[0] = h1[1] + h1[7] + h1[11] + h1[22] + h1[26] + h1[35] + hc1[4] + hc1[6];
-    hb1[1] = h1[2] + h1[8] + h1[26] + h1[35] + 2.0 * hc1[4] + hc1[6];
-    hb1[2] = h1[5] + h1[9] + h1[17] + 2.0 * h1[24] + h1[25] + h1[36] + 2.0 * hc1[5] + hc1[7];
-    hb1[3] = h1[5] + h1[17] + hc1[0];
-    hb1[4] = hc1[0] + hc1[2];
-    hb1[5] = h1[10] + 3.0 * h1[25] + 3.0 * hc1[5] + hc1[7];
-    hb1[6] = h1[19] + h1[33] + h1[34] + h1[42] + hc1[3];
-    hb1[7] = h1[20] + 2.0 * h1[34] + h1[42] + hc1[3];
-    hb1[8] = h1[30] + h1[41];
-    hb1[9] = h1[31] + h1[41];
-    Real hb2[3];
-    hb2[0] = h2[0] + h2[2];
-    hb2[1] = h2[3] + h2[8];
-    hb2[2] = h2[4] + h2[8];
-    out1[CompactOut ? 0 : 0] += 3.0 * hc1[6] + 6.0 * (hc1[3] * k[4]) + h1[40] * k[13];
-    out1[CompactOut ? 1 : 1] += 3.0 * (hc1[3] * k[3]) + h1[40] * k[12];
-    out1[CompactOut ? 2 : 2] += 3.0 * (hb1[3] * k[1]) + hb1[8] * k[8];
-    out1[CompactOut ? 3 : 4] += hc1[6] + h1[40] * k[11] + hc1[3] * (k[2] + k[4]);
-    out1[CompactOut ? 4 : 5] += hb1[3] * k[0] + hb1[8] * k[7];
-    out1[CompactOut ? 5 : 6] += 3.0 * (hb1[4] * k[1]) + hb1[9] * k[8];
-    out1[CompactOut ? 6 : 7] += hb1[4] * k[0] + hb1[9] * k[7];
-    out1[CompactOut ? 7 : 8] += hb1[0] + hb1[6] * k[4];
-    out1[CompactOut ? 8 : 10] += 3.0 * (hc1[3] * k[3]) + h1[40] * k[10];
-    out1[CompactOut ? 9 : 11] += hb1[3] * k[1] + hb1[8] * k[6];
-    out1[CompactOut ? 10 : 13] += hb1[4] * k[1] + hb1[9] * k[6];
-    out1[CompactOut ? 11 : 14] += hb1[6] * k[3];
-    out1[CompactOut ? 12 : 15] += hb1[1] + hb1[7] * k[4];
-    out1[CompactOut ? 13 : 16] += hb1[7] * k[3];
-    out1[CompactOut ? 14 : 17] += hb1[2] * k[1];
-    out1[CompactOut ? 15 : 19] += 3.0 * hc1[6] + 6.0 * (hc1[3] * k[2]) + h1[40] * k[9];
-    out1[CompactOut ? 16 : 20] += 3.0 * (hb1[3] * k[0]) + hb1[8] * k[5];
-    out1[CompactOut ? 17 : 22] += 3.0 * (hb1[4] * k[0]) + hb1[9] * k[5];
-    out1[CompactOut ? 18 : 23] += hb1[0] + hb1[6] * k[2];
-    out1[CompactOut ? 19 : 25] += hb1[1] + hb1[7] * k[2];
-    out1[CompactOut ? 20 : 26] += hb1[2] * k[0];
-    out1[CompactOut ? 21 : 27] += hb1[5] * k[1];
-    out1[CompactOut ? 22 : 28] += hb1[5] * k[0];
-    out1[CompactOut ? 23 : 29] += (3.0 * h1[0] + 3.0 * h1[1] + 3.0 * h1[2] + h1[3] + 6.0 * h1[4] + 3.0 * h1[7] + 3.0 * h1[8] + 3.0 * h1[11] + 9.0 * h1[12] + 3.0 * h1[13] + h1[14] + 3.0 * h1[16] + 3.0 * h1[22] + 9.0 * h1[23] + 6.0 * h1[26] + 3.0 * h1[27] + 3.0 * h1[28] + 6.0 * h1[35] + h1[38] + 3.0 * h1[39] + h1[44]);
-    out2[CompactOut ? 0 : 0] += hb2[0] + h2[7] * k[4];
-    out2[CompactOut ? 1 : 1] += h2[7] * k[3];
-    out2[CompactOut ? 2 : 2] += hb2[1] * k[1];
-    out2[CompactOut ? 3 : 4] += hb2[0] + h2[7] * k[2];
-    out2[CompactOut ? 4 : 5] += hb2[1] * k[0];
-    out2[CompactOut ? 5 : 6] += hb2[2] * k[1];
-    out2[CompactOut ? 6 : 7] += hb2[2] * k[0];
-    out2[CompactOut ? 7 : 8] += (h2[0] + h2[1] + h2[2] + h2[5] + h2[6] + h2[9]);
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[5];
+    boys_func_maybe_lr_t<Real>(T, rho, 4, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[5];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+    }
+    Real pqzp[5];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b4 = PBz*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b;
+    const BraVal b6 = PBz*sigma_b*sigma_b*sigma_b;
+    const BraVal b7 = PAz*sigma_b;
+    const BraVal b8 = PAz*sigma_b*sigma_b;
+    const BraVal b9 = PAz*sigma_b*sigma_b*sigma_b;
+    const BraVal b10 = PAz*PBz;
+    const BraVal b11 = PAz*PBz*sigma_b;
+    const BraVal b12 = PAz*PBz*sigma_b*sigma_b;
+    const BraVal b13 = PAz*PAz*sigma_b;
+    const BraVal b14 = PAz*PAz*sigma_b*sigma_b;
+    const BraVal b15 = PAz*PAz*PBz*sigma_b;
+    const BraVal b16 = PAz*PAz*PAz*sigma_b;
+    const BraVal b17 = PAz*PAz*PAz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    h[0] += s0_00 * b1;
+    h[1] += s0_00 * b11;
+    h[2] += s0_00 * b13;
+    h[3] += s0_00 * b17;
+    h[4] += s0_10 * b2;
+    h[5] += s0_10 * b5;
+    h[6] += s0_10 * b8;
+    h[7] += s0_10 * b12;
+    h[8] += s0_10 * b14;
+    h[9] += s0_10 * b15;
+    h[10] += s0_10 * b16;
+    h[11] += s0_11 * b5;
+    h[12] += s0_11 * b8;
+    h[13] += s0_11 * b15;
+    h[14] += s0_11 * b16;
+    h[15] += s0_20 * b2;
+    h[16] += s0_20 * b3;
+    h[17] += s0_20 * b6;
+    h[18] += s0_20 * b9;
+    h[19] += s0_20 * b12;
+    h[20] += s0_20 * b14;
+    h[21] += s0_21 * b2;
+    h[22] += s0_21 * b6;
+    h[23] += s0_21 * b9;
+    h[24] += s0_21 * b12;
+    h[25] += s0_21 * b14;
+    h[26] += s0_22 * b2;
+    h[27] += s0_22 * b12;
+    h[28] += s0_22 * b14;
+    h[29] += s0_30 * b3;
+    h[30] += s0_30 * b6;
+    h[31] += s0_30 * b9;
+    h[32] += s0_31 * b3;
+    h[33] += s0_31 * b6;
+    h[34] += s0_31 * b9;
+    h[35] += s0_32 * b3;
+    h[36] += s0_32 * b6;
+    h[37] += s0_32 * b9;
+    h[38] += s0_33 * b6;
+    h[39] += s0_33 * b9;
+    h[40] += s0_40 * b3;
+    h[41] += s0_41 * b3;
+    h[42] += s0_42 * b3;
+    h[43] += s0_43 * b3;
+    h[44] += s0_44 * b3;
+    h[45] += s1_00 * b0;
+    h[46] += s1_00 * b10;
+    h[47] += s1_10 * b1;
+    h[48] += s1_10 * b4;
+    h[49] += s1_10 * b7;
+    h[50] += s1_11 * b4;
+    h[51] += s1_11 * b7;
+    h[52] += s1_20 * b1;
+    h[53] += s1_21 * b1;
+    h[54] += s1_22 * b1;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_3100_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[8];
+    hc[0] = h[21] + h[32];
+    hc[1] = h[0] + 2.0 * h[4];
+    hc[2] = h[6] + h[18];
+    hc[3] = h[15] + h[29];
+    hc[4] = h[12] + h[23];
+    hc[5] = h[37] + hc[2];
+    hc[6] = h[16] + hc[1];
+    hc[7] = h[43] + 3.0 * hc[0];
+    Real hb[13];
+    hb[0] = h[1] + h[7] + h[11] + h[22] + h[26] + h[35] + hc[4] + hc[6];
+    hb[1] = h[2] + h[8] + h[26] + h[35] + 2.0 * hc[4] + hc[6];
+    hb[2] = h[5] + h[9] + h[17] + 2.0 * h[24] + h[25] + h[36] + 2.0 * hc[5] + hc[7];
+    hb[3] = h[5] + h[17] + hc[0];
+    hb[4] = hc[0] + hc[2];
+    hb[5] = h[10] + 3.0 * h[25] + 3.0 * hc[5] + hc[7];
+    hb[6] = h[19] + h[33] + h[34] + h[42] + hc[3];
+    hb[7] = h[20] + 2.0 * h[34] + h[42] + hc[3];
+    hb[8] = h[30] + h[41];
+    hb[9] = h[31] + h[41];
+    hb[10] = h[45] + h[47];
+    hb[11] = h[48] + h[53];
+    hb[12] = h[49] + h[53];
+    out_0[CompactOut ? 0 : 0] += 3.0 * hc[6] + 6.0 * (hc[3] * k[4]) + h[40] * k[13];
+    out_0[CompactOut ? 1 : 1] += 3.0 * (hc[3] * k[3]) + h[40] * k[12];
+    out_0[CompactOut ? 2 : 2] += 3.0 * (hb[3] * k[1]) + hb[8] * k[8];
+    out_0[CompactOut ? 3 : 4] += hc[6] + h[40] * k[11] + hc[3] * (k[2] + k[4]);
+    out_0[CompactOut ? 4 : 5] += hb[3] * k[0] + hb[8] * k[7];
+    out_0[CompactOut ? 5 : 6] += 3.0 * (hb[4] * k[1]) + hb[9] * k[8];
+    out_0[CompactOut ? 6 : 7] += hb[4] * k[0] + hb[9] * k[7];
+    out_0[CompactOut ? 7 : 8] += hb[0] + hb[6] * k[4];
+    out_0[CompactOut ? 8 : 10] += 3.0 * (hc[3] * k[3]) + h[40] * k[10];
+    out_0[CompactOut ? 9 : 11] += hb[3] * k[1] + hb[8] * k[6];
+    out_0[CompactOut ? 10 : 13] += hb[4] * k[1] + hb[9] * k[6];
+    out_0[CompactOut ? 11 : 14] += hb[6] * k[3];
+    out_0[CompactOut ? 12 : 15] += hb[1] + hb[7] * k[4];
+    out_0[CompactOut ? 13 : 16] += hb[7] * k[3];
+    out_0[CompactOut ? 14 : 17] += hb[2] * k[1];
+    out_0[CompactOut ? 15 : 19] += 3.0 * hc[6] + 6.0 * (hc[3] * k[2]) + h[40] * k[9];
+    out_0[CompactOut ? 16 : 20] += 3.0 * (hb[3] * k[0]) + hb[8] * k[5];
+    out_0[CompactOut ? 17 : 22] += 3.0 * (hb[4] * k[0]) + hb[9] * k[5];
+    out_0[CompactOut ? 18 : 23] += hb[0] + hb[6] * k[2];
+    out_0[CompactOut ? 19 : 25] += hb[1] + hb[7] * k[2];
+    out_0[CompactOut ? 20 : 26] += hb[2] * k[0];
+    out_0[CompactOut ? 21 : 27] += hb[5] * k[1];
+    out_0[CompactOut ? 22 : 28] += hb[5] * k[0];
+    out_0[CompactOut ? 23 : 29] += (3.0 * h[0] + 3.0 * h[1] + 3.0 * h[2] + h[3] + 6.0 * h[4] + 3.0 * h[7] + 3.0 * h[8] + 3.0 * h[11] + 9.0 * h[12] + 3.0 * h[13] + h[14] + 3.0 * h[16] + 3.0 * h[22] + 9.0 * h[23] + 6.0 * h[26] + 3.0 * h[27] + 3.0 * h[28] + 6.0 * h[35] + h[38] + 3.0 * h[39] + h[44]);
+    out_1[CompactOut ? 0 : 0] += hb[10] + h[52] * k[4];
+    out_1[CompactOut ? 1 : 1] += h[52] * k[3];
+    out_1[CompactOut ? 2 : 2] += hb[11] * k[1];
+    out_1[CompactOut ? 3 : 4] += hb[10] + h[52] * k[2];
+    out_1[CompactOut ? 4 : 5] += hb[11] * k[0];
+    out_1[CompactOut ? 5 : 6] += hb[12] * k[1];
+    out_1[CompactOut ? 6 : 7] += hb[12] * k[0];
+    out_1[CompactOut ? 7 : 8] += (h[45] + h[46] + h[47] + h[50] + h[51] + h[54]);
 }
 
 static inline void eval_ket_simd_pair_3100_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd w        = kp.exj_over_zeta;
@@ -4541,7 +3108,7 @@ static inline void eval_ket_simd_pair_3100_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[14];
     k[0] = PQy;
     k[1] = PQx;
@@ -4557,275 +3124,23 @@ static inline void eval_ket_simd_pair_3100_s0(
     k[11] = k[6] * PQx;
     k[12] = k[7] * PQx;
     k[13] = k[8] * PQx;
-    PhmdSimd h1[45] = {};
-    PhmdSimd h2[10] = {};
+    PhmdSimd h[55] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const double PBz      = PAz - rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[5];
-      boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[5];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-      }
-      PhmdSimd pqzp[5];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = sigma_b*sigma_b*sigma_b;
-      const double b3 = sigma_b*sigma_b*sigma_b*sigma_b;
-      const double b4 = PBz*sigma_b;
-      const double b5 = PBz*sigma_b*sigma_b;
-      const double b6 = PBz*sigma_b*sigma_b*sigma_b;
-      const double b7 = PAz*sigma_b;
-      const double b8 = PAz*sigma_b*sigma_b;
-      const double b9 = PAz*sigma_b*sigma_b*sigma_b;
-      const double b10 = PAz*PBz;
-      const double b11 = PAz*PBz*sigma_b;
-      const double b12 = PAz*PBz*sigma_b*sigma_b;
-      const double b13 = PAz*PAz*sigma_b;
-      const double b14 = PAz*PAz*sigma_b*sigma_b;
-      const double b15 = PAz*PAz*PBz*sigma_b;
-      const double b16 = PAz*PAz*PAz*sigma_b;
-      const double b17 = PAz*PAz*PAz*PBz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      h1[0] += s1_00 * b1;
-      h1[1] += s1_00 * b11;
-      h1[2] += s1_00 * b13;
-      h1[3] += s1_00 * b17;
-      h1[4] += s1_10 * b2;
-      h1[5] += s1_10 * b5;
-      h1[6] += s1_10 * b8;
-      h1[7] += s1_10 * b12;
-      h1[8] += s1_10 * b14;
-      h1[9] += s1_10 * b15;
-      h1[10] += s1_10 * b16;
-      h1[11] += s1_11 * b5;
-      h1[12] += s1_11 * b8;
-      h1[13] += s1_11 * b15;
-      h1[14] += s1_11 * b16;
-      h1[15] += s1_20 * b2;
-      h1[16] += s1_20 * b3;
-      h1[17] += s1_20 * b6;
-      h1[18] += s1_20 * b9;
-      h1[19] += s1_20 * b12;
-      h1[20] += s1_20 * b14;
-      h1[21] += s1_21 * b2;
-      h1[22] += s1_21 * b6;
-      h1[23] += s1_21 * b9;
-      h1[24] += s1_21 * b12;
-      h1[25] += s1_21 * b14;
-      h1[26] += s1_22 * b2;
-      h1[27] += s1_22 * b12;
-      h1[28] += s1_22 * b14;
-      h1[29] += s1_30 * b3;
-      h1[30] += s1_30 * b6;
-      h1[31] += s1_30 * b9;
-      h1[32] += s1_31 * b3;
-      h1[33] += s1_31 * b6;
-      h1[34] += s1_31 * b9;
-      h1[35] += s1_32 * b3;
-      h1[36] += s1_32 * b6;
-      h1[37] += s1_32 * b9;
-      h1[38] += s1_33 * b6;
-      h1[39] += s1_33 * b9;
-      h1[40] += s1_40 * b3;
-      h1[41] += s1_41 * b3;
-      h1[42] += s1_42 * b3;
-      h1[43] += s1_43 * b3;
-      h1[44] += s1_44 * b3;
-      h2[0] += s2_00 * b0;
-      h2[1] += s2_00 * b10;
-      h2[2] += s2_10 * b1;
-      h2[3] += s2_10 * b4;
-      h2[4] += s2_10 * b7;
-      h2[5] += s2_11 * b4;
-      h2[6] += s2_11 * b7;
-      h2[7] += s2_20 * b1;
-      h2[8] += s2_21 * b1;
-      h2[9] += s2_22 * b1;
+      stage1_bra_step_pair_3100_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_3100_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-static inline void eval_bra_simd_pair_3100_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd PBz      = PAz - rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[5];
-    boys_func_maybe_lr_phmd(T, rho, 4, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[5];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-    }
-    PhmdSimd pqzp[5];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b3 = sigma_b*sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b4 = PBz*sigma_b;
-    const PhmdSimd b5 = PBz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PBz*sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b7 = PAz*sigma_b;
-    const PhmdSimd b8 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b9 = PAz*sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b10 = PAz*PBz;
-    const PhmdSimd b11 = PAz*PBz*sigma_b;
-    const PhmdSimd b12 = PAz*PBz*sigma_b*sigma_b;
-    const PhmdSimd b13 = PAz*PAz*sigma_b;
-    const PhmdSimd b14 = PAz*PAz*sigma_b*sigma_b;
-    const PhmdSimd b15 = PAz*PAz*PBz*sigma_b;
-    const PhmdSimd b16 = PAz*PAz*PAz*sigma_b;
-    const PhmdSimd b17 = PAz*PAz*PAz*PBz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    vh1[0] += s1_00 * b1;
-    vh1[1] += s1_00 * b11;
-    vh1[2] += s1_00 * b13;
-    vh1[3] += s1_00 * b17;
-    vh1[4] += s1_10 * b2;
-    vh1[5] += s1_10 * b5;
-    vh1[6] += s1_10 * b8;
-    vh1[7] += s1_10 * b12;
-    vh1[8] += s1_10 * b14;
-    vh1[9] += s1_10 * b15;
-    vh1[10] += s1_10 * b16;
-    vh1[11] += s1_11 * b5;
-    vh1[12] += s1_11 * b8;
-    vh1[13] += s1_11 * b15;
-    vh1[14] += s1_11 * b16;
-    vh1[15] += s1_20 * b2;
-    vh1[16] += s1_20 * b3;
-    vh1[17] += s1_20 * b6;
-    vh1[18] += s1_20 * b9;
-    vh1[19] += s1_20 * b12;
-    vh1[20] += s1_20 * b14;
-    vh1[21] += s1_21 * b2;
-    vh1[22] += s1_21 * b6;
-    vh1[23] += s1_21 * b9;
-    vh1[24] += s1_21 * b12;
-    vh1[25] += s1_21 * b14;
-    vh1[26] += s1_22 * b2;
-    vh1[27] += s1_22 * b12;
-    vh1[28] += s1_22 * b14;
-    vh1[29] += s1_30 * b3;
-    vh1[30] += s1_30 * b6;
-    vh1[31] += s1_30 * b9;
-    vh1[32] += s1_31 * b3;
-    vh1[33] += s1_31 * b6;
-    vh1[34] += s1_31 * b9;
-    vh1[35] += s1_32 * b3;
-    vh1[36] += s1_32 * b6;
-    vh1[37] += s1_32 * b9;
-    vh1[38] += s1_33 * b6;
-    vh1[39] += s1_33 * b9;
-    vh1[40] += s1_40 * b3;
-    vh1[41] += s1_41 * b3;
-    vh1[42] += s1_42 * b3;
-    vh1[43] += s1_43 * b3;
-    vh1[44] += s1_44 * b3;
-    vh2[0] += s2_00 * b0;
-    vh2[1] += s2_00 * b10;
-    vh2[2] += s2_10 * b1;
-    vh2[3] += s2_10 * b4;
-    vh2[4] += s2_10 * b7;
-    vh2[5] += s2_11 * b4;
-    vh2[6] += s2_11 * b7;
-    vh2[7] += s2_20 * b1;
-    vh2[8] += s2_21 * b1;
-    vh2[9] += s2_22 * b1;
+    stage2_eri_pair_3100_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_3100_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 30; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 9; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 30; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 9; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -4838,22 +3153,22 @@ void compute_eri_pair_3100_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[24] = {};
-      PhmdSimd v_out2[8] = {};
+      PhmdSimd v_out_0[24] = {};
+      PhmdSimd v_out_1[8] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_3100_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      static constexpr int kRepMap1[24] = {0, 1, 2, 4, 5, 6, 7, 8, 10, 11, 13, 14, 15, 16, 17, 19, 20, 22, 23, 25, 26, 27, 28, 29};
-      hsum_phmd_to_scalar_add(v_out1, 24, kRepMap1, result_rotated_1);
-      static constexpr int kRepMap2[8] = {0, 1, 2, 4, 5, 6, 7, 8};
-      hsum_phmd_to_scalar_add(v_out2, 8, kRepMap2, result_rotated_2);
+      static constexpr int kRepMap_0[24] = {0, 1, 2, 4, 5, 6, 7, 8, 10, 11, 13, 14, 15, 16, 17, 19, 20, 22, 23, 25, 26, 27, 28, 29};
+      hsum_phmd_to_scalar_add(v_out_0, 24, kRepMap_0, out_0);
+      static constexpr int kRepMap_1[8] = {0, 1, 2, 4, 5, 6, 7, 8};
+      hsum_phmd_to_scalar_add(v_out_1, 8, kRepMap_1, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double w        = kp.exj_over_zeta;
       const double QCx      = w * klx;
@@ -4862,7 +3177,7 @@ void compute_eri_pair_3100_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[14];
       k[0] = PQy;
       k[1] = PQx;
@@ -4878,259 +3193,318 @@ void compute_eri_pair_3100_s0_ph(
       k[11] = k[6] * PQx;
       k[12] = k[7] * PQx;
       k[13] = k[8] * PQx;
-      double h1[45] = {};
-      double h2[10] = {};
+      double h[55] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[45] = {};
-        PhmdSimd vh2[10] = {};
+        PhmdSimd vh[55] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_3100_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_3100_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 45, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 10, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 55, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[5];
-        boys_func_maybe_lr(T, rho, 4, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[5];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-        }
-        double pqzp[5];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = sigma_b*sigma_b*sigma_b;
-        const double b3 = sigma_b*sigma_b*sigma_b*sigma_b;
-        const double b4 = PBz*sigma_b;
-        const double b5 = PBz*sigma_b*sigma_b;
-        const double b6 = PBz*sigma_b*sigma_b*sigma_b;
-        const double b7 = PAz*sigma_b;
-        const double b8 = PAz*sigma_b*sigma_b;
-        const double b9 = PAz*sigma_b*sigma_b*sigma_b;
-        const double b10 = PAz*PBz;
-        const double b11 = PAz*PBz*sigma_b;
-        const double b12 = PAz*PBz*sigma_b*sigma_b;
-        const double b13 = PAz*PAz*sigma_b;
-        const double b14 = PAz*PAz*sigma_b*sigma_b;
-        const double b15 = PAz*PAz*PBz*sigma_b;
-        const double b16 = PAz*PAz*PAz*sigma_b;
-        const double b17 = PAz*PAz*PAz*PBz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        h1[0] += s1_00 * b1;
-        h1[1] += s1_00 * b11;
-        h1[2] += s1_00 * b13;
-        h1[3] += s1_00 * b17;
-        h1[4] += s1_10 * b2;
-        h1[5] += s1_10 * b5;
-        h1[6] += s1_10 * b8;
-        h1[7] += s1_10 * b12;
-        h1[8] += s1_10 * b14;
-        h1[9] += s1_10 * b15;
-        h1[10] += s1_10 * b16;
-        h1[11] += s1_11 * b5;
-        h1[12] += s1_11 * b8;
-        h1[13] += s1_11 * b15;
-        h1[14] += s1_11 * b16;
-        h1[15] += s1_20 * b2;
-        h1[16] += s1_20 * b3;
-        h1[17] += s1_20 * b6;
-        h1[18] += s1_20 * b9;
-        h1[19] += s1_20 * b12;
-        h1[20] += s1_20 * b14;
-        h1[21] += s1_21 * b2;
-        h1[22] += s1_21 * b6;
-        h1[23] += s1_21 * b9;
-        h1[24] += s1_21 * b12;
-        h1[25] += s1_21 * b14;
-        h1[26] += s1_22 * b2;
-        h1[27] += s1_22 * b12;
-        h1[28] += s1_22 * b14;
-        h1[29] += s1_30 * b3;
-        h1[30] += s1_30 * b6;
-        h1[31] += s1_30 * b9;
-        h1[32] += s1_31 * b3;
-        h1[33] += s1_31 * b6;
-        h1[34] += s1_31 * b9;
-        h1[35] += s1_32 * b3;
-        h1[36] += s1_32 * b6;
-        h1[37] += s1_32 * b9;
-        h1[38] += s1_33 * b6;
-        h1[39] += s1_33 * b9;
-        h1[40] += s1_40 * b3;
-        h1[41] += s1_41 * b3;
-        h1[42] += s1_42 * b3;
-        h1[43] += s1_43 * b3;
-        h1[44] += s1_44 * b3;
-        h2[0] += s2_00 * b0;
-        h2[1] += s2_00 * b10;
-        h2[2] += s2_10 * b1;
-        h2[3] += s2_10 * b4;
-        h2[4] += s2_10 * b7;
-        h2[5] += s2_11 * b4;
-        h2[6] += s2_11 * b7;
-        h2[7] += s2_20 * b1;
-        h2[8] += s2_21 * b1;
-        h2[9] += s2_22 * b1;
+        stage1_bra_step_pair_3100_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_3100_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_3100_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 
-    result_rotated_1[3] = result_rotated_1[1];
-    result_rotated_1[9] = result_rotated_1[4];
-    result_rotated_1[12] = result_rotated_1[7];
-    result_rotated_1[18] = result_rotated_1[10];
-    result_rotated_1[21] = result_rotated_1[13];
-    result_rotated_1[24] = result_rotated_1[16];
+    out_0[3] = out_0[1];
+    out_0[9] = out_0[4];
+    out_0[12] = out_0[7];
+    out_0[18] = out_0[10];
+    out_0[21] = out_0[13];
+    out_0[24] = out_0[16];
 
-    result_rotated_2[3] = result_rotated_2[1];
+    out_1[3] = out_1[1];
 }
 
 // Batched (21|11) + (01|11) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-PHMD_NOINLINE static void stage2_pair_2111_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_2111_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[31];
-    hc1[0] = h1[17] + h1[55];
-    hc1[1] = h1[44] + h1[73];
-    hc1[2] = h1[44] + h1[51];
-    hc1[3] = h1[52] + h1[73];
-    hc1[4] = 3.0 * h1[70] + h1[85];
-    hc1[5] = h1[3] + h1[18];
-    hc1[6] = h1[26] + 3.0 * h1[50];
-    hc1[7] = h1[46] + h1[75];
-    hc1[8] = h1[67] + h1[84];
-    hc1[9] = h1[26] + h1[50];
-    hc1[10] = h1[22] + h1[58];
-    hc1[11] = 3.0 * h1[26] + h1[76];
-    hc1[12] = h1[11] + h1[27];
-    hc1[13] = h1[31] + h1[56];
-    hc1[14] = h1[45] + h1[74];
-    hc1[15] = h1[1] + h1[7];
-    hc1[16] = h1[23] + h1[59];
-    hc1[17] = h1[24] + 2.0 * h1[78];
-    hc1[18] = h1[29] + h1[35];
-    hc1[19] = h1[45] + h1[70];
-    hc1[20] = h1[46] + h1[70];
-    hc1[21] = h1[51] + hc1[1];
-    hc1[22] = h1[52] + hc1[1];
-    hc1[23] = h1[28] + hc1[0];
-    hc1[24] = h1[30] + hc1[0];
-    hc1[25] = hc1[4] + hc1[14];
-    hc1[26] = h1[32] + hc1[10];
-    hc1[27] = h1[53] + hc1[7];
-    hc1[28] = h1[60] + 6.0 * hc1[3];
-    hc1[29] = h1[77] + 3.0 * hc1[2];
-    hc1[30] = hc1[5] + hc1[18];
-    Real hb1[49];
-    hb1[0] = h1[0] + h1[2] + h1[5] + 2.0 * h1[14] + h1[15] + h1[37] + 2.0 * h1[39] + h1[62] + 3.0 * hc1[12] + 2.0 * hc1[15];
-    hb1[1] = h1[0] + h1[5] + hc1[12];
-    hb1[2] = hc1[12] + hc1[15];
-    hb1[3] = h1[8] + h1[29] + hc1[5] + hc1[13];
-    hb1[4] = h1[9] + 2.0 * h1[31] + h1[56] + hc1[5];
-    hb1[5] = h1[12] + h1[56] + hc1[30];
-    hb1[6] = h1[13] + h1[35] + hc1[5] + hc1[13];
-    hb1[7] = 2.0 * h1[8] + h1[9] + h1[12] + 2.0 * h1[13] + h1[16] + 2.0 * h1[40] + h1[41] + h1[63] + 2.0 * h1[64] + h1[79] + 6.0 * hc1[13] + 3.0 * hc1[30];
-    hb1[8] = h1[4] + 2.0 * h1[6] + h1[10] + h1[20] + h1[33] + h1[57] + h1[76] + 3.0 * hc1[9] + 2.0 * hc1[26];
-    hb1[9] = h1[4] + h1[20] + hc1[9];
-    hb1[10] = h1[4] + 3.0 * h1[20] + hc1[6];
-    hb1[11] = h1[4] + h1[26];
-    hb1[12] = h1[4] + h1[36] + h1[57] + h1[61] + hc1[11];
-    hb1[13] = h1[6] + h1[22] + hc1[9];
-    hb1[14] = h1[6] + 3.0 * h1[22] + hc1[6];
-    hb1[15] = h1[6] + h1[26];
-    hb1[16] = h1[6] + h1[38] + h1[58] + h1[61] + hc1[11];
-    hb1[17] = h1[17] + h1[23] + h1[52] + hc1[21];
-    hb1[18] = 3.0 * h1[52] + 6.0 * h1[73] + h1[78] + h1[86] + hc1[0] + hc1[16] + hc1[29];
-    hb1[19] = h1[17] + h1[24] + 2.0 * h1[52] + hc1[1];
-    hb1[20] = 3.0 * h1[44] + h1[86] + hc1[0] + hc1[17] + hc1[28];
-    hb1[21] = hc1[21] + hc1[23];
-    hb1[22] = 3.0 * hc1[21] + hc1[23];
-    hb1[23] = hc1[22] + hc1[24];
-    hb1[24] = 3.0 * hc1[22] + hc1[24];
-    hb1[25] = h1[17] + h1[44];
-    hb1[26] = h1[17] + 2.0 * h1[44];
-    hb1[27] = h1[17] + 3.0 * h1[44];
-    hb1[28] = h1[73] + hc1[0];
-    hb1[29] = h1[28] + 2.0 * h1[30] + h1[34] + h1[86] + 3.0 * hc1[0] + 2.0 * hc1[16] + hc1[17] + hc1[28] + hc1[29];
-    hb1[30] = h1[19] + 2.0 * h1[21] + h1[25] + 3.0 * h1[49] + h1[54] + hc1[25] + 2.0 * hc1[27];
-    hb1[31] = h1[19] + h1[49];
-    hb1[32] = h1[20] + h1[57] + h1[76] + hc1[6] + hc1[26];
-    hb1[33] = h1[20] + h1[50];
-    hb1[34] = h1[21] + h1[49];
-    hb1[35] = h1[22] + h1[50];
-    hb1[36] = h1[33] + h1[76] + hc1[6] + 2.0 * hc1[10];
-    hb1[37] = h1[43] + h1[47] + h1[71] + h1[72] + hc1[8];
-    hb1[38] = h1[43] + h1[48] + 2.0 * h1[72] + hc1[8];
-    hb1[39] = h1[49] + hc1[25] + hc1[27];
-    hb1[40] = hc1[4] + hc1[7];
-    hb1[41] = h1[49] + h1[54] + hc1[4] + 2.0 * hc1[7];
-    hb1[42] = h1[49] + h1[70];
-    hb1[43] = h1[49] + 2.0 * h1[70];
-    hb1[44] = h1[49] + 3.0 * h1[70];
-    hb1[45] = h1[71] + hc1[8];
-    hb1[46] = h1[72] + hc1[8];
-    hb1[47] = h1[68] + h1[83];
-    hb1[48] = h1[69] + h1[83];
-    Real hb2[6];
-    hb2[0] = h2[0] + h2[3];
-    hb2[1] = h2[1] + h2[4] + h2[9];
-    hb2[2] = h2[2] + h2[7];
-    hb2[3] = h2[5] + h2[8] + h2[13];
-    hb2[4] = h2[5] + h2[13];
-    hb2[5] = h2[6] + h2[12];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[6];
+    boys_func_maybe_lr_t<Real>(T, rho, 5, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[6];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+      fac *= n2r; rF[5] = fac * F[5];
+    }
+    Real pqzp[6];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    pqzp[5] = pqzp[4] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = PBz;
+    const BraVal b4 = PBz*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b;
+    const BraVal b6 = PAz*sigma_b;
+    const BraVal b7 = PAz*sigma_b*sigma_b;
+    const BraVal b8 = PAz*PBz*sigma_b;
+    const BraVal b9 = PAz*PAz*sigma_b;
+    const BraVal b10 = PAz*PAz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    h[0] += s0_00 * b4;
+    h[1] += s0_00 * b6;
+    h[2] += s0_00 * b10;
+    h[3] += s0_10 * b1;
+    h[4] += s0_10 * b4;
+    h[5] += s0_10 * b5;
+    h[6] += s0_10 * b6;
+    h[7] += s0_10 * b7;
+    h[8] += s0_10 * b8;
+    h[9] += s0_10 * b9;
+    h[10] += s0_10 * b10;
+    h[11] += s0_11 * b1;
+    h[12] += s0_11 * b4;
+    h[13] += s0_11 * b6;
+    h[14] += s0_11 * b8;
+    h[15] += s0_11 * b9;
+    h[16] += s0_11 * b10;
+    h[17] += s0_20 * b1;
+    h[18] += s0_20 * b2;
+    h[19] += s0_20 * b4;
+    h[20] += s0_20 * b5;
+    h[21] += s0_20 * b6;
+    h[22] += s0_20 * b7;
+    h[23] += s0_20 * b8;
+    h[24] += s0_20 * b9;
+    h[25] += s0_20 * b10;
+    h[26] += s0_21 * b1;
+    h[27] += s0_21 * b2;
+    h[28] += s0_21 * b4;
+    h[29] += s0_21 * b5;
+    h[30] += s0_21 * b6;
+    h[31] += s0_21 * b7;
+    h[32] += s0_21 * b8;
+    h[33] += s0_21 * b9;
+    h[34] += s0_21 * b10;
+    h[35] += s0_22 * b1;
+    h[36] += s0_22 * b4;
+    h[37] += s0_22 * b5;
+    h[38] += s0_22 * b6;
+    h[39] += s0_22 * b7;
+    h[40] += s0_22 * b8;
+    h[41] += s0_22 * b9;
+    h[42] += s0_22 * b10;
+    h[43] += s0_30 * b1;
+    h[44] += s0_30 * b2;
+    h[45] += s0_30 * b5;
+    h[46] += s0_30 * b7;
+    h[47] += s0_30 * b8;
+    h[48] += s0_30 * b9;
+    h[49] += s0_31 * b1;
+    h[50] += s0_31 * b2;
+    h[51] += s0_31 * b5;
+    h[52] += s0_31 * b7;
+    h[53] += s0_31 * b8;
+    h[54] += s0_31 * b9;
+    h[55] += s0_32 * b1;
+    h[56] += s0_32 * b2;
+    h[57] += s0_32 * b5;
+    h[58] += s0_32 * b7;
+    h[59] += s0_32 * b8;
+    h[60] += s0_32 * b9;
+    h[61] += s0_33 * b1;
+    h[62] += s0_33 * b2;
+    h[63] += s0_33 * b5;
+    h[64] += s0_33 * b7;
+    h[65] += s0_33 * b8;
+    h[66] += s0_33 * b9;
+    h[67] += s0_40 * b2;
+    h[68] += s0_40 * b5;
+    h[69] += s0_40 * b7;
+    h[70] += s0_41 * b2;
+    h[71] += s0_41 * b5;
+    h[72] += s0_41 * b7;
+    h[73] += s0_42 * b2;
+    h[74] += s0_42 * b5;
+    h[75] += s0_42 * b7;
+    h[76] += s0_43 * b2;
+    h[77] += s0_43 * b5;
+    h[78] += s0_43 * b7;
+    h[79] += s0_44 * b2;
+    h[80] += s0_44 * b5;
+    h[81] += s0_44 * b7;
+    h[82] += s0_50 * b2;
+    h[83] += s0_51 * b2;
+    h[84] += s0_52 * b2;
+    h[85] += s0_53 * b2;
+    h[86] += s0_54 * b2;
+    h[87] += s0_55 * b2;
+    h[88] += s1_00 * b3;
+    h[89] += s1_10 * b0;
+    h[90] += s1_10 * b3;
+    h[91] += s1_11 * b0;
+    h[92] += s1_11 * b3;
+    h[93] += s1_20 * b0;
+    h[94] += s1_20 * b3;
+    h[95] += s1_21 * b0;
+    h[96] += s1_21 * b3;
+    h[97] += s1_22 * b0;
+    h[98] += s1_22 * b3;
+    h[99] += s1_30 * b0;
+    h[100] += s1_31 * b0;
+    h[101] += s1_32 * b0;
+    h[102] += s1_33 * b0;
+}
+
+template <typename Real, bool CompactOut>
+PHMD_NOINLINE static void stage2_eri_pair_2111_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[31];
+    hc[0] = h[17] + h[55];
+    hc[1] = h[44] + h[73];
+    hc[2] = h[44] + h[51];
+    hc[3] = h[52] + h[73];
+    hc[4] = 3.0 * h[70] + h[85];
+    hc[5] = h[3] + h[18];
+    hc[6] = h[26] + 3.0 * h[50];
+    hc[7] = h[46] + h[75];
+    hc[8] = h[67] + h[84];
+    hc[9] = h[26] + h[50];
+    hc[10] = h[22] + h[58];
+    hc[11] = 3.0 * h[26] + h[76];
+    hc[12] = h[11] + h[27];
+    hc[13] = h[31] + h[56];
+    hc[14] = h[45] + h[74];
+    hc[15] = h[1] + h[7];
+    hc[16] = h[23] + h[59];
+    hc[17] = h[24] + 2.0 * h[78];
+    hc[18] = h[29] + h[35];
+    hc[19] = h[45] + h[70];
+    hc[20] = h[46] + h[70];
+    hc[21] = h[51] + hc[1];
+    hc[22] = h[52] + hc[1];
+    hc[23] = h[28] + hc[0];
+    hc[24] = h[30] + hc[0];
+    hc[25] = hc[4] + hc[14];
+    hc[26] = h[32] + hc[10];
+    hc[27] = h[53] + hc[7];
+    hc[28] = h[60] + 6.0 * hc[3];
+    hc[29] = h[77] + 3.0 * hc[2];
+    hc[30] = hc[5] + hc[18];
+    Real hb[55];
+    hb[0] = h[0] + h[2] + h[5] + 2.0 * h[14] + h[15] + h[37] + 2.0 * h[39] + h[62] + 3.0 * hc[12] + 2.0 * hc[15];
+    hb[1] = h[0] + h[5] + hc[12];
+    hb[2] = hc[12] + hc[15];
+    hb[3] = h[8] + h[29] + hc[5] + hc[13];
+    hb[4] = h[9] + 2.0 * h[31] + h[56] + hc[5];
+    hb[5] = h[12] + h[56] + hc[30];
+    hb[6] = h[13] + h[35] + hc[5] + hc[13];
+    hb[7] = 2.0 * h[8] + h[9] + h[12] + 2.0 * h[13] + h[16] + 2.0 * h[40] + h[41] + h[63] + 2.0 * h[64] + h[79] + 6.0 * hc[13] + 3.0 * hc[30];
+    hb[8] = h[4] + 2.0 * h[6] + h[10] + h[20] + h[33] + h[57] + h[76] + 3.0 * hc[9] + 2.0 * hc[26];
+    hb[9] = h[4] + h[20] + hc[9];
+    hb[10] = h[4] + 3.0 * h[20] + hc[6];
+    hb[11] = h[4] + h[26];
+    hb[12] = h[4] + h[36] + h[57] + h[61] + hc[11];
+    hb[13] = h[6] + h[22] + hc[9];
+    hb[14] = h[6] + 3.0 * h[22] + hc[6];
+    hb[15] = h[6] + h[26];
+    hb[16] = h[6] + h[38] + h[58] + h[61] + hc[11];
+    hb[17] = h[17] + h[23] + h[52] + hc[21];
+    hb[18] = 3.0 * h[52] + 6.0 * h[73] + h[78] + h[86] + hc[0] + hc[16] + hc[29];
+    hb[19] = h[17] + h[24] + 2.0 * h[52] + hc[1];
+    hb[20] = 3.0 * h[44] + h[86] + hc[0] + hc[17] + hc[28];
+    hb[21] = hc[21] + hc[23];
+    hb[22] = 3.0 * hc[21] + hc[23];
+    hb[23] = hc[22] + hc[24];
+    hb[24] = 3.0 * hc[22] + hc[24];
+    hb[25] = h[17] + h[44];
+    hb[26] = h[17] + 2.0 * h[44];
+    hb[27] = h[17] + 3.0 * h[44];
+    hb[28] = h[73] + hc[0];
+    hb[29] = h[28] + 2.0 * h[30] + h[34] + h[86] + 3.0 * hc[0] + 2.0 * hc[16] + hc[17] + hc[28] + hc[29];
+    hb[30] = h[19] + 2.0 * h[21] + h[25] + 3.0 * h[49] + h[54] + hc[25] + 2.0 * hc[27];
+    hb[31] = h[19] + h[49];
+    hb[32] = h[20] + h[57] + h[76] + hc[6] + hc[26];
+    hb[33] = h[20] + h[50];
+    hb[34] = h[21] + h[49];
+    hb[35] = h[22] + h[50];
+    hb[36] = h[33] + h[76] + hc[6] + 2.0 * hc[10];
+    hb[37] = h[43] + h[47] + h[71] + h[72] + hc[8];
+    hb[38] = h[43] + h[48] + 2.0 * h[72] + hc[8];
+    hb[39] = h[49] + hc[25] + hc[27];
+    hb[40] = hc[4] + hc[7];
+    hb[41] = h[49] + h[54] + hc[4] + 2.0 * hc[7];
+    hb[42] = h[49] + h[70];
+    hb[43] = h[49] + 2.0 * h[70];
+    hb[44] = h[49] + 3.0 * h[70];
+    hb[45] = h[71] + hc[8];
+    hb[46] = h[72] + hc[8];
+    hb[47] = h[68] + h[83];
+    hb[48] = h[69] + h[83];
+    hb[49] = h[88] + h[91];
+    hb[50] = h[89] + h[92] + h[97];
+    hb[51] = h[90] + h[95];
+    hb[52] = h[93] + h[96] + h[101];
+    hb[53] = h[93] + h[101];
+    hb[54] = h[94] + h[100];
     Real kc[14];
     kc[0] = 3.0 * k[16] - k[51];
     kc[1] = 3.0 * k[16] - k[57];
@@ -5189,178 +3563,178 @@ PHMD_NOINLINE static void stage2_pair_2111_s0(
     kh[39] = k[40] + k[43];
     kh[40] = k[41] + k[44];
     kh[41] = k[42] + k[45];
-    out1[CompactOut ? 0 : 106] += hb1[22] * k[15] + hb1[45] * k[64] - hb1[10] * k[19] - hc1[19] * k[72];
-    out1[CompactOut ? 1 : 104] += hb1[22] * k[15] + hb1[45] * k[64] - hb1[10] * k[17] - hc1[19] * k[68];
-    out1[CompactOut ? 2 : 23] += hb1[21] * k[15] + hb1[45] * k[66] - hb1[9] * k[17] - hc1[19] * k[70];
-    out1[CompactOut ? 3 : 25] += hb1[21] * k[15] + hb1[45] * k[66] - hb1[9] * k[19] - hc1[19] * k[74];
-    out1[CompactOut ? 4 : 51] += hb1[45] * k[66] - hc1[19] * k[74] + hc1[21] * kc[4] - hb1[33] * kh[28];
-    out1[CompactOut ? 5 : 47] += hb1[45] * k[66] - hc1[19] * k[70] + hc1[21] * kh[19] - hb1[33] * kh[24];
-    out1[CompactOut ? 6 : 50] += hc1[21] * k[16] + hb1[45] * k[65] - hb1[33] * k[18] - hc1[19] * k[69];
-    out1[CompactOut ? 7 : 101] += hc1[23] * k[16] + hb1[45] * k[65] - hb1[11] * k[18] - hc1[19] * k[69] - hb1[5] * k[9] + hb1[1] * k[10] + hc1[21] * kh[21] - hb1[33] * kh[26];
-    out1[CompactOut ? 8 : 20] += hc1[23] * k[16] + hb1[45] * k[67] - hb1[11] * k[18] - hc1[19] * k[71] - hb1[5] * k[9] + hb1[1] * k[10] + hc1[21] * kc[1] - hb1[33] * kh[27];
-    out1[CompactOut ? 9 : 24] += hc1[23] * k[16] + hb1[45] * k[67] - hb1[11] * k[20] - hc1[19] * k[75] - hb1[5] * k[7] + hb1[1] * k[8] + hc1[21] * kc[0] - hb1[33] * kh[30];
-    out1[CompactOut ? 10 : 105] += hc1[23] * k[16] + hb1[45] * k[65] - hb1[11] * k[20] - hc1[19] * k[73] - hb1[5] * k[7] + hb1[1] * k[8] + hc1[21] * kh[20] - hb1[33] * kh[29];
-    out1[CompactOut ? 11 : 52] += hc1[21] * k[16] + hb1[45] * k[65] - hb1[33] * k[20] - hc1[19] * k[73];
-    out1[CompactOut ? 12 : 70] += hc1[22] * k[16] + hb1[46] * k[65] - hb1[35] * k[20] - hc1[20] * k[73];
-    out1[CompactOut ? 13 : 123] += hc1[24] * k[16] + hb1[46] * k[65] - hb1[15] * k[20] - hc1[20] * k[73] - hb1[6] * k[7] + hb1[2] * k[8] + hc1[22] * kh[20] - hb1[35] * kh[29];
-    out1[CompactOut ? 14 : 60] += hc1[24] * k[16] + hb1[46] * k[67] - hb1[15] * k[20] - hc1[20] * k[75] - hb1[6] * k[7] + hb1[2] * k[8] + hc1[22] * kc[0] - hb1[35] * kh[30];
-    out1[CompactOut ? 15 : 56] += hc1[24] * k[16] + hb1[46] * k[67] - hb1[15] * k[18] - hc1[20] * k[71] - hb1[6] * k[9] + hb1[2] * k[10] + hc1[22] * kc[1] - hb1[35] * kh[27];
-    out1[CompactOut ? 16 : 119] += hc1[24] * k[16] + hb1[46] * k[65] - hb1[15] * k[18] - hc1[20] * k[69] - hb1[6] * k[9] + hb1[2] * k[10] + hc1[22] * kh[21] - hb1[35] * kh[26];
-    out1[CompactOut ? 17 : 68] += hc1[22] * k[16] + hb1[46] * k[65] - hb1[35] * k[18] - hc1[20] * k[69];
-    out1[CompactOut ? 18 : 65] += hb1[46] * k[66] - hc1[20] * k[70] + hc1[22] * kh[19] - hb1[35] * kh[24];
-    out1[CompactOut ? 19 : 69] += hb1[46] * k[66] - hc1[20] * k[74] + hc1[22] * kc[4] - hb1[35] * kh[28];
-    out1[CompactOut ? 20 : 61] += hb1[23] * k[15] + hb1[46] * k[66] - hb1[13] * k[19] - hc1[20] * k[74];
-    out1[CompactOut ? 21 : 59] += hb1[23] * k[15] + hb1[46] * k[66] - hb1[13] * k[17] - hc1[20] * k[70];
-    out1[CompactOut ? 22 : 122] += hb1[24] * k[15] + hb1[46] * k[64] - hb1[14] * k[17] - hc1[20] * k[68];
-    out1[CompactOut ? 23 : 124] += hb1[24] * k[15] + hb1[46] * k[64] - hb1[14] * k[19] - hc1[20] * k[72];
-    out1[CompactOut ? 24 : 98] += 3.0 * (hb1[28] * k[15]) + hc1[8] * k[64] + 3.0 * (hc1[5] * kh[2]) - 3.0 * (hc1[9] * kh[23]) - h1[70] * (k[68] + k[72]) + h1[44] * (3.0 * k[15] + k[33] + k[76]);
-    out1[CompactOut ? 25 : 17] += hb1[28] * k[15] + hc1[8] * k[66] + hc1[5] * kh[2] - hc1[9] * kh[23] - h1[70] * (k[70] + k[74]) + h1[44] * (k[15] + k[35] + k[78]);
-    out1[CompactOut ? 26 : 8] += 3.0 * (hb1[28] * k[16]) + hc1[8] * k[67] + 3.0 * (hc1[5] * kh[5]) - 3.0 * (hc1[9] * kh[25]) - h1[70] * (k[71] + k[75]) + h1[44] * (k[79] + kc[8]);
-    out1[CompactOut ? 27 : 44] += hb1[28] * k[16] + hc1[8] * k[65] + hc1[5] * kh[5] - hc1[9] * kh[25] - h1[70] * (k[69] + k[73]) + h1[44] * (k[16] + k[34] + k[77]);
-    out1[CompactOut ? 28 : 40] += hc1[5] * k[2] + h1[17] * k[16] + (h1[43] + 6.0 * h1[67]) * k[65] + h1[82] * k[126] + h1[44] * (3.0 * k[16] + k[34]);
-    out1[CompactOut ? 29 : 4] += 3.0 * (hc1[5] * k[2]) + 3.0 * (h1[17] * k[16]) + 3.0 * (h1[43] * k[65]) + h1[82] * k[128] + h1[44] * kc[8] + h1[67] * kc[3];
-    out1[CompactOut ? 30 : 10] += h1[43] * k[65] + h1[82] * k[128] - hc1[5] * k[9] + h1[17] * kh[21] - h1[44] * (k[55] - kc[1]) - h1[67] * (k[122] - kc[3]);
-    out1[CompactOut ? 31 : 91] += 3.0 * (h1[43] * k[65]) + h1[82] * k[126] - 3.0 * (hc1[5] * k[9]) + 3.0 * (h1[44] * (k[16] - 2.0 * k[55])) + 3.0 * (h1[17] * kh[21]) + h1[67] * (6.0 * k[65] - k[120]);
-    out1[CompactOut ? 32 : 93] += 3.0 * (h1[43] * k[65]) + h1[82] * k[126] - 3.0 * (hc1[5] * k[7]) + 3.0 * (h1[44] * (k[16] - 2.0 * k[49])) + 3.0 * (h1[17] * kh[20]) + h1[67] * (6.0 * k[65] - k[115]);
-    out1[CompactOut ? 33 : 12] += h1[43] * k[65] + h1[82] * k[128] - hc1[5] * k[7] + h1[17] * kh[20] - h1[44] * (k[49] - kc[0]) - h1[67] * (k[117] - kc[3]);
-    out1[CompactOut ? 34 : 36] += h1[43] * k[67] + h1[82] * k[128] + h1[17] * kh[22] + hc1[5] * kh[4] - h1[67] * (k[117] + k[122] - kc[3]) + h1[44] * (k[34] - k[49] - k[55] - k[57] + k[97] + kc[0]);
-    out1[CompactOut ? 35 : 0] += 3.0 * (h1[43] * k[67]) + h1[82] * k[130] + 3.0 * (h1[17] * kh[22]) + h1[67] * (10.0 * k[67] - k[119] - k[124]) + 3.0 * (hc1[5] * kh[4]) + h1[44] * (15.0 * k[16] + k[36] - 6.0 * k[51] - 6.0 * k[57] + k[99]);
-    out1[CompactOut ? 36 : 94] += 3.0 * (hc1[5] * k[1]) + 9.0 * (h1[17] * k[15]) + (3.0 * h1[43] + 10.0 * h1[67]) * k[64] + h1[82] * k[125] + h1[44] * (15.0 * k[15] + k[33]);
-    out1[CompactOut ? 37 : 13] += hc1[5] * k[1] + 3.0 * (h1[17] * k[15]) + h1[43] * k[64] + h1[82] * k[127] + h1[44] * (3.0 * k[15] + k[35]) + h1[67] * kc[2];
-    out1[CompactOut ? 38 : 90] += 3.0 * (h1[43] * k[66]) + h1[82] * k[127] + 3.0 * (hc1[5] * kh[3]) - 3.0 * (h1[17] * kc[12]) - h1[67] * (k[116] + k[121] - kc[2]) + h1[44] * (k[33] + k[96] - 3.0 * kc[12]);
-    out1[CompactOut ? 39 : 9] += h1[43] * k[66] + h1[82] * k[129] + hc1[5] * kh[3] - h1[17] * kc[12] - h1[67] * (k[123] - kc[11]) + h1[44] * (k[35] + k[98] - 3.0 * kc[12]);
-    out1[CompactOut ? 40 : 1] += 3.0 * (h1[43] * k[66]) + h1[82] * k[129] + 3.0 * (hb1[25] * kh[19]) + h1[67] * (6.0 * k[66] - k[123]);
-    out1[CompactOut ? 41 : 3] += 3.0 * (h1[43] * k[66]) + h1[82] * k[129] + 3.0 * (hb1[25] * kc[4]) + h1[67] * kc[11];
-    out1[CompactOut ? 42 : 39] += h1[43] * k[66] + h1[82] * k[127] + hb1[27] * kc[4] - h1[67] * (k[116] - kc[2]);
-    out1[CompactOut ? 43 : 37] += h1[43] * k[66] + h1[82] * k[127] + hb1[27] * kh[19] - h1[67] * (k[121] - kc[2]);
-    out1[CompactOut ? 44 : 73] += hb1[37] * k[66] + hb1[17] * kh[19];
-    out1[CompactOut ? 45 : 75] += hb1[37] * k[66] + hb1[17] * kc[4];
-    out1[CompactOut ? 46 : 126] += hb1[37] * k[66] + hb1[3] * kh[3] - hb1[17] * kc[12];
-    out1[CompactOut ? 47 : 72] += hb1[37] * k[67] + hb1[17] * kh[22] + hb1[3] * kh[4];
-    out1[CompactOut ? 48 : 76] += hb1[3] * k[2] + hb1[17] * k[16] + hb1[37] * k[65];
-    out1[CompactOut ? 49 : 127] += hb1[37] * k[65] - hb1[3] * k[9] + hb1[17] * kh[21];
-    out1[CompactOut ? 50 : 129] += hb1[37] * k[65] - hb1[3] * k[7] + hb1[17] * kh[20];
-    out1[CompactOut ? 51 : 130] += hb1[3] * k[1] + 3.0 * (hb1[17] * k[15]) + hb1[37] * k[64];
-    out1[CompactOut ? 52 : 148] += hb1[4] * k[1] + 3.0 * (hb1[19] * k[15]) + hb1[38] * k[64];
-    out1[CompactOut ? 53 : 135] += hb1[38] * k[67] + hb1[19] * kh[22] + hb1[4] * kh[4];
-    out1[CompactOut ? 54 : 139] += hb1[4] * k[2] + hb1[19] * k[16] + hb1[38] * k[65];
-    out1[CompactOut ? 55 : 145] += hb1[38] * k[65] - hb1[4] * k[9] + hb1[19] * kh[21];
-    out1[CompactOut ? 56 : 147] += hb1[38] * k[65] - hb1[4] * k[7] + hb1[19] * kh[20];
-    out1[CompactOut ? 57 : 144] += hb1[38] * k[66] + hb1[4] * kh[3] - hb1[19] * kc[12];
-    out1[CompactOut ? 58 : 136] += hb1[38] * k[66] + hb1[19] * kh[19];
-    out1[CompactOut ? 59 : 138] += hb1[38] * k[66] + hb1[19] * kc[4];
-    out1[CompactOut ? 60 : 140] += hb1[41] * k[38] - hb1[19] * k[41];
-    out1[CompactOut ? 61 : 146] += hb1[41] * k[38] - hb1[19] * k[41] - hb1[36] * k[27] + hb1[4] * k[29];
-    out1[CompactOut ? 62 : 150] += hb1[41] * k[38] - hb1[19] * k[44] - hb1[36] * k[23] + hb1[4] * k[25];
-    out1[CompactOut ? 63 : 142] += hb1[41] * k[38] - hb1[19] * k[44];
-    out1[CompactOut ? 64 : 79] += hb1[39] * k[38] - hb1[17] * k[44];
-    out1[CompactOut ? 65 : 132] += hb1[39] * k[38] - hb1[17] * k[44] - hb1[32] * k[23] + hb1[3] * k[25];
-    out1[CompactOut ? 66 : 128] += hb1[39] * k[38] - hb1[17] * k[41] - hb1[32] * k[27] + hb1[3] * k[29];
-    out1[CompactOut ? 67 : 77] += hb1[39] * k[38] - hb1[17] * k[41];
-    out1[CompactOut ? 68 : 5] += 3.0 * (hb1[42] * k[38]) + h1[83] * k[103] - 3.0 * (hb1[25] * k[41]) - h1[67] * k[108];
-    out1[CompactOut ? 69 : 7] += 3.0 * (hb1[42] * k[38]) + h1[83] * k[103] - 3.0 * (hb1[25] * k[44]) - h1[67] * k[113];
-    out1[CompactOut ? 70 : 15] += h1[49] * k[38] + h1[83] * k[103] - h1[17] * k[44] - h1[67] * k[113] - hc1[9] * k[23] + hc1[5] * k[25] + h1[70] * kc[9] - h1[44] * (3.0 * k[44] - k[86]);
-    out1[CompactOut ? 71 : 96] += 3.0 * (h1[49] * k[38]) + h1[83] * k[101] - 3.0 * (h1[17] * k[44]) - h1[67] * k[111] - 3.0 * (hc1[9] * k[23]) + 3.0 * (hc1[5] * k[25]) + h1[70] * kh[34] - h1[44] * (3.0 * k[44] - k[84]);
-    out1[CompactOut ? 72 : 92] += 3.0 * (h1[49] * k[38]) + h1[83] * k[101] - 3.0 * (h1[17] * k[41]) - h1[67] * k[106] - 3.0 * (hc1[9] * k[27]) + 3.0 * (hc1[5] * k[29]) + h1[70] * kh[36] - h1[44] * (3.0 * k[41] - k[92]);
-    out1[CompactOut ? 73 : 11] += h1[49] * k[38] + h1[83] * k[103] - h1[17] * k[41] - h1[67] * k[108] - hc1[9] * k[27] + hc1[5] * k[29] + h1[70] * kh[37] - h1[44] * (3.0 * k[41] - k[94]);
-    out1[CompactOut ? 74 : 2] += 3.0 * (h1[49] * k[39]) + h1[83] * k[104] - 3.0 * (h1[17] * k[42]) - h1[67] * k[109] + 3.0 * (hc1[9] * kh[6]) + h1[70] * (6.0 * k[39] - k[91]) - 3.0 * (hc1[5] * kh[8]) - h1[44] * (6.0 * k[42] - k[95]);
-    out1[CompactOut ? 75 : 38] += h1[49] * k[39] + h1[83] * k[102] - h1[17] * k[42] - h1[67] * k[107] + hc1[9] * kh[6] - hc1[5] * kh[8] + h1[70] * kh[33] - h1[44] * (k[40] + k[42] - k[93]);
-    out1[CompactOut ? 76 : 14] += hc1[9] * k[3] + h1[49] * k[37] + h1[83] * k[102] - hc1[5] * k[4] - h1[17] * k[40] - h1[67] * k[107] + h1[70] * kc[6] - h1[44] * (k[40] + k[42]);
-    out1[CompactOut ? 77 : 16] += hc1[9] * k[3] + h1[49] * k[37] + h1[83] * k[102] - hc1[5] * k[5] - h1[17] * k[43] - h1[67] * k[112] + h1[70] * kc[6] - h1[44] * (k[43] + k[45]);
-    out1[CompactOut ? 78 : 42] += h1[49] * k[39] + h1[83] * k[102] - h1[17] * k[45] - h1[67] * k[112] + hc1[9] * kc[5] - hc1[5] * kh[9] + h1[70] * kh[31] - h1[44] * (k[43] + k[45] - k[85]);
-    out1[CompactOut ? 79 : 6] += 3.0 * (h1[49] * k[39]) + h1[83] * k[104] - 3.0 * (h1[17] * k[45]) - h1[67] * k[114] + 3.0 * (hc1[9] * kc[5]) + h1[70] * kc[10] - 3.0 * (hc1[5] * kh[9]) - h1[44] * (6.0 * k[45] - k[87]);
-    out1[CompactOut ? 80 : 78] += hb1[39] * k[39] - hb1[17] * k[45] + hb1[32] * kc[5] - hb1[3] * kh[9];
-    out1[CompactOut ? 81 : 74] += hb1[39] * k[39] - hb1[17] * k[42] + hb1[32] * kh[6] - hb1[3] * kh[8];
-    out1[CompactOut ? 82 : 131] += hb1[32] * k[3] + hb1[39] * k[37] - hb1[3] * k[4] - hb1[17] * k[40];
-    out1[CompactOut ? 83 : 133] += hb1[32] * k[3] + hb1[39] * k[37] - hb1[3] * k[5] - hb1[17] * k[43];
-    out1[CompactOut ? 84 : 151] += hb1[36] * k[3] + hb1[41] * k[37] - hb1[4] * k[5] - hb1[19] * k[43];
-    out1[CompactOut ? 85 : 149] += hb1[36] * k[3] + hb1[41] * k[37] - hb1[4] * k[4] - hb1[19] * k[40];
-    out1[CompactOut ? 86 : 137] += hb1[41] * k[39] - hb1[19] * k[42] + hb1[36] * kh[6] - hb1[4] * kh[8];
-    out1[CompactOut ? 87 : 141] += hb1[41] * k[39] - hb1[19] * k[45] + hb1[36] * kc[5] - hb1[4] * kh[9];
-    out1[CompactOut ? 88 : 143] += hb1[20] * k[16] + hb1[4] * kh[5] - hb1[36] * kh[25];
-    out1[CompactOut ? 89 : 80] += hb1[18] * k[16] + hb1[3] * kh[5] - hb1[32] * kh[25];
-    out1[CompactOut ? 90 : 134] += hb1[18] * k[15] + hb1[3] * kh[2] - hb1[32] * kh[23];
-    out1[CompactOut ? 91 : 152] += hb1[20] * k[15] + hb1[4] * kh[2] - hb1[36] * kh[23];
-    out1[CompactOut ? 92 : 158] += hb1[29] * k[15] - hb1[8] * k[17];
-    out1[CompactOut ? 93 : 160] += hb1[29] * k[15] - hb1[8] * k[19];
-    out1[CompactOut ? 94 : 155] += hb1[29] * k[16] - hb1[8] * k[18] - hb1[7] * k[9] + hb1[0] * k[10];
-    out1[CompactOut ? 95 : 159] += hb1[29] * k[16] - hb1[8] * k[20] - hb1[7] * k[7] + hb1[0] * k[8];
-    out1[CompactOut ? 96 : 153] += hb1[30] * k[39] + hb1[0] * kh[1] - hb1[8] * kc[13];
-    out1[CompactOut ? 97 : 157] += hb1[0] * k[0] + hb1[8] * k[3] + hb1[30] * k[37];
-    out1[CompactOut ? 98 : 22] += hb1[1] * k[0] + hb1[11] * k[3] + hb1[31] * k[37] + hb1[47] * k[102] + hb1[33] * kh[15] + hc1[19] * kc[6];
-    out1[CompactOut ? 99 : 103] += hb1[1] * k[0] + hb1[11] * k[3] + (h1[19] + h1[49] + 6.0 * hc1[19]) * k[37] + hb1[47] * k[100] + hb1[33] * kc[7];
-    out1[CompactOut ? 100 : 121] += hb1[2] * k[0] + hb1[15] * k[3] + (h1[21] + h1[49] + 6.0 * hc1[20]) * k[37] + hb1[48] * k[100] + hb1[35] * kc[7];
-    out1[CompactOut ? 101 : 58] += hb1[2] * k[0] + hb1[15] * k[3] + hb1[34] * k[37] + hb1[48] * k[102] + hb1[35] * kh[15] + hc1[20] * kc[6];
-    out1[CompactOut ? 102 : 117] += hb1[34] * k[39] + hb1[48] * k[102] + hb1[2] * kh[1] - hb1[15] * kc[13] + hc1[20] * kh[32] + hb1[35] * kh[10];
-    out1[CompactOut ? 103 : 54] += hb1[34] * k[39] + hb1[48] * k[104] + hb1[2] * kh[1] - hb1[15] * kc[13] + hc1[20] * kh[38] + hb1[35] * kh[17];
-    out1[CompactOut ? 104 : 18] += hb1[31] * k[39] + hb1[47] * k[104] + hb1[1] * kh[1] - hb1[11] * kc[13] + hc1[19] * kh[38] + hb1[33] * kh[17];
-    out1[CompactOut ? 105 : 99] += hb1[31] * k[39] + hb1[47] * k[102] + hb1[1] * kh[1] - hb1[11] * kc[13] + hc1[19] * kh[32] + hb1[33] * kh[10];
-    out1[CompactOut ? 106 : 46] += hb1[47] * k[102] + hb1[33] * kh[6] + hc1[19] * kh[33];
-    out1[CompactOut ? 107 : 48] += hb1[47] * k[102] + hb1[33] * kc[5] + hc1[19] * kh[31];
-    out1[CompactOut ? 108 : 45] += hb1[47] * k[103] + hc1[19] * kh[35] + hb1[33] * kh[13];
-    out1[CompactOut ? 109 : 49] += hb1[33] * k[13] + 3.0 * (hc1[19] * k[38]) + hb1[47] * k[101];
-    out1[CompactOut ? 110 : 100] += hb1[31] * k[38] + hb1[47] * k[101] - hb1[10] * k[27] + hc1[19] * kh[36];
-    out1[CompactOut ? 111 : 102] += hb1[31] * k[38] + hb1[47] * k[101] - hb1[10] * k[23] + hc1[19] * kh[34];
-    out1[CompactOut ? 112 : 21] += hb1[31] * k[38] + hb1[47] * k[103] - hb1[9] * k[23] + hc1[19] * kc[9];
-    out1[CompactOut ? 113 : 19] += hb1[31] * k[38] + hb1[47] * k[103] - hb1[9] * k[27] + hc1[19] * kh[37];
-    out1[CompactOut ? 114 : 55] += hb1[34] * k[38] + hb1[48] * k[103] - hb1[13] * k[27] + hc1[20] * kh[37];
-    out1[CompactOut ? 115 : 57] += hb1[34] * k[38] + hb1[48] * k[103] - hb1[13] * k[23] + hc1[20] * kc[9];
-    out1[CompactOut ? 116 : 120] += hb1[34] * k[38] + hb1[48] * k[101] - hb1[14] * k[23] + hc1[20] * kh[34];
-    out1[CompactOut ? 117 : 118] += hb1[34] * k[38] + hb1[48] * k[101] - hb1[14] * k[27] + hc1[20] * kh[36];
-    out1[CompactOut ? 118 : 67] += hb1[35] * k[13] + 3.0 * (hc1[20] * k[38]) + hb1[48] * k[101];
-    out1[CompactOut ? 119 : 63] += hb1[48] * k[103] + hc1[20] * kh[35] + hb1[35] * kh[13];
-    out1[CompactOut ? 120 : 64] += hb1[48] * k[102] + hb1[35] * kh[6] + hc1[20] * kh[33];
-    out1[CompactOut ? 121 : 66] += hb1[48] * k[102] + hb1[35] * kc[5] + hc1[20] * kh[31];
-    out1[CompactOut ? 122 : 71] += hb1[40] * k[38] + hb1[35] * kh[14] - hc1[22] * kh[40];
-    out1[CompactOut ? 123 : 53] += hc1[25] * k[38] + hb1[33] * kh[14] - hc1[21] * kh[40];
-    out1[CompactOut ? 124 : 26] += hb1[12] * k[3] + hc1[25] * k[39] + hb1[1] * kh[0] - hb1[5] * kh[7] - hc1[21] * kh[41] + h1[20] * kh[16] + h1[50] * kh[18];
-    out1[CompactOut ? 125 : 107] += hb1[12] * k[3] + hc1[25] * k[37] + hb1[1] * kh[0] - hb1[5] * kh[7] - hc1[21] * kh[39] + h1[20] * kh[11] + h1[50] * kh[12];
-    out1[CompactOut ? 126 : 125] += hb1[16] * k[3] + hb1[40] * k[37] + hb1[2] * kh[0] - hb1[6] * kh[7] - hc1[22] * kh[39] + h1[22] * kh[11] + h1[50] * kh[12];
-    out1[CompactOut ? 127 : 62] += hb1[16] * k[3] + hb1[40] * k[39] + hb1[2] * kh[0] - hb1[6] * kh[7] - hc1[22] * kh[41] + h1[22] * kh[16] + h1[50] * kh[18];
-    out1[CompactOut ? 128 : 161] += (h1[4] + 2.0 * h1[6] + h1[10] + 3.0 * h1[20] + 6.0 * h1[22] + 9.0 * h1[26] + 6.0 * h1[32] + 3.0 * h1[33] + h1[36] + 2.0 * h1[38] + h1[42] + 15.0 * h1[50] + 6.0 * h1[57] + 12.0 * h1[58] + 3.0 * h1[61] + 2.0 * h1[65] + h1[66] + 10.0 * h1[76] + h1[80] + 2.0 * h1[81] + h1[87]) * k[3] + hb1[0] * kh[0] - hb1[7] * kh[7];
-    out1[CompactOut ? 129 : 95] += 3.0 * (hc1[9] * k[3]) + 3.0 * (hb1[43] * k[37]) + h1[83] * k[100] - 3.0 * (hc1[5] * k[4]) - 3.0 * (hb1[26] * k[40]) - h1[67] * k[105];
-    out1[CompactOut ? 130 : 97] += 3.0 * (hc1[9] * k[3]) + 3.0 * (hb1[43] * k[37]) + h1[83] * k[100] - 3.0 * (hc1[5] * k[5]) - 3.0 * (hb1[26] * k[43]) - h1[67] * k[110];
-    out1[CompactOut ? 131 : 41] += hb1[44] * k[38] + h1[83] * k[101] - hb1[27] * k[41] - h1[67] * k[106];
-    out1[CompactOut ? 132 : 43] += hb1[44] * k[38] + h1[83] * k[101] - hb1[27] * k[44] - h1[67] * k[111];
-    out1[CompactOut ? 133 : 154] += hb1[30] * k[38] - hb1[8] * k[27];
-    out1[CompactOut ? 134 : 156] += hb1[30] * k[38] - hb1[8] * k[23];
-    out2[CompactOut ? 0 : 0] += h2[11] * k[67] + h2[5] * kh[22] + h2[1] * kh[4];
-    out2[CompactOut ? 1 : 1] += h2[11] * k[66] + h2[5] * kh[19];
-    out2[CompactOut ? 2 : 2] += h2[12] * k[39] - h2[5] * k[42] + h2[7] * kh[6] - h2[1] * kh[8];
-    out2[CompactOut ? 3 : 3] += h2[11] * k[66] + h2[5] * kc[4];
-    out2[CompactOut ? 4 : 4] += h2[1] * k[2] + h2[5] * k[16] + h2[11] * k[65];
-    out2[CompactOut ? 5 : 5] += h2[12] * k[38] - h2[5] * k[41];
-    out2[CompactOut ? 6 : 6] += h2[12] * k[39] - h2[5] * k[45] + h2[7] * kc[5] - h2[1] * kh[9];
-    out2[CompactOut ? 7 : 7] += h2[12] * k[38] - h2[5] * k[44];
-    out2[CompactOut ? 8 : 8] += hb2[4] * k[16] + h2[1] * kh[5] - h2[7] * kh[25];
-    out2[CompactOut ? 9 : 9] += h2[11] * k[66] + h2[1] * kh[3] - h2[5] * kc[12];
-    out2[CompactOut ? 10 : 10] += h2[11] * k[65] - h2[1] * k[9] + h2[5] * kh[21];
-    out2[CompactOut ? 11 : 11] += h2[12] * k[38] - h2[5] * k[41] - h2[7] * k[27] + h2[1] * k[29];
-    out2[CompactOut ? 12 : 12] += h2[11] * k[65] - h2[1] * k[7] + h2[5] * kh[20];
-    out2[CompactOut ? 13 : 13] += h2[1] * k[1] + 3.0 * (h2[5] * k[15]) + h2[11] * k[64];
-    out2[CompactOut ? 14 : 14] += h2[7] * k[3] + h2[12] * k[37] - h2[1] * k[4] - h2[5] * k[40];
-    out2[CompactOut ? 15 : 15] += h2[12] * k[38] - h2[5] * k[44] - h2[7] * k[23] + h2[1] * k[25];
-    out2[CompactOut ? 16 : 16] += h2[7] * k[3] + h2[12] * k[37] - h2[1] * k[5] - h2[5] * k[43];
-    out2[CompactOut ? 17 : 17] += hb2[4] * k[15] + h2[1] * kh[2] - h2[7] * kh[23];
-    out2[CompactOut ? 18 : 18] += hb2[5] * k[39] + hb2[0] * kh[1] - hb2[2] * kc[13];
-    out2[CompactOut ? 19 : 19] += hb2[5] * k[38] - hb2[2] * k[27];
-    out2[CompactOut ? 20 : 20] += hb2[3] * k[16] - hb2[2] * k[18] - hb2[1] * k[9] + hb2[0] * k[10];
-    out2[CompactOut ? 21 : 21] += hb2[5] * k[38] - hb2[2] * k[23];
-    out2[CompactOut ? 22 : 22] += hb2[0] * k[0] + hb2[2] * k[3] + hb2[5] * k[37];
-    out2[CompactOut ? 23 : 23] += hb2[3] * k[15] - hb2[2] * k[17];
-    out2[CompactOut ? 24 : 24] += hb2[3] * k[16] - hb2[2] * k[20] - hb2[1] * k[7] + hb2[0] * k[8];
-    out2[CompactOut ? 25 : 25] += hb2[3] * k[15] - hb2[2] * k[19];
-    out2[CompactOut ? 26 : 26] += (h2[2] + 3.0 * h2[7] + h2[10] + h2[14]) * k[3] + hb2[0] * kh[0] - hb2[1] * kh[7];
+    out_0[CompactOut ? 0 : 106] += hb[22] * k[15] + hb[45] * k[64] - hb[10] * k[19] - hc[19] * k[72];
+    out_0[CompactOut ? 1 : 104] += hb[22] * k[15] + hb[45] * k[64] - hb[10] * k[17] - hc[19] * k[68];
+    out_0[CompactOut ? 2 : 23] += hb[21] * k[15] + hb[45] * k[66] - hb[9] * k[17] - hc[19] * k[70];
+    out_0[CompactOut ? 3 : 25] += hb[21] * k[15] + hb[45] * k[66] - hb[9] * k[19] - hc[19] * k[74];
+    out_0[CompactOut ? 4 : 51] += hb[45] * k[66] - hc[19] * k[74] + hc[21] * kc[4] - hb[33] * kh[28];
+    out_0[CompactOut ? 5 : 47] += hb[45] * k[66] - hc[19] * k[70] + hc[21] * kh[19] - hb[33] * kh[24];
+    out_0[CompactOut ? 6 : 50] += hc[21] * k[16] + hb[45] * k[65] - hb[33] * k[18] - hc[19] * k[69];
+    out_0[CompactOut ? 7 : 101] += hc[23] * k[16] + hb[45] * k[65] - hb[11] * k[18] - hc[19] * k[69] - hb[5] * k[9] + hb[1] * k[10] + hc[21] * kh[21] - hb[33] * kh[26];
+    out_0[CompactOut ? 8 : 20] += hc[23] * k[16] + hb[45] * k[67] - hb[11] * k[18] - hc[19] * k[71] - hb[5] * k[9] + hb[1] * k[10] + hc[21] * kc[1] - hb[33] * kh[27];
+    out_0[CompactOut ? 9 : 24] += hc[23] * k[16] + hb[45] * k[67] - hb[11] * k[20] - hc[19] * k[75] - hb[5] * k[7] + hb[1] * k[8] + hc[21] * kc[0] - hb[33] * kh[30];
+    out_0[CompactOut ? 10 : 105] += hc[23] * k[16] + hb[45] * k[65] - hb[11] * k[20] - hc[19] * k[73] - hb[5] * k[7] + hb[1] * k[8] + hc[21] * kh[20] - hb[33] * kh[29];
+    out_0[CompactOut ? 11 : 52] += hc[21] * k[16] + hb[45] * k[65] - hb[33] * k[20] - hc[19] * k[73];
+    out_0[CompactOut ? 12 : 70] += hc[22] * k[16] + hb[46] * k[65] - hb[35] * k[20] - hc[20] * k[73];
+    out_0[CompactOut ? 13 : 123] += hc[24] * k[16] + hb[46] * k[65] - hb[15] * k[20] - hc[20] * k[73] - hb[6] * k[7] + hb[2] * k[8] + hc[22] * kh[20] - hb[35] * kh[29];
+    out_0[CompactOut ? 14 : 60] += hc[24] * k[16] + hb[46] * k[67] - hb[15] * k[20] - hc[20] * k[75] - hb[6] * k[7] + hb[2] * k[8] + hc[22] * kc[0] - hb[35] * kh[30];
+    out_0[CompactOut ? 15 : 56] += hc[24] * k[16] + hb[46] * k[67] - hb[15] * k[18] - hc[20] * k[71] - hb[6] * k[9] + hb[2] * k[10] + hc[22] * kc[1] - hb[35] * kh[27];
+    out_0[CompactOut ? 16 : 119] += hc[24] * k[16] + hb[46] * k[65] - hb[15] * k[18] - hc[20] * k[69] - hb[6] * k[9] + hb[2] * k[10] + hc[22] * kh[21] - hb[35] * kh[26];
+    out_0[CompactOut ? 17 : 68] += hc[22] * k[16] + hb[46] * k[65] - hb[35] * k[18] - hc[20] * k[69];
+    out_0[CompactOut ? 18 : 65] += hb[46] * k[66] - hc[20] * k[70] + hc[22] * kh[19] - hb[35] * kh[24];
+    out_0[CompactOut ? 19 : 69] += hb[46] * k[66] - hc[20] * k[74] + hc[22] * kc[4] - hb[35] * kh[28];
+    out_0[CompactOut ? 20 : 61] += hb[23] * k[15] + hb[46] * k[66] - hb[13] * k[19] - hc[20] * k[74];
+    out_0[CompactOut ? 21 : 59] += hb[23] * k[15] + hb[46] * k[66] - hb[13] * k[17] - hc[20] * k[70];
+    out_0[CompactOut ? 22 : 122] += hb[24] * k[15] + hb[46] * k[64] - hb[14] * k[17] - hc[20] * k[68];
+    out_0[CompactOut ? 23 : 124] += hb[24] * k[15] + hb[46] * k[64] - hb[14] * k[19] - hc[20] * k[72];
+    out_0[CompactOut ? 24 : 98] += 3.0 * (hb[28] * k[15]) + hc[8] * k[64] + 3.0 * (hc[5] * kh[2]) - 3.0 * (hc[9] * kh[23]) - h[70] * (k[68] + k[72]) + h[44] * (3.0 * k[15] + k[33] + k[76]);
+    out_0[CompactOut ? 25 : 17] += hb[28] * k[15] + hc[8] * k[66] + hc[5] * kh[2] - hc[9] * kh[23] - h[70] * (k[70] + k[74]) + h[44] * (k[15] + k[35] + k[78]);
+    out_0[CompactOut ? 26 : 8] += 3.0 * (hb[28] * k[16]) + hc[8] * k[67] + 3.0 * (hc[5] * kh[5]) - 3.0 * (hc[9] * kh[25]) - h[70] * (k[71] + k[75]) + h[44] * (k[79] + kc[8]);
+    out_0[CompactOut ? 27 : 44] += hb[28] * k[16] + hc[8] * k[65] + hc[5] * kh[5] - hc[9] * kh[25] - h[70] * (k[69] + k[73]) + h[44] * (k[16] + k[34] + k[77]);
+    out_0[CompactOut ? 28 : 40] += hc[5] * k[2] + h[17] * k[16] + (h[43] + 6.0 * h[67]) * k[65] + h[82] * k[126] + h[44] * (3.0 * k[16] + k[34]);
+    out_0[CompactOut ? 29 : 4] += 3.0 * (hc[5] * k[2]) + 3.0 * (h[17] * k[16]) + 3.0 * (h[43] * k[65]) + h[82] * k[128] + h[44] * kc[8] + h[67] * kc[3];
+    out_0[CompactOut ? 30 : 10] += h[43] * k[65] + h[82] * k[128] - hc[5] * k[9] + h[17] * kh[21] - h[44] * (k[55] - kc[1]) - h[67] * (k[122] - kc[3]);
+    out_0[CompactOut ? 31 : 91] += 3.0 * (h[43] * k[65]) + h[82] * k[126] - 3.0 * (hc[5] * k[9]) + 3.0 * (h[44] * (k[16] - 2.0 * k[55])) + 3.0 * (h[17] * kh[21]) + h[67] * (6.0 * k[65] - k[120]);
+    out_0[CompactOut ? 32 : 93] += 3.0 * (h[43] * k[65]) + h[82] * k[126] - 3.0 * (hc[5] * k[7]) + 3.0 * (h[44] * (k[16] - 2.0 * k[49])) + 3.0 * (h[17] * kh[20]) + h[67] * (6.0 * k[65] - k[115]);
+    out_0[CompactOut ? 33 : 12] += h[43] * k[65] + h[82] * k[128] - hc[5] * k[7] + h[17] * kh[20] - h[44] * (k[49] - kc[0]) - h[67] * (k[117] - kc[3]);
+    out_0[CompactOut ? 34 : 36] += h[43] * k[67] + h[82] * k[128] + h[17] * kh[22] + hc[5] * kh[4] - h[67] * (k[117] + k[122] - kc[3]) + h[44] * (k[34] - k[49] - k[55] - k[57] + k[97] + kc[0]);
+    out_0[CompactOut ? 35 : 0] += 3.0 * (h[43] * k[67]) + h[82] * k[130] + 3.0 * (h[17] * kh[22]) + h[67] * (10.0 * k[67] - k[119] - k[124]) + 3.0 * (hc[5] * kh[4]) + h[44] * (15.0 * k[16] + k[36] - 6.0 * k[51] - 6.0 * k[57] + k[99]);
+    out_0[CompactOut ? 36 : 94] += 3.0 * (hc[5] * k[1]) + 9.0 * (h[17] * k[15]) + (3.0 * h[43] + 10.0 * h[67]) * k[64] + h[82] * k[125] + h[44] * (15.0 * k[15] + k[33]);
+    out_0[CompactOut ? 37 : 13] += hc[5] * k[1] + 3.0 * (h[17] * k[15]) + h[43] * k[64] + h[82] * k[127] + h[44] * (3.0 * k[15] + k[35]) + h[67] * kc[2];
+    out_0[CompactOut ? 38 : 90] += 3.0 * (h[43] * k[66]) + h[82] * k[127] + 3.0 * (hc[5] * kh[3]) - 3.0 * (h[17] * kc[12]) - h[67] * (k[116] + k[121] - kc[2]) + h[44] * (k[33] + k[96] - 3.0 * kc[12]);
+    out_0[CompactOut ? 39 : 9] += h[43] * k[66] + h[82] * k[129] + hc[5] * kh[3] - h[17] * kc[12] - h[67] * (k[123] - kc[11]) + h[44] * (k[35] + k[98] - 3.0 * kc[12]);
+    out_0[CompactOut ? 40 : 1] += 3.0 * (h[43] * k[66]) + h[82] * k[129] + 3.0 * (hb[25] * kh[19]) + h[67] * (6.0 * k[66] - k[123]);
+    out_0[CompactOut ? 41 : 3] += 3.0 * (h[43] * k[66]) + h[82] * k[129] + 3.0 * (hb[25] * kc[4]) + h[67] * kc[11];
+    out_0[CompactOut ? 42 : 39] += h[43] * k[66] + h[82] * k[127] + hb[27] * kc[4] - h[67] * (k[116] - kc[2]);
+    out_0[CompactOut ? 43 : 37] += h[43] * k[66] + h[82] * k[127] + hb[27] * kh[19] - h[67] * (k[121] - kc[2]);
+    out_0[CompactOut ? 44 : 73] += hb[37] * k[66] + hb[17] * kh[19];
+    out_0[CompactOut ? 45 : 75] += hb[37] * k[66] + hb[17] * kc[4];
+    out_0[CompactOut ? 46 : 126] += hb[37] * k[66] + hb[3] * kh[3] - hb[17] * kc[12];
+    out_0[CompactOut ? 47 : 72] += hb[37] * k[67] + hb[17] * kh[22] + hb[3] * kh[4];
+    out_0[CompactOut ? 48 : 76] += hb[3] * k[2] + hb[17] * k[16] + hb[37] * k[65];
+    out_0[CompactOut ? 49 : 127] += hb[37] * k[65] - hb[3] * k[9] + hb[17] * kh[21];
+    out_0[CompactOut ? 50 : 129] += hb[37] * k[65] - hb[3] * k[7] + hb[17] * kh[20];
+    out_0[CompactOut ? 51 : 130] += hb[3] * k[1] + 3.0 * (hb[17] * k[15]) + hb[37] * k[64];
+    out_0[CompactOut ? 52 : 148] += hb[4] * k[1] + 3.0 * (hb[19] * k[15]) + hb[38] * k[64];
+    out_0[CompactOut ? 53 : 135] += hb[38] * k[67] + hb[19] * kh[22] + hb[4] * kh[4];
+    out_0[CompactOut ? 54 : 139] += hb[4] * k[2] + hb[19] * k[16] + hb[38] * k[65];
+    out_0[CompactOut ? 55 : 145] += hb[38] * k[65] - hb[4] * k[9] + hb[19] * kh[21];
+    out_0[CompactOut ? 56 : 147] += hb[38] * k[65] - hb[4] * k[7] + hb[19] * kh[20];
+    out_0[CompactOut ? 57 : 144] += hb[38] * k[66] + hb[4] * kh[3] - hb[19] * kc[12];
+    out_0[CompactOut ? 58 : 136] += hb[38] * k[66] + hb[19] * kh[19];
+    out_0[CompactOut ? 59 : 138] += hb[38] * k[66] + hb[19] * kc[4];
+    out_0[CompactOut ? 60 : 140] += hb[41] * k[38] - hb[19] * k[41];
+    out_0[CompactOut ? 61 : 146] += hb[41] * k[38] - hb[19] * k[41] - hb[36] * k[27] + hb[4] * k[29];
+    out_0[CompactOut ? 62 : 150] += hb[41] * k[38] - hb[19] * k[44] - hb[36] * k[23] + hb[4] * k[25];
+    out_0[CompactOut ? 63 : 142] += hb[41] * k[38] - hb[19] * k[44];
+    out_0[CompactOut ? 64 : 79] += hb[39] * k[38] - hb[17] * k[44];
+    out_0[CompactOut ? 65 : 132] += hb[39] * k[38] - hb[17] * k[44] - hb[32] * k[23] + hb[3] * k[25];
+    out_0[CompactOut ? 66 : 128] += hb[39] * k[38] - hb[17] * k[41] - hb[32] * k[27] + hb[3] * k[29];
+    out_0[CompactOut ? 67 : 77] += hb[39] * k[38] - hb[17] * k[41];
+    out_0[CompactOut ? 68 : 5] += 3.0 * (hb[42] * k[38]) + h[83] * k[103] - 3.0 * (hb[25] * k[41]) - h[67] * k[108];
+    out_0[CompactOut ? 69 : 7] += 3.0 * (hb[42] * k[38]) + h[83] * k[103] - 3.0 * (hb[25] * k[44]) - h[67] * k[113];
+    out_0[CompactOut ? 70 : 15] += h[49] * k[38] + h[83] * k[103] - h[17] * k[44] - h[67] * k[113] - hc[9] * k[23] + hc[5] * k[25] + h[70] * kc[9] - h[44] * (3.0 * k[44] - k[86]);
+    out_0[CompactOut ? 71 : 96] += 3.0 * (h[49] * k[38]) + h[83] * k[101] - 3.0 * (h[17] * k[44]) - h[67] * k[111] - 3.0 * (hc[9] * k[23]) + 3.0 * (hc[5] * k[25]) + h[70] * kh[34] - h[44] * (3.0 * k[44] - k[84]);
+    out_0[CompactOut ? 72 : 92] += 3.0 * (h[49] * k[38]) + h[83] * k[101] - 3.0 * (h[17] * k[41]) - h[67] * k[106] - 3.0 * (hc[9] * k[27]) + 3.0 * (hc[5] * k[29]) + h[70] * kh[36] - h[44] * (3.0 * k[41] - k[92]);
+    out_0[CompactOut ? 73 : 11] += h[49] * k[38] + h[83] * k[103] - h[17] * k[41] - h[67] * k[108] - hc[9] * k[27] + hc[5] * k[29] + h[70] * kh[37] - h[44] * (3.0 * k[41] - k[94]);
+    out_0[CompactOut ? 74 : 2] += 3.0 * (h[49] * k[39]) + h[83] * k[104] - 3.0 * (h[17] * k[42]) - h[67] * k[109] + 3.0 * (hc[9] * kh[6]) + h[70] * (6.0 * k[39] - k[91]) - 3.0 * (hc[5] * kh[8]) - h[44] * (6.0 * k[42] - k[95]);
+    out_0[CompactOut ? 75 : 38] += h[49] * k[39] + h[83] * k[102] - h[17] * k[42] - h[67] * k[107] + hc[9] * kh[6] - hc[5] * kh[8] + h[70] * kh[33] - h[44] * (k[40] + k[42] - k[93]);
+    out_0[CompactOut ? 76 : 14] += hc[9] * k[3] + h[49] * k[37] + h[83] * k[102] - hc[5] * k[4] - h[17] * k[40] - h[67] * k[107] + h[70] * kc[6] - h[44] * (k[40] + k[42]);
+    out_0[CompactOut ? 77 : 16] += hc[9] * k[3] + h[49] * k[37] + h[83] * k[102] - hc[5] * k[5] - h[17] * k[43] - h[67] * k[112] + h[70] * kc[6] - h[44] * (k[43] + k[45]);
+    out_0[CompactOut ? 78 : 42] += h[49] * k[39] + h[83] * k[102] - h[17] * k[45] - h[67] * k[112] + hc[9] * kc[5] - hc[5] * kh[9] + h[70] * kh[31] - h[44] * (k[43] + k[45] - k[85]);
+    out_0[CompactOut ? 79 : 6] += 3.0 * (h[49] * k[39]) + h[83] * k[104] - 3.0 * (h[17] * k[45]) - h[67] * k[114] + 3.0 * (hc[9] * kc[5]) + h[70] * kc[10] - 3.0 * (hc[5] * kh[9]) - h[44] * (6.0 * k[45] - k[87]);
+    out_0[CompactOut ? 80 : 78] += hb[39] * k[39] - hb[17] * k[45] + hb[32] * kc[5] - hb[3] * kh[9];
+    out_0[CompactOut ? 81 : 74] += hb[39] * k[39] - hb[17] * k[42] + hb[32] * kh[6] - hb[3] * kh[8];
+    out_0[CompactOut ? 82 : 131] += hb[32] * k[3] + hb[39] * k[37] - hb[3] * k[4] - hb[17] * k[40];
+    out_0[CompactOut ? 83 : 133] += hb[32] * k[3] + hb[39] * k[37] - hb[3] * k[5] - hb[17] * k[43];
+    out_0[CompactOut ? 84 : 151] += hb[36] * k[3] + hb[41] * k[37] - hb[4] * k[5] - hb[19] * k[43];
+    out_0[CompactOut ? 85 : 149] += hb[36] * k[3] + hb[41] * k[37] - hb[4] * k[4] - hb[19] * k[40];
+    out_0[CompactOut ? 86 : 137] += hb[41] * k[39] - hb[19] * k[42] + hb[36] * kh[6] - hb[4] * kh[8];
+    out_0[CompactOut ? 87 : 141] += hb[41] * k[39] - hb[19] * k[45] + hb[36] * kc[5] - hb[4] * kh[9];
+    out_0[CompactOut ? 88 : 143] += hb[20] * k[16] + hb[4] * kh[5] - hb[36] * kh[25];
+    out_0[CompactOut ? 89 : 80] += hb[18] * k[16] + hb[3] * kh[5] - hb[32] * kh[25];
+    out_0[CompactOut ? 90 : 134] += hb[18] * k[15] + hb[3] * kh[2] - hb[32] * kh[23];
+    out_0[CompactOut ? 91 : 152] += hb[20] * k[15] + hb[4] * kh[2] - hb[36] * kh[23];
+    out_0[CompactOut ? 92 : 158] += hb[29] * k[15] - hb[8] * k[17];
+    out_0[CompactOut ? 93 : 160] += hb[29] * k[15] - hb[8] * k[19];
+    out_0[CompactOut ? 94 : 155] += hb[29] * k[16] - hb[8] * k[18] - hb[7] * k[9] + hb[0] * k[10];
+    out_0[CompactOut ? 95 : 159] += hb[29] * k[16] - hb[8] * k[20] - hb[7] * k[7] + hb[0] * k[8];
+    out_0[CompactOut ? 96 : 153] += hb[30] * k[39] + hb[0] * kh[1] - hb[8] * kc[13];
+    out_0[CompactOut ? 97 : 157] += hb[0] * k[0] + hb[8] * k[3] + hb[30] * k[37];
+    out_0[CompactOut ? 98 : 22] += hb[1] * k[0] + hb[11] * k[3] + hb[31] * k[37] + hb[47] * k[102] + hb[33] * kh[15] + hc[19] * kc[6];
+    out_0[CompactOut ? 99 : 103] += hb[1] * k[0] + hb[11] * k[3] + (h[19] + h[49] + 6.0 * hc[19]) * k[37] + hb[47] * k[100] + hb[33] * kc[7];
+    out_0[CompactOut ? 100 : 121] += hb[2] * k[0] + hb[15] * k[3] + (h[21] + h[49] + 6.0 * hc[20]) * k[37] + hb[48] * k[100] + hb[35] * kc[7];
+    out_0[CompactOut ? 101 : 58] += hb[2] * k[0] + hb[15] * k[3] + hb[34] * k[37] + hb[48] * k[102] + hb[35] * kh[15] + hc[20] * kc[6];
+    out_0[CompactOut ? 102 : 117] += hb[34] * k[39] + hb[48] * k[102] + hb[2] * kh[1] - hb[15] * kc[13] + hc[20] * kh[32] + hb[35] * kh[10];
+    out_0[CompactOut ? 103 : 54] += hb[34] * k[39] + hb[48] * k[104] + hb[2] * kh[1] - hb[15] * kc[13] + hc[20] * kh[38] + hb[35] * kh[17];
+    out_0[CompactOut ? 104 : 18] += hb[31] * k[39] + hb[47] * k[104] + hb[1] * kh[1] - hb[11] * kc[13] + hc[19] * kh[38] + hb[33] * kh[17];
+    out_0[CompactOut ? 105 : 99] += hb[31] * k[39] + hb[47] * k[102] + hb[1] * kh[1] - hb[11] * kc[13] + hc[19] * kh[32] + hb[33] * kh[10];
+    out_0[CompactOut ? 106 : 46] += hb[47] * k[102] + hb[33] * kh[6] + hc[19] * kh[33];
+    out_0[CompactOut ? 107 : 48] += hb[47] * k[102] + hb[33] * kc[5] + hc[19] * kh[31];
+    out_0[CompactOut ? 108 : 45] += hb[47] * k[103] + hc[19] * kh[35] + hb[33] * kh[13];
+    out_0[CompactOut ? 109 : 49] += hb[33] * k[13] + 3.0 * (hc[19] * k[38]) + hb[47] * k[101];
+    out_0[CompactOut ? 110 : 100] += hb[31] * k[38] + hb[47] * k[101] - hb[10] * k[27] + hc[19] * kh[36];
+    out_0[CompactOut ? 111 : 102] += hb[31] * k[38] + hb[47] * k[101] - hb[10] * k[23] + hc[19] * kh[34];
+    out_0[CompactOut ? 112 : 21] += hb[31] * k[38] + hb[47] * k[103] - hb[9] * k[23] + hc[19] * kc[9];
+    out_0[CompactOut ? 113 : 19] += hb[31] * k[38] + hb[47] * k[103] - hb[9] * k[27] + hc[19] * kh[37];
+    out_0[CompactOut ? 114 : 55] += hb[34] * k[38] + hb[48] * k[103] - hb[13] * k[27] + hc[20] * kh[37];
+    out_0[CompactOut ? 115 : 57] += hb[34] * k[38] + hb[48] * k[103] - hb[13] * k[23] + hc[20] * kc[9];
+    out_0[CompactOut ? 116 : 120] += hb[34] * k[38] + hb[48] * k[101] - hb[14] * k[23] + hc[20] * kh[34];
+    out_0[CompactOut ? 117 : 118] += hb[34] * k[38] + hb[48] * k[101] - hb[14] * k[27] + hc[20] * kh[36];
+    out_0[CompactOut ? 118 : 67] += hb[35] * k[13] + 3.0 * (hc[20] * k[38]) + hb[48] * k[101];
+    out_0[CompactOut ? 119 : 63] += hb[48] * k[103] + hc[20] * kh[35] + hb[35] * kh[13];
+    out_0[CompactOut ? 120 : 64] += hb[48] * k[102] + hb[35] * kh[6] + hc[20] * kh[33];
+    out_0[CompactOut ? 121 : 66] += hb[48] * k[102] + hb[35] * kc[5] + hc[20] * kh[31];
+    out_0[CompactOut ? 122 : 71] += hb[40] * k[38] + hb[35] * kh[14] - hc[22] * kh[40];
+    out_0[CompactOut ? 123 : 53] += hc[25] * k[38] + hb[33] * kh[14] - hc[21] * kh[40];
+    out_0[CompactOut ? 124 : 26] += hb[12] * k[3] + hc[25] * k[39] + hb[1] * kh[0] - hb[5] * kh[7] - hc[21] * kh[41] + h[20] * kh[16] + h[50] * kh[18];
+    out_0[CompactOut ? 125 : 107] += hb[12] * k[3] + hc[25] * k[37] + hb[1] * kh[0] - hb[5] * kh[7] - hc[21] * kh[39] + h[20] * kh[11] + h[50] * kh[12];
+    out_0[CompactOut ? 126 : 125] += hb[16] * k[3] + hb[40] * k[37] + hb[2] * kh[0] - hb[6] * kh[7] - hc[22] * kh[39] + h[22] * kh[11] + h[50] * kh[12];
+    out_0[CompactOut ? 127 : 62] += hb[16] * k[3] + hb[40] * k[39] + hb[2] * kh[0] - hb[6] * kh[7] - hc[22] * kh[41] + h[22] * kh[16] + h[50] * kh[18];
+    out_0[CompactOut ? 128 : 161] += (h[4] + 2.0 * h[6] + h[10] + 3.0 * h[20] + 6.0 * h[22] + 9.0 * h[26] + 6.0 * h[32] + 3.0 * h[33] + h[36] + 2.0 * h[38] + h[42] + 15.0 * h[50] + 6.0 * h[57] + 12.0 * h[58] + 3.0 * h[61] + 2.0 * h[65] + h[66] + 10.0 * h[76] + h[80] + 2.0 * h[81] + h[87]) * k[3] + hb[0] * kh[0] - hb[7] * kh[7];
+    out_0[CompactOut ? 129 : 95] += 3.0 * (hc[9] * k[3]) + 3.0 * (hb[43] * k[37]) + h[83] * k[100] - 3.0 * (hc[5] * k[4]) - 3.0 * (hb[26] * k[40]) - h[67] * k[105];
+    out_0[CompactOut ? 130 : 97] += 3.0 * (hc[9] * k[3]) + 3.0 * (hb[43] * k[37]) + h[83] * k[100] - 3.0 * (hc[5] * k[5]) - 3.0 * (hb[26] * k[43]) - h[67] * k[110];
+    out_0[CompactOut ? 131 : 41] += hb[44] * k[38] + h[83] * k[101] - hb[27] * k[41] - h[67] * k[106];
+    out_0[CompactOut ? 132 : 43] += hb[44] * k[38] + h[83] * k[101] - hb[27] * k[44] - h[67] * k[111];
+    out_0[CompactOut ? 133 : 154] += hb[30] * k[38] - hb[8] * k[27];
+    out_0[CompactOut ? 134 : 156] += hb[30] * k[38] - hb[8] * k[23];
+    out_1[CompactOut ? 0 : 0] += h[99] * k[67] + h[93] * kh[22] + h[89] * kh[4];
+    out_1[CompactOut ? 1 : 1] += h[99] * k[66] + h[93] * kh[19];
+    out_1[CompactOut ? 2 : 2] += h[100] * k[39] - h[93] * k[42] + h[95] * kh[6] - h[89] * kh[8];
+    out_1[CompactOut ? 3 : 3] += h[99] * k[66] + h[93] * kc[4];
+    out_1[CompactOut ? 4 : 4] += h[89] * k[2] + h[93] * k[16] + h[99] * k[65];
+    out_1[CompactOut ? 5 : 5] += h[100] * k[38] - h[93] * k[41];
+    out_1[CompactOut ? 6 : 6] += h[100] * k[39] - h[93] * k[45] + h[95] * kc[5] - h[89] * kh[9];
+    out_1[CompactOut ? 7 : 7] += h[100] * k[38] - h[93] * k[44];
+    out_1[CompactOut ? 8 : 8] += hb[53] * k[16] + h[89] * kh[5] - h[95] * kh[25];
+    out_1[CompactOut ? 9 : 9] += h[99] * k[66] + h[89] * kh[3] - h[93] * kc[12];
+    out_1[CompactOut ? 10 : 10] += h[99] * k[65] - h[89] * k[9] + h[93] * kh[21];
+    out_1[CompactOut ? 11 : 11] += h[100] * k[38] - h[93] * k[41] - h[95] * k[27] + h[89] * k[29];
+    out_1[CompactOut ? 12 : 12] += h[99] * k[65] - h[89] * k[7] + h[93] * kh[20];
+    out_1[CompactOut ? 13 : 13] += h[89] * k[1] + 3.0 * (h[93] * k[15]) + h[99] * k[64];
+    out_1[CompactOut ? 14 : 14] += h[95] * k[3] + h[100] * k[37] - h[89] * k[4] - h[93] * k[40];
+    out_1[CompactOut ? 15 : 15] += h[100] * k[38] - h[93] * k[44] - h[95] * k[23] + h[89] * k[25];
+    out_1[CompactOut ? 16 : 16] += h[95] * k[3] + h[100] * k[37] - h[89] * k[5] - h[93] * k[43];
+    out_1[CompactOut ? 17 : 17] += hb[53] * k[15] + h[89] * kh[2] - h[95] * kh[23];
+    out_1[CompactOut ? 18 : 18] += hb[54] * k[39] + hb[49] * kh[1] - hb[51] * kc[13];
+    out_1[CompactOut ? 19 : 19] += hb[54] * k[38] - hb[51] * k[27];
+    out_1[CompactOut ? 20 : 20] += hb[52] * k[16] - hb[51] * k[18] - hb[50] * k[9] + hb[49] * k[10];
+    out_1[CompactOut ? 21 : 21] += hb[54] * k[38] - hb[51] * k[23];
+    out_1[CompactOut ? 22 : 22] += hb[49] * k[0] + hb[51] * k[3] + hb[54] * k[37];
+    out_1[CompactOut ? 23 : 23] += hb[52] * k[15] - hb[51] * k[17];
+    out_1[CompactOut ? 24 : 24] += hb[52] * k[16] - hb[51] * k[20] - hb[50] * k[7] + hb[49] * k[8];
+    out_1[CompactOut ? 25 : 25] += hb[52] * k[15] - hb[51] * k[19];
+    out_1[CompactOut ? 26 : 26] += (h[90] + 3.0 * h[95] + h[98] + h[102]) * k[3] + hb[49] * kh[0] - hb[50] * kh[7];
 }
 
 static inline void eval_ket_simd_pair_2111_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd inv_eta  = kp.inv_zeta;
@@ -5375,7 +3749,7 @@ static inline void eval_ket_simd_pair_2111_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[131];
     k[0] = sigma_k;
     k[1] = k[0] * PQy;
@@ -5508,381 +3882,23 @@ static inline void eval_ket_simd_pair_2111_s0(
     k[128] = k[102] * PQx;
     k[129] = k[103] * PQx;
     k[130] = k[104] * PQx;
-    PhmdSimd h1[88] = {};
-    PhmdSimd h2[15] = {};
+    PhmdSimd h[103] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const double PBz      = PAz - rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[6];
-      boys_func_maybe_lr_phmd(T, rho, 5, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[6];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-        fac *= n2r; rF[5] = fac * F[5];
-      }
-      PhmdSimd pqzp[6];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      pqzp[5] = pqzp[4] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = sigma_b*sigma_b*sigma_b;
-      const double b3 = PBz;
-      const double b4 = PBz*sigma_b;
-      const double b5 = PBz*sigma_b*sigma_b;
-      const double b6 = PAz*sigma_b;
-      const double b7 = PAz*sigma_b*sigma_b;
-      const double b8 = PAz*PBz*sigma_b;
-      const double b9 = PAz*PAz*sigma_b;
-      const double b10 = PAz*PAz*PBz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s1_50 = pf_1 * rF[5];
-      const PhmdSimd s1_51 = pf_1 * rF[5] * PQz;
-      const PhmdSimd s1_52 = pf_1 * rF[5] * pqzp[2];
-      const PhmdSimd s1_53 = pf_1 * rF[5] * pqzp[3];
-      const PhmdSimd s1_54 = pf_1 * rF[5] * pqzp[4];
-      const PhmdSimd s1_55 = pf_1 * rF[5] * pqzp[5];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      const PhmdSimd s2_30 = pf_2 * rF[3];
-      const PhmdSimd s2_31 = pf_2 * rF[3] * PQz;
-      const PhmdSimd s2_32 = pf_2 * rF[3] * pqzp[2];
-      const PhmdSimd s2_33 = pf_2 * rF[3] * pqzp[3];
-      h1[0] += s1_00 * b4;
-      h1[1] += s1_00 * b6;
-      h1[2] += s1_00 * b10;
-      h1[3] += s1_10 * b1;
-      h1[4] += s1_10 * b4;
-      h1[5] += s1_10 * b5;
-      h1[6] += s1_10 * b6;
-      h1[7] += s1_10 * b7;
-      h1[8] += s1_10 * b8;
-      h1[9] += s1_10 * b9;
-      h1[10] += s1_10 * b10;
-      h1[11] += s1_11 * b1;
-      h1[12] += s1_11 * b4;
-      h1[13] += s1_11 * b6;
-      h1[14] += s1_11 * b8;
-      h1[15] += s1_11 * b9;
-      h1[16] += s1_11 * b10;
-      h1[17] += s1_20 * b1;
-      h1[18] += s1_20 * b2;
-      h1[19] += s1_20 * b4;
-      h1[20] += s1_20 * b5;
-      h1[21] += s1_20 * b6;
-      h1[22] += s1_20 * b7;
-      h1[23] += s1_20 * b8;
-      h1[24] += s1_20 * b9;
-      h1[25] += s1_20 * b10;
-      h1[26] += s1_21 * b1;
-      h1[27] += s1_21 * b2;
-      h1[28] += s1_21 * b4;
-      h1[29] += s1_21 * b5;
-      h1[30] += s1_21 * b6;
-      h1[31] += s1_21 * b7;
-      h1[32] += s1_21 * b8;
-      h1[33] += s1_21 * b9;
-      h1[34] += s1_21 * b10;
-      h1[35] += s1_22 * b1;
-      h1[36] += s1_22 * b4;
-      h1[37] += s1_22 * b5;
-      h1[38] += s1_22 * b6;
-      h1[39] += s1_22 * b7;
-      h1[40] += s1_22 * b8;
-      h1[41] += s1_22 * b9;
-      h1[42] += s1_22 * b10;
-      h1[43] += s1_30 * b1;
-      h1[44] += s1_30 * b2;
-      h1[45] += s1_30 * b5;
-      h1[46] += s1_30 * b7;
-      h1[47] += s1_30 * b8;
-      h1[48] += s1_30 * b9;
-      h1[49] += s1_31 * b1;
-      h1[50] += s1_31 * b2;
-      h1[51] += s1_31 * b5;
-      h1[52] += s1_31 * b7;
-      h1[53] += s1_31 * b8;
-      h1[54] += s1_31 * b9;
-      h1[55] += s1_32 * b1;
-      h1[56] += s1_32 * b2;
-      h1[57] += s1_32 * b5;
-      h1[58] += s1_32 * b7;
-      h1[59] += s1_32 * b8;
-      h1[60] += s1_32 * b9;
-      h1[61] += s1_33 * b1;
-      h1[62] += s1_33 * b2;
-      h1[63] += s1_33 * b5;
-      h1[64] += s1_33 * b7;
-      h1[65] += s1_33 * b8;
-      h1[66] += s1_33 * b9;
-      h1[67] += s1_40 * b2;
-      h1[68] += s1_40 * b5;
-      h1[69] += s1_40 * b7;
-      h1[70] += s1_41 * b2;
-      h1[71] += s1_41 * b5;
-      h1[72] += s1_41 * b7;
-      h1[73] += s1_42 * b2;
-      h1[74] += s1_42 * b5;
-      h1[75] += s1_42 * b7;
-      h1[76] += s1_43 * b2;
-      h1[77] += s1_43 * b5;
-      h1[78] += s1_43 * b7;
-      h1[79] += s1_44 * b2;
-      h1[80] += s1_44 * b5;
-      h1[81] += s1_44 * b7;
-      h1[82] += s1_50 * b2;
-      h1[83] += s1_51 * b2;
-      h1[84] += s1_52 * b2;
-      h1[85] += s1_53 * b2;
-      h1[86] += s1_54 * b2;
-      h1[87] += s1_55 * b2;
-      h2[0] += s2_00 * b3;
-      h2[1] += s2_10 * b0;
-      h2[2] += s2_10 * b3;
-      h2[3] += s2_11 * b0;
-      h2[4] += s2_11 * b3;
-      h2[5] += s2_20 * b0;
-      h2[6] += s2_20 * b3;
-      h2[7] += s2_21 * b0;
-      h2[8] += s2_21 * b3;
-      h2[9] += s2_22 * b0;
-      h2[10] += s2_22 * b3;
-      h2[11] += s2_30 * b0;
-      h2[12] += s2_31 * b0;
-      h2[13] += s2_32 * b0;
-      h2[14] += s2_33 * b0;
+      stage1_bra_step_pair_2111_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_2111_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-PHMD_NOINLINE static void eval_bra_simd_pair_2111_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd PBz      = PAz - rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[6];
-    boys_func_maybe_lr_phmd(T, rho, 5, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[6];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-      fac *= n2r; rF[5] = fac * F[5];
-    }
-    PhmdSimd pqzp[6];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    pqzp[5] = pqzp[4] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b3 = PBz;
-    const PhmdSimd b4 = PBz*sigma_b;
-    const PhmdSimd b5 = PBz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PAz*sigma_b;
-    const PhmdSimd b7 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b8 = PAz*PBz*sigma_b;
-    const PhmdSimd b9 = PAz*PAz*sigma_b;
-    const PhmdSimd b10 = PAz*PAz*PBz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s1_50 = pf_1 * rF[5];
-    const PhmdSimd s1_51 = pf_1 * rF[5] * PQz;
-    const PhmdSimd s1_52 = pf_1 * rF[5] * pqzp[2];
-    const PhmdSimd s1_53 = pf_1 * rF[5] * pqzp[3];
-    const PhmdSimd s1_54 = pf_1 * rF[5] * pqzp[4];
-    const PhmdSimd s1_55 = pf_1 * rF[5] * pqzp[5];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    const PhmdSimd s2_30 = pf_2 * rF[3];
-    const PhmdSimd s2_31 = pf_2 * rF[3] * PQz;
-    const PhmdSimd s2_32 = pf_2 * rF[3] * pqzp[2];
-    const PhmdSimd s2_33 = pf_2 * rF[3] * pqzp[3];
-    vh1[0] += s1_00 * b4;
-    vh1[1] += s1_00 * b6;
-    vh1[2] += s1_00 * b10;
-    vh1[3] += s1_10 * b1;
-    vh1[4] += s1_10 * b4;
-    vh1[5] += s1_10 * b5;
-    vh1[6] += s1_10 * b6;
-    vh1[7] += s1_10 * b7;
-    vh1[8] += s1_10 * b8;
-    vh1[9] += s1_10 * b9;
-    vh1[10] += s1_10 * b10;
-    vh1[11] += s1_11 * b1;
-    vh1[12] += s1_11 * b4;
-    vh1[13] += s1_11 * b6;
-    vh1[14] += s1_11 * b8;
-    vh1[15] += s1_11 * b9;
-    vh1[16] += s1_11 * b10;
-    vh1[17] += s1_20 * b1;
-    vh1[18] += s1_20 * b2;
-    vh1[19] += s1_20 * b4;
-    vh1[20] += s1_20 * b5;
-    vh1[21] += s1_20 * b6;
-    vh1[22] += s1_20 * b7;
-    vh1[23] += s1_20 * b8;
-    vh1[24] += s1_20 * b9;
-    vh1[25] += s1_20 * b10;
-    vh1[26] += s1_21 * b1;
-    vh1[27] += s1_21 * b2;
-    vh1[28] += s1_21 * b4;
-    vh1[29] += s1_21 * b5;
-    vh1[30] += s1_21 * b6;
-    vh1[31] += s1_21 * b7;
-    vh1[32] += s1_21 * b8;
-    vh1[33] += s1_21 * b9;
-    vh1[34] += s1_21 * b10;
-    vh1[35] += s1_22 * b1;
-    vh1[36] += s1_22 * b4;
-    vh1[37] += s1_22 * b5;
-    vh1[38] += s1_22 * b6;
-    vh1[39] += s1_22 * b7;
-    vh1[40] += s1_22 * b8;
-    vh1[41] += s1_22 * b9;
-    vh1[42] += s1_22 * b10;
-    vh1[43] += s1_30 * b1;
-    vh1[44] += s1_30 * b2;
-    vh1[45] += s1_30 * b5;
-    vh1[46] += s1_30 * b7;
-    vh1[47] += s1_30 * b8;
-    vh1[48] += s1_30 * b9;
-    vh1[49] += s1_31 * b1;
-    vh1[50] += s1_31 * b2;
-    vh1[51] += s1_31 * b5;
-    vh1[52] += s1_31 * b7;
-    vh1[53] += s1_31 * b8;
-    vh1[54] += s1_31 * b9;
-    vh1[55] += s1_32 * b1;
-    vh1[56] += s1_32 * b2;
-    vh1[57] += s1_32 * b5;
-    vh1[58] += s1_32 * b7;
-    vh1[59] += s1_32 * b8;
-    vh1[60] += s1_32 * b9;
-    vh1[61] += s1_33 * b1;
-    vh1[62] += s1_33 * b2;
-    vh1[63] += s1_33 * b5;
-    vh1[64] += s1_33 * b7;
-    vh1[65] += s1_33 * b8;
-    vh1[66] += s1_33 * b9;
-    vh1[67] += s1_40 * b2;
-    vh1[68] += s1_40 * b5;
-    vh1[69] += s1_40 * b7;
-    vh1[70] += s1_41 * b2;
-    vh1[71] += s1_41 * b5;
-    vh1[72] += s1_41 * b7;
-    vh1[73] += s1_42 * b2;
-    vh1[74] += s1_42 * b5;
-    vh1[75] += s1_42 * b7;
-    vh1[76] += s1_43 * b2;
-    vh1[77] += s1_43 * b5;
-    vh1[78] += s1_43 * b7;
-    vh1[79] += s1_44 * b2;
-    vh1[80] += s1_44 * b5;
-    vh1[81] += s1_44 * b7;
-    vh1[82] += s1_50 * b2;
-    vh1[83] += s1_51 * b2;
-    vh1[84] += s1_52 * b2;
-    vh1[85] += s1_53 * b2;
-    vh1[86] += s1_54 * b2;
-    vh1[87] += s1_55 * b2;
-    vh2[0] += s2_00 * b3;
-    vh2[1] += s2_10 * b0;
-    vh2[2] += s2_10 * b3;
-    vh2[3] += s2_11 * b0;
-    vh2[4] += s2_11 * b3;
-    vh2[5] += s2_20 * b0;
-    vh2[6] += s2_20 * b3;
-    vh2[7] += s2_21 * b0;
-    vh2[8] += s2_21 * b3;
-    vh2[9] += s2_22 * b0;
-    vh2[10] += s2_22 * b3;
-    vh2[11] += s2_30 * b0;
-    vh2[12] += s2_31 * b0;
-    vh2[13] += s2_32 * b0;
-    vh2[14] += s2_33 * b0;
+    stage2_eri_pair_2111_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2111_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 162; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 27; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 162; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 27; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -5895,21 +3911,21 @@ void compute_eri_pair_2111_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[135] = {};
-      PhmdSimd v_out2[27] = {};
+      PhmdSimd v_out_0[135] = {};
+      PhmdSimd v_out_1[27] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2111_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      static constexpr int kRepMap1[135] = {106, 104, 23, 25, 51, 47, 50, 101, 20, 24, 105, 52, 70, 123, 60, 56, 119, 68, 65, 69, 61, 59, 122, 124, 98, 17, 8, 44, 40, 4, 10, 91, 93, 12, 36, 0, 94, 13, 90, 9, 1, 3, 39, 37, 73, 75, 126, 72, 76, 127, 129, 130, 148, 135, 139, 145, 147, 144, 136, 138, 140, 146, 150, 142, 79, 132, 128, 77, 5, 7, 15, 96, 92, 11, 2, 38, 14, 16, 42, 6, 78, 74, 131, 133, 151, 149, 137, 141, 143, 80, 134, 152, 158, 160, 155, 159, 153, 157, 22, 103, 121, 58, 117, 54, 18, 99, 46, 48, 45, 49, 100, 102, 21, 19, 55, 57, 120, 118, 67, 63, 64, 66, 71, 53, 26, 107, 125, 62, 161, 95, 97, 41, 43, 154, 156};
-      hsum_phmd_to_scalar_add(v_out1, 135, kRepMap1, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 27, nullptr, result_rotated_2);
+      static constexpr int kRepMap_0[135] = {106, 104, 23, 25, 51, 47, 50, 101, 20, 24, 105, 52, 70, 123, 60, 56, 119, 68, 65, 69, 61, 59, 122, 124, 98, 17, 8, 44, 40, 4, 10, 91, 93, 12, 36, 0, 94, 13, 90, 9, 1, 3, 39, 37, 73, 75, 126, 72, 76, 127, 129, 130, 148, 135, 139, 145, 147, 144, 136, 138, 140, 146, 150, 142, 79, 132, 128, 77, 5, 7, 15, 96, 92, 11, 2, 38, 14, 16, 42, 6, 78, 74, 131, 133, 151, 149, 137, 141, 143, 80, 134, 152, 158, 160, 155, 159, 153, 157, 22, 103, 121, 58, 117, 54, 18, 99, 46, 48, 45, 49, 100, 102, 21, 19, 55, 57, 120, 118, 67, 63, 64, 66, 71, 53, 26, 107, 125, 62, 161, 95, 97, 41, 43, 154, 156};
+      hsum_phmd_to_scalar_add(v_out_0, 135, kRepMap_0, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 27, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
@@ -5922,7 +3938,7 @@ void compute_eri_pair_2111_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[131];
       k[0] = sigma_k;
       k[1] = k[0] * PQy;
@@ -6055,323 +4071,329 @@ void compute_eri_pair_2111_s0_ph(
       k[128] = k[102] * PQx;
       k[129] = k[103] * PQx;
       k[130] = k[104] * PQx;
-      double h1[88] = {};
-      double h2[15] = {};
+      double h[103] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[88] = {};
-        PhmdSimd vh2[15] = {};
+        PhmdSimd vh[103] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2111_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2111_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 88, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 15, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 103, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[6];
-        boys_func_maybe_lr(T, rho, 5, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[6];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-          fac *= n2r; rF[5] = fac * F[5];
-        }
-        double pqzp[6];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        pqzp[5] = pqzp[4] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = sigma_b*sigma_b*sigma_b;
-        const double b3 = PBz;
-        const double b4 = PBz*sigma_b;
-        const double b5 = PBz*sigma_b*sigma_b;
-        const double b6 = PAz*sigma_b;
-        const double b7 = PAz*sigma_b*sigma_b;
-        const double b8 = PAz*PBz*sigma_b;
-        const double b9 = PAz*PAz*sigma_b;
-        const double b10 = PAz*PAz*PBz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s1_50 = pf_1 * rF[5];
-        const double s1_51 = pf_1 * rF[5] * PQz;
-        const double s1_52 = pf_1 * rF[5] * pqzp[2];
-        const double s1_53 = pf_1 * rF[5] * pqzp[3];
-        const double s1_54 = pf_1 * rF[5] * pqzp[4];
-        const double s1_55 = pf_1 * rF[5] * pqzp[5];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        const double s2_30 = pf_2 * rF[3];
-        const double s2_31 = pf_2 * rF[3] * PQz;
-        const double s2_32 = pf_2 * rF[3] * pqzp[2];
-        const double s2_33 = pf_2 * rF[3] * pqzp[3];
-        h1[0] += s1_00 * b4;
-        h1[1] += s1_00 * b6;
-        h1[2] += s1_00 * b10;
-        h1[3] += s1_10 * b1;
-        h1[4] += s1_10 * b4;
-        h1[5] += s1_10 * b5;
-        h1[6] += s1_10 * b6;
-        h1[7] += s1_10 * b7;
-        h1[8] += s1_10 * b8;
-        h1[9] += s1_10 * b9;
-        h1[10] += s1_10 * b10;
-        h1[11] += s1_11 * b1;
-        h1[12] += s1_11 * b4;
-        h1[13] += s1_11 * b6;
-        h1[14] += s1_11 * b8;
-        h1[15] += s1_11 * b9;
-        h1[16] += s1_11 * b10;
-        h1[17] += s1_20 * b1;
-        h1[18] += s1_20 * b2;
-        h1[19] += s1_20 * b4;
-        h1[20] += s1_20 * b5;
-        h1[21] += s1_20 * b6;
-        h1[22] += s1_20 * b7;
-        h1[23] += s1_20 * b8;
-        h1[24] += s1_20 * b9;
-        h1[25] += s1_20 * b10;
-        h1[26] += s1_21 * b1;
-        h1[27] += s1_21 * b2;
-        h1[28] += s1_21 * b4;
-        h1[29] += s1_21 * b5;
-        h1[30] += s1_21 * b6;
-        h1[31] += s1_21 * b7;
-        h1[32] += s1_21 * b8;
-        h1[33] += s1_21 * b9;
-        h1[34] += s1_21 * b10;
-        h1[35] += s1_22 * b1;
-        h1[36] += s1_22 * b4;
-        h1[37] += s1_22 * b5;
-        h1[38] += s1_22 * b6;
-        h1[39] += s1_22 * b7;
-        h1[40] += s1_22 * b8;
-        h1[41] += s1_22 * b9;
-        h1[42] += s1_22 * b10;
-        h1[43] += s1_30 * b1;
-        h1[44] += s1_30 * b2;
-        h1[45] += s1_30 * b5;
-        h1[46] += s1_30 * b7;
-        h1[47] += s1_30 * b8;
-        h1[48] += s1_30 * b9;
-        h1[49] += s1_31 * b1;
-        h1[50] += s1_31 * b2;
-        h1[51] += s1_31 * b5;
-        h1[52] += s1_31 * b7;
-        h1[53] += s1_31 * b8;
-        h1[54] += s1_31 * b9;
-        h1[55] += s1_32 * b1;
-        h1[56] += s1_32 * b2;
-        h1[57] += s1_32 * b5;
-        h1[58] += s1_32 * b7;
-        h1[59] += s1_32 * b8;
-        h1[60] += s1_32 * b9;
-        h1[61] += s1_33 * b1;
-        h1[62] += s1_33 * b2;
-        h1[63] += s1_33 * b5;
-        h1[64] += s1_33 * b7;
-        h1[65] += s1_33 * b8;
-        h1[66] += s1_33 * b9;
-        h1[67] += s1_40 * b2;
-        h1[68] += s1_40 * b5;
-        h1[69] += s1_40 * b7;
-        h1[70] += s1_41 * b2;
-        h1[71] += s1_41 * b5;
-        h1[72] += s1_41 * b7;
-        h1[73] += s1_42 * b2;
-        h1[74] += s1_42 * b5;
-        h1[75] += s1_42 * b7;
-        h1[76] += s1_43 * b2;
-        h1[77] += s1_43 * b5;
-        h1[78] += s1_43 * b7;
-        h1[79] += s1_44 * b2;
-        h1[80] += s1_44 * b5;
-        h1[81] += s1_44 * b7;
-        h1[82] += s1_50 * b2;
-        h1[83] += s1_51 * b2;
-        h1[84] += s1_52 * b2;
-        h1[85] += s1_53 * b2;
-        h1[86] += s1_54 * b2;
-        h1[87] += s1_55 * b2;
-        h2[0] += s2_00 * b3;
-        h2[1] += s2_10 * b0;
-        h2[2] += s2_10 * b3;
-        h2[3] += s2_11 * b0;
-        h2[4] += s2_11 * b3;
-        h2[5] += s2_20 * b0;
-        h2[6] += s2_20 * b3;
-        h2[7] += s2_21 * b0;
-        h2[8] += s2_21 * b3;
-        h2[9] += s2_22 * b0;
-        h2[10] += s2_22 * b3;
-        h2[11] += s2_30 * b0;
-        h2[12] += s2_31 * b0;
-        h2[13] += s2_32 * b0;
-        h2[14] += s2_33 * b0;
+        stage1_bra_step_pair_2111_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_2111_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2111_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 
-    result_rotated_1[27] = result_rotated_1[9];
-    result_rotated_1[28] = result_rotated_1[10];
-    result_rotated_1[29] = result_rotated_1[11];
-    result_rotated_1[30] = result_rotated_1[12];
-    result_rotated_1[31] = result_rotated_1[13];
-    result_rotated_1[32] = result_rotated_1[14];
-    result_rotated_1[33] = result_rotated_1[15];
-    result_rotated_1[34] = result_rotated_1[16];
-    result_rotated_1[35] = result_rotated_1[17];
-    result_rotated_1[81] = result_rotated_1[36];
-    result_rotated_1[82] = result_rotated_1[37];
-    result_rotated_1[83] = result_rotated_1[38];
-    result_rotated_1[84] = result_rotated_1[39];
-    result_rotated_1[85] = result_rotated_1[40];
-    result_rotated_1[86] = result_rotated_1[41];
-    result_rotated_1[87] = result_rotated_1[42];
-    result_rotated_1[88] = result_rotated_1[43];
-    result_rotated_1[89] = result_rotated_1[44];
-    result_rotated_1[108] = result_rotated_1[63];
-    result_rotated_1[109] = result_rotated_1[64];
-    result_rotated_1[110] = result_rotated_1[65];
-    result_rotated_1[111] = result_rotated_1[66];
-    result_rotated_1[112] = result_rotated_1[67];
-    result_rotated_1[113] = result_rotated_1[68];
-    result_rotated_1[114] = result_rotated_1[69];
-    result_rotated_1[115] = result_rotated_1[70];
-    result_rotated_1[116] = result_rotated_1[71];
+    out_0[27] = out_0[9];
+    out_0[28] = out_0[10];
+    out_0[29] = out_0[11];
+    out_0[30] = out_0[12];
+    out_0[31] = out_0[13];
+    out_0[32] = out_0[14];
+    out_0[33] = out_0[15];
+    out_0[34] = out_0[16];
+    out_0[35] = out_0[17];
+    out_0[81] = out_0[36];
+    out_0[82] = out_0[37];
+    out_0[83] = out_0[38];
+    out_0[84] = out_0[39];
+    out_0[85] = out_0[40];
+    out_0[86] = out_0[41];
+    out_0[87] = out_0[42];
+    out_0[88] = out_0[43];
+    out_0[89] = out_0[44];
+    out_0[108] = out_0[63];
+    out_0[109] = out_0[64];
+    out_0[110] = out_0[65];
+    out_0[111] = out_0[66];
+    out_0[112] = out_0[67];
+    out_0[113] = out_0[68];
+    out_0[114] = out_0[69];
+    out_0[115] = out_0[70];
+    out_0[116] = out_0[71];
 }
 
 // Batched (21|20) + (01|20) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_2120_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_2120_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[31];
-    hc1[0] = h1[17] + h1[55];
-    hc1[1] = h1[44] + h1[73];
-    hc1[2] = h1[44] + h1[51];
-    hc1[3] = h1[52] + h1[73];
-    hc1[4] = 3.0 * h1[70] + h1[85];
-    hc1[5] = h1[3] + h1[18];
-    hc1[6] = h1[26] + 3.0 * h1[50];
-    hc1[7] = h1[46] + h1[75];
-    hc1[8] = h1[67] + h1[84];
-    hc1[9] = h1[26] + h1[50];
-    hc1[10] = h1[22] + h1[58];
-    hc1[11] = 3.0 * h1[26] + h1[76];
-    hc1[12] = h1[11] + h1[27];
-    hc1[13] = h1[31] + h1[56];
-    hc1[14] = h1[45] + h1[74];
-    hc1[15] = h1[1] + h1[7];
-    hc1[16] = h1[23] + h1[59];
-    hc1[17] = h1[24] + 2.0 * h1[78];
-    hc1[18] = h1[29] + h1[35];
-    hc1[19] = h1[45] + h1[70];
-    hc1[20] = h1[46] + h1[70];
-    hc1[21] = h1[51] + hc1[1];
-    hc1[22] = h1[52] + hc1[1];
-    hc1[23] = h1[28] + hc1[0];
-    hc1[24] = h1[30] + hc1[0];
-    hc1[25] = hc1[4] + hc1[14];
-    hc1[26] = h1[32] + hc1[10];
-    hc1[27] = h1[53] + hc1[7];
-    hc1[28] = h1[60] + 6.0 * hc1[3];
-    hc1[29] = h1[77] + 3.0 * hc1[2];
-    hc1[30] = hc1[5] + hc1[18];
-    Real hb1[41];
-    hb1[0] = h1[0] + h1[2] + h1[5] + 2.0 * h1[14] + h1[15] + h1[37] + 2.0 * h1[39] + h1[62] + 3.0 * hc1[12] + 2.0 * hc1[15];
-    hb1[1] = h1[0] + h1[5] + hc1[12];
-    hb1[2] = hc1[12] + hc1[15];
-    hb1[3] = h1[8] + h1[29] + hc1[5] + hc1[13];
-    hb1[4] = h1[9] + 2.0 * h1[31] + h1[56] + hc1[5];
-    hb1[5] = h1[12] + h1[56] + hc1[30];
-    hb1[6] = h1[13] + h1[35] + hc1[5] + hc1[13];
-    hb1[7] = 2.0 * h1[8] + h1[9] + h1[12] + 2.0 * h1[13] + h1[16] + 2.0 * h1[40] + h1[41] + h1[63] + 2.0 * h1[64] + h1[79] + 6.0 * hc1[13] + 3.0 * hc1[30];
-    hb1[8] = h1[4] + 2.0 * h1[6] + h1[10] + h1[20] + h1[33] + h1[57] + h1[76] + 3.0 * hc1[9] + 2.0 * hc1[26];
-    hb1[9] = h1[4] + h1[20] + hc1[9];
-    hb1[10] = h1[4] + 3.0 * h1[20] + hc1[6];
-    hb1[11] = h1[4] + h1[26];
-    hb1[12] = h1[4] + h1[36] + h1[57] + h1[61] + hc1[11];
-    hb1[13] = h1[6] + h1[22] + hc1[9];
-    hb1[14] = h1[6] + 3.0 * h1[22] + hc1[6];
-    hb1[15] = h1[6] + h1[26];
-    hb1[16] = h1[6] + h1[38] + h1[58] + h1[61] + hc1[11];
-    hb1[17] = h1[17] + h1[23] + h1[52] + hc1[21];
-    hb1[18] = 3.0 * h1[52] + 6.0 * h1[73] + h1[78] + h1[86] + hc1[0] + hc1[16] + hc1[29];
-    hb1[19] = h1[17] + h1[24] + 2.0 * h1[52] + hc1[1];
-    hb1[20] = 3.0 * h1[44] + h1[86] + hc1[0] + hc1[17] + hc1[28];
-    hb1[21] = h1[17] + h1[44];
-    hb1[22] = h1[17] + 3.0 * h1[44];
-    hb1[23] = h1[73] + hc1[0];
-    hb1[24] = h1[28] + 2.0 * h1[30] + h1[34] + h1[86] + 3.0 * hc1[0] + 2.0 * hc1[16] + hc1[17] + hc1[28] + hc1[29];
-    hb1[25] = h1[19] + 2.0 * h1[21] + h1[25] + 3.0 * h1[49] + h1[54] + hc1[25] + 2.0 * hc1[27];
-    hb1[26] = h1[19] + h1[49];
-    hb1[27] = h1[20] + h1[57] + h1[76] + hc1[6] + hc1[26];
-    hb1[28] = h1[20] + h1[50];
-    hb1[29] = h1[21] + h1[49];
-    hb1[30] = h1[22] + h1[50];
-    hb1[31] = h1[33] + h1[76] + hc1[6] + 2.0 * hc1[10];
-    hb1[32] = h1[43] + h1[47] + h1[71] + h1[72] + hc1[8];
-    hb1[33] = h1[43] + h1[48] + 2.0 * h1[72] + hc1[8];
-    hb1[34] = h1[49] + hc1[25] + hc1[27];
-    hb1[35] = hc1[4] + hc1[7];
-    hb1[36] = h1[49] + h1[54] + hc1[4] + 2.0 * hc1[7];
-    hb1[37] = h1[71] + hc1[8];
-    hb1[38] = h1[72] + hc1[8];
-    hb1[39] = h1[68] + h1[83];
-    hb1[40] = h1[69] + h1[83];
-    Real hb2[6];
-    hb2[0] = h2[0] + h2[3];
-    hb2[1] = h2[1] + h2[4] + h2[9];
-    hb2[2] = h2[2] + h2[7];
-    hb2[3] = h2[5] + h2[8] + h2[13];
-    hb2[4] = h2[5] + h2[13];
-    hb2[5] = h2[6] + h2[12];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[6];
+    boys_func_maybe_lr_t<Real>(T, rho, 5, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[6];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+      fac *= n2r; rF[5] = fac * F[5];
+    }
+    Real pqzp[6];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    pqzp[5] = pqzp[4] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = PBz;
+    const BraVal b4 = PBz*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b;
+    const BraVal b6 = PAz*sigma_b;
+    const BraVal b7 = PAz*sigma_b*sigma_b;
+    const BraVal b8 = PAz*PBz*sigma_b;
+    const BraVal b9 = PAz*PAz*sigma_b;
+    const BraVal b10 = PAz*PAz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    h[0] += s0_00 * b4;
+    h[1] += s0_00 * b6;
+    h[2] += s0_00 * b10;
+    h[3] += s0_10 * b1;
+    h[4] += s0_10 * b4;
+    h[5] += s0_10 * b5;
+    h[6] += s0_10 * b6;
+    h[7] += s0_10 * b7;
+    h[8] += s0_10 * b8;
+    h[9] += s0_10 * b9;
+    h[10] += s0_10 * b10;
+    h[11] += s0_11 * b1;
+    h[12] += s0_11 * b4;
+    h[13] += s0_11 * b6;
+    h[14] += s0_11 * b8;
+    h[15] += s0_11 * b9;
+    h[16] += s0_11 * b10;
+    h[17] += s0_20 * b1;
+    h[18] += s0_20 * b2;
+    h[19] += s0_20 * b4;
+    h[20] += s0_20 * b5;
+    h[21] += s0_20 * b6;
+    h[22] += s0_20 * b7;
+    h[23] += s0_20 * b8;
+    h[24] += s0_20 * b9;
+    h[25] += s0_20 * b10;
+    h[26] += s0_21 * b1;
+    h[27] += s0_21 * b2;
+    h[28] += s0_21 * b4;
+    h[29] += s0_21 * b5;
+    h[30] += s0_21 * b6;
+    h[31] += s0_21 * b7;
+    h[32] += s0_21 * b8;
+    h[33] += s0_21 * b9;
+    h[34] += s0_21 * b10;
+    h[35] += s0_22 * b1;
+    h[36] += s0_22 * b4;
+    h[37] += s0_22 * b5;
+    h[38] += s0_22 * b6;
+    h[39] += s0_22 * b7;
+    h[40] += s0_22 * b8;
+    h[41] += s0_22 * b9;
+    h[42] += s0_22 * b10;
+    h[43] += s0_30 * b1;
+    h[44] += s0_30 * b2;
+    h[45] += s0_30 * b5;
+    h[46] += s0_30 * b7;
+    h[47] += s0_30 * b8;
+    h[48] += s0_30 * b9;
+    h[49] += s0_31 * b1;
+    h[50] += s0_31 * b2;
+    h[51] += s0_31 * b5;
+    h[52] += s0_31 * b7;
+    h[53] += s0_31 * b8;
+    h[54] += s0_31 * b9;
+    h[55] += s0_32 * b1;
+    h[56] += s0_32 * b2;
+    h[57] += s0_32 * b5;
+    h[58] += s0_32 * b7;
+    h[59] += s0_32 * b8;
+    h[60] += s0_32 * b9;
+    h[61] += s0_33 * b1;
+    h[62] += s0_33 * b2;
+    h[63] += s0_33 * b5;
+    h[64] += s0_33 * b7;
+    h[65] += s0_33 * b8;
+    h[66] += s0_33 * b9;
+    h[67] += s0_40 * b2;
+    h[68] += s0_40 * b5;
+    h[69] += s0_40 * b7;
+    h[70] += s0_41 * b2;
+    h[71] += s0_41 * b5;
+    h[72] += s0_41 * b7;
+    h[73] += s0_42 * b2;
+    h[74] += s0_42 * b5;
+    h[75] += s0_42 * b7;
+    h[76] += s0_43 * b2;
+    h[77] += s0_43 * b5;
+    h[78] += s0_43 * b7;
+    h[79] += s0_44 * b2;
+    h[80] += s0_44 * b5;
+    h[81] += s0_44 * b7;
+    h[82] += s0_50 * b2;
+    h[83] += s0_51 * b2;
+    h[84] += s0_52 * b2;
+    h[85] += s0_53 * b2;
+    h[86] += s0_54 * b2;
+    h[87] += s0_55 * b2;
+    h[88] += s1_00 * b3;
+    h[89] += s1_10 * b0;
+    h[90] += s1_10 * b3;
+    h[91] += s1_11 * b0;
+    h[92] += s1_11 * b3;
+    h[93] += s1_20 * b0;
+    h[94] += s1_20 * b3;
+    h[95] += s1_21 * b0;
+    h[96] += s1_21 * b3;
+    h[97] += s1_22 * b0;
+    h[98] += s1_22 * b3;
+    h[99] += s1_30 * b0;
+    h[100] += s1_31 * b0;
+    h[101] += s1_32 * b0;
+    h[102] += s1_33 * b0;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_2120_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[31];
+    hc[0] = h[17] + h[55];
+    hc[1] = h[44] + h[73];
+    hc[2] = h[44] + h[51];
+    hc[3] = h[52] + h[73];
+    hc[4] = 3.0 * h[70] + h[85];
+    hc[5] = h[3] + h[18];
+    hc[6] = h[26] + 3.0 * h[50];
+    hc[7] = h[46] + h[75];
+    hc[8] = h[67] + h[84];
+    hc[9] = h[26] + h[50];
+    hc[10] = h[22] + h[58];
+    hc[11] = 3.0 * h[26] + h[76];
+    hc[12] = h[11] + h[27];
+    hc[13] = h[31] + h[56];
+    hc[14] = h[45] + h[74];
+    hc[15] = h[1] + h[7];
+    hc[16] = h[23] + h[59];
+    hc[17] = h[24] + 2.0 * h[78];
+    hc[18] = h[29] + h[35];
+    hc[19] = h[45] + h[70];
+    hc[20] = h[46] + h[70];
+    hc[21] = h[51] + hc[1];
+    hc[22] = h[52] + hc[1];
+    hc[23] = h[28] + hc[0];
+    hc[24] = h[30] + hc[0];
+    hc[25] = hc[4] + hc[14];
+    hc[26] = h[32] + hc[10];
+    hc[27] = h[53] + hc[7];
+    hc[28] = h[60] + 6.0 * hc[3];
+    hc[29] = h[77] + 3.0 * hc[2];
+    hc[30] = hc[5] + hc[18];
+    Real hb[47];
+    hb[0] = h[0] + h[2] + h[5] + 2.0 * h[14] + h[15] + h[37] + 2.0 * h[39] + h[62] + 3.0 * hc[12] + 2.0 * hc[15];
+    hb[1] = h[0] + h[5] + hc[12];
+    hb[2] = hc[12] + hc[15];
+    hb[3] = h[8] + h[29] + hc[5] + hc[13];
+    hb[4] = h[9] + 2.0 * h[31] + h[56] + hc[5];
+    hb[5] = h[12] + h[56] + hc[30];
+    hb[6] = h[13] + h[35] + hc[5] + hc[13];
+    hb[7] = 2.0 * h[8] + h[9] + h[12] + 2.0 * h[13] + h[16] + 2.0 * h[40] + h[41] + h[63] + 2.0 * h[64] + h[79] + 6.0 * hc[13] + 3.0 * hc[30];
+    hb[8] = h[4] + 2.0 * h[6] + h[10] + h[20] + h[33] + h[57] + h[76] + 3.0 * hc[9] + 2.0 * hc[26];
+    hb[9] = h[4] + h[20] + hc[9];
+    hb[10] = h[4] + 3.0 * h[20] + hc[6];
+    hb[11] = h[4] + h[26];
+    hb[12] = h[4] + h[36] + h[57] + h[61] + hc[11];
+    hb[13] = h[6] + h[22] + hc[9];
+    hb[14] = h[6] + 3.0 * h[22] + hc[6];
+    hb[15] = h[6] + h[26];
+    hb[16] = h[6] + h[38] + h[58] + h[61] + hc[11];
+    hb[17] = h[17] + h[23] + h[52] + hc[21];
+    hb[18] = 3.0 * h[52] + 6.0 * h[73] + h[78] + h[86] + hc[0] + hc[16] + hc[29];
+    hb[19] = h[17] + h[24] + 2.0 * h[52] + hc[1];
+    hb[20] = 3.0 * h[44] + h[86] + hc[0] + hc[17] + hc[28];
+    hb[21] = h[17] + h[44];
+    hb[22] = h[17] + 3.0 * h[44];
+    hb[23] = h[73] + hc[0];
+    hb[24] = h[28] + 2.0 * h[30] + h[34] + h[86] + 3.0 * hc[0] + 2.0 * hc[16] + hc[17] + hc[28] + hc[29];
+    hb[25] = h[19] + 2.0 * h[21] + h[25] + 3.0 * h[49] + h[54] + hc[25] + 2.0 * hc[27];
+    hb[26] = h[19] + h[49];
+    hb[27] = h[20] + h[57] + h[76] + hc[6] + hc[26];
+    hb[28] = h[20] + h[50];
+    hb[29] = h[21] + h[49];
+    hb[30] = h[22] + h[50];
+    hb[31] = h[33] + h[76] + hc[6] + 2.0 * hc[10];
+    hb[32] = h[43] + h[47] + h[71] + h[72] + hc[8];
+    hb[33] = h[43] + h[48] + 2.0 * h[72] + hc[8];
+    hb[34] = h[49] + hc[25] + hc[27];
+    hb[35] = hc[4] + hc[7];
+    hb[36] = h[49] + h[54] + hc[4] + 2.0 * hc[7];
+    hb[37] = h[71] + hc[8];
+    hb[38] = h[72] + hc[8];
+    hb[39] = h[68] + h[83];
+    hb[40] = h[69] + h[83];
+    hb[41] = h[88] + h[91];
+    hb[42] = h[89] + h[92] + h[97];
+    hb[43] = h[90] + h[95];
+    hb[44] = h[93] + h[96] + h[101];
+    hb[45] = h[93] + h[101];
+    hb[46] = h[94] + h[100];
     Real kc[9];
     kc[0] = k[3] - 2.0 * k[19];
     kc[1] = k[12] - 2.0 * k[38];
@@ -6411,124 +4433,124 @@ static inline void stage2_pair_2120_s0(
     kh[25] = 3.0 * k[29] - 2.0 * k[60];
     kh[26] = 3.0 * k[29] - k[60];
     kh[27] = 3.0 * k[30] - k[61];
-    out1[CompactOut ? 0 : 0] += 3.0 * (h1[43] * k[49]) + h1[82] * k[90] + 3.0 * (h1[17] * kc[4]) + 2.0 * (h1[67] * (5.0 * k[49] - k[84])) + 3.0 * (hc1[5] * kh[4]) + h1[44] * (15.0 * k[13] + k[27] - 12.0 * k[39] + k[69]);
-    out1[CompactOut ? 1 : 24] += h1[43] * k[49] + h1[82] * k[88] + h1[17] * kc[4] + hc1[5] * kh[4] - h1[67] * (2.0 * k[82] - kc[3]) + h1[44] * (k[25] - 2.0 * k[37] + k[67] + kc[4]);
-    out1[CompactOut ? 2 : 7] += h1[43] * k[47] + h1[82] * k[88] - hc1[5] * k[6] + h1[17] * kh[18] - h1[44] * (k[37] - kc[8]) - h1[67] * (k[82] - kc[3]);
-    out1[CompactOut ? 3 : 61] += 3.0 * (h1[43] * k[47]) + h1[82] * k[86] - 3.0 * (hc1[5] * k[6]) + 3.0 * (h1[44] * (k[13] - 2.0 * k[37])) + 3.0 * (h1[17] * kh[18]) + h1[67] * (6.0 * k[47] - k[80]);
-    out1[CompactOut ? 4 : 27] += hc1[5] * k[2] + h1[17] * k[13] + (h1[43] + 6.0 * h1[67]) * k[47] + h1[82] * k[86] + h1[44] * (3.0 * k[13] + k[25]);
-    out1[CompactOut ? 5 : 3] += 3.0 * (hc1[5] * k[2]) + 3.0 * (h1[17] * k[13]) + 3.0 * (h1[43] * k[47]) + h1[82] * k[88] + h1[44] * kc[7] + h1[67] * kc[3];
-    out1[CompactOut ? 6 : 63] += 3.0 * (hc1[5] * k[1]) + 9.0 * (h1[17] * k[12]) + (3.0 * h1[43] + 10.0 * h1[67]) * k[46] + h1[82] * k[85] + h1[44] * (15.0 * k[12] + k[24]);
-    out1[CompactOut ? 7 : 9] += hc1[5] * k[1] + 3.0 * (h1[17] * k[12]) + h1[43] * k[46] + h1[82] * k[87] + h1[44] * (3.0 * k[12] + k[26]) + h1[67] * kc[2];
-    out1[CompactOut ? 8 : 60] += 3.0 * (h1[43] * k[48]) + h1[82] * k[87] + 3.0 * (hc1[5] * kh[3]) + 3.0 * (h1[17] * kc[1]) - h1[67] * (2.0 * k[81] - kc[2]) + h1[44] * (k[24] + k[66] + 3.0 * kc[1]);
-    out1[CompactOut ? 9 : 6] += h1[43] * k[48] + h1[82] * k[89] + hc1[5] * kh[3] + h1[17] * kc[1] + 2.0 * (h1[67] * (3.0 * k[48] - k[83])) + h1[44] * (k[26] + k[68] + 3.0 * kc[1]);
-    out1[CompactOut ? 10 : 1] += 3.0 * (h1[43] * k[48]) + h1[82] * k[89] + 3.0 * (hb1[21] * kh[17]) + h1[67] * (6.0 * k[48] - k[83]);
-    out1[CompactOut ? 11 : 25] += h1[43] * k[48] + h1[82] * k[87] + hb1[22] * kh[17] - h1[67] * (k[81] - kc[2]);
-    out1[CompactOut ? 12 : 49] += hb1[32] * k[48] + hb1[17] * kh[17];
-    out1[CompactOut ? 13 : 84] += hb1[32] * k[48] + hb1[3] * kh[3] + hb1[17] * kc[1];
-    out1[CompactOut ? 14 : 48] += hb1[32] * k[49] + hb1[17] * kc[4] + hb1[3] * kh[4];
-    out1[CompactOut ? 15 : 51] += hb1[3] * k[2] + hb1[17] * k[13] + hb1[32] * k[47];
-    out1[CompactOut ? 16 : 85] += hb1[32] * k[47] - hb1[3] * k[6] + hb1[17] * kh[18];
-    out1[CompactOut ? 17 : 87] += hb1[3] * k[1] + 3.0 * (hb1[17] * k[12]) + hb1[32] * k[46];
-    out1[CompactOut ? 18 : 99] += hb1[4] * k[1] + 3.0 * (hb1[19] * k[12]) + hb1[33] * k[46];
-    out1[CompactOut ? 19 : 90] += hb1[33] * k[49] + hb1[19] * kc[4] + hb1[4] * kh[4];
-    out1[CompactOut ? 20 : 93] += hb1[4] * k[2] + hb1[19] * k[13] + hb1[33] * k[47];
-    out1[CompactOut ? 21 : 97] += hb1[33] * k[47] - hb1[4] * k[6] + hb1[19] * kh[18];
-    out1[CompactOut ? 22 : 96] += hb1[33] * k[48] + hb1[4] * kh[3] + hb1[19] * kc[1];
-    out1[CompactOut ? 23 : 91] += hb1[33] * k[48] + hb1[19] * kh[17];
-    out1[CompactOut ? 24 : 32] += hb1[37] * k[48] - hc1[19] * k[52] + hc1[21] * kh[17] - hb1[28] * kh[19];
-    out1[CompactOut ? 25 : 16] += (hc1[21] + hc1[23]) * k[12] + hb1[37] * k[48] - hb1[9] * k[14] - hc1[19] * k[52];
-    out1[CompactOut ? 26 : 70] += (3.0 * hc1[21] + hc1[23]) * k[12] + hb1[37] * k[46] - hb1[10] * k[14] - hc1[19] * k[50];
-    out1[CompactOut ? 27 : 82] += (3.0 * hc1[22] + hc1[24]) * k[12] + hb1[38] * k[46] - hb1[14] * k[14] - hc1[20] * k[50];
-    out1[CompactOut ? 28 : 40] += (hc1[22] + hc1[24]) * k[12] + hb1[38] * k[48] - hb1[13] * k[14] - hc1[20] * k[52];
-    out1[CompactOut ? 29 : 44] += hb1[38] * k[48] - hc1[20] * k[52] + hc1[22] * kh[17] - hb1[30] * kh[19];
-    out1[CompactOut ? 30 : 46] += hc1[22] * k[13] + hb1[38] * k[47] - hb1[30] * k[15] - hc1[20] * k[51];
-    out1[CompactOut ? 31 : 80] += hc1[24] * k[13] + hb1[38] * k[47] - hb1[15] * k[15] - hc1[20] * k[51] - hb1[6] * k[6] + hb1[2] * k[7] + hc1[22] * kh[18] - hb1[30] * kh[20];
-    out1[CompactOut ? 32 : 38] += hc1[24] * k[13] + hb1[38] * k[49] - hb1[15] * k[15] - hc1[20] * k[53] - hb1[6] * k[6] + hb1[2] * k[7] + hc1[22] * kc[8] - hb1[30] * kh[21];
-    out1[CompactOut ? 33 : 14] += hc1[23] * k[13] + hb1[37] * k[49] - hb1[11] * k[15] - hc1[19] * k[53] - hb1[5] * k[6] + hb1[1] * k[7] + hc1[21] * kc[8] - hb1[28] * kh[21];
-    out1[CompactOut ? 34 : 68] += hc1[23] * k[13] + hb1[37] * k[47] - hb1[11] * k[15] - hc1[19] * k[51] - hb1[5] * k[6] + hb1[1] * k[7] + hc1[21] * kh[18] - hb1[28] * kh[20];
-    out1[CompactOut ? 35 : 34] += hc1[21] * k[13] + hb1[37] * k[47] - hb1[28] * k[15] - hc1[19] * k[51];
-    out1[CompactOut ? 36 : 29] += hb1[23] * k[13] + hc1[8] * k[47] - 2.0 * (hc1[9] * k[15]) - 2.0 * (h1[70] * k[51]) + hc1[5] * kh[5] + h1[44] * (k[13] + k[25] + k[55]);
-    out1[CompactOut ? 37 : 5] += 3.0 * (hb1[23] * k[13]) + hc1[8] * k[49] - 6.0 * (hc1[9] * k[15]) - 2.0 * (h1[70] * k[53]) + 3.0 * (hc1[5] * kh[5]) + h1[44] * (k[57] + kc[7]);
-    out1[CompactOut ? 38 : 11] += hb1[23] * k[12] + hc1[8] * k[48] - 2.0 * (hc1[9] * k[14]) - 2.0 * (h1[70] * k[52]) + hc1[5] * kh[2] + h1[44] * (k[12] + k[26] + k[56]);
-    out1[CompactOut ? 39 : 65] += 3.0 * (hb1[23] * k[12]) + hc1[8] * k[46] - 6.0 * (hc1[9] * k[14]) - 2.0 * (h1[70] * k[50]) + 3.0 * (hc1[5] * kh[2]) + h1[44] * (3.0 * k[12] + k[24] + k[54]);
-    out1[CompactOut ? 40 : 64] += 3.0 * (hc1[9] * k[3]) + 3.0 * ((h1[49] + 2.0 * h1[70]) * k[28]) + h1[83] * k[70] - 3.0 * (hc1[5] * k[4]) - 3.0 * ((h1[17] + 2.0 * h1[44]) * k[31]) - h1[67] * k[75];
-    out1[CompactOut ? 41 : 10] += hc1[9] * k[3] + h1[49] * k[28] + h1[83] * k[72] - hc1[5] * k[4] - h1[17] * k[31] - h1[67] * k[77] + h1[70] * kc[5] - h1[44] * (k[31] + k[33]);
-    out1[CompactOut ? 42 : 26] += h1[49] * k[30] + h1[83] * k[72] - h1[17] * k[33] - h1[67] * k[77] + hc1[9] * kh[6] - hc1[5] * kh[7] + h1[70] * kh[23] - h1[44] * (k[31] + k[33] - k[63]);
-    out1[CompactOut ? 43 : 2] += 3.0 * (h1[49] * k[30]) + h1[83] * k[74] - 3.0 * (h1[17] * k[33]) - h1[67] * k[79] + 3.0 * (hc1[9] * kh[6]) + h1[70] * (6.0 * k[30] - k[61]) - 3.0 * (hc1[5] * kh[7]) - h1[44] * (6.0 * k[33] - k[65]);
-    out1[CompactOut ? 44 : 8] += h1[49] * k[29] + h1[83] * k[73] - h1[17] * k[32] - h1[67] * k[78] - hc1[9] * k[18] + hc1[5] * k[20] + h1[70] * kh[26] - h1[44] * (3.0 * k[32] - k[64]);
-    out1[CompactOut ? 45 : 62] += 3.0 * (h1[49] * k[29]) + h1[83] * k[71] - 3.0 * (h1[17] * k[32]) - h1[67] * k[76] - 3.0 * (hc1[9] * k[18]) + 3.0 * (hc1[5] * k[20]) + h1[70] * kh[24] - h1[44] * (3.0 * k[32] - k[62]);
-    out1[CompactOut ? 46 : 28] += (h1[49] + 3.0 * h1[70]) * k[29] + h1[83] * k[71] - hb1[22] * k[32] - h1[67] * k[76];
-    out1[CompactOut ? 47 : 4] += 3.0 * ((h1[49] + h1[70]) * k[29]) + h1[83] * k[73] - 3.0 * (hb1[21] * k[32]) - h1[67] * k[78];
-    out1[CompactOut ? 48 : 52] += hb1[34] * k[29] - hb1[17] * k[32];
-    out1[CompactOut ? 49 : 86] += hb1[34] * k[29] - hb1[17] * k[32] - hb1[27] * k[18] + hb1[3] * k[20];
-    out1[CompactOut ? 50 : 50] += hb1[34] * k[30] - hb1[17] * k[33] + hb1[27] * kh[6] - hb1[3] * kh[7];
-    out1[CompactOut ? 51 : 88] += hb1[27] * k[3] + hb1[34] * k[28] - hb1[3] * k[4] - hb1[17] * k[31];
-    out1[CompactOut ? 52 : 100] += hb1[31] * k[3] + hb1[36] * k[28] - hb1[4] * k[4] - hb1[19] * k[31];
-    out1[CompactOut ? 53 : 92] += hb1[36] * k[30] - hb1[19] * k[33] + hb1[31] * kh[6] - hb1[4] * kh[7];
-    out1[CompactOut ? 54 : 98] += hb1[36] * k[29] - hb1[19] * k[32] - hb1[31] * k[18] + hb1[4] * k[20];
-    out1[CompactOut ? 55 : 94] += hb1[36] * k[29] - hb1[19] * k[32];
-    out1[CompactOut ? 56 : 35] += hc1[25] * k[29] - 2.0 * (hc1[21] * k[32]) + hb1[28] * kh[12];
-    out1[CompactOut ? 57 : 47] += hb1[35] * k[29] - 2.0 * (hc1[22] * k[32]) + hb1[30] * kh[12];
-    out1[CompactOut ? 58 : 41] += hb1[16] * k[3] + hb1[35] * k[30] - 2.0 * (hb1[6] * k[4]) - 2.0 * (hc1[22] * k[33]) + hb1[2] * kh[0] + h1[22] * kh[14] + h1[50] * kh[16];
-    out1[CompactOut ? 59 : 83] += hb1[16] * k[3] + hb1[35] * k[28] - 2.0 * (hb1[6] * k[4]) - 2.0 * (hc1[22] * k[31]) + hb1[2] * kh[0] + h1[22] * kh[9] + h1[50] * kh[10];
-    out1[CompactOut ? 60 : 71] += hb1[12] * k[3] + hc1[25] * k[28] - 2.0 * (hb1[5] * k[4]) - 2.0 * (hc1[21] * k[31]) + hb1[1] * kh[0] + h1[20] * kh[9] + h1[50] * kh[10];
-    out1[CompactOut ? 61 : 17] += hb1[12] * k[3] + hc1[25] * k[30] - 2.0 * (hb1[5] * k[4]) - 2.0 * (hc1[21] * k[33]) + hb1[1] * kh[0] + h1[20] * kh[14] + h1[50] * kh[16];
-    out1[CompactOut ? 62 : 107] += (h1[4] + 2.0 * h1[6] + h1[10] + 3.0 * h1[20] + 6.0 * h1[22] + 9.0 * h1[26] + 6.0 * h1[32] + 3.0 * h1[33] + h1[36] + 2.0 * h1[38] + h1[42] + 15.0 * h1[50] + 6.0 * h1[57] + 12.0 * h1[58] + 3.0 * h1[61] + 2.0 * h1[65] + h1[66] + 10.0 * h1[76] + h1[80] + 2.0 * h1[81] + h1[87]) * k[3] - 2.0 * (hb1[7] * k[4]) + hb1[0] * kh[0];
-    out1[CompactOut ? 63 : 104] += hb1[24] * k[13] - hb1[8] * k[15] - hb1[7] * k[6] + hb1[0] * k[7];
-    out1[CompactOut ? 64 : 53] += hb1[18] * k[13] - 2.0 * (hb1[27] * k[15]) + hb1[3] * kh[5];
-    out1[CompactOut ? 65 : 95] += hb1[20] * k[13] - 2.0 * (hb1[31] * k[15]) + hb1[4] * kh[5];
-    out1[CompactOut ? 66 : 101] += hb1[20] * k[12] - 2.0 * (hb1[31] * k[14]) + hb1[4] * kh[2];
-    out1[CompactOut ? 67 : 89] += hb1[18] * k[12] - 2.0 * (hb1[27] * k[14]) + hb1[3] * kh[2];
-    out1[CompactOut ? 68 : 106] += hb1[24] * k[12] - hb1[8] * k[14];
-    out1[CompactOut ? 69 : 103] += hb1[25] * k[29] - hb1[8] * k[18];
-    out1[CompactOut ? 70 : 105] += hb1[0] * k[0] + hb1[8] * k[3] + hb1[25] * k[28];
-    out1[CompactOut ? 71 : 102] += hb1[25] * k[30] + hb1[0] * kh[1] + hb1[8] * kc[0];
-    out1[CompactOut ? 72 : 66] += hb1[26] * k[30] + hb1[39] * k[72] + hb1[1] * kh[1] + hb1[11] * kc[0] + hc1[19] * kh[22] + hb1[28] * kh[8];
-    out1[CompactOut ? 73 : 12] += hb1[26] * k[30] + hb1[39] * k[74] + hb1[1] * kh[1] + hb1[11] * kc[0] + 2.0 * (hc1[19] * kh[27]) + hb1[28] * kh[15];
-    out1[CompactOut ? 74 : 36] += hb1[29] * k[30] + hb1[40] * k[74] + hb1[2] * kh[1] + hb1[15] * kc[0] + 2.0 * (hc1[20] * kh[27]) + hb1[30] * kh[15];
-    out1[CompactOut ? 75 : 78] += hb1[29] * k[30] + hb1[40] * k[72] + hb1[2] * kh[1] + hb1[15] * kc[0] + hc1[20] * kh[22] + hb1[30] * kh[8];
-    out1[CompactOut ? 76 : 39] += hb1[2] * k[0] + hb1[15] * k[3] + hb1[29] * k[28] + hb1[40] * k[72] + hb1[30] * kh[13] + hc1[20] * kc[5];
-    out1[CompactOut ? 77 : 81] += hb1[2] * k[0] + hb1[15] * k[3] + (h1[21] + h1[49] + 6.0 * hc1[20]) * k[28] + hb1[40] * k[70] + hb1[30] * kc[6];
-    out1[CompactOut ? 78 : 69] += hb1[1] * k[0] + hb1[11] * k[3] + (h1[19] + h1[49] + 6.0 * hc1[19]) * k[28] + hb1[39] * k[70] + hb1[28] * kc[6];
-    out1[CompactOut ? 79 : 15] += hb1[1] * k[0] + hb1[11] * k[3] + hb1[26] * k[28] + hb1[39] * k[72] + hb1[28] * kh[13] + hc1[19] * kc[5];
-    out1[CompactOut ? 80 : 31] += hb1[39] * k[72] + hb1[28] * kh[6] + hc1[19] * kh[23];
-    out1[CompactOut ? 81 : 30] += hb1[39] * k[73] + hc1[19] * kh[25] + hb1[28] * kh[11];
-    out1[CompactOut ? 82 : 33] += hb1[28] * k[10] + 3.0 * (hc1[19] * k[29]) + hb1[39] * k[71];
-    out1[CompactOut ? 83 : 67] += hb1[26] * k[29] + hb1[39] * k[71] - hb1[10] * k[18] + hc1[19] * kh[24];
-    out1[CompactOut ? 84 : 13] += hb1[26] * k[29] + hb1[39] * k[73] - hb1[9] * k[18] + hc1[19] * kh[26];
-    out1[CompactOut ? 85 : 37] += hb1[29] * k[29] + hb1[40] * k[73] - hb1[13] * k[18] + hc1[20] * kh[26];
-    out1[CompactOut ? 86 : 79] += hb1[29] * k[29] + hb1[40] * k[71] - hb1[14] * k[18] + hc1[20] * kh[24];
-    out1[CompactOut ? 87 : 45] += hb1[30] * k[10] + 3.0 * (hc1[20] * k[29]) + hb1[40] * k[71];
-    out1[CompactOut ? 88 : 42] += hb1[40] * k[73] + hc1[20] * kh[25] + hb1[30] * kh[11];
-    out1[CompactOut ? 89 : 43] += hb1[40] * k[72] + hb1[30] * kh[6] + hc1[20] * kh[23];
-    out2[CompactOut ? 0 : 0] += h2[11] * k[49] + h2[5] * kc[4] + h2[1] * kh[4];
-    out2[CompactOut ? 1 : 1] += h2[11] * k[48] + h2[5] * kh[17];
-    out2[CompactOut ? 2 : 2] += h2[12] * k[30] - h2[5] * k[33] + h2[7] * kh[6] - h2[1] * kh[7];
-    out2[CompactOut ? 3 : 3] += h2[1] * k[2] + h2[5] * k[13] + h2[11] * k[47];
-    out2[CompactOut ? 4 : 4] += h2[12] * k[29] - h2[5] * k[32];
-    out2[CompactOut ? 5 : 5] += hb2[4] * k[13] - 2.0 * (h2[7] * k[15]) + h2[1] * kh[5];
-    out2[CompactOut ? 6 : 6] += h2[11] * k[48] + h2[1] * kh[3] + h2[5] * kc[1];
-    out2[CompactOut ? 7 : 7] += h2[11] * k[47] - h2[1] * k[6] + h2[5] * kh[18];
-    out2[CompactOut ? 8 : 8] += h2[12] * k[29] - h2[5] * k[32] - h2[7] * k[18] + h2[1] * k[20];
-    out2[CompactOut ? 9 : 9] += h2[1] * k[1] + 3.0 * (h2[5] * k[12]) + h2[11] * k[46];
-    out2[CompactOut ? 10 : 10] += h2[7] * k[3] + h2[12] * k[28] - h2[1] * k[4] - h2[5] * k[31];
-    out2[CompactOut ? 11 : 11] += hb2[4] * k[12] - 2.0 * (h2[7] * k[14]) + h2[1] * kh[2];
-    out2[CompactOut ? 12 : 12] += hb2[5] * k[30] + hb2[0] * kh[1] + hb2[2] * kc[0];
-    out2[CompactOut ? 13 : 13] += hb2[5] * k[29] - hb2[2] * k[18];
-    out2[CompactOut ? 14 : 14] += hb2[3] * k[13] - hb2[2] * k[15] - hb2[1] * k[6] + hb2[0] * k[7];
-    out2[CompactOut ? 15 : 15] += hb2[0] * k[0] + hb2[2] * k[3] + hb2[5] * k[28];
-    out2[CompactOut ? 16 : 16] += hb2[3] * k[12] - hb2[2] * k[14];
-    out2[CompactOut ? 17 : 17] += (h2[2] + 3.0 * h2[7] + h2[10] + h2[14]) * k[3] - 2.0 * (hb2[1] * k[4]) + hb2[0] * kh[0];
+    out_0[CompactOut ? 0 : 0] += 3.0 * (h[43] * k[49]) + h[82] * k[90] + 3.0 * (h[17] * kc[4]) + 2.0 * (h[67] * (5.0 * k[49] - k[84])) + 3.0 * (hc[5] * kh[4]) + h[44] * (15.0 * k[13] + k[27] - 12.0 * k[39] + k[69]);
+    out_0[CompactOut ? 1 : 24] += h[43] * k[49] + h[82] * k[88] + h[17] * kc[4] + hc[5] * kh[4] - h[67] * (2.0 * k[82] - kc[3]) + h[44] * (k[25] - 2.0 * k[37] + k[67] + kc[4]);
+    out_0[CompactOut ? 2 : 7] += h[43] * k[47] + h[82] * k[88] - hc[5] * k[6] + h[17] * kh[18] - h[44] * (k[37] - kc[8]) - h[67] * (k[82] - kc[3]);
+    out_0[CompactOut ? 3 : 61] += 3.0 * (h[43] * k[47]) + h[82] * k[86] - 3.0 * (hc[5] * k[6]) + 3.0 * (h[44] * (k[13] - 2.0 * k[37])) + 3.0 * (h[17] * kh[18]) + h[67] * (6.0 * k[47] - k[80]);
+    out_0[CompactOut ? 4 : 27] += hc[5] * k[2] + h[17] * k[13] + (h[43] + 6.0 * h[67]) * k[47] + h[82] * k[86] + h[44] * (3.0 * k[13] + k[25]);
+    out_0[CompactOut ? 5 : 3] += 3.0 * (hc[5] * k[2]) + 3.0 * (h[17] * k[13]) + 3.0 * (h[43] * k[47]) + h[82] * k[88] + h[44] * kc[7] + h[67] * kc[3];
+    out_0[CompactOut ? 6 : 63] += 3.0 * (hc[5] * k[1]) + 9.0 * (h[17] * k[12]) + (3.0 * h[43] + 10.0 * h[67]) * k[46] + h[82] * k[85] + h[44] * (15.0 * k[12] + k[24]);
+    out_0[CompactOut ? 7 : 9] += hc[5] * k[1] + 3.0 * (h[17] * k[12]) + h[43] * k[46] + h[82] * k[87] + h[44] * (3.0 * k[12] + k[26]) + h[67] * kc[2];
+    out_0[CompactOut ? 8 : 60] += 3.0 * (h[43] * k[48]) + h[82] * k[87] + 3.0 * (hc[5] * kh[3]) + 3.0 * (h[17] * kc[1]) - h[67] * (2.0 * k[81] - kc[2]) + h[44] * (k[24] + k[66] + 3.0 * kc[1]);
+    out_0[CompactOut ? 9 : 6] += h[43] * k[48] + h[82] * k[89] + hc[5] * kh[3] + h[17] * kc[1] + 2.0 * (h[67] * (3.0 * k[48] - k[83])) + h[44] * (k[26] + k[68] + 3.0 * kc[1]);
+    out_0[CompactOut ? 10 : 1] += 3.0 * (h[43] * k[48]) + h[82] * k[89] + 3.0 * (hb[21] * kh[17]) + h[67] * (6.0 * k[48] - k[83]);
+    out_0[CompactOut ? 11 : 25] += h[43] * k[48] + h[82] * k[87] + hb[22] * kh[17] - h[67] * (k[81] - kc[2]);
+    out_0[CompactOut ? 12 : 49] += hb[32] * k[48] + hb[17] * kh[17];
+    out_0[CompactOut ? 13 : 84] += hb[32] * k[48] + hb[3] * kh[3] + hb[17] * kc[1];
+    out_0[CompactOut ? 14 : 48] += hb[32] * k[49] + hb[17] * kc[4] + hb[3] * kh[4];
+    out_0[CompactOut ? 15 : 51] += hb[3] * k[2] + hb[17] * k[13] + hb[32] * k[47];
+    out_0[CompactOut ? 16 : 85] += hb[32] * k[47] - hb[3] * k[6] + hb[17] * kh[18];
+    out_0[CompactOut ? 17 : 87] += hb[3] * k[1] + 3.0 * (hb[17] * k[12]) + hb[32] * k[46];
+    out_0[CompactOut ? 18 : 99] += hb[4] * k[1] + 3.0 * (hb[19] * k[12]) + hb[33] * k[46];
+    out_0[CompactOut ? 19 : 90] += hb[33] * k[49] + hb[19] * kc[4] + hb[4] * kh[4];
+    out_0[CompactOut ? 20 : 93] += hb[4] * k[2] + hb[19] * k[13] + hb[33] * k[47];
+    out_0[CompactOut ? 21 : 97] += hb[33] * k[47] - hb[4] * k[6] + hb[19] * kh[18];
+    out_0[CompactOut ? 22 : 96] += hb[33] * k[48] + hb[4] * kh[3] + hb[19] * kc[1];
+    out_0[CompactOut ? 23 : 91] += hb[33] * k[48] + hb[19] * kh[17];
+    out_0[CompactOut ? 24 : 32] += hb[37] * k[48] - hc[19] * k[52] + hc[21] * kh[17] - hb[28] * kh[19];
+    out_0[CompactOut ? 25 : 16] += (hc[21] + hc[23]) * k[12] + hb[37] * k[48] - hb[9] * k[14] - hc[19] * k[52];
+    out_0[CompactOut ? 26 : 70] += (3.0 * hc[21] + hc[23]) * k[12] + hb[37] * k[46] - hb[10] * k[14] - hc[19] * k[50];
+    out_0[CompactOut ? 27 : 82] += (3.0 * hc[22] + hc[24]) * k[12] + hb[38] * k[46] - hb[14] * k[14] - hc[20] * k[50];
+    out_0[CompactOut ? 28 : 40] += (hc[22] + hc[24]) * k[12] + hb[38] * k[48] - hb[13] * k[14] - hc[20] * k[52];
+    out_0[CompactOut ? 29 : 44] += hb[38] * k[48] - hc[20] * k[52] + hc[22] * kh[17] - hb[30] * kh[19];
+    out_0[CompactOut ? 30 : 46] += hc[22] * k[13] + hb[38] * k[47] - hb[30] * k[15] - hc[20] * k[51];
+    out_0[CompactOut ? 31 : 80] += hc[24] * k[13] + hb[38] * k[47] - hb[15] * k[15] - hc[20] * k[51] - hb[6] * k[6] + hb[2] * k[7] + hc[22] * kh[18] - hb[30] * kh[20];
+    out_0[CompactOut ? 32 : 38] += hc[24] * k[13] + hb[38] * k[49] - hb[15] * k[15] - hc[20] * k[53] - hb[6] * k[6] + hb[2] * k[7] + hc[22] * kc[8] - hb[30] * kh[21];
+    out_0[CompactOut ? 33 : 14] += hc[23] * k[13] + hb[37] * k[49] - hb[11] * k[15] - hc[19] * k[53] - hb[5] * k[6] + hb[1] * k[7] + hc[21] * kc[8] - hb[28] * kh[21];
+    out_0[CompactOut ? 34 : 68] += hc[23] * k[13] + hb[37] * k[47] - hb[11] * k[15] - hc[19] * k[51] - hb[5] * k[6] + hb[1] * k[7] + hc[21] * kh[18] - hb[28] * kh[20];
+    out_0[CompactOut ? 35 : 34] += hc[21] * k[13] + hb[37] * k[47] - hb[28] * k[15] - hc[19] * k[51];
+    out_0[CompactOut ? 36 : 29] += hb[23] * k[13] + hc[8] * k[47] - 2.0 * (hc[9] * k[15]) - 2.0 * (h[70] * k[51]) + hc[5] * kh[5] + h[44] * (k[13] + k[25] + k[55]);
+    out_0[CompactOut ? 37 : 5] += 3.0 * (hb[23] * k[13]) + hc[8] * k[49] - 6.0 * (hc[9] * k[15]) - 2.0 * (h[70] * k[53]) + 3.0 * (hc[5] * kh[5]) + h[44] * (k[57] + kc[7]);
+    out_0[CompactOut ? 38 : 11] += hb[23] * k[12] + hc[8] * k[48] - 2.0 * (hc[9] * k[14]) - 2.0 * (h[70] * k[52]) + hc[5] * kh[2] + h[44] * (k[12] + k[26] + k[56]);
+    out_0[CompactOut ? 39 : 65] += 3.0 * (hb[23] * k[12]) + hc[8] * k[46] - 6.0 * (hc[9] * k[14]) - 2.0 * (h[70] * k[50]) + 3.0 * (hc[5] * kh[2]) + h[44] * (3.0 * k[12] + k[24] + k[54]);
+    out_0[CompactOut ? 40 : 64] += 3.0 * (hc[9] * k[3]) + 3.0 * ((h[49] + 2.0 * h[70]) * k[28]) + h[83] * k[70] - 3.0 * (hc[5] * k[4]) - 3.0 * ((h[17] + 2.0 * h[44]) * k[31]) - h[67] * k[75];
+    out_0[CompactOut ? 41 : 10] += hc[9] * k[3] + h[49] * k[28] + h[83] * k[72] - hc[5] * k[4] - h[17] * k[31] - h[67] * k[77] + h[70] * kc[5] - h[44] * (k[31] + k[33]);
+    out_0[CompactOut ? 42 : 26] += h[49] * k[30] + h[83] * k[72] - h[17] * k[33] - h[67] * k[77] + hc[9] * kh[6] - hc[5] * kh[7] + h[70] * kh[23] - h[44] * (k[31] + k[33] - k[63]);
+    out_0[CompactOut ? 43 : 2] += 3.0 * (h[49] * k[30]) + h[83] * k[74] - 3.0 * (h[17] * k[33]) - h[67] * k[79] + 3.0 * (hc[9] * kh[6]) + h[70] * (6.0 * k[30] - k[61]) - 3.0 * (hc[5] * kh[7]) - h[44] * (6.0 * k[33] - k[65]);
+    out_0[CompactOut ? 44 : 8] += h[49] * k[29] + h[83] * k[73] - h[17] * k[32] - h[67] * k[78] - hc[9] * k[18] + hc[5] * k[20] + h[70] * kh[26] - h[44] * (3.0 * k[32] - k[64]);
+    out_0[CompactOut ? 45 : 62] += 3.0 * (h[49] * k[29]) + h[83] * k[71] - 3.0 * (h[17] * k[32]) - h[67] * k[76] - 3.0 * (hc[9] * k[18]) + 3.0 * (hc[5] * k[20]) + h[70] * kh[24] - h[44] * (3.0 * k[32] - k[62]);
+    out_0[CompactOut ? 46 : 28] += (h[49] + 3.0 * h[70]) * k[29] + h[83] * k[71] - hb[22] * k[32] - h[67] * k[76];
+    out_0[CompactOut ? 47 : 4] += 3.0 * ((h[49] + h[70]) * k[29]) + h[83] * k[73] - 3.0 * (hb[21] * k[32]) - h[67] * k[78];
+    out_0[CompactOut ? 48 : 52] += hb[34] * k[29] - hb[17] * k[32];
+    out_0[CompactOut ? 49 : 86] += hb[34] * k[29] - hb[17] * k[32] - hb[27] * k[18] + hb[3] * k[20];
+    out_0[CompactOut ? 50 : 50] += hb[34] * k[30] - hb[17] * k[33] + hb[27] * kh[6] - hb[3] * kh[7];
+    out_0[CompactOut ? 51 : 88] += hb[27] * k[3] + hb[34] * k[28] - hb[3] * k[4] - hb[17] * k[31];
+    out_0[CompactOut ? 52 : 100] += hb[31] * k[3] + hb[36] * k[28] - hb[4] * k[4] - hb[19] * k[31];
+    out_0[CompactOut ? 53 : 92] += hb[36] * k[30] - hb[19] * k[33] + hb[31] * kh[6] - hb[4] * kh[7];
+    out_0[CompactOut ? 54 : 98] += hb[36] * k[29] - hb[19] * k[32] - hb[31] * k[18] + hb[4] * k[20];
+    out_0[CompactOut ? 55 : 94] += hb[36] * k[29] - hb[19] * k[32];
+    out_0[CompactOut ? 56 : 35] += hc[25] * k[29] - 2.0 * (hc[21] * k[32]) + hb[28] * kh[12];
+    out_0[CompactOut ? 57 : 47] += hb[35] * k[29] - 2.0 * (hc[22] * k[32]) + hb[30] * kh[12];
+    out_0[CompactOut ? 58 : 41] += hb[16] * k[3] + hb[35] * k[30] - 2.0 * (hb[6] * k[4]) - 2.0 * (hc[22] * k[33]) + hb[2] * kh[0] + h[22] * kh[14] + h[50] * kh[16];
+    out_0[CompactOut ? 59 : 83] += hb[16] * k[3] + hb[35] * k[28] - 2.0 * (hb[6] * k[4]) - 2.0 * (hc[22] * k[31]) + hb[2] * kh[0] + h[22] * kh[9] + h[50] * kh[10];
+    out_0[CompactOut ? 60 : 71] += hb[12] * k[3] + hc[25] * k[28] - 2.0 * (hb[5] * k[4]) - 2.0 * (hc[21] * k[31]) + hb[1] * kh[0] + h[20] * kh[9] + h[50] * kh[10];
+    out_0[CompactOut ? 61 : 17] += hb[12] * k[3] + hc[25] * k[30] - 2.0 * (hb[5] * k[4]) - 2.0 * (hc[21] * k[33]) + hb[1] * kh[0] + h[20] * kh[14] + h[50] * kh[16];
+    out_0[CompactOut ? 62 : 107] += (h[4] + 2.0 * h[6] + h[10] + 3.0 * h[20] + 6.0 * h[22] + 9.0 * h[26] + 6.0 * h[32] + 3.0 * h[33] + h[36] + 2.0 * h[38] + h[42] + 15.0 * h[50] + 6.0 * h[57] + 12.0 * h[58] + 3.0 * h[61] + 2.0 * h[65] + h[66] + 10.0 * h[76] + h[80] + 2.0 * h[81] + h[87]) * k[3] - 2.0 * (hb[7] * k[4]) + hb[0] * kh[0];
+    out_0[CompactOut ? 63 : 104] += hb[24] * k[13] - hb[8] * k[15] - hb[7] * k[6] + hb[0] * k[7];
+    out_0[CompactOut ? 64 : 53] += hb[18] * k[13] - 2.0 * (hb[27] * k[15]) + hb[3] * kh[5];
+    out_0[CompactOut ? 65 : 95] += hb[20] * k[13] - 2.0 * (hb[31] * k[15]) + hb[4] * kh[5];
+    out_0[CompactOut ? 66 : 101] += hb[20] * k[12] - 2.0 * (hb[31] * k[14]) + hb[4] * kh[2];
+    out_0[CompactOut ? 67 : 89] += hb[18] * k[12] - 2.0 * (hb[27] * k[14]) + hb[3] * kh[2];
+    out_0[CompactOut ? 68 : 106] += hb[24] * k[12] - hb[8] * k[14];
+    out_0[CompactOut ? 69 : 103] += hb[25] * k[29] - hb[8] * k[18];
+    out_0[CompactOut ? 70 : 105] += hb[0] * k[0] + hb[8] * k[3] + hb[25] * k[28];
+    out_0[CompactOut ? 71 : 102] += hb[25] * k[30] + hb[0] * kh[1] + hb[8] * kc[0];
+    out_0[CompactOut ? 72 : 66] += hb[26] * k[30] + hb[39] * k[72] + hb[1] * kh[1] + hb[11] * kc[0] + hc[19] * kh[22] + hb[28] * kh[8];
+    out_0[CompactOut ? 73 : 12] += hb[26] * k[30] + hb[39] * k[74] + hb[1] * kh[1] + hb[11] * kc[0] + 2.0 * (hc[19] * kh[27]) + hb[28] * kh[15];
+    out_0[CompactOut ? 74 : 36] += hb[29] * k[30] + hb[40] * k[74] + hb[2] * kh[1] + hb[15] * kc[0] + 2.0 * (hc[20] * kh[27]) + hb[30] * kh[15];
+    out_0[CompactOut ? 75 : 78] += hb[29] * k[30] + hb[40] * k[72] + hb[2] * kh[1] + hb[15] * kc[0] + hc[20] * kh[22] + hb[30] * kh[8];
+    out_0[CompactOut ? 76 : 39] += hb[2] * k[0] + hb[15] * k[3] + hb[29] * k[28] + hb[40] * k[72] + hb[30] * kh[13] + hc[20] * kc[5];
+    out_0[CompactOut ? 77 : 81] += hb[2] * k[0] + hb[15] * k[3] + (h[21] + h[49] + 6.0 * hc[20]) * k[28] + hb[40] * k[70] + hb[30] * kc[6];
+    out_0[CompactOut ? 78 : 69] += hb[1] * k[0] + hb[11] * k[3] + (h[19] + h[49] + 6.0 * hc[19]) * k[28] + hb[39] * k[70] + hb[28] * kc[6];
+    out_0[CompactOut ? 79 : 15] += hb[1] * k[0] + hb[11] * k[3] + hb[26] * k[28] + hb[39] * k[72] + hb[28] * kh[13] + hc[19] * kc[5];
+    out_0[CompactOut ? 80 : 31] += hb[39] * k[72] + hb[28] * kh[6] + hc[19] * kh[23];
+    out_0[CompactOut ? 81 : 30] += hb[39] * k[73] + hc[19] * kh[25] + hb[28] * kh[11];
+    out_0[CompactOut ? 82 : 33] += hb[28] * k[10] + 3.0 * (hc[19] * k[29]) + hb[39] * k[71];
+    out_0[CompactOut ? 83 : 67] += hb[26] * k[29] + hb[39] * k[71] - hb[10] * k[18] + hc[19] * kh[24];
+    out_0[CompactOut ? 84 : 13] += hb[26] * k[29] + hb[39] * k[73] - hb[9] * k[18] + hc[19] * kh[26];
+    out_0[CompactOut ? 85 : 37] += hb[29] * k[29] + hb[40] * k[73] - hb[13] * k[18] + hc[20] * kh[26];
+    out_0[CompactOut ? 86 : 79] += hb[29] * k[29] + hb[40] * k[71] - hb[14] * k[18] + hc[20] * kh[24];
+    out_0[CompactOut ? 87 : 45] += hb[30] * k[10] + 3.0 * (hc[20] * k[29]) + hb[40] * k[71];
+    out_0[CompactOut ? 88 : 42] += hb[40] * k[73] + hc[20] * kh[25] + hb[30] * kh[11];
+    out_0[CompactOut ? 89 : 43] += hb[40] * k[72] + hb[30] * kh[6] + hc[20] * kh[23];
+    out_1[CompactOut ? 0 : 0] += h[99] * k[49] + h[93] * kc[4] + h[89] * kh[4];
+    out_1[CompactOut ? 1 : 1] += h[99] * k[48] + h[93] * kh[17];
+    out_1[CompactOut ? 2 : 2] += h[100] * k[30] - h[93] * k[33] + h[95] * kh[6] - h[89] * kh[7];
+    out_1[CompactOut ? 3 : 3] += h[89] * k[2] + h[93] * k[13] + h[99] * k[47];
+    out_1[CompactOut ? 4 : 4] += h[100] * k[29] - h[93] * k[32];
+    out_1[CompactOut ? 5 : 5] += hb[45] * k[13] - 2.0 * (h[95] * k[15]) + h[89] * kh[5];
+    out_1[CompactOut ? 6 : 6] += h[99] * k[48] + h[89] * kh[3] + h[93] * kc[1];
+    out_1[CompactOut ? 7 : 7] += h[99] * k[47] - h[89] * k[6] + h[93] * kh[18];
+    out_1[CompactOut ? 8 : 8] += h[100] * k[29] - h[93] * k[32] - h[95] * k[18] + h[89] * k[20];
+    out_1[CompactOut ? 9 : 9] += h[89] * k[1] + 3.0 * (h[93] * k[12]) + h[99] * k[46];
+    out_1[CompactOut ? 10 : 10] += h[95] * k[3] + h[100] * k[28] - h[89] * k[4] - h[93] * k[31];
+    out_1[CompactOut ? 11 : 11] += hb[45] * k[12] - 2.0 * (h[95] * k[14]) + h[89] * kh[2];
+    out_1[CompactOut ? 12 : 12] += hb[46] * k[30] + hb[41] * kh[1] + hb[43] * kc[0];
+    out_1[CompactOut ? 13 : 13] += hb[46] * k[29] - hb[43] * k[18];
+    out_1[CompactOut ? 14 : 14] += hb[44] * k[13] - hb[43] * k[15] - hb[42] * k[6] + hb[41] * k[7];
+    out_1[CompactOut ? 15 : 15] += hb[41] * k[0] + hb[43] * k[3] + hb[46] * k[28];
+    out_1[CompactOut ? 16 : 16] += hb[44] * k[12] - hb[43] * k[14];
+    out_1[CompactOut ? 17 : 17] += (h[90] + 3.0 * h[95] + h[98] + h[102]) * k[3] - 2.0 * (hb[42] * k[4]) + hb[41] * kh[0];
 }
 
 static inline void eval_ket_simd_pair_2120_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd inv_eta  = kp.inv_zeta;
@@ -6541,7 +4563,7 @@ static inline void eval_ket_simd_pair_2120_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[91];
     k[0] = sigma_k;
     k[1] = k[0] * PQy;
@@ -6634,381 +4656,23 @@ static inline void eval_ket_simd_pair_2120_s0(
     k[88] = k[72] * PQx;
     k[89] = k[73] * PQx;
     k[90] = k[74] * PQx;
-    PhmdSimd h1[88] = {};
-    PhmdSimd h2[15] = {};
+    PhmdSimd h[103] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const double PBz      = PAz - rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[6];
-      boys_func_maybe_lr_phmd(T, rho, 5, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[6];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-        fac *= n2r; rF[5] = fac * F[5];
-      }
-      PhmdSimd pqzp[6];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      pqzp[5] = pqzp[4] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = sigma_b*sigma_b*sigma_b;
-      const double b3 = PBz;
-      const double b4 = PBz*sigma_b;
-      const double b5 = PBz*sigma_b*sigma_b;
-      const double b6 = PAz*sigma_b;
-      const double b7 = PAz*sigma_b*sigma_b;
-      const double b8 = PAz*PBz*sigma_b;
-      const double b9 = PAz*PAz*sigma_b;
-      const double b10 = PAz*PAz*PBz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s1_50 = pf_1 * rF[5];
-      const PhmdSimd s1_51 = pf_1 * rF[5] * PQz;
-      const PhmdSimd s1_52 = pf_1 * rF[5] * pqzp[2];
-      const PhmdSimd s1_53 = pf_1 * rF[5] * pqzp[3];
-      const PhmdSimd s1_54 = pf_1 * rF[5] * pqzp[4];
-      const PhmdSimd s1_55 = pf_1 * rF[5] * pqzp[5];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      const PhmdSimd s2_30 = pf_2 * rF[3];
-      const PhmdSimd s2_31 = pf_2 * rF[3] * PQz;
-      const PhmdSimd s2_32 = pf_2 * rF[3] * pqzp[2];
-      const PhmdSimd s2_33 = pf_2 * rF[3] * pqzp[3];
-      h1[0] += s1_00 * b4;
-      h1[1] += s1_00 * b6;
-      h1[2] += s1_00 * b10;
-      h1[3] += s1_10 * b1;
-      h1[4] += s1_10 * b4;
-      h1[5] += s1_10 * b5;
-      h1[6] += s1_10 * b6;
-      h1[7] += s1_10 * b7;
-      h1[8] += s1_10 * b8;
-      h1[9] += s1_10 * b9;
-      h1[10] += s1_10 * b10;
-      h1[11] += s1_11 * b1;
-      h1[12] += s1_11 * b4;
-      h1[13] += s1_11 * b6;
-      h1[14] += s1_11 * b8;
-      h1[15] += s1_11 * b9;
-      h1[16] += s1_11 * b10;
-      h1[17] += s1_20 * b1;
-      h1[18] += s1_20 * b2;
-      h1[19] += s1_20 * b4;
-      h1[20] += s1_20 * b5;
-      h1[21] += s1_20 * b6;
-      h1[22] += s1_20 * b7;
-      h1[23] += s1_20 * b8;
-      h1[24] += s1_20 * b9;
-      h1[25] += s1_20 * b10;
-      h1[26] += s1_21 * b1;
-      h1[27] += s1_21 * b2;
-      h1[28] += s1_21 * b4;
-      h1[29] += s1_21 * b5;
-      h1[30] += s1_21 * b6;
-      h1[31] += s1_21 * b7;
-      h1[32] += s1_21 * b8;
-      h1[33] += s1_21 * b9;
-      h1[34] += s1_21 * b10;
-      h1[35] += s1_22 * b1;
-      h1[36] += s1_22 * b4;
-      h1[37] += s1_22 * b5;
-      h1[38] += s1_22 * b6;
-      h1[39] += s1_22 * b7;
-      h1[40] += s1_22 * b8;
-      h1[41] += s1_22 * b9;
-      h1[42] += s1_22 * b10;
-      h1[43] += s1_30 * b1;
-      h1[44] += s1_30 * b2;
-      h1[45] += s1_30 * b5;
-      h1[46] += s1_30 * b7;
-      h1[47] += s1_30 * b8;
-      h1[48] += s1_30 * b9;
-      h1[49] += s1_31 * b1;
-      h1[50] += s1_31 * b2;
-      h1[51] += s1_31 * b5;
-      h1[52] += s1_31 * b7;
-      h1[53] += s1_31 * b8;
-      h1[54] += s1_31 * b9;
-      h1[55] += s1_32 * b1;
-      h1[56] += s1_32 * b2;
-      h1[57] += s1_32 * b5;
-      h1[58] += s1_32 * b7;
-      h1[59] += s1_32 * b8;
-      h1[60] += s1_32 * b9;
-      h1[61] += s1_33 * b1;
-      h1[62] += s1_33 * b2;
-      h1[63] += s1_33 * b5;
-      h1[64] += s1_33 * b7;
-      h1[65] += s1_33 * b8;
-      h1[66] += s1_33 * b9;
-      h1[67] += s1_40 * b2;
-      h1[68] += s1_40 * b5;
-      h1[69] += s1_40 * b7;
-      h1[70] += s1_41 * b2;
-      h1[71] += s1_41 * b5;
-      h1[72] += s1_41 * b7;
-      h1[73] += s1_42 * b2;
-      h1[74] += s1_42 * b5;
-      h1[75] += s1_42 * b7;
-      h1[76] += s1_43 * b2;
-      h1[77] += s1_43 * b5;
-      h1[78] += s1_43 * b7;
-      h1[79] += s1_44 * b2;
-      h1[80] += s1_44 * b5;
-      h1[81] += s1_44 * b7;
-      h1[82] += s1_50 * b2;
-      h1[83] += s1_51 * b2;
-      h1[84] += s1_52 * b2;
-      h1[85] += s1_53 * b2;
-      h1[86] += s1_54 * b2;
-      h1[87] += s1_55 * b2;
-      h2[0] += s2_00 * b3;
-      h2[1] += s2_10 * b0;
-      h2[2] += s2_10 * b3;
-      h2[3] += s2_11 * b0;
-      h2[4] += s2_11 * b3;
-      h2[5] += s2_20 * b0;
-      h2[6] += s2_20 * b3;
-      h2[7] += s2_21 * b0;
-      h2[8] += s2_21 * b3;
-      h2[9] += s2_22 * b0;
-      h2[10] += s2_22 * b3;
-      h2[11] += s2_30 * b0;
-      h2[12] += s2_31 * b0;
-      h2[13] += s2_32 * b0;
-      h2[14] += s2_33 * b0;
+      stage1_bra_step_pair_2120_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_2120_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-PHMD_NOINLINE static void eval_bra_simd_pair_2120_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd PBz      = PAz - rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[6];
-    boys_func_maybe_lr_phmd(T, rho, 5, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[6];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-      fac *= n2r; rF[5] = fac * F[5];
-    }
-    PhmdSimd pqzp[6];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    pqzp[5] = pqzp[4] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b3 = PBz;
-    const PhmdSimd b4 = PBz*sigma_b;
-    const PhmdSimd b5 = PBz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PAz*sigma_b;
-    const PhmdSimd b7 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b8 = PAz*PBz*sigma_b;
-    const PhmdSimd b9 = PAz*PAz*sigma_b;
-    const PhmdSimd b10 = PAz*PAz*PBz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s1_50 = pf_1 * rF[5];
-    const PhmdSimd s1_51 = pf_1 * rF[5] * PQz;
-    const PhmdSimd s1_52 = pf_1 * rF[5] * pqzp[2];
-    const PhmdSimd s1_53 = pf_1 * rF[5] * pqzp[3];
-    const PhmdSimd s1_54 = pf_1 * rF[5] * pqzp[4];
-    const PhmdSimd s1_55 = pf_1 * rF[5] * pqzp[5];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    const PhmdSimd s2_30 = pf_2 * rF[3];
-    const PhmdSimd s2_31 = pf_2 * rF[3] * PQz;
-    const PhmdSimd s2_32 = pf_2 * rF[3] * pqzp[2];
-    const PhmdSimd s2_33 = pf_2 * rF[3] * pqzp[3];
-    vh1[0] += s1_00 * b4;
-    vh1[1] += s1_00 * b6;
-    vh1[2] += s1_00 * b10;
-    vh1[3] += s1_10 * b1;
-    vh1[4] += s1_10 * b4;
-    vh1[5] += s1_10 * b5;
-    vh1[6] += s1_10 * b6;
-    vh1[7] += s1_10 * b7;
-    vh1[8] += s1_10 * b8;
-    vh1[9] += s1_10 * b9;
-    vh1[10] += s1_10 * b10;
-    vh1[11] += s1_11 * b1;
-    vh1[12] += s1_11 * b4;
-    vh1[13] += s1_11 * b6;
-    vh1[14] += s1_11 * b8;
-    vh1[15] += s1_11 * b9;
-    vh1[16] += s1_11 * b10;
-    vh1[17] += s1_20 * b1;
-    vh1[18] += s1_20 * b2;
-    vh1[19] += s1_20 * b4;
-    vh1[20] += s1_20 * b5;
-    vh1[21] += s1_20 * b6;
-    vh1[22] += s1_20 * b7;
-    vh1[23] += s1_20 * b8;
-    vh1[24] += s1_20 * b9;
-    vh1[25] += s1_20 * b10;
-    vh1[26] += s1_21 * b1;
-    vh1[27] += s1_21 * b2;
-    vh1[28] += s1_21 * b4;
-    vh1[29] += s1_21 * b5;
-    vh1[30] += s1_21 * b6;
-    vh1[31] += s1_21 * b7;
-    vh1[32] += s1_21 * b8;
-    vh1[33] += s1_21 * b9;
-    vh1[34] += s1_21 * b10;
-    vh1[35] += s1_22 * b1;
-    vh1[36] += s1_22 * b4;
-    vh1[37] += s1_22 * b5;
-    vh1[38] += s1_22 * b6;
-    vh1[39] += s1_22 * b7;
-    vh1[40] += s1_22 * b8;
-    vh1[41] += s1_22 * b9;
-    vh1[42] += s1_22 * b10;
-    vh1[43] += s1_30 * b1;
-    vh1[44] += s1_30 * b2;
-    vh1[45] += s1_30 * b5;
-    vh1[46] += s1_30 * b7;
-    vh1[47] += s1_30 * b8;
-    vh1[48] += s1_30 * b9;
-    vh1[49] += s1_31 * b1;
-    vh1[50] += s1_31 * b2;
-    vh1[51] += s1_31 * b5;
-    vh1[52] += s1_31 * b7;
-    vh1[53] += s1_31 * b8;
-    vh1[54] += s1_31 * b9;
-    vh1[55] += s1_32 * b1;
-    vh1[56] += s1_32 * b2;
-    vh1[57] += s1_32 * b5;
-    vh1[58] += s1_32 * b7;
-    vh1[59] += s1_32 * b8;
-    vh1[60] += s1_32 * b9;
-    vh1[61] += s1_33 * b1;
-    vh1[62] += s1_33 * b2;
-    vh1[63] += s1_33 * b5;
-    vh1[64] += s1_33 * b7;
-    vh1[65] += s1_33 * b8;
-    vh1[66] += s1_33 * b9;
-    vh1[67] += s1_40 * b2;
-    vh1[68] += s1_40 * b5;
-    vh1[69] += s1_40 * b7;
-    vh1[70] += s1_41 * b2;
-    vh1[71] += s1_41 * b5;
-    vh1[72] += s1_41 * b7;
-    vh1[73] += s1_42 * b2;
-    vh1[74] += s1_42 * b5;
-    vh1[75] += s1_42 * b7;
-    vh1[76] += s1_43 * b2;
-    vh1[77] += s1_43 * b5;
-    vh1[78] += s1_43 * b7;
-    vh1[79] += s1_44 * b2;
-    vh1[80] += s1_44 * b5;
-    vh1[81] += s1_44 * b7;
-    vh1[82] += s1_50 * b2;
-    vh1[83] += s1_51 * b2;
-    vh1[84] += s1_52 * b2;
-    vh1[85] += s1_53 * b2;
-    vh1[86] += s1_54 * b2;
-    vh1[87] += s1_55 * b2;
-    vh2[0] += s2_00 * b3;
-    vh2[1] += s2_10 * b0;
-    vh2[2] += s2_10 * b3;
-    vh2[3] += s2_11 * b0;
-    vh2[4] += s2_11 * b3;
-    vh2[5] += s2_20 * b0;
-    vh2[6] += s2_20 * b3;
-    vh2[7] += s2_21 * b0;
-    vh2[8] += s2_21 * b3;
-    vh2[9] += s2_22 * b0;
-    vh2[10] += s2_22 * b3;
-    vh2[11] += s2_30 * b0;
-    vh2[12] += s2_31 * b0;
-    vh2[13] += s2_32 * b0;
-    vh2[14] += s2_33 * b0;
+    stage2_eri_pair_2120_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2120_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 108; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 18; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 108; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 18; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -7021,21 +4685,21 @@ void compute_eri_pair_2120_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[90] = {};
-      PhmdSimd v_out2[18] = {};
+      PhmdSimd v_out_0[90] = {};
+      PhmdSimd v_out_1[18] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2120_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      static constexpr int kRepMap1[90] = {0, 24, 7, 61, 27, 3, 63, 9, 60, 6, 1, 25, 49, 84, 48, 51, 85, 87, 99, 90, 93, 97, 96, 91, 32, 16, 70, 82, 40, 44, 46, 80, 38, 14, 68, 34, 29, 5, 11, 65, 64, 10, 26, 2, 8, 62, 28, 4, 52, 86, 50, 88, 100, 92, 98, 94, 35, 47, 41, 83, 71, 17, 107, 104, 53, 95, 101, 89, 106, 103, 105, 102, 66, 12, 36, 78, 39, 81, 69, 15, 31, 30, 33, 67, 13, 37, 79, 45, 42, 43};
-      hsum_phmd_to_scalar_add(v_out1, 90, kRepMap1, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 18, nullptr, result_rotated_2);
+      static constexpr int kRepMap_0[90] = {0, 24, 7, 61, 27, 3, 63, 9, 60, 6, 1, 25, 49, 84, 48, 51, 85, 87, 99, 90, 93, 97, 96, 91, 32, 16, 70, 82, 40, 44, 46, 80, 38, 14, 68, 34, 29, 5, 11, 65, 64, 10, 26, 2, 8, 62, 28, 4, 52, 86, 50, 88, 100, 92, 98, 94, 35, 47, 41, 83, 71, 17, 107, 104, 53, 95, 101, 89, 106, 103, 105, 102, 66, 12, 36, 78, 39, 81, 69, 15, 31, 30, 33, 67, 13, 37, 79, 45, 42, 43};
+      hsum_phmd_to_scalar_add(v_out_0, 90, kRepMap_0, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 18, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
@@ -7046,7 +4710,7 @@ void compute_eri_pair_2120_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[91];
       k[0] = sigma_k;
       k[1] = k[0] * PQy;
@@ -7139,318 +4803,329 @@ void compute_eri_pair_2120_s0_ph(
       k[88] = k[72] * PQx;
       k[89] = k[73] * PQx;
       k[90] = k[74] * PQx;
-      double h1[88] = {};
-      double h2[15] = {};
+      double h[103] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[88] = {};
-        PhmdSimd vh2[15] = {};
+        PhmdSimd vh[103] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2120_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2120_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 88, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 15, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 103, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[6];
-        boys_func_maybe_lr(T, rho, 5, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[6];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-          fac *= n2r; rF[5] = fac * F[5];
-        }
-        double pqzp[6];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        pqzp[5] = pqzp[4] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = sigma_b*sigma_b*sigma_b;
-        const double b3 = PBz;
-        const double b4 = PBz*sigma_b;
-        const double b5 = PBz*sigma_b*sigma_b;
-        const double b6 = PAz*sigma_b;
-        const double b7 = PAz*sigma_b*sigma_b;
-        const double b8 = PAz*PBz*sigma_b;
-        const double b9 = PAz*PAz*sigma_b;
-        const double b10 = PAz*PAz*PBz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s1_50 = pf_1 * rF[5];
-        const double s1_51 = pf_1 * rF[5] * PQz;
-        const double s1_52 = pf_1 * rF[5] * pqzp[2];
-        const double s1_53 = pf_1 * rF[5] * pqzp[3];
-        const double s1_54 = pf_1 * rF[5] * pqzp[4];
-        const double s1_55 = pf_1 * rF[5] * pqzp[5];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        const double s2_30 = pf_2 * rF[3];
-        const double s2_31 = pf_2 * rF[3] * PQz;
-        const double s2_32 = pf_2 * rF[3] * pqzp[2];
-        const double s2_33 = pf_2 * rF[3] * pqzp[3];
-        h1[0] += s1_00 * b4;
-        h1[1] += s1_00 * b6;
-        h1[2] += s1_00 * b10;
-        h1[3] += s1_10 * b1;
-        h1[4] += s1_10 * b4;
-        h1[5] += s1_10 * b5;
-        h1[6] += s1_10 * b6;
-        h1[7] += s1_10 * b7;
-        h1[8] += s1_10 * b8;
-        h1[9] += s1_10 * b9;
-        h1[10] += s1_10 * b10;
-        h1[11] += s1_11 * b1;
-        h1[12] += s1_11 * b4;
-        h1[13] += s1_11 * b6;
-        h1[14] += s1_11 * b8;
-        h1[15] += s1_11 * b9;
-        h1[16] += s1_11 * b10;
-        h1[17] += s1_20 * b1;
-        h1[18] += s1_20 * b2;
-        h1[19] += s1_20 * b4;
-        h1[20] += s1_20 * b5;
-        h1[21] += s1_20 * b6;
-        h1[22] += s1_20 * b7;
-        h1[23] += s1_20 * b8;
-        h1[24] += s1_20 * b9;
-        h1[25] += s1_20 * b10;
-        h1[26] += s1_21 * b1;
-        h1[27] += s1_21 * b2;
-        h1[28] += s1_21 * b4;
-        h1[29] += s1_21 * b5;
-        h1[30] += s1_21 * b6;
-        h1[31] += s1_21 * b7;
-        h1[32] += s1_21 * b8;
-        h1[33] += s1_21 * b9;
-        h1[34] += s1_21 * b10;
-        h1[35] += s1_22 * b1;
-        h1[36] += s1_22 * b4;
-        h1[37] += s1_22 * b5;
-        h1[38] += s1_22 * b6;
-        h1[39] += s1_22 * b7;
-        h1[40] += s1_22 * b8;
-        h1[41] += s1_22 * b9;
-        h1[42] += s1_22 * b10;
-        h1[43] += s1_30 * b1;
-        h1[44] += s1_30 * b2;
-        h1[45] += s1_30 * b5;
-        h1[46] += s1_30 * b7;
-        h1[47] += s1_30 * b8;
-        h1[48] += s1_30 * b9;
-        h1[49] += s1_31 * b1;
-        h1[50] += s1_31 * b2;
-        h1[51] += s1_31 * b5;
-        h1[52] += s1_31 * b7;
-        h1[53] += s1_31 * b8;
-        h1[54] += s1_31 * b9;
-        h1[55] += s1_32 * b1;
-        h1[56] += s1_32 * b2;
-        h1[57] += s1_32 * b5;
-        h1[58] += s1_32 * b7;
-        h1[59] += s1_32 * b8;
-        h1[60] += s1_32 * b9;
-        h1[61] += s1_33 * b1;
-        h1[62] += s1_33 * b2;
-        h1[63] += s1_33 * b5;
-        h1[64] += s1_33 * b7;
-        h1[65] += s1_33 * b8;
-        h1[66] += s1_33 * b9;
-        h1[67] += s1_40 * b2;
-        h1[68] += s1_40 * b5;
-        h1[69] += s1_40 * b7;
-        h1[70] += s1_41 * b2;
-        h1[71] += s1_41 * b5;
-        h1[72] += s1_41 * b7;
-        h1[73] += s1_42 * b2;
-        h1[74] += s1_42 * b5;
-        h1[75] += s1_42 * b7;
-        h1[76] += s1_43 * b2;
-        h1[77] += s1_43 * b5;
-        h1[78] += s1_43 * b7;
-        h1[79] += s1_44 * b2;
-        h1[80] += s1_44 * b5;
-        h1[81] += s1_44 * b7;
-        h1[82] += s1_50 * b2;
-        h1[83] += s1_51 * b2;
-        h1[84] += s1_52 * b2;
-        h1[85] += s1_53 * b2;
-        h1[86] += s1_54 * b2;
-        h1[87] += s1_55 * b2;
-        h2[0] += s2_00 * b3;
-        h2[1] += s2_10 * b0;
-        h2[2] += s2_10 * b3;
-        h2[3] += s2_11 * b0;
-        h2[4] += s2_11 * b3;
-        h2[5] += s2_20 * b0;
-        h2[6] += s2_20 * b3;
-        h2[7] += s2_21 * b0;
-        h2[8] += s2_21 * b3;
-        h2[9] += s2_22 * b0;
-        h2[10] += s2_22 * b3;
-        h2[11] += s2_30 * b0;
-        h2[12] += s2_31 * b0;
-        h2[13] += s2_32 * b0;
-        h2[14] += s2_33 * b0;
+        stage1_bra_step_pair_2120_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_2120_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2120_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 
-    result_rotated_1[18] = result_rotated_1[6];
-    result_rotated_1[19] = result_rotated_1[7];
-    result_rotated_1[20] = result_rotated_1[8];
-    result_rotated_1[21] = result_rotated_1[9];
-    result_rotated_1[22] = result_rotated_1[10];
-    result_rotated_1[23] = result_rotated_1[11];
-    result_rotated_1[54] = result_rotated_1[24];
-    result_rotated_1[55] = result_rotated_1[25];
-    result_rotated_1[56] = result_rotated_1[26];
-    result_rotated_1[57] = result_rotated_1[27];
-    result_rotated_1[58] = result_rotated_1[28];
-    result_rotated_1[59] = result_rotated_1[29];
-    result_rotated_1[72] = result_rotated_1[42];
-    result_rotated_1[73] = result_rotated_1[43];
-    result_rotated_1[74] = result_rotated_1[44];
-    result_rotated_1[75] = result_rotated_1[45];
-    result_rotated_1[76] = result_rotated_1[46];
-    result_rotated_1[77] = result_rotated_1[47];
+    out_0[18] = out_0[6];
+    out_0[19] = out_0[7];
+    out_0[20] = out_0[8];
+    out_0[21] = out_0[9];
+    out_0[22] = out_0[10];
+    out_0[23] = out_0[11];
+    out_0[54] = out_0[24];
+    out_0[55] = out_0[25];
+    out_0[56] = out_0[26];
+    out_0[57] = out_0[27];
+    out_0[58] = out_0[28];
+    out_0[59] = out_0[29];
+    out_0[72] = out_0[42];
+    out_0[73] = out_0[43];
+    out_0[74] = out_0[44];
+    out_0[75] = out_0[45];
+    out_0[76] = out_0[46];
+    out_0[77] = out_0[47];
 }
 
 // Batched (21|20) + (21|00) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_2120_s2(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_2120_s2(
+    const BraPair& bp,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, const KetVal& ket_pf_1, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[31];
-    hc1[0] = h1[17] + h1[55];
-    hc1[1] = h1[44] + h1[73];
-    hc1[2] = h1[44] + h1[51];
-    hc1[3] = h1[52] + h1[73];
-    hc1[4] = 3.0 * h1[70] + h1[85];
-    hc1[5] = h1[3] + h1[18];
-    hc1[6] = h1[26] + 3.0 * h1[50];
-    hc1[7] = h1[46] + h1[75];
-    hc1[8] = h1[67] + h1[84];
-    hc1[9] = h1[26] + h1[50];
-    hc1[10] = h1[22] + h1[58];
-    hc1[11] = 3.0 * h1[26] + h1[76];
-    hc1[12] = h1[11] + h1[27];
-    hc1[13] = h1[31] + h1[56];
-    hc1[14] = h1[45] + h1[74];
-    hc1[15] = h1[1] + h1[7];
-    hc1[16] = h1[23] + h1[59];
-    hc1[17] = h1[24] + 2.0 * h1[78];
-    hc1[18] = h1[29] + h1[35];
-    hc1[19] = h1[45] + h1[70];
-    hc1[20] = h1[46] + h1[70];
-    hc1[21] = h1[51] + hc1[1];
-    hc1[22] = h1[52] + hc1[1];
-    hc1[23] = h1[28] + hc1[0];
-    hc1[24] = h1[30] + hc1[0];
-    hc1[25] = hc1[4] + hc1[14];
-    hc1[26] = h1[32] + hc1[10];
-    hc1[27] = h1[53] + hc1[7];
-    hc1[28] = h1[60] + 6.0 * hc1[3];
-    hc1[29] = h1[77] + 3.0 * hc1[2];
-    hc1[30] = hc1[5] + hc1[18];
-    Real hb1[41];
-    hb1[0] = h1[0] + h1[2] + h1[5] + 2.0 * h1[14] + h1[15] + h1[37] + 2.0 * h1[39] + h1[62] + 3.0 * hc1[12] + 2.0 * hc1[15];
-    hb1[1] = h1[0] + h1[5] + hc1[12];
-    hb1[2] = hc1[12] + hc1[15];
-    hb1[3] = h1[8] + h1[29] + hc1[5] + hc1[13];
-    hb1[4] = h1[9] + 2.0 * h1[31] + h1[56] + hc1[5];
-    hb1[5] = h1[12] + h1[56] + hc1[30];
-    hb1[6] = h1[13] + h1[35] + hc1[5] + hc1[13];
-    hb1[7] = 2.0 * h1[8] + h1[9] + h1[12] + 2.0 * h1[13] + h1[16] + 2.0 * h1[40] + h1[41] + h1[63] + 2.0 * h1[64] + h1[79] + 6.0 * hc1[13] + 3.0 * hc1[30];
-    hb1[8] = h1[4] + 2.0 * h1[6] + h1[10] + h1[20] + h1[33] + h1[57] + h1[76] + 3.0 * hc1[9] + 2.0 * hc1[26];
-    hb1[9] = h1[4] + h1[20] + hc1[9];
-    hb1[10] = h1[4] + 3.0 * h1[20] + hc1[6];
-    hb1[11] = h1[4] + h1[26];
-    hb1[12] = h1[4] + h1[36] + h1[57] + h1[61] + hc1[11];
-    hb1[13] = h1[6] + h1[22] + hc1[9];
-    hb1[14] = h1[6] + 3.0 * h1[22] + hc1[6];
-    hb1[15] = h1[6] + h1[26];
-    hb1[16] = h1[6] + h1[38] + h1[58] + h1[61] + hc1[11];
-    hb1[17] = h1[17] + h1[23] + h1[52] + hc1[21];
-    hb1[18] = 3.0 * h1[52] + 6.0 * h1[73] + h1[78] + h1[86] + hc1[0] + hc1[16] + hc1[29];
-    hb1[19] = h1[17] + h1[24] + 2.0 * h1[52] + hc1[1];
-    hb1[20] = 3.0 * h1[44] + h1[86] + hc1[0] + hc1[17] + hc1[28];
-    hb1[21] = h1[17] + h1[44];
-    hb1[22] = h1[17] + 3.0 * h1[44];
-    hb1[23] = h1[73] + hc1[0];
-    hb1[24] = h1[28] + 2.0 * h1[30] + h1[34] + h1[86] + 3.0 * hc1[0] + 2.0 * hc1[16] + hc1[17] + hc1[28] + hc1[29];
-    hb1[25] = h1[19] + 2.0 * h1[21] + h1[25] + 3.0 * h1[49] + h1[54] + hc1[25] + 2.0 * hc1[27];
-    hb1[26] = h1[19] + h1[49];
-    hb1[27] = h1[20] + h1[57] + h1[76] + hc1[6] + hc1[26];
-    hb1[28] = h1[20] + h1[50];
-    hb1[29] = h1[21] + h1[49];
-    hb1[30] = h1[22] + h1[50];
-    hb1[31] = h1[33] + h1[76] + hc1[6] + 2.0 * hc1[10];
-    hb1[32] = h1[43] + h1[47] + h1[71] + h1[72] + hc1[8];
-    hb1[33] = h1[43] + h1[48] + 2.0 * h1[72] + hc1[8];
-    hb1[34] = h1[49] + hc1[25] + hc1[27];
-    hb1[35] = hc1[4] + hc1[7];
-    hb1[36] = h1[49] + h1[54] + hc1[4] + 2.0 * hc1[7];
-    hb1[37] = h1[71] + hc1[8];
-    hb1[38] = h1[72] + hc1[8];
-    hb1[39] = h1[68] + h1[83];
-    hb1[40] = h1[69] + h1[83];
-    Real hc2[3];
-    hc2[0] = h2[8] + h2[14];
-    hc2[1] = h2[3] + h2[11];
-    hc2[2] = h2[1] + h2[5];
-    Real hb2[6];
-    hb2[0] = h2[0] + h2[4] + hc2[0];
-    hb2[1] = hc2[0] + hc2[2];
-    hb2[2] = h2[6] + h2[15] + h2[16] + h2[21] + hc2[1];
-    hb2[3] = h2[7] + 2.0 * h2[16] + h2[21] + hc2[1];
-    hb2[4] = h2[12] + h2[20];
-    hb2[5] = h2[13] + h2[20];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[6];
+    boys_func_maybe_lr_t<Real>(T, rho, 5, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    Real rF[6];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+      fac *= n2r; rF[5] = fac * F[5];
+    }
+    Real pqzp[6];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    pqzp[5] = pqzp[4] * PQz;
+    const BraVal b0 = sigma_b*sigma_b;
+    const BraVal b1 = sigma_b*sigma_b*sigma_b;
+    const BraVal b2 = PBz*sigma_b;
+    const BraVal b3 = PBz*sigma_b*sigma_b;
+    const BraVal b4 = PAz*sigma_b;
+    const BraVal b5 = PAz*sigma_b*sigma_b;
+    const BraVal b6 = PAz*PBz*sigma_b;
+    const BraVal b7 = PAz*PAz*sigma_b;
+    const BraVal b8 = PAz*PAz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    h[0] += s0_00 * b2;
+    h[1] += s0_00 * b4;
+    h[2] += s0_00 * b8;
+    h[3] += s0_10 * b0;
+    h[4] += s0_10 * b2;
+    h[5] += s0_10 * b3;
+    h[6] += s0_10 * b4;
+    h[7] += s0_10 * b5;
+    h[8] += s0_10 * b6;
+    h[9] += s0_10 * b7;
+    h[10] += s0_10 * b8;
+    h[11] += s0_11 * b0;
+    h[12] += s0_11 * b2;
+    h[13] += s0_11 * b4;
+    h[14] += s0_11 * b6;
+    h[15] += s0_11 * b7;
+    h[16] += s0_11 * b8;
+    h[17] += s0_20 * b0;
+    h[18] += s0_20 * b1;
+    h[19] += s0_20 * b2;
+    h[20] += s0_20 * b3;
+    h[21] += s0_20 * b4;
+    h[22] += s0_20 * b5;
+    h[23] += s0_20 * b6;
+    h[24] += s0_20 * b7;
+    h[25] += s0_20 * b8;
+    h[26] += s0_21 * b0;
+    h[27] += s0_21 * b1;
+    h[28] += s0_21 * b2;
+    h[29] += s0_21 * b3;
+    h[30] += s0_21 * b4;
+    h[31] += s0_21 * b5;
+    h[32] += s0_21 * b6;
+    h[33] += s0_21 * b7;
+    h[34] += s0_21 * b8;
+    h[35] += s0_22 * b0;
+    h[36] += s0_22 * b2;
+    h[37] += s0_22 * b3;
+    h[38] += s0_22 * b4;
+    h[39] += s0_22 * b5;
+    h[40] += s0_22 * b6;
+    h[41] += s0_22 * b7;
+    h[42] += s0_22 * b8;
+    h[43] += s0_30 * b0;
+    h[44] += s0_30 * b1;
+    h[45] += s0_30 * b3;
+    h[46] += s0_30 * b5;
+    h[47] += s0_30 * b6;
+    h[48] += s0_30 * b7;
+    h[49] += s0_31 * b0;
+    h[50] += s0_31 * b1;
+    h[51] += s0_31 * b3;
+    h[52] += s0_31 * b5;
+    h[53] += s0_31 * b6;
+    h[54] += s0_31 * b7;
+    h[55] += s0_32 * b0;
+    h[56] += s0_32 * b1;
+    h[57] += s0_32 * b3;
+    h[58] += s0_32 * b5;
+    h[59] += s0_32 * b6;
+    h[60] += s0_32 * b7;
+    h[61] += s0_33 * b0;
+    h[62] += s0_33 * b1;
+    h[63] += s0_33 * b3;
+    h[64] += s0_33 * b5;
+    h[65] += s0_33 * b6;
+    h[66] += s0_33 * b7;
+    h[67] += s0_40 * b1;
+    h[68] += s0_40 * b3;
+    h[69] += s0_40 * b5;
+    h[70] += s0_41 * b1;
+    h[71] += s0_41 * b3;
+    h[72] += s0_41 * b5;
+    h[73] += s0_42 * b1;
+    h[74] += s0_42 * b3;
+    h[75] += s0_42 * b5;
+    h[76] += s0_43 * b1;
+    h[77] += s0_43 * b3;
+    h[78] += s0_43 * b5;
+    h[79] += s0_44 * b1;
+    h[80] += s0_44 * b3;
+    h[81] += s0_44 * b5;
+    h[82] += s0_50 * b1;
+    h[83] += s0_51 * b1;
+    h[84] += s0_52 * b1;
+    h[85] += s0_53 * b1;
+    h[86] += s0_54 * b1;
+    h[87] += s0_55 * b1;
+    h[88] += s1_00 * b2;
+    h[89] += s1_00 * b4;
+    h[90] += s1_00 * b8;
+    h[91] += s1_10 * b0;
+    h[92] += s1_10 * b3;
+    h[93] += s1_10 * b5;
+    h[94] += s1_10 * b6;
+    h[95] += s1_10 * b7;
+    h[96] += s1_11 * b0;
+    h[97] += s1_11 * b6;
+    h[98] += s1_11 * b7;
+    h[99] += s1_20 * b1;
+    h[100] += s1_20 * b3;
+    h[101] += s1_20 * b5;
+    h[102] += s1_21 * b1;
+    h[103] += s1_21 * b3;
+    h[104] += s1_21 * b5;
+    h[105] += s1_22 * b3;
+    h[106] += s1_22 * b5;
+    h[107] += s1_30 * b1;
+    h[108] += s1_31 * b1;
+    h[109] += s1_32 * b1;
+    h[110] += s1_33 * b1;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_2120_s2(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[34];
+    hc[0] = h[17] + h[55];
+    hc[1] = h[44] + h[73];
+    hc[2] = h[44] + h[51];
+    hc[3] = h[52] + h[73];
+    hc[4] = 3.0 * h[70] + h[85];
+    hc[5] = h[3] + h[18];
+    hc[6] = h[26] + 3.0 * h[50];
+    hc[7] = h[46] + h[75];
+    hc[8] = h[67] + h[84];
+    hc[9] = h[26] + h[50];
+    hc[10] = h[22] + h[58];
+    hc[11] = 3.0 * h[26] + h[76];
+    hc[12] = h[11] + h[27];
+    hc[13] = h[31] + h[56];
+    hc[14] = h[96] + h[102];
+    hc[15] = h[45] + h[74];
+    hc[16] = h[91] + h[99];
+    hc[17] = h[1] + h[7];
+    hc[18] = h[23] + h[59];
+    hc[19] = h[24] + 2.0 * h[78];
+    hc[20] = h[29] + h[35];
+    hc[21] = h[45] + h[70];
+    hc[22] = h[46] + h[70];
+    hc[23] = h[89] + h[93];
+    hc[24] = h[51] + hc[1];
+    hc[25] = h[52] + hc[1];
+    hc[26] = h[28] + hc[0];
+    hc[27] = h[30] + hc[0];
+    hc[28] = hc[4] + hc[15];
+    hc[29] = h[32] + hc[10];
+    hc[30] = h[53] + hc[7];
+    hc[31] = h[60] + 6.0 * hc[3];
+    hc[32] = h[77] + 3.0 * hc[2];
+    hc[33] = hc[5] + hc[20];
+    Real hb[47];
+    hb[0] = h[0] + h[2] + h[5] + 2.0 * h[14] + h[15] + h[37] + 2.0 * h[39] + h[62] + 3.0 * hc[12] + 2.0 * hc[17];
+    hb[1] = h[0] + h[5] + hc[12];
+    hb[2] = hc[12] + hc[17];
+    hb[3] = h[8] + h[29] + hc[5] + hc[13];
+    hb[4] = h[9] + 2.0 * h[31] + h[56] + hc[5];
+    hb[5] = h[12] + h[56] + hc[33];
+    hb[6] = h[13] + h[35] + hc[5] + hc[13];
+    hb[7] = 2.0 * h[8] + h[9] + h[12] + 2.0 * h[13] + h[16] + 2.0 * h[40] + h[41] + h[63] + 2.0 * h[64] + h[79] + 6.0 * hc[13] + 3.0 * hc[33];
+    hb[8] = h[4] + 2.0 * h[6] + h[10] + h[20] + h[33] + h[57] + h[76] + 3.0 * hc[9] + 2.0 * hc[29];
+    hb[9] = h[4] + h[20] + hc[9];
+    hb[10] = h[4] + 3.0 * h[20] + hc[6];
+    hb[11] = h[4] + h[26];
+    hb[12] = h[4] + h[36] + h[57] + h[61] + hc[11];
+    hb[13] = h[6] + h[22] + hc[9];
+    hb[14] = h[6] + 3.0 * h[22] + hc[6];
+    hb[15] = h[6] + h[26];
+    hb[16] = h[6] + h[38] + h[58] + h[61] + hc[11];
+    hb[17] = h[17] + h[23] + h[52] + hc[24];
+    hb[18] = 3.0 * h[52] + 6.0 * h[73] + h[78] + h[86] + hc[0] + hc[18] + hc[32];
+    hb[19] = h[17] + h[24] + 2.0 * h[52] + hc[1];
+    hb[20] = 3.0 * h[44] + h[86] + hc[0] + hc[19] + hc[31];
+    hb[21] = h[17] + h[44];
+    hb[22] = h[17] + 3.0 * h[44];
+    hb[23] = h[73] + hc[0];
+    hb[24] = h[28] + 2.0 * h[30] + h[34] + h[86] + 3.0 * hc[0] + 2.0 * hc[18] + hc[19] + hc[31] + hc[32];
+    hb[25] = h[19] + 2.0 * h[21] + h[25] + 3.0 * h[49] + h[54] + hc[28] + 2.0 * hc[30];
+    hb[26] = h[19] + h[49];
+    hb[27] = h[20] + h[57] + h[76] + hc[6] + hc[29];
+    hb[28] = h[20] + h[50];
+    hb[29] = h[21] + h[49];
+    hb[30] = h[22] + h[50];
+    hb[31] = h[33] + h[76] + hc[6] + 2.0 * hc[10];
+    hb[32] = h[43] + h[47] + h[71] + h[72] + hc[8];
+    hb[33] = h[43] + h[48] + 2.0 * h[72] + hc[8];
+    hb[34] = h[49] + hc[28] + hc[30];
+    hb[35] = hc[4] + hc[7];
+    hb[36] = h[49] + h[54] + hc[4] + 2.0 * hc[7];
+    hb[37] = h[71] + hc[8];
+    hb[38] = h[72] + hc[8];
+    hb[39] = h[68] + h[83];
+    hb[40] = h[69] + h[83];
+    hb[41] = h[88] + h[92] + hc[14];
+    hb[42] = hc[14] + hc[23];
+    hb[43] = h[94] + h[103] + h[104] + h[109] + hc[16];
+    hb[44] = h[95] + 2.0 * h[104] + h[109] + hc[16];
+    hb[45] = h[100] + h[108];
+    hb[46] = h[101] + h[108];
     Real kc[9];
     kc[0] = k[8] - 2.0 * k[28];
     kc[1] = k[21] - 2.0 * k[47];
@@ -7490,120 +5165,120 @@ static inline void stage2_pair_2120_s2(
     kh[25] = 3.0 * k[38] - 2.0 * k[69];
     kh[26] = 3.0 * k[38] - k[69];
     kh[27] = 3.0 * k[39] - k[70];
-    out1[CompactOut ? 0 : 0] += 3.0 * (h1[43] * k[58]) + h1[82] * k[99] + 3.0 * (h1[17] * kc[4]) + 2.0 * (h1[67] * (5.0 * k[58] - k[93])) + 3.0 * (hc1[5] * kh[4]) + h1[44] * (15.0 * k[22] + k[36] - 12.0 * k[48] + k[78]);
-    out1[CompactOut ? 1 : 24] += h1[43] * k[58] + h1[82] * k[97] + h1[17] * kc[4] + hc1[5] * kh[4] - h1[67] * (2.0 * k[91] - kc[3]) + h1[44] * (k[34] - 2.0 * k[46] + k[76] + kc[4]);
-    out1[CompactOut ? 2 : 7] += h1[43] * k[56] + h1[82] * k[97] - hc1[5] * k[11] + h1[17] * kh[18] - h1[44] * (k[46] - kc[8]) - h1[67] * (k[91] - kc[3]);
-    out1[CompactOut ? 3 : 61] += 3.0 * (h1[43] * k[56]) + h1[82] * k[95] - 3.0 * (hc1[5] * k[11]) + 3.0 * (h1[44] * (k[22] - 2.0 * k[46])) + 3.0 * (h1[17] * kh[18]) + h1[67] * (6.0 * k[56] - k[89]);
-    out1[CompactOut ? 4 : 27] += hc1[5] * k[7] + h1[17] * k[22] + (h1[43] + 6.0 * h1[67]) * k[56] + h1[82] * k[95] + h1[44] * (3.0 * k[22] + k[34]);
-    out1[CompactOut ? 5 : 3] += 3.0 * (hc1[5] * k[7]) + 3.0 * (h1[17] * k[22]) + 3.0 * (h1[43] * k[56]) + h1[82] * k[97] + h1[44] * kc[7] + h1[67] * kc[3];
-    out1[CompactOut ? 6 : 63] += 3.0 * (hc1[5] * k[6]) + 9.0 * (h1[17] * k[21]) + (3.0 * h1[43] + 10.0 * h1[67]) * k[55] + h1[82] * k[94] + h1[44] * (15.0 * k[21] + k[33]);
-    out1[CompactOut ? 7 : 9] += hc1[5] * k[6] + 3.0 * (h1[17] * k[21]) + h1[43] * k[55] + h1[82] * k[96] + h1[44] * (3.0 * k[21] + k[35]) + h1[67] * kc[2];
-    out1[CompactOut ? 8 : 60] += 3.0 * (h1[43] * k[57]) + h1[82] * k[96] + 3.0 * (hc1[5] * kh[3]) + 3.0 * (h1[17] * kc[1]) - h1[67] * (2.0 * k[90] - kc[2]) + h1[44] * (k[33] + k[75] + 3.0 * kc[1]);
-    out1[CompactOut ? 9 : 6] += h1[43] * k[57] + h1[82] * k[98] + hc1[5] * kh[3] + h1[17] * kc[1] + 2.0 * (h1[67] * (3.0 * k[57] - k[92])) + h1[44] * (k[35] + k[77] + 3.0 * kc[1]);
-    out1[CompactOut ? 10 : 1] += 3.0 * (h1[43] * k[57]) + h1[82] * k[98] + 3.0 * (hb1[21] * kh[17]) + h1[67] * (6.0 * k[57] - k[92]);
-    out1[CompactOut ? 11 : 25] += h1[43] * k[57] + h1[82] * k[96] + hb1[22] * kh[17] - h1[67] * (k[90] - kc[2]);
-    out1[CompactOut ? 12 : 49] += hb1[32] * k[57] + hb1[17] * kh[17];
-    out1[CompactOut ? 13 : 84] += hb1[32] * k[57] + hb1[3] * kh[3] + hb1[17] * kc[1];
-    out1[CompactOut ? 14 : 48] += hb1[32] * k[58] + hb1[17] * kc[4] + hb1[3] * kh[4];
-    out1[CompactOut ? 15 : 51] += hb1[3] * k[7] + hb1[17] * k[22] + hb1[32] * k[56];
-    out1[CompactOut ? 16 : 85] += hb1[32] * k[56] - hb1[3] * k[11] + hb1[17] * kh[18];
-    out1[CompactOut ? 17 : 87] += hb1[3] * k[6] + 3.0 * (hb1[17] * k[21]) + hb1[32] * k[55];
-    out1[CompactOut ? 18 : 99] += hb1[4] * k[6] + 3.0 * (hb1[19] * k[21]) + hb1[33] * k[55];
-    out1[CompactOut ? 19 : 90] += hb1[33] * k[58] + hb1[19] * kc[4] + hb1[4] * kh[4];
-    out1[CompactOut ? 20 : 93] += hb1[4] * k[7] + hb1[19] * k[22] + hb1[33] * k[56];
-    out1[CompactOut ? 21 : 97] += hb1[33] * k[56] - hb1[4] * k[11] + hb1[19] * kh[18];
-    out1[CompactOut ? 22 : 96] += hb1[33] * k[57] + hb1[4] * kh[3] + hb1[19] * kc[1];
-    out1[CompactOut ? 23 : 91] += hb1[33] * k[57] + hb1[19] * kh[17];
-    out1[CompactOut ? 24 : 32] += hb1[37] * k[57] - hc1[19] * k[61] + hc1[21] * kh[17] - hb1[28] * kh[19];
-    out1[CompactOut ? 25 : 16] += (hc1[21] + hc1[23]) * k[21] + hb1[37] * k[57] - hb1[9] * k[23] - hc1[19] * k[61];
-    out1[CompactOut ? 26 : 70] += (3.0 * hc1[21] + hc1[23]) * k[21] + hb1[37] * k[55] - hb1[10] * k[23] - hc1[19] * k[59];
-    out1[CompactOut ? 27 : 82] += (3.0 * hc1[22] + hc1[24]) * k[21] + hb1[38] * k[55] - hb1[14] * k[23] - hc1[20] * k[59];
-    out1[CompactOut ? 28 : 40] += (hc1[22] + hc1[24]) * k[21] + hb1[38] * k[57] - hb1[13] * k[23] - hc1[20] * k[61];
-    out1[CompactOut ? 29 : 44] += hb1[38] * k[57] - hc1[20] * k[61] + hc1[22] * kh[17] - hb1[30] * kh[19];
-    out1[CompactOut ? 30 : 46] += hc1[22] * k[22] + hb1[38] * k[56] - hb1[30] * k[24] - hc1[20] * k[60];
-    out1[CompactOut ? 31 : 80] += hc1[24] * k[22] + hb1[38] * k[56] - hb1[15] * k[24] - hc1[20] * k[60] - hb1[6] * k[11] + hb1[2] * k[12] + hc1[22] * kh[18] - hb1[30] * kh[20];
-    out1[CompactOut ? 32 : 38] += hc1[24] * k[22] + hb1[38] * k[58] - hb1[15] * k[24] - hc1[20] * k[62] - hb1[6] * k[11] + hb1[2] * k[12] + hc1[22] * kc[8] - hb1[30] * kh[21];
-    out1[CompactOut ? 33 : 14] += hc1[23] * k[22] + hb1[37] * k[58] - hb1[11] * k[24] - hc1[19] * k[62] - hb1[5] * k[11] + hb1[1] * k[12] + hc1[21] * kc[8] - hb1[28] * kh[21];
-    out1[CompactOut ? 34 : 68] += hc1[23] * k[22] + hb1[37] * k[56] - hb1[11] * k[24] - hc1[19] * k[60] - hb1[5] * k[11] + hb1[1] * k[12] + hc1[21] * kh[18] - hb1[28] * kh[20];
-    out1[CompactOut ? 35 : 34] += hc1[21] * k[22] + hb1[37] * k[56] - hb1[28] * k[24] - hc1[19] * k[60];
-    out1[CompactOut ? 36 : 29] += hb1[23] * k[22] + hc1[8] * k[56] - 2.0 * (hc1[9] * k[24]) - 2.0 * (h1[70] * k[60]) + hc1[5] * kh[5] + h1[44] * (k[22] + k[34] + k[64]);
-    out1[CompactOut ? 37 : 5] += 3.0 * (hb1[23] * k[22]) + hc1[8] * k[58] - 6.0 * (hc1[9] * k[24]) - 2.0 * (h1[70] * k[62]) + 3.0 * (hc1[5] * kh[5]) + h1[44] * (k[66] + kc[7]);
-    out1[CompactOut ? 38 : 11] += hb1[23] * k[21] + hc1[8] * k[57] - 2.0 * (hc1[9] * k[23]) - 2.0 * (h1[70] * k[61]) + hc1[5] * kh[2] + h1[44] * (k[21] + k[35] + k[65]);
-    out1[CompactOut ? 39 : 65] += 3.0 * (hb1[23] * k[21]) + hc1[8] * k[55] - 6.0 * (hc1[9] * k[23]) - 2.0 * (h1[70] * k[59]) + 3.0 * (hc1[5] * kh[2]) + h1[44] * (3.0 * k[21] + k[33] + k[63]);
-    out1[CompactOut ? 40 : 64] += 3.0 * (hc1[9] * k[8]) + 3.0 * ((h1[49] + 2.0 * h1[70]) * k[37]) + h1[83] * k[79] - 3.0 * (hc1[5] * k[9]) - 3.0 * ((h1[17] + 2.0 * h1[44]) * k[40]) - h1[67] * k[84];
-    out1[CompactOut ? 41 : 10] += hc1[9] * k[8] + h1[49] * k[37] + h1[83] * k[81] - hc1[5] * k[9] - h1[17] * k[40] - h1[67] * k[86] + h1[70] * kc[5] - h1[44] * (k[40] + k[42]);
-    out1[CompactOut ? 42 : 26] += h1[49] * k[39] + h1[83] * k[81] - h1[17] * k[42] - h1[67] * k[86] + hc1[9] * kh[6] - hc1[5] * kh[7] + h1[70] * kh[23] - h1[44] * (k[40] + k[42] - k[72]);
-    out1[CompactOut ? 43 : 2] += 3.0 * (h1[49] * k[39]) + h1[83] * k[83] - 3.0 * (h1[17] * k[42]) - h1[67] * k[88] + 3.0 * (hc1[9] * kh[6]) + h1[70] * (6.0 * k[39] - k[70]) - 3.0 * (hc1[5] * kh[7]) - h1[44] * (6.0 * k[42] - k[74]);
-    out1[CompactOut ? 44 : 8] += h1[49] * k[38] + h1[83] * k[82] - h1[17] * k[41] - h1[67] * k[87] - hc1[9] * k[27] + hc1[5] * k[29] + h1[70] * kh[26] - h1[44] * (3.0 * k[41] - k[73]);
-    out1[CompactOut ? 45 : 62] += 3.0 * (h1[49] * k[38]) + h1[83] * k[80] - 3.0 * (h1[17] * k[41]) - h1[67] * k[85] - 3.0 * (hc1[9] * k[27]) + 3.0 * (hc1[5] * k[29]) + h1[70] * kh[24] - h1[44] * (3.0 * k[41] - k[71]);
-    out1[CompactOut ? 46 : 28] += (h1[49] + 3.0 * h1[70]) * k[38] + h1[83] * k[80] - hb1[22] * k[41] - h1[67] * k[85];
-    out1[CompactOut ? 47 : 4] += 3.0 * ((h1[49] + h1[70]) * k[38]) + h1[83] * k[82] - 3.0 * (hb1[21] * k[41]) - h1[67] * k[87];
-    out1[CompactOut ? 48 : 52] += hb1[34] * k[38] - hb1[17] * k[41];
-    out1[CompactOut ? 49 : 86] += hb1[34] * k[38] - hb1[17] * k[41] - hb1[27] * k[27] + hb1[3] * k[29];
-    out1[CompactOut ? 50 : 50] += hb1[34] * k[39] - hb1[17] * k[42] + hb1[27] * kh[6] - hb1[3] * kh[7];
-    out1[CompactOut ? 51 : 88] += hb1[27] * k[8] + hb1[34] * k[37] - hb1[3] * k[9] - hb1[17] * k[40];
-    out1[CompactOut ? 52 : 100] += hb1[31] * k[8] + hb1[36] * k[37] - hb1[4] * k[9] - hb1[19] * k[40];
-    out1[CompactOut ? 53 : 92] += hb1[36] * k[39] - hb1[19] * k[42] + hb1[31] * kh[6] - hb1[4] * kh[7];
-    out1[CompactOut ? 54 : 98] += hb1[36] * k[38] - hb1[19] * k[41] - hb1[31] * k[27] + hb1[4] * k[29];
-    out1[CompactOut ? 55 : 94] += hb1[36] * k[38] - hb1[19] * k[41];
-    out1[CompactOut ? 56 : 35] += hc1[25] * k[38] - 2.0 * (hc1[21] * k[41]) + hb1[28] * kh[12];
-    out1[CompactOut ? 57 : 47] += hb1[35] * k[38] - 2.0 * (hc1[22] * k[41]) + hb1[30] * kh[12];
-    out1[CompactOut ? 58 : 41] += hb1[16] * k[8] + hb1[35] * k[39] - 2.0 * (hb1[6] * k[9]) - 2.0 * (hc1[22] * k[42]) + hb1[2] * kh[0] + h1[22] * kh[14] + h1[50] * kh[16];
-    out1[CompactOut ? 59 : 83] += hb1[16] * k[8] + hb1[35] * k[37] - 2.0 * (hb1[6] * k[9]) - 2.0 * (hc1[22] * k[40]) + hb1[2] * kh[0] + h1[22] * kh[9] + h1[50] * kh[10];
-    out1[CompactOut ? 60 : 71] += hb1[12] * k[8] + hc1[25] * k[37] - 2.0 * (hb1[5] * k[9]) - 2.0 * (hc1[21] * k[40]) + hb1[1] * kh[0] + h1[20] * kh[9] + h1[50] * kh[10];
-    out1[CompactOut ? 61 : 17] += hb1[12] * k[8] + hc1[25] * k[39] - 2.0 * (hb1[5] * k[9]) - 2.0 * (hc1[21] * k[42]) + hb1[1] * kh[0] + h1[20] * kh[14] + h1[50] * kh[16];
-    out1[CompactOut ? 62 : 107] += (h1[4] + 2.0 * h1[6] + h1[10] + 3.0 * h1[20] + 6.0 * h1[22] + 9.0 * h1[26] + 6.0 * h1[32] + 3.0 * h1[33] + h1[36] + 2.0 * h1[38] + h1[42] + 15.0 * h1[50] + 6.0 * h1[57] + 12.0 * h1[58] + 3.0 * h1[61] + 2.0 * h1[65] + h1[66] + 10.0 * h1[76] + h1[80] + 2.0 * h1[81] + h1[87]) * k[8] - 2.0 * (hb1[7] * k[9]) + hb1[0] * kh[0];
-    out1[CompactOut ? 63 : 104] += hb1[24] * k[22] - hb1[8] * k[24] - hb1[7] * k[11] + hb1[0] * k[12];
-    out1[CompactOut ? 64 : 53] += hb1[18] * k[22] - 2.0 * (hb1[27] * k[24]) + hb1[3] * kh[5];
-    out1[CompactOut ? 65 : 95] += hb1[20] * k[22] - 2.0 * (hb1[31] * k[24]) + hb1[4] * kh[5];
-    out1[CompactOut ? 66 : 101] += hb1[20] * k[21] - 2.0 * (hb1[31] * k[23]) + hb1[4] * kh[2];
-    out1[CompactOut ? 67 : 89] += hb1[18] * k[21] - 2.0 * (hb1[27] * k[23]) + hb1[3] * kh[2];
-    out1[CompactOut ? 68 : 106] += hb1[24] * k[21] - hb1[8] * k[23];
-    out1[CompactOut ? 69 : 103] += hb1[25] * k[38] - hb1[8] * k[27];
-    out1[CompactOut ? 70 : 105] += hb1[0] * k[2] + hb1[8] * k[8] + hb1[25] * k[37];
-    out1[CompactOut ? 71 : 102] += hb1[25] * k[39] + hb1[0] * kh[1] + hb1[8] * kc[0];
-    out1[CompactOut ? 72 : 66] += hb1[26] * k[39] + hb1[39] * k[81] + hb1[1] * kh[1] + hb1[11] * kc[0] + hc1[19] * kh[22] + hb1[28] * kh[8];
-    out1[CompactOut ? 73 : 12] += hb1[26] * k[39] + hb1[39] * k[83] + hb1[1] * kh[1] + hb1[11] * kc[0] + 2.0 * (hc1[19] * kh[27]) + hb1[28] * kh[15];
-    out1[CompactOut ? 74 : 36] += hb1[29] * k[39] + hb1[40] * k[83] + hb1[2] * kh[1] + hb1[15] * kc[0] + 2.0 * (hc1[20] * kh[27]) + hb1[30] * kh[15];
-    out1[CompactOut ? 75 : 78] += hb1[29] * k[39] + hb1[40] * k[81] + hb1[2] * kh[1] + hb1[15] * kc[0] + hc1[20] * kh[22] + hb1[30] * kh[8];
-    out1[CompactOut ? 76 : 39] += hb1[2] * k[2] + hb1[15] * k[8] + hb1[29] * k[37] + hb1[40] * k[81] + hb1[30] * kh[13] + hc1[20] * kc[5];
-    out1[CompactOut ? 77 : 81] += hb1[2] * k[2] + hb1[15] * k[8] + (h1[21] + h1[49] + 6.0 * hc1[20]) * k[37] + hb1[40] * k[79] + hb1[30] * kc[6];
-    out1[CompactOut ? 78 : 69] += hb1[1] * k[2] + hb1[11] * k[8] + (h1[19] + h1[49] + 6.0 * hc1[19]) * k[37] + hb1[39] * k[79] + hb1[28] * kc[6];
-    out1[CompactOut ? 79 : 15] += hb1[1] * k[2] + hb1[11] * k[8] + hb1[26] * k[37] + hb1[39] * k[81] + hb1[28] * kh[13] + hc1[19] * kc[5];
-    out1[CompactOut ? 80 : 31] += hb1[39] * k[81] + hb1[28] * kh[6] + hc1[19] * kh[23];
-    out1[CompactOut ? 81 : 30] += hb1[39] * k[82] + hc1[19] * kh[25] + hb1[28] * kh[11];
-    out1[CompactOut ? 82 : 33] += hb1[28] * k[19] + 3.0 * (hc1[19] * k[38]) + hb1[39] * k[80];
-    out1[CompactOut ? 83 : 67] += hb1[26] * k[38] + hb1[39] * k[80] - hb1[10] * k[27] + hc1[19] * kh[24];
-    out1[CompactOut ? 84 : 13] += hb1[26] * k[38] + hb1[39] * k[82] - hb1[9] * k[27] + hc1[19] * kh[26];
-    out1[CompactOut ? 85 : 37] += hb1[29] * k[38] + hb1[40] * k[82] - hb1[13] * k[27] + hc1[20] * kh[26];
-    out1[CompactOut ? 86 : 79] += hb1[29] * k[38] + hb1[40] * k[80] - hb1[14] * k[27] + hc1[20] * kh[24];
-    out1[CompactOut ? 87 : 45] += hb1[30] * k[19] + 3.0 * (hc1[20] * k[38]) + hb1[40] * k[80];
-    out1[CompactOut ? 88 : 42] += hb1[40] * k[82] + hc1[20] * kh[25] + hb1[30] * kh[11];
-    out1[CompactOut ? 89 : 43] += hb1[40] * k[81] + hb1[30] * kh[6] + hc1[20] * kh[23];
-    out2[CompactOut ? 0 : 0] += 3.0 * (hc2[1] * k[1]) + h2[19] * k[17];
-    out2[CompactOut ? 1 : 1] += hc2[1] * k[0] + h2[19] * k[16];
-    out2[CompactOut ? 2 : 2] += hb2[0] + hb2[4] * k[5];
-    out2[CompactOut ? 3 : 4] += hc2[1] * k[1] + h2[19] * k[15];
-    out2[CompactOut ? 4 : 5] += hb2[4] * k[4];
-    out2[CompactOut ? 5 : 6] += hb2[1] + hb2[5] * k[5];
-    out2[CompactOut ? 6 : 7] += hb2[5] * k[4];
-    out2[CompactOut ? 7 : 8] += hb2[2] * k[1];
-    out2[CompactOut ? 8 : 10] += 3.0 * (hc2[1] * k[0]) + h2[19] * k[14];
-    out2[CompactOut ? 9 : 11] += hb2[0] + hb2[4] * k[3];
-    out2[CompactOut ? 10 : 13] += hb2[1] + hb2[5] * k[3];
-    out2[CompactOut ? 11 : 14] += hb2[2] * k[0];
-    out2[CompactOut ? 12 : 15] += hb2[3] * k[1];
-    out2[CompactOut ? 13 : 16] += hb2[3] * k[0];
-    out2[CompactOut ? 14 : 17] += (h2[0] + h2[2] + h2[4] + 2.0 * h2[9] + h2[10] + h2[17] + 2.0 * h2[18] + h2[22] + 3.0 * hc2[0] + 2.0 * hc2[2]);
+    out_0[CompactOut ? 0 : 0] += 3.0 * (h[43] * k[58]) + h[82] * k[99] + 3.0 * (h[17] * kc[4]) + 2.0 * (h[67] * (5.0 * k[58] - k[93])) + 3.0 * (hc[5] * kh[4]) + h[44] * (15.0 * k[22] + k[36] - 12.0 * k[48] + k[78]);
+    out_0[CompactOut ? 1 : 24] += h[43] * k[58] + h[82] * k[97] + h[17] * kc[4] + hc[5] * kh[4] - h[67] * (2.0 * k[91] - kc[3]) + h[44] * (k[34] - 2.0 * k[46] + k[76] + kc[4]);
+    out_0[CompactOut ? 2 : 7] += h[43] * k[56] + h[82] * k[97] - hc[5] * k[11] + h[17] * kh[18] - h[44] * (k[46] - kc[8]) - h[67] * (k[91] - kc[3]);
+    out_0[CompactOut ? 3 : 61] += 3.0 * (h[43] * k[56]) + h[82] * k[95] - 3.0 * (hc[5] * k[11]) + 3.0 * (h[44] * (k[22] - 2.0 * k[46])) + 3.0 * (h[17] * kh[18]) + h[67] * (6.0 * k[56] - k[89]);
+    out_0[CompactOut ? 4 : 27] += hc[5] * k[7] + h[17] * k[22] + (h[43] + 6.0 * h[67]) * k[56] + h[82] * k[95] + h[44] * (3.0 * k[22] + k[34]);
+    out_0[CompactOut ? 5 : 3] += 3.0 * (hc[5] * k[7]) + 3.0 * (h[17] * k[22]) + 3.0 * (h[43] * k[56]) + h[82] * k[97] + h[44] * kc[7] + h[67] * kc[3];
+    out_0[CompactOut ? 6 : 63] += 3.0 * (hc[5] * k[6]) + 9.0 * (h[17] * k[21]) + (3.0 * h[43] + 10.0 * h[67]) * k[55] + h[82] * k[94] + h[44] * (15.0 * k[21] + k[33]);
+    out_0[CompactOut ? 7 : 9] += hc[5] * k[6] + 3.0 * (h[17] * k[21]) + h[43] * k[55] + h[82] * k[96] + h[44] * (3.0 * k[21] + k[35]) + h[67] * kc[2];
+    out_0[CompactOut ? 8 : 60] += 3.0 * (h[43] * k[57]) + h[82] * k[96] + 3.0 * (hc[5] * kh[3]) + 3.0 * (h[17] * kc[1]) - h[67] * (2.0 * k[90] - kc[2]) + h[44] * (k[33] + k[75] + 3.0 * kc[1]);
+    out_0[CompactOut ? 9 : 6] += h[43] * k[57] + h[82] * k[98] + hc[5] * kh[3] + h[17] * kc[1] + 2.0 * (h[67] * (3.0 * k[57] - k[92])) + h[44] * (k[35] + k[77] + 3.0 * kc[1]);
+    out_0[CompactOut ? 10 : 1] += 3.0 * (h[43] * k[57]) + h[82] * k[98] + 3.0 * (hb[21] * kh[17]) + h[67] * (6.0 * k[57] - k[92]);
+    out_0[CompactOut ? 11 : 25] += h[43] * k[57] + h[82] * k[96] + hb[22] * kh[17] - h[67] * (k[90] - kc[2]);
+    out_0[CompactOut ? 12 : 49] += hb[32] * k[57] + hb[17] * kh[17];
+    out_0[CompactOut ? 13 : 84] += hb[32] * k[57] + hb[3] * kh[3] + hb[17] * kc[1];
+    out_0[CompactOut ? 14 : 48] += hb[32] * k[58] + hb[17] * kc[4] + hb[3] * kh[4];
+    out_0[CompactOut ? 15 : 51] += hb[3] * k[7] + hb[17] * k[22] + hb[32] * k[56];
+    out_0[CompactOut ? 16 : 85] += hb[32] * k[56] - hb[3] * k[11] + hb[17] * kh[18];
+    out_0[CompactOut ? 17 : 87] += hb[3] * k[6] + 3.0 * (hb[17] * k[21]) + hb[32] * k[55];
+    out_0[CompactOut ? 18 : 99] += hb[4] * k[6] + 3.0 * (hb[19] * k[21]) + hb[33] * k[55];
+    out_0[CompactOut ? 19 : 90] += hb[33] * k[58] + hb[19] * kc[4] + hb[4] * kh[4];
+    out_0[CompactOut ? 20 : 93] += hb[4] * k[7] + hb[19] * k[22] + hb[33] * k[56];
+    out_0[CompactOut ? 21 : 97] += hb[33] * k[56] - hb[4] * k[11] + hb[19] * kh[18];
+    out_0[CompactOut ? 22 : 96] += hb[33] * k[57] + hb[4] * kh[3] + hb[19] * kc[1];
+    out_0[CompactOut ? 23 : 91] += hb[33] * k[57] + hb[19] * kh[17];
+    out_0[CompactOut ? 24 : 32] += hb[37] * k[57] - hc[21] * k[61] + hc[24] * kh[17] - hb[28] * kh[19];
+    out_0[CompactOut ? 25 : 16] += (hc[24] + hc[26]) * k[21] + hb[37] * k[57] - hb[9] * k[23] - hc[21] * k[61];
+    out_0[CompactOut ? 26 : 70] += (3.0 * hc[24] + hc[26]) * k[21] + hb[37] * k[55] - hb[10] * k[23] - hc[21] * k[59];
+    out_0[CompactOut ? 27 : 82] += (3.0 * hc[25] + hc[27]) * k[21] + hb[38] * k[55] - hb[14] * k[23] - hc[22] * k[59];
+    out_0[CompactOut ? 28 : 40] += (hc[25] + hc[27]) * k[21] + hb[38] * k[57] - hb[13] * k[23] - hc[22] * k[61];
+    out_0[CompactOut ? 29 : 44] += hb[38] * k[57] - hc[22] * k[61] + hc[25] * kh[17] - hb[30] * kh[19];
+    out_0[CompactOut ? 30 : 46] += hc[25] * k[22] + hb[38] * k[56] - hb[30] * k[24] - hc[22] * k[60];
+    out_0[CompactOut ? 31 : 80] += hc[27] * k[22] + hb[38] * k[56] - hb[15] * k[24] - hc[22] * k[60] - hb[6] * k[11] + hb[2] * k[12] + hc[25] * kh[18] - hb[30] * kh[20];
+    out_0[CompactOut ? 32 : 38] += hc[27] * k[22] + hb[38] * k[58] - hb[15] * k[24] - hc[22] * k[62] - hb[6] * k[11] + hb[2] * k[12] + hc[25] * kc[8] - hb[30] * kh[21];
+    out_0[CompactOut ? 33 : 14] += hc[26] * k[22] + hb[37] * k[58] - hb[11] * k[24] - hc[21] * k[62] - hb[5] * k[11] + hb[1] * k[12] + hc[24] * kc[8] - hb[28] * kh[21];
+    out_0[CompactOut ? 34 : 68] += hc[26] * k[22] + hb[37] * k[56] - hb[11] * k[24] - hc[21] * k[60] - hb[5] * k[11] + hb[1] * k[12] + hc[24] * kh[18] - hb[28] * kh[20];
+    out_0[CompactOut ? 35 : 34] += hc[24] * k[22] + hb[37] * k[56] - hb[28] * k[24] - hc[21] * k[60];
+    out_0[CompactOut ? 36 : 29] += hb[23] * k[22] + hc[8] * k[56] - 2.0 * (hc[9] * k[24]) - 2.0 * (h[70] * k[60]) + hc[5] * kh[5] + h[44] * (k[22] + k[34] + k[64]);
+    out_0[CompactOut ? 37 : 5] += 3.0 * (hb[23] * k[22]) + hc[8] * k[58] - 6.0 * (hc[9] * k[24]) - 2.0 * (h[70] * k[62]) + 3.0 * (hc[5] * kh[5]) + h[44] * (k[66] + kc[7]);
+    out_0[CompactOut ? 38 : 11] += hb[23] * k[21] + hc[8] * k[57] - 2.0 * (hc[9] * k[23]) - 2.0 * (h[70] * k[61]) + hc[5] * kh[2] + h[44] * (k[21] + k[35] + k[65]);
+    out_0[CompactOut ? 39 : 65] += 3.0 * (hb[23] * k[21]) + hc[8] * k[55] - 6.0 * (hc[9] * k[23]) - 2.0 * (h[70] * k[59]) + 3.0 * (hc[5] * kh[2]) + h[44] * (3.0 * k[21] + k[33] + k[63]);
+    out_0[CompactOut ? 40 : 64] += 3.0 * (hc[9] * k[8]) + 3.0 * ((h[49] + 2.0 * h[70]) * k[37]) + h[83] * k[79] - 3.0 * (hc[5] * k[9]) - 3.0 * ((h[17] + 2.0 * h[44]) * k[40]) - h[67] * k[84];
+    out_0[CompactOut ? 41 : 10] += hc[9] * k[8] + h[49] * k[37] + h[83] * k[81] - hc[5] * k[9] - h[17] * k[40] - h[67] * k[86] + h[70] * kc[5] - h[44] * (k[40] + k[42]);
+    out_0[CompactOut ? 42 : 26] += h[49] * k[39] + h[83] * k[81] - h[17] * k[42] - h[67] * k[86] + hc[9] * kh[6] - hc[5] * kh[7] + h[70] * kh[23] - h[44] * (k[40] + k[42] - k[72]);
+    out_0[CompactOut ? 43 : 2] += 3.0 * (h[49] * k[39]) + h[83] * k[83] - 3.0 * (h[17] * k[42]) - h[67] * k[88] + 3.0 * (hc[9] * kh[6]) + h[70] * (6.0 * k[39] - k[70]) - 3.0 * (hc[5] * kh[7]) - h[44] * (6.0 * k[42] - k[74]);
+    out_0[CompactOut ? 44 : 8] += h[49] * k[38] + h[83] * k[82] - h[17] * k[41] - h[67] * k[87] - hc[9] * k[27] + hc[5] * k[29] + h[70] * kh[26] - h[44] * (3.0 * k[41] - k[73]);
+    out_0[CompactOut ? 45 : 62] += 3.0 * (h[49] * k[38]) + h[83] * k[80] - 3.0 * (h[17] * k[41]) - h[67] * k[85] - 3.0 * (hc[9] * k[27]) + 3.0 * (hc[5] * k[29]) + h[70] * kh[24] - h[44] * (3.0 * k[41] - k[71]);
+    out_0[CompactOut ? 46 : 28] += (h[49] + 3.0 * h[70]) * k[38] + h[83] * k[80] - hb[22] * k[41] - h[67] * k[85];
+    out_0[CompactOut ? 47 : 4] += 3.0 * ((h[49] + h[70]) * k[38]) + h[83] * k[82] - 3.0 * (hb[21] * k[41]) - h[67] * k[87];
+    out_0[CompactOut ? 48 : 52] += hb[34] * k[38] - hb[17] * k[41];
+    out_0[CompactOut ? 49 : 86] += hb[34] * k[38] - hb[17] * k[41] - hb[27] * k[27] + hb[3] * k[29];
+    out_0[CompactOut ? 50 : 50] += hb[34] * k[39] - hb[17] * k[42] + hb[27] * kh[6] - hb[3] * kh[7];
+    out_0[CompactOut ? 51 : 88] += hb[27] * k[8] + hb[34] * k[37] - hb[3] * k[9] - hb[17] * k[40];
+    out_0[CompactOut ? 52 : 100] += hb[31] * k[8] + hb[36] * k[37] - hb[4] * k[9] - hb[19] * k[40];
+    out_0[CompactOut ? 53 : 92] += hb[36] * k[39] - hb[19] * k[42] + hb[31] * kh[6] - hb[4] * kh[7];
+    out_0[CompactOut ? 54 : 98] += hb[36] * k[38] - hb[19] * k[41] - hb[31] * k[27] + hb[4] * k[29];
+    out_0[CompactOut ? 55 : 94] += hb[36] * k[38] - hb[19] * k[41];
+    out_0[CompactOut ? 56 : 35] += hc[28] * k[38] - 2.0 * (hc[24] * k[41]) + hb[28] * kh[12];
+    out_0[CompactOut ? 57 : 47] += hb[35] * k[38] - 2.0 * (hc[25] * k[41]) + hb[30] * kh[12];
+    out_0[CompactOut ? 58 : 41] += hb[16] * k[8] + hb[35] * k[39] - 2.0 * (hb[6] * k[9]) - 2.0 * (hc[25] * k[42]) + hb[2] * kh[0] + h[22] * kh[14] + h[50] * kh[16];
+    out_0[CompactOut ? 59 : 83] += hb[16] * k[8] + hb[35] * k[37] - 2.0 * (hb[6] * k[9]) - 2.0 * (hc[25] * k[40]) + hb[2] * kh[0] + h[22] * kh[9] + h[50] * kh[10];
+    out_0[CompactOut ? 60 : 71] += hb[12] * k[8] + hc[28] * k[37] - 2.0 * (hb[5] * k[9]) - 2.0 * (hc[24] * k[40]) + hb[1] * kh[0] + h[20] * kh[9] + h[50] * kh[10];
+    out_0[CompactOut ? 61 : 17] += hb[12] * k[8] + hc[28] * k[39] - 2.0 * (hb[5] * k[9]) - 2.0 * (hc[24] * k[42]) + hb[1] * kh[0] + h[20] * kh[14] + h[50] * kh[16];
+    out_0[CompactOut ? 62 : 107] += (h[4] + 2.0 * h[6] + h[10] + 3.0 * h[20] + 6.0 * h[22] + 9.0 * h[26] + 6.0 * h[32] + 3.0 * h[33] + h[36] + 2.0 * h[38] + h[42] + 15.0 * h[50] + 6.0 * h[57] + 12.0 * h[58] + 3.0 * h[61] + 2.0 * h[65] + h[66] + 10.0 * h[76] + h[80] + 2.0 * h[81] + h[87]) * k[8] - 2.0 * (hb[7] * k[9]) + hb[0] * kh[0];
+    out_0[CompactOut ? 63 : 104] += hb[24] * k[22] - hb[8] * k[24] - hb[7] * k[11] + hb[0] * k[12];
+    out_0[CompactOut ? 64 : 53] += hb[18] * k[22] - 2.0 * (hb[27] * k[24]) + hb[3] * kh[5];
+    out_0[CompactOut ? 65 : 95] += hb[20] * k[22] - 2.0 * (hb[31] * k[24]) + hb[4] * kh[5];
+    out_0[CompactOut ? 66 : 101] += hb[20] * k[21] - 2.0 * (hb[31] * k[23]) + hb[4] * kh[2];
+    out_0[CompactOut ? 67 : 89] += hb[18] * k[21] - 2.0 * (hb[27] * k[23]) + hb[3] * kh[2];
+    out_0[CompactOut ? 68 : 106] += hb[24] * k[21] - hb[8] * k[23];
+    out_0[CompactOut ? 69 : 103] += hb[25] * k[38] - hb[8] * k[27];
+    out_0[CompactOut ? 70 : 105] += hb[0] * k[2] + hb[8] * k[8] + hb[25] * k[37];
+    out_0[CompactOut ? 71 : 102] += hb[25] * k[39] + hb[0] * kh[1] + hb[8] * kc[0];
+    out_0[CompactOut ? 72 : 66] += hb[26] * k[39] + hb[39] * k[81] + hb[1] * kh[1] + hb[11] * kc[0] + hc[21] * kh[22] + hb[28] * kh[8];
+    out_0[CompactOut ? 73 : 12] += hb[26] * k[39] + hb[39] * k[83] + hb[1] * kh[1] + hb[11] * kc[0] + 2.0 * (hc[21] * kh[27]) + hb[28] * kh[15];
+    out_0[CompactOut ? 74 : 36] += hb[29] * k[39] + hb[40] * k[83] + hb[2] * kh[1] + hb[15] * kc[0] + 2.0 * (hc[22] * kh[27]) + hb[30] * kh[15];
+    out_0[CompactOut ? 75 : 78] += hb[29] * k[39] + hb[40] * k[81] + hb[2] * kh[1] + hb[15] * kc[0] + hc[22] * kh[22] + hb[30] * kh[8];
+    out_0[CompactOut ? 76 : 39] += hb[2] * k[2] + hb[15] * k[8] + hb[29] * k[37] + hb[40] * k[81] + hb[30] * kh[13] + hc[22] * kc[5];
+    out_0[CompactOut ? 77 : 81] += hb[2] * k[2] + hb[15] * k[8] + (h[21] + h[49] + 6.0 * hc[22]) * k[37] + hb[40] * k[79] + hb[30] * kc[6];
+    out_0[CompactOut ? 78 : 69] += hb[1] * k[2] + hb[11] * k[8] + (h[19] + h[49] + 6.0 * hc[21]) * k[37] + hb[39] * k[79] + hb[28] * kc[6];
+    out_0[CompactOut ? 79 : 15] += hb[1] * k[2] + hb[11] * k[8] + hb[26] * k[37] + hb[39] * k[81] + hb[28] * kh[13] + hc[21] * kc[5];
+    out_0[CompactOut ? 80 : 31] += hb[39] * k[81] + hb[28] * kh[6] + hc[21] * kh[23];
+    out_0[CompactOut ? 81 : 30] += hb[39] * k[82] + hc[21] * kh[25] + hb[28] * kh[11];
+    out_0[CompactOut ? 82 : 33] += hb[28] * k[19] + 3.0 * (hc[21] * k[38]) + hb[39] * k[80];
+    out_0[CompactOut ? 83 : 67] += hb[26] * k[38] + hb[39] * k[80] - hb[10] * k[27] + hc[21] * kh[24];
+    out_0[CompactOut ? 84 : 13] += hb[26] * k[38] + hb[39] * k[82] - hb[9] * k[27] + hc[21] * kh[26];
+    out_0[CompactOut ? 85 : 37] += hb[29] * k[38] + hb[40] * k[82] - hb[13] * k[27] + hc[22] * kh[26];
+    out_0[CompactOut ? 86 : 79] += hb[29] * k[38] + hb[40] * k[80] - hb[14] * k[27] + hc[22] * kh[24];
+    out_0[CompactOut ? 87 : 45] += hb[30] * k[19] + 3.0 * (hc[22] * k[38]) + hb[40] * k[80];
+    out_0[CompactOut ? 88 : 42] += hb[40] * k[82] + hc[22] * kh[25] + hb[30] * kh[11];
+    out_0[CompactOut ? 89 : 43] += hb[40] * k[81] + hb[30] * kh[6] + hc[22] * kh[23];
+    out_1[CompactOut ? 0 : 0] += 3.0 * (hc[16] * k[1]) + h[107] * k[17];
+    out_1[CompactOut ? 1 : 1] += hc[16] * k[0] + h[107] * k[16];
+    out_1[CompactOut ? 2 : 2] += hb[41] + hb[45] * k[5];
+    out_1[CompactOut ? 3 : 4] += hc[16] * k[1] + h[107] * k[15];
+    out_1[CompactOut ? 4 : 5] += hb[45] * k[4];
+    out_1[CompactOut ? 5 : 6] += hb[42] + hb[46] * k[5];
+    out_1[CompactOut ? 6 : 7] += hb[46] * k[4];
+    out_1[CompactOut ? 7 : 8] += hb[43] * k[1];
+    out_1[CompactOut ? 8 : 10] += 3.0 * (hc[16] * k[0]) + h[107] * k[14];
+    out_1[CompactOut ? 9 : 11] += hb[41] + hb[45] * k[3];
+    out_1[CompactOut ? 10 : 13] += hb[42] + hb[46] * k[3];
+    out_1[CompactOut ? 11 : 14] += hb[43] * k[0];
+    out_1[CompactOut ? 12 : 15] += hb[44] * k[1];
+    out_1[CompactOut ? 13 : 16] += hb[44] * k[0];
+    out_1[CompactOut ? 14 : 17] += (h[88] + h[90] + h[92] + 2.0 * h[97] + h[98] + h[105] + 2.0 * h[106] + h[110] + 3.0 * hc[14] + 2.0 * hc[23]);
 }
 
 static inline void eval_ket_simd_pair_2120_s2(
-    const PhmdSimdPairD& kp, PhmdSimd ket_sn2,
-    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,
+    const PhmdSimdPairD& kp, PhmdSimd ket_sn1,
+    const PrimPairD* __restrict__ bra_prims_0, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd inv_eta  = kp.inv_zeta;
@@ -7616,8 +5291,8 @@ static inline void eval_ket_simd_pair_2120_s2(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf_1 = kTwoPi52 * kp.scale_norm_over_zeta;
-    const PhmdSimd ket_pf_2 = kTwoPi52 * ket_sn2;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_1 = kTwoPi52 * ket_sn1;
     PhmdSimd k[100];
     k[0] = PQy;
     k[1] = PQx;
@@ -7719,393 +5394,23 @@ static inline void eval_ket_simd_pair_2120_s2(
     k[97] = k[81] * PQx;
     k[98] = k[82] * PQx;
     k[99] = k[83] * PQx;
-    PhmdSimd h1[88] = {};
-    PhmdSimd h2[23] = {};
+    PhmdSimd h[111] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const double PBz      = PAz - rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[6];
-      boys_func_maybe_lr_phmd(T, rho, 5, F, core);
-      const PhmdSimd pf_1 = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf_2 * bp.scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[6];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-        fac *= n2r; rF[5] = fac * F[5];
-      }
-      PhmdSimd pqzp[6];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      pqzp[5] = pqzp[4] * PQz;
-      const double b0 = sigma_b*sigma_b;
-      const double b1 = sigma_b*sigma_b*sigma_b;
-      const double b2 = PBz*sigma_b;
-      const double b3 = PBz*sigma_b*sigma_b;
-      const double b4 = PAz*sigma_b;
-      const double b5 = PAz*sigma_b*sigma_b;
-      const double b6 = PAz*PBz*sigma_b;
-      const double b7 = PAz*PAz*sigma_b;
-      const double b8 = PAz*PAz*PBz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s1_50 = pf_1 * rF[5];
-      const PhmdSimd s1_51 = pf_1 * rF[5] * PQz;
-      const PhmdSimd s1_52 = pf_1 * rF[5] * pqzp[2];
-      const PhmdSimd s1_53 = pf_1 * rF[5] * pqzp[3];
-      const PhmdSimd s1_54 = pf_1 * rF[5] * pqzp[4];
-      const PhmdSimd s1_55 = pf_1 * rF[5] * pqzp[5];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      const PhmdSimd s2_30 = pf_2 * rF[3];
-      const PhmdSimd s2_31 = pf_2 * rF[3] * PQz;
-      const PhmdSimd s2_32 = pf_2 * rF[3] * pqzp[2];
-      const PhmdSimd s2_33 = pf_2 * rF[3] * pqzp[3];
-      h1[0] += s1_00 * b2;
-      h1[1] += s1_00 * b4;
-      h1[2] += s1_00 * b8;
-      h1[3] += s1_10 * b0;
-      h1[4] += s1_10 * b2;
-      h1[5] += s1_10 * b3;
-      h1[6] += s1_10 * b4;
-      h1[7] += s1_10 * b5;
-      h1[8] += s1_10 * b6;
-      h1[9] += s1_10 * b7;
-      h1[10] += s1_10 * b8;
-      h1[11] += s1_11 * b0;
-      h1[12] += s1_11 * b2;
-      h1[13] += s1_11 * b4;
-      h1[14] += s1_11 * b6;
-      h1[15] += s1_11 * b7;
-      h1[16] += s1_11 * b8;
-      h1[17] += s1_20 * b0;
-      h1[18] += s1_20 * b1;
-      h1[19] += s1_20 * b2;
-      h1[20] += s1_20 * b3;
-      h1[21] += s1_20 * b4;
-      h1[22] += s1_20 * b5;
-      h1[23] += s1_20 * b6;
-      h1[24] += s1_20 * b7;
-      h1[25] += s1_20 * b8;
-      h1[26] += s1_21 * b0;
-      h1[27] += s1_21 * b1;
-      h1[28] += s1_21 * b2;
-      h1[29] += s1_21 * b3;
-      h1[30] += s1_21 * b4;
-      h1[31] += s1_21 * b5;
-      h1[32] += s1_21 * b6;
-      h1[33] += s1_21 * b7;
-      h1[34] += s1_21 * b8;
-      h1[35] += s1_22 * b0;
-      h1[36] += s1_22 * b2;
-      h1[37] += s1_22 * b3;
-      h1[38] += s1_22 * b4;
-      h1[39] += s1_22 * b5;
-      h1[40] += s1_22 * b6;
-      h1[41] += s1_22 * b7;
-      h1[42] += s1_22 * b8;
-      h1[43] += s1_30 * b0;
-      h1[44] += s1_30 * b1;
-      h1[45] += s1_30 * b3;
-      h1[46] += s1_30 * b5;
-      h1[47] += s1_30 * b6;
-      h1[48] += s1_30 * b7;
-      h1[49] += s1_31 * b0;
-      h1[50] += s1_31 * b1;
-      h1[51] += s1_31 * b3;
-      h1[52] += s1_31 * b5;
-      h1[53] += s1_31 * b6;
-      h1[54] += s1_31 * b7;
-      h1[55] += s1_32 * b0;
-      h1[56] += s1_32 * b1;
-      h1[57] += s1_32 * b3;
-      h1[58] += s1_32 * b5;
-      h1[59] += s1_32 * b6;
-      h1[60] += s1_32 * b7;
-      h1[61] += s1_33 * b0;
-      h1[62] += s1_33 * b1;
-      h1[63] += s1_33 * b3;
-      h1[64] += s1_33 * b5;
-      h1[65] += s1_33 * b6;
-      h1[66] += s1_33 * b7;
-      h1[67] += s1_40 * b1;
-      h1[68] += s1_40 * b3;
-      h1[69] += s1_40 * b5;
-      h1[70] += s1_41 * b1;
-      h1[71] += s1_41 * b3;
-      h1[72] += s1_41 * b5;
-      h1[73] += s1_42 * b1;
-      h1[74] += s1_42 * b3;
-      h1[75] += s1_42 * b5;
-      h1[76] += s1_43 * b1;
-      h1[77] += s1_43 * b3;
-      h1[78] += s1_43 * b5;
-      h1[79] += s1_44 * b1;
-      h1[80] += s1_44 * b3;
-      h1[81] += s1_44 * b5;
-      h1[82] += s1_50 * b1;
-      h1[83] += s1_51 * b1;
-      h1[84] += s1_52 * b1;
-      h1[85] += s1_53 * b1;
-      h1[86] += s1_54 * b1;
-      h1[87] += s1_55 * b1;
-      h2[0] += s2_00 * b2;
-      h2[1] += s2_00 * b4;
-      h2[2] += s2_00 * b8;
-      h2[3] += s2_10 * b0;
-      h2[4] += s2_10 * b3;
-      h2[5] += s2_10 * b5;
-      h2[6] += s2_10 * b6;
-      h2[7] += s2_10 * b7;
-      h2[8] += s2_11 * b0;
-      h2[9] += s2_11 * b6;
-      h2[10] += s2_11 * b7;
-      h2[11] += s2_20 * b1;
-      h2[12] += s2_20 * b3;
-      h2[13] += s2_20 * b5;
-      h2[14] += s2_21 * b1;
-      h2[15] += s2_21 * b3;
-      h2[16] += s2_21 * b5;
-      h2[17] += s2_22 * b3;
-      h2[18] += s2_22 * b5;
-      h2[19] += s2_30 * b1;
-      h2[20] += s2_31 * b1;
-      h2[21] += s2_32 * b1;
-      h2[22] += s2_33 * b1;
+      stage1_bra_step_pair_2120_s2<double, PhmdSimd>(bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, core, h);
     }
-    stage2_pair_2120_s2<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-PHMD_NOINLINE static void eval_bra_simd_pair_2120_s2(
-    const PhmdSimdPairD& bp,
-    double eta, double Qz, double PQxy2, double ket_pf_1, double ket_pf_2, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd PBz      = PAz - rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[6];
-    boys_func_maybe_lr_phmd(T, rho, 5, F, core);
-    const PhmdSimd pf_1 = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf_2 * bp.scale_norm_over_zeta) * inv_sqrtze;
-    PhmdSimd rF[6];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-      fac *= n2r; rF[5] = fac * F[5];
-    }
-    PhmdSimd pqzp[6];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    pqzp[5] = pqzp[4] * PQz;
-    const PhmdSimd b0 = sigma_b*sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b2 = PBz*sigma_b;
-    const PhmdSimd b3 = PBz*sigma_b*sigma_b;
-    const PhmdSimd b4 = PAz*sigma_b;
-    const PhmdSimd b5 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PAz*PBz*sigma_b;
-    const PhmdSimd b7 = PAz*PAz*sigma_b;
-    const PhmdSimd b8 = PAz*PAz*PBz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s1_50 = pf_1 * rF[5];
-    const PhmdSimd s1_51 = pf_1 * rF[5] * PQz;
-    const PhmdSimd s1_52 = pf_1 * rF[5] * pqzp[2];
-    const PhmdSimd s1_53 = pf_1 * rF[5] * pqzp[3];
-    const PhmdSimd s1_54 = pf_1 * rF[5] * pqzp[4];
-    const PhmdSimd s1_55 = pf_1 * rF[5] * pqzp[5];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    const PhmdSimd s2_30 = pf_2 * rF[3];
-    const PhmdSimd s2_31 = pf_2 * rF[3] * PQz;
-    const PhmdSimd s2_32 = pf_2 * rF[3] * pqzp[2];
-    const PhmdSimd s2_33 = pf_2 * rF[3] * pqzp[3];
-    vh1[0] += s1_00 * b2;
-    vh1[1] += s1_00 * b4;
-    vh1[2] += s1_00 * b8;
-    vh1[3] += s1_10 * b0;
-    vh1[4] += s1_10 * b2;
-    vh1[5] += s1_10 * b3;
-    vh1[6] += s1_10 * b4;
-    vh1[7] += s1_10 * b5;
-    vh1[8] += s1_10 * b6;
-    vh1[9] += s1_10 * b7;
-    vh1[10] += s1_10 * b8;
-    vh1[11] += s1_11 * b0;
-    vh1[12] += s1_11 * b2;
-    vh1[13] += s1_11 * b4;
-    vh1[14] += s1_11 * b6;
-    vh1[15] += s1_11 * b7;
-    vh1[16] += s1_11 * b8;
-    vh1[17] += s1_20 * b0;
-    vh1[18] += s1_20 * b1;
-    vh1[19] += s1_20 * b2;
-    vh1[20] += s1_20 * b3;
-    vh1[21] += s1_20 * b4;
-    vh1[22] += s1_20 * b5;
-    vh1[23] += s1_20 * b6;
-    vh1[24] += s1_20 * b7;
-    vh1[25] += s1_20 * b8;
-    vh1[26] += s1_21 * b0;
-    vh1[27] += s1_21 * b1;
-    vh1[28] += s1_21 * b2;
-    vh1[29] += s1_21 * b3;
-    vh1[30] += s1_21 * b4;
-    vh1[31] += s1_21 * b5;
-    vh1[32] += s1_21 * b6;
-    vh1[33] += s1_21 * b7;
-    vh1[34] += s1_21 * b8;
-    vh1[35] += s1_22 * b0;
-    vh1[36] += s1_22 * b2;
-    vh1[37] += s1_22 * b3;
-    vh1[38] += s1_22 * b4;
-    vh1[39] += s1_22 * b5;
-    vh1[40] += s1_22 * b6;
-    vh1[41] += s1_22 * b7;
-    vh1[42] += s1_22 * b8;
-    vh1[43] += s1_30 * b0;
-    vh1[44] += s1_30 * b1;
-    vh1[45] += s1_30 * b3;
-    vh1[46] += s1_30 * b5;
-    vh1[47] += s1_30 * b6;
-    vh1[48] += s1_30 * b7;
-    vh1[49] += s1_31 * b0;
-    vh1[50] += s1_31 * b1;
-    vh1[51] += s1_31 * b3;
-    vh1[52] += s1_31 * b5;
-    vh1[53] += s1_31 * b6;
-    vh1[54] += s1_31 * b7;
-    vh1[55] += s1_32 * b0;
-    vh1[56] += s1_32 * b1;
-    vh1[57] += s1_32 * b3;
-    vh1[58] += s1_32 * b5;
-    vh1[59] += s1_32 * b6;
-    vh1[60] += s1_32 * b7;
-    vh1[61] += s1_33 * b0;
-    vh1[62] += s1_33 * b1;
-    vh1[63] += s1_33 * b3;
-    vh1[64] += s1_33 * b5;
-    vh1[65] += s1_33 * b6;
-    vh1[66] += s1_33 * b7;
-    vh1[67] += s1_40 * b1;
-    vh1[68] += s1_40 * b3;
-    vh1[69] += s1_40 * b5;
-    vh1[70] += s1_41 * b1;
-    vh1[71] += s1_41 * b3;
-    vh1[72] += s1_41 * b5;
-    vh1[73] += s1_42 * b1;
-    vh1[74] += s1_42 * b3;
-    vh1[75] += s1_42 * b5;
-    vh1[76] += s1_43 * b1;
-    vh1[77] += s1_43 * b3;
-    vh1[78] += s1_43 * b5;
-    vh1[79] += s1_44 * b1;
-    vh1[80] += s1_44 * b3;
-    vh1[81] += s1_44 * b5;
-    vh1[82] += s1_50 * b1;
-    vh1[83] += s1_51 * b1;
-    vh1[84] += s1_52 * b1;
-    vh1[85] += s1_53 * b1;
-    vh1[86] += s1_54 * b1;
-    vh1[87] += s1_55 * b1;
-    vh2[0] += s2_00 * b2;
-    vh2[1] += s2_00 * b4;
-    vh2[2] += s2_00 * b8;
-    vh2[3] += s2_10 * b0;
-    vh2[4] += s2_10 * b3;
-    vh2[5] += s2_10 * b5;
-    vh2[6] += s2_10 * b6;
-    vh2[7] += s2_10 * b7;
-    vh2[8] += s2_11 * b0;
-    vh2[9] += s2_11 * b6;
-    vh2[10] += s2_11 * b7;
-    vh2[11] += s2_20 * b1;
-    vh2[12] += s2_20 * b3;
-    vh2[13] += s2_20 * b5;
-    vh2[14] += s2_21 * b1;
-    vh2[15] += s2_21 * b3;
-    vh2[16] += s2_21 * b5;
-    vh2[17] += s2_22 * b3;
-    vh2[18] += s2_22 * b5;
-    vh2[19] += s2_30 * b1;
-    vh2[20] += s2_31 * b1;
-    vh2[21] += s2_32 * b1;
-    vh2[22] += s2_33 * b1;
+    stage2_eri_pair_2120_s2<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2120_s2_ph(
-    const PrimPairD* bra_prims, int n_bra_prim,
-    const PrimPairD* ket_prims_1, const PrimPairD* ket_prims_2, int n_ket_prim,
+    const PrimPairD* bra_prims_0, int n_bra_prim,
+    const PrimPairD* ket_prims_0, const PrimPairD* ket_prims_1, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 108; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 18; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 108; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 18; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -8118,24 +5423,24 @@ void compute_eri_pair_2120_s2_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[90] = {};
-      PhmdSimd v_out2[15] = {};
+      PhmdSimd v_out_0[90] = {};
+      PhmdSimd v_out_1[15] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2120_s2(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_1 + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims_1 + iket, rem),
-            rem >= 4 ? load_scale_norm_phmd4(ket_prims_2 + iket)
-                     : load_scale_norm_phmd_tail(ket_prims_2 + iket, rem),
-            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            rem >= 4 ? load_scale_norm_phmd4(ket_prims_1 + iket)
+                     : load_scale_norm_phmd_tail(ket_prims_1 + iket, rem),
+            bra_prims_0, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      static constexpr int kRepMap1[90] = {0, 24, 7, 61, 27, 3, 63, 9, 60, 6, 1, 25, 49, 84, 48, 51, 85, 87, 99, 90, 93, 97, 96, 91, 32, 16, 70, 82, 40, 44, 46, 80, 38, 14, 68, 34, 29, 5, 11, 65, 64, 10, 26, 2, 8, 62, 28, 4, 52, 86, 50, 88, 100, 92, 98, 94, 35, 47, 41, 83, 71, 17, 107, 104, 53, 95, 101, 89, 106, 103, 105, 102, 66, 12, 36, 78, 39, 81, 69, 15, 31, 30, 33, 67, 13, 37, 79, 45, 42, 43};
-      hsum_phmd_to_scalar_add(v_out1, 90, kRepMap1, result_rotated_1);
-      static constexpr int kRepMap2[15] = {0, 1, 2, 4, 5, 6, 7, 8, 10, 11, 13, 14, 15, 16, 17};
-      hsum_phmd_to_scalar_add(v_out2, 15, kRepMap2, result_rotated_2);
+      static constexpr int kRepMap_0[90] = {0, 24, 7, 61, 27, 3, 63, 9, 60, 6, 1, 25, 49, 84, 48, 51, 85, 87, 99, 90, 93, 97, 96, 91, 32, 16, 70, 82, 40, 44, 46, 80, 38, 14, 68, 34, 29, 5, 11, 65, 64, 10, 26, 2, 8, 62, 28, 4, 52, 86, 50, 88, 100, 92, 98, 94, 35, 47, 41, 83, 71, 17, 107, 104, 53, 95, 101, 89, 106, 103, 105, 102, 66, 12, 36, 78, 39, 81, 69, 15, 31, 30, 33, 67, 13, 37, 79, 45, 42, 43};
+      hsum_phmd_to_scalar_add(v_out_0, 90, kRepMap_0, out_0);
+      static constexpr int kRepMap_1[15] = {0, 1, 2, 4, 5, 6, 7, 8, 10, 11, 13, 14, 15, 16, 17};
+      hsum_phmd_to_scalar_add(v_out_1, 15, kRepMap_1, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims_1[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
@@ -8146,8 +5451,8 @@ void compute_eri_pair_2120_s2_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
+      const double ket_pf_0 = kTwoPi52 * ket_prims_0[iket].scale_norm_over_zeta;
       const double ket_pf_1 = kTwoPi52 * ket_prims_1[iket].scale_norm_over_zeta;
-      const double ket_pf_2 = kTwoPi52 * ket_prims_2[iket].scale_norm_over_zeta;
       double k[100];
       k[0] = PQy;
       k[1] = PQx;
@@ -8249,344 +5554,372 @@ void compute_eri_pair_2120_s2_ph(
       k[97] = k[81] * PQx;
       k[98] = k[82] * PQx;
       k[99] = k[83] * PQx;
-      double h1[88] = {};
-      double h2[23] = {};
+      double h[111] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[88] = {};
-        PhmdSimd vh2[23] = {};
+        PhmdSimd vh[111] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2120_s2(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),
-              eta, Qz, PQxy2, ket_pf_1, ket_pf_2, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2120_s2<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 88, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 23, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 111, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[6];
-        boys_func_maybe_lr(T, rho, 5, F, ph.core);
-        const double pf_1 = ket_pf_1 * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf_2 * bp.scale_norm_over_zeta * inv_sqrtze;
-        double rF[6];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-          fac *= n2r; rF[5] = fac * F[5];
-        }
-        double pqzp[6];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        pqzp[5] = pqzp[4] * PQz;
-        const double b0 = sigma_b*sigma_b;
-        const double b1 = sigma_b*sigma_b*sigma_b;
-        const double b2 = PBz*sigma_b;
-        const double b3 = PBz*sigma_b*sigma_b;
-        const double b4 = PAz*sigma_b;
-        const double b5 = PAz*sigma_b*sigma_b;
-        const double b6 = PAz*PBz*sigma_b;
-        const double b7 = PAz*PAz*sigma_b;
-        const double b8 = PAz*PAz*PBz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s1_50 = pf_1 * rF[5];
-        const double s1_51 = pf_1 * rF[5] * PQz;
-        const double s1_52 = pf_1 * rF[5] * pqzp[2];
-        const double s1_53 = pf_1 * rF[5] * pqzp[3];
-        const double s1_54 = pf_1 * rF[5] * pqzp[4];
-        const double s1_55 = pf_1 * rF[5] * pqzp[5];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        const double s2_30 = pf_2 * rF[3];
-        const double s2_31 = pf_2 * rF[3] * PQz;
-        const double s2_32 = pf_2 * rF[3] * pqzp[2];
-        const double s2_33 = pf_2 * rF[3] * pqzp[3];
-        h1[0] += s1_00 * b2;
-        h1[1] += s1_00 * b4;
-        h1[2] += s1_00 * b8;
-        h1[3] += s1_10 * b0;
-        h1[4] += s1_10 * b2;
-        h1[5] += s1_10 * b3;
-        h1[6] += s1_10 * b4;
-        h1[7] += s1_10 * b5;
-        h1[8] += s1_10 * b6;
-        h1[9] += s1_10 * b7;
-        h1[10] += s1_10 * b8;
-        h1[11] += s1_11 * b0;
-        h1[12] += s1_11 * b2;
-        h1[13] += s1_11 * b4;
-        h1[14] += s1_11 * b6;
-        h1[15] += s1_11 * b7;
-        h1[16] += s1_11 * b8;
-        h1[17] += s1_20 * b0;
-        h1[18] += s1_20 * b1;
-        h1[19] += s1_20 * b2;
-        h1[20] += s1_20 * b3;
-        h1[21] += s1_20 * b4;
-        h1[22] += s1_20 * b5;
-        h1[23] += s1_20 * b6;
-        h1[24] += s1_20 * b7;
-        h1[25] += s1_20 * b8;
-        h1[26] += s1_21 * b0;
-        h1[27] += s1_21 * b1;
-        h1[28] += s1_21 * b2;
-        h1[29] += s1_21 * b3;
-        h1[30] += s1_21 * b4;
-        h1[31] += s1_21 * b5;
-        h1[32] += s1_21 * b6;
-        h1[33] += s1_21 * b7;
-        h1[34] += s1_21 * b8;
-        h1[35] += s1_22 * b0;
-        h1[36] += s1_22 * b2;
-        h1[37] += s1_22 * b3;
-        h1[38] += s1_22 * b4;
-        h1[39] += s1_22 * b5;
-        h1[40] += s1_22 * b6;
-        h1[41] += s1_22 * b7;
-        h1[42] += s1_22 * b8;
-        h1[43] += s1_30 * b0;
-        h1[44] += s1_30 * b1;
-        h1[45] += s1_30 * b3;
-        h1[46] += s1_30 * b5;
-        h1[47] += s1_30 * b6;
-        h1[48] += s1_30 * b7;
-        h1[49] += s1_31 * b0;
-        h1[50] += s1_31 * b1;
-        h1[51] += s1_31 * b3;
-        h1[52] += s1_31 * b5;
-        h1[53] += s1_31 * b6;
-        h1[54] += s1_31 * b7;
-        h1[55] += s1_32 * b0;
-        h1[56] += s1_32 * b1;
-        h1[57] += s1_32 * b3;
-        h1[58] += s1_32 * b5;
-        h1[59] += s1_32 * b6;
-        h1[60] += s1_32 * b7;
-        h1[61] += s1_33 * b0;
-        h1[62] += s1_33 * b1;
-        h1[63] += s1_33 * b3;
-        h1[64] += s1_33 * b5;
-        h1[65] += s1_33 * b6;
-        h1[66] += s1_33 * b7;
-        h1[67] += s1_40 * b1;
-        h1[68] += s1_40 * b3;
-        h1[69] += s1_40 * b5;
-        h1[70] += s1_41 * b1;
-        h1[71] += s1_41 * b3;
-        h1[72] += s1_41 * b5;
-        h1[73] += s1_42 * b1;
-        h1[74] += s1_42 * b3;
-        h1[75] += s1_42 * b5;
-        h1[76] += s1_43 * b1;
-        h1[77] += s1_43 * b3;
-        h1[78] += s1_43 * b5;
-        h1[79] += s1_44 * b1;
-        h1[80] += s1_44 * b3;
-        h1[81] += s1_44 * b5;
-        h1[82] += s1_50 * b1;
-        h1[83] += s1_51 * b1;
-        h1[84] += s1_52 * b1;
-        h1[85] += s1_53 * b1;
-        h1[86] += s1_54 * b1;
-        h1[87] += s1_55 * b1;
-        h2[0] += s2_00 * b2;
-        h2[1] += s2_00 * b4;
-        h2[2] += s2_00 * b8;
-        h2[3] += s2_10 * b0;
-        h2[4] += s2_10 * b3;
-        h2[5] += s2_10 * b5;
-        h2[6] += s2_10 * b6;
-        h2[7] += s2_10 * b7;
-        h2[8] += s2_11 * b0;
-        h2[9] += s2_11 * b6;
-        h2[10] += s2_11 * b7;
-        h2[11] += s2_20 * b1;
-        h2[12] += s2_20 * b3;
-        h2[13] += s2_20 * b5;
-        h2[14] += s2_21 * b1;
-        h2[15] += s2_21 * b3;
-        h2[16] += s2_21 * b5;
-        h2[17] += s2_22 * b3;
-        h2[18] += s2_22 * b5;
-        h2[19] += s2_30 * b1;
-        h2[20] += s2_31 * b1;
-        h2[21] += s2_32 * b1;
-        h2[22] += s2_33 * b1;
+        stage1_bra_step_pair_2120_s2<double, double>(bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, ph.core, h);
       }  // bra
-      stage2_pair_2120_s2<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2120_s2<double, false>(h, k, out_0, out_1);
     }  // ket
 
-    result_rotated_1[18] = result_rotated_1[6];
-    result_rotated_1[19] = result_rotated_1[7];
-    result_rotated_1[20] = result_rotated_1[8];
-    result_rotated_1[21] = result_rotated_1[9];
-    result_rotated_1[22] = result_rotated_1[10];
-    result_rotated_1[23] = result_rotated_1[11];
-    result_rotated_1[54] = result_rotated_1[24];
-    result_rotated_1[55] = result_rotated_1[25];
-    result_rotated_1[56] = result_rotated_1[26];
-    result_rotated_1[57] = result_rotated_1[27];
-    result_rotated_1[58] = result_rotated_1[28];
-    result_rotated_1[59] = result_rotated_1[29];
-    result_rotated_1[72] = result_rotated_1[42];
-    result_rotated_1[73] = result_rotated_1[43];
-    result_rotated_1[74] = result_rotated_1[44];
-    result_rotated_1[75] = result_rotated_1[45];
-    result_rotated_1[76] = result_rotated_1[46];
-    result_rotated_1[77] = result_rotated_1[47];
+    out_0[18] = out_0[6];
+    out_0[19] = out_0[7];
+    out_0[20] = out_0[8];
+    out_0[21] = out_0[9];
+    out_0[22] = out_0[10];
+    out_0[23] = out_0[11];
+    out_0[54] = out_0[24];
+    out_0[55] = out_0[25];
+    out_0[56] = out_0[26];
+    out_0[57] = out_0[27];
+    out_0[58] = out_0[28];
+    out_0[59] = out_0[29];
+    out_0[72] = out_0[42];
+    out_0[73] = out_0[43];
+    out_0[74] = out_0[44];
+    out_0[75] = out_0[45];
+    out_0[76] = out_0[46];
+    out_0[77] = out_0[47];
 
-    result_rotated_2[3] = result_rotated_2[1];
-    result_rotated_2[9] = result_rotated_2[4];
-    result_rotated_2[12] = result_rotated_2[7];
+    out_1[3] = out_1[1];
+    out_1[9] = out_1[4];
+    out_1[12] = out_1[7];
 }
 
 // Batched (22|10) + (02|10) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_2210_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_2210_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[54];
-    hc1[0] = h1[57] + h1[89];
-    hc1[1] = h1[27] + h1[57];
-    hc1[2] = h1[5] + h1[70];
-    hc1[3] = h1[63] + 3.0 * h1[86];
-    hc1[4] = 3.0 * h1[64] + h1[92];
-    hc1[5] = 3.0 * h1[86] + h1[101];
-    hc1[6] = h1[7] + h1[30];
-    hc1[7] = h1[10] + h1[33];
-    hc1[8] = h1[63] + h1[86];
-    hc1[9] = h1[0] + 2.0 * h1[6];
-    hc1[10] = h1[31] + 2.0 * h1[65];
-    hc1[11] = h1[36] + 2.0 * h1[67];
-    hc1[12] = h1[39] + 3.0 * h1[65];
-    hc1[13] = h1[42] + 3.0 * h1[67];
-    hc1[14] = h1[58] + h1[86];
-    hc1[15] = h1[58] + h1[90];
-    hc1[16] = h1[60] + h1[86];
-    hc1[17] = h1[60] + h1[91];
-    hc1[18] = h1[83] + h1[100];
-    hc1[19] = h1[34] + h1[65];
-    hc1[20] = h1[8] + 2.0 * h1[39];
-    hc1[21] = h1[14] + 2.0 * h1[42];
-    hc1[22] = h1[18] + 4.0 * h1[38];
-    hc1[23] = h1[34] + h1[75];
-    hc1[24] = 3.0 * h1[38] + 2.0 * h1[44];
-    hc1[25] = 3.0 * h1[63] + 2.0 * h1[68];
-    hc1[26] = h1[28] + h1[48];
-    hc1[27] = h1[19] + h1[40];
-    hc1[28] = h1[21] + h1[43];
-    hc1[29] = h1[41] + 2.0 * h1[72];
-    hc1[30] = h1[46] + 2.0 * h1[74];
-    hc1[31] = h1[70] + 2.0 * h1[89];
-    hc1[32] = 4.0 * h1[27] + 3.0 * hc1[0];
-    hc1[33] = h1[27] + hc1[0];
-    hc1[34] = 2.0 * h1[27] + hc1[0];
-    hc1[35] = hc1[1] + hc1[31];
-    hc1[36] = h1[11] + hc1[2];
-    hc1[37] = h1[56] + hc1[18];
-    hc1[38] = h1[67] + hc1[19];
-    hc1[39] = h1[71] + hc1[9];
-    hc1[40] = h1[77] + hc1[4];
-    hc1[41] = h1[101] + hc1[3];
-    hc1[42] = hc1[2] + hc1[20];
-    hc1[43] = hc1[2] + hc1[21];
-    hc1[44] = h1[29] + hc1[15];
-    hc1[45] = h1[32] + hc1[17];
-    hc1[46] = h1[49] + hc1[6];
-    hc1[47] = h1[51] + hc1[7];
-    hc1[48] = h1[93] + hc1[12];
-    hc1[49] = h1[94] + hc1[13];
-    hc1[50] = h1[102] + 2.0 * hc1[23];
-    hc1[51] = hc1[22] + hc1[40];
-    hc1[52] = hc1[26] + hc1[39];
-    hc1[53] = 3.0 * hc1[35] + hc1[50];
-    Real hb1[39];
-    hb1[0] = h1[1] + h1[9] + 2.0 * hc1[27] + hc1[52];
-    hb1[1] = h1[2] + h1[12] + hc1[27] + hc1[28] + hc1[52];
-    hb1[2] = h1[3] + h1[15] + 2.0 * hc1[28] + hc1[52];
-    hb1[3] = h1[28] + hc1[9];
-    hb1[4] = 3.0 * h1[0] + h1[1] + 4.0 * h1[2] + h1[3] + h1[4] + 6.0 * h1[6] + h1[9] + 4.0 * h1[12] + h1[15] + 6.0 * h1[19] + 6.0 * h1[21] + 2.0 * h1[23] + 2.0 * h1[25] + 3.0 * h1[28] + 6.0 * h1[40] + 6.0 * h1[43] + 6.0 * h1[48] + h1[50] + 4.0 * h1[52] + h1[54] + 6.0 * h1[71] + 2.0 * h1[78] + 2.0 * h1[80] + h1[95];
-    hb1[5] = h1[39] + h1[42] + hc1[36];
-    hb1[6] = 3.0 * h1[5] + h1[8] + 4.0 * h1[11] + h1[14] + h1[17] + 6.0 * h1[27] + h1[31] + 4.0 * h1[34] + h1[36] + 6.0 * h1[39] + 6.0 * h1[42] + 2.0 * h1[45] + 2.0 * h1[47] + 3.0 * h1[57] + 6.0 * h1[65] + 6.0 * h1[67] + 6.0 * h1[70] + h1[73] + 4.0 * h1[75] + h1[76] + 6.0 * h1[89] + 2.0 * h1[93] + 2.0 * h1[94] + h1[102];
-    hb1[7] = h1[22] + h1[44] + h1[72] + h1[74] + hc1[46] + hc1[47] + hc1[51];
-    hb1[8] = h1[16] + h1[72] + hc1[4] + hc1[6] + 2.0 * hc1[7] + hc1[24] + hc1[30];
-    hb1[9] = h1[38] + h1[64] + hc1[6];
-    hb1[10] = h1[13] + h1[74] + hc1[4] + 2.0 * hc1[6] + hc1[7] + hc1[24] + hc1[29];
-    hb1[11] = h1[20] + hc1[29] + 2.0 * hc1[46] + hc1[51];
-    hb1[12] = h1[38] + h1[64] + hc1[7];
-    hb1[13] = h1[24] + hc1[30] + 2.0 * hc1[47] + hc1[51];
-    hb1[14] = h1[18] + 2.0 * h1[38] + h1[64];
-    hb1[15] = hc1[10] + hc1[33];
-    hb1[16] = hc1[33] + hc1[38];
-    hb1[17] = hc1[11] + hc1[33];
-    hb1[18] = h1[39] + h1[65] + h1[70] + hc1[33];
-    hb1[19] = h1[42] + h1[67] + h1[70] + hc1[33];
-    hb1[20] = h1[31] + h1[45] + h1[73] + 2.0 * hc1[48] + hc1[49] + hc1[53];
-    hb1[21] = h1[36] + h1[47] + h1[76] + hc1[48] + 2.0 * hc1[49] + hc1[53];
-    hb1[22] = h1[37] + h1[69] + hc1[5] + hc1[25] + hc1[44] + 2.0 * hc1[45];
-    hb1[23] = h1[29] + h1[63];
-    hb1[24] = h1[35] + h1[66] + hc1[5] + hc1[25] + 2.0 * hc1[44] + hc1[45];
-    hb1[25] = hc1[0] + hc1[10];
-    hb1[26] = h1[32] + h1[63];
-    hb1[27] = hc1[0] + hc1[38];
-    hb1[28] = hc1[0] + hc1[11];
-    hb1[29] = h1[59] + 2.0 * h1[87] + hc1[37];
-    hb1[30] = h1[61] + h1[87] + h1[88] + hc1[37];
-    hb1[31] = h1[62] + 2.0 * h1[88] + hc1[37];
-    hb1[32] = h1[68] + hc1[15] + hc1[17] + hc1[41];
-    hb1[33] = h1[66] + 2.0 * hc1[15] + hc1[41];
-    hb1[34] = h1[69] + 2.0 * hc1[17] + hc1[41];
-    hb1[35] = h1[87] + hc1[18];
-    hb1[36] = h1[88] + hc1[18];
-    hb1[37] = h1[84] + h1[99];
-    hb1[38] = h1[85] + h1[99];
-    Real hb2[7];
-    hb2[0] = h2[0] + h2[1] + h2[3] + 2.0 * h2[7] + h2[13];
-    hb2[1] = h2[0] + h2[3];
-    hb2[2] = h2[2] + h2[5] + h2[9] + 2.0 * h2[12] + h2[17];
-    hb2[3] = h2[4] + h2[11];
-    hb2[4] = h2[6] + h2[11];
-    hb2[5] = h2[9] + h2[12] + h2[17];
-    hb2[6] = h2[10] + h2[16];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[6];
+    boys_func_maybe_lr_t<Real>(T, rho, 5, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[6];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+      fac *= n2r; rF[5] = fac * F[5];
+    }
+    Real pqzp[6];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    pqzp[5] = pqzp[4] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b4 = PBz*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b;
+    const BraVal b6 = PBz*sigma_b*sigma_b*sigma_b;
+    const BraVal b7 = PBz*PBz;
+    const BraVal b8 = PBz*PBz*sigma_b;
+    const BraVal b9 = PBz*PBz*sigma_b*sigma_b;
+    const BraVal b10 = PAz*sigma_b*sigma_b;
+    const BraVal b11 = PAz*sigma_b*sigma_b*sigma_b;
+    const BraVal b12 = PAz*PBz*sigma_b;
+    const BraVal b13 = PAz*PBz*sigma_b*sigma_b;
+    const BraVal b14 = PAz*PBz*PBz*sigma_b;
+    const BraVal b15 = PAz*PAz*sigma_b;
+    const BraVal b16 = PAz*PAz*sigma_b*sigma_b;
+    const BraVal b17 = PAz*PAz*PBz*sigma_b;
+    const BraVal b18 = PAz*PAz*PBz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    h[0] += s0_00 * b1;
+    h[1] += s0_00 * b8;
+    h[2] += s0_00 * b12;
+    h[3] += s0_00 * b15;
+    h[4] += s0_00 * b18;
+    h[5] += s0_10 * b1;
+    h[6] += s0_10 * b2;
+    h[7] += s0_10 * b5;
+    h[8] += s0_10 * b8;
+    h[9] += s0_10 * b9;
+    h[10] += s0_10 * b10;
+    h[11] += s0_10 * b12;
+    h[12] += s0_10 * b13;
+    h[13] += s0_10 * b14;
+    h[14] += s0_10 * b15;
+    h[15] += s0_10 * b16;
+    h[16] += s0_10 * b17;
+    h[17] += s0_10 * b18;
+    h[18] += s0_11 * b1;
+    h[19] += s0_11 * b5;
+    h[20] += s0_11 * b8;
+    h[21] += s0_11 * b10;
+    h[22] += s0_11 * b12;
+    h[23] += s0_11 * b14;
+    h[24] += s0_11 * b15;
+    h[25] += s0_11 * b17;
+    h[26] += s0_11 * b18;
+    h[27] += s0_20 * b2;
+    h[28] += s0_20 * b3;
+    h[29] += s0_20 * b5;
+    h[30] += s0_20 * b6;
+    h[31] += s0_20 * b9;
+    h[32] += s0_20 * b10;
+    h[33] += s0_20 * b11;
+    h[34] += s0_20 * b13;
+    h[35] += s0_20 * b14;
+    h[36] += s0_20 * b16;
+    h[37] += s0_20 * b17;
+    h[38] += s0_21 * b2;
+    h[39] += s0_21 * b5;
+    h[40] += s0_21 * b6;
+    h[41] += s0_21 * b9;
+    h[42] += s0_21 * b10;
+    h[43] += s0_21 * b11;
+    h[44] += s0_21 * b13;
+    h[45] += s0_21 * b14;
+    h[46] += s0_21 * b16;
+    h[47] += s0_21 * b17;
+    h[48] += s0_22 * b2;
+    h[49] += s0_22 * b5;
+    h[50] += s0_22 * b9;
+    h[51] += s0_22 * b10;
+    h[52] += s0_22 * b13;
+    h[53] += s0_22 * b14;
+    h[54] += s0_22 * b16;
+    h[55] += s0_22 * b17;
+    h[56] += s0_30 * b2;
+    h[57] += s0_30 * b3;
+    h[58] += s0_30 * b6;
+    h[59] += s0_30 * b9;
+    h[60] += s0_30 * b11;
+    h[61] += s0_30 * b13;
+    h[62] += s0_30 * b16;
+    h[63] += s0_31 * b2;
+    h[64] += s0_31 * b3;
+    h[65] += s0_31 * b6;
+    h[66] += s0_31 * b9;
+    h[67] += s0_31 * b11;
+    h[68] += s0_31 * b13;
+    h[69] += s0_31 * b16;
+    h[70] += s0_32 * b2;
+    h[71] += s0_32 * b3;
+    h[72] += s0_32 * b6;
+    h[73] += s0_32 * b9;
+    h[74] += s0_32 * b11;
+    h[75] += s0_32 * b13;
+    h[76] += s0_32 * b16;
+    h[77] += s0_33 * b2;
+    h[78] += s0_33 * b6;
+    h[79] += s0_33 * b9;
+    h[80] += s0_33 * b11;
+    h[81] += s0_33 * b13;
+    h[82] += s0_33 * b16;
+    h[83] += s0_40 * b3;
+    h[84] += s0_40 * b6;
+    h[85] += s0_40 * b11;
+    h[86] += s0_41 * b3;
+    h[87] += s0_41 * b6;
+    h[88] += s0_41 * b11;
+    h[89] += s0_42 * b3;
+    h[90] += s0_42 * b6;
+    h[91] += s0_42 * b11;
+    h[92] += s0_43 * b3;
+    h[93] += s0_43 * b6;
+    h[94] += s0_43 * b11;
+    h[95] += s0_44 * b3;
+    h[96] += s0_44 * b6;
+    h[97] += s0_44 * b11;
+    h[98] += s0_50 * b3;
+    h[99] += s0_51 * b3;
+    h[100] += s0_52 * b3;
+    h[101] += s0_53 * b3;
+    h[102] += s0_54 * b3;
+    h[103] += s0_55 * b3;
+    h[104] += s1_00 * b0;
+    h[105] += s1_00 * b7;
+    h[106] += s1_10 * b0;
+    h[107] += s1_10 * b1;
+    h[108] += s1_10 * b4;
+    h[109] += s1_10 * b7;
+    h[110] += s1_11 * b0;
+    h[111] += s1_11 * b4;
+    h[112] += s1_11 * b7;
+    h[113] += s1_20 * b1;
+    h[114] += s1_20 * b4;
+    h[115] += s1_21 * b1;
+    h[116] += s1_21 * b4;
+    h[117] += s1_22 * b1;
+    h[118] += s1_22 * b4;
+    h[119] += s1_30 * b1;
+    h[120] += s1_31 * b1;
+    h[121] += s1_32 * b1;
+    h[122] += s1_33 * b1;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_2210_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[54];
+    hc[0] = h[57] + h[89];
+    hc[1] = h[27] + h[57];
+    hc[2] = h[5] + h[70];
+    hc[3] = h[63] + 3.0 * h[86];
+    hc[4] = 3.0 * h[64] + h[92];
+    hc[5] = 3.0 * h[86] + h[101];
+    hc[6] = h[7] + h[30];
+    hc[7] = h[10] + h[33];
+    hc[8] = h[63] + h[86];
+    hc[9] = h[0] + 2.0 * h[6];
+    hc[10] = h[31] + 2.0 * h[65];
+    hc[11] = h[36] + 2.0 * h[67];
+    hc[12] = h[39] + 3.0 * h[65];
+    hc[13] = h[42] + 3.0 * h[67];
+    hc[14] = h[58] + h[86];
+    hc[15] = h[58] + h[90];
+    hc[16] = h[60] + h[86];
+    hc[17] = h[60] + h[91];
+    hc[18] = h[83] + h[100];
+    hc[19] = h[34] + h[65];
+    hc[20] = h[8] + 2.0 * h[39];
+    hc[21] = h[14] + 2.0 * h[42];
+    hc[22] = h[18] + 4.0 * h[38];
+    hc[23] = h[34] + h[75];
+    hc[24] = 3.0 * h[38] + 2.0 * h[44];
+    hc[25] = 3.0 * h[63] + 2.0 * h[68];
+    hc[26] = h[28] + h[48];
+    hc[27] = h[19] + h[40];
+    hc[28] = h[21] + h[43];
+    hc[29] = h[41] + 2.0 * h[72];
+    hc[30] = h[46] + 2.0 * h[74];
+    hc[31] = h[70] + 2.0 * h[89];
+    hc[32] = 4.0 * h[27] + 3.0 * hc[0];
+    hc[33] = h[27] + hc[0];
+    hc[34] = 2.0 * h[27] + hc[0];
+    hc[35] = hc[1] + hc[31];
+    hc[36] = h[11] + hc[2];
+    hc[37] = h[56] + hc[18];
+    hc[38] = h[67] + hc[19];
+    hc[39] = h[71] + hc[9];
+    hc[40] = h[77] + hc[4];
+    hc[41] = h[101] + hc[3];
+    hc[42] = hc[2] + hc[20];
+    hc[43] = hc[2] + hc[21];
+    hc[44] = h[29] + hc[15];
+    hc[45] = h[32] + hc[17];
+    hc[46] = h[49] + hc[6];
+    hc[47] = h[51] + hc[7];
+    hc[48] = h[93] + hc[12];
+    hc[49] = h[94] + hc[13];
+    hc[50] = h[102] + 2.0 * hc[23];
+    hc[51] = hc[22] + hc[40];
+    hc[52] = hc[26] + hc[39];
+    hc[53] = 3.0 * hc[35] + hc[50];
+    Real hb[46];
+    hb[0] = h[1] + h[9] + 2.0 * hc[27] + hc[52];
+    hb[1] = h[2] + h[12] + hc[27] + hc[28] + hc[52];
+    hb[2] = h[3] + h[15] + 2.0 * hc[28] + hc[52];
+    hb[3] = h[28] + hc[9];
+    hb[4] = 3.0 * h[0] + h[1] + 4.0 * h[2] + h[3] + h[4] + 6.0 * h[6] + h[9] + 4.0 * h[12] + h[15] + 6.0 * h[19] + 6.0 * h[21] + 2.0 * h[23] + 2.0 * h[25] + 3.0 * h[28] + 6.0 * h[40] + 6.0 * h[43] + 6.0 * h[48] + h[50] + 4.0 * h[52] + h[54] + 6.0 * h[71] + 2.0 * h[78] + 2.0 * h[80] + h[95];
+    hb[5] = h[39] + h[42] + hc[36];
+    hb[6] = 3.0 * h[5] + h[8] + 4.0 * h[11] + h[14] + h[17] + 6.0 * h[27] + h[31] + 4.0 * h[34] + h[36] + 6.0 * h[39] + 6.0 * h[42] + 2.0 * h[45] + 2.0 * h[47] + 3.0 * h[57] + 6.0 * h[65] + 6.0 * h[67] + 6.0 * h[70] + h[73] + 4.0 * h[75] + h[76] + 6.0 * h[89] + 2.0 * h[93] + 2.0 * h[94] + h[102];
+    hb[7] = h[22] + h[44] + h[72] + h[74] + hc[46] + hc[47] + hc[51];
+    hb[8] = h[16] + h[72] + hc[4] + hc[6] + 2.0 * hc[7] + hc[24] + hc[30];
+    hb[9] = h[38] + h[64] + hc[6];
+    hb[10] = h[13] + h[74] + hc[4] + 2.0 * hc[6] + hc[7] + hc[24] + hc[29];
+    hb[11] = h[20] + hc[29] + 2.0 * hc[46] + hc[51];
+    hb[12] = h[38] + h[64] + hc[7];
+    hb[13] = h[24] + hc[30] + 2.0 * hc[47] + hc[51];
+    hb[14] = h[18] + 2.0 * h[38] + h[64];
+    hb[15] = hc[10] + hc[33];
+    hb[16] = hc[33] + hc[38];
+    hb[17] = hc[11] + hc[33];
+    hb[18] = h[39] + h[65] + h[70] + hc[33];
+    hb[19] = h[42] + h[67] + h[70] + hc[33];
+    hb[20] = h[31] + h[45] + h[73] + 2.0 * hc[48] + hc[49] + hc[53];
+    hb[21] = h[36] + h[47] + h[76] + hc[48] + 2.0 * hc[49] + hc[53];
+    hb[22] = h[37] + h[69] + hc[5] + hc[25] + hc[44] + 2.0 * hc[45];
+    hb[23] = h[29] + h[63];
+    hb[24] = h[35] + h[66] + hc[5] + hc[25] + 2.0 * hc[44] + hc[45];
+    hb[25] = hc[0] + hc[10];
+    hb[26] = h[32] + h[63];
+    hb[27] = hc[0] + hc[38];
+    hb[28] = hc[0] + hc[11];
+    hb[29] = h[59] + 2.0 * h[87] + hc[37];
+    hb[30] = h[61] + h[87] + h[88] + hc[37];
+    hb[31] = h[62] + 2.0 * h[88] + hc[37];
+    hb[32] = h[68] + hc[15] + hc[17] + hc[41];
+    hb[33] = h[66] + 2.0 * hc[15] + hc[41];
+    hb[34] = h[69] + 2.0 * hc[17] + hc[41];
+    hb[35] = h[87] + hc[18];
+    hb[36] = h[88] + hc[18];
+    hb[37] = h[84] + h[99];
+    hb[38] = h[85] + h[99];
+    hb[39] = h[104] + h[105] + h[107] + 2.0 * h[111] + h[117];
+    hb[40] = h[104] + h[107];
+    hb[41] = h[106] + h[109] + h[113] + 2.0 * h[116] + h[121];
+    hb[42] = h[108] + h[115];
+    hb[43] = h[110] + h[115];
+    hb[44] = h[113] + h[116] + h[121];
+    hb[45] = h[114] + h[120];
     Real kc[4];
     kc[0] = 3.0 * k[4] - k[17];
     kc[1] = 4.0 * k[4] - k[17];
@@ -8602,115 +5935,115 @@ static inline void stage2_pair_2210_s0(
     kh[6] = 3.0 * k[10] - k[26];
     kh[7] = 3.0 * k[10] - k[28];
     kh[8] = 6.0 * k[11] - k[29];
-    out1[CompactOut ? 0 : 107] -= (6.0 * h1[7] + 6.0 * h1[10] + 2.0 * h1[13] + 2.0 * h1[16] + 3.0 * h1[18] + h1[20] + 4.0 * h1[22] + h1[24] + h1[26] + 6.0 * h1[30] + 6.0 * h1[33] + 18.0 * h1[38] + 3.0 * h1[41] + 12.0 * h1[44] + 3.0 * h1[46] + 6.0 * h1[49] + 6.0 * h1[51] + 2.0 * h1[53] + 2.0 * h1[55] + 15.0 * h1[64] + 12.0 * h1[72] + 12.0 * h1[74] + 6.0 * h1[77] + h1[79] + 4.0 * h1[81] + h1[82] + 10.0 * h1[92] + 2.0 * h1[96] + 2.0 * h1[97] + h1[103]) * k[0] - hb1[4] * k[1];
-    out1[CompactOut ? 1 : 17] -= hb1[11] * k[0] + hb1[33] * k[11] - hb1[0] * k[1] - hb1[15] * k[14];
-    out1[CompactOut ? 2 : 71] -= hb1[11] * k[0] + hb1[33] * k[9] - hb1[0] * k[1] - hb1[15] * k[12];
-    out1[CompactOut ? 3 : 86] -= hb1[7] * k[0] + hb1[32] * k[9] - hb1[1] * k[1] - hb1[16] * k[12];
-    out1[CompactOut ? 4 : 44] -= hb1[7] * k[0] + hb1[32] * k[11] - hb1[1] * k[1] - hb1[16] * k[14];
-    out1[CompactOut ? 5 : 92] -= hb1[13] * k[0] + hb1[34] * k[11] - hb1[2] * k[1] - hb1[17] * k[14];
-    out1[CompactOut ? 6 : 101] -= hb1[13] * k[0] + hb1[34] * k[9] - hb1[2] * k[1] - hb1[17] * k[12];
-    out1[CompactOut ? 7 : 65] -= 3.0 * (hb1[14] * k[0]) + 6.0 * (hc1[8] * k[9]) + h1[99] * k[30] - 3.0 * (hb1[3] * k[1]) - 6.0 * (hc1[1] * k[12]) - h1[83] * k[35];
-    out1[CompactOut ? 8 : 11] -= hb1[14] * k[0] + h1[99] * k[32] - hb1[3] * k[1] - h1[83] * k[37] + hc1[8] * kh[4] - hc1[1] * (k[12] + k[14]);
-    out1[CompactOut ? 9 : 2] -= 3.0 * (hb1[14] * k[0]) + 6.0 * (hc1[8] * k[11]) + h1[99] * k[34] - 3.0 * (hb1[3] * k[1]) - 6.0 * (hc1[1] * k[14]) - h1[83] * k[39];
-    out1[CompactOut ? 10 : 5] -= 3.0 * (hc1[8] * k[10]) + h1[99] * k[33] - 3.0 * (hc1[1] * k[13]) - h1[83] * k[38];
-    out1[CompactOut ? 11 : 29] -= 3.0 * (hc1[8] * k[10]) + h1[99] * k[31] - 3.0 * (hc1[1] * k[13]) - h1[83] * k[36];
-    out1[CompactOut ? 12 : 35] -= hb1[33] * k[10] - hb1[15] * k[13];
-    out1[CompactOut ? 13 : 50] -= hb1[32] * k[10] - hb1[16] * k[13];
-    out1[CompactOut ? 14 : 95] -= hb1[34] * k[10] - hb1[17] * k[13];
-    out1[CompactOut ? 15 : 52] -= hb1[24] * k[10];
-    out1[CompactOut ? 16 : 87] -= hb1[24] * k[10] - hb1[10] * k[7];
-    out1[CompactOut ? 17 : 51] -= hb1[24] * k[11] + hb1[10] * kh[0];
-    out1[CompactOut ? 18 : 88] -= hb1[10] * k[0] + hb1[24] * k[9];
-    out1[CompactOut ? 19 : 103] -= hb1[8] * k[0] + hb1[22] * k[9];
-    out1[CompactOut ? 20 : 96] -= hb1[22] * k[11] + hb1[8] * kh[0];
-    out1[CompactOut ? 21 : 102] -= hb1[22] * k[10] - hb1[8] * k[7];
-    out1[CompactOut ? 22 : 97] -= hb1[22] * k[10];
-    out1[CompactOut ? 23 : 7] -= 3.0 * ((h1[29] + h1[58] + hc1[8]) * k[10]) + hb1[37] * k[33];
-    out1[CompactOut ? 24 : 31] -= (h1[29] + 3.0 * h1[58] + hc1[3]) * k[10] + hb1[37] * k[31];
-    out1[CompactOut ? 25 : 46] -= (h1[32] + 3.0 * h1[60] + hc1[3]) * k[10] + hb1[38] * k[31];
-    out1[CompactOut ? 26 : 37] -= 3.0 * ((h1[32] + h1[60] + hc1[8]) * k[10]) + hb1[38] * k[33];
-    out1[CompactOut ? 27 : 39] -= hb1[26] * k[10] + hb1[38] * k[33] - hb1[12] * k[7] + hc1[16] * kh[7];
-    out1[CompactOut ? 28 : 81] -= 3.0 * (hb1[26] * k[10]) + hb1[38] * k[31] - 3.0 * (hb1[12] * k[7]) + hc1[16] * kh[6];
-    out1[CompactOut ? 29 : 36] -= 3.0 * (hb1[26] * k[11]) + hb1[38] * k[34] + 3.0 * (hb1[12] * kh[0]) + hc1[16] * kh[8];
-    out1[CompactOut ? 30 : 45] -= hb1[26] * k[11] + hb1[38] * k[32] + hb1[12] * kh[0] + hc1[16] * kh[5];
-    out1[CompactOut ? 31 : 40] -= hb1[12] * k[0] + hb1[26] * k[9] + hb1[38] * k[32] + hc1[16] * kh[4];
-    out1[CompactOut ? 32 : 82] -= 3.0 * (hb1[12] * k[0]) + 3.0 * ((h1[32] + h1[63] + 2.0 * hc1[16]) * k[9]) + hb1[38] * k[30];
-    out1[CompactOut ? 33 : 67] -= 3.0 * (hb1[9] * k[0]) + 3.0 * ((h1[29] + h1[63] + 2.0 * hc1[14]) * k[9]) + hb1[37] * k[30];
-    out1[CompactOut ? 34 : 13] -= hb1[9] * k[0] + hb1[23] * k[9] + hb1[37] * k[32] + hc1[14] * kh[4];
-    out1[CompactOut ? 35 : 30] -= hb1[23] * k[11] + hb1[37] * k[32] + hb1[9] * kh[0] + hc1[14] * kh[5];
-    out1[CompactOut ? 36 : 6] -= 3.0 * (hb1[23] * k[11]) + hb1[37] * k[34] + 3.0 * (hb1[9] * kh[0]) + hc1[14] * kh[8];
-    out1[CompactOut ? 37 : 12] -= hb1[23] * k[10] + hb1[37] * k[33] - hb1[9] * k[7] + hc1[14] * kh[7];
-    out1[CompactOut ? 38 : 66] -= 3.0 * (hb1[23] * k[10]) + hb1[37] * k[31] - 3.0 * (hb1[9] * k[7]) + hc1[14] * kh[6];
-    out1[CompactOut ? 39 : 8] -= 3.0 * (hb1[18] * k[4]) + hb1[35] * k[21] - 3.0 * (hb1[9] * k[6]) - hc1[14] * k[25];
-    out1[CompactOut ? 40 : 32] -= hb1[18] * k[4] + hb1[35] * k[19] - hb1[9] * k[6] - hc1[14] * k[23];
-    out1[CompactOut ? 41 : 14] -= hb1[18] * k[3] + hb1[35] * k[20] - hb1[9] * k[5] - hc1[14] * k[24];
-    out1[CompactOut ? 42 : 68] -= 3.0 * (hb1[18] * k[3]) + hb1[35] * k[18] - 3.0 * (hb1[9] * k[5]) - hc1[14] * k[22];
-    out1[CompactOut ? 43 : 83] -= 3.0 * (hb1[19] * k[3]) + hb1[36] * k[18] - 3.0 * (hb1[12] * k[5]) - hc1[16] * k[22];
-    out1[CompactOut ? 44 : 41] -= hb1[19] * k[3] + hb1[36] * k[20] - hb1[12] * k[5] - hc1[16] * k[24];
-    out1[CompactOut ? 45 : 38] -= 3.0 * (hb1[19] * k[4]) + hb1[36] * k[21] - 3.0 * (hb1[12] * k[6]) - hc1[16] * k[25];
-    out1[CompactOut ? 46 : 47] -= hb1[19] * k[4] + hb1[36] * k[19] - hb1[12] * k[6] - hc1[16] * k[23];
-    out1[CompactOut ? 47 : 34] -= hb1[15] * k[4] + hb1[29] * k[19];
-    out1[CompactOut ? 48 : 69] -= hc1[42] * k[4] + hb1[29] * k[19] - hb1[0] * k[2] + hb1[25] * kh[2] + h1[27] * kh[3];
-    out1[CompactOut ? 49 : 15] -= hc1[42] * k[4] + hb1[29] * k[21] - hb1[0] * k[2] + hb1[25] * kc[0] + h1[27] * kc[1];
-    out1[CompactOut ? 50 : 42] -= hb1[5] * k[4] + hb1[30] * k[21] - hb1[1] * k[2] + hb1[27] * kc[0] + h1[27] * kc[1];
-    out1[CompactOut ? 51 : 84] -= hb1[5] * k[4] + hb1[30] * k[19] - hb1[1] * k[2] + hb1[27] * kh[2] + h1[27] * kh[3];
-    out1[CompactOut ? 52 : 99] -= hc1[43] * k[4] + hb1[31] * k[19] - hb1[2] * k[2] + hb1[28] * kh[2] + h1[27] * kh[3];
-    out1[CompactOut ? 53 : 90] -= hc1[43] * k[4] + hb1[31] * k[21] - hb1[2] * k[2] + hb1[28] * kc[0] + h1[27] * kc[1];
-    out1[CompactOut ? 54 : 0] -= 3.0 * (h1[5] * k[4]) + 6.0 * (h1[56] * k[21]) + h1[98] * k[50] - 3.0 * (hb1[3] * k[2]) + 6.0 * (h1[27] * kc[0]) + 3.0 * (h1[57] * (5.0 * k[4] - 2.0 * k[17])) + h1[83] * (10.0 * k[21] - k[44]);
-    out1[CompactOut ? 55 : 9] -= h1[5] * k[4] + h1[98] * k[48] - hb1[3] * k[2] + h1[56] * (k[19] + k[21]) - h1[57] * (k[15] - kc[0]) - h1[27] * (k[15] - kc[1]) - h1[83] * (k[42] - kc[3]);
-    out1[CompactOut ? 56 : 63] -= 3.0 * (h1[5] * k[4]) + 6.0 * (h1[56] * k[19]) + h1[98] * k[46] - 3.0 * (hb1[3] * k[2]) + 3.0 * (h1[57] * (k[4] - 2.0 * k[15])) + 6.0 * (h1[27] * kh[2]) + h1[83] * (6.0 * k[19] - k[40]);
-    out1[CompactOut ? 57 : 28] -= 3.0 * (hc1[1] * k[4]) + 3.0 * ((h1[56] + 2.0 * h1[83]) * k[19]) + h1[98] * k[46];
-    out1[CompactOut ? 58 : 4] -= 3.0 * (hc1[1] * k[4]) + 3.0 * (h1[56] * k[19]) + h1[98] * k[48] + h1[83] * kc[3];
-    out1[CompactOut ? 59 : 3] -= 3.0 * (h1[56] * k[20]) + h1[98] * k[49] + 3.0 * (hc1[1] * kh[1]) + h1[83] * (6.0 * k[20] - k[43]);
-    out1[CompactOut ? 60 : 27] -= 3.0 * (h1[56] * k[20]) + h1[98] * k[47] + 3.0 * (hc1[1] * kh[1]) - h1[83] * (k[41] - kc[2]);
-    out1[CompactOut ? 61 : 10] -= (h1[5] + 4.0 * h1[27] + 3.0 * h1[57]) * k[3] + h1[98] * k[47] + h1[56] * (k[18] + k[20]) + h1[83] * kc[2];
-    out1[CompactOut ? 62 : 1] -= 3.0 * ((h1[5] + 2.0 * h1[27] + h1[57]) * k[3]) + 6.0 * ((h1[56] + h1[83]) * k[20]) + h1[98] * k[49];
-    out1[CompactOut ? 63 : 64] -= 3.0 * ((h1[5] + 6.0 * h1[27] + 5.0 * h1[57]) * k[3]) + 2.0 * ((3.0 * h1[56] + 5.0 * h1[83]) * k[18]) + h1[98] * k[45];
-    out1[CompactOut ? 64 : 70] -= (3.0 * hc1[10] + hc1[32] + hc1[42]) * k[3] + hb1[29] * k[18];
-    out1[CompactOut ? 65 : 16] -= (hc1[10] + hc1[34] + hc1[42]) * k[3] + hb1[29] * k[20];
-    out1[CompactOut ? 66 : 91] -= (hc1[11] + hc1[34] + hc1[43]) * k[3] + hb1[31] * k[20];
-    out1[CompactOut ? 67 : 100] -= (3.0 * hc1[11] + hc1[32] + hc1[43]) * k[3] + hb1[31] * k[18];
-    out1[CompactOut ? 68 : 85] -= (3.0 * h1[34] + hc1[12] + hc1[13] + hc1[32] + hc1[36]) * k[3] + hb1[30] * k[18];
-    out1[CompactOut ? 69 : 43] -= (h1[39] + h1[42] + hc1[34] + hc1[36] + hc1[38]) * k[3] + hb1[30] * k[20];
-    out1[CompactOut ? 70 : 48] -= hb1[30] * k[20] + hb1[16] * kh[1];
-    out1[CompactOut ? 71 : 33] -= hb1[29] * k[20] + hb1[15] * kh[1];
-    out1[CompactOut ? 72 : 93] -= hb1[31] * k[20] + hb1[17] * kh[1];
-    out1[CompactOut ? 73 : 94] -= hb1[17] * k[4] + hb1[31] * k[19];
-    out1[CompactOut ? 74 : 49] -= hb1[16] * k[4] + hb1[30] * k[19];
-    out1[CompactOut ? 75 : 53] -= hb1[20] * k[4] - hb1[10] * k[6];
-    out1[CompactOut ? 76 : 89] -= hb1[20] * k[3] - hb1[10] * k[5];
-    out1[CompactOut ? 77 : 104] -= hb1[21] * k[3] - hb1[8] * k[5];
-    out1[CompactOut ? 78 : 98] -= hb1[21] * k[4] - hb1[8] * k[6];
-    out1[CompactOut ? 79 : 105] -= hb1[6] * k[4] - hb1[4] * k[2];
-    out1[CompactOut ? 80 : 106] -= hb1[6] * k[3];
-    out2[CompactOut ? 0 : 0] -= h2[2] * k[4] + h2[15] * k[21] - hb2[1] * k[2] + h2[9] * kc[0];
-    out2[CompactOut ? 1 : 1] -= (h2[2] + h2[9]) * k[3] + h2[15] * k[20];
-    out2[CompactOut ? 2 : 2] -= hb2[4] * k[0] + h2[16] * k[11] - hb2[1] * k[1] - h2[9] * k[14];
-    out2[CompactOut ? 3 : 3] -= h2[15] * k[20] + h2[9] * kh[1];
-    out2[CompactOut ? 4 : 4] -= h2[9] * k[4] + h2[15] * k[19];
-    out2[CompactOut ? 5 : 5] -= h2[16] * k[10] - h2[9] * k[13];
-    out2[CompactOut ? 6 : 6] -= hb2[6] * k[11] + hb2[3] * kh[0];
-    out2[CompactOut ? 7 : 7] -= hb2[6] * k[10];
-    out2[CompactOut ? 8 : 8] -= hb2[5] * k[4] - hb2[3] * k[6];
-    out2[CompactOut ? 9 : 9] -= h2[2] * k[4] + h2[15] * k[19] - hb2[1] * k[2] + h2[9] * kh[2];
-    out2[CompactOut ? 10 : 10] -= (h2[2] + 3.0 * h2[9]) * k[3] + h2[15] * k[18];
-    out2[CompactOut ? 11 : 11] -= hb2[4] * k[0] + h2[16] * k[9] - hb2[1] * k[1] - h2[9] * k[12];
-    out2[CompactOut ? 12 : 12] -= hb2[6] * k[10] - hb2[3] * k[7];
-    out2[CompactOut ? 13 : 13] -= hb2[3] * k[0] + hb2[6] * k[9];
-    out2[CompactOut ? 14 : 14] -= hb2[5] * k[3] - hb2[3] * k[5];
-    out2[CompactOut ? 15 : 15] -= hb2[2] * k[4] - hb2[0] * k[2];
-    out2[CompactOut ? 16 : 16] -= hb2[2] * k[3];
-    out2[CompactOut ? 17 : 17] -= (2.0 * h2[4] + h2[6] + h2[8] + 3.0 * h2[11] + 2.0 * h2[14] + h2[18]) * k[0] - hb2[0] * k[1];
+    out_0[CompactOut ? 0 : 107] -= (6.0 * h[7] + 6.0 * h[10] + 2.0 * h[13] + 2.0 * h[16] + 3.0 * h[18] + h[20] + 4.0 * h[22] + h[24] + h[26] + 6.0 * h[30] + 6.0 * h[33] + 18.0 * h[38] + 3.0 * h[41] + 12.0 * h[44] + 3.0 * h[46] + 6.0 * h[49] + 6.0 * h[51] + 2.0 * h[53] + 2.0 * h[55] + 15.0 * h[64] + 12.0 * h[72] + 12.0 * h[74] + 6.0 * h[77] + h[79] + 4.0 * h[81] + h[82] + 10.0 * h[92] + 2.0 * h[96] + 2.0 * h[97] + h[103]) * k[0] - hb[4] * k[1];
+    out_0[CompactOut ? 1 : 17] -= hb[11] * k[0] + hb[33] * k[11] - hb[0] * k[1] - hb[15] * k[14];
+    out_0[CompactOut ? 2 : 71] -= hb[11] * k[0] + hb[33] * k[9] - hb[0] * k[1] - hb[15] * k[12];
+    out_0[CompactOut ? 3 : 86] -= hb[7] * k[0] + hb[32] * k[9] - hb[1] * k[1] - hb[16] * k[12];
+    out_0[CompactOut ? 4 : 44] -= hb[7] * k[0] + hb[32] * k[11] - hb[1] * k[1] - hb[16] * k[14];
+    out_0[CompactOut ? 5 : 92] -= hb[13] * k[0] + hb[34] * k[11] - hb[2] * k[1] - hb[17] * k[14];
+    out_0[CompactOut ? 6 : 101] -= hb[13] * k[0] + hb[34] * k[9] - hb[2] * k[1] - hb[17] * k[12];
+    out_0[CompactOut ? 7 : 65] -= 3.0 * (hb[14] * k[0]) + 6.0 * (hc[8] * k[9]) + h[99] * k[30] - 3.0 * (hb[3] * k[1]) - 6.0 * (hc[1] * k[12]) - h[83] * k[35];
+    out_0[CompactOut ? 8 : 11] -= hb[14] * k[0] + h[99] * k[32] - hb[3] * k[1] - h[83] * k[37] + hc[8] * kh[4] - hc[1] * (k[12] + k[14]);
+    out_0[CompactOut ? 9 : 2] -= 3.0 * (hb[14] * k[0]) + 6.0 * (hc[8] * k[11]) + h[99] * k[34] - 3.0 * (hb[3] * k[1]) - 6.0 * (hc[1] * k[14]) - h[83] * k[39];
+    out_0[CompactOut ? 10 : 5] -= 3.0 * (hc[8] * k[10]) + h[99] * k[33] - 3.0 * (hc[1] * k[13]) - h[83] * k[38];
+    out_0[CompactOut ? 11 : 29] -= 3.0 * (hc[8] * k[10]) + h[99] * k[31] - 3.0 * (hc[1] * k[13]) - h[83] * k[36];
+    out_0[CompactOut ? 12 : 35] -= hb[33] * k[10] - hb[15] * k[13];
+    out_0[CompactOut ? 13 : 50] -= hb[32] * k[10] - hb[16] * k[13];
+    out_0[CompactOut ? 14 : 95] -= hb[34] * k[10] - hb[17] * k[13];
+    out_0[CompactOut ? 15 : 52] -= hb[24] * k[10];
+    out_0[CompactOut ? 16 : 87] -= hb[24] * k[10] - hb[10] * k[7];
+    out_0[CompactOut ? 17 : 51] -= hb[24] * k[11] + hb[10] * kh[0];
+    out_0[CompactOut ? 18 : 88] -= hb[10] * k[0] + hb[24] * k[9];
+    out_0[CompactOut ? 19 : 103] -= hb[8] * k[0] + hb[22] * k[9];
+    out_0[CompactOut ? 20 : 96] -= hb[22] * k[11] + hb[8] * kh[0];
+    out_0[CompactOut ? 21 : 102] -= hb[22] * k[10] - hb[8] * k[7];
+    out_0[CompactOut ? 22 : 97] -= hb[22] * k[10];
+    out_0[CompactOut ? 23 : 7] -= 3.0 * ((h[29] + h[58] + hc[8]) * k[10]) + hb[37] * k[33];
+    out_0[CompactOut ? 24 : 31] -= (h[29] + 3.0 * h[58] + hc[3]) * k[10] + hb[37] * k[31];
+    out_0[CompactOut ? 25 : 46] -= (h[32] + 3.0 * h[60] + hc[3]) * k[10] + hb[38] * k[31];
+    out_0[CompactOut ? 26 : 37] -= 3.0 * ((h[32] + h[60] + hc[8]) * k[10]) + hb[38] * k[33];
+    out_0[CompactOut ? 27 : 39] -= hb[26] * k[10] + hb[38] * k[33] - hb[12] * k[7] + hc[16] * kh[7];
+    out_0[CompactOut ? 28 : 81] -= 3.0 * (hb[26] * k[10]) + hb[38] * k[31] - 3.0 * (hb[12] * k[7]) + hc[16] * kh[6];
+    out_0[CompactOut ? 29 : 36] -= 3.0 * (hb[26] * k[11]) + hb[38] * k[34] + 3.0 * (hb[12] * kh[0]) + hc[16] * kh[8];
+    out_0[CompactOut ? 30 : 45] -= hb[26] * k[11] + hb[38] * k[32] + hb[12] * kh[0] + hc[16] * kh[5];
+    out_0[CompactOut ? 31 : 40] -= hb[12] * k[0] + hb[26] * k[9] + hb[38] * k[32] + hc[16] * kh[4];
+    out_0[CompactOut ? 32 : 82] -= 3.0 * (hb[12] * k[0]) + 3.0 * ((h[32] + h[63] + 2.0 * hc[16]) * k[9]) + hb[38] * k[30];
+    out_0[CompactOut ? 33 : 67] -= 3.0 * (hb[9] * k[0]) + 3.0 * ((h[29] + h[63] + 2.0 * hc[14]) * k[9]) + hb[37] * k[30];
+    out_0[CompactOut ? 34 : 13] -= hb[9] * k[0] + hb[23] * k[9] + hb[37] * k[32] + hc[14] * kh[4];
+    out_0[CompactOut ? 35 : 30] -= hb[23] * k[11] + hb[37] * k[32] + hb[9] * kh[0] + hc[14] * kh[5];
+    out_0[CompactOut ? 36 : 6] -= 3.0 * (hb[23] * k[11]) + hb[37] * k[34] + 3.0 * (hb[9] * kh[0]) + hc[14] * kh[8];
+    out_0[CompactOut ? 37 : 12] -= hb[23] * k[10] + hb[37] * k[33] - hb[9] * k[7] + hc[14] * kh[7];
+    out_0[CompactOut ? 38 : 66] -= 3.0 * (hb[23] * k[10]) + hb[37] * k[31] - 3.0 * (hb[9] * k[7]) + hc[14] * kh[6];
+    out_0[CompactOut ? 39 : 8] -= 3.0 * (hb[18] * k[4]) + hb[35] * k[21] - 3.0 * (hb[9] * k[6]) - hc[14] * k[25];
+    out_0[CompactOut ? 40 : 32] -= hb[18] * k[4] + hb[35] * k[19] - hb[9] * k[6] - hc[14] * k[23];
+    out_0[CompactOut ? 41 : 14] -= hb[18] * k[3] + hb[35] * k[20] - hb[9] * k[5] - hc[14] * k[24];
+    out_0[CompactOut ? 42 : 68] -= 3.0 * (hb[18] * k[3]) + hb[35] * k[18] - 3.0 * (hb[9] * k[5]) - hc[14] * k[22];
+    out_0[CompactOut ? 43 : 83] -= 3.0 * (hb[19] * k[3]) + hb[36] * k[18] - 3.0 * (hb[12] * k[5]) - hc[16] * k[22];
+    out_0[CompactOut ? 44 : 41] -= hb[19] * k[3] + hb[36] * k[20] - hb[12] * k[5] - hc[16] * k[24];
+    out_0[CompactOut ? 45 : 38] -= 3.0 * (hb[19] * k[4]) + hb[36] * k[21] - 3.0 * (hb[12] * k[6]) - hc[16] * k[25];
+    out_0[CompactOut ? 46 : 47] -= hb[19] * k[4] + hb[36] * k[19] - hb[12] * k[6] - hc[16] * k[23];
+    out_0[CompactOut ? 47 : 34] -= hb[15] * k[4] + hb[29] * k[19];
+    out_0[CompactOut ? 48 : 69] -= hc[42] * k[4] + hb[29] * k[19] - hb[0] * k[2] + hb[25] * kh[2] + h[27] * kh[3];
+    out_0[CompactOut ? 49 : 15] -= hc[42] * k[4] + hb[29] * k[21] - hb[0] * k[2] + hb[25] * kc[0] + h[27] * kc[1];
+    out_0[CompactOut ? 50 : 42] -= hb[5] * k[4] + hb[30] * k[21] - hb[1] * k[2] + hb[27] * kc[0] + h[27] * kc[1];
+    out_0[CompactOut ? 51 : 84] -= hb[5] * k[4] + hb[30] * k[19] - hb[1] * k[2] + hb[27] * kh[2] + h[27] * kh[3];
+    out_0[CompactOut ? 52 : 99] -= hc[43] * k[4] + hb[31] * k[19] - hb[2] * k[2] + hb[28] * kh[2] + h[27] * kh[3];
+    out_0[CompactOut ? 53 : 90] -= hc[43] * k[4] + hb[31] * k[21] - hb[2] * k[2] + hb[28] * kc[0] + h[27] * kc[1];
+    out_0[CompactOut ? 54 : 0] -= 3.0 * (h[5] * k[4]) + 6.0 * (h[56] * k[21]) + h[98] * k[50] - 3.0 * (hb[3] * k[2]) + 6.0 * (h[27] * kc[0]) + 3.0 * (h[57] * (5.0 * k[4] - 2.0 * k[17])) + h[83] * (10.0 * k[21] - k[44]);
+    out_0[CompactOut ? 55 : 9] -= h[5] * k[4] + h[98] * k[48] - hb[3] * k[2] + h[56] * (k[19] + k[21]) - h[57] * (k[15] - kc[0]) - h[27] * (k[15] - kc[1]) - h[83] * (k[42] - kc[3]);
+    out_0[CompactOut ? 56 : 63] -= 3.0 * (h[5] * k[4]) + 6.0 * (h[56] * k[19]) + h[98] * k[46] - 3.0 * (hb[3] * k[2]) + 3.0 * (h[57] * (k[4] - 2.0 * k[15])) + 6.0 * (h[27] * kh[2]) + h[83] * (6.0 * k[19] - k[40]);
+    out_0[CompactOut ? 57 : 28] -= 3.0 * (hc[1] * k[4]) + 3.0 * ((h[56] + 2.0 * h[83]) * k[19]) + h[98] * k[46];
+    out_0[CompactOut ? 58 : 4] -= 3.0 * (hc[1] * k[4]) + 3.0 * (h[56] * k[19]) + h[98] * k[48] + h[83] * kc[3];
+    out_0[CompactOut ? 59 : 3] -= 3.0 * (h[56] * k[20]) + h[98] * k[49] + 3.0 * (hc[1] * kh[1]) + h[83] * (6.0 * k[20] - k[43]);
+    out_0[CompactOut ? 60 : 27] -= 3.0 * (h[56] * k[20]) + h[98] * k[47] + 3.0 * (hc[1] * kh[1]) - h[83] * (k[41] - kc[2]);
+    out_0[CompactOut ? 61 : 10] -= (h[5] + 4.0 * h[27] + 3.0 * h[57]) * k[3] + h[98] * k[47] + h[56] * (k[18] + k[20]) + h[83] * kc[2];
+    out_0[CompactOut ? 62 : 1] -= 3.0 * ((h[5] + 2.0 * h[27] + h[57]) * k[3]) + 6.0 * ((h[56] + h[83]) * k[20]) + h[98] * k[49];
+    out_0[CompactOut ? 63 : 64] -= 3.0 * ((h[5] + 6.0 * h[27] + 5.0 * h[57]) * k[3]) + 2.0 * ((3.0 * h[56] + 5.0 * h[83]) * k[18]) + h[98] * k[45];
+    out_0[CompactOut ? 64 : 70] -= (3.0 * hc[10] + hc[32] + hc[42]) * k[3] + hb[29] * k[18];
+    out_0[CompactOut ? 65 : 16] -= (hc[10] + hc[34] + hc[42]) * k[3] + hb[29] * k[20];
+    out_0[CompactOut ? 66 : 91] -= (hc[11] + hc[34] + hc[43]) * k[3] + hb[31] * k[20];
+    out_0[CompactOut ? 67 : 100] -= (3.0 * hc[11] + hc[32] + hc[43]) * k[3] + hb[31] * k[18];
+    out_0[CompactOut ? 68 : 85] -= (3.0 * h[34] + hc[12] + hc[13] + hc[32] + hc[36]) * k[3] + hb[30] * k[18];
+    out_0[CompactOut ? 69 : 43] -= (h[39] + h[42] + hc[34] + hc[36] + hc[38]) * k[3] + hb[30] * k[20];
+    out_0[CompactOut ? 70 : 48] -= hb[30] * k[20] + hb[16] * kh[1];
+    out_0[CompactOut ? 71 : 33] -= hb[29] * k[20] + hb[15] * kh[1];
+    out_0[CompactOut ? 72 : 93] -= hb[31] * k[20] + hb[17] * kh[1];
+    out_0[CompactOut ? 73 : 94] -= hb[17] * k[4] + hb[31] * k[19];
+    out_0[CompactOut ? 74 : 49] -= hb[16] * k[4] + hb[30] * k[19];
+    out_0[CompactOut ? 75 : 53] -= hb[20] * k[4] - hb[10] * k[6];
+    out_0[CompactOut ? 76 : 89] -= hb[20] * k[3] - hb[10] * k[5];
+    out_0[CompactOut ? 77 : 104] -= hb[21] * k[3] - hb[8] * k[5];
+    out_0[CompactOut ? 78 : 98] -= hb[21] * k[4] - hb[8] * k[6];
+    out_0[CompactOut ? 79 : 105] -= hb[6] * k[4] - hb[4] * k[2];
+    out_0[CompactOut ? 80 : 106] -= hb[6] * k[3];
+    out_1[CompactOut ? 0 : 0] -= h[106] * k[4] + h[119] * k[21] - hb[40] * k[2] + h[113] * kc[0];
+    out_1[CompactOut ? 1 : 1] -= (h[106] + h[113]) * k[3] + h[119] * k[20];
+    out_1[CompactOut ? 2 : 2] -= hb[43] * k[0] + h[120] * k[11] - hb[40] * k[1] - h[113] * k[14];
+    out_1[CompactOut ? 3 : 3] -= h[119] * k[20] + h[113] * kh[1];
+    out_1[CompactOut ? 4 : 4] -= h[113] * k[4] + h[119] * k[19];
+    out_1[CompactOut ? 5 : 5] -= h[120] * k[10] - h[113] * k[13];
+    out_1[CompactOut ? 6 : 6] -= hb[45] * k[11] + hb[42] * kh[0];
+    out_1[CompactOut ? 7 : 7] -= hb[45] * k[10];
+    out_1[CompactOut ? 8 : 8] -= hb[44] * k[4] - hb[42] * k[6];
+    out_1[CompactOut ? 9 : 9] -= h[106] * k[4] + h[119] * k[19] - hb[40] * k[2] + h[113] * kh[2];
+    out_1[CompactOut ? 10 : 10] -= (h[106] + 3.0 * h[113]) * k[3] + h[119] * k[18];
+    out_1[CompactOut ? 11 : 11] -= hb[43] * k[0] + h[120] * k[9] - hb[40] * k[1] - h[113] * k[12];
+    out_1[CompactOut ? 12 : 12] -= hb[45] * k[10] - hb[42] * k[7];
+    out_1[CompactOut ? 13 : 13] -= hb[42] * k[0] + hb[45] * k[9];
+    out_1[CompactOut ? 14 : 14] -= hb[44] * k[3] - hb[42] * k[5];
+    out_1[CompactOut ? 15 : 15] -= hb[41] * k[4] - hb[39] * k[2];
+    out_1[CompactOut ? 16 : 16] -= hb[41] * k[3];
+    out_1[CompactOut ? 17 : 17] -= (2.0 * h[108] + h[110] + h[112] + 3.0 * h[115] + 2.0 * h[118] + h[122]) * k[0] - hb[39] * k[1];
 }
 
 static inline void eval_ket_simd_pair_2210_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd inv_eta  = kp.inv_zeta;
@@ -8723,7 +6056,7 @@ static inline void eval_ket_simd_pair_2210_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[51];
     k[0] = sigma_k;
     k[1] = QCz;
@@ -8776,437 +6109,23 @@ static inline void eval_ket_simd_pair_2210_s0(
     k[48] = k[32] * PQx;
     k[49] = k[33] * PQx;
     k[50] = k[34] * PQx;
-    PhmdSimd h1[104] = {};
-    PhmdSimd h2[19] = {};
+    PhmdSimd h[123] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const double PBz      = PAz - rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[6];
-      boys_func_maybe_lr_phmd(T, rho, 5, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[6];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-        fac *= n2r; rF[5] = fac * F[5];
-      }
-      PhmdSimd pqzp[6];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      pqzp[5] = pqzp[4] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = sigma_b*sigma_b*sigma_b;
-      const double b3 = sigma_b*sigma_b*sigma_b*sigma_b;
-      const double b4 = PBz*sigma_b;
-      const double b5 = PBz*sigma_b*sigma_b;
-      const double b6 = PBz*sigma_b*sigma_b*sigma_b;
-      const double b7 = PBz*PBz;
-      const double b8 = PBz*PBz*sigma_b;
-      const double b9 = PBz*PBz*sigma_b*sigma_b;
-      const double b10 = PAz*sigma_b*sigma_b;
-      const double b11 = PAz*sigma_b*sigma_b*sigma_b;
-      const double b12 = PAz*PBz*sigma_b;
-      const double b13 = PAz*PBz*sigma_b*sigma_b;
-      const double b14 = PAz*PBz*PBz*sigma_b;
-      const double b15 = PAz*PAz*sigma_b;
-      const double b16 = PAz*PAz*sigma_b*sigma_b;
-      const double b17 = PAz*PAz*PBz*sigma_b;
-      const double b18 = PAz*PAz*PBz*PBz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s1_50 = pf_1 * rF[5];
-      const PhmdSimd s1_51 = pf_1 * rF[5] * PQz;
-      const PhmdSimd s1_52 = pf_1 * rF[5] * pqzp[2];
-      const PhmdSimd s1_53 = pf_1 * rF[5] * pqzp[3];
-      const PhmdSimd s1_54 = pf_1 * rF[5] * pqzp[4];
-      const PhmdSimd s1_55 = pf_1 * rF[5] * pqzp[5];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      const PhmdSimd s2_30 = pf_2 * rF[3];
-      const PhmdSimd s2_31 = pf_2 * rF[3] * PQz;
-      const PhmdSimd s2_32 = pf_2 * rF[3] * pqzp[2];
-      const PhmdSimd s2_33 = pf_2 * rF[3] * pqzp[3];
-      h1[0] += s1_00 * b1;
-      h1[1] += s1_00 * b8;
-      h1[2] += s1_00 * b12;
-      h1[3] += s1_00 * b15;
-      h1[4] += s1_00 * b18;
-      h1[5] += s1_10 * b1;
-      h1[6] += s1_10 * b2;
-      h1[7] += s1_10 * b5;
-      h1[8] += s1_10 * b8;
-      h1[9] += s1_10 * b9;
-      h1[10] += s1_10 * b10;
-      h1[11] += s1_10 * b12;
-      h1[12] += s1_10 * b13;
-      h1[13] += s1_10 * b14;
-      h1[14] += s1_10 * b15;
-      h1[15] += s1_10 * b16;
-      h1[16] += s1_10 * b17;
-      h1[17] += s1_10 * b18;
-      h1[18] += s1_11 * b1;
-      h1[19] += s1_11 * b5;
-      h1[20] += s1_11 * b8;
-      h1[21] += s1_11 * b10;
-      h1[22] += s1_11 * b12;
-      h1[23] += s1_11 * b14;
-      h1[24] += s1_11 * b15;
-      h1[25] += s1_11 * b17;
-      h1[26] += s1_11 * b18;
-      h1[27] += s1_20 * b2;
-      h1[28] += s1_20 * b3;
-      h1[29] += s1_20 * b5;
-      h1[30] += s1_20 * b6;
-      h1[31] += s1_20 * b9;
-      h1[32] += s1_20 * b10;
-      h1[33] += s1_20 * b11;
-      h1[34] += s1_20 * b13;
-      h1[35] += s1_20 * b14;
-      h1[36] += s1_20 * b16;
-      h1[37] += s1_20 * b17;
-      h1[38] += s1_21 * b2;
-      h1[39] += s1_21 * b5;
-      h1[40] += s1_21 * b6;
-      h1[41] += s1_21 * b9;
-      h1[42] += s1_21 * b10;
-      h1[43] += s1_21 * b11;
-      h1[44] += s1_21 * b13;
-      h1[45] += s1_21 * b14;
-      h1[46] += s1_21 * b16;
-      h1[47] += s1_21 * b17;
-      h1[48] += s1_22 * b2;
-      h1[49] += s1_22 * b5;
-      h1[50] += s1_22 * b9;
-      h1[51] += s1_22 * b10;
-      h1[52] += s1_22 * b13;
-      h1[53] += s1_22 * b14;
-      h1[54] += s1_22 * b16;
-      h1[55] += s1_22 * b17;
-      h1[56] += s1_30 * b2;
-      h1[57] += s1_30 * b3;
-      h1[58] += s1_30 * b6;
-      h1[59] += s1_30 * b9;
-      h1[60] += s1_30 * b11;
-      h1[61] += s1_30 * b13;
-      h1[62] += s1_30 * b16;
-      h1[63] += s1_31 * b2;
-      h1[64] += s1_31 * b3;
-      h1[65] += s1_31 * b6;
-      h1[66] += s1_31 * b9;
-      h1[67] += s1_31 * b11;
-      h1[68] += s1_31 * b13;
-      h1[69] += s1_31 * b16;
-      h1[70] += s1_32 * b2;
-      h1[71] += s1_32 * b3;
-      h1[72] += s1_32 * b6;
-      h1[73] += s1_32 * b9;
-      h1[74] += s1_32 * b11;
-      h1[75] += s1_32 * b13;
-      h1[76] += s1_32 * b16;
-      h1[77] += s1_33 * b2;
-      h1[78] += s1_33 * b6;
-      h1[79] += s1_33 * b9;
-      h1[80] += s1_33 * b11;
-      h1[81] += s1_33 * b13;
-      h1[82] += s1_33 * b16;
-      h1[83] += s1_40 * b3;
-      h1[84] += s1_40 * b6;
-      h1[85] += s1_40 * b11;
-      h1[86] += s1_41 * b3;
-      h1[87] += s1_41 * b6;
-      h1[88] += s1_41 * b11;
-      h1[89] += s1_42 * b3;
-      h1[90] += s1_42 * b6;
-      h1[91] += s1_42 * b11;
-      h1[92] += s1_43 * b3;
-      h1[93] += s1_43 * b6;
-      h1[94] += s1_43 * b11;
-      h1[95] += s1_44 * b3;
-      h1[96] += s1_44 * b6;
-      h1[97] += s1_44 * b11;
-      h1[98] += s1_50 * b3;
-      h1[99] += s1_51 * b3;
-      h1[100] += s1_52 * b3;
-      h1[101] += s1_53 * b3;
-      h1[102] += s1_54 * b3;
-      h1[103] += s1_55 * b3;
-      h2[0] += s2_00 * b0;
-      h2[1] += s2_00 * b7;
-      h2[2] += s2_10 * b0;
-      h2[3] += s2_10 * b1;
-      h2[4] += s2_10 * b4;
-      h2[5] += s2_10 * b7;
-      h2[6] += s2_11 * b0;
-      h2[7] += s2_11 * b4;
-      h2[8] += s2_11 * b7;
-      h2[9] += s2_20 * b1;
-      h2[10] += s2_20 * b4;
-      h2[11] += s2_21 * b1;
-      h2[12] += s2_21 * b4;
-      h2[13] += s2_22 * b1;
-      h2[14] += s2_22 * b4;
-      h2[15] += s2_30 * b1;
-      h2[16] += s2_31 * b1;
-      h2[17] += s2_32 * b1;
-      h2[18] += s2_33 * b1;
+      stage1_bra_step_pair_2210_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_2210_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-PHMD_NOINLINE static void eval_bra_simd_pair_2210_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd PBz      = PAz - rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[6];
-    boys_func_maybe_lr_phmd(T, rho, 5, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[6];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-      fac *= n2r; rF[5] = fac * F[5];
-    }
-    PhmdSimd pqzp[6];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    pqzp[5] = pqzp[4] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b3 = sigma_b*sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b4 = PBz*sigma_b;
-    const PhmdSimd b5 = PBz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PBz*sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b7 = PBz*PBz;
-    const PhmdSimd b8 = PBz*PBz*sigma_b;
-    const PhmdSimd b9 = PBz*PBz*sigma_b*sigma_b;
-    const PhmdSimd b10 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b11 = PAz*sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b12 = PAz*PBz*sigma_b;
-    const PhmdSimd b13 = PAz*PBz*sigma_b*sigma_b;
-    const PhmdSimd b14 = PAz*PBz*PBz*sigma_b;
-    const PhmdSimd b15 = PAz*PAz*sigma_b;
-    const PhmdSimd b16 = PAz*PAz*sigma_b*sigma_b;
-    const PhmdSimd b17 = PAz*PAz*PBz*sigma_b;
-    const PhmdSimd b18 = PAz*PAz*PBz*PBz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s1_50 = pf_1 * rF[5];
-    const PhmdSimd s1_51 = pf_1 * rF[5] * PQz;
-    const PhmdSimd s1_52 = pf_1 * rF[5] * pqzp[2];
-    const PhmdSimd s1_53 = pf_1 * rF[5] * pqzp[3];
-    const PhmdSimd s1_54 = pf_1 * rF[5] * pqzp[4];
-    const PhmdSimd s1_55 = pf_1 * rF[5] * pqzp[5];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    const PhmdSimd s2_30 = pf_2 * rF[3];
-    const PhmdSimd s2_31 = pf_2 * rF[3] * PQz;
-    const PhmdSimd s2_32 = pf_2 * rF[3] * pqzp[2];
-    const PhmdSimd s2_33 = pf_2 * rF[3] * pqzp[3];
-    vh1[0] += s1_00 * b1;
-    vh1[1] += s1_00 * b8;
-    vh1[2] += s1_00 * b12;
-    vh1[3] += s1_00 * b15;
-    vh1[4] += s1_00 * b18;
-    vh1[5] += s1_10 * b1;
-    vh1[6] += s1_10 * b2;
-    vh1[7] += s1_10 * b5;
-    vh1[8] += s1_10 * b8;
-    vh1[9] += s1_10 * b9;
-    vh1[10] += s1_10 * b10;
-    vh1[11] += s1_10 * b12;
-    vh1[12] += s1_10 * b13;
-    vh1[13] += s1_10 * b14;
-    vh1[14] += s1_10 * b15;
-    vh1[15] += s1_10 * b16;
-    vh1[16] += s1_10 * b17;
-    vh1[17] += s1_10 * b18;
-    vh1[18] += s1_11 * b1;
-    vh1[19] += s1_11 * b5;
-    vh1[20] += s1_11 * b8;
-    vh1[21] += s1_11 * b10;
-    vh1[22] += s1_11 * b12;
-    vh1[23] += s1_11 * b14;
-    vh1[24] += s1_11 * b15;
-    vh1[25] += s1_11 * b17;
-    vh1[26] += s1_11 * b18;
-    vh1[27] += s1_20 * b2;
-    vh1[28] += s1_20 * b3;
-    vh1[29] += s1_20 * b5;
-    vh1[30] += s1_20 * b6;
-    vh1[31] += s1_20 * b9;
-    vh1[32] += s1_20 * b10;
-    vh1[33] += s1_20 * b11;
-    vh1[34] += s1_20 * b13;
-    vh1[35] += s1_20 * b14;
-    vh1[36] += s1_20 * b16;
-    vh1[37] += s1_20 * b17;
-    vh1[38] += s1_21 * b2;
-    vh1[39] += s1_21 * b5;
-    vh1[40] += s1_21 * b6;
-    vh1[41] += s1_21 * b9;
-    vh1[42] += s1_21 * b10;
-    vh1[43] += s1_21 * b11;
-    vh1[44] += s1_21 * b13;
-    vh1[45] += s1_21 * b14;
-    vh1[46] += s1_21 * b16;
-    vh1[47] += s1_21 * b17;
-    vh1[48] += s1_22 * b2;
-    vh1[49] += s1_22 * b5;
-    vh1[50] += s1_22 * b9;
-    vh1[51] += s1_22 * b10;
-    vh1[52] += s1_22 * b13;
-    vh1[53] += s1_22 * b14;
-    vh1[54] += s1_22 * b16;
-    vh1[55] += s1_22 * b17;
-    vh1[56] += s1_30 * b2;
-    vh1[57] += s1_30 * b3;
-    vh1[58] += s1_30 * b6;
-    vh1[59] += s1_30 * b9;
-    vh1[60] += s1_30 * b11;
-    vh1[61] += s1_30 * b13;
-    vh1[62] += s1_30 * b16;
-    vh1[63] += s1_31 * b2;
-    vh1[64] += s1_31 * b3;
-    vh1[65] += s1_31 * b6;
-    vh1[66] += s1_31 * b9;
-    vh1[67] += s1_31 * b11;
-    vh1[68] += s1_31 * b13;
-    vh1[69] += s1_31 * b16;
-    vh1[70] += s1_32 * b2;
-    vh1[71] += s1_32 * b3;
-    vh1[72] += s1_32 * b6;
-    vh1[73] += s1_32 * b9;
-    vh1[74] += s1_32 * b11;
-    vh1[75] += s1_32 * b13;
-    vh1[76] += s1_32 * b16;
-    vh1[77] += s1_33 * b2;
-    vh1[78] += s1_33 * b6;
-    vh1[79] += s1_33 * b9;
-    vh1[80] += s1_33 * b11;
-    vh1[81] += s1_33 * b13;
-    vh1[82] += s1_33 * b16;
-    vh1[83] += s1_40 * b3;
-    vh1[84] += s1_40 * b6;
-    vh1[85] += s1_40 * b11;
-    vh1[86] += s1_41 * b3;
-    vh1[87] += s1_41 * b6;
-    vh1[88] += s1_41 * b11;
-    vh1[89] += s1_42 * b3;
-    vh1[90] += s1_42 * b6;
-    vh1[91] += s1_42 * b11;
-    vh1[92] += s1_43 * b3;
-    vh1[93] += s1_43 * b6;
-    vh1[94] += s1_43 * b11;
-    vh1[95] += s1_44 * b3;
-    vh1[96] += s1_44 * b6;
-    vh1[97] += s1_44 * b11;
-    vh1[98] += s1_50 * b3;
-    vh1[99] += s1_51 * b3;
-    vh1[100] += s1_52 * b3;
-    vh1[101] += s1_53 * b3;
-    vh1[102] += s1_54 * b3;
-    vh1[103] += s1_55 * b3;
-    vh2[0] += s2_00 * b0;
-    vh2[1] += s2_00 * b7;
-    vh2[2] += s2_10 * b0;
-    vh2[3] += s2_10 * b1;
-    vh2[4] += s2_10 * b4;
-    vh2[5] += s2_10 * b7;
-    vh2[6] += s2_11 * b0;
-    vh2[7] += s2_11 * b4;
-    vh2[8] += s2_11 * b7;
-    vh2[9] += s2_20 * b1;
-    vh2[10] += s2_20 * b4;
-    vh2[11] += s2_21 * b1;
-    vh2[12] += s2_21 * b4;
-    vh2[13] += s2_22 * b1;
-    vh2[14] += s2_22 * b4;
-    vh2[15] += s2_30 * b1;
-    vh2[16] += s2_31 * b1;
-    vh2[17] += s2_32 * b1;
-    vh2[18] += s2_33 * b1;
+    stage2_eri_pair_2210_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_2210_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 108; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 18; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 108; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 18; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -9219,21 +6138,21 @@ void compute_eri_pair_2210_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[81] = {};
-      PhmdSimd v_out2[18] = {};
+      PhmdSimd v_out_0[81] = {};
+      PhmdSimd v_out_1[18] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_2210_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      static constexpr int kRepMap1[81] = {107, 17, 71, 86, 44, 92, 101, 65, 11, 2, 5, 29, 35, 50, 95, 52, 87, 51, 88, 103, 96, 102, 97, 7, 31, 46, 37, 39, 81, 36, 45, 40, 82, 67, 13, 30, 6, 12, 66, 8, 32, 14, 68, 83, 41, 38, 47, 34, 69, 15, 42, 84, 99, 90, 0, 9, 63, 28, 4, 3, 27, 10, 1, 64, 70, 16, 91, 100, 85, 43, 48, 33, 93, 94, 49, 53, 89, 104, 98, 105, 106};
-      hsum_phmd_to_scalar_add(v_out1, 81, kRepMap1, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 18, nullptr, result_rotated_2);
+      static constexpr int kRepMap_0[81] = {107, 17, 71, 86, 44, 92, 101, 65, 11, 2, 5, 29, 35, 50, 95, 52, 87, 51, 88, 103, 96, 102, 97, 7, 31, 46, 37, 39, 81, 36, 45, 40, 82, 67, 13, 30, 6, 12, 66, 8, 32, 14, 68, 83, 41, 38, 47, 34, 69, 15, 42, 84, 99, 90, 0, 9, 63, 28, 4, 3, 27, 10, 1, 64, 70, 16, 91, 100, 85, 43, 48, 33, 93, 94, 49, 53, 89, 104, 98, 105, 106};
+      hsum_phmd_to_scalar_add(v_out_0, 81, kRepMap_0, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 18, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
@@ -9244,7 +6163,7 @@ void compute_eri_pair_2210_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[51];
       k[0] = sigma_k;
       k[1] = QCz;
@@ -9297,329 +6216,275 @@ void compute_eri_pair_2210_s0_ph(
       k[48] = k[32] * PQx;
       k[49] = k[33] * PQx;
       k[50] = k[34] * PQx;
-      double h1[104] = {};
-      double h2[19] = {};
+      double h[123] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[104] = {};
-        PhmdSimd vh2[19] = {};
+        PhmdSimd vh[123] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_2210_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_2210_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 104, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 19, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 123, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double PBz      = PAz - rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[6];
-        boys_func_maybe_lr(T, rho, 5, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[6];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-          fac *= n2r; rF[5] = fac * F[5];
-        }
-        double pqzp[6];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        pqzp[5] = pqzp[4] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = sigma_b*sigma_b*sigma_b;
-        const double b3 = sigma_b*sigma_b*sigma_b*sigma_b;
-        const double b4 = PBz*sigma_b;
-        const double b5 = PBz*sigma_b*sigma_b;
-        const double b6 = PBz*sigma_b*sigma_b*sigma_b;
-        const double b7 = PBz*PBz;
-        const double b8 = PBz*PBz*sigma_b;
-        const double b9 = PBz*PBz*sigma_b*sigma_b;
-        const double b10 = PAz*sigma_b*sigma_b;
-        const double b11 = PAz*sigma_b*sigma_b*sigma_b;
-        const double b12 = PAz*PBz*sigma_b;
-        const double b13 = PAz*PBz*sigma_b*sigma_b;
-        const double b14 = PAz*PBz*PBz*sigma_b;
-        const double b15 = PAz*PAz*sigma_b;
-        const double b16 = PAz*PAz*sigma_b*sigma_b;
-        const double b17 = PAz*PAz*PBz*sigma_b;
-        const double b18 = PAz*PAz*PBz*PBz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s1_50 = pf_1 * rF[5];
-        const double s1_51 = pf_1 * rF[5] * PQz;
-        const double s1_52 = pf_1 * rF[5] * pqzp[2];
-        const double s1_53 = pf_1 * rF[5] * pqzp[3];
-        const double s1_54 = pf_1 * rF[5] * pqzp[4];
-        const double s1_55 = pf_1 * rF[5] * pqzp[5];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        const double s2_30 = pf_2 * rF[3];
-        const double s2_31 = pf_2 * rF[3] * PQz;
-        const double s2_32 = pf_2 * rF[3] * pqzp[2];
-        const double s2_33 = pf_2 * rF[3] * pqzp[3];
-        h1[0] += s1_00 * b1;
-        h1[1] += s1_00 * b8;
-        h1[2] += s1_00 * b12;
-        h1[3] += s1_00 * b15;
-        h1[4] += s1_00 * b18;
-        h1[5] += s1_10 * b1;
-        h1[6] += s1_10 * b2;
-        h1[7] += s1_10 * b5;
-        h1[8] += s1_10 * b8;
-        h1[9] += s1_10 * b9;
-        h1[10] += s1_10 * b10;
-        h1[11] += s1_10 * b12;
-        h1[12] += s1_10 * b13;
-        h1[13] += s1_10 * b14;
-        h1[14] += s1_10 * b15;
-        h1[15] += s1_10 * b16;
-        h1[16] += s1_10 * b17;
-        h1[17] += s1_10 * b18;
-        h1[18] += s1_11 * b1;
-        h1[19] += s1_11 * b5;
-        h1[20] += s1_11 * b8;
-        h1[21] += s1_11 * b10;
-        h1[22] += s1_11 * b12;
-        h1[23] += s1_11 * b14;
-        h1[24] += s1_11 * b15;
-        h1[25] += s1_11 * b17;
-        h1[26] += s1_11 * b18;
-        h1[27] += s1_20 * b2;
-        h1[28] += s1_20 * b3;
-        h1[29] += s1_20 * b5;
-        h1[30] += s1_20 * b6;
-        h1[31] += s1_20 * b9;
-        h1[32] += s1_20 * b10;
-        h1[33] += s1_20 * b11;
-        h1[34] += s1_20 * b13;
-        h1[35] += s1_20 * b14;
-        h1[36] += s1_20 * b16;
-        h1[37] += s1_20 * b17;
-        h1[38] += s1_21 * b2;
-        h1[39] += s1_21 * b5;
-        h1[40] += s1_21 * b6;
-        h1[41] += s1_21 * b9;
-        h1[42] += s1_21 * b10;
-        h1[43] += s1_21 * b11;
-        h1[44] += s1_21 * b13;
-        h1[45] += s1_21 * b14;
-        h1[46] += s1_21 * b16;
-        h1[47] += s1_21 * b17;
-        h1[48] += s1_22 * b2;
-        h1[49] += s1_22 * b5;
-        h1[50] += s1_22 * b9;
-        h1[51] += s1_22 * b10;
-        h1[52] += s1_22 * b13;
-        h1[53] += s1_22 * b14;
-        h1[54] += s1_22 * b16;
-        h1[55] += s1_22 * b17;
-        h1[56] += s1_30 * b2;
-        h1[57] += s1_30 * b3;
-        h1[58] += s1_30 * b6;
-        h1[59] += s1_30 * b9;
-        h1[60] += s1_30 * b11;
-        h1[61] += s1_30 * b13;
-        h1[62] += s1_30 * b16;
-        h1[63] += s1_31 * b2;
-        h1[64] += s1_31 * b3;
-        h1[65] += s1_31 * b6;
-        h1[66] += s1_31 * b9;
-        h1[67] += s1_31 * b11;
-        h1[68] += s1_31 * b13;
-        h1[69] += s1_31 * b16;
-        h1[70] += s1_32 * b2;
-        h1[71] += s1_32 * b3;
-        h1[72] += s1_32 * b6;
-        h1[73] += s1_32 * b9;
-        h1[74] += s1_32 * b11;
-        h1[75] += s1_32 * b13;
-        h1[76] += s1_32 * b16;
-        h1[77] += s1_33 * b2;
-        h1[78] += s1_33 * b6;
-        h1[79] += s1_33 * b9;
-        h1[80] += s1_33 * b11;
-        h1[81] += s1_33 * b13;
-        h1[82] += s1_33 * b16;
-        h1[83] += s1_40 * b3;
-        h1[84] += s1_40 * b6;
-        h1[85] += s1_40 * b11;
-        h1[86] += s1_41 * b3;
-        h1[87] += s1_41 * b6;
-        h1[88] += s1_41 * b11;
-        h1[89] += s1_42 * b3;
-        h1[90] += s1_42 * b6;
-        h1[91] += s1_42 * b11;
-        h1[92] += s1_43 * b3;
-        h1[93] += s1_43 * b6;
-        h1[94] += s1_43 * b11;
-        h1[95] += s1_44 * b3;
-        h1[96] += s1_44 * b6;
-        h1[97] += s1_44 * b11;
-        h1[98] += s1_50 * b3;
-        h1[99] += s1_51 * b3;
-        h1[100] += s1_52 * b3;
-        h1[101] += s1_53 * b3;
-        h1[102] += s1_54 * b3;
-        h1[103] += s1_55 * b3;
-        h2[0] += s2_00 * b0;
-        h2[1] += s2_00 * b7;
-        h2[2] += s2_10 * b0;
-        h2[3] += s2_10 * b1;
-        h2[4] += s2_10 * b4;
-        h2[5] += s2_10 * b7;
-        h2[6] += s2_11 * b0;
-        h2[7] += s2_11 * b4;
-        h2[8] += s2_11 * b7;
-        h2[9] += s2_20 * b1;
-        h2[10] += s2_20 * b4;
-        h2[11] += s2_21 * b1;
-        h2[12] += s2_21 * b4;
-        h2[13] += s2_22 * b1;
-        h2[14] += s2_22 * b4;
-        h2[15] += s2_30 * b1;
-        h2[16] += s2_31 * b1;
-        h2[17] += s2_32 * b1;
-        h2[18] += s2_33 * b1;
+        stage1_bra_step_pair_2210_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_2210_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_2210_s0<double, false>(h, k, out_0, out_1);
     }  // ket
 
-    result_rotated_1[18] = result_rotated_1[3];
-    result_rotated_1[19] = result_rotated_1[4];
-    result_rotated_1[20] = result_rotated_1[5];
-    result_rotated_1[21] = result_rotated_1[9];
-    result_rotated_1[22] = result_rotated_1[10];
-    result_rotated_1[23] = result_rotated_1[11];
-    result_rotated_1[24] = result_rotated_1[12];
-    result_rotated_1[25] = result_rotated_1[13];
-    result_rotated_1[26] = result_rotated_1[14];
-    result_rotated_1[54] = result_rotated_1[9];
-    result_rotated_1[55] = result_rotated_1[10];
-    result_rotated_1[56] = result_rotated_1[11];
-    result_rotated_1[57] = result_rotated_1[27];
-    result_rotated_1[58] = result_rotated_1[28];
-    result_rotated_1[59] = result_rotated_1[29];
-    result_rotated_1[60] = result_rotated_1[30];
-    result_rotated_1[61] = result_rotated_1[31];
-    result_rotated_1[62] = result_rotated_1[32];
-    result_rotated_1[72] = result_rotated_1[39];
-    result_rotated_1[73] = result_rotated_1[40];
-    result_rotated_1[74] = result_rotated_1[41];
-    result_rotated_1[75] = result_rotated_1[45];
-    result_rotated_1[76] = result_rotated_1[46];
-    result_rotated_1[77] = result_rotated_1[47];
-    result_rotated_1[78] = result_rotated_1[48];
-    result_rotated_1[79] = result_rotated_1[49];
-    result_rotated_1[80] = result_rotated_1[50];
+    out_0[18] = out_0[3];
+    out_0[19] = out_0[4];
+    out_0[20] = out_0[5];
+    out_0[21] = out_0[9];
+    out_0[22] = out_0[10];
+    out_0[23] = out_0[11];
+    out_0[24] = out_0[12];
+    out_0[25] = out_0[13];
+    out_0[26] = out_0[14];
+    out_0[54] = out_0[9];
+    out_0[55] = out_0[10];
+    out_0[56] = out_0[11];
+    out_0[57] = out_0[27];
+    out_0[58] = out_0[28];
+    out_0[59] = out_0[29];
+    out_0[60] = out_0[30];
+    out_0[61] = out_0[31];
+    out_0[62] = out_0[32];
+    out_0[72] = out_0[39];
+    out_0[73] = out_0[40];
+    out_0[74] = out_0[41];
+    out_0[75] = out_0[45];
+    out_0[76] = out_0[46];
+    out_0[77] = out_0[47];
+    out_0[78] = out_0[48];
+    out_0[79] = out_0[49];
+    out_0[80] = out_0[50];
 }
 
 // Batched (30|11) + (10|11) PH+MD pair kernel.
-template <typename Real, bool CompactOut>
-static inline void stage2_pair_3011_s0(
-    const Real* __restrict__ h1, const Real* __restrict__ h2,
-    const Real* __restrict__ k,
-    Real* __restrict__ out1, Real* __restrict__ out2)
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_3011_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
 {
-    (void)h1; (void)h2; (void)k; (void)out1; (void)out2;
-    Real hc1[23];
-    hc1[0] = h1[11] + h1[36];
-    hc1[1] = h1[14] + h1[33];
-    hc1[2] = h1[34] + h1[48];
-    hc1[3] = h1[2] + h1[12];
-    hc1[4] = h1[3] + h1[17];
-    hc1[5] = h1[17] + h1[21];
-    hc1[6] = h1[30] + h1[46];
-    hc1[7] = h1[30] + h1[49];
-    hc1[8] = 3.0 * h1[46] + h1[57];
-    hc1[9] = h1[13] + h1[32];
-    hc1[10] = h1[44] + h1[56];
-    hc1[11] = h1[0] + h1[4];
-    hc1[12] = h1[3] + h1[24];
-    hc1[13] = h1[7] + h1[18];
-    hc1[14] = h1[8] + h1[23];
-    hc1[15] = h1[15] + h1[29];
-    hc1[16] = h1[19] + hc1[0];
-    hc1[17] = h1[29] + hc1[2];
-    hc1[18] = h1[5] + hc1[3];
-    hc1[19] = 2.0 * h1[38] + hc1[5];
-    hc1[20] = h1[40] + hc1[12];
-    hc1[21] = hc1[1] + hc1[4];
-    hc1[22] = hc1[11] + hc1[13];
-    Real hb1[27];
-    hb1[0] = h1[1] + 3.0 * h1[9] + 3.0 * h1[25] + h1[41] + 3.0 * hc1[22];
-    hb1[1] = 2.0 * h1[20] + h1[37] + hc1[18];
-    hb1[2] = h1[20] + h1[37] + hc1[3] + hc1[14];
-    hb1[3] = h1[10] + 9.0 * h1[20] + 3.0 * h1[26] + 6.0 * h1[37] + 3.0 * h1[42] + h1[52] + 3.0 * hc1[14] + 3.0 * hc1[18];
-    hb1[4] = 3.0 * hc1[1] + hc1[4];
-    hb1[5] = 3.0 * h1[17] + h1[38] + h1[50] + hc1[20];
-    hb1[6] = h1[6] + 3.0 * h1[21] + 3.0 * h1[38] + h1[50] + 3.0 * hc1[21];
-    hb1[7] = h1[11] + 2.0 * h1[34] + h1[48] + hc1[15];
-    hb1[8] = h1[15] + 3.0 * h1[29] + h1[39] + 2.0 * h1[51] + h1[58] + hc1[0] + 6.0 * hc1[2];
-    hb1[9] = hc1[16] + hc1[17];
-    hb1[10] = hc1[16] + 3.0 * hc1[17];
-    hb1[11] = h1[11] + h1[29];
-    hb1[12] = h1[11] + 2.0 * h1[29];
-    hb1[13] = h1[11] + 3.0 * h1[29];
-    hb1[14] = h1[48] + hc1[0];
-    hb1[15] = h1[22] + 9.0 * h1[34] + 3.0 * h1[39] + 6.0 * h1[48] + 3.0 * h1[51] + h1[58] + 3.0 * hc1[15] + 3.0 * hc1[16];
-    hb1[16] = h1[16] + 3.0 * h1[35] + 3.0 * h1[49] + h1[57] + 3.0 * hc1[6] + 3.0 * hc1[9];
-    hb1[17] = 2.0 * h1[14] + 3.0 * h1[33] + h1[50] + hc1[19];
-    hb1[18] = h1[17] + h1[33];
-    hb1[19] = h1[28] + h1[31] + 2.0 * h1[47] + hc1[10];
-    hb1[20] = hc1[7] + hc1[8];
-    hb1[21] = h1[32] + h1[35] + 2.0 * hc1[7] + hc1[8];
-    hb1[22] = h1[32] + h1[46];
-    hb1[23] = h1[32] + 2.0 * h1[46];
-    hb1[24] = h1[32] + 3.0 * h1[46];
-    hb1[25] = h1[47] + hc1[10];
-    hb1[26] = h1[45] + h1[55];
-    Real hb2[6];
-    hb2[0] = h2[0] + h2[3];
-    hb2[1] = h2[1] + h2[4] + h2[9];
-    hb2[2] = h2[2] + h2[7];
-    hb2[3] = h2[5] + h2[8] + h2[13];
-    hb2[4] = h2[5] + h2[13];
-    hb2[5] = h2[6] + h2[12];
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[6];
+    boys_func_maybe_lr_t<Real>(T, rho, 5, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[6];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+      fac *= n2r; rF[5] = fac * F[5];
+    }
+    Real pqzp[6];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    pqzp[5] = pqzp[4] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = PAz;
+    const BraVal b4 = PAz*sigma_b;
+    const BraVal b5 = PAz*sigma_b*sigma_b;
+    const BraVal b6 = PAz*PAz*sigma_b;
+    const BraVal b7 = PAz*PAz*PAz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    h[0] += s0_00 * b4;
+    h[1] += s0_00 * b7;
+    h[2] += s0_10 * b1;
+    h[3] += s0_10 * b4;
+    h[4] += s0_10 * b5;
+    h[5] += s0_10 * b6;
+    h[6] += s0_10 * b7;
+    h[7] += s0_11 * b1;
+    h[8] += s0_11 * b4;
+    h[9] += s0_11 * b6;
+    h[10] += s0_11 * b7;
+    h[11] += s0_20 * b1;
+    h[12] += s0_20 * b2;
+    h[13] += s0_20 * b4;
+    h[14] += s0_20 * b5;
+    h[15] += s0_20 * b6;
+    h[16] += s0_20 * b7;
+    h[17] += s0_21 * b1;
+    h[18] += s0_21 * b2;
+    h[19] += s0_21 * b4;
+    h[20] += s0_21 * b5;
+    h[21] += s0_21 * b6;
+    h[22] += s0_21 * b7;
+    h[23] += s0_22 * b1;
+    h[24] += s0_22 * b4;
+    h[25] += s0_22 * b5;
+    h[26] += s0_22 * b6;
+    h[27] += s0_22 * b7;
+    h[28] += s0_30 * b1;
+    h[29] += s0_30 * b2;
+    h[30] += s0_30 * b5;
+    h[31] += s0_30 * b6;
+    h[32] += s0_31 * b1;
+    h[33] += s0_31 * b2;
+    h[34] += s0_31 * b5;
+    h[35] += s0_31 * b6;
+    h[36] += s0_32 * b1;
+    h[37] += s0_32 * b2;
+    h[38] += s0_32 * b5;
+    h[39] += s0_32 * b6;
+    h[40] += s0_33 * b1;
+    h[41] += s0_33 * b2;
+    h[42] += s0_33 * b5;
+    h[43] += s0_33 * b6;
+    h[44] += s0_40 * b2;
+    h[45] += s0_40 * b5;
+    h[46] += s0_41 * b2;
+    h[47] += s0_41 * b5;
+    h[48] += s0_42 * b2;
+    h[49] += s0_42 * b5;
+    h[50] += s0_43 * b2;
+    h[51] += s0_43 * b5;
+    h[52] += s0_44 * b2;
+    h[53] += s0_44 * b5;
+    h[54] += s0_50 * b2;
+    h[55] += s0_51 * b2;
+    h[56] += s0_52 * b2;
+    h[57] += s0_53 * b2;
+    h[58] += s0_54 * b2;
+    h[59] += s0_55 * b2;
+    h[60] += s1_00 * b3;
+    h[61] += s1_10 * b0;
+    h[62] += s1_10 * b3;
+    h[63] += s1_11 * b0;
+    h[64] += s1_11 * b3;
+    h[65] += s1_20 * b0;
+    h[66] += s1_20 * b3;
+    h[67] += s1_21 * b0;
+    h[68] += s1_21 * b3;
+    h[69] += s1_22 * b0;
+    h[70] += s1_22 * b3;
+    h[71] += s1_30 * b0;
+    h[72] += s1_31 * b0;
+    h[73] += s1_32 * b0;
+    h[74] += s1_33 * b0;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_3011_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[23];
+    hc[0] = h[11] + h[36];
+    hc[1] = h[14] + h[33];
+    hc[2] = h[34] + h[48];
+    hc[3] = h[2] + h[12];
+    hc[4] = h[3] + h[17];
+    hc[5] = h[17] + h[21];
+    hc[6] = h[30] + h[46];
+    hc[7] = h[30] + h[49];
+    hc[8] = 3.0 * h[46] + h[57];
+    hc[9] = h[13] + h[32];
+    hc[10] = h[44] + h[56];
+    hc[11] = h[0] + h[4];
+    hc[12] = h[3] + h[24];
+    hc[13] = h[7] + h[18];
+    hc[14] = h[8] + h[23];
+    hc[15] = h[15] + h[29];
+    hc[16] = h[19] + hc[0];
+    hc[17] = h[29] + hc[2];
+    hc[18] = h[5] + hc[3];
+    hc[19] = 2.0 * h[38] + hc[5];
+    hc[20] = h[40] + hc[12];
+    hc[21] = hc[1] + hc[4];
+    hc[22] = hc[11] + hc[13];
+    Real hb[33];
+    hb[0] = h[1] + 3.0 * h[9] + 3.0 * h[25] + h[41] + 3.0 * hc[22];
+    hb[1] = 2.0 * h[20] + h[37] + hc[18];
+    hb[2] = h[20] + h[37] + hc[3] + hc[14];
+    hb[3] = h[10] + 9.0 * h[20] + 3.0 * h[26] + 6.0 * h[37] + 3.0 * h[42] + h[52] + 3.0 * hc[14] + 3.0 * hc[18];
+    hb[4] = 3.0 * hc[1] + hc[4];
+    hb[5] = 3.0 * h[17] + h[38] + h[50] + hc[20];
+    hb[6] = h[6] + 3.0 * h[21] + 3.0 * h[38] + h[50] + 3.0 * hc[21];
+    hb[7] = h[11] + 2.0 * h[34] + h[48] + hc[15];
+    hb[8] = h[15] + 3.0 * h[29] + h[39] + 2.0 * h[51] + h[58] + hc[0] + 6.0 * hc[2];
+    hb[9] = hc[16] + hc[17];
+    hb[10] = hc[16] + 3.0 * hc[17];
+    hb[11] = h[11] + h[29];
+    hb[12] = h[11] + 2.0 * h[29];
+    hb[13] = h[11] + 3.0 * h[29];
+    hb[14] = h[48] + hc[0];
+    hb[15] = h[22] + 9.0 * h[34] + 3.0 * h[39] + 6.0 * h[48] + 3.0 * h[51] + h[58] + 3.0 * hc[15] + 3.0 * hc[16];
+    hb[16] = h[16] + 3.0 * h[35] + 3.0 * h[49] + h[57] + 3.0 * hc[6] + 3.0 * hc[9];
+    hb[17] = 2.0 * h[14] + 3.0 * h[33] + h[50] + hc[19];
+    hb[18] = h[17] + h[33];
+    hb[19] = h[28] + h[31] + 2.0 * h[47] + hc[10];
+    hb[20] = hc[7] + hc[8];
+    hb[21] = h[32] + h[35] + 2.0 * hc[7] + hc[8];
+    hb[22] = h[32] + h[46];
+    hb[23] = h[32] + 2.0 * h[46];
+    hb[24] = h[32] + 3.0 * h[46];
+    hb[25] = h[47] + hc[10];
+    hb[26] = h[45] + h[55];
+    hb[27] = h[60] + h[63];
+    hb[28] = h[61] + h[64] + h[69];
+    hb[29] = h[62] + h[67];
+    hb[30] = h[65] + h[68] + h[73];
+    hb[31] = h[65] + h[73];
+    hb[32] = h[66] + h[72];
     Real kc[14];
     kc[0] = 3.0 * k[16] - k[51];
     kc[1] = 3.0 * k[16] - k[57];
@@ -9657,133 +6522,133 @@ static inline void stage2_pair_3011_s0(
     kh[18] = 3.0 * k[38] - k[80];
     kh[19] = 3.0 * k[38] - k[88];
     kh[20] = 3.0 * k[38] - k[90];
-    out1[CompactOut ? 0 : 87] += hb1[15] * k[16] - hb1[6] * k[20] - hb1[3] * k[7] + hb1[0] * k[8];
-    out1[CompactOut ? 1 : 83] += hb1[15] * k[16] - hb1[6] * k[18] - hb1[3] * k[9] + hb1[0] * k[10];
-    out1[CompactOut ? 2 : 65] += hc1[16] * k[16] + hb1[25] * k[65] - hc1[4] * k[18] - hc1[6] * k[69] - hb1[2] * k[9] + hc1[22] * k[10] + hc1[17] * kh[12] - hc1[1] * (k[18] - k[58]);
-    out1[CompactOut ? 3 : 20] += hc1[16] * k[16] + hb1[25] * k[67] - hc1[4] * k[18] - hc1[6] * k[71] - hb1[2] * k[9] + hc1[22] * k[10] + hc1[17] * kc[1] - hc1[1] * (3.0 * k[18] - k[60]);
-    out1[CompactOut ? 4 : 24] += hc1[16] * k[16] + hb1[25] * k[67] - hc1[4] * k[20] - hc1[6] * k[75] - hb1[2] * k[7] + hc1[22] * k[8] + hc1[17] * kc[0] - hc1[1] * (3.0 * k[20] - k[54]);
-    out1[CompactOut ? 5 : 69] += hc1[16] * k[16] + hb1[25] * k[65] - hc1[4] * k[20] - hc1[6] * k[73] - hb1[2] * k[7] + hc1[22] * k[8] + hc1[17] * kh[11] - hc1[1] * (k[20] - k[52]);
-    out1[CompactOut ? 6 : 43] += hc1[17] * k[16] + hb1[25] * k[65] - hc1[1] * k[20] - hc1[6] * k[73];
-    out1[CompactOut ? 7 : 41] += hc1[17] * k[16] + hb1[25] * k[65] - hc1[1] * k[18] - hc1[6] * k[69];
-    out1[CompactOut ? 8 : 38] += hb1[25] * k[66] - hc1[6] * k[70] + hc1[17] * kh[10] - hc1[1] * (k[17] - k[59]);
-    out1[CompactOut ? 9 : 23] += hb1[9] * k[15] + hb1[25] * k[66] - hc1[21] * k[17] - hc1[6] * k[70];
-    out1[CompactOut ? 10 : 25] += hb1[9] * k[15] + hb1[25] * k[66] - hc1[21] * k[19] - hc1[6] * k[74];
-    out1[CompactOut ? 11 : 42] += hb1[25] * k[66] - hc1[6] * k[74] + hc1[17] * kc[4] - hc1[1] * (k[19] - k[53]);
-    out1[CompactOut ? 12 : 70] += hb1[10] * k[15] + hb1[25] * k[64] - hb1[4] * k[19] - hc1[6] * k[72];
-    out1[CompactOut ? 13 : 68] += hb1[10] * k[15] + hb1[25] * k[64] - hb1[4] * k[17] - hc1[6] * k[68];
-    out1[CompactOut ? 14 : 62] += 3.0 * (hb1[14] * k[15]) + hc1[10] * k[64] + 3.0 * (hc1[3] * kh[2]) - 3.0 * (hb1[18] * kh[14]) - h1[46] * (k[68] + k[72]) + h1[29] * (3.0 * k[15] + k[33] + k[76]);
-    out1[CompactOut ? 15 : 17] += hb1[14] * k[15] + hc1[10] * k[66] + hc1[3] * kh[2] - hb1[18] * kh[14] - h1[46] * (k[70] + k[74]) + h1[29] * (k[15] + k[35] + k[78]);
-    out1[CompactOut ? 16 : 8] += 3.0 * (hb1[14] * k[16]) + hc1[10] * k[67] + 3.0 * (hc1[3] * kh[5]) - 3.0 * (hb1[18] * kh[15]) - h1[46] * (k[71] + k[75]) + h1[29] * (k[79] + kc[8]);
-    out1[CompactOut ? 17 : 35] += hb1[14] * k[16] + hc1[10] * k[65] + hc1[3] * kh[5] - hb1[18] * kh[15] - h1[46] * (k[69] + k[73]) + h1[29] * (k[16] + k[34] + k[77]);
-    out1[CompactOut ? 18 : 31] += hc1[3] * k[2] + h1[11] * k[16] + (h1[28] + 6.0 * h1[44]) * k[65] + h1[54] * k[126] + h1[29] * (3.0 * k[16] + k[34]);
-    out1[CompactOut ? 19 : 4] += 3.0 * (hc1[3] * k[2]) + 3.0 * (h1[11] * k[16]) + 3.0 * (h1[28] * k[65]) + h1[54] * k[128] + h1[29] * kc[8] + h1[44] * kc[3];
-    out1[CompactOut ? 20 : 10] += h1[28] * k[65] + h1[54] * k[128] - hc1[3] * k[9] + h1[11] * kh[12] - h1[29] * (k[55] - kc[1]) - h1[44] * (k[122] - kc[3]);
-    out1[CompactOut ? 21 : 55] += 3.0 * (h1[28] * k[65]) + h1[54] * k[126] - 3.0 * (hc1[3] * k[9]) + 3.0 * (h1[29] * (k[16] - 2.0 * k[55])) + 3.0 * (h1[11] * kh[12]) + h1[44] * (6.0 * k[65] - k[120]);
-    out1[CompactOut ? 22 : 57] += 3.0 * (h1[28] * k[65]) + h1[54] * k[126] - 3.0 * (hc1[3] * k[7]) + 3.0 * (h1[29] * (k[16] - 2.0 * k[49])) + 3.0 * (h1[11] * kh[11]) + h1[44] * (6.0 * k[65] - k[115]);
-    out1[CompactOut ? 23 : 12] += h1[28] * k[65] + h1[54] * k[128] - hc1[3] * k[7] + h1[11] * kh[11] - h1[29] * (k[49] - kc[0]) - h1[44] * (k[117] - kc[3]);
-    out1[CompactOut ? 24 : 27] += h1[28] * k[67] + h1[54] * k[128] + h1[11] * kh[13] + hc1[3] * kh[4] - h1[44] * (k[117] + k[122] - kc[3]) + h1[29] * (k[34] - k[49] - k[55] - k[57] + k[97] + kc[0]);
-    out1[CompactOut ? 25 : 0] += 3.0 * (h1[28] * k[67]) + h1[54] * k[130] + 3.0 * (h1[11] * kh[13]) + h1[44] * (10.0 * k[67] - k[119] - k[124]) + 3.0 * (hc1[3] * kh[4]) + h1[29] * (15.0 * k[16] + k[36] - 6.0 * k[51] - 6.0 * k[57] + k[99]);
-    out1[CompactOut ? 26 : 58] += 3.0 * (hc1[3] * k[1]) + 9.0 * (h1[11] * k[15]) + (3.0 * h1[28] + 10.0 * h1[44]) * k[64] + h1[54] * k[125] + h1[29] * (15.0 * k[15] + k[33]);
-    out1[CompactOut ? 27 : 13] += hc1[3] * k[1] + 3.0 * (h1[11] * k[15]) + h1[28] * k[64] + h1[54] * k[127] + h1[29] * (3.0 * k[15] + k[35]) + h1[44] * kc[2];
-    out1[CompactOut ? 28 : 54] += 3.0 * (h1[28] * k[66]) + h1[54] * k[127] + 3.0 * (hc1[3] * kh[3]) - 3.0 * (h1[11] * kc[12]) - h1[44] * (k[116] + k[121] - kc[2]) + h1[29] * (k[33] + k[96] - 3.0 * kc[12]);
-    out1[CompactOut ? 29 : 9] += h1[28] * k[66] + h1[54] * k[129] + hc1[3] * kh[3] - h1[11] * kc[12] - h1[44] * (k[123] - kc[11]) + h1[29] * (k[35] + k[98] - 3.0 * kc[12]);
-    out1[CompactOut ? 30 : 1] += 3.0 * (h1[28] * k[66]) + h1[54] * k[129] + 3.0 * (hb1[11] * kh[10]) + h1[44] * (6.0 * k[66] - k[123]);
-    out1[CompactOut ? 31 : 3] += 3.0 * (h1[28] * k[66]) + h1[54] * k[129] + 3.0 * (hb1[11] * kc[4]) + h1[44] * kc[11];
-    out1[CompactOut ? 32 : 30] += h1[28] * k[66] + h1[54] * k[127] + hb1[13] * kc[4] - h1[44] * (k[116] - kc[2]);
-    out1[CompactOut ? 33 : 28] += h1[28] * k[66] + h1[54] * k[127] + hb1[13] * kh[10] - h1[44] * (k[121] - kc[2]);
-    out1[CompactOut ? 34 : 46] += hb1[19] * k[66] + hb1[7] * kh[10];
-    out1[CompactOut ? 35 : 48] += hb1[19] * k[66] + hb1[7] * kc[4];
-    out1[CompactOut ? 36 : 72] += hb1[19] * k[66] + hb1[1] * kh[3] - hb1[7] * kc[12];
-    out1[CompactOut ? 37 : 45] += hb1[19] * k[67] + hb1[7] * kh[13] + hb1[1] * kh[4];
-    out1[CompactOut ? 38 : 49] += hb1[1] * k[2] + hb1[7] * k[16] + hb1[19] * k[65];
-    out1[CompactOut ? 39 : 73] += hb1[19] * k[65] - hb1[1] * k[9] + hb1[7] * kh[12];
-    out1[CompactOut ? 40 : 75] += hb1[19] * k[65] - hb1[1] * k[7] + hb1[7] * kh[11];
-    out1[CompactOut ? 41 : 76] += hb1[1] * k[1] + 3.0 * (hb1[7] * k[15]) + hb1[19] * k[64];
-    out1[CompactOut ? 42 : 80] += hb1[8] * k[15] + hb1[1] * kh[2] - hb1[17] * kh[14];
-    out1[CompactOut ? 43 : 53] += hb1[8] * k[16] + hb1[1] * kh[5] - hb1[17] * kh[15];
-    out1[CompactOut ? 44 : 47] += hb1[21] * k[39] - hb1[7] * k[42] + hb1[17] * kh[6] - hb1[1] * kh[8];
-    out1[CompactOut ? 45 : 51] += hb1[21] * k[39] - hb1[7] * k[45] + hb1[17] * kc[5] - hb1[1] * kh[9];
-    out1[CompactOut ? 46 : 74] += hb1[21] * k[38] - hb1[7] * k[41] - hb1[17] * k[27] + hb1[1] * k[29];
-    out1[CompactOut ? 47 : 78] += hb1[21] * k[38] - hb1[7] * k[44] - hb1[17] * k[23] + hb1[1] * k[25];
-    out1[CompactOut ? 48 : 52] += hb1[21] * k[38] - hb1[7] * k[44];
-    out1[CompactOut ? 49 : 50] += hb1[21] * k[38] - hb1[7] * k[41];
-    out1[CompactOut ? 50 : 44] += hb1[20] * k[38] + hc1[1] * (k[13] + k[47]) - hc1[17] * (k[41] + k[44]);
-    out1[CompactOut ? 51 : 40] += hc1[1] * k[13] + 3.0 * (hc1[6] * k[38]) + hb1[26] * k[101];
-    out1[CompactOut ? 52 : 64] += hc1[9] * k[38] + hb1[26] * k[101] - hb1[4] * k[27] + hc1[6] * kh[19];
-    out1[CompactOut ? 53 : 66] += hc1[9] * k[38] + hb1[26] * k[101] - hb1[4] * k[23] + hc1[6] * kh[18];
-    out1[CompactOut ? 54 : 21] += hc1[9] * k[38] + hb1[26] * k[103] - hc1[21] * k[23] + hc1[6] * kc[9];
-    out1[CompactOut ? 55 : 19] += hc1[9] * k[38] + hb1[26] * k[103] - hc1[21] * k[27] + hc1[6] * kh[20];
-    out1[CompactOut ? 56 : 36] += hb1[26] * k[103] - hc1[6] * (k[90] - kc[9]) + hc1[1] * (k[13] - k[23] - k[27] + k[62]);
-    out1[CompactOut ? 57 : 39] += hb1[26] * k[102] + hc1[1] * kc[5] + hc1[6] * kh[16];
-    out1[CompactOut ? 58 : 37] += hb1[26] * k[102] + hc1[1] * kh[6] + hc1[6] * kh[17];
-    out1[CompactOut ? 59 : 67] += hc1[22] * k[0] + hc1[4] * k[3] + (6.0 * hc1[6] + hc1[9]) * k[37] + hb1[26] * k[100] + hc1[1] * kc[7];
-    out1[CompactOut ? 60 : 22] += hc1[22] * k[0] + hc1[4] * k[3] + hc1[9] * k[37] + hb1[26] * k[102] + hc1[1] * (k[3] + k[14]) + hc1[6] * kc[6];
-    out1[CompactOut ? 61 : 63] += hc1[9] * k[39] + hb1[26] * k[102] + hc1[22] * kh[1] - hc1[4] * kc[13] - hc1[6] * (k[81] + k[89] - kc[6]) + hc1[1] * (k[12] + k[61] - kc[13]);
-    out1[CompactOut ? 62 : 18] += hc1[9] * k[39] + hb1[26] * k[104] + hc1[22] * kh[1] - hc1[4] * kc[13] - hc1[6] * (k[91] - kc[10]) + hc1[1] * (k[14] + k[63] - 3.0 * kc[13]);
-    out1[CompactOut ? 63 : 81] += hb1[16] * k[39] + hb1[0] * kh[1] - hb1[6] * kc[13];
-    out1[CompactOut ? 64 : 85] += hb1[0] * k[0] + hb1[6] * k[3] + hb1[16] * k[37];
-    out1[CompactOut ? 65 : 89] += (h1[6] + 9.0 * h1[14] + h1[27] + 15.0 * h1[33] + 3.0 * h1[43] + 10.0 * h1[50] + 3.0 * h1[53] + h1[59] + 9.0 * hc1[19] + 3.0 * hc1[20]) * k[3] + hb1[0] * kh[0] - hb1[3] * kh[7];
-    out1[CompactOut ? 66 : 26] += hb1[5] * k[3] + hb1[20] * k[39] + hc1[22] * kh[0] - hb1[2] * kh[7] - hc1[17] * (k[42] + k[45]) + h1[14] * (k[3] + k[14] + k[48]) + h1[33] * (3.0 * k[3] + k[14] + k[48]);
-    out1[CompactOut ? 67 : 71] += hb1[5] * k[3] + hb1[20] * k[37] + hc1[22] * kh[0] - hb1[2] * kh[7] - hc1[17] * (k[40] + k[43]) + h1[14] * (k[3] + k[12] + k[46]) + h1[33] * (k[46] + kc[7]);
-    out1[CompactOut ? 68 : 77] += hb1[17] * k[3] + hb1[21] * k[37] - hb1[1] * k[4] - hb1[7] * k[40];
-    out1[CompactOut ? 69 : 79] += hb1[17] * k[3] + hb1[21] * k[37] - hb1[1] * k[5] - hb1[7] * k[43];
-    out1[CompactOut ? 70 : 61] += 3.0 * (hb1[18] * k[3]) + 3.0 * (hb1[23] * k[37]) + h1[55] * k[100] - 3.0 * (hc1[3] * k[5]) - 3.0 * (hb1[12] * k[43]) - h1[44] * k[110];
-    out1[CompactOut ? 71 : 59] += 3.0 * (hb1[18] * k[3]) + 3.0 * (hb1[23] * k[37]) + h1[55] * k[100] - 3.0 * (hc1[3] * k[4]) - 3.0 * (hb1[12] * k[40]) - h1[44] * k[105];
-    out1[CompactOut ? 72 : 14] += hb1[18] * k[3] + h1[32] * k[37] + h1[55] * k[102] - hc1[3] * k[4] - h1[11] * k[40] - h1[44] * k[107] + h1[46] * kc[6] - h1[29] * (k[40] + k[42]);
-    out1[CompactOut ? 73 : 16] += hb1[18] * k[3] + h1[32] * k[37] + h1[55] * k[102] - hc1[3] * k[5] - h1[11] * k[43] - h1[44] * k[112] + h1[46] * kc[6] - h1[29] * (k[43] + k[45]);
-    out1[CompactOut ? 74 : 33] += h1[32] * k[39] + h1[55] * k[102] - h1[11] * k[45] - h1[44] * k[112] + hb1[18] * kc[5] - hc1[3] * kh[9] + h1[46] * kh[16] - h1[29] * (k[43] + k[45] - k[85]);
-    out1[CompactOut ? 75 : 6] += 3.0 * (h1[32] * k[39]) + h1[55] * k[104] - 3.0 * (h1[11] * k[45]) - h1[44] * k[114] + 3.0 * (hb1[18] * kc[5]) + h1[46] * kc[10] - 3.0 * (hc1[3] * kh[9]) - h1[29] * (6.0 * k[45] - k[87]);
-    out1[CompactOut ? 76 : 2] += 3.0 * (h1[32] * k[39]) + h1[55] * k[104] - 3.0 * (h1[11] * k[42]) - h1[44] * k[109] + 3.0 * (hb1[18] * kh[6]) + h1[46] * (6.0 * k[39] - k[91]) - 3.0 * (hc1[3] * kh[8]) - h1[29] * (6.0 * k[42] - k[95]);
-    out1[CompactOut ? 77 : 29] += h1[32] * k[39] + h1[55] * k[102] - h1[11] * k[42] - h1[44] * k[107] + hb1[18] * kh[6] - hc1[3] * kh[8] + h1[46] * kh[17] - h1[29] * (k[40] + k[42] - k[93]);
-    out1[CompactOut ? 78 : 11] += h1[32] * k[38] + h1[55] * k[103] - h1[11] * k[41] - h1[44] * k[108] - hb1[18] * k[27] + hc1[3] * k[29] + h1[46] * kh[20] - h1[29] * (3.0 * k[41] - k[94]);
-    out1[CompactOut ? 79 : 56] += 3.0 * (h1[32] * k[38]) + h1[55] * k[101] - 3.0 * (h1[11] * k[41]) - h1[44] * k[106] - 3.0 * (hb1[18] * k[27]) + 3.0 * (hc1[3] * k[29]) + h1[46] * kh[19] - h1[29] * (3.0 * k[41] - k[92]);
-    out1[CompactOut ? 80 : 60] += 3.0 * (h1[32] * k[38]) + h1[55] * k[101] - 3.0 * (h1[11] * k[44]) - h1[44] * k[111] - 3.0 * (hb1[18] * k[23]) + 3.0 * (hc1[3] * k[25]) + h1[46] * kh[18] - h1[29] * (3.0 * k[44] - k[84]);
-    out1[CompactOut ? 81 : 15] += h1[32] * k[38] + h1[55] * k[103] - h1[11] * k[44] - h1[44] * k[113] - hb1[18] * k[23] + hc1[3] * k[25] + h1[46] * kc[9] - h1[29] * (3.0 * k[44] - k[86]);
-    out1[CompactOut ? 82 : 7] += 3.0 * (hb1[22] * k[38]) + h1[55] * k[103] - 3.0 * (hb1[11] * k[44]) - h1[44] * k[113];
-    out1[CompactOut ? 83 : 5] += 3.0 * (hb1[22] * k[38]) + h1[55] * k[103] - 3.0 * (hb1[11] * k[41]) - h1[44] * k[108];
-    out1[CompactOut ? 84 : 32] += hb1[24] * k[38] + h1[55] * k[101] - hb1[13] * k[41] - h1[44] * k[106];
-    out1[CompactOut ? 85 : 34] += hb1[24] * k[38] + h1[55] * k[101] - hb1[13] * k[44] - h1[44] * k[111];
-    out1[CompactOut ? 86 : 82] += hb1[16] * k[38] - hb1[6] * k[27];
-    out1[CompactOut ? 87 : 84] += hb1[16] * k[38] - hb1[6] * k[23];
-    out1[CompactOut ? 88 : 86] += hb1[15] * k[15] - hb1[6] * k[17];
-    out1[CompactOut ? 89 : 88] += hb1[15] * k[15] - hb1[6] * k[19];
-    out2[CompactOut ? 0 : 0] += h2[11] * k[67] + h2[5] * kh[13] + h2[1] * kh[4];
-    out2[CompactOut ? 1 : 1] += h2[11] * k[66] + h2[5] * kh[10];
-    out2[CompactOut ? 2 : 2] += h2[12] * k[39] - h2[5] * k[42] + h2[7] * kh[6] - h2[1] * kh[8];
-    out2[CompactOut ? 3 : 3] += h2[11] * k[66] + h2[5] * kc[4];
-    out2[CompactOut ? 4 : 4] += h2[1] * k[2] + h2[5] * k[16] + h2[11] * k[65];
-    out2[CompactOut ? 5 : 5] += h2[12] * k[38] - h2[5] * k[41];
-    out2[CompactOut ? 6 : 6] += h2[12] * k[39] - h2[5] * k[45] + h2[7] * kc[5] - h2[1] * kh[9];
-    out2[CompactOut ? 7 : 7] += h2[12] * k[38] - h2[5] * k[44];
-    out2[CompactOut ? 8 : 8] += hb2[4] * k[16] + h2[1] * kh[5] - h2[7] * kh[15];
-    out2[CompactOut ? 9 : 9] += h2[11] * k[66] + h2[1] * kh[3] - h2[5] * kc[12];
-    out2[CompactOut ? 10 : 10] += h2[11] * k[65] - h2[1] * k[9] + h2[5] * kh[12];
-    out2[CompactOut ? 11 : 11] += h2[12] * k[38] - h2[5] * k[41] - h2[7] * k[27] + h2[1] * k[29];
-    out2[CompactOut ? 12 : 12] += h2[11] * k[65] - h2[1] * k[7] + h2[5] * kh[11];
-    out2[CompactOut ? 13 : 13] += h2[1] * k[1] + 3.0 * (h2[5] * k[15]) + h2[11] * k[64];
-    out2[CompactOut ? 14 : 14] += h2[7] * k[3] + h2[12] * k[37] - h2[1] * k[4] - h2[5] * k[40];
-    out2[CompactOut ? 15 : 15] += h2[12] * k[38] - h2[5] * k[44] - h2[7] * k[23] + h2[1] * k[25];
-    out2[CompactOut ? 16 : 16] += h2[7] * k[3] + h2[12] * k[37] - h2[1] * k[5] - h2[5] * k[43];
-    out2[CompactOut ? 17 : 17] += hb2[4] * k[15] + h2[1] * kh[2] - h2[7] * kh[14];
-    out2[CompactOut ? 18 : 18] += hb2[5] * k[39] + hb2[0] * kh[1] - hb2[2] * kc[13];
-    out2[CompactOut ? 19 : 19] += hb2[5] * k[38] - hb2[2] * k[27];
-    out2[CompactOut ? 20 : 20] += hb2[3] * k[16] - hb2[2] * k[18] - hb2[1] * k[9] + hb2[0] * k[10];
-    out2[CompactOut ? 21 : 21] += hb2[5] * k[38] - hb2[2] * k[23];
-    out2[CompactOut ? 22 : 22] += hb2[0] * k[0] + hb2[2] * k[3] + hb2[5] * k[37];
-    out2[CompactOut ? 23 : 23] += hb2[3] * k[15] - hb2[2] * k[17];
-    out2[CompactOut ? 24 : 24] += hb2[3] * k[16] - hb2[2] * k[20] - hb2[1] * k[7] + hb2[0] * k[8];
-    out2[CompactOut ? 25 : 25] += hb2[3] * k[15] - hb2[2] * k[19];
-    out2[CompactOut ? 26 : 26] += (h2[2] + 3.0 * h2[7] + h2[10] + h2[14]) * k[3] + hb2[0] * kh[0] - hb2[1] * kh[7];
+    out_0[CompactOut ? 0 : 87] += hb[15] * k[16] - hb[6] * k[20] - hb[3] * k[7] + hb[0] * k[8];
+    out_0[CompactOut ? 1 : 83] += hb[15] * k[16] - hb[6] * k[18] - hb[3] * k[9] + hb[0] * k[10];
+    out_0[CompactOut ? 2 : 65] += hc[16] * k[16] + hb[25] * k[65] - hc[4] * k[18] - hc[6] * k[69] - hb[2] * k[9] + hc[22] * k[10] + hc[17] * kh[12] - hc[1] * (k[18] - k[58]);
+    out_0[CompactOut ? 3 : 20] += hc[16] * k[16] + hb[25] * k[67] - hc[4] * k[18] - hc[6] * k[71] - hb[2] * k[9] + hc[22] * k[10] + hc[17] * kc[1] - hc[1] * (3.0 * k[18] - k[60]);
+    out_0[CompactOut ? 4 : 24] += hc[16] * k[16] + hb[25] * k[67] - hc[4] * k[20] - hc[6] * k[75] - hb[2] * k[7] + hc[22] * k[8] + hc[17] * kc[0] - hc[1] * (3.0 * k[20] - k[54]);
+    out_0[CompactOut ? 5 : 69] += hc[16] * k[16] + hb[25] * k[65] - hc[4] * k[20] - hc[6] * k[73] - hb[2] * k[7] + hc[22] * k[8] + hc[17] * kh[11] - hc[1] * (k[20] - k[52]);
+    out_0[CompactOut ? 6 : 43] += hc[17] * k[16] + hb[25] * k[65] - hc[1] * k[20] - hc[6] * k[73];
+    out_0[CompactOut ? 7 : 41] += hc[17] * k[16] + hb[25] * k[65] - hc[1] * k[18] - hc[6] * k[69];
+    out_0[CompactOut ? 8 : 38] += hb[25] * k[66] - hc[6] * k[70] + hc[17] * kh[10] - hc[1] * (k[17] - k[59]);
+    out_0[CompactOut ? 9 : 23] += hb[9] * k[15] + hb[25] * k[66] - hc[21] * k[17] - hc[6] * k[70];
+    out_0[CompactOut ? 10 : 25] += hb[9] * k[15] + hb[25] * k[66] - hc[21] * k[19] - hc[6] * k[74];
+    out_0[CompactOut ? 11 : 42] += hb[25] * k[66] - hc[6] * k[74] + hc[17] * kc[4] - hc[1] * (k[19] - k[53]);
+    out_0[CompactOut ? 12 : 70] += hb[10] * k[15] + hb[25] * k[64] - hb[4] * k[19] - hc[6] * k[72];
+    out_0[CompactOut ? 13 : 68] += hb[10] * k[15] + hb[25] * k[64] - hb[4] * k[17] - hc[6] * k[68];
+    out_0[CompactOut ? 14 : 62] += 3.0 * (hb[14] * k[15]) + hc[10] * k[64] + 3.0 * (hc[3] * kh[2]) - 3.0 * (hb[18] * kh[14]) - h[46] * (k[68] + k[72]) + h[29] * (3.0 * k[15] + k[33] + k[76]);
+    out_0[CompactOut ? 15 : 17] += hb[14] * k[15] + hc[10] * k[66] + hc[3] * kh[2] - hb[18] * kh[14] - h[46] * (k[70] + k[74]) + h[29] * (k[15] + k[35] + k[78]);
+    out_0[CompactOut ? 16 : 8] += 3.0 * (hb[14] * k[16]) + hc[10] * k[67] + 3.0 * (hc[3] * kh[5]) - 3.0 * (hb[18] * kh[15]) - h[46] * (k[71] + k[75]) + h[29] * (k[79] + kc[8]);
+    out_0[CompactOut ? 17 : 35] += hb[14] * k[16] + hc[10] * k[65] + hc[3] * kh[5] - hb[18] * kh[15] - h[46] * (k[69] + k[73]) + h[29] * (k[16] + k[34] + k[77]);
+    out_0[CompactOut ? 18 : 31] += hc[3] * k[2] + h[11] * k[16] + (h[28] + 6.0 * h[44]) * k[65] + h[54] * k[126] + h[29] * (3.0 * k[16] + k[34]);
+    out_0[CompactOut ? 19 : 4] += 3.0 * (hc[3] * k[2]) + 3.0 * (h[11] * k[16]) + 3.0 * (h[28] * k[65]) + h[54] * k[128] + h[29] * kc[8] + h[44] * kc[3];
+    out_0[CompactOut ? 20 : 10] += h[28] * k[65] + h[54] * k[128] - hc[3] * k[9] + h[11] * kh[12] - h[29] * (k[55] - kc[1]) - h[44] * (k[122] - kc[3]);
+    out_0[CompactOut ? 21 : 55] += 3.0 * (h[28] * k[65]) + h[54] * k[126] - 3.0 * (hc[3] * k[9]) + 3.0 * (h[29] * (k[16] - 2.0 * k[55])) + 3.0 * (h[11] * kh[12]) + h[44] * (6.0 * k[65] - k[120]);
+    out_0[CompactOut ? 22 : 57] += 3.0 * (h[28] * k[65]) + h[54] * k[126] - 3.0 * (hc[3] * k[7]) + 3.0 * (h[29] * (k[16] - 2.0 * k[49])) + 3.0 * (h[11] * kh[11]) + h[44] * (6.0 * k[65] - k[115]);
+    out_0[CompactOut ? 23 : 12] += h[28] * k[65] + h[54] * k[128] - hc[3] * k[7] + h[11] * kh[11] - h[29] * (k[49] - kc[0]) - h[44] * (k[117] - kc[3]);
+    out_0[CompactOut ? 24 : 27] += h[28] * k[67] + h[54] * k[128] + h[11] * kh[13] + hc[3] * kh[4] - h[44] * (k[117] + k[122] - kc[3]) + h[29] * (k[34] - k[49] - k[55] - k[57] + k[97] + kc[0]);
+    out_0[CompactOut ? 25 : 0] += 3.0 * (h[28] * k[67]) + h[54] * k[130] + 3.0 * (h[11] * kh[13]) + h[44] * (10.0 * k[67] - k[119] - k[124]) + 3.0 * (hc[3] * kh[4]) + h[29] * (15.0 * k[16] + k[36] - 6.0 * k[51] - 6.0 * k[57] + k[99]);
+    out_0[CompactOut ? 26 : 58] += 3.0 * (hc[3] * k[1]) + 9.0 * (h[11] * k[15]) + (3.0 * h[28] + 10.0 * h[44]) * k[64] + h[54] * k[125] + h[29] * (15.0 * k[15] + k[33]);
+    out_0[CompactOut ? 27 : 13] += hc[3] * k[1] + 3.0 * (h[11] * k[15]) + h[28] * k[64] + h[54] * k[127] + h[29] * (3.0 * k[15] + k[35]) + h[44] * kc[2];
+    out_0[CompactOut ? 28 : 54] += 3.0 * (h[28] * k[66]) + h[54] * k[127] + 3.0 * (hc[3] * kh[3]) - 3.0 * (h[11] * kc[12]) - h[44] * (k[116] + k[121] - kc[2]) + h[29] * (k[33] + k[96] - 3.0 * kc[12]);
+    out_0[CompactOut ? 29 : 9] += h[28] * k[66] + h[54] * k[129] + hc[3] * kh[3] - h[11] * kc[12] - h[44] * (k[123] - kc[11]) + h[29] * (k[35] + k[98] - 3.0 * kc[12]);
+    out_0[CompactOut ? 30 : 1] += 3.0 * (h[28] * k[66]) + h[54] * k[129] + 3.0 * (hb[11] * kh[10]) + h[44] * (6.0 * k[66] - k[123]);
+    out_0[CompactOut ? 31 : 3] += 3.0 * (h[28] * k[66]) + h[54] * k[129] + 3.0 * (hb[11] * kc[4]) + h[44] * kc[11];
+    out_0[CompactOut ? 32 : 30] += h[28] * k[66] + h[54] * k[127] + hb[13] * kc[4] - h[44] * (k[116] - kc[2]);
+    out_0[CompactOut ? 33 : 28] += h[28] * k[66] + h[54] * k[127] + hb[13] * kh[10] - h[44] * (k[121] - kc[2]);
+    out_0[CompactOut ? 34 : 46] += hb[19] * k[66] + hb[7] * kh[10];
+    out_0[CompactOut ? 35 : 48] += hb[19] * k[66] + hb[7] * kc[4];
+    out_0[CompactOut ? 36 : 72] += hb[19] * k[66] + hb[1] * kh[3] - hb[7] * kc[12];
+    out_0[CompactOut ? 37 : 45] += hb[19] * k[67] + hb[7] * kh[13] + hb[1] * kh[4];
+    out_0[CompactOut ? 38 : 49] += hb[1] * k[2] + hb[7] * k[16] + hb[19] * k[65];
+    out_0[CompactOut ? 39 : 73] += hb[19] * k[65] - hb[1] * k[9] + hb[7] * kh[12];
+    out_0[CompactOut ? 40 : 75] += hb[19] * k[65] - hb[1] * k[7] + hb[7] * kh[11];
+    out_0[CompactOut ? 41 : 76] += hb[1] * k[1] + 3.0 * (hb[7] * k[15]) + hb[19] * k[64];
+    out_0[CompactOut ? 42 : 80] += hb[8] * k[15] + hb[1] * kh[2] - hb[17] * kh[14];
+    out_0[CompactOut ? 43 : 53] += hb[8] * k[16] + hb[1] * kh[5] - hb[17] * kh[15];
+    out_0[CompactOut ? 44 : 47] += hb[21] * k[39] - hb[7] * k[42] + hb[17] * kh[6] - hb[1] * kh[8];
+    out_0[CompactOut ? 45 : 51] += hb[21] * k[39] - hb[7] * k[45] + hb[17] * kc[5] - hb[1] * kh[9];
+    out_0[CompactOut ? 46 : 74] += hb[21] * k[38] - hb[7] * k[41] - hb[17] * k[27] + hb[1] * k[29];
+    out_0[CompactOut ? 47 : 78] += hb[21] * k[38] - hb[7] * k[44] - hb[17] * k[23] + hb[1] * k[25];
+    out_0[CompactOut ? 48 : 52] += hb[21] * k[38] - hb[7] * k[44];
+    out_0[CompactOut ? 49 : 50] += hb[21] * k[38] - hb[7] * k[41];
+    out_0[CompactOut ? 50 : 44] += hb[20] * k[38] + hc[1] * (k[13] + k[47]) - hc[17] * (k[41] + k[44]);
+    out_0[CompactOut ? 51 : 40] += hc[1] * k[13] + 3.0 * (hc[6] * k[38]) + hb[26] * k[101];
+    out_0[CompactOut ? 52 : 64] += hc[9] * k[38] + hb[26] * k[101] - hb[4] * k[27] + hc[6] * kh[19];
+    out_0[CompactOut ? 53 : 66] += hc[9] * k[38] + hb[26] * k[101] - hb[4] * k[23] + hc[6] * kh[18];
+    out_0[CompactOut ? 54 : 21] += hc[9] * k[38] + hb[26] * k[103] - hc[21] * k[23] + hc[6] * kc[9];
+    out_0[CompactOut ? 55 : 19] += hc[9] * k[38] + hb[26] * k[103] - hc[21] * k[27] + hc[6] * kh[20];
+    out_0[CompactOut ? 56 : 36] += hb[26] * k[103] - hc[6] * (k[90] - kc[9]) + hc[1] * (k[13] - k[23] - k[27] + k[62]);
+    out_0[CompactOut ? 57 : 39] += hb[26] * k[102] + hc[1] * kc[5] + hc[6] * kh[16];
+    out_0[CompactOut ? 58 : 37] += hb[26] * k[102] + hc[1] * kh[6] + hc[6] * kh[17];
+    out_0[CompactOut ? 59 : 67] += hc[22] * k[0] + hc[4] * k[3] + (6.0 * hc[6] + hc[9]) * k[37] + hb[26] * k[100] + hc[1] * kc[7];
+    out_0[CompactOut ? 60 : 22] += hc[22] * k[0] + hc[4] * k[3] + hc[9] * k[37] + hb[26] * k[102] + hc[1] * (k[3] + k[14]) + hc[6] * kc[6];
+    out_0[CompactOut ? 61 : 63] += hc[9] * k[39] + hb[26] * k[102] + hc[22] * kh[1] - hc[4] * kc[13] - hc[6] * (k[81] + k[89] - kc[6]) + hc[1] * (k[12] + k[61] - kc[13]);
+    out_0[CompactOut ? 62 : 18] += hc[9] * k[39] + hb[26] * k[104] + hc[22] * kh[1] - hc[4] * kc[13] - hc[6] * (k[91] - kc[10]) + hc[1] * (k[14] + k[63] - 3.0 * kc[13]);
+    out_0[CompactOut ? 63 : 81] += hb[16] * k[39] + hb[0] * kh[1] - hb[6] * kc[13];
+    out_0[CompactOut ? 64 : 85] += hb[0] * k[0] + hb[6] * k[3] + hb[16] * k[37];
+    out_0[CompactOut ? 65 : 89] += (h[6] + 9.0 * h[14] + h[27] + 15.0 * h[33] + 3.0 * h[43] + 10.0 * h[50] + 3.0 * h[53] + h[59] + 9.0 * hc[19] + 3.0 * hc[20]) * k[3] + hb[0] * kh[0] - hb[3] * kh[7];
+    out_0[CompactOut ? 66 : 26] += hb[5] * k[3] + hb[20] * k[39] + hc[22] * kh[0] - hb[2] * kh[7] - hc[17] * (k[42] + k[45]) + h[14] * (k[3] + k[14] + k[48]) + h[33] * (3.0 * k[3] + k[14] + k[48]);
+    out_0[CompactOut ? 67 : 71] += hb[5] * k[3] + hb[20] * k[37] + hc[22] * kh[0] - hb[2] * kh[7] - hc[17] * (k[40] + k[43]) + h[14] * (k[3] + k[12] + k[46]) + h[33] * (k[46] + kc[7]);
+    out_0[CompactOut ? 68 : 77] += hb[17] * k[3] + hb[21] * k[37] - hb[1] * k[4] - hb[7] * k[40];
+    out_0[CompactOut ? 69 : 79] += hb[17] * k[3] + hb[21] * k[37] - hb[1] * k[5] - hb[7] * k[43];
+    out_0[CompactOut ? 70 : 61] += 3.0 * (hb[18] * k[3]) + 3.0 * (hb[23] * k[37]) + h[55] * k[100] - 3.0 * (hc[3] * k[5]) - 3.0 * (hb[12] * k[43]) - h[44] * k[110];
+    out_0[CompactOut ? 71 : 59] += 3.0 * (hb[18] * k[3]) + 3.0 * (hb[23] * k[37]) + h[55] * k[100] - 3.0 * (hc[3] * k[4]) - 3.0 * (hb[12] * k[40]) - h[44] * k[105];
+    out_0[CompactOut ? 72 : 14] += hb[18] * k[3] + h[32] * k[37] + h[55] * k[102] - hc[3] * k[4] - h[11] * k[40] - h[44] * k[107] + h[46] * kc[6] - h[29] * (k[40] + k[42]);
+    out_0[CompactOut ? 73 : 16] += hb[18] * k[3] + h[32] * k[37] + h[55] * k[102] - hc[3] * k[5] - h[11] * k[43] - h[44] * k[112] + h[46] * kc[6] - h[29] * (k[43] + k[45]);
+    out_0[CompactOut ? 74 : 33] += h[32] * k[39] + h[55] * k[102] - h[11] * k[45] - h[44] * k[112] + hb[18] * kc[5] - hc[3] * kh[9] + h[46] * kh[16] - h[29] * (k[43] + k[45] - k[85]);
+    out_0[CompactOut ? 75 : 6] += 3.0 * (h[32] * k[39]) + h[55] * k[104] - 3.0 * (h[11] * k[45]) - h[44] * k[114] + 3.0 * (hb[18] * kc[5]) + h[46] * kc[10] - 3.0 * (hc[3] * kh[9]) - h[29] * (6.0 * k[45] - k[87]);
+    out_0[CompactOut ? 76 : 2] += 3.0 * (h[32] * k[39]) + h[55] * k[104] - 3.0 * (h[11] * k[42]) - h[44] * k[109] + 3.0 * (hb[18] * kh[6]) + h[46] * (6.0 * k[39] - k[91]) - 3.0 * (hc[3] * kh[8]) - h[29] * (6.0 * k[42] - k[95]);
+    out_0[CompactOut ? 77 : 29] += h[32] * k[39] + h[55] * k[102] - h[11] * k[42] - h[44] * k[107] + hb[18] * kh[6] - hc[3] * kh[8] + h[46] * kh[17] - h[29] * (k[40] + k[42] - k[93]);
+    out_0[CompactOut ? 78 : 11] += h[32] * k[38] + h[55] * k[103] - h[11] * k[41] - h[44] * k[108] - hb[18] * k[27] + hc[3] * k[29] + h[46] * kh[20] - h[29] * (3.0 * k[41] - k[94]);
+    out_0[CompactOut ? 79 : 56] += 3.0 * (h[32] * k[38]) + h[55] * k[101] - 3.0 * (h[11] * k[41]) - h[44] * k[106] - 3.0 * (hb[18] * k[27]) + 3.0 * (hc[3] * k[29]) + h[46] * kh[19] - h[29] * (3.0 * k[41] - k[92]);
+    out_0[CompactOut ? 80 : 60] += 3.0 * (h[32] * k[38]) + h[55] * k[101] - 3.0 * (h[11] * k[44]) - h[44] * k[111] - 3.0 * (hb[18] * k[23]) + 3.0 * (hc[3] * k[25]) + h[46] * kh[18] - h[29] * (3.0 * k[44] - k[84]);
+    out_0[CompactOut ? 81 : 15] += h[32] * k[38] + h[55] * k[103] - h[11] * k[44] - h[44] * k[113] - hb[18] * k[23] + hc[3] * k[25] + h[46] * kc[9] - h[29] * (3.0 * k[44] - k[86]);
+    out_0[CompactOut ? 82 : 7] += 3.0 * (hb[22] * k[38]) + h[55] * k[103] - 3.0 * (hb[11] * k[44]) - h[44] * k[113];
+    out_0[CompactOut ? 83 : 5] += 3.0 * (hb[22] * k[38]) + h[55] * k[103] - 3.0 * (hb[11] * k[41]) - h[44] * k[108];
+    out_0[CompactOut ? 84 : 32] += hb[24] * k[38] + h[55] * k[101] - hb[13] * k[41] - h[44] * k[106];
+    out_0[CompactOut ? 85 : 34] += hb[24] * k[38] + h[55] * k[101] - hb[13] * k[44] - h[44] * k[111];
+    out_0[CompactOut ? 86 : 82] += hb[16] * k[38] - hb[6] * k[27];
+    out_0[CompactOut ? 87 : 84] += hb[16] * k[38] - hb[6] * k[23];
+    out_0[CompactOut ? 88 : 86] += hb[15] * k[15] - hb[6] * k[17];
+    out_0[CompactOut ? 89 : 88] += hb[15] * k[15] - hb[6] * k[19];
+    out_1[CompactOut ? 0 : 0] += h[71] * k[67] + h[65] * kh[13] + h[61] * kh[4];
+    out_1[CompactOut ? 1 : 1] += h[71] * k[66] + h[65] * kh[10];
+    out_1[CompactOut ? 2 : 2] += h[72] * k[39] - h[65] * k[42] + h[67] * kh[6] - h[61] * kh[8];
+    out_1[CompactOut ? 3 : 3] += h[71] * k[66] + h[65] * kc[4];
+    out_1[CompactOut ? 4 : 4] += h[61] * k[2] + h[65] * k[16] + h[71] * k[65];
+    out_1[CompactOut ? 5 : 5] += h[72] * k[38] - h[65] * k[41];
+    out_1[CompactOut ? 6 : 6] += h[72] * k[39] - h[65] * k[45] + h[67] * kc[5] - h[61] * kh[9];
+    out_1[CompactOut ? 7 : 7] += h[72] * k[38] - h[65] * k[44];
+    out_1[CompactOut ? 8 : 8] += hb[31] * k[16] + h[61] * kh[5] - h[67] * kh[15];
+    out_1[CompactOut ? 9 : 9] += h[71] * k[66] + h[61] * kh[3] - h[65] * kc[12];
+    out_1[CompactOut ? 10 : 10] += h[71] * k[65] - h[61] * k[9] + h[65] * kh[12];
+    out_1[CompactOut ? 11 : 11] += h[72] * k[38] - h[65] * k[41] - h[67] * k[27] + h[61] * k[29];
+    out_1[CompactOut ? 12 : 12] += h[71] * k[65] - h[61] * k[7] + h[65] * kh[11];
+    out_1[CompactOut ? 13 : 13] += h[61] * k[1] + 3.0 * (h[65] * k[15]) + h[71] * k[64];
+    out_1[CompactOut ? 14 : 14] += h[67] * k[3] + h[72] * k[37] - h[61] * k[4] - h[65] * k[40];
+    out_1[CompactOut ? 15 : 15] += h[72] * k[38] - h[65] * k[44] - h[67] * k[23] + h[61] * k[25];
+    out_1[CompactOut ? 16 : 16] += h[67] * k[3] + h[72] * k[37] - h[61] * k[5] - h[65] * k[43];
+    out_1[CompactOut ? 17 : 17] += hb[31] * k[15] + h[61] * kh[2] - h[67] * kh[14];
+    out_1[CompactOut ? 18 : 18] += hb[32] * k[39] + hb[27] * kh[1] - hb[29] * kc[13];
+    out_1[CompactOut ? 19 : 19] += hb[32] * k[38] - hb[29] * k[27];
+    out_1[CompactOut ? 20 : 20] += hb[30] * k[16] - hb[29] * k[18] - hb[28] * k[9] + hb[27] * k[10];
+    out_1[CompactOut ? 21 : 21] += hb[32] * k[38] - hb[29] * k[23];
+    out_1[CompactOut ? 22 : 22] += hb[27] * k[0] + hb[29] * k[3] + hb[32] * k[37];
+    out_1[CompactOut ? 23 : 23] += hb[30] * k[15] - hb[29] * k[17];
+    out_1[CompactOut ? 24 : 24] += hb[30] * k[16] - hb[29] * k[20] - hb[28] * k[7] + hb[27] * k[8];
+    out_1[CompactOut ? 25 : 25] += hb[30] * k[15] - hb[29] * k[19];
+    out_1[CompactOut ? 26 : 26] += (h[62] + 3.0 * h[67] + h[70] + h[74]) * k[3] + hb[27] * kh[0] - hb[28] * kh[7];
 }
 
 static inline void eval_ket_simd_pair_3011_s0(
     const PhmdSimdPairD& kp,
-    const PrimPairD* __restrict__ bra_prims_1,
-    const PrimPairD* __restrict__ bra_prims_2, int n_bra_prim,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
     double rij, double ikx, double ikz, double klx, double klz,
     double PQy_s, double PQy2_s,
     const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ out1, PhmdSimd* __restrict__ out2)
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
 {
     const PhmdSimd eta      = kp.zeta;
     const PhmdSimd inv_eta  = kp.inv_zeta;
@@ -9798,7 +6663,7 @@ static inline void eval_ket_simd_pair_3011_s0(
     const PhmdSimd PQx      = -Qx;
     const PhmdSimd PQy      = phmd_broadcast(PQy_s);
     const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
-    const PhmdSimd ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
     PhmdSimd k[131];
     k[0] = sigma_k;
     k[1] = k[0] * PQy;
@@ -9931,317 +6796,23 @@ static inline void eval_ket_simd_pair_3011_s0(
     k[128] = k[102] * PQx;
     k[129] = k[103] * PQx;
     k[130] = k[104] * PQx;
-    PhmdSimd h1[60] = {};
-    PhmdSimd h2[15] = {};
+    PhmdSimd h[75] = {};
     for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
-      const auto& bp = bra_prims_1[ibra];
-      const double zeta     = bp.zeta;
-      const double inv_zeta = bp.inv_zeta;
-      const double sigma_b  = 0.5 * inv_zeta;
-      const double PAz      = bp.exj_over_zeta * rij;
-      const PhmdSimd ze         = zeta + eta;
-      const PhmdSimd inv_ze     = 1.0 / ze;
-      const PhmdSimd rho        = (zeta * eta) * inv_ze;
-      const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-      const PhmdSimd PQz        = PAz - Qz;
-      const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-      PhmdSimd F[6];
-      boys_func_maybe_lr_phmd(T, rho, 5, F, core);
-      const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-      const PhmdSimd pf_2 = (ket_pf * bra_prims_2[ibra].scale_norm_over_zeta) * inv_sqrtze;
-      PhmdSimd rF[6];
-      rF[0] = F[0];
-      { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-        rF[1] = fac * F[1];
-        fac *= n2r; rF[2] = fac * F[2];
-        fac *= n2r; rF[3] = fac * F[3];
-        fac *= n2r; rF[4] = fac * F[4];
-        fac *= n2r; rF[5] = fac * F[5];
-      }
-      PhmdSimd pqzp[6];
-      pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-      pqzp[2] = pqzp[1] * PQz;
-      pqzp[3] = pqzp[2] * PQz;
-      pqzp[4] = pqzp[3] * PQz;
-      pqzp[5] = pqzp[4] * PQz;
-      const double b0 = sigma_b;
-      const double b1 = sigma_b*sigma_b;
-      const double b2 = sigma_b*sigma_b*sigma_b;
-      const double b3 = PAz;
-      const double b4 = PAz*sigma_b;
-      const double b5 = PAz*sigma_b*sigma_b;
-      const double b6 = PAz*PAz*sigma_b;
-      const double b7 = PAz*PAz*PAz;
-      const PhmdSimd s1_00 = pf_1 * F[0];
-      const PhmdSimd s1_10 = pf_1 * rF[1];
-      const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-      const PhmdSimd s1_20 = pf_1 * rF[2];
-      const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-      const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-      const PhmdSimd s1_30 = pf_1 * rF[3];
-      const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-      const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-      const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-      const PhmdSimd s1_40 = pf_1 * rF[4];
-      const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-      const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-      const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-      const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-      const PhmdSimd s1_50 = pf_1 * rF[5];
-      const PhmdSimd s1_51 = pf_1 * rF[5] * PQz;
-      const PhmdSimd s1_52 = pf_1 * rF[5] * pqzp[2];
-      const PhmdSimd s1_53 = pf_1 * rF[5] * pqzp[3];
-      const PhmdSimd s1_54 = pf_1 * rF[5] * pqzp[4];
-      const PhmdSimd s1_55 = pf_1 * rF[5] * pqzp[5];
-      const PhmdSimd s2_00 = pf_2 * F[0];
-      const PhmdSimd s2_10 = pf_2 * rF[1];
-      const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-      const PhmdSimd s2_20 = pf_2 * rF[2];
-      const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-      const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-      const PhmdSimd s2_30 = pf_2 * rF[3];
-      const PhmdSimd s2_31 = pf_2 * rF[3] * PQz;
-      const PhmdSimd s2_32 = pf_2 * rF[3] * pqzp[2];
-      const PhmdSimd s2_33 = pf_2 * rF[3] * pqzp[3];
-      h1[0] += s1_00 * b4;
-      h1[1] += s1_00 * b7;
-      h1[2] += s1_10 * b1;
-      h1[3] += s1_10 * b4;
-      h1[4] += s1_10 * b5;
-      h1[5] += s1_10 * b6;
-      h1[6] += s1_10 * b7;
-      h1[7] += s1_11 * b1;
-      h1[8] += s1_11 * b4;
-      h1[9] += s1_11 * b6;
-      h1[10] += s1_11 * b7;
-      h1[11] += s1_20 * b1;
-      h1[12] += s1_20 * b2;
-      h1[13] += s1_20 * b4;
-      h1[14] += s1_20 * b5;
-      h1[15] += s1_20 * b6;
-      h1[16] += s1_20 * b7;
-      h1[17] += s1_21 * b1;
-      h1[18] += s1_21 * b2;
-      h1[19] += s1_21 * b4;
-      h1[20] += s1_21 * b5;
-      h1[21] += s1_21 * b6;
-      h1[22] += s1_21 * b7;
-      h1[23] += s1_22 * b1;
-      h1[24] += s1_22 * b4;
-      h1[25] += s1_22 * b5;
-      h1[26] += s1_22 * b6;
-      h1[27] += s1_22 * b7;
-      h1[28] += s1_30 * b1;
-      h1[29] += s1_30 * b2;
-      h1[30] += s1_30 * b5;
-      h1[31] += s1_30 * b6;
-      h1[32] += s1_31 * b1;
-      h1[33] += s1_31 * b2;
-      h1[34] += s1_31 * b5;
-      h1[35] += s1_31 * b6;
-      h1[36] += s1_32 * b1;
-      h1[37] += s1_32 * b2;
-      h1[38] += s1_32 * b5;
-      h1[39] += s1_32 * b6;
-      h1[40] += s1_33 * b1;
-      h1[41] += s1_33 * b2;
-      h1[42] += s1_33 * b5;
-      h1[43] += s1_33 * b6;
-      h1[44] += s1_40 * b2;
-      h1[45] += s1_40 * b5;
-      h1[46] += s1_41 * b2;
-      h1[47] += s1_41 * b5;
-      h1[48] += s1_42 * b2;
-      h1[49] += s1_42 * b5;
-      h1[50] += s1_43 * b2;
-      h1[51] += s1_43 * b5;
-      h1[52] += s1_44 * b2;
-      h1[53] += s1_44 * b5;
-      h1[54] += s1_50 * b2;
-      h1[55] += s1_51 * b2;
-      h1[56] += s1_52 * b2;
-      h1[57] += s1_53 * b2;
-      h1[58] += s1_54 * b2;
-      h1[59] += s1_55 * b2;
-      h2[0] += s2_00 * b3;
-      h2[1] += s2_10 * b0;
-      h2[2] += s2_10 * b3;
-      h2[3] += s2_11 * b0;
-      h2[4] += s2_11 * b3;
-      h2[5] += s2_20 * b0;
-      h2[6] += s2_20 * b3;
-      h2[7] += s2_21 * b0;
-      h2[8] += s2_21 * b3;
-      h2[9] += s2_22 * b0;
-      h2[10] += s2_22 * b3;
-      h2[11] += s2_30 * b0;
-      h2[12] += s2_31 * b0;
-      h2[13] += s2_32 * b0;
-      h2[14] += s2_33 * b0;
+      stage1_bra_step_pair_3011_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
     }
-    stage2_pair_3011_s0<PhmdSimd, true>(h1, h2, k, out1, out2);
-}
-
-PHMD_NOINLINE static void eval_bra_simd_pair_3011_s0(
-    const PhmdSimdPairD& bp, PhmdSimd bra_sn2,
-    double eta, double Qz, double PQxy2, double ket_pf, double rij,
-    const PhmdCoreParams& core,
-    PhmdSimd* __restrict__ vh1, PhmdSimd* __restrict__ vh2)
-{
-    const PhmdSimd zeta     = bp.zeta;
-    const PhmdSimd inv_zeta = bp.inv_zeta;
-    const PhmdSimd sigma_b  = 0.5 * inv_zeta;
-    const PhmdSimd PAz      = bp.exj_over_zeta * rij;
-    const PhmdSimd ze         = zeta + eta;
-    const PhmdSimd inv_ze     = 1.0 / ze;
-    const PhmdSimd rho        = (zeta * eta) * inv_ze;
-    const PhmdSimd inv_sqrtze = phmd_sqrt(inv_ze);
-    const PhmdSimd PQz        = PAz - Qz;
-    const PhmdSimd T          = rho * (PQxy2 + PQz * PQz);
-    PhmdSimd F[6];
-    boys_func_maybe_lr_phmd(T, rho, 5, F, core);
-    const PhmdSimd pf_1 = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;
-    const PhmdSimd pf_2 = (ket_pf * bra_sn2) * inv_sqrtze;
-    PhmdSimd rF[6];
-    rF[0] = F[0];
-    { const PhmdSimd n2r = -2.0 * rho; PhmdSimd fac = n2r;
-      rF[1] = fac * F[1];
-      fac *= n2r; rF[2] = fac * F[2];
-      fac *= n2r; rF[3] = fac * F[3];
-      fac *= n2r; rF[4] = fac * F[4];
-      fac *= n2r; rF[5] = fac * F[5];
-    }
-    PhmdSimd pqzp[6];
-    pqzp[0] = phmd_broadcast(1.0); pqzp[1] = PQz;
-    pqzp[2] = pqzp[1] * PQz;
-    pqzp[3] = pqzp[2] * PQz;
-    pqzp[4] = pqzp[3] * PQz;
-    pqzp[5] = pqzp[4] * PQz;
-    const PhmdSimd b0 = sigma_b;
-    const PhmdSimd b1 = sigma_b*sigma_b;
-    const PhmdSimd b2 = sigma_b*sigma_b*sigma_b;
-    const PhmdSimd b3 = PAz;
-    const PhmdSimd b4 = PAz*sigma_b;
-    const PhmdSimd b5 = PAz*sigma_b*sigma_b;
-    const PhmdSimd b6 = PAz*PAz*sigma_b;
-    const PhmdSimd b7 = PAz*PAz*PAz;
-    const PhmdSimd s1_00 = pf_1 * F[0];
-    const PhmdSimd s1_10 = pf_1 * rF[1];
-    const PhmdSimd s1_11 = pf_1 * rF[1] * PQz;
-    const PhmdSimd s1_20 = pf_1 * rF[2];
-    const PhmdSimd s1_21 = pf_1 * rF[2] * PQz;
-    const PhmdSimd s1_22 = pf_1 * rF[2] * pqzp[2];
-    const PhmdSimd s1_30 = pf_1 * rF[3];
-    const PhmdSimd s1_31 = pf_1 * rF[3] * PQz;
-    const PhmdSimd s1_32 = pf_1 * rF[3] * pqzp[2];
-    const PhmdSimd s1_33 = pf_1 * rF[3] * pqzp[3];
-    const PhmdSimd s1_40 = pf_1 * rF[4];
-    const PhmdSimd s1_41 = pf_1 * rF[4] * PQz;
-    const PhmdSimd s1_42 = pf_1 * rF[4] * pqzp[2];
-    const PhmdSimd s1_43 = pf_1 * rF[4] * pqzp[3];
-    const PhmdSimd s1_44 = pf_1 * rF[4] * pqzp[4];
-    const PhmdSimd s1_50 = pf_1 * rF[5];
-    const PhmdSimd s1_51 = pf_1 * rF[5] * PQz;
-    const PhmdSimd s1_52 = pf_1 * rF[5] * pqzp[2];
-    const PhmdSimd s1_53 = pf_1 * rF[5] * pqzp[3];
-    const PhmdSimd s1_54 = pf_1 * rF[5] * pqzp[4];
-    const PhmdSimd s1_55 = pf_1 * rF[5] * pqzp[5];
-    const PhmdSimd s2_00 = pf_2 * F[0];
-    const PhmdSimd s2_10 = pf_2 * rF[1];
-    const PhmdSimd s2_11 = pf_2 * rF[1] * PQz;
-    const PhmdSimd s2_20 = pf_2 * rF[2];
-    const PhmdSimd s2_21 = pf_2 * rF[2] * PQz;
-    const PhmdSimd s2_22 = pf_2 * rF[2] * pqzp[2];
-    const PhmdSimd s2_30 = pf_2 * rF[3];
-    const PhmdSimd s2_31 = pf_2 * rF[3] * PQz;
-    const PhmdSimd s2_32 = pf_2 * rF[3] * pqzp[2];
-    const PhmdSimd s2_33 = pf_2 * rF[3] * pqzp[3];
-    vh1[0] += s1_00 * b4;
-    vh1[1] += s1_00 * b7;
-    vh1[2] += s1_10 * b1;
-    vh1[3] += s1_10 * b4;
-    vh1[4] += s1_10 * b5;
-    vh1[5] += s1_10 * b6;
-    vh1[6] += s1_10 * b7;
-    vh1[7] += s1_11 * b1;
-    vh1[8] += s1_11 * b4;
-    vh1[9] += s1_11 * b6;
-    vh1[10] += s1_11 * b7;
-    vh1[11] += s1_20 * b1;
-    vh1[12] += s1_20 * b2;
-    vh1[13] += s1_20 * b4;
-    vh1[14] += s1_20 * b5;
-    vh1[15] += s1_20 * b6;
-    vh1[16] += s1_20 * b7;
-    vh1[17] += s1_21 * b1;
-    vh1[18] += s1_21 * b2;
-    vh1[19] += s1_21 * b4;
-    vh1[20] += s1_21 * b5;
-    vh1[21] += s1_21 * b6;
-    vh1[22] += s1_21 * b7;
-    vh1[23] += s1_22 * b1;
-    vh1[24] += s1_22 * b4;
-    vh1[25] += s1_22 * b5;
-    vh1[26] += s1_22 * b6;
-    vh1[27] += s1_22 * b7;
-    vh1[28] += s1_30 * b1;
-    vh1[29] += s1_30 * b2;
-    vh1[30] += s1_30 * b5;
-    vh1[31] += s1_30 * b6;
-    vh1[32] += s1_31 * b1;
-    vh1[33] += s1_31 * b2;
-    vh1[34] += s1_31 * b5;
-    vh1[35] += s1_31 * b6;
-    vh1[36] += s1_32 * b1;
-    vh1[37] += s1_32 * b2;
-    vh1[38] += s1_32 * b5;
-    vh1[39] += s1_32 * b6;
-    vh1[40] += s1_33 * b1;
-    vh1[41] += s1_33 * b2;
-    vh1[42] += s1_33 * b5;
-    vh1[43] += s1_33 * b6;
-    vh1[44] += s1_40 * b2;
-    vh1[45] += s1_40 * b5;
-    vh1[46] += s1_41 * b2;
-    vh1[47] += s1_41 * b5;
-    vh1[48] += s1_42 * b2;
-    vh1[49] += s1_42 * b5;
-    vh1[50] += s1_43 * b2;
-    vh1[51] += s1_43 * b5;
-    vh1[52] += s1_44 * b2;
-    vh1[53] += s1_44 * b5;
-    vh1[54] += s1_50 * b2;
-    vh1[55] += s1_51 * b2;
-    vh1[56] += s1_52 * b2;
-    vh1[57] += s1_53 * b2;
-    vh1[58] += s1_54 * b2;
-    vh1[59] += s1_55 * b2;
-    vh2[0] += s2_00 * b3;
-    vh2[1] += s2_10 * b0;
-    vh2[2] += s2_10 * b3;
-    vh2[3] += s2_11 * b0;
-    vh2[4] += s2_11 * b3;
-    vh2[5] += s2_20 * b0;
-    vh2[6] += s2_20 * b3;
-    vh2[7] += s2_21 * b0;
-    vh2[8] += s2_21 * b3;
-    vh2[9] += s2_22 * b0;
-    vh2[10] += s2_22 * b3;
-    vh2[11] += s2_30 * b0;
-    vh2[12] += s2_31 * b0;
-    vh2[13] += s2_32 * b0;
-    vh2[14] += s2_33 * b0;
+    stage2_eri_pair_3011_s0<PhmdSimd, true>(h, k, out_0, out_1);
 }
 
 void compute_eri_pair_3011_s0_ph(
-    const PrimPairD* bra_prims_1, const PrimPairD* bra_prims_2, int n_bra_prim,
-    const PrimPairD* ket_prims, int n_ket_prim,
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
     const PhRotation& ph,
-    double* __restrict__ result_rotated_1,
-    double* __restrict__ result_rotated_2)
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
 {
-    for (int i = 0; i < 90; ++i) result_rotated_1[i] = 0.0;
-    for (int i = 0; i < 27; ++i) result_rotated_2[i] = 0.0;
+    for (int i = 0; i < 90; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 27; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
 
     const double rij  = ph.rij;
     const double ikx  = ph.xyzik[0];
@@ -10254,21 +6825,21 @@ void compute_eri_pair_3011_s0_ph(
 
     int iket = 0;
     if (n_ket_prim >= 2) {
-      PhmdSimd v_out1[90] = {};
-      PhmdSimd v_out2[27] = {};
+      PhmdSimd v_out_0[90] = {};
+      PhmdSimd v_out_1[27] = {};
       for (; iket + 2 <= n_ket_prim; iket += 4) {
         const int rem = n_ket_prim - iket;
         eval_ket_simd_pair_3011_s0(
-            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)
-                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),
-            bra_prims_1, bra_prims_2, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out1, v_out2);
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
       }
-      static constexpr int kRepMap1[90] = {87, 83, 65, 20, 24, 69, 43, 41, 38, 23, 25, 42, 70, 68, 62, 17, 8, 35, 31, 4, 10, 55, 57, 12, 27, 0, 58, 13, 54, 9, 1, 3, 30, 28, 46, 48, 72, 45, 49, 73, 75, 76, 80, 53, 47, 51, 74, 78, 52, 50, 44, 40, 64, 66, 21, 19, 36, 39, 37, 67, 22, 63, 18, 81, 85, 89, 26, 71, 77, 79, 61, 59, 14, 16, 33, 6, 2, 29, 11, 56, 60, 15, 7, 5, 32, 34, 82, 84, 86, 88};
-      hsum_phmd_to_scalar_add(v_out1, 90, kRepMap1, result_rotated_1);
-      hsum_phmd_to_scalar_add(v_out2, 27, nullptr, result_rotated_2);
+      static constexpr int kRepMap_0[90] = {87, 83, 65, 20, 24, 69, 43, 41, 38, 23, 25, 42, 70, 68, 62, 17, 8, 35, 31, 4, 10, 55, 57, 12, 27, 0, 58, 13, 54, 9, 1, 3, 30, 28, 46, 48, 72, 45, 49, 73, 75, 76, 80, 53, 47, 51, 74, 78, 52, 50, 44, 40, 64, 66, 21, 19, 36, 39, 37, 67, 22, 63, 18, 81, 85, 89, 26, 71, 77, 79, 61, 59, 14, 16, 33, 6, 2, 29, 11, 56, 60, 15, 7, 5, 32, 34, 82, 84, 86, 88};
+      hsum_phmd_to_scalar_add(v_out_0, 90, kRepMap_0, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 27, nullptr, out_1);
     }
     for (; iket < n_ket_prim; ++iket) {
-      const auto& kp = ket_prims[iket];
+      const auto& kp = ket_prims_0[iket];
       const double eta      = kp.zeta;
       const double inv_eta  = kp.inv_zeta;
       const double sigma_k  = 0.5 * inv_eta;
@@ -10281,7 +6852,7 @@ void compute_eri_pair_3011_s0_ph(
       const double Qz       = ikz + QCz;
       const double PQx      = -Qx;
       const double PQxy2    = PQx * PQx + PQy2;
-      const double ket_pf   = kTwoPi52 * kp.scale_norm_over_zeta;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
       double k[131];
       k[0] = sigma_k;
       k[1] = k[0] * PQy;
@@ -10414,172 +6985,5536 @@ void compute_eri_pair_3011_s0_ph(
       k[128] = k[102] * PQx;
       k[129] = k[103] * PQx;
       k[130] = k[104] * PQx;
-      double h1[60] = {};
-      double h2[15] = {};
+      double h[75] = {};
       int ibra = 0;
       if (n_bra_prim >= 2) {
-        PhmdSimd vh1[60] = {};
-        PhmdSimd vh2[15] = {};
+        PhmdSimd vh[75] = {};
         for (; ibra + 2 <= n_bra_prim; ibra += 4) {
           const int rem = n_bra_prim - ibra;
-          eval_bra_simd_pair_3011_s0(
-              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_1 + ibra)
-                       : load_prim_pair_d_phmd_tail(bra_prims_1 + ibra, rem),
-              rem >= 4 ? load_scale_norm_phmd4(bra_prims_2 + ibra)
-                       : load_scale_norm_phmd_tail(bra_prims_2 + ibra, rem),
-              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh1, vh2);
+          stage1_bra_step_pair_3011_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
         }
-        hsum_phmd_to_scalar_add(vh1, 60, nullptr, h1);
-        hsum_phmd_to_scalar_add(vh2, 15, nullptr, h2);
+        hsum_phmd_to_scalar_add(vh, 75, nullptr, h);
       }
       for (; ibra < n_bra_prim; ++ibra) {
-        const auto& bp = bra_prims_1[ibra];
-        const double zeta     = bp.zeta;
-        const double inv_zeta = bp.inv_zeta;
-        const double sigma_b  = 0.5 * inv_zeta;
-        const double PAz      = bp.exj_over_zeta * rij;
-        const double ze         = zeta + eta;
-        const double inv_ze     = 1.0 / ze;
-        const double rho        = (zeta * eta) * inv_ze;
-        const double inv_sqrtze = std::sqrt(inv_ze);
-        const double PQz        = PAz - Qz;
-        const double T          = rho * (PQxy2 + PQz * PQz);
-        double F[6];
-        boys_func_maybe_lr(T, rho, 5, F, ph.core);
-        const double pf_1 = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;
-        const double pf_2 = ket_pf * bra_prims_2[ibra].scale_norm_over_zeta * inv_sqrtze;
-        double rF[6];
-        rF[0] = F[0];
-        { const double n2r = -2.0 * rho; double fac = n2r;
-          rF[1] = fac * F[1];
-          fac *= n2r; rF[2] = fac * F[2];
-          fac *= n2r; rF[3] = fac * F[3];
-          fac *= n2r; rF[4] = fac * F[4];
-          fac *= n2r; rF[5] = fac * F[5];
-        }
-        double pqzp[6];
-        pqzp[0] = 1.0; pqzp[1] = PQz;
-        pqzp[2] = pqzp[1] * PQz;
-        pqzp[3] = pqzp[2] * PQz;
-        pqzp[4] = pqzp[3] * PQz;
-        pqzp[5] = pqzp[4] * PQz;
-        const double b0 = sigma_b;
-        const double b1 = sigma_b*sigma_b;
-        const double b2 = sigma_b*sigma_b*sigma_b;
-        const double b3 = PAz;
-        const double b4 = PAz*sigma_b;
-        const double b5 = PAz*sigma_b*sigma_b;
-        const double b6 = PAz*PAz*sigma_b;
-        const double b7 = PAz*PAz*PAz;
-        const double s1_00 = pf_1 * F[0];
-        const double s1_10 = pf_1 * rF[1];
-        const double s1_11 = pf_1 * rF[1] * PQz;
-        const double s1_20 = pf_1 * rF[2];
-        const double s1_21 = pf_1 * rF[2] * PQz;
-        const double s1_22 = pf_1 * rF[2] * pqzp[2];
-        const double s1_30 = pf_1 * rF[3];
-        const double s1_31 = pf_1 * rF[3] * PQz;
-        const double s1_32 = pf_1 * rF[3] * pqzp[2];
-        const double s1_33 = pf_1 * rF[3] * pqzp[3];
-        const double s1_40 = pf_1 * rF[4];
-        const double s1_41 = pf_1 * rF[4] * PQz;
-        const double s1_42 = pf_1 * rF[4] * pqzp[2];
-        const double s1_43 = pf_1 * rF[4] * pqzp[3];
-        const double s1_44 = pf_1 * rF[4] * pqzp[4];
-        const double s1_50 = pf_1 * rF[5];
-        const double s1_51 = pf_1 * rF[5] * PQz;
-        const double s1_52 = pf_1 * rF[5] * pqzp[2];
-        const double s1_53 = pf_1 * rF[5] * pqzp[3];
-        const double s1_54 = pf_1 * rF[5] * pqzp[4];
-        const double s1_55 = pf_1 * rF[5] * pqzp[5];
-        const double s2_00 = pf_2 * F[0];
-        const double s2_10 = pf_2 * rF[1];
-        const double s2_11 = pf_2 * rF[1] * PQz;
-        const double s2_20 = pf_2 * rF[2];
-        const double s2_21 = pf_2 * rF[2] * PQz;
-        const double s2_22 = pf_2 * rF[2] * pqzp[2];
-        const double s2_30 = pf_2 * rF[3];
-        const double s2_31 = pf_2 * rF[3] * PQz;
-        const double s2_32 = pf_2 * rF[3] * pqzp[2];
-        const double s2_33 = pf_2 * rF[3] * pqzp[3];
-        h1[0] += s1_00 * b4;
-        h1[1] += s1_00 * b7;
-        h1[2] += s1_10 * b1;
-        h1[3] += s1_10 * b4;
-        h1[4] += s1_10 * b5;
-        h1[5] += s1_10 * b6;
-        h1[6] += s1_10 * b7;
-        h1[7] += s1_11 * b1;
-        h1[8] += s1_11 * b4;
-        h1[9] += s1_11 * b6;
-        h1[10] += s1_11 * b7;
-        h1[11] += s1_20 * b1;
-        h1[12] += s1_20 * b2;
-        h1[13] += s1_20 * b4;
-        h1[14] += s1_20 * b5;
-        h1[15] += s1_20 * b6;
-        h1[16] += s1_20 * b7;
-        h1[17] += s1_21 * b1;
-        h1[18] += s1_21 * b2;
-        h1[19] += s1_21 * b4;
-        h1[20] += s1_21 * b5;
-        h1[21] += s1_21 * b6;
-        h1[22] += s1_21 * b7;
-        h1[23] += s1_22 * b1;
-        h1[24] += s1_22 * b4;
-        h1[25] += s1_22 * b5;
-        h1[26] += s1_22 * b6;
-        h1[27] += s1_22 * b7;
-        h1[28] += s1_30 * b1;
-        h1[29] += s1_30 * b2;
-        h1[30] += s1_30 * b5;
-        h1[31] += s1_30 * b6;
-        h1[32] += s1_31 * b1;
-        h1[33] += s1_31 * b2;
-        h1[34] += s1_31 * b5;
-        h1[35] += s1_31 * b6;
-        h1[36] += s1_32 * b1;
-        h1[37] += s1_32 * b2;
-        h1[38] += s1_32 * b5;
-        h1[39] += s1_32 * b6;
-        h1[40] += s1_33 * b1;
-        h1[41] += s1_33 * b2;
-        h1[42] += s1_33 * b5;
-        h1[43] += s1_33 * b6;
-        h1[44] += s1_40 * b2;
-        h1[45] += s1_40 * b5;
-        h1[46] += s1_41 * b2;
-        h1[47] += s1_41 * b5;
-        h1[48] += s1_42 * b2;
-        h1[49] += s1_42 * b5;
-        h1[50] += s1_43 * b2;
-        h1[51] += s1_43 * b5;
-        h1[52] += s1_44 * b2;
-        h1[53] += s1_44 * b5;
-        h1[54] += s1_50 * b2;
-        h1[55] += s1_51 * b2;
-        h1[56] += s1_52 * b2;
-        h1[57] += s1_53 * b2;
-        h1[58] += s1_54 * b2;
-        h1[59] += s1_55 * b2;
-        h2[0] += s2_00 * b3;
-        h2[1] += s2_10 * b0;
-        h2[2] += s2_10 * b3;
-        h2[3] += s2_11 * b0;
-        h2[4] += s2_11 * b3;
-        h2[5] += s2_20 * b0;
-        h2[6] += s2_20 * b3;
-        h2[7] += s2_21 * b0;
-        h2[8] += s2_21 * b3;
-        h2[9] += s2_22 * b0;
-        h2[10] += s2_22 * b3;
-        h2[11] += s2_30 * b0;
-        h2[12] += s2_31 * b0;
-        h2[13] += s2_32 * b0;
-        h2[14] += s2_33 * b0;
+        stage1_bra_step_pair_3011_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
       }  // bra
-      stage2_pair_3011_s0<double, false>(h1, h2, k, result_rotated_1, result_rotated_2);
+      stage2_eri_pair_3011_s0<double, false>(h, k, out_0, out_1);
     }  // ket
+}
+
+// Batched (30|20) + (10|20) PH+MD pair kernel.
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_3020_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
+{
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[6];
+    boys_func_maybe_lr_t<Real>(T, rho, 5, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[6];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+      fac *= n2r; rF[5] = fac * F[5];
+    }
+    Real pqzp[6];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    pqzp[5] = pqzp[4] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = PAz;
+    const BraVal b4 = PAz*sigma_b;
+    const BraVal b5 = PAz*sigma_b*sigma_b;
+    const BraVal b6 = PAz*PAz*sigma_b;
+    const BraVal b7 = PAz*PAz*PAz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    h[0] += s0_00 * b4;
+    h[1] += s0_00 * b7;
+    h[2] += s0_10 * b1;
+    h[3] += s0_10 * b4;
+    h[4] += s0_10 * b5;
+    h[5] += s0_10 * b6;
+    h[6] += s0_10 * b7;
+    h[7] += s0_11 * b1;
+    h[8] += s0_11 * b4;
+    h[9] += s0_11 * b6;
+    h[10] += s0_11 * b7;
+    h[11] += s0_20 * b1;
+    h[12] += s0_20 * b2;
+    h[13] += s0_20 * b4;
+    h[14] += s0_20 * b5;
+    h[15] += s0_20 * b6;
+    h[16] += s0_20 * b7;
+    h[17] += s0_21 * b1;
+    h[18] += s0_21 * b2;
+    h[19] += s0_21 * b4;
+    h[20] += s0_21 * b5;
+    h[21] += s0_21 * b6;
+    h[22] += s0_21 * b7;
+    h[23] += s0_22 * b1;
+    h[24] += s0_22 * b4;
+    h[25] += s0_22 * b5;
+    h[26] += s0_22 * b6;
+    h[27] += s0_22 * b7;
+    h[28] += s0_30 * b1;
+    h[29] += s0_30 * b2;
+    h[30] += s0_30 * b5;
+    h[31] += s0_30 * b6;
+    h[32] += s0_31 * b1;
+    h[33] += s0_31 * b2;
+    h[34] += s0_31 * b5;
+    h[35] += s0_31 * b6;
+    h[36] += s0_32 * b1;
+    h[37] += s0_32 * b2;
+    h[38] += s0_32 * b5;
+    h[39] += s0_32 * b6;
+    h[40] += s0_33 * b1;
+    h[41] += s0_33 * b2;
+    h[42] += s0_33 * b5;
+    h[43] += s0_33 * b6;
+    h[44] += s0_40 * b2;
+    h[45] += s0_40 * b5;
+    h[46] += s0_41 * b2;
+    h[47] += s0_41 * b5;
+    h[48] += s0_42 * b2;
+    h[49] += s0_42 * b5;
+    h[50] += s0_43 * b2;
+    h[51] += s0_43 * b5;
+    h[52] += s0_44 * b2;
+    h[53] += s0_44 * b5;
+    h[54] += s0_50 * b2;
+    h[55] += s0_51 * b2;
+    h[56] += s0_52 * b2;
+    h[57] += s0_53 * b2;
+    h[58] += s0_54 * b2;
+    h[59] += s0_55 * b2;
+    h[60] += s1_00 * b3;
+    h[61] += s1_10 * b0;
+    h[62] += s1_10 * b3;
+    h[63] += s1_11 * b0;
+    h[64] += s1_11 * b3;
+    h[65] += s1_20 * b0;
+    h[66] += s1_20 * b3;
+    h[67] += s1_21 * b0;
+    h[68] += s1_21 * b3;
+    h[69] += s1_22 * b0;
+    h[70] += s1_22 * b3;
+    h[71] += s1_30 * b0;
+    h[72] += s1_31 * b0;
+    h[73] += s1_32 * b0;
+    h[74] += s1_33 * b0;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_3020_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[23];
+    hc[0] = h[11] + h[36];
+    hc[1] = h[14] + h[33];
+    hc[2] = h[34] + h[48];
+    hc[3] = h[2] + h[12];
+    hc[4] = h[3] + h[17];
+    hc[5] = h[17] + h[21];
+    hc[6] = h[30] + h[46];
+    hc[7] = h[30] + h[49];
+    hc[8] = 3.0 * h[46] + h[57];
+    hc[9] = h[13] + h[32];
+    hc[10] = h[44] + h[56];
+    hc[11] = h[0] + h[4];
+    hc[12] = h[3] + h[24];
+    hc[13] = h[7] + h[18];
+    hc[14] = h[8] + h[23];
+    hc[15] = h[15] + h[29];
+    hc[16] = h[19] + hc[0];
+    hc[17] = h[29] + hc[2];
+    hc[18] = h[5] + hc[3];
+    hc[19] = 2.0 * h[38] + hc[5];
+    hc[20] = h[40] + hc[12];
+    hc[21] = hc[1] + hc[4];
+    hc[22] = hc[11] + hc[13];
+    Real hb[27];
+    hb[0] = h[1] + 3.0 * h[9] + 3.0 * h[25] + h[41] + 3.0 * hc[22];
+    hb[1] = 2.0 * h[20] + h[37] + hc[18];
+    hb[2] = h[20] + h[37] + hc[3] + hc[14];
+    hb[3] = h[10] + 9.0 * h[20] + 3.0 * h[26] + 6.0 * h[37] + 3.0 * h[42] + h[52] + 3.0 * hc[14] + 3.0 * hc[18];
+    hb[4] = 3.0 * hc[1] + hc[4];
+    hb[5] = 3.0 * h[17] + h[38] + h[50] + hc[20];
+    hb[6] = h[6] + 3.0 * h[21] + 3.0 * h[38] + h[50] + 3.0 * hc[21];
+    hb[7] = h[11] + 2.0 * h[34] + h[48] + hc[15];
+    hb[8] = h[15] + 3.0 * h[29] + h[39] + 2.0 * h[51] + h[58] + hc[0] + 6.0 * hc[2];
+    hb[9] = h[11] + h[29];
+    hb[10] = h[11] + 3.0 * h[29];
+    hb[11] = h[48] + hc[0];
+    hb[12] = h[22] + 9.0 * h[34] + 3.0 * h[39] + 6.0 * h[48] + 3.0 * h[51] + h[58] + 3.0 * hc[15] + 3.0 * hc[16];
+    hb[13] = h[16] + 3.0 * h[35] + 3.0 * h[49] + h[57] + 3.0 * hc[6] + 3.0 * hc[9];
+    hb[14] = 2.0 * h[14] + 3.0 * h[33] + h[50] + hc[19];
+    hb[15] = h[17] + h[33];
+    hb[16] = h[28] + h[31] + 2.0 * h[47] + hc[10];
+    hb[17] = hc[7] + hc[8];
+    hb[18] = h[32] + h[35] + 2.0 * hc[7] + hc[8];
+    hb[19] = h[47] + hc[10];
+    hb[20] = h[45] + h[55];
+    hb[21] = h[60] + h[63];
+    hb[22] = h[61] + h[64] + h[69];
+    hb[23] = h[62] + h[67];
+    hb[24] = h[65] + h[68] + h[73];
+    hb[25] = h[65] + h[73];
+    hb[26] = h[66] + h[72];
+    Real kc[9];
+    kc[0] = k[3] - 2.0 * k[19];
+    kc[1] = k[12] - 2.0 * k[38];
+    kc[2] = k[46] + 3.0 * k[48];
+    kc[3] = 3.0 * k[47] + k[49];
+    kc[4] = 3.0 * k[13] - 2.0 * k[39];
+    kc[5] = k[28] + k[30];
+    kc[6] = 3.0 * k[3] + k[9];
+    kc[7] = 3.0 * k[13] + k[27];
+    kc[8] = 3.0 * k[13] - k[39];
+    Real kh[13];
+    kh[0] = k[0] + k[5];
+    kh[1] = k[0] + k[8];
+    kh[2] = k[1] + k[16];
+    kh[3] = k[1] + k[22];
+    kh[4] = k[2] - 2.0 * k[6] + k[23];
+    kh[5] = k[2] + k[17];
+    kh[6] = k[3] - k[19];
+    kh[7] = k[4] - k[21];
+    kh[8] = k[12] - k[38];
+    kh[9] = k[13] - k[37];
+    kh[10] = -k[59] + kc[5];
+    kh[11] = 3.0 * k[29] - k[58];
+    kh[12] = 3.0 * k[29] - k[60];
+    out_0[CompactOut ? 0 : 0] += 3.0 * (h[28] * k[49]) + h[54] * k[90] + 3.0 * (h[11] * kc[4]) + 2.0 * (h[44] * (5.0 * k[49] - k[84])) + 3.0 * (hc[3] * kh[4]) + h[29] * (15.0 * k[13] + k[27] - 12.0 * k[39] + k[69]);
+    out_0[CompactOut ? 1 : 1] += 3.0 * (h[28] * k[48]) + h[54] * k[89] + 3.0 * (hb[9] * kh[8]) + h[44] * (6.0 * k[48] - k[83]);
+    out_0[CompactOut ? 2 : 2] += 3.0 * (h[32] * k[30]) + h[55] * k[74] - 3.0 * (h[11] * k[33]) - h[44] * k[79] + 3.0 * (hb[15] * kh[6]) + h[46] * (6.0 * k[30] - k[61]) - 3.0 * (hc[3] * kh[7]) - h[29] * (6.0 * k[33] - k[65]);
+    out_0[CompactOut ? 3 : 3] += 3.0 * (hc[3] * k[2]) + 3.0 * (h[11] * k[13]) + 3.0 * (h[28] * k[47]) + h[54] * k[88] + h[29] * kc[7] + h[44] * kc[3];
+    out_0[CompactOut ? 4 : 4] += 3.0 * ((h[32] + h[46]) * k[29]) + h[55] * k[73] - 3.0 * (hb[9] * k[32]) - h[44] * k[78];
+    out_0[CompactOut ? 5 : 5] += 3.0 * (hb[11] * k[13]) + hc[10] * k[49] - 6.0 * (hb[15] * k[15]) - 2.0 * (h[46] * k[53]) + 3.0 * (hc[3] * kh[5]) + h[29] * (k[57] + kc[7]);
+    out_0[CompactOut ? 6 : 6] += h[28] * k[48] + h[54] * k[89] + hc[3] * kh[3] + h[11] * kc[1] + 2.0 * (h[44] * (3.0 * k[48] - k[83])) + h[29] * (k[26] + k[68] + 3.0 * kc[1]);
+    out_0[CompactOut ? 7 : 7] += h[28] * k[47] + h[54] * k[88] - hc[3] * k[6] + h[11] * kh[9] - h[29] * (k[37] - kc[8]) - h[44] * (k[82] - kc[3]);
+    out_0[CompactOut ? 8 : 8] += h[32] * k[29] + h[55] * k[73] - h[11] * k[32] - h[44] * k[78] - hb[15] * k[18] + hc[3] * k[20] + h[46] * kh[12] - h[29] * (3.0 * k[32] - k[64]);
+    out_0[CompactOut ? 9 : 9] += hc[3] * k[1] + 3.0 * (h[11] * k[12]) + h[28] * k[46] + h[54] * k[87] + h[29] * (3.0 * k[12] + k[26]) + h[44] * kc[2];
+    out_0[CompactOut ? 10 : 10] += hb[15] * k[3] + h[32] * k[28] + h[55] * k[72] - hc[3] * k[4] - h[11] * k[31] - h[44] * k[77] + h[46] * kc[5] - h[29] * (k[31] + k[33]);
+    out_0[CompactOut ? 11 : 11] += hb[11] * k[12] + hc[10] * k[48] - 2.0 * (hb[15] * k[14]) - 2.0 * (h[46] * k[52]) + hc[3] * kh[2] + h[29] * (k[12] + k[26] + k[56]);
+    out_0[CompactOut ? 12 : 12] += hc[9] * k[30] + hb[20] * k[74] + hc[22] * kh[1] + hc[4] * kc[0] + 2.0 * (hc[6] * (3.0 * k[30] - k[61])) + hc[1] * (k[11] + k[45] + 3.0 * kc[0]);
+    out_0[CompactOut ? 13 : 13] += hc[9] * k[29] + hb[20] * k[73] - hc[21] * k[18] + hc[6] * kh[12];
+    out_0[CompactOut ? 14 : 14] += hc[16] * k[13] + hb[19] * k[49] - hc[4] * k[15] - hc[6] * k[53] - hb[2] * k[6] + hc[22] * k[7] + hc[17] * kc[8] - hc[1] * (3.0 * k[15] - k[42]);
+    out_0[CompactOut ? 15 : 15] += hc[22] * k[0] + hc[4] * k[3] + hc[9] * k[28] + hb[20] * k[72] + hc[1] * (k[3] + k[11]) + hc[6] * kc[5];
+    out_0[CompactOut ? 16 : 16] += (hc[16] + hc[17]) * k[12] + hb[19] * k[48] - hc[21] * k[14] - hc[6] * k[52];
+    out_0[CompactOut ? 17 : 17] += hb[5] * k[3] + hb[17] * k[30] - 2.0 * (hb[2] * k[4]) - 2.0 * (hc[17] * k[33]) + hc[22] * kh[0] + h[14] * (k[3] + k[11] + k[36]) + h[33] * (3.0 * k[3] + k[11] + k[36]);
+    out_0[CompactOut ? 18 : 18] += h[28] * k[49] + h[54] * k[88] + h[11] * kc[4] + hc[3] * kh[4] - h[44] * (2.0 * k[82] - kc[3]) + h[29] * (k[25] - 2.0 * k[37] + k[67] + kc[4]);
+    out_0[CompactOut ? 19 : 19] += h[28] * k[48] + h[54] * k[87] + hb[10] * kh[8] - h[44] * (k[81] - kc[2]);
+    out_0[CompactOut ? 20 : 20] += h[32] * k[30] + h[55] * k[72] - h[11] * k[33] - h[44] * k[77] + hb[15] * kh[6] - hc[3] * kh[7] + h[46] * kh[10] - h[29] * (k[31] + k[33] - k[63]);
+    out_0[CompactOut ? 21 : 21] += hc[3] * k[2] + h[11] * k[13] + (h[28] + 6.0 * h[44]) * k[47] + h[54] * k[86] + h[29] * (3.0 * k[13] + k[25]);
+    out_0[CompactOut ? 22 : 22] += (h[32] + 3.0 * h[46]) * k[29] + h[55] * k[71] - hb[10] * k[32] - h[44] * k[76];
+    out_0[CompactOut ? 23 : 23] += hb[11] * k[13] + hc[10] * k[47] - 2.0 * (hb[15] * k[15]) - 2.0 * (h[46] * k[51]) + hc[3] * kh[5] + h[29] * (k[13] + k[25] + k[55]);
+    out_0[CompactOut ? 24 : 24] += hb[20] * k[73] + hc[6] * (3.0 * k[29] - 2.0 * k[60]) + hc[1] * (k[10] - 2.0 * k[18] + k[44]);
+    out_0[CompactOut ? 25 : 25] += hb[20] * k[72] + hc[1] * kh[6] + hc[6] * kh[10];
+    out_0[CompactOut ? 26 : 26] += hb[19] * k[48] - hc[6] * k[52] + hc[17] * kh[8] - hc[1] * (k[14] - k[41]);
+    out_0[CompactOut ? 27 : 27] += hc[1] * k[10] + 3.0 * (hc[6] * k[29]) + hb[20] * k[71];
+    out_0[CompactOut ? 28 : 28] += hc[17] * k[13] + hb[19] * k[47] - hc[1] * k[15] - hc[6] * k[51];
+    out_0[CompactOut ? 29 : 29] += hb[17] * k[29] - 2.0 * (hc[17] * k[32]) + hc[1] * (k[10] + k[35]);
+    out_0[CompactOut ? 30 : 30] += hb[16] * k[49] + hb[7] * kc[4] + hb[1] * kh[4];
+    out_0[CompactOut ? 31 : 31] += hb[16] * k[48] + hb[7] * kh[8];
+    out_0[CompactOut ? 32 : 32] += hb[18] * k[30] - hb[7] * k[33] + hb[14] * kh[6] - hb[1] * kh[7];
+    out_0[CompactOut ? 33 : 33] += hb[1] * k[2] + hb[7] * k[13] + hb[16] * k[47];
+    out_0[CompactOut ? 34 : 34] += hb[18] * k[29] - hb[7] * k[32];
+    out_0[CompactOut ? 35 : 35] += hb[8] * k[13] - 2.0 * (hb[14] * k[15]) + hb[1] * kh[5];
+    out_0[CompactOut ? 36 : 36] += 3.0 * (h[28] * k[48]) + h[54] * k[87] + 3.0 * (hc[3] * kh[3]) + 3.0 * (h[11] * kc[1]) - h[44] * (2.0 * k[81] - kc[2]) + h[29] * (k[24] + k[66] + 3.0 * kc[1]);
+    out_0[CompactOut ? 37 : 37] += 3.0 * (h[28] * k[47]) + h[54] * k[86] - 3.0 * (hc[3] * k[6]) + 3.0 * (h[29] * (k[13] - 2.0 * k[37])) + 3.0 * (h[11] * kh[9]) + h[44] * (6.0 * k[47] - k[80]);
+    out_0[CompactOut ? 38 : 38] += 3.0 * (h[32] * k[29]) + h[55] * k[71] - 3.0 * (h[11] * k[32]) - h[44] * k[76] - 3.0 * (hb[15] * k[18]) + 3.0 * (hc[3] * k[20]) + h[46] * kh[11] - h[29] * (3.0 * k[32] - k[62]);
+    out_0[CompactOut ? 39 : 39] += 3.0 * (hc[3] * k[1]) + 9.0 * (h[11] * k[12]) + (3.0 * h[28] + 10.0 * h[44]) * k[46] + h[54] * k[85] + h[29] * (15.0 * k[12] + k[24]);
+    out_0[CompactOut ? 40 : 40] += 3.0 * (hb[15] * k[3]) + 3.0 * ((h[32] + 2.0 * h[46]) * k[28]) + h[55] * k[70] - 3.0 * (hc[3] * k[4]) - 3.0 * ((h[11] + 2.0 * h[29]) * k[31]) - h[44] * k[75];
+    out_0[CompactOut ? 41 : 41] += 3.0 * (hb[11] * k[12]) + hc[10] * k[46] - 6.0 * (hb[15] * k[14]) - 2.0 * (h[46] * k[50]) + 3.0 * (hc[3] * kh[2]) + h[29] * (3.0 * k[12] + k[24] + k[54]);
+    out_0[CompactOut ? 42 : 42] += hc[9] * k[30] + hb[20] * k[72] + hc[22] * kh[1] + hc[4] * kc[0] - hc[6] * (2.0 * k[59] - kc[5]) + hc[1] * (k[9] + k[43] + kc[0]);
+    out_0[CompactOut ? 43 : 43] += hc[9] * k[29] + hb[20] * k[71] - hb[4] * k[18] + hc[6] * kh[11];
+    out_0[CompactOut ? 44 : 44] += hc[16] * k[13] + hb[19] * k[47] - hc[4] * k[15] - hc[6] * k[51] - hb[2] * k[6] + hc[22] * k[7] + hc[17] * kh[9] - hc[1] * (k[15] - k[40]);
+    out_0[CompactOut ? 45 : 45] += hc[22] * k[0] + hc[4] * k[3] + (6.0 * hc[6] + hc[9]) * k[28] + hb[20] * k[70] + hc[1] * kc[6];
+    out_0[CompactOut ? 46 : 46] += (hc[16] + 3.0 * hc[17]) * k[12] + hb[19] * k[46] - hb[4] * k[14] - hc[6] * k[50];
+    out_0[CompactOut ? 47 : 47] += hb[5] * k[3] + hb[17] * k[28] - 2.0 * (hb[2] * k[4]) - 2.0 * (hc[17] * k[31]) + hc[22] * kh[0] + h[14] * (k[3] + k[9] + k[34]) + h[33] * (k[34] + kc[6]);
+    out_0[CompactOut ? 48 : 48] += hb[16] * k[48] + hb[1] * kh[3] + hb[7] * kc[1];
+    out_0[CompactOut ? 49 : 49] += hb[16] * k[47] - hb[1] * k[6] + hb[7] * kh[9];
+    out_0[CompactOut ? 50 : 50] += hb[18] * k[29] - hb[7] * k[32] - hb[14] * k[18] + hb[1] * k[20];
+    out_0[CompactOut ? 51 : 51] += hb[1] * k[1] + 3.0 * (hb[7] * k[12]) + hb[16] * k[46];
+    out_0[CompactOut ? 52 : 52] += hb[14] * k[3] + hb[18] * k[28] - hb[1] * k[4] - hb[7] * k[31];
+    out_0[CompactOut ? 53 : 53] += hb[8] * k[12] - 2.0 * (hb[14] * k[14]) + hb[1] * kh[2];
+    out_0[CompactOut ? 54 : 54] += hb[13] * k[30] + hb[0] * kh[1] + hb[6] * kc[0];
+    out_0[CompactOut ? 55 : 55] += hb[13] * k[29] - hb[6] * k[18];
+    out_0[CompactOut ? 56 : 56] += hb[12] * k[13] - hb[6] * k[15] - hb[3] * k[6] + hb[0] * k[7];
+    out_0[CompactOut ? 57 : 57] += hb[0] * k[0] + hb[6] * k[3] + hb[13] * k[28];
+    out_0[CompactOut ? 58 : 58] += hb[12] * k[12] - hb[6] * k[14];
+    out_0[CompactOut ? 59 : 59] += (h[6] + 9.0 * h[14] + h[27] + 15.0 * h[33] + 3.0 * h[43] + 10.0 * h[50] + 3.0 * h[53] + h[59] + 9.0 * hc[19] + 3.0 * hc[20]) * k[3] - 2.0 * (hb[3] * k[4]) + hb[0] * kh[0];
+    out_1[CompactOut ? 0 : 0] += h[71] * k[49] + h[65] * kc[4] + h[61] * kh[4];
+    out_1[CompactOut ? 1 : 1] += h[71] * k[48] + h[65] * kh[8];
+    out_1[CompactOut ? 2 : 2] += h[72] * k[30] - h[65] * k[33] + h[67] * kh[6] - h[61] * kh[7];
+    out_1[CompactOut ? 3 : 3] += h[61] * k[2] + h[65] * k[13] + h[71] * k[47];
+    out_1[CompactOut ? 4 : 4] += h[72] * k[29] - h[65] * k[32];
+    out_1[CompactOut ? 5 : 5] += hb[25] * k[13] - 2.0 * (h[67] * k[15]) + h[61] * kh[5];
+    out_1[CompactOut ? 6 : 6] += h[71] * k[48] + h[61] * kh[3] + h[65] * kc[1];
+    out_1[CompactOut ? 7 : 7] += h[71] * k[47] - h[61] * k[6] + h[65] * kh[9];
+    out_1[CompactOut ? 8 : 8] += h[72] * k[29] - h[65] * k[32] - h[67] * k[18] + h[61] * k[20];
+    out_1[CompactOut ? 9 : 9] += h[61] * k[1] + 3.0 * (h[65] * k[12]) + h[71] * k[46];
+    out_1[CompactOut ? 10 : 10] += h[67] * k[3] + h[72] * k[28] - h[61] * k[4] - h[65] * k[31];
+    out_1[CompactOut ? 11 : 11] += hb[25] * k[12] - 2.0 * (h[67] * k[14]) + h[61] * kh[2];
+    out_1[CompactOut ? 12 : 12] += hb[26] * k[30] + hb[21] * kh[1] + hb[23] * kc[0];
+    out_1[CompactOut ? 13 : 13] += hb[26] * k[29] - hb[23] * k[18];
+    out_1[CompactOut ? 14 : 14] += hb[24] * k[13] - hb[23] * k[15] - hb[22] * k[6] + hb[21] * k[7];
+    out_1[CompactOut ? 15 : 15] += hb[21] * k[0] + hb[23] * k[3] + hb[26] * k[28];
+    out_1[CompactOut ? 16 : 16] += hb[24] * k[12] - hb[23] * k[14];
+    out_1[CompactOut ? 17 : 17] += (h[62] + 3.0 * h[67] + h[70] + h[74]) * k[3] - 2.0 * (hb[22] * k[4]) + hb[21] * kh[0];
+}
+
+static inline void eval_ket_simd_pair_3020_s0(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    const PhmdCoreParams& core,
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
+{
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd inv_eta  = kp.inv_zeta;
+    const PhmdSimd sigma_k  = 0.5 * inv_eta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k[91];
+    k[0] = sigma_k;
+    k[1] = k[0] * PQy;
+    k[2] = k[0] * PQx;
+    k[3] = k[0] * sigma_k;
+    k[4] = k[0] * QCz;
+    k[5] = QCz * QCz;
+    k[6] = k[0] * QCx;
+    k[7] = QCx * QCz;
+    k[8] = QCx * QCx;
+    k[9] = k[1] * PQy;
+    k[10] = k[1] * PQx;
+    k[11] = k[2] * PQx;
+    k[12] = k[1] * sigma_k;
+    k[13] = k[2] * sigma_k;
+    k[14] = k[1] * QCz;
+    k[15] = k[2] * QCz;
+    k[16] = k[5] * PQy;
+    k[17] = k[5] * PQx;
+    k[18] = k[1] * QCx;
+    k[19] = k[2] * QCx;
+    k[20] = k[7] * PQy;
+    k[21] = k[7] * PQx;
+    k[22] = k[8] * PQy;
+    k[23] = k[8] * PQx;
+    k[24] = k[9] * PQy;
+    k[25] = k[9] * PQx;
+    k[26] = k[10] * PQx;
+    k[27] = k[11] * PQx;
+    k[28] = k[9] * sigma_k;
+    k[29] = k[10] * sigma_k;
+    k[30] = k[11] * sigma_k;
+    k[31] = k[9] * QCz;
+    k[32] = k[10] * QCz;
+    k[33] = k[11] * QCz;
+    k[34] = k[16] * PQy;
+    k[35] = k[16] * PQx;
+    k[36] = k[17] * PQx;
+    k[37] = k[9] * QCx;
+    k[38] = k[10] * QCx;
+    k[39] = k[11] * QCx;
+    k[40] = k[20] * PQy;
+    k[41] = k[20] * PQx;
+    k[42] = k[21] * PQx;
+    k[43] = k[22] * PQy;
+    k[44] = k[22] * PQx;
+    k[45] = k[23] * PQx;
+    k[46] = k[24] * sigma_k;
+    k[47] = k[25] * sigma_k;
+    k[48] = k[26] * sigma_k;
+    k[49] = k[27] * sigma_k;
+    k[50] = k[24] * QCz;
+    k[51] = k[25] * QCz;
+    k[52] = k[26] * QCz;
+    k[53] = k[27] * QCz;
+    k[54] = k[34] * PQy;
+    k[55] = k[34] * PQx;
+    k[56] = k[35] * PQx;
+    k[57] = k[36] * PQx;
+    k[58] = k[24] * QCx;
+    k[59] = k[25] * QCx;
+    k[60] = k[26] * QCx;
+    k[61] = k[27] * QCx;
+    k[62] = k[40] * PQy;
+    k[63] = k[40] * PQx;
+    k[64] = k[41] * PQx;
+    k[65] = k[42] * PQx;
+    k[66] = k[43] * PQy;
+    k[67] = k[43] * PQx;
+    k[68] = k[44] * PQx;
+    k[69] = k[45] * PQx;
+    k[70] = k[46] * PQy;
+    k[71] = k[46] * PQx;
+    k[72] = k[47] * PQx;
+    k[73] = k[48] * PQx;
+    k[74] = k[49] * PQx;
+    k[75] = k[50] * PQy;
+    k[76] = k[50] * PQx;
+    k[77] = k[51] * PQx;
+    k[78] = k[52] * PQx;
+    k[79] = k[53] * PQx;
+    k[80] = k[58] * PQy;
+    k[81] = k[58] * PQx;
+    k[82] = k[59] * PQx;
+    k[83] = k[60] * PQx;
+    k[84] = k[61] * PQx;
+    k[85] = k[70] * PQy;
+    k[86] = k[70] * PQx;
+    k[87] = k[71] * PQx;
+    k[88] = k[72] * PQx;
+    k[89] = k[73] * PQx;
+    k[90] = k[74] * PQx;
+    PhmdSimd h[75] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      stage1_bra_step_pair_3020_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
+    }
+    stage2_eri_pair_3020_s0<PhmdSimd, true>(h, k, out_0, out_1);
+}
+
+void compute_eri_pair_3020_s0_ph(
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
+    const PhRotation& ph,
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
+{
+    for (int i = 0; i < 60; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 18; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
+
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
+    const double PQy2 = PQy * PQy;
+
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out_0[60] = {};
+      PhmdSimd v_out_1[18] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_pair_3020_s0(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
+      }
+      hsum_phmd_to_scalar_add(v_out_0, 60, nullptr, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 18, nullptr, out_1);
+    }
+    for (; iket < n_ket_prim; ++iket) {
+      const auto& kp = ket_prims_0[iket];
+      const double eta      = kp.zeta;
+      const double inv_eta  = kp.inv_zeta;
+      const double sigma_k  = 0.5 * inv_eta;
+      const double w        = kp.exj_over_zeta;
+      const double QCx      = w * klx;
+      const double QCz      = w * klz;
+      const double Qx       = ikx + QCx;
+      const double Qz       = ikz + QCz;
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+      double k[91];
+      k[0] = sigma_k;
+      k[1] = k[0] * PQy;
+      k[2] = k[0] * PQx;
+      k[3] = k[0] * sigma_k;
+      k[4] = k[0] * QCz;
+      k[5] = QCz * QCz;
+      k[6] = k[0] * QCx;
+      k[7] = QCx * QCz;
+      k[8] = QCx * QCx;
+      k[9] = k[1] * PQy;
+      k[10] = k[1] * PQx;
+      k[11] = k[2] * PQx;
+      k[12] = k[1] * sigma_k;
+      k[13] = k[2] * sigma_k;
+      k[14] = k[1] * QCz;
+      k[15] = k[2] * QCz;
+      k[16] = k[5] * PQy;
+      k[17] = k[5] * PQx;
+      k[18] = k[1] * QCx;
+      k[19] = k[2] * QCx;
+      k[20] = k[7] * PQy;
+      k[21] = k[7] * PQx;
+      k[22] = k[8] * PQy;
+      k[23] = k[8] * PQx;
+      k[24] = k[9] * PQy;
+      k[25] = k[9] * PQx;
+      k[26] = k[10] * PQx;
+      k[27] = k[11] * PQx;
+      k[28] = k[9] * sigma_k;
+      k[29] = k[10] * sigma_k;
+      k[30] = k[11] * sigma_k;
+      k[31] = k[9] * QCz;
+      k[32] = k[10] * QCz;
+      k[33] = k[11] * QCz;
+      k[34] = k[16] * PQy;
+      k[35] = k[16] * PQx;
+      k[36] = k[17] * PQx;
+      k[37] = k[9] * QCx;
+      k[38] = k[10] * QCx;
+      k[39] = k[11] * QCx;
+      k[40] = k[20] * PQy;
+      k[41] = k[20] * PQx;
+      k[42] = k[21] * PQx;
+      k[43] = k[22] * PQy;
+      k[44] = k[22] * PQx;
+      k[45] = k[23] * PQx;
+      k[46] = k[24] * sigma_k;
+      k[47] = k[25] * sigma_k;
+      k[48] = k[26] * sigma_k;
+      k[49] = k[27] * sigma_k;
+      k[50] = k[24] * QCz;
+      k[51] = k[25] * QCz;
+      k[52] = k[26] * QCz;
+      k[53] = k[27] * QCz;
+      k[54] = k[34] * PQy;
+      k[55] = k[34] * PQx;
+      k[56] = k[35] * PQx;
+      k[57] = k[36] * PQx;
+      k[58] = k[24] * QCx;
+      k[59] = k[25] * QCx;
+      k[60] = k[26] * QCx;
+      k[61] = k[27] * QCx;
+      k[62] = k[40] * PQy;
+      k[63] = k[40] * PQx;
+      k[64] = k[41] * PQx;
+      k[65] = k[42] * PQx;
+      k[66] = k[43] * PQy;
+      k[67] = k[43] * PQx;
+      k[68] = k[44] * PQx;
+      k[69] = k[45] * PQx;
+      k[70] = k[46] * PQy;
+      k[71] = k[46] * PQx;
+      k[72] = k[47] * PQx;
+      k[73] = k[48] * PQx;
+      k[74] = k[49] * PQx;
+      k[75] = k[50] * PQy;
+      k[76] = k[50] * PQx;
+      k[77] = k[51] * PQx;
+      k[78] = k[52] * PQx;
+      k[79] = k[53] * PQx;
+      k[80] = k[58] * PQy;
+      k[81] = k[58] * PQx;
+      k[82] = k[59] * PQx;
+      k[83] = k[60] * PQx;
+      k[84] = k[61] * PQx;
+      k[85] = k[70] * PQy;
+      k[86] = k[70] * PQx;
+      k[87] = k[71] * PQx;
+      k[88] = k[72] * PQx;
+      k[89] = k[73] * PQx;
+      k[90] = k[74] * PQx;
+      double h[75] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[75] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          stage1_bra_step_pair_3020_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 75, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
+        stage1_bra_step_pair_3020_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
+      }  // bra
+      stage2_eri_pair_3020_s0<double, false>(h, k, out_0, out_1);
+    }  // ket
+}
+
+// Batched (30|20) + (30|00) PH+MD pair kernel.
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_3020_s2(
+    const BraPair& bp,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, const KetVal& ket_pf_1, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
+{
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[6];
+    boys_func_maybe_lr_t<Real>(T, rho, 5, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    Real rF[6];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+      fac *= n2r; rF[5] = fac * F[5];
+    }
+    Real pqzp[6];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    pqzp[5] = pqzp[4] * PQz;
+    const BraVal b0 = sigma_b*sigma_b;
+    const BraVal b1 = sigma_b*sigma_b*sigma_b;
+    const BraVal b2 = PAz*sigma_b;
+    const BraVal b3 = PAz*sigma_b*sigma_b;
+    const BraVal b4 = PAz*PAz*sigma_b;
+    const BraVal b5 = PAz*PAz*PAz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    h[0] += s0_00 * b2;
+    h[1] += s0_00 * b5;
+    h[2] += s0_10 * b0;
+    h[3] += s0_10 * b2;
+    h[4] += s0_10 * b3;
+    h[5] += s0_10 * b4;
+    h[6] += s0_10 * b5;
+    h[7] += s0_11 * b0;
+    h[8] += s0_11 * b2;
+    h[9] += s0_11 * b4;
+    h[10] += s0_11 * b5;
+    h[11] += s0_20 * b0;
+    h[12] += s0_20 * b1;
+    h[13] += s0_20 * b2;
+    h[14] += s0_20 * b3;
+    h[15] += s0_20 * b4;
+    h[16] += s0_20 * b5;
+    h[17] += s0_21 * b0;
+    h[18] += s0_21 * b1;
+    h[19] += s0_21 * b2;
+    h[20] += s0_21 * b3;
+    h[21] += s0_21 * b4;
+    h[22] += s0_21 * b5;
+    h[23] += s0_22 * b0;
+    h[24] += s0_22 * b2;
+    h[25] += s0_22 * b3;
+    h[26] += s0_22 * b4;
+    h[27] += s0_22 * b5;
+    h[28] += s0_30 * b0;
+    h[29] += s0_30 * b1;
+    h[30] += s0_30 * b3;
+    h[31] += s0_30 * b4;
+    h[32] += s0_31 * b0;
+    h[33] += s0_31 * b1;
+    h[34] += s0_31 * b3;
+    h[35] += s0_31 * b4;
+    h[36] += s0_32 * b0;
+    h[37] += s0_32 * b1;
+    h[38] += s0_32 * b3;
+    h[39] += s0_32 * b4;
+    h[40] += s0_33 * b0;
+    h[41] += s0_33 * b1;
+    h[42] += s0_33 * b3;
+    h[43] += s0_33 * b4;
+    h[44] += s0_40 * b1;
+    h[45] += s0_40 * b3;
+    h[46] += s0_41 * b1;
+    h[47] += s0_41 * b3;
+    h[48] += s0_42 * b1;
+    h[49] += s0_42 * b3;
+    h[50] += s0_43 * b1;
+    h[51] += s0_43 * b3;
+    h[52] += s0_44 * b1;
+    h[53] += s0_44 * b3;
+    h[54] += s0_50 * b1;
+    h[55] += s0_51 * b1;
+    h[56] += s0_52 * b1;
+    h[57] += s0_53 * b1;
+    h[58] += s0_54 * b1;
+    h[59] += s0_55 * b1;
+    h[60] += s1_00 * b2;
+    h[61] += s1_00 * b5;
+    h[62] += s1_10 * b0;
+    h[63] += s1_10 * b3;
+    h[64] += s1_10 * b4;
+    h[65] += s1_11 * b0;
+    h[66] += s1_11 * b4;
+    h[67] += s1_20 * b1;
+    h[68] += s1_20 * b3;
+    h[69] += s1_21 * b1;
+    h[70] += s1_21 * b3;
+    h[71] += s1_22 * b3;
+    h[72] += s1_30 * b1;
+    h[73] += s1_31 * b1;
+    h[74] += s1_32 * b1;
+    h[75] += s1_33 * b1;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_3020_s2(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[26];
+    hc[0] = h[11] + h[36];
+    hc[1] = h[14] + h[33];
+    hc[2] = h[34] + h[48];
+    hc[3] = h[2] + h[12];
+    hc[4] = h[3] + h[17];
+    hc[5] = h[17] + h[21];
+    hc[6] = h[30] + h[46];
+    hc[7] = h[30] + h[49];
+    hc[8] = 3.0 * h[46] + h[57];
+    hc[9] = h[13] + h[32];
+    hc[10] = h[44] + h[56];
+    hc[11] = h[0] + h[4];
+    hc[12] = h[3] + h[24];
+    hc[13] = h[7] + h[18];
+    hc[14] = h[8] + h[23];
+    hc[15] = h[15] + h[29];
+    hc[16] = h[60] + h[63];
+    hc[17] = h[65] + h[69];
+    hc[18] = h[19] + hc[0];
+    hc[19] = h[29] + hc[2];
+    hc[20] = h[5] + hc[3];
+    hc[21] = 2.0 * h[38] + hc[5];
+    hc[22] = h[40] + hc[12];
+    hc[23] = hc[1] + hc[4];
+    hc[24] = hc[11] + hc[13];
+    hc[25] = hc[16] + hc[17];
+    Real hb[24];
+    hb[0] = h[1] + 3.0 * h[9] + 3.0 * h[25] + h[41] + 3.0 * hc[24];
+    hb[1] = 2.0 * h[20] + h[37] + hc[20];
+    hb[2] = h[20] + h[37] + hc[3] + hc[14];
+    hb[3] = h[10] + 9.0 * h[20] + 3.0 * h[26] + 6.0 * h[37] + 3.0 * h[42] + h[52] + 3.0 * hc[14] + 3.0 * hc[20];
+    hb[4] = 3.0 * hc[1] + hc[4];
+    hb[5] = 3.0 * h[17] + h[38] + h[50] + hc[22];
+    hb[6] = h[6] + 3.0 * h[21] + 3.0 * h[38] + h[50] + 3.0 * hc[23];
+    hb[7] = h[11] + 2.0 * h[34] + h[48] + hc[15];
+    hb[8] = h[15] + 3.0 * h[29] + h[39] + 2.0 * h[51] + h[58] + hc[0] + 6.0 * hc[2];
+    hb[9] = h[11] + h[29];
+    hb[10] = h[11] + 3.0 * h[29];
+    hb[11] = h[48] + hc[0];
+    hb[12] = h[22] + 9.0 * h[34] + 3.0 * h[39] + 6.0 * h[48] + 3.0 * h[51] + h[58] + 3.0 * hc[15] + 3.0 * hc[18];
+    hb[13] = h[16] + 3.0 * h[35] + 3.0 * h[49] + h[57] + 3.0 * hc[6] + 3.0 * hc[9];
+    hb[14] = 2.0 * h[14] + 3.0 * h[33] + h[50] + hc[21];
+    hb[15] = h[17] + h[33];
+    hb[16] = h[28] + h[31] + 2.0 * h[47] + hc[10];
+    hb[17] = hc[7] + hc[8];
+    hb[18] = h[32] + h[35] + 2.0 * hc[7] + hc[8];
+    hb[19] = h[47] + hc[10];
+    hb[20] = h[45] + h[55];
+    hb[21] = h[62] + h[64] + h[67] + 2.0 * h[70] + h[74];
+    hb[22] = h[62] + h[67];
+    hb[23] = h[68] + h[73];
+    Real kc[9];
+    kc[0] = k[8] - 2.0 * k[28];
+    kc[1] = k[21] - 2.0 * k[47];
+    kc[2] = k[55] + 3.0 * k[57];
+    kc[3] = 3.0 * k[56] + k[58];
+    kc[4] = 3.0 * k[22] - 2.0 * k[48];
+    kc[5] = k[37] + k[39];
+    kc[6] = 3.0 * k[8] + k[18];
+    kc[7] = 3.0 * k[22] + k[36];
+    kc[8] = 3.0 * k[22] - k[48];
+    Real kh[13];
+    kh[0] = k[2] + k[10];
+    kh[1] = k[2] + k[13];
+    kh[2] = k[6] + k[25];
+    kh[3] = k[6] + k[31];
+    kh[4] = k[7] - 2.0 * k[11] + k[32];
+    kh[5] = k[7] + k[26];
+    kh[6] = k[8] - k[28];
+    kh[7] = k[9] - k[30];
+    kh[8] = k[21] - k[47];
+    kh[9] = k[22] - k[46];
+    kh[10] = -k[68] + kc[5];
+    kh[11] = 3.0 * k[38] - k[67];
+    kh[12] = 3.0 * k[38] - k[69];
+    out_0[CompactOut ? 0 : 0] += 3.0 * (h[28] * k[58]) + h[54] * k[99] + 3.0 * (h[11] * kc[4]) + 2.0 * (h[44] * (5.0 * k[58] - k[93])) + 3.0 * (hc[3] * kh[4]) + h[29] * (15.0 * k[22] + k[36] - 12.0 * k[48] + k[78]);
+    out_0[CompactOut ? 1 : 1] += 3.0 * (h[28] * k[57]) + h[54] * k[98] + 3.0 * (hb[9] * kh[8]) + h[44] * (6.0 * k[57] - k[92]);
+    out_0[CompactOut ? 2 : 2] += 3.0 * (h[32] * k[39]) + h[55] * k[83] - 3.0 * (h[11] * k[42]) - h[44] * k[88] + 3.0 * (hb[15] * kh[6]) + h[46] * (6.0 * k[39] - k[70]) - 3.0 * (hc[3] * kh[7]) - h[29] * (6.0 * k[42] - k[74]);
+    out_0[CompactOut ? 3 : 3] += 3.0 * (hc[3] * k[7]) + 3.0 * (h[11] * k[22]) + 3.0 * (h[28] * k[56]) + h[54] * k[97] + h[29] * kc[7] + h[44] * kc[3];
+    out_0[CompactOut ? 4 : 4] += 3.0 * ((h[32] + h[46]) * k[38]) + h[55] * k[82] - 3.0 * (hb[9] * k[41]) - h[44] * k[87];
+    out_0[CompactOut ? 5 : 5] += 3.0 * (hb[11] * k[22]) + hc[10] * k[58] - 6.0 * (hb[15] * k[24]) - 2.0 * (h[46] * k[62]) + 3.0 * (hc[3] * kh[5]) + h[29] * (k[66] + kc[7]);
+    out_0[CompactOut ? 6 : 6] += h[28] * k[57] + h[54] * k[98] + hc[3] * kh[3] + h[11] * kc[1] + 2.0 * (h[44] * (3.0 * k[57] - k[92])) + h[29] * (k[35] + k[77] + 3.0 * kc[1]);
+    out_0[CompactOut ? 7 : 7] += h[28] * k[56] + h[54] * k[97] - hc[3] * k[11] + h[11] * kh[9] - h[29] * (k[46] - kc[8]) - h[44] * (k[91] - kc[3]);
+    out_0[CompactOut ? 8 : 8] += h[32] * k[38] + h[55] * k[82] - h[11] * k[41] - h[44] * k[87] - hb[15] * k[27] + hc[3] * k[29] + h[46] * kh[12] - h[29] * (3.0 * k[41] - k[73]);
+    out_0[CompactOut ? 9 : 9] += hc[3] * k[6] + 3.0 * (h[11] * k[21]) + h[28] * k[55] + h[54] * k[96] + h[29] * (3.0 * k[21] + k[35]) + h[44] * kc[2];
+    out_0[CompactOut ? 10 : 10] += hb[15] * k[8] + h[32] * k[37] + h[55] * k[81] - hc[3] * k[9] - h[11] * k[40] - h[44] * k[86] + h[46] * kc[5] - h[29] * (k[40] + k[42]);
+    out_0[CompactOut ? 11 : 11] += hb[11] * k[21] + hc[10] * k[57] - 2.0 * (hb[15] * k[23]) - 2.0 * (h[46] * k[61]) + hc[3] * kh[2] + h[29] * (k[21] + k[35] + k[65]);
+    out_0[CompactOut ? 12 : 12] += hc[9] * k[39] + hb[20] * k[83] + hc[24] * kh[1] + hc[4] * kc[0] + 2.0 * (hc[6] * (3.0 * k[39] - k[70])) + hc[1] * (k[20] + k[54] + 3.0 * kc[0]);
+    out_0[CompactOut ? 13 : 13] += hc[9] * k[38] + hb[20] * k[82] - hc[23] * k[27] + hc[6] * kh[12];
+    out_0[CompactOut ? 14 : 14] += hc[18] * k[22] + hb[19] * k[58] - hc[4] * k[24] - hc[6] * k[62] - hb[2] * k[11] + hc[24] * k[12] + hc[19] * kc[8] - hc[1] * (3.0 * k[24] - k[51]);
+    out_0[CompactOut ? 15 : 15] += hc[24] * k[2] + hc[4] * k[8] + hc[9] * k[37] + hb[20] * k[81] + hc[1] * (k[8] + k[20]) + hc[6] * kc[5];
+    out_0[CompactOut ? 16 : 16] += (hc[18] + hc[19]) * k[21] + hb[19] * k[57] - hc[23] * k[23] - hc[6] * k[61];
+    out_0[CompactOut ? 17 : 17] += hb[5] * k[8] + hb[17] * k[39] - 2.0 * (hb[2] * k[9]) - 2.0 * (hc[19] * k[42]) + hc[24] * kh[0] + h[14] * (k[8] + k[20] + k[45]) + h[33] * (3.0 * k[8] + k[20] + k[45]);
+    out_0[CompactOut ? 18 : 18] += h[28] * k[58] + h[54] * k[97] + h[11] * kc[4] + hc[3] * kh[4] - h[44] * (2.0 * k[91] - kc[3]) + h[29] * (k[34] - 2.0 * k[46] + k[76] + kc[4]);
+    out_0[CompactOut ? 19 : 19] += h[28] * k[57] + h[54] * k[96] + hb[10] * kh[8] - h[44] * (k[90] - kc[2]);
+    out_0[CompactOut ? 20 : 20] += h[32] * k[39] + h[55] * k[81] - h[11] * k[42] - h[44] * k[86] + hb[15] * kh[6] - hc[3] * kh[7] + h[46] * kh[10] - h[29] * (k[40] + k[42] - k[72]);
+    out_0[CompactOut ? 21 : 21] += hc[3] * k[7] + h[11] * k[22] + (h[28] + 6.0 * h[44]) * k[56] + h[54] * k[95] + h[29] * (3.0 * k[22] + k[34]);
+    out_0[CompactOut ? 22 : 22] += (h[32] + 3.0 * h[46]) * k[38] + h[55] * k[80] - hb[10] * k[41] - h[44] * k[85];
+    out_0[CompactOut ? 23 : 23] += hb[11] * k[22] + hc[10] * k[56] - 2.0 * (hb[15] * k[24]) - 2.0 * (h[46] * k[60]) + hc[3] * kh[5] + h[29] * (k[22] + k[34] + k[64]);
+    out_0[CompactOut ? 24 : 24] += hb[20] * k[82] + hc[6] * (3.0 * k[38] - 2.0 * k[69]) + hc[1] * (k[19] - 2.0 * k[27] + k[53]);
+    out_0[CompactOut ? 25 : 25] += hb[20] * k[81] + hc[1] * kh[6] + hc[6] * kh[10];
+    out_0[CompactOut ? 26 : 26] += hb[19] * k[57] - hc[6] * k[61] + hc[19] * kh[8] - hc[1] * (k[23] - k[50]);
+    out_0[CompactOut ? 27 : 27] += hc[1] * k[19] + 3.0 * (hc[6] * k[38]) + hb[20] * k[80];
+    out_0[CompactOut ? 28 : 28] += hc[19] * k[22] + hb[19] * k[56] - hc[1] * k[24] - hc[6] * k[60];
+    out_0[CompactOut ? 29 : 29] += hb[17] * k[38] - 2.0 * (hc[19] * k[41]) + hc[1] * (k[19] + k[44]);
+    out_0[CompactOut ? 30 : 30] += hb[16] * k[58] + hb[7] * kc[4] + hb[1] * kh[4];
+    out_0[CompactOut ? 31 : 31] += hb[16] * k[57] + hb[7] * kh[8];
+    out_0[CompactOut ? 32 : 32] += hb[18] * k[39] - hb[7] * k[42] + hb[14] * kh[6] - hb[1] * kh[7];
+    out_0[CompactOut ? 33 : 33] += hb[1] * k[7] + hb[7] * k[22] + hb[16] * k[56];
+    out_0[CompactOut ? 34 : 34] += hb[18] * k[38] - hb[7] * k[41];
+    out_0[CompactOut ? 35 : 35] += hb[8] * k[22] - 2.0 * (hb[14] * k[24]) + hb[1] * kh[5];
+    out_0[CompactOut ? 36 : 36] += 3.0 * (h[28] * k[57]) + h[54] * k[96] + 3.0 * (hc[3] * kh[3]) + 3.0 * (h[11] * kc[1]) - h[44] * (2.0 * k[90] - kc[2]) + h[29] * (k[33] + k[75] + 3.0 * kc[1]);
+    out_0[CompactOut ? 37 : 37] += 3.0 * (h[28] * k[56]) + h[54] * k[95] - 3.0 * (hc[3] * k[11]) + 3.0 * (h[29] * (k[22] - 2.0 * k[46])) + 3.0 * (h[11] * kh[9]) + h[44] * (6.0 * k[56] - k[89]);
+    out_0[CompactOut ? 38 : 38] += 3.0 * (h[32] * k[38]) + h[55] * k[80] - 3.0 * (h[11] * k[41]) - h[44] * k[85] - 3.0 * (hb[15] * k[27]) + 3.0 * (hc[3] * k[29]) + h[46] * kh[11] - h[29] * (3.0 * k[41] - k[71]);
+    out_0[CompactOut ? 39 : 39] += 3.0 * (hc[3] * k[6]) + 9.0 * (h[11] * k[21]) + (3.0 * h[28] + 10.0 * h[44]) * k[55] + h[54] * k[94] + h[29] * (15.0 * k[21] + k[33]);
+    out_0[CompactOut ? 40 : 40] += 3.0 * (hb[15] * k[8]) + 3.0 * ((h[32] + 2.0 * h[46]) * k[37]) + h[55] * k[79] - 3.0 * (hc[3] * k[9]) - 3.0 * ((h[11] + 2.0 * h[29]) * k[40]) - h[44] * k[84];
+    out_0[CompactOut ? 41 : 41] += 3.0 * (hb[11] * k[21]) + hc[10] * k[55] - 6.0 * (hb[15] * k[23]) - 2.0 * (h[46] * k[59]) + 3.0 * (hc[3] * kh[2]) + h[29] * (3.0 * k[21] + k[33] + k[63]);
+    out_0[CompactOut ? 42 : 42] += hc[9] * k[39] + hb[20] * k[81] + hc[24] * kh[1] + hc[4] * kc[0] - hc[6] * (2.0 * k[68] - kc[5]) + hc[1] * (k[18] + k[52] + kc[0]);
+    out_0[CompactOut ? 43 : 43] += hc[9] * k[38] + hb[20] * k[80] - hb[4] * k[27] + hc[6] * kh[11];
+    out_0[CompactOut ? 44 : 44] += hc[18] * k[22] + hb[19] * k[56] - hc[4] * k[24] - hc[6] * k[60] - hb[2] * k[11] + hc[24] * k[12] + hc[19] * kh[9] - hc[1] * (k[24] - k[49]);
+    out_0[CompactOut ? 45 : 45] += hc[24] * k[2] + hc[4] * k[8] + (6.0 * hc[6] + hc[9]) * k[37] + hb[20] * k[79] + hc[1] * kc[6];
+    out_0[CompactOut ? 46 : 46] += (hc[18] + 3.0 * hc[19]) * k[21] + hb[19] * k[55] - hb[4] * k[23] - hc[6] * k[59];
+    out_0[CompactOut ? 47 : 47] += hb[5] * k[8] + hb[17] * k[37] - 2.0 * (hb[2] * k[9]) - 2.0 * (hc[19] * k[40]) + hc[24] * kh[0] + h[14] * (k[8] + k[18] + k[43]) + h[33] * (k[43] + kc[6]);
+    out_0[CompactOut ? 48 : 48] += hb[16] * k[57] + hb[1] * kh[3] + hb[7] * kc[1];
+    out_0[CompactOut ? 49 : 49] += hb[16] * k[56] - hb[1] * k[11] + hb[7] * kh[9];
+    out_0[CompactOut ? 50 : 50] += hb[18] * k[38] - hb[7] * k[41] - hb[14] * k[27] + hb[1] * k[29];
+    out_0[CompactOut ? 51 : 51] += hb[1] * k[6] + 3.0 * (hb[7] * k[21]) + hb[16] * k[55];
+    out_0[CompactOut ? 52 : 52] += hb[14] * k[8] + hb[18] * k[37] - hb[1] * k[9] - hb[7] * k[40];
+    out_0[CompactOut ? 53 : 53] += hb[8] * k[21] - 2.0 * (hb[14] * k[23]) + hb[1] * kh[2];
+    out_0[CompactOut ? 54 : 54] += hb[13] * k[39] + hb[0] * kh[1] + hb[6] * kc[0];
+    out_0[CompactOut ? 55 : 55] += hb[13] * k[38] - hb[6] * k[27];
+    out_0[CompactOut ? 56 : 56] += hb[12] * k[22] - hb[6] * k[24] - hb[3] * k[11] + hb[0] * k[12];
+    out_0[CompactOut ? 57 : 57] += hb[0] * k[2] + hb[6] * k[8] + hb[13] * k[37];
+    out_0[CompactOut ? 58 : 58] += hb[12] * k[21] - hb[6] * k[23];
+    out_0[CompactOut ? 59 : 59] += (h[6] + 9.0 * h[14] + h[27] + 15.0 * h[33] + 3.0 * h[43] + 10.0 * h[50] + 3.0 * h[53] + h[59] + 9.0 * hc[21] + 3.0 * hc[22]) * k[8] - 2.0 * (hb[3] * k[9]) + hb[0] * kh[0];
+    out_1[CompactOut ? 0 : 0] += 3.0 * (hb[22] * k[1]) + h[72] * k[17];
+    out_1[CompactOut ? 1 : 1] += hb[22] * k[0] + h[72] * k[16];
+    out_1[CompactOut ? 2 : 2] += hc[25] + hb[23] * k[5];
+    out_1[CompactOut ? 3 : 3] += hb[22] * k[1] + h[72] * k[15];
+    out_1[CompactOut ? 4 : 4] += hb[23] * k[4];
+    out_1[CompactOut ? 5 : 5] += hb[21] * k[1];
+    out_1[CompactOut ? 6 : 6] += 3.0 * (hb[22] * k[0]) + h[72] * k[14];
+    out_1[CompactOut ? 7 : 7] += hc[25] + hb[23] * k[3];
+    out_1[CompactOut ? 8 : 8] += hb[21] * k[0];
+    out_1[CompactOut ? 9 : 9] += (h[61] + 3.0 * h[66] + 3.0 * h[71] + h[75] + 3.0 * hc[25]);
+}
+
+static inline void eval_ket_simd_pair_3020_s2(
+    const PhmdSimdPairD& kp, PhmdSimd ket_sn1,
+    const PrimPairD* __restrict__ bra_prims_0, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    const PhmdCoreParams& core,
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
+{
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd inv_eta  = kp.inv_zeta;
+    const PhmdSimd sigma_k  = 0.5 * inv_eta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+    const PhmdSimd ket_pf_1 = kTwoPi52 * ket_sn1;
+    PhmdSimd k[100];
+    k[0] = PQy;
+    k[1] = PQx;
+    k[2] = sigma_k;
+    k[3] = k[0] * PQy;
+    k[4] = k[0] * PQx;
+    k[5] = k[1] * PQx;
+    k[6] = k[0] * sigma_k;
+    k[7] = k[1] * sigma_k;
+    k[8] = k[2] * sigma_k;
+    k[9] = k[2] * QCz;
+    k[10] = QCz * QCz;
+    k[11] = k[2] * QCx;
+    k[12] = QCx * QCz;
+    k[13] = QCx * QCx;
+    k[14] = k[3] * PQy;
+    k[15] = k[3] * PQx;
+    k[16] = k[4] * PQx;
+    k[17] = k[5] * PQx;
+    k[18] = k[3] * sigma_k;
+    k[19] = k[4] * sigma_k;
+    k[20] = k[5] * sigma_k;
+    k[21] = k[6] * sigma_k;
+    k[22] = k[7] * sigma_k;
+    k[23] = k[6] * QCz;
+    k[24] = k[7] * QCz;
+    k[25] = k[10] * PQy;
+    k[26] = k[10] * PQx;
+    k[27] = k[6] * QCx;
+    k[28] = k[7] * QCx;
+    k[29] = k[12] * PQy;
+    k[30] = k[12] * PQx;
+    k[31] = k[13] * PQy;
+    k[32] = k[13] * PQx;
+    k[33] = k[14] * sigma_k;
+    k[34] = k[15] * sigma_k;
+    k[35] = k[16] * sigma_k;
+    k[36] = k[17] * sigma_k;
+    k[37] = k[18] * sigma_k;
+    k[38] = k[19] * sigma_k;
+    k[39] = k[20] * sigma_k;
+    k[40] = k[18] * QCz;
+    k[41] = k[19] * QCz;
+    k[42] = k[20] * QCz;
+    k[43] = k[25] * PQy;
+    k[44] = k[25] * PQx;
+    k[45] = k[26] * PQx;
+    k[46] = k[18] * QCx;
+    k[47] = k[19] * QCx;
+    k[48] = k[20] * QCx;
+    k[49] = k[29] * PQy;
+    k[50] = k[29] * PQx;
+    k[51] = k[30] * PQx;
+    k[52] = k[31] * PQy;
+    k[53] = k[31] * PQx;
+    k[54] = k[32] * PQx;
+    k[55] = k[33] * sigma_k;
+    k[56] = k[34] * sigma_k;
+    k[57] = k[35] * sigma_k;
+    k[58] = k[36] * sigma_k;
+    k[59] = k[33] * QCz;
+    k[60] = k[34] * QCz;
+    k[61] = k[35] * QCz;
+    k[62] = k[36] * QCz;
+    k[63] = k[43] * PQy;
+    k[64] = k[43] * PQx;
+    k[65] = k[44] * PQx;
+    k[66] = k[45] * PQx;
+    k[67] = k[33] * QCx;
+    k[68] = k[34] * QCx;
+    k[69] = k[35] * QCx;
+    k[70] = k[36] * QCx;
+    k[71] = k[49] * PQy;
+    k[72] = k[49] * PQx;
+    k[73] = k[50] * PQx;
+    k[74] = k[51] * PQx;
+    k[75] = k[52] * PQy;
+    k[76] = k[52] * PQx;
+    k[77] = k[53] * PQx;
+    k[78] = k[54] * PQx;
+    k[79] = k[55] * PQy;
+    k[80] = k[55] * PQx;
+    k[81] = k[56] * PQx;
+    k[82] = k[57] * PQx;
+    k[83] = k[58] * PQx;
+    k[84] = k[59] * PQy;
+    k[85] = k[59] * PQx;
+    k[86] = k[60] * PQx;
+    k[87] = k[61] * PQx;
+    k[88] = k[62] * PQx;
+    k[89] = k[67] * PQy;
+    k[90] = k[67] * PQx;
+    k[91] = k[68] * PQx;
+    k[92] = k[69] * PQx;
+    k[93] = k[70] * PQx;
+    k[94] = k[79] * PQy;
+    k[95] = k[79] * PQx;
+    k[96] = k[80] * PQx;
+    k[97] = k[81] * PQx;
+    k[98] = k[82] * PQx;
+    k[99] = k[83] * PQx;
+    PhmdSimd h[76] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      stage1_bra_step_pair_3020_s2<double, PhmdSimd>(bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, core, h);
+    }
+    stage2_eri_pair_3020_s2<PhmdSimd, true>(h, k, out_0, out_1);
+}
+
+void compute_eri_pair_3020_s2_ph(
+    const PrimPairD* bra_prims_0, int n_bra_prim,
+    const PrimPairD* ket_prims_0, const PrimPairD* ket_prims_1, int n_ket_prim,
+    const PhRotation& ph,
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
+{
+    for (int i = 0; i < 60; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 10; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
+
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
+    const double PQy2 = PQy * PQy;
+
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out_0[60] = {};
+      PhmdSimd v_out_1[10] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_pair_3020_s2(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            rem >= 4 ? load_scale_norm_phmd4(ket_prims_1 + iket)
+                     : load_scale_norm_phmd_tail(ket_prims_1 + iket, rem),
+            bra_prims_0, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
+      }
+      hsum_phmd_to_scalar_add(v_out_0, 60, nullptr, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 10, nullptr, out_1);
+    }
+    for (; iket < n_ket_prim; ++iket) {
+      const auto& kp = ket_prims_0[iket];
+      const double eta      = kp.zeta;
+      const double inv_eta  = kp.inv_zeta;
+      const double sigma_k  = 0.5 * inv_eta;
+      const double w        = kp.exj_over_zeta;
+      const double QCx      = w * klx;
+      const double QCz      = w * klz;
+      const double Qx       = ikx + QCx;
+      const double Qz       = ikz + QCz;
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
+      const double ket_pf_0 = kTwoPi52 * ket_prims_0[iket].scale_norm_over_zeta;
+      const double ket_pf_1 = kTwoPi52 * ket_prims_1[iket].scale_norm_over_zeta;
+      double k[100];
+      k[0] = PQy;
+      k[1] = PQx;
+      k[2] = sigma_k;
+      k[3] = k[0] * PQy;
+      k[4] = k[0] * PQx;
+      k[5] = k[1] * PQx;
+      k[6] = k[0] * sigma_k;
+      k[7] = k[1] * sigma_k;
+      k[8] = k[2] * sigma_k;
+      k[9] = k[2] * QCz;
+      k[10] = QCz * QCz;
+      k[11] = k[2] * QCx;
+      k[12] = QCx * QCz;
+      k[13] = QCx * QCx;
+      k[14] = k[3] * PQy;
+      k[15] = k[3] * PQx;
+      k[16] = k[4] * PQx;
+      k[17] = k[5] * PQx;
+      k[18] = k[3] * sigma_k;
+      k[19] = k[4] * sigma_k;
+      k[20] = k[5] * sigma_k;
+      k[21] = k[6] * sigma_k;
+      k[22] = k[7] * sigma_k;
+      k[23] = k[6] * QCz;
+      k[24] = k[7] * QCz;
+      k[25] = k[10] * PQy;
+      k[26] = k[10] * PQx;
+      k[27] = k[6] * QCx;
+      k[28] = k[7] * QCx;
+      k[29] = k[12] * PQy;
+      k[30] = k[12] * PQx;
+      k[31] = k[13] * PQy;
+      k[32] = k[13] * PQx;
+      k[33] = k[14] * sigma_k;
+      k[34] = k[15] * sigma_k;
+      k[35] = k[16] * sigma_k;
+      k[36] = k[17] * sigma_k;
+      k[37] = k[18] * sigma_k;
+      k[38] = k[19] * sigma_k;
+      k[39] = k[20] * sigma_k;
+      k[40] = k[18] * QCz;
+      k[41] = k[19] * QCz;
+      k[42] = k[20] * QCz;
+      k[43] = k[25] * PQy;
+      k[44] = k[25] * PQx;
+      k[45] = k[26] * PQx;
+      k[46] = k[18] * QCx;
+      k[47] = k[19] * QCx;
+      k[48] = k[20] * QCx;
+      k[49] = k[29] * PQy;
+      k[50] = k[29] * PQx;
+      k[51] = k[30] * PQx;
+      k[52] = k[31] * PQy;
+      k[53] = k[31] * PQx;
+      k[54] = k[32] * PQx;
+      k[55] = k[33] * sigma_k;
+      k[56] = k[34] * sigma_k;
+      k[57] = k[35] * sigma_k;
+      k[58] = k[36] * sigma_k;
+      k[59] = k[33] * QCz;
+      k[60] = k[34] * QCz;
+      k[61] = k[35] * QCz;
+      k[62] = k[36] * QCz;
+      k[63] = k[43] * PQy;
+      k[64] = k[43] * PQx;
+      k[65] = k[44] * PQx;
+      k[66] = k[45] * PQx;
+      k[67] = k[33] * QCx;
+      k[68] = k[34] * QCx;
+      k[69] = k[35] * QCx;
+      k[70] = k[36] * QCx;
+      k[71] = k[49] * PQy;
+      k[72] = k[49] * PQx;
+      k[73] = k[50] * PQx;
+      k[74] = k[51] * PQx;
+      k[75] = k[52] * PQy;
+      k[76] = k[52] * PQx;
+      k[77] = k[53] * PQx;
+      k[78] = k[54] * PQx;
+      k[79] = k[55] * PQy;
+      k[80] = k[55] * PQx;
+      k[81] = k[56] * PQx;
+      k[82] = k[57] * PQx;
+      k[83] = k[58] * PQx;
+      k[84] = k[59] * PQy;
+      k[85] = k[59] * PQx;
+      k[86] = k[60] * PQx;
+      k[87] = k[61] * PQx;
+      k[88] = k[62] * PQx;
+      k[89] = k[67] * PQy;
+      k[90] = k[67] * PQx;
+      k[91] = k[68] * PQx;
+      k[92] = k[69] * PQx;
+      k[93] = k[70] * PQx;
+      k[94] = k[79] * PQy;
+      k[95] = k[79] * PQx;
+      k[96] = k[80] * PQx;
+      k[97] = k[81] * PQx;
+      k[98] = k[82] * PQx;
+      k[99] = k[83] * PQx;
+      double h[76] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[76] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          stage1_bra_step_pair_3020_s2<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, ph.core, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 76, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
+        stage1_bra_step_pair_3020_s2<double, double>(bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, ph.core, h);
+      }  // bra
+      stage2_eri_pair_3020_s2<double, false>(h, k, out_0, out_1);
+    }  // ket
+}
+
+// Batched (31|10) + (11|10) PH+MD pair kernel.
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_3110_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
+{
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[6];
+    boys_func_maybe_lr_t<Real>(T, rho, 5, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[6];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+      fac *= n2r; rF[5] = fac * F[5];
+    }
+    Real pqzp[6];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    pqzp[5] = pqzp[4] * PQz;
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b4 = PBz*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b;
+    const BraVal b6 = PBz*sigma_b*sigma_b*sigma_b;
+    const BraVal b7 = PAz*sigma_b;
+    const BraVal b8 = PAz*sigma_b*sigma_b;
+    const BraVal b9 = PAz*sigma_b*sigma_b*sigma_b;
+    const BraVal b10 = PAz*PBz;
+    const BraVal b11 = PAz*PBz*sigma_b;
+    const BraVal b12 = PAz*PBz*sigma_b*sigma_b;
+    const BraVal b13 = PAz*PAz*sigma_b;
+    const BraVal b14 = PAz*PAz*sigma_b*sigma_b;
+    const BraVal b15 = PAz*PAz*PBz*sigma_b;
+    const BraVal b16 = PAz*PAz*PAz*sigma_b;
+    const BraVal b17 = PAz*PAz*PAz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    h[0] += s0_00 * b1;
+    h[1] += s0_00 * b11;
+    h[2] += s0_00 * b13;
+    h[3] += s0_00 * b17;
+    h[4] += s0_10 * b1;
+    h[5] += s0_10 * b2;
+    h[6] += s0_10 * b5;
+    h[7] += s0_10 * b8;
+    h[8] += s0_10 * b11;
+    h[9] += s0_10 * b12;
+    h[10] += s0_10 * b13;
+    h[11] += s0_10 * b14;
+    h[12] += s0_10 * b15;
+    h[13] += s0_10 * b16;
+    h[14] += s0_10 * b17;
+    h[15] += s0_11 * b1;
+    h[16] += s0_11 * b5;
+    h[17] += s0_11 * b8;
+    h[18] += s0_11 * b11;
+    h[19] += s0_11 * b13;
+    h[20] += s0_11 * b15;
+    h[21] += s0_11 * b16;
+    h[22] += s0_11 * b17;
+    h[23] += s0_20 * b2;
+    h[24] += s0_20 * b3;
+    h[25] += s0_20 * b5;
+    h[26] += s0_20 * b6;
+    h[27] += s0_20 * b8;
+    h[28] += s0_20 * b9;
+    h[29] += s0_20 * b12;
+    h[30] += s0_20 * b14;
+    h[31] += s0_20 * b15;
+    h[32] += s0_20 * b16;
+    h[33] += s0_21 * b2;
+    h[34] += s0_21 * b5;
+    h[35] += s0_21 * b6;
+    h[36] += s0_21 * b8;
+    h[37] += s0_21 * b9;
+    h[38] += s0_21 * b12;
+    h[39] += s0_21 * b14;
+    h[40] += s0_21 * b15;
+    h[41] += s0_21 * b16;
+    h[42] += s0_22 * b2;
+    h[43] += s0_22 * b5;
+    h[44] += s0_22 * b8;
+    h[45] += s0_22 * b12;
+    h[46] += s0_22 * b14;
+    h[47] += s0_22 * b15;
+    h[48] += s0_22 * b16;
+    h[49] += s0_30 * b2;
+    h[50] += s0_30 * b3;
+    h[51] += s0_30 * b6;
+    h[52] += s0_30 * b9;
+    h[53] += s0_30 * b12;
+    h[54] += s0_30 * b14;
+    h[55] += s0_31 * b2;
+    h[56] += s0_31 * b3;
+    h[57] += s0_31 * b6;
+    h[58] += s0_31 * b9;
+    h[59] += s0_31 * b12;
+    h[60] += s0_31 * b14;
+    h[61] += s0_32 * b2;
+    h[62] += s0_32 * b3;
+    h[63] += s0_32 * b6;
+    h[64] += s0_32 * b9;
+    h[65] += s0_32 * b12;
+    h[66] += s0_32 * b14;
+    h[67] += s0_33 * b2;
+    h[68] += s0_33 * b6;
+    h[69] += s0_33 * b9;
+    h[70] += s0_33 * b12;
+    h[71] += s0_33 * b14;
+    h[72] += s0_40 * b3;
+    h[73] += s0_40 * b6;
+    h[74] += s0_40 * b9;
+    h[75] += s0_41 * b3;
+    h[76] += s0_41 * b6;
+    h[77] += s0_41 * b9;
+    h[78] += s0_42 * b3;
+    h[79] += s0_42 * b6;
+    h[80] += s0_42 * b9;
+    h[81] += s0_43 * b3;
+    h[82] += s0_43 * b6;
+    h[83] += s0_43 * b9;
+    h[84] += s0_44 * b3;
+    h[85] += s0_44 * b6;
+    h[86] += s0_44 * b9;
+    h[87] += s0_50 * b3;
+    h[88] += s0_51 * b3;
+    h[89] += s0_52 * b3;
+    h[90] += s0_53 * b3;
+    h[91] += s0_54 * b3;
+    h[92] += s0_55 * b3;
+    h[93] += s1_00 * b0;
+    h[94] += s1_00 * b10;
+    h[95] += s1_10 * b0;
+    h[96] += s1_10 * b1;
+    h[97] += s1_10 * b4;
+    h[98] += s1_10 * b7;
+    h[99] += s1_10 * b10;
+    h[100] += s1_11 * b0;
+    h[101] += s1_11 * b4;
+    h[102] += s1_11 * b7;
+    h[103] += s1_11 * b10;
+    h[104] += s1_20 * b1;
+    h[105] += s1_20 * b4;
+    h[106] += s1_20 * b7;
+    h[107] += s1_21 * b1;
+    h[108] += s1_21 * b4;
+    h[109] += s1_21 * b7;
+    h[110] += s1_22 * b1;
+    h[111] += s1_22 * b4;
+    h[112] += s1_22 * b7;
+    h[113] += s1_30 * b1;
+    h[114] += s1_31 * b1;
+    h[115] += s1_32 * b1;
+    h[116] += s1_33 * b1;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_3110_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[39];
+    hc[0] = h[50] + h[78];
+    hc[1] = h[23] + h[50];
+    hc[2] = h[7] + h[28];
+    hc[3] = h[52] + h[75];
+    hc[4] = h[55] + h[75];
+    hc[5] = h[30] + 2.0 * h[58];
+    hc[6] = h[36] + 3.0 * h[58];
+    hc[7] = h[52] + h[80];
+    hc[8] = h[55] + 3.0 * h[75];
+    hc[9] = 3.0 * h[56] + h[81];
+    hc[10] = h[4] + h[61];
+    hc[11] = h[27] + h[55];
+    hc[12] = h[51] + h[75];
+    hc[13] = h[29] + h[57];
+    hc[14] = h[0] + 2.0 * h[5];
+    hc[15] = h[10] + 2.0 * h[36];
+    hc[16] = h[72] + h[89];
+    hc[17] = h[57] + h[61];
+    hc[18] = h[6] + h[26];
+    hc[19] = h[8] + h[34];
+    hc[20] = h[104] + h[115];
+    hc[21] = h[15] + 4.0 * h[33];
+    hc[22] = h[17] + h[37];
+    hc[23] = h[30] + h[66];
+    hc[24] = h[38] + h[64];
+    hc[25] = 6.0 * h[78] + h[91];
+    hc[26] = hc[0] + hc[5];
+    hc[27] = hc[0] + hc[13];
+    hc[28] = h[64] + hc[2];
+    hc[29] = h[83] + hc[6];
+    hc[30] = h[24] + hc[14];
+    hc[31] = hc[10] + hc[15];
+    hc[32] = hc[10] + hc[19];
+    hc[33] = 3.0 * h[33] + hc[9];
+    hc[34] = h[59] + hc[7];
+    hc[35] = 3.0 * hc[1] + hc[25];
+    hc[36] = hc[2] + hc[24];
+    hc[37] = hc[3] + hc[11];
+    hc[38] = h[58] + hc[27];
+    Real hb[39];
+    hb[0] = h[1] + h[9] + h[16] + h[35] + h[42] + h[62] + hc[22] + hc[30];
+    hb[1] = h[2] + h[11] + h[42] + h[62] + 2.0 * hc[22] + hc[30];
+    hb[2] = 3.0 * h[0] + 3.0 * h[1] + 3.0 * h[2] + h[3] + 6.0 * h[5] + 3.0 * h[9] + 3.0 * h[11] + 3.0 * h[16] + 9.0 * h[17] + 3.0 * h[20] + h[21] + 3.0 * h[24] + 3.0 * h[35] + 9.0 * h[37] + 6.0 * h[42] + 3.0 * h[45] + 3.0 * h[46] + 6.0 * h[62] + h[68] + 3.0 * h[69] + h[84];
+    hb[3] = h[36] + hc[32];
+    hb[4] = 3.0 * h[4] + 3.0 * h[8] + 3.0 * h[10] + h[14] + 6.0 * h[23] + 3.0 * h[29] + 3.0 * h[30] + 3.0 * h[34] + 9.0 * h[36] + 3.0 * h[40] + h[41] + 3.0 * h[50] + 3.0 * h[57] + 9.0 * h[58] + 6.0 * h[61] + 3.0 * h[65] + 3.0 * h[66] + 6.0 * h[78] + h[82] + 3.0 * h[83] + h[91];
+    hb[5] = h[18] + h[43] + h[44] + h[63] + h[67] + hc[9] + hc[18] + hc[21] + hc[36];
+    hb[6] = h[12] + h[39] + h[63] + hc[18] + hc[33] + 2.0 * hc[36];
+    hb[7] = h[33] + h[56] + hc[18];
+    hb[8] = h[33] + h[56] + hc[2];
+    hb[9] = h[19] + h[39] + 2.0 * h[44] + h[67] + hc[9] + hc[21] + 2.0 * hc[28];
+    hb[10] = h[13] + 3.0 * h[39] + 3.0 * hc[28] + hc[33];
+    hb[11] = h[15] + 2.0 * h[33] + h[56];
+    hb[12] = h[23] + hc[38];
+    hb[13] = h[23] + hc[26];
+    hb[14] = h[23] + h[34] + hc[0] + hc[17];
+    hb[15] = h[23] + h[36] + h[58] + h[61] + hc[0];
+    hb[16] = 2.0 * h[29] + h[34] + h[40] + 2.0 * h[65] + h[82] + 3.0 * hc[17] + hc[23] + 2.0 * hc[29] + hc[35];
+    hb[17] = h[41] + 3.0 * h[61] + 3.0 * hc[23] + 3.0 * hc[29] + hc[35];
+    hb[18] = h[25] + 2.0 * h[27] + h[31] + h[51] + h[60] + h[79] + h[90] + 3.0 * hc[4] + 2.0 * hc[34];
+    hb[19] = h[25] + h[55];
+    hb[20] = h[32] + 3.0 * h[60] + 3.0 * h[80] + h[90] + 3.0 * hc[37];
+    hb[21] = h[49] + h[53] + h[76] + h[77] + hc[16];
+    hb[22] = h[49] + h[54] + 2.0 * h[77] + hc[16];
+    hb[23] = h[51] + h[79] + h[90] + hc[8] + hc[34];
+    hb[24] = h[60] + h[90] + 2.0 * hc[7] + hc[8];
+    hb[25] = h[76] + hc[16];
+    hb[26] = h[77] + hc[16];
+    hb[27] = h[73] + h[88];
+    hb[28] = h[74] + h[88];
+    hb[29] = h[93] + h[94] + h[96] + h[101] + h[102] + h[110];
+    hb[30] = h[93] + h[96];
+    hb[31] = h[95] + h[99] + h[108] + h[109] + hc[20];
+    hb[32] = h[97] + h[107];
+    hb[33] = h[98] + h[107];
+    hb[34] = h[100] + h[107];
+    hb[35] = h[108] + hc[20];
+    hb[36] = h[109] + hc[20];
+    hb[37] = h[105] + h[114];
+    hb[38] = h[106] + h[114];
+    Real kc[4];
+    kc[0] = 3.0 * k[4] - k[17];
+    kc[1] = 4.0 * k[4] - k[17];
+    kc[2] = k[18] + 3.0 * k[20];
+    kc[3] = 3.0 * k[19] + k[21];
+    Real kh[9];
+    kh[0] = k[0] - k[8];
+    kh[1] = k[3] - k[16];
+    kh[2] = k[4] - k[15];
+    kh[3] = 2.0 * k[4] - k[15];
+    kh[4] = k[9] + k[11];
+    kh[5] = k[9] + k[11] - k[27];
+    kh[6] = 3.0 * k[10] - k[26];
+    kh[7] = 3.0 * k[10] - k[28];
+    kh[8] = 6.0 * k[11] - k[29];
+    out_0[CompactOut ? 0 : 89] -= (3.0 * h[6] + 9.0 * h[7] + 3.0 * h[12] + h[13] + 3.0 * h[15] + 3.0 * h[18] + 3.0 * h[19] + h[22] + 3.0 * h[26] + 9.0 * h[28] + 18.0 * h[33] + 9.0 * h[38] + 9.0 * h[39] + 3.0 * h[43] + 9.0 * h[44] + 3.0 * h[47] + h[48] + 15.0 * h[56] + 6.0 * h[63] + 18.0 * h[64] + 6.0 * h[67] + 3.0 * h[70] + 3.0 * h[71] + 10.0 * h[81] + h[85] + 3.0 * h[86] + h[92]) * k[0] - hb[2] * k[1];
+    out_0[CompactOut ? 1 : 26] -= hb[5] * k[0] + hb[23] * k[11] - hb[0] * k[1] - hb[12] * k[14];
+    out_0[CompactOut ? 2 : 71] -= hb[5] * k[0] + hb[23] * k[9] - hb[0] * k[1] - hb[12] * k[12];
+    out_0[CompactOut ? 3 : 77] -= hb[9] * k[0] + hb[24] * k[9] - hb[1] * k[1] - hb[13] * k[12];
+    out_0[CompactOut ? 4 : 47] -= hb[9] * k[0] + hb[24] * k[11] - hb[1] * k[1] - hb[13] * k[14];
+    out_0[CompactOut ? 5 : 2] -= 3.0 * (hb[11] * k[0]) + 6.0 * (hc[4] * k[11]) + h[88] * k[34] - 3.0 * (hc[30] * k[1]) - 6.0 * (hc[1] * k[14]) - h[72] * k[39];
+    out_0[CompactOut ? 6 : 14] -= hb[11] * k[0] + h[88] * k[32] - hc[30] * k[1] - h[72] * k[37] + hc[4] * kh[4] - hc[1] * (k[12] + k[14]);
+    out_0[CompactOut ? 7 : 59] -= 3.0 * (hb[11] * k[0]) + 6.0 * (hc[4] * k[9]) + h[88] * k[30] - 3.0 * (hc[30] * k[1]) - 6.0 * (hc[1] * k[12]) - h[72] * k[35];
+    out_0[CompactOut ? 8 : 5] -= 3.0 * (hc[4] * k[10]) + h[88] * k[33] - 3.0 * (hc[1] * k[13]) - h[72] * k[38];
+    out_0[CompactOut ? 9 : 32] -= 3.0 * (hc[4] * k[10]) + h[88] * k[31] - 3.0 * (hc[1] * k[13]) - h[72] * k[36];
+    out_0[CompactOut ? 10 : 44] -= hb[23] * k[10] - hb[12] * k[13];
+    out_0[CompactOut ? 11 : 50] -= hb[24] * k[10] - hb[13] * k[13];
+    out_0[CompactOut ? 12 : 52] -= hb[18] * k[10];
+    out_0[CompactOut ? 13 : 78] -= hb[18] * k[10] - hb[6] * k[7];
+    out_0[CompactOut ? 14 : 51] -= hb[18] * k[11] + hb[6] * kh[0];
+    out_0[CompactOut ? 15 : 79] -= hb[6] * k[0] + hb[18] * k[9];
+    out_0[CompactOut ? 16 : 85] -= hb[10] * k[0] + hb[20] * k[9];
+    out_0[CompactOut ? 17 : 81] -= hb[20] * k[11] + hb[10] * kh[0];
+    out_0[CompactOut ? 18 : 84] -= hb[20] * k[10] - hb[10] * k[7];
+    out_0[CompactOut ? 19 : 82] -= hb[20] * k[10];
+    out_0[CompactOut ? 20 : 19] -= 3.0 * (hc[37] * k[10]) + hb[28] * k[33];
+    out_0[CompactOut ? 21 : 21] -= hc[11] * k[10] + hb[28] * k[33] - hb[8] * k[7] + hc[3] * kh[7];
+    out_0[CompactOut ? 22 : 66] -= 3.0 * (hc[11] * k[10]) + hb[28] * k[31] - 3.0 * (hb[8] * k[7]) + hc[3] * kh[6];
+    out_0[CompactOut ? 23 : 40] -= (3.0 * hc[3] + hc[11]) * k[10] + hb[28] * k[31];
+    out_0[CompactOut ? 24 : 67] -= 3.0 * (hb[8] * k[0]) + 3.0 * ((2.0 * hc[3] + hc[11]) * k[9]) + hb[28] * k[30];
+    out_0[CompactOut ? 25 : 22] -= hb[8] * k[0] + hc[11] * k[9] + hb[28] * k[32] + hc[3] * kh[4];
+    out_0[CompactOut ? 26 : 39] -= hc[11] * k[11] + hb[28] * k[32] + hb[8] * kh[0] + hc[3] * kh[5];
+    out_0[CompactOut ? 27 : 18] -= 3.0 * (hc[11] * k[11]) + hb[28] * k[34] + 3.0 * (hb[8] * kh[0]) + hc[3] * kh[8];
+    out_0[CompactOut ? 28 : 6] -= 3.0 * (hb[19] * k[11]) + hb[27] * k[34] + 3.0 * (hb[7] * kh[0]) + hc[12] * kh[8];
+    out_0[CompactOut ? 29 : 33] -= hb[19] * k[11] + hb[27] * k[32] + hb[7] * kh[0] + hc[12] * kh[5];
+    out_0[CompactOut ? 30 : 16] -= hb[7] * k[0] + hb[19] * k[9] + hb[27] * k[32] + hc[12] * kh[4];
+    out_0[CompactOut ? 31 : 61] -= 3.0 * (hb[7] * k[0]) + 3.0 * ((h[25] + h[55] + 2.0 * hc[12]) * k[9]) + hb[27] * k[30];
+    out_0[CompactOut ? 32 : 15] -= hb[19] * k[10] + hb[27] * k[33] - hb[7] * k[7] + hc[12] * kh[7];
+    out_0[CompactOut ? 33 : 60] -= 3.0 * (hb[19] * k[10]) + hb[27] * k[31] - 3.0 * (hb[7] * k[7]) + hc[12] * kh[6];
+    out_0[CompactOut ? 34 : 34] -= (h[25] + 3.0 * h[51] + hc[8]) * k[10] + hb[27] * k[31];
+    out_0[CompactOut ? 35 : 7] -= 3.0 * ((h[25] + h[51] + hc[4]) * k[10]) + hb[27] * k[33];
+    out_0[CompactOut ? 36 : 48] -= hb[22] * k[20] + hb[13] * kh[1];
+    out_0[CompactOut ? 37 : 49] -= hb[13] * k[4] + hb[22] * k[19];
+    out_0[CompactOut ? 38 : 43] -= hb[12] * k[4] + hb[21] * k[19];
+    out_0[CompactOut ? 39 : 42] -= hb[21] * k[20] + hb[12] * kh[1];
+    out_0[CompactOut ? 40 : 25] -= (2.0 * h[23] + h[36] + hc[32] + hc[38]) * k[3] + hb[21] * k[20];
+    out_0[CompactOut ? 41 : 70] -= (4.0 * h[23] + hc[6] + 3.0 * hc[27] + hc[32]) * k[3] + hb[21] * k[18];
+    out_0[CompactOut ? 42 : 58] -= 3.0 * ((h[4] + 6.0 * h[23] + 5.0 * h[50]) * k[3]) + 2.0 * ((3.0 * h[49] + 5.0 * h[72]) * k[18]) + h[87] * k[45];
+    out_0[CompactOut ? 43 : 1] -= 3.0 * ((h[4] + 2.0 * h[23] + h[50]) * k[3]) + 6.0 * ((h[49] + h[72]) * k[20]) + h[87] * k[49];
+    out_0[CompactOut ? 44 : 13] -= (h[4] + 4.0 * h[23] + 3.0 * h[50]) * k[3] + h[87] * k[47] + h[49] * (k[18] + k[20]) + h[72] * kc[2];
+    out_0[CompactOut ? 45 : 30] -= 3.0 * (h[49] * k[20]) + h[87] * k[47] + 3.0 * (hc[1] * kh[1]) - h[72] * (k[41] - kc[2]);
+    out_0[CompactOut ? 46 : 3] -= 3.0 * (h[49] * k[20]) + h[87] * k[49] + 3.0 * (hc[1] * kh[1]) + h[72] * (6.0 * k[20] - k[43]);
+    out_0[CompactOut ? 47 : 4] -= 3.0 * (hc[1] * k[4]) + 3.0 * (h[49] * k[19]) + h[87] * k[48] + h[72] * kc[3];
+    out_0[CompactOut ? 48 : 31] -= 3.0 * (hc[1] * k[4]) + 3.0 * ((h[49] + 2.0 * h[72]) * k[19]) + h[87] * k[46];
+    out_0[CompactOut ? 49 : 57] -= 3.0 * (h[4] * k[4]) + 6.0 * (h[49] * k[19]) + h[87] * k[46] - 3.0 * (hc[30] * k[2]) + 3.0 * (h[50] * (k[4] - 2.0 * k[15])) + 6.0 * (h[23] * kh[2]) + h[72] * (6.0 * k[19] - k[40]);
+    out_0[CompactOut ? 50 : 12] -= h[4] * k[4] + h[87] * k[48] - hc[30] * k[2] + h[49] * (k[19] + k[21]) - h[50] * (k[15] - kc[0]) - h[23] * (k[15] - kc[1]) - h[72] * (k[42] - kc[3]);
+    out_0[CompactOut ? 51 : 0] -= 3.0 * (h[4] * k[4]) + 6.0 * (h[49] * k[21]) + h[87] * k[50] - 3.0 * (hc[30] * k[2]) + 6.0 * (h[23] * kc[0]) + 3.0 * (h[50] * (5.0 * k[4] - 2.0 * k[17])) + h[72] * (10.0 * k[21] - k[44]);
+    out_0[CompactOut ? 52 : 24] -= hb[3] * k[4] + hb[21] * k[21] - hb[0] * k[2] + hc[38] * kc[0] + h[23] * kc[1];
+    out_0[CompactOut ? 53 : 69] -= hb[3] * k[4] + hb[21] * k[19] - hb[0] * k[2] + hc[38] * kh[2] + h[23] * kh[3];
+    out_0[CompactOut ? 54 : 75] -= hc[31] * k[4] + hb[22] * k[19] - hb[1] * k[2] + hc[26] * kh[2] + h[23] * kh[3];
+    out_0[CompactOut ? 55 : 45] -= hc[31] * k[4] + hb[22] * k[21] - hb[1] * k[2] + hc[26] * kc[0] + h[23] * kc[1];
+    out_0[CompactOut ? 56 : 46] -= (2.0 * h[23] + hc[26] + hc[31]) * k[3] + hb[22] * k[20];
+    out_0[CompactOut ? 57 : 76] -= (4.0 * h[23] + 3.0 * hc[26] + hc[31]) * k[3] + hb[22] * k[18];
+    out_0[CompactOut ? 58 : 68] -= 3.0 * (hb[15] * k[3]) + hb[26] * k[18] - 3.0 * (hb[8] * k[5]) - hc[3] * k[22];
+    out_0[CompactOut ? 59 : 23] -= hb[15] * k[3] + hb[26] * k[20] - hb[8] * k[5] - hc[3] * k[24];
+    out_0[CompactOut ? 60 : 20] -= 3.0 * (hb[15] * k[4]) + hb[26] * k[21] - 3.0 * (hb[8] * k[6]) - hc[3] * k[25];
+    out_0[CompactOut ? 61 : 41] -= hb[15] * k[4] + hb[26] * k[19] - hb[8] * k[6] - hc[3] * k[23];
+    out_0[CompactOut ? 62 : 35] -= hb[14] * k[4] + hb[25] * k[19] - hb[7] * k[6] - hc[12] * k[23];
+    out_0[CompactOut ? 63 : 8] -= 3.0 * (hb[14] * k[4]) + hb[25] * k[21] - 3.0 * (hb[7] * k[6]) - hc[12] * k[25];
+    out_0[CompactOut ? 64 : 62] -= 3.0 * (hb[14] * k[3]) + hb[25] * k[18] - 3.0 * (hb[7] * k[5]) - hc[12] * k[22];
+    out_0[CompactOut ? 65 : 17] -= hb[14] * k[3] + hb[25] * k[20] - hb[7] * k[5] - hc[12] * k[24];
+    out_0[CompactOut ? 66 : 86] -= hb[17] * k[3] - hb[10] * k[5];
+    out_0[CompactOut ? 67 : 83] -= hb[17] * k[4] - hb[10] * k[6];
+    out_0[CompactOut ? 68 : 53] -= hb[16] * k[4] - hb[6] * k[6];
+    out_0[CompactOut ? 69 : 80] -= hb[16] * k[3] - hb[6] * k[5];
+    out_0[CompactOut ? 70 : 88] -= hb[4] * k[3];
+    out_0[CompactOut ? 71 : 87] -= hb[4] * k[4] - hb[2] * k[2];
+    out_1[CompactOut ? 0 : 0] -= h[95] * k[4] + h[113] * k[21] - hb[30] * k[2] + h[104] * kc[0];
+    out_1[CompactOut ? 1 : 1] -= (h[95] + h[104]) * k[3] + h[113] * k[20];
+    out_1[CompactOut ? 2 : 2] -= hb[34] * k[0] + h[114] * k[11] - hb[30] * k[1] - h[104] * k[14];
+    out_1[CompactOut ? 3 : 3] -= h[113] * k[20] + h[104] * kh[1];
+    out_1[CompactOut ? 4 : 4] -= h[104] * k[4] + h[113] * k[19];
+    out_1[CompactOut ? 5 : 5] -= h[114] * k[10] - h[104] * k[13];
+    out_1[CompactOut ? 6 : 6] -= hb[37] * k[11] + hb[32] * kh[0];
+    out_1[CompactOut ? 7 : 7] -= hb[37] * k[10];
+    out_1[CompactOut ? 8 : 8] -= hb[35] * k[4] - hb[32] * k[6];
+    out_1[CompactOut ? 9 : 12] -= h[95] * k[4] + h[113] * k[19] - hb[30] * k[2] + h[104] * kh[2];
+    out_1[CompactOut ? 10 : 13] -= (h[95] + 3.0 * h[104]) * k[3] + h[113] * k[18];
+    out_1[CompactOut ? 11 : 14] -= hb[34] * k[0] + h[114] * k[9] - hb[30] * k[1] - h[104] * k[12];
+    out_1[CompactOut ? 12 : 15] -= hb[37] * k[10] - hb[32] * k[7];
+    out_1[CompactOut ? 13 : 16] -= hb[32] * k[0] + hb[37] * k[9];
+    out_1[CompactOut ? 14 : 17] -= hb[35] * k[3] - hb[32] * k[5];
+    out_1[CompactOut ? 15 : 18] -= hb[38] * k[11] + hb[33] * kh[0];
+    out_1[CompactOut ? 16 : 19] -= hb[38] * k[10];
+    out_1[CompactOut ? 17 : 20] -= hb[36] * k[4] - hb[33] * k[6];
+    out_1[CompactOut ? 18 : 21] -= hb[38] * k[10] - hb[33] * k[7];
+    out_1[CompactOut ? 19 : 22] -= hb[33] * k[0] + hb[38] * k[9];
+    out_1[CompactOut ? 20 : 23] -= hb[36] * k[3] - hb[33] * k[5];
+    out_1[CompactOut ? 21 : 24] -= hb[31] * k[4] - hb[29] * k[2];
+    out_1[CompactOut ? 22 : 25] -= hb[31] * k[3];
+    out_1[CompactOut ? 23 : 26] -= (h[97] + h[98] + h[100] + h[103] + 3.0 * h[107] + h[111] + h[112] + h[116]) * k[0] - hb[29] * k[1];
+}
+
+static inline void eval_ket_simd_pair_3110_s0(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    const PhmdCoreParams& core,
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
+{
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd inv_eta  = kp.inv_zeta;
+    const PhmdSimd sigma_k  = 0.5 * inv_eta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k[51];
+    k[0] = sigma_k;
+    k[1] = QCz;
+    k[2] = QCx;
+    k[3] = k[0] * PQy;
+    k[4] = k[0] * PQx;
+    k[5] = k[1] * PQy;
+    k[6] = k[1] * PQx;
+    k[7] = k[2] * PQy;
+    k[8] = k[2] * PQx;
+    k[9] = k[3] * PQy;
+    k[10] = k[3] * PQx;
+    k[11] = k[4] * PQx;
+    k[12] = k[5] * PQy;
+    k[13] = k[5] * PQx;
+    k[14] = k[6] * PQx;
+    k[15] = k[7] * PQy;
+    k[16] = k[7] * PQx;
+    k[17] = k[8] * PQx;
+    k[18] = k[9] * PQy;
+    k[19] = k[9] * PQx;
+    k[20] = k[10] * PQx;
+    k[21] = k[11] * PQx;
+    k[22] = k[12] * PQy;
+    k[23] = k[12] * PQx;
+    k[24] = k[13] * PQx;
+    k[25] = k[14] * PQx;
+    k[26] = k[15] * PQy;
+    k[27] = k[15] * PQx;
+    k[28] = k[16] * PQx;
+    k[29] = k[17] * PQx;
+    k[30] = k[18] * PQy;
+    k[31] = k[18] * PQx;
+    k[32] = k[19] * PQx;
+    k[33] = k[20] * PQx;
+    k[34] = k[21] * PQx;
+    k[35] = k[22] * PQy;
+    k[36] = k[22] * PQx;
+    k[37] = k[23] * PQx;
+    k[38] = k[24] * PQx;
+    k[39] = k[25] * PQx;
+    k[40] = k[26] * PQy;
+    k[41] = k[26] * PQx;
+    k[42] = k[27] * PQx;
+    k[43] = k[28] * PQx;
+    k[44] = k[29] * PQx;
+    k[45] = k[30] * PQy;
+    k[46] = k[30] * PQx;
+    k[47] = k[31] * PQx;
+    k[48] = k[32] * PQx;
+    k[49] = k[33] * PQx;
+    k[50] = k[34] * PQx;
+    PhmdSimd h[117] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      stage1_bra_step_pair_3110_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
+    }
+    stage2_eri_pair_3110_s0<PhmdSimd, true>(h, k, out_0, out_1);
+}
+
+void compute_eri_pair_3110_s0_ph(
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
+    const PhRotation& ph,
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
+{
+    for (int i = 0; i < 90; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 27; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
+
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
+    const double PQy2 = PQy * PQy;
+
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out_0[72] = {};
+      PhmdSimd v_out_1[24] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_pair_3110_s0(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
+      }
+      static constexpr int kRepMap_0[72] = {89, 26, 71, 77, 47, 2, 14, 59, 5, 32, 44, 50, 52, 78, 51, 79, 85, 81, 84, 82, 19, 21, 66, 40, 67, 22, 39, 18, 6, 33, 16, 61, 15, 60, 34, 7, 48, 49, 43, 42, 25, 70, 58, 1, 13, 30, 3, 4, 31, 57, 12, 0, 24, 69, 75, 45, 46, 76, 68, 23, 20, 41, 35, 8, 62, 17, 86, 83, 53, 80, 88, 87};
+      hsum_phmd_to_scalar_add(v_out_0, 72, kRepMap_0, out_0);
+      static constexpr int kRepMap_1[24] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26};
+      hsum_phmd_to_scalar_add(v_out_1, 24, kRepMap_1, out_1);
+    }
+    for (; iket < n_ket_prim; ++iket) {
+      const auto& kp = ket_prims_0[iket];
+      const double eta      = kp.zeta;
+      const double inv_eta  = kp.inv_zeta;
+      const double sigma_k  = 0.5 * inv_eta;
+      const double w        = kp.exj_over_zeta;
+      const double QCx      = w * klx;
+      const double QCz      = w * klz;
+      const double Qx       = ikx + QCx;
+      const double Qz       = ikz + QCz;
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+      double k[51];
+      k[0] = sigma_k;
+      k[1] = QCz;
+      k[2] = QCx;
+      k[3] = k[0] * PQy;
+      k[4] = k[0] * PQx;
+      k[5] = k[1] * PQy;
+      k[6] = k[1] * PQx;
+      k[7] = k[2] * PQy;
+      k[8] = k[2] * PQx;
+      k[9] = k[3] * PQy;
+      k[10] = k[3] * PQx;
+      k[11] = k[4] * PQx;
+      k[12] = k[5] * PQy;
+      k[13] = k[5] * PQx;
+      k[14] = k[6] * PQx;
+      k[15] = k[7] * PQy;
+      k[16] = k[7] * PQx;
+      k[17] = k[8] * PQx;
+      k[18] = k[9] * PQy;
+      k[19] = k[9] * PQx;
+      k[20] = k[10] * PQx;
+      k[21] = k[11] * PQx;
+      k[22] = k[12] * PQy;
+      k[23] = k[12] * PQx;
+      k[24] = k[13] * PQx;
+      k[25] = k[14] * PQx;
+      k[26] = k[15] * PQy;
+      k[27] = k[15] * PQx;
+      k[28] = k[16] * PQx;
+      k[29] = k[17] * PQx;
+      k[30] = k[18] * PQy;
+      k[31] = k[18] * PQx;
+      k[32] = k[19] * PQx;
+      k[33] = k[20] * PQx;
+      k[34] = k[21] * PQx;
+      k[35] = k[22] * PQy;
+      k[36] = k[22] * PQx;
+      k[37] = k[23] * PQx;
+      k[38] = k[24] * PQx;
+      k[39] = k[25] * PQx;
+      k[40] = k[26] * PQy;
+      k[41] = k[26] * PQx;
+      k[42] = k[27] * PQx;
+      k[43] = k[28] * PQx;
+      k[44] = k[29] * PQx;
+      k[45] = k[30] * PQy;
+      k[46] = k[30] * PQx;
+      k[47] = k[31] * PQx;
+      k[48] = k[32] * PQx;
+      k[49] = k[33] * PQx;
+      k[50] = k[34] * PQx;
+      double h[117] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[117] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          stage1_bra_step_pair_3110_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 117, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
+        stage1_bra_step_pair_3110_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
+      }  // bra
+      stage2_eri_pair_3110_s0<double, false>(h, k, out_0, out_1);
+    }  // ket
+
+    out_0[9] = out_0[3];
+    out_0[10] = out_0[4];
+    out_0[11] = out_0[5];
+    out_0[27] = out_0[12];
+    out_0[28] = out_0[13];
+    out_0[29] = out_0[14];
+    out_0[36] = out_0[21];
+    out_0[37] = out_0[22];
+    out_0[38] = out_0[23];
+    out_0[54] = out_0[30];
+    out_0[55] = out_0[31];
+    out_0[56] = out_0[32];
+    out_0[63] = out_0[39];
+    out_0[64] = out_0[40];
+    out_0[65] = out_0[41];
+    out_0[72] = out_0[48];
+    out_0[73] = out_0[49];
+    out_0[74] = out_0[50];
+
+    out_1[9] = out_1[3];
+    out_1[10] = out_1[4];
+    out_1[11] = out_1[5];
+}
+
+// Batched (32|00) + (12|00) PH+MD pair kernel.
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_3200_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
+{
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[6];
+    boys_func_maybe_lr_t<Real>(T, rho, 5, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[6];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+      fac *= n2r; rF[5] = fac * F[5];
+    }
+    Real pqzp[6];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    pqzp[5] = pqzp[4] * PQz;
+    const BraVal b0 = sigma_b*sigma_b;
+    const BraVal b1 = sigma_b*sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = sigma_b*sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b4 = PBz*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b;
+    const BraVal b6 = PBz*sigma_b*sigma_b*sigma_b;
+    const BraVal b7 = PBz*sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b8 = PBz*PBz*sigma_b;
+    const BraVal b9 = PBz*PBz*sigma_b*sigma_b;
+    const BraVal b10 = PBz*PBz*sigma_b*sigma_b*sigma_b;
+    const BraVal b11 = PAz*sigma_b;
+    const BraVal b12 = PAz*sigma_b*sigma_b;
+    const BraVal b13 = PAz*sigma_b*sigma_b*sigma_b;
+    const BraVal b14 = PAz*sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b15 = PAz*PBz*sigma_b;
+    const BraVal b16 = PAz*PBz*sigma_b*sigma_b;
+    const BraVal b17 = PAz*PBz*sigma_b*sigma_b*sigma_b;
+    const BraVal b18 = PAz*PBz*PBz;
+    const BraVal b19 = PAz*PBz*PBz*sigma_b;
+    const BraVal b20 = PAz*PBz*PBz*sigma_b*sigma_b;
+    const BraVal b21 = PAz*PAz*sigma_b*sigma_b;
+    const BraVal b22 = PAz*PAz*sigma_b*sigma_b*sigma_b;
+    const BraVal b23 = PAz*PAz*PBz*sigma_b;
+    const BraVal b24 = PAz*PAz*PBz*sigma_b*sigma_b;
+    const BraVal b25 = PAz*PAz*PBz*PBz*sigma_b;
+    const BraVal b26 = PAz*PAz*PAz*sigma_b;
+    const BraVal b27 = PAz*PAz*PAz*sigma_b*sigma_b;
+    const BraVal b28 = PAz*PAz*PAz*PBz*sigma_b;
+    const BraVal b29 = PAz*PAz*PAz*PBz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    h[0] += s0_00 * b5;
+    h[1] += s0_00 * b12;
+    h[2] += s0_00 * b19;
+    h[3] += s0_00 * b23;
+    h[4] += s0_00 * b26;
+    h[5] += s0_00 * b29;
+    h[6] += s0_10 * b1;
+    h[7] += s0_10 * b6;
+    h[8] += s0_10 * b9;
+    h[9] += s0_10 * b13;
+    h[10] += s0_10 * b16;
+    h[11] += s0_10 * b20;
+    h[12] += s0_10 * b21;
+    h[13] += s0_10 * b24;
+    h[14] += s0_10 * b25;
+    h[15] += s0_10 * b27;
+    h[16] += s0_10 * b28;
+    h[17] += s0_11 * b1;
+    h[18] += s0_11 * b9;
+    h[19] += s0_11 * b16;
+    h[20] += s0_11 * b21;
+    h[21] += s0_11 * b25;
+    h[22] += s0_11 * b28;
+    h[23] += s0_20 * b2;
+    h[24] += s0_20 * b6;
+    h[25] += s0_20 * b7;
+    h[26] += s0_20 * b10;
+    h[27] += s0_20 * b13;
+    h[28] += s0_20 * b14;
+    h[29] += s0_20 * b17;
+    h[30] += s0_20 * b20;
+    h[31] += s0_20 * b22;
+    h[32] += s0_20 * b24;
+    h[33] += s0_20 * b27;
+    h[34] += s0_21 * b2;
+    h[35] += s0_21 * b6;
+    h[36] += s0_21 * b10;
+    h[37] += s0_21 * b13;
+    h[38] += s0_21 * b17;
+    h[39] += s0_21 * b20;
+    h[40] += s0_21 * b22;
+    h[41] += s0_21 * b24;
+    h[42] += s0_21 * b27;
+    h[43] += s0_22 * b6;
+    h[44] += s0_22 * b13;
+    h[45] += s0_22 * b20;
+    h[46] += s0_22 * b24;
+    h[47] += s0_22 * b27;
+    h[48] += s0_30 * b2;
+    h[49] += s0_30 * b3;
+    h[50] += s0_30 * b7;
+    h[51] += s0_30 * b10;
+    h[52] += s0_30 * b14;
+    h[53] += s0_30 * b17;
+    h[54] += s0_30 * b22;
+    h[55] += s0_31 * b2;
+    h[56] += s0_31 * b3;
+    h[57] += s0_31 * b7;
+    h[58] += s0_31 * b10;
+    h[59] += s0_31 * b14;
+    h[60] += s0_31 * b17;
+    h[61] += s0_31 * b22;
+    h[62] += s0_32 * b2;
+    h[63] += s0_32 * b7;
+    h[64] += s0_32 * b10;
+    h[65] += s0_32 * b14;
+    h[66] += s0_32 * b17;
+    h[67] += s0_32 * b22;
+    h[68] += s0_33 * b2;
+    h[69] += s0_33 * b10;
+    h[70] += s0_33 * b17;
+    h[71] += s0_33 * b22;
+    h[72] += s0_40 * b3;
+    h[73] += s0_40 * b7;
+    h[74] += s0_40 * b14;
+    h[75] += s0_41 * b3;
+    h[76] += s0_41 * b7;
+    h[77] += s0_41 * b14;
+    h[78] += s0_42 * b3;
+    h[79] += s0_42 * b7;
+    h[80] += s0_42 * b14;
+    h[81] += s0_43 * b3;
+    h[82] += s0_43 * b7;
+    h[83] += s0_43 * b14;
+    h[84] += s0_44 * b7;
+    h[85] += s0_44 * b14;
+    h[86] += s0_50 * b3;
+    h[87] += s0_51 * b3;
+    h[88] += s0_52 * b3;
+    h[89] += s0_53 * b3;
+    h[90] += s0_54 * b3;
+    h[91] += s0_55 * b3;
+    h[92] += s1_00 * b4;
+    h[93] += s1_00 * b11;
+    h[94] += s1_00 * b18;
+    h[95] += s1_10 * b0;
+    h[96] += s1_10 * b5;
+    h[97] += s1_10 * b8;
+    h[98] += s1_10 * b12;
+    h[99] += s1_10 * b15;
+    h[100] += s1_11 * b0;
+    h[101] += s1_11 * b8;
+    h[102] += s1_11 * b15;
+    h[103] += s1_20 * b1;
+    h[104] += s1_20 * b5;
+    h[105] += s1_20 * b12;
+    h[106] += s1_21 * b1;
+    h[107] += s1_21 * b5;
+    h[108] += s1_21 * b12;
+    h[109] += s1_22 * b5;
+    h[110] += s1_22 * b12;
+    h[111] += s1_30 * b1;
+    h[112] += s1_31 * b1;
+    h[113] += s1_32 * b1;
+    h[114] += s1_33 * b1;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_3200_s0(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[23];
+    hc[0] = h[55] + h[75];
+    hc[1] = h[6] + 2.0 * h[23];
+    hc[2] = h[27] + h[52];
+    hc[3] = h[17] + 2.0 * h[34];
+    hc[4] = h[48] + h[72];
+    hc[5] = h[24] + h[50];
+    hc[6] = h[100] + h[106];
+    hc[7] = h[49] + h[62];
+    hc[8] = h[95] + h[103];
+    hc[9] = h[1] + 2.0 * h[9];
+    hc[10] = h[28] + h[56];
+    hc[11] = h[35] + h[57];
+    hc[12] = h[37] + h[59];
+    hc[13] = 2.0 * h[60] + h[89];
+    hc[14] = h[92] + h[96];
+    hc[15] = h[80] + hc[2];
+    hc[16] = h[78] + hc[1];
+    hc[17] = h[88] + hc[4];
+    hc[18] = h[79] + hc[5];
+    hc[19] = 3.0 * hc[0] + hc[13];
+    hc[20] = hc[3] + hc[9];
+    hc[21] = hc[7] + hc[16];
+    hc[22] = hc[10] + hc[20];
+    Real hb[26];
+    hb[0] = h[0] + 2.0 * h[1] + h[3] + 2.0 * h[7] + 4.0 * h[9] + h[13] + 3.0 * h[17] + 2.0 * h[19] + h[20] + h[25] + 2.0 * h[28] + 6.0 * h[34] + 2.0 * h[38] + h[40] + h[43] + 2.0 * h[44] + 3.0 * h[56] + h[63] + 2.0 * h[65] + h[68] + h[81];
+    hb[1] = h[0] + 2.0 * h[7] + h[25] + h[56] + hc[3];
+    hb[2] = 2.0 * h[0] + h[1] + h[2] + 4.0 * h[7] + 2.0 * h[9] + h[11] + 3.0 * h[17] + h[18] + 2.0 * h[19] + 2.0 * h[25] + h[28] + 6.0 * h[34] + h[36] + 2.0 * h[38] + 2.0 * h[43] + h[44] + 3.0 * h[56] + 2.0 * h[63] + h[65] + h[68] + h[81];
+    hb[3] = h[4] + h[15] + 3.0 * h[20] + 3.0 * h[40] + 3.0 * h[44] + 3.0 * h[65] + h[68] + h[81] + 3.0 * hc[22];
+    hb[4] = h[8] + h[26] + 2.0 * hc[11] + hc[21];
+    hb[5] = h[10] + h[29] + hc[11] + hc[12] + hc[21];
+    hb[6] = h[12] + h[31] + 2.0 * hc[12] + hc[21];
+    hb[7] = h[49] + hc[1];
+    hb[8] = 3.0 * h[6] + h[8] + 4.0 * h[10] + h[12] + h[14] + 6.0 * h[23] + h[26] + 4.0 * h[29] + h[31] + 6.0 * h[35] + 6.0 * h[37] + 2.0 * h[39] + 2.0 * h[41] + 3.0 * h[49] + 6.0 * h[57] + 6.0 * h[59] + 6.0 * h[62] + h[64] + 4.0 * h[66] + h[67] + 6.0 * h[78] + 2.0 * h[82] + 2.0 * h[83] + h[90];
+    hb[9] = 3.0 * h[6] + 3.0 * h[10] + 3.0 * h[12] + h[16] + 6.0 * h[23] + 3.0 * h[29] + 3.0 * h[31] + 3.0 * h[35] + 9.0 * h[37] + 3.0 * h[41] + h[42] + 3.0 * h[49] + 3.0 * h[57] + 9.0 * h[59] + 6.0 * h[62] + 3.0 * h[66] + 3.0 * h[67] + 6.0 * h[78] + h[82] + 3.0 * h[83] + h[90];
+    hb[10] = h[32] + h[61] + 2.0 * hc[15] + hc[18] + hc[19];
+    hb[11] = hc[0] + hc[5];
+    hb[12] = h[30] + h[58] + hc[15] + 2.0 * hc[18] + hc[19];
+    hb[13] = hc[0] + hc[2];
+    hb[14] = h[33] + 3.0 * h[61] + h[89] + 3.0 * hc[0] + 3.0 * hc[15];
+    hb[15] = h[51] + 2.0 * h[76] + hc[17];
+    hb[16] = h[53] + h[76] + h[77] + hc[17];
+    hb[17] = h[54] + 2.0 * h[77] + hc[17];
+    hb[18] = h[73] + h[87];
+    hb[19] = h[74] + h[87];
+    hb[20] = hc[6] + hc[14];
+    hb[21] = h[93] + h[98] + hc[6];
+    hb[22] = h[97] + 2.0 * h[107] + h[113] + hc[8];
+    hb[23] = h[99] + h[107] + h[108] + h[113] + hc[8];
+    hb[24] = h[104] + h[112];
+    hb[25] = h[105] + h[112];
+    Real kh[1];
+    kh[0] = k[2] + k[4];
+    out_0[CompactOut ? 0 : 0] += 15.0 * (hb[7] * k[1]) + 10.0 * (hc[4] * k[8]) + h[86] * k[19];
+    out_0[CompactOut ? 1 : 1] += 3.0 * (hb[7] * k[0]) + 6.0 * (hc[4] * k[7]) + h[86] * k[18];
+    out_0[CompactOut ? 2 : 2] += 3.0 * hb[1] + 6.0 * (hb[11] * k[4]) + hb[18] * k[13];
+    out_0[CompactOut ? 3 : 3] += 3.0 * (hb[7] * k[1]) + h[86] * k[17] + hc[4] * (3.0 * k[6] + k[8]);
+    out_0[CompactOut ? 4 : 4] += 3.0 * (hb[11] * k[3]) + hb[18] * k[12];
+    out_0[CompactOut ? 5 : 5] += 3.0 * (hb[4] * k[1]) + hb[15] * k[8];
+    out_0[CompactOut ? 6 : 9] += 3.0 * (hb[7] * k[0]) + h[86] * k[16] + hc[4] * (k[5] + 3.0 * k[7]);
+    out_0[CompactOut ? 7 : 10] += hb[1] + hb[18] * k[11] + hb[11] * kh[0];
+    out_0[CompactOut ? 8 : 11] += hb[4] * k[0] + hb[15] * k[7];
+    out_0[CompactOut ? 9 : 12] += 3.0 * hc[22] + 6.0 * (hb[13] * k[4]) + hb[19] * k[13];
+    out_0[CompactOut ? 10 : 13] += 3.0 * (hb[13] * k[3]) + hb[19] * k[12];
+    out_0[CompactOut ? 11 : 14] += 3.0 * (hb[5] * k[1]) + hb[16] * k[8];
+    out_0[CompactOut ? 12 : 15] += hc[22] + hb[19] * k[11] + hb[13] * kh[0];
+    out_0[CompactOut ? 13 : 16] += hb[5] * k[0] + hb[16] * k[7];
+    out_0[CompactOut ? 14 : 17] += hb[2] + hb[12] * k[4];
+    out_0[CompactOut ? 15 : 21] += 3.0 * (hb[7] * k[1]) + 6.0 * (hc[4] * k[6]) + h[86] * k[15];
+    out_0[CompactOut ? 16 : 22] += 3.0 * (hb[11] * k[3]) + hb[18] * k[10];
+    out_0[CompactOut ? 17 : 23] += hb[4] * k[1] + hb[15] * k[6];
+    out_0[CompactOut ? 18 : 27] += 3.0 * (hb[13] * k[3]) + hb[19] * k[10];
+    out_0[CompactOut ? 19 : 28] += hb[5] * k[1] + hb[16] * k[6];
+    out_0[CompactOut ? 20 : 29] += hb[12] * k[3];
+    out_0[CompactOut ? 21 : 30] += 3.0 * (hb[6] * k[1]) + hb[17] * k[8];
+    out_0[CompactOut ? 22 : 31] += hb[6] * k[0] + hb[17] * k[7];
+    out_0[CompactOut ? 23 : 32] += hb[0] + hb[10] * k[4];
+    out_0[CompactOut ? 24 : 33] += hb[6] * k[1] + hb[17] * k[6];
+    out_0[CompactOut ? 25 : 34] += hb[10] * k[3];
+    out_0[CompactOut ? 26 : 35] += hb[8] * k[1];
+    out_0[CompactOut ? 27 : 39] += 15.0 * (hb[7] * k[0]) + 10.0 * (hc[4] * k[5]) + h[86] * k[14];
+    out_0[CompactOut ? 28 : 40] += 3.0 * hb[1] + 6.0 * (hb[11] * k[2]) + hb[18] * k[9];
+    out_0[CompactOut ? 29 : 41] += 3.0 * (hb[4] * k[0]) + hb[15] * k[5];
+    out_0[CompactOut ? 30 : 45] += 3.0 * hc[22] + 6.0 * (hb[13] * k[2]) + hb[19] * k[9];
+    out_0[CompactOut ? 31 : 46] += 3.0 * (hb[5] * k[0]) + hb[16] * k[5];
+    out_0[CompactOut ? 32 : 47] += hb[2] + hb[12] * k[2];
+    out_0[CompactOut ? 33 : 51] += 3.0 * (hb[6] * k[0]) + hb[17] * k[5];
+    out_0[CompactOut ? 34 : 52] += hb[0] + hb[10] * k[2];
+    out_0[CompactOut ? 35 : 53] += hb[8] * k[0];
+    out_0[CompactOut ? 36 : 54] += hb[3] + hb[14] * k[4];
+    out_0[CompactOut ? 37 : 55] += hb[14] * k[3];
+    out_0[CompactOut ? 38 : 56] += hb[9] * k[1];
+    out_0[CompactOut ? 39 : 57] += hb[3] + hb[14] * k[2];
+    out_0[CompactOut ? 40 : 58] += hb[9] * k[0];
+    out_0[CompactOut ? 41 : 59] += (6.0 * h[0] + 9.0 * h[1] + 3.0 * h[2] + 6.0 * h[3] + h[4] + h[5] + 12.0 * h[7] + 18.0 * h[9] + 3.0 * h[11] + 6.0 * h[13] + h[15] + 15.0 * h[17] + 3.0 * h[18] + 18.0 * h[19] + 9.0 * h[20] + 3.0 * h[21] + 2.0 * h[22] + 6.0 * h[25] + 9.0 * h[28] + 30.0 * h[34] + 3.0 * h[36] + 18.0 * h[38] + 9.0 * h[40] + 12.0 * h[43] + 18.0 * h[44] + 3.0 * h[45] + 6.0 * h[46] + h[47] + 15.0 * h[56] + 12.0 * h[63] + 18.0 * h[65] + 10.0 * h[68] + h[69] + 6.0 * h[70] + 3.0 * h[71] + 10.0 * h[81] + 2.0 * h[84] + 3.0 * h[85] + h[91]);
+    out_1[CompactOut ? 0 : 0] += 3.0 * (hc[8] * k[1]) + h[111] * k[8];
+    out_1[CompactOut ? 1 : 1] += hc[8] * k[0] + h[111] * k[7];
+    out_1[CompactOut ? 2 : 2] += hb[20] + hb[24] * k[4];
+    out_1[CompactOut ? 3 : 3] += hc[8] * k[1] + h[111] * k[6];
+    out_1[CompactOut ? 4 : 4] += hb[24] * k[3];
+    out_1[CompactOut ? 5 : 5] += hb[22] * k[1];
+    out_1[CompactOut ? 6 : 9] += 3.0 * (hc[8] * k[0]) + h[111] * k[5];
+    out_1[CompactOut ? 7 : 10] += hb[20] + hb[24] * k[2];
+    out_1[CompactOut ? 8 : 11] += hb[22] * k[0];
+    out_1[CompactOut ? 9 : 12] += hb[21] + hb[25] * k[4];
+    out_1[CompactOut ? 10 : 13] += hb[25] * k[3];
+    out_1[CompactOut ? 11 : 14] += hb[23] * k[1];
+    out_1[CompactOut ? 12 : 15] += hb[21] + hb[25] * k[2];
+    out_1[CompactOut ? 13 : 16] += hb[23] * k[0];
+    out_1[CompactOut ? 14 : 17] += (h[93] + h[94] + h[98] + h[101] + 2.0 * h[102] + 2.0 * h[109] + h[110] + h[114] + 3.0 * hc[6] + 2.0 * hc[14]);
+}
+
+static inline void eval_ket_simd_pair_3200_s0(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    const PhmdCoreParams& core,
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
+{
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k[20];
+    k[0] = PQy;
+    k[1] = PQx;
+    k[2] = k[0] * PQy;
+    k[3] = k[0] * PQx;
+    k[4] = k[1] * PQx;
+    k[5] = k[2] * PQy;
+    k[6] = k[2] * PQx;
+    k[7] = k[3] * PQx;
+    k[8] = k[4] * PQx;
+    k[9] = k[5] * PQy;
+    k[10] = k[5] * PQx;
+    k[11] = k[6] * PQx;
+    k[12] = k[7] * PQx;
+    k[13] = k[8] * PQx;
+    k[14] = k[9] * PQy;
+    k[15] = k[9] * PQx;
+    k[16] = k[10] * PQx;
+    k[17] = k[11] * PQx;
+    k[18] = k[12] * PQx;
+    k[19] = k[13] * PQx;
+    PhmdSimd h[115] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      stage1_bra_step_pair_3200_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
+    }
+    stage2_eri_pair_3200_s0<PhmdSimd, true>(h, k, out_0, out_1);
+}
+
+void compute_eri_pair_3200_s0_ph(
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
+    const PhRotation& ph,
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
+{
+    for (int i = 0; i < 60; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 18; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
+
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
+    const double PQy2 = PQy * PQy;
+
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out_0[42] = {};
+      PhmdSimd v_out_1[15] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_pair_3200_s0(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
+      }
+      static constexpr int kRepMap_0[42] = {0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 22, 23, 27, 28, 29, 30, 31, 32, 33, 34, 35, 39, 40, 41, 45, 46, 47, 51, 52, 53, 54, 55, 56, 57, 58, 59};
+      hsum_phmd_to_scalar_add(v_out_0, 42, kRepMap_0, out_0);
+      static constexpr int kRepMap_1[15] = {0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17};
+      hsum_phmd_to_scalar_add(v_out_1, 15, kRepMap_1, out_1);
+    }
+    for (; iket < n_ket_prim; ++iket) {
+      const auto& kp = ket_prims_0[iket];
+      const double eta      = kp.zeta;
+      const double w        = kp.exj_over_zeta;
+      const double QCx      = w * klx;
+      const double QCz      = w * klz;
+      const double Qx       = ikx + QCx;
+      const double Qz       = ikz + QCz;
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+      double k[20];
+      k[0] = PQy;
+      k[1] = PQx;
+      k[2] = k[0] * PQy;
+      k[3] = k[0] * PQx;
+      k[4] = k[1] * PQx;
+      k[5] = k[2] * PQy;
+      k[6] = k[2] * PQx;
+      k[7] = k[3] * PQx;
+      k[8] = k[4] * PQx;
+      k[9] = k[5] * PQy;
+      k[10] = k[5] * PQx;
+      k[11] = k[6] * PQx;
+      k[12] = k[7] * PQx;
+      k[13] = k[8] * PQx;
+      k[14] = k[9] * PQy;
+      k[15] = k[9] * PQx;
+      k[16] = k[10] * PQx;
+      k[17] = k[11] * PQx;
+      k[18] = k[12] * PQx;
+      k[19] = k[13] * PQx;
+      double h[115] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[115] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          stage1_bra_step_pair_3200_s0<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 115, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
+        stage1_bra_step_pair_3200_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
+      }  // bra
+      stage2_eri_pair_3200_s0<double, false>(h, k, out_0, out_1);
+    }  // ket
+
+    out_0[6] = out_0[1];
+    out_0[7] = out_0[3];
+    out_0[8] = out_0[4];
+    out_0[18] = out_0[3];
+    out_0[19] = out_0[9];
+    out_0[20] = out_0[10];
+    out_0[24] = out_0[13];
+    out_0[25] = out_0[15];
+    out_0[26] = out_0[16];
+    out_0[36] = out_0[9];
+    out_0[37] = out_0[21];
+    out_0[38] = out_0[22];
+    out_0[42] = out_0[15];
+    out_0[43] = out_0[27];
+    out_0[44] = out_0[28];
+    out_0[48] = out_0[31];
+    out_0[49] = out_0[33];
+    out_0[50] = out_0[34];
+
+    out_1[6] = out_1[1];
+    out_1[7] = out_1[3];
+    out_1[8] = out_1[4];
+}
+
+// Batched (32|00) + (30|00) PH+MD pair kernel.
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_3200_s1(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
+{
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[6];
+    boys_func_maybe_lr_t<Real>(T, rho, 5, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[6];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho; Real fac = n2r;
+      rF[1] = fac * F[1];
+      fac *= n2r; rF[2] = fac * F[2];
+      fac *= n2r; rF[3] = fac * F[3];
+      fac *= n2r; rF[4] = fac * F[4];
+      fac *= n2r; rF[5] = fac * F[5];
+    }
+    Real pqzp[6];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * PQz;
+    pqzp[3] = pqzp[2] * PQz;
+    pqzp[4] = pqzp[3] * PQz;
+    pqzp[5] = pqzp[4] * PQz;
+    const BraVal b0 = sigma_b*sigma_b;
+    const BraVal b1 = sigma_b*sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = sigma_b*sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b4 = PBz*sigma_b*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b*sigma_b;
+    const BraVal b6 = PBz*sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b7 = PBz*PBz*sigma_b*sigma_b;
+    const BraVal b8 = PBz*PBz*sigma_b*sigma_b*sigma_b;
+    const BraVal b9 = PAz*sigma_b;
+    const BraVal b10 = PAz*sigma_b*sigma_b;
+    const BraVal b11 = PAz*sigma_b*sigma_b*sigma_b;
+    const BraVal b12 = PAz*sigma_b*sigma_b*sigma_b*sigma_b;
+    const BraVal b13 = PAz*PBz*sigma_b*sigma_b;
+    const BraVal b14 = PAz*PBz*sigma_b*sigma_b*sigma_b;
+    const BraVal b15 = PAz*PBz*PBz*sigma_b;
+    const BraVal b16 = PAz*PBz*PBz*sigma_b*sigma_b;
+    const BraVal b17 = PAz*PAz*sigma_b;
+    const BraVal b18 = PAz*PAz*sigma_b*sigma_b;
+    const BraVal b19 = PAz*PAz*sigma_b*sigma_b*sigma_b;
+    const BraVal b20 = PAz*PAz*PBz*sigma_b;
+    const BraVal b21 = PAz*PAz*PBz*sigma_b*sigma_b;
+    const BraVal b22 = PAz*PAz*PBz*PBz*sigma_b;
+    const BraVal b23 = PAz*PAz*PAz;
+    const BraVal b24 = PAz*PAz*PAz*sigma_b;
+    const BraVal b25 = PAz*PAz*PAz*sigma_b*sigma_b;
+    const BraVal b26 = PAz*PAz*PAz*PBz*sigma_b;
+    const BraVal b27 = PAz*PAz*PAz*PBz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    h[0] += s0_00 * b4;
+    h[1] += s0_00 * b10;
+    h[2] += s0_00 * b15;
+    h[3] += s0_00 * b20;
+    h[4] += s0_00 * b24;
+    h[5] += s0_00 * b27;
+    h[6] += s0_10 * b1;
+    h[7] += s0_10 * b5;
+    h[8] += s0_10 * b7;
+    h[9] += s0_10 * b11;
+    h[10] += s0_10 * b13;
+    h[11] += s0_10 * b16;
+    h[12] += s0_10 * b18;
+    h[13] += s0_10 * b21;
+    h[14] += s0_10 * b22;
+    h[15] += s0_10 * b25;
+    h[16] += s0_10 * b26;
+    h[17] += s0_11 * b1;
+    h[18] += s0_11 * b7;
+    h[19] += s0_11 * b13;
+    h[20] += s0_11 * b18;
+    h[21] += s0_11 * b22;
+    h[22] += s0_11 * b26;
+    h[23] += s0_20 * b2;
+    h[24] += s0_20 * b5;
+    h[25] += s0_20 * b6;
+    h[26] += s0_20 * b8;
+    h[27] += s0_20 * b11;
+    h[28] += s0_20 * b12;
+    h[29] += s0_20 * b14;
+    h[30] += s0_20 * b16;
+    h[31] += s0_20 * b19;
+    h[32] += s0_20 * b21;
+    h[33] += s0_20 * b25;
+    h[34] += s0_21 * b2;
+    h[35] += s0_21 * b5;
+    h[36] += s0_21 * b8;
+    h[37] += s0_21 * b11;
+    h[38] += s0_21 * b14;
+    h[39] += s0_21 * b16;
+    h[40] += s0_21 * b19;
+    h[41] += s0_21 * b21;
+    h[42] += s0_21 * b25;
+    h[43] += s0_22 * b5;
+    h[44] += s0_22 * b11;
+    h[45] += s0_22 * b16;
+    h[46] += s0_22 * b21;
+    h[47] += s0_22 * b25;
+    h[48] += s0_30 * b2;
+    h[49] += s0_30 * b3;
+    h[50] += s0_30 * b6;
+    h[51] += s0_30 * b8;
+    h[52] += s0_30 * b12;
+    h[53] += s0_30 * b14;
+    h[54] += s0_30 * b19;
+    h[55] += s0_31 * b2;
+    h[56] += s0_31 * b3;
+    h[57] += s0_31 * b6;
+    h[58] += s0_31 * b8;
+    h[59] += s0_31 * b12;
+    h[60] += s0_31 * b14;
+    h[61] += s0_31 * b19;
+    h[62] += s0_32 * b2;
+    h[63] += s0_32 * b6;
+    h[64] += s0_32 * b8;
+    h[65] += s0_32 * b12;
+    h[66] += s0_32 * b14;
+    h[67] += s0_32 * b19;
+    h[68] += s0_33 * b2;
+    h[69] += s0_33 * b8;
+    h[70] += s0_33 * b14;
+    h[71] += s0_33 * b19;
+    h[72] += s0_40 * b3;
+    h[73] += s0_40 * b6;
+    h[74] += s0_40 * b12;
+    h[75] += s0_41 * b3;
+    h[76] += s0_41 * b6;
+    h[77] += s0_41 * b12;
+    h[78] += s0_42 * b3;
+    h[79] += s0_42 * b6;
+    h[80] += s0_42 * b12;
+    h[81] += s0_43 * b3;
+    h[82] += s0_43 * b6;
+    h[83] += s0_43 * b12;
+    h[84] += s0_44 * b6;
+    h[85] += s0_44 * b12;
+    h[86] += s0_50 * b3;
+    h[87] += s0_51 * b3;
+    h[88] += s0_52 * b3;
+    h[89] += s0_53 * b3;
+    h[90] += s0_54 * b3;
+    h[91] += s0_55 * b3;
+    h[92] += s1_00 * b9;
+    h[93] += s1_00 * b23;
+    h[94] += s1_10 * b0;
+    h[95] += s1_10 * b10;
+    h[96] += s1_10 * b17;
+    h[97] += s1_11 * b0;
+    h[98] += s1_11 * b17;
+    h[99] += s1_20 * b1;
+    h[100] += s1_20 * b10;
+    h[101] += s1_21 * b1;
+    h[102] += s1_21 * b10;
+    h[103] += s1_22 * b10;
+    h[104] += s1_30 * b1;
+    h[105] += s1_31 * b1;
+    h[106] += s1_32 * b1;
+    h[107] += s1_33 * b1;
+}
+
+template <typename Real, bool CompactOut>
+static inline void stage2_eri_pair_3200_s1(
+    const Real* __restrict__ h,
+    const Real* __restrict__ k,
+    Real* __restrict__ out_0, Real* __restrict__ out_1)
+{
+    (void)h; (void)k; (void)out_0; (void)out_1;
+    Real hc[23];
+    hc[0] = h[55] + h[75];
+    hc[1] = h[6] + 2.0 * h[23];
+    hc[2] = h[27] + h[52];
+    hc[3] = h[17] + 2.0 * h[34];
+    hc[4] = h[48] + h[72];
+    hc[5] = h[24] + h[50];
+    hc[6] = h[49] + h[62];
+    hc[7] = h[1] + 2.0 * h[9];
+    hc[8] = h[28] + h[56];
+    hc[9] = h[35] + h[57];
+    hc[10] = h[37] + h[59];
+    hc[11] = 2.0 * h[60] + h[89];
+    hc[12] = h[92] + h[95];
+    hc[13] = h[97] + h[101];
+    hc[14] = h[80] + hc[2];
+    hc[15] = h[78] + hc[1];
+    hc[16] = h[88] + hc[4];
+    hc[17] = h[79] + hc[5];
+    hc[18] = 3.0 * hc[0] + hc[11];
+    hc[19] = hc[3] + hc[7];
+    hc[20] = hc[12] + hc[13];
+    hc[21] = hc[6] + hc[15];
+    hc[22] = hc[8] + hc[19];
+    Real hb[23];
+    hb[0] = h[0] + 2.0 * h[1] + h[3] + 2.0 * h[7] + 4.0 * h[9] + h[13] + 3.0 * h[17] + 2.0 * h[19] + h[20] + h[25] + 2.0 * h[28] + 6.0 * h[34] + 2.0 * h[38] + h[40] + h[43] + 2.0 * h[44] + 3.0 * h[56] + h[63] + 2.0 * h[65] + h[68] + h[81];
+    hb[1] = h[0] + 2.0 * h[7] + h[25] + h[56] + hc[3];
+    hb[2] = 2.0 * h[0] + h[1] + h[2] + 4.0 * h[7] + 2.0 * h[9] + h[11] + 3.0 * h[17] + h[18] + 2.0 * h[19] + 2.0 * h[25] + h[28] + 6.0 * h[34] + h[36] + 2.0 * h[38] + 2.0 * h[43] + h[44] + 3.0 * h[56] + 2.0 * h[63] + h[65] + h[68] + h[81];
+    hb[3] = h[4] + h[15] + 3.0 * h[20] + 3.0 * h[40] + 3.0 * h[44] + 3.0 * h[65] + h[68] + h[81] + 3.0 * hc[22];
+    hb[4] = h[8] + h[26] + 2.0 * hc[9] + hc[21];
+    hb[5] = h[10] + h[29] + hc[9] + hc[10] + hc[21];
+    hb[6] = h[12] + h[31] + 2.0 * hc[10] + hc[21];
+    hb[7] = h[49] + hc[1];
+    hb[8] = 3.0 * h[6] + h[8] + 4.0 * h[10] + h[12] + h[14] + 6.0 * h[23] + h[26] + 4.0 * h[29] + h[31] + 6.0 * h[35] + 6.0 * h[37] + 2.0 * h[39] + 2.0 * h[41] + 3.0 * h[49] + 6.0 * h[57] + 6.0 * h[59] + 6.0 * h[62] + h[64] + 4.0 * h[66] + h[67] + 6.0 * h[78] + 2.0 * h[82] + 2.0 * h[83] + h[90];
+    hb[9] = 3.0 * h[6] + 3.0 * h[10] + 3.0 * h[12] + h[16] + 6.0 * h[23] + 3.0 * h[29] + 3.0 * h[31] + 3.0 * h[35] + 9.0 * h[37] + 3.0 * h[41] + h[42] + 3.0 * h[49] + 3.0 * h[57] + 9.0 * h[59] + 6.0 * h[62] + 3.0 * h[66] + 3.0 * h[67] + 6.0 * h[78] + h[82] + 3.0 * h[83] + h[90];
+    hb[10] = h[32] + h[61] + 2.0 * hc[14] + hc[17] + hc[18];
+    hb[11] = hc[0] + hc[5];
+    hb[12] = h[30] + h[58] + hc[14] + 2.0 * hc[17] + hc[18];
+    hb[13] = hc[0] + hc[2];
+    hb[14] = h[33] + 3.0 * h[61] + h[89] + 3.0 * hc[0] + 3.0 * hc[14];
+    hb[15] = h[51] + 2.0 * h[76] + hc[16];
+    hb[16] = h[53] + h[76] + h[77] + hc[16];
+    hb[17] = h[54] + 2.0 * h[77] + hc[16];
+    hb[18] = h[73] + h[87];
+    hb[19] = h[74] + h[87];
+    hb[20] = h[94] + h[96] + h[99] + 2.0 * h[102] + h[106];
+    hb[21] = h[94] + h[99];
+    hb[22] = h[100] + h[105];
+    Real kh[1];
+    kh[0] = k[2] + k[4];
+    out_0[CompactOut ? 0 : 0] += 15.0 * (hb[7] * k[1]) + 10.0 * (hc[4] * k[8]) + h[86] * k[19];
+    out_0[CompactOut ? 1 : 1] += 3.0 * (hb[7] * k[0]) + 6.0 * (hc[4] * k[7]) + h[86] * k[18];
+    out_0[CompactOut ? 2 : 2] += 3.0 * hb[1] + 6.0 * (hb[11] * k[4]) + hb[18] * k[13];
+    out_0[CompactOut ? 3 : 3] += 3.0 * (hb[7] * k[1]) + h[86] * k[17] + hc[4] * (3.0 * k[6] + k[8]);
+    out_0[CompactOut ? 4 : 4] += 3.0 * (hb[11] * k[3]) + hb[18] * k[12];
+    out_0[CompactOut ? 5 : 5] += 3.0 * (hb[4] * k[1]) + hb[15] * k[8];
+    out_0[CompactOut ? 6 : 9] += 3.0 * (hb[7] * k[0]) + h[86] * k[16] + hc[4] * (k[5] + 3.0 * k[7]);
+    out_0[CompactOut ? 7 : 10] += hb[1] + hb[18] * k[11] + hb[11] * kh[0];
+    out_0[CompactOut ? 8 : 11] += hb[4] * k[0] + hb[15] * k[7];
+    out_0[CompactOut ? 9 : 12] += 3.0 * hc[22] + 6.0 * (hb[13] * k[4]) + hb[19] * k[13];
+    out_0[CompactOut ? 10 : 13] += 3.0 * (hb[13] * k[3]) + hb[19] * k[12];
+    out_0[CompactOut ? 11 : 14] += 3.0 * (hb[5] * k[1]) + hb[16] * k[8];
+    out_0[CompactOut ? 12 : 15] += hc[22] + hb[19] * k[11] + hb[13] * kh[0];
+    out_0[CompactOut ? 13 : 16] += hb[5] * k[0] + hb[16] * k[7];
+    out_0[CompactOut ? 14 : 17] += hb[2] + hb[12] * k[4];
+    out_0[CompactOut ? 15 : 21] += 3.0 * (hb[7] * k[1]) + 6.0 * (hc[4] * k[6]) + h[86] * k[15];
+    out_0[CompactOut ? 16 : 22] += 3.0 * (hb[11] * k[3]) + hb[18] * k[10];
+    out_0[CompactOut ? 17 : 23] += hb[4] * k[1] + hb[15] * k[6];
+    out_0[CompactOut ? 18 : 27] += 3.0 * (hb[13] * k[3]) + hb[19] * k[10];
+    out_0[CompactOut ? 19 : 28] += hb[5] * k[1] + hb[16] * k[6];
+    out_0[CompactOut ? 20 : 29] += hb[12] * k[3];
+    out_0[CompactOut ? 21 : 30] += 3.0 * (hb[6] * k[1]) + hb[17] * k[8];
+    out_0[CompactOut ? 22 : 31] += hb[6] * k[0] + hb[17] * k[7];
+    out_0[CompactOut ? 23 : 32] += hb[0] + hb[10] * k[4];
+    out_0[CompactOut ? 24 : 33] += hb[6] * k[1] + hb[17] * k[6];
+    out_0[CompactOut ? 25 : 34] += hb[10] * k[3];
+    out_0[CompactOut ? 26 : 35] += hb[8] * k[1];
+    out_0[CompactOut ? 27 : 39] += 15.0 * (hb[7] * k[0]) + 10.0 * (hc[4] * k[5]) + h[86] * k[14];
+    out_0[CompactOut ? 28 : 40] += 3.0 * hb[1] + 6.0 * (hb[11] * k[2]) + hb[18] * k[9];
+    out_0[CompactOut ? 29 : 41] += 3.0 * (hb[4] * k[0]) + hb[15] * k[5];
+    out_0[CompactOut ? 30 : 45] += 3.0 * hc[22] + 6.0 * (hb[13] * k[2]) + hb[19] * k[9];
+    out_0[CompactOut ? 31 : 46] += 3.0 * (hb[5] * k[0]) + hb[16] * k[5];
+    out_0[CompactOut ? 32 : 47] += hb[2] + hb[12] * k[2];
+    out_0[CompactOut ? 33 : 51] += 3.0 * (hb[6] * k[0]) + hb[17] * k[5];
+    out_0[CompactOut ? 34 : 52] += hb[0] + hb[10] * k[2];
+    out_0[CompactOut ? 35 : 53] += hb[8] * k[0];
+    out_0[CompactOut ? 36 : 54] += hb[3] + hb[14] * k[4];
+    out_0[CompactOut ? 37 : 55] += hb[14] * k[3];
+    out_0[CompactOut ? 38 : 56] += hb[9] * k[1];
+    out_0[CompactOut ? 39 : 57] += hb[3] + hb[14] * k[2];
+    out_0[CompactOut ? 40 : 58] += hb[9] * k[0];
+    out_0[CompactOut ? 41 : 59] += (6.0 * h[0] + 9.0 * h[1] + 3.0 * h[2] + 6.0 * h[3] + h[4] + h[5] + 12.0 * h[7] + 18.0 * h[9] + 3.0 * h[11] + 6.0 * h[13] + h[15] + 15.0 * h[17] + 3.0 * h[18] + 18.0 * h[19] + 9.0 * h[20] + 3.0 * h[21] + 2.0 * h[22] + 6.0 * h[25] + 9.0 * h[28] + 30.0 * h[34] + 3.0 * h[36] + 18.0 * h[38] + 9.0 * h[40] + 12.0 * h[43] + 18.0 * h[44] + 3.0 * h[45] + 6.0 * h[46] + h[47] + 15.0 * h[56] + 12.0 * h[63] + 18.0 * h[65] + 10.0 * h[68] + h[69] + 6.0 * h[70] + 3.0 * h[71] + 10.0 * h[81] + 2.0 * h[84] + 3.0 * h[85] + h[91]);
+    out_1[CompactOut ? 0 : 0] += 3.0 * (hb[21] * k[1]) + h[104] * k[8];
+    out_1[CompactOut ? 1 : 1] += hb[21] * k[0] + h[104] * k[7];
+    out_1[CompactOut ? 2 : 2] += hc[20] + hb[22] * k[4];
+    out_1[CompactOut ? 3 : 3] += hb[21] * k[1] + h[104] * k[6];
+    out_1[CompactOut ? 4 : 4] += hb[22] * k[3];
+    out_1[CompactOut ? 5 : 5] += hb[20] * k[1];
+    out_1[CompactOut ? 6 : 6] += 3.0 * (hb[21] * k[0]) + h[104] * k[5];
+    out_1[CompactOut ? 7 : 7] += hc[20] + hb[22] * k[2];
+    out_1[CompactOut ? 8 : 8] += hb[20] * k[0];
+    out_1[CompactOut ? 9 : 9] += (h[93] + 3.0 * h[98] + 3.0 * h[103] + h[107] + 3.0 * hc[20]);
+}
+
+static inline void eval_ket_simd_pair_3200_s1(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    const PhmdCoreParams& core,
+    PhmdSimd* __restrict__ out_0, PhmdSimd* __restrict__ out_1)
+{
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k[20];
+    k[0] = PQy;
+    k[1] = PQx;
+    k[2] = k[0] * PQy;
+    k[3] = k[0] * PQx;
+    k[4] = k[1] * PQx;
+    k[5] = k[2] * PQy;
+    k[6] = k[2] * PQx;
+    k[7] = k[3] * PQx;
+    k[8] = k[4] * PQx;
+    k[9] = k[5] * PQy;
+    k[10] = k[5] * PQx;
+    k[11] = k[6] * PQx;
+    k[12] = k[7] * PQx;
+    k[13] = k[8] * PQx;
+    k[14] = k[9] * PQy;
+    k[15] = k[9] * PQx;
+    k[16] = k[10] * PQx;
+    k[17] = k[11] * PQx;
+    k[18] = k[12] * PQx;
+    k[19] = k[13] * PQx;
+    PhmdSimd h[108] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      stage1_bra_step_pair_3200_s1<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
+    }
+    stage2_eri_pair_3200_s1<PhmdSimd, true>(h, k, out_0, out_1);
+}
+
+void compute_eri_pair_3200_s1_ph(
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
+    const PhRotation& ph,
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
+{
+    for (int i = 0; i < 60; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 10; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
+
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
+    const double PQy2 = PQy * PQy;
+
+    int iket = 0;
+    if (n_ket_prim >= 2) {
+      PhmdSimd v_out_0[42] = {};
+      PhmdSimd v_out_1[10] = {};
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket_simd_pair_3200_s1(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, v_out_0, v_out_1);
+      }
+      static constexpr int kRepMap_0[42] = {0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 22, 23, 27, 28, 29, 30, 31, 32, 33, 34, 35, 39, 40, 41, 45, 46, 47, 51, 52, 53, 54, 55, 56, 57, 58, 59};
+      hsum_phmd_to_scalar_add(v_out_0, 42, kRepMap_0, out_0);
+      hsum_phmd_to_scalar_add(v_out_1, 10, nullptr, out_1);
+    }
+    for (; iket < n_ket_prim; ++iket) {
+      const auto& kp = ket_prims_0[iket];
+      const double eta      = kp.zeta;
+      const double w        = kp.exj_over_zeta;
+      const double QCx      = w * klx;
+      const double QCz      = w * klz;
+      const double Qx       = ikx + QCx;
+      const double Qz       = ikz + QCz;
+      const double PQx      = -Qx;
+      const double PQxy2    = PQx * PQx + PQy2;
+      const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+      double k[20];
+      k[0] = PQy;
+      k[1] = PQx;
+      k[2] = k[0] * PQy;
+      k[3] = k[0] * PQx;
+      k[4] = k[1] * PQx;
+      k[5] = k[2] * PQy;
+      k[6] = k[2] * PQx;
+      k[7] = k[3] * PQx;
+      k[8] = k[4] * PQx;
+      k[9] = k[5] * PQy;
+      k[10] = k[5] * PQx;
+      k[11] = k[6] * PQx;
+      k[12] = k[7] * PQx;
+      k[13] = k[8] * PQx;
+      k[14] = k[9] * PQy;
+      k[15] = k[9] * PQx;
+      k[16] = k[10] * PQx;
+      k[17] = k[11] * PQx;
+      k[18] = k[12] * PQx;
+      k[19] = k[13] * PQx;
+      double h[108] = {};
+      int ibra = 0;
+      if (n_bra_prim >= 2) {
+        PhmdSimd vh[108] = {};
+        for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+          const int rem = n_bra_prim - ibra;
+          stage1_bra_step_pair_3200_s1<PhmdSimd, PhmdSimd>(
+              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);
+        }
+        hsum_phmd_to_scalar_add(vh, 108, nullptr, h);
+      }
+      for (; ibra < n_bra_prim; ++ibra) {
+        stage1_bra_step_pair_3200_s1<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);
+      }  // bra
+      stage2_eri_pair_3200_s1<double, false>(h, k, out_0, out_1);
+    }  // ket
+
+    out_0[6] = out_0[1];
+    out_0[7] = out_0[3];
+    out_0[8] = out_0[4];
+    out_0[18] = out_0[3];
+    out_0[19] = out_0[9];
+    out_0[20] = out_0[10];
+    out_0[24] = out_0[13];
+    out_0[25] = out_0[15];
+    out_0[26] = out_0[16];
+    out_0[36] = out_0[9];
+    out_0[37] = out_0[21];
+    out_0[38] = out_0[22];
+    out_0[42] = out_0[15];
+    out_0[43] = out_0[27];
+    out_0[44] = out_0[28];
+    out_0[48] = out_0[31];
+    out_0[49] = out_0[33];
+    out_0[50] = out_0[34];
+}
+
+// Batched (21|21) + (01|21) PH+MD pair kernel.
+template <typename BraVal, typename Real, typename BraPair, typename KetVal>
+PHMD_NOINLINE static void stage1_bra_step_pair_2121_s0(
+    const BraPair& bp, const BraVal& bra_sn1,
+    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,
+    const KetVal& ket_pf_0, double rij,
+    const PhmdCoreParams& core,
+    Real* __restrict__ h)
+{
+    const BraVal zeta     = bp.zeta;
+    const BraVal inv_zeta = bp.inv_zeta;
+    const BraVal sigma_b  = 0.5 * inv_zeta;
+    const BraVal PAz      = bp.exj_over_zeta * rij;
+    const BraVal PBz      = PAz - rij;
+    const Real ze         = zeta + eta;
+    const Real inv_ze     = 1.0 / ze;
+    const Real rho        = (zeta * eta) * inv_ze;
+    const Real inv_sqrtze = simd_sqrt(inv_ze);
+    const Real PQz        = PAz - Qz;
+    const Real T          = rho * (PQxy2 + PQz * PQz);
+    Real F[7];
+    boys_func_maybe_lr_t<Real>(T, rho, 6, F, core);
+    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;
+    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;
+    Real rF[7];
+    rF[0] = F[0];
+    { const Real n2r = -2.0 * rho;
+      Real npw[7];
+      npw[1] = n2r;
+      npw[2] = npw[1] * npw[1];
+      npw[3] = npw[2] * npw[1];
+      npw[4] = npw[2] * npw[2];
+      npw[5] = npw[4] * npw[1];
+      npw[6] = npw[4] * npw[2];
+      rF[1] = npw[1] * F[1];
+      rF[2] = npw[2] * F[2];
+      rF[3] = npw[3] * F[3];
+      rF[4] = npw[4] * F[4];
+      rF[5] = npw[5] * F[5];
+      rF[6] = npw[6] * F[6];
+    }
+    Real pqzp[7];
+    pqzp[0] = Real(1.0); pqzp[1] = PQz;
+    pqzp[2] = pqzp[1] * pqzp[1];
+    pqzp[3] = pqzp[2] * pqzp[1];
+    pqzp[4] = pqzp[2] * pqzp[2];
+    pqzp[5] = pqzp[4] * pqzp[1];
+    pqzp[6] = pqzp[4] * pqzp[2];
+    const BraVal b0 = sigma_b;
+    const BraVal b1 = sigma_b*sigma_b;
+    const BraVal b2 = sigma_b*sigma_b*sigma_b;
+    const BraVal b3 = PBz;
+    const BraVal b4 = PBz*sigma_b;
+    const BraVal b5 = PBz*sigma_b*sigma_b;
+    const BraVal b6 = PAz*sigma_b;
+    const BraVal b7 = PAz*sigma_b*sigma_b;
+    const BraVal b8 = PAz*PBz*sigma_b;
+    const BraVal b9 = PAz*PAz*sigma_b;
+    const BraVal b10 = PAz*PAz*PBz;
+    const Real s0_00 = pf_0 * F[0];
+    const Real s0_10 = pf_0 * rF[1];
+    const Real s0_11 = pf_0 * rF[1] * PQz;
+    const Real s0_20 = pf_0 * rF[2];
+    const Real s0_21 = pf_0 * rF[2] * PQz;
+    const Real s0_22 = pf_0 * rF[2] * pqzp[2];
+    const Real s0_30 = pf_0 * rF[3];
+    const Real s0_31 = pf_0 * rF[3] * PQz;
+    const Real s0_32 = pf_0 * rF[3] * pqzp[2];
+    const Real s0_33 = pf_0 * rF[3] * pqzp[3];
+    const Real s0_40 = pf_0 * rF[4];
+    const Real s0_41 = pf_0 * rF[4] * PQz;
+    const Real s0_42 = pf_0 * rF[4] * pqzp[2];
+    const Real s0_43 = pf_0 * rF[4] * pqzp[3];
+    const Real s0_44 = pf_0 * rF[4] * pqzp[4];
+    const Real s0_50 = pf_0 * rF[5];
+    const Real s0_51 = pf_0 * rF[5] * PQz;
+    const Real s0_52 = pf_0 * rF[5] * pqzp[2];
+    const Real s0_53 = pf_0 * rF[5] * pqzp[3];
+    const Real s0_54 = pf_0 * rF[5] * pqzp[4];
+    const Real s0_55 = pf_0 * rF[5] * pqzp[5];
+    const Real s0_60 = pf_0 * rF[6];
+    const Real s0_61 = pf_0 * rF[6] * PQz;
+    const Real s0_62 = pf_0 * rF[6] * pqzp[2];
+    const Real s0_63 = pf_0 * rF[6] * pqzp[3];
+    const Real s0_64 = pf_0 * rF[6] * pqzp[4];
+    const Real s0_65 = pf_0 * rF[6] * pqzp[5];
+    const Real s0_66 = pf_0 * rF[6] * pqzp[6];
+    const Real s1_00 = pf_1 * F[0];
+    const Real s1_10 = pf_1 * rF[1];
+    const Real s1_11 = pf_1 * rF[1] * PQz;
+    const Real s1_20 = pf_1 * rF[2];
+    const Real s1_21 = pf_1 * rF[2] * PQz;
+    const Real s1_22 = pf_1 * rF[2] * pqzp[2];
+    const Real s1_30 = pf_1 * rF[3];
+    const Real s1_31 = pf_1 * rF[3] * PQz;
+    const Real s1_32 = pf_1 * rF[3] * pqzp[2];
+    const Real s1_33 = pf_1 * rF[3] * pqzp[3];
+    const Real s1_40 = pf_1 * rF[4];
+    const Real s1_41 = pf_1 * rF[4] * PQz;
+    const Real s1_42 = pf_1 * rF[4] * pqzp[2];
+    const Real s1_43 = pf_1 * rF[4] * pqzp[3];
+    const Real s1_44 = pf_1 * rF[4] * pqzp[4];
+    h[0] += s0_00 * b4;
+    h[1] += s0_00 * b6;
+    h[2] += s0_00 * b10;
+    h[3] += s0_10 * b1;
+    h[4] += s0_10 * b4;
+    h[5] += s0_10 * b5;
+    h[6] += s0_10 * b6;
+    h[7] += s0_10 * b7;
+    h[8] += s0_10 * b8;
+    h[9] += s0_10 * b9;
+    h[10] += s0_10 * b10;
+    h[11] += s0_11 * b1;
+    h[12] += s0_11 * b4;
+    h[13] += s0_11 * b6;
+    h[14] += s0_11 * b8;
+    h[15] += s0_11 * b9;
+    h[16] += s0_11 * b10;
+    h[17] += s0_20 * b1;
+    h[18] += s0_20 * b2;
+    h[19] += s0_20 * b4;
+    h[20] += s0_20 * b5;
+    h[21] += s0_20 * b6;
+    h[22] += s0_20 * b7;
+    h[23] += s0_20 * b8;
+    h[24] += s0_20 * b9;
+    h[25] += s0_20 * b10;
+    h[26] += s0_21 * b1;
+    h[27] += s0_21 * b2;
+    h[28] += s0_21 * b4;
+    h[29] += s0_21 * b5;
+    h[30] += s0_21 * b6;
+    h[31] += s0_21 * b7;
+    h[32] += s0_21 * b8;
+    h[33] += s0_21 * b9;
+    h[34] += s0_21 * b10;
+    h[35] += s0_22 * b1;
+    h[36] += s0_22 * b4;
+    h[37] += s0_22 * b5;
+    h[38] += s0_22 * b6;
+    h[39] += s0_22 * b7;
+    h[40] += s0_22 * b8;
+    h[41] += s0_22 * b9;
+    h[42] += s0_22 * b10;
+    h[43] += s0_30 * b1;
+    h[44] += s0_30 * b2;
+    h[45] += s0_30 * b4;
+    h[46] += s0_30 * b5;
+    h[47] += s0_30 * b6;
+    h[48] += s0_30 * b7;
+    h[49] += s0_30 * b8;
+    h[50] += s0_30 * b9;
+    h[51] += s0_30 * b10;
+    h[52] += s0_31 * b1;
+    h[53] += s0_31 * b2;
+    h[54] += s0_31 * b4;
+    h[55] += s0_31 * b5;
+    h[56] += s0_31 * b6;
+    h[57] += s0_31 * b7;
+    h[58] += s0_31 * b8;
+    h[59] += s0_31 * b9;
+    h[60] += s0_31 * b10;
+    h[61] += s0_32 * b1;
+    h[62] += s0_32 * b2;
+    h[63] += s0_32 * b4;
+    h[64] += s0_32 * b5;
+    h[65] += s0_32 * b6;
+    h[66] += s0_32 * b7;
+    h[67] += s0_32 * b8;
+    h[68] += s0_32 * b9;
+    h[69] += s0_32 * b10;
+    h[70] += s0_33 * b1;
+    h[71] += s0_33 * b2;
+    h[72] += s0_33 * b4;
+    h[73] += s0_33 * b5;
+    h[74] += s0_33 * b6;
+    h[75] += s0_33 * b7;
+    h[76] += s0_33 * b8;
+    h[77] += s0_33 * b9;
+    h[78] += s0_33 * b10;
+    h[79] += s0_40 * b1;
+    h[80] += s0_40 * b2;
+    h[81] += s0_40 * b5;
+    h[82] += s0_40 * b7;
+    h[83] += s0_40 * b8;
+    h[84] += s0_40 * b9;
+    h[85] += s0_41 * b1;
+    h[86] += s0_41 * b2;
+    h[87] += s0_41 * b5;
+    h[88] += s0_41 * b7;
+    h[89] += s0_41 * b8;
+    h[90] += s0_41 * b9;
+    h[91] += s0_42 * b1;
+    h[92] += s0_42 * b2;
+    h[93] += s0_42 * b5;
+    h[94] += s0_42 * b7;
+    h[95] += s0_42 * b8;
+    h[96] += s0_42 * b9;
+    h[97] += s0_43 * b1;
+    h[98] += s0_43 * b2;
+    h[99] += s0_43 * b5;
+    h[100] += s0_43 * b7;
+    h[101] += s0_43 * b8;
+    h[102] += s0_43 * b9;
+    h[103] += s0_44 * b1;
+    h[104] += s0_44 * b2;
+    h[105] += s0_44 * b5;
+    h[106] += s0_44 * b7;
+    h[107] += s0_44 * b8;
+    h[108] += s0_44 * b9;
+    h[109] += s0_50 * b2;
+    h[110] += s0_50 * b5;
+    h[111] += s0_50 * b7;
+    h[112] += s0_51 * b2;
+    h[113] += s0_51 * b5;
+    h[114] += s0_51 * b7;
+    h[115] += s0_52 * b2;
+    h[116] += s0_52 * b5;
+    h[117] += s0_52 * b7;
+    h[118] += s0_53 * b2;
+    h[119] += s0_53 * b5;
+    h[120] += s0_53 * b7;
+    h[121] += s0_54 * b2;
+    h[122] += s0_54 * b5;
+    h[123] += s0_54 * b7;
+    h[124] += s0_55 * b2;
+    h[125] += s0_55 * b5;
+    h[126] += s0_55 * b7;
+    h[127] += s0_60 * b2;
+    h[128] += s0_61 * b2;
+    h[129] += s0_62 * b2;
+    h[130] += s0_63 * b2;
+    h[131] += s0_64 * b2;
+    h[132] += s0_65 * b2;
+    h[133] += s0_66 * b2;
+    h[134] += s1_00 * b3;
+    h[135] += s1_10 * b0;
+    h[136] += s1_10 * b3;
+    h[137] += s1_11 * b0;
+    h[138] += s1_11 * b3;
+    h[139] += s1_20 * b0;
+    h[140] += s1_20 * b3;
+    h[141] += s1_21 * b0;
+    h[142] += s1_21 * b3;
+    h[143] += s1_22 * b0;
+    h[144] += s1_22 * b3;
+    h[145] += s1_30 * b0;
+    h[146] += s1_30 * b3;
+    h[147] += s1_31 * b0;
+    h[148] += s1_31 * b3;
+    h[149] += s1_32 * b0;
+    h[150] += s1_32 * b3;
+    h[151] += s1_33 * b0;
+    h[152] += s1_33 * b3;
+    h[153] += s1_40 * b0;
+    h[154] += s1_41 * b0;
+    h[155] += s1_42 * b0;
+    h[156] += s1_43 * b0;
+    h[157] += s1_44 * b0;
+}
+
+alignas(64) static constexpr uint16_t kHybEdgeU_pair_2121_s0[1538] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 8, 6, 9, 10, 2, 3, 11, 12, 5, 6, 13, 4,
+    14, 7, 2, 3, 8, 6, 0, 1, 4, 5, 2, 3, 7, 6, 9, 10, 2, 3, 15, 12, 8, 6, 2, 3,
+    11, 12, 5, 6, 13, 4, 14, 7, 2, 3, 8, 6, 16, 17, 18, 19, 11, 12, 4, 5, 6, 13, 14, 7,
+    4, 5, 2, 3, 7, 6, 8, 2, 0, 1, 6, 3, 13, 11, 9, 10, 4, 5, 2, 3, 14, 12, 7, 6,
+    15, 12, 8, 6, 4, 5, 2, 3, 7, 6, 20, 17, 8, 15, 12, 6, 11, 12, 18, 19, 13, 14, 4, 5,
+    6, 7, 15, 12, 8, 6, 21, 22, 23, 24, 13, 4, 14, 7, 2, 3, 4, 5, 6, 7, 4, 2, 3, 5,
+    7, 6, 13, 11, 12, 4, 5, 6, 14, 7, 4, 2, 3, 5, 7, 6, 4, 5, 2, 7, 3, 6, 13, 4,
+    11, 5, 14, 12, 7, 6, 13, 4, 11, 12, 5, 6, 14, 7, 4, 5, 7, 6, 16, 18, 19, 11, 4, 13,
+    5, 6, 14, 7, 4, 5, 2, 7, 3, 6, 4, 2, 0, 1, 5, 3, 7, 6, 13, 11, 9, 10, 4, 5,
+    2, 3, 14, 12, 7, 6, 13, 4, 11, 5, 14, 12, 7, 6, 4, 5, 2, 3, 7, 6, 18, 16, 17, 4,
+    19, 13, 11, 12, 5, 6, 14, 7, 11, 18, 13, 19, 14, 4, 5, 6, 7, 13, 11, 12, 4, 14, 5, 6,
+    7, 21, 22, 23, 24, 13, 4, 14, 7, 25, 26, 27, 28, 29, 30, 31, 32, 25, 26, 33, 27, 28, 31, 34,
+    35, 27, 28, 36, 37, 38, 29, 30, 31, 39, 32, 33, 27, 28, 31, 25, 26, 29, 30, 27, 32, 28, 31, 34,
+    35, 27, 28, 40, 33, 38, 31, 27, 28, 36, 29, 37, 38, 30, 31, 39, 32, 27, 28, 33, 31, 41, 42, 43,
+    44, 37, 38, 29, 36, 45, 46, 47, 14, 39, 48, 49, 29, 30, 27, 32, 28, 31, 33, 27, 25, 26, 31, 28,
+    36, 37, 34, 35, 29, 30, 27, 28, 39, 38, 32, 31, 40, 33, 38, 31, 29, 30, 27, 28, 32, 31, 50, 42,
+    33, 40, 38, 47, 14, 37, 38, 43, 36, 44, 39, 29, 45, 46, 47, 14, 48, 49, 40, 38, 33, 47, 14, 51,
+    52, 53, 54, 36, 29, 55, 56, 49, 48, 3, 6, 7, 57, 3, 6, 12, 6, 14, 7, 57, 3, 6, 3, 6,
+    7, 58, 57, 12, 6, 12, 6, 14, 7, 57, 6, 19, 6, 14, 7, 3, 6, 7, 57, 59, 1, 6, 60, 10,
+    61, 3, 14, 7, 58, 57, 12, 6, 61, 3, 7, 62, 17, 57, 58, 12, 6, 19, 14, 6, 7, 58, 12, 57,
+    6, 22, 24, 14, 7, 28, 32, 31, 32, 28, 31, 38, 31, 39, 32, 32, 28, 31, 32, 31, 28, 39, 32, 38,
+    31, 38, 31, 39, 32, 32, 31, 44, 32, 47, 14, 39, 32, 31, 28, 32, 28, 26, 31, 39, 38, 35, 32, 31,
+    28, 39, 32, 38, 31, 32, 31, 28, 44, 42, 32, 39, 38, 47, 14, 44, 39, 32, 47, 14, 39, 38, 32, 47,
+    14, 52, 54, 39, 32, 63, 64, 65, 66, 67, 68, 69, 70, 63, 64, 71, 65, 66, 69, 72, 73, 65, 66, 74,
+    75, 76, 67, 68, 69, 77, 70, 71, 65, 66, 69, 63, 64, 67, 68, 65, 70, 66, 69, 72, 73, 65, 66, 78,
+    71, 76, 69, 65, 66, 74, 67, 75, 76, 68, 69, 77, 70, 65, 66, 71, 69, 79, 80, 81, 82, 75, 76, 67,
+    74, 83, 84, 77, 85, 67, 68, 65, 70, 66, 69, 71, 65, 63, 64, 69, 66, 74, 75, 72, 73, 67, 68, 65,
+    66, 77, 76, 70, 69, 78, 71, 76, 69, 67, 68, 65, 66, 70, 69, 86, 80, 71, 78, 76, 84, 75, 76, 81,
+    74, 82, 77, 67, 83, 84, 85, 78, 76, 71, 84, 87, 88, 89, 90, 74, 67, 91, 85, 66, 70, 69, 70, 66,
+    69, 76, 69, 77, 70, 70, 66, 69, 70, 69, 66, 77, 70, 76, 69, 76, 69, 77, 70, 70, 69, 82, 70, 84,
+    77, 70, 69, 66, 70, 66, 64, 69, 77, 76, 73, 70, 69, 66, 77, 70, 76, 69, 70, 69, 66, 82, 80, 70,
+    77, 76, 84, 82, 77, 70, 84, 77, 76, 70, 84, 88, 90, 77, 70, 92, 93, 94, 95, 92, 93, 95, 96, 93,
+    97, 95, 98, 94, 93, 95, 92, 94, 95, 93, 96, 93, 97, 95, 93, 97, 95, 98, 94, 93, 95, 99, 100, 97,
+    94, 101, 102, 56, 98, 94, 95, 93, 95, 93, 92, 98, 97, 96, 94, 95, 93, 97, 95, 94, 95, 93, 99, 95,
+    97, 97, 100, 98, 94, 101, 102, 56, 97, 95, 103, 104, 98, 94, 3, 7, 6, 3, 7, 6, 12, 6, 14, 7,
+    3, 7, 6, 3, 7, 6, 14, 12, 7, 6, 12, 6, 14, 7, 7, 6, 19, 6, 14, 7, 3, 7, 6, 105,
+    1, 7, 6, 106, 10, 107, 3, 14, 7, 14, 12, 7, 6, 107, 3, 7, 108, 17, 109, 12, 7, 6, 19, 14,
+    6, 7, 109, 12, 7, 6, 22, 24, 14, 7, 28, 32, 31, 110, 28, 31, 38, 31, 39, 32, 110, 28, 31, 28,
+    32, 31, 111, 110, 38, 31, 38, 31, 39, 32, 110, 31, 44, 47, 14, 39, 48, 49, 28, 32, 31, 110, 112, 26,
+    31, 113, 35, 114, 28, 39, 32, 111, 110, 38, 31, 114, 28, 32, 115, 42, 110, 111, 38, 47, 14, 44, 39, 47,
+    14, 48, 49, 111, 38, 110, 47, 14, 52, 54, 55, 56, 49, 48, 66, 70, 69, 116, 66, 69, 76, 69, 77, 70,
+    116, 66, 69, 66, 70, 69, 117, 116, 76, 69, 76, 69, 77, 70, 116, 69, 82, 84, 77, 85, 66, 70, 69, 116,
+    118, 64, 69, 119, 73, 120, 66, 77, 70, 117, 116, 76, 69, 120, 66, 70, 121, 80, 116, 117, 76, 84, 82, 77,
+    84, 85, 117, 76, 116, 84, 88, 90, 91, 85, 93, 94, 95, 94, 93, 95, 98, 97, 94, 95, 94, 93, 95, 94,
+    95, 93, 98, 94, 97, 95, 98, 94, 97, 95, 94, 95, 100, 94, 98, 56, 102, 101, 94, 95, 93, 94, 93, 92,
+    95, 98, 97, 96, 94, 95, 93, 98, 94, 97, 95, 94, 95, 93, 100, 99, 94, 98, 97, 101, 102, 56, 100, 98,
+    94, 56, 102, 101, 98, 97, 94, 101, 102, 56, 103, 104, 98, 94, 122, 123, 124, 125, 122, 123, 125, 126, 123, 127,
+    125, 128, 124, 123, 125, 122, 124, 125, 123, 126, 123, 127, 125, 123, 127, 125, 128, 124, 123, 125, 129, 130, 127, 124,
+    131, 132, 128, 124, 125, 123, 125, 123, 122, 128, 127, 126, 124, 125, 123, 127, 125, 124, 125, 123, 129, 125, 127, 127,
+    130, 128, 124, 131, 132, 127, 125, 133, 134, 128, 124, 123, 124, 125, 124, 123, 125, 128, 127, 124, 125, 124, 123, 125,
+    124, 125, 123, 128, 124, 127, 125, 128, 124, 127, 125, 124, 125, 130, 124, 128, 132, 131, 124, 125, 123, 124, 123, 122,
+    125, 128, 127, 126, 124, 125, 123, 128, 124, 127, 125, 124, 125, 123, 130, 129, 124, 128, 127, 131, 132, 130, 128, 124,
+    132, 131, 128, 127, 124, 131, 132, 133, 134, 128, 124, 135, 136, 137, 138, 135, 138, 136, 139, 136, 140, 141, 137, 138,
+    138, 136, 135, 137, 138, 136, 139, 136, 141, 138, 136, 140, 137, 141, 138, 136, 138, 142, 143, 141, 137, 140, 144, 145,
+    48, 146, 147, 137, 138, 136, 138, 136, 135, 140, 141, 139, 137, 138, 136, 141, 138, 137, 138, 136, 142, 138, 141, 141,
+    143, 140, 137, 144, 145, 48, 146, 147, 141, 138, 148, 149, 140, 137, 150, 151, 152, 153, 150, 151, 153, 154, 151, 155,
+    153, 156, 152, 151, 153, 150, 152, 153, 151, 154, 151, 155, 153, 151, 155, 153, 156, 152, 151, 153, 157, 158, 155, 152,
+    153, 156, 152, 153, 151, 153, 151, 150, 156, 155, 154, 152, 153, 151, 155, 153, 152, 153, 151, 157, 153, 155, 155, 158,
+    156, 152, 153, 155, 153, 159, 160, 156, 152, 151, 152, 153, 152, 151, 153, 156, 155, 152, 153, 152, 151, 153, 152, 153,
+    151, 156, 152, 155, 153, 156, 152, 155, 153, 152, 153, 158, 152, 156, 153, 152, 153, 151, 152, 151, 150, 153, 156, 155,
+    154, 152, 153, 151, 156, 152, 155, 153, 152, 153, 151, 158, 157, 152, 156, 155, 153, 158, 156, 152, 153, 156, 155, 152,
+    153, 159, 160, 156, 152, 161, 162, 163, 164, 161, 164, 162, 165, 162, 166, 167, 163, 164, 164, 162, 161, 163, 164, 162,
+    165, 162, 167, 164, 162, 166, 163, 167, 164, 162, 164, 168, 169, 167, 163, 166, 156, 170, 163, 164, 162, 164, 162, 161,
+    166, 167, 165, 163, 164, 162, 167, 164, 163, 164, 162, 168, 164, 167, 167, 169, 166, 163, 156, 170, 167, 164, 171, 172,
+    166, 163,
+};
+alignas(64) static constexpr uint16_t kHybEdgeV_pair_2121_s0[1538] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+    24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 0, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
+    71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
+    95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 78, 8, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+    117, 118, 119, 120, 121, 122, 84, 14, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+    139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162,
+    163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 78, 181, 182, 106, 183, 184,
+    185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208,
+    209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 196, 30, 230,
+    231, 232, 233, 234, 235, 236, 237, 238, 119, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253,
+    254, 204, 38, 255, 256, 257, 258, 259, 260, 14, 15, 261, 262, 263, 264, 265, 266, 38, 39, 141, 142, 143, 147, 60,
+    0, 267, 268, 135, 269, 270, 271, 272, 273, 274, 275, 169, 171, 172, 175, 85, 86, 276, 277, 163, 278, 166, 279, 78,
+    8, 280, 281, 181, 282, 182, 283, 109, 110, 149, 284, 285, 286, 287, 288, 289, 290, 119, 120, 291, 292, 84, 14, 161,
+    293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 217, 307, 220, 308, 203, 204, 205, 206, 309, 212,
+    195, 229, 196, 30, 310, 311, 312, 313, 314, 231, 315, 316, 239, 240, 241, 242, 317, 247, 248, 249, 318, 251, 204, 38,
+    319, 320, 321, 322, 323, 100, 46, 215, 216, 324, 325, 326, 327, 328, 329, 330, 331, 332, 224, 56, 333, 334, 335, 229,
+    60, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 12, 347, 348, 349, 350, 351, 352, 28, 353, 354, 355, 356,
+    357, 42, 44, 358, 359, 360, 361, 362, 363, 58, 364, 34, 365, 366, 367, 368, 369, 370, 77, 79, 371, 372, 85, 373,
+    89, 374, 375, 376, 95, 97, 377, 378, 101, 379, 380, 78, 79, 105, 106, 381, 382, 73, 383, 384, 385, 119, 386, 121,
+    387, 85, 388, 389, 390, 391, 392, 393, 22, 349, 351, 10, 394, 12, 395, 52, 360, 362, 396, 397, 358, 61, 398, 34,
+    399, 26, 400, 28, 401, 402, 403, 42, 404, 405, 406, 407, 408, 409, 377, 83, 85, 373, 410, 77, 78, 79, 411, 280,
+    412, 111, 113, 73, 383, 413, 119, 386, 84, 85, 414, 294, 415, 416, 417, 95, 97, 418, 419, 420, 100, 101, 421, 422,
+    423, 78, 424, 425, 426, 14, 15, 261, 262, 263, 264, 265, 266, 38, 39, 141, 142, 143, 147, 60, 0, 267, 268, 135,
+    269, 270, 271, 272, 273, 274, 275, 169, 171, 172, 175, 85, 86, 276, 277, 163, 278, 166, 279, 78, 8, 280, 281, 181,
+    282, 182, 283, 109, 110, 149, 284, 285, 286, 287, 288, 289, 290, 119, 120, 291, 292, 84, 14, 161, 293, 294, 295, 296,
+    297, 299, 300, 302, 304, 305, 306, 217, 307, 220, 308, 203, 204, 205, 206, 309, 212, 195, 229, 196, 30, 310, 311, 312,
+    313, 314, 231, 315, 316, 239, 240, 241, 242, 317, 247, 248, 249, 318, 251, 204, 38, 319, 320, 321, 322, 100, 46, 215,
+    216, 324, 325, 326, 328, 329, 332, 224, 56, 333, 334, 229, 60, 336, 337, 338, 339, 340, 342, 391, 392, 393, 22, 349,
+    351, 10, 394, 12, 395, 52, 360, 362, 396, 397, 358, 61, 398, 34, 399, 26, 400, 28, 401, 402, 403, 42, 404, 405,
+    407, 408, 409, 377, 83, 85, 373, 410, 77, 78, 79, 411, 280, 412, 111, 113, 73, 383, 413, 119, 386, 84, 85, 414,
+    294, 415, 416, 95, 97, 418, 419, 100, 101, 421, 422, 78, 424, 425, 426, 0, 2, 4, 5, 8, 10, 12, 14, 16,
+    18, 20, 22, 23, 26, 28, 30, 32, 33, 34, 38, 40, 42, 44, 46, 48, 50, 52, 53, 56, 58, 60, 61, 63,
+    65, 66, 427, 428, 68, 71, 72, 73, 77, 78, 79, 83, 84, 85, 87, 88, 89, 95, 97, 99, 100, 101, 78, 105,
+    106, 109, 111, 113, 115, 116, 429, 430, 119, 121, 84, 123, 125, 126, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440,
+    441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 456, 157, 457, 458, 459, 460, 461, 462, 197,
+    463, 464, 465, 205, 466, 209, 467, 468, 469, 470, 471, 472, 473, 225, 474, 475, 196, 197, 233, 476, 477, 478, 191, 479,
+    480, 481, 248, 482, 483, 484, 205, 485, 486, 487, 488, 489, 490, 141, 437, 439, 136, 491, 138, 492, 169, 451, 453, 448,
+    493, 494, 181, 282, 157, 495, 150, 496, 152, 497, 291, 498, 163, 499, 500, 501, 502, 503, 471, 504, 505, 203, 205, 466,
+    506, 196, 197, 312, 507, 508, 509, 239, 240, 191, 479, 248, 482, 510, 204, 205, 319, 320, 511, 512, 513, 217, 218, 514,
+    515, 516, 517, 224, 225, 333, 518, 519, 196, 520, 521, 522, 523, 524, 488, 489, 490, 141, 437, 439, 136, 491, 138, 492,
+    169, 451, 453, 448, 493, 494, 181, 282, 157, 495, 150, 496, 152, 497, 291, 498, 163, 499, 501, 503, 471, 504, 505, 203,
+    205, 466, 506, 196, 197, 312, 507, 508, 509, 239, 240, 191, 479, 248, 482, 510, 204, 205, 319, 320, 511, 512, 217, 218,
+    514, 517, 224, 225, 333, 518, 196, 520, 521, 523, 129, 131, 132, 135, 136, 138, 141, 142, 144, 145, 149, 150, 152, 155,
+    156, 157, 161, 162, 163, 164, 169, 170, 171, 173, 177, 178, 181, 183, 184, 525, 526, 185, 189, 190, 191, 195, 196, 197,
+    199, 203, 204, 205, 207, 208, 209, 215, 216, 217, 218, 223, 224, 225, 229, 196, 230, 232, 233, 235, 527, 528, 239, 240,
+    243, 529, 530, 244, 247, 248, 250, 252, 531, 532, 204, 255, 257, 258, 0, 2, 4, 5, 8, 10, 12, 14, 16, 18,
+    20, 22, 23, 26, 28, 30, 32, 33, 34, 38, 40, 42, 44, 46, 48, 50, 52, 53, 56, 58, 60, 61, 63, 65,
+    66, 427, 68, 71, 72, 73, 77, 78, 79, 83, 84, 85, 87, 88, 89, 95, 97, 99, 100, 101, 78, 105, 106, 109,
+    111, 113, 115, 116, 429, 119, 121, 84, 123, 125, 126, 129, 131, 132, 135, 136, 138, 141, 142, 144, 145, 149, 150, 152,
+    155, 156, 157, 161, 162, 163, 164, 169, 170, 171, 173, 177, 178, 181, 183, 184, 526, 185, 189, 190, 191, 195, 196, 197,
+    199, 203, 204, 205, 207, 208, 209, 215, 216, 217, 218, 223, 224, 225, 229, 196, 230, 232, 233, 235, 527, 239, 240, 243,
+    530, 244, 247, 248, 250, 252, 531, 204, 255, 257, 258, 14, 261, 263, 264, 38, 141, 142, 60, 267, 135, 269, 271, 272,
+    169, 171, 85, 276, 277, 163, 78, 280, 181, 282, 109, 149, 284, 285, 287, 119, 291, 84, 161, 294, 296, 297, 533, 534,
+    535, 298, 299, 305, 306, 217, 203, 204, 205, 195, 229, 196, 310, 311, 312, 239, 240, 317, 247, 248, 204, 319, 320, 100,
+    215, 216, 326, 536, 537, 538, 327, 328, 224, 333, 229, 336, 338, 339, 0, 2, 4, 5, 8, 10, 12, 14, 16, 18,
+    20, 22, 23, 26, 28, 30, 32, 33, 34, 38, 40, 42, 44, 46, 48, 50, 52, 53, 56, 58, 60, 61, 63, 65,
+    66, 68, 71, 72, 73, 77, 78, 79, 83, 84, 85, 87, 88, 89, 95, 97, 99, 100, 101, 78, 105, 106, 109, 111,
+    113, 115, 116, 119, 121, 84, 123, 125, 126, 129, 131, 132, 135, 136, 138, 141, 142, 144, 145, 149, 150, 152, 155, 156,
+    157, 161, 162, 163, 164, 169, 170, 171, 173, 177, 178, 181, 183, 184, 185, 189, 190, 191, 195, 196, 197, 199, 203, 204,
+    205, 207, 208, 209, 215, 216, 217, 218, 223, 224, 225, 229, 196, 230, 232, 233, 235, 239, 240, 243, 244, 247, 248, 250,
+    252, 204, 255, 257, 258, 14, 261, 263, 264, 38, 141, 142, 60, 267, 135, 269, 271, 272, 169, 171, 85, 276, 277, 163,
+    78, 280, 181, 282, 109, 149, 284, 285, 287, 119, 291, 84, 161, 294, 296, 297, 298, 299, 305, 306, 217, 203, 204, 205,
+    195, 229, 196, 310, 311, 312, 239, 240, 317, 247, 248, 204, 319, 320, 100, 215, 216, 326, 327, 328, 224, 333, 229, 336,
+    338, 339,
+};
+
+template <typename Real>
+PHMD_NOINLINE static void eval_U_pair_2121_s0(const Real* __restrict__ h, Real* __restrict__ u)
+{
+    (void)h; (void)u;
+    Real uc[70];
+    uc[0] = 3.0 * h[52] + h[97];
+    uc[1] = h[43] + h[91];
+    uc[2] = h[17] + h[61];
+    uc[3] = h[44] + h[55];
+    uc[4] = 3.0 * h[112] + h[130];
+    uc[5] = h[44] + h[92];
+    uc[6] = h[80] + h[87];
+    uc[7] = h[80] + h[115];
+    uc[8] = h[57] + h[92];
+    uc[9] = h[80] + 2.0 * h[115];
+    uc[10] = 3.0 * h[86] + h[118];
+    uc[11] = 6.0 * h[115] + h[131];
+    uc[12] = h[3] + h[18];
+    uc[13] = h[93] + h[118];
+    uc[14] = h[26] + 3.0 * h[53];
+    uc[15] = 3.0 * h[88] + h[120];
+    uc[16] = h[94] + h[118];
+    uc[17] = h[48] + h[94];
+    uc[18] = h[82] + h[117];
+    uc[19] = h[109] + h[129];
+    uc[20] = h[26] + h[53];
+    uc[21] = 3.0 * h[17] + h[121];
+    uc[22] = h[22] + h[32];
+    uc[23] = 3.0 * h[26] + h[98];
+    uc[24] = h[68] + 2.0 * h[100];
+    uc[25] = h[64] + h[98];
+    uc[26] = h[99] + h[121];
+    uc[27] = h[11] + h[27];
+    uc[28] = h[31] + h[62];
+    uc[29] = h[19] + h[63];
+    uc[30] = h[21] + h[65];
+    uc[31] = h[46] + h[93];
+    uc[32] = h[81] + h[116];
+    uc[33] = h[1] + h[7];
+    uc[34] = h[4] + 2.0 * h[6];
+    uc[35] = h[23] + h[67];
+    uc[36] = h[29] + h[35];
+    uc[37] = h[33] + 2.0 * h[66];
+    uc[38] = h[46] + h[86];
+    uc[39] = h[48] + h[86];
+    uc[40] = h[48] + 2.0 * h[94];
+    uc[41] = h[49] + h[95];
+    uc[42] = 6.0 * h[61] + h[103];
+    uc[43] = h[81] + h[112];
+    uc[44] = h[82] + h[112];
+    uc[45] = 15.0 * h[86] + h[132];
+    uc[46] = h[139] + h[142];
+    uc[47] = 3.0 * h[147] + h[156];
+    uc[48] = h[119] + 3.0 * uc[6];
+    uc[49] = h[57] + uc[5];
+    uc[50] = h[92] + uc[3];
+    uc[51] = h[115] + uc[6];
+    uc[52] = h[28] + uc[2];
+    uc[53] = h[30] + uc[2];
+    uc[54] = uc[0] + uc[29];
+    uc[55] = uc[0] + uc[30];
+    uc[56] = uc[4] + uc[32];
+    uc[57] = uc[10] + uc[31];
+    uc[58] = h[20] + 2.0 * uc[22];
+    uc[59] = h[24] + 6.0 * uc[8];
+    uc[60] = h[50] + 2.0 * uc[15];
+    uc[61] = h[57] + uc[3];
+    uc[62] = h[58] + uc[17];
+    uc[63] = h[88] + uc[7];
+    uc[64] = h[89] + uc[18];
+    uc[65] = 10.0 * h[118] + uc[0];
+    uc[66] = h[123] + 3.0 * uc[40];
+    uc[67] = h[131] + 3.0 * uc[9];
+    uc[68] = uc[12] + uc[36];
+    uc[69] = uc[11] + uc[48];
+    u[0] = h[79];
+    u[1] = h[127];
+    u[2] = h[43];
+    u[3] = h[109];
+    u[4] = uc[12];
+    u[5] = h[17];
+    u[6] = h[80];
+    u[7] = h[44];
+    u[8] = h[17] + h[44];
+    u[9] = h[85];
+    u[10] = h[128];
+    u[11] = h[52];
+    u[12] = h[112];
+    u[13] = uc[20];
+    u[14] = h[86];
+    u[15] = h[52] + h[86];
+    u[16] = uc[1];
+    u[17] = uc[19];
+    u[18] = h[61] + h[92];
+    u[19] = h[115];
+    u[20] = h[115] + uc[1];
+    u[21] = h[118] + uc[0];
+    u[22] = uc[4];
+    u[23] = h[92] + uc[2];
+    u[24] = uc[7];
+    u[25] = h[45] + h[85];
+    u[26] = h[110] + h[128];
+    u[27] = h[19] + h[52];
+    u[28] = uc[43];
+    u[29] = h[0] + h[5] + uc[27];
+    u[30] = h[4] + h[26];
+    u[31] = uc[38];
+    u[32] = h[20] + h[53];
+    u[33] = h[4] + h[20] + uc[20];
+    u[34] = h[54] + uc[1];
+    u[35] = h[113] + uc[19];
+    u[36] = h[12] + h[62] + uc[68];
+    u[37] = uc[52];
+    u[38] = uc[51];
+    u[39] = uc[50];
+    u[40] = uc[50] + uc[52];
+    u[41] = uc[54];
+    u[42] = uc[56];
+    u[43] = h[36] + h[70] + uc[25];
+    u[44] = uc[13];
+    u[45] = h[26];
+    u[46] = h[4];
+    u[47] = h[46];
+    u[48] = h[53];
+    u[49] = h[20];
+    u[50] = uc[13] + uc[54];
+    u[51] = 3.0 * h[28] + h[72] + h[99] + uc[21] + uc[42];
+    u[52] = uc[69];
+    u[53] = h[4] + h[36] + h[64] + h[70] + uc[23];
+    u[54] = uc[57];
+    u[55] = uc[3];
+    u[56] = h[92];
+    u[57] = h[17] + 3.0 * h[44];
+    u[58] = h[52] + 3.0 * h[86];
+    u[59] = h[79] + 10.0 * h[109];
+    u[60] = h[85] + 6.0 * h[112];
+    u[61] = h[43] + 6.0 * h[80];
+    u[62] = 3.0 * h[115] + uc[1];
+    u[63] = h[47] + h[85];
+    u[64] = h[111] + h[128];
+    u[65] = h[21] + h[52];
+    u[66] = uc[44];
+    u[67] = uc[27] + uc[33];
+    u[68] = h[6] + h[26];
+    u[69] = uc[39];
+    u[70] = h[22] + h[53];
+    u[71] = h[6] + h[22] + uc[20];
+    u[72] = h[56] + uc[1];
+    u[73] = h[114] + uc[19];
+    u[74] = h[13] + h[35] + uc[12] + uc[28];
+    u[75] = uc[53];
+    u[76] = uc[63];
+    u[77] = uc[49];
+    u[78] = uc[49] + uc[53];
+    u[79] = uc[55];
+    u[80] = uc[4] + uc[18];
+    u[81] = h[38] + h[66] + h[70] + h[98];
+    u[82] = uc[16];
+    u[83] = h[6];
+    u[84] = h[48];
+    u[85] = h[22];
+    u[86] = uc[16] + uc[55];
+    u[87] = 3.0 * h[30] + h[74] + h[100] + uc[21] + uc[42];
+    u[88] = uc[15] + uc[67];
+    u[89] = h[6] + h[38] + h[66] + h[70] + uc[23];
+    u[90] = uc[10] + uc[17];
+    u[91] = h[44] + h[57];
+    u[92] = h[79] + h[83] + h[113] + h[114] + uc[19];
+    u[93] = h[43] + h[49] + h[88] + uc[51];
+    u[94] = h[8] + h[29] + uc[12] + uc[28];
+    u[95] = h[17] + h[23] + uc[3] + uc[8];
+    u[96] = h[85] + uc[56] + uc[64];
+    u[97] = h[52] + uc[57] + uc[62];
+    u[98] = h[20] + h[66] + uc[14] + uc[22] + uc[25];
+    u[99] = uc[1] + uc[15] + uc[41] + uc[69];
+    u[100] = h[61] + h[67] + h[100] + uc[26];
+    u[101] = h[17] + h[23];
+    u[102] = uc[61];
+    u[103] = 3.0 * h[46] + 3.0 * h[58] + 6.0 * h[93] + h[101] + h[122] + uc[45] + uc[65] + uc[66];
+    u[104] = 6.0 * h[92] + h[100] + uc[2] + uc[26] + uc[35] + 3.0 * uc[61];
+    u[105] = h[79] + 5.0 * h[109];
+    u[106] = 3.0 * h[85] + 10.0 * h[112];
+    u[107] = 3.0 * h[43] + 10.0 * h[80];
+    u[108] = 2.0 * h[115] + uc[1];
+    u[109] = h[52] + 2.0 * h[86];
+    u[110] = h[4] + 3.0 * h[20] + uc[14];
+    u[111] = 3.0 * uc[50] + uc[52];
+    u[112] = h[45] + h[85] + 10.0 * uc[43];
+    u[113] = h[54] + uc[1] + 6.0 * uc[51];
+    u[114] = h[19] + h[52] + 6.0 * uc[38];
+    u[115] = 3.0 * uc[13] + uc[54];
+    u[116] = h[6] + 3.0 * h[22] + uc[14];
+    u[117] = 3.0 * uc[49] + uc[53];
+    u[118] = h[47] + h[85] + 10.0 * uc[44];
+    u[119] = h[56] + uc[1] + 6.0 * uc[63];
+    u[120] = h[21] + h[52] + 6.0 * uc[39];
+    u[121] = 3.0 * uc[16] + uc[55];
+    u[122] = h[79] + h[84] + 2.0 * h[114] + uc[19];
+    u[123] = h[43] + h[50] + 2.0 * h[88] + uc[7];
+    u[124] = h[9] + 2.0 * h[31] + h[62] + uc[12];
+    u[125] = h[17] + h[24] + 2.0 * h[57] + uc[5];
+    u[126] = h[85] + h[90] + uc[4] + 2.0 * uc[18];
+    u[127] = h[52] + h[59] + uc[10] + 2.0 * uc[17];
+    u[128] = 2.0 * h[22] + h[98] + uc[14] + uc[37];
+    u[129] = h[96] + uc[1] + uc[60] + uc[67];
+    u[130] = h[61] + h[121] + uc[24];
+    u[131] = h[17] + h[24];
+    u[132] = h[44] + 2.0 * h[57];
+    u[133] = 3.0 * h[59] + h[102] + uc[45] + uc[65] + 2.0 * uc[66];
+    u[134] = 3.0 * h[44] + h[121] + uc[2] + uc[24] + uc[59];
+    u[135] = h[45] + 2.0 * h[47] + h[51] + 3.0 * h[85] + h[90] + uc[56] + 2.0 * uc[64];
+    u[136] = h[19] + 2.0 * h[21] + h[25] + 3.0 * h[52] + h[59] + uc[57] + 2.0 * uc[62];
+    u[137] = h[0] + h[2] + h[5] + 2.0 * h[14] + h[15] + h[37] + 2.0 * h[39] + h[71] + 3.0 * uc[27] + 2.0 * uc[33];
+    u[138] = h[10] + 3.0 * uc[20] + uc[25] + uc[34] + uc[37] + uc[58];
+    u[139] = h[54] + 2.0 * h[56] + h[60] + h[96] + 3.0 * uc[1] + 2.0 * uc[41] + uc[60] + uc[69];
+    u[140] = 2.0 * h[8] + h[9] + h[12] + 2.0 * h[13] + h[16] + 2.0 * h[40] + h[41] + h[73] + 2.0 * h[75] + h[104] + 6.0 * uc[28] + 3.0 * uc[68];
+    u[141] = h[28] + 2.0 * h[30] + h[34] + 3.0 * uc[2] + 3.0 * uc[3] + uc[24] + uc[26] + 2.0 * uc[35] + uc[59];
+    u[142] = h[19] + 2.0 * h[21] + h[25] + 3.0 * h[46] + 6.0 * h[48] + 9.0 * h[52] + 6.0 * h[58] + 3.0 * h[59] + h[63] + 2.0 * h[65] + h[69] + 15.0 * h[86] + 6.0 * h[93] + 12.0 * h[94] + 3.0 * h[97] + 2.0 * h[101] + h[102] + 10.0 * h[118] + h[122] + 2.0 * h[123] + h[132];
+    u[143] = h[36] + 2.0 * h[38] + h[42] + 3.0 * h[70] + 2.0 * h[76] + h[77] + h[105] + 2.0 * h[106] + h[124];
+    u[144] = h[98];
+    u[145] = h[64] + 2.0 * h[66];
+    u[146] = 3.0 * h[26] + h[33] + uc[58];
+    u[147] = h[10] + uc[34];
+    u[148] = 9.0 * h[17] + 6.0 * h[23] + 3.0 * h[24] + 3.0 * h[28] + 6.0 * h[30] + 3.0 * h[34] + 15.0 * h[44] + 15.0 * h[55] + 30.0 * h[57] + 18.0 * h[61] + 12.0 * h[67] + 6.0 * h[68] + h[72] + 2.0 * h[74] + h[78] + 45.0 * h[92] + 10.0 * h[99] + 20.0 * h[100] + 3.0 * h[103] + 2.0 * h[107] + h[108] + 15.0 * h[121] + h[125] + 2.0 * h[126] + h[133];
+    u[149] = h[4] + 2.0 * h[6] + h[10] + 3.0 * h[20] + 6.0 * h[22] + 9.0 * h[26] + 6.0 * h[32] + 3.0 * h[33] + h[36] + 2.0 * h[38] + h[42] + 15.0 * h[53] + 6.0 * h[64] + 12.0 * h[66] + 3.0 * h[70] + 2.0 * h[76] + h[77] + 10.0 * h[98] + h[105] + 2.0 * h[106] + h[124];
+    u[150] = h[153];
+    u[151] = h[145];
+    u[152] = h[135];
+    u[153] = h[139];
+    u[154] = h[154];
+    u[155] = h[147];
+    u[156] = h[141];
+    u[157] = h[145] + h[155];
+    u[158] = h[149];
+    u[159] = uc[47];
+    u[160] = h[139] + h[149];
+    u[161] = h[146] + h[154];
+    u[162] = h[140] + h[147];
+    u[163] = h[134] + h[137];
+    u[164] = h[136] + h[141];
+    u[165] = h[145] + h[148] + h[155];
+    u[166] = h[135] + h[138] + h[143];
+    u[167] = h[149] + uc[46];
+    u[168] = h[140] + h[150] + uc[47];
+    u[169] = h[144] + h[151];
+    u[170] = h[136];
+    u[171] = 6.0 * h[149] + h[152] + h[157] + 3.0 * uc[46];
+    u[172] = h[136] + 3.0 * h[141] + h[144] + h[151];
+}
+
+template <typename Real>
+PHMD_NOINLINE static void prep_vc_pair_2121_s0_b0(const Real* __restrict__ k1, Real* __restrict__ vc)
+{
+    (void)k1; (void)vc;
+    vc[0] = k1[8] - k1[59];
+    vc[1] = k1[8] - k1[68];
+    vc[2] = 3.0 * k1[37] + k1[87];
+    vc[3] = 3.0 * k1[38] + k1[86];
+    vc[4] = 3.0 * k1[38] - k1[121];
+    vc[5] = k1[8] + k1[36];
+    vc[6] = k1[8] - 2.0 * k1[68];
+    vc[7] = k1[8] + k1[34];
+    vc[8] = k1[37] - k1[120];
+    vc[9] = k1[89] - k1[189];
+    vc[10] = 3.0 * k1[8] + k1[34];
+    vc[11] = 3.0 * k1[38] - k1[134];
+    vc[12] = 3.0 * k1[90] - k1[190];
+    vc[13] = 6.0 * k1[91] - k1[191];
+    vc[14] = k1[7] + k1[50];
+    vc[15] = k1[7] + k1[52];
+    vc[16] = k1[34] + k1[36];
+    vc[17] = k1[89] - k1[201];
+    vc[18] = 3.0 * k1[38] + k1[88];
+    vc[19] = 3.0 * k1[165] + k1[167];
+    vc[20] = k1[237] + k1[239];
+    vc[21] = k1[89] + k1[91];
+    vc[22] = k1[37] + k1[87];
+    vc[23] = k1[38] + k1[86];
+    vc[24] = 3.0 * k1[7] - k1[20];
+    vc[25] = k1[11] + 2.0 * k1[14];
+    vc[26] = 3.0 * k1[37] + k1[85];
+    vc[27] = 2.0 * k1[89] + k1[91];
+    vc[28] = 3.0 * k1[90] + k1[160];
+    vc[29] = 3.0 * k1[90] + k1[162];
+    vc[30] = 3.0 * k1[90] - k1[202];
+    vc[31] = 6.0 * k1[91] - k1[203];
+    vc[32] = k1[164] + 3.0 * k1[166];
+    vc[33] = k1[236] + 6.0 * k1[238];
+    vc[34] = 6.0 * k1[238] + k1[240];
+    vc[35] = k1[35] + k1[107];
+    vc[36] = k1[35] + k1[110];
+    vc[37] = 3.0 * k1[90] - 2.0 * k1[202];
+    vc[38] = k1[34] + k1[106];
+    vc[39] = k1[34] + k1[109];
+    vc[40] = k1[36] + k1[108];
+    vc[41] = k1[36] + k1[111];
+    vc[42] = k1[47] - k1[139];
+    vc[43] = k1[91] - k1[201];
+    vc[44] = k1[132] + k1[134];
+    vc[45] = k1[25] - k1[76];
+    vc[46] = 3.0 * k1[35] - k1[58];
+    vc[47] = 3.0 * k1[48] - k1[124];
+    vc[48] = 3.0 * k1[48] - k1[140];
+    vc[49] = k1[67] - k1[145];
+    vc[50] = 3.0 * k1[68] - k1[146];
+    vc[51] = 6.0 * k1[89] + k1[159];
+    vc[52] = k1[172] + 3.0 * k1[174];
+    vc[53] = 3.0 * k1[173] + k1[175];
+    vc[54] = k1[200] + 3.0 * k1[202];
+    vc[55] = 3.0 * k1[201] + k1[203];
+    vc[56] = k1[103] + k1[105];
+    vc[57] = k1[14] - k1[72];
+    vc[58] = k1[35] - k1[58];
+    vc[59] = k1[96] + k1[98];
+    vc[60] = k1[98] + k1[105];
+    vc[61] = k1[11] - 2.0 * k1[70];
+    vc[62] = 3.0 * k1[36] + k1[152];
+    vc[63] = k1[42] + 2.0 * k1[47];
+    vc[64] = k1[42] - 2.0 * k1[136];
+    vc[65] = k1[43] + 2.0 * k1[48];
+    vc[66] = k1[97] + k1[104];
+    vc[67] = 3.0 * k1[104] - k1[210];
+    vc[68] = 6.0 * k1[166] - k1[264];
+    vc[69] = k1[168] + 3.0 * k1[170];
+    vc[70] = 3.0 * k1[169] + k1[171];
+    vc[71] = k1[34] + k1[144];
+    vc[72] = k1[34] + k1[150];
+    vc[73] = 3.0 * k1[43] - 2.0 * k1[137];
+    vc[74] = 3.0 * k1[20] + k1[55];
+    vc[75] = 3.0 * k1[25] + k1[64];
+    vc[76] = 9.0 * k1[37] + k1[85];
+    vc[77] = 15.0 * k1[38] + k1[88];
+    vc[78] = k1[39] + 2.0 * k1[44];
+    vc[79] = k1[41] + 2.0 * k1[46];
+    vc[80] = 3.0 * k1[43] - k1[137];
+    vc[81] = 15.0 * k1[90] + k1[160];
+    vc[82] = 15.0 * k1[90] + k1[162];
+    vc[83] = 3.0 * k1[91] + k1[161];
+    vc[84] = 6.0 * k1[105] - k1[195];
+    vc[85] = 2.0 * k1[106] + k1[109];
+    vc[86] = 2.0 * k1[108] + k1[111];
+    vc[87] = 3.0 * k1[133] - k1[218];
+    vc[88] = 6.0 * k1[134] - k1[219];
+    vc[89] = 5.0 * k1[167] - k1[275];
+    vc[90] = 6.0 * k1[174] - k1[269];
+    vc[91] = 6.0 * k1[202] - k1[289];
+    vc[92] = 5.0 * k1[239] - k1[324];
+    vc[93] = k1[80] - 2.0 * vc[45];
+    vc[94] = 3.0 * k1[120] - vc[2];
+    vc[95] = k1[123] - vc[42];
+    vc[96] = k1[151] + vc[46];
+    vc[97] = k1[188] - 3.0 * vc[12];
+    vc[98] = k1[316] - 3.0 * vc[20];
+    vc[99] = 3.0 * vc[9] + vc[13];
+    vc[100] = k1[20] - vc[15];
+    vc[101] = k1[25] - vc[14];
+    vc[102] = k1[61] - vc[57];
+    vc[103] = 3.0 * vc[0] - 2.0 * vc[50];
+    vc[104] = k1[68] - vc[0];
+    vc[105] = k1[119] - vc[4];
+    vc[106] = k1[209] - vc[56];
+    vc[107] = k1[263] - vc[19];
+    vc[108] = k1[317] - vc[34];
+    vc[109] = k1[58] - vc[36];
+    vc[110] = k1[67] - vc[35];
+    vc[111] = k1[87] + vc[8];
+    vc[112] = k1[118] - 3.0 * vc[0];
+    vc[113] = k1[131] - 3.0 * vc[1];
+    vc[114] = k1[133] - vc[8];
+    vc[115] = 3.0 * k1[133] - vc[2];
+    vc[116] = k1[152] + 3.0 * vc[6];
+    vc[117] = k1[217] - vc[44];
+    vc[118] = k1[287] - vc[54];
+    vc[119] = k1[288] - vc[55];
+    vc[120] = 3.0 * vc[0] + vc[16];
+    vc[121] = 2.0 * vc[49] - vc[96];
+    vc[122] = vc[24] + vc[93];
+}
+
+template <typename Real>
+PHMD_NOINLINE static void eval_V_pair_2121_s0_b0(const Real* __restrict__ k1, const Real* __restrict__ vc, Real* __restrict__ v)
+{
+    (void)k1; (void)v;
+    (void)vc;
+    v[0] = k1[240];
+    v[1] = k1[332];
+    v[2] = -2.0 * k1[203] + vc[13];
+    v[3] = 15.0 * k1[240] - k1[319] - 2.0 * k1[325];
+    v[4] = 3.0 * k1[1] - k1[19] - 2.0 * k1[24] + 2.0 * k1[29] + k1[31] - k1[84];
+    v[5] = vc[62] + vc[103];
+    v[6] = 45.0 * k1[91] + 3.0 * k1[163] - 10.0 * k1[191] - 20.0 * k1[203] + 2.0 * k1[290] + k1[295];
+    v[7] = -30.0 * k1[68] - k1[118] - 2.0 * k1[131] + 12.0 * k1[146] - k1[235] + 15.0 * vc[0] + 6.0 * vc[62];
+    v[8] = k1[239];
+    v[9] = k1[331];
+    v[10] = vc[37];
+    v[11] = vc[92];
+    v[12] = k1[35] - 2.0 * k1[67] + k1[151];
+    v[13] = -12.0 * k1[202] + k1[294] + vc[82];
+    v[14] = k1[167];
+    v[15] = k1[301];
+    v[16] = k1[171];
+    v[17] = k1[307];
+    v[18] = 3.0 * k1[38] - 2.0 * k1[134];
+    v[19] = vc[89];
+    v[20] = vc[73];
+    v[21] = 5.0 * k1[171] - k1[280];
+    v[22] = k1[7] - 2.0 * k1[25] + k1[80];
+    v[23] = k1[10] - 2.0 * k1[26] + k1[82];
+    v[24] = -12.0 * k1[134] + k1[227] + vc[77];
+    v[25] = 15.0 * k1[43] + k1[95] - 12.0 * k1[137] + k1[231];
+    v[26] = -k1[202] + vc[12];
+    v[27] = 10.0 * k1[239] - k1[318] - k1[324];
+    v[28] = -vc[49] + vc[58];
+    v[29] = -6.0 * k1[190] + vc[82] - vc[91];
+    v[30] = k1[238];
+    v[31] = k1[330];
+    v[32] = k1[1] - k1[24];
+    v[33] = k1[36] + vc[1];
+    v[34] = k1[91] + vc[17];
+    v[35] = -k1[323] + vc[34];
+    v[36] = 6.0 * k1[36] - vc[113];
+    v[37] = k1[163] + 3.0 * vc[17] + vc[31];
+    v[38] = k1[166];
+    v[39] = k1[300];
+    v[40] = k1[170];
+    v[41] = k1[306];
+    v[42] = k1[37] - k1[133];
+    v[43] = 6.0 * k1[166] - k1[274];
+    v[44] = k1[42] - k1[136];
+    v[45] = 6.0 * k1[170] - k1[279];
+    v[46] = k1[175];
+    v[47] = k1[313];
+    v[48] = -k1[134] + vc[4];
+    v[49] = 10.0 * k1[167] - k1[265] - k1[275];
+    v[50] = -k1[140] + vc[47];
+    v[51] = 10.0 * k1[175] - k1[270] - k1[285];
+    v[52] = k1[7] - k1[20] - vc[45];
+    v[53] = k1[13] - k1[21] - k1[27] + k1[78];
+    v[54] = -6.0 * k1[121] + vc[77] - vc[88];
+    v[55] = 15.0 * k1[48] + k1[102] - 6.0 * k1[124] - 6.0 * k1[140] + k1[223];
+    v[56] = k1[174];
+    v[57] = k1[312];
+    v[58] = vc[42];
+    v[59] = 6.0 * k1[174] - k1[284];
+    v[60] = k1[91];
+    v[61] = vc[1];
+    v[62] = vc[31];
+    v[63] = vc[60];
+    v[64] = k1[245] + k1[250];
+    v[65] = k1[1] + k1[15] - k1[24] - k1[74];
+    v[66] = vc[1] + vc[40];
+    v[67] = k1[163] + k1[255] + vc[31];
+    v[68] = k1[11] - k1[70] + vc[57];
+    v[69] = -k1[207] - k1[211] + 6.0 * vc[60];
+    v[70] = -k1[215] + 6.0 * vc[40] - vc[113];
+    v[71] = k1[1] - k1[19];
+    v[72] = k1[36] + vc[0];
+    v[73] = k1[91] + vc[9];
+    v[74] = -vc[108];
+    v[75] = 6.0 * k1[36] - vc[112];
+    v[76] = k1[163] + vc[99];
+    v[77] = k1[35];
+    v[78] = k1[90];
+    v[79] = k1[237];
+    v[80] = k1[329];
+    v[81] = vc[29];
+    v[82] = vc[20];
+    v[83] = k1[7];
+    v[84] = k1[38];
+    v[85] = k1[165];
+    v[86] = k1[299];
+    v[87] = k1[10];
+    v[88] = k1[43];
+    v[89] = k1[169];
+    v[90] = k1[305];
+    v[91] = vc[18];
+    v[92] = vc[19];
+    v[93] = 3.0 * k1[43] + k1[95];
+    v[94] = vc[70];
+    v[95] = vc[8];
+    v[96] = vc[68];
+    v[97] = k1[47] - k1[123];
+    v[98] = vc[90];
+    v[99] = k1[13];
+    v[100] = k1[48];
+    v[101] = k1[173];
+    v[102] = k1[311];
+    v[103] = 3.0 * k1[48] + k1[102];
+    v[104] = vc[53];
+    v[105] = vc[35];
+    v[106] = vc[66];
+    v[107] = k1[244] + k1[249];
+    v[108] = k1[254] + vc[29];
+    v[109] = k1[105];
+    v[110] = k1[250];
+    v[111] = vc[0];
+    v[112] = vc[13];
+    v[113] = k1[14] - k1[61];
+    v[114] = vc[84];
+    v[115] = k1[1] + k1[16] - k1[19] - k1[63];
+    v[116] = vc[0] + vc[41];
+    v[117] = k1[163] + k1[260] + vc[13];
+    v[118] = -k1[199] + 6.0 * vc[41] - vc[112];
+    v[119] = k1[104];
+    v[120] = k1[249];
+    v[121] = vc[36];
+    v[122] = k1[259] + vc[29];
+    v[123] = vc[65];
+    v[124] = k1[171] + 2.0 * k1[175];
+    v[125] = 3.0 * k1[7] + 2.0 * k1[50] + k1[52];
+    v[126] = k1[10] + 2.0 * k1[13] + k1[54];
+    v[127] = 2.0 * k1[179] + k1[183] + 3.0 * vc[18];
+    v[128] = k1[95] + 2.0 * k1[102] + k1[187] + 3.0 * vc[65];
+    v[129] = -2.0 * k1[202] + vc[12];
+    v[130] = -k1[318] + 2.0 * vc[92];
+    v[131] = k1[18] + 2.0 * k1[23] + k1[83];
+    v[132] = -vc[121];
+    v[133] = 15.0 * k1[90] + 3.0 * k1[162] - 6.0 * k1[190] + k1[294] - 2.0 * vc[91];
+    v[134] = -k1[117] - 2.0 * k1[130] - k1[234] - 3.0 * vc[121];
+    v[135] = k1[1] + k1[31];
+    v[136] = -2.0 * k1[201] + vc[21];
+    v[137] = -2.0 * k1[323] + vc[34];
+    v[138] = vc[6] + vc[72];
+    v[139] = k1[150] + vc[16] + vc[116];
+    v[140] = 3.0 * k1[89] + k1[161] - 2.0 * k1[203] + k1[293] + 6.0 * vc[43];
+    v[141] = k1[6] + k1[79];
+    v[142] = k1[37] - 2.0 * k1[133];
+    v[143] = 3.0 * k1[166] - k1[274];
+    v[144] = k1[9] + k1[81];
+    v[145] = vc[64];
+    v[146] = 3.0 * k1[170] - k1[279];
+    v[147] = -6.0 * k1[133] + k1[226] + vc[2];
+    v[148] = k1[94] + k1[230] + 3.0 * vc[64];
+    v[149] = k1[1] + k1[29];
+    v[150] = vc[9] + vc[43];
+    v[151] = -k1[323] - vc[108];
+    v[152] = vc[71] - vc[104];
+    v[153] = k1[144] - vc[50] + vc[120];
+    v[154] = k1[161] + vc[99] + vc[119];
+    v[155] = k1[23];
+    v[156] = k1[35] - 3.0 * k1[67];
+    v[157] = 3.0 * k1[90] - k1[200];
+    v[158] = 3.0 * k1[35] - 3.0 * k1[67] - k1[130];
+    v[159] = -k1[322] + 3.0 * vc[20];
+    v[160] = k1[162] - k1[200] + 3.0 * vc[30];
+    v[161] = k1[25];
+    v[162] = k1[26];
+    v[163] = k1[38] - k1[132];
+    v[164] = k1[43] - k1[135];
+    v[165] = -k1[132] + vc[11];
+    v[166] = -k1[273] + vc[19];
+    v[167] = -k1[135] + vc[80];
+    v[168] = -k1[278] + vc[70];
+    v[169] = k1[6] + k1[75];
+    v[170] = k1[12] + k1[77];
+    v[171] = -vc[114];
+    v[172] = -k1[274] + vc[68];
+    v[173] = -vc[95];
+    v[174] = -k1[284] + vc[90];
+    v[175] = -vc[87] - vc[94];
+    v[176] = k1[101] + k1[222] - 3.0 * vc[95];
+    v[177] = k1[27];
+    v[178] = k1[48] - k1[138];
+    v[179] = -k1[138] + vc[48];
+    v[180] = -k1[283] + vc[53];
+    v[181] = k1[67];
+    v[182] = vc[30];
+    v[183] = k1[23] + k1[73];
+    v[184] = k1[69] + k1[71];
+    v[185] = -vc[110];
+    v[186] = -k1[202] + k1[254] + vc[29];
+    v[187] = -k1[206] - k1[210] + 3.0 * vc[66];
+    v[188] = -k1[67] - k1[130] - k1[214] + 3.0 * vc[35];
+    v[189] = k1[18];
+    v[190] = k1[35] - 3.0 * k1[58];
+    v[191] = 3.0 * k1[90] - k1[188];
+    v[192] = -k1[117] + 3.0 * vc[58];
+    v[193] = -vc[98];
+    v[194] = k1[162] - vc[97];
+    v[195] = k1[1];
+    v[196] = k1[89];
+    v[197] = k1[236];
+    v[198] = k1[328];
+    v[199] = vc[7];
+    v[200] = vc[33];
+    v[201] = k1[34] + vc[5];
+    v[202] = k1[161] + vc[27];
+    v[203] = k1[6];
+    v[204] = k1[37];
+    v[205] = k1[164];
+    v[206] = k1[298];
+    v[207] = k1[9];
+    v[208] = k1[42];
+    v[209] = k1[168];
+    v[210] = k1[304];
+    v[211] = vc[2];
+    v[212] = vc[32];
+    v[213] = 3.0 * k1[42] + k1[94];
+    v[214] = vc[69];
+    v[215] = k1[20];
+    v[216] = k1[21];
+    v[217] = k1[38] - k1[119];
+    v[218] = k1[48] - k1[122];
+    v[219] = -vc[105];
+    v[220] = -vc[107];
+    v[221] = -k1[122] + vc[47];
+    v[222] = -k1[268] + vc[53];
+    v[223] = k1[12];
+    v[224] = k1[47];
+    v[225] = k1[172];
+    v[226] = k1[310];
+    v[227] = 3.0 * k1[47] + k1[101];
+    v[228] = vc[52];
+    v[229] = k1[8];
+    v[230] = k1[1] + k1[15];
+    v[231] = vc[21];
+    v[232] = k1[11] + k1[14];
+    v[233] = k1[96] + k1[103];
+    v[234] = k1[243] + k1[248];
+    v[235] = k1[106] + vc[7];
+    v[236] = k1[161] + k1[253] + vc[21];
+    v[237] = vc[56] + vc[59];
+    v[238] = k1[108] + vc[5] + vc[38];
+    v[239] = k1[58];
+    v[240] = k1[60];
+    v[241] = vc[12];
+    v[242] = 3.0 * k1[104] - k1[194];
+    v[243] = k1[18] + k1[62];
+    v[244] = -vc[109];
+    v[245] = k1[162] + k1[259] + vc[12];
+    v[246] = -k1[58] - k1[117] - k1[198] + 3.0 * vc[36];
+    v[247] = k1[14];
+    v[248] = k1[103];
+    v[249] = k1[248];
+    v[250] = k1[1] + k1[16];
+    v[251] = vc[56];
+    v[252] = k1[109] + vc[7];
+    v[253] = k1[161] + k1[258] + vc[21];
+    v[254] = k1[111] + vc[5] + vc[39];
+    v[255] = vc[63];
+    v[256] = k1[170] + 2.0 * k1[174];
+    v[257] = 3.0 * k1[6] + 2.0 * k1[49] + k1[51];
+    v[258] = k1[9] + 2.0 * k1[12] + k1[53];
+    v[259] = 2.0 * k1[178] + k1[182] + 3.0 * vc[22];
+    v[260] = k1[94] + 2.0 * k1[101] + k1[186] + vc[63];
+    v[261] = -2.0 * k1[134] + vc[4];
+    v[262] = -k1[265] + 2.0 * vc[89];
+    v[263] = k1[4] + 2.0 * k1[5] + k1[33];
+    v[264] = vc[122];
+    v[265] = 15.0 * k1[38] + 3.0 * k1[88] - 6.0 * k1[121] + k1[227] - 2.0 * vc[88];
+    v[266] = -k1[57] - 2.0 * k1[66] - k1[158] + 3.0 * vc[122];
+    v[267] = k1[98];
+    v[268] = k1[245];
+    v[269] = vc[6];
+    v[270] = 3.0 * k1[91] - k1[203];
+    v[271] = k1[2] + k1[32];
+    v[272] = vc[61];
+    v[273] = 3.0 * k1[98] - k1[207];
+    v[274] = k1[36] + vc[116];
+    v[275] = k1[41] + k1[155] + 3.0 * vc[61];
+    v[276] = k1[5];
+    v[277] = k1[7] - k1[25];
+    v[278] = 3.0 * k1[7] - k1[25] - k1[66];
+    v[279] = k1[88] - k1[132] + vc[11];
+    v[280] = k1[97];
+    v[281] = k1[244];
+    v[282] = k1[69];
+    v[283] = 3.0 * k1[97] - k1[206];
+    v[284] = k1[3] + k1[30];
+    v[285] = -vc[104];
+    v[286] = -k1[203] + vc[13];
+    v[287] = -vc[102];
+    v[288] = -k1[211] + vc[84];
+    v[289] = k1[36] + 3.0 * vc[0] - vc[50];
+    v[290] = k1[46] + k1[149] - 3.0 * vc[102];
+    v[291] = k1[71];
+    v[292] = vc[67];
+    v[293] = vc[11];
+    v[294] = k1[43] + k1[48];
+    v[295] = k1[171] + k1[175];
+    v[296] = k1[5] + k1[28];
+    v[297] = k1[26] + k1[27];
+    v[298] = -3.0 * k1[25] + vc[14];
+    v[299] = -vc[101];
+    v[300] = k1[88] + k1[179] + vc[11];
+    v[301] = k1[88] + k1[179] + 3.0 * vc[11];
+    v[302] = vc[48] + vc[80];
+    v[303] = -k1[66] - k1[143] - 3.0 * vc[101];
+    v[304] = -k1[25] - k1[66] - k1[143] + 3.0 * vc[14];
+    v[305] = k1[4];
+    v[306] = k1[7] - k1[20];
+    v[307] = -k1[57] + vc[24];
+    v[308] = k1[88] - vc[105];
+    v[309] = vc[22];
+    v[310] = k1[2];
+    v[311] = k1[11];
+    v[312] = k1[96];
+    v[313] = k1[243];
+    v[314] = vc[5];
+    v[315] = k1[11] + k1[41];
+    v[316] = vc[59];
+    v[317] = k1[3];
+    v[318] = k1[14] + k1[46];
+    v[319] = k1[6] + k1[49];
+    v[320] = k1[42] + k1[47];
+    v[321] = k1[170] + k1[174];
+    v[322] = k1[178] + vc[22];
+    v[323] = k1[178] + vc[2];
+    v[324] = vc[4];
+    v[325] = vc[47];
+    v[326] = k1[4] + k1[22];
+    v[327] = -3.0 * k1[20] + vc[15];
+    v[328] = -vc[100];
+    v[329] = k1[88] + k1[183] + vc[4];
+    v[330] = k1[88] + k1[183] + 3.0 * vc[4];
+    v[331] = -k1[57] - k1[127] - 3.0 * vc[100];
+    v[332] = -k1[20] - k1[57] - k1[127] + 3.0 * vc[15];
+    v[333] = k1[6] + k1[51];
+    v[334] = k1[182] + vc[22];
+    v[335] = k1[182] + vc[2];
+    v[336] = vc[25];
+    v[337] = k1[98] + 2.0 * k1[105];
+    v[338] = 3.0 * k1[1] + 2.0 * k1[15] + k1[16];
+    v[339] = k1[2] + 2.0 * k1[3] + k1[17];
+    v[340] = 3.0 * vc[5] + vc[86];
+    v[341] = 6.0 * k1[8] + 3.0 * k1[36] + vc[86];
+    v[342] = k1[114] + vc[25] + vc[79];
+    v[343] = k1[114] + 3.0 * vc[25] + vc[79];
+    v[344] = -2.0 * k1[323] - vc[108];
+    v[345] = 3.0 * k1[161] + k1[293] + vc[99] + 2.0 * vc[119];
+    v[346] = -k1[116] - 2.0 * k1[129] + 2.0 * k1[144] + k1[150] + k1[152] - k1[233] + 3.0 * vc[16] + vc[103];
+    v[347] = -2.0 * k1[322] + 3.0 * vc[20];
+    v[348] = k1[160] - 2.0 * k1[200] + k1[292] + 3.0 * vc[37];
+    v[349] = -2.0 * k1[273] + vc[19];
+    v[350] = -2.0 * k1[278] + vc[70];
+    v[351] = k1[225] + vc[3] - 2.0 * vc[44];
+    v[352] = k1[93] - 2.0 * k1[135] + k1[229] + vc[73];
+    v[353] = -k1[322] - vc[98];
+    v[354] = k1[160] - vc[97] + vc[118];
+    v[355] = -k1[321] + vc[33];
+    v[356] = 6.0 * vc[17] + vc[83];
+    v[357] = -k1[129] + 3.0 * vc[1] + vc[16];
+    v[358] = -k1[272] + vc[32];
+    v[359] = -k1[277] + vc[69];
+    v[360] = -k1[273] - vc[107];
+    v[361] = -k1[268] - k1[283] + vc[53];
+    v[362] = -k1[119] - k1[121] + vc[3] + vc[117];
+    v[363] = k1[100] - k1[122] - k1[138] - k1[140] + k1[221] + vc[47];
+    v[364] = -k1[282] + vc[52];
+    v[365] = k1[91] + k1[161] + k1[253] + vc[17];
+    v[366] = -k1[205] + vc[59] - vc[106];
+    v[367] = k1[106] + k1[108] - k1[129] - k1[213] + vc[1] + vc[16];
+    v[368] = -k1[315] + vc[33];
+    v[369] = 6.0 * vc[9] + vc[83];
+    v[370] = -k1[116] + vc[120];
+    v[371] = k1[327];
+    v[372] = 5.0 * k1[90] + k1[160];
+    v[373] = k1[297];
+    v[374] = k1[303];
+    v[375] = vc[3];
+    v[376] = 3.0 * k1[43] + k1[93];
+    v[377] = -k1[262] + vc[32];
+    v[378] = -k1[267] + vc[52];
+    v[379] = k1[309];
+    v[380] = 3.0 * k1[48] + k1[100];
+    v[381] = k1[242] + k1[247];
+    v[382] = k1[252] + vc[28];
+    v[383] = -k1[193] + vc[56];
+    v[384] = k1[91] + k1[161] + k1[258] + vc[9];
+    v[385] = k1[109] + k1[111] - k1[116] - k1[197] + vc[0] + vc[16];
+    v[386] = k1[247];
+    v[387] = k1[257] + vc[28];
+    v[388] = k1[169] + 2.0 * k1[173];
+    v[389] = 2.0 * k1[177] + k1[181] + 3.0 * vc[23];
+    v[390] = k1[93] + 2.0 * k1[100] + k1[185] + vc[65];
+    v[391] = -2.0 * k1[274] + vc[68];
+    v[392] = 3.0 * k1[6] - k1[56] - 2.0 * k1[65] + 2.0 * k1[75] + k1[79] - k1[157];
+    v[393] = k1[226] - 2.0 * vc[87] + 3.0 * vc[111];
+    v[394] = 3.0 * k1[97] - 2.0 * k1[206];
+    v[395] = k1[40] - 2.0 * k1[69] + k1[154];
+    v[396] = k1[6] - k1[65];
+    v[397] = -vc[115];
+    v[398] = k1[11] - k1[70];
+    v[399] = -k1[205] + vc[59];
+    v[400] = -k1[194] + vc[67];
+    v[401] = k1[45] - k1[60] - k1[71] + k1[148];
+    v[402] = vc[57];
+    v[403] = -vc[106];
+    v[404] = k1[6] + k1[49] - k1[65] - k1[142];
+    v[405] = -k1[133] + k1[178] + vc[22];
+    v[406] = k1[178] - vc[115];
+    v[407] = k1[42] - k1[136] + vc[42];
+    v[408] = k1[6] - k1[56];
+    v[409] = -vc[94];
+    v[410] = vc[23];
+    v[411] = k1[40];
+    v[412] = k1[242];
+    v[413] = k1[45];
+    v[414] = vc[14];
+    v[415] = k1[169] + k1[173];
+    v[416] = k1[177] + vc[23];
+    v[417] = k1[177] + vc[3];
+    v[418] = k1[6] + k1[51] - k1[56] - k1[126];
+    v[419] = k1[182] + vc[111];
+    v[420] = k1[182] - vc[94];
+    v[421] = vc[15];
+    v[422] = k1[181] + vc[23];
+    v[423] = k1[181] + vc[3];
+    v[424] = k1[97] + 2.0 * k1[104];
+    v[425] = 3.0 * k1[35] + 2.0 * k1[107] + k1[110];
+    v[426] = k1[40] + 2.0 * k1[45] + k1[113];
+    v[427] = 3.0 * vc[1] + vc[40];
+    v[428] = 6.0 * vc[1] + vc[40];
+    v[429] = 3.0 * vc[0] + vc[41];
+    v[430] = 6.0 * vc[0] + vc[41];
+    v[431] = -2.0 * k1[322] - vc[98];
+    v[432] = -k1[115] - 2.0 * k1[128] - k1[232] - 3.0 * vc[121];
+    v[433] = 3.0 * k1[160] + k1[292] - vc[97] + 2.0 * vc[118];
+    v[434] = -2.0 * k1[321] + vc[33];
+    v[435] = vc[6] + 2.0 * vc[72];
+    v[436] = k1[159] - 12.0 * k1[201] + k1[291] + 3.0 * vc[27];
+    v[437] = -2.0 * k1[272] + vc[32];
+    v[438] = -2.0 * k1[277] + vc[69];
+    v[439] = -6.0 * k1[133] + k1[224] + vc[26];
+    v[440] = k1[92] + k1[228] + 3.0 * vc[64];
+    v[441] = -k1[315] - k1[321] + vc[33];
+    v[442] = 2.0 * vc[71] - vc[104];
+    v[443] = 3.0 * k1[91] + k1[159] - 6.0 * k1[201] + k1[286] + 6.0 * vc[9];
+    v[444] = 10.0 * k1[237] - k1[320];
+    v[445] = 3.0 * k1[35] - 15.0 * k1[67] - k1[128];
+    v[446] = -10.0 * k1[200] + vc[81];
+    v[447] = k1[38] - 2.0 * k1[132];
+    v[448] = 6.0 * k1[165] - k1[271];
+    v[449] = k1[43] - 2.0 * k1[135];
+    v[450] = 6.0 * k1[169] - k1[276];
+    v[451] = -k1[262] - k1[272] + vc[32];
+    v[452] = -k1[267] - k1[282] + vc[52];
+    v[453] = k1[85] + k1[216] - 3.0 * vc[114];
+    v[454] = k1[99] + k1[220] - 3.0 * vc[95];
+    v[455] = k1[48] - 2.0 * k1[138];
+    v[456] = 6.0 * k1[173] - k1[281];
+    v[457] = -k1[200] + k1[252] + vc[28];
+    v[458] = -k1[204] - k1[208] + 3.0 * vc[66];
+    v[459] = -k1[128] - k1[212] - 3.0 * vc[110];
+    v[460] = 10.0 * k1[237] - k1[314];
+    v[461] = 3.0 * k1[35] - 15.0 * k1[58] - k1[115];
+    v[462] = -10.0 * k1[188] + vc[81];
+    v[463] = k1[326];
+    v[464] = 5.0 * k1[8] + 6.0 * k1[34];
+    v[465] = 15.0 * k1[89] + k1[159];
+    v[466] = k1[296];
+    v[467] = k1[302];
+    v[468] = 15.0 * k1[37] + k1[85];
+    v[469] = 15.0 * k1[42] + k1[92];
+    v[470] = k1[38] - 2.0 * k1[119];
+    v[471] = 6.0 * k1[165] - k1[261];
+    v[472] = k1[48] - 2.0 * k1[122];
+    v[473] = 6.0 * k1[173] - k1[266];
+    v[474] = k1[308];
+    v[475] = 15.0 * k1[47] + k1[99];
+    v[476] = k1[241] + k1[246];
+    v[477] = k1[8] + 2.0 * vc[38];
+    v[478] = k1[251] + vc[51];
+    v[479] = 3.0 * k1[104] - k1[192];
+    v[480] = -k1[188] + k1[257] + vc[28];
+    v[481] = -k1[115] - k1[196] - 3.0 * vc[109];
+    v[482] = k1[246];
+    v[483] = k1[8] + 2.0 * vc[39];
+    v[484] = k1[256] + vc[51];
+    v[485] = k1[168] + 2.0 * k1[172];
+    v[486] = 2.0 * k1[176] + k1[180] + 3.0 * vc[26];
+    v[487] = k1[92] + 2.0 * k1[99] + k1[184] + 3.0 * vc[63];
+    v[488] = -2.0 * k1[273] - vc[107];
+    v[489] = -k1[55] - 2.0 * k1[64] - k1[156] + vc[122];
+    v[490] = 3.0 * k1[86] + k1[225] - vc[105] + 2.0 * vc[117];
+    v[491] = -2.0 * k1[205] + vc[59];
+    v[492] = k1[39] + k1[153] + vc[61];
+    v[493] = k1[7] - vc[75];
+    v[494] = -6.0 * k1[132] + vc[3];
+    v[495] = 3.0 * k1[97] - k1[204];
+    v[496] = -k1[193] - vc[106];
+    v[497] = k1[44] + k1[147] - vc[102];
+    v[498] = 3.0 * k1[104] - k1[208];
+    v[499] = -k1[132] + k1[177] + vc[23];
+    v[500] = -3.0 * k1[132] + k1[177] + vc[3];
+    v[501] = k1[43] + k1[48] - k1[135] - k1[138];
+    v[502] = -k1[141] + vc[14] - vc[75];
+    v[503] = -k1[64] - k1[141] - vc[101];
+    v[504] = k1[7] - vc[74];
+    v[505] = -6.0 * k1[119] + vc[3];
+    v[506] = 5.0 * k1[37] + k1[85];
+    v[507] = k1[241];
+    v[508] = vc[10];
+    v[509] = 3.0 * k1[11] + k1[39];
+    v[510] = 3.0 * k1[14] + k1[44];
+    v[511] = k1[168] + k1[172];
+}
+
+template <typename Real>
+PHMD_NOINLINE static void eval_V_pair_2121_s0_b1(const Real* __restrict__ k1, const Real* __restrict__ vc, Real* __restrict__ v)
+{
+    (void)k1; (void)v;
+    (void)vc;
+    v[512] = k1[176] + vc[26];
+    v[513] = k1[176] + vc[76];
+    v[514] = -k1[119] + k1[181] + vc[23];
+    v[515] = -3.0 * k1[119] + k1[181] + vc[3];
+    v[516] = -k1[125] + vc[15] - vc[74];
+    v[517] = -k1[55] - k1[125] - vc[100];
+    v[518] = k1[180] + vc[26];
+    v[519] = k1[180] + vc[76];
+    v[520] = k1[96] + 2.0 * k1[103];
+    v[521] = 3.0 * vc[7] + vc[85];
+    v[522] = 6.0 * k1[8] + 3.0 * k1[34] + vc[85];
+    v[523] = k1[112] + vc[25] + vc[78];
+    v[524] = k1[112] + 3.0 * vc[25] + vc[78];
+    v[525] = -6.0 * k1[67] + vc[35];
+    v[526] = -3.0 * k1[67] + vc[35];
+    v[527] = k1[106] + vc[10];
+    v[528] = 6.0 * k1[8] + vc[38];
+    v[529] = -6.0 * k1[58] + vc[36];
+    v[530] = -3.0 * k1[58] + vc[36];
+    v[531] = k1[109] + vc[10];
+    v[532] = 6.0 * k1[8] + vc[39];
+    v[533] = -10.0 * k1[25] + vc[14];
+    v[534] = -6.0 * k1[25] + vc[14];
+    v[535] = -5.0 * k1[25] + vc[14];
+    v[536] = -10.0 * k1[20] + vc[15];
+    v[537] = -6.0 * k1[20] + vc[15];
+    v[538] = -5.0 * k1[20] + vc[15];
+}
+
+template <typename Real>
+static inline void eval_V_pair_2121_s0(const Real* __restrict__ k1, Real* __restrict__ v)
+{
+    Real* __restrict__ vc = phmd_tn_scratch().uv_cube_buf<Real>(123);
+    prep_vc_pair_2121_s0_b0(k1, vc);
+    eval_V_pair_2121_s0_b0(k1, vc, v);
+    eval_V_pair_2121_s0_b1(k1, vc, v);
+}
+
+PHMD_NOINLINE static void eval_ket4_uv_pair_2121_s0(
+    const PhmdSimdPairD& kp,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy_s, double PQy2_s,
+    const PhmdCoreParams& core,
+    PhmdSimd* __restrict__ vw)
+{
+    const PhmdSimd eta      = kp.zeta;
+    const PhmdSimd inv_eta  = kp.inv_zeta;
+    const PhmdSimd sigma_k  = 0.5 * inv_eta;
+    const PhmdSimd w        = kp.exj_over_zeta;
+    const PhmdSimd QCx      = w * klx;
+    const PhmdSimd QCz      = w * klz;
+    const PhmdSimd QDx      = QCx - klx;
+    const PhmdSimd QDz      = QCz - klz;
+    const PhmdSimd Qx       = ikx + QCx;
+    const PhmdSimd Qz       = ikz + QCz;
+    const PhmdSimd PQx      = -Qx;
+    const PhmdSimd PQy      = phmd_broadcast(PQy_s);
+    const PhmdSimd PQxy2    = PQx * PQx + PQy2_s;
+    const PhmdSimd ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+    PhmdSimd k1[333];
+    k1[0] = phmd_broadcast(1.0);
+    k1[1] = sigma_k * sigma_k;
+    k1[2] = QDz * sigma_k;
+    k1[3] = QCz * sigma_k;
+    k1[4] = QDx * sigma_k;
+    k1[5] = QCx * sigma_k;
+    k1[6] = k1[1] * PQy;
+    k1[7] = k1[1] * PQx;
+    k1[8] = k1[1] * sigma_k;
+    k1[9] = k1[2] * PQy;
+    k1[10] = k1[2] * PQx;
+    k1[11] = k1[2] * sigma_k;
+    k1[12] = k1[3] * PQy;
+    k1[13] = k1[3] * PQx;
+    k1[14] = k1[3] * sigma_k;
+    k1[15] = k1[3] * QDz;
+    k1[16] = k1[3] * QCz;
+    k1[17] = QCz * QCz * QDz;
+    k1[18] = k1[4] * PQy;
+    k1[19] = k1[4] * PQx;
+    k1[20] = k1[4] * sigma_k;
+    k1[21] = k1[4] * QCz;
+    k1[22] = QDx * QCz * QCz;
+    k1[23] = k1[5] * PQy;
+    k1[24] = k1[5] * PQx;
+    k1[25] = k1[5] * sigma_k;
+    k1[26] = k1[5] * QDz;
+    k1[27] = k1[5] * QCz;
+    k1[28] = QCx * QCz * QDz;
+    k1[29] = k1[5] * QDx;
+    k1[30] = QCx * QDx * QCz;
+    k1[31] = k1[5] * QCx;
+    k1[32] = QCx * QCx * QDz;
+    k1[33] = QCx * QCx * QDx;
+    k1[34] = k1[6] * PQy;
+    k1[35] = k1[7] * PQy;
+    k1[36] = k1[7] * PQx;
+    k1[37] = k1[8] * PQy;
+    k1[38] = k1[8] * PQx;
+    k1[39] = k1[9] * PQy;
+    k1[40] = k1[10] * PQy;
+    k1[41] = k1[10] * PQx;
+    k1[42] = k1[11] * PQy;
+    k1[43] = k1[11] * PQx;
+    k1[44] = k1[12] * PQy;
+    k1[45] = k1[13] * PQy;
+    k1[46] = k1[13] * PQx;
+    k1[47] = k1[14] * PQy;
+    k1[48] = k1[14] * PQx;
+    k1[49] = k1[15] * PQy;
+    k1[50] = k1[15] * PQx;
+    k1[51] = k1[16] * PQy;
+    k1[52] = k1[16] * PQx;
+    k1[53] = k1[17] * PQy;
+    k1[54] = k1[17] * PQx;
+    k1[55] = k1[18] * PQy;
+    k1[56] = k1[19] * PQy;
+    k1[57] = k1[19] * PQx;
+    k1[58] = k1[20] * PQy;
+    k1[59] = k1[20] * PQx;
+    k1[60] = k1[21] * PQy;
+    k1[61] = k1[21] * PQx;
+    k1[62] = k1[22] * PQy;
+    k1[63] = k1[22] * PQx;
+    k1[64] = k1[23] * PQy;
+    k1[65] = k1[24] * PQy;
+    k1[66] = k1[24] * PQx;
+    k1[67] = k1[25] * PQy;
+    k1[68] = k1[25] * PQx;
+    k1[69] = k1[26] * PQy;
+    k1[70] = k1[26] * PQx;
+    k1[71] = k1[27] * PQy;
+    k1[72] = k1[27] * PQx;
+    k1[73] = k1[28] * PQy;
+    k1[74] = k1[28] * PQx;
+    k1[75] = k1[29] * PQy;
+    k1[76] = k1[29] * PQx;
+    k1[77] = k1[30] * PQy;
+    k1[78] = k1[30] * PQx;
+    k1[79] = k1[31] * PQy;
+    k1[80] = k1[31] * PQx;
+    k1[81] = k1[32] * PQy;
+    k1[82] = k1[32] * PQx;
+    k1[83] = k1[33] * PQy;
+    k1[84] = k1[33] * PQx;
+    k1[85] = k1[34] * PQy;
+    k1[86] = k1[35] * PQy;
+    k1[87] = k1[36] * PQy;
+    k1[88] = k1[36] * PQx;
+    k1[89] = k1[37] * PQy;
+    k1[90] = k1[38] * PQy;
+    k1[91] = k1[38] * PQx;
+    k1[92] = k1[39] * PQy;
+    k1[93] = k1[40] * PQy;
+    k1[94] = k1[41] * PQy;
+    k1[95] = k1[41] * PQx;
+    k1[96] = k1[42] * PQy;
+    k1[97] = k1[43] * PQy;
+    k1[98] = k1[43] * PQx;
+    k1[99] = k1[44] * PQy;
+    k1[100] = k1[45] * PQy;
+    k1[101] = k1[46] * PQy;
+    k1[102] = k1[46] * PQx;
+    k1[103] = k1[47] * PQy;
+    k1[104] = k1[48] * PQy;
+    k1[105] = k1[48] * PQx;
+    k1[106] = k1[49] * PQy;
+    k1[107] = k1[50] * PQy;
+    k1[108] = k1[50] * PQx;
+    k1[109] = k1[51] * PQy;
+    k1[110] = k1[52] * PQy;
+    k1[111] = k1[52] * PQx;
+    k1[112] = k1[53] * PQy;
+    k1[113] = k1[54] * PQy;
+    k1[114] = k1[54] * PQx;
+    k1[115] = k1[55] * PQy;
+    k1[116] = k1[56] * PQy;
+    k1[117] = k1[57] * PQy;
+    k1[118] = k1[57] * PQx;
+    k1[119] = k1[58] * PQy;
+    k1[120] = k1[59] * PQy;
+    k1[121] = k1[59] * PQx;
+    k1[122] = k1[60] * PQy;
+    k1[123] = k1[61] * PQy;
+    k1[124] = k1[61] * PQx;
+    k1[125] = k1[62] * PQy;
+    k1[126] = k1[63] * PQy;
+    k1[127] = k1[63] * PQx;
+    k1[128] = k1[64] * PQy;
+    k1[129] = k1[65] * PQy;
+    k1[130] = k1[66] * PQy;
+    k1[131] = k1[66] * PQx;
+    k1[132] = k1[67] * PQy;
+    k1[133] = k1[68] * PQy;
+    k1[134] = k1[68] * PQx;
+    k1[135] = k1[69] * PQy;
+    k1[136] = k1[70] * PQy;
+    k1[137] = k1[70] * PQx;
+    k1[138] = k1[71] * PQy;
+    k1[139] = k1[72] * PQy;
+    k1[140] = k1[72] * PQx;
+    k1[141] = k1[73] * PQy;
+    k1[142] = k1[74] * PQy;
+    k1[143] = k1[74] * PQx;
+    k1[144] = k1[75] * PQy;
+    k1[145] = k1[76] * PQy;
+    k1[146] = k1[76] * PQx;
+    k1[147] = k1[77] * PQy;
+    k1[148] = k1[78] * PQy;
+    k1[149] = k1[78] * PQx;
+    k1[150] = k1[79] * PQy;
+    k1[151] = k1[80] * PQy;
+    k1[152] = k1[80] * PQx;
+    k1[153] = k1[81] * PQy;
+    k1[154] = k1[82] * PQy;
+    k1[155] = k1[82] * PQx;
+    k1[156] = k1[83] * PQy;
+    k1[157] = k1[84] * PQy;
+    k1[158] = k1[84] * PQx;
+    k1[159] = k1[85] * PQy;
+    k1[160] = k1[86] * PQy;
+    k1[161] = k1[87] * PQy;
+    k1[162] = k1[88] * PQy;
+    k1[163] = k1[88] * PQx;
+    k1[164] = k1[89] * PQy;
+    k1[165] = k1[90] * PQy;
+    k1[166] = k1[91] * PQy;
+    k1[167] = k1[91] * PQx;
+    k1[168] = k1[96] * PQy;
+    k1[169] = k1[97] * PQy;
+    k1[170] = k1[98] * PQy;
+    k1[171] = k1[98] * PQx;
+    k1[172] = k1[103] * PQy;
+    k1[173] = k1[104] * PQy;
+    k1[174] = k1[105] * PQy;
+    k1[175] = k1[105] * PQx;
+    k1[176] = k1[106] * PQy;
+    k1[177] = k1[107] * PQy;
+    k1[178] = k1[108] * PQy;
+    k1[179] = k1[108] * PQx;
+    k1[180] = k1[109] * PQy;
+    k1[181] = k1[110] * PQy;
+    k1[182] = k1[111] * PQy;
+    k1[183] = k1[111] * PQx;
+    k1[184] = k1[112] * PQy;
+    k1[185] = k1[113] * PQy;
+    k1[186] = k1[114] * PQy;
+    k1[187] = k1[114] * PQx;
+    k1[188] = k1[119] * PQy;
+    k1[189] = k1[120] * PQy;
+    k1[190] = k1[121] * PQy;
+    k1[191] = k1[121] * PQx;
+    k1[192] = k1[122] * PQy;
+    k1[193] = k1[123] * PQy;
+    k1[194] = k1[124] * PQy;
+    k1[195] = k1[124] * PQx;
+    k1[196] = k1[125] * PQy;
+    k1[197] = k1[126] * PQy;
+    k1[198] = k1[127] * PQy;
+    k1[199] = k1[127] * PQx;
+    k1[200] = k1[132] * PQy;
+    k1[201] = k1[133] * PQy;
+    k1[202] = k1[134] * PQy;
+    k1[203] = k1[134] * PQx;
+    k1[204] = k1[135] * PQy;
+    k1[205] = k1[136] * PQy;
+    k1[206] = k1[137] * PQy;
+    k1[207] = k1[137] * PQx;
+    k1[208] = k1[138] * PQy;
+    k1[209] = k1[139] * PQy;
+    k1[210] = k1[140] * PQy;
+    k1[211] = k1[140] * PQx;
+    k1[212] = k1[141] * PQy;
+    k1[213] = k1[142] * PQy;
+    k1[214] = k1[143] * PQy;
+    k1[215] = k1[143] * PQx;
+    k1[216] = k1[144] * PQy;
+    k1[217] = k1[145] * PQy;
+    k1[218] = k1[146] * PQy;
+    k1[219] = k1[146] * PQx;
+    k1[220] = k1[147] * PQy;
+    k1[221] = k1[148] * PQy;
+    k1[222] = k1[149] * PQy;
+    k1[223] = k1[149] * PQx;
+    k1[224] = k1[150] * PQy;
+    k1[225] = k1[151] * PQy;
+    k1[226] = k1[152] * PQy;
+    k1[227] = k1[152] * PQx;
+    k1[228] = k1[153] * PQy;
+    k1[229] = k1[154] * PQy;
+    k1[230] = k1[155] * PQy;
+    k1[231] = k1[155] * PQx;
+    k1[232] = k1[156] * PQy;
+    k1[233] = k1[157] * PQy;
+    k1[234] = k1[158] * PQy;
+    k1[235] = k1[158] * PQx;
+    k1[236] = k1[164] * PQy;
+    k1[237] = k1[165] * PQy;
+    k1[238] = k1[166] * PQy;
+    k1[239] = k1[167] * PQy;
+    k1[240] = k1[167] * PQx;
+    k1[241] = k1[168] * PQy;
+    k1[242] = k1[169] * PQy;
+    k1[243] = k1[170] * PQy;
+    k1[244] = k1[171] * PQy;
+    k1[245] = k1[171] * PQx;
+    k1[246] = k1[172] * PQy;
+    k1[247] = k1[173] * PQy;
+    k1[248] = k1[174] * PQy;
+    k1[249] = k1[175] * PQy;
+    k1[250] = k1[175] * PQx;
+    k1[251] = k1[176] * PQy;
+    k1[252] = k1[177] * PQy;
+    k1[253] = k1[178] * PQy;
+    k1[254] = k1[179] * PQy;
+    k1[255] = k1[179] * PQx;
+    k1[256] = k1[180] * PQy;
+    k1[257] = k1[181] * PQy;
+    k1[258] = k1[182] * PQy;
+    k1[259] = k1[183] * PQy;
+    k1[260] = k1[183] * PQx;
+    k1[261] = k1[188] * PQy;
+    k1[262] = k1[189] * PQy;
+    k1[263] = k1[190] * PQy;
+    k1[264] = k1[191] * PQy;
+    k1[265] = k1[191] * PQx;
+    k1[266] = k1[192] * PQy;
+    k1[267] = k1[193] * PQy;
+    k1[268] = k1[194] * PQy;
+    k1[269] = k1[195] * PQy;
+    k1[270] = k1[195] * PQx;
+    k1[271] = k1[200] * PQy;
+    k1[272] = k1[201] * PQy;
+    k1[273] = k1[202] * PQy;
+    k1[274] = k1[203] * PQy;
+    k1[275] = k1[203] * PQx;
+    k1[276] = k1[204] * PQy;
+    k1[277] = k1[205] * PQy;
+    k1[278] = k1[206] * PQy;
+    k1[279] = k1[207] * PQy;
+    k1[280] = k1[207] * PQx;
+    k1[281] = k1[208] * PQy;
+    k1[282] = k1[209] * PQy;
+    k1[283] = k1[210] * PQy;
+    k1[284] = k1[211] * PQy;
+    k1[285] = k1[211] * PQx;
+    k1[286] = k1[216] * PQy;
+    k1[287] = k1[217] * PQy;
+    k1[288] = k1[218] * PQy;
+    k1[289] = k1[219] * PQy;
+    k1[290] = k1[219] * PQx;
+    k1[291] = k1[224] * PQy;
+    k1[292] = k1[225] * PQy;
+    k1[293] = k1[226] * PQy;
+    k1[294] = k1[227] * PQy;
+    k1[295] = k1[227] * PQx;
+    k1[296] = k1[236] * PQy;
+    k1[297] = k1[237] * PQy;
+    k1[298] = k1[238] * PQy;
+    k1[299] = k1[239] * PQy;
+    k1[300] = k1[240] * PQy;
+    k1[301] = k1[240] * PQx;
+    k1[302] = k1[241] * PQy;
+    k1[303] = k1[242] * PQy;
+    k1[304] = k1[243] * PQy;
+    k1[305] = k1[244] * PQy;
+    k1[306] = k1[245] * PQy;
+    k1[307] = k1[245] * PQx;
+    k1[308] = k1[246] * PQy;
+    k1[309] = k1[247] * PQy;
+    k1[310] = k1[248] * PQy;
+    k1[311] = k1[249] * PQy;
+    k1[312] = k1[250] * PQy;
+    k1[313] = k1[250] * PQx;
+    k1[314] = k1[261] * PQy;
+    k1[315] = k1[262] * PQy;
+    k1[316] = k1[263] * PQy;
+    k1[317] = k1[264] * PQy;
+    k1[318] = k1[265] * PQy;
+    k1[319] = k1[265] * PQx;
+    k1[320] = k1[271] * PQy;
+    k1[321] = k1[272] * PQy;
+    k1[322] = k1[273] * PQy;
+    k1[323] = k1[274] * PQy;
+    k1[324] = k1[275] * PQy;
+    k1[325] = k1[275] * PQx;
+    k1[326] = k1[296] * PQy;
+    k1[327] = k1[297] * PQy;
+    k1[328] = k1[298] * PQy;
+    k1[329] = k1[299] * PQy;
+    k1[330] = k1[300] * PQy;
+    k1[331] = k1[301] * PQy;
+    k1[332] = k1[301] * PQx;
+    PhmdSimd h[158] = {};
+    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {
+      stage1_bra_step_pair_2121_s0<double, PhmdSimd>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
+    }
+    auto& scr = phmd_tn_scratch();
+    PhmdSimd* __restrict__ u = scr.u_buf<PhmdSimd>(173);
+    PhmdSimd* __restrict__ v = scr.v_buf<PhmdSimd>(539);
+    eval_U_pair_2121_s0<PhmdSimd>(h, u);
+    eval_V_pair_2121_s0<PhmdSimd>(k1, v);
+    for (int e = 0; e < 1538; ++e) {
+      vw[e] += u[kHybEdgeU_pair_2121_s0[e]] * v[kHybEdgeV_pair_2121_s0[e]];
+    }
+}
+
+PHMD_NOINLINE static void eval_ket1_uv_pair_2121_s0(
+    const PrimPairD* __restrict__ ket_prims_0, int iket,
+    const PrimPairD* __restrict__ bra_prims_0,
+    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,
+    double rij, double ikx, double ikz, double klx, double klz,
+    double PQy, double PQy2,
+    const PhmdCoreParams& core,
+    double* __restrict__ w_tot)
+{
+    const auto& kp = ket_prims_0[iket];
+    const double eta      = kp.zeta;
+    const double inv_eta  = kp.inv_zeta;
+    const double sigma_k  = 0.5 * inv_eta;
+    const double w        = kp.exj_over_zeta;
+    const double QCx      = w * klx;
+    const double QCz      = w * klz;
+    const double QDx      = QCx - klx;
+    const double QDz      = QCz - klz;
+    const double Qx       = ikx + QCx;
+    const double Qz       = ikz + QCz;
+    const double PQx      = -Qx;
+    const double PQxy2    = PQx * PQx + PQy2;
+    const double ket_pf_0 = kTwoPi52 * kp.scale_norm_over_zeta;
+    double k1[333];
+    k1[0] = 1.0;
+    k1[1] = sigma_k * sigma_k;
+    k1[2] = QDz * sigma_k;
+    k1[3] = QCz * sigma_k;
+    k1[4] = QDx * sigma_k;
+    k1[5] = QCx * sigma_k;
+    k1[6] = k1[1] * PQy;
+    k1[7] = k1[1] * PQx;
+    k1[8] = k1[1] * sigma_k;
+    k1[9] = k1[2] * PQy;
+    k1[10] = k1[2] * PQx;
+    k1[11] = k1[2] * sigma_k;
+    k1[12] = k1[3] * PQy;
+    k1[13] = k1[3] * PQx;
+    k1[14] = k1[3] * sigma_k;
+    k1[15] = k1[3] * QDz;
+    k1[16] = k1[3] * QCz;
+    k1[17] = QCz * QCz * QDz;
+    k1[18] = k1[4] * PQy;
+    k1[19] = k1[4] * PQx;
+    k1[20] = k1[4] * sigma_k;
+    k1[21] = k1[4] * QCz;
+    k1[22] = QDx * QCz * QCz;
+    k1[23] = k1[5] * PQy;
+    k1[24] = k1[5] * PQx;
+    k1[25] = k1[5] * sigma_k;
+    k1[26] = k1[5] * QDz;
+    k1[27] = k1[5] * QCz;
+    k1[28] = QCx * QCz * QDz;
+    k1[29] = k1[5] * QDx;
+    k1[30] = QCx * QDx * QCz;
+    k1[31] = k1[5] * QCx;
+    k1[32] = QCx * QCx * QDz;
+    k1[33] = QCx * QCx * QDx;
+    k1[34] = k1[6] * PQy;
+    k1[35] = k1[7] * PQy;
+    k1[36] = k1[7] * PQx;
+    k1[37] = k1[8] * PQy;
+    k1[38] = k1[8] * PQx;
+    k1[39] = k1[9] * PQy;
+    k1[40] = k1[10] * PQy;
+    k1[41] = k1[10] * PQx;
+    k1[42] = k1[11] * PQy;
+    k1[43] = k1[11] * PQx;
+    k1[44] = k1[12] * PQy;
+    k1[45] = k1[13] * PQy;
+    k1[46] = k1[13] * PQx;
+    k1[47] = k1[14] * PQy;
+    k1[48] = k1[14] * PQx;
+    k1[49] = k1[15] * PQy;
+    k1[50] = k1[15] * PQx;
+    k1[51] = k1[16] * PQy;
+    k1[52] = k1[16] * PQx;
+    k1[53] = k1[17] * PQy;
+    k1[54] = k1[17] * PQx;
+    k1[55] = k1[18] * PQy;
+    k1[56] = k1[19] * PQy;
+    k1[57] = k1[19] * PQx;
+    k1[58] = k1[20] * PQy;
+    k1[59] = k1[20] * PQx;
+    k1[60] = k1[21] * PQy;
+    k1[61] = k1[21] * PQx;
+    k1[62] = k1[22] * PQy;
+    k1[63] = k1[22] * PQx;
+    k1[64] = k1[23] * PQy;
+    k1[65] = k1[24] * PQy;
+    k1[66] = k1[24] * PQx;
+    k1[67] = k1[25] * PQy;
+    k1[68] = k1[25] * PQx;
+    k1[69] = k1[26] * PQy;
+    k1[70] = k1[26] * PQx;
+    k1[71] = k1[27] * PQy;
+    k1[72] = k1[27] * PQx;
+    k1[73] = k1[28] * PQy;
+    k1[74] = k1[28] * PQx;
+    k1[75] = k1[29] * PQy;
+    k1[76] = k1[29] * PQx;
+    k1[77] = k1[30] * PQy;
+    k1[78] = k1[30] * PQx;
+    k1[79] = k1[31] * PQy;
+    k1[80] = k1[31] * PQx;
+    k1[81] = k1[32] * PQy;
+    k1[82] = k1[32] * PQx;
+    k1[83] = k1[33] * PQy;
+    k1[84] = k1[33] * PQx;
+    k1[85] = k1[34] * PQy;
+    k1[86] = k1[35] * PQy;
+    k1[87] = k1[36] * PQy;
+    k1[88] = k1[36] * PQx;
+    k1[89] = k1[37] * PQy;
+    k1[90] = k1[38] * PQy;
+    k1[91] = k1[38] * PQx;
+    k1[92] = k1[39] * PQy;
+    k1[93] = k1[40] * PQy;
+    k1[94] = k1[41] * PQy;
+    k1[95] = k1[41] * PQx;
+    k1[96] = k1[42] * PQy;
+    k1[97] = k1[43] * PQy;
+    k1[98] = k1[43] * PQx;
+    k1[99] = k1[44] * PQy;
+    k1[100] = k1[45] * PQy;
+    k1[101] = k1[46] * PQy;
+    k1[102] = k1[46] * PQx;
+    k1[103] = k1[47] * PQy;
+    k1[104] = k1[48] * PQy;
+    k1[105] = k1[48] * PQx;
+    k1[106] = k1[49] * PQy;
+    k1[107] = k1[50] * PQy;
+    k1[108] = k1[50] * PQx;
+    k1[109] = k1[51] * PQy;
+    k1[110] = k1[52] * PQy;
+    k1[111] = k1[52] * PQx;
+    k1[112] = k1[53] * PQy;
+    k1[113] = k1[54] * PQy;
+    k1[114] = k1[54] * PQx;
+    k1[115] = k1[55] * PQy;
+    k1[116] = k1[56] * PQy;
+    k1[117] = k1[57] * PQy;
+    k1[118] = k1[57] * PQx;
+    k1[119] = k1[58] * PQy;
+    k1[120] = k1[59] * PQy;
+    k1[121] = k1[59] * PQx;
+    k1[122] = k1[60] * PQy;
+    k1[123] = k1[61] * PQy;
+    k1[124] = k1[61] * PQx;
+    k1[125] = k1[62] * PQy;
+    k1[126] = k1[63] * PQy;
+    k1[127] = k1[63] * PQx;
+    k1[128] = k1[64] * PQy;
+    k1[129] = k1[65] * PQy;
+    k1[130] = k1[66] * PQy;
+    k1[131] = k1[66] * PQx;
+    k1[132] = k1[67] * PQy;
+    k1[133] = k1[68] * PQy;
+    k1[134] = k1[68] * PQx;
+    k1[135] = k1[69] * PQy;
+    k1[136] = k1[70] * PQy;
+    k1[137] = k1[70] * PQx;
+    k1[138] = k1[71] * PQy;
+    k1[139] = k1[72] * PQy;
+    k1[140] = k1[72] * PQx;
+    k1[141] = k1[73] * PQy;
+    k1[142] = k1[74] * PQy;
+    k1[143] = k1[74] * PQx;
+    k1[144] = k1[75] * PQy;
+    k1[145] = k1[76] * PQy;
+    k1[146] = k1[76] * PQx;
+    k1[147] = k1[77] * PQy;
+    k1[148] = k1[78] * PQy;
+    k1[149] = k1[78] * PQx;
+    k1[150] = k1[79] * PQy;
+    k1[151] = k1[80] * PQy;
+    k1[152] = k1[80] * PQx;
+    k1[153] = k1[81] * PQy;
+    k1[154] = k1[82] * PQy;
+    k1[155] = k1[82] * PQx;
+    k1[156] = k1[83] * PQy;
+    k1[157] = k1[84] * PQy;
+    k1[158] = k1[84] * PQx;
+    k1[159] = k1[85] * PQy;
+    k1[160] = k1[86] * PQy;
+    k1[161] = k1[87] * PQy;
+    k1[162] = k1[88] * PQy;
+    k1[163] = k1[88] * PQx;
+    k1[164] = k1[89] * PQy;
+    k1[165] = k1[90] * PQy;
+    k1[166] = k1[91] * PQy;
+    k1[167] = k1[91] * PQx;
+    k1[168] = k1[96] * PQy;
+    k1[169] = k1[97] * PQy;
+    k1[170] = k1[98] * PQy;
+    k1[171] = k1[98] * PQx;
+    k1[172] = k1[103] * PQy;
+    k1[173] = k1[104] * PQy;
+    k1[174] = k1[105] * PQy;
+    k1[175] = k1[105] * PQx;
+    k1[176] = k1[106] * PQy;
+    k1[177] = k1[107] * PQy;
+    k1[178] = k1[108] * PQy;
+    k1[179] = k1[108] * PQx;
+    k1[180] = k1[109] * PQy;
+    k1[181] = k1[110] * PQy;
+    k1[182] = k1[111] * PQy;
+    k1[183] = k1[111] * PQx;
+    k1[184] = k1[112] * PQy;
+    k1[185] = k1[113] * PQy;
+    k1[186] = k1[114] * PQy;
+    k1[187] = k1[114] * PQx;
+    k1[188] = k1[119] * PQy;
+    k1[189] = k1[120] * PQy;
+    k1[190] = k1[121] * PQy;
+    k1[191] = k1[121] * PQx;
+    k1[192] = k1[122] * PQy;
+    k1[193] = k1[123] * PQy;
+    k1[194] = k1[124] * PQy;
+    k1[195] = k1[124] * PQx;
+    k1[196] = k1[125] * PQy;
+    k1[197] = k1[126] * PQy;
+    k1[198] = k1[127] * PQy;
+    k1[199] = k1[127] * PQx;
+    k1[200] = k1[132] * PQy;
+    k1[201] = k1[133] * PQy;
+    k1[202] = k1[134] * PQy;
+    k1[203] = k1[134] * PQx;
+    k1[204] = k1[135] * PQy;
+    k1[205] = k1[136] * PQy;
+    k1[206] = k1[137] * PQy;
+    k1[207] = k1[137] * PQx;
+    k1[208] = k1[138] * PQy;
+    k1[209] = k1[139] * PQy;
+    k1[210] = k1[140] * PQy;
+    k1[211] = k1[140] * PQx;
+    k1[212] = k1[141] * PQy;
+    k1[213] = k1[142] * PQy;
+    k1[214] = k1[143] * PQy;
+    k1[215] = k1[143] * PQx;
+    k1[216] = k1[144] * PQy;
+    k1[217] = k1[145] * PQy;
+    k1[218] = k1[146] * PQy;
+    k1[219] = k1[146] * PQx;
+    k1[220] = k1[147] * PQy;
+    k1[221] = k1[148] * PQy;
+    k1[222] = k1[149] * PQy;
+    k1[223] = k1[149] * PQx;
+    k1[224] = k1[150] * PQy;
+    k1[225] = k1[151] * PQy;
+    k1[226] = k1[152] * PQy;
+    k1[227] = k1[152] * PQx;
+    k1[228] = k1[153] * PQy;
+    k1[229] = k1[154] * PQy;
+    k1[230] = k1[155] * PQy;
+    k1[231] = k1[155] * PQx;
+    k1[232] = k1[156] * PQy;
+    k1[233] = k1[157] * PQy;
+    k1[234] = k1[158] * PQy;
+    k1[235] = k1[158] * PQx;
+    k1[236] = k1[164] * PQy;
+    k1[237] = k1[165] * PQy;
+    k1[238] = k1[166] * PQy;
+    k1[239] = k1[167] * PQy;
+    k1[240] = k1[167] * PQx;
+    k1[241] = k1[168] * PQy;
+    k1[242] = k1[169] * PQy;
+    k1[243] = k1[170] * PQy;
+    k1[244] = k1[171] * PQy;
+    k1[245] = k1[171] * PQx;
+    k1[246] = k1[172] * PQy;
+    k1[247] = k1[173] * PQy;
+    k1[248] = k1[174] * PQy;
+    k1[249] = k1[175] * PQy;
+    k1[250] = k1[175] * PQx;
+    k1[251] = k1[176] * PQy;
+    k1[252] = k1[177] * PQy;
+    k1[253] = k1[178] * PQy;
+    k1[254] = k1[179] * PQy;
+    k1[255] = k1[179] * PQx;
+    k1[256] = k1[180] * PQy;
+    k1[257] = k1[181] * PQy;
+    k1[258] = k1[182] * PQy;
+    k1[259] = k1[183] * PQy;
+    k1[260] = k1[183] * PQx;
+    k1[261] = k1[188] * PQy;
+    k1[262] = k1[189] * PQy;
+    k1[263] = k1[190] * PQy;
+    k1[264] = k1[191] * PQy;
+    k1[265] = k1[191] * PQx;
+    k1[266] = k1[192] * PQy;
+    k1[267] = k1[193] * PQy;
+    k1[268] = k1[194] * PQy;
+    k1[269] = k1[195] * PQy;
+    k1[270] = k1[195] * PQx;
+    k1[271] = k1[200] * PQy;
+    k1[272] = k1[201] * PQy;
+    k1[273] = k1[202] * PQy;
+    k1[274] = k1[203] * PQy;
+    k1[275] = k1[203] * PQx;
+    k1[276] = k1[204] * PQy;
+    k1[277] = k1[205] * PQy;
+    k1[278] = k1[206] * PQy;
+    k1[279] = k1[207] * PQy;
+    k1[280] = k1[207] * PQx;
+    k1[281] = k1[208] * PQy;
+    k1[282] = k1[209] * PQy;
+    k1[283] = k1[210] * PQy;
+    k1[284] = k1[211] * PQy;
+    k1[285] = k1[211] * PQx;
+    k1[286] = k1[216] * PQy;
+    k1[287] = k1[217] * PQy;
+    k1[288] = k1[218] * PQy;
+    k1[289] = k1[219] * PQy;
+    k1[290] = k1[219] * PQx;
+    k1[291] = k1[224] * PQy;
+    k1[292] = k1[225] * PQy;
+    k1[293] = k1[226] * PQy;
+    k1[294] = k1[227] * PQy;
+    k1[295] = k1[227] * PQx;
+    k1[296] = k1[236] * PQy;
+    k1[297] = k1[237] * PQy;
+    k1[298] = k1[238] * PQy;
+    k1[299] = k1[239] * PQy;
+    k1[300] = k1[240] * PQy;
+    k1[301] = k1[240] * PQx;
+    k1[302] = k1[241] * PQy;
+    k1[303] = k1[242] * PQy;
+    k1[304] = k1[243] * PQy;
+    k1[305] = k1[244] * PQy;
+    k1[306] = k1[245] * PQy;
+    k1[307] = k1[245] * PQx;
+    k1[308] = k1[246] * PQy;
+    k1[309] = k1[247] * PQy;
+    k1[310] = k1[248] * PQy;
+    k1[311] = k1[249] * PQy;
+    k1[312] = k1[250] * PQy;
+    k1[313] = k1[250] * PQx;
+    k1[314] = k1[261] * PQy;
+    k1[315] = k1[262] * PQy;
+    k1[316] = k1[263] * PQy;
+    k1[317] = k1[264] * PQy;
+    k1[318] = k1[265] * PQy;
+    k1[319] = k1[265] * PQx;
+    k1[320] = k1[271] * PQy;
+    k1[321] = k1[272] * PQy;
+    k1[322] = k1[273] * PQy;
+    k1[323] = k1[274] * PQy;
+    k1[324] = k1[275] * PQy;
+    k1[325] = k1[275] * PQx;
+    k1[326] = k1[296] * PQy;
+    k1[327] = k1[297] * PQy;
+    k1[328] = k1[298] * PQy;
+    k1[329] = k1[299] * PQy;
+    k1[330] = k1[300] * PQy;
+    k1[331] = k1[301] * PQy;
+    k1[332] = k1[301] * PQx;
+    double h[158] = {};
+    int ibra = 0;
+    if (n_bra_prim >= 2) {
+      PhmdSimd vh[158] = {};
+      for (; ibra + 2 <= n_bra_prim; ibra += 4) {
+        const int rem = n_bra_prim - ibra;
+        stage1_bra_step_pair_2121_s0<PhmdSimd, PhmdSimd>(
+            rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)
+                     : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),
+            rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)
+                     : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),
+            eta, Qz, PQxy2, ket_pf_0, rij, core, vh);
+      }
+      hsum_phmd_to_scalar_add(vh, 158, nullptr, h);
+    }
+    for (; ibra < n_bra_prim; ++ibra) {
+      stage1_bra_step_pair_2121_s0<double, double>(bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, eta, Qz, PQxy2, ket_pf_0, rij, core, h);
+    }
+    auto& scr = phmd_tn_scratch();
+    double* __restrict__ u = scr.u_buf<double>(173);
+    double* __restrict__ v = scr.v_buf<double>(539);
+    eval_U_pair_2121_s0<double>(h, u);
+    eval_V_pair_2121_s0<double>(k1, v);
+    for (int e = 0; e < 1538; ++e) {
+      w_tot[e] += u[kHybEdgeU_pair_2121_s0[e]] * v[kHybEdgeV_pair_2121_s0[e]];
+    }
+}
+
+PHMD_NOINLINE static void prep_wc_pair_2121_s0_b0(const double* __restrict__ w, double* __restrict__ wc)
+{
+    (void)w; (void)wc;
+    wc[0] = w[38] - w[56];
+    wc[1] = w[86] - w[102];
+    wc[2] = w[210] + 3.0 * w[211];
+    wc[3] = w[38] - w[40];
+    wc[4] = w[84] + w[85];
+    wc[5] = w[86] - w[166];
+    wc[6] = w[166] - w[168];
+    wc[7] = w[87] - w[103];
+    wc[8] = w[213] - w[233];
+    wc[9] = w[311] - w[329];
+    wc[10] = w[360] + w[361];
+    wc[11] = w[363] - w[379];
+    wc[12] = w[595] - w[613];
+    wc[13] = w[641] + w[642];
+    wc[14] = w[644] - w[660];
+    wc[15] = w[112] + w[116];
+    wc[16] = w[202] + w[206];
+    wc[17] = w[236] + w[880];
+    wc[18] = w[248] - w[250];
+    wc[19] = w[389] - w[392];
+    wc[20] = w[669] - w[672];
+    wc[21] = w[39] - w[57];
+    wc[22] = w[87] - w[91];
+    wc[23] = w[213] - w[217];
+    wc[24] = w[312] - w[330];
+    wc[25] = w[363] - w[367];
+    wc[26] = w[455] - w[465];
+    wc[27] = w[525] - w[535];
+    wc[28] = w[596] - w[614];
+    wc[29] = w[644] - w[648];
+    wc[30] = w[730] - w[740];
+    wc[31] = w[778] - w[787];
+    wc[32] = w[805] - w[813];
+    wc[33] = w[1137] - w[1146];
+    wc[34] = w[1163] - w[1171];
+    wc[35] = w[1353] - w[1362];
+    wc[36] = w[1378] - w[1386];
+    wc[37] = w[0] + w[2];
+    wc[38] = w[4] + w[5];
+    wc[39] = w[8] + w[10];
+    wc[40] = w[8] + w[26];
+    wc[41] = w[8] + w[134];
+    wc[42] = w[14] - w[16];
+    wc[43] = w[14] - w[46];
+    wc[44] = w[18] - w[20];
+    wc[45] = w[22] - w[23];
+    wc[46] = w[30] + w[32];
+    wc[47] = w[30] + w[72];
+    wc[48] = w[30] + w[140];
+    wc[49] = w[30] + w[154];
+    wc[50] = w[33] + w[34];
+    wc[51] = 3.0 * w[42] + w[43];
+    wc[52] = w[48] - w[50];
+    wc[53] = w[52] - w[53];
+    wc[54] = w[60] + w[62];
+    wc[55] = w[60] + w[114];
+    wc[56] = w[64] - w[66];
+    wc[57] = w[67] - w[69];
+    wc[58] = w[73] + w[74];
+    wc[59] = w[80] - w[160];
+    wc[60] = w[80] - w[196];
+    wc[61] = w[88] + w[89];
+    wc[62] = w[90] - w[167];
+    wc[63] = w[100] + w[101];
+    wc[64] = 3.0 * w[106] + w[107];
+    wc[65] = w[118] + w[119];
+    wc[66] = w[126] - w[128];
+    wc[67] = w[130] - w[131];
+    wc[68] = w[136] - w[137];
+    wc[69] = w[141] + w[143];
+    wc[70] = w[146] + w[147];
+    wc[71] = w[149] + w[150];
+    wc[72] = w[155] + w[157];
+    wc[73] = w[161] + w[162];
+    wc[74] = w[168] - w[169];
+    wc[75] = w[174] - w[175];
+    wc[76] = w[176] - w[178];
+    wc[77] = w[182] - w[183];
+    wc[78] = w[186] - w[187];
+    wc[79] = w[186] - w[249];
+    wc[80] = w[189] + w[190];
+    wc[81] = w[191] + w[192];
+    wc[82] = w[197] + w[198];
+    wc[83] = w[214] + 3.0 * w[215];
+    wc[84] = w[222] - w[223];
+    wc[85] = w[224] - w[225];
+    wc[86] = w[230] + 3.0 * w[231];
+    wc[87] = w[238] - 2.0 * w[259];
+    wc[88] = w[239] - w[241];
+    wc[89] = w[253] - w[254];
+    wc[90] = 2.0 * w[257] - w[260];
+    wc[91] = w[265] - w[267];
+    wc[92] = w[269] - w[270];
+    wc[93] = w[383] - 2.0 * w[403];
+    wc[94] = w[468] - 2.0 * w[478];
+    wc[95] = w[523] + 3.0 * w[524];
+    wc[96] = w[537] - 2.0 * w[549];
+    wc[97] = w[664] - 2.0 * w[680];
+    wc[98] = w[728] + 3.0 * w[729];
+    wc[99] = w[742] - 2.0 * w[752];
+    wc[100] = w[814] - 2.0 * w[824];
+    wc[101] = 3.0 * w[846] + w[847];
+    wc[102] = w[1081] + 3.0 * w[1082];
+    wc[103] = w[1172] - 2.0 * w[1181];
+    wc[104] = w[1225] + 3.0 * w[1226];
+    wc[105] = w[1387] - 2.0 * w[1395];
+    wc[106] = w[1438] + 3.0 * w[1439];
+    wc[107] = w[92] + 3.0 * wc[4];
+    wc[108] = 2.0 * w[203] + wc[16];
+    wc[109] = w[244] + wc[88];
+    wc[110] = w[262] - wc[90];
+    wc[111] = w[333] - 2.0 * wc[19];
+    wc[112] = w[396] - 2.0 * wc[20];
+    wc[113] = w[867] + 3.0 * wc[2];
+    wc[114] = w[881] + 3.0 * wc[17];
+    wc[115] = wc[0] + wc[75];
+    wc[116] = 3.0 * wc[0] + wc[21];
+    wc[117] = wc[1] - wc[6];
+    wc[118] = wc[1] - wc[84];
+    wc[119] = wc[3] + wc[70];
+    wc[120] = wc[5] - wc[62];
+    wc[121] = 2.0 * wc[15] - wc[55];
+    wc[122] = 2.0 * wc[18] - wc[79];
+    wc[123] = wc[37] + wc[38];
+    wc[124] = wc[41] - wc[68];
+    wc[125] = wc[42] + wc[44];
+    wc[126] = wc[43] + wc[52];
+    wc[127] = wc[46] + wc[50];
+    wc[128] = wc[47] + wc[58];
+    wc[129] = wc[48] + wc[69];
+    wc[130] = wc[49] + wc[72];
+    wc[131] = wc[54] - wc[56];
+    wc[132] = wc[59] + wc[73];
+    wc[133] = wc[60] + wc[82];
+    wc[134] = wc[66] + wc[67];
+    wc[135] = wc[78] - wc[80];
+    wc[136] = wc[91] + wc[92];
+    wc[137] = wc[45] + wc[125];
+    wc[138] = wc[53] + wc[126];
+    wc[139] = wc[57] + wc[131];
+    wc[140] = wc[65] - wc[121];
+    wc[141] = wc[71] - wc[119];
+    wc[142] = wc[74] + wc[120];
+    wc[143] = wc[76] + wc[115];
+    wc[144] = wc[77] + wc[117];
+    wc[145] = wc[81] + wc[135];
+    wc[146] = wc[85] + wc[118];
+    wc[147] = wc[89] + wc[122];
+}
+
+PHMD_NOINLINE static void assemble_uv_out0_pair_2121_s0_b0(const double* __restrict__ w, const double* __restrict__ wc, double* __restrict__ out)
+{
+    (void)w; (void)out;
+    (void)wc;
+    out[212] -= w[950] + w[951] + w[952] - w[953] - w[954] + w[955] + w[956];
+    out[214] -= w[950] + w[951] - 2.0 * w[963] - 2.0 * w[964] + w[965] + w[966] + w[967];
+    out[250] -= w[967] + w[1024] + w[1025] - 2.0 * w[1034] - 2.0 * w[1035] + w[1036] + w[1037];
+    out[248] -= w[956] + w[1024] + w[1025] + w[1026] - w[1027] - w[1028] + w[1029];
+    out[160] -= w[825] + wc[100];
+    out[267] += w[1102] - 2.0 * w[1103] + w[1104] - w[1105] - w[1106] - w[1107] - wc[100];
+    out[303] -= w[1105] - w[1245] + 2.0 * w[1246] - w[1247] + w[1248] + w[1249] + wc[103];
+    out[286] -= w[1182] + wc[103];
+    out[145] -= w[763] + w[764] + w[765];
+    out[147] -= w[763] + w[772] + w[773];
+    out[252] -= w[763] + w[1042] - w[1043] + w[1044];
+    out[255] -= w[774] + w[1052] + w[1053] + w[1054];
+    out[253] -= w[774] + w[1045] + w[1046] + w[1047];
+    out[153] -= w[774] + w[797] + w[798] + w[799];
+    out[148] -= w[774] + w[775] + w[776] + w[777];
+    out[144] -= w[759] + w[760] + w[761] + w[762];
+    out[143] -= w[755] - w[756] + w[757] - w[758];
+    out[132] -= w[711] - w[712] + w[713] - w[714] + wc[28];
+    out[120] += w[653] - w[654] - w[655] + w[656] - wc[12] - wc[28];
+    out[115] += w[599] - w[601] - w[615] + w[616] - wc[12] - wc[28];
+    out[113] -= w[595] + w[596] - w[597] - w[598] - w[599] + w[600] + w[601] - w[602];
+    out[128] -= w[596] - w[598] + w[697] - w[698] + w[699] - w[700];
+    out[104] -= w[536] + w[537] + w[538] - w[539] - w[540] + w[541] + w[542];
+    out[206] -= w[333] - w[335] - w[337] - w[339] + w[340] + w[341] + w[342] + w[537] - w[540] + w[924] + w[925] + w[926] - w[927] + w[928] + w[929];
+    out[44] -= w[333] + w[334] - w[335] + w[336] - w[337] - w[338] - w[339] + w[340] + w[341] + w[342] + w[343] + w[344] - w[345] + w[346] + w[347];
+    out[116] -= w[341] + w[344] + w[346] + w[617] + w[618] - w[619] + w[620] - w[621] - w[622] - w[623] + w[624] + w[625] + w[626] - w[627] + w[628];
+    out[242] -= w[341] + w[617] - w[619] - w[621] - w[623] + w[624] + w[625] + w[742] - w[745] + w[926] + w[928] + w[1000] + w[1001] - w[1002] + w[1003];
+    out[140] -= w[542] + w[741] + w[742] + w[743] - w[744] - w[745] + w[746];
+    out[142] -= w[552] + w[741] - 2.0 * w[751] + w[753] + w[754] + wc[99];
+    out[106] -= w[536] - 2.0 * w[548] + w[550] + w[551] + w[552] + wc[96];
+    out[210] += w[943] - w[944] - w[945] + w[946] - wc[9] - wc[27];
+    out[205] += w[914] - w[916] - w[922] + w[923] - wc[9] - wc[27];
+    out[203] -= w[311] - w[313] + w[525] - w[528] - w[914] + w[915] + w[916] - w[917];
+    out[101] -= w[525] - w[526] - 3.0 * w[527] - w[528] + wc[95];
+    out[103] += w[533] + 3.0 * w[534] - wc[27] - wc[95];
+    out[100] -= 3.0 * w[519] + 6.0 * w[520] + w[521] + 3.0 * w[522];
+    out[36] -= w[273] + w[274] + w[275] + w[276] - w[277] + w[278] + w[279] + w[280];
+    out[198] -= w[273] + w[275] - w[277] + w[278] + w[304] + w[898] + w[899] + w[900];
+    out[45] -= w[303] + w[304] - w[348] + w[349] + w[350] + w[351] + w[352] + w[353];
+    out[207] -= w[303] - w[348] + w[349] + w[350] + w[521] + w[930] + w[931] + w[932];
+    out[202] -= w[303] - w[305] + w[306] + w[307] + w[521] + w[911] + w[912] + w[913];
+    out[40] -= w[303] + w[304] - w[305] + w[306] + w[307] + w[308] + w[309] + w[310];
+    out[93] -= w[304] + w[495] + w[496] + w[497];
+    out[91] -= w[304] + w[488] + w[489] + w[490];
+    out[208] -= 3.0 * w[355] + 3.0 * w[933] + w[934] + w[935] + 3.0 * w[936];
+    out[46] -= 3.0 * w[354] + 3.0 * w[355] + w[356] + w[357] + 3.0 * w[358] + w[359];
+    out[99] -= w[357] + w[516] + w[517] + w[518];
+    out[94] -= w[357] + w[498] + w[499] + w[500];
+    out[199] -= w[281] + w[284] + w[357] + w[901] + w[902] + w[903];
+    out[201] -= w[281] + w[300] + w[357] + w[908] + w[909] + w[910];
+    out[39] -= w[281] + w[282] + w[299] + w[300] + w[301] + w[302];
+    out[37] -= w[281] + w[282] + w[283] + w[284] + 2.0 * w[285] + w[286];
+    out[90] -= w[282] + w[485] + w[486] + w[487];
+    out[12] -= 3.0 * w[96] + w[97] - 3.0 * w[98] - w[99] + wc[116];
+    out[7] += 3.0 * w[58] + w[59] - wc[51] - wc[116];
+    out[5] -= w[39] - w[41] - 3.0 * w[44] - w[45] + 3.0 * wc[3] + wc[51];
+    out[20] -= w[39] - w[41] + 2.0 * w[148] - 2.0 * w[151] + w[152] - w[153] - wc[141];
+    out[182] -= w[836] - w[837] + w[838] - w[839] + wc[23] - 3.0 * wc[141];
+    out[77] -= w[433] - w[434] + w[435] - w[436] + wc[3] + wc[23];
+    out[79] -= w[433] + w[435] - w[441] - w[442] + wc[0] + wc[8];
+    out[84] -= w[460] - w[461] + w[462] - w[463] + wc[0] + wc[8];
+    out[186] -= w[850] - w[851] + w[852] - w[853] + wc[8] + 3.0 * wc[143];
+    out[24] -= w[177] - w[179] + w[180] - w[181] + wc[21] + wc[143];
+    out[52] -= w[382] - 2.0 * w[402] + w[404] + w[405] + w[406] + wc[93];
+    out[105] -= w[543] - 2.0 * w[544] + w[545] + w[546] + w[547] + wc[93];
+    out[141] -= w[547] + w[747] - 2.0 * w[748] + w[749] + w[750] + wc[97];
+    out[124] -= w[406] + w[663] - 2.0 * w[679] + w[681] + w[682] + wc[97];
+    out[122] -= w[388] + w[663] + w[664] + w[665] - w[666] - w[667] + w[668];
+    out[134] -= w[514] + w[664] - w[667] + w[717] + w[718] + w[719] - w[720];
+    out[98] -= w[383] - w[386] + w[511] + w[512] + w[513] + w[514] - w[515];
+    out[50] -= w[382] + w[383] + w[384] - w[385] - w[386] + w[387] + w[388];
+    out[87] -= w[473] - 2.0 * w[474] + w[475] + w[476] + wc[87] + wc[140];
+    out[15] -= w[61] - 2.0 * w[113] + w[115] - 2.0 * w[117] + w[120] + w[121] + 3.0 * wc[140];
+    out[8] -= w[61] + w[63] - w[65] + w[68] - w[70] + w[71] + 3.0 * wc[139];
+    out[80] -= w[238] - w[243] + w[443] + w[444] - w[445] + w[446] + wc[139];
+    out[32] -= w[236] + w[237] + w[238] + w[240] - w[242] - w[243] + w[245] - w[246] + w[247] + wc[109];
+    out[34] -= w[236] + w[237] + w[240] - 2.0 * w[258] - 2.0 * w[261] + w[263] + w[264] + wc[87] + wc[110];
+    out[196] += 6.0 * w[890] + 2.0 * w[891] - 3.0 * w[892] - w[893] - 3.0 * wc[110] - wc[114];
+    out[194] += 3.0 * w[882] + w[883] - 3.0 * w[884] - w[885] - 3.0 * wc[109] - wc[114];
+    out[92] -= w[312] - w[314] + w[491] - w[492] + w[493] - w[494];
+    out[41] -= w[311] + w[312] - w[313] - w[314] - w[315] + w[316] + w[317] - w[318];
+    out[43] += w[315] - w[317] - w[331] + w[332] - wc[9] - wc[24];
+    out[48] += w[372] - w[373] - w[374] + w[375] - wc[9] - wc[24];
+    out[96] -= w[505] - w[506] + w[507] - w[508] + wc[24];
+    out[107] -= w[553] - w[554] + w[555] - w[556];
+    out[126] -= w[566] + w[691] + w[692] + w[693];
+    out[109] -= w[565] + w[566] + w[567] + w[568] + 2.0 * w[569] + w[570];
+    out[111] -= w[565] + w[566] + w[583] + w[584] + w[585] + w[586];
+    out[237] -= w[565] + w[584] + w[638] + w[984] + w[985] + w[986];
+    out[235] -= w[565] + w[568] + w[638] + w[977] + w[978] + w[979];
+    out[130] -= w[638] + w[704] + w[705] + w[706];
+    out[135] -= w[638] + w[721] + w[722] + w[723];
+    out[118] -= 3.0 * w[635] + 3.0 * w[636] + w[637] + w[638] + 3.0 * w[639] + w[640];
+    out[244] -= 3.0 * w[636] + 3.0 * w[1007] + w[1008] + w[1009] + 3.0 * w[1010];
+    out[127] -= w[588] + w[694] + w[695] + w[696];
+    out[129] -= w[588] + w[701] + w[702] + w[703];
+    out[112] -= w[587] + w[588] - w[589] + w[590] + w[591] + w[592] + w[593] + w[594];
+    out[238] -= w[587] - w[589] + w[590] + w[591] + w[726] + w[987] + w[988] + w[989];
+    out[243] -= w[587] - w[629] + w[630] + w[631] + w[726] + w[1004] + w[1005] + w[1006];
+    out[117] -= w[587] + w[588] - w[629] + w[630] + w[631] + w[632] + w[633] + w[634];
+    out[234] -= w[557] + w[559] - w[561] + w[562] + w[588] + w[974] + w[975] + w[976];
+    out[108] -= w[557] + w[558] + w[559] + w[560] - w[561] + w[562] + w[563] + w[564];
+    out[136] -= 3.0 * w[724] + 6.0 * w[725] + w[726] + 3.0 * w[727];
+    out[139] += w[738] + 3.0 * w[739] - wc[30] - wc[98];
+    out[137] -= w[730] - w[731] - 3.0 * w[732] - w[733] + wc[98];
+    out[239] -= w[595] - w[597] + w[730] - w[733] - w[990] + w[991] + w[992] - w[993];
+    out[241] += w[990] - w[992] - w[998] + w[999] - wc[12] - wc[30];
+    out[246] += w[1017] - w[1018] - w[1019] + w[1020] - wc[12] - wc[30];
+    out[146] -= w[766] - w[767] + w[768] - w[769] + w[770] - w[771];
+    out[150] -= w[766] - w[782] + w[783] - w[784] + w[785] - w[786];
+    out[272] -= w[1125] - w[1126] + w[1127] - w[1128] + w[1129] - w[1130];
+    out[276] -= w[1125] - w[1141] + w[1142] - w[1143] + w[1144] - w[1145];
+    out[308] -= w[1266] - w[1267] + w[1268] + w[1269] - w[1270] - w[1271];
+    out[312] -= w[1266] - w[1282] + w[1283] - w[1284] + w[1285] - w[1286];
+    out[317] -= w[1305] + w[1306] + w[1307] - w[1308] - w[1309] - w[1310];
+    out[319] -= w[1305] + w[1306] + w[1307] - w[1313] - w[1314] - w[1315];
+    out[13] -= w[93] - w[104] - w[105] + 3.0 * wc[1] + wc[7] - 3.0 * wc[63] + wc[107];
+    out[11] -= 3.0 * w[86] - 3.0 * w[90] + w[93] - w[94] - w[95] + wc[22] - 3.0 * wc[61] + wc[107];
+    out[191] -= w[868] - w[869] - w[870] + w[871] - w[872] - 3.0 * wc[83] + wc[113];
+    out[193] -= w[868] + w[871] - w[877] - w[878] - w[879] - 3.0 * wc[86] + wc[113];
+    out[31] -= w[212] + w[218] + w[219] - w[232] - w[234] - w[235] + wc[2] + wc[8] - wc[86];
+    out[29] -= w[212] - w[216] + w[218] + w[219] - w[220] - w[221] + wc[2] + wc[23] - wc[83];
+    out[152] -= w[789] + w[790] - w[791] + w[792] + w[793] + w[794] + w[795] - w[796];
+    out[159] -= w[789] - 2.0 * w[817] + w[818] - 2.0 * w[819] + w[820] + w[821] + w[822] + w[823];
+    out[285] -= w[823] + w[1148] - 2.0 * w[1175] + w[1176] - 2.0 * w[1177] + w[1178] + w[1179] + w[1180];
+    out[278] -= w[795] + w[1148] + w[1149] - w[1150] + w[1151] + w[1152] + w[1153] - w[1154];
+    out[266] -= w[1094] + w[1095] + w[1096] - w[1097] - w[1098] + w[1099] + w[1100] + w[1101];
+    out[268] -= w[1094] + w[1095] - 2.0 * w[1108] - 2.0 * w[1109] + w[1110] + w[1111] + w[1112] + w[1113];
+}
+
+PHMD_NOINLINE static void assemble_uv_out0_pair_2121_s0_b1(const double* __restrict__ w, const double* __restrict__ wc, double* __restrict__ out)
+{
+    (void)w; (void)out;
+    (void)wc;
+    out[304] -= w[1113] + w[1238] + w[1239] - 2.0 * w[1250] - 2.0 * w[1251] + w[1252] + w[1253] + w[1254];
+    out[302] -= w[1101] + w[1238] + w[1239] + w[1240] - w[1241] - w[1242] + w[1243] + w[1244];
+    out[53] -= w[407] + w[408] - w[409] - w[410] + w[411] - w[412] + w[413] + w[414] - w[415] - w[416];
+    out[215] -= w[407] - w[409] + w[411] - w[412] + w[968] - w[969] + w[970] + w[971] - w[972] - w[973];
+    out[251] -= w[683] - w[685] + w[687] - w[688] + w[971] - w[973] + w[1038] - w[1039] + w[1040] - w[1041];
+    out[125] -= w[414] - w[416] + w[683] + w[684] - w[685] - w[686] + w[687] - w[688] + w[689] - w[690];
+    out[314] -= w[1289] - w[1290] - w[1291] - w[1292] + w[1293] + w[1294] + w[1295] + 3.0 * w[1296] + w[1297] + w[1298];
+    out[321] -= w[1289] - 2.0 * w[1319] - w[1320] + 2.0 * w[1321] - w[1322] + w[1323] + w[1324] + 3.0 * w[1325] + w[1326] + w[1327];
+    out[197] -= w[894] - w[895] + w[896] - w[897] + 3.0 * wc[136];
+    out[35] -= w[266] - w[268] + w[271] - w[272] + wc[136];
+    out[89] -= w[481] - w[482] + w[483] - w[484] + wc[134];
+    out[17] -= w[127] - w[129] + w[132] - w[133] + 3.0 * wc[134];
+    out[26] -= w[107] - w[110] + w[188] + w[193] - w[194] + w[195] + wc[145];
+    out[188] -= w[468] - w[471] + w[856] + w[857] - w[858] + w[859] + 3.0 * wc[145];
+    out[86] -= w[467] + w[468] + w[469] - w[470] - w[471] + w[472];
+    out[88] -= w[467] - 2.0 * w[477] + w[479] + w[480] + wc[94];
+    out[195] -= w[886] - 2.0 * w[887] + w[888] + w[889] + wc[94] - 3.0 * wc[147];
+    out[33] -= w[107] - 2.0 * w[123] + w[251] - 2.0 * w[252] + w[255] + w[256] - wc[147];
+    out[16] += 6.0 * w[122] + 2.0 * w[123] - 3.0 * w[124] - w[125] - wc[64];
+    out[14] -= 3.0 * w[108] - 3.0 * w[109] - w[110] + w[111] + wc[64];
+    out[189] -= w[452] + w[860] + w[861] + w[862] + 3.0 * wc[133];
+    out[184] -= w[452] + w[843] + w[844] + w[845] + 3.0 * wc[132];
+    out[82] -= 3.0 * w[79] + 3.0 * w[450] + w[451] + w[452] + 3.0 * w[453];
+    out[10] -= 9.0 * w[78] + 9.0 * w[79] + 3.0 * w[80] + w[81] + 3.0 * w[82] + 3.0 * w[83];
+    out[75] -= w[81] + w[427] + w[428] + w[429] + wc[40];
+    out[73] -= w[81] + w[420] + w[421] + w[422] + wc[39];
+    out[27] -= w[81] + w[199] + w[200] + w[201] + wc[133];
+    out[22] -= w[81] + w[163] + w[164] + w[165] + wc[132];
+    out[180] -= w[81] + w[830] + w[831] + w[832] + 3.0 * wc[124];
+    out[18] -= w[9] + w[135] + w[138] + w[139] + wc[124];
+    out[3] -= w[9] + w[27] + 3.0 * w[28] + w[29] + 3.0 * wc[40];
+    out[1] -= w[9] + 2.0 * w[11] + 3.0 * w[12] + w[13] + 3.0 * wc[39];
+    out[190] -= 3.0 * w[863] + w[864] + 3.0 * w[865] + 3.0 * w[866] + 9.0 * wc[108];
+    out[28] -= w[204] + w[205] + w[207] + 3.0 * w[208] + 3.0 * w[209] + 3.0 * wc[108];
+    out[181] -= w[205] + w[833] + 3.0 * w[834] + w[835] + 3.0 * wc[129];
+    out[81] -= w[205] + w[447] + w[448] + w[449] + wc[128];
+    out[76] -= w[205] + w[430] + w[431] + w[432] + wc[127];
+    out[183] -= w[205] + w[840] + 3.0 * w[841] + w[842] + 3.0 * wc[130];
+    out[21] -= w[31] + w[156] + w[158] + w[159] + wc[130];
+    out[19] -= w[31] + w[142] + w[144] + w[145] + wc[129];
+    out[9] -= w[31] + w[75] + w[76] + w[77] + 3.0 * wc[128];
+    out[4] -= w[31] + w[35] + w[36] + w[37] + 3.0 * wc[127];
+    out[72] -= w[31] + w[417] + w[418] + w[419] + wc[123];
+    out[0] -= w[1] + w[3] + w[6] + w[7] + 3.0 * wc[123];
+    out[323] -= w[1330] - w[1331] + w[1332] - w[1333];
+    out[318] -= w[1278] - w[1287] - w[1311] + w[1312];
+    out[313] -= w[1278] - w[1280] - w[1287] + w[1288];
+    out[311] -= w[1278] - w[1279] - w[1280] + w[1281];
+    out[315] -= w[1274] - w[1299] + w[1300] + w[1301];
+    out[310] -= w[1274] - w[1275] + w[1276] + w[1277];
+    out[306] -= w[1259] + w[1260] - w[1261] + w[1262];
+    out[305] -= w[1255] - w[1256] + w[1257] - w[1258];
+    out[298] -= 3.0 * w[1221] + 6.0 * w[1222] + w[1223] + 3.0 * w[1224];
+    out[287] -= w[1183] - w[1184] + w[1185] - w[1186];
+    out[290] -= w[1137] - w[1138] + w[1193] + w[1194] - w[1195] - w[1196];
+    out[275] -= w[1137] - w[1138] + w[1139] - w[1140];
+    out[291] -= w[1133] + w[1197] + w[1198] + w[1199];
+    out[289] -= w[1133] + w[1190] + w[1191] + w[1192];
+    out[279] -= w[1133] + w[1155] + w[1156] + w[1157];
+    out[274] -= w[1133] + w[1134] + w[1135] + w[1136];
+    out[270] -= w[1118] + w[1119] + w[1120] + w[1121];
+    out[269] -= w[1114] - w[1115] + w[1116] - w[1117];
+    out[262] -= 3.0 * w[1077] + 6.0 * w[1078] + w[1079] + 3.0 * w[1080];
+    out[161] -= w[826] - w[827] + w[828] - w[829];
+    out[254] -= w[778] - w[779] + w[1048] + w[1049] - w[1050] - w[1051];
+    out[149] -= w[778] - w[779] + w[780] - w[781];
+    out[151] -= w[780] - w[788] + wc[31];
+    out[156] -= w[809] - w[810] + wc[31];
+    out[258] -= w[1062] - w[1063] + w[1064] - w[1065] + wc[31];
+    out[154] -= 3.0 * w[800] + 3.0 * w[801] + w[802];
+    out[256] -= w[802] - w[1055] + w[1056] + w[1057];
+    out[261] -= w[802] - w[1074] + w[1075] + w[1076];
+    out[158] -= w[814] + w[815] - w[816];
+    out[260] -= w[814] - w[816] - w[1068] - w[1069] + w[1070] + w[1071] + w[1072] + w[1073];
+    out[296] -= w[1071] + w[1172] - w[1174] - w[1213] - w[1214] + w[1215] + w[1216] + w[1217];
+    out[284] -= w[1172] + w[1173] - w[1174];
+    out[271] -= w[1122] + w[1123] + w[1124];
+    out[273] -= w[1122] + w[1131] + w[1132];
+    out[288] -= w[1122] + w[1187] - w[1188] + w[1189];
+    out[277] -= w[1139] - w[1147] + wc[33];
+    out[282] -= w[1167] - w[1168] + wc[33];
+    out[294] -= w[1207] - w[1208] + w[1209] - w[1210] + wc[33];
+    out[280] -= 3.0 * w[1158] + 3.0 * w[1159] + w[1160];
+    out[292] -= w[1160] - w[1200] + w[1201] + w[1202];
+    out[297] -= w[1160] - w[1218] + w[1219] + w[1220];
+    out[307] -= w[1263] + w[1264] + w[1265];
+    out[309] -= w[1263] + w[1272] + w[1273];
+    out[316] -= 3.0 * w[1302] + 3.0 * w[1303] + w[1304];
+    out[320] -= w[1316] + w[1317] - w[1318];
+    out[322] -= w[1316] - 2.0 * w[1328] + w[1329];
+    out[301] -= w[1227] - w[1235] - 3.0 * w[1236] - w[1237] + wc[104];
+    out[299] -= w[1227] - w[1228] - 3.0 * w[1229] - w[1230] + wc[104];
+    out[300] += w[1231] - w[1232] - w[1233] + w[1234] - wc[34];
+    out[295] += w[1203] - w[1205] - w[1211] + w[1212] - wc[34];
+    out[293] -= w[1163] - w[1166] - w[1203] + w[1204] + w[1205] - w[1206];
+    out[281] -= w[1161] + w[1162] + w[1163] - w[1164] - w[1165] - w[1166];
+    out[283] -= w[1161] + w[1162] - w[1169] - w[1170] + wc[34];
+    out[265] -= w[1083] - w[1091] - 3.0 * w[1092] - w[1093] + wc[102];
+    out[263] -= w[1083] - w[1084] - 3.0 * w[1085] - w[1086] + wc[102];
+    out[185] -= w[455] - w[457] - 3.0 * w[848] - w[849] + wc[101] + 3.0 * wc[142];
+    out[83] -= w[454] + w[455] - w[456] - w[457] + w[458] - w[459] + wc[4] - wc[61];
+    out[85] -= w[454] + w[458] - w[464] - w[466] + wc[4] + wc[26] - wc[63];
+    out[192] -= 3.0 * w[873] + w[874] - 3.0 * w[875] - w[876] + wc[26] + 3.0 * wc[146];
+    out[30] -= w[226] + w[227] - w[228] - w[229] + wc[7] + wc[146];
+    out[78] -= w[437] - w[438] + w[439] - w[440] + wc[7] + wc[138];
+    out[6] -= w[15] - w[47] + w[49] - w[51] + w[54] - w[55] + 3.0 * wc[138];
+    out[2] -= w[15] - w[17] + 2.0 * w[19] - 2.0 * w[21] + w[24] - w[25] + 3.0 * wc[137];
+    out[74] -= w[423] - w[424] + w[425] - w[426] + wc[22] + wc[137];
+    out[23] -= w[170] + w[171] - w[172] - w[173] + wc[22] + wc[142];
+    out[25] -= w[170] + w[171] - w[184] - w[185] + wc[7] + wc[144];
+    out[187] += 3.0 * w[854] + w[855] - wc[26] - wc[101] - 3.0 * wc[144];
+    out[264] += w[1087] - w[1088] - w[1089] + w[1090] - wc[32];
+    out[259] += w[1058] - w[1060] - w[1066] + w[1067] - wc[32];
+    out[257] -= w[805] - w[808] - w[1058] + w[1059] + w[1060] - w[1061];
+    out[155] -= w[803] + w[804] + w[805] - w[806] - w[807] - w[808];
+    out[157] -= w[803] + w[804] - w[811] - w[812] + wc[32];
+    out[247] += w[657] + w[658] - w[1011] - w[1012] - w[1015] + w[1021] + w[1022] + w[1023] - wc[13];
+    out[245] += w[645] + w[646] - w[1011] - w[1012] + w[1013] + w[1014] - w[1015] + w[1016] - wc[13];
+    out[119] -= w[643] - w[645] - w[646] - w[647] + w[649] + w[650] - w[651] - w[652] + wc[13] + wc[29];
+    out[121] -= w[643] + w[649] + w[650] - w[657] - w[658] - w[659] - w[661] - w[662] + wc[13] + wc[14];
+    out[138] -= w[734] - w[735] + w[736] - w[737] + wc[14];
+    out[133] -= w[707] + w[709] - w[715] - w[716] + wc[14];
+    out[131] -= w[707] - w[708] + w[709] - w[710] + wc[29];
+    out[211] += w[376] + w[377] - w[937] - w[938] - w[941] + w[947] + w[948] + w[949] - wc[10];
+    out[209] += w[364] + w[365] - w[937] - w[938] + w[939] + w[940] - w[941] + w[942] - wc[10];
+    out[47] -= w[362] - w[364] - w[365] - w[366] + w[368] + w[369] - w[370] - w[371] + wc[10] + wc[25];
+    out[49] -= w[362] + w[368] + w[369] - w[376] - w[377] - w[378] - w[380] - w[381] + wc[10] + wc[11];
+    out[102] -= w[529] - w[530] + w[531] - w[532] + wc[11];
+}
+
+PHMD_NOINLINE static void assemble_uv_out0_pair_2121_s0_b2(const double* __restrict__ w, const double* __restrict__ wc, double* __restrict__ out)
+{
+    (void)w; (void)out;
+    (void)wc;
+    out[97] -= w[501] + w[503] - w[509] - w[510] + wc[11];
+    out[95] -= w[501] - w[502] + w[503] - w[504] + wc[25];
+    out[200] -= w[287] - w[289] + w[291] + w[292] - w[294] - w[295] + w[904] - w[905] + w[906] - w[907] + wc[25];
+    out[38] -= w[287] + w[288] - w[289] - w[290] + w[291] + w[292] + 2.0 * w[293] - w[294] - w[295] - 2.0 * w[296] + w[297] - w[298];
+    out[42] -= w[287] + w[288] - w[319] - w[320] + w[321] - w[322] + w[323] + w[324] - w[325] - w[326] + w[327] - w[328];
+    out[204] -= w[287] - w[319] + w[321] - w[322] + w[323] - w[325] + w[918] - w[919] + w[920] - w[921] + wc[11];
+    out[236] -= w[571] - w[573] + w[575] + w[576] - w[578] - w[579] + w[980] - w[981] + w[982] - w[983] + wc[29];
+    out[110] -= w[571] + w[572] - w[573] - w[574] + w[575] + w[576] + 2.0 * w[577] - w[578] - w[579] - 2.0 * w[580] + w[581] - w[582];
+    out[114] -= w[571] + w[572] - w[603] - w[604] + w[605] - w[606] + w[607] + w[608] - w[609] - w[610] + w[611] - w[612];
+    out[240] -= w[571] - w[603] + w[605] - w[606] + w[607] - w[609] + w[994] - w[995] + w[996] - w[997] + wc[14];
+    out[213] += w[391] + w[395] - w[396] - w[397] - w[957] + 2.0 * w[958] - w[959] - w[960] - w[961] - w[962] - wc[96] - wc[111];
+    out[51] -= w[334] - 2.0 * w[390] - w[391] + w[393] - 2.0 * w[394] - w[395] + w[396] + w[397] + w[398] + w[399] + w[400] + w[401] + wc[111];
+    out[123] -= w[399] + w[400] + w[617] + w[618] - 2.0 * w[670] - w[671] + w[673] - 2.0 * w[674] - w[675] + w[676] + w[677] + w[678] + wc[112];
+    out[249] -= w[617] - w[671] - w[675] + w[676] + w[960] + w[961] + w[1030] - 2.0 * w[1031] + w[1032] + w[1033] + wc[99] + wc[112];
+}
+
+PHMD_NOINLINE static void assemble_uv_out1_pair_2121_s0_b0(const double* __restrict__ w, const double* __restrict__ wc, double* __restrict__ out)
+{
+    (void)w; (void)out;
+    (void)wc;
+    out[0] -= w[1334] + w[1335] + w[1336] + w[1337];
+    out[1] -= w[1338] + w[1339] + w[1340];
+    out[2] -= w[1341] - w[1342] + w[1343] - w[1344] + w[1345] - w[1346];
+    out[3] -= w[1338] + w[1347] + w[1348];
+    out[4] -= w[1349] + w[1350] + w[1351] + w[1352];
+    out[5] -= w[1353] - w[1354] + w[1355] - w[1356];
+    out[6] -= w[1341] - w[1357] + w[1358] - w[1359] + w[1360] - w[1361];
+    out[7] -= w[1355] - w[1363] + wc[35];
+    out[8] -= w[1364] + w[1365] - w[1366] + w[1367] + w[1368] - w[1369];
+    out[9] -= w[1349] + w[1370] + w[1371] + w[1372];
+    out[10] -= 3.0 * w[1373] + 3.0 * w[1374] + w[1375];
+    out[11] -= w[1376] + w[1377] + w[1378] - w[1379] - w[1380] - w[1381];
+    out[12] -= w[1382] - w[1383] + wc[35];
+    out[13] -= w[1376] + w[1377] - w[1384] - w[1385] + wc[36];
+    out[14] -= w[1387] + w[1388] - w[1389];
+    out[15] -= w[1364] - 2.0 * w[1390] + w[1391] - 2.0 * w[1392] + w[1393] + w[1394];
+    out[16] -= w[1396] + wc[105];
+    out[17] -= w[1397] - w[1398] + w[1399] - w[1400];
+    out[18] -= w[1338] + w[1401] - w[1402] + w[1403];
+    out[19] -= w[1349] + w[1404] + w[1405] + w[1406];
+    out[20] -= w[1353] - w[1354] + w[1407] + w[1408] - w[1409] - w[1410];
+    out[21] -= w[1349] + w[1411] + w[1412] + w[1413];
+    out[22] -= w[1375] - w[1414] + w[1415] + w[1416];
+    out[23] -= w[1378] - w[1381] - w[1417] + w[1418] + w[1419] - w[1420];
+    out[24] -= w[1421] - w[1422] + w[1423] - w[1424] + wc[35];
+    out[25] += w[1417] - w[1419] - w[1425] + w[1426] - wc[36];
+    out[26] -= w[1387] - w[1389] - w[1427] - w[1428] + w[1429] + w[1430];
+    out[27] -= w[1375] - w[1431] + w[1432] + w[1433];
+    out[28] -= 3.0 * w[1434] + 6.0 * w[1435] + w[1436] + 3.0 * w[1437];
+    out[29] -= w[1440] - w[1441] - 3.0 * w[1442] - w[1443] + wc[106];
+    out[30] += w[1444] - w[1445] - w[1446] + w[1447] - wc[36];
+    out[31] -= w[1440] - w[1448] - 3.0 * w[1449] - w[1450] + wc[106];
+    out[32] -= w[1451] + w[1452] + w[1453] - w[1454] - w[1455] + w[1456];
+    out[33] += w[1457] - 2.0 * w[1458] + w[1459] - w[1460] - wc[105];
+    out[34] -= w[1451] + w[1452] - 2.0 * w[1461] - 2.0 * w[1462] + w[1463] + w[1464];
+    out[35] -= w[1465] - w[1466] + w[1467] - w[1468];
+    out[36] -= w[1469] + w[1470] - w[1471] + w[1472];
+    out[37] -= w[1473] + w[1474] + w[1475];
+    out[38] -= w[1476] - w[1477] + w[1478] + w[1479] - w[1480] - w[1481];
+    out[39] -= w[1473] + w[1482] + w[1483];
+    out[40] -= w[1484] - w[1485] + w[1486] + w[1487];
+    out[41] -= w[1488] - w[1489] - w[1490] + w[1491];
+    out[42] -= w[1476] - w[1492] + w[1493] - w[1494] + w[1495] - w[1496];
+    out[43] -= w[1488] - w[1490] - w[1497] + w[1498];
+    out[44] -= w[1499] - w[1500] - w[1501] - w[1502] + w[1503] + w[1504] + w[1505];
+    out[45] -= w[1484] - w[1506] + w[1507] + w[1508];
+    out[46] -= 3.0 * w[1509] + 3.0 * w[1510] + w[1511];
+    out[47] -= w[1512] + w[1513] + w[1514] - w[1515] - w[1516] - w[1517];
+    out[48] -= w[1488] - w[1497] - w[1518] + w[1519];
+    out[49] -= w[1512] + w[1513] + w[1514] - w[1520] - w[1521] - w[1522];
+    out[50] -= w[1523] + w[1524] - w[1525];
+    out[51] -= w[1499] - 2.0 * w[1526] - w[1527] + 2.0 * w[1528] - w[1529] + w[1530] + w[1531];
+    out[52] -= w[1523] - 2.0 * w[1532] + w[1533];
+    out[53] -= w[1534] - w[1535] + w[1536] - w[1537];
+}
+
+PHMD_NOINLINE static void assemble_uv_out_pair_2121_s0(const double* __restrict__ w, double* __restrict__ out_0, double* __restrict__ out_1)
+{
+    (void)w; (void)out_0; (void)out_1;
+    double* __restrict__ wc = phmd_tn_scratch().wc_buf(148);
+    prep_wc_pair_2121_s0_b0(w, wc);
+    assemble_uv_out0_pair_2121_s0_b0(w, wc, out_0);
+    assemble_uv_out0_pair_2121_s0_b1(w, wc, out_0);
+    assemble_uv_out0_pair_2121_s0_b2(w, wc, out_0);
+    assemble_uv_out1_pair_2121_s0_b0(w, wc, out_1);
+}
+
+void compute_eri_pair_2121_s0_ph(
+    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,
+    const PrimPairD* ket_prims_0, int n_ket_prim,
+    const PhRotation& ph,
+    double* __restrict__ out_0,
+    double* __restrict__ out_1)
+{
+    for (int i = 0; i < 324; ++i) out_0[i] = 0.0;
+    for (int i = 0; i < 54; ++i) out_1[i] = 0.0;
+    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;
+
+    const double rij  = ph.rij;
+    const double ikx  = ph.xyzik[0];
+    const double iky  = ph.xyzik[1];
+    const double ikz  = ph.xyzik[2];
+    const double klx  = ph.xzkl[0];
+    const double klz  = ph.xzkl[1];
+    const double PQy  = -iky;
+    const double PQy2 = PQy * PQy;
+
+    int iket = 0;
+    auto& tn_scr = phmd_tn_scratch();
+    double* __restrict__ w_tot = tn_scr.w_tot_zero(1538);
+    if (n_ket_prim >= 2) {
+      PhmdSimd* __restrict__ vw = tn_scr.vw_zero(1538);
+      for (; iket + 2 <= n_ket_prim; iket += 4) {
+        const int rem = n_ket_prim - iket;
+        eval_ket4_uv_pair_2121_s0(
+            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)
+                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),
+            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, vw);
+      }
+      hsum_phmd_to_scalar_add(vw, 1538, nullptr, w_tot);
+    }
+    for (; iket < n_ket_prim; ++iket) {
+      eval_ket1_uv_pair_2121_s0(ket_prims_0, iket, bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, PQy, PQy2, ph.core, w_tot);
+    }
+    assemble_uv_out_pair_2121_s0(w_tot, out_0, out_1);
+
+    out_0[54] = out_0[18];
+    out_0[55] = out_0[19];
+    out_0[56] = out_0[20];
+    out_0[57] = out_0[21];
+    out_0[58] = out_0[22];
+    out_0[59] = out_0[23];
+    out_0[60] = out_0[24];
+    out_0[61] = out_0[25];
+    out_0[62] = out_0[26];
+    out_0[63] = out_0[27];
+    out_0[64] = out_0[28];
+    out_0[65] = out_0[29];
+    out_0[66] = out_0[30];
+    out_0[67] = out_0[31];
+    out_0[68] = out_0[32];
+    out_0[69] = out_0[33];
+    out_0[70] = out_0[34];
+    out_0[71] = out_0[35];
+    out_0[162] = out_0[72];
+    out_0[163] = out_0[73];
+    out_0[164] = out_0[74];
+    out_0[165] = out_0[75];
+    out_0[166] = out_0[76];
+    out_0[167] = out_0[77];
+    out_0[168] = out_0[78];
+    out_0[169] = out_0[79];
+    out_0[170] = out_0[80];
+    out_0[171] = out_0[81];
+    out_0[172] = out_0[82];
+    out_0[173] = out_0[83];
+    out_0[174] = out_0[84];
+    out_0[175] = out_0[85];
+    out_0[176] = out_0[86];
+    out_0[177] = out_0[87];
+    out_0[178] = out_0[88];
+    out_0[179] = out_0[89];
+    out_0[216] = out_0[126];
+    out_0[217] = out_0[127];
+    out_0[218] = out_0[128];
+    out_0[219] = out_0[129];
+    out_0[220] = out_0[130];
+    out_0[221] = out_0[131];
+    out_0[222] = out_0[132];
+    out_0[223] = out_0[133];
+    out_0[224] = out_0[134];
+    out_0[225] = out_0[135];
+    out_0[226] = out_0[136];
+    out_0[227] = out_0[137];
+    out_0[228] = out_0[138];
+    out_0[229] = out_0[139];
+    out_0[230] = out_0[140];
+    out_0[231] = out_0[141];
+    out_0[232] = out_0[142];
+    out_0[233] = out_0[143];
 }
 
 }  // namespace libaoint::engine

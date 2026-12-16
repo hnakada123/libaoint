@@ -7,15 +7,14 @@ Package layout:
   * verify.py      -- Algebraic reconstruction verification, optional SymPy
                       cross-check, and diagnostic report CLI.
   * ir.py          -- Typed intermediate representation (VarRef, LinComb,
-                      ProdTerm, OutputAccum, BM-CSE and TN-UV plans).
+                      ProdTerm, OutputAccum, unified multi-target BM-CSE and TN-UV plans).
   * optimize.py    -- Brayton-McMullen cube extraction, alias folding, TSP/2-opt
-                      ordering, exact DP affinity partitioning, TN-UV planning,
-                      and minimum-depth ket monomial DAGs.
-  * emit_common.py -- Sign-aware C++ expression renderer, Stage-1/BM/TN-UV
-                      building blocks, and automatic statement chunking.
-  * emit_cxx.py    -- Pure string emitters for single and split-block kernels.
-  * emit_pair.py   -- Pure string emitter for batched raised+lowered pair kernels.
-  * sharding.py    -- Multi-file split-block writer and parallel pair sharding.
+                      ordering, multi-target TN-UV planning, and minimum-depth
+                      ket monomial DAGs.
+  * emit_common.py -- Sign-aware C++ expression renderer, templated Stage-1,
+                      BM/TN-UV building blocks, and automatic statement chunking.
+  * emit_cxx.py    -- Unified pure C++ emitter for single and batched-pair kernels.
+  * sharding.py    -- Parallel line-balanced pair-shard file writer.
   * manifest.py    -- Single source of truth for canonical quartet lists, shard
                       layout, dispatch headers (.inc), and CMake source manifest.
   * cli.py         -- Command-line entry point invoked by tools/gen_eri_kernels.py.

@@ -13,7 +13,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import codegen_common
-from phmd_codegen import algebra, emit_cxx, emit_pair, manifest, sharding, verify
+from phmd_codegen import algebra, emit_cxx, manifest, sharding, verify
 
 
 class CodegenCommonTest(unittest.TestCase):
@@ -54,15 +54,27 @@ class EmitCxxTest(unittest.TestCase):
     def test_emit_small_single_and_coplanar_kernels(self) -> None:
         code_1000 = emit_cxx.gen_kernel_ph(1, 0, 0, 0, coplanar=False)
         self.assertIn("void compute_eri_1000_ph(", code_1000)
+        self.assertEqual(code_1000.count("boys_func_maybe_lr_t<Real>("), 1)
 
         code_1100_cop = emit_cxx.gen_kernel_ph(1, 1, 0, 0, coplanar=True)
         self.assertIn("void compute_eri_1100_ph_coplanar(", code_1100_cop)
+        self.assertEqual(code_1100_cop.count("boys_func_maybe_lr_t<Real>("), 1)
 
-    def test_emit_small_pair_kernel(self) -> None:
-        code_pair = emit_pair.gen_kernel_ph_pair_batched(
+    def test_emit_small_and_large_pair_kernels(self) -> None:
+        code_pair = emit_cxx.gen_kernel_ph_pair_batched(
             2, 0, 0, 0, 0, 0, 0, 0, shift_on_bra=True, slot=0, coplanar=False
         )
         self.assertIn("void compute_eri_pair_2000_s0_ph(", code_pair)
+        self.assertEqual(code_pair.count("boys_func_maybe_lr_t<Real>("), 1)
+
+        # Large L=6 derivative pair (>220 active reps) must emit TN-UV-Hybrid 4-ket SIMD.
+        code_big_pair = emit_cxx.gen_kernel_ph_pair_batched(
+            2, 2, 1, 1, 2, 0, 1, 1, shift_on_bra=True, slot=1, coplanar=False
+        )
+        self.assertIn("void compute_eri_pair_2211_s1_ph(", code_big_pair)
+        self.assertIn("eval_ket4_uv_pair_2211_s1(", code_big_pair)
+        self.assertIn("assemble_uv_out_pair_2211_s1(", code_big_pair)
+        self.assertEqual(code_big_pair.count("boys_func_maybe_lr_t<Real>("), 1)
 
 
 class ManifestTest(unittest.TestCase):
@@ -96,8 +108,6 @@ class ManifestTest(unittest.TestCase):
             self.assertTrue((ROOT_DIR / rel).is_file(), f"Missing generated source: {rel}")
 
     def test_sharding_and_verify_bounds_validation(self) -> None:
-        with self.assertRaises(ValueError):
-            sharding.gen_kernel_ph_split_files(1, 0, 0, 0, "/tmp/unused", block_size=0)
         with self.assertRaises(ValueError):
             sharding.gen_pair_shard_files("/tmp/unused", n_shards=0)
         with self.assertRaises(ValueError):

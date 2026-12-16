@@ -1,28 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Unified operator metadata, `OperatorParamSlot` storage and validation, and
-// public-to-engine operator configuration translation.
+// Table-driven operator metadata, opaque `OperatorParamSlot` storage and
+// validation, and pre-baked `BakedOperatorState` translation shared across
+// `Engine`, `Evaluator`, and `SchwarzBounds`.
 
 #include "engine_params.hpp"
 
 #include "engine/two_body_core.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <tuple>
 #include <typeinfo>
 #include <utility>
 
-namespace libaoint {
-
-namespace detail {
+namespace libaoint::detail {
 
 namespace {
 
-enum class SlotKind {
-    none,
+enum class SlotKind : std::uint8_t {
+    none = 0,
     number,
     charges,
     number_charges,
@@ -32,26 +33,127 @@ enum class SlotKind {
     other,
 };
 
-SlotKind slot_kind(const OperatorParamSlot::Variant& v) noexcept
+struct OperatorDescriptor {
+    Operator oper;
+    bool one_body;
+    bool nuclear_family;
+    bool has_charges;
+    bool multipole;
+    bool coulomb_family;
+    unsigned int nopers;
+    int multipole_order;
+    SlotKind wanted_slot;
+    bool empty_is_default;
+    const char* task_base_name;
+    const char* param_what;
+    const char* param_how;
+};
+
+constexpr const char* kWhatCharges =
+    "point charges (Engine::point_charges_type)";
+constexpr const char* kHowCharges =
+    "set_params(make_point_charges(atoms))";
+
+constexpr const char* kWhatNumCharges =
+    "the attenuation parameter omega and point charges "
+    "(std::tuple<double, Engine::point_charges_type>)";
+constexpr const char* kHowNumCharges =
+    "set_params(std::make_tuple(omega, make_point_charges(atoms)))";
+
+constexpr const char* kWhatTripleCharges =
+    "(omega, lambda, sigma) and point charges "
+    "(std::tuple<std::array<double, 3>, Engine::point_charges_type>)";
+constexpr const char* kHowTripleCharges =
+    "set_params(std::make_tuple(std::array<double, 3>{omega, lambda, sigma}, "
+    "make_point_charges(atoms)))";
+
+constexpr const char* kWhatOrigin =
+    "the origin of the multipole expansion (std::array<double, 3>)";
+constexpr const char* kHowOrigin =
+    "set_params(std::array<double, 3>{Ox, Oy, Oz})";
+
+constexpr const char* kWhatOmega =
+    "a number, the range-separation parameter omega,";
+constexpr const char* kHowOmega =
+    "set_params(omega)";
+
+constexpr const char* kWhatZeta =
+    "a number, the exponent zeta of the Slater-type geminal,";
+constexpr const char* kHowZeta =
+    "set_params(zeta)";
+
+constexpr const char* kWhatErfx =
+    "(omega, lambda, sigma) (std::array<double, 3>)";
+constexpr const char* kHowErfx =
+    "set_params(std::array<double, 3>{omega, lambda, sigma})";
+
+constexpr const char* kWhatGeminal =
+    "a contracted Gaussian geminal (ContractedGaussianGeminal: exponents and coefficients)";
+constexpr const char* kHowGeminal =
+    "set_params(geminal)";
+
+constexpr std::array<OperatorDescriptor, 22> kOperatorTable{{
+    {Operator::overlap,       true,  false, false, false, false, 1u,  0, SlotKind::none,           true,  "overlap",       nullptr,            nullptr},
+    {Operator::kinetic,       true,  false, false, false, false, 1u,  0, SlotKind::none,           true,  "kinetic",       nullptr,            nullptr},
+    {Operator::nuclear,       true,  true,  true,  false, false, 1u,  0, SlotKind::charges,        true,  "elecpot",       kWhatCharges,       kHowCharges},
+    {Operator::erf_nuclear,   true,  true,  true,  false, false, 1u,  0, SlotKind::number_charges, false, "elecpot",       kWhatNumCharges,    kHowNumCharges},
+    {Operator::erfc_nuclear,  true,  true,  true,  false, false, 1u,  0, SlotKind::number_charges, false, "elecpot",       kWhatNumCharges,    kHowNumCharges},
+    {Operator::erfx_nuclear,  true,  true,  true,  false, false, 1u,  0, SlotKind::triple_charges, false, "elecpot",       kWhatTripleCharges, kHowTripleCharges},
+    {Operator::emultipole1,   true,  false, false, true,  false, 4u,  1, SlotKind::triple,         true,  "1emultipole",   kWhatOrigin,        kHowOrigin},
+    {Operator::emultipole2,   true,  false, false, true,  false, 10u, 2, SlotKind::triple,         true,  "2emultipole",   kWhatOrigin,        kHowOrigin},
+    {Operator::emultipole3,   true,  false, false, true,  false, 20u, 3, SlotKind::triple,         true,  "3emultipole",   kWhatOrigin,        kHowOrigin},
+    {Operator::sphemultipole, true,  false, false, true,  false, 25u, 4, SlotKind::triple,         true,  "sphemultipole", kWhatOrigin,        kHowOrigin},
+    {Operator::opVop,         true,  false, true,  false, false, 4u,  0, SlotKind::charges,        true,  "opVop",         kWhatCharges,       kHowCharges},
+    {Operator::delta,         false, false, false, false, false, 1u,  0, SlotKind::none,           true,  nullptr,         nullptr,            nullptr},
+    {Operator::coulomb,       false, false, false, false, true,  1u,  0, SlotKind::none,           true,  nullptr,         nullptr,            nullptr},
+    {Operator::cgtg,          false, false, false, false, false, 1u,  0, SlotKind::geminal,        false, nullptr,         kWhatGeminal,       kHowGeminal},
+    {Operator::cgtg_x_coulomb,false, false, false, false, false, 1u,  0, SlotKind::geminal,        false, nullptr,         kWhatGeminal,       kHowGeminal},
+    {Operator::delcgtg2,      false, false, false, false, false, 1u,  0, SlotKind::geminal,        false, nullptr,         kWhatGeminal,       kHowGeminal},
+    {Operator::r12,           false, false, false, false, false, 1u,  0, SlotKind::none,           true,  nullptr,         nullptr,            nullptr},
+    {Operator::erf_coulomb,   false, false, false, false, true,  1u,  0, SlotKind::number,         false, nullptr,         kWhatOmega,         kHowOmega},
+    {Operator::erfc_coulomb,  false, false, false, false, true,  1u,  0, SlotKind::number,         false, nullptr,         kWhatOmega,         kHowOmega},
+    {Operator::erfx_coulomb,  false, false, false, false, true,  1u,  0, SlotKind::triple,         false, nullptr,         kWhatErfx,          kHowErfx},
+    {Operator::stg,           false, false, false, false, false, 1u,  0, SlotKind::number,         false, nullptr,         kWhatZeta,          kHowZeta},
+    {Operator::stg_x_coulomb, false, false, false, false, false, 1u,  0, SlotKind::number,         false, nullptr,         kWhatZeta,          kHowZeta},
+}};
+
+constexpr bool check_operator_table_order() noexcept
 {
-    if (std::holds_alternative<std::monostate>(v)) return SlotKind::none;
-    if (std::holds_alternative<scalar_type>(v)) return SlotKind::number;
-    if (std::holds_alternative<OperatorParamSlot::triple_type>(v)) return SlotKind::triple;
-    if (std::holds_alternative<OperatorParamSlot::ChargesPayload>(v)) return SlotKind::charges;
-    if (std::holds_alternative<OperatorParamSlot::NumberChargesPayload>(v)) {
-        return SlotKind::number_charges;
+    for (std::size_t idx = 0; idx < kOperatorTable.size(); ++idx) {
+        if (static_cast<std::size_t>(kOperatorTable[idx].oper) != idx) return false;
     }
-    if (std::holds_alternative<OperatorParamSlot::TripleChargesPayload>(v)) {
-        return SlotKind::triple_charges;
-    }
-    if (std::holds_alternative<ContractedGaussianGeminal>(v)) return SlotKind::geminal;
-    return SlotKind::other;
+    return true;
+}
+static_assert(check_operator_table_order(),
+              "kOperatorTable must match libaoint::Operator enum ordinals");
+
+constexpr const OperatorDescriptor* find_operator_desc(Operator oper) noexcept
+{
+    const int ord = static_cast<int>(oper);
+    if (ord < 0 || static_cast<std::size_t>(ord) >= kOperatorTable.size()) return nullptr;
+    return &kOperatorTable[static_cast<std::size_t>(ord)];
 }
 
-OperatorParamSlot::ChargesPayload unpack_gaussian_charges(
-    const OperatorParamSlot::gaussian_charges_type& gcharges)
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// OperatorParamSlot::Payload & methods
+// ---------------------------------------------------------------------------
+
+struct OperatorParamSlot::Payload {
+    SlotKind kind = SlotKind::none;
+    triple_type triple{{0.0, 0.0, 0.0}};
+    point_charges_type charges;
+    std::vector<scalar_type> charge_zetas;
+    ContractedGaussianGeminal geminal;
+};
+
+namespace {
+
+void unpack_gaussian_charges_into(
+    const OperatorParamSlot::gaussian_charges_type& gcharges,
+    OperatorParamSlot::Payload& out)
 {
-    OperatorParamSlot::ChargesPayload out;
     out.charges.reserve(gcharges.size());
     out.charge_zetas.reserve(gcharges.size());
     bool any_nonzero = false;
@@ -61,67 +163,99 @@ OperatorParamSlot::ChargesPayload unpack_gaussian_charges(
         if (gc.zeta != 0.0) any_nonzero = true;
     }
     if (!any_nonzero) out.charge_zetas.clear();
-    return out;
 }
 
-const OperatorParamSlot::ChargesPayload* charges_payload_ptr(
-    const OperatorParamSlot::Variant& v) noexcept
+SlotKind slot_kind_of(const OperatorParamSlot& slot) noexcept
 {
-    if (const auto* c = std::get_if<OperatorParamSlot::ChargesPayload>(&v)) return c;
-    if (const auto* nc = std::get_if<OperatorParamSlot::NumberChargesPayload>(&v)) {
-        return &nc->charges;
-    }
-    if (const auto* tc = std::get_if<OperatorParamSlot::TripleChargesPayload>(&v)) {
-        return &tc->charges;
-    }
-    return nullptr;
+    const auto* p = slot.payload();
+    return p ? p->kind : SlotKind::none;
 }
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// OperatorParamSlot implementation
-// ---------------------------------------------------------------------------
+void OperatorParamSlot::set_invalid()
+{
+    auto p = std::make_shared<Payload>();
+    p->kind = SlotKind::other;
+    payload_ = std::move(p);
+}
+
+void OperatorParamSlot::set_number(scalar_type v)
+{
+    auto p = std::make_shared<Payload>();
+    p->kind = SlotKind::number;
+    p->triple = {{v, 0.0, 0.0}};
+    payload_ = std::move(p);
+}
+
+void OperatorParamSlot::set_triple(const triple_type& t)
+{
+    auto p = std::make_shared<Payload>();
+    p->kind = SlotKind::triple;
+    p->triple = t;
+    payload_ = std::move(p);
+}
 
 void OperatorParamSlot::set_charges(point_charges_type c)
 {
-    data_.emplace<ChargesPayload>(ChargesPayload{std::move(c), {}});
+    auto p = std::make_shared<Payload>();
+    p->kind = SlotKind::charges;
+    p->charges = std::move(c);
+    payload_ = std::move(p);
 }
 
 void OperatorParamSlot::set_gaussian_charges(const gaussian_charges_type& gc)
 {
-    data_.emplace<ChargesPayload>(unpack_gaussian_charges(gc));
+    auto p = std::make_shared<Payload>();
+    p->kind = SlotKind::charges;
+    unpack_gaussian_charges_into(gc, *p);
+    payload_ = std::move(p);
 }
 
 void OperatorParamSlot::set_number_charges(scalar_type w, point_charges_type c)
 {
-    data_.emplace<NumberChargesPayload>(
-        NumberChargesPayload{w, ChargesPayload{std::move(c), {}}});
+    auto p = std::make_shared<Payload>();
+    p->kind = SlotKind::number_charges;
+    p->triple = {{w, 0.0, 0.0}};
+    p->charges = std::move(c);
+    payload_ = std::move(p);
 }
 
 void OperatorParamSlot::set_number_gaussian_charges(
     scalar_type w, const gaussian_charges_type& gc)
 {
-    data_.emplace<NumberChargesPayload>(
-        NumberChargesPayload{w, unpack_gaussian_charges(gc)});
+    auto p = std::make_shared<Payload>();
+    p->kind = SlotKind::number_charges;
+    p->triple = {{w, 0.0, 0.0}};
+    unpack_gaussian_charges_into(gc, *p);
+    payload_ = std::move(p);
 }
 
 void OperatorParamSlot::set_triple_charges(const triple_type& t, point_charges_type c)
 {
-    data_.emplace<TripleChargesPayload>(
-        TripleChargesPayload{t, ChargesPayload{std::move(c), {}}});
+    auto p = std::make_shared<Payload>();
+    p->kind = SlotKind::triple_charges;
+    p->triple = t;
+    p->charges = std::move(c);
+    payload_ = std::move(p);
 }
 
 void OperatorParamSlot::set_triple_gaussian_charges(
     const triple_type& t, const gaussian_charges_type& gc)
 {
-    data_.emplace<TripleChargesPayload>(
-        TripleChargesPayload{t, unpack_gaussian_charges(gc)});
+    auto p = std::make_shared<Payload>();
+    p->kind = SlotKind::triple_charges;
+    p->triple = t;
+    unpack_gaussian_charges_into(gc, *p);
+    payload_ = std::move(p);
 }
 
 void OperatorParamSlot::set_geminal(ContractedGaussianGeminal g)
 {
-    data_.emplace<ContractedGaussianGeminal>(std::move(g));
+    auto p = std::make_shared<Payload>();
+    p->kind = SlotKind::geminal;
+    p->geminal = std::move(g);
+    payload_ = std::move(p);
 }
 
 void OperatorParamSlot::store_any(const any& params)
@@ -161,87 +295,89 @@ void OperatorParamSlot::store_any(const any& params)
 void OperatorParamSlot::apply_defaults_if_empty(Operator oper)
 {
     if (!is_empty()) return;
-    switch (oper) {
-    case Operator::nuclear:
-    case Operator::opVop:
-        set_charges({});
-        break;
-    case Operator::erf_nuclear:
-    case Operator::erfc_nuclear:
-        set_number_charges(0.0, {});
-        break;
-    case Operator::erfx_nuclear:
-        set_triple_charges({{0.0, 0.0, 0.0}}, {});
-        break;
-    case Operator::emultipole1:
-    case Operator::emultipole2:
-    case Operator::emultipole3:
-    case Operator::sphemultipole:
-    case Operator::erfx_coulomb:
-        set_triple({{0.0, 0.0, 0.0}});
-        break;
-    case Operator::erf_coulomb:
-    case Operator::erfc_coulomb:
-    case Operator::stg:
-    case Operator::stg_x_coulomb:
-        set_number(0.0);
-        break;
-    case Operator::cgtg:
-    case Operator::cgtg_x_coulomb:
-    case Operator::delcgtg2:
-        set_geminal({});
-        break;
-    default:
-        break;
+    const auto* desc = find_operator_desc(oper);
+    if (!desc) return;
+    switch (desc->wanted_slot) {
+    case SlotKind::charges:        set_charges({}); break;
+    case SlotKind::number_charges: set_number_charges(0.0, {}); break;
+    case SlotKind::triple_charges: set_triple_charges({{0.0, 0.0, 0.0}}, {}); break;
+    case SlotKind::triple:         set_triple({{0.0, 0.0, 0.0}}); break;
+    case SlotKind::number:         set_number(0.0); break;
+    case SlotKind::geminal:        set_geminal({}); break;
+    case SlotKind::none:
+    case SlotKind::other:          break;
     }
 }
 
 scalar_type OperatorParamSlot::omega() const noexcept
 {
-    if (const auto* v = std::get_if<scalar_type>(&data_)) return *v;
-    if (const auto* t = std::get_if<triple_type>(&data_)) return (*t)[0];
-    if (const auto* nc = std::get_if<NumberChargesPayload>(&data_)) return nc->omega;
-    if (const auto* tc = std::get_if<TripleChargesPayload>(&data_)) return tc->triple[0];
-    return 0.0;
+    if (!payload_) return 0.0;
+    switch (payload_->kind) {
+    case SlotKind::number:
+    case SlotKind::triple:
+    case SlotKind::number_charges:
+    case SlotKind::triple_charges:
+        return payload_->triple[0];
+    default:
+        return 0.0;
+    }
 }
 
 OperatorParamSlot::triple_type OperatorParamSlot::triple() const noexcept
 {
-    if (const auto* t = std::get_if<triple_type>(&data_)) return *t;
-    if (const auto* tc = std::get_if<TripleChargesPayload>(&data_)) return tc->triple;
-    if (const auto* v = std::get_if<scalar_type>(&data_)) return {{*v, 0.0, 0.0}};
-    if (const auto* nc = std::get_if<NumberChargesPayload>(&data_)) {
-        return {{nc->omega, 0.0, 0.0}};
+    if (!payload_) return {{0.0, 0.0, 0.0}};
+    switch (payload_->kind) {
+    case SlotKind::number:
+    case SlotKind::triple:
+    case SlotKind::number_charges:
+    case SlotKind::triple_charges:
+        return payload_->triple;
+    default:
+        return {{0.0, 0.0, 0.0}};
     }
-    return {{0.0, 0.0, 0.0}};
 }
 
 OperatorParamSlot::triple_type OperatorParamSlot::origin() const noexcept
 {
-    if (const auto* t = std::get_if<triple_type>(&data_)) return *t;
-    return {{0.0, 0.0, 0.0}};
+    return (payload_ && payload_->kind == SlotKind::triple)
+               ? payload_->triple
+               : triple_type{{0.0, 0.0, 0.0}};
 }
 
 const OperatorParamSlot::point_charges_type& OperatorParamSlot::point_charges() const noexcept
 {
     static const point_charges_type kEmpty;
-    if (const auto* cp = charges_payload_ptr(data_)) return cp->charges;
+    if (payload_ &&
+        (payload_->kind == SlotKind::charges ||
+         payload_->kind == SlotKind::number_charges ||
+         payload_->kind == SlotKind::triple_charges)) {
+        return payload_->charges;
+    }
     return kEmpty;
 }
 
 const std::vector<scalar_type>& OperatorParamSlot::charge_zetas() const noexcept
 {
     static const std::vector<scalar_type> kEmpty;
-    if (const auto* cp = charges_payload_ptr(data_)) return cp->charge_zetas;
+    if (payload_ &&
+        (payload_->kind == SlotKind::charges ||
+         payload_->kind == SlotKind::number_charges ||
+         payload_->kind == SlotKind::triple_charges)) {
+        return payload_->charge_zetas;
+    }
     return kEmpty;
 }
 
 const ContractedGaussianGeminal& OperatorParamSlot::geminal() const noexcept
 {
     static const ContractedGaussianGeminal kEmpty;
-    if (const auto* g = std::get_if<ContractedGaussianGeminal>(&data_)) return *g;
+    if (payload_ && payload_->kind == SlotKind::geminal) return payload_->geminal;
     return kEmpty;
 }
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
 
 void ParamValidationStatus::rethrow() const
 {
@@ -266,93 +402,32 @@ ParamValidationStatus validate_operator_params(
                 std::string(caller) + ": prescale must be finite"};
     }
 
-    const SlotKind actual = slot_kind(slot.variant());
-    const char* held = "a value of another type";
-    switch (actual) {
-    case SlotKind::none: held = "no parameters"; break;
-    case SlotKind::number: held = "a number"; break;
-    case SlotKind::charges: held = "point charges"; break;
-    case SlotKind::number_charges: held = "a number and point charges"; break;
-    case SlotKind::triple_charges: held = "three numbers and point charges"; break;
-    case SlotKind::triple: held = "three numbers"; break;
-    case SlotKind::geminal: held = "a contracted Gaussian geminal"; break;
-    case SlotKind::other: break;
-    }
+    const auto* desc = find_operator_desc(oper);
+    if (!desc || desc->wanted_slot == SlotKind::none) return {};
 
-    SlotKind wanted = SlotKind::none;
-    const char* what = nullptr;
-    const char* how = nullptr;
-    switch (oper) {
-    case Operator::nuclear:
-    case Operator::opVop:
-        wanted = SlotKind::charges;
-        what = "point charges (Engine::point_charges_type)";
-        how = "set_params(make_point_charges(atoms))";
-        break;
-    case Operator::erf_nuclear:
-    case Operator::erfc_nuclear:
-        wanted = SlotKind::number_charges;
-        what = "the attenuation parameter omega and point charges "
-               "(std::tuple<double, Engine::point_charges_type>)";
-        how = "set_params(std::make_tuple(omega, make_point_charges(atoms)))";
-        break;
-    case Operator::erfx_nuclear:
-        wanted = SlotKind::triple_charges;
-        what = "(omega, lambda, sigma) and point charges "
-               "(std::tuple<std::array<double, 3>, Engine::point_charges_type>)";
-        how = "set_params(std::make_tuple(std::array<double, 3>{omega, lambda, sigma}, "
-              "make_point_charges(atoms)))";
-        break;
-    case Operator::emultipole1:
-    case Operator::emultipole2:
-    case Operator::emultipole3:
-    case Operator::sphemultipole:
-        wanted = SlotKind::triple;
-        what = "the origin of the multipole expansion (std::array<double, 3>)";
-        how = "set_params(std::array<double, 3>{Ox, Oy, Oz})";
-        break;
-    case Operator::erf_coulomb:
-    case Operator::erfc_coulomb:
-        wanted = SlotKind::number;
-        what = "a number, the range-separation parameter omega,";
-        how = "set_params(omega)";
-        break;
-    case Operator::stg:
-    case Operator::stg_x_coulomb:
-        wanted = SlotKind::number;
-        what = "a number, the exponent zeta of the Slater-type geminal,";
-        how = "set_params(zeta)";
-        break;
-    case Operator::erfx_coulomb:
-        wanted = SlotKind::triple;
-        what = "(omega, lambda, sigma) (std::array<double, 3>)";
-        how = "set_params(std::array<double, 3>{omega, lambda, sigma})";
-        break;
-    case Operator::cgtg:
-    case Operator::cgtg_x_coulomb:
-    case Operator::delcgtg2:
-        wanted = SlotKind::geminal;
-        what = "a contracted Gaussian geminal (ContractedGaussianGeminal: exponents and "
-               "coefficients)";
-        how = "set_params(geminal)";
-        break;
-    default:
-        return {};
-    }
-
-    const bool empty_is_default =
-        is_multipole(oper) || oper == Operator::nuclear || oper == Operator::opVop;
-    if (actual != wanted && !(empty_is_default && actual == SlotKind::none)) {
+    const SlotKind actual = slot_kind_of(slot);
+    if (actual != desc->wanted_slot &&
+        !(desc->empty_is_default && actual == SlotKind::none)) {
+        const char* held = "a value of another type";
+        switch (actual) {
+        case SlotKind::none:           held = "no parameters"; break;
+        case SlotKind::number:         held = "a number"; break;
+        case SlotKind::charges:        held = "point charges"; break;
+        case SlotKind::number_charges: held = "a number and point charges"; break;
+        case SlotKind::triple_charges: held = "three numbers and point charges"; break;
+        case SlotKind::triple:         held = "three numbers"; break;
+        case SlotKind::geminal:        held = "a contracted Gaussian geminal"; break;
+        case SlotKind::other:          break;
+        }
         return {ParamErrorKind::bad_params,
-                std::string(caller) + ": this operator takes " + what + " but was given " +
-                    held + "; call " + how};
+                std::string(caller) + ": this operator takes " + desc->param_what +
+                    " but was given " + held + "; call " + desc->param_how};
     }
 
     if (!check_values) return {};
 
-    if (is_nuclear_family(oper) || oper == Operator::opVop) {
-        const auto& charges = slot.point_charges();
-        for (const auto& q : charges) {
+    if (desc->has_charges) {
+        for (const auto& q : slot.point_charges()) {
             if (!std::isfinite(q.first) || !std::isfinite(q.second[0]) ||
                 !std::isfinite(q.second[1]) || !std::isfinite(q.second[2])) {
                 return {ParamErrorKind::invalid_value,
@@ -453,8 +528,7 @@ ParamValidationStatus validate_operator_params(
         break;
     }
 
-    if ((is_nuclear_family(oper) || oper == Operator::opVop) &&
-        slot.point_charges().empty()) {
+    if (desc->has_charges && slot.point_charges().empty()) {
         return {ParamErrorKind::missing_charges,
                 std::string(caller) +
                     ": no point charges are set for this operator; give them to the "
@@ -467,78 +541,28 @@ ParamValidationStatus validate_operator_params(
 // Operator classification & config translation
 // ---------------------------------------------------------------------------
 
-namespace {
-
-bool is_coulomb_family(Operator oper) noexcept
-{
-    return oper == Operator::coulomb || oper == Operator::erf_coulomb ||
-           oper == Operator::erfc_coulomb || oper == Operator::erfx_coulomb;
-}
-
-int multipole_order(Operator oper) noexcept
-{
-    switch (oper) {
-    case Operator::emultipole1: return 1;
-    case Operator::emultipole2: return 2;
-    case Operator::emultipole3: return 3;
-    default: return 4;  // sphemultipole
-    }
-}
-
-std::string task_name(Operator oper, BraKet braket, int deriv_order)
-{
-    std::string name;
-    switch (oper) {
-    case Operator::overlap: name = "overlap"; break;
-    case Operator::kinetic: name = "kinetic"; break;
-    case Operator::nuclear:
-    case Operator::erf_nuclear:
-    case Operator::erfc_nuclear:
-    case Operator::erfx_nuclear: name = "elecpot"; break;
-    case Operator::emultipole1: name = "1emultipole"; break;
-    case Operator::emultipole2: name = "2emultipole"; break;
-    case Operator::emultipole3: name = "3emultipole"; break;
-    case Operator::sphemultipole: name = "sphemultipole"; break;
-    case Operator::opVop: name = "opVop"; break;
-    default:
-        name = braket == BraKet::xs_xs ? "2eri"
-             : (braket == BraKet::xs_xx || braket == BraKet::xx_xs) ? "3eri"
-                                                                    : "eri";
-        break;
-    }
-    if (deriv_order > 0) name += std::to_string(deriv_order);
-    return name;
-}
-
-}  // namespace
-
 bool is_1body_operator(Operator oper) noexcept
 {
-    return oper >= Operator::first_1body_oper && oper <= Operator::last_1body_oper;
+    const auto* d = find_operator_desc(oper);
+    return d != nullptr && d->one_body;
 }
 
 bool is_nuclear_family(Operator oper) noexcept
 {
-    return oper == Operator::nuclear || oper == Operator::erf_nuclear ||
-           oper == Operator::erfc_nuclear || oper == Operator::erfx_nuclear;
+    const auto* d = find_operator_desc(oper);
+    return d != nullptr && d->nuclear_family;
 }
 
 bool is_multipole(Operator oper) noexcept
 {
-    return oper == Operator::emultipole1 || oper == Operator::emultipole2 ||
-           oper == Operator::emultipole3 || oper == Operator::sphemultipole;
+    const auto* d = find_operator_desc(oper);
+    return d != nullptr && d->multipole;
 }
 
 unsigned int operator_components(Operator oper) noexcept
 {
-    switch (oper) {
-    case Operator::emultipole1: return operator_traits<Operator::emultipole1>::nopers;
-    case Operator::emultipole2: return operator_traits<Operator::emultipole2>::nopers;
-    case Operator::emultipole3: return operator_traits<Operator::emultipole3>::nopers;
-    case Operator::sphemultipole: return operator_traits<Operator::sphemultipole>::nopers;
-    case Operator::opVop: return operator_traits<Operator::opVop>::nopers;
-    default: return 1;
-    }
+    const auto* d = find_operator_desc(oper);
+    return d != nullptr ? d->nopers : 1u;
 }
 
 bool is_2body_braket(BraKet b) noexcept
@@ -568,9 +592,17 @@ int largest_l(Operator oper, BraKet braket, int deriv_order) noexcept
 [[noreturn]] void throw_lmax_exceeded(Operator oper, BraKet braket, int deriv_order,
                                       std::size_t largest_supported, std::size_t requested)
 {
-    // libint2 reports the first unsupported angular momentum as the limit
-    throw Engine::lmax_exceeded(task_name(oper, braket, deriv_order).c_str(),
-                                largest_supported + 1, requested);
+    const auto* d = find_operator_desc(oper);
+    std::string name;
+    if (d && d->task_base_name != nullptr) {
+        name = d->task_base_name;
+    } else {
+        name = braket == BraKet::xs_xs ? "2eri"
+             : (braket == BraKet::xs_xx || braket == BraKet::xx_xs) ? "3eri"
+                                                                    : "eri";
+    }
+    if (deriv_order > 0) name += std::to_string(deriv_order);
+    throw Engine::lmax_exceeded(name.c_str(), largest_supported + 1, requested);
 }
 
 std::array<bool, 4> unit_positions(BraKet b) noexcept
@@ -594,10 +626,10 @@ std::size_t checked_mul(std::size_t a, std::size_t b, const char* context)
 std::size_t checked_nshellsets(Operator oper, BraKet braket, int deriv_order,
                                std::size_t ncharges)
 {
-    if (oper == Operator::invalid || braket == BraKet::invalid) return 0;
+    const auto* d = find_operator_desc(oper);
+    if (!d || braket == BraKet::invalid) return 0;
     const auto base_centers = static_cast<std::size_t>(rank(braket));
-    const std::size_t extra =
-        (is_nuclear_family(oper) || oper == Operator::opVop) ? ncharges : 0;
+    const std::size_t extra = d->has_charges ? ncharges : 0;
     if (extra > std::numeric_limits<std::size_t>::max() - base_centers) {
         throw std::overflow_error("libaoint::Engine::nshellsets: too many centres");
     }
@@ -616,7 +648,7 @@ std::size_t checked_nshellsets(Operator oper, BraKet braket, int deriv_order,
     } else if (deriv_order != 0) {
         throw std::invalid_argument("libaoint::Engine: deriv_order must be 0, 1 or 2");
     }
-    return checked_mul(static_cast<std::size_t>(operator_components(oper)), nderiv,
+    return checked_mul(static_cast<std::size_t>(d->nopers), nderiv,
                        "libaoint::Engine::nshellsets");
 }
 
@@ -639,6 +671,7 @@ bool populate_two_body_operator(
     engine::TwoBodyKernel& kernel_storage,
     engine::QuartetConfig& config)
 {
+    const auto* desc = find_operator_desc(oper);
     const double omega_param = slot.omega();
     const auto triple_param = slot.triple();
     const auto& geminal_param = slot.geminal();
@@ -715,7 +748,9 @@ bool populate_two_body_operator(
     if (!raw_terms.empty()) {
         std::sort(raw_terms.begin(), raw_terms.end(),
                   [](const SeqTerm& a, const SeqTerm& b) {
-                      if (a.kind != b.kind) return static_cast<int>(a.kind) < static_cast<int>(b.kind);
+                      if (a.kind != b.kind) {
+                          return static_cast<int>(a.kind) < static_cast<int>(b.kind);
+                      }
                       if (a.param != b.param) return a.param < b.param;
                       return a.seq < b.seq;
                   });
@@ -742,9 +777,10 @@ bool populate_two_body_operator(
             }
         }
     }
-    std::erase_if(kernel_storage.terms, [](const engine::KernelTerm& t) { return t.coef == 0.0; });
+    std::erase_if(kernel_storage.terms,
+                  [](const engine::KernelTerm& t) { return t.coef == 0.0; });
 
-    const bool general = !is_coulomb_family(oper);
+    const bool general = !(desc && desc->coulomb_family);
     if (general) {
         config.kernel = &kernel_storage;
         full = 1.0, erf = 0.0, omega = 0.0;
@@ -763,7 +799,8 @@ engine::OneBodyOperator populate_one_body_operator(
     std::vector<engine::PointCharge>& charge_storage,
     engine::OneBodyParams& params)
 {
-    if (is_nuclear_family(oper) || oper == Operator::opVop) {
+    const auto* desc = find_operator_desc(oper);
+    if (desc && desc->has_charges) {
         const auto& charges_param = slot.point_charges();
         const auto& charge_zetas_param = slot.charge_zetas();
         const std::size_t ncharges = charges_param.size();
@@ -786,17 +823,17 @@ engine::OneBodyOperator populate_one_body_operator(
             params.potential = {triple_param[2], triple_param[1] - triple_param[2],
                                 triple_param[0]};
         }
-        return is_nuclear_family(oper) ? engine::OneBodyOperator::nuclear
-                                       : engine::OneBodyOperator::opVop;
+        return desc->nuclear_family ? engine::OneBodyOperator::nuclear
+                                    : engine::OneBodyOperator::opVop;
     }
     if (oper == Operator::sphemultipole) {
         params.origin = slot.origin();
         params.multipole_order = 4;
         return engine::OneBodyOperator::sphemultipole;
     }
-    if (is_multipole(oper)) {
+    if (desc && desc->multipole) {
         params.origin = slot.origin();
-        params.multipole_order = multipole_order(oper);
+        params.multipole_order = desc->multipole_order;
         return engine::OneBodyOperator::multipole;
     }
     if (oper == Operator::kinetic) {
@@ -805,5 +842,38 @@ engine::OneBodyOperator populate_one_body_operator(
     return engine::OneBodyOperator::overlap;
 }
 
-}  // namespace detail
-}  // namespace libaoint
+void BakedOperatorState::bake(
+    Operator oper,
+    const OperatorParamSlot& slot,
+    double precision,
+    double prescale,
+    const char* caller)
+{
+    validation_status = validate_operator_params(
+        oper, slot, prescale, /*check_values=*/true, caller);
+    if (!validation_status) return;
+
+    if (is_1body_operator(oper)) {
+        base_one_body_params = engine::OneBodyParams{};
+        base_one_body_params.prescale = prescale;
+        one_body_oper = populate_one_body_operator(
+            oper, slot, engine_charges, base_one_body_params);
+        base_one_body_params.charges = nullptr;
+    } else {
+        base_qconfig = engine::QuartetConfig{};
+        base_qconfig.precision = precision;
+        base_qconfig.prescale = prescale;
+        try {
+            zero_two_body = populate_two_body_operator(
+                oper, slot, two_body_kernel, base_qconfig);
+        } catch (const std::invalid_argument& e) {
+            validation_status = {ParamErrorKind::invalid_value, e.what()};
+            base_qconfig.kernel = nullptr;
+            return;
+        }
+        use_general_two_body_kernel = (base_qconfig.kernel != nullptr);
+        base_qconfig.kernel = nullptr;
+    }
+}
+
+}  // namespace libaoint::detail

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Multi-file split-block writer and parallel pair-shard generator (file I/O)."""
+"""Parallel pair-shard generator (file I/O)."""
 
 from __future__ import annotations
 
@@ -11,21 +11,12 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from codegen_common import wrap_translation_unit
 
-from .algebra import build_cse_plan
 from .emit_common import gen_ph_header
-from .emit_cxx import emit_single_or_split_kernel, gen_kernel_ph_split_block
-from .emit_pair import gen_kernel_ph_pair_batched
+from .emit_cxx import gen_kernel_ph_pair_batched
 from .manifest import (
     build_pair_dedup_list,
     gen_coplanar_dispatch_header,
     gen_pair_dispatch_header,
-)
-from .optimize import (
-    build_stage2_single_plan,
-    build_tn_uv_hybrid_plan,
-    extract_ir_var_masks,
-    partition_tour_dp_affinity,
-    solve_tsp_greedy_2opt,
 )
 
 
@@ -42,42 +33,6 @@ def _atomic_write_text(path: str, content: str) -> None:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
         raise
-
-
-def gen_kernel_ph_split_files(
-    la: int, lb: int, lc: int, ld: int, out_dir: str, block_size: int = 128
-) -> list[str]:
-    """Write a split PH+MD kernel as one driver plus Exact-DP affinity Stage-2 block TUs."""
-    if block_size < 1:
-        raise ValueError(f"block_size must be >= 1, got {block_size}")
-    plan = build_cse_plan(la, lb, lc, ld, coplanar=False)
-    nblocks = (plan['neri'] + block_size - 1) // block_size
-    s2 = build_stage2_single_plan(plan, use_bm_cse=True, use_estrin=False)
-    masks = extract_ir_var_masks(s2.rep_accums)
-    tsp_tour = solve_tsp_greedy_2opt(masks)
-    dp_blocks = partition_tour_dp_affinity(tsp_tour, masks, nblocks)
-    uv_plan = build_tn_uv_hybrid_plan(plan)
-
-    stem = f"md_f_kern_ph_{la}{lb}{lc}{ld}_split"
-    os.makedirs(out_dir, exist_ok=True)
-    written: list[str] = []
-
-    driver_src = emit_single_or_split_kernel(
-        plan, s2, s2.rep_accums, uv_plan, use_ket_simd=False, split_nblocks=nblocks,
-    )
-    driver_path = os.path.join(out_dir, f"{stem}_driver.cpp")
-    _atomic_write_text(driver_path, wrap_translation_unit(driver_src))
-    written.append(driver_path)
-
-    for block in range(nblocks):
-        block_accums = [s2.rep_accums[pos] for pos in dp_blocks[block]]
-        block_path = os.path.join(out_dir, f"{stem}_block_{block:03d}.cpp")
-        _atomic_write_text(
-            block_path,
-            wrap_translation_unit(gen_kernel_ph_split_block(la, lb, lc, ld, block, block_accums)),
-        )
-        written.append(block_path)
-    return written
 
 
 def _pair_worker(args):

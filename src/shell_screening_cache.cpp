@@ -357,47 +357,134 @@ private:
     std::vector<double> prim_data_;
 };
 
-struct UidPairScrCache {
-    struct Slot {
-        std::uint64_t uid1 = 0;
-        std::uint64_t uid2 = 0;
-        double best = 0.0;
-    };
-    static constexpr std::size_t kSlots = 16384;
-    std::array<Slot, kSlots> slots_{};
-
-    static std::size_t slot_index(std::uint64_t u1, std::uint64_t u2) noexcept
-    {
-        return static_cast<std::size_t>(engine::hash_mix(u1, u2) >> 50);
-    }
-
-    bool lookup(std::uint64_t u1, std::uint64_t u2, double& out) const noexcept
-    {
-        const Slot& sl = slots_[slot_index(u1, u2)];
-        if (sl.uid1 != u1 || sl.uid2 != u2) return false;
-        out = sl.best;
-        return true;
-    }
-
-    void insert(std::uint64_t u1, std::uint64_t u2, double best) noexcept
-    {
-        slots_[slot_index(u1, u2)] = {u1, u2, best};
-    }
-
-    void clear() noexcept { slots_.fill(Slot{}); }
-};
-
 void to_engine_shell_fallback(const Shell& s, engine::md_eri::Shell& out)
 {
     validate_and_convert_shell(
-        s, 0ULL,
+        s, engine::ShellId{},
         /*require_positive_exponents=*/false,
         /*require_nonempty=*/false,
         "libaoint::Engine",
         out);
 }
 
+double max_ln_coeff_of_shell(const Shell& s) noexcept
+{
+    if (s.max_ln_coeff.empty()) return 0.0;
+    double best = s.max_ln_coeff[0];
+    for (std::size_t p = 1; p < s.max_ln_coeff.size(); ++p) {
+        best = std::max(best, s.max_ln_coeff[p]);
+    }
+    return best;
+}
+
+double estimate_pair_screening_impl(
+    const Shell& s1_in, const Shell& s2_in,
+    bool is_unit_1, bool is_unit_2,
+    ScreeningMethod method,
+    engine::ShellId id1, engine::ShellId id2,
+    UidPairScrCache& uid_cache,
+    OriginalPairScrCache* fallback_scr_cache)
+{
+    const Shell& s1 = is_unit_1 ? Shell::unit() : s1_in;
+    const Shell& s2 = is_unit_2 ? Shell::unit() : s2_in;
+
+    double best = std::numeric_limits<double>::lowest();
+    if (method != ScreeningMethod::Original) {
+        const engine::ShellId eid1 = is_unit_1 ? engine::ShellId::unit() : id1;
+        const engine::ShellId eid2 = is_unit_2 ? engine::ShellId::unit() : id2;
+        if (eid1.valid() && eid2.valid()) {
+            const std::uint64_t k1 = eid1.screening_key(/*conservative=*/true);
+            const std::uint64_t k2 = eid2.screening_key(/*conservative=*/false);
+            if (uid_cache.lookup(k1, k2, best)) return best;
+            best = compute_conservative_pair_estimate_ab2(s1, s2, sq_dist(s1.O, s2.O));
+            uid_cache.insert(k1, k2, best);
+            return best;
+        }
+        return compute_conservative_pair_estimate_ab2(s1, s2, sq_dist(s1.O, s2.O));
+    }
+
+    const std::size_t n1 = s1.alpha.size();
+    const std::size_t n2 = s2.alpha.size();
+    if (n1 == 0 || n2 == 0) return best;
+
+    if (is_unit_2) return max_ln_coeff_of_shell(s1);
+    if (is_unit_1) return max_ln_coeff_of_shell(s2);
+
+    const double AB2 = sq_dist(s1.O, s2.O);
+    if (n1 == 1 && n2 == 1) {
+        const double c1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[0];
+        const double c2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[0];
+        if (AB2 == 0.0) return c1 + c2;
+        const double a1 = s1.alpha[0], a2 = s2.alpha[0];
+        return -a1 * a2 / (a1 + a2) * AB2 + c1 + c2;
+    }
+
+    if (AB2 == 0.0) {
+        return max_ln_coeff_of_shell(s1) + max_ln_coeff_of_shell(s2);
+    }
+
+    const bool cacheable = (n1 * n2 >= 4);
+    if (cacheable && id1.valid() && id2.valid()) {
+        const std::uint64_t k1 = id1.screening_key(/*conservative=*/false);
+        const std::uint64_t k2 = id2.screening_key(/*conservative=*/false);
+        if (uid_cache.lookup(k1, k2, best)) return best;
+        best = compute_original_pair_estimate_ab2(s1, s2, AB2);
+        uid_cache.insert(k1, k2, best);
+        return best;
+    }
+
+    std::uint64_t hkey = 0;
+    if (cacheable && fallback_scr_cache != nullptr) {
+        hkey = OriginalPairScrCache::hash_pair(s1, s2);
+        if (fallback_scr_cache->lookup(s1, s2, hkey, best)) return best;
+    }
+    best = compute_original_pair_estimate_ab2(s1, s2, AB2);
+    if (hkey != 0 && fallback_scr_cache != nullptr) {
+        fallback_scr_cache->insert(s1, s2, hkey, best);
+    }
+    return best;
+}
+
 }  // namespace
+
+bool UidPairScrCache::lookup(std::uint64_t k1, std::uint64_t k2, double& out) const noexcept
+{
+    if (slots_.empty()) return false;
+    const std::size_t idx =
+        static_cast<std::size_t>(engine::hash_mix(k1, k2)) & (kSlots - 1u);
+    const Slot& sl = slots_[idx];
+    if (sl.key1 != k1 || sl.key2 != k2) return false;
+    out = sl.best;
+    return true;
+}
+
+void UidPairScrCache::insert(std::uint64_t k1, std::uint64_t k2, double best)
+{
+    if (slots_.empty()) [[unlikely]] {
+        slots_.resize(kSlots);
+    }
+    const std::size_t idx =
+        static_cast<std::size_t>(engine::hash_mix(k1, k2)) & (kSlots - 1u);
+    slots_[idx] = {k1, k2, best};
+}
+
+void UidPairScrCache::clear() noexcept
+{
+    if (!slots_.empty()) {
+        std::fill(slots_.begin(), slots_.end(), Slot{});
+    }
+}
+
+double estimate_pair_screening_uid(
+    const Shell& s1, const Shell& s2,
+    bool is_unit_1, bool is_unit_2,
+    ScreeningMethod method,
+    engine::ShellId id1, engine::ShellId id2,
+    UidPairScrCache& uid_cache)
+{
+    return estimate_pair_screening_impl(
+        s1, s2, is_unit_1, is_unit_2, method, id1, id2, uid_cache, nullptr);
+}
 
 struct CachedEngineShellSet {
     bool base_built = false;
@@ -443,8 +530,7 @@ void EngineThreadCache::maybe_reset_uid_caches() noexcept
     impl_->uid_scr_cache.clear();
     impl_->cached_shells.clear();
     for (auto& sh : shells) {
-        sh.uid = 0;
-        sh.uid_shift_depth = 0;
+        sh.id = engine::ShellId{};
         sh.shifted_up = nullptr;
         sh.shifted_dn = nullptr;
     }
@@ -462,8 +548,6 @@ const engine::md_eri::Shell& EngineThreadCache::get_engine_shell(
     if (uid == 0) [[unlikely]] {
         auto& dst = shells[fallback_slot];
         to_engine_shell_fallback(s, dst);
-        dst.uid = 0;
-        dst.uid_shift_depth = 0;
         return dst;
     }
     if (impl_->cached_shells.size() < uid) {
@@ -471,7 +555,7 @@ const engine::md_eri::Shell& EngineThreadCache::get_engine_shell(
     }
     CachedEngineShellSet& cs = impl_->cached_shells[uid - 1];
     if (!cs.base_built) [[unlikely]] {
-        convert_shell_unchecked(s, uid, cs.base);
+        convert_shell_unchecked(s, engine::ShellId::thread_local_id(uid), cs.base);
         cs.base_built = true;
     }
     if (deriv_order >= 1 && !cs.deriv1_built) [[unlikely]] {
@@ -497,85 +581,11 @@ double EngineThreadCache::estimate_pair_screening(
     const Shell& s1_in, const Shell& s2_in,
     bool is_unit_1, bool is_unit_2,
     ScreeningMethod method,
-    std::uint64_t uid1, std::uint64_t uid2)
+    engine::ShellId id1, engine::ShellId id2)
 {
-    static constexpr std::uint64_t kUnitShellScrUid = (1ULL << 62);
-    static constexpr std::uint64_t kConservativeUidBit = (1ULL << 63);
-
-    const Shell& s1 = is_unit_1 ? Shell::unit() : s1_in;
-    const Shell& s2 = is_unit_2 ? Shell::unit() : s2_in;
-
-    double best = std::numeric_limits<double>::lowest();
-    if (method != ScreeningMethod::Original) {
-        const std::uint64_t cu1 = is_unit_1 ? kUnitShellScrUid : uid1;
-        const std::uint64_t cu2 = is_unit_2 ? kUnitShellScrUid : uid2;
-        if (cu1 != 0 && cu2 != 0) {
-            const std::uint64_t ku1 = cu1 | kConservativeUidBit;
-            if (impl_->uid_scr_cache.lookup(ku1, cu2, best)) return best;
-            best = compute_conservative_pair_estimate_ab2(s1, s2, sq_dist(s1.O, s2.O));
-            impl_->uid_scr_cache.insert(ku1, cu2, best);
-            return best;
-        }
-        return compute_conservative_pair_estimate_ab2(s1, s2, sq_dist(s1.O, s2.O));
-    }
-    const std::size_t n1 = s1.alpha.size();
-    const std::size_t n2 = s2.alpha.size();
-    if (n1 == 0 || n2 == 0) return best;
-
-    if (is_unit_2) {
-        if (s1.max_ln_coeff.empty()) return 0.0;
-        double max1 = s1.max_ln_coeff[0];
-        for (std::size_t p1 = 1; p1 < s1.max_ln_coeff.size(); ++p1) {
-            max1 = std::max(max1, s1.max_ln_coeff[p1]);
-        }
-        return max1;
-    }
-    if (is_unit_1) {
-        if (s2.max_ln_coeff.empty()) return 0.0;
-        double max2 = s2.max_ln_coeff[0];
-        for (std::size_t p2 = 1; p2 < s2.max_ln_coeff.size(); ++p2) {
-            max2 = std::max(max2, s2.max_ln_coeff[p2]);
-        }
-        return max2;
-    }
-
-    const double AB2 = sq_dist(s1.O, s2.O);
-    if (n1 == 1 && n2 == 1) {
-        const double c1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[0];
-        const double c2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[0];
-        if (AB2 == 0.0) return c1 + c2;
-        const double a1 = s1.alpha[0], a2 = s2.alpha[0];
-        return -a1 * a2 / (a1 + a2) * AB2 + c1 + c2;
-    }
-
-    if (AB2 == 0.0) {
-        double max1 = s1.max_ln_coeff.empty() ? 0.0 : s1.max_ln_coeff[0];
-        for (std::size_t p1 = 1; p1 < s1.max_ln_coeff.size(); ++p1) {
-            max1 = std::max(max1, s1.max_ln_coeff[p1]);
-        }
-        double max2 = s2.max_ln_coeff.empty() ? 0.0 : s2.max_ln_coeff[0];
-        for (std::size_t p2 = 1; p2 < s2.max_ln_coeff.size(); ++p2) {
-            max2 = std::max(max2, s2.max_ln_coeff[p2]);
-        }
-        return max1 + max2;
-    }
-
-    const bool cacheable = (n1 * n2 >= 4);
-    if (cacheable && !is_unit_1 && !is_unit_2 && uid1 != 0 && uid2 != 0) {
-        if (impl_->uid_scr_cache.lookup(uid1, uid2, best)) return best;
-        best = compute_original_pair_estimate_ab2(s1, s2, AB2);
-        impl_->uid_scr_cache.insert(uid1, uid2, best);
-        return best;
-    }
-
-    std::uint64_t hkey = 0;
-    if (cacheable) {
-        hkey = OriginalPairScrCache::hash_pair(s1, s2);
-        if (impl_->scr_cache.lookup(s1, s2, hkey, best)) return best;
-    }
-    best = compute_original_pair_estimate_ab2(s1, s2, AB2);
-    if (hkey != 0) impl_->scr_cache.insert(s1, s2, hkey, best);
-    return best;
+    return estimate_pair_screening_impl(
+        s1_in, s2_in, is_unit_1, is_unit_2, method, id1, id2,
+        impl_->uid_scr_cache, &impl_->scr_cache);
 }
 
 namespace {

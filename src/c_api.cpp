@@ -4,6 +4,24 @@
 #include "libaoint.hpp"
 
 #include "engine_params.hpp"
+#include "engine/md_eri.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 static_assert(LIBAOINT_OP_OVERLAP == static_cast<int>(libaoint::Operator::overlap));
 static_assert(LIBAOINT_OP_OPVOP == static_cast<int>(libaoint::Operator::opVop));
@@ -19,19 +37,44 @@ static_assert(LIBAOINT_BRAKET_XS_XX == static_cast<int>(libaoint::BraKet::xs_xx)
 static_assert(LIBAOINT_BRAKET_XX_XS == static_cast<int>(libaoint::BraKet::xx_xs));
 static_assert(LIBAOINT_BRAKET_XS_XS == static_cast<int>(libaoint::BraKet::xs_xs));
 
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <exception>
-#include <limits>
-#include <memory>
-#include <new>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <tuple>
-#include <utility>
-#include <vector>
+static_assert(std::is_trivially_copyable_v<libaoint::ShellPairBoundEntry> &&
+              std::is_trivially_copyable_v<libaoint_shell_pair_bound_t> &&
+              sizeof(libaoint::ShellPairBoundEntry) == sizeof(libaoint_shell_pair_bound_t) &&
+              alignof(libaoint::ShellPairBoundEntry) == alignof(libaoint_shell_pair_bound_t) &&
+              offsetof(libaoint::ShellPairBoundEntry, i) == offsetof(libaoint_shell_pair_bound_t, i) &&
+              offsetof(libaoint::ShellPairBoundEntry, j) == offsetof(libaoint_shell_pair_bound_t, j) &&
+              offsetof(libaoint::ShellPairBoundEntry, norm) == offsetof(libaoint_shell_pair_bound_t, norm));
+
+static_assert(std::is_trivially_copyable_v<libaoint::QuartetAtomPlan> &&
+              std::is_trivially_copyable_v<libaoint_quartet_atom_plan_t> &&
+              sizeof(libaoint::QuartetAtomPlan) == sizeof(libaoint_quartet_atom_plan_t) &&
+              alignof(libaoint::QuartetAtomPlan) == alignof(libaoint_quartet_atom_plan_t) &&
+              offsetof(libaoint::QuartetAtomPlan, group_count) == offsetof(libaoint_quartet_atom_plan_t, group_count) &&
+              offsetof(libaoint::QuartetAtomPlan, skipped_group) == offsetof(libaoint_quartet_atom_plan_t, skipped_group) &&
+              offsetof(libaoint::QuartetAtomPlan, atom_of_group) == offsetof(libaoint_quartet_atom_plan_t, atom_of_group) &&
+              offsetof(libaoint::QuartetAtomPlan, center_mask_of_group) == offsetof(libaoint_quartet_atom_plan_t, center_mask_of_group) &&
+              offsetof(libaoint::QuartetAtomPlan, axis_mask_of_group) == offsetof(libaoint_quartet_atom_plan_t, axis_mask_of_group) &&
+              offsetof(libaoint::QuartetAtomPlan, active_axes) == offsetof(libaoint_quartet_atom_plan_t, active_axes));
+
+static_assert(std::is_trivially_copyable_v<libaoint::Deriv1QuartetCandidate> &&
+              std::is_trivially_copyable_v<libaoint_deriv1_candidate_t> &&
+              sizeof(libaoint::Deriv1QuartetCandidate) == sizeof(libaoint_deriv1_candidate_t) &&
+              alignof(libaoint::Deriv1QuartetCandidate) == alignof(libaoint_deriv1_candidate_t) &&
+              offsetof(libaoint::Deriv1QuartetCandidate, i) == offsetof(libaoint_deriv1_candidate_t, i) &&
+              offsetof(libaoint::Deriv1QuartetCandidate, j) == offsetof(libaoint_deriv1_candidate_t, j) &&
+              offsetof(libaoint::Deriv1QuartetCandidate, k) == offsetof(libaoint_deriv1_candidate_t, k) &&
+              offsetof(libaoint::Deriv1QuartetCandidate, l) == offsetof(libaoint_deriv1_candidate_t, l) &&
+              offsetof(libaoint::Deriv1QuartetCandidate, axis_mask) == offsetof(libaoint_deriv1_candidate_t, axis_mask));
+
+static_assert(std::is_trivially_copyable_v<libaoint::Deriv2QuartetCandidate> &&
+              std::is_trivially_copyable_v<libaoint_deriv2_candidate_t> &&
+              sizeof(libaoint::Deriv2QuartetCandidate) == sizeof(libaoint_deriv2_candidate_t) &&
+              alignof(libaoint::Deriv2QuartetCandidate) == alignof(libaoint_deriv2_candidate_t) &&
+              offsetof(libaoint::Deriv2QuartetCandidate, i) == offsetof(libaoint_deriv2_candidate_t, i) &&
+              offsetof(libaoint::Deriv2QuartetCandidate, j) == offsetof(libaoint_deriv2_candidate_t, j) &&
+              offsetof(libaoint::Deriv2QuartetCandidate, k) == offsetof(libaoint_deriv2_candidate_t, k) &&
+              offsetof(libaoint::Deriv2QuartetCandidate, l) == offsetof(libaoint_deriv2_candidate_t, l) &&
+              offsetof(libaoint::Deriv2QuartetCandidate, bound) == offsetof(libaoint_deriv2_candidate_t, bound));
 
 struct libaoint_shell {
     libaoint::Shell impl;
@@ -66,7 +109,6 @@ struct libaoint_schwarz {
 
 struct libaoint_deriv1_screener_scratch {
     libaoint::Deriv1ScreenerScratch impl;
-    std::vector<libaoint::Deriv1QuartetCandidate> c_batch_buf;
 };
 
 struct libaoint_deriv1_screener {
@@ -75,7 +117,6 @@ struct libaoint_deriv1_screener {
 
 struct libaoint_deriv2_screener_scratch {
     libaoint::Deriv2ScreenerScratch impl;
-    std::vector<libaoint::Deriv2QuartetCandidate> c_batch_buf;
 };
 
 struct libaoint_deriv2_screener {
@@ -113,6 +154,8 @@ int guard(Fn&& fn) noexcept
         return LIBAOINT_OK;
     } catch (const libaoint::Engine::lmax_exceeded& e) {
         return set_error(LIBAOINT_ERR_LMAX, e.what());
+    } catch (const libaoint::engine::am_limit_exceeded& e) {
+        return set_error(LIBAOINT_ERR_LMAX, e.what());
     } catch (const libaoint::Engine::bad_params& e) {
         return set_error(LIBAOINT_ERR_BAD_PARAMS, e.what());
     } catch (const std::invalid_argument& e) {
@@ -120,12 +163,7 @@ int guard(Fn&& fn) noexcept
     } catch (const std::overflow_error& e) {
         return set_error(LIBAOINT_ERR_OVERFLOW, e.what());
     } catch (const std::length_error& e) {
-        const std::string_view msg(e.what());
-        const bool is_lmax =
-            msg.find("angular momentum") != std::string_view::npos ||
-            msg.find("Hermite order") != std::string_view::npos ||
-            msg.find("l+1") != std::string_view::npos;
-        return set_error(is_lmax ? LIBAOINT_ERR_LMAX : LIBAOINT_ERR_OVERFLOW, e.what());
+        return set_error(LIBAOINT_ERR_OVERFLOW, e.what());
     } catch (const std::logic_error& e) {
         return set_error(LIBAOINT_ERR_LOGIC, e.what());
     } catch (const std::bad_alloc& e) {
@@ -211,7 +249,60 @@ void apply_checked_c_params(Handle* h, const Params& params, const char* fn)
     if (!status && status.kind != libaoint::detail::ParamErrorKind::missing_charges) {
         status.rethrow();
     }
-    h->impl.set_params(params);
+    h->impl.set_params(std::move(slot));
+}
+
+template <class Method, class... Args>
+int c_schwarz_query(
+    const libaoint_schwarz_t* bounds,
+    double* out_val,
+    const char* fn,
+    Method method,
+    Args... args) noexcept
+{
+    return guard([&] {
+        if (!bounds || !out_val) {
+            throw std::invalid_argument(std::string(fn) + ": null argument");
+        }
+        *out_val = (bounds->impl.*method)(args...);
+    });
+}
+
+template <class ScreenerHandle, class ScratchHandle, class CppCand, class CCand>
+int c_screener_next_batch(
+    const ScreenerHandle* screener,
+    size_t* inout_bra_pair_cursor,
+    ScratchHandle* scratch,
+    CCand* out_candidates,
+    size_t max_out,
+    size_t* out_written,
+    const char* fn) noexcept
+{
+    return guard([&] {
+        if (!screener || !inout_bra_pair_cursor || !scratch || !out_written) {
+            throw std::invalid_argument(std::string(fn) + ": null argument");
+        }
+        if (max_out == 0) {
+            *out_written = 0;
+            return;
+        }
+        if (!out_candidates) {
+            throw std::invalid_argument(std::string(fn) + ": out_candidates is null");
+        }
+        constexpr size_t kChunk = 256;
+        std::array<CppCand, kChunk> chunk{};
+        size_t written = 0;
+        while (written < max_out) {
+            const size_t want = std::min(kChunk, max_out - written);
+            const size_t n = screener->impl.next_batch(
+                inout_bra_pair_cursor, scratch->impl, chunk.data(), want);
+            if (n == 0) break;
+            std::memcpy(out_candidates + written, chunk.data(), n * sizeof(CCand));
+            written += n;
+            if (n < want) break;
+        }
+        *out_written = written;
+    });
 }
 
 template <class Handle>
@@ -1010,247 +1101,178 @@ size_t libaoint_schwarz_memory_bytes(const libaoint_schwarz_t* bounds)
 int libaoint_schwarz_eri_bound(
     const libaoint_schwarz_t* bounds, int i, int j, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_eri_bound: null argument");
-        }
-        *out_val = bounds->impl.eri_bound(i, j);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_eri_bound",
+        &libaoint::SchwarzBounds::eri_bound, i, j);
 }
 
 int libaoint_schwarz_quartet_bound_d0(
     const libaoint_schwarz_t* bounds, int i, int j, int k, int l, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_quartet_bound_d0: null argument");
-        }
-        *out_val = bounds->impl.quartet_bound_d0(i, j, k, l);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_quartet_bound_d0",
+        &libaoint::SchwarzBounds::quartet_bound_d0, i, j, k, l);
 }
 
 int libaoint_schwarz_triplet_bound_d0(
     const libaoint_schwarz_t* bounds, int p_aux, int i, int j, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_triplet_bound_d0: null argument");
-        }
-        *out_val = bounds->impl.triplet_bound_d0(p_aux, i, j);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_triplet_bound_d0",
+        &libaoint::SchwarzBounds::triplet_bound_d0, p_aux, i, j);
 }
 
 int libaoint_schwarz_aux_pair_bound_d0(
     const libaoint_schwarz_t* bounds, int p_aux, int q_aux, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_aux_pair_bound_d0: null argument");
-        }
-        *out_val = bounds->impl.aux_pair_bound_d0(p_aux, q_aux);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_aux_pair_bound_d0",
+        &libaoint::SchwarzBounds::aux_pair_bound_d0, p_aux, q_aux);
 }
 
 int libaoint_schwarz_aux_deriv1_bound(
     const libaoint_schwarz_t* bounds, int p_aux, int axis, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_aux_deriv1_bound: null argument");
-        }
-        *out_val = bounds->impl.aux_deriv1_bound(p_aux, axis);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_aux_deriv1_bound",
+        &libaoint::SchwarzBounds::aux_deriv1_bound, p_aux, axis);
 }
 
 int libaoint_schwarz_aux_deriv2_bound(
     const libaoint_schwarz_t* bounds, int p_aux, int ax1, int ax2, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_aux_deriv2_bound: null argument");
-        }
-        *out_val = bounds->impl.aux_deriv2_bound(p_aux, ax1, ax2);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_aux_deriv2_bound",
+        &libaoint::SchwarzBounds::aux_deriv2_bound, p_aux, ax1, ax2);
 }
 
 int libaoint_schwarz_triplet_deriv1_slot_bound(
     const libaoint_schwarz_t* bounds,
     int p_aux, int i, int j, int slot, int axis, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument(
-                "libaoint_schwarz_triplet_deriv1_slot_bound: null argument");
-        }
-        *out_val = bounds->impl.triplet_deriv1_slot_bound(p_aux, i, j, slot, axis);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_triplet_deriv1_slot_bound",
+        &libaoint::SchwarzBounds::triplet_deriv1_slot_bound, p_aux, i, j, slot, axis);
 }
 
 int libaoint_schwarz_max_triplet_bound_d1(
     const libaoint_schwarz_t* bounds, int p_aux, int i, int j, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_max_triplet_bound_d1: null argument");
-        }
-        *out_val = bounds->impl.max_triplet_bound_d1(p_aux, i, j);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_max_triplet_bound_d1",
+        &libaoint::SchwarzBounds::max_triplet_bound_d1, p_aux, i, j);
 }
 
 int libaoint_schwarz_triplet_deriv2_block_bound(
     const libaoint_schwarz_t* bounds,
     int p_aux, int i, int j, int c1, int c2, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument(
-                "libaoint_schwarz_triplet_deriv2_block_bound: null argument");
-        }
-        *out_val = bounds->impl.triplet_deriv2_block_bound(p_aux, i, j, c1, c2);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_triplet_deriv2_block_bound",
+        &libaoint::SchwarzBounds::triplet_deriv2_block_bound, p_aux, i, j, c1, c2);
 }
 
 int libaoint_schwarz_max_triplet_bound_d2(
     const libaoint_schwarz_t* bounds, int p_aux, int i, int j, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_max_triplet_bound_d2: null argument");
-        }
-        *out_val = bounds->impl.max_triplet_bound_d2(p_aux, i, j);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_max_triplet_bound_d2",
+        &libaoint::SchwarzBounds::max_triplet_bound_d2, p_aux, i, j);
 }
 
 int libaoint_schwarz_aux_pair_deriv1_slot_bound(
     const libaoint_schwarz_t* bounds,
     int p_aux, int q_aux, int slot, int axis, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument(
-                "libaoint_schwarz_aux_pair_deriv1_slot_bound: null argument");
-        }
-        *out_val = bounds->impl.aux_pair_deriv1_slot_bound(p_aux, q_aux, slot, axis);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_aux_pair_deriv1_slot_bound",
+        &libaoint::SchwarzBounds::aux_pair_deriv1_slot_bound, p_aux, q_aux, slot, axis);
 }
 
 int libaoint_schwarz_max_aux_pair_bound_d1(
     const libaoint_schwarz_t* bounds, int p_aux, int q_aux, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument(
-                "libaoint_schwarz_max_aux_pair_bound_d1: null argument");
-        }
-        *out_val = bounds->impl.max_aux_pair_bound_d1(p_aux, q_aux);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_max_aux_pair_bound_d1",
+        &libaoint::SchwarzBounds::max_aux_pair_bound_d1, p_aux, q_aux);
 }
 
 int libaoint_schwarz_aux_pair_deriv2_block_bound(
     const libaoint_schwarz_t* bounds,
     int p_aux, int q_aux, int c1, int c2, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument(
-                "libaoint_schwarz_aux_pair_deriv2_block_bound: null argument");
-        }
-        *out_val = bounds->impl.aux_pair_deriv2_block_bound(p_aux, q_aux, c1, c2);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_aux_pair_deriv2_block_bound",
+        &libaoint::SchwarzBounds::aux_pair_deriv2_block_bound, p_aux, q_aux, c1, c2);
 }
 
 int libaoint_schwarz_max_aux_pair_bound_d2(
     const libaoint_schwarz_t* bounds, int p_aux, int q_aux, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument(
-                "libaoint_schwarz_max_aux_pair_bound_d2: null argument");
-        }
-        *out_val = bounds->impl.max_aux_pair_bound_d2(p_aux, q_aux);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_max_aux_pair_bound_d2",
+        &libaoint::SchwarzBounds::max_aux_pair_bound_d2, p_aux, q_aux);
 }
 
 int libaoint_schwarz_deriv1_first_bound(
     const libaoint_schwarz_t* bounds, int a, int b, int axis, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_deriv1_first_bound: null argument");
-        }
-        *out_val = bounds->impl.deriv1_first_bound(a, b, axis);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_deriv1_first_bound",
+        &libaoint::SchwarzBounds::deriv1_first_bound, a, b, axis);
 }
 
 int libaoint_schwarz_deriv1_second_bound(
     const libaoint_schwarz_t* bounds, int a, int b, int axis, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_deriv1_second_bound: null argument");
-        }
-        *out_val = bounds->impl.deriv1_second_bound(a, b, axis);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_deriv1_second_bound",
+        &libaoint::SchwarzBounds::deriv1_second_bound, a, b, axis);
 }
 
 int libaoint_schwarz_deriv1_slot_bound(
     const libaoint_schwarz_t* bounds,
     int i, int j, int k, int l, int slot, int axis, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_deriv1_slot_bound: null argument");
-        }
-        *out_val = bounds->impl.deriv1_slot_bound(i, j, k, l, slot, axis);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_deriv1_slot_bound",
+        &libaoint::SchwarzBounds::deriv1_slot_bound, i, j, k, l, slot, axis);
 }
 
 int libaoint_schwarz_max_quartet_bound_d1(
     const libaoint_schwarz_t* bounds,
     int i, int j, int k, int l, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_max_quartet_bound_d1: null argument");
-        }
-        *out_val = bounds->impl.max_quartet_bound_d1(i, j, k, l);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_max_quartet_bound_d1",
+        &libaoint::SchwarzBounds::max_quartet_bound_d1, i, j, k, l);
 }
 
 int libaoint_schwarz_deriv2_pair_bound(
     const libaoint_schwarz_t* bounds,
     int a, int b, int p_local, int q_local, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_deriv2_pair_bound: null argument");
-        }
-        *out_val = bounds->impl.deriv2_pair_bound(a, b, p_local, q_local);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_deriv2_pair_bound",
+        &libaoint::SchwarzBounds::deriv2_pair_bound, a, b, p_local, q_local);
 }
 
 int libaoint_schwarz_deriv2_block_bound(
     const libaoint_schwarz_t* bounds,
     int i, int j, int k, int l, int p, int q, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_deriv2_block_bound: null argument");
-        }
-        *out_val = bounds->impl.deriv2_block_bound(i, j, k, l, p, q);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_deriv2_block_bound",
+        &libaoint::SchwarzBounds::deriv2_block_bound, i, j, k, l, p, q);
 }
 
 int libaoint_schwarz_max_quartet_bound_d2(
     const libaoint_schwarz_t* bounds,
     int i, int j, int k, int l, double* out_val)
 {
-    return guard([&] {
-        if (!bounds || !out_val) {
-            throw std::invalid_argument("libaoint_schwarz_max_quartet_bound_d2: null argument");
-        }
-        *out_val = bounds->impl.max_quartet_bound_d2(i, j, k, l);
-    });
+    return c_schwarz_query(
+        bounds, out_val, "libaoint_schwarz_max_quartet_bound_d2",
+        &libaoint::SchwarzBounds::max_quartet_bound_d2, i, j, k, l);
 }
 
 int libaoint_schwarz_significant_pairs_d0(
@@ -1268,10 +1290,9 @@ int libaoint_schwarz_significant_pairs_d0(
         *out_total_count = pairs.size();
         if (out_pairs && max_pairs > 0) {
             const size_t ncopy = std::min(max_pairs, pairs.size());
-            for (size_t idx = 0; idx < ncopy; ++idx) {
-                out_pairs[idx].i = pairs[idx].i;
-                out_pairs[idx].j = pairs[idx].j;
-                out_pairs[idx].norm = pairs[idx].norm;
+            if (ncopy > 0) {
+                std::memcpy(out_pairs, pairs.data(),
+                            ncopy * sizeof(libaoint_shell_pair_bound_t));
             }
         }
     });
@@ -1326,31 +1347,13 @@ int libaoint_deriv1_screener_next_batch(
     size_t max_out,
     size_t* out_written)
 {
-    return guard([&] {
-        if (!screener || !inout_bra_pair_cursor || !scratch || !out_written) {
-            throw std::invalid_argument("libaoint_deriv1_screener_next_batch: null argument");
-        }
-        if (max_out == 0) {
-            *out_written = 0;
-            return;
-        }
-        if (!out_candidates) {
-            throw std::invalid_argument(
-                "libaoint_deriv1_screener_next_batch: out_candidates is null");
-        }
-        auto& buf = scratch->c_batch_buf;
-        if (buf.size() < max_out) buf.resize(max_out);
-        const size_t n = screener->impl.next_batch(
-            inout_bra_pair_cursor, scratch->impl, buf.data(), max_out);
-        for (size_t idx = 0; idx < n; ++idx) {
-            out_candidates[idx].i = buf[idx].i;
-            out_candidates[idx].j = buf[idx].j;
-            out_candidates[idx].k = buf[idx].k;
-            out_candidates[idx].l = buf[idx].l;
-            out_candidates[idx].axis_mask = buf[idx].axis_mask;
-        }
-        *out_written = n;
-    });
+    return c_screener_next_batch<
+        libaoint_deriv1_screener_t,
+        libaoint_deriv1_screener_scratch_t,
+        libaoint::Deriv1QuartetCandidate,
+        libaoint_deriv1_candidate_t>(
+        screener, inout_bra_pair_cursor, scratch, out_candidates, max_out, out_written,
+        "libaoint_deriv1_screener_next_batch");
 }
 
 libaoint_deriv2_screener_scratch_t* libaoint_deriv2_screener_scratch_create(void)
@@ -1404,31 +1407,13 @@ int libaoint_deriv2_screener_next_batch(
     size_t max_out,
     size_t* out_written)
 {
-    return guard([&] {
-        if (!screener || !inout_bra_pair_cursor || !scratch || !out_written) {
-            throw std::invalid_argument("libaoint_deriv2_screener_next_batch: null argument");
-        }
-        if (max_out == 0) {
-            *out_written = 0;
-            return;
-        }
-        if (!out_candidates) {
-            throw std::invalid_argument(
-                "libaoint_deriv2_screener_next_batch: out_candidates is null");
-        }
-        auto& buf = scratch->c_batch_buf;
-        if (buf.size() < max_out) buf.resize(max_out);
-        const size_t n = screener->impl.next_batch(
-            inout_bra_pair_cursor, scratch->impl, buf.data(), max_out);
-        for (size_t idx = 0; idx < n; ++idx) {
-            out_candidates[idx].i = buf[idx].i;
-            out_candidates[idx].j = buf[idx].j;
-            out_candidates[idx].k = buf[idx].k;
-            out_candidates[idx].l = buf[idx].l;
-            out_candidates[idx].bound = buf[idx].bound;
-        }
-        *out_written = n;
-    });
+    return c_screener_next_batch<
+        libaoint_deriv2_screener_t,
+        libaoint_deriv2_screener_scratch_t,
+        libaoint::Deriv2QuartetCandidate,
+        libaoint_deriv2_candidate_t>(
+        screener, inout_bra_pair_cursor, scratch, out_candidates, max_out, out_written,
+        "libaoint_deriv2_screener_next_batch");
 }
 
 /* -------------------------------------------------------------------------
@@ -1767,14 +1752,7 @@ int libaoint_evaluator_plan_deriv1_atoms(
             bounds ? &bounds->impl : nullptr,
             threshold,
             density_factor);
-        out_plan->group_count = p.group_count;
-        out_plan->skipped_group = p.skipped_group;
-        for (size_t g = 0; g < 4; ++g) {
-            out_plan->atom_of_group[g] = p.atom_of_group[g];
-            out_plan->center_mask_of_group[g] = p.center_mask_of_group[g];
-            out_plan->axis_mask_of_group[g] = p.axis_mask_of_group[g];
-        }
-        out_plan->active_axes = p.active_axes;
+        *out_plan = std::bit_cast<libaoint_quartet_atom_plan_t>(p);
     });
 }
 
@@ -1791,15 +1769,7 @@ int libaoint_evaluator_compute_deriv1_atoms(
         if (!ev || !plan || !ws) {
             throw std::invalid_argument("libaoint_evaluator_compute_deriv1_atoms: null argument");
         }
-        libaoint::QuartetAtomPlan cpp_plan;
-        cpp_plan.group_count = plan->group_count;
-        cpp_plan.skipped_group = plan->skipped_group;
-        for (size_t g = 0; g < 4; ++g) {
-            cpp_plan.atom_of_group[g] = plan->atom_of_group[g];
-            cpp_plan.center_mask_of_group[g] = plan->center_mask_of_group[g];
-            cpp_plan.axis_mask_of_group[g] = plan->axis_mask_of_group[g];
-        }
-        cpp_plan.active_axes = plan->active_axes;
+        const auto cpp_plan = std::bit_cast<libaoint::QuartetAtomPlan>(*plan);
         const bool nz = ev->impl.compute_deriv1_atoms(
             i, j, k, l, cpp_plan, group_out, ws->impl, cutoff);
         if (out_nonzero) *out_nonzero = nz ? 1 : 0;

@@ -2,9 +2,9 @@
 """Typed Intermediate Representation (IR) for PH+MD ERI kernels.
 
 All optimization passes (Brayton-McMullen cube extraction, alias folding,
-TSP/2-opt ordering, DP affinity partitioning, and TN-UV bipartite planning)
-operate exclusively on these typed structures rather than C++ strings,
-eliminating regex re-scraping and formatting sign bugs by construction.
+TSP/2-opt ordering, and multi-target TN-UV bipartite planning) operate
+exclusively on these typed structures rather than C++ strings, eliminating
+regex re-scraping and formatting sign bugs by construction.
 """
 
 from __future__ import annotations
@@ -154,32 +154,22 @@ class AssignDef:
 
 
 @dataclass(frozen=True, slots=True)
-class BmStage2SinglePlan:
+class BmStage2Plan:
+    """Unified single- and multi-target Stage-2 BM-CSE plan over contiguous `h`."""
+
     use_bm_cse: bool
     use_estrin: bool
     bra_cubes: list[AssignDef]
     bra_hoist: list[AssignDef]
     ket_cubes: list[AssignDef]
     ket_hoist: list[AssignDef]
-    rep_accums: list[OutputAccum]
-
-
-@dataclass(frozen=True, slots=True)
-class BmStage2PairPlan:
-    use_bm_cse: bool
-    use_estrin: bool
-    bra_cubes_1: list[AssignDef]
-    bra_hoist_1: list[AssignDef]
-    bra_cubes_2: list[AssignDef]
-    bra_hoist_2: list[AssignDef]
-    ket_cubes: list[AssignDef]
-    ket_hoist: list[AssignDef]
-    rep_accums_1: list[OutputAccum]
-    rep_accums_2: list[OutputAccum]
+    target_accums: tuple[list[OutputAccum], ...]
 
 
 @dataclass(frozen=True, slots=True)
 class TnUvPlan:
+    """Unified single- and multi-target bipartite `(U, V)` 4-ket SIMD plan."""
+
     n_u: int
     n_v: int
     n_e: int
@@ -189,7 +179,7 @@ class TnUvPlan:
     v_cubes: list[AssignDef]
     v_stmts: list[AssignDef]
     w_cubes: list[AssignDef]
-    out_accums: list[OutputAccum]
+    target_accums: tuple[list[OutputAccum], ...]
 
 
 @dataclass(frozen=True, slots=True)

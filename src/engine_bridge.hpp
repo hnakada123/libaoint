@@ -29,13 +29,13 @@ void validate_public_shell(
 // Convert an already-validated single-contraction `Shell` into `md_eri::Shell`.
 void convert_shell_unchecked(
     const Shell& s,
-    std::uint64_t uid,
+    engine::ShellId id,
     engine::md_eri::Shell& out);
 
 // Validate and convert a public `Shell` in one step.
 void validate_and_convert_shell(
     const Shell& s,
-    std::uint64_t uid,
+    engine::ShellId id,
     bool require_positive_exponents,
     bool require_nonempty,
     const char* caller,

@@ -110,6 +110,7 @@ add_library(libaoint
   src/engine/engine_scratch.cpp
   src/engine/eri_deriv.cpp
   src/engine/eri_dispatch.cpp
+  src/engine/eri_hermite_ss_deriv.cpp
   src/engine/eri_quartet.cpp
   src/engine/grid_potential_1e.cpp
   src/engine/md_1e.cpp
@@ -227,6 +228,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     src/engine/engine_scratch.cpp
     src/engine/eri_deriv.cpp
     src/engine/eri_dispatch.cpp
+    src/engine/eri_hermite_ss_deriv.cpp
     src/engine/eri_quartet.cpp
     src/engine/grid_potential_1e.cpp
     src/engine/md_1e.cpp

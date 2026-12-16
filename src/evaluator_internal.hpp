@@ -11,6 +11,7 @@
 #include "context_internal.hpp"
 #include "engine_bridge.hpp"
 #include "engine_params.hpp"
+#include "shell_screening_cache.hpp"
 
 #include "engine/engine_scratch.hpp"
 #include "engine/engine_types.hpp"
@@ -29,6 +30,7 @@ struct Workspace::Impl {
     std::vector<double> scratch;
     std::vector<double> contract_scratch;
     std::array<engine::md_eri::Shell, 2> unit_shells;
+    detail::UidPairScrCache pair_scr_cache;
     engine::EngineScratch engine_scratch;
 
     Impl() { init_unit_shells(); }
@@ -47,6 +49,7 @@ struct Workspace::Impl {
             scratch.reserve(other.scratch.capacity());
             contract_scratch.clear();
             contract_scratch.reserve(other.contract_scratch.capacity());
+            pair_scr_cache.clear();
             engine_scratch.release();
             init_unit_shells();
         }
@@ -86,51 +89,36 @@ struct Evaluator::Impl {
     SHGShellOrdering shg_ordering = SHGShellOrdering_Standard;
 
     detail::OperatorParamSlot params;
-    detail::ParamValidationStatus validation_status;
+    detail::BakedOperatorState baked;
 
     std::vector<engine::ShellAxisMode> bra_modes;
     std::vector<engine::ShellAxisMode> ket_modes;
 
-    // Pre-baked value-type internal descriptors (zero self-referential raw pointers)
-    engine::TwoBodyKernel two_body_kernel;
-    engine::QuartetConfig base_qconfig;
-    bool use_general_two_body_kernel = false;
-    bool zero_two_body = false;
-
-    engine::OneBodyOperator one_body_oper = engine::OneBodyOperator::overlap;
-    std::vector<engine::PointCharge> engine_charges;
-    engine::OneBodyParams base_one_body_params;
-
     engine::QuartetConfig make_quartet_config(
         const std::array<engine::ShellAxisMode, 4>& modes) const noexcept
     {
-        engine::QuartetConfig cfg = base_qconfig;
-        cfg.axis_modes = modes;
-        cfg.kernel = use_general_two_body_kernel ? &two_body_kernel : nullptr;
-        return cfg;
+        return baked.make_quartet_config(modes, precision);
     }
 
     engine::OneBodyParams make_one_body_params(
         const std::array<engine::ShellAxisMode, 2>& modes) const noexcept
     {
-        engine::OneBodyParams p = base_one_body_params;
-        p.axis_modes = modes;
-        p.charges = engine_charges.empty() ? nullptr : engine_charges.data();
-        return p;
+        return baked.make_one_body_params(modes);
     }
 
     void rebuild_axis_modes();
     void validate_params_and_bake(bool from_ctor);
+    void validate_schwarz_bounds(const SchwarzBounds& bounds, const char* caller) const;
 
     void ensure_ready_for_compute() const
     {
-        if (validation_status) [[likely]] return;
-        validation_status.rethrow();
+        baked.ensure_ready();
     }
 
     bool pass_2body_screening(
         int s0, int s1, int s2, int s3,
-        double cutoff) const;
+        double cutoff,
+        Workspace::Impl& ws_impl) const;
 };
 
 inline Evaluator::Impl& require_evaluator_impl(const std::unique_ptr<Evaluator::Impl>& p)

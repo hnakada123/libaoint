@@ -102,44 +102,24 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace libaoint {
 
 namespace detail {
 
+struct BakedOperatorState;
+
 /// Unified value-type storage for the single operator parameter slot shared by
-/// `Engine` and `Evaluator`.
+/// `Engine`, `Evaluator`, and `SchwarzBounds`.  Backed by an immutable shared
+/// payload so copying an `Engine` or slot is O(1) and header-minimal (C++17).
 class OperatorParamSlot {
 public:
     using point_charges_type = operator_traits<Operator::nuclear>::oper_params_type;
     using gaussian_charges_type = GaussianCharges;
     using triple_type = std::array<scalar_type, 3>;
 
-    struct InvalidTag {};
-    struct ChargesPayload {
-        point_charges_type charges;
-        std::vector<scalar_type> charge_zetas;
-    };
-    struct NumberChargesPayload {
-        scalar_type omega = 0;
-        ChargesPayload charges;
-    };
-    struct TripleChargesPayload {
-        triple_type triple{{0, 0, 0}};
-        ChargesPayload charges;
-    };
-
-    using Variant = std::variant<
-        std::monostate,
-        scalar_type,
-        triple_type,
-        ChargesPayload,
-        NumberChargesPayload,
-        TripleChargesPayload,
-        ContractedGaussianGeminal,
-        InvalidTag>;
+    struct Payload;
 
     OperatorParamSlot() = default;
 
@@ -147,7 +127,9 @@ public:
     void store(const Params& params)
     {
         using P = std::decay_t<Params>;
-        if constexpr (std::is_same_v<P, any>) {
+        if constexpr (std::is_same_v<P, OperatorParamSlot>) {
+            *this = params;
+        } else if constexpr (std::is_same_v<P, any>) {
             store_any(params);
         } else if constexpr (std::is_arithmetic_v<P>) {
             set_number(static_cast<scalar_type>(params));
@@ -182,10 +164,10 @@ public:
         }
     }
 
-    void reset() noexcept { data_.emplace<std::monostate>(); }
-    void set_invalid() noexcept { data_.emplace<InvalidTag>(); }
-    void set_number(scalar_type v) noexcept { data_.emplace<scalar_type>(v); }
-    void set_triple(const triple_type& t) noexcept { data_.emplace<triple_type>(t); }
+    void reset() noexcept { payload_.reset(); }
+    void set_invalid();
+    void set_number(scalar_type v);
+    void set_triple(const triple_type& t);
     void set_charges(point_charges_type c);
     void set_gaussian_charges(const gaussian_charges_type& gc);
     void set_number_charges(scalar_type w, point_charges_type c);
@@ -196,7 +178,7 @@ public:
     void store_any(const any& params);
     void apply_defaults_if_empty(Operator oper);
 
-    bool is_empty() const noexcept { return std::holds_alternative<std::monostate>(data_); }
+    bool is_empty() const noexcept { return !payload_; }
     scalar_type omega() const noexcept;
     triple_type triple() const noexcept;
     triple_type origin() const noexcept;
@@ -204,10 +186,10 @@ public:
     const std::vector<scalar_type>& charge_zetas() const noexcept;
     const ContractedGaussianGeminal& geminal() const noexcept;
 
-    const Variant& variant() const noexcept { return data_; }
+    const Payload* payload() const noexcept { return payload_.get(); }
 
 private:
-    Variant data_;
+    std::shared_ptr<const Payload> payload_;
 };
 
 }  // namespace detail
@@ -521,6 +503,7 @@ private:
     void finish_construction(bool default_params);
     void apply_param_slot(detail::OperatorParamSlot next);
     void check_params(bool for_compute) const;
+    void rebake();
 
     static void validate(Operator oper, BraKet braket, int deriv_order, int max_l);
     const target_ptr_vec& compute_n(std::size_t nargs, const Shell* const* shells);
@@ -533,6 +516,7 @@ private:
     Operator oper_ = Operator::invalid;
     BraKet braket_ = BraKet::invalid;
     detail::OperatorParamSlot params_;
+    std::shared_ptr<const detail::BakedOperatorState> baked_;
     int deriv_order_ = 0;
 
     // the largest shells they are asked for

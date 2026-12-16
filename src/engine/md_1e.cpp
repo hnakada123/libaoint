@@ -44,30 +44,6 @@ OvlpKinScratch& ovlp_kin_scratch()
     return engine_scratch_slot<ScratchSlot::Md1e, OvlpKinScratch>();
 }
 
-struct CartTriple1e {
-    unsigned char lx, ly, lz;
-};
-
-struct CartShellTable1e {
-    CartTriple1e comps[kMaxAngularMomentum + 1][(kMaxAngularMomentum + 1) * (kMaxAngularMomentum + 2) / 2];
-};
-
-constexpr CartShellTable1e kCartComps1e = [] {
-    CartShellTable1e t{};
-    for (int l = 0; l <= kMaxAngularMomentum; ++l) {
-        int idx = 0;
-        for (int lx = l; lx >= 0; --lx) {
-            for (int ly = l - lx; ly >= 0; --ly) {
-                t.comps[l][idx++] = {
-                    static_cast<unsigned char>(lx),
-                    static_cast<unsigned char>(ly),
-                    static_cast<unsigned char>(l - lx - ly)};
-            }
-        }
-    }
-    return t;
-}();
-
 template <class Val, std::size_t NRows, std::size_t NCols>
 inline void compute_overlap_1d_dim_t(
     int imax, int jmax, Val sigma,
@@ -243,16 +219,16 @@ inline void eval_ovlp_kin_batch_dim(
         }
     }
 
-    const CartTriple1e* __restrict__ comps_a = kCartComps1e.comps[la];
-    const CartTriple1e* __restrict__ comps_b = kCartComps1e.comps[lb];
+    const auto comps_a = cca_components(la);
+    const auto comps_b = cca_components(lb);
 
     for (int ia = 0; ia < na; ++ia) {
-        const auto ca = comps_a[ia];
+        const auto ca = comps_a[static_cast<std::size_t>(ia)];
         const int ix = ca.lx, iy = ca.ly, iz = ca.lz;
         const std::size_t row_off = static_cast<std::size_t>(ia) * nb;
 
         for (int ib = 0; ib < nb; ++ib) {
-            const auto cb = comps_b[ib];
+            const auto cb = comps_b[static_cast<std::size_t>(ib)];
             const int jx = cb.lx, jy = cb.ly, jz = cb.lz;
             const std::size_t idx = row_off + static_cast<std::size_t>(ib);
 
@@ -489,7 +465,7 @@ void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out, bool 
     validate_shell(b);
     if constexpr (DerivOrder > 0) {
         if (std::min(a.l, b.l) + DerivOrder > kMaxAngularMomentum) {
-            throw std::length_error(
+            throw am_limit_exceeded(
                 "md_1e: overlap/kinetic derivative exceeds supported angular momentum");
         }
     }
@@ -497,12 +473,7 @@ void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out, bool 
     const int na = ncart(a.l);
     const int nb = ncart(b.l);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
-    int X = (a.l <= b.l) ? 0 : 1;
-    if constexpr (DerivOrder > 0) {
-        if (a.l == b.l && a.center != b.center) {
-            X = (detail::shell_max_exponent(a) <= detail::shell_max_exponent(b)) ? 0 : 1;
-        }
-    }
+    const int X = detail::choose_1e_deriv_center(a, b, DerivOrder);
 
     constexpr int kPrimarySets = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6);
     double* primary_dst[kPrimarySets];
@@ -655,75 +626,159 @@ constexpr std::array<MultipoleTriple1e, 35> kMultipoleTriples1e = [] {
     return arr;
 }();
 
-template <int MaxDim, bool Overwrite, class Val>
+template <int DerivOrder, int MaxDim, bool Overwrite, SimdReal Val>
 inline void eval_multipoles_batch_dim(
     int la, int lb, int na, int nb, int order, int nmom,
-    Val pref, Val sigma,
+    Val pref, Val sigma, Val alpha, Val beta,
     const Val pa[3], const Val pb[3],
     const double bo[3],
     Val* __restrict__ dst_base,
     std::size_t dst_stride) noexcept
 {
-    using Table = Val[MaxDim + 1][MaxDim + kMaxMultipoleOrder + 1];
-    Table mom[3][kMaxMultipoleOrder + 1];
+    constexpr int kRows = MaxDim + DerivOrder + 1;
+    constexpr int kCols = MaxDim + DerivOrder + kMaxMultipoleOrder + 1;
+    using RawTable = Val[kRows][kCols];
+    using OutTable = Val[MaxDim + 1][MaxDim + 2];
+
+    RawTable mom[3][kMaxMultipoleOrder + 1];
+    std::conditional_t<(DerivOrder >= 1), OutTable, Unused1eTable> da[3][kMaxMultipoleOrder + 1];
+    std::conditional_t<(DerivOrder >= 1), OutTable, Unused1eTable> db[3][kMaxMultipoleOrder + 1];
+    std::conditional_t<(DerivOrder >= 2), OutTable, Unused1eTable> daa[3][kMaxMultipoleOrder + 1];
+    std::conditional_t<(DerivOrder >= 2), OutTable, Unused1eTable> dbb[3][kMaxMultipoleOrder + 1];
+    std::conditional_t<(DerivOrder >= 2), OutTable, Unused1eTable> dab[3][kMaxMultipoleOrder + 1];
+
     const int la_eff = (MaxDim == 0) ? 0 : la;
-    const int jmax = ((MaxDim == 0) ? 0 : lb) + order;
+    const int lb_eff = (MaxDim == 0) ? 0 : lb;
+    const int imax = la_eff + DerivOrder;
+    const int jmax = lb_eff + DerivOrder + order;
+    const Val two_a = Val(2.0) * alpha;
+    const Val two_b = Val(2.0) * beta;
+    const Val four_a2 = two_a * two_a;
+    const Val four_b2 = two_b * two_b;
 
     for (int axis = 0; axis < 3; ++axis) {
-        compute_overlap_1d_dim_t(la_eff, jmax, sigma, pa[axis], pb[axis], mom[axis][0]);
+        compute_overlap_1d_dim_t(imax, jmax, sigma, pa[axis], pb[axis], mom[axis][0]);
         const Val vbo(bo[axis]);
         for (int n = 1; n <= order; ++n) {
             const int jlim = jmax - n;
-            for (int i = 0; i <= la_eff; ++i) {
+            for (int i = 0; i <= imax; ++i) {
                 for (int j = 0; j <= jlim; ++j) {
-                    mom[axis][n][i][j] = mom[axis][n - 1][i][j + 1] + vbo * mom[axis][n - 1][i][j];
+                    mom[axis][n][i][j] =
+                        simd_fmadd(vbo, mom[axis][n - 1][i][j], mom[axis][n - 1][i][j + 1]);
+                }
+            }
+        }
+        if constexpr (DerivOrder >= 1) {
+            const int j_da_lim = lb_eff + (DerivOrder >= 2 ? 1 : 0);
+            for (int n = 0; n <= order; ++n) {
+                for (int i = 0; i <= la_eff; ++i) {
+                    for (int j = 0; j <= j_da_lim; ++j) {
+                        Val va = two_a * mom[axis][n][i + 1][j];
+                        if (i > 0) va -= Val(static_cast<double>(i)) * mom[axis][n][i - 1][j];
+                        da[axis][n][i][j] = va;
+                    }
+                    for (int j = 0; j <= lb_eff; ++j) {
+                        Val vb = two_b * mom[axis][n][i][j + 1];
+                        if (j > 0) vb -= Val(static_cast<double>(j)) * mom[axis][n][i][j - 1];
+                        db[axis][n][i][j] = vb;
+                        if constexpr (DerivOrder >= 2) {
+                            Val vaa = four_a2 * mom[axis][n][i + 2][j] -
+                                      two_a * Val(static_cast<double>(2 * i + 1)) * mom[axis][n][i][j];
+                            if (i >= 2) {
+                                vaa += Val(static_cast<double>(i * (i - 1))) * mom[axis][n][i - 2][j];
+                            }
+                            daa[axis][n][i][j] = vaa;
+
+                            Val vbb = four_b2 * mom[axis][n][i][j + 2] -
+                                      two_b * Val(static_cast<double>(2 * j + 1)) * mom[axis][n][i][j];
+                            if (j >= 2) {
+                                vbb += Val(static_cast<double>(j * (j - 1))) * mom[axis][n][i][j - 2];
+                            }
+                            dbb[axis][n][i][j] = vbb;
+                        }
+                    }
+                    if constexpr (DerivOrder >= 2) {
+                        for (int j = 0; j <= lb_eff; ++j) {
+                            Val vab = two_b * da[axis][n][i][j + 1];
+                            if (j > 0) vab -= Val(static_cast<double>(j)) * da[axis][n][i][j - 1];
+                            dab[axis][n][i][j] = vab;
+                        }
+                    }
                 }
             }
         }
     }
 
-    if constexpr (MaxDim == 0) {
-        for (int m = 0; m < nmom; ++m) {
-            const auto mt = kMultipoleTriples1e[static_cast<std::size_t>(m)];
-            const Val val = pref * (mom[0][mt.kx][0][0] * mom[1][mt.ky][0][0] * mom[2][mt.kz][0][0]);
-            if constexpr (Overwrite) {
-                dst_base[static_cast<std::size_t>(m) * dst_stride] = val;
-            } else {
-                dst_base[static_cast<std::size_t>(m) * dst_stride] += val;
-            }
+    auto write_slot = [&](int d, int m, std::size_t elem, Val val) noexcept {
+        const std::size_t pos =
+            static_cast<std::size_t>(d * nmom + m) * dst_stride + elem;
+        if constexpr (Overwrite) {
+            dst_base[pos] = val;
+        } else {
+            dst_base[pos] += val;
         }
-        return;
-    }
+    };
 
-    const CartTriple1e* __restrict__ comps_a = kCartComps1e.comps[la];
-    const CartTriple1e* __restrict__ comps_b = kCartComps1e.comps[lb];
+    const auto comps_a = cca_components(la);
+    const auto comps_b = cca_components(lb);
 
     for (int m = 0; m < nmom; ++m) {
         const auto mt = kMultipoleTriples1e[static_cast<std::size_t>(m)];
-        const Table& mx = mom[0][mt.kx];
-        const Table& my = mom[1][mt.ky];
-        const Table& mz = mom[2][mt.kz];
-        Val* __restrict__ dst = dst_base + static_cast<std::size_t>(m) * dst_stride;
+        const int kx = mt.kx, ky = mt.ky, kz = mt.kz;
         for (int ia = 0; ia < na; ++ia) {
-            const auto ca = comps_a[ia];
-            const Val* __restrict__ mxa = mx[ca.lx];
-            const Val* __restrict__ mya = my[ca.ly];
-            const Val* __restrict__ mza = mz[ca.lz];
-            Val* __restrict__ row = dst + static_cast<std::size_t>(ia) * nb;
+            const auto ca = comps_a[static_cast<std::size_t>(ia)];
+            const int ix = ca.lx, iy = ca.ly, iz = ca.lz;
             for (int ib = 0; ib < nb; ++ib) {
-                const auto cb = comps_b[ib];
-                const Val val = pref * (mxa[cb.lx] * mya[cb.ly] * mza[cb.lz]);
-                if constexpr (Overwrite) {
-                    row[ib] = val;
+                const auto cb = comps_b[static_cast<std::size_t>(ib)];
+                const int jx = cb.lx, jy = cb.ly, jz = cb.lz;
+                const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+
+                const Val mx = mom[0][kx][ix][jx];
+                const Val my = mom[1][ky][iy][jy];
+                const Val mz = mom[2][kz][iz][jz];
+
+                if constexpr (DerivOrder == 0) {
+                    write_slot(0, m, elem, pref * (mx * my * mz));
+                } else if constexpr (DerivOrder == 1) {
+                    const Val ax = da[0][kx][ix][jx], ay = da[1][ky][iy][jy], az = da[2][kz][iz][jz];
+                    const Val bx = db[0][kx][ix][jx], by = db[1][ky][iy][jy], bz = db[2][kz][iz][jz];
+                    write_slot(0, m, elem, pref * (ax * my * mz));
+                    write_slot(1, m, elem, pref * (mx * ay * mz));
+                    write_slot(2, m, elem, pref * (mx * my * az));
+                    write_slot(3, m, elem, pref * (bx * my * mz));
+                    write_slot(4, m, elem, pref * (mx * by * mz));
+                    write_slot(5, m, elem, pref * (mx * my * bz));
                 } else {
-                    row[ib] += val;
+                    const Val ax = da[0][kx][ix][jx], ay = da[1][ky][iy][jy], az = da[2][kz][iz][jz];
+                    const Val bx = db[0][kx][ix][jx], by = db[1][ky][iy][jy], bz = db[2][kz][iz][jz];
+                    write_slot(0,  m, elem, pref * (daa[0][kx][ix][jx] * my * mz));
+                    write_slot(1,  m, elem, pref * (ax * ay * mz));
+                    write_slot(2,  m, elem, pref * (ax * my * az));
+                    write_slot(3,  m, elem, pref * (dab[0][kx][ix][jx] * my * mz));
+                    write_slot(4,  m, elem, pref * (ax * by * mz));
+                    write_slot(5,  m, elem, pref * (ax * my * bz));
+                    write_slot(6,  m, elem, pref * (mx * daa[1][ky][iy][jy] * mz));
+                    write_slot(7,  m, elem, pref * (mx * ay * az));
+                    write_slot(8,  m, elem, pref * (bx * ay * mz));
+                    write_slot(9,  m, elem, pref * (mx * dab[1][ky][iy][jy] * mz));
+                    write_slot(10, m, elem, pref * (mx * ay * bz));
+                    write_slot(11, m, elem, pref * (mx * my * daa[2][kz][iz][jz]));
+                    write_slot(12, m, elem, pref * (bx * my * az));
+                    write_slot(13, m, elem, pref * (mx * by * az));
+                    write_slot(14, m, elem, pref * (mx * my * dab[2][kz][iz][jz]));
+                    write_slot(15, m, elem, pref * (dbb[0][kx][ix][jx] * my * mz));
+                    write_slot(16, m, elem, pref * (bx * by * mz));
+                    write_slot(17, m, elem, pref * (bx * my * bz));
+                    write_slot(18, m, elem, pref * (mx * dbb[1][ky][iy][jy] * mz));
+                    write_slot(19, m, elem, pref * (mx * by * bz));
+                    write_slot(20, m, elem, pref * (mx * my * dbb[2][kz][iz][jz]));
                 }
             }
         }
     }
 }
 
-template <int MaxDim>
+template <int DerivOrder, int MaxDim>
 void compute_multipoles_impl(
     int la, int lb, int na, int nb, std::size_t block,
     int order, int nmom,
@@ -735,6 +790,9 @@ void compute_multipoles_impl(
     const double bo[3],
     double* out, std::size_t stride)
 {
+    constexpr int kNDeriv = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 6 : 21);
+    const int nsets = kNDeriv * nmom;
+
     if (npairs == 1) {
         const double va = alpha_raw[0];
         const double vb = beta_raw[0];
@@ -742,8 +800,8 @@ void compute_multipoles_impl(
         const double scale =
             (ab2 == 0.0) ? cacb_raw[0] : (cacb_raw[0] * fast_exp_scalar(-va * vb * inv_z * ab2));
         if (scale == 0.0) {
-            for (int m = 0; m < nmom; ++m) {
-                std::fill_n(out + static_cast<std::size_t>(m) * stride, block, 0.0);
+            for (int s = 0; s < nsets; ++s) {
+                std::fill_n(out + static_cast<std::size_t>(s) * stride, block, 0.0);
             }
             return;
         }
@@ -754,12 +812,12 @@ void compute_multipoles_impl(
         const double wb = va * inv_z;
         const double pa[3] = {wa * ab[0], wa * ab[1], wa * ab[2]};
         const double pb[3] = {wb * ab[0], wb * ab[1], wb * ab[2]};
-        eval_multipoles_batch_dim<MaxDim, /*Overwrite=*/true, double>(
-            la, lb, na, nb, order, nmom, pref, sigma, pa, pb, bo, out, stride);
+        eval_multipoles_batch_dim<DerivOrder, MaxDim, /*Overwrite=*/true, double>(
+            la, lb, na, nb, order, nmom, pref, sigma, va, vb, pa, pb, bo, out, stride);
         return;
     }
 
-    auto run_chunk = [&]<class Val>(
+    auto run_chunk = [&]<SimdReal Val>(
                          Val va, Val vb, Val vc, Val* __restrict__ acc_buf) noexcept {
         const Val inv_z = Val(1.0) / (va + vb);
         const Val scale = (ab2 == 0.0) ? vc : (vc * simd_exp((va * vb) * inv_z * Val(-ab2)));
@@ -770,17 +828,17 @@ void compute_multipoles_impl(
         const Val wb = va * inv_z;
         const Val pa[3] = {wa * Val(ab[0]), wa * Val(ab[1]), wa * Val(ab[2])};
         const Val pb[3] = {wb * Val(ab[0]), wb * Val(ab[1]), wb * Val(ab[2])};
-        eval_multipoles_batch_dim<MaxDim, /*Overwrite=*/false, Val>(
-            la, lb, na, nb, order, nmom, pref, sigma, pa, pb, bo, acc_buf, block);
+        eval_multipoles_batch_dim<DerivOrder, MaxDim, /*Overwrite=*/false, Val>(
+            la, lb, na, nb, order, nmom, pref, sigma, va, vb, pa, pb, bo, acc_buf, block);
     };
 
-    const std::size_t total_acc = static_cast<std::size_t>(nmom) * block;
-    constexpr std::size_t kStackCap = (MaxDim <= 1) ? (35u * 9u) : 1u;
+    const std::size_t total_acc = static_cast<std::size_t>(nsets) * block;
+    constexpr std::size_t kStackCap = (DerivOrder == 0 && MaxDim <= 1) ? (35u * 9u) : 1u;
     alignas(64) Simd stack_acc4[kStackCap];
     alignas(64) Vec8d stack_acc8[kStackCap];
     Simd* acc4 = stack_acc4;
     Vec8d* acc8 = stack_acc8;
-    if (!(MaxDim <= 1 && total_acc <= kStackCap)) {
+    if (!(DerivOrder == 0 && MaxDim <= 1 && total_acc <= kStackCap)) {
         OvlpKinScratch& scr = ovlp_kin_scratch();
         if (scr.mult_acc_simd.size() < total_acc) scr.mult_acc_simd.resize(total_acc);
         acc4 = scr.mult_acc_simd.data();
@@ -827,9 +885,9 @@ void compute_multipoles_impl(
         run_chunk(Vec4d::load(a_tail), Vec4d::load(b_tail), Vec4d::load(c_tail), acc4);
     }
 
-    for (int m = 0; m < nmom; ++m) {
-        double* __restrict__ dst = out + static_cast<std::size_t>(m) * stride;
-        const Simd* __restrict__ src = acc4 + static_cast<std::size_t>(m) * block;
+    for (int s = 0; s < nsets; ++s) {
+        double* __restrict__ dst = out + static_cast<std::size_t>(s) * stride;
+        const Simd* __restrict__ src = acc4 + static_cast<std::size_t>(s) * block;
         std::size_t k = 0;
         for (; k + 4 <= block; k += 4) {
             hsum4(src[k + 0], src[k + 1], src[k + 2], src[k + 3]).storeu(dst + k);
@@ -838,24 +896,34 @@ void compute_multipoles_impl(
     }
 }
 
-void compute_multipoles(
+template <int DerivOrder>
+void compute_multipoles_unified(
     const Shell& a,
     const Shell& b,
     const std::array<double, 3>& origin,
     int order,
     double* out,
-    std::size_t stride)
+    std::size_t stride,
+    bool apply_norm)
 {
     validate_shell(a);
     validate_shell(b);
     if (order < 0 || order > kMaxMultipoleOrder) {
         throw std::invalid_argument("md_1e: multipole order out of range (max 4)");
     }
+    if constexpr (DerivOrder > 0) {
+        if (a.l + DerivOrder > kMaxAngularMomentum || b.l + DerivOrder > kMaxAngularMomentum) {
+            throw am_limit_exceeded(
+                "md_1e: multipole derivative exceeds supported angular momentum");
+        }
+    }
 
+    constexpr int kNDeriv = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 6 : 21);
     const int na = ncart(a.l);
     const int nb = ncart(b.l);
     const std::size_t block = static_cast<std::size_t>(na) * nb;
     const int nmom = num_multipoles(order);
+    const int nsets = kNDeriv * nmom;
 
     const std::size_t nprim_a = a.primitives.size();
     const std::size_t nprim_b = b.primitives.size();
@@ -891,8 +959,8 @@ void compute_multipoles(
     }
 
     if (npairs == 0) {
-        for (int m = 0; m < nmom; ++m) {
-            std::fill_n(out + static_cast<std::size_t>(m) * stride, block, 0.0);
+        for (int s = 0; s < nsets; ++s) {
+            std::fill_n(out + static_cast<std::size_t>(s) * stride, block, 0.0);
         }
         return;
     }
@@ -910,30 +978,70 @@ void compute_multipoles(
     };
 
     if (a.l == 0 && b.l == 0) {
-        compute_multipoles_impl<0>(
+        compute_multipoles_impl<DerivOrder, 0>(
             0, 0, 1, 1, 1, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2, bo, out,
             stride);
         return;
     }
     if (a.l <= 1 && b.l <= 1) {
-        compute_multipoles_impl<1>(
+        compute_multipoles_impl<DerivOrder, 1>(
             a.l, b.l, na, nb, block, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2,
             bo, out, stride);
         return;
     }
     if (a.l <= 2 && b.l <= 2) {
-        compute_multipoles_impl<2>(
+        compute_multipoles_impl<DerivOrder, 2>(
             a.l, b.l, na, nb, block, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2,
             bo, out, stride);
     } else {
-        compute_multipoles_impl<kMaxAngularMomentum>(
+        compute_multipoles_impl<DerivOrder, kMaxAngularMomentum>(
             a.l, b.l, na, nb, block, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2,
             bo, out, stride);
     }
 
-    for (int m = 0; m < nmom; ++m) {
-        apply_component_normalization(a.l, b.l, out + static_cast<std::size_t>(m) * stride);
+    if (apply_norm) {
+        for (int s = 0; s < nsets; ++s) {
+            apply_component_normalization(a.l, b.l, out + static_cast<std::size_t>(s) * stride);
+        }
     }
+}
+
+void compute_multipoles(
+    const Shell& a,
+    const Shell& b,
+    const std::array<double, 3>& origin,
+    int order,
+    double* out,
+    std::size_t stride,
+    bool apply_norm)
+{
+    compute_multipoles_unified<0>(a, b, origin, order, out, stride, apply_norm);
+}
+
+void compute_multipoles_deriv1(
+    const Shell& a,
+    const Shell& b,
+    const std::array<double, 3>& origin,
+    int order,
+    double* out,
+    bool apply_norm)
+{
+    const std::size_t set =
+        static_cast<std::size_t>(ncart(a.l)) * static_cast<std::size_t>(ncart(b.l));
+    compute_multipoles_unified<1>(a, b, origin, order, out, set, apply_norm);
+}
+
+void compute_multipoles_deriv2(
+    const Shell& a,
+    const Shell& b,
+    const std::array<double, 3>& origin,
+    int order,
+    double* out,
+    bool apply_norm)
+{
+    const std::size_t set =
+        static_cast<std::size_t>(ncart(a.l)) * static_cast<std::size_t>(ncart(b.l));
+    compute_multipoles_unified<2>(a, b, origin, order, out, set, apply_norm);
 }
 
 }  // namespace libaoint::engine::md_1e

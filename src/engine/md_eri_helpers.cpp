@@ -106,7 +106,7 @@ std::vector<double> build_cart2pure(int l)
     const int nc = ncart(l);
     const int np = 2 * l + 1;
     std::vector<double> C(static_cast<std::size_t>(np * nc), 0.0);
-    const auto& comps = md_eri::cartesian_components(l);
+    const auto comps = cca_components(l);
     const double norm_xl = even_overlap_factor(2 * l);
     for (int m = -l; m <= l; ++m) {
         const Poly S = solid_harmonic_poly(l, m);
@@ -144,10 +144,8 @@ const std::vector<AngularIndex>& cartesian_components(int l)
     static const auto table = [] {
         std::vector<std::vector<AngularIndex>> result(kMaxShellL + 1);
         for (int am = 0; am <= kMaxShellL; ++am) {
-            for (int lx = am; lx >= 0; --lx) {
-                for (int ly = am - lx; ly >= 0; --ly) {
-                    result[static_cast<std::size_t>(am)].push_back({lx, ly, am - lx - ly});
-                }
+            for (const auto& c : cca_components(am)) {
+                result[static_cast<std::size_t>(am)].push_back({c.lx, c.ly, c.lz});
             }
         }
         return result;

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// `libaoint::Evaluator` symmetric tile-scanning whole-matrix and sub-block
-// assembly drivers (`compute_matrix`, `compute_matrix_block`, `compute3c_block`).
+// `libaoint::Evaluator` symmetric tile-scanning whole-matrix / sub-block
+// assembly drivers (`compute_matrix`, `compute_matrix_block`, `compute3c_block`)
+// and direct density-matrix contraction drivers (`contract_fock*`,
+// `contract_2body_deriv1*`, `contract_2body_deriv2*`).
 
 #include "evaluator_internal.hpp"
 
@@ -13,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace libaoint {
@@ -135,6 +138,160 @@ void Evaluator::compute_matrix_block(
     }
 }
 
+namespace {
+
+template <bool AuxOnBra>
+void compute3c_block_scatter(
+    const Evaluator& ev,
+    const detail::BasisContextImpl& impl1,
+    const detail::BasisContextImpl& impl2,
+    const detail::BasisContextImpl& impl3,
+    int s1_begin, int s1_end,
+    int s2_begin, int s2_end,
+    int s3_begin, int s3_end,
+    std::size_t n2, std::size_t n3,
+    std::size_t vol, std::size_t nsets,
+    bool use_pair_sym,
+    double* out,
+    Workspace& ws,
+    double cutoff)
+{
+    constexpr int kAuxTile = 32;
+    auto& tile = ws.impl().scratch;
+    std::array<std::uint8_t, kAuxTile> flags{};
+
+    const std::size_t bf1_base = impl1.shell2bf[static_cast<std::size_t>(s1_begin)];
+    const std::size_t bf2_base = impl2.shell2bf[static_cast<std::size_t>(s2_begin)];
+    const std::size_t bf3_base = impl3.shell2bf[static_cast<std::size_t>(s3_begin)];
+
+    const int obs1_begin = AuxOnBra ? s2_begin : s1_begin;
+    const int obs1_end = AuxOnBra ? s2_end : s1_end;
+    const int obs2_begin = AuxOnBra ? s3_begin : s2_begin;
+    const int obs2_end = AuxOnBra ? s3_end : s2_end;
+    const int aux_begin = AuxOnBra ? s1_begin : s3_begin;
+    const int aux_end = AuxOnBra ? s1_end : s3_end;
+
+    const auto& obs_impl = AuxOnBra ? impl2 : impl1;
+    const auto& aux_impl = AuxOnBra ? impl1 : impl3;
+    const std::size_t bf_obs1_base = AuxOnBra ? bf2_base : bf1_base;
+    const std::size_t bf_obs2_base = AuxOnBra ? bf3_base : bf2_base;
+    const std::size_t bf_aux_base = AuxOnBra ? bf1_base : bf3_base;
+
+    const int ov_begin = std::max(obs1_begin, obs2_begin);
+    const int ov_end = std::min(obs1_end, obs2_end);
+
+    for (int o1 = obs1_begin; o1 < obs1_end; ++o1) {
+        const auto io1 = static_cast<std::size_t>(o1);
+        const std::size_t sz_o1 = obs_impl.shell_sizes[io1];
+        const std::size_t r_o1 = obs_impl.shell2bf[io1] - bf_obs1_base;
+        const bool o1_in_ov = use_pair_sym && (o1 >= ov_begin && o1 < ov_end);
+
+        for (int o2 = obs2_begin; o2 < obs2_end; ++o2) {
+            const bool both_in_ov = o1_in_ov && (o2 >= ov_begin && o2 < ov_end);
+            if (both_in_ov && o2 > o1) continue;
+
+            const auto io2 = static_cast<std::size_t>(o2);
+            const std::size_t sz_o2 = obs_impl.shell_sizes[io2];
+            const std::size_t r_o2 = obs_impl.shell2bf[io2] - bf_obs2_base;
+            const std::size_t sz_obs_pair = sz_o1 * sz_o2;
+            const std::size_t mirror_o1 =
+                both_in_ov ? (obs_impl.shell2bf[io2] - bf_obs1_base) : 0;
+            const std::size_t mirror_o2 =
+                both_in_ov ? (obs_impl.shell2bf[io1] - bf_obs2_base) : 0;
+
+            for (int a_beg = aux_begin; a_beg < aux_end; a_beg += kAuxTile) {
+                const int a_end = std::min(aux_end, a_beg + kAuxTile);
+                (void)ev.compute3c_batch(
+                    a_beg, a_end, o1, o2, tile.data(), ws, cutoff, flags.data());
+
+                const double* cur_tile = tile.data();
+                for (int sa = a_beg; sa < a_end; ++sa) {
+                    const auto ia = static_cast<std::size_t>(sa);
+                    const std::size_t sz_aux = aux_impl.shell_sizes[ia];
+                    const std::size_t r_aux = aux_impl.shell2bf[ia] - bf_aux_base;
+                    const std::size_t block_sz = sz_aux * sz_obs_pair;
+                    const bool nonzero = (flags[static_cast<std::size_t>(sa - a_beg)] != 0u);
+
+                    const std::size_t sz1 = AuxOnBra ? sz_aux : sz_o1;
+                    const std::size_t sz2 = AuxOnBra ? sz_o1 : sz_o2;
+                    const std::size_t sz3 = AuxOnBra ? sz_o2 : sz_aux;
+                    const std::size_t r1 = AuxOnBra ? r_aux : r_o1;
+                    const std::size_t r2 = AuxOnBra ? r_o1 : r_o2;
+                    const std::size_t r3 = AuxOnBra ? r_o2 : r_aux;
+
+                    for (std::size_t set = 0; set < nsets; ++set) {
+                        double* dst = out + set * vol;
+                        const double* src = cur_tile + set * block_sz;
+                        if (nonzero) {
+                            for (std::size_t a = 0; a < sz1; ++a) {
+                                for (std::size_t b = 0; b < sz2; ++b) {
+                                    std::copy_n(
+                                        src + (a * sz2 + b) * sz3,
+                                        sz3,
+                                        dst + ((r1 + a) * n2 + (r2 + b)) * n3 + r3);
+                                }
+                            }
+                            if (both_in_ov && o1 != o2) {
+                                if constexpr (AuxOnBra) {
+                                    for (std::size_t a = 0; a < sz1; ++a) {
+                                        for (std::size_t b = 0; b < sz2; ++b) {
+                                            const double* srow = src + (a * sz2 + b) * sz3;
+                                            for (std::size_t c = 0; c < sz3; ++c) {
+                                                dst[((r1 + a) * n2 + (mirror_o1 + c)) * n3 +
+                                                    (mirror_o2 + b)] = srow[c];
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    for (std::size_t a = 0; a < sz1; ++a) {
+                                        for (std::size_t b = 0; b < sz2; ++b) {
+                                            std::copy_n(
+                                                src + (a * sz2 + b) * sz3,
+                                                sz3,
+                                                dst + ((mirror_o1 + b) * n2 + (mirror_o2 + a)) * n3 + r3);
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            for (std::size_t a = 0; a < sz1; ++a) {
+                                for (std::size_t b = 0; b < sz2; ++b) {
+                                    std::fill_n(
+                                        dst + ((r1 + a) * n2 + (r2 + b)) * n3 + r3,
+                                        sz3, 0.0);
+                                }
+                            }
+                            if (both_in_ov && o1 != o2) {
+                                if constexpr (AuxOnBra) {
+                                    for (std::size_t a = 0; a < sz1; ++a) {
+                                        for (std::size_t c = 0; c < sz3; ++c) {
+                                            std::fill_n(
+                                                dst + ((r1 + a) * n2 + (mirror_o1 + c)) * n3 +
+                                                    mirror_o2,
+                                                sz2, 0.0);
+                                        }
+                                    }
+                                } else {
+                                    for (std::size_t b = 0; b < sz2; ++b) {
+                                        for (std::size_t a = 0; a < sz1; ++a) {
+                                            std::fill_n(
+                                                dst + ((mirror_o1 + b) * n2 + (mirror_o2 + a)) * n3 + r3,
+                                                sz3, 0.0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cur_tile += nsets * block_sz;
+                }
+            }
+        }
+    }
+}
+
+}  // namespace
+
 void Evaluator::compute3c_block(
     int s1_begin, int s1_end,
     int s2_begin, int s2_end,
@@ -172,193 +329,24 @@ void Evaluator::compute3c_block(
         throw std::invalid_argument("libaoint::Evaluator::compute3c_block: null output buffer");
     }
 
-    const auto& impl1 = ctx1.impl();
-    const auto& impl2 = ctx2.impl();
-    const auto& impl3 = ctx3.impl();
-    const std::size_t bf1_base = impl1.shell2bf[static_cast<std::size_t>(s1_begin)];
-    const std::size_t bf2_base = impl2.shell2bf[static_cast<std::size_t>(s2_begin)];
-    const std::size_t bf3_base = impl3.shell2bf[static_cast<std::size_t>(s3_begin)];
-
+    constexpr std::size_t kAuxTile = 32;
     auto& tile = ws.impl().scratch;
-    constexpr int kAuxTile = 32;
     const std::size_t max_tile =
-        detail::checked_mul(static_cast<std::size_t>(kAuxTile), max_buffer_size(),
+        detail::checked_mul(kAuxTile, max_buffer_size(),
                             "libaoint::Evaluator::compute3c_block");
     if (tile.size() < max_tile) tile.resize(max_tile);
 
     const bool use_pair_sym = (impl_->deriv_order == 0);
-    std::array<std::uint8_t, kAuxTile> flags{};
-
     if (is_xs_xx) {
-        const int ov23_begin = std::max(s2_begin, s3_begin);
-        const int ov23_end = std::min(s2_end, s3_end);
-
-        for (int s2 = s2_begin; s2 < s2_end; ++s2) {
-            const auto i2 = static_cast<std::size_t>(s2);
-            const std::size_t sz2 = impl2.shell_sizes[i2];
-            const std::size_t r2 = impl2.shell2bf[i2] - bf2_base;
-            const bool s2_in_ov23 =
-                use_pair_sym && (s2 >= ov23_begin && s2 < ov23_end);
-
-            for (int s3 = s3_begin; s3 < s3_end; ++s3) {
-                const bool both_in_ov23 =
-                    s2_in_ov23 && (s3 >= ov23_begin && s3 < ov23_end);
-                if (both_in_ov23 && s3 > s2) continue;
-
-                const auto i3 = static_cast<std::size_t>(s3);
-                const std::size_t sz3 = impl3.shell_sizes[i3];
-                const std::size_t r3 = impl3.shell2bf[i3] - bf3_base;
-                const std::size_t sz23 = sz2 * sz3;
-                const std::size_t mirror23_r2 =
-                    both_in_ov23 ? (impl2.shell2bf[i3] - bf2_base) : 0;
-                const std::size_t mirror23_r3 =
-                    both_in_ov23 ? (impl3.shell2bf[i2] - bf3_base) : 0;
-
-                for (int a_beg = s1_begin; a_beg < s1_end; a_beg += kAuxTile) {
-                    const int a_end = std::min(s1_end, a_beg + kAuxTile);
-                    (void)compute3c_batch(
-                        a_beg, a_end, s2, s3, tile.data(), ws, cutoff, flags.data());
-
-                    const double* cur_tile = tile.data();
-                    for (int s1 = a_beg; s1 < a_end; ++s1) {
-                        const auto i1 = static_cast<std::size_t>(s1);
-                        const std::size_t sz1 = impl1.shell_sizes[i1];
-                        const std::size_t r1 = impl1.shell2bf[i1] - bf1_base;
-                        const std::size_t block_sz = sz1 * sz23;
-                        const bool nonzero = (flags[static_cast<std::size_t>(s1 - a_beg)] != 0u);
-
-                        for (std::size_t set = 0; set < nsets; ++set) {
-                            double* dst = out + set * vol;
-                            const double* src = cur_tile + set * block_sz;
-                            if (nonzero) {
-                                for (std::size_t a = 0; a < sz1; ++a) {
-                                    for (std::size_t b = 0; b < sz2; ++b) {
-                                        std::copy_n(
-                                            src + (a * sz2 + b) * sz3,
-                                            sz3,
-                                            dst + ((r1 + a) * n2 + (r2 + b)) * n3 + r3);
-                                    }
-                                }
-                                if (both_in_ov23 && s2 != s3) {
-                                    for (std::size_t a = 0; a < sz1; ++a) {
-                                        for (std::size_t b = 0; b < sz2; ++b) {
-                                            const double* srow = src + (a * sz2 + b) * sz3;
-                                            for (std::size_t c = 0; c < sz3; ++c) {
-                                                dst[((r1 + a) * n2 + (mirror23_r2 + c)) * n3 +
-                                                    (mirror23_r3 + b)] = srow[c];
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                for (std::size_t a = 0; a < sz1; ++a) {
-                                    for (std::size_t b = 0; b < sz2; ++b) {
-                                        std::fill_n(
-                                            dst + ((r1 + a) * n2 + (r2 + b)) * n3 + r3,
-                                            sz3, 0.0);
-                                    }
-                                }
-                                if (both_in_ov23 && s2 != s3) {
-                                    for (std::size_t a = 0; a < sz1; ++a) {
-                                        for (std::size_t c = 0; c < sz3; ++c) {
-                                            std::fill_n(
-                                                dst + ((r1 + a) * n2 + (mirror23_r2 + c)) * n3 +
-                                                    mirror23_r3,
-                                                sz2, 0.0);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        cur_tile += nsets * block_sz;
-                    }
-                }
-            }
-        }
+        compute3c_block_scatter<true>(
+            *this, ctx1.impl(), ctx2.impl(), ctx3.impl(),
+            s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end,
+            n2, n3, vol, nsets, use_pair_sym, out, ws, cutoff);
     } else {
-        const int ov12_begin = std::max(s1_begin, s2_begin);
-        const int ov12_end = std::min(s1_end, s2_end);
-
-        for (int s1 = s1_begin; s1 < s1_end; ++s1) {
-            const auto i1 = static_cast<std::size_t>(s1);
-            const std::size_t sz1 = impl1.shell_sizes[i1];
-            const std::size_t r1 = impl1.shell2bf[i1] - bf1_base;
-            const bool s1_in_ov12 =
-                use_pair_sym && (s1 >= ov12_begin && s1 < ov12_end);
-
-            for (int s2 = s2_begin; s2 < s2_end; ++s2) {
-                const bool both_in_ov12 =
-                    s1_in_ov12 && (s2 >= ov12_begin && s2 < ov12_end);
-                if (both_in_ov12 && s2 > s1) continue;
-
-                const auto i2 = static_cast<std::size_t>(s2);
-                const std::size_t sz2 = impl2.shell_sizes[i2];
-                const std::size_t r2 = impl2.shell2bf[i2] - bf2_base;
-                const std::size_t sz12 = sz1 * sz2;
-                const std::size_t mirror12_r1 =
-                    both_in_ov12 ? (impl1.shell2bf[i2] - bf1_base) : 0;
-                const std::size_t mirror12_r2 =
-                    both_in_ov12 ? (impl2.shell2bf[i1] - bf2_base) : 0;
-
-                for (int a_beg = s3_begin; a_beg < s3_end; a_beg += kAuxTile) {
-                    const int a_end = std::min(s3_end, a_beg + kAuxTile);
-                    (void)compute3c_batch(
-                        a_beg, a_end, s1, s2, tile.data(), ws, cutoff, flags.data());
-
-                    const double* cur_tile = tile.data();
-                    for (int s3 = a_beg; s3 < a_end; ++s3) {
-                        const auto i3 = static_cast<std::size_t>(s3);
-                        const std::size_t sz3 = impl3.shell_sizes[i3];
-                        const std::size_t r3 = impl3.shell2bf[i3] - bf3_base;
-                        const std::size_t block_sz = sz12 * sz3;
-                        const bool nonzero = (flags[static_cast<std::size_t>(s3 - a_beg)] != 0u);
-
-                        for (std::size_t set = 0; set < nsets; ++set) {
-                            double* dst = out + set * vol;
-                            const double* src = cur_tile + set * block_sz;
-                            if (nonzero) {
-                                for (std::size_t a = 0; a < sz1; ++a) {
-                                    for (std::size_t b = 0; b < sz2; ++b) {
-                                        std::copy_n(
-                                            src + (a * sz2 + b) * sz3,
-                                            sz3,
-                                            dst + ((r1 + a) * n2 + (r2 + b)) * n3 + r3);
-                                    }
-                                }
-                                if (both_in_ov12 && s1 != s2) {
-                                    for (std::size_t a = 0; a < sz1; ++a) {
-                                        for (std::size_t b = 0; b < sz2; ++b) {
-                                            std::copy_n(
-                                                src + (a * sz2 + b) * sz3,
-                                                sz3,
-                                                dst + ((mirror12_r1 + b) * n2 + (mirror12_r2 + a)) * n3 + r3);
-                                        }
-                                    }
-                                }
-                            } else {
-                                for (std::size_t a = 0; a < sz1; ++a) {
-                                    for (std::size_t b = 0; b < sz2; ++b) {
-                                        std::fill_n(
-                                            dst + ((r1 + a) * n2 + (r2 + b)) * n3 + r3,
-                                            sz3, 0.0);
-                                    }
-                                }
-                                if (both_in_ov12 && s1 != s2) {
-                                    for (std::size_t b = 0; b < sz2; ++b) {
-                                        for (std::size_t a = 0; a < sz1; ++a) {
-                                            std::fill_n(
-                                                dst + ((mirror12_r1 + b) * n2 + (mirror12_r2 + a)) * n3 + r3,
-                                                sz3, 0.0);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        cur_tile += nsets * block_sz;
-                    }
-                }
-            }
-        }
+        compute3c_block_scatter<false>(
+            *this, ctx1.impl(), ctx2.impl(), ctx3.impl(),
+            s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end,
+            n2, n3, vol, nsets, use_pair_sym, out, ws, cutoff);
     }
 }
 
@@ -404,6 +392,18 @@ const ShellBlockNorms& resolve_shell_block_norms(
     }
     local_storage = compute_shell_block_norms(basis, D);
     return local_storage;
+}
+
+void check_bra_pair_range(
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
+    std::size_t total_bra_pairs,
+    const char* caller)
+{
+    if (bra_pair_begin > bra_pair_end || bra_pair_end > total_bra_pairs) {
+        throw std::out_of_range(
+            std::string(caller) + ": bra pair range exceeds [0, num_bra_pairs()]");
+    }
 }
 
 inline double dot_contiguous_simd(
@@ -504,9 +504,51 @@ inline double build_quartet_energy_weights(
     return l1_sum;
 }
 
+template <class Fn>
+void for_each_unscreened_quartet_in_range(
+    int nshells,
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
+    Fn&& fn)
+{
+    std::size_t ij = 0;
+    for (int i = 0; i < nshells && ij < bra_pair_end; ++i) {
+        for (int j = 0; j <= i; ++j, ++ij) {
+            if (ij < bra_pair_begin) continue;
+            if (ij >= bra_pair_end) break;
+            for (int k = 0; k <= i; ++k) {
+                const int lmax = (k == i) ? j : k;
+                for (int l = 0; l <= lmax; ++l) {
+                    fn(i, j, k, l);
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
+std::size_t Evaluator::num_bra_pairs() const noexcept
+{
+    if (!impl_) return 0u;
+    const auto n = static_cast<std::size_t>(impl_->bra_basis.nshells());
+    return n * (n + 1u) / 2u;
+}
+
 void Evaluator::contract_fock(
+    const double* D,
+    double* J,
+    double* K,
+    Workspace& ws,
+    double cutoff,
+    const ShellBlockNorms* dnorms) const
+{
+    contract_fock_range(0u, num_bra_pairs(), D, J, K, ws, cutoff, dnorms);
+}
+
+void Evaluator::contract_fock_range(
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
     const double* D,
     double* J,
     double* K,
@@ -528,6 +570,8 @@ void Evaluator::contract_fock(
         throw std::invalid_argument("libaoint::Evaluator::contract_fock: cutoff must be finite");
     }
     impl_->ensure_ready_for_compute();
+    check_bra_pair_range(
+        bra_pair_begin, bra_pair_end, num_bra_pairs(), "libaoint::Evaluator::contract_fock");
 
     const auto& ctx = impl_->bra_basis.impl();
     const std::size_t nbf = ctx.nbf;
@@ -543,7 +587,7 @@ void Evaluator::contract_fock(
     }
     if (want_J) std::fill_n(J, mat_elems, 0.0);
     if (want_K) std::fill_n(K, mat_elems, 0.0);
-    if (impl_->zero_two_body) return;
+    if (impl_->baked.zero_two_body || bra_pair_begin == bra_pair_end) return;
 
     const bool d_is_sym = is_exact_symmetric_matrix(D, nbf);
     ShellBlockNorms local_dn;
@@ -568,7 +612,7 @@ void Evaluator::contract_fock(
         const auto sk = static_cast<std::size_t>(k);
         const auto sl = static_cast<std::size_t>(l);
         if (sb == nullptr && eff_cutoff > 0.0) {
-            if (!impl_->pass_2body_screening(i, j, k, l, eff_cutoff / dfac)) return;
+            if (!impl_->pass_2body_screening(i, j, k, l, eff_cutoff / dfac, ws.impl())) return;
         }
 
         const engine::QuartetConfig cfg = impl_->make_quartet_config({
@@ -657,6 +701,7 @@ void Evaluator::contract_fock(
             const auto& bp = sig_pairs[p];
             if (!(bp.norm > 0.0)) break;
             const std::size_t bra_tri = sb->impl().tri_index(bp.i, bp.j);
+            if (bra_tri < bra_pair_begin || bra_tri >= bra_pair_end) continue;
             const double bra_d_max = dn.fock_bra_bound(bp.i, bp.j, want_J, want_K);
             if (!(bra_d_max > 0.0)) continue;
             const double ket_min_norm =
@@ -675,17 +720,12 @@ void Evaluator::contract_fock(
             }
         }
     } else {
-        for (int i = 0; i < dn.nshells; ++i) {
-            for (int j = 0; j <= i; ++j) {
-                for (int k = 0; k <= i; ++k) {
-                    const int lmax = (k == i) ? j : k;
-                    for (int l = 0; l <= lmax; ++l) {
-                        eval_and_contract_quartet(
-                            i, j, k, l, dn.fock_quartet_factor(i, j, k, l, want_J, want_K));
-                    }
-                }
-            }
-        }
+        for_each_unscreened_quartet_in_range(
+            dn.nshells, bra_pair_begin, bra_pair_end,
+            [&](int i, int j, int k, int l) {
+                eval_and_contract_quartet(
+                    i, j, k, l, dn.fock_quartet_factor(i, j, k, l, want_J, want_K));
+            });
     }
 
     if (want_J) {
@@ -719,6 +759,21 @@ void Evaluator::contract_2body_deriv1(
     double cutoff,
     const ShellBlockNorms* dnorms) const
 {
+    contract_2body_deriv1_range(
+        0u, num_bra_pairs(), D, grad_out, ws, j_scale, k_scale, cutoff, dnorms);
+}
+
+void Evaluator::contract_2body_deriv1_range(
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
+    const double* D,
+    double* grad_out,
+    Workspace& ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const ShellBlockNorms* dnorms) const
+{
     (void)require_evaluator_impl(impl_);
     const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
     if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 1) {
@@ -738,6 +793,9 @@ void Evaluator::contract_2body_deriv1(
             "libaoint::Evaluator::contract_2body_deriv1: cutoff must be finite");
     }
     impl_->ensure_ready_for_compute();
+    check_bra_pair_range(
+        bra_pair_begin, bra_pair_end, num_bra_pairs(),
+        "libaoint::Evaluator::contract_2body_deriv1");
 
     const auto& ctx = impl_->bra_basis.impl();
     const int natoms = ctx.natoms;
@@ -752,7 +810,10 @@ void Evaluator::contract_2body_deriv1(
         throw std::invalid_argument(
             "libaoint::Evaluator::contract_2body_deriv1: null density matrix");
     }
-    if (impl_->zero_two_body || (j_scale == 0.0 && k_scale == 0.0)) return;
+    if (impl_->baked.zero_two_body || (j_scale == 0.0 && k_scale == 0.0) ||
+        bra_pair_begin == bra_pair_end) {
+        return;
+    }
     const double abs_ps = std::abs(impl_->prescale);
     if (!(abs_ps > 0.0)) return;
 
@@ -764,7 +825,6 @@ void Evaluator::contract_2body_deriv1(
 
     auto& cscr = ws.impl().contract_scratch;
     const std::size_t max_sz = max_shellset_size();
-    // 1 slot for W_tile + 12 slots for up to 4 atom groups * 3 axes.
     const std::size_t need_scr =
         detail::checked_mul(13u, max_sz, "libaoint::Evaluator::contract_2body_deriv1");
     if (cscr.size() < need_scr) cscr.resize(need_scr);
@@ -784,7 +844,6 @@ void Evaluator::contract_2body_deriv1(
             }
         }
 
-        // Check quick 1-centre translational-invariance skip before building W_tile.
         const int ai = ctx.shell2atom[static_cast<std::size_t>(i)];
         if (ai >= 0 &&
             ai == ctx.shell2atom[static_cast<std::size_t>(j)] &&
@@ -854,24 +913,39 @@ void Evaluator::contract_2body_deriv1(
     if (use_sb_d1 && eff_cutoff > 0.0) {
         Deriv1Screener screener(
             *sb, eff_cutoff, dn, j_scale, k_scale, /*use_l1_norms=*/true, abs_ps);
-        screener.for_each_candidate([&](const Deriv1QuartetCandidate& cand) {
-            process_quartet(cand.i, cand.j, cand.k, cand.l, cand.axis_mask);
-        });
-    } else {
-        for (int i = 0; i < dn.nshells; ++i) {
-            for (int j = 0; j <= i; ++j) {
-                for (int k = 0; k <= i; ++k) {
-                    const int lmax = (k == i) ? j : k;
-                    for (int l = 0; l <= lmax; ++l) {
-                        process_quartet(i, j, k, l, 0x07u);
-                    }
-                }
+        Deriv1ScreenerScratch d1_scr;
+        std::vector<Deriv1QuartetCandidate> row;
+        for (std::size_t ij = bra_pair_begin; ij < bra_pair_end; ++ij) {
+            screener.scan_bra_pair(ij, d1_scr, row);
+            for (const auto& cand : row) {
+                process_quartet(cand.i, cand.j, cand.k, cand.l, cand.axis_mask);
             }
         }
+    } else {
+        for_each_unscreened_quartet_in_range(
+            dn.nshells, bra_pair_begin, bra_pair_end,
+            [&](int i, int j, int k, int l) {
+                process_quartet(i, j, k, l, 0x07u);
+            });
     }
 }
 
 void Evaluator::contract_2body_deriv2(
+    const double* D,
+    double* hess_out,
+    Workspace& ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const ShellBlockNorms* dnorms) const
+{
+    contract_2body_deriv2_range(
+        0u, num_bra_pairs(), D, hess_out, ws, j_scale, k_scale, cutoff, dnorms);
+}
+
+void Evaluator::contract_2body_deriv2_range(
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
     const double* D,
     double* hess_out,
     Workspace& ws,
@@ -899,6 +973,9 @@ void Evaluator::contract_2body_deriv2(
             "libaoint::Evaluator::contract_2body_deriv2: cutoff must be finite");
     }
     impl_->ensure_ready_for_compute();
+    check_bra_pair_range(
+        bra_pair_begin, bra_pair_end, num_bra_pairs(),
+        "libaoint::Evaluator::contract_2body_deriv2");
 
     const auto& ctx = impl_->bra_basis.impl();
     const int natoms = ctx.natoms;
@@ -919,7 +996,10 @@ void Evaluator::contract_2body_deriv2(
         throw std::invalid_argument(
             "libaoint::Evaluator::contract_2body_deriv2: null density matrix");
     }
-    if (impl_->zero_two_body || (j_scale == 0.0 && k_scale == 0.0)) return;
+    if (impl_->baked.zero_two_body || (j_scale == 0.0 && k_scale == 0.0) ||
+        bra_pair_begin == bra_pair_end) {
+        return;
+    }
     const double abs_ps = std::abs(impl_->prescale);
     if (!(abs_ps > 0.0)) return;
 
@@ -931,7 +1011,6 @@ void Evaluator::contract_2body_deriv2(
 
     auto& cscr = ws.impl().contract_scratch;
     const std::size_t max_sz = max_shellset_size();
-    // 1 slot for W_tile + up to 78 upper-triangle 12x12 group blocks.
     const std::size_t need_scr =
         detail::checked_mul(79u, max_sz, "libaoint::Evaluator::contract_2body_deriv2");
     if (cscr.size() < need_scr) cscr.resize(need_scr);
@@ -1059,20 +1138,20 @@ void Evaluator::contract_2body_deriv2(
         Deriv2Screener screener(
             *sb, eff_cutoff, dn, j_scale, k_scale,
             /*skip_same_atom_quartets=*/true, /*use_l1_norms=*/true, 16.0 * abs_ps);
-        screener.for_each_candidate([&](const Deriv2QuartetCandidate& cand) {
-            process_quartet(cand.i, cand.j, cand.k, cand.l);
-        });
-    } else {
-        for (int i = 0; i < dn.nshells; ++i) {
-            for (int j = 0; j <= i; ++j) {
-                for (int k = 0; k <= i; ++k) {
-                    const int lmax = (k == i) ? j : k;
-                    for (int l = 0; l <= lmax; ++l) {
-                        process_quartet(i, j, k, l);
-                    }
-                }
+        Deriv2ScreenerScratch d2_scr;
+        std::vector<Deriv2QuartetCandidate> row;
+        for (std::size_t ij = bra_pair_begin; ij < bra_pair_end; ++ij) {
+            screener.scan_bra_pair(ij, d2_scr, row);
+            for (const auto& cand : row) {
+                process_quartet(cand.i, cand.j, cand.k, cand.l);
             }
         }
+    } else {
+        for_each_unscreened_quartet_in_range(
+            dn.nshells, bra_pair_begin, bra_pair_end,
+            [&](int i, int j, int k, int l) {
+                process_quartet(i, j, k, l);
+            });
     }
 }
 

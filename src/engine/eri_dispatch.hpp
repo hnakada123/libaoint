@@ -4,7 +4,8 @@
 
 // Unified ERI dispatch heuristics, cost-envelope models (PH+MD vs Global Direct
 // Rys vs PH-CYL Direct Rys + SO(3)), 1-pass Direct Rys derivative thresholds,
-// and translational-invariance dropped-center selection.
+// unified derivative dispatch planning, and translational-invariance
+// dropped-center selection.
 
 #include "engine_types.hpp"
 
@@ -28,6 +29,12 @@ inline constexpr std::size_t kDirectRysDeriv2AllNonPhmdK4Limit = 128u;
 
 inline constexpr int kPhmdPairMaxLTotal = 8;
 inline constexpr int kPhmdFLTotalLimit = 7;
+
+// Bitmask of non-unit shells in `shells[0..3]`.
+unsigned real_shell_mask(const std::array<const md_eri::Shell*, 4>& shells) noexcept;
+
+// Overflow-safe unscreened primitive-quartet product `prod_i shells[i]->primitives.size()`.
+std::size_t quartet_primitive_k4(const std::array<const md_eri::Shell*, 4>& shells) noexcept;
 
 // (K_bra, K_ket) linear cost-envelope choice for Direct Rys
 // (Global Direct vs Pople-Hehre Cylindrical Direct + SO(3) Wigner-D, noswap vs swap).
@@ -56,6 +63,27 @@ bool prefer_phmd_quartet_k(
     const QuartetConfig& config,
     const md_eri::Shell& a, const md_eri::Shell& b,
     const md_eri::Shell& c, const md_eri::Shell& d);
+
+// Unified fast-backend dispatch plan for 1st and 2nd ERI nuclear derivatives.
+struct DerivDispatchPlan {
+    unsigned real_mask = 0;                 // non-unit centers in shells[0..3]
+    unsigned unit_zero_mask = 0;            // requested unit centers to zero-fill
+    unsigned active_mask = 0;               // requested non-unit centers (eval_mask & real_mask)
+    unsigned non_phmd_mask = 0;             // d1 centers lacking generated PH+MD coverage
+    bool is_df_2center = false;             // (a,1|c,1) 2-center DF layout
+    bool try_hermite_ss_side = false;       // (ab|ss) or (ss|cd) 1-pass Hermite candidate
+    std::size_t rys_before_ss_k4_limit = 0; // >0: try 1-pass Direct Rys before Hermite (s,s)
+    std::size_t rys_full_k4_limit = 0;      // >0: try 1-pass Direct Rys on active_mask
+    unsigned rys_partial_mask = 0;          // d1 partial non-PH+MD mask
+    std::size_t rys_partial_k4_limit = 0;   // >0: try 1-pass Direct Rys on rys_partial_mask
+    bool use_general_md_d1 = false;         // 1-pass general MD d1 fallback for custom kernel
+};
+
+DerivDispatchPlan plan_eri_deriv_dispatch(
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    int deriv_order,
+    unsigned eval_mask) noexcept;
 
 // Choose which active centre (0..3) to omit and recover by translational
 // invariance during 1st/2nd ERI derivative evaluation, or -1 if fewer than

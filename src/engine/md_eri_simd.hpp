@@ -35,69 +35,61 @@ struct PhmdCoreParams {
     const TwoBodyKernel* kernel = nullptr;
 };
 
-inline void boys_func_maybe_lr(
-    double T, double rho, int max_m, double* F, const PhmdCoreParams& core)
+template <SimdReal V>
+inline void boys_func_maybe_lr_t(
+    V T_v, V rho_v, int max_m, V* __restrict__ F_out, const PhmdCoreParams& core)
 {
     if (!core.has_custom) [[likely]] {
-        boys_func_scalar(T, max_m, F);
+        boys_func_exact_simd(T_v, max_m, F_out);
         return;
     }
     if (core.kernel != nullptr) {
-        kernel_core_integrals(*core.kernel, rho, T, max_m, F);
+        if constexpr (std::is_same_v<V, double>) {
+            kernel_core_integrals(*core.kernel, rho_v, T_v, max_m, F_out);
+        } else if constexpr (std::is_same_v<V, Vec4d>) {
+            kernel_core_integrals_phmd4(*core.kernel, rho_v, T_v, max_m, F_out);
+        } else {
+            Vec4d F_lo[kBoysMaxM + 1];
+            Vec4d F_hi[kBoysMaxM + 1];
+            kernel_core_integrals_phmd4(*core.kernel, rho_v.lo(), T_v.lo(), max_m, F_lo);
+            kernel_core_integrals_phmd4(*core.kernel, rho_v.hi(), T_v.hi(), max_m, F_hi);
+            for (int m = 0; m <= max_m; ++m) F_out[m] = V::from_pair(F_lo[m], F_hi[m]);
+        }
         return;
     }
     if (core.full_scale != 0.0) {
-        boys_func_scalar(T, max_m, F);
+        boys_func_exact_simd(T_v, max_m, F_out);
         if (core.full_scale != 1.0) {
-            for (int m = 0; m <= max_m; ++m) F[m] *= core.full_scale;
+            const V fs(core.full_scale);
+            for (int m = 0; m <= max_m; ++m) F_out[m] *= fs;
         }
     } else {
-        for (int m = 0; m <= max_m; ++m) F[m] = 0.0;
+        for (int m = 0; m <= max_m; ++m) F_out[m] = V(0.0);
     }
     if (core.erf_scale != 0.0 && core.omega2 > 0.0) {
-        const double theta2 = core.omega2 / (core.omega2 + rho);
-        double F_lr[kBoysMaxM + 1];
-        boys_func_scalar(theta2 * T, max_m, F_lr);
-        double s = core.erf_scale * std::sqrt(theta2);
+        const V w2(core.omega2);
+        const V theta2 = w2 / (w2 + rho_v);
+        V F_lr[kBoysMaxM + 1];
+        boys_func_exact_simd(theta2 * T_v, max_m, F_lr);
+        V s = V(core.erf_scale) * simd_sqrt(theta2);
         for (int m = 0; m <= max_m; ++m) {
-            F[m] += s * F_lr[m];
+            F_out[m] = simd_fmadd(s, F_lr[m], F_out[m]);
             s *= theta2;
         }
     }
+}
+
+inline void boys_func_maybe_lr(
+    double T, double rho, int max_m, double* F, const PhmdCoreParams& core)
+{
+    boys_func_maybe_lr_t<double>(T, rho, max_m, F, core);
 }
 
 inline void boys_func_maybe_lr_phmd(
     PhmdSimd T_v, PhmdSimd rho_v, int max_m, PhmdSimd* __restrict__ F_out,
     const PhmdCoreParams& core)
 {
-    if (!core.has_custom) [[likely]] {
-        boys_func_vec4(T_v, max_m, F_out);
-        return;
-    }
-    if (core.kernel != nullptr) {
-        kernel_core_integrals_phmd4(*core.kernel, rho_v, T_v, max_m, F_out);
-        return;
-    }
-    if (core.full_scale != 0.0) {
-        boys_func_vec4(T_v, max_m, F_out);
-        if (core.full_scale != 1.0) {
-            const PhmdSimd fs = phmd_broadcast(core.full_scale);
-            for (int m = 0; m <= max_m; ++m) F_out[m] *= fs;
-        }
-    } else {
-        for (int m = 0; m <= max_m; ++m) F_out[m] = phmd_broadcast(0.0);
-    }
-    if (core.erf_scale != 0.0 && core.omega2 > 0.0) {
-        const PhmdSimd w2 = phmd_broadcast(core.omega2);
-        const PhmdSimd theta2 = w2 / (w2 + rho_v);
-        PhmdSimd F_lr[kBoysMaxM + 1];
-        boys_func_vec4(theta2 * T_v, max_m, F_lr);
-        PhmdSimd s = core.erf_scale * phmd_sqrt(theta2);
-        for (int m = 0; m <= max_m; ++m) {
-            F_out[m] += s * F_lr[m];
-            s *= theta2;
-        }
-    }
+    boys_func_maybe_lr_t<PhmdSimd>(T_v, rho_v, max_m, F_out, core);
 }
 
 // Pople-Hehre (PH) primitive-pair struct. Holds precomputed scalar combinations
@@ -211,6 +203,9 @@ struct PhmdTnScratch {
     AlignedScratchBuf<PhmdSimd> u;
     AlignedScratchBuf<PhmdSimd> v;
     AlignedScratchBuf<PhmdSimd> uv_cube;
+    AlignedScratchBuf<double> u_s;
+    AlignedScratchBuf<double> v_s;
+    AlignedScratchBuf<double> uv_cube_s;
     AlignedScratchBuf<double> w_tot;
     AlignedScratchBuf<double> wc;
     AlignedScratchBuf<double> bm;
@@ -221,9 +216,33 @@ struct PhmdTnScratch {
         std::fill_n(p, n, phmd_broadcast(0.0));
         return p;
     }
-    PhmdSimd* u_buf(std::size_t n) { return u.ensure(n); }
-    PhmdSimd* v_buf(std::size_t n) { return v.ensure(n); }
-    PhmdSimd* uv_cube_buf(std::size_t n) { return uv_cube.ensure(n); }
+    template <typename Real = PhmdSimd>
+    Real* u_buf(std::size_t n)
+    {
+        if constexpr (std::is_same_v<Real, PhmdSimd>) {
+            return u.ensure(n);
+        } else {
+            return u_s.ensure(n);
+        }
+    }
+    template <typename Real = PhmdSimd>
+    Real* v_buf(std::size_t n)
+    {
+        if constexpr (std::is_same_v<Real, PhmdSimd>) {
+            return v.ensure(n);
+        } else {
+            return v_s.ensure(n);
+        }
+    }
+    template <typename Real = PhmdSimd>
+    Real* uv_cube_buf(std::size_t n)
+    {
+        if constexpr (std::is_same_v<Real, PhmdSimd>) {
+            return uv_cube.ensure(n);
+        } else {
+            return uv_cube_s.ensure(n);
+        }
+    }
     double* w_tot_zero(std::size_t n)
     {
         double* p = w_tot.ensure(n);

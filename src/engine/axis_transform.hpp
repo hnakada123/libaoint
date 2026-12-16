@@ -10,16 +10,10 @@
 #include "engine_types.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace libaoint::engine {
-
-struct PureSparseEntry {
-    int row;
-    int col;
-    double coef;
-};
 
 struct PureCsrMatrix {
     static constexpr int kMaxNnz = 256;
@@ -31,11 +25,15 @@ struct PureCsrMatrix {
     std::array<int, kMaxNnz> cols{};
     std::array<double, kMaxNnz> vals{};
     // Pre-transposed 32-byte-aligned dense matrix [dim_in x g_stride] for
-    // register-resident AVX2 `inner == 1` contraction without runtime transpose
-    // or cross-lane permutes.
+    // register-resident AVX2 `inner == 1` contraction and O(1) element lookup.
     alignas(32) std::array<double, ((kGeneralMaxL + 1) * (kGeneralMaxL + 2) / 2) *
                                        (((2 * kGeneralMaxL + 1) + 3) & ~3)>
         mat_T{};
+
+    constexpr double at(int row, int col) const noexcept
+    {
+        return mat_T[static_cast<std::size_t>(col * g_stride + row)];
+    }
 };
 
 struct FusedTransformTables {
@@ -48,19 +46,14 @@ struct FusedTransformTables {
     std::array<std::array<int, kMaxCart>, kMaxL + 1> parent_axis{};
     std::array<std::array<std::array<int, 3>, kMaxCart>, kMaxL + 1> shift_col{};
 
-    // Solid harmonic matrices (row-major (2l+1) x ncart(l)) and sparse nonzeros.
-    std::array<std::vector<PureSparseEntry>, kMaxL + 1> sparse_std;
-    std::array<std::vector<PureSparseEntry>, kMaxL + 1> sparse_gauss;
-    std::array<PureCsrMatrix, kMaxL + 1> csr_std;
-    std::array<PureCsrMatrix, kMaxL + 1> csr_gauss;
-    std::array<PureCsrMatrix, kMaxL + 1> csr_std_over_corr;
-    std::array<PureCsrMatrix, kMaxL + 1> csr_gauss_over_corr;
-    std::array<std::vector<double>, kMaxL + 1> dense_std;
-    std::array<std::vector<double>, kMaxL + 1> dense_gauss;
-    std::array<std::vector<double>, kMaxL + 1> dense_std_over_corr;
-    std::array<std::vector<double>, kMaxL + 1> dense_gauss_over_corr;
-    std::array<std::vector<double>, kMaxL + 1> corr;
-    std::array<std::vector<double>, kMaxL + 1> inv_corr;
+    // Unified CSR + pre-transposed solid-harmonic operators (0 <= l <= kMaxL)
+    // and fixed-size per-component Cartesian normalization diagonals.
+    std::array<PureCsrMatrix, kMaxL + 1> csr_std{};
+    std::array<PureCsrMatrix, kMaxL + 1> csr_gauss{};
+    std::array<PureCsrMatrix, kMaxL + 1> csr_std_over_corr{};
+    std::array<PureCsrMatrix, kMaxL + 1> csr_gauss_over_corr{};
+    std::array<std::array<double, kMaxCart>, kMaxL + 1> corr{};
+    std::array<std::array<double, kMaxCart>, kMaxL + 1> inv_corr{};
 };
 
 const FusedTransformTables& fused_transform_tables();

@@ -121,6 +121,7 @@ void append_rys_primitive_pair_pool(
                 work.ex1 = pa.exponent;
                 work.ex2 = pb.exponent;
                 work.pair.zeta = zeta;
+                work.pair.inv_zeta = 1.0 / zeta;
                 work.pair.exp_scale = 1.0;
                 for (int k = 0; k < 3; ++k) {
                     work.pair.center[k] = s1.center[k];
@@ -145,6 +146,7 @@ void append_rys_primitive_pair_pool(
                 work.ex1 = pa.exponent;
                 work.ex2 = pb.exponent;
                 work.pair.zeta = zeta;
+                work.pair.inv_zeta = inv_zeta;
                 work.pair.exp_scale = exp_ab;
                 for (int k = 0; k < 3; ++k) {
                     work.pair.center[k] =
@@ -159,8 +161,8 @@ void append_rys_primitive_pair_pool(
             pool.begin() + static_cast<std::ptrdiff_t>(base_off), pool.end(),
             [l_sum, ab_len](const rys::PrimitivePairContraction& a,
                             const rys::PrimitivePairContraction& b) {
-                const double ia = 1.0 / a.pair.zeta;
-                const double ib = 1.0 / b.pair.zeta;
+                const double ia = a.pair.inv_zeta;
+                const double ib = b.pair.inv_zeta;
                 return conservative_pair_rank(
                            std::abs(a.coef * a.pair.exp_scale) * ia, ia, l_sum, ab_len) >
                        conservative_pair_rank(

@@ -11,8 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from codegen_common import wrap_translation_unit
 
 from .emit_common import gen_ph_header
-from .emit_cxx import gen_kernel_ph
-from .emit_pair import gen_kernel_ph_pair_batched
+from .emit_cxx import gen_kernel_ph, gen_kernel_ph_pair_batched
 from .manifest import (
     ALL_TYPES,
     F_TYPES,
@@ -22,7 +21,7 @@ from .manifest import (
     gen_pair_dispatch_header,
     gen_single_dispatch_header,
 )
-from .sharding import gen_kernel_ph_split_files, gen_pair_shard_files
+from .sharding import gen_pair_shard_files
 
 
 def render_mode_text(mode: str) -> str | None:
@@ -103,22 +102,6 @@ def main(argv: list[str] | None = None) -> None:
         return
     if mode == "cmake_manifest":
         sys.stdout.write(gen_cmake_manifest())
-        return
-
-    # Multi-file split modes.
-    if mode.startswith("quartet_") and mode.endswith("_split"):
-        m = re.match(r"quartet_([0-3])([0-3])([0-3])([0-3])_split$", mode)
-        if not m:
-            print(f"Unknown mode: {mode}", file=sys.stderr)
-            sys.exit(1)
-        la, lb, lc, ld = (int(m.group(i)) for i in (1, 2, 3, 4))
-        out_dir = args[1] if len(args) > 1 else "."
-        block_size = int(args[2]) if len(args) > 2 else 128
-        if block_size < 1:
-            print(f"block_size must be >= 1, got {block_size}", file=sys.stderr)
-            sys.exit(1)
-        for path in gen_kernel_ph_split_files(la, lb, lc, ld, out_dir, block_size):
-            print(path)
         return
 
     if mode == "d_kern_ph_pairs_split":

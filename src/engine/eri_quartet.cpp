@@ -590,13 +590,17 @@ void compute_quartet_with_ph_cache(
         return;
     }
     if (!can_rys) {
+        double full_scale = config.full_scale;
+        double erf_scale = config.erf_scale;
+        double omega = config.omega;
+        const double omega2 = normalize_rsh_scales(full_scale, erf_scale, omega);
         auto& coulomb_kernel = eri_quartet_scratch().coulomb_kernel;
         coulomb_kernel.terms.clear();
-        if (config.full_scale != 0.0) {
-            coulomb_kernel.terms.push_back({KernelKind::coulomb, config.full_scale, 0.0});
+        if (full_scale != 0.0) {
+            coulomb_kernel.terms.push_back({KernelKind::coulomb, full_scale, 0.0});
         }
-        if (config.erf_scale != 0.0 && config.omega != 0.0) {
-            coulomb_kernel.terms.push_back({KernelKind::erf_coulomb, config.erf_scale, config.omega});
+        if (erf_scale != 0.0 && omega2 > 0.0) {
+            coulomb_kernel.terms.push_back({KernelKind::erf_coulomb, erf_scale, omega});
         }
         compute_quartet_general_with_modes(coulomb_kernel, config, a, b, c, d, out);
         return;

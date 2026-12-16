@@ -1625,6 +1625,227 @@ void test_compute3c_batch_and_direct_contractions()
         expect_throws<std::logic_error>(
             [&] { ev1_ref.contract_fock(D_sym.data(), dummy.data(), nullptr, ws, 0.0); },
             "contract_fock rejects deriv_order != 0");
+        expect_throws<std::out_of_range>(
+            [&] {
+                ev0_ref.contract_fock_range(
+                    2u, 1u, D_sym.data(), dummy.data(), nullptr, ws, 0.0);
+            },
+            "contract_fock_range rejects begin > end");
+        expect_throws<std::out_of_range>(
+            [&] {
+                ev0_ref.contract_fock_range(
+                    0u, ev0_ref.num_bra_pairs() + 1u,
+                    D_sym.data(), dummy.data(), nullptr, ws, 0.0);
+            },
+            "contract_fock_range rejects end > num_bra_pairs");
+    }
+
+    // 5. Range-partitioned contractions (`contract_*_range`) & 3c/2c `plan_deriv1_atoms`
+    {
+        const std::size_t np = ev0_ref.num_bra_pairs();
+        const std::size_t c1 = np / 3u;
+        const std::size_t c2 = (2u * np) / 3u;
+        const std::array<std::pair<std::size_t, std::size_t>, 3> slices{{
+            {0u, c1}, {c1, c2}, {c2, np},
+        }};
+
+        for (bool screened : {false, true}) {
+            Evaluator ev0(obs, Operator::coulomb, 0, 0.0);
+            Evaluator ev1(obs, Operator::coulomb, 1, 0.0);
+            Evaluator ev2(obs, Operator::coulomb, 2, 0.0);
+            ev0.prescale_by(0.85);
+            ev1.prescale_by(0.85);
+            ev2.prescale_by(0.85);
+            if (screened) {
+                ev0.set_schwarz_bounds(&sb_obs);
+                ev1.set_schwarz_bounds(&sb_obs);
+                ev2.set_schwarz_bounds(&sb_obs);
+            }
+            const double cut = screened ? 1.0e-10 : 0.0;
+
+            std::vector<double> J_full(nbf * nbf, 0.0), K_full(nbf * nbf, 0.0);
+            std::vector<double> g_full(ncoord, 0.0), h_full(ncoord * ncoord, 0.0);
+            ev0.contract_fock(D_gen.data(), J_full.data(), K_full.data(), ws, cut, &dn_gen);
+            ev1.contract_2body_deriv1(D_gen.data(), g_full.data(), ws, 1.0, 0.4, cut, &dn_gen);
+            ev2.contract_2body_deriv2(D_gen.data(), h_full.data(), ws, 1.0, 0.4, cut, &dn_gen);
+
+            std::vector<double> J_sum(nbf * nbf, 0.0), K_sum(nbf * nbf, 0.0);
+            std::vector<double> g_sum(ncoord, 0.0), h_sum(ncoord * ncoord, 0.0);
+            std::vector<double> J_part(nbf * nbf, 0.0), K_part(nbf * nbf, 0.0);
+            std::vector<double> g_part(ncoord, 0.0), h_part(ncoord * ncoord, 0.0);
+
+            for (const auto& sl : slices) {
+                Workspace slice_ws;
+                ev0.contract_fock_range(
+                    sl.first, sl.second, D_gen.data(), J_part.data(), K_part.data(),
+                    slice_ws, cut, &dn_gen);
+                ev1.contract_2body_deriv1_range(
+                    sl.first, sl.second, D_gen.data(), g_part.data(),
+                    slice_ws, 1.0, 0.4, cut, &dn_gen);
+                ev2.contract_2body_deriv2_range(
+                    sl.first, sl.second, D_gen.data(), h_part.data(),
+                    slice_ws, 1.0, 0.4, cut, &dn_gen);
+
+                for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
+                    J_sum[idx] += J_part[idx];
+                    K_sum[idx] += K_part[idx];
+                }
+                for (std::size_t idx = 0; idx < ncoord; ++idx) g_sum[idx] += g_part[idx];
+                for (std::size_t idx = 0; idx < ncoord * ncoord; ++idx) h_sum[idx] += h_part[idx];
+            }
+
+            for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
+                stats.check(J_sum[idx], J_full[idx], 1e-13, 1e-13, "contract_fock_range J sum");
+                stats.check(K_sum[idx], K_full[idx], 1e-13, 1e-13, "contract_fock_range K sum");
+            }
+            for (std::size_t idx = 0; idx < ncoord; ++idx) {
+                stats.check(g_sum[idx], g_full[idx], 1e-13, 1e-13,
+                            "contract_2body_deriv1_range sum");
+            }
+            for (std::size_t idx = 0; idx < ncoord * ncoord; ++idx) {
+                stats.check(h_sum[idx], h_full[idx], 1e-13, 1e-13,
+                            "contract_2body_deriv2_range sum");
+            }
+        }
+
+        // 3-centre `plan_deriv1_atoms_3c` / `compute_deriv1_atoms_3c`
+        Evaluator ev3c_xs(aux, obs, Operator::coulomb, 1, 0.0,
+                          Engine::default_parameters{}, BraKet::xs_xx);
+        Evaluator ev3c_xx(obs, aux, Operator::coulomb, 1, 0.0,
+                          Engine::default_parameters{}, BraKet::xx_xs);
+        ev3c_xs.set_schwarz_bounds(&sb_df);
+        ev3c_xx.set_schwarz_bounds(&sb_df);
+
+        std::vector<double> full3c(ev3c_xs.max_buffer_size(), 0.0);
+        std::vector<double> grp3c(12u * ev3c_xs.max_shellset_size(), 0.0);
+        for (int p = 0; p < aux.nshells(); p += 2) {
+            for (int i = 0; i < obs.nshells(); i += 3) {
+                for (int j = 0; j < obs.nshells(); j += 2) {
+                    const std::size_t tsz = ev3c_xs.shellset_size(p, i, j);
+                    expect(ev3c_xs.compute3c(p, i, j, full3c.data(), ws, 0.0), "full 3c xs_xx d1");
+                    const auto pl_xs = ev3c_xs.plan_deriv1_atoms_3c(p, i, j, 0x07u, &sb_df, 0.0, 1.0);
+                    if (pl_xs.group_count <= 1) {
+                        std::array<double*, 12> dummy{};
+                        expect(!ev3c_xs.compute_deriv1_atoms_3c(p, i, j, pl_xs, dummy.data(), ws, 0.0),
+                               "1-centre 3c xs_xx deriv1 skipped by TI");
+                    } else {
+                        std::array<double*, 12> ptrs{};
+                        for (int g = 0; g < pl_xs.group_count; ++g) {
+                            if (g == pl_xs.skipped_group) continue;
+                            for (int ax = 0; ax < 3; ++ax) {
+                                ptrs[static_cast<std::size_t>(3 * g + ax)] =
+                                    grp3c.data() + static_cast<std::size_t>(3 * g + ax) * tsz;
+                            }
+                        }
+                        expect(ev3c_xs.compute_deriv1_atoms_3c(p, i, j, pl_xs, ptrs.data(), ws, 0.0),
+                               "compute_deriv1_atoms_3c xs_xx");
+                        const int slot_to_c[4] = {0, -1, 1, 2};
+                        for (int g = 0; g < pl_xs.group_count; ++g) {
+                            if (g == pl_xs.skipped_group) continue;
+                            for (int ax = 0; ax < 3; ++ax) {
+                                const double* got = ptrs[static_cast<std::size_t>(3 * g + ax)];
+                                for (std::size_t m = 0; m < tsz; ++m) {
+                                    double ref = 0.0;
+                                    for (int pos = 0; pos < 4; ++pos) {
+                                        if (pl_xs.center_mask_of_group[static_cast<std::size_t>(g)] &
+                                            (1u << pos)) {
+                                            ref += full3c[static_cast<std::size_t>(
+                                                              3 * slot_to_c[pos] + ax) *
+                                                              tsz +
+                                                          m];
+                                        }
+                                    }
+                                    stats.check(got[m], ref, 1e-12, 1e-12,
+                                                "compute_deriv1_atoms_3c xs_xx matches sum");
+                                }
+                            }
+                        }
+                    }
+
+                    expect(ev3c_xx.compute3c(i, j, p, full3c.data(), ws, 0.0), "full 3c xx_xs d1");
+                    const auto pl_xx = ev3c_xx.plan_deriv1_atoms_3c(i, j, p, 0x07u, &sb_df, 0.0, 1.0);
+                    if (pl_xx.group_count > 1) {
+                        std::array<double*, 12> ptrs{};
+                        for (int g = 0; g < pl_xx.group_count; ++g) {
+                            if (g == pl_xx.skipped_group) continue;
+                            for (int ax = 0; ax < 3; ++ax) {
+                                ptrs[static_cast<std::size_t>(3 * g + ax)] =
+                                    grp3c.data() + static_cast<std::size_t>(3 * g + ax) * tsz;
+                            }
+                        }
+                        expect(ev3c_xx.compute_deriv1_atoms_3c(i, j, p, pl_xx, ptrs.data(), ws, 0.0),
+                               "compute_deriv1_atoms_3c xx_xs");
+                        for (int g = 0; g < pl_xx.group_count; ++g) {
+                            if (g == pl_xx.skipped_group) continue;
+                            for (int ax = 0; ax < 3; ++ax) {
+                                const double* got = ptrs[static_cast<std::size_t>(3 * g + ax)];
+                                for (std::size_t m = 0; m < tsz; ++m) {
+                                    double ref = 0.0;
+                                    for (int pos = 0; pos < 3; ++pos) {
+                                        if (pl_xx.center_mask_of_group[static_cast<std::size_t>(g)] &
+                                            (1u << pos)) {
+                                            ref += full3c[static_cast<std::size_t>(3 * pos + ax) *
+                                                              tsz +
+                                                          m];
+                                        }
+                                    }
+                                    stats.check(got[m], ref, 1e-12, 1e-12,
+                                                "compute_deriv1_atoms_3c xx_xs matches sum");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2-centre `plan_deriv1_atoms_2c` / `compute_deriv1_atoms_2c`
+        Evaluator ev2c_d1(aux, aux, Operator::coulomb, 1, 0.0,
+                          Engine::default_parameters{}, BraKet::xs_xs);
+        ev2c_d1.prescale_by(0.75);
+        ev2c_d1.set_schwarz_bounds(&sb_df);
+        std::vector<double> full2c(ev2c_d1.max_buffer_size(), 0.0);
+        std::vector<double> grp2c(6u * ev2c_d1.max_shellset_size(), 0.0);
+        for (int p = 0; p < aux.nshells(); ++p) {
+            for (int q = 0; q < aux.nshells(); ++q) {
+                const std::size_t psz = ev2c_d1.shellset_size(p, q);
+                expect(ev2c_d1.compute2c(p, q, full2c.data(), ws, 0.0), "full 2c d1");
+                const auto pl2 = ev2c_d1.plan_deriv1_atoms_2c(p, q, 0x05u, &sb_df, 0.0, 1.0);
+                if (pl2.group_count <= 1) {
+                    std::array<double*, 6> dummy{};
+                    expect(!ev2c_d1.compute_deriv1_atoms_2c(p, q, pl2, dummy.data(), ws, 0.0),
+                           "1-centre 2c deriv1 skipped by TI");
+                } else {
+                    std::array<double*, 6> ptrs{};
+                    for (int g = 0; g < pl2.group_count; ++g) {
+                        if (g == pl2.skipped_group) continue;
+                        for (int ax = 0; ax < 3; ++ax) {
+                            if (pl2.axis_mask_of_group[static_cast<std::size_t>(g)] & (1u << ax)) {
+                                ptrs[static_cast<std::size_t>(3 * g + ax)] =
+                                    grp2c.data() + static_cast<std::size_t>(3 * g + ax) * psz;
+                            }
+                        }
+                    }
+                    expect(ev2c_d1.compute_deriv1_atoms_2c(p, q, pl2, ptrs.data(), ws, 0.0),
+                           "compute_deriv1_atoms_2c");
+                    for (int g = 0; g < pl2.group_count; ++g) {
+                        if (g == pl2.skipped_group) continue;
+                        const int c_idx =
+                            (pl2.center_mask_of_group[static_cast<std::size_t>(g)] & 1u) ? 0 : 1;
+                        for (int ax = 0; ax < 3; ++ax) {
+                            const double* got = ptrs[static_cast<std::size_t>(3 * g + ax)];
+                            if (got == nullptr) continue;
+                            const double* ref =
+                                full2c.data() + static_cast<std::size_t>(3 * c_idx + ax) * psz;
+                            for (std::size_t m = 0; m < psz; ++m) {
+                                stats.check(got[m], ref[m], 1e-13, 1e-13,
+                                            "compute_deriv1_atoms_2c matches compute2c");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     stats.report("Round 2: compute3c_batch & direct Fock / gradient / Hessian contractions");

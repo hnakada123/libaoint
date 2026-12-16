@@ -5,12 +5,12 @@
 #include "axis_transform.hpp"
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
-#include "simd.hpp"
+#include "simd512.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -22,6 +22,13 @@ namespace {
 
 constexpr int kTableMaxL = 7;  // 7 (d0), 6+1 (d1), 5+2 (d2)
 constexpr int kMaxFlat1D = (kTableMaxL + 1) * (kTableMaxL + 1) * (kTableMaxL + 1);  // 512
+constexpr int kInlineBase1D = 64;  // covers all (la+1)*(lb+1)*(lc+1) <= 64 on stack
+
+struct Overlap3cScratch {
+    std::vector<Vec8d> triplet_soa_vec;
+    std::vector<Vec8d> large_1d_vec;
+    std::vector<double> cart_buf;
+};
 
 void validate_shell_3c(const md_eri::Shell& s, int max_l)
 {
@@ -85,235 +92,6 @@ inline double prim_amp_bound(double coef, double alpha, int l, int deriv_order) 
     return ac * a_pow * d_factor * kTightConst[deriv_order][l];
 }
 
-struct TripletAxisIdx {
-    std::uint16_t ix;
-    std::uint16_t iy;
-    std::uint16_t iz;
-};
-
-constexpr int kPrecompIdxMaxL = 4;
-
-struct PrecompTripletIdxTable {
-    int offset[kPrecompIdxMaxL + 1][kPrecompIdxMaxL + 1][kPrecompIdxMaxL + 1]{};
-    std::vector<TripletAxisIdx> data;
-};
-
-const PrecompTripletIdxTable& precomp_triplet_idx_table()
-{
-    static const PrecompTripletIdxTable tbl = []() {
-        PrecompTripletIdxTable t;
-        t.data.reserve(42875);
-        for (int la = 0; la <= kPrecompIdxMaxL; ++la) {
-            const auto& ca_vec = md_eri::cartesian_components(la);
-            const int na = ncart(la);
-            for (int lb = 0; lb <= kPrecompIdxMaxL; ++lb) {
-                const auto& cb_vec = md_eri::cartesian_components(lb);
-                const int nb = ncart(lb);
-                for (int lc = 0; lc <= kPrecompIdxMaxL; ++lc) {
-                    const auto& cc_vec = md_eri::cartesian_components(lc);
-                    const int nc = ncart(lc);
-                    const int dj = lc + 1;
-                    const int di = (lb + 1) * dj;
-                    t.offset[la][lb][lc] = static_cast<int>(t.data.size());
-                    for (int ia = 0; ia < na; ++ia) {
-                        const auto& ca = ca_vec[static_cast<std::size_t>(ia)];
-                        for (int ib = 0; ib < nb; ++ib) {
-                            const auto& cb = cb_vec[static_cast<std::size_t>(ib)];
-                            for (int ic = 0; ic < nc; ++ic) {
-                                const auto& cc = cc_vec[static_cast<std::size_t>(ic)];
-                                t.data.push_back({
-                                    static_cast<std::uint16_t>(ca.lx * di + cb.lx * dj + cc.lx),
-                                    static_cast<std::uint16_t>(ca.ly * di + cb.ly * dj + cc.ly),
-                                    static_cast<std::uint16_t>(ca.lz * di + cb.lz * dj + cc.lz),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return t;
-    }();
-    return tbl;
-}
-
-const TripletAxisIdx* build_or_get_triplet_idx(
-    int la, int lb, int lc,
-    std::vector<TripletAxisIdx>& fallback)
-{
-    if (la <= kPrecompIdxMaxL && lb <= kPrecompIdxMaxL && lc <= kPrecompIdxMaxL) [[likely]] {
-        const auto& tbl = precomp_triplet_idx_table();
-        return tbl.data.data() + tbl.offset[la][lb][lc];
-    }
-    const int na = ncart(la), nb = ncart(lb), nc = ncart(lc);
-    const int dj = lc + 1;
-    const int di = (lb + 1) * dj;
-    fallback.resize(static_cast<std::size_t>(na) * nb * nc);
-    const auto& ca_vec = md_eri::cartesian_components(la);
-    const auto& cb_vec = md_eri::cartesian_components(lb);
-    const auto& cc_vec = md_eri::cartesian_components(lc);
-    std::size_t pos = 0;
-    for (int ia = 0; ia < na; ++ia) {
-        const auto& ca = ca_vec[static_cast<std::size_t>(ia)];
-        for (int ib = 0; ib < nb; ++ib) {
-            const auto& cb = cb_vec[static_cast<std::size_t>(ib)];
-            for (int ic = 0; ic < nc; ++ic) {
-                const auto& cc = cc_vec[static_cast<std::size_t>(ic)];
-                fallback[pos++] = {
-                    static_cast<std::uint16_t>(ca.lx * di + cb.lx * dj + cc.lx),
-                    static_cast<std::uint16_t>(ca.ly * di + cb.ly * dj + cc.ly),
-                    static_cast<std::uint16_t>(ca.lz * di + cb.lz * dj + cc.lz),
-                };
-            }
-        }
-    }
-    return fallback.data();
-}
-
-// Compact flat 1D Obara-Saika 3-center overlap table s[(i*(jmax+1) + j)*(kmax+1) + k].
-inline void compute_overlap_3c_1d_flat(
-    int imax, int jmax, int kmax,
-    double sigma, double ga, double gb, double gc,
-    double* __restrict__ s) noexcept
-{
-    const int sj = kmax + 1;
-    const int si = (jmax + 1) * sj;
-    s[0] = 1.0;
-    for (int i = 0; i < imax; ++i) {
-        double v = ga * s[i * si];
-        if (i > 0) v += sigma * static_cast<double>(i) * s[(i - 1) * si];
-        s[(i + 1) * si] = v;
-    }
-    for (int i = 0; i <= imax; ++i) {
-        double* si_cur = s + i * si;
-        const double* si_prev = si_cur - si;
-        const double fi = sigma * static_cast<double>(i);
-        for (int j = 0; j < jmax; ++j) {
-            double v = gb * si_cur[j * sj];
-            if (i > 0) v += fi * si_prev[j * sj];
-            if (j > 0) v += sigma * static_cast<double>(j) * si_cur[(j - 1) * sj];
-            si_cur[(j + 1) * sj] = v;
-        }
-    }
-    for (int i = 0; i <= imax; ++i) {
-        double* si_cur = s + i * si;
-        const double* si_prev = si_cur - si;
-        const double fi = sigma * static_cast<double>(i);
-        for (int j = 0; j <= jmax; ++j) {
-            double* sij_cur = si_cur + j * sj;
-            const double* sij_iprev = si_prev + j * sj;
-            const double* sij_jprev = sij_cur - sj;
-            const double fj = sigma * static_cast<double>(j);
-            for (int k = 0; k < kmax; ++k) {
-                double v = gc * sij_cur[k];
-                if (i > 0) v += fi * sij_iprev[k];
-                if (j > 0) v += fj * sij_jprev[k];
-                if (k > 0) v += sigma * static_cast<double>(k) * sij_cur[k - 1];
-                sij_cur[k + 1] = v;
-            }
-        }
-    }
-}
-
-// 2D Obara-Saika table s[i*(jmax+1) + j] when kmax == 0 (3rd shell is s).
-template <class Val>
-inline void compute_overlap_2c_1d_flat(
-    int imax, int jmax,
-    const Val& seed,
-    const Val& sigma,
-    const Val& ga,
-    const Val& gb,
-    Val* __restrict__ s) noexcept
-{
-    const int sj = jmax + 1;
-    s[0] = seed;
-    for (int i = 0; i < imax; ++i) {
-        Val v = ga * s[i * sj];
-        if (i > 0) v += (sigma * Val(static_cast<double>(i))) * s[(i - 1) * sj];
-        s[(i + 1) * sj] = v;
-    }
-    for (int i = 0; i <= imax; ++i) {
-        Val* cur = s + i * sj;
-        const Val* prev = cur - sj;
-        const Val fi = sigma * Val(static_cast<double>(i));
-        for (int j = 0; j < jmax; ++j) {
-            Val v = gb * cur[j];
-            if (i > 0) v += fi * prev[j];
-            if (j > 0) v += (sigma * Val(static_cast<double>(j))) * cur[j - 1];
-            cur[j + 1] = v;
-        }
-    }
-}
-
-inline double d1_center_flat(
-    const double* __restrict__ s, int si, int sj,
-    int ctr, double two_a, int i, int j, int k) noexcept
-{
-    const int base = i * si + j * sj + k;
-    if (ctr == 0) {
-        double v = two_a * s[base + si];
-        if (i > 0) v -= static_cast<double>(i) * s[base - si];
-        return v;
-    }
-    if (ctr == 1) {
-        double v = two_a * s[base + sj];
-        if (j > 0) v -= static_cast<double>(j) * s[base - sj];
-        return v;
-    }
-    double v = two_a * s[base + 1];
-    if (k > 0) v -= static_cast<double>(k) * s[base - 1];
-    return v;
-}
-
-inline double d2_same_center_flat(
-    const double* __restrict__ s, int si, int sj,
-    int ctr, double two_a, int i, int j, int k) noexcept
-{
-    const double four_a2 = two_a * two_a;
-    const int base = i * si + j * sj + k;
-    if (ctr == 0) {
-        double v = four_a2 * s[base + 2 * si] - two_a * static_cast<double>(2 * i + 1) * s[base];
-        if (i >= 2) v += static_cast<double>(i * (i - 1)) * s[base - 2 * si];
-        return v;
-    }
-    if (ctr == 1) {
-        double v = four_a2 * s[base + 2 * sj] - two_a * static_cast<double>(2 * j + 1) * s[base];
-        if (j >= 2) v += static_cast<double>(j * (j - 1)) * s[base - 2 * sj];
-        return v;
-    }
-    double v = four_a2 * s[base + 2] - two_a * static_cast<double>(2 * k + 1) * s[base];
-    if (k >= 2) v += static_cast<double>(k * (k - 1)) * s[base - 2];
-    return v;
-}
-
-inline double d2_cross_center_flat(
-    const double* __restrict__ s, int si, int sj,
-    int c1, int c2, double two_a1, double two_a2, int i, int j, int k) noexcept
-{
-    const double four_a12 = two_a1 * two_a2;
-    const int base = i * si + j * sj + k;
-    if (c1 == 0 && c2 == 1) {
-        double v = four_a12 * s[base + si + sj];
-        if (j > 0) v -= two_a1 * static_cast<double>(j) * s[base + si - sj];
-        if (i > 0) v -= two_a2 * static_cast<double>(i) * s[base - si + sj];
-        if (i > 0 && j > 0) v += static_cast<double>(i * j) * s[base - si - sj];
-        return v;
-    }
-    if (c1 == 0 && c2 == 2) {
-        double v = four_a12 * s[base + si + 1];
-        if (k > 0) v -= two_a1 * static_cast<double>(k) * s[base + si - 1];
-        if (i > 0) v -= two_a2 * static_cast<double>(i) * s[base - si + 1];
-        if (i > 0 && k > 0) v += static_cast<double>(i * k) * s[base - si - 1];
-        return v;
-    }
-    // c1 == 1 && c2 == 2
-    double v = four_a12 * s[base + sj + 1];
-    if (k > 0) v -= two_a1 * static_cast<double>(k) * s[base + sj - 1];
-    if (j > 0) v -= two_a2 * static_cast<double>(j) * s[base - sj + 1];
-    if (j > 0 && k > 0) v += static_cast<double>(j * k) * s[base - sj - 1];
-    return v;
-}
-
 inline void neg_sum_blocks(
     const double* __restrict__ b0,
     const double* __restrict__ b1,
@@ -321,6 +99,9 @@ inline void neg_sum_blocks(
     std::size_t n) noexcept
 {
     std::size_t u = 0;
+    for (; u + 8 <= n; u += 8) {
+        (-(Vec8d::loadu(b0 + u) + Vec8d::loadu(b1 + u))).storeu(dst + u);
+    }
     for (; u + 4 <= n; u += 4) {
         (-(Vec4d::loadu(b0 + u) + Vec4d::loadu(b1 + u))).storeu(dst + u);
     }
@@ -329,54 +110,158 @@ inline void neg_sum_blocks(
     }
 }
 
-// Register-only closed-form fast path for (s | s | s) d0, d1, d2.
-void compute_overlap_3c_sss(
-    int deriv_order,
-    const md_eri::Shell& a_in,
-    const md_eri::Shell& b_in,
-    const md_eri::Shell& c_in,
-    double prescale,
-    double* out) noexcept
-{
-    const md_eri::Shell* pa = &a_in;
-    const md_eri::Shell* pb = &b_in;
-    const md_eri::Shell* pc = &c_in;
-    if (deriv_order == 0) {
-        if (pa->primitives.size() > pc->primitives.size() &&
-            pa->primitives.size() >= pb->primitives.size()) {
-            std::swap(pa, pc);
-        } else if (pb->primitives.size() > pc->primitives.size()) {
-            std::swap(pb, pc);
+// ---------------------------------------------------------------------------
+// 64-byte-aligned SoA primitive triplet buffer with inline stack storage and
+// single-spill fallback to `Overlap3cScratch` for deeply contracted triplets.
+// ---------------------------------------------------------------------------
+struct TripletSoA {
+    static constexpr std::size_t kCols = 13;
+    static constexpr std::size_t kInlineCap = 64;  // multiple of 8
+
+    std::size_t n = 0;
+    std::size_t cap = kInlineCap;
+
+    double* pref = nullptr;
+    double* sigma = nullptr;
+    double* ga[3]{};
+    double* gb[3]{};
+    double* gc[3]{};
+    double* two_aX = nullptr;
+    double* two_aY = nullptr;
+
+    alignas(64) double inline_buf[kCols * kInlineCap];
+
+    TripletSoA() noexcept { bind(inline_buf, kInlineCap); }
+
+    void bind(double* base, std::size_t c) noexcept
+    {
+        cap = c;
+        pref   = base + 0 * c;
+        sigma  = base + 1 * c;
+        ga[0]  = base + 2 * c;
+        ga[1]  = base + 3 * c;
+        ga[2]  = base + 4 * c;
+        gb[0]  = base + 5 * c;
+        gb[1]  = base + 6 * c;
+        gb[2]  = base + 7 * c;
+        gc[0]  = base + 8 * c;
+        gc[1]  = base + 9 * c;
+        gc[2]  = base + 10 * c;
+        two_aX = base + 11 * c;
+        two_aY = base + 12 * c;
+    }
+
+    void spill_to_scratch(std::size_t max_triplets)
+    {
+        const std::size_t new_cap = (std::max(cap * 2, max_triplets) + 7u) & ~std::size_t(7u);
+        auto& scr = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>();
+        scr.triplet_soa_vec.resize((kCols * new_cap) / 8);
+        auto* new_base = reinterpret_cast<double*>(scr.triplet_soa_vec.data());
+        const double* old_base = pref;
+        const std::size_t old_cap = cap;
+        if (n > 0) {
+            for (std::size_t col = 0; col < kCols; ++col) {
+                std::memcpy(new_base + col * new_cap,
+                            old_base + col * old_cap,
+                            n * sizeof(double));
+            }
+        }
+        bind(new_base, new_cap);
+    }
+
+    inline void ensure_room(std::size_t add, std::size_t max_triplets)
+    {
+        if (n + add > cap) [[unlikely]] {
+            spill_to_scratch(std::max(n + add, max_triplets));
         }
     }
-    const md_eri::Shell& a = *pa;
-    const md_eri::Shell& b = *pb;
-    const md_eri::Shell& c = *pc;
 
-    const double abx = a.center[0] - b.center[0];
-    const double aby = a.center[1] - b.center[1];
-    const double abz = a.center[2] - b.center[2];
-    const double ab2 = abx * abx + aby * aby + abz * abz;
-    const double bcx = b.center[0] - c.center[0];
-    const double bcy = b.center[1] - c.center[1];
-    const double bcz = b.center[2] - c.center[2];
-    const bool all_colocated = (ab2 == 0.0) && (bcx * bcx + bcy * bcy + bcz * bcz == 0.0);
+    inline void zero_pad_tail(bool need_gc, bool need_deriv) noexcept
+    {
+        const std::size_t n_pad = (n + 7u) & ~std::size_t(7u);
+        for (std::size_t t = n; t < n_pad; ++t) {
+            pref[t] = 0.0;
+            sigma[t] = 0.0;
+            for (int ax = 0; ax < 3; ++ax) {
+                ga[ax][t] = 0.0;
+                gb[ax][t] = 0.0;
+                if (need_gc) gc[ax][t] = 0.0;
+            }
+            if (need_deriv) {
+                two_aX[t] = 0.0;
+                two_aY[t] = 0.0;
+            }
+        }
+    }
+};
 
+// Collects all primitive triplets of (a, b, c) surviving analytical amplitude
+// screening (< 1e-19) into 64-byte-aligned SoA arrays, using exact relative
+// displacements (G - A), (G - B), (G - C) so coincident centers evaluate to
+// exact bit-zero independent of coordinate origin.
+bool collect_screened_triplets_3c(
+    const md_eri::Shell& a,
+    const md_eri::Shell& b,
+    const md_eri::Shell& c,
+    int deriv_order,
+    int X,
+    int Y,
+    bool need_gc,
+    TripletSoA& soa)
+{
+    soa.n = 0;
     const std::size_t ka = a.primitives.size();
     const std::size_t kb = b.primitives.size();
     const std::size_t kc = c.primitives.size();
+    if (ka == 0 || kb == 0 || kc == 0) return false;
+
+    double stack_cg[64], stack_cc[64];
+    std::vector<double> heap_c;
+    double* c_gamma = stack_cg;
+    double* c_coef = stack_cc;
+    if (kc > 64) {
+        heap_c.resize(2 * kc);
+        c_gamma = heap_c.data();
+        c_coef = c_gamma + kc;
+    }
+    std::size_t kc_nz = 0;
+    for (std::size_t ic = 0; ic < kc; ++ic) {
+        const double cc = c.primitives[ic].coefficient;
+        if (cc == 0.0) continue;
+        c_gamma[kc_nz] = c.primitives[ic].exponent;
+        c_coef[kc_nz] = cc;
+        ++kc_nz;
+    }
+    if (kc_nz == 0) return false;
+
+    const double ba[3] = {
+        b.center[0] - a.center[0],
+        b.center[1] - a.center[1],
+        b.center[2] - a.center[2],
+    };
+    const double ca_d[3] = {
+        c.center[0] - a.center[0],
+        c.center[1] - a.center[1],
+        c.center[2] - a.center[2],
+    };
+    const double cb_d[3] = {
+        c.center[0] - b.center[0],
+        c.center[1] - b.center[1],
+        c.center[2] - b.center[2],
+    };
+    const double ab2 = ba[0] * ba[0] + ba[1] * ba[1] + ba[2] * ba[2];
+    const double cb2 = cb_d[0] * cb_d[0] + cb_d[1] * cb_d[1] + cb_d[2] * cb_d[2];
+    const bool all_colocated = (ab2 == 0.0) && (cb2 == 0.0);
 
     double stack_amp[64];
     std::vector<double> heap_amp;
-    double* amp_a = nullptr;
-    double* amp_b = nullptr;
-    double* amp_c = nullptr;
+    double *amp_a = nullptr, *amp_b = nullptr, *amp_c = nullptr;
     double max_amp_c_scaled = 0.0;
     bool amps_ready = false;
     auto ensure_amps = [&]() noexcept {
         if (amps_ready) return;
         amps_ready = true;
-        const std::size_t tot = ka + kb + kc;
+        const std::size_t tot = ka + kb + kc_nz;
         double* base = stack_amp;
         if (tot > 64) {
             heap_amp.resize(tot);
@@ -386,253 +271,32 @@ void compute_overlap_3c_sss(
         amp_b = base + ka;
         amp_c = base + ka + kb;
         for (std::size_t i = 0; i < ka; ++i) {
-            amp_a[i] = prim_amp_bound(a.primitives[i].coefficient, a.primitives[i].exponent, 0, deriv_order);
+            amp_a[i] = prim_amp_bound(a.primitives[i].coefficient, a.primitives[i].exponent, a.l, deriv_order);
         }
         for (std::size_t i = 0; i < kb; ++i) {
-            amp_b[i] = prim_amp_bound(b.primitives[i].coefficient, b.primitives[i].exponent, 0, deriv_order);
+            amp_b[i] = prim_amp_bound(b.primitives[i].coefficient, b.primitives[i].exponent, b.l, deriv_order);
         }
         double max_c = 0.0;
-        for (std::size_t i = 0; i < kc; ++i) {
-            amp_c[i] = prim_amp_bound(c.primitives[i].coefficient, c.primitives[i].exponent, 0, deriv_order);
+        for (std::size_t i = 0; i < kc_nz; ++i) {
+            amp_c[i] = prim_amp_bound(c_coef[i], c_gamma[i], c.l, deriv_order);
             max_c = std::max(max_c, amp_c[i]);
         }
-        max_amp_c_scaled = max_c * static_cast<double>(kc) * 6.2;
+        max_amp_c_scaled = max_c * static_cast<double>(kc_nz) * 6.2;
     };
 
-    if (deriv_order == 0) {
-        double gamma_arr[64], cc_arr[64];
-        std::vector<double> heap_c;
-        double *g_ptr = gamma_arr, *c_ptr = cc_arr;
-        if (kc > 64) {
-            heap_c.resize(2 * kc);
-            g_ptr = heap_c.data();
-            c_ptr = g_ptr + kc;
-        }
-        for (std::size_t ic = 0; ic < kc; ++ic) {
-            g_ptr[ic] = c.primitives[ic].exponent;
-            c_ptr[ic] = c.primitives[ic].coefficient;
-        }
-
-        double sum = 0.0;
-        Vec4d vsum(0.0);
-        for (std::size_t ia = 0; ia < ka; ++ia) {
-            const double alpha = a.primitives[ia].exponent;
-            const double ca = a.primitives[ia].coefficient;
-            if (ca == 0.0) continue;
-            for (std::size_t ib = 0; ib < kb; ++ib) {
-                const double beta = b.primitives[ib].exponent;
-                const double cb = b.primitives[ib].coefficient;
-                if (cb == 0.0) continue;
-                const double p = alpha + beta;
-                const double inv_p = 1.0 / p;
-                const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
-                const double exp_ab = (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_ab);
-                const double kab = exp_ab * ca * cb;
-                if (kab == 0.0) continue;
-                if (!all_colocated && arg_ab > 36.0) {
-                    ensure_amps();
-                    if (std::abs(kab) * max_amp_c_scaled * (inv_p * std::sqrt(inv_p)) < 1.0e-19) {
-                        continue;
-                    }
-                }
-
-                const double Px = (alpha * a.center[0] + beta * b.center[0]) * inv_p;
-                const double Py = (alpha * a.center[1] + beta * b.center[1]) * inv_p;
-                const double Pz = (alpha * a.center[2] + beta * b.center[2]) * inv_p;
-                const double pcx = Px - c.center[0];
-                const double pcy = Py - c.center[1];
-                const double pcz = Pz - c.center[2];
-                const double pc2 = pcx * pcx + pcy * pcy + pcz * pcz;
-
-                std::size_t ic = 0;
-                if (kc >= 4) {
-                    const Vec4d vp(p);
-                    const Vec4d vkab(kab);
-                    const Vec4d vpi(kPi);
-                    const Vec4d v_neg_ppc2(-p * pc2);
-                    for (; ic + 4 <= kc; ic += 4) {
-                        const Vec4d vg = Vec4d::loadu(g_ptr + ic);
-                        const Vec4d vc = Vec4d::loadu(c_ptr + ic);
-                        const Vec4d inv_eta = Vec4d(1.0) / (vp + vg);
-                        const Vec4d exp_pc = (pc2 == 0.0) ? Vec4d(1.0) : vec4_exp(v_neg_ppc2 * vg * inv_eta);
-                        const Vec4d pi_eta = vpi * inv_eta;
-                        vsum += pi_eta * vec4_sqrt(pi_eta) * (vkab * vc * exp_pc);
-                    }
-                }
-                for (; ic < kc; ++ic) {
-                    const double gamma = g_ptr[ic];
-                    const double cc = c_ptr[ic];
-                    if (cc == 0.0) continue;
-                    const double inv_eta = 1.0 / (p + gamma);
-                    const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
-                    if (!all_colocated && (arg_ab + arg_pc) > 42.0 && arg_pc > 6.0) {
-                        if (std::abs(kab * cc) * 6.2 * (inv_eta * std::sqrt(inv_eta)) *
-                            fast_exp_scalar(-arg_pc) < 1.0e-19) {
-                            continue;
-                        }
-                    }
-                    const double exp_pc = (pc2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_pc);
-                    const double kabc = kab * cc * exp_pc;
-                    if (kabc == 0.0) continue;
-                    const double pi_over_eta = kPi * inv_eta;
-                    sum += pi_over_eta * std::sqrt(pi_over_eta) * kabc;
-                }
-            }
-        }
-        out[0] = prescale * (sum + hsum(vsum));
-        return;
-    }
-
-    if (deriv_order == 1) {
-        double gamma_arr[64], cc_arr[64];
-        std::vector<double> heap_c;
-        double *g_ptr = gamma_arr, *c_ptr = cc_arr;
-        if (kc > 64) {
-            heap_c.resize(2 * kc);
-            g_ptr = heap_c.data();
-            c_ptr = g_ptr + kc;
-        }
-        for (std::size_t ic = 0; ic < kc; ++ic) {
-            g_ptr[ic] = c.primitives[ic].exponent;
-            c_ptr[ic] = c.primitives[ic].coefficient;
-        }
-
-        double dA0 = 0.0, dA1 = 0.0, dA2 = 0.0;
-        double dB0 = 0.0, dB1 = 0.0, dB2 = 0.0;
-        Vec4d vdA0(0.0), vdA1(0.0), vdA2(0.0);
-        Vec4d vdB0(0.0), vdB1(0.0), vdB2(0.0);
-        for (std::size_t ia = 0; ia < ka; ++ia) {
-            const double alpha = a.primitives[ia].exponent;
-            const double ca = a.primitives[ia].coefficient;
-            if (ca == 0.0) continue;
-            const double two_a = 2.0 * alpha;
-            for (std::size_t ib = 0; ib < kb; ++ib) {
-                const double beta = b.primitives[ib].exponent;
-                const double cb = b.primitives[ib].coefficient;
-                if (cb == 0.0) continue;
-                const double two_b = 2.0 * beta;
-                const double p = alpha + beta;
-                const double inv_p = 1.0 / p;
-                const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
-                if (!all_colocated && arg_ab > 40.0) {
-                    ensure_amps();
-                    const double bnd = amp_a[ia] * amp_b[ib] * max_amp_c_scaled *
-                                       (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_ab);
-                    if (bnd < 1.0e-19) continue;
-                }
-                const double exp_ab = (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_ab);
-                const double kab = exp_ab * ca * cb;
-                if (kab == 0.0) continue;
-
-                const double pPx = alpha * a.center[0] + beta * b.center[0];
-                const double pPy = alpha * a.center[1] + beta * b.center[1];
-                const double pPz = alpha * a.center[2] + beta * b.center[2];
-                const double pcx = pPx * inv_p - c.center[0];
-                const double pcy = pPy * inv_p - c.center[1];
-                const double pcz = pPz * inv_p - c.center[2];
-                const double pc2 = pcx * pcx + pcy * pcy + pcz * pcz;
-
-                std::size_t ic = 0;
-                if (kc >= 4) {
-                    const Vec4d vp(p), vkab(kab), vpi(kPi), v_neg_ppc2(-p * pc2);
-                    const Vec4d vpPx(pPx), vpPy(pPy), vpPz(pPz);
-                    const Vec4d vc0(c.center[0]), vc1(c.center[1]), vc2(c.center[2]);
-                    const Vec4d va0(a.center[0]), va1(a.center[1]), va2(a.center[2]);
-                    const Vec4d vb0(b.center[0]), vb1(b.center[1]), vb2(b.center[2]);
-                    const Vec4d v2a(two_a), v2b(two_b);
-                    for (; ic + 4 <= kc; ic += 4) {
-                        const Vec4d vg = Vec4d::loadu(g_ptr + ic);
-                        const Vec4d vc = Vec4d::loadu(c_ptr + ic);
-                        const Vec4d inv_eta = Vec4d(1.0) / (vp + vg);
-                        const Vec4d exp_pc = (pc2 == 0.0) ? Vec4d(1.0) : vec4_exp(v_neg_ppc2 * vg * inv_eta);
-                        const Vec4d pi_eta = vpi * inv_eta;
-                        const Vec4d pref = pi_eta * vec4_sqrt(pi_eta) * (vkab * vc * exp_pc);
-                        const Vec4d Gx = (vpPx + vg * vc0) * inv_eta;
-                        const Vec4d Gy = (vpPy + vg * vc1) * inv_eta;
-                        const Vec4d Gz = (vpPz + vg * vc2) * inv_eta;
-                        vdA0 += pref * (v2a * (Gx - va0));
-                        vdA1 += pref * (v2a * (Gy - va1));
-                        vdA2 += pref * (v2a * (Gz - va2));
-                        vdB0 += pref * (v2b * (Gx - vb0));
-                        vdB1 += pref * (v2b * (Gy - vb1));
-                        vdB2 += pref * (v2b * (Gz - vb2));
-                    }
-                }
-                for (; ic < kc; ++ic) {
-                    const double gamma = g_ptr[ic];
-                    const double cc = c_ptr[ic];
-                    if (cc == 0.0) continue;
-                    const double inv_eta = 1.0 / (p + gamma);
-                    const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
-                    if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
-                        ensure_amps();
-                        const double bnd = amp_a[ia] * amp_b[ib] * amp_c[ic] * 6.2 *
-                                           (inv_eta * std::sqrt(inv_eta)) *
-                                           fast_exp_scalar(-0.9375 * (arg_ab + arg_pc));
-                        if (bnd < 1.0e-19) continue;
-                    }
-                    const double exp_pc = (pc2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_pc);
-                    const double kabc = kab * cc * exp_pc;
-                    if (kabc == 0.0) continue;
-
-                    const double pi_over_eta = kPi * inv_eta;
-                    const double pref = pi_over_eta * std::sqrt(pi_over_eta) * kabc;
-                    const double Gx = (pPx + gamma * c.center[0]) * inv_eta;
-                    const double Gy = (pPy + gamma * c.center[1]) * inv_eta;
-                    const double Gz = (pPz + gamma * c.center[2]) * inv_eta;
-                    dA0 += pref * (two_a * (Gx - a.center[0]));
-                    dA1 += pref * (two_a * (Gy - a.center[1]));
-                    dA2 += pref * (two_a * (Gz - a.center[2]));
-                    dB0 += pref * (two_b * (Gx - b.center[0]));
-                    dB1 += pref * (two_b * (Gy - b.center[1]));
-                    dB2 += pref * (two_b * (Gz - b.center[2]));
-                }
-            }
-        }
-        out[0] = prescale * (dA0 + hsum(vdA0));
-        out[1] = prescale * (dA1 + hsum(vdA1));
-        out[2] = prescale * (dA2 + hsum(vdA2));
-        out[3] = prescale * (dB0 + hsum(vdB0));
-        out[4] = prescale * (dB1 + hsum(vdB1));
-        out[5] = prescale * (dB2 + hsum(vdB2));
-        out[6] = -(out[0] + out[3]);
-        out[7] = -(out[1] + out[4]);
-        out[8] = -(out[2] + out[5]);
-        return;
-    }
-
-    // deriv_order == 2 on (s|s|s): X = 0 (A), Y = 1 (B), Z = 2 (C).
-    double gamma_arr[64], cc_arr[64];
-    std::vector<double> heap_c;
-    double *g_ptr = gamma_arr, *c_ptr = cc_arr;
-    if (kc > 64) {
-        heap_c.resize(2 * kc);
-        g_ptr = heap_c.data();
-        c_ptr = g_ptr + kc;
-    }
-    for (std::size_t ic = 0; ic < kc; ++ic) {
-        g_ptr[ic] = c.primitives[ic].exponent;
-        c_ptr[ic] = c.primitives[ic].coefficient;
-    }
-
-    double hxx[6]{}, hyy[6]{}, hxy[9]{};
-    Vec4d vhxx[6], vhyy[6], vhxy[9];
-    for (int k = 0; k < 6; ++k) {
-        vhxx[k] = Vec4d(0.0);
-        vhyy[k] = Vec4d(0.0);
-    }
-    for (int k = 0; k < 9; ++k) vhxy[k] = Vec4d(0.0);
+    const std::size_t max_triplets = ka * kb * kc_nz;
+    const bool need_deriv = (deriv_order > 0);
 
     for (std::size_t ia = 0; ia < ka; ++ia) {
         const double alpha = a.primitives[ia].exponent;
         const double ca = a.primitives[ia].coefficient;
         if (ca == 0.0) continue;
-        const double two_a = 2.0 * alpha;
+
         for (std::size_t ib = 0; ib < kb; ++ib) {
             const double beta = b.primitives[ib].exponent;
             const double cb = b.primitives[ib].coefficient;
             if (cb == 0.0) continue;
-            const double two_b = 2.0 * beta;
+
             const double p = alpha + beta;
             const double inv_p = 1.0 / p;
             const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
@@ -646,77 +310,66 @@ void compute_overlap_3c_sss(
             const double kab = exp_ab * ca * cb;
             if (kab == 0.0) continue;
 
-            const double pPx = alpha * a.center[0] + beta * b.center[0];
-            const double pPy = alpha * a.center[1] + beta * b.center[1];
-            const double pPz = alpha * a.center[2] + beta * b.center[2];
-            const double pcx = pPx * inv_p - c.center[0];
-            const double pcy = pPy * inv_p - c.center[1];
-            const double pcz = pPz * inv_p - c.center[2];
-            const double pc2 = pcx * pcx + pcy * pcy + pcz * pcz;
+            const double beta_ba[3] = {beta * ba[0], beta * ba[1], beta * ba[2]};
+            const double neg_alpha_ba[3] = {-alpha * ba[0], -alpha * ba[1], -alpha * ba[2]};
+            const double num_gc[3] = {
+                -(alpha * ca_d[0] + beta * cb_d[0]),
+                -(alpha * ca_d[1] + beta * cb_d[1]),
+                -(alpha * ca_d[2] + beta * cb_d[2]),
+            };
+            const double pc0 = num_gc[0] * inv_p;
+            const double pc1 = num_gc[1] * inv_p;
+            const double pc2_z = num_gc[2] * inv_p;
+            const double pc2 = pc0 * pc0 + pc1 * pc1 + pc2_z * pc2_z;
 
-            std::size_t ic = 0;
-            if (kc >= 4) {
-                const Vec4d vp(p), vkab(kab), vpi(kPi), v_neg_ppc2(-p * pc2);
-                const Vec4d vpPx(pPx), vpPy(pPy), vpPz(pPz);
-                const Vec4d vc0(c.center[0]), vc1(c.center[1]), vc2(c.center[2]);
-                const Vec4d va0(a.center[0]), va1(a.center[1]), va2(a.center[2]);
-                const Vec4d vb0(b.center[0]), vb1(b.center[1]), vb2(b.center[2]);
-                const Vec4d valpha(alpha), vbeta(beta), v2a(two_a), v2b(two_b), v2ab(two_a * beta);
-                for (; ic + 4 <= kc; ic += 4) {
-                    const Vec4d vg = Vec4d::loadu(g_ptr + ic);
-                    const Vec4d vc = Vec4d::loadu(c_ptr + ic);
-                    const Vec4d inv_eta = Vec4d(1.0) / (vp + vg);
-                    const Vec4d exp_pc = (pc2 == 0.0) ? Vec4d(1.0) : vec4_exp(v_neg_ppc2 * vg * inv_eta);
-                    const Vec4d pi_eta = vpi * inv_eta;
-                    const Vec4d pref = pi_eta * vec4_sqrt(pi_eta) * (vkab * vc * exp_pc);
-                    const Vec4d Gx = (vpPx + vg * vc0) * inv_eta;
-                    const Vec4d Gy = (vpPy + vg * vc1) * inv_eta;
-                    const Vec4d Gz = (vpPz + vg * vc2) * inv_eta;
+            // Since arg_pc = p * gamma / (p + gamma) * pc2 < p * pc2, when
+            // arg_ab + p * pc2 <= 40 every c-primitive survives screening and
+            // can be packed via SIMD without per-primitive branch checks.
+            if (all_colocated || (arg_ab + p * pc2 <= 40.0)) {
+                soa.ensure_room(kc_nz, max_triplets);
+                auto pack_vec = [&]<SimdReal Val>(std::size_t ic) noexcept {
+                    const Val vg = simd_loadu<Val>(c_gamma + ic);
+                    const Val vc = simd_loadu<Val>(c_coef + ic);
+                    const Val inv_eta = Val(1.0) / (Val(p) + vg);
+                    const Val exp_pc = (pc2 == 0.0)
+                                           ? Val(1.0)
+                                           : simd_exp(Val(-p * pc2) * vg * inv_eta);
+                    const Val pi_eta = Val(kPi) * inv_eta;
+                    const Val pref = pi_eta * simd_sqrt(pi_eta) * (Val(kab) * vc * exp_pc);
+                    const Val sig = Val(0.5) * inv_eta;
 
-                    const Vec4d gx0 = v2a * (Gx - va0);
-                    const Vec4d gx1 = v2a * (Gy - va1);
-                    const Vec4d gx2 = v2a * (Gz - va2);
-                    const Vec4d gy0 = v2b * (Gx - vb0);
-                    const Vec4d gy1 = v2b * (Gy - vb1);
-                    const Vec4d gy2 = v2b * (Gz - vb2);
+                    simd_storeu(soa.pref + soa.n, pref);
+                    simd_storeu(soa.sigma + soa.n, sig);
+                    for (int ax = 0; ax < 3; ++ax) {
+                        simd_storeu(soa.ga[ax] + soa.n,
+                                    simd_fmadd(vg, Val(ca_d[ax]), Val(beta_ba[ax])) * inv_eta);
+                        simd_storeu(soa.gb[ax] + soa.n,
+                                    simd_fmadd(vg, Val(cb_d[ax]), Val(neg_alpha_ba[ax])) * inv_eta);
+                        if (need_gc) {
+                            simd_storeu(soa.gc[ax] + soa.n, Val(num_gc[ax]) * inv_eta);
+                        }
+                    }
+                    if (need_deriv) {
+                        const Val two_exps[3] = {Val(2.0 * alpha), Val(2.0 * beta), Val(2.0) * vg};
+                        simd_storeu(soa.two_aX + soa.n, two_exps[X]);
+                        simd_storeu(soa.two_aY + soa.n, two_exps[Y]);
+                    }
+                    soa.n += static_cast<std::size_t>(simd_width_v<Val>);
+                };
 
-                    const Vec4d c_xx = v2a * (valpha * inv_eta - Vec4d(1.0));
-                    const Vec4d c_yy = v2b * (vbeta * inv_eta - Vec4d(1.0));
-                    const Vec4d c_xy = v2ab * inv_eta;
-
-                    vhxx[0] += pref * (gx0 * gx0 + c_xx);
-                    vhxx[1] += pref * (gx0 * gx1);
-                    vhxx[2] += pref * (gx0 * gx2);
-                    vhxx[3] += pref * (gx1 * gx1 + c_xx);
-                    vhxx[4] += pref * (gx1 * gx2);
-                    vhxx[5] += pref * (gx2 * gx2 + c_xx);
-
-                    vhyy[0] += pref * (gy0 * gy0 + c_yy);
-                    vhyy[1] += pref * (gy0 * gy1);
-                    vhyy[2] += pref * (gy0 * gy2);
-                    vhyy[3] += pref * (gy1 * gy1 + c_yy);
-                    vhyy[4] += pref * (gy1 * gy2);
-                    vhyy[5] += pref * (gy2 * gy2 + c_yy);
-
-                    vhxy[0] += pref * (gx0 * gy0 + c_xy);
-                    vhxy[1] += pref * (gx0 * gy1);
-                    vhxy[2] += pref * (gx0 * gy2);
-                    vhxy[3] += pref * (gy0 * gx1);
-                    vhxy[4] += pref * (gx1 * gy1 + c_xy);
-                    vhxy[5] += pref * (gx1 * gy2);
-                    vhxy[6] += pref * (gy0 * gx2);
-                    vhxy[7] += pref * (gy1 * gx2);
-                    vhxy[8] += pref * (gx2 * gy2 + c_xy);
-                }
+                std::size_t ic = 0;
+                for (; ic + 8 <= kc_nz; ic += 8) pack_vec.template operator()<Vec8d>(ic);
+                for (; ic + 4 <= kc_nz; ic += 4) pack_vec.template operator()<Vec4d>(ic);
+                for (; ic < kc_nz; ++ic) pack_vec.template operator()<double>(ic);
+                continue;
             }
 
-            for (; ic < kc; ++ic) {
-                const double gamma = g_ptr[ic];
-                const double cc = c_ptr[ic];
-                if (cc == 0.0) continue;
+            for (std::size_t ic = 0; ic < kc_nz; ++ic) {
+                const double gamma = c_gamma[ic];
+                const double cc = c_coef[ic];
                 const double inv_eta = 1.0 / (p + gamma);
                 const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
-                if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
+                if ((arg_ab + arg_pc) > 40.0) {
                     ensure_amps();
                     const double bnd = amp_a[ia] * amp_b[ib] * amp_c[ic] * 6.2 *
                                        (inv_eta * std::sqrt(inv_eta)) *
@@ -727,54 +380,139 @@ void compute_overlap_3c_sss(
                 const double kabc = kab * cc * exp_pc;
                 if (kabc == 0.0) continue;
 
-                const double pi_over_eta = kPi * inv_eta;
-                const double pref = pi_over_eta * std::sqrt(pi_over_eta) * kabc;
-                const double Gx = (pPx + gamma * c.center[0]) * inv_eta;
-                const double Gy = (pPy + gamma * c.center[1]) * inv_eta;
-                const double Gz = (pPz + gamma * c.center[2]) * inv_eta;
-
-                const double gx0 = two_a * (Gx - a.center[0]);
-                const double gx1 = two_a * (Gy - a.center[1]);
-                const double gx2 = two_a * (Gz - a.center[2]);
-                const double gy0 = two_b * (Gx - b.center[0]);
-                const double gy1 = two_b * (Gy - b.center[1]);
-                const double gy2 = two_b * (Gz - b.center[2]);
-
-                const double c_xx = two_a * (alpha * inv_eta - 1.0);
-                const double c_yy = two_b * (beta * inv_eta - 1.0);
-                const double c_xy = (two_a * beta) * inv_eta;
-
-                hxx[0] += pref * (gx0 * gx0 + c_xx);
-                hxx[1] += pref * (gx0 * gx1);
-                hxx[2] += pref * (gx0 * gx2);
-                hxx[3] += pref * (gx1 * gx1 + c_xx);
-                hxx[4] += pref * (gx1 * gx2);
-                hxx[5] += pref * (gx2 * gx2 + c_xx);
-
-                hyy[0] += pref * (gy0 * gy0 + c_yy);
-                hyy[1] += pref * (gy0 * gy1);
-                hyy[2] += pref * (gy0 * gy2);
-                hyy[3] += pref * (gy1 * gy1 + c_yy);
-                hyy[4] += pref * (gy1 * gy2);
-                hyy[5] += pref * (gy2 * gy2 + c_yy);
-
-                hxy[0] += pref * (gx0 * gy0 + c_xy);
-                hxy[1] += pref * (gx0 * gy1);
-                hxy[2] += pref * (gx0 * gy2);
-                hxy[3] += pref * (gy0 * gx1);
-                hxy[4] += pref * (gx1 * gy1 + c_xy);
-                hxy[5] += pref * (gx1 * gy2);
-                hxy[6] += pref * (gy0 * gx2);
-                hxy[7] += pref * (gy1 * gx2);
-                hxy[8] += pref * (gx2 * gy2 + c_xy);
+                soa.ensure_room(1, max_triplets);
+                const std::size_t t = soa.n++;
+                const double pi_eta = kPi * inv_eta;
+                soa.pref[t] = pi_eta * std::sqrt(pi_eta) * kabc;
+                soa.sigma[t] = 0.5 * inv_eta;
+                for (int ax = 0; ax < 3; ++ax) {
+                    soa.ga[ax][t] = std::fma(gamma, ca_d[ax], beta_ba[ax]) * inv_eta;
+                    soa.gb[ax][t] = std::fma(gamma, cb_d[ax], neg_alpha_ba[ax]) * inv_eta;
+                    if (need_gc) soa.gc[ax][t] = num_gc[ax] * inv_eta;
+                }
+                if (need_deriv) {
+                    const double two_exps[3] = {2.0 * alpha, 2.0 * beta, 2.0 * gamma};
+                    soa.two_aX[t] = two_exps[X];
+                    soa.two_aY[t] = two_exps[Y];
+                }
             }
         }
     }
-    for (int k = 0; k < 6; ++k) {
-        hxx[k] += hsum(vhxx[k]);
-        hyy[k] += hsum(vhyy[k]);
+
+    if (soa.n == 0) return false;
+    soa.zero_pad_tail(need_gc, need_deriv);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Register-only closed-form evaluator for (s | s | s) d0, d1, d2 over TripletSoA.
+// ---------------------------------------------------------------------------
+void compute_overlap_3c_sss(
+    int deriv_order,
+    const md_eri::Shell& a_in,
+    const md_eri::Shell& b_in,
+    const md_eri::Shell& c_in,
+    double prescale,
+    double* out)
+{
+    const md_eri::Shell* pa = &a_in;
+    const md_eri::Shell* pb = &b_in;
+    const md_eri::Shell* pc = &c_in;
+    if (deriv_order == 0) {
+        if (pa->primitives.size() > pc->primitives.size() &&
+            pa->primitives.size() >= pb->primitives.size()) {
+            std::swap(pa, pc);
+        } else if (pb->primitives.size() > pc->primitives.size()) {
+            std::swap(pb, pc);
+        }
     }
-    for (int k = 0; k < 9; ++k) hxy[k] += hsum(vhxy[k]);
+
+    TripletSoA soa;
+    if (!collect_screened_triplets_3c(*pa, *pb, *pc, deriv_order, 0, 1, false, soa)) {
+        std::fill_n(out, overlap_3c_set_count(deriv_order), 0.0);
+        return;
+    }
+
+    const std::size_t n = soa.n;
+    const std::size_t n_pad8 = (n + 7u) & ~std::size_t(7u);
+
+    if (deriv_order == 0) {
+        Vec8d vsum(0.0);
+        for (std::size_t t = 0; t < n_pad8; t += 8) {
+            vsum += Vec8d::load(soa.pref + t);
+        }
+        out[0] = prescale * hsum(vsum);
+        return;
+    }
+
+    if (deriv_order == 1) {
+        Vec8d vdA[3] = {Vec8d(0.0), Vec8d(0.0), Vec8d(0.0)};
+        Vec8d vdB[3] = {Vec8d(0.0), Vec8d(0.0), Vec8d(0.0)};
+        for (std::size_t t = 0; t < n_pad8; t += 8) {
+            const Vec8d p2a = Vec8d::load(soa.pref + t) * Vec8d::load(soa.two_aX + t);
+            const Vec8d p2b = Vec8d::load(soa.pref + t) * Vec8d::load(soa.two_aY + t);
+            for (int ax = 0; ax < 3; ++ax) {
+                vdA[ax] = simd_fmadd(p2a, Vec8d::load(soa.ga[ax] + t), vdA[ax]);
+                vdB[ax] = simd_fmadd(p2b, Vec8d::load(soa.gb[ax] + t), vdB[ax]);
+            }
+        }
+        for (int ax = 0; ax < 3; ++ax) {
+            out[ax] = prescale * hsum(vdA[ax]);
+            out[3 + ax] = prescale * hsum(vdB[ax]);
+            out[6 + ax] = -(out[ax] + out[3 + ax]);
+        }
+        return;
+    }
+
+    // deriv_order == 2 on (s|s|s): X = 0 (A), Y = 1 (B), Z = 2 (C).
+    Vec8d vhxx[6], vhyy[6], vhxy[9];
+    for (int k = 0; k < 6; ++k) {
+        vhxx[k] = Vec8d(0.0);
+        vhyy[k] = Vec8d(0.0);
+    }
+    for (int k = 0; k < 9; ++k) vhxy[k] = Vec8d(0.0);
+
+    for (std::size_t t = 0; t < n_pad8; t += 8) {
+        const Vec8d pref = Vec8d::load(soa.pref + t);
+        const Vec8d sig  = Vec8d::load(soa.sigma + t);
+        const Vec8d v2a  = Vec8d::load(soa.two_aX + t);
+        const Vec8d v2b  = Vec8d::load(soa.two_aY + t);
+
+        const Vec8d gx0 = v2a * Vec8d::load(soa.ga[0] + t);
+        const Vec8d gx1 = v2a * Vec8d::load(soa.ga[1] + t);
+        const Vec8d gx2 = v2a * Vec8d::load(soa.ga[2] + t);
+        const Vec8d gy0 = v2b * Vec8d::load(soa.gb[0] + t);
+        const Vec8d gy1 = v2b * Vec8d::load(soa.gb[1] + t);
+        const Vec8d gy2 = v2b * Vec8d::load(soa.gb[2] + t);
+
+        const Vec8d c_xx = v2a * simd_fmsub(v2a, sig, Vec8d(1.0));
+        const Vec8d c_yy = v2b * simd_fmsub(v2b, sig, Vec8d(1.0));
+        const Vec8d c_xy = (v2a * v2b) * sig;
+
+        vhxx[0] = simd_fmadd(pref, simd_fmadd(gx0, gx0, c_xx), vhxx[0]);
+        vhxx[1] = simd_fmadd(pref, gx0 * gx1, vhxx[1]);
+        vhxx[2] = simd_fmadd(pref, gx0 * gx2, vhxx[2]);
+        vhxx[3] = simd_fmadd(pref, simd_fmadd(gx1, gx1, c_xx), vhxx[3]);
+        vhxx[4] = simd_fmadd(pref, gx1 * gx2, vhxx[4]);
+        vhxx[5] = simd_fmadd(pref, simd_fmadd(gx2, gx2, c_xx), vhxx[5]);
+
+        vhyy[0] = simd_fmadd(pref, simd_fmadd(gy0, gy0, c_yy), vhyy[0]);
+        vhyy[1] = simd_fmadd(pref, gy0 * gy1, vhyy[1]);
+        vhyy[2] = simd_fmadd(pref, gy0 * gy2, vhyy[2]);
+        vhyy[3] = simd_fmadd(pref, simd_fmadd(gy1, gy1, c_yy), vhyy[3]);
+        vhyy[4] = simd_fmadd(pref, gy1 * gy2, vhyy[4]);
+        vhyy[5] = simd_fmadd(pref, simd_fmadd(gy2, gy2, c_yy), vhyy[5]);
+
+        vhxy[0] = simd_fmadd(pref, simd_fmadd(gx0, gy0, c_xy), vhxy[0]);
+        vhxy[1] = simd_fmadd(pref, gx0 * gy1, vhxy[1]);
+        vhxy[2] = simd_fmadd(pref, gx0 * gy2, vhxy[2]);
+        vhxy[3] = simd_fmadd(pref, gy0 * gx1, vhxy[3]);
+        vhxy[4] = simd_fmadd(pref, simd_fmadd(gx1, gy1, c_xy), vhxy[4]);
+        vhxy[5] = simd_fmadd(pref, gx1 * gy2, vhxy[5]);
+        vhxy[6] = simd_fmadd(pref, gy0 * gx2, vhxy[6]);
+        vhxy[7] = simd_fmadd(pref, gy1 * gx2, vhxy[7]);
+        vhxy[8] = simd_fmadd(pref, simd_fmadd(gx2, gy2, c_xy), vhxy[8]);
+    }
 
     auto hslot = [&](int P, int Q) -> double& {
         if (P > Q) std::swap(P, Q);
@@ -783,11 +521,11 @@ void compute_overlap_3c_sss(
     int kxx = 0, kyy = 0, kxy = 0;
     for (int i = 0; i < 3; ++i) {
         for (int j = i; j < 3; ++j) {
-            hslot(i, j) = prescale * hxx[kxx++];
-            hslot(3 + i, 3 + j) = prescale * hyy[kyy++];
+            hslot(i, j) = prescale * hsum(vhxx[kxx++]);
+            hslot(3 + i, 3 + j) = prescale * hsum(vhyy[kyy++]);
         }
         for (int j = 0; j < 3; ++j) {
-            hslot(i, 3 + j) = prescale * hxy[kxy++];
+            hslot(i, 3 + j) = prescale * hsum(vhxy[kxy++]);
         }
     }
     for (int ctr = 0; ctr < 2; ++ctr) {
@@ -804,1102 +542,397 @@ void compute_overlap_3c_sss(
     }
 }
 
-// Specialized 2D Obara-Saika + Vec4d c-primitive evaluator for <u | v | s> (s.l == 0, lu <= 4, lv <= 4).
-PHMD_NOINLINE bool compute_overlap_3c_uvs_xl_d0(
-    const md_eri::Shell& u,
-    const md_eri::Shell& v,
-    const md_eri::Shell& s_sh,
-    std::size_t block,
-    double* __restrict__ dst)
+// ---------------------------------------------------------------------------
+// Unified SIMD 1D Obara-Saika recurrence and 1D derivative operators.
+// Automatically skips the j loop when jmax == 0 and the k loop when kmax == 0.
+// ---------------------------------------------------------------------------
+template <SimdReal Val>
+inline void compute_overlap_3c_1d_flat(
+    int imax, int jmax, int kmax,
+    Val seed, Val sigma, Val ga, Val gb, Val gc,
+    Val* __restrict__ s) noexcept
 {
-    const int lu = u.l;
-    const int lv = v.l;
-    const int n1d = (lu + 1) * (lv + 1);
-
-    const double uvx = u.center[0] - v.center[0];
-    const double uvy = u.center[1] - v.center[1];
-    const double uvz = u.center[2] - v.center[2];
-    const double uv2 = uvx * uvx + uvy * uvy + uvz * uvz;
-    const double vsx = v.center[0] - s_sh.center[0];
-    const double vsy = v.center[1] - s_sh.center[1];
-    const double vsz = v.center[2] - s_sh.center[2];
-    const bool all_colocated = (uv2 == 0.0) && (vsx * vsx + vsy * vsy + vsz * vsz == 0.0);
-
-    const std::size_t ku = u.primitives.size();
-    const std::size_t kv = v.primitives.size();
-    const std::size_t ks = s_sh.primitives.size();
-    if (ku == 0 || kv == 0 || ks == 0) return false;
-
-    alignas(32) double stack_gs[68];
-    alignas(32) double stack_cs[68];
-    std::vector<double> heap_s;
-    double* g_ptr = stack_gs;
-    double* c_ptr = stack_cs;
-    const std::size_t ks_alloc = (ks + 3u) & ~std::size_t(3u);
-    if (ks_alloc > 64u) {
-        heap_s.resize(2 * ks_alloc);
-        g_ptr = heap_s.data();
-        c_ptr = g_ptr + ks_alloc;
+    const int sj = kmax + 1;
+    const int si = (jmax + 1) * sj;
+    s[0] = seed;
+    for (int i = 0; i < imax; ++i) {
+        Val v = ga * s[i * si];
+        if (i > 0) v = simd_fmadd(sigma * Val(static_cast<double>(i)), s[(i - 1) * si], v);
+        s[(i + 1) * si] = v;
     }
-    std::size_t ks_nz = 0;
-    for (std::size_t ic = 0; ic < ks; ++ic) {
-        const double cc = s_sh.primitives[ic].coefficient;
-        if (cc == 0.0) continue;
-        g_ptr[ks_nz] = s_sh.primitives[ic].exponent;
-        c_ptr[ks_nz] = cc;
-        ++ks_nz;
-    }
-    if (ks_nz == 0) return false;
-    const std::size_t ks_pad = (ks_nz + 3u) & ~std::size_t(3u);
-    for (std::size_t ic = ks_nz; ic < ks_pad; ++ic) {
-        g_ptr[ic] = g_ptr[0];
-        c_ptr[ic] = 0.0;
-    }
-
-    double stack_amp[64];
-    std::vector<double> heap_amp;
-    double *amp_u = nullptr, *amp_v = nullptr;
-    double max_amp_s_scaled = 0.0;
-    bool amps_ready = false;
-    auto ensure_amps = [&]() noexcept {
-        if (amps_ready) return;
-        amps_ready = true;
-        const std::size_t tot = ku + kv;
-        double* base = stack_amp;
-        if (tot > 64) {
-            heap_amp.resize(tot);
-            base = heap_amp.data();
-        }
-        amp_u = base;
-        amp_v = base + ku;
-        for (std::size_t i = 0; i < ku; ++i) {
-            amp_u[i] = prim_amp_bound(u.primitives[i].coefficient, u.primitives[i].exponent, lu, 0);
-        }
-        for (std::size_t i = 0; i < kv; ++i) {
-            amp_v[i] = prim_amp_bound(v.primitives[i].coefficient, v.primitives[i].exponent, lv, 0);
-        }
-        double max_s = 0.0;
-        for (std::size_t i = 0; i < ks_nz; ++i) max_s = std::max(max_s, std::abs(c_ptr[i]));
-        max_amp_s_scaled = max_s * static_cast<double>(ks_nz) * 6.2;
-    };
-
-    std::vector<TripletAxisIdx> fallback_idx;
-    const TripletAxisIdx* idx_map = build_or_get_triplet_idx(lu, lv, 0, fallback_idx);
-
-    if (ks_nz >= 2 && lu <= 4 && lv <= 4) {
-        // Vec4d vectorization across 4 s-primitives simultaneously (block <= 15*15 = 225).
-        Vec4d vacc[225];
-        bool any_prim = false;
-        const Vec4d vpi(kPi);
-        const Vec4d one(1.0);
-        const Vec4d vs0(s_sh.center[0]), vs1(s_sh.center[1]), vs2(s_sh.center[2]);
-        const Vec4d vu0(u.center[0]), vu1(u.center[1]), vu2(u.center[2]);
-        const Vec4d vv0(v.center[0]), vv1(v.center[1]), vv2(v.center[2]);
-
-        for (std::size_t iu = 0; iu < ku; ++iu) {
-            const double alpha = u.primitives[iu].exponent;
-            const double cu = u.primitives[iu].coefficient;
-            if (cu == 0.0) continue;
-            for (std::size_t iv = 0; iv < kv; ++iv) {
-                const double beta = v.primitives[iv].exponent;
-                const double cv = v.primitives[iv].coefficient;
-                if (cv == 0.0) continue;
-                const double p = alpha + beta;
-                const double inv_p = 1.0 / p;
-                const double arg_uv = (uv2 == 0.0) ? 0.0 : (alpha * beta * inv_p * uv2);
-                if (!all_colocated && arg_uv > 40.0) {
-                    ensure_amps();
-                    const double bnd = amp_u[iu] * amp_v[iv] * max_amp_s_scaled *
-                                       (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_uv);
-                    if (bnd < 1.0e-19) continue;
-                }
-                const double exp_uv = (uv2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_uv);
-                const double kuv = exp_uv * cu * cv;
-                if (kuv == 0.0) continue;
-
-                const double pPx = alpha * u.center[0] + beta * v.center[0];
-                const double pPy = alpha * u.center[1] + beta * v.center[1];
-                const double pPz = alpha * u.center[2] + beta * v.center[2];
-                const double psx = pPx * inv_p - s_sh.center[0];
-                const double psy = pPy * inv_p - s_sh.center[1];
-                const double psz = pPz * inv_p - s_sh.center[2];
-                const double ps2 = psx * psx + psy * psy + psz * psz;
-
-                const Vec4d vp(p), vkuv(kuv), v_neg_pps2(-p * ps2);
-                const Vec4d vpPx(pPx), vpPy(pPy), vpPz(pPz);
-
-                for (std::size_t ic = 0; ic < ks_pad; ic += 4) {
-                    const Vec4d vg = Vec4d::loadu(g_ptr + ic);
-                    const Vec4d vc = Vec4d::loadu(c_ptr + ic);
-                    const Vec4d inv_eta = one / (vp + vg);
-                    const Vec4d exp_ps = (ps2 == 0.0) ? one : vec4_exp(v_neg_pps2 * vg * inv_eta);
-                    const Vec4d pi_eta = vpi * inv_eta;
-                    const Vec4d pref = pi_eta * vec4_sqrt(pi_eta) * (vkuv * vc * exp_ps);
-                    const Vec4d sigma = Vec4d(0.5) * inv_eta;
-
-                    const Vec4d Gx = (vpPx + vg * vs0) * inv_eta;
-                    const Vec4d Gy = (vpPy + vg * vs1) * inv_eta;
-                    const Vec4d Gz = (vpPz + vg * vs2) * inv_eta;
-
-                    Vec4d sx[25], sy[25], sz[25];
-                    compute_overlap_2c_1d_flat(lu, lv, pref, sigma, Gx - vu0, Gx - vv0, sx);
-                    compute_overlap_2c_1d_flat(lu, lv, one,  sigma, Gy - vu1, Gy - vv1, sy);
-                    compute_overlap_2c_1d_flat(lu, lv, one,  sigma, Gz - vu2, Gz - vv2, sz);
-
-                    if (!any_prim) {
-                        for (std::size_t e = 0; e < block; ++e) {
-                            const auto& m = idx_map[e];
-                            vacc[e] = sx[m.ix] * sy[m.iy] * sz[m.iz];
-                        }
-                        any_prim = true;
-                    } else {
-                        for (std::size_t e = 0; e < block; ++e) {
-                            const auto& m = idx_map[e];
-                            vacc[e] = vec4_fmadd(sx[m.ix] * sy[m.iy], sz[m.iz], vacc[e]);
-                        }
-                    }
-                }
+    if (jmax > 0) {
+        for (int i = 0; i <= imax; ++i) {
+            Val* si_cur = s + i * si;
+            const Val* si_prev = si_cur - si;
+            const Val fi = sigma * Val(static_cast<double>(i));
+            for (int j = 0; j < jmax; ++j) {
+                Val v = gb * si_cur[j * sj];
+                if (i > 0) v = simd_fmadd(fi, si_prev[j * sj], v);
+                if (j > 0) v = simd_fmadd(sigma * Val(static_cast<double>(j)), si_cur[(j - 1) * sj], v);
+                si_cur[(j + 1) * sj] = v;
             }
         }
-        if (!any_prim) return false;
-        for (std::size_t e = 0; e < block; ++e) dst[e] = hsum(vacc[e]);
-        return true;
     }
-
-    // Scalar 2D Obara-Saika fast path (ks_nz == 1 or lu/lv > 4).
-    double s2d[3][64];
-    bool first_prim = true;
-    for (std::size_t iu = 0; iu < ku; ++iu) {
-        const double alpha = u.primitives[iu].exponent;
-        const double cu = u.primitives[iu].coefficient;
-        if (cu == 0.0) continue;
-        for (std::size_t iv = 0; iv < kv; ++iv) {
-            const double beta = v.primitives[iv].exponent;
-            const double cv = v.primitives[iv].coefficient;
-            if (cv == 0.0) continue;
-            const double p = alpha + beta;
-            const double inv_p = 1.0 / p;
-            const double arg_uv = (uv2 == 0.0) ? 0.0 : (alpha * beta * inv_p * uv2);
-            if (!all_colocated && arg_uv > 40.0) {
-                ensure_amps();
-                const double bnd = amp_u[iu] * amp_v[iv] * max_amp_s_scaled *
-                                   (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_uv);
-                if (bnd < 1.0e-19) continue;
-            }
-            const double exp_uv = (uv2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_uv);
-            const double kuv = exp_uv * cu * cv;
-            if (kuv == 0.0) continue;
-
-            const double pPx = alpha * u.center[0] + beta * v.center[0];
-            const double pPy = alpha * u.center[1] + beta * v.center[1];
-            const double pPz = alpha * u.center[2] + beta * v.center[2];
-            const double psx = pPx * inv_p - s_sh.center[0];
-            const double psy = pPy * inv_p - s_sh.center[1];
-            const double psz = pPz * inv_p - s_sh.center[2];
-            const double ps2 = psx * psx + psy * psy + psz * psz;
-
-            for (std::size_t ic = 0; ic < ks_nz; ++ic) {
-                const double gamma = g_ptr[ic];
-                const double cc = c_ptr[ic];
-                const double inv_eta = 1.0 / (p + gamma);
-                const double arg_ps = (ps2 == 0.0) ? 0.0 : (p * gamma * inv_eta * ps2);
-                if (!all_colocated && (arg_uv + arg_ps) > 40.0) {
-                    ensure_amps();
-                    const double bnd = amp_u[iu] * amp_v[iv] * std::abs(cc) * 6.2 *
-                                       (inv_eta * std::sqrt(inv_eta)) *
-                                       fast_exp_scalar(-0.9375 * (arg_uv + arg_ps));
-                    if (bnd < 1.0e-19) continue;
-                }
-                const double exp_ps = (ps2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_ps);
-                const double kuvs = kuv * cc * exp_ps;
-                if (kuvs == 0.0) continue;
-
-                const double pi_over_eta = kPi * inv_eta;
-                const double pref = pi_over_eta * std::sqrt(pi_over_eta) * kuvs;
-                const double sigma = 0.5 * inv_eta;
-                const double G0 = (pPx + gamma * s_sh.center[0]) * inv_eta;
-                const double G1 = (pPy + gamma * s_sh.center[1]) * inv_eta;
-                const double G2 = (pPz + gamma * s_sh.center[2]) * inv_eta;
-
-                compute_overlap_2c_1d_flat(lu, lv, pref, sigma, G0 - u.center[0], G0 - v.center[0], s2d[0]);
-                compute_overlap_2c_1d_flat(lu, lv, 1.0,  sigma, G1 - u.center[1], G1 - v.center[1], s2d[1]);
-                compute_overlap_2c_1d_flat(lu, lv, 1.0,  sigma, G2 - u.center[2], G2 - v.center[2], s2d[2]);
-                (void)n1d;
-
-                const double* __restrict__ s0 = s2d[0];
-                const double* __restrict__ s1 = s2d[1];
-                const double* __restrict__ s2 = s2d[2];
-                std::size_t e = 0;
-                if (first_prim) {
-                    for (; e + 4 <= block; e += 4) {
-                        const auto& m0 = idx_map[e + 0];
-                        const auto& m1 = idx_map[e + 1];
-                        const auto& m2 = idx_map[e + 2];
-                        const auto& m3 = idx_map[e + 3];
-                        const Vec4d sx = Vec4d::make(s0[m0.ix], s0[m1.ix], s0[m2.ix], s0[m3.ix]);
-                        const Vec4d sy = Vec4d::make(s1[m0.iy], s1[m1.iy], s1[m2.iy], s1[m3.iy]);
-                        const Vec4d sz = Vec4d::make(s2[m0.iz], s2[m1.iz], s2[m2.iz], s2[m3.iz]);
-                        (sx * sy * sz).storeu(dst + e);
-                    }
-                    for (; e < block; ++e) {
-                        const auto& m = idx_map[e];
-                        dst[e] = s0[m.ix] * s1[m.iy] * s2[m.iz];
-                    }
-                    first_prim = false;
-                } else {
-                    for (; e + 4 <= block; e += 4) {
-                        const auto& m0 = idx_map[e + 0];
-                        const auto& m1 = idx_map[e + 1];
-                        const auto& m2 = idx_map[e + 2];
-                        const auto& m3 = idx_map[e + 3];
-                        const Vec4d sx = Vec4d::make(s0[m0.ix], s0[m1.ix], s0[m2.ix], s0[m3.ix]);
-                        const Vec4d sy = Vec4d::make(s1[m0.iy], s1[m1.iy], s1[m2.iy], s1[m3.iy]);
-                        const Vec4d sz = Vec4d::make(s2[m0.iz], s2[m1.iz], s2[m2.iz], s2[m3.iz]);
-                        (Vec4d::loadu(dst + e) + sx * sy * sz).storeu(dst + e);
-                    }
-                    for (; e < block; ++e) {
-                        const auto& m = idx_map[e];
-                        dst[e] += s0[m.ix] * s1[m.iy] * s2[m.iz];
-                    }
+    if (kmax > 0) {
+        for (int i = 0; i <= imax; ++i) {
+            Val* si_cur = s + i * si;
+            const Val* si_prev = si_cur - si;
+            const Val fi = sigma * Val(static_cast<double>(i));
+            for (int j = 0; j <= jmax; ++j) {
+                Val* sij_cur = si_cur + j * sj;
+                const Val* sij_iprev = si_prev + j * sj;
+                const Val* sij_jprev = sij_cur - sj;
+                const Val fj = sigma * Val(static_cast<double>(j));
+                for (int k = 0; k < kmax; ++k) {
+                    Val v = gc * sij_cur[k];
+                    if (i > 0) v = simd_fmadd(fi, sij_iprev[k], v);
+                    if (j > 0) v = simd_fmadd(fj, sij_jprev[k], v);
+                    if (k > 0) v = simd_fmadd(sigma * Val(static_cast<double>(k)), sij_cur[k - 1], v);
+                    sij_cur[k + 1] = v;
                 }
             }
         }
     }
-    return !first_prim;
 }
 
-// Evaluates ONLY the active derivative sets (1 for d0, 6 for d1, 21 for d2)
-// in global x^l-normalized Cartesian space into `active_dst` [n_active * cart_block].
-// Returns false if zero primitive triplets survived screening (caller fills `out` with 0).
-PHMD_NOINLINE bool compute_overlap_3c_active_xl_d0(
-    const md_eri::Shell& a,
-    const md_eri::Shell& b,
-    const md_eri::Shell& c,
-    std::size_t block,
-    double* __restrict__ dst)
+template <SimdReal Val>
+inline Val d1_1d(const Val* __restrict__ s_base, int step, int idx, Val two_a) noexcept
 {
-    const int la = a.l, lb = b.l, lc = c.l;
-    if (la == 0 || lb == 0 || lc == 0) {
-        if (la > 0 && lb == 0 && lc == 0) {
-            return (c.primitives.size() >= b.primitives.size())
-                       ? compute_overlap_3c_uvs_xl_d0(a, b, c, block, dst)
-                       : compute_overlap_3c_uvs_xl_d0(a, c, b, block, dst);
-        }
-        if (la == 0 && lb > 0 && lc == 0) {
-            return (c.primitives.size() >= a.primitives.size())
-                       ? compute_overlap_3c_uvs_xl_d0(b, a, c, block, dst)
-                       : compute_overlap_3c_uvs_xl_d0(b, c, a, block, dst);
-        }
-        if (la == 0 && lb == 0 && lc > 0) {
-            return (b.primitives.size() >= a.primitives.size())
-                       ? compute_overlap_3c_uvs_xl_d0(c, a, b, block, dst)
-                       : compute_overlap_3c_uvs_xl_d0(c, b, a, block, dst);
-        }
-        if (lc == 0) return compute_overlap_3c_uvs_xl_d0(a, b, c, block, dst);
-        if (la == 0) return compute_overlap_3c_uvs_xl_d0(b, c, a, block, dst);
-        return compute_overlap_3c_uvs_xl_d0(a, c, b, block, dst);
+    Val v = two_a * s_base[step];
+    if (idx > 0) v = simd_fnmadd(Val(static_cast<double>(idx)), s_base[-step], v);
+    return v;
+}
+
+template <SimdReal Val>
+inline Val d2_same_1d(
+    const Val* __restrict__ s_base, int step, int idx, Val two_a, Val four_a2) noexcept
+{
+    Val v = simd_fnmadd(two_a * Val(static_cast<double>(2 * idx + 1)), s_base[0],
+                        four_a2 * s_base[2 * step]);
+    if (idx >= 2) {
+        v = simd_fmadd(Val(static_cast<double>(idx * (idx - 1))), s_base[-2 * step], v);
     }
+    return v;
+}
+
+template <SimdReal Val>
+inline Val d2_cross_1d(
+    const Val* __restrict__ s_base,
+    int step1, int idx1, Val two_a1,
+    int step2, int idx2, Val two_a2,
+    Val four_a12) noexcept
+{
+    Val v = four_a12 * s_base[step1 + step2];
+    if (idx2 > 0) v = simd_fnmadd(two_a1 * Val(static_cast<double>(idx2)), s_base[step1 - step2], v);
+    if (idx1 > 0) v = simd_fnmadd(two_a2 * Val(static_cast<double>(idx1)), s_base[-step1 + step2], v);
+    if (idx1 > 0 && idx2 > 0) {
+        v = simd_fmadd(Val(static_cast<double>(idx1 * idx2)), s_base[-step1 - step2], v);
+    }
+    return v;
+}
+
+// 4-way horizontal SIMD stream reducer writing directly into output blocks.
+template <SimdReal Val, bool First>
+struct StreamReducer {
+    double* __restrict__ dst = nullptr;
+    Val buf[4];
+    int count = 0;
+
+    inline void push(Val v) noexcept
+    {
+        if constexpr (std::is_same_v<Val, double>) {
+            if constexpr (First) *dst = v;
+            else *dst += v;
+            ++dst;
+        } else {
+            buf[count++] = v;
+            if (count == 4) {
+                Vec4d sum;
+                if constexpr (std::is_same_v<Val, Vec8d>) {
+                    sum = hsum4(buf[0].lo() + buf[0].hi(),
+                                buf[1].lo() + buf[1].hi(),
+                                buf[2].lo() + buf[2].hi(),
+                                buf[3].lo() + buf[3].hi());
+                } else {
+                    sum = hsum4(buf[0], buf[1], buf[2], buf[3]);
+                }
+                if constexpr (First) sum.storeu(dst);
+                else (Vec4d::loadu(dst) + sum).storeu(dst);
+                dst += 4;
+                count = 0;
+            }
+        }
+    }
+
+    inline void flush() noexcept
+    {
+        if constexpr (!std::is_same_v<Val, double>) {
+            for (int i = 0; i < count; ++i) {
+                const double s = hsum(buf[i]);
+                if constexpr (First) dst[i] = s;
+                else dst[i] += s;
+            }
+            dst += count;
+            count = 0;
+        }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Single unified SIMD primitive-triplet batch kernel for d0, d1, and d2.
+// ---------------------------------------------------------------------------
+template <int DerivOrder, SimdReal Val, bool First>
+PHMD_NOINLINE void eval_overlap_3c_batch(
+    int la, int lb, int lc,
+    int X, int Y, int Z,
+    const TripletSoA& soa,
+    std::size_t t,
+    double* const* out_ptrs)
+{
+    static_assert(DerivOrder == 0 || DerivOrder == 1 || DerivOrder == 2);
+    constexpr int kActiveSets = (DerivOrder == 0) ? 1 : ((DerivOrder == 1) ? 6 : 21);
+    constexpr int kTablesPerAxis = (DerivOrder == 0) ? 1 : ((DerivOrder == 1) ? 3 : 6);
+
+    const int imax = la + (DerivOrder > 0 && Z != 0 ? DerivOrder : 0);
+    const int jmax = lb + (DerivOrder > 0 && Z != 1 ? DerivOrder : 0);
+    const int kmax = lc + (DerivOrder > 0 && Z != 2 ? DerivOrder : 0);
+
     const int dj = lc + 1;
     const int di = (lb + 1) * dj;
-    const int n1d = (la + 1) * di;
+    const int n_base_1d = (la + 1) * di;
 
-    const double abx = a.center[0] - b.center[0];
-    const double aby = a.center[1] - b.center[1];
-    const double abz = a.center[2] - b.center[2];
-    const double ab2 = abx * abx + aby * aby + abz * abz;
-    const double bcx = b.center[0] - c.center[0];
-    const double bcy = b.center[1] - c.center[1];
-    const double bcz = b.center[2] - c.center[2];
-    const bool all_colocated = (ab2 == 0.0) && (bcx * bcx + bcy * bcy + bcz * bcz == 0.0);
+    const Val pref  = simd_load<Val>(soa.pref + t);
+    const Val sigma = simd_load<Val>(soa.sigma + t);
 
-    const std::size_t ka = a.primitives.size();
-    const std::size_t kb = b.primitives.size();
-    const std::size_t kc = c.primitives.size();
+    // For d0, `sb[ax]` holds `s_raw` directly (size n_base_1d <= 512).
+    // For d1/d2, `s_raw` is computed per axis and sliced into compact `n_base_1d` tables.
+    Val inline_tables[3 * kTablesPerAxis * kInlineBase1D];
+    Val* tables_base = inline_tables;
+    if (n_base_1d > kInlineBase1D) [[unlikely]] {
+        auto& scr = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>();
+        const std::size_t need_bytes =
+            static_cast<std::size_t>(3 * kTablesPerAxis * n_base_1d) * sizeof(Val);
+        const std::size_t need_vec8 = (need_bytes + sizeof(Vec8d) - 1u) / sizeof(Vec8d);
+        if (scr.large_1d_vec.size() < need_vec8) scr.large_1d_vec.resize(need_vec8);
+        tables_base = reinterpret_cast<Val*>(scr.large_1d_vec.data());
+    }
 
-    double stack_amp[64];
-    std::vector<double> heap_amp;
-    double *amp_a = nullptr, *amp_b = nullptr, *amp_c = nullptr;
-    double max_amp_c_scaled = 0.0;
-    bool amps_ready = false;
-    auto ensure_amps = [&]() noexcept {
-        if (amps_ready) return;
-        amps_ready = true;
-        const std::size_t tot = ka + kb + kc;
-        double* base = stack_amp;
-        if (tot > 64) {
-            heap_amp.resize(tot);
-            base = heap_amp.data();
-        }
-        amp_a = base;
-        amp_b = base + ka;
-        amp_c = base + ka + kb;
-        for (std::size_t i = 0; i < ka; ++i) {
-            amp_a[i] = prim_amp_bound(a.primitives[i].coefficient, a.primitives[i].exponent, la, 0);
-        }
-        for (std::size_t i = 0; i < kb; ++i) {
-            amp_b[i] = prim_amp_bound(b.primitives[i].coefficient, b.primitives[i].exponent, lb, 0);
-        }
-        double max_c = 0.0;
-        for (std::size_t i = 0; i < kc; ++i) {
-            amp_c[i] = prim_amp_bound(c.primitives[i].coefficient, c.primitives[i].exponent, lc, 0);
-            max_c = std::max(max_c, amp_c[i]);
-        }
-        max_amp_c_scaled = max_c * static_cast<double>(kc) * 6.2;
+    auto table_ptr = [&](int tbl, int ax) noexcept -> Val* {
+        return tables_base + (tbl * 3 + ax) * n_base_1d;
     };
 
-    std::vector<TripletAxisIdx> fallback_idx;
-    const TripletAxisIdx* idx_map = nullptr;
+    Val* sb[3] = {table_ptr(0, 0), table_ptr(0, 1), table_ptr(0, 2)};
+    Val *d1x[3]{}, *d1y[3]{}, *d2xx[3]{}, *d2yy[3]{}, *d2xy[3]{};
+    if constexpr (DerivOrder >= 1) {
+        for (int ax = 0; ax < 3; ++ax) {
+            d1x[ax] = table_ptr(1, ax);
+            d1y[ax] = table_ptr(2, ax);
+        }
+    }
+    if constexpr (DerivOrder == 2) {
+        for (int ax = 0; ax < 3; ++ax) {
+            d2xx[ax] = table_ptr(3, ax);
+            d2yy[ax] = table_ptr(4, ax);
+            d2xy[ax] = table_ptr(5, ax);
+        }
+    }
 
-    double s[3][kMaxFlat1D];
-    bool first_prim = true;
+    if constexpr (DerivOrder == 0) {
+        for (int ax = 0; ax < 3; ++ax) {
+            const Val seed = (ax == 0) ? pref : Val(1.0);
+            const Val ga = simd_load<Val>(soa.ga[ax] + t);
+            const Val gb = simd_load<Val>(soa.gb[ax] + t);
+            const Val gc = (kmax > 0) ? simd_load<Val>(soa.gc[ax] + t) : Val(0.0);
+            compute_overlap_3c_1d_flat(imax, jmax, kmax, seed, sigma, ga, gb, gc, sb[ax]);
+        }
+    } else {
+        const int sj_raw = kmax + 1;
+        const int si_raw = (jmax + 1) * sj_raw;
+        const int steps[3] = {si_raw, sj_raw, 1};
+        const int stepX = steps[X];
+        const int stepY = steps[Y];
+        const Val two_aX = simd_load<Val>(soa.two_aX + t);
+        const Val two_aY = simd_load<Val>(soa.two_aY + t);
+        Val four_aX2{}, four_aY2{}, four_aXY{};
+        if constexpr (DerivOrder == 2) {
+            four_aX2 = two_aX * two_aX;
+            four_aY2 = two_aY * two_aY;
+            four_aXY = two_aX * two_aY;
+        }
 
-    for (std::size_t ia = 0; ia < ka; ++ia) {
-        const double alpha = a.primitives[ia].exponent;
-        const double ca = a.primitives[ia].coefficient;
-        if (ca == 0.0) continue;
-        for (std::size_t ib = 0; ib < kb; ++ib) {
-            const double beta = b.primitives[ib].exponent;
-            const double cb = b.primitives[ib].coefficient;
-            if (cb == 0.0) continue;
-            const double p = alpha + beta;
-            const double inv_p = 1.0 / p;
-            const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
-            if (!all_colocated && arg_ab > 40.0) {
-                ensure_amps();
-                const double bnd = amp_a[ia] * amp_b[ib] * max_amp_c_scaled *
-                                   (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_ab);
-                if (bnd < 1.0e-19) continue;
-            }
-            const double exp_ab = (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_ab);
-            const double kab = exp_ab * ca * cb;
-            if (kab == 0.0) continue;
+        Val s_raw[kMaxFlat1D];
+        for (int ax = 0; ax < 3; ++ax) {
+            const Val seed = (ax == 0) ? pref : Val(1.0);
+            const Val ga = simd_load<Val>(soa.ga[ax] + t);
+            const Val gb = simd_load<Val>(soa.gb[ax] + t);
+            const Val gc = (kmax > 0) ? simd_load<Val>(soa.gc[ax] + t) : Val(0.0);
+            compute_overlap_3c_1d_flat(imax, jmax, kmax, seed, sigma, ga, gb, gc, s_raw);
 
-            const double pPx = alpha * a.center[0] + beta * b.center[0];
-            const double pPy = alpha * a.center[1] + beta * b.center[1];
-            const double pPz = alpha * a.center[2] + beta * b.center[2];
-            const double pcx = pPx * inv_p - c.center[0];
-            const double pcy = pPy * inv_p - c.center[1];
-            const double pcz = pPz * inv_p - c.center[2];
-            const double pc2 = pcx * pcx + pcy * pcy + pcz * pcz;
-
-            for (std::size_t ic = 0; ic < kc; ++ic) {
-                const double gamma = c.primitives[ic].exponent;
-                const double cc = c.primitives[ic].coefficient;
-                if (cc == 0.0) continue;
-                const double inv_eta = 1.0 / (p + gamma);
-                const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
-                if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
-                    ensure_amps();
-                    const double bnd = amp_a[ia] * amp_b[ib] * amp_c[ic] * 6.2 *
-                                       (inv_eta * std::sqrt(inv_eta)) *
-                                       fast_exp_scalar(-0.9375 * (arg_ab + arg_pc));
-                    if (bnd < 1.0e-19) continue;
-                }
-                const double exp_pc = (pc2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_pc);
-                const double kabc = kab * cc * exp_pc;
-                if (kabc == 0.0) continue;
-
-                const double pi_over_eta = kPi * inv_eta;
-                const double pref = pi_over_eta * std::sqrt(pi_over_eta) * kabc;
-                const double sigma = 0.5 * inv_eta;
-                const double G[3] = {
-                    (pPx + gamma * c.center[0]) * inv_eta,
-                    (pPy + gamma * c.center[1]) * inv_eta,
-                    (pPz + gamma * c.center[2]) * inv_eta,
-                };
-
-                for (int ax = 0; ax < 3; ++ax) {
-                    const auto axs = static_cast<std::size_t>(ax);
-                    compute_overlap_3c_1d_flat(
-                        la, lb, lc, sigma,
-                        G[ax] - a.center[axs], G[ax] - b.center[axs], G[ax] - c.center[axs],
-                        s[ax]);
-                }
-                for (int u = 0; u < n1d; ++u) s[0][u] *= pref;
-
-                if (lc >= 2 && la <= 4 && lb <= 4 && lc <= 4) {
-                    const int na = ncart(la), nb = ncart(lb), nc = ncart(lc);
-                    const auto& ca_vec = md_eri::cartesian_components(la);
-                    const auto& cb_vec = md_eri::cartesian_components(lb);
-                    const auto& cc_vec = md_eri::cartesian_components(lc);
-                    alignas(32) double vx[5][5][16];
-                    alignas(32) double vy[5][5][16];
-                    alignas(32) double vz[5][5][16];
-                    for (int i = 0; i <= la; ++i) {
-                        for (int j = 0; j <= lb; ++j) {
-                            const double* bx = s[0] + (i * di + j * dj);
-                            const double* by = s[1] + (i * di + j * dj);
-                            const double* bz = s[2] + (i * di + j * dj);
-                            double* dx = vx[i][j];
-                            double* dy = vy[i][j];
-                            double* dz = vz[i][j];
-                            for (int q = 0; q < nc; ++q) {
-                                const auto& cc_q = cc_vec[static_cast<std::size_t>(q)];
-                                dx[q] = bx[cc_q.lx];
-                                dy[q] = by[cc_q.ly];
-                                dz[q] = bz[cc_q.lz];
-                            }
+            int u = 0;
+            int idx[3];
+            for (idx[0] = 0; idx[0] <= la; ++idx[0]) {
+                for (idx[1] = 0; idx[1] <= lb; ++idx[1]) {
+                    for (idx[2] = 0; idx[2] <= lc; ++idx[2], ++u) {
+                        const Val* s_base = s_raw + (idx[0] * si_raw + idx[1] * sj_raw + idx[2]);
+                        sb[ax][u]  = s_base[0];
+                        d1x[ax][u] = d1_1d(s_base, stepX, idx[X], two_aX);
+                        d1y[ax][u] = d1_1d(s_base, stepY, idx[Y], two_aY);
+                        if constexpr (DerivOrder == 2) {
+                            d2xx[ax][u] = d2_same_1d(s_base, stepX, idx[X], two_aX, four_aX2);
+                            d2yy[ax][u] = d2_same_1d(s_base, stepY, idx[Y], two_aY, four_aY2);
+                            d2xy[ax][u] = d2_cross_1d(
+                                s_base, stepX, idx[X], two_aX, stepY, idx[Y], two_aY, four_aXY);
                         }
-                    }
-                    double* row = dst;
-                    if (first_prim) {
-                        for (int ia_c = 0; ia_c < na; ++ia_c) {
-                            const auto& ca_c = ca_vec[static_cast<std::size_t>(ia_c)];
-                            for (int ib_c = 0; ib_c < nb; ++ib_c, row += nc) {
-                                const auto& cb_c = cb_vec[static_cast<std::size_t>(ib_c)];
-                                const double* rx = vx[ca_c.lx][cb_c.lx];
-                                const double* ry = vy[ca_c.ly][cb_c.ly];
-                                const double* rz = vz[ca_c.lz][cb_c.lz];
-                                int q = 0;
-                                for (; q + 4 <= nc; q += 4) {
-                                    (Vec4d::load(rx + q) * Vec4d::load(ry + q) * Vec4d::load(rz + q))
-                                        .storeu(row + q);
-                                }
-                                for (; q < nc; ++q) row[q] = rx[q] * ry[q] * rz[q];
-                            }
-                        }
-                        first_prim = false;
-                    } else {
-                        for (int ia_c = 0; ia_c < na; ++ia_c) {
-                            const auto& ca_c = ca_vec[static_cast<std::size_t>(ia_c)];
-                            for (int ib_c = 0; ib_c < nb; ++ib_c, row += nc) {
-                                const auto& cb_c = cb_vec[static_cast<std::size_t>(ib_c)];
-                                const double* rx = vx[ca_c.lx][cb_c.lx];
-                                const double* ry = vy[ca_c.ly][cb_c.ly];
-                                const double* rz = vz[ca_c.lz][cb_c.lz];
-                                int q = 0;
-                                for (; q + 4 <= nc; q += 4) {
-                                    (Vec4d::loadu(row + q) +
-                                     Vec4d::load(rx + q) * Vec4d::load(ry + q) * Vec4d::load(rz + q))
-                                        .storeu(row + q);
-                                }
-                                for (; q < nc; ++q) row[q] += rx[q] * ry[q] * rz[q];
-                            }
-                        }
-                    }
-                    continue;
-                }
-
-                if (idx_map == nullptr) {
-                    idx_map = build_or_get_triplet_idx(la, lb, lc, fallback_idx);
-                }
-
-                const double* __restrict__ s0 = s[0];
-                const double* __restrict__ s1 = s[1];
-                const double* __restrict__ s2 = s[2];
-
-                std::size_t e = 0;
-                if (first_prim) {
-                    for (; e + 4 <= block; e += 4) {
-                        const auto& m0 = idx_map[e + 0];
-                        const auto& m1 = idx_map[e + 1];
-                        const auto& m2 = idx_map[e + 2];
-                        const auto& m3 = idx_map[e + 3];
-                        const Vec4d sx = Vec4d::make(s0[m0.ix], s0[m1.ix], s0[m2.ix], s0[m3.ix]);
-                        const Vec4d sy = Vec4d::make(s1[m0.iy], s1[m1.iy], s1[m2.iy], s1[m3.iy]);
-                        const Vec4d sz = Vec4d::make(s2[m0.iz], s2[m1.iz], s2[m2.iz], s2[m3.iz]);
-                        (sx * sy * sz).storeu(dst + e);
-                    }
-                    for (; e < block; ++e) {
-                        const auto& m = idx_map[e];
-                        dst[e] = s0[m.ix] * s1[m.iy] * s2[m.iz];
-                    }
-                    first_prim = false;
-                } else {
-                    for (; e + 4 <= block; e += 4) {
-                        const auto& m0 = idx_map[e + 0];
-                        const auto& m1 = idx_map[e + 1];
-                        const auto& m2 = idx_map[e + 2];
-                        const auto& m3 = idx_map[e + 3];
-                        const Vec4d sx = Vec4d::make(s0[m0.ix], s0[m1.ix], s0[m2.ix], s0[m3.ix]);
-                        const Vec4d sy = Vec4d::make(s1[m0.iy], s1[m1.iy], s1[m2.iy], s1[m3.iy]);
-                        const Vec4d sz = Vec4d::make(s2[m0.iz], s2[m1.iz], s2[m2.iz], s2[m3.iz]);
-                        (Vec4d::loadu(dst + e) + sx * sy * sz).storeu(dst + e);
-                    }
-                    for (; e < block; ++e) {
-                        const auto& m = idx_map[e];
-                        dst[e] += s0[m.ix] * s1[m.iy] * s2[m.iz];
                     }
                 }
             }
         }
     }
-    return !first_prim;
+
+    StreamReducer<Val, First> out_s[kActiveSets];
+    for (int m = 0; m < kActiveSets; ++m) out_s[m].dst = out_ptrs[m];
+
+    const auto ca_span = cca_components(la);
+    const auto cb_span = cca_components(lb);
+    const auto cc_span = cca_components(lc);
+
+    for (const auto& ca : ca_span) {
+        const int ax_off = static_cast<int>(ca.lx) * di;
+        const int ay_off = static_cast<int>(ca.ly) * di;
+        const int az_off = static_cast<int>(ca.lz) * di;
+        for (const auto& cb : cb_span) {
+            const int abx = ax_off + static_cast<int>(cb.lx) * dj;
+            const int aby = ay_off + static_cast<int>(cb.ly) * dj;
+            const int abz = az_off + static_cast<int>(cb.lz) * dj;
+            for (const auto& cc : cc_span) {
+                const int ix = abx + static_cast<int>(cc.lx);
+                const int iy = aby + static_cast<int>(cc.ly);
+                const int iz = abz + static_cast<int>(cc.lz);
+
+                const Val sx = sb[0][ix];
+                const Val sy = sb[1][iy];
+                const Val sz = sb[2][iz];
+
+                if constexpr (DerivOrder == 0) {
+                    out_s[0].push((sx * sy) * sz);
+                } else if constexpr (DerivOrder == 1) {
+                    const Val syz = sy * sz;
+                    const Val sxz = sx * sz;
+                    const Val sxy = sx * sy;
+                    out_s[0].push(d1x[0][ix] * syz);
+                    out_s[1].push(d1x[1][iy] * sxz);
+                    out_s[2].push(d1x[2][iz] * sxy);
+                    out_s[3].push(d1y[0][ix] * syz);
+                    out_s[4].push(d1y[1][iy] * sxz);
+                    out_s[5].push(d1y[2][iz] * sxy);
+                } else {
+                    const Val gx0 = d1x[0][ix], gx1 = d1x[1][iy], gx2 = d1x[2][iz];
+                    const Val gy0 = d1y[0][ix], gy1 = d1y[1][iy], gy2 = d1y[2][iz];
+                    const Val syz = sy * sz, sxz = sx * sz, sxy = sx * sy;
+
+                    out_s[0].push(d2xx[0][ix] * syz);
+                    out_s[1].push((gx0 * gx1) * sz);
+                    out_s[2].push((gx0 * sy) * gx2);
+                    out_s[3].push(d2xx[1][iy] * sxz);
+                    out_s[4].push((sx * gx1) * gx2);
+                    out_s[5].push(d2xx[2][iz] * sxy);
+
+                    out_s[6].push(d2yy[0][ix] * syz);
+                    out_s[7].push((gy0 * gy1) * sz);
+                    out_s[8].push((gy0 * sy) * gy2);
+                    out_s[9].push(d2yy[1][iy] * sxz);
+                    out_s[10].push((sx * gy1) * gy2);
+                    out_s[11].push(d2yy[2][iz] * sxy);
+
+                    out_s[12].push(d2xy[0][ix] * syz);
+                    out_s[13].push((gx0 * gy1) * sz);
+                    out_s[14].push((gx0 * sy) * gy2);
+                    out_s[15].push((gy0 * gx1) * sz);
+                    out_s[16].push(d2xy[1][iy] * sxz);
+                    out_s[17].push((sx * gx1) * gy2);
+                    out_s[18].push((gy0 * sy) * gx2);
+                    out_s[19].push((sx * gy1) * gx2);
+                    out_s[20].push(d2xy[2][iz] * sxy);
+                }
+            }
+        }
+    }
+
+    for (int m = 0; m < kActiveSets; ++m) out_s[m].flush();
 }
 
-PHMD_NOINLINE bool compute_overlap_3c_active_xl_d1(
-    const md_eri::Shell& a,
-    const md_eri::Shell& b,
-    const md_eri::Shell& c,
+template <int DerivOrder>
+bool compute_overlap_3c_active_xl(
+    const md_eri::Shell& a_in,
+    const md_eri::Shell& b_in,
+    const md_eri::Shell& c_in,
     int X, int Y, int Z,
-    std::size_t block,
-    double* __restrict__ dX0,
-    double* __restrict__ dY0)
+    double* const* out_ptrs)
 {
-    const int la = a.l, lb = b.l, lc = c.l;
-    const int imax = la + (Z != 0 ? 1 : 0);
-    const int jmax = lb + (Z != 1 ? 1 : 0);
-    const int kmax = lc + (Z != 2 ? 1 : 0);
-    const int sj = kmax + 1;
-    const int si = (jmax + 1) * sj;
-    constexpr int kMaxBase1D = 7 * 7 * 7;  // l <= 6
+    const md_eri::Shell* pa = &a_in;
+    const md_eri::Shell* pb = &b_in;
+    const md_eri::Shell* pc = &c_in;
 
-    const double abx = a.center[0] - b.center[0];
-    const double aby = a.center[1] - b.center[1];
-    const double abz = a.center[2] - b.center[2];
-    const double ab2 = abx * abx + aby * aby + abz * abz;
-    const double bcx = b.center[0] - c.center[0];
-    const double bcy = b.center[1] - c.center[1];
-    const double bcz = b.center[2] - c.center[2];
-    const bool all_colocated = (ab2 == 0.0) && (bcx * bcx + bcy * bcy + bcz * bcz == 0.0);
-
-    const std::size_t ka = a.primitives.size();
-    const std::size_t kb = b.primitives.size();
-    const std::size_t kc = c.primitives.size();
-
-    double stack_amp[64];
-    std::vector<double> heap_amp;
-    double *amp_a = nullptr, *amp_b = nullptr, *amp_c = nullptr;
-    double max_amp_c_scaled = 0.0;
-    bool amps_ready = false;
-    auto ensure_amps = [&]() noexcept {
-        if (amps_ready) return;
-        amps_ready = true;
-        const std::size_t tot = ka + kb + kc;
-        double* base = stack_amp;
-        if (tot > 64) {
-            heap_amp.resize(tot);
-            base = heap_amp.data();
-        }
-        amp_a = base;
-        amp_b = base + ka;
-        amp_c = base + ka + kb;
-        for (std::size_t i = 0; i < ka; ++i) {
-            amp_a[i] = prim_amp_bound(a.primitives[i].coefficient, a.primitives[i].exponent, la, 1);
-        }
-        for (std::size_t i = 0; i < kb; ++i) {
-            amp_b[i] = prim_amp_bound(b.primitives[i].coefficient, b.primitives[i].exponent, lb, 1);
-        }
-        double max_c = 0.0;
-        for (std::size_t i = 0; i < kc; ++i) {
-            amp_c[i] = prim_amp_bound(c.primitives[i].coefficient, c.primitives[i].exponent, lc, 1);
-            max_c = std::max(max_c, amp_c[i]);
-        }
-        max_amp_c_scaled = max_c * static_cast<double>(kc) * 6.2;
-    };
-
-    std::vector<TripletAxisIdx> fallback_idx;
-    const TripletAxisIdx* idx_map = nullptr;
-
-    double s_raw[kMaxFlat1D];
-    double sb[3][kMaxBase1D];
-    double d1x[3][kMaxBase1D];
-    double d1y[3][kMaxBase1D];
-
-    double* __restrict__ dX1 = dX0 + block;
-    double* __restrict__ dX2 = dX0 + 2 * block;
-    double* __restrict__ dY1 = dY0 + block;
-    double* __restrict__ dY2 = dY0 + 2 * block;
-    bool first_prim = true;
-
-    for (std::size_t ia = 0; ia < ka; ++ia) {
-        const double alpha = a.primitives[ia].exponent;
-        const double ca = a.primitives[ia].coefficient;
-        if (ca == 0.0) continue;
-        for (std::size_t ib = 0; ib < kb; ++ib) {
-            const double beta = b.primitives[ib].exponent;
-            const double cb = b.primitives[ib].coefficient;
-            if (cb == 0.0) continue;
-            const double p = alpha + beta;
-            const double inv_p = 1.0 / p;
-            const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
-            if (!all_colocated && arg_ab > 40.0) {
-                ensure_amps();
-                const double bnd = amp_a[ia] * amp_b[ib] * max_amp_c_scaled *
-                                   (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_ab);
-                if (bnd < 1.0e-19) continue;
+    // For d0, moving any s-shells (l == 0) to the right preserves row-major
+    // Cartesian output layout while skipping the k (and j) 1D Obara-Saika loops.
+    if constexpr (DerivOrder == 0) {
+        const int la = pa->l, lb = pb->l, lc = pc->l;
+        if (la > 0 && lb == 0 && lc == 0) {
+            if (pb->primitives.size() > pc->primitives.size()) std::swap(pb, pc);
+        } else if (la == 0 && lb > 0 && lc == 0) {
+            std::swap(pa, pb);
+            if (pb->primitives.size() > pc->primitives.size()) std::swap(pb, pc);
+        } else if (la == 0 && lb == 0 && lc > 0) {
+            const md_eri::Shell* s0 = pa;
+            const md_eri::Shell* s1 = pb;
+            pa = pc;
+            if (s0->primitives.size() > s1->primitives.size()) {
+                pb = s1;
+                pc = s0;
+            } else {
+                pb = s0;
+                pc = s1;
             }
-            const double exp_ab = (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_ab);
-            const double kab = exp_ab * ca * cb;
-            if (kab == 0.0) continue;
-
-            const double pPx = alpha * a.center[0] + beta * b.center[0];
-            const double pPy = alpha * a.center[1] + beta * b.center[1];
-            const double pPz = alpha * a.center[2] + beta * b.center[2];
-            const double pcx = pPx * inv_p - c.center[0];
-            const double pcy = pPy * inv_p - c.center[1];
-            const double pcz = pPz * inv_p - c.center[2];
-            const double pc2 = pcx * pcx + pcy * pcy + pcz * pcz;
-
-            for (std::size_t ic = 0; ic < kc; ++ic) {
-                const double gamma = c.primitives[ic].exponent;
-                const double cc = c.primitives[ic].coefficient;
-                if (cc == 0.0) continue;
-                const double inv_eta = 1.0 / (p + gamma);
-                const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
-                if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
-                    ensure_amps();
-                    const double bnd = amp_a[ia] * amp_b[ib] * amp_c[ic] * 6.2 *
-                                       (inv_eta * std::sqrt(inv_eta)) *
-                                       fast_exp_scalar(-0.9375 * (arg_ab + arg_pc));
-                    if (bnd < 1.0e-19) continue;
-                }
-                const double exp_pc = (pc2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_pc);
-                const double kabc = kab * cc * exp_pc;
-                if (kabc == 0.0) continue;
-
-                if (idx_map == nullptr) {
-                    idx_map = build_or_get_triplet_idx(la, lb, lc, fallback_idx);
-                }
-
-                const double pi_over_eta = kPi * inv_eta;
-                const double pref = pi_over_eta * std::sqrt(pi_over_eta) * kabc;
-                const double sigma = 0.5 * inv_eta;
-                const double exps[3] = {alpha, beta, gamma};
-                const double two_aX = 2.0 * exps[X];
-                const double two_aY = 2.0 * exps[Y];
-                const double G[3] = {
-                    (pPx + gamma * c.center[0]) * inv_eta,
-                    (pPy + gamma * c.center[1]) * inv_eta,
-                    (pPz + gamma * c.center[2]) * inv_eta,
-                };
-
-                for (int ax = 0; ax < 3; ++ax) {
-                    const auto axs = static_cast<std::size_t>(ax);
-                    compute_overlap_3c_1d_flat(
-                        imax, jmax, kmax, sigma,
-                        G[ax] - a.center[axs], G[ax] - b.center[axs], G[ax] - c.center[axs],
-                        s_raw);
-                    const double sc = (ax == 0) ? pref : 1.0;
-                    int u = 0;
-                    for (int i = 0; i <= la; ++i) {
-                        for (int j = 0; j <= lb; ++j) {
-                            for (int k = 0; k <= lc; ++k, ++u) {
-                                sb[ax][u] = sc * s_raw[i * si + j * sj + k];
-                                d1x[ax][u] = sc * d1_center_flat(s_raw, si, sj, X, two_aX, i, j, k);
-                                d1y[ax][u] = sc * d1_center_flat(s_raw, si, sj, Y, two_aY, i, j, k);
-                            }
-                        }
-                    }
-                }
-
-                std::size_t e = 0;
-                if (first_prim) {
-                    for (; e + 4 <= block; e += 4) {
-                        const auto& m0 = idx_map[e + 0];
-                        const auto& m1 = idx_map[e + 1];
-                        const auto& m2 = idx_map[e + 2];
-                        const auto& m3 = idx_map[e + 3];
-                        const Vec4d sx = Vec4d::make(sb[0][m0.ix], sb[0][m1.ix], sb[0][m2.ix], sb[0][m3.ix]);
-                        const Vec4d sy = Vec4d::make(sb[1][m0.iy], sb[1][m1.iy], sb[1][m2.iy], sb[1][m3.iy]);
-                        const Vec4d sz = Vec4d::make(sb[2][m0.iz], sb[2][m1.iz], sb[2][m2.iz], sb[2][m3.iz]);
-                        const Vec4d gx0 = Vec4d::make(d1x[0][m0.ix], d1x[0][m1.ix], d1x[0][m2.ix], d1x[0][m3.ix]);
-                        const Vec4d gx1 = Vec4d::make(d1x[1][m0.iy], d1x[1][m1.iy], d1x[1][m2.iy], d1x[1][m3.iy]);
-                        const Vec4d gx2 = Vec4d::make(d1x[2][m0.iz], d1x[2][m1.iz], d1x[2][m2.iz], d1x[2][m3.iz]);
-                        const Vec4d gy0 = Vec4d::make(d1y[0][m0.ix], d1y[0][m1.ix], d1y[0][m2.ix], d1y[0][m3.ix]);
-                        const Vec4d gy1 = Vec4d::make(d1y[1][m0.iy], d1y[1][m1.iy], d1y[1][m2.iy], d1y[1][m3.iy]);
-                        const Vec4d gy2 = Vec4d::make(d1y[2][m0.iz], d1y[2][m1.iz], d1y[2][m2.iz], d1y[2][m3.iz]);
-
-                        const Vec4d syz = sy * sz;
-                        const Vec4d sxz = sx * sz;
-                        const Vec4d sxy = sx * sy;
-                        (gx0 * syz).storeu(dX0 + e);
-                        (gx1 * sxz).storeu(dX1 + e);
-                        (gx2 * sxy).storeu(dX2 + e);
-                        (gy0 * syz).storeu(dY0 + e);
-                        (gy1 * sxz).storeu(dY1 + e);
-                        (gy2 * sxy).storeu(dY2 + e);
-                    }
-                    for (; e < block; ++e) {
-                        const auto& m = idx_map[e];
-                        const double sx = sb[0][m.ix], sy = sb[1][m.iy], sz = sb[2][m.iz];
-                        const double syz = sy * sz, sxz = sx * sz, sxy = sx * sy;
-                        dX0[e] = d1x[0][m.ix] * syz;
-                        dX1[e] = d1x[1][m.iy] * sxz;
-                        dX2[e] = d1x[2][m.iz] * sxy;
-                        dY0[e] = d1y[0][m.ix] * syz;
-                        dY1[e] = d1y[1][m.iy] * sxz;
-                        dY2[e] = d1y[2][m.iz] * sxy;
-                    }
-                    first_prim = false;
-                } else {
-                    for (; e + 4 <= block; e += 4) {
-                        const auto& m0 = idx_map[e + 0];
-                        const auto& m1 = idx_map[e + 1];
-                        const auto& m2 = idx_map[e + 2];
-                        const auto& m3 = idx_map[e + 3];
-                        const Vec4d sx = Vec4d::make(sb[0][m0.ix], sb[0][m1.ix], sb[0][m2.ix], sb[0][m3.ix]);
-                        const Vec4d sy = Vec4d::make(sb[1][m0.iy], sb[1][m1.iy], sb[1][m2.iy], sb[1][m3.iy]);
-                        const Vec4d sz = Vec4d::make(sb[2][m0.iz], sb[2][m1.iz], sb[2][m2.iz], sb[2][m3.iz]);
-                        const Vec4d gx0 = Vec4d::make(d1x[0][m0.ix], d1x[0][m1.ix], d1x[0][m2.ix], d1x[0][m3.ix]);
-                        const Vec4d gx1 = Vec4d::make(d1x[1][m0.iy], d1x[1][m1.iy], d1x[1][m2.iy], d1x[1][m3.iy]);
-                        const Vec4d gx2 = Vec4d::make(d1x[2][m0.iz], d1x[2][m1.iz], d1x[2][m2.iz], d1x[2][m3.iz]);
-                        const Vec4d gy0 = Vec4d::make(d1y[0][m0.ix], d1y[0][m1.ix], d1y[0][m2.ix], d1y[0][m3.ix]);
-                        const Vec4d gy1 = Vec4d::make(d1y[1][m0.iy], d1y[1][m1.iy], d1y[1][m2.iy], d1y[1][m3.iy]);
-                        const Vec4d gy2 = Vec4d::make(d1y[2][m0.iz], d1y[2][m1.iz], d1y[2][m2.iz], d1y[2][m3.iz]);
-
-                        const Vec4d syz = sy * sz;
-                        const Vec4d sxz = sx * sz;
-                        const Vec4d sxy = sx * sy;
-                        (Vec4d::loadu(dX0 + e) + gx0 * syz).storeu(dX0 + e);
-                        (Vec4d::loadu(dX1 + e) + gx1 * sxz).storeu(dX1 + e);
-                        (Vec4d::loadu(dX2 + e) + gx2 * sxy).storeu(dX2 + e);
-                        (Vec4d::loadu(dY0 + e) + gy0 * syz).storeu(dY0 + e);
-                        (Vec4d::loadu(dY1 + e) + gy1 * sxz).storeu(dY1 + e);
-                        (Vec4d::loadu(dY2 + e) + gy2 * sxy).storeu(dY2 + e);
-                    }
-                    for (; e < block; ++e) {
-                        const auto& m = idx_map[e];
-                        const double sx = sb[0][m.ix], sy = sb[1][m.iy], sz = sb[2][m.iz];
-                        const double syz = sy * sz, sxz = sx * sz, sxy = sx * sy;
-                        dX0[e] += d1x[0][m.ix] * syz;
-                        dX1[e] += d1x[1][m.iy] * sxz;
-                        dX2[e] += d1x[2][m.iz] * sxy;
-                        dY0[e] += d1y[0][m.ix] * syz;
-                        dY1[e] += d1y[1][m.iy] * sxz;
-                        dY2[e] += d1y[2][m.iz] * sxy;
-                    }
-                }
-            }
+        } else if (la == 0 && lb > 0 && lc > 0) {
+            const md_eri::Shell* s0 = pa;
+            pa = pb;
+            pb = pc;
+            pc = s0;
+        } else if (la > 0 && lb == 0 && lc > 0) {
+            std::swap(pb, pc);
         }
     }
-    return !first_prim;
-}
 
-PHMD_NOINLINE bool compute_overlap_3c_active_xl_d2(
-    const md_eri::Shell& a,
-    const md_eri::Shell& b,
-    const md_eri::Shell& c,
-    int X, int Y, int Z,
-    std::size_t block,
-    double* const h_xx[6],
-    double* const h_yy[6],
-    double* const h_xy[9])
-{
-    const int la = a.l, lb = b.l, lc = c.l;
-    const int imax = la + (Z != 0 ? 2 : 0);
-    const int jmax = lb + (Z != 1 ? 2 : 0);
-    const int kmax = lc + (Z != 2 ? 2 : 0);
-    const int sj = kmax + 1;
-    const int si = (jmax + 1) * sj;
-    constexpr int kMaxBase1D = 6 * 6 * 6;  // l <= 5
+    const int la = pa->l, lb = pb->l, lc = pc->l;
+    const bool need_gc = (lc + (DerivOrder > 0 && Z != 2 ? DerivOrder : 0)) > 0;
 
-    const double abx = a.center[0] - b.center[0];
-    const double aby = a.center[1] - b.center[1];
-    const double abz = a.center[2] - b.center[2];
-    const double ab2 = abx * abx + aby * aby + abz * abz;
-    const double bcx = b.center[0] - c.center[0];
-    const double bcy = b.center[1] - c.center[1];
-    const double bcz = b.center[2] - c.center[2];
-    const bool all_colocated = (ab2 == 0.0) && (bcx * bcx + bcy * bcy + bcz * bcz == 0.0);
+    TripletSoA soa;
+    if (!collect_screened_triplets_3c(*pa, *pb, *pc, DerivOrder, X, Y, need_gc, soa)) {
+        return false;
+    }
 
-    const std::size_t ka = a.primitives.size();
-    const std::size_t kb = b.primitives.size();
-    const std::size_t kc = c.primitives.size();
-
-    double stack_amp[64];
-    std::vector<double> heap_amp;
-    double *amp_a = nullptr, *amp_b = nullptr, *amp_c = nullptr;
-    double max_amp_c_scaled = 0.0;
-    bool amps_ready = false;
-    auto ensure_amps = [&]() noexcept {
-        if (amps_ready) return;
-        amps_ready = true;
-        const std::size_t tot = ka + kb + kc;
-        double* base = stack_amp;
-        if (tot > 64) {
-            heap_amp.resize(tot);
-            base = heap_amp.data();
-        }
-        amp_a = base;
-        amp_b = base + ka;
-        amp_c = base + ka + kb;
-        for (std::size_t i = 0; i < ka; ++i) {
-            amp_a[i] = prim_amp_bound(a.primitives[i].coefficient, a.primitives[i].exponent, la, 2);
-        }
-        for (std::size_t i = 0; i < kb; ++i) {
-            amp_b[i] = prim_amp_bound(b.primitives[i].coefficient, b.primitives[i].exponent, lb, 2);
-        }
-        double max_c = 0.0;
-        for (std::size_t i = 0; i < kc; ++i) {
-            amp_c[i] = prim_amp_bound(c.primitives[i].coefficient, c.primitives[i].exponent, lc, 2);
-            max_c = std::max(max_c, amp_c[i]);
-        }
-        max_amp_c_scaled = max_c * static_cast<double>(kc) * 6.2;
-    };
-
-    std::vector<TripletAxisIdx> fallback_idx;
-    const TripletAxisIdx* idx_map = nullptr;
-
-    double s_raw[kMaxFlat1D];
-    double sb[3][kMaxBase1D];
-    double d1x[3][kMaxBase1D], d1y[3][kMaxBase1D];
-    double d2xx[3][kMaxBase1D], d2yy[3][kMaxBase1D], d2xy[3][kMaxBase1D];
-    bool first_prim = true;
-
-    for (std::size_t ia = 0; ia < ka; ++ia) {
-        const double alpha = a.primitives[ia].exponent;
-        const double ca = a.primitives[ia].coefficient;
-        if (ca == 0.0) continue;
-        for (std::size_t ib = 0; ib < kb; ++ib) {
-            const double beta = b.primitives[ib].exponent;
-            const double cb = b.primitives[ib].coefficient;
-            if (cb == 0.0) continue;
-            const double p = alpha + beta;
-            const double inv_p = 1.0 / p;
-            const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
-            if (!all_colocated && arg_ab > 40.0) {
-                ensure_amps();
-                const double bnd = amp_a[ia] * amp_b[ib] * max_amp_c_scaled *
-                                   (inv_p * std::sqrt(inv_p)) * fast_exp_scalar(-0.9375 * arg_ab);
-                if (bnd < 1.0e-19) continue;
-            }
-            const double exp_ab = (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_ab);
-            const double kab = exp_ab * ca * cb;
-            if (kab == 0.0) continue;
-
-            const double pPx = alpha * a.center[0] + beta * b.center[0];
-            const double pPy = alpha * a.center[1] + beta * b.center[1];
-            const double pPz = alpha * a.center[2] + beta * b.center[2];
-            const double pcx = pPx * inv_p - c.center[0];
-            const double pcy = pPy * inv_p - c.center[1];
-            const double pcz = pPz * inv_p - c.center[2];
-            const double pc2 = pcx * pcx + pcy * pcy + pcz * pcz;
-
-            for (std::size_t ic = 0; ic < kc; ++ic) {
-                const double gamma = c.primitives[ic].exponent;
-                const double cc = c.primitives[ic].coefficient;
-                if (cc == 0.0) continue;
-                const double inv_eta = 1.0 / (p + gamma);
-                const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
-                if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
-                    ensure_amps();
-                    const double bnd = amp_a[ia] * amp_b[ib] * amp_c[ic] * 6.2 *
-                                       (inv_eta * std::sqrt(inv_eta)) *
-                                       fast_exp_scalar(-0.9375 * (arg_ab + arg_pc));
-                    if (bnd < 1.0e-19) continue;
-                }
-                const double exp_pc = (pc2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_pc);
-                const double kabc = kab * cc * exp_pc;
-                if (kabc == 0.0) continue;
-
-                if (idx_map == nullptr) {
-                    idx_map = build_or_get_triplet_idx(la, lb, lc, fallback_idx);
-                }
-
-                const double pi_over_eta = kPi * inv_eta;
-                const double pref = pi_over_eta * std::sqrt(pi_over_eta) * kabc;
-                const double sigma = 0.5 * inv_eta;
-                const double exps[3] = {alpha, beta, gamma};
-                const double two_aX = 2.0 * exps[X];
-                const double two_aY = 2.0 * exps[Y];
-                const double G[3] = {
-                    (pPx + gamma * c.center[0]) * inv_eta,
-                    (pPy + gamma * c.center[1]) * inv_eta,
-                    (pPz + gamma * c.center[2]) * inv_eta,
-                };
-
-                for (int ax = 0; ax < 3; ++ax) {
-                    const auto axs = static_cast<std::size_t>(ax);
-                    compute_overlap_3c_1d_flat(
-                        imax, jmax, kmax, sigma,
-                        G[ax] - a.center[axs], G[ax] - b.center[axs], G[ax] - c.center[axs],
-                        s_raw);
-                    const double sc = (ax == 0) ? pref : 1.0;
-                    int u = 0;
-                    for (int i = 0; i <= la; ++i) {
-                        for (int j = 0; j <= lb; ++j) {
-                            for (int k = 0; k <= lc; ++k, ++u) {
-                                sb[ax][u] = sc * s_raw[i * si + j * sj + k];
-                                d1x[ax][u] = sc * d1_center_flat(s_raw, si, sj, X, two_aX, i, j, k);
-                                d1y[ax][u] = sc * d1_center_flat(s_raw, si, sj, Y, two_aY, i, j, k);
-                                d2xx[ax][u] = sc * d2_same_center_flat(s_raw, si, sj, X, two_aX, i, j, k);
-                                d2yy[ax][u] = sc * d2_same_center_flat(s_raw, si, sj, Y, two_aY, i, j, k);
-                                d2xy[ax][u] = sc * d2_cross_center_flat(s_raw, si, sj, X, Y, two_aX, two_aY, i, j, k);
-                            }
-                        }
-                    }
-                }
-
-                std::size_t e = 0;
-                if (first_prim) {
-                    for (; e + 4 <= block; e += 4) {
-                        const auto& m0 = idx_map[e + 0];
-                        const auto& m1 = idx_map[e + 1];
-                        const auto& m2 = idx_map[e + 2];
-                        const auto& m3 = idx_map[e + 3];
-                        const Vec4d sx = Vec4d::make(sb[0][m0.ix], sb[0][m1.ix], sb[0][m2.ix], sb[0][m3.ix]);
-                        const Vec4d sy = Vec4d::make(sb[1][m0.iy], sb[1][m1.iy], sb[1][m2.iy], sb[1][m3.iy]);
-                        const Vec4d sz = Vec4d::make(sb[2][m0.iz], sb[2][m1.iz], sb[2][m2.iz], sb[2][m3.iz]);
-
-                        const Vec4d gx0 = Vec4d::make(d1x[0][m0.ix], d1x[0][m1.ix], d1x[0][m2.ix], d1x[0][m3.ix]);
-                        const Vec4d gx1 = Vec4d::make(d1x[1][m0.iy], d1x[1][m1.iy], d1x[1][m2.iy], d1x[1][m3.iy]);
-                        const Vec4d gx2 = Vec4d::make(d1x[2][m0.iz], d1x[2][m1.iz], d1x[2][m2.iz], d1x[2][m3.iz]);
-                        const Vec4d gy0 = Vec4d::make(d1y[0][m0.ix], d1y[0][m1.ix], d1y[0][m2.ix], d1y[0][m3.ix]);
-                        const Vec4d gy1 = Vec4d::make(d1y[1][m0.iy], d1y[1][m1.iy], d1y[1][m2.iy], d1y[1][m3.iy]);
-                        const Vec4d gy2 = Vec4d::make(d1y[2][m0.iz], d1y[2][m1.iz], d1y[2][m2.iz], d1y[2][m3.iz]);
-
-                        const Vec4d xx0 = Vec4d::make(d2xx[0][m0.ix], d2xx[0][m1.ix], d2xx[0][m2.ix], d2xx[0][m3.ix]);
-                        const Vec4d xx1 = Vec4d::make(d2xx[1][m0.iy], d2xx[1][m1.iy], d2xx[1][m2.iy], d2xx[1][m3.iy]);
-                        const Vec4d xx2 = Vec4d::make(d2xx[2][m0.iz], d2xx[2][m1.iz], d2xx[2][m2.iz], d2xx[2][m3.iz]);
-                        const Vec4d yy0 = Vec4d::make(d2yy[0][m0.ix], d2yy[0][m1.ix], d2yy[0][m2.ix], d2yy[0][m3.ix]);
-                        const Vec4d yy1 = Vec4d::make(d2yy[1][m0.iy], d2yy[1][m1.iy], d2yy[1][m2.iy], d2yy[1][m3.iy]);
-                        const Vec4d yy2 = Vec4d::make(d2yy[2][m0.iz], d2yy[2][m1.iz], d2yy[2][m2.iz], d2yy[2][m3.iz]);
-                        const Vec4d xy0 = Vec4d::make(d2xy[0][m0.ix], d2xy[0][m1.ix], d2xy[0][m2.ix], d2xy[0][m3.ix]);
-                        const Vec4d xy1 = Vec4d::make(d2xy[1][m0.iy], d2xy[1][m1.iy], d2xy[1][m2.iy], d2xy[1][m3.iy]);
-                        const Vec4d xy2 = Vec4d::make(d2xy[2][m0.iz], d2xy[2][m1.iz], d2xy[2][m2.iz], d2xy[2][m3.iz]);
-
-                        const Vec4d syz = sy * sz;
-                        const Vec4d sxz = sx * sz;
-                        const Vec4d sxy = sx * sy;
-
-                        (xx0 * syz).storeu(h_xx[0] + e);
-                        (gx0 * gx1 * sz).storeu(h_xx[1] + e);
-                        (gx0 * sy * gx2).storeu(h_xx[2] + e);
-                        (xx1 * sxz).storeu(h_xx[3] + e);
-                        (sx * gx1 * gx2).storeu(h_xx[4] + e);
-                        (xx2 * sxy).storeu(h_xx[5] + e);
-
-                        (yy0 * syz).storeu(h_yy[0] + e);
-                        (gy0 * gy1 * sz).storeu(h_yy[1] + e);
-                        (gy0 * sy * gy2).storeu(h_yy[2] + e);
-                        (yy1 * sxz).storeu(h_yy[3] + e);
-                        (sx * gy1 * gy2).storeu(h_yy[4] + e);
-                        (yy2 * sxy).storeu(h_yy[5] + e);
-
-                        (xy0 * syz).storeu(h_xy[0] + e);
-                        (gx0 * gy1 * sz).storeu(h_xy[1] + e);
-                        (gx0 * sy * gy2).storeu(h_xy[2] + e);
-                        (gy0 * gx1 * sz).storeu(h_xy[3] + e);
-                        (xy1 * sxz).storeu(h_xy[4] + e);
-                        (sx * gx1 * gy2).storeu(h_xy[5] + e);
-                        (gy0 * sy * gx2).storeu(h_xy[6] + e);
-                        (sx * gy1 * gx2).storeu(h_xy[7] + e);
-                        (xy2 * sxy).storeu(h_xy[8] + e);
-                    }
-                    for (; e < block; ++e) {
-                        const auto& m = idx_map[e];
-                        const double sx = sb[0][m.ix], sy = sb[1][m.iy], sz = sb[2][m.iz];
-                        const double gx0 = d1x[0][m.ix], gx1 = d1x[1][m.iy], gx2 = d1x[2][m.iz];
-                        const double gy0 = d1y[0][m.ix], gy1 = d1y[1][m.iy], gy2 = d1y[2][m.iz];
-                        const double syz = sy * sz, sxz = sx * sz, sxy = sx * sy;
-
-                        h_xx[0][e] = d2xx[0][m.ix] * syz;
-                        h_xx[1][e] = gx0 * gx1 * sz;
-                        h_xx[2][e] = gx0 * sy * gx2;
-                        h_xx[3][e] = d2xx[1][m.iy] * sxz;
-                        h_xx[4][e] = sx * gx1 * gx2;
-                        h_xx[5][e] = d2xx[2][m.iz] * sxy;
-
-                        h_yy[0][e] = d2yy[0][m.ix] * syz;
-                        h_yy[1][e] = gy0 * gy1 * sz;
-                        h_yy[2][e] = gy0 * sy * gy2;
-                        h_yy[3][e] = d2yy[1][m.iy] * sxz;
-                        h_yy[4][e] = sx * gy1 * gy2;
-                        h_yy[5][e] = d2yy[2][m.iz] * sxy;
-
-                        h_xy[0][e] = d2xy[0][m.ix] * syz;
-                        h_xy[1][e] = gx0 * gy1 * sz;
-                        h_xy[2][e] = gx0 * sy * gy2;
-                        h_xy[3][e] = gy0 * gx1 * sz;
-                        h_xy[4][e] = d2xy[1][m.iy] * sxz;
-                        h_xy[5][e] = sx * gx1 * gy2;
-                        h_xy[6][e] = gy0 * sy * gx2;
-                        h_xy[7][e] = sx * gy1 * gx2;
-                        h_xy[8][e] = d2xy[2][m.iz] * sxy;
-                    }
-                    first_prim = false;
-                } else {
-                    for (; e + 4 <= block; e += 4) {
-                        const auto& m0 = idx_map[e + 0];
-                        const auto& m1 = idx_map[e + 1];
-                        const auto& m2 = idx_map[e + 2];
-                        const auto& m3 = idx_map[e + 3];
-                        const Vec4d sx = Vec4d::make(sb[0][m0.ix], sb[0][m1.ix], sb[0][m2.ix], sb[0][m3.ix]);
-                        const Vec4d sy = Vec4d::make(sb[1][m0.iy], sb[1][m1.iy], sb[1][m2.iy], sb[1][m3.iy]);
-                        const Vec4d sz = Vec4d::make(sb[2][m0.iz], sb[2][m1.iz], sb[2][m2.iz], sb[2][m3.iz]);
-
-                        const Vec4d gx0 = Vec4d::make(d1x[0][m0.ix], d1x[0][m1.ix], d1x[0][m2.ix], d1x[0][m3.ix]);
-                        const Vec4d gx1 = Vec4d::make(d1x[1][m0.iy], d1x[1][m1.iy], d1x[1][m2.iy], d1x[1][m3.iy]);
-                        const Vec4d gx2 = Vec4d::make(d1x[2][m0.iz], d1x[2][m1.iz], d1x[2][m2.iz], d1x[2][m3.iz]);
-                        const Vec4d gy0 = Vec4d::make(d1y[0][m0.ix], d1y[0][m1.ix], d1y[0][m2.ix], d1y[0][m3.ix]);
-                        const Vec4d gy1 = Vec4d::make(d1y[1][m0.iy], d1y[1][m1.iy], d1y[1][m2.iy], d1y[1][m3.iy]);
-                        const Vec4d gy2 = Vec4d::make(d1y[2][m0.iz], d1y[2][m1.iz], d1y[2][m2.iz], d1y[2][m3.iz]);
-
-                        const Vec4d xx0 = Vec4d::make(d2xx[0][m0.ix], d2xx[0][m1.ix], d2xx[0][m2.ix], d2xx[0][m3.ix]);
-                        const Vec4d xx1 = Vec4d::make(d2xx[1][m0.iy], d2xx[1][m1.iy], d2xx[1][m2.iy], d2xx[1][m3.iy]);
-                        const Vec4d xx2 = Vec4d::make(d2xx[2][m0.iz], d2xx[2][m1.iz], d2xx[2][m2.iz], d2xx[2][m3.iz]);
-                        const Vec4d yy0 = Vec4d::make(d2yy[0][m0.ix], d2yy[0][m1.ix], d2yy[0][m2.ix], d2yy[0][m3.ix]);
-                        const Vec4d yy1 = Vec4d::make(d2yy[1][m0.iy], d2yy[1][m1.iy], d2yy[1][m2.iy], d2yy[1][m3.iy]);
-                        const Vec4d yy2 = Vec4d::make(d2yy[2][m0.iz], d2yy[2][m1.iz], d2yy[2][m2.iz], d2yy[2][m3.iz]);
-                        const Vec4d xy0 = Vec4d::make(d2xy[0][m0.ix], d2xy[0][m1.ix], d2xy[0][m2.ix], d2xy[0][m3.ix]);
-                        const Vec4d xy1 = Vec4d::make(d2xy[1][m0.iy], d2xy[1][m1.iy], d2xy[1][m2.iy], d2xy[1][m3.iy]);
-                        const Vec4d xy2 = Vec4d::make(d2xy[2][m0.iz], d2xy[2][m1.iz], d2xy[2][m2.iz], d2xy[2][m3.iz]);
-
-                        const Vec4d syz = sy * sz;
-                        const Vec4d sxz = sx * sz;
-                        const Vec4d sxy = sx * sy;
-
-                        (Vec4d::loadu(h_xx[0] + e) + xx0 * syz).storeu(h_xx[0] + e);
-                        (Vec4d::loadu(h_xx[1] + e) + gx0 * gx1 * sz).storeu(h_xx[1] + e);
-                        (Vec4d::loadu(h_xx[2] + e) + gx0 * sy * gx2).storeu(h_xx[2] + e);
-                        (Vec4d::loadu(h_xx[3] + e) + xx1 * sxz).storeu(h_xx[3] + e);
-                        (Vec4d::loadu(h_xx[4] + e) + sx * gx1 * gx2).storeu(h_xx[4] + e);
-                        (Vec4d::loadu(h_xx[5] + e) + xx2 * sxy).storeu(h_xx[5] + e);
-
-                        (Vec4d::loadu(h_yy[0] + e) + yy0 * syz).storeu(h_yy[0] + e);
-                        (Vec4d::loadu(h_yy[1] + e) + gy0 * gy1 * sz).storeu(h_yy[1] + e);
-                        (Vec4d::loadu(h_yy[2] + e) + gy0 * sy * gy2).storeu(h_yy[2] + e);
-                        (Vec4d::loadu(h_yy[3] + e) + yy1 * sxz).storeu(h_yy[3] + e);
-                        (Vec4d::loadu(h_yy[4] + e) + sx * gy1 * gy2).storeu(h_yy[4] + e);
-                        (Vec4d::loadu(h_yy[5] + e) + yy2 * sxy).storeu(h_yy[5] + e);
-
-                        (Vec4d::loadu(h_xy[0] + e) + xy0 * syz).storeu(h_xy[0] + e);
-                        (Vec4d::loadu(h_xy[1] + e) + gx0 * gy1 * sz).storeu(h_xy[1] + e);
-                        (Vec4d::loadu(h_xy[2] + e) + gx0 * sy * gy2).storeu(h_xy[2] + e);
-                        (Vec4d::loadu(h_xy[3] + e) + gy0 * gx1 * sz).storeu(h_xy[3] + e);
-                        (Vec4d::loadu(h_xy[4] + e) + xy1 * sxz).storeu(h_xy[4] + e);
-                        (Vec4d::loadu(h_xy[5] + e) + sx * gx1 * gy2).storeu(h_xy[5] + e);
-                        (Vec4d::loadu(h_xy[6] + e) + gy0 * sy * gx2).storeu(h_xy[6] + e);
-                        (Vec4d::loadu(h_xy[7] + e) + sx * gy1 * gx2).storeu(h_xy[7] + e);
-                        (Vec4d::loadu(h_xy[8] + e) + xy2 * sxy).storeu(h_xy[8] + e);
-                    }
-                    for (; e < block; ++e) {
-                        const auto& m = idx_map[e];
-                        const double sx = sb[0][m.ix], sy = sb[1][m.iy], sz = sb[2][m.iz];
-                        const double gx0 = d1x[0][m.ix], gx1 = d1x[1][m.iy], gx2 = d1x[2][m.iz];
-                        const double gy0 = d1y[0][m.ix], gy1 = d1y[1][m.iy], gy2 = d1y[2][m.iz];
-                        const double syz = sy * sz, sxz = sx * sz, sxy = sx * sy;
-
-                        h_xx[0][e] += d2xx[0][m.ix] * syz;
-                        h_xx[1][e] += gx0 * gx1 * sz;
-                        h_xx[2][e] += gx0 * sy * gx2;
-                        h_xx[3][e] += d2xx[1][m.iy] * sxz;
-                        h_xx[4][e] += sx * gx1 * gx2;
-                        h_xx[5][e] += d2xx[2][m.iz] * sxy;
-
-                        h_yy[0][e] += d2yy[0][m.ix] * syz;
-                        h_yy[1][e] += gy0 * gy1 * sz;
-                        h_yy[2][e] += gy0 * sy * gy2;
-                        h_yy[3][e] += d2yy[1][m.iy] * sxz;
-                        h_yy[4][e] += sx * gy1 * gy2;
-                        h_yy[5][e] += d2yy[2][m.iz] * sxy;
-
-                        h_xy[0][e] += d2xy[0][m.ix] * syz;
-                        h_xy[1][e] += gx0 * gy1 * sz;
-                        h_xy[2][e] += gx0 * sy * gy2;
-                        h_xy[3][e] += gy0 * gx1 * sz;
-                        h_xy[4][e] += d2xy[1][m.iy] * sxz;
-                        h_xy[5][e] += sx * gx1 * gy2;
-                        h_xy[6][e] += gy0 * sy * gx2;
-                        h_xy[7][e] += sx * gy1 * gx2;
-                        h_xy[8][e] += d2xy[2][m.iz] * sxy;
-                    }
-                }
-            }
+    bool first = true;
+    std::size_t t = 0;
+    for (; t + 8 <= soa.n; t += 8) {
+        if (first) {
+            eval_overlap_3c_batch<DerivOrder, Vec8d, true>(la, lb, lc, X, Y, Z, soa, t, out_ptrs);
+            first = false;
+        } else {
+            eval_overlap_3c_batch<DerivOrder, Vec8d, false>(la, lb, lc, X, Y, Z, soa, t, out_ptrs);
         }
     }
-    return !first_prim;
+    const std::size_t rem = soa.n - t;
+    if (rem >= 5) {
+        if (first) eval_overlap_3c_batch<DerivOrder, Vec8d, true>(la, lb, lc, X, Y, Z, soa, t, out_ptrs);
+        else       eval_overlap_3c_batch<DerivOrder, Vec8d, false>(la, lb, lc, X, Y, Z, soa, t, out_ptrs);
+    } else if (rem >= 2) {
+        if (first) eval_overlap_3c_batch<DerivOrder, Vec4d, true>(la, lb, lc, X, Y, Z, soa, t, out_ptrs);
+        else       eval_overlap_3c_batch<DerivOrder, Vec4d, false>(la, lb, lc, X, Y, Z, soa, t, out_ptrs);
+    } else if (rem == 1) {
+        if (first) eval_overlap_3c_batch<DerivOrder, double, true>(la, lb, lc, X, Y, Z, soa, t, out_ptrs);
+        else       eval_overlap_3c_batch<DerivOrder, double, false>(la, lb, lc, X, Y, Z, soa, t, out_ptrs);
+    }
+    return true;
 }
 
 }  // namespace
@@ -1975,7 +1008,8 @@ void compute_overlap_3c_validated(
 
     if (deriv_order == 0) {
         if (all_identity_axes) {
-            if (!compute_overlap_3c_active_xl_d0(a, b, c, cart_block, out)) {
+            double* out_ptrs[1] = {out};
+            if (!compute_overlap_3c_active_xl<0>(a, b, c, 0, 1, 2, out_ptrs)) {
                 std::fill_n(out, out_block, 0.0);
                 return;
             }
@@ -1987,11 +1021,12 @@ void compute_overlap_3c_validated(
         double stack_cart[512];
         double* cart_ptr = stack_cart;
         if (cart_block > 512) {
-            auto& scratch = engine_scratch_slot<ScratchSlot::Overlap3c, std::vector<double>>();
-            scratch.resize(cart_block);
-            cart_ptr = scratch.data();
+            auto& scr = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>();
+            scr.cart_buf.resize(cart_block);
+            cart_ptr = scr.cart_buf.data();
         }
-        if (!compute_overlap_3c_active_xl_d0(a, b, c, cart_block, cart_ptr)) {
+        double* out_ptrs[1] = {cart_ptr};
+        if (!compute_overlap_3c_active_xl<0>(a, b, c, 0, 1, 2, out_ptrs)) {
             std::fill_n(out, out_block, 0.0);
             return;
         }
@@ -2018,7 +1053,11 @@ void compute_overlap_3c_validated(
             double* dX = out + static_cast<std::size_t>(3 * X) * out_block;
             double* dY = out + static_cast<std::size_t>(3 * Y) * out_block;
             double* dZ = out + static_cast<std::size_t>(3 * Z) * out_block;
-            if (!compute_overlap_3c_active_xl_d1(a, b, c, X, Y, Z, cart_block, dX, dY)) {
+            double* out_ptrs[6] = {
+                dX, dX + out_block, dX + 2 * out_block,
+                dY, dY + out_block, dY + 2 * out_block,
+            };
+            if (!compute_overlap_3c_active_xl<1>(a, b, c, X, Y, Z, out_ptrs)) {
                 std::fill_n(out, nsets * out_block, 0.0);
                 return;
             }
@@ -2028,14 +1067,16 @@ void compute_overlap_3c_validated(
 
         double stack_cart[6 * 256];
         double* cart_ptr = stack_cart;
-        if (6 * cart_block > 6 * 256) {
-            auto& scratch = engine_scratch_slot<ScratchSlot::Overlap3c, std::vector<double>>();
-            scratch.resize(6 * cart_block);
-            cart_ptr = scratch.data();
+        if (cart_block > 256) {
+            auto& scr = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>();
+            scr.cart_buf.resize(6 * cart_block);
+            cart_ptr = scr.cart_buf.data();
         }
-        double* cart_X = cart_ptr;
-        double* cart_Y = cart_ptr + 3 * cart_block;
-        if (!compute_overlap_3c_active_xl_d1(a, b, c, X, Y, Z, cart_block, cart_X, cart_Y)) {
+        double* out_ptrs[6];
+        for (int m = 0; m < 6; ++m) {
+            out_ptrs[m] = cart_ptr + static_cast<std::size_t>(m) * cart_block;
+        }
+        if (!compute_overlap_3c_active_xl<1>(a, b, c, X, Y, Z, out_ptrs)) {
             std::fill_n(out, nsets * out_block, 0.0);
             return;
         }
@@ -2043,8 +1084,9 @@ void compute_overlap_3c_validated(
         double* out_X = out + static_cast<std::size_t>(3 * X) * out_block;
         double* out_Y = out + static_cast<std::size_t>(3 * Y) * out_block;
         double* out_Z = out + static_cast<std::size_t>(3 * Z) * out_block;
-        apply_global_xl_transform_batch_to_modes(l_arr, modes, 3, params.prescale, cart_X, out_X);
-        apply_global_xl_transform_batch_to_modes(l_arr, modes, 3, params.prescale, cart_Y, out_Y);
+        apply_global_xl_transform_batch_to_modes(l_arr, modes, 3, params.prescale, cart_ptr, out_X);
+        apply_global_xl_transform_batch_to_modes(
+            l_arr, modes, 3, params.prescale, cart_ptr + 3 * cart_block, out_Y);
         neg_sum_blocks(out_X, out_Y, out_Z, 3 * out_block);
         return;
     }
@@ -2056,24 +1098,20 @@ void compute_overlap_3c_validated(
     };
 
     if (all_identity_axes && params.prescale == 1.0) {
-        double* h_xx[6] = {
+        double* out_ptrs[21] = {
             hess_out_slot(3 * X + 0, 3 * X + 0), hess_out_slot(3 * X + 0, 3 * X + 1),
             hess_out_slot(3 * X + 0, 3 * X + 2), hess_out_slot(3 * X + 1, 3 * X + 1),
             hess_out_slot(3 * X + 1, 3 * X + 2), hess_out_slot(3 * X + 2, 3 * X + 2),
-        };
-        double* h_yy[6] = {
             hess_out_slot(3 * Y + 0, 3 * Y + 0), hess_out_slot(3 * Y + 0, 3 * Y + 1),
             hess_out_slot(3 * Y + 0, 3 * Y + 2), hess_out_slot(3 * Y + 1, 3 * Y + 1),
             hess_out_slot(3 * Y + 1, 3 * Y + 2), hess_out_slot(3 * Y + 2, 3 * Y + 2),
-        };
-        double* h_xy[9] = {
             hess_out_slot(3 * X + 0, 3 * Y + 0), hess_out_slot(3 * X + 0, 3 * Y + 1),
             hess_out_slot(3 * X + 0, 3 * Y + 2), hess_out_slot(3 * X + 1, 3 * Y + 0),
             hess_out_slot(3 * X + 1, 3 * Y + 1), hess_out_slot(3 * X + 1, 3 * Y + 2),
             hess_out_slot(3 * X + 2, 3 * Y + 0), hess_out_slot(3 * X + 2, 3 * Y + 1),
             hess_out_slot(3 * X + 2, 3 * Y + 2),
         };
-        if (!compute_overlap_3c_active_xl_d2(a, b, c, X, Y, Z, cart_block, h_xx, h_yy, h_xy)) {
+        if (!compute_overlap_3c_active_xl<2>(a, b, c, X, Y, Z, out_ptrs)) {
             std::fill_n(out, nsets * out_block, 0.0);
             return;
         }
@@ -2085,19 +1123,16 @@ void compute_overlap_3c_validated(
             cart_ptr = stack_buf;
             act_out = stack_buf + 21 * cart_block;
         } else {
-            auto& scratch = engine_scratch_slot<ScratchSlot::Overlap3c, std::vector<double>>();
-            scratch.resize(21 * (cart_block + out_block));
-            cart_ptr = scratch.data();
+            auto& scr = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>();
+            scr.cart_buf.resize(21 * (cart_block + out_block));
+            cart_ptr = scr.cart_buf.data();
             act_out = cart_ptr + 21 * cart_block;
         }
-        double* h_xx[6];
-        double* h_yy[6];
-        double* h_xy[9];
-        for (int s = 0; s < 6; ++s) h_xx[s] = cart_ptr + static_cast<std::size_t>(s) * cart_block;
-        for (int s = 0; s < 6; ++s) h_yy[s] = cart_ptr + static_cast<std::size_t>(6 + s) * cart_block;
-        for (int s = 0; s < 9; ++s) h_xy[s] = cart_ptr + static_cast<std::size_t>(12 + s) * cart_block;
-
-        if (!compute_overlap_3c_active_xl_d2(a, b, c, X, Y, Z, cart_block, h_xx, h_yy, h_xy)) {
+        double* out_ptrs[21];
+        for (int s = 0; s < 21; ++s) {
+            out_ptrs[s] = cart_ptr + static_cast<std::size_t>(s) * cart_block;
+        }
+        if (!compute_overlap_3c_active_xl<2>(a, b, c, X, Y, Z, out_ptrs)) {
             std::fill_n(out, nsets * out_block, 0.0);
             return;
         }

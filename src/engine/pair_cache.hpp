@@ -39,12 +39,12 @@ inline std::uint64_t hash_shell(std::uint64_t h, const md_eri::Shell& s) noexcep
 
 inline bool shell_has_uid(const md_eri::Shell& s) noexcept
 {
-    return s.uid > 0 && s.uid_shift_depth <= 2;
+    return s.id.valid();
 }
 
 inline std::uint64_t shell_full_uid(const md_eri::Shell& s) noexcept
 {
-    return (s.uid << 2) | static_cast<std::uint64_t>(s.uid_shift_depth);
+    return s.id.raw();
 }
 
 struct PairUidKey {
@@ -541,11 +541,20 @@ inline std::span<const RysPairWork> rys_pool(
         if (!(zeta > 0.0)) return {};
         if (ab2 == 0.0) {
             if (!(std::abs(c_prod) >= precision)) return {};
+            double inv_z = 0.0;
+            if (pb.exponent == 0.0 && s1.single_prim_inv_exp > 0.0) {
+                inv_z = s1.single_prim_inv_exp;
+            } else if (pa.exponent == 0.0 && s2.single_prim_inv_exp > 0.0) {
+                inv_z = s2.single_prim_inv_exp;
+            } else {
+                inv_z = 1.0 / zeta;
+            }
             RysPairWork* w = rys_pool_cache().alloc_tiny_pair();
             w->coef = c_prod;
             w->ex1 = pa.exponent;
             w->ex2 = pb.exponent;
             w->pair.zeta = zeta;
+            w->pair.inv_zeta = inv_z;
             w->pair.exp_scale = 1.0;
             w->pair.center[0] = s1.center[0];
             w->pair.center[1] = s1.center[1];
@@ -561,6 +570,7 @@ inline std::span<const RysPairWork> rys_pool(
         w->ex1 = pa.exponent;
         w->ex2 = pb.exponent;
         w->pair.zeta = zeta;
+        w->pair.inv_zeta = inv_z;
         w->pair.exp_scale = exp_ab;
         w->pair.center[0] = (pa.exponent * s1.center[0] + pb.exponent * s2.center[0]) * inv_z;
         w->pair.center[1] = (pa.exponent * s1.center[1] + pb.exponent * s2.center[1]) * inv_z;

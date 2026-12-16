@@ -509,20 +509,12 @@ double SchwarzBounds::triplet_deriv1_slot_bound(
     impl_->check_aux_shell(p_aux);
     impl_->check_shell(i);
     impl_->check_shell(j);
-    const auto sp = static_cast<std::size_t>(p_aux);
-    const auto u = static_cast<std::size_t>(axis);
-    const std::size_t ij = impl_->tri_index(i, j);
-    switch (slot) {
-    case 0:
-        return impl_->aux_sqrt_d1[sp][u] * impl_->pairs_sqrt_d0[ij];
-    case 1:
-        return impl_->aux_sqrt_d0[sp] * impl_->first_norm_unchecked(i, j, axis);
-    case 2:
-        return impl_->aux_sqrt_d0[sp] * impl_->second_norm_unchecked(i, j, axis);
-    default:
+    if (slot < 0 || slot >= 3) {
         throw std::out_of_range(
             "libaoint::SchwarzBounds::triplet_deriv1_slot_bound: slot must be 0..2");
     }
+    return Impl::bilinear_slot_d1(
+        impl_->aux_side_unchecked(p_aux), impl_->pair_side_unchecked(i, j), slot, axis);
 }
 
 double SchwarzBounds::max_triplet_bound_d1(int p_aux, int i, int j) const
@@ -532,10 +524,8 @@ double SchwarzBounds::max_triplet_bound_d1(int p_aux, int i, int j) const
     impl_->check_aux_shell(p_aux);
     impl_->check_shell(i);
     impl_->check_shell(j);
-    const auto sp = static_cast<std::size_t>(p_aux);
-    const std::size_t ij = impl_->tri_index(i, j);
-    return std::max(impl_->aux_max_sqrt_d1[sp] * impl_->pairs_sqrt_d0[ij],
-                    impl_->aux_sqrt_d0[sp] * impl_->pair_max_sqrt_d1[ij]);
+    return Impl::bilinear_max_d1(
+        impl_->aux_side_unchecked(p_aux), impl_->pair_side_unchecked(i, j));
 }
 
 double SchwarzBounds::triplet_deriv2_block_bound(
@@ -552,17 +542,8 @@ double SchwarzBounds::triplet_deriv2_block_bound(
     impl_->check_aux_shell(p_aux);
     impl_->check_shell(i);
     impl_->check_shell(j);
-    if (c1 > c2) std::swap(c1, c2);
-    const auto sp = static_cast<std::size_t>(p_aux);
-    const std::size_t ij = impl_->tri_index(i, j);
-    if (c2 < 3) {
-        return impl_->aux_sqrt_d2[sp][tri3_index(c1, c2)] * impl_->pairs_sqrt_d0[ij];
-    }
-    if (c1 < 3) {
-        return impl_->aux_sqrt_d1[sp][static_cast<std::size_t>(c1)] *
-               impl_->deriv1_local_norm_unchecked(i, j, c2 - 3);
-    }
-    return impl_->aux_sqrt_d0[sp] * impl_->deriv2_pair_norm_unchecked(i, j, c1 - 3, c2 - 3);
+    return Impl::bilinear_block_d2(
+        impl_->aux_side_unchecked(p_aux), impl_->pair_side_unchecked(i, j), c1, c2);
 }
 
 double SchwarzBounds::max_triplet_bound_d2(int p_aux, int i, int j) const
@@ -574,13 +555,8 @@ double SchwarzBounds::max_triplet_bound_d2(int p_aux, int i, int j) const
     impl_->check_aux_shell(p_aux);
     impl_->check_shell(i);
     impl_->check_shell(j);
-    const auto sp = static_cast<std::size_t>(p_aux);
-    const std::size_t ij = impl_->tri_index(i, j);
-    return std::max({
-        impl_->aux_max_sqrt_d2[sp] * impl_->pairs_sqrt_d0[ij],
-        impl_->aux_max_sqrt_d1[sp] * impl_->pair_max_sqrt_d1[ij],
-        impl_->aux_sqrt_d0[sp] * impl_->pair_max_sqrt_d2[ij],
-    });
+    return Impl::bilinear_max_d2(
+        impl_->aux_side_unchecked(p_aux), impl_->pair_side_unchecked(i, j));
 }
 
 double SchwarzBounds::aux_pair_deriv1_slot_bound(
@@ -589,18 +565,12 @@ double SchwarzBounds::aux_pair_deriv1_slot_bound(
     impl_->check_aux_deriv1_axis(axis);
     impl_->check_aux_shell(p_aux);
     impl_->check_aux_shell(q_aux);
-    const auto sp = static_cast<std::size_t>(p_aux);
-    const auto sq = static_cast<std::size_t>(q_aux);
-    const auto u = static_cast<std::size_t>(axis);
-    switch (slot) {
-    case 0:
-        return impl_->aux_sqrt_d1[sp][u] * impl_->aux_sqrt_d0[sq];
-    case 1:
-        return impl_->aux_sqrt_d0[sp] * impl_->aux_sqrt_d1[sq][u];
-    default:
+    if (slot < 0 || slot >= 2) {
         throw std::out_of_range(
             "libaoint::SchwarzBounds::aux_pair_deriv1_slot_bound: slot must be 0..1");
     }
+    return Impl::bilinear_slot_d1(
+        impl_->aux_side_unchecked(p_aux), impl_->aux_side_unchecked(q_aux), slot, axis);
 }
 
 double SchwarzBounds::max_aux_pair_bound_d1(int p_aux, int q_aux) const
@@ -608,10 +578,8 @@ double SchwarzBounds::max_aux_pair_bound_d1(int p_aux, int q_aux) const
     impl_->check_aux_deriv1_axis(0);
     impl_->check_aux_shell(p_aux);
     impl_->check_aux_shell(q_aux);
-    const auto sp = static_cast<std::size_t>(p_aux);
-    const auto sq = static_cast<std::size_t>(q_aux);
-    return std::max(impl_->aux_max_sqrt_d1[sp] * impl_->aux_sqrt_d0[sq],
-                    impl_->aux_sqrt_d0[sp] * impl_->aux_max_sqrt_d1[sq]);
+    return Impl::bilinear_max_d1(
+        impl_->aux_side_unchecked(p_aux), impl_->aux_side_unchecked(q_aux));
 }
 
 double SchwarzBounds::aux_pair_deriv2_block_bound(
@@ -627,17 +595,8 @@ double SchwarzBounds::aux_pair_deriv2_block_bound(
     }
     impl_->check_aux_shell(p_aux);
     impl_->check_aux_shell(q_aux);
-    if (c1 > c2) std::swap(c1, c2);
-    const auto sp = static_cast<std::size_t>(p_aux);
-    const auto sq = static_cast<std::size_t>(q_aux);
-    if (c2 < 3) {
-        return impl_->aux_sqrt_d2[sp][tri3_index(c1, c2)] * impl_->aux_sqrt_d0[sq];
-    }
-    if (c1 < 3) {
-        return impl_->aux_sqrt_d1[sp][static_cast<std::size_t>(c1)] *
-               impl_->aux_sqrt_d1[sq][static_cast<std::size_t>(c2 - 3)];
-    }
-    return impl_->aux_sqrt_d0[sp] * impl_->aux_sqrt_d2[sq][tri3_index(c1 - 3, c2 - 3)];
+    return Impl::bilinear_block_d2(
+        impl_->aux_side_unchecked(p_aux), impl_->aux_side_unchecked(q_aux), c1, c2);
 }
 
 double SchwarzBounds::max_aux_pair_bound_d2(int p_aux, int q_aux) const
@@ -648,13 +607,8 @@ double SchwarzBounds::max_aux_pair_bound_d2(int p_aux, int q_aux) const
     }
     impl_->check_aux_shell(p_aux);
     impl_->check_aux_shell(q_aux);
-    const auto sp = static_cast<std::size_t>(p_aux);
-    const auto sq = static_cast<std::size_t>(q_aux);
-    return std::max({
-        impl_->aux_max_sqrt_d2[sp] * impl_->aux_sqrt_d0[sq],
-        impl_->aux_max_sqrt_d1[sp] * impl_->aux_max_sqrt_d1[sq],
-        impl_->aux_sqrt_d0[sp] * impl_->aux_max_sqrt_d2[sq],
-    });
+    return Impl::bilinear_max_d2(
+        impl_->aux_side_unchecked(p_aux), impl_->aux_side_unchecked(q_aux));
 }
 
 double SchwarzBounds::deriv1_first_bound(int a, int b, int axis) const
@@ -692,16 +646,11 @@ double SchwarzBounds::deriv1_slot_bound(int i, int j, int k, int l, int slot, in
     impl_->check_shell(j);
     impl_->check_shell(k);
     impl_->check_shell(l);
-    const double s_ij = impl_->pairs_sqrt_d0[impl_->tri_index(i, j)];
-    const double s_kl = impl_->pairs_sqrt_d0[impl_->tri_index(k, l)];
-    switch (slot) {
-    case 0: return impl_->first_norm_unchecked(i, j, axis) * s_kl;
-    case 1: return impl_->second_norm_unchecked(i, j, axis) * s_kl;
-    case 2: return s_ij * impl_->first_norm_unchecked(k, l, axis);
-    case 3: return s_ij * impl_->second_norm_unchecked(k, l, axis);
-    default:
+    if (slot < 0 || slot >= 4) {
         throw std::out_of_range("libaoint::SchwarzBounds::deriv1_slot_bound: slot must be 0..3");
     }
+    return Impl::bilinear_slot_d1(
+        impl_->pair_side_unchecked(i, j), impl_->pair_side_unchecked(k, l), slot, axis);
 }
 
 double SchwarzBounds::max_quartet_bound_d1(int i, int j, int k, int l) const
@@ -711,13 +660,8 @@ double SchwarzBounds::max_quartet_bound_d1(int i, int j, int k, int l) const
     impl_->check_shell(j);
     impl_->check_shell(k);
     impl_->check_shell(l);
-    const std::size_t ij = impl_->tri_index(i, j);
-    const std::size_t kl = impl_->tri_index(k, l);
-    const double s0_ij = impl_->pairs_sqrt_d0[ij];
-    const double s0_kl = impl_->pairs_sqrt_d0[kl];
-    const double s1_ij = impl_->pair_max_sqrt_d1[ij];
-    const double s1_kl = impl_->pair_max_sqrt_d1[kl];
-    return std::max(s1_ij * s0_kl, s0_ij * s1_kl);
+    return Impl::bilinear_max_d1(
+        impl_->pair_side_unchecked(i, j), impl_->pair_side_unchecked(k, l));
 }
 
 double SchwarzBounds::deriv2_pair_bound(int a, int b, int p_local, int q_local) const
@@ -747,18 +691,8 @@ double SchwarzBounds::deriv2_block_bound(int i, int j, int k, int l, int p, int 
     impl_->check_shell(j);
     impl_->check_shell(k);
     impl_->check_shell(l);
-    if (p > q) std::swap(p, q);
-    const std::size_t ij = impl_->tri_index(i, j);
-    const std::size_t kl = impl_->tri_index(k, l);
-    if (q < 6) {
-        return impl_->deriv2_pair_norm_unchecked(i, j, p, q) * impl_->pairs_sqrt_d0[kl];
-    }
-    if (p < 6) {
-        return impl_->deriv1_local_norm_unchecked(i, j, p) *
-               impl_->deriv1_local_norm_unchecked(k, l, q - 6);
-    }
-    return impl_->pairs_sqrt_d0[ij] *
-           impl_->deriv2_pair_norm_unchecked(k, l, p - 6, q - 6);
+    return Impl::bilinear_block_d2(
+        impl_->pair_side_unchecked(i, j), impl_->pair_side_unchecked(k, l), p, q);
 }
 
 double SchwarzBounds::max_quartet_bound_d2(int i, int j, int k, int l) const
@@ -771,15 +705,8 @@ double SchwarzBounds::max_quartet_bound_d2(int i, int j, int k, int l) const
     impl_->check_shell(j);
     impl_->check_shell(k);
     impl_->check_shell(l);
-    const std::size_t ij = impl_->tri_index(i, j);
-    const std::size_t kl = impl_->tri_index(k, l);
-    const double s0_ij = impl_->pairs_sqrt_d0[ij];
-    const double s0_kl = impl_->pairs_sqrt_d0[kl];
-    const double s1_ij = impl_->pair_max_sqrt_d1[ij];
-    const double s1_kl = impl_->pair_max_sqrt_d1[kl];
-    const double s2_ij = impl_->pair_max_sqrt_d2[ij];
-    const double s2_kl = impl_->pair_max_sqrt_d2[kl];
-    return std::max({s2_ij * s0_kl, s1_ij * s1_kl, s0_ij * s2_kl});
+    return Impl::bilinear_max_d2(
+        impl_->pair_side_unchecked(i, j), impl_->pair_side_unchecked(k, l));
 }
 
 double SchwarzBounds::emax() const noexcept { return impl_->emax; }

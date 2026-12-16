@@ -1,206 +1,187 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Pure C++ kernel emitters for single and split-block PH+MD ERI kernels."""
+"""Unified pure C++ kernel emitter for single and batched-pair PH+MD ERI kernels.
+
+Unifies single-quartet (`N = 1`) and raised+lowered derivative-pair (`N = 2`)
+PH+MD emission into one code path:
+  * Single templated Stage-1 bra primitive helper (`stage1_bra_step_*`) per
+    kernel instead of 3 duplicated Stage-1 expansions.
+  * Unified contiguous accumulator vector `h[0 .. sum(n_acc) - 1]` and shared
+    BM-CSE (`hc`, `hb`, `kc`, `kh`) across targets for compact (`<= 200 / 220`
+    rep) kernels.
+  * Exclusive `TN-UV-Hybrid` Stage-2 (`eval_U<Real>` + `eval_V<Real>` + 1-pass
+    `assemble_uv_out`) for all large single and derivative-pair kernels across
+    all `n_ket_prim >= 1`, eliminating the redundant second scalar BM-CSE
+    Stage-2 copy (~150k+ lines of duplicate generated C++) while giving
+    `n_ket_prim in {2, 3}` outer 4-ket SIMD acceleration as well.
+"""
 
 from __future__ import annotations
 
 from .algebra import build_cse_plan
 from .emit_common import (
-    emit_bra_stage1_body,
-    emit_chunked_bm_prep,
     emit_chunked_ket_mono_helpers,
     emit_ket_mono_invocation,
     emit_ket_setup,
     emit_output_accum,
+    emit_stage1_bra_template,
     emit_tn_uv_hybrid_helpers,
     fmt_lincomb,
-    gen_ph_header,
 )
-from .ir import BmStage2SinglePlan, OutputAccum, TnUvPlan
+from .ir import BmStage2Plan, TnUvPlan
 from .optimize import (
     build_ket_monomial_dag,
-    build_stage2_single_plan,
+    build_stage2_multi_plan,
     build_tn_uv_hybrid_plan,
-    maybe_reorder_tsp,
 )
 
 
-# ---- Split Block Helpers ---------------------------------------------------
-
-def _split_block_name(la: int, lb: int, lc: int, ld: int, block: int) -> str:
-    return f"compute_eri_{la}{lb}{lc}{ld}_ph_block_{block:03d}"
-
-
-def _split_signature(name: str) -> str:
-    return (
-        f"void {name}(\n"
-        f"    const double* __restrict__ h,\n"
-        f"    const double* __restrict__ k,\n"
-        f"    const double* __restrict__ hc,\n"
-        f"    const double* __restrict__ hb,\n"
-        f"    const double* __restrict__ kc,\n"
-        f"    const double* __restrict__ kh,\n"
-        f"    double* __restrict__ result_rotated)"
-    )
-
-
-def gen_kernel_ph_split_block(
-    la: int, lb: int, lc: int, ld: int, block: int, block_accums: list[OutputAccum]
+def emit_phmd_kernel(
+    plans: list[dict],
+    fn_name: str,
+    sfx: str,
+    banner: list[str],
+    shift_on_bra: bool = True,
 ) -> str:
-    name = _split_block_name(la, lb, lc, ld, block)
-    lines = [
-        "// Auto-generated BM-Cube-CSE + TSP + DP-Affinity PH+MD split Stage-2 block.",
-        f"// ({la}{lb}|{lc}{ld}) affinity block {block:03d} ({len(block_accums)} active reps).",
-        _split_signature(name),
-        "{",
-        "    (void)h; (void)k; (void)hc; (void)hb; (void)kc; (void)kh; (void)result_rotated;",
-    ]
-    W = lines.append
-    for acc in block_accums:
-        emit_output_accum(W, "    ", f"result_rotated[{acc.out_idx}]", acc, use_estrin=False)
-    W("}")
-    W("")
-    return "\n".join(lines)
+    """Emit a 1-target (single) or 2-target (batched raised+lowered pair) PH+MD kernel."""
+    n_targets = len(plans)
+    assert n_targets in (1, 2)
+    is_pair = (n_targets == 2)
+    coplanar = plans[0]['coplanar']
 
+    h_offsets: list[int] = []
+    n_acc_tot = 0
+    for p in plans:
+        h_offsets.append(n_acc_tot)
+        n_acc_tot += len(p['acc_keys'])
 
-# ---- Unified Single & Split-Driver Kernel Emitter --------------------------
+    L_total_max = max(p['L_total'] for p in plans)
+    max_m = max(p['max_m'] for p in plans)
+    max_j = max(p['max_j'] for p in plans)
 
-def emit_single_or_split_kernel(
-    plan: dict,
-    s2: BmStage2SinglePlan,
-    rep_accums: list[OutputAccum],
-    uv_plan: TnUvPlan | None,
-    use_ket_simd: bool,
-    split_nblocks: int | None = None,
-) -> str:
-    la, lb, lc, ld = plan['la'], plan['lb'], plan['lc'], plan['ld']
-    coplanar = plan['coplanar']
-    is_split = split_nblocks is not None
-    tag = f"{la}{lb}{lc}{ld}"
-    sfx = f"{tag}_split" if is_split else (f"{tag}_coplanar" if coplanar else tag)
-    name = f"compute_eri_{tag}_ph_coplanar" if coplanar else f"compute_eri_{tag}_ph"
-
-    neri = plan['neri']
-    L_total = plan['L_total']
-    hoisted = plan['hoisted']
-    ket_mono_indices = plan['ket_mono_indices']
-    live_ket = plan['live_ket_atoms']
-    live_bra = plan['live_bra_atoms']
-    pass_pqy = (not coplanar) and ('PQy' in live_ket)
-    n_acc = len(plan['acc_keys'])
-    active_reps = [acc.out_idx for acc in rep_accums]
-    n_reps = len(active_reps)
-
-    use_bm_cse = s2.use_bm_cse
-    use_estrin = s2.use_estrin
-    ket_ops = build_ket_monomial_dag(hoisted, ket_mono_indices, min_depth=use_estrin)
-
-    s2_qual = "static inline" if n_reps <= 128 else "PHMD_NOINLINE static"
-    bra_qual = "static inline" if n_acc <= 64 else "PHMD_NOINLINE static"
-
-    lines: list[str] = []
-    W = lines.append
-
-    if is_split:
-        lines.append(gen_ph_header(coplanar=False))
-        W(f"// Split driver for ({la}{lb}|{lc}{ld}) PH+MD kernel:")
-        W(f"//   {neri} integrals, L_total={L_total}, {n_acc} accumulators, "
-          f"{len(hoisted)} ket monomials,")
-        W(f"//   TN-UV-Hybrid 4-ket SIMD fast-path (n_ket_prim >= 4) +")
-        W(f"//   BM-Cube-CSE + TSP + Exact DP {split_nblocks}-block Stage-2 assembly.")
-        for blk in range(split_nblocks):
-            W(_split_signature(_split_block_name(la, lb, lc, ld, blk)) + ";")
-        W("")
+    if n_targets == 1:
+        p0 = plans[0]
+        union_bra_tuples = p0['nontriv_bra']
+        union_bra_index = p0['bra_mono_index']
+        union_ket_tuples = p0['hoisted']
+        union_ket_index = p0['ket_mono_indices']
+        live_bra = p0['live_bra_atoms']
+        live_ket = p0['live_ket_atoms']
     else:
-        mode_lbl = "Coplanar (PQy==0)" if coplanar else "General 3D"
-        W(f"// ({la}{lb}|{lc}{ld}) {mode_lbl} PH+MD kernel:")
-        W(f"//   {neri} integrals ({n_reps} reps), L_total={L_total}, {n_acc} accumulators.")
+        union_bra_tuples = sorted(set(plans[0]['nontriv_bra']) | set(plans[1]['nontriv_bra']))
+        union_bra_index = {bt: i for i, bt in enumerate(union_bra_tuples)}
+        union_ket_tuples = sorted(
+            set(plans[0]['hoisted']) | set(plans[1]['hoisted']),
+            key=lambda t: (sum(t), t),
+        )
+        union_ket_index = {kt: i for i, kt in enumerate(union_ket_tuples)}
+        live_bra = plans[0]['live_bra_atoms'] | plans[1]['live_bra_atoms']
+        live_ket = plans[0]['live_ket_atoms'] | plans[1]['live_ket_atoms']
 
-    # Optional chunked ket-monomial helper (shared between TN-UV and scalar ket loop).
+    pass_pqy = (not coplanar) and ('PQy' in live_ket)
+
+    raw_rep_counts = [
+        sum(
+            1 for idx in p['reduced_groups']
+            if p['representative_of'].get(idx) == idx and p['reduced_groups'][idx]
+        )
+        for p in plans
+    ]
+    n_reps_tot = sum(raw_rep_counts)
+    ket_simd_lim = 200 if n_targets == 1 else 220
+
+    use_ket_simd = all(r > 0 for r in raw_rep_counts) and (n_reps_tot <= ket_simd_lim)
+    use_bm_cse = (n_reps_tot >= 16)
+    use_estrin = not use_ket_simd
+
+    s2: BmStage2Plan | None = None
+    uv_plan: TnUvPlan | None = None
+    if use_ket_simd:
+        s2 = build_stage2_multi_plan(
+            plans, union_ket_index, len(union_ket_tuples),
+            use_bm_cse=use_bm_cse, use_estrin=False,
+        )
+        active_reps_by_t = [[acc.out_idx for acc in accs] for accs in s2.target_accums]
+    else:
+        uv_plan = build_tn_uv_hybrid_plan(plans, union_ket_index, len(union_ket_tuples))
+        active_reps_by_t = [[acc.out_idx for acc in accs] for accs in uv_plan.target_accums]
+
+    n_reps_by_t = [len(r) for r in active_reps_by_t]
+    ket_ops = build_ket_monomial_dag(union_ket_tuples, union_ket_index, min_depth=use_estrin)
+
+    s2_qual = "static inline" if sum(n_reps_by_t) <= 128 else "PHMD_NOINLINE static"
+    bra_qual = "static inline" if n_acc_tot <= 64 else "PHMD_NOINLINE static"
+    stage1_fn = f"stage1_bra_step_{sfx}"
+
+    lines: list[str] = list(banner)
+    W = lines.append
+
+    # Optional chunked ket-monomial helper.
     ket_helper_prefix = f"build_ket_monos_{sfx}"
     ket_helper_atoms = emit_chunked_ket_mono_helpers(W, ket_helper_prefix, ket_ops, live_ket)
 
+    # Single templated Stage-1 bra primitive helper shared across all execution paths.
+    emit_stage1_bra_template(
+        W, stage1_fn, bra_qual, plans, h_offsets,
+        is_pair=is_pair, shift_on_bra=shift_on_bra,
+        L_total=L_total_max, max_m=max_m, max_j=max_j,
+        bra_tuples=union_bra_tuples, bra_index=union_bra_index,
+        live_bra_atoms=live_bra, use_estrin=use_estrin,
+    )
+
     if uv_plan is not None:
         emit_tn_uv_hybrid_helpers(
-            W, sfx, plan, uv_plan, ket_ops, ket_helper_prefix, ket_helper_atoms, use_estrin,
+            W, sfx, stage1_fn,
+            coplanar=coplanar, live_ket=live_ket,
+            n_acc_tot=n_acc_tot, n_k1=1 + len(union_ket_tuples),
+            is_pair=is_pair, shift_on_bra=shift_on_bra,
+            uv_plan=uv_plan, ket_ops=ket_ops,
+            ket_helper_prefix=ket_helper_prefix, ket_helper_atoms=ket_helper_atoms,
         )
-
-    # Emit Stage-2 helpers (monolithic compact, chunked scalar, or split-driver BM prep).
-    n_stage2_blocks = 0
-    if is_split:
-        emit_chunked_bm_prep(
-            W, f"prep_bm_bra_{sfx}", "h", "hc", "hb",
-            s2.bra_cubes, s2.bra_hoist, use_estrin=False,
-        )
-        emit_chunked_bm_prep(
-            W, f"prep_bm_ket_{sfx}", "k", "kc", "kh",
-            s2.ket_cubes, s2.ket_hoist, use_estrin=False,
-        )
-    elif use_ket_simd:
+    else:
+        assert s2 is not None
+        out_params = ", ".join(f"Real* __restrict__ out_{t}" for t in range(n_targets))
+        out_voids = " ".join(f"(void)out_{t};" for t in range(n_targets))
         W("template <typename Real, bool CompactOut>")
         W(f"{s2_qual} void stage2_eri_{sfx}(")
         W("    const Real* __restrict__ h,")
         W("    const Real* __restrict__ k,")
-        W("    Real* __restrict__ out)")
+        W(f"    {out_params})")
         W("{")
-        W("    (void)h; (void)k; (void)out;")
+        W(f"    (void)h; (void)k; {out_voids}")
         if use_bm_cse:
-            for arr, defs, est in (
-                ("hc", s2.bra_cubes, False),
-                ("hb", s2.bra_hoist, use_estrin),
-                ("kc", s2.ket_cubes, False),
-                ("kh", s2.ket_hoist, use_estrin),
+            for arr, defs in (
+                ("hc", s2.bra_cubes),
+                ("hb", s2.bra_hoist),
+                ("kc", s2.ket_cubes),
+                ("kh", s2.ket_hoist),
             ):
                 if defs:
                     W(f"    Real {arr}[{len(defs)}];")
                     for d in defs:
-                        W(f"    {arr}[{d.dst_idx}] = {fmt_lincomb(d.expr, use_estrin=est)};")
-        for r_slot, acc in enumerate(rep_accums):
-            emit_output_accum(
-                W, "    ", f"out[CompactOut ? {r_slot} : {acc.out_idx}]",
-                acc, use_estrin=False,
-            )
+                        W(f"    {arr}[{d.dst_idx}] = {fmt_lincomb(d.expr, use_estrin=False)};")
+        for t, rep_accums in enumerate(s2.target_accums):
+            for r_slot, acc in enumerate(rep_accums):
+                emit_output_accum(
+                    W, "    ", f"out_{t}[CompactOut ? {r_slot} : {acc.out_idx}]",
+                    acc, use_estrin=False,
+                )
         W("}")
         W("")
-    else:
-        block_reps = 192
-        n_stage2_blocks = max(1, (n_reps + block_reps - 1) // block_reps)
-        if use_bm_cse:
-            emit_chunked_bm_prep(
-                W, f"prep_bm_bra_{sfx}", "h", "hc", "hb",
-                s2.bra_cubes, s2.bra_hoist, use_estrin=use_estrin,
-            )
-            emit_chunked_bm_prep(
-                W, f"prep_bm_ket_{sfx}", "k", "kc", "kh",
-                s2.ket_cubes, s2.ket_hoist, use_estrin=use_estrin,
-            )
-        for blk in range(n_stage2_blocks):
-            sub_reps = rep_accums[blk * block_reps:(blk + 1) * block_reps]
-            W(f"PHMD_NOINLINE static void stage2_eri_{sfx}_b{blk}(")
-            W("    const double* __restrict__ h,")
-            W("    const double* __restrict__ k,")
-            if use_bm_cse:
-                W("    const double* __restrict__ hc,")
-                W("    const double* __restrict__ hb,")
-                W("    const double* __restrict__ kc,")
-                W("    const double* __restrict__ kh,")
-            W("    double* __restrict__ out)")
-            W("{")
-            W("    (void)h; (void)k; (void)out;")
-            if use_bm_cse:
-                W("    (void)hc; (void)hb; (void)kc; (void)kh;")
-            for acc in sub_reps:
-                emit_output_accum(
-                    W, "    ", f"out[{acc.out_idx}]", acc,
-                    use_estrin=use_estrin, estrin_real_type="double",
-                )
-            W("}")
-            W("")
 
-    # 4-lane outer iket-SIMD helper (compact kernels <= 200 reps).
-    if use_ket_simd:
+        # 4-lane outer iket-SIMD helper for compact kernels.
+        out_simd_params = ", ".join(f"PhmdSimd* __restrict__ out_{t}" for t in range(n_targets))
+        out_args = ", ".join(f"out_{t}" for t in range(n_targets))
         W(f"static inline void eval_ket_simd_{sfx}(")
-        W("    const PhmdSimdPairD& kp,")
-        W("    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,")
+        if is_pair and shift_on_bra:
+            W("    const PhmdSimdPairD& kp,")
+            W("    const PrimPairD* __restrict__ bra_prims_0,")
+            W("    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,")
+        elif is_pair:
+            W("    const PhmdSimdPairD& kp, PhmdSimd ket_sn1,")
+            W("    const PrimPairD* __restrict__ bra_prims_0, int n_bra_prim,")
+        else:
+            W("    const PhmdSimdPairD& kp,")
+            W("    const PrimPairD* __restrict__ bra_prims_0, int n_bra_prim,")
         W("    double rij, double ikx, double ikz, double klx, double klz,")
         if not coplanar:
             if pass_pqy:
@@ -208,62 +189,56 @@ def emit_single_or_split_kernel(
             else:
                 W("    double PQy2_s,")
         W("    const PhmdCoreParams& core,")
-        W("    PhmdSimd* __restrict__ out_rep)")
+        W(f"    {out_simd_params})")
         W("{")
         emit_ket_setup(
             W, "    ", "PhmdSimd", coplanar=coplanar, live_ket_atoms=live_ket,
-            is_pair=False, kp_is_simd=True,
+            is_pair=is_pair, shift_on_bra=shift_on_bra, kp_is_simd=True,
         )
-        if hoisted:
-            W(f"    PhmdSimd k[{len(hoisted)}];")
+        if union_ket_tuples:
+            W(f"    PhmdSimd k[{len(union_ket_tuples)}];")
             emit_ket_mono_invocation(
                 W, "    ", "PhmdSimd", "k", ket_ops, ket_helper_prefix, ket_helper_atoms,
             )
             k_arg = "k"
         else:
             k_arg = "nullptr"
-        W(f"    PhmdSimd h[{n_acc}] = {{}};")
+        W(f"    PhmdSimd h[{n_acc_tot}] = {{}};")
         W("    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {")
-        W("      const auto& bp = bra_prims[ibra];")
-        emit_bra_stage1_body(
-            W, "      ", "PhmdSimd", bra_is_simd=False,
-            L_total=L_total, max_m=plan['max_m'], max_j=plan['max_j'],
-            bra_tuples=plan['nontriv_bra'], bra_index=plan['bra_mono_index'],
-            live_bra_atoms=live_bra, core_expr="core", use_estrin=False,
-            pf_stmts=["const PhmdSimd pf = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;"],
-            acc_specs=[("pf", "s", "h", plan)],
-        )
+        if is_pair and shift_on_bra:
+            W(f"      {stage1_fn}<double, PhmdSimd>("
+              "bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, "
+              "eta, Qz, PQxy2, ket_pf_0, rij, core, h);")
+        elif is_pair:
+            W(f"      {stage1_fn}<double, PhmdSimd>("
+              "bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, core, h);")
+        else:
+            W(f"      {stage1_fn}<double, PhmdSimd>("
+              "bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, rij, core, h);")
         W("    }")
-        W(f"    stage2_eri_{sfx}<PhmdSimd, true>(h, {k_arg}, out_rep);")
+        W(f"    stage2_eri_{sfx}<PhmdSimd, true>(h, {k_arg}, {out_args});")
         W("}")
         W("")
 
-    # 4-lane inner ibra-SIMD step helper.
-    W(f"{bra_qual} void eval_bra_simd_step_{sfx}(")
-    W("    const PhmdSimdPairD& bp,")
-    W("    double eta, double Qz, double PQxy2, double ket_pf, double rij,")
-    W("    const PhmdCoreParams& core,")
-    W("    PhmdSimd* __restrict__ vh)")
-    W("{")
-    emit_bra_stage1_body(
-        W, "    ", "PhmdSimd", bra_is_simd=True,
-        L_total=L_total, max_m=plan['max_m'], max_j=plan['max_j'],
-        bra_tuples=plan['nontriv_bra'], bra_index=plan['bra_mono_index'],
-        live_bra_atoms=live_bra, core_expr="core", use_estrin=use_estrin,
-        pf_stmts=["const PhmdSimd pf = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;"],
-        acc_specs=[("pf", "s", "vh", plan)],
-    )
-    W("}")
-    W("")
-
     # Top-level kernel entry point.
-    W(f"void {name}(")
-    W("    const PrimPairD* bra_prims, int n_bra_prim,")
-    W("    const PrimPairD* ket_prims, int n_ket_prim,")
+    W(f"void {fn_name}(")
+    if is_pair and shift_on_bra:
+        W("    const PrimPairD* bra_prims_0, const PrimPairD* bra_prims_1, int n_bra_prim,")
+        W("    const PrimPairD* ket_prims_0, int n_ket_prim,")
+    elif is_pair:
+        W("    const PrimPairD* bra_prims_0, int n_bra_prim,")
+        W("    const PrimPairD* ket_prims_0, const PrimPairD* ket_prims_1, int n_ket_prim,")
+    else:
+        W("    const PrimPairD* bra_prims_0, int n_bra_prim,")
+        W("    const PrimPairD* ket_prims_0, int n_ket_prim,")
     W("    const PhRotation& ph,")
-    W("    double* __restrict__ result_rotated)")
+    for t in range(n_targets):
+        comma = "," if t + 1 < n_targets else ")"
+        W(f"    double* __restrict__ out_{t}{comma}")
     W("{")
-    W(f"    for (int i = 0; i < {neri}; ++i) result_rotated[i] = 0.0;")
+    for t, p in enumerate(plans):
+        W(f"    for (int i = 0; i < {p['neri']}; ++i) out_{t}[i] = 0.0;")
+    W("    if (n_bra_prim <= 0 || n_ket_prim <= 0) return;")
     W("")
     W("    const double rij  = ph.rij;")
     W("    const double ikx  = ph.xyzik[0];")
@@ -279,142 +254,170 @@ def emit_single_or_split_kernel(
     W("    int iket = 0;")
     pqy_call = "" if coplanar else ("PQy, PQy2, " if pass_pqy else "PQy2, ")
 
-    if use_ket_simd:
-        W("    if (n_ket_prim >= 2) {")
-        W(f"      PhmdSimd v_out[{n_reps}] = {{}};")
-        W("      for (; iket + 2 <= n_ket_prim; iket += 4) {")
-        W("        const int rem = n_ket_prim - iket;")
-        W(f"        eval_ket_simd_{sfx}(")
-        W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)")
-        W("                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),")
-        W(f"            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, {pqy_call}ph.core, v_out);")
-        W("      }")
-        if active_reps == list(range(n_reps)):
-            W(f"      hsum_phmd_to_scalar_add(v_out, {n_reps}, nullptr, result_rotated);")
+    def _emit_ket4_call(fn_callee: str, trailing_args: str):
+        W(f"        {fn_callee}(")
+        W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims_0 + iket)")
+        W("                     : load_prim_pair_d_phmd_tail(ket_prims_0 + iket, rem),")
+        if is_pair and shift_on_bra:
+            W(f"            bra_prims_0, bra_prims_1, n_bra_prim, rij, ikx, ikz, klx, klz, {pqy_call}ph.core, {trailing_args});")
+        elif is_pair:
+            W("            rem >= 4 ? load_scale_norm_phmd4(ket_prims_1 + iket)")
+            W("                     : load_scale_norm_phmd_tail(ket_prims_1 + iket, rem),")
+            W(f"            bra_prims_0, n_bra_prim, rij, ikx, ikz, klx, klz, {pqy_call}ph.core, {trailing_args});")
         else:
-            rep_csv = ", ".join(str(r) for r in active_reps)
-            W(f"      static constexpr int kRepMap[{n_reps}] = {{{rep_csv}}};")
-            W(f"      hsum_phmd_to_scalar_add(v_out, {n_reps}, kRepMap, result_rotated);")
-        W("    }")
-    elif uv_plan is not None:
+            W(f"            bra_prims_0, n_bra_prim, rij, ikx, ikz, klx, klz, {pqy_call}ph.core, {trailing_args});")
+
+    if uv_plan is not None:
         n_e = uv_plan.n_e
-        W("    if (n_ket_prim >= 4) {")
-        W("      auto& tn_scr = phmd_tn_scratch();")
+        out_args = ", ".join(f"out_{t}" for t in range(n_targets))
+        W("    auto& tn_scr = phmd_tn_scratch();")
+        W(f"    double* __restrict__ w_tot = tn_scr.w_tot_zero({n_e});")
+        W("    if (n_ket_prim >= 2) {")
         W(f"      PhmdSimd* __restrict__ vw = tn_scr.vw_zero({n_e});")
         W("      for (; iket + 2 <= n_ket_prim; iket += 4) {")
         W("        const int rem = n_ket_prim - iket;")
-        W(f"        eval_ket4_uv_{sfx}(")
-        W("            rem >= 4 ? load_prim_pair_d_phmd4(ket_prims + iket)")
-        W("                     : load_prim_pair_d_phmd_tail(ket_prims + iket, rem),")
-        W(f"            bra_prims, n_bra_prim, rij, ikx, ikz, klx, klz, {pqy_call}ph.core, vw);")
+        _emit_ket4_call(f"eval_ket4_uv_{sfx}", "vw")
         W("      }")
-        W(f"      double* __restrict__ w_tot = tn_scr.w_tot_zero({n_e});")
         W(f"      hsum_phmd_to_scalar_add(vw, {n_e}, nullptr, w_tot);")
-        W(f"      assemble_uv_out_{sfx}(w_tot, result_rotated);")
+        W("    }")
+        W("    for (; iket < n_ket_prim; ++iket) {")
+        if is_pair and shift_on_bra:
+            W(f"      eval_ket1_uv_{sfx}("
+              f"ket_prims_0, iket, bra_prims_0, bra_prims_1, n_bra_prim, "
+              f"rij, ikx, ikz, klx, klz, {pqy_call}ph.core, w_tot);")
+        elif is_pair:
+            W(f"      eval_ket1_uv_{sfx}("
+              f"ket_prims_0, ket_prims_1, iket, bra_prims_0, n_bra_prim, "
+              f"rij, ikx, ikz, klx, klz, {pqy_call}ph.core, w_tot);")
+        else:
+            W(f"      eval_ket1_uv_{sfx}("
+              f"ket_prims_0, iket, bra_prims_0, n_bra_prim, "
+              f"rij, ikx, ikz, klx, klz, {pqy_call}ph.core, w_tot);")
+        W("    }")
+        W(f"    assemble_uv_out_{sfx}(w_tot, {out_args});")
+    else:
+        W("    if (n_ket_prim >= 2) {")
+        for t, n_r in enumerate(n_reps_by_t):
+            W(f"      PhmdSimd v_out_{t}[{max(n_r, 1)}] = {{}};")
+        W("      for (; iket + 2 <= n_ket_prim; iket += 4) {")
+        W("        const int rem = n_ket_prim - iket;")
+        v_args = ", ".join(f"v_out_{t}" for t in range(n_targets))
+        _emit_ket4_call(f"eval_ket_simd_{sfx}", v_args)
+        W("      }")
+        for t, (n_r, reps) in enumerate(zip(n_reps_by_t, active_reps_by_t)):
+            if n_r == 0:
+                continue
+            if reps == list(range(n_r)):
+                W(f"      hsum_phmd_to_scalar_add(v_out_{t}, {n_r}, nullptr, out_{t});")
+            else:
+                csv = ", ".join(str(r) for r in reps)
+                W(f"      static constexpr int kRepMap_{t}[{n_r}] = {{{csv}}};")
+                W(f"      hsum_phmd_to_scalar_add(v_out_{t}, {n_r}, kRepMap_{t}, out_{t});")
         W("    }")
 
-    # Scalar ket loop (plus 4-lane bra-SIMD inner path).
-    W("    for (; iket < n_ket_prim; ++iket) {")
-    W("      const auto& kp = ket_prims[iket];")
-    emit_ket_setup(
-        W, "      ", "double", coplanar=coplanar, live_ket_atoms=live_ket,
-        is_pair=False, kp_is_simd=False,
-    )
-    if hoisted:
-        W(f"      double k[{len(hoisted)}];")
-        emit_ket_mono_invocation(
-            W, "      ", "double", "k", ket_ops, ket_helper_prefix, ket_helper_atoms,
+        W("    for (; iket < n_ket_prim; ++iket) {")
+        W("      const auto& kp = ket_prims_0[iket];")
+        emit_ket_setup(
+            W, "      ", "double", coplanar=coplanar, live_ket_atoms=live_ket,
+            is_pair=is_pair, shift_on_bra=shift_on_bra, kp_is_simd=False,
         )
-        k_arg = "k"
-    else:
-        k_arg = "nullptr"
-
-    W(f"      double h[{n_acc}] = {{}};")
-    W("      int ibra = 0;")
-    W("      if (n_bra_prim >= 2) {")
-    W(f"        PhmdSimd vh[{n_acc}] = {{}};")
-    W("        for (; ibra + 2 <= n_bra_prim; ibra += 4) {")
-    W("          const int rem = n_bra_prim - ibra;")
-    W(f"          eval_bra_simd_step_{sfx}(")
-    W("              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims + ibra)")
-    W("                       : load_prim_pair_d_phmd_tail(bra_prims + ibra, rem),")
-    W("              eta, Qz, PQxy2, ket_pf, rij, ph.core, vh);")
-    W("        }")
-    W(f"        hsum_phmd_to_scalar_add(vh, {n_acc}, nullptr, h);")
-    W("      }")
-
-    W("      for (; ibra < n_bra_prim; ++ibra) {")
-    W("        const auto& bp = bra_prims[ibra];")
-    emit_bra_stage1_body(
-        W, "        ", "double", bra_is_simd=False,
-        L_total=L_total, max_m=plan['max_m'], max_j=plan['max_j'],
-        bra_tuples=plan['nontriv_bra'], bra_index=plan['bra_mono_index'],
-        live_bra_atoms=live_bra, core_expr="ph.core", use_estrin=use_estrin,
-        pf_stmts=["const double pf = ket_pf * bp.scale_norm_over_zeta * inv_sqrtze;"],
-        acc_specs=[("pf", "s", "h", plan)],
-    )
-    W("      }  // bra")
-
-    if use_ket_simd:
-        W(f"      stage2_eri_{sfx}<double, false>(h, {k_arg}, result_rotated);")
-    else:
-        if use_bm_cse:
-            n_hc = max(len(s2.bra_cubes), 1)
-            n_hb = max(len(s2.bra_hoist), 1)
-            n_kc = max(len(s2.ket_cubes), 1)
-            n_kh = max(len(s2.ket_hoist), 1)
-            n_bm_tot = n_hc + n_hb + n_kc + n_kh
-            if n_bm_tot > 512:
-                W(f"      double* bm_scr = phmd_tn_scratch().bm_buf({n_bm_tot});")
-                W("      double* hc = bm_scr;")
-                W(f"      double* hb = hc + {n_hc};")
-                W(f"      double* kc = hb + {n_hb};")
-                W(f"      double* kh = kc + {n_kc};")
-            else:
-                W(f"      double hc[{n_hc}], hb[{n_hb}], kc[{n_kc}], kh[{n_kh}];")
-            W(f"      prep_bm_bra_{sfx}(h, hc, hb);")
-            W(f"      prep_bm_ket_{sfx}({k_arg}, kc, kh);")
-            if is_split:
-                for blk in range(split_nblocks):
-                    W(f"      {_split_block_name(la, lb, lc, ld, blk)}("
-                      f"h, {k_arg}, hc, hb, kc, kh, result_rotated);")
-            else:
-                for blk in range(n_stage2_blocks):
-                    W(f"      stage2_eri_{sfx}_b{blk}(h, {k_arg}, hc, hb, kc, kh, result_rotated);")
+        if union_ket_tuples:
+            W(f"      double k[{len(union_ket_tuples)}];")
+            emit_ket_mono_invocation(
+                W, "      ", "double", "k", ket_ops, ket_helper_prefix, ket_helper_atoms,
+            )
+            k_arg = "k"
         else:
-            for blk in range(n_stage2_blocks):
-                W(f"      stage2_eri_{sfx}_b{blk}(h, {k_arg}, result_rotated);")
-    W("    }  // ket")
+            k_arg = "nullptr"
 
-    copy_pairs = [
-        (idx, rep) for idx, rep in sorted(plan['representative_of'].items())
-        if idx != rep and plan['reduced_groups'].get(rep)
-    ]
-    if copy_pairs:
-        W("")
-        for idx, rep in copy_pairs:
-            W(f"    result_rotated[{idx}] = result_rotated[{rep}];")
+        W(f"      double h[{n_acc_tot}] = {{}};")
+        W("      int ibra = 0;")
+        W("      if (n_bra_prim >= 2) {")
+        W(f"        PhmdSimd vh[{n_acc_tot}] = {{}};")
+        W("        for (; ibra + 2 <= n_bra_prim; ibra += 4) {")
+        W("          const int rem = n_bra_prim - ibra;")
+        W(f"          {stage1_fn}<PhmdSimd, PhmdSimd>(")
+        W("              rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)")
+        W("                       : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),")
+        if is_pair and shift_on_bra:
+            W("              rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)")
+            W("                       : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),")
+            W("              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);")
+        elif is_pair:
+            W("              eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, ph.core, vh);")
+        else:
+            W("              eta, Qz, PQxy2, ket_pf_0, rij, ph.core, vh);")
+        W("        }")
+        W(f"        hsum_phmd_to_scalar_add(vh, {n_acc_tot}, nullptr, h);")
+        W("      }")
+
+        W("      for (; ibra < n_bra_prim; ++ibra) {")
+        if is_pair and shift_on_bra:
+            W(f"        {stage1_fn}<double, double>("
+              "bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, "
+              "eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);")
+        elif is_pair:
+            W(f"        {stage1_fn}<double, double>("
+              "bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, ph.core, h);")
+        else:
+            W(f"        {stage1_fn}<double, double>("
+              "bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, rij, ph.core, h);")
+        W("      }  // bra")
+
+        out_args = ", ".join(f"out_{t}" for t in range(n_targets))
+        W(f"      stage2_eri_{sfx}<double, false>(h, {k_arg}, {out_args});")
+        W("    }  // ket")
+
+    for t, pl in enumerate(plans):
+        copies = [
+            (idx, rep) for idx, rep in sorted(pl['representative_of'].items())
+            if idx != rep and pl['reduced_groups'].get(rep)
+        ]
+        if copies:
+            W("")
+            for idx, rep in copies:
+                W(f"    out_{t}[{idx}] = out_{t}[{rep}];")
     W("}")
-    if is_split:
-        W("")
     return "\n".join(lines)
 
 
 def gen_kernel_ph(la: int, lb: int, lc: int, ld: int, coplanar: bool = False) -> str:
     """Generate one SIMD-vectorized PH+MD kernel (general 3D or coplanar PQy==0)."""
     plan = build_cse_plan(la, lb, lc, ld, coplanar=coplanar)
-    n_reps_raw = sum(
-        1 for idx in plan['reduced_groups']
-        if plan['representative_of'].get(idx) == idx and plan['reduced_groups'][idx]
-    )
-    use_ket_simd = (0 < n_reps_raw <= 200)
-    use_bm_cse = (n_reps_raw >= 16)
-    use_estrin = (not use_ket_simd) and (200 < n_reps_raw <= 1080)
-    use_tn_uv = (not use_ket_simd) and (n_reps_raw > 200)
+    tag = f"{la}{lb}{lc}{ld}"
+    sfx = f"{tag}_coplanar" if coplanar else tag
+    name = f"compute_eri_{tag}_ph_coplanar" if coplanar else f"compute_eri_{tag}_ph"
+    mode_lbl = "Coplanar (PQy==0)" if coplanar else "General 3D"
+    banner = [
+        f"// ({la}{lb}|{lc}{ld}) {mode_lbl} PH+MD kernel: "
+        f"{plan['neri']} integrals, L_total={plan['L_total']}, {len(plan['acc_keys'])} accumulators.",
+    ]
+    return emit_phmd_kernel([plan], fn_name=name, sfx=sfx, banner=banner)
 
-    s2 = build_stage2_single_plan(plan, use_bm_cse=use_bm_cse, use_estrin=use_estrin)
-    rep_accums = maybe_reorder_tsp(s2.rep_accums, la, lb, lc, ld, coplanar)
-    uv_plan = build_tn_uv_hybrid_plan(plan) if use_tn_uv else None
-    return emit_single_or_split_kernel(
-        plan, s2, rep_accums, uv_plan, use_ket_simd=use_ket_simd, split_nblocks=None,
+
+def gen_kernel_ph_pair_batched(
+    la1: int, lb1: int, lc1: int, ld1: int,
+    la2: int, lb2: int, lc2: int, ld2: int,
+    shift_on_bra: bool = True,
+    slot: int | None = None,
+    coplanar: bool = False,
+) -> str:
+    """Generate a batched raised+lowered PH+MD pair kernel via the unified emitter."""
+    cop_sfx = "_coplanar" if coplanar else ""
+    if slot is not None:
+        ptag = f"{la1}{lb1}{lc1}{ld1}_s{slot}"
+        name = f"compute_eri_pair_{ptag}_ph{cop_sfx}"
+    else:
+        ptag = f"{la1}{lb1}{lc1}{ld1}_{la2}{lb2}{lc2}{ld2}" + ("" if shift_on_bra else "_ket")
+        name = f"compute_eri_pair_{ptag[:9]}_ph" + ("" if shift_on_bra else "_ket") + cop_sfx
+    psfx = f"pair_{ptag}{cop_sfx}"
+
+    plan1 = build_cse_plan(la1, lb1, lc1, ld1, coplanar=coplanar)
+    plan2 = build_cse_plan(la2, lb2, lc2, ld2, coplanar=coplanar)
+    banner = [
+        f"// Batched ({la1}{lb1}|{lc1}{ld1}) + ({la2}{lb2}|{lc2}{ld2})"
+        f" {'coplanar ' if coplanar else ''}PH+MD pair kernel.",
+    ]
+    return emit_phmd_kernel(
+        [plan1, plan2], fn_name=name, sfx=psfx, banner=banner, shift_on_bra=shift_on_bra,
     )

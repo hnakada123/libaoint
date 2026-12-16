@@ -77,36 +77,18 @@ void Evaluator::Impl::rebuild_axis_modes()
 
 void Evaluator::Impl::validate_params_and_bake(bool from_ctor)
 {
-    validation_status = detail::validate_operator_params(
-        oper, params, prescale, /*check_values=*/true, "libaoint::Evaluator");
-    if (!validation_status) {
-        if (from_ctor &&
-            validation_status.kind != detail::ParamErrorKind::missing_charges) {
-            validation_status.rethrow();
-        }
-        return;
-    }
-
-    if (detail::is_1body_operator(oper)) {
-        base_one_body_params = engine::OneBodyParams{};
-        base_one_body_params.prescale = prescale;
-        one_body_oper = detail::populate_one_body_operator(
-            oper, params, engine_charges, base_one_body_params);
-        base_one_body_params.charges = nullptr;
-    } else {
-        base_qconfig = engine::QuartetConfig{};
-        base_qconfig.precision = precision;
-        base_qconfig.prescale = prescale;
-        zero_two_body = detail::populate_two_body_operator(
-            oper, params, two_body_kernel, base_qconfig);
-        use_general_two_body_kernel = (base_qconfig.kernel != nullptr);
-        base_qconfig.kernel = nullptr;
+    baked.bake(oper, params, precision, prescale, "libaoint::Evaluator");
+    if (!baked.validation_status &&
+        from_ctor &&
+        baked.validation_status.kind != detail::ParamErrorKind::missing_charges) {
+        baked.validation_status.rethrow();
     }
 }
 
 bool Evaluator::Impl::pass_2body_screening(
     int s0, int s1, int s2, int s3,
-    double cutoff) const
+    double cutoff,
+    Workspace::Impl& ws_impl) const
 {
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : precision;
     if (!(eff_cutoff > 0.0)) return true;
@@ -123,27 +105,28 @@ bool Evaluator::Impl::pass_2body_screening(
     const double ln_cut = (cutoff >= 0.0) ? std::log(eff_cutoff) : ln_precision;
     const auto& b_impl = bra_basis.impl();
     const auto& k_impl = ket_basis.impl();
-    detail::EngineThreadCache& cache = detail::engine_thread_cache();
 
     double bra_est = 0.0;
     const auto i0 = static_cast<std::size_t>(s0);
     if (braket == BraKet::xx_xx || braket == BraKet::xx_xs) {
         const auto i1 = static_cast<std::size_t>(s1);
-        bra_est = cache.estimate_pair_screening(
+        bra_est = detail::estimate_pair_screening_uid(
             b_impl.shells[i0],
             b_impl.shells[i1],
             false, false,
             screening_method,
-            b_impl.engine_shells[i0].uid,
-            b_impl.engine_shells[i1].uid);
+            b_impl.engine_shells[i0].id,
+            b_impl.engine_shells[i1].id,
+            ws_impl.pair_scr_cache);
     } else {
-        bra_est = cache.estimate_pair_screening(
+        bra_est = detail::estimate_pair_screening_uid(
             b_impl.shells[i0],
             Shell::unit(),
             false, true,
             screening_method,
-            b_impl.engine_shells[i0].uid,
-            0ULL);
+            b_impl.engine_shells[i0].id,
+            engine::ShellId{},
+            ws_impl.pair_scr_cache);
     }
     if (bra_est < ln_cut) return false;
 
@@ -151,21 +134,23 @@ bool Evaluator::Impl::pass_2body_screening(
     const auto i2 = static_cast<std::size_t>(s2);
     if (braket == BraKet::xx_xx || braket == BraKet::xs_xx) {
         const auto i3 = static_cast<std::size_t>(s3);
-        ket_est = cache.estimate_pair_screening(
+        ket_est = detail::estimate_pair_screening_uid(
             k_impl.shells[i2],
             k_impl.shells[i3],
             false, false,
             screening_method,
-            k_impl.engine_shells[i2].uid,
-            k_impl.engine_shells[i3].uid);
+            k_impl.engine_shells[i2].id,
+            k_impl.engine_shells[i3].id,
+            ws_impl.pair_scr_cache);
     } else {
-        ket_est = cache.estimate_pair_screening(
+        ket_est = detail::estimate_pair_screening_uid(
             k_impl.shells[i2],
             Shell::unit(),
             false, true,
             screening_method,
-            k_impl.engine_shells[i2].uid,
-            0ULL);
+            k_impl.engine_shells[i2].id,
+            engine::ShellId{},
+            ws_impl.pair_scr_cache);
     }
     return detail::pass_pair_ln_screening(bra_est, ket_est, ln_cut);
 }
@@ -287,15 +272,15 @@ bool schwarz_kernel_matches_evaluator(
     if (sb.cartesian_norm != ev.cartesian_norm || sb.shg_ordering != ev.shg_ordering) {
         return false;
     }
-    if (sb.zero_op != ev.zero_two_body) return false;
+    if (sb.zero_op != ev.baked.zero_two_body) return false;
     if (sb.zero_op) return true;
-    if (!ev.use_general_two_body_kernel) {
+    if (!ev.baked.use_general_two_body_kernel) {
         return sb.kernel_terms.empty() &&
-               sb.full_scale == ev.base_qconfig.full_scale &&
-               sb.erf_scale == ev.base_qconfig.erf_scale &&
-               sb.omega == ev.base_qconfig.omega;
+               sb.full_scale == ev.baked.base_qconfig.full_scale &&
+               sb.erf_scale == ev.baked.base_qconfig.erf_scale &&
+               sb.omega == ev.baked.base_qconfig.omega;
     }
-    const auto& ev_terms = ev.two_body_kernel.terms;
+    const auto& ev_terms = ev.baked.two_body_kernel.terms;
     if (sb.kernel_terms.size() != ev_terms.size()) return false;
     for (std::size_t idx = 0; idx < ev_terms.size(); ++idx) {
         if (sb.kernel_terms[idx].kind != ev_terms[idx].kind ||
@@ -309,24 +294,69 @@ bool schwarz_kernel_matches_evaluator(
 
 }  // namespace
 
+void Evaluator::Impl::validate_schwarz_bounds(
+    const SchwarzBounds& bounds, const char* caller) const
+{
+    if (detail::is_1body_operator(oper)) {
+        throw std::logic_error(
+            std::string(caller) + ": SchwarzBounds applies only to two-body operators");
+    }
+    if (bounds.oper() != oper) {
+        throw std::invalid_argument(
+            std::string(caller) + ": SchwarzBounds operator does not match Evaluator");
+    }
+    bool match = false;
+    switch (braket) {
+    case BraKet::xx_xx:
+        match = basis_context_matches(bounds.basis(), bra_basis) &&
+                basis_context_matches(bounds.basis(), ket_basis);
+        break;
+    case BraKet::xs_xx:
+        match = bounds.has_aux() &&
+                basis_context_matches(bounds.aux_basis(), bra_basis) &&
+                basis_context_matches(bounds.basis(), ket_basis);
+        break;
+    case BraKet::xx_xs:
+        match = bounds.has_aux() &&
+                basis_context_matches(bounds.basis(), bra_basis) &&
+                basis_context_matches(bounds.aux_basis(), ket_basis);
+        break;
+    case BraKet::xs_xs:
+        match = bounds.has_aux() &&
+                basis_context_matches(bounds.aux_basis(), bra_basis) &&
+                basis_context_matches(bounds.aux_basis(), ket_basis);
+        break;
+    default:
+        break;
+    }
+    if (!match) {
+        throw std::invalid_argument(
+            std::string(caller) + ": SchwarzBounds basis does not match Evaluator");
+    }
+    if (!schwarz_kernel_matches_evaluator(bounds.impl(), *this)) {
+        throw std::invalid_argument(
+            std::string(caller) +
+            ": SchwarzBounds operator parameters or basis convention do not match Evaluator");
+    }
+}
+
 void Evaluator::set_param_slot(detail::OperatorParamSlot slot)
 {
     auto& ev = require_evaluator_impl(impl_);
+    detail::BakedOperatorState next_baked;
+    next_baked.bake(ev.oper, slot, ev.precision, ev.prescale, "libaoint::Evaluator");
     if (!detail::is_1body_operator(ev.oper)) {
-        const auto status = detail::validate_operator_params(
-            ev.oper, slot, ev.prescale, /*check_values=*/true, "libaoint::Evaluator");
-        if (!status) status.rethrow();
+        if (!next_baked.validation_status) next_baked.validation_status.rethrow();
     } else {
-        const auto status = detail::validate_operator_params(
-            ev.oper, slot, ev.prescale, /*check_values=*/true, "libaoint::Evaluator");
-        if (!status && status.kind != detail::ParamErrorKind::missing_charges) {
-            status.rethrow();
+        if (!next_baked.validation_status &&
+            next_baked.validation_status.kind != detail::ParamErrorKind::missing_charges) {
+            next_baked.validation_status.rethrow();
         }
         (void)detail::checked_nshellsets(
             ev.oper, ev.braket, ev.deriv_order, slot.point_charges().size());
     }
     ev.params = std::move(slot);
-    ev.validate_params_and_bake(/*from_ctor=*/true);
+    ev.baked = std::move(next_baked);
     if (ev.held_schwarz_bounds &&
         !schwarz_kernel_matches_evaluator(ev.held_schwarz_bounds->impl(), ev)) {
         ev.held_schwarz_bounds.reset();
@@ -340,7 +370,7 @@ Evaluator& Evaluator::set_precision(double prec)
     ev.ln_precision = ev.precision > 0.0
                           ? std::log(ev.precision)
                           : std::numeric_limits<double>::lowest();
-    ev.base_qconfig.precision = ev.precision;
+    ev.baked.base_qconfig.precision = ev.precision;
     return *this;
 }
 
@@ -362,46 +392,7 @@ Evaluator& Evaluator::set_schwarz_bounds(const SchwarzBounds* bounds)
 {
     auto& ev = require_evaluator_impl(impl_);
     if (bounds != nullptr) {
-        if (detail::is_1body_operator(ev.oper)) {
-            throw std::logic_error(
-                "libaoint::Evaluator::set_schwarz_bounds: SchwarzBounds applies only to two-body operators");
-        }
-        if (bounds->oper() != ev.oper) {
-            throw std::invalid_argument(
-                "libaoint::Evaluator::set_schwarz_bounds: SchwarzBounds operator does not match Evaluator");
-        }
-        bool match = false;
-        switch (ev.braket) {
-        case BraKet::xx_xx:
-            match = basis_context_matches(bounds->basis(), ev.bra_basis) &&
-                    basis_context_matches(bounds->basis(), ev.ket_basis);
-            break;
-        case BraKet::xs_xx:
-            match = bounds->has_aux() &&
-                    basis_context_matches(bounds->aux_basis(), ev.bra_basis) &&
-                    basis_context_matches(bounds->basis(), ev.ket_basis);
-            break;
-        case BraKet::xx_xs:
-            match = bounds->has_aux() &&
-                    basis_context_matches(bounds->basis(), ev.bra_basis) &&
-                    basis_context_matches(bounds->aux_basis(), ev.ket_basis);
-            break;
-        case BraKet::xs_xs:
-            match = bounds->has_aux() &&
-                    basis_context_matches(bounds->aux_basis(), ev.bra_basis) &&
-                    basis_context_matches(bounds->aux_basis(), ev.ket_basis);
-            break;
-        default:
-            break;
-        }
-        if (!match) {
-            throw std::invalid_argument(
-                "libaoint::Evaluator::set_schwarz_bounds: SchwarzBounds basis does not match Evaluator");
-        }
-        if (!schwarz_kernel_matches_evaluator(bounds->impl(), ev)) {
-            throw std::invalid_argument(
-                "libaoint::Evaluator::set_schwarz_bounds: SchwarzBounds operator parameters or basis convention do not match Evaluator");
-        }
+        ev.validate_schwarz_bounds(*bounds, "libaoint::Evaluator::set_schwarz_bounds");
         ev.held_schwarz_bounds = *bounds;
     } else {
         ev.held_schwarz_bounds.reset();
@@ -579,7 +570,7 @@ void Evaluator::compute1_compact(int i, int j, double* out, Workspace& ws) const
         impl_->ket_modes[static_cast<std::size_t>(j)],
     });
     engine::compute_one_body_pair(
-        impl_->one_body_oper,
+        impl_->baked.one_body_oper,
         impl_->deriv_order,
         b_impl.engine_shells[static_cast<std::size_t>(i)],
         k_impl.engine_shells[static_cast<std::size_t>(j)],
@@ -647,7 +638,7 @@ bool Evaluator::compute2(
         l < 0 || static_cast<std::size_t>(l) >= nk) {
         throw std::out_of_range("libaoint::Evaluator::compute2: shell index out of range");
     }
-    if (!impl_->pass_2body_screening(i, j, k, l, cutoff)) return false;
+    if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws.impl())) return false;
 
     const auto si = static_cast<std::size_t>(i);
     const auto sj = static_cast<std::size_t>(j);
@@ -670,7 +661,7 @@ bool Evaluator::compute2(
         b_impl.shell_sizes[si] * b_impl.shell_sizes[sj] *
         k_impl.shell_sizes[sk] * k_impl.shell_sizes[sl];
     detail::evaluate_two_body_full(
-        cfg, impl_->deriv_order, impl_->zero_two_body, kshells,
+        cfg, impl_->deriv_order, impl_->baked.zero_two_body, kshells,
         {0, 1, 2, 3}, 0xFu, 4, nshellsets(), out_size, out);
     return true;
 }
@@ -707,7 +698,7 @@ bool Evaluator::compute3c(
             s3 < 0 || static_cast<std::size_t>(s3) >= nk) {
             throw std::out_of_range("libaoint::Evaluator::compute3c: shell index out of range");
         }
-        if (!impl_->pass_2body_screening(s1, -1, s2, s3, cutoff)) return false;
+        if (!impl_->pass_2body_screening(s1, -1, s2, s3, cutoff, ws.impl())) return false;
 
         const auto i0 = static_cast<std::size_t>(s1);
         const auto i2 = static_cast<std::size_t>(s2);
@@ -731,7 +722,7 @@ bool Evaluator::compute3c(
             s3 < 0 || static_cast<std::size_t>(s3) >= nk) {
             throw std::out_of_range("libaoint::Evaluator::compute3c: shell index out of range");
         }
-        if (!impl_->pass_2body_screening(s1, s2, s3, -1, cutoff)) return false;
+        if (!impl_->pass_2body_screening(s1, s2, s3, -1, cutoff, ws.impl())) return false;
 
         const auto i0 = static_cast<std::size_t>(s1);
         const auto i1 = static_cast<std::size_t>(s2);
@@ -753,7 +744,7 @@ bool Evaluator::compute3c(
 
     const engine::QuartetConfig cfg = impl_->make_quartet_config(axis_modes);
     detail::evaluate_two_body_full(
-        cfg, impl_->deriv_order, impl_->zero_two_body, kshells,
+        cfg, impl_->deriv_order, impl_->baked.zero_two_body, kshells,
         center_of_pos, center_mask, 3, nshellsets(), out_size, out);
     return true;
 }
@@ -849,14 +840,15 @@ std::size_t Evaluator::compute3c_batch(
         std::fill_n(pass_flags, count, static_cast<std::uint8_t>(1u));
     } else {
         const double ln_cut = (cutoff >= 0.0) ? std::log(eff_cutoff) : impl_->ln_precision;
-        detail::EngineThreadCache& cache = detail::engine_thread_cache();
-        const double obs_est = cache.estimate_pair_screening(
+        auto& pair_scr_cache = ws.impl().pair_scr_cache;
+        const double obs_est = detail::estimate_pair_screening_uid(
             obs_impl.shells[i_obs1],
             obs_impl.shells[i_obs2],
             false, false,
             impl_->screening_method,
-            obs_impl.engine_shells[i_obs1].uid,
-            obs_impl.engine_shells[i_obs2].uid);
+            obs_impl.engine_shells[i_obs1].id,
+            obs_impl.engine_shells[i_obs2].id,
+            pair_scr_cache);
         if (obs_est < ln_cut) {
             std::fill_n(out, total_elems, 0.0);
             if (nonzero_flags != nullptr) {
@@ -866,13 +858,14 @@ std::size_t Evaluator::compute3c_batch(
         }
         for (int p = 0; p < count; ++p) {
             const auto iP = static_cast<std::size_t>(aux_begin + p);
-            const double aux_est = cache.estimate_pair_screening(
+            const double aux_est = detail::estimate_pair_screening_uid(
                 aux_impl.shells[iP],
                 Shell::unit(),
                 false, true,
                 impl_->screening_method,
-                aux_impl.engine_shells[iP].uid,
-                0ULL);
+                aux_impl.engine_shells[iP].id,
+                engine::ShellId{},
+                pair_scr_cache);
             pass_flags[p] =
                 detail::pass_pair_ln_screening(aux_est, obs_est, ln_cut) ? 1u : 0u;
         }
@@ -880,8 +873,8 @@ std::size_t Evaluator::compute3c_batch(
 
     const bool can_simd_batch =
         (impl_->deriv_order == 0 &&
-         !impl_->zero_two_body &&
-         !impl_->use_general_two_body_kernel &&
+         !impl_->baked.zero_two_body &&
+         !impl_->baked.use_general_two_body_kernel &&
          nsets == 1u);
 
     std::size_t n_evaluated = 0u;
@@ -988,7 +981,7 @@ std::size_t Evaluator::compute3c_batch(
 
         const engine::QuartetConfig cfg = impl_->make_quartet_config(axis_modes);
         detail::evaluate_two_body_full(
-            cfg, impl_->deriv_order, impl_->zero_two_body, kshells,
+            cfg, impl_->deriv_order, impl_->baked.zero_two_body, kshells,
             center_of_pos, center_mask, 3, nsets, out_size, cur_out);
         ++p;
     }
@@ -1015,7 +1008,7 @@ bool Evaluator::compute2c(
         q < 0 || static_cast<std::size_t>(q) >= k_impl.engine_shells.size()) {
         throw std::out_of_range("libaoint::Evaluator::compute2c: shell index out of range");
     }
-    if (!impl_->pass_2body_screening(p, -1, q, -1, cutoff)) return false;
+    if (!impl_->pass_2body_screening(p, -1, q, -1, cutoff, ws.impl())) return false;
 
     const auto ip = static_cast<std::size_t>(p);
     const auto iq = static_cast<std::size_t>(q);
@@ -1028,7 +1021,7 @@ bool Evaluator::compute2c(
         engine::ShellAxisMode::uniform_cartesian,
     });
     detail::evaluate_df_2center_full(
-        cfg, impl_->deriv_order, impl_->zero_two_body,
+        cfg, impl_->deriv_order, impl_->baked.zero_two_body,
         b_impl.engine_shells[ip], k_impl.engine_shells[iq],
         nshellsets(), out_size, out);
     return true;

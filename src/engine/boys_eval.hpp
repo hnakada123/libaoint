@@ -115,47 +115,9 @@ inline void boys_func_vec4(Vec4d T_v, int max_m, Vec4d* __restrict__ F_out) noex
         const auto& row1 = boys_grid_cheb[ig[1]];
         const auto& row2 = boys_grid_cheb[ig[2]];
         const auto& row3 = boys_grid_cheb[ig[3]];
+        const Vec4d tv_v = Vec4d::from_raw(tv);
         for (int m = 0; m <= max_m; ++m) {
-            const double* p0 = row0[m];
-            const double* p1 = row1[m];
-            const double* p2 = row2[m];
-            const double* p3 = row3[m];
-
-            const __m256d a67_02 = _mm256_insertf128_pd(
-                _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 6)), _mm_loadu_pd(p2 + 6), 1);
-            const __m256d a67_13 = _mm256_insertf128_pd(
-                _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 6)), _mm_loadu_pd(p3 + 6), 1);
-            const __m256d c6 = _mm256_unpacklo_pd(a67_02, a67_13);
-            const __m256d c7 = _mm256_unpackhi_pd(a67_02, a67_13);
-
-            const __m256d a45_02 = _mm256_insertf128_pd(
-                _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 4)), _mm_loadu_pd(p2 + 4), 1);
-            const __m256d a45_13 = _mm256_insertf128_pd(
-                _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 4)), _mm_loadu_pd(p3 + 4), 1);
-            const __m256d c4 = _mm256_unpacklo_pd(a45_02, a45_13);
-            const __m256d c5 = _mm256_unpackhi_pd(a45_02, a45_13);
-
-            const __m256d a23_02 = _mm256_insertf128_pd(
-                _mm256_castpd128_pd256(_mm_loadu_pd(p0 + 2)), _mm_loadu_pd(p2 + 2), 1);
-            const __m256d a23_13 = _mm256_insertf128_pd(
-                _mm256_castpd128_pd256(_mm_loadu_pd(p1 + 2)), _mm_loadu_pd(p3 + 2), 1);
-            const __m256d c2 = _mm256_unpacklo_pd(a23_02, a23_13);
-            const __m256d c3 = _mm256_unpackhi_pd(a23_02, a23_13);
-
-            const __m256d a01_02 = _mm256_insertf128_pd(
-                _mm256_castpd128_pd256(_mm_loadu_pd(p0)), _mm_loadu_pd(p2), 1);
-            const __m256d a01_13 = _mm256_insertf128_pd(
-                _mm256_castpd128_pd256(_mm_loadu_pd(p1)), _mm_loadu_pd(p3), 1);
-            const __m256d c0 = _mm256_unpacklo_pd(a01_02, a01_13);
-            const __m256d c1 = _mm256_unpackhi_pd(a01_02, a01_13);
-
-            __m256d s = libaoint_mm256_fmadd_pd(tv, c7, c6);
-            s = libaoint_mm256_fmadd_pd(tv, s, c5);
-            s = libaoint_mm256_fmadd_pd(tv, s, c4);
-            s = libaoint_mm256_fmadd_pd(tv, s, c3);
-            s = libaoint_mm256_fmadd_pd(tv, s, c2);
-            s = libaoint_mm256_fmadd_pd(tv, s, c1);
-            F_out[m] = Vec4d::from_raw(libaoint_mm256_fmadd_pd(tv, s, c0));
+            F_out[m] = cheb7_eval_vec4(tv_v, row0[m], row1[m], row2[m], row3[m]);
         }
         return;
     }
@@ -182,6 +144,54 @@ inline void boys_func_vec4(Vec4d T_v, int max_m, Vec4d* __restrict__ F_out) noex
     for (int m = 0; m <= max_m; ++m) {
         F_out[m] = Vec4d::make(F_lanes[0][m], F_lanes[1][m], F_lanes[2][m], F_lanes[3][m]);
     }
+}
+
+// 4-lane SIMD Boys F_m(T) for m = 0..max_m (max_m <= kBoysMaxM) with full IEEE
+// double precision across the [kBoysTMax, kBoysExactMidRangeTMax) transition
+// region (delegating to `boys_func_vec4` when no lane lies in [40, 72)).
+inline void boys_func_exact_vec4(Vec4d T_v, int max_m, Vec4d* __restrict__ F_out) noexcept
+{
+#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
+    const __m256d Tv = T_v.raw();
+    const __m256d v_tmax = _mm256_set1_pd(kBoysTMax);
+    const __m256d ge_tmax = _mm256_cmp_pd(Tv, v_tmax, _CMP_GE_OQ);
+    const __m256d in_mid = _mm256_and_pd(
+        ge_tmax, _mm256_cmp_pd(Tv, _mm256_set1_pd(kBoysExactMidRangeTMax), _CMP_LT_OQ));
+    if (_mm256_movemask_pd(in_mid) == 0) [[likely]] {
+        boys_func_vec4(T_v, max_m, F_out);
+        return;
+    }
+    if (_mm256_movemask_pd(ge_tmax) == 0xF) {
+        const Vec4d invT = Vec4d(1.0) / T_v;
+        const Vec4d inv2T = Vec4d(0.5) * invT;
+        const Vec4d exp_mT = vec4_exp(-T_v);
+        Vec4d fm = Vec4d(0.5) * vec4_sqrt(Vec4d(kPi) * invT);
+        F_out[0] = fm;
+        for (int m = 0; m < max_m; ++m) {
+            fm = vec4_fmsub(Vec4d(static_cast<double>(2 * m + 1)), fm, exp_mT) * inv2T;
+            F_out[m + 1] = fm;
+        }
+        return;
+    }
+#endif
+    alignas(32) double T_lanes[4];
+    T_v.store(T_lanes);
+    alignas(32) double F_lanes[4][kBoysMaxM + 1];
+    for (int lane = 0; lane < 4; ++lane) {
+        boys_func_exact_scalar(T_lanes[lane], max_m, F_lanes[lane]);
+    }
+    for (int m = 0; m <= max_m; ++m) {
+        F_out[m] = Vec4d::make(F_lanes[0][m], F_lanes[1][m], F_lanes[2][m], F_lanes[3][m]);
+    }
+}
+
+inline void boys_func_exact_simd(double T, int max_m, double* __restrict__ F_out) noexcept
+{
+    boys_func_exact_scalar(T, max_m, F_out);
+}
+inline void boys_func_exact_simd(Vec4d T_v, int max_m, Vec4d* __restrict__ F_out) noexcept
+{
+    boys_func_exact_vec4(T_v, max_m, F_out);
 }
 
 }  // namespace libaoint::engine

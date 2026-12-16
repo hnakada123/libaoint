@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // ERI 1st and 2nd nuclear-coordinate derivative orchestrator:
-//   - translational invariance centre omission & recovery
-//   - 2-centre DF Hermite fast path
-//   - 1-pass SIMD Direct Rys derivative fast path
+//   - translational invariance centre omission & SIMD recovery
+//   - unified DerivDispatchPlan execution across 2c DF, 1-pass Hermite (s,s),
+//     1-pass SIMD Direct Rys, and 1-pass general MD d1
 //   - shift-and-fold contraction over shifted PH+MD / Rys / general quartets
 
 #include "eri_quartet.hpp"
@@ -18,12 +18,11 @@
 #include "md_general.hpp"
 #include "ph_frame.hpp"
 #include "rys_direct.hpp"
+#include "simd.hpp"
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstddef>
-#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -48,17 +47,6 @@ struct EriDerivScratch {
 EriDerivScratch& eri_deriv_scratch()
 {
     return engine_scratch_slot<ScratchSlot::EriDeriv, EriDerivScratch>();
-}
-
-unsigned real_center_mask(const std::array<const md_eri::Shell*, 4>& shells) noexcept
-{
-    unsigned mask = 0;
-    for (int c = 0; c < 4; ++c) {
-        if (!is_unit_shell(*shells[static_cast<std::size_t>(c)])) {
-            mask |= (1u << c);
-        }
-    }
-    return mask;
 }
 
 void compute_shifted_quartet(
@@ -234,18 +222,28 @@ inline void neg_sum_ptrs(
         const double* __restrict__ s0 = srcs[0];
         const double* __restrict__ s1 = srcs[1];
         const double* __restrict__ s2 = srcs[2];
-        for (std::size_t k = 0; k < n; ++k) dst[k] = -(s0[k] + s1[k] + s2[k]);
+        std::size_t k = 0;
+        for (; k + 4 <= n; k += 4) {
+            (-(Vec4d::loadu(s0 + k) + Vec4d::loadu(s1 + k) + Vec4d::loadu(s2 + k))).storeu(dst + k);
+        }
+        for (; k < n; ++k) dst[k] = -(s0[k] + s1[k] + s2[k]);
         return;
     }
     if (nsrc == 2) {
         const double* __restrict__ s0 = srcs[0];
         const double* __restrict__ s1 = srcs[1];
-        for (std::size_t k = 0; k < n; ++k) dst[k] = -(s0[k] + s1[k]);
+        std::size_t k = 0;
+        for (; k + 4 <= n; k += 4) {
+            (-(Vec4d::loadu(s0 + k) + Vec4d::loadu(s1 + k))).storeu(dst + k);
+        }
+        for (; k < n; ++k) dst[k] = -(s0[k] + s1[k]);
         return;
     }
     if (nsrc == 1) {
         const double* __restrict__ s0 = srcs[0];
-        for (std::size_t k = 0; k < n; ++k) dst[k] = -s0[k];
+        std::size_t k = 0;
+        for (; k + 4 <= n; k += 4) (-Vec4d::loadu(s0 + k)).storeu(dst + k);
+        for (; k < n; ++k) dst[k] = -s0[k];
         return;
     }
     std::fill(dst, dst + n, 0.0);
@@ -308,30 +306,55 @@ void fill_translational_invariance_deriv2(
     }
 }
 
+void validate_active_deriv_am(
+    const std::array<const md_eri::Shell*, 4>& shells,
+    unsigned eval_mask,
+    int deriv_order)
+{
+    const int max_ok = kGeneralMaxL - deriv_order;
+    for (int center = 0; center < 4; ++center) {
+        if ((eval_mask & (1u << center)) == 0) continue;
+        const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
+        if (shell.l < 0 || shell.l > max_ok) {
+            throw am_limit_exceeded(
+                std::string("libaoint: ERI ") +
+                (deriv_order == 2 ? "second derivative" : "derivative") +
+                " of angular momentum " + std::to_string(shell.l) +
+                " requires l+" + std::to_string(deriv_order) +
+                " support beyond the engine limit " + std::to_string(kGeneralMaxL));
+        }
+    }
+}
+
 void evaluate_quartet_deriv1_mask(
     const QuartetConfig& config,
     const std::array<const md_eri::Shell*, 4>& shells,
     unsigned eval_mask,
     const std::array<double*, 12>& out)
 {
-    for (int center = 0; center < 4; ++center) {
-        if ((eval_mask & (1u << center)) == 0) continue;
-        const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
-        if (shell.l < 0 || shell.l > kGeneralMaxL - 1) {
-            throw std::length_error(
-                "libaoint: ERI derivative of angular momentum " + std::to_string(shell.l) +
-                " requires l+1 support beyond the engine limit " +
-                std::to_string(kGeneralMaxL));
+    validate_active_deriv_am(shells, eval_mask, 1);
+
+    const DerivDispatchPlan plan = plan_eri_deriv_dispatch(config, shells, 1, eval_mask);
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+    const std::size_t out_size = dims_size(out_dims);
+
+    if (plan.unit_zero_mask != 0u) {
+        for (int c = 0; c < 4; ++c) {
+            if ((plan.unit_zero_mask & (1u << c)) == 0u) continue;
+            for (int ax = 0; ax < 3; ++ax) {
+                double* p = out[static_cast<std::size_t>(3 * c + ax)];
+                if (p != nullptr) std::fill(p, p + out_size, 0.0);
+            }
         }
     }
+    unsigned remaining_mask = plan.active_mask;
+    if (remaining_mask == 0u) return;
 
-    if (is_unit_shell(*shells[1]) && is_unit_shell(*shells[3]) &&
-        !is_unit_shell(*shells[0]) && !is_unit_shell(*shells[2]) &&
-        (eval_mask & 0b1010u) == 0u) {
+    if (plan.is_df_2center) {
         Df2cShiftBlock blocks[6]{};
         int nb = 0;
         for (int c : {0, 2}) {
-            if ((eval_mask & (1u << c)) == 0) continue;
+            if ((remaining_mask & (1u << c)) == 0u) continue;
             const double sgn = (c == 0 ? 1.0 : -1.0) * config.prescale;
             for (int ax = 0; ax < 3; ++ax) {
                 double* dst = out[static_cast<std::size_t>(3 * c + ax)];
@@ -343,109 +366,46 @@ void evaluate_quartet_deriv1_mask(
         return;
     }
 
-    const std::array<int, 4> base_l{
-        shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
-    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
-    const std::size_t out_size = dims_size(out_dims);
-    unsigned remaining_mask = eval_mask;
-    for (int c = 0; c < 4; ++c) {
-        if ((remaining_mask & (1u << c)) == 0) continue;
-        if (is_unit_shell(*shells[static_cast<std::size_t>(c)])) {
-            for (int ax = 0; ax < 3; ++ax) {
-                double* p = out[static_cast<std::size_t>(3 * c + ax)];
-                if (p != nullptr) std::fill(p, p + out_size, 0.0);
-            }
-            remaining_mask &= ~(1u << c);
+    if (plan.try_hermite_ss_side) {
+        if (plan.rys_before_ss_k4_limit > 0u &&
+            compute_rys_quartet_deriv1_direct(
+                config, shells, remaining_mask, plan.rys_before_ss_k4_limit, out)) {
+            return;
         }
-    }
-    if (remaining_mask == 0) return;
-
-    const int base_lsum = base_l[0] + base_l[1] + base_l[2] + base_l[3];
-    const bool invalid_unit_pair =
-        (is_unit_shell(*shells[0]) && is_unit_shell(*shells[1])) ||
-        (is_unit_shell(*shells[2]) && is_unit_shell(*shells[3]));
-    const bool can_direct_rys =
-        rys_config_total_roots(config, (base_lsum + 1) / 2 + 1, invalid_unit_pair) >= 0;
-
-    if (can_direct_rys && config.kernel != nullptr &&
-        config.kernel->terms.size() == 1u && is_1root_per_term_rys_kernel(config.kernel)) {
-        if (compute_rys_quartet_deriv1_direct(
-                config, shells, remaining_mask, kDirectRysDeriv1SeparableK4Limit, out)) {
+        if (detail::try_compute_hermite_ss_side_deriv1(
+                config, shells, remaining_mask, out, eri_deriv_scratch().ss_side)) {
             return;
         }
     }
 
-    auto& dscr = eri_deriv_scratch();
-    if (detail::try_compute_hermite_ss_side_deriv1(
-            config, shells, remaining_mask, out, dscr.ss_side)) {
+    const std::size_t full_rys_lim = plan.try_hermite_ss_side
+                                         ? plan.rys_full_k4_limit
+                                         : std::max(plan.rys_full_k4_limit, plan.rys_before_ss_k4_limit);
+    if (full_rys_lim > 0u &&
+        compute_rys_quartet_deriv1_direct(config, shells, remaining_mask, full_rys_lim, out)) {
         return;
     }
 
-    const bool is_3c = (std::popcount(real_center_mask(shells)) == 3);
-    if (can_direct_rys && config.kernel == nullptr) {
-        if (is_3c &&
-            compute_rys_quartet_deriv1_direct(
-                config, shells, remaining_mask, kDirectRysDeriv13cK4Limit, out)) {
-            return;
-        }
-        const std::size_t k4_bound =
-            shells[0]->primitives.size() * shells[1]->primitives.size() *
-            shells[2]->primitives.size() * shells[3]->primitives.size();
-        if ((k4_bound == 1u ||
-             (base_lsum >= 7 && k4_bound <= kDirectRysDeriv1HighLNonCoplanarK4Limit)) &&
-            !centers_are_coplanar(shells[0]->center, shells[1]->center,
-                                  shells[2]->center, shells[3]->center)) {
-            if (compute_rys_quartet_deriv1_direct(
-                    config, shells, remaining_mask,
-                    kDirectRysDeriv1HighLNonCoplanarK4Limit, out)) {
-                return;
-            }
-        }
+    unsigned non_phmd_mask = plan.non_phmd_mask;
+    if (plan.rys_partial_k4_limit > 0u &&
+        (plan.rys_partial_mask != remaining_mask || plan.rys_partial_k4_limit > full_rys_lim) &&
+        compute_rys_quartet_deriv1_direct(
+            config, shells, plan.rys_partial_mask, plan.rys_partial_k4_limit, out)) {
+        remaining_mask &= ~plan.rys_partial_mask;
+        if (remaining_mask == 0u) return;
+        non_phmd_mask = 0u;
+    }
+    if (plan.use_general_md_d1 && non_phmd_mask != 0u) {
+        compute_quartet_general_deriv1(*config.kernel, config, shells, remaining_mask, out);
+        return;
     }
 
-    unsigned non_phmd_mask = 0;
-    for (int c = 0; c < 4; ++c) {
-        if ((remaining_mask & (1u << c)) == 0) continue;
-        auto lr = base_l;
-        lr[static_cast<std::size_t>(c)] += 1;
-        bool ok = (base_l[static_cast<std::size_t>(c)] > 0 && use_phmd_deriv_pair(lr, c));
-        if (!ok) {
-            ok = use_phmd_quartet(lr);
-            if (ok && base_l[static_cast<std::size_t>(c)] > 0) {
-                auto ll = base_l;
-                ll[static_cast<std::size_t>(c)] -= 1;
-                ok = use_phmd_quartet(ll);
-            }
-        }
-        if (!ok) non_phmd_mask |= (1u << c);
-    }
-    if (non_phmd_mask != 0) {
-        if (can_direct_rys) {
-            const std::size_t all_lim = is_1root_per_term_rys_kernel(config.kernel)
-                                            ? kDirectRysDeriv1NonPhmdK4Limit
-                                            : kDirectRysDeriv1AllK4Limit;
-            if (compute_rys_quartet_deriv1_direct(
-                    config, shells, remaining_mask, all_lim, out)) {
-                return;
-            }
-            if (compute_rys_quartet_deriv1_direct(
-                    config, shells, non_phmd_mask, kDirectRysDeriv1NonPhmdK4Limit, out)) {
-                remaining_mask &= ~non_phmd_mask;
-                if (remaining_mask == 0) return;
-                non_phmd_mask = 0;
-            }
-        }
-        if (config.kernel != nullptr && non_phmd_mask != 0) {
-            compute_quartet_general_deriv1(*config.kernel, config, shells, remaining_mask, out);
-            return;
-        }
-    }
-
+    auto& dscr = eri_deriv_scratch();
     detail::QuartetPhCache& ph_cache = dscr.ph_cache;
     ph_cache.count = 0;
 
     for (int center = 0; center < 4; ++center) {
-        if ((remaining_mask & (1u << center)) == 0) continue;
+        if ((remaining_mask & (1u << center)) == 0u) continue;
         if (out[static_cast<std::size_t>(3 * center + 0)] == nullptr &&
             out[static_cast<std::size_t>(3 * center + 1)] == nullptr &&
             out[static_cast<std::size_t>(3 * center + 2)] == nullptr) {
@@ -468,8 +428,8 @@ void evaluate_quartet_deriv1_mask(
         const bool direct_out =
             (center_mode == ShellAxisMode::uniform_cartesian && config.prescale == 1.0);
 
-        if (!direct_out) {
-            if (dscr.work_arena.size() < 3 * work_size) dscr.work_arena.resize(3 * work_size);
+        if (!direct_out && dscr.work_arena.size() < 3 * work_size) {
+            dscr.work_arena.resize(3 * work_size);
         }
 
         std::array<double*, 3> dst_axes{};
@@ -539,26 +499,40 @@ void evaluate_quartet_deriv2_mask(
     unsigned eval_mask,
     const std::array<double*, 144>& out)
 {
-    for (int center = 0; center < 4; ++center) {
-        if ((eval_mask & (1u << center)) == 0) continue;
-        const md_eri::Shell& shell = *shells[static_cast<std::size_t>(center)];
-        if (shell.l < 0 || shell.l > kGeneralMaxL - 2) {
-            throw std::length_error(
-                "libaoint: ERI second derivative of angular momentum " +
-                std::to_string(shell.l) + " requires l+2 support beyond the engine limit " +
-                std::to_string(kGeneralMaxL));
+    validate_active_deriv_am(shells, eval_mask, 2);
+
+    const DerivDispatchPlan plan = plan_eri_deriv_dispatch(config, shells, 2, eval_mask);
+    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
+    const std::size_t out_size = dims_size(out_dims);
+
+    if (plan.unit_zero_mask != 0u) {
+        unsigned mask_cur = eval_mask & 0xFu;
+        for (int c = 0; c < 4; ++c) {
+            if ((plan.unit_zero_mask & (1u << c)) == 0u) continue;
+            for (int Y = 0; Y < 4; ++Y) {
+                if ((mask_cur & (1u << Y)) == 0u) continue;
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j < 3; ++j) {
+                        int p = 3 * c + i, q = 3 * Y + j;
+                        if (p > q) std::swap(p, q);
+                        double* dst = out[static_cast<std::size_t>(p * 12 + q)];
+                        if (dst != nullptr) std::fill(dst, dst + out_size, 0.0);
+                    }
+                }
+            }
+            mask_cur &= ~(1u << c);
         }
     }
+    const unsigned active_mask = plan.active_mask;
+    if (active_mask == 0u) return;
 
-    if (is_unit_shell(*shells[1]) && is_unit_shell(*shells[3]) &&
-        !is_unit_shell(*shells[0]) && !is_unit_shell(*shells[2]) &&
-        (eval_mask & 0b1010u) == 0u) {
+    if (plan.is_df_2center) {
         Df2cShiftBlock blocks[21]{};
         int nb = 0;
         for (int X : {0, 2}) {
-            if ((eval_mask & (1u << X)) == 0) continue;
+            if ((active_mask & (1u << X)) == 0u) continue;
             for (int Y : {0, 2}) {
-                if (Y < X || (eval_mask & (1u << Y)) == 0) continue;
+                if (Y < X || (active_mask & (1u << Y)) == 0u) continue;
                 const bool same = (X == Y);
                 const double sgn = (same ? 1.0 : -1.0) * config.prescale;
                 for (int i = 0; i < 3; ++i) {
@@ -578,114 +552,33 @@ void evaluate_quartet_deriv2_mask(
         return;
     }
 
-    const std::array<int, 4> base_l{
-        shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
-    const auto out_dims = quartet_output_dims(shells, config.axis_modes);
-    const std::size_t out_size = dims_size(out_dims);
-    for (int c = 0; c < 4; ++c) {
-        if ((eval_mask & (1u << c)) == 0) continue;
-        if (!is_unit_shell(*shells[static_cast<std::size_t>(c)])) continue;
-        for (int Y = 0; Y < 4; ++Y) {
-            if ((eval_mask & (1u << Y)) == 0) continue;
-            for (int i = 0; i < 3; ++i) {
-                for (int j = 0; j < 3; ++j) {
-                    int p = 3 * c + i, q = 3 * Y + j;
-                    if (p > q) std::swap(p, q);
-                    double* dst = out[static_cast<std::size_t>(p * 12 + q)];
-                    if (dst != nullptr) std::fill(dst, dst + out_size, 0.0);
-                }
-            }
+    if (plan.try_hermite_ss_side) {
+        if (plan.rys_before_ss_k4_limit > 0u &&
+            compute_rys_quartet_deriv2_direct(
+                config, shells, active_mask, plan.rys_before_ss_k4_limit, out)) {
+            return;
         }
-        eval_mask &= ~(1u << c);
-    }
-    if (eval_mask == 0) return;
-
-    const int max_base_l =
-        std::max(std::max(base_l[0], base_l[1]), std::max(base_l[2], base_l[3]));
-    const int base_lsum = base_l[0] + base_l[1] + base_l[2] + base_l[3];
-    const bool invalid_unit_pair =
-        (is_unit_shell(*shells[0]) && is_unit_shell(*shells[1])) ||
-        (is_unit_shell(*shells[2]) && is_unit_shell(*shells[3]));
-    const bool can_direct_rys =
-        rys_config_total_roots(config, (base_lsum + 2) / 2 + 1, invalid_unit_pair) >= 0;
-    if (can_direct_rys && config.kernel != nullptr &&
-        config.kernel->terms.size() == 1u && is_1root_per_term_rys_kernel(config.kernel)) {
-        if (compute_rys_quartet_deriv2_direct(
-                config, shells, eval_mask, kDirectRysDeriv2SeparableK4Limit, out)) {
+        if (detail::try_compute_hermite_ss_side_deriv2(
+                config, shells, active_mask, out, eri_deriv_scratch().ss_side)) {
             return;
         }
     }
 
-    auto& dscr = eri_deriv_scratch();
-    if (detail::try_compute_hermite_ss_side_deriv2(
-            config, shells, eval_mask, out, dscr.ss_side)) {
+    const std::size_t full_rys_lim = plan.try_hermite_ss_side
+                                         ? plan.rys_full_k4_limit
+                                         : std::max(plan.rys_full_k4_limit, plan.rys_before_ss_k4_limit);
+    if (full_rys_lim > 0u &&
+        compute_rys_quartet_deriv2_direct(config, shells, active_mask, full_rys_lim, out)) {
         return;
     }
 
-    const bool is_3c = (std::popcount(real_center_mask(shells)) == 3);
-    if (can_direct_rys) {
-        if (config.kernel == nullptr) {
-            if (is_3c &&
-                compute_rys_quartet_deriv2_direct(
-                    config, shells, eval_mask, kDirectRysDeriv23cK4Limit, out)) {
-                return;
-            }
-            const std::size_t k4_bound =
-                shells[0]->primitives.size() * shells[1]->primitives.size() *
-                shells[2]->primitives.size() * shells[3]->primitives.size();
-            if (!is_3c && k4_bound == 1u &&
-                !centers_are_coplanar(shells[0]->center, shells[1]->center,
-                                      shells[2]->center, shells[3]->center)) {
-                if (compute_rys_quartet_deriv2_direct(config, shells, eval_mask, 1u, out)) {
-                    return;
-                }
-            }
-        }
-        bool any_non_phmd = false;
-        bool all_non_phmd = true;
-        for (int X = 0; X < 4; ++X) {
-            if ((eval_mask & (1u << X)) == 0) continue;
-            for (int Y = X; Y < 4; ++Y) {
-                if ((eval_mask & (1u << Y)) == 0) continue;
-                auto lrr = base_l;
-                lrr[static_cast<std::size_t>(X)] += 1;
-                lrr[static_cast<std::size_t>(Y)] += 1;
-                const bool ok =
-                    use_phmd_quartet(lrr) ||
-                    ((X == Y || base_l[static_cast<std::size_t>(Y)] > 0) &&
-                     use_phmd_deriv_pair(lrr, Y)) ||
-                    (base_l[static_cast<std::size_t>(X)] > 0 &&
-                     use_phmd_deriv_pair(lrr, X));
-                if (!ok) {
-                    any_non_phmd = true;
-                } else {
-                    all_non_phmd = false;
-                }
-            }
-        }
-        if (any_non_phmd) {
-            const bool sep_kern = is_1root_per_term_rys_kernel(config.kernel);
-            const std::size_t mixed_limit =
-                sep_kern ? kDirectRysDeriv1NonPhmdK4Limit
-                         : ((max_base_l >= 3) ? kDirectRysDeriv2HighLMixedK4Limit
-                                              : kDirectRysDeriv2MixedK4Limit);
-            const std::size_t k4_limit =
-                all_non_phmd ? (sep_kern ? kDirectRysDeriv1NonPhmdK4Limit
-                                         : kDirectRysDeriv2AllNonPhmdK4Limit)
-                             : mixed_limit;
-            if (compute_rys_quartet_deriv2_direct(
-                    config, shells, eval_mask, k4_limit, out)) {
-                return;
-            }
-        }
-    }
-
+    auto& dscr = eri_deriv_scratch();
     detail::QuartetPhCache& ph_cache = dscr.ph_cache;
     ph_cache.count = 0;
 
     const md_eri::Shell* first_shells_ptr[4][2]{};
     for (int center = 0; center < 4; ++center) {
-        if ((eval_mask & (1u << center)) == 0) continue;
+        if ((active_mask & (1u << center)) == 0u) continue;
         const auto c_idx = static_cast<std::size_t>(center);
         const md_eri::Shell& shell = *shells[c_idx];
         first_shells_ptr[center][0] =
@@ -697,14 +590,14 @@ void evaluate_quartet_deriv2_mask(
     }
 
     for (int X = 0; X < 4; ++X) {
-        if ((eval_mask & (1u << X)) == 0) continue;
+        if ((active_mask & (1u << X)) == 0u) continue;
         const auto Xs = static_cast<std::size_t>(X);
         const int lX = shells[Xs]->l;
         const int ncX = ncart(lX);
         const ShellAxisMode modeX = config.axis_modes[Xs];
 
         for (int Y = X; Y < 4; ++Y) {
-            if ((eval_mask & (1u << Y)) == 0) continue;
+            if ((active_mask & (1u << Y)) == 0u) continue;
             const auto Ys = static_cast<std::size_t>(Y);
             const bool same = (X == Y);
 
@@ -909,11 +802,35 @@ void validate_deriv_quartet_shells(const std::array<const md_eri::Shell*, 4>& sh
             throw std::invalid_argument("libaoint: null shell pointer in derivative quartet");
         }
         if (s->l < 0 || s->l > kGeneralMaxL) {
-            throw std::length_error(
+            throw am_limit_exceeded(
                 "libaoint: shell angular momentum " + std::to_string(s->l) +
                 " is outside the engine limit [0, " + std::to_string(kGeneralMaxL) + "]");
         }
     }
+}
+
+bool all_requested_outputs_nonnull(
+    int deriv_order,
+    unsigned center_mask,
+    const double* const* out_ptrs) noexcept
+{
+    if (deriv_order == 1) {
+        for (int c = 0; c < 4; ++c) {
+            if ((center_mask & (1u << c)) == 0u) continue;
+            for (int ax = 0; ax < 3; ++ax) {
+                if (out_ptrs[3 * c + ax] == nullptr) return false;
+            }
+        }
+        return true;
+    }
+    for (int p = 0; p < 12; ++p) {
+        if ((center_mask & (1u << (p / 3))) == 0u) continue;
+        for (int q = p; q < 12; ++q) {
+            if ((center_mask & (1u << (q / 3))) == 0u) continue;
+            if (out_ptrs[p * 12 + q] == nullptr) return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace
@@ -926,19 +843,11 @@ void compute_quartet_deriv1(
 {
     validate_deriv_quartet_shells(shells);
     int dropped = -1;
-    const unsigned rmask = real_center_mask(shells);
+    const unsigned rmask = real_shell_mask(shells);
     if ((center_mask & rmask) == rmask) {
         dropped = choose_derivative_dropped_center(config, shells, 1, center_mask);
-        if (dropped >= 0) {
-            for (int c = 0; c < 4 && dropped >= 0; ++c) {
-                if ((center_mask & (1u << c)) == 0) continue;
-                for (int ax = 0; ax < 3; ++ax) {
-                    if (out[static_cast<std::size_t>(3 * c + ax)] == nullptr) {
-                        dropped = -1;
-                        break;
-                    }
-                }
-            }
+        if (dropped >= 0 && !all_requested_outputs_nonnull(1, center_mask, out.data())) {
+            dropped = -1;
         }
     }
     const unsigned eval_mask =
@@ -958,20 +867,11 @@ void compute_quartet_deriv2(
 {
     validate_deriv_quartet_shells(shells);
     int dropped = -1;
-    const unsigned rmask = real_center_mask(shells);
+    const unsigned rmask = real_shell_mask(shells);
     if ((center_mask & rmask) == rmask) {
         dropped = choose_derivative_dropped_center(config, shells, 2, center_mask);
-        if (dropped >= 0) {
-            for (int p = 0; p < 12 && dropped >= 0; ++p) {
-                if ((center_mask & (1u << (p / 3))) == 0) continue;
-                for (int q = p; q < 12; ++q) {
-                    if ((center_mask & (1u << (q / 3))) == 0) continue;
-                    if (out[static_cast<std::size_t>(p * 12 + q)] == nullptr) {
-                        dropped = -1;
-                        break;
-                    }
-                }
-            }
+        if (dropped >= 0 && !all_requested_outputs_nonnull(2, center_mask, out.data())) {
+            dropped = -1;
         }
     }
     const unsigned eval_mask =

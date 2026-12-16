@@ -27,12 +27,16 @@ struct QuartetAtomGroups {
     std::array<std::uint8_t, 4> center_mask_of_group{{0, 0, 0, 0}};
 };
 
-// Group 4 shell centres by nuclear atom index (`>= 0`); floating centres (`< 0`)
-// receive distinct negative group tags `(-1 - pos)`.
-inline QuartetAtomGroups group_quartet_atoms(const std::array<int, 4>& atoms) noexcept
+// Group active shell centres (`bit pos` set in `active_mask`) by nuclear atom
+// index (`>= 0`); floating centres (`< 0`) receive distinct negative group tags
+// `(-1 - pos)`.
+inline QuartetAtomGroups group_quartet_atoms(
+    const std::array<int, 4>& atoms,
+    unsigned active_mask = 0xFu) noexcept
 {
     QuartetAtomGroups out;
     for (int pos = 0; pos < 4; ++pos) {
+        if ((active_mask & (1u << pos)) == 0u) continue;
         const int atom = atoms[static_cast<std::size_t>(pos)];
         int g = -1;
         if (atom >= 0) {
@@ -61,12 +65,24 @@ bool check_schwarz_cutoff_2body(
     double cutoff,
     double abs_prescale = 1.0) noexcept;
 
-void apply_deriv1_bound_screening(
+void apply_deriv1_bound_screening_2body(
     const SchwarzBounds& bounds,
+    BraKet braket,
     int i, int j, int k, int l,
     double threshold,
     double density_factor,
     QuartetAtomPlan& plan) noexcept;
+
+inline void apply_deriv1_bound_screening(
+    const SchwarzBounds& bounds,
+    int i, int j, int k, int l,
+    double threshold,
+    double density_factor,
+    QuartetAtomPlan& plan) noexcept
+{
+    apply_deriv1_bound_screening_2body(
+        bounds, BraKet::xx_xx, i, j, k, l, threshold, density_factor, plan);
+}
 
 void apply_deriv2_bound_screening(
     const SchwarzBounds& bounds,
@@ -226,6 +242,96 @@ struct SchwarzBounds::Impl {
     double deriv2_pair_norm_unchecked(int a, int b, int p_local, int q_local) const noexcept
     {
         return pairs_sqrt_d2[tri_index(a, b)][oriented_tri6_index(a, b, p_local, q_local)];
+    }
+
+    // Unified view over either an orbital shell pair `(a, b)` (2 slots, 6 coords)
+    // or a single auxiliary fitting shell `(p_aux)` (1 slot, 3 coords) so 4c, 3c,
+    // and 2c Cauchy-Schwarz bounds share one bilinear implementation.
+    struct SideView {
+        const Impl* owner = nullptr;
+        std::size_t idx = 0;
+        int a = 0;
+        int b = 0;
+        int nslots = 1;
+        bool has_d1 = false;
+        bool has_d2 = false;
+        double s0 = 0.0;
+        double max_s1 = 0.0;
+        double max_s2 = 0.0;
+
+        int ncoords() const noexcept { return 3 * nslots; }
+
+        double s1_local(int c) const noexcept
+        {
+            return (nslots == 2)
+                       ? owner->deriv1_local_norm_unchecked(a, b, c)
+                       : owner->aux_sqrt_d1[idx][static_cast<std::size_t>(c)];
+        }
+
+        double s2_local(int c1, int c2) const noexcept
+        {
+            return (nslots == 2)
+                       ? owner->deriv2_pair_norm_unchecked(a, b, c1, c2)
+                       : owner->aux_sqrt_d2[idx][detail::tri3_index(c1, c2)];
+        }
+    };
+
+    SideView pair_side_unchecked(int a, int b) const noexcept
+    {
+        const std::size_t ij = tri_index(a, b);
+        const bool d1 = max_deriv_order >= 1;
+        const bool d2 = max_deriv_order >= 2;
+        return {
+            this, ij, a, b, 2, d1, d2,
+            pairs_sqrt_d0[ij],
+            d1 ? pair_max_sqrt_d1[ij] : 0.0,
+            d2 ? pair_max_sqrt_d2[ij] : 0.0,
+        };
+    }
+
+    SideView aux_side_unchecked(int p_aux) const noexcept
+    {
+        const auto sp = static_cast<std::size_t>(p_aux);
+        return {
+            this, sp, p_aux, 0, 1, aux_has_deriv1, aux_has_deriv2,
+            aux_sqrt_d0[sp],
+            aux_has_deriv1 ? aux_max_sqrt_d1[sp] : 0.0,
+            aux_has_deriv2 ? aux_max_sqrt_d2[sp] : 0.0,
+        };
+    }
+
+    static double bilinear_d0(const SideView& bra, const SideView& ket) noexcept
+    {
+        return bra.s0 * ket.s0;
+    }
+
+    static double bilinear_max_d1(const SideView& bra, const SideView& ket) noexcept
+    {
+        return std::max(bra.max_s1 * ket.s0, bra.s0 * ket.max_s1);
+    }
+
+    static double bilinear_max_d2(const SideView& bra, const SideView& ket) noexcept
+    {
+        return std::max({bra.max_s2 * ket.s0, bra.max_s1 * ket.max_s1, bra.s0 * ket.max_s2});
+    }
+
+    static double bilinear_slot_d1(
+        const SideView& bra, const SideView& ket, int slot, int axis) noexcept
+    {
+        if (slot < bra.nslots) {
+            return bra.s1_local(3 * slot + axis) * ket.s0;
+        }
+        return bra.s0 * ket.s1_local(3 * (slot - bra.nslots) + axis);
+    }
+
+    static double bilinear_block_d2(
+        const SideView& bra, const SideView& ket, int c1, int c2) noexcept
+    {
+        if (c1 > c2) std::swap(c1, c2);
+        const int nb = bra.ncoords();
+        if (c2 < nb) return bra.s2_local(c1, c2) * ket.s0;
+        if (c1 < nb) return bra.s1_local(c1) * ket.s1_local(c2 - nb);
+        return bra.s0 * ket.s2_local(c1 - nb, c2 - nb);
     }
 };
 

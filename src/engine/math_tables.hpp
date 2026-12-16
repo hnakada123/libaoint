@@ -5,10 +5,12 @@
 // Small constexpr combinatorial, constant, hashing, and harmonic ordering
 // helpers shared across the internal integral engines and the API facade.
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <vector>
 
 namespace libaoint::engine {
@@ -20,6 +22,64 @@ inline constexpr double kTwoPi52 = 34.98683665524973;  // 2 * pi^2.5
 inline constexpr int ncart(int l) noexcept
 {
     return (l + 1) * (l + 2) / 2;
+}
+
+// CCA-standard Cartesian component index within shell l for (lx, ly, l - lx - ly).
+inline constexpr int cca_index(int l, int lx, int ly) noexcept
+{
+    const int rem = l - lx;
+    return rem * (rem + 1) / 2 + (rem - ly);
+}
+
+struct CcaComponent {
+    std::uint8_t lx;
+    std::uint8_t ly;
+    std::uint8_t lz;
+};
+
+namespace detail_cca {
+
+inline constexpr int kMaxCcaL = 8;
+inline constexpr int kTotalCcaComponents = 165;  // sum_{l=0..8} (l+1)(l+2)/2
+
+struct CcaTableData {
+    std::array<CcaComponent, kTotalCcaComponents> comps{};
+    std::array<int, kMaxCcaL + 2> offsets{};
+};
+
+inline constexpr CcaTableData kCcaTable = []() constexpr {
+    CcaTableData t{};
+    int pos = 0;
+    for (int l = 0; l <= kMaxCcaL; ++l) {
+        t.offsets[static_cast<std::size_t>(l)] = pos;
+        for (int lx = l; lx >= 0; --lx) {
+            for (int ly = l - lx; ly >= 0; --ly) {
+                t.comps[static_cast<std::size_t>(pos++)] = {
+                    static_cast<std::uint8_t>(lx),
+                    static_cast<std::uint8_t>(ly),
+                    static_cast<std::uint8_t>(l - lx - ly),
+                };
+            }
+        }
+    }
+    t.offsets[static_cast<std::size_t>(kMaxCcaL + 1)] = pos;
+    return t;
+}();
+
+}  // namespace detail_cca
+
+// Zero-overhead constexpr view of CCA-ordered (lx, ly, lz) triples for 0 <= l <= 8.
+inline constexpr std::span<const CcaComponent> cca_components(int l) noexcept
+{
+    const int off = detail_cca::kCcaTable.offsets[static_cast<std::size_t>(l)];
+    const int len = detail_cca::kCcaTable.offsets[static_cast<std::size_t>(l + 1)] - off;
+    return {detail_cca::kCcaTable.comps.data() + off, static_cast<std::size_t>(len)};
+}
+
+inline constexpr CcaComponent cca_component(int l, int idx) noexcept
+{
+    return detail_cca::kCcaTable.comps[static_cast<std::size_t>(
+        detail_cca::kCcaTable.offsets[static_cast<std::size_t>(l)] + idx)];
 }
 
 // Row-major index of (p, q), p <= q, in the upper triangle of an n x n matrix.

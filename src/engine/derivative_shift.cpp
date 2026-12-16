@@ -13,7 +13,7 @@ namespace libaoint::engine {
 
 namespace {
 
-int component_power(const md_eri::AngularIndex& c, int axis)
+int component_power(CcaComponent c, int axis)
 {
     switch (axis) {
     case 0: return c.lx;
@@ -23,37 +23,25 @@ int component_power(const md_eri::AngularIndex& c, int axis)
     }
 }
 
-md_eri::AngularIndex shifted_component(
-    const md_eri::AngularIndex& c, int axis, int delta)
+CcaComponent shifted_component(CcaComponent c, int axis, int delta)
 {
-    md_eri::AngularIndex s = c;
-    switch (axis) {
-    case 0: s.lx += delta; break;
-    case 1: s.ly += delta; break;
-    case 2: s.lz += delta; break;
-    default: throw std::out_of_range("Cartesian component axis is outside [0, 3)");
+    int p[3] = {c.lx, c.ly, c.lz};
+    if (axis < 0 || axis >= 3) {
+        throw std::out_of_range("Cartesian component axis is outside [0, 3)");
     }
-    return s;
+    p[axis] += delta;
+    return {
+        static_cast<std::uint8_t>(p[0]),
+        static_cast<std::uint8_t>(p[1]),
+        static_cast<std::uint8_t>(p[2]),
+    };
 }
 
-int component_df_product(const md_eri::AngularIndex& c) noexcept
+int component_df_product(CcaComponent c) noexcept
 {
     return odd_double_factorial(c.lx) *
            odd_double_factorial(c.ly) *
            odd_double_factorial(c.lz);
-}
-
-int cartesian_component_index(int l, const md_eri::AngularIndex& target)
-{
-    const auto& comps = md_eri::cartesian_components(l);
-    for (std::size_t idx = 0; idx < comps.size(); ++idx) {
-        if (comps[idx].lx == target.lx &&
-            comps[idx].ly == target.ly &&
-            comps[idx].lz == target.lz) {
-            return static_cast<int>(idx);
-        }
-    }
-    throw std::logic_error("Cartesian component was not found in shell ordering");
 }
 
 DerivativeShiftSource build_shift_source(int l, int axis)
@@ -64,14 +52,14 @@ DerivativeShiftSource build_shift_source(int l, int axis)
     src.lowered.shifted_by_source.fill(-1);
     src.lowered.scale_by_source.fill(0.0);
 
-    const auto& comps = md_eri::cartesian_components(l);
+    const auto comps = cca_components(l);
     src.raised.present = true;
     for (std::size_t s = 0; s < comps.size(); ++s) {
-        const auto& c = comps[s];
+        const CcaComponent c = comps[s];
         const double src_df = static_cast<double>(component_df_product(c));
 
-        const auto up = shifted_component(c, axis, +1);
-        const int up_idx = cartesian_component_index(l + 1, up);
+        const CcaComponent up = shifted_component(c, axis, +1);
+        const int up_idx = cca_index(l + 1, up.lx, up.ly);
         const double up_sc =
             std::sqrt(static_cast<double>(component_df_product(up)) / src_df);
         src.raised.shifted_by_source[s] = up_idx;
@@ -83,8 +71,8 @@ DerivativeShiftSource build_shift_source(int l, int axis)
 
         const int power = component_power(c, axis);
         if (power > 0) {
-            const auto down = shifted_component(c, axis, -1);
-            const int dn_idx = cartesian_component_index(l - 1, down);
+            const CcaComponent down = shifted_component(c, axis, -1);
+            const int dn_idx = cca_index(l - 1, down.lx, down.ly);
             const double dn_sc =
                 -2.0 * static_cast<double>(power) *
                 std::sqrt(static_cast<double>(component_df_product(down)) / src_df);
@@ -125,16 +113,16 @@ const AllComposedSecondShiftTables& composed_second_shift_table_storage()
         AllComposedSecondShiftTables out{};
         const auto& base = derivative_shift_table_storage();
         for (int l = 0; l < md_eri::kMaxShellL - 1; ++l) {
-            const auto& comps0 = md_eri::cartesian_components(l);
+            const auto comps0 = cca_components(l);
             const int nc = ncart(l);
             for (int v1 = 0; v1 < 2; ++v1) {
                 const int l1 = l + (v1 == 0 ? 1 : -1);
                 if (l1 < 0 || l1 >= md_eri::kMaxShellL) continue;
-                const auto& comps1 = md_eri::cartesian_components(l1);
+                const auto comps1 = cca_components(l1);
                 for (int v2 = 0; v2 < 2; ++v2) {
                     const int l2 = l1 + (v2 == 0 ? 1 : -1);
                     if (l2 < 0 || l2 >= md_eri::kMaxShellL) continue;
-                    const auto& comps2 = md_eri::cartesian_components(l2);
+                    const auto comps2 = cca_components(l2);
                     for (int i = 0; i < 3; ++i) {
                         const auto& m1 =
                             (v1 == 0) ? base[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)].raised
@@ -194,13 +182,7 @@ void make_derivative_shifted_shell(
     out.center = src.center;
     out.shifted_up = nullptr;
     out.shifted_dn = nullptr;
-    if (update_uid && order == 1 && src.uid > 0 && src.uid_shift_depth < 2) {
-        out.uid = src.uid * 3ULL + (new_l > l ? 1ULL : 2ULL);
-        out.uid_shift_depth = static_cast<std::uint8_t>(src.uid_shift_depth + 1u);
-    } else {
-        out.uid = 0;
-        out.uid_shift_depth = 0;
-    }
+    out.id = (update_uid && order == 1) ? src.id.shifted(new_l > l) : ShellId{};
 
     const std::size_t nprim = src.primitives.size();
     out.primitives.resize(nprim);

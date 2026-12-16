@@ -61,7 +61,7 @@ inline const DerivativeShiftSource& derivative_shift_tables(int l, int axis)
             "derivative axis " + std::to_string(axis) + " is outside [0, 3)");
     }
     if (static_cast<unsigned>(l) >= static_cast<unsigned>(md_eri::kMaxShellL)) [[unlikely]] {
-        throw std::length_error(
+        throw am_limit_exceeded(
             "derivative of angular momentum " + std::to_string(l) +
             " requires l+1 support beyond the integral engine limit " +
             std::to_string(md_eri::kMaxShellL));

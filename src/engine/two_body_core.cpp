@@ -38,9 +38,6 @@ namespace libaoint::engine {
 namespace {
 
 constexpr double kSqrtPi = 1.772453850905516027298167483341145182798;
-constexpr double kInvLn2 = 1.442695040888963407359924681001892137427;
-constexpr double kLn2HiS = 0.69314718055966295651160180568695068359375;
-constexpr double kLn2LoS = 2.8235290563031577122588448175013436025525e-13;
 
 #include "generated/fast_yukawa_tables.inc"
 
@@ -60,13 +57,6 @@ inline T pow_uint(T base, int exp) noexcept
     }
     return res;
 }
-
-inline double core_fmadd(double a, double b, double c) noexcept { return std::fma(a, b, c); }
-inline double core_fnmadd(double a, double b, double c) noexcept { return std::fma(-a, b, c); }
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
-inline Vec4d  core_fmadd(Vec4d  a, Vec4d  b, Vec4d  c) noexcept { return vec4_fmadd(a, b, c); }
-inline Vec4d  core_fnmadd(Vec4d  a, Vec4d  b, Vec4d  c) noexcept { return vec4_fnmadd(a, b, c); }
-#endif
 
 template <int N>
 struct GaussLegendreRule {
@@ -117,39 +107,8 @@ inline double exact_pow2_inv_scale(double bound) noexcept
 }
 
 // ---------------------------------------------------------------------------
-// Fast Chebyshev exp & erfcx (scalar + Vec4d)
+// Fast Chebyshev erfcx (scalar + Vec4d; compensated exp lives in simd.hpp)
 // ---------------------------------------------------------------------------
-inline double fast_exp_compensated_scalar(double x_hi, double x_lo) noexcept
-{
-    if (!(x_hi > -745.2)) return std::isnan(x_hi) ? x_hi : 0.0;
-    if (x_hi >= 709.782712893384) return std::numeric_limits<double>::infinity();
-    const double n_d = std::nearbyint(x_hi * kInvLn2);
-    const double r = ((x_hi - n_d * kLn2HiS) + x_lo) - n_d * kLn2LoS;
-    const auto* c = kExpPoly;
-    double p = c[11];
-    p = std::fma(p, r, c[10]);
-    p = std::fma(p, r, c[9]);
-    p = std::fma(p, r, c[8]);
-    p = std::fma(p, r, c[7]);
-    p = std::fma(p, r, c[6]);
-    p = std::fma(p, r, c[5]);
-    p = std::fma(p, r, c[4]);
-    p = std::fma(p, r, c[3]);
-    p = std::fma(p, r, c[2]);
-    p = std::fma(p, r, c[1]);
-    p = std::fma(p, r, c[0]);
-
-    const std::int64_t n = static_cast<std::int64_t>(n_d);
-    const std::int64_t n1 = (n < -1022) ? -1022 : n;
-    const std::int64_t n2 = n - n1;
-    const std::uint64_t bits1 = static_cast<std::uint64_t>(n1 + 1023) << 52;
-    const std::uint64_t bits2 = static_cast<std::uint64_t>(n2 + 1023) << 52;
-    double s1 = 0.0, s2 = 0.0;
-    std::memcpy(&s1, &bits1, 8);
-    std::memcpy(&s2, &bits2, 8);
-    return (p * s1) * s2;
-}
-
 inline double fast_erfcx_scalar(double x) noexcept
 {
     if (x >= 0.0 && x < 8.0) {
@@ -188,58 +147,6 @@ inline double fast_erfcx_scalar(double x) noexcept
 }
 
 #if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
-inline Vec4d fast_exp_compensated_vec4(Vec4d x_hi_v, Vec4d x_lo_v) noexcept
-{
-    const __m256d x_hi = x_hi_v.raw();
-    const __m256d x_lo = x_lo_v.raw();
-    const __m256d v_min = _mm256_set1_pd(-745.2);
-    const __m256d v_max = _mm256_set1_pd(709.782712893384);
-    const __m256d x_clamped = _mm256_min_pd(_mm256_max_pd(x_hi, v_min), v_max);
-    const __m256d n_d = _mm256_round_pd(
-        _mm256_mul_pd(x_clamped, _mm256_set1_pd(kInvLn2)),
-        _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    __m256d r = _mm256_add_pd(libaoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kLn2HiS), x_clamped), x_lo);
-    r = libaoint_mm256_fnmadd_pd(n_d, _mm256_set1_pd(kLn2LoS), r);
-
-    __m256d p = _mm256_set1_pd(kExpPoly[11]);
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[10]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[9]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[8]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[7]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[6]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[5]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[4]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[3]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[2]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[1]));
-    p = libaoint_mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpPoly[0]));
-
-    const __m128i n_i32 = _mm256_cvttpd_epi32(n_d);
-    const __m256i n_i64 = _mm256_cvtepi32_epi64(n_i32);
-    const __m256i min_exp = _mm256_set1_epi64x(-1022);
-    const __m256i max_exp = _mm256_set1_epi64x(1023);
-    const __m256i lt_mask = _mm256_cmpgt_epi64(min_exp, n_i64);
-    const __m256i gt_mask = _mm256_cmpgt_epi64(n_i64, max_exp);
-    __m256i n1 = _mm256_blendv_epi8(n_i64, min_exp, lt_mask);
-    n1 = _mm256_blendv_epi8(n1, max_exp, gt_mask);
-    const __m256i n2 = _mm256_sub_epi64(n_i64, n1);
-    const __m256i bias = _mm256_set1_epi64x(1023);
-    const __m256d s1 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n1, bias), 52));
-    const __m256d s2 = _mm256_castsi256_pd(_mm256_slli_epi64(_mm256_add_epi64(n2, bias), 52));
-    const __m256d underflow_mask = _mm256_cmp_pd(x_hi, v_min, _CMP_GT_OQ);
-    __m256d res = _mm256_and_pd(_mm256_mul_pd(_mm256_mul_pd(p, s1), s2), underflow_mask);
-    const __m256d ovf_mask = _mm256_cmp_pd(x_hi, v_max, _CMP_GT_OQ);
-    const __m256d nan_mask = _mm256_cmp_pd(x_hi, x_hi, _CMP_UNORD_Q);
-    if (_mm256_movemask_pd(_mm256_or_pd(ovf_mask, nan_mask)) != 0) [[unlikely]] {
-        res = _mm256_blendv_pd(
-            res, _mm256_set1_pd(std::numeric_limits<double>::infinity()), ovf_mask);
-        res = _mm256_blendv_pd(res, x_hi, nan_mask);
-    }
-    return Vec4d::from_raw(res);
-}
-#endif
-
-#if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
 inline Vec4d fast_erfcx_vec4(Vec4d x_v) noexcept
 {
     const __m256d xv = x_v.raw();
@@ -249,36 +156,11 @@ inline Vec4d fast_erfcx_vec4(Vec4d x_v) noexcept
     if (_mm256_movemask_pd(in_grid) == 0xF) [[likely]] {
         const __m256d scaled = _mm256_mul_pd(xv, _mm256_set1_pd(16.0));
         const __m128i ig_i32 = _mm256_cvttpd_epi32(scaled);
-        const __m256d u = _mm256_sub_pd(scaled, _mm256_cvtepi32_pd(ig_i32));
+        const Vec4d u = Vec4d::from_raw(_mm256_sub_pd(scaled, _mm256_cvtepi32_pd(ig_i32)));
         alignas(16) int ig[4];
         _mm_store_si128(reinterpret_cast<__m128i*>(ig), ig_i32);
-        const double* p0 = kErfcxGrid[ig[0]];
-        const double* p1 = kErfcxGrid[ig[1]];
-        const double* p2 = kErfcxGrid[ig[2]];
-        const double* p3 = kErfcxGrid[ig[3]];
-
-        auto load_pair = [](const double* a, const double* b, const double* c, const double* d,
-                            int off, __m256d& lo, __m256d& hi) {
-            const __m256d v02 = _mm256_insertf128_pd(
-                _mm256_castpd128_pd256(_mm_load_pd(a + off)), _mm_load_pd(c + off), 1);
-            const __m256d v13 = _mm256_insertf128_pd(
-                _mm256_castpd128_pd256(_mm_load_pd(b + off)), _mm_load_pd(d + off), 1);
-            lo = _mm256_unpacklo_pd(v02, v13);
-            hi = _mm256_unpackhi_pd(v02, v13);
-        };
-        __m256d c0, c1, c2, c3, c4, c5, c6, c7;
-        load_pair(p0, p1, p2, p3, 6, c6, c7);
-        load_pair(p0, p1, p2, p3, 4, c4, c5);
-        load_pair(p0, p1, p2, p3, 2, c2, c3);
-        load_pair(p0, p1, p2, p3, 0, c0, c1);
-
-        __m256d s = libaoint_mm256_fmadd_pd(c7, u, c6);
-        s = libaoint_mm256_fmadd_pd(s, u, c5);
-        s = libaoint_mm256_fmadd_pd(s, u, c4);
-        s = libaoint_mm256_fmadd_pd(s, u, c3);
-        s = libaoint_mm256_fmadd_pd(s, u, c2);
-        s = libaoint_mm256_fmadd_pd(s, u, c1);
-        return Vec4d::from_raw(libaoint_mm256_fmadd_pd(s, u, c0));
+        return cheb7_eval_vec4(
+            u, kErfcxGrid[ig[0]], kErfcxGrid[ig[1]], kErfcxGrid[ig[2]], kErfcxGrid[ig[3]]);
     }
     if (_mm256_movemask_pd(_mm256_cmp_pd(xv, _mm256_set1_pd(8.0), _CMP_GE_OQ)) == 0xF) {
         const __m256d inv_x = _mm256_div_pd(_mm256_set1_pd(1.0), xv);
@@ -336,8 +218,8 @@ inline void run_bvp_projective(
 
     for (int k = N; k > kmax; --k) {
         const T sc_diag = s * T(static_cast<double>(2 * k + 1));
-        const T Dk = core_fmadd(sc_diag, Dk1, s_4TU * Dk2);
-        const T Bk = core_fmadd(s_expT, Dk1, s_2T * Bk1);
+        const T Dk = simd_fmadd(sc_diag, Dk1, s_4TU * Dk2);
+        const T Bk = simd_fmadd(s_expT, Dk1, s_2T * Bk1);
         Dk2 = Dk1;
         Dk1 = Dk;
         Bk1 = Bk;
@@ -345,8 +227,8 @@ inline void run_bvp_projective(
     D_keep[kmax - k0 + 1] = Dk1;
     for (int k = kmax; k >= k0; --k) {
         const T sc_diag = s * T(static_cast<double>(2 * k + 1));
-        const T Dk = core_fmadd(sc_diag, Dk1, s_4TU * Dk2);
-        const T Bk = core_fmadd(s_expT, Dk1, s_2T * Bk1);
+        const T Dk = simd_fmadd(sc_diag, Dk1, s_4TU * Dk2);
+        const T Bk = simd_fmadd(s_expT, Dk1, s_2T * Bk1);
         D_keep[k - k0] = Dk;
         B_keep[k - k0] = Bk;
         Dk2 = Dk1;
@@ -354,11 +236,11 @@ inline void run_bvp_projective(
         Bk1 = Bk;
     }
 
-    T gk = core_fnmadd(s * D_keep[1], twoU_lower, B_keep[0]) / D_keep[0];
+    T gk = simd_fnmadd(s * D_keep[1], twoU_lower, B_keep[0]) / D_keep[0];
     G[k0 + 1] = gk;
     for (int k = k0 + 1; k <= kmax; ++k) {
         const int idx = k - k0;
-        gk = core_fnmadd(s_2U * D_keep[idx + 1], gk, B_keep[idx]) / D_keep[idx];
+        gk = simd_fnmadd(s_2U * D_keep[idx + 1], gk, B_keep[idx]) / D_keep[idx];
         G[k + 1] = gk;
     }
 }
@@ -810,15 +692,21 @@ inline void add_slater_term(
     }
 }
 
-inline void normalize_kernel_term(KernelKind& kind, double& param) noexcept
+inline void normalize_kernel_term(KernelKind& kind, double& coef, double& param) noexcept
 {
-    if (kind == KernelKind::erf_coulomb && !std::isfinite(param * param)) {
+    if (kind == KernelKind::erf_coulomb) {
+        if (param < 0.0) {
+            param = -param;
+            coef = -coef;
+        }
+        if (!std::isnan(param) && !std::isfinite(param * param)) {
+            kind = KernelKind::coulomb;
+            param = 0.0;
+        }
+    } else if (kind == KernelKind::yukawa && 0.25 * param * param == 0.0) {
         kind = KernelKind::coulomb;
-    }
-    if (kind == KernelKind::yukawa && 0.25 * param * param == 0.0) {
-        kind = KernelKind::coulomb;
-    }
-    if (kind == KernelKind::slater && 0.25 * param * param == 0.0) {
+        param = 0.0;
+    } else if (kind == KernelKind::slater && 0.25 * param * param == 0.0) {
         kind = KernelKind::gaussian;
         param = 0.0;
     }
@@ -847,11 +735,11 @@ void eval_kernel_terms_core(
     };
 
     for (const KernelTerm& term : kernel.terms) {
-        const double c = term.coef;
+        double c = term.coef;
         if (c == 0.0) continue;
         KernelKind kind = term.kind;
         double param = term.param;
-        normalize_kernel_term(kind, param);
+        normalize_kernel_term(kind, c, param);
 
         switch (kind) {
         case KernelKind::coulomb: {
@@ -1039,10 +927,11 @@ void kernel_core_integrals_phmd4(
     }
     for (const KernelTerm& term : kernel.terms) {
         if (!can_simd) break;
-        if (term.coef == 0.0) continue;
+        double c = term.coef;
+        if (c == 0.0) continue;
         KernelKind kind = term.kind;
         double param = term.param;
-        normalize_kernel_term(kind, param);
+        normalize_kernel_term(kind, c, param);
         if (kind == KernelKind::coulomb || kind == KernelKind::erf_coulomb ||
             kind == KernelKind::gaussian_coulomb || kind == KernelKind::r12) {
             if (nmax > kBoysMaxM) {

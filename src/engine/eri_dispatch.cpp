@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Unified ERI dispatch heuristics, cost-envelope models, and derivative
-// dropped-center selection.
+// Unified ERI dispatch heuristics, cost-envelope models, 1st/2nd derivative
+// backend planning, and translational-invariance dropped-center selection.
 
 #include "eri_dispatch.hpp"
 
@@ -36,7 +36,65 @@ inline double rys_ket_simd_pairs(int kb, int kk) noexcept
            (0.74 * static_cast<double>(kk & ~3) + static_cast<double>(kk & 3));
 }
 
+bool use_f_phmd_kernels_for_quartet(int la, int lb, int lc, int ld) noexcept
+{
+    const int ltotal = la + lb + lc + ld;
+    const int q_lmax = std::max(std::max(la, lb), std::max(lc, ld));
+    if (q_lmax > 3) return false;
+    return ltotal <= kPhmdFLTotalLimit;
+}
+
+bool phmd_deriv1_center_supported(const std::array<int, 4>& base_l, int center) noexcept
+{
+    const auto idx = static_cast<std::size_t>(center);
+    auto lr = base_l;
+    lr[idx] += 1;
+    if (base_l[idx] > 0 && use_phmd_deriv_pair(lr, center)) return true;
+    if (!use_phmd_quartet(lr)) return false;
+    if (base_l[idx] == 0) return true;
+    auto ll = base_l;
+    ll[idx] -= 1;
+    return use_phmd_quartet(ll);
+}
+
+bool phmd_deriv2_pair_supported(const std::array<int, 4>& base_l, int X, int Y) noexcept
+{
+    auto lrr = base_l;
+    lrr[static_cast<std::size_t>(X)] += 1;
+    lrr[static_cast<std::size_t>(Y)] += 1;
+    return use_phmd_quartet(lrr) ||
+           ((X == Y || base_l[static_cast<std::size_t>(Y)] > 0) &&
+            use_phmd_deriv_pair(lrr, Y)) ||
+           (base_l[static_cast<std::size_t>(X)] > 0 &&
+            use_phmd_deriv_pair(lrr, X));
+}
+
 }  // namespace
+
+unsigned real_shell_mask(const std::array<const md_eri::Shell*, 4>& shells) noexcept
+{
+    unsigned mask = 0;
+    for (int c = 0; c < 4; ++c) {
+        if (!is_unit_shell(*shells[static_cast<std::size_t>(c)])) {
+            mask |= (1u << c);
+        }
+    }
+    return mask;
+}
+
+std::size_t quartet_primitive_k4(const std::array<const md_eri::Shell*, 4>& shells) noexcept
+{
+    std::size_t prod = 1u;
+    for (int c = 0; c < 4; ++c) {
+        const std::size_t n = shells[static_cast<std::size_t>(c)]->primitives.size();
+        if (n == 0u) return 0u;
+        if (prod > std::numeric_limits<std::size_t>::max() / n) {
+            return std::numeric_limits<std::size_t>::max();
+        }
+        prod *= n;
+    }
+    return prod;
+}
 
 RysDirectCostChoice evaluate_rys_direct_cost_envelope(
     int la, int lb, int lc, int ld,
@@ -128,18 +186,6 @@ RysDirectCostChoice evaluate_rys_direct_cost_envelope(
     }
     return res;
 }
-
-namespace {
-
-bool use_f_phmd_kernels_for_quartet(int la, int lb, int lc, int ld) noexcept
-{
-    const int ltotal = la + lb + lc + ld;
-    const int q_lmax = std::max(std::max(la, lb), std::max(lc, ld));
-    if (q_lmax > 3) return false;
-    return ltotal <= kPhmdFLTotalLimit;
-}
-
-}  // namespace
 
 bool use_phmd_quartet(const std::array<int, 4>& l) noexcept
 {
@@ -288,6 +334,121 @@ bool prefer_phmd_quartet_k(
     return c_phmd <= rys_choice.best_cost_ns;
 }
 
+DerivDispatchPlan plan_eri_deriv_dispatch(
+    const QuartetConfig& config,
+    const std::array<const md_eri::Shell*, 4>& shells,
+    int deriv_order,
+    unsigned eval_mask) noexcept
+{
+    DerivDispatchPlan plan;
+    plan.real_mask = real_shell_mask(shells);
+    plan.unit_zero_mask = (eval_mask & 0xFu) & ~plan.real_mask;
+    plan.active_mask = (eval_mask & 0xFu) & plan.real_mask;
+    if (plan.active_mask == 0u || (deriv_order != 1 && deriv_order != 2)) return plan;
+
+    if (plan.real_mask == 0b0101u) {
+        plan.is_df_2center = true;
+        return plan;
+    }
+
+    const bool invalid_unit_pair =
+        ((plan.real_mask & 0b0011u) == 0u) || ((plan.real_mask & 0b1100u) == 0u);
+    const std::array<int, 4> base_l{
+        shells[0]->l, shells[1]->l, shells[2]->l, shells[3]->l};
+    const int base_lsum = base_l[0] + base_l[1] + base_l[2] + base_l[3];
+    const bool can_direct_rys =
+        rys_config_total_roots(config, (base_lsum + deriv_order) / 2 + 1, invalid_unit_pair) >= 0;
+    const bool sep_1root = is_1root_per_term_rys_kernel(config.kernel);
+
+    if (can_direct_rys && config.kernel != nullptr &&
+        config.kernel->terms.size() == 1u && sep_1root) {
+        plan.rys_before_ss_k4_limit =
+            (deriv_order == 1) ? kDirectRysDeriv1SeparableK4Limit
+                               : kDirectRysDeriv2SeparableK4Limit;
+    }
+
+    plan.try_hermite_ss_side =
+        !invalid_unit_pair && (base_l[0] + base_l[1] == 0 || base_l[2] + base_l[3] == 0);
+
+    const bool is_3c = (std::popcount(plan.real_mask) == 3);
+    const std::size_t k4_bound = quartet_primitive_k4(shells);
+
+    if (deriv_order == 1) {
+        if (can_direct_rys && config.kernel == nullptr) {
+            if (is_3c) {
+                plan.rys_full_k4_limit =
+                    std::max(plan.rys_full_k4_limit, kDirectRysDeriv13cK4Limit);
+            }
+            if ((k4_bound == 1u ||
+                 (base_lsum >= 7 && k4_bound <= kDirectRysDeriv1HighLNonCoplanarK4Limit)) &&
+                !centers_are_coplanar(shells[0]->center, shells[1]->center,
+                                      shells[2]->center, shells[3]->center)) {
+                plan.rys_full_k4_limit =
+                    std::max(plan.rys_full_k4_limit, kDirectRysDeriv1HighLNonCoplanarK4Limit);
+            }
+        }
+
+        unsigned non_phmd = 0;
+        for (int c = 0; c < 4; ++c) {
+            if ((plan.active_mask & (1u << c)) == 0u) continue;
+            if (!phmd_deriv1_center_supported(base_l, c)) non_phmd |= (1u << c);
+        }
+        plan.non_phmd_mask = non_phmd;
+        if (non_phmd != 0u) {
+            if (can_direct_rys) {
+                const std::size_t all_lim =
+                    sep_1root ? kDirectRysDeriv1NonPhmdK4Limit : kDirectRysDeriv1AllK4Limit;
+                plan.rys_full_k4_limit = std::max(plan.rys_full_k4_limit, all_lim);
+                plan.rys_partial_mask = non_phmd;
+                plan.rys_partial_k4_limit = kDirectRysDeriv1NonPhmdK4Limit;
+            }
+            plan.use_general_md_d1 = (config.kernel != nullptr);
+        }
+    } else {
+        if (can_direct_rys) {
+            if (config.kernel == nullptr) {
+                if (is_3c) {
+                    plan.rys_full_k4_limit =
+                        std::max(plan.rys_full_k4_limit, kDirectRysDeriv23cK4Limit);
+                }
+                if (!is_3c && k4_bound == 1u &&
+                    !centers_are_coplanar(shells[0]->center, shells[1]->center,
+                                          shells[2]->center, shells[3]->center)) {
+                    plan.rys_full_k4_limit = std::max<std::size_t>(plan.rys_full_k4_limit, 1u);
+                }
+            }
+            bool any_non_phmd = false;
+            bool all_non_phmd = true;
+            for (int X = 0; X < 4; ++X) {
+                if ((plan.active_mask & (1u << X)) == 0u) continue;
+                for (int Y = X; Y < 4; ++Y) {
+                    if ((plan.active_mask & (1u << Y)) == 0u) continue;
+                    if (!phmd_deriv2_pair_supported(base_l, X, Y)) {
+                        any_non_phmd = true;
+                    } else {
+                        all_non_phmd = false;
+                    }
+                }
+            }
+            if (any_non_phmd) {
+                const int max_base_l =
+                    std::max(std::max(base_l[0], base_l[1]), std::max(base_l[2], base_l[3]));
+                const std::size_t mixed_limit =
+                    sep_1root ? kDirectRysDeriv1NonPhmdK4Limit
+                              : ((max_base_l >= 3) ? kDirectRysDeriv2HighLMixedK4Limit
+                                                   : kDirectRysDeriv2MixedK4Limit);
+                const std::size_t non_phmd_lim =
+                    all_non_phmd ? (sep_1root ? kDirectRysDeriv1NonPhmdK4Limit
+                                              : kDirectRysDeriv2AllNonPhmdK4Limit)
+                                 : mixed_limit;
+                plan.rys_full_k4_limit = std::max(plan.rys_full_k4_limit, non_phmd_lim);
+            }
+        }
+    }
+
+    return plan;
+}
+
 int choose_derivative_dropped_center(
     const QuartetConfig& config,
     const std::array<const md_eri::Shell*, 4>& shells,
@@ -306,11 +467,7 @@ int choose_derivative_dropped_center(
         static_cast<std::int64_t>(shells[3]->primitives.size())};
     const std::int64_t k_ab = np[0] * np[1];
     const std::int64_t k_cd = np[2] * np[3];
-    const std::size_t k4 =
-        (k_ab > 0 && static_cast<std::size_t>(k_cd) >
-                         std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(k_ab))
-            ? std::numeric_limits<std::size_t>::max()
-            : static_cast<std::size_t>(k_ab) * static_cast<std::size_t>(k_cd);
+    const std::size_t k4 = quartet_primitive_k4(shells);
     const int lsum = bl[0] + bl[1] + bl[2] + bl[3];
 
     int max_act_l = -1;
@@ -330,26 +487,36 @@ int choose_derivative_dropped_center(
     }
 
     int dropped = -1;
-    const bool coulomb_auto = (config.kernel == nullptr);
-    const int ltot_phmd_max = kPhmdPairMaxLTotal;
-    const int n_real_centers =
-        (!is_unit_shell(*shells[0]) ? 1 : 0) + (!is_unit_shell(*shells[1]) ? 1 : 0) +
-        (!is_unit_shell(*shells[2]) ? 1 : 0) + (!is_unit_shell(*shells[3]) ? 1 : 0);
-    const bool is_3c = (n_real_centers == 3);
+    const unsigned rmask = real_shell_mask(shells);
+    const bool is_3c = (std::popcount(rmask) == 3);
     const bool non_ss_both = (bl[0] + bl[1] >= 1) && (bl[2] + bl[3] >= 1);
-    const bool uncontracted_noncoplanar_4c =
-        !is_3c && k4 == 1u && non_ss_both &&
-        !centers_are_coplanar(shells[0]->center, shells[1]->center,
-                              shells[2]->center, shells[3]->center);
-    const bool direct_rys_1pass =
-        coulomb_auto && (ncenter == 3 || ncenter == 4) &&
-        (uncontracted_noncoplanar_4c ||
-         (is_3c && ((deriv_order == 1 && k4 <= kDirectRysDeriv13cK4Limit) ||
-                    (deriv_order == 2 && k4 <= kDirectRysDeriv23cK4Limit))) ||
-         (deriv_order == 1 && k4 <= kDirectRysDeriv1AllK4Limit &&
-          (max_act_l >= 4 || (max_act_l == 3 && lsum >= 7))) ||
-         (deriv_order == 2 && k4 <= kDirectRysDeriv2AllNonPhmdK4Limit &&
-          (max_act_l >= 4 || lsum + 2 > ltot_phmd_max)));
+    const bool single_term_sep =
+        config.kernel != nullptr && config.kernel->terms.size() == 1u &&
+        is_1root_per_term_rys_kernel(config.kernel);
+
+    // Check via `plan_eri_deriv_dispatch` whether dropping an active center routes
+    // the remaining centers through 1-pass Direct Rys (rather than Hermite (s,s)
+    // or PH+MD shift-and-fold).
+    bool direct_rys_1pass = false;
+    if ((ncenter == 3 || ncenter == 4) &&
+        (config.kernel == nullptr || single_term_sep) &&
+        (non_ss_both || max_act_l >= 4 || single_term_sep)) {
+        for (int pos = 0; pos < 4; ++pos) {
+            if ((center_mask & (1u << pos)) == 0) continue;
+            const unsigned m = center_mask & ~(1u << pos);
+            if (!is_3c && config.kernel == nullptr && deriv_order == 1 &&
+                max_act_l == 3 && lsum + 1 <= kPhmdPairMaxLTotal &&
+                (m & f_or_higher_mask) == 0u) {
+                continue;
+            }
+            const auto p = plan_eri_deriv_dispatch(config, shells, deriv_order, m);
+            const std::size_t lim = std::max(p.rys_before_ss_k4_limit, p.rys_full_k4_limit);
+            if (lim > 0u && k4 <= lim) {
+                direct_rys_1pass = true;
+                break;
+            }
+        }
+    }
 
     auto shell_max_exp = [](const md_eri::Shell& s) noexcept {
         double mx = 0.0;
@@ -383,10 +550,15 @@ int choose_derivative_dropped_center(
         for (int pos = 0; pos < 4; ++pos) {
             if ((center_mask & (1u << pos)) == 0) continue;
             const unsigned m = center_mask & ~(1u << pos);
-            if (!is_3c && deriv_order == 1 && max_act_l == 3 && lsum + 1 <= ltot_phmd_max &&
+            if (!is_3c && config.kernel == nullptr && deriv_order == 1 &&
+                max_act_l == 3 && lsum + 1 <= kPhmdPairMaxLTotal &&
                 (m & f_or_higher_mask) == 0u) {
                 continue;
             }
+            const auto p = plan_eri_deriv_dispatch(config, shells, deriv_order, m);
+            const std::size_t lim = std::max(p.rys_before_ss_k4_limit, p.rys_full_k4_limit);
+            if (lim == 0u || k4 > lim) continue;
+
             const int le0 = bl[0] + ((m & 1u) ? d_shift : 0);
             const int le1 = bl[1] + ((m & 2u) ? d_shift : 0);
             const int le2 = bl[2] + ((m & 4u) ? d_shift : 0);

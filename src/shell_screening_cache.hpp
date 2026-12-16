@@ -8,9 +8,7 @@
 #include "libaoint/shell.h"
 #include "libaoint/shellpair.h"
 
-#include "engine/md_1e.hpp"
 #include "engine/md_eri.hpp"
-#include "engine/two_body_core.hpp"
 
 #include <array>
 #include <cstddef>
@@ -21,6 +19,33 @@ namespace libaoint::detail {
 
 // Largest screening estimate (`ln_scr`) among primitive pairs of a ShellPair.
 double largest_pair_estimate(const ShellPair& pair) noexcept;
+
+// Lazy direct-mapped `ShellId` pair-screening cache (zero heap allocation until
+// non-trivial pair screening is invoked; suitable for `Workspace` and TLS).
+class UidPairScrCache {
+public:
+    bool lookup(std::uint64_t k1, std::uint64_t k2, double& out) const noexcept;
+    void insert(std::uint64_t k1, std::uint64_t k2, double best);
+    void clear() noexcept;
+
+private:
+    struct Slot {
+        std::uint64_t key1 = 0;
+        std::uint64_t key2 = 0;
+        double best = 0.0;
+    };
+    static constexpr std::size_t kSlots = 4096;
+    std::vector<Slot> slots_;
+};
+
+// Estimate largest primitive-pair `ln_scr` for `(s1, s2)` using `uid_cache`
+// when `id1` and `id2` are valid (e.g. `BasisContext` shells inside `Workspace`).
+double estimate_pair_screening_uid(
+    const Shell& s1, const Shell& s2,
+    bool is_unit_1, bool is_unit_2,
+    ScreeningMethod method,
+    engine::ShellId id1, engine::ShellId id2,
+    UidPairScrCache& uid_cache);
 
 // Thread-local UID registry, screening caches, and Engine call scratch.
 class EngineThreadCache {
@@ -51,11 +76,9 @@ public:
         const Shell& s1, const Shell& s2,
         bool is_unit_1, bool is_unit_2,
         ScreeningMethod method,
-        std::uint64_t uid1, std::uint64_t uid2);
+        engine::ShellId id1, engine::ShellId id2);
 
     std::array<engine::md_eri::Shell, 4> shells;
-    std::vector<engine::md_1e::PointCharge> charges;
-    engine::TwoBodyKernel kernel;
 
 private:
     struct Impl;

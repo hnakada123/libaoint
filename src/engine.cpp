@@ -32,6 +32,7 @@ Engine::Engine(const Engine& other)
     : oper_(other.oper_),
       braket_(other.braket_),
       params_(other.params_),
+      baked_(other.baked_),
       deriv_order_(other.deriv_order_),
       max_l_(other.max_l_),
       max_nprim_(other.max_nprim_),
@@ -62,6 +63,7 @@ Engine& Engine::operator=(const Engine& other)
         cartesian_normalization_ = other.cartesian_normalization_;
         solid_harmonics_ordering_ = other.solid_harmonics_ordering_;
         params_ = other.params_;
+        baked_ = other.baked_;
         storage_.clear();
         targets_.assign(other.targets_.size(), nullptr);
     }
@@ -97,6 +99,17 @@ void Engine::validate(Operator oper, BraKet braket, int deriv_order, int max_l)
     }
 }
 
+void Engine::rebake()
+{
+    if (oper_ == Operator::invalid) {
+        baked_.reset();
+        return;
+    }
+    auto next_baked = std::make_shared<detail::BakedOperatorState>();
+    next_baked->bake(oper_, params_, precision_, prescale_, "libaoint::Engine");
+    baked_ = std::move(next_baked);
+}
+
 void Engine::finish_construction(bool default_params)
 {
     if (oper_ < Operator::first_oper || oper_ > Operator::last_oper) {
@@ -111,6 +124,7 @@ void Engine::finish_construction(bool default_params)
     solid_harmonics_ordering_ = ::libaoint::solid_harmonics_ordering();
     if (default_params) params_.apply_defaults_if_empty(oper_);
     check_params(false);
+    rebake();
     targets_.assign(nshellsets(), nullptr);
 }
 
@@ -126,10 +140,12 @@ void Engine::apply_param_slot(detail::OperatorParamSlot next)
         }
         targets_.assign(n, nullptr);
         params_ = std::move(next);
+        rebake();
         return;
     }
     params_ = std::move(next);
     if (oper_ != Operator::invalid) {
+        rebake();
         targets_.assign(nshellsets(), nullptr);
     }
 }
@@ -187,6 +203,7 @@ Engine& Engine::set(Operator new_oper)
     }
     oper_ = new_oper;
     braket_ = braket;
+    rebake();
     targets_.assign(n, nullptr);
     return *this;
 }
@@ -223,6 +240,7 @@ Engine& Engine::set_precision(scalar_type prec)
 Engine& Engine::prescale_by(scalar_type sc)
 {
     prescale_ = sc;
+    rebake();
     return *this;
 }
 
@@ -265,15 +283,11 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         throw std::logic_error(
             "libaoint::Engine::compute1: the engine holds a two-body operator");
     }
+    baked_->ensure_ready();
     const bool is_ovlp_or_kin =
         (oper_ == Operator::overlap || oper_ == Operator::kinetic);
     const bool has_charge_derivs =
         !is_ovlp_or_kin && (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop);
-    if (is_ovlp_or_kin) {
-        if (!std::isfinite(prescale_)) check_params(true);
-    } else {
-        check_params(true);
-    }
 
     detail::EngineThreadCache& cache = detail::engine_thread_cache();
     cache.maybe_reset_uid_caches();
@@ -303,14 +317,8 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         out_size *= static_cast<std::size_t>(engine::axis_output_dim(l, axis_modes[p]));
     }
 
-    engine::OneBodyParams params;
-    params.axis_modes = axis_modes;
-    params.prescale = prescale_;
-    const engine::OneBodyOperator oper =
-        is_ovlp_or_kin
-            ? (oper_ == Operator::overlap ? engine::OneBodyOperator::overlap
-                                          : engine::OneBodyOperator::kinetic)
-            : detail::populate_one_body_operator(oper_, params_, cache.charges, params);
+    const engine::OneBodyOperator oper = baked_->one_body_oper;
+    const engine::OneBodyParams params = baked_->make_one_body_params(axis_modes);
 
     const std::size_t nsets = is_ovlp_or_kin
                                   ? (deriv_order_ == 0 ? 1u : (deriv_order_ == 1 ? 6u : 21u))
@@ -401,7 +409,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         throw std::logic_error(
             "libaoint::Engine::compute2: the engine holds a one-body operator");
     }
-    check_params(true);
+    baked_->ensure_ready();
 
     const std::array<const Shell*, 4> in{&bra1, &bra2, &ket1, &ket2};
     const auto unit = detail::unit_positions(braket_);
@@ -461,8 +469,8 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
                  (s1.alpha.size() * s2.alpha.size() >= 4 && s1.O != s2.O));
             return cache.estimate_pair_screening(
                 s1, s2, unit[p1], unit[p2], screening_method_,
-                want_uid1 ? static_cast<std::uint64_t>(get_uid(p1)) : 0ULL,
-                want_uid2 ? static_cast<std::uint64_t>(get_uid(p2)) : 0ULL);
+                want_uid1 ? engine::ShellId::thread_local_id(get_uid(p1)) : engine::ShellId{},
+                want_uid2 ? engine::ShellId::thread_local_id(get_uid(p2)) : engine::ShellId{});
         };
         const double bra = spbra != nullptr
                                ? detail::largest_pair_estimate(*spbra)
@@ -510,12 +518,9 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         out_size *= static_cast<std::size_t>(engine::axis_output_dim(l, axis_modes[p]));
     }
 
-    engine::QuartetConfig config;
-    config.precision = precision_;
-    config.prescale = prescale_;
-    config.axis_modes = axis_modes;
-    const bool zero_operator = detail::populate_two_body_operator(
-        oper_, params_, cache.kernel, config);
+    const engine::QuartetConfig config =
+        baked_->make_quartet_config(axis_modes, precision_);
+    const bool zero_operator = baked_->zero_two_body;
 
     const std::size_t needed =
         detail::checked_mul(static_cast<std::size_t>(nsets), out_size, "libaoint::Engine::compute2");

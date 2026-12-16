@@ -11,7 +11,9 @@
 // libquadmath is available) independent __float128 reference values.
 
 #include "test_common.hpp"
+#include "md_eri_simd.hpp"
 #include "simd512.hpp"
+#include "two_body_core.hpp"
 
 #ifdef LIBAOINT_TEST_HAVE_QUADMATH
 #include "reference_1e.hpp"
@@ -1156,6 +1158,58 @@ void test_simd512_and_boys8()
     }
     expect(max_boys8_err < 1e-14, "boys_func_vec8 vs boys_func_exact_scalar");
     expect(max_boys8_exact_rel < 1e-14, "boys_func_exact_vec8 relative accuracy across [40, 72)");
+
+    // Regression test: PH+MD boys_func_maybe_lr(_phmd) full precision in [40, 72)
+    // and odd-function sign symmetry of erf_coulomb for negative / -inf omega.
+    {
+        using namespace libaoint::engine;
+        PhmdCoreParams core_default{};
+        double f_sc[kBoysMaxM + 1], f_ref[kBoysMaxM + 1];
+        boys_func_maybe_lr(40.25, 1.5, 12, f_sc, core_default);
+        boys_func_exact_scalar(40.25, 12, f_ref);
+        double max_phmd_mid_rel = 0.0;
+        for (int m = 0; m <= 12; ++m) {
+            max_phmd_mid_rel = std::max(
+                max_phmd_mid_rel,
+                std::abs(f_sc[m] - f_ref[m]) / std::max(1e-300, std::abs(f_ref[m])));
+        }
+        Vec4d fv[kBoysMaxM + 1];
+        boys_func_maybe_lr_phmd(Vec4d::make(40.25, 48.0, 65.0, 12.0),
+                                Vec4d(1.5), 12, fv, core_default);
+        alignas(32) double lane0[4];
+        fv[12].store(lane0);
+        max_phmd_mid_rel = std::max(
+            max_phmd_mid_rel,
+            std::abs(lane0[0] - f_ref[12]) / std::max(1e-300, std::abs(f_ref[12])));
+        expect(max_phmd_mid_rel < 1e-14,
+               "boys_func_maybe_lr(_phmd) exact midrange accuracy across [40, 72)");
+
+        TwoBodyKernel k_pos{{{KernelKind::erf_coulomb, 1.3, +0.65}}};
+        TwoBodyKernel k_neg{{{KernelKind::erf_coulomb, 1.3, -0.65}}};
+        TwoBodyKernel k_pinf{{{KernelKind::erf_coulomb, 1.3, +std::numeric_limits<double>::infinity()}}};
+        TwoBodyKernel k_ninf{{{KernelKind::erf_coulomb, 1.3, -std::numeric_limits<double>::infinity()}}};
+        double gp[9], gn[9], gpi[9], gni[9];
+        kernel_core_integrals(k_pos, 1.8, 2.4, 8, gp);
+        kernel_core_integrals(k_neg, 1.8, 2.4, 8, gn);
+        kernel_core_integrals(k_pinf, 1.8, 2.4, 8, gpi);
+        kernel_core_integrals(k_ninf, 1.8, 2.4, 8, gni);
+        Vec4d vp[9], vn[9];
+        kernel_core_integrals_phmd4(k_pos, Vec4d(1.8), Vec4d(2.4), 8, vp);
+        kernel_core_integrals_phmd4(k_neg, Vec4d(1.8), Vec4d(2.4), 8, vn);
+        double max_odd_err = 0.0;
+        for (int n = 0; n <= 8; ++n) {
+            max_odd_err = std::max(max_odd_err, std::abs(gp[n] + gn[n]));
+            max_odd_err = std::max(max_odd_err, std::abs(gpi[n] + gni[n]));
+            alignas(32) double lp[4], ln[4];
+            vp[n].store(lp);
+            vn[n].store(ln);
+            for (int l = 0; l < 4; ++l) {
+                max_odd_err = std::max(max_odd_err, std::abs(lp[l] + ln[l]));
+            }
+        }
+        expect(max_odd_err < 1e-15,
+               "erf_coulomb TwoBodyKernel odd symmetry for negative and -inf omega");
+    }
 }
 
 void test_general_2body_and_df_high_am()

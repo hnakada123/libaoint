@@ -8,8 +8,7 @@ Includes:
     and `kh[i] = ±kc[j]` copies) and single-use TN-UV cube folding.
   * Multi-start Greedy + 2-Opt TSP output ordering (`solve_tsp_greedy_2opt`)
     using IR-derived bitmasks (zero regexes).
-  * Exact DP affinity block partitioning (`partition_tour_dp_affinity`).
-  * Bipartite Tensor-Network (`TN-UV-Hybrid`) planner.
+  * Unified single- and multi-target Bipartite Tensor-Network (`TN-UV-Hybrid`) planner.
   * Minimum-depth ket monomial DAG builder (`build_ket_monomial_dag`).
 """
 
@@ -23,8 +22,7 @@ from .algebra import KET_ATOM_NAMES
 from .ir import (
     CONST_ONE,
     AssignDef,
-    BmStage2PairPlan,
-    BmStage2SinglePlan,
+    BmStage2Plan,
     KetDagOp,
     LinComb,
     OutputAccum,
@@ -134,12 +132,13 @@ def normalize_ket_factors(ket_factors: dict[tuple, int]) -> tuple[int, dict[tupl
 
 
 def extract_raw_rep_buckets(
-    plan: dict, ket_mono_indices: dict[tuple, int]
+    plan: dict, ket_mono_indices: dict[tuple, int], h_offset: int = 0
 ) -> list[tuple[int, list[tuple[int, tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]]]]:
     """Return `[(rep_idx, [(gg, b_norm, k_norm), ...]), ...]` for all active reps.
 
-    In `k_norm`, slot `0` denotes constant `1` and slot `i + 1` denotes hoisted
-    ket monomial `i`.
+    Accumulator indices in `b_norm` are shifted by `h_offset` so multi-target
+    kernels share a single contiguous `h` array. In `k_norm`, slot `0` denotes
+    constant `1` and slot `i + 1` denotes hoisted ket monomial `i`.
     """
     reduced_groups = plan['reduced_groups']
     representative_of = plan['representative_of']
@@ -156,7 +155,7 @@ def extract_raw_rep_buckets(
         for acc_key in sorted(g.keys()):
             scale, normed = normalize_ket_factors(g[acc_key])
             if scale != 0:
-                buckets[tuple(sorted(normed.items()))].append((scale, acc_index[acc_key]))
+                buckets[tuple(sorted(normed.items()))].append((scale, acc_index[acc_key] + h_offset))
         rb = []
         for sig, items in sorted(buckets.items(), key=lambda kv: (len(kv[0]), kv[0])):
             gg = 0
@@ -326,13 +325,14 @@ def _prune_single_use_alias_cubes(
 # ---- Stage-2 BM-CSE Factoring with Alias Forwarding ------------------------
 
 def _factor_bra_side(
-    raw_rep_buckets, n_h: int, h_arr: str = "h", hc_arr: str = "hc", hb_arr: str = "hb"
+    raw_bucket_lists, n_h: int, h_arr: str = "h", hc_arr: str = "hc", hb_arr: str = "hb"
 ):
     bra_usage: dict[tuple, int] = defaultdict(int)
-    for _, rb in raw_rep_buckets:
-        for _, b_norm, _ in rb:
-            if len(b_norm) >= 2:
-                bra_usage[b_norm] += 1
+    for raw_rep_buckets in raw_bucket_lists:
+        for _, rb in raw_rep_buckets:
+            for _, b_norm, _ in rb:
+                if len(b_norm) >= 2:
+                    bra_usage[b_norm] += 1
 
     hoisted_bra_keys = [bn for bn, cnt in sorted(bra_usage.items()) if cnt >= 2]
     single_bra_keys = [bn for bn, cnt in sorted(bra_usage.items()) if cnt == 1]
@@ -352,8 +352,6 @@ def _factor_bra_side(
         for new_v, (v1, u1, v2, u2) in bra_cubes
     ]
 
-    # Forward trivial 1-term hoisted aliases (e.g. `hb[i] = ±hc[j]`) directly
-    # to their underlying VarRef instead of allocating redundant hb slots.
     hoist_defs: list[AssignDef] = []
     hoisted_bra_id: dict[tuple, int] = {}
     alias_bra_map: dict[tuple, LinComb] = {}
@@ -403,8 +401,6 @@ def _factor_ket_side(
         for new_v, (v1, u1, v2, u2) in ket_cubes
     ]
 
-    # Forward trivial 1-term hoisted ket aliases (e.g. `kh[i] = ±kc[j]`) directly
-    # into ProdTerm so sign/scale folds into the product coefficient.
     hoist_defs: list[AssignDef] = []
     hoisted_ket_id: dict[tuple, int] = {}
     alias_ket_map: dict[tuple, LinComb] = {}
@@ -493,88 +489,7 @@ def _assemble_bm_rep_accums(
     return accums
 
 
-def build_stage2_single_plan(
-    plan: dict, use_bm_cse: bool, use_estrin: bool
-) -> BmStage2SinglePlan:
-    raw_rb = extract_raw_rep_buckets(plan, plan['ket_mono_indices'])
-    if not use_bm_cse:
-        return BmStage2SinglePlan(
-            use_bm_cse=False,
-            use_estrin=use_estrin,
-            bra_cubes=[],
-            bra_hoist=[],
-            ket_cubes=[],
-            ket_hoist=[],
-            rep_accums=_assemble_plain_rep_accums(raw_rb, "h", "k"),
-        )
-
-    n_h = len(plan['acc_keys'])
-    n_k = len(plan['hoisted'])
-    bra_cubes, bra_hoist, h_bra_id, a_bra_map, s_bra_map, b_var, hb_arr = _factor_bra_side(
-        raw_rb, n_h, h_arr="h", hc_arr="hc", hb_arr="hb")
-    ket_cubes, ket_hoist, h_ket_id, a_ket_map, s_ket_map, k_var, kh_arr = _factor_ket_side(
-        [raw_rb], n_k, k_arr="k", kc_arr="kc", kh_arr="kh")
-    rep_accums = _assemble_bm_rep_accums(
-        raw_rb, "h", hb_arr, h_bra_id, a_bra_map, s_bra_map, b_var,
-        "k", kh_arr, h_ket_id, a_ket_map, s_ket_map, k_var,
-    )
-    return BmStage2SinglePlan(
-        use_bm_cse=True,
-        use_estrin=use_estrin,
-        bra_cubes=bra_cubes,
-        bra_hoist=bra_hoist,
-        ket_cubes=ket_cubes,
-        ket_hoist=ket_hoist,
-        rep_accums=rep_accums,
-    )
-
-
-def build_stage2_pair_plan(
-    plan1: dict,
-    plan2: dict,
-    union_ket_index: dict[tuple, int],
-    n_union_ket: int,
-    use_bm_cse: bool,
-    use_estrin: bool,
-) -> BmStage2PairPlan:
-    raw1 = extract_raw_rep_buckets(plan1, union_ket_index)
-    raw2 = extract_raw_rep_buckets(plan2, union_ket_index)
-    if not use_bm_cse:
-        return BmStage2PairPlan(
-            use_bm_cse=False,
-            use_estrin=use_estrin,
-            bra_cubes_1=[], bra_hoist_1=[],
-            bra_cubes_2=[], bra_hoist_2=[],
-            ket_cubes=[], ket_hoist=[],
-            rep_accums_1=_assemble_plain_rep_accums(raw1, "h1", "k"),
-            rep_accums_2=_assemble_plain_rep_accums(raw2, "h2", "k"),
-        )
-
-    bc1, bh1, hbid1, abmap1, sbmap1, bvar1, hbarr1 = _factor_bra_side(
-        raw1, len(plan1['acc_keys']), h_arr="h1", hc_arr="hc1", hb_arr="hb1")
-    bc2, bh2, hbid2, abmap2, sbmap2, bvar2, hbarr2 = _factor_bra_side(
-        raw2, len(plan2['acc_keys']), h_arr="h2", hc_arr="hc2", hb_arr="hb2")
-    kc, kh, hkid, akmap, skmap, kvar, kharr = _factor_ket_side(
-        [raw1, raw2], n_union_ket, k_arr="k", kc_arr="kc", kh_arr="kh")
-    r1 = _assemble_bm_rep_accums(
-        raw1, "h1", hbarr1, hbid1, abmap1, sbmap1, bvar1,
-        "k", kharr, hkid, akmap, skmap, kvar,
-    )
-    r2 = _assemble_bm_rep_accums(
-        raw2, "h2", hbarr2, hbid2, abmap2, sbmap2, bvar2,
-        "k", kharr, hkid, akmap, skmap, kvar,
-    )
-    return BmStage2PairPlan(
-        use_bm_cse=True,
-        use_estrin=use_estrin,
-        bra_cubes_1=bc1, bra_hoist_1=bh1,
-        bra_cubes_2=bc2, bra_hoist_2=bh2,
-        ket_cubes=kc, ket_hoist=kh,
-        rep_accums_1=r1, rep_accums_2=r2,
-    )
-
-
-# ---- IR-Based TSP + 2-Opt Ordering & Exact DP Affinity Partitioning --------
+# ---- IR-Based TSP + 2-Opt Ordering -----------------------------------------
 
 def extract_ir_var_masks(accums: list[OutputAccum]) -> list[tuple[int, int]]:
     """Map referenced Stage-2 VarRefs in `accums` directly to `(bra_mask, ket_mask)`."""
@@ -685,85 +600,104 @@ def maybe_reorder_tsp(
     return [accums[u] for u in order]
 
 
-def partition_tour_dp_affinity(
-    tour: list[int], masks: list[tuple[int, int]], n_blocks: int
-) -> list[list[int]]:
-    """Exact DP partitioning of `tour` into `n_blocks` contiguous affinity blocks."""
-    n = len(tour)
-    if n_blocks <= 1 or n == 0:
-        return [list(tour)] + [[] for _ in range(max(0, n_blocks - 1))]
-    avg = n / n_blocks
-    min_sz = max(1, int(avg * 0.65))
-    max_sz = max(min_sz + 1, int(avg * 1.35) + 2)
-    ordered_masks = [masks[u] for u in tour]
+def _compute_h_offsets(plans: list[dict]) -> tuple[list[int], int]:
+    offsets: list[int] = []
+    cur = 0
+    for p in plans:
+        offsets.append(cur)
+        cur += len(p['acc_keys'])
+    return offsets, cur
 
-    INF = 10**15
-    dp = [[INF] * (n + 1) for _ in range(n_blocks + 1)]
-    parent = [[-1] * (n + 1) for _ in range(n_blocks + 1)]
-    dp[0][0] = 0
 
-    for b in range(1, n_blocks + 1):
-        lo_end = b * min_sz
-        hi_end = min(n, b * max_sz)
-        for end in range(lo_end, hi_end + 1):
-            uh = 0
-            uk = 0
-            best_val = INF
-            best_prv = -1
-            for start in range(end - 1, max(-1, end - max_sz - 1), -1):
-                hm, km = ordered_masks[start]
-                uh |= hm
-                uk |= km
-                if (end - start) < min_sz:
-                    continue
-                prev_cost = dp[b - 1][start]
-                if prev_cost == INF:
-                    continue
-                cand = prev_cost + uh.bit_count() + uk.bit_count()
-                if cand < best_val:
-                    best_val = cand
-                    best_prv = start
-            dp[b][end] = best_val
-            parent[b][end] = best_prv
+def build_stage2_multi_plan(
+    plans: list[dict],
+    union_ket_index: dict[tuple, int],
+    n_union_ket: int,
+    use_bm_cse: bool,
+    use_estrin: bool,
+) -> BmStage2Plan:
+    """Build unified Stage-2 BM-CSE plan for 1 (single) or 2 (pair) targets."""
+    h_offsets, n_h_tot = _compute_h_offsets(plans)
+    raw_lists = [
+        extract_raw_rep_buckets(p, union_ket_index, h_offset=off)
+        for p, off in zip(plans, h_offsets)
+    ]
+    if not use_bm_cse:
+        per_target = tuple(
+            maybe_reorder_tsp(
+                _assemble_plain_rep_accums(raw_t, "h", "k"),
+                p['la'], p['lb'], p['lc'], p['ld'], p['coplanar'],
+            )
+            for p, raw_t in zip(plans, raw_lists)
+        )
+        return BmStage2Plan(
+            use_bm_cse=False,
+            use_estrin=use_estrin,
+            bra_cubes=[],
+            bra_hoist=[],
+            ket_cubes=[],
+            ket_hoist=[],
+            target_accums=per_target,
+        )
 
-    if dp[n_blocks][n] >= INF:
-        return [tour[(b * n) // n_blocks:((b + 1) * n) // n_blocks] for b in range(n_blocks)]
-
-    blocks = []
-    cur = n
-    for b in range(n_blocks, 0, -1):
-        prv = parent[b][cur]
-        blocks.append(tour[prv:cur])
-        cur = prv
-    blocks.reverse()
-    return blocks
+    bra_cubes, bra_hoist, h_bra_id, a_bra_map, s_bra_map, b_var, hb_arr = _factor_bra_side(
+        raw_lists, n_h_tot, h_arr="h", hc_arr="hc", hb_arr="hb")
+    ket_cubes, ket_hoist, h_ket_id, a_ket_map, s_ket_map, k_var, kh_arr = _factor_ket_side(
+        raw_lists, n_union_ket, k_arr="k", kc_arr="kc", kh_arr="kh")
+    per_target = tuple(
+        maybe_reorder_tsp(
+            _assemble_bm_rep_accums(
+                raw_t, "h", hb_arr, h_bra_id, a_bra_map, s_bra_map, b_var,
+                "k", kh_arr, h_ket_id, a_ket_map, s_ket_map, k_var,
+            ),
+            p['la'], p['lb'], p['lc'], p['ld'], p['coplanar'],
+        )
+        for p, raw_t in zip(plans, raw_lists)
+    )
+    return BmStage2Plan(
+        use_bm_cse=True,
+        use_estrin=use_estrin,
+        bra_cubes=bra_cubes,
+        bra_hoist=bra_hoist,
+        ket_cubes=ket_cubes,
+        ket_hoist=ket_hoist,
+        target_accums=per_target,
+    )
 
 
 # ---- Bipartite Tensor Network (`TN-UV-Hybrid`) Planner ---------------------
 
-def build_tn_uv_hybrid_plan(plan: dict) -> TnUvPlan:
-    """Build typed integer bipartite `(U, V)` tensor-network plan for 4-ket SIMD."""
-    n_h = len(plan['acc_keys'])
-    n_k1 = 1 + len(plan['hoisted'])
-    raw_rb = extract_raw_rep_buckets(plan, plan['ket_mono_indices'])
+def build_tn_uv_hybrid_plan(
+    plans: list[dict],
+    union_ket_index: dict[tuple, int],
+    n_union_ket: int,
+) -> TnUvPlan:
+    """Build typed integer bipartite `(U, V)` tensor-network plan for 1 or 2 targets."""
+    h_offsets, n_h = _compute_h_offsets(plans)
+    n_k1 = 1 + n_union_ket
+    raw_lists = [
+        extract_raw_rep_buckets(p, union_ket_index, h_offset=off)
+        for p, off in zip(plans, h_offsets)
+    ]
 
     bra_form_map: dict[tuple, int] = {}
     ket_poly_map: dict[tuple, int] = {}
     uv_edge_map: dict[tuple[int, int], int] = {}
     out_uv_dicts: list[dict[int, int]] = []
-    out_rep_ids: list[int] = []
+    out_target_reps: list[tuple[int, int]] = []
 
-    for idx, rb in raw_rb:
-        row_edges: dict[int, int] = defaultdict(int)
-        for gg, b_norm, k_norm in rb:
-            u_id = bra_form_map.setdefault(b_norm, len(bra_form_map))
-            v_id = ket_poly_map.setdefault(k_norm, len(ket_poly_map))
-            e_id = uv_edge_map.setdefault((u_id, v_id), len(uv_edge_map))
-            row_edges[e_id] += gg
-        cleaned_row = {e: sc for e, sc in sorted(row_edges.items()) if sc != 0}
-        if cleaned_row:
-            out_rep_ids.append(idx)
-            out_uv_dicts.append(cleaned_row)
+    for t_idx, raw_rb in enumerate(raw_lists):
+        for idx, rb in raw_rb:
+            row_edges: dict[int, int] = defaultdict(int)
+            for gg, b_norm, k_norm in rb:
+                u_id = bra_form_map.setdefault(b_norm, len(bra_form_map))
+                v_id = ket_poly_map.setdefault(k_norm, len(ket_poly_map))
+                e_id = uv_edge_map.setdefault((u_id, v_id), len(uv_edge_map))
+                row_edges[e_id] += gg
+            cleaned_row = {e: sc for e, sc in sorted(row_edges.items()) if sc != 0}
+            if cleaned_row:
+                out_target_reps.append((t_idx, idx))
+                out_uv_dicts.append(cleaned_row)
 
     bra_dicts: list[dict[int, int]] = [None] * len(bra_form_map)
     for bf, uid in bra_form_map.items():
@@ -816,8 +750,8 @@ def build_tn_uv_hybrid_plan(plan: dict) -> TnUvPlan:
         for nv, (v1, c1, v2, c2) in w_cubes
     ]
 
-    out_accums: list[OutputAccum] = []
-    for idx, d in zip(out_rep_ids, w_rewritten):
+    per_target_accums: list[list[OutputAccum]] = [[] for _ in plans]
+    for (t_idx, idx), d in zip(out_target_reps, w_rewritten):
         terms = []
         for vid in sorted(d.keys()):
             c = d[vid]
@@ -827,11 +761,11 @@ def build_tn_uv_hybrid_plan(plan: dict) -> TnUvPlan:
             if pt is not None:
                 terms.append(pt)
         if terms:
-            out_accums.append(OutputAccum(out_idx=idx, terms=tuple(terms)))
+            per_target_accums[t_idx].append(OutputAccum(out_idx=idx, terms=tuple(terms)))
 
-    out_accums = maybe_reorder_tsp(
-        out_accums,
-        plan['la'], plan['lb'], plan['lc'], plan['ld'], plan['coplanar'],
+    target_accums = tuple(
+        maybe_reorder_tsp(acc_list, p['la'], p['lb'], p['lc'], p['ld'], p['coplanar'])
+        for p, acc_list in zip(plans, per_target_accums)
     )
 
     return TnUvPlan(
@@ -844,5 +778,5 @@ def build_tn_uv_hybrid_plan(plan: dict) -> TnUvPlan:
         v_cubes=v_cube_defs,
         v_stmts=v_stmt_defs,
         w_cubes=w_cube_defs,
-        out_accums=out_accums,
+        target_accums=target_accums,
     )

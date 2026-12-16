@@ -10,6 +10,7 @@
 
 #include "engine/engine_types.hpp"
 #include "engine/one_electron.hpp"
+#include "engine/two_body_core.hpp"
 
 #include <array>
 #include <cmath>
@@ -96,5 +97,50 @@ engine::OneBodyOperator populate_one_body_operator(
     const OperatorParamSlot& slot,
     std::vector<engine::PointCharge>& charge_storage,
     engine::OneBodyParams& params);
+
+// Pre-validated and pre-baked operator configuration shared by `Engine` and
+// `Evaluator` so `compute*` never re-validates, allocates `PointCharge`
+// vectors, or sorts/merges geminal terms per shell pair / quartet.
+struct BakedOperatorState {
+    ParamValidationStatus validation_status;
+
+    engine::TwoBodyKernel two_body_kernel;
+    engine::QuartetConfig base_qconfig;
+    bool use_general_two_body_kernel = false;
+    bool zero_two_body = false;
+
+    engine::OneBodyOperator one_body_oper = engine::OneBodyOperator::overlap;
+    std::vector<engine::PointCharge> engine_charges;
+    engine::OneBodyParams base_one_body_params;
+
+    void bake(Operator oper, const OperatorParamSlot& slot,
+              double precision, double prescale, const char* caller);
+
+    void ensure_ready() const
+    {
+        if (validation_status) [[likely]] return;
+        validation_status.rethrow();
+    }
+
+    engine::QuartetConfig make_quartet_config(
+        const std::array<engine::ShellAxisMode, 4>& modes,
+        double precision_override) const noexcept
+    {
+        engine::QuartetConfig cfg = base_qconfig;
+        cfg.precision = precision_override;
+        cfg.axis_modes = modes;
+        cfg.kernel = use_general_two_body_kernel ? &two_body_kernel : nullptr;
+        return cfg;
+    }
+
+    engine::OneBodyParams make_one_body_params(
+        const std::array<engine::ShellAxisMode, 2>& modes) const noexcept
+    {
+        engine::OneBodyParams p = base_one_body_params;
+        p.axis_modes = modes;
+        p.charges = engine_charges.empty() ? nullptr : engine_charges.data();
+        return p;
+    }
+};
 
 }  // namespace libaoint::detail

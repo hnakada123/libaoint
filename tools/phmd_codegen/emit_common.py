@@ -4,8 +4,10 @@
 Pure string builders with no filesystem or multiprocessing side effects:
   * Sign-aware linear and Estrin binary-tree rendering (zero `+ -`, `* -`, or
     `+= -` anywhere in generated C++).
-  * Exact liveness-driven Stage-1 emission (zero regex local pruning or dead
-    `(void)` hacks).
+  * Single templated Stage-1 bra primitive helper per kernel (`stage1_bra_step_*`)
+    shared across outer 4-ket SIMD, inner 4-bra SIMD, and scalar tail paths.
+  * Multi-target `TN-UV-Hybrid` outer 4-ket SIMD emission for both single
+    quartets and batched raised+lowered derivative pairs.
   * Consistent `<= 512`-statement automatic chunking for BM prep, TN-UV `U`/`V`,
     and large ket-monomial DAGs.
 """
@@ -233,7 +235,7 @@ def emit_ket_setup(
     kp_is_simd: bool = False,
     kp_var: str = "kp",
 ):
-    """Emit exact liveness-filtered ket primitive setup (shared across all 6 sites)."""
+    """Emit exact liveness-filtered ket primitive setup."""
     W(f"{indent}const {real_type} eta      = {kp_var}.zeta;")
     if 'sigma_k' in live_ket_atoms:
         W(f"{indent}const {real_type} inv_eta  = {kp_var}.inv_zeta;")
@@ -257,13 +259,13 @@ def emit_ket_setup(
         W(f"{indent}const {real_type} PQxy2    = PQx * PQx + {pqy2_name};")
 
     if not is_pair or shift_on_bra:
-        W(f"{indent}const {real_type} ket_pf   = kTwoPi52 * {kp_var}.scale_norm_over_zeta;")
+        W(f"{indent}const {real_type} ket_pf_0 = kTwoPi52 * {kp_var}.scale_norm_over_zeta;")
     elif kp_is_simd:
-        W(f"{indent}const PhmdSimd ket_pf_1 = kTwoPi52 * {kp_var}.scale_norm_over_zeta;")
-        W(f"{indent}const PhmdSimd ket_pf_2 = kTwoPi52 * ket_sn2;")
+        W(f"{indent}const PhmdSimd ket_pf_0 = kTwoPi52 * {kp_var}.scale_norm_over_zeta;")
+        W(f"{indent}const PhmdSimd ket_pf_1 = kTwoPi52 * ket_sn1;")
     else:
+        W(f"{indent}const double ket_pf_0 = kTwoPi52 * ket_prims_0[iket].scale_norm_over_zeta;")
         W(f"{indent}const double ket_pf_1 = kTwoPi52 * ket_prims_1[iket].scale_norm_over_zeta;")
-        W(f"{indent}const double ket_pf_2 = kTwoPi52 * ket_prims_2[iket].scale_norm_over_zeta;")
 
 
 def emit_chunked_ket_mono_helpers(
@@ -273,11 +275,7 @@ def emit_chunked_ket_mono_helpers(
     live_ket_atoms: frozenset[str],
     chunk: int = 512,
 ) -> list[str]:
-    """Emit templated chunked ket-monomial helpers when `len(ops) > chunk`.
-
-    Returns the ordered list of live ket-atom parameter names expected by the
-    helper, or an empty list if inline emission is sufficient (`len(ops) <= chunk`).
-    """
+    """Emit templated chunked ket-monomial helpers when `len(ops) > chunk`."""
     if len(ops) <= chunk:
         return []
     atom_params = [a for a in KET_ATOM_NAMES if a in live_ket_atoms]
@@ -367,166 +365,112 @@ def _emit_estrin_rf(W, indent: str, max_m: int, real_type: str):
     W(f"{indent}}}")
 
 
-def emit_bra_stage1_body(
+def emit_stage1_bra_template(
     W,
-    indent: str,
-    real_type: str,
-    bra_is_simd: bool,
+    fn_name: str,
+    qual: str,
+    plans: list[dict],
+    h_offsets: list[int],
+    is_pair: bool,
+    shift_on_bra: bool,
     L_total: int,
     max_m: int,
     max_j: int,
     bra_tuples: list[tuple[int, int, int]],
     bra_index: dict[tuple[int, int, int], int],
     live_bra_atoms: frozenset[str],
-    core_expr: str,
     use_estrin: bool,
-    pf_stmts: list[str],
-    acc_specs: list[tuple[str, str, str, dict]],
 ):
-    """Unified Stage-1 bra primitive evaluation body (replaces 8 duplicated blocks).
-
-    Parameters:
-      * `real_type`: `"PhmdSimd"` or `"double"` for the combined (bra, ket) quantities.
-      * `bra_is_simd`: True when `bp` is `PhmdSimdPairD` (bra-SIMD), False when
-        `bp` is a scalar `PrimPairD` (ket-SIMD or scalar tail).
-      * `pf_stmts`: list of prefactor declaration statements (e.g. `pf`, or `pf_1` & `pf_2`).
-      * `acc_specs`: list of `(pf_var, scale_prefix, dst_h_arr, sub_plan)` entries
-        (1 entry for single kernels, 2 entries for pair kernels).
-    """
-    bra_type = "PhmdSimd" if bra_is_simd else "double"
-    is_vec = (real_type == "PhmdSimd")
-    sqrt_fn = "phmd_sqrt" if is_vec else "std::sqrt"
-    boys_fn = "boys_func_maybe_lr_phmd" if is_vec else "boys_func_maybe_lr"
-    one_expr = "phmd_broadcast(1.0)" if is_vec else "1.0"
-
-    W(f"{indent}const {bra_type} zeta     = bp.zeta;")
+    """Emit ONE C++20 templated Stage-1 bra primitive helper shared by all 3 paths."""
+    W("template <typename BraVal, typename Real, typename BraPair, typename KetVal>")
+    W(f"{qual} void {fn_name}(")
+    if is_pair and shift_on_bra:
+        W("    const BraPair& bp, const BraVal& bra_sn1,")
+    else:
+        W("    const BraPair& bp,")
+    if is_pair and not shift_on_bra:
+        W("    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,")
+        W("    const KetVal& ket_pf_0, const KetVal& ket_pf_1, double rij,")
+    else:
+        W("    const KetVal& eta, const KetVal& Qz, const KetVal& PQxy2,")
+        W("    const KetVal& ket_pf_0, double rij,")
+    W("    const PhmdCoreParams& core,")
+    W("    Real* __restrict__ h)")
+    W("{")
+    W("    const BraVal zeta     = bp.zeta;")
     if 'sigma_b' in live_bra_atoms:
-        W(f"{indent}const {bra_type} inv_zeta = bp.inv_zeta;")
-        W(f"{indent}const {bra_type} sigma_b  = 0.5 * inv_zeta;")
-    W(f"{indent}const {bra_type} PAz      = bp.exj_over_zeta * rij;")
+        W("    const BraVal inv_zeta = bp.inv_zeta;")
+        W("    const BraVal sigma_b  = 0.5 * inv_zeta;")
+    W("    const BraVal PAz      = bp.exj_over_zeta * rij;")
     if 'PBz' in live_bra_atoms:
-        W(f"{indent}const {bra_type} PBz      = PAz - rij;")
+        W("    const BraVal PBz      = PAz - rij;")
 
-    W(f"{indent}const {real_type} ze         = zeta + eta;")
-    W(f"{indent}const {real_type} inv_ze     = 1.0 / ze;")
-    W(f"{indent}const {real_type} rho        = (zeta * eta) * inv_ze;")
-    W(f"{indent}const {real_type} inv_sqrtze = {sqrt_fn}(inv_ze);")
-    W(f"{indent}const {real_type} PQz        = PAz - Qz;")
-    W(f"{indent}const {real_type} T          = rho * (PQxy2 + PQz * PQz);")
-    W(f"{indent}{real_type} F[{L_total + 1}];")
-    W(f"{indent}{boys_fn}(T, rho, {L_total}, F, {core_expr});")
-    for stmt in pf_stmts:
-        W(f"{indent}{stmt}")
+    W("    const Real ze         = zeta + eta;")
+    W("    const Real inv_ze     = 1.0 / ze;")
+    W("    const Real rho        = (zeta * eta) * inv_ze;")
+    W("    const Real inv_sqrtze = simd_sqrt(inv_ze);")
+    W("    const Real PQz        = PAz - Qz;")
+    W("    const Real T          = rho * (PQxy2 + PQz * PQz);")
+    W(f"    Real F[{L_total + 1}];")
+    W(f"    boys_func_maybe_lr_t<Real>(T, rho, {L_total}, F, core);")
+    W("    const Real pf_0       = (ket_pf_0 * bp.scale_norm_over_zeta) * inv_sqrtze;")
+    if is_pair:
+        if shift_on_bra:
+            W("    const Real pf_1       = (ket_pf_0 * bra_sn1) * inv_sqrtze;")
+        else:
+            W("    const Real pf_1       = (ket_pf_1 * bp.scale_norm_over_zeta) * inv_sqrtze;")
 
     if use_estrin:
-        _emit_estrin_rf(W, indent, max_m, real_type)
+        _emit_estrin_rf(W, "    ", max_m, "Real")
         if max_j >= 2:
-            _emit_estrin_powers(W, indent, "pqzp", "PQz", max_j, real_type, one_expr)
+            _emit_estrin_powers(W, "    ", "pqzp", "PQz", max_j, "Real", "Real(1.0)")
     else:
         if max_m >= 1:
-            W(f"{indent}{real_type} rF[{max_m + 1}];")
-            W(f"{indent}rF[0] = F[0];")
-            W(f"{indent}{{ const {real_type} n2r = -2.0 * rho; {real_type} fac = n2r;")
-            W(f"{indent}  rF[1] = fac * F[1];")
+            W(f"    Real rF[{max_m + 1}];")
+            W("    rF[0] = F[0];")
+            W("    { const Real n2r = -2.0 * rho; Real fac = n2r;")
+            W("      rF[1] = fac * F[1];")
             for m in range(2, max_m + 1):
-                W(f"{indent}  fac *= n2r; rF[{m}] = fac * F[{m}];")
-            W(f"{indent}}}")
+                W(f"      fac *= n2r; rF[{m}] = fac * F[{m}];")
+            W("    }")
         if max_j >= 2:
-            W(f"{indent}{real_type} pqzp[{max_j + 1}];")
-            W(f"{indent}pqzp[0] = {one_expr}; pqzp[1] = PQz;")
+            W(f"    Real pqzp[{max_j + 1}];")
+            W("    pqzp[0] = Real(1.0); pqzp[1] = PQz;")
             for j in range(2, max_j + 1):
-                W(f"{indent}pqzp[{j}] = pqzp[{j - 1}] * PQz;")
+                W(f"    pqzp[{j}] = pqzp[{j - 1}] * PQz;")
 
     for bt in bra_tuples:
-        W(f"{indent}const {bra_type} b{bra_index[bt]} = {_bra_mono_cxx(bt)};")
+        W(f"    const BraVal b{bra_index[bt]} = {_bra_mono_cxx(bt)};")
 
-    for pf_var, sc_prefix, dst_h, sub_plan in acc_specs:
+    for t_idx, sub_plan in enumerate(plans):
+        pf_var = f"pf_{t_idx}"
+        sc_prefix = f"s{t_idx}_"
+        if not sub_plan['mj_pairs']:
+            W(f"    (void){pf_var};")
         for (m, j) in sub_plan['mj_pairs']:
             parts = [pf_var, "F[0]" if m == 0 else f"rF[{m}]"]
             if j == 1:
                 parts.append("PQz")
             elif j >= 2:
                 parts.append(f"pqzp[{j}]")
-            W(f"{indent}const {real_type} {sc_prefix}{m}{j} = {' * '.join(parts)};")
+            W(f"    const Real {sc_prefix}{m}{j} = {' * '.join(parts)};")
 
-    for _pf_var, sc_prefix, dst_h, sub_plan in acc_specs:
+    for t_idx, (sub_plan, h_off) in enumerate(zip(plans, h_offsets)):
+        sc_prefix = f"s{t_idx}_"
         acc_index = sub_plan['acc_index']
         for key in sub_plan['acc_keys']:
             m, j, bt = key
             sc = f"{sc_prefix}{m}{j}"
-            hi = acc_index[key]
+            hi = acc_index[key] + h_off
             if not any(bt):
-                W(f"{indent}{dst_h}[{hi}] += {sc};")
+                W(f"    h[{hi}] += {sc};")
             else:
-                W(f"{indent}{dst_h}[{hi}] += {sc} * b{bra_index[bt]};")
-
-
-# ---- Unified Chunked Cube+Hoist Prep Emitter -------------------------------
-
-def emit_chunked_bm_prep(
-    W,
-    fn_prefix: str,
-    in_name: str,
-    cube_name: str,
-    hoist_name: str,
-    cubes: list[AssignDef],
-    hoists: list[AssignDef],
-    use_estrin: bool,
-    real_type: str = "double",
-    chunk: int = 512,
-):
-    """Emit BM-CSE prep helper(s) chunked to `<= chunk` total statements."""
-    if len(cubes) + len(hoists) <= chunk:
-        W(f"PHMD_NOINLINE static void {fn_prefix}("
-          f"const {real_type}* __restrict__ {in_name}, "
-          f"{real_type}* __restrict__ {cube_name}, "
-          f"{real_type}* __restrict__ {hoist_name})")
-        W("{")
-        W(f"    (void){in_name}; (void){cube_name}; (void){hoist_name};")
-        for c in cubes:
-            W(f"    {cube_name}[{c.dst_idx}] = {fmt_lincomb(c.expr, use_estrin=False)};")
-        for h in hoists:
-            W(f"    {hoist_name}[{h.dst_idx}] = {fmt_lincomb(h.expr, use_estrin=use_estrin)};")
-        W("}")
-        W("")
-        return
-
-    n_c = (len(cubes) + chunk - 1) // chunk
-    for b in range(n_c):
-        W(f"PHMD_NOINLINE static void {fn_prefix}_c{b}("
-          f"const {real_type}* __restrict__ {in_name}, {real_type}* __restrict__ {cube_name})")
-        W("{")
-        W(f"    (void){in_name}; (void){cube_name};")
-        for c in cubes[b * chunk:(b + 1) * chunk]:
-            W(f"    {cube_name}[{c.dst_idx}] = {fmt_lincomb(c.expr, use_estrin=False)};")
-        W("}")
-        W("")
-
-    n_h = (len(hoists) + chunk - 1) // chunk
-    for b in range(n_h):
-        W(f"PHMD_NOINLINE static void {fn_prefix}_h{b}("
-          f"const {real_type}* __restrict__ {in_name}, "
-          f"const {real_type}* __restrict__ {cube_name}, "
-          f"{real_type}* __restrict__ {hoist_name})")
-        W("{")
-        W(f"    (void){in_name}; (void){cube_name}; (void){hoist_name};")
-        for h in hoists[b * chunk:(b + 1) * chunk]:
-            W(f"    {hoist_name}[{h.dst_idx}] = {fmt_lincomb(h.expr, use_estrin=use_estrin)};")
-        W("}")
-        W("")
-
-    W(f"static inline void {fn_prefix}("
-      f"const {real_type}* __restrict__ {in_name}, "
-      f"{real_type}* __restrict__ {cube_name}, "
-      f"{real_type}* __restrict__ {hoist_name})")
-    W("{")
-    W(f"    (void){in_name}; (void){cube_name}; (void){hoist_name};")
-    for b in range(n_c):
-        W(f"    {fn_prefix}_c{b}({in_name}, {cube_name});")
-    for b in range(n_h):
-        W(f"    {fn_prefix}_h{b}({in_name}, {cube_name}, {hoist_name});")
+                W(f"    h[{hi}] += {sc} * b{bra_index[bt]};")
     W("}")
     W("")
+
+
+# ---- Templated UV Stage Evaluator ------------------------------------------
 
 
 def emit_uv_stage_eval(
@@ -540,18 +484,19 @@ def emit_uv_stage_eval(
     stmts: list[AssignDef],
     chunk: int = 512,
 ):
-    """Emit chunked `PhmdSimd` `eval_U_simd_*` or `eval_V_simd_*` (`<= chunk` total stmts)."""
+    """Emit templated `<typename Real>` `eval_U_*` or `eval_V_*` (`<= chunk` total stmts)."""
     if len(cubes) + len(stmts) <= chunk:
+        W("template <typename Real>")
         W(f"PHMD_NOINLINE static void {fn_name}("
-          f"const PhmdSimd* __restrict__ {in_name}, PhmdSimd* __restrict__ {out_name})")
+          f"const Real* __restrict__ {in_name}, Real* __restrict__ {out_name})")
         W("{")
         W(f"    (void){in_name}; (void){out_name};")
         if cubes:
             if len(cubes) > 128:
-                W(f"    PhmdSimd* __restrict__ {cube_name} = "
-                  f"phmd_tn_scratch().uv_cube_buf({len(cubes)});")
+                W(f"    Real* __restrict__ {cube_name} = "
+                  f"phmd_tn_scratch().uv_cube_buf<Real>({len(cubes)});")
             else:
-                W(f"    PhmdSimd {cube_name}[{len(cubes)}];")
+                W(f"    Real {cube_name}[{len(cubes)}];")
             for c in cubes:
                 W(f"    {cube_name}[{c.dst_idx}] = {fmt_lincomb(c.expr, use_estrin=False)};")
         for s in stmts:
@@ -562,8 +507,9 @@ def emit_uv_stage_eval(
 
     n_c = (len(cubes) + chunk - 1) // chunk if cubes else 0
     for cb in range(n_c):
+        W("template <typename Real>")
         W(f"PHMD_NOINLINE static void {cube_fn_prefix}_b{cb}("
-          f"const PhmdSimd* __restrict__ {in_name}, PhmdSimd* __restrict__ {cube_name})")
+          f"const Real* __restrict__ {in_name}, Real* __restrict__ {cube_name})")
         W("{")
         W(f"    (void){in_name}; (void){cube_name};")
         for c in cubes[cb * chunk:(cb + 1) * chunk]:
@@ -573,9 +519,10 @@ def emit_uv_stage_eval(
 
     n_s = (len(stmts) + chunk - 1) // chunk
     for sb in range(n_s):
-        c_param = f", const PhmdSimd* __restrict__ {cube_name}" if cubes else ""
+        c_param = f", const Real* __restrict__ {cube_name}" if cubes else ""
+        W("template <typename Real>")
         W(f"PHMD_NOINLINE static void {fn_name}_b{sb}("
-          f"const PhmdSimd* __restrict__ {in_name}{c_param}, PhmdSimd* __restrict__ {out_name})")
+          f"const Real* __restrict__ {in_name}{c_param}, Real* __restrict__ {out_name})")
         W("{")
         W(f"    (void){in_name}; (void){out_name};")
         if cubes:
@@ -585,11 +532,12 @@ def emit_uv_stage_eval(
         W("}")
         W("")
 
+    W("template <typename Real>")
     W(f"static inline void {fn_name}("
-      f"const PhmdSimd* __restrict__ {in_name}, PhmdSimd* __restrict__ {out_name})")
+      f"const Real* __restrict__ {in_name}, Real* __restrict__ {out_name})")
     W("{")
     if cubes:
-        W(f"    PhmdSimd* __restrict__ {cube_name} = phmd_tn_scratch().uv_cube_buf({len(cubes)});")
+        W(f"    Real* __restrict__ {cube_name} = phmd_tn_scratch().uv_cube_buf<Real>({len(cubes)});")
         for cb in range(n_c):
             W(f"    {cube_fn_prefix}_b{cb}({in_name}, {cube_name});")
         for sb in range(n_s):
@@ -601,24 +549,25 @@ def emit_uv_stage_eval(
     W("")
 
 
-# ---- TN-UV-Hybrid Helpers Emitter ------------------------------------------
+# ---- Unified Multi-Target TN-UV-Hybrid Helpers Emitter ---------------------
 
 def emit_tn_uv_hybrid_helpers(
     W,
     sfx: str,
-    plan: dict,
+    stage1_fn: str,
+    coplanar: bool,
+    live_ket: frozenset[str],
+    n_acc_tot: int,
+    n_k1: int,
+    is_pair: bool,
+    shift_on_bra: bool,
     uv_plan: TnUvPlan,
     ket_ops: list[KetDagOp],
     ket_helper_prefix: str | None,
     ket_helper_atoms: list[str],
-    use_estrin: bool,
 ):
-    coplanar = plan['coplanar']
-    live_ket = plan['live_ket_atoms']
-    live_bra = plan['live_bra_atoms']
     pass_pqy = (not coplanar) and ('PQy' in live_ket)
-    n_acc = len(plan['acc_keys'])
-    n_k1 = 1 + len(plan['hoisted'])
+    n_targets = len(uv_plan.target_accums)
     n_u = uv_plan.n_u
     n_v = uv_plan.n_v
     n_e = uv_plan.n_e
@@ -634,17 +583,26 @@ def emit_tn_uv_hybrid_helpers(
     W("")
 
     emit_uv_stage_eval(
-        W, f"eval_U_simd_{sfx}", f"prep_uc_simd_{sfx}",
+        W, f"eval_U_{sfx}", f"prep_uc_{sfx}",
         "h", "uc", "u", uv_plan.u_cubes, uv_plan.u_stmts, chunk=512,
     )
     emit_uv_stage_eval(
-        W, f"eval_V_simd_{sfx}", f"prep_vc_simd_{sfx}",
+        W, f"eval_V_{sfx}", f"prep_vc_{sfx}",
         "k1", "vc", "v", uv_plan.v_cubes, uv_plan.v_stmts, chunk=512,
     )
 
+    # Outer 4-ket SIMD step.
     W(f"PHMD_NOINLINE static void eval_ket4_uv_{sfx}(")
-    W("    const PhmdSimdPairD& kp,")
-    W("    const PrimPairD* __restrict__ bra_prims, int n_bra_prim,")
+    if is_pair and shift_on_bra:
+        W("    const PhmdSimdPairD& kp,")
+        W("    const PrimPairD* __restrict__ bra_prims_0,")
+        W("    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,")
+    elif is_pair:
+        W("    const PhmdSimdPairD& kp, PhmdSimd ket_sn1,")
+        W("    const PrimPairD* __restrict__ bra_prims_0, int n_bra_prim,")
+    else:
+        W("    const PhmdSimdPairD& kp,")
+        W("    const PrimPairD* __restrict__ bra_prims_0, int n_bra_prim,")
     W("    double rij, double ikx, double ikz, double klx, double klz,")
     if not coplanar:
         if pass_pqy:
@@ -656,44 +614,125 @@ def emit_tn_uv_hybrid_helpers(
     W("{")
     emit_ket_setup(
         W, "    ", "PhmdSimd", coplanar=coplanar, live_ket_atoms=live_ket,
-        is_pair=False, kp_is_simd=True,
+        is_pair=is_pair, shift_on_bra=shift_on_bra, kp_is_simd=True,
     )
     W(f"    PhmdSimd k1[{n_k1}];")
     W("    k1[0] = phmd_broadcast(1.0);")
     emit_ket_mono_invocation(
         W, "    ", "PhmdSimd", "k1", ket_ops, ket_helper_prefix, ket_helper_atoms, offset=1,
     )
-    W(f"    PhmdSimd h[{n_acc}] = {{}};")
+    W(f"    PhmdSimd h[{n_acc_tot}] = {{}};")
     W("    for (int ibra = 0; ibra < n_bra_prim; ++ibra) {")
-    W("      const auto& bp = bra_prims[ibra];")
-    emit_bra_stage1_body(
-        W, "      ", "PhmdSimd", bra_is_simd=False,
-        L_total=plan['L_total'], max_m=plan['max_m'], max_j=plan['max_j'],
-        bra_tuples=plan['nontriv_bra'], bra_index=plan['bra_mono_index'],
-        live_bra_atoms=live_bra, core_expr="core", use_estrin=use_estrin,
-        pf_stmts=["const PhmdSimd pf = (ket_pf * bp.scale_norm_over_zeta) * inv_sqrtze;"],
-        acc_specs=[("pf", "s", "h", plan)],
-    )
+    if is_pair and shift_on_bra:
+        W(f"      {stage1_fn}<double, PhmdSimd>("
+          "bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, "
+          "eta, Qz, PQxy2, ket_pf_0, rij, core, h);")
+    elif is_pair:
+        W(f"      {stage1_fn}<double, PhmdSimd>("
+          "bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, core, h);")
+    else:
+        W(f"      {stage1_fn}<double, PhmdSimd>("
+          "bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, rij, core, h);")
     W("    }")
     W("    auto& scr = phmd_tn_scratch();")
-    W(f"    PhmdSimd* __restrict__ u = scr.u_buf({n_u});")
-    W(f"    PhmdSimd* __restrict__ v = scr.v_buf({n_v});")
-    W(f"    eval_U_simd_{sfx}(h, u);")
-    W(f"    eval_V_simd_{sfx}(k1, v);")
+    W(f"    PhmdSimd* __restrict__ u = scr.u_buf<PhmdSimd>({n_u});")
+    W(f"    PhmdSimd* __restrict__ v = scr.v_buf<PhmdSimd>({n_v});")
+    W(f"    eval_U_{sfx}<PhmdSimd>(h, u);")
+    W(f"    eval_V_{sfx}<PhmdSimd>(k1, v);")
     W(f"    for (int e = 0; e < {n_e}; ++e) {{")
     W(f"      vw[e] += u[kHybEdgeU_{sfx}[e]] * v[kHybEdgeV_{sfx}[e]];")
     W("    }")
     W("}")
     W("")
 
+    # Scalar 1-ket remainder step (with inner 4-bra SIMD when n_bra_prim >= 2),
+    # accumulating directly into `w_tot` so TN-UV-Hybrid serves all `n_ket_prim >= 1`
+    # without needing a second scalar BM-CSE Stage-2 copy!
+    W(f"PHMD_NOINLINE static void eval_ket1_uv_{sfx}(")
+    if is_pair and shift_on_bra:
+        W("    const PrimPairD* __restrict__ ket_prims_0, int iket,")
+        W("    const PrimPairD* __restrict__ bra_prims_0,")
+        W("    const PrimPairD* __restrict__ bra_prims_1, int n_bra_prim,")
+    elif is_pair:
+        W("    const PrimPairD* __restrict__ ket_prims_0,")
+        W("    const PrimPairD* __restrict__ ket_prims_1, int iket,")
+        W("    const PrimPairD* __restrict__ bra_prims_0, int n_bra_prim,")
+    else:
+        W("    const PrimPairD* __restrict__ ket_prims_0, int iket,")
+        W("    const PrimPairD* __restrict__ bra_prims_0, int n_bra_prim,")
+    W("    double rij, double ikx, double ikz, double klx, double klz,")
+    if not coplanar:
+        if pass_pqy:
+            W("    double PQy, double PQy2,")
+        else:
+            W("    double PQy2,")
+    W("    const PhmdCoreParams& core,")
+    W("    double* __restrict__ w_tot)")
+    W("{")
+    W("    const auto& kp = ket_prims_0[iket];")
+    emit_ket_setup(
+        W, "    ", "double", coplanar=coplanar, live_ket_atoms=live_ket,
+        is_pair=is_pair, shift_on_bra=shift_on_bra, kp_is_simd=False,
+    )
+    W(f"    double k1[{n_k1}];")
+    W("    k1[0] = 1.0;")
+    emit_ket_mono_invocation(
+        W, "    ", "double", "k1", ket_ops, ket_helper_prefix, ket_helper_atoms, offset=1,
+    )
+    W(f"    double h[{n_acc_tot}] = {{}};")
+    W("    int ibra = 0;")
+    W("    if (n_bra_prim >= 2) {")
+    W(f"      PhmdSimd vh[{n_acc_tot}] = {{}};")
+    W("      for (; ibra + 2 <= n_bra_prim; ibra += 4) {")
+    W("        const int rem = n_bra_prim - ibra;")
+    W(f"        {stage1_fn}<PhmdSimd, PhmdSimd>(")
+    W("            rem >= 4 ? load_prim_pair_d_phmd4(bra_prims_0 + ibra)")
+    W("                     : load_prim_pair_d_phmd_tail(bra_prims_0 + ibra, rem),")
+    if is_pair and shift_on_bra:
+        W("            rem >= 4 ? load_scale_norm_phmd4(bra_prims_1 + ibra)")
+        W("                     : load_scale_norm_phmd_tail(bra_prims_1 + ibra, rem),")
+        W("            eta, Qz, PQxy2, ket_pf_0, rij, core, vh);")
+    elif is_pair:
+        W("            eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, core, vh);")
+    else:
+        W("            eta, Qz, PQxy2, ket_pf_0, rij, core, vh);")
+    W("      }")
+    W(f"      hsum_phmd_to_scalar_add(vh, {n_acc_tot}, nullptr, h);")
+    W("    }")
+    W("    for (; ibra < n_bra_prim; ++ibra) {")
+    if is_pair and shift_on_bra:
+        W(f"      {stage1_fn}<double, double>("
+          "bra_prims_0[ibra], bra_prims_1[ibra].scale_norm_over_zeta, "
+          "eta, Qz, PQxy2, ket_pf_0, rij, core, h);")
+    elif is_pair:
+        W(f"      {stage1_fn}<double, double>("
+          "bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, ket_pf_1, rij, core, h);")
+    else:
+        W(f"      {stage1_fn}<double, double>("
+          "bra_prims_0[ibra], eta, Qz, PQxy2, ket_pf_0, rij, core, h);")
+    W("    }")
+    W("    auto& scr = phmd_tn_scratch();")
+    W(f"    double* __restrict__ u = scr.u_buf<double>({n_u});")
+    W(f"    double* __restrict__ v = scr.v_buf<double>({n_v});")
+    W(f"    eval_U_{sfx}<double>(h, u);")
+    W(f"    eval_V_{sfx}<double>(k1, v);")
+    W(f"    for (int e = 0; e < {n_e}; ++e) {{")
+    W(f"      w_tot[e] += u[kHybEdgeU_{sfx}[e]] * v[kHybEdgeV_{sfx}[e]];")
+    W("    }")
+    W("}")
+    W("")
+
     # 1-pass scalar output assembly (called once per quartet after hsum).
-    out_accums = uv_plan.out_accums
     w_cubes = uv_plan.w_cubes
-    if len(out_accums) <= 192 and len(w_cubes) <= 512:
+    tot_out_accums = sum(len(a) for a in uv_plan.target_accums)
+    out_sig = ", ".join(f"double* __restrict__ out_{t}" for t in range(n_targets))
+    out_voids = " ".join(f"(void)out_{t};" for t in range(n_targets))
+
+    if tot_out_accums <= 192 and len(w_cubes) <= 512:
         W(f"PHMD_NOINLINE static void assemble_uv_out_{sfx}("
-          "const double* __restrict__ w, double* __restrict__ out)")
+          f"const double* __restrict__ w, {out_sig})")
         W("{")
-        W("    (void)w; (void)out;")
+        W(f"    (void)w; {out_voids}")
         if w_cubes:
             if len(w_cubes) > 256:
                 W(f"    double* __restrict__ wc = phmd_tn_scratch().wc_buf({len(w_cubes)});")
@@ -701,49 +740,59 @@ def emit_tn_uv_hybrid_helpers(
                 W(f"    double wc[{len(w_cubes)}];")
             for c in w_cubes:
                 W(f"    wc[{c.dst_idx}] = {fmt_lincomb(c.expr, use_estrin=False)};")
-        for acc in out_accums:
-            emit_output_accum(W, "    ", f"out[{acc.out_idx}]", acc, use_estrin=False)
+        for t, acc_list in enumerate(uv_plan.target_accums):
+            for acc in acc_list:
+                emit_output_accum(W, "    ", f"out_{t}[{acc.out_idx}]", acc, use_estrin=False)
         W("}")
         W("")
-    else:
-        n_wc_blks = 0
-        if w_cubes:
-            wc_chunk = 512
-            n_wc_blks = (len(w_cubes) + wc_chunk - 1) // wc_chunk
-            for wb in range(n_wc_blks):
-                W(f"PHMD_NOINLINE static void prep_wc_{sfx}_b{wb}("
-                  "const double* __restrict__ w, double* __restrict__ wc)")
-                W("{")
-                W("    (void)w; (void)wc;")
-                for c in w_cubes[wb * wc_chunk:(wb + 1) * wc_chunk]:
-                    W(f"    wc[{c.dst_idx}] = {fmt_lincomb(c.expr, use_estrin=False)};")
-                W("}")
-                W("")
-        out_chunk = 128
-        n_out_blks = (len(out_accums) + out_chunk - 1) // out_chunk
-        for ob in range(n_out_blks):
-            wc_param = ", const double* __restrict__ wc" if w_cubes else ""
-            W(f"PHMD_NOINLINE static void assemble_uv_out_{sfx}_b{ob}("
+        return
+
+    n_wc_blks = 0
+    if w_cubes:
+        wc_chunk = 512
+        n_wc_blks = (len(w_cubes) + wc_chunk - 1) // wc_chunk
+        for wb in range(n_wc_blks):
+            W(f"PHMD_NOINLINE static void prep_wc_{sfx}_b{wb}("
+              "const double* __restrict__ w, double* __restrict__ wc)")
+            W("{")
+            W("    (void)w; (void)wc;")
+            for c in w_cubes[wb * wc_chunk:(wb + 1) * wc_chunk]:
+                W(f"    wc[{c.dst_idx}] = {fmt_lincomb(c.expr, use_estrin=False)};")
+            W("}")
+            W("")
+
+    out_chunk = 128
+    wc_param = ", const double* __restrict__ wc" if w_cubes else ""
+    target_blk_counts: list[int] = []
+    for t, acc_list in enumerate(uv_plan.target_accums):
+        n_blks = (len(acc_list) + out_chunk - 1) // out_chunk
+        target_blk_counts.append(n_blks)
+        for ob in range(n_blks):
+            W(f"PHMD_NOINLINE static void assemble_uv_out{t}_{sfx}_b{ob}("
               f"const double* __restrict__ w{wc_param}, double* __restrict__ out)")
             W("{")
             W("    (void)w; (void)out;")
             if w_cubes:
                 W("    (void)wc;")
-            for acc in out_accums[ob * out_chunk:(ob + 1) * out_chunk]:
+            for acc in acc_list[ob * out_chunk:(ob + 1) * out_chunk]:
                 emit_output_accum(W, "    ", f"out[{acc.out_idx}]", acc, use_estrin=False)
             W("}")
             W("")
-        W(f"PHMD_NOINLINE static void assemble_uv_out_{sfx}("
-          "const double* __restrict__ w, double* __restrict__ out)")
-        W("{")
-        if w_cubes:
-            W(f"    double* __restrict__ wc = phmd_tn_scratch().wc_buf({len(w_cubes)});")
-            for wb in range(n_wc_blks):
-                W(f"    prep_wc_{sfx}_b{wb}(w, wc);")
-            for ob in range(n_out_blks):
-                W(f"    assemble_uv_out_{sfx}_b{ob}(w, wc, out);")
-        else:
-            for ob in range(n_out_blks):
-                W(f"    assemble_uv_out_{sfx}_b{ob}(w, out);")
-        W("}")
-        W("")
+
+    W(f"PHMD_NOINLINE static void assemble_uv_out_{sfx}("
+      f"const double* __restrict__ w, {out_sig})")
+    W("{")
+    W(f"    (void)w; {out_voids}")
+    if w_cubes:
+        W(f"    double* __restrict__ wc = phmd_tn_scratch().wc_buf({len(w_cubes)});")
+        for wb in range(n_wc_blks):
+            W(f"    prep_wc_{sfx}_b{wb}(w, wc);")
+        for t, n_blks in enumerate(target_blk_counts):
+            for ob in range(n_blks):
+                W(f"    assemble_uv_out{t}_{sfx}_b{ob}(w, wc, out_{t});")
+    else:
+        for t, n_blks in enumerate(target_blk_counts):
+            for ob in range(n_blks):
+                W(f"    assemble_uv_out{t}_{sfx}_b{ob}(w, out_{t});")
+    W("}")
+    W("")

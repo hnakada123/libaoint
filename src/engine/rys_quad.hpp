@@ -34,9 +34,10 @@ inline constexpr int N_MAX = N_RYS_MAX;
 //   center    = weighted product center P or Q
 //   exp_scale = exp(-ax*ay/zeta * |X - Y|^2)
 struct PrimitivePairData {
-    double zeta;
-    double center[3];
-    double exp_scale;
+    double zeta = 0.0;
+    double inv_zeta = 0.0;
+    double center[3]{};
+    double exp_scale = 0.0;
 };
 
 // Primitive-pair data plus its contraction coefficient and primitive exponents

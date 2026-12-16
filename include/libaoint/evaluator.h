@@ -287,12 +287,14 @@ public:
     // Masked & atom-grouped derivative evaluation (for Schwarz / CLASS / BOUND)
     // -----------------------------------------------------------------------
 
-    /// Groups the 4 centres of `(i, j, k, l)` (`BraKet::xx_xx`) by atom index
-    /// and selects `skipped_group` using the engine's internal derivative cost
-    /// model.  If `bounds != nullptr` and `threshold > 0`, applies `BOUND`
-    /// per-atom-group derivative Schwarz screening (weighted by `density_factor`,
-    /// guarding the accumulated omitted error on `skipped_group` to remain
-    /// strictly `< threshold`).
+    /// Groups the active centres of `(i, j, k, l)` by atom index across any
+    /// two-body braket (`BraKet::xx_xx`: all 4 slots; `BraKet::xs_xx`: `(i, _, k, l)`;
+    /// `BraKet::xx_xs`: `(i, j, k, _)`; `BraKet::xs_xs`: `(i, _, k, _)` — unit-shell
+    /// slot arguments are ignored) and selects `skipped_group` using the engine's
+    /// internal derivative cost model.  If `bounds != nullptr` and `threshold > 0`,
+    /// applies `BOUND` per-atom-group derivative Schwarz screening (weighted by
+    /// `density_factor`, guarding accumulated omitted error on `skipped_group`
+    /// to remain strictly `< threshold`).
     QuartetAtomPlan plan_deriv1_atoms(
         int i, int j, int k, int l,
         std::uint8_t initial_axis_mask = 0x07u,
@@ -300,16 +302,50 @@ public:
         double threshold = 0.0,
         double density_factor = 1.0) const;
 
-    /// Evaluates 1st derivatives of `(i, j, k, l)` (`BraKet::xx_xx`,
+    /// Convenience 3-centre wrapper for `plan_deriv1_atoms` on `BraKet::xs_xx`
+    /// (`(s1 | s2 s3)`) or `BraKet::xx_xs` (`(s1 s2 | s3)`).
+    QuartetAtomPlan plan_deriv1_atoms_3c(
+        int s1, int s2, int s3,
+        std::uint8_t initial_axis_mask = 0x07u,
+        const SchwarzBounds* bounds = nullptr,
+        double threshold = 0.0,
+        double density_factor = 1.0) const;
+
+    /// Convenience 2-centre wrapper for `plan_deriv1_atoms` on `BraKet::xs_xs` (`(p | q)`).
+    QuartetAtomPlan plan_deriv1_atoms_2c(
+        int p, int q,
+        std::uint8_t initial_axis_mask = 0x07u,
+        const SchwarzBounds* bounds = nullptr,
+        double threshold = 0.0,
+        double density_factor = 1.0) const;
+
+    /// Evaluates 1st derivatives of `(i, j, k, l)` (any two-body braket,
     /// `deriv_order() == 1`) grouped by atom according to `plan`.
     /// `group_out` is an array of `3 * plan.group_count` pointers: for each
     /// `g != plan.skipped_group` and `axis` in `0..2`, if bit `axis` is set in
     /// `plan.axis_mask_of_group[g]` and `group_out[3 * g + axis] != nullptr`,
     /// writes the sum of slot derivatives belonging to atom group `g` into
-    /// `group_out[3 * g + axis]` (size `shellset_size(i, j, k, l)`).
+    /// `group_out[3 * g + axis]`.
     /// Returns `false` if no active centres/axes remain or if screened out.
     bool compute_deriv1_atoms(
         int i, int j, int k, int l,
+        const QuartetAtomPlan& plan,
+        double* const* group_out,
+        Workspace& ws,
+        double cutoff = -1.0) const;
+
+    /// Convenience 3-centre wrapper for `compute_deriv1_atoms` on `BraKet::xs_xx`
+    /// (`(s1 | s2 s3)`) or `BraKet::xx_xs` (`(s1 s2 | s3)`).
+    bool compute_deriv1_atoms_3c(
+        int s1, int s2, int s3,
+        const QuartetAtomPlan& plan,
+        double* const* group_out,
+        Workspace& ws,
+        double cutoff = -1.0) const;
+
+    /// Convenience 2-centre wrapper for `compute_deriv1_atoms` on `BraKet::xs_xs` (`(p | q)`).
+    bool compute_deriv1_atoms_2c(
+        int p, int q,
         const QuartetAtomPlan& plan,
         double* const* group_out,
         Workspace& ws,
@@ -423,6 +459,12 @@ public:
     // Direct in-engine density-matrix contraction drivers (Fock / Grad / Hess)
     // -----------------------------------------------------------------------
 
+    /// Number of symmetry-unique triangular bra shell pairs `N * (N + 1) / 2`
+    /// (`N = bra_basis().nshells()`), defining the `[0, num_bra_pairs())` work
+    /// range for `contract_fock_range`, `contract_2body_deriv1_range`, and
+    /// `contract_2body_deriv2_range`.
+    std::size_t num_bra_pairs() const noexcept;
+
     /// Contracts 4-centre 2-body integrals (`BraKet::xx_xx`, `deriv_order() == 0`,
     /// matching `bra_basis()` and `ket_basis()`) directly with an `nbf x nbf`
     /// row-major density matrix `D` into Coulomb matrix
@@ -434,6 +476,20 @@ public:
     /// skipping).  Either `J` or `K` may be `nullptr`; non-null output buffers
     /// are zero-initialized and written in full `nbf x nbf` row-major order.
     void contract_fock(
+        const double* D,
+        double* J,
+        double* K,
+        Workspace& ws,
+        double cutoff = -1.0,
+        const ShellBlockNorms* dnorms = nullptr) const;
+
+    /// Range-partitioned `contract_fock` over bra shell-pair indices
+    /// `[bra_pair_begin, bra_pair_end)` (`0 <= bra_pair_begin <= bra_pair_end <= num_bra_pairs()`).
+    /// Summing thread-local `J` / `K` buffers across disjoint slices spanning
+    /// `[0, num_bra_pairs())` reproduces `contract_fock` identically.
+    void contract_fock_range(
+        std::size_t bra_pair_begin,
+        std::size_t bra_pair_end,
         const double* D,
         double* J,
         double* K,
@@ -459,6 +515,20 @@ public:
         double cutoff = -1.0,
         const ShellBlockNorms* dnorms = nullptr) const;
 
+    /// Range-partitioned `contract_2body_deriv1` over bra shell-pair indices
+    /// `[bra_pair_begin, bra_pair_end)`.  Summing thread-local `grad_out` buffers
+    /// across disjoint slices reproduces `contract_2body_deriv1`.
+    void contract_2body_deriv1_range(
+        std::size_t bra_pair_begin,
+        std::size_t bra_pair_end,
+        const double* D,
+        double* grad_out,
+        Workspace& ws,
+        double j_scale = 1.0,
+        double k_scale = 0.0,
+        double cutoff = -1.0,
+        const ShellBlockNorms* dnorms = nullptr) const;
+
     /// Contracts 2nd nuclear derivatives of 4-centre 2-body integrals
     /// (`BraKet::xx_xx`, `deriv_order() == 2`, matching `bra_basis()` and `ket_basis()`)
     /// directly with an `nbf x nbf` row-major density matrix `D` into symmetric
@@ -469,6 +539,20 @@ public:
     /// invariance (recovering `skipped_group` blocks in scalar `hess_out`), and
     /// density-weighted Schwarz / `BOUND` screening.
     void contract_2body_deriv2(
+        const double* D,
+        double* hess_out,
+        Workspace& ws,
+        double j_scale = 1.0,
+        double k_scale = 0.0,
+        double cutoff = -1.0,
+        const ShellBlockNorms* dnorms = nullptr) const;
+
+    /// Range-partitioned `contract_2body_deriv2` over bra shell-pair indices
+    /// `[bra_pair_begin, bra_pair_end)`.  Summing thread-local `hess_out` buffers
+    /// across disjoint slices reproduces `contract_2body_deriv2`.
+    void contract_2body_deriv2_range(
+        std::size_t bra_pair_begin,
+        std::size_t bra_pair_end,
         const double* D,
         double* hess_out,
         Workspace& ws,

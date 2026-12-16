@@ -46,11 +46,10 @@ const PinchonHogganTables& ph_wigner_tables()
                     [FusedTransformTables::kMaxCart * FusedTransformTables::kMaxCart]{};
         build_d_raw_matrices(rot_rx, PinchonHogganTables::kMaxL, d_raw);
 
-        const auto& ftab = fused_transform_tables();
         for (int l = 1; l <= PinchonHogganTables::kMaxL; ++l) {
             const int nc = ncart(l);
             const int np = 2 * l + 1;
-            const auto& comps = md_eri::cartesian_components(l);
+            const auto comps = cca_components(l);
             const double norm_xl = even_dfact_so3(2 * l);
 
             std::vector<double> G(static_cast<std::size_t>(nc * nc), 0.0);
@@ -66,7 +65,7 @@ const PinchonHogganTables& ph_wigner_tables()
                 }
             }
 
-            const auto& C = ftab.dense_std[static_cast<std::size_t>(l)];
+            const auto& C = cart2pure_standard(l);
             std::vector<double> DualC(static_cast<std::size_t>(np * nc), 0.0);
             for (int mp = 0; mp < np; ++mp) {
                 for (int j = 0; j < nc; ++j) {

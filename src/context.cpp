@@ -19,21 +19,19 @@ namespace detail {
 
 namespace {
 
-constexpr std::uint64_t kFirstContextUid = 0x00080000ULL;           // > 9 * ShellUidRegistry::kMaxShells + 8
-constexpr std::uint64_t kMaxContextUid = 0x03FFFFFFFFFFFFFFULL;     // prevents 64-bit wrap after two (3*uid+2) shifts and << 2
+std::atomic<std::uint64_t> g_next_context_id{1ULL};
 
-std::atomic<std::uint64_t> g_next_context_uid{kFirstContextUid};
-
-std::uint64_t allocate_context_uid_block(std::size_t count) noexcept
+std::uint64_t allocate_context_id_block(std::size_t count) noexcept
 {
     const auto n = static_cast<std::uint64_t>(count);
-    if (n == 0 || n > (kMaxContextUid - kFirstContextUid)) return 0;
-    std::uint64_t cur = g_next_context_uid.load(std::memory_order_relaxed);
+    if (n == 0 || n > engine::ShellId::kMaxIndex) return 0;
+    std::uint64_t cur = g_next_context_id.load(std::memory_order_relaxed);
     while (true) {
-        if (cur > kMaxContextUid || n > kMaxContextUid - cur + 1ULL) {
+        if (cur > engine::ShellId::kMaxIndex ||
+            n > engine::ShellId::kMaxIndex - cur + 1ULL) {
             return 0;
         }
-        if (g_next_context_uid.compare_exchange_weak(
+        if (g_next_context_id.compare_exchange_weak(
                 cur, cur + n, std::memory_order_relaxed, std::memory_order_relaxed)) {
             return cur;
         }
@@ -64,7 +62,7 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
     auto impl = std::make_shared<BasisContextImpl>();
     const std::size_t nsh = shells.size();
 
-    const std::uint64_t base_uid = allocate_context_uid_block(nsh);
+    const std::uint64_t base_id = allocate_context_id_block(nsh);
 
     impl->shells = shells;
     impl->engine_shells.resize(nsh);
@@ -80,12 +78,14 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
     std::size_t offset = 0;
     int max_atom = -1;
     for (std::size_t i = 0; i < nsh; ++i) {
-        const std::uint64_t uid =
-            (base_uid != 0) ? (base_uid + static_cast<std::uint64_t>(i)) : 0ULL;
+        const engine::ShellId sh_id =
+            (base_id != 0ULL)
+                ? engine::ShellId::context_id(base_id + static_cast<std::uint64_t>(i))
+                : engine::ShellId{};
         auto& esh = impl->engine_shells[i];
         const std::string caller = "libaoint::BasisContext: shell " + std::to_string(i);
         validate_and_convert_shell(
-            impl->shells[i], uid,
+            impl->shells[i], sh_id,
             /*require_positive_exponents=*/true,
             /*require_nonempty=*/true,
             caller.c_str(),

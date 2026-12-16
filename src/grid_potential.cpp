@@ -122,7 +122,7 @@ void GridPotentialEngine::compute(const Shell& s1, const Shell& s2,
     for (std::size_t p = 0; p < 2; ++p) {
         const Shell& s = *in[p];
         detail::validate_and_convert_shell(
-            s, 0ULL,
+            s, engine::ShellId{},
             /*require_positive_exponents=*/true,
             /*require_nonempty=*/false,
             "libaoint::GridPotentialEngine",

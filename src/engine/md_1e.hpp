@@ -2,15 +2,15 @@
 //
 // McMurchie-Davidson one-electron integrals over a pair of contracted
 // Cartesian shells: overlap, kinetic energy, Cartesian multipole moments and
-// the (optionally erf-attenuated) Coulomb potential of point charges
-// ("nuclear attraction").
+// the (optionally erf-attenuated) Coulomb potential of point / Gaussian
+// charges ("nuclear attraction") and relativistic p.Vp / p x Vp ("opVop").
 //
-// The conventions are those of the ERI engine (eri_quartet.hpp):
+// Conventions match eri_quartet.hpp:
 //   * md_eri::Shell coefficients already include the primitive x^l
 //     normalization N(alpha, l, 0, 0) (matching libaoint::Shell);
-//   * output is Cartesian, row-major out[ia * ncart(lb) + ib], Cartesian
-//     components in the standard (CCA) order, each component individually
-//     normalized.
+//   * output is row-major Cartesian out[ia * ncart(lb) + ib] in CCA order,
+//     either per-component normalized (`apply_norm == true`, default) or
+//     x^l-normalized (`apply_norm == false`, for direct CSR basis projection).
 //
 // Every routine overwrites its output.  Shells up to l = 6 are supported.
 
@@ -33,11 +33,8 @@ struct PointCharge {
     double zeta = 0.0;
 };
 
-// The radial form of the potential of a unit point charge,
-//     v(r) = full / r + erf * erf(omega r) / r:
-// {1, 0} is the Coulomb potential, {0, 1, omega} its long-range part
-// erf(omega r)/r, {1, -1, omega} the short-range part erfc(omega r)/r.
-// omega may be 0 (erf(0) = 0) or infinite (erf = 1).
+// Radial form of the potential of a unit point charge,
+//     v(r) = full / r + erf * erf(omega r) / r.
 struct Attenuation {
     double full = 1.0;
     double erf = 0.0;
@@ -48,7 +45,7 @@ struct Attenuation {
 inline constexpr int kMaxMultipoleOrder = 4;
 
 // Number of Cartesian moments x^i y^j z^k with i + j + k <= order.
-inline constexpr int num_multipoles(int order)
+inline constexpr int num_multipoles(int order) noexcept
 {
     return (order + 1) * (order + 2) * (order + 3) / 6;
 }
@@ -63,42 +60,52 @@ void compute_kinetic(const Shell& a, const Shell& b, double* out, bool apply_nor
 void compute_kinetic_deriv1(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
 void compute_kinetic_deriv2(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
 
-// Cartesian multipole moments about `origin`,
-//   M_ab = <a| (x - O_x)^i (y - O_y)^j (z - O_z)^k |b>,   i + j + k <= order,
-// for order <= kMaxMultipoleOrder.  Block m, ncart(la)*ncart(lb) values at
-// out + m * stride, holds the m-th moment in the order of increasing
-// i + j + k and, within one order, the CCA order of Cartesian functions:
-//   1;  x, y, z;  xx, xy, xz, yy, yz, zz;  xxx, xxy, ...
+// Cartesian multipole moments about fixed `origin` and 1-pass analytical derivatives.
 void compute_multipoles(
     const Shell& a,
     const Shell& b,
     const std::array<double, 3>& origin,
     int order,
     double* out,
-    std::size_t stride);
+    std::size_t stride,
+    bool apply_norm = true);
 
-// Potential energy of an electron in the field of the point charges,
+void compute_multipoles_deriv1(
+    const Shell& a,
+    const Shell& b,
+    const std::array<double, 3>& origin,
+    int order,
+    double* out,
+    bool apply_norm = true);
+
+void compute_multipoles_deriv2(
+    const Shell& a,
+    const Shell& b,
+    const std::array<double, 3>& origin,
+    int order,
+    double* out,
+    bool apply_norm = true);
+
+// Electrostatic potential energy in the field of point / Gaussian charges,
 //   V_ab = sum_c -q_c <a| v(|r - C_c|) |b>,
-// summed over the charges (the Hermite Coulomb integrals of all charges are
-// accumulated before the contraction with the basis functions).
+// and 1-pass analytical 1st and 2nd derivatives.
 void compute_nuclear_attraction_sum(
     const Shell& a,
     const Shell& b,
     const PointCharge* charges,
     std::size_t ncharges,
     const Attenuation& v,
-    double* out);
+    double* out,
+    bool apply_norm = true);
 
-// 1-pass nuclear-attraction first and second derivatives (shell centres A, B
-// and all point-charge centres C_c), sharing one Boys + Hermite R evaluation
-// per (primitive pair, 4-charge SIMD batch).
 void compute_nuclear_deriv1_1pass(
     const Shell& a,
     const Shell& b,
     const PointCharge* charges,
     std::size_t ncharges,
     const Attenuation& v,
-    double* out);
+    double* out,
+    bool apply_norm = true);
 
 void compute_nuclear_deriv2_1pass(
     const Shell& a,
@@ -106,11 +113,10 @@ void compute_nuclear_deriv2_1pass(
     const PointCharge* charges,
     std::size_t ncharges,
     const Attenuation& v,
-    double* out);
+    double* out,
+    bool apply_norm = true);
 
-// 1-pass p.Vp and p x Vp (4 components per derivative set) for deriv_order = 0, 1, 2,
-// evaluating Boys functions and 3D Hermite R_tuv once per primitive pair instead of
-// up to 4 times across shifted shell pairs.
+// 1-pass p.Vp and p x Vp (4 components per derivative set) for deriv_order = 0, 1, 2.
 void compute_opvop_1pass(
     int deriv_order,
     const Shell& a,
@@ -118,6 +124,7 @@ void compute_opvop_1pass(
     const PointCharge* charges,
     std::size_t ncharges,
     const Attenuation& v,
-    double* out);
+    double* out,
+    bool apply_norm = true);
 
 }  // namespace libaoint::engine::md_1e

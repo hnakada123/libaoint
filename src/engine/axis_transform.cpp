@@ -441,16 +441,21 @@ void build_ph_axis_steps(
                 }
             }
         } else {
-            std::memset(out_m, 0,
-                        static_cast<std::size_t>(st.dim_out * st.dim_in) * sizeof(double));
-            const auto& sp = (m == ShellAxisMode::pure_standard)
-                                 ? tab.sparse_std[static_cast<std::size_t>(l)]
-                                 : tab.sparse_gauss[static_cast<std::size_t>(l)];
-            for (const auto& e : sp) {
-                double* drow = out_m + e.row * st.dim_in;
-                const double* srow = dr + e.col * st.dim_in;
-                const double v = e.coef;
-                for (int r = 0; r < st.dim_in; ++r) drow[r] += v * srow[r];
+            const auto& csr = (m == ShellAxisMode::pure_standard)
+                                  ? tab.csr_std[static_cast<std::size_t>(l)]
+                                  : tab.csr_gauss[static_cast<std::size_t>(l)];
+            for (int row = 0; row < st.dim_out; ++row) {
+                double* drow = out_m + row * st.dim_in;
+                const int p0 = csr.row_ptr[static_cast<std::size_t>(row)];
+                const int p1 = csr.row_ptr[static_cast<std::size_t>(row + 1)];
+                const double v0 = csr.vals[static_cast<std::size_t>(p0)];
+                const double* s0 = dr + csr.cols[static_cast<std::size_t>(p0)] * st.dim_in;
+                for (int r = 0; r < st.dim_in; ++r) drow[r] = v0 * s0[r];
+                for (int p = p0 + 1; p < p1; ++p) {
+                    const double v = csr.vals[static_cast<std::size_t>(p)];
+                    const double* srow = dr + csr.cols[static_cast<std::size_t>(p)] * st.dim_in;
+                    for (int r = 0; r < st.dim_in; ++r) drow[r] += v * srow[r];
+                }
             }
         }
         st.ptr = out_m;
@@ -697,110 +702,90 @@ void contract_axis_sparse_csr(
 const FusedTransformTables& fused_transform_tables()
 {
     static const FusedTransformTables tables = [] {
-        FusedTransformTables t;
-        auto cca_index = [](int l, int lx, int ly) {
-            const int rem = l - lx;
-            return rem * (rem + 1) / 2 + (rem - ly);
+        FusedTransformTables t{};
+        auto build_csr = [](const double* dense, int rows, int cols, PureCsrMatrix& csr) {
+            csr.dim_in = cols;
+            csr.dim_out = rows;
+            csr.g_stride = (rows + 3) & ~3;
+            csr.nnz = 0;
+            csr.row_ptr[0] = 0;
+            for (int r = 0; r < rows; ++r) {
+                for (int c = 0; c < cols; ++c) {
+                    const double v = dense[r * cols + c];
+                    if (v != 0.0) {
+                        csr.cols[static_cast<std::size_t>(csr.nnz)] = c;
+                        csr.vals[static_cast<std::size_t>(csr.nnz)] = v;
+                        ++csr.nnz;
+                    }
+                }
+                csr.row_ptr[static_cast<std::size_t>(r + 1)] = csr.nnz;
+            }
+            for (int c = 0; c < cols; ++c) {
+                double* trow = csr.mat_T.data() + c * csr.g_stride;
+                for (int r = 0; r < rows; ++r) trow[r] = dense[r * cols + c];
+                for (int r = rows; r < csr.g_stride; ++r) trow[r] = 0.0;
+            }
         };
+
         for (int l = 0; l <= FusedTransformTables::kMaxL; ++l) {
             const int nc = ncart(l);
             const double* c_ptr = cartesian_component_corrections(l);
-            t.corr[static_cast<std::size_t>(l)].assign(c_ptr, c_ptr + nc);
-            t.inv_corr[static_cast<std::size_t>(l)].resize(static_cast<std::size_t>(nc));
             for (int c = 0; c < nc; ++c) {
-                t.inv_corr[static_cast<std::size_t>(l)][static_cast<std::size_t>(c)] =
-                    1.0 / c_ptr[c];
+                t.corr[static_cast<std::size_t>(l)][static_cast<std::size_t>(c)] = c_ptr[c];
+                t.inv_corr[static_cast<std::size_t>(l)][static_cast<std::size_t>(c)] = 1.0 / c_ptr[c];
             }
+            const auto comps = cca_components(l);
             if (l < FusedTransformTables::kMaxL) {
-                int j = 0;
-                for (int lx = l; lx >= 0; --lx) {
-                    for (int ly = l - lx; ly >= 0; --ly, ++j) {
-                        t.shift_col[static_cast<std::size_t>(l)][static_cast<std::size_t>(j)] = {
-                            cca_index(l + 1, lx + 1, ly),
-                            cca_index(l + 1, lx, ly + 1),
-                            cca_index(l + 1, lx, ly),
-                        };
-                    }
+                for (int j = 0; j < nc; ++j) {
+                    const auto& cc = comps[static_cast<std::size_t>(j)];
+                    t.shift_col[static_cast<std::size_t>(l)][static_cast<std::size_t>(j)] = {
+                        cca_index(l + 1, cc.lx + 1, cc.ly),
+                        cca_index(l + 1, cc.lx, cc.ly + 1),
+                        cca_index(l + 1, cc.lx, cc.ly),
+                    };
                 }
             }
             if (l >= 2) {
-                int i = 0;
-                for (int lx = l; lx >= 0; --lx) {
-                    for (int ly = l - lx; ly >= 0; --ly, ++i) {
-                        if (lx > 0) {
-                            t.parent_axis[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] = 0;
-                            t.parent_idx[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] =
-                                cca_index(l - 1, lx - 1, ly);
-                        } else if (ly > 0) {
-                            t.parent_axis[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] = 1;
-                            t.parent_idx[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] =
-                                cca_index(l - 1, 0, ly - 1);
-                        } else {
-                            t.parent_axis[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] = 2;
-                            t.parent_idx[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] =
-                                cca_index(l - 1, 0, 0);
-                        }
+                for (int i = 0; i < nc; ++i) {
+                    const auto& cc = comps[static_cast<std::size_t>(i)];
+                    if (cc.lx > 0) {
+                        t.parent_axis[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] = 0;
+                        t.parent_idx[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] =
+                            cca_index(l - 1, cc.lx - 1, cc.ly);
+                    } else if (cc.ly > 0) {
+                        t.parent_axis[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] = 1;
+                        t.parent_idx[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] =
+                            cca_index(l - 1, 0, cc.ly - 1);
+                    } else {
+                        t.parent_axis[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] = 2;
+                        t.parent_idx[static_cast<std::size_t>(l)][static_cast<std::size_t>(i)] =
+                            cca_index(l - 1, 0, 0);
                     }
                 }
             }
-            if (l >= 1) {
-                const int np = 2 * l + 1;
-                const auto& C = cart2pure_standard(l);
-                auto& d_std = t.dense_std[static_cast<std::size_t>(l)];
-                auto& d_gau = t.dense_gauss[static_cast<std::size_t>(l)];
-                auto& d_std_c = t.dense_std_over_corr[static_cast<std::size_t>(l)];
-                auto& d_gau_c = t.dense_gauss_over_corr[static_cast<std::size_t>(l)];
-                d_std.assign(static_cast<std::size_t>(np * nc), 0.0);
-                d_gau.assign(static_cast<std::size_t>(np * nc), 0.0);
-                d_std_c.assign(static_cast<std::size_t>(np * nc), 0.0);
-                d_gau_c.assign(static_cast<std::size_t>(np * nc), 0.0);
-                for (int row = 0; row < np; ++row) {
-                    const int grow = standard_to_gaussian_row(l, row);
-                    for (int c = 0; c < nc; ++c) {
-                        const double v = C[static_cast<std::size_t>(row * nc + c)];
-                        if (v == 0.0) continue;
-                        const double vc = v / c_ptr[c];
-                        d_std[static_cast<std::size_t>(row * nc + c)] = v;
-                        d_gau[static_cast<std::size_t>(grow * nc + c)] = v;
-                        d_std_c[static_cast<std::size_t>(row * nc + c)] = vc;
-                        d_gau_c[static_cast<std::size_t>(grow * nc + c)] = vc;
-                        t.sparse_std[static_cast<std::size_t>(l)].push_back({row, c, v});
-                        t.sparse_gauss[static_cast<std::size_t>(l)].push_back({grow, c, v});
-                    }
+
+            const int np = 2 * l + 1;
+            const auto& C = cart2pure_standard(l);
+            double d_std[(2 * FusedTransformTables::kMaxL + 1) * FusedTransformTables::kMaxCart]{};
+            double d_gau[(2 * FusedTransformTables::kMaxL + 1) * FusedTransformTables::kMaxCart]{};
+            double d_std_c[(2 * FusedTransformTables::kMaxL + 1) * FusedTransformTables::kMaxCart]{};
+            double d_gau_c[(2 * FusedTransformTables::kMaxL + 1) * FusedTransformTables::kMaxCart]{};
+            for (int row = 0; row < np; ++row) {
+                const int grow = standard_to_gaussian_row(l, row);
+                for (int c = 0; c < nc; ++c) {
+                    const double v = C[static_cast<std::size_t>(row * nc + c)];
+                    if (v == 0.0) continue;
+                    const double vc = v / c_ptr[c];
+                    d_std[row * nc + c] = v;
+                    d_gau[grow * nc + c] = v;
+                    d_std_c[row * nc + c] = vc;
+                    d_gau_c[grow * nc + c] = vc;
                 }
-                auto build_csr = [](const std::vector<double>& dense, int rows, int cols,
-                                    PureCsrMatrix& csr) {
-                    csr.dim_in = cols;
-                    csr.dim_out = rows;
-                    csr.g_stride = (rows + 3) & ~3;
-                    csr.nnz = 0;
-                    csr.row_ptr[0] = 0;
-                    for (int r = 0; r < rows; ++r) {
-                        for (int c = 0; c < cols; ++c) {
-                            const double v = dense[static_cast<std::size_t>(r * cols + c)];
-                            if (v != 0.0) {
-                                csr.cols[static_cast<std::size_t>(csr.nnz)] = c;
-                                csr.vals[static_cast<std::size_t>(csr.nnz)] = v;
-                                ++csr.nnz;
-                            }
-                        }
-                        csr.row_ptr[static_cast<std::size_t>(r + 1)] = csr.nnz;
-                    }
-                    for (int c = 0; c < cols; ++c) {
-                        double* trow = csr.mat_T.data() + c * csr.g_stride;
-                        for (int r = 0; r < rows; ++r) {
-                            trow[r] = dense[static_cast<std::size_t>(r * cols + c)];
-                        }
-                        for (int r = rows; r < csr.g_stride; ++r) {
-                            trow[r] = 0.0;
-                        }
-                    }
-                };
-                build_csr(d_std, np, nc, t.csr_std[static_cast<std::size_t>(l)]);
-                build_csr(d_gau, np, nc, t.csr_gauss[static_cast<std::size_t>(l)]);
-                build_csr(d_std_c, np, nc, t.csr_std_over_corr[static_cast<std::size_t>(l)]);
-                build_csr(d_gau_c, np, nc, t.csr_gauss_over_corr[static_cast<std::size_t>(l)]);
             }
+            build_csr(d_std, np, nc, t.csr_std[static_cast<std::size_t>(l)]);
+            build_csr(d_gau, np, nc, t.csr_gauss[static_cast<std::size_t>(l)]);
+            build_csr(d_std_c, np, nc, t.csr_std_over_corr[static_cast<std::size_t>(l)]);
+            build_csr(d_gau_c, np, nc, t.csr_gauss_over_corr[static_cast<std::size_t>(l)]);
         }
         return t;
     }();
@@ -941,33 +926,9 @@ void project_axis_sparse_cart2pure(
         if (src != dst) std::memcpy(dst, src, total * sizeof(double));
         return;
     }
-    const int nc = ncart(l);
-    const int np = 2 * l + 1;
-    const auto& ftab = fused_transform_tables();
-    if (inner == 1) {
-        contract_axis_rect(src, dst, outer, nc, np, 1,
-                           ftab.dense_std[static_cast<std::size_t>(l)].data());
-        return;
-    }
-    const auto& sp = ftab.sparse_std[static_cast<std::size_t>(l)];
-    const std::size_t in_block = static_cast<std::size_t>(nc) * inner;
-    const std::size_t out_block = static_cast<std::size_t>(np) * inner;
-    for (int o = 0; o < outer; ++o) {
-        const double* __restrict__ sb = src + static_cast<std::size_t>(o) * in_block;
-        double* __restrict__ db = dst + static_cast<std::size_t>(o) * out_block;
-        std::memset(db, 0, out_block * sizeof(double));
-        for (const auto& e : sp) {
-            const double c = e.coef;
-            const double* __restrict__ srow = sb + static_cast<std::size_t>(e.col) * inner;
-            double* __restrict__ drow = db + static_cast<std::size_t>(e.row) * inner;
-            int idx = 0;
-            const Vec4d cv(c);
-            for (; idx + 4 <= inner; idx += 4) {
-                vec4_fmadd(cv, Vec4d::loadu(srow + idx), Vec4d::loadu(drow + idx)).storeu(drow + idx);
-            }
-            for (; idx < inner; ++idx) drow[idx] += c * srow[idx];
-        }
-    }
+    contract_axis_sparse_csr(
+        src, dst, outer, inner,
+        fused_transform_tables().csr_std[static_cast<std::size_t>(l)], 1.0);
 }
 
 namespace {

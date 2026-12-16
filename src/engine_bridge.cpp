@@ -64,14 +64,13 @@ void validate_public_shell(
 
 void convert_shell_unchecked(
     const Shell& s,
-    std::uint64_t uid,
+    engine::ShellId id,
     engine::md_eri::Shell& out)
 {
     const auto& c = s.contr[0];
     out.l = c.l;
     out.center = s.O;
-    out.uid = uid;
-    out.uid_shift_depth = 0;
+    out.id = id;
     out.shifted_up = nullptr;
     out.shifted_dn = nullptr;
     out.primitives.resize(s.alpha.size());
@@ -85,14 +84,14 @@ void convert_shell_unchecked(
 
 void validate_and_convert_shell(
     const Shell& s,
-    std::uint64_t uid,
+    engine::ShellId id,
     bool require_positive_exponents,
     bool require_nonempty,
     const char* caller,
     engine::md_eri::Shell& out)
 {
     validate_public_shell(s, require_positive_exponents, require_nonempty, caller);
-    convert_shell_unchecked(s, uid, out);
+    convert_shell_unchecked(s, id, out);
 }
 
 void make_unit_shell(
@@ -101,8 +100,7 @@ void make_unit_shell(
 {
     out.l = 0;
     out.center = center;
-    out.uid = 0;
-    out.uid_shift_depth = 0;
+    out.id = engine::ShellId{};
     out.single_prim_inv_exp = 0.0;
     out.shifted_up = nullptr;
     out.shifted_dn = nullptr;
