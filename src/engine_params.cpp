@@ -553,12 +553,6 @@ bool is_nuclear_family(Operator oper) noexcept
     return d != nullptr && d->nuclear_family;
 }
 
-bool is_multipole(Operator oper) noexcept
-{
-    const auto* d = find_operator_desc(oper);
-    return d != nullptr && d->multipole;
-}
-
 unsigned int operator_components(Operator oper) noexcept
 {
     const auto* d = find_operator_desc(oper);

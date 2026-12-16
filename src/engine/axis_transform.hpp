@@ -173,16 +173,4 @@ void transform_uniform_cart_single_axis(
     ShellAxisMode mode,
     double prescale);
 
-// Transform a 2-shell (1-electron) uniform-Cartesian block [ncart(la) x ncart(lb)]
-// into the requested per-shell output modes with multiplicative `prescale`.
-// Batched 2-shell uniform-Cartesian transform over `nsets` contiguous blocks
-// of shape [nsets, ncart(la), ncart(lb)] -> [nsets, dim_a, dim_b].
-void transform_uniform_cart_pair_batch_to_modes(
-    int la, int lb,
-    ShellAxisMode mode_a, ShellAxisMode mode_b,
-    int nsets,
-    double prescale,
-    const double* src,
-    double* dst);
-
 }  // namespace libaoint::engine

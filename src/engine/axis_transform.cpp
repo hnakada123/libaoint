@@ -1257,22 +1257,4 @@ void transform_uniform_cart_single_axis(
     execute_4axis_steps(steps, prescale, src, dst);
 }
 
-void transform_uniform_cart_pair_batch_to_modes(
-    int la, int lb,
-    ShellAxisMode mode_a, ShellAxisMode mode_b,
-    int nsets,
-    double prescale,
-    const double* src,
-    double* dst)
-{
-    if (nsets <= 0) return;
-    std::array<FusedAxisStep, 4> steps{{
-        FusedAxisStep{FusedAxisStep::Kind::identity, nsets, nsets, nullptr, nullptr},
-        make_uniform_cart_axis_step(la, mode_a),
-        make_uniform_cart_axis_step(lb, mode_b),
-        FusedAxisStep{FusedAxisStep::Kind::identity, 1, 1, nullptr, nullptr},
-    }};
-    execute_4axis_steps(steps, prescale, src, dst);
-}
-
 }  // namespace libaoint::engine

@@ -298,17 +298,6 @@ inline void build_wigner_d_pinchon_hoggan(const ZyzTrig& z, int l, double* D_out
 
 }  // namespace
 
-void rotate_pure_quartet_so3(
-    const double rot[3][3],
-    const std::array<int, 4>& l_arr,
-    const std::array<ShellAxisMode, 4>& modes,
-    double prescale,
-    const double* __restrict__ rot_pure,
-    double* __restrict__ global_acc)
-{
-    rotate_pure_quartet_so3_batch(rot, l_arr, modes, 1, prescale, rot_pure, global_acc);
-}
-
 void rotate_pure_quartet_so3_batch(
     const double rot[3][3],
     const std::array<int, 4>& l_arr,

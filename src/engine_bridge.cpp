@@ -34,19 +34,20 @@ namespace {
     int l1,
     int l2)
 {
-    const char* base = "elecpot";
     int limit = max_am(deriv_order);
-    switch (oper) {
-    case engine::OneBodyOperator::overlap: base = "overlap"; break;
-    case engine::OneBodyOperator::kinetic: base = "kinetic"; break;
-    case engine::OneBodyOperator::nuclear: base = "elecpot"; break;
-    case engine::OneBodyOperator::multipole: base = "emultipole"; break;
-    case engine::OneBodyOperator::sphemultipole: base = "sphemultipole"; break;
-    case engine::OneBodyOperator::opVop:
-        base = "opVop";
-        limit = max_am(deriv_order) - 1;
-        break;
-    }
+    const char* const base = [&]() noexcept {
+        switch (oper) {
+        case engine::OneBodyOperator::overlap: return "overlap";
+        case engine::OneBodyOperator::kinetic: return "kinetic";
+        case engine::OneBodyOperator::nuclear: return "elecpot";
+        case engine::OneBodyOperator::multipole: return "emultipole";
+        case engine::OneBodyOperator::sphemultipole: return "sphemultipole";
+        case engine::OneBodyOperator::opVop:
+            limit = max_am(deriv_order) - 1;
+            return "opVop";
+        }
+        return "elecpot";
+    }();
     std::string task(base);
     if (deriv_order > 0) task += std::to_string(deriv_order);
     const int req = std::max({0, l1, l2});

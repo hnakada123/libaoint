@@ -76,17 +76,6 @@ void apply_deriv1_bound_screening_2body(
     double density_factor,
     QuartetAtomPlan& plan) noexcept;
 
-inline void apply_deriv1_bound_screening(
-    const SchwarzBounds& bounds,
-    int i, int j, int k, int l,
-    double threshold,
-    double density_factor,
-    QuartetAtomPlan& plan) noexcept
-{
-    apply_deriv1_bound_screening_2body(
-        bounds, BraKet::xx_xx, i, j, k, l, threshold, density_factor, plan);
-}
-
 void apply_deriv2_bound_screening(
     const SchwarzBounds& bounds,
     int i, int j, int k, int l,

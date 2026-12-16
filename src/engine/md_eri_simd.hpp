@@ -79,12 +79,6 @@ inline void boys_func_maybe_lr_t(
     }
 }
 
-inline void boys_func_maybe_lr(
-    double T, double rho, int max_m, double* F, const PhmdCoreParams& core)
-{
-    boys_func_maybe_lr_t<double>(T, rho, max_m, F, core);
-}
-
 inline void boys_func_maybe_lr_phmd(
     PhmdSimd T_v, PhmdSimd rho_v, int max_m, PhmdSimd* __restrict__ F_out,
     const PhmdCoreParams& core)

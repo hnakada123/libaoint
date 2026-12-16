@@ -26,7 +26,6 @@ public:
 class ShellId {
 public:
     enum class Domain : std::uint8_t {
-        none = 0,
         thread_local_reg = 1,
         context = 2,
         unit = 3,
@@ -106,12 +105,6 @@ constexpr int kMaxAngularMomentum = 6;          // up to i
 constexpr int kMaxShellL = 8;
 constexpr int kMaxShellCartesian = 45;
 
-struct AngularIndex {
-    int lx;
-    int ly;
-    int lz;
-};
-
 struct Primitive {
     double exponent = 0.0;
     double coefficient = 0.0;
@@ -126,8 +119,6 @@ struct Shell {
     const Shell* shifted_up = nullptr;
     const Shell* shifted_dn = nullptr;
 };
-
-const std::vector<AngularIndex>& cartesian_components(int l);
 
 }  // namespace md_eri
 

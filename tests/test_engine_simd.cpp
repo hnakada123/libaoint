@@ -2,7 +2,7 @@
 //
 // White-box unit tests for internal `libaoint::engine` SIMD primitives
 // (`Vec4d` / `Vec8d`, `vec4_exp` / `vec8_exp` / `fast_exp_scalar`),
-// `boys_func_vec8` / `boys_func_exact_vec8` / `boys_func_maybe_lr(_phmd)`,
+// `boys_func_vec8` / `boys_func_exact_vec8` / `boys_func_maybe_lr_{t,phmd}`,
 // `contraction_kernels` SIMD dot/scatter helpers, and `TwoBodyKernel` RSH symmetry.
 
 #include "boys_exact_simd.hpp"
@@ -135,7 +135,7 @@ void test_simd512_and_boys8()
     {
         PhmdCoreParams core_default{};
         double f_sc[kBoysMaxM + 1], f_ref[kBoysMaxM + 1];
-        boys_func_maybe_lr(40.25, 1.5, 12, f_sc, core_default);
+        boys_func_maybe_lr_t<double>(40.25, 1.5, 12, f_sc, core_default);
         boys_func_exact_scalar(40.25, 12, f_ref);
         double max_phmd_mid_rel = 0.0;
         for (int m = 0; m <= 12; ++m) {
@@ -152,7 +152,7 @@ void test_simd512_and_boys8()
             max_phmd_mid_rel,
             std::abs(lane0[0] - f_ref[12]) / std::max(1e-300, std::abs(f_ref[12])));
         expect(max_phmd_mid_rel < 1e-14,
-               "boys_func_maybe_lr(_phmd) exact midrange accuracy across [40, 72)");
+               "boys_func_maybe_lr_{t,phmd} exact midrange accuracy across [40, 72)");
 
         TwoBodyKernel k_pos{{{KernelKind::erf_coulomb, 1.3, +0.65}}};
         TwoBodyKernel k_neg{{{KernelKind::erf_coulomb, 1.3, -0.65}}};

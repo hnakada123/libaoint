@@ -4,7 +4,7 @@
 
 // 8-lane double-precision SIMD type (`Vec8d`, native AVX-512F `__m512d` or
 // dual-register `2 x Vec4d` fallback) and IEEE-accurate 8-lane SIMD math
-// primitives (`vec8_exp`, `hsum_simd_to_scalar_add`).
+// primitives (`vec8_exp`).
 // Kept independent of Boys tables and integral domain types as a pure leaf
 // SIMD header; 8-lane Boys evaluators live in `boys_exact_simd.hpp`.
 
@@ -256,55 +256,5 @@ inline Vec8d simd_exp_compensated(Vec8d hi, Vec8d lo) noexcept
 }
 inline void simd_store(double* p, Vec8d v) noexcept { v.store(p); }
 inline void simd_storeu(double* p, Vec8d v) noexcept { v.storeu(p); }
-
-inline void hsum_vec8_to_scalar_add(
-    const Vec8d* __restrict__ src,
-    int n,
-    const int* __restrict__ idx_map,
-    double* __restrict__ dst) noexcept
-{
-    int i = 0;
-    for (; i + 4 <= n; i += 4) {
-        const Vec4d sum =
-            hsum4(src[i + 0].lo() + src[i + 0].hi(),
-                  src[i + 1].lo() + src[i + 1].hi(),
-                  src[i + 2].lo() + src[i + 2].hi(),
-                  src[i + 3].lo() + src[i + 3].hi());
-        if (idx_map == nullptr) {
-            (Vec4d::loadu(dst + i) + sum).storeu(dst + i);
-        } else {
-            alignas(32) double tmp[4];
-            sum.store(tmp);
-            dst[idx_map[i + 0]] += tmp[0];
-            dst[idx_map[i + 1]] += tmp[1];
-            dst[idx_map[i + 2]] += tmp[2];
-            dst[idx_map[i + 3]] += tmp[3];
-        }
-    }
-    for (; i < n; ++i) {
-        const int idx = (idx_map == nullptr) ? i : idx_map[i];
-        dst[idx] += hsum(src[i]);
-    }
-}
-
-template <SimdReal V>
-inline void hsum_simd_to_scalar_add(
-    const V* __restrict__ src,
-    int n,
-    const int* __restrict__ idx_map,
-    double* __restrict__ dst) noexcept
-{
-    if constexpr (std::is_same_v<V, Vec8d>) {
-        hsum_vec8_to_scalar_add(src, n, idx_map, dst);
-    } else if constexpr (std::is_same_v<V, Vec4d>) {
-        hsum_vec4_to_scalar_add(src, n, idx_map, dst);
-    } else {
-        if (idx_map == nullptr) {
-            for (int i = 0; i < n; ++i) dst[i] += src[i];
-        } else {
-            for (int i = 0; i < n; ++i) dst[idx_map[i]] += src[i];
-        }
-    }
-}
 
 }  // namespace libaoint::engine

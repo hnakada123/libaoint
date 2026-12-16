@@ -107,16 +107,6 @@ inline void compute_overlap_1d_dim_t(
     }
 }
 
-template <std::size_t NCols>
-void compute_overlap_1d(
-    int imax, int jmax, double sigma,
-    double XPA, double XPB,
-    double (&s)[kMaxAngularMomentum + 1][NCols])
-{
-    compute_overlap_1d_dim_t<double, kMaxAngularMomentum + 1, NCols>(
-        imax, jmax, sigma, XPA, XPB, s);
-}
-
 struct Unused1eTable {};
 
 template <class Val, int DerivOrder, int MaxDim, std::size_t NRowsIn, std::size_t NColsIn>

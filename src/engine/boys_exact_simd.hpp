@@ -218,17 +218,4 @@ inline void eval_rsh_boys_scaled(
         op.has_full, op.full_scale, op.has_lr, op.erf_scale, op.omega2, G_out);
 }
 
-inline void eval_rsh_boys_scaled_vec4(
-    int L,
-    Vec4d rho_v,
-    Vec4d T_v,
-    Vec4d pref_v,
-    bool has_full, double full_scale,
-    bool has_lr, double erf_scale, double omega2,
-    Vec4d* __restrict__ G_out) noexcept
-{
-    eval_rsh_boys_scaled<Vec4d>(
-        L, rho_v, T_v, pref_v, has_full, full_scale, has_lr, erf_scale, omega2, G_out);
-}
-
 }  // namespace libaoint::engine

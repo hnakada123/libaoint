@@ -31,18 +31,10 @@ inline bool modes_all_pure_so3(
     return true;
 }
 
-// Rotate a 4-index rotated-frame standard solid-harmonic tensor
-// `rot_pure[(2la+1) x (2lb+1) x (2lc+1) x (2ld+1)]` into the global frame via
-// Pinchon-Hoggan real SO(3) Wigner-D matrices, applying per-axis
-// `pure_standard` / `pure_gaussian` ordering and multiplicative `prescale`.
-void rotate_pure_quartet_so3(
-    const double rot[3][3],
-    const std::array<int, 4>& l_arr,
-    const std::array<ShellAxisMode, 4>& modes,
-    double prescale,
-    const double* __restrict__ rot_pure,
-    double* __restrict__ global_acc);
-
+// Rotate `batch_count` contiguous 4-index rotated-frame standard solid-harmonic
+// tensors `rot_pure[batch_count x (2la+1) x (2lb+1) x (2lc+1) x (2ld+1)]` into
+// the global frame via Pinchon-Hoggan real SO(3) Wigner-D matrices, applying
+// per-axis `pure_standard` / `pure_gaussian` ordering and multiplicative `prescale`.
 void rotate_pure_quartet_so3_batch(
     const double rot[3][3],
     const std::array<int, 4>& l_arr,

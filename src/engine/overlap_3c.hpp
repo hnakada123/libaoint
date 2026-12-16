@@ -44,17 +44,9 @@ constexpr int overlap_3c_max_l(int deriv_order) noexcept
 std::size_t overlap_3c_set_count(int deriv_order);
 
 // Evaluates all `overlap_3c_set_count(deriv_order)` consecutive shell sets of
-// `axis_output_dim(la) * axis_output_dim(lb) * axis_output_dim(lc)` values.
-void compute_overlap_3c(
-    int deriv_order,
-    const md_eri::Shell& a,
-    const md_eri::Shell& b,
-    const md_eri::Shell& c,
-    const Overlap3cParams& params,
-    double* out);
-
-// Same as `compute_overlap_3c` when `deriv_order` and shell angular momenta /
-// primitive finiteness & positivity have already been validated by the caller.
+// `axis_output_dim(la) * axis_output_dim(lb) * axis_output_dim(lc)` values
+// when `deriv_order` and shell angular momenta / primitive finiteness &
+// positivity have already been validated by the caller.
 void compute_overlap_3c_validated(
     int deriv_order,
     const md_eri::Shell& a,

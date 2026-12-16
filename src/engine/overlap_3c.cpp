@@ -32,31 +32,6 @@ struct Overlap3cScratch {
     std::vector<double> amp_vec;
 };
 
-void validate_shell_3c(const md_eri::Shell& s, int max_l)
-{
-    if (s.l < 0 || s.l > max_l) {
-        throw std::invalid_argument(
-            "overlap_3c: shell angular momentum " + std::to_string(s.l) +
-            " is outside [0, " + std::to_string(max_l) + "]");
-    }
-    if (s.primitives.empty()) {
-        throw std::invalid_argument("overlap_3c: shell must contain at least one primitive");
-    }
-    if (!std::isfinite(s.center[0]) || !std::isfinite(s.center[1]) ||
-        !std::isfinite(s.center[2])) {
-        throw std::invalid_argument("overlap_3c: shell center coordinates must be finite");
-    }
-    for (const auto& p : s.primitives) {
-        if (!(p.exponent > 0.0) || !std::isfinite(p.exponent)) {
-            throw std::invalid_argument(
-                "overlap_3c: primitive exponents must be positive and finite");
-        }
-        if (!std::isfinite(p.coefficient)) {
-            throw std::invalid_argument("overlap_3c: primitive coefficients must be finite");
-        }
-    }
-}
-
 inline bool is_identity_xl_axis(int l, ShellAxisMode mode) noexcept
 {
     return l <= 0 ||
@@ -949,22 +924,6 @@ std::size_t overlap_3c_set_count(int deriv_order)
     default:
         throw std::invalid_argument("overlap_3c: deriv_order must be 0, 1 or 2");
     }
-}
-
-void compute_overlap_3c(
-    int deriv_order,
-    const md_eri::Shell& a,
-    const md_eri::Shell& b,
-    const md_eri::Shell& c,
-    const Overlap3cParams& params,
-    double* out)
-{
-    (void)overlap_3c_set_count(deriv_order);
-    const int max_l = overlap_3c_max_l(deriv_order);
-    validate_shell_3c(a, max_l);
-    validate_shell_3c(b, max_l);
-    validate_shell_3c(c, max_l);
-    compute_overlap_3c_validated(deriv_order, a, b, c, params, out);
 }
 
 void compute_overlap_3c_validated(

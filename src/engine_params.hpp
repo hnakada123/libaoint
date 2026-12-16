@@ -32,7 +32,6 @@ namespace libaoint::detail {
 
 bool is_1body_operator(Operator oper) noexcept;
 bool is_nuclear_family(Operator oper) noexcept;
-bool is_multipole(Operator oper) noexcept;
 unsigned int operator_components(Operator oper) noexcept;
 bool is_2body_braket(BraKet b) noexcept;
 bool is_fitting_position(BraKet braket, int pos) noexcept;

@@ -52,7 +52,6 @@ bool is_psd_two_body_kernel(
     case Operator::erfc_coulomb:
     case Operator::stg:
     case Operator::stg_x_coulomb:
-        break;
     case Operator::erfx_coulomb:
     case Operator::cgtg:
     case Operator::cgtg_x_coulomb:

@@ -64,7 +64,6 @@ using detail::build_direct_rys_axis_simd_seeded;
 using detail::cart_component;
 using detail::direct_rys_scratch;
 using detail::expand_compact_rys_representatives;
-using detail::fill_rys_rsh_roots;
 using detail::finalize_cyl_via_so3_wigner;
 using detail::get_bra_rep_plan;
 using detail::get_ket_rep_plan;

@@ -137,28 +137,6 @@ std::vector<double> build_cart2pure(int l)
 
 }  // namespace
 
-namespace md_eri {
-
-const std::vector<AngularIndex>& cartesian_components(int l)
-{
-    static const auto table = [] {
-        std::vector<std::vector<AngularIndex>> result(kMaxShellL + 1);
-        for (int am = 0; am <= kMaxShellL; ++am) {
-            for (const auto& c : cca_components(am)) {
-                result[static_cast<std::size_t>(am)].push_back({c.lx, c.ly, c.lz});
-            }
-        }
-        return result;
-    }();
-
-    if (l < 0 || l > kMaxShellL) {
-        throw std::out_of_range("angular momentum out of range");
-    }
-    return table[static_cast<std::size_t>(l)];
-}
-
-}  // namespace md_eri
-
 const double* cartesian_component_corrections(int l)
 {
     static const auto table = [] {

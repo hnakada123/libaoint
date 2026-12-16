@@ -146,7 +146,7 @@ inline bool rotation_is_identity(const double rot[3][3]) noexcept
 
 // Per-component normalization factor N(lx,ly,lz) / N(l,0,0) =
 // sqrt((2l-1)!! / ((2lx-1)!! (2ly-1)!! (2lz-1)!!)), indexed by
-// `md_eri::cartesian_components(l)`.
+// `cca_components(l)`.
 const double* cartesian_component_corrections(int l);
 
 // Row-major (2l+1) x ncart(l) Cartesian -> real solid harmonic matrix in
