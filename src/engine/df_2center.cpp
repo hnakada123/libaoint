@@ -210,6 +210,10 @@ void compute_df_2center_blocks(
         if (blocks[b].dt < 0 || blocks[b].du < 0 || blocks[b].dv < 0) {
             throw std::invalid_argument("libaoint: negative 2-center Hermite derivative shift");
         }
+        if (blocks[b].dt > kMaxDfL || blocks[b].du > kMaxDfL || blocks[b].dv > kMaxDfL) {
+            throw am_limit_exceeded(
+                "libaoint: 2-center ERI total Hermite order out of supported range");
+        }
         max_shift = std::max(max_shift, blocks[b].dt + blocks[b].du + blocks[b].dv);
     }
     const int L = P.l + Q.l + max_shift;
@@ -236,9 +240,13 @@ void compute_df_2center_blocks(
             blk.dst[0] = 0.0;
             return;
         }
+        const double exp_sum = pa.exponent + qb.exponent;
+        if (!std::isfinite(exp_sum)) {
+            throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+        }
         const double invP = (P.single_prim_inv_exp > 0.0) ? P.single_prim_inv_exp : (1.0 / pa.exponent);
         const double invQ = (Q.single_prim_inv_exp > 0.0) ? Q.single_prim_inv_exp : (1.0 / qb.exponent);
-        const double inv_ze = 1.0 / (pa.exponent + qb.exponent);
+        const double inv_ze = 1.0 / exp_sum;
         const double rho = (pa.exponent * qb.exponent) * inv_ze;
         const double dx = P.center[0] - Q.center[0];
         const double dy = P.center[1] - Q.center[1];
@@ -286,6 +294,14 @@ void compute_df_2center_blocks(
         zero_all_blocks();
         return;
     }
+    {
+        double max_p_exp = 0.0, max_q_exp = 0.0;
+        for (int ip = 0; ip < nP; ++ip) max_p_exp = std::max(max_p_exp, p_list[ip].exp);
+        for (int iq = 0; iq < nQ; ++iq) max_q_exp = std::max(max_q_exp, q_list[iq].exp);
+        if (!std::isfinite(max_p_exp + max_q_exp)) {
+            throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+        }
+    }
 
     const double PQ[3] = {
         P.center[0] - Q.center[0],
@@ -300,7 +316,6 @@ void compute_df_2center_blocks(
     const int num_sp_Q = shQ.num_sp;
     const int num_sp_pairs = num_sp_P * num_sp_Q;
     const bool single_sp = (num_sp_pairs == 1);
-    const int nPairs = nP * nQ;
 
     // Lazy scratch lookup: common single-SP L <= 15 calls never touch EngineScratch.
     Df2cMultiSpScratch* mscr_ptr = nullptr;
@@ -326,7 +341,7 @@ void compute_df_2center_blocks(
     }
     const double* R_contracted = nullptr;
 
-    if (nPairs == 1) {
+    if (nP == 1 && nQ == 1) {
         const auto& pp = p_list[0];
         const auto& pq = q_list[0];
         const double inv_ze = 1.0 / (pp.exp + pq.exp);

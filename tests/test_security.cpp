@@ -8,6 +8,7 @@
 #include <libaoint.hpp>
 #include <libaoint/compat/libint2/cgshell_ordering.h>
 #include <libaoint/compat/libint2/cgshellinfo.h>
+#include <libaoint/compat/libint2/math.h>
 #include <libaoint/compat/libint2/shgshell_ordering.h>
 #include <libaoint/solidharmonics.h>
 #include <libaoint/tensor.h>
@@ -22,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -30,6 +32,7 @@
 #include <utility>
 #include <vector>
 #if !defined(_WIN32)
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -869,6 +872,470 @@ void test_header_compat_and_moved_from_pimpl()
            "read_dotxyz sanitizes unknown symbol and gaussian_nuclear_exponent_from_rms_radius rejects Inf/underflow");
 }
 
+void test_batch_audit_remediations()
+{
+    std::printf("== #13 Full-audit remediations (H-01..H-05, M-01..M-05, L-01..L-04) ==\n");
+    using namespace libaoint;
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    // [H-01]: Interleaved TwoBodyCore scratch usage (4-lane phmd4 fallback <-> scalar nmax > 37)
+    {
+        Shell s_i4({0.4, 0.8, 1.5, 2.5}, {{6, true, {0.25, 0.25, 0.25, 0.25}}}, {{0.0, 0.0, 0.0}});
+        Shell s_i1({0.7}, {{6, true, {1.0}}}, {{0.1, -0.2, 0.6}});
+        Shell s_s4({0.3, 0.6, 1.2, 2.4}, {{0, false, {0.25, 0.25, 0.25, 0.25}}}, {{0.0, 0.0, 0.0}});
+        ContractedGaussianGeminal gem_40{{0.5, 1.0}};
+        // Note: L_tot up to 6+6+6+6+2 = 26 exercises nmax >= 24 fallback in phmd4;
+        // high-AM Yukawa + geminal exercises TwoBodyCoreScratch across both vector members.
+        Engine e_yuk_d0(Operator::stg_x_coulomb, 4, 6, 0, 0.0, 1.1);
+        Engine e_cgtg_d2(Operator::cgtg_x_coulomb, 4, 4, 2, 0.0, gem_40);
+        Shell s_g4({0.4, 0.8, 1.5, 2.5}, {{4, true, {0.25, 0.25, 0.25, 0.25}}}, {{0.0, 0.2, 0.0}});
+        e_yuk_d0.compute(s_s4, s_s4, s_s4, s_s4);
+        const double v_first = e_yuk_d0.results()[0][0];
+        e_yuk_d0.compute(s_i4, s_i1, s_i4, s_i1);
+        e_cgtg_d2.compute(s_g4, s_g4, s_g4, s_g4);
+        e_yuk_d0.compute(s_s4, s_s4, s_s4, s_s4);
+        const double v_second = e_yuk_d0.results()[0][0];
+        expect(std::isfinite(v_first) && v_first == v_second &&
+                   std::isfinite(e_cgtg_d2.results()[0][0]),
+               "[H-01] Interleaved TwoBodyCore scratch paths preserve state without type confusion");
+    }
+
+    // [H-02]: ThreeCenterOverlapEngine dynamic SoA spill (>64 prims) & exponent-sum overflow rejection
+    {
+        svector<double> exps70(70, 0.75);
+        svector<double> coefs70(70, 1.0 / 70.0);
+        for (std::size_t k = 0; k < 70; ++k) exps70[k] = 0.25 + 0.05 * static_cast<double>(k);
+        Shell sh70_a(exps70, {{1, false, coefs70}}, {{0.0, 0.0, 0.0}});
+        Shell sh70_b(exps70, {{1, false, coefs70}}, {{0.2, -0.1, 0.3}});
+        Shell sh70_c(exps70, {{1, false, coefs70}}, {{-0.1, 0.4, 0.2}});
+        ThreeCenterOverlapEngine ov3(1, 1);
+        const auto& r70 = ov3.compute(sh70_a, sh70_b, sh70_c);
+        bool all_fin = (r70.size() == 9 && r70[0] != nullptr);
+        for (int s = 0; all_fin && s < 9; ++s) {
+            for (int idx = 0; all_fin && idx < 27; ++idx) {
+                all_fin = std::isfinite(r70[static_cast<std::size_t>(s)][idx]);
+            }
+        }
+        // Translational invariance across all 27 p-p-p components verifies all 13 SoA columns
+        for (int ax = 0; all_fin && ax < 3; ++ax) {
+            for (int idx = 0; all_fin && idx < 27; ++idx) {
+                const double ti = r70[static_cast<std::size_t>(ax)][idx] +
+                                  r70[static_cast<std::size_t>(3 + ax)][idx] +
+                                  r70[static_cast<std::size_t>(6 + ax)][idx];
+                if (std::abs(ti) > 1e-13) all_fin = false;
+            }
+        }
+        // Second call with smaller spill (5^3 = 125 > 64) reuses existing scratch capacity safely
+        svector<double> exps5{0.4, 0.7, 1.1, 1.8, 2.9};
+        svector<double> coefs5{0.2, 0.2, 0.2, 0.2, 0.2};
+        Shell sh5_a(exps5, {{1, false, coefs5}}, {{0.0, 0.0, 0.0}});
+        Shell sh5_b(exps5, {{1, false, coefs5}}, {{0.2, -0.1, 0.3}});
+        Shell sh5_c(exps5, {{1, false, coefs5}}, {{-0.1, 0.4, 0.2}});
+        const auto& r5 = ov3.compute(sh5_a, sh5_b, sh5_c);
+        for (int ax = 0; all_fin && ax < 3; ++ax) {
+            for (int idx = 0; all_fin && idx < 27; ++idx) {
+                const double ti = r5[static_cast<std::size_t>(ax)][idx] +
+                                  r5[static_cast<std::size_t>(3 + ax)][idx] +
+                                  r5[static_cast<std::size_t>(6 + ax)][idx];
+                if (std::abs(ti) > 1e-13) all_fin = false;
+            }
+        }
+
+        Shell huge_s({1.0e308}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}, false);
+        Shell huge_s_sep({1.0e308}, {{0, false, {1.0}}}, {{0.0, 0.0, 1.0}}, false);
+        Shell normal_s({1.0}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.5}});
+        expect(all_fin &&
+                   throws<std::invalid_argument>([&] { (void)ov3.compute(huge_s, huge_s, normal_s); }) &&
+                   throws<std::invalid_argument>([&] { (void)ov3.compute(huge_s, huge_s_sep, huge_s); }),
+               "[H-02] ThreeCenterOverlapEngine dynamic SoA growth works and overflowing exponent sum throws");
+    }
+
+    // [H-03]: BasisContext rejects atom index >= INT_MAX / 3
+    {
+        Shell s0({1.0}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}});
+        const int bad_atom = std::numeric_limits<int>::max() / 3;
+        expect(throws<std::overflow_error>([&] {
+                   BasisContext ctx(std::vector<Shell>{s0}, std::vector<int>{bad_atom});
+                   (void)ctx;
+               }) &&
+                   throws<std::overflow_error>([&] {
+                       BasisContext ctx(std::vector<Shell>{s0},
+                                        std::vector<long>{static_cast<long>(bad_atom)});
+                       (void)ctx;
+                   }),
+               "[H-03] BasisContext rejects sparse atom index >= INT_MAX / 3");
+    }
+
+    // [H-04] & [M-01]: No std::terminate() across general MD, (ss|ss) deriv1/2, 2c/3c DF, and Rys sort
+    {
+        Shell huge_s({1.0e308}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}, false);
+        Shell huge_s2({1.0e308}, {{0, false, {1.0}}}, {{0.0, 0.0, 1.0}}, false);
+        Shell huge_g2({1.0e308, 0.9e308}, {{4, false, {1.0, 1.0}}}, {{0.0, 0.0, 0.0}}, false);
+
+        Engine e_yuk_g(Operator::stg_x_coulomb, 2, 4, 0, 1e-12, 1.0);
+        Engine e_yuk_d1(Operator::stg_x_coulomb, 2, 4, 1, 1e-12, 1.0);
+        Engine e_yuk_d2(Operator::stg_x_coulomb, 2, 4, 2, 1e-12, 1.0);
+        Engine e_yuk_3c(Operator::stg_x_coulomb, 2, 0, 0, 0.0, 1.0, BraKet::xs_xx);
+        Engine e_yuk_2c(Operator::stg_x_coulomb, 2, 0, 0, 0.0, 1.0, BraKet::xs_xs);
+        Engine e_rys_d1(Operator::coulomb, 2, 4, 1, 1e-12);
+
+        expect(throws<std::invalid_argument>([&] {
+                   e_yuk_g.compute(huge_g2, huge_s, huge_g2, huge_s);
+               }) &&
+                   throws<std::invalid_argument>([&] {
+                       e_yuk_d1.compute(huge_s, huge_s, huge_s, huge_s);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       e_yuk_d2.compute(huge_s, huge_s, huge_s, huge_s);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       e_yuk_3c.compute(huge_s, huge_s, huge_s);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       e_yuk_2c.compute(huge_s, huge_s);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       e_rys_d1.compute(huge_g2, huge_g2, huge_s, huge_s);
+                   }),
+               "[H-04/M-01] Overflowing exponents unwind cleanly via invalid_argument across MD, ss-deriv, DF, and Rys");
+    }
+
+    // [H-05]: max_shell_nprim = 16384 enforced across Shell, .g94, from_flat, and mutated Shell
+    {
+        const std::size_t over_np = max_shell_nprim + 1u;
+        svector<double> big_a(over_np, 1.0);
+        svector<double> big_c(over_np, 1.0);
+        Shell valid_s({1.0}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}});
+        Shell mut_big = valid_s;
+        mut_big.alpha.assign(over_np, 1.0);
+        mut_big.contr[0].coeff.assign(over_np, 1.0);
+
+        const int am_flat = 0, pure_flat = 0;
+        const double orig_flat[3] = {0.0, 0.0, 0.0};
+        std::istringstream over_g94(
+            "****\nH 0\nS " + std::to_string(over_np) + " 1.00\n****\n");
+
+        Engine e1_ov(Operator::overlap, 1, 0);
+        Engine e2_co(Operator::coulomb, 1, 0);
+        expect(throws<std::invalid_argument>([&] {
+                   Shell sh(big_a, {{0, false, big_c}}, {{0.0, 0.0, 0.0}}, true);
+                   (void)sh;
+               }) &&
+                   throws<std::invalid_argument>([&] {
+                       Shell sh(big_a, {{0, false, big_c}}, {{0.0, 0.0, 0.0}}, false);
+                       (void)sh;
+                   }) &&
+                   throws<std::logic_error>([&] {
+                       (void)BasisSet::read_g94_basis_stream(over_g94);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       (void)BasisContext::from_flat(
+                           1, &am_flat, &pure_flat, &over_np,
+                           big_a.data(), big_c.data(), orig_flat, true, true, nullptr);
+                   }) &&
+                   throws<std::invalid_argument>([&] { e1_ov.compute(mut_big, valid_s); }) &&
+                   throws<std::invalid_argument>([&] {
+                       e2_co.compute(mut_big, valid_s, valid_s, valid_s);
+                   }),
+               "[H-05] max_shell_nprim cap enforced across Shell, g94 parser, BasisContext::from_flat, and Engine");
+    }
+
+    // [M-02]: ThreeCenterOverlapEngine & GridPotentialEngine reject l > max_l before allocating storage
+    {
+        Shell s_l32({1.0}, {{32, false, {1.0}}}, {{0.0, 0.0, 0.0}});
+        const std::array<double, 3> pt{{0.0, 0.0, 0.0}};
+        ThreeCenterOverlapEngine ov3_lim(1, 2);
+        GridPotentialEngine gpe_lim(1, 2);
+        expect(throws<lmax_exceeded>([&] { (void)ov3_lim.compute(s_l32, s_l32, s_l32); }) &&
+                   throws<lmax_exceeded>([&] { (void)gpe_lim.compute(s_l32, s_l32, &pt, 1000); }),
+               "[M-02] ThreeCenterOverlapEngine and GridPotentialEngine validate shells/lmax before buffer resize");
+    }
+
+    // [M-03], [M-04], [M-05]: Schwarz deriv/atom validation, NaN cutoffs/norms, buffer aliasing & in-place SHG
+    {
+        Shell sh_a({1.1}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}});
+        Shell sh_b({0.9}, {{1, false, {1.0}}}, {{0.0, 0.0, 1.4}});
+        BasisContext ctx_01(std::vector<Shell>{sh_a, sh_b}, std::vector<int>{0, 1});
+        BasisContext ctx_10(std::vector<Shell>{sh_a, sh_b}, std::vector<int>{1, 0});
+        SchwarzBounds sb_d0(ctx_01, Operator::coulomb, 0);
+        SchwarzBounds sb_d1(ctx_01, Operator::coulomb, 1);
+        SchwarzBounds sb_d1_10(ctx_10, Operator::coulomb, 1);
+        SchwarzBounds sb_df_d0(ctx_01, ctx_01, Operator::coulomb, 0);
+
+        Evaluator ev_d0(ctx_01, Operator::coulomb, 0);
+        Evaluator ev_d1(ctx_01, Operator::coulomb, 1);
+        Evaluator ev_d2(ctx_01, Operator::coulomb, 2);
+        Evaluator ev_3c_d1(ctx_01, ctx_01, Operator::coulomb, 1, 0.0,
+                           default_parameters{}, BraKet::xs_xx);
+        Evaluator ev_mis_d1(ctx_01, ctx_10, Operator::coulomb, 1);
+        Workspace ws;
+
+        expect(throws<std::invalid_argument>([&] { ev_d1.set_schwarz_bounds(&sb_d0); }) &&
+                   throws<std::invalid_argument>([&] { ev_d2.set_schwarz_bounds(&sb_d1); }) &&
+                   throws<std::invalid_argument>([&] { ev_3c_d1.set_schwarz_bounds(&sb_df_d0); }) &&
+                   throws<std::invalid_argument>([&] { ev_d1.set_schwarz_bounds(&sb_d1_10); }) &&
+                   throws<std::invalid_argument>([&] {
+                       (void)ev_d0.plan_deriv1_atoms(0, 1, 0, 1, 0x7u, &sb_d0, 1e-8, 1.0);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       (void)ev_d1.plan_deriv2_atoms(0, 1, 0, 1, &sb_d1, 1e-8, 1.0);
+                   }),
+               "[M-03] Evaluator rejects SchwarzBounds with insufficient derivative order or mismatched shell2atom");
+
+        std::vector<double> D(16, 0.1), J(16, 0.0), K(16, 0.0), grad(6, 0.0), hess(36, 0.0);
+        expect(throws<std::logic_error>([&] {
+                   contract_2body_deriv1(ev_mis_d1, D.data(), grad.data(), ws);
+               }),
+               "[M-03] contract_2body_deriv1 rejects mismatched bra/ket shell2atom");
+
+        // [M-04]: NaN / -Inf cutoffs & non-finite D / ShellBlockNorms & huge prescale d2 & param==0 kernels
+        double qbuf[81]{};
+        expect(throws<std::invalid_argument>([&] {
+                   contract_fock(ev_d0, D.data(), J.data(), K.data(), ws, nan);
+               }) &&
+                   throws<std::invalid_argument>([&] {
+                       contract_fock(ev_d0, D.data(), J.data(), K.data(), ws, -inf);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       contract_2body_deriv1(ev_d1, D.data(), grad.data(), ws, 1.0, 0.5, nan);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       contract_2body_deriv2(ev_d2, D.data(), hess.data(), ws, 1.0, 0.5, nan);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       (void)ev_d0.compute2(0, 0, 0, 0, qbuf, ws, nan);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       (void)sb_d0.significant_pairs_d0(nan);
+                   }),
+               "[M-04] Contraction drivers, Evaluator, and SchwarzBounds reject NaN/-Inf cutoffs");
+
+        std::vector<double> D_nan = D;
+        D_nan[0] = nan;
+        std::vector<double> D_huge(16, 1.0e308);
+        ShellBlockNorms bad_dn = compute_shell_block_norms(ctx_01, D.data());
+        bad_dn.pair_l1[0] = nan;
+        expect(throws<std::invalid_argument>([&] {
+                   (void)compute_shell_block_norms(ctx_01, D_nan.data());
+               }) &&
+                   throws<std::overflow_error>([&] {
+                       (void)compute_shell_block_norms(ctx_01, D_huge.data());
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       contract_fock(ev_d0, D.data(), J.data(), K.data(), ws, 1e-10, &bad_dn);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       Deriv1Screener scr(sb_d1, 1e-10, bad_dn);
+                       (void)scr;
+                   }),
+               "[M-04] compute_shell_block_norms and screeners reject non-finite/overflowing D and ShellBlockNorms");
+
+        SchwarzBounds sb_d2(ctx_01, Operator::coulomb, 2);
+        Evaluator ev_d2_huge(ctx_01, Operator::coulomb, 2);
+        ev_d2_huge.set_schwarz_bounds(&sb_d2);
+        ev_d2_huge.prescale_by(1.0e308);
+        std::vector<double> D_tiny(16, 1.0e-300);
+        contract_2body_deriv2(ev_d2_huge, D_tiny.data(), hess.data(), ws, 1.0, 0.5, 1e-10);
+        expect(std::isfinite(hess[0]),
+               "[M-04] contract_2body_deriv2 handles 16*abs(prescale) overflow without crashing");
+
+        ContractedGaussianGeminal zero_exp_gem{{0.0, 1.0}};
+        Engine e_cgtg0(Operator::cgtg, 1, 1, 0, 0.0, zero_exp_gem);
+        Engine e_cgtgc0(Operator::cgtg_x_coulomb, 1, 1, 0, 0.0, zero_exp_gem);
+        Engine e_erftiny(Operator::erf_coulomb, 1, 1, 0, 0.0, 1.0e-200);
+        GaussianCharges subnorm_chg{{1.0, {{0.0, 0.0, 0.2}}, 1.0e-315}};
+        Engine e_gnuc(Operator::nuclear, 1, 1, 0, 0.0, subnorm_chg);
+        e_cgtg0.compute(sh_b, sh_a, sh_b, sh_a);
+        e_cgtgc0.compute(sh_b, sh_a, sh_b, sh_a);
+        e_erftiny.compute(sh_b, sh_a, sh_b, sh_a);
+        e_gnuc.compute(sh_a, sh_b);
+        expect(std::isfinite(e_cgtg0.results()[0][0]) &&
+                   std::isfinite(e_cgtgc0.results()[0][0]) &&
+                   e_erftiny.results()[0][0] == 0.0 &&
+                   std::isfinite(e_gnuc.results()[0][0]),
+               "[M-04] Geminal gamma=0, erf omega^2 underflow, and subnormal nuclear zeta avoid 0*Inf NaN");
+
+        // [M-05]: Caller buffer aliasing in contractions, derivative evaluators, and in-place solidharmonics
+        const double d0_orig = D[0];
+        expect(throws<std::invalid_argument>([&] {
+                   contract_fock(ev_d0, D.data(), D.data(), K.data(), ws);
+               }) &&
+                   D[0] == d0_orig &&
+                   throws<std::invalid_argument>([&] {
+                       contract_fock(ev_d0, D.data(), J.data(), J.data(), ws);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       contract_fock(ev_d0, D.data(), D.data() + 1, nullptr, ws);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       contract_2body_deriv1(ev_d1, D.data(), D.data(), ws);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       contract_2body_deriv2(ev_d2, D.data(), D.data(), ws);
+                   }),
+               "[M-05] Contraction drivers reject overlapping D/J/K/grad/hess buffers without clobbering D");
+
+        std::array<double, 16> shared_blk{};
+        std::array<double*, 12> alias_d1_masked{};
+        alias_d1_masked[0] = shared_blk.data();
+        alias_d1_masked[3] = shared_blk.data();
+        const QuartetAtomPlan pl1 = ev_d1.plan_deriv1_atoms(0, 1, 0, 1);
+        const int act_g1 = (pl1.skipped_group == 0) ? 1 : 0;
+        std::array<double*, 12> alias_d1_atoms{};
+        alias_d1_atoms[static_cast<std::size_t>(3 * act_g1 + 0)] = shared_blk.data();
+        alias_d1_atoms[static_cast<std::size_t>(3 * act_g1 + 1)] = shared_blk.data();
+
+        std::array<double*, 144> alias_d2_masked{};
+        alias_d2_masked[0] = shared_blk.data();
+        alias_d2_masked[1] = shared_blk.data();
+        const QuartetAtomHessianPlan pl2 = ev_d2.plan_deriv2_atoms(0, 1, 0, 1);
+        const int act_c2 = 3 * ((pl2.skipped_group == 0) ? 1 : 0);
+        std::array<double*, 144> alias_d2_atoms{};
+        alias_d2_atoms[static_cast<std::size_t>(act_c2 * 12 + act_c2)] = shared_blk.data();
+        alias_d2_atoms[static_cast<std::size_t>(act_c2 * 12 + act_c2 + 1)] = shared_blk.data();
+
+        expect(throws<std::invalid_argument>([&] {
+                   (void)ev_d1.compute_deriv1_masked(0, 1, 0, 1, 0x3u, alias_d1_masked, ws);
+               }) &&
+                   throws<std::invalid_argument>([&] {
+                       (void)ev_d1.compute_deriv1_atoms(0, 1, 0, 1, pl1, alias_d1_atoms.data(), ws);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       (void)ev_d2.compute_deriv2_masked(0, 1, 0, 1, 0x3u, alias_d2_masked, ws);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       (void)ev_d2.compute_deriv2_atoms(0, 1, 0, 1, pl2, alias_d2_atoms, ws);
+                   }),
+               "[M-05] Evaluator masked and atom-grouped derivative methods reject aliased output buffers");
+
+        // In-place & partially overlapping solidharmonics transforms
+        std::vector<double> cart_in(2 * 6 * 3);
+        for (std::size_t idx = 0; idx < cart_in.size(); ++idx) {
+            cart_in[idx] = 0.1 * static_cast<double>(idx + 1);
+        }
+        std::vector<double> shg_ref(2 * 5 * 3, 0.0);
+        solidharmonics::transform_inner(2, 2, 3, cart_in.data(), shg_ref.data());
+
+        std::vector<double> shg_inplace = cart_in;
+        solidharmonics::transform_inner(2, 2, 3, shg_inplace.data(), shg_inplace.data());
+
+        std::vector<double> shg_shift(cart_in.size() + 4, 0.0);
+        std::copy(cart_in.begin(), cart_in.end(), shg_shift.begin());
+        solidharmonics::transform_inner(2, 2, 3, shg_shift.data(), shg_shift.data() + 1);
+
+        bool shg_ok = true;
+        for (std::size_t idx = 0; idx < shg_ref.size(); ++idx) {
+            if (std::abs(shg_inplace[idx] - shg_ref[idx]) > 1e-15 ||
+                std::abs(shg_shift[idx + 1] - shg_ref[idx]) > 1e-15) {
+                shg_ok = false;
+            }
+        }
+        expect(shg_ok &&
+                   throws<std::invalid_argument>([] {
+                       double tmp = 0.0;
+                       solidharmonics::transform_first<double>(2, 1, nullptr, &tmp);
+                   }),
+               "[M-05] solidharmonics supports exact in-place and partially overlapping buffers and rejects nullptr");
+    }
+
+    // [L-01]..[L-04]: FIFO rejection, data_path sanitization, 0-prim shells, enum/compat/math/verbose guards
+    {
+        TempDirGuard tmp("libaoint_test_security_fifo");
+#if !defined(_WIN32)
+        const auto fifo_path = tmp.dir / "hang.g94";
+        if (::mkfifo(fifo_path.c_str(), 0600) == 0) {
+            expect(throws<std::ios_base::failure>([&] {
+                       (void)BasisSet::read_g94_basis_library(fifo_path.string(), false, true);
+                   }) &&
+                       BasisSet::read_g94_basis_library(fifo_path.string(), false, false).size() == 119,
+                   "[L-01] read_g94_basis_library rejects FIFO special file without blocking");
+        }
+#endif
+        {
+            EnvGuard g1("LIBAOINT_DATA_PATH");
+            EnvGuard g2("LIBINT_DATA_PATH");
+            const std::string secret_dir = (tmp.dir / "SECRET_BASIS_DIR_TOKEN_42").string();
+            set_env("LIBAOINT_DATA_PATH", secret_dir);
+            set_env("LIBINT_DATA_PATH", "");
+            bool dp_sanitized = false;
+            try {
+                (void)BasisSet::data_path();
+            } catch (const std::system_error& ex) {
+                dp_sanitized =
+                    std::string(ex.what()).find("SECRET_BASIS_DIR_TOKEN_42") == std::string::npos;
+            }
+            expect(dp_sanitized, "[L-01] BasisSet::data_path error message does not echo raw filesystem path");
+        }
+
+        Shell valid_s({1.0}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}});
+        Shell empty_prim = valid_s;
+        empty_prim.alpha.clear();
+        empty_prim.contr[0].coeff.clear();
+        empty_prim.max_ln_coeff.clear();
+
+        Engine e1_ov(Operator::overlap, 1, 0);
+        Engine e2_co(Operator::coulomb, 1, 0);
+        GridPotentialEngine gpe(1, 0);
+        ThreeCenterOverlapEngine ov3(1, 0);
+        const std::array<double, 3> pt{{0.0, 0.0, 0.0}};
+        double out1 = 0.0;
+        expect(throws<std::invalid_argument>([&] { e1_ov.compute(empty_prim, valid_s); }) &&
+                   throws<std::invalid_argument>([&] {
+                       e2_co.compute(empty_prim, valid_s, valid_s, valid_s);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       gpe.compute(empty_prim, valid_s, &pt, 1, &out1);
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       ov3.compute(empty_prim, valid_s, valid_s, &out1);
+                   }),
+               "[L-02] Zero-primitive non-unit shells are rejected consistently across all engines");
+
+        Shell bad_cn = valid_s;
+        bad_cn.contr[0].l = -1;
+        Shell zero_cn = valid_s;
+        zero_cn.alpha[0] = 0.0;
+        const auto bad_norm = static_cast<CartesianShellNormalization>(99);
+        const auto bad_scr = static_cast<ScreeningMethod>(0x9999);
+        BasisContext ctx1(std::vector<Shell>{valid_s});
+        Evaluator ev1(ctx1, Operator::coulomb, 0);
+        expect(throws<std::invalid_argument>([&] { (void)bad_cn.coeff_normalized(0, 0); }) &&
+                   throws<std::invalid_argument>([&] { (void)zero_cn.coeff_normalized(0, 0); }) &&
+                   throws<std::invalid_argument>([&] { gpe.prescale_by(nan); }) &&
+                   throws<std::invalid_argument>([&] { ov3.prescale_by(inf); }) &&
+                   throws<std::invalid_argument>([&] { e1_ov.set(bad_norm); }) &&
+                   throws<std::invalid_argument>([&] { gpe.set(bad_norm); }) &&
+                   throws<std::invalid_argument>([&] { ov3.set(bad_norm); }) &&
+                   throws<std::invalid_argument>([&] { e2_co.set(bad_scr); }) &&
+                   throws<std::invalid_argument>([&] { ev1.set(bad_scr); }) &&
+                   throws<std::invalid_argument>([&] { default_screening_method(bad_scr); }) &&
+                   throws<std::invalid_argument>([&] {
+                       ShellPair sp(valid_s, valid_s, nan);
+                       (void)sp;
+                   }),
+               "[L-02] coeff_normalized, extension prescale_by, enum setters, and ShellPair validate inputs");
+
+        int ci = 0, cj = 0, ck = 0;
+        using MoldenInfo = libint2::CGShellInfo<
+            libint2::CGShellOrderingData<libint2::CGShellOrdering_MOLDEN, 4>>;
+        const float bc40_20 = libint2::math::bc_real<float>(40, 20);
+        expect(libint2::INT_NCART(-3) == 0 &&
+                   throws<std::out_of_range>([&] {
+                       MoldenInfo::cartindex_to_ijk((std::uint64_t(1) << 32) + 1u, 0, ci, cj, ck);
+                   }) &&
+                   throws<std::out_of_range>([] { (void)libint2::math::fac_int(-1); }) &&
+                   throws<std::out_of_range>([] { (void)libint2::math::bc_int(5, -1); }) &&
+                   std::isfinite(bc40_20) && bc40_20 > 1.0e11f &&
+                   throws<std::overflow_error>([] {
+                       (void)num_geometrical_derivatives(
+                           std::numeric_limits<std::size_t>::max(), 2);
+                   }),
+               "[L-04] Compat INT_NCART, CGShellInfo 64-bit bounds, libint2::math, and num_geometrical_derivatives guards");
+    }
+}
+
 }  // namespace
 
 int main()
@@ -886,7 +1353,10 @@ int main()
     test_rsh_omega_overflow_and_df_boys();
     test_shell_am_and_renorm_guards();
     test_header_compat_and_moved_from_pimpl();
+    test_batch_audit_remediations();
     libaoint::finalize();
+    expect(&libaoint::verbose_stream() == &std::clog,
+           "[L-04] verbose_stream() returns std::clog when finalized");
     std::printf("%s\n", g_failed == 0 ? "ALL PASSED" : "FAILURES");
     return g_failed == 0 ? 0 : 1;
 }

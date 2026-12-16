@@ -19,6 +19,10 @@
 #include <tuple>
 #include <utility>
 
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
+
 struct libaoint_shell {
     libaoint::Shell impl;
 };
@@ -323,3 +327,7 @@ int c_set_geminal(
 }
 
 }  // namespace libaoint::c_api_detail
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif

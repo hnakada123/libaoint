@@ -616,7 +616,7 @@ inline int rys_config_total_roots(
             break;
         case KernelKind::erf_coulomb:
             if (std::isnan(term.param)) return -1;
-            if (term.param != 0.0) total += nroots;
+            if (term.param * term.param > 0.0) total += nroots;
             break;
         case KernelKind::gaussian:
             if (!(term.param >= 0.0) || !std::isfinite(term.param)) return -1;
@@ -660,8 +660,8 @@ inline int fill_rys_op_roots(
             break;
         }
         case KernelKind::erf_coulomb: {
-            if (term.param == 0.0) break;
             const double w2 = term.param * term.param;
+            if (!(w2 > 0.0)) break;
             const double sign = (term.param < 0.0) ? -c : c;
             if (!std::isfinite(w2)) {
                 rys::roots_weights(nroots, T, t2_out + total, prefW_out + total);
@@ -681,6 +681,12 @@ inline int fill_rys_op_roots(
             break;
         }
         case KernelKind::gaussian: {
+            if (term.param == 0.0) {
+                t2_out[total] = 0.0;
+                prefW_out[total] = base_pref * (c * kHalfSqrtPi / std::sqrt(rho));
+                total += 1;
+                break;
+            }
             const double sum = rho + term.param;
             const double inv_sum = 1.0 / sum;
             const double x = term.param * inv_sum;
@@ -698,6 +704,13 @@ inline int fill_rys_op_roots(
             break;
         }
         case KernelKind::gaussian_coulomb: {
+            if (term.param == 0.0) {
+                rys::roots_weights(nroots, T, t2_out + total, prefW_out + total);
+                const double gp = base_pref * c;
+                for (int r = 0; r < nroots; ++r) prefW_out[total + r] *= gp;
+                total += nroots;
+                break;
+            }
             const double sum = rho + term.param;
             const double inv_sum = 1.0 / sum;
             const double x = term.param * inv_sum;

@@ -101,6 +101,10 @@ void validate_public_shell(
         throw std::invalid_argument(
             std::string(caller) + ": shell has zero primitives");
     }
+    if (s.alpha.size() > max_shell_nprim) {
+        throw std::invalid_argument(
+            std::string(caller) + ": shell primitive count exceeds max_shell_nprim");
+    }
     if (c.coeff.size() != s.alpha.size()) {
         throw std::invalid_argument(
             std::string(caller) + ": number of coefficients != number of exponents");

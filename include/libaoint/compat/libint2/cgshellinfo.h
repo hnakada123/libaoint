@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <tuple>
@@ -181,16 +182,18 @@ struct CGShellInfo {
                 throw std::out_of_range("libint2::CGShellInfo::cartindex_to_ijk: negative xyz");
             }
         }
-        const auto uam = static_cast<unsigned int>(am);
-        if (uam > OrderingData::max_am) {
+        const auto uam_wide = static_cast<std::uintmax_t>(am);
+        if (uam_wide > static_cast<std::uintmax_t>(OrderingData::max_am)) {
             throw std::out_of_range("libint2::CGShellInfo::cartindex_to_ijk: am out of range");
         }
-        const auto uxyz = static_cast<std::size_t>(xyz);
+        const auto uam = static_cast<unsigned int>(uam_wide);
         const std::size_t ncart =
             (static_cast<std::size_t>(uam) + 1u) * (static_cast<std::size_t>(uam) + 2u) / 2u;
-        if (uxyz >= ncart) {
+        const auto uxyz_wide = static_cast<std::uintmax_t>(xyz);
+        if (uxyz_wide >= static_cast<std::uintmax_t>(ncart)) {
             throw std::out_of_range("libint2::CGShellInfo::cartindex_to_ijk: xyz out of range");
         }
+        const auto uxyz = static_cast<std::size_t>(uxyz_wide);
         const typename OrderingData::Triple& t = data().cartindex_to_ijk[uam][uxyz];
         i = t.i;
         j = t.j;

@@ -7,8 +7,8 @@
 
 #define LIBAOINT_MAJOR_VERSION 1
 #define LIBAOINT_MINOR_VERSION 0
-#define LIBAOINT_MICRO_VERSION 0
-#define LIBAOINT_VERSION "1.0.0"
+#define LIBAOINT_MICRO_VERSION 1
+#define LIBAOINT_VERSION "1.0.1"
 
 // Largest shell angular momentum supported for plain ERIs (i shells).
 #define LIBAOINT_MAX_AM 6

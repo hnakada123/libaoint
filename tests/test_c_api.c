@@ -550,8 +550,27 @@ int main(void)
                     libaoint_evaluator_t* ev_erf = libaoint_evaluator_create(
                         basis, NULL, LIBAOINT_OP_ERF_COULOMB, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
                     expect(libaoint_shell_create(33, 0, 1, &ex_bad, &co_bad, o_bad, 1) == NULL &&
+                           libaoint_last_error()[0] != '\0' &&
+                           libaoint_shell_create(0, 0, 16385, &ex_bad, &co_bad, o_bad, 0) == NULL &&
                            libaoint_last_error()[0] != '\0',
-                           "C99 shell_create rejects am > 32");
+                           "C99 shell_create rejects am > 32 and nprim > 16384");
+                    {
+                        const double huge_ex = 1.0e308, huge_co = 1.0;
+                        libaoint_shell_t* huge_g =
+                            libaoint_shell_create(4, 0, 1, &huge_ex, &huge_co, o_bad, 0);
+                        libaoint_engine_t* eng_yuk = libaoint_engine_create(
+                            LIBAOINT_OP_STG_X_COULOMB, LIBAOINT_BRAKET_XX_XX, 1, 4, 0, 0.0);
+                        const double* const* y_ptrs = NULL;
+                        size_t y_nsets = 0;
+                        expect(huge_g != NULL && eng_yuk != NULL &&
+                               libaoint_engine_set_omega(eng_yuk, 1.0) == LIBAOINT_OK &&
+                               libaoint_engine_compute2(
+                                   eng_yuk, huge_g, huge_g, huge_g, huge_g,
+                                   &y_ptrs, &y_nsets) == LIBAOINT_ERR_INVALID_ARG,
+                               "C99 stg_x_coulomb overflowing exponents return LIBAOINT_ERR_INVALID_ARG");
+                        libaoint_engine_destroy(eng_yuk);
+                        libaoint_shell_destroy(huge_g);
+                    }
                     expect(eng_cgtg != NULL && eng_erf != NULL &&
                            ev_cgtg != NULL && ev_erf != NULL &&
                            libaoint_engine_set_omega(eng_cgtg, 0.5) == LIBAOINT_ERR_BAD_PARAMS &&
@@ -599,6 +618,11 @@ int main(void)
                     expect(libaoint_contract_fock(ev_fock, D_c, J_c, K_c, ws, 0.0) == LIBAOINT_OK &&
                            J_c[0] > 0.0 && K_c[0] > 0.0 && fabs(J_c[1] - J_c[10]) < 1e-14,
                            "C99 libaoint_contract_fock");
+                    expect(libaoint_contract_fock(ev_fock, D_c, D_c, K_c, ws, 0.0) ==
+                               LIBAOINT_ERR_INVALID_ARG &&
+                           libaoint_evaluator_set_schwarz_bounds(ev_g1, sch0) ==
+                               LIBAOINT_ERR_INVALID_ARG,
+                           "C99 contract_fock aliasing and under-ordered SchwarzBounds rejected");
                     expect(libaoint_contract_2body_deriv1(
                                ev_g1, D_c, g_c, ws, 1.0, 0.5, 0.0) == LIBAOINT_OK,
                            "C99 libaoint_contract_2body_deriv1");

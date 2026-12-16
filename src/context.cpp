@@ -113,7 +113,8 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
         impl->max_shell_size = std::max(impl->max_shell_size, sz);
 
         if (atom_map != nullptr && atom_map[i] >= 0) {
-            if (atom_map[i] == std::numeric_limits<int>::max()) {
+            constexpr int kMaxAtomIndex = std::numeric_limits<int>::max() / 3 - 1;
+            if (atom_map[i] > kMaxAtomIndex) {
                 throw std::overflow_error("libaoint::BasisContext: atom index overflow");
             }
             impl->shell2atom[i] = atom_map[i];
@@ -188,7 +189,9 @@ BasisContext::BasisContext(const BasisSet& basis)
         std::vector<int> atoms(s2a.size(), -1);
         for (std::size_t i = 0; i < s2a.size(); ++i) {
             if (s2a[i] >= 0) {
-                if (s2a[i] >= static_cast<long>(std::numeric_limits<int>::max())) {
+                constexpr long kMaxAtomIndex =
+                    static_cast<long>(std::numeric_limits<int>::max() / 3 - 1);
+                if (s2a[i] > kMaxAtomIndex) {
                     throw std::overflow_error("libaoint::BasisContext: atom index overflow");
                 }
                 atoms[i] = static_cast<int>(s2a[i]);
@@ -233,7 +236,9 @@ BasisContext::BasisContext(const std::vector<Shell>& shells,
     std::vector<int> mapped(shell2atom.size(), -1);
     for (std::size_t i = 0; i < shell2atom.size(); ++i) {
         if (shell2atom[i] >= 0) {
-            if (shell2atom[i] >= static_cast<long>(std::numeric_limits<int>::max())) {
+            constexpr long kMaxAtomIndex =
+                static_cast<long>(std::numeric_limits<int>::max() / 3 - 1);
+            if (shell2atom[i] > kMaxAtomIndex) {
                 throw std::overflow_error("libaoint::BasisContext: atom index overflow");
             }
             mapped[i] = static_cast<int>(shell2atom[i]);
@@ -288,9 +293,9 @@ BasisContext BasisContext::from_flat(
     std::size_t prim_off = 0;
     for (std::size_t i = 0; i < nshells; ++i) {
         const std::size_t np = nprims[i];
-        if (np == 0) {
+        if (np == 0 || np > max_shell_nprim) {
             throw std::invalid_argument(
-                "libaoint::BasisContext::from_flat: shell has zero primitives");
+                "libaoint::BasisContext::from_flat: shell primitive count out of valid range");
         }
         if (prim_off > std::numeric_limits<std::size_t>::max() - np) {
             throw std::overflow_error("libaoint::BasisContext::from_flat: primitive offset overflow");

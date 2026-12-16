@@ -27,6 +27,7 @@ namespace libaoint::engine::md_1e::detail {
 
 inline constexpr int kMaxAngularMomentum = md_eri::kMaxAngularMomentum;  // 6 (i shell)
 inline constexpr int kMaxLTotal = 2 * kMaxAngularMomentum;               // 12
+inline constexpr std::size_t kMaxShellPrimitives = 16384;
 
 inline void apply_component_normalization(int la, int lb, double* values) noexcept
 {
@@ -51,6 +52,9 @@ inline void validate_shell(const Shell& shell)
     }
     if (shell.primitives.empty()) {
         throw std::invalid_argument("md_1e: shell must contain at least one primitive");
+    }
+    if (shell.primitives.size() > kMaxShellPrimitives) {
+        throw std::invalid_argument("md_1e: shell primitive count exceeds limit");
     }
     if (!std::isfinite(shell.center[0]) || !std::isfinite(shell.center[1]) ||
         !std::isfinite(shell.center[2])) {
@@ -155,10 +159,14 @@ inline void for_each_primitive_pair(const Shell& a, const Shell& b, Body&& body)
             if (cb == 0.0) continue;
             const double beta = b.primitives[ipb].exponent;
             const double zeta = alpha + beta;
+            const double cacb = ca * cb;
+            if (!std::isfinite(zeta) || !std::isfinite(cacb)) {
+                throw std::invalid_argument("md_1e: primitive pair overflowed");
+            }
             const double inv_zeta = 1.0 / zeta;
             const double exp_ab =
                 (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-alpha * beta * inv_zeta * ab2);
-            const double scale = exp_ab * ca * cb;
+            const double scale = exp_ab * cacb;
             if (scale == 0.0) continue;
 
             PrimitivePair pair;

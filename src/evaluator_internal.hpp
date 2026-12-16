@@ -25,9 +25,17 @@
 #include <stdexcept>
 #include <vector>
 
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
+
 namespace libaoint {
 
+#if defined(__GNUC__) || defined(__clang__)
+struct __attribute__((visibility("hidden"))) Evaluator::Impl {
+#else
 struct Evaluator::Impl {
+#endif
     BasisContext bra_basis;
     BasisContext ket_basis;
     Operator oper = Operator::invalid;
@@ -68,7 +76,8 @@ struct Evaluator::Impl {
 
     void rebuild_axis_modes();
     void validate_params_and_bake(bool from_ctor);
-    void validate_schwarz_bounds(const SchwarzBounds& bounds, const char* caller) const;
+    void validate_schwarz_bounds(
+        const SchwarzBounds& bounds, const char* caller, int required_deriv = -1) const;
 
     void ensure_ready_for_compute() const
     {
@@ -92,3 +101,7 @@ inline EvaluatorImpl& require_evaluator_impl(const std::unique_ptr<EvaluatorImpl
 }
 
 }  // namespace libaoint
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif

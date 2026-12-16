@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -182,7 +183,14 @@ struct AlignedScratchBuf {
     T* ensure(std::size_t n)
     {
         if (n > cap) [[unlikely]] {
-            const std::size_t new_cap = std::max(n, cap * 2);
+            constexpr std::size_t kMaxElem =
+                std::numeric_limits<std::size_t>::max() / sizeof(T);
+            if (n > kMaxElem) {
+                throw std::overflow_error(
+                    "libaoint::engine::AlignedScratchBuf: allocation size overflow");
+            }
+            const std::size_t grown = (cap <= kMaxElem / 2u) ? (cap * 2u) : kMaxElem;
+            const std::size_t new_cap = std::max(n, grown);
             void* fresh = ::operator new(new_cap * sizeof(T), std::align_val_t{kAlign});
             release();
             data = static_cast<T*>(fresh);

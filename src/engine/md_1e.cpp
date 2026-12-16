@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -55,6 +56,11 @@ inline int flatten_primitive_pairs(
 {
     const std::size_t nprim_a = a.primitives.size();
     const std::size_t nprim_b = b.primitives.size();
+    if (nprim_a != 0 &&
+        (nprim_b > (std::numeric_limits<std::size_t>::max() / 3u) / nprim_a ||
+         nprim_a * nprim_b > static_cast<std::size_t>(std::numeric_limits<int>::max()))) {
+        throw std::overflow_error("md_1e: primitive pair count overflow");
+    }
     const std::size_t max_pairs = nprim_a * nprim_b;
 
     alpha_raw = alpha_stk;
@@ -76,9 +82,14 @@ inline int flatten_primitive_pairs(
         for (std::size_t ipb = 0; ipb < nprim_b; ++ipb) {
             const double cb = b.primitives[ipb].coefficient;
             if (cb == 0.0) continue;
+            const double beta = b.primitives[ipb].exponent;
+            const double cacb = ca * cb;
+            if (!std::isfinite(alpha + beta) || !std::isfinite(cacb)) {
+                throw std::invalid_argument("md_1e: primitive pair overflowed");
+            }
             alpha_raw[npairs] = alpha;
-            beta_raw[npairs] = b.primitives[ipb].exponent;
-            cacb_raw[npairs] = ca * cb;
+            beta_raw[npairs] = beta;
+            cacb_raw[npairs] = cacb;
             ++npairs;
         }
     }

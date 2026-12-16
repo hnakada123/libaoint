@@ -66,7 +66,7 @@ inline std::array<engine::ShellAxisMode, N> convert_extension_shells(
         validate_and_convert_shell(
             s, engine::ShellId{},
             /*require_positive_exponents=*/true,
-            /*require_nonempty=*/false,
+            /*require_nonempty=*/true,
             caller,
             dst_shells[p]);
         const int l = dst_shells[p].l;

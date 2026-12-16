@@ -49,6 +49,7 @@ public:
         }
 
         if (c.l < 0 || c.l > max_shell_am || s.alpha.empty() ||
+            s.alpha.size() > max_shell_nprim ||
             !std::isfinite(s.O[0]) || !std::isfinite(s.O[1]) || !std::isfinite(s.O[2])) {
             return 0;
         }

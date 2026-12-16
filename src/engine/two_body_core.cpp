@@ -45,6 +45,8 @@ static_assert(kErfcxAsympOrder == 8, "Unrolled erfcx asymptotic evaluator requir
 
 struct TwoBodyCoreScratch {
     std::vector<double> g_fallback;
+    std::vector<double> f;
+    std::vector<double> y;
 };
 
 TwoBodyCoreScratch& two_body_core_scratch()
@@ -541,15 +543,6 @@ inline void yukawa_core_integrals_simd4(
     }
 }
 
-struct CoreScratch {
-    std::vector<double> f, y;
-};
-
-CoreScratch& core_scratch()
-{
-    return engine_scratch_slot<ScratchSlot::TwoBodyCore, CoreScratch>();
-}
-
 inline void eval_boys_core(double T, int mmax, double* F)
 {
     if (mmax <= kBoysMaxM && T >= 0.0) [[likely]] {
@@ -762,9 +755,10 @@ void eval_kernel_terms_core(
             break;
         }
         case KernelKind::erf_coulomb: {
-            if (param == 0.0) break;
-            const Val theta2 =
-                Val(1.0) / simd_fmadd(rho, Val(1.0 / (param * param)), Val(1.0));
+            const double w2 = param * param;
+            if (!(w2 > 0.0)) break;
+            const Val w2v(w2);
+            const Val theta2 = w2v / (w2v + rho);
             eval_boys_core(theta2 * T, nmax, F_buf);
             Val power = Val(c) * simd_sqrt(theta2);
             for (int n = 0; n <= nmax; ++n) {
@@ -774,6 +768,11 @@ void eval_kernel_terms_core(
             break;
         }
         case KernelKind::gaussian: {
+            if (param == 0.0) {
+                const Val inv_r = get_inv_rho();
+                G_out[0] += Val(c * 0.5 * kSqrtPi) * simd_sqrt(inv_r);
+                break;
+            }
             const Val sum = rho + Val(param);
             const Val inv_sum = Val(1.0) / sum;
             const Val x = Val(param) * inv_sum;
@@ -786,6 +785,14 @@ void eval_kernel_terms_core(
             break;
         }
         case KernelKind::gaussian_coulomb: {
+            if (param == 0.0) {
+                eval_boys_core(T, nmax, F_buf);
+                const Val cv(c);
+                for (int n = 0; n <= nmax; ++n) {
+                    G_out[n] = simd_fmadd(cv, F_buf[n], G_out[n]);
+                }
+                break;
+            }
             const Val sum = rho + Val(param);
             const Val inv_sum = Val(1.0) / sum;
             const Val x = Val(param) * inv_sum;
@@ -806,6 +813,13 @@ void eval_kernel_terms_core(
             break;
         }
         case KernelKind::r2_gaussian: {
+            if (param == 0.0) {
+                const Val inv_r = get_inv_rho();
+                const Val pref = Val(c * 0.5 * kSqrtPi) * inv_r * simd_sqrt(inv_r);
+                G_out[0] = simd_fmadd(pref, T + Val(1.5), G_out[0]);
+                if (nmax >= 1) G_out[1] -= pref;
+                break;
+            }
             const Val sum = rho + Val(param);
             const Val inv_sum = Val(1.0) / sum;
             const Val inv_sum2 = inv_sum * inv_sum;
@@ -891,13 +905,16 @@ void boys_core_integrals(double T, int mmax, double* F)
 void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, int nmax,
                            double* G)
 {
+    if (nmax < 0) {
+        throw std::invalid_argument("libaoint: kernel_core_integrals requires nmax >= 0");
+    }
     double F_stk[40];
     double Y_stk[40];
     double* F = F_stk;
     double* Y = Y_stk;
     const std::size_t need = static_cast<std::size_t>(nmax) + 3;
     if (need > 40) {
-        CoreScratch& scr = core_scratch();
+        TwoBodyCoreScratch& scr = two_body_core_scratch();
         if (scr.f.size() < need) {
             scr.f.resize(need);
             scr.y.resize(need);
@@ -912,7 +929,10 @@ void kernel_core_integrals_phmd4(
     const TwoBodyKernel& kernel, Vec4d rho_v, Vec4d T_v, int nmax,
     Vec4d* __restrict__ F_out)
 {
-    bool can_simd = (nmax >= 0 && nmax <= 20);
+    if (nmax < 0) {
+        throw std::invalid_argument("libaoint: kernel_core_integrals_phmd4 requires nmax >= 0");
+    }
+    bool can_simd = (nmax <= 20);
     if (can_simd) {
 #if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX)
         const __m256d ok_rho = _mm256_and_pd(

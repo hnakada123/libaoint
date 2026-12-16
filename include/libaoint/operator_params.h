@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -103,9 +104,39 @@ private:
 constexpr std::size_t num_geometrical_derivatives(std::size_t ncenter,
                                                   std::size_t deriv_order)
 {
-    const std::size_t ncoords = 3 * ncenter;
+    constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+    if (deriv_order == 0) return 1;
+    if (ncenter == 0) return 0;
+    if (ncenter > kMax / 3u) {
+        throw std::overflow_error(
+            "libaoint::num_geometrical_derivatives: center count overflow");
+    }
+    const std::size_t ncoords = 3u * ncenter;
     std::size_t count = 1;
-    for (std::size_t k = 1; k <= deriv_order; ++k) count = count * (ncoords + k - 1) / k;
+    for (std::size_t k = 1; k <= deriv_order; ++k) {
+        if (k - 1u > kMax - ncoords) {
+            throw std::overflow_error(
+                "libaoint::num_geometrical_derivatives: derivative order overflow");
+        }
+        const std::size_t num = ncoords + k - 1u;
+        const std::size_t q = count / k;
+        const std::size_t r = count % k;
+        if (q > kMax / num) {
+            throw std::overflow_error(
+                "libaoint::num_geometrical_derivatives: derivative count overflow");
+        }
+        const std::size_t p1 = q * num;
+        if (r != 0u && r > kMax / num) {
+            throw std::overflow_error(
+                "libaoint::num_geometrical_derivatives: derivative count overflow");
+        }
+        const std::size_t p2 = (r * num) / k;
+        if (p1 > kMax - p2) {
+            throw std::overflow_error(
+                "libaoint::num_geometrical_derivatives: derivative count overflow");
+        }
+        count = p1 + p2;
+    }
     return count;
 }
 

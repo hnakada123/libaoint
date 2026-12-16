@@ -17,8 +17,16 @@
 
 #include <array>
 #include <cstddef>
+#include <stdexcept>
 
 namespace libaoint::engine {
+
+template <class T>
+inline const void* scratch_type_tag() noexcept
+{
+    static const char kTag = 0;
+    return &kTag;
+}
 
 enum class ScratchSlot : std::size_t {
     AxisTransformWork = 0,
@@ -72,9 +80,14 @@ public:
     T& get()
     {
         Slot& s = slots_[static_cast<std::size_t>(Id)];
+        const void* const tag = scratch_type_tag<T>();
         if (s.ptr == nullptr) [[unlikely]] {
             s.ptr = new T();
             s.destroy = [](void* p) noexcept { delete static_cast<T*>(p); };
+            s.type_tag = tag;
+        } else if (s.type_tag != tag) [[unlikely]] {
+            throw std::logic_error(
+                "libaoint::engine::EngineScratch: ScratchSlot type mismatch");
         }
         return *static_cast<T*>(s.ptr);
     }
@@ -82,7 +95,11 @@ public:
     template <ScratchSlot Id, class T>
     T* try_get() noexcept
     {
-        return static_cast<T*>(slots_[static_cast<std::size_t>(Id)].ptr);
+        const Slot& s = slots_[static_cast<std::size_t>(Id)];
+        if (s.ptr == nullptr || s.type_tag != scratch_type_tag<T>()) {
+            return nullptr;
+        }
+        return static_cast<T*>(s.ptr);
     }
 
     void release() noexcept
@@ -92,6 +109,7 @@ public:
                 s.destroy(s.ptr);
                 s.ptr = nullptr;
                 s.destroy = nullptr;
+                s.type_tag = nullptr;
             }
         }
     }
@@ -100,6 +118,7 @@ private:
     struct Slot {
         void* ptr = nullptr;
         void (*destroy)(void*) noexcept = nullptr;
+        const void* type_tag = nullptr;
     };
 
     std::array<Slot, static_cast<std::size_t>(ScratchSlot::Count)> slots_{};

@@ -335,7 +335,9 @@ def share(a, b):
 def sysname(mol, basis):
     if mol == "random":
         return MOL[LANG][mol]
-    return f"{MOL[LANG][mol]} / {BASIS.get(basis, basis)}"
+    m_name = MOL[LANG].get(mol, html.escape(mol))
+    b_name = BASIS[basis] if basis in BASIS else html.escape(basis)
+    return f"{m_name} / {b_name}"
 
 
 def cell(c):
@@ -677,8 +679,8 @@ def short_ref(s):
     if "e" in s:
         m, ex = s.split("e", 1)
         keep = 24 if m.startswith("-") else 23
-        return f"{m[:keep]}e{ex}"
-    return s[:26]
+        return html.escape(f"{m[:keep]}e{ex}")
+    return html.escape(s[:26])
 
 
 def worst_table(res, groups):
@@ -693,8 +695,8 @@ def worst_table(res, groups):
             for d in range(3):
                 w = parse_worst(res.both(group, d)[kind])
                 rows.append([("th", DERIV[LANG][d]), ("nw", cap(sysname(w["mol"], w["basis"]))),
-                             ("td", w["quartet"], 'class="acc-mono"'),
-                             ("num", w["value"]), ("num", short_ref(w["ref"])), ("num", e(w["err"])),
+                             ("td", html.escape(w["quartet"]), 'class="acc-mono"'),
+                             ("num", html.escape(w["value"])), ("num", short_ref(w["ref"])), ("num", e(w["err"])),
                              ("num", e(w["bmax"]))])
     return table(head, rows, T("Values with the largest errors", "誤差が最大だった値"), "acc-table acc-wide")
 
@@ -784,8 +786,8 @@ def dropped_table(res):
     rows = []
     for d in range(3):
         w = parse_worst(res.both("eri4", d)["worst_dropped"])
-        rows.append([("th", DERIV[LANG][d]), ("nw", cap(sysname(w["mol"], w["basis"]))), ("td", w["quartet"], 'class="acc-mono"'),
-                     ("num", short_ref(w["ref"])), ("num", w["value"])])
+        rows.append([("th", DERIV[LANG][d]), ("nw", cap(sysname(w["mol"], w["basis"]))), ("td", html.escape(w["quartet"]), 'class="acc-mono"'),
+                     ("num", short_ref(w["ref"])), ("num", html.escape(w["value"]))])
     return table(head, rows, T("Tuples with the largest values dropped by the default settings",
                                "既定の設定で落とされた値が最大だった組"), "acc-table acc-wide")
 
@@ -1817,7 +1819,7 @@ def build(res, cause):
             f"<strong>The other integrals are at the same level.</strong> The relative error of the three-center and two-center Coulomb integrals, the 10 other two-electron operators, and the overlap, kinetic energy and nuclear attraction one-electron integrals was at most {sci(max(r['max_rel'] for rs in others for r in rs))} (Table 1-2).",
             f"<strong>Accuracy is maintained even under harsh conditions that do not occur in practice.</strong> Even with randomly generated shells (including tuples, absent from real basis sets, in which tight h- and i-type functions lie close to diffuse functions), the absolute error was at most {sci(max(r['max_abs'] for r in rnd))} and the relative error at most {sci(max(r['max_rel'] for r in rnd))}, the same level as for real molecules (<a href=\"#eri\">Section 05</a>).",
             f"<strong>The default precision setting of <code class=\"libaoint-api\">Engine</code> requires care.</strong> With the default settings (<code>precision</code> = machine epsilon, <code>ScreeningMethod::Original</code>), {scr_frac} of the four-center Coulomb integral tuples are not computed and are treated as 0. "
-            f"Among them, {num(n_drop12)} tuples have values of 10<sup>−12</sup> or more, the largest being {sci(drop_max)} ({wd['quartet']} of {sysname(wd['mol'], wd['basis'])}). "
+            f"Among them, {num(n_drop12)} tuples have values of 10<sup>−12</sup> or more, the largest being {sci(drop_max)} ({html.escape(wd['quartet'])} of {sysname(wd['mol'], wd['basis'])}). "
             "This error is many orders of magnitude larger than rounding error. Specifying <code>precision = 0</code> removes this error (<a href=\"#screening\">Section 07</a>).",
             f"<strong>The reference values are accurate enough.</strong> The difference from reference values recomputed with bra and ket swapped was at most {sci(perm_max)} in relative terms. "
             f"This is more than {margin} orders of magnitude smaller than double-precision rounding error (10<sup>−16</sup>), so all of the errors above come from libaoint's double-precision computation (<a href=\"#reference\">Section 03</a>).",
@@ -1849,7 +1851,7 @@ def build(res, cause):
             f"<strong>他の積分も同じ水準です。</strong>3 中心・2 中心のクーロン積分、他の 10 種の二電子演算子、重なり・運動エネルギー・核引力の一電子積分の相対誤差は、最大 {sci(max(r['max_rel'] for rs in others for r in rs))} でした（表 1-2）。",
             f"<strong>実在しない厳しい条件でも精度は保たれます。</strong>乱数で作ったシェル（実在の基底関数にはない、鋭い h 型・i 型の関数と広がった関数が近接する組を含む）でも、絶対誤差は最大 {sci(max(r['max_abs'] for r in rnd))}、相対誤差は最大 {sci(max(r['max_rel'] for r in rnd))} と、実在の分子と同じ水準に収まりました（<a href=\"#eri\">05 節</a>）。",
             f"<strong><code class=\"libaoint-api\">Engine</code> の既定の精度設定には注意が必要です。</strong>既定の設定（<code>precision</code> = 計算機イプシロン、<code>ScreeningMethod::Original</code>）では、4 中心クーロン積分の組の {scr_frac} が計算されずに 0 とされます。"
-            f"その中に、10<sup>−12</sup> 以上の値を持つ組が {num(n_drop12)} 個あり、最大は {sci(drop_max)}（{sysname(wd['mol'], wd['basis'])} の {wd['quartet']}）でした。丸め誤差より何桁も大きい誤差です。"
+            f"その中に、10<sup>−12</sup> 以上の値を持つ組が {num(n_drop12)} 個あり、最大は {sci(drop_max)}（{sysname(wd['mol'], wd['basis'])} の {html.escape(wd['quartet'])}）でした。丸め誤差より何桁も大きい誤差です。"
             f"<code>precision = 0</code> を指定すれば、この誤差はありません（<a href=\"#screening\">07 節</a>）。",
             f"<strong>参照値は十分に正確です。</strong>ブラとケットを入れ替えて計算し直した参照値との差は、相対で {sci(perm_max)} 以下でした。倍精度の丸め誤差（10<sup>−16</sup>）より {margin} 桁以上小さく、上の誤差はすべて libaoint の倍精度の計算によるものです（<a href=\"#reference\">03 節</a>）。",
         )}
@@ -2257,7 +2259,7 @@ def build(res, cause):
             f"<strong>With Conservative, the values lost are smaller.</strong> The values in the tuples treated as 0 were at most {sci(cons_drop_max)}. "
             f"However, the maximum error of the computed tuples is {sci(cons_kept)}, larger than with <code>precision = 0</code> ({sci(max(r['max_abs'] for r in eri))}). "
             "Tuples that Original would have dropped entirely are now computed, but within those tuples the primitive-pair test, which has the same weakness as above, takes effect. "
-            f"Examining the tuple with the largest error ({wc['quartet']} of {sysname(wc['mol'], wc['basis'])}) with <code>--inspect</code> shows that Conservative decides to compute it, yet all the returned values are 0, and the value {sci(wc['bmax'])} is lost outright.",
+            f"Examining the tuple with the largest error ({html.escape(wc['quartet'])} of {sysname(wc['mol'], wc['basis'])}) with <code>--inspect</code> shows that Conservative decides to compute it, yet all the returned values are 0, and the value {sci(wc['bmax'])} is lost outright.",
             f"<strong>For random shells and two-center integrals, the dropped values remain small.</strong> The values dropped for random shells were at most {sci(rnd_drop)}. "
             "This is presumably because the centers lie inside a cube with 3 bohr edges, so there are no distant pairs. "
             "No tuple was treated as 0 for two-center integrals.",
@@ -2304,7 +2306,7 @@ def build(res, cause):
             f"落とされる値は角運動量とともに大きくなり、s・p 型だけの組では最大 {sci(drop_sp)}、h 型・i 型を含む組では最大 {sci(drop_hi)} でした（表 7-2）。",
             f"<strong>Conservative では、失われる値は小さくなります。</strong>0 とされた組にあった値は最大 {sci(cons_drop_max)} でした。ただし、計算した組の誤差の最大は {sci(cons_kept)} で、<code>precision = 0</code> のとき（{sci(max(r['max_abs'] for r in eri))}）より大きくなります。"
             "Original なら丸ごと落とされていた組が計算されるようになりますが、その組の中で、上と同じ弱点を持つ原始関数の対の判定が効くためです。"
-            f"誤差が最大だった組（{sysname(wc['mol'], wc['basis'])} の {wc['quartet']}）を <code>--inspect</code> で調べると、Conservative は計算する組と判定しますが、返した値はすべて 0 で、値 {sci(wc['bmax'])} がそのまま失われていました。",
+            f"誤差が最大だった組（{sysname(wc['mol'], wc['basis'])} の {html.escape(wc['quartet'])}）を <code>--inspect</code> で調べると、Conservative は計算する組と判定しますが、返した値はすべて 0 で、値 {sci(wc['bmax'])} がそのまま失われていました。",
             f"<strong>ランダムなシェルと 2 中心積分では、落とされる値は小さいままです。</strong>ランダムなシェルで落とされた値は最大 {sci(rnd_drop)} でした。中心が 1 辺 3 bohr の立方体の中にあり、離れた対がないためと考えられます。2 中心積分で 0 とされた組はありませんでした。",
         )}
         <p><strong>丸め誤差の水準までの精度が必要なときは、<code class="libaoint-api">Engine</code> に <code>precision = 0</code> を渡してください。</strong>コンストラクタの第 5 引数、または <code>set_precision(0)</code> です。

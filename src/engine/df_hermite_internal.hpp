@@ -67,7 +67,7 @@ inline void eval_df_core_scaled_scalar(
     const TwoBodyKernel* kernel,
     const NormalizedRshOp& rsh,
     double rho, double T, double pref, int L,
-    double* __restrict__ G) noexcept
+    double* __restrict__ G)
 {
     if (kernel != nullptr) {
         kernel_core_integrals(*kernel, rho, T, L, G);
@@ -119,7 +119,7 @@ inline void eval_df_core_scaled_vec4(
     const TwoBodyKernel* kernel,
     const NormalizedRshOp& rsh,
     Vec4d rho_v, Vec4d T_v, Vec4d pref_v, int L,
-    Vec4d* __restrict__ G_v) noexcept
+    Vec4d* __restrict__ G_v)
 {
     if (kernel != nullptr) {
         kernel_core_integrals_phmd4(*kernel, rho_v, T_v, L, G_v);

@@ -52,7 +52,8 @@ bool compute_df_3center_aux_batch_d0(
     using detail::rys_fmadd_exact;
     using detail::rys_fnmadd_exact;
 
-    if (n_aux < 2 || n_aux > 4 || config.kernel != nullptr || aux_shells == nullptr) {
+    if (n_aux < 2 || n_aux > 4 || config.kernel != nullptr ||
+        aux_shells == nullptr || out_ptrs == nullptr || aux_shells[0] == nullptr) {
         return false;
     }
     const int lP = aux_shells[0]->l;

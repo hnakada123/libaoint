@@ -219,6 +219,24 @@ void validate_dnorms_for_screener(
         throw std::invalid_argument(
             std::string(caller) + ": prescale must be finite and >= 0");
     }
+    auto ok_val = [](double v) noexcept { return std::isfinite(v) && v >= 0.0; };
+    if (!ok_val(dnorms.global_max) || !ok_val(dnorms.global_l1_max)) {
+        throw std::invalid_argument(
+            std::string(caller) + ": ShellBlockNorms contains negative or non-finite values");
+    }
+    auto check_vec = [&](const std::vector<double>& vec) {
+        for (const double v : vec) {
+            if (!ok_val(v)) {
+                throw std::invalid_argument(
+                    std::string(caller) +
+                    ": ShellBlockNorms contains negative or non-finite values");
+            }
+        }
+    };
+    check_vec(dnorms.pair_max);
+    check_vec(dnorms.pair_l1);
+    check_vec(dnorms.row_max);
+    check_vec(dnorms.row_l1_max);
 }
 
 }  // namespace
@@ -227,7 +245,14 @@ void validate_dnorms_for_screener(
 // `Deriv1ScreenerScratch` & `Deriv1Screener`
 // ---------------------------------------------------------------------------
 
-struct Deriv1ScreenerScratch::Impl : ScreenerScratchState<Deriv1QuartetCandidate> {};
+#if defined(__GNUC__) || defined(__clang__)
+#define LIBAOINT_HIDDEN_IMPL __attribute__((visibility("hidden")))
+#else
+#define LIBAOINT_HIDDEN_IMPL
+#endif
+
+struct LIBAOINT_HIDDEN_IMPL Deriv1ScreenerScratch::Impl
+    : ScreenerScratchState<Deriv1QuartetCandidate> {};
 
 Deriv1ScreenerScratch::Deriv1ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
 Deriv1ScreenerScratch::~Deriv1ScreenerScratch() = default;
@@ -261,7 +286,7 @@ Deriv1ScreenerScratch::Impl& Deriv1ScreenerScratch::impl()
     return *impl_;
 }
 
-struct Deriv1Screener::Impl : ScreenerPairGeometry {
+struct LIBAOINT_HIDDEN_IMPL Deriv1Screener::Impl : ScreenerPairGeometry {
     Impl(const SchwarzBounds& b, double thresh, double max_dens)
         : ScreenerPairGeometry(b, thresh, max_dens, "libaoint::Deriv1Screener")
     {
@@ -436,6 +461,10 @@ Deriv1Screener::Deriv1Screener(
         impl->bra_p_bound[ij] = pb;
         max_p = std::max(max_p, pb);
     }
+    if (!std::isfinite(max_p)) {
+        throw std::overflow_error(
+            "libaoint::Deriv1Screener: density-weighted bound overflowed");
+    }
     impl->max_density_factor = max_p;
     impl->init_pair_lists();
     impl_ = std::move(impl);
@@ -507,7 +536,8 @@ std::size_t Deriv1Screener::next_batch(
 // `Deriv2ScreenerScratch` & `Deriv2Screener`
 // ---------------------------------------------------------------------------
 
-struct Deriv2ScreenerScratch::Impl : ScreenerScratchState<Deriv2QuartetCandidate> {};
+struct LIBAOINT_HIDDEN_IMPL Deriv2ScreenerScratch::Impl
+    : ScreenerScratchState<Deriv2QuartetCandidate> {};
 
 Deriv2ScreenerScratch::Deriv2ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
 Deriv2ScreenerScratch::~Deriv2ScreenerScratch() = default;
@@ -541,7 +571,7 @@ Deriv2ScreenerScratch::Impl& Deriv2ScreenerScratch::impl()
     return *impl_;
 }
 
-struct Deriv2Screener::Impl : ScreenerPairGeometry {
+struct LIBAOINT_HIDDEN_IMPL Deriv2Screener::Impl : ScreenerPairGeometry {
     Impl(const SchwarzBounds& b, double thresh, double max_dens, bool skip_same)
         : ScreenerPairGeometry(b, thresh, max_dens, "libaoint::Deriv2Screener"),
           skip_same_atom(skip_same)
@@ -670,6 +700,10 @@ Deriv2Screener::Deriv2Screener(
                                           : dnorms.max_bra_bound(i, j, j_scale, k_scale));
         impl->bra_p_bound[ij] = pb;
         max_p = std::max(max_p, pb);
+    }
+    if (!std::isfinite(max_p)) {
+        throw std::overflow_error(
+            "libaoint::Deriv2Screener: density-weighted bound overflowed");
     }
     impl->max_density_factor = max_p;
     impl->init_pair_lists();

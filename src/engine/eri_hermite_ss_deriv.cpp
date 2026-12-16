@@ -225,7 +225,7 @@ void accum_ket_ss_moments(
     double* Sw2,  int n_Sw2,
     double* Smu,  int n_Smu,
     double* Smuw, int n_Smuw,
-    double* Smu2, int n_Smu2) noexcept
+    double* Smu2, int n_Smu2)
 {
     constexpr int kMaxTerms = SsHermiteTables::kMaxTerms;  // 84
     Vec4d R_buf_a[kMaxTerms], R_buf_b[kMaxTerms];

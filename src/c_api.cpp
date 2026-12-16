@@ -120,8 +120,10 @@ libaoint_shell_t* libaoint_shell_create(
 {
     libaoint_shell_t* result = nullptr;
     const int status = guard([&] {
-        if (nprim == 0 || alpha == nullptr || coeff == nullptr || origin == nullptr) {
-            throw std::invalid_argument("libaoint_shell_create: null pointer or zero primitives");
+        if (nprim == 0 || nprim > libaoint::max_shell_nprim ||
+            alpha == nullptr || coeff == nullptr || origin == nullptr) {
+            throw std::invalid_argument(
+                "libaoint_shell_create: null pointer or invalid primitive count");
         }
         if (l < 0 || l > libaoint::max_shell_am) {
             throw std::invalid_argument("libaoint_shell_create: angular momentum out of valid range");

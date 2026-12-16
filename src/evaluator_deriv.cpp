@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -180,6 +182,28 @@ inline void validate_atom_group_plan(
     }
 }
 
+void check_no_output_aliasing(
+    double* const* ptrs,
+    std::size_t nptrs,
+    std::size_t out_size,
+    const char* caller)
+{
+    if (out_size == 0) return;
+    std::less<const double*> lt{};
+    for (std::size_t a = 0; a < nptrs; ++a) {
+        const double* pa = ptrs[a];
+        if (pa == nullptr) continue;
+        for (std::size_t b = a + 1; b < nptrs; ++b) {
+            const double* pb = ptrs[b];
+            if (pb == nullptr) continue;
+            if (lt(pb, pa + out_size) && lt(pa, pb + out_size)) {
+                throw std::invalid_argument(
+                    std::string(caller) + ": active output buffers must not overlap");
+            }
+        }
+    }
+}
+
 }  // namespace
 
 QuartetAtomPlan Evaluator::plan_deriv1_atoms(
@@ -193,6 +217,15 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms(
     if (!detail::is_2body_braket(impl_->braket)) {
         throw std::logic_error(
             "libaoint::Evaluator::plan_deriv1_atoms: requires a two-body braket");
+    }
+    if (!std::isfinite(threshold) || !std::isfinite(density_factor) || density_factor < 0.0) {
+        throw std::invalid_argument(
+            "libaoint::Evaluator::plan_deriv1_atoms: threshold and density_factor must be valid finite numbers");
+    }
+    if (bounds != nullptr) {
+        impl_->validate_schwarz_bounds(
+            *bounds, "libaoint::Evaluator::plan_deriv1_atoms",
+            std::max(1, impl_->deriv_order));
     }
 
     engine::md_eri::Shell unit_bra, unit_ket;
@@ -245,11 +278,13 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms(
     }
     plan.active_axes = ax_init;
 
-    if (bounds != nullptr) {
-        impl_->validate_schwarz_bounds(*bounds, "libaoint::Evaluator::plan_deriv1_atoms");
-    }
     const SchwarzBounds* eff_bounds = (bounds != nullptr) ? bounds : impl_->schwarz_bounds();
     if (eff_bounds != nullptr && threshold > 0.0) {
+        if (bounds == nullptr) {
+            impl_->validate_schwarz_bounds(
+                *eff_bounds, "libaoint::Evaluator::plan_deriv1_atoms",
+                std::max(1, impl_->deriv_order));
+        }
         detail::apply_deriv1_bound_screening_2body(
             *eff_bounds, impl_->braket, i, j, k, l, threshold, density_factor, plan);
     }
@@ -338,6 +373,9 @@ bool Evaluator::compute_deriv1_masked(
                 slot_out[static_cast<std::size_t>(3 * c + ax)];
         }
     }
+    check_no_output_aliasing(
+        active_out.data(), active_out.size(), out_size,
+        "libaoint::Evaluator::compute_deriv1_masked");
 
     if (impl_->baked.zero_two_body) {
         for (double* p : active_out) {
@@ -405,6 +443,9 @@ bool Evaluator::compute_deriv1_atoms(
     std::array<int, 4> primary_slot_of_group{-1, -1, -1, -1};
     std::array<std::uint8_t, 4> eff_group_axes{0, 0, 0, 0};
 
+    std::array<double*, 12> active_grp_ptrs{};
+    std::size_t n_active_grp = 0;
+
     for (int g = 0; g < plan.group_count && g < 4; ++g) {
         if (g == plan.skipped_group) continue;
         const std::uint8_t cmask =
@@ -416,9 +457,10 @@ bool Evaluator::compute_deriv1_atoms(
 
         std::uint8_t g_axes = 0;
         for (int ax = 0; ax < 3; ++ax) {
-            if ((amask & (1u << ax)) != 0 &&
-                group_out[static_cast<std::size_t>(3 * g + ax)] != nullptr) {
+            double* gptr = group_out[static_cast<std::size_t>(3 * g + ax)];
+            if ((amask & (1u << ax)) != 0 && gptr != nullptr) {
                 g_axes |= static_cast<std::uint8_t>(1u << ax);
+                active_grp_ptrs[n_active_grp++] = gptr;
             }
         }
         if (g_axes == 0) continue;
@@ -438,6 +480,9 @@ bool Evaluator::compute_deriv1_atoms(
     }
 
     if (eval_center_mask == 0) return false;
+    check_no_output_aliasing(
+        active_grp_ptrs.data(), n_active_grp, out_size,
+        "libaoint::Evaluator::compute_deriv1_atoms");
     if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws_impl)) return false;
 
     auto& scratch = ws_impl.scratch;
@@ -581,6 +626,9 @@ bool Evaluator::compute_deriv2_masked(
     const std::size_t out_size =
         b_impl.shell_sizes[si] * b_impl.shell_sizes[sj] *
         k_impl.shell_sizes[sk] * k_impl.shell_sizes[sl];
+    check_no_output_aliasing(
+        active_out.data(), active_out.size(), out_size,
+        "libaoint::Evaluator::compute_deriv2_masked");
 
     if (impl_->baked.zero_two_body) {
         for (double* ptr : active_out) {
@@ -615,6 +663,15 @@ QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms(
     if (impl_->braket != BraKet::xx_xx) {
         throw std::logic_error(
             "libaoint::Evaluator::plan_deriv2_atoms: requires BraKet::xx_xx");
+    }
+    if (!std::isfinite(threshold) || !std::isfinite(density_factor) || density_factor < 0.0) {
+        throw std::invalid_argument(
+            "libaoint::Evaluator::plan_deriv2_atoms: threshold and density_factor must be valid finite numbers");
+    }
+    if (bounds != nullptr) {
+        impl_->validate_schwarz_bounds(
+            *bounds, "libaoint::Evaluator::plan_deriv2_atoms",
+            std::max(2, impl_->deriv_order));
     }
     const auto& b_impl = detail::impl_of(impl_->bra_basis);
     const auto& k_impl = detail::impl_of(impl_->ket_basis);
@@ -669,11 +726,13 @@ QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms(
         if (rmask != 0u) plan.any_active = true;
     }
 
-    if (bounds != nullptr) {
-        impl_->validate_schwarz_bounds(*bounds, "libaoint::Evaluator::plan_deriv2_atoms");
-    }
     const SchwarzBounds* eff_bounds = (bounds != nullptr) ? bounds : impl_->schwarz_bounds();
     if (eff_bounds != nullptr && threshold > 0.0) {
+        if (bounds == nullptr) {
+            impl_->validate_schwarz_bounds(
+                *eff_bounds, "libaoint::Evaluator::plan_deriv2_atoms",
+                std::max(2, impl_->deriv_order));
+        }
         detail::apply_deriv2_bound_screening(
             *eff_bounds, i, j, k, l, threshold, density_factor, plan);
     }
@@ -732,6 +791,9 @@ bool Evaluator::compute_deriv2_atoms(
     unsigned eval_center_mask = 0u;
     bool any_target = false;
 
+    std::array<double*, 78> active_grp_ptrs{};
+    std::size_t n_active_grp = 0;
+
     const int ngroup = std::min(plan.group_count, 4);
     const int ncoord = 3 * ngroup;
 
@@ -754,6 +816,7 @@ bool Evaluator::compute_deriv2_atoms(
             const std::uint8_t cm2 =
                 static_cast<std::uint8_t>(plan.center_mask_of_group[static_cast<std::size_t>(g2)] & 0x0Fu);
             if (cm2 == 0u) continue;
+            active_grp_ptrs[n_active_grp++] = dst;
 
             bool primary_bound = false;
             auto bind_slot_pair = [&](int ps, int qs, double w) {
@@ -805,6 +868,9 @@ bool Evaluator::compute_deriv2_atoms(
     }
 
     if (!any_target || eval_center_mask == 0u) return false;
+    check_no_output_aliasing(
+        active_grp_ptrs.data(), n_active_grp, out_size,
+        "libaoint::Evaluator::compute_deriv2_atoms");
     if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws_impl)) return false;
 
     auto& scratch = ws_impl.scratch;

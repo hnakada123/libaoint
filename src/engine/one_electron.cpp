@@ -153,6 +153,14 @@ struct PairScratch {
     std::vector<double> sphe;
 };
 
+inline std::size_t checked_mul_1e(std::size_t a, std::size_t b)
+{
+    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+        throw std::overflow_error("compute_one_body_pair: buffer size overflow");
+    }
+    return a * b;
+}
+
 PairScratch& pair_scratch()
 {
     return engine_scratch_slot<ScratchSlot::OneElectronPair, PairScratch>();
@@ -357,6 +365,11 @@ void compute_one_body_pair(
     if (deriv_order < 0 || deriv_order > 2) {
         throw std::invalid_argument("one-electron derivative order must be 0, 1 or 2");
     }
+    require_valid_shell_l(a.l);
+    require_valid_shell_l(b.l);
+    if (out == nullptr) {
+        throw std::invalid_argument("compute_one_body_pair: output pointer must not be null");
+    }
     const bool a_id =
         a.l == 0 || params.axis_modes[0] == ShellAxisMode::uniform_cartesian ||
         (a.l == 1 && params.axis_modes[0] == ShellAxisMode::xl_cartesian);
@@ -379,7 +392,7 @@ void compute_one_body_pair(
     // Fast stack-allocated path for s/p shell pairs (`corr == 1`, simple axis permutation).
     if (oper != OneBodyOperator::sphemultipole && a.l <= 1 && b.l <= 1) {
         const std::size_t nsets = one_body_pair_set_count(oper, deriv_order, params);
-        const std::size_t total_cart = nsets * cart_size;
+        const std::size_t total_cart = checked_mul_1e(nsets, cart_size);
         alignas(64) double stk_buf[512];
         double* raw = stk_buf;
         if (total_cart > 512) [[unlikely]] {
@@ -406,9 +419,10 @@ void compute_one_body_pair(
         alignas(64) double stk_cart[35 * 36];
         alignas(64) double stk_sphe[25 * 36];
         double* cart_buf = stk_cart;
-        if (ncart_sets * cart_size > 35 * 36) {
+        const std::size_t total_m_cart = checked_mul_1e(ncart_sets, cart_size);
+        if (total_m_cart > 35 * 36) {
             PairScratch& scr_m = pair_scratch();
-            scr_m.cart.resize(ncart_sets * cart_size);
+            scr_m.cart.resize(total_m_cart);
             cart_buf = scr_m.cart.data();
         }
         compute_cartesian_pair_raw(
@@ -422,9 +436,10 @@ void compute_one_body_pair(
         }
 
         double* sphe_buf = stk_sphe;
-        if (nout_sets * cart_size > 25 * 36) {
+        const std::size_t total_m_sphe = checked_mul_1e(nout_sets, cart_size);
+        if (total_m_sphe > 25 * 36) {
             PairScratch& scr_m = pair_scratch();
-            scr_m.sphe.resize(nout_sets * cart_size);
+            scr_m.sphe.resize(total_m_sphe);
             sphe_buf = scr_m.sphe.data();
         }
         combine_spherical_multipoles(
@@ -448,7 +463,7 @@ void compute_one_body_pair(
     }
 
     const std::size_t nsets = one_body_pair_set_count(oper, deriv_order, params);
-    const std::size_t total_cart = nsets * cart_size;
+    const std::size_t total_cart = checked_mul_1e(nsets, cart_size);
     alignas(64) double stk_cart[2048];
     double* cart_ptr = stk_cart;
     if (total_cart > 2048) {

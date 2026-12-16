@@ -20,6 +20,9 @@ using svector = std::vector<T>;
 /// Largest shell angular momentum accepted by `Shell` containers.
 inline constexpr int max_shell_am = 32;
 
+/// Largest number of primitives per shell accepted by `Shell` containers.
+inline constexpr std::size_t max_shell_nprim = 16384;
+
 /// Number of Cartesian functions in a shell of angular momentum l.
 constexpr std::size_t ncart(int l)
 {

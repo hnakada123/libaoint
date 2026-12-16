@@ -194,7 +194,7 @@ struct ChargeBatchPack {
     Vec bc[3];         // B - C_lane
     Vec mq;            // -q_lane for nuclear charges, +1 (0 on padding) for grid points
     bool any_gauss = false;
-    alignas(64) double inv_zc[kW]{};
+    alignas(64) double zc[kW]{};
     alignas(64) uint8_t is_gauss[kW]{};
 
     static ChargeBatchPack from_charges(
@@ -217,7 +217,7 @@ struct ChargeBatchPack {
             mq_arr[lane] = (lane < nvalid) ? -c.charge : 0.0;
             const bool g = (lane < nvalid) && (c.zeta > 0.0 && std::isfinite(c.zeta));
             pack.is_gauss[lane] = g ? 1u : 0u;
-            pack.inv_zc[lane] = g ? (1.0 / c.zeta) : 0.0;
+            pack.zc[lane] = g ? c.zeta : 0.0;
             if (g) pack.any_gauss = true;
         }
         for (int k = 0; k < 3; ++k) {
@@ -278,8 +278,7 @@ inline const Vec* eval_coulomb_1e_batch_r(
     const Vec d2_v = simd_fmadd(pcv[0], pcv[0], simd_fmadd(pcv[1], pcv[1], pcv[2] * pcv[2]));
     const Vec Tv = Vec(zeta) * d2_v;
 
-    const double inv_omega2 = rsh.has_lr ? (1.0 / rsh.omega2) : 0.0;
-    const double theta2 = rsh.has_lr ? (1.0 / (1.0 + zeta * inv_omega2)) : 0.0;
+    const double theta2 = rsh.has_lr ? (rsh.omega2 / (rsh.omega2 + zeta)) : 0.0;
     const bool with_erf = rsh.has_lr && (theta2 > 0.0);
     const bool with_full = rsh.has_full;
     const double asymp_t_min = kBoysExactMidRangeTMax;
@@ -336,21 +335,27 @@ inline const Vec* eval_coulomb_1e_batch_r(
         }
     } else {
         for (int m = 0; m <= L; ++m) r000_v[m] = Vec(0.0);
-        alignas(64) double tf2_arr[kW], stf_arr[kW], te2_arr[kW], ste_arr[kW];
+        alignas(64) double t_arr[kW];
+        simd_store(t_arr, Tv);
+        alignas(64) double tf2_arr[kW], stf_arr[kW], tf_t_arr[kW];
+        alignas(64) double te2_arr[kW], ste_arr[kW], te_t_arr[kW];
         for (int lane = 0; lane < kW; ++lane) {
             const bool g = (pack.is_gauss[lane] != 0u);
-            const double izc = pack.inv_zc[lane];
-            const double tf2 = g ? (1.0 / (1.0 + zeta * izc)) : 1.0;
+            const double zc = pack.zc[lane];
+            const double tf2 = g ? (zc / (zc + zeta)) : 1.0;
             tf2_arr[lane] = tf2;
             stf_arr[lane] = g ? std::sqrt(tf2) : 1.0;
-            const double te2 = with_erf ? (1.0 / (1.0 + zeta * (izc + inv_omega2))) : 0.0;
+            tf_t_arr[lane] = (tf2 > 0.0) ? (tf2 * t_arr[lane]) : 0.0;
+            const double te2 =
+                with_erf ? (tf2 * (rsh.omega2 / (rsh.omega2 + zeta * tf2))) : 0.0;
             te2_arr[lane] = te2;
             ste_arr[lane] = with_erf ? std::sqrt(te2) : 0.0;
+            te_t_arr[lane] = (te2 > 0.0) ? (te2 * t_arr[lane]) : 0.0;
         }
         if (with_full) {
             const Vec tf2v = simd_load<Vec>(tf2_arr);
             const Vec stfv = simd_load<Vec>(stf_arr);
-            boys_func_exact_simd(tf2v * Tv, L, Fv);
+            boys_func_exact_simd(simd_load<Vec>(tf_t_arr), L, Fv);
             Vec fac = pack.mq * (Vec(rsh.full_scale) * stfv);
             const Vec neg2zv = Vec(-2.0 * zeta) * tf2v;
             for (int m = 0; m <= L; ++m) {
@@ -361,7 +366,7 @@ inline const Vec* eval_coulomb_1e_batch_r(
         if (with_erf) {
             const Vec te2v = simd_load<Vec>(te2_arr);
             const Vec stev = simd_load<Vec>(ste_arr);
-            boys_func_exact_simd(te2v * Tv, L, Fv);
+            boys_func_exact_simd(simd_load<Vec>(te_t_arr), L, Fv);
             Vec fac = pack.mq * (Vec(rsh.erf_scale) * stev);
             const Vec neg2zv = Vec(-2.0 * zeta) * te2v;
             for (int m = 0; m <= L; ++m) {

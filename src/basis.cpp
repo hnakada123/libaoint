@@ -196,7 +196,11 @@ std::string BasisSet::data_path()
     namespace fs = std::filesystem;
     std::string root = LIBAOINT_DATADIR;
     for (const char* var : {"LIBAOINT_DATA_PATH", "LIBINT_DATA_PATH"}) {
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+        const char* v = ::secure_getenv(var);
+#else
         const char* v = std::getenv(var);
+#endif
         if (v != nullptr && v[0] != '\0') {
             root = v;
             break;
@@ -211,9 +215,8 @@ std::string BasisSet::data_path()
     }
     throw std::system_error(
         std::make_error_code(std::errc::no_such_file_or_directory),
-        "libaoint::BasisSet::data_path(): \"" + root +
-            "\" is not a directory (set LIBAOINT_DATA_PATH or LIBINT_DATA_PATH to the "
-            "directory that holds the .g94 files)");
+        "libaoint::BasisSet::data_path(): configured basis data path is not a directory "
+        "(set LIBAOINT_DATA_PATH or LIBINT_DATA_PATH to the directory that holds the .g94 files)");
 }
 
 std::vector<std::vector<Shell>> BasisSet::read_g94_basis_stream(
@@ -242,9 +245,15 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_stream(
         return !out.empty();
     };
 
+    constexpr std::size_t kMaxBasisLines = 10000000u;
+    constexpr std::size_t kMaxShellsPerElement = 16384u;
     auto next_line = [&](std::string& line) -> bool {
         while (read_bounded_line(line)) {
             ++line_no;
+            if (line_no > kMaxBasisLines) {
+                throw std::logic_error("libaoint::BasisSet: line count exceeds limit in " +
+                                       display_name);
+            }
             line = trim(line);
             if (line.empty() || line[0] == '!') continue;
             return true;
@@ -278,8 +287,8 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_stream(
             throw malformed("malformed shell header");
         }
         const auto nprim_u = static_cast<unsigned long long>(nprim_signed);
-        if (nprim_u > static_cast<unsigned long long>(std::numeric_limits<std::size_t>::max())) {
-            throw malformed("primitive count exceeds size limit");
+        if (nprim_u > static_cast<unsigned long long>(max_shell_nprim)) {
+            throw malformed("primitive count exceeds max_shell_nprim limit");
         }
         const auto nprim = static_cast<std::size_t>(nprim_u);
         iss >> scale_token;
@@ -323,6 +332,9 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_stream(
 
         auto& shells = by_element[static_cast<std::size_t>(Z)];
         auto add_shell = [&](int l, const std::vector<double>& coeff) {
+            if (shells.size() >= kMaxShellsPerElement) {
+                throw malformed("shell count per element exceeds limit");
+            }
             const bool pure = l >= (force_cartesian_d ? 3 : 2);
             shells.emplace_back(svector<double>(exps.begin(), exps.end()),
                                 svector<Shell::Contraction>{Shell::Contraction{
@@ -356,11 +368,12 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
         throw std::invalid_argument("libaoint::BasisSet: basis file path contains NUL byte");
     }
     const std::string display_name = std::filesystem::path(file_dot_g94).filename().string();
-    std::error_code dir_ec;
-    if (std::filesystem::is_directory(file_dot_g94, dir_ec)) {
+    std::error_code st_ec;
+    const auto st = std::filesystem::status(file_dot_g94, st_ec);
+    if (!st_ec && std::filesystem::exists(st) && !std::filesystem::is_regular_file(st)) {
         if (throw_if_missing) {
             throw std::ios_base::failure(
-                "libaoint::BasisSet: path is a directory, not a basis file: " + display_name);
+                "libaoint::BasisSet: path is not a regular basis file: " + display_name);
         }
         return std::vector<std::vector<Shell>>(119);
     }
@@ -479,7 +492,12 @@ void BasisSet::set_pure(bool solid)
 
 void BasisSet::reindex()
 {
-    nbf_ = static_cast<long>(nbf(*this));
+    const std::size_t total = nbf(*this);
+    if (total > static_cast<std::size_t>(std::numeric_limits<long>::max())) {
+        throw std::overflow_error(
+            "libaoint::BasisSet::reindex: basis function count exceeds long limit");
+    }
+    nbf_ = static_cast<long>(total);
     shell2bf_ = compute_shell2bf(*this);
 }
 
@@ -542,7 +560,12 @@ std::vector<std::size_t> BasisSet::compute_shell2bf(const std::vector<Shell>& sh
     std::size_t count = 0;
     for (std::size_t i = 0; i < shells.size(); ++i) {
         first_function[i] = count;
-        count += shells[i].size();
+        const std::size_t sz = shells[i].size();
+        if (count > std::numeric_limits<std::size_t>::max() - sz) {
+            throw std::overflow_error(
+                "libaoint::BasisSet::compute_shell2bf: basis function offset overflow");
+        }
+        count += sz;
     }
     return first_function;
 }

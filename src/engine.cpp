@@ -232,8 +232,16 @@ Engine& Engine::set(BraKet new_braket)
     return *this;
 }
 
+Engine& Engine::set(ScreeningMethod screening_method)
+{
+    detail::validate_screening_method(screening_method, "libaoint::Engine::set");
+    screening_method_ = screening_method;
+    return *this;
+}
+
 Engine& Engine::set(CartesianShellNormalization norm)
 {
+    detail::validate_cartesian_normalization(norm, "libaoint::Engine::set");
     cartesian_normalization_ = norm;
     return *this;
 }
@@ -319,7 +327,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         const std::uint32_t suid = cache.get_or_assign_uid(s);
         if (suid == 0) [[unlikely]] {
             detail::validate_public_shell(
-                s, /*require_positive_exponents=*/true, /*require_nonempty=*/false,
+                s, /*require_positive_exponents=*/true, /*require_nonempty=*/true,
                 "libaoint::Engine");
         }
         const int l = s.contr[0].l;
@@ -456,7 +464,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         const Shell& s = *in[p];
         if (get_uid(p) == 0) [[unlikely]] {
             detail::validate_public_shell(
-                s, /*require_positive_exponents=*/true, /*require_nonempty=*/false,
+                s, /*require_positive_exponents=*/true, /*require_nonempty=*/true,
                 "libaoint::Engine");
         }
         const int l = s.contr[0].l;

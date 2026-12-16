@@ -17,9 +17,17 @@
 #include <array>
 #include <vector>
 
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
+
 namespace libaoint {
 
+#if defined(__GNUC__) || defined(__clang__)
+struct __attribute__((visibility("hidden"))) Workspace::Impl {
+#else
 struct Workspace::Impl {
+#endif
     std::vector<double> scratch;
     std::vector<double> contract_scratch;
     std::array<engine::md_eri::Shell, 2> unit_shells;
@@ -72,3 +80,7 @@ struct Workspace::Impl {
 using WorkspaceImpl = detail::ImplOf<Workspace>;
 
 }  // namespace libaoint
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif

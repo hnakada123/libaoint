@@ -100,7 +100,9 @@ struct ShellPair {
         build(s1, s2, static_cast<real_t>(ln_prec_), screening_method,
               [&](std::size_t p1, std::size_t p2, real_t, real_t, const real_t*, real_t&) {
                   const real_t bound = static_cast<real_t>(schwarz_factor_evaluator(s1, p1, s2, p2));
-                  return std::log(static_cast<real_t>(s1.nprim() * s2.nprim()) * bound) +
+                  const real_t npair =
+                      static_cast<real_t>(s1.nprim()) * static_cast<real_t>(s2.nprim());
+                  return std::log(npair * bound) +
                          max_ln_coeff(s1, p1) + max_ln_coeff(s2, p2);
               });
     }
@@ -126,8 +128,23 @@ private:
 
     static real_t max_ln_coeff(const Shell& s, std::size_t p) noexcept
     {
-        return p < s.max_ln_coeff.size() ? s.max_ln_coeff[p] : real_t(0);
+        if (s.max_ln_coeff.size() == s.alpha.size() && p < s.max_ln_coeff.size()) [[likely]] {
+            return s.max_ln_coeff[p];
+        }
+        if (s.contr.empty()) return real_t(0);
+        real_t m = 0;
+        bool any = false;
+        for (const auto& c : s.contr) {
+            if (p < c.coeff.size()) {
+                m = std::max(m, std::abs(c.coeff[p]));
+                any = true;
+            }
+        }
+        if (!any) return real_t(0);
+        return m > 0 ? std::log(m) : -std::numeric_limits<real_t>::infinity();
     }
+
+    static void validate_inputs(const Shell& s1, const Shell& s2, real_t ln_prec_);
 
     static int shell_max_am(const Shell& s) noexcept;
     static real_t pair_am_factorials(const Shell& s1, const Shell& s2) noexcept;
@@ -142,6 +159,7 @@ private:
     void build(const Shell& s1, const Shell& s2, real_t ln_prec_, ScreeningMethod screening_method,
                Estimate&& estimate)
     {
+        validate_inputs(s1, s2, ln_prec_);
         primpairs.clear();
         ln_prec = ln_prec_;
         screening_method_ = screening_method;
@@ -154,6 +172,10 @@ private:
                 const real_t exp2 = s2.alpha[p2];
                 const real_t exp_sum = exp1 + exp2;
                 if (!(exp_sum > real_t(0))) continue;
+                if (!std::isfinite(exp_sum)) {
+                    throw std::invalid_argument(
+                        "libaoint::ShellPair: primitive exponent sum overflowed");
+                }
                 const real_t inv_exp_sum = real_t(1) / exp_sum;
                 const real_t decay = -exp1 * exp2 * inv_exp_sum * AB2;
                 PrimPairData d;

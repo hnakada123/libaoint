@@ -15,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -314,10 +315,14 @@ void compute_grid_potential_pair(
     const GridPotentialParams& params,
     double* out)
 {
-    (void)grid_potential_deriv_set_count(deriv_order);
+    const std::size_t nsets = grid_potential_deriv_set_count(deriv_order);
     require_grid_shiftable(a.l, deriv_order);
     require_grid_shiftable(b.l, deriv_order);
     if (ngrids == 0) return;
+    if (grids == nullptr || out == nullptr) {
+        throw std::invalid_argument(
+            "compute_grid_potential_pair: grids and out must not be null when ngrids > 0");
+    }
 
     const bool a_id =
         a.l == 0 || params.axis_modes[0] == ShellAxisMode::uniform_cartesian ||
@@ -334,6 +339,11 @@ void compute_grid_potential_pair(
     const std::size_t out_size =
         static_cast<std::size_t>(axis_output_dim(a.l, params.axis_modes[0])) *
         static_cast<std::size_t>(axis_output_dim(b.l, params.axis_modes[1]));
+    constexpr std::size_t kMaxSz = std::numeric_limits<std::size_t>::max();
+    if (out_size != 0 &&
+        (ngrids > kMaxSz / out_size || nsets > kMaxSz / (ngrids * out_size))) {
+        throw std::overflow_error("compute_grid_potential_pair: output buffer size overflow");
+    }
 
     if (direct_out) {
         int out_X = X_dir;

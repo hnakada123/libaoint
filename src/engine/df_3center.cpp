@@ -96,6 +96,14 @@ void compute_df_3center(
             std::fill_n(out, out_size, 0.0);
             return;
         }
+        {
+            double max_p_exp = 0.0, max_q_zeta = 0.0;
+            for (int ip = 0; ip < nP; ++ip) max_p_exp = std::max(max_p_exp, p_list[ip].exp);
+            for (const auto& kp : kpairs) max_q_zeta = std::max(max_q_zeta, kp.pair.zeta);
+            if (!std::isfinite(max_p_exp + max_q_zeta)) {
+                throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+            }
+        }
         const double P0 = P.center[0], P1 = P.center[1], P2 = P.center[2];
         Vec4d r_va[kMaxDfSimdHermite];
         Vec4d r_vb[kMaxDfSimdHermite];
@@ -209,6 +217,16 @@ void compute_df_3center(
     const double P0 = P.center[0], P1 = P.center[1], P2 = P.center[2];
     double r_a[kMaxDfHermite];
     double r_b[kMaxDfHermite];
+    {
+        double max_p_exp = 0.0, max_q_exp = 0.0;
+        for (int ip = 0; ip < nP; ++ip) max_p_exp = std::max(max_p_exp, p_list[ip].exp);
+        for (std::size_t ik = 0; ik < scr.ket.npair; ++ik) {
+            max_q_exp = std::max(max_q_exp, scr.ket.p[ik]);
+        }
+        if (!std::isfinite(max_p_exp + max_q_exp)) {
+            throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+        }
+    }
 
     for (int ip = 0; ip < nP; ++ip) {
         const auto& pp = p_list[ip];
@@ -218,10 +236,10 @@ void compute_df_3center(
             L, pp.exp, P0, P1, P2, kTwoPi52 * pp.pref_sp0,
             scr.ket, H, /*force_scalar=*/(L > kBoysMaxM),
             r_a, r_b, scr.R_v.data(), scr.Rnext_v.data(), scr.R_lanes,
-            [&](double rho, double T, double pref, double* G) noexcept {
+            [&](double rho, double T, double pref, double* G) {
                 eval_df_core_scaled_scalar(config.kernel, rsh, rho, T, pref, L, G);
             },
-            [&](Vec4d rho_v, Vec4d T_v, Vec4d pref_v, Vec4d* G_v) noexcept {
+            [&](Vec4d rho_v, Vec4d T_v, Vec4d pref_v, Vec4d* G_v) {
                 eval_df_core_scaled_vec4(config.kernel, rsh, rho_v, T_v, pref_v, L, G_v);
             },
             [&](std::size_t ik, const double* R_ptr) noexcept {

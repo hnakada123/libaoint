@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 
 namespace libint2 {
 
@@ -58,11 +59,31 @@ inline constexpr std::array<std::int64_t, 35> df_Kminus1 = detail::make_df_Kminu
 /// df_Kminus1_ld[k] = (k-1)!! as long double, 0 <= k <= 301
 inline constexpr std::array<long double, 302> df_Kminus1_ld = detail::make_df_Kminus1_ld();
 
+namespace detail {
+template <typename Int>
+constexpr bool in_table_range(Int k, std::size_t limit) noexcept
+{
+    if constexpr (std::is_signed_v<Int>) {
+        if (k < 0) return false;
+    }
+    return static_cast<std::uintmax_t>(k) < static_cast<std::uintmax_t>(limit);
+}
+
+template <typename Int>
+constexpr bool valid_bc_args(Int i, Int j) noexcept
+{
+    if constexpr (std::is_signed_v<Int>) {
+        if (i < 0 || j < 0) return false;
+    }
+    return static_cast<std::uintmax_t>(j) <= static_cast<std::uintmax_t>(i);
+}
+}  // namespace detail
+
 /// k!; @throw std::out_of_range unless 0 <= k <= 20
 template <typename Int>
 constexpr std::int64_t fac_int(Int k)
 {
-    return (static_cast<std::size_t>(k) < fac.size())
+    return detail::in_table_range(k, fac.size())
                ? fac[static_cast<std::size_t>(k)]
                : throw std::out_of_range("libint2::math::fac_int: k! does not fit in 64 bits");
 }
@@ -71,9 +92,9 @@ constexpr std::int64_t fac_int(Int k)
 template <typename Real, typename Int>
 constexpr Real fac_real(Int k)
 {
-    return (static_cast<std::size_t>(k) < fac.size())
+    return detail::in_table_range(k, fac.size())
                ? static_cast<Real>(fac[static_cast<std::size_t>(k)])
-           : (static_cast<std::size_t>(k) < fac_ld.size())
+           : detail::in_table_range(k, fac_ld.size())
                ? static_cast<Real>(fac_ld[static_cast<std::size_t>(k)])
                : throw std::out_of_range("libint2::math::fac_real: k out of range");
 }
@@ -82,7 +103,7 @@ constexpr Real fac_real(Int k)
 template <typename Int>
 constexpr std::int64_t df_Kminus1_int(Int k)
 {
-    return (static_cast<std::size_t>(k) < df_Kminus1.size())
+    return detail::in_table_range(k, df_Kminus1.size())
                ? df_Kminus1[static_cast<std::size_t>(k)]
                : throw std::out_of_range(
                      "libint2::math::df_Kminus1_int: (k-1)!! does not fit in 64 bits");
@@ -92,9 +113,9 @@ constexpr std::int64_t df_Kminus1_int(Int k)
 template <typename Real, typename Int>
 constexpr Real df_Kminus1_real(Int k)
 {
-    return (static_cast<std::size_t>(k) < df_Kminus1.size())
+    return detail::in_table_range(k, df_Kminus1.size())
                ? static_cast<Real>(df_Kminus1[static_cast<std::size_t>(k)])
-           : (static_cast<std::size_t>(k) < df_Kminus1_ld.size())
+           : detail::in_table_range(k, df_Kminus1_ld.size())
                ? static_cast<Real>(df_Kminus1_ld[static_cast<std::size_t>(k)])
                : throw std::out_of_range("libint2::math::df_Kminus1_real: k out of range");
 }
@@ -103,7 +124,7 @@ constexpr Real df_Kminus1_real(Int k)
 template <typename Int>
 constexpr std::int64_t bc_int(Int i, Int j)
 {
-    return (static_cast<std::size_t>(j) <= static_cast<std::size_t>(i))
+    return detail::valid_bc_args(i, j)
                ? fac_int(i) / (fac_int(j) * fac_int(i - j))
                : throw std::out_of_range("libint2::math::bc_int: need 0 <= j <= i");
 }
@@ -112,8 +133,9 @@ constexpr std::int64_t bc_int(Int i, Int j)
 template <typename Real, typename Int>
 constexpr Real bc_real(Int i, Int j)
 {
-    return (static_cast<std::size_t>(j) <= static_cast<std::size_t>(i))
-               ? fac_real<Real>(i) / (fac_real<Real>(j) * fac_real<Real>(i - j))
+    return detail::valid_bc_args(i, j)
+               ? static_cast<Real>(fac_real<long double>(i) /
+                                   (fac_real<long double>(j) * fac_real<long double>(i - j)))
                : throw std::out_of_range("libint2::math::bc_real: need 0 <= j <= i");
 }
 

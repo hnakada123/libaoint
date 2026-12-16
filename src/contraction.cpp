@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -39,6 +40,36 @@ bool is_exact_symmetric_matrix(const double* D, std::size_t nbf) noexcept
         }
     }
     return true;
+}
+
+bool buffers_overlap_ranges(
+    const double* a, std::size_t na,
+    const double* b, std::size_t nb) noexcept
+{
+    if (a == nullptr || b == nullptr || na == 0 || nb == 0) return false;
+    std::less<const double*> lt{};
+    return lt(b, a + na) && lt(a, b + nb);
+}
+
+void validate_shell_block_norms_values(const ShellBlockNorms& dn, const char* caller)
+{
+    auto ok = [](double v) noexcept { return std::isfinite(v) && v >= 0.0; };
+    if (!ok(dn.global_max) || !ok(dn.global_l1_max)) {
+        throw std::invalid_argument(
+            std::string(caller) + ": ShellBlockNorms contains negative or non-finite values");
+    }
+    auto check_vec = [&](const std::vector<double>& vec) {
+        for (const double v : vec) {
+            if (!ok(v)) {
+                throw std::invalid_argument(
+                    std::string(caller) + ": ShellBlockNorms contains negative or non-finite values");
+            }
+        }
+    };
+    check_vec(dn.pair_max);
+    check_vec(dn.pair_l1);
+    check_vec(dn.row_max);
+    check_vec(dn.row_l1_max);
 }
 
 const ShellBlockNorms& resolve_shell_block_norms(
@@ -60,6 +91,7 @@ const ShellBlockNorms& resolve_shell_block_norms(
             throw std::invalid_argument(
                 std::string(caller) + ": ShellBlockNorms dimension mismatch");
         }
+        validate_shell_block_norms_values(*dnorms, caller);
         return *dnorms;
     }
     local_storage = compute_shell_block_norms(basis, D);
@@ -152,7 +184,7 @@ void contract_fock_range(
         throw std::logic_error(
             "libaoint::contract_fock: bra_basis and ket_basis must match");
     }
-    if (!std::isfinite(cutoff) && cutoff >= 0.0) {
+    if (!std::isfinite(cutoff)) {
         throw std::invalid_argument("libaoint::contract_fock: cutoff must be finite");
     }
     check_bra_pair_range(
@@ -168,6 +200,12 @@ void contract_fock_range(
     if (!want_J && !want_K) return;
     if (D == nullptr) {
         throw std::invalid_argument("libaoint::contract_fock: null density matrix");
+    }
+    if ((want_J && buffers_overlap_ranges(D, mat_elems, J, mat_elems)) ||
+        (want_K && buffers_overlap_ranges(D, mat_elems, K, mat_elems)) ||
+        (want_J && want_K && buffers_overlap_ranges(J, mat_elems, K, mat_elems))) {
+        throw std::invalid_argument(
+            "libaoint::contract_fock: D, J, and K buffers must not overlap");
     }
     if (want_J) std::fill_n(J, mat_elems, 0.0);
     if (want_K) std::fill_n(K, mat_elems, 0.0);
@@ -292,7 +330,8 @@ void contract_2body_deriv1_range(
             "libaoint::contract_2body_deriv1: requires BraKet::xx_xx and deriv_order == 1");
     }
     const BasisContext& basis = ev.bra_basis();
-    if (!basis.same_shells(ev.ket_basis())) {
+    if (!basis.same_shells(ev.ket_basis()) ||
+        basis.shell2atom() != ev.ket_basis().shell2atom()) {
         throw std::logic_error(
             "libaoint::contract_2body_deriv1: bra_basis and ket_basis must match");
     }
@@ -300,7 +339,7 @@ void contract_2body_deriv1_range(
         throw std::invalid_argument(
             "libaoint::contract_2body_deriv1: j_scale and k_scale must be finite");
     }
-    if (!std::isfinite(cutoff) && cutoff >= 0.0) {
+    if (!std::isfinite(cutoff)) {
         throw std::invalid_argument(
             "libaoint::contract_2body_deriv1: cutoff must be finite");
     }
@@ -310,17 +349,28 @@ void contract_2body_deriv1_range(
 
     const int natoms = basis.natoms();
     if (natoms <= 0) return;
+    const std::size_t ncoord_tot =
+        detail::checked_mul(3u, static_cast<std::size_t>(natoms),
+                            "libaoint::contract_2body_deriv1");
     if (grad_out == nullptr) {
         throw std::invalid_argument(
             "libaoint::contract_2body_deriv1: null grad_out buffer");
     }
-    std::fill_n(grad_out, 3u * static_cast<std::size_t>(natoms), 0.0);
     const std::size_t nbf = basis.nbf();
-    if (nbf == 0) return;
-    if (D == nullptr) {
-        throw std::invalid_argument(
-            "libaoint::contract_2body_deriv1: null density matrix");
+    if (nbf > 0) {
+        if (D == nullptr) {
+            throw std::invalid_argument(
+                "libaoint::contract_2body_deriv1: null density matrix");
+        }
+        const std::size_t mat_elems =
+            detail::checked_mul(nbf, nbf, "libaoint::contract_2body_deriv1");
+        if (buffers_overlap_ranges(D, mat_elems, grad_out, ncoord_tot)) {
+            throw std::invalid_argument(
+                "libaoint::contract_2body_deriv1: D and grad_out buffers must not overlap");
+        }
     }
+    std::fill_n(grad_out, ncoord_tot, 0.0);
+    if (nbf == 0) return;
     if (zero_op || (j_scale == 0.0 && k_scale == 0.0) ||
         bra_pair_begin == bra_pair_end) {
         return;
@@ -344,9 +394,10 @@ void contract_2body_deriv1_range(
 
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
     const SchwarzBounds* sb = ev.schwarz_bounds();
-    const bool use_sb_d1 = (sb != nullptr && sb->has_deriv1());
     const auto& shell2bf = basis.shell2bf();
     const auto& shell2atom = basis.shell2atom();
+    const bool use_sb_d1 =
+        (sb != nullptr && sb->has_deriv1() && sb->basis().shell2atom() == shell2atom);
 
     auto process_quartet = [&](int i, int j, int k, int l, std::uint8_t init_axes) {
         const double l1_bnd = dn.energy_quartet_factor(i, j, k, l, j_scale, k_scale);
@@ -419,7 +470,7 @@ void contract_2body_deriv1_range(
         for (int g = 0; g < plan.group_count; ++g) {
             const int atom = plan.atom_of_group[static_cast<std::size_t>(g)];
             if (atom >= 0 && atom < natoms) {
-                double* dst = grad_out + 3 * atom;
+                double* dst = grad_out + 3u * static_cast<std::size_t>(atom);
                 dst[0] += g_grad[g][0];
                 dst[1] += g_grad[g][1];
                 dst[2] += g_grad[g][2];
@@ -479,7 +530,8 @@ void contract_2body_deriv2_range(
             "libaoint::contract_2body_deriv2: requires BraKet::xx_xx and deriv_order == 2");
     }
     const BasisContext& basis = ev.bra_basis();
-    if (!basis.same_shells(ev.ket_basis())) {
+    if (!basis.same_shells(ev.ket_basis()) ||
+        basis.shell2atom() != ev.ket_basis().shell2atom()) {
         throw std::logic_error(
             "libaoint::contract_2body_deriv2: bra_basis and ket_basis must match");
     }
@@ -487,7 +539,7 @@ void contract_2body_deriv2_range(
         throw std::invalid_argument(
             "libaoint::contract_2body_deriv2: j_scale and k_scale must be finite");
     }
-    if (!std::isfinite(cutoff) && cutoff >= 0.0) {
+    if (!std::isfinite(cutoff)) {
         throw std::invalid_argument(
             "libaoint::contract_2body_deriv2: cutoff must be finite");
     }
@@ -507,13 +559,21 @@ void contract_2body_deriv2_range(
         throw std::invalid_argument(
             "libaoint::contract_2body_deriv2: null hess_out buffer");
     }
-    std::fill_n(hess_out, hess_elems, 0.0);
     const std::size_t nbf = basis.nbf();
-    if (nbf == 0) return;
-    if (D == nullptr) {
-        throw std::invalid_argument(
-            "libaoint::contract_2body_deriv2: null density matrix");
+    if (nbf > 0) {
+        if (D == nullptr) {
+            throw std::invalid_argument(
+                "libaoint::contract_2body_deriv2: null density matrix");
+        }
+        const std::size_t mat_elems =
+            detail::checked_mul(nbf, nbf, "libaoint::contract_2body_deriv2");
+        if (buffers_overlap_ranges(D, mat_elems, hess_out, hess_elems)) {
+            throw std::invalid_argument(
+                "libaoint::contract_2body_deriv2: D and hess_out buffers must not overlap");
+        }
     }
+    std::fill_n(hess_out, hess_elems, 0.0);
+    if (nbf == 0) return;
     if (zero_op || (j_scale == 0.0 && k_scale == 0.0) ||
         bra_pair_begin == bra_pair_end) {
         return;
@@ -537,9 +597,11 @@ void contract_2body_deriv2_range(
 
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
     const SchwarzBounds* sb = ev.schwarz_bounds();
-    const bool use_sb_d2 = (sb != nullptr && sb->has_deriv2());
     const auto& shell2bf = basis.shell2bf();
     const auto& shell2atom = basis.shell2atom();
+    const bool use_sb_d2 =
+        (sb != nullptr && sb->has_deriv2() && std::isfinite(16.0 * abs_ps) &&
+         sb->basis().shell2atom() == shell2atom);
 
     auto process_quartet = [&](int i, int j, int k, int l) {
         const double l1_bnd = dn.energy_quartet_factor(i, j, k, l, j_scale, k_scale);
@@ -622,8 +684,10 @@ void contract_2body_deriv2_range(
                 if (a2 < 0 || a2 >= natoms) continue;
                 for (int ax1 = 0; ax1 < 3; ++ax1) {
                     double* dst_row =
-                        hess_out + static_cast<std::size_t>(3 * a1 + ax1) * ncoord_tot +
-                        static_cast<std::size_t>(3 * a2);
+                        hess_out +
+                        (3u * static_cast<std::size_t>(a1) + static_cast<std::size_t>(ax1)) *
+                            ncoord_tot +
+                        3u * static_cast<std::size_t>(a2);
                     const double* src_row = h_grp[3 * g1 + ax1] + 3 * g2;
                     dst_row[0] += src_row[0];
                     dst_row[1] += src_row[1];

@@ -479,15 +479,23 @@ inline std::span<const PrimPairD> phmd_pool(
         const double dz = s1.center[2] - s2.center[2];
         const double ab2 = dx * dx + dy * dy + dz * dz;
         const double c_prod = pa.coefficient * pb.coefficient;
+        const double c_alt = joint ? (alt_s1->primitives[0].coefficient *
+                                      alt_s2->primitives[0].coefficient)
+                                   : 0.0;
+        if (!std::isfinite(c_prod) || (joint && !std::isfinite(c_alt))) {
+            throw std::invalid_argument(
+                "libaoint: primitive coefficient product overflowed");
+        }
         const double abs_c =
-            joint ? std::max(std::abs(c_prod),
-                             std::abs(alt_s1->primitives[0].coefficient *
-                                      alt_s2->primitives[0].coefficient))
+            joint ? std::max(std::abs(c_prod), std::abs(c_alt))
                   : std::abs(c_prod);
         if (ab2 == 0.0) {
             if (!(abs_c >= precision)) return {};
             const double zeta = pa.exponent + pb.exponent;
             if (!(zeta > 0.0)) return {};
+            if (!std::isfinite(zeta)) {
+                throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+            }
             double inv_z = 0.0;
             if (pb.exponent == 0.0 && s1.single_prim_inv_exp > 0.0) {
                 inv_z = s1.single_prim_inv_exp;
@@ -505,6 +513,9 @@ inline std::span<const PrimPairD> phmd_pool(
         }
         const double zeta = pa.exponent + pb.exponent;
         if (!(zeta > 0.0)) return {};
+        if (!std::isfinite(zeta)) {
+            throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+        }
         const double inv_z = 1.0 / zeta;
         const double ea = pa.exponent * pb.exponent * inv_z * ab2;
         const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
@@ -537,8 +548,14 @@ inline std::span<const RysPairWork> rys_pool(
         const double dz = s1.center[2] - s2.center[2];
         const double ab2 = dx * dx + dy * dy + dz * dz;
         const double c_prod = pa.coefficient * pb.coefficient;
+        if (!std::isfinite(c_prod)) {
+            throw std::invalid_argument("libaoint: primitive coefficient product overflowed");
+        }
         const double zeta = pa.exponent + pb.exponent;
         if (!(zeta > 0.0)) return {};
+        if (!std::isfinite(zeta)) {
+            throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+        }
         if (ab2 == 0.0) {
             if (!(std::abs(c_prod) >= precision)) return {};
             double inv_z = 0.0;

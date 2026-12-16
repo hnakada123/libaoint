@@ -18,6 +18,10 @@
 #include <mutex>
 #include <vector>
 
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
+
 namespace libaoint::detail {
 
 struct BasisContextImpl {
@@ -43,3 +47,7 @@ struct BasisContextImpl {
 };
 
 }  // namespace libaoint::detail
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif

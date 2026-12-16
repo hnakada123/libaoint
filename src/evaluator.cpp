@@ -61,6 +61,9 @@ bool Evaluator::Impl::pass_2body_screening(
     double cutoff,
     WorkspaceImpl& ws_impl) const
 {
+    if (!std::isfinite(cutoff)) {
+        throw std::invalid_argument("libaoint::Evaluator: cutoff must be finite");
+    }
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : precision;
     if (!(eff_cutoff > 0.0)) return true;
 
@@ -235,9 +238,11 @@ Evaluator::~Evaluator() = default;
 
 namespace {
 
-bool basis_context_matches(const BasisContext& a, const BasisContext& b) noexcept
+bool basis_context_matches(
+    const BasisContext& a, const BasisContext& b, bool require_same_atoms) noexcept
 {
-    return a.same_shells(b);
+    if (!a.same_shells(b)) return false;
+    return !require_same_atoms || (a.shell2atom() == b.shell2atom());
 }
 
 bool schwarz_kernel_matches_evaluator(
@@ -272,7 +277,7 @@ bool schwarz_kernel_matches_evaluator(
 }  // namespace
 
 void Evaluator::Impl::validate_schwarz_bounds(
-    const SchwarzBounds& bounds, const char* caller) const
+    const SchwarzBounds& bounds, const char* caller, int required_deriv) const
 {
     if (detail::is_1body_operator(oper)) {
         throw std::logic_error(
@@ -282,26 +287,28 @@ void Evaluator::Impl::validate_schwarz_bounds(
         throw std::invalid_argument(
             std::string(caller) + ": SchwarzBounds operator does not match Evaluator");
     }
+    const int req_d = (required_deriv >= 0) ? required_deriv : deriv_order;
+    const bool need_atoms = (req_d >= 1);
     bool match = false;
     switch (braket) {
     case BraKet::xx_xx:
-        match = basis_context_matches(bounds.basis(), bra_basis) &&
-                basis_context_matches(bounds.basis(), ket_basis);
+        match = basis_context_matches(bounds.basis(), bra_basis, need_atoms) &&
+                basis_context_matches(bounds.basis(), ket_basis, need_atoms);
         break;
     case BraKet::xs_xx:
         match = bounds.has_aux() &&
-                basis_context_matches(bounds.aux_basis(), bra_basis) &&
-                basis_context_matches(bounds.basis(), ket_basis);
+                basis_context_matches(bounds.aux_basis(), bra_basis, need_atoms) &&
+                basis_context_matches(bounds.basis(), ket_basis, need_atoms);
         break;
     case BraKet::xx_xs:
         match = bounds.has_aux() &&
-                basis_context_matches(bounds.basis(), bra_basis) &&
-                basis_context_matches(bounds.aux_basis(), ket_basis);
+                basis_context_matches(bounds.basis(), bra_basis, need_atoms) &&
+                basis_context_matches(bounds.aux_basis(), ket_basis, need_atoms);
         break;
     case BraKet::xs_xs:
         match = bounds.has_aux() &&
-                basis_context_matches(bounds.aux_basis(), bra_basis) &&
-                basis_context_matches(bounds.aux_basis(), ket_basis);
+                basis_context_matches(bounds.aux_basis(), bra_basis, need_atoms) &&
+                basis_context_matches(bounds.aux_basis(), ket_basis, need_atoms);
         break;
     default:
         break;
@@ -309,6 +316,45 @@ void Evaluator::Impl::validate_schwarz_bounds(
     if (!match) {
         throw std::invalid_argument(
             std::string(caller) + ": SchwarzBounds basis does not match Evaluator");
+    }
+    bool deriv_ok = true;
+    if (req_d == 1) {
+        switch (braket) {
+        case BraKet::xx_xx:
+            deriv_ok = bounds.has_deriv1();
+            break;
+        case BraKet::xs_xx:
+        case BraKet::xx_xs:
+            deriv_ok = bounds.has_deriv1() && bounds.has_aux_deriv1();
+            break;
+        case BraKet::xs_xs:
+            deriv_ok = bounds.has_aux_deriv1();
+            break;
+        default:
+            deriv_ok = false;
+            break;
+        }
+    } else if (req_d >= 2) {
+        switch (braket) {
+        case BraKet::xx_xx:
+            deriv_ok = bounds.has_deriv2();
+            break;
+        case BraKet::xs_xx:
+        case BraKet::xx_xs:
+            deriv_ok = bounds.has_deriv2() && bounds.has_aux_deriv2();
+            break;
+        case BraKet::xs_xs:
+            deriv_ok = bounds.has_aux_deriv2();
+            break;
+        default:
+            deriv_ok = false;
+            break;
+        }
+    }
+    if (!deriv_ok) {
+        throw std::invalid_argument(
+            std::string(caller) +
+            ": SchwarzBounds lacks derivative bounds required for requested derivative order");
     }
     if (!schwarz_kernel_matches_evaluator(detail::impl_of(bounds), *this)) {
         throw std::invalid_argument(
@@ -356,6 +402,7 @@ double Evaluator::precision() const noexcept { return impl_ ? impl_->precision :
 Evaluator& Evaluator::set(ScreeningMethod method)
 {
     auto& ev = require_evaluator_impl(impl_);
+    detail::validate_screening_method(method, "libaoint::Evaluator::set");
     ev.screening_method = method;
     return *this;
 }
@@ -785,6 +832,9 @@ std::size_t Evaluator::compute3c_batch(
         s_obs1 < 0 || static_cast<std::size_t>(s_obs1) >= n_obs_total ||
         s_obs2 < 0 || static_cast<std::size_t>(s_obs2) >= n_obs_total) {
         throw std::out_of_range("libaoint::Evaluator::compute3c_batch: shell index out of range");
+    }
+    if (!std::isfinite(cutoff)) {
+        throw std::invalid_argument("libaoint::Evaluator::compute3c_batch: cutoff must be finite");
     }
     const int count = aux_end - aux_begin;
     if (count == 0) return 0u;

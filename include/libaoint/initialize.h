@@ -53,7 +53,10 @@ void finalize();
 void set_solid_harmonics_ordering(SHGShellOrdering sho);
 SHGShellOrdering solid_harmonics_ordering();
 
-/// Stream for diagnostics (std::clog unless initialize(os) was used).
+/// Stream for diagnostics (`std::clog` when `!initialized()`, or unless
+/// `initialize(os)` was used).  Note: `std::ostream` is not internally
+/// thread-safe, so external writes to the returned stream must not race with
+/// `finalize()` or concurrent library diagnostic output.
 std::ostream& verbose_stream();
 
 /// Whether diagnostics may be written; false whenever !initialized().

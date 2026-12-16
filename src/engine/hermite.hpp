@@ -328,6 +328,9 @@ inline void build_hermite_pair_expansion(
                 }
                 continue;
             }
+            if (!std::isfinite(p)) {
+                throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+            }
             double amp2 = 1.0;
             if (need_d2) {
                 amp2 = std::max(amp2, 2.0 * pb.exponent);
@@ -336,6 +339,9 @@ inline void build_hermite_pair_expansion(
             const double inv_p = 1.0 / p;
             const double mu = pa.exponent * pb.exponent * inv_p;
             const double c12 = ca * cb;
+            if (!std::isfinite(c12)) {
+                throw std::invalid_argument("libaoint: primitive coefficient product overflowed");
+            }
             const double exp_ab = (AB2 == 0.0) ? 1.0 : fast_exp_scalar(-mu * AB2);
             if (std::max(amp1, amp2) * std::abs(c12) * exp_ab < precision) continue;
 

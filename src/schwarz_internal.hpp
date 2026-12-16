@@ -20,6 +20,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
+
 namespace libaoint {
 
 namespace detail {
@@ -102,7 +106,11 @@ inline std::size_t tri6_index(int p, int q) noexcept
 
 }  // namespace detail
 
+#if defined(__GNUC__) || defined(__clang__)
+struct __attribute__((visibility("hidden"))) SchwarzBounds::Impl {
+#else
 struct SchwarzBounds::Impl {
+#endif
     BasisContext basis;
     BasisContext aux_basis;
     Operator oper = Operator::coulomb;
@@ -330,3 +338,7 @@ struct SchwarzBounds::Impl {
 using SchwarzImpl = detail::ImplOf<SchwarzBounds>;
 
 }  // namespace libaoint
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif

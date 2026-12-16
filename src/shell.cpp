@@ -48,6 +48,10 @@ Shell::Shell(svector<real_t> _alpha,
     if (!std::isfinite(O[0]) || !std::isfinite(O[1]) || !std::isfinite(O[2])) {
         throw std::invalid_argument("libaoint::Shell: center coordinates must be finite");
     }
+    if (alpha.size() > max_shell_nprim) {
+        throw std::invalid_argument(
+            "libaoint::Shell: primitive count exceeds max_shell_nprim");
+    }
     for (const auto& c : contr) {
         if (c.coeff.size() != alpha.size()) {
             throw std::invalid_argument(
@@ -85,7 +89,15 @@ void Shell::renorm(bool enforce_unit)
     if (!std::isfinite(O[0]) || !std::isfinite(O[1]) || !std::isfinite(O[2])) {
         throw std::invalid_argument("libaoint::Shell: center coordinates must be finite");
     }
+    if (alpha.size() > max_shell_nprim) {
+        throw std::invalid_argument(
+            "libaoint::Shell: primitive count exceeds max_shell_nprim");
+    }
     const std::size_t np = alpha.size();
+    if (np > max_shell_nprim) {
+        throw std::invalid_argument(
+            "libaoint::Shell: primitive count exceeds max_shell_nprim");
+    }
     for (std::size_t p = 0; p < np; ++p) {
         if (!(alpha[p] > 0.0) || !std::isfinite(alpha[p])) {
             throw std::invalid_argument("libaoint::Shell: primitive exponents must be positive");
@@ -182,7 +194,21 @@ const Shell& Shell::unit()
 Shell::real_t Shell::coeff_normalized(std::size_t c, std::size_t p) const
 {
     const int l = contr.at(c).l;
-    return contr.at(c).coeff.at(p) / primitive_norm(alpha.at(p), l);
+    if (l < 0 || l > max_shell_am) {
+        throw std::invalid_argument(
+            "libaoint::Shell::coeff_normalized: angular momentum out of valid range");
+    }
+    const double a = alpha.at(p);
+    if (!(a > 0.0) || !std::isfinite(a)) {
+        throw std::invalid_argument(
+            "libaoint::Shell::coeff_normalized: primitive exponent must be positive and finite");
+    }
+    const double pnorm = primitive_norm(a, l);
+    if (!(pnorm > 0.0) || !std::isfinite(pnorm)) {
+        throw std::invalid_argument(
+            "libaoint::Shell::coeff_normalized: primitive normalization overflowed or underflowed");
+    }
+    return contr.at(c).coeff.at(p) / pnorm;
 }
 
 Shell Shell::extract_primitive(std::size_t p, bool unit_normalized) const

@@ -230,7 +230,7 @@ void apply_deriv2_bound_screening(
         int ax2;
         double wb;
     };
-    std::array<CandBlock, 45> cands{};
+    std::array<CandBlock, 78> cands{};
     int n_cand = 0;
 
     const int ncoord = 3 * plan.group_count;

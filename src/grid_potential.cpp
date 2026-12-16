@@ -160,6 +160,7 @@ GridPotentialEngine& GridPotentialEngine::set_attenuation(
 
 GridPotentialEngine& GridPotentialEngine::set(CartesianShellNormalization norm)
 {
+    detail::validate_cartesian_normalization(norm, "libaoint::GridPotentialEngine::set");
     impl().cartesian_normalization = norm;
     return *this;
 }
@@ -183,6 +184,10 @@ SHGShellOrdering GridPotentialEngine::solid_harmonics_ordering() const noexcept
 
 GridPotentialEngine& GridPotentialEngine::prescale_by(double sc)
 {
+    if (!std::isfinite(sc)) {
+        throw std::invalid_argument(
+            "libaoint::GridPotentialEngine::prescale_by: scale factor must be finite");
+    }
     impl().prescale = sc;
     return *this;
 }
@@ -326,10 +331,18 @@ const std::vector<double>& GridPotentialEngine::compute(
     const std::array<double, 3>* grids, std::size_t ngrids)
 {
     auto& st = impl();
+    if (!std::isfinite(st.prescale)) {
+        throw std::invalid_argument("libaoint::GridPotentialEngine: prescale must be finite");
+    }
     if (ngrids > 0 && grids == nullptr) {
         throw std::invalid_argument(
             "libaoint::GridPotentialEngine: grids pointer must not be null when ngrids > 0");
     }
+    detail::EngineThreadCache& cache = detail::engine_thread_cache();
+    const auto axis_modes = detail::convert_extension_shells<2>(
+        {&s1, &s2}, cache.shells.data(), st.max_l, st.convention(),
+        "grid_potential", "libaoint::GridPotentialEngine");
+
     const std::size_t block =
         detail::checked_mul(s1.size(), s2.size(), "libaoint::GridPotentialEngine::compute");
     const std::size_t sets_x_grids = detail::checked_mul(
@@ -338,7 +351,11 @@ const std::vector<double>& GridPotentialEngine::compute(
     const std::size_t needed =
         detail::checked_mul(sets_x_grids, block, "libaoint::GridPotentialEngine::compute");
     st.storage.resize(needed);
-    compute(s1, s2, grids, ngrids, st.storage.data());
+    if (ngrids > 0) {
+        detail::evaluate_grid_potential_pair(
+            st.deriv_order, cache.shells[0], cache.shells[1], grids, ngrids,
+            st.full_scale, st.erf_scale, st.omega, axis_modes, st.prescale, st.storage.data());
+    }
     return st.storage;
 }
 

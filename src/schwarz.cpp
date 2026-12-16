@@ -215,6 +215,10 @@ SchwarzBounds::SchwarzBounds(
                 const auto& shj = b_impl.engine_shells[sj];
                 const double max_diag = engine::compute_self_quartet_max_diag(
                     base_cfg, shi, modes[si], shj, modes[sj], self_buf);
+                if (!std::isfinite(max_diag)) {
+                    throw std::overflow_error(
+                        "libaoint::SchwarzBounds: diagonal self-bound overflowed");
+                }
                 impl->pairs_sqrt_d0[impl->tri_index(i, j)] = upper_sqrt(max_diag);
                 impl->emax = std::max(impl->emax, max_diag);
             }
@@ -252,6 +256,10 @@ SchwarzBounds::SchwarzBounds(
                         double max_sd1 = 0.0;
                         for (int ax = 0; ax < 3; ++ax) {
                             const auto u = static_cast<std::size_t>(ax);
+                            if (!std::isfinite(d_first[u]) || !std::isfinite(d_second[u])) {
+                                throw std::overflow_error(
+                                    "libaoint::SchwarzBounds: 1st-derivative diagonal bound overflowed");
+                            }
                             rec.sqrt_d_first[u] = upper_sqrt(d_first[u]);
                             rec.sqrt_d_second[u] = upper_sqrt(d_second[u]);
                             max_sd1 = std::max({max_sd1, rec.sqrt_d_first[u], rec.sqrt_d_second[u]});
@@ -313,6 +321,10 @@ SchwarzBounds::SchwarzBounds(
 
                         double max_sd2 = 0.0;
                         for (std::size_t t = 0; t < 21; ++t) {
+                            if (!std::isfinite(h[t])) {
+                                throw std::overflow_error(
+                                    "libaoint::SchwarzBounds: 2nd-derivative diagonal bound overflowed");
+                            }
                             sh[t] = upper_sqrt(h[t]);
                             max_sd2 = std::max(max_sd2, sh[t]);
                             impl->hmax = std::max(impl->hmax, h[t]);
@@ -366,6 +378,10 @@ SchwarzBounds::SchwarzBounds(
                 const double max_diag = engine::compute_self_quartet_max_diag(
                     base_cfg, shp, mode_p, unit,
                     engine::ShellAxisMode::uniform_cartesian, aux_buf);
+                if (!std::isfinite(max_diag)) {
+                    throw std::overflow_error(
+                        "libaoint::SchwarzBounds: auxiliary diagonal self-bound overflowed");
+                }
                 impl->aux_sqrt_d0[sp] = upper_sqrt(max_diag);
 
                 if (impl->aux_has_deriv1) {
@@ -375,6 +391,10 @@ SchwarzBounds::SchwarzBounds(
                         engine::ShellAxisMode::uniform_cartesian, aux_d1_work);
                     double m1 = 0.0;
                     for (std::size_t u = 0; u < 3; ++u) {
+                        if (!std::isfinite(d1[u])) {
+                            throw std::overflow_error(
+                                "libaoint::SchwarzBounds: auxiliary 1st-derivative bound overflowed");
+                        }
                         const double s1 = upper_sqrt(d1[u]);
                         impl->aux_sqrt_d1[sp][u] = s1;
                         m1 = std::max(m1, s1);
@@ -389,6 +409,10 @@ SchwarzBounds::SchwarzBounds(
                         engine::ShellAxisMode::uniform_cartesian, aux_d2_work);
                     double m2 = 0.0;
                     for (std::size_t t = 0; t < 6; ++t) {
+                        if (!std::isfinite(d2[t])) {
+                            throw std::overflow_error(
+                                "libaoint::SchwarzBounds: auxiliary 2nd-derivative bound overflowed");
+                        }
                         const double s2 = upper_sqrt(d2[t]);
                         impl->aux_sqrt_d2[sp][t] = s2;
                         m2 = std::max(m2, s2);
@@ -921,11 +945,20 @@ ShellBlockNorms compute_shell_block_norms(const BasisContext& basis, const doubl
                 const std::size_t mu = off_i + a;
                 for (std::size_t b = 0; b < nj; ++b) {
                     const std::size_t nu = off_j + b;
-                    const double v =
-                        std::max(std::abs(D[mu * nbf + nu]), std::abs(D[nu * nbf + mu]));
+                    const double d_mn = D[mu * nbf + nu];
+                    const double d_nm = D[nu * nbf + mu];
+                    if (!std::isfinite(d_mn) || !std::isfinite(d_nm)) {
+                        throw std::invalid_argument(
+                            "libaoint::compute_shell_block_norms: density matrix entries must be finite");
+                    }
+                    const double v = std::max(std::abs(d_mn), std::abs(d_nm));
                     pmax = std::max(pmax, v);
                     pl1 += v;
                 }
+            }
+            if (!std::isfinite(pl1)) {
+                throw std::overflow_error(
+                    "libaoint::compute_shell_block_norms: shell-block L1 norm overflowed");
             }
             out.pair_max[i * n + j] = pmax;
             out.pair_max[j * n + i] = pmax;
@@ -951,6 +984,10 @@ ShellBlockNorms compute_shell_block_norms(const BasisContext& basis, const doubl
 
 std::vector<ShellPairBoundEntry> SchwarzBounds::significant_pairs_d0(double threshold) const
 {
+    if (!std::isfinite(threshold)) {
+        throw std::invalid_argument(
+            "libaoint::SchwarzBounds::significant_pairs_d0: threshold must be finite");
+    }
     const int nsh = nshells();
     std::vector<ShellPairBoundEntry> out;
     if (nsh == 0) return out;
@@ -982,11 +1019,32 @@ std::vector<ShellPairBoundEntry> SchwarzBounds::significant_pairs_d0(
 {
     const int nsh = nshells();
     const auto n = static_cast<std::size_t>(nsh);
+    if (!std::isfinite(threshold)) {
+        throw std::invalid_argument(
+            "libaoint::SchwarzBounds::significant_pairs_d0: threshold must be finite");
+    }
     if (dnorms.nshells != nsh ||
         dnorms.pair_l1.size() != n * n ||
         dnorms.row_l1_max.size() != n) {
         throw std::invalid_argument(
             "libaoint::SchwarzBounds::significant_pairs_d0: ShellBlockNorms dimension mismatch");
+    }
+    auto ok_val = [](double v) noexcept { return std::isfinite(v) && v >= 0.0; };
+    if (!ok_val(dnorms.global_l1_max) || !ok_val(dnorms.global_max)) {
+        throw std::invalid_argument(
+            "libaoint::SchwarzBounds::significant_pairs_d0: ShellBlockNorms contains negative or non-finite values");
+    }
+    for (const double v : dnorms.pair_l1) {
+        if (!ok_val(v)) {
+            throw std::invalid_argument(
+                "libaoint::SchwarzBounds::significant_pairs_d0: ShellBlockNorms contains negative or non-finite values");
+        }
+    }
+    for (const double v : dnorms.row_l1_max) {
+        if (!ok_val(v)) {
+            throw std::invalid_argument(
+                "libaoint::SchwarzBounds::significant_pairs_d0: ShellBlockNorms contains negative or non-finite values");
+        }
     }
     if (!std::isfinite(prescale) || prescale < 0.0) {
         throw std::invalid_argument(

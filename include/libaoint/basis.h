@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <iosfwd>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -20,7 +22,13 @@ template <typename ShellRange>
 std::size_t nbf(ShellRange&& shells)
 {
     std::size_t n = 0;
-    for (const auto& shell : shells) n += shell.size();
+    for (const auto& shell : shells) {
+        const std::size_t sz = shell.size();
+        if (n > std::numeric_limits<std::size_t>::max() - sz) {
+            throw std::overflow_error("libaoint::nbf: basis function count overflow");
+        }
+        n += sz;
+    }
     return n;
 }
 

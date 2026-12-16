@@ -16,7 +16,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -805,6 +807,10 @@ bool execute_rys_quartet_deriv_ordered(
         (u2 ? shells[3] : shells[2])->center.data(),
         (u3 ? shells[2] : shells[3])->center.data());
     auto& scr = direct_rys_scratch();
+    if (bra_pairs.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        ket_pairs.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error("libaoint::engine::rys_direct_deriv: primitive pair count overflow");
+    }
     const int n_bra = static_cast<int>(bra_pairs.size());
     const int n_ket = static_cast<int>(ket_pairs.size());
     prepare_direct_pairs_in_frame(frame, bra_pairs.data(), n_bra, frame.AB, scr.bra);
@@ -816,8 +822,9 @@ bool execute_rys_quartet_deriv_ordered(
 
     const int root_batches = (total_roots + 3) / 4;
     ensure_vec_size(dscr.n_ket_of_bra, static_cast<std::size_t>(n_bra));
-    int n_groups = 0;
-    int total_all_batches = 0;
+    constexpr std::size_t kMaxSz = std::numeric_limits<std::size_t>::max();
+    std::size_t n_groups = 0;
+    std::size_t total_all_batches = 0;
     bool any_ket_vec8 = false;
     bool any_ket_vec4 = false;
 
@@ -870,8 +877,13 @@ bool execute_rys_quartet_deriv_ordered(
             const int krem = nk_cur % 4;
             if (kv8 > 0) any_ket_vec8 = true;
             if (nk_cur >= 4) any_ket_vec4 = true;
-            n_groups += kv8 + kv4_rem + krem;
-            total_all_batches += (2 * kv8 + kv4_rem) * total_roots + krem * root_batches;
+            n_groups += static_cast<std::size_t>(kv8 + kv4_rem + krem);
+            const std::size_t add_b =
+                static_cast<std::size_t>(2 * kv8 + kv4_rem) *
+                    static_cast<std::size_t>(total_roots) +
+                static_cast<std::size_t>(krem) * static_cast<std::size_t>(root_batches);
+            total_all_batches =
+                (add_b <= kMaxSz - total_all_batches) ? (total_all_batches + add_b) : kMaxSz;
         }
         if (total_all_batches == 0) {
             for (int b = 0; b < nblocks; ++b) {
@@ -885,8 +897,17 @@ bool execute_rys_quartet_deriv_ordered(
         const int krem = n_ket % 4;
         any_ket_vec8 = (kv8 > 0);
         any_ket_vec4 = (n_ket >= 4);
-        n_groups = n_bra * (kv8 + kv4_rem + krem);
-        total_all_batches = n_bra * ((2 * kv8 + kv4_rem) * total_roots + krem * root_batches);
+        const std::size_t grp_per_bra = static_cast<std::size_t>(kv8 + kv4_rem + krem);
+        const std::size_t bat_per_bra =
+            static_cast<std::size_t>(2 * kv8 + kv4_rem) * static_cast<std::size_t>(total_roots) +
+            static_cast<std::size_t>(krem) * static_cast<std::size_t>(root_batches);
+        const auto nb_sz = static_cast<std::size_t>(n_bra);
+        n_groups = (grp_per_bra == 0 || nb_sz <= kMaxSz / grp_per_bra)
+                       ? (nb_sz * grp_per_bra)
+                       : kMaxSz;
+        total_all_batches = (bat_per_bra == 0 || nb_sz <= kMaxSz / bat_per_bra)
+                                ? (nb_sz * bat_per_bra)
+                                : kMaxSz;
         for (int ib = 0; ib < n_bra; ++ib) {
             dscr.n_ket_of_bra[static_cast<std::size_t>(ib)] = n_ket;
         }
@@ -903,14 +924,20 @@ bool execute_rys_quartet_deriv_ordered(
     const std::size_t bytes_per_batch =
         static_cast<std::size_t>(3 * n_kinds) * n1d * sizeof(Simd);
     const bool single_pass =
-        (n_groups == 1) ||
-        (static_cast<std::size_t>(total_all_batches) * bytes_per_batch <= kMaxPreSliceBytes);
-    const int nb_cap = single_pass ? total_all_batches : max_group_batches;
+        total_all_batches <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
+        ((n_groups == 1u) ||
+         (bytes_per_batch == 0u) ||
+         (total_all_batches <= kMaxPreSliceBytes / bytes_per_batch));
+    const std::size_t nb_cap =
+        single_pass ? total_all_batches : static_cast<std::size_t>(max_group_batches);
 
-    ensure_vec_size(dscr.slice_buf, static_cast<std::size_t>(3 * n_kinds * nb_cap) * n1d);
+    ensure_vec_size(dscr.slice_buf,
+                    static_cast<std::size_t>(3 * n_kinds) * nb_cap * static_cast<std::size_t>(n1d));
     auto slice_ptr = [&](int ax, int kind, int b) noexcept -> Simd* {
         return dscr.slice_buf.data() +
-               static_cast<std::size_t>((ax * n_kinds + kind) * nb_cap + b) * n1d;
+               (static_cast<std::size_t>(ax * n_kinds + kind) * nb_cap +
+                static_cast<std::size_t>(b)) *
+                   static_cast<std::size_t>(n1d);
     };
 
     // Unified Vec8d / Vec4d VRR + derivative-slice extractor.

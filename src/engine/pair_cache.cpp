@@ -38,14 +38,25 @@ void build_phmd_pool(
             for (std::size_t q = 0; q < s2.primitives.size(); ++q) {
                 const auto& pb = s2.primitives[q];
                 const double cb = std::abs(pb.coefficient);
+                const double c_prod = pa.coefficient * pb.coefficient;
+                const double c_alt = joint ? (alt_s1->primitives[p].coefficient *
+                                              alt_s2->primitives[q].coefficient)
+                                           : 0.0;
                 const double size =
                     joint ? std::max(ca * cb, ca_alt * std::abs(alt_s2->primitives[q].coefficient))
                           : (ca * cb);
+                if (!std::isfinite(c_prod) || (joint && !std::isfinite(c_alt))) {
+                    throw std::invalid_argument(
+                        "libaoint: primitive coefficient product overflowed");
+                }
                 if (!(size >= precision)) continue;
                 const double zeta = pa.exponent + pb.exponent;
                 if (!(zeta > 0.0)) continue;
+                if (!std::isfinite(zeta)) {
+                    throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+                }
                 const double inv_zeta = 1.0 / zeta;
-                const double scale = pa.coefficient * pb.coefficient;
+                const double scale = c_prod;
                 PrimPairD pp{};
                 pp.zeta = zeta;
                 pp.inv_zeta = inv_zeta;
@@ -63,6 +74,17 @@ void build_phmd_pool(
                 const auto& pb = s2.primitives[q];
                 const double zeta = pa.exponent + pb.exponent;
                 if (!(zeta > 0.0)) continue;
+                if (!std::isfinite(zeta)) {
+                    throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+                }
+                const double c_prod = pa.coefficient * pb.coefficient;
+                const double c_alt = joint ? (alt_s1->primitives[p].coefficient *
+                                              alt_s2->primitives[q].coefficient)
+                                           : 0.0;
+                if (!std::isfinite(c_prod) || (joint && !std::isfinite(c_alt))) {
+                    throw std::invalid_argument(
+                        "libaoint: primitive coefficient product overflowed");
+                }
                 const double inv_zeta = 1.0 / zeta;
                 const double ea = pa.exponent * pb.exponent * inv_zeta * ab2;
                 const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
@@ -71,7 +93,7 @@ void build_phmd_pool(
                     (joint ? std::max(ca * cb, ca_alt * std::abs(alt_s2->primitives[q].coefficient))
                            : (ca * cb)) * exp_ab;
                 if (!(size >= precision)) continue;
-                const double scale = pa.coefficient * pb.coefficient * exp_ab;
+                const double scale = c_prod * exp_ab;
                 PrimPairD pp{};
                 pp.zeta = zeta;
                 pp.inv_zeta = inv_zeta;
@@ -102,11 +124,19 @@ void append_rys_primitive_pair_pool(
             const double ca = pa.coefficient;
             for (const auto& pb : s2.primitives) {
                 const double cb = pb.coefficient;
-                if (!(std::abs(ca * cb) >= precision)) continue;
+                const double c_prod = ca * cb;
+                if (!std::isfinite(c_prod)) {
+                    throw std::invalid_argument(
+                        "libaoint: primitive coefficient product overflowed");
+                }
+                if (!(std::abs(c_prod) >= precision)) continue;
                 const double zeta = pa.exponent + pb.exponent;
                 if (!(zeta > 0.0)) continue;
+                if (!std::isfinite(zeta)) {
+                    throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+                }
                 rys::PrimitivePairContraction work{};
-                work.coef = ca * cb;
+                work.coef = c_prod;
                 work.ex1 = pa.exponent;
                 work.ex2 = pb.exponent;
                 work.pair.zeta = zeta;
@@ -124,14 +154,22 @@ void append_rys_primitive_pair_pool(
             for (const auto& pb : s2.primitives) {
                 const double zeta = pa.exponent + pb.exponent;
                 if (!(zeta > 0.0)) continue;
+                if (!std::isfinite(zeta)) {
+                    throw std::invalid_argument("libaoint: primitive exponent sum overflowed");
+                }
+                const double cb = pb.coefficient;
+                const double c_prod = ca * cb;
+                if (!std::isfinite(c_prod)) {
+                    throw std::invalid_argument(
+                        "libaoint: primitive coefficient product overflowed");
+                }
                 const double inv_zeta = 1.0 / zeta;
                 const double ea = pa.exponent * pb.exponent * ab2 * inv_zeta;
-                const double cb = pb.coefficient;
                 const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
-                if (!(std::abs(ca * cb) * exp_ab >= precision)) continue;
+                if (!(std::abs(c_prod) * exp_ab >= precision)) continue;
 
                 rys::PrimitivePairContraction work{};
-                work.coef = ca * cb;
+                work.coef = c_prod;
                 work.ex1 = pa.exponent;
                 work.ex2 = pb.exponent;
                 work.pair.zeta = zeta;
@@ -152,10 +190,14 @@ void append_rys_primitive_pair_pool(
                             const rys::PrimitivePairContraction& b) {
                 const double ia = a.pair.inv_zeta;
                 const double ib = b.pair.inv_zeta;
-                return conservative_pair_rank(
-                           std::abs(a.coef * a.pair.exp_scale) * ia, ia, l_sum, ab_len) >
-                       conservative_pair_rank(
-                           std::abs(b.coef * b.pair.exp_scale) * ib, ib, l_sum, ab_len);
+                const double ra = conservative_pair_rank(
+                    std::abs(a.coef * a.pair.exp_scale) * ia, ia, l_sum, ab_len);
+                const double rb = conservative_pair_rank(
+                    std::abs(b.coef * b.pair.exp_scale) * ib, ib, l_sum, ab_len);
+                const bool na = std::isnan(ra);
+                const bool nb = std::isnan(rb);
+                if (na != nb) return nb;
+                return na ? false : (ra > rb);
             });
     }
 }

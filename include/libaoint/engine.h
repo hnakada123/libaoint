@@ -272,11 +272,7 @@ public:
 
     /// How primitive pairs are estimated for the screening of shell
     /// quartets (top of this file).
-    Engine& set(ScreeningMethod screening_method)
-    {
-        screening_method_ = screening_method;
-        return *this;
-    }
+    Engine& set(ScreeningMethod screening_method);
     ScreeningMethod screening_method() const { return screening_method_; }
 
     /// Normalization of the functions of Cartesian shells in the results:

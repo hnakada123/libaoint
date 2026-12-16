@@ -92,11 +92,13 @@ ScreeningMethod default_screening_method()
 
 void default_screening_method(ScreeningMethod screening_method)
 {
+    detail::validate_screening_method(screening_method, "libaoint::default_screening_method");
     g_default_screening_method.store(screening_method, std::memory_order_release);
 }
 
 std::ostream& verbose_stream()
 {
+    if (!g_initialized.load(std::memory_order_acquire)) return std::clog;
     std::ostream* os = g_verbose_stream.load(std::memory_order_acquire);
     return os != nullptr ? *os : std::clog;
 }

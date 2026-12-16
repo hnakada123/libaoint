@@ -14,10 +14,22 @@
 #include "../../initialize.h"
 #include "cgshellinfo.h"
 
+#include <limits>
+#include <stdexcept>
+
 namespace libint2 {
 
 /// Number of Cartesian functions in a shell of angular momentum am.
-inline int INT_NCART(int am) { return (am + 1) * (am + 2) / 2; }
+inline int INT_NCART(int am)
+{
+    if (am < 0) return 0;
+    const long long a = static_cast<long long>(am);
+    const long long n = (a + 1) * (a + 2) / 2;
+    if (n > static_cast<long long>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error("libint2::INT_NCART: angular momentum overflow");
+    }
+    return static_cast<int>(n);
+}
 
 /// Given n = INT_NCART(am): the number for am - 1 and for am + 1.
 inline int INT_NCART_DEC(int am, int n) { return n - (am + 1); }

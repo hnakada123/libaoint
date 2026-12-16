@@ -125,6 +125,7 @@ ThreeCenterOverlapEngine::~ThreeCenterOverlapEngine() = default;
 
 ThreeCenterOverlapEngine& ThreeCenterOverlapEngine::set(CartesianShellNormalization norm)
 {
+    detail::validate_cartesian_normalization(norm, "libaoint::ThreeCenterOverlapEngine::set");
     impl().cartesian_normalization = norm;
     return *this;
 }
@@ -149,6 +150,10 @@ SHGShellOrdering ThreeCenterOverlapEngine::solid_harmonics_ordering() const noex
 
 ThreeCenterOverlapEngine& ThreeCenterOverlapEngine::prescale_by(double sc)
 {
+    if (!std::isfinite(sc)) {
+        throw std::invalid_argument(
+            "libaoint::ThreeCenterOverlapEngine::prescale_by: scale factor must be finite");
+    }
     impl().prescale = sc;
     return *this;
 }
@@ -323,6 +328,15 @@ const std::vector<const double*>& ThreeCenterOverlapEngine::compute(
     const Shell& s1, const Shell& s2, const Shell& s3)
 {
     auto& st = impl();
+    if (!std::isfinite(st.prescale)) {
+        throw std::invalid_argument(
+            "libaoint::ThreeCenterOverlapEngine: prescale must be finite");
+    }
+    detail::EngineThreadCache& cache = detail::engine_thread_cache();
+    const auto axis_modes = detail::convert_extension_shells<3>(
+        {&s1, &s2, &s3}, cache.shells.data(), st.max_l, st.convention(),
+        "overlap_3c", "libaoint::ThreeCenterOverlapEngine");
+
     const std::size_t n12 =
         detail::checked_mul(s1.size(), s2.size(), "libaoint::ThreeCenterOverlapEngine::compute");
     const std::size_t block =
@@ -331,7 +345,9 @@ const std::vector<const double*>& ThreeCenterOverlapEngine::compute(
     const std::size_t needed =
         detail::checked_mul(nsets, block, "libaoint::ThreeCenterOverlapEngine::compute");
     if (st.storage.size() < needed) st.storage.resize(needed);
-    compute(s1, s2, s3, st.storage.data());
+    detail::evaluate_overlap_3c_triplet(
+        st.deriv_order, cache.shells[0], cache.shells[1], cache.shells[2],
+        axis_modes, st.prescale, st.storage.data());
     st.targets.resize(nsets);
     for (std::size_t d = 0; d < nsets; ++d) {
         st.targets[d] = st.storage.data() + d * block;

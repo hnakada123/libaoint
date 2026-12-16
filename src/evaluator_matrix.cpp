@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -48,6 +49,10 @@ void Evaluator::compute_matrix_block(
     if (impl_->braket != BraKet::x_x && impl_->braket != BraKet::xs_xs) {
         throw std::logic_error(
             "libaoint::Evaluator::compute_matrix_block: requires BraKet::x_x or BraKet::xs_xs");
+    }
+    if (!std::isfinite(cutoff)) {
+        throw std::invalid_argument(
+            "libaoint::Evaluator::compute_matrix_block: cutoff must be finite");
     }
     impl_->ensure_ready_for_compute();
 
@@ -309,6 +314,9 @@ void Evaluator::compute3c_block(
     if (impl_->braket != BraKet::xs_xx && impl_->braket != BraKet::xx_xs) {
         throw std::logic_error(
             "libaoint::Evaluator::compute3c_block: requires BraKet::xs_xx or BraKet::xx_xs");
+    }
+    if (!std::isfinite(cutoff)) {
+        throw std::invalid_argument("libaoint::Evaluator::compute3c_block: cutoff must be finite");
     }
     impl_->ensure_ready_for_compute();
 

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -128,28 +129,47 @@ struct TripletSoA {
         two_aY = base + 12 * c;
     }
 
-    void spill_to_scratch(std::size_t max_triplets)
+    void spill_to_scratch(std::size_t needed)
     {
-        const std::size_t new_cap = (std::max(cap * 2, max_triplets) + 7u) & ~std::size_t(7u);
-        auto& scr = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>();
-        scr.triplet_soa_vec.resize((kCols * new_cap) / 8);
-        auto* new_base = reinterpret_cast<double*>(scr.triplet_soa_vec.data());
-        const double* old_base = pref;
+        constexpr std::size_t kMaxSoaCap =
+            ((std::numeric_limits<std::size_t>::max() / kCols) - 8u) & ~std::size_t(7u);
+        if (needed > kMaxSoaCap) {
+            throw std::overflow_error(
+                "libaoint::engine::overlap_3c: primitive triplet buffer capacity overflow");
+        }
+        const bool was_inline = (pref == inline_buf);
         const std::size_t old_cap = cap;
+        const std::size_t grown = (old_cap <= kMaxSoaCap / 2u) ? (old_cap * 2u) : kMaxSoaCap;
+        const std::size_t new_cap = (std::max(grown, needed) + 7u) & ~std::size_t(7u);
+        auto& scr = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>();
+        scr.triplet_soa_vec.resize((new_cap / 8u) * kCols);
+        auto* new_base = reinterpret_cast<double*>(scr.triplet_soa_vec.data());
         if (n > 0) {
-            for (std::size_t col = 0; col < kCols; ++col) {
-                std::memcpy(new_base + col * new_cap,
-                            old_base + col * old_cap,
-                            n * sizeof(double));
+            if (was_inline) {
+                for (std::size_t col = 0; col < kCols; ++col) {
+                    std::memcpy(new_base + col * new_cap,
+                                inline_buf + col * old_cap,
+                                n * sizeof(double));
+                }
+            } else {
+                for (std::size_t col = kCols - 1; col > 0; --col) {
+                    std::memmove(new_base + col * new_cap,
+                                 new_base + col * old_cap,
+                                 n * sizeof(double));
+                }
             }
         }
         bind(new_base, new_cap);
     }
 
-    inline void ensure_room(std::size_t add, std::size_t max_triplets)
+    inline void ensure_room(std::size_t add)
     {
+        if (add > std::numeric_limits<std::size_t>::max() - n) {
+            throw std::overflow_error(
+                "libaoint::engine::overlap_3c: primitive triplet count overflow");
+        }
         if (n + add > cap) [[unlikely]] {
-            spill_to_scratch(std::max(n + add, max_triplets));
+            spill_to_scratch(n + add);
         }
     }
 
@@ -196,17 +216,27 @@ bool collect_screened_triplets_3c(
     double* c_gamma = stack_cg;
     double* c_coef = stack_cc;
     if (kc > 64) [[unlikely]] {
+        if (kc > std::numeric_limits<std::size_t>::max() / 2u) {
+            throw std::overflow_error(
+                "libaoint::engine::overlap_3c: shell primitive count overflow");
+        }
         auto& c_vec = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>().c_prim_vec;
         if (c_vec.size() < 2 * kc) c_vec.resize(2 * kc);
         c_gamma = c_vec.data();
         c_coef = c_gamma + kc;
     }
     std::size_t kc_nz = 0;
+    double max_c_gamma = 0.0;
+    double max_abs_cc = 0.0;
     for (std::size_t ic = 0; ic < kc; ++ic) {
         const double cc = c.primitives[ic].coefficient;
         if (cc == 0.0) continue;
-        c_gamma[kc_nz] = c.primitives[ic].exponent;
+        const double g = c.primitives[ic].exponent;
+        c_gamma[kc_nz] = g;
         c_coef[kc_nz] = cc;
+        if (g > max_c_gamma) max_c_gamma = g;
+        const double acc = std::abs(cc);
+        if (acc > max_abs_cc) max_abs_cc = acc;
         ++kc_nz;
     }
     if (kc_nz == 0) return false;
@@ -237,6 +267,11 @@ bool collect_screened_triplets_3c(
     auto ensure_amps = [&]() {
         if (amps_ready) return;
         amps_ready = true;
+        if (ka > std::numeric_limits<std::size_t>::max() - kb ||
+            ka + kb > std::numeric_limits<std::size_t>::max() - kc_nz) {
+            throw std::overflow_error(
+                "libaoint::engine::overlap_3c: amplitude buffer size overflow");
+        }
         const std::size_t tot = ka + kb + kc_nz;
         double* base = stack_amp;
         if (tot > 64) [[unlikely]] {
@@ -262,7 +297,6 @@ bool collect_screened_triplets_3c(
         max_amp_c_scaled = max_c * static_cast<double>(kc_nz) * 6.2;
     };
 
-    const std::size_t max_triplets = ka * kb * kc_nz;
     const bool need_deriv = (deriv_order > 0);
 
     for (std::size_t ia = 0; ia < ka; ++ia) {
@@ -276,6 +310,12 @@ bool collect_screened_triplets_3c(
             if (cb == 0.0) continue;
 
             const double p = alpha + beta;
+            const double cacb = ca * cb;
+            if (!std::isfinite(p) || !std::isfinite(p + max_c_gamma) ||
+                !std::isfinite(cacb) || !std::isfinite(std::abs(cacb) * max_abs_cc)) {
+                throw std::invalid_argument(
+                    "libaoint: 3-center overlap primitive exponent or coefficient overflowed");
+            }
             const double inv_p = 1.0 / p;
             const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
             if (!all_colocated && arg_ab > 40.0) {
@@ -285,7 +325,7 @@ bool collect_screened_triplets_3c(
                 if (bnd < 1.0e-19) continue;
             }
             const double exp_ab = (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-arg_ab);
-            const double kab = exp_ab * ca * cb;
+            const double kab = exp_ab * cacb;
             if (kab == 0.0) continue;
 
             const double beta_ba[3] = {beta * ba[0], beta * ba[1], beta * ba[2]};
@@ -304,7 +344,7 @@ bool collect_screened_triplets_3c(
             // arg_ab + p * pc2 <= 40 every c-primitive survives screening and
             // can be packed via SIMD without per-primitive branch checks.
             if (all_colocated || (arg_ab + p * pc2 <= 40.0)) {
-                soa.ensure_room(kc_nz, max_triplets);
+                soa.ensure_room(kc_nz);
                 auto pack_vec = [&]<SimdReal Val>(std::size_t ic) noexcept {
                     const Val vg = simd_loadu<Val>(c_gamma + ic);
                     const Val vc = simd_loadu<Val>(c_coef + ic);
@@ -358,7 +398,7 @@ bool collect_screened_triplets_3c(
                 const double kabc = kab * cc * exp_pc;
                 if (kabc == 0.0) continue;
 
-                soa.ensure_room(1, max_triplets);
+                soa.ensure_room(1);
                 const std::size_t t = soa.n++;
                 const double pi_eta = kPi * inv_eta;
                 soa.pref[t] = pi_eta * std::sqrt(pi_eta) * kabc;

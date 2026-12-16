@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -202,9 +203,44 @@ void transform_index(std::size_t outer, std::size_t l, std::size_t inner, const 
     if (inner != 0 && outer > std::numeric_limits<std::size_t>::max() / max_dim / inner) {
         throw std::overflow_error("libaoint::solidharmonics: size overflow");
     }
+    if (outer == 0 || inner == 0) return;
+    if (src == nullptr || tgt == nullptr) {
+        throw std::invalid_argument("libaoint::solidharmonics: null source or target pointer");
+    }
+
+    const std::size_t slice_in = nc * inner;
+    const std::size_t slice_out = np * inner;
+    const std::size_t total_in = outer * slice_in;
+    const std::size_t total_out = outer * slice_out;
+
+    std::less<const Real*> lt{};
+    const bool overlaps = lt(tgt, src + total_in) && lt(src, tgt + total_out);
+
+    std::vector<Real> full_stage;
+    if (overlaps && src != tgt) {
+        full_stage.assign(src, src + total_in);
+        src = full_stage.data();
+    }
+
+    Real stack_slice[256];
+    std::vector<Real> heap_slice;
+    Real* slice_buf = nullptr;
+    if (src == tgt) {
+        if (slice_in <= 256) {
+            slice_buf = stack_slice;
+        } else {
+            heap_slice.resize(slice_in);
+            slice_buf = heap_slice.data();
+        }
+    }
+
     for (std::size_t o = 0; o < outer; ++o) {
-        const Real* s = src + o * nc * inner;
-        Real* t = tgt + o * np * inner;
+        const Real* s = src + o * slice_in;
+        if (slice_buf != nullptr) {
+            std::copy_n(s, slice_in, slice_buf);
+            s = slice_buf;
+        }
+        Real* t = tgt + o * slice_out;
         for (std::size_t m = 0; m < np; ++m) {
             Real* row = t + m * inner;
             for (std::size_t i = 0; i < inner; ++i) row[i] = Real(0);

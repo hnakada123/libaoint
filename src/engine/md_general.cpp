@@ -95,7 +95,7 @@ inline double hermite_count_approx(int l) noexcept
 
 inline void eval_general_core_scaled_scalar(
     const TwoBodyKernel& kernel, double rho, double T, double pref, int L,
-    double* __restrict__ G) noexcept
+    double* __restrict__ G)
 {
     kernel_core_integrals(kernel, rho, T, L, G);
     double fac = pref;
@@ -108,7 +108,7 @@ inline void eval_general_core_scaled_scalar(
 
 inline void eval_general_core_scaled_vec4(
     const TwoBodyKernel& kernel, Vec4d rho_v, Vec4d T_v, Vec4d pref_v, int L,
-    Vec4d* __restrict__ G_v) noexcept
+    Vec4d* __restrict__ G_v)
 {
     kernel_core_integrals_phmd4(kernel, rho_v, T_v, L, G_v);
     Vec4d fac = pref_v;
@@ -170,10 +170,10 @@ void accumulate_quartet(
             bra.centre[3 * ib], bra.centre[3 * ib + 1], bra.centre[3 * ib + 2],
             bra_pref, ket, H, /*force_scalar=*/false,
             scr.R.data(), scr.Rnext.data(), scr.R_v.data(), scr.Rnext_v.data(), scr.R_lanes,
-            [&](double rho, double T, double pref, double* G) noexcept {
+            [&](double rho, double T, double pref, double* G) {
                 eval_general_core_scaled_scalar(kernel, rho, T, pref, L, G);
             },
-            [&](Vec4d rho_v, Vec4d T_v, Vec4d pref_v, Vec4d* G_v) noexcept {
+            [&](Vec4d rho_v, Vec4d T_v, Vec4d pref_v, Vec4d* G_v) {
                 eval_general_core_scaled_vec4(kernel, rho_v, T_v, pref_v, L, G_v);
             },
             [&](std::size_t ik, const double* R_ptr) noexcept {
@@ -399,10 +399,10 @@ void accumulate_quartet_deriv1(
             bra.centre[3 * ib], bra.centre[3 * ib + 1], bra.centre[3 * ib + 2],
             bra_pref, ket, H, /*force_scalar=*/false,
             scr.R.data(), scr.Rnext.data(), scr.R_v.data(), scr.Rnext_v.data(), scr.R_lanes,
-            [&](double rho, double T, double pref, double* G) noexcept {
+            [&](double rho, double T, double pref, double* G) {
                 eval_general_core_scaled_scalar(kernel, rho, T, pref, L_ext, G);
             },
-            [&](Vec4d rho_v, Vec4d T_v, Vec4d pref_v, Vec4d* G_v) noexcept {
+            [&](Vec4d rho_v, Vec4d T_v, Vec4d pref_v, Vec4d* G_v) {
                 eval_general_core_scaled_vec4(kernel, rho_v, T_v, pref_v, L_ext, G_v);
             },
             [&](std::size_t ik, const double* R_ptr) noexcept {
