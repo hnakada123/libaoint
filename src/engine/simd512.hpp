@@ -43,18 +43,14 @@ struct alignas(LIBAOINT_VEC8_ALIGN) Vec8d {
 
     Vec8d() = default;
     Vec8d(double x) noexcept : v(_mm512_set1_pd(x)) {}
+    explicit Vec8d(__m512d raw) noexcept : v(raw) {}
 
-    static Vec8d from_raw(__m512d x) noexcept
-    {
-        Vec8d r;
-        r.v = x;
-        return r;
-    }
+    static Vec8d from_raw(__m512d x) noexcept { return Vec8d(x); }
     __m512d raw() const noexcept { return v; }
 
-    static Vec8d from_pair(Vec4d lo_part, Vec4d hi_part) noexcept
+    static Vec8d from_pair(const Vec4d& lo_part, const Vec4d& hi_part) noexcept
     {
-        return from_raw(
+        return Vec8d(
             _mm512_insertf64x4(_mm512_castpd256_pd512(lo_part.raw()), hi_part.raw(), 1));
     }
     Vec4d lo() const noexcept { return Vec4d::from_raw(_mm512_castpd512_pd256(v)); }
@@ -64,30 +60,38 @@ struct alignas(LIBAOINT_VEC8_ALIGN) Vec8d {
     static Vec8d make(double x0, double x1, double x2, double x3,
                       double x4, double x5, double x6, double x7) noexcept
     {
-        return from_raw(_mm512_set_pd(x7, x6, x5, x4, x3, x2, x1, x0));
+        return Vec8d(_mm512_set_pd(x7, x6, x5, x4, x3, x2, x1, x0));
     }
-    static Vec8d load(const double* p) noexcept { return from_raw(_mm512_load_pd(p)); }
-    static Vec8d loadu(const double* p) noexcept { return from_raw(_mm512_loadu_pd(p)); }
+    static Vec8d load(const double* p) noexcept { return Vec8d(_mm512_load_pd(p)); }
+    static Vec8d loadu(const double* p) noexcept { return Vec8d(_mm512_loadu_pd(p)); }
     void store(double* p) const noexcept { _mm512_store_pd(p, v); }
     void storeu(double* p) const noexcept { _mm512_storeu_pd(p, v); }
 
-    Vec8d& operator+=(Vec8d o) noexcept { v = _mm512_add_pd(v, o.v); return *this; }
-    Vec8d& operator-=(Vec8d o) noexcept { v = _mm512_sub_pd(v, o.v); return *this; }
-    Vec8d& operator*=(Vec8d o) noexcept { v = _mm512_mul_pd(v, o.v); return *this; }
-    Vec8d& operator/=(Vec8d o) noexcept { v = _mm512_div_pd(v, o.v); return *this; }
+    Vec8d& operator+=(const Vec8d& o) noexcept { v = _mm512_add_pd(v, o.v); return *this; }
+    Vec8d& operator-=(const Vec8d& o) noexcept { v = _mm512_sub_pd(v, o.v); return *this; }
+    Vec8d& operator*=(const Vec8d& o) noexcept { v = _mm512_mul_pd(v, o.v); return *this; }
+    Vec8d& operator/=(const Vec8d& o) noexcept { v = _mm512_div_pd(v, o.v); return *this; }
 
     Vec8d operator-() const noexcept
     {
-        return from_raw(_mm512_castsi512_pd(
+        return Vec8d(_mm512_castsi512_pd(
             _mm512_xor_si512(_mm512_castpd_si512(v),
                              _mm512_castpd_si512(_mm512_set1_pd(-0.0)))));
     }
     Vec8d operator+() const noexcept { return *this; }
 
-    friend Vec8d operator+(Vec8d a, Vec8d b) noexcept { return from_raw(_mm512_add_pd(a.v, b.v)); }
-    friend Vec8d operator-(Vec8d a, Vec8d b) noexcept { return from_raw(_mm512_sub_pd(a.v, b.v)); }
-    friend Vec8d operator*(Vec8d a, Vec8d b) noexcept { return from_raw(_mm512_mul_pd(a.v, b.v)); }
-    friend Vec8d operator/(Vec8d a, Vec8d b) noexcept { return from_raw(_mm512_div_pd(a.v, b.v)); }
+    friend Vec8d operator+(const Vec8d& a, const Vec8d& b) noexcept { return Vec8d(_mm512_add_pd(a.v, b.v)); }
+    friend Vec8d operator-(const Vec8d& a, const Vec8d& b) noexcept { return Vec8d(_mm512_sub_pd(a.v, b.v)); }
+    friend Vec8d operator*(const Vec8d& a, const Vec8d& b) noexcept { return Vec8d(_mm512_mul_pd(a.v, b.v)); }
+    friend Vec8d operator/(const Vec8d& a, const Vec8d& b) noexcept { return Vec8d(_mm512_div_pd(a.v, b.v)); }
+    friend Vec8d operator+(double a, const Vec8d& b) noexcept { return Vec8d(_mm512_add_pd(_mm512_set1_pd(a), b.v)); }
+    friend Vec8d operator+(const Vec8d& a, double b) noexcept { return Vec8d(_mm512_add_pd(a.v, _mm512_set1_pd(b))); }
+    friend Vec8d operator-(double a, const Vec8d& b) noexcept { return Vec8d(_mm512_sub_pd(_mm512_set1_pd(a), b.v)); }
+    friend Vec8d operator-(const Vec8d& a, double b) noexcept { return Vec8d(_mm512_sub_pd(a.v, _mm512_set1_pd(b))); }
+    friend Vec8d operator*(double a, const Vec8d& b) noexcept { return Vec8d(_mm512_mul_pd(_mm512_set1_pd(a), b.v)); }
+    friend Vec8d operator*(const Vec8d& a, double b) noexcept { return Vec8d(_mm512_mul_pd(a.v, _mm512_set1_pd(b))); }
+    friend Vec8d operator/(double a, const Vec8d& b) noexcept { return Vec8d(_mm512_div_pd(_mm512_set1_pd(a), b.v)); }
+    friend Vec8d operator/(const Vec8d& a, double b) noexcept { return Vec8d(_mm512_div_pd(a.v, _mm512_set1_pd(b))); }
 
 #else
     Vec4d lo_v;
@@ -131,18 +135,26 @@ struct alignas(LIBAOINT_VEC8_ALIGN) Vec8d {
         hi_v.storeu(p + 4);
     }
 
-    Vec8d& operator+=(Vec8d o) noexcept { lo_v += o.lo_v; hi_v += o.hi_v; return *this; }
-    Vec8d& operator-=(Vec8d o) noexcept { lo_v -= o.lo_v; hi_v -= o.hi_v; return *this; }
-    Vec8d& operator*=(Vec8d o) noexcept { lo_v *= o.lo_v; hi_v *= o.hi_v; return *this; }
-    Vec8d& operator/=(Vec8d o) noexcept { lo_v /= o.lo_v; hi_v /= o.hi_v; return *this; }
+    Vec8d& operator+=(const Vec8d& o) noexcept { lo_v += o.lo_v; hi_v += o.hi_v; return *this; }
+    Vec8d& operator-=(const Vec8d& o) noexcept { lo_v -= o.lo_v; hi_v -= o.hi_v; return *this; }
+    Vec8d& operator*=(const Vec8d& o) noexcept { lo_v *= o.lo_v; hi_v *= o.hi_v; return *this; }
+    Vec8d& operator/=(const Vec8d& o) noexcept { lo_v /= o.lo_v; hi_v /= o.hi_v; return *this; }
 
     Vec8d operator-() const noexcept { return from_pair(-lo_v, -hi_v); }
     Vec8d operator+() const noexcept { return *this; }
 
-    friend Vec8d operator+(Vec8d a, Vec8d b) noexcept { return from_pair(a.lo_v + b.lo_v, a.hi_v + b.hi_v); }
-    friend Vec8d operator-(Vec8d a, Vec8d b) noexcept { return from_pair(a.lo_v - b.lo_v, a.hi_v - b.hi_v); }
-    friend Vec8d operator*(Vec8d a, Vec8d b) noexcept { return from_pair(a.lo_v * b.lo_v, a.hi_v * b.hi_v); }
-    friend Vec8d operator/(Vec8d a, Vec8d b) noexcept { return from_pair(a.lo_v / b.lo_v, a.hi_v / b.hi_v); }
+    friend Vec8d operator+(const Vec8d& a, const Vec8d& b) noexcept { return from_pair(a.lo_v + b.lo_v, a.hi_v + b.hi_v); }
+    friend Vec8d operator-(const Vec8d& a, const Vec8d& b) noexcept { return from_pair(a.lo_v - b.lo_v, a.hi_v - b.hi_v); }
+    friend Vec8d operator*(const Vec8d& a, const Vec8d& b) noexcept { return from_pair(a.lo_v * b.lo_v, a.hi_v * b.hi_v); }
+    friend Vec8d operator/(const Vec8d& a, const Vec8d& b) noexcept { return from_pair(a.lo_v / b.lo_v, a.hi_v / b.hi_v); }
+    friend Vec8d operator+(double a, const Vec8d& b) noexcept { return from_pair(a + b.lo_v, a + b.hi_v); }
+    friend Vec8d operator+(const Vec8d& a, double b) noexcept { return from_pair(a.lo_v + b, a.hi_v + b); }
+    friend Vec8d operator-(double a, const Vec8d& b) noexcept { return from_pair(a - b.lo_v, a - b.hi_v); }
+    friend Vec8d operator-(const Vec8d& a, double b) noexcept { return from_pair(a.lo_v - b, a.hi_v - b); }
+    friend Vec8d operator*(double a, const Vec8d& b) noexcept { return from_pair(a * b.lo_v, a * b.hi_v); }
+    friend Vec8d operator*(const Vec8d& a, double b) noexcept { return from_pair(a.lo_v * b, a.hi_v * b); }
+    friend Vec8d operator/(double a, const Vec8d& b) noexcept { return from_pair(a / b.lo_v, a / b.hi_v); }
+    friend Vec8d operator/(const Vec8d& a, double b) noexcept { return from_pair(a.lo_v / b, a.hi_v / b); }
 #endif
 };
 

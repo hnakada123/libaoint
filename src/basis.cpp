@@ -13,6 +13,7 @@
 #include <fstream>
 #include <ios>
 #include <limits>
+#include <memory>
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
@@ -196,15 +197,29 @@ std::string BasisSet::data_path()
     namespace fs = std::filesystem;
     std::string root = LIBAOINT_DATADIR;
     for (const char* var : {"LIBAOINT_DATA_PATH", "LIBINT_DATA_PATH"}) {
-#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+#if defined(_MSC_VER)
+        char* buf = nullptr;
+        std::size_t len = 0;
+        if (_dupenv_s(&buf, &len, var) == 0 && buf != nullptr) {
+            std::unique_ptr<char, decltype(&std::free)> guard(buf, &std::free);
+            if (buf[0] != '\0') {
+                root = buf;
+                break;
+            }
+        }
+#elif defined(__GLIBC__) && defined(_GNU_SOURCE)
         const char* v = ::secure_getenv(var);
-#else
-        const char* v = std::getenv(var);
-#endif
         if (v != nullptr && v[0] != '\0') {
             root = v;
             break;
         }
+#else
+        const char* v = std::getenv(var);
+        if (v != nullptr && v[0] != '\0') {
+            root = v;
+            break;
+        }
+#endif
     }
     std::error_code ec;
     if (!root.empty()) {

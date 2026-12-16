@@ -96,37 +96,41 @@ struct alignas(32) Vec4d {
 
     Vec4d() = default;
     Vec4d(double x) noexcept : v(_mm256_set1_pd(x)) {}
+    explicit Vec4d(__m256d raw) noexcept : v(raw) {}
 
-    static Vec4d from_raw(__m256d x) noexcept
-    {
-        Vec4d r;
-        r.v = x;
-        return r;
-    }
+    static Vec4d from_raw(__m256d x) noexcept { return Vec4d(x); }
     __m256d raw() const noexcept { return v; }
 
     static Vec4d broadcast(double x) noexcept { return Vec4d(x); }
     static Vec4d make(double a, double b, double c, double d) noexcept
     {
-        return from_raw(_mm256_set_pd(d, c, b, a));
+        return Vec4d(_mm256_set_pd(d, c, b, a));
     }
-    static Vec4d load(const double* p) noexcept { return from_raw(_mm256_load_pd(p)); }
-    static Vec4d loadu(const double* p) noexcept { return from_raw(_mm256_loadu_pd(p)); }
+    static Vec4d load(const double* p) noexcept { return Vec4d(_mm256_load_pd(p)); }
+    static Vec4d loadu(const double* p) noexcept { return Vec4d(_mm256_loadu_pd(p)); }
     void store(double* p) const noexcept { _mm256_store_pd(p, v); }
     void storeu(double* p) const noexcept { _mm256_storeu_pd(p, v); }
 
-    Vec4d& operator+=(Vec4d o) noexcept { v = _mm256_add_pd(v, o.v); return *this; }
-    Vec4d& operator-=(Vec4d o) noexcept { v = _mm256_sub_pd(v, o.v); return *this; }
-    Vec4d& operator*=(Vec4d o) noexcept { v = _mm256_mul_pd(v, o.v); return *this; }
-    Vec4d& operator/=(Vec4d o) noexcept { v = _mm256_div_pd(v, o.v); return *this; }
+    Vec4d& operator+=(const Vec4d& o) noexcept { v = _mm256_add_pd(v, o.v); return *this; }
+    Vec4d& operator-=(const Vec4d& o) noexcept { v = _mm256_sub_pd(v, o.v); return *this; }
+    Vec4d& operator*=(const Vec4d& o) noexcept { v = _mm256_mul_pd(v, o.v); return *this; }
+    Vec4d& operator/=(const Vec4d& o) noexcept { v = _mm256_div_pd(v, o.v); return *this; }
 
-    Vec4d operator-() const noexcept { return from_raw(_mm256_xor_pd(v, _mm256_set1_pd(-0.0))); }
+    Vec4d operator-() const noexcept { return Vec4d(_mm256_xor_pd(v, _mm256_set1_pd(-0.0))); }
     Vec4d operator+() const noexcept { return *this; }
 
-    friend Vec4d operator+(Vec4d a, Vec4d b) noexcept { return from_raw(_mm256_add_pd(a.v, b.v)); }
-    friend Vec4d operator-(Vec4d a, Vec4d b) noexcept { return from_raw(_mm256_sub_pd(a.v, b.v)); }
-    friend Vec4d operator*(Vec4d a, Vec4d b) noexcept { return from_raw(_mm256_mul_pd(a.v, b.v)); }
-    friend Vec4d operator/(Vec4d a, Vec4d b) noexcept { return from_raw(_mm256_div_pd(a.v, b.v)); }
+    friend Vec4d operator+(const Vec4d& a, const Vec4d& b) noexcept { return Vec4d(_mm256_add_pd(a.v, b.v)); }
+    friend Vec4d operator-(const Vec4d& a, const Vec4d& b) noexcept { return Vec4d(_mm256_sub_pd(a.v, b.v)); }
+    friend Vec4d operator*(const Vec4d& a, const Vec4d& b) noexcept { return Vec4d(_mm256_mul_pd(a.v, b.v)); }
+    friend Vec4d operator/(const Vec4d& a, const Vec4d& b) noexcept { return Vec4d(_mm256_div_pd(a.v, b.v)); }
+    friend Vec4d operator+(double a, const Vec4d& b) noexcept { return Vec4d(_mm256_add_pd(_mm256_set1_pd(a), b.v)); }
+    friend Vec4d operator+(const Vec4d& a, double b) noexcept { return Vec4d(_mm256_add_pd(a.v, _mm256_set1_pd(b))); }
+    friend Vec4d operator-(double a, const Vec4d& b) noexcept { return Vec4d(_mm256_sub_pd(_mm256_set1_pd(a), b.v)); }
+    friend Vec4d operator-(const Vec4d& a, double b) noexcept { return Vec4d(_mm256_sub_pd(a.v, _mm256_set1_pd(b))); }
+    friend Vec4d operator*(double a, const Vec4d& b) noexcept { return Vec4d(_mm256_mul_pd(_mm256_set1_pd(a), b.v)); }
+    friend Vec4d operator*(const Vec4d& a, double b) noexcept { return Vec4d(_mm256_mul_pd(a.v, _mm256_set1_pd(b))); }
+    friend Vec4d operator/(double a, const Vec4d& b) noexcept { return Vec4d(_mm256_div_pd(_mm256_set1_pd(a), b.v)); }
+    friend Vec4d operator/(const Vec4d& a, double b) noexcept { return Vec4d(_mm256_div_pd(a.v, _mm256_set1_pd(b))); }
 
 #elif defined(LIBAOINT_SIMD_NEON)
     float64x2_t lo;
@@ -159,25 +163,25 @@ struct alignas(32) Vec4d {
     }
     void storeu(double* p) const noexcept { store(p); }
 
-    Vec4d& operator+=(Vec4d o) noexcept
+    Vec4d& operator+=(const Vec4d& o) noexcept
     {
         lo = vaddq_f64(lo, o.lo);
         hi = vaddq_f64(hi, o.hi);
         return *this;
     }
-    Vec4d& operator-=(Vec4d o) noexcept
+    Vec4d& operator-=(const Vec4d& o) noexcept
     {
         lo = vsubq_f64(lo, o.lo);
         hi = vsubq_f64(hi, o.hi);
         return *this;
     }
-    Vec4d& operator*=(Vec4d o) noexcept
+    Vec4d& operator*=(const Vec4d& o) noexcept
     {
         lo = vmulq_f64(lo, o.lo);
         hi = vmulq_f64(hi, o.hi);
         return *this;
     }
-    Vec4d& operator/=(Vec4d o) noexcept
+    Vec4d& operator/=(const Vec4d& o) noexcept
     {
         lo = vdivq_f64(lo, o.lo);
         hi = vdivq_f64(hi, o.hi);
@@ -187,21 +191,59 @@ struct alignas(32) Vec4d {
     Vec4d operator-() const noexcept { return from_neon(vnegq_f64(lo), vnegq_f64(hi)); }
     Vec4d operator+() const noexcept { return *this; }
 
-    friend Vec4d operator+(Vec4d a, Vec4d b) noexcept
+    friend Vec4d operator+(const Vec4d& a, const Vec4d& b) noexcept
     {
         return from_neon(vaddq_f64(a.lo, b.lo), vaddq_f64(a.hi, b.hi));
     }
-    friend Vec4d operator-(Vec4d a, Vec4d b) noexcept
+    friend Vec4d operator-(const Vec4d& a, const Vec4d& b) noexcept
     {
         return from_neon(vsubq_f64(a.lo, b.lo), vsubq_f64(a.hi, b.hi));
     }
-    friend Vec4d operator*(Vec4d a, Vec4d b) noexcept
+    friend Vec4d operator*(const Vec4d& a, const Vec4d& b) noexcept
     {
         return from_neon(vmulq_f64(a.lo, b.lo), vmulq_f64(a.hi, b.hi));
     }
-    friend Vec4d operator/(Vec4d a, Vec4d b) noexcept
+    friend Vec4d operator/(const Vec4d& a, const Vec4d& b) noexcept
     {
         return from_neon(vdivq_f64(a.lo, b.lo), vdivq_f64(a.hi, b.hi));
+    }
+    friend Vec4d operator+(double a, const Vec4d& b) noexcept
+    {
+        const float64x2_t s = vdupq_n_f64(a);
+        return from_neon(vaddq_f64(s, b.lo), vaddq_f64(s, b.hi));
+    }
+    friend Vec4d operator+(const Vec4d& a, double b) noexcept
+    {
+        const float64x2_t s = vdupq_n_f64(b);
+        return from_neon(vaddq_f64(a.lo, s), vaddq_f64(a.hi, s));
+    }
+    friend Vec4d operator-(double a, const Vec4d& b) noexcept
+    {
+        const float64x2_t s = vdupq_n_f64(a);
+        return from_neon(vsubq_f64(s, b.lo), vsubq_f64(s, b.hi));
+    }
+    friend Vec4d operator-(const Vec4d& a, double b) noexcept
+    {
+        const float64x2_t s = vdupq_n_f64(b);
+        return from_neon(vsubq_f64(a.lo, s), vsubq_f64(a.hi, s));
+    }
+    friend Vec4d operator*(double a, const Vec4d& b) noexcept
+    {
+        return from_neon(vmulq_n_f64(b.lo, a), vmulq_n_f64(b.hi, a));
+    }
+    friend Vec4d operator*(const Vec4d& a, double b) noexcept
+    {
+        return from_neon(vmulq_n_f64(a.lo, b), vmulq_n_f64(a.hi, b));
+    }
+    friend Vec4d operator/(double a, const Vec4d& b) noexcept
+    {
+        const float64x2_t s = vdupq_n_f64(a);
+        return from_neon(vdivq_f64(s, b.lo), vdivq_f64(s, b.hi));
+    }
+    friend Vec4d operator/(const Vec4d& a, double b) noexcept
+    {
+        const float64x2_t s = vdupq_n_f64(b);
+        return from_neon(vdivq_f64(a.lo, s), vdivq_f64(a.hi, s));
     }
 
 #else
@@ -231,22 +273,22 @@ struct alignas(32) Vec4d {
     }
     void storeu(double* p) const noexcept { store(p); }
 
-    Vec4d& operator+=(Vec4d o) noexcept
+    Vec4d& operator+=(const Vec4d& o) noexcept
     {
         for (int i = 0; i < 4; ++i) v[i] += o.v[i];
         return *this;
     }
-    Vec4d& operator-=(Vec4d o) noexcept
+    Vec4d& operator-=(const Vec4d& o) noexcept
     {
         for (int i = 0; i < 4; ++i) v[i] -= o.v[i];
         return *this;
     }
-    Vec4d& operator*=(Vec4d o) noexcept
+    Vec4d& operator*=(const Vec4d& o) noexcept
     {
         for (int i = 0; i < 4; ++i) v[i] *= o.v[i];
         return *this;
     }
-    Vec4d& operator/=(Vec4d o) noexcept
+    Vec4d& operator/=(const Vec4d& o) noexcept
     {
         for (int i = 0; i < 4; ++i) v[i] /= o.v[i];
         return *this;
@@ -255,10 +297,54 @@ struct alignas(32) Vec4d {
     Vec4d operator-() const noexcept { return make(-v[0], -v[1], -v[2], -v[3]); }
     Vec4d operator+() const noexcept { return *this; }
 
-    friend Vec4d operator+(Vec4d a, Vec4d b) noexcept { return a += b; }
-    friend Vec4d operator-(Vec4d a, Vec4d b) noexcept { return a -= b; }
-    friend Vec4d operator*(Vec4d a, Vec4d b) noexcept { return a *= b; }
-    friend Vec4d operator/(Vec4d a, Vec4d b) noexcept { return a /= b; }
+    friend Vec4d operator+(const Vec4d& a, const Vec4d& b) noexcept
+    {
+        return make(a.v[0] + b.v[0], a.v[1] + b.v[1], a.v[2] + b.v[2], a.v[3] + b.v[3]);
+    }
+    friend Vec4d operator-(const Vec4d& a, const Vec4d& b) noexcept
+    {
+        return make(a.v[0] - b.v[0], a.v[1] - b.v[1], a.v[2] - b.v[2], a.v[3] - b.v[3]);
+    }
+    friend Vec4d operator*(const Vec4d& a, const Vec4d& b) noexcept
+    {
+        return make(a.v[0] * b.v[0], a.v[1] * b.v[1], a.v[2] * b.v[2], a.v[3] * b.v[3]);
+    }
+    friend Vec4d operator/(const Vec4d& a, const Vec4d& b) noexcept
+    {
+        return make(a.v[0] / b.v[0], a.v[1] / b.v[1], a.v[2] / b.v[2], a.v[3] / b.v[3]);
+    }
+    friend Vec4d operator+(double a, const Vec4d& b) noexcept
+    {
+        return make(a + b.v[0], a + b.v[1], a + b.v[2], a + b.v[3]);
+    }
+    friend Vec4d operator+(const Vec4d& a, double b) noexcept
+    {
+        return make(a.v[0] + b, a.v[1] + b, a.v[2] + b, a.v[3] + b);
+    }
+    friend Vec4d operator-(double a, const Vec4d& b) noexcept
+    {
+        return make(a - b.v[0], a - b.v[1], a - b.v[2], a - b.v[3]);
+    }
+    friend Vec4d operator-(const Vec4d& a, double b) noexcept
+    {
+        return make(a.v[0] - b, a.v[1] - b, a.v[2] - b, a.v[3] - b);
+    }
+    friend Vec4d operator*(double a, const Vec4d& b) noexcept
+    {
+        return make(a * b.v[0], a * b.v[1], a * b.v[2], a * b.v[3]);
+    }
+    friend Vec4d operator*(const Vec4d& a, double b) noexcept
+    {
+        return make(a.v[0] * b, a.v[1] * b, a.v[2] * b, a.v[3] * b);
+    }
+    friend Vec4d operator/(double a, const Vec4d& b) noexcept
+    {
+        return make(a / b.v[0], a / b.v[1], a / b.v[2], a / b.v[3]);
+    }
+    friend Vec4d operator/(const Vec4d& a, double b) noexcept
+    {
+        return make(a.v[0] / b, a.v[1] / b, a.v[2] / b, a.v[3] / b);
+    }
 #endif
 };
 

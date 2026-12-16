@@ -24,7 +24,8 @@ struct Tensor {
 
     /// A tensor of the given dimensions, its elements value-initialized.
     template <typename... Extents,
-              std::enable_if_t<(sizeof...(Extents) > 0) && (std::is_integral_v<Extents> && ...),
+              std::enable_if_t<(sizeof...(Extents) > 0) &&
+                                   std::conjunction_v<std::is_integral<Extents>...>,
                                int> = 0>
     Tensor(Extents... extents)
     {
