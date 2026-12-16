@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Auto-generated PH+MD single-quartet declarations, availability query,
-// and unified dispatcher (generated from tools/phmd_codegen/manifest.py).
+// Auto-generated PH+MD single-quartet declarations, maximum buffer size,
+// availability query, and unified dispatcher (from tools/phmd_codegen/manifest.py).
+
+inline constexpr int kPhmdMaxGeneratedQuartetSize = 1296;
 
 void compute_eri_0000_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);
 void compute_eri_1000_ph(const PrimPairD*, int, const PrimPairD*, int, const PhRotation&, double*);

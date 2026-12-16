@@ -15,8 +15,8 @@
 #include "libaoint/braket.h"
 #include "libaoint/config.h"
 #include "libaoint/context.h"
-#include "libaoint/engine.h"
-#include "libaoint/evaluator.h"
+#include "libaoint/initialize.h"
+#include "libaoint/operator_params.h"
 
 #include <array>
 #include <cstddef>
@@ -26,6 +26,10 @@
 #include <vector>
 
 namespace libaoint {
+
+namespace detail {
+struct InternalAccess;
+}
 
 /// Entry in a descending Schwarz-sorted shell-pair list (`i >= j`).
 struct ShellPairBoundEntry {
@@ -117,28 +121,31 @@ public:
 
     /// Builds bounds for `basis` (0th order if `max_deriv_order == 0`; up to
     /// 1st order if `max_deriv_order == 1`; up to 2nd order if `max_deriv_order == 2`).
-    template <typename Params = Engine::default_parameters>
+    template <typename Params = default_parameters>
     SchwarzBounds(const BasisContext& basis,
                   Operator oper = Operator::coulomb,
                   int max_deriv_order = 1,
                   const Params& params = Params{},
-                  CartesianShellNormalization cart_norm = CartesianShellNormalization::standard)
-        : SchwarzBounds(basis, BasisContext(), oper, max_deriv_order, params, cart_norm)
+                  CartesianShellNormalization cart_norm = CartesianShellNormalization::standard,
+                  SHGShellOrdering shg_ordering = ::libaoint::solid_harmonics_ordering())
+        : SchwarzBounds(basis, BasisContext(), oper, max_deriv_order, params, cart_norm,
+                        shg_ordering)
     {
     }
 
     /// Builds bounds for an orbital `basis` plus an auxiliary fitting `aux_basis`
     /// (adds 2-centre diagonal bounds `aux_eri_bound(P)` for 3-centre / 2-centre DF).
-    template <typename Params = Engine::default_parameters>
+    template <typename Params = default_parameters>
     SchwarzBounds(const BasisContext& basis,
                   const BasisContext& aux_basis,
                   Operator oper = Operator::coulomb,
                   int max_deriv_order = 0,
                   const Params& params = Params{},
-                  CartesianShellNormalization cart_norm = CartesianShellNormalization::standard)
+                  CartesianShellNormalization cart_norm = CartesianShellNormalization::standard,
+                  SHGShellOrdering shg_ordering = ::libaoint::solid_harmonics_ordering())
         : SchwarzBounds(basis, aux_basis, oper, max_deriv_order,
                         make_param_slot(params), std::is_empty_v<std::decay_t<Params>>,
-                        cart_norm)
+                        cart_norm, shg_ordering)
     {
     }
 
@@ -159,6 +166,8 @@ public:
     bool has_aux() const noexcept;
     bool has_aux_deriv1() const noexcept;
     bool has_aux_deriv2() const noexcept;
+    CartesianShellNormalization cartesian_shell_normalization() const noexcept;
+    SHGShellOrdering solid_harmonics_ordering() const noexcept;
 
     /// Approximate heap storage (in bytes) of the precomputed bound tables.
     std::size_t memory_bytes() const noexcept;
@@ -254,17 +263,19 @@ public:
         bool want_k = true,
         double prescale = 1.0) const;
 
+private:
+    friend struct detail::InternalAccess;
     struct Impl;
     const Impl& impl() const noexcept { return *impl_; }
 
-private:
     SchwarzBounds(const BasisContext& basis,
                   const BasisContext& aux_basis,
                   Operator oper,
                   int max_deriv_order,
                   detail::OperatorParamSlot params,
                   bool apply_defaults,
-                  CartesianShellNormalization cart_norm);
+                  CartesianShellNormalization cart_norm,
+                  SHGShellOrdering shg_ordering);
 
     template <typename Params>
     static detail::OperatorParamSlot make_param_slot(const Params& p)
@@ -300,10 +311,11 @@ public:
 
     void reset() noexcept;
 
+private:
+    friend struct detail::InternalAccess;
     struct Impl;
     Impl& impl();
 
-private:
     std::unique_ptr<Impl> impl_;
 };
 
@@ -411,10 +423,11 @@ public:
 
     void reset() noexcept;
 
+private:
+    friend struct detail::InternalAccess;
     struct Impl;
     Impl& impl();
 
-private:
     std::unique_ptr<Impl> impl_;
 };
 

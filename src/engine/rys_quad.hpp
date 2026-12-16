@@ -56,4 +56,9 @@ struct PrimitivePairContraction {
 // t2_out, W_out: arrays of length >= N (1-indexed alpha is at index 0..N-1).
 void roots_weights(int N, double T, double* t2_out, double* W_out);
 
+// Direct entry point to the built-in Chebyshev/Hermite evaluator, allowing
+// link-time diagnostic overrides of `roots_weights` (compiled with
+// `-DLIBAOINT_OMIT_RYS_ROOTS_WEIGHTS_WRAPPER`) without `#include "rys_quad.cpp"`.
+void roots_weights_builtin(int N, double T, double* t2_out, double* W_out);
+
 }  // namespace libaoint::engine::rys

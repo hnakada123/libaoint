@@ -65,9 +65,11 @@
 #define LIBINT2_MAX_AM_sphemultipole LIBAOINT_MAX_AM
 #define LIBINT2_MAX_AM_sphemultipole1 LIBAOINT_MAX_AM_DERIV1
 #define LIBINT2_MAX_AM_sphemultipole2 LIBAOINT_MAX_AM_DERIV2
-// p.Vp / p x Vp: one unit less (the functions are differentiated once), and
-// no geometrical derivatives
+// p.Vp / p x Vp: one unit less than orbital shells (the functions are
+// differentiated once), with 1st and 2nd geometrical derivatives.
 #define LIBINT2_MAX_AM_opVop (LIBAOINT_MAX_AM - 1)
+#define LIBINT2_MAX_AM_opVop1 (LIBAOINT_MAX_AM_DERIV1 - 1)
+#define LIBINT2_MAX_AM_opVop2 (LIBAOINT_MAX_AM_DERIV2 - 1)
 /// Largest angular momentum of the Cartesian shell orderings (cgshellinfo.h).
 #define LIBINT_CARTGAUSS_MAX_AM 32
 #define LIBINT2_CARTGAUSS_MAX_AM 32

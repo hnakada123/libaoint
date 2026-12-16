@@ -389,7 +389,7 @@ max |Hessian - finite difference of gradient| = 1.5e-08</code></pre>
           並びと足し込み方は、<a href="../overlap-3c/deriv1.html">1 次微分の例</a>と<a href="../overlap-3c/deriv2.html">2 次微分の例</a>にあります。</li>
         <li><strong>2 電子積分</strong>：4 中心 (μν|λσ) は 4 つのシェルの中心で 12 個の座標、3 中心は 9 個、2 中心は 6 個の座標についての微分を返します。
           4 中心積分の 1 次・2 次微分を 1 個の密度行列 <var>D</var> と直接縮約して勾配 <code>grad</code>（3 × 原子数）やヘシアン <code>hess</code> に書き込む
-          <code class="libaoint-api">Evaluator::contract_2body_deriv1</code>・<code class="libaoint-api">Evaluator::contract_2body_deriv2</code> があり、8 重対称性・並進不変性・密度重み付き Schwarz スクリーニングを内部でまとめて行います。
+          <code class="libaoint-api">libaoint::contract_2body_deriv1</code>・<code class="libaoint-api">libaoint::contract_2body_deriv2</code> があり、8 重対称性・並進不変性・密度重み付き Schwarz スクリーニングを内部でまとめて行います。
           複数の密度行列（UHF など）や呼び出し側の OpenMP ループで縮約するときは、原子ごとにまとめた微分を返す
           <code class="libaoint-api">compute_deriv1_atoms</code>・<code class="libaoint-api">compute_deriv2_atoms</code> を使います（3 中心・2 中心の密度フィッティングでは各シェルが属する原子に写して対応する係数と縮約します）。
           電子反発積分の微分を SCF の勾配とヘシアンに足し込む方法は、<a href="../eri/deriv1.html">1 次微分</a>と<a href="../eri/deriv2.html">2 次微分</a>のガイドにあります。</li>

@@ -5,8 +5,10 @@
 #include "context_internal.hpp"
 #include "engine_bridge.hpp"
 #include "engine_params.hpp"
+#include "initialize_internal.hpp"
 #include "schwarz_internal.hpp"
 
+#include "engine/engine_scratch.hpp"
 #include "engine/schwarz_diag.hpp"
 #include "engine/two_body_core.hpp"
 
@@ -107,12 +109,19 @@ SchwarzBounds::SchwarzBounds(
     int max_deriv_order,
     detail::OperatorParamSlot params,
     bool apply_defaults,
-    CartesianShellNormalization cart_norm)
+    CartesianShellNormalization cart_norm,
+    SHGShellOrdering shg_ordering)
 {
     if (max_deriv_order < 0 || max_deriv_order > 2) {
         throw std::invalid_argument(
             "libaoint::SchwarzBounds: max_deriv_order must be 0, 1, or 2");
     }
+    if (cart_norm != CartesianShellNormalization::standard &&
+        cart_norm != CartesianShellNormalization::uniform) {
+        throw std::invalid_argument(
+            "libaoint::SchwarzBounds: invalid Cartesian shell normalization");
+    }
+    detail::validate_shg_ordering(shg_ordering, "libaoint::SchwarzBounds");
     if (apply_defaults || params.is_empty()) {
         params.apply_defaults_if_empty(oper);
     }
@@ -145,7 +154,7 @@ SchwarzBounds::SchwarzBounds(
     impl->oper = oper;
     impl->max_deriv_order = max_deriv_order;
     impl->cartesian_norm = cart_norm;
-    impl->shg_ordering = solid_harmonics_ordering();
+    impl->shg_ordering = shg_ordering;
 
     const detail::ShellConvention conv{
         cart_norm == CartesianShellNormalization::uniform,
@@ -163,7 +172,8 @@ SchwarzBounds::SchwarzBounds(
     impl->omega = base_cfg.omega;
     impl->kernel_terms = kernel.terms;
 
-    const auto& b_impl = basis.impl();
+    const auto& b_impl = detail::impl_of(basis);
+    b_impl.ensure_shifted_shells(max_deriv_order);
     const int nsh = basis.nshells();
     const std::size_t npair =
         detail::checked_mul(static_cast<std::size_t>(nsh),
@@ -185,6 +195,13 @@ SchwarzBounds::SchwarzBounds(
         modes[static_cast<std::size_t>(i)] = detail::to_shell_axis_mode(c.l, c.pure, conv);
     }
 
+    // Isolate temporary pair caches and scratch allocations inside a local
+    // `EngineScratch` so `SchwarzBounds` construction leaves zero persistent
+    // thread-local memory behind.
+    engine::EngineScratch build_scratch;
+    const engine::ScratchScope scratch_scope(build_scratch);
+
+    try {
     if (!zero_op && nsh > 0) {
         std::vector<double> self_buf(
             basis.max_shell_size() * basis.max_shell_size() *
@@ -205,11 +222,11 @@ SchwarzBounds::SchwarzBounds(
         }
 
         if (max_deriv_order >= 1) {
-            std::vector<engine::ShellDerivBasis> deriv_bases(static_cast<std::size_t>(nsh));
+            std::vector<const engine::ShellDerivBasis*> deriv_bases(static_cast<std::size_t>(nsh));
             for (int i = 0; i < nsh; ++i) {
                 const auto si = static_cast<std::size_t>(i);
                 deriv_bases[si] =
-                    engine::build_shell_deriv_basis(b_impl.engine_shells[si].l, modes[si]);
+                    &engine::shell_deriv_basis(b_impl.engine_shells[si].l, modes[si]);
             }
 
             {
@@ -222,7 +239,7 @@ SchwarzBounds::SchwarzBounds(
                         auto& rec = impl->pairs_sqrt_d1[ij];
                         const auto d_first = engine::compute_exact_single_deriv_pair_bounds(
                             base_cfg,
-                            b_impl.engine_shells[si], deriv_bases[si],
+                            b_impl.engine_shells[si], *deriv_bases[si],
                             b_impl.engine_shells[sj], modes[sj],
                             dwork);
                         const auto d_second =
@@ -230,7 +247,7 @@ SchwarzBounds::SchwarzBounds(
                                 ? d_first
                                 : engine::compute_exact_single_deriv_pair_bounds(
                                       base_cfg,
-                                      b_impl.engine_shells[sj], deriv_bases[sj],
+                                      b_impl.engine_shells[sj], *deriv_bases[sj],
                                       b_impl.engine_shells[si], modes[si],
                                       dwork);
                         double max_sd1 = 0.0;
@@ -247,11 +264,12 @@ SchwarzBounds::SchwarzBounds(
             }
 
             if (max_deriv_order >= 2) {
-                std::vector<engine::ShellDeriv2Basis> deriv2_bases(static_cast<std::size_t>(nsh));
+                std::vector<const engine::ShellDeriv2Basis*> deriv2_bases(
+                    static_cast<std::size_t>(nsh));
                 for (int i = 0; i < nsh; ++i) {
                     const auto si = static_cast<std::size_t>(i);
                     deriv2_bases[si] =
-                        engine::build_shell_deriv2_basis(b_impl.engine_shells[si].l, modes[si]);
+                        &engine::shell_deriv2_basis(b_impl.engine_shells[si].l, modes[si]);
                 }
 
                 engine::SameShellDeriv2PairWork swork;
@@ -264,7 +282,7 @@ SchwarzBounds::SchwarzBounds(
 
                         const auto aa = engine::compute_exact_same_shell_deriv2_pair_bounds(
                             base_cfg,
-                            b_impl.engine_shells[si], deriv2_bases[si],
+                            b_impl.engine_shells[si], *deriv2_bases[si],
                             b_impl.engine_shells[sj], modes[sj],
                             swork);
                         const auto bb =
@@ -272,13 +290,13 @@ SchwarzBounds::SchwarzBounds(
                                 ? aa
                                 : engine::compute_exact_same_shell_deriv2_pair_bounds(
                                       base_cfg,
-                                      b_impl.engine_shells[sj], deriv2_bases[sj],
+                                      b_impl.engine_shells[sj], *deriv2_bases[sj],
                                       b_impl.engine_shells[si], modes[si],
                                       swork);
                         const auto ab = engine::compute_exact_cross_deriv2_pair_bounds(
                             base_cfg,
-                            b_impl.engine_shells[si], deriv_bases[si],
-                            b_impl.engine_shells[sj], deriv_bases[sj],
+                            b_impl.engine_shells[si], *deriv_bases[si],
+                            b_impl.engine_shells[sj], *deriv_bases[sj],
                             cwork);
 
                         std::array<double, 21> h{};
@@ -308,7 +326,7 @@ SchwarzBounds::SchwarzBounds(
     }
 
     if (!aux_basis.empty()) {
-        const auto& a_impl = aux_basis.impl();
+        const auto& a_impl = detail::impl_of(aux_basis);
         const int naux = aux_basis.nshells();
         const auto unaux = static_cast<std::size_t>(naux);
         impl->aux_sqrt_d0.assign(unaux, 0.0);
@@ -316,6 +334,11 @@ SchwarzBounds::SchwarzBounds(
             (max_deriv_order >= 1 && aux_basis.max_l() <= max_am_fitting(1));
         impl->aux_has_deriv2 =
             (max_deriv_order >= 2 && aux_basis.max_l() <= max_am_fitting(2));
+        if (impl->aux_has_deriv2) {
+            a_impl.ensure_shifted_shells(2);
+        } else if (impl->aux_has_deriv1) {
+            a_impl.ensure_shifted_shells(1);
+        }
         if (impl->aux_has_deriv1) {
             impl->aux_sqrt_d1.assign(unaux, std::array<double, 3>{{0.0, 0.0, 0.0}});
             impl->aux_max_sqrt_d1.assign(unaux, 0.0);
@@ -347,7 +370,7 @@ SchwarzBounds::SchwarzBounds(
                 impl->aux_sqrt_d0[sp] = upper_sqrt(max_diag);
 
                 if (impl->aux_has_deriv1) {
-                    const auto db1 = engine::build_shell_deriv_basis(shp.l, mode_p);
+                    const auto& db1 = engine::shell_deriv_basis(shp.l, mode_p);
                     const auto d1 = engine::compute_exact_single_deriv_pair_bounds(
                         base_cfg, shp, db1, unit,
                         engine::ShellAxisMode::uniform_cartesian, aux_d1_work);
@@ -361,7 +384,7 @@ SchwarzBounds::SchwarzBounds(
                 }
 
                 if (impl->aux_has_deriv2) {
-                    const auto db2 = engine::build_shell_deriv2_basis(shp.l, mode_p);
+                    const auto& db2 = engine::shell_deriv2_basis(shp.l, mode_p);
                     const auto d2 = engine::compute_exact_same_shell_deriv2_pair_bounds(
                         base_cfg, shp, db2, unit,
                         engine::ShellAxisMode::uniform_cartesian, aux_d2_work);
@@ -376,6 +399,17 @@ SchwarzBounds::SchwarzBounds(
             }
         }
     }
+    } catch (const engine::am_limit_exceeded&) {
+        const bool aux_over = !aux_basis.empty() && aux_basis.max_l() > max_am_fitting(0);
+        if (aux_over) {
+            detail::throw_lmax_exceeded(oper, BraKet::xs_xs, 0,
+                                        static_cast<std::size_t>(max_am_fitting(0)),
+                                        static_cast<std::size_t>(aux_basis.max_l()));
+        }
+        detail::throw_lmax_exceeded(oper, BraKet::xx_xx, max_deriv_order,
+                                    static_cast<std::size_t>(max_am(max_deriv_order)),
+                                    static_cast<std::size_t>(std::max(0, basis.max_l())));
+    }
 
     impl->sqrt_emax = upper_sqrt(impl->emax);
     impl_ = std::move(impl);
@@ -383,9 +417,9 @@ SchwarzBounds::SchwarzBounds(
 
 namespace {
 
-const std::shared_ptr<const SchwarzBounds::Impl>& empty_schwarz_impl() noexcept
+const std::shared_ptr<const SchwarzImpl>& empty_schwarz_impl() noexcept
 {
-    static const auto kEmpty = std::make_shared<const SchwarzBounds::Impl>();
+    static const auto kEmpty = std::make_shared<const SchwarzImpl>();
     return kEmpty;
 }
 
@@ -415,6 +449,14 @@ bool SchwarzBounds::has_deriv2() const noexcept { return impl_->max_deriv_order 
 bool SchwarzBounds::has_aux() const noexcept { return !impl_->aux_basis.empty(); }
 bool SchwarzBounds::has_aux_deriv1() const noexcept { return impl_->aux_has_deriv1; }
 bool SchwarzBounds::has_aux_deriv2() const noexcept { return impl_->aux_has_deriv2; }
+CartesianShellNormalization SchwarzBounds::cartesian_shell_normalization() const noexcept
+{
+    return impl_->cartesian_norm;
+}
+SHGShellOrdering SchwarzBounds::solid_harmonics_ordering() const noexcept
+{
+    return impl_->shg_ordering;
+}
 
 std::size_t SchwarzBounds::memory_bytes() const noexcept
 {
@@ -851,7 +893,7 @@ double ShellBlockNorms::global_energy_factor(
 
 ShellBlockNorms compute_shell_block_norms(const BasisContext& basis, const double* D)
 {
-    const auto& ctx = basis.impl();
+    const auto& ctx = detail::impl_of(basis);
     const auto n = ctx.engine_shells.size();
     const std::size_t nbf = ctx.nbf;
     if (nbf > 0 && D == nullptr) {

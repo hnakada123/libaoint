@@ -40,6 +40,17 @@ namespace {
 constexpr double kSqrtPi = 1.772453850905516027298167483341145182798;
 
 #include "generated/fast_yukawa_tables.inc"
+static_assert(kErfcxGridOrder == 7, "Unrolled erfcx grid evaluator requires kErfcxGridOrder == 7");
+static_assert(kErfcxAsympOrder == 8, "Unrolled erfcx asymptotic evaluator requires kErfcxAsympOrder == 8");
+
+struct TwoBodyCoreScratch {
+    std::vector<double> g_fallback;
+};
+
+TwoBodyCoreScratch& two_body_core_scratch()
+{
+    return engine_scratch_slot<ScratchSlot::TwoBodyCore, TwoBodyCoreScratch>();
+}
 
 // ---------------------------------------------------------------------------
 // Generic small helpers shared by scalar and Vec4d paths
@@ -111,9 +122,9 @@ inline double exact_pow2_inv_scale(double bound) noexcept
 // ---------------------------------------------------------------------------
 inline double fast_erfcx_scalar(double x) noexcept
 {
-    if (x >= 0.0 && x < 8.0) {
-        const double scaled = x * 16.0;
-        const int ig = std::min(static_cast<int>(scaled), 127);
+    if (x >= 0.0 && x < kErfcxMaxX) {
+        const double scaled = x * kErfcxInvStep;
+        const int ig = std::min(static_cast<int>(scaled), kErfcxNGrid - 1);
         const double u = scaled - static_cast<double>(ig);
         const double* c = kErfcxGrid[ig];
         double s = c[7];
@@ -131,7 +142,7 @@ inline double fast_erfcx_scalar(double x) noexcept
     }
     if (x > 1.0e150) return 0.0;
     const double inv_x = 1.0 / x;
-    const double t = 8.0 * inv_x;
+    const double t = kErfcxMaxX * inv_x;
     const double z = t * t;
     const double* c = kErfcxAsymp;
     double s = c[8];
@@ -152,9 +163,9 @@ inline Vec4d fast_erfcx_vec4(Vec4d x_v) noexcept
     const __m256d xv = x_v.raw();
     const __m256d in_grid = _mm256_and_pd(
         _mm256_cmp_pd(xv, _mm256_setzero_pd(), _CMP_GE_OQ),
-        _mm256_cmp_pd(xv, _mm256_set1_pd(8.0), _CMP_LT_OQ));
+        _mm256_cmp_pd(xv, _mm256_set1_pd(kErfcxMaxX), _CMP_LT_OQ));
     if (_mm256_movemask_pd(in_grid) == 0xF) [[likely]] {
-        const __m256d scaled = _mm256_mul_pd(xv, _mm256_set1_pd(16.0));
+        const __m256d scaled = _mm256_mul_pd(xv, _mm256_set1_pd(kErfcxInvStep));
         const __m128i ig_i32 = _mm256_cvttpd_epi32(scaled);
         const Vec4d u = Vec4d::from_raw(_mm256_sub_pd(scaled, _mm256_cvtepi32_pd(ig_i32)));
         alignas(16) int ig[4];
@@ -162,9 +173,9 @@ inline Vec4d fast_erfcx_vec4(Vec4d x_v) noexcept
         return cheb7_eval_vec4(
             u, kErfcxGrid[ig[0]], kErfcxGrid[ig[1]], kErfcxGrid[ig[2]], kErfcxGrid[ig[3]]);
     }
-    if (_mm256_movemask_pd(_mm256_cmp_pd(xv, _mm256_set1_pd(8.0), _CMP_GE_OQ)) == 0xF) {
+    if (_mm256_movemask_pd(_mm256_cmp_pd(xv, _mm256_set1_pd(kErfcxMaxX), _CMP_GE_OQ)) == 0xF) {
         const __m256d inv_x = _mm256_div_pd(_mm256_set1_pd(1.0), xv);
-        const __m256d t = _mm256_mul_pd(_mm256_set1_pd(8.0), inv_x);
+        const __m256d t = _mm256_mul_pd(_mm256_set1_pd(kErfcxMaxX), inv_x);
         const __m256d z = _mm256_mul_pd(t, t);
         __m256d s = _mm256_set1_pd(kErfcxAsymp[8]);
         s = libaoint_mm256_fmadd_pd(s, z, _mm256_set1_pd(kErfcxAsymp[7]));
@@ -963,11 +974,11 @@ void kernel_core_integrals_phmd4(
     constexpr int kStackN = 24;
     const std::size_t stride = static_cast<std::size_t>(nmax + 1);
     alignas(32) double G_stack[4 * kStackN];
-    std::vector<double> G_heap;
     double* G_buf = G_stack;
     if (nmax >= kStackN) [[unlikely]] {
-        G_heap.resize(4 * stride);
-        G_buf = G_heap.data();
+        auto& g_fb = two_body_core_scratch().g_fallback;
+        if (g_fb.size() < 4 * stride) g_fb.resize(4 * stride);
+        G_buf = g_fb.data();
     }
     alignas(32) double T_lanes[4], rho_lanes[4];
     T_v.store(T_lanes);

@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// `libaoint::Workspace` and `libaoint::Evaluator` lifecycle, configuration,
-// and single-shellset 1-body / 2-body / 3c / 2c evaluation methods.
+// `libaoint::Evaluator` lifecycle, configuration, and single-shellset
+// 1-body / 2-body / 3c / 2c evaluation methods.
 
 #include "evaluator_internal.hpp"
 
 #include "schwarz_internal.hpp"
 #include "shell_screening_cache.hpp"
-
-#include "engine/rys_direct.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,41 +17,14 @@
 
 namespace libaoint {
 
-Workspace::Workspace() : impl_(std::make_unique<Impl>()) {}
-
-Workspace::Workspace(std::size_t reserve_doubles) : impl_(std::make_unique<Impl>())
+Evaluator::Impl& Evaluator::impl()
 {
-    if (reserve_doubles > 0) impl_->scratch.reserve(reserve_doubles);
+    return require_evaluator_impl(impl_);
 }
 
-Workspace::Workspace(const Workspace& other)
-    : impl_(other.impl_ ? std::make_unique<Impl>(*other.impl_) : std::make_unique<Impl>())
+const Evaluator::Impl& Evaluator::impl() const
 {
-}
-
-Workspace::Workspace(Workspace&&) noexcept = default;
-
-Workspace& Workspace::operator=(const Workspace& other)
-{
-    if (this != &other) {
-        if (!impl_) impl_ = std::make_unique<Impl>();
-        if (other.impl_) {
-            *impl_ = *other.impl_;
-        } else {
-            impl_->scratch.clear();
-            impl_->engine_scratch.release();
-        }
-    }
-    return *this;
-}
-
-Workspace& Workspace::operator=(Workspace&&) noexcept = default;
-Workspace::~Workspace() = default;
-
-Workspace::Impl& Workspace::impl()
-{
-    if (!impl_) impl_ = std::make_unique<Impl>();
-    return *impl_;
+    return require_evaluator_impl(impl_);
 }
 
 void Evaluator::Impl::rebuild_axis_modes()
@@ -61,13 +32,13 @@ void Evaluator::Impl::rebuild_axis_modes()
     const detail::ShellConvention conv{
         cartesian_norm == CartesianShellNormalization::uniform,
         shg_ordering != SHGShellOrdering_Standard};
-    const auto& b_impl = bra_basis.impl();
+    const auto& b_impl = detail::impl_of(bra_basis);
     bra_modes.resize(b_impl.shells.size());
     for (std::size_t i = 0; i < b_impl.shells.size(); ++i) {
         const auto& c = b_impl.shells[i].contr[0];
         bra_modes[i] = detail::to_shell_axis_mode(c.l, c.pure, conv);
     }
-    const auto& k_impl = ket_basis.impl();
+    const auto& k_impl = detail::impl_of(ket_basis);
     ket_modes.resize(k_impl.shells.size());
     for (std::size_t i = 0; i < k_impl.shells.size(); ++i) {
         const auto& c = k_impl.shells[i].contr[0];
@@ -88,7 +59,7 @@ void Evaluator::Impl::validate_params_and_bake(bool from_ctor)
 bool Evaluator::Impl::pass_2body_screening(
     int s0, int s1, int s2, int s3,
     double cutoff,
-    Workspace::Impl& ws_impl) const
+    WorkspaceImpl& ws_impl) const
 {
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : precision;
     if (!(eff_cutoff > 0.0)) return true;
@@ -103,8 +74,8 @@ bool Evaluator::Impl::pass_2body_screening(
     }
 
     const double ln_cut = (cutoff >= 0.0) ? std::log(eff_cutoff) : ln_precision;
-    const auto& b_impl = bra_basis.impl();
-    const auto& k_impl = ket_basis.impl();
+    const auto& b_impl = detail::impl_of(bra_basis);
+    const auto& k_impl = detail::impl_of(ket_basis);
 
     double bra_est = 0.0;
     const auto i0 = static_cast<std::size_t>(s0);
@@ -215,6 +186,11 @@ Evaluator::Evaluator(
         }
     }
 
+    if (!one_body && deriv_order >= 1) {
+        detail::impl_of(bra_basis).ensure_shifted_shells(deriv_order);
+        detail::impl_of(ket_basis).ensure_shifted_shells(deriv_order);
+    }
+
     impl_ = std::make_unique<Impl>();
     impl_->bra_basis = bra_basis;
     impl_->ket_basis = ket_basis;
@@ -261,15 +237,16 @@ namespace {
 
 bool basis_context_matches(const BasisContext& a, const BasisContext& b) noexcept
 {
-    if (&a.impl() == &b.impl()) return true;
-    return a.impl().shells == b.impl().shells;
+    return a.same_shells(b);
 }
 
 bool schwarz_kernel_matches_evaluator(
-    const SchwarzBounds::Impl& sb,
-    const Evaluator::Impl& ev) noexcept
+    const SchwarzImpl& sb,
+    const EvaluatorImpl& ev) noexcept
 {
-    if (sb.cartesian_norm != ev.cartesian_norm || sb.shg_ordering != ev.shg_ordering) {
+    if (sb.cartesian_norm != ev.cartesian_norm ||
+        detail::canonical_shg_ordering(sb.shg_ordering) !=
+            detail::canonical_shg_ordering(ev.shg_ordering)) {
         return false;
     }
     if (sb.zero_op != ev.baked.zero_two_body) return false;
@@ -333,7 +310,7 @@ void Evaluator::Impl::validate_schwarz_bounds(
         throw std::invalid_argument(
             std::string(caller) + ": SchwarzBounds basis does not match Evaluator");
     }
-    if (!schwarz_kernel_matches_evaluator(bounds.impl(), *this)) {
+    if (!schwarz_kernel_matches_evaluator(detail::impl_of(bounds), *this)) {
         throw std::invalid_argument(
             std::string(caller) +
             ": SchwarzBounds operator parameters or basis convention do not match Evaluator");
@@ -358,7 +335,7 @@ void Evaluator::set_param_slot(detail::OperatorParamSlot slot)
     ev.params = std::move(slot);
     ev.baked = std::move(next_baked);
     if (ev.held_schwarz_bounds &&
-        !schwarz_kernel_matches_evaluator(ev.held_schwarz_bounds->impl(), ev)) {
+        !schwarz_kernel_matches_evaluator(detail::impl_of(*ev.held_schwarz_bounds), ev)) {
         ev.held_schwarz_bounds.reset();
     }
 }
@@ -429,7 +406,7 @@ Evaluator& Evaluator::set(CartesianShellNormalization norm)
     ev.cartesian_norm = norm;
     ev.rebuild_axis_modes();
     if (ev.held_schwarz_bounds &&
-        ev.held_schwarz_bounds->impl().cartesian_norm != norm) {
+        detail::impl_of(*ev.held_schwarz_bounds).cartesian_norm != norm) {
         ev.held_schwarz_bounds.reset();
     }
     return *this;
@@ -440,9 +417,33 @@ CartesianShellNormalization Evaluator::cartesian_shell_normalization() const noe
     return impl_ ? impl_->cartesian_norm : CartesianShellNormalization::standard;
 }
 
+Evaluator& Evaluator::set(SHGShellOrdering sho)
+{
+    auto& ev = require_evaluator_impl(impl_);
+    detail::validate_shg_ordering(sho, "libaoint::Evaluator::set");
+    ev.shg_ordering = sho;
+    ev.rebuild_axis_modes();
+    if (ev.held_schwarz_bounds &&
+        !schwarz_kernel_matches_evaluator(detail::impl_of(*ev.held_schwarz_bounds), ev)) {
+        ev.held_schwarz_bounds.reset();
+    }
+    return *this;
+}
+
 SHGShellOrdering Evaluator::solid_harmonics_ordering() const noexcept
 {
     return impl_ ? impl_->shg_ordering : SHGShellOrdering_Standard;
+}
+
+bool Evaluator::is_zero_operator() const
+{
+    const auto& ev = require_evaluator_impl(impl_);
+    ev.ensure_ready_for_compute();
+    if (ev.prescale == 0.0) return true;
+    if (!detail::is_1body_operator(ev.oper)) {
+        return ev.baked.zero_two_body;
+    }
+    return false;
 }
 
 Operator Evaluator::oper() const noexcept { return impl_ ? impl_->oper : Operator::invalid; }
@@ -550,7 +551,8 @@ std::size_t Evaluator::max_buffer_size() const
 void Evaluator::compute1_compact(int i, int j, double* out, Workspace& ws) const
 {
     (void)require_evaluator_impl(impl_);
-    const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
+    auto& ws_impl = detail::impl_of(ws);
+    const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
     if (!detail::is_1body_operator(impl_->oper)) {
         throw std::logic_error(
             "libaoint::Evaluator::compute1_compact: evaluator holds a two-body operator");
@@ -559,8 +561,8 @@ void Evaluator::compute1_compact(int i, int j, double* out, Workspace& ws) const
         throw std::invalid_argument("libaoint::Evaluator::compute1_compact: null output buffer");
     }
     impl_->ensure_ready_for_compute();
-    const auto& b_impl = impl_->bra_basis.impl();
-    const auto& k_impl = impl_->ket_basis.impl();
+    const auto& b_impl = detail::impl_of(impl_->bra_basis);
+    const auto& k_impl = detail::impl_of(impl_->ket_basis);
     if (i < 0 || static_cast<std::size_t>(i) >= b_impl.engine_shells.size() ||
         j < 0 || static_cast<std::size_t>(j) >= k_impl.engine_shells.size()) {
         throw std::out_of_range("libaoint::Evaluator::compute1_compact: shell index out of range");
@@ -569,7 +571,7 @@ void Evaluator::compute1_compact(int i, int j, double* out, Workspace& ws) const
         impl_->bra_modes[static_cast<std::size_t>(i)],
         impl_->ket_modes[static_cast<std::size_t>(j)],
     });
-    engine::compute_one_body_pair(
+    detail::evaluate_one_body_pair(
         impl_->baked.one_body_oper,
         impl_->deriv_order,
         b_impl.engine_shells[static_cast<std::size_t>(i)],
@@ -597,7 +599,7 @@ void Evaluator::compute1(int i, int j, double* out, Workspace& ws) const
         detail::checked_mul(compact_sets, out_size, "libaoint::Evaluator::compute1");
     detail::checked_mul(full_sets, out_size, "libaoint::Evaluator::compute1");
 
-    auto& buf = ws.impl().scratch;
+    auto& buf = detail::impl_of(ws).scratch;
     if (buf.size() < compact_elems) buf.resize(compact_elems);
     compute1_compact(i, j, buf.data(), ws);
 
@@ -619,7 +621,8 @@ bool Evaluator::compute2(
     double* out, Workspace& ws, double cutoff) const
 {
     (void)require_evaluator_impl(impl_);
-    const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
+    auto& ws_impl = detail::impl_of(ws);
+    const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
     if (impl_->braket != BraKet::xx_xx) {
         throw std::logic_error("libaoint::Evaluator::compute2: requires BraKet::xx_xx");
     }
@@ -628,8 +631,8 @@ bool Evaluator::compute2(
     }
     impl_->ensure_ready_for_compute();
 
-    const auto& b_impl = impl_->bra_basis.impl();
-    const auto& k_impl = impl_->ket_basis.impl();
+    const auto& b_impl = detail::impl_of(impl_->bra_basis);
+    const auto& k_impl = detail::impl_of(impl_->ket_basis);
     const auto nb = b_impl.engine_shells.size();
     const auto nk = k_impl.engine_shells.size();
     if (i < 0 || static_cast<std::size_t>(i) >= nb ||
@@ -638,7 +641,7 @@ bool Evaluator::compute2(
         l < 0 || static_cast<std::size_t>(l) >= nk) {
         throw std::out_of_range("libaoint::Evaluator::compute2: shell index out of range");
     }
-    if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws.impl())) return false;
+    if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws_impl)) return false;
 
     const auto si = static_cast<std::size_t>(i);
     const auto sj = static_cast<std::size_t>(j);
@@ -671,7 +674,8 @@ bool Evaluator::compute3c(
     double* out, Workspace& ws, double cutoff) const
 {
     (void)require_evaluator_impl(impl_);
-    const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
+    auto& ws_impl = detail::impl_of(ws);
+    const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
     if (impl_->braket != BraKet::xs_xx && impl_->braket != BraKet::xx_xs) {
         throw std::logic_error(
             "libaoint::Evaluator::compute3c: requires BraKet::xs_xx or BraKet::xx_xs");
@@ -681,8 +685,8 @@ bool Evaluator::compute3c(
     }
     impl_->ensure_ready_for_compute();
 
-    const auto& b_impl = impl_->bra_basis.impl();
-    const auto& k_impl = impl_->ket_basis.impl();
+    const auto& b_impl = detail::impl_of(impl_->bra_basis);
+    const auto& k_impl = detail::impl_of(impl_->ket_basis);
     const auto nb = b_impl.engine_shells.size();
     const auto nk = k_impl.engine_shells.size();
 
@@ -698,12 +702,12 @@ bool Evaluator::compute3c(
             s3 < 0 || static_cast<std::size_t>(s3) >= nk) {
             throw std::out_of_range("libaoint::Evaluator::compute3c: shell index out of range");
         }
-        if (!impl_->pass_2body_screening(s1, -1, s2, s3, cutoff, ws.impl())) return false;
+        if (!impl_->pass_2body_screening(s1, -1, s2, s3, cutoff, ws_impl)) return false;
 
         const auto i0 = static_cast<std::size_t>(s1);
         const auto i2 = static_cast<std::size_t>(s2);
         const auto i3 = static_cast<std::size_t>(s3);
-        auto& u = ws.impl().unit_shells[0];
+        auto& u = ws_impl.unit_shells[0];
         u.center = b_impl.engine_shells[i0].center;
         kshells = {&b_impl.engine_shells[i0], &u, &k_impl.engine_shells[i2],
                    &k_impl.engine_shells[i3]};
@@ -722,12 +726,12 @@ bool Evaluator::compute3c(
             s3 < 0 || static_cast<std::size_t>(s3) >= nk) {
             throw std::out_of_range("libaoint::Evaluator::compute3c: shell index out of range");
         }
-        if (!impl_->pass_2body_screening(s1, s2, s3, -1, cutoff, ws.impl())) return false;
+        if (!impl_->pass_2body_screening(s1, s2, s3, -1, cutoff, ws_impl)) return false;
 
         const auto i0 = static_cast<std::size_t>(s1);
         const auto i1 = static_cast<std::size_t>(s2);
         const auto i2 = static_cast<std::size_t>(s3);
-        auto& u = ws.impl().unit_shells[1];
+        auto& u = ws_impl.unit_shells[1];
         u.center = k_impl.engine_shells[i2].center;
         kshells = {&b_impl.engine_shells[i0], &b_impl.engine_shells[i1],
                    &k_impl.engine_shells[i2], &u};
@@ -758,7 +762,8 @@ std::size_t Evaluator::compute3c_batch(
     std::uint8_t* nonzero_flags) const
 {
     (void)require_evaluator_impl(impl_);
-    const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
+    auto& ws_impl = detail::impl_of(ws);
+    const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
     if (impl_->braket != BraKet::xs_xx && impl_->braket != BraKet::xx_xs) {
         throw std::logic_error(
             "libaoint::Evaluator::compute3c_batch: requires BraKet::xs_xx or BraKet::xx_xs");
@@ -766,8 +771,10 @@ std::size_t Evaluator::compute3c_batch(
     impl_->ensure_ready_for_compute();
 
     const bool p_on_bra = (impl_->braket == BraKet::xs_xx);
-    const auto& aux_impl = p_on_bra ? impl_->bra_basis.impl() : impl_->ket_basis.impl();
-    const auto& obs_impl = p_on_bra ? impl_->ket_basis.impl() : impl_->bra_basis.impl();
+    const auto& aux_impl =
+        p_on_bra ? detail::impl_of(impl_->bra_basis) : detail::impl_of(impl_->ket_basis);
+    const auto& obs_impl =
+        p_on_bra ? detail::impl_of(impl_->ket_basis) : detail::impl_of(impl_->bra_basis);
     const auto& aux_modes = p_on_bra ? impl_->bra_modes : impl_->ket_modes;
     const auto& obs_modes = p_on_bra ? impl_->ket_modes : impl_->bra_modes;
 
@@ -840,7 +847,7 @@ std::size_t Evaluator::compute3c_batch(
         std::fill_n(pass_flags, count, static_cast<std::uint8_t>(1u));
     } else {
         const double ln_cut = (cutoff >= 0.0) ? std::log(eff_cutoff) : impl_->ln_precision;
-        auto& pair_scr_cache = ws.impl().pair_scr_cache;
+        auto& pair_scr_cache = ws_impl.pair_scr_cache;
         const double obs_est = detail::estimate_pair_screening_uid(
             obs_impl.shells[i_obs1],
             obs_impl.shells[i_obs2],
@@ -871,121 +878,33 @@ std::size_t Evaluator::compute3c_batch(
         }
     }
 
-    const bool can_simd_batch =
-        (impl_->deriv_order == 0 &&
-         !impl_->baked.zero_two_body &&
-         !impl_->baked.use_general_two_body_kernel &&
-         nsets == 1u);
-
-    std::size_t n_evaluated = 0u;
-    for (int p = 0; p < count; ) {
-        const auto iP = static_cast<std::size_t>(aux_begin + p);
-        double* cur_out = out + out_offs[p];
-        const std::size_t cur_elems = out_offs[p + 1] - out_offs[p];
-
-        if (!pass_flags[p]) {
-            std::fill_n(cur_out, cur_elems, 0.0);
-            if (nonzero_flags != nullptr) nonzero_flags[p] = 0u;
-            ++p;
-            continue;
-        }
-
-        const auto& sh0 = aux_impl.engine_shells[iP];
-        const engine::ShellAxisMode mode0 = aux_modes[iP];
-
-        if (can_simd_batch && sh0.primitives.size() == 1u) {
-            std::array<const engine::md_eri::Shell*, 4> batch_shells{
-                &sh0, nullptr, nullptr, nullptr};
-            std::array<double*, 4> batch_outs{cur_out, nullptr, nullptr, nullptr};
-            int n_batch = 1;
-            int scan = p + 1;
-            while (scan < count && n_batch < 4) {
-                const auto i_scan = static_cast<std::size_t>(aux_begin + scan);
-                const auto& sh_s = aux_impl.engine_shells[i_scan];
-                if (sh_s.l != sh0.l ||
-                    aux_modes[i_scan] != mode0 ||
-                    sh_s.primitives.size() != 1u ||
-                    sh_s.center != sh0.center) {
-                    break;
-                }
-                if (!pass_flags[scan]) {
-                    std::fill_n(out + out_offs[scan], out_offs[scan + 1] - out_offs[scan], 0.0);
-                    if (nonzero_flags != nullptr) nonzero_flags[scan] = 0u;
-                    ++scan;
-                    continue;
-                }
-                batch_shells[static_cast<std::size_t>(n_batch)] = &sh_s;
-                batch_outs[static_cast<std::size_t>(n_batch)] = out + out_offs[scan];
-                ++n_batch;
-                ++scan;
-            }
-            if (n_batch >= 2) {
-                const engine::QuartetConfig cfg = impl_->make_quartet_config({
-                    engine::ShellAxisMode::uniform_cartesian,
-                    mode0,
-                    obs_modes[i_obs1],
-                    obs_modes[i_obs2],
-                });
-                if (engine::compute_df_3center_aux_batch_d0(
-                        cfg, batch_shells.data(), n_batch, mode0,
-                        obs_impl.engine_shells[i_obs1], obs_modes[i_obs1],
-                        obs_impl.engine_shells[i_obs2], obs_modes[i_obs2],
-                        p_on_bra, batch_outs.data())) {
-                    if (nonzero_flags != nullptr) {
-                        nonzero_flags[p] = 1u;
-                        for (int r = p + 1; r < scan; ++r) {
-                            if (pass_flags[r]) nonzero_flags[r] = 1u;
-                        }
-                    }
-                    n_evaluated += static_cast<std::size_t>(n_batch);
-                    p = scan;
-                    continue;
-                }
-            }
-        }
-
-        if (nonzero_flags != nullptr) nonzero_flags[p] = 1u;
-        ++n_evaluated;
-
-        std::array<engine::ShellAxisMode, 4> axis_modes{};
-        std::array<const engine::md_eri::Shell*, 4> kshells{};
-        std::array<int, 4> center_of_pos{-1, -1, -1, -1};
-        unsigned center_mask = 0u;
-        const std::size_t out_size = aux_impl.shell_sizes[iP] * obs_pair_sz;
-
-        if (p_on_bra) {
-            auto& u = ws.impl().unit_shells[0];
-            u.center = sh0.center;
-            kshells = {&sh0, &u, &obs_impl.engine_shells[i_obs1], &obs_impl.engine_shells[i_obs2]};
-            axis_modes = {
-                mode0,
-                engine::ShellAxisMode::uniform_cartesian,
-                obs_modes[i_obs1],
-                obs_modes[i_obs2],
-            };
-            center_of_pos = {0, -1, 1, 2};
-            center_mask = 0b1101u;
-        } else {
-            auto& u = ws.impl().unit_shells[1];
-            u.center = sh0.center;
-            kshells = {&obs_impl.engine_shells[i_obs1], &obs_impl.engine_shells[i_obs2], &sh0, &u};
-            axis_modes = {
-                obs_modes[i_obs1],
-                obs_modes[i_obs2],
-                mode0,
-                engine::ShellAxisMode::uniform_cartesian,
-            };
-            center_of_pos = {0, 1, 2, -1};
-            center_mask = 0b0111u;
-        }
-
-        const engine::QuartetConfig cfg = impl_->make_quartet_config(axis_modes);
-        detail::evaluate_two_body_full(
-            cfg, impl_->deriv_order, impl_->baked.zero_two_body, kshells,
-            center_of_pos, center_mask, 3, nsets, out_size, cur_out);
-        ++p;
-    }
-    return n_evaluated;
+    const engine::QuartetConfig base_cfg = impl_->make_quartet_config({
+        engine::ShellAxisMode::uniform_cartesian,
+        engine::ShellAxisMode::uniform_cartesian,
+        obs_modes[i_obs1],
+        obs_modes[i_obs2],
+    });
+    auto& unit_scratch = ws_impl.unit_shells[p_on_bra ? 0 : 1];
+    return detail::evaluate_two_body_3c_batch(
+        base_cfg,
+        impl_->deriv_order,
+        impl_->baked.zero_two_body,
+        aux_impl.engine_shells.data() + aux_begin,
+        aux_modes.data() + aux_begin,
+        aux_impl.shell_sizes.data() + aux_begin,
+        count,
+        pass_flags,
+        out_offs,
+        obs_impl.engine_shells[i_obs1],
+        obs_modes[i_obs1],
+        obs_impl.engine_shells[i_obs2],
+        obs_modes[i_obs2],
+        obs_pair_sz,
+        nsets,
+        p_on_bra,
+        unit_scratch,
+        out,
+        nonzero_flags);
 }
 
 bool Evaluator::compute2c(
@@ -993,7 +912,8 @@ bool Evaluator::compute2c(
     double* out, Workspace& ws, double cutoff) const
 {
     (void)require_evaluator_impl(impl_);
-    const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
+    auto& ws_impl = detail::impl_of(ws);
+    const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
     if (impl_->braket != BraKet::xs_xs) {
         throw std::logic_error("libaoint::Evaluator::compute2c: requires BraKet::xs_xs");
     }
@@ -1002,13 +922,13 @@ bool Evaluator::compute2c(
     }
     impl_->ensure_ready_for_compute();
 
-    const auto& b_impl = impl_->bra_basis.impl();
-    const auto& k_impl = impl_->ket_basis.impl();
+    const auto& b_impl = detail::impl_of(impl_->bra_basis);
+    const auto& k_impl = detail::impl_of(impl_->ket_basis);
     if (p < 0 || static_cast<std::size_t>(p) >= b_impl.engine_shells.size() ||
         q < 0 || static_cast<std::size_t>(q) >= k_impl.engine_shells.size()) {
         throw std::out_of_range("libaoint::Evaluator::compute2c: shell index out of range");
     }
-    if (!impl_->pass_2body_screening(p, -1, q, -1, cutoff, ws.impl())) return false;
+    if (!impl_->pass_2body_screening(p, -1, q, -1, cutoff, ws_impl)) return false;
 
     const auto ip = static_cast<std::size_t>(p);
     const auto iq = static_cast<std::size_t>(q);

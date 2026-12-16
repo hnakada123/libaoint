@@ -220,7 +220,7 @@ inline void roots_weights_fixed(double T, double* __restrict__ t2_out, double* _
 
 }  // namespace
 
-void roots_weights(int N, double T, double* t2_out, double* W_out)
+void roots_weights_builtin(int N, double T, double* t2_out, double* W_out)
 {
     static_assert(N_MAX == 13, "update switch cases if N_MAX changes");
     switch (N) {
@@ -246,5 +246,12 @@ void roots_weights(int N, double T, double* t2_out, double* W_out)
             "libaoint::engine::rys::roots_weights: quadrature order N is outside [1, 13]");
     }
 }
+
+#ifndef LIBAOINT_OMIT_RYS_ROOTS_WEIGHTS_WRAPPER
+void roots_weights(int N, double T, double* t2_out, double* W_out)
+{
+    roots_weights_builtin(N, T, t2_out, W_out);
+}
+#endif
 
 }  // namespace libaoint::engine::rys

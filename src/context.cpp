@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "libaoint/context.h"
+#include "libaoint/atom.h"
+#include "libaoint/basis.h"
 
 #include "context_internal.hpp"
 #include "engine_bridge.hpp"
@@ -66,11 +68,6 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
 
     impl->shells = shells;
     impl->engine_shells.resize(nsh);
-    impl->shells_up1.resize(nsh);
-    impl->shells_dn1.resize(nsh);
-    impl->shells_up2.resize(nsh);
-    impl->shells_mid2.resize(nsh);
-    impl->shells_dn2.resize(nsh);
     impl->shell_sizes.resize(nsh);
     impl->shell2bf.resize(nsh);
     impl->shell2atom.resize(nsh, -1);
@@ -100,12 +97,6 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
                     m > 0.0 ? std::log(m) : -std::numeric_limits<double>::infinity();
             }
         }
-        attach_shifted_shells_d1(esh, impl->shells_up1[i], impl->shells_dn1[i]);
-        attach_shifted_shells_d2(
-            esh,
-            impl->shells_up1[i], impl->shells_dn1[i],
-            impl->shells_up2[i], impl->shells_mid2[i], impl->shells_dn2[i]);
-
         const int l = esh.l;
         const std::size_t sz = impl->shells[i].size();
         const std::size_t nprim = impl->shells[i].nprim();
@@ -142,6 +133,33 @@ void check_shell_index(const BasisContextImpl& impl, int sh)
 }
 
 }  // namespace
+
+void BasisContextImpl::ensure_shifted_shells(int max_deriv_order) const
+{
+    if (max_deriv_order < 1 || engine_shells.empty()) return;
+    std::call_once(d1_once, [this]() {
+        const std::size_t nsh = engine_shells.size();
+        shells_up1.resize(nsh);
+        shells_dn1.resize(nsh);
+        for (std::size_t i = 0; i < nsh; ++i) {
+            attach_shifted_shells_d1(engine_shells[i], shells_up1[i], shells_dn1[i]);
+        }
+    });
+    if (max_deriv_order >= 2) {
+        std::call_once(d2_once, [this]() {
+            const std::size_t nsh = engine_shells.size();
+            shells_up2.resize(nsh);
+            shells_mid2.resize(nsh);
+            shells_dn2.resize(nsh);
+            for (std::size_t i = 0; i < nsh; ++i) {
+                attach_shifted_shells_d2(
+                    engine_shells[i],
+                    shells_up1[i], shells_dn1[i],
+                    shells_up2[i], shells_mid2[i], shells_dn2[i]);
+            }
+        });
+    }
+}
 
 }  // namespace detail
 
@@ -236,6 +254,31 @@ BasisContext BasisContext::from_flat(
     int embed_norm,
     const int* shell2atom)
 {
+    return from_flat(
+        nshells,
+        angular_momenta,
+        pure_flags,
+        nprims,
+        exponents,
+        coeffs,
+        origins_xyz,
+        embed_norm != 0,
+        Shell::do_enforce_unit_normalization(),
+        shell2atom);
+}
+
+BasisContext BasisContext::from_flat(
+    std::size_t nshells,
+    const int* angular_momenta,
+    const int* pure_flags,
+    const std::size_t* nprims,
+    const double* exponents,
+    const double* coeffs,
+    const double* origins_xyz,
+    bool embed_norm,
+    bool enforce_unit_norm,
+    const int* shell2atom)
+{
     if (nshells == 0) return BasisContext();
     if (!angular_momenta || !pure_flags || !nprims || !exponents || !coeffs || !origins_xyz) {
         throw std::invalid_argument("libaoint::BasisContext::from_flat: null input array");
@@ -263,10 +306,15 @@ BasisContext BasisContext::from_flat(
             origins_xyz[3 * i + 2],
         }};
         shells.emplace_back(std::move(alpha), svector<Shell::Contraction>{std::move(c)},
-                            origin, embed_norm != 0);
+                            origin, embed_norm, enforce_unit_norm);
         prim_off += np;
     }
     return BasisContext(shells, shell2atom, shell2atom ? nshells : 0);
+}
+
+bool BasisContext::same_shells(const BasisContext& other) const noexcept
+{
+    return impl_ == other.impl_ || impl_->shells == other.impl_->shells;
 }
 
 bool BasisContext::empty() const noexcept { return impl_->shells.empty(); }

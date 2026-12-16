@@ -9,14 +9,21 @@
 #pragma once
 
 #include "libaoint/config.h"
-#include "libaoint/context.h"
 #include "libaoint/initialize.h"
 #include "libaoint/shell.h"
+#include "libaoint/workspace.h"
 
 #include <cstddef>
+#include <memory>
 #include <vector>
 
 namespace libaoint {
+
+class BasisContext;
+
+namespace detail {
+struct InternalAccess;
+}
 
 class ThreeCenterOverlapEngine {
 public:
@@ -25,19 +32,24 @@ public:
     /// @param deriv_order  geometrical derivative order: 0, 1 or 2
     explicit ThreeCenterOverlapEngine(int max_l, int deriv_order = 0);
 
+    ThreeCenterOverlapEngine(const ThreeCenterOverlapEngine&);
+    ThreeCenterOverlapEngine(ThreeCenterOverlapEngine&&) noexcept;
+    ThreeCenterOverlapEngine& operator=(const ThreeCenterOverlapEngine&);
+    ThreeCenterOverlapEngine& operator=(ThreeCenterOverlapEngine&&) noexcept;
+    ~ThreeCenterOverlapEngine();
+
     ThreeCenterOverlapEngine& set(CartesianShellNormalization norm);
-    CartesianShellNormalization cartesian_shell_normalization() const
-    {
-        return cartesian_normalization_;
-    }
-    SHGShellOrdering solid_harmonics_ordering() const { return solid_harmonics_ordering_; }
+    CartesianShellNormalization cartesian_shell_normalization() const noexcept;
+
+    ThreeCenterOverlapEngine& set(SHGShellOrdering sho);
+    SHGShellOrdering solid_harmonics_ordering() const noexcept;
 
     ThreeCenterOverlapEngine& prescale_by(double sc);
-    double prescaled_by() const { return prescale_; }
+    double prescaled_by() const noexcept;
 
     ThreeCenterOverlapEngine& set_max_l(std::size_t L);
-    std::size_t max_l() const { return static_cast<std::size_t>(max_l_); }
-    int deriv_order() const { return deriv_order_; }
+    std::size_t max_l() const noexcept;
+    int deriv_order() const noexcept;
 
     /// Number of derivative shell sets:
     ///   deriv_order == 0 -> 1
@@ -47,33 +59,37 @@ public:
 
     /// Evaluates integrals directly into caller-provided `out` of size at least
     /// `nderiv_sets() * s1.size() * s2.size() * s3.size()`.
-    ///
-    /// Row-major layout:
-    ///   out[d * (n1 * n2 * n3) + (i * n2 + j) * n3 + k]
     void compute(const Shell& s1, const Shell& s2, const Shell& s3, double* out) const;
+    void compute(const Shell& s1, const Shell& s2, const Shell& s3,
+                 double* out, Workspace& ws) const;
 
     /// Fast index-based overloads operating directly on pre-validated
     /// `BasisContext` shells without per-call `Shell` validation or copying.
     void compute(const BasisContext& ctx, int i, int j, int k, double* out) const;
+    void compute(const BasisContext& ctx, int i, int j, int k,
+                 double* out, Workspace& ws) const;
     void compute(const BasisContext& ctx1, int i,
                  const BasisContext& ctx2, int j,
                  const BasisContext& ctx3, int k,
                  double* out) const;
+    void compute(const BasisContext& ctx1, int i,
+                 const BasisContext& ctx2, int j,
+                 const BasisContext& ctx3, int k,
+                 double* out, Workspace& ws) const;
 
     /// Convenience overload returning an engine-owned vector of shell-set
     /// pointers (matching libaoint::Engine::compute() semantics).
     const std::vector<const double*>& compute(const Shell& s1, const Shell& s2, const Shell& s3);
 
-    const std::vector<const double*>& results() const { return targets_; }
+    const std::vector<const double*>& results() const;
 
 private:
-    int max_l_ = 0;
-    int deriv_order_ = 0;
-    double prescale_ = 1.0;
-    CartesianShellNormalization cartesian_normalization_ = CartesianShellNormalization::standard;
-    SHGShellOrdering solid_harmonics_ordering_ = SHGShellOrdering_Standard;
-    std::vector<double> storage_;
-    std::vector<const double*> targets_;
+    friend struct detail::InternalAccess;
+    struct Impl;
+    Impl& impl();
+    const Impl& impl() const;
+
+    std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace libaoint

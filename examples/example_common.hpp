@@ -8,8 +8,7 @@
 #include <libaoint.hpp>
 
 #include <exception>
-#include <filesystem>
-#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -50,7 +49,8 @@ D 1 1.00
 inline const char* const kWaterXyz = "3\nwater\nO 0.000 0.000 0.117\nH 0.000 0.757 -0.469\nH 0.000 -0.757 -0.469\n";
 
 // The named basis set from the basis library; "6-31g*" falls back to the
-// copy embedded above when no library is found.
+// copy embedded above in memory (race-free under parallel ctest -j) when no
+// library is found on disk.
 inline libaoint::BasisSet make_basis(const std::string& name, const std::vector<libaoint::Atom>& atoms)
 {
     try {
@@ -58,15 +58,9 @@ inline libaoint::BasisSet make_basis(const std::string& name, const std::vector<
     } catch (const std::exception&) {
         if (name != "6-31g*") throw;
     }
-    // fall back to the embedded copy
-    const auto file = std::filesystem::temp_directory_path() / "libaoint_example_6-31gs.g94";
-    {
-        std::ofstream os(file);
-        os << kEmbedded631gs;
-    }
     // Pople basis: Cartesian d, as libint2 / Gaussian
-    auto lib = libaoint::BasisSet::read_g94_basis_library(file.string(), true);
-    std::filesystem::remove(file);
+    std::istringstream is(kEmbedded631gs);
+    auto lib = libaoint::BasisSet::read_g94_basis_stream(is, true, "<embedded 6-31g*>");
     return libaoint::BasisSet(atoms, lib, name);
 }
 

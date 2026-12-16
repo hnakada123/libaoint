@@ -12,11 +12,26 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace libaoint::engine {
 
 namespace {
+
+constexpr int kNumShellAxisModes = 4;
+constexpr int kMaxD1SourceL = kGeneralMaxL - 1;  // 6 (shifted l+1 <= 7)
+constexpr int kMaxD2SourceL = kGeneralMaxL - 2;  // 5 (shifted l+2 <= 7)
+
+inline std::size_t axis_mode_index(ShellAxisMode mode)
+{
+    const auto idx = static_cast<std::size_t>(mode);
+    if (idx >= kNumShellAxisModes) [[unlikely]] {
+        throw std::out_of_range("schwarz_diag: invalid ShellAxisMode");
+    }
+    return idx;
+}
 
 inline std::size_t tri3_upper_index(int a, int b) noexcept
 {
@@ -45,9 +60,7 @@ double target_axis_elem(
     return ftab.csr_gauss_over_corr[static_cast<std::size_t>(l)].at(mu, s);
 }
 
-}  // namespace
-
-ShellDerivBasis build_shell_deriv_basis(int l, ShellAxisMode mode)
+ShellDerivBasis build_shell_deriv_basis_once(int l, ShellAxisMode mode)
 {
     const auto& ftab = fused_transform_tables();
     const int nc = ncart(l);
@@ -56,8 +69,8 @@ ShellDerivBasis build_shell_deriv_basis(int l, ShellAxisMode mode)
     const int nc_dn = (l > 0) ? ncart(l - 1) : 0;
 
     ShellDerivBasis out;
-    std::vector<double> acc_up(static_cast<std::size_t>(nc_up), 0.0);
-    std::vector<double> acc_dn(static_cast<std::size_t>(std::max(1, nc_dn)), 0.0);
+    std::array<double, ncart(kGeneralMaxL)> acc_up{};
+    std::array<double, ncart(kGeneralMaxL)> acc_dn{};
 
     for (int ax = 0; ax < 3; ++ax) {
         const auto& st = derivative_shift_tables(l, ax);
@@ -65,8 +78,8 @@ ShellDerivBasis build_shell_deriv_basis(int l, ShellAxisMode mode)
         by_mu.resize(static_cast<std::size_t>(nout));
 
         for (int mu = 0; mu < nout; ++mu) {
-            std::fill(acc_up.begin(), acc_up.end(), 0.0);
-            if (nc_dn > 0) std::fill(acc_dn.begin(), acc_dn.end(), 0.0);
+            std::fill_n(acc_up.data(), nc_up, 0.0);
+            if (nc_dn > 0) std::fill_n(acc_dn.data(), nc_dn, 0.0);
 
             for (int s = 0; s < nc; ++s) {
                 const double t_ms = target_axis_elem(ftab, l, mode, mu, s);
@@ -99,7 +112,7 @@ ShellDerivBasis build_shell_deriv_basis(int l, ShellAxisMode mode)
     return out;
 }
 
-ShellDeriv2Basis build_shell_deriv2_basis(int l, ShellAxisMode mode)
+ShellDeriv2Basis build_shell_deriv2_basis_once(int l, ShellAxisMode mode)
 {
     const auto& ftab = fused_transform_tables();
     const int nc = ncart(l);
@@ -109,9 +122,9 @@ ShellDeriv2Basis build_shell_deriv2_basis(int l, ShellAxisMode mode)
     const int nc_mm = (l >= 2) ? ncart(l - 2) : 0;
 
     ShellDeriv2Basis out;
-    std::vector<double> acc_pp(static_cast<std::size_t>(nc_pp), 0.0);
-    std::vector<double> acc_z0(static_cast<std::size_t>(nc_z0), 0.0);
-    std::vector<double> acc_mm(static_cast<std::size_t>(std::max(1, nc_mm)), 0.0);
+    std::array<double, ncart(kGeneralMaxL)> acc_pp{};
+    std::array<double, ncart(kGeneralMaxL)> acc_z0{};
+    std::array<double, ncart(kGeneralMaxL)> acc_mm{};
 
     for (int ax1 = 0; ax1 < 3; ++ax1) {
         const auto& st1 = derivative_shift_tables(l, ax1);
@@ -120,9 +133,9 @@ ShellDeriv2Basis build_shell_deriv2_basis(int l, ShellAxisMode mode)
             by_mu.resize(static_cast<std::size_t>(nout));
 
             for (int mu = 0; mu < nout; ++mu) {
-                std::fill(acc_pp.begin(), acc_pp.end(), 0.0);
-                std::fill(acc_z0.begin(), acc_z0.end(), 0.0);
-                if (nc_mm > 0) std::fill(acc_mm.begin(), acc_mm.end(), 0.0);
+                std::fill_n(acc_pp.data(), nc_pp, 0.0);
+                std::fill_n(acc_z0.data(), nc_z0, 0.0);
+                if (nc_mm > 0) std::fill_n(acc_mm.data(), nc_mm, 0.0);
 
                 for (int s = 0; s < nc; ++s) {
                     const double t_ms = target_axis_elem(ftab, l, mode, mu, s);
@@ -174,6 +187,50 @@ ShellDeriv2Basis build_shell_deriv2_basis(int l, ShellAxisMode mode)
     return out;
 }
 
+}  // namespace
+
+const ShellDerivBasis& shell_deriv_basis(int l, ShellAxisMode mode)
+{
+    if (l < 0 || l > kMaxD1SourceL) [[unlikely]] {
+        throw am_limit_exceeded(
+            "schwarz_diag: 1st-derivative shell angular momentum " + std::to_string(l) +
+            " exceeds supported limit " + std::to_string(kMaxD1SourceL));
+    }
+    const std::size_t m = axis_mode_index(mode);
+    static const auto tables = [] {
+        std::array<std::array<ShellDerivBasis, kNumShellAxisModes>, kMaxD1SourceL + 1> t{};
+        for (int lv = 0; lv <= kMaxD1SourceL; ++lv) {
+            for (int mv = 0; mv < kNumShellAxisModes; ++mv) {
+                t[static_cast<std::size_t>(lv)][static_cast<std::size_t>(mv)] =
+                    build_shell_deriv_basis_once(lv, static_cast<ShellAxisMode>(mv));
+            }
+        }
+        return t;
+    }();
+    return tables[static_cast<std::size_t>(l)][m];
+}
+
+const ShellDeriv2Basis& shell_deriv2_basis(int l, ShellAxisMode mode)
+{
+    if (l < 0 || l > kMaxD2SourceL) [[unlikely]] {
+        throw am_limit_exceeded(
+            "schwarz_diag: 2nd-derivative shell angular momentum " + std::to_string(l) +
+            " exceeds supported limit " + std::to_string(kMaxD2SourceL));
+    }
+    const std::size_t m = axis_mode_index(mode);
+    static const auto tables = [] {
+        std::array<std::array<ShellDeriv2Basis, kNumShellAxisModes>, kMaxD2SourceL + 1> t{};
+        for (int lv = 0; lv <= kMaxD2SourceL; ++lv) {
+            for (int mv = 0; mv < kNumShellAxisModes; ++mv) {
+                t[static_cast<std::size_t>(lv)][static_cast<std::size_t>(mv)] =
+                    build_shell_deriv2_basis_once(lv, static_cast<ShellAxisMode>(mv));
+            }
+        }
+        return t;
+    }();
+    return tables[static_cast<std::size_t>(l)][m];
+}
+
 double compute_self_quartet_max_diag(
     const QuartetConfig& base_cfg,
     const md_eri::Shell& sh_a,
@@ -215,10 +272,9 @@ std::array<double, 3> compute_exact_single_deriv_pair_bounds(
     const int nc_up = ncart(la + 1);
     const int nc_dn = (la > 0) ? ncart(la - 1) : 0;
 
-    make_derivative_shifted_shell(sh_a, 1, la + 1, work.up, /*update_uid=*/true);
-    if (la > 0) {
-        make_derivative_shifted_shell(sh_a, 1, la - 1, work.dn, /*update_uid=*/true);
-    }
+    const md_eri::Shell& sh_up = get_or_make_shifted_shell(sh_a, 0, work.up);
+    const md_eri::Shell* sh_dn =
+        (la > 0) ? &get_or_make_shifted_shell(sh_a, 1, work.dn) : nullptr;
 
     QuartetConfig cfg = base_cfg;
     cfg.precision = 0.0;
@@ -234,13 +290,13 @@ std::array<double, 3> compute_exact_single_deriv_pair_bounds(
     const std::size_t row_dn = static_cast<std::size_t>(nc_dn * nb);
 
     work.m_uu.resize(row_up * row_up);
-    compute_quartet(cfg, work.up, sh_b, work.up, sh_b, work.m_uu.data());
+    compute_quartet(cfg, sh_up, sh_b, sh_up, sh_b, work.m_uu.data());
 
     if (la > 0) {
         work.m_ud.resize(row_up * row_dn);
         work.m_dd.resize(row_dn * row_dn);
-        compute_quartet(cfg, work.up, sh_b, work.dn, sh_b, work.m_ud.data());
-        compute_quartet(cfg, work.dn, sh_b, work.dn, sh_b, work.m_dd.data());
+        compute_quartet(cfg, sh_up, sh_b, *sh_dn, sh_b, work.m_ud.data());
+        compute_quartet(cfg, *sh_dn, sh_b, *sh_dn, sh_b, work.m_dd.data());
     }
 
     auto lookup = [&](int k1, int t1, int k2, int t2, int nu) noexcept -> double {
@@ -295,10 +351,15 @@ std::array<double, 6> compute_exact_same_shell_deriv2_pair_bounds(
     }};
     const int nkind = (la >= 2) ? 3 : 2;
 
-    make_derivative_shifted_shell(sh_a, 2, la + 2, work.sh[0], /*update_uid=*/false);
-    make_derivative_shifted_shell(sh_a, 2, la,     work.sh[1], /*update_uid=*/false);
+    const md_eri::Shell& up1 = get_or_make_shifted_shell(sh_a, 0, work.up1_fallback);
+    std::array<const md_eri::Shell*, 3> sh_ptrs{{
+        &get_or_make_shifted_shell(up1, 0, work.sh_fallback[0]),
+        &get_or_make_shifted_shell(up1, 1, work.sh_fallback[1]),
+        nullptr,
+    }};
     if (la >= 2) {
-        make_derivative_shifted_shell(sh_a, 2, la - 2, work.sh[2], /*update_uid=*/false);
+        const md_eri::Shell& dn1 = get_or_make_shifted_shell(sh_a, 1, work.dn1_fallback);
+        sh_ptrs[2] = &get_or_make_shifted_shell(dn1, 1, work.sh_fallback[2]);
     }
 
     QuartetConfig cfg = base_cfg;
@@ -322,9 +383,9 @@ std::array<double, 6> compute_exact_same_shell_deriv2_pair_bounds(
             m.resize(row[static_cast<std::size_t>(k1)] * row[static_cast<std::size_t>(k2)]);
             compute_quartet(
                 cfg,
-                work.sh[static_cast<std::size_t>(k1)],
+                *sh_ptrs[static_cast<std::size_t>(k1)],
                 sh_b,
-                work.sh[static_cast<std::size_t>(k2)],
+                *sh_ptrs[static_cast<std::size_t>(k2)],
                 sh_b,
                 m.data());
         }
@@ -380,14 +441,14 @@ std::array<double, 9> compute_exact_cross_deriv2_pair_bounds(
     const int nka = (la > 0) ? 2 : 1;
     const int nkb = (lb > 0) ? 2 : 1;
 
-    make_derivative_shifted_shell(sh_a, 1, la + 1, work.sha[0], /*update_uid=*/true);
-    if (la > 0) {
-        make_derivative_shifted_shell(sh_a, 1, la - 1, work.sha[1], /*update_uid=*/true);
-    }
-    make_derivative_shifted_shell(sh_b, 1, lb + 1, work.shb[0], /*update_uid=*/true);
-    if (lb > 0) {
-        make_derivative_shifted_shell(sh_b, 1, lb - 1, work.shb[1], /*update_uid=*/true);
-    }
+    const std::array<const md_eri::Shell*, 2> sha_ptrs{{
+        &get_or_make_shifted_shell(sh_a, 0, work.sha[0]),
+        (la > 0) ? &get_or_make_shifted_shell(sh_a, 1, work.sha[1]) : nullptr,
+    }};
+    const std::array<const md_eri::Shell*, 2> shb_ptrs{{
+        &get_or_make_shifted_shell(sh_b, 0, work.shb[0]),
+        (lb > 0) ? &get_or_make_shifted_shell(sh_b, 1, work.shb[1]) : nullptr,
+    }};
 
     const std::array<int, 2> dim_a{{
         static_cast<int>(ncart(la + 1)),
@@ -426,10 +487,10 @@ std::array<double, 9> compute_exact_cross_deriv2_pair_bounds(
             buf.resize(pair_dim[pk1] * pair_dim[pk2]);
             compute_quartet(
                 cfg,
-                work.sha[pk1 / 2],
-                work.shb[pk1 % 2],
-                work.sha[pk2 / 2],
-                work.shb[pk2 % 2],
+                *sha_ptrs[pk1 / 2],
+                *shb_ptrs[pk1 % 2],
+                *sha_ptrs[pk2 / 2],
+                *shb_ptrs[pk2 % 2],
                 buf.data());
         }
     }

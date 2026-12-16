@@ -11,12 +11,13 @@
 #include "context_internal.hpp"
 #include "engine_bridge.hpp"
 #include "engine_params.hpp"
+#include "initialize_internal.hpp"
+#include "internal_access.hpp"
 #include "shell_screening_cache.hpp"
+#include "workspace_internal.hpp"
 
 #include "engine/engine_scratch.hpp"
 #include "engine/engine_types.hpp"
-#include "engine/one_electron.hpp"
-#include "engine/two_body_core.hpp"
 
 #include <array>
 #include <limits>
@@ -25,47 +26,6 @@
 #include <vector>
 
 namespace libaoint {
-
-struct Workspace::Impl {
-    std::vector<double> scratch;
-    std::vector<double> contract_scratch;
-    std::array<engine::md_eri::Shell, 2> unit_shells;
-    detail::UidPairScrCache pair_scr_cache;
-    engine::EngineScratch engine_scratch;
-
-    Impl() { init_unit_shells(); }
-
-    Impl(const Impl& other)
-    {
-        scratch.reserve(other.scratch.capacity());
-        contract_scratch.reserve(other.contract_scratch.capacity());
-        init_unit_shells();
-    }
-
-    Impl& operator=(const Impl& other)
-    {
-        if (this != &other) {
-            scratch.clear();
-            scratch.reserve(other.scratch.capacity());
-            contract_scratch.clear();
-            contract_scratch.reserve(other.contract_scratch.capacity());
-            pair_scr_cache.clear();
-            engine_scratch.release();
-            init_unit_shells();
-        }
-        return *this;
-    }
-
-    Impl(Impl&&) noexcept = default;
-    Impl& operator=(Impl&&) noexcept = default;
-
-    void init_unit_shells()
-    {
-        for (auto& u : unit_shells) {
-            detail::make_unit_shell({0.0, 0.0, 0.0}, u);
-        }
-    }
-};
 
 struct Evaluator::Impl {
     BasisContext bra_basis;
@@ -118,10 +78,12 @@ struct Evaluator::Impl {
     bool pass_2body_screening(
         int s0, int s1, int s2, int s3,
         double cutoff,
-        Workspace::Impl& ws_impl) const;
+        WorkspaceImpl& ws_impl) const;
 };
 
-inline Evaluator::Impl& require_evaluator_impl(const std::unique_ptr<Evaluator::Impl>& p)
+using EvaluatorImpl = detail::ImplOf<Evaluator>;
+
+inline EvaluatorImpl& require_evaluator_impl(const std::unique_ptr<EvaluatorImpl>& p)
 {
     if (!p) {
         throw std::logic_error("libaoint::Evaluator: operation on moved-from Evaluator");

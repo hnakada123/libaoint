@@ -23,107 +23,19 @@ McMurchie-Davidson reference:
 
 Run:  python3 tools/doc_examples/rys_walkthrough.py
 """
+import os
+import sys
 import numpy as np
-from itertools import product
-from math import gamma, sqrt, pi, exp
-from scipy.special import gammainc
+from math import sqrt, pi, exp
 
-np.set_printoptions(precision=12, suppress=False)
-
-
-# ---------------------------------------------------------------- Boys
-def boys(n, T):
-    if T < 1e-12:
-        return 1.0 / (2 * n + 1)
-    a = n + 0.5
-    return 0.5 * T ** (-a) * gamma(a) * gammainc(a, T)
-
-
-# =====================================================================
-# MD reference (copied from tools/doc_examples/dpps.py, unchanged)
-# =====================================================================
-def Etab(la, lb, p, PA, PB, KAB):
-    E = np.zeros((la + 2, lb + 2, la + lb + 2))
-    E[0, 0, 0] = KAB
-    for i in range(la + 1):
-        for j in range(lb + 1):
-            if i == 0 and j == 0:
-                continue
-            for t in range(i + j + 1):
-                if i > 0:
-                    v = (1 / (2 * p)) * E[i - 1, j, t - 1] if t > 0 else 0.0
-                    v += PA * E[i - 1, j, t]
-                    v += (t + 1) * E[i - 1, j, t + 1]
-                else:
-                    v = (1 / (2 * p)) * E[i, j - 1, t - 1] if t > 0 else 0.0
-                    v += PB * E[i, j - 1, t]
-                    v += (t + 1) * E[i, j - 1, t + 1]
-                E[i, j, t] = v
-    return E
-
-
-def Rtab(Lmax, p, q, P, Q):
-    rho = p * q / (p + q)
-    PQ = P - Q
-    T = rho * PQ @ PQ
-    n = Lmax + 1
-    R = np.zeros((n + 1, n + 1, n + 1, n + 1))
-    for m in range(Lmax + 1):
-        R[0, 0, 0, m] = (-2 * rho) ** m * boys(m, T)
-    for t, u, v in sorted(product(range(n + 1), repeat=3), key=sum):
-        if t + u + v == 0:
-            continue
-        for m in range(Lmax - (t + u + v) + 1):
-            if t > 0:
-                val = PQ[0] * R[t - 1, u, v, m + 1]
-                if t > 1:
-                    val += (t - 1) * R[t - 2, u, v, m + 1]
-            elif u > 0:
-                val = PQ[1] * R[t, u - 1, v, m + 1]
-                if u > 1:
-                    val += (u - 1) * R[t, u - 2, v, m + 1]
-            else:
-                val = PQ[2] * R[t, u, v - 1, m + 1]
-                if v > 1:
-                    val += (v - 1) * R[t, u, v - 2, m + 1]
-            R[t, u, v, m] = val
-    return R[:, :, :, 0]
-
-
-def shell(l):
-    return [(i, j, l - i - j) for i in range(l, -1, -1) for j in range(l - i, -1, -1)]
+_here = os.path.dirname(os.path.abspath(__file__))
+if _here not in sys.path:
+    sys.path.insert(0, _here)
+from dpps import boys, eri_block, shell
 
 
 def eri_block_md(A, B, C, D, aA, aB, aC, aD, lA, lB, lC, lD):
-    p, q = aA + aB, aC + aD
-    P = (aA * A + aB * B) / p
-    Q = (aC * C + aD * D) / q
-    KAB = exp(-aA * aB / p * ((A - B) @ (A - B)))
-    KCD = exp(-aC * aD / q * ((C - D) @ (C - D)))
-    Eb = [Etab(lA, lB, p, (P - A)[d], (P - B)[d], KAB if d == 0 else 1.0) for d in range(3)]
-    Ek = [Etab(lC, lD, q, (Q - C)[d], (Q - D)[d], KCD if d == 0 else 1.0) for d in range(3)]
-    R = Rtab(lA + lB + lC + lD, p, q, P, Q)
-    pref = 2 * pi ** 2.5 / (p * q * sqrt(p + q))
-    out = np.zeros((len(shell(lA)), len(shell(lB)), len(shell(lC)), len(shell(lD))))
-    for ia, a in enumerate(shell(lA)):
-        for ib, b in enumerate(shell(lB)):
-            for ic, c in enumerate(shell(lC)):
-                for id_, d in enumerate(shell(lD)):
-                    s = 0.0
-                    for t in range(a[0] + b[0] + 1):
-                        for u in range(a[1] + b[1] + 1):
-                            for v in range(a[2] + b[2] + 1):
-                                eb = Eb[0][a[0], b[0], t] * Eb[1][a[1], b[1], u] * Eb[2][a[2], b[2], v]
-                                if eb == 0.0:
-                                    continue
-                                for tt in range(c[0] + d[0] + 1):
-                                    for uu in range(c[1] + d[1] + 1):
-                                        for vv in range(c[2] + d[2] + 1):
-                                            ek = Ek[0][c[0], d[0], tt] * Ek[1][c[1], d[1], uu] * Ek[2][c[2], d[2], vv]
-                                            if ek == 0.0:
-                                                continue
-                                            s += eb * ek * (-1) ** (tt + uu + vv) * R[t + tt, u + uu, v + vv]
-                    out[ia, ib, ic, id_] = pref * s
+    out, _ = eri_block(A, B, C, D, aA, aB, aC, aD, lA, lB, lC, lD)
     return out
 
 
@@ -285,58 +197,64 @@ def eri_block_rys(A, B, C, D, aA, aB, aC, aD, lA, lB, lC, lD, report=False):
 # =====================================================================
 # run
 # =====================================================================
-print("=" * 74)
-print("(dp|ps) quartet — same primitives as tools/doc_examples/dpps.py")
-print("=" * 74)
-A = np.array([0.0, 0.0, 0.0]); aA = 1.8      # d
-B = np.array([0.5, -0.3, 1.1]); aB = 1.1     # p
-C = np.array([1.4, 0.9, -0.4]); aC = 1.2     # p
-D = np.array([2.1, -0.6, 0.7]); aD = 0.7     # s
-lA, lB, lC, lD = 2, 1, 1, 0
+def main():
+    np.set_printoptions(precision=12, suppress=False)
+    print("=" * 74)
+    print("(dp|ps) quartet — same primitives as tools/doc_examples/dpps.py")
+    print("=" * 74)
+    A = np.array([0.0, 0.0, 0.0]); aA = 1.8      # d
+    B = np.array([0.5, -0.3, 1.1]); aB = 1.1     # p
+    C = np.array([1.4, 0.9, -0.4]); aC = 1.2     # p
+    D = np.array([2.1, -0.6, 0.7]); aD = 0.7     # s
+    lA, lB, lC, lD = 2, 1, 1, 0
 
-rys = eri_block_rys(A, B, C, D, aA, aB, aC, aD, lA, lB, lC, lD, report=True)
-ref = eri_block_md(A, B, C, D, aA, aB, aC, aD, lA, lB, lC, lD)
+    rys = eri_block_rys(A, B, C, D, aA, aB, aC, aD, lA, lB, lC, lD, report=True)
+    ref = eri_block_md(A, B, C, D, aA, aB, aC, aD, lA, lB, lC, lD)
 
-print("\n  --- final (dp|ps) block: Rys vs MD reference ---")
-print(f"    sample (d_xx p_x | p_x s):  Rys = {rys[0,0,0,0]:.15e}")
-print(f"                                MD  = {ref[0,0,0,0]:.15e}")
-print(f"    sample (d_yz p_z | p_y s):  Rys = {rys[4,2,1,0]:.15e}")
-print(f"                                MD  = {ref[4,2,1,0]:.15e}")
-denom = np.max(np.abs(ref))
-diff = np.abs(rys - ref)
-rel = diff / np.where(np.abs(ref) > 0, np.abs(ref), 1.0)
-print(f"    all 54 components: max abs diff = {diff.max():.3e}, "
-      f"max rel diff = {rel.max():.3e}")
-assert diff.max() / denom < 1e-12, "Rys vs MD mismatch"
+    print("\n  --- final (dp|ps) block: Rys vs MD reference ---")
+    print(f"    sample (d_xx p_x | p_x s):  Rys = {rys[0,0,0,0]:.15e}")
+    print(f"                                MD  = {ref[0,0,0,0]:.15e}")
+    print(f"    sample (d_yz p_z | p_y s):  Rys = {rys[4,2,1,0]:.15e}")
+    print(f"                                MD  = {ref[4,2,1,0]:.15e}")
+    denom = np.max(np.abs(ref))
+    diff = np.abs(rys - ref)
+    rel = diff / np.where(np.abs(ref) > 0, np.abs(ref), 1.0)
+    print(f"    all 54 components: max abs diff = {diff.max():.3e}, "
+          f"max rel diff = {rel.max():.3e}")
+    assert diff.max() / denom < 1e-12, "Rys vs MD mismatch"
 
-print()
-print("=" * 74)
-print("primitive (ss|ss) — test geometry, N = 1")
-print("=" * 74)
-As = np.array([0.0, 0.0, 0.0]); aAs = 1.0
-Bs = np.array([0.5, 0.0, 0.0]); aBs = 1.0
-Cs = np.array([0.0, 0.5, 0.0]); aCs = 1.0
-Ds = np.array([0.0, 0.0, 0.5]); aDs = 1.0
-zeta, eta = aAs + aBs, aCs + aDs
-P = (aAs * As + aBs * Bs) / zeta
-Q = (aCs * Cs + aDs * Ds) / eta
-KAB = exp(-aAs * aBs / zeta * ((As - Bs) @ (As - Bs)))
-KCD = exp(-aCs * aDs / eta * ((Cs - Ds) @ (Cs - Ds)))
-rho = zeta * eta / (zeta + eta)
-T = rho * ((P - Q) @ (P - Q))
-pref = 2 * pi ** 2.5 / (zeta * eta * sqrt(zeta + eta)) * KAB * KCD
-x1, W1 = rys_roots_weights(1, T)
-print(f"  zeta = eta = {zeta},  rho = {rho},  K_AB = K_CD = {KAB:.15g}")
-print(f"  T = {T:.15g}")
-print(f"  N = 1:  x_1 = t_1^2 = {x1[0]:.15f}   W_1 = {W1[0]:.15f}")
-print(f"  F_0(T)              = {boys(0, T):.15f}   (= W_1: 1-point rule integrates")
-print("                                              degree-0 polynomials exactly)")
-ssss_rys = pref * W1[0]
-ssss_ref = pref * boys(0, T)
-print(f"  (ss|ss) = pref * W_1     = {ssss_rys:.15e}")
-print(f"  closed form pref * F_0   = {ssss_ref:.15e}")
-print(f"  rel diff = {abs(ssss_rys - ssss_ref) / abs(ssss_ref):.2e}")
-via_rys_block = eri_block_rys(As, Bs, Cs, Ds, aAs, aBs, aCs, aDs, 0, 0, 0, 0)
-print(f"  full engine path         = {via_rys_block[0,0,0,0]:.15e}")
+    print()
+    print("=" * 74)
+    print("primitive (ss|ss) — test geometry, N = 1")
+    print("=" * 74)
+    As = np.array([0.0, 0.0, 0.0]); aAs = 1.0
+    Bs = np.array([0.5, 0.0, 0.0]); aBs = 1.0
+    Cs = np.array([0.0, 0.5, 0.0]); aCs = 1.0
+    Ds = np.array([0.0, 0.0, 0.5]); aDs = 1.0
+    zeta, eta = aAs + aBs, aCs + aDs
+    P = (aAs * As + aBs * Bs) / zeta
+    Q = (aCs * Cs + aDs * Ds) / eta
+    KAB = exp(-aAs * aBs / zeta * ((As - Bs) @ (As - Bs)))
+    KCD = exp(-aCs * aDs / eta * ((Cs - Ds) @ (Cs - Ds)))
+    rho = zeta * eta / (zeta + eta)
+    T = rho * ((P - Q) @ (P - Q))
+    pref = 2 * pi ** 2.5 / (zeta * eta * sqrt(zeta + eta)) * KAB * KCD
+    x1, W1 = rys_roots_weights(1, T)
+    print(f"  zeta = eta = {zeta},  rho = {rho},  K_AB = K_CD = {KAB:.15g}")
+    print(f"  T = {T:.15g}")
+    print(f"  N = 1:  x_1 = t_1^2 = {x1[0]:.15f}   W_1 = {W1[0]:.15f}")
+    print(f"  F_0(T)              = {boys(0, T):.15f}   (= W_1: 1-point rule integrates")
+    print("                                              degree-0 polynomials exactly)")
+    ssss_rys = pref * W1[0]
+    ssss_ref = pref * boys(0, T)
+    print(f"  (ss|ss) = pref * W_1     = {ssss_rys:.15e}")
+    print(f"  closed form pref * F_0   = {ssss_ref:.15e}")
+    print(f"  rel diff = {abs(ssss_rys - ssss_ref) / abs(ssss_ref):.2e}")
+    via_rys_block = eri_block_rys(As, Bs, Cs, Ds, aAs, aBs, aCs, aDs, 0, 0, 0, 0)
+    print(f"  full engine path         = {via_rys_block[0,0,0,0]:.15e}")
 
-print("\nAll checks passed.")
+    print("\nAll checks passed.")
+
+
+if __name__ == "__main__":
+    main()

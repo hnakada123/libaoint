@@ -2,7 +2,8 @@
 
 #pragma once
 
-// Internal helpers shared strictly between rys_direct.cpp and rys_direct_deriv.cpp:
+// Internal helpers shared across rys_direct.cpp, rys_df_3center.cpp, and
+// rys_direct_deriv.cpp:
 //   - HRR-free 3-index and 4-index Obara-Saika SIMD VRR builders
 //   - Pre-normalized RSH / general-kernel Rys root & weight builders
 //   - Shared 8-ket (Vec8d), 4-ket (Vec4d), and 1-ket (4-root Vec4d) group packers
@@ -18,8 +19,10 @@
 #include "two_body_core.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -891,6 +894,226 @@ inline std::span<const RysPairWork> get_or_build_rys_pairs_fast(
         return {dst, cnt};
     }
     return rys_pool(s0, s1, precision);
+}
+
+inline constexpr int kRysMaxPairCart = ncart(kGeneralMaxL) * ncart(kGeneralMaxL);  // 2025
+
+struct BraRepPlan {
+    int la = 0, lb = 0;
+    int na = 0, nb = 0, nAB = 0;
+    int mmax = 0, nRepAB = 0;
+    std::vector<int> rep_of_ab;
+    std::vector<unsigned char> bra_y_odd;
+    std::vector<unsigned short> bra_x;
+    std::vector<unsigned short> bra_xsum;
+    std::vector<unsigned short> bra_y;
+    std::vector<unsigned short> bra_ysum;
+    std::vector<unsigned short> bra_z;
+};
+
+struct KetRepPlan {
+    int lc = 0, ld = 0;
+    int nc = 0, nd = 0, nCD = 0;
+    int nmax = 0, nRepCD = 0, nRepCD_even_y = 0;
+    bool cd_y_partitioned = false;
+    std::vector<int> rep_of_cd;
+    std::vector<unsigned short> kx_2d;
+    std::vector<unsigned short> kx_sum;
+    std::vector<unsigned short> ky_2d;
+    std::vector<unsigned short> ky_sum;
+    std::vector<unsigned short> kz_2d;
+};
+
+const BraRepPlan& get_bra_rep_plan(int la, int lb, bool reduce_xy, bool reduce_z);
+const KetRepPlan& get_ket_rep_plan(
+    int lc, int ld, int cd_reduce_mode, bool reduce_z, bool ab_reduce_xy);
+
+struct QuartetRepView {
+    const BraRepPlan& bra;
+    const KetRepPlan& ket;
+    unsigned short ket_x_off[kRysMaxPairCart];
+    unsigned short ket_y_off[kRysMaxPairCart];
+    unsigned short ket_z_off[kRysMaxPairCart];
+
+    QuartetRepView(const BraRepPlan& b, const KetRepPlan& k, bool ph_frame, bool cd_zero_x) noexcept
+        : bra(b), ket(k)
+    {
+        const auto ab_s = static_cast<unsigned short>((b.lb + 1) * (b.la + 1));
+        const auto ph_s = static_cast<unsigned short>(b.mmax + 1);
+        const int nRepCD = k.nRepCD;
+        if (ph_frame) {
+            const unsigned short* kx = cd_zero_x ? k.kx_sum.data() : k.kx_2d.data();
+            const unsigned short* ky = k.ky_sum.data();
+            const unsigned short* kz = k.kz_2d.data();
+            for (int r = 0; r < nRepCD; ++r) {
+                ket_x_off[r] = static_cast<unsigned short>(kx[r] * ph_s);
+                ket_y_off[r] = static_cast<unsigned short>(ky[r] * ph_s);
+                ket_z_off[r] = static_cast<unsigned short>(kz[r] * ab_s);
+            }
+        } else {
+            const unsigned short* kx = k.kx_2d.data();
+            const unsigned short* ky = k.ky_2d.data();
+            const unsigned short* kz = k.kz_2d.data();
+            for (int r = 0; r < nRepCD; ++r) {
+                ket_x_off[r] = static_cast<unsigned short>(kx[r] * ab_s);
+                ket_y_off[r] = static_cast<unsigned short>(ky[r] * ab_s);
+                ket_z_off[r] = static_cast<unsigned short>(kz[r] * ab_s);
+            }
+        }
+    }
+};
+
+void finalize_cyl_via_so3_wigner(
+    const PhRotation& ph,
+    const BraRepPlan& bplan,
+    const KetRepPlan& kplan,
+    bool reduce_ab_z,
+    int cd_reduce_mode,
+    bool reduce_cd_z,
+    const std::array<ShellAxisMode, 4>& modes,
+    double prescale,
+    const double* __restrict__ rep_buf,
+    DirectRysScratch& scr,
+    double* __restrict__ global_acc,
+    int batch_count = 1);
+
+inline void expand_compact_rys_representatives(
+    const BraRepPlan& bplan,
+    const KetRepPlan& kplan,
+    const double* __restrict__ rep_buf,
+    double* __restrict__ full_buf) noexcept
+{
+    const bool cd_identity = (!kplan.cd_y_partitioned && kplan.nRepCD >= kplan.nCD);
+    if (bplan.nRepAB >= bplan.nAB && cd_identity) {
+        if (rep_buf != full_buf) {
+            std::memcpy(full_buf, rep_buf,
+                        static_cast<std::size_t>(bplan.nAB) * kplan.nCD * sizeof(double));
+        }
+        return;
+    }
+    if (cd_identity) {
+        for (int ab = 0; ab < bplan.nAB; ++ab) {
+            const int rab = bplan.rep_of_ab[static_cast<std::size_t>(ab)];
+            std::memcpy(
+                full_buf + static_cast<std::size_t>(ab) * kplan.nCD,
+                rep_buf + static_cast<std::size_t>(rab) * kplan.nCD,
+                static_cast<std::size_t>(kplan.nCD) * sizeof(double));
+        }
+        return;
+    }
+    for (int ab = 0; ab < bplan.nAB; ++ab) {
+        const double* __restrict__ srow =
+            rep_buf + static_cast<std::size_t>(bplan.rep_of_ab[static_cast<std::size_t>(ab)]) * kplan.nRepCD;
+        double* __restrict__ drow = full_buf + static_cast<std::size_t>(ab) * kplan.nCD;
+        for (int cd = 0; cd < kplan.nCD; ++cd) {
+            drow[cd] = srow[kplan.rep_of_cd[static_cast<std::size_t>(cd)]];
+        }
+    }
+}
+
+template <typename VecT = Simd>
+inline void build_direct_rys_axis_simd_ph_y_seeded(
+    int la, int lb, int lc, int ld,
+    const VecT& seed,
+    const VecT& c00, const VecT& cp00,
+    const VecT& b10, const VecT& b00, const VecT& bp01,
+    VecT* __restrict__ buf) noexcept
+{
+    const int mmax = la + lb;
+    const int nmax = lc + ld;
+    auto IDX = [&](int lsum, int jsum) noexcept {
+        return lsum * (mmax + 1) + jsum;
+    };
+
+    buf[IDX(0, 0)] = seed;
+    if (nmax >= 1) {
+        buf[IDX(1, 0)] = c00 * seed;
+        for (int l = 2; l <= nmax; ++l) {
+            buf[IDX(l, 0)] =
+                VecT(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0)] +
+                c00 * buf[IDX(l - 1, 0)];
+        }
+    }
+
+    if (mmax >= 1) {
+        buf[IDX(0, 1)] = cp00 * seed;
+        for (int j = 2; j <= mmax; ++j) {
+            buf[IDX(0, j)] =
+                VecT(static_cast<double>(j - 1)) * bp01 * buf[IDX(0, j - 2)] +
+                cp00 * buf[IDX(0, j - 1)];
+        }
+        if (nmax >= 1) {
+            buf[IDX(1, 1)] = b00 * seed + c00 * buf[IDX(0, 1)];
+            for (int j = 2; j <= mmax; ++j) {
+                buf[IDX(1, j)] =
+                    VecT(static_cast<double>(j - 1)) * bp01 * buf[IDX(1, j - 2)] +
+                    b00 * buf[IDX(0, j - 1)] +
+                    cp00 * buf[IDX(1, j - 1)];
+            }
+        }
+    }
+
+    for (int j = 1; j <= mmax; ++j) {
+        for (int l = 2; l <= nmax; ++l) {
+            buf[IDX(l, j)] =
+                VecT(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, j)] +
+                VecT(static_cast<double>(j)) * b00 * buf[IDX(l - 1, j - 1)] +
+                c00 * buf[IDX(l - 1, j)];
+        }
+    }
+}
+
+template <typename VecT = Simd>
+inline void build_direct_rys_axis_simd_ph_y_coplanar_seeded(
+    int mmax, int nmax,
+    const VecT& seed,
+    const VecT& b10, const VecT& b00, const VecT& bp01,
+    VecT* __restrict__ buf) noexcept
+{
+    auto IDX = [&](int lsum, int jsum) noexcept {
+        return lsum * (mmax + 1) + jsum;
+    };
+
+    buf[IDX(0, 0)] = seed;
+    for (int l = 2; l <= nmax; l += 2) {
+        buf[IDX(l, 0)] = VecT(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, 0)];
+    }
+    for (int j = 2; j <= mmax; j += 2) {
+        buf[IDX(0, j)] = VecT(static_cast<double>(j - 1)) * bp01 * buf[IDX(0, j - 2)];
+    }
+    if (mmax >= 1 && nmax >= 1) {
+        buf[IDX(1, 1)] = b00 * seed;
+        for (int j = 3; j <= mmax; j += 2) {
+            buf[IDX(1, j)] =
+                VecT(static_cast<double>(j - 1)) * bp01 * buf[IDX(1, j - 2)] +
+                b00 * buf[IDX(0, j - 1)];
+        }
+    }
+    for (int j = 1; j <= mmax; ++j) {
+        const VecT vj_b00 = VecT(static_cast<double>(j)) * b00;
+        for (int l = 2 + (j & 1); l <= nmax; l += 2) {
+            buf[IDX(l, j)] =
+                VecT(static_cast<double>(l - 1)) * b10 * buf[IDX(l - 2, j)] +
+                vj_b00 * buf[IDX(l - 1, j - 1)];
+        }
+    }
+}
+
+inline DirectRysFrame prepare_direct_frame_ph(
+    const double A[3], const double B[3],
+    const double C[3], const double D[3]) noexcept
+{
+    DirectRysFrame frame;
+    frame.rotate_points = true;
+    for (int k = 0; k < 3; ++k) frame.rotate_origin[k] = A[k];
+    compute_ph_rotation(A, B, C, D, frame.ph);
+    frame.AB[0] = 0.0;
+    frame.AB[1] = 0.0;
+    frame.AB[2] = -frame.ph.rij;
+    frame.CD[0] = -frame.ph.xzkl[0];
+    frame.CD[1] = 0.0;
+    frame.CD[2] = -frame.ph.xzkl[1];
+    return frame;
 }
 
 }  // namespace libaoint::engine::detail

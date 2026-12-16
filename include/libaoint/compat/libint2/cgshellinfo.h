@@ -28,6 +28,17 @@
 
 namespace libint2 {
 
+/// Orderings of the Cartesian functions within a shell.  libaoint computes in
+/// the standard (CCA) order: xx, xy, xz, yy, yz, zz, ...
+enum CGShellOrdering {
+    CGShellOrdering_Standard = 1,
+    CGShellOrdering_IntV3 = 2,
+    CGShellOrdering_GAMESS = 3,
+    CGShellOrdering_ORCA = 4,
+    CGShellOrdering_BAGEL = 5,
+    CGShellOrdering_MOLDEN
+};
+
 namespace compat_detail {
 
 /// The functions x^i y^j z^k of a Cartesian shell of angular momentum l, as

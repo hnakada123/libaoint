@@ -104,7 +104,7 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
 
 | インターフェース | 主なクラス・ヘッダー | 用途 |
 |---|---|---|
-| 添字駆動の C++ API（推奨） | `BasisContext`、`Evaluator`、`Workspace`、`SchwarzBounds` | 行列・テンソルの一括計算と、スレッド並列の SCF・勾配・ヘシアン。Schwarz 上界によるスクリーニングを使えます。 |
+| 添字駆動の C++ API（推奨） | `BasisContext`、`Evaluator`、`Workspace`、`SchwarzBounds`、`contract_*` | 行列・テンソルの一括計算、密度行列との直接縮約（`contract_fock` / `contract_2body_deriv{1,2}`）、およびスレッド並列の SCF・勾配・ヘシアン。Schwarz 上界によるスクリーニングを使えます。 |
 | シェル駆動の C++ API | `Shell`、`BasisSet`、`Engine` | libint2 と同じ引数と出力の規約による、シェルの組ごとの計算。 |
 | 拡張一電子エンジン | `GridPotentialEngine`、`ThreeCenterOverlapEngine` | グリッド点での静電ポテンシャルと 3 中心重なり。 |
 | C ABI | `<libaoint/c_api.h>` | C99、Fortran（`iso_c_binding`）、Python などからの呼び出し。 |
@@ -223,7 +223,8 @@ export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
 c++ -std=c++20 -O3 $(pkg-config --cflags libaoint) main.cpp $(pkg-config --libs --static libaoint) -o main
 # 直接指定
 c++ -std=c++20 -O3 -I"$PREFIX/include" main.cpp -L"$PREFIX/lib" -laoint -pthread -o main
-# C や Fortran から静的ライブラリをリンクするときは C++ 標準ライブラリを加える
+# C や Fortran から静的ライブラリをリンクするときは pkg-config --static（または C++ 標準ライブラリを明示）
+cc -std=c99 -O3 $(pkg-config --cflags libaoint) app.c $(pkg-config --libs --static libaoint) -o app
 cc -std=c99 -O3 -I"$PREFIX/include" app.c -L"$PREFIX/lib" -laoint -lstdc++ -lm -pthread -o app
 ```
 

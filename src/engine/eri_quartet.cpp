@@ -9,6 +9,7 @@
 
 #include "axis_transform.hpp"
 #include "df_2center.hpp"
+#include "df_3center.hpp"
 #include "engine_scratch.hpp"
 #include "eri_dispatch.hpp"
 #include "md_eri_simd.hpp"

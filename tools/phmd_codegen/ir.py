@@ -3,32 +3,59 @@
 
 All optimization passes (Brayton-McMullen cube extraction, alias folding,
 TSP/2-opt ordering, and multi-target TN-UV bipartite planning) operate
-exclusively on these typed structures rather than C++ strings, eliminating
-regex re-scraping and formatting sign bugs by construction.
+exclusively on these typed structures rather than C++ strings or identifier
+names, keeping C++ syntax strictly confined to `emit_common.py` / `emit_cxx.py`.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Iterator
+
+
+class VarSpace(Enum):
+    """Typed storage space for Stage-2 and TN-UV intermediate variables."""
+
+    CONST = "const"
+    H = "h"          # Stage-1 bra accumulators
+    HC = "hc"        # Stage-2 bra 2-literal cubes
+    HB = "hb"        # Stage-2 hoisted bra linear forms
+    K = "k"          # Stage-2 ket monomials
+    KC = "kc"        # Stage-2 ket 2-literal cubes
+    KH = "kh"        # Stage-2 hoisted ket linear forms
+    K1 = "k1"        # TN-UV unit-prefixed ket monomials (k1[0] == 1)
+    UC = "uc"        # TN-UV bra-side 2-literal cubes
+    VC = "vc"        # TN-UV ket-side 2-literal cubes
+    W = "w"          # TN-UV bipartite (U, V) edge products
+    WC = "wc"        # TN-UV output-side edge 2-literal cubes
+
+    @property
+    def is_bra_or_edge(self) -> bool:
+        """True for bra-side spaces and reduced bipartite edge spaces (TSP grouping)."""
+        return self in (
+            VarSpace.H,
+            VarSpace.HC,
+            VarSpace.HB,
+            VarSpace.UC,
+            VarSpace.W,
+            VarSpace.WC,
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class VarRef:
-    """Reference to an array element `array[idx]`, or constant 1 when `array == ''`."""
+    """Typed reference to element `idx` in `space` (or constant 1 when `VarSpace.CONST`)."""
 
-    array: str
+    space: VarSpace
     idx: int
 
     @property
     def is_const(self) -> bool:
-        return self.array == ""
-
-    def format(self) -> str:
-        return "" if not self.array else f"{self.array}[{self.idx}]"
+        return self.space is VarSpace.CONST
 
 
-CONST_ONE = VarRef("", 0)
+CONST_ONE = VarRef(VarSpace.CONST, 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,3 +215,30 @@ class KetDagOp:
 
     dst_idx: int
     factors: tuple[tuple[str, int | str], ...]  # ('atom', name) or ('slot', idx)
+
+
+@dataclass(frozen=True, slots=True)
+class KernelExecPlan:
+    """Complete target-independent optimization and execution strategy for a PH+MD kernel."""
+
+    coplanar: bool
+    h_offsets: list[int]
+    n_acc_tot: int
+    L_total_max: int
+    max_m: int
+    max_j: int
+    union_bra_tuples: list[tuple[int, int, int]]
+    union_bra_index: dict[tuple[int, int, int], int]
+    union_ket_tuples: list[tuple[int, ...]]
+    union_ket_index: dict[tuple[int, ...], int]
+    live_bra: frozenset[str]
+    live_ket: frozenset[str]
+    pass_pqy: bool
+    use_ket_simd: bool
+    use_bm_cse: bool
+    use_estrin: bool
+    s2: BmStage2Plan | None
+    uv_plan: TnUvPlan | None
+    active_reps_by_t: list[list[int]]
+    n_reps_by_t: list[int]
+    ket_ops: list[KetDagOp]

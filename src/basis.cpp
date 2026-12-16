@@ -2,7 +2,7 @@
 
 #include "libaoint/basis.h"
 
-#include "libaoint/initialize.h"
+#include "initialize_internal.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -216,36 +216,12 @@ std::string BasisSet::data_path()
             "directory that holds the .g94 files)");
 }
 
-std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
-    std::string file_dot_g94,
+std::vector<std::vector<Shell>> BasisSet::read_g94_basis_stream(
+    std::istream& is,
     bool force_cartesian_d,
-    bool throw_if_missing,
-    std::string /* locale_name */)
+    std::string display_name)
 {
-    if (file_dot_g94.find('\0') != std::string::npos) {
-        throw std::invalid_argument("libaoint::BasisSet: basis file path contains NUL byte");
-    }
-    const std::string display_name = std::filesystem::path(file_dot_g94).filename().string();
     std::vector<std::vector<Shell>> by_element(119);
-    std::error_code dir_ec;
-    if (std::filesystem::is_directory(file_dot_g94, dir_ec)) {
-        if (throw_if_missing) {
-            throw std::ios_base::failure(
-                "libaoint::BasisSet: path is a directory, not a basis file: " + display_name);
-        }
-        return by_element;
-    }
-    std::ifstream is(file_dot_g94);
-    if (!is) {
-        if (throw_if_missing) {
-            throw std::ios_base::failure("libaoint::BasisSet: cannot open " + display_name);
-        }
-        return by_element;
-    }
-    if (verbose()) {
-        detail::write_verbose_line("libaoint: reading basis set from " + file_dot_g94);
-    }
-
     std::size_t line_no = 0;
     constexpr std::size_t kMaxBasisLineBytes = 1024u * 1024u;  // 1 MiB cap per line
     auto read_bounded_line = [&](std::string& out) -> bool {
@@ -368,6 +344,37 @@ std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
         }
     }
     return by_element;
+}
+
+std::vector<std::vector<Shell>> BasisSet::read_g94_basis_library(
+    std::string file_dot_g94,
+    bool force_cartesian_d,
+    bool throw_if_missing,
+    std::string /* locale_name */)
+{
+    if (file_dot_g94.find('\0') != std::string::npos) {
+        throw std::invalid_argument("libaoint::BasisSet: basis file path contains NUL byte");
+    }
+    const std::string display_name = std::filesystem::path(file_dot_g94).filename().string();
+    std::error_code dir_ec;
+    if (std::filesystem::is_directory(file_dot_g94, dir_ec)) {
+        if (throw_if_missing) {
+            throw std::ios_base::failure(
+                "libaoint::BasisSet: path is a directory, not a basis file: " + display_name);
+        }
+        return std::vector<std::vector<Shell>>(119);
+    }
+    std::ifstream is(file_dot_g94);
+    if (!is) {
+        if (throw_if_missing) {
+            throw std::ios_base::failure("libaoint::BasisSet: cannot open " + display_name);
+        }
+        return std::vector<std::vector<Shell>>(119);
+    }
+    if (verbose()) {
+        detail::write_verbose_line("libaoint: reading basis set from " + file_dot_g94);
+    }
+    return read_g94_basis_stream(is, force_cartesian_d, display_name);
 }
 
 BasisSet::BasisSet(std::string name, const std::vector<Atom>& atoms,

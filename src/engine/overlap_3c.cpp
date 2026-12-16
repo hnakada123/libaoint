@@ -28,6 +28,8 @@ struct Overlap3cScratch {
     std::vector<Vec8d> triplet_soa_vec;
     std::vector<Vec8d> large_1d_vec;
     std::vector<double> cart_buf;
+    std::vector<double> c_prim_vec;
+    std::vector<double> amp_vec;
 };
 
 void validate_shell_3c(const md_eri::Shell& s, int max_l)
@@ -216,12 +218,12 @@ bool collect_screened_triplets_3c(
     if (ka == 0 || kb == 0 || kc == 0) return false;
 
     double stack_cg[64], stack_cc[64];
-    std::vector<double> heap_c;
     double* c_gamma = stack_cg;
     double* c_coef = stack_cc;
-    if (kc > 64) {
-        heap_c.resize(2 * kc);
-        c_gamma = heap_c.data();
+    if (kc > 64) [[unlikely]] {
+        auto& c_vec = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>().c_prim_vec;
+        if (c_vec.size() < 2 * kc) c_vec.resize(2 * kc);
+        c_gamma = c_vec.data();
         c_coef = c_gamma + kc;
     }
     std::size_t kc_nz = 0;
@@ -254,18 +256,19 @@ bool collect_screened_triplets_3c(
     const bool all_colocated = (ab2 == 0.0) && (cb2 == 0.0);
 
     double stack_amp[64];
-    std::vector<double> heap_amp;
     double *amp_a = nullptr, *amp_b = nullptr, *amp_c = nullptr;
     double max_amp_c_scaled = 0.0;
     bool amps_ready = false;
-    auto ensure_amps = [&]() noexcept {
+    auto ensure_amps = [&]() {
         if (amps_ready) return;
         amps_ready = true;
         const std::size_t tot = ka + kb + kc_nz;
         double* base = stack_amp;
-        if (tot > 64) {
-            heap_amp.resize(tot);
-            base = heap_amp.data();
+        if (tot > 64) [[unlikely]] {
+            auto& amp_vec =
+                engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>().amp_vec;
+            if (amp_vec.size() < tot) amp_vec.resize(tot);
+            base = amp_vec.data();
         }
         amp_a = base;
         amp_b = base + ka;

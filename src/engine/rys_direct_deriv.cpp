@@ -838,11 +838,7 @@ bool execute_rys_quartet_deriv_ordered(
                             bool a0, bool a1, double flr,
                             int l_ext_sum, double d_len) noexcept {
             const double inv_z = 2.0 * p.half_inv;
-            double mag = 5.914967172795613 * std::abs(p.pref) * std::sqrt(std::sqrt(inv_z));
-            if (l_ext_sum > 0) {
-                const double step = std::max(1.0, d_len) * std::max(1.0, 6.0 * inv_z);
-                for (int k = 0; k < l_ext_sum; ++k) mag *= step;
-            }
+            const double mag = conservative_pair_rank(std::abs(p.pref), inv_z, l_ext_sum, d_len);
             if (!a0 && !a1) return mag;
             double f = flr;
             if (a0) f = std::max(f, 2.0 * p.ex1);

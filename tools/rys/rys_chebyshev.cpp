@@ -34,6 +34,9 @@
 
 #include "rys_quad_quadmath.hpp"
 
+using namespace libaoint::tools::rys_q;
+using std::vector;
+
 // ==========================================================================
 // Truth oracle: dense pre-computed grid of u_alpha(T) and W_alpha(T) over
 // [0, T_MAX], used to seed Newton at any required T.

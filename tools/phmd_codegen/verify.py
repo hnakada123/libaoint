@@ -44,10 +44,11 @@ def verify_reconstruction(table):
                 f"Reconstruction mismatch for idx {idx}: {len(diff)} terms differ")
 
 
-def sympy_component(la, lb, lc, ld, ia, ib, ic, id_):
+def sympy_component(la, lb, lc, ld, ia, ib, ic, id_, coplanar=False):
     """Recompute one component's polynomial through SymPy for cross-checking."""
     import sympy as sp
     syms = {n: sp.Symbol(n) for n in ATOMS}
+    pqy_sym = sp.S.Zero if coplanar else syms['PQy']
 
     def F(m):
         return sp.Symbol(f'F_{m}')
@@ -91,7 +92,7 @@ def sympy_component(la, lb, lc, ld, ia, ib, ic, id_):
     for u in range(L_total):
         for t in range(L_total - u):
             for m in range(L_total - t - u):
-                total = syms['PQy'] * R[(m + 1, t, u, 0)]
+                total = pqy_sym * R[(m + 1, t, u, 0)]
                 if u > 0:
                     total += u * R[(m + 1, t, u - 1, 0)]
                 R[(m, t, u + 1, 0)] = sp.expand(total)
@@ -142,10 +143,12 @@ def sympy_component(la, lb, lc, ld, ia, ib, ic, id_):
     return sp.expand(expr)
 
 
-def sympy_cross_check(la, lb, lc, ld, table):
-    """Cross-check custom integer polynomials against SymPy (low-L)."""
+def sympy_cross_check(la, lb, lc, ld, table, coplanar=False):
+    """Cross-check custom integer polynomials against SymPy (general 3D or coplanar)."""
     import sympy as sp
     syms = {n: sp.Symbol(n) for n in ATOMS}
+    if coplanar:
+        syms['PQy'] = sp.S.Zero
 
     def F(m):
         return sp.Symbol(f'F_{m}')
@@ -172,7 +175,7 @@ def sympy_cross_check(la, lb, lc, ld, table):
                 for id_ in range(nd):
                     idx = ((ia * nb + ib) * nc + ic) * nd + id_
                     our = poly_to_sympy(table['polys'][idx])
-                    ref = sympy_component(la, lb, lc, ld, ia, ib, ic, id_)
+                    ref = sympy_component(la, lb, lc, ld, ia, ib, ic, id_, coplanar=coplanar)
                     diff = sp.expand(our - ref)
                     if diff != 0:
                         raise AssertionError(f"SymPy mismatch for idx {idx}: {diff}")

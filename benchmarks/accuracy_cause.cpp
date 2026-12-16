@@ -53,16 +53,20 @@
 //
 // The Rys roots are replaced at link time (accuracy_rys_override.cpp).
 
-#define ACCURACY_Q128_NO_MAIN
-#include "accuracy_q128.cpp"
+#include "accuracy_common.hpp"
 
 #include "reference_rys.hpp"
 #include "rys_cheb_coeffs.hpp"
 #include "rys_quad.hpp"
 
+#include <atomic>
 #include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
+#include <mutex>
 #include <set>
+#include <thread>
 #include <tuple>
 
 namespace accuracy_cause {  // accuracy_rys_override.cpp
@@ -71,6 +75,8 @@ long take_rys_calls();
 }
 
 namespace {
+
+using namespace accuracy_bench;
 
 using ShellPtrs = std::array<const libaoint::Shell*, 4>;
 

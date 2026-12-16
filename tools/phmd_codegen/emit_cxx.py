@@ -27,12 +27,8 @@ from .emit_common import (
     emit_tn_uv_hybrid_helpers,
     fmt_lincomb,
 )
-from .ir import BmStage2Plan, TnUvPlan
-from .optimize import (
-    build_ket_monomial_dag,
-    build_stage2_multi_plan,
-    build_tn_uv_hybrid_plan,
-)
+from .ir import KernelExecPlan
+from .optimize import build_kernel_exec_plan
 
 
 def emit_phmd_kernel(
@@ -46,67 +42,26 @@ def emit_phmd_kernel(
     n_targets = len(plans)
     assert n_targets in (1, 2)
     is_pair = (n_targets == 2)
-    coplanar = plans[0]['coplanar']
-
-    h_offsets: list[int] = []
-    n_acc_tot = 0
-    for p in plans:
-        h_offsets.append(n_acc_tot)
-        n_acc_tot += len(p['acc_keys'])
-
-    L_total_max = max(p['L_total'] for p in plans)
-    max_m = max(p['max_m'] for p in plans)
-    max_j = max(p['max_j'] for p in plans)
-
-    if n_targets == 1:
-        p0 = plans[0]
-        union_bra_tuples = p0['nontriv_bra']
-        union_bra_index = p0['bra_mono_index']
-        union_ket_tuples = p0['hoisted']
-        union_ket_index = p0['ket_mono_indices']
-        live_bra = p0['live_bra_atoms']
-        live_ket = p0['live_ket_atoms']
-    else:
-        union_bra_tuples = sorted(set(plans[0]['nontriv_bra']) | set(plans[1]['nontriv_bra']))
-        union_bra_index = {bt: i for i, bt in enumerate(union_bra_tuples)}
-        union_ket_tuples = sorted(
-            set(plans[0]['hoisted']) | set(plans[1]['hoisted']),
-            key=lambda t: (sum(t), t),
-        )
-        union_ket_index = {kt: i for i, kt in enumerate(union_ket_tuples)}
-        live_bra = plans[0]['live_bra_atoms'] | plans[1]['live_bra_atoms']
-        live_ket = plans[0]['live_ket_atoms'] | plans[1]['live_ket_atoms']
-
-    pass_pqy = (not coplanar) and ('PQy' in live_ket)
-
-    raw_rep_counts = [
-        sum(
-            1 for idx in p['reduced_groups']
-            if p['representative_of'].get(idx) == idx and p['reduced_groups'][idx]
-        )
-        for p in plans
-    ]
-    n_reps_tot = sum(raw_rep_counts)
-    ket_simd_lim = 200 if n_targets == 1 else 220
-
-    use_ket_simd = all(r > 0 for r in raw_rep_counts) and (n_reps_tot <= ket_simd_lim)
-    use_bm_cse = (n_reps_tot >= 16)
-    use_estrin = not use_ket_simd
-
-    s2: BmStage2Plan | None = None
-    uv_plan: TnUvPlan | None = None
-    if use_ket_simd:
-        s2 = build_stage2_multi_plan(
-            plans, union_ket_index, len(union_ket_tuples),
-            use_bm_cse=use_bm_cse, use_estrin=False,
-        )
-        active_reps_by_t = [[acc.out_idx for acc in accs] for accs in s2.target_accums]
-    else:
-        uv_plan = build_tn_uv_hybrid_plan(plans, union_ket_index, len(union_ket_tuples))
-        active_reps_by_t = [[acc.out_idx for acc in accs] for accs in uv_plan.target_accums]
-
-    n_reps_by_t = [len(r) for r in active_reps_by_t]
-    ket_ops = build_ket_monomial_dag(union_ket_tuples, union_ket_index, min_depth=use_estrin)
+    ep: KernelExecPlan = build_kernel_exec_plan(plans)
+    coplanar = ep.coplanar
+    h_offsets = ep.h_offsets
+    n_acc_tot = ep.n_acc_tot
+    L_total_max = ep.L_total_max
+    max_m = ep.max_m
+    max_j = ep.max_j
+    union_bra_tuples = ep.union_bra_tuples
+    union_bra_index = ep.union_bra_index
+    union_ket_tuples = ep.union_ket_tuples
+    live_bra = ep.live_bra
+    live_ket = ep.live_ket
+    pass_pqy = ep.pass_pqy
+    use_bm_cse = ep.use_bm_cse
+    use_estrin = ep.use_estrin
+    s2 = ep.s2
+    uv_plan = ep.uv_plan
+    active_reps_by_t = ep.active_reps_by_t
+    n_reps_by_t = ep.n_reps_by_t
+    ket_ops = ep.ket_ops
 
     s2_qual = "static inline" if sum(n_reps_by_t) <= 128 else "PHMD_NOINLINE static"
     bra_qual = "static inline" if n_acc_tot <= 64 else "PHMD_NOINLINE static"

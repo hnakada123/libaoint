@@ -12,17 +12,6 @@ namespace libaoint::engine {
 
 namespace {
 
-inline double conservative_pair_rank(
-    double abs_scale_over_zeta, double inv_zeta, int l_sum, double ab_len) noexcept
-{
-    double b = 5.914967172795613 * abs_scale_over_zeta * std::sqrt(std::sqrt(inv_zeta));
-    if (l_sum > 0) {
-        const double step = std::max(1.0, ab_len) * std::max(1.0, 6.0 * inv_zeta);
-        for (int k = 0; k < l_sum; ++k) b *= step;
-    }
-    return b;
-}
-
 void build_phmd_pool(
     const md_eri::Shell& s1, const md_eri::Shell& s2,
     const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
@@ -206,7 +195,7 @@ std::span<const RysPairWork> rys_pool_cached(
 
 void clear_thread_pair_caches() noexcept
 {
-    auto& scr = active_engine_scratch();
+    auto& scr = default_thread_engine_scratch();
     if (auto* p = scr.try_get<ScratchSlot::PhmdPairCache, PrimitivePairCache<PrimPairD>>()) {
         p->clear();
     }

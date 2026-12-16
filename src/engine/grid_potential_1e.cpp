@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Arbitrary-grid electrostatic potential engine (`int1e_grids` equivalent):
-// thin driver over the unified Hermite Coulomb 1e core in `md_1e_internal.hpp`.
+// thin driver over the unified Hermite Coulomb 1e core in `md_1e_coulomb_internal.hpp`.
 
 #include "grid_potential_1e.hpp"
 
 #include "axis_transform.hpp"
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
-#include "md_1e_internal.hpp"
+#include "md_1e_coulomb_internal.hpp"
 #include "simd512.hpp"
 
 #include <algorithm>

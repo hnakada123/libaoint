@@ -22,12 +22,13 @@ Requirement:
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from codegen_common import atomic_write_text
 
 PRESETS: dict[str, tuple[str, ...]] = {
     "minimal": (
@@ -157,19 +158,6 @@ def format_z_summary(zs: Iterable[int], sym_lookup=None) -> str:
     return f"{label(ordered[0])}..{label(ordered[-1])}"
 
 
-def _atomic_write_text(target: Path, text: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_str = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
-    tmp_path = Path(tmp_str)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-        os.replace(tmp_path, target)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
 def _import_bse():
     try:
         import basis_set_exchange as bse  # type: ignore[import-not-found]
@@ -208,7 +196,7 @@ def fetch_one(
     if not text.endswith("\n"):
         text += "\n"
     target = out_dir / filename
-    _atomic_write_text(target, text)
+    atomic_write_text(target, text)
     return target, selected_zs, skipped_ecp
 
 

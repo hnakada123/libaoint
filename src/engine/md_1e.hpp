@@ -9,7 +9,7 @@
 //   * md_eri::Shell coefficients already include the primitive x^l
 //     normalization N(alpha, l, 0, 0) (matching libaoint::Shell);
 //   * output is row-major Cartesian out[ia * ncart(lb) + ib] in CCA order,
-//     either per-component normalized (`apply_norm == true`, default) or
+//     either per-component normalized (`apply_norm == true`) or
 //     x^l-normalized (`apply_norm == false`, for direct CSR basis projection).
 //
 // Every routine overwrites its output.  Shells up to l = 6 are supported.
@@ -51,14 +51,14 @@ inline constexpr int num_multipoles(int order) noexcept
 }
 
 // Overlap integrals S_ab = <a|b> and 1-pass analytical geometrical derivatives.
-void compute_overlap(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
-void compute_overlap_deriv1(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
-void compute_overlap_deriv2(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
+void compute_overlap(const Shell& a, const Shell& b, double* out, bool apply_norm);
+void compute_overlap_deriv1(const Shell& a, const Shell& b, double* out, bool apply_norm);
+void compute_overlap_deriv2(const Shell& a, const Shell& b, double* out, bool apply_norm);
 
 // Kinetic-energy integrals T_ab = <a| -1/2 nabla^2 |b> and 1-pass analytical derivatives.
-void compute_kinetic(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
-void compute_kinetic_deriv1(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
-void compute_kinetic_deriv2(const Shell& a, const Shell& b, double* out, bool apply_norm = true);
+void compute_kinetic(const Shell& a, const Shell& b, double* out, bool apply_norm);
+void compute_kinetic_deriv1(const Shell& a, const Shell& b, double* out, bool apply_norm);
+void compute_kinetic_deriv2(const Shell& a, const Shell& b, double* out, bool apply_norm);
 
 // Cartesian multipole moments about fixed `origin` and 1-pass analytical derivatives.
 void compute_multipoles(
@@ -68,7 +68,7 @@ void compute_multipoles(
     int order,
     double* out,
     std::size_t stride,
-    bool apply_norm = true);
+    bool apply_norm);
 
 void compute_multipoles_deriv1(
     const Shell& a,
@@ -76,7 +76,7 @@ void compute_multipoles_deriv1(
     const std::array<double, 3>& origin,
     int order,
     double* out,
-    bool apply_norm = true);
+    bool apply_norm);
 
 void compute_multipoles_deriv2(
     const Shell& a,
@@ -84,7 +84,7 @@ void compute_multipoles_deriv2(
     const std::array<double, 3>& origin,
     int order,
     double* out,
-    bool apply_norm = true);
+    bool apply_norm);
 
 // Electrostatic potential energy in the field of point / Gaussian charges,
 //   V_ab = sum_c -q_c <a| v(|r - C_c|) |b>,
@@ -96,7 +96,7 @@ void compute_nuclear_attraction_sum(
     std::size_t ncharges,
     const Attenuation& v,
     double* out,
-    bool apply_norm = true);
+    bool apply_norm);
 
 void compute_nuclear_deriv1_1pass(
     const Shell& a,
@@ -105,7 +105,7 @@ void compute_nuclear_deriv1_1pass(
     std::size_t ncharges,
     const Attenuation& v,
     double* out,
-    bool apply_norm = true);
+    bool apply_norm);
 
 void compute_nuclear_deriv2_1pass(
     const Shell& a,
@@ -114,7 +114,7 @@ void compute_nuclear_deriv2_1pass(
     std::size_t ncharges,
     const Attenuation& v,
     double* out,
-    bool apply_norm = true);
+    bool apply_norm);
 
 // 1-pass p.Vp and p x Vp (4 components per derivative set) for deriv_order = 0, 1, 2.
 void compute_opvop_1pass(
@@ -125,6 +125,6 @@ void compute_opvop_1pass(
     std::size_t ncharges,
     const Attenuation& v,
     double* out,
-    bool apply_norm = true);
+    bool apply_norm);
 
 }  // namespace libaoint::engine::md_1e

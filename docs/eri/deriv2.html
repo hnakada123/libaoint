@@ -94,7 +94,7 @@
       </ol>
       <p>1 個の密度行列 <var>D</var> に対して <var>E</var><sub>2e</sub>(<var>D</var>) = ½ Σ<sub>μν</sub> <var>D</var><sub>μν</sub> [<code>j_scale</code> · <var>J</var><sub>μν</sub>(<var>D</var>) − <code>k_scale</code> · <var>K</var><sub>μν</sub>(<var>D</var>)] の原子核ヘシアンをシングルスレッドで求めるときは、8 重対称性・並進不変性・密度重み付き Schwarz（DSchwarz）スクリーニングを内部でまとめて行う <code class="libaoint-api">contract_2body_deriv2</code> が使えます。閉殻 RHF の ½ tr(<var>DJ</var>) − ¼ tr(<var>DK</var>) では <code>j_scale = 1.0</code>、<code>k_scale = 0.5</code> を渡します。</p>
       <pre><code>const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
-eri2.<span class="libaoint-api">contract_2body_deriv2</span>(D.data(), hess.data(), ws, 1.0, 0.5, threshold, &amp;dnorms);</code></pre>
+libaoint::<span class="libaoint-api">contract_2body_deriv2</span>(eri2, D.data(), hess.data(), ws, 1.0, 0.5, threshold, &amp;dnorms);</code></pre>
       <p>UHF などの複数密度行列との同時縮約や OpenMP 並列ループでは、以下の節の <code class="libaoint-api">plan_deriv2_atoms</code> と <code class="libaoint-api">compute_deriv2_atoms</code> を使います。</p>
 
       <p>微分の計算方法は、<a href="jk.html#algorithm">積分値のページの「計算アルゴリズム」</a>で説明します。</p>

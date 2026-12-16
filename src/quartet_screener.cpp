@@ -305,7 +305,7 @@ struct Deriv1Screener::Impl : ScreenerPairGeometry {
         });
         if (groups.group_count <= 1) return 0u;
 
-        const auto& b_impl = bounds.impl();
+        const auto& b_impl = detail::impl_of(bounds);
         const auto& rec_ij = b_impl.pairs_sqrt_d1[ij];
         const auto& rec_kl = b_impl.pairs_sqrt_d1[kl];
         const double s_ij = b_impl.pairs_sqrt_d0[ij];
@@ -345,7 +345,7 @@ struct Deriv1Screener::Impl : ScreenerPairGeometry {
 
     void init_pair_lists()
     {
-        const auto& b_impl = bounds.impl();
+        const auto& b_impl = detail::impl_of(bounds);
         pair_e_norm.resize(npair, 0.0);
         pair_d_sum_max.resize(npair, 0.0);
         for (std::size_t ij = 0; ij < npair; ++ij) {
@@ -464,7 +464,7 @@ void Deriv1Screener::scan_bra_pair(
         impl_->has_dnorms ? impl_->bra_p_bound[bra_pair_idx] : impl_->max_density_factor;
     if (!(p_bra > 0.0)) return;
 
-    auto& scr = scratch.impl();
+    auto& scr = detail::impl_of(scratch);
     const int i = impl_->first_shell[bra_pair_idx];
     const int j = impl_->second_shell[bra_pair_idx];
     const double half_tau_over_p = 0.5 * impl_->threshold / p_bra;
@@ -495,7 +495,7 @@ std::size_t Deriv1Screener::next_batch(
     Deriv1QuartetCandidate* out,
     std::size_t max_out) const
 {
-    return scratch.impl().drain_next_batch(
+    return detail::impl_of(scratch).drain_next_batch(
         impl_.get(), impl_ ? impl_->npair : 0, inout_bra_pair_cursor, out, max_out,
         "libaoint::Deriv1Screener::next_batch",
         [&](std::size_t ij, std::vector<Deriv1QuartetCandidate>& row) {
@@ -571,7 +571,7 @@ struct Deriv2Screener::Impl : ScreenerPairGeometry {
 
     void init_pair_lists()
     {
-        const auto& b_impl = bounds.impl();
+        const auto& b_impl = detail::impl_of(bounds);
         double max_s0 = 0.0, max_s1 = 0.0, max_s2 = 0.0;
         for (std::size_t ij = 0; ij < npair; ++ij) {
             max_s0 = std::max(max_s0, b_impl.pairs_sqrt_d0[ij]);
@@ -703,8 +703,8 @@ void Deriv2Screener::scan_bra_pair(
         impl_->has_dnorms ? impl_->bra_p_bound[bra_pair_idx] : impl_->max_density_factor;
     if (!(p_bra > 0.0)) return;
 
-    auto& scr = scratch.impl();
-    const auto& b_impl = impl_->bounds.impl();
+    auto& scr = detail::impl_of(scratch);
+    const auto& b_impl = detail::impl_of(impl_->bounds);
     const int i = impl_->first_shell[bra_pair_idx];
     const int j = impl_->second_shell[bra_pair_idx];
     const int ai = impl_->shell_atom[static_cast<std::size_t>(i)];
@@ -751,7 +751,7 @@ std::size_t Deriv2Screener::next_batch(
     Deriv2QuartetCandidate* out,
     std::size_t max_out) const
 {
-    return scratch.impl().drain_next_batch(
+    return detail::impl_of(scratch).drain_next_batch(
         impl_.get(), impl_ ? impl_->npair : 0, inout_bra_pair_cursor, out, max_out,
         "libaoint::Deriv2Screener::next_batch",
         [&](std::size_t ij, std::vector<Deriv2QuartetCandidate>& row) {

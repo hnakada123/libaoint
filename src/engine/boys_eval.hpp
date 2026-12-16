@@ -28,6 +28,7 @@ inline constexpr double kBoysTMax = 40.0;
 // relative at T = 40, m = 12) and falls below machine precision near T = 66..72.
 inline constexpr double kBoysExactMidRangeTMax = 72.0;
 inline constexpr int kBoysNGrid = 320;
+static_assert(kBoysOrder == 7, "Unrolled degree-7 Boys evaluators require kBoysOrder == 7");
 
 alignas(64) extern const double boys_grid_cheb[kBoysNGrid][kBoysMaxM + 1][kBoysOrder + 1];
 

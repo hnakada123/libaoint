@@ -1832,10 +1832,10 @@ void test_dschwarz_shell_block_norms(libaoint_test::Stats& stats)
     const std::size_t ncoord = 3u * static_cast<std::size_t>(ctx.natoms());
     std::vector<double> g_ref(ncoord, 0.0), g_ds(ncoord, 0.0);
     std::vector<double> h_ref(ncoord * ncoord, 0.0), h_ds(ncoord * ncoord, 0.0);
-    eval_d1.contract_2body_deriv1(D.data(), g_ref.data(), ws, j_sc, k_sc, 0.0);
-    ev1_ds.contract_2body_deriv1(D.data(), g_ds.data(), ws, j_sc, k_sc, 1.0e-11, &dn);
-    eval_d2.contract_2body_deriv2(D.data(), h_ref.data(), ws, j_sc, k_sc, 0.0);
-    ev2_ds.contract_2body_deriv2(D.data(), h_ds.data(), ws, j_sc, k_sc, 1.0e-10, &dn);
+    libaoint::contract_2body_deriv1(eval_d1, D.data(), g_ref.data(), ws, j_sc, k_sc, 0.0);
+    libaoint::contract_2body_deriv1(ev1_ds, D.data(), g_ds.data(), ws, j_sc, k_sc, 1.0e-11, &dn);
+    libaoint::contract_2body_deriv2(eval_d2, D.data(), h_ref.data(), ws, j_sc, k_sc, 0.0);
+    libaoint::contract_2body_deriv2(ev2_ds, D.data(), h_ds.data(), ws, j_sc, k_sc, 1.0e-10, &dn);
 
     for (std::size_t idx = 0; idx < ncoord; ++idx) {
         stats.check(g_ds[idx], g_ref[idx], 1e-9, 1e-9, "localized DSchwarz 2e gradient");

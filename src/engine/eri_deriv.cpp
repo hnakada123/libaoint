@@ -260,6 +260,7 @@ void fill_translational_invariance_deriv1(
     }
     for (int axis = 0; axis < 3; ++axis) {
         double* dst = out[static_cast<std::size_t>(3 * dropped + axis)];
+        if (dst == nullptr) continue;
         const double* srcs[3]{};
         for (int a = 0; a < nact; ++a) {
             srcs[a] = out[static_cast<std::size_t>(3 * act[a] + axis)];
@@ -809,20 +810,35 @@ void validate_deriv_quartet_shells(const std::array<const md_eri::Shell*, 4>& sh
     }
 }
 
-bool all_requested_outputs_nonnull(
-    int deriv_order,
+bool has_uniform_nonnull_axes_d1(
+    unsigned real_mask,
+    const double* const* out_ptrs) noexcept
+{
+    int nreal = 0;
+    for (int c = 0; c < 4; ++c) {
+        if ((real_mask & (1u << c)) != 0u) ++nreal;
+    }
+    if (nreal < 2) return false;
+    bool any_active = false;
+    for (int ax = 0; ax < 3; ++ax) {
+        int non_null = 0;
+        for (int c = 0; c < 4; ++c) {
+            if ((real_mask & (1u << c)) == 0u) continue;
+            if (out_ptrs[3 * c + ax] != nullptr) ++non_null;
+        }
+        if (non_null == nreal) {
+            any_active = true;
+        } else if (non_null != 0) {
+            return false;
+        }
+    }
+    return any_active;
+}
+
+bool all_requested_outputs_nonnull_d2(
     unsigned center_mask,
     const double* const* out_ptrs) noexcept
 {
-    if (deriv_order == 1) {
-        for (int c = 0; c < 4; ++c) {
-            if ((center_mask & (1u << c)) == 0u) continue;
-            for (int ax = 0; ax < 3; ++ax) {
-                if (out_ptrs[3 * c + ax] == nullptr) return false;
-            }
-        }
-        return true;
-    }
     for (int p = 0; p < 12; ++p) {
         if ((center_mask & (1u << (p / 3))) == 0u) continue;
         for (int q = p; q < 12; ++q) {
@@ -844,18 +860,15 @@ void compute_quartet_deriv1(
     validate_deriv_quartet_shells(shells);
     int dropped = -1;
     const unsigned rmask = real_shell_mask(shells);
-    if ((center_mask & rmask) == rmask) {
+    if ((center_mask & rmask) == rmask && has_uniform_nonnull_axes_d1(rmask, out.data())) {
         dropped = choose_derivative_dropped_center(config, shells, 1, center_mask);
-        if (dropped >= 0 && !all_requested_outputs_nonnull(1, center_mask, out.data())) {
-            dropped = -1;
-        }
     }
     const unsigned eval_mask =
         (dropped >= 0) ? (center_mask & ~(1u << dropped)) : center_mask;
     evaluate_quartet_deriv1_mask(config, shells, eval_mask, out);
     if (dropped >= 0) {
         const std::size_t out_size = dims_size(quartet_output_dims(shells, config.axis_modes));
-        fill_translational_invariance_deriv1(center_mask, dropped, out_size, out);
+        fill_translational_invariance_deriv1(rmask, dropped, out_size, out);
     }
 }
 
@@ -870,7 +883,7 @@ void compute_quartet_deriv2(
     const unsigned rmask = real_shell_mask(shells);
     if ((center_mask & rmask) == rmask) {
         dropped = choose_derivative_dropped_center(config, shells, 2, center_mask);
-        if (dropped >= 0 && !all_requested_outputs_nonnull(2, center_mask, out.data())) {
+        if (dropped >= 0 && !all_requested_outputs_nonnull_d2(rmask, out.data())) {
             dropped = -1;
         }
     }
@@ -879,7 +892,7 @@ void compute_quartet_deriv2(
     evaluate_quartet_deriv2_mask(config, shells, eval_mask, out);
     if (dropped >= 0) {
         const std::size_t out_size = dims_size(quartet_output_dims(shells, config.axis_modes));
-        fill_translational_invariance_deriv2(center_mask, dropped, out_size, out);
+        fill_translational_invariance_deriv2(rmask, dropped, out_size, out);
     }
 }
 

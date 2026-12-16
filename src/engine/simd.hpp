@@ -470,20 +470,8 @@ inline constexpr double kExpInvLn2 = 1.442695040888963407359924681001892137427;
 inline constexpr double kExpLn2Hi = 0.69314718055966295651160180568695068359375;
 inline constexpr double kExpLn2Lo = 2.8235290563031577122588448175013436025525e-13;
 
-alignas(64) inline constexpr double kSimdExpPoly[12] = {
-    0.9999999999999999969,
-    0.9999999999999999998,
-    0.5000000000000018386,
-    0.1666666666666668081,
-    0.0416666666664880955,
-    0.008333333333319600611,
-    0.001388888895231477465,
-    0.0001984126989004711371,
-    0.00002480148548232849242,
-    2.755724091857896982e-6,
-    2.763263963904102975e-7,
-    2.511003760596377771e-8,
-};
+#include "generated/simd_exp_poly.inc"
+static_assert(kSimdExpOrder == 11, "Unrolled degree-11 SIMD exp evaluator requires kSimdExpOrder == 11");
 
 template <bool Compensated>
 inline double eval_scalar(double x_hi, double x_lo) noexcept

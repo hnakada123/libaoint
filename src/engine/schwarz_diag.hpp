@@ -33,7 +33,9 @@ struct SinglePairDerivWork {
 };
 
 struct SameShellDeriv2PairWork {
-    std::array<md_eri::Shell, 3> sh;
+    md_eri::Shell up1_fallback;
+    md_eri::Shell dn1_fallback;
+    std::array<md_eri::Shell, 3> sh_fallback;
     std::array<std::array<std::vector<double>, 3>, 3> mat;
 };
 
@@ -49,11 +51,11 @@ struct CrossShellDeriv2PairWork {
     std::vector<ProdTerm> prod;
 };
 
-// Build sparse mappings from target basis functions `mu in [0, dim_out)` of a
-// shell `(l, mode)` to uniform-Cartesian components of its order-1 (`l+1`, `l-1`)
+// Cached immutable sparse mappings from target basis functions `mu in [0, dim_out)`
+// of a shell `(l, mode)` to uniform-Cartesian components of its order-1 (`l+1`, `l-1`)
 // or order-2 (`l+2`, `l`, `l-2`) derivative-shifted shells.
-ShellDerivBasis build_shell_deriv_basis(int l, ShellAxisMode mode);
-ShellDeriv2Basis build_shell_deriv2_basis(int l, ShellAxisMode mode);
+const ShellDerivBasis& shell_deriv_basis(int l, ShellAxisMode mode);
+const ShellDeriv2Basis& shell_deriv2_basis(int l, ShellAxisMode mode);
 
 // Compute `max_{mu in a, nu in b} |(mu nu | mu nu)|` in `(mode_a, mode_b)`.
 double compute_self_quartet_max_diag(

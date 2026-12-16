@@ -33,10 +33,10 @@ python3 -m unittest discover -s tools/tests -v
 | `src/engine/generated/md_f_kern_ph_L3..L7.cpp` | `gen_eri_kernels.py f_kern_ph_L<N>` |
 | `src/engine/generated/md_d_kern_ph_coplanar_L0..L8.cpp`, `md_f_kern_ph_coplanar_L3..L7.cpp` | `gen_eri_kernels.py *_coplanar*` |
 | `src/engine/generated/md_d_kern_ph_pairs_*.cpp`, `phmd_pair_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_split DIR 16` |
-| `src/engine/generated/md_d_kern_ph_pairs_coplanar_*.cpp`, `phmd_coplanar_dispatch.inc` | `gen_eri_kernels.py d_kern_ph_pairs_coplanar_split DIR 16` |
-| `src/engine/generated/phmd_single_dispatch.inc`, `generated_sources.cmake` | `phmd_codegen/manifest.py`（単一マニフェストから自動生成） |
+| `src/engine/generated/md_d_kern_ph_pairs_coplanar_*.cpp` | `gen_eri_kernels.py d_kern_ph_pairs_coplanar_split DIR 16` |
+| `src/engine/generated/phmd_{single,coplanar}_dispatch.inc`, `generated_sources.cmake` | `phmd_codegen/manifest.py`（`regenerate.py` から単一マニフェストで一括自動生成） |
 | `src/engine/generated/boys_grid_cheb_data.cpp` | `gen_chebyshev_boys_grid.py --economize --order 7 --grid-step 0.125 --target-error 1e-17` |
-| `src/engine/generated/fast_yukawa_tables.inc` | `gen_fast_yukawa_tables.py` |
+| `src/engine/generated/fast_yukawa_tables.inc`, `simd_exp_poly.inc` | `gen_fast_yukawa_tables.py` |
 | `src/engine/generated/rys_cheb_coeffs.cpp` | `rys/rys_chebyshev --codegen=cpp --Nmax=13 --Msub=154 --K=200` |
 
 生成器はどれも、そのままビルドできる libaoint の翻訳単位（SPDX 行、`#include`、
@@ -59,10 +59,11 @@ python3 tools/fetch_basis.py --list-presets
 
 | ファイル | 内容 |
 |---|---|
-| `phmd_codegen/` | PH+MD コード生成器本体：`algebra.py`（厳密整数多項式展開・アキュムレータ CSE）、`verify.py`（多項式再構成検証・SymPy 照合・診断レポート）、`ir.py`（型付き IR）、`optimize.py`（Brayton–McMullen CSE・別名畳み込み・TSP/2-opt・マルチターゲット TN-UV 計画）、`emit_common.py`（符号正規化 C++ 整形・テンプレート化 Stage-1・BM／TN-UV 共通部品）、`emit_cxx.py`（単一および raised+lowered ペア統合純粋エミッタ）、`sharding.py`（並列ペアシャーディング I/O）、`manifest.py`（四重項表・ディスパッチ `.inc`・CMake ソース一覧の単一マニフェスト）、`cli.py` |
+| `phmd_codegen/` | PH+MD コード生成器本体：`algebra.py`（厳密整数多項式展開・アキュムレータ CSE）、`verify.py`（多項式再構成検証・SymPy 照合・診断レポート）、`ir.py`（`VarSpace` 型付き IR）、`optimize.py`（Brayton–McMullen CSE・別名畳み込み・TSP/2-opt・マルチターゲット TN-UV／実行モード計画）、`emit_common.py`（符号正規化 C++ 整形・テンプレート化 Stage-1・BM／TN-UV 共通部品）、`emit_cxx.py`（単一および raised+lowered ペア統合純粋エミッタ）、`sharding.py`（並列ペアシャーディング I/O）、`manifest.py`（四重項表・ディスパッチ `.inc`・`kPhmdMaxGeneratedQuartetSize`・CMake ソース一覧の単一マニフェスト）、`cli.py` |
+| `codegen_common.py` | SPDX ヘッダ整形および全生成器共通のアトミックファイル書き出し `atomic_write_text()` |
 | `gen_eri_kernels.py` | `phmd_codegen.cli` のコマンドライン入口 |
 | `gen_chebyshev_boys_grid.py` | Boys 関数 F_m(T) の区間ごとの補間多項式表（mpmath による多倍長計算） |
-| `gen_fast_yukawa_tables.py` | 湯川・Slater コア積分用の `erfcx` / `exp` Chebyshev 多項式表（mpmath による多倍長計算） |
+| `gen_fast_yukawa_tables.py` | 湯川・Slater コア積分用の `erfcx` 表および `simd.hpp` と共有する `exp` Chebyshev 多項式表 `simd_exp_poly.inc`（mpmath による多倍長計算） |
 | `rys/rys_chebyshev.cpp`, `rys/rys_quad_quadmath.hpp` | Rys 多項式の根・重みの Chebyshev 補間表（4 倍精度で計算） |
 | `rys/rys_tmax.cpp` | Hermite 漸近式に切り替える T_MAX の表（`TMAX_TABLE.md`） |
 | `rys/Makefile`, `rys/format_chebyshev.py`, `rys/chebyshev_table.txt` | 上 2 つのビルドと、次数表（`CHEBYSHEV_TABLE.md`）の整形 |

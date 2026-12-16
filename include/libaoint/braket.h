@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "libaoint/charges.h"
+
 #include <any>
 #include <array>
 #include <stdexcept>
@@ -13,9 +15,6 @@
 #include <vector>
 
 namespace libaoint {
-
-using value_type = double;   ///< type of the integrals
-using scalar_type = double;  ///< type of exponents, coefficients, parameters
 
 /// Type-erased operator parameters (libint2::any).
 using any = std::any;
@@ -110,17 +109,6 @@ constexpr BraKet default_braket(Operator oper)
 /// Parameters of the Gaussian geminal operators: (exponent, coefficient)
 /// of every primitive geminal.
 using ContractedGaussianGeminal = std::vector<std::pair<double, double>>;
-
-/// libaoint extension: nuclear charge with optional finite Gaussian charge
-/// distribution rho_c(r) = charge * (zeta / pi)^(3/2) * exp(-zeta |r - center|^2).
-/// zeta == 0 (or +inf) represents a point charge; zeta > 0 represents a
-/// Gaussian nuclear charge whose potential is -charge * erf(sqrt(zeta) r) / r.
-struct GaussianCharge {
-    scalar_type charge = 0;
-    std::array<scalar_type, 3> center{{0, 0, 0}};
-    scalar_type zeta = 0;
-};
-using GaussianCharges = std::vector<GaussianCharge>;
 
 namespace detail {
 

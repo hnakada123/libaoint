@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Strict ISO C++17 conformance & Policy B separation-of-concerns tests:
+//   - standalone C++17 header compilation for decoupled public headers
+//     (`workspace.h`, `operator_params.h`, `context.h`, `evaluator.h`,
+//      `schwarz.h`, `contraction.h`, `grid_potential.h`, `overlap_3c.h`,
+//      `deriv_map.h`, `tensor.h`, `c_api.h`),
+//   - per-instance `SHGShellOrdering` (`Standard`, `Gaussian`, `MOLDEN`)
+//     including `MOLDEN == Gaussian` compatibility with `SchwarzBounds`,
+//   - consistent `ScreeningMethod::Invalid` behaviour across `Engine` and
+//     `Evaluator` (disables heuristic pair screening),
+//   - thread-safe per-call `enforce_unit_norm` on `Shell` and `BasisContext::from_flat`.
+
+#include <libaoint/workspace.h>
+#include <libaoint/operator_params.h>
+#include <libaoint/context.h>
+#include <libaoint/evaluator.h>
+#include <libaoint/schwarz.h>
+#include <libaoint/contraction.h>
+#include <libaoint/grid_potential.h>
+#include <libaoint/overlap_3c.h>
+#include <libaoint/deriv_map.h>
+#include <libaoint/tensor.h>
+#include <libaoint/c_api.h>
+#include <libaoint.hpp>
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+namespace {
+
+int g_failed = 0;
+
+void expect(bool ok, const char* msg)
+{
+    if (!ok) {
+        std::printf("FAIL: %s\n", msg);
+        ++g_failed;
+    }
+}
+
+void test_per_instance_shg_ordering_and_molden_equiv()
+{
+    using namespace libaoint;
+
+    const Shell s_sh({1.4, 0.45}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}});
+    const Shell d_sh({0.85}, {{2, true, {1.0}}}, {{0.7, -0.3, 0.4}});
+    const std::vector<Shell> shells{s_sh, d_sh};
+    const std::vector<int> atoms{0, 1};
+    const BasisContext ctx(shells, atoms);
+
+    // Keep global ordering at Standard while creating per-instance Gaussian & MOLDEN objects.
+    set_solid_harmonics_ordering(SHGShellOrdering_Standard);
+
+    Evaluator ev_std(ctx, Operator::coulomb, 0, 0.0);
+    Evaluator ev_gau(ctx, Operator::coulomb, 0, 0.0);
+    Evaluator ev_mol(ctx, Operator::coulomb, 0, 0.0);
+    ev_gau.set(SHGShellOrdering_Gaussian);
+    ev_mol.set(SHGShellOrdering_MOLDEN);
+
+    // SchwarzBounds built with Gaussian ordering must attach cleanly to MOLDEN Evaluator (M-6.3)
+    SchwarzBounds sb_gau(ctx, Operator::coulomb, 0, default_parameters{},
+                         CartesianShellNormalization::standard,
+                         SHGShellOrdering_Gaussian);
+    expect(sb_gau.solid_harmonics_ordering() == SHGShellOrdering_Gaussian,
+           "SchwarzBounds records explicit SHGShellOrdering");
+    ev_mol.set_schwarz_bounds(&sb_gau);
+    ev_gau.set_schwarz_bounds(&sb_gau);
+    expect(ev_mol.schwarz_bounds() != nullptr &&
+           ev_mol.schwarz_bounds()->solid_harmonics_ordering() == SHGShellOrdering_Gaussian,
+           "Evaluator(MOLDEN) accepts SchwarzBounds(Gaussian)");
+
+    Workspace ws;
+    ws.reserve(256);
+    std::vector<double> out_std(ev_std.max_buffer_size(), 0.0);
+    std::vector<double> out_gau(ev_gau.max_buffer_size(), 0.0);
+    std::vector<double> out_mol(ev_mol.max_buffer_size(), 0.0);
+    expect(ev_std.compute2(1, 0, 1, 0, out_std.data(), ws, 0.0) &&
+           ev_gau.compute2(1, 0, 1, 0, out_gau.data(), ws, 0.0) &&
+           ev_mol.compute2(1, 0, 1, 0, out_mol.data(), ws, 0.0),
+           "compute2 on Standard, Gaussian, and MOLDEN Evaluators");
+
+    // Gaussian and MOLDEN orderings are identical; Standard differs on d-shell m-order.
+    expect(out_gau == out_mol, "MOLDEN and Gaussian solid-harmonic orderings match bit-for-bit");
+    expect(out_std != out_gau, "per-instance Gaussian ordering differs from Standard on d shells");
+    ws.release();
+
+    // Verify per-instance SHGShellOrdering on Engine, GridPotentialEngine, ThreeCenterOverlapEngine
+    Engine eng_std(Operator::overlap, 2, 2, 0);
+    Engine eng_gau(Operator::overlap, 2, 2, 0);
+    eng_gau.set(SHGShellOrdering_Gaussian);
+    const auto* p_std = eng_std.compute(s_sh, d_sh)[0];
+    const auto* p_gau = eng_gau.compute(s_sh, d_sh)[0];
+    bool eng_diff = false;
+    for (std::size_t k = 0; k < 5; ++k) {
+        if (std::abs(p_std[k] - p_gau[k]) > 1e-12) eng_diff = true;
+    }
+    expect(eng_diff, "Engine per-instance set(SHGShellOrdering) overrides global ordering");
+
+    const std::array<double, 3> grid_pt{{0.25, -0.4, 0.6}};
+    GridPotentialEngine ge_gau(2, 0), ge_mol(2, 0);
+    ge_gau.set(SHGShellOrdering_Gaussian);
+    ge_mol.set(SHGShellOrdering_MOLDEN);
+    double g1[5]{}, g2[5]{};
+    ge_gau.compute(ctx, 0, 1, &grid_pt, 1, g1, ws);
+    ge_mol.compute(ctx, 0, 1, &grid_pt, 1, g2, ws);
+    for (int k = 0; k < 5; ++k) {
+        expect(g1[k] == g2[k], "GridPotentialEngine Gaussian == MOLDEN");
+    }
+
+    ThreeCenterOverlapEngine o3_std(2, 0), o3_gau(2, 0);
+    o3_gau.set(SHGShellOrdering_Gaussian);
+    double o_std[5]{}, o_gau[5]{};
+    o3_std.compute(ctx, 0, 0, 1, o_std, ws);
+    o3_gau.compute(ctx, 0, 0, 1, o_gau, ws);
+    bool o3_diff = false;
+    for (int k = 0; k < 5; ++k) {
+        if (std::abs(o_std[k] - o_gau[k]) > 1e-12) o3_diff = true;
+    }
+    expect(o3_diff, "ThreeCenterOverlapEngine per-instance set(SHGShellOrdering)");
+}
+
+void test_screening_method_invalid_consistency()
+{
+    using namespace libaoint;
+
+    // Distant shell pair that Original/Conservative pair screening skips at precision = 1e-8,
+    // but ScreeningMethod::Invalid must NOT skip via heuristic pair screening (M-4.1).
+    const Shell s_a({2.0}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}});
+    const Shell s_b({2.0}, {{0, false, {1.0}}}, {{6.0, 0.0, 0.0}});
+    const BasisContext ctx(std::vector<Shell>{s_a, s_b});
+
+    Engine eng_cons(Operator::coulomb, 1, 0, 0, 1e-8);
+    eng_cons.set(ScreeningMethod::Conservative);
+    expect(eng_cons.compute(s_a, s_b, s_a, s_b)[0] == nullptr,
+           "Engine(Conservative) screens out distant (ab|ab)");
+
+    Engine eng_inv(Operator::coulomb, 1, 0, 0, 1e-8);
+    eng_inv.set(ScreeningMethod::Invalid);
+    const double* p_inv = eng_inv.compute(s_a, s_b, s_a, s_b)[0];
+    expect(p_inv != nullptr,
+           "Engine(ScreeningMethod::Invalid) disables pair screening consistently with Evaluator");
+
+    Evaluator ev_inv(ctx, Operator::coulomb, 0, 1e-8);
+    ev_inv.set(ScreeningMethod::Invalid);
+    Workspace ws;
+    double v_ev = 0.0;
+    expect(ev_inv.compute2(0, 1, 0, 1, &v_ev, ws, 1e-8),
+           "Evaluator(ScreeningMethod::Invalid) disables fallback heuristic quartet skipping");
+}
+
+void test_per_call_enforce_unit_norm()
+{
+    using namespace libaoint;
+
+    // Unnormalized 2-primitive contraction without modifying global do_enforce_unit_normalization
+    expect(Shell::do_enforce_unit_normalization(), "global unit norm remains true by default");
+    const Shell sh_unit({1.8, 0.5}, {{0, false, {0.3, 0.2}}}, {{0.0, 0.0, 0.0}},
+                        /*embed_norm=*/true, /*enforce_unit_norm=*/true);
+    const Shell sh_raw({1.8, 0.5}, {{0, false, {0.3, 0.2}}}, {{0.0, 0.0, 0.0}},
+                       /*embed_norm=*/true, /*enforce_unit_norm=*/false);
+
+    Engine ovlp(Operator::overlap, 2, 0, 0);
+    const double s_unit = ovlp.compute(sh_unit, sh_unit)[0][0];
+    const double s_raw = ovlp.compute(sh_raw, sh_raw)[0][0];
+    expect(std::abs(s_unit - 1.0) < 1e-14 && std::abs(s_raw - 1.0) > 0.1,
+           "5-arg Shell(..., embed_norm, enforce_unit_norm) controls unit normalization locally");
+
+    const int am[1] = {0};
+    const int pure[1] = {0};
+    const std::size_t npr[1] = {2};
+    const double exps[2] = {1.8, 0.5};
+    const double cfs[2] = {0.3, 0.2};
+    const double org[3] = {0.0, 0.0, 0.0};
+    const BasisContext ctx_raw = BasisContext::from_flat(
+        1, am, pure, npr, exps, cfs, org, /*embed_norm=*/true, /*enforce_unit_norm=*/false);
+    Evaluator ev_ov(ctx_raw, Operator::overlap, 0, 0.0);
+    Workspace ws;
+    double v_ctx = 0.0;
+    ev_ov.compute1(0, 0, &v_ctx, ws);
+    expect(std::abs(v_ctx - s_raw) < 1e-14,
+           "BasisContext::from_flat(..., embed_norm, enforce_unit_norm) matches 5-arg Shell");
+}
+
+}  // namespace
+
+int main()
+{
+    libaoint::initialize();
+    test_per_instance_shg_ordering_and_molden_equiv();
+    test_screening_method_invalid_consistency();
+    test_per_call_enforce_unit_norm();
+    libaoint::finalize();
+
+    if (g_failed == 0) {
+        std::printf("test_cxx17_headers: ALL PASSED\n");
+        return 0;
+    }
+    std::printf("test_cxx17_headers: %d FAILED\n", g_failed);
+    return 1;
+}

@@ -6,8 +6,8 @@
 Implementation lives in the `tools/phmd_codegen/` package:
   * algebra.py  -- PH+MD polynomial expansion and cross-component CSE
   * ir.py       -- Typed Stage-2/TN-UV intermediate representation
-  * optimize.py -- BM-CSE, alias folding, TSP/2-opt, exact DP split, TN-UV
-  * emit_cxx.py -- Sign-aware C++ emitters with automatic statement chunking
+  * optimize.py -- BM-CSE, alias folding, TSP/2-opt, TN-UV planning, strategy selection
+  * emit_cxx.py -- Pure C++ kernel renderer with automatic statement chunking
   * manifest.py -- Single source of truth for quartet tables & build manifests
   * cli.py      -- Command-line mode dispatcher
 """

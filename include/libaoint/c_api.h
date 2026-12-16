@@ -82,10 +82,11 @@ typedef enum libaoint_cart_norm {
     LIBAOINT_CART_NORM_UNIFORM = 1
 } libaoint_cart_norm_t;
 
-/* Solid-harmonic ordering conventions */
+/* Solid-harmonic ordering conventions (values match libaoint::SHGShellOrdering) */
 typedef enum libaoint_shg_ordering {
-    LIBAOINT_SHG_STANDARD = 0,
-    LIBAOINT_SHG_GAUSSIAN = 1
+    LIBAOINT_SHG_STANDARD = 1,
+    LIBAOINT_SHG_GAUSSIAN = 2,
+    LIBAOINT_SHG_MOLDEN = 3
 } libaoint_shg_ordering_t;
 
 /* Primitive-pair / fallback quartet screening methods */
@@ -211,6 +212,7 @@ void libaoint_engine_destroy(libaoint_engine_t* eng);
 int libaoint_engine_set_precision(libaoint_engine_t* eng, double prec);
 int libaoint_engine_prescale_by(libaoint_engine_t* eng, double scale);
 int libaoint_engine_set_cartesian_norm(libaoint_engine_t* eng, int norm);
+int libaoint_engine_set_solid_harmonics_ordering(libaoint_engine_t* eng, int ordering);
 
 /* Parameter setters matching the operator type */
 int libaoint_engine_set_omega(libaoint_engine_t* eng, double omega);
@@ -306,6 +308,7 @@ int libaoint_grid_engine_set_attenuation(
     double omega);
 int libaoint_grid_engine_prescale_by(libaoint_grid_engine_t* eng, double scale);
 int libaoint_grid_engine_set_cartesian_norm(libaoint_grid_engine_t* eng, int norm);
+int libaoint_grid_engine_set_solid_harmonics_ordering(libaoint_grid_engine_t* eng, int ordering);
 int libaoint_grid_engine_nderiv_sets(const libaoint_grid_engine_t* eng, size_t* out_nsets);
 
 /* Evaluates <s1| v(|r - R_g|) |s2> into caller-allocated `out` of size
@@ -330,6 +333,8 @@ void libaoint_overlap3c_engine_destroy(libaoint_overlap3c_engine_t* eng);
 
 int libaoint_overlap3c_engine_prescale_by(libaoint_overlap3c_engine_t* eng, double scale);
 int libaoint_overlap3c_engine_set_cartesian_norm(libaoint_overlap3c_engine_t* eng, int norm);
+int libaoint_overlap3c_engine_set_solid_harmonics_ordering(
+    libaoint_overlap3c_engine_t* eng, int ordering);
 int libaoint_overlap3c_engine_nderiv_sets(
     const libaoint_overlap3c_engine_t* eng, size_t* out_nsets);
 
@@ -558,6 +563,7 @@ int libaoint_evaluator_set_precision(libaoint_evaluator_t* ev, double prec);
 int libaoint_evaluator_set_screening_method(libaoint_evaluator_t* ev, int method);
 int libaoint_evaluator_prescale_by(libaoint_evaluator_t* ev, double scale);
 int libaoint_evaluator_set_cartesian_norm(libaoint_evaluator_t* ev, int norm);
+int libaoint_evaluator_set_solid_harmonics_ordering(libaoint_evaluator_t* ev, int ordering);
 int libaoint_evaluator_set_schwarz_bounds(
     libaoint_evaluator_t* ev, const libaoint_schwarz_t* bounds);
 
@@ -695,6 +701,36 @@ int libaoint_evaluator_compute_deriv2_masked(
     libaoint_workspace_t* ws,
     double cutoff,
     int* out_nonzero);
+
+/* -------------------------------------------------------------------------
+ * Direct density-matrix contraction drivers (4-center two-body xx_xx)
+ * ------------------------------------------------------------------------- */
+
+int libaoint_contract_fock(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* J,
+    double* K,
+    libaoint_workspace_t* ws,
+    double cutoff);
+
+int libaoint_contract_2body_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* grad_out,
+    libaoint_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff);
+
+int libaoint_contract_2body_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* hess_out,
+    libaoint_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff);
 
 #ifdef __cplusplus
 }

@@ -5,5 +5,6 @@
 #pragma once
 
 #include "config.h"
+#include "math.h"
 #include "../../shell.h"
 #include "../../shellpair.h"

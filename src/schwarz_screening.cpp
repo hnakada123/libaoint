@@ -19,10 +19,10 @@ bool resolve_2body_sides(
     const SchwarzBounds& bounds,
     BraKet braket,
     int s0, int s1, int s2, int s3,
-    SchwarzBounds::Impl::SideView& bra_out,
-    SchwarzBounds::Impl::SideView& ket_out) noexcept
+    SchwarzImpl::SideView& bra_out,
+    SchwarzImpl::SideView& ket_out) noexcept
 {
-    const auto& b = bounds.impl();
+    const auto& b = detail::impl_of(bounds);
     const int nsh = bounds.nshells();
     const int naux = bounds.aux_nshells();
     const auto valid_main = [nsh](int s) noexcept { return s >= 0 && s < nsh; };
@@ -75,18 +75,18 @@ bool check_schwarz_cutoff_2body(
     if (bounds == nullptr || !(cutoff > 0.0)) return true;
     if (!(abs_prescale > 0.0)) return false;
 
-    SchwarzBounds::Impl::SideView bra, ket;
+    SchwarzImpl::SideView bra, ket;
     if (!resolve_2body_sides(*bounds, braket, s0, s1, s2, s3, bra, ket)) {
         return true;
     }
     if (deriv_order == 0) {
-        return SchwarzBounds::Impl::bilinear_d0(bra, ket) * abs_prescale >= cutoff;
+        return SchwarzImpl::bilinear_d0(bra, ket) * abs_prescale >= cutoff;
     }
     if (deriv_order == 1 && bra.has_d1 && ket.has_d1) {
-        return SchwarzBounds::Impl::bilinear_max_d1(bra, ket) * abs_prescale >= cutoff;
+        return SchwarzImpl::bilinear_max_d1(bra, ket) * abs_prescale >= cutoff;
     }
     if (deriv_order == 2 && bra.has_d2 && ket.has_d2) {
-        return SchwarzBounds::Impl::bilinear_max_d2(bra, ket) * abs_prescale >= cutoff;
+        return SchwarzImpl::bilinear_max_d2(bra, ket) * abs_prescale >= cutoff;
     }
     return true;
 }
@@ -103,7 +103,7 @@ void apply_deriv1_bound_screening_2body(
         plan.active_axes == 0 || !(threshold > 0.0)) {
         return;
     }
-    SchwarzBounds::Impl::SideView bra, ket;
+    SchwarzImpl::SideView bra, ket;
     if (!resolve_2body_sides(bounds, braket, i, j, k, l, bra, ket) ||
         !bra.has_d1 || !ket.has_d1) {
         return;
@@ -217,7 +217,7 @@ void apply_deriv2_bound_screening(
         return;
     }
 
-    const auto& b_impl = bounds.impl();
+    const auto& b_impl = detail::impl_of(bounds);
     const auto bra = b_impl.pair_side_unchecked(i, j);
     const auto ket = b_impl.pair_side_unchecked(k, l);
 
@@ -251,7 +251,7 @@ void apply_deriv2_bound_screening(
                 if ((cm1 & (1u << c1)) == 0u) continue;
                 for (int c2 = 0; c2 < 4; ++c2) {
                     if ((cm2 & (1u << c2)) == 0u) continue;
-                    b_sum += SchwarzBounds::Impl::bilinear_block_d2(
+                    b_sum += SchwarzImpl::bilinear_block_d2(
                         bra, ket, 3 * c1 + ax1, 3 * c2 + ax2);
                 }
             }

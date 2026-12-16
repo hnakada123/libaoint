@@ -38,6 +38,10 @@ private:
     std::vector<Slot> slots_;
 };
 
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
+
 // Estimate largest primitive-pair `ln_scr` for `(s1, s2)` using `uid_cache`
 // when `id1` and `id2` are valid (e.g. `BasisContext` shells inside `Workspace`).
 double estimate_pair_screening_uid(
@@ -87,5 +91,9 @@ private:
 
 EngineThreadCache& engine_thread_cache();
 void release_engine_thread_cache() noexcept;
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif
 
 }  // namespace libaoint::detail

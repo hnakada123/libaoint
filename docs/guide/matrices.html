@@ -303,7 +303,7 @@ three.<span class="libaoint-api">compute3c_block</span>(0, aux.<span class="liba
       <ul>
         <li><strong>4 中心の 2 電子積分 (μν|λσ)</strong>：4 階の配列全体を保存すると nbf<sup>4</sup> の記憶領域が必要になるため、全要素を書き出す関数はありません。
           その代わり、密度行列 <var>D</var> と直接縮約して nbf × nbf の Coulomb 行列 <var>J</var>・交換行列 <var>K</var> を 1 回の呼び出しで作る
-          <code>eri.<span class="libaoint-api">contract_fock</span>(D, J, K, ws, cutoff, &amp;dnorms)</code> があります。複数の密度行列との縮約や OpenMP による並列ループを呼び出し側で組むときは、シェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼びます。
+          <code>libaoint::<span class="libaoint-api">contract_fock</span>(eri, D, J, K, ws, cutoff, &amp;dnorms)</code> があります。複数の密度行列との縮約や OpenMP による並列ループを呼び出し側で組むときは、シェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼びます。
           8 重対称性と密度重み付き Schwarz 上限（<code class="libaoint-api">SchwarzBounds</code>・<code class="libaoint-api">ShellBlockNorms</code>）を使う方法は、<a href="../eri/jk.html">電子反発積分のガイド</a>で説明します。</li>
         <li><strong>3 中心重なり ⟨ab|c⟩</strong>：<code class="libaoint-api">Evaluator</code> や <code class="libaoint-api">compute_matrix</code> には含まれませんが、<code class="libaoint-api">ThreeCenterOverlapEngine</code> の <code class="libaoint-api">compute</code> に <code class="libaoint-api">BasisContext</code> とシェル番号 <code>(ctx, i, j, k, out)</code>（または 3 つの基底 <code>(ctx1, i, ctx2, j, ctx3, k, out)</code>）や <code class="libaoint-api">Shell</code> を 3 個ずつ渡して計算します。
           全体の配列を組み立てる例は <a href="../overlap-3c/h2-tensor.html">H₂ の 3 中心重なりテンソル</a>にあります。</li>

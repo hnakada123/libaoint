@@ -1415,22 +1415,22 @@ void test_compute3c_batch_and_direct_contractions()
         ev0_scr.set_schwarz_bounds(&sb_obs);
 
         std::vector<double> J_got(nbf * nbf, -1.0), K_got(nbf * nbf, -1.0);
-        ev0_ref.contract_fock(D.data(), J_got.data(), K_got.data(), ws, 0.0);
+        libaoint::contract_fock(ev0_ref, D.data(), J_got.data(), K_got.data(), ws, 0.0);
         for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
             stats.check(J_got[idx], J_ref[idx], 1e-13, 1e-13, "contract_fock exact J");
             stats.check(K_got[idx], K_ref[idx], 1e-13, 1e-13, "contract_fock exact K");
         }
 
         std::vector<double> J_scr(nbf * nbf, -1.0), K_scr(nbf * nbf, -1.0);
-        ev0_scr.contract_fock(D.data(), J_scr.data(), K_scr.data(), ws, 1.0e-12, &dn);
+        libaoint::contract_fock(ev0_scr, D.data(), J_scr.data(), K_scr.data(), ws, 1.0e-12, &dn);
         for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
             stats.check(J_scr[idx], J_ref[idx], 5e-11, 5e-11, "contract_fock DSchwarz J");
             stats.check(K_scr[idx], K_ref[idx], 5e-11, 5e-11, "contract_fock DSchwarz K");
         }
 
         std::vector<double> J_only(nbf * nbf, -1.0), K_only(nbf * nbf, -1.0);
-        ev0_scr.contract_fock(D.data(), J_only.data(), nullptr, ws, 1.0e-12, &dn);
-        ev0_scr.contract_fock(D.data(), nullptr, K_only.data(), ws, 1.0e-12, &dn);
+        libaoint::contract_fock(ev0_scr, D.data(), J_only.data(), nullptr, ws, 1.0e-12, &dn);
+        libaoint::contract_fock(ev0_scr, D.data(), nullptr, K_only.data(), ws, 1.0e-12, &dn);
         for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
             stats.check(J_only[idx], J_ref[idx], 5e-11, 5e-11, "contract_fock J-only");
             stats.check(K_only[idx], K_ref[idx], 5e-11, 5e-11, "contract_fock K-only");
@@ -1512,8 +1512,10 @@ void test_compute3c_batch_and_direct_contractions()
         ev2_scr.set_schwarz_bounds(&sb_obs);
 
         std::vector<double> grad_got(ncoord, -1.0), grad_scr(ncoord, -1.0);
-        ev1_ref.contract_2body_deriv1(D.data(), grad_got.data(), ws, j_sc, k_sc, 0.0);
-        ev1_scr.contract_2body_deriv1(D.data(), grad_scr.data(), ws, j_sc, k_sc, 1.0e-11, &dn);
+        libaoint::contract_2body_deriv1(
+            ev1_ref, D.data(), grad_got.data(), ws, j_sc, k_sc, 0.0);
+        libaoint::contract_2body_deriv1(
+            ev1_scr, D.data(), grad_scr.data(), ws, j_sc, k_sc, 1.0e-11, &dn);
 
         for (std::size_t idx = 0; idx < ncoord; ++idx) {
             stats.check(grad_got[idx], grad_ref[idx], 1e-12, 1e-12, "contract_2body_deriv1 exact");
@@ -1526,8 +1528,10 @@ void test_compute3c_batch_and_direct_contractions()
         }
 
         std::vector<double> hess_got(ncoord * ncoord, -1.0), hess_scr(ncoord * ncoord, -1.0);
-        ev2_ref.contract_2body_deriv2(D.data(), hess_got.data(), ws, j_sc, k_sc, 0.0);
-        ev2_scr.contract_2body_deriv2(D.data(), hess_scr.data(), ws, j_sc, k_sc, 1.0e-10, &dn);
+        libaoint::contract_2body_deriv2(
+            ev2_ref, D.data(), hess_got.data(), ws, j_sc, k_sc, 0.0);
+        libaoint::contract_2body_deriv2(
+            ev2_scr, D.data(), hess_scr.data(), ws, j_sc, k_sc, 1.0e-10, &dn);
 
         for (std::size_t p = 0; p < ncoord; ++p) {
             for (std::size_t q = 0; q < ncoord; ++q) {
@@ -1572,7 +1576,7 @@ void test_compute3c_batch_and_direct_contractions()
             Evaluator ev(c, Operator::coulomb, 0, 0.0);
             ev.prescale_by(0.85);
             std::vector<double> Jm(nbf * nbf, 0.0), Km(nbf * nbf, 0.0);
-            ev.contract_fock(D_gen.data(), Jm.data(), Km.data(), ws, 0.0);
+            libaoint::contract_fock(ev, D_gen.data(), Jm.data(), Km.data(), ws, 0.0);
             double e = 0.0;
             for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
                 e += 0.5 * D_gen[idx] * (j_sc * Jm[idx] - k_sc * Km[idx]);
@@ -1584,13 +1588,13 @@ void test_compute3c_batch_and_direct_contractions()
             Evaluator ev(c, Operator::coulomb, 1, 0.0);
             ev.prescale_by(0.85);
             std::vector<double> g(ncoord, 0.0);
-            ev.contract_2body_deriv1(D_gen.data(), g.data(), ws, j_sc, k_sc, 0.0);
+            libaoint::contract_2body_deriv1(ev, D_gen.data(), g.data(), ws, j_sc, k_sc, 0.0);
             return g;
         };
 
         const auto g0 = eval_g2e(obs);
         std::vector<double> h0(ncoord * ncoord, 0.0);
-        ev2_ref.contract_2body_deriv2(D_gen.data(), h0.data(), ws, j_sc, k_sc, 0.0);
+        libaoint::contract_2body_deriv2(ev2_ref, D_gen.data(), h0.data(), ws, j_sc, k_sc, 0.0);
 
         for (int c = 0; c < static_cast<int>(ncoord); ++c) {
             const double ep1 = eval_e2e(make_shifted_ctx(c, +h));
@@ -1620,21 +1624,24 @@ void test_compute3c_batch_and_direct_contractions()
         bad_dn.nshells = 1;
         std::vector<double> dummy(nbf * nbf, 0.0);
         expect_throws<std::invalid_argument>(
-            [&] { ev0_ref.contract_fock(D_sym.data(), dummy.data(), nullptr, ws, 0.0, &bad_dn); },
+            [&] {
+                libaoint::contract_fock(
+                    ev0_ref, D_sym.data(), dummy.data(), nullptr, ws, 0.0, &bad_dn);
+            },
             "contract_fock rejects mismatched ShellBlockNorms");
         expect_throws<std::logic_error>(
-            [&] { ev1_ref.contract_fock(D_sym.data(), dummy.data(), nullptr, ws, 0.0); },
+            [&] { libaoint::contract_fock(ev1_ref, D_sym.data(), dummy.data(), nullptr, ws, 0.0); },
             "contract_fock rejects deriv_order != 0");
         expect_throws<std::out_of_range>(
             [&] {
-                ev0_ref.contract_fock_range(
-                    2u, 1u, D_sym.data(), dummy.data(), nullptr, ws, 0.0);
+                libaoint::contract_fock_range(
+                    ev0_ref, 2u, 1u, D_sym.data(), dummy.data(), nullptr, ws, 0.0);
             },
             "contract_fock_range rejects begin > end");
         expect_throws<std::out_of_range>(
             [&] {
-                ev0_ref.contract_fock_range(
-                    0u, ev0_ref.num_bra_pairs() + 1u,
+                libaoint::contract_fock_range(
+                    ev0_ref, 0u, ev0_ref.num_bra_pairs() + 1u,
                     D_sym.data(), dummy.data(), nullptr, ws, 0.0);
             },
             "contract_fock_range rejects end > num_bra_pairs");
@@ -1665,9 +1672,12 @@ void test_compute3c_batch_and_direct_contractions()
 
             std::vector<double> J_full(nbf * nbf, 0.0), K_full(nbf * nbf, 0.0);
             std::vector<double> g_full(ncoord, 0.0), h_full(ncoord * ncoord, 0.0);
-            ev0.contract_fock(D_gen.data(), J_full.data(), K_full.data(), ws, cut, &dn_gen);
-            ev1.contract_2body_deriv1(D_gen.data(), g_full.data(), ws, 1.0, 0.4, cut, &dn_gen);
-            ev2.contract_2body_deriv2(D_gen.data(), h_full.data(), ws, 1.0, 0.4, cut, &dn_gen);
+            libaoint::contract_fock(
+                ev0, D_gen.data(), J_full.data(), K_full.data(), ws, cut, &dn_gen);
+            libaoint::contract_2body_deriv1(
+                ev1, D_gen.data(), g_full.data(), ws, 1.0, 0.4, cut, &dn_gen);
+            libaoint::contract_2body_deriv2(
+                ev2, D_gen.data(), h_full.data(), ws, 1.0, 0.4, cut, &dn_gen);
 
             std::vector<double> J_sum(nbf * nbf, 0.0), K_sum(nbf * nbf, 0.0);
             std::vector<double> g_sum(ncoord, 0.0), h_sum(ncoord * ncoord, 0.0);
@@ -1676,14 +1686,14 @@ void test_compute3c_batch_and_direct_contractions()
 
             for (const auto& sl : slices) {
                 Workspace slice_ws;
-                ev0.contract_fock_range(
-                    sl.first, sl.second, D_gen.data(), J_part.data(), K_part.data(),
+                libaoint::contract_fock_range(
+                    ev0, sl.first, sl.second, D_gen.data(), J_part.data(), K_part.data(),
                     slice_ws, cut, &dn_gen);
-                ev1.contract_2body_deriv1_range(
-                    sl.first, sl.second, D_gen.data(), g_part.data(),
+                libaoint::contract_2body_deriv1_range(
+                    ev1, sl.first, sl.second, D_gen.data(), g_part.data(),
                     slice_ws, 1.0, 0.4, cut, &dn_gen);
-                ev2.contract_2body_deriv2_range(
-                    sl.first, sl.second, D_gen.data(), h_part.data(),
+                libaoint::contract_2body_deriv2_range(
+                    ev2, sl.first, sl.second, D_gen.data(), h_part.data(),
                     slice_ws, 1.0, 0.4, cut, &dn_gen);
 
                 for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {

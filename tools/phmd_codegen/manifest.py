@@ -2,8 +2,8 @@
 """Single source of truth for PH+MD quartet manifests, dispatch headers, and CMake lists.
 
 Centralizes all canonical quartet lists, pair deduplication, shard counts,
-split-kernel parameters, generated file names, C++ dispatch `.inc` headers,
-and `src/engine/generated/generated_sources.cmake` so `regenerate.py`,
+generated file names, maximum output buffer bounds, C++ dispatch `.inc`
+headers, and `src/engine/generated/generated_sources.cmake` so `regenerate.py`,
 `CMakeLists.txt`, `md_eri_simd.hpp`, and `gen_eri_kernels.py` never drift.
 """
 
@@ -81,6 +81,22 @@ def build_pair_dedup_list() -> list[tuple[tuple[int, int, int, int], int, tuple[
     return out
 
 
+def _ncart(l: int) -> int:
+    return (l + 1) * (l + 2) // 2
+
+
+def _quartet_cart_size(q: tuple[int, int, int, int]) -> int:
+    return _ncart(q[0]) * _ncart(q[1]) * _ncart(q[2]) * _ncart(q[3])
+
+
+def max_generated_quartet_size() -> int:
+    """Largest Cartesian output block across all generated single and pair PH+MD kernels."""
+    best = max(_quartet_cart_size(q) for q in ALL_SINGLE_PHMD_TYPES)
+    for t1, _, t2 in build_pair_dedup_list():
+        best = max(best, _quartet_cart_size(t1), _quartet_cart_size(t2))
+    return best
+
+
 def all_generated_cpp_sources() -> list[str]:
     """Return the canonical ordered list of generated engine `.cpp` files."""
     out: list[str] = []
@@ -110,8 +126,10 @@ def gen_single_dispatch_header() -> str:
     lines = [
         "// SPDX-License-Identifier: Apache-2.0",
         "",
-        "// Auto-generated PH+MD single-quartet declarations, availability query,",
-        "// and unified dispatcher (generated from tools/phmd_codegen/manifest.py).",
+        "// Auto-generated PH+MD single-quartet declarations, maximum buffer size,",
+        "// availability query, and unified dispatcher (from tools/phmd_codegen/manifest.py).",
+        "",
+        f"inline constexpr int kPhmdMaxGeneratedQuartetSize = {max_generated_quartet_size()};",
         "",
     ]
     W = lines.append

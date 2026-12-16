@@ -23,11 +23,13 @@ from .ir import (
     CONST_ONE,
     AssignDef,
     BmStage2Plan,
+    KernelExecPlan,
     KetDagOp,
     LinComb,
     OutputAccum,
     TnUvPlan,
     VarRef,
+    VarSpace,
     make_prod_term,
 )
 
@@ -325,7 +327,11 @@ def _prune_single_use_alias_cubes(
 # ---- Stage-2 BM-CSE Factoring with Alias Forwarding ------------------------
 
 def _factor_bra_side(
-    raw_bucket_lists, n_h: int, h_arr: str = "h", hc_arr: str = "hc", hb_arr: str = "hb"
+    raw_bucket_lists,
+    n_h: int,
+    h_space: VarSpace = VarSpace.H,
+    hc_space: VarSpace = VarSpace.HC,
+    hb_space: VarSpace = VarSpace.HB,
 ):
     bra_usage: dict[tuple, int] = defaultdict(int)
     for raw_rep_buckets in raw_bucket_lists:
@@ -345,7 +351,7 @@ def _factor_bra_side(
     }
 
     def b_var(vid: int) -> VarRef:
-        return VarRef(h_arr, vid) if vid < n_h else VarRef(hc_arr, vid - n_h)
+        return VarRef(h_space, vid) if vid < n_h else VarRef(hc_space, vid - n_h)
 
     cube_defs = [
         AssignDef(new_v - n_h, LinComb.from_dict({v1: u1, v2: u2}, b_var))
@@ -364,11 +370,15 @@ def _factor_bra_side(
             hoisted_bra_id[bn] = uid
             hoist_defs.append(AssignDef(uid, lc))
 
-    return cube_defs, hoist_defs, hoisted_bra_id, alias_bra_map, single_rewritten_map, b_var, hb_arr
+    return cube_defs, hoist_defs, hoisted_bra_id, alias_bra_map, single_rewritten_map, b_var, hb_space
 
 
 def _factor_ket_side(
-    raw_bucket_lists, n_k: int, k_arr: str = "k", kc_arr: str = "kc", kh_arr: str = "kh"
+    raw_bucket_lists,
+    n_k: int,
+    k_space: VarSpace = VarSpace.K,
+    kc_space: VarSpace = VarSpace.KC,
+    kh_space: VarSpace = VarSpace.KH,
 ):
     ket_usage: dict[tuple, int] = defaultdict(int)
     for raw_rep_buckets in raw_bucket_lists:
@@ -393,8 +403,8 @@ def _factor_ket_side(
         if vid == 0:
             return CONST_ONE
         if vid <= n_k:
-            return VarRef(k_arr, vid - 1)
-        return VarRef(kc_arr, vid - (n_k + 1))
+            return VarRef(k_space, vid - 1)
+        return VarRef(kc_space, vid - (n_k + 1))
 
     cube_defs = [
         AssignDef(new_v - (n_k + 1), LinComb.from_dict({v1: u1, v2: u2}, k_var, const_slot=0))
@@ -413,16 +423,18 @@ def _factor_ket_side(
             hoisted_ket_id[kn] = vid
             hoist_defs.append(AssignDef(vid, lc))
 
-    return cube_defs, hoist_defs, hoisted_ket_id, alias_ket_map, single_rewritten_map, k_var, kh_arr
+    return cube_defs, hoist_defs, hoisted_ket_id, alias_ket_map, single_rewritten_map, k_var, kh_space
 
 
-def _assemble_plain_rep_accums(raw_rep_buckets, h_arr: str, k_arr: str) -> list[OutputAccum]:
+def _assemble_plain_rep_accums(
+    raw_rep_buckets, h_space: VarSpace = VarSpace.H, k_space: VarSpace = VarSpace.K
+) -> list[OutputAccum]:
     """Assemble typed OutputAccums for unfactored (no BM-CSE) Stage-2."""
     def b_var(vid: int) -> VarRef:
-        return VarRef(h_arr, vid)
+        return VarRef(h_space, vid)
 
     def k_var(vid: int) -> VarRef:
-        return CONST_ONE if vid == 0 else VarRef(k_arr, vid - 1)
+        return CONST_ONE if vid == 0 else VarRef(k_space, vid - 1)
 
     accums: list[OutputAccum] = []
     for idx, rb in raw_rep_buckets:
@@ -443,14 +455,14 @@ def _assemble_plain_rep_accums(raw_rep_buckets, h_arr: str, k_arr: str) -> list[
 
 def _assemble_bm_rep_accums(
     raw_rep_buckets,
-    h_arr: str,
-    hb_arr: str,
+    h_space: VarSpace,
+    hb_space: VarSpace,
     hoisted_bra_id: dict[tuple, int],
     alias_bra_map: dict[tuple, LinComb],
     single_bra_map: dict[tuple, dict[int, int]],
     b_var,
-    k_arr: str,
-    kh_arr: str,
+    k_space: VarSpace,
+    kh_space: VarSpace,
     hoisted_ket_id: dict[tuple, int],
     alias_ket_map: dict[tuple, LinComb],
     single_ket_map: dict[tuple, dict[int, int]],
@@ -461,9 +473,9 @@ def _assemble_bm_rep_accums(
         terms = []
         for gg, b_norm, k_norm in rb:
             if len(b_norm) == 1:
-                b_lc = LinComb.single(VarRef(h_arr, b_norm[0][0]), b_norm[0][1])
+                b_lc = LinComb.single(VarRef(h_space, b_norm[0][0]), b_norm[0][1])
             elif b_norm in hoisted_bra_id:
-                b_lc = LinComb.single(VarRef(hb_arr, hoisted_bra_id[b_norm]), 1)
+                b_lc = LinComb.single(VarRef(hb_space, hoisted_bra_id[b_norm]), 1)
             elif b_norm in alias_bra_map:
                 b_lc = alias_bra_map[b_norm]
             else:
@@ -472,9 +484,9 @@ def _assemble_bm_rep_accums(
             if k_norm == ((0, 1),):
                 k_lc = None
             elif len(k_norm) == 1 and k_norm[0][0] != 0 and k_norm[0][1] == 1:
-                k_lc = LinComb.single(VarRef(k_arr, k_norm[0][0] - 1), 1)
+                k_lc = LinComb.single(VarRef(k_space, k_norm[0][0] - 1), 1)
             elif k_norm in hoisted_ket_id:
-                k_lc = LinComb.single(VarRef(kh_arr, hoisted_ket_id[k_norm]), 1)
+                k_lc = LinComb.single(VarRef(kh_space, hoisted_ket_id[k_norm]), 1)
             elif k_norm in alias_ket_map:
                 k_lc = alias_ket_map[k_norm]
             else:
@@ -500,7 +512,7 @@ def extract_ir_var_masks(accums: list[OutputAccum]) -> list[tuple[int, int]]:
         bm = 0
         km = 0
         for v in acc.used_vars():
-            if v.array[0] in ("h", "w"):
+            if v.space.is_bra_or_edge:
                 bit = bra_map.setdefault(v, len(bra_map))
                 bm |= 1 << bit
             else:
@@ -593,6 +605,8 @@ def maybe_reorder_tsp(
     """Apply TSP + 2-opt ordering when `len(accums) >= 64` (skipping general 3221)."""
     if len(accums) < 64:
         return accums
+    # Non-coplanar (fd|dp) (3, 2, 2, 1) exhibits lower live-range / register-spill
+    # pressure in its natural CCA lexicographic output order than under 2-opt TSP.
     if not coplanar and (la, lb, lc, ld) == (3, 2, 2, 1):
         return accums
     masks = extract_ir_var_masks(accums)
@@ -625,7 +639,7 @@ def build_stage2_multi_plan(
     if not use_bm_cse:
         per_target = tuple(
             maybe_reorder_tsp(
-                _assemble_plain_rep_accums(raw_t, "h", "k"),
+                _assemble_plain_rep_accums(raw_t, VarSpace.H, VarSpace.K),
                 p['la'], p['lb'], p['lc'], p['ld'], p['coplanar'],
             )
             for p, raw_t in zip(plans, raw_lists)
@@ -640,15 +654,15 @@ def build_stage2_multi_plan(
             target_accums=per_target,
         )
 
-    bra_cubes, bra_hoist, h_bra_id, a_bra_map, s_bra_map, b_var, hb_arr = _factor_bra_side(
-        raw_lists, n_h_tot, h_arr="h", hc_arr="hc", hb_arr="hb")
-    ket_cubes, ket_hoist, h_ket_id, a_ket_map, s_ket_map, k_var, kh_arr = _factor_ket_side(
-        raw_lists, n_union_ket, k_arr="k", kc_arr="kc", kh_arr="kh")
+    bra_cubes, bra_hoist, h_bra_id, a_bra_map, s_bra_map, b_var, hb_space = _factor_bra_side(
+        raw_lists, n_h_tot)
+    ket_cubes, ket_hoist, h_ket_id, a_ket_map, s_ket_map, k_var, kh_space = _factor_ket_side(
+        raw_lists, n_union_ket)
     per_target = tuple(
         maybe_reorder_tsp(
             _assemble_bm_rep_accums(
-                raw_t, "h", hb_arr, h_bra_id, a_bra_map, s_bra_map, b_var,
-                "k", kh_arr, h_ket_id, a_ket_map, s_ket_map, k_var,
+                raw_t, VarSpace.H, hb_space, h_bra_id, a_bra_map, s_bra_map, b_var,
+                VarSpace.K, kh_space, h_ket_id, a_ket_map, s_ket_map, k_var,
             ),
             p['la'], p['lb'], p['lc'], p['ld'], p['coplanar'],
         )
@@ -725,13 +739,13 @@ def build_tn_uv_hybrid_plan(
     w_cubes, w_rewritten = _prune_single_use_alias_cubes(w_cubes, w_rewritten, n_e)
 
     def u_var(vid: int) -> VarRef:
-        return VarRef("h", vid) if vid < n_h else VarRef("uc", vid - n_h)
+        return VarRef(VarSpace.H, vid) if vid < n_h else VarRef(VarSpace.UC, vid - n_h)
 
     def v_var(vid: int) -> VarRef:
-        return VarRef("k1", vid) if vid < n_k1 else VarRef("vc", vid - n_k1)
+        return VarRef(VarSpace.K1, vid) if vid < n_k1 else VarRef(VarSpace.VC, vid - n_k1)
 
     def w_var(vid: int) -> VarRef:
-        return VarRef("w", vid) if vid < n_e else VarRef("wc", vid - n_e)
+        return VarRef(VarSpace.W, vid) if vid < n_e else VarRef(VarSpace.WC, vid - n_e)
 
     u_cube_defs = [
         AssignDef(nv - n_h, LinComb.from_dict({v1: c1, v2: c2}, u_var))
@@ -779,4 +793,93 @@ def build_tn_uv_hybrid_plan(
         v_stmts=v_stmt_defs,
         w_cubes=w_cube_defs,
         target_accums=target_accums,
+    )
+
+
+# ---- Top-Level Multi-Target Kernel Execution Strategy ----------------------
+
+def build_kernel_exec_plan(plans: list[dict]) -> KernelExecPlan:
+    """Select Stage-2 / TN-UV / SIMD / Estrin strategy and build all IR plans."""
+    n_targets = len(plans)
+    if n_targets not in (1, 2):
+        raise ValueError(f"Expected 1 or 2 target plans, got {n_targets}")
+    coplanar = plans[0]['coplanar']
+    h_offsets, n_acc_tot = _compute_h_offsets(plans)
+
+    L_total_max = max(p['L_total'] for p in plans)
+    max_m = max(p['max_m'] for p in plans)
+    max_j = max(p['max_j'] for p in plans)
+
+    if n_targets == 1:
+        p0 = plans[0]
+        union_bra_tuples = p0['nontriv_bra']
+        union_bra_index = p0['bra_mono_index']
+        union_ket_tuples = p0['hoisted']
+        union_ket_index = p0['ket_mono_indices']
+        live_bra = p0['live_bra_atoms']
+        live_ket = p0['live_ket_atoms']
+    else:
+        union_bra_tuples = sorted(set(plans[0]['nontriv_bra']) | set(plans[1]['nontriv_bra']))
+        union_bra_index = {bt: i for i, bt in enumerate(union_bra_tuples)}
+        union_ket_tuples = sorted(
+            set(plans[0]['hoisted']) | set(plans[1]['hoisted']),
+            key=lambda t: (sum(t), t),
+        )
+        union_ket_index = {kt: i for i, kt in enumerate(union_ket_tuples)}
+        live_bra = plans[0]['live_bra_atoms'] | plans[1]['live_bra_atoms']
+        live_ket = plans[0]['live_ket_atoms'] | plans[1]['live_ket_atoms']
+
+    pass_pqy = (not coplanar) and ('PQy' in live_ket)
+
+    raw_rep_counts = [
+        sum(
+            1 for idx in p['reduced_groups']
+            if p['representative_of'].get(idx) == idx and p['reduced_groups'][idx]
+        )
+        for p in plans
+    ]
+    n_reps_tot = sum(raw_rep_counts)
+    ket_simd_lim = 200 if n_targets == 1 else 220
+
+    use_ket_simd = all(r > 0 for r in raw_rep_counts) and (n_reps_tot <= ket_simd_lim)
+    use_bm_cse = (n_reps_tot >= 16)
+    use_estrin = not use_ket_simd
+
+    s2: BmStage2Plan | None = None
+    uv_plan: TnUvPlan | None = None
+    if use_ket_simd:
+        s2 = build_stage2_multi_plan(
+            plans, union_ket_index, len(union_ket_tuples),
+            use_bm_cse=use_bm_cse, use_estrin=False,
+        )
+        active_reps_by_t = [[acc.out_idx for acc in accs] for accs in s2.target_accums]
+    else:
+        uv_plan = build_tn_uv_hybrid_plan(plans, union_ket_index, len(union_ket_tuples))
+        active_reps_by_t = [[acc.out_idx for acc in accs] for accs in uv_plan.target_accums]
+
+    n_reps_by_t = [len(r) for r in active_reps_by_t]
+    ket_ops = build_ket_monomial_dag(union_ket_tuples, union_ket_index, min_depth=use_estrin)
+
+    return KernelExecPlan(
+        coplanar=coplanar,
+        h_offsets=h_offsets,
+        n_acc_tot=n_acc_tot,
+        L_total_max=L_total_max,
+        max_m=max_m,
+        max_j=max_j,
+        union_bra_tuples=union_bra_tuples,
+        union_bra_index=union_bra_index,
+        union_ket_tuples=union_ket_tuples,
+        union_ket_index=union_ket_index,
+        live_bra=live_bra,
+        live_ket=live_ket,
+        pass_pqy=pass_pqy,
+        use_ket_simd=use_ket_simd,
+        use_bm_cse=use_bm_cse,
+        use_estrin=use_estrin,
+        s2=s2,
+        uv_plan=uv_plan,
+        active_reps_by_t=active_reps_by_t,
+        n_reps_by_t=n_reps_by_t,
+        ket_ops=ket_ops,
     )

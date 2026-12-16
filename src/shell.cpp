@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "libaoint/shell.h"
-#include "libaoint/shellpair.h"
 
 #include "engine/math_tables.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <limits>
 #include <ostream>
@@ -17,18 +15,6 @@
 namespace libaoint {
 
 namespace {
-
-std::atomic<bool>& enforce_unit_normalization_flag()
-{
-    static std::atomic<bool> flag{true};
-    return flag;
-}
-
-std::atomic<ScreeningMethod>& default_screening_method_flag()
-{
-    static std::atomic<ScreeningMethod> method{ScreeningMethod::Original};
-    return method;
-}
 
 // Norm of the primitive x^l exp(-alpha r^2):
 //   N = (2 alpha / pi)^(3/4) (4 alpha)^(l/2) / sqrt((2l-1)!!)
@@ -44,6 +30,19 @@ Shell::Shell(svector<real_t> _alpha,
              svector<Contraction> _contr,
              std::array<real_t, 3> _O,
              bool embed_normalization_into_coefficients)
+    : Shell(std::move(_alpha),
+            std::move(_contr),
+            _O,
+            embed_normalization_into_coefficients,
+            do_enforce_unit_normalization())
+{
+}
+
+Shell::Shell(svector<real_t> _alpha,
+             svector<Contraction> _contr,
+             std::array<real_t, 3> _O,
+             bool embed_normalization_into_coefficients,
+             bool enforce_unit_normalization)
     : alpha(std::move(_alpha)), contr(std::move(_contr)), O(_O)
 {
     if (!std::isfinite(O[0]) || !std::isfinite(O[1]) || !std::isfinite(O[2])) {
@@ -64,7 +63,7 @@ Shell::Shell(svector<real_t> _alpha,
         }
     }
     if (embed_normalization_into_coefficients) {
-        renorm();
+        renorm(enforce_unit_normalization);
     } else {
         for (const real_t a : alpha) {
             if (!(a >= 0.0) || !std::isfinite(a)) {
@@ -81,7 +80,7 @@ Shell::Shell(svector<real_t> _alpha,
     }
 }
 
-void Shell::renorm()
+void Shell::renorm(bool enforce_unit)
 {
     if (!std::isfinite(O[0]) || !std::isfinite(O[1]) || !std::isfinite(O[2])) {
         throw std::invalid_argument("libaoint::Shell: center coordinates must be finite");
@@ -106,7 +105,6 @@ void Shell::renorm()
             }
         }
     }
-    const bool enforce_unit = do_enforce_unit_normalization();
     for (auto& c : contr) {
         const int l = c.l;
         double scale = 1.0;
@@ -185,27 +183,6 @@ Shell::real_t Shell::coeff_normalized(std::size_t c, std::size_t p) const
 {
     const int l = contr.at(c).l;
     return contr.at(c).coeff.at(p) / primitive_norm(alpha.at(p), l);
-}
-
-bool Shell::do_enforce_unit_normalization(bool flag)
-{
-    enforce_unit_normalization_flag().store(flag);
-    return flag;
-}
-
-bool Shell::do_enforce_unit_normalization()
-{
-    return enforce_unit_normalization_flag().load();
-}
-
-ScreeningMethod default_screening_method()
-{
-    return default_screening_method_flag().load(std::memory_order_acquire);
-}
-
-void default_screening_method(ScreeningMethod screening_method)
-{
-    default_screening_method_flag().store(screening_method, std::memory_order_release);
 }
 
 Shell Shell::extract_primitive(std::size_t p, bool unit_normalized) const

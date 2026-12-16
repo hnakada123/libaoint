@@ -104,7 +104,7 @@ There are five interfaces for different uses.
 
 | Interface | Main classes and headers | Use |
 |---|---|---|
-| Index-driven C++ API (recommended) | `BasisContext`, `Evaluator`, `Workspace`, `SchwarzBounds` | Computing whole matrices and tensors, and thread-parallel SCF, gradients, and Hessians. Screening with Schwarz bounds is available. |
+| Index-driven C++ API (recommended) | `BasisContext`, `Evaluator`, `Workspace`, `SchwarzBounds`, `contract_*` | Computing whole matrices and tensors, direct density-matrix contractions (`contract_fock` / `contract_2body_deriv{1,2}`), and thread-parallel SCF, gradients, and Hessians. Screening with Schwarz bounds is available. |
 | Shell-driven C++ API | `Shell`, `BasisSet`, `Engine` | Computing one combination of shells at a time, with the same argument and output conventions as libint2. |
 | Extended one-electron engines | `GridPotentialEngine`, `ThreeCenterOverlapEngine` | Electrostatic potential at grid points and three-center overlap. |
 | C ABI | `<libaoint/c_api.h>` | Calling from C99, Fortran (`iso_c_binding`), Python, and other languages. |
@@ -223,7 +223,8 @@ export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
 c++ -std=c++20 -O3 $(pkg-config --cflags libaoint) main.cpp $(pkg-config --libs --static libaoint) -o main
 # Flags given directly
 c++ -std=c++20 -O3 -I"$PREFIX/include" main.cpp -L"$PREFIX/lib" -laoint -pthread -o main
-# To link the static library from C or Fortran, add the C++ standard library
+# To link the static library from C or Fortran, use pkg-config --static (or list the C++ standard library explicitly)
+cc -std=c99 -O3 $(pkg-config --cflags libaoint) app.c $(pkg-config --libs --static libaoint) -o app
 cc -std=c99 -O3 -I"$PREFIX/include" app.c -L"$PREFIX/lib" -laoint -lstdc++ -lm -pthread -o app
 ```
 

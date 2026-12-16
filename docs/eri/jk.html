@@ -98,7 +98,7 @@
       <p>1〜4 は分子の座標が決まったときに 1 回だけ行います。SCF の反復ごとに繰り返すのは 5 だけです。</p>
       <p>1 個の密度行列 <var>D</var> からシングルスレッドで <var>J</var> と <var>K</var> を作るときは、手順 5 のループと足し込み（8 重対称性と密度重み付き Schwarz スクリーニングを含む）を 1 回の呼び出しでまとめて行う <code class="libaoint-api">contract_fock</code> がそのまま使えます（<code>J</code> と <code>K</code> はどちらか一方を <code>nullptr</code> にすることもできます）。</p>
       <pre><code>const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
-eri.<span class="libaoint-api">contract_fock</span>(D.data(), J.data(), K.data(), ws, cutoff, &amp;dnorms);</code></pre>
+libaoint::<span class="libaoint-api">contract_fock</span>(eri, D.data(), J.data(), K.data(), ws, cutoff, &amp;dnorms);</code></pre>
       <p>第 6 引数を省略（<code>nullptr</code>）すると内部で <code class="libaoint-api">ShellBlockNorms</code> を計算しますが、あらかじめ作っておけば同じ反復内の別の演算子（距離分離交換など）でも使い回せます。一方、UHF のように複数の密度行列を 1 回の 4 つ組ループで同時に縮約するときや、OpenMP で並列ループを組むときは、<code class="libaoint-api">compute2</code> で 4 つ組ごとに足し込みます。以下の節ではその仕組みと書き方を順に説明します。</p>
 
       <h2 id="layout"><span class="sec-num">02</span>シェルの 4 つ組と出力の並び</h2>

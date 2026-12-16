@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <quadmath.h>
 
+namespace libaoint::tools::rys_q {
+
 using std::vector;
 using quad = __float128;
 
@@ -302,3 +304,5 @@ inline int find_tmax(int N, int alpha_idx,
     }
     return -1;
 }
+
+}  // namespace libaoint::tools::rys_q

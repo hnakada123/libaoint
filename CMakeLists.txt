@@ -79,16 +79,169 @@ string(REPLACE "\"" "\\\"" _libaoint_datadir_escaped "${_libaoint_datadir_escape
 message(STATUS "libaoint: default basis data path = ${LIBAOINT_DATADIR_EFFECTIVE}")
 
 # --------------------------------------------------------------------------
-# Library
+# Probe compiler / linker capabilities once
+# --------------------------------------------------------------------------
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  if(LIBAOINT_NATIVE)
+    check_cxx_compiler_flag(-march=native LIBAOINT_HAVE_MARCH_NATIVE)
+  endif()
+  if(LIBAOINT_ENABLE_AVX512 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$")
+    check_cxx_compiler_flag("-mavx512f -mavx512dq -mavx512vl" LIBAOINT_HAVE_AVX512_FLAGS)
+  endif()
+  if(LIBAOINT_ENABLE_HARDENING)
+    check_cxx_compiler_flag(-fstack-protector-strong LIBAOINT_HAVE_STACK_PROTECTOR)
+    check_cxx_compiler_flag(-fstack-clash-protection LIBAOINT_HAVE_STACK_CLASH_PROTECTION)
+    check_cxx_compiler_flag(-fcf-protection=full LIBAOINT_HAVE_CF_PROTECTION)
+    check_cxx_compiler_flag("-O2 -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3" LIBAOINT_HAVE_FORTIFY3)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      check_linker_flag(CXX "-Wl,-z,relro,-z,now" LIBAOINT_HAVE_LD_RELRO_NOW)
+      check_linker_flag(CXX "-Wl,-z,noexecstack" LIBAOINT_HAVE_LD_NOEXECSTACK)
+    endif()
+  endif()
+elseif(MSVC)
+  if(LIBAOINT_ENABLE_AVX512 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$")
+    check_cxx_compiler_flag(/arch:AVX512 LIBAOINT_HAVE_ARCH_AVX512)
+  elseif(LIBAOINT_NATIVE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|i[3-6]86|x86)$")
+    check_cxx_compiler_flag(/arch:AVX2 LIBAOINT_HAVE_ARCH_AVX2)
+  endif()
+endif()
+
+function(_libaoint_apply_common_cxx_flags tgt)
+  target_compile_features(${tgt} PRIVATE cxx_std_20)
+  set_target_properties(${tgt} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(${tgt} PRIVATE $<$<CONFIG:Release,RelWithDebInfo>:-O3>)
+    if(LIBAOINT_NATIVE AND LIBAOINT_HAVE_MARCH_NATIVE)
+      target_compile_options(${tgt} PRIVATE -march=native)
+    endif()
+    if(LIBAOINT_ENABLE_AVX512 AND LIBAOINT_HAVE_AVX512_FLAGS)
+      target_compile_options(${tgt} PRIVATE -mavx512f -mavx512dq -mavx512vl)
+    endif()
+    if(LIBAOINT_ENABLE_WARNINGS)
+      target_compile_options(${tgt} PRIVATE -Wall -Wextra)
+    endif()
+    if(LIBAOINT_ENABLE_HARDENING)
+      target_compile_definitions(${tgt} PRIVATE _GLIBCXX_ASSERTIONS)
+      if(LIBAOINT_HAVE_STACK_PROTECTOR)
+        target_compile_options(${tgt} PRIVATE -fstack-protector-strong)
+      endif()
+      if(LIBAOINT_HAVE_STACK_CLASH_PROTECTION)
+        target_compile_options(${tgt} PRIVATE -fstack-clash-protection)
+      endif()
+      if(LIBAOINT_HAVE_CF_PROTECTION)
+        target_compile_options(${tgt} PRIVATE -fcf-protection=full)
+      endif()
+      if(LIBAOINT_HAVE_FORTIFY3)
+        target_compile_options(${tgt} PRIVATE
+          "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>:-Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3>")
+      endif()
+    endif()
+  elseif(MSVC)
+    target_compile_definitions(${tgt} PRIVATE __restrict__=__restrict)
+    target_compile_options(${tgt} PRIVATE /utf-8)
+    if(LIBAOINT_ENABLE_AVX512 AND LIBAOINT_HAVE_ARCH_AVX512)
+      target_compile_options(${tgt} PRIVATE /arch:AVX512)
+    elseif(LIBAOINT_NATIVE AND LIBAOINT_HAVE_ARCH_AVX2)
+      target_compile_options(${tgt} PRIVATE /arch:AVX2)
+    endif()
+    if(LIBAOINT_ENABLE_WARNINGS)
+      target_compile_options(${tgt} PRIVATE /W4)
+    endif()
+  endif()
+endfunction()
+
+# --------------------------------------------------------------------------
+# Internal OBJECT libraries (compiled once with hidden visibility; embedded
+# into `libaoint` via $<TARGET_OBJECTS:...> so they never leak into exports)
 # --------------------------------------------------------------------------
 include(src/engine/generated/generated_sources.cmake)
 
+add_library(libaoint_generated_obj OBJECT
+  ${LIBAOINT_ENGINE_GENERATED}
+)
+target_include_directories(libaoint_generated_obj PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/engine
+)
+_libaoint_apply_common_cxx_flags(libaoint_generated_obj)
+set_target_properties(libaoint_generated_obj PROPERTIES
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  # Large auto-generated PH+MD kernel shards are expensive under LTO / debug info.
+  target_compile_options(libaoint_generated_obj PRIVATE -fno-lto -g0)
+  string(TOUPPER "${CMAKE_BUILD_TYPE}" _libaoint_cfg_upper)
+  set(_libaoint_active_cxx_flags "${CMAKE_CXX_FLAGS}")
+  if(_libaoint_cfg_upper AND DEFINED CMAKE_CXX_FLAGS_${_libaoint_cfg_upper})
+    string(APPEND _libaoint_active_cxx_flags " ${CMAKE_CXX_FLAGS_${_libaoint_cfg_upper}}")
+  endif()
+  foreach(_cfg_name IN LISTS CMAKE_CONFIGURATION_TYPES)
+    string(TOUPPER "${_cfg_name}" _cfg_up)
+    if(DEFINED CMAKE_CXX_FLAGS_${_cfg_up})
+      string(APPEND _libaoint_active_cxx_flags " ${CMAKE_CXX_FLAGS_${_cfg_up}}")
+    endif()
+  endforeach()
+  if(NOT LIBAOINT_SANITIZE_GENERATED AND _libaoint_active_cxx_flags MATCHES "-fsanitize=")
+    target_compile_options(libaoint_generated_obj PRIVATE -fno-sanitize=all)
+  endif()
+elseif(MSVC)
+  target_compile_options(libaoint_generated_obj PRIVATE /bigobj)
+endif()
+
+add_library(libaoint_engine_obj OBJECT
+  src/engine/axis_transform.cpp
+  src/engine/contraction_kernels.cpp
+  src/engine/derivative_shift.cpp
+  src/engine/df_2center.cpp
+  src/engine/df_3center.cpp
+  src/engine/df_hermite_common.cpp
+  src/engine/engine_scratch.cpp
+  src/engine/eri_deriv.cpp
+  src/engine/eri_dispatch.cpp
+  src/engine/eri_hermite_ss_deriv.cpp
+  src/engine/eri_quartet.cpp
+  src/engine/grid_potential_1e.cpp
+  src/engine/md_1e.cpp
+  src/engine/md_1e_nuclear.cpp
+  src/engine/md_1e_opvop.cpp
+  src/engine/md_eri_helpers.cpp
+  src/engine/md_general.cpp
+  src/engine/one_electron.cpp
+  src/engine/overlap_3c.cpp
+  src/engine/pair_cache.cpp
+  src/engine/rys_df_3center.cpp
+  src/engine/rys_direct.cpp
+  src/engine/rys_direct_deriv.cpp
+  src/engine/rys_quad.cpp
+  src/engine/schwarz_diag.cpp
+  src/engine/two_body_core.cpp
+  src/engine/wigner_so3.cpp
+)
+target_include_directories(libaoint_engine_obj PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/engine
+)
+_libaoint_apply_common_cxx_flags(libaoint_engine_obj)
+set_target_properties(libaoint_engine_obj PROPERTIES
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON)
+
+# --------------------------------------------------------------------------
+# Public library (`libaoint`)
+# --------------------------------------------------------------------------
 add_library(libaoint
   src/atom.cpp
   src/basis.cpp
   src/c_api.cpp
+  src/c_api_evaluator.cpp
   src/configuration.cpp
   src/context.cpp
+  src/contraction.cpp
+  src/deriv_map.cpp
+  src/elements.cpp
   src/engine.cpp
   src/engine_bridge.cpp
   src/engine_params.cpp
@@ -103,30 +256,11 @@ add_library(libaoint
   src/schwarz_screening.cpp
   src/shell.cpp
   src/shell_screening_cache.cpp
+  src/shellpair.cpp
   src/solid_harmonics.cpp
-  src/engine/axis_transform.cpp
-  src/engine/derivative_shift.cpp
-  src/engine/df_2center.cpp
-  src/engine/engine_scratch.cpp
-  src/engine/eri_deriv.cpp
-  src/engine/eri_dispatch.cpp
-  src/engine/eri_hermite_ss_deriv.cpp
-  src/engine/eri_quartet.cpp
-  src/engine/grid_potential_1e.cpp
-  src/engine/md_1e.cpp
-  src/engine/md_1e_nuclear.cpp
-  src/engine/md_eri_helpers.cpp
-  src/engine/md_general.cpp
-  src/engine/one_electron.cpp
-  src/engine/overlap_3c.cpp
-  src/engine/pair_cache.cpp
-  src/engine/rys_direct.cpp
-  src/engine/rys_direct_deriv.cpp
-  src/engine/rys_quad.cpp
-  src/engine/schwarz_diag.cpp
-  src/engine/two_body_core.cpp
-  src/engine/wigner_so3.cpp
-  ${LIBAOINT_ENGINE_GENERATED}
+  src/workspace.cpp
+  $<TARGET_OBJECTS:libaoint_engine_obj>
+  $<TARGET_OBJECTS:libaoint_generated_obj>
 )
 add_library(libaoint::libaoint ALIAS libaoint)
 
@@ -140,133 +274,26 @@ target_include_directories(libaoint
 )
 target_compile_definitions(libaoint PRIVATE
   LIBAOINT_DATADIR="${_libaoint_datadir_escaped}")
+_libaoint_apply_common_cxx_flags(libaoint)
 target_compile_features(libaoint PUBLIC cxx_std_17 PRIVATE cxx_std_20)
 target_link_libraries(libaoint PUBLIC Threads::Threads)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND LIBAOINT_ENABLE_HARDENING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(LIBAOINT_HAVE_LD_RELRO_NOW)
+    target_link_options(libaoint PRIVATE "-Wl,-z,relro,-z,now")
+  endif()
+  if(LIBAOINT_HAVE_LD_NOEXECSTACK)
+    target_link_options(libaoint PRIVATE "-Wl,-z,noexecstack")
+  endif()
+endif()
+
 # Strip the leading "lib" from OUTPUT_NAME so Unix toolchains produce
 # libaoint.a / libaoint.so (-laoint) instead of liblibaoint.a.
 set_target_properties(libaoint PROPERTIES
   OUTPUT_NAME aoint
-  POSITION_INDEPENDENT_CODE ON
+  VISIBILITY_INLINES_HIDDEN ON
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR})
-
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(libaoint PRIVATE $<$<CONFIG:Release,RelWithDebInfo>:-O3>)
-  if(LIBAOINT_NATIVE)
-    check_cxx_compiler_flag(-march=native LIBAOINT_HAVE_MARCH_NATIVE)
-    if(LIBAOINT_HAVE_MARCH_NATIVE)
-      target_compile_options(libaoint PRIVATE -march=native)
-    endif()
-  endif()
-  if(LIBAOINT_ENABLE_AVX512 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$")
-    check_cxx_compiler_flag("-mavx512f -mavx512dq -mavx512vl" LIBAOINT_HAVE_AVX512_FLAGS)
-    if(LIBAOINT_HAVE_AVX512_FLAGS)
-      target_compile_options(libaoint PRIVATE -mavx512f -mavx512dq -mavx512vl)
-    endif()
-  endif()
-  if(LIBAOINT_ENABLE_WARNINGS)
-    target_compile_options(libaoint PRIVATE -Wall -Wextra)
-  endif()
-  if(LIBAOINT_ENABLE_HARDENING)
-    target_compile_definitions(libaoint PRIVATE _GLIBCXX_ASSERTIONS)
-    check_cxx_compiler_flag(-fstack-protector-strong LIBAOINT_HAVE_STACK_PROTECTOR)
-    if(LIBAOINT_HAVE_STACK_PROTECTOR)
-      target_compile_options(libaoint PRIVATE -fstack-protector-strong)
-    endif()
-    check_cxx_compiler_flag(-fstack-clash-protection LIBAOINT_HAVE_STACK_CLASH_PROTECTION)
-    if(LIBAOINT_HAVE_STACK_CLASH_PROTECTION)
-      target_compile_options(libaoint PRIVATE -fstack-clash-protection)
-    endif()
-    check_cxx_compiler_flag(-fcf-protection=full LIBAOINT_HAVE_CF_PROTECTION)
-    if(LIBAOINT_HAVE_CF_PROTECTION)
-      target_compile_options(libaoint PRIVATE -fcf-protection=full)
-    endif()
-    check_cxx_compiler_flag("-O2 -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3" LIBAOINT_HAVE_FORTIFY3)
-    if(LIBAOINT_HAVE_FORTIFY3)
-      target_compile_options(libaoint PRIVATE
-        "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>:-Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3>")
-    endif()
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-      check_linker_flag(CXX "-Wl,-z,relro,-z,now" LIBAOINT_HAVE_LD_RELRO_NOW)
-      if(LIBAOINT_HAVE_LD_RELRO_NOW)
-        target_link_options(libaoint PRIVATE "-Wl,-z,relro,-z,now")
-      endif()
-      check_linker_flag(CXX "-Wl,-z,noexecstack" LIBAOINT_HAVE_LD_NOEXECSTACK)
-      if(LIBAOINT_HAVE_LD_NOEXECSTACK)
-        target_link_options(libaoint PRIVATE "-Wl,-z,noexecstack")
-      endif()
-    endif()
-  endif()
-elseif(MSVC)
-  target_compile_definitions(libaoint PRIVATE __restrict__=__restrict)
-  target_compile_options(libaoint PRIVATE /utf-8)
-  if(LIBAOINT_ENABLE_AVX512 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$")
-    check_cxx_compiler_flag(/arch:AVX512 LIBAOINT_HAVE_ARCH_AVX512)
-    if(LIBAOINT_HAVE_ARCH_AVX512)
-      target_compile_options(libaoint PRIVATE /arch:AVX512)
-    endif()
-  elseif(LIBAOINT_NATIVE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|i[3-6]86|x86)$")
-    check_cxx_compiler_flag(/arch:AVX2 LIBAOINT_HAVE_ARCH_AVX2)
-    if(LIBAOINT_HAVE_ARCH_AVX2)
-      target_compile_options(libaoint PRIVATE /arch:AVX2)
-    endif()
-  endif()
-  if(LIBAOINT_ENABLE_WARNINGS)
-    target_compile_options(libaoint PRIVATE /W4)
-  endif()
-  set_source_files_properties(${LIBAOINT_ENGINE_GENERATED}
-    PROPERTIES COMPILE_OPTIONS "/bigobj")
-endif()
-
-# The largest generated kernels are slow to optimize with LTO, and internal
-# engine translation units do not form part of the public shared-library ABI.
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set(_libaoint_internal_engine_sources
-    src/engine/axis_transform.cpp
-    src/engine/derivative_shift.cpp
-    src/engine/df_2center.cpp
-    src/engine/engine_scratch.cpp
-    src/engine/eri_deriv.cpp
-    src/engine/eri_dispatch.cpp
-    src/engine/eri_hermite_ss_deriv.cpp
-    src/engine/eri_quartet.cpp
-    src/engine/grid_potential_1e.cpp
-    src/engine/md_1e.cpp
-    src/engine/md_1e_nuclear.cpp
-    src/engine/md_eri_helpers.cpp
-    src/engine/md_general.cpp
-    src/engine/one_electron.cpp
-    src/engine/overlap_3c.cpp
-    src/engine/pair_cache.cpp
-    src/engine/rys_direct.cpp
-    src/engine/rys_direct_deriv.cpp
-    src/engine/schwarz_diag.cpp
-    src/engine/two_body_core.cpp
-    src/engine/wigner_so3.cpp
-  )
-  if(NOT (BUILD_SHARED_LIBS AND LIBAOINT_BUILD_TESTS))
-    list(APPEND _libaoint_internal_engine_sources src/engine/rys_quad.cpp)
-  endif()
-  set_source_files_properties(${_libaoint_internal_engine_sources}
-    PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
-
-  set(_libaoint_generated_hidden ${LIBAOINT_ENGINE_GENERATED})
-  if(BUILD_SHARED_LIBS AND LIBAOINT_BUILD_TESTS)
-    list(REMOVE_ITEM _libaoint_generated_hidden
-      src/engine/generated/boys_grid_cheb_data.cpp
-      src/engine/generated/rys_cheb_coeffs.cpp)
-    set_source_files_properties(
-      src/engine/generated/boys_grid_cheb_data.cpp
-      src/engine/generated/rys_cheb_coeffs.cpp
-      PROPERTIES COMPILE_OPTIONS "-fno-lto;-g0")
-  endif()
-  set(_libaoint_gen_flags "-fno-lto;-g0;-fvisibility=hidden;-fvisibility-inlines-hidden")
-  if(NOT LIBAOINT_SANITIZE_GENERATED AND CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
-    list(APPEND _libaoint_gen_flags "-fno-sanitize=all")
-  endif()
-  set_source_files_properties(${_libaoint_generated_hidden}
-    PROPERTIES COMPILE_OPTIONS "${_libaoint_gen_flags}")
-endif()
 
 # libint2 compatibility shim: code written for libint2 links
 # libaoint::libint2_compat instead of libaoint::libaoint and finds <libint2.hpp>
@@ -314,7 +341,27 @@ if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
 else()
   set(LIBAOINT_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
 endif()
-set(LIBAOINT_PC_LIBS_PRIVATE "${CMAKE_THREAD_LIBS_INIT}")
+
+set(_libaoint_pc_private_libs "")
+if(CMAKE_THREAD_LIBS_INIT)
+  list(APPEND _libaoint_pc_private_libs "${CMAKE_THREAD_LIBS_INIT}")
+elseif(CMAKE_USE_PTHREADS_INIT AND NOT APPLE)
+  list(APPEND _libaoint_pc_private_libs "-pthread")
+endif()
+if(NOT MSVC)
+  if("c++" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
+    list(APPEND _libaoint_pc_private_libs "-lc++")
+    if("c++abi" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
+      list(APPEND _libaoint_pc_private_libs "-lc++abi")
+    endif()
+  elseif("stdc++" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
+    list(APPEND _libaoint_pc_private_libs "-lstdc++")
+  endif()
+  list(APPEND _libaoint_pc_private_libs "-lm")
+endif()
+list(REMOVE_DUPLICATES _libaoint_pc_private_libs)
+string(JOIN " " LIBAOINT_PC_LIBS_PRIVATE ${_libaoint_pc_private_libs})
+
 configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libaoint.pc.in
   ${CMAKE_CURRENT_BINARY_DIR}/libaoint.pc
@@ -323,7 +370,7 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libaoint.pc
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 # --------------------------------------------------------------------------
-# Tests and examples
+# Tests, examples, and benchmarks
 # --------------------------------------------------------------------------
 if(LIBAOINT_BUILD_TESTS)
   enable_testing()

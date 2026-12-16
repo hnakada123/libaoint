@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -167,6 +168,14 @@ public:
         bool force_cartesian_d = false,
         bool throw_if_missing = true,
         std::string locale_name = "POSIX");
+
+    /// Parses Gaussian94 basis definitions directly from an input stream
+    /// without touching the filesystem (`result[Z]` holds element `Z`'s shells
+    /// centred at the origin, `0 <= Z <= 118`).
+    static std::vector<std::vector<Shell>> read_g94_basis_stream(
+        std::istream& is,
+        bool force_cartesian_d = false,
+        std::string source_name = "<stream>");
 
 private:
     void reindex();

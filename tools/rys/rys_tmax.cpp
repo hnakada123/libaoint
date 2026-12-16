@@ -18,6 +18,9 @@
 
 #include "rys_quad_quadmath.hpp"
 
+using namespace libaoint::tools::rys_q;
+using std::vector;
+
 // Print r_alpha^2 and w_alpha (sanity check).
 static void print_hermite_table(int Nmax) {
     std::printf("\n# Reference values (Hermite roots r_alpha^2 and weights w_alpha):\n");

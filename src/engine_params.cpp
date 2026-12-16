@@ -285,7 +285,7 @@ void OperatorParamSlot::store_any(const any& params)
         set_geminal(*gem);
     } else if (params.has_value() &&
                (params.type() == typeid(plain_operator_traits::oper_params_type) ||
-                params.type() == typeid(Engine::default_parameters))) {
+                params.type() == typeid(default_parameters))) {
         reset();
     } else {
         set_invalid();
@@ -382,7 +382,7 @@ const ContractedGaussianGeminal& OperatorParamSlot::geminal() const noexcept
 void ParamValidationStatus::rethrow() const
 {
     if (kind == ParamErrorKind::bad_params) {
-        throw Engine::bad_params(message);
+        throw bad_params(message);
     }
     if (kind == ParamErrorKind::missing_charges) {
         throw std::logic_error(message);
@@ -602,7 +602,7 @@ int largest_l(Operator oper, BraKet braket, int deriv_order) noexcept
                                                                     : "eri";
     }
     if (deriv_order > 0) name += std::to_string(deriv_order);
-    throw Engine::lmax_exceeded(name.c_str(), largest_supported + 1, requested);
+    throw lmax_exceeded(name.c_str(), largest_supported + 1, requested);
 }
 
 std::array<bool, 4> unit_positions(BraKet b) noexcept

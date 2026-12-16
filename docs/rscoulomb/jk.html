@@ -93,7 +93,7 @@
         <li><code><span class="libaoint-api">Evaluator</span> ev(context, op, 0, 0.0, params)</code> を作り、<code class="libaoint-api">set_schwarz_bounds</code> で表を付けます。第 5 引数がパラメータです。</li>
         <li>重複しないシェルの 4 つ組ごとに <code class="libaoint-api">compute2</code> を呼び、<var>J</var> と <var>K</var> に足し込みます（<a href="../eri/jk.html#symmetry">電子反発積分のページの 03 節</a>）。</li>
       </ol>
-      <p>4 つ組の積分を <var>J</var> と <var>K</var> に足し込む関数は、<a href="../eri/jk.html#sample">電子反発積分のページ</a>の <code>add_jk_quartet</code> と <code>build_jk</code> をそのまま使えます。また、1 スレッドで交換行列 <var>K</var><sub>x</sub> だけを一括で作るなら、<code>J</code> に <code>nullptr</code> を渡して <code>mixed.<span class="libaoint-api">contract_fock</span>(D.data(), nullptr, K_x.data(), ws, cutoff, &amp;dnorms)</code> を 1 回呼ぶだけで計算できます（<var>J</var> と <var>K</var> の両方を渡すこともできます）。</p>
+      <p>4 つ組の積分を <var>J</var> と <var>K</var> に足し込む関数は、<a href="../eri/jk.html#sample">電子反発積分のページ</a>の <code>add_jk_quartet</code> と <code>build_jk</code> をそのまま使えます。また、1 スレッドで交換行列 <var>K</var><sub>x</sub> だけを一括で作るなら、<code>J</code> に <code>nullptr</code> を渡して <code>libaoint::<span class="libaoint-api">contract_fock</span>(mixed, D.data(), nullptr, K_x.data(), ws, cutoff, &amp;dnorms)</code> を 1 回呼ぶだけで計算できます（<var>J</var> と <var>K</var> の両方を渡すこともできます）。</p>
 
       <h2 id="kernels"><span class="sec-num">02</span>3 つの核とパラメータ</h2>
       <p>誤差関数 erf と相補誤差関数 erfc = 1 − erf で、1/r を次のように分けます。</p>

@@ -11,8 +11,6 @@
 
 #pragma once
 
-#include "libaoint/atom.h"
-#include "libaoint/basis.h"
 #include "libaoint/shell.h"
 
 #include <array>
@@ -22,8 +20,12 @@
 
 namespace libaoint {
 
+struct Atom;
+class BasisSet;
+
 namespace detail {
 struct BasisContextImpl;
+struct InternalAccess;
 }
 
 class BasisContext {
@@ -47,15 +49,8 @@ public:
     BasisContext(const std::vector<Shell>& shells, const std::vector<int>& shell2atom);
     BasisContext(const std::vector<Shell>& shells, const std::vector<long>& shell2atom);
 
-    /// Builds a context from flat C-compatible arrays.
-    ///   - `angular_momenta[nshells]` : shell angular momentum l >= 0
-    ///   - `pure_flags[nshells]`      : 0 = Cartesian, non-zero = solid harmonics
-    ///   - `nprims[nshells]`          : number of primitives (> 0) for each shell
-    ///   - `exponents`                : packed primitive exponents (sum of nprims)
-    ///   - `coeffs`                   : packed contraction coefficients (sum of nprims)
-    ///   - `origins_xyz`              : packed shell centres (3 * nshells, Bohr)
-    ///   - `embed_norm`               : non-zero absorbs primitive norm and normalizes x^l
-    ///   - `shell2atom`               : optional atom index per shell (may be nullptr)
+    /// Builds a context from flat C-compatible arrays (reading the global
+    /// `Shell::do_enforce_unit_normalization()` flag when `embed_norm != 0`).
     static BasisContext from_flat(
         std::size_t nshells,
         const int* angular_momenta,
@@ -65,6 +60,20 @@ public:
         const double* coeffs,
         const double* origins_xyz,
         int embed_norm = 1,
+        const int* shell2atom = nullptr);
+
+    /// Thread-safe overload taking an explicit `enforce_unit_norm` flag
+    /// instead of reading `Shell::do_enforce_unit_normalization()`.
+    static BasisContext from_flat(
+        std::size_t nshells,
+        const int* angular_momenta,
+        const int* pure_flags,
+        const std::size_t* nprims,
+        const double* exponents,
+        const double* coeffs,
+        const double* origins_xyz,
+        bool embed_norm,
+        bool enforce_unit_norm,
         const int* shell2atom = nullptr);
 
     BasisContext(const BasisContext&) = default;
@@ -83,6 +92,10 @@ public:
     /// 1 + largest non-negative atom index in `shell2atom()`, or 0 if none.
     int natoms() const noexcept;
 
+    /// Returns true if `other` shares the same underlying context or has
+    /// identical shells.
+    bool same_shells(const BasisContext& other) const noexcept;
+
     int shell_l(int sh) const;
     bool shell_pure(int sh) const;
     std::size_t shell_size(int sh) const;
@@ -99,10 +112,10 @@ public:
     const std::vector<std::size_t>& shell2bf() const noexcept;
     const std::vector<int>& shell2atom() const noexcept;
 
-    /// Internal implementation access.
+private:
+    friend struct detail::InternalAccess;
     const detail::BasisContextImpl& impl() const noexcept { return *impl_; }
 
-private:
     std::shared_ptr<const detail::BasisContextImpl> impl_;
 };
 

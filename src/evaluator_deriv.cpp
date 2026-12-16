@@ -7,10 +7,6 @@
 
 #include "schwarz_internal.hpp"
 
-#include "engine/df_2center.hpp"
-#include "engine/eri_dispatch.hpp"
-#include "engine/eri_quartet.hpp"
-
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -49,14 +45,14 @@ struct TwoBodySlotView {
 };
 
 TwoBodySlotView resolve_two_body_slot_view(
-    const Evaluator::Impl& ev,
+    const EvaluatorImpl& ev,
     int i, int j, int k, int l,
     engine::md_eri::Shell& unit_bra,
     engine::md_eri::Shell& unit_ket,
     const char* caller)
 {
-    const auto& b_impl = ev.bra_basis.impl();
-    const auto& k_impl = ev.ket_basis.impl();
+    const auto& b_impl = detail::impl_of(ev.bra_basis);
+    const auto& k_impl = detail::impl_of(ev.ket_basis);
     const auto nb = b_impl.engine_shells.size();
     const auto nk = k_impl.engine_shells.size();
 
@@ -184,73 +180,6 @@ inline void validate_atom_group_plan(
     }
 }
 
-// Shared 1st-derivative dispatch with automatic translational-invariance omission
-// when all real centres of a 4c/3c integral are requested on a uniform proper
-// subset of Cartesian axes (`0 < ax_mask < 0x07`).
-void evaluate_quartet_deriv1_with_subset_ti(
-    const engine::QuartetConfig& cfg,
-    const std::array<const engine::md_eri::Shell*, 4>& kshells,
-    unsigned real_mask,
-    unsigned eval_center_mask,
-    std::size_t out_size,
-    const std::array<double*, 12>& slot_ptrs)
-{
-    const int nreal = std::popcount(real_mask);
-    if (eval_center_mask == real_mask && nreal >= 3) {
-        bool uniform_axes = true;
-        std::uint8_t ax_mask = 0;
-        for (int ax = 0; ax < 3; ++ax) {
-            int non_null = 0;
-            for (int c = 0; c < 4; ++c) {
-                if ((real_mask & (1u << c)) == 0u) continue;
-                if (slot_ptrs[static_cast<std::size_t>(3 * c + ax)] != nullptr) ++non_null;
-            }
-            if (non_null == nreal) {
-                ax_mask |= static_cast<std::uint8_t>(1u << ax);
-            } else if (non_null != 0) {
-                uniform_axes = false;
-            }
-        }
-        if (uniform_axes && ax_mask != 0 && ax_mask != 0x07u) {
-            const int dropped =
-                engine::choose_derivative_dropped_center(cfg, kshells, 1, real_mask);
-            if (dropped >= 0 && (real_mask & (1u << dropped)) != 0u) {
-                engine::compute_quartet_deriv1(
-                    cfg, kshells, real_mask & ~(1u << dropped), slot_ptrs);
-                int act_c[3]{};
-                int nact_c = 0;
-                for (int c = 0; c < 4; ++c) {
-                    if ((real_mask & (1u << c)) != 0u && c != dropped) {
-                        act_c[nact_c++] = c;
-                    }
-                }
-                for (int ax = 0; ax < 3; ++ax) {
-                    if ((ax_mask & (1u << ax)) == 0) continue;
-                    double* __restrict__ dst =
-                        slot_ptrs[static_cast<std::size_t>(3 * dropped + ax)];
-                    const double* __restrict__ s0 =
-                        slot_ptrs[static_cast<std::size_t>(3 * act_c[0] + ax)];
-                    const double* __restrict__ s1 =
-                        slot_ptrs[static_cast<std::size_t>(3 * act_c[1] + ax)];
-                    if (nact_c == 2) {
-                        for (std::size_t m = 0; m < out_size; ++m) {
-                            dst[m] = -(s0[m] + s1[m]);
-                        }
-                    } else {
-                        const double* __restrict__ s2 =
-                            slot_ptrs[static_cast<std::size_t>(3 * act_c[2] + ax)];
-                        for (std::size_t m = 0; m < out_size; ++m) {
-                            dst[m] = -(s0[m] + s1[m] + s2[m]);
-                        }
-                    }
-                }
-                return;
-            }
-        }
-    }
-    engine::compute_quartet_deriv1(cfg, kshells, eval_center_mask, slot_ptrs);
-}
-
 }  // namespace
 
 QuartetAtomPlan Evaluator::plan_deriv1_atoms(
@@ -290,11 +219,11 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms(
     const engine::QuartetConfig cfg = impl_->make_quartet_config(view.modes);
     if (impl_->braket == BraKet::xs_xs) {
         // 2-centre DF (group 0 = bra shell P, group 1 = ket shell Q): omit Q so P
-        // is evaluated directly by `compute_df_2center_blocks`.
+        // is evaluated directly by the 2-centre DF Hermite block evaluator.
         plan.skipped_group = 1;
     } else if (impl_->braket != BraKet::xx_xx && plan.group_count == 3) {
         const int dropped_pos =
-            engine::choose_derivative_dropped_center(cfg, view.kshells, 1, view.real_mask);
+            detail::choose_dropped_center_2body(cfg, view.kshells, 1, view.real_mask);
         plan.skipped_group = plan.group_count - 1;
         if (dropped_pos >= 0) {
             for (int g = 0; g < plan.group_count; ++g) {
@@ -306,7 +235,7 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms(
             }
         }
     } else {
-        plan.skipped_group = engine::choose_derivative_dropped_atom_group(
+        plan.skipped_group = detail::choose_dropped_atom_group_2body(
             cfg, view.kshells, 1, plan.group_count, plan.center_mask_of_group);
     }
 
@@ -368,15 +297,16 @@ bool Evaluator::compute_deriv1_masked(
     double cutoff) const
 {
     (void)require_evaluator_impl(impl_);
-    const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
+    auto& ws_impl = detail::impl_of(ws);
+    const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
     if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 1) {
         throw std::logic_error(
             "libaoint::Evaluator::compute_deriv1_masked: requires BraKet::xx_xx and deriv_order == 1");
     }
     impl_->ensure_ready_for_compute();
 
-    const auto& b_impl = impl_->bra_basis.impl();
-    const auto& k_impl = impl_->ket_basis.impl();
+    const auto& b_impl = detail::impl_of(impl_->bra_basis);
+    const auto& k_impl = detail::impl_of(impl_->ket_basis);
     check_quartet_shell_indices(
         b_impl, k_impl, i, j, k, l, "libaoint::Evaluator::compute_deriv1_masked");
 
@@ -390,7 +320,7 @@ bool Evaluator::compute_deriv1_masked(
         }
     }
     if (eff_mask == 0) return false;
-    if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws.impl())) return false;
+    if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws_impl)) return false;
 
     const auto si = static_cast<std::size_t>(i);
     const auto sj = static_cast<std::size_t>(j);
@@ -429,7 +359,7 @@ bool Evaluator::compute_deriv1_masked(
         &k_impl.engine_shells[sl],
     };
 
-    evaluate_quartet_deriv1_with_subset_ti(cfg, kshells, 0xFu, eff_mask, out_size, active_out);
+    detail::evaluate_two_body_deriv1_masked(cfg, kshells, eff_mask, active_out);
     return true;
 }
 
@@ -441,14 +371,14 @@ bool Evaluator::compute_deriv1_atoms(
     double cutoff) const
 {
     (void)require_evaluator_impl(impl_);
-    const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
+    auto& ws_impl = detail::impl_of(ws);
+    const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
     if (!detail::is_2body_braket(impl_->braket) || impl_->deriv_order != 1) [[unlikely]] {
         throw std::logic_error(
             "libaoint::Evaluator::compute_deriv1_atoms: requires a two-body braket and deriv_order == 1");
     }
     impl_->ensure_ready_for_compute();
 
-    auto& ws_impl = ws.impl();
     const auto view = resolve_two_body_slot_view(
         *impl_, i, j, k, l, ws_impl.unit_shells[0], ws_impl.unit_shells[1],
         "libaoint::Evaluator::compute_deriv1_atoms");
@@ -557,36 +487,10 @@ bool Evaluator::compute_deriv1_atoms(
         for (double* p : slot_ptrs) {
             if (p != nullptr) std::fill_n(p, out_size, 0.0);
         }
-    } else if (impl_->braket == BraKet::xs_xs) {
-        const engine::QuartetConfig cfg = impl_->make_quartet_config(view.modes);
-        engine::Df2cShiftBlock blks[3]{};
-        int nblks = 0;
-        for (int ax = 0; ax < 3; ++ax) {
-            double* p0 = slot_ptrs[static_cast<std::size_t>(ax)];
-            double* p2 = slot_ptrs[static_cast<std::size_t>(6 + ax)];
-            if (p0 != nullptr) {
-                blks[nblks++] = {ax == 0 ? 1 : 0, ax == 1 ? 1 : 0, ax == 2 ? 1 : 0,
-                                 cfg.prescale, p0};
-            } else if (p2 != nullptr) {
-                blks[nblks++] = {ax == 0 ? 1 : 0, ax == 1 ? 1 : 0, ax == 2 ? 1 : 0,
-                                 -cfg.prescale, p2};
-            }
-        }
-        if (nblks > 0) {
-            engine::compute_df_2center_blocks(
-                cfg, *view.kshells[0], *view.kshells[2], 1, blks, nblks);
-        }
-        for (int ax = 0; ax < 3; ++ax) {
-            const double* p0 = slot_ptrs[static_cast<std::size_t>(ax)];
-            double* p2 = slot_ptrs[static_cast<std::size_t>(6 + ax)];
-            if (p0 != nullptr && p2 != nullptr) {
-                for (std::size_t m = 0; m < out_size; ++m) p2[m] = -p0[m];
-            }
-        }
     } else {
         const engine::QuartetConfig cfg = impl_->make_quartet_config(view.modes);
-        evaluate_quartet_deriv1_with_subset_ti(
-            cfg, view.kshells, view.real_mask, eval_center_mask, out_size, slot_ptrs);
+        detail::evaluate_two_body_deriv1_masked(
+            cfg, view.kshells, eval_center_mask, slot_ptrs);
     }
 
     for (std::size_t e = 0; e < extra_idx; ++e) {
@@ -640,15 +544,16 @@ bool Evaluator::compute_deriv2_masked(
     double cutoff) const
 {
     (void)require_evaluator_impl(impl_);
-    const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
+    auto& ws_impl = detail::impl_of(ws);
+    const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
     if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 2) {
         throw std::logic_error(
             "libaoint::Evaluator::compute_deriv2_masked: requires BraKet::xx_xx and deriv_order == 2");
     }
     impl_->ensure_ready_for_compute();
 
-    const auto& b_impl = impl_->bra_basis.impl();
-    const auto& k_impl = impl_->ket_basis.impl();
+    const auto& b_impl = detail::impl_of(impl_->bra_basis);
+    const auto& k_impl = detail::impl_of(impl_->ket_basis);
     check_quartet_shell_indices(
         b_impl, k_impl, i, j, k, l, "libaoint::Evaluator::compute_deriv2_masked");
 
@@ -667,7 +572,7 @@ bool Evaluator::compute_deriv2_masked(
         }
     }
     if (!any_ptr) return false;
-    if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws.impl())) return false;
+    if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws_impl)) return false;
 
     const auto si = static_cast<std::size_t>(i);
     const auto sj = static_cast<std::size_t>(j);
@@ -696,7 +601,7 @@ bool Evaluator::compute_deriv2_masked(
         &k_impl.engine_shells[sk],
         &k_impl.engine_shells[sl],
     };
-    engine::compute_quartet_deriv2(cfg, kshells, cmask, active_out);
+    detail::evaluate_two_body_deriv2_masked(cfg, kshells, cmask, active_out);
     return true;
 }
 
@@ -711,8 +616,8 @@ QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms(
         throw std::logic_error(
             "libaoint::Evaluator::plan_deriv2_atoms: requires BraKet::xx_xx");
     }
-    const auto& b_impl = impl_->bra_basis.impl();
-    const auto& k_impl = impl_->ket_basis.impl();
+    const auto& b_impl = detail::impl_of(impl_->bra_basis);
+    const auto& k_impl = detail::impl_of(impl_->ket_basis);
     check_quartet_shell_indices(
         b_impl, k_impl, i, j, k, l, "libaoint::Evaluator::plan_deriv2_atoms");
 
@@ -749,7 +654,7 @@ QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms(
         impl_->ket_modes[sk],
         impl_->ket_modes[sl],
     });
-    plan.skipped_group = engine::choose_derivative_dropped_atom_group(
+    plan.skipped_group = detail::choose_dropped_atom_group_2body(
         cfg, kshells, 2, plan.group_count, plan.center_mask_of_group);
 
     const int ncoord = 3 * plan.group_count;
@@ -783,7 +688,8 @@ bool Evaluator::compute_deriv2_atoms(
     double cutoff) const
 {
     (void)require_evaluator_impl(impl_);
-    const engine::ScratchScope scratch_scope(ws.impl().engine_scratch);
+    auto& ws_impl = detail::impl_of(ws);
+    const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
     if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 2) [[unlikely]] {
         throw std::logic_error(
             "libaoint::Evaluator::compute_deriv2_atoms: requires BraKet::xx_xx and deriv_order == 2");
@@ -794,8 +700,8 @@ bool Evaluator::compute_deriv2_atoms(
         "libaoint::Evaluator::compute_deriv2_atoms");
     if (plan.group_count <= 1 || !plan.any_active) return false;
 
-    const auto& b_impl = impl_->bra_basis.impl();
-    const auto& k_impl = impl_->ket_basis.impl();
+    const auto& b_impl = detail::impl_of(impl_->bra_basis);
+    const auto& k_impl = detail::impl_of(impl_->ket_basis);
     check_quartet_shell_indices(
         b_impl, k_impl, i, j, k, l, "libaoint::Evaluator::compute_deriv2_atoms");
 
@@ -899,9 +805,9 @@ bool Evaluator::compute_deriv2_atoms(
     }
 
     if (!any_target || eval_center_mask == 0u) return false;
-    if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws.impl())) return false;
+    if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws_impl)) return false;
 
-    auto& scratch = ws.impl().scratch;
+    auto& scratch = ws_impl.scratch;
     if (nextra > 0) {
         const std::size_t scratch_needed =
             detail::checked_mul(nextra, out_size, "libaoint::Evaluator::compute_deriv2_atoms");
@@ -930,7 +836,8 @@ bool Evaluator::compute_deriv2_atoms(
             &k_impl.engine_shells[sk],
             &k_impl.engine_shells[sl],
         };
-        engine::compute_quartet_deriv2(cfg, kshells, eval_center_mask & 0xFu, slot_ptrs);
+        detail::evaluate_two_body_deriv2_masked(
+            cfg, kshells, eval_center_mask & 0xFu, slot_ptrs);
     }
 
     for (std::size_t e = 0; e < nextra; ++e) {

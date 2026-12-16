@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -13,7 +14,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import codegen_common
-from phmd_codegen import algebra, emit_cxx, manifest, sharding, verify
+from phmd_codegen import algebra, emit_common, emit_cxx, ir, manifest, optimize, sharding, verify
 
 
 class CodegenCommonTest(unittest.TestCase):
@@ -30,6 +31,49 @@ class CodegenCommonTest(unittest.TestCase):
         wrapped = codegen_common.wrap_translation_unit(src, namespace="custom::ns")
         self.assertIn("// banner\n\nnamespace custom::ns {", wrapped)
         self.assertTrue(wrapped.endswith("}  // namespace custom::ns\n"))
+
+    def test_atomic_write_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp) / "sub" / "out.cpp"
+            codegen_common.atomic_write_text(dst, "int a = 1;\n")
+            self.assertEqual(dst.read_text(encoding="utf-8"), "int a = 1;\n")
+
+
+class IrAndOptimizeTest(unittest.TestCase):
+    def test_var_space_classification_and_formatting(self) -> None:
+        h0 = ir.VarRef(ir.VarSpace.H, 0)
+        k2 = ir.VarRef(ir.VarSpace.K, 2)
+        w5 = ir.VarRef(ir.VarSpace.W, 5)
+        self.assertTrue(h0.space.is_bra_or_edge)
+        self.assertTrue(w5.space.is_bra_or_edge)
+        self.assertFalse(k2.space.is_bra_or_edge)
+        self.assertEqual(emit_common.fmt_var_ref(h0), "h[0]")
+        self.assertEqual(emit_common.fmt_var_ref(k2), "k[2]")
+        self.assertEqual(emit_common.fmt_var_ref(ir.CONST_ONE), "")
+
+    def test_bm_cse_and_kernel_exec_plan(self) -> None:
+        exprs = [{0: 1, 1: 2, 2: 3}, {0: 1, 1: 2, 3: -1}, {0: 1, 1: 2, 4: 5}]
+        cubes, rewritten = optimize.brayton_mcmullen_extract(exprs, next_var_start=5)
+        self.assertEqual(len(cubes), 1)
+        self.assertTrue(all(5 in d for d in rewritten))
+
+        p_small = algebra.build_cse_plan(1, 1, 0, 0, coplanar=False)
+        ep_small = optimize.build_kernel_exec_plan([p_small])
+        self.assertTrue(ep_small.use_ket_simd)
+        self.assertIsNotNone(ep_small.s2)
+        self.assertIsNone(ep_small.uv_plan)
+
+        p_large = algebra.build_cse_plan(2, 2, 2, 1, coplanar=False)
+        ep_large = optimize.build_kernel_exec_plan([p_large])
+        self.assertFalse(ep_large.use_ket_simd)
+        self.assertIsNone(ep_large.s2)
+        self.assertIsNotNone(ep_large.uv_plan)
+
+    def test_sympy_cross_check_general_and_coplanar(self) -> None:
+        for cop in (False, True):
+            tab = algebra.build_accumulator_table(1, 1, 1, 0, coplanar=cop)
+            verify.verify_reconstruction(tab)
+            verify.sympy_cross_check(1, 1, 1, 0, tab, coplanar=cop)
 
 
 class AlgebraTest(unittest.TestCase):
@@ -102,6 +146,13 @@ class ManifestTest(unittest.TestCase):
 
         pair_ref = (gen_dir / "phmd_pair_dispatch.inc").read_text(encoding="utf-8")
         self.assertEqual(manifest.gen_pair_dispatch_header(), pair_ref)
+
+    def test_max_generated_quartet_size_emitted(self) -> None:
+        self.assertEqual(manifest.max_generated_quartet_size(), 1296)
+        self.assertIn(
+            "inline constexpr int kPhmdMaxGeneratedQuartetSize = 1296;",
+            manifest.gen_single_dispatch_header(),
+        )
 
     def test_all_generated_cpp_sources_exist(self) -> None:
         for rel in manifest.all_generated_cpp_sources():

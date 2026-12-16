@@ -119,11 +119,12 @@ jobs:
         run: |
           cmake --build build-san -j --target \
             test_api test_security test_c_api test_evaluator test_schwarz \
-            test_extensions test_libint2_api test_rys_quadrature
+            test_extensions test_cxx17_headers test_engine_simd \
+            test_libint2_api test_rys_quadrature
       - name: Run instrumented tests
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
           ctest --test-dir build-san --output-on-failure \
-            -R "^(api|security|c_api|evaluator|schwarz|extensions|libint2_api|libint2_api_gaussian_ordering|rys_quadrature_moments)$"
+            -R "^(api|security|c_api|evaluator|schwarz|extensions|cxx17_headers|engine_simd|libint2_api|libint2_api_gaussian_ordering|rys_quadrature_moments)$"

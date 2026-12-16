@@ -16,6 +16,15 @@
 #include <cstdint>
 #include <limits>
 
+namespace libaoint::engine {
+enum class OneBodyOperator;
+struct OneBodyParams;
+}  // namespace libaoint::engine
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
+
 namespace libaoint::detail {
 
 // Validate a public `Shell` (single contraction, finite coordinates/primitives,
@@ -102,6 +111,50 @@ inline void for_each_nuclear_deriv2_slot(
     }
 }
 
+// 1-body shell-pair compact set count and evaluation (translating internal
+// `engine::am_limit_exceeded` into public `Engine::lmax_exceeded`).
+std::size_t one_body_compact_set_count(
+    engine::OneBodyOperator oper,
+    int deriv_order,
+    const engine::OneBodyParams& params);
+
+void evaluate_one_body_pair(
+    engine::OneBodyOperator oper,
+    int deriv_order,
+    const engine::md_eri::Shell& sh1,
+    const engine::md_eri::Shell& sh2,
+    const engine::OneBodyParams& params,
+    double* out);
+
+// Arbitrary-grid 1-body electrostatic potential evaluation bridge.
+std::size_t grid_potential_set_count(int deriv_order);
+
+void evaluate_grid_potential_pair(
+    int deriv_order,
+    const engine::md_eri::Shell& sh1,
+    const engine::md_eri::Shell& sh2,
+    const std::array<double, 3>* grids,
+    std::size_t ngrids,
+    double full_scale,
+    double erf_scale,
+    double omega,
+    const std::array<engine::ShellAxisMode, 2>& axis_modes,
+    double prescale,
+    double* out);
+
+// 3-center 1-electron overlap evaluation bridge.
+int overlap_3c_max_am(int deriv_order) noexcept;
+std::size_t overlap_3c_set_count(int deriv_order);
+
+void evaluate_overlap_3c_triplet(
+    int deriv_order,
+    const engine::md_eri::Shell& sh1,
+    const engine::md_eri::Shell& sh2,
+    const engine::md_eri::Shell& sh3,
+    const std::array<engine::ShellAxisMode, 3>& axis_modes,
+    double prescale,
+    double* out);
+
 // Evaluate a 2-centre DF (`BraKet::xs_xs`) shell pair `(shP, shQ)` at
 // `deriv_order` (0, 1, or 2) directly into contiguous libint2-layout blocks.
 void evaluate_df_2center_full(
@@ -128,4 +181,60 @@ void evaluate_two_body_full(
     std::size_t out_size,
     double* out);
 
+// Dispatch a contiguous auxiliary-shell slice `[0, count)` against fixed orbital
+// shells `(s_obs1, s_obs2)` for 3-centre 2-body (`BraKet::xs_xx` / `xx_xs`),
+// automatically grouping eligible `deriv_order == 0` single-primitive runs into
+// 4-lane SIMD Direct Rys batches (`df_3center.hpp`) and zero-filling screened slots.
+std::size_t evaluate_two_body_3c_batch(
+    const engine::QuartetConfig& base_cfg,
+    int deriv_order,
+    bool zero_operator,
+    const engine::md_eri::Shell* aux_shells_begin,
+    const engine::ShellAxisMode* aux_modes_begin,
+    const std::size_t* aux_shell_sizes_begin,
+    int count,
+    const std::uint8_t* pass_flags,
+    const std::size_t* out_offs,
+    const engine::md_eri::Shell& s_obs1,
+    engine::ShellAxisMode mode_obs1,
+    const engine::md_eri::Shell& s_obs2,
+    engine::ShellAxisMode mode_obs2,
+    std::size_t obs_pair_sz,
+    std::size_t nsets,
+    bool p_on_bra,
+    engine::md_eri::Shell& unit_shell_scratch,
+    double* out,
+    std::uint8_t* nonzero_flags);
+
+// Translational-invariance dropped-center / atom-group cost-model queries and
+// masked 1st / 2nd 2-body derivative evaluation bridges.
+int choose_dropped_center_2body(
+    const engine::QuartetConfig& cfg,
+    const std::array<const engine::md_eri::Shell*, 4>& kshells,
+    int deriv_order,
+    unsigned center_mask) noexcept;
+
+int choose_dropped_atom_group_2body(
+    const engine::QuartetConfig& cfg,
+    const std::array<const engine::md_eri::Shell*, 4>& kshells,
+    int deriv_order,
+    int group_count,
+    const std::array<std::uint8_t, 4>& center_mask_of_group) noexcept;
+
+void evaluate_two_body_deriv1_masked(
+    const engine::QuartetConfig& cfg,
+    const std::array<const engine::md_eri::Shell*, 4>& kshells,
+    unsigned eval_center_mask,
+    const std::array<double*, 12>& slot_ptrs);
+
+void evaluate_two_body_deriv2_masked(
+    const engine::QuartetConfig& cfg,
+    const std::array<const engine::md_eri::Shell*, 4>& kshells,
+    unsigned eval_center_mask,
+    const std::array<double*, 144>& slot_ptrs);
+
 }  // namespace libaoint::detail
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif

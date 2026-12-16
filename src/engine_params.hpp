@@ -6,7 +6,11 @@
 // validation, and public-to-engine operator configuration translation shared
 // across `Engine`, `Evaluator`, and `SchwarzBounds`.
 
-#include "libaoint/engine.h"
+#include "libaoint/initialize.h"
+#include "libaoint/operator_params.h"
+#include "libaoint/shell.h"
+
+#include "engine_bridge.hpp"
 
 #include "engine/engine_types.hpp"
 #include "engine/one_electron.hpp"
@@ -21,6 +25,10 @@
 #include <vector>
 
 namespace libaoint::detail {
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
 
 bool is_1body_operator(Operator oper) noexcept;
 bool is_nuclear_family(Operator oper) noexcept;
@@ -44,6 +52,34 @@ struct ShellConvention {
 engine::ShellAxisMode to_shell_axis_mode(int l, bool pure,
                                          const ShellConvention& convention) noexcept;
 
+template <std::size_t N>
+inline std::array<engine::ShellAxisMode, N> convert_extension_shells(
+    const std::array<const Shell*, N>& in,
+    engine::md_eri::Shell* dst_shells,
+    int max_l,
+    const ShellConvention& convention,
+    const char* task_name,
+    const char* caller)
+{
+    std::array<engine::ShellAxisMode, N> axis_modes{};
+    for (std::size_t p = 0; p < N; ++p) {
+        const Shell& s = *in[p];
+        validate_and_convert_shell(
+            s, engine::ShellId{},
+            /*require_positive_exponents=*/true,
+            /*require_nonempty=*/false,
+            caller,
+            dst_shells[p]);
+        const int l = dst_shells[p].l;
+        if (l > max_l) {
+            throw lmax_exceeded(task_name, static_cast<std::size_t>(max_l + 1),
+                                static_cast<std::size_t>(l));
+        }
+        axis_modes[p] = to_shell_axis_mode(l, s.contr[0].pure, convention);
+    }
+    return axis_modes;
+}
+
 // Normalize range-separated attenuation parameters `(full_scale, erf_scale, omega)`
 // for negative, zero, or infinite `omega`.
 inline void normalize_attenuation(
@@ -51,6 +87,10 @@ inline void normalize_attenuation(
 {
     (void)engine::normalize_rsh_scales(full_scale, erf_scale, omega);
 }
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif
 
 // Unified validation status for `OperatorParamSlot` across `Engine` and `Evaluator`.
 enum class ParamErrorKind {
@@ -71,6 +111,10 @@ struct ParamValidationStatus {
 
     [[noreturn]] void rethrow() const;
 };
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
 
 ParamValidationStatus validate_operator_params(
     Operator oper,
@@ -97,6 +141,10 @@ engine::OneBodyOperator populate_one_body_operator(
     const OperatorParamSlot& slot,
     std::vector<engine::PointCharge>& charge_storage,
     engine::OneBodyParams& params);
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif
 
 // Pre-validated and pre-baked operator configuration shared by `Engine` and
 // `Evaluator` so `compute*` never re-validates, allocates `PointCharge`

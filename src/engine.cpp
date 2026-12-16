@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // libaoint::Engine lifecycle, configuration, and compute facade over the
-// internal integral engines (`src/engine_bridge.hpp` and
-// `src/engine/one_electron.hpp`).
+// internal integral engines (`src/engine_bridge.hpp`).
 
 #include "libaoint/engine.h"
 
 #include "engine_bridge.hpp"
 #include "engine_params.hpp"
+#include "initialize_internal.hpp"
 #include "shell_screening_cache.hpp"
-
-#include "engine/one_electron.hpp"
 
 #include <algorithm>
 #include <array>
@@ -150,6 +148,17 @@ void Engine::apply_param_slot(detail::OperatorParamSlot next)
     }
 }
 
+void Engine::apply_param_slot_checked(detail::OperatorParamSlot next)
+{
+    if (oper_ == Operator::invalid) throw using_default_initialized();
+    const auto status = detail::validate_operator_params(
+        oper_, next, prescale_, /*check_values=*/true, "libaoint::Engine::set_params_checked");
+    if (!status && status.kind != detail::ParamErrorKind::missing_charges) {
+        status.rethrow();
+    }
+    apply_param_slot(std::move(next));
+}
+
 void Engine::check_params(bool for_compute) const
 {
     const auto status = detail::validate_operator_params(
@@ -226,6 +235,13 @@ Engine& Engine::set(BraKet new_braket)
 Engine& Engine::set(CartesianShellNormalization norm)
 {
     cartesian_normalization_ = norm;
+    return *this;
+}
+
+Engine& Engine::set(SHGShellOrdering sho)
+{
+    detail::validate_shg_ordering(sho, "libaoint::Engine::set");
+    solid_harmonics_ordering_ = sho;
     return *this;
 }
 
@@ -324,7 +340,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
                                   ? (deriv_order_ == 0 ? 1u : (deriv_order_ == 1 ? 6u : 21u))
                                   : static_cast<std::size_t>(nshellsets());
     const std::size_t nengine_sets =
-        is_ovlp_or_kin ? nsets : engine::one_body_pair_set_count(oper, deriv_order_, params);
+        is_ovlp_or_kin ? nsets : detail::one_body_compact_set_count(oper, deriv_order_, params);
     if (targets_.size() != nsets) targets_.resize(nsets);
 
     if (!(has_charge_derivs && deriv_order_ == 2)) {
@@ -335,8 +351,8 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         const std::size_t needed =
             detail::checked_mul(nsets, out_size, "libaoint::Engine::compute1");
         if (storage_.size() < needed) storage_.resize(needed);
-        engine::compute_one_body_pair(oper, deriv_order_, *kshells[0], *kshells[1],
-                                      params, storage_.data());
+        detail::evaluate_one_body_pair(oper, deriv_order_, *kshells[0], *kshells[1],
+                                       params, storage_.data());
         for (std::size_t t = 0; t < nsets; ++t) {
             targets_[t] = storage_.data() + t * out_size;
         }
@@ -350,8 +366,8 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
         detail::checked_mul(1 + nengine_sets, out_size, "libaoint::Engine::compute1");
     if (storage_.size() < needed) storage_.resize(needed);
     std::fill_n(storage_.data(), out_size, 0.0);
-    engine::compute_one_body_pair(oper, deriv_order_, *kshells[0], *kshells[1],
-                                  params, storage_.data() + out_size);
+    detail::evaluate_one_body_pair(oper, deriv_order_, *kshells[0], *kshells[1],
+                                   params, storage_.data() + out_size);
 
     const double* const zero = storage_.data();
     const std::size_t ncomp = static_cast<std::size_t>(detail::operator_components(oper_));
@@ -454,9 +470,13 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         }
     }
 
-    if (precision_ > 0) {
+    if (precision_ > 0 &&
+        (screening_method_ != ScreeningMethod::Invalid || spbra != nullptr || spket != nullptr)) {
         const double ln_precision = log_precision_;
         const auto pair_est = [&](std::size_t p1, std::size_t p2) {
+            if (screening_method_ == ScreeningMethod::Invalid) {
+                return std::numeric_limits<double>::infinity();
+            }
             const Shell& s1 = *in[p1];
             const Shell& s2 = *in[p2];
             const bool want_uid1 =

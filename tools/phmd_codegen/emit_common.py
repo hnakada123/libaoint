@@ -15,7 +15,29 @@ Pure string builders with no filesystem or multiprocessing side effects:
 from __future__ import annotations
 
 from .algebra import BRA_ATOM_NAMES, KET_ATOM_NAMES
-from .ir import AssignDef, KetDagOp, LinComb, OutputAccum, ProdTerm, TnUvPlan
+from .ir import AssignDef, KetDagOp, LinComb, OutputAccum, ProdTerm, TnUvPlan, VarRef, VarSpace
+
+
+_VAR_SPACE_CXX: dict[VarSpace, str] = {
+    VarSpace.H: "h",
+    VarSpace.HC: "hc",
+    VarSpace.HB: "hb",
+    VarSpace.K: "k",
+    VarSpace.KC: "kc",
+    VarSpace.KH: "kh",
+    VarSpace.K1: "k1",
+    VarSpace.UC: "uc",
+    VarSpace.VC: "vc",
+    VarSpace.W: "w",
+    VarSpace.WC: "wc",
+}
+
+
+def fmt_var_ref(var: VarRef) -> str:
+    """Render a typed `VarRef` to its C++ array-element expression."""
+    if var.is_const:
+        return ""
+    return f"{_VAR_SPACE_CXX[var.space]}[{var.idx}]"
 
 
 # ---- Sign-Aware Expression Formatting --------------------------------------
@@ -85,9 +107,9 @@ def fmt_lincomb(lc: LinComb, use_estrin: bool = False) -> str:
         if var.is_const:
             mag_expr = f"{float(mag):.1f}"
         elif mag == 1:
-            mag_expr = var.format()
+            mag_expr = fmt_var_ref(var)
         else:
-            mag_expr = f"{float(mag):.1f} * {var.format()}"
+            mag_expr = f"{float(mag):.1f} * {fmt_var_ref(var)}"
         signed_terms.append((sign, mag_expr))
     return fmt_signed_sum(signed_terms, use_estrin=use_estrin)
 

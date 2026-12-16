@@ -6,7 +6,10 @@
 // atom-group screening hooks shared across `src/schwarz.cpp`,
 // `src/quartet_screener.cpp`, and `src/evaluator*.cpp`.
 
+#include "libaoint/evaluator.h"
 #include "libaoint/schwarz.h"
+
+#include "internal_access.hpp"
 
 #include "engine/two_body_core.hpp"
 
@@ -334,5 +337,7 @@ struct SchwarzBounds::Impl {
         return bra.s0 * ket.s2_local(c1 - nb, c2 - nb);
     }
 };
+
+using SchwarzImpl = detail::ImplOf<SchwarzBounds>;
 
 }  // namespace libaoint

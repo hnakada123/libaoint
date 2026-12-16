@@ -849,13 +849,17 @@ int main()
 
     // --- Phase 4 hardening checks ------------------------------------------------------
     {
-        // finalize() resets ordering even when !initialized()
+        // finalize() resets global configuration flags even when !initialized()
         libaoint::finalize();
         libaoint::set_solid_harmonics_ordering(libaoint::SHGShellOrdering_Gaussian);
+        libaoint::Shell::do_enforce_unit_normalization(false);
+        libaoint::default_screening_method(libaoint::ScreeningMethod::Schwarz);
         libaoint::finalize();
         expect(!libaoint::initialized() &&
-                   libaoint::solid_harmonics_ordering() == libaoint::SHGShellOrdering_Standard,
-               "finalize() resets solid_harmonics_ordering even when not initialized");
+                   libaoint::solid_harmonics_ordering() == libaoint::SHGShellOrdering_Standard &&
+                   libaoint::Shell::do_enforce_unit_normalization() &&
+                   libaoint::default_screening_method() == libaoint::ScreeningMethod::Original,
+               "finalize() resets global ordering, Shell unit-normalization, and screening method");
         std::ostringstream vlog;
         libaoint::initialize(vlog);
         expect(libaoint::initialized() && libaoint::verbose() && &libaoint::verbose_stream() == &vlog,

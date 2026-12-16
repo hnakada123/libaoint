@@ -43,6 +43,14 @@ int main(void)
            "max_am(0..2) == 6, 5, 4");
     expect(libaoint_max_am_fitting(0) == 7 && libaoint_max_am_fitting(2) == 5,
            "max_am_fitting");
+    expect(LIBAOINT_SHG_STANDARD == 1 &&
+           LIBAOINT_SHG_GAUSSIAN == 2 &&
+           LIBAOINT_SHG_MOLDEN == 3,
+           "LIBAOINT_SHG_* enum values match C++ SHGShellOrdering");
+    expect(libaoint_set_solid_harmonics_ordering(LIBAOINT_SHG_STANDARD) == LIBAOINT_OK &&
+           libaoint_set_solid_harmonics_ordering(0) == LIBAOINT_ERR_INVALID_ARG &&
+           libaoint_last_error()[0] != '\0',
+           "set_solid_harmonics_ordering validates Policy B codes");
 
     s_sh = libaoint_shell_create(0, 0, 2, alpha_s, coeff_s, O1, 1);
     p_sh = libaoint_shell_create(1, 0, 2, alpha_p, coeff_p, O2, 1);
@@ -557,6 +565,54 @@ int main(void)
                     libaoint_evaluator_destroy(ev_cgtg);
                     libaoint_engine_destroy(eng_erf);
                     libaoint_engine_destroy(eng_cgtg);
+                }
+
+                /* 8. Per-instance SHG ordering setters, NULL-query diagnostics, and C contractions */
+                {
+                    libaoint_evaluator_t* ev_fock = libaoint_evaluator_create(
+                        basis, NULL, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+                    libaoint_evaluator_t* ev_g1 = libaoint_evaluator_create(
+                        basis, NULL, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 1, 0.0);
+                    libaoint_evaluator_t* ev_h2 = libaoint_evaluator_create(
+                        basis, NULL, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 2, 0.0);
+                    double D_c[100], J_c[100], K_c[100], g_c[12], h_c[144];
+                    double ti_x = 0.0;
+                    size_t idx_c;
+
+                    expect(libaoint_shell_l(NULL) == -1 && libaoint_last_error()[0] != '\0' &&
+                           libaoint_basis_nshells(NULL) == 0 && libaoint_last_error()[0] != '\0' &&
+                           libaoint_schwarz_memory_bytes(NULL) == 0 && libaoint_last_error()[0] != '\0',
+                           "C99 NULL-handle metadata queries record last_error");
+                    expect(libaoint_basis_nshells(basis) == 4 && libaoint_last_error()[0] == '\0',
+                           "C99 valid metadata query clears last_error");
+
+                    expect(ev_fock != NULL && ev_g1 != NULL && ev_h2 != NULL &&
+                           libaoint_evaluator_set_solid_harmonics_ordering(
+                               ev_fock, LIBAOINT_SHG_MOLDEN) == LIBAOINT_OK &&
+                           libaoint_evaluator_set_solid_harmonics_ordering(
+                               ev_fock, LIBAOINT_SHG_STANDARD) == LIBAOINT_OK,
+                           "C99 per-instance evaluator_set_solid_harmonics_ordering");
+
+                    for (idx_c = 0; idx_c < 100; ++idx_c) D_c[idx_c] = 0.0;
+                    for (idx_c = 0; idx_c < 10; ++idx_c) D_c[idx_c * 10 + idx_c] = 0.2;
+
+                    expect(libaoint_contract_fock(ev_fock, D_c, J_c, K_c, ws, 0.0) == LIBAOINT_OK &&
+                           J_c[0] > 0.0 && K_c[0] > 0.0 && fabs(J_c[1] - J_c[10]) < 1e-14,
+                           "C99 libaoint_contract_fock");
+                    expect(libaoint_contract_2body_deriv1(
+                               ev_g1, D_c, g_c, ws, 1.0, 0.5, 0.0) == LIBAOINT_OK,
+                           "C99 libaoint_contract_2body_deriv1");
+                    ti_x = g_c[0] + g_c[3] + g_c[6] + g_c[9];
+                    expect(fabs(ti_x) < 1e-13,
+                           "C99 libaoint_contract_2body_deriv1 translational invariance");
+                    expect(libaoint_contract_2body_deriv2(
+                               ev_h2, D_c, h_c, ws, 1.0, 0.5, 0.0) == LIBAOINT_OK &&
+                           fabs(h_c[1] - h_c[12]) < 1e-12,
+                           "C99 libaoint_contract_2body_deriv2 symmetric");
+
+                    libaoint_evaluator_destroy(ev_h2);
+                    libaoint_evaluator_destroy(ev_g1);
+                    libaoint_evaluator_destroy(ev_fock);
                 }
 
                 libaoint_evaluator_destroy(ev_scr);

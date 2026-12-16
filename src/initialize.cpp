@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "libaoint/initialize.h"
+#include "libaoint/operator_params.h"
+#include "libaoint/shell.h"
 
+#include "initialize_internal.hpp"
 #include "shell_screening_cache.hpp"
 
 #include "engine/engine_scratch.hpp"
@@ -20,6 +23,8 @@ std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_verbose{false};
 std::atomic<std::ostream*> g_verbose_stream{nullptr};  // nullptr = std::clog
 std::atomic<SHGShellOrdering> g_solid_harmonics_ordering{SHGShellOrdering_Standard};
+std::atomic<bool> g_enforce_unit_normalization{true};
+std::atomic<ScreeningMethod> g_default_screening_method{ScreeningMethod::Original};
 
 }  // namespace
 
@@ -50,6 +55,8 @@ void finalize()
         g_verbose.store(false, std::memory_order_release);
         g_verbose_stream.store(nullptr, std::memory_order_release);
         g_solid_harmonics_ordering.store(SHGShellOrdering_Standard, std::memory_order_release);
+        g_enforce_unit_normalization.store(true, std::memory_order_release);
+        g_default_screening_method.store(ScreeningMethod::Original, std::memory_order_release);
         g_initialized.store(false, std::memory_order_release);
     }
     detail::release_engine_thread_cache();
@@ -58,17 +65,34 @@ void finalize()
 
 void set_solid_harmonics_ordering(SHGShellOrdering sho)
 {
-    if (sho != SHGShellOrdering_Standard && sho != SHGShellOrdering_Gaussian &&
-        sho != SHGShellOrdering_MOLDEN) {
-        throw std::invalid_argument(
-            "libaoint::set_solid_harmonics_ordering: not a solid harmonics ordering");
-    }
+    detail::validate_shg_ordering(sho, "libaoint::set_solid_harmonics_ordering");
     g_solid_harmonics_ordering.store(sho, std::memory_order_release);
 }
 
 SHGShellOrdering solid_harmonics_ordering()
 {
     return g_solid_harmonics_ordering.load(std::memory_order_acquire);
+}
+
+bool Shell::do_enforce_unit_normalization(bool flag)
+{
+    g_enforce_unit_normalization.store(flag, std::memory_order_release);
+    return flag;
+}
+
+bool Shell::do_enforce_unit_normalization()
+{
+    return g_enforce_unit_normalization.load(std::memory_order_acquire);
+}
+
+ScreeningMethod default_screening_method()
+{
+    return g_default_screening_method.load(std::memory_order_acquire);
+}
+
+void default_screening_method(ScreeningMethod screening_method)
+{
+    g_default_screening_method.store(screening_method, std::memory_order_release);
 }
 
 std::ostream& verbose_stream()

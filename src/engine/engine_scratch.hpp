@@ -38,6 +38,7 @@ enum class ScratchSlot : std::size_t {
     MdGeneral,
     Md1e,
     Md1eNuclear,
+    Md1eOpVop,
     OneElectronPair,
     GridPotential,
     Overlap3c,

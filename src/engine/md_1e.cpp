@@ -22,9 +22,7 @@ namespace libaoint::engine::md_1e {
 
 namespace {
 
-using detail::PrimitivePair;
 using detail::apply_component_normalization;
-using detail::for_each_primitive_pair;
 using detail::kMaxAngularMomentum;
 using detail::validate_shell;
 
@@ -37,11 +35,54 @@ struct OvlpKinScratch {
     std::array<std::array<Vec8d, kMaxPairCartSize>, 6> pair_acc_simd8;
     std::vector<Simd> mult_acc_simd;
     std::vector<Vec8d> mult_acc_simd8;
+    std::vector<double> prim_raw;
 };
 
 OvlpKinScratch& ovlp_kin_scratch()
 {
     return engine_scratch_slot<ScratchSlot::Md1e, OvlpKinScratch>();
+}
+
+inline int flatten_primitive_pairs(
+    const Shell& a,
+    const Shell& b,
+    double (&alpha_stk)[64],
+    double (&beta_stk)[64],
+    double (&cacb_stk)[64],
+    double*& alpha_raw,
+    double*& beta_raw,
+    double*& cacb_raw)
+{
+    const std::size_t nprim_a = a.primitives.size();
+    const std::size_t nprim_b = b.primitives.size();
+    const std::size_t max_pairs = nprim_a * nprim_b;
+
+    alpha_raw = alpha_stk;
+    beta_raw = beta_stk;
+    cacb_raw = cacb_stk;
+    if (max_pairs > 64) [[unlikely]] {
+        std::vector<double>& prim_raw = ovlp_kin_scratch().prim_raw;
+        if (prim_raw.size() < 3 * max_pairs) prim_raw.resize(3 * max_pairs);
+        alpha_raw = prim_raw.data();
+        beta_raw = alpha_raw + max_pairs;
+        cacb_raw = beta_raw + max_pairs;
+    }
+
+    int npairs = 0;
+    for (std::size_t ipa = 0; ipa < nprim_a; ++ipa) {
+        const double ca = a.primitives[ipa].coefficient;
+        if (ca == 0.0) continue;
+        const double alpha = a.primitives[ipa].exponent;
+        for (std::size_t ipb = 0; ipb < nprim_b; ++ipb) {
+            const double cb = b.primitives[ipb].coefficient;
+            if (cb == 0.0) continue;
+            alpha_raw[npairs] = alpha;
+            beta_raw[npairs] = b.primitives[ipb].exponent;
+            cacb_raw[npairs] = ca * cb;
+            ++npairs;
+        }
+    }
+    return npairs;
 }
 
 template <class Val, std::size_t NRows, std::size_t NCols>
@@ -459,7 +500,7 @@ void compute_ovlp_kin_impl(
 }
 
 template <bool IsKinetic, int DerivOrder>
-void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out, bool apply_norm = true)
+void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out, bool apply_norm)
 {
     validate_shell(a);
     validate_shell(b);
@@ -490,38 +531,14 @@ void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out, bool 
         }
     }
 
-    const std::size_t nprim_a = a.primitives.size();
-    const std::size_t nprim_b = b.primitives.size();
-    const std::size_t max_pairs = nprim_a * nprim_b;
-
     alignas(64) double alpha_stk[64];
     alignas(64) double beta_stk[64];
     alignas(64) double cacb_stk[64];
-    std::vector<double> heap_raw;
-    double* alpha_raw = alpha_stk;
-    double* beta_raw = beta_stk;
-    double* cacb_raw = cacb_stk;
-    if (max_pairs > 64) [[unlikely]] {
-        heap_raw.resize(3 * max_pairs);
-        alpha_raw = heap_raw.data();
-        beta_raw = alpha_raw + max_pairs;
-        cacb_raw = beta_raw + max_pairs;
-    }
-
-    int npairs = 0;
-    for (std::size_t ipa = 0; ipa < nprim_a; ++ipa) {
-        const double ca = a.primitives[ipa].coefficient;
-        if (ca == 0.0) continue;
-        const double alpha = a.primitives[ipa].exponent;
-        for (std::size_t ipb = 0; ipb < nprim_b; ++ipb) {
-            const double cb = b.primitives[ipb].coefficient;
-            if (cb == 0.0) continue;
-            alpha_raw[npairs] = alpha;
-            beta_raw[npairs] = b.primitives[ipb].exponent;
-            cacb_raw[npairs] = ca * cb;
-            ++npairs;
-        }
-    }
+    double* alpha_raw = nullptr;
+    double* beta_raw = nullptr;
+    double* cacb_raw = nullptr;
+    const int npairs = flatten_primitive_pairs(
+        a, b, alpha_stk, beta_stk, cacb_stk, alpha_raw, beta_raw, cacb_raw);
 
     if (npairs == 0) {
         constexpr std::size_t kTotalSets = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 6 : 21);
@@ -925,38 +942,14 @@ void compute_multipoles_unified(
     const int nmom = num_multipoles(order);
     const int nsets = kNDeriv * nmom;
 
-    const std::size_t nprim_a = a.primitives.size();
-    const std::size_t nprim_b = b.primitives.size();
-    const std::size_t max_pairs = nprim_a * nprim_b;
-
     alignas(64) double alpha_stk[64];
     alignas(64) double beta_stk[64];
     alignas(64) double cacb_stk[64];
-    std::vector<double> heap_raw;
-    double* alpha_raw = alpha_stk;
-    double* beta_raw = beta_stk;
-    double* cacb_raw = cacb_stk;
-    if (max_pairs > 64) [[unlikely]] {
-        heap_raw.resize(3 * max_pairs);
-        alpha_raw = heap_raw.data();
-        beta_raw = alpha_raw + max_pairs;
-        cacb_raw = beta_raw + max_pairs;
-    }
-
-    int npairs = 0;
-    for (std::size_t ipa = 0; ipa < nprim_a; ++ipa) {
-        const double ca = a.primitives[ipa].coefficient;
-        if (ca == 0.0) continue;
-        const double alpha = a.primitives[ipa].exponent;
-        for (std::size_t ipb = 0; ipb < nprim_b; ++ipb) {
-            const double cb = b.primitives[ipb].coefficient;
-            if (cb == 0.0) continue;
-            alpha_raw[npairs] = alpha;
-            beta_raw[npairs] = b.primitives[ipb].exponent;
-            cacb_raw[npairs] = ca * cb;
-            ++npairs;
-        }
-    }
+    double* alpha_raw = nullptr;
+    double* beta_raw = nullptr;
+    double* cacb_raw = nullptr;
+    const int npairs = flatten_primitive_pairs(
+        a, b, alpha_stk, beta_stk, cacb_stk, alpha_raw, beta_raw, cacb_raw);
 
     if (npairs == 0) {
         for (int s = 0; s < nsets; ++s) {

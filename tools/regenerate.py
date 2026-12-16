@@ -11,8 +11,8 @@
 Requirements: Python 3 with sympy and mpmath (kernels, Boys table); a C++
 compiler with libquadmath (Rys table; set CXX to choose it).
 
-Canonical PH+MD quartet lists, shard counts, split parameters, dispatch
-headers, and CMake source lists live in `tools/phmd_codegen/manifest.py`.
+Canonical PH+MD quartet lists, shard counts, dispatch headers, and CMake source
+lists live in `tools/phmd_codegen/manifest.py`.
 """
 
 from __future__ import annotations
@@ -32,10 +32,13 @@ ROOT = TOOLS.parent
 PY = sys.executable
 
 sys.path.insert(0, str(TOOLS))
+from codegen_common import atomic_write_text
 from phmd_codegen.manifest import (
     PAIR_SHARDS,
     SINGLE_KERNEL_MODES,
     gen_cmake_manifest,
+    gen_coplanar_dispatch_header,
+    gen_pair_dispatch_header,
     gen_single_dispatch_header,
 )
 
@@ -48,21 +51,8 @@ def run(cmd, stdout=None):
     subprocess.run(cmd, check=True, stdout=stdout, cwd=ROOT)
 
 
-def _atomic_write_text(target: Path, text: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_str = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
-    tmp_path = Path(tmp_str)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp_path, target)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
 def _atomic_copy(src: Path, dst: Path) -> None:
-    _atomic_write_text(dst, src.read_text(encoding="utf-8"))
+    atomic_write_text(dst, src.read_text(encoding="utf-8"))
 
 
 def _run_to_file_atomic(cmd, target: Path) -> Path:
@@ -110,13 +100,15 @@ def gen_kernels(out_engine: Path) -> list[Path]:
                 _atomic_copy(p, gen / p.name)
                 written.append(gen / p.name)
 
-    single_inc = gen / "phmd_single_dispatch.inc"
-    _atomic_write_text(single_inc, gen_single_dispatch_header())
-    written.append(single_inc)
-
-    cmake_inc = gen / "generated_sources.cmake"
-    _atomic_write_text(cmake_inc, gen_cmake_manifest())
-    written.append(cmake_inc)
+    for name, fn in (
+        ("phmd_single_dispatch.inc", gen_single_dispatch_header),
+        ("phmd_coplanar_dispatch.inc", gen_coplanar_dispatch_header),
+        ("phmd_pair_dispatch.inc", gen_pair_dispatch_header),
+        ("generated_sources.cmake", gen_cmake_manifest),
+    ):
+        inc_path = gen / name
+        atomic_write_text(inc_path, fn())
+        written.append(inc_path)
     return written
 
 
@@ -131,9 +123,11 @@ def gen_boys(out_engine: Path) -> list[Path]:
 def gen_yukawa(out_engine: Path) -> list[Path]:
     gen = out_engine / "generated"
     gen.mkdir(parents=True, exist_ok=True)
-    target = gen / "fast_yukawa_tables.inc"
-    run([PY, TOOLS / "gen_fast_yukawa_tables.py", "--output", target])
-    return [target]
+    yukawa_target = gen / "fast_yukawa_tables.inc"
+    exp_target = gen / "simd_exp_poly.inc"
+    run([PY, TOOLS / "gen_fast_yukawa_tables.py",
+         "--output", yukawa_target, "--exp-output", exp_target])
+    return [yukawa_target, exp_target]
 
 
 def gen_rys(out_engine: Path) -> list[Path]:

@@ -5,13 +5,14 @@
 // weights that are correct to the last bit, to tell an error of the roots
 // from an error of what is computed from them.
 //
-// The library's own implementation is compiled into this file from its source
-// (src/engine/rys_quad.cpp, renamed), with the compile options of the library
-// (benchmarks/CMakeLists.txt), so that mode 0 reproduces the library.  The
-// object file must precede the static library on the link line; the linker
-// then never pulls rys_quad.o out of the archive.
+// `src/engine/rys_quad.cpp` is compiled alongside this file in the
+// `accuracy_rys_override` OBJECT target with
+// `-DLIBAOINT_OMIT_RYS_ROOTS_WEIGHTS_WRAPPER`, providing `roots_weights_builtin`
+// without `#include "rys_quad.cpp"` or macro-renaming hacks.  Placing the
+// object files before the static archive on the link line overrides
+// `rys_quad.o` cleanly.
 //
-//   mode 0  the library's roots and weights
+//   mode 0  the library's roots and weights (`roots_weights_builtin`)
 //   mode 1  quadruple-precision roots and weights (tests/reference_rys.hpp),
 //           rounded to double
 //   mode 2  the library's values times (1 + u), u uniform in [-eps, eps]:
@@ -21,16 +22,13 @@
 // It also counts the calls, which tells whether a shell quartet was computed
 // by Rys quadrature at all.
 
+#include "rys_quad.hpp"
+#include "reference_rys.hpp"
+
 #include <quadmath.h>
 
 #include <limits>
 #include <random>
-
-#define roots_weights roots_weights_library
-#include "rys_quad.cpp"
-#undef roots_weights
-
-#include "reference_rys.hpp"
 
 namespace accuracy_cause {
 
@@ -60,7 +58,7 @@ namespace libaoint::engine::rys {
 
 void roots_weights(int N, double T, double* t2_out, double* W_out)
 {
-    roots_weights_library(N, T, t2_out, W_out);
+    roots_weights_builtin(N, T, t2_out, W_out);
     ++accuracy_cause::rys_calls;
     const int mode = accuracy_cause::rys_mode;
     if (mode == 0) return;

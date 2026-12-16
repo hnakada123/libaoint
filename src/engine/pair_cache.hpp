@@ -580,6 +580,19 @@ inline std::span<const RysPairWork> rys_pool(
     return rys_pool_cached(s1, s2, precision);
 }
 
+// Shared conservative amplitude heuristic used to rank and prune Direct Rys
+// primitive pairs (0th- through 2nd-order derivatives).
+inline double conservative_pair_rank(
+    double abs_scale_over_zeta, double inv_zeta, int l_sum, double ab_len) noexcept
+{
+    double b = 5.914967172795613 * abs_scale_over_zeta * std::sqrt(std::sqrt(inv_zeta));
+    if (l_sum > 0) {
+        const double step = std::max(1.0, ab_len) * std::max(1.0, 6.0 * inv_zeta);
+        for (int k = 0; k < l_sum; ++k) b *= step;
+    }
+    return b;
+}
+
 void clear_thread_pair_caches() noexcept;
 
 }  // namespace libaoint::engine

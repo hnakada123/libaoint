@@ -157,10 +157,10 @@ inline PhmdSimd load_scale_norm_phmd_tail(const PrimPairD* p, int rem) noexcept
                       p[2].scale_norm_over_zeta, 0.0);
 }
 
-// Lazily allocated, 64-byte-aligned thread-local scratch used by large
-// generated PH+MD kernels (TN-UV-Hybrid vw/w_tot/u/v/uc/vc/wc and large
-// BM-CSE hc/hb/kc/kh) so they stay well under a 1 MB thread stack even on
-// Windows / worker threads.
+// Lazily allocated, 64-byte-aligned scratch buffers (owned by `EngineScratch`
+// slot `ScratchSlot::PhmdTn`) used by large generated `TN-UV-Hybrid` PH+MD
+// kernels (`vw`, `w_tot`, `u`, `v`, `uc`, `vc`, `wc`) so they stay well under
+// a 1 MB thread stack even on Windows / worker threads.
 template <class T>
 struct AlignedScratchBuf {
     static constexpr std::size_t kAlign = 64;
@@ -208,7 +208,6 @@ struct PhmdTnScratch {
     AlignedScratchBuf<double> uv_cube_s;
     AlignedScratchBuf<double> w_tot;
     AlignedScratchBuf<double> wc;
-    AlignedScratchBuf<double> bm;
 
     PhmdSimd* vw_zero(std::size_t n)
     {
@@ -250,7 +249,6 @@ struct PhmdTnScratch {
         return p;
     }
     double* wc_buf(std::size_t n) { return wc.ensure(n); }
-    double* bm_buf(std::size_t n) { return bm.ensure(n); }
 };
 
 PhmdTnScratch& phmd_tn_scratch() noexcept;
@@ -281,12 +279,9 @@ inline bool ph_is_coplanar(const PhRotation& ph) noexcept
     return std::abs(ph.xyzik[1]) <= 1.0e-15 * scale;
 }
 
-// Largest output among currently generated PH+MD kernels (L <= 8): (22|22),
-// whose Cartesian size is 6^4 = 1296.
-inline constexpr int kPhmdMaxGeneratedQuartetSize = 1296;
-
-// Auto-generated PH+MD single, coplanar, and batched-pair declarations and
-// unified dispatchers (generated from tools/phmd_codegen/manifest.py).
+// Auto-generated PH+MD single, coplanar, and batched-pair declarations,
+// `kPhmdMaxGeneratedQuartetSize`, and unified dispatchers
+// (generated from tools/phmd_codegen/manifest.py).
 #include "generated/phmd_coplanar_dispatch.inc"
 #include "generated/phmd_single_dispatch.inc"
 #include "generated/phmd_pair_dispatch.inc"

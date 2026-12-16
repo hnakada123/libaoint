@@ -98,7 +98,7 @@
       <p>Do steps 1–4 only once, when the molecular coordinates are fixed. Only step 5 is repeated in each SCF iteration.</p>
       <p>To build <var>J</var> and <var>K</var> from a single density matrix <var>D</var> on one thread, <code class="libaoint-api">contract_fock</code> performs the entire quartet loop and contraction of step 5 (including eightfold symmetry and density-weighted Schwarz screening) in one call (either <code>J</code> or <code>K</code> may be <code>nullptr</code>).</p>
       <pre><code>const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(context, D.data());
-eri.<span class="libaoint-api">contract_fock</span>(D.data(), J.data(), K.data(), ws, cutoff, &amp;dnorms);</code></pre>
+libaoint::<span class="libaoint-api">contract_fock</span>(eri, D.data(), J.data(), K.data(), ws, cutoff, &amp;dnorms);</code></pre>
       <p>If the sixth argument is omitted (<code>nullptr</code>), <code class="libaoint-api">ShellBlockNorms</code> is computed internally, whereas precomputing it once lets you reuse it across multiple operators (such as range-separated exchange) in the same SCF iteration. When contracting against multiple density matrices simultaneously (as in UHF) or running caller-managed OpenMP loops, call <code class="libaoint-api">compute2</code> per quartet instead. The sections below walk through how that loop and screening work.</p>
 
       <h2 id="layout"><span class="sec-num">02</span>Shell quartets and output order</h2>
