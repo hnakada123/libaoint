@@ -53,10 +53,11 @@ void compute_matrix_block(
 /// `cutoff` / `ev.precision()` screening.
 ///
 /// Natively accelerated on the GPU for Coulomb-family operators (`coulomb`,
-/// `erf_coulomb`, `erfc_coulomb`, `erfx_coulomb`) at `deriv_order == 0`
-/// (`l_aux <= 7, l_obs <= 6`) and `deriv_order == 1` (`nsets = 9`,
-/// `l_aux <= 6, l_obs <= 5`). For `deriv_order == 2` or other operators, obeys
-/// `ws.fallback_policy()`.
+/// `erf_coulomb`, `erfc_coulomb`, `erfx_coulomb`) across all derivative orders:
+///   - `deriv_order == 0` (`nsets = 1`,  `l_aux <= 7, l_obs <= 6`)
+///   - `deriv_order == 1` (`nsets = 9`,  `l_aux <= 6, l_obs <= 5`)
+///   - `deriv_order == 2` (`nsets = 45`, `l_aux <= 5, l_obs <= 4`).
+/// For non-Coulomb-family two-body operators, obeys `ws.fallback_policy()`.
 void compute3c_block(
     const Evaluator& ev,
     int s1_begin,

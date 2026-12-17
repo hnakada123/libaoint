@@ -540,7 +540,51 @@ void test_df_2c_and_3c_gpu()
         }
     }
 
-    st.report("GPU 2c/3c DF (compute_matrix*, compute3c_block d0/d1)");
+    // 4. 3-centre DF `compute3c_block` at `deriv_order == 2` (`nsets = 45`, `l_aux <= 5, l_obs <= 4`)
+    {
+        std::vector<Shell> aux_d2(aux_d0.begin(), aux_d0.begin() + 5);
+        aux_d2.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 5, true, 1)));
+        const BasisContext aux_ctx_d2(aux_d2);
+
+        std::vector<Shell> obs_d2(obs_d0.begin(), obs_d0.begin() + 4);
+        obs_d2.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 4, true, 1)));
+        const BasisContext obs_ctx_d2(obs_d2);
+
+        const std::array<double, 3> erfx_p{{0.5, 0.85, 0.25}};
+        SchwarzBounds sb_d2(obs_ctx_d2, aux_ctx_d2, Operator::erfx_coulomb, 2, erfx_p,
+                            CartesianShellNormalization::uniform, SHGShellOrdering_Gaussian);
+        Evaluator ev_xs(aux_ctx_d2, obs_ctx_d2, Operator::erfx_coulomb, 2, 0.0,
+                        erfx_p, BraKet::xs_xx);
+        Evaluator ev_xx(obs_ctx_d2, aux_ctx_d2, Operator::erfx_coulomb, 2, 0.0,
+                        erfx_p, BraKet::xx_xs);
+        ev_xs.set(CartesianShellNormalization::uniform).set(SHGShellOrdering_Gaussian).prescale_by(1.1);
+        ev_xx.set(CartesianShellNormalization::uniform).set(SHGShellOrdering_Gaussian).prescale_by(1.1);
+        ev_xs.set_schwarz_bounds(&sb_d2);
+        ev_xx.set_schwarz_bounds(&sb_d2);
+
+        const int p0 = 0, p1 = aux_ctx_d2.nshells();
+        const int i0 = 0, i1 = 4;
+        const int j0 = 1, j1 = obs_ctx_d2.nshells();
+        const std::size_t np = aux_ctx_d2.shell_range_nbf(p0, p1);
+        const std::size_t ni = obs_ctx_d2.shell_range_nbf(i0, i1);
+        const std::size_t nj = obs_ctx_d2.shell_range_nbf(j0, j1);
+
+        std::vector<double> ref_xs(45 * np * ni * nj, -1.0), got_xs(45 * np * ni * nj, -2.0);
+        ev_xs.compute3c_block(p0, p1, i0, i1, j0, j1, ref_xs.data(), cpu_ws, 1e-10);
+        gpu::compute3c_block(ev_xs, p0, p1, i0, i1, j0, j1, got_xs.data(), gpu_ws, 1e-10);
+        for (std::size_t k = 0; k < ref_xs.size(); ++k) {
+            st.check(got_xs[k], ref_xs[k], 1e-11, 1e-11, "3c d2 xs_xx");
+        }
+
+        std::vector<double> ref_xx(45 * ni * nj * np, -1.0), got_xx(45 * ni * nj * np, -2.0);
+        ev_xx.compute3c_block(i0, i1, j0, j1, p0, p1, ref_xx.data(), cpu_ws, 1e-10);
+        gpu::compute3c_block(ev_xx, i0, i1, j0, j1, p0, p1, got_xx.data(), gpu_ws, 1e-10);
+        for (std::size_t k = 0; k < ref_xx.size(); ++k) {
+            st.check(got_xx[k], ref_xx[k], 1e-11, 1e-11, "3c d2 xx_xs");
+        }
+    }
+
+    st.report("GPU 2c/3c DF (compute_matrix*, compute3c_block d0/d1/d2)");
     if (st.failed > 0) ++g_failed;
 }
 
@@ -976,6 +1020,120 @@ void test_one_body_matrix_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_overlap_3c_gpu()
+{
+    using namespace libaoint;
+
+    libaoint_test::Stats st;
+    std::mt19937 rng(202612175u);
+    Workspace cpu_ws;
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+
+    auto verify_ovlp3c_block = [&](const ThreeCenterOverlapEngine& eng,
+                                   const BasisContext& c1, int b1, int e1,
+                                   const BasisContext& c2, int b2, int e2,
+                                   const BasisContext& c3, int b3, int e3,
+                                   double tol, const char* label) {
+        const std::size_t nsets = eng.nderiv_sets();
+        const std::size_t n1 = c1.shell_range_nbf(b1, e1);
+        const std::size_t n2 = c2.shell_range_nbf(b2, e2);
+        const std::size_t n3 = c3.shell_range_nbf(b3, e3);
+        const std::size_t vol = n1 * n2 * n3;
+        std::vector<double> got(nsets * vol, -9.0);
+        if (c1.same_shells(c2) && c1.same_shells(c3)) {
+            gpu::compute_overlap_3c_block(eng, c1, b1, e1, b2, e2, b3, e3, got.data(), gpu_ws);
+        } else {
+            gpu::compute_overlap_3c_block(
+                eng, c1, b1, e1, c2, b2, e2, c3, b3, e3, got.data(), gpu_ws);
+        }
+
+        const auto& off1 = c1.shell2bf();
+        const auto& off2 = c2.shell2bf();
+        const auto& off3 = c3.shell2bf();
+        const std::size_t base1 = off1[static_cast<std::size_t>(b1)];
+        const std::size_t base2 = off2[static_cast<std::size_t>(b2)];
+        const std::size_t base3 = off3[static_cast<std::size_t>(b3)];
+
+        std::vector<double> tile;
+        for (int i = b1; i < e1; ++i) {
+            const std::size_t sz1 = c1.shell_size(i);
+            const std::size_t r1 = off1[static_cast<std::size_t>(i)] - base1;
+            for (int j = b2; j < e2; ++j) {
+                const std::size_t sz2 = c2.shell_size(j);
+                const std::size_t r2 = off2[static_cast<std::size_t>(j)] - base2;
+                for (int k = b3; k < e3; ++k) {
+                    const std::size_t sz3 = c3.shell_size(k);
+                    const std::size_t r3 = off3[static_cast<std::size_t>(k)] - base3;
+                    const std::size_t tsz = sz1 * sz2 * sz3;
+                    tile.assign(nsets * tsz, 0.0);
+                    eng.compute(c1, i, c2, j, c3, k, tile.data(), cpu_ws);
+                    for (std::size_t s = 0; s < nsets; ++s) {
+                        for (std::size_t a = 0; a < sz1; ++a) {
+                            for (std::size_t b = 0; b < sz2; ++b) {
+                                for (std::size_t c = 0; c < sz3; ++c) {
+                                    const double ref_v = tile[((s * sz1 + a) * sz2 + b) * sz3 + c];
+                                    const double got_v =
+                                        got[s * vol + ((r1 + a) * n2 + (r2 + b)) * n3 + (r3 + c)];
+                                    st.check(got_v, ref_v, tol, tol, label);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // Build shells up to `l = 7` (`k` shell) for `d0`, `l <= 6` for `d1`, `l <= 5` for `d2`.
+    std::vector<Shell> sh_d0{
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 0, false, 3)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 1, false, 2)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 2, true,  2)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 4, false, 1)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 5, true,  1)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 6, true,  1)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 7, true,  1)),
+    };
+    const BasisContext ctx_d0(sh_d0);
+    const BasisContext ctx_d1(std::vector<Shell>(sh_d0.begin(), sh_d0.begin() + 6));  // l <= 6
+    const BasisContext ctx_d2(std::vector<Shell>(sh_d0.begin(), sh_d0.begin() + 5));  // l <= 5
+
+    // 1. `d0` (`nderiv_sets = 1`, `l <= 7`), single-basis overlapping slice + 3 distinct bases
+    {
+        ThreeCenterOverlapEngine eng0(7, 0);
+        eng0.set(SHGShellOrdering_Gaussian).set(CartesianShellNormalization::uniform).prescale_by(1.2);
+        verify_ovlp3c_block(eng0, ctx_d0, 0, 6, ctx_d0, 1, 7, ctx_d0, 0, 7,
+                            1e-12, "overlap_3c d0 single-basis (s..k)");
+        verify_ovlp3c_block(eng0, ctx_d1, 0, 6, ctx_d2, 0, 5, ctx_d0, 0, 7,
+                            1e-12, "overlap_3c d0 3-distinct-bases");
+
+        ThreeCenterOverlapEngine eng_low(3, 0);
+        std::vector<double> dummy(ctx_d0.nbf(), 0.0);
+        expect_throws<lmax_exceeded>(
+            [&] { gpu::compute_overlap_3c_block(eng_low, ctx_d0, 0, 7, 0, 1, 0, 1, dummy.data(), gpu_ws); },
+            "compute_overlap_3c_block throws lmax_exceeded when shell l > eng.max_l()");
+    }
+
+    // 2. `d1` (`nderiv_sets = 9`, `l <= 6`)
+    {
+        ThreeCenterOverlapEngine eng1(6, 1);
+        eng1.set(SHGShellOrdering_Gaussian).prescale_by(0.85);
+        verify_ovlp3c_block(eng1, ctx_d1, 0, 6, ctx_d2, 0, 5, ctx_d1, 1, 6,
+                            1e-12, "overlap_3c d1 (nsets=9, s..i)");
+    }
+
+    // 3. `d2` (`nderiv_sets = 45`, `l <= 5`)
+    {
+        ThreeCenterOverlapEngine eng2(5, 2);
+        eng2.set(CartesianShellNormalization::uniform).set(SHGShellOrdering_Gaussian).prescale_by(1.15);
+        verify_ovlp3c_block(eng2, ctx_d2, 0, 5, ctx_d2, 1, 5, ctx_d2, 0, 5,
+                            1e-11, "overlap_3c d2 (nsets=45, s..h)");
+    }
+
+    st.report("GPU compute_overlap_3c_block (d0 l<=7, d1 l<=6, d2 l<=5)");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -995,6 +1153,7 @@ int main()
     test_contract_2body_deriv1_gpu();
     test_contract_2body_deriv2_gpu();
     test_one_body_matrix_gpu();
+    test_overlap_3c_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

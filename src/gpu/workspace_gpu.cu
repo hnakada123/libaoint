@@ -603,6 +603,7 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       aux_cache_b(dev_id),
       one_body_cache_a(dev_id),
       one_body_cache_b(dev_id),
+      one_body_cache_c(dev_id),
       charge_cache(dev_id),
       d_grid_pool(dev_id),
       d_grids_xyz(dev_id),
@@ -624,7 +625,8 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_df_out(dev_id),
       d_df_2c_tasks(dev_id),
       d_df_3c_tasks(dev_id),
-      d_one_body_tasks(dev_id)
+      d_one_body_tasks(dev_id),
+      d_overlap_3c_tasks(dev_id)
 {
     int count = 0;
     LIBAOINT_CUDA_CHECK(cudaGetDeviceCount(&count));
@@ -691,6 +693,7 @@ void Workspace::Impl::release_buffers() noexcept
     aux_cache_b.release();
     one_body_cache_a.release();
     one_body_cache_b.release();
+    one_body_cache_c.release();
     charge_cache.release();
     d_grid_pool.release();
     d_grids_xyz.release();
@@ -713,6 +716,7 @@ void Workspace::Impl::release_buffers() noexcept
     d_df_2c_tasks.release();
     d_df_3c_tasks.release();
     d_one_body_tasks.release();
+    d_overlap_3c_tasks.release();
     cpu_fallback_ws.release();
 }
 

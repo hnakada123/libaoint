@@ -220,6 +220,7 @@ struct Workspace::Impl {
     detail::DeviceAuxBasisCache aux_cache_b;
     detail::DeviceOneBodyBasisCache one_body_cache_a;
     detail::DeviceOneBodyBasisCache one_body_cache_b;
+    detail::DeviceOneBodyBasisCache one_body_cache_c;
     detail::DeviceChargeCache charge_cache;
 
     // Reusable scratch buffers for `compute_grid_potential`
@@ -248,6 +249,7 @@ struct Workspace::Impl {
     detail::DeviceBuffer<detail::Df2cTask> d_df_2c_tasks;
     detail::DeviceBuffer<detail::Df3cTask> d_df_3c_tasks;
     detail::DeviceBuffer<detail::OneBodyPairTask> d_one_body_tasks;
+    detail::DeviceBuffer<detail::Overlap3cTask> d_overlap_3c_tasks;
 
     // Lazy host workspace used only when `policy == FallbackPolicy::cpu_fallback`
     ::libaoint::Workspace cpu_fallback_ws;

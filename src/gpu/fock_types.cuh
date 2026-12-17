@@ -119,4 +119,15 @@ struct OneBodyPairTask {
     int mirror_col_off = -1;
 };
 
+struct Overlap3cTask {
+    int s1 = 0;
+    int s2 = 0;
+    int s3 = 0;
+    int r1 = 0;
+    int r2 = 0;
+    int r3 = 0;
+    int mirror_r1 = -1;
+    int mirror_r2 = -1;
+};
+
 }  // namespace libaoint::gpu::detail

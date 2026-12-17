@@ -24,6 +24,7 @@
 #include <libaoint/c_api.h>
 #include <libaoint/gpu/workspace.h>
 #include <libaoint/gpu/grid_potential.h>
+#include <libaoint/gpu/overlap_3c.h>
 #include <libaoint/gpu/evaluator.h>
 #include <libaoint/gpu/contraction.h>
 #include <libaoint/gpu.hpp>
@@ -280,6 +281,22 @@ void test_per_call_enforce_unit_norm()
                      const double*, double*, libaoint::gpu::Workspace&,
                      double, double, double, const libaoint::ShellBlockNorms*)>::value,
         "gpu::contract_2body_deriv2_range signature");
+
+    using Ovlp3cMultiFn = void (*)(
+        const libaoint::ThreeCenterOverlapEngine&,
+        const libaoint::BasisContext&, int, int,
+        const libaoint::BasisContext&, int, int,
+        const libaoint::BasisContext&, int, int,
+        double*, libaoint::gpu::Workspace&);
+    using Ovlp3cSingleFn = void (*)(
+        const libaoint::ThreeCenterOverlapEngine&,
+        const libaoint::BasisContext&,
+        int, int, int, int, int, int,
+        double*, libaoint::gpu::Workspace&);
+    Ovlp3cMultiFn fn_ovlp3c_multi = &libaoint::gpu::compute_overlap_3c_block;
+    Ovlp3cSingleFn fn_ovlp3c_single = &libaoint::gpu::compute_overlap_3c_block;
+    expect(fn_ovlp3c_multi != nullptr && fn_ovlp3c_single != nullptr,
+           "gpu::compute_overlap_3c_block overload signatures");
 }
 
 }  // namespace
