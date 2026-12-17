@@ -7,6 +7,9 @@
 //       nuclear gradient (`d1`) and nuclear Hessian (`d2`)
 //   - 2-centre density-fitting metric (`BraKet::xs_xs`, Coulomb / RSH):
 //       nuclear gradient (`d1`) and nuclear Hessian (`d2`)
+//   - 3-centre density-fitting (`BraKet::xs_xx`, `BraKet::xx_xs`, Coulomb / RSH):
+//       RI-J auxiliary projection & Coulomb assembly (`d0`),
+//       nuclear gradient (`d1`), and nuclear Hessian (`d2`)
 
 #pragma once
 
@@ -185,6 +188,80 @@ void contract_2c_deriv1(
 void contract_2c_deriv2(
     const Evaluator& ev,
     const double* D_aux,
+    double* hess_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Projects an `nbf x nbf` row-major orbital density matrix `D` onto the
+/// auxiliary fitting basis using 3-centre DF integrals (`ev.deriv_order() == 0`,
+/// `ev.braket() == BraKet::xs_xx` for `(P | mu nu)` or `BraKet::xx_xs` for
+/// `(mu nu | P)`), writing host `v_aux_out` (`naux` elements, zero-initialized
+/// by this call):
+///   `v_aux_out[P] = sum_{mu, nu} (P | mu nu) * D[mu, nu]`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_to_aux(
+    const Evaluator& ev,
+    const double* D,
+    double* v_aux_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Assembles the symmetric `nbf x nbf` row-major orbital Coulomb matrix `J_out`
+/// (zero-initialized by this call) from a length-`naux` auxiliary fitting
+/// coefficient vector `c_aux` using 3-centre DF integrals (`ev.deriv_order() == 0`,
+/// `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`):
+///   `J_out[mu * nbf + nu] = sum_{P} c_aux[P] * (P | mu nu)`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_from_aux(
+    const Evaluator& ev,
+    const double* c_aux,
+    double* J_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Contracts 1st nuclear derivatives of 3-centre DF integrals
+/// (`ev.deriv_order() == 1`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`)
+/// on the GPU directly with auxiliary vector `c_aux` (`naux` elements) and
+/// `nbf x nbf` row-major orbital density matrix `D` into host `grad_out`
+/// (`3 * natoms` elements, `natoms = max(obs_basis.natoms(), aux_basis.natoms())`,
+/// zero-initialized by this call):
+///   `grad_out[3*A + ax] = sum_{P, mu, nu} c_aux[P] * D[mu, nu] * d (P | mu nu) / d R_{A,ax}`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_deriv1(
+    const Evaluator& ev,
+    const double* c_aux,
+    const double* D,
+    double* grad_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Contracts 2nd nuclear derivatives of 3-centre DF integrals
+/// (`ev.deriv_order() == 2`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`)
+/// on the GPU directly with auxiliary vector `c_aux` (`naux` elements) and
+/// `nbf x nbf` row-major orbital density matrix `D` into symmetric row-major
+/// host `hess_out` (`(3 * natoms) x (3 * natoms)` elements,
+/// `natoms = max(obs_basis.natoms(), aux_basis.natoms())`, zero-initialized by
+/// this call).
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 5`,
+/// `l_obs <= 4`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_deriv2(
+    const Evaluator& ev,
+    const double* c_aux,
+    const double* D,
     double* hess_out,
     Workspace& ws,
     double cutoff = -1.0,

@@ -1444,6 +1444,206 @@ void test_phase7_2c_and_1body_deriv_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_phase8_3c_df_contractions_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+    Workspace cpu_ws(16384);
+    std::mt19937_64 rng(808);
+    std::uniform_real_distribution<double> udist(-0.35, 0.35);
+
+    // OBS shells on atoms {0, 0, 1, -1} (natoms = 2) and AUX shells on atoms {0, 1, 2}
+    // (natoms = 3 > obs.natoms(), exercising unified `max(obs.natoms(), aux.natoms())`!)
+    const std::vector<Shell> obs_sh = {
+        Shell({1.9, 0.55}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
+        Shell({1.05},      {{1, false, {1.0}}},      {{0.0, 0.0, 0.0}}),
+        Shell({0.85},      {{2, true,  {1.0}}},      {{0.7, -0.3, 0.4}}),
+        Shell({0.70},      {{4, false, {1.0}}},      {{-0.5, 0.6, -0.2}}),
+    };
+    const std::vector<int> obs_atoms{0, 0, 1, -1};
+    const BasisContext obs_ctx(obs_sh, obs_atoms);
+
+    const std::vector<Shell> aux_sh = {
+        Shell({1.5, 0.45}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
+        Shell({0.95},      {{3, true,  {1.0}}},      {{0.7, -0.3, 0.4}}),
+        Shell({0.72},      {{5, true,  {1.0}}},      {{-0.3, -0.5, 0.8}}),
+    };
+    const std::vector<int> aux_atoms{0, 1, 2};
+    const BasisContext aux_ctx(aux_sh, aux_atoms);
+
+    const std::size_t nbf = obs_ctx.nbf();
+    const std::size_t naux = aux_ctx.nbf();
+    const int natoms = std::max(obs_ctx.natoms(), aux_ctx.natoms());
+    const std::size_t ncoords = static_cast<std::size_t>(3 * natoms);
+
+    std::vector<double> D(nbf * nbf);
+    std::vector<double> c_aux(naux);
+    for (double& v : D) v = udist(rng);
+    for (double& v : c_aux) v = udist(rng);
+    const ShellBlockNorms dnorms = compute_shell_block_norms(obs_ctx, D.data());
+    const std::array<double, 3> erfx_p{{0.55, 0.85, 0.30}};
+    const SchwarzBounds sb(
+        obs_ctx, aux_ctx, Operator::erfx_coulomb, 2, erfx_p,
+        CartesianShellNormalization::uniform, SHGShellOrdering_Gaussian);
+
+    for (const BraKet bk : {BraKet::xs_xx, BraKet::xx_xs}) {
+        const bool is_xs_xx = (bk == BraKet::xs_xx);
+        const BasisContext& bra = is_xs_xx ? aux_ctx : obs_ctx;
+        const BasisContext& ket = is_xs_xx ? obs_ctx : aux_ctx;
+
+        // 1. d0: `contract_3c_to_aux` & `contract_3c_from_aux`
+        {
+            Evaluator ev0(bra, ket, Operator::erfx_coulomb, 0, 0.0, erfx_p, bk);
+            ev0.set(CartesianShellNormalization::uniform)
+               .set(SHGShellOrdering_Gaussian)
+               .set_schwarz_bounds(&sb)
+               .prescale_by(1.12);
+
+            std::vector<double> v_got(naux, 0.0), v_ref(naux, 0.0);
+            std::vector<double> j_got(nbf * nbf, 0.0), j_ref(nbf * nbf, 0.0);
+            gpu::contract_3c_to_aux(ev0, D.data(), v_got.data(), gpu_ws, 0.0, &dnorms);
+            gpu::contract_3c_from_aux(ev0, c_aux.data(), j_got.data(), gpu_ws, 0.0);
+
+            std::vector<double> blk(naux * nbf * nbf, 0.0);
+            ev0.compute3c_block(
+                0, bra.nshells(),
+                0, is_xs_xx ? obs_ctx.nshells() : obs_ctx.nshells(),
+                0, ket.nshells(),
+                blk.data(), cpu_ws, 0.0);
+            for (std::size_t p = 0; p < naux; ++p) {
+                for (std::size_t mu = 0; mu < nbf; ++mu) {
+                    for (std::size_t nu = 0; nu < nbf; ++nu) {
+                        const double val = is_xs_xx
+                            ? blk[(p * nbf + mu) * nbf + nu]
+                            : blk[(mu * nbf + nu) * naux + p];
+                        v_ref[p] += val * D[mu * nbf + nu];
+                        j_ref[mu * nbf + nu] += c_aux[p] * val;
+                    }
+                }
+            }
+            for (std::size_t p = 0; p < naux; ++p) {
+                st.check(v_got[p], v_ref[p], 1e-12, 1e-11, "contract_3c_to_aux vs CPU");
+            }
+            for (std::size_t k = 0; k < nbf * nbf; ++k) {
+                st.check(j_got[k], j_ref[k], 1e-12, 1e-11, "contract_3c_from_aux vs CPU");
+            }
+        }
+
+        // 2. d1 & d2: `contract_3c_deriv1` & `contract_3c_deriv2`
+        for (int deriv = 1; deriv <= 2; ++deriv) {
+            Evaluator evd(bra, ket, Operator::erfx_coulomb, deriv, 0.0, erfx_p, bk);
+            evd.set(CartesianShellNormalization::uniform)
+               .set(SHGShellOrdering_Gaussian)
+               .set_schwarz_bounds(&sb)
+               .prescale_by(1.12);
+
+            const std::size_t out_len = (deriv == 1) ? ncoords : (ncoords * ncoords);
+            std::vector<double> got(out_len, 0.0), ref(out_len, 0.0);
+            if (deriv == 1) {
+                gpu::contract_3c_deriv1(
+                    evd, c_aux.data(), D.data(), got.data(), gpu_ws, 0.0, &dnorms);
+            } else {
+                gpu::contract_3c_deriv2(
+                    evd, c_aux.data(), D.data(), got.data(), gpu_ws, 0.0, &dnorms);
+            }
+
+            std::vector<double> tile(evd.max_buffer_size(), 0.0);
+            const auto& aux_sh2bf = aux_ctx.shell2bf();
+            const auto& obs_sh2bf = obs_ctx.shell2bf();
+            const std::size_t nsets = evd.nshellsets();
+            for (int p = 0; p < aux_ctx.nshells(); ++p) {
+                const int ap = aux_ctx.shell_atom(p);
+                const std::size_t sz_p = aux_ctx.shell_size(p);
+                const std::size_t bf_p = aux_sh2bf[static_cast<std::size_t>(p)];
+                for (int i = 0; i < obs_ctx.nshells(); ++i) {
+                    const int ai = obs_ctx.shell_atom(i);
+                    const std::size_t sz_i = obs_ctx.shell_size(i);
+                    const std::size_t bf_i = obs_sh2bf[static_cast<std::size_t>(i)];
+                    for (int j = 0; j < obs_ctx.nshells(); ++j) {
+                        const int aj = obs_ctx.shell_atom(j);
+                        const std::size_t sz_j = obs_ctx.shell_size(j);
+                        const std::size_t bf_j = obs_sh2bf[static_cast<std::size_t>(j)];
+                        const bool ok = is_xs_xx
+                            ? evd.compute3c(p, i, j, tile.data(), cpu_ws, 0.0)
+                            : evd.compute3c(i, j, p, tile.data(), cpu_ws, 0.0);
+                        if (!ok) continue;
+                        const std::size_t blk_sz = sz_p * sz_i * sz_j;
+                        double dot[45]{};
+                        for (std::size_t a = 0; a < sz_p; ++a) {
+                            for (std::size_t b = 0; b < sz_i; ++b) {
+                                for (std::size_t c = 0; c < sz_j; ++c) {
+                                    const double w =
+                                        c_aux[bf_p + a] * D[(bf_i + b) * nbf + (bf_j + c)];
+                                    const std::size_t elem = is_xs_xx
+                                        ? ((a * sz_i + b) * sz_j + c)
+                                        : ((b * sz_j + c) * sz_p + a);
+                                    for (std::size_t s = 0; s < nsets; ++s) {
+                                        dot[s] += w * tile[s * blk_sz + elem];
+                                    }
+                                }
+                            }
+                        }
+                        const int slot_atoms[3] = {
+                            is_xs_xx ? ap : ai,
+                            is_xs_xx ? ai : aj,
+                            is_xs_xx ? aj : ap,
+                        };
+                        if (deriv == 1) {
+                            for (int slot = 0; slot < 3; ++slot) {
+                                if (slot_atoms[slot] < 0) continue;
+                                for (int ax = 0; ax < 3; ++ax) {
+                                    ref[static_cast<std::size_t>(3 * slot_atoms[slot] + ax)] +=
+                                        dot[3 * slot + ax];
+                                }
+                            }
+                        } else {
+                            int s = 0;
+                            for (int c1 = 0; c1 < 9; ++c1) {
+                                for (int c2 = c1; c2 < 9; ++c2, ++s) {
+                                    if (slot_atoms[c1 / 3] < 0 || slot_atoms[c2 / 3] < 0) continue;
+                                    const std::size_t i1 =
+                                        static_cast<std::size_t>(3 * slot_atoms[c1 / 3] + (c1 % 3));
+                                    const std::size_t i2 =
+                                        static_cast<std::size_t>(3 * slot_atoms[c2 / 3] + (c2 % 3));
+                                    ref[i1 * ncoords + i2] += dot[s];
+                                    if (c1 != c2) ref[i2 * ncoords + i1] += dot[s];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            const double tol = (deriv == 1) ? 1e-11 : 1e-10;
+            for (std::size_t k = 0; k < out_len; ++k) {
+                st.check(got[k], ref[k], tol, tol, "contract_3c_deriv1/2 vs CPU compute3c");
+            }
+        }
+    }
+
+    // 3. Non-Coulomb (`cgtg`) FallbackPolicy test on 3c contractions
+    {
+        const ContractedGaussianGeminal gem{{0.8, 1.0}};
+        Evaluator ev_nc0(aux_ctx, obs_ctx, Operator::cgtg, 0, 0.0, gem, BraKet::xs_xx);
+        Evaluator ev_nc1(aux_ctx, obs_ctx, Operator::cgtg, 1, 0.0, gem, BraKet::xs_xx);
+        std::vector<double> v_out(naux, 0.0), g_out(ncoords, 0.0);
+        bool threw = false;
+        try {
+            gpu::contract_3c_to_aux(ev_nc0, D.data(), v_out.data(), gpu_ws);
+        } catch (const gpu::unsupported_operation&) {
+            threw = true;
+        }
+        st.check(threw ? 1.0 : 0.0, 1.0, 0.0, 0.0, "contract_3c_to_aux throws unsupported_operation");
+
+        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
+        gpu::contract_3c_to_aux(ev_nc0, D.data(), v_out.data(), fb_ws);
+        gpu::contract_3c_deriv1(ev_nc1, c_aux.data(), D.data(), g_out.data(), fb_ws);
+    }
+
+    st.report("GPU Phase 8: 3c DF direct RI-J (to_aux / from_aux) & d1/d2 contractions");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -1465,6 +1665,7 @@ int main()
     test_one_body_matrix_gpu();
     test_overlap_3c_gpu();
     test_phase7_2c_and_1body_deriv_gpu();
+    test_phase8_3c_df_contractions_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

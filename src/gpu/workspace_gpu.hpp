@@ -244,10 +244,12 @@ struct Workspace::Impl {
     detail::DeviceBuffer<double> d_block_xform_scratch;
     detail::DeviceBuffer<double> d_block_vrr_scratch;
 
-    // Reusable scratch buffers for 1-body & 2c / 3c DF (`compute_matrix*`, `compute3c_block`)
+    // Reusable scratch buffers for 1-body & 2c / 3c DF (`compute_matrix*`, `compute3c_block`, `contract_3c_*`)
     detail::DeviceBuffer<double> d_df_out;
+    detail::DeviceBuffer<double> d_aux_vec;
     detail::DeviceBuffer<detail::Df2cTask> d_df_2c_tasks;
     detail::DeviceBuffer<detail::Df3cTask> d_df_3c_tasks;
+    detail::DeviceBuffer<detail::Df3cContractTask> d_df_3c_contract_tasks;
     detail::DeviceBuffer<detail::OneBodyPairTask> d_one_body_tasks;
     detail::DeviceBuffer<detail::Overlap3cTask> d_overlap_3c_tasks;
     detail::DeviceBuffer<int> d_charge_atoms;

@@ -740,4 +740,80 @@ int libaoint_gpu_contract_2c_deriv2(
     });
 }
 
+int libaoint_gpu_contract_3c_to_aux(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* v_aux_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_to_aux: null argument");
+        }
+        libaoint::gpu::contract_3c_to_aux(
+            ev->impl, D, v_aux_out, ws->impl, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_3c_from_aux(
+    const libaoint_evaluator_t* ev,
+    const double* c_aux,
+    double* J_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_from_aux: null argument");
+        }
+        libaoint::gpu::contract_3c_from_aux(
+            ev->impl, c_aux, J_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* c_aux,
+    const double* D,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_deriv1: null argument");
+        }
+        libaoint::gpu::contract_3c_deriv1(
+            ev->impl, c_aux, D, grad_out, ws->impl, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_3c_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* c_aux,
+    const double* D,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_deriv2: null argument");
+        }
+        libaoint::gpu::contract_3c_deriv2(
+            ev->impl, c_aux, D, hess_out, ws->impl, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
 }  // extern "C"

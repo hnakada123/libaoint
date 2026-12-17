@@ -86,6 +86,11 @@ struct Df3cTask {
     std::uint8_t pad[3]{};
 };
 
+struct Df3cContractTask {
+    int aux_sh = 0;
+    int obs_pair_idx = 0;
+};
+
 struct GpuOneBodyPrim {
     double alpha = 0.0;
     double coeff = 0.0;  // x^l-normalized contraction coefficient (non-zero)

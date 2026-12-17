@@ -626,8 +626,10 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_block_xform_scratch(dev_id),
       d_block_vrr_scratch(dev_id),
       d_df_out(dev_id),
+      d_aux_vec(dev_id),
       d_df_2c_tasks(dev_id),
       d_df_3c_tasks(dev_id),
+      d_df_3c_contract_tasks(dev_id),
       d_one_body_tasks(dev_id),
       d_overlap_3c_tasks(dev_id),
       d_charge_atoms(dev_id)
@@ -717,8 +719,10 @@ void Workspace::Impl::release_buffers() noexcept
     d_block_xform_scratch.release();
     d_block_vrr_scratch.release();
     d_df_out.release();
+    d_aux_vec.release();
     d_df_2c_tasks.release();
     d_df_3c_tasks.release();
+    d_df_3c_contract_tasks.release();
     d_one_body_tasks.release();
     d_overlap_3c_tasks.release();
     d_charge_atoms.release();

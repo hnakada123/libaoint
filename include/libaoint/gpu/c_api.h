@@ -433,6 +433,71 @@ int libaoint_gpu_contract_2c_deriv2(
     double cutoff,
     const libaoint_shell_block_norms_t* dnorms);
 
+/* -------------------------------------------------------------------------
+ * 3-center DF (xs_xx / xx_xs) direct RI-J & nuclear derivative contractions
+ * ------------------------------------------------------------------------- */
+
+/* Project an `nbf x nbf` row-major orbital density matrix `D` onto the
+ * auxiliary fitting basis using 3-center DF integrals (`deriv_order == 0`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`), writing host
+ * `v_aux_out` (`naux` elements, zero-initialized by this call):
+ *   `v_aux_out[P] = sum_{mu, nu} (P | mu nu) * D[mu, nu]`.
+ * Optional `dnorms` (may be NULL) must match the orbital basis.
+ */
+int libaoint_gpu_contract_3c_to_aux(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* v_aux_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Assemble the symmetric `nbf x nbf` row-major orbital Coulomb matrix `J_out`
+ * (zero-initialized by this call) from a length-`naux` auxiliary fitting
+ * vector `c_aux` using 3-center DF integrals (`deriv_order == 0`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`):
+ *   `J_out[mu * nbf + nu] = sum_{P} c_aux[P] * (P | mu nu)`.
+ */
+int libaoint_gpu_contract_3c_from_aux(
+    const libaoint_evaluator_t* ev,
+    const double* c_aux,
+    double* J_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Contract 1st nuclear derivatives of 3-center DF integrals (`deriv_order == 1`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`) on the GPU
+ * directly with auxiliary vector `c_aux` (`naux` elements) and `nbf x nbf`
+ * row-major orbital density matrix `D` into host `grad_out` (`3 * natoms`
+ * elements, `natoms = max(obs_natoms, aux_natoms)`, zero-initialized by this
+ * call). Optional `dnorms` (may be NULL) must match the orbital basis.
+ */
+int libaoint_gpu_contract_3c_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* c_aux,
+    const double* D,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Contract 2nd nuclear derivatives of 3-center DF integrals (`deriv_order == 2`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`) on the GPU
+ * directly with auxiliary vector `c_aux` (`naux` elements) and `nbf x nbf`
+ * row-major orbital density matrix `D` into symmetric row-major host `hess_out`
+ * (`(3 * natoms) x (3 * natoms)` elements, `natoms = max(obs_natoms, aux_natoms)`,
+ * zero-initialized by this call). Optional `dnorms` (may be NULL) must match
+ * the orbital basis.
+ */
+int libaoint_gpu_contract_3c_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* c_aux,
+    const double* D,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
 #ifdef __cplusplus
 }
 #endif
